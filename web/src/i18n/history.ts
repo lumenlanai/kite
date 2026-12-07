@@ -18,7 +18,7 @@ export const historyZh = {
   'history.record.retry': '重试',
   'history.record.gone': '这条记录已经删除了。',
   'history.record.noConversation': '这段会话里没有可以回看的对话。',
-  'history.record.talks': '成员对话 · {n}',
+  'history.record.talks': '成员 · {n}',
   'history.record.formerHosts': '前任主持 ×{n}',
   'history.record.formerHost': '前任主持 · {name}',
   'history.record.filter': '按名称筛选',
