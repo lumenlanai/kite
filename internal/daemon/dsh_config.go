@@ -16,29 +16,42 @@ var errDSHNotReady = errors.New("dsh: session not ready")
 
 func (s *acpSession) choicesLocked() *wire.RuntimeChoices {
 	choices := &wire.RuntimeChoices{}
-	var collect func([]dshConfigChoice, *[]wire.RuntimeChoice)
-	collect = func(options []dshConfigChoice, dst *[]wire.RuntimeChoice) {
+	var collect func([]dshConfigChoice, *[]wire.RuntimeChoice, bool)
+	collect = func(options []dshConfigChoice, dst *[]wire.RuntimeChoice, grouped bool) {
 		for _, option := range options {
 			if len(option.Options) > 0 {
-				collect(option.Options, dst)
+				collect(option.Options, dst, grouped)
 				continue
 			}
 			if len(runtimeSafeCatalogValues([]string{option.Value})) == 0 {
 				continue
 			}
-			label := string(secretEgressText(s.id, []byte(option.Name), secretExitOrdinaryJSON))
-			*dst = append(*dst, wire.RuntimeChoice{Value: option.Value, Label: label})
+			choice := wire.RuntimeChoice{Value: option.Value, Label: option.Name}
+			if grouped {
+				choice.Group, _, _ = dshModelPair(option.Value)
+			}
+			*dst = append(*dst, choice)
 		}
 	}
 	for _, option := range s.configOptions {
 		switch option.ID {
 		case dshOptModel:
-			collect(option.Options, &choices.Models)
+			collect(option.Options, &choices.Models, s.isDSH())
 		case dshOptEffort:
-			collect(option.Options, &choices.Efforts)
+			collect(option.Options, &choices.Efforts, false)
 		}
 	}
 	return wire.CopyRuntimeChoicesForAgent(choices, s.agent)
+}
+
+func (s *acpSession) noteSelectionEchoLocked() {
+	model, effort := s.config[dshOptModel], s.config[dshOptEffort]
+	changed := model != s.lastEchoModel || effort != s.lastEchoEffort
+	s.lastEchoModel, s.lastEchoEffort = model, effort
+	if s.selectionLive && changed {
+		s.selectedModel, s.selectedEffort = model, effort
+		s.saveStateLocked()
+	}
 }
 
 func (s *acpSession) setConfigEchoLocked(options []dshConfigOption) {
@@ -154,21 +167,19 @@ func (s *acpSession) configureContext(parent context.Context, model, effort stri
 func (s *acpSession) finishConfig() {
 	s.mu.Lock()
 	s.configuring = false
+	s.noteSelectionEchoLocked()
 	if s.isDSH() && s.modelRawLocked() != s.lastSavedModel {
 		s.saveStateLocked()
 	}
-	cfg := map[string]string{}
-	for k, v := range s.config {
-		cfg[k] = v
-	}
+	model := s.config[dshOptModel]
+	effort, hasEffort := s.config[dshOptEffort]
 	cb := s.onConfig
-	choices := s.choicesLocked()
 	if s.state != dshClosed {
 		s.pumpLocked()
 	}
 	s.mu.Unlock()
 	if cb != nil {
-		cb(cfg[dshOptModel], cfg[dshOptEffort], choices)
+		cb(model, effort, !hasEffort)
 	}
 }
 
@@ -231,13 +242,13 @@ func (p *ProcSupervisor) runDSHSwitch(cmd wire.SessionSwitchModel, s *acpSession
 		res.Outcome = wire.SwitchOutcomeUnconfirmed
 	case errors.Is(err, errDSHClosed):
 		res.Reason = wire.SwitchReasonSessionEnded
-	case errors.Is(err, errDSHNotReady):
-		res.Reason = wire.SwitchReasonSessionBusy
 	case errors.Is(err, errDSHTurnRunning):
 		// No choice was applied. Return the turn-running cause in the existing Reason
 		// field and let the same request retry instead of caching a transient refusal.
 		res.Reason = "turn_running"
 		cacheResult = false
+	case errors.Is(err, errDSHNotReady):
+		res.Reason = wire.SwitchReasonSessionBusy
 	case cmd.Model != "" && res.Model == cmd.Model && cmd.Effort != "" && err.Error() == wire.SwitchReasonEffortNotListed:
 		res.Outcome = wire.SwitchOutcomePartial
 		res.ClearEffort = res.Effort == ""
@@ -246,13 +257,6 @@ func (p *ProcSupervisor) runDSHSwitch(cmd wire.SessionSwitchModel, s *acpSession
 	}
 	if res.Outcome != wire.SwitchOutcomeNotApplied {
 		res.Reason = ""
-	}
-	if res.Outcome == wire.SwitchOutcomeApplied || res.Outcome == wire.SwitchOutcomePartial {
-		if cmd.Model != "" {
-			s.selectedModel = res.Model
-		}
-		s.selectedEffort = res.Effort
-		s.saveStateLocked()
 	}
 	return res
 }

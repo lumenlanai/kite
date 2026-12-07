@@ -10,7 +10,6 @@ import (
 )
 
 type dshBalanceEntry struct {
-	owner     string
 	resp      wire.AgentQuotaResponse
 	lastGood  wire.AgentQuotaResponse
 	at        time.Time
@@ -18,10 +17,27 @@ type dshBalanceEntry struct {
 	inFlight  chan struct{}
 }
 
+type dshBalanceKey struct {
+	owner   string
+	machine string
+	source  wire.AgentKeySource
+	version wire.AgentKeyVersion
+}
+
+type readinessBalanceScope struct {
+	dshBalanceKey
+	checkID string
+}
+
 func (a *App) deepSeekQuota(ctx context.Context, owner, machine string, force bool) wire.AgentQuotaResponse {
 	response := wire.AgentQuotaResponse{
 		MachineID: machine, Agent: "deepseek", Vendor: "deepseek-harness",
 		Status: wire.AgentQuotaStatusUnavailable, ErrorCode: "probe_failed", Message: "DeepSeek balance could not be read",
+	}
+	actual, owned, err := lookupMachineOwner(a.authn, machine)
+	if err != nil || !owned || actual != owner {
+		response.ErrorCode, response.Message = "not_machine_owner", "Only the machine owner can read its quota"
+		return response
 	}
 	if a.teamPolicy().TeamWorkspaceMachine(machine) {
 		response.Status, response.ErrorCode, response.Message = wire.AgentQuotaStatusUnsupported, "team_billing", "Team billing applies"
@@ -33,20 +49,29 @@ func (a *App) deepSeekQuota(ctx context.Context, owner, machine string, force bo
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
+	plan, code := a.dshKeyPlan(ctx, owner, machine, "readinessProbe")
+	if code != "" {
+		_, item, _ := readinessKeyGap(code)
+		if item.ID == wire.ReadinessKeyBound && item.State == wire.ReadinessFailed {
+			response.ErrorCode, response.Message = "key_missing", "DeepSeek key is missing"
+		}
+		return response
+	}
+	key := dshBalanceKey{owner: owner, machine: machine, source: plan.Source}
+	if plan.Version != nil {
+		key.version = *plan.Version
+	}
 	now := time.Now()
 	coord.mu.Lock()
-	entry := coord.dshBalance[machine]
-	if entry.owner != owner {
-		entry = dshBalanceEntry{owner: owner}
-	}
+	entry := coord.dshBalance[key]
 	if entry.inFlight != nil {
 		coord.mu.Unlock()
 		select {
 		case <-entry.inFlight:
 			coord.mu.Lock()
-			current := coord.dshBalance[machine]
+			current := coord.dshBalance[key]
 			coord.mu.Unlock()
-			if current.owner == owner && !current.at.IsZero() {
+			if !current.at.IsZero() {
 				current.resp.Cached = true
 				return current.resp
 			}
@@ -64,17 +89,24 @@ func (a *App) deepSeekQuota(ctx context.Context, owner, machine string, force bo
 		return entry.resp
 	}
 	if coord.dshBalance == nil {
-		coord.dshBalance = make(map[string]dshBalanceEntry)
+		coord.dshBalance = make(map[dshBalanceKey]dshBalanceEntry)
 	}
 	entry.inFlight = make(chan struct{})
 	if force {
 		entry.lastForce = now
 	}
-	coord.dshBalance[machine] = entry
+	// Retire readings for old owners or bindings once the current scope is known.
+	for known, previous := range coord.dshBalance {
+		if known.machine == machine && known != key && previous.inFlight == nil {
+			delete(coord.dshBalance, known)
+		}
+	}
+	coord.dshBalance[key] = entry
+	scope := coord.balanceScope[machine]
 	coord.mu.Unlock()
 
 	result, found, err := coord.store.Get(ctx, machine, "deepseek")
-	hasFreshBalance := err == nil && found && result.CheckedAt > 0 &&
+	hasFreshBalance := err == nil && found && result.CheckID == scope.checkID && scope.dshBalanceKey == key && result.CheckedAt > 0 &&
 		now.Sub(time.UnixMilli(result.CheckedAt)) < sessionQuotaRefreshAfter &&
 		slices.ContainsFunc(result.Items, func(item wire.ReadinessItem) bool {
 			return item.ID == wire.ReadinessBalance && item.Detail != nil
@@ -108,13 +140,10 @@ func (a *App) deepSeekQuota(ctx context.Context, owner, machine string, force bo
 		response.Balances, response.FetchedAtMs, response.Stale = entry.lastGood.Balances, entry.lastGood.FetchedAtMs, true
 	}
 	coord.mu.Lock()
-	if current := coord.dshBalance[machine]; current.inFlight == entry.inFlight {
-		entry.resp, entry.at = response, time.Now()
-		coord.dshBalance[machine] = dshBalanceEntry{
-			owner: entry.owner, resp: entry.resp, at: entry.at, lastForce: entry.lastForce, lastGood: entry.lastGood,
-		}
-	}
-	close(entry.inFlight)
+	done := entry.inFlight
+	entry.resp, entry.at, entry.inFlight = response, time.Now(), nil
+	coord.dshBalance[key] = entry
+	close(done)
 	coord.mu.Unlock()
 	return response
 }

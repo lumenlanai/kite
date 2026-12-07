@@ -11,7 +11,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/wire"
@@ -268,7 +267,7 @@ func (a *App) handleAgentQuotaRequest(actor string, origin *wsConn, frame wire.F
 		})
 		return
 	}
-	if !a.hub.DaemonSupportsAgentQuota(session.MachineID) {
+	if !isDSHVendor(vendor) && !a.hub.DaemonSupportsAgentQuota(session.MachineID) {
 		a.sendAgentQuotaToRequester(origin, owner, wire.AgentQuotaResponse{
 			ReqID: request.ReqID, SessionID: session.ID, MachineID: session.MachineID,
 			Agent: agent, Vendor: vendor, Status: wire.AgentQuotaStatusUnsupported,
@@ -388,7 +387,7 @@ func (a *App) handleAgentQuotaResponse(machineID string, frame wire.Frame) {
 	if !owned || strings.TrimSpace(owner) != pending.owner || currentVendor != pending.vendor {
 		return // 账户级数据无严格、稳定 owner/session 身份时 fail-close
 	}
-	if window, found := preferredAgentSayHiWindow(response); found && !sessionOnlyProviderQuota(pending.vendor, pending.agent) {
+	if window, found := preferredAgentSayHiWindow(response); found && !sessionOnlyQuotaVendor(pending.vendor, pending.agent) {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		err := a.agentSayHi.ObserveWindow(ctx, pending.owner, AgentSayHiWindow{
 			Vendor:        pending.vendor,
@@ -412,34 +411,6 @@ func (a *App) handleAgentQuotaResponse(machineID string, frame wire.Frame) {
 		return
 	}
 	a.sendAgentQuotaToRequester(pending.origin, pending.owner, response)
-}
-
-func (a *App) readSessionAgentQuota(ctx context.Context, owner, vendor string, s Session) wire.AgentQuotaResponse {
-	unavailable := wire.AgentQuotaResponse{Status: wire.AgentQuotaStatusUnavailable, ErrorCode: "probe_failed"}
-	request := wire.AgentQuotaRequest{
-		ReqID: "session_quota_" + uuid.NewString(), SessionID: s.ID, MachineID: s.MachineID,
-		Vendor: vendor, Agent: strings.TrimSpace(s.Agent),
-	}
-	pending := agentQuotaPending{
-		owner: owner, machineID: s.MachineID, sessionID: s.ID, vendor: vendor, agent: request.Agent,
-		reply: make(chan wire.AgentQuotaResponse, 1),
-	}
-	frame, err := wire.NewFrame(wire.TypeAgentQuotaRequest, request)
-	if err != nil || !a.agentQuotaReqs.record(request.ReqID, pending) {
-		return unavailable
-	}
-	defer a.agentQuotaReqs.cancel(request.ReqID, pending)
-	if !a.hub.SendToDaemon(s.MachineID, frame) {
-		return unavailable
-	}
-	waitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	select {
-	case response := <-pending.reply:
-		return response
-	case <-waitCtx.Done():
-		return unavailable
-	}
 }
 
 // preferredAgentSayHiWindow 只接受已经通过 validateAgentQuotaResponse 的成功真值。
@@ -494,7 +465,7 @@ func validateAgentQuotaResponse(response wire.AgentQuotaResponse, now time.Time)
 	}
 
 	hasBuckets := len(response.Buckets) > 0
-	hasReadings := hasBuckets || len(response.Balances) > 0
+	hasReadings := response.HasReading()
 	if response.AccountFingerprint != "" && !validAgentAccountFingerprint(response.AccountFingerprint) {
 		return "invalid_account_fingerprint"
 	}

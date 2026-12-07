@@ -131,19 +131,21 @@ func (s *acpSession) handleNotification(method string, raw json.RawMessage) {
 		s.onTool(u)
 	case "config_option_update":
 		s.mu.Lock()
+		model := s.config[dshOptModel]
 		s.setConfigEchoLocked(u.ConfigOptions)
+		if model != s.config[dshOptModel] {
+			s.dropEffortIfAbsentLocked(u.ConfigOptions)
+		}
+		s.noteSelectionEchoLocked()
 		if s.isDSH() && s.modelRawLocked() != s.lastSavedModel {
 			s.saveStateLocked()
 		}
-		cfg := map[string]string{}
-		for k, v := range s.config {
-			cfg[k] = v
-		}
+		model = s.config[dshOptModel]
+		effort, hasEffort := s.config[dshOptEffort]
 		cb := s.onConfig
-		choices := s.choicesLocked()
 		s.mu.Unlock()
 		if cb != nil {
-			cb(cfg[dshOptModel], cfg[dshOptEffort], choices)
+			cb(model, effort, !hasEffort)
 		}
 	case "usage_update":
 		s.rec.add(s.clock.Now(), "usage", map[string]any{"used": max(0, u.Used), "size": max(0, u.Size)})

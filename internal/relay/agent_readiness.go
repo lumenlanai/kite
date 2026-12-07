@@ -19,15 +19,16 @@ import (
 )
 
 type readinessCoordinator struct {
-	store      ext.AgentReadinessStore
-	waiters    *targetReplyRouter[wire.AgentReadiness]
-	flights    map[string]*readinessFlight
-	dshBalance map[string]dshBalanceEntry
-	mu         sync.Mutex
-	epochs     map[string]uint64
-	dirty      map[string]bool
-	ownerFacts map[string]ext.AgentKeyAnswer
-	kicked     map[string]time.Time // 只读视图最近一次触发后台核实的时刻（kickReadinessRefresh 节流）
+	store        ext.AgentReadinessStore
+	waiters      *targetReplyRouter[wire.AgentReadiness]
+	flights      map[string]*readinessFlight
+	dshBalance   map[dshBalanceKey]dshBalanceEntry
+	balanceScope map[string]readinessBalanceScope
+	mu           sync.Mutex
+	epochs       map[string]uint64
+	dirty        map[string]bool
+	ownerFacts   map[string]ext.AgentKeyAnswer
+	kicked       map[string]time.Time // 只读视图最近一次触发后台核实的时刻（kickReadinessRefresh 节流）
 }
 
 func readinessToolTimeout() time.Duration { return 60 * time.Second }
@@ -306,18 +307,13 @@ func (a *App) checkAgentReadinessMode(ctx context.Context, owner, machine, agent
 	key := owner + "\x00" + machine + "\x00" + agent
 	for attempt := 0; attempt < 4; attempt++ {
 		coordinator.mu.Lock()
-		flightKey := key
 		flight := coordinator.flights[key]
-		if mode == readinessBalanceView && flight == nil {
-			flightKey += "\x00balance_view"
-			flight = coordinator.flights[flightKey]
-		}
 		if flight == nil {
 			flight = &readinessFlight{done: make(chan struct{}), mode: mode}
 			if coordinator.flights == nil {
 				coordinator.flights = make(map[string]*readinessFlight)
 			}
-			coordinator.flights[flightKey] = flight
+			coordinator.flights[key] = flight
 			go func(active *readinessFlight, activeKey string) {
 				timeout := 55 * time.Second
 				if active.mode == readinessBalanceView {
@@ -330,19 +326,20 @@ func (a *App) checkAgentReadinessMode(ctx context.Context, owner, machine, agent
 				delete(coordinator.flights, activeKey)
 				close(active.done)
 				coordinator.mu.Unlock()
-			}(flight, flightKey)
+			}(flight, key)
 		}
 		coordinator.mu.Unlock()
 		select {
 		case <-flight.done:
+			if mode == readinessFull && flight.mode != readinessFull ||
+				mode == readinessKeyBalanceRepair && flight.mode == readinessBalanceView {
+				continue
+			}
 			if flight.err != nil {
 				if flight.err.Error() == "check_superseded" {
 					continue
 				}
 				return wire.AgentReadiness{}, flight.err
-			}
-			if mode == readinessFull && flight.mode != readinessFull {
-				continue
 			}
 			return flight.result, nil
 		case <-ctx.Done():
@@ -670,6 +667,7 @@ func (a *App) runAgentReadiness(ctx context.Context, owner, machine, agent strin
 		result.ExpiresAt = result.CheckedAt
 	}
 	key := agentRunOptionsKey(machine, agent)
+	balanceKey := dshBalanceKey{owner: owner, machine: machine}
 	a.agentReadiness.mu.Lock()
 	epoch := a.agentReadiness.epochs[key]
 	a.agentReadiness.mu.Unlock()
@@ -708,6 +706,12 @@ func (a *App) runAgentReadiness(ctx context.Context, owner, machine, agent strin
 			a.agentReadiness.dirty[key] = true
 		} else {
 			delete(a.agentReadiness.dirty, key)
+			if stored.CheckID == result.CheckID && balanceKey.source != "" {
+				if a.agentReadiness.balanceScope == nil {
+					a.agentReadiness.balanceScope = make(map[string]readinessBalanceScope)
+				}
+				a.agentReadiness.balanceScope[machine] = readinessBalanceScope{dshBalanceKey: balanceKey, checkID: stored.CheckID}
+			}
 		}
 		return stored, nil
 	}
@@ -728,6 +732,13 @@ func (a *App) runAgentReadiness(ctx context.Context, owner, machine, agent strin
 		plan, code = a.dshKeyPlan(ctx, owner, machine, "readinessProbe")
 	}
 	keyReady := keyHandled && code == ""
+	balanceKey.source = plan.Source
+	if keyReady {
+		balanceKey.source = wire.AgentKeySourceLocal
+	}
+	if plan.Version != nil {
+		balanceKey.version = *plan.Version
+	}
 	a.agentReadiness.mu.Lock()
 	epoch = a.agentReadiness.epochs[key]
 	a.agentReadiness.mu.Unlock()

@@ -91,7 +91,7 @@ func TestDSHImageBlocksFollowHandshakeAdvertisement(t *testing.T) {
 	}}
 	p.prepareRuntimeOptions(yes.id, sessionMeta{vendor: yes.vendor, model: flash}, false, false)
 	p.recordImageConn(yes.id, yes.imageConn())
-	yes.onConfig = func(model, effort string, _ *wire.RuntimeChoices) {
+	yes.onConfig = func(model, effort string, _ bool) {
 		p.recordImageConn(yes.id, yes.imageConn())
 		p.changeSessionOptions(yes.id, model, effort, "user_switch", time.Now())
 	}

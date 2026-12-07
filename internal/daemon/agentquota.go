@@ -312,6 +312,14 @@ type quotaCacheEntry struct {
 	storedAt time.Time
 }
 
+type quotaReadPolicy int
+
+const (
+	quotaReadAuto quotaReadPolicy = iota
+	quotaReadCostly
+	quotaReadManual
+)
+
 type quotaRecentEntry struct {
 	result   quotaProbeResult
 	storedAt time.Time
@@ -413,18 +421,18 @@ func (s *agentQuotaService) get(ctx context.Context, request wire.AgentQuotaRequ
 	}
 	key := vendor
 	now := s.now()
-	account := agentRows[vendor].account
-	if account.quotaUserForceOnly {
+	policy := agentRows[vendor].account.quotaReadPolicy
+	if policy != quotaReadAuto {
 		request.Force = request.Force && request.Trigger == "user"
 	}
 
 	s.mu.Lock()
-	if account.quotaManualOnly && !(request.Force && request.Trigger == "user") {
+	if policy == quotaReadManual && !request.Force {
 		cached, found := s.cache[key]
 		s.mu.Unlock()
-		if age := now.Sub(cached.storedAt); found && age < s.staleMaxAge {
+		if age := now.Sub(cached.storedAt); found && age <= s.staleMaxAge {
 			result := cloneQuotaResult(cached.result)
-			if age >= s.successTTL {
+			if age > s.successTTL {
 				result = quotaFailure(wire.AgentQuotaStatusUnavailable, "refresh_on_request", "Refresh quota on request")
 				result.buckets = cloneQuotaBuckets(cached.result.buckets)
 				result.fetchedAtMs = cached.result.fetchedAtMs
@@ -474,7 +482,7 @@ func (s *agentQuotaService) get(ctx context.Context, request wire.AgentQuotaRequ
 		s.mu.Unlock()
 		return quotaResponse(request, result, true)
 	}
-	if !request.Force && account.quotaUserForceOnly {
+	if !request.Force && policy == quotaReadCostly {
 		if recent, ok := s.recent[key]; ok && now.Sub(recent.storedAt) < s.successTTL {
 			result := cloneQuotaResult(recent.result)
 			if cached := s.cache[key]; result.stale && now.Sub(cached.storedAt) >= s.staleMaxAge {

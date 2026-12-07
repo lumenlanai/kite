@@ -399,14 +399,13 @@ type sessionMeta struct {
 	resumed          *bool
 	lifecycleRunID   string // captured for this process, never read back from a later incarnation
 
-	requestID    string
-	agent        string
-	vendor       string
-	workspace    string
-	model        string
-	launchModel  string // original ACP model value from a saved DSH session
-	launchEffort string // applied ACP depth from the saved session
-	effort       string
+	requestID   string
+	agent       string
+	vendor      string
+	workspace   string
+	model       string
+	launchModel string // original ACP model value from a saved DSH session
+	effort      string
 	// permissionMode —— 机器级「各 agent 默认权限档」的档位串（vendor 专属，已经 StartAgent 按
 	// ttySpec.permissionModes 白名单校验）：spawnPTYSession 据此翻成该 vendor 的启动参数 / 注入环境。
 	// 空 = 原生默认；未知档在入口拒绝，attended 委派显式收窄且不继承用户自动档。

@@ -1,8 +1,11 @@
 package daemon
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,20 +14,39 @@ import (
 
 func TestAntigravityQuotaFromUsage(t *testing.T) {
 	const vendor = "antigravity"
+	if runtime.GOOS == "windows" {
+		t.Skip("usage fixture uses a POSIX launcher")
+	}
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	original := agentRows[vendor]
 	row := original
-	row.account.quotaManualOnly = false
-	row.account.quotaProcessEnv = []string{"KITE_ACP_FAKE_ENTRY", "KITE_ACP_FAKE_USAGE", "KITE_ACP_FAKE_USAGE_RC"}
+	row.account.quotaReadPolicy = quotaReadCostly
 	agentRows[vendor] = row
 	t.Cleanup(func() { agentRows[vendor] = original })
-	t.Setenv("KITE_ACP_FAKE_ENTRY", "main")
-	t.Setenv("KITE_ACP_FAKE_USAGE", "testdata/agy_usage/1.5.25.txt")
-	t.Setenv("KITE_ACP_FAKE_USAGE_RC", "0")
-	service := newAgentQuotaService(&Config{AgentBins: map[string]AgentSpec{vendor: {Bin: self}}})
+	dir := t.TempDir()
+	launcher, fixture, trace := filepath.Join(dir, "agy"), filepath.Join(dir, "usage.txt"), filepath.Join(dir, "trace")
+	body := fmt.Sprintf("#!/bin/sh\nprintf 'usage\\n' >> %q\nexport KITE_ACP_FAKE_ENTRY=main KITE_ACP_FAKE_MODE=usage KITE_ACP_FAKE_USAGE=%q KITE_ACP_FAKE_USAGE_RC=0\nexec %q \"$@\"\n", trace, fixture, self)
+	if err := os.WriteFile(launcher, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sample, err := os.ReadFile("testdata/agy_usage/1.5.25.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fixture, sample, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	calls := func(want int) {
+		t.Helper()
+		raw, err := os.ReadFile(trace)
+		if err != nil || strings.Count(string(raw), "\n") != want {
+			t.Fatalf("usage calls = %q, want %d: %v", raw, want, err)
+		}
+	}
+	service := newAgentQuotaService(&Config{AgentBins: map[string]AgentSpec{vendor: {Bin: launcher}}})
 	now := time.Now()
 	service.now = func() time.Time { return now }
 	req := wire.AgentQuotaRequest{Vendor: vendor}
@@ -44,28 +66,56 @@ func TestAntigravityQuotaFromUsage(t *testing.T) {
 	if got.Buckets[0].Windows[0].ResetsAt != 0 || got.Buckets[0].Windows[1].ResetsAt != 0 || got.Buckets[1].Windows[1].ResetsAt != 0 {
 		t.Fatalf("100%% or epoch reset times were reported: %+v", got.Buckets)
 	}
-	badSample := filepath.Join(t.TempDir(), "bad.txt")
-	if err := os.WriteFile(badSample, []byte("Gemini Models\tWeekly Limit Remaining\t100%\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("KITE_ACP_FAKE_USAGE", badSample)
+	req.Force = true
 	if cached := service.get(t.Context(), req); !cached.Cached || cached.Status != wire.AgentQuotaStatusOK {
 		t.Fatalf("automatic read within five minutes missed cache: %+v", cached)
 	}
+	calls(1)
+	req.Trigger = "user"
+	if refreshed := service.get(t.Context(), req); refreshed.Cached || refreshed.Status != wire.AgentQuotaStatusOK {
+		t.Fatalf("user force = %+v", refreshed)
+	}
+	calls(2)
+	if cached := service.get(t.Context(), req); !cached.Cached {
+		t.Fatalf("second user force within cooldown = %+v", cached)
+	}
+	calls(2)
+	if err := os.WriteFile(fixture, []byte("Gemini Models\tWeekly Limit Remaining\t100%\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	req.Trigger = ""
 	now = now.Add(5 * time.Minute)
 	if failed := service.get(t.Context(), req); failed.Status != wire.AgentQuotaStatusUnavailable || failed.ErrorCode != "usage_parse_failed" {
 		t.Fatalf("malformed usage = %+v", failed)
 	}
-	row.account.quotaManualOnly = true
+	if failed := service.get(t.Context(), req); !failed.Cached || failed.ErrorCode != "usage_parse_failed" {
+		t.Fatalf("failed costly read must be cached: %+v", failed)
+	}
+	calls(3)
+	row.account.quotaReadPolicy = quotaReadManual
 	agentRows[vendor] = row
 	manual := newAgentQuotaService(service.cfg)
-	t.Setenv("KITE_ACP_FAKE_USAGE", "testdata/agy_usage/1.5.25.txt")
+	manual.now = service.now
+	if err := os.WriteFile(fixture, sample, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	req.Force = true
 	if cached := manual.get(t.Context(), req); cached.Status != wire.AgentQuotaStatusUnavailable || cached.ErrorCode != "refresh_on_request" {
 		t.Fatalf("automatic read in manual mode = %+v", cached)
 	}
+	calls(3)
 	req.Trigger = "user"
 	if refreshed := manual.get(t.Context(), req); refreshed.Status != wire.AgentQuotaStatusOK || refreshed.Cached {
 		t.Fatalf("manual refresh = %+v", refreshed)
 	}
+	req.Trigger = ""
+	now = now.Add(6 * time.Minute)
+	if stale := manual.get(t.Context(), req); stale.Status != wire.AgentQuotaStatusUnavailable || !stale.Stale || !stale.HasReading() || stale.ErrorCode != "refresh_on_request" {
+		t.Fatalf("manual stale read = %+v", stale)
+	}
+	now = now.Add(25 * time.Minute)
+	if expired := manual.get(t.Context(), req); expired.HasReading() || expired.Stale || expired.ErrorCode != "refresh_on_request" {
+		t.Fatalf("manual expired read = %+v", expired)
+	}
+	calls(4)
 }

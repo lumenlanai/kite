@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -13,21 +14,27 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
-type quotaCommandRunner func(*exec.Cmd) error
+type antigravityQuotaProbeOptions struct {
+	run func(*exec.Cmd) error
+}
 
-func probeAntigravityAgentQuota(ctx context.Context, spec AgentSpec, run quotaCommandRunner) quotaProbeResult {
+func probeAntigravityAgentQuota(ctx context.Context, spec AgentSpec, provided *antigravityQuotaProbeOptions) quotaProbeResult {
+	dir, err := os.MkdirTemp("", "kite-quota-")
+	if err != nil {
+		return quotaFailure(wire.AgentQuotaStatusUnavailable, "probe_failed", "Antigravity usage could not be read")
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
 	cmd := agentExecCmd(ctx, spec.Bin, []string{"usage"})
+	cmd.Dir = dir
 	cmd.Env = agentQuotaProcessEnvironment("antigravity")
 	stdout := &limitedBuffer{limit: 16 << 10}
 	stderr := &limitedBuffer{limit: 16 << 10}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
-	if run == nil {
-		run = (*exec.Cmd).Run
+	run := (*exec.Cmd).Run
+	if provided != nil && provided.run != nil {
+		run = provided.run
 	}
 	if err := run(cmd); err != nil {
-		if ctx.Err() != nil {
-			return quotaFailureForError(ctx, "probe_failed", err)
-		}
 		message := strings.ToLower(string(stdout.Bytes()) + "\n" + string(stderr.Bytes()))
 		if strings.Contains(message, "log in") || strings.Contains(message, "login") {
 			return quotaFailure(wire.AgentQuotaStatusNotLoggedIn, "not_logged_in", "Antigravity sign-in required")
@@ -48,8 +55,7 @@ func parseAntigravityUsage(output string) []wire.AgentQuotaBucket {
 	skipped := false
 	for _, line := range strings.Split(strings.TrimRight(output, "\r\n"), "\n") {
 		columns := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
-		if len(columns) != 4 || columns[0] == "" || redact.HasSecret([]byte(columns[0])) ||
-			len(runtimeSafeCatalogValues(columns[:1])) == 0 {
+		if len(columns) != 4 {
 			return nil
 		}
 		number, percent := strings.CutSuffix(columns[2], "%")
@@ -72,9 +78,15 @@ func parseAntigravityUsage(output string) []wire.AgentQuotaBucket {
 		if remaining < 100 {
 			window.ResetsAt = reset.Unix()
 		}
-		name := columns[0]
+		name := safeQuotaLabel(columns[0])
+		if name == "" || redact.HasSecret([]byte(columns[0])) || len(runtimeSafeCatalogValues(columns[:1])) == 0 {
+			continue
+		}
 		i, exists := index[name]
 		if !exists {
+			if len(buckets) == 8 {
+				continue
+			}
 			i = len(buckets)
 			index[name] = i
 			buckets = append(buckets, wire.AgentQuotaBucket{

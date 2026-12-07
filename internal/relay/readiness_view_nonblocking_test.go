@@ -75,11 +75,7 @@ waitForRefresh:
 			t.Fatal("结果已过期却没有在后台向那台机器发起核实：清单会一直停在旧的")
 		}
 	}
-	now := time.Now().UnixMilli()
-	if err := app.agentReadiness.store.Put(t.Context(), wire.AgentReadiness{
-		Version: 1, CheckID: "rd_balance_only", MachineID: machine, Agent: "deepseek",
-		CheckedAt: now, ExpiresAt: now, Items: []wire.ReadinessItem{},
-	}); err != nil {
+	if err := app.agentReadiness.store.Invalidate(t.Context(), machine, "deepseek"); err != nil {
 		t.Fatal(err)
 	}
 	dc.acpSwitchCap = true
@@ -89,8 +85,14 @@ waitForRefresh:
 	}); err != nil {
 		t.Fatal(err)
 	}
+	dc.acpSwitchCap = false
+	session, _ := app.sessions.Get(sid)
+	if view := app.decorateSessionSwitch(session); view.SwitchModel == nil || view.SwitchModel.Available {
+		t.Fatalf("legacy DSH daemon must still need a readable catalogue: %+v", view.SwitchModel)
+	}
+	dc.acpSwitchCap = true
 	drain(web)
-	app.broadcastFleet()
+	app.broadcastFleetNow()
 	for _, frame := range collectDaemonFrames(web) {
 		var snap fleetSnapshot
 		if frame.Type == wire.TypeFleetSnapshot && frame.Decode(&snap) == nil {

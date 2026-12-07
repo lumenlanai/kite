@@ -422,7 +422,7 @@ func TestACPAgentModelOptionsAndStartGate(t *testing.T) {
 	drain(dc)
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/v1/sessions/"+sid+"/switch",
-		strings.NewReader(`{"model":"gemini-4-carbon","acknowledgeQualityImpact":true}`))
+		strings.NewReader(`{"model":"gemini-4-carbon","effort":"medium","acknowledgeQualityImpact":true}`))
 	req.Header.Set("Authorization", "Bearer alice")
 	req.Header.Set("Content-Type", "application/json")
 	router.ServeHTTP(w, req)
@@ -436,7 +436,7 @@ func TestACPAgentModelOptionsAndStartGate(t *testing.T) {
 			_ = frame.Decode(&sent)
 		}
 	}
-	if sent.SessionID != sid || sent.Model != models[1] {
+	if sent.SessionID != sid || sent.Model != models[1] || sent.Effort != "medium" {
 		t.Fatalf("switch downlink = %+v", sent)
 	}
 	dc.acpSwitchCap = false
@@ -448,6 +448,29 @@ func TestACPAgentModelOptionsAndStartGate(t *testing.T) {
 	}
 	dc.acpSwitchCap = true
 	options := *session.RuntimeOptions
+	options.Choices = &wire.RuntimeChoices{Efforts: []wire.RuntimeChoice{{Value: "low"}}}
+	session.RuntimeOptions = &options
+	if !app.decorateSessionSwitch(session).SwitchModel.Available {
+		t.Fatal("ACP with effort choices alone must advertise switching")
+	}
+	unverified := session
+	unverified.Agent, unverified.Vendor = "kiro", "kiro"
+	if app.decorateSessionSwitch(unverified).SwitchModel.Available {
+		t.Fatal("ACP switching must remain closed to unverified vendors")
+	}
+	app.plugins = append(app.plugins, mcpTestWorkspacePolicy{RelayPlugin: frameTestPlugin{name: "switch-team"}})
+	const teamMachine = "m-mcp-team-space"
+	teamDaemon := seedOwnedMachine(app, owner, teamMachine, "")
+	teamDaemon.dshACPCap, teamDaemon.switchModelCap, teamDaemon.acpSwitchCap = true, true, true
+	app.registry.Connect(teamMachine, "host", "/work", []AgentInfo{{
+		Name: "deepseek", Vendor: "deepseek-harness", Installed: true, Readiness: new(true),
+	}}, MachineScope{})
+	team := session
+	team.MachineID, team.Agent, team.Vendor = teamMachine, "deepseek", "deepseek-harness"
+	teamView := app.decorateSessionSwitch(team)
+	if !teamView.SwitchModel.Available || teamView.RuntimeOptions.Choices != nil || team.RuntimeOptions.Choices == nil {
+		t.Fatalf("team DSH must keep the team catalogue without exposing session choices: %+v", teamView)
+	}
 	options.Choices = nil
 	session.RuntimeOptions = &options
 	if app.decorateSessionSwitch(session).SwitchModel.Available {

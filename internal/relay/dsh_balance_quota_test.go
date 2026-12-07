@@ -5,19 +5,23 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/wire"
 )
 
-func TestDeepSeekBalanceQuota(t *testing.T) {
+func TestSessionQuotaSources(t *testing.T) {
 	ctx := t.Context()
 	app := newTestApp()
-	const owner, machine, sid = "alice", "PC-dsh-balance", "s_dsh_balance"
+	const machine, sid = "PC-dsh-balance", "s_dsh_balance"
+	owner := "alice"
 	dc := seedOwnedMachine(app, owner, machine, "")
-	dc.quotaCap = true
 	app.registry.Connect(machine, "host-"+machine, "/work", []AgentInfo{{
 		Name: "deepseek", Vendor: "deepseek-harness", Installed: true, Readiness: new(true),
 	}}, MachineScope{})
-	app.readinessKeyGapSource = func(_ context.Context, _, _, _ string) (string, bool) { return "", true }
+	keyCode := ""
+	app.resolveAgentKeyPlan = func(_ context.Context, _, _, _ string) (ext.DSHPlan, string) {
+		return ext.DSHPlan{Source: wire.AgentKeySourceLocal}, keyCode
+	}
 	catalog := &wire.ReadinessCatalog{Default: wire.ReadinessSelection{Model: "deepseek-v4-pro"}, Models: []wire.ReadinessModel{{ID: "deepseek-v4-pro"}}}
 	old := time.Now().Add(-6 * time.Minute).UnixMilli()
 	if err := app.agentReadiness.store.Put(ctx, wire.AgentReadiness{
@@ -34,7 +38,7 @@ func TestDeepSeekBalanceQuota(t *testing.T) {
 	drain(dc)
 	webRead := func(reqID, amount string, exhausted bool) wire.AgentQuotaResponse {
 		t.Helper()
-		force := reqID != "balance-first"
+		force := reqID == "balance-exhausted"
 		app.handleAgentQuotaRequest(owner, web, mustFrame(t, wire.TypeAgentQuotaRequest, wire.AgentQuotaRequest{
 			ReqID: reqID, SessionID: sid, Force: force, Trigger: "user",
 		}))
@@ -53,7 +57,8 @@ func TestDeepSeekBalanceQuota(t *testing.T) {
 				app.handleReadinessResponse(machine, mustFrame(t, wire.TypeAgentReadiness, wire.AgentReadiness{
 					Version: wire.AgentReadinessVersion, CheckID: req.CheckID, MachineID: machine, Agent: "deepseek",
 					Items: []wire.ReadinessItem{
-						{ID: wire.ReadinessRuntime, State: wire.ReadinessOK}, {ID: wire.ReadinessKeyValid, State: wire.ReadinessOK},
+						{ID: wire.ReadinessRuntime, State: wire.ReadinessOK}, {ID: wire.ReadinessKeyBound, State: wire.ReadinessOK},
+						{ID: wire.ReadinessKeyValid, State: wire.ReadinessOK},
 						balance, {ID: wire.ReadinessCatalogItem, State: wire.ReadinessUnknown},
 					},
 				}))
@@ -87,26 +92,57 @@ func TestDeepSeekBalanceQuota(t *testing.T) {
 	}
 	webRead("balance-exhausted", "0.00", true)
 	app.plugins = append(app.plugins, mcpTestWorkspacePolicy{RelayPlugin: frameTestPlugin{name: "quota-team"}})
-	if got := app.deepSeekQuota(ctx, owner, "m-mcp-team-space", true); got.Status != wire.AgentQuotaStatusUnsupported || got.ErrorCode != "team_billing" {
+	team := s
+	team.MachineID = "m-mcp-team-space"
+	seedOwnedMachine(app, owner, team.MachineID, "")
+	if got := app.sessionToolQuota(ctx, owner, team); got.Status != ActionQuotaUnsupported || got.Reason != "team_billing" {
 		t.Fatalf("team quota = %+v", got)
 	}
-	s.Agent, s.Vendor = "grok", "grok"
+	keyCode = "local_key_missing"
+	if got := app.sessionToolQuota(ctx, owner, s); got.Status != ActionQuotaUnavailable || got.Reason != "key_missing" || got.Balance != nil {
+		t.Fatalf("missing DeepSeek key must not return a prior balance: %+v", got)
+	}
+	keyCode = ""
+	for _, vendor := range []string{"deepseek-harness", "antigravity"} {
+		target := ActionResourceTargetSnapshot{MachineID: machine, Vendor: vendor, Online: true}
+		if got := app.queryActionQuotaWithRefresh(ctx, owner, sid, target, time.Minute, time.Minute); got.QuotaStatus != ActionQuotaUnsupported || len(dc.send) != 0 {
+			t.Fatalf("action quota for %s dispatched a probe or gated dispatch: %+v", vendor, got)
+		}
+	}
+	owner = "bob"
+	dc = seedOwnedMachine(app, owner, machine, "")
+	app.registry.Connect(machine, "host-"+machine, "/work", []AgentInfo{{
+		Name: "deepseek", Vendor: "deepseek-harness", Installed: true, Readiness: new(true),
+	}}, MachineScope{})
+	web = fakeWebConn(owner, false)
+	app.hub.addWeb(web)
+	drain(dc)
+	if got := app.deepSeekQuota(ctx, "alice", machine, false); got.ErrorCode != "not_machine_owner" || got.HasReading() {
+		t.Fatalf("previous owner must not read the machine balance: %+v", got)
+	}
+	webRead("balance-new-owner", "8.99", false)
+	dc.quotaCap = true
+	const agySID = "s_agy_quota"
+	mustStartLegacySessionFixture(app.sessions, wire.SessionStarted{
+		SessionID: agySID, MachineID: machine, Agent: "agy", Vendor: "antigravity", Transport: wire.SessionTransportACP,
+	})
+	agy, _ := app.sessions.Get(agySID)
 	done := make(chan sessionQuotaView, 1)
-	go func() { done <- app.sessionToolQuota(ctx, owner, s) }()
+	go func() { done <- app.sessionToolQuota(ctx, owner, agy) }()
 	select {
 	case f := <-dc.send:
 		var req wire.AgentQuotaRequest
-		if f.json.Type != wire.TypeAgentQuotaRequest || f.json.Decode(&req) != nil {
-			t.Fatalf("Grok quota request = %+v", f.json)
+		if f.json.Type != wire.TypeAgentQuotaRequest || f.json.Decode(&req) != nil || req.Force || req.Trigger != "" {
+			t.Fatalf("Antigravity MCP quota request = %+v", f.json)
 		}
 		app.handleAgentQuotaResponse(machine, mustFrame(t, wire.TypeAgentQuotaResponse, wire.AgentQuotaResponse{
-			ReqID: req.ReqID, SessionID: req.SessionID, MachineID: machine, Agent: "grok", Vendor: "grok",
-			Status: wire.AgentQuotaStatusUnsupported, ErrorCode: "acp_account_quota_not_exported", Message: "This agent does not report account quota",
+			ReqID: req.ReqID, SessionID: req.SessionID, MachineID: machine, Agent: req.Agent, Vendor: req.Vendor,
+			Status: wire.AgentQuotaStatusUnavailable, ErrorCode: "refresh_on_request", Message: "Refresh quota on request",
 		}))
 	case <-time.After(5 * time.Second):
-		t.Fatal("missing Grok quota request")
+		t.Fatal("missing Antigravity MCP quota request")
 	}
-	if got := <-done; got.Status != ActionQuotaUnsupported || got.Reason != "agent_does_not_report_quota" {
-		t.Fatalf("Grok quota = %+v", got)
+	if got := <-done; got.Status != ActionQuotaUnavailable || got.Reason != "refresh_on_request" {
+		t.Fatalf("Antigravity MCP quota = %+v", got)
 	}
 }

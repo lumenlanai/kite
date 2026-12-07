@@ -214,15 +214,14 @@ type userConfigForm struct {
 }
 
 type accountSpec struct {
-	probe              func(context.Context, AgentSpec) agentAccountResult
-	quota              agentQuotaProvider
-	quotaUnsupported   string
-	quotaManualOnly    bool
-	quotaUserForceOnly bool
-	quotaProcessEnv    []string
-	quotaTTYEnv        []string
-	quotaTTYAliases    []string // Historical TTY probe spellings outside the shared vendor aliases.
-	sayHi              sayHiProvider
+	probe            func(context.Context, AgentSpec) agentAccountResult
+	quota            agentQuotaProvider
+	quotaUnsupported string
+	quotaReadPolicy  quotaReadPolicy
+	quotaProcessEnv  []string
+	quotaTTYEnv      []string
+	quotaTTYAliases  []string // Historical TTY probe spellings outside the shared vendor aliases.
+	sayHi            sayHiProvider
 }
 
 type modelStopSpec struct {
@@ -1639,7 +1638,7 @@ func init() {
 	agentRows["kimi"] = kimi
 
 	agy := agentRows["antigravity"]
-	agy.account.quotaUserForceOnly = true
+	agy.account.quotaReadPolicy = quotaReadCostly
 	agy.account.quota = agentQuotaProviderFunc(func(ctx context.Context, spec AgentSpec) quotaProbeResult {
 		return probeAntigravityAgentQuota(ctx, spec, nil)
 	})

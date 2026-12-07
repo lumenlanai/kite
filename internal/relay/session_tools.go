@@ -207,6 +207,13 @@ func (a *App) sessionToolRead(ctx context.Context, owner, method string, raw jso
 		}
 		views := a.sessionToolViews(owner, out)
 		for i := range views {
+			if current := views[i].RuntimeOptions; current != nil && current.Choices != nil {
+				options := *current
+				options.Choices = nil
+				views[i].RuntimeOptions = &options
+			}
+		}
+		for i := range views {
 			r, err := a.modelStopView(ctx, out[i])
 			if err != nil {
 				return nil, err

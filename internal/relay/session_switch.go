@@ -246,17 +246,12 @@ func (s *SessionStore) SetSwitchSlot(sessionID string, slot *switchSlot) error {
 
 // ── 视图 ──────────────────────────────────────────────────────────────
 
-var acpSwitchVendors = map[string]struct{}{
-	"antigravity": {}, "grok": {}, "deepseek-harness": {},
-}
-
 func (a *App) usesSessionSwitchChoices(s Session) bool {
 	vendor := wire.VendorOf(s.Vendor)
 	if vendor == "" {
 		vendor = wire.VendorOf(s.Agent)
 	}
-	_, verified := acpSwitchVendors[vendor]
-	return verified && isACPSession(s) && s.Kind != wire.SessionKindShell &&
+	return wire.ACPSwitchVerifiedVendor(vendor) && isACPSession(s) && s.Kind != wire.SessionKindShell &&
 		!(isDSHVendor(s.Agent) && a.teamPolicy().TeamWorkspaceMachine(s.MachineID)) &&
 		a.hub != nil && a.hub.DaemonSupportsACPSwitch(s.MachineID)
 }
@@ -293,6 +288,12 @@ func (a *App) switchCapability(ctx context.Context, s Session) bool {
 // decorateSessionSwitch 把槽与能力现算成视图字段。
 func (a *App) decorateSessionSwitch(s Session) Session {
 	s.SwitchModel, s.PendingSwitch, s.LastSwitch = nil, nil, nil
+	if dshACPSession(s) && s.RuntimeOptions != nil && s.RuntimeOptions.Choices != nil &&
+		a.teamPolicy().TeamWorkspaceMachine(s.MachineID) {
+		options := *s.RuntimeOptions
+		options.Choices = nil
+		s.RuntimeOptions = &options
+	}
 	if !acceptsDelivery(s) || s.Kind == wire.SessionKindShell {
 		return s
 	}

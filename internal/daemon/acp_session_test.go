@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -203,7 +204,7 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 		if err := json.Unmarshal(data, &fixture); err != nil {
 			panic(err)
 		}
-		if mode == "dsh_switch" {
+		if mode == "dsh_shape" {
 			fixture.SessionNew = json.RawMessage(dshRealSessionNew)
 		}
 		var response dshConfigResult
@@ -221,6 +222,7 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 			response.ConfigOptions = []dshConfigOption{{ID: "mode", Category: "mode", CurrentValue: "default"}}
 		}
 		var peer *acp.Peer
+		var late dshConfigResult
 		peer = acp.NewPeer(os.Stdout, os.Stdin, func(ctx context.Context, req acp.Request) (any, *acp.Error) {
 			call := acpFixtureCall{Method: req.Method, PID: os.Getpid()}
 			_ = json.Unmarshal(req.Params, &call.Params)
@@ -246,6 +248,11 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 					case "hang":
 						<-ctx.Done()
 						return nil, nil
+					case "slow_start":
+						select {
+						case <-time.After(50 * time.Millisecond):
+						case <-ctx.Done():
+						}
 					}
 				}
 				if mode == "update_only" {
@@ -264,8 +271,10 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 				}
 				return fixture.SessionNew, nil
 			case "session/set_config_option":
-				if (mode == "revert_on_resume" || mode == "dsh_switch" && call.Params.ConfigID == "model") && os.Getenv("KITE_ACP_FAKE_REFUSE_SET") == "1" {
-					return nil, &acp.Error{Code: -32603, Message: "cannot configure model"}
+				refuse := os.Getenv("KITE_ACP_FAKE_REFUSE_SET")
+				if refuse == "1" && mode == "revert_on_resume" || refuse == call.Params.ConfigID ||
+					mode == "no_effort_model" && call.Params.Value == "gemini-pro-orchestrator-argon" {
+					return nil, &acp.Error{Code: -32603, Message: "cannot configure option"}
 				}
 				echo := response
 				echo.ConfigOptions = slices.Clone(response.ConfigOptions)
@@ -277,10 +286,31 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 						}
 					}
 				}
-				if mode == "agy_switch" || mode == "grok_switch" || mode == "dsh_switch" {
+				if mode == "no_effort_model" && call.Params.Value == "gemini-4-hydrogen" {
+					// The recorded agy response with the depth option removed for this model.
+					echo.ConfigOptions = slices.DeleteFunc(echo.ConfigOptions, func(option dshConfigOption) bool { return option.ID == "thought_level" })
+				}
+				if mode == "no_effort_model" && call.Params.Value == "gemini-pro-orchestrator-neon" {
+					late = echo
+					return response, nil
+				}
+				if mode == "no_effort_model" || mode == "grok_switch" || mode == "dsh_shape" || mode == "revert_on_resume" {
 					response = echo
 				}
 				return echo, nil
+			case "fixture/late_echo", "fixture/choices_only":
+				if req.Method == "fixture/late_echo" {
+					response = late
+				} else {
+					for i := range response.ConfigOptions {
+						if response.ConfigOptions[i].ID == "model" {
+							response.ConfigOptions[i].Options = response.ConfigOptions[i].Options[:2]
+						}
+					}
+				}
+				update := map[string]any{"sessionUpdate": "config_option_update", "configOptions": response.ConfigOptions}
+				_ = peer.Notify("session/update", map[string]any{"sessionId": response.SessionID, "update": update})
+				return struct{}{}, nil
 			case "session/close":
 				return struct{}{}, nil
 			default:
@@ -579,7 +609,7 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 			want, stored := def, tc.requested
 			switch {
 			case tc.reason != "" || tc.requested == "":
-				stored = ""
+				stored = def
 			default:
 				want = tc.requested
 			}
@@ -630,23 +660,32 @@ func TestACPSessionSwitchesMidConversation(t *testing.T) {
 		agent, vendor, mode, target, effortID string
 		models, efforts                       []string
 	}{
-		{"agy", "antigravity", "agy_switch", "gemini-4-carbon", "thought_level",
+		{"agy", "antigravity", "no_effort_model", "gemini-4-carbon", "thought_level",
 			[]string{"gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator", "gemini-pro-orchestrator-argon", "claude-opus-5-5", "claude-sonnet-5-5"},
 			[]string{"low", "medium", "high", "xhigh"}},
 		{"grok", "grok", "grok_switch", "grok-4.7-build-fast", "reasoning_effort",
 			[]string{"grok-4.7", "grok-4.7-build-fast", "grok-4.6", "grok-4.5"}, []string{"xhigh", "high", "medium", "low"}},
-		{"deepseek", "deepseek-harness", "dsh_switch", pro, "reasoning_effort",
+		{"deepseek", "deepseek-harness", "dsh_shape", pro, "reasoning_effort",
 			[]string{flash, `["deepseek-official","deepseek-flash"]`, pro}, []string{"off", "low", "high", "max"}},
 	} {
 		t.Run(tc.agent, func(t *testing.T) {
+			deepseek := tc.mode == "dsh_shape"
+			if deepseek && runtime.GOOS == "windows" {
+				t.Skip("the managed fixture uses a POSIX launcher")
+			}
 			dir := t.TempDir()
 			trace := filepath.Join(dir, "trace.jsonl")
 			t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(dir, "daemon.env"))
 			t.Setenv("KITE_ACP_FAKE_ENTRY", "main")
 			t.Setenv("KITE_ACP_FAKE_MODE", tc.mode)
 			t.Setenv("KITE_ACP_FAKE_TRACE", trace)
-			if tc.agent == "deepseek" {
-				t.Setenv(dshBinEnv, self)
+			if deepseek {
+				script := filepath.Join(dir, "dsh")
+				body := fmt.Sprintf("#!/bin/sh\nexport KITE_ACP_FAKE_ENTRY=main KITE_ACP_FAKE_MODE=dsh_shape KITE_ACP_FAKE_TRACE=%q\nexec %q \"$@\"\n", trace, self)
+				if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv(dshBinEnv, script)
 				dshManagerMu.Lock()
 				previous := dshManagerInst
 				dshManagerInst = newManagedDSHManager(filepath.Join(dir, "agents", "dsh"), agents.Lock{})
@@ -675,7 +714,15 @@ func TestACPSessionSwitchesMidConversation(t *testing.T) {
 				}
 			}, nil, zap.NewNop())
 			t.Cleanup(p.CloseAll)
-			sid, err := p.StartAgent(wire.SessionStart{Agent: tc.agent, Workspace: dir, Transport: wire.SessionTransportACP, RunID: "start", KeySource: wire.AgentKeySourceLocal})
+			sid := "s_dsh_switch_fixture"
+			var err error
+			if deepseek {
+				meta := sessionMeta{agent: tc.agent, vendor: tc.vendor, workspace: dir, transport: wire.SessionTransportACP,
+					lifecycleRunID: "start", keyPlan: runtimePlan(wire.AgentKeySourceLocal, nil)}
+				err = p.spawnACPSession(sid, cfg.AgentSpecFor(tc.vendor), meta, false, true)
+			} else {
+				sid, err = p.StartAgent(wire.SessionStart{Agent: tc.agent, Workspace: dir, Transport: wire.SessionTransportACP, RunID: "start"})
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -704,6 +751,9 @@ func TestACPSessionSwitchesMidConversation(t *testing.T) {
 			if !slices.Equal(values(choices.Models), tc.models) || !slices.Equal(values(choices.Efforts), tc.efforts) {
 				t.Fatalf("ACP choices differ from recorded native choices: %+v", choices)
 			}
+			if deepseek && choices.Models[0].Group != "deepseek-official" {
+				t.Fatalf("model group must come from the native model pair: %+v", choices.Models[0])
+			}
 			switchTo := func(id, model, effort string) wire.SessionSwitchResult {
 				return p.SwitchModel(wire.SessionSwitchModel{SessionID: sid, RequestID: id, Model: model, Effort: effort})
 			}
@@ -718,7 +768,11 @@ func TestACPSessionSwitchesMidConversation(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("missing model switch readback")
 			}
-			if got := switchTo("effort", "", "low"); got.Outcome != wire.SwitchOutcomeApplied || got.Effort != "low" {
+			selectedEffort := "low"
+			if tc.agent == "grok" {
+				selectedEffort = "medium"
+			}
+			if got := switchTo("effort", "", selectedEffort); got.Outcome != wire.SwitchOutcomeApplied || got.Effort != selectedEffort || got.Model != tc.target {
 				t.Fatalf("effort switch = %+v", got)
 			}
 			if got := switchTo("outside", "missing", ""); got.Outcome != wire.SwitchOutcomeNotApplied || got.Reason != wire.SwitchReasonModelNotListed {
@@ -740,57 +794,112 @@ func TestACPSessionSwitchesMidConversation(t *testing.T) {
 						calls = append(calls, call.Params.ConfigID+"="+call.Params.Value)
 					}
 				}
-				if !slices.Equal(calls, []string{"model=" + tc.target, tc.effortID + "=low"}) {
+				if !slices.Equal(calls, []string{"model=" + tc.target, tc.effortID + "=" + selectedEffort}) {
 					t.Fatalf("set_config_option calls = %v", calls)
 				}
 			}
 			checkTrace()
 			s := p.acpSessionFor(sid)
-			if tc.agent == "deepseek" {
-				s.mu.Lock()
-				s.state = dshStarting
-				s.mu.Unlock()
-				got := switchTo("not-ready", "", "high")
-				s.mu.Lock()
-				s.state = dshIdle
-				s.mu.Unlock()
-				if got.Outcome != wire.SwitchOutcomeNotApplied || got.Reason != wire.SwitchReasonSessionBusy {
-					t.Fatalf("starting ACP switch = %+v", got)
-				}
+			s.mu.Lock()
+			s.state = dshStarting
+			s.mu.Unlock()
+			got := switchTo("not-ready", tc.target, "high")
+			s.mu.Lock()
+			s.state = dshIdle
+			s.mu.Unlock()
+			if got.Outcome != wire.SwitchOutcomeNotApplied || got.Reason != wire.SwitchReasonSessionBusy {
+				t.Fatalf("starting ACP switch = %+v", got)
 			}
-			if err := s.Close(); err != nil {
-				t.Fatal(err)
-			}
-			eventuallyWithin(t, 5*time.Second, "ACP process retired", func() bool { return p.acpSessionFor(sid) == nil })
-			if err := os.WriteFile(trace, nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if tc.agent == "deepseek" {
-				t.Setenv("KITE_ACP_FAKE_REFUSE_SET", "1")
-				if err := p.ResumeSession(wire.SessionResume{SessionID: sid, RunID: "refused-resume", KeySource: wire.AgentKeySourceLocal}); err != nil {
-					t.Fatal(err)
-				}
-				failed := getStart()
-				if failed.Model != flash || !slices.Contains(failed.UnappliedDetails, wire.UnappliedDetail{Code: "model", Reason: "not_confirmed"}) {
-					t.Fatalf("refused reapply was not reflected in session.started: %+v", failed)
-				}
+			resume := func(run, refuse string) wire.SessionStarted {
+				t.Helper()
 				if err := p.acpSessionFor(sid).Close(); err != nil {
 					t.Fatal(err)
 				}
 				eventuallyWithin(t, 5*time.Second, "ACP process retired", func() bool { return p.acpSessionFor(sid) == nil })
-				t.Setenv("KITE_ACP_FAKE_REFUSE_SET", "")
+				t.Setenv("KITE_ACP_FAKE_REFUSE_SET", refuse)
 				if err := os.WriteFile(trace, nil, 0o600); err != nil {
 					t.Fatal(err)
 				}
+				if err := p.ResumeSession(wire.SessionResume{SessionID: sid, RunID: run, KeySource: wire.AgentKeySourceLocal}); err != nil {
+					t.Fatal(err)
+				}
+				return getStart()
 			}
-			if err := p.ResumeSession(wire.SessionResume{SessionID: sid, RunID: "resume", KeySource: wire.AgentKeySourceLocal}); err != nil {
-				t.Fatal(err)
+			refusals := []string{tc.effortID}
+			if deepseek {
+				refusals = append(refusals, "model")
 			}
-			start := getStart()
-			if start.RuntimeOptions == nil || start.RuntimeOptions.Model != tc.target || start.RuntimeOptions.Effort != "low" {
+			for _, refuse := range refusals {
+				failed := resume("refused-"+refuse, refuse)
+				code := "effort"
+				if refuse == "model" {
+					code = "model"
+				}
+				if !slices.Contains(failed.UnappliedDetails, wire.UnappliedDetail{Code: code, Reason: "not_confirmed"}) {
+					t.Fatalf("refused reapply was not reflected in session.started: %+v", failed)
+				}
+				st, err := loadDSHState(p.deliveryDir(sid))
+				if err != nil || st.SelectedModel != tc.target || st.SelectedEffort != selectedEffort {
+					t.Fatalf("refused reapply changed durable selection: %+v, %v", st, err)
+				}
+			}
+			start := resume("resume", "")
+			if start.RuntimeOptions == nil || start.RuntimeOptions.Model != tc.target || start.RuntimeOptions.Effort != selectedEffort {
 				t.Fatalf("resume did not restore model and effort: %+v", start.RuntimeOptions)
 			}
 			checkTrace()
+			if deepseek {
+				s := p.acpSessionFor(sid)
+				s.mu.Lock()
+				s.selectedModel, s.selectedEffort = "", ""
+				s.saveStateLocked()
+				s.mu.Unlock()
+				if old := resume("legacy-resume", ""); old.Model != pro {
+					t.Fatalf("legacy state with only Model restored %q, want %q", old.Model, pro)
+				}
+			}
+			if tc.mode == "no_effort_model" {
+				const noEffort, delayed = "gemini-4-hydrogen", "gemini-pro-orchestrator-neon"
+				if got := switchTo("refused", "gemini-pro-orchestrator-argon", ""); got.Outcome != wire.SwitchOutcomeNotApplied || got.Reason != wire.SwitchReasonNotApplied {
+					t.Fatalf("native rejection = %+v", got)
+				}
+				if got := switchTo("no-effort", noEffort, ""); got.Outcome != wire.SwitchOutcomeApplied || got.Effort != "" {
+					t.Fatalf("model without depth = %+v", got)
+				}
+				findUpdate := func(match func(wire.RuntimeOptions) bool) {
+					t.Helper()
+					timeout := time.After(5 * time.Second)
+					for {
+						select {
+						case update := <-updates:
+							if match(update.Options) {
+								return
+							}
+						case <-timeout:
+							t.Fatal("missing ACP readback frame")
+						}
+					}
+				}
+				findUpdate(func(o wire.RuntimeOptions) bool {
+					return o.Model == noEffort && o.ClearEffort && o.Choices != nil && len(o.Choices.Efforts) == 0
+				})
+				if got := switchTo("late-echo", delayed, ""); got.Outcome != wire.SwitchOutcomeUnconfirmed {
+					t.Fatalf("mismatched readback must be unconfirmed: %+v", got)
+				}
+				peer := p.acpSessionFor(sid).peer
+				if err := peer.Call(t.Context(), "fixture/late_echo", nil, nil); err != nil {
+					t.Fatal(err)
+				}
+				findUpdate(func(o wire.RuntimeOptions) bool { return o.Model == delayed })
+				st, err := loadDSHState(p.deliveryDir(sid))
+				if err != nil || st.SelectedModel != delayed || st.SelectedEffort != "" {
+					t.Fatalf("late echo did not persist the selection: %+v, %v", st, err)
+				}
+				if err := peer.Call(t.Context(), "fixture/choices_only", nil, nil); err != nil {
+					t.Fatal(err)
+				}
+				findUpdate(func(o wire.RuntimeOptions) bool { return o.Choices != nil && len(o.Choices.Models) == 2 })
+			}
 		})
 	}
 }
