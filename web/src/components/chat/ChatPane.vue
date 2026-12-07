@@ -48,7 +48,6 @@ import { deliveryUi, isInNativeQueue, type DeliveryRecord } from '../../util/del
 import { FILE_REF_MIME, fileRefPath, parseFileRef } from '../../util/fileRefText'
 import { vendorModelLabel } from '../../util/format'
 import { snapshotText } from '../../util/modelSnapshot'
-import { useModelLabels } from '../../composables/useModelLabels'
 import { CONV_FEATURE_COMMAND_V1, CONV_FEATURE_SHELL_V1, CONV_FEATURE_SLASH_V1, DELIVER_REASON_WAITING_TOOL, STAGED_MAX } from '../../wire/events'
 import { useMentionMachines } from '../../composables/useMentionMachines'
 import { expandWireText, toWireText, wireToDisplay, type MentionRef } from './mention/mentionText'
@@ -294,8 +293,8 @@ const agentName = computed(() => vendorModelLabel(props.session.vendor).replace(
 
 // 当前在用的模型与深度：创建时写死的快照，只认会话上的 runtimeOptions（启动值与每一次切换回显落在这里，relay 是唯一真相）。
 // 不再拿会话上回报的 model / effort 兜底，也不看最近一轮记录里自报的：读不到就写「模型未知」并带原因，按钮不留空白。
-const { labelsFor } = useModelLabels()
-const sessionModelLabels = computed(() => labelsFor(props.session.machineId, props.session.agent))
+// 名字表与换模型小卡同一份（就绪清单的名字，会话自报的 choices 名字优先），按钮、时间线与小卡写法一致。
+const sessionModelLabels = computed(() => sw.modelLabels.value)
 const modelSnap = computed(() => snapshotText(props.session, sessionModelLabels.value))
 const modelLabel = computed(() => modelSnap.value.label)
 

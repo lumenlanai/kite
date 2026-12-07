@@ -14,6 +14,8 @@ import { config } from '../../api/config'
 import { convKey, useConvStore } from '../../stores/conv'
 import { useFleetStore } from '../../stores/fleet'
 import { useAuthStore } from '../../stores/auth'
+import { useAgentReadinessStore } from '../../stores/agentReadiness'
+import type { AgentReadiness } from '../../wire/events'
 import type { Machine, Session } from '../../wire/view'
 import ChatPane from './ChatPane.vue'
 import ConfirmDialog from '../ConfirmDialog.vue'
@@ -218,10 +220,14 @@ it('带 choices 的对话，小卡清单来自对话自报的取值（DeepSeek �
   await remount(acp({ agent: 'deepseek', vendor: 'deepseek-harness', runtimeOptions: runtimeOptions({ models: [{ value: 'm1', group: 'A' }, { value: 'm2', group: 'B' }], efforts: [{ value: 'high' }] }) }))
   expect(pop().querySelectorAll('[data-testid="model-pick-group"]')).toHaveLength(2)
   expect(modelGets).toBe(0)
-  // agy：平铺，显示对端给的名字，选另一个模型只提交模型。
+  // agy：平铺，显示对端给的名字，选另一个模型只提交模型；输入框按钮与小卡同名，不用就绪清单里的写法。
+  useAgentReadinessStore().results[`${session.machineId}\nagy`] = { version: 1, checkId: 'c1', machineId: session.machineId, agent: 'agy', checkedAt: 1, expiresAt: Number.MAX_SAFE_INTEGER, ready: true, items: [], catalog: { digest: 'd', default: { model: 'm1', effort: 'high' }, models: [{ id: 'm1', label: 'Catalog M1' }] } } as unknown as AgentReadiness
   await remount(acp({ agent: 'agy', vendor: 'antigravity', runtimeOptions: runtimeOptions({ models: [{ value: 'm1', label: 'Gemini 4 Carbon' }, { value: 'm2', label: 'Gemini 4 Silicon' }], efforts: [{ value: 'low' }, { value: 'high' }] }) }))
   const rows = [...pop().querySelectorAll('[data-testid="switch-pop-model"]')]
   expect(rows.map((r) => r.textContent)).toEqual([expect.stringContaining('Gemini 4 Carbon'), expect.stringContaining('Gemini 4 Silicon')])
+  const button = pane!.get('[data-testid="chat-model"]').text()
+  expect(button).toContain('Gemini 4 Carbon')
+  expect(button).not.toContain('Catalog M1')
   expect(await switchBody(1)).toEqual({ model: 'm2', acknowledgeQualityImpact: true })
   // 没有 choices 的 acp 对话（团队 DeepSeek、旧接入程序）：照旧读机器清单，换模型时原深度不在档位里就落到最近的一档。
   await remount(acp({ runtimeOptions: { model: 'gpt-6.1-sol', effort: 'max' } }))
