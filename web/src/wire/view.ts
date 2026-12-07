@@ -342,6 +342,7 @@ export interface Session {
   // relay 每次会话态变更都 broadcastFleet（started/done/suspend 后均广播），故 fleet 既即时又重连安全；这两列早于 #212
   // 即存在于所有已部署 relay（不依赖 tui/kind 持久化的 0014 迁移）。
   suspendedAt?: string
+  archivedAt?: string // 结束后被收起归档的时刻（relay Session.ArchivedAt）：有值 = 不在左栏、只读，对话从归档记录读
   endedAt?: string // 真结束时间（relay Session.EndedAt，Done 时落）：有值 = 已结束只读；跨重连/relay 重启不丢
   // 可恢复（relay Session.Resumable，daemon 权威计算）：已结束会话是否可经 vendor 原生 resume
   // 真恢复上下文。仅 endedAt 有值时有意义——web 据此在「已结束（只读）」卡亮/灰「恢复会话」入口（红线 G1：

@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -268,11 +269,26 @@ func (a *App) phaseFrameVerdict(machineID, sessionID, runID string, typ wire.Typ
 
 // admitSessionStartedLocked runs with both the machine and session lifecycle locks held.
 func (a *App) admitSessionStartedLocked(machineID string, ev wire.SessionStarted, runID string) bool {
+	s, found := a.sessions.Get(ev.SessionID)
+	if !found {
+		archived, ok, err := a.sessions.GetArchived(context.Background(), ev.SessionID)
+		if err != nil {
+			a.log.Warn("relay: 无法核对重挂的对话是否已归档", zap.String("session", ev.SessionID), zap.Error(err))
+			return false
+		}
+		if ok {
+			if archived.MachineID == machineID {
+				a.log.Warn("relay: 已归档的对话又报了 session.started，下发 kill", zap.String("session", ev.SessionID), zap.String("machine", machineID))
+				a.killDaemonSession(machineID, ev.SessionID)
+			}
+			return false
+		}
+	}
 	reason := a.phaseFrameVerdict(machineID, ev.SessionID, runID, wire.TypeSessionStarted)
 	if reason != "" && reason != "ended" {
 		return false
 	}
-	if s, ok := a.sessions.Get(ev.SessionID); ok && a.endedLeftoverStarted(machineID, s) {
+	if found && a.endedLeftoverStarted(machineID, s) {
 		a.log.Warn("relay: 已结束且没有在途继续的会话又报了 session.started，下发 kill 清掉本机残留",
 			zap.String("machine", machineID), zap.String("session", ev.SessionID), zap.String("run", runID))
 		a.killDaemonSession(machineID, ev.SessionID)

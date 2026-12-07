@@ -24,6 +24,7 @@ type trashStore struct {
 	startExtraJobs    func(context.Context)
 	externalRefs      func(context.Context, string, []storageSelection) (map[string][]storageFileRef, bool)
 	cleanupCursors    map[string]storageCleanupCursor
+	onArchivePurged   func(sessionID string)
 }
 
 func (p *trashStore) expiryTables() []string {

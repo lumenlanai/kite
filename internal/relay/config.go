@@ -299,6 +299,8 @@ type Config struct {
 	// HistoryBackfillEnable 是否让旧归档补算会话记录（默认 true）；
 	// KITE_RELAY_HISTORY_BACKFILL=0 可关。关掉只停后台补算，不影响新记录。
 	HistoryBackfillEnable bool
+	// ArchivedSessionBackfillTasks names the actions eligible for archived session row backfill.
+	ArchivedSessionBackfillTasks []string
 	// SessionArchiveLocalDir 本地文件后端目录：未配 OSS 凭据时落本地，供全链路自验（AC-4/AC-7）。
 	// 空 + 无 OSS 凭据 → Noop 后端（链路通但不持久）。OSS 凭据齐全时优先 OSS、忽略本字段。
 	SessionArchiveLocalDir string
@@ -628,6 +630,8 @@ func LoadConfig(edition ext.Edition) (*Config, error) {
 		OSSAccessKeyID:         strings.TrimSpace(env("LUMENLAN_OSS_ACCESS_KEY_ID", "")),
 		OSSAccessSecret:        strings.TrimSpace(env("LUMENLAN_OSS_ACCESS_KEY_SECRET", "")),
 		OSSCustomDomain:        strings.TrimSpace(env("LUMENLAN_OSS_CUSTOM_DOMAIN", "")),
+
+		ArchivedSessionBackfillTasks: splitCSV(env("KITE_RELAY_ARCHIVED_SESSION_BACKFILL_TASKS", "")),
 
 		SessionStartPerMinute: envInt("KITE_RELAY_SESSION_START_PER_MINUTE", sessionStartPerMinuteDefault),
 

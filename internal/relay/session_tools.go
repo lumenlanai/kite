@@ -188,15 +188,31 @@ func (a *App) sessionToolRead(ctx context.Context, owner, method string, raw jso
 			}
 			list = onMachine
 		}
-		sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
 		limit := p.Limit
 		if limit == 0 || limit > 100 {
 			limit = 100
 		}
+		source := "relay_session_store"
+		if p.ActionID != "" && a.archivedSessionVisibleTo(ctx, owner, Session{TaskID: p.ActionID}) {
+			archived, err := a.archivedSessionPage(ctx, p, limit+1)
+			if err != nil {
+				return nil, errors.New(wire.HistoryErrUnavailable)
+			}
+			if len(archived) > 0 {
+				list = append(list, archived...)
+				source = "relay_session_store+archived"
+			}
+		}
+		sort.Slice(list, func(i, j int) bool {
+			if list[i].ID == list[j].ID {
+				return list[i].ArchivedAt != nil && list[j].ArchivedAt == nil
+			}
+			return list[i].ID < list[j].ID
+		})
 		out := []Session{}
 		next := ""
 		for _, s := range list {
-			if s.ID <= p.After {
+			if s.ID <= p.After || len(out) > 0 && out[len(out)-1].ID == s.ID {
 				continue
 			}
 			if len(out) == limit {
@@ -207,6 +223,9 @@ func (a *App) sessionToolRead(ctx context.Context, owner, method string, raw jso
 		}
 		views := a.sessionToolViews(owner, out)
 		for i := range views {
+			if out[i].ArchivedAt != nil {
+				continue
+			}
 			r, err := a.modelStopView(ctx, out[i])
 			if err != nil {
 				return nil, err
@@ -222,9 +241,17 @@ func (a *App) sessionToolRead(ctx context.Context, owner, method string, raw jso
 				views[i].ModelStop = stop
 			}
 		}
-		return map[string]any{"sessions": views, "nextCursor": next, "source": "relay_session_store"}, nil
+		return map[string]any{"sessions": views, "nextCursor": next, "source": source}, nil
 	}
 	s, ok := a.sessions.Get(p.SessionID)
+	if !ok && (method == sessiontools.Content || method == sessiontools.Get) {
+		if archived, visible := a.visibleArchivedSession(ctx, owner, p.SessionID); visible {
+			if method == sessiontools.Content {
+				return a.archivedSessionContent(ctx, owner, archived, p)
+			}
+			return a.archivedSessionGet(ctx, owner, archived), nil
+		}
+	}
 	if !ok || !a.sessionAccessibleTo(owner, p.SessionID) {
 		return nil, fmt.Errorf("not_found")
 	}

@@ -572,6 +572,13 @@ func (a *App) agentToolCall(ctx context.Context, c agentCredential, name string,
 	}
 	if name != sessiontools.List {
 		s, ok := a.sessions.Get(p.SessionID)
+		if !ok && (name == sessiontools.Get || name == sessiontools.Content) {
+			archived, visible := a.visibleArchivedSession(ctx, c.Owner, p.SessionID)
+			if !visible || (len(c.Machines) > 0 && !hasScope(c.Machines, archived.MachineID)) {
+				return nil, beforeToolEffect(errors.New("not_found"))
+			}
+			return a.sessionToolRead(ctx, c.Owner, name, raw)
+		}
 		if !ok || !a.agentMachineAllowed(c, s.MachineID) {
 			return nil, beforeToolEffect(errors.New("not_found"))
 		}

@@ -112,7 +112,7 @@ func TestRecordSnapshotWebSocketAfterSessionEnd(t *testing.T) {
 				}
 				if scenario == "neverArrived" {
 					read(wire.ConvSnapshotDeniedRecordFailed)
-					if code := a.deleteSessionAs(context.Background(), "u-record", "s-record", "source=task_end task=t1"); code != "" {
+					if code := a.archiveSessionAs(context.Background(), "u-record", "s-record", "source=task_end task=t1"); code != "" {
 						t.Fatal(code)
 					}
 					read(wire.ConvSnapshotDeniedRecordMissing)
@@ -122,7 +122,7 @@ func TestRecordSnapshotWebSocketAfterSessionEnd(t *testing.T) {
 					read(wire.ConvSnapshotDeniedRecordPending)
 				}
 				if scenario == "removedBeforeArchive" || scenario == "removedForeign" {
-					if code := a.deleteSessionAs(context.Background(), "u-record", "s-record", "source=task_end task=t1"); code != "" {
+					if code := a.archiveSessionAs(context.Background(), "u-record", "s-record", "source=task_end task=t1"); code != "" {
 						t.Fatal(code)
 					}
 				}

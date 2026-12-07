@@ -704,30 +704,20 @@ func (a *App) deleteSession(c *gin.Context) {
 func (a *App) deleteSessionAs(ctx context.Context, actor, sid, auditExtra string, web ...bool) string {
 	unlockLifecycle := a.lockSessionLifecycle(sid)
 	defer unlockLifecycle()
-	// 收窄到会话级 scope：grantee 只能删自己 grant 内会话（收窄更严，更安全）。
-	if !a.sessionMetadataWritable(actor, sid, len(web) != 0 && web[0]) {
-		return "not_found"
-	}
-	sess, hadSess := a.sessions.Get(sid)
-	if hadSess && sess.Running && sess.SuspendedAt == nil {
-		return "session_running"
-	}
-	// A resume command has already been accepted by the daemon path but its reliable
-	// session.started decision has not returned yet. Deleting now would erase the row,
-	// clear the marker and send session.forget while a native resume may still be about
-	// to cross the admission barrier. Keep the lifecycle/tombstone intact for retry.
-	if hadSess && a.resumeInflight != nil && a.resumeInflight.active(sid) {
-		return "session_resuming"
-	}
-	if hadSess && sess.EndedAt != nil {
-		fctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		err := a.finalizeAndConvergeEndedSessionLocked(fctx, sid, sess.Code, "", notifySessionOwner)
-		cancel()
-		if err != nil {
-			a.log.Warn("relay: 删除会话前旧 lifecycle 尚未完整收敛，拒绝删除",
-				zap.String("session", sid), zap.Error(err))
+	fromWeb := len(web) != 0 && web[0]
+	sess, found, code := a.prepareEndedSessionRemoval(ctx, actor, sid, fromWeb)
+	if !found && fromWeb {
+		if _, ok := a.visibleArchivedSession(ctx, actor, sid); !ok {
+			return "not_found"
+		}
+		if err := a.sessions.repo.DeleteSession(sid); err != nil {
 			return "lifecycle_converging"
 		}
+		a.audit.Log(AuditEntry{Kind: AuditSessionDelete, SessionID: sid, Actor: actor, Detail: strings.TrimSpace(auditExtra)})
+		return ""
+	}
+	if code != "" {
+		return code
 	}
 	deleted, deleteErr := a.sessions.DeleteEndedDurable(sid)
 	if deleteErr != nil {
@@ -736,17 +726,75 @@ func (a *App) deleteSessionAs(ctx context.Context, actor, sid, auditExtra string
 	if !deleted {
 		return "not_found"
 	}
+	a.finishSessionRemoval(actor, sess, auditExtra, AuditSessionDelete)
+	return ""
+}
+
+func (a *App) archiveSessionAs(ctx context.Context, actor, sid, auditExtra string) string {
+	unlockLifecycle := a.lockSessionLifecycle(sid)
+	defer unlockLifecycle()
+	sess, _, code := a.prepareEndedSessionRemoval(ctx, actor, sid, false)
+	if code != "" {
+		return code
+	}
+	if sess.EndedAt == nil {
+		return "session_running"
+	}
+	archived, err := a.sessions.ArchiveEndedDurable(sid)
+	if err != nil {
+		return "lifecycle_converging"
+	}
+	if !archived {
+		return "not_found"
+	}
+	a.finishSessionRemoval(actor, sess, auditExtra, AuditSessionArchive)
+	return ""
+}
+
+// prepareEndedSessionRemoval requires the caller to hold the session lifecycle lock.
+// found indicates a hot session exists even when the caller cannot access it.
+func (a *App) prepareEndedSessionRemoval(ctx context.Context, actor, sid string, web bool) (Session, bool, string) {
+	sess, found := a.sessions.Get(sid)
+	// 收窄到会话级 scope：grantee 只能删自己 grant 内会话（收窄更严，更安全）。
+	if !found || !a.sessionMetadataWritable(actor, sid, web) {
+		return Session{}, found, "not_found"
+	}
+	if sess.Running && sess.SuspendedAt == nil {
+		return Session{}, true, "session_running"
+	}
+	// A resume command has already been accepted by the daemon path but its reliable
+	// session.started decision has not returned yet. Deleting now would erase the row,
+	// clear the marker and send session.forget while a native resume may still be about
+	// to cross the admission barrier. Keep the lifecycle/tombstone intact for retry.
+	if a.resumeInflight != nil && a.resumeInflight.active(sid) {
+		return Session{}, true, "session_resuming"
+	}
+	if sess.EndedAt != nil {
+		fctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		err := a.finalizeAndConvergeEndedSessionLocked(fctx, sid, sess.Code, "", notifySessionOwner)
+		cancel()
+		if err != nil {
+			a.log.Warn("relay: 删除会话前旧 lifecycle 尚未完整收敛，拒绝删除",
+				zap.String("session", sid), zap.Error(err))
+			return Session{}, true, "lifecycle_converging"
+		}
+	}
+	return sess, true, ""
+}
+
+func (a *App) finishSessionRemoval(actor string, sess Session, auditExtra string, kind AuditKind) {
+	sid := sess.ID
 	a.deliveries.forgetMemorySession(sid)
 	a.noticeRefs.forgetMemorySession(sid)
 	a.resumeInflight.clear(sid)
 	a.forgetSessionTurnGenerations(sid)
 	a.sessionMenus.Delete(sid)
-	a.audit.Log(AuditEntry{Kind: AuditSessionDelete, SessionID: sid, Actor: actor, Detail: strings.TrimSpace(auditExtra)})
+	a.audit.Log(AuditEntry{Kind: kind, SessionID: sid, Actor: actor, Detail: strings.TrimSpace(auditExtra)})
 	// 删除通知 daemon 清本机 tui-sessions.json 续接记录（A① 承诺、#558 漏实现）：
 	// 被删会话不再可恢复、不再随 hello 上报、workspace/resumeKey 不滞留本机。仅目标机**在线**时下发（旧 daemon
 	// 收未知帧按 dispatch 无 default 分支静默忽略，零回归）；离线时**不下发、不补投**——LRU/记录龄兜底
 	// （daemon pruneEndedRecords）如实作为该窗口的唯一清除路（文档已同步更正措辞）。
-	if hadSess && sess.MachineID != "" {
+	if sess.MachineID != "" {
 		if m, ok := a.registry.Get(sess.MachineID); ok && m.Online {
 			if ff, err := wire.NewFrame(wire.TypeSessionForget, wire.SessionForget{SessionID: sid}); err == nil {
 				a.routeToDaemon(sess.MachineID, ff)
@@ -754,7 +802,6 @@ func (a *App) deleteSessionAs(ctx context.Context, actor, sid, auditExtra string
 		}
 	}
 	a.broadcastFleet()
-	return ""
 }
 
 func (a *App) getApprovals(c *gin.Context) {

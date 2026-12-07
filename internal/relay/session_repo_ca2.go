@@ -53,7 +53,7 @@ func (r *mysqlSessionRepo) saveEndedSessionCA2(ctx context.Context, s Session) e
 		if err := saveSessionUsing(ctx, tx, s); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE agent_tasks t SET ended_at=?,end_reason='sessions_ended',ended_by='system' WHERE t.id=(SELECT task_id FROM sessions WHERE id=?) AND t.main_session_id=? AND t.codename='' AND t.ended_at IS NULL AND NOT EXISTS(SELECT 1 FROM action_member_reservations ar WHERE ar.task_id=t.id AND ar.state='starting') AND (SELECT COUNT(*) FROM sessions ss WHERE ss.task_id=t.id)=1`, s.EndedAt, s.ID, s.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE agent_tasks t SET ended_at=?,end_reason='sessions_ended',ended_by='system' WHERE t.id=(SELECT task_id FROM sessions WHERE id=?) AND t.main_session_id=? AND t.codename='' AND t.ended_at IS NULL AND NOT EXISTS(SELECT 1 FROM action_member_reservations ar WHERE ar.task_id=t.id AND ar.state='starting') AND (SELECT COUNT(*) FROM sessions ss WHERE ss.task_id=t.id AND ss.archived_at IS NULL)=1`, s.EndedAt, s.ID, s.ID); err != nil {
 			return err
 		}
 		return tx.Commit()
@@ -125,7 +125,7 @@ func (r *mysqlSessionRepo) saveSessionStartCA2(snap *Session, t *AgentTask) erro
 					if _, err := readTaskAnyFreshCA2(ctx, tx, snap.TaskID, " FOR UPDATE"); err != nil {
 						return err
 					}
-					if _, err := tx.ExecContext(ctx, `UPDATE agent_tasks SET ended_at=NULL,end_reason='',end_note='',ended_by='' WHERE id=? AND main_session_id=? AND codename='' AND end_reason='sessions_ended' AND (SELECT COUNT(*) FROM sessions ss WHERE ss.task_id=agent_tasks.id)=1`, snap.TaskID, snap.ID); err != nil {
+					if _, err := tx.ExecContext(ctx, `UPDATE agent_tasks SET ended_at=NULL,end_reason='',end_note='',ended_by='' WHERE id=? AND main_session_id=? AND codename='' AND end_reason='sessions_ended' AND (SELECT COUNT(*) FROM sessions ss WHERE ss.task_id=agent_tasks.id AND ss.archived_at IS NULL)=1`, snap.TaskID, snap.ID); err != nil {
 						return err
 					}
 				}

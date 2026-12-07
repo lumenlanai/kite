@@ -61,7 +61,7 @@ var (
 
 // taskEndSpec 是一次结束要做的事。
 //
-// Close（沿用旧字段名）：结束后要收起的对话——在跑的先关闭，再从会话列表移除；不在跑的直接移除。
+// Close（沿用旧字段名）：结束后要收起的对话——在跑的先关闭再归档；已结束的直接归档。
 // 不在其中的对话保留：解除归属，继续存在。
 type taskEndSpec struct {
 	// 强制结束：只有网页上本人的确认票能带上；MCP 从不解析它（智能体要强制结束只能请本人在卡上选）。
@@ -70,7 +70,7 @@ type taskEndSpec struct {
 	Reason  string `json:"reason"`
 	Note    string `json:"note,omitempty"`
 	Summary string `json:"summary,omitempty"` // 主对话写的收尾记录；空 = 不写
-	// Close（沿用旧字段名）：结束后要收起的对话——在跑的先关闭，再从会话列表移除；不在跑的直接移除。
+	// Close（沿用旧字段名）：结束后要收起的对话——在跑的先关闭再归档；已结束的直接归档。
 	// 不在其中的对话保留：解除归属，继续存在。
 	Close   []string `json:"close,omitempty"`
 	By      string   `json:"by"` // user / agent
@@ -225,6 +225,14 @@ func (a *App) memberSnapshot(t AgentTask, s Session, now time.Time) AgentTaskMem
 // noteTaskSessionRemoved 是 SessionStore 的删除钩子：会话属于某条陪同行动时，删之前把它的快照写进记录。
 // 写失败拒绝删除并允许重试，不能以丢失行动历史为代价完成删除。
 func (a *App) noteTaskSessionRemoved(s Session) error {
+	return a.noteTaskSessionTakenOffList(s)
+}
+
+func (a *App) noteTaskSessionArchived(s Session) error {
+	return a.noteTaskSessionTakenOffList(s)
+}
+
+func (a *App) noteTaskSessionTakenOffList(s Session) error {
 	if s.TaskID == "" {
 		return nil
 	}
@@ -262,7 +270,7 @@ func (a *App) noteTaskSessionRemoved(s Session) error {
 		m.EndedAt = &now
 	}
 	if err := a.tasks.SaveMember(ctx, m); err != nil {
-		a.log.Warn("relay: 会话移除前写行动记录快照失败", zap.String("task", t.ID), zap.String("session", s.ID), zap.Error(err))
+		a.log.Warn("relay: 会话收起前写行动记录快照失败", zap.String("task", t.ID), zap.String("session", s.ID), zap.Error(err))
 		return err
 	}
 	return nil
@@ -898,7 +906,7 @@ func (a *App) performTaskEnd(ctx context.Context, owner string, spec taskEndSpec
 			}
 		}
 	}
-	// 选定要收起的对话：在跑的先关闭，停下之后与不在跑的一样从会话列表移除。行动记录、成员快照与归档都留着。
+	// 选定要收起的对话：在跑的先关闭，停下后归档。行动记录、成员快照与对话记录都保留。
 	closingRunning := []string{}
 	waitingOnline := []string{}
 	waits := currentTaskTidyWaits()
@@ -913,7 +921,7 @@ func (a *App) performTaskEnd(ctx context.Context, owner string, spec taskEndSpec
 		}
 		var hold func()
 		if id == spec.Caller {
-			// 主对话自己结束行动并关掉自己：等它这一轮回复完（结果回到它、它把话说完）再关、再移除。
+			// 主对话自己结束行动并关掉自己：等它这一轮回复完（结果回到它、它把话说完）再关闭并归档。
 			hold = a.holdForOwnTurnEnd(id, waits)
 		}
 		go a.tidyTaskMember(owner, spec.Caller, t.ID, id, hold, waits, false)
@@ -1291,9 +1299,9 @@ func (a *App) agentEndActionTool(ctx context.Context, c agentCredential, raw jso
 		Running     bool   `json:"running"`
 		// State：running 在跑 / closed 已关闭 / resumable 已关闭但还能继续（收起后不能再继续）/ offline 机器离线。
 		State string `json:"state"`
-		// Effect：close_and_remove 先关闭再从会话列表移除（在跑的）/ remove 直接从会话列表移除（不在跑的）/
-		// close_and_remove_when_online 机器离线，等它重新上线后再先关闭再移除 / keep 保留。
-		// 移除只收起会话列表里的这一项；行动记录与会话归档照常保留；被移除的对话不能再恢复。
+		// Effect：close_and_archive 先关闭再归档（在跑的）/ archive 直接归档（已结束的）/
+		// close_and_archive_when_online 机器离线，等它重新上线后再关闭并归档 / keep 保留。
+		// 归档后不能再继续，对话记录保留。
 		Effect string `json:"effect"`
 	}
 	sessions := []line{}
@@ -1308,12 +1316,12 @@ func (a *App) agentEndActionTool(ctx context.Context, c agentCredential, raw jso
 		}
 		effect := "keep"
 		if closeSet[m.SessionID] {
-			effect = "remove"
+			effect = "archive"
 			switch a.taskMemberState(m) {
 			case "running":
-				effect = "close_and_remove"
+				effect = "close_and_archive"
 			case "offline":
-				effect = "close_and_remove_when_online"
+				effect = "close_and_archive_when_online"
 			}
 		}
 		row := line{SessionID: m.SessionID, Role: m.Role, Label: label, MachineName: m.MachineName, Agent: m.Agent, Running: m.Running, State: a.taskMemberState(m), Effect: effect}
