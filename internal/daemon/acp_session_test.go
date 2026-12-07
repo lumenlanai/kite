@@ -22,7 +22,7 @@ import (
 
 	"github.com/lumenlanai/kite/internal/acp"
 	"github.com/lumenlanai/kite/internal/daemon/adapter"
-	"github.com/lumenlanai/kite/kit/agents"
+	"github.com/lumenlanai/kite/lib/agents"
 	"github.com/lumenlanai/kite/wire"
 )
 
