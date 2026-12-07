@@ -3,7 +3,7 @@
 // 水位分档仍以 @/util/quotaLevel 为唯一口径。
 import { t } from '../i18n'
 import { quotaLevel, type QuotaLevel } from './quotaLevel'
-import type { AgentQuotaBalance, AgentQuotaBucket, AgentQuotaWindow } from '../wire/events'
+import type { AgentQuotaBalance, AgentQuotaBucket, AgentQuotaResponse, AgentQuotaWindow } from '../wire/events'
 
 export interface QuotaWindowView {
   key: string
@@ -113,6 +113,11 @@ export function sortQuotaByUrgency(views: QuotaWindowView[]): QuotaWindowView[] 
 
 export function primaryQuotaWindow(views: QuotaWindowView[]): QuotaWindowView | null {
   return sortQuotaByUrgency(views)[0] ?? null
+}
+
+/** 这份回包有没有读数：额度桶或账户余额任一非空（凡判「有没有读数」都用它）。 */
+export function hasQuotaReading(r: Pick<AgentQuotaResponse, 'buckets' | 'balances'> | null | undefined): boolean {
+  return !!r && (r.buckets !== undefined || !!r.balances?.length)
 }
 
 /** 账户余额的写法：按币种带符号（¥12.34）；金额是十进制字符串原值，小数位不丢；认不出的币种退回「币种 金额」。 */

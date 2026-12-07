@@ -112,7 +112,6 @@ export function useSessionSwitch(
   // ACP 会话（agy、grok、DeepSeek 的结构化对话）的模型与深度只认这个会话自己回显的 choices；
   // 没带 choices 的会话（旧版接入程序、PTY）：DeepSeek 认就绪检查给的清单（该入口检查过才有），别的家照旧用服务端的清单。
   const choices = computed(() => session.value.runtimeOptions?.choices)
-  const acpSession = computed(() => session.value.transport === 'acp')
   const readinessStore = useAgentReadinessStore()
   const readinessCatalog = computed(() => readinessStore.of(session.value.machineId, session.value.agent)?.catalog ?? null)
   const modelLabels = computed<Record<string, string>>(() => ({ ...Object.fromEntries((readinessCatalog.value?.models ?? []).map((m) => [m.id, m.label])), ...choiceLabels(choices.value) }))
@@ -121,10 +120,10 @@ export function useSessionSwitch(
   const shownModel = computed(() => pending.value?.target.model ?? current.value.model ?? '')
   const shownEffort = computed(() => pending.value?.target.effort ?? current.value.effort ?? '')
   const baseEfforts = computed(() => (choices.value ? (choices.value.efforts ?? []).map((e) => e.value) : effortChoicesFor(runOptions.value.efforts, session.value.machineId, session.value.agent)))
-  // ACP 会话换模型时只带模型：别的模型的档位换过去才知道，所以模型在换的时候深度区置灰，换好再调。
-  const effortNote = computed(() => (acpSession.value && pending.value?.target.model && pending.value.target.model !== current.value.model ? words.value.effortAfterModel : ''))
-  const efforts = computed(() => (effortNote.value ? [] : effortChoicesForModel(row.value, baseEfforts.value, shownModel.value)))
-  const effortFixed = computed(() => !effortNote.value && baseEfforts.value.length > 0 && efforts.value.length === 0)
+  // 带 choices 的会话换模型时只带模型：别的模型的档位换过去才知道，所以模型在换的时候深度区置灰，换好再调。
+  const effortPendingModel = computed(() => !!choices.value && !!pending.value?.target.model && pending.value.target.model !== current.value.model)
+  const efforts = computed(() => (effortPendingModel.value ? [] : effortChoicesForModel(row.value, baseEfforts.value, shownModel.value)))
+  const effortFixed = computed(() => !effortPendingModel.value && baseEfforts.value.length > 0 && efforts.value.length === 0)
   // 这一家此刻换不了模型的原因（DeepSeek）：小卡换成一句原因，不画空清单和滑块。
   const blocked = computed<'' | DshBlock>(() => dshBlockOf(row.value) ?? '')
   const models = computed(() => {
@@ -181,8 +180,8 @@ export function useSessionSwitch(
     const c = confirm.value
     confirm.value = null
     if (!c) return
-    // ACP 会话只带模型：新模型的档位换过去才知道，换完按新模型给出的档位再调。
-    if (acpSession.value) return void submit({ model: c.model })
+    // 会话带 choices（ACP 对话自报可选值）时只带模型：新模型的档位换过去才知道，换完按新模型给出的档位再调。
+    if (choices.value) return void submit({ model: c.model })
     // 原档位不在新模型的清单里：落到新模型有的、不高于原档的最高一档（与新建会话同一条规则）；新模型不能调深度就不带深度。
     const next = effortChoicesForModel(row.value, baseEfforts.value, c.model)
     const fit = fitEffort(shownEffort.value, next)
@@ -297,7 +296,7 @@ export function useSessionSwitch(
   return {
     words, entry, entryTitle, applying,
     popOpen, anchor, confirm, confirmTitle, confirmLines,
-    shownModel, shownEffort, models, groups, modelLabels, efforts, effortFixed, effortNote, blocked, optionsState, failText, reread,
+    shownModel, shownEffort, models, groups, modelLabels, efforts, effortFixed, effortPendingModel, blocked, optionsState, failText, reread,
     strip, result,
     open, chooseModel, chooseEffort, onConfirm, cancelConfirm, undo, retry, dismiss,
   }

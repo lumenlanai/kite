@@ -483,6 +483,8 @@ export interface RuntimeChoice {
   value: string
   /** 对端给的名字；缺省时界面退回原值的通用写法。 */
   label?: string
+  /** 只模型用：所属厂商（DeepSeek 的两层清单）；缺省 = 平铺。 */
+  group?: string
 }
 export interface RuntimeChoices {
   models: RuntimeChoice[]
