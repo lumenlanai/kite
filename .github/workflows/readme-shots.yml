@@ -1,0 +1,130 @@
+name: readme-shots
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenes:
+        description: 'Comma-separated scene ids, or all'
+        required: false
+        default: 'all'
+        type: string
+      dry_run:
+        description: Generate and check screenshots without pushing
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: 'readme-shots-${{ github.ref }}'
+  cancel-in-progress: false
+
+jobs:
+  shots:
+    if: startsWith(github.ref, 'refs/heads/task/')
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      PW_VERSION: '1.61.0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Validate scene list
+        env:
+          SCENES: ${{ inputs.scenes }}
+        run: |
+          [[ "$SCENES" =~ ^(all|[a-z]+(,[a-z]+)*)$ ]] || { echo "invalid scene list"; exit 1; }
+          python3 -I - <<'PY'
+          import json, os
+          ids = {s["id"] for s in json.load(open(".github/readme/scenes.json", encoding="utf-8"))["shots"]}
+          want = os.environ["SCENES"]
+          unknown = [] if want == "all" else [n for n in want.split(",") if n not in ids]
+          if unknown:
+              raise SystemExit("unknown scene id: " + ", ".join(unknown))
+          PY
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+        with:
+          version: '9.15.0'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install Chromium and fonts
+        run: |
+          pw="$RUNNER_TEMP/playwright"
+          mkdir -p "$pw"
+          printf '{"private":true}\n' > "$pw/package.json"
+          pnpm --dir "$pw" add --save-exact "playwright@$PW_VERSION"
+          pnpm --dir "$pw" exec playwright install --with-deps chromium
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          fc-match "Noto Sans CJK SC" | grep -q NotoSansCJK
+          echo "PLAYWRIGHT_CORE_MODULE=$pw/node_modules/playwright/index.mjs" >> "$GITHUB_ENV"
+
+      - name: Install web dependencies
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+
+      - name: Prepare scratch directories
+        run: mkdir -p "$RUNNER_TEMP/readme-shots/raw" "$RUNNER_TEMP/readme-shots/out" "$RUNNER_TEMP/readme-shots/text"
+
+      - name: Shoot
+        working-directory: web
+        env:
+          SCENES: ${{ inputs.scenes }}
+        run: |
+          VITE_KITE_MOCK=1 pnpm dev --host 127.0.0.1 --port 5761 --strictPort > "$RUNNER_TEMP/vite.log" 2>&1 &
+          vite_pid=$!
+          trap 'kill "$vite_pid" 2>/dev/null || true' EXIT
+          ready=0
+          for _ in $(seq 1 90); do
+            if (exec 3<>/dev/tcp/127.0.0.1/5761) 2>/dev/null; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [[ "$ready" != 1 ]]; then
+            cat "$RUNNER_TEMP/vite.log"
+            exit 1
+          fi
+          export BASE_URL=http://127.0.0.1:5761
+          node "$GITHUB_WORKSPACE/.github/readme/shoot.mjs" \
+            --scenes "$SCENES" --scene-file "$GITHUB_WORKSPACE/.github/readme/scenes.json" \
+            --compose "$GITHUB_WORKSPACE/.github/readme/compose.html" --out "$RUNNER_TEMP/readme-shots"
+
+      - name: Text gate
+        run: python3 -I .github/readme/check_text.py "$RUNNER_TEMP/readme-shots/text"
+
+      - name: Size and weight gate
+        run: |
+          python3 -I .github/readme/check_text.py --images "$RUNNER_TEMP/readme-shots/out"
+          mkdir -p .github/readme/img
+          cp "$RUNNER_TEMP/readme-shots/out"/*.png .github/readme/img/
+
+      - name: Commit and push screenshots
+        if: ${{ !inputs.dry_run }}
+        env:
+          TOKEN: ${{ github.token }}
+          SCENES: ${{ inputs.scenes }}
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/task/* && "$GITHUB_REF" != refs/heads/main ]] || exit 1
+          git add .github/readme/img/
+          if git diff --cached --quiet; then echo "no changes"; exit 0; fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -q -m 'docs(readme): refresh screenshots' -m "Source commit: $GITHUB_SHA
+          Playwright: $PW_VERSION
+          Scenes: $SCENES"
+          git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)" push origin "HEAD:$GITHUB_REF"
+
+      - name: Clean up scratch
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/readme-shots"

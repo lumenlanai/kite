@@ -1,0 +1,37 @@
+{
+  "source": "relay 推给网页连接的原样帧。来源：daemon 侧 TestClaudeFooterShellCount 用的同一份 Claude 终端样本（apps/kite-daemon/testdata/claude_shells/：Stop 钩子带 2 个 local_bash → idle-after-turn-2shells、busy-1shell、busy-noshell-after-bg-done 三张屏）经 daemon 真实上报路径产出 session.shells，再喂进 relay 的 handleDaemonFrame 录下发给网页的帧。录制提交 8690443e5（release/v0.30.0@756cf108c 上的一次性探针，探针不入库），执行器 @win-lab 2026-11-12。",
+  "frames": [
+    {
+      "type": "session.phase",
+      "payload": {
+        "backgroundShells": 2,
+        "sessionId": "s_yq2",
+        "runId": "032178f2-a8dd-4eb6-92b4-14bbb0f4c264",
+        "phase": "ready",
+        "waiting": false,
+        "at": 1794468452286
+      }
+    },
+    {
+      "type": "session.phase",
+      "payload": {
+        "backgroundShells": 1,
+        "sessionId": "s_yq2",
+        "runId": "032178f2-a8dd-4eb6-92b4-14bbb0f4c264",
+        "phase": "ready",
+        "waiting": false,
+        "at": 1794468452286
+      }
+    },
+    {
+      "type": "session.phase",
+      "payload": {
+        "sessionId": "s_yq2",
+        "runId": "032178f2-a8dd-4eb6-92b4-14bbb0f4c264",
+        "phase": "ready",
+        "waiting": false,
+        "at": 1794468452286
+      }
+    }
+  ]
+}

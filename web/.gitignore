@@ -1,0 +1,7 @@
+node_modules
+dist
+dist-perf
+dist-ssr
+*.local
+.vite
+*.tsbuildinfo

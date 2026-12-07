@@ -1,0 +1,58 @@
+{
+ "scene": "claude-subtask-stopped",
+ "source": "subtask/claude-stopped.jsonl",
+ "support": {
+  "vendor": "claude-code",
+  "version": "",
+  "supported": true
+ },
+ "items": [
+  {
+   "id": "s1:turn:5f9ff9e9-a494-476d-b802-59c481c91163",
+   "seq": 1,
+   "kind": "turn",
+   "at": 1792376062204,
+   "state": "done",
+   "startedAt": 1792376062204,
+   "endedAt": 1792376074341,
+   "durationMs": 59684,
+   "model": "claude-opus-5-5",
+   "effort": "high"
+  },
+  {
+   "id": "s1:toolu_943ff3450981ff49aca0aca7",
+   "seq": 2,
+   "kind": "action",
+   "turn": "s1:turn:5f9ff9e9-a494-476d-b802-59c481c91163",
+   "at": 1792376062204,
+   "state": "done",
+   "startedAt": 1792376062204,
+   "endedAt": 1792376067151,
+   "actionKind": "agent",
+   "subtask": {
+    "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "role": "Explore",
+    "state": "stopped",
+    "background": true,
+    "startedAt": 1792376062204,
+    "endedAt": 1792376350741,
+    "failure": "session_ended",
+    "model": "claude-opus-5-5"
+   },
+   "tool": "Agent",
+   "summary": {},
+   "result": {
+    "preview": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "bytes": 1052
+   }
+  },
+  {
+   "id": "s1:0c1eae8c-f5da-4ac4-aad1-426a31dcb651#0",
+   "seq": 3,
+   "kind": "text",
+   "turn": "s1:turn:5f9ff9e9-a494-476d-b802-59c481c91163",
+   "at": 1792376073813,
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  }
+ ]
+}

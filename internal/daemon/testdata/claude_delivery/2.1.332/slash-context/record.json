@@ -1,0 +1,29 @@
+{
+  "version": "2.1.332",
+  "recordedAt": "2026-11-28T17:09:26Z",
+  "size": [
+    100,
+    30
+  ],
+  "command": "/context",
+  "segments": [
+    {
+      "name": "00-startup",
+      "file": "00-startup.raw",
+      "write": null,
+      "bytes": 2422
+    },
+    {
+      "name": "01-slash-paste",
+      "file": "01-slash-paste.raw",
+      "write": "\u001b[200~/context\u001b[201~",
+      "bytes": 485
+    },
+    {
+      "name": "02-slash-enter",
+      "file": "02-slash-enter.raw",
+      "write": "\r",
+      "bytes": 3286
+    }
+  ]
+}

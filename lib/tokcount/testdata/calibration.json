@@ -1,0 +1,52 @@
+{
+  "recordedAt": "2026-11-07",
+  "method": "input_tokens(P+X) - input_tokens(P)，P 为固定前缀；Claude 取 input_tokens+cache_creation_input_tokens+cache_read_input_tokens，Codex 取 turn.completed.usage.input_tokens",
+  "prefix": "这是一次计数测试。请只回复两个字母 OK，不要调用任何工具，也不要解释。材料如下：",
+  "clis": {
+    "claude": {
+      "version": "2.1.319",
+      "model": "claude-haiku-5-5",
+      "command": "claude -p --model claude-haiku-5-5 --output-format json --strict-mcp-config --max-turns 1 '<P 或 P+X>'",
+      "baseline": [
+        32758,
+        32757
+      ]
+    },
+    "codex": {
+      "version": "codex-cli 0.166.0",
+      "model": "gpt-6-luna",
+      "command": "codex exec --json --skip-git-repo-check -m gpt-6-luna -c model_reasoning_effort=low -c 'mcp_servers={}' -s read-only '<P 或 P+X>' < /dev/null",
+      "baseline": [
+        17061,
+        17061
+      ],
+      "note": "第一次前缀运行的技能说明比之后短（12923 对 18229 字符），基线取之后两次一致的 17061"
+    }
+  },
+  "samples": [
+    {
+      "id": "zh",
+      "text": "功能分支只跑自动轻量检查，不要手动触发全量构建。换方案时在同一个合并请求里删净旧代码、旧测试、旧文案键与模拟数据，不要留下两套并存的写法。合并之前先读完检查结论，红了就停下来找原因，不要靠重跑碰运气。测试要走真实入口，夹具用生产里的真实形态，一次性证据不进常规测试集。",
+      "claude": 143,
+      "codex": 108
+    },
+    {
+      "id": "mixed",
+      "text": "PR 合并前必须读 statusCheckRollup，CI 红就不合；改 internal/wire 时 Go 与 events.ts 逐字段对齐。go test 交付前带 -count=1，MySQL 用例要设 KITE_TEST_DB_DSN，否则会静默跳过。前端 fetch 不得再拼 /v1，apiBase 已经是 v1 基址；vue-tsc 只要十几秒，改完先跑。",
+      "claude": 153,
+      "codex": 99
+    },
+    {
+      "id": "path_code",
+      "text": "apps/kite-relay/orchestrator_headless_lead.go:212 func (a *App) dispatchLane(ctx context.Context, t *agentTask, lane *laneRow) (*dispatchReceipt, error) { if lane.Contract.BriefVersion == 0 { return nil, errLaneCarrierRequired } } scripts/guards/g_r2_retired_paths.py --check apps/kite-web/src/api/*.ts && pnpm -C apps/kite-web type-check",
+      "claude": 164,
+      "codex": 94
+    },
+    {
+      "id": "zh_rule_60",
+      "text": "主持在合并任何成员分支之前必须先读完该提交的检查结论并确认全部通过，检查未结束或有红项时一律暂停合并，并在运行记录里写明原因",
+      "claude": 62,
+      "codex": 45
+    }
+  ]
+}

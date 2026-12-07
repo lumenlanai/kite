@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 18">
+  <!-- 状态行风筝·信标环：等你回复时从风筝身子上扩散出去的那一圈，菱形（与风筝同比例），细线。作 mask 用，颜色由使用处给。 -->
+  <path d="M8 1 L15 7.5 L8 17 L1 7.5 Z" fill="none" stroke="#000" stroke-width="1.3" stroke-linejoin="round"/>
+</svg>

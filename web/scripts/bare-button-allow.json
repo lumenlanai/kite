@@ -1,0 +1,3 @@
+{
+  "views/MemoryView.vue": "记忆库菜单的槽位内容（menu-top / menu-bottom），样式由 MemoryLibrary 的菜单容器统一给，不是页面上的独立按钮"
+}

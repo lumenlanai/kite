@@ -1,0 +1,195 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount, shallowMount, type VueWrapper } from '@vue/test-utils'
+import { reactive } from 'vue'
+import { createPinia, setActivePinia } from 'pinia'
+import { installFakeLayout } from '../test/fakeLayout'
+import { locale, t } from '../i18n'
+import { useToasts } from '../composables/useToast'
+import { useFleetStore } from '../stores/fleet'
+import { convKey, useConvStore } from '../stores/conv'
+import { useSessionDraftsStore } from '../stores/sessionDrafts'
+import { hasOtherDraft } from '../util/draftBadge'
+import type { WorkGroup } from '../stores/agentWork'
+import type { Session } from '../wire/view'
+import ChatPane from '../components/chat/ChatPane.vue'
+import TaskConversationList from '../components/agentloop/TaskConversationList.vue'
+import { useAgentWorkStore } from '../stores/agentWork'
+import { markTaskOpened } from '../api/history'
+import type { TaskListItem } from '../api/tasks'
+import ActionCenterView from './ActionCenterView.vue'
+
+// 切到别的对话后，原来那个对话里没发出的话要有提醒：会话卡片与对话行上挂「草稿」小标，当前打开的那一个不挂；
+// 只有空白不算草稿；只有附件也算（只在本浏览器）；别处清掉草稿的帧到了以后小标撤掉。
+vi.mock('../api/convApi', async (orig) => ({
+  ...(await orig<typeof import('../api/convApi')>()),
+  listMessages: async () => ({ items: [], pendingDeliveryCount: 0 }),
+  getDraft: async () => ({ text: '', rev: 0, deliveryId: '', clientId: '', updatedAt: '' }),
+  putDraft: async (_s: string, d: { text: string }) => ({ text: d.text, rev: 1, deliveryId: '', clientId: '', updatedAt: '' }),
+}))
+
+// 行动页的路由：地址栏是响应式的，replace 真的改它（深链落点与「地址栏跟着用户走」两段都读它）。
+const route = reactive({ path: '/actions', query: {} as Record<string, string> })
+vi.mock('vue-router', async (orig) => ({
+  ...(await orig<typeof import('vue-router')>()),
+  useRoute: () => route,
+  useRouter: () => ({ replace: vi.fn(async (to: { query: Record<string, string> }) => { route.query = { ...to.query } }), push: vi.fn() }),
+}))
+let records: TaskListItem[] = []
+vi.mock('../api/tasks', async (orig) => ({
+  ...(await orig<typeof import('../api/tasks')>()),
+  listCompanionTasks: async () => Object.assign([...records], { endedNext: '' }),
+}))
+vi.mock('../api/history', async (orig) => ({ ...(await orig<typeof import('../api/history')>()), markTaskOpened: vi.fn(async () => null) }))
+
+const STUBS = { ChatStaged: true, ChatRecordBar: true, SwitchModelPop: true, SwitchStatusBar: true, DraftConflictDialog: true, ConfirmDialog: true, RouterLink: true, MeterRing: true }
+const mk = (id: string, over: Record<string, unknown> = {}) => ({ id, machineId: 'm1', agent: 'claude', vendor: 'claude-code', kind: 'agent', tui: true, running: true, workspace: '/ws/proj', ...over }) as unknown as Session
+const main = mk('s1')
+const member = mk('s2')
+const group = { key: 'task-1', kind: 'task', name: '回看与送达', taskId: 'tk_1', main, members: [member], former: [], sessions: [main, member], total: 2, active: 2, runningMembers: 1, startingMembers: 0, waiting: 0, working: 0, latest: '' } as unknown as WorkGroup
+
+let layout: ReturnType<typeof installFakeLayout> | null = null
+let pane: VueWrapper
+let list: VueWrapper
+const badge = (id: string) => list.find(`[data-testid="tcl-draft-${id}"]`)
+
+beforeEach(() => {
+  layout = installFakeLayout({ height: 600, width: 1280, gutterWidth: 200, rowHeight: () => 40 })
+  setActivePinia(createPinia())
+  locale.value = 'zh'
+  const conv = useConvStore()
+  vi.spyOn(conv, 'watch').mockReturnValue(() => {})
+  conv.entries[convKey('s1', 'live')] = {
+    items: [], epoch: 'e1', rev: 0, lastSeq: 0, live: null, olderSeq: 0,
+    support: { vendor: 'claude-code', version: '1', supported: true }, hydrated: true, loadFailed: false, unavailable: null, loadingOlder: false, watchers: 1, record: null, recordTries: 0,
+    newerSeq: 0, detached: false, loadingNewer: false, tailNew: false, jump: null, nav: null, navState: 'none', viewport: null,
+  }
+})
+afterEach(() => {
+  pane?.unmount()
+  list?.unmount()
+  pane = list = undefined as unknown as VueWrapper
+  layout?.restore()
+  layout = null
+  vi.restoreAllMocks()
+  document.body.innerHTML = ''
+})
+
+describe('草稿提醒', () => {
+  it('切到别的对话后原会话卡片显示草稿，发出后撤掉', async () => {
+    const drafts = useSessionDraftsStore()
+    pane = mount(ChatPane, { props: { session: main }, global: { stubs: STUBS }, attachTo: document.body })
+    list = mount(TaskConversationList, { props: { group, selectedId: 's1' }, global: { stubs: STUBS } })
+    await flushPromises()
+    const type = async (text: string) => {
+      const el = pane.get('textarea').element as HTMLTextAreaElement
+      el.value = text
+      await pane.get('textarea').trigger('input')
+      await flushPromises()
+    }
+
+    // 在 s1 的输入框里写了半句；s1 正是现在打开的这一个，不挂小标。
+    await type('写了一半')
+    expect(drafts.has('s1')).toBe(true)
+    expect(badge('s1').exists()).toBe(false)
+    expect(hasOtherDraft(group.sessions, 's1', drafts.has)).toBe(false)
+
+    // 切到 s2：s1 的对话行和所在的会话卡片都挂上「草稿」。
+    await list.setProps({ selectedId: 's2' })
+    expect(badge('s1').exists()).toBe(true)
+    expect(badge('s1').text()).toBe('草稿')
+    expect(hasOtherDraft(group.sessions, 's2', drafts.has)).toBe(true)
+
+    // 只有空白不算草稿；发出（输入框清空）后小标撤掉。
+    await type('   ')
+    expect(badge('s1').exists()).toBe(false)
+    expect(hasOtherDraft(group.sessions, 's2', drafts.has)).toBe(false)
+
+    // 别处（另一台设备）给 s2 留了草稿：帧一到就挂上；对方清掉草稿的帧到了就撤掉。
+    drafts.applyFrame({ sessionId: 's2', hasDraft: true, rev: 3 })
+    await list.setProps({ selectedId: 's1' })
+    expect(badge('s2').exists()).toBe(true)
+    drafts.applyFrame({ sessionId: 's2', hasDraft: false, rev: 4 })
+    await flushPromises()
+    expect(badge('s2').exists()).toBe(false)
+
+    // 只有附件（本机输入框里没发出的文件）也算。
+    drafts.setFiles('s2', true)
+    await flushPromises()
+    expect(badge('s2').exists()).toBe(true)
+    // 已经结束的对话没法再发，不提醒。
+    expect(hasOtherDraft([{ id: 's2', running: false }], 's1', drafts.has)).toBe(false)
+  })
+})
+
+// 地址栏深链指向一条已结束的行动、而它的对话都已移除（「回看与送达」）：
+// 落点只定一次，分组怎么变都不再重选、不再连发「最近打开」，用户点到别处就留在别处，地址栏跟着走。
+describe('深链落点', () => {
+  const rec = (id: string, status: TaskListItem['status'] = 'ended'): TaskListItem =>
+    ({ id, title: id, codename: id, status, createdAt: '2026-11-09T19:00:00Z', endedAt: '2026-11-09T19:30:00Z', members: 2, running: 0, waiting: 0 })
+  const regroup = async (n: number) => {
+    for (let i = 0; i < n; i++) {
+      records = [...records, rec(`tk_x${records.length}`)]
+      await useAgentWorkStore().refreshRecords()
+      await flushPromises()
+    }
+  }
+
+  it('指定对话已不在：只落一次，之后由用户的点击决定，输入框里的字不被清掉', async () => {
+    records = [rec('tk_seen'), rec('tk_other')]
+    route.query = { task: 'task:tk_seen', session: 's_removed' }
+    vi.mocked(markTaskOpened).mockClear()
+    const view = shallowMount(ActionCenterView, { global: { stubs: STUBS }, attachTo: document.body })
+    await useAgentWorkStore().refreshRecords()
+    await flushPromises()
+    const opened = vi.mocked(markTaskOpened)
+    const selected = () => view.findAll('.ac-task-row.on').map((x) => x.attributes('data-testid'))
+
+    // W1：分组变 5 次，落点只生效一次、「最近打开」只发一次；地址栏更正为这条行动本身。
+    await regroup(5)
+    expect(opened).toHaveBeenCalledTimes(1)
+    expect(opened).toHaveBeenCalledWith('tk_seen')
+    expect(selected()).toEqual(['ac-task-task:tk_seen'])
+    expect(route.query).toEqual({ task: 'task:tk_seen' })
+
+    // W2：用户点另一条，分组再变，选中的仍是用户点的那条，地址栏换过去。
+    await view.get('[data-testid="ac-task-task:tk_other"] button.ac-item').trigger('click')
+    await flushPromises()
+    await regroup(2)
+    expect(selected()).toEqual(['ac-task-task:tk_other'])
+    expect(route.query.task).toBe('task:tk_other')
+
+    // W3：再点开一场行动、在输入框里写了半句，分组变化后字还在。
+    await view.get('[data-testid="ac-item-row-ap_demo"] button.ac-item').trigger('click')
+    await flushPromises()
+    const input = view.get('[data-testid="ac-say-input"]')
+    await input.setValue('写了一半')
+    await regroup(2)
+    expect((view.get('[data-testid="ac-say-input"]').element as HTMLTextAreaElement).value).toBe('写了一半')
+    expect(route.query.task).toBeUndefined()
+    view.unmount()
+  })
+
+  it('会话在、分组晚到：不弹「已不可用」，分组到了就选中；会话真不存在才弹', async () => {
+    records = []
+    const fleet = useFleetStore()
+    fleet.synced = true
+    fleet.sessions = [mk('s_late')]
+    route.query = { session: 's_late' }
+    const view = shallowMount(ActionCenterView, { global: { stubs: STUBS }, attachTo: document.body })
+    await flushPromises()
+    expect(useToasts().items.value.map((x) => x.message)).not.toContain(t('notify.sessionUnavailable'))
+    expect(route.query).toEqual({ session: 's_late' })
+
+    fleet.sessions = [mk('s_late', { task: { id: 'tk_late', role: 'main' } })]
+    await flushPromises()
+    expect(route.query).toEqual({ task: 'task:tk_late', session: 's_late' })
+    expect(useToasts().items.value.map((x) => x.message)).not.toContain(t('notify.sessionUnavailable'))
+
+    vi.spyOn(fleet, 'resolveSession').mockResolvedValue(null)
+    route.query = { session: 's_none' }
+    await flushPromises()
+    expect(useToasts().items.value.map((x) => x.message)).toContain(t('notify.sessionUnavailable'))
+    view.unmount()
+  })
+})

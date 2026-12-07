@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">
+  <!-- 小云鸢：菱形四折面 + 一段牵丝尾，与 favicon 同一套折面配色。
+       用在「这一步正在做」「领队正在想」这两处进行中指示上；飘动由使用处的 CSS 负责。 -->
+  <path d="M8 1.2 L3.4 6.2 L8 6.2 Z" fill="#74AADB"/>
+  <path d="M8 1.2 L8 6.2 L12.6 6.2 Z" fill="#3F84C6"/>
+  <path d="M3.4 6.2 L8 6.2 L8 12.4 Z" fill="#265F97"/>
+  <path d="M8 6.2 L12.6 6.2 L8 12.4 Z" fill="#2F7CC2"/>
+  <path d="M8 1.2 L8 12.4 M3.4 6.2 L12.6 6.2" stroke="#FFFFFF" stroke-width=".7" stroke-opacity=".5" stroke-linecap="round"/>
+  <path d="M8 12.4 C8 13.3 6.7 13.5 6.7 14.3 C6.7 15 8 15.1 8 15.8" stroke="#74AADB" stroke-width="1" stroke-linecap="round"/>
+</svg>

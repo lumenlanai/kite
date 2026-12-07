@@ -1,0 +1,373 @@
+package relay
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/lumenlanai/kite/kit/agenttext"
+	"github.com/lumenlanai/kite/wire"
+)
+
+type mcpSessionIdentity struct {
+	member       string
+	attended, en bool
+}
+
+func (a *App) mcpSessionFor(ctx context.Context, origin, sessionID string) (mcpSessionIdentity, error) {
+	if strings.HasPrefix(sessionID, headlessLeadReqPrefix) {
+		identity, err := a.actionIdentityFor(ctx, origin, sessionID)
+		if err != nil {
+			return mcpSessionIdentity{}, err
+		}
+		if identity.role != wire.ActionRoleWorker {
+			return mcpSessionIdentity{}, mcpFailure("mcp_tool_not_found", "")
+		}
+		return mcpSessionIdentity{member: identity.owner}, nil
+	}
+	s, found := a.sessions.Get(sessionID)
+	if !found || !s.Running || s.MachineID != origin {
+		return mcpSessionIdentity{}, errActionSessionIdentity
+	}
+	if s.Kind == wire.SessionKindShell {
+		return mcpSessionIdentity{}, mcpFailure("mcp_tool_not_found", "")
+	}
+	identity := mcpSessionIdentity{attended: attendedSession(s), en: strings.HasPrefix(strings.ToLower(s.AgentLocale), "en")}
+	if s.ActionRole == "" {
+		member, err := a.actionTrackingOwnerFor(origin, sessionID)
+		identity.member = member
+		return identity, err
+	}
+	caller, err := a.actionIdentityFor(ctx, origin, sessionID)
+	if err != nil {
+		return mcpSessionIdentity{}, err
+	}
+	identity.member = caller.owner
+	if caller.role == wire.ActionRoleOrchestrator {
+		// The legacy helper excludes action roles. This carrier was already
+		// authenticated as the orchestrator, so check its terminal/ACP facts.
+		carrier := caller.session
+		carrier.ActionRole = ""
+		identity.attended = attendedSession(carrier)
+	}
+	return identity, nil
+}
+
+func (a *App) handleMCPServiceAction(machine string, req wire.ActionToolRequest) {
+	ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)
+	defer cancel()
+	response := wire.ActionToolResponse{ReqID: req.ReqID, SessionID: req.SessionID, Status: wire.ActionToolStatusOK}
+	identity, err := a.mcpSessionFor(ctx, machine, req.SessionID)
+	if err == nil {
+		var release func()
+		ctx, release, err = a.operationHooks().Admit(ctx, identity.member)
+		if err == nil {
+			defer release()
+		}
+	}
+	var denied *wire.MCPServicesDenied
+	switch {
+	case err != nil:
+		code := "session_identity_denied"
+		var known mcpError
+		if errors.As(err, &known) {
+			code = known.code
+		}
+		denied = a.mcpDenial(code, mcpService{}, mcpCatalogTool{}, identity.en)
+	case !a.mcpEnabled():
+		denied = a.mcpDenial("mcp_feature_off", mcpService{}, mcpCatalogTool{}, identity.en)
+	case req.Method == wire.MethodMCPServicesList:
+		var list wire.MCPServicesList
+		list, err = a.mcpServicesList(ctx, identity)
+		if err == nil {
+			response.Data, err = json.Marshal(list)
+		}
+	case req.Method == wire.MethodMCPServicesCall:
+		response.Data, denied = a.mcpServicesCall(ctx, identity, machine, req.SessionID, req.Arguments)
+	}
+	if denied == nil && err != nil {
+		denied = a.mcpDenial("mcp_upstream_error", mcpService{}, mcpCatalogTool{}, identity.en)
+	}
+	if denied != nil {
+		response.Status = wire.ActionToolStatusDenied
+		response.ErrorCode, response.Message = denied.Code, denied.Next
+		response.Detail, _ = json.Marshal(denied)
+	}
+	a.sendActionToolResponse(machine, response)
+}
+
+func (a *App) mcpServicesList(ctx context.Context, identity mcpSessionIdentity) (wire.MCPServicesList, error) {
+	e, err := a.resolveMCP(ctx, identity.member)
+	if err != nil {
+		return wire.MCPServicesList{}, err
+	}
+	list := wire.MCPServicesList{LimitsManageable: a.hasRole(identity.member, RoleSystemAdmin), Tools: make([]wire.MCPServiceTool, 0)}
+	for _, s := range e.services {
+		access, _, err := e.serviceAccess(ctx, s)
+		if err != nil {
+			return list, err
+		}
+		switch access {
+		case "disabled", "shadowed", "revoked":
+			continue
+		}
+		tools, err := e.tools(ctx, s.ID)
+		if err != nil {
+			return list, err
+		}
+		for _, tool := range tools {
+			if tool.Access == "blocked" || (!identity.attended && !tool.ReadOnly) {
+				continue
+			}
+			mine := e.toolState(s, tool, access)
+			if mine == "needs_grant" || mine == "grant_revoked" || mine == "unknown" {
+				continue
+			}
+			if len(list.Tools) >= mcpCatalogLimit {
+				list.Omitted++
+				continue
+			}
+			suffix := ""
+			if mine == "needs_binding" {
+				locale := agenttext.ZH
+				if identity.en {
+					locale = agenttext.EN
+				}
+				suffix = agenttext.T(locale, "mcp.binding.suffix", nil)
+			}
+			description := mcpTrimRunes("["+s.DisplayName+"] "+tool.Description, 1024-len([]rune(suffix))) + suffix
+			list.Tools = append(list.Tools, wire.MCPServiceTool{
+				Name: tool.ExposedName, Service: s.Name, ServiceTitle: s.DisplayName, Source: s.Scope, Title: tool.Title,
+				Description: description, InputSchema: tool.InputSchema, ReadOnly: tool.ReadOnly, NeedsBinding: mine == "needs_binding",
+			})
+		}
+	}
+	list.Skills, list.SkillsOmitted = e.skillIndex()
+	list.Rev = mcpRevision(list)
+	return list, nil
+}
+
+func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, machine, session string, args json.RawMessage) (raw json.RawMessage, denied *wire.MCPServicesDenied) {
+	begin := time.Now()
+	ctx, cancel := context.WithTimeout(withMCPEgressActor(ctx, identity.member, "catalog"), 60*time.Second)
+	defer cancel()
+	var responseBytes int
+	ctx = context.WithValue(ctx, mcpCallBytesKey{}, &responseBytes)
+	var service mcpService
+	var tool mcpCatalogTool
+	defer func() {
+		a.mcpAuditCall(identity.member, machine, session, service, tool, denied, len(args), responseBytes, time.Since(begin))
+	}()
+	reject := func(code string) (json.RawMessage, *wire.MCPServicesDenied) {
+		return nil, a.mcpDenial(code, service, tool, identity.en)
+	}
+	rejectRequest := func(err error) (json.RawMessage, *wire.MCPServicesDenied) {
+		d := a.mcpDenial(mcpNetworkCode(err), service, tool, identity.en)
+		var reason mcpError
+		if errors.As(err, &reason) {
+			d.MachineState, d.Machine = reason.machineState, reason.machineName
+		}
+		if d.Machine == "" && d.MachineState != "removed" && service.EgressMachineID != "" {
+			d.Machine = a.machineDisplayName(service.EgressMachineID)
+		}
+		if d.Code == "mcp_machine_unavailable" {
+			locale := agenttext.ZH
+			if identity.en {
+				locale = agenttext.EN
+			}
+			d.Next = agenttext.T(locale, "mcp.machine.unavailable."+d.MachineState, agenttext.P{"machine": d.Machine})
+		}
+		return nil, d
+	}
+	var input wire.MCPServicesCall
+	if len(args) > 64<<10 || decodeActionArguments(args, &input) != nil || len(input.Name) > 48 {
+		return reject("mcp_input_invalid")
+	}
+	if len(input.Arguments) > 0 {
+		params := bytes.TrimSpace(input.Arguments)
+		if len(params) == 0 || params[0] != '{' {
+			return reject("mcp_input_invalid")
+		}
+	}
+	e, err := a.resolveMCP(ctx, identity.member)
+	if err != nil {
+		return reject(mcpFailureCode(err))
+	}
+	service, tool, err = e.lookupExposed(ctx, input.Name)
+	if err != nil {
+		return reject(mcpFailureCode(err))
+	}
+	if service.State == "disabled" {
+		return reject("mcp_service_disabled")
+	}
+	if tool.Access == "grant" && (slices.Contains(e.scope.Revoked[service.ID], tool.Name) || !slices.Contains(e.scope.Grants[service.ID], tool.Name)) {
+		return reject("mcp_tool_grant_required")
+	}
+	if !identity.attended && !tool.ReadOnly {
+		return reject("mcp_attended_required")
+	}
+	access, _, err := e.serviceAccess(ctx, service)
+	if err != nil {
+		return reject(mcpFailureCode(err))
+	}
+	switch access {
+	case "revoked":
+		return reject("mcp_access_revoked")
+	case "unbound", "pending":
+		return reject("mcp_binding_required")
+	case "expired":
+		return reject("mcp_binding_expired")
+	}
+	if err := a.checkMCPEgress(ctx, service, false); err != nil {
+		return rejectRequest(err)
+	}
+	if len(service.Auth.EgressPendingHosts) != 0 {
+		return reject("mcp_machine_egress_denied")
+	}
+	limits, _, _, _, err := a.mcp.store.limits(ctx)
+	if err != nil {
+		return reject("mcp_quota_unavailable")
+	}
+	if limits.quotaLimits() != [3]int{} {
+		window, retry, err := a.mcp.quota.take(ctx, limits, identity.member, service.ID)
+		if err != nil {
+			return reject(mcpFailureCode(err))
+		}
+		if window != "" {
+			d := a.mcpDenial("mcp_rate_limited", service, tool, identity.en)
+			d.Window = window
+			d.RetryAfterSec = int((retry + time.Second - 1) / time.Second)
+			locale := agenttext.ZH
+			if identity.en {
+				locale = agenttext.EN
+			}
+			d.Next = agenttext.T(locale, "mcp.rate."+window+".next", agenttext.P{
+				"n": fmt.Sprint(d.RetryAfterSec), "h": fmt.Sprint(max(1, (d.RetryAfterSec+3599)/3600)),
+			})
+			if a.hasRole(identity.member, RoleSystemAdmin) {
+				d.Next += " " + agenttext.T(locale, "mcp.rate.admin.next", nil)
+			}
+			return nil, d
+		}
+	}
+	credential, b, err := a.credentialFor(ctx, service, identity.member, 0)
+	if err != nil {
+		return rejectRequest(err)
+	}
+	result, cut, err := a.mcp.upstream.callTool(ctx, service, identity.member, b.UpdatedAt, credential, tool.Name, input.Arguments)
+	if mcpUpstreamStatus(err, http.StatusUnauthorized) && service.AuthKind == "oauth" {
+		credential, b, err = a.credentialFor(ctx, service, identity.member, b.UpdatedAt)
+		if err != nil {
+			return rejectRequest(err)
+		}
+		result, cut, err = a.mcp.upstream.callTool(ctx, service, identity.member, b.UpdatedAt, credential, tool.Name, input.Arguments)
+	}
+	if mcpUpstreamStatus(err, http.StatusUnauthorized) && b.State == "authorized" {
+		return reject(mcpFailureCode(a.markExpired(ctx, b)))
+	}
+	if err != nil {
+		return rejectRequest(err)
+	}
+	result, err = frameResult(result, service.DisplayName, identity.en, cut, credential)
+	if err != nil {
+		return reject("mcp_upstream_error")
+	}
+	return result, nil
+}
+
+func mcpFailureCode(err error) string {
+	var result mcpError
+	if errors.As(err, &result) {
+		return result.code
+	}
+	return "mcp_upstream_error"
+}
+
+func (a *App) mcpBindingURL(service string) string {
+	if a.cfg.WebAppBaseURL == "" {
+		return ""
+	}
+	base, err := url.Parse(strings.TrimRight(a.cfg.WebAppBaseURL, "/") + "/settings/agents")
+	if err != nil || !mcpHTTPURL(base) {
+		return ""
+	}
+	base.RawQuery = url.Values{"mcp": {service}}.Encode()
+	return base.String()
+}
+
+func (a *App) mcpDenial(code string, s mcpService, t mcpCatalogTool, en bool) *wire.MCPServicesDenied {
+	d := &wire.MCPServicesDenied{Code: code, Service: s.Name, Tool: t.ExposedName, Next: code}
+	locale := agenttext.ZH
+	if en {
+		locale = agenttext.EN
+	}
+	switch code {
+	case "mcp_binding_required", "mcp_binding_expired":
+		d.BindURL = a.mcpBindingURL(s.ID)
+		d.Next = agenttext.T(locale, "mcp.binding.next", nil)
+	case "mcp_tool_grant_required", "mcp_access_revoked":
+		d.Next = agenttext.T(locale, "mcp.grant.next", nil)
+	case "mcp_attended_required":
+		d.Next = agenttext.T(locale, "mcp.attended.next", nil)
+	}
+	return d
+}
+
+func (a *App) mcpAuditMutation(kind, member, target string) {
+	if a.audit != nil {
+		a.audit.Log(AuditEntry{At: time.Now().UTC(), Kind: AuditKind(kind), Actor: member, Target: target, Result: "ok"})
+	}
+}
+
+func (a *App) mcpAuditCall(actor, machine, session string, s mcpService, t mcpCatalogTool, denied *wire.MCPServicesDenied, argBytes, respBytes int, duration time.Duration) {
+	if a.audit == nil {
+		return
+	}
+	code, result := "ok", "ok"
+	if denied != nil {
+		code, result = denied.Code, "denied"
+	}
+	details := map[string]any{"tool": t.ExposedName, "code": code, "elapsedMs": duration.Milliseconds(), "argumentBytes": argBytes,
+		"respBytes": respBytes, "egress": s.egressAuditPoint()}
+	if endpoint, err := url.Parse(s.Endpoint); err == nil {
+		details["host"] = endpoint.Hostname()
+	}
+	if denied != nil && denied.Window != "" {
+		details["window"] = denied.Window
+	}
+	detail, _ := json.Marshal(details)
+	a.audit.Log(AuditEntry{At: time.Now().UTC(), Kind: "mcp.tool.call", Actor: actor, MachineID: machine, SessionID: session, Target: s.ID, Result: result, Detail: string(detail)})
+}
+
+func (a *App) notifyMCPChanged(ctx context.Context, members []string) {
+	if a.hub == nil || a.sessions == nil || ctx.Err() != nil {
+		return
+	}
+	byMachine := make(map[string][]string)
+	for _, s := range a.sessions.List() {
+		if !s.Running || s.Kind == wire.SessionKindShell || (len(members) > 0 && !slices.Contains(members, s.StartedBy)) {
+			continue
+		}
+		byMachine[s.MachineID] = append(byMachine[s.MachineID], s.ID)
+	}
+	rev := uuid.NewString()
+	for machine, ids := range byMachine {
+		conn, ok := a.hub.DaemonConn(machine)
+		if !ok || !conn.mcpServicesCap {
+			continue
+		}
+		frame, err := wire.NewFrame(wire.TypeMCPServicesChanged, wire.MCPServicesChanged{SessionIDs: ids, Rev: rev})
+		if err == nil {
+			a.hub.sendToDaemonConn(conn, frame)
+		}
+	}
+}

@@ -1,0 +1,8 @@
+CREATE TABLE IF NOT EXISTS memory_directories (
+ owner VARCHAR(191) NOT NULL,
+ folder VARCHAR(240) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+ metadata_json JSON NOT NULL,
+ revision BIGINT UNSIGNED NOT NULL DEFAULT 1,
+ updated_at DATETIME(6) NOT NULL,
+ PRIMARY KEY (owner, folder)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

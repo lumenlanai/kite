@@ -1,0 +1,7 @@
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-hidden="true">
+  <!-- 派完活可以走开：一条一直往前走的路，中间那一格要你点头才继续 -->
+  <path d="M3 12h4.2M16.8 12H21" stroke="#3F6E9B" stroke-width="1.6" stroke-linecap="round"/>
+  <path d="M18.6 9.8L21 12l-2.4 2.2" stroke="#6BA9DF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="7.4" y="6.6" width="9.2" height="10.8" rx="2.2" stroke="#6BA9DF" stroke-width="1.6"/>
+  <path d="M9.9 12.1l1.5 1.5 3-3.4" stroke="#E0A23C" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

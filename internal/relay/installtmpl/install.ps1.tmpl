@@ -1,0 +1,473 @@
+# 云鸢（Kite）daemon 一键接入脚本（Windows / PowerShell）。
+#
+# 本脚本由 relay 服务端模板渲染：RELAY_WS / 下载基址 / 版本 pin 由 relay 据自身域名插入。
+# 请用部署提供的安装地址。relay 渲染脚本时已填入该部署的连接与下载配置。
+#
+# 装好后 daemon 首启走「生态设备授权」：弹浏览器登录平台账号，或无浏览器时显示机器码网页授权，
+# 拿 per-machine token 存 Windows 凭据管理器（keyring）——无需手工粘 token。
+#
+# daemon **以当前登录用户运行**，不通过 SCM 系统服务（LocalSystem 与用户 PATH/profile/凭据管理器/
+# 桌面四重错配，找不到 claude、读不到登录态、弹不了浏览器）。改用 `schtasks /SC ONLOGON` 注册
+# **当前登录用户**的登录自启任务（daemon service install 内部实现，见 service_windows.go），进程继承
+# 用户环境——故**无需管理员**、不再弹 UAC。
+#
+# 幂等：$ErrorActionPreference=Stop + 每步可重入（二进制覆盖、任务无条件重建 + 重启）。
+
+param([switch]$Reset, [switch]$Yes)
+
+function Stop-KiteInstall {
+  if ({{nonInteractivePS}}) { exit 1 }
+  $global:LASTEXITCODE = 1
+  return
+}
+
+function Invoke-KiteInstall {
+param([switch]$Reset, [switch]$Yes)
+
+$ErrorActionPreference = "Stop"
+$script:KitePhase = '检查这台电脑'
+
+# ── 模板注入（relay 渲染，禁脚本端硬编码域名 / 下载源）──
+$RelayWS      = "{{.RelayWS}}"            # wss://<relay-host>/v1/daemon/connect
+$ReleaseBase  = "{{.DaemonReleaseBase}}"  # daemon 二进制下载基址（由 relay env 注入）
+$Version      = "{{.DaemonVersion}}"      # 固定的发行标签，留空时使用最新版本
+
+# 安装/配置目录默认用**用户可写**目录（用户态、无管理员）：LOCALAPPDATA\Kite。
+# 旧版默认 ProgramFiles/ProgramData 需管理员写——改用户态后不再用（除非显式覆盖 env）。
+# 自更新防变砖布局：launcher（永不自更新）装 InstallDir；daemon payload（自更新对象）
+# 落 PayloadDir。Windows 下两者都在 LOCALAPPDATA（本就用户可写），PayloadDir 用子目录 bin 与 launcher 分开。
+$BinName      = "kite-daemon.exe"
+$LauncherName = "kite-launcher.exe"
+$InstallDir = if ($env:KITE_INSTALL_DIR) { $env:KITE_INSTALL_DIR } else { "$env:LOCALAPPDATA\Kite" }
+$PayloadDir = if ($env:KITE_DAEMON_PAYLOAD_DIR) { $env:KITE_DAEMON_PAYLOAD_DIR } else { "$env:LOCALAPPDATA\Kite\bin" }
+$ConfDir   = if ($env:KITE_CONF_DIR) { $env:KITE_CONF_DIR } else { "$env:LOCALAPPDATA\Kite" }
+$ConfFile  = Join-Path $ConfDir "daemon.env"
+$AuthFile  = Join-Path $ConfDir "device-auth.txt"
+
+function Info($m) { Write-Host "▸ $m" -ForegroundColor Cyan }
+function Die($m) {
+  Write-Host "✗ ${script:KitePhase}：$m" -ForegroundColor Red
+  throw 'kite-install-stop'
+}
+if ($Yes -and -not $Reset) { Die "-Yes 仅用于重置。" }
+if ($Reset -and -not $Yes -and [Console]::IsInputRedirected) { Die "非交互重置需要 -Reset -Yes。" }
+$InstallArgs = @()
+if ($Reset) { $InstallArgs += '--reset' }
+if ($Yes) { $InstallArgs += '--yes' }
+
+# ── 1. 检测 arch → 拼资产名 ──
+$arch = $env:PROCESSOR_ARCHITECTURE
+switch ($arch) {
+  "AMD64" { $GoArch = "amd64" }
+  "ARM64" { $GoArch = "arm64" }
+  default { Die "不支持的架构 $arch（只支持 amd64 / arm64）" }
+}
+
+$logout = '& "$env:LOCALAPPDATA\Kite\bin\kite-daemon.exe" logout'
+$uninstall = '& "$env:LOCALAPPDATA\Kite\bin\kite-daemon.exe" service uninstall'
+$statusCommand = '& "$env:LOCALAPPDATA\Kite\bin\kite-daemon.exe" status'
+$switchingSite = $false
+{{if not .Unattended}}
+function Normalize-KiteRelay([string]$address) {
+  $address = $address.Trim().Trim([char[]]@('"', "'")).TrimEnd('/')
+  if ($address -cmatch '^(?<scheme>[^:]+://)(?<authority>[^/?#]+)(?<suffix>.*)$') {
+    return $Matches.scheme + $Matches.authority.ToLowerInvariant() + $Matches.suffix
+  }
+  return $address
+}
+if (Test-Path -LiteralPath $ConfFile) {
+  $existingRelay = Get-Content -LiteralPath $ConfFile -Encoding UTF8 | ForEach-Object {
+    if ($_ -cmatch '^\s*KITE_DAEMON_RELAY_URL\s*=(.*)$') { $Matches[1] }
+  } | Select-Object -First 1
+  $existingRelay = Normalize-KiteRelay $existingRelay
+  if ($existingRelay -and $existingRelay -cne (Normalize-KiteRelay $RelayWS)) {
+    $switchingSite = $true
+    $task = Get-ScheduledTask -TaskName 'KiteDaemon' -TaskPath '\' -ErrorAction SilentlyContinue
+    $run = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'KiteDaemon' -ErrorAction SilentlyContinue
+    if ($task -or ($run -and $run.PSObject.Properties['KiteDaemon'])) {
+      $oldUri = $null
+      $other = if ([Uri]::TryCreate($existingRelay, [UriKind]::Absolute, [ref]$oldUri)) { $oldUri.Host } else { '' }
+      Die "它已经接入了另一个云鸢站点（${other}）。同一个账户只能接入一个站点，改接后那边会离线。确定要改接到这里，依次执行：${logout}，${uninstall}，然后再执行一次这条命令。"
+    }
+  }
+}
+{{end}}
+
+$script:KitePhase = '下载程序'
+$relayHost = ([uri]$RelayWS).Authority
+if ([string]::IsNullOrWhiteSpace($ReleaseBase)) {
+  Die "relay 未配置 daemon 下载基址（KITE_RELAY_DAEMON_RELEASE_BASE）——联系管理员。"
+}
+
+# 资产名固定不带版本号（版本由 Release tag / latest 别名经 URL 路径体现，不进文件名——
+# 与 build-daemon.sh / release.yml 同款命名；带版本会让 latest/download 别名永远命不中）。
+# AssetUrl <资产基名> → 完整下载 URL（按 Version pin / latest 分支）。
+function AssetUrl($name) {
+  $asset = "$name-windows-$GoArch.exe"
+  if ([string]::IsNullOrWhiteSpace($Version)) {
+    return "$($ReleaseBase.TrimEnd('/'))/latest/download/$asset"
+  } else {
+    return "$($ReleaseBase.TrimEnd('/'))/download/$Version/$asset"
+  }
+}
+$DaemonUrl   = AssetUrl "kite-daemon"
+$LauncherUrl = AssetUrl "kite-launcher"
+
+# 运行中的程序由 daemon 安装逻辑保留；运行中的 exe 可重命名后替换。
+$EnrollmentStartedUtc = [DateTime]::UtcNow
+
+function Download($url, $dest) {
+  $tmp = "$dest.new"
+  try {
+    Invoke-WebRequest -Uri $url -OutFile $tmp -UseBasicParsing
+  } catch {
+    Die "$url 下载失败（$($_.Exception.Message)）。确认这台电脑能打开 https://${relayHost}，再执行一次网页上的命令。"
+  }
+  # Windows 允许重命名正在使用的 exe。若新文件无法就位，将旧文件移回。
+  $backup = $null
+  if (Test-Path $dest) {
+    $backup = "$dest.old"
+    try { Move-Item -Force $dest "$dest.old" }
+    catch {
+      $backup = "$dest.$(Get-Date -Format yyyyMMddHHmmssfff).old"
+      Move-Item -Force $dest $backup
+    }
+  }
+  try { Move-Item $tmp $dest }
+  catch {
+    $failure = $_.Exception.Message
+    if ($backup -and (Test-Path $backup) -and -not (Test-Path $dest)) {
+      try { Move-Item $backup $dest } catch { Die "更新失败且无法恢复原程序，请重新运行安装。" }
+    }
+    Die "更新失败：$failure"
+  }
+
+  # 落盘后再核一次文件还在不在。安全软件可能在**写完之后**才把它隔离删掉——
+  # 那时 Invoke-WebRequest 与 Move-Item 都已成功返回，脚本会带着一个并不存在的文件继续往下走，
+  # 最后倒在某个八竿子打不着的地方（「找不到指定的文件」），没人看得出真凶。
+  # 与其如此，不如在这里当场停下并说清楚是谁干的、该做什么。
+  if (-not (Test-Path $dest)) {
+    Die ("刚下载好的文件又不见了：$dest`n" +
+         "  这几乎总是安全软件把它隔离删除了（云鸢的自动更新会写出新程序并立刻运行，" +
+         "行为上像投毒器，容易被误判）。`n" +
+         "  请以管理员身份运行一次：Add-MpPreference -ExclusionPath '$InstallDir'`n" +
+         "  然后重新执行本安装脚本。")
+  }
+}
+
+# ── 1.9 给安装目录申请一条安全软件排除（2026-09-07 真机实撞）──
+#
+# 为什么要有这一步：自更新会「写出一个新的 exe 并立刻运行它、随即联网」，这正是投毒器的典型
+# 行为形状。Windows Defender 的行为检测据此把刚落盘的 kite-daemon.exe 判成
+# Behavior:Win32/Winwebsec 隔离删除了——新版并没有崩、甚至已经正常连上过服务端，
+# 但文件没了，只能回滚，那台机器就此永久停在旧版本上。装机时**下载之前**先要一条排除，
+# 既保住这一次安装，也保住此后每一次自动更新。
+#
+# 四条纪律：
+#   ① 幂等——先看在不在列表里，已在就什么都不做。重装不会重复添加；自动更新根本不跑本脚本，
+#      所以也不存在「每次更新加一次」。
+#   ② 只为这一条命令提权，不提权整个安装——本脚本按设计是用户态、不弹 UAC（daemon 要继承
+#      用户环境才找得到 claude、读得到登录态）。已经是管理员就直接加、不弹窗；不是则只弹一次
+#      UAC 去跑那一条 Add-MpPreference，跑完仍回到用户态继续装。
+#   ③ 不看退出码看事实——提权那一路是另一个进程，回来后重新读一遍排除列表确认真加上了，
+#      不拿「进程退出码 0」当成事已办成。
+#   ④ 不阻断——用户点「否」、没有 Defender、装的是第三方杀软，都是常态不是错误：
+#      如实说明并给出可照做的那一条命令，安装照常继续。
+function Get-KiteExclusions {
+  try { return @((Get-MpPreference -ErrorAction Stop).ExclusionPath) } catch { return $null }
+}
+
+function Add-KiteAVExclusion($TargetDir) {
+  $existing = Get-KiteExclusions
+  if ($null -eq $existing) { return "unavailable" }
+  if ($existing -contains $TargetDir) { return "already" }
+
+  $isAdmin = ([Security.Principal.WindowsPrincipal] `
+    [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+      [Security.Principal.WindowsBuiltInRole]::Administrator)
+  if ($isAdmin) {
+    try { Add-MpPreference -ExclusionPath $TargetDir -ErrorAction Stop; return "added" }
+    catch { return "failed" }
+  }
+
+  # 单引号内的单引号要翻倍，否则带 ' 的路径会把提权那条命令截断。
+  $quoted = "'" + ($TargetDir -replace "'", "''") + "'"
+  try {
+    Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList `
+      "-NoProfile", "-NonInteractive", "-Command", "Add-MpPreference -ExclusionPath $quoted" | Out-Null
+  } catch {
+    return "declined"   # 用户在 UAC 上点了「否」，或本机不允许提权
+  }
+  # 不信退出码，回来重新读一遍列表。
+  $after = Get-KiteExclusions
+  if ($null -ne $after -and ($after -contains $TargetDir)) { return "added-elevated" }
+  return "failed"
+}
+
+function Show-KiteAVHint($TargetDir) {
+  Write-Host "▸ 没能自动添加安全软件排除（安装继续）。" -ForegroundColor Yellow
+  Write-Host "  建议以管理员身份运行一次下面这条命令，否则安装或此后的自动更新可能被安全软件拦下来：" -ForegroundColor Yellow
+  Write-Host "  Add-MpPreference -ExclusionPath '$TargetDir'" -ForegroundColor Yellow
+}
+
+switch (Add-KiteAVExclusion $InstallDir) {
+  "already"       { Info "安全软件排除已在，跳过" }
+  "added"         { Info "已添加安全软件排除（避免安装与自动更新时程序被误删）" }
+  "added-elevated"{ Info "已添加安全软件排除（避免安装与自动更新时程序被误删）" }
+  "unavailable"   { Info "本机没有可配置的 Windows 安全中心排除项，跳过这一步" }
+  default         { Show-KiteAVHint $InstallDir }
+}
+
+# ── 2. 下载二进制（先下到 .new 再覆盖，重入安全）──
+# 2a. launcher → InstallDir（防变砖兜底，装一次、永不自更新）。
+New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+$LauncherPath = Join-Path $InstallDir $LauncherName
+Info "下载 launcher：$LauncherUrl"
+Download $LauncherUrl $LauncherPath
+Info "安装 launcher 到 $LauncherPath"
+
+# 2b. daemon payload → PayloadDir（自更新对象）。
+New-Item -ItemType Directory -Force -Path $PayloadDir | Out-Null
+$DaemonBin = Join-Path $PayloadDir $BinName
+Info "下载 daemon：$DaemonUrl"
+Download $DaemonUrl $DaemonBin
+Info "安装 daemon payload 到 $DaemonBin（自更新对象）"
+
+# 现存机迁移：旧布局把 daemon 装在 InstallDir 且自启直指它。新布局自启=launcher、
+# daemon 在 PayloadDir。旧 InstallDir\kite-daemon.exe 留着无害，best-effort 清掉免版本困惑。
+$OldDaemon = Join-Path $InstallDir $BinName
+if (Test-Path $OldDaemon) {
+  Info "迁移：移除旧位 $OldDaemon（改由 PayloadDir 管理 + launcher supervise）"
+  Remove-Item -Force $OldDaemon -ErrorAction SilentlyContinue
+}
+
+# ── 3. 写配置（relay 地址来自模板；token 不落盘，走设备授权存凭据管理器）──
+$script:KitePhase = '写配置'
+Info "写配置 $ConfFile"
+New-Item -ItemType Directory -Force -Path $ConfDir | Out-Null
+$lines = @(
+  "# 云鸢 daemon 配置（install.ps1 生成；token 不在此文件——走设备授权存凭据管理器）。",
+  "KITE_DAEMON_RELAY_URL=$RelayWS"
+)
+{{range $key, $value := .Environment}}$lines += '{{psLine $key $value}}'
+{{end}}
+# 默认空：探测恒为 kite 支持全集（含 copilot/qoder/trae），允许范围由网页控制。
+# 旧默认 claude,codex,opencode 会把本机锁死成三个、装了 copilot 也探不到。仅高安部署显式收窄。
+$agents = if ($env:KITE_DAEMON_AGENTS) { $env:KITE_DAEMON_AGENTS } else { "" }
+$lines += "KITE_DAEMON_AGENTS=$agents"
+# 合并写入（重装不覆写用户自定义行）：既有 conf 里非管理键（如 HTTPS_PROXY /
+# KITE_DAEMON_USE_SYSTEM_PROXY / ALLOW_SHELL）原样保留——走代理出网的机器重装后不再失联。
+# AUTOSTART 是已退役的旧受管键：继续列在过滤式里，只为重装时清掉存量 `=true`，绝不保留回来。
+if (Test-Path $ConfFile) {
+  $preserved = @(Get-Content $ConfFile | Where-Object {
+    $_ -notmatch '^KITE_DAEMON_(RELAY_URL|ACCOUNT_BASE_URL|EDITION|AGENTS|AUTOSTART|RELEASE_MIRROR)=' -and
+    $_ -notmatch '^# 云鸢 daemon 配置' -and
+    $_ -notmatch '^# ── 以下为用户自定义行' -and
+    $_.Trim() -ne ''
+  })
+  if ($preserved.Count -gt 0) {
+    $lines += '# ── 以下为用户自定义行（重装保留）──'
+    $lines += $preserved
+  }
+}
+Set-Content -Path $ConfFile -Value $lines -Encoding utf8
+$env:KITE_DAEMON_CONF_FILE = $ConfFile
+if ($switchingSite) {
+  & $DaemonBin logout
+  if ($LASTEXITCODE -ne 0) { Die "无法退出本站点的登录。请执行 ${logout} 后，再执行一次网页上的命令。" }
+}
+
+# ── 4. 探测并引导安装 agent CLI（只展示官网当前原生安装入口，不静默执行第三方脚本）──
+Info "探测本机编码 agent CLI"
+if (Get-Command claude -ErrorAction SilentlyContinue) {
+  Write-Host "  ✓ claude 已安装：$((Get-Command claude).Source)" -ForegroundColor Green
+} else {
+  Write-Host "  · 未探测到 claude（Claude Code CLI）。" -ForegroundColor Yellow
+  Write-Host '    官方安装：irm https://claude.ai/install.ps1 | iex' -ForegroundColor Cyan
+}
+# codex / opencode：官方安装命令属 调研项，未定前不硬写安装命令（红线：不确定不硬写）。
+# TODO: 确认 codex / opencode 官方安装来源 + node 依赖后，补探测+可选安装引导。
+if (Get-Command codex -ErrorAction SilentlyContinue)    { Write-Host "  ✓ codex 已安装：$((Get-Command codex).Source)"       -ForegroundColor Green }
+if (Get-Command opencode -ErrorAction SilentlyContinue) { Write-Host "  ✓ opencode 已安装：$((Get-Command opencode).Source)" -ForegroundColor Green }
+# Kimi Code 官方原生安装器；只展示，不由 Kite 静默执行第三方脚本。
+if (Get-Command kimi -ErrorAction SilentlyContinue) {
+  Write-Host "  ✓ kimi 已安装：$((Get-Command kimi).Source)" -ForegroundColor Green
+} else {
+  Write-Host '  · 未探测到 kimi（Kimi Code）。官方安装：' -ForegroundColor Yellow
+  Write-Host '      irm https://code.kimi.com/kimi-code/install.ps1 | iex' -ForegroundColor Cyan
+}
+if (Get-Command codebuddy -ErrorAction SilentlyContinue) {
+  Write-Host "  ✓ codebuddy 已安装：$((Get-Command codebuddy).Source)" -ForegroundColor Green
+} elseif (Get-Command cbc -ErrorAction SilentlyContinue) {
+  Write-Host "  ✓ codebuddy 已安装（cbc）：$((Get-Command cbc).Source)" -ForegroundColor Green
+} else {
+  Write-Host '  · 未探测到 codebuddy（CodeBuddy Code）。官方安装：' -ForegroundColor Yellow
+  Write-Host '      irm https://www.codebuddy.cn/cli/install.ps1 | iex' -ForegroundColor Cyan
+}
+# DeepSeek：云鸢只认自己装在自管前缀里的锁定版本，永不回退 PATH 里的 dsh（与
+# internal/daemon/dsh_resolve.go 同口径，DS-T23）。所以这里也只看自管前缀：版本目录
+# （<前缀>\<semver>\）或运行时配对（<前缀>\..\rt\pairs\*.json）任一存在即算已装好。
+$dshRoot = if ($env:KITE_DAEMON_AGENTS_DIR) { $env:KITE_DAEMON_AGENTS_DIR } else { Join-Path $env:LOCALAPPDATA 'kite\agents\dsh' }
+$dshReady = (Test-Path $dshRoot) -and @(Get-ChildItem -Path $dshRoot -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d+\.\d+\.\d+' }).Count -gt 0
+if (-not $dshReady) { $dshReady = @(Get-ChildItem -Path (Join-Path (Split-Path $dshRoot -Parent) 'rt\pairs') -Filter '*.json' -ErrorAction SilentlyContinue).Count -gt 0 }
+if ($dshReady) {
+  Write-Host '  ✓ DeepSeek 已可用' -ForegroundColor Green
+} else {
+  Write-Host '  · 要用 DeepSeek：在网页「编码工具」里安装 DeepSeek 后即可使用。' -ForegroundColor Yellow
+}
+
+# ── 5. 注册登录自启任务（daemon service install → schtasks /SC ONLOGON，用户态、无 UAC）──
+# 注入 KITE_LAUNCHER_PATH + KITE_DAEMON_PAYLOAD_DIR → 自启注册的是 **launcher**
+# （永不自更新、supervise + 回滚 daemon payload），launcher 与 install 用同一 payload 目录。
+$script:KitePhase = '注册开机自启'
+Info "注册并启动登录自启任务（幂等覆盖）"
+$env:KITE_LAUNCHER_PATH = $LauncherPath
+$env:KITE_DAEMON_PAYLOAD_DIR = $PayloadDir
+$status = & $DaemonBin status --json{{if .EnrollCode}} --verify-relay{{end}}
+$statusExit = $LASTEXITCODE
+if ($statusExit -eq 3) {
+  # 无法核验：daemon 已用文案目录给出人话；保留原接入与正在跑的程序，不再写码。
+  throw 'kite-install-stop'
+}
+if ($statusExit -ne 0) { Die "无法读取接入状态。" }
+try { $identity = $status | ConvertFrom-Json } catch { Die "无法读取接入状态。" }
+$codeFile = $null
+{{if .EnrollCode}}
+if (-not $identity.enrolled -or $Reset) {
+  $identity.enrolled = $false
+  $codeFile = Join-Path $ConfDir ('.enroll-code.' + [Guid]::NewGuid().ToString('N'))
+  [IO.File]::WriteAllText($codeFile, '{{.EnrollCode}}', [Text.UTF8Encoding]::new($false))
+  $InstallArgs += @('--enroll-code-file', $codeFile)
+}
+{{end}}
+if ($identity.enrolled) { Info "这台电脑已经接入云鸢。这次只更新程序，保留接入，不需要重新授权。" }
+
+# ── 5.1 接入新电脑的一次性凭证──
+# 只写进 conf 同目录的独立文件，**不写进 daemon.env**：长期配置会把它留住，重装还会原样带回来。
+# daemon 首启读出即删，带它向 relay 提交接入申请，用户的「等你决定」里出现一张授权卡。
+$TicketWritten = $false
+if ($env:KITE_ENROLL_TICKET) {
+  if ($identity.enrolled) {
+    Info "这台电脑已经接入云鸢，忽略这次携带的接入凭证。"
+  } else {
+    $TicketPath = Join-Path $ConfDir "enroll-ticket"
+    [System.IO.File]::WriteAllText($TicketPath, $env:KITE_ENROLL_TICKET.Trim() + "`n", (New-Object System.Text.UTF8Encoding($false)))
+    # Windows 没有 0600：去掉继承、只留当前用户（非 NTFS / 受限环境收紧失败时如实提示，不阻断安装）。
+    try {
+      $acl = Get-Acl $TicketPath
+      $acl.SetAccessRuleProtection($true, $false)
+      $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+        [System.Security.Principal.WindowsIdentity]::GetCurrent().Name, "FullControl", "Allow")
+      $acl.SetAccessRule($rule)
+      Set-Acl -Path $TicketPath -AclObject $acl
+    } catch {
+      Write-Host "  · 未能收紧接入凭证文件权限：$TicketPath" -ForegroundColor DarkYellow
+    }
+    $TicketWritten = $true
+    Info "已收到接入凭证：这台电脑会向你发起一次接入请求，请在云鸢网页「等你决定」里同意。"
+  }
+}
+try {
+  & $DaemonBin service install @InstallArgs
+  if ($LASTEXITCODE -ne 0) { Die "未能启动云鸢。请查看上面的错误，再运行网页上的安装命令。" }
+} finally {
+  if ($codeFile -and (Test-Path -LiteralPath $codeFile)) { Remove-Item -LiteralPath $codeFile -Force }
+}
+
+$script:KitePhase = '连接服务器'
+{{if .EnrollCode}}
+if ($codeFile) {
+  for ($i = 0; $i -lt 30; $i++) {
+    Start-Sleep -Seconds 1
+    $currentIdentity = $null
+    try {
+      $status = & $DaemonBin status --json 2>$null
+      if ($LASTEXITCODE -eq 0) { $currentIdentity = $status | ConvertFrom-Json -ErrorAction Stop }
+    } catch { $currentIdentity = $null }
+    if ($null -eq $currentIdentity) { continue }
+    if ($currentIdentity.enrolled) {
+      Write-Host "✓ 这台电脑已接入云鸢，回到网页就能看到它。" -ForegroundColor Green
+      break
+    }
+    $problem = $currentIdentity.PSObject.Properties['enrollProblem']
+    if ($null -ne $problem -and $problem.Value -eq 'code_rejected') {
+      Die "这条接入命令已失效（超过 15 分钟、已经用过，或网页上已生成了新的命令）。请回到网页「添加电脑」重新生成命令，再在这台电脑上执行。"
+    }
+  }
+  if ($i -eq 30) {
+    Info "还没连上云鸢。请确认这台电脑能打开你的云鸢网站，稍后在网页设备页查看；在这台电脑上执行 ${statusCommand} 查看运行状态。"
+  }
+}
+{{end}}
+
+# ── 6. 设备授权：用户态登录会话能弹浏览器（首选）；同时 daemon 把机器码写 $ConfDir\device-auth.txt
+#       作兜底（无默认浏览器 / 远程时），这里轮询读出来在本窗口显示，供用户授权 ──
+{{if not .EnrollCode}}
+if ($identity.enrolled -and -not $Reset) { Write-Host "✓ 接入信息已保留。" -ForegroundColor Green; return }
+$initialProblem = $identity.PSObject.Properties['enrollProblem']
+if ($initialProblem -and $initialProblem.Value -in @('awaiting_code', 'removed', 'code_rejected')) {
+  & $DaemonBin status
+  return
+}
+if ($TicketWritten) {
+  Info "请在云鸢网页「等你决定」里同意这台电脑接入（10 分钟内有效）…"
+} else {
+  Info "等待 daemon 生成设备授权信息（最多 ~60s；有桌面时已自动弹浏览器）…"
+}
+$shown = $false
+for ($i = 0; $i -lt 30; $i++) {
+  $message = & $DaemonBin status
+  if ($message -match '旧记录已停用') { Die $message }
+  if (Test-Path $AuthFile) {
+    $authInfo = Get-Item $AuthFile -ErrorAction SilentlyContinue
+    if ($null -eq $authInfo -or $authInfo.LastWriteTimeUtc -lt $EnrollmentStartedUtc) {
+      Start-Sleep -Seconds 2
+      continue
+    }
+    Write-Host ""
+    Write-Host "  ┌─ 云鸢设备授权 ────────────────────────────────" -ForegroundColor Yellow
+    # 文件是 UTF-8（daemon 写），PowerShell 5.1 的 Get-Content 默认按 ANSI/GBK 读会乱码 → 显式 utf8。
+    Get-Content $AuthFile -Encoding utf8 | ForEach-Object { Write-Host "  │ $_" -ForegroundColor Yellow }
+    Write-Host "  └───────────────────────────────────────────────" -ForegroundColor Yellow
+    $shown = $true
+    for ($j = 0; $j -lt 90; $j++) {
+      $message = & $DaemonBin status
+      if ($message -match '旧记录已停用') { Die $message }
+      if (-not (Test-Path $AuthFile)) { break }
+      Start-Sleep -Seconds 2
+    }
+    break
+  }
+  Start-Sleep -Seconds 2
+}
+if (-not $shown) {
+  Write-Host "（暂未见本轮授权文件；若已弹浏览器请在浏览器完成授权，或稍后查 $AuthFile）" -ForegroundColor DarkYellow
+}
+
+Write-Host ""
+{{end}}
+Write-Host "✓ 云鸢 daemon 已安装并启动（用户态登录自启）。" -ForegroundColor Green
+Write-Host ""
+Write-Host "  · 配置：$ConfFile"
+Write-Host "  · 自启：登录用户态计划任务（schtasks ONLOGON），继承你的 PATH / 凭据 / 桌面"
+Write-Host ""
+{{if not .EnrollCode}}
+if ($TicketWritten) {
+  Write-Host "首次启动会向你发起接入请求："
+  Write-Host "  · 请在云鸢网页「等你决定」里同意这台电脑接入（10 分钟内有效）"
+} else {
+  Write-Host "首次启动会要求{{eco "eco.rt.install.authorize"}}："
+  Write-Host "  · 自动弹浏览器登录授权（无默认浏览器时显示机器码 XXXX-XXXX + 网址，在任意设备授权）"
+}
+Write-Host ""
+{{end}}
+Write-Host "查看任务 / 卸载：schtasks /Query /TN KiteDaemon ；卸载 & `"$DaemonBin`" service uninstall"
+}
+
+try { Invoke-KiteInstall @PSBoundParameters @args }
+catch {
+  if ($_.Exception.Message -ne 'kite-install-stop') {
+    Write-Host "✗ 「${script:KitePhase}」这一步出错：$($_.Exception.Message)。可以再执行一次网页上的命令；仍然失败，把这几行发给管理员。" -ForegroundColor Red
+  }
+  Stop-KiteInstall
+}

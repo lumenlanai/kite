@@ -1,0 +1,25 @@
+-- Outbox shares the transaction with the dispatch/merge/production source fact.
+CREATE TABLE IF NOT EXISTS agent_task_robin_sync (
+ id CHAR(64) NOT NULL,
+ owner VARCHAR(191) NOT NULL,
+ task_id VARCHAR(64) NOT NULL,
+ lane_key VARCHAR(64) NOT NULL,
+ operation VARCHAR(16) NOT NULL,
+ project_id VARCHAR(160) NOT NULL,
+ milestone_id VARCHAR(160) NOT NULL,
+ scope_json JSON NOT NULL,
+ plan_item_id VARCHAR(160) NOT NULL,
+ code VARCHAR(32) NOT NULL DEFAULT '',
+ evidence_ref VARCHAR(512) NOT NULL DEFAULT '',
+ state VARCHAR(16) NOT NULL,
+ attempts INT NOT NULL DEFAULT 0,
+ generation INT NOT NULL DEFAULT 1,
+ last_error VARCHAR(64) NOT NULL DEFAULT '',
+ next_at DATETIME(6) NOT NULL,
+ lease_until DATETIME(6) NOT NULL,
+ created_at DATETIME(6) NOT NULL,
+ PRIMARY KEY (id),
+ KEY idx_robin_sync_due (state,next_at),
+ KEY idx_robin_sync_lease (state,lease_until),
+ KEY idx_robin_sync_owner (owner,task_id,id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

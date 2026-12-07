@@ -1,0 +1,11 @@
+{
+  "_说明": "G-N2 例外表。每条写明为什么这一处必须认得工具旧名。新增条目必须写理由；只放「兼容解析本身」「台账」「读历史记录时认出旧形态」三类。",
+  "mcptools/names.go": "兼容解析本身：Resolve 在这里把点号旧名折成正名、保留本版裸名兼容、拒收已到期点号形态。",
+  "internal/daemon/dsh_ask.go": "读历史记录：旧会话转录里的显示名是 mcp__kite__ask_user，改名不改史，仍要认得出来。",
+  "internal/daemon/acp_updates.go": "读历史记录：同 dsh_ask.go，运行中的标题可能还是旧显示名。",
+  "internal/daemon/mcp_names.go": "兼容解析本身：历史注入名 kite 的常量定义。",
+  "web/src/i18n/chat.ts": "读历史记录：toolShortName 把历史里的 kite_x / lumenlan_kite_x / mcp__kite__x 折成正名再查标题。",
+  "internal/relay/orchestrator_action_tools.go": "兼容解析本身：wire 上的三种方法名形态在入口处一次规整，注释里点名旧形态。",
+  "web/src/api/chatFixtures/claude-subtask-killed.json": "读历史记录：这份夹具由真实录制样本 core/internal/convproj/testdata/subtask/claude-killed.jsonl 重放生成（TestWebFixturesUpToDate 逐字核对），录制当时子任务调的工具名就是旧形态，改名不改史。",
+  "internal/daemon/tty_spec.go": "兼容解析本身：kiteAutoAllowedTools 在兼容期内同时放行 mcp__lumenlan-kite__<裸名>，随 sessiontools.LegacyFormsRemoveIn 到期删除。"
+}

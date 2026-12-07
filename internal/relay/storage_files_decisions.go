@@ -1,0 +1,190 @@
+package relay
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+
+	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/wire"
+)
+
+func isStorageDecision(id string) bool { return strings.HasPrefix(id, "sc_") }
+func storageDecisionView(t storageCleanup) decisionView {
+	status := decisionPending
+	if t.State == "expired" {
+		status = decisionExpired
+	} else if t.State != "awaiting_user" {
+		status = decisionAnswered
+	}
+	v := decisionView{ID: t.ID, Kind: decisionKindStorage, Status: status, Question: "storage_cleanup", Options: []string{"confirm", "reject"}, CreatedAt: t.CreatedAt, ExpiresAt: &t.ExpiresAt, Storage: &t, Asker: decisionAsker{Kind: t.ActorKind}}
+	if t.ActorKind == "session" {
+		v.SessionID = t.ActorID
+	}
+	if t.ConfirmKey != "" {
+		v.AnsweredBy = decisionByUser
+		v.Answer = "confirm"
+	}
+	if t.State == "rejected" {
+		v.Answer = "reject"
+		v.AnsweredBy = decisionByUser
+	}
+	return v
+}
+func storageDecisionRecord(t storageCleanup) AgentDecision {
+	v := storageDecisionView(t)
+	d := AgentDecision{ID: t.ID, Owner: t.Owner, Question: "storage_cleanup", Status: v.Status, Answer: v.Answer, ResolvedBy: v.AnsweredBy, CreatedAt: t.CreatedAt, ExpiresAt: &t.ExpiresAt}
+	if t.ActorKind == "session" {
+		d.SessionID = t.ActorID
+	} else if t.ActorKind == "credential" {
+		d.AskerCredential = t.ActorID
+	}
+	return d
+}
+func (a *App) broadcastStorageDecision(t storageCleanup) {
+	if t.DecisionID == "" || t.ActorKind == "user" {
+		return
+	}
+	v := storageDecisionView(t)
+	kind := sessiontools.EventDecisionRequested
+	if v.Status == decisionExpired {
+		kind = sessiontools.EventDecisionExpired
+	} else if v.Status == decisionAnswered {
+		kind = sessiontools.EventDecisionAnswered
+	}
+	a.emitDecisionEvent(t.Owner, storageDecisionRecord(t), kind)
+	f, err := wire.NewFrame(wire.TypeDecisionUpdated, v)
+	if err != nil {
+		return
+	}
+	if a.hub != nil {
+		a.hub.BroadcastFilteredConn(f, func(c *wsConn) bool { return c.decisionKinds && c.actor == t.Owner })
+	}
+}
+func (a *App) listStorageDecisions(ctx context.Context, owner string, pending bool, limit int) ([]decisionView, error) {
+	out := []decisionView{}
+	if a.storage == nil {
+		return out, nil
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 100
+	}
+	query := "SELECT id FROM storage_cleanup_tickets WHERE owner=? AND actor_kind<>'user' AND decision_id<>''"
+	if pending {
+		query += " AND state='awaiting_user' AND expires_at>UTC_TIMESTAMP(6)"
+	}
+	query += " ORDER BY created_at DESC,id DESC LIMIT ?"
+	rows, err := a.storage.db.QueryContext(ctx, query, owner, limit)
+	if err != nil {
+		return nil, err
+	}
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	err = rows.Err()
+	_ = rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		t, e := a.storage.getStorageCleanup(ctx, owner, id)
+		if e != nil {
+			return nil, e
+		}
+		out = append(out, storageDecisionView(t))
+	}
+	return out, nil
+}
+func (a *App) answerStorageDecision(c *gin.Context) {
+	owner, err := a.resolveWebActor(c)
+	if err != nil {
+		c.JSON(401, gin.H{"error": "unauthorized"})
+		return
+	}
+	if !a.decisionUser(c, scopeApprovalsWrite) {
+		storageWriteError(c, storageErr("storage_confirm_requires_user"))
+		return
+	}
+	if err = a.storageReady(); err != nil {
+		storageWriteError(c, err)
+		return
+	}
+	var in struct {
+		Answer                string `json:"answer"`
+		Key                   string `json:"key"`
+		Mode                  string `json:"mode"`
+		AckRefs               bool   `json:"ackRefs"`
+		IdempotencyKey        string `json:"idempotencyKey"`
+		AcknowledgeReferences bool   `json:"acknowledgeReferences"`
+	}
+	if decodeStrictJSONBody(c, 4096, &in) != nil {
+		storageWriteError(c, storageErr("storage_invalid_request"))
+		return
+	}
+	if in.Key != "" {
+		if in.IdempotencyKey != "" && in.IdempotencyKey != in.Key {
+			storageWriteError(c, storageErr("storage_invalid_request"))
+			return
+		}
+		in.IdempotencyKey = in.Key
+	}
+	in.AcknowledgeReferences = in.AcknowledgeReferences || in.AckRefs
+	id := c.Param("id")
+	t, err := a.storage.getStorageCleanup(c.Request.Context(), owner, id)
+	if err != nil {
+		storageWriteError(c, err)
+		return
+	}
+	if in.Mode != "" && in.Mode != t.Mode {
+		storageWriteError(c, storageErr("storage_preview_stale"))
+		return
+	}
+	if in.Answer == "reject" {
+		if err = a.storage.rejectStorage(c.Request.Context(), owner, id, true); err != nil {
+			storageWriteError(c, err)
+			return
+		}
+		t, _ = a.storage.getStorageCleanup(c.Request.Context(), owner, id)
+		a.broadcastStorageDecision(t)
+		c.JSON(200, gin.H{"decision": storageDecisionView(t), "cleanup": t})
+		return
+	}
+	if in.Answer != "" && in.Answer != "confirm" {
+		storageWriteError(c, storageErr("storage_invalid_request"))
+		return
+	}
+	if t.Mode == "purge" && !a.requireOpPassword(c, owner) {
+		return
+	}
+	external, unknown := a.storage.references(c.Request.Context(), owner, t.Selections)
+	if unknown && t.Mode == "purge" && !in.AcknowledgeReferences {
+		storageWriteError(c, storageErr("storage_references_ack_required"))
+		return
+	}
+	result, err := a.storage.confirmStorage(c.Request.Context(), owner, id, in.IdempotencyKey, true, in.AcknowledgeReferences, external)
+	if err != nil {
+		storageWriteError(c, err)
+		return
+	}
+	a.broadcastStorageDecision(result)
+
+	if jobOnly, _ := c.Get("storageCleanupJobResponse"); jobOnly == true {
+		c.JSON(200, result.Job)
+		return
+	}
+	c.JSON(200, gin.H{"decision": storageDecisionView(result), "cleanup": result, "job": result.Job})
+}
+func storageDecisionToolValue(t storageCleanup) map[string]any {
+	b, _ := json.Marshal(storageDecisionView(t))
+	var out map[string]any
+	_ = json.Unmarshal(b, &out)
+	return out
+}

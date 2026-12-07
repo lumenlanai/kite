@@ -1,0 +1,613 @@
+package daemon
+
+import (
+	"bufio"
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"go.uber.org/zap"
+
+	"github.com/lumenlanai/kite/internal/acp"
+	"github.com/lumenlanai/kite/internal/daemon/adapter"
+	"github.com/lumenlanai/kite/wire"
+)
+
+func TestACPCarrierGenericAgent(t *testing.T) {
+	if mode := os.Getenv("KITE_ACP_FAKE_MODE"); mode != "" {
+		runACPPeerFixture(t.Context(), mode)
+		return
+	}
+	for vendor, row := range agentRows {
+		if row.acp != nil && acpModelsHandshake(vendor) != (row.acp.startManaged == nil) {
+			t.Errorf("%s: ACP model discovery differs from its carrier registration", vendor)
+		}
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	type testCase struct {
+		mode, vendor, argv, keyEnv string
+		resume                     acpResumeMode
+	}
+	for _, tc := range []testCase{
+		{mode: "tools"}, {mode: "ignored_tools"}, {mode: "reject_tools"}, {mode: "load"}, {mode: "resume"},
+		{mode: "authenticate"}, {mode: "login_required"}, {mode: "permission"}, {mode: "refuse_mode"},
+		{mode: "resume", vendor: "antigravity", argv: "acp", keyEnv: "GEMINI_API_KEY", resume: acpResumeSession | acpLoadSession},
+		{mode: "resume", vendor: "grok", argv: "agent stdio", keyEnv: "XAI_API_KEY", resume: acpResumeSession | acpLoadSession},
+		{mode: "load", vendor: "kiro", argv: "acp", keyEnv: "KIRO_API_KEY", resume: acpLoadSession},
+		{mode: "load", vendor: "hermes", argv: "acp", keyEnv: "DEEPSEEK_API_KEY", resume: acpLoadSession},
+		{mode: "load", vendor: "prime-agent", argv: "--mode acp", resume: acpLoadSession},
+		{mode: "resume", vendor: "minimax-code", argv: "acp", resume: acpResumeSession | acpLoadSession},
+		{mode: "load", vendor: "command-code", argv: "acp", resume: acpLoadSession},
+		{mode: "load", vendor: "devin", argv: "acp", keyEnv: "WINDSURF_API_KEY", resume: acpLoadSession},
+	} {
+		mode, vendor := tc.mode, tc.vendor
+		t.Run(strings.TrimPrefix(vendor+"_"+mode, "_"), func(t *testing.T) {
+			profile := &acpProfile{resume: acpResumeSession | acpLoadSession, keyEnv: "FIXTURE_KEY", authMethod: "fixture-auth", modes: map[wire.PermissionMode]string{wire.PermissionModeAttended: "review"}}
+			if vendor == "" {
+				vendor = "fixture-cli"
+			} else {
+				row, ok := rowFor(vendor)
+				if !ok || row.acp == nil || row.carrier != carrierACP || strings.Join(row.acp.argv, " ") != tc.argv ||
+					row.acp.resume != tc.resume || row.acp.keyEnv != tc.keyEnv || row.acp.authMethod != "" || !row.acp.reportChannelVerified {
+					t.Fatalf("inconsistent ACP launch row for %s", vendor)
+				}
+				profile = row.acp
+			}
+			dir := t.TempDir()
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			t.Cleanup(cancel)
+			cmd := exec.CommandContext(ctx, self, "-test.run=^TestACPCarrierGenericAgent$")
+			cmd.Env = append(os.Environ(), "KITE_ACP_FAKE_MODE="+mode)
+			cmd.Stderr = os.Stderr
+			input, inErr := cmd.StdinPipe()
+			output, outErr := cmd.StdoutPipe()
+			if err := errors.Join(inErr, outErr); err != nil {
+				t.Fatal(err)
+			}
+			identity, sessionKey, err := newMCPIdentityRegistry().issue("fixture", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			frames := make(chan wire.Frame, 16)
+			var startMode wire.PermissionMode
+			if mode == "refuse_mode" {
+				startMode = wire.PermissionModeAttended
+			}
+			wantErr := map[string]int{"reject_tools": -32602, "login_required": -32000}[mode]
+			if wantErr != 0 {
+				installEgressGuard(t, "fixture")
+			}
+			session := newACPSession(dshOptions{
+				SessionID: "fixture", Workspace: dir, LedgerDir: dir, Cmd: cmd, AuthKeyPresent: mode == "authenticate",
+				Agent: vendor, Vendor: vendor,
+				Identity: dshIdentity{PermissionMode: startMode},
+				Profile:  profile,
+				Emit: func(frame wire.Frame) {
+					if frame.Type == wire.TypeConvEvent || frame.Type == wire.TypePermissionReq {
+						frames <- frame
+					}
+				},
+				MCPServers: kiteACPMCPServers("/socket", self, "fixture", sessionKey),
+			})
+			session.peer = acp.NewPeer(input, output, session.handleRequest, session.handleNotification)
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			peerDone := make(chan struct{})
+			go func() {
+				defer close(peerDone)
+				session.serveACP(ctx)
+			}()
+			// Both process exit and peer disconnect can persist session state.
+			t.Cleanup(func() {
+				cancel()
+				session.onProcessExit(cmd.Wait())
+				session.markProcessDone()
+				<-peerDone
+			})
+			wantResumeMethod := map[string]string{"load": "session/load", "resume": "session/resume"}[mode]
+			nativeID := map[string]string{"load": "native", "resume": "native"}[mode]
+			err = session.handshake(ctx, nativeID)
+			if wantErr != 0 {
+				var rpcErr *acp.Error
+				if !errors.As(err, &rpcErr) || rpcErr.Code != wantErr {
+					t.Fatalf("handshake error = %v, want ACP %d", err, wantErr)
+				}
+				if (wantErr == -32000 && session.handshakeCode(err) != "agent_login_required") || strings.Contains(err.Error(), egressValue) {
+					t.Fatal("ACP error was misclassified or echoed the fixture credential")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if session.permissionUnapplied != (mode == "refuse_mode") || session.resumeMethod != wantResumeMethod {
+				t.Fatalf("unexpected handshake settings: unapplied=%t, resume method=%q, want %q", session.permissionUnapplied, session.resumeMethod, wantResumeMethod)
+			}
+			switch mode {
+			case "tools":
+				close(identity.toolsListReady)
+				if err := awaitAgentToolsReady(ctx, nil, identity); err != nil {
+					t.Fatal(err)
+				}
+			case "ignored_tools":
+				waitCtx, stop := context.WithTimeout(ctx, 10*time.Millisecond)
+				defer stop()
+				if err := awaitAgentToolsReady(waitCtx, nil, identity); !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("tool readiness without an acknowledgment = %v", err)
+				}
+			case "load":
+				items := session.snapshotDSH(wire.ConvSnapshotRequest{SessionID: "fixture"}).Items
+				if len(frames) != 0 || len(items) != 1 || items[0].Text != "fixture-replay-1fixture-replay-2fixture-replay-3" {
+					t.Fatal("load should restore every chunk in the snapshot without publishing live deltas")
+				}
+			case "permission":
+				request, err := session.peer.Send("fixture/request_permission", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer request.Abandon()
+				select {
+				case f := <-frames:
+					var req wire.PermissionRequest
+					if f.Decode(&req) != nil || req.Vendor != vendor {
+						t.Fatalf("permission request lost its vendor: %+v", req)
+					}
+				case <-ctx.Done():
+					t.Fatal("permission request was not published")
+				}
+			}
+		})
+	}
+}
+
+//go:embed testdata/acp_models/*.json
+var acpModelFixtures embed.FS
+
+type acpFixtureCall struct {
+	Method string
+	PID    int
+	Params struct{ ConfigID, Value string }
+}
+
+func runACPPeerFixture(ctx context.Context, mode string) {
+	if os.Getenv("KITE_ACP_FAKE_ENTRY") == "main" {
+		name := "antigravity-1.5.25"
+		if mode == "grok_shape" {
+			name = "grok-1.0.104"
+		}
+		data, err := acpModelFixtures.ReadFile("testdata/acp_models/" + name + "-session-new.json")
+		if err != nil {
+			panic(err)
+		}
+		var fixture struct {
+			AgentCapabilities json.RawMessage
+			SessionNew        json.RawMessage
+		}
+		if err := json.Unmarshal(data, &fixture); err != nil {
+			panic(err)
+		}
+		var response dshConfigResult
+		if err := json.Unmarshal(fixture.SessionNew, &response); err != nil {
+			panic(err)
+		}
+		if mode == "odd_model_id" {
+			for i := range response.ConfigOptions {
+				if response.ConfigOptions[i].Category == "model" {
+					response.ConfigOptions[i].ID = "llm_model"
+				}
+			}
+		}
+		if mode == "mode_only" {
+			response.ConfigOptions = []dshConfigOption{{ID: "mode", Category: "mode", CurrentValue: "default"}}
+		}
+		var peer *acp.Peer
+		peer = acp.NewPeer(os.Stdout, os.Stdin, func(ctx context.Context, req acp.Request) (any, *acp.Error) {
+			call := acpFixtureCall{Method: req.Method, PID: os.Getpid()}
+			_ = json.Unmarshal(req.Params, &call.Params)
+			trace, err := os.OpenFile(os.Getenv("KITE_ACP_FAKE_TRACE"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+			if err != nil {
+				panic(err)
+			}
+			_ = json.NewEncoder(trace).Encode(call)
+			_ = trace.Close()
+			switch req.Method {
+			case "initialize":
+				return map[string]any{"protocolVersion": 1, "agentCapabilities": fixture.AgentCapabilities}, nil
+			case "session/resume", "session/load":
+				if mode == "resume_error" {
+					return nil, &acp.Error{Code: -32603, Message: "session not found"}
+				}
+				fallthrough
+			case "session/new":
+				if req.Method == "session/new" {
+					switch mode {
+					case "login_required":
+						return nil, &acp.Error{Code: -32000, Message: "login required"}
+					case "hang":
+						<-ctx.Done()
+						return nil, nil
+					}
+				}
+				if mode == "update_only" {
+					update := map[string]any{"sessionUpdate": "config_option_update", "configOptions": response.ConfigOptions}
+					_ = peer.Notify("session/update", map[string]any{"sessionId": response.SessionID, "update": update})
+					return dshConfigResult{SessionID: response.SessionID}, nil
+				}
+				if mode == "resume_error" {
+					var changed map[string]json.RawMessage
+					_ = json.Unmarshal(fixture.SessionNew, &changed)
+					changed["sessionId"], _ = json.Marshal(response.SessionID + "-replacement")
+					return changed, nil
+				}
+				if mode == "mode_only" || mode == "odd_model_id" {
+					return response, nil
+				}
+				return fixture.SessionNew, nil
+			case "session/set_config_option":
+				if mode == "revert_on_resume" && os.Getenv("KITE_ACP_FAKE_REFUSE_SET") == "1" {
+					return nil, &acp.Error{Code: -32603, Message: "cannot configure model"}
+				}
+				echo := response
+				echo.ConfigOptions = slices.Clone(response.ConfigOptions)
+				for i := range echo.ConfigOptions {
+					if echo.ConfigOptions[i].ID == call.Params.ConfigID {
+						echo.ConfigOptions[i].CurrentValue = call.Params.Value
+						if mode == "odd_model_id" {
+							echo.ConfigOptions[i].Options = nil
+						}
+					}
+				}
+				return echo, nil
+			case "session/close":
+				return struct{}{}, nil
+			default:
+				return nil, &acp.Error{Code: -32601, Message: req.Method}
+			}
+		}, nil)
+		_ = peer.Serve(ctx)
+		return
+	}
+	var authed atomic.Bool
+	var peer *acp.Peer
+	peer = acp.NewPeer(os.Stdout, os.Stdin, func(_ context.Context, req acp.Request) (any, *acp.Error) {
+		var params struct {
+			MethodID, ModeID, SessionID string
+			MCPServers                  []struct {
+				Name string
+				Args []string
+				Env  []struct{ Name, Value string }
+			} `json:"mcpServers"`
+		}
+		if len(req.Params) > 0 && json.Unmarshal(req.Params, &params) != nil {
+			return nil, &acp.Error{Code: -32603, Message: "invalid ACP parameters"}
+		}
+		switch req.Method {
+		case "initialize":
+			return map[string]any{
+				"protocolVersion": 1, "authMethods": []map[string]string{{"id": "fixture-auth"}},
+				"agentCapabilities": map[string]any{"loadSession": mode == "load" || mode == "resume", "sessionCapabilities": map[string]bool{"resume": mode == "resume"}},
+			}, nil
+		case "authenticate":
+			if mode != "authenticate" || params.MethodID != "fixture-auth" || authed.Swap(true) {
+				return nil, &acp.Error{Code: -32603, Message: "unexpected authentication"}
+			}
+		case "session/set_mode":
+			if mode != "refuse_mode" || params.ModeID != "review" || params.SessionID != "native" {
+				return nil, &acp.Error{Code: -32603, Message: "unexpected ACP mode request"}
+			}
+			return nil, &acp.Error{Code: -32602, Message: "unsupported mode"}
+		case "fixture/request_permission":
+			params := json.RawMessage(`{"sessionId":"native","options":[{"optionId":"deny","name":"No","kind":"reject_once"}],"toolCall":{"toolCallId":"permission","title":"fixture approval","kind":"execute"}}`)
+			_ = peer.Call(ctx, "session/request_permission", params, nil)
+		case "session/new", "session/resume", "session/load":
+			wantMethod := map[string]string{"load": "session/load", "resume": "session/resume"}[mode]
+			if wantMethod == "" {
+				wantMethod = "session/new"
+			}
+			if req.Method != wantMethod || (mode == "authenticate" && !authed.Load()) {
+				return nil, &acp.Error{Code: -32603, Message: "unexpected session method: " + req.Method}
+			}
+			servers := params.MCPServers
+			if len(servers) != 1 || servers[0].Name != mcpServerName || len(servers[0].Args) == 0 {
+				return nil, &acp.Error{Code: -32603, Message: "missing stdio client tools"}
+			}
+			var sessionKey string
+			for _, env := range servers[0].Env {
+				if env.Name == mcpSessionKeyEnv {
+					sessionKey = env.Value
+				}
+			}
+			if sessionKey == "" || strings.Contains(strings.Join(servers[0].Args, " "), sessionKey) {
+				return nil, &acp.Error{Code: -32603, Message: "session key must be present only in the server environment"}
+			}
+			switch mode {
+			case "reject_tools":
+				return nil, &acp.Error{Code: -32602, Message: mode + " " + egressValue}
+			case "login_required":
+				return nil, &acp.Error{Code: -32000, Message: mode + " " + egressValue}
+			case "load":
+				for i := 1; i <= 3; i++ {
+					frame := `{"sessionId":"native","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"fixture-replay-` + strconv.Itoa(i) + `"}}}`
+					if err := peer.Notify("session/update", json.RawMessage(frame)); err != nil {
+						return nil, &acp.Error{Code: -32603, Message: err.Error()}
+					}
+				}
+			}
+			return map[string]string{"sessionId": "native"}, nil
+		default:
+			return nil, &acp.Error{Code: -32601, Message: req.Method}
+		}
+		return struct{}{}, nil
+	}, nil)
+	_ = peer.Serve(ctx)
+}
+
+func TestDSHSessionCommandListsDeclaredMCP(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	declare := []wire.SessionMCPListingServer{
+		{Name: mcpServerName, Transport: "stdio", Source: "kite"},
+		{Name: "app-fixture", Transport: "stdio", Source: "app"},
+	}
+	initialize := recordedDSHInitialize(t, "flash")
+	handshake := func(vendor string) *acpSession {
+		t.Helper()
+		client, server := net.Pipe()
+		t.Cleanup(func() { _ = client.Close(); _ = server.Close() })
+		peer := acp.NewPeer(server, server, func(_ context.Context, req acp.Request) (any, *acp.Error) {
+			switch req.Method {
+			case "initialize":
+				return initialize, nil
+			case "session/new":
+				return dshConfigResult{SessionID: "native"}, nil
+			default:
+				return nil, &acp.Error{Code: -32601}
+			}
+		}, nil)
+		s := newACPSession(dshOptions{SessionID: vendor, Vendor: vendor, MCPDeclared: declare})
+		s.peer = acp.NewPeer(client, client, nil, nil)
+		go func() { _ = peer.Serve(ctx) }()
+		go func() { _ = s.peer.Serve(ctx) }()
+		if err := s.handshake(ctx, ""); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	dsh := handshake("deepseek")
+	other := handshake("antigravity")
+	if len(other.commands()) != 0 || slices.Contains(other.snapshotDSH(wire.ConvSnapshotRequest{}).Support.Features, wire.ConvFeatureCommandV1) {
+		t.Fatal("non-DSH ACP must not advertise the command")
+	}
+	if snap := dsh.snapshotDSH(wire.ConvSnapshotRequest{}); len(snap.Support.Commands) != 1 || !slices.Contains(snap.Support.Features, wire.ConvFeatureCommandV1) {
+		t.Fatalf("DSH snapshot is missing its command: %+v", snap.Support)
+	}
+	for _, session := range []*acpSession{dsh, other} {
+		var runtime wire.SessionRuntimeOptions
+		p := &ProcSupervisor{cfg: &Config{}, emit: func(f wire.Frame) {
+			if f.Type == wire.TypeSessionRuntimeOptions && f.Decode(&runtime) != nil {
+				t.Errorf("invalid runtime options frame: %+v", f)
+			}
+		}}
+		meta := sessionMeta{agent: session.vendor, vendor: session.vendor, transport: wire.SessionTransportACP}
+		p.prepareRuntimeOptions(session.id, meta, false, false)
+		p.recordConnCommands(session.id, session.commands())
+		frame, err := p.sessionStartedFrame(session.id, meta, false)
+		var started wire.SessionStarted
+		if err != nil || frame.Decode(&started) != nil || started.RuntimeOptions == nil ||
+			!slices.Equal(started.RuntimeOptions.Commands, session.commands()) {
+			t.Fatalf("session.started lost command capabilities: %+v, %v", started.RuntimeOptions, err)
+		}
+		p.changeSessionOptions(session.id, "fixture-model", "high", "user_switch", time.Now())
+		if runtime.SessionID != session.id || !slices.Equal(runtime.Options.Commands, session.commands()) {
+			t.Fatalf("runtime_options lost command capabilities: %+v", runtime)
+		}
+	}
+	mcp := newMCPServer(nil, nil)
+	ident, key, err := mcp.identities.issue(dsh.id, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var response wire.SessionCommandResponse
+	p := &ProcSupervisor{sessions: map[string]adapter.Session{dsh.id: dsh}, mcpIdentities: mcp.identities, emit: func(f wire.Frame) {
+		if f.Type != wire.TypeSessionCommandResponse || f.Decode(&response) != nil {
+			t.Errorf("invalid command response: %+v", f)
+		}
+	}}
+	run := func(text string) wire.SessionCommandResponse {
+		t.Helper()
+		response = wire.SessionCommandResponse{}
+		p.onSessionCommandRequest(wire.SessionCommandRequest{ReqID: "request", SessionID: dsh.id, Text: text})
+		return response
+	}
+
+	client, server := net.Pipe()
+	defer client.Close()
+	_ = client.SetDeadline(time.Now().Add(3 * time.Second))
+	closed := make(chan struct{})
+	go func() { serveMCPConn(ctx, server, mcp); close(closed) }()
+	enc := json.NewEncoder(client)
+	hello := map[string]any{"kiteHello": map[string]string{"sessionId": dsh.id, "sessionKey": key}}
+	list := map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+	if err := enc.Encode(hello); err != nil {
+		t.Fatal(err)
+	}
+	if err := enc.Encode(list); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bufio.NewReader(client).ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ident.toolsListReady:
+	case <-ctx.Done():
+		t.Fatal("bridge did not acknowledge its tool list")
+	}
+	got := run("/mcp")
+	if got.State != "ok" || got.MCP == nil || len(got.MCP.Servers) != 2 ||
+		got.MCP.Servers[0].State != "connected" || got.MCP.Servers[1].State != "connected_at_start" {
+		t.Fatalf("open bridge returned %+v", got.MCP)
+	}
+	if got := run("/mcp " + mcpServerName); got.MCP == nil || len(got.MCP.Servers) != 1 || got.MCP.Servers[0].Name != mcpServerName {
+		t.Fatalf("filter did not select a single server: %+v", got.MCP)
+	}
+	const args = `"a b"  c `
+	if got := run("/mcp " + args); got.Args != args || got.MCP == nil || len(got.MCP.Servers) != 2 {
+		t.Fatalf("arguments or fallback listing changed: %+v", got)
+	}
+	if got := run("/unknown"); got.State != "unknown_command" || len(got.Commands) != 1 || got.Commands[0].Name != "mcp" {
+		t.Fatalf("unknown command result = %+v", got)
+	}
+	_ = client.Close()
+	select {
+	case <-closed:
+	case <-ctx.Done():
+		t.Fatal("bridge did not close")
+	}
+	got = run("/mcp")
+	if got.MCP == nil || len(got.MCP.Servers) != 2 ||
+		got.MCP.Servers[0].State != "not_connected" || got.MCP.Servers[0].Reason != "bridge_closed" {
+		t.Fatalf("closed bridge returned %+v", got.MCP)
+	}
+}
+
+func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
+	const selected, def = "gemini-4-carbon", "gemini-4-neon"
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, mode, requested, machineDefault, configID, reason string
+		keyed, resume, retry                                    bool
+	}{
+		{name: "selection", mode: "agy_shape", requested: selected, configID: "model"},
+		{name: "already_current", mode: "agy_shape", requested: def},
+		{name: "outside_catalog", mode: "agy_shape", requested: "missing", reason: "not_listed"},
+		{name: "default", mode: "agy_shape", resume: true},
+		{name: "machine_default", mode: "agy_shape", machineDefault: selected},
+		{name: "native_option_id", mode: "odd_model_id", requested: selected, configID: "llm_model"},
+		{name: "resume", mode: "revert_on_resume", requested: selected, configID: "model", resume: true},
+		{name: "resume_retries", mode: "revert_on_resume", requested: selected, configID: "model", resume: true, retry: true},
+		{name: "private_catalog", mode: "agy_shape", requested: selected, configID: "model", keyed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(dir, "daemon.env"))
+			trace := filepath.Join(dir, "trace.jsonl")
+			t.Setenv("KITE_ACP_FAKE_ENTRY", "main")
+			t.Setenv("KITE_ACP_FAKE_MODE", tc.mode)
+			t.Setenv("KITE_ACP_FAKE_TRACE", trace)
+			const agent, version = "antigravity", "reported-cli-version"
+			cfg := &Config{Workspace: dir, Model: tc.machineDefault, AgentBins: map[string]AgentSpec{agent: {Bin: self}}}
+			link := &RelayLink{cfg: cfg, modelsCache: newAgentModelsCache(), log: zap.NewNop(),
+				send: make(chan wire.Frame, 64), agents: []wire.AgentInfo{{Name: agent, Installed: true, Version: version}}}
+			starts := make(chan wire.SessionStarted, 4)
+			p := NewProcSupervisor(t.Context(), cfg, func(f wire.Frame) {
+				if f.Type == wire.TypeSessionStarted {
+					var started wire.SessionStarted
+					if f.Decode(&started) == nil {
+						starts <- started
+					}
+				}
+			}, nil, zap.NewNop())
+			p.onACPModelsObserved = link.observeACPSessionModels
+			t.Cleanup(p.CloseAll)
+			cmd := wire.SessionStart{Agent: agent, Model: tc.requested, Workspace: dir, Transport: wire.SessionTransportACP, RunID: "start"}
+			if tc.keyed {
+				installEgressGuard(t, "")
+				cmd.EphemeralEnv = map[string]string{"GEMINI_API_KEY": "fixture-provider-key"}
+			}
+			sid, err := p.StartAgent(cmd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check := func(want, reason string) {
+				t.Helper()
+				select {
+				case start := <-starts:
+					if start.Model != want || reason != "" && !slices.Contains(start.UnappliedDetails, wire.UnappliedDetail{Code: "model", Reason: reason}) {
+						t.Fatalf("unexpected session.started model=%q, details=%v", start.Model, start.UnappliedDetails)
+					}
+				default:
+					t.Fatal("missing session.started")
+				}
+				data, err := os.ReadFile(trace)
+				if err != nil {
+					t.Fatal(err)
+				}
+				pid, count := 0, 0
+				for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+					var call acpFixtureCall
+					if err := json.Unmarshal([]byte(line), &call); err != nil || pid != 0 && pid != call.PID {
+						t.Fatalf("expected a single ACP process: %v", err)
+					}
+					pid = call.PID
+					if call.Method == "session/set_config_option" {
+						count++
+						if call.Params.ConfigID != tc.configID || call.Params.Value != tc.requested {
+							t.Fatalf("unexpected set_config_option: %+v", call)
+						}
+					}
+				}
+				if count != map[bool]int{true: 1}[tc.configID != ""] {
+					t.Fatalf("set_config_option count=%d", count)
+				}
+			}
+			want, stored := def, tc.requested
+			switch {
+			case tc.reason != "" || tc.requested == "":
+				stored = ""
+			default:
+				want = tc.requested
+			}
+			check(want, tc.reason)
+			state, err := loadDSHState(p.deliveryDir(sid))
+			if err != nil || state.SelectedModel != stored {
+				t.Fatalf("selected model was not durably recorded: %+v, %v", state, err)
+			}
+			rec := link.modelsCache.data.Agents[agent]
+			if tc.keyed && (len(rec.Models) != 0 || len(link.send) != 0) ||
+				!tc.keyed && (len(rec.Models) != 8 || rec.CLIVer != version || len(link.send) != 1 || (<-link.send).Type != wire.TypeAgentsUpdated) {
+				t.Fatalf("incorrect cache publication: %+v", rec)
+			}
+			if !tc.resume {
+				return
+			}
+			for n := range 2 {
+				if err := p.acpSessionFor(sid).Close(); err != nil {
+					t.Fatal(err)
+				}
+				eventuallyWithin(t, 5*time.Second, "ACP process retired", func() bool { return p.acpSessionFor(sid) == nil })
+				if err := os.WriteFile(trace, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				refused := tc.retry && n == 0
+				t.Setenv("KITE_ACP_FAKE_REFUSE_SET", map[bool]string{true: "1"}[refused])
+				if err := p.ResumeSession(wire.SessionResume{SessionID: sid, RunID: fmt.Sprintf("resume-%d", n)}); err != nil {
+					t.Fatal(err)
+				}
+				if refused {
+					check(def, "not_confirmed")
+				} else {
+					check(want, "")
+				}
+			}
+		})
+	}
+}

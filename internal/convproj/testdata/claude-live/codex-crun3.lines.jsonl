@@ -1,0 +1,41 @@
+{"n": 1, "seen": 1792811635809, "ts": "2026-10-24T03:13:55.783Z", "type": "session_meta", "ptype": null}
+{"n": 2, "seen": 1792811635809, "ts": "2026-10-24T03:13:55.787Z", "type": "event_msg", "ptype": "task_started", "turn_id": "01a16be6-9433-7040-83c7-e596be31ec80"}
+{"n": 3, "seen": 1792811638044, "ts": "2026-10-24T03:13:58.028Z", "type": "response_item", "ptype": "additional_tools"}
+{"n": 4, "seen": 1792811638044, "ts": "2026-10-24T03:13:58.028Z", "type": "response_item", "ptype": "message"}
+{"n": 5, "seen": 1792811638044, "ts": "2026-10-24T03:13:58.028Z", "type": "response_item", "ptype": "message"}
+{"n": 6, "seen": 1792811638044, "ts": "2026-10-24T03:13:58.028Z", "type": "response_item", "ptype": "message"}
+{"n": 7, "seen": 1792811638044, "ts": "2026-10-24T03:13:58.028Z", "type": "response_item", "ptype": "message"}
+{"n": 8, "seen": 1792811638044, "ts": "2026-10-24T03:13:58.028Z", "type": "response_item", "ptype": "message"}
+{"n": 9, "seen": 1792811638044, "ts": "2026-10-24T03:13:58.030Z", "type": "world_state", "ptype": null}
+{"n": 10, "seen": 1792811638044, "ts": "2026-10-24T03:13:58.031Z", "type": "turn_context", "ptype": null}
+{"n": 11, "seen": 1792811638044, "ts": "2026-10-24T03:13:58.031Z", "type": "event_msg", "ptype": "thread_settings_applied"}
+{"n": 12, "seen": 1792811638044, "ts": "2026-10-24T03:13:58.034Z", "type": "response_item", "ptype": "message"}
+{"n": 13, "seen": 1792811638044, "ts": "2026-10-24T03:13:58.034Z", "type": "event_msg", "ptype": "item_completed", "item_type": "UserMessage", "item_id": "01a16be6-9d12-74d1-aafa-cd5538820ade", "item_status": null, "process_id": null, "source": null, "started_at_ms": 1792811638034, "completed_at_ms": 1792811638034, "item_has_call_id": false}
+{"n": 14, "seen": 1792811640342, "ts": "2026-10-24T03:14:00.342Z", "type": "event_msg", "ptype": "item_completed", "item_type": "AgentMessage", "item_id": "msg_04bf20ccc20d2100016adc2277d5fc8193bf14ea30b5c07529", "item_status": null, "process_id": null, "source": null, "started_at_ms": 1792811639855, "completed_at_ms": 1792811640342, "item_has_call_id": false}
+{"n": 15, "seen": 1792811640363, "ts": "2026-10-24T03:14:00.343Z", "type": "response_item", "ptype": "message"}
+{"n": 16, "seen": 1792811641108, "ts": "2026-10-24T03:14:01.092Z", "type": "response_item", "ptype": "custom_tool_call", "name": "exec", "call_id": "call_fb1304e2f3c24f0b958cce9b22305cfa", "id": "ctc_04bf20ccc20d2100016adc227853ac8193ab1ba55a06b14c30", "wait_cell_id": null, "calls_exec_command": true, "calls_write_stdin": false}
+{"n": 17, "seen": 1792811641531, "ts": "2026-10-24T03:14:01.527Z", "type": "token_usage_record", "ptype": null}
+{"n": 18, "seen": 1792811644272, "ts": "2026-10-24T03:14:04.270Z", "type": "response_item", "ptype": "custom_tool_call_output", "call_id": "call_fb1304e2f3c24f0b958cce9b22305cfa", "id": "ctco_01a16be6-b56e-7351-a3aa-86113ca2d855", "return_shape": "structured", "exec_returns": [{"session_id": 72278, "exit_code": null, "running": true}], "script_cell": "ended", "cell_id": null}
+{"n": 19, "seen": 1792811644292, "ts": "2026-10-24T03:14:04.273Z", "type": "event_msg", "ptype": "token_count"}
+{"n": 20, "seen": 1792811646288, "ts": "2026-10-24T03:14:06.276Z", "type": "response_item", "ptype": "custom_tool_call", "name": "exec", "call_id": "call_42037e997f8e4a06a89497f75ceac571", "id": "ctc_04bf20ccc20d2100016adc227ddb588193926d8a8f4e6f1ec3", "wait_cell_id": null, "calls_exec_command": false, "calls_write_stdin": true}
+{"n": 21, "seen": 1792811646489, "ts": "2026-10-24T03:14:06.479Z", "type": "token_usage_record", "ptype": null}
+{"n": 22, "seen": 1792811651325, "ts": "2026-10-24T03:14:11.309Z", "type": "response_item", "ptype": "custom_tool_call_output", "call_id": "call_42037e997f8e4a06a89497f75ceac571", "id": "ctco_01a16be6-d0ed-7551-89cf-161cfffa1ecb", "return_shape": "structured", "exec_returns": [{"session_id": 72278, "exit_code": null, "running": true}], "script_cell": "ended", "cell_id": null}
+{"n": 23, "seen": 1792811651325, "ts": "2026-10-24T03:14:11.314Z", "type": "event_msg", "ptype": "token_count"}
+{"n": 24, "seen": 1792811653359, "ts": "2026-10-24T03:14:13.353Z", "type": "response_item", "ptype": "custom_tool_call", "name": "exec", "call_id": "call_9c08b7bd01644566889f6481c47bc2e7", "id": "ctc_04bf20ccc20d2100016adc2284ccd48193b075194362924b46", "wait_cell_id": null, "calls_exec_command": false, "calls_write_stdin": true}
+{"n": 25, "seen": 1792811653359, "ts": "2026-10-24T03:14:13.356Z", "type": "token_usage_record", "ptype": null}
+{"n": 26, "seen": 1792811658377, "ts": "2026-10-24T03:14:18.373Z", "type": "response_item", "ptype": "custom_tool_call_output", "call_id": "call_9c08b7bd01644566889f6481c47bc2e7", "id": "ctco_01a16be6-ec85-7d80-9f63-adb838e7ce5f", "return_shape": "structured", "exec_returns": [{"session_id": 72278, "exit_code": null, "running": true}], "script_cell": "ended", "cell_id": null}
+{"n": 27, "seen": 1792811658377, "ts": "2026-10-24T03:14:18.375Z", "type": "event_msg", "ptype": "token_count"}
+{"n": 28, "seen": 1792811661040, "ts": "2026-10-24T03:14:21.027Z", "type": "response_item", "ptype": "custom_tool_call", "name": "exec", "call_id": "call_b59e13c05ef2487ebbebc0eb5239e04c", "id": "ctc_04bf20ccc20d2100016adc228c8b8c81938cc82c19558916e7", "wait_cell_id": null, "calls_exec_command": false, "calls_write_stdin": true}
+{"n": 29, "seen": 1792811661081, "ts": "2026-10-24T03:14:21.063Z", "type": "token_usage_record", "ptype": null}
+{"n": 30, "seen": 1792811666055, "ts": "2026-10-24T03:14:26.054Z", "type": "response_item", "ptype": "custom_tool_call_output", "call_id": "call_b59e13c05ef2487ebbebc0eb5239e04c", "id": "ctco_01a16be7-0a86-7a52-a796-924383dc0b67", "return_shape": "structured", "exec_returns": [{"session_id": 72278, "exit_code": null, "running": true}], "script_cell": "ended", "cell_id": null}
+{"n": 31, "seen": 1792811666076, "ts": "2026-10-24T03:14:26.056Z", "type": "event_msg", "ptype": "token_count"}
+{"n": 32, "seen": 1792811666196, "ts": "2026-10-24T03:14:26.177Z", "type": "event_msg", "ptype": "item_completed", "item_type": "CommandExecution", "item_id": "exec-ada344bb-b496-4486-b6d7-4679a6760c57", "item_status": "completed", "process_id": "72278", "source": "unified_exec_startup", "started_at_ms": 1792811641266, "completed_at_ms": 1792811666177, "item_has_call_id": false}
+{"n": 33, "seen": 1792811667790, "ts": "2026-10-24T03:14:27.788Z", "type": "response_item", "ptype": "custom_tool_call", "name": "exec", "call_id": "call_f21abd7cca894318af678b5c7f6eec48", "id": "ctc_04bf20ccc20d2100016adc2293855081938e7d7b934d327867", "wait_cell_id": null, "calls_exec_command": false, "calls_write_stdin": true}
+{"n": 34, "seen": 1792811667830, "ts": "2026-10-24T03:14:27.824Z", "type": "token_usage_record", "ptype": null}
+{"n": 35, "seen": 1792811667830, "ts": "2026-10-24T03:14:27.826Z", "type": "response_item", "ptype": "custom_tool_call_output", "call_id": "call_f21abd7cca894318af678b5c7f6eec48", "id": "ctco_01a16be7-1172-7920-bf0e-1c4da8cd1d17", "return_shape": "structured", "exec_returns": [{"session_id": null, "exit_code": 0, "running": false}], "script_cell": "ended", "cell_id": null}
+{"n": 36, "seen": 1792811667830, "ts": "2026-10-24T03:14:27.827Z", "type": "event_msg", "ptype": "token_count"}
+{"n": 37, "seen": 1792811670067, "ts": "2026-10-24T03:14:30.057Z", "type": "event_msg", "ptype": "item_completed", "item_type": "AgentMessage", "item_id": "msg_04bf20ccc20d2100016adc2295cacc8193af9e357882977abe", "item_status": null, "process_id": null, "source": null, "started_at_ms": 1792811669847, "completed_at_ms": 1792811670057, "item_has_call_id": false}
+{"n": 38, "seen": 1792811670067, "ts": "2026-10-24T03:14:30.060Z", "type": "response_item", "ptype": "message"}
+{"n": 39, "seen": 1792811670249, "ts": "2026-10-24T03:14:30.231Z", "type": "token_usage_record", "ptype": null}
+{"n": 40, "seen": 1792811670249, "ts": "2026-10-24T03:14:30.233Z", "type": "event_msg", "ptype": "token_count"}
+{"n": 41, "seen": 1792811670249, "ts": "2026-10-24T03:14:30.242Z", "type": "event_msg", "ptype": "task_complete", "turn_id": "01a16be6-9433-7040-83c7-e596be31ec80"}

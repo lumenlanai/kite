@@ -1,0 +1,55 @@
+{
+ "scene": "claude-subtask-failed",
+ "source": "subtask/claude-failed.jsonl",
+ "support": {
+  "vendor": "claude-code",
+  "version": "",
+  "supported": true
+ },
+ "items": [
+  {
+   "id": "s1:turn:24e30d7d-fe43-40f8-b59e-8d68425540b1",
+   "seq": 1,
+   "kind": "turn",
+   "at": 1793855851318,
+   "state": "running",
+   "startedAt": 1793855851318,
+   "model": "claude-haiku-5-5",
+   "effort": "medium"
+  },
+  {
+   "id": "s1:toolu_8bcf47f6761d7bc569203cc5",
+   "seq": 2,
+   "kind": "action",
+   "turn": "s1:turn:24e30d7d-fe43-40f8-b59e-8d68425540b1",
+   "at": 1793855851318,
+   "state": "done",
+   "startedAt": 1793855851318,
+   "endedAt": 1793855851356,
+   "actionKind": "agent",
+   "subtask": {
+    "title": "XKG_FAILED_BACKGROUND",
+    "role": "xkg-fail",
+    "state": "failed",
+    "background": true,
+    "startedAt": 1793855851318,
+    "endedAt": 1793855853372,
+    "model": "claude-xkg-intentionally-unavailable"
+   },
+   "tool": "Agent",
+   "summary": {},
+   "result": {
+    "preview": "Async agent launched successfully. (This tool result is internal metadata — never quote or paste any part of it, including the agentId below, into a user-facing reply.)\nagentId: ab11333cf25db7866 (internal ID - do not mention to user. Use SendMessage with to: 'ab11333cf25db7866', summary: '<5-10 word recap>' to continue this agent.)\nThe agent is working in the background. You will be notified automatically when it completes. You know nothing about its results until that notification arrives — do not report, assume, or predict them; continue other work or respond to the user in the meantime.\nDo not duplicate this agent's work — avoid working with the same files or topics it is using.\noutput_file: /tmp/claude-1000/-home-you-worktree-kite-XKH-artifacts-claude-a5-workspace/4bf884b9-26a8-4ca5-a7d9-f6dd6b9f6335/tasks/ab11333cf25db7866.output\nDo NOT Read or tail this file via the shell tool — it is the full subagent JSONL transcript and reading it will overflow your context. If the user asks for progress, say the agent is still running; you'll get a completion notification.",
+    "bytes": 1091
+   }
+  },
+  {
+   "id": "s1:0af1c69d-b12f-4e93-bc13-2717256a8908#0",
+   "seq": 3,
+   "kind": "text",
+   "turn": "s1:turn:24e30d7d-fe43-40f8-b59e-8d68425540b1",
+   "at": 1793855853317,
+   "text": "已启动一个后台 agent（subagent_type `xkg-fail`，描述 `XKG_FAILED_BACKGROUND`，`run_in_background: true`，未指定 model），目前还在运行，没有终端状态。\n\n按要求我不会重试、换模型、另起 agent，也不会预先判断结果。该 agent 结束时会自动通知我，届时我再把它的原生终端状态如实报告给你。"
+  }
+ ]
+}

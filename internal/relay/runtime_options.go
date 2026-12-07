@@ -1,0 +1,330 @@
+package relay
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+	"time"
+
+	"go.uber.org/zap"
+
+	"github.com/lumenlanai/kite/kit/digest"
+	"github.com/lumenlanai/kite/wire"
+)
+
+func safeDefaultModel(v string) string {
+	if wire.ConcreteModelValue(v) {
+		return v
+	}
+	return ""
+}
+
+func safeDefaultEffort(v string) string {
+	if wire.ConcreteEffortValue(v) {
+		return v
+	}
+	return ""
+}
+
+// sessionModelView 是模型与深度的唯一读投影：只读会话自己创建时写下的快照，
+// 不拿账号默认、档位或机器配置反推。取不到就是「未知」并带原因码。
+type sessionModelView struct {
+	Model        string `json:"model,omitempty"`
+	Effort       string `json:"effort,omitempty"`
+	Origin       string `json:"origin,omitempty"`
+	Tier         string `json:"tier,omitempty"`
+	State        string `json:"state"` // known / unknown
+	Reason       string `json:"reason,omitempty"`
+	ModelState   string `json:"modelState"`
+	EffortState  string `json:"effortState"`
+	ModelReason  string `json:"modelReason,omitempty"`
+	EffortReason string `json:"effortReason,omitempty"`
+}
+
+// sessionModelViewOf 把快照翻成视图。空快照不是「默认」，是「未知」。
+func sessionModelViewOf(s Session) sessionModelView {
+	v := sessionModelView{State: "unknown", ModelState: "unknown", EffortState: "unknown", ModelReason: wire.RuntimeUnknownEvidencePending, EffortReason: wire.RuntimeUnknownEvidencePending}
+	if s.RuntimeOptions == nil {
+		v.Reason = wire.RuntimeUnknownEvidencePending
+		return v
+	}
+	o := s.RuntimeOptions
+	if o.Model != "" {
+		v.ModelState, v.ModelReason = "known", ""
+	} else if o.ModelUnknown != "" {
+		v.ModelReason = o.ModelUnknown
+	}
+	if o.Effort != "" {
+		v.EffortState, v.EffortReason = "known", o.EffortReason
+	} else if o.EffortUnknown != "" {
+		v.EffortReason = o.EffortUnknown
+	}
+	v.Model, v.Effort, v.Origin, v.Tier = o.Model, o.Effort, o.Origin, o.Tier
+	switch {
+	case o.Source == wire.RuntimeSourceUnknown:
+		v.Reason = o.ModelUnknown
+		if v.Reason == "" {
+			v.Reason = o.EffortUnknown
+		}
+		if v.Reason == "" {
+			v.Reason = wire.RuntimeUnknownEvidencePending
+		}
+	case o.Model == "" && o.Effort == "":
+		v.Reason = o.ModelUnknown
+		if v.Reason == "" {
+			v.Reason = wire.RuntimeUnknownEvidenceUnavailable
+		}
+		if v.Origin == "" {
+			v.Origin = wire.RuntimeOriginAgentDefault
+		}
+	default:
+		v.State = "known"
+		if v.Origin == "" {
+			v.Origin = wire.RuntimeOriginExplicit
+		}
+	}
+	return v
+}
+
+// applySessionModelView 把视图写回对外结构：Model / Effort 与 origin / state / reason 全部来自同一份快照。
+func applySessionModelView(s Session) Session {
+	v := sessionModelViewOf(s)
+	s.Model, s.Effort = v.Model, v.Effort
+	if s.RuntimeOptions != nil {
+		o := *s.RuntimeOptions
+		o.ModelState, o.EffortState = v.ModelState, v.EffortState
+		o.ModelReason, o.EffortReason = v.ModelReason, v.EffortReason
+		s.RuntimeOptions = &o
+	}
+	return s
+}
+
+// putSessionModelReceipt 把模型 / 深度回执写进工具返回：只说快照里的事实。
+// 快照还没到就说「待确认」，不用请求值冒充，也不回 false。
+func putSessionModelReceipt(out map[string]any, s Session, requestedModel, requestedEffort string) {
+	v := sessionModelViewOf(s)
+	if requestedModel = strings.TrimSpace(requestedModel); requestedModel != "" {
+		if v.ModelState == "known" {
+			out["model"] = v.Model
+			out["modelApplied"] = v.Model == requestedModel
+			out["modelState"] = "known"
+		} else {
+			out["modelState"] = "pending"
+		}
+	}
+	if requestedEffort = strings.TrimSpace(requestedEffort); requestedEffort != "" {
+		if v.EffortState == "known" {
+			out["effort"] = v.Effort
+			out["effortApplied"] = v.Effort == requestedEffort
+			out["effortState"] = "known"
+		} else {
+			out["effortState"] = "pending"
+		}
+	}
+	if s.EffortState != "" {
+		out["effortState"] = s.EffortState
+	}
+	if v.ModelReason != "" {
+		out["modelReason"] = v.ModelReason
+	}
+	if v.EffortReason != "" {
+		out["effortReason"] = v.EffortReason
+	}
+	if v.Origin != "" {
+		out["origin"] = v.Origin
+	}
+	if v.Tier != "" {
+		out["tier"] = v.Tier
+	}
+	if v.State == "unknown" && v.Reason != "" {
+		out["modelReason"] = v.Reason
+	}
+}
+
+// Clock skew does not discard a valid snapshot. Persisted snapshots keep their original time.
+func receivedRuntimeOptions(options *wire.RuntimeOptions, now time.Time, agent ...string) *wire.RuntimeOptions {
+	vendor := ""
+	if len(agent) != 0 {
+		vendor = agent[0]
+	}
+	result := wire.CopyRuntimeOptionsForAgent(options, vendor)
+	if result != nil && result.At.After(now.Add(5*time.Minute)) {
+		result.At = now
+	}
+	return result
+}
+
+// Persist a complete small snapshot in the existing event JSON, without changing SQL schema.
+// Its seq is a normal monotonically allocated event seq; older readers ignore its unknown type.
+func (s *SessionStore) persistRuntimeOptions(snap Session) error {
+	if snap.RuntimeOptions == nil {
+		return nil
+	}
+	frame, err := wire.NewFrame(wire.TypeSessionRuntimeOptions, wire.SessionRuntimeOptions{SessionID: snap.ID, Options: *snap.RuntimeOptions})
+	if err != nil {
+		return err
+	}
+	event := StoredEvent{SessionID: snap.ID, Seq: s.nextSeq(), Type: frame.Type, Frame: frame, At: s.now()}
+	saved, err := s.repo.SaveEvent(event)
+	if err != nil {
+		return err
+	}
+	if !saved {
+		return errActionRuntimeInvalid
+	}
+
+	if pruner, ok := s.repo.(interface{ PruneRuntimeOptionsSnapshots(string, int64) error }); ok {
+		if err := pruner.PruneRuntimeOptionsSnapshots(snap.ID, event.Seq); err != nil {
+			s.log.Warn("session options snapshot compaction failed", zap.String("session", snap.ID), zap.Error(err))
+		}
+	}
+	return nil
+}
+
+// Compaction is targeted by the existing (session_id,type,seq) index; never scan the global event log.
+func (r *mysqlSessionRepo) PruneRuntimeOptionsSnapshots(sessionID string, keepSeq int64) error {
+	for {
+		ctx, cancel := r.queryCtx()
+		result, err := r.pg.db.ExecContext(ctx, `DELETE FROM session_events
+			WHERE session_id=? AND type='session.runtime_options' AND seq<? LIMIT ?`, sessionID, keepSeq, pruneBatchLimit)
+		cancel()
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if count < pruneBatchLimit {
+			return nil
+		}
+	}
+}
+
+func decodeRuntimeOptionsSnapshot(raw []byte, sessionID string, agent ...string) *wire.RuntimeOptions {
+	if len(raw) == 0 {
+		return nil
+	}
+	var frame wire.Frame
+	var event wire.SessionRuntimeOptions
+	if json.Unmarshal(raw, &frame) != nil || frame.Type != wire.TypeSessionRuntimeOptions || frame.Decode(&event) != nil || event.SessionID != sessionID {
+		return nil
+	}
+	vendor := ""
+	if len(agent) != 0 {
+		vendor = agent[0]
+	}
+	return wire.CopyRuntimeOptionsForAgent(&event.Options, vendor)
+}
+
+func sameBoolPtr(a, b *bool) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
+
+func (s *SessionStore) SetRuntimeOptions(sessionID string, options wire.RuntimeOptions) (bool, error) {
+	lock := s.sessionWriteLock(sessionID)
+	lock.Lock()
+	defer lock.Unlock()
+	snap, exists := s.Get(sessionID)
+	if !exists {
+		return false, nil
+	}
+	// This full effort readback (including empty) belongs exclusively to OpenCode.
+	if options.Source == "opencode_readback" && wire.VendorOf(snap.Vendor) != "opencode" {
+		return false, nil
+	}
+	// 图片能力帧只带 ImageInput：并进已有快照，不动模型、深度、来源与时间；还没有快照就丢（启动帧会带上它）。
+	if options.Source == "image_capability" {
+		if snap.RuntimeOptions == nil || sameBoolPtr(snap.RuntimeOptions.ImageInput, options.ImageInput) {
+			return false, nil
+		}
+		next := wire.CopyRuntimeOptionsForAgent(snap.RuntimeOptions, snap.Agent)
+		if next == nil {
+			return false, nil
+		}
+		next.ImageInput = copyBoolPtr(options.ImageInput)
+		if options.ImageConn != nil {
+			next.ImageConn = copyBoolPtr(options.ImageConn)
+		}
+		snap.RuntimeOptions = next
+		if err := s.persistRuntimeOptions(snap); err != nil {
+			return false, err
+		}
+		s.mu.Lock()
+		if current := s.sessions[sessionID]; current != nil {
+			current.RuntimeOptions = next
+		}
+		s.mu.Unlock()
+		return true, nil
+	}
+	next := receivedRuntimeOptions(&options, s.now(), snap.Agent)
+	if next == nil {
+		return false, nil
+	}
+	if snap.RuntimeOptions != nil {
+		next.Origin, next.Tier = snap.RuntimeOptions.Origin, snap.RuntimeOptions.Tier
+	}
+	// OpenCode 读回：帧里带了模型（换模型 / 起会话读回，KZ2 Q1、C8）就用帧里的，只读回深度的帧沿用旧模型。
+	if next.Source == "opencode_readback" && next.Model == "" && snap.RuntimeOptions != nil {
+		next.Model = snap.RuntimeOptions.Model
+	}
+	// A user switch carries only changed fields; preserve the other session-owned values.
+	if next.Source == "user_switch" && snap.RuntimeOptions != nil {
+		if next.Model == "" {
+			next.Model = snap.RuntimeOptions.Model
+		}
+		// clearEffort：新模型不能调深度，快照里的深度随之清空（只有换模型那一刻的帧会带它）。
+		if next.Effort == "" && !next.ClearEffort {
+			next.Effort = snap.RuntimeOptions.Effort
+		}
+	}
+	// 帧里有当前模型的图片能力就用帧里的，缺省时沿用旧值。
+	if next.ImageConn == nil && snap.RuntimeOptions != nil {
+		next.ImageConn = copyBoolPtr(snap.RuntimeOptions.ImageConn)
+	}
+	if next.Commands == nil && snap.RuntimeOptions != nil {
+		next.Commands = snap.RuntimeOptions.Commands
+	}
+	next = wire.CopyRuntimeOptionsForAgent(next, snap.Agent)
+	next.ClearEffort = false // 一次性指令，用完不进快照、不进库
+	if snap.RuntimeOptions != nil && snap.RuntimeOptions.Model == next.Model && snap.RuntimeOptions.Effort == next.Effort && snap.RuntimeOptions.Source == next.Source && snap.RuntimeOptions.ModelUnknown == next.ModelUnknown && snap.RuntimeOptions.EffortUnknown == next.EffortUnknown && sameBoolPtr(snap.RuntimeOptions.ImageInput, next.ImageInput) && sameBoolPtr(snap.RuntimeOptions.ImageConn, next.ImageConn) && slices.Equal(snap.RuntimeOptions.Commands, next.Commands) {
+		return false, nil // A replay or a confirmation without a value change is not a new snapshot.
+	}
+	snap.RuntimeOptions = next
+	if err := s.persistRuntimeOptions(snap); err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	if current := s.sessions[sessionID]; current != nil {
+		current.RuntimeOptions = next
+	}
+	s.mu.Unlock()
+	return true, nil
+}
+
+func (a *App) handleRuntimeOptions(machineID string, f wire.Frame) {
+	var event wire.SessionRuntimeOptions
+	if f.Decode(&event) != nil {
+		return
+	}
+	if _, ok := a.daemonSessionForLateFrame(machineID, event.SessionID, f.Type); !ok {
+		return
+	}
+	changed, err := a.sessions.SetRuntimeOptions(event.SessionID, event.Options)
+	if err != nil {
+		a.reportSessionPersistenceFailure(machineID, event.SessionID, err)
+		return
+	}
+	if sess, ok := a.sessions.Get(event.SessionID); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if err := a.recordActionCarrier(ctx, sess, "runtime_options", digest.JSON(event), event.Options.At); err != nil {
+			a.noteActionTelemetryFailure(err)
+		}
+		cancel()
+	}
+	if changed {
+		a.broadcastFleet()
+	}
+	if event.Options.Source == "user_switch" {
+		a.switchOnUserSwitchSnapshot(event.SessionID) // 迟到的回显可能把 unconfirmed 转成 applied
+	}
+}

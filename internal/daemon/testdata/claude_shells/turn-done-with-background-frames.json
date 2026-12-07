@@ -1,0 +1,71 @@
+[
+ {
+  "frame": {
+   "machineId": "m_sample205861f305dc32ccc3bedd9713",
+   "payload": {
+    "generation": "3cb6fd60-25dd-4188-86ff-583ace33d6bf",
+    "openedBy": "delivery:75a3023a77a287a7c7178600d12388527902b01c298653a20740ab67a9930431",
+    "sessionId": "s_073b8042-ba13-5dfe-865a-958e35c52d64"
+   },
+   "type": "turn.started"
+  },
+  "seq": 137414
+ },
+ {
+  "frame": {
+   "deliveryId": "6c52cbd8a9343bc4d05082daca004aaa",
+   "machineId": "m_sample205861f305dc32ccc3bedd9713",
+   "payload": {
+    "background": [
+     {
+      "description": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "status": "running",
+      "type": "subagent"
+     },
+     {
+      "description": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "status": "running",
+      "type": "subagent"
+     },
+     {
+      "description": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "status": "running",
+      "type": "subagent"
+     },
+     {
+      "description": "xxxxxxxxx",
+      "status": "running",
+      "type": "shell"
+     },
+     {
+      "description": "xxxxxxxxx",
+      "status": "running",
+      "type": "shell"
+     }
+    ],
+    "code": "completed",
+    "generation": "3cb6fd60-25dd-4188-86ff-583ace33d6bf",
+    "message": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "runId": "029a1618-181b-4046-8632-569cfb41e115",
+    "sessionId": "s_073b8042-ba13-5dfe-865a-958e35c52d64"
+   },
+   "sessionSeq": 102,
+   "type": "turn.done"
+  },
+  "seq": 137421
+ },
+ {
+  "frame": {
+   "deliveryId": "925b550bbb49c9a71b3f5ca1ae5aefcf",
+   "machineId": "m_sample205861f305dc32ccc3bedd9713",
+   "payload": {
+    "generation": "d:s_073b8042-ba13-5dfe-865a-958e35c52d64:19",
+    "runId": "029a1618-181b-4046-8632-569cfb41e115",
+    "sessionId": "s_073b8042-ba13-5dfe-865a-958e35c52d64"
+   },
+   "sessionSeq": 103,
+   "type": "turn.started"
+  },
+  "seq": 137427
+ }
+]

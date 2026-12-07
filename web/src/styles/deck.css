@@ -1,0 +1,48 @@
+/*
+ * 牌叠：身后露出的纸牌（至多两张）。云鸢「等你决定」答题卡与创作墙的作品叠共用这一份。
+ * 调用方渲染 0–2 个 `.kd-layer.depth-n`，并在自己的容器上覆盖 --kd-* 变量；
+ * 不覆盖时就是答题卡的外观。
+ */
+.kd-layer {
+  border: 1px solid var(--kd-frame, var(--ask-frame));
+  border-radius: var(--kd-radius, 14px);
+  background: var(--kd-paper, var(--paper-2));
+  box-shadow: 0 16px 34px -18px rgba(0, 0, 0, 0.55);
+  transform-origin: var(--kd-origin, 50% 100%);
+  transition: transform 0.2s ease-out;
+}
+.kd-layer.depth-1 {
+  z-index: 2;
+  transform: translate(var(--kd-dx1, 7px), var(--kd-dy1, 7px)) rotate(var(--kd-rot1, 2.4deg)) scale(var(--kd-sx, 1), 1);
+  background: color-mix(in srgb, var(--kd-paper, var(--paper-2)) 92%, var(--kd-line, var(--line)));
+}
+.kd-layer.depth-2 {
+  z-index: 1;
+  transform: translate(var(--kd-dx2, -6px), var(--kd-dy2, 12px)) rotate(var(--kd-rot2, -3deg)) scale(var(--kd-sx, 1), 1);
+  background: color-mix(in srgb, var(--kd-paper, var(--paper-2)) 80%, var(--kd-line, var(--line)));
+}
+
+/*
+ * 牌堆里一张卡的「头部 + 内容 + 底栏」三段（等你决定的各种卡共用）：
+ * 牌位大小是定死的，卡里内容再长（展开的歌词、很多条说明）也只在这一块里滚动，
+ * 头部（来源、标题）与底栏（有效期、按钮）始终留在外框内、始终可点。
+ * 滚动条沿用全局的细、不常驻样式，这里不另写。
+ */
+.dc-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  outline: none;
+}
+.dc-body > * {
+  flex-shrink: 0;
+}
+.dc-body:focus-visible {
+  box-shadow: 0 0 0 2px var(--azure-soft);
+  border-radius: 8px;
+}

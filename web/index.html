@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <!-- viewport-fit=cover 必须：否则 env(safe-area-inset-*) 恒 0（刘海屏 / home indicator 安全区失效）。
+       interactive-widget=resizes-content：新 Chromium 软键盘弹出时收缩布局视口（键盘避让增强轨；iOS/旧 X5 忽略不报错）。
+       不加 user-scalable=no / maximum-scale（保无障碍；双指调字号靠 JS 接管，不靠禁缩放）。 -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <title>云鸢 · 控制中枢</title>
+  <!--
+    把链接贴进微信 / 钉钉时，那张卡片长什么样。
+    抓取器（微信、钉钉、飞书这些）**不跑 JS、也不取 SVG 图标**——所以此前的卡片只有一个标题加一行域名，
+    图是空的：页面上唯一的图标是 /favicon.svg，它一律不取。标题、说明和那张位图必须写死在 HTML 里。
+    图取 /og/kite-share-card.png（1200×630，由 scripts/gen-og-card.mjs 用产品自己的品牌 mark 生成；
+    内容全部收在正中间那个正方形里，因为聊天窗口里的缩略图是方形居中裁剪）。
+    地址这里只写同域路径，**绝对 URL 由部署时注入**（nginx sub_filter，与下面 __KITE_RUNTIME_PLACEHOLDER__
+    同机制）——禁把域名写进产物（红线）。
+  -->
+  <meta name="description" content="远程操控几台电脑里的编码智能体：随时接管对话、看它做到哪一步，也能把一台机器的指定目录分享给同事。" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="云鸢 Kite" />
+  <meta property="og:title" content="云鸢 · 控制中枢" />
+  <meta property="og:description" content="远程操控几台电脑里的编码智能体：随时接管对话、看它做到哪一步，也能把一台机器的指定目录分享给同事。" />
+  <meta property="og:image" content="/og/kite-share-card.png" />
+  <meta property="og:image:type" content="image/png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="云鸢 Kite" />
+  <!-- 部分国内抓取器只认 itemprop / twitter 这两套里的一套，三套都给上，指的是同一张图。 -->
+  <meta itemprop="image" content="/og/kite-share-card.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="云鸢 · 控制中枢" />
+  <meta name="twitter:description" content="远程操控几台电脑里的编码智能体：随时接管对话、看它做到哪一步，也能把一台机器的指定目录分享给同事。" />
+  <meta name="twitter:image" content="/og/kite-share-card.png" />
+  <!--
+    运行时配置注入点（B9 治本）：sdk.ts detectBaseURL() 优先读 window.__KITE_RUNTIME__.accountBaseUrl。
+    一份静态产物换域复用——容器 entrypoint / nginx sub_filter 在「部署时」把真实 account 域写进下面占位行
+    （把 __KITE_ACCOUNT_BASE_URL__ 替换成 KITE_ACCOUNT_BASE_URL 的值），禁把域名 build 期写死进 bundle（红线）。
+    未被替换时（如本地 dev / 占位未渲染）保持空对象，sdk 回落 VITE_ACCOUNT_BASE_URL → DEFAULT_BASE。
+
+    首登宣传视频源（config.ts onboardVideo 读 window.__KITE_RUNTIME__.onboardVideo）同机制注入：
+    部署模板须在此占位区同步映射 onboardVideo:{mp4,webm,poster,vtt}（OSS URL），与 accountBaseUrl 同位补字段，
+    例如：window.__KITE_RUNTIME__.onboardVideo = { mp4:"__KITE_ONBOARD_VIDEO_MP4__", webm:"...", poster:"...", vtt:"..." };
+    禁 build 期写死 OSS 域名（红线）；未注入 / 留空 → FleetView 自动回落 Canvas 教程，不白屏（AC-10）。
+
+    会话超时（useIdleTimeout 读 window.__KITE_RUNTIME__）——均为可调参数，缺省由 composable 兜默认：
+      window.__KITE_RUNTIME__.idleTimeoutMs      = 1800000;  // 前台无操作多久自动登出（默认 30min）
+      window.__KITE_RUNTIME__.idleAbsoluteCapMs  = 28800000; // 后台静默续期绝对上限（默认 8h）
+      window.__KITE_RUNTIME__.strictAuth         = false;    // 严格模式：后台回来一律重判、不滑动续期（高敏部署开）
+
+    备案展示位（SiteFooter 读 window.__KITE_RUNTIME__）——号码取得属公司 / 律所域，工程只做注入位；
+    与 accountBaseUrl 的 __KITE_ACCOUNT_BASE_URL__ 同机制：部署时 nginx sub_filter / 容器 entrypoint 把下列占位 token
+    替换成真实备案号。禁 build 期写死真值（红线）；未注入 / 留空 → SiteFooter v-if 见空整体不渲（dev / 未备案不显假号）：
+      window.__KITE_RUNTIME__.icpBeian        = "__KITE_ICP_BEIAN__";         // 工信部 ICP 备案号
+      window.__KITE_RUNTIME__.policeBeian     = "__KITE_POLICE_BEIAN__";      // 公安联网备案展示文案
+      window.__KITE_RUNTIME__.policeBeianCode = "__KITE_POLICE_BEIAN_CODE__"; // 公安备案查询编号（mps 链接用，纯数字）
+      window.__KITE_RUNTIME__.mlpsLevel       = "__KITE_MLPS_LEVEL__";        // 等保等级标识
+  -->
+  <script>
+    window.__KITE_RUNTIME__ = window.__KITE_RUNTIME__ || {};
+    /* __KITE_RUNTIME_PLACEHOLDER__ */
+  </script>
+  <!--
+    首帧防白闪：必须在 CSS 生效前把 data-theme 落到 <html> 上。
+    这段**不能**等 JS bundle——bundle 是 type=module（defer 语义），等它跑完早已过了首帧，
+    暗色用户每次刷新都会先闪一下白纸。故只能是内联的、同步的、纯字符串脚本。
+
+    判定逻辑与 src/stores/theme.ts 的 resolveTheme() 必须**逐字一致**（手动选择 > 跟随系统；
+    缺省 system）——两处若分叉，表现就是「首帧一个色、store 起来后跳成另一个色」。
+    store 建立时会用同一判定再 setAttribute 一次，幂等、不闪。
+    包 try/catch：localStorage 在隐私模式会抛，抛了就当浅色（设计语言 「浅色为默认」），不阻塞启动。
+  -->
+  <script>
+    (function () {
+      try {
+        var m = localStorage.getItem('kite.theme');
+        if (m !== 'light' && m !== 'dark' && m !== 'system') m = 'system';
+        var dark =
+          m === 'dark' ||
+          (m === 'system' && !!window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+      } catch (e) {
+        document.documentElement.setAttribute('data-theme', 'light');
+      }
+    })();
+  </script>
+</head>
+<body>
+  <div id="app"></div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

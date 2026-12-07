@@ -1,0 +1,112 @@
+{
+ "scene": "claude-subtask-killed",
+ "source": "subtask/claude-killed.jsonl",
+ "support": {
+  "vendor": "claude-code",
+  "version": "",
+  "supported": true
+ },
+ "items": [
+  {
+   "id": "s1:turn:d8828dc1-72fa-4471-bba0-695be58906c6",
+   "seq": 1,
+   "kind": "turn",
+   "at": 1791394582490,
+   "state": "running",
+   "startedAt": 1791394582490,
+   "model": "claude-opus-5-5",
+   "effort": "medium"
+  },
+  {
+   "id": "s1:toolu_76872820f34decf8828d54e8",
+   "seq": 2,
+   "kind": "action",
+   "turn": "s1:turn:d8828dc1-72fa-4471-bba0-695be58906c6",
+   "at": 1791394582490,
+   "state": "done",
+   "startedAt": 1791394582490,
+   "endedAt": 1791394582532,
+   "actionKind": "agent",
+   "subtask": {
+    "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "role": "general-purpose",
+    "state": "stopped",
+    "background": true,
+    "startedAt": 1791394582490,
+    "endedAt": 1791394586940,
+    "result": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "failure": "killed",
+    "model": "claude-opus-5-5"
+   },
+   "tool": "Agent",
+   "summary": {},
+   "result": {
+    "preview": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "bytes": 1052
+   }
+  },
+  {
+   "id": "s1:316c2055-91fd-410d-969e-2a1faf8d403d",
+   "seq": 3,
+   "kind": "user",
+   "turn": "s1:turn:d8828dc1-72fa-4471-bba0-695be58906c6",
+   "at": 1791394578019,
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "source": "terminal",
+   "queued": true
+  },
+  {
+   "id": "s1:0858812c-d688-482e-bf90-1c6c42a8ef57#0",
+   "seq": 4,
+   "kind": "thinking",
+   "turn": "s1:turn:d8828dc1-72fa-4471-bba0-695be58906c6",
+   "at": 1791394586723,
+   "hidden": true
+  },
+  {
+   "id": "s1:d624fd6f-9791-426a-ab4c-9d1f9d65e2d2#0",
+   "seq": 5,
+   "kind": "text",
+   "turn": "s1:turn:d8828dc1-72fa-4471-bba0-695be58906c6",
+   "at": 1791394586726,
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  {
+   "id": "s1:toolu_0bfb9ee3159bc645b852b835",
+   "seq": 6,
+   "kind": "action",
+   "turn": "s1:turn:d8828dc1-72fa-4471-bba0-695be58906c6",
+   "at": 1791394586905,
+   "state": "done",
+   "startedAt": 1791394586905,
+   "endedAt": 1791394586932,
+   "actionKind": "other",
+   "tool": "TaskStop",
+   "summary": {},
+   "result": {
+    "preview": "x\txxxxxxx\tx\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\tx\txxxxxxx\tx\txxxxxxxxxxxxxxxxx\tx\txxxxxxxxx\tx\txxxxxxxxxxx\tx\txxxxxxx\tx\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\tx",
+    "bytes": 194
+   }
+  },
+  {
+   "id": "s1:toolu_6edadb327b9f7c6677e6b49a",
+   "seq": 7,
+   "kind": "action",
+   "turn": "s1:turn:d8828dc1-72fa-4471-bba0-695be58906c6",
+   "at": 1791394586966,
+   "state": "done",
+   "startedAt": 1791394586966,
+   "endedAt": 1791394587018,
+   "actionKind": "mcp",
+   "tool": "mcp__kite__kite_list_machines",
+   "summary": {
+    "server": "kite",
+    "tool": "kite_list_machines"
+   },
+   "result": {
+    "preview": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "bytes": 1005
+   }
+  }
+ ]
+}

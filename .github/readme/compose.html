@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>compose</title>
+<style>
+  html, body { margin: 0; padding: 0; }
+  body { overflow: hidden; }
+  #stage { position: relative; background: #0b1b30 url(backdrop.svg) center / cover no-repeat; }
+  .win { position: absolute; border-radius: 12px; overflow: hidden; background: #111827; box-shadow: 0 24px 60px rgba(4, 12, 28, 0.55), 0 2px 8px rgba(4, 12, 28, 0.4); }
+  .bar { height: 28px; background: #1f2937; display: flex; align-items: center; gap: 7px; padding-left: 12px; box-sizing: border-box; }
+  .bar i { width: 10px; height: 10px; border-radius: 50%; background: #6b7280; display: block; }
+  .win img { display: block; width: 100%; height: auto; }
+  .phone { position: absolute; border-radius: 36px; padding: 8px; box-sizing: border-box; background: #0b0f17; box-shadow: 0 24px 60px rgba(4, 12, 28, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.12); }
+  .phone img { display: block; width: 100%; height: auto; border-radius: 28px; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<script>
+  // 由 shoot.mjs 调用；图以 data URL 传入。overview 的窗口宽度与截图视口一致，不缩放像素图。
+  const SPEC = {
+    overview: { w: 1440, h: 900, win: { x: 48, y: 46, width: 1344 }, phone: null },
+    hero: { w: 1200, h: 720, win: { x: 48, y: 48, width: 1000 }, phone: { right: 28, bottom: 24, width: 260 } },
+    feature: { w: 1200, h: 780, win: { x: 50, y: null, width: 1100 }, phone: null },
+  }
+  const load = (src) => new Promise((resolve, reject) => {
+    const img = new Image()
+    img.onload = () => resolve(img)
+    img.onerror = () => reject(new Error('image load failed'))
+    img.src = src
+  })
+  window.compose = async (layout, desktopSrc, phoneSrc) => {
+    const spec = SPEC[layout]
+    const stage = document.getElementById('stage')
+    stage.replaceChildren()
+    stage.style.width = spec.w + 'px'
+    stage.style.height = spec.h + 'px'
+    const desk = await load(desktopSrc)
+    const win = document.createElement('div')
+    win.className = 'win'
+    win.style.width = spec.win.width + 'px'
+    win.style.left = spec.win.x + 'px'
+    win.innerHTML = '<div class="bar"><i></i><i></i><i></i></div>'
+    win.appendChild(desk)
+    stage.appendChild(win)
+    const winHeight = 28 + Math.round(spec.win.width * desk.naturalHeight / desk.naturalWidth)
+    win.style.top = (spec.win.y ?? Math.round((spec.h - winHeight) / 2)) + 'px'
+    if (spec.phone && phoneSrc) {
+      const shot = await load(phoneSrc)
+      const frame = document.createElement('div')
+      frame.className = 'phone'
+      frame.style.width = spec.phone.width + 'px'
+      frame.style.right = spec.phone.right + 'px'
+      frame.style.bottom = spec.phone.bottom + 'px'
+      frame.appendChild(shot)
+      stage.appendChild(frame)
+    }
+    await document.fonts.ready
+    return { width: spec.w, height: spec.h }
+  }
+</script>
+</body>
+</html>

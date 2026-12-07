@@ -1,0 +1,188 @@
+package wire
+
+import (
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/lumenlanai/kite/kit/redact"
+)
+
+// RuntimeOptions is the session's concrete snapshot, never an alias or current machine setting.
+// Only whitelisted values, the trigger and its time cross this boundary.
+type RuntimeOptions struct {
+	Model  string    `json:"model,omitempty"`
+	Effort string    `json:"effort,omitempty"`
+	Source string    `json:"source"` // startup, startup_correction, user_switch, opencode_readback, image_capability, observed or unknown
+	At     time.Time `json:"at"`
+	// Origin 是这个会话创建时的来由：explicit / tier / agent_default。它不随之后切换改写；读方据此说
+	// 「当时是显式指定的」还是「智能体默认」，不拿账号默认反推。
+	Origin string `json:"origin,omitempty"`
+	// Tier 是 origin=tier 时的档位键。
+	Tier string `json:"tier,omitempty"`
+	// ModelUnknown / EffortUnknown 是「未知」的原因码（source=unknown 时带）：
+	// evidence_pending（第一轮还没出现）/ evidence_unavailable（这家没有可读证据）/ managed_settings（受管配置读不到）
+	// / alias_unresolved（只拿到别名）。
+	ModelUnknown  string `json:"modelUnknown,omitempty"`
+	EffortUnknown string `json:"effortUnknown,omitempty"`
+	ModelState    string `json:"modelState,omitempty"`
+	EffortState   string `json:"effortState,omitempty"`
+	ModelReason   string `json:"modelReason,omitempty"`
+	EffortReason  string `json:"effortReason,omitempty"`
+	// ImageInput 是这个会话此刻能不能把图片以图片内容送给当前模型（DeepSeek 对话读回的事实）：
+	// true 能、false 不能、缺省 = 还不知道（不拦，照常发，由模型一侧最终校验）。
+	// image_capability 帧只带这一项，relay 把它并进已有快照，不动模型与深度。
+	ImageInput *bool `json:"imageInput,omitempty"`
+	// ImageConn 表示 ACP 连接此刻能否把图片送给当前模型。nil 表示 PTY 或旧 daemon。
+	// DSH 还要求当前模型与握手时的模型一致。
+	ImageConn *bool `json:"imageConn,omitempty"`
+	// Commands 是这条连接可用的对话命令，与 Support.Commands 同源。
+	Commands []ConvCommand `json:"commands,omitempty"`
+	// ClearEffort is a transient instruction on a user_switch: the new model has no adjustable depth,
+	// so the previous depth must not be carried over. It is never part of a stored snapshot.
+	ClearEffort bool `json:"clearEffort,omitempty"`
+}
+
+// 快照的来源（RuntimeOptions.Source）。
+const (
+	RuntimeSourceStartup      = "startup"
+	RuntimeSourceCorrection   = "startup_correction"
+	RuntimeSourceUserSwitch   = "user_switch"
+	RuntimeSourceReadback     = "opencode_readback"
+	RuntimeSourceImage        = "image_capability"
+	RuntimeSourceObserved     = "observed" // 承载实际报出的值（智能体默认这条路）
+	RuntimeSourceUnknown      = "unknown"  // 还不知道，带原因码
+	RuntimeOriginExplicit     = "explicit"
+	RuntimeOriginTier         = "tier"
+	RuntimeOriginAgentDefault = "agent_default"
+)
+
+// 快照「未知」的原因码（RuntimeOptions.ModelUnknown / EffortUnknown）。
+const (
+	RuntimeUnknownEvidencePending     = "evidence_pending"
+	RuntimeUnknownEvidenceUnavailable = "evidence_unavailable"
+	RuntimeUnknownManagedSettings     = "managed_settings"
+	RuntimeUnknownAliasUnresolved     = "alias_unresolved"
+	RuntimeUnknownAliasPending        = "alias_pending"
+)
+
+type SessionRuntimeOptions struct {
+	SessionID string         `json:"sessionId"`
+	Options   RuntimeOptions `json:"options"`
+}
+
+// SessionEffortState is the OpenCode 2.x plugin's confirmation of the requested thinking depth.
+// State is requested / confirmed / rejected; Effective is the depth OpenCode actually uses.
+type SessionEffortState struct {
+	SessionID string `json:"sessionId"`
+	Requested string `json:"requested,omitempty"`
+	Effective string `json:"effective,omitempty"`
+	State     string `json:"state"`
+}
+
+// SessionMCPState is the plugin readback of the injected MCP servers. ToolsAttached is about
+// the Kite bridge only and is omitted when Kite did not inject one.
+type SessionMCPState struct {
+	SessionID     string            `json:"sessionId"`
+	ToolsAttached *bool             `json:"toolsAttached,omitempty"`
+	MCP           map[string]string `json:"mcp,omitempty"`
+}
+
+// ConcreteModelValue deliberately excludes unresolved CLI aliases and configuration sentinels.
+// No version or vendor default is invented to turn an alias into a concrete model.
+func ConcreteModelValue(v string) bool {
+	if !safeObservedModel(v) {
+		return false
+	}
+	base := strings.ToLower(strings.TrimSuffix(v, "[1m]"))
+	switch base {
+	case "default", "auto", "inherit", "opus", "sonnet", "haiku", "fable", "opusplan":
+		return false
+	}
+	return true
+}
+
+func safeObservedModel(v string) bool {
+	if !ModelValueValid(v) || strings.Contains(v, "..") || strings.Contains(v, ":/") || redact.HasSecret([]byte(v)) {
+		return false
+	}
+	for _, prefix := range []string{"home/", "Users/", "tmp/", "var/", "etc/", "sk-", "ghp_", "github_pat_"} {
+		if strings.HasPrefix(v, prefix) {
+			return false
+		}
+	}
+	return v != "default" && v != "auto" && v != "inherit"
+}
+
+func ConcreteEffortValue(v string) bool {
+	return EffortValueValid(v) && v != "default" && v != "auto" && v != "inherit" && !redact.HasSecret([]byte(v))
+}
+
+// CopyRuntimeOptionsForAgent keeps DeepSeek's opaque ACP model values while
+// retaining the existing concrete-model rules for every other agent.
+func CopyRuntimeOptionsForAgent(options *RuntimeOptions, agent string) *RuntimeOptions {
+	if options == nil || options.At.IsZero() {
+		return nil
+	}
+	switch options.Source {
+	case "startup", "startup_correction", "user_switch", "opencode_readback", "image_capability", "observed", "unknown":
+	default:
+		return nil
+	}
+	result := *options
+	result.Commands = slices.Clone(options.Commands)
+	if options.ImageInput != nil {
+		v := *options.ImageInput
+		result.ImageInput = &v
+	}
+	if options.ImageConn != nil {
+		v := *options.ImageConn
+		result.ImageConn = &v
+	}
+	if !RuntimeModelValueValid(agent, result.Model) {
+		if result.Model != "" && result.ModelUnknown == "" {
+			result.ModelUnknown = RuntimeUnknownAliasPending
+		}
+		result.Model = ""
+	}
+	if !ConcreteEffortValue(result.Effort) {
+		result.Effort = ""
+	}
+	if result.Source != RuntimeSourceImage {
+		result.ModelState, result.EffortState = "known", "known"
+		if result.Model == "" {
+			result.ModelState = "unknown"
+			if result.ModelUnknown == "" {
+				result.ModelUnknown = RuntimeUnknownEvidencePending
+			}
+			result.ModelReason = result.ModelUnknown
+		} else {
+			result.ModelUnknown, result.ModelReason = "", ""
+		}
+		if result.Effort == "" {
+			result.EffortState = "unknown"
+			if result.EffortUnknown == "" {
+				result.EffortUnknown = RuntimeUnknownEvidencePending
+			}
+			if result.EffortReason == "" {
+				result.EffortReason = result.EffortUnknown
+			}
+		} else {
+			result.EffortUnknown = ""
+			if result.EffortReason != "env_override" {
+				result.EffortReason = ""
+			}
+		}
+		if result.Model == "" && result.Effort == "" && result.Source == RuntimeSourceStartup {
+			result.Source = RuntimeSourceUnknown
+		}
+	}
+	return &result
+}
+
+func RuntimeModelValueValid(agent, model string) bool {
+	if VendorOf(agent) == "deepseek-harness" {
+		return DSRModelValueValid(agent, model)
+	}
+	return ConcreteModelValue(model)
+}

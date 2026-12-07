@@ -1,0 +1,18 @@
+[
+  {"text":"/mcp","name":"mcp","args":""},
+  {"text":"   /mcp","name":"mcp","args":""},
+  {"text":"/mcp lumenlan","name":"mcp","args":"lumenlan"},
+  {"text":"/mcp　lumenlan","name":"mcp","args":"lumenlan"},
+  {"text":"\u00a0/mcp\t\u00a0lumenlan","name":"mcp","args":"lumenlan"},
+  {"text":"/mcp \"a b\"  c ","name":"mcp","args":"\"a b\"  c "},
+  {"text":"/MCP","name":"MCP","args":""},
+  {"text":"/foo x","name":"foo","args":"x"},
+  {"text":"请解释 /mcp"},
+  {"text":"\u0060/mcp\u0060"},
+  {"text":"\u0060\u0060\u0060\n/mcp\n\u0060\u0060\u0060"},
+  {"text":"/mcp\n第二行"},
+  {"text":"/home/you/a.txt 看看"},
+  {"text":"/"},
+  {"text":"/ mcp"},
+  {"text":"/x","name":"x","args":""}
+]

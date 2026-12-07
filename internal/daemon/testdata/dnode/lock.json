@@ -1,0 +1,39 @@
+{
+  "package": "@deepseek-ai/dsh",
+  "version": "0.2.1-rc.2",
+  "minVersion": "0.2.1-rc.2",
+  "integrity": "sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "source": "https://oss-static.lumenlan.com/kite-dl/runtimes/",
+  "node": {
+    "version": "24.11.1",
+    "platforms": {
+      "linux-x64": {
+        "file": "node-v24.11.1-linux-x64.tar.gz",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "size": 1
+      }
+    }
+  },
+  "bundle": {
+    "revision": 1,
+    "platforms": {
+      "linux-x64": {
+        "file": "dsh-0.2.1-rc.2-r1-linux-x64.tar.gz",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "size": 1,
+        "unpackedSize": 1,
+        "files": 3,
+        "maxRelPath": 80,
+        "manifestSha256": "2222222222222222222222222222222222222222222222222222222222222222"
+      }
+    }
+  },
+  "gates": {
+    "linux-x64": {
+      "pairId": "2c5a757af655400d",
+      "gateRun": "test-only",
+      "candidateSha": "test-fixture",
+      "verifiedAt": "2026-10-29T00:00:00Z"
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "gate": "G-N1",
+  "keys": [
+    "web/src/i18n/messages.ts::machine-addon",
+    "web/src/i18n/messages.ts::machine-addon#2",
+    "web/src/i18n/messages.ts::machine-addon#3"
+  ]
+}

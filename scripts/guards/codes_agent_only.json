@@ -1,0 +1,15 @@
+{
+  "session_not_ended": "「继续」现查的不可用原因：网页对任何不可继续的原因都只是不显示「继续」按钮、不出文案（ChatRecordBar）；这个码只经工具回给智能体，说明对话还在进行、不必继续。",
+  "github_rate_limited": "成员分支的 Git 轮询错误码（本批进度 BatchBoardLane.Error / agent_lane_git.last_error）：v0.29.7 C3 按用户要求删掉了网页上的本批进度卡与弹框，网页不再展示；这些码只经 get_batch_board 回给智能体。",
+  "repo_unreadable": "成员分支的 Git 轮询错误码（本批进度 BatchBoardLane.Error / agent_lane_git.last_error）：v0.29.7 C3 按用户要求删掉了网页上的本批进度卡与弹框，网页不再展示；这些码只经 get_batch_board 回给智能体。",
+  "branch_missing": "成员分支的 Git 轮询错误码（本批进度 BatchBoardLane.Error / agent_lane_git.last_error）：v0.29.7 C3 按用户要求删掉了网页上的本批进度卡与弹框，网页不再展示；这些码只经 get_batch_board 回给智能体。",
+  "github_unavailable": "成员分支的 Git 轮询错误码（本批进度 BatchBoardLane.Error / agent_lane_git.last_error）：v0.29.7 C3 按用户要求删掉了网页上的本批进度卡与弹框，网页不再展示；这些码只经 get_batch_board 回给智能体。",
+  "value_format_unsupported": "密钥请求的多行格式声明只由智能体发出，错误仅经本机或远程 MCP 返回，网页不消费此码。",
+  "review_shots_invalid": "ask_to_show 截图参数校验只回智能体；网页不发起 shots 请求。",
+  "store_failed": "调试页申请的拒绝码（DebugAskCodeStoreFailed）：文案由 daemon 工具面给智能体（internal/daemon/mcp_debug_tunnel.go），不到网页。",
+  "prompt_transport_unsupported": "一次性调用的提示超出目标 CLI 的命令行形态或尺寸。稳定码随 RemoteAgentResponse 返回调用方，行动侧只使用其 Error 文本。",
+  "prompt_stdin_short_read": "一次性调用的 CLI 在提示完整写入前关闭了 stdin。稳定码随 RemoteAgentResponse 返回调用方，行动侧只使用其 Error 文本。",
+  "acp_no_model_option": "通用 ACP 模型探测没有读到可用模型。网页只显示智能体默认，MCP 继续提供原因码。",
+  "probe_session_unavailable": "通用 ACP 模型探测无法复用会话且未到下次新建时间。已有清单仍可用，网页无清单时只显示智能体默认，MCP 继续提供原因码。",
+  "purpose_required": "使用已存（带 credentialId）时用途必填。只在本机/远程 MCP 的密钥工具入口校验并回给智能体；请求没有创建成功，网页不会出现这张卡，也不消费这个码。"
+}

@@ -1,0 +1,21 @@
+CREATE TABLE IF NOT EXISTS action_usage_summaries (
+    owner VARCHAR(191) NOT NULL,
+    task_id VARCHAR(64) NOT NULL,
+    machine_id VARCHAR(191) NOT NULL,
+    native_session_id VARCHAR(191) NOT NULL,
+    session_id VARCHAR(191) NOT NULL,
+    lane_key VARCHAR(64) NOT NULL DEFAULT '',
+    agent VARCHAR(32) NOT NULL DEFAULT '',
+    segments_json JSON NOT NULL,
+    input_tokens BIGINT NOT NULL DEFAULT 0,
+    output_tokens BIGINT NOT NULL DEFAULT 0,
+    cache_read_tokens BIGINT NOT NULL DEFAULT 0,
+    cache_write_tokens BIGINT NOT NULL DEFAULT 0,
+    estimated_usd_micros BIGINT NULL,
+    coverage VARCHAR(16) NOT NULL,
+    final TINYINT NOT NULL DEFAULT 0,
+    version BIGINT NOT NULL,
+    updated_at DATETIME(6) NOT NULL,
+    PRIMARY KEY (task_id, machine_id, native_session_id),
+    KEY idx_aus_owner (owner)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

@@ -1,0 +1,23 @@
+{
+  "gate": "G-Q3",
+  "keys": [
+    "cmd/kite-launcher/supervise_windows.go::superviseLoop::time.Sleep",
+    "cmd/kite-launcher/supervise_windows.go::superviseLoop::time.Sleep#2",
+    "internal/daemon/aititle.go::ptySession.bumpAITitle::time.AfterFunc",
+    "internal/daemon/internal/secretout/secretout.go::Pump.Write::call:armLocked",
+    "internal/daemon/internal/secretout/secretout.go::Pump.armLocked::time.AfterFunc",
+    "internal/daemon/internal/secretout/secretout.go::Pump.release::call:armLocked",
+    "internal/daemon/proc_pty_common.go::ptySession.Prompt::time.Sleep",
+    "internal/daemon/proc_pty_common.go::ptySession.Stop::time.Sleep",
+    "internal/daemon/proc_pty_common.go::ptySession.emitOutput::call:bumpAITitle",
+    "internal/daemon/upgrade_defer.go::RelayLink.graceSleep::time.Sleep",
+    "internal/relay/autoupdate.go::App.handleUpgradeStatus::call:scheduleRetry",
+    "internal/relay/autoupdate.go::daemonUpgradeScheduler.scheduleRetry::time.AfterFunc",
+    "internal/relay/remote_park.go::App.parkRemoteWrite::call:park",
+    "internal/relay/remote_park.go::remoteParkRouter.park::time.AfterFunc",
+    "internal/relay/remote_routing.go::App.scheduleRemoteTimeoutAfter::time.AfterFunc",
+    "internal/relay/session_control_v0143.go::App.sendSessionToolInput::call:sessionInputSleep",
+    "internal/relay/session_control_v0143.go::sessionInputSleep::time.Sleep",
+    "lib/filetransport/http.go::Do::time.AfterFunc"
+  ]
+}

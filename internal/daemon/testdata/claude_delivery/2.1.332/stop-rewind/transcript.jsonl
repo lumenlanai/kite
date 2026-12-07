@@ -1,0 +1,5 @@
+{"type": "user", "uuid": "44097cbc-3165-479b-8672-b0b49ee40c0c", "parentUuid": null, "timestamp": "2026-11-27T09:21:08.329Z", "version": "2.1.332", "message": {"role": "user", "content": "KLF-SLOW Stop before the reply."}}
+{"type": "api-request", "timestamp": "2026-11-27T09:21:08.395Z", "version": "2.1.332"}
+{"type": "user", "uuid": "c9ef5b2d-fc97-4585-9aac-de7b8480fc1d", "parentUuid": null, "timestamp": "2026-11-27T09:21:15.347Z", "version": "2.1.332", "message": {"role": "user", "content": "KLF-SLOW Stop the second request before it replies."}}
+{"type": "api-request", "timestamp": "2026-11-27T09:21:15.376Z", "version": "2.1.332"}
+{"type": "user", "uuid": "f0c6d406-21e3-4e3d-a7e8-37b407fb0ad1", "parentUuid": "3b343a63-6272-446f-9d92-4ebfe14930fe", "timestamp": "2026-11-27T09:21:19.194Z", "version": "2.1.332", "message": {"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user]"}]}}

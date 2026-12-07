@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>终端输入提示 · 调试页</title>
+<style>
+  body { margin: 0; font: 14px/1.5 system-ui, sans-serif; display: flex; flex-direction: column; height: 100vh; color: #1f2937; }
+  aside { flex: none; padding: 10px 16px; box-sizing: border-box; border-bottom: 1px solid #d1d5db; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+  aside h1 { font-size: 15px; margin: 0; }
+  .group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .group > span { color: #6b7280; font-size: 13px; }
+  button { padding: 6px 10px; cursor: pointer; border: 1px solid #9ca3af; border-radius: 6px; background: #f9fafb; font: inherit; }
+  button:hover { background: #eef2ff; }
+  button.on { background: #dbeafe; border-color: #3b82f6; }
+  #out { padding: 4px 8px; background: #f3f4f6; border-radius: 6px; font: 12px/1.5 ui-monospace, monospace; }
+  #stage { flex: 1 1 0; min-height: 0; overflow: auto; background: #e5e7eb; display: flex; justify-content: center; }
+  iframe { border: 0; align-self: stretch; background: #fff; width: 1280px; max-width: none; flex: none; }
+</style></head>
+<body>
+<aside>
+  <h1>终端输入提示</h1>
+  <div class="group"><span>页面宽度</span>
+    <button data-w="1280" class="on">宽屏 1280</button><button data-w="700">窄屏 700</button></div>
+  <div class="group">
+    <button data-act="mouse">① 移动鼠标 200 次</button>
+    <button data-act="failed">② 20 次按键没发出去</button>
+    <button data-act="unconfirmed">③ 20 次没能确认送达</button>
+    <button data-act="keys">④ 只按方向键没发出去</button>
+    <button data-act="fault">⑤ 会话出故障（红横幅应出现）</button>
+    <button data-act="reload">重置</button></div>
+  <div id="out">等页面加载…</div>
+</aside>
+<div id="stage"><iframe id="app" title="会话页"></iframe></div>
+<script type="module">
+// 开发用夹具：只在 pnpm dev 下可用；把真实会话页放进同源 iframe，再用假连接驱动输入失败的各种形态。
+if (!import.meta.env.DEV) throw new Error('Development fixture only')
+const SID = 's_lead'
+const q = new URLSearchParams(location.search)
+try { localStorage.setItem('kite.lang', q.get('lang') || 'zh'); localStorage.setItem('kite.theme', q.get('theme') || 'light') } catch { /* 无存储也能看 */ }
+const frame = document.getElementById('app')
+// ?w=700 直接以窄屏打开
+const startW = ['1280', '700'].includes(q.get('w')) ? q.get('w') : '1280'
+frame.style.width = `${startW}px`
+for (const b of document.querySelectorAll('[data-w]')) b.classList.toggle('on', b.dataset.w === startW)
+const out = document.getElementById('out')
+let ctx = null
+
+async function load() {
+  ctx = null
+  out.textContent = '等页面加载…'
+  frame.src = `/actions?mock=1&task=task:t_login&session=${SID}`
+  await new Promise((r) => frame.addEventListener('load', r, { once: true }))
+  const w = frame.contentWindow
+  for (let i = 0; i < 100 && !w.document.querySelector('.xterm'); i++) await new Promise((r) => setTimeout(r, 300))
+  await new Promise((r) => setTimeout(r, 1500)) // 等应用把状态库接好
+  const { kite } = await w.eval("import('/src/api/ws.ts')")
+  const { config } = await w.eval("import('/src/api/config.ts')")
+  ctx = { w, kite, config, sent: [] }
+  kite.ws = { readyState: 1, send: (b) => ctx.sent.push(b) }
+  report()
+}
+// mock 下 sendTermInput 会提前返回，所以只在驱动那一瞬间关掉 mock。
+const real = (fn) => { ctx.config.mock = false; try { return fn() } finally { ctx.config.mock = true } }
+const lastRequestId = () => JSON.parse(ctx.sent[ctx.sent.length - 1]).payload.requestId
+const result = (requestId, outcome) => ctx.kite.dispatch(JSON.stringify({ type: 'term.input.result', payload: { sessionId: SID, requestId, result: outcome } }))
+const w0 = () => ctx.w.innerWidth
+function report() {
+  const d = ctx.w.document
+  out.textContent = `已发出 ${ctx.sent.length} 条 · 提示 ${d.querySelectorAll('[data-testid=toast]').length} 条 · 红横幅 ${d.querySelectorAll('[data-testid=startup-error]').length} 个 · 输入记录小条 ${d.querySelectorAll('[data-testid=term-input-recovery]').length} 个 · 页面宽 ${w0()}`
+}
+
+const acts = {
+  mouse: () => real(() => { for (let i = 0; i < 200; i++) ctx.kite.sendTermInput(SID, `\x1b[<35;${100 + (i % 20)};${30 + (i % 7)}M`) }),
+  failed: () => real(() => { for (let i = 0; i < 20; i++) { ctx.kite.sendTermInput(SID, `帮我改一下第 ${i} 行`); result(lastRequestId(), 'failed') } }),
+  unconfirmed: () => real(() => { for (let i = 0; i < 20; i++) { ctx.kite.sendTermInput(SID, `再看一下第 ${i} 个文件`); result(lastRequestId(), 'unconfirmed') } }),
+  keys: () => real(() => { ctx.kite.sendTermInput(SID, '\x1b[A\x1b[B'); result(lastRequestId(), 'failed') }),
+  // 没有紧邻回执的「输入不可用」推送：会话已结束等真故障，红横幅照常出现。
+  fault: () => real(() => ctx.kite.dispatch(JSON.stringify({ type: 'session.error', payload: { sessionId: SID, code: 'input_unavailable', message: 'input_unavailable' } }))),
+  reload: () => load(),
+}
+document.querySelector('aside').addEventListener('click', async (e) => {
+  const width = e.target.closest('button')?.dataset.w
+  if (width) {
+    // 会话页就住在 iframe 里，iframe 多宽它就按多宽排版（≤680 控制台会整个换成下载页，所以窄屏取 700）。
+    frame.style.width = `${width}px`
+    for (const b of document.querySelectorAll('[data-w]')) b.classList.toggle('on', b.dataset.w === width)
+    await load()
+    return
+  }
+  const act = e.target.closest('button')?.dataset.act
+  if (!act || (!ctx && act !== 'reload')) return
+  await acts[act]()
+  if (act !== 'reload') setTimeout(report, 100)
+})
+await load()
+</script></body></html>

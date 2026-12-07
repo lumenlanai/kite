@@ -1,0 +1,29 @@
+{
+  "kind": "npm_tree",
+  "package": "@qoder-ai/qodercli",
+  "version": "1.1.85",
+  "minVersion": "1.1.85",
+  "integrity": "sha512-Dzzt1g/LaajyK0tjvg3bsFve/x4VfRyWYpa4RKUENi5/ojnKTqdOsWvN+T9btbrsVqb+bu6lH80UlpgqVYG7/w==",
+  "sourceKind": "upstream",
+  "source": "https://registry.npmjs.org/",
+  "hosts": [
+    "registry.npmjs.org"
+  ],
+  "unpackedBytes": {
+    "linux-x64": 117080328,
+    "linux-arm64": 114879310,
+    "darwin-x64": 100027675,
+    "darwin-arm64": 97821997,
+    "win-x64": 102411926
+  },
+  "entry": {
+    "linux-x64": "node_modules/@qoder-ai/qodercli/bundle/qodercli.js",
+    "linux-arm64": "node_modules/@qoder-ai/qodercli/bundle/qodercli.js",
+    "darwin-x64": "node_modules/@qoder-ai/qodercli/bundle/qodercli.js",
+    "darwin-arm64": "node_modules/@qoder-ai/qodercli/bundle/qodercli.js",
+    "win-x64": "node_modules/@qoder-ai/qodercli/bundle/qodercli.js"
+  },
+  "selfCheck": [
+    "--version"
+  ]
+}

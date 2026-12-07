@@ -1,0 +1,29 @@
+{
+  "version": "2.1.332",
+  "recordedAt": "2026-11-28T17:09:21Z",
+  "size": [
+    100,
+    30
+  ],
+  "command": "/compact",
+  "segments": [
+    {
+      "name": "00-startup",
+      "file": "00-startup.raw",
+      "write": null,
+      "bytes": 3784
+    },
+    {
+      "name": "01-slash-paste",
+      "file": "01-slash-paste.raw",
+      "write": "\u001b[200~/compact\u001b[201~",
+      "bytes": 326
+    },
+    {
+      "name": "02-slash-enter",
+      "file": "02-slash-enter.raw",
+      "write": "\r",
+      "bytes": 445
+    }
+  ]
+}

@@ -1,0 +1,602 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/lumenlanai/kite/ext/daemonext"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/wire"
+)
+
+// TestLocalSessionCapsGateTools 守 relay 的 canEnrollMachines：对话本地 MCP 只在
+// 「有人在看的交互会话」里列出 start_machine_enrollment / get_machine_enrollment，调用原样转给 relay；
+// identity 说不行时两件都不列，直接调用回「这个对话不能用」且不转给 relay。
+type teamSurfaceDelegate struct{ *mockDelegate }
+
+func (teamSurfaceDelegate) TeamSurfaceEnabled() bool { return true }
+
+type serviceProfileDelegate struct {
+	*mockDelegate
+	calls, guides    int
+	failList         bool
+	limitsManageable bool
+}
+
+func (*serviceProfileDelegate) MCPServicesOffered() bool { return true }
+
+func (d *serviceProfileDelegate) ActionCall(_ context.Context, sid, method string, raw json.RawMessage) (wire.ActionToolResponse, error) {
+	switch method {
+	case wire.MethodMCPServicesList:
+		if d.failList {
+			d.failList = false
+			return wire.ActionToolResponse{Status: wire.ActionToolStatusDenied}, nil
+		}
+		tools := []wire.MCPServiceTool{
+			{Name: "reports__read", Service: "reports", InputSchema: json.RawMessage(`{"type":"object"}`), ReadOnly: true},
+		}
+		if sid == "s-interactive" || sid == "s-orchestrator" {
+			tools = append(tools, wire.MCPServiceTool{Name: "reports__write", Service: "reports", InputSchema: json.RawMessage(`{"type":"object"}`)})
+		}
+		list, _ := json.Marshal(wire.MCPServicesList{Rev: "one", Omitted: 1, LimitsManageable: d.limitsManageable, Tools: tools, Skills: []wire.MCPSkillIndex{{Name: "report-guide", Summary: "Guide"}}})
+		return wire.ActionToolResponse{Status: wire.ActionToolStatusOK, Data: list}, nil
+	case wire.MethodMCPServicesCall:
+		d.calls++
+		var call wire.MCPServicesCall
+		_ = json.Unmarshal(raw, &call)
+		if sid != "s-interactive" && sid != "s-orchestrator" && call.Name == "reports__write" {
+			return wire.ActionToolResponse{Status: wire.ActionToolStatusDenied, ErrorCode: "mcp_attended_required", Message: "mcp_attended_required",
+				Detail: json.RawMessage(`{"code":"mcp_attended_required"}`)}, nil
+		}
+		return wire.ActionToolResponse{Status: wire.ActionToolStatusOK, Data: json.RawMessage(`{"content":[{"type":"text","text":"service reply"}]}`)}, nil
+	case sessiontools.ReadSkill:
+		d.guides++
+		return wire.ActionToolResponse{Status: wire.ActionToolStatusOK, Data: json.RawMessage(`{"name":"report-guide"}`)}, nil
+	default:
+		return wire.ActionToolResponse{Status: wire.ActionToolStatusOK, Data: json.RawMessage(`{}`)}, nil
+	}
+}
+
+func TestServiceToolsFollowSessionProfile(t *testing.T) {
+	d := &serviceProfileDelegate{mockDelegate: &mockDelegate{}}
+	server := newMCPServer(d, nil)
+	call := func(ctx context.Context, name string, args any) string {
+		t.Helper()
+		raw, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+			"params": map[string]any{"name": name, "arguments": args}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		reply, _ := server.handleMessage(ctx, raw)
+		return string(reply)
+	}
+	cases := []struct {
+		sid, profile string
+		read, write  bool
+	}{
+		{"s-interactive", "", true, true},
+		{"s-unattended", "", true, false},
+		{"s-orchestrator", "", true, true},
+		{"s-action-worker", "", true, false},
+		{"s-worker", wire.ToolProfileWorker, true, false},
+		{"s-lead", wire.ToolProfileLead, false, false},
+		{"s-memory", wire.ToolProfileMemory, false, false},
+	}
+	verifyProfiles := func(t *testing.T, register func(context.Context, string) context.Context) {
+		for _, test := range cases {
+			t.Run(test.sid, func(t *testing.T) {
+				ctx := register(withMCPToolProfile(withMCPSessionID(t.Context(), test.sid), test.profile), test.sid)
+				tools := listedLocalTools(t, server, ctx)
+				_, read := tools["reports__read"]
+				_, write := tools["reports__write"]
+				_, generic := tools[sessiontools.CallMCPTool]
+				_, guide := tools[sessiontools.ReadSkill]
+				_, registry := tools[sessiontools.ListMCPServices]
+				if read != test.read || write != test.write || generic != test.read || guide != test.read || registry != test.read {
+					t.Fatalf("unexpected tools for %s", test.sid)
+				}
+				for name := range tools {
+					if mcpServiceToolPattern.MatchString(name) && len("mcp__lumenlan__"+name) > 64 {
+						t.Fatalf("tool name too long: %s", name)
+					}
+				}
+				direct := call(ctx, "reports__write", map[string]any{})
+				viaGeneric := call(ctx, sessiontools.CallMCPTool, map[string]any{"name": "reports__write", "arguments": map[string]any{}})
+				want := "mcp_attended_required"
+				if !test.read {
+					want = "mcp_tool_not_found"
+				}
+				if test.write {
+					want = "service reply"
+				}
+				if !strings.Contains(direct, want) || !strings.Contains(viaGeneric, want) {
+					t.Fatalf("want %s, direct %s, generic %s", want, direct, viaGeneric)
+				}
+			})
+		}
+	}
+	t.Run("deployment administrator tools", func(t *testing.T) {
+		ctx := withMCPSessionID(t.Context(), "s-interactive")
+		for _, manageable := range []bool{false, true} {
+			d.limitsManageable = manageable
+			server.mcpServices.invalidate()
+			normal := listedLocalTools(t, server, ctx)
+			worker := listedLocalTools(t, server, withMCPToolProfile(ctx, wire.ToolProfileWorker))
+			for _, name := range []string{sessiontools.GetMCPLimits, sessiontools.PreviewMCPLimitsChange} {
+				if _, exists := normal[name]; exists != manageable {
+					t.Fatalf("%s visibility = %v for limitsManageable=%v", name, exists, manageable)
+				}
+				if _, exists := worker[name]; exists {
+					t.Fatalf("worker sees %s", name)
+				}
+			}
+		}
+		d.limitsManageable = false
+		server.mcpServices.invalidate()
+	})
+	verifyProfiles(t, func(ctx context.Context, _ string) context.Context { return ctx })
+	ctx := withMCPSessionID(t.Context(), "s-interactive")
+	server.mcpServices.mu.Lock()
+	entry := server.mcpServices.cache["s-interactive"]
+	entry.expires = time.Now().Add(-time.Second)
+	server.mcpServices.cache["s-interactive"] = entry
+	server.mcpServices.mu.Unlock()
+	before := d.calls
+	if got := call(ctx, "reports__read", map[string]any{}); !strings.Contains(got, "service reply") || d.calls != before+1 {
+		t.Fatalf("expired catalog prevented direct invocation: %s", got)
+	}
+	installEgressGuard(t, "s-interactive")
+	before = d.calls
+	got := call(ctx, "reports__read", map[string]any{"text": egressValue})
+	if d.calls != before || !strings.Contains(got, secretArgsRejected) {
+		t.Fatalf("session secret reached delegate: %s", got)
+	}
+
+	t.Run("ecosystem hub coexists", func(t *testing.T) {
+		link := &RelayLink{}
+		server.mcpServices = &link.mcpServices
+		plugin := &stubSessionHubPlugin{}
+		server.plugins = assembleDaemonPlugins([]daemonext.DaemonPlugin{plugin})
+		register := func(ctx context.Context, id string) context.Context {
+			identity, _, err := server.identities.issue(id, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx = withMCPIdentity(ctx, identity)
+			t.Cleanup(server.plugins.registerSessionHub(ctx, id, &wire.AppMCPAccess{
+				Hub: &wire.AppMCPHub{ConnectionID: "hub", Endpoint: "https://example.invalid/mcp"},
+			}, nil, "codex"))
+			return ctx
+		}
+		verifyProfiles(t, register)
+		ctx := register(withMCPSessionID(t.Context(), "s-interactive"), "s-interactive")
+		hub, _ := plugin.SessionHub("s-interactive")
+		stub := hub.(*stubSessionHub)
+
+		listReply, _ := server.handleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		var listed struct {
+			Result struct{ Tools []struct{ Name string } }
+		}
+		if err := json.Unmarshal(listReply, &listed); err != nil {
+			t.Fatal(err)
+		}
+		names := make(map[string]bool)
+		for _, tool := range listed.Result.Tools {
+			if names[tool.Name] {
+				t.Fatalf("duplicate tool %s", tool.Name)
+			}
+			names[tool.Name] = true
+			if mcpServiceToolPattern.MatchString(tool.Name) && daemonext.IsHubProductName(tool.Name) {
+				t.Fatalf("third-party tool classified as ecosystem tool: %s", tool.Name)
+			}
+		}
+		if !names["robin_list_projects"] || !names["reports__read"] || names["xx__yy"] ||
+			daemonext.IsHubProductName("robin__x") || mcpServiceToolPattern.MatchString("robin_list_projects") {
+			t.Fatalf("unexpected merged catalog: %s", listReply)
+		}
+
+		before = d.calls
+		direct := call(ctx, "reports__write", map[string]any{})
+		if d.calls != before+1 || stub.calls != 0 || !strings.Contains(direct, "service reply") {
+			t.Fatalf("direct call did not route to relay: %s", direct)
+		}
+		via := call(ctx, "call_tool", map[string]any{"name": "reports__write", "arguments": map[string]any{}})
+		if d.calls != before+2 || stub.calls != 1 || !strings.Contains(via, "service reply") {
+			t.Fatalf("call_tool did not route to relay: %s", via)
+		}
+		via = call(ctx, "call_tool", map[string]any{"name": "reports__write", "arguments": map[string]any{"text": egressValue}})
+		if d.calls != before+2 || !strings.Contains(via, secretArgsRejected) {
+			t.Fatalf("call_tool bypassed the secret guard: %s", via)
+		}
+		guide := call(ctx, "call_tool", map[string]any{"name": sessiontools.ReadSkill, "arguments": map[string]any{"name": "report-guide"}})
+		if d.guides != 1 || !strings.Contains(guide, "report-guide") {
+			t.Fatalf("skill did not route to relay: %s", guide)
+		}
+
+		server.mcpServices.invalidate()
+		d.failList = true
+		localTools, _ := json.Marshal(hubLocal{server}.Tools(ctx))
+		for _, name := range []string{sessiontools.ReadSkill, sessiontools.ListSkills, sessiontools.ListMCPServices, sessiontools.CallMCPTool} {
+			if !strings.Contains(string(localTools), name) {
+				t.Fatalf("guide %s missing after catalog failure: %s", name, localTools)
+			}
+		}
+		localTools, _ = json.Marshal(hubLocal{server}.Tools(ctx))
+		if strings.Contains(string(localTools), "reports__") {
+			t.Fatalf("third-party tool in hub local catalog: %s", localTools)
+		}
+		initReply, _ := server.handleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}`))
+		if !strings.Contains(string(initReply), "report-guide") || !strings.Contains(string(initReply), "call_tool") {
+			t.Fatalf("hub initialize omitted the skill index or call_tool guidance: %s", initReply)
+		}
+
+		changed := make(chan struct{}, 1)
+		defer link.mcpServices.addEmitter("s-interactive", func() { changed <- struct{}{} })()
+		frame, err := wire.NewFrame(wire.TypeMCPServicesChanged, wire.MCPServicesChanged{SessionIDs: []string{"s-interactive"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		link.handleMCPServicesChanged(frame)
+		select {
+		case <-changed:
+		case <-time.After(time.Second):
+			t.Fatal("hub session did not receive list_changed")
+		}
+	})
+}
+
+func TestLocalSessionCapsGateTools(t *testing.T) {
+	t.Run("plugin error flag kept", func(t *testing.T) {
+		server := newMCPServer(&mockDelegate{actionResp: wire.ActionToolResponse{
+			Status: wire.ActionToolStatusOK, Data: json.RawMessage(`{}`),
+		}}, nil)
+		server.plugins = assembleDaemonPlugins([]daemonext.DaemonPlugin{&stubPluginToolError{}})
+		ctx := withMCPSessionID(t.Context(), "s-secret")
+		reply, _ := server.handleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+sessiontools.RequestSecret+`","arguments":{"name":"fixture","purpose":"fixture","envVar":"FIXTURE_TOKEN"}}}`))
+		var envelope struct{ Result toolResult }
+		if err := json.Unmarshal(reply, &envelope); err != nil || !envelope.Result.IsError || !strings.Contains(string(reply), "not_offered") {
+			t.Fatalf("plugin error flag was lost: %s", reply)
+		}
+	})
+	t.Run("session hub follows identity", func(t *testing.T) {
+		delegate := &mockDelegate{actionResp: wire.ActionToolResponse{
+			Status: wire.ActionToolStatusOK, Data: json.RawMessage(`{}`),
+		}}
+		server := newMCPServer(delegate, nil)
+		server.plugins = assembleDaemonPlugins([]daemonext.DaemonPlugin{&stubSessionHubPlugin{}})
+		const id = "s-hub-fixture"
+		identity, _, err := server.identities.issue(id, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := withMCPIdentity(withMCPSessionID(t.Context(), id), identity)
+		if tools := listedLocalTools(t, server, ctx); tools[sessiontools.GetSkill] == nil {
+			t.Fatal("local skill missing before hub registration")
+		}
+		if server.sessionHub(ctx) != nil {
+			t.Fatal("unregistered session acquired a hub")
+		}
+		access := &wire.AppMCPAccess{Hub: &wire.AppMCPHub{ConnectionID: "hub", Endpoint: "https://example.invalid/mcp"}}
+		defer server.plugins.registerSessionHub(ctx, id, access, map[string]string{"LUMENLAN_MCP_TOKEN": "fixture-hub"}, "codex")()
+		if server.sessionHub(ctx) == nil || server.sessionHub(withMCPSessionID(t.Context(), id)) != nil {
+			t.Fatal("hub was not bound to the issued identity")
+		}
+		if _, ok := appMCPCredentials.lookup(id, "lumenlan"); ok {
+			t.Fatal("hub credential exported through subprocess bridge")
+		}
+		worker := withMCPToolProfile(ctx, wire.ToolProfileWorker)
+		reply, _ := server.handleMessage(worker, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"call_tool","arguments":{"name":"kite_run_remote_shell","arguments":{"target":"x","command":"true"}}}}`))
+		var envelope struct{ Result toolResult }
+		if err := json.Unmarshal(reply, &envelope); err != nil || !envelope.Result.IsError || delegate.gotTarget != "" {
+			t.Fatalf("call_tool bypassed the local role gate: %s", reply)
+		}
+		if _, _, err := server.identities.issue(id, false); err != nil {
+			t.Fatal(err)
+		}
+		if server.sessionHub(ctx) != nil {
+			t.Fatal("old identity retained hub access")
+		}
+	})
+	t.Run("team edition", func(t *testing.T) {
+		delegate := teamSurfaceDelegate{&mockDelegate{actionResp: wire.ActionToolResponse{
+			Status: wire.ActionToolStatusOK, Data: json.RawMessage(`{"canEnrollMachines":true}`),
+		}}}
+		server := newMCPServer(delegate, nil)
+		ctx := withMCPSessionID(context.Background(), "s-team-caps")
+		for name := range listedLocalTools(t, server, ctx) {
+			if sessiontools.IsTeamHiddenTool(name) {
+				t.Errorf("team local catalog exposed %s", name)
+			}
+		}
+		for _, name := range []string{sessiontools.GetMachineEnrollment, sessiontools.StartMachineEnrollment} {
+			request, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+				"params": map[string]any{"name": name, "arguments": map[string]string{"requestId": "er_fixture"}}})
+			reply, _ := server.handleMessage(ctx, request)
+			if !strings.Contains(string(reply), "unknown_tool") || delegate.gotActionMethod == name {
+				t.Fatalf("hidden call %s did not fail closed: %s", name, reply)
+			}
+		}
+	})
+	cases := []struct {
+		name, identity, tool string
+		wantEnroll           bool
+		wantInstall          bool
+	}{
+		{"接入", `{"canEnrollMachines":true}`, sessiontools.GetMachineEnrollment, true, false},
+		{"安装", `{"canInstallAgents":true}`, sessiontools.GetMachineEnrollment, false, true},
+		{"都没有", `{}`, sessiontools.GetMachineEnrollment, false, false},
+		{"读取对话文件", `{}`, sessiontools.ReadConversationFile, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			delegate := &mockDelegate{actionResp: wire.ActionToolResponse{Status: wire.ActionToolStatusOK, Data: json.RawMessage(tc.identity)}}
+			server := newMCPServer(delegate, nil)
+			ctx := withMCPSessionID(context.Background(), "s-caps")
+			listed := listedLocalTools(t, server, ctx)
+			_, hasStart := listed[sessiontools.StartMachineEnrollment]
+			_, hasGet := listed[sessiontools.GetMachineEnrollment]
+			_, hasInstall := listed[sessiontools.ListAgentInstalls]
+			want(t, hasStart == tc.wantEnroll && hasGet == tc.wantEnroll, "接入两件列出状态不对: start=%v get=%v", hasStart, hasGet)
+			want(t, hasInstall == tc.wantInstall, "可安装工具列出状态不对: %v", hasInstall)
+
+			delegate.gotActionMethod = ""
+			arguments := map[string]any{"requestId": "er_x"}
+			if tc.tool == sessiontools.ReadConversationFile {
+				arguments = map[string]any{"sessionId": "s-caps", "path": "/w/file.docx"}
+			}
+			request, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+				"params": map[string]any{"name": tc.tool, "arguments": arguments}})
+			reply, _ := server.handleMessage(ctx, request)
+			var envelope struct {
+				Result toolResult `json:"result"`
+			}
+			want(t, json.Unmarshal(reply, &envelope) == nil, "调用回执解析失败: %s", reply)
+			text := ""
+			for _, c := range envelope.Result.Content {
+				text += c.Text
+			}
+			if tc.wantEnroll || tc.tool == sessiontools.ReadConversationFile {
+				want(t, !envelope.Result.IsError && delegate.gotActionMethod == tc.tool, "为真时调用应转给 relay: %s", reply)
+			} else {
+				want(t, envelope.Result.IsError && strings.Contains(text, "只有有人在看的交互对话可以使用"), "为假时调用应被拒: %s", reply)
+				want(t, delegate.gotActionMethod != tc.tool, "为假时不能转给 relay")
+			}
+		})
+	}
+}
+
+type fixtureDaemonPlugin struct{}
+
+func (fixtureDaemonPlugin) Frames() map[wire.Type]daemonext.FrameHandler      { return nil }
+func (fixtureDaemonPlugin) LocalTools() []sessiontools.Tool                   { return nil }
+func (fixtureDaemonPlugin) Start(context.Context, daemonext.DaemonHost) error { return nil }
+
+type overlayDaemonPlugin struct {
+	fixtureDaemonPlugin
+	name    string
+	overlay sessiontools.TextOverlay
+	tools   []sessiontools.Tool
+}
+
+func (p overlayDaemonPlugin) Name() string                          { return p.name }
+func (p overlayDaemonPlugin) TextOverlay() sessiontools.TextOverlay { return p.overlay }
+func (p overlayDaemonPlugin) LocalTools() []sessiontools.Tool       { return p.tools }
+
+func TestDaemonTextOverlayRewritesListedTools(t *testing.T) {
+	const description, parameter, instruction = "fixture request description", "fixture multiline parameter", "robin_unavailable: fixture connection instruction"
+	overlay, err := sessiontools.NewTextOverlay(map[string]string{
+		"eco.secret.request_where":       description,
+		"eco.secret.multiline_saved":     parameter,
+		"eco.contract.robin_unavailable": instruction,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plugin := overlayDaemonPlugin{name: "overlay", overlay: overlay, tools: sessiontools.SecretTools(false)}
+	server := newMCPServer(&mockDelegate{}, nil)
+	server.plugins = assembleDaemonPlugins([]daemonext.DaemonPlugin{plugin})
+	reply, _ := server.handleMessage(t.Context(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	var listed struct {
+		Result struct{ Tools []sessiontools.Tool }
+	}
+	if err := json.Unmarshal(reply, &listed); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, tool := range listed.Result.Tools {
+		if tool.Name != sessiontools.RequestSecret {
+			continue
+		}
+		found = true
+		props := tool.InputSchema["properties"].(map[string]any)
+		format := props["valueFormat"].(map[string]any)
+		if !strings.Contains(tool.Description, description) || !strings.Contains(format["description"].(string), parameter) {
+			t.Fatal("daemon did not overlay the tool description and valueFormat schema")
+		}
+	}
+	if !found {
+		t.Fatal("daemon did not list the fixture secret tool")
+	}
+	reply, _ = server.handleMessage(t.Context(), []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`))
+	if !strings.Contains(string(reply), instruction) {
+		t.Fatal("daemon did not overlay the connection instructions")
+	}
+	if _, err := newDaemonPluginSet([]daemonext.DaemonPlugin{plugin, overlayDaemonPlugin{name: "second"}}); err == nil ||
+		!strings.Contains(err.Error(), "second text overlay") {
+		t.Fatalf("expected duplicate overlay rejection, got %v", err)
+	}
+}
+
+type stubPluginToolError struct{ fixtureDaemonPlugin }
+
+func (*stubPluginToolError) Name() string { return "tool-error-fixture" }
+func (*stubPluginToolError) CallLocalTool(_ daemonext.LocalMCP, _ context.Context, name string, _ json.RawMessage) (daemonext.ToolText, bool) {
+	return daemonext.ToolText{Text: "not_offered", IsError: true}, name == sessiontools.RequestSecret
+}
+
+type stubSessionHubPlugin struct {
+	fixtureDaemonPlugin
+	hubs sync.Map
+}
+
+func (*stubSessionHubPlugin) Name() string { return "session-hub-fixture" }
+
+func (p *stubSessionHubPlugin) RegisterSessionHub(_ context.Context, id string, _ *wire.AppMCPAccess, _ map[string]string, _ string) func() {
+	hub := &stubSessionHub{}
+	p.hubs.Store(id, hub)
+	return func() { p.hubs.CompareAndDelete(id, hub) }
+}
+
+func (p *stubSessionHubPlugin) SessionHub(id string) (daemonext.SessionToolHub, bool) {
+	value, _ := p.hubs.Load(id)
+	hub, ok := value.(*stubSessionHub)
+	return hub, ok
+}
+
+type stubSessionHub struct {
+	calls int
+}
+
+func (*stubSessionHub) InitializeMeta() map[string]any { return nil }
+
+func (*stubSessionHub) Instructions(context.Context, daemonext.HubLocal, string) string { return "" }
+
+func (*stubSessionHub) ToolsList(ctx context.Context, local daemonext.HubLocal) []json.RawMessage {
+	return append(local.Tools(ctx),
+		json.RawMessage(`{"name":"robin_list_projects","inputSchema":{"type":"object"}}`),
+		json.RawMessage(`{"name":"xx__yy","inputSchema":{"type":"object"}}`))
+}
+
+func (h *stubSessionHub) ToolsCall(ctx context.Context, surface daemonext.HubLocal, _ string, args json.RawMessage) json.RawMessage {
+	h.calls++
+	var call sessiontools.ToolCallParams
+	if json.Unmarshal(args, &call) != nil {
+		return nil
+	}
+	return surface.Call(ctx, call.Name, call.Arguments)
+}
+
+type conversationFixtureDelegate struct {
+	*mockDelegate
+	offered      bool
+	lists, calls atomic.Int32
+	retryReady   chan struct{}
+	catalog      atomic.Value // json.RawMessage
+	failList     atomic.Bool
+}
+
+func (d *conversationFixtureDelegate) ConversationToolsOffered() bool { return d.offered }
+func (d *conversationFixtureDelegate) ActionCall(ctx context.Context, sid, name string, args json.RawMessage) (wire.ActionToolResponse, error) {
+	data := json.RawMessage(`{}`)
+	switch name {
+	case wire.MethodConversationToolsList:
+		if d.lists.Add(1) == 1 || d.failList.Load() {
+			return wire.ActionToolResponse{Status: wire.ActionToolStatusDenied}, nil
+		}
+		select {
+		case <-d.retryReady:
+		case <-ctx.Done():
+			return wire.ActionToolResponse{}, ctx.Err()
+		}
+		data = d.catalog.Load().(json.RawMessage)
+	case actionMethodIdentity:
+		if sid == "worker" {
+			data = json.RawMessage(`{"role":"worker"}`)
+		}
+	case "kite_team_fixture_read", "kite_list_machines":
+		d.calls.Add(1)
+		data = args
+	}
+	return wire.ActionToolResponse{Status: wire.ActionToolStatusOK, Data: data}, nil
+}
+func TestConversationToolsListedAndForwarded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		assert := func(ok bool, message string) {
+			t.Helper()
+			if !ok {
+				t.Fatal(message)
+			}
+		}
+		const remote = "kite_team_fixture_read"
+		catalog, err := json.Marshal(wire.ConversationTools{Rev: "fixture", Tools: []json.RawMessage{
+			json.RawMessage(`{"name":"kite_team_fixture_read","description":"Relay fixture","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}}`),
+			json.RawMessage(`{"name":"kite_list_machines","description":"Relay fixture","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}}`),
+		}})
+		assert(err == nil, "encode fixture list")
+		d := &conversationFixtureDelegate{mockDelegate: &mockDelegate{listResp: wire.RemoteListResponse{Machines: []wire.RemoteMachineInfo{{MachineID: "m-local-fixture", Hostname: "local-fixture", Online: true}}}}, retryReady: make(chan struct{})}
+		d.catalog.Store(json.RawMessage(catalog))
+		s := newMCPServer(d, nil)
+		s.conversationTools.retryDelays = []time.Duration{0}
+		const list = `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
+		noTools := func(ctx context.Context) {
+			reply, _ := s.handleMessage(ctx, []byte(list))
+			assert(!strings.Contains(string(reply), remote) && d.lists.Load() == 0, "unexpected conversation tool query")
+		}
+		noTools(withMCPSessionID(t.Context(), "no-cap"))
+		d.offered = true
+		for _, profile := range []string{"worker", "lead", "memory"} {
+			noTools(withMCPToolProfile(withMCPSessionID(t.Context(), profile), profile))
+		}
+		noTools(withMCPSessionID(t.Context(), "worker"))
+		_, key, err := s.identities.issue("ordinary", false)
+		assert(err == nil, "issue local MCP identity")
+		client, server := net.Pipe()
+		defer client.Close()
+		go serveMCPConn(t.Context(), server, s)
+		send := func(line string) {
+			t.Helper()
+			_ = client.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			_, err := client.Write([]byte(line))
+			assert(err == nil, "write local MCP message")
+		}
+		receive := func() string {
+			line, ok := readMCPReply(t, client)
+			assert(ok, "read local MCP reply")
+			return line
+		}
+		send(helloLine("ordinary", key))
+		send(list + "\n")
+		assert(!strings.Contains(receive(), remote), "first list included a failed catalog")
+		close(d.retryReady)
+		assert(strings.Contains(receive(), `"method":"notifications/tools/list_changed"`), "missing list notification")
+		sendCall := func(name, args string) {
+			send(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"` + name + `","arguments":` + args + `}}` + "\n")
+		}
+		call := func(name, args string) string {
+			sendCall(name, args)
+			return receive()
+		}
+		got := call("kite_list_machines", `{}`)
+		assert(strings.Contains(got, "local-fixture") && d.calls.Load() == 0, "local tool forwarded: "+got)
+		send(list + "\n")
+		got = receive()
+		assert(strings.Contains(got, remote) && strings.Count(got, `"name":"kite_list_machines"`) == 1 && d.lists.Load() == 2, got)
+		got = call(remote, `{"query":"成员"}`)
+		assert(strings.Contains(got, "成员") && d.calls.Load() == 1, got)
+		time.Sleep(61 * time.Second)
+		got = call("kite_list_machines", `{}`)
+		assert(strings.Contains(got, "local-fixture") && d.lists.Load() == 2 && d.calls.Load() == 1, "expired catalog affected local tool: "+got)
+		got = call(remote, `{"query":"过期后调用"}`)
+		assert(strings.Contains(got, "过期后调用") && d.lists.Load() == 3 && d.calls.Load() == 2, "expired catalog did not refresh and forward: "+got)
+		synctest.Wait()
+		got = call("kite_team_fixture_unknown", `{}`)
+		assert(strings.Contains(got, "未知工具") && d.lists.Load() == 3 && d.calls.Load() == 2, got)
+
+		time.Sleep(61 * time.Second)
+		d.failList.Store(true)
+		got = call(remote, `{}`)
+		assert(strings.Contains(got, `"isError":true`) && strings.Contains(got, "请稍后重试") && !strings.Contains(got, "未知工具") && d.lists.Load() == 4 && d.calls.Load() == 2, got)
+		d.failList.Store(false)
+		d.catalog.Store(json.RawMessage(`{"rev":"updated","tools":[{"name":"kite_team_fixture_read","description":"Updated relay fixture","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}}]}`))
+		sendCall(remote, `{"query":"恢复调用"}`)
+		got = receive() + "\n" + receive()
+		assert(strings.Contains(got, "恢复调用") && strings.Contains(got, `"method":"notifications/tools/list_changed"`) && d.lists.Load() == 5 && d.calls.Load() == 3, got)
+	})
+}

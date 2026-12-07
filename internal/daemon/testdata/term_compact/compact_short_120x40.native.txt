@@ -1,0 +1,36 @@
+ ▐▛███▛█   Claude Code v2.1.309
+▝▜██████▀  Haiku 5.5 · Claude Max
+ ▝▝   ▝▝   ~/worktree/kite-term-c-work/play
+
+
+❯ say hi in one word
+
+● 你好
+
+✻ Sautéed for 1s · done 1:48 AM
+
+--- viewport top ---
+ ▐▛███▛█   Claude Code v2.1.309
+▝▜██████▀  Haiku 5.5 · Claude Max
+ ▝▝   ▝▝   ~/worktree/kite-term-c-work/play
+
+
+✻ Conversation compacted (ctrl+o for the summary)
+  Earlier messages are saved in
+  ~/.claude/projects/-home-you-worktree-kite-term-c-work-play/f06cf658-2c1f-4ae0-8cf6-097dc3db85d9.jsonl
+
+
+● 猫
+  狗
+  兔子
+
+✻ Cooked for 1s · done 1:48 AM
+
+❯ /compact
+  ⎿  Compacted (ctrl+o to see full summary)
+  ⎿  Read ../../../CLAUDE.md (45 lines)
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)

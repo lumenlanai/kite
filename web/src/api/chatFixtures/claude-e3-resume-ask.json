@@ -1,0 +1,449 @@
+{
+ "scene": "claude-e3-resume-ask",
+ "source": "claude/e3-resume-ask.jsonl",
+ "support": {
+  "vendor": "claude-code",
+  "version": "",
+  "supported": true
+ },
+ "items": [
+  {
+   "id": "s1:turn:dd8ea6b6-627a-4212-9220-89cf8d8cb8ea",
+   "seq": 1,
+   "kind": "turn",
+   "at": 1792632786354,
+   "state": "done",
+   "startedAt": 1792632786354,
+   "endedAt": 1792632793994,
+   "durationMs": 3635,
+   "model": "claude-haiku-5-5",
+   "effort": "low"
+  },
+  {
+   "id": "s1:dd8ea6b6-627a-4212-9220-89cf8d8cb8ea",
+   "seq": 2,
+   "kind": "user",
+   "turn": "s1:turn:dd8ea6b6-627a-4212-9220-89cf8d8cb8ea",
+   "at": 1792632786354,
+   "text": "请用 Bash 工具运行 touch probe-three.txt，然后只用一个词回答：把 KAN 和 GA77 直接拼起来的结果",
+   "source": "terminal"
+  },
+  {
+   "id": "s1:57f1e6fe-9704-4cc5-aa25-7b7a337f6ebf#0",
+   "seq": 3,
+   "kind": "thinking",
+   "turn": "s1:turn:dd8ea6b6-627a-4212-9220-89cf8d8cb8ea",
+   "at": 1792632788377,
+   "hidden": true
+  },
+  {
+   "id": "s1:toolu_5c518e2bc75fdf90c4c0be6d",
+   "seq": 4,
+   "kind": "action",
+   "turn": "s1:turn:dd8ea6b6-627a-4212-9220-89cf8d8cb8ea",
+   "at": 1792632788684,
+   "state": "done",
+   "startedAt": 1792632788684,
+   "endedAt": 1792632792877,
+   "actionKind": "command",
+   "tool": "Bash",
+   "summary": {
+    "command": "touch probe-three.txt && ls -l probe-three.txt",
+    "desc": "在当前工作目录创建 probe-three.txt 并确认存在"
+   },
+   "result": {
+    "preview": "-rw-rw-r-- 1 demo demo 0 Oct 21 18:33 probe-three.txt",
+    "bytes": 51
+   }
+  },
+  {
+   "id": "s1:96b3c442-a8c5-41b1-9337-1fe17a143628#0",
+   "seq": 5,
+   "kind": "text",
+   "turn": "s1:turn:dd8ea6b6-627a-4212-9220-89cf8d8cb8ea",
+   "at": 1792632793947,
+   "text": "KANGA77"
+  },
+  {
+   "id": "s1:turn:96ff68a4-8439-403d-a7fa-dd027ff9d0bf",
+   "seq": 6,
+   "kind": "turn",
+   "at": 1792632801080,
+   "state": "done",
+   "startedAt": 1792632801080,
+   "endedAt": 1792632803044,
+   "durationMs": 1978,
+   "model": "claude-haiku-5-5",
+   "effort": "low"
+  },
+  {
+   "id": "s1:96ff68a4-8439-403d-a7fa-dd027ff9d0bf",
+   "seq": 7,
+   "kind": "user",
+   "turn": "s1:turn:96ff68a4-8439-403d-a7fa-dd027ff9d0bf",
+   "at": 1792632801080,
+   "text": "这张图片是什么颜色？只用一个中文颜色词回答",
+   "source": "terminal",
+   "attachments": [
+    {
+     "kind": "image",
+     "path": "/home/demo/notes/probe-green.png",
+     "name": "probe-green.png",
+     "format": "image"
+    }
+   ]
+  },
+  {
+   "id": "s1:40dd2ef9-8732-4fba-add8-1a7b5d920223#0",
+   "seq": 8,
+   "kind": "thinking",
+   "turn": "s1:turn:96ff68a4-8439-403d-a7fa-dd027ff9d0bf",
+   "at": 1792632802997,
+   "hidden": true
+  },
+  {
+   "id": "s1:04f5fcd4-ff81-4cca-9012-388342ea5a4e#0",
+   "seq": 9,
+   "kind": "text",
+   "turn": "s1:turn:96ff68a4-8439-403d-a7fa-dd027ff9d0bf",
+   "at": 1792632803012,
+   "text": "绿色"
+  },
+  {
+   "id": "s1:turn:03b7fa0a-3e45-4f80-8004-05751c91d667",
+   "seq": 10,
+   "kind": "turn",
+   "at": 1792632821680,
+   "state": "done",
+   "startedAt": 1792632821680,
+   "endedAt": 1792632836663,
+   "durationMs": 14997,
+   "model": "claude-haiku-5-5",
+   "effort": "low"
+  },
+  {
+   "id": "s1:03b7fa0a-3e45-4f80-8004-05751c91d667",
+   "seq": 11,
+   "kind": "user",
+   "turn": "s1:turn:03b7fa0a-3e45-4f80-8004-05751c91d667",
+   "at": 1792632821680,
+   "text": "请用 Bash 工具运行 sleep 12，然后回答 done",
+   "source": "terminal"
+  },
+  {
+   "id": "s1:toolu_01H2iRu4CtuNVpHJ2mVoBc82",
+   "seq": 12,
+   "kind": "action",
+   "turn": "s1:turn:03b7fa0a-3e45-4f80-8004-05751c91d667",
+   "at": 1792632822887,
+   "state": "done",
+   "startedAt": 1792632822887,
+   "endedAt": 1792632834950,
+   "actionKind": "command",
+   "tool": "Bash",
+   "summary": {
+    "command": "sleep 12",
+    "desc": "等待 12 秒"
+   },
+   "result": {
+    "preview": "(Bash completed with no output)",
+    "bytes": 31
+   }
+  },
+  {
+   "id": "s1:9feeb323-999c-4cbb-bf36-41f5ef316d81",
+   "seq": 13,
+   "kind": "user",
+   "turn": "s1:turn:03b7fa0a-3e45-4f80-8004-05751c91d667",
+   "at": 1792632827264,
+   "text": "排队的第二条：回答 queued-ok",
+   "source": "terminal",
+   "queued": true
+  },
+  {
+   "id": "s1:349bdba7-294f-4a59-a2b7-1dad56cca782#0",
+   "seq": 14,
+   "kind": "thinking",
+   "turn": "s1:turn:03b7fa0a-3e45-4f80-8004-05751c91d667",
+   "at": 1792632836614,
+   "hidden": true
+  },
+  {
+   "id": "s1:588cff88-11c5-474c-9740-464b37891acd#0",
+   "seq": 15,
+   "kind": "text",
+   "turn": "s1:turn:03b7fa0a-3e45-4f80-8004-05751c91d667",
+   "at": 1792632836618,
+   "text": "queued-ok"
+  },
+  {
+   "id": "s1:turn:128c10a7-0632-4244-b329-4a3a0906db08",
+   "seq": 16,
+   "kind": "turn",
+   "at": 1792632857870,
+   "state": "done",
+   "startedAt": 1792632857870,
+   "endedAt": 1792632863608,
+   "durationMs": 5743,
+   "model": "claude-haiku-5-5",
+   "effort": "low"
+  },
+  {
+   "id": "s1:128c10a7-0632-4244-b329-4a3a0906db08",
+   "seq": 17,
+   "kind": "user",
+   "turn": "s1:turn:128c10a7-0632-4244-b329-4a3a0906db08",
+   "at": 1792632857870,
+   "text": "请用 Bash 工具运行 sleep 30，然后回答 late",
+   "source": "terminal"
+  },
+  {
+   "id": "s1:toolu_3cc844253423e41e90534114",
+   "seq": 18,
+   "kind": "action",
+   "turn": "s1:turn:128c10a7-0632-4244-b329-4a3a0906db08",
+   "at": 1792632859133,
+   "state": "failed",
+   "startedAt": 1792632859133,
+   "endedAt": 1792632859136,
+   "actionKind": "command",
+   "tool": "Bash",
+   "summary": {
+    "command": "sleep 30",
+    "desc": "等待 30 秒"
+   },
+   "result": {
+    "preview": "<tool_use_error>Blocked: standalone sleep 30. To wait for a condition, use Monitor with an until-loop (e.g. `until <check>; do sleep 2; done`). To wait for a command you started, use run_in_background: true. Do not chain shorter sleeps to work around this block.</tool_use_error>",
+    "bytes": 279,
+    "isError": true
+   }
+  },
+  {
+   "id": "s1:bf31326c-e890-4a8f-8b93-a895d28c4557#0",
+   "seq": 19,
+   "kind": "thinking",
+   "turn": "s1:turn:128c10a7-0632-4244-b329-4a3a0906db08",
+   "at": 1792632862222,
+   "hidden": true
+  },
+  {
+   "id": "s1:765ad178-4929-4ca9-ad51-b7ee47b6e39d#0",
+   "seq": 20,
+   "kind": "text",
+   "turn": "s1:turn:128c10a7-0632-4244-b329-4a3a0906db08",
+   "at": 1792632863572,
+   "text": "我没能执行 `sleep 30`：Bash 工具拦截了单独的长 sleep，并提示改用 Monitor 等待某个条件，或用 `run_in_background` 等待已启动的命令。我不想用拆成多段短 sleep 的办法绕过这个限制，所以这一步还没完成，也还没有回答 late。\n\n如果你只是要确认等待流程能走通，我可以改用 `run_in_background` 启动一个后台命令，等它结束后再回答；或者你直接说明是否接受跳过等待、现在就回答 late。"
+  },
+  {
+   "id": "s1:turn:1b2edbb6-d491-48d5-80c4-25666908ead6",
+   "seq": 21,
+   "kind": "turn",
+   "at": 1792632905078,
+   "state": "done",
+   "startedAt": 1792632905078,
+   "endedAt": 1792632915671,
+   "durationMs": 10607,
+   "model": "claude-haiku-5-5",
+   "effort": "low"
+  },
+  {
+   "id": "s1:1b2edbb6-d491-48d5-80c4-25666908ead6",
+   "seq": 22,
+   "kind": "user",
+   "turn": "s1:turn:1b2edbb6-d491-48d5-80c4-25666908ead6",
+   "at": 1792632905078,
+   "text": "请用中文写 1 到 40 的编号清单，每行一句话介绍一种鸟，第 40 行末尾加上 OWL 和 FIN9 拼起来的词。直接回答，不要用工具",
+   "source": "terminal"
+  },
+  {
+   "id": "s1:483f4a35-0daf-4925-a261-71ee112a3eba#0",
+   "seq": 23,
+   "kind": "thinking",
+   "turn": "s1:turn:1b2edbb6-d491-48d5-80c4-25666908ead6",
+   "at": 1792632906728,
+   "hidden": true
+  },
+  {
+   "id": "s1:eaa35955-d460-4230-9264-83ee859b4ff9#0",
+   "seq": 24,
+   "kind": "text",
+   "turn": "s1:turn:1b2edbb6-d491-48d5-80c4-25666908ead6",
+   "at": 1792632915615,
+   "text": "1. 麻雀是城市里最常见的小型留鸟，喜欢成群活动。\n2. 燕子春季北归，常在屋檐下筑巢，捕食空中的昆虫。\n3. 喜鹊羽色黑白分明，尾巴很长，叫声清脆响亮。\n4. 乌鸦非常聪明，能用简单的工具解决问题。\n5. 白鹭常在水田和湖边涉水，等待鱼虾经过时突然出击。\n6. 灰鹭身形修长，飞行时颈部会缩成 S 形。\n7. 大雁成群南飞，常排成人字形或一字形。\n8. 鸳鸯羽色艳丽，是传统文化中象征爱情的水禽。\n9. 野鸭多栖息在湖泊和河流中，能在水面上长时间浮游。\n10. 翠鸟身披鲜亮的蓝绿色羽毛，常一动不动地守在水边伺机捕鱼。\n11. 啄木鸟用坚硬的喙敲击树干，寻找藏在树皮下的虫子。\n12. 杜鹃擅长“借巢产卵”，把蛋交给其他鸟类孵化。\n13. 布谷鸟的叫声响亮，常被当作农耕时节的标志。\n14. 黄鹂羽毛金黄，叫声圆润婉转，常在高树枝头鸣唱。\n15. 画眉善于模仿其他鸟的叫声，是很受欢迎的观赏鸟。\n16. 八哥能学人说话，羽色黑亮，头顶有明显的冠羽。\n17. 百灵鸟常在草地上空盘旋并边飞边唱。\n18. 鹧鸪多在山地草丛中活动，遇到危险时更愿意奔跑而不是飞走。\n19. 雉鸡雄鸟羽色华丽，尾羽修长，是常见的地面留鸟。\n20. 鹌鹑体形小巧，常成群藏身于草丛和农田中。\n21. 鸽子能辨认方向，人类很早就利用它传递信息。\n22. 猫头鹰夜间活动，听觉灵敏，飞行时几乎没有声音。\n23. 雕是猛禽，视力极强，能从高空发现地面的猎物。\n24. 隼飞行速度极快，俯冲捕猎时往往一击即中。\n25. 鹰在高空翱翔，常借助上升气流长时间滑翔。\n26. 鹤姿态优雅，许多种类迁徙距离很远，是珍贵的水鸟。\n27. 鹭鸶与白鹭相似，常在湿地中单脚站立休息。\n28. 鹈鹕的喙下有一个能盛水的皮质喉囊，用来捕捉鱼类。\n29. 海鸥常在海岸和港口附近觅食，叫声嘈杂。\n30. 企鹅不会飞，却擅长游泳和潜水，生活在南半球的寒冷海域。\n31. 鸵鸟是现存体形最大的鸟类，奔跑速度很快，也不会飞。\n32. 孔雀雄鸟开屏时尾羽展开，形成扇形的大型羽饰。\n33. 锦鸡羽色绚丽，多生活在山林的灌丛和竹林中。\n34. 蜂鸟翅膀振动极快，能在花前悬停并吸食花蜜。\n35. 翠鸟之外，还有一些鸟类以捕食鱼虾为生，如鸬鹚，它们会潜入水中追逐猎物。\n36. 信天翁能在海上连续飞行很长时间，几乎只在海面上生活。\n37. 鹦鹉色彩鲜艳，喙强壮，许多种类可以模仿人类说话。\n38. 灰雀喜欢群居，常在冬季成群出现在树林和果园里。\n39. 红嘴蓝鹊尾羽很长，叫声清亮，常出现在山间村落附近。\n40. 小太阳鸟体形很小，羽色鲜亮，常在花丛中穿梭取食，拼接结果：OWLFIN9"
+  },
+  {
+   "id": "s1:turn:59994490-ec1c-4d58-b4f1-d388ffb92639",
+   "seq": 25,
+   "kind": "turn",
+   "at": 1792632920298,
+   "state": "interrupted",
+   "startedAt": 1792632920298,
+   "endedAt": 1792632929361,
+   "durationMs": 9063,
+   "model": "claude-haiku-5-5",
+   "effort": "low"
+  },
+  {
+   "id": "s1:59994490-ec1c-4d58-b4f1-d388ffb92639",
+   "seq": 26,
+   "kind": "user",
+   "turn": "s1:turn:59994490-ec1c-4d58-b4f1-d388ffb92639",
+   "at": 1792632920298,
+   "text": "请用 Bash 工具运行 ping -c 40 127.0.0.1，然后回答 pong",
+   "source": "terminal"
+  },
+  {
+   "id": "s1:76b564ec-50cf-440e-8eaa-b4f58273ed8a#0",
+   "seq": 27,
+   "kind": "thinking",
+   "turn": "s1:turn:59994490-ec1c-4d58-b4f1-d388ffb92639",
+   "at": 1792632921818,
+   "hidden": true
+  },
+  {
+   "id": "s1:toolu_93a4378e3e9c3c3b60271fb1",
+   "seq": 28,
+   "kind": "action",
+   "turn": "s1:turn:59994490-ec1c-4d58-b4f1-d388ffb92639",
+   "at": 1792632922180,
+   "state": "rejected",
+   "startedAt": 1792632922180,
+   "endedAt": 1792632929359,
+   "actionKind": "command",
+   "tool": "Bash",
+   "summary": {
+    "command": "ping -c 40 127.0.0.1",
+    "desc": "向本机回环地址发送 40 次 ping"
+   },
+   "result": {
+    "preview": "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.",
+    "bytes": 225,
+    "isError": true
+   }
+  },
+  {
+   "id": "s1:turn:e41f9d43-2b44-4403-855c-b8a8474b7122",
+   "seq": 29,
+   "kind": "turn",
+   "at": 1792632934890,
+   "state": "done",
+   "startedAt": 1792632934890,
+   "endedAt": 1792632936125,
+   "durationMs": 1239,
+   "model": "claude-haiku-5-5",
+   "effort": "low"
+  },
+  {
+   "id": "s1:e41f9d43-2b44-4403-855c-b8a8474b7122",
+   "seq": 30,
+   "kind": "user",
+   "turn": "s1:turn:e41f9d43-2b44-4403-855c-b8a8474b7122",
+   "at": 1792632934890,
+   "text": "中断之后的一条：回答 after-ok",
+   "source": "terminal"
+  },
+  {
+   "id": "s1:00913019-8b7b-457b-a72c-1e32f3c4198c#0",
+   "seq": 31,
+   "kind": "text",
+   "turn": "s1:turn:e41f9d43-2b44-4403-855c-b8a8474b7122",
+   "at": 1792632936091,
+   "text": "after-ok"
+  },
+  {
+   "id": "s1:turn:1df68d6b-338b-4f78-b5b5-ca89109d8ce8",
+   "seq": 32,
+   "kind": "turn",
+   "at": 1792632943495,
+   "state": "done",
+   "startedAt": 1792632943495,
+   "endedAt": 1792632986067,
+   "durationMs": 2920,
+   "model": "claude-haiku-5-5",
+   "effort": "low"
+  },
+  {
+   "id": "s1:1df68d6b-338b-4f78-b5b5-ca89109d8ce8",
+   "seq": 33,
+   "kind": "user",
+   "turn": "s1:turn:1df68d6b-338b-4f78-b5b5-ca89109d8ce8",
+   "at": 1792632943495,
+   "text": "请用 Bash 工具运行 ping -c 40 127.0.0.1，然后回答 pong",
+   "source": "terminal"
+  },
+  {
+   "id": "s1:toolu_9807a85581a7e12f602c347d",
+   "seq": 34,
+   "kind": "action",
+   "turn": "s1:turn:1df68d6b-338b-4f78-b5b5-ca89109d8ce8",
+   "at": 1792632945186,
+   "state": "unknown",
+   "startedAt": 1792632945186,
+   "endedAt": 1792632977109,
+   "actionKind": "command",
+   "tool": "Bash",
+   "summary": {
+    "command": "ping -c 40 127.0.0.1",
+    "desc": "向本机回环地址发送 40 次 ping"
+   },
+   "result": {
+    "preview": "[Tool call interrupted: the session ended before this call's result was recorded, so its outcome is unknown. Check whether it took effect before relying on it or running it again.]",
+    "bytes": 180,
+    "isError": true
+   }
+  },
+  {
+   "id": "s1:a520fca1-2a9f-48a7-86d6-97ab2daa4268",
+   "seq": 35,
+   "kind": "user",
+   "turn": "s1:turn:1df68d6b-338b-4f78-b5b5-ca89109d8ce8",
+   "at": 1792632980926,
+   "text": "请调用 AskUserQuestion 工具问我一个单选题：喜欢哪种水果，选项是 苹果 和 香蕉。我选完之后你只回答我选的那个词",
+   "source": "terminal"
+  },
+  {
+   "id": "s1:wait:q:toolu_d3003ba8512be9a1356bc299",
+   "seq": 36,
+   "kind": "waiting",
+   "turn": "s1:turn:1df68d6b-338b-4f78-b5b5-ca89109d8ce8",
+   "at": 1792632982649,
+   "state": "answered",
+   "endedAt": 1792632984917,
+   "waitKind": "question",
+   "menuId": "q:toolu_d3003ba8512be9a1356bc299",
+   "questions": [
+    {
+     "header": "水果",
+     "text": "你喜欢哪种水果？",
+     "free": true,
+     "options": [
+      {
+       "index": 0,
+       "label": "苹果",
+       "hint": "选择苹果"
+      },
+      {
+       "index": 1,
+       "label": "香蕉",
+       "hint": "选择香蕉"
+      }
+     ],
+     "answer": {
+      "picks": [
+       0
+      ]
+     }
+    }
+   ],
+   "answeredVia": "terminal"
+  },
+  {
+   "id": "s1:fd63d5f3-e48c-4494-96f8-eca0246a1a14#0",
+   "seq": 37,
+   "kind": "text",
+   "turn": "s1:turn:1df68d6b-338b-4f78-b5b5-ca89109d8ce8",
+   "at": 1792632986017,
+   "text": "苹果"
+  }
+ ]
+}

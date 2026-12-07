@@ -1,0 +1,12 @@
+/* The solo console stays on the web at mobile widths. Keep the notification
+   entry reachable when the desktop action group collapses. */
+@media (max-width: 680px) {
+  .solo-console .topbar .top-right {
+    display: flex;
+    margin-left: 0;
+  }
+
+  .solo-console .topbar .top-right > :not(.bell-pill) {
+    display: none;
+  }
+}

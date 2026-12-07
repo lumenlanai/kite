@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {
+      "key": "internal/relay/view_review.go::owners::process-cache",
+      "category": "inflight",
+      "reason": "同一账号最多一个正在截图的轮次；开轮占位，完成/失败后释放，不保存业务事实。"
+    },
+    {
+      "key": "internal/relay/view_review_capture.go::grants::process-cache",
+      "category": "inflight",
+      "reason": "本轮代理的短期随机口令与端口绑定；一轮结束立即吊销，不缓存数据库事实。"
+    }
+  ]
+}

@@ -1,0 +1,62 @@
+[
+  {
+    "question": "【送达规则 U1】同一行动里，成员发给主持、成员发给另一个成员时，如果对方正在跑一轮，默认怎么送？（主持发给本行动成员、协理发给名下成员已按你定的「默认立即插话」）",
+    "header": "成员→主持",
+    "options": [
+      {
+        "label": "排到这一轮之后 (Recommended)",
+        "description": "只有上对下的消息会打断对方；成员的消息不会切断主持手上正在做的事。成员确实要立刻插话时，显式传 interject。"
+      },
+      {
+        "label": "也立即插话",
+        "description": "同一行动内部的消息一律立即插进对方当前这一轮。"
+      }
+    ],
+    "multiSelect": false
+  },
+  {
+    "question": "【送达规则 U2】没有对话身份的调用方（比如你自己在别的应用里接入云鸢的智能体）发消息，对方正忙时默认怎么送？",
+    "header": "无身份调用",
+    "options": [
+      {
+        "label": "排到这一轮之后 (Recommended)",
+        "description": "和「发给别的对话」同一个规则。要立刻插话就显式传 interject。"
+      },
+      {
+        "label": "保持现在的立即插话",
+        "description": "不改现状：现在所有智能体发的消息默认都立即插话。"
+      }
+    ],
+    "multiSelect": false
+  },
+  {
+    "question": "【送达规则 U3】智能体显式要求「排到这一轮之后」（whenBusy=queue），收件方是同一行动里的 Claude 成员时，现在实际是进 Claude 自己的队列、它下一步就收下，等于插话。要不要改成真的等这一轮结束、由云鸢再送？",
+    "header": "queue 对 Claude",
+    "options": [
+      {
+        "label": "改：真的等这一轮结束 (Recommended)",
+        "description": "「排到这一轮之后」名副其实；只影响显式传 queue 的情形，默认路径不变。"
+      },
+      {
+        "label": "不改",
+        "description": "保持现状，工具说明里如实写成「进 Claude 自己的队列，下一步收下」。"
+      }
+    ],
+    "multiSelect": false
+  },
+  {
+    "question": "【送达规则 U4】你在网页上对 Codex 点「立即发送」时，排队条现在写「排队中 · 下一次工具调用或本轮结束时送达」，但实际要等这一轮结束 Codex 才处理。要不要改成如实的「排队中 · 这一轮结束后送达」？（发送行为本身不变，这句话是已有文案）",
+    "header": "排队条说法",
+    "options": [
+      {
+        "label": "改成如实说法 (Recommended)",
+        "description": "只换显示的那句话，用已有的「排队中 · 这一轮结束后送达」，发送行为不动。"
+      },
+      {
+        "label": "不改",
+        "description": "网页这一行维持现在的说法。"
+      }
+    ],
+    "multiSelect": false
+  }
+]

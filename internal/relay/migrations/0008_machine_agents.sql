@@ -1,0 +1,14 @@
+-- 0008 机器已上报 agents 持久化（[plan 12 WS-10 / #10 · 10b]：修离线机重启 agents 丢失）。
+-- 潜伏 bug：machines 表此前不存 agents → relay 重启后 Hydrate 回填的离线机 Agents 全空，
+-- web 机群视图对离线机不显示任何 agent（在线机不受影响，Connect 时内存重填）。
+--
+-- 本列存的是 daemon 自报的**完整能力集**（scope 过滤前的原始 agents），含 name/vendor/installed/version。
+-- 这样既能跨重启回填（10b），又能在 scope 改动（10a · PATCH agents）时据此**就地重算可见 agents**——
+-- 把「本机已装」与「token scope」两件事分开存：可见 agents = 已装 ∩ scope，scope 改了即时重过滤、不必等 daemon 重连。
+--
+-- 用 TEXT 存 JSON 字符串（与 hostname/workspace 同处理风格），程序侧 marshal/unmarshal。
+-- 列设 NULL、不带 DEFAULT：TEXT 的 DEFAULT 只能写成表达式 `DEFAULT ('[]')`，而阿里云生产 RDS 开 GTID
+-- 强一致会拒「ADD COLUMN ... 带表达式 DEFAULT」（Error 3775 Statement violates GTID consistency）——故去掉 DEFAULT。
+-- 语义不受影响：写入端 machine_repo_mysql.go 的 UPSERT 恒带 agents（nonNilAgents：nil→'[]'），永不写 NULL；
+-- 读取端 json.Unmarshal 对 NULL/空字节容错为空切片。daemon 重连即覆盖为真实能力集。
+ALTER TABLE machines ADD COLUMN agents TEXT NULL;

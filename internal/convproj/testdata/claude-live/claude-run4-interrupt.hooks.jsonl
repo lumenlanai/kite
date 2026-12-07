@@ -1,0 +1,3 @@
+{"t": 1792806978123, "tag": "pre", "event": "PreToolUse", "tool": "Read", "tool_use_id": "toolu_53e013c97a8abf85dc157a62", "agent_id": null, "agent_type": null, "keys": ["cwd", "effort", "hook_event_name", "permission_mode", "prompt_id", "scratchpad_dir", "session_id", "tool_input", "tool_name", "tool_use_id", "transcript_path"]}
+{"t": 1792806978149, "tag": "post", "event": "PostToolUse", "tool": "Read", "tool_use_id": "toolu_53e013c97a8abf85dc157a62", "agent_id": null, "agent_type": null, "keys": ["cwd", "duration_ms", "effort", "hook_event_name", "permission_mode", "prompt_id", "scratchpad_dir", "session_id", "tool_input", "tool_name", "tool_response", "tool_use_id", "transcript_path"]}
+{"t": 1792806981190, "tag": "keys-sent"}

@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>云鸢 Kite</title>
+<link rel="icon" href="/__kite/img/kite-mark.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/__kite/img/kite-mark.svg">
+<style>
+  :root{
+    --ink:#eaf0f8; --ink-2:#a3b4cb; --ink-3:#6c809d; --ink-4:#4a5d78;
+    --bg:#070d18; --card:#101a2b; --card-2:#0d1626; --line:#1e2c44; --line-2:#2a3b58;
+    --gold:#e0a23c; --azure:#3f84c6;
+    color-scheme:dark;
+  }
+  *{box-sizing:border-box}
+  html{-webkit-text-size-adjust:100%}
+  body{
+    margin:0; background:var(--bg); color:var(--ink);
+    font:16px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  a{color:inherit;text-decoration:none}
+  img{display:block;max-width:100%}
+  /* 语言可见性与「没配控制台地址就不给按钮」都靠 hidden 属性。用 CSS 的 display 控制斗不过
+     .points span 这类更具体的选择器（曾实测：英文视图里中文卖点原样露着），而 hidden 的默认
+     display:none 又会被任何显式 display 盖掉——所以这里钉一条 !important。 */
+  [hidden]{display:none!important}
+  .wrap{max-width:1080px;margin:0 auto;padding:0 28px}
+
+  /* ── 顶栏 ── */
+  .top{position:relative;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:22px 0}
+  .brand{display:flex;align-items:center;gap:11px;font-size:16px;font-weight:650;letter-spacing:.2px}
+  .brand img{width:28px;height:28px}
+  .lang{display:flex;border:1px solid var(--line);border-radius:999px;overflow:hidden;background:rgba(16,26,43,.7)}
+  .lang button{
+    appearance:none;border:0;background:transparent;color:var(--ink-3);
+    font:600 12.5px/1 inherit;padding:8px 14px;cursor:pointer;letter-spacing:.3px;transition:color .15s,background .15s;
+  }
+  .lang button:hover{color:var(--ink-2)}
+  .lang button[aria-pressed="true"]{background:rgba(63,132,198,.22);color:var(--ink)}
+
+  /* ── 首屏 ── */
+  .hero{position:relative;overflow:hidden}
+  .hero::before{
+    content:"";position:absolute;inset:-160px 0 auto -10%;height:620px;pointer-events:none;
+    background:
+      radial-gradient(760px 420px at 22% 34%, rgba(63,132,198,.22), transparent 66%),
+      radial-gradient(560px 340px at 82% 8%, rgba(224,162,60,.10), transparent 62%);
+  }
+  .hero-in{position:relative;display:grid;grid-template-columns:minmax(0,1fr) 420px;gap:40px;align-items:center;
+    padding:32px 0 68px}
+  .tag{
+    display:inline-flex;align-items:center;gap:8px;padding:5px 13px 5px 10px;border-radius:999px;
+    border:1px solid var(--line-2);background:rgba(16,26,43,.8);color:var(--ink-2);
+    font-size:12.5px;font-weight:600;letter-spacing:.2px;margin-bottom:18px;
+  }
+  .tag i{width:7px;height:7px;border-radius:4px;background:var(--gold);flex:none}
+  h1{margin:0 0 14px;font-size:clamp(30px,4.6vw,46px);line-height:1.2;letter-spacing:-.6px;font-weight:700}
+  .why{margin:0 0 28px;font-size:16.5px;line-height:1.75;color:var(--ink-2);max-width:32em}
+  .cta{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+  .btn{
+    display:inline-flex;align-items:center;gap:8px;min-height:46px;padding:0 24px;border-radius:12px;
+    font-size:15px;font-weight:650;cursor:pointer;border:1px solid transparent;
+    transition:transform .12s,filter .15s,border-color .15s,color .15s;
+  }
+  .btn:active{transform:translateY(1px)}
+  .btn.primary{background:linear-gradient(180deg,#4a90d0,#2f7cc2);color:#fff;box-shadow:0 6px 20px rgba(47,124,194,.32)}
+  .btn.primary:hover{filter:brightness(1.08)}
+  .btn.ghost{border-color:var(--line-2);color:var(--ink-2);background:rgba(16,26,43,.6)}
+  .btn.ghost:hover{color:var(--ink);border-color:#3a5074}
+  .hero-art{justify-self:end;width:420px;max-width:100%}
+  .hero-art img{width:100%;height:auto}
+
+  /* ── 「你刚才点开的是什么」：把访客手上那条链接接到产品叙事上 ── */
+  .explain{position:relative;border-top:1px solid var(--line);border-bottom:1px solid var(--line);
+    background:linear-gradient(180deg,rgba(16,26,43,.55),rgba(7,13,24,0))}
+  .explain-in{display:grid;grid-template-columns:auto minmax(0,1fr);gap:20px;align-items:start;padding:30px 0}
+  .explain img{width:34px;height:34px;opacity:.95;margin-top:2px}
+  .explain h2{margin:0 0 6px;font-size:17px;font-weight:650;letter-spacing:-.1px}
+  .explain p{margin:0;color:var(--ink-2);font-size:15px;line-height:1.75;max-width:60em}
+
+  /* ── 能力 ── */
+  .sec{padding:64px 0 8px}
+  .kicker{display:block;font-size:12.5px;font-weight:700;letter-spacing:1.4px;text-transform:uppercase;color:var(--ink-4);margin:0 0 10px}
+  .sec h2{margin:0 0 8px;font-size:clamp(22px,2.8vw,29px);line-height:1.3;letter-spacing:-.3px;font-weight:700}
+  .sec .lede{margin:0 0 30px;color:var(--ink-2);font-size:16px;max-width:46em}
+  .points{display:grid;grid-template-columns:repeat(auto-fit,minmax(238px,1fr));gap:16px;margin:0;padding:0;list-style:none}
+  .points li{
+    position:relative;background:linear-gradient(180deg,var(--card),var(--card-2));
+    border:1px solid var(--line);border-radius:14px;padding:20px 20px 22px;transition:border-color .18s,transform .18s;
+  }
+  .points li:hover{border-color:var(--line-2);transform:translateY(-2px)}
+  .points img{width:26px;height:26px;margin-bottom:13px}
+  .points b{display:block;font-size:15.5px;font-weight:650;margin-bottom:7px;letter-spacing:-.1px}
+  .points span{display:block;font-size:14.5px;line-height:1.72;color:var(--ink-2)}
+
+  /* ── 三步 ── */
+  .steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px;margin:0;padding:0;list-style:none;counter-reset:s}
+  .steps li{counter-increment:s;padding:18px 0 0;border-top:2px solid var(--line-2)}
+  .steps li::before{content:counter(s);display:block;font-size:13px;font-weight:700;color:var(--gold);margin-bottom:7px;letter-spacing:.6px}
+  .steps b{display:block;font-size:15.5px;font-weight:650;margin-bottom:6px}
+  .steps span{display:block;font-size:14.5px;line-height:1.72;color:var(--ink-2)}
+
+  /* ── 收尾 CTA ── */
+  main + .sec, .sec:last-of-type{padding-bottom:56px}
+  .tail{margin:60px 0 0;border-top:1px solid var(--line);
+    background:linear-gradient(180deg,rgba(63,132,198,.09),rgba(7,13,24,0))}
+  .tail-in{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:20px;padding:36px 0 40px}
+  .tail h2{margin:0 0 4px;font-size:20px;font-weight:680;letter-spacing:-.2px}
+  .tail p{margin:0;color:var(--ink-2);font-size:14.5px}
+  footer{border-top:1px solid var(--line);color:var(--ink-4);font-size:13px}
+  .foot-in{display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;padding:20px 0 26px}
+
+  @media (max-width:900px){
+    .hero-in{grid-template-columns:minmax(0,1fr);gap:24px;padding:20px 0 52px}
+    .hero-art{justify-self:start;width:min(340px,86%)}
+  }
+  @media (max-width:560px){
+    body{font-size:15px}
+    .wrap{padding:0 18px}
+    .top{padding:16px 0}
+    .hero-in{padding:12px 0 42px}
+    .hero-art{width:min(280px,80%)}
+    .sec{padding:46px 0 4px}
+    .explain-in{grid-template-columns:minmax(0,1fr);gap:12px}
+    .btn{width:100%;justify-content:center}
+  }
+  @media (prefers-reduced-motion:reduce){
+    .points li,.btn{transition:none}
+  }
+</style>
+</head>
+<body>
+  <header class="hero">
+    <div class="wrap">
+      <div class="top">
+        <div class="brand">
+          <img src="/__kite/img/kite-mark.svg" alt="">
+          <span data-lang="zh">云鸢 Kite</span><span data-lang="en" hidden>Kite</span>
+        </div>
+        <div class="lang" role="group" aria-label="Language">
+          <button type="button" id="lang-zh" aria-pressed="false">中文</button>
+          <button type="button" id="lang-en" aria-pressed="false">EN</button>
+        </div>
+      </div>
+
+      <div class="hero-in">
+        <div>
+          <!-- 状态与原因按码分支：服务端只回码，文案在这里出，认不出的码走「已经关闭」这一支。 -->
+          <span class="tag"><i></i>
+            <span data-reason="gone" data-lang="zh">这条调试链接已经关闭</span>
+            <span data-reason="gone" data-lang="en" hidden>This debug link is closed</span>
+            <span data-reason="unauthorized" data-lang="zh">这条链接不是给你的</span>
+            <span data-reason="unauthorized" data-lang="en" hidden>This link isn’t for you</span>
+            <span data-reason="upstream" data-lang="zh">那台电脑上的页面没有响应</span>
+            <span data-reason="upstream" data-lang="en" hidden>That page isn’t responding</span>
+          </span>
+
+          <h1>
+            <span data-reason="gone" data-lang="zh">你开的那一页已经收起来了</span>
+            <span data-reason="gone" data-lang="en" hidden>The page you opened has been put away</span>
+            <span data-reason="unauthorized" data-lang="zh">这一页只有它的主人打得开</span>
+            <span data-reason="unauthorized" data-lang="en" hidden>Only its owner can open this page</span>
+            <span data-reason="upstream" data-lang="zh">这一页现在叫不应</span>
+            <span data-reason="upstream" data-lang="en" hidden>This page isn’t answering right now</span>
+          </h1>
+
+          <p class="why">
+            <span data-reason="gone" data-lang="zh">你把它关掉了，或者到了时间它自己收了起来。回云鸢再开一个就是。</span>
+            <span data-reason="gone" data-lang="en" hidden>You closed it, or it reached the end of its time and put itself away. Open a new one from Kite whenever you need it.</span>
+            <span data-reason="unauthorized" data-lang="zh">这个地址得从云鸢里进才作数。如果它是别人发给你的——云鸢的调试链接不能转手，请他把要给你看的东西直接发给你。</span>
+            <span data-reason="unauthorized" data-lang="en" hidden>This address only works when opened from Kite. If someone forwarded it to you — Kite’s debug links can’t be handed on; ask them to send you what they wanted to show.</span>
+            <span data-reason="upstream" data-lang="zh">那台电脑上的页面这会儿没有回应——多半是它已经停了。去看一眼它还在不在跑，或者过一会儿再试。</span>
+            <span data-reason="upstream" data-lang="en" hidden>The page on that computer isn’t answering — most likely it has stopped. Check whether it’s still running, or try again in a bit.</span>
+          </p>
+
+          <div class="cta">
+            <a class="btn primary" id="open-kite" href="#" hidden>
+              <span data-lang="zh">打开云鸢</span><span data-lang="en" hidden>Open Kite</span>
+            </a>
+            <a class="btn ghost" href="#what" data-reason="unauthorized">
+              <span data-lang="zh">云鸢是什么</span><span data-lang="en" hidden>What is Kite</span>
+            </a>
+          </div>
+        </div>
+
+        <div class="hero-art"><img src="/__kite/img/kite-hero.svg" alt=""></div>
+      </div>
+    </div>
+  </header>
+
+  <section class="explain" data-reason="unauthorized">
+    <div class="wrap explain-in">
+      <img src="/__kite/img/ic-remote.svg" alt="">
+      <div>
+        <h2>
+          <span data-lang="zh">你手上这条地址，是从某台个人电脑上支出来的</span>
+          <span data-lang="en" hidden>The address you have points at someone’s personal computer</span>
+        </h2>
+        <p>
+          <span data-lang="zh">有人用云鸢把自己电脑上正在跑的页面临时支到网上看一眼——不用先部署到哪儿，也不用把代码交给任何人。它只认开它的那个人，过一阵自己就收。</span>
+          <span data-lang="en" hidden>Someone used Kite to put a page running on their own computer online for a quick look — nothing deployed anywhere, no code handed to anyone. It only answers to the person who opened it, and it puts itself away after a while.</span>
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <main>
+    <section class="wrap sec" id="what" data-reason="unauthorized">
+      <span class="kicker"><span data-lang="zh">云鸢能做什么</span><span data-lang="en" hidden>What Kite does</span></span>
+      <h2>
+        <span data-lang="zh">编码助手在你自己的电脑上跑，你在浏览器里指挥</span>
+        <span data-lang="en" hidden>Your coding agents run on your own computers. You drive them from a browser.</span>
+      </h2>
+      <p class="lede">
+        <span data-lang="zh">Claude Code、Codex、OpenCode 这些助手，装在你哪台电脑上就在哪台上干活。人不在电脑前，照样看得见、派得动、拦得住。</span>
+        <span data-lang="en" hidden>Claude Code, Codex, OpenCode — they keep working on whichever machine they are installed on. You can still see them, send them work and stop them, from anywhere.</span>
+      </p>
+      <ul class="points">
+        <li>
+          <img src="/__kite/img/ic-remote.svg" alt="">
+          <b><span data-lang="zh">在手机上也是完整的那一个</span><span data-lang="en" hidden>The real thing, on your phone too</span></b>
+          <span data-lang="zh">网页里就是终端本身，斜杠命令、模式切换、确认都跟你坐在电脑前一模一样。</span>
+          <span data-lang="en" hidden>The web page is the terminal itself — slash commands, modes and confirmations behave exactly as they do at your desk.</span>
+        </li>
+        <li>
+          <img src="/__kite/img/ic-yours.svg" alt="">
+          <b><span data-lang="zh">电脑和代码都还在你手上</span><span data-lang="en" hidden>Your machines and code stay yours</span></b>
+          <span data-lang="zh">代码不离开你的电脑，也不用给它开一个对外的端口——它自己往外连。</span>
+          <span data-lang="en" hidden>Code never leaves your computer, and you do not open a port for it — it reaches out on its own.</span>
+        </li>
+        <li>
+          <img src="/__kite/img/ic-unattended.svg" alt="">
+          <b><span data-lang="zh">派完活可以走开</span><span data-lang="en" hidden>Hand off the work and walk away</span></b>
+          <span data-lang="zh">把一件事交给它自己跑；轮到要紧的那一步，它会停下来等你点头。</span>
+          <span data-lang="en" hidden>Give it a job and let it run; when it reaches the step that matters, it stops and waits for your nod.</span>
+        </li>
+        <li>
+          <img src="/__kite/img/ic-audit.svg" alt="">
+          <b><span data-lang="zh">谁做了什么都查得到</span><span data-lang="en" hidden>Every move is on the record</span></b>
+          <span data-lang="zh">授权、操作与用量都记在案上，事后翻得出来。</span>
+          <span data-lang="en" hidden>Access, actions and usage are all written down, and you can look them up later.</span>
+        </li>
+      </ul>
+    </section>
+
+    <section class="wrap sec" data-reason="unauthorized">
+      <span class="kicker"><span data-lang="zh">怎么开始</span><span data-lang="en" hidden>Getting started</span></span>
+      <h2><span data-lang="zh">三步就能用起来</span><span data-lang="en" hidden>Three steps to get going</span></h2>
+      <p class="lede">
+        <span data-lang="zh">从你手边这台开始，之后每加一台都是同样的三步。</span>
+        <span data-lang="en" hidden>Start with the machine in front of you; every machine after that is the same three steps.</span>
+      </p>
+      <ol class="steps">
+        <li>
+          <b><span data-lang="zh">在电脑上装一个</span><span data-lang="en" hidden>Install it on a computer</span></b>
+          <span data-lang="zh">一条命令装好，之后它自己保持在线。</span>
+          <span data-lang="en" hidden>One command, then it keeps itself online.</span>
+        </li>
+        <li>
+          <b><span data-lang="zh">说清楚给它哪些权限</span><span data-lang="en" hidden>Say what it may touch</span></b>
+          <span data-lang="zh">哪些助手能用、哪些目录能碰，都由你划。</span>
+          <span data-lang="en" hidden>Which agents, which folders — you draw the line.</span>
+        </li>
+        <li>
+          <b><span data-lang="zh">打开网页开始指挥</span><span data-lang="en" hidden>Open the web page and take the wheel</span></b>
+          <span data-lang="zh">几台机器、几个助手，都在一屏里。</span>
+          <span data-lang="en" hidden>All your machines and agents in one screen.</span>
+        </li>
+      </ol>
+    </section>
+  </main>
+
+  <section class="tail" data-reason="unauthorized">
+    <div class="wrap tail-in">
+      <div>
+        <h2>
+          <span data-lang="zh">也想这样使唤自己的电脑？</span>
+          <span data-lang="en" hidden>Want to work this way with your own computers?</span>
+        </h2>
+        <p>
+          <span data-lang="zh">先把云鸢装在一台电脑上，剩下的都在浏览器里。</span>
+          <span data-lang="en" hidden>Install Kite on one computer; everything else happens in the browser.</span>
+        </p>
+      </div>
+      <a class="btn primary" id="open-kite-2" href="#" hidden>
+        <span data-lang="zh">打开云鸢</span><span data-lang="en" hidden>Open Kite</span>
+      </a>
+    </div>
+  </section>
+
+  <section class="wrap sec" data-reason="gone upstream">
+    <span class="kicker"><span data-lang="zh">顺带一提</span><span data-lang="en" hidden>By the way</span></span>
+    <ul class="points">
+      <li>
+        <img src="/__kite/img/ic-remote.svg" alt="">
+        <b><span data-lang="zh">再开一个很快</span><span data-lang="en" hidden>Opening another is quick</span></b>
+        <span data-lang="zh">回云鸢的「调试」页，在那台机器上挑个端口打开就行；已经开着的也都列在那儿。</span>
+        <span data-lang="en" hidden>Go to the Debug page in Kite and open a port on that machine; the ones already open are listed there too.</span>
+      </li>
+      <li>
+        <img src="/__kite/img/ic-yours.svg" alt="">
+        <b><span data-lang="zh">这条地址只认你</span><span data-lang="en" hidden>This address answers only to you</span></b>
+        <span data-lang="zh">它不能转手给别人用——想给谁看，把要给他看的东西直接发给他。</span>
+        <span data-lang="en" hidden>It can’t be handed on to someone else — if you want to show them something, send them the thing itself.</span>
+      </li>
+      <li>
+        <img src="/__kite/img/ic-audit.svg" alt="">
+        <b><span data-lang="zh">开过哪些都有记录</span><span data-lang="en" hidden>Every one you opened is on the record</span></b>
+        <span data-lang="zh">什么时候开的、开在哪台机器的哪个端口，事后都查得到。</span>
+        <span data-lang="en" hidden>When you opened it, on which machine and which port — all of it can be looked up later.</span>
+      </li>
+    </ul>
+  </section>
+
+  <footer>
+    <div class="wrap foot-in">
+      <span data-lang="zh">{{eco.rt.tunnel.brand_zh}}</span><span data-lang="en" hidden>{{eco.rt.tunnel.brand_en}}</span>
+      <span data-lang="zh">照亮数字生活的每个角落</span><span data-lang="en" hidden>Lighting up every corner of digital life</span>
+    </div>
+  </footer>
+
+<script>
+(function () {
+  var cfg = window.__KITE_CLOSED__ || {}
+  var known = { gone: 1, unauthorized: 1, upstream: 1 }
+  // 认不出的码一律当「已经关闭」——宁可说得笼统，也不把内部代号摆给用户。
+  var reason = known[cfg.reason] ? cfg.reason : 'gone'
+  // data-reason 可以写多个码（空格分隔）：有几种情形的下半页是共用的。
+  var nodes = document.querySelectorAll('[data-reason]')
+  for (var i = 0; i < nodes.length; i++) {
+    var codes = nodes[i].getAttribute('data-reason').split(' ')
+    var hit = false
+    for (var c = 0; c < codes.length; c++) if (codes[c] === reason) hit = true
+    if (!hit) nodes[i].remove()
+  }
+
+  // 控制台地址是运行时配置：没有就不显示那些按钮，不编一个出来。
+  //
+  // 这里必须在 reason 分支**之后**取：给本人看的那两支没有收尾区块，
+  // 收尾那个按钮已经被上面 remove 掉了——按固定两个取会拿到一个 null，
+  // 后面一碰就把整页脚本打断（语言切换随之失效）。
+  var opens = []
+  var openNodes = document.querySelectorAll('a[id^="open-kite"]')
+  for (var j = 0; j < openNodes.length; j++) opens.push(openNodes[j])
+  if (cfg.webBase) {
+    for (var m = 0; m < opens.length; m++) {
+      opens[m].href = cfg.webBase
+      opens[m].hidden = false
+    }
+  }
+
+  var langNodes = document.querySelectorAll('[data-lang]')
+  var zhBtn = document.getElementById('lang-zh')
+  var enBtn = document.getElementById('lang-en')
+  function apply(lang) {
+    document.documentElement.lang = lang
+    for (var k = 0; k < langNodes.length; k++) {
+      langNodes[k].hidden = langNodes[k].getAttribute('data-lang') !== lang
+    }
+    zhBtn.setAttribute('aria-pressed', String(lang === 'zh'))
+    enBtn.setAttribute('aria-pressed', String(lang === 'en'))
+    try { localStorage.setItem('kite.closed.lang', lang) } catch (e) { /* 无痕模式下存不了，不影响这一次 */ }
+  }
+  var saved = null
+  try { saved = localStorage.getItem('kite.closed.lang') } catch (e) { /* 忽略 */ }
+  apply(saved === 'en' || saved === 'zh'
+    ? saved
+    : ((navigator.language || '').toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en'))
+  zhBtn.onclick = function () { apply('zh') }
+  enBtn.onclick = function () { apply('en') }
+})()
+</script>
+</body>
+</html>

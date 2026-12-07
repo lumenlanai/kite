@@ -1,0 +1,620 @@
+{
+  "_说明": "daemon 本地 MCP 暴露的工具（各角色并集）。由 mcp_tool_registry_snapshot_test.go 生成：UPDATE_MCP_TOOLS=1 go test ./apps/kite-daemon -run TestMCPToolRegistrySnapshot。公开 Skill 须点名其中面向用户智能体的工具，内部工具登记在 scripts/guards/skill-tools-exempt.json（G-S1）。",
+  "tools": [
+    {
+      "name": "kite_add_action_criteria_refs"
+    },
+    {
+      "name": "kite_add_action_dependency"
+    },
+    {
+      "name": "kite_add_ssh_server"
+    },
+    {
+      "name": "kite_adopt_action_members"
+    },
+    {
+      "name": "kite_answer_session_menu"
+    },
+    {
+      "name": "kite_append_action_log"
+    },
+    {
+      "name": "kite_ask_to_show"
+    },
+    {
+      "name": "kite_begin_storage_upload"
+    },
+    {
+      "name": "kite_bind_action_project"
+    },
+    {
+      "name": "kite_call_mcp_tool"
+    },
+    {
+      "name": "kite_cancel_session_switch"
+    },
+    {
+      "name": "kite_check_agent_readiness"
+    },
+    {
+      "name": "kite_check_host"
+    },
+    {
+      "name": "kite_check_workspace"
+    },
+    {
+      "name": "kite_close_session"
+    },
+    {
+      "name": "kite_create_action_draft"
+    },
+    {
+      "name": "kite_create_storage_folder"
+    },
+    {
+      "name": "kite_decide_submission"
+    },
+    {
+      "name": "kite_delete_staged_message"
+    },
+    {
+      "name": "kite_dispatch_lane"
+    },
+    {
+      "name": "kite_edit_staged_message"
+    },
+    {
+      "name": "kite_end_action"
+    },
+    {
+      "name": "kite_find_action"
+    },
+    {
+      "name": "kite_finish_storage_upload"
+    },
+    {
+      "name": "kite_forget_memory"
+    },
+    {
+      "name": "kite_get_action"
+    },
+    {
+      "name": "kite_get_action_context"
+    },
+    {
+      "name": "kite_get_action_defaults"
+    },
+    {
+      "name": "kite_get_action_digest"
+    },
+    {
+      "name": "kite_get_action_resume_pack"
+    },
+    {
+      "name": "kite_get_action_retro_facts"
+    },
+    {
+      "name": "kite_get_agent_key_status"
+    },
+    {
+      "name": "kite_get_batch_board"
+    },
+    {
+      "name": "kite_get_decision"
+    },
+    {
+      "name": "kite_get_dispatch_policy"
+    },
+    {
+      "name": "kite_get_machine_enrollment"
+    },
+    {
+      "name": "kite_get_machine_restart_result"
+    },
+    {
+      "name": "kite_get_machine_settings"
+    },
+    {
+      "name": "kite_get_machine_update_status"
+    },
+    {
+      "name": "kite_get_mcp_binding_link"
+    },
+    {
+      "name": "kite_get_mcp_limits"
+    },
+    {
+      "name": "kite_get_mcp_service_change"
+    },
+    {
+      "name": "kite_get_memory_overview"
+    },
+    {
+      "name": "kite_get_notice_refs"
+    },
+    {
+      "name": "kite_get_project"
+    },
+    {
+      "name": "kite_get_release_gates"
+    },
+    {
+      "name": "kite_get_release_status"
+    },
+    {
+      "name": "kite_get_resource_snapshot"
+    },
+    {
+      "name": "kite_get_session"
+    },
+    {
+      "name": "kite_get_session_changes"
+    },
+    {
+      "name": "kite_get_session_file_diff"
+    },
+    {
+      "name": "kite_get_skill"
+    },
+    {
+      "name": "kite_get_skill_change"
+    },
+    {
+      "name": "kite_get_storage_cleanup"
+    },
+    {
+      "name": "kite_get_storage_reconciliation"
+    },
+    {
+      "name": "kite_get_storage_usage"
+    },
+    {
+      "name": "kite_get_ui_preferences"
+    },
+    {
+      "name": "kite_get_work_report"
+    },
+    {
+      "name": "kite_grant_action_dispatch"
+    },
+    {
+      "name": "kite_handoff_task"
+    },
+    {
+      "name": "kite_install_agent"
+    },
+    {
+      "name": "kite_interrupt_session"
+    },
+    {
+      "name": "kite_launch_action"
+    },
+    {
+      "name": "kite_list_account_deletion_failures"
+    },
+    {
+      "name": "kite_list_action_dependencies"
+    },
+    {
+      "name": "kite_list_action_devices"
+    },
+    {
+      "name": "kite_list_action_files"
+    },
+    {
+      "name": "kite_list_action_log"
+    },
+    {
+      "name": "kite_list_action_options"
+    },
+    {
+      "name": "kite_list_action_projects"
+    },
+    {
+      "name": "kite_list_action_sync"
+    },
+    {
+      "name": "kite_list_action_todos"
+    },
+    {
+      "name": "kite_list_actions"
+    },
+    {
+      "name": "kite_list_agent_installs"
+    },
+    {
+      "name": "kite_list_archives"
+    },
+    {
+      "name": "kite_list_conversation_utterances"
+    },
+    {
+      "name": "kite_list_creator_computers"
+    },
+    {
+      "name": "kite_list_decisions"
+    },
+    {
+      "name": "kite_list_history"
+    },
+    {
+      "name": "kite_list_machines"
+    },
+    {
+      "name": "kite_list_mcp_services"
+    },
+    {
+      "name": "kite_list_member_events"
+    },
+    {
+      "name": "kite_list_projects"
+    },
+    {
+      "name": "kite_list_releases"
+    },
+    {
+      "name": "kite_list_rules"
+    },
+    {
+      "name": "kite_list_session_interactions"
+    },
+    {
+      "name": "kite_list_sessions"
+    },
+    {
+      "name": "kite_list_skills"
+    },
+    {
+      "name": "kite_list_ssh_servers"
+    },
+    {
+      "name": "kite_list_staged_messages"
+    },
+    {
+      "name": "kite_list_storage_files"
+    },
+    {
+      "name": "kite_list_storage_trash"
+    },
+    {
+      "name": "kite_list_work_orders"
+    },
+    {
+      "name": "kite_list_workspaces"
+    },
+    {
+      "name": "kite_lookup_workspace"
+    },
+    {
+      "name": "kite_mark_archive_digested"
+    },
+    {
+      "name": "kite_merge_rules"
+    },
+    {
+      "name": "kite_merge_staged_messages"
+    },
+    {
+      "name": "kite_move_storage_item"
+    },
+    {
+      "name": "kite_notify_user"
+    },
+    {
+      "name": "kite_open_device_shell"
+    },
+    {
+      "name": "kite_pause_release"
+    },
+    {
+      "name": "kite_preview_machine_restart"
+    },
+    {
+      "name": "kite_preview_machine_update"
+    },
+    {
+      "name": "kite_preview_mcp_limits_change"
+    },
+    {
+      "name": "kite_preview_mcp_service_change"
+    },
+    {
+      "name": "kite_preview_skill_change"
+    },
+    {
+      "name": "kite_preview_storage_cleanup"
+    },
+    {
+      "name": "kite_propose_action_criteria_change"
+    },
+    {
+      "name": "kite_put_action_doc"
+    },
+    {
+      "name": "kite_put_remote_file"
+    },
+    {
+      "name": "kite_quote_release"
+    },
+    {
+      "name": "kite_read_action_doc"
+    },
+    {
+      "name": "kite_read_archive"
+    },
+    {
+      "name": "kite_read_conversation"
+    },
+    {
+      "name": "kite_read_conversation_file"
+    },
+    {
+      "name": "kite_read_inbox"
+    },
+    {
+      "name": "kite_read_remote_file"
+    },
+    {
+      "name": "kite_read_review_image"
+    },
+    {
+      "name": "kite_read_session_content"
+    },
+    {
+      "name": "kite_read_session_screen"
+    },
+    {
+      "name": "kite_read_skill"
+    },
+    {
+      "name": "kite_read_storage_file"
+    },
+    {
+      "name": "kite_record_intake"
+    },
+    {
+      "name": "kite_record_rule_recurrence"
+    },
+    {
+      "name": "kite_redeliver_account_deletion"
+    },
+    {
+      "name": "kite_refresh_model_options"
+    },
+    {
+      "name": "kite_rehearse_release"
+    },
+    {
+      "name": "kite_remember_workspace"
+    },
+    {
+      "name": "kite_remove_action_criterion_ref"
+    },
+    {
+      "name": "kite_remove_action_dependency"
+    },
+    {
+      "name": "kite_remove_session"
+    },
+    {
+      "name": "kite_remove_ssh_server"
+    },
+    {
+      "name": "kite_rename_action"
+    },
+    {
+      "name": "kite_rename_session"
+    },
+    {
+      "name": "kite_rename_storage_item"
+    },
+    {
+      "name": "kite_reply_action_todo"
+    },
+    {
+      "name": "kite_reply_session_interaction"
+    },
+    {
+      "name": "kite_report_status"
+    },
+    {
+      "name": "kite_request_action_criterion_drop"
+    },
+    {
+      "name": "kite_request_action_force_end"
+    },
+    {
+      "name": "kite_request_agent_key"
+    },
+    {
+      "name": "kite_request_attach"
+    },
+    {
+      "name": "kite_request_decision"
+    },
+    {
+      "name": "kite_request_dossier_expansion"
+    },
+    {
+      "name": "kite_request_release"
+    },
+    {
+      "name": "kite_request_release_rollback"
+    },
+    {
+      "name": "kite_request_review"
+    },
+    {
+      "name": "kite_request_ssh_credential"
+    },
+    {
+      "name": "kite_request_user_decision"
+    },
+    {
+      "name": "kite_restart_machine"
+    },
+    {
+      "name": "kite_restore_rule"
+    },
+    {
+      "name": "kite_restore_storage_items"
+    },
+    {
+      "name": "kite_resume_action"
+    },
+    {
+      "name": "kite_resume_session"
+    },
+    {
+      "name": "kite_resume_staged"
+    },
+    {
+      "name": "kite_retire_rule"
+    },
+    {
+      "name": "kite_retriage_intake"
+    },
+    {
+      "name": "kite_retry_action_sync"
+    },
+    {
+      "name": "kite_retry_agent_key"
+    },
+    {
+      "name": "kite_retry_decision"
+    },
+    {
+      "name": "kite_revoke_action_grant"
+    },
+    {
+      "name": "kite_run_remote_agent"
+    },
+    {
+      "name": "kite_run_remote_shell"
+    },
+    {
+      "name": "kite_run_session_command"
+    },
+    {
+      "name": "kite_run_ssh_command"
+    },
+    {
+      "name": "kite_search_archives"
+    },
+    {
+      "name": "kite_search_history"
+    },
+    {
+      "name": "kite_search_memory"
+    },
+    {
+      "name": "kite_send_queued_now"
+    },
+    {
+      "name": "kite_send_session_input"
+    },
+    {
+      "name": "kite_send_session_message"
+    },
+    {
+      "name": "kite_send_staged_now"
+    },
+    {
+      "name": "kite_set_action_concurrency"
+    },
+    {
+      "name": "kite_set_action_defaults"
+    },
+    {
+      "name": "kite_set_action_todo_state"
+    },
+    {
+      "name": "kite_set_dispatch_notify"
+    },
+    {
+      "name": "kite_set_member_events"
+    },
+    {
+      "name": "kite_set_ssh_server_state"
+    },
+    {
+      "name": "kite_set_ui_preferences"
+    },
+    {
+      "name": "kite_stage_attachment"
+    },
+    {
+      "name": "kite_start_companion"
+    },
+    {
+      "name": "kite_start_machine_enrollment"
+    },
+    {
+      "name": "kite_start_session"
+    },
+    {
+      "name": "kite_stop_agent_key"
+    },
+    {
+      "name": "kite_submit_for_review"
+    },
+    {
+      "name": "kite_submit_work_report"
+    },
+    {
+      "name": "kite_switch_session_model"
+    },
+    {
+      "name": "kite_triage_intake"
+    },
+    {
+      "name": "kite_trust_ssh_host_key"
+    },
+    {
+      "name": "kite_unbind_action_project"
+    },
+    {
+      "name": "kite_undo_staged_merge"
+    },
+    {
+      "name": "kite_update_action_criteria_status"
+    },
+    {
+      "name": "kite_update_action_dossier"
+    },
+    {
+      "name": "kite_update_dispatch_policy"
+    },
+    {
+      "name": "kite_update_machine"
+    },
+    {
+      "name": "kite_update_memory"
+    },
+    {
+      "name": "kite_update_rule"
+    },
+    {
+      "name": "kite_update_ssh_server"
+    },
+    {
+      "name": "kite_upload_session_attachment"
+    },
+    {
+      "name": "kite_wait_events"
+    },
+    {
+      "name": "kite_withdraw_decision"
+    },
+    {
+      "name": "kite_withdraw_session_message"
+    },
+    {
+      "name": "kite_write_memory"
+    },
+    {
+      "name": "kite_write_rule"
+    }
+  ]
+}

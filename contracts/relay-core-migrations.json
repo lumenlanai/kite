@@ -1,0 +1,1172 @@
+[
+  {
+    "set": "core",
+    "name": "0001_sessions.sql",
+    "sha256": "9a264ed3d3bbc1f7c84bac3f019a7a31534b3813fbb41e1d7ccdf172ee3f2b3a"
+  },
+  {
+    "set": "core",
+    "name": "0002_audit.sql",
+    "sha256": "f3ee2e09215f3d4739c730fddee59a13f38ab514c3dc3b501d95b1191a11831e"
+  },
+  {
+    "set": "core",
+    "name": "0003_machines.sql",
+    "sha256": "dbb72d60aa2ba47ff990d3e4af5c451038b0b6fbb370a4de07f382d361af1960"
+  },
+  {
+    "set": "core",
+    "name": "0004_session_title.sql",
+    "sha256": "d340f0d501c98fe3173e30f38cad37c98c5c76109652497da4bddaf657abd36b"
+  },
+  {
+    "set": "core",
+    "name": "0005_machine_display_name.sql",
+    "sha256": "3e8cab07b6ce306a5a040d9db3a9ed12ec8887879bfd736550757343acba484e"
+  },
+  {
+    "set": "core",
+    "name": "0006_approvals.sql",
+    "sha256": "12907c74659c7c7553c5a6ac0759d8ff23a37d93fbe6d60d3e78bba26e65fa1d"
+  },
+  {
+    "set": "core",
+    "name": "0007_retention.sql",
+    "sha256": "03a121f50474e5ebc3bf9736d5a1f7dbc168e74b08027fd593da93ebd736b958"
+  },
+  {
+    "set": "core",
+    "name": "0008_machine_agents.sql",
+    "sha256": "6644f19a4224282516607531cdb60d7a2b994ec178278448453731f263151a85"
+  },
+  {
+    "set": "core",
+    "name": "0009_machine_token_removed.sql",
+    "sha256": "257226b99a77438f9710b1ddc9eec03790348163361617b6a7de6aa866277d85"
+  },
+  {
+    "set": "core",
+    "name": "0010_session_term_snapshot.sql",
+    "sha256": "14c8dea384225a4905c559aca449e7da03d62312928c2fb4ed48bed0f7bcc8a5"
+  },
+  {
+    "set": "core",
+    "name": "0011_traffic.sql",
+    "sha256": "f9660ea2be4edde23d7379bbeaf16d31069849dd325377bf450289e0a8e64cfe"
+  },
+  {
+    "set": "core",
+    "name": "0012_session_archives.sql",
+    "sha256": "1047ab93b8b8c85d6d6f7b59212ab6810cbd81f4e733f3e4d463b89794c3baa2"
+  },
+  {
+    "set": "core",
+    "name": "0013_machine_os.sql",
+    "sha256": "2d990e44f747af3e55657c04f062caa6f443eb0dd7dce810d2fc69cd1ba57d95"
+  },
+  {
+    "set": "core",
+    "name": "0014_session_tui_kind.sql",
+    "sha256": "fdfe3841eee6a7effd654d36631bba1fcdfb756738890826b551e62913abc21e"
+  },
+  {
+    "set": "core",
+    "name": "0015_session_archive_machine_name.sql",
+    "sha256": "ff4cd3c55c3a3519422c3955d78e2ef5d24c12b93bb04fcb772a3ec94c39b4ac"
+  },
+  {
+    "set": "core",
+    "name": "0020_notifications.sql",
+    "sha256": "71f19ada4df4855416830718fef7761e2eddf8cec53f2dfa408e069cb4f9c705"
+  },
+  {
+    "set": "core",
+    "name": "0021_announcements.sql",
+    "sha256": "6c360924625fb965e165638851a11160ca832b5973f01f3a528a32b556cc0575"
+  },
+  {
+    "set": "core",
+    "name": "0022_announcement_reads.sql",
+    "sha256": "ed9a5b4c945a6f9c445f77afa0c207c70711b04281f058441d060d1d5ade8e95"
+  },
+  {
+    "set": "core",
+    "name": "0023_machine_shares.sql",
+    "sha256": "54702deb6c1f32361ad27ea59b804460023f2bbfd811d51bfb52601033514d96"
+  },
+  {
+    "set": "core",
+    "name": "0024_machine_share_invites.sql",
+    "sha256": "989c81106df12aaee287f9ee6ccd8d3ebf25a42a3534c685ef8dabc91558d046"
+  },
+  {
+    "set": "core",
+    "name": "0025_onboarding_state.sql",
+    "sha256": "0b2cf5b6bbfa0f97292b68b4fe80f68515c2678d458f4405ac483ec4f8bab0b5"
+  },
+  {
+    "set": "core",
+    "name": "0026_session_started_by.sql",
+    "sha256": "12689809bdf63fd062a166741773267c581f89a8314db8d5b8c58b3166669038"
+  },
+  {
+    "set": "core",
+    "name": "0027_audit_schema_hardening.sql",
+    "sha256": "4eb40e6dbb742e87c31fbe16aec560c39cdedbc4f1a38bccd2e945de23cca5f1"
+  },
+  {
+    "set": "core",
+    "name": "0028_secret_encryption.sql",
+    "sha256": "0af1467378622cdabefc75962a87b27f1d4696fc96d6843b3724c474d1dbd81b"
+  },
+  {
+    "set": "core",
+    "name": "0029_stepup_auth.sql",
+    "sha256": "b2779aa2d8cc56f6e09a43c12e306f68778ae8ca3812a6b5b8c368b94d46908b"
+  },
+  {
+    "set": "core",
+    "name": "0030_user_consents.sql",
+    "sha256": "a4192f4d3c1a403d2b389be98726ff7e162a2cedad32aeb3aefca5cb081476aa"
+  },
+  {
+    "set": "core",
+    "name": "0031_op_password.sql",
+    "sha256": "71cd408f9f0f3519e1d93abcac5923656148e8b103856ed67fb573d798b0e884"
+  },
+  {
+    "set": "core",
+    "name": "0032_drop_stepup_totp.sql",
+    "sha256": "336d37f471b6cb2993555c71c389a7f31b01959ac5f773191fca5e71f5ef24de"
+  },
+  {
+    "set": "core",
+    "name": "0033_crossmachine_authz.sql",
+    "sha256": "8daf0d40acdf917351e8fdcceec9d3199a691e773cd3039d0b279e9664537e3f"
+  },
+  {
+    "set": "core",
+    "name": "0034_notify_outbound_channels.sql",
+    "sha256": "e7cd3253dd16882bece715c60d8791e7db96edb75e007754c486993f4d1bc82e"
+  },
+  {
+    "set": "core",
+    "name": "0035_delegated_task.sql",
+    "sha256": "02cfc2eccf680a24f2cbb1bfe74470fc871c3c60da0cf00173d1240718f70e02"
+  },
+  {
+    "set": "core",
+    "name": "0036_delegated_task_session.sql",
+    "sha256": "6ea523389074a947324b09d29a38e56d2e341322169bc2c06717551da81239d9"
+  },
+  {
+    "set": "core",
+    "name": "0037_delegation_provenance.sql",
+    "sha256": "02898428b3dc3c08840847668977a4cdf884e336c7bb1881434ccbf5d1c88c26"
+  },
+  {
+    "set": "core",
+    "name": "0039_traffic_daily.sql",
+    "sha256": "f29bb0a4f1f190f1744e539ede69e15f5c41b9bebd8a6a34ffa0e8b0ea6fdd26"
+  },
+  {
+    "set": "core",
+    "name": "0040_agent_say_hi.sql",
+    "sha256": "12e07228a344e0c783d32cc8e5449ecf10a76e16ac54bccc81bdeefa85899ea5"
+  },
+  {
+    "set": "core",
+    "name": "0041_session_state_events.sql",
+    "sha256": "399c7c97d2241f1c97d2742651641c118350030e30683736d88bb46cacc4148d"
+  },
+  {
+    "set": "core",
+    "name": "0042_terminal_event_inbox.sql",
+    "sha256": "895fe9ffd47d2036f6887f95ec2454f1b2e5380448930bde67b9af3faf5293c7"
+  },
+  {
+    "set": "core",
+    "name": "0043_terminal_push_outbox.sql",
+    "sha256": "9c41677715e84ddfbeeb8bf186e027622dbb83337198c1d144b08586add1dc04"
+  },
+  {
+    "set": "core",
+    "name": "0044_terminal_session_finalization.sql",
+    "sha256": "e1bc67cf094df73503d0436eed64092c77cf08682358cc667aedd9dc1e25ce15"
+  },
+  {
+    "set": "core",
+    "name": "0045_deerlight_tasks.sql",
+    "sha256": "057fdb1bd2cd0e870fad7099f07eb110e40213d762780fe69791e59232873b2e"
+  },
+  {
+    "set": "core",
+    "name": "0046_agent_say_hi_provider_windows.sql",
+    "sha256": "080e64aa7b191f95c58d3073d5aaaceb6572e84da45894fbaff97e4e2258d3f4"
+  },
+  {
+    "set": "core",
+    "name": "0047_session_runs.sql",
+    "sha256": "abafe4db12bc0153e362f2ca26e6bc12c7ab90e9cdda4013d81e310cbd22007c"
+  },
+  {
+    "set": "core",
+    "name": "0048_session_run_start_reason.sql",
+    "sha256": "c812f18cf531e9560ed8ec2da9508521605e49dc695fe607a1cae1e6953c2b5d"
+  },
+  {
+    "set": "core",
+    "name": "0049_session_run_current_state.sql",
+    "sha256": "17e3d37a29f12c674f4ae3922431fd8b394f78474ccc70a0582d42ced91d5036"
+  },
+  {
+    "set": "core",
+    "name": "0055_deerlight_delegation_defaults.sql",
+    "sha256": "55bff76b059d88cb45957cbddfbf0612ee1a887ac7cb032adfc9967412018be0"
+  },
+  {
+    "set": "core",
+    "name": "0056_orchestrator_profiles.sql",
+    "sha256": "65ceba4628626290d4b9580d338ef9075216d947a8874cc46e40a5a84a9e6813"
+  },
+  {
+    "set": "core",
+    "name": "0057_action_runtime.sql",
+    "sha256": "6884eb76df2a31e8909b3107bf1a73e00c710f3c4835b3699154af697fd63767"
+  },
+  {
+    "set": "core",
+    "name": "0058_action_session_binding.sql",
+    "sha256": "f5628ec8137dc23cd8c1ae5106360a31104ae5605dc4918a27c30c994bc49832"
+  },
+  {
+    "set": "core",
+    "name": "0059_action_reports_inbox.sql",
+    "sha256": "2f97c016cb57f2848b445547ee4be53bf0a2dad64411eb69a5d51e4c1a138faa"
+  },
+  {
+    "set": "core",
+    "name": "0060_deerlight_attended_results.sql",
+    "sha256": "46fe648b74bb66794a7f68d422273c34a72a47c3d91b4533546eb595be192d4a"
+  },
+  {
+    "set": "core",
+    "name": "0061_direct_delegation_claims.sql",
+    "sha256": "88a4474ffbb001262a9d362d16081afa1c34bd4c4098891b07aeb442025106c5"
+  },
+  {
+    "set": "core",
+    "name": "0063_machine_enrollment_pending.sql",
+    "sha256": "ce0bcf7712eec158e30cef97297f5ef331d83e24fac082d73f2a0eb3b9c43a62"
+  },
+  {
+    "set": "core",
+    "name": "0064_action_project_quota_pause.sql",
+    "sha256": "6f4c271779aa70e86bce40aec53f2f232cdfbc17bce3fe59e2b5d15d15039777"
+  },
+  {
+    "set": "core",
+    "name": "0065_durable_lifecycle.sql",
+    "sha256": "835fa15d164bf337743e6f5d7727a19cd4b0778c76d282f1cb2d8ef01e66ae4e"
+  },
+  {
+    "set": "core",
+    "name": "0066_evidence_collection_spec.sql",
+    "sha256": "889530ab5fbe95a012d1e0d62596a69892456244dff2bdcd8f1bcc8f4f04ed11"
+  },
+  {
+    "set": "core",
+    "name": "0067_delegate_shell_grants.sql",
+    "sha256": "3dcc9c341ac05316183debb8961945826ce0e903e6b9ffc88495b0d313a14e79"
+  },
+  {
+    "set": "core",
+    "name": "0068_generic_structured_results.sql",
+    "sha256": "67a9e3a926b3f7f8724e566ccff74f378cd46bb5f3b16b23029bd124a1554bd7"
+  },
+  {
+    "set": "core",
+    "name": "0069_action_slot_reservations.sql",
+    "sha256": "591ed80fa83a60a3172b724db82d10ec1675f6675243be1432a057906dd90a1d"
+  },
+  {
+    "set": "core",
+    "name": "0070_action_plans.sql",
+    "sha256": "f2bd13c6bcf76865cd4df2647742c02b3ebd72b270ad694ffa578f86545b9a63"
+  },
+  {
+    "set": "core",
+    "name": "0071_action_lead_invocations.sql",
+    "sha256": "aa5df893261ef4892932ef8f3e3fbb4b28060dcf3e761b02e5dda54ea59d287c"
+  },
+  {
+    "set": "core",
+    "name": "0072_delegate_task_events.sql",
+    "sha256": "6ec4bdf618edfd1542f35cfe4d02fc66d8b0b7543ad285da18ec8505cf0c33fa"
+  },
+  {
+    "set": "core",
+    "name": "0073_action_worker_turns.sql",
+    "sha256": "69e90ea58c69bea3b4ec4d0c112f80f1d87520234e5fc6b648987519262f3d26"
+  },
+  {
+    "set": "core",
+    "name": "0074_action_project_brief.sql",
+    "sha256": "0a88da035d28d2ec3fcd7aab3c3a71f685f03fd5cc3324d8cc98c66bf6938ac5"
+  },
+  {
+    "set": "core",
+    "name": "0075_action_project_delegate_mode.sql",
+    "sha256": "6862a61937debe18ae9c3947420993508fa72fdbaab2b85adb90ea878859d471"
+  },
+  {
+    "set": "core",
+    "name": "0076_delegate_caller_skill.sql",
+    "sha256": "c76d6f8e9d57ac92437e381501111ecc9ed24501b5b922f060a79efa61d305e0"
+  },
+  {
+    "set": "core",
+    "name": "0077_delegate_callback_outbox.sql",
+    "sha256": "1331a997879dd22f68d22cadfd2ab63dd2ac9d2e67d03539bbfefac773694e10"
+  },
+  {
+    "set": "core",
+    "name": "0078_action_plan_node_title.sql",
+    "sha256": "ea772b5ae73e599b6454577b65860774f4c80c968679bcf9537128ff498c57e3"
+  },
+  {
+    "set": "core",
+    "name": "0079_plan_node_model_and_carrier.sql",
+    "sha256": "d4d7fad14f3594963b19f275dc19b9ee32d92f3b1bb51303d2b89bef0569f88a"
+  },
+  {
+    "set": "core",
+    "name": "0080_plan_node_task_kind.sql",
+    "sha256": "340a6a85068a6bebffc51007eb1b54394f70304d08fce70b95209e4c28b344d2"
+  },
+  {
+    "set": "core",
+    "name": "0081_code_projects_and_memory.sql",
+    "sha256": "ed00f051e5eef65f50199af26c7aca7b437b73cb9cb39b325b74eb696f00a6f7"
+  },
+  {
+    "set": "core",
+    "name": "0082_orchestrator_run_options.sql",
+    "sha256": "d54cc7959ccc6a81312b51ddb4d3d83dfa2e30cad72dfd1d207c4b0d000b1de6"
+  },
+  {
+    "set": "core",
+    "name": "0083_lead_invocation_reason.sql",
+    "sha256": "3668b073c88a43d8b27c92657300c0d10a75296f456c3f8eb72f918229d0b4b0"
+  },
+  {
+    "set": "core",
+    "name": "0084_memory_digest_running.sql",
+    "sha256": "65faad0f53dbf49cf29ae9e198f561d40046edf598737f8e1eb545a7a4cb7c44"
+  },
+  {
+    "set": "core",
+    "name": "0085_action_images.sql",
+    "sha256": "c8b6dbe2c084e17fcd4435f1ae153ec83b3785d4b5b9bf163d50242bea6eeb8c"
+  },
+  {
+    "set": "core",
+    "name": "0086_memory_last_run_trigger.sql",
+    "sha256": "44e351e66b3a51d59be5dc40103bc50169e36ee9009f27d23677bd64792b3954"
+  },
+  {
+    "set": "core",
+    "name": "0087_memory_usage_stats.sql",
+    "sha256": "95cec05542d0bb30051bdefb6d17724a6e4e41f53f2d8ec783957c09b8b015e2"
+  },
+  {
+    "set": "core",
+    "name": "0088_session_purpose.sql",
+    "sha256": "a9bbb952c9b27c3c96d8239de533efdb31c81afcacef138c7a0bc250f175c857"
+  },
+  {
+    "set": "core",
+    "name": "0089_memory_last_run_changes.sql",
+    "sha256": "0aa2de6dabb295aa6664ff0f193807dc49317c9509e9e99a0e4d8c0b7dd5cbec"
+  },
+  {
+    "set": "core",
+    "name": "0090_archive_rescrub_state.sql",
+    "sha256": "e5bc6d55c15b4d20e909fe3596d517c69ae97e937b5a30f8407371e4e42b5465"
+  },
+  {
+    "set": "core",
+    "name": "0091_agent_run_options.sql",
+    "sha256": "e726b86b2a1586c376ce9ed7141968e12dfcfb8631bd7ab4527f983bca34a9f0"
+  },
+  {
+    "set": "core",
+    "name": "0092_action_scopes.sql",
+    "sha256": "f9f2e577babe299a46ff5627523374b23d86026e7b9974ea5dfd2d4abeb192a1"
+  },
+  {
+    "set": "core",
+    "name": "0093_action_final_answer_and_report_truncation.sql",
+    "sha256": "449123d6b97b8de540bd05551c86c2995e121d650a1d2bdc8119915e6af4b56f"
+  },
+  {
+    "set": "core",
+    "name": "0094_action_call_turns.sql",
+    "sha256": "2165b455bfae2a870fcb3551f28aacec67c530ef0229a5e10f8a1754ee869f16"
+  },
+  {
+    "set": "core",
+    "name": "0095_action_field_notes.sql",
+    "sha256": "42b5f77e4ae788135b829e5a7a8944f860a42474c21bc09e0a1f6625b1d0a098"
+  },
+  {
+    "set": "core",
+    "name": "0096_action_report_review_decision.sql",
+    "sha256": "2f95743bca1e82a4c84307402dd834de6a3810362d3c212189a441ab75d774fe"
+  },
+  {
+    "set": "core",
+    "name": "0097_action_attempt_receipts.sql",
+    "sha256": "490e708d6138014bf5d60b9fb06d3d8ee7a795cccaa2012a5a3570573609269f"
+  },
+  {
+    "set": "core",
+    "name": "0098_lead_invocation_lifecycle.sql",
+    "sha256": "50484e32cd507d64f8963e646f289772ed1f437bc6fa3a0b5ff68eca1118dfef"
+  },
+  {
+    "set": "core",
+    "name": "0099_dispatch_provenance.sql",
+    "sha256": "2770bb36ab2891c0b6ed864387f1e454f5e449877bec16ad45d56517a9133b68"
+  },
+  {
+    "set": "core",
+    "name": "0100_salvaged_output.sql",
+    "sha256": "6ca7611a4374ee9f9a1b794de8c3eda0c4953dd1bfbb3c9a6aebd71ea4ce6828"
+  },
+  {
+    "set": "core",
+    "name": "0101_lead_plan_no_work_reason.sql",
+    "sha256": "afdfcc7bd2881c11f521c077413c4836bd5672e465ddf39d81d2adbfb5e3e759"
+  },
+  {
+    "set": "core",
+    "name": "0102_action_scope_grants.sql",
+    "sha256": "c4a81dfba1d02c6628c26ec8563bcba474b16965ee744e853c0a8822d7545b50"
+  },
+  {
+    "set": "core",
+    "name": "0103_retire_stale_scope_grants.sql",
+    "sha256": "9974201c96a2a6da27ffc16f1bc948fc2f21a94056034a189ffa36f9ecef7946"
+  },
+  {
+    "set": "core",
+    "name": "0104_manual_work_order_retry.sql",
+    "sha256": "726d2ca02952d7fd7ad90e123011d0c475da1a12ceed3e65bacafb3a7258a3ec"
+  },
+  {
+    "set": "core",
+    "name": "0105_plan_node_independent_review.sql",
+    "sha256": "b88d480969979c2294925b181497a1ae69d1e6a5eabfd163a8f956a661cc8970"
+  },
+  {
+    "set": "core",
+    "name": "0106_work_report_summary_full.sql",
+    "sha256": "5713ec89ef10d80f84623c832f5456cbf27130df2632ea72250195ff4db5b8a9"
+  },
+  {
+    "set": "core",
+    "name": "0107_work_order_cancel_reason.sql",
+    "sha256": "4aa8669a95bdc756c0ff961586a88badd921cc8513633198f8e0e3b7dbd69085"
+  },
+  {
+    "set": "core",
+    "name": "0108_debug_toolbar_prefs.sql",
+    "sha256": "2739738fefbb5bcf5260eab79fae7763455be92c3055bfd4a6df38946f78026b"
+  },
+  {
+    "set": "core",
+    "name": "0109_work_order_workspace_source.sql",
+    "sha256": "42228a3063318c881d3513c3c51d7a4701fc2c2e19e0589f69115b19da4a5653"
+  },
+  {
+    "set": "core",
+    "name": "0110_file_xfer_objects.sql",
+    "sha256": "e2b17b6c468c55b1635895c94d1dcab5224a43d0246cbd23b22d45727ff272a5"
+  },
+  {
+    "set": "core",
+    "name": "0111_work_order_caller_intent.sql",
+    "sha256": "948729ee286728698abf4038230b081eaa718c617074ca66887f7b698289c453"
+  },
+  {
+    "set": "core",
+    "name": "0112_customer_journey.sql",
+    "sha256": "697739056eda381a1989251f6bdf77b51053caf7984fef1398460442beaeb305"
+  },
+  {
+    "set": "core",
+    "name": "0113_audit_delivery.sql",
+    "sha256": "8d52f5ee12a17b0cd3342dbc65057d90b8af25749d16b62904340c97fb890ab7"
+  },
+  {
+    "set": "core",
+    "name": "0115_session_tool_commands.sql",
+    "sha256": "1fca57ecb73e8747ecf763ed3414be2c46eebc48e8df66647d43126774c81ef1"
+  },
+  {
+    "set": "core",
+    "name": "0116_workflow_actions.sql",
+    "sha256": "020298c5f0926f852a6cfb01219bb0b5c93c8cba3ca6134c0461c2d3911bc411"
+  },
+  {
+    "set": "core",
+    "name": "0117_agent_auth.sql",
+    "sha256": "13977c8b79a295d0b6622604605647f8ce1b49539b458af1dce7e0ebacbac4c4"
+  },
+  {
+    "set": "core",
+    "name": "0118_session_started_via.sql",
+    "sha256": "319d9f8f2213c0497d285d98a1b64cff3b643b91fbf41bfec967db2d4879adae"
+  },
+  {
+    "set": "core",
+    "name": "0119_traffic_entries.sql",
+    "sha256": "c61cbb40ab15ae6f0abc5cb44974c08bccc4452b5d16f95fe25c0e69d319b41f"
+  },
+  {
+    "set": "core",
+    "name": "0120_memory_library.sql",
+    "sha256": "a553f2b7ceafab6ed6eb3e096a89244918a69f3902601f737ebf82c01be58bf7"
+  },
+  {
+    "set": "core",
+    "name": "0121_memory_directories.sql",
+    "sha256": "4d9bdfb6d758ccf2edf92c1b76d3d40ec386f500bee2e132606fe5f772d138ef"
+  },
+  {
+    "set": "core",
+    "name": "0122_delegate_app_event_stream.sql",
+    "sha256": "0f860892a3f05b75172c82f7d4b1893b3a2dbf633dcaf7dd7d3abfc1ae8a4cca"
+  },
+  {
+    "set": "core",
+    "name": "0123_notification_stream_events.sql",
+    "sha256": "d74e8dd2d6293d436599e157060c32ccf1a2e47a5c87d9a4737d3125582dc245"
+  },
+  {
+    "set": "core",
+    "name": "0124_agent_decisions.sql",
+    "sha256": "9c6601a1289e2ef3ec0c6bdf9c68cf6fd5e56c5ae0599cfc5e4924bd98f7a922"
+  },
+  {
+    "set": "core",
+    "name": "0125_agent_events.sql",
+    "sha256": "a9b43dfdc99b9fb7faec25320dfb48d4b42ed87634f45fa70cd20b468a3179e9"
+  },
+  {
+    "set": "core",
+    "name": "0126_session_dispatch.sql",
+    "sha256": "31545340c5f72d3d2d2687cdb32a41993f0ee23b18b13fcc1b17127c8614e9e0"
+  },
+  {
+    "set": "core",
+    "name": "0127_agent_tasks.sql",
+    "sha256": "eb1e8a09c5f243aa105c0105ca53ab93ed60fbb5e34d4f1ce8d4e9261e760ab3"
+  },
+  {
+    "set": "core",
+    "name": "0128_agent_task_record.sql",
+    "sha256": "51984dc7eea4a303056d5b75eafd39ba506f2fcdee5f82ab92b1c1c9af582132"
+  },
+  {
+    "set": "core",
+    "name": "0129_member_events.sql",
+    "sha256": "57bc2c21ae731eaf141cd9c299e9361e34b1624f0bb197fcd53fe0cbedeaaaa4"
+  },
+  {
+    "set": "core",
+    "name": "0130_desktop_devices.sql",
+    "sha256": "7cde72089a864e7a0bba6664a5beadd0231ccde5b769a592258063c39b65b4d8"
+  },
+  {
+    "set": "core",
+    "name": "0131_agent_task_effort.sql",
+    "sha256": "8f87ad61d820cce6cceea645df8ca7c8475149ed1515ba79d75f4ffc67c7854a"
+  },
+  {
+    "set": "core",
+    "name": "0132_delegated_task_req_id.sql",
+    "sha256": "adb4d9fbe03d4b74881a796dd6c6316b5ff18d679abc65fdc90e2b3c295fb697"
+  },
+  {
+    "set": "core",
+    "name": "0133_dispatch_notify.sql",
+    "sha256": "dccecc853aa3caa09c0744abd205dfe480103e8659da77fc85dcedae6dd076a7"
+  },
+  {
+    "set": "core",
+    "name": "0134_agent_wait_leases.sql",
+    "sha256": "593b017604b5897facf4447755301249a7bb405a693752c26e27906310363765"
+  },
+  {
+    "set": "core",
+    "name": "0135_machine_upgrade_waiting.sql",
+    "sha256": "b2add3ce19b6699a713884ad40225c8b44c047b3de0dbdbc3eadcff45cd18452"
+  },
+  {
+    "set": "core",
+    "name": "0138_notify_forwarding.sql",
+    "sha256": "1f2b7ec3df154839edac5536edb4fd5c2d1fa3cf3354f6409ddccc4abad349c9"
+  },
+  {
+    "set": "core",
+    "name": "0139_agent_task_model.sql",
+    "sha256": "6478ebb8a08840d5b183ea9c191607f7ecf37c08d29dbd58ba9aa47d5278b902"
+  },
+  {
+    "set": "core",
+    "name": "0140_agent_events_session_index.sql",
+    "sha256": "d344da476efbb131d16693bcf140e2a1aa0e619fdfb0d4fd5c6265c3ce2ca449"
+  },
+  {
+    "set": "core",
+    "name": "0141_task_member_events_seal.sql",
+    "sha256": "3febbb5705615a6ff4b00cb53193d95ba141e0b3ceea2c97fad549a9258df114"
+  },
+  {
+    "set": "core",
+    "name": "0142_notify_import_digest.sql",
+    "sha256": "4446ce3f84f30babe70c8a62a28c2dcd2f26bafd34896fd89e59ac8a63aa48df"
+  },
+  {
+    "set": "core",
+    "name": "0143_release_engine.sql",
+    "sha256": "2155a454d420c1467b8845f0a273f2be2121fb554b35da74148008d70849a0f4"
+  },
+  {
+    "set": "core",
+    "name": "0148_account_dispatch_policy.sql",
+    "sha256": "f2a183b4cb2364518ef10d7751df464af9972a7735ec44d820dca98c1ed65940"
+  },
+  {
+    "set": "core",
+    "name": "0149_action_codename_columns.sql",
+    "sha256": "920a0931e7a117c03acbe6ef9a4d000961b59f0079f005be8fecdcc0168ffe3f"
+  },
+  {
+    "set": "core",
+    "name": "0150_action_dossier_tables.sql",
+    "sha256": "c135f53d88733bbfa330e06aa1d170a77c4656cfbd3eef561831423f90d63563"
+  },
+  {
+    "set": "core",
+    "name": "0151_action_dispatch_grant.sql",
+    "sha256": "9c5fa99602afe4a1fe34cf634f0f8b7af4fd38e98bd1ff7bb5c166c86969a3b6"
+  },
+  {
+    "set": "core",
+    "name": "0152_lifecycle_success_retention.sql",
+    "sha256": "5f6d9d76d3deaf335bf0c021917baf3ddeb9f602f5192f951ce2759a680afa11"
+  },
+  {
+    "set": "core",
+    "name": "0153_traffic_source_hourly.sql",
+    "sha256": "ee249a8aec21c9f43747fac76093aa0fd50bf7026e0e8ecc7b5c607946bec856"
+  },
+  {
+    "set": "core",
+    "name": "0154_action_overview.sql",
+    "sha256": "3769ce0e594c4eed01921e1a68a24128f78514d15aa37167450148b5fa0a5c99"
+  },
+  {
+    "set": "core",
+    "name": "0155_agent_view_requests.sql",
+    "sha256": "d15e6442adce4effa8430e996fcd7e234bae620ffc5441b0f26a6d3bda3caae0"
+  },
+  {
+    "set": "core",
+    "name": "0160_agent_criteria_proposals.sql",
+    "sha256": "b54f6e31e2810974c8ffa7a338da92313ec0b493825f8cfb86248bcdaa86a809"
+  },
+  {
+    "set": "core",
+    "name": "0161_action_concurrency.sql",
+    "sha256": "cb666988c749b4c1a276ac4b2e4f9dc94edef9971c44d67984a15da0329823c4"
+  },
+  {
+    "set": "core",
+    "name": "0164_external_decisions.sql",
+    "sha256": "9d041f512ba9ec243b3c0a2cb31dc5c82e6f63f831c2035b860c7a4ae2d3ce73"
+  },
+  {
+    "set": "core",
+    "name": "0166_nt_offline_cleanup_indexes.sql",
+    "sha256": "5f37ce402b81ea38ca8dfd4009f2ab867968e76d85e20931e52de0db0150a64a"
+  },
+  {
+    "set": "core",
+    "name": "0167_audit_owner_indexes.sql",
+    "sha256": "0782ae8afc3fb18475913fe3f0b92d8bc575ecf14de20de506a4a2400e5f3f3e"
+  },
+  {
+    "set": "core",
+    "name": "0168_durable_session_and_handoff.sql",
+    "sha256": "a4d40640d9cd5ff743162e2627030b1ab05e7c0686f73a854d196039a9c69d81"
+  },
+  {
+    "set": "core",
+    "name": "0170_action_lane_contract.sql",
+    "sha256": "d816f594ecac91d683222bd79f799e5afe7726bdc3d05fcab4842c67d884b3d0"
+  },
+  {
+    "set": "core",
+    "name": "0171_action_work_records.sql",
+    "sha256": "7cdb8ce6e1b67f482464d789b059c1fe121fdecdfc682b53ff0103991d4b09d2"
+  },
+  {
+    "set": "core",
+    "name": "0173_account_deletion.sql",
+    "sha256": "c420b1762d9831ec74b0e3c06d7da97a1b0db20b1fed7c018b424acb9b149f14"
+  },
+  {
+    "set": "core",
+    "name": "0176_action_project_bindings.sql",
+    "sha256": "bf3007a7902b1043b34e5632e7b18b58d3161c896270b4471a1d7df685563d9e"
+  },
+  {
+    "set": "core",
+    "name": "0177_action_criteria_references.sql",
+    "sha256": "76889d06eebce5df09a3ff9c37890f6ba19e31b99d9ff2c413e9300d50eb2a1c"
+  },
+  {
+    "set": "core",
+    "name": "0179_action_dependencies.sql",
+    "sha256": "113500fdecf5a781db7c2fe504207c34cd7970ffdf3e2ea3afdc165442b78f41"
+  },
+  {
+    "set": "core",
+    "name": "0182_account_action_defaults.sql",
+    "sha256": "0edfdcc7db33c1848c1b9e00aa2e2c8f33b36ed754c3d63e1daddd9cfecc2006"
+  },
+  {
+    "set": "core",
+    "name": "0184_action_robin_sync.sql",
+    "sha256": "76853929149a8b59696f4efd708683ae466b7a8fc2955be93c3a9088f6c5e08d"
+  },
+  {
+    "set": "core",
+    "name": "0185_session_cache_cleanup.sql",
+    "sha256": "291ddfb74a9213bebb7f2cc309a73632e34e03fdb6277adeb488f3e3c776c636"
+  },
+  {
+    "set": "core",
+    "name": "0186_machine_kind.sql",
+    "sha256": "26b1e217adff899cbc3110eda3a8ad277407e57a27d25d0b723ace398121d226"
+  },
+  {
+    "set": "core",
+    "name": "0188_agent_tasks_ended_index.sql",
+    "sha256": "f0f857908501f8adf49da645d5595392e0e67ea8181d4616c56c2c345ee65a42"
+  },
+  {
+    "set": "core",
+    "name": "0190_light_actions.sql",
+    "sha256": "0761c77f86ab3df8c3e03fb5f83403a94e17b73a7c73990c9f025dfcba6ca156"
+  },
+  {
+    "set": "core",
+    "name": "0191_account_ui_prefs.sql",
+    "sha256": "f5b56dc8fa6745294f9f77c1dacee13098de6a2873015566e2ad87532a85141d"
+  },
+  {
+    "set": "core",
+    "name": "0193_session_deliveries.sql",
+    "sha256": "8c1bc16e15e99b14c1970dd85fe92b7b91f08c3ce94f5036714c8fc73b7ee570"
+  },
+  {
+    "set": "core",
+    "name": "0194_session_drafts.sql",
+    "sha256": "8f2b068e5a5cf827723d64014e63d4c67e0f2d13c747505c15c1b4d0dfc82892"
+  },
+  {
+    "set": "core",
+    "name": "0195_light_action_writer_leases.sql",
+    "sha256": "d62c4d2a8e46a9d0423c537473b18c26dfc0cbb2542536f2af4ce94b5130594b"
+  },
+  {
+    "set": "core",
+    "name": "0196_delivery_retention.sql",
+    "sha256": "65270fa506a00a372fe4fc6ea13f14032d15d05209faafc3ad31a71f42aa34ae"
+  },
+  {
+    "set": "core",
+    "name": "0197_restart_audit_index.sql",
+    "sha256": "db43b07bbab5b8609e9ee90a6e04bfedb69c1b617d11fdb9166f1fcff0553b07"
+  },
+  {
+    "set": "core",
+    "name": "0198_restart_receipts.sql",
+    "sha256": "a55a0570a1c76a3ed3fbbe930873f0013c2753f2fe03b4853838f104716b8ace"
+  },
+  {
+    "set": "core",
+    "name": "0199_restart_audit_pending.sql",
+    "sha256": "6ae31a36116f8c1045a2a3b0aee81db52e81798655a4c959b4e5f6986b16e65c"
+  },
+  {
+    "set": "core",
+    "name": "0200_machine_purposes.sql",
+    "sha256": "bb7415a4a5dd7c326072153a4bf5dbe0b48923885083a581bc354dc2f829fdcf"
+  },
+  {
+    "set": "core",
+    "name": "0201_session_delivery_origin.sql",
+    "sha256": "7e42dd4f114828e436889da264a4917d22caf9489f30a49c2f198c86f102094c"
+  },
+  {
+    "set": "core",
+    "name": "0202_session_staged.sql",
+    "sha256": "326957b721e53a75878fbcac9c68e83f5f85918480239f50d72167b08019f810"
+  },
+  {
+    "set": "core",
+    "name": "0203_agent_decision_delivery_bounds.sql",
+    "sha256": "c1733e8c97445597b9ed88c257e2f2e6736ebc7e43fb070126b7fbf477d60c4e"
+  },
+  {
+    "set": "core",
+    "name": "0204_criterion_closure.sql",
+    "sha256": "a1b479c3109fb3f8cd7cc38fe461f2237094cddd35c9292a9346c57de5d296ab"
+  },
+  {
+    "set": "core",
+    "name": "0205_session_draft_restored_from.sql",
+    "sha256": "88a461be19c5f446e4bd973873b7d53362b243c14fa6976908767fbaa5d0e9c3"
+  },
+  {
+    "set": "core",
+    "name": "0206_agent_view_review_focus.sql",
+    "sha256": "44162e31d181ba31d0008e5a31e5b45dac6f0d0d8928660393092ff6d575b0fa"
+  },
+  {
+    "set": "core",
+    "name": "0206_dossier_object_rev.sql",
+    "sha256": "09b5c5e0aadebd2325608bbf6e4f8d759ac3d70a30c72ca26921b2aa5dc269f6"
+  },
+  {
+    "set": "core",
+    "name": "0206_mcp_derived_keys.sql",
+    "sha256": "3c926d4de995ba538b5a4f6acfcaef50abc6e4119ff7b9d53a4ff50c3784746f"
+  },
+  {
+    "set": "core",
+    "name": "0206_storage_ledger.sql",
+    "sha256": "3897a731b390f87df301eac23c9bb464ef157bd69b98505f6ddea164a3791863"
+  },
+  {
+    "set": "core",
+    "name": "0207_storage_maintenance.sql",
+    "sha256": "b8fd4ae680eeda65f3777c499e2e8ebd21b5980986a63cd407e9484ce9ef1816"
+  },
+  {
+    "set": "core",
+    "name": "0208_account_rules.sql",
+    "sha256": "6e22845878e86fdce2dcd4700cbd257e1ec568429f5f7321610b6b2b0fe96b24"
+  },
+  {
+    "set": "core",
+    "name": "0209_agent_model_efforts.sql",
+    "sha256": "5a9958ad1ca611143beff6414f5ffb0afd4efaee5676caf24ad6423e6ae06062"
+  },
+  {
+    "set": "core",
+    "name": "0210_storage_files.sql",
+    "sha256": "e5ba1590d6235943023888c8c9f54155a82f5013f47e7938212e86e816cd489b"
+  },
+  {
+    "set": "core",
+    "name": "0211_delivery_mention_text.sql",
+    "sha256": "85de80b31bcb0340321d103924fe016e458bb7593eeac85cb0c188448fe8cdf4"
+  },
+  {
+    "set": "core",
+    "name": "0212_draft_mentions.sql",
+    "sha256": "37357ae594c3c9c5598afda4377e7134c40298a9ef65c4d1cea957539387dedb"
+  },
+  {
+    "set": "core",
+    "name": "0213_staged_expand_mentions.sql",
+    "sha256": "b06b0be4081d036297551e9fa7ab6498133d656cc368641e8352a198bfd5f63b"
+  },
+  {
+    "set": "core",
+    "name": "0215_dsh_relay_shared.sql",
+    "sha256": "695ce0c2a403e5dd854b9ab2b9e955cfa1932d6b831460a081ea44feef390ce3"
+  },
+  {
+    "set": "core",
+    "name": "0216_dsh_answer_shown.sql",
+    "sha256": "f8b27886373042f3763ae05e90dfb3fb50daa820dfb70fd51400ba5ac4433bb5"
+  },
+  {
+    "set": "core",
+    "name": "0217_agent_keys.sql",
+    "sha256": "aca5d98cee14df89404edf04cd77d4430572bb5229b3eeaa892ee4d58cab79e8"
+  },
+  {
+    "set": "core",
+    "name": "0218_storage_snapshot_schedule.sql",
+    "sha256": "e7753ac5666f839cf0c2a51ac57401c04fded190c1a245d54534d410bf46b75e"
+  },
+  {
+    "set": "core",
+    "name": "0224_terminal_event_tombstones.sql",
+    "sha256": "85b604c3e3db198f0d803b0180a7a1833b054df983f761691fa90d7b14e337e4"
+  },
+  {
+    "set": "core",
+    "name": "0225_storage_cleanup_poll_indexes.sql",
+    "sha256": "a1b3261303962217667bc8d9f37e3072dbe04c9c3199d81607dc9d776fbafd5d"
+  },
+  {
+    "set": "core",
+    "name": "0226_terminal_inbox_claim_order.sql",
+    "sha256": "4b3d67394438f87344b0610fbbe4160f284bdc2431dc3dc3aaad6817ed33cbbd"
+  },
+  {
+    "set": "core",
+    "name": "0227_terminal_inbox_heads.sql",
+    "sha256": "f27a059d5fded22f02d30f1e5a6ee113421692616dbc31fb4701eceffddad656"
+  },
+  {
+    "set": "core",
+    "name": "0228_delivery_contract.sql",
+    "sha256": "d48f535f5ef0af2e3b09241a5478a9bc4d45a261c9810267dee6f5109aa0ab86"
+  },
+  {
+    "set": "core",
+    "name": "0229_machine_update_state.sql",
+    "sha256": "c66baea093552c1b7eefccbff10905c840d55f67f650aa1b3c5202413f1ec454"
+  },
+  {
+    "set": "core",
+    "name": "0230_session_archive_status.sql",
+    "sha256": "66785d1ebb57895bac805ed7b25ad7332f00f826e4a870e9c6af7fd13f64b259"
+  },
+  {
+    "set": "core",
+    "name": "0231_machine_update_runs.sql",
+    "sha256": "9937ebb0ff34d997d10ac1dc5dbf158694c76f64228cfdd15cb2893789c05c48"
+  },
+  {
+    "set": "core",
+    "name": "0232_machine_identity.sql",
+    "sha256": "79b35170bacdc3106b74aaddd9a356143a1d84e4045ad87b45511ad78be54fe8"
+  },
+  {
+    "set": "core",
+    "name": "0233_lane_coordinator.sql",
+    "sha256": "a85ebcefe7a47d9142eb793921b9f95fcbe6cdf84cd8eb23f84119ebd3c5cfa1"
+  },
+  {
+    "set": "core",
+    "name": "0234_model_stop.sql",
+    "sha256": "24d0dc3a357a13221b5e24aa88a6ab9b2277e0855e0bda2dd0c927384372fc17"
+  },
+  {
+    "set": "core",
+    "name": "0235_terminal_inbox_watermarks.sql",
+    "sha256": "fa07205dfc05f4041e3146197280b3f413f265234bec0c19b8f345c3d19f1c1c"
+  },
+  {
+    "set": "core",
+    "name": "0236_terminal_outbox_epoch.sql",
+    "sha256": "e8dedce771094117757631ac3b867d26fbdb663cf4522f49cfed57c71c264f6d"
+  },
+  {
+    "set": "core",
+    "name": "0237_terminal_inbox_epoch_unique.sql",
+    "sha256": "f2ec83743045692795ff79a95e1f163aed210195f8da772f5774104096e88c2e"
+  },
+  {
+    "set": "core",
+    "name": "0238_action_usage_summaries.sql",
+    "sha256": "62d9466484db9285ffdedf392f0defda542b766bb0dcf50c18b6b9c33310cd17"
+  },
+  {
+    "set": "core",
+    "name": "0239_devices_last_seen_at.sql",
+    "sha256": "ac9b7a42b272a16f6fe3bf1649c31ac27829bd971b7f2febaa63656129af7104"
+  },
+  {
+    "set": "core",
+    "name": "0240_agent_credentials_last_used_at.sql",
+    "sha256": "00f727d259572d30ec88d218efda67e989af7255e834086cc6850f885ec7b8d0"
+  },
+  {
+    "set": "core",
+    "name": "0241_retention_indexes.sql",
+    "sha256": "a4cb23b7aa7bd56b615207b19a133a89917efbb52485b23ef563d466a3e9f942"
+  },
+  {
+    "set": "core",
+    "name": "0244_ca2_ledger_checkpoints.sql",
+    "sha256": "a63118cfeea8d2cb12b3055fe0dcf2c270689a6cab141e71a806384725a6d169"
+  },
+  {
+    "set": "core",
+    "name": "0245_session_notice_refs.sql",
+    "sha256": "507c187bb35d1bde5d589cbf4fdae373818f1f114088d033af7179ddc26d1fe5"
+  },
+  {
+    "set": "core",
+    "name": "0246_session_phase.sql",
+    "sha256": "479f213b60a4ce770409ed14172ef91c314dd2b9b4d65a0e07da7973a098fb1e"
+  },
+  {
+    "set": "core",
+    "name": "0247_staged_attachments.sql",
+    "sha256": "8fd68df6c9e4423d7a49a41b967c4c6919d12601c21702bb30970fb2e82c5f67"
+  },
+  {
+    "set": "core",
+    "name": "0248_agent_readiness.sql",
+    "sha256": "445756b6f988fe0de3227f0b7bc9176c8c6cfbfac72f530c0d6dce803d293f62"
+  },
+  {
+    "set": "core",
+    "name": "0249_session_waits.sql",
+    "sha256": "593bf84c5ce3dbc8a85f4a2dc63aa33eeba80d2d9b9337d673aab3aea7866849"
+  },
+  {
+    "set": "core",
+    "name": "0250_agent_lane_git.sql",
+    "sha256": "2b825110edeca804b225db95a7be777d4377775211a5c8b34ec098a9a18edc84"
+  },
+  {
+    "set": "core",
+    "name": "0251_session_archives_record.sql",
+    "sha256": "2a1e11e2359e037214856a0c9312d053751bf81cd7166da21dd4e646e2ee2839"
+  },
+  {
+    "set": "core",
+    "name": "0252_session_record_text.sql",
+    "sha256": "bd4d5c62922b965d9ca821b4ff901fb4f0da9009463021133756b6869ae0636b"
+  },
+  {
+    "set": "core",
+    "name": "0253_agent_tasks_history_at.sql",
+    "sha256": "62419ede356676516d07647ac5da226aa6e15866d64d88b28c17b64b48ea7231"
+  },
+  {
+    "set": "core",
+    "name": "0254_agent_locale.sql",
+    "sha256": "7a8200f7ddd8ed16fbb547809ed7ff530a0ac2b77e3df8d7065d7b27d584167a"
+  },
+  {
+    "set": "core",
+    "name": "0260_agent_tasks_launch_client.sql",
+    "sha256": "e73f6ad202aa27370e98e089b2adfe50458825c4a3071714867b871341cd9b92"
+  },
+  {
+    "set": "core",
+    "name": "0281_server_codes.sql",
+    "sha256": "004197069c563662f682fabb54c0c90ed304cbed0f4c92cd4974677985532594"
+  },
+  {
+    "set": "core",
+    "name": "0283_containers.sql",
+    "sha256": "751784604ad71fe3013cfa8ee1e1aaaddb7a6ac75b2c18cdf7e282672a83c1d5"
+  },
+  {
+    "set": "core",
+    "name": "0285_ui_prefs_focus.sql",
+    "sha256": "e30e91a46432c7c2b05dc30419061821105c436c951463d065696000e1b9344b"
+  },
+  {
+    "set": "core",
+    "name": "0286_retired_delegation_tables.sql",
+    "sha256": "c63c67575350b3d927a0006915c6acc723425a85e95a18744c1a3d5ae7e80e60"
+  },
+  {
+    "set": "core",
+    "name": "0287_retry_legacy_records.sql",
+    "sha256": "0905de75b9576416d8b80ac9bd634f809de5ebf9ab832f69097f2a83677ec603"
+  },
+  {
+    "set": "core",
+    "name": "0288_creator_own_runs.sql",
+    "sha256": "e6a5d2ab333138c8b58ff3043e8560c3012bde451d0e98ea1e9720c3eb8a47e0"
+  },
+  {
+    "set": "core",
+    "name": "0289_view_reviews.sql",
+    "sha256": "78aee607260dc3e80d408d9d2f24ceb511d655ef136b3089cae787b09d95dc8b"
+  },
+  {
+    "set": "core",
+    "name": "0290_container_power.sql",
+    "sha256": "c687ba31f3c16a111f0deca030cc5085239a5cad8c4efe7b5ca881ce87f02645"
+  },
+  {
+    "set": "core",
+    "name": "0309_audit_via.sql",
+    "sha256": "d34ca6d4ea4604f831883414a338cfa4e2057f50bf3c99cf9055a99c4b58130c"
+  },
+  {
+    "set": "core",
+    "name": "0315_session_deliveries_sent_at.sql",
+    "sha256": "d4e3fdf0f19ebfd17eb6a136bb4edce98f18dabe013f31cca6d62de01d711a85"
+  },
+  {
+    "set": "core",
+    "name": "0319_personal_agent_key_vault.sql",
+    "sha256": "e5b0b631f027bac4e167862d8e6f691d24301de8aba6745f01c0af9d206931a4"
+  },
+  {
+    "set": "solo",
+    "name": "0320_solo_auth.sql",
+    "sha256": "77da5dbcec74256277d012285f8443d443032debdc0f66854da9335f8ade5048"
+  },
+  {
+    "set": "core",
+    "name": "0321_submission_notice_origin.sql",
+    "sha256": "220122a035230c365e76507ef49d8228f37a67f23d47a0d738257aa458e41df6"
+  },
+  {
+    "set": "core",
+    "name": "0323_server_codes_progress.sql",
+    "sha256": "9e7eea19bca38fcc4f1a748f685541a0a6baa828e7f100a9a6a6d2e92aadeeea"
+  },
+  {
+    "set": "core",
+    "name": "0324_ssh_servers.sql",
+    "sha256": "a8b5280c6b69a1573eca7422d90b6c469b09925f6ddafed565c9d27b5ec73232"
+  },
+  {
+    "set": "core",
+    "name": "0325_mcp_services.sql",
+    "sha256": "05b197f611464f2cfffd5f34ea8a09ad5e9c5eabca9508d22bc151f14da3334c"
+  },
+  {
+    "set": "core",
+    "name": "0326_mcp_services_egress.sql",
+    "sha256": "d6e8dac351fbeca8435c4c47caad9f3e29ae67fa0c5522ab63ec00211ad82f14"
+  },
+  {
+    "set": "core",
+    "name": "0327_mcp_bindings_credential_ref.sql",
+    "sha256": "6df2d293bf6e5c61648ed27fe213f0ada75ce2b125a4c825e5cab9b9b2af9ca0"
+  },
+  {
+    "set": "core",
+    "name": "0328_mcp_call_counters.sql",
+    "sha256": "dd6b756d55007c8ba5617f82348d9750600fae75f94c20c5c8012e2d17178b74"
+  },
+  {
+    "set": "core",
+    "name": "0329_mcp_limit_settings.sql",
+    "sha256": "11d0726e9aa9a5bca0edbb1b6b2b9aded9088a02d19062683c5025e66a34ec6b"
+  }
+]

@@ -1,0 +1,2 @@
+export type DSRRDWireType = 'agent.readiness' | 'agent.readiness.check'
+export const DSR_RD_ERROR_CODES = ['runtime_missing', 'runtime_unsupported', 'runtime_installing', 'daemon_update_required', 'client_outdated', 'key_missing', 'key_presence_required', 'key_invalid', 'quota_exhausted', 'check_unavailable', 'catalog_unavailable', 'key_sync_pending', 'key_not_allowed', 'key_not_assigned', 'runtime_guard_unavailable'] as const

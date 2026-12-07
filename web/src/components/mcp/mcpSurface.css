@@ -1,0 +1,17 @@
+/*
+ * 「MCP / Skills」页三个页签共用的版面：与设置弹框里其它页（如「守则」）同一套——
+ * 内容铺满右侧面板、左缘右缘与页签条对齐；说明句在左、主按钮在右；列表收进圆角描边卡片，行内边距与分隔线同款。
+ * 单一来源：改这里，三个页签一起变。
+ */
+.mcs-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.mcs-desc { flex: 1; min-width: 0; margin: 0; font-size: 13px; line-height: 20px; color: var(--ink-2); text-wrap: pretty; line-break: strict; }
+.mcs-primary { flex: none; box-sizing: border-box; height: 32px; padding: 0 12px; font: inherit; font-size: 12.5px; white-space: nowrap; color: var(--on-accent); background: var(--azure); border: 1px solid transparent; border-radius: 7px; cursor: pointer; }
+.mcs-primary:hover:not(:disabled):not([aria-disabled='true']) { filter: brightness(1.06); }
+.mcs-primary:disabled, .mcs-primary[aria-disabled='true'] { opacity: .5; cursor: default; }
+.mcs-primary:focus-visible { outline: 2px solid var(--azure); outline-offset: 1px; }
+.mcs-card { display: block; margin: 12px 0 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--paper); }
+.mcs-card > li, .mcs-card > article { border-top: 1px solid var(--line-2); }
+.mcs-card > :first-child { border-top: 0; }
+.mcs-card > li:hover { background: var(--paper-2); }
+.mcs-row-pad { padding: 10px 10px 10px 14px; }
+@media (max-width: 640px) { .mcs-head { flex-wrap: wrap; } }

@@ -1,0 +1,3573 @@
+{
+ "placements": [
+  {
+   "part": "host.drafts",
+   "x": 895,
+   "y": 275
+  },
+  {
+   "part": "host.pencil",
+   "x": 895,
+   "y": 337
+  }
+ ],
+ "routes": {
+  "aisleFromPrev": 78,
+  "backAisleY": 149,
+  "doorClipFrames": 2,
+  "doorHoldMs": 125,
+  "doorway": {
+   "h": 127,
+   "w": 76,
+   "x": 58,
+   "y": 6
+  },
+  "enterStaggerMs": 600,
+  "laneX": 70,
+  "maxWalkSeconds": 8,
+  "maxWalkers": 4,
+  "speed": 80,
+  "start": {
+   "x": 96,
+   "y": 133
+  },
+  "walkBody": {
+   "h": 142,
+   "halfW": 30
+  },
+  "walkFoot": {
+   "depth": 8,
+   "halfW": 12
+  }
+ },
+ "stage": {
+  "bandFg": [
+   {
+    "part": "lamp",
+    "x": 64,
+    "y": 384
+   },
+   {
+    "part": "vase",
+    "x": 186,
+    "y": 394
+   }
+  ],
+  "baseboard": {
+   "h": 13,
+   "w": 960,
+   "x": 0,
+   "y": 119
+  },
+  "blocked": [
+   {
+    "h": 510,
+    "id": "leftWall",
+    "w": 47,
+    "wall": true,
+    "x": 0,
+    "y": 30
+   },
+   {
+    "h": 150,
+    "id": "rightShelf",
+    "w": 208,
+    "wall": false,
+    "x": 744,
+    "y": 0
+   },
+   {
+    "h": 123,
+    "id": "hostDesk",
+    "w": 230,
+    "wall": false,
+    "x": 729,
+    "y": 246
+   },
+   {
+    "h": 156,
+    "id": "youDesk",
+    "w": 190,
+    "wall": false,
+    "x": 53,
+    "y": 384
+   },
+   {
+    "h": 124,
+    "id": "cabinet",
+    "w": 273,
+    "wall": false,
+    "x": 648,
+    "y": 416
+   },
+   {
+    "h": 160,
+    "id": "plantBL",
+    "w": 75,
+    "wall": false,
+    "x": 0,
+    "y": 380
+   }
+  ],
+  "board": {
+   "h": 91,
+   "w": 410,
+   "x": 296,
+   "y": 14
+  },
+  "bottomBand": [
+   "you",
+   "deliveries",
+   "overflow",
+   "placementZones.Z3",
+   "bandFg"
+  ],
+  "crit": {
+   "cellH": 18,
+   "cellW": 14,
+   "cols": 8,
+   "gap": 2,
+   "h": 48,
+   "rows": 2,
+   "w": 130,
+   "x": 552,
+   "y": 40
+  },
+  "critEmpty": {
+   "h": 48,
+   "w": 130,
+   "x": 552,
+   "y": 40
+  },
+  "deliveries": {
+   "cabinet": {
+    "h": 97,
+    "w": 273,
+    "x": 648,
+    "y": 443
+   },
+   "delivCount": {
+    "anchor": "bottom",
+    "h": 18,
+    "w": 110,
+    "x": 802,
+    "y": 408
+   },
+   "delivHot": {
+    "h": 124,
+    "w": 273,
+    "x": 648,
+    "y": 416
+   },
+   "paperH": 6,
+   "paperW": 32,
+   "stackBaseY": 478,
+   "stackMax": 7,
+   "stackTopY": 436,
+   "stackXs": [
+    837,
+    875
+   ]
+  },
+  "door": {
+   "h": 130,
+   "w": 88,
+   "x": 52,
+   "y": 3
+  },
+  "doorSign": {
+   "anchor": "topLeft",
+   "h": 20,
+   "w": 90,
+   "x": 60,
+   "y": 96
+  },
+  "emptyHint": {
+   "h": 40,
+   "w": 600,
+   "x": 120,
+   "y": 300
+  },
+  "floor": {
+   "h": 408,
+   "w": 960,
+   "x": 0,
+   "y": 132
+  },
+  "goalText": {
+   "anchor": "topLeft",
+   "h": 42,
+   "w": 211,
+   "x": 310,
+   "y": 42
+  },
+  "height": 540,
+  "hookLimit": 6,
+  "hooks": {
+   "h": 89,
+   "w": 102,
+   "x": 150,
+   "y": 25
+  },
+  "host": {
+   "desk": {
+    "h": 123,
+    "w": 230,
+    "x": 729,
+    "y": 246
+   },
+   "hostBadge": {
+    "h": 36,
+    "w": 52,
+    "x": 809,
+    "y": 255
+   },
+   "hostBody": {
+    "h": 80,
+    "w": 108,
+    "x": 807,
+    "y": 166
+   },
+   "hostBubble": {
+    "h": 24,
+    "w": 180,
+    "x": 760,
+    "y": 147
+   },
+   "hostName": {
+    "h": 20,
+    "w": 100,
+    "x": 823,
+    "y": 317
+   },
+   "sprite": {
+    "h": 128,
+    "w": 128,
+    "x": 797,
+    "y": 138
+   },
+   "todo": {
+    "h": 20,
+    "w": 80,
+    "x": 861,
+    "y": 255
+   }
+  },
+  "layouts": {
+   "1": {
+    "aisles": [
+     149
+    ],
+    "decor": [
+     {
+      "part": "decor.slot",
+      "variant": 1,
+      "x": 264,
+      "y": 165
+     },
+     {
+      "part": "decor.slot",
+      "variant": 0,
+      "x": 431,
+      "y": 166
+     },
+     {
+      "part": "decor.slot",
+      "variant": 1,
+      "x": 574,
+      "y": 165
+     },
+     {
+      "part": "decor.lounge",
+      "variant": 0,
+      "x": 245,
+      "y": 290
+     }
+    ],
+    "dy": 0,
+    "height": 540,
+    "mid": 0,
+    "rows": [
+     1
+    ],
+    "seats": [
+     {
+      "deskSet": 0,
+      "foot": 170,
+      "pod": "rear0",
+      "x": 96,
+      "y": 204
+     }
+    ]
+   },
+   "10": {
+    "aisles": [
+     149,
+     282,
+     418
+    ],
+    "decor": [
+     {
+      "part": "decor.rugJoin",
+      "variant": 0,
+      "x": 76,
+      "y": 384
+     },
+     {
+      "part": "decor.rugJoin",
+      "variant": 1,
+      "x": 76,
+      "y": 534
+     },
+     {
+      "part": "decor.slot",
+      "variant": 0,
+      "x": 429,
+      "y": 438
+     },
+     {
+      "part": "decor.slot",
+      "variant": 1,
+      "x": 574,
+      "y": 437
+     },
+     {
+      "part": "decor.wing",
+      "variant": 0,
+      "x": 771,
+      "y": 418
+     }
+    ],
+    "dy": 136,
+    "height": 676,
+    "mid": 1,
+    "rows": [
+     4,
+     4,
+     2
+    ],
+    "seats": [
+     {
+      "deskSet": 0,
+      "foot": 170,
+      "pod": "rear0",
+      "x": 96,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 323,
+      "pod": "rear1",
+      "x": 249,
+      "y": 204
+     },
+     {
+      "deskSet": 2,
+      "foot": 482,
+      "pod": "rear2",
+      "x": 408,
+      "y": 204
+     },
+     {
+      "deskSet": 3,
+      "foot": 633,
+      "pod": "rear3",
+      "x": 559,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 340
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 340
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 340
+     },
+     {
+      "deskSet": 2,
+      "foot": 633,
+      "pod": "front3",
+      "x": 559,
+      "y": 340
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 476
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 476
+     }
+    ]
+   },
+   "11": {
+    "aisles": [
+     149,
+     282,
+     418
+    ],
+    "decor": [
+     {
+      "part": "decor.rugJoin",
+      "variant": 0,
+      "x": 76,
+      "y": 384
+     },
+     {
+      "part": "decor.rugJoin",
+      "variant": 1,
+      "x": 76,
+      "y": 534
+     },
+     {
+      "part": "decor.slot",
+      "variant": 1,
+      "x": 574,
+      "y": 437
+     },
+     {
+      "part": "decor.wing",
+      "variant": 0,
+      "x": 771,
+      "y": 418
+     }
+    ],
+    "dy": 136,
+    "height": 676,
+    "mid": 1,
+    "rows": [
+     4,
+     4,
+     3
+    ],
+    "seats": [
+     {
+      "deskSet": 0,
+      "foot": 170,
+      "pod": "rear0",
+      "x": 96,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 323,
+      "pod": "rear1",
+      "x": 249,
+      "y": 204
+     },
+     {
+      "deskSet": 2,
+      "foot": 482,
+      "pod": "rear2",
+      "x": 408,
+      "y": 204
+     },
+     {
+      "deskSet": 3,
+      "foot": 633,
+      "pod": "rear3",
+      "x": 559,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 340
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 340
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 340
+     },
+     {
+      "deskSet": 2,
+      "foot": 633,
+      "pod": "front3",
+      "x": 559,
+      "y": 340
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 476
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 476
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 476
+     }
+    ]
+   },
+   "12": {
+    "aisles": [
+     149,
+     282,
+     418
+    ],
+    "decor": [
+     {
+      "part": "decor.rugJoin",
+      "variant": 0,
+      "x": 76,
+      "y": 384
+     },
+     {
+      "part": "decor.rugJoin",
+      "variant": 1,
+      "x": 76,
+      "y": 534
+     },
+     {
+      "part": "decor.wing",
+      "variant": 0,
+      "x": 771,
+      "y": 418
+     }
+    ],
+    "dy": 136,
+    "height": 676,
+    "mid": 1,
+    "rows": [
+     4,
+     4,
+     4
+    ],
+    "seats": [
+     {
+      "deskSet": 0,
+      "foot": 170,
+      "pod": "rear0",
+      "x": 96,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 323,
+      "pod": "rear1",
+      "x": 249,
+      "y": 204
+     },
+     {
+      "deskSet": 2,
+      "foot": 482,
+      "pod": "rear2",
+      "x": 408,
+      "y": 204
+     },
+     {
+      "deskSet": 3,
+      "foot": 633,
+      "pod": "rear3",
+      "x": 559,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 340
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 340
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 340
+     },
+     {
+      "deskSet": 2,
+      "foot": 633,
+      "pod": "front3",
+      "x": 559,
+      "y": 340
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 476
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 476
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 476
+     },
+     {
+      "deskSet": 2,
+      "foot": 633,
+      "pod": "front3",
+      "x": 559,
+      "y": 476
+     }
+    ]
+   },
+   "13": {
+    "aisles": [
+     149,
+     282,
+     418,
+     554
+    ],
+    "decor": [
+     {
+      "part": "decor.rugJoin",
+      "variant": 0,
+      "x": 76,
+      "y": 384
+     },
+     {
+      "part": "decor.rugJoin",
+      "variant": 1,
+      "x": 76,
+      "y": 670
+     },
+     {
+      "part": "decor.slot",
+      "variant": 1,
+      "x": 260,
+      "y": 573
+     },
+     {
+      "part": "decor.slot",
+      "variant": 0,
+      "x": 429,
+      "y": 574
+     },
+     {
+      "part": "decor.slot",
+      "variant": 1,
+      "x": 574,
+      "y": 573
+     },
+     {
+      "part": "decor.wing",
+      "variant": 0,
+      "x": 771,
+      "y": 418
+     }
+    ],
+    "dy": 272,
+    "height": 812,
+    "mid": 2,
+    "rows": [
+     4,
+     4,
+     4,
+     1
+    ],
+    "seats": [
+     {
+      "deskSet": 0,
+      "foot": 170,
+      "pod": "rear0",
+      "x": 96,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 323,
+      "pod": "rear1",
+      "x": 249,
+      "y": 204
+     },
+     {
+      "deskSet": 2,
+      "foot": 482,
+      "pod": "rear2",
+      "x": 408,
+      "y": 204
+     },
+     {
+      "deskSet": 3,
+      "foot": 633,
+      "pod": "rear3",
+      "x": 559,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 340
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 340
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 340
+     },
+     {
+      "deskSet": 2,
+      "foot": 633,
+      "pod": "front3",
+      "x": 559,
+      "y": 340
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 476
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 476
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 476
+     },
+     {
+      "deskSet": 2,
+      "foot": 633,
+      "pod": "front3",
+      "x": 559,
+      "y": 476
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 612
+     }
+    ]
+   },
+   "14": {
+    "aisles": [
+     149,
+     282,
+     418,
+     554
+    ],
+    "decor": [
+     {
+      "part": "decor.rugJoin",
+      "variant": 0,
+      "x": 76,
+      "y": 384
+     },
+     {
+      "part": "decor.rugJoin",
+      "variant": 1,
+      "x": 76,
+      "y": 670
+     },
+     {
+      "part": "decor.slot",
+      "variant": 0,
+      "x": 429,
+      "y": 574
+     },
+     {
+      "part": "decor.slot",
+      "variant": 1,
+      "x": 574,
+      "y": 573
+     },
+     {
+      "part": "decor.wing",
+      "variant": 0,
+      "x": 771,
+      "y": 418
+     }
+    ],
+    "dy": 272,
+    "height": 812,
+    "mid": 2,
+    "rows": [
+     4,
+     4,
+     4,
+     2
+    ],
+    "seats": [
+     {
+      "deskSet": 0,
+      "foot": 170,
+      "pod": "rear0",
+      "x": 96,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 323,
+      "pod": "rear1",
+      "x": 249,
+      "y": 204
+     },
+     {
+      "deskSet": 2,
+      "foot": 482,
+      "pod": "rear2",
+      "x": 408,
+      "y": 204
+     },
+     {
+      "deskSet": 3,
+      "foot": 633,
+      "pod": "rear3",
+      "x": 559,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 340
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 340
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 340
+     },
+     {
+      "deskSet": 2,
+      "foot": 633,
+      "pod": "front3",
+      "x": 559,
+      "y": 340
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 476
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 476
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 476
+     },
+     {
+      "deskSet": 2,
+      "foot": 633,
+      "pod": "front3",
+      "x": 559,
+      "y": 476
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 612
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 612
+     }
+    ]
+   },
+   "15": {
+    "aisles": [
+     149,
+     282,
+     418,
+     554
+    ],
+    "decor": [
+     {
+      "part": "decor.rugJoin",
+      "variant": 0,
+      "x": 76,
+      "y": 384
+     },
+     {
+      "part": "decor.rugJoin",
+      "variant": 1,
+      "x": 76,
+      "y": 670
+     },
+     {
+      "part": "decor.slot",
+      "variant": 1,
+      "x": 574,
+      "y": 573
+     },
+     {
+      "part": "decor.wing",
+      "variant": 0,
+      "x": 771,
+      "y": 418
+     }
+    ],
+    "dy": 272,
+    "height": 812,
+    "mid": 2,
+    "rows": [
+     4,
+     4,
+     4,
+     3
+    ],
+    "seats": [
+     {
+      "deskSet": 0,
+      "foot": 170,
+      "pod": "rear0",
+      "x": 96,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 323,
+      "pod": "rear1",
+      "x": 249,
+      "y": 204
+     },
+     {
+      "deskSet": 2,
+      "foot": 482,
+      "pod": "rear2",
+      "x": 408,
+      "y": 204
+     },
+     {
+      "deskSet": 3,
+      "foot": 633,
+      "pod": "rear3",
+      "x": 559,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 340
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 340
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 340
+     },
+     {
+      "deskSet": 2,
+      "foot": 633,
+      "pod": "front3",
+      "x": 559,
+      "y": 340
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 476
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 476
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 476
+     },
+     {
+      "deskSet": 2,
+      "foot": 633,
+      "pod": "front3",
+      "x": 559,
+      "y": 476
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 612
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 612
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 612
+     }
+    ]
+   },
+   "16": {
+    "aisles": [
+     149,
+     282,
+     418,
+     554
+    ],
+    "decor": [
+     {
+      "part": "decor.rugJoin",
+      "variant": 0,
+      "x": 76,
+      "y": 384
+     },
+     {
+      "part": "decor.rugJoin",
+      "variant": 1,
+      "x": 76,
+      "y": 670
+     },
+     {
+      "part": "decor.wing",
+      "variant": 0,
+      "x": 771,
+      "y": 418
+     }
+    ],
+    "dy": 272,
+    "height": 812,
+    "mid": 2,
+    "rows": [
+     4,
+     4,
+     4,
+     4
+    ],
+    "seats": [
+     {
+      "deskSet": 0,
+      "foot": 170,
+      "pod": "rear0",
+      "x": 96,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 323,
+      "pod": "rear1",
+      "x": 249,
+      "y": 204
+     },
+     {
+      "deskSet": 2,
+      "foot": 482,
+      "pod": "rear2",
+      "x": 408,
+      "y": 204
+     },
+     {
+      "deskSet": 3,
+      "foot": 633,
+      "pod": "rear3",
+      "x": 559,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 340
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 340
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 340
+     },
+     {
+      "deskSet": 2,
+      "foot": 633,
+      "pod": "front3",
+      "x": 559,
+      "y": 340
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 476
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 476
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 476
+     },
+     {
+      "deskSet": 2,
+      "foot": 633,
+      "pod": "front3",
+      "x": 559,
+      "y": 476
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 612
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 612
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 612
+     },
+     {
+      "deskSet": 2,
+      "foot": 633,
+      "pod": "front3",
+      "x": 559,
+      "y": 612
+     }
+    ]
+   },
+   "17": {
+    "aisles": [
+     149,
+     282,
+     418,
+     554,
+     690
+    ],
+    "decor": [
+     {
+      "part": "decor.rugJoin",
+      "variant": 0,
+      "x": 76,
+      "y": 384
+     },
+     {
+      "part": "decor.rugJoin",
+      "variant": 1,
+      "x": 76,
+      "y": 806
+     },
+     {
+      "part": "decor.slot",
+      "variant": 1,
+      "x": 260,
+      "y": 709
+     },
+     {
+      "part": "decor.slot",
+      "variant": 0,
+      "x": 429,
+      "y": 710
+     },
+     {
+      "part": "decor.slot",
+      "variant": 1,
+      "x": 574,
+      "y": 709
+     },
+     {
+      "part": "decor.wing",
+      "variant": 0,
+      "x": 771,
+      "y": 418
+     }
+    ],
+    "dy": 408,
+    "height": 948,
+    "mid": 3,
+    "rows": [
+     4,
+     4,
+     4,
+     4,
+     1
+    ],
+    "seats": [
+     {
+      "deskSet": 0,
+      "foot": 170,
+      "pod": "rear0",
+      "x": 96,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 323,
+      "pod": "rear1",
+      "x": 249,
+      "y": 204
+     },
+     {
+      "deskSet": 2,
+      "foot": 482,
+      "pod": "rear2",
+      "x": 408,
+      "y": 204
+     },
+     {
+      "deskSet": 3,
+      "foot": 633,
+      "pod": "rear3",
+      "x": 559,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 340
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 340
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 340
+     },
+     {
+      "deskSet": 2,
+      "foot": 633,
+      "pod": "front3",
+      "x": 559,
+      "y": 340
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 476
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 476
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 476
+     },
+     {
+      "deskSet": 2,
+      "foot": 633,
+      "pod": "front3",
+      "x": 559,
+      "y": 476
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 612
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 612
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 612
+     },
+     {
+      "deskSet": 2,
+      "foot": 633,
+      "pod": "front3",
+      "x": 559,
+      "y": 612
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 748
+     }
+    ]
+   },
+   "18": {
+    "aisles": [
+     149,
+     282,
+     418,
+     554,
+     690
+    ],
+    "decor": [
+     {
+      "part": "decor.rugJoin",
+      "variant": 0,
+      "x": 76,
+      "y": 384
+     },
+     {
+      "part": "decor.rugJoin",
+      "variant": 1,
+      "x": 76,
+      "y": 806
+     },
+     {
+      "part": "decor.slot",
+      "variant": 0,
+      "x": 429,
+      "y": 710
+     },
+     {
+      "part": "decor.slot",
+      "variant": 1,
+      "x": 574,
+      "y": 709
+     },
+     {
+      "part": "decor.wing",
+      "variant": 0,
+      "x": 771,
+      "y": 418
+     }
+    ],
+    "dy": 408,
+    "height": 948,
+    "mid": 3,
+    "rows": [
+     4,
+     4,
+     4,
+     4,
+     2
+    ],
+    "seats": [
+     {
+      "deskSet": 0,
+      "foot": 170,
+      "pod": "rear0",
+      "x": 96,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 323,
+      "pod": "rear1",
+      "x": 249,
+      "y": 204
+     },
+     {
+      "deskSet": 2,
+      "foot": 482,
+      "pod": "rear2",
+      "x": 408,
+      "y": 204
+     },
+     {
+      "deskSet": 3,
+      "foot": 633,
+      "pod": "rear3",
+      "x": 559,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 340
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 340
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 340
+     },
+     {
+      "deskSet": 2,
+      "foot": 633,
+      "pod": "front3",
+      "x": 559,
+      "y": 340
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 476
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 476
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 476
+     },
+     {
+      "deskSet": 2,
+      "foot": 633,
+      "pod": "front3",
+      "x": 559,
+      "y": 476
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 612
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 612
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 612
+     },
+     {
+      "deskSet": 2,
+      "foot": 633,
+      "pod": "front3",
+      "x": 559,
+      "y": 612
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 748
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 748
+     }
+    ]
+   },
+   "19": {
+    "aisles": [
+     149,
+     282,
+     418,
+     554,
+     690
+    ],
+    "decor": [
+     {
+      "part": "decor.rugJoin",
+      "variant": 0,
+      "x": 76,
+      "y": 384
+     },
+     {
+      "part": "decor.rugJoin",
+      "variant": 1,
+      "x": 76,
+      "y": 806
+     },
+     {
+      "part": "decor.slot",
+      "variant": 1,
+      "x": 574,
+      "y": 709
+     },
+     {
+      "part": "decor.wing",
+      "variant": 0,
+      "x": 771,
+      "y": 418
+     }
+    ],
+    "dy": 408,
+    "height": 948,
+    "mid": 3,
+    "rows": [
+     4,
+     4,
+     4,
+     4,
+     3
+    ],
+    "seats": [
+     {
+      "deskSet": 0,
+      "foot": 170,
+      "pod": "rear0",
+      "x": 96,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 323,
+      "pod": "rear1",
+      "x": 249,
+      "y": 204
+     },
+     {
+      "deskSet": 2,
+      "foot": 482,
+      "pod": "rear2",
+      "x": 408,
+      "y": 204
+     },
+     {
+      "deskSet": 3,
+      "foot": 633,
+      "pod": "rear3",
+      "x": 559,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 340
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 340
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 340
+     },
+     {
+      "deskSet": 2,
+      "foot": 633,
+      "pod": "front3",
+      "x": 559,
+      "y": 340
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 476
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 476
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 476
+     },
+     {
+      "deskSet": 2,
+      "foot": 633,
+      "pod": "front3",
+      "x": 559,
+      "y": 476
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 612
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 612
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 612
+     },
+     {
+      "deskSet": 2,
+      "foot": 633,
+      "pod": "front3",
+      "x": 559,
+      "y": 612
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 748
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 748
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 748
+     }
+    ]
+   },
+   "2": {
+    "aisles": [
+     149
+    ],
+    "decor": [
+     {
+      "part": "decor.slot",
+      "variant": 0,
+      "x": 431,
+      "y": 166
+     },
+     {
+      "part": "decor.slot",
+      "variant": 1,
+      "x": 574,
+      "y": 165
+     },
+     {
+      "part": "decor.lounge",
+      "variant": 0,
+      "x": 245,
+      "y": 290
+     }
+    ],
+    "dy": 0,
+    "height": 540,
+    "mid": 0,
+    "rows": [
+     2
+    ],
+    "seats": [
+     {
+      "deskSet": 0,
+      "foot": 170,
+      "pod": "rear0",
+      "x": 96,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 323,
+      "pod": "rear1",
+      "x": 249,
+      "y": 204
+     }
+    ]
+   },
+   "20": {
+    "aisles": [
+     149,
+     282,
+     418,
+     554,
+     690
+    ],
+    "decor": [
+     {
+      "part": "decor.rugJoin",
+      "variant": 0,
+      "x": 76,
+      "y": 384
+     },
+     {
+      "part": "decor.rugJoin",
+      "variant": 1,
+      "x": 76,
+      "y": 806
+     },
+     {
+      "part": "decor.wing",
+      "variant": 0,
+      "x": 771,
+      "y": 418
+     }
+    ],
+    "dy": 408,
+    "height": 948,
+    "mid": 3,
+    "rows": [
+     4,
+     4,
+     4,
+     4,
+     4
+    ],
+    "seats": [
+     {
+      "deskSet": 0,
+      "foot": 170,
+      "pod": "rear0",
+      "x": 96,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 323,
+      "pod": "rear1",
+      "x": 249,
+      "y": 204
+     },
+     {
+      "deskSet": 2,
+      "foot": 482,
+      "pod": "rear2",
+      "x": 408,
+      "y": 204
+     },
+     {
+      "deskSet": 3,
+      "foot": 633,
+      "pod": "rear3",
+      "x": 559,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 340
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 340
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 340
+     },
+     {
+      "deskSet": 2,
+      "foot": 633,
+      "pod": "front3",
+      "x": 559,
+      "y": 340
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 476
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 476
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 476
+     },
+     {
+      "deskSet": 2,
+      "foot": 633,
+      "pod": "front3",
+      "x": 559,
+      "y": 476
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 612
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 612
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 612
+     },
+     {
+      "deskSet": 2,
+      "foot": 633,
+      "pod": "front3",
+      "x": 559,
+      "y": 612
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 748
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 748
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 748
+     },
+     {
+      "deskSet": 2,
+      "foot": 633,
+      "pod": "front3",
+      "x": 559,
+      "y": 748
+     }
+    ]
+   },
+   "3": {
+    "aisles": [
+     149
+    ],
+    "decor": [
+     {
+      "part": "decor.slot",
+      "variant": 1,
+      "x": 574,
+      "y": 165
+     },
+     {
+      "part": "decor.lounge",
+      "variant": 0,
+      "x": 245,
+      "y": 290
+     }
+    ],
+    "dy": 0,
+    "height": 540,
+    "mid": 0,
+    "rows": [
+     3
+    ],
+    "seats": [
+     {
+      "deskSet": 0,
+      "foot": 170,
+      "pod": "rear0",
+      "x": 96,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 323,
+      "pod": "rear1",
+      "x": 249,
+      "y": 204
+     },
+     {
+      "deskSet": 2,
+      "foot": 482,
+      "pod": "rear2",
+      "x": 408,
+      "y": 204
+     }
+    ]
+   },
+   "4": {
+    "aisles": [
+     149
+    ],
+    "decor": [
+     {
+      "part": "decor.lounge",
+      "variant": 0,
+      "x": 245,
+      "y": 290
+     }
+    ],
+    "dy": 0,
+    "height": 540,
+    "mid": 0,
+    "rows": [
+     4
+    ],
+    "seats": [
+     {
+      "deskSet": 0,
+      "foot": 170,
+      "pod": "rear0",
+      "x": 96,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 323,
+      "pod": "rear1",
+      "x": 249,
+      "y": 204
+     },
+     {
+      "deskSet": 2,
+      "foot": 482,
+      "pod": "rear2",
+      "x": 408,
+      "y": 204
+     },
+     {
+      "deskSet": 3,
+      "foot": 633,
+      "pod": "rear3",
+      "x": 559,
+      "y": 204
+     }
+    ]
+   },
+   "5": {
+    "aisles": [
+     149,
+     282
+    ],
+    "decor": [
+     {
+      "part": "decor.slot",
+      "variant": 1,
+      "x": 260,
+      "y": 301
+     },
+     {
+      "part": "decor.slot",
+      "variant": 0,
+      "x": 429,
+      "y": 302
+     },
+     {
+      "part": "decor.slot",
+      "variant": 1,
+      "x": 574,
+      "y": 301
+     }
+    ],
+    "dy": 0,
+    "height": 540,
+    "mid": 0,
+    "rows": [
+     4,
+     1
+    ],
+    "seats": [
+     {
+      "deskSet": 0,
+      "foot": 170,
+      "pod": "rear0",
+      "x": 96,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 323,
+      "pod": "rear1",
+      "x": 249,
+      "y": 204
+     },
+     {
+      "deskSet": 2,
+      "foot": 482,
+      "pod": "rear2",
+      "x": 408,
+      "y": 204
+     },
+     {
+      "deskSet": 3,
+      "foot": 633,
+      "pod": "rear3",
+      "x": 559,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 340
+     }
+    ]
+   },
+   "6": {
+    "aisles": [
+     149,
+     282
+    ],
+    "decor": [
+     {
+      "part": "decor.slot",
+      "variant": 0,
+      "x": 429,
+      "y": 302
+     },
+     {
+      "part": "decor.slot",
+      "variant": 1,
+      "x": 574,
+      "y": 301
+     }
+    ],
+    "dy": 0,
+    "height": 540,
+    "mid": 0,
+    "rows": [
+     4,
+     2
+    ],
+    "seats": [
+     {
+      "deskSet": 0,
+      "foot": 170,
+      "pod": "rear0",
+      "x": 96,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 323,
+      "pod": "rear1",
+      "x": 249,
+      "y": 204
+     },
+     {
+      "deskSet": 2,
+      "foot": 482,
+      "pod": "rear2",
+      "x": 408,
+      "y": 204
+     },
+     {
+      "deskSet": 3,
+      "foot": 633,
+      "pod": "rear3",
+      "x": 559,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 340
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 340
+     }
+    ]
+   },
+   "7": {
+    "aisles": [
+     149,
+     282
+    ],
+    "decor": [
+     {
+      "part": "decor.slot",
+      "variant": 1,
+      "x": 574,
+      "y": 301
+     }
+    ],
+    "dy": 0,
+    "height": 540,
+    "mid": 0,
+    "rows": [
+     4,
+     3
+    ],
+    "seats": [
+     {
+      "deskSet": 0,
+      "foot": 170,
+      "pod": "rear0",
+      "x": 96,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 323,
+      "pod": "rear1",
+      "x": 249,
+      "y": 204
+     },
+     {
+      "deskSet": 2,
+      "foot": 482,
+      "pod": "rear2",
+      "x": 408,
+      "y": 204
+     },
+     {
+      "deskSet": 3,
+      "foot": 633,
+      "pod": "rear3",
+      "x": 559,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 340
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 340
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 340
+     }
+    ]
+   },
+   "8": {
+    "aisles": [
+     149,
+     282
+    ],
+    "decor": [],
+    "dy": 0,
+    "height": 540,
+    "mid": 0,
+    "rows": [
+     4,
+     4
+    ],
+    "seats": [
+     {
+      "deskSet": 0,
+      "foot": 170,
+      "pod": "rear0",
+      "x": 96,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 323,
+      "pod": "rear1",
+      "x": 249,
+      "y": 204
+     },
+     {
+      "deskSet": 2,
+      "foot": 482,
+      "pod": "rear2",
+      "x": 408,
+      "y": 204
+     },
+     {
+      "deskSet": 3,
+      "foot": 633,
+      "pod": "rear3",
+      "x": 559,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 340
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 340
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 340
+     },
+     {
+      "deskSet": 2,
+      "foot": 633,
+      "pod": "front3",
+      "x": 559,
+      "y": 340
+     }
+    ]
+   },
+   "9": {
+    "aisles": [
+     149,
+     282,
+     418
+    ],
+    "decor": [
+     {
+      "part": "decor.rugJoin",
+      "variant": 0,
+      "x": 76,
+      "y": 384
+     },
+     {
+      "part": "decor.rugJoin",
+      "variant": 1,
+      "x": 76,
+      "y": 534
+     },
+     {
+      "part": "decor.slot",
+      "variant": 1,
+      "x": 260,
+      "y": 437
+     },
+     {
+      "part": "decor.slot",
+      "variant": 0,
+      "x": 429,
+      "y": 438
+     },
+     {
+      "part": "decor.slot",
+      "variant": 1,
+      "x": 574,
+      "y": 437
+     },
+     {
+      "part": "decor.wing",
+      "variant": 0,
+      "x": 771,
+      "y": 418
+     }
+    ],
+    "dy": 136,
+    "height": 676,
+    "mid": 1,
+    "rows": [
+     4,
+     4,
+     1
+    ],
+    "seats": [
+     {
+      "deskSet": 0,
+      "foot": 170,
+      "pod": "rear0",
+      "x": 96,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 323,
+      "pod": "rear1",
+      "x": 249,
+      "y": 204
+     },
+     {
+      "deskSet": 2,
+      "foot": 482,
+      "pod": "rear2",
+      "x": 408,
+      "y": 204
+     },
+     {
+      "deskSet": 3,
+      "foot": 633,
+      "pod": "rear3",
+      "x": 559,
+      "y": 204
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 340
+     },
+     {
+      "deskSet": 3,
+      "foot": 319,
+      "pod": "front1",
+      "x": 245,
+      "y": 340
+     },
+     {
+      "deskSet": 0,
+      "foot": 480,
+      "pod": "front2",
+      "x": 406,
+      "y": 340
+     },
+     {
+      "deskSet": 2,
+      "foot": 633,
+      "pod": "front3",
+      "x": 559,
+      "y": 340
+     },
+     {
+      "deskSet": 1,
+      "foot": 158,
+      "pod": "front0",
+      "x": 84,
+      "y": 476
+     }
+    ]
+   }
+  },
+  "leftCount": {
+   "anchor": "topLeft",
+   "h": 20,
+   "w": 95,
+   "x": 144,
+   "y": 2
+  },
+  "members": {
+   "badge": {
+    "h": 36,
+    "w": 52,
+    "x": 24,
+    "y": 9
+   },
+   "body": {
+    "h": 85,
+    "w": 124,
+    "x": 20,
+    "y": -85
+   },
+   "bubble": {
+    "h": 22,
+    "w": 128,
+    "x": 20,
+    "y": -132
+   },
+   "cup": {
+    "h": 17,
+    "w": 17,
+    "x": 110,
+    "y": 17
+   },
+   "deskSets": [
+    [
+     {
+      "frame": 0,
+      "part": "desk.paper",
+      "x": 0,
+      "y": 30
+     },
+     {
+      "frame": 0,
+      "part": "desk.book",
+      "x": 2,
+      "y": 22
+     },
+     {
+      "frame": 0,
+      "part": "cup",
+      "x": 126,
+      "y": 9
+     },
+     {
+      "frame": 0,
+      "part": "desk.folder",
+      "x": 127,
+      "y": 28
+     },
+     {
+      "frame": 0,
+      "over": [
+       "desk.folder"
+      ],
+      "part": "desk.pencils",
+      "x": 126,
+      "y": 29
+     },
+     {
+      "frame": 0,
+      "over": [
+       "desk.book"
+      ],
+      "part": "desk.sticky",
+      "x": 25,
+      "y": 21
+     },
+     {
+      "frame": 1,
+      "part": "laptop",
+      "x": 43,
+      "y": 9
+     }
+    ],
+    [
+     {
+      "frame": 0,
+      "part": "desk.paper",
+      "x": 0,
+      "y": 30
+     },
+     {
+      "frame": 1,
+      "part": "desk.book",
+      "x": 3,
+      "y": 23
+     },
+     {
+      "frame": 0,
+      "part": "cup",
+      "x": 126,
+      "y": 9
+     },
+     {
+      "frame": 0,
+      "part": "desk.folder",
+      "x": 126,
+      "y": 28
+     },
+     {
+      "frame": 0,
+      "over": [
+       "desk.folder"
+      ],
+      "part": "desk.pencils",
+      "x": 127,
+      "y": 29
+     },
+     {
+      "frame": 1,
+      "over": [
+       "desk.book"
+      ],
+      "part": "desk.sticky",
+      "x": 25,
+      "y": 21
+     },
+     {
+      "frame": 1,
+      "part": "laptop",
+      "x": 43,
+      "y": 9
+     }
+    ],
+    [
+     {
+      "frame": 0,
+      "part": "desk.paper",
+      "x": 0,
+      "y": 30
+     },
+     {
+      "frame": 0,
+      "part": "desk.book",
+      "x": 2,
+      "y": 23
+     },
+     {
+      "frame": 0,
+      "part": "cup",
+      "x": 126,
+      "y": 9
+     },
+     {
+      "frame": 0,
+      "part": "desk.folder",
+      "x": 127,
+      "y": 28
+     },
+     {
+      "frame": 0,
+      "over": [
+       "desk.folder"
+      ],
+      "part": "desk.pencils",
+      "x": 127,
+      "y": 29
+     },
+     {
+      "frame": 1,
+      "over": [
+       "desk.book"
+      ],
+      "part": "desk.sticky",
+      "x": 25,
+      "y": 21
+     },
+     {
+      "frame": 1,
+      "part": "laptop",
+      "x": 43,
+      "y": 9
+     }
+    ],
+    [
+     {
+      "frame": 0,
+      "part": "desk.paper",
+      "x": 0,
+      "y": 30
+     },
+     {
+      "frame": 1,
+      "part": "desk.book",
+      "x": 4,
+      "y": 22
+     },
+     {
+      "frame": 0,
+      "part": "cup",
+      "x": 126,
+      "y": 9
+     },
+     {
+      "frame": 0,
+      "part": "desk.folder",
+      "x": 127,
+      "y": 28
+     },
+     {
+      "frame": 0,
+      "over": [
+       "desk.folder"
+      ],
+      "part": "desk.pencils",
+      "x": 126,
+      "y": 29
+     },
+     {
+      "frame": 0,
+      "over": [
+       "desk.book"
+      ],
+      "part": "desk.sticky",
+      "x": 25,
+      "y": 21
+     },
+     {
+      "frame": 1,
+      "part": "laptop",
+      "x": 43,
+      "y": 9
+     }
+    ]
+   ],
+   "deskSurfaceHeight": 48,
+   "desktopUnderlays": [],
+   "h": 69,
+   "laptop": {
+    "frame": 1,
+    "h": 39,
+    "w": 82,
+    "x": 43,
+    "y": 9
+   },
+   "mark": {
+    "h": 24,
+    "w": 24,
+    "x": 14,
+    "y": -88
+   },
+   "name": {
+    "h": 20,
+    "w": 72,
+    "x": 76,
+    "y": 9
+   },
+   "reserve": {
+    "h": 14,
+    "w": 48,
+    "x": 89,
+    "y": -94
+   },
+   "sprite": {
+    "h": 128,
+    "w": 128,
+    "x": 10,
+    "y": -108
+   },
+   "w": 148
+  },
+  "overflow": {
+   "anchor": "right",
+   "h": 20,
+   "right": 652,
+   "w": 208,
+   "x": 444,
+   "y": 449
+  },
+  "placementZones": {
+   "Z1": {
+    "h": 150,
+    "w": 208,
+    "x": 744,
+    "y": 0
+   },
+   "Z2": {
+    "h": 84,
+    "w": 78,
+    "x": 710,
+    "y": 154
+   },
+   "Z3": {
+    "h": 62,
+    "w": 235,
+    "x": 404,
+    "y": 478
+   },
+   "Z4": {
+    "h": 123,
+    "w": 230,
+    "x": 729,
+    "y": 246
+   }
+  },
+  "plusN": {
+   "h": 22,
+   "w": 32,
+   "x": 650,
+   "y": 66
+  },
+  "pods": {
+   "front0": {
+    "deskSet": 1,
+    "floor": [
+     0,
+     -20,
+     154,
+     69
+    ],
+    "h": 142,
+    "obstacles": [
+     {
+      "h": 13,
+      "part": "lamp.top",
+      "w": 22,
+      "x": 11,
+      "y": -49
+     },
+     {
+      "h": 5,
+      "part": "lamp.shade",
+      "w": 28,
+      "x": 14,
+      "y": -36
+     },
+     {
+      "h": 7,
+      "part": "lamp.shade",
+      "w": 33,
+      "x": 15,
+      "y": -31
+     },
+     {
+      "h": 5,
+      "part": "lamp.shade",
+      "w": 29,
+      "x": 15,
+      "y": -24
+     },
+     {
+      "h": 5,
+      "part": "lamp.shade",
+      "w": 23,
+      "x": 15,
+      "y": -19
+     },
+     {
+      "h": 44,
+      "part": "lamp.arm",
+      "w": 24,
+      "x": -2,
+      "y": -33
+     },
+     {
+      "h": 16,
+      "part": "lamp.base",
+      "w": 26,
+      "x": 0,
+      "y": 5
+     }
+    ],
+    "occluder": [
+     [
+      [
+       0,
+       0
+      ],
+      [
+       153,
+       0
+      ],
+      [
+       153,
+       65
+      ],
+      [
+       0,
+       65
+      ]
+     ]
+    ],
+    "origin": {
+     "x": -8,
+     "y": -66
+    },
+    "w": 166
+   },
+   "front1": {
+    "deskSet": 3,
+    "floor": [
+     0,
+     -20,
+     152,
+     69
+    ],
+    "h": 142,
+    "obstacles": [
+     {
+      "h": 13,
+      "part": "lamp.top",
+      "w": 22,
+      "x": 11,
+      "y": -49
+     },
+     {
+      "h": 5,
+      "part": "lamp.shade",
+      "w": 28,
+      "x": 14,
+      "y": -36
+     },
+     {
+      "h": 7,
+      "part": "lamp.shade",
+      "w": 33,
+      "x": 15,
+      "y": -31
+     },
+     {
+      "h": 5,
+      "part": "lamp.shade",
+      "w": 29,
+      "x": 15,
+      "y": -24
+     },
+     {
+      "h": 5,
+      "part": "lamp.shade",
+      "w": 23,
+      "x": 15,
+      "y": -19
+     },
+     {
+      "h": 44,
+      "part": "lamp.arm",
+      "w": 24,
+      "x": -2,
+      "y": -33
+     },
+     {
+      "h": 16,
+      "part": "lamp.base",
+      "w": 26,
+      "x": 0,
+      "y": 5
+     }
+    ],
+    "occluder": [
+     [
+      [
+       0,
+       0
+      ],
+      [
+       151,
+       0
+      ],
+      [
+       151,
+       65
+      ],
+      [
+       0,
+       65
+      ]
+     ]
+    ],
+    "origin": {
+     "x": -3,
+     "y": -66
+    },
+    "w": 158
+   },
+   "front2": {
+    "deskSet": 0,
+    "floor": [
+     0,
+     -20,
+     148,
+     69
+    ],
+    "h": 142,
+    "obstacles": [
+     {
+      "h": 13,
+      "part": "lamp.top",
+      "w": 22,
+      "x": 11,
+      "y": -49
+     },
+     {
+      "h": 5,
+      "part": "lamp.shade",
+      "w": 28,
+      "x": 14,
+      "y": -36
+     },
+     {
+      "h": 7,
+      "part": "lamp.shade",
+      "w": 33,
+      "x": 15,
+      "y": -31
+     },
+     {
+      "h": 5,
+      "part": "lamp.shade",
+      "w": 29,
+      "x": 15,
+      "y": -24
+     },
+     {
+      "h": 5,
+      "part": "lamp.shade",
+      "w": 23,
+      "x": 15,
+      "y": -19
+     },
+     {
+      "h": 44,
+      "part": "lamp.arm",
+      "w": 24,
+      "x": -2,
+      "y": -33
+     },
+     {
+      "h": 16,
+      "part": "lamp.base",
+      "w": 26,
+      "x": 0,
+      "y": 5
+     }
+    ],
+    "occluder": [
+     [
+      [
+       0,
+       0
+      ],
+      [
+       147,
+       0
+      ],
+      [
+       147,
+       65
+      ],
+      [
+       0,
+       65
+      ]
+     ]
+    ],
+    "origin": {
+     "x": -6,
+     "y": -66
+    },
+    "w": 153
+   },
+   "front3": {
+    "deskSet": 2,
+    "floor": [
+     0,
+     -20,
+     151,
+     69
+    ],
+    "h": 142,
+    "obstacles": [
+     {
+      "h": 13,
+      "part": "lamp.top",
+      "w": 22,
+      "x": 11,
+      "y": -49
+     },
+     {
+      "h": 5,
+      "part": "lamp.shade",
+      "w": 28,
+      "x": 14,
+      "y": -36
+     },
+     {
+      "h": 7,
+      "part": "lamp.shade",
+      "w": 33,
+      "x": 15,
+      "y": -31
+     },
+     {
+      "h": 5,
+      "part": "lamp.shade",
+      "w": 29,
+      "x": 15,
+      "y": -24
+     },
+     {
+      "h": 5,
+      "part": "lamp.shade",
+      "w": 23,
+      "x": 15,
+      "y": -19
+     },
+     {
+      "h": 44,
+      "part": "lamp.arm",
+      "w": 24,
+      "x": -2,
+      "y": -33
+     },
+     {
+      "h": 16,
+      "part": "lamp.base",
+      "w": 26,
+      "x": 0,
+      "y": 5
+     }
+    ],
+    "occluder": [
+     [
+      [
+       0,
+       0
+      ],
+      [
+       150,
+       0
+      ],
+      [
+       150,
+       65
+      ],
+      [
+       0,
+       65
+      ]
+     ]
+    ],
+    "origin": {
+     "x": -6,
+     "y": -66
+    },
+    "w": 165
+   },
+   "rear0": {
+    "deskSet": 0,
+    "floor": [
+     0,
+     -20,
+     147,
+     69
+    ],
+    "h": 130,
+    "obstacles": [
+     {
+      "h": 13,
+      "part": "lamp.top",
+      "w": 22,
+      "x": 11,
+      "y": -49
+     },
+     {
+      "h": 5,
+      "part": "lamp.shade",
+      "w": 28,
+      "x": 14,
+      "y": -36
+     },
+     {
+      "h": 7,
+      "part": "lamp.shade",
+      "w": 33,
+      "x": 15,
+      "y": -31
+     },
+     {
+      "h": 5,
+      "part": "lamp.shade",
+      "w": 29,
+      "x": 15,
+      "y": -24
+     },
+     {
+      "h": 5,
+      "part": "lamp.shade",
+      "w": 23,
+      "x": 15,
+      "y": -19
+     },
+     {
+      "h": 44,
+      "part": "lamp.arm",
+      "w": 24,
+      "x": -2,
+      "y": -33
+     },
+     {
+      "h": 16,
+      "part": "lamp.base",
+      "w": 26,
+      "x": 0,
+      "y": 5
+     }
+    ],
+    "occluder": [
+     [
+      [
+       0,
+       0
+      ],
+      [
+       146,
+       0
+      ],
+      [
+       146,
+       65
+      ],
+      [
+       0,
+       65
+      ]
+     ]
+    ],
+    "origin": {
+     "x": -16,
+     "y": -60
+    },
+    "w": 163
+   },
+   "rear1": {
+    "deskSet": 1,
+    "floor": [
+     0,
+     -20,
+     148,
+     69
+    ],
+    "h": 130,
+    "obstacles": [
+     {
+      "h": 13,
+      "part": "lamp.top",
+      "w": 22,
+      "x": 11,
+      "y": -49
+     },
+     {
+      "h": 5,
+      "part": "lamp.shade",
+      "w": 28,
+      "x": 14,
+      "y": -36
+     },
+     {
+      "h": 7,
+      "part": "lamp.shade",
+      "w": 33,
+      "x": 15,
+      "y": -31
+     },
+     {
+      "h": 5,
+      "part": "lamp.shade",
+      "w": 29,
+      "x": 15,
+      "y": -24
+     },
+     {
+      "h": 5,
+      "part": "lamp.shade",
+      "w": 23,
+      "x": 15,
+      "y": -19
+     },
+     {
+      "h": 44,
+      "part": "lamp.arm",
+      "w": 24,
+      "x": -2,
+      "y": -33
+     },
+     {
+      "h": 16,
+      "part": "lamp.base",
+      "w": 26,
+      "x": 0,
+      "y": 5
+     }
+    ],
+    "occluder": [
+     [
+      [
+       0,
+       0
+      ],
+      [
+       147,
+       0
+      ],
+      [
+       147,
+       65
+      ],
+      [
+       0,
+       65
+      ]
+     ]
+    ],
+    "origin": {
+     "x": -6,
+     "y": -60
+    },
+    "w": 159
+   },
+   "rear2": {
+    "deskSet": 2,
+    "floor": [
+     0,
+     -20,
+     145,
+     69
+    ],
+    "h": 130,
+    "obstacles": [
+     {
+      "h": 13,
+      "part": "lamp.top",
+      "w": 22,
+      "x": 11,
+      "y": -49
+     },
+     {
+      "h": 5,
+      "part": "lamp.shade",
+      "w": 28,
+      "x": 14,
+      "y": -36
+     },
+     {
+      "h": 7,
+      "part": "lamp.shade",
+      "w": 33,
+      "x": 15,
+      "y": -31
+     },
+     {
+      "h": 5,
+      "part": "lamp.shade",
+      "w": 29,
+      "x": 15,
+      "y": -24
+     },
+     {
+      "h": 5,
+      "part": "lamp.shade",
+      "w": 23,
+      "x": 15,
+      "y": -19
+     },
+     {
+      "h": 44,
+      "part": "lamp.arm",
+      "w": 24,
+      "x": -2,
+      "y": -33
+     },
+     {
+      "h": 16,
+      "part": "lamp.base",
+      "w": 26,
+      "x": 0,
+      "y": 5
+     }
+    ],
+    "occluder": [
+     [
+      [
+       0,
+       0
+      ],
+      [
+       144,
+       0
+      ],
+      [
+       144,
+       65
+      ],
+      [
+       0,
+       65
+      ]
+     ]
+    ],
+    "origin": {
+     "x": -6,
+     "y": -60
+    },
+    "w": 151
+   },
+   "rear3": {
+    "deskSet": 3,
+    "floor": [
+     0,
+     -20,
+     145,
+     69
+    ],
+    "h": 130,
+    "obstacles": [
+     {
+      "h": 13,
+      "part": "lamp.top",
+      "w": 22,
+      "x": 11,
+      "y": -49
+     },
+     {
+      "h": 5,
+      "part": "lamp.shade",
+      "w": 28,
+      "x": 14,
+      "y": -36
+     },
+     {
+      "h": 7,
+      "part": "lamp.shade",
+      "w": 33,
+      "x": 15,
+      "y": -31
+     },
+     {
+      "h": 5,
+      "part": "lamp.shade",
+      "w": 29,
+      "x": 15,
+      "y": -24
+     },
+     {
+      "h": 5,
+      "part": "lamp.shade",
+      "w": 23,
+      "x": 15,
+      "y": -19
+     },
+     {
+      "h": 44,
+      "part": "lamp.arm",
+      "w": 24,
+      "x": -2,
+      "y": -33
+     },
+     {
+      "h": 16,
+      "part": "lamp.base",
+      "w": 26,
+      "x": 0,
+      "y": 5
+     }
+    ],
+    "occluder": [
+     [
+      [
+       0,
+       0
+      ],
+      [
+       144,
+       0
+      ],
+      [
+       144,
+       65
+      ],
+      [
+       0,
+       65
+      ]
+     ]
+    ],
+    "origin": {
+     "x": -6,
+     "y": -60
+    },
+    "w": 159
+   }
+  },
+  "reminder": {
+   "h": 28,
+   "w": 28,
+   "x": 733,
+   "y": 148
+  },
+  "room": {
+   "bottom": {
+    "h": 142
+   },
+   "mid": {
+    "h": 136
+   },
+   "top": {
+    "h": 398
+   }
+  },
+  "wall": {
+   "h": 119,
+   "w": 960,
+   "x": 0,
+   "y": 0
+  },
+  "width": 960,
+  "you": {
+   "desk": {
+    "h": 103,
+    "w": 182,
+    "x": 53,
+    "y": 437
+   },
+   "golds": {
+    "h": 32,
+    "w": 48,
+    "x": 117,
+    "y": 492
+   },
+   "waitCount": {
+    "anchor": "topLeft",
+    "h": 20,
+    "w": 136,
+    "x": 378,
+    "y": 493
+   }
+  }
+ }
+}

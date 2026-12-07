@@ -1,0 +1,182 @@
+// @vitest-environment jsdom
+import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { expect, it, vi } from 'vitest'
+import { kite } from '../../api/ws'
+import SessionStage from '../SessionStage.vue'
+import { locale } from '../../i18n'
+import { useFleetStore } from '../../stores/fleet'
+import { useSessionStore } from '../../stores/session'
+import { useUiModeStore } from '../../stores/uiMode'
+import type { Session } from '../../wire/view'
+import CompanionTaskPanel from './CompanionTaskPanel.vue'
+import shellFrames from '../chat/testdata/claude-background-shells-frames.json'
+import memberSessions from './testdata/member-sessions.json'
+import TaskConversationList from './TaskConversationList.vue'
+import CompanionHead from './CompanionHead.vue'
+import MemberAlertsRow from './MemberAlertsRow.vue'
+import * as memberEvents from '../../api/memberEvents'
+import { useAgentWorkStore } from '../../stores/agentWork'
+
+// 经网页连接的真实帧入口收一帧 relay 推来的帧。
+async function relay(frame: unknown) {
+  ;(kite as unknown as { dispatch(raw: string): void }).dispatch(JSON.stringify(frame))
+  await flushPromises()
+}
+
+// 成员对话的「关闭对话」在页头：对话模式与极客模式同一处入口，舞台上不再重复；确认后只关这一路。
+const TerminalStub = { name: 'TerminalView', template: '<div />', setup: (_: unknown, { expose }: { expose: (o: object) => void }) => expose({ refit: () => {}, focus: () => {} }) }
+const STUBS = {
+  TerminalView: TerminalStub, AttachPip: true, TermInputRecovery: true, DeliveryNotice: true, LoginHelpDialog: true, PopupMenu: true,
+  ChatPane: true, SessionAside: true, AnchoredPopover: true, AgentQuotaChip: true, ActionGrantChip: true, ActionConcurrencyChip: true,
+}
+const base = { machineId: 'm1', agent: 'codex', vendor: 'codex', workspace: '/w/kite', kind: 'agent', tui: true, startedAt: '2026-11-09T00:00:00Z', updatedAt: '2026-11-09T00:00:00Z' }
+function mk(id: string, role: 'main' | 'member', extra: object = {}): Session {
+  return { ...base, id, running: true, task: { id: 'tk_1', role, codename: 'KD', lane: id }, ...extra } as unknown as Session
+}
+function setup(sessions: Session[], sessionId: string) {
+  setActivePinia(createPinia())
+  locale.value = 'zh'
+  vi.spyOn(kite, 'requestHistory').mockImplementation(() => {})
+  const kill = vi.spyOn(kite, 'killSession').mockImplementation(() => 'r1')
+  useFleetStore().sessions = sessions
+  const w = mount(CompanionTaskPanel, { props: { groupKey: 'task:tk_1', sessionId }, global: { stubs: STUBS } })
+  return { w, kill }
+}
+const closeBtns = (w: ReturnType<typeof setup>['w']) => w.findAll('[data-testid="companion-close"]')
+
+it('成员代号在侧栏、页头和动态中独立显示，已结束成员仍显示，主持与单独对话不加代号', async () => {
+  const sessions = memberSessions.sessions as unknown as Session[]
+  const [active, ended, plain, host] = sessions as [Session, Session, Session, Session]
+  const { w } = setup(sessions, active.id)
+  const group = useAgentWorkStore().groups.find((g) => g.taskId === active.task!.id)!
+  const list = mount(TaskConversationList, { props: { group, selectedId: ended.id } })
+  const row = list.find(`[data-session-row="${active.id}"]`)
+  expect(row.find('[data-testid="session-lane"] [data-tag]').text()).toBe('[P271]')
+  expect(row.find('.tt-row-name').text()).toBe(active.title)
+  expect(list.find(`[data-session-row="${ended.id}"] [data-testid="session-lane"] [data-tag]`).text()).toBe('[YDX]')
+  expect(list.find('[data-testid="task-main"] [data-testid="session-lane"]').exists()).toBe(false)
+  for (const lang of ['zh', 'en'] as const) {
+    locale.value = lang
+    for (const s of sessions) {
+      const head = mount(CompanionHead, { props: { group, session: s, role: s.task?.role === 'member' ? 'member' : 'main' }, global: { stubs: STUBS } })
+      const tag = head.find('[data-testid="companion-head-title"] [data-testid="session-lane"] [data-tag]')
+      expect(tag.exists()).toBe(s === active || s === ended)
+      if (tag.exists()) expect(tag.text()).toBe(`[${s.task!.lane}]`)
+      head.unmount()
+    }
+  }
+  vi.spyOn(memberEvents, 'getMemberEvents').mockResolvedValue({ prefs: { taskId: group.taskId!, events: [], intervalSeconds: 60, stalledSeconds: 600 }, cursor: '1', hasMore: false, pending: [], events: [
+    { cursor: '1', sessionId: active.id, kind: 'session.stalled_by_model', at: active.updatedAt, detail: { title: active.title } },
+    { cursor: '2', sessionId: ended.id, kind: 'session.stalled_by_model', at: ended.updatedAt, detail: { title: ended.title } },
+    { cursor: '3', sessionId: plain.id, kind: 'session.stalled_by_model', at: plain.updatedAt, detail: { title: plain.title } },
+  ] })
+  const alerts = mount(MemberAlertsRow, { props: { taskId: group.taskId!, writable: false } })
+  await flushPromises()
+  const stops = alerts.findAll('[data-testid="aov-member-stop"]')
+  expect(stops[0]!.find('[data-testid="session-lane"]').exists()).toBe(false)
+  expect(stops[1]!.find('[data-testid="session-lane"] [data-tag]').text()).toBe('[YDX]')
+  expect(stops[2]!.find('[data-testid="session-lane"] [data-tag]').text()).toBe('[P271]')
+  expect(stops[2]!.find('[data-testid="aov-member-stop-name"]').text()).toBe(active.title)
+  expect(host.task!.role).toBe('main')
+  alerts.unmount(); list.unmount(); w.unmount(); vi.restoreAllMocks(); locale.value = 'zh'
+})
+
+it('两种模式下关闭入口只有页头一个，各状态的显示与可用符合约定', async () => {
+  const live = [mk('host', 'main'), mk('m1', 'member'), mk('m-off', 'member', { running: false, suspendedAt: '2026-11-09T01:00:00Z' }), mk('m-end', 'member', { running: false, endedAt: '2026-11-09T01:00:00Z' })]
+  const { w } = setup(live, 'm1')
+  for (const mode of ['easy', 'geek'] as const) {
+    useUiModeStore().mode = mode
+    await flushPromises()
+    expect(closeBtns(w)).toHaveLength(1)
+    expect(w.find('[data-testid="session-kill-action"]').exists()).toBe(false)
+    expect(closeBtns(w)[0]!.text()).toBe('关闭对话')
+    expect(closeBtns(w)[0]!.attributes('disabled')).toBeUndefined()
+  }
+  // FX5：对话模式页头有「换成极客模式」（与极客模式同一个切换函数）；没有终端的 DeepSeek 结构化对话不给。
+  const choose = vi.spyOn(useUiModeStore(), 'choose').mockResolvedValue(true)
+  const machineWith = (terminal: boolean) => [{ id: 'm1', online: true, agents: [{ name: 'codex', conversation: { supported: true }, terminal }] }] as never
+  useFleetStore().machines = machineWith(true)
+  useUiModeStore().mode = 'easy'
+  await flushPromises()
+  expect(w.get('[data-testid="head-to-geek"]').text()).toBe('换成极客模式')
+  await w.get('[data-testid="head-to-geek"]').trigger('click')
+  expect(choose).toHaveBeenCalledWith('geek')
+  useFleetStore().machines = machineWith(false)
+  await flushPromises()
+  expect(w.find('[data-testid="head-to-geek"]').exists()).toBe(false)
+  useFleetStore().machines = []
+  useUiModeStore().mode = 'geek'
+  await flushPromises()
+  // 舞台自己的页头也没有「关闭对话」。
+  expect(mount(SessionStage, { props: { session: live[1]! }, global: { stubs: STUBS } }).find('[data-testid="session-kill-action"]').exists()).toBe(false)
+
+  const store = useSessionStore()
+  const phases = [['waiting', '等待终端确认…', true], ['unconfirmed', '结果未确认', false], ['failed', '关闭失败，重试', false]] as const
+  for (const [phase, text, disabled] of phases) {
+    store.killStates.m1 = { requestId: 'r1', phase, message: '没关成' }
+    await flushPromises()
+    expect(closeBtns(w)[0]!.text()).toBe(text)
+    expect(closeBtns(w)[0]!.attributes('disabled') !== undefined).toBe(disabled)
+  }
+  expect(closeBtns(w)[0]!.attributes('title')).toBe('没关成')
+  delete store.killStates.m1
+
+  await w.setProps({ sessionId: 'm-off' })
+  expect(closeBtns(w)[0]!.attributes('disabled')).toBeDefined()
+  expect(closeBtns(w)[0]!.attributes('title')).toBe('这台电脑现在不在线，连上后才能关闭')
+  await w.setProps({ sessionId: 'm-end' })
+  expect(closeBtns(w)).toHaveLength(0)
+  await w.setProps({ sessionId: 'host' })
+  expect(closeBtns(w)).toHaveLength(0)
+
+  // 答完了、终端里后台还有任务在跑（C17）：relay 推来的阶段帧（录制）2 → 1 → 0。状态签写「后台在跑」，等你优先，数变 0 回「已完成这一轮」；
+  // 会话快照里没有这个数，读到的是帧里的；中英各一遍。
+  const sid = shellFrames.frames[0]!.payload.sessionId
+  const answered = (extra: object = {}) => [mk('host', 'main'), mk('m1', 'member'), mk(sid, 'member', { phase: 'ready', phaseAt: 1, ...extra })]
+  useFleetStore().sessions = answered()
+  await w.setProps({ sessionId: sid })
+  const tag = () => w.find('[data-testid="companion-head-status"]').attributes('aria-label')
+  expect(tag()).toBe('已完成这一轮')
+  await relay(shellFrames.frames[0])
+  expect(tag()).toBe('后台在跑')
+  useFleetStore().sessions = answered({ blocked: true })
+  await flushPromises()
+  expect(tag()).toBe('等你')
+  useFleetStore().sessions = answered()
+  await relay(shellFrames.frames[1])
+  expect(tag()).toBe('后台在跑')
+  locale.value = 'en'
+  await flushPromises()
+  expect(tag()).toBe('Running in background')
+  locale.value = 'zh'
+  await relay(shellFrames.frames[2])
+  expect(tag()).toBe('已完成这一轮')
+  // 这一轮出错：阶段帧 turn_failed → 页头写「这一轮出错了」
+  await relay({ type: 'session.phase', payload: { ...shellFrames.frames[2]!.payload, phase: 'turn_failed', at: shellFrames.frames[2]!.payload.at + 1 } })
+  expect(tag()).toBe('这一轮出错了')
+  locale.value = 'zh'
+  w.unmount()
+})
+
+it('确认后只关这一路：取消不发请求，确认只对这个成员发一次', async () => {
+  const { w, kill } = setup([mk('host', 'main'), mk('m1', 'member'), mk('m2', 'member')], 'm1')
+  await closeBtns(w)[0]!.trigger('click')
+  expect(document.body.textContent).toContain('关闭这个成员的对话？')
+  document.querySelector<HTMLButtonElement>('.cd-cancel')!.click()
+  await flushPromises()
+  expect(kill).not.toHaveBeenCalled()
+
+  await closeBtns(w)[0]!.trigger('click')
+  document.querySelector<HTMLButtonElement>('.cd-confirm')!.click()
+  await flushPromises()
+  expect(kill).toHaveBeenCalledTimes(1)
+  expect(kill).toHaveBeenCalledWith('m1')
+
+  locale.value = 'en'
+  await flushPromises()
+  expect(closeBtns(w)[0]!.text()).toBe('Close conversation')
+  w.unmount()
+  vi.restoreAllMocks()
+  locale.value = 'zh'
+})

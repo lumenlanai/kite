@@ -1,0 +1,24 @@
+{
+  "terms": {
+    "shares.panel.colActions": {
+      "term": "Actions",
+      "reason": "分享表的表头，泛指这一列的「操作」按钮，不是产品名词「会话」"
+    },
+    "dispatchPolicy.col.actions": {
+      "term": "Actions",
+      "reason": "档位表的表头，泛指这一列的「操作」按钮，不是产品名词「会话」"
+    },
+    "sessionChat": {
+      "term": "Chat",
+      "reason": "对话模式 / 极客模式的视图名：「对话模式」的英文就是 Chat mode，这一个页签叫 Chat（与 Terminal 并列），按约定保留"
+    },
+    "managedVersion": {
+      "term": "Chat",
+      "reason": "「对话模式」的英文是 Chat mode（视图名），同一句里另说「对话」指单个对话；Chat mode 不是把「对话」写成 chat"
+    },
+    "nwc.openCodeManaged": {
+      "term": "Chat",
+      "reason": "「对话模式」的英文是 Chat mode（视图名），同一句里另说「对话」指单个对话；Chat mode 不是把「对话」写成 chat"
+    }
+  }
+}

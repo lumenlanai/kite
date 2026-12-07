@@ -1,0 +1,140 @@
+{
+ "scene": "claude-edits",
+ "source": "claude/edits.jsonl",
+ "support": {
+  "vendor": "claude-code",
+  "version": "",
+  "supported": true
+ },
+ "items": [
+  {
+   "id": "s1:turn:480af6d2-07aa-4deb-b018-d3b72f72dba0",
+   "seq": 1,
+   "kind": "turn",
+   "at": 1792650169869,
+   "state": "running",
+   "startedAt": 1792650169869,
+   "model": "claude-haiku-5-5",
+   "effort": "low"
+  },
+  {
+   "id": "s1:480af6d2-07aa-4deb-b018-d3b72f72dba0",
+   "seq": 2,
+   "kind": "user",
+   "turn": "s1:turn:480af6d2-07aa-4deb-b018-d3b72f72dba0",
+   "at": 1792650169869,
+   "text": "Do exactly these three tool calls in order and nothing else. 1) Use the Edit tool on notes.md: replace the exact text 'line two' with 'line 2 (edited)'. 2) Use the Edit tool on notes.md: replace the exact text 'NOT_PRESENT_XYZ' with 'x'. This one is expected to fail; do not retry it and do not read the file. 3) Use the Write tool to create summary.md with exactly two lines: '# Summary' and 'done'. Then reply with the word finished.",
+   "source": "terminal"
+  },
+  {
+   "id": "s1:3c03410b-1a45-4030-be0b-5b1f857023c1#0",
+   "seq": 3,
+   "kind": "thinking",
+   "turn": "s1:turn:480af6d2-07aa-4deb-b018-d3b72f72dba0",
+   "at": 1792650173891,
+   "hidden": true
+  },
+  {
+   "id": "s1:toolu_a1e3f68f89646ed6f81f6b7c",
+   "seq": 4,
+   "kind": "action",
+   "turn": "s1:turn:480af6d2-07aa-4deb-b018-d3b72f72dba0",
+   "at": 1792650173895,
+   "state": "done",
+   "startedAt": 1792650173895,
+   "endedAt": 1792650173915,
+   "actionKind": "edit",
+   "tool": "Edit",
+   "summary": {
+    "path": "/home/demo/notes/notes.md"
+   },
+   "result": {
+    "preview": "The file /home/demo/notes/notes.md has been updated successfully.",
+    "bytes": 111
+   },
+   "changes": [
+    {
+     "path": "/home/demo/notes/notes.md",
+     "op": "modify",
+     "added": 1,
+     "removed": 1,
+     "diffable": true
+    }
+   ]
+  },
+  {
+   "id": "s1:toolu_21d9f96bf0a56bc14b35b0e2",
+   "seq": 5,
+   "kind": "action",
+   "turn": "s1:turn:480af6d2-07aa-4deb-b018-d3b72f72dba0",
+   "at": 1792650174330,
+   "state": "failed",
+   "startedAt": 1792650174330,
+   "endedAt": 1792650174334,
+   "actionKind": "edit",
+   "tool": "Edit",
+   "summary": {
+    "path": "/home/demo/notes/notes.md"
+   },
+   "result": {
+    "preview": "<tool_use_error>String to replace not found in file.\nString: NOT_PRESENT_XYZ</tool_use_error>",
+    "bytes": 93,
+    "isError": true
+   }
+  },
+  {
+   "id": "s1:toolu_ad36944510b7c10d9c08d6af",
+   "seq": 6,
+   "kind": "action",
+   "turn": "s1:turn:480af6d2-07aa-4deb-b018-d3b72f72dba0",
+   "at": 1792650174580,
+   "state": "done",
+   "startedAt": 1792650174580,
+   "endedAt": 1792650174595,
+   "actionKind": "write",
+   "tool": "Write",
+   "summary": {
+    "path": "/home/demo/notes/summary.md"
+   },
+   "result": {
+    "preview": "File created successfully at: /home/demo/notes/summary.md (file state is current in your context — no need to Read it back)",
+    "bytes": 171
+   },
+   "changes": [
+    {
+     "path": "/home/demo/notes/summary.md",
+     "op": "create",
+     "added": 2,
+     "removed": 0,
+     "diffable": true
+    }
+   ]
+  },
+  {
+   "id": "s1:641f5333-f800-4c4d-ad20-c7a7c1547f2d#0",
+   "seq": 7,
+   "kind": "thinking",
+   "turn": "s1:turn:480af6d2-07aa-4deb-b018-d3b72f72dba0",
+   "at": 1792650177027,
+   "hidden": true
+  },
+  {
+   "id": "s1:2d77ea4e-6a68-4c36-adbc-2648dc84fe12#0",
+   "seq": 8,
+   "kind": "text",
+   "turn": "s1:turn:480af6d2-07aa-4deb-b018-d3b72f72dba0",
+   "at": 1792650177617,
+   "text": "finished\n\n第 1 步成功：`notes.md` 中的 `line two` 已替换为 `line 2 (edited)`。\n第 2 步按预期失败：`notes.md` 中找不到 `NOT_PRESENT_XYZ`，未重试，也未读取文件。\n第 3 步成功：已创建 `summary.md`，内容为 `# Summary` 和 `done` 两行。"
+  }
+ ],
+ "patches": {
+  "s1:toolu_a1e3f68f89646ed6f81f6b7c#0": {
+   "path": "/home/demo/notes/notes.md",
+   "patch": "--- /home/demo/notes/notes.md\n+++ /home/demo/notes/notes.md\n@@ -1,5 +1,5 @@\n # Notes\n \n line one\n-line two\n+line 2 (edited)\n line three"
+  },
+  "s1:toolu_ad36944510b7c10d9c08d6af#0": {
+   "path": "/home/demo/notes/summary.md",
+   "patch": "--- /dev/null\n+++ /home/demo/notes/summary.md\n@@ -0,0 +1,2 @@\n+# Summary\n+done"
+  }
+ }
+}

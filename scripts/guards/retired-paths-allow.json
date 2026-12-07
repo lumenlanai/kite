@@ -1,0 +1,6 @@
+{
+  "_说明": "G-R2 白名单。files：整个文件可以出现退役页面路径——只放 legacyRedirects.ts（定稿范围）；兼容改写表（relay 通知改写表、网页 notifyTarget 里的历史 productRoute 改写表）用文件内的块标记 `retired-path-allow-block: 理由` … `retired-path-allow-block-end` 圈出，不整文件放行。单行例外：注释 `retired-path-ok: 理由`。新增条目必须写理由。",
+  "files": {
+    "web/src/router/legacyRedirects.ts": "旧地址永久一跳重定向表（D2）"
+  }
+}

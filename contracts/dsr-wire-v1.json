@@ -1,0 +1,598 @@
+{
+  "version": 1,
+  "structures": {
+    "AgentReadinessCheck": {
+      "fields": {
+        "checkId": {"type": "string", "optional": false},
+        "sessionId": {"type": "string", "optional": true},
+        "agent": {"type": "string", "optional": false},
+        "provider": {"type": "string", "optional": false},
+        "keySource": {"type": "ReadinessKeySource", "optional": false},
+        "keyBalanceOnly": {"type": "boolean", "optional": true},
+        "version": {"type": "number", "optional": false}
+      }
+    },
+    "ReadinessKeySource": {
+      "fields": {
+        "kind": {"type": "string", "optional": false},
+        "credentialId": {"type": "string", "optional": true},
+        "keyVersion": {"type": "AgentKeyVersion", "optional": true}
+      }
+    },
+    "TurnFailure": {
+      "fields": {
+        "code": {
+          "type": "number",
+          "optional": false
+        },
+        "message": {
+          "type": "string",
+          "optional": false
+        },
+        "data": {
+          "type": "unknown",
+          "optional": true
+        },
+        "model": {
+          "type": "string",
+          "optional": true
+        },
+        "detail": {
+          "type": "string",
+          "optional": true
+        }
+      }
+    },
+    "FailureData": {
+      "fields": {
+        "failure": {
+          "type": "ProviderFailure",
+          "optional": true
+        }
+      }
+    },
+    "ProviderFailure": {
+      "fields": {
+        "code": {
+          "type": "string",
+          "optional": false
+        },
+        "status": {
+          "type": "number",
+          "optional": true
+        },
+        "providerRetryAfterMs": {
+          "type": "number",
+          "optional": true
+        },
+        "requestId": {
+          "type": "string",
+          "optional": true
+        }
+      }
+    },
+    "SessionUpgradeDrain": {
+      "fields": {
+        "sessionId": { "type": "string", "optional": false },
+        "runId": { "type": "string", "optional": false },
+        "shutdown": { "type": "boolean", "optional": true }
+      }
+    },
+    "SessionPhase": {
+      "fields": {
+        "backgroundShells": {"type": "number", "optional": true},
+        "sessionId": {
+          "type": "string",
+          "optional": false
+        },
+        "runId": {
+          "type": "string",
+          "optional": false
+        },
+        "phase": {
+          "type": "string",
+          "optional": false
+        },
+        "waiting": {
+          "type": "boolean",
+          "optional": false
+        },
+        "generation": {
+          "type": "string",
+          "optional": true
+        },
+        "code": {
+          "type": "string",
+          "optional": true
+        },
+        "failure": {
+          "type": "TurnFailure",
+          "optional": true
+        },
+
+        "at": {
+          "type": "number",
+          "optional": false
+        }
+      }
+    },
+    "AgentReadiness": {
+      "fields": {
+        "version": {
+          "type": "number",
+          "optional": false
+        },
+        "checkId": {
+          "type": "string",
+          "optional": false
+        },
+        "machineId": {
+          "type": "string",
+          "optional": false
+        },
+        "agent": {
+          "type": "string",
+          "optional": false
+        },
+        "checkedAt": {
+          "type": "number",
+          "optional": false
+        },
+        "expiresAt": {
+          "type": "number",
+          "optional": false
+        },
+        "ready": {
+          "type": "boolean",
+          "optional": false
+        },
+        "items": {
+          "type": "ReadinessItem[]",
+          "optional": false
+        },
+        "catalog": {
+          "type": "ReadinessCatalog",
+          "optional": true
+        }
+      }
+    },
+    "ReadinessItem": {
+      "fields": {
+        "id": {
+          "type": "string",
+          "optional": false
+        },
+        "state": {
+          "type": "string",
+          "optional": false
+        },
+        "code": {
+          "type": "string",
+          "optional": true
+        },
+        "detail": {
+          "type": "ReadinessDetail",
+          "optional": true
+        }
+      }
+    },
+    "ReadinessDetail": {
+      "fields": {
+        "version": {
+          "type": "string",
+          "optional": true
+        },
+        "currency": {
+          "type": "string",
+          "optional": true
+        },
+        "amount": {
+          "type": "string",
+          "optional": true
+        }
+      }
+    },
+    "ReadinessCatalog": {
+      "fields": {
+        "digest": {
+          "type": "string",
+          "optional": false
+        },
+        "default": {
+          "type": "ReadinessSelection",
+          "optional": false
+        },
+        "models": {
+          "type": "ReadinessModel[]",
+          "optional": false
+        }
+      }
+    },
+    "ReadinessSelection": {
+      "fields": {
+        "model": {
+          "type": "string",
+          "optional": false
+        },
+        "effort": {
+          "type": "string",
+          "optional": false
+        }
+      }
+    },
+    "ReadinessModel": {
+      "fields": {
+        "id": {
+          "type": "string",
+          "optional": false
+        },
+        "label": {
+          "type": "string",
+          "optional": false
+        },
+        "efforts": {
+          "type": "string[]",
+          "optional": false
+        },
+        "image": {
+          "type": "string",
+          "optional": false
+        },
+        "provider": {
+          "type": "string",
+          "optional": true
+        },
+        "family": {
+          "type": "string",
+          "optional": true
+        }
+      }
+    },
+    "SessionAttachmentRequest": {
+      "fields": {
+        "sessionId": {
+          "type": "string",
+          "optional": false
+        },
+        "files": {
+          "type": "AttachmentFile[]",
+          "optional": false
+        }
+      }
+    },
+    "StagedAttachmentRequest": {
+      "fields": {
+        "files": {
+          "type": "AttachmentFile[]",
+          "optional": false
+        }
+      }
+    },
+    "AttachmentFile": {
+      "fields": {
+        "name": {
+          "type": "string",
+          "optional": false
+        },
+        "mime": {
+          "type": "string",
+          "optional": false
+        },
+        "size": {
+          "type": "number",
+          "optional": false
+        }
+      }
+    },
+    "SessionAttachmentResponse": {
+      "fields": {
+        "attachmentId": {
+          "type": "string",
+          "optional": false
+        },
+        "path": {
+          "type": "string",
+          "optional": false
+        },
+        "name": {
+          "type": "string",
+          "optional": false
+        }
+      }
+    },
+    "StagedAttachmentResponse": {
+      "fields": {
+        "stagedId": {
+          "type": "string",
+          "optional": false
+        },
+        "name": {
+          "type": "string",
+          "optional": false
+        },
+        "expiresAt": {
+          "type": "number",
+          "optional": false
+        }
+      }
+    },
+    "TurnDone": {
+      "fields": {
+        "runId": {
+          "type": "string",
+          "optional": true
+        },
+        "failure": {
+          "type": "TurnFailure",
+          "optional": true
+        },
+        "sessionId": {
+          "type": "string",
+          "optional": false
+        },
+        "generation": {
+          "type": "string",
+          "optional": true
+        },
+        "code": {
+          "type": "string",
+          "optional": true
+        },
+        "message": {
+          "type": "string",
+          "optional": true
+        },
+        "model": {
+          "type": "string",
+          "optional": true
+        },
+        "detail": {
+          "type": "string",
+          "optional": true
+        },
+        "usage": {
+          "type": "Usage",
+          "optional": true
+        },
+        "totalCostUsd": {
+          "type": "number",
+          "optional": true
+        },
+        "contextWindow": {
+          "type": "number",
+          "optional": true
+        },
+        "contextUsed": {
+          "type": "number",
+          "optional": true
+        },
+        "background": {
+          "type": "BackgroundTask[]",
+          "optional": true
+        },
+        "modelStop": {
+          "type": "ModelStop",
+          "optional": true
+        }
+      }
+    },
+    "AgentInfo": {
+      "fields": {
+        "runIdEcho": {
+          "type": "boolean",
+          "optional": true
+        },
+        "readiness": {
+          "type": "boolean",
+          "optional": true
+        },
+        "terminal": {
+          "type": "boolean",
+          "optional": true
+        },
+        "deliveredOn": {
+          "type": "string",
+          "optional": true
+        }
+      },
+      "select": [
+        "runIdEcho",
+        "readiness",
+        "terminal",
+        "deliveredOn"
+      ]
+    },
+    "SessionStart": {
+      "fields": {
+        "runId": {
+          "type": "string",
+          "optional": true
+        },
+        "attachments": {
+          "type": "string[]",
+          "optional": true
+        }
+      },
+      "select": [
+        "runId",
+        "attachments"
+      ]
+    },
+    "SessionStarted": {
+      "fields": {
+        "runId": {
+          "type": "string",
+          "optional": true
+        }
+      },
+      "select": [
+        "runId"
+      ]
+    },
+    "TurnStarted": {
+      "fields": {
+        "runId": {
+          "type": "string",
+          "optional": true
+        },
+        "sessionId": {
+          "type": "string",
+          "optional": false
+        },
+        "generation": {
+          "type": "string",
+          "optional": true
+        },
+        "openedBy": {
+          "type": "string",
+          "optional": true
+        }
+      }
+    },
+    "SessionDone": {
+      "fields": {
+        "runId": {
+          "type": "string",
+          "optional": true
+        }
+      },
+      "select": [
+        "runId"
+      ]
+    },
+    "SessionAttachmentsResponse": {
+      "fields": {
+        "attachments": {
+          "type": "SessionAttachmentResponse[]",
+          "optional": false
+        }
+      }
+    },
+    "StagedAttachmentsResponse": {
+      "fields": {
+        "attachments": {
+          "type": "StagedAttachmentResponse[]",
+          "optional": false
+        }
+      }
+    },
+    "AttachmentFailure": {
+      "fields": {
+        "id": {
+          "type": "string",
+          "optional": false
+        },
+        "name": {
+          "type": "string",
+          "optional": true
+        },
+        "code": {
+          "type": "string",
+          "optional": false
+        }
+      }
+    },
+    "TermDelivered": {
+      "fields": {
+        "failedAttachments": {
+          "type": "AttachmentFailure[]",
+          "optional": true
+        }
+      },
+      "select": [
+        "failedAttachments"
+      ]
+    }
+  },
+  "frames": {
+    "session.phase": "SessionPhase",
+    "session.upgrade_drain": "SessionUpgradeDrain",
+    "agent.readiness": "AgentReadiness",
+    "agent.readiness.check": "AgentReadinessCheck"
+  },
+  "errorCodes": [
+    "attachment_failed",
+    "delivery_expired",
+    "agent_quota_exhausted",
+    "agent_auth_failed",
+    "agent_key_missing",
+    "agent_key_presence_required",
+    "agent_rate_limited",
+    "agent_context_full",
+    "agent_request_rejected",
+    "agent_image_unsupported",
+    "agent_service_unavailable",
+    "agent_network_error",
+    "agent_empty_response",
+    "agent_process_exited",
+    "daemon_replaced",
+    "daemon_upgrading",
+    "cancelled",
+    "stop_unconfirmed",
+    "start_failed",
+    "closed",
+    "session_ended",
+    "model_not_available_for_account",
+    "runtime_missing",
+    "runtime_unsupported",
+    "runtime_installing",
+    "daemon_update_required",
+    "client_outdated",
+    "key_missing",
+    "key_presence_required",
+    "key_invalid",
+    "quota_exhausted",
+    "check_unavailable",
+    "catalog_unavailable",
+    "key_sync_pending",
+    "key_not_allowed",
+    "key_not_assigned",
+    "runtime_guard_unavailable",
+    "agent_error"
+  ],
+  "providerCodes": [
+    "QUOTA",
+    "ACCOUNT_QUOTA",
+    "AUTH",
+    "INVALID_CREDENTIAL",
+    "MISSING_CREDENTIAL",
+    "RATE_LIMIT",
+    "CONTEXT_WINDOW_EXCEEDED",
+    "INVALID_REQUEST",
+    "UNSUPPORTED_CONTENT",
+    "SERVER",
+    "TIMEOUT",
+    "TRANSPORT",
+    "EMPTY_RESPONSE"
+  ],
+  "phases": [
+    "preparing",
+    "ready",
+    "turn_running",
+    "turn_failed",
+    "ended"
+  ],
+  "deliveredOn": [
+    "record",
+    "response"
+  ],
+  "readinessStates": [
+    "ok",
+    "failed",
+    "unknown",
+    "not_applicable"
+  ],
+  "imageSupport": [
+    "yes",
+    "no",
+    "unknown"
+  ],
+  "readinessItems": [
+    "runtime",
+    "key_bound",
+    "key_exchange",
+    "key_valid",
+    "balance",
+    "catalog"
+  ]
+}

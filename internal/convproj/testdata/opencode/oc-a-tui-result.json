@@ -1,0 +1,55 @@
+{
+  "status": "pass",
+  "machine": "macOS",
+  "cliVersion": "2.0.32",
+  "mode": "interactive TUI",
+  "sessionId": "ses_xkgOCaTui20261105a",
+  "permissionRequests": 12,
+  "permissionIDsInExport": 0,
+  "forms": 1,
+  "formIDsInExport": 0,
+  "toolCalls": 12,
+  "toolIDsInExport": 12,
+  "maxCapturedEventBytes": 1293,
+  "maxPayloadBytes": 1232,
+  "nativeUserInterruptObserved": true,
+  "tuiAllowOnceRequest": "per_3a702949cba81e8de327b07d68",
+  "tuiRejectedRequest": "per_108006f0c5a51ebc2f261be356",
+  "tuiQuestionForm": "frm_1aaaf7b40001C1qDg3oUSt5Z0E",
+  "files": {
+    "oc-a-tui-live.jsonl": {
+      "source": "/Users/node-7b/worktree/kite-XKG/artifacts/oc-a-tui/events.jsonl",
+      "sha256": "4aa0d877e56c10f716cefbd4061ec26f66da08a8ceedc1aa72f95c93201462ec"
+    },
+    "oc-a-tui-export.json": {
+      "source": "/Users/node-7b/worktree/kite-XKG/artifacts/oc-a-tui/export-tui.json",
+      "sha256": "15fdc81c5258382e7850fd9e56e131255f5e3389df6b1d461bfbc286bed55f0d"
+    }
+  },
+  "reason": "Conditions 1–4 recalculated from unchanged native samples. Condition 5 passes with exact identity/content, per-epoch sequence, absolute native time differences <=1s and consistent chronology, per host ruling 7.",
+  "criteria": "DK5 §4.2 / host ruling 7",
+  "checks": {
+    "structured": true,
+    "permissionToolIdentity": true,
+    "questionToolIdentity": true,
+    "questionExport": true,
+    "eventBudget": true
+  },
+  "permissionToolMatches": 12,
+  "formToolMatches": 1,
+  "knownTradeoff": "Permissions answered while daemon was offline replay as action rows; no permission cards are reconstructed. Question cards are reconstructed by tool ID.",
+  "condition5Run": "https://github.com/example/project/actions/runs/1",
+  "condition5": {
+    "identityAndContent": "passed",
+    "sequence": "monotone_per_epoch",
+    "strictTimestampEquality": false,
+    "maxAllowedAbsoluteTimeDifferenceMs": 1000,
+    "timestampOrder": "consistent",
+    "missingSourceTimes": "not inferred; compare facts present in both native sources",
+    "example": {
+      "nativeMessageId": "msg_2232678060c110413fc09dc927",
+      "liveEnqueuedAt": 1793864461047,
+      "exportCreatedAt": 1793864461056
+    }
+  }
+}

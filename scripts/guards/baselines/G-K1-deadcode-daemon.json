@@ -1,0 +1,7 @@
+{
+  "gate": "G-K1-deadcode-daemon",
+  "keys": [
+    "internal/selfupdate/instancelock.go::InstanceLock.Path",
+    "internal/winlog/winlog.go::LogPath"
+  ]
+}

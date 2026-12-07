@@ -1,0 +1,103 @@
+{
+  "name": "@lumenlanai/kite-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "云鸢（Kite）web 控制台 —— 机群俯瞰 / 会话操控 / 审批 Inbox",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "type-check": "vue-tsc --noEmit",
+    "test:unit": "vitest run",
+    "check:i18n": "node scripts/check-hardcoded-cn.mjs",
+    "check:overlays": "node scripts/check-overlays.mjs",
+    "check:mode-boundary": "node scripts/check-mode-boundary.mjs",
+    "check:bare-buttons": "node scripts/check-bare-buttons.mjs",
+    "check:legacy-labels": "node scripts/check-legacy-labels.mjs",
+    "check:end-dialog-copy": "node scripts/check-end-dialog-copy.mjs",
+    "check:bidi": "node scripts/check-no-bidi.mjs",
+    "check:knip": "node scripts/check-knip.mjs",
+    "check:i18n-unused": "node scripts/check-i18n-unused.mjs",
+    "check:no-perf-mock": "node scripts/check-no-perf-mock.mjs"
+  },
+  "dependencies": {
+    "@aiden0z/pptx-renderer": "1.4.0",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/addon-unicode11": "^0.9.0",
+    "@xterm/addon-webgl": "^0.19.0",
+    "@xterm/xterm": "^6.0.0",
+    "docx-preview": "0.4.1",
+    "dompurify": "^3.4.17",
+    "highlight.js": "^11.11.1",
+    "jszip": "3.10.2",
+    "konva": "9.3.22",
+    "markdown-it": "^14.3.3",
+    "mermaid": "11.12.0",
+    "onnxruntime-web": "1.22.0",
+    "papaparse": "5.5.3",
+    "pdfjs-dist": "^6.2.108",
+    "pinia": "^2.3.1",
+    "qrcode": "^1.5.4",
+    "vue": "^3.5.42",
+    "vue-konva": "3.2.1",
+    "vue-router": "^4.5.0",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+  },
+  "devDependencies": {
+    "@types/markdown-it": "^14.1.2",
+    "@types/node": "^22.10.5",
+    "@types/papaparse": "5.3.16",
+    "@types/qrcode": "^1.5.6",
+    "@vitejs/plugin-vue": "^5.2.3",
+    "@vue/test-utils": "^2.4.6",
+    "happy-dom": "^21.0.4",
+    "jsdom": "^29.1.1",
+    "knip": "^6.41.0",
+    "terser": "^5.37.0",
+    "typescript": "~5.7.3",
+    "vite": "^6.4.4",
+    "vitest": "^4.1.5",
+    "vue-tsc": "^2.2.8"
+  },
+  "pnpm": {
+    "overrides": {
+      "brace-expansion": "5.0.11",
+      "cross-spawn@>=7.0.0 <7.1.2": "7.1.2",
+      "linkify-it@<=5.0.1": "5.0.2",
+      "lodash-es@<=4.17.23": "4.18.1",
+      "nanoid@<3.3.18": "3.3.18",
+      "postcss@<8.5.18": "8.5.18",
+      "source-map-js@<1.2.2": "1.2.2",
+      "undici": "7.30.1",
+      "ws@>=8.0.0 <8.23.0": "8.23.0"
+    }
+  },
+  "exports": {
+    ".": "./src/kite-core/index.ts",
+    "./i18n": "./src/kite-core/i18n.ts",
+    "./components": {
+      "test": "./src/kite-core/testing/components.ts",
+      "default": "./src/kite-core/components.ts"
+    },
+    "./api": "./src/kite-core/api.ts",
+    "./stores": "./src/kite-core/stores.ts",
+    "./composables": {
+      "test": "./src/kite-core/testing/composables.ts",
+      "default": "./src/kite-core/composables.ts"
+    },
+    "./util": {
+      "test": "./src/kite-core/testing/util.ts",
+      "default": "./src/kite-core/util.ts"
+    },
+    "./wire": "./src/kite-core/wire.ts",
+    "./lib": "./src/kite-core/lib.ts",
+    "./styles": {
+      "style": "./src/views/deviceHub.css",
+      "default": "./src/kite-core/styles.ts"
+    },
+    "./auth": "./src/kite-core/auth.ts",
+    "./hooks": "./src/kite-core/hooks.ts",
+    "./surface": "./src/kite-core/surface.ts"
+  }
+}

@@ -1,0 +1,171 @@
+package relay
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/lumenlanai/kite/wire"
+)
+
+func (a *App) navToolSnapshot(ctx context.Context, owner string, req wire.ConvSnapshotRequest) (wire.ConvSnapshot, string, string) {
+	s, live := a.sessions.Get(req.SessionID)
+	if live && s.EndedAt == nil {
+		if !a.sessionAccessibleTo(owner, req.SessionID) {
+			return wire.ConvSnapshot{}, "", wire.HistoryErrNotFound
+		}
+		if s.Phase == wire.PhasePreparing {
+			return wire.ConvSnapshot{}, "", wire.ConvSnapshotDeniedSessionStarting
+		}
+		if a.daemonLacksConversation(s.MachineID, s.Agent) {
+			return wire.ConvSnapshot{}, "", wire.HistoryErrUnsupported
+		}
+		waiter := newMCPConvWaiter(owner)
+		req.RequestID = uuid.NewString()
+		a.requestConversationSnapshot(s.MachineID, waiter, req)
+		timer := time.NewTimer(sessionToolConvWait)
+		defer timer.Stop()
+		select {
+		case f := <-waiter.ch:
+			if f.Type == wire.TypeConvSnapshot {
+				var snap wire.ConvSnapshot
+				if f.Decode(&snap) == nil {
+					if !snap.Support.Supported {
+						return snap, "", wire.HistoryErrUnsupported
+					}
+					return snap, "live", ""
+				}
+			}
+			if f.Type == wire.TypeConvSnapshotDenied {
+				var d wire.ConvSnapshotDenied
+				if f.Decode(&d) == nil {
+					return wire.ConvSnapshot{}, "", recordToolCode(d.Reason)
+				}
+			}
+		case <-timer.C:
+			a.dropConvWaiter(waiter)
+		case <-ctx.Done():
+			a.dropConvWaiter(waiter)
+		}
+		return wire.ConvSnapshot{}, "", wire.HistoryErrUnavailable
+	}
+	snap, code := a.recordSnapshotForTool(ctx, owner, req)
+	if code != "" {
+		return wire.ConvSnapshot{}, "", code
+	}
+	return snap, "record", ""
+}
+
+func (a *App) navToolRead(ctx context.Context, owner string, p sessionToolArgs) (any, error) {
+	if p.SubtaskID != "" {
+		return a.navToolSubtask(ctx, owner, p)
+	}
+	if p.BeforeSeq < 0 || p.AfterSeq < 0 || p.AroundSeq < 0 || (boolInt(p.BeforeSeq > 0)+boolInt(p.AfterSeq > 0)+boolInt(p.AroundSeq > 0)) > 1 {
+		return nil, fmt.Errorf("invalid_arguments")
+	}
+	limit := p.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	snap, source, code := a.navToolSnapshot(ctx, owner, wire.ConvSnapshotRequest{SessionID: p.SessionID, BeforeSeq: p.BeforeSeq, AfterSeq: p.AfterSeq, AroundSeq: p.AroundSeq, Limit: limit})
+	if code != "" {
+		return nil, fmt.Errorf("%s", code)
+	}
+	// 正文里的文件引用交给智能体时改写成可读的引用，并附上这一窗里各文件此刻在不在（对话里的文件卡）。
+	out := wire.ConversationRead{SessionID: p.SessionID, Source: source, Items: embedRefsForAgent(snap.Items), OlderSeq: snap.OlderSeq, LastSeq: snap.LastSeq}
+	s, live := a.sessions.Get(p.SessionID)
+	if source == "live" {
+		out.Support = &snap.Support
+		out.FileChecks = a.conversationFileChecks(ctx, owner, s.MachineID, s.Workspace, snap.Items)
+		return out, nil
+	}
+	out.Record = snap.Record
+	if len(conversationFilePaths(snap.Items)) > 0 {
+		machineID, root := s.MachineID, s.Workspace
+		if !live {
+			if rec, _, code := a.recordForActor(ctx, owner, p.SessionID); code == "" && rec != nil {
+				machineID, root = rec.MachineID, rec.Workspace
+			}
+		}
+		out.FileChecks = a.conversationFileChecks(ctx, owner, machineID, root, snap.Items)
+	}
+	c := a.continueCheck(ctx, owner, p.SessionID)
+	out.Continue = &c
+	return out, nil
+}
+func boolInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+func (a *App) navToolOutline(ctx context.Context, owner string, p sessionToolArgs) (any, error) {
+	if p.SinceSeq < 0 {
+		return nil, fmt.Errorf("invalid_arguments")
+	}
+	snap, _, code := a.navToolSnapshot(ctx, owner, wire.ConvSnapshotRequest{SessionID: p.SessionID, IndexOnly: true, IndexSinceSeq: p.SinceSeq})
+	if code == wire.HistoryErrUnsupported {
+		return nil, fmt.Errorf("outline_unsupported")
+	}
+	if code != "" {
+		return nil, fmt.Errorf("%s", code)
+	}
+	if !slices.Contains(snap.Support.Features, wire.ConvFeatureNavV1) || snap.Index == nil {
+		return nil, fmt.Errorf("outline_unsupported")
+	}
+	return snap.Index, nil
+}
+
+// navToolSubtask 是 read_conversation 带 subtaskId 的分支：走与网页同一条 conv.subtask.request 通道，
+// 把子任务的完整过程读给智能体。beforeSeq / limit 作用于子任务过程；与 aroundSeq / afterSeq 互斥。
+func (a *App) navToolSubtask(ctx context.Context, owner string, p sessionToolArgs) (any, error) {
+	if p.AroundSeq > 0 || p.AfterSeq > 0 || p.BeforeSeq < 0 {
+		return nil, fmt.Errorf("invalid_arguments")
+	}
+	limit := p.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	if _, live := a.sessions.Get(p.SessionID); !live || !a.sessionAccessibleTo(owner, p.SessionID) {
+		return nil, fmt.Errorf("%s", wire.HistoryErrNotFound)
+	}
+	ch := make(chan wire.ConvSubtaskProcess, 1)
+	cmd := wire.ConvSubtaskRequest{SessionID: p.SessionID, RequestID: uuid.NewString(), ActionID: p.SubtaskID, BeforeSeq: p.BeforeSeq, Limit: limit}
+	if reason := a.startConvSubtask(&convSubtaskFlight{holder: "mcp:" + owner, actor: owner, ch: ch}, cmd); reason != "" {
+		return nil, fmt.Errorf("%s", subtaskToolCode(reason))
+	}
+	timer := time.NewTimer(convEditTimeout)
+	defer timer.Stop()
+	select {
+	case reply := <-ch:
+		if !reply.OK {
+			return nil, fmt.Errorf("%s", subtaskToolCode(reply.Reason))
+		}
+		return wire.ConversationSubtaskRead{SessionID: p.SessionID, SubtaskID: p.SubtaskID, Source: "live", Items: embedRefsForAgent(reply.Items), OlderSeq: reply.OlderSeq, LastSeq: reply.LastSeq, HeadOmitted: reply.HeadOmitted}, nil
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+	return nil, fmt.Errorf("subtask_unavailable")
+}
+
+// subtaskToolCode 把子任务过程的结束码映射成工具错误码；认不出的按「暂时读不到」。
+func subtaskToolCode(reason string) string {
+	switch reason {
+	case wire.ConvSubtaskProcessNotFound:
+		return "subtask_not_found"
+	case wire.ConvSubtaskProcessOutdated:
+		return "machine_outdated"
+	case wire.ConvSubtaskProcessEnded:
+		return "session_not_running"
+	}
+	return "subtask_unavailable"
+}

@@ -1,0 +1,1182 @@
+package relay
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"go.uber.org/zap"
+
+	"github.com/lumenlanai/kite/kit/agenttext"
+	"github.com/lumenlanai/kite/kit/textx"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/wire"
+)
+
+type memberNoticeRow struct {
+	Owner, Recipient, Member, Status string
+	Event                            AgentEvent
+	// Merged 是这一行在送达前合并了几次动静（派发事件协议 v1 合并去抖）。
+	Merged int
+}
+
+// 投递退避（派发事件协议 v1）：派发者忙 / 有草稿 / 屏幕认不出时按 2s→4s→…≤30s 退避，最多 memberNoticeMaxTries 次。
+const memberNoticeMaxTries = 60
+
+var memberNoticeDebounce = 3 * time.Second
+
+type memberNoticeRetry struct {
+	tries int // 真正送不进去的次数（计入放弃）
+	waits int // 派发者忙 / 有草稿而等的次数（只影响退避，不计入放弃）
+	next  time.Time
+}
+
+// memberNoticeOpen 是还要接着送的状态；其余都是落定。
+func memberNoticeOpen(status string) bool {
+	switch status {
+	case "pending", "busy", "draft", "unknown_screen", "outdated":
+		return true
+	}
+	return false
+}
+
+type memberNoticeQueue struct {
+	routeMu    sync.Mutex // serialize reassignment with frame selection and send
+	mu         sync.Mutex
+	rows       map[string]memberNoticeRow
+	heads      map[string]uint64
+	collect    map[string]bool // owners with new member events or another page to replay
+	replay     bool            // recover events committed before a prior relay stopped
+	last       map[string]time.Time
+	pending    map[string][]memberNoticeRow
+	registered map[string]struct{} // 编号已登记，尚未发出
+	boundaries map[string]turnStartBoundary
+	states     map[string]memberNoticeState
+	retry      map[string]memberNoticeRetry
+	legacySent map[string]time.Time // 旧通道兜底送达的发出时刻（等回执用）
+	// settled / settledOrder：最近落定的批次结果（只用来回答 get_notice_refs 的 delivery），先进先出。
+	settled      map[string]string
+	settledOrder []string
+	// busySince：收件人第一次回「忙 / 有草稿」的时刻；送进去后清掉。忙着的收件人，提醒攒着不过期（HN）。
+	busySince map[string]time.Time
+	// traced：每条提醒最近一次记过的日志原因码，用来避免每秒重复刷同一行（HN）。
+	traced map[string]string
+}
+
+func newMemberNoticeQueue() *memberNoticeQueue {
+	return &memberNoticeQueue{rows: map[string]memberNoticeRow{}, heads: map[string]uint64{}, collect: map[string]bool{}, replay: true, last: map[string]time.Time{}, pending: map[string][]memberNoticeRow{}, boundaries: map[string]turnStartBoundary{}, states: map[string]memberNoticeState{}, retry: map[string]memberNoticeRetry{}, legacySent: map[string]time.Time{}}
+}
+
+// coordinatorSessionOf resolves ownership by stable lane key on every use.
+func (a *App) coordinatorSessionOf(s Session) string {
+	if s.TaskID == "" || s.TaskLane == "" || a.dossier == nil {
+		return ""
+	}
+	task, ok := a.taskOf(s.TaskID)
+	if !ok || task.DeletedAt != nil || task.codenameState() == actionStateEnded {
+		return ""
+	}
+	lane, found, err := a.dossier.GetLane(context.Background(), task.Owner, task.ID, s.TaskLane)
+	if err != nil || !found || lane.Coordinator == "" {
+		return ""
+	}
+	coord, found, err := a.dossier.GetLane(context.Background(), task.Owner, task.ID, lane.Coordinator)
+	if err != nil || !found || coord.Role != "coordinator" || coord.SessionID == "" {
+		return ""
+	}
+	target, found := a.sessions.Get(coord.SessionID)
+	if !found || target.TaskID != task.ID || target.TaskLane != coord.LaneKey || !target.Running || a.hub == nil || !a.hub.DaemonOnline(target.MachineID) {
+		return ""
+	}
+	return target.ID
+}
+
+func (a *App) memberRecipient(s Session) string {
+	if s.TaskRole == taskRoleFormer {
+		return ""
+	}
+	if coord := a.coordinatorSessionOf(s); coord != "" {
+		return coord
+	}
+	if s.TaskID != "" {
+		if task, ok := a.taskOf(s.TaskID); ok && task.MainSessionID != s.ID {
+			// 带代号的行动（牵线 J2）：主对话不在了 / 暂时不在线时，提醒不丢——挂到行动名下，新主对话起来以后改投。
+			if task.hasCodename() && task.codenameState() != actionStateEnded && task.DeletedAt == nil {
+				if _, live := a.mainLive(task); !live {
+					return holdRecipient(task.ID)
+				}
+			}
+			if task.MainSessionID != "" {
+				return task.MainSessionID
+			}
+		}
+	}
+	if s.DispatchedBySession != s.ID {
+		return s.DispatchedBySession
+	}
+	return ""
+}
+
+// memberEventRecipient 是这一条成员事件该交给谁：「待发列表停住了」只给发件会话本人，其余跟成员当下的唯一收件方。
+func (a *App) memberEventRecipient(s Session, ev AgentEvent) string {
+	if to, held := stagedHeldRecipient(ev); held {
+		return to
+	}
+	return a.memberRecipient(s)
+}
+
+func (a *App) upsertMemberNotice(ctx context.Context, row memberNoticeRow) error {
+	// 合并去抖的边界：例行事件（后台仍在跑、恢复、进展）不覆盖一条还没送出的非例行提醒——
+	// 否则「停下 / 等人」会被随后的一条例行动静顶掉、再按例行落定，派发者就永远收不到。
+	if class, _ := sessiontools.ClassifyEvent(row.Event.Kind, eventDetail(row.Event)); class == sessiontools.ClassRoutine {
+		keep, err := a.openNoticeOutranksRoutine(ctx, row)
+		if err != nil || keep {
+			return err
+		}
+	}
+	if db := a.memberPrefs.db; db != nil {
+		raw, err := json.Marshal(row.Event)
+		if err != nil {
+			return err
+		}
+		_, err = db.ExecContext(ctx, `INSERT INTO agent_member_notice_queue (owner,recipient,member,cursor_id,event_json,status,updated_at) VALUES (?,?,?,?,?,'pending',?) ON DUPLICATE KEY UPDATE merged=IF(cursor_id<VALUES(cursor_id),IF(status IN ('pending','busy','draft','unknown_screen','outdated'),merged+1,1),merged),event_json=IF(cursor_id<VALUES(cursor_id),VALUES(event_json),event_json),status=IF(cursor_id<VALUES(cursor_id),'pending',status),updated_at=IF(cursor_id<VALUES(cursor_id),VALUES(updated_at),updated_at),cursor_id=GREATEST(cursor_id,VALUES(cursor_id))`, row.Owner, row.Recipient, row.Member, row.Event.Cursor, raw, time.Now().UTC())
+		return err
+	}
+	q := a.memberQueue
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	key := row.Owner + "/" + row.Recipient + "/" + row.Member
+	if old, ok := q.rows[key]; !ok || old.Event.Cursor < row.Event.Cursor {
+		row.Merged = 1
+		if ok && memberNoticeOpen(old.Status) {
+			row.Merged = old.Merged + 1
+		}
+		row.Status = "pending"
+		q.rows[key] = row
+	}
+	return nil
+}
+
+// rerouteMemberNotice transfers a pending cursor atomically while routeMu is
+// held. A crash cannot expose both a new pending row and the old pending row.
+func (a *App) rerouteMemberNotice(ctx context.Context, row, next memberNoticeRow) error {
+	if class, _ := sessiontools.ClassifyEvent(next.Event.Kind, eventDetail(next.Event)); class == sessiontools.ClassRoutine {
+		keep, err := a.openNoticeOutranksRoutine(ctx, next)
+		if err != nil {
+			return err
+		}
+		if keep {
+			return a.markMemberNotice(ctx, row, "superseded")
+		}
+	}
+	if db := a.memberPrefs.db; db != nil {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		var existingCursor uint64
+		var existingStatus string
+		err = tx.QueryRowContext(ctx, `SELECT cursor_id,status FROM agent_member_notice_queue WHERE owner=? AND recipient=? AND member=? FOR UPDATE`, next.Owner, next.Recipient, next.Member).Scan(&existingCursor, &existingStatus)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err == nil && existingCursor > next.Event.Cursor {
+			// Do not overwrite a newer event that has yet to be delivered.
+			// Leave the old row open and try after that event is settled.
+			if existingStatus == "failed" {
+				if _, err = tx.ExecContext(ctx, `UPDATE agent_member_notice_queue SET status='pending',updated_at=? WHERE owner=? AND recipient=? AND member=? AND cursor_id=?`, time.Now().UTC(), next.Owner, next.Recipient, next.Member, existingCursor); err != nil {
+					return err
+				}
+				return tx.Commit()
+			}
+			if memberNoticeOpen(existingStatus) {
+				return nil
+			}
+			raw, err := json.Marshal(next.Event)
+			if err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE agent_member_notice_queue SET cursor_id=?,event_json=?,status='pending',merged=1,updated_at=? WHERE owner=? AND recipient=? AND member=?`, next.Event.Cursor, raw, time.Now().UTC(), next.Owner, next.Recipient, next.Member); err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE agent_member_notice_queue SET status='superseded',updated_at=? WHERE owner=? AND recipient=? AND member=? AND cursor_id=?`, time.Now().UTC(), row.Owner, row.Recipient, row.Member, row.Event.Cursor); err != nil {
+				return err
+			}
+			return tx.Commit()
+		}
+		raw, err := json.Marshal(next.Event)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO agent_member_notice_queue (owner,recipient,member,cursor_id,event_json,status,updated_at) VALUES (?,?,?,?,?,'pending',?) ON DUPLICATE KEY UPDATE merged=IF(cursor_id<VALUES(cursor_id),IF(status IN ('pending','busy','draft','unknown_screen','outdated'),merged+1,1),merged),event_json=IF(cursor_id<VALUES(cursor_id),VALUES(event_json),event_json),status=IF(cursor_id<VALUES(cursor_id),'pending',status),updated_at=IF(cursor_id<VALUES(cursor_id),VALUES(updated_at),updated_at),cursor_id=GREATEST(cursor_id,VALUES(cursor_id))`, next.Owner, next.Recipient, next.Member, next.Event.Cursor, raw, time.Now().UTC()); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE agent_member_notice_queue SET status='superseded',updated_at=? WHERE owner=? AND recipient=? AND member=? AND cursor_id=?`, time.Now().UTC(), row.Owner, row.Recipient, row.Member, row.Event.Cursor); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	q := a.memberQueue
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	oldKey := row.Owner + "/" + row.Recipient + "/" + row.Member
+	newKey := next.Owner + "/" + next.Recipient + "/" + next.Member
+	if old, ok := q.rows[newKey]; ok && old.Event.Cursor > next.Event.Cursor {
+		if old.Status == "failed" {
+			old.Status = "pending"
+			q.rows[newKey] = old
+			return nil
+		}
+		if memberNoticeOpen(old.Status) {
+			return nil
+		}
+		next.Status, next.Merged = "pending", 1
+		q.rows[newKey] = next
+	} else if !ok || old.Event.Cursor < next.Event.Cursor {
+		next.Merged = 1
+		if ok && memberNoticeOpen(old.Status) {
+			next.Merged = old.Merged + 1
+		}
+		next.Status = "pending"
+		q.rows[newKey] = next
+	}
+	if old, ok := q.rows[oldKey]; ok && old.Event.Cursor == row.Event.Cursor {
+		old.Status = "superseded"
+		q.rows[oldKey] = old
+	}
+	return nil
+}
+
+func (a *App) pendingMemberNotices(ctx context.Context) ([]memberNoticeRow, error) {
+	out := []memberNoticeRow{}
+	if db := a.memberPrefs.db; db != nil {
+		return pendingMemberNoticesSA(ctx, db)
+	}
+	q := a.memberQueue
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, row := range q.rows {
+		switch row.Status {
+		case "pending", "busy", "draft", "unknown_screen", "outdated", "failed":
+			out = append(out, row)
+		}
+	}
+	return out, nil
+}
+
+// openNoticeOutranksRoutine：同一（派发者，派出会话）是否还有一条没送出的非例行提醒（比这条新事件旧）。
+func (a *App) openNoticeOutranksRoutine(ctx context.Context, row memberNoticeRow) (bool, error) {
+	var existing memberNoticeRow
+	if db := a.memberPrefs.db; db != nil {
+		var raw []byte
+		err := db.QueryRowContext(ctx, `SELECT status, event_json FROM agent_member_notice_queue WHERE owner=? AND recipient=? AND member=?`, row.Owner, row.Recipient, row.Member).Scan(&existing.Status, &raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if json.Unmarshal(raw, &existing.Event) != nil {
+			return false, nil
+		}
+	} else {
+		q := a.memberQueue
+		q.mu.Lock()
+		old, ok := q.rows[row.Owner+"/"+row.Recipient+"/"+row.Member]
+		q.mu.Unlock()
+		if !ok {
+			return false, nil
+		}
+		existing = old
+	}
+	if !memberNoticeOpen(existing.Status) || existing.Event.Cursor >= row.Event.Cursor {
+		return false, nil
+	}
+	class, _ := sessiontools.ClassifyEvent(existing.Event.Kind, eventDetail(existing.Event))
+	return class != sessiontools.ClassRoutine, nil
+}
+
+func (a *App) markMemberNotice(ctx context.Context, row memberNoticeRow, status string) error {
+	a.hnTrace(row, "settle_"+status)
+	if db := a.memberPrefs.db; db != nil {
+		_, err := db.ExecContext(ctx, `UPDATE agent_member_notice_queue SET status=?,updated_at=? WHERE owner=? AND recipient=? AND member=? AND cursor_id=?`, status, time.Now().UTC(), row.Owner, row.Recipient, row.Member, row.Event.Cursor)
+		if err == nil {
+			a.memberQueue.noteState(row.Member, row.Event.Cursor, status)
+		}
+		return err
+	}
+	q := a.memberQueue
+	q.mu.Lock()
+	key := row.Owner + "/" + row.Recipient + "/" + row.Member
+	old, ok := q.rows[key]
+	updated := ok && old.Event.Cursor == row.Event.Cursor
+	if updated {
+		old.Status = status
+		q.rows[key] = old
+	}
+	q.mu.Unlock()
+	if updated {
+		q.noteState(row.Member, row.Event.Cursor, status)
+	}
+	return nil
+}
+
+// Rebuild queue from the authoritative log. Cursor advances only after all queue
+// writes succeed; replay after restart cannot turn delivered rows back to pending.
+func (a *App) collectMemberNotices(ctx context.Context) error {
+	q := a.memberQueue
+	q.mu.Lock()
+	owners, replay := q.collect, q.replay
+	q.collect, q.replay = make(map[string]bool), false
+	q.mu.Unlock()
+	defer func() {
+		q.mu.Lock()
+		for owner := range owners {
+			q.collect[owner] = true // retry errors, unfinished pages and unprocessed owners
+		}
+		q.mu.Unlock()
+	}()
+	if replay {
+		for _, s := range a.sessions.List() {
+			if a.memberRecipient(s) != "" {
+				if owner := a.loopOwnerOf(s); owner != "" {
+					owners[owner] = true
+				}
+			}
+		}
+	}
+	const pageSize = 200
+	for owner := range owners {
+		q.mu.Lock()
+		cursor := q.heads[owner]
+		q.mu.Unlock()
+		page, err := a.agentEvents.ListAgentEvents(ctx, owner, cursor, pageSize)
+		if err != nil {
+			return err
+		}
+		for _, ev := range page {
+			if usesMemberNoticeQueue(ev, eventDetail(ev)) {
+				if s, ok := a.sessions.Get(ev.SessionID); ok {
+					if recipient := a.memberEventRecipient(s, ev); recipient != "" {
+						if err := a.upsertMemberNotice(ctx, memberNoticeRow{Owner: owner, Recipient: recipient, Member: s.ID, Event: ev}); err != nil {
+							return err
+						}
+					}
+				}
+			}
+			q.mu.Lock()
+			q.heads[owner] = ev.Cursor
+			q.mu.Unlock()
+		}
+		if len(page) < pageSize {
+			delete(owners, owner)
+		}
+	}
+	return nil
+}
+
+func usesMemberNoticeQueue(ev AgentEvent, detail map[string]any) bool {
+	return isMemberEvent(ev.Kind) && ev.Kind != sessiontools.EventLanePushed && ev.Kind != sessiontools.EventLaneCI && detail["noticeKind"] != "ruling_return_failed"
+}
+
+func (a *App) wakeMemberNoticeCollector(owner string) {
+	q := a.memberQueue
+	if q == nil {
+		return
+	}
+	q.mu.Lock()
+	q.collect[owner] = true
+	q.mu.Unlock()
+	a.kickSA("member.notices")
+}
+
+// memberNoticeText 是送进派发者终端的提醒：标明来自云鸢、不是用户本人；只说哪个对话、出了什么事——
+// 不带派出对话的任何正文（它的回复、屏幕、菜单原文都要派发者自己去读）。正文只写结论，
+// 编号（对话、事件游标、交审…）放在返回的 Refs 里，经 get_notice_refs 取。
+func memberNoticeText(loc agenttext.Locale, rows []memberNoticeRow, names noticeNames) noticeText {
+	var updates, members []memberNoticeRow
+	for _, row := range rows {
+		if _, isUpdate := parseUpdateMember(row.Member); isUpdate {
+			updates = append(updates, row)
+		} else {
+			members = append(members, row)
+		}
+	}
+	switch {
+	case len(updates) == 0:
+		return memberSessionNoticeText(loc, members, names)
+	case len(members) == 0:
+		return updateNoticeText(loc, updates)
+	}
+	// 用户动静和成员动静之间只隔一个换行：codex 遇到空行会把整条消息丢掉。
+	return updateNoticeText(loc, updates).join(memberSessionNoticeText(loc, members, names))
+}
+
+func memberSessionNoticeText(loc agenttext.Locale, rows []memberNoticeRow, names noticeNames) noticeText {
+	lines := []string{agenttext.T(loc, "notice.member.headline", agenttext.P{
+		"prefix":   autoNoticePrefix(loc),
+		"headline": agenttext.T(loc, "notice.member.headline_text", nil),
+	})}
+	var refs []wire.NoticeRef
+	var first uint64
+	counts := map[string]int{} // 需要主持处理的动静只数数、不贴正文（HN）
+	for _, row := range rows {
+		var d map[string]any
+		_ = json.Unmarshal(row.Event.Payload, &d)
+		text := func(key string) string { v, _ := d[key].(string); return textx.SanitizeForNotify(v, 120) }
+		title := text("goal")
+		if title == "" {
+			title = text("title")
+		}
+		if title == "" {
+			title = agenttext.T(loc, "notice.member.unknown_title", nil)
+		}
+		if row.Member != "" && row.Member != row.Recipient {
+			refs = append(refs, wire.NoticeRef{Kind: wire.NoticeRefSession, ID: row.Member, Label: noticeLabel(firstNonEmptyStr(text("goal"), text("title"), names.titleOf(row.Member)))})
+		}
+		if row.Event.Kind == sessiontools.EventLanePushed || row.Event.Kind == sessiontools.EventLaneCI {
+			laneTitle := firstNonEmptyStr(text("title"), noticeLabel(names.lane(row.Owner, text("taskId"), text("laneKey"))), agenttext.T(loc, "notice.member.unknown_lane", nil))
+			stateKey := "notice.member.lane.pushed"
+			if row.Event.Kind == sessiontools.EventLanePushed {
+				counts["lane_pushed"]++
+			} else {
+				counts["lane_ci"]++
+				stateKey = "notice.member.lane.ci_ok"
+				if conclusion := text("conclusion"); conclusion != "success" && conclusion != "none" {
+					counts["lane_ci_failed"]++
+					stateKey = "notice.member.lane.ci_failed"
+				}
+			}
+			lines = append(lines, agenttext.T(loc, "notice.member.lane.line", agenttext.P{"name": laneTitle, "state": agenttext.T(loc, stateKey, nil)}))
+			if first == 0 || row.Event.Cursor < first {
+				first = row.Event.Cursor
+			}
+			continue
+		}
+		if cat := hnCategory(row.Event.Kind, d); cat != "" {
+			counts[cat]++
+			if ref, ok := hnSubmissionRef(row, text, names); ok {
+				refs = append(refs, ref)
+			}
+			if first == 0 || row.Event.Cursor < first {
+				first = row.Event.Cursor
+			}
+			continue
+		}
+		stateKey := ""
+		state := ""
+		selfReported := false
+		switch row.Event.Kind {
+		case sessiontools.EventSessionIdle:
+			stateKey = "notice.member.state.idle"
+			switch text("reason") {
+			case followupReasonBackground:
+				stateKey = "notice.member.state.idle_background"
+			case followupReasonInferred:
+				stateKey = "notice.member.state.idle_inferred"
+			}
+		case sessiontools.EventSessionEnded:
+			stateKey = "notice.member.state.ended"
+		case sessiontools.EventSessionResumed:
+			stateKey = "notice.member.state.resumed"
+		case sessiontools.EventSessionStatus:
+			selfReported = true
+			switch text("state") {
+			case sessiontools.StatusDelivered:
+				stateKey = "notice.member.state.delivered"
+			case sessiontools.StatusDone:
+				stateKey = "notice.member.state.done"
+			default:
+				stateKey = "notice.member.state.updated"
+			}
+		case sessiontools.EventSessionNotice:
+			stateKey = "notice.member.state.notice"
+			if text("reason") == stagedHeldReason {
+				state = agenttext.T(loc, "notice.member.state.staged_held", agenttext.P{"count": d["count"]})
+			}
+			if text("noticeKind") == "ruling_return_failed" {
+				state = agenttext.T(loc, "notice.member.state.ruling_return_failed", agenttext.P{"code": text("code")})
+			}
+			// 恢复时带的话送到哪一步了：这是云鸢自己发的，不是它给用户的进展，要单独说清楚。
+			if text("noticeKind") == "resume_text" {
+				state = resumeTextNoticeLine(loc, text("state"), text("code"))
+			}
+		}
+		if state == "" && stateKey != "" {
+			state = agenttext.T(loc, stateKey, nil)
+		}
+		if selfReported {
+			state += agenttext.T(loc, "notice.member.state.self_reported_suffix", nil)
+		}
+		if row.Merged > 1 {
+			state += agenttext.T(loc, "notice.member.merged_suffix", agenttext.P{"count": row.Merged})
+		}
+		lines = append(lines, agenttext.T(loc, "notice.member.line", agenttext.P{"name": title, "state": state}))
+		if first == 0 || row.Event.Cursor < first {
+			first = row.Event.Cursor
+		}
+	}
+	lines = append(lines, hnDigestLines(loc, counts)...)
+	if n := counts["lane_pushed"]; n > 0 {
+		lines = append(lines, agenttext.T(loc, "notice.member.digest_lane_pushed", agenttext.P{"count": n}))
+	}
+	if n := counts["lane_ci"]; n > 0 {
+		lines = append(lines, agenttext.T(loc, "notice.member.digest_lane_ci", agenttext.P{"count": n, "failed": counts["lane_ci_failed"]}))
+	}
+	cursor := uint64(0)
+	if first > 0 {
+		cursor = first - 1
+	}
+	refs = append(refs, wire.NoticeRef{Kind: wire.NoticeRefEventCursor, ID: strconv.FormatUint(cursor, 10)})
+	return noticeText{Body: strings.Join(lines, "\n"), Refs: mergeNoticeRefs(refs)}
+}
+
+// memberNoticeDrop 把一条不再送的提醒落定（对象不在了、过期了、关掉了）。事件本身仍可经 wait_events 拉取。
+func (a *App) memberNoticeDrop(ctx context.Context, row memberNoticeRow, status string) error {
+	return a.markMemberNotice(ctx, row, status)
+}
+
+func (a *App) dispatchMemberNotices(ctx context.Context) error {
+	a.memberQueue.routeMu.Lock()
+	defer a.memberQueue.routeMu.Unlock()
+	// A task prompt failure belongs to that request, not the global notice loop.
+	a.dispatchPendingTaskPrompts(ctx)
+	if err := a.collectMemberNotices(ctx); err != nil {
+		return err
+	}
+	rows, err := a.pendingMemberNotices(ctx)
+	if err != nil {
+		return err
+	}
+	groups := map[string][]memberNoticeRow{}
+	actionHosts := map[string]bool{}
+	// 挂在行动名下、真正留下来的行（过了过期 / 开关 / 例行等检查才算）；上限只对它们计数，最后统一裁。
+	heldKept := map[string][]memberNoticeRow{}
+	for _, row := range rows {
+		// 用户在行动概览里的动静（action.user_update）：成员位置不是会话，单独判（action_overview_service.go）。
+		if _, isUpdate := parseUpdateMember(row.Member); isUpdate {
+			if row.Status == "failed" {
+				continue
+			}
+			disposition, err := a.classifyUpdateRow(ctx, row)
+			if err != nil {
+				return err
+			}
+			switch disposition {
+			case "held":
+				heldKept[row.Recipient] = append(heldKept[row.Recipient], row)
+			case "group":
+				groups[row.Recipient] = append(groups[row.Recipient], row)
+			}
+			continue
+		}
+		externalRecipient, externalSubmission := a.credentialSubmissionRecipient(row)
+		child, ok := a.sessions.Get(row.Member)
+		if !ok && !externalSubmission {
+			if err := a.memberNoticeDrop(ctx, row, "member_gone"); err != nil {
+				return err
+			}
+			continue
+		}
+		recipient := a.memberEventRecipient(child, row.Event)
+		if externalSubmission {
+			recipient = externalRecipient
+		}
+		if row.Status == "failed" && recipient == row.Recipient {
+			continue // preserve existing failure policy unless assignment changed
+		}
+		if recipient != row.Recipient {
+			// An issued frame keeps its original recipient until its receipt or
+			// timeout. The next attempt is then routed using current ownership.
+			q := a.memberQueue
+			q.mu.Lock()
+			inFlight := false
+			for id, pending := range q.pending {
+				for _, item := range pending {
+					if item.Owner == row.Owner && item.Member == row.Member && item.Event.Cursor == row.Event.Cursor {
+						if sent := q.legacySent[id]; !sent.IsZero() && time.Since(sent) < 30*time.Second {
+							inFlight = true
+						} else {
+							delete(q.pending, id)
+							delete(q.boundaries, id)
+							delete(q.legacySent, id)
+						}
+						break
+					}
+				}
+			}
+			q.mu.Unlock()
+			if inFlight {
+				continue
+			}
+			if recipient != "" {
+				next := row
+				next.Recipient = recipient
+				if (isHoldRecipient(row.Recipient) || row.Status == "busy") && !isHoldRecipient(recipient) {
+					// An unavailable or busy former host already consumed the original delivery window.
+					next.Event.CreatedAt = time.Now().UTC()
+				}
+				if err := a.rerouteMemberNotice(ctx, row, next); err != nil {
+					return err
+				}
+			} else if err := a.markMemberNotice(ctx, row, "superseded"); err != nil {
+				return err
+			}
+			continue
+		}
+		maxAge := memberNoticeMaxAge
+		if isHoldRecipient(row.Recipient) {
+			maxAge = heldNoticeMaxAge
+		}
+		actionHost := false
+		if task, ok := a.codenameTaskOfSession(child); ok {
+			actionHost = task.MainSessionID == recipient && row.Member != recipient
+		}
+		if a.memberQueue.hnHostBusyHeld(row.Recipient) {
+			maxAge = hnBusyNoticeMaxAge // 主持一直忙着：提醒攒着，等它忙完再送，不能因为过了半小时就悄悄丢掉
+		}
+		if !(actionHost && row.Status == "busy") && !row.Event.CreatedAt.IsZero() && time.Since(row.Event.CreatedAt) > maxAge {
+			if err := a.memberNoticeDrop(ctx, row, "expired"); err != nil {
+				return err
+			}
+			continue
+		}
+		if !a.dispatchNotify.enabled(child.ID) {
+			if err := a.memberNoticeDrop(ctx, row, "disabled"); err != nil {
+				return err
+			}
+			continue
+		}
+		prefs, err := a.memberPrefs.get(ctx, row.Owner, child.TaskID)
+		if err != nil {
+			return err
+		}
+		// 例行事件（后台仍在跑、进展、恢复、已被声明覆盖的一轮结束）只入事件流，不打扰派发者。
+		class, _ := sessiontools.ClassifyEvent(row.Event.Kind, eventDetail(row.Event))
+		if class == sessiontools.ClassRoutine {
+			if err := a.markMemberNotice(ctx, row, "routine"); err != nil {
+				return err
+			}
+			continue
+		}
+		if !memberPrefsAllow(prefs, row.Event.Kind) {
+			if err := a.markMemberNotice(ctx, row, "disabled"); err != nil {
+				return err
+			}
+			continue
+		}
+		a.memberQueue.noteState(row.Member, row.Event.Cursor, "pending")
+		// 主路径：派发者有一次等待覆盖这条事件（或刚结束一次、正在续等）——事件交给等待方，不往终端里推。
+		if a.agentEventWaiters.coversMember(row.Owner, row.Recipient, row.Member, row.Event) {
+			a.hnTrace(row, "skip_waiter")
+			continue
+		}
+		// 合并去抖：不需要派发者马上处理的，等这阵动静静下来 3 秒再送，并成一条。
+		if !actionHost && class != sessiontools.ClassDispatcher && !row.Event.CreatedAt.IsZero() && time.Since(row.Event.CreatedAt) < memberNoticeDebounce {
+			a.hnTrace(row, "skip_debounce")
+			continue
+		}
+		// 没人主持的代号行动：提醒挂在行动名下等新主对话，不当作「派发者没了」丢掉；每个行动名下最多留 heldNoticeMaxRows 条，
+		// 超出的从最旧的丢（事件本身仍在事件日志里，wait_events 取得到）。
+		if isHoldRecipient(recipient) {
+			a.hnTrace(row, "held_no_host")
+			heldKept[recipient] = append(heldKept[recipient], row)
+			continue
+		}
+		if target, ok := a.sessions.Get(recipient); ok && reconcileAbsentRecoverable(target, a.sessions.now()) {
+			a.hnTrace(row, "skip_absent_recoverable")
+			continue // Preserve queued events until the inferred absence is confirmed.
+		}
+		// 派发者已结束或离线：不送、不堆积。
+		if target, ok := a.sessions.Get(recipient); !ok || !target.Running || !a.hub.DaemonOnline(target.MachineID) {
+			if err := a.memberNoticeDrop(ctx, row, "recipient_gone"); err != nil {
+				return err
+			}
+			continue
+		}
+		actionHosts[recipient] = actionHosts[recipient] || actionHost
+		groups[row.Recipient] = append(groups[row.Recipient], row)
+	}
+	for _, kept := range heldKept {
+		if over := len(kept) - heldNoticeMaxRows; over > 0 {
+			sort.SliceStable(kept, func(i, j int) bool { return kept[i].Event.Cursor < kept[j].Event.Cursor })
+			for _, row := range kept[:over] {
+				if err := a.memberNoticeDrop(ctx, row, "overflow"); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	for recipient, group := range groups {
+		target, ok := a.sessions.Get(recipient)
+		if !ok || !target.Running || !target.TUI {
+			a.hnTraceGroup(group, "skip_recipient_not_tui")
+			continue
+		}
+		owner := group[0].Owner
+		if !a.activeSessionExecutionAllowed(owner, recipient, "member.notice") || !a.allowSessionInput(owner, target.MachineID, "") {
+			a.hnTraceGroup(group, "skip_input_denied")
+			continue
+		}
+		if inputOwner, mirror := a.attaches.mirrorInputOwner(recipient); mirror && inputOwner != attachInputUser {
+			a.hnTraceGroup(group, "skip_observe_only")
+			continue
+		}
+		if !a.sessionAccessibleTo(owner, recipient) || a.loopOwnerOf(target) != owner {
+			a.hnTraceGroup(group, "skip_not_accessible")
+			continue
+		}
+		if _, allowed, err := a.sessionWorkspacePolicy(owner, target); err != nil || !allowed {
+			a.hnTraceGroup(group, "skip_workspace_policy")
+			continue
+		}
+		sort.Slice(group, func(i, j int) bool { return group[i].Event.Cursor < group[j].Event.Cursor })
+		if len(group) > 20 {
+			group = group[:20]
+		}
+		names := a.noticeNames()
+		loc := a.agentLocaleOf(recipient)
+		size, count := 0, 0
+		for _, row := range group {
+			size += len(memberNoticeText(loc, []memberNoticeRow{row}, names).Body)
+			if size > 15000 {
+				break
+			}
+			count++
+		}
+		if count == 0 {
+			continue
+		}
+		group = group[:count]
+		actionHost := actionHosts[recipient]
+		urgent := false
+		for _, row := range group {
+			// 需要派发者的、会话的显式声明、结束与严重事件不受普通间隔限制；普通间隔只节制「这一轮停下」这类。
+			class, severity := sessiontools.ClassifyEvent(row.Event.Kind, eventDetail(row.Event))
+			urgent = urgent || class == sessiontools.ClassDispatcher || row.Event.Kind == sessiontools.EventSessionEnded || row.Event.Kind == sessiontools.EventActionUserUpdate ||
+				row.Event.Kind == sessiontools.EventSessionStatus || severity == sessiontools.SeverityAlert
+		}
+		prefs, err := a.memberPrefs.get(ctx, owner, target.TaskID)
+		if err != nil {
+			return err
+		}
+		q := a.memberQueue
+		q.mu.Lock()
+		last := q.last[recipient]
+		retry := q.retry[recipient]
+		q.mu.Unlock()
+		if !actionHost && !urgent && time.Since(last) < time.Duration(prefs.IntervalSeconds)*time.Second {
+			a.hnTraceGroup(group, "skip_interval")
+			continue
+		}
+		if time.Now().Before(retry.next) {
+			a.hnTraceGroup(group, "skip_backoff")
+			continue
+		}
+		if retry.tries >= memberNoticeMaxTries {
+			for _, row := range group {
+				if err := a.markMemberNotice(ctx, row, "gave_up"); err != nil {
+					return err
+				}
+			}
+			q.mu.Lock()
+			delete(q.retry, recipient)
+			q.mu.Unlock()
+			continue
+		}
+		// Stable id for the exact coalesced batch; daemon deduplicates lost receipts.
+		// "notice:" 前缀让 relay 转发对话帧时便宜地认出这是成员提醒，去 session_notice_refs 补编号。
+		id := noticeBatchPrefix + recipient
+		for _, row := range group {
+			id += ":" + strconv.FormatUint(row.Event.Cursor, 10)
+		}
+		if !a.hub.DaemonSupportsMemberEvents(target.MachineID) || !a.hub.DaemonSupportsTermDeliver(target.MachineID) {
+			for _, row := range group {
+				if err := a.markMemberNotice(ctx, row, "outdated"); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		q.mu.Lock()
+		awaitingReceipt := false
+		for pendingID, pendingRows := range q.pending {
+			if len(pendingRows) > 0 && pendingRows[0].Recipient == recipient {
+				if sent := q.legacySent[pendingID]; !sent.IsZero() && time.Since(sent) < 30*time.Second {
+					awaitingReceipt = true
+					break
+				}
+				if pending := q.boundaries[pendingID]; pending.Generation != "" && pending.Generation == target.PhaseGeneration && target.Phase == wire.PhaseTurnRunning {
+					// Retry the same batch after a missing receipt, even if a member
+					// produced a newer event while its reminder was in flight.
+					id, group = pendingID, pendingRows
+					break
+				}
+				valid := len(pendingRows) == len(group)
+				for i := range pendingRows {
+					if i >= len(group) || pendingRows[i].Event.Cursor != group[i].Event.Cursor {
+						valid = false
+						break
+					}
+				}
+				if valid {
+					id = pendingID
+					break
+				}
+				// Receipt loss is not proof that input was rejected. Keep the issued
+				// generation valid for a late real completion; never synthesize cancellation.
+				delete(q.pending, pendingID)
+				delete(q.boundaries, pendingID)
+				delete(q.legacySent, pendingID)
+			}
+		}
+		boundary, exists := q.boundaries[id]
+		q.mu.Unlock()
+		if awaitingReceipt {
+			continue
+		}
+		if actionHost && !exists && target.Phase == wire.PhaseTurnRunning {
+			a.memberQueue.hnMarkHostBusy(recipient)
+			a.hnTraceGroup(group, "skip_turn_not_started")
+			for _, row := range group {
+				if row.Status == "pending" {
+					if err := a.markMemberNotice(ctx, row, "busy"); err != nil {
+						return err
+					}
+				}
+			}
+			continue
+		}
+		entries := make([]wire.MemberNoticeEntry, 0, len(group))
+		for _, row := range group {
+			entries = append(entries, wire.MemberNoticeEntry{ID: recipient + ":" + strconv.FormatUint(row.Event.Cursor, 10), Text: memberNoticeText(loc, []memberNoticeRow{row}, names).Body})
+		}
+		notice, entries := a.actionDigestNotice(ctx, owner, recipient, memberNoticeText(loc, group, names), entries)
+		// 先落库再发（NT I2）：编号记不下来，这一轮就不发；提醒仍在队列里，等下一轮重来。
+		// 放在登记在途批次和起新一轮之前，失败时没有任何要回滚的状态。
+		if err := a.noticeRefs.put(ctx, noticeRefRecord{Owner: owner, SessionID: recipient, NoticeID: id, Source: noticeSourceMember, Summary: noticeSummaryOf(notice.Body), Refs: notice.Refs}); err != nil {
+			a.log.Warn("relay: 成员提醒的编号没能落库，这一轮先不发", zap.String("recipient", recipient), zap.Error(err))
+			continue
+		}
+		// 普通派发的提醒可以并入当前轮。代号会话的成员提醒由主持在轮末另起一轮处理。
+		join, joinGeneration := false, ""
+		joinCurrent := func() bool {
+			if actionHost || !a.hub.DaemonSupportsTermDeliverJoin(target.MachineID) {
+				return false
+			}
+			cur, ok := a.sessions.Get(recipient)
+			if !ok || !cur.Running || cur.Phase != wire.PhaseTurnRunning || cur.PhaseGeneration == "" {
+				return false
+			}
+			join, joinGeneration = true, cur.PhaseGeneration
+			return true
+		}
+		if exists && boundary.Generation == "" && !joinCurrent() {
+			continue // 上次是并入的，这一轮已经结束：等下一遍按新一轮重发
+		}
+		if !exists {
+			var started bool
+			boundary, started = a.prepareTurnStarted(recipient)
+			if !started && joinCurrent() {
+				boundary, started = turnStartBoundary{}, true
+			}
+			if !started {
+				q.mu.Lock()
+				if q.registered == nil {
+					q.registered = map[string]struct{}{}
+				}
+				q.registered[id] = struct{}{}
+				q.mu.Unlock()
+				q.hnMarkHostBusy(recipient) // 开不了新一轮＝它这一轮还没结束：提醒攒着，不按普通过期丢
+				a.hnTraceGroup(group, "skip_turn_not_started")
+				continue
+			}
+		}
+		q.mu.Lock()
+		delete(q.registered, id)
+		q.pending[id] = group
+		q.boundaries[id] = boundary
+		if q.legacySent == nil {
+			q.legacySent = map[string]time.Time{}
+		}
+		q.legacySent[id] = time.Now()
+		q.mu.Unlock()
+		generation := boundary.Generation
+		if join {
+			generation = joinGeneration
+		}
+		frame, err := wire.NewFrame(wire.TypeMemberNotice, wire.MemberNotice{SessionID: recipient, NoticeID: id, Text: notice.Body, Entries: entries, Generation: generation,
+			Join: join, NativeQueue: join && a.hub.DaemonSupportsTermDeliverNativeQueue(target.MachineID)})
+		if err == nil && a.hub.SendToDaemon(target.MachineID, frame) {
+			a.hnTraceGroup(group, "sent")
+		} else {
+			q.mu.Lock()
+			delete(q.legacySent, id)
+			q.mu.Unlock()
+		}
+	}
+	return nil
+}
+func (a *App) noteMemberNoticeReceipt(machineID string, ev wire.MemberNoticeReceipt) {
+	a.memberQueue.routeMu.Lock()
+	defer a.memberQueue.routeMu.Unlock()
+	target, ok := a.daemonSessionForEvent(machineID, ev.SessionID, wire.TypeMemberNoticeReceipt)
+	if !ok {
+		return
+	}
+	switch ev.Status {
+	case "injected", "busy", "draft", "unknown_screen", "ended", "failed", "unconfirmed":
+	default:
+		return
+	}
+	q := a.memberQueue
+	q.mu.Lock()
+	rows := q.pending[ev.NoticeID]
+	boundary := q.boundaries[ev.NoticeID]
+	if len(rows) > 0 && rows[0].Recipient == target.ID {
+		delete(q.pending, ev.NoticeID)
+		delete(q.boundaries, ev.NoticeID)
+		delete(q.legacySent, ev.NoticeID)
+		q.noteSettledLocked(ev.NoticeID, ev.Status)
+		if ev.Status == "injected" {
+			q.last[target.ID] = time.Now()
+		}
+		q.noteAttemptLocked(target.ID, ev.Status)
+	} else {
+		rows = nil
+	}
+	q.mu.Unlock()
+	if len(rows) > 0 && (ev.Status != "injected" || ev.Generation != boundary.Generation) && boundary.Generation != "" {
+		switch ev.Status {
+		case "busy", "draft", "unknown_screen":
+			a.cancelTurnStartedWith(boundary, "relay_input_deferred", "提醒暂未送入，待会话空闲后再送")
+		default:
+			a.cancelTurnStarted(boundary)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	for _, row := range rows {
+		status := ev.Status
+		if status != "injected" {
+			if child, ok := a.sessions.Get(row.Member); ok && a.memberEventRecipient(child, row.Event) != row.Recipient {
+				status = "pending"
+			}
+		}
+		if err := a.markMemberNotice(ctx, row, status); err != nil {
+			a.log.Warn("member notice receipt persistence failed", zap.Error(err))
+		}
+	}
+	if len(rows) > 0 {
+		a.audit.Log(AuditEntry{Kind: AuditSessionPrompt, Actor: rows[0].Owner, MachineID: machineID, SessionID: target.ID, Result: ev.Status, Detail: "source=member_events"})
+		if ev.Status == "injected" {
+			a.advanceNoticeCursorFor(target, rows)
+			a.markUpdateRepliesDelivered(rows)
+		}
+	}
+}
+func (a *App) runMemberNotices(ctx context.Context) {
+	a.startSAJobs(ctx, "member.notices")
+}
+
+func (a *App) claimReadMemberNotices(c agentCredential, events []AgentEvent) {
+	caller := callerSessionOf(c)
+	if caller == "" || a.memberQueue == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	for _, ev := range events {
+		if ev.Kind == sessiontools.EventActionUserUpdate {
+			// 主持已经经 wait_events 取走了这条用户动静：队列里对应的行记为已被等待方消费，不再往终端里推第二遍。
+			if t, ok := a.taskOf(updateTaskIDOf(ev)); ok && t.MainSessionID == caller {
+				row := memberNoticeRow{Owner: c.Owner, Recipient: caller, Member: updateMemberKey(t.ID, ev.Cursor), Event: ev}
+				if err := a.upsertMemberNotice(ctx, row); err == nil {
+					_ = a.markMemberNotice(ctx, row, "waiter")
+				}
+			}
+			continue
+		}
+		if !isMemberEvent(ev.Kind) {
+			continue
+		}
+		s, ok := a.sessions.Get(ev.SessionID)
+		if !ok || a.memberEventRecipient(s, ev) != caller {
+			continue
+		}
+		row := memberNoticeRow{Owner: c.Owner, Recipient: caller, Member: s.ID, Event: ev}
+		if err := a.upsertMemberNotice(ctx, row); err != nil {
+			a.log.Warn("member event consumption pending", zap.Error(err))
+			continue
+		}
+		if err := a.markMemberNotice(ctx, row, "waiter"); err != nil {
+			a.log.Warn("member event consumption pending", zap.Error(err))
+		}
+	}
+}
+
+// noteAttemptLocked 记一次投递尝试的结果：送进去了就清零；派发者忙 / 有草稿 / 认不出屏幕就退避。
+func (q *memberNoticeQueue) noteAttemptLocked(recipient, status string) {
+	if q.retry == nil {
+		q.retry = map[string]memberNoticeRetry{}
+	}
+	q.hnNoteReceiptLocked(recipient, status)
+	switch status {
+	case "busy", "draft", "unknown_screen", "outdated":
+		r := q.retry[recipient]
+		if hnCountsTowardGiveUp(status) {
+			r.tries++
+		} else {
+			r.waits++
+		}
+		backoff := time.Duration(1<<min(r.tries+r.waits, 5)) * time.Second
+		if backoff > 30*time.Second {
+			backoff = 30 * time.Second
+		}
+		r.next = time.Now().Add(backoff)
+		q.retry[recipient] = r
+	default:
+		delete(q.retry, recipient)
+	}
+}
+
+// memberPrefsAllow：任务设置里勾掉的类型不推；设置早于某个类型出现时（例如 的 session.status），
+// 新类型按默认开启——不能因为旧设置里没有它就悄悄不送。
+func memberPrefsAllow(p memberEventPrefs, kind string) bool {
+	if kind == sessiontools.EventMemberWaitingHost {
+		return true
+	}
+	for _, k := range p.Events {
+		if k == kind {
+			return true
+		}
+	}
+	switch kind {
+	case sessiontools.EventSessionIdle, sessiontools.EventSessionWaiting, sessiontools.EventSessionStalled, sessiontools.EventSessionStalledByModel, sessiontools.EventSessionEnded, sessiontools.EventSessionResumed:
+		return false
+	}
+	return !p.explicit(kind)
+}
+
+// markMemberNoticesRead：派发者带 cursor 续等 / 续读，说明 cursor 之前送进它终端的提醒它已处理——记为已读。
+func (a *App) markMemberNoticesRead(owner, recipient string, cursor uint64) {
+	if a.memberQueue == nil || cursor == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if db := a.memberPrefs.db; db != nil {
+		rows, err := db.QueryContext(ctx, `SELECT member,cursor_id FROM agent_member_notice_queue WHERE owner=? AND recipient=? AND status='injected' AND cursor_id<=?`, owner, recipient, cursor)
+		if err != nil {
+			return
+		}
+		members := map[string]uint64{}
+		for rows.Next() {
+			var m string
+			var seen uint64
+			if rows.Scan(&m, &seen) == nil {
+				members[m] = seen
+			}
+		}
+		_ = rows.Close()
+		if len(members) == 0 {
+			return
+		}
+		if _, err := db.ExecContext(ctx, `UPDATE agent_member_notice_queue SET status='read',updated_at=? WHERE owner=? AND recipient=? AND status='injected' AND cursor_id<=?`, time.Now().UTC(), owner, recipient, cursor); err != nil {
+			return
+		}
+		for m, seen := range members {
+			a.memberQueue.noteState(m, seen, "read")
+		}
+		return
+	}
+	q := a.memberQueue
+	q.mu.Lock()
+	marked := map[string]uint64{}
+	for key, row := range q.rows {
+		if row.Owner == owner && row.Recipient == recipient && row.Status == "injected" && row.Event.Cursor <= cursor {
+			row.Status = "read"
+			q.rows[key] = row
+			marked[row.Member] = row.Event.Cursor
+		}
+	}
+	q.mu.Unlock()
+	for m, seen := range marked {
+		q.noteState(m, seen, "read")
+	}
+}
+
+// modelStopNoticeText 给派出方解释停下的原因；不向它暴露内部码。
+func modelStopNoticeText(loc agenttext.Locale, detail map[string]any) string {
+	str := func(m map[string]any, key string) string { v, _ := m[key].(string); return v }
+	auto, _ := detail["autoContinue"].(map[string]any)
+	switch str(detail, "class") {
+	case "general":
+		code := str(detail, "code")
+		name := str(detail, "title")
+		if code == wire.ModelStopCodeLogin {
+			return agenttext.T(loc, "notice.model_stop.login", agenttext.P{"name": name})
+		}
+		if code == wire.ModelStopCodeQuota {
+			if str(detail, "limit") == "rate" {
+				return agenttext.T(loc, "notice.model_stop.quota_rate", agenttext.P{"name": name})
+			}
+			if resumeAt, err := time.Parse(time.RFC3339, str(detail, "resumeAt")); err == nil {
+				return agenttext.T(loc, "notice.model_stop.quota_reset", agenttext.P{"name": name, "time": resumeAt.UTC().Format("2006-01-02 15:04 UTC")})
+			}
+		}
+		reasonKey := map[string]string{"capacity": "notice.model_stop.reason.capacity", "quota": "notice.model_stop.reason.quota", "account": "notice.model_stop.reason.account"}[code]
+		if reasonKey == "" {
+			reasonKey = "notice.model_stop.reason.unavailable"
+		}
+		return agenttext.T(loc, "notice.model_stop.general", agenttext.P{"reason": agenttext.T(loc, reasonKey, nil)})
+	case "transient":
+		if str(auto, "suppressed") == "not_confirmed" {
+			return agenttext.T(loc, "notice.model_stop.transient_unconfirmed", nil)
+		}
+		if str(auto, "state") == "scheduled" {
+			if at, err := time.Parse(time.RFC3339Nano, str(auto, "nextAt")); err == nil {
+				seconds := int(time.Until(at).Seconds())
+				if seconds < 0 {
+					seconds = 0
+				}
+				return agenttext.T(loc, "notice.model_stop.transient_scheduled", agenttext.P{"seconds": seconds})
+			}
+			return agenttext.T(loc, "notice.model_stop.transient_scheduled_soon", nil)
+		}
+		reasonKey := map[string]string{
+			"watched":        "notice.model_stop.continue_reason.watched",
+			"breaker":        "notice.model_stop.continue_reason.breaker",
+			"limit":          "notice.model_stop.continue_reason.limit",
+			"not_confirmed":  "notice.model_stop.continue_reason.not_confirmed",
+			"waiting_draft":  "notice.model_stop.continue_reason.waiting_draft",
+			"draft":          "notice.model_stop.continue_reason.draft",
+			"waiting_answer": "notice.model_stop.continue_reason.waiting_answer",
+			"waiting":        "notice.model_stop.continue_reason.waiting",
+			"unsupported":    "notice.model_stop.continue_reason.unsupported",
+			"vendor":         "notice.model_stop.continue_reason.vendor",
+		}[str(auto, "suppressed")]
+		if reasonKey == "" {
+			reasonKey = "notice.model_stop.continue_reason.unknown"
+		}
+		return agenttext.T(loc, "notice.model_stop.transient_no_continue", agenttext.P{"reason": agenttext.T(loc, reasonKey, nil)})
+	case "needs_action":
+		if str(detail, "code") == "context" {
+			return agenttext.T(loc, "notice.model_stop.context", nil)
+		}
+		return agenttext.T(loc, "notice.model_stop.needs_action", nil)
+	default:
+		summary := textx.SanitizeForNotify(str(detail, "excerpt"), 120)
+		if summary != "" {
+			return agenttext.T(loc, "notice.model_stop.unknown_excerpt", agenttext.P{"excerpt": summary})
+		}
+		return agenttext.T(loc, "notice.model_stop.unknown", nil)
+	}
+}

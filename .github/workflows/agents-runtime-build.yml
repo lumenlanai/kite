@@ -1,0 +1,143 @@
+name: agents-runtime-build
+on:
+  # 锁定记录、运行时构建工具或本工作流改动时跑；也可在自己的分支上手动触发。
+  pull_request:
+    branches: [main]
+    paths:
+      - 'lib/agents/**'
+      - 'tools/dshbundle/**'
+      - 'scripts/check-dnode-n1*'
+      - '.github/workflows/agents-runtime-build.yml'
+      - '.github/ci/runtime-bundle-shard.py'
+      - '.github/actions/keep-evidence/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: agents-runtime-build-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  runtime-lock-and-bundles:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux-x64, linux-arm64, darwin-x64, darwin-arm64, win-x64]
+    env:
+      N1_PLATFORM: ${{ matrix.platform }}
+      N1_JOB_TOTAL: ${{ strategy.job-total }}
+      GOWORK: "off"
+      PYTHONPATH: .
+    steps:
+      - name: Prepare job scratch
+        run: echo "N1_WORK=$RUNNER_TEMP/dnode-n1-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          # 取完整提交历史，供后续比较基线与当前提交。
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - name: Revision and engines gates
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || 'refs/heads/main' }}
+          # 门脚本单独读取基线提交，私有仓使用只读工作流令牌。
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 tools/dshbundle/runtime.py revision --base "$BASE_SHA"
+          python3 tools/dshbundle/runtime.py engines
+      - name: Required tests and zero Skip
+        run: |
+          mkdir -p "$N1_WORK"
+          N1_RESULTS="$N1_WORK/go-tests.json" bash scripts/check-dnode-n1.sh
+      - name: Verify signed official Node inputs against embedded metadata
+        run: |
+          mkdir -p "$N1_WORK"
+          cp lib/agents/dsh.json "$N1_WORK/generated-lock.json"
+          python3 tools/dshbundle/runtime.py node --lock "$N1_WORK/generated-lock.json" --work "$N1_WORK/node" --write
+          node_version=$(python3 -c 'import json; print(json.load(open("lib/agents/dsh.json"))["node"]["version"])')
+          tar -xzf "$N1_WORK/node/node-v${node_version}-linux-x64.tar.gz" -C "$N1_WORK/node"
+          echo "N1_NODE_ROOT=$N1_WORK/node/node-v${node_version}-linux-x64" >> "$GITHUB_ENV"
+      - name: Build twice, compare metadata and every archive byte
+        run: |
+          python3 .github/ci/runtime-bundle-shard.py --platform "$N1_PLATFORM" --job-total "$N1_JOB_TOTAL" --lock "$N1_WORK/generated-lock.json" --write --work "$N1_WORK/first" --node-root "$N1_NODE_ROOT" --cache "$N1_WORK/cache"
+          python3 .github/ci/runtime-bundle-shard.py --platform "$N1_PLATFORM" --job-total "$N1_JOB_TOTAL" --lock "$N1_WORK/generated-lock.json" --work "$N1_WORK/second" --node-root "$N1_NODE_ROOT" --cache "$N1_WORK/cache"
+          diff -r "$N1_WORK/first/assets" "$N1_WORK/second/assets"
+          diff "$N1_WORK/first/bundle-metadata.json" "$N1_WORK/second/bundle-metadata.json"
+          sha256sum "$N1_WORK/first/assets/"* | tee "$N1_WORK/bundle-sha256.txt"
+          git rev-parse HEAD | tee "$N1_WORK/source-sha.txt"
+          echo "run=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT" | tee "$N1_WORK/run.txt"
+      - name: Generate content-addressed package indexes
+        run: |
+          set -euo pipefail
+          name=$(jq -er --arg platform "$N1_PLATFORM" '.bundle.platforms[$platform].file' "$N1_WORK/generated-lock.json")
+          python3 -I tools/dshbundle/runtime.py index --bundle "$N1_WORK/first/assets/$name" --platform "$N1_PLATFORM" --out "$N1_WORK/index/$N1_PLATFORM" --lock "$N1_WORK/generated-lock.json" --write
+          cp "$N1_WORK/index/$N1_PLATFORM/"*.index.json "$N1_WORK/first/assets/"
+      - name: Measure the real locked upgrade when dshbundle changes
+        if: matrix.platform == 'linux-x64'
+        env:
+          MEASURE_BASE: ${{ github.event.pull_request.base.sha || 'origin/main' }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$(git diff --name-only "$MEASURE_BASE" HEAD -- tools/dshbundle/)" ]]; then
+            exit 0
+          fi
+          python3 -I tools/dshbundle/runtime.py measure --from-lock lib/agents/dsh.package-lock.json --to-lock tools/dshbundle/testdata/dsh-0.2.1-rc.3.package-lock.json --platform linux-x64 --bundles-dir "$N1_WORK/first/assets" --out "$N1_WORK/measure.json"
+          jq -r '"依赖库升级：下载 \(.downloadBytes) 字节 / 整包 \(.bundleBytes) 字节，占比 \(.ratio)，复用对象 \(.reusedObjects)/\(.objects)"' "$N1_WORK/measure.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: Assert embedded lock and preserve complete evidence in logs
+        run: |
+          cmp lib/agents/dsh.json "$N1_WORK/generated-lock.json"
+          cat "$N1_WORK/generated-lock.json" "$N1_WORK/source-sha.txt" "$N1_WORK/run.txt"
+          sha256sum "$N1_WORK/first/assets/"dsh-*.tar.gz "$N1_WORK/first/assets/"*.index.json
+          sha256sum "$N1_WORK/second/assets/"*
+      - name: Log lock metadata for review and exact replay
+        uses: ./.github/actions/keep-evidence
+        continue-on-error: true # Evidence is supplementary to the checks above.
+        with:
+          name: agent-runtime-metadata-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.platform }}
+          path: |
+            ${{ env.N1_WORK }}/generated-lock.json
+            ${{ env.N1_WORK }}/first/bundle-metadata.json
+            ${{ env.N1_WORK }}/node/node-metadata.json
+            ${{ env.N1_WORK }}/bundle-sha256.txt
+            ${{ env.N1_WORK }}/source-sha.txt
+            ${{ env.N1_WORK }}/run.txt
+          if-no-files-found: error
+      - name: Log checksums for runtime inputs
+        uses: ./.github/actions/keep-evidence
+        continue-on-error: true # Evidence is supplementary to the checks above.
+        with:
+          name: agent-runtime-assets-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.platform }}
+          path: |
+            ${{ env.N1_WORK }}/first/assets/dsh-*.tar.gz
+            ${{ env.N1_WORK }}/first/assets/*.index.json
+            ${{ env.N1_WORK }}/index/**
+            ${{ env.N1_WORK }}/first/bundle-metadata.json
+            ${{ env.N1_WORK }}/node/node-v*.tar.gz
+            ${{ env.N1_WORK }}/node/node-v*.zip
+            ${{ env.N1_WORK }}/node/node-metadata.json
+            ${{ env.N1_WORK }}/bundle-sha256.txt
+            ${{ env.N1_WORK }}/source-sha.txt
+            ${{ env.N1_WORK }}/run.txt
+            ${{ env.N1_WORK }}/generated-lock.json
+          if-no-files-found: error
+      - name: Log test evidence
+        if: always()
+        uses: ./.github/actions/keep-evidence
+        continue-on-error: true # Evidence is supplementary to the checks above.
+        with:
+          name: agent-runtime-evidence-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.platform }}
+          path: |
+            ${{ env.N1_WORK }}/go-tests.json
+            ${{ env.N1_WORK }}/measure.json
+          if-no-files-found: error
+      - name: Remove job scratch
+        if: always()
+        run: rm -rf "$N1_WORK"

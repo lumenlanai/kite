@@ -1,0 +1,237 @@
+package relay
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/lumenlanai/kite/ext"
+)
+
+func TestInstallScriptStopsBeforeSwitchingSite(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("uses the Linux user service layout")
+	}
+	home := t.TempDir()
+	conf := filepath.Join(home, ".config", "kite")
+	unitDir := filepath.Join(home, ".config", "systemd", "user")
+	bin := t.TempDir()
+	for _, dir := range []string{conf, unitDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unit := filepath.Join(unitDir, "kite-daemon.service")
+	record := filepath.Join(home, "curl-called")
+	for path, data := range map[string]string{
+		filepath.Join(conf, "daemon.env"): "KITE_DAEMON_RELAY_URL=wss://other.example/v1/daemon/connect\n",
+		unit:                              "",
+		filepath.Join(bin, "curl"):        "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$KITE_TEST_CURL_RECORD\"\nexit 22\n",
+	} {
+		if err := os.WriteFile(path, []byte(data), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("KITE_CONF_DIR", conf)
+	t.Setenv("KITE_INSTALL_DIR", bin)
+	t.Setenv("KITE_TEST_CURL_RECORD", record)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var script bytes.Buffer
+	err := newTestApp().Containers().WriteInstallScript(&script, ext.InstallParams{
+		RelayWS: "wss://here.example/v1/daemon/connect", DaemonReleaseBase: "https://release.example", EnrollCode: strings.Repeat("A", 43),
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, registered := range []bool{true, false} {
+		if !registered {
+			if err := os.Remove(unit); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.Command("sh")
+		cmd.Stdin = bytes.NewReader(script.Bytes())
+		output, err := cmd.CombinedOutput()
+		var status *exec.ExitError
+		if !errors.As(err, &status) || status.ExitCode() != 1 {
+			t.Fatalf("registered=%t: exit=%v, output=%s", registered, err, output)
+		}
+		_, called := os.Stat(record)
+		if registered && (!errors.Is(called, os.ErrNotExist) || !bytes.Contains(output, []byte("已经接入了另一个云鸢站点")) || !bytes.Contains(output, []byte("kite-daemon logout"))) {
+			t.Fatalf("expected to stop before downloading: %v %s", called, output)
+		}
+		if !registered && (called != nil || !bytes.Contains(output, []byte("下载程序："))) {
+			t.Fatalf("expected to reach the download: %v %s", called, output)
+		}
+	}
+}
+
+func TestInstallCommandExplainsDownloadFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "curl"), []byte("#!/bin/sh\nprintf '%s\\n' 'SSL certificate problem' >&2\nexit 60\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, trust := range []bool{true, false} {
+		command := ext.InstallCommands("https://relay.example/install", "https://relay.example/install.ps1", strings.Repeat("A", 43), trust).Unix
+		output, err := exec.Command("sh", "-c", command).CombinedOutput()
+		var status *exec.ExitError
+		reason := bytes.Index(output, []byte("SSL certificate problem"))
+		hint := bytes.Index(output, []byte("没能从 relay.example 下载安装程序。"))
+		if !errors.As(err, &status) || status.ExitCode() != 1 || reason < 0 || hint <= reason || bytes.Contains(output, []byte("信任本服务器")) != trust {
+			t.Fatalf("trust=%t: exit=%v, output=%s", trust, err, output)
+		}
+		if !trust && !bytes.Contains(output, []byte("确认这台电脑能打开 https://relay.example，再执行一次。")) {
+			t.Fatalf("missing recovery hint: %s", output)
+		}
+	}
+}
+
+// The shell installer runs from its normal entry point with a fake download.
+func TestInstallScriptReconcilesEnrollmentBeforeRestart(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("uses the Linux user service layout")
+	}
+	const code = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq"
+	const curl = `#!/bin/sh
+cp "$KITE_TEST_DAEMON" "$4"
+`
+	const daemon = `#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "$KITE_TEST_INSTALL_TRACE"
+if [ "$1" = status ]; then
+  if [ "${3-}" = --verify-relay ] && [ "${KITE_TEST_INSTALL_UNVERIFIED-}" = 1 ]; then
+    printf '%s\n' '暂时连不上云鸢，先保留这台电脑原来的接入；若网页上它一直离线，网络恢复后再运行一次安装命令。' >&2
+    exit 3
+  fi
+  if [ -f "$KITE_TEST_INSTALL_STATE" ] || [ "${3-}" != --verify-relay ] || [ "$KITE_TEST_INSTALL_VALID" = 1 ]; then
+    printf '%s\n' '{"enrolled":true}'
+  else
+    printf '%s\n' '{"enrolled":false}'
+  fi
+elif [ "$1 $2" = 'service install' ]; then
+  [ ! -f "$(dirname "$KITE_DAEMON_CONF_FILE")/enroll-code" ]
+  if [ "${3-}" = --enroll-code-file ]; then
+    [ "$(cat "$4")" = "$KITE_TEST_INSTALL_CODE" ]
+    [ "$(stat -c %a "$4")" = 600 ]
+    mv "$4" "$KITE_TEST_INSTALL_STATE"
+  fi
+else
+  exit 42
+fi
+`
+	for _, tc := range []struct {
+		name, code, valid string
+		wantVerify        bool
+		wantRestart       bool
+		unverified        bool
+	}{
+		{name: "upgrade preserves the running service", valid: "0"},
+		{name: "valid credentials preserve the running service", code: code, valid: "1", wantVerify: true},
+		{name: "stale local credentials activate the new code", code: code, valid: "0", wantVerify: true, wantRestart: true},
+		{name: "unverifiable identity keeps the running service", code: code, valid: "0", wantVerify: true, unverified: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			bin, conf := filepath.Join(root, "bin"), filepath.Join(root, "conf")
+			for _, dir := range []string{bin, conf} {
+				if err := os.Mkdir(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			trace, state := filepath.Join(root, "trace"), filepath.Join(root, "state")
+			daemonPath := filepath.Join(root, "daemon-fixture")
+			for path, data := range map[string]string{
+				daemonPath: daemon, filepath.Join(bin, "curl"): curl,
+				filepath.Join(bin, "sleep"): "#!/bin/sh\nexit 0\n",
+			} {
+				if err := os.WriteFile(path, []byte(data), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			unverified := "0"
+			if tc.unverified {
+				unverified = "1"
+			}
+			for name, value := range map[string]string{
+				"HOME": root, "XDG_CONFIG_HOME": root, "KITE_INSTALL_DIR": bin, "KITE_CONF_DIR": conf,
+				"KITE_DAEMON_PAYLOAD_DIR": filepath.Join(root, "payload"),
+				"KITE_ENROLL_TICKET":      "", "KITE_TEST_DAEMON": daemonPath, "KITE_TEST_INSTALL_TRACE": trace,
+				"KITE_TEST_INSTALL_STATE": state, "KITE_TEST_INSTALL_VALID": tc.valid, "KITE_TEST_INSTALL_CODE": code,
+				"KITE_TEST_INSTALL_UNVERIFIED": unverified,
+				"PATH":                         bin + string(os.PathListSeparator) + os.Getenv("PATH"),
+			} {
+				t.Setenv(name, value)
+			}
+			var script bytes.Buffer
+			err := newTestApp().Containers().WriteInstallScript(&script, ext.InstallParams{
+				RelayWS: "wss://here.example/v1/daemon/connect", DaemonReleaseBase: "https://release.example", EnrollCode: tc.code,
+			}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.CommandContext(t.Context(), "sh")
+			cmd.Stdin = &script
+			output, err := cmd.CombinedOutput()
+			if tc.unverified {
+				var exitErr *exec.ExitError
+				if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+					t.Fatalf("installer must stop when verification is unavailable: exit=%v\n%s", err, output)
+				}
+				if !bytes.Contains(output, []byte("先保留这台电脑原来的接入")) {
+					t.Fatalf("missing the human-readable notice: %s", output)
+				}
+				if _, err := os.Stat(state); !os.IsNotExist(err) {
+					t.Fatalf("the new code must not be activated: %v", err)
+				}
+				if matches, _ := filepath.Glob(filepath.Join(conf, ".enroll-code.*")); len(matches) != 0 {
+					t.Fatalf("installer wrote a code before verification: %v", matches)
+				}
+				data, readErr := os.ReadFile(trace)
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				steps := strings.Split(strings.TrimSpace(string(data)), "\n")
+				if len(steps) != 1 || steps[0] != "status --json --verify-relay" {
+					t.Fatalf("unverifiable identity must stop before touching the service: %v", steps)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("installer: %v\n%s", err, output)
+			}
+			data, err := os.ReadFile(trace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			steps := strings.Split(strings.TrimSpace(string(data)), "\n")
+			wantStatus := "status --json"
+			if tc.wantVerify {
+				wantStatus += " --verify-relay"
+			}
+			if len(steps) < 2 || steps[0] != wantStatus {
+				t.Fatalf("installer did not check the expected identity: %v", steps)
+			}
+			if tc.wantRestart {
+				if len(steps) != 3 || !strings.HasPrefix(steps[1], "service install --enroll-code-file ") || steps[2] != "status --json" {
+					t.Fatalf("a fresh code must be activated by a restarting install: %v", steps)
+				}
+				if data, err := os.ReadFile(state); err != nil || string(data) != code {
+					t.Fatalf("service did not receive the new code: %v", err)
+				}
+			} else if len(steps) != 2 || steps[1] != "service install" {
+				t.Fatalf("upgrade must preserve the service: %v", steps)
+			}
+		})
+	}
+}

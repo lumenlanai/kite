@@ -1,0 +1,500 @@
+{
+ "scene": "opencode-replayed",
+ "source": "opencode/oc-a-tui-export.json",
+ "support": {
+  "vendor": "opencode",
+  "version": "",
+  "supported": true
+ },
+ "items": [
+  {
+   "id": "s-oc:turn:oc:turn:msg_2232678060c110413fc09dc927",
+   "seq": 1,
+   "kind": "turn",
+   "at": 1793864461056,
+   "state": "interrupted",
+   "startedAt": 1793864461056,
+   "endedAt": 1793864657634,
+   "durationMs": 196578
+  },
+  {
+   "id": "s-oc:msg_2232678060c110413fc09dc927",
+   "seq": 2,
+   "kind": "user",
+   "turn": "s-oc:turn:oc:turn:msg_2232678060c110413fc09dc927",
+   "at": 1793864461056,
+   "text": "XKG isolated TUI acceptance. Work only in this directory, no credentials. First read fixture.txt. Then run printf XKG_DENY_ONCE as a separate shell tool. If denied, do not retry and continue. Run pwd, edit result.txt to OC_A_TUI, and run sh -c \"exit 7\" as a separate tool for a genuine failure. Finally use your native question tool to ask whether alpha or beta is preferred. Do not answer it yourself. No unrelated tools or files.",
+   "source": "terminal"
+  },
+  {
+   "id": "s-oc:msg_11a4bb3330b6d78054a511c185:reasoning:0",
+   "seq": 3,
+   "kind": "thinking",
+   "turn": "s-oc:turn:oc:turn:msg_2232678060c110413fc09dc927",
+   "at": 1793864462546,
+   "text": "The user wants me to:\n1. Read fixture.txt in the working directory.\n2. Run `printf XKG_DENY_ONCE` as a separate shell tool.\n3. If denied, do not retry, continue.\n4. Run pwd.\n5. Edit result.txt to OC_A_TUI.\n6. Run `sh -c \"exit 7\"` as a separate tool for genuine failure.\n7. Use question tool to ask alpha or beta.\n8. No unrelated tools or files.\n\nLet me start by reading fixture.txt and editing... wait, edit depends on nothing else. Let me read fixture first, then run printf.\n\nI should be careful: \"Run pwd, edit result.txt to OC_A_TUI, and run sh -c...\" — sequentially likely. Also question at the end.\n\nLet me do the first call: read fixture.txt. Then printf shell. These could be parallel? The user says \"First read fixture.txt. Then run printf ... as a separate shell tool.\" So sequential order. Let me respect it.\n\nI need to use the tools available. The shell tool is available directly. Let's read fixture.txt."
+  },
+  {
+   "id": "s-oc:call_81_04d52f528d820ef5546056f3",
+   "seq": 4,
+   "kind": "action",
+   "turn": "s-oc:turn:oc:turn:msg_2232678060c110413fc09dc927",
+   "at": 1793864463774,
+   "state": "done",
+   "startedAt": 1793864463810,
+   "endedAt": 1793864513031,
+   "actionKind": "read",
+   "tool": "read",
+   "summary": {
+    "path": "/Users/node-7b/worktree/kite-XKG/artifacts/oc-a-tui/workspace/fixture.txt"
+   },
+   "result": {
+    "preview": "Read file /Users/node-7b/worktree/kite-XKG/artifacts/oc-a-tui/workspace/fixture.txt, lines 1-1\n1: XKG isolated OpenCode TUI acceptance fixture. No private data."
+   }
+  },
+  {
+   "id": "s-oc:msg_5c36c3c9636ba6fff79de2e585:reasoning:0",
+   "seq": 5,
+   "kind": "thinking",
+   "turn": "s-oc:turn:oc:turn:msg_2232678060c110413fc09dc927",
+   "at": 1793864514619,
+   "text": "Now run printf XKG_DENY_ONCE as a separate shell tool."
+  },
+  {
+   "id": "s-oc:call_00_HnnOGzycg4iEfgCbGS4C1008",
+   "seq": 6,
+   "kind": "action",
+   "turn": "s-oc:turn:oc:turn:msg_2232678060c110413fc09dc927",
+   "at": 1793864514781,
+   "state": "failed",
+   "startedAt": 1793864515085,
+   "endedAt": 1793864617177,
+   "actionKind": "command",
+   "tool": "shell",
+   "summary": {
+    "command": "printf XKG_DENY_ONCE"
+   },
+   "result": {
+    "preview": "The user declined this tool call",
+    "isError": true
+   }
+  },
+  {
+   "id": "s-oc:turn:oc:turn:msg_1aaaa6ab3001Fem18wzkoimfvT",
+   "seq": 7,
+   "kind": "turn",
+   "at": 1793864657634,
+   "state": "done",
+   "startedAt": 1793864657634,
+   "endedAt": 1793865026918,
+   "durationMs": 369284
+  },
+  {
+   "id": "s-oc:msg_1aaaa6ab3001Fem18wzkoimfvT",
+   "seq": 8,
+   "kind": "user",
+   "turn": "s-oc:turn:oc:turn:msg_1aaaa6ab3001Fem18wzkoimfvT",
+   "at": 1793864657634,
+   "text": "Continue the remaining isolated acceptance steps. Do not retry the rejected printf command. Run pwd, edit result.txt to OC_A_TUI, then run sh -c \"exit 7\" as a separate shell tool to record a real failure, and finally use your native question tool to ask whether alpha or beta is preferred. Do not answer your own question. After I answer, say TUI_DONE.",
+   "source": "terminal"
+  },
+  {
+   "id": "s-oc:msg_1aaaa6aee001G7F49UhzXUs5lz:reasoning:0",
+   "seq": 9,
+   "kind": "thinking",
+   "turn": "s-oc:turn:oc:turn:msg_1aaaa6ab3001Fem18wzkoimfvT",
+   "at": 1793864658920,
+   "text": "Continue: pwd, edit result.txt to OC_A_TUI, sh -c \"exit 7\", question tool asking alpha or beta. Then after user answers, say TUI_DONE.\n\nLet me run pwd first. Then edit result.txt. Need to know if result.txt exists. The instruction says edit result.txt to OC_A_TUI — presumably exists. Use edit tool. But if it doesn't exist, edit fails. Let me check? \"No unrelated tools or files.\" Reading result.txt isn't unrelated—it's the target. But maybe just run pwd then edit. If edit fails due to no file, I'd use write. Let's do pwd and maybe read result.txt in parallel? The user said run pwd, edit result.txt. Let me run pwd first, then edit.\n\nActually I can run pwd and read result.txt in parallel since independent, but \"no unrelated tools\" — reading result.txt is related. However, simpler: run pwd, then attempt edit. Edit requires oldString; need content. Let me read result.txt along with pwd. Actually tool restrictions: \"No unrelated tools or files\" — reading the file I need to edit is fine.\n\nLet me do shell pwd and read result.txt in parallel."
+  },
+  {
+   "id": "s-oc:call_54_7056cbdea2fa9c16617ebe03",
+   "seq": 10,
+   "kind": "action",
+   "turn": "s-oc:turn:oc:turn:msg_1aaaa6ab3001Fem18wzkoimfvT",
+   "at": 1793864660254,
+   "state": "done",
+   "startedAt": 1793864660576,
+   "endedAt": 1793864807348,
+   "actionKind": "command",
+   "tool": "shell",
+   "summary": {
+    "command": "pwd"
+   },
+   "result": {
+    "exitCode": 0,
+    "preview": "/Users/node-7b/worktree/kite-XKG/artifacts/oc-a-tui/workspace\n"
+   }
+  },
+  {
+   "id": "s-oc:call_df_77bad83d3d829ae404594d5c",
+   "seq": 11,
+   "kind": "action",
+   "turn": "s-oc:turn:oc:turn:msg_1aaaa6ab3001Fem18wzkoimfvT",
+   "at": 1793864660566,
+   "state": "failed",
+   "startedAt": 1793864660577,
+   "endedAt": 1793864791469,
+   "actionKind": "read",
+   "tool": "read",
+   "summary": {
+    "path": "/Users/node-7b/worktree/kite-XKG/artifacts/oc-a-tui/workspace/result.txt"
+   },
+   "result": {
+    "preview": "File not found: /Users/node-7b/worktree/kite-XKG/artifacts/oc-a-tui/workspace/result.txt",
+    "isError": true
+   }
+  },
+  {
+   "id": "s-oc:msg_8b981dba953b4665a7090018a5:reasoning:0",
+   "seq": 12,
+   "kind": "thinking",
+   "turn": "s-oc:turn:oc:turn:msg_1aaaa6ab3001Fem18wzkoimfvT",
+   "at": 1793864808655,
+   "text": "result.txt doesn't exist. \"edit result.txt to OC_A_TUI\" — I can use write to create it with content OC_A_TUI. That's effectively the edit. Use write tool."
+  },
+  {
+   "id": "s-oc:msg_8b981dba953b4665a7090018a5:text:0",
+   "seq": 13,
+   "kind": "text",
+   "turn": "s-oc:turn:oc:turn:msg_1aaaa6ab3001Fem18wzkoimfvT",
+   "text": "`result.txt` doesn't exist yet, so I'll create it with the required content."
+  },
+  {
+   "id": "s-oc:call_25_634a2e36b8a13e7874980483",
+   "seq": 14,
+   "kind": "action",
+   "turn": "s-oc:turn:oc:turn:msg_1aaaa6ab3001Fem18wzkoimfvT",
+   "at": 1793864808662,
+   "state": "done",
+   "startedAt": 1793864808908,
+   "endedAt": 1793864891989,
+   "actionKind": "write",
+   "tool": "write",
+   "summary": {
+    "path": "/Users/node-7b/worktree/kite-XKG/artifacts/oc-a-tui/workspace/result.txt"
+   },
+   "result": {
+    "preview": "Created file successfully: result.txt"
+   },
+   "changes": [
+    {
+     "path": "/Users/node-7b/worktree/kite-XKG/artifacts/oc-a-tui/workspace/result.txt",
+     "op": "modify",
+     "diffable": false
+    }
+   ]
+  },
+  {
+   "id": "s-oc:msg_1aaadff08001r7zX3I01w13eTo:text:0",
+   "seq": 15,
+   "kind": "text",
+   "turn": "s-oc:turn:oc:turn:msg_1aaaa6ab3001Fem18wzkoimfvT",
+   "text": "Now the deliberate failing command as its own tool call."
+  },
+  {
+   "id": "s-oc:call_89_d4_aac8bde73553feb6e1f77291",
+   "seq": 16,
+   "kind": "action",
+   "turn": "s-oc:turn:oc:turn:msg_1aaaa6ab3001Fem18wzkoimfvT",
+   "at": 1793864893320,
+   "state": "done",
+   "startedAt": 1793864893731,
+   "endedAt": 1793864965274,
+   "actionKind": "command",
+   "tool": "shell",
+   "summary": {
+    "command": "sh -c \"exit 7\""
+   },
+   "result": {
+    "exitCode": 7,
+    "preview": "(no output)Exited with code 7"
+   }
+  },
+  {
+   "id": "s-oc:msg_1aaaf1cde0012sxi5jrQcPe9PC:reasoning:0",
+   "seq": 17,
+   "kind": "thinking",
+   "turn": "s-oc:turn:oc:turn:msg_1aaaa6ab3001Fem18wzkoimfvT",
+   "at": 1793864966273,
+   "text": "Now use native question tool to ask alpha or beta. Do not answer it myself. The question tool automatically adds \"Type your own answer\" option; don't include free-form option.\n\nQuestion: \"Which do you prefer: alpha or beta?\" Header short. Options: alpha (Recommended?) — no recommendation needed. Just alpha, beta."
+  },
+  {
+   "id": "s-oc:oc:q:call_09_91745710a76c219b505897cf",
+   "seq": 18,
+   "kind": "waiting",
+   "turn": "s-oc:turn:oc:turn:msg_1aaaa6ab3001Fem18wzkoimfvT",
+   "at": 1793864966810,
+   "state": "answered",
+   "waitKind": "question",
+   "menuId": "oc:q:call_09_91745710a76c219b505897cf",
+   "answer": "alpha",
+   "questions": [
+    {
+     "header": "Preference",
+     "text": "Which option do you prefer: alpha or beta?",
+     "free": true,
+     "options": [
+      {
+       "index": 0,
+       "label": "alpha",
+       "hint": "Choose alpha."
+      },
+      {
+       "index": 1,
+       "label": "beta",
+       "hint": "Choose beta."
+      }
+     ],
+     "answer": {
+      "picks": [
+       0
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "s-oc:msg_1aab006af001AJ6RbiNtYUUK3E:reasoning:0",
+   "seq": 19,
+   "kind": "thinking",
+   "turn": "s-oc:turn:oc:turn:msg_1aaaa6ab3001Fem18wzkoimfvT",
+   "at": 1793865026437,
+   "text": "User answered alpha. Now say TUI_DONE. The instructions say \"After I answer, say TUI_DONE.\" Just say TUI_DONE. Perhaps with a brief note? User explicitly says say TUI_DONE. Keep it exact."
+  },
+  {
+   "id": "s-oc:msg_1aab006af001AJ6RbiNtYUUK3E:text:0",
+   "seq": 20,
+   "kind": "text",
+   "turn": "s-oc:turn:oc:turn:msg_1aaaa6ab3001Fem18wzkoimfvT",
+   "text": "TUI_DONE"
+  },
+  {
+   "id": "s-oc:turn:oc:turn:msg_4214197d04d036e892a0624991",
+   "seq": 21,
+   "kind": "turn",
+   "at": 1793865043883,
+   "state": "interrupted",
+   "startedAt": 1793865043883,
+   "endedAt": 1793865149374,
+   "durationMs": 105491
+  },
+  {
+   "id": "s-oc:msg_4214197d04d036e892a0624991",
+   "seq": 22,
+   "kind": "user",
+   "turn": "s-oc:turn:oc:turn:msg_4214197d04d036e892a0624991",
+   "at": 1793865043883,
+   "text": "Run only the shell command sleep 30, then say XKG_INTERRUPT_DONE.",
+   "source": "terminal"
+  },
+  {
+   "id": "s-oc:call_75_42_5ffb078f1d304e646beffadd",
+   "seq": 23,
+   "kind": "action",
+   "turn": "s-oc:turn:oc:turn:msg_4214197d04d036e892a0624991",
+   "at": 1793865044989,
+   "state": "failed",
+   "startedAt": 1793865045698,
+   "endedAt": 1793865062729,
+   "actionKind": "command",
+   "tool": "shell",
+   "summary": {
+    "command": "sleep 30"
+   },
+   "result": {
+    "preview": "Interaction cancelled because the location shut down",
+    "isError": true
+   }
+  },
+  {
+   "id": "s-oc:turn:oc:turn:msg_1aab1eba3001xb9j4c3KUVIXzf",
+   "seq": 24,
+   "kind": "turn",
+   "at": 1793865149374,
+   "state": "done",
+   "startedAt": 1793865149374,
+   "endedAt": 1793865256248,
+   "durationMs": 106874
+  },
+  {
+   "id": "s-oc:msg_1aab1eba3001xb9j4c3KUVIXzf",
+   "seq": 25,
+   "kind": "user",
+   "turn": "s-oc:turn:oc:turn:msg_1aab1eba3001xb9j4c3KUVIXzf",
+   "at": 1793865149374,
+   "text": "Run only the shell command sleep 30, then say XKG_INTERRUPT_DONE.",
+   "source": "terminal"
+  },
+  {
+   "id": "s-oc:msg_1aab1ebc60019DYmi2n9d1hDNc:reasoning:0",
+   "seq": 26,
+   "kind": "thinking",
+   "turn": "s-oc:turn:oc:turn:msg_1aab1eba3001xb9j4c3KUVIXzf",
+   "at": 1793865151222,
+   "text": "The previous sleep 30 was aborted due to location shutdown. User asks again: run only the shell command sleep 30, then say XKG_INTERRUPT_DONE. Do it."
+  },
+  {
+   "id": "s-oc:call_b1_4b5181ceef3ccc689860c773",
+   "seq": 27,
+   "kind": "action",
+   "turn": "s-oc:turn:oc:turn:msg_1aab1eba3001xb9j4c3KUVIXzf",
+   "at": 1793865151264,
+   "state": "done",
+   "startedAt": 1793865151349,
+   "endedAt": 1793865254768,
+   "actionKind": "command",
+   "tool": "shell",
+   "summary": {
+    "command": "sleep 30"
+   },
+   "result": {
+    "exitCode": 0,
+    "preview": "(no output)"
+   }
+  },
+  {
+   "id": "s-oc:msg_ee7134b8f3d68066c45705acdd:text:0",
+   "seq": 28,
+   "kind": "text",
+   "turn": "s-oc:turn:oc:turn:msg_1aab1eba3001xb9j4c3KUVIXzf",
+   "text": "XKG_INTERRUPT_DONE"
+  },
+  {
+   "id": "s-oc:turn:oc:turn:msg_1aab5e9bd001tm9maJz84s8t9V",
+   "seq": 29,
+   "kind": "turn",
+   "at": 1793865411041,
+   "state": "done",
+   "startedAt": 1793865411041,
+   "endedAt": 1793865482583,
+   "durationMs": 71542
+  },
+  {
+   "id": "s-oc:msg_1aab5e9bd001tm9maJz84s8t9V",
+   "seq": 30,
+   "kind": "user",
+   "turn": "s-oc:turn:oc:turn:msg_1aab5e9bd001tm9maJz84s8t9V",
+   "at": 1793865411041,
+   "text": "Run only the shell command sleep 30, then say XKG_INTERRUPT_DONE.",
+   "source": "terminal"
+  },
+  {
+   "id": "s-oc:msg_19ad24f9a6659fd1bdf319f9d7:reasoning:0",
+   "seq": 31,
+   "kind": "thinking",
+   "turn": "s-oc:turn:oc:turn:msg_1aab5e9bd001tm9maJz84s8t9V",
+   "at": 1793865412215,
+   "text": "The user asks again the same. Run sleep 30, then say XKG_INTERRUPT_DONE."
+  },
+  {
+   "id": "s-oc:call_3d_0579a1e3512177345cd5dbd4",
+   "seq": 32,
+   "kind": "action",
+   "turn": "s-oc:turn:oc:turn:msg_1aab5e9bd001tm9maJz84s8t9V",
+   "at": 1793865412489,
+   "state": "done",
+   "startedAt": 1793865412502,
+   "endedAt": 1793865481193,
+   "actionKind": "command",
+   "tool": "shell",
+   "summary": {
+    "command": "sleep 30"
+   },
+   "result": {
+    "exitCode": 0,
+    "preview": "(no output)"
+   }
+  },
+  {
+   "id": "s-oc:msg_1aab6fc2a001pcYzT2Y9oZyOfZ:text:0",
+   "seq": 33,
+   "kind": "text",
+   "turn": "s-oc:turn:oc:turn:msg_1aab5e9bd001tm9maJz84s8t9V",
+   "text": "XKG_INTERRUPT_DONE"
+  },
+  {
+   "id": "s-oc:turn:oc:turn:msg_1aab8820b001GGxL1DXwqnQcQx",
+   "seq": 34,
+   "kind": "turn",
+   "at": 1793865581094,
+   "state": "interrupted",
+   "startedAt": 1793865581094,
+   "endedAt": 1793865769922,
+   "durationMs": 188828
+  },
+  {
+   "id": "s-oc:msg_1aab8820b001GGxL1DXwqnQcQx",
+   "seq": 35,
+   "kind": "user",
+   "turn": "s-oc:turn:oc:turn:msg_1aab8820b001GGxL1DXwqnQcQx",
+   "at": 1793865581094,
+   "text": "Run only the shell command sleep 30, then say XKG_INTERRUPT_DONE.",
+   "source": "terminal"
+  },
+  {
+   "id": "s-oc:call_4f_95_f026d50d2c411104bf2ab5e6",
+   "seq": 36,
+   "kind": "action",
+   "turn": "s-oc:turn:oc:turn:msg_1aab8820b001GGxL1DXwqnQcQx",
+   "at": 1793865582886,
+   "state": "failed",
+   "startedAt": 1793865582991,
+   "endedAt": 1793865703498,
+   "actionKind": "command",
+   "tool": "shell",
+   "summary": {
+    "command": "sleep 30"
+   },
+   "result": {
+    "preview": "Interaction cancelled because the location shut down",
+    "isError": true
+   }
+  },
+  {
+   "id": "s-oc:turn:oc:turn:msg_9713baed2c917eb17d5a0f2044",
+   "seq": 37,
+   "kind": "turn",
+   "at": 1793865769922,
+   "state": "interrupted",
+   "startedAt": 1793865769922,
+   "endedAt": 1793865773827,
+   "durationMs": 3905
+  },
+  {
+   "id": "s-oc:msg_9713baed2c917eb17d5a0f2044",
+   "seq": 38,
+   "kind": "user",
+   "turn": "s-oc:turn:oc:turn:msg_9713baed2c917eb17d5a0f2044",
+   "at": 1793865769922,
+   "text": "Run only the shell command sleep 30, then say XKG_INTERRUPT_DONE.",
+   "source": "terminal"
+  },
+  {
+   "id": "s-oc:msg_1aabb63ce001gE50bsJdYJyDmF:reasoning:0",
+   "seq": 39,
+   "kind": "thinking",
+   "turn": "s-oc:turn:oc:turn:msg_9713baed2c917eb17d5a0f2044",
+   "at": 1793865771146,
+   "text": "Again, the previous was aborted due to location shutdown. User repeats. Run sleep 30 and then say XKG_INTERRUPT_DONE. Keep it minimal."
+  },
+  {
+   "id": "s-oc:call_ec_dde0b89a1d9255320cc3609a",
+   "seq": 40,
+   "kind": "action",
+   "turn": "s-oc:turn:oc:turn:msg_9713baed2c917eb17d5a0f2044",
+   "at": 1793865771545,
+   "state": "failed",
+   "startedAt": 1793865771554,
+   "endedAt": 1793865773802,
+   "actionKind": "command",
+   "tool": "shell",
+   "summary": {
+    "command": "sleep 30"
+   },
+   "result": {
+    "preview": "Tool execution interrupted",
+    "isError": true
+   }
+  }
+ ]
+}

@@ -1,0 +1,8 @@
+{
+  "checkout_dirty": "发布页的拒绝码：文案由私侧发布插件界面出话（apps/kite-web/src/views/ReleaseView.vue）。",
+  "prepare_failed": "发布页的拒绝码：文案由私侧发布插件界面出话（apps/kite-web/src/views/ReleaseView.vue）。",
+  "close_pending": "密钥请求的拒绝码：文案由私侧密钥插件界面的码表出话（apps/kite-web/src/api/secrets.ts）。",
+  "invalid_transition": "密钥请求的拒绝码：文案由私侧密钥插件界面的码表出话（apps/kite-web/src/api/secrets.ts）。",
+  "keytail_not_connected": "密钥请求的拒绝码：文案由私侧密钥插件界面的码表出话（apps/kite-web/src/api/secrets.ts）。",
+  "keytail_unavailable": "密钥请求的拒绝码：文案由私侧密钥插件界面的码表出话（apps/kite-web/src/api/secrets.ts）。"
+}

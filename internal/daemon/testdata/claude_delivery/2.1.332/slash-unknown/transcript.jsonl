@@ -1,0 +1,6 @@
+{"type":"mode","mode":"normal","sessionId":"c3799c53-494d-4dfa-a8f6-b7c0df7a1bf0"}
+{"type":"permission-mode","permissionMode":"auto","sessionId":"c3799c53-494d-4dfa-a8f6-b7c0df7a1bf0"}
+{"parentUuid":null,"isSidechain":false,"type":"system","subtype":"informational","content":"Unknown command: /kite-no-such-cmd","isMeta":false,"timestamp":"2026-11-28T17:09:39.904Z","uuid":"8021093e-cc57-4da1-98ee-3ab5c222eac0","level":"warning","userType":"external","entrypoint":"cli","cwd":"/home/you/worktree/kite-fx-r/home/userwzeqxizvg/project","sessionId":"c3799c53-494d-4dfa-a8f6-b7c0df7a1bf0","version":"2.1.332","gitBranch":"HEAD"}
+{"type":"cost-state","sessionId":"c3799c53-494d-4dfa-a8f6-b7c0df7a1bf0","totalCostUSD":0,"totalAPIDuration":0,"totalAPIDurationWithoutRetries":0,"totalToolDuration":0,"totalLinesAdded":0,"totalLinesRemoved":0,"totalDuration":4540,"startTime":1795885777645,"modelUsage":{},"hasUnknownModelCost":false}
+{"type":"last-prompt","leafUuid":"8021093e-cc57-4da1-98ee-3ab5c222eac0","sessionId":"c3799c53-494d-4dfa-a8f6-b7c0df7a1bf0"}
+{"type":"cost-state","sessionId":"c3799c53-494d-4dfa-a8f6-b7c0df7a1bf0","totalCostUSD":0,"totalAPIDuration":0,"totalAPIDurationWithoutRetries":0,"totalToolDuration":0,"totalLinesAdded":0,"totalLinesRemoved":0,"totalDuration":4550,"startTime":1795885777645,"modelUsage":{},"hasUnknownModelCost":false}

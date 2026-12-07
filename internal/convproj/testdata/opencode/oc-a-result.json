@@ -1,0 +1,25 @@
+{
+  "status": "blocked",
+  "machine": "macOS",
+  "cliVersion": "2.0.32",
+  "sessionId": "ses_xkgOCaFinal20261105a",
+  "permissionRequests": 8,
+  "permissionIDsInExport": 0,
+  "forms": 1,
+  "formIDsInExport": 0,
+  "maxLiveEventBytes": 995,
+  "nativeInterruptObserved": true,
+  "allowOnceObserved": true,
+  "rejectOnceObserved": true,
+  "files": {
+    "oc-a-export.json": {
+      "source": "/Users/node-7b/worktree/kite-XKG/artifacts/oc-a/export-before-live.json",
+      "sha256": "96f30bb04cec17ab1741ad30fb3d94ee9ac7fcacaf93c5a9dfeebb379af6df16"
+    },
+    "oc-a-live.jsonl": {
+      "source": "/Users/node-7b/worktree/kite-XKG/artifacts/oc-a/events-final.jsonl",
+      "sha256": "3fd7918189772c40a50cb35636c5af18c3fdcdbfe05d27a3fd20b853232ac50c"
+    }
+  },
+  "reason": "Official export retains message/tool state but omits all permission request IDs, decisions and form event IDs. Export alone cannot reproduce the same waiting cards as the live stream. No C11 production implementation started."
+}

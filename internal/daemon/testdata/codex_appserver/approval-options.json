@@ -1,0 +1,77 @@
+[
+  {
+    "name": "recorded command",
+    "frame": "request.commandApproval",
+    "method": "item/commandExecution/requestApproval",
+    "options": [
+      "Yes, proceed",
+      "Yes, and don't ask again for commands that start with `sleep 1`",
+      "No, and tell Codex what to do differently"
+    ]
+  },
+  {
+    "name": "command decisions",
+    "frame": "request.commandApproval",
+    "method": "item/commandExecution/requestApproval",
+    "decisions": [
+      "accept",
+      "acceptForSession",
+      "decline",
+      "cancel",
+      {
+        "acceptWithExecpolicyAmendment": {
+          "execpolicy_amendment": [
+            "git",
+            "status"
+          ]
+        }
+      },
+      {
+        "applyNetworkPolicyAmendment": {
+          "network_policy_amendment": {
+            "action": "allow",
+            "host": "example.com"
+          }
+        }
+      },
+      {
+        "applyNetworkPolicyAmendment": {
+          "network_policy_amendment": {
+            "action": "deny",
+            "host": "example.org"
+          }
+        }
+      }
+    ],
+    "options": [
+      "Yes, proceed",
+      "Yes, and don't ask again for this command in this session",
+      "No, continue without running it",
+      "No, and tell Codex what to do differently",
+      "Yes, and don't ask again for commands that start with `git status`",
+      "Yes, and always allow example.com",
+      "No, and always block example.org"
+    ]
+  },
+  {
+    "name": "file changes",
+    "frame": "request.commandApproval",
+    "method": "item/fileChange/requestApproval",
+    "options": [
+      "Yes, proceed",
+      "Yes, and don't ask again for these files",
+      "No, continue without applying",
+      "No, and tell Codex what to do differently"
+    ]
+  },
+  {
+    "name": "tool form",
+    "file": "../conv/codex/tool-field/protocol-request.json",
+    "options": [
+      "Allow",
+      "Allow for this session",
+      "Always allow",
+      "Cancel"
+    ]
+  }
+]

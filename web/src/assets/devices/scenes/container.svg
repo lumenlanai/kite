@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 64" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+  <!-- 容器：一条时间线，起止两道刻度之间那段才有这只装好的箱子；过了结束刻度只剩虚线轮廓——按使用时长计费，用完就收。遮罩用。 -->
+  <path d="M20 56h46M174 56h46" stroke-dasharray="3 4"/>
+  <path d="M70 56h100" stroke-width="2.4"/>
+  <path d="M70 51v10M170 51v10"/>
+  <path d="M120 10l18 9.5v19.5L120 48.5 102 39V19.5z"/>
+  <path d="M102 19.5l18 9.5 18-9.5M120 29v19.5"/>
+  <path d="M196 32l9 4.7v9.8l-9 4.7-9-4.7v-9.8zM187 36.7l9 4.7 9-4.7M196 41.4v9.8" stroke-dasharray="2.5 3"/>
+</svg>

@@ -1,0 +1,586 @@
+package relay
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
+
+	"github.com/lumenlanai/kite/relay/dbpolicy"
+	"github.com/lumenlanai/kite/wire"
+)
+
+func init() {
+	for _, policy := range []dbpolicy.Table{
+		{Name: "mcp_services", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine, Retention: "Removed when withdrawn or when its personal owner is deleted.", Note: "Resolve current service visibility and state on each call."},
+		{Name: "mcp_service_tools", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine, Retention: "Removed on catalog refresh or service withdrawal.", Note: "Read current tool access on each call."},
+		{Name: "mcp_bindings", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.Secret, Retention: "Removed on disconnect, service withdrawal, or account deletion.", Note: "Member credentials are stored as identity-bound ciphertext."},
+		{Name: "mcp_oauth_flows", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.Secret, Retention: "Single use, expires in ten minutes. Removed with the service or account.", Note: "Stores encrypted PKCE verifiers."},
+		{Name: "mcp_call_counters", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine, Retention: "Swept after two days, on window disable, or when the member is deleted.", Note: "Only configured quota windows are incremented."},
+		{Name: "mcp_limit_settings", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine, Retention: "Deployment configuration independent of owner deletion.", Note: "A single versioned row; no row means unlimited."},
+		{Name: "skills", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine, Retention: "Removed when withdrawn or when its personal owner is deleted.", Note: "Resolve effective skill state on each read."},
+	} {
+		dbpolicy.Register(policy)
+	}
+}
+
+var errBindingStateChanged = errors.New("mcp binding state changed")
+
+type mcpStore struct{ db *sql.DB }
+
+type mcpAuthConfig struct {
+	TokenHeader        string   `json:"tokenHeader,omitempty"`
+	TokenPrefix        string   `json:"tokenPrefix,omitempty"`
+	ClientID           string   `json:"clientId,omitempty"`
+	AuthorizationURL   string   `json:"authorizationUrl,omitempty"`
+	TokenURL           string   `json:"tokenUrl,omitempty"`
+	RegistrationURL    string   `json:"registrationUrl,omitempty"`
+	Resource           string   `json:"resource,omitempty"`
+	OAuthScope         string   `json:"oauthScope,omitempty"`
+	ClientAuthMethod   string   `json:"clientAuthMethod,omitempty"`
+	RegistrationHash   string   `json:"registrationHash,omitempty"`
+	EgressPendingHosts []string `json:"egressPendingHosts,omitempty"`
+	ConfiguredClientID string   `json:"configuredClientId,omitempty"`
+}
+
+type mcpService struct {
+	EgressMachineID                                                      string
+	EgressHosts                                                          []string
+	ID, ScopeID, Name, DisplayName, Endpoint, AuthKind, State, CreatedBy string
+	Scope                                                                wire.MCPSource
+	Auth                                                                 mcpAuthConfig
+	ClientSecretCT                                                       []byte
+	CatalogNeedsBinding                                                  bool
+	CatalogAt, CreatedAt, UpdatedAt                                      int64
+}
+
+type mcpCatalogTool struct {
+	Name, ExposedName, Title, Description, Access string
+	InputSchema                                   json.RawMessage
+	ReadOnly                                      bool
+}
+
+type mcpBinding struct {
+	CredentialRef                       string
+	ServiceID, Member, State, RevokedBy string
+	SecretCT                            []byte
+	ExpiresAt                           sql.NullInt64
+	RevokedAt, CreatedAt, UpdatedAt     int64
+}
+
+type mcpOAuthFlow struct {
+	State, ServiceID, Member string
+	VerifierCT               []byte
+	ExpiresAt                int64
+}
+
+type mcpSkill struct {
+	ID, ScopeID, Name, Title, Summary, Body, State, CreatedBy, UpdatedBy string
+	Scope                                                                wire.MCPSource
+	ToolRefs                                                             []string
+	Version                                                              int
+	CreatedAt, UpdatedAt                                                 int64
+}
+
+const mcpServiceColumns = "id,scope,scope_id,name,display_name,endpoint,auth_kind,auth_json,client_secret_ct,state,catalog_at_ms,catalog_needs_binding,created_by,created_at_ms,updated_at_ms,egress_machine_id,egress_hosts"
+const mcpToolColumns = "tool_name,exposed_name,title,description,input_schema,read_only,access"
+const mcpBindingColumns = "service_id,member,state,secret_ct,expires_at_ms,revoked_by,revoked_at_ms,created_at_ms,updated_at_ms,credential_ref"
+const mcpSkillColumns = "id,scope,scope_id,name,title,summary,body,tool_refs,state,version,created_by,updated_by,created_at_ms,updated_at_ms"
+
+func scanMCPService(row interface{ Scan(...any) error }) (mcpService, error) {
+	var s mcpService
+	var auth, hosts []byte
+	var machine sql.NullString
+	err := row.Scan(&s.ID, &s.Scope, &s.ScopeID, &s.Name, &s.DisplayName, &s.Endpoint, &s.AuthKind, &auth, &s.ClientSecretCT, &s.State, &s.CatalogAt, &s.CatalogNeedsBinding, &s.CreatedBy, &s.CreatedAt, &s.UpdatedAt, &machine, &hosts)
+	if err == nil {
+		err = json.Unmarshal(auth, &s.Auth)
+	}
+	s.EgressMachineID = machine.String
+	if err == nil && len(hosts) != 0 {
+		err = json.Unmarshal(hosts, &s.EgressHosts)
+	}
+	return s, err
+}
+
+func scanMCPSkill(row interface{ Scan(...any) error }) (mcpSkill, error) {
+	var s mcpSkill
+	var refs []byte
+	err := row.Scan(&s.ID, &s.Scope, &s.ScopeID, &s.Name, &s.Title, &s.Summary, &s.Body, &refs, &s.State, &s.Version, &s.CreatedBy, &s.UpdatedBy, &s.CreatedAt, &s.UpdatedAt)
+	if err == nil {
+		err = json.Unmarshal(refs, &s.ToolRefs)
+	}
+	return s, err
+}
+
+func mcpRows[T any](rows *sql.Rows, err error, scan func(interface{ Scan(...any) error }) (T, error)) ([]T, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]T, 0)
+	for rows.Next() {
+		row, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+func mcpDuplicate(err error) bool {
+	var duplicate *mysql.MySQLError
+	return errors.As(err, &duplicate) && duplicate.Number == 1062
+}
+
+func mcpSQLSlots(n int) string {
+	return strings.Repeat("?,", n-1) + "?"
+}
+
+func (s mcpStore) getService(ctx context.Context, id string) (mcpService, error) {
+	return scanMCPService(s.db.QueryRowContext(ctx, "SELECT "+mcpServiceColumns+" FROM mcp_services WHERE id=?", id))
+}
+
+func (s mcpStore) bindingCount(ctx context.Context, id string) (int, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM mcp_bindings WHERE service_id=?", id).Scan(&count)
+	return count, err
+}
+
+func (s mcpStore) listServices(ctx context.Context, scope wire.MCPSource, scopeID string, visibleIDs []string, team string) ([]mcpService, error) {
+	where, args := mcpScopeWhere(scope, scopeID, visibleIDs, team)
+	rows, err := s.db.QueryContext(ctx, "SELECT "+mcpServiceColumns+" FROM mcp_services WHERE "+where+" ORDER BY name,id", args...)
+	return mcpRows(rows, err, scanMCPService)
+}
+
+func (s mcpStore) findServicesNamed(ctx context.Context, name string, teamIDs []string) ([]mcpService, error) {
+	query := "SELECT id,scope,scope_id,name,display_name,state FROM mcp_services WHERE scope='team' AND name=?"
+	args := []any{name}
+	if len(teamIDs) > 0 {
+		query += " AND scope_id IN (" + mcpSQLSlots(len(teamIDs)) + ")"
+		for _, id := range teamIDs {
+			args = append(args, id)
+		}
+	}
+	rows, err := s.db.QueryContext(ctx, query+" ORDER BY scope_id,id", args...)
+	return mcpRows(rows, err, func(row interface{ Scan(...any) error }) (mcpService, error) {
+		var service mcpService
+		err := row.Scan(&service.ID, &service.Scope, &service.ScopeID, &service.Name, &service.DisplayName, &service.State)
+		return service, err
+	})
+}
+
+// Plugin-provided IDs supplement the exact personal scope. The scope guard
+// prevents one edition's policy from selecting another person's private rows.
+func mcpScopeWhere(scope wire.MCPSource, scopeID string, visibleIDs []string, team string) (string, []any) {
+	args := []any{scope, scopeID}
+	where := "(scope=? AND scope_id=?)"
+	if len(visibleIDs) > 0 {
+		where += " OR (scope IN ('org','team') AND id IN (" + mcpSQLSlots(len(visibleIDs)) + "))"
+		for _, id := range visibleIDs {
+			args = append(args, id)
+		}
+	}
+	if team != "" {
+		where += " OR (scope='team' AND scope_id=?)"
+		args = append(args, team)
+	}
+	return where, args
+}
+
+func (s mcpStore) nameVisibleConflict(ctx context.Context, scope wire.MCPSource, scopeID, name string, visibleIDs []string) (mcpService, error) {
+	if scope != "team" {
+		visibleIDs = nil
+	}
+	where, args := mcpScopeWhere(scope, scopeID, visibleIDs, "")
+	return scanMCPService(s.db.QueryRowContext(ctx, "SELECT "+mcpServiceColumns+
+		" FROM mcp_services WHERE name=? AND ("+where+") AND scope IN (?,'org') ORDER BY scope=? DESC LIMIT 1",
+		append(append([]any{name}, args...), scope, scope)...))
+}
+
+func (s mcpStore) createService(ctx context.Context, v mcpService, tools []mcpCatalogTool) error {
+	auth, err := json.Marshal(v.Auth)
+	if err != nil {
+		return err
+	}
+	hosts, err := mcpEgressHostsValue(v.EgressHosts)
+	if err != nil {
+		return err
+	}
+	return s.transaction(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "INSERT INTO mcp_services ("+mcpServiceColumns+") VALUES ("+mcpSQLSlots(17)+")",
+			v.ID, v.Scope, v.ScopeID, v.Name, v.DisplayName, v.Endpoint, v.AuthKind, auth, v.ClientSecretCT, v.State, v.CatalogAt, v.CatalogNeedsBinding, v.CreatedBy, v.CreatedAt, v.UpdatedAt, mcpNullableString(v.EgressMachineID), hosts)
+		if err != nil {
+			return err
+		}
+		return writeMCPCatalog(ctx, tx, v.ID, tools)
+	})
+}
+
+func mcpNullableString(value string) sql.NullString {
+	return sql.NullString{String: value, Valid: value != ""}
+}
+
+func mcpEgressHostsValue(hosts []string) ([]byte, error) {
+	if len(hosts) == 0 {
+		return nil, nil
+	}
+	return json.Marshal(hosts)
+}
+
+// setEgress installs the checked catalog, credentials and destination set
+// together. The service version prevents publishing a stale inspection.
+func (s mcpStore) setEgress(ctx context.Context, v mcpService, patch MCPServicePatch, tools []mcpCatalogTool, moved bool) error {
+	auth, err := json.Marshal(v.Auth)
+	if err != nil {
+		return err
+	}
+	hosts, err := mcpEgressHostsValue(v.EgressHosts)
+	if err != nil {
+		return err
+	}
+	return s.transaction(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `UPDATE mcp_services SET egress_machine_id=?,egress_hosts=?,auth_json=?,
+			client_secret_ct=?,catalog_needs_binding=?,catalog_at_ms=?,
+			display_name=COALESCE(?,display_name),state=COALESCE(?,state),
+			updated_at_ms=GREATEST(updated_at_ms+1,?) WHERE id=? AND updated_at_ms=? AND scope='user' AND scope_id=?`,
+			mcpNullableString(v.EgressMachineID), hosts, auth, v.ClientSecretCT, v.CatalogNeedsBinding, v.CatalogAt,
+			patch.DisplayName, patch.State, mcpNow(), v.ID, v.UpdatedAt, v.ScopeID)
+		if err := mcpRequireWrite(result, err); err != nil {
+			return err
+		}
+		if moved {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM mcp_bindings WHERE service_id=? AND member=?`, v.ID, v.ScopeID); err != nil {
+				return err
+			}
+			if err := s.deleteMemberOAuthFlow(ctx, tx, v.ID, v.ScopeID); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM mcp_service_tools WHERE service_id=?`, v.ID); err != nil {
+			return err
+		}
+		return writeMCPCatalog(ctx, tx, v.ID, tools)
+	})
+}
+
+func (s mcpStore) lockServiceVersion(ctx context.Context, tx *sql.Tx, service mcpService) error {
+	var version int64
+	if err := tx.QueryRowContext(ctx, `SELECT updated_at_ms FROM mcp_services WHERE id=? FOR UPDATE`, service.ID).Scan(&version); err != nil {
+		return err
+	}
+	if version != service.UpdatedAt {
+		return errBindingStateChanged
+	}
+	return nil
+}
+
+func (s mcpStore) updateService(ctx context.Context, v mcpService, patch MCPServicePatch) error {
+	auth, err := json.Marshal(v.Auth)
+	if err != nil {
+		return err
+	}
+	return s.transaction(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `UPDATE mcp_services SET display_name=COALESCE(?,display_name),state=COALESCE(?,state),
+			client_secret_ct=IF(?, ?, client_secret_ct),auth_json=IF(?, ?, auth_json),updated_at_ms=GREATEST(updated_at_ms+1,?) WHERE id=? AND updated_at_ms=?`,
+			patch.DisplayName, patch.State, patch.OAuthClientSecret != nil, v.ClientSecretCT, patch.OAuthClientSecret != nil, auth,
+			time.Now().UnixMilli(), v.ID, v.UpdatedAt)
+		if err := mcpRequireWrite(result, err); err != nil {
+			return err
+		}
+		return s.setTools(ctx, tx, v.ID, patch.Tools)
+	})
+}
+
+func (s mcpStore) deleteService(ctx context.Context, id string, expected int64) error {
+	result, err := s.db.ExecContext(ctx, "DELETE FROM mcp_services WHERE id=? AND (?=0 OR updated_at_ms=?)", id, expected, expected)
+	return mcpRequireWrite(result, err)
+}
+
+func scanMCPCatalogTool(row interface{ Scan(...any) error }) (mcpCatalogTool, error) {
+	var tool mcpCatalogTool
+	err := row.Scan(&tool.Name, &tool.ExposedName, &tool.Title, &tool.Description, &tool.InputSchema, &tool.ReadOnly, &tool.Access)
+	return tool, err
+}
+
+func (s mcpStore) listTools(ctx context.Context, serviceID string) ([]mcpCatalogTool, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT "+mcpToolColumns+" FROM mcp_service_tools WHERE service_id=? ORDER BY exposed_name", serviceID)
+	return mcpRows(rows, err, scanMCPCatalogTool)
+}
+
+func writeMCPCatalog(ctx context.Context, tx *sql.Tx, id string, tools []mcpCatalogTool) error {
+	for _, tool := range tools {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO mcp_service_tools (service_id,"+mcpToolColumns+") VALUES (?,?,?,?,?,?,?,?)",
+			id, tool.Name, tool.ExposedName, tool.Title, tool.Description, []byte(tool.InputSchema), tool.ReadOnly, tool.Access); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s mcpStore) replaceCatalog(ctx context.Context, v mcpService, incoming []mcpCatalogTool) error {
+	return s.transaction(ctx, func(tx *sql.Tx) error {
+		now := time.Now().UnixMilli()
+		result, err := tx.ExecContext(ctx, "UPDATE mcp_services SET catalog_at_ms=?,catalog_needs_binding=FALSE,updated_at_ms=GREATEST(updated_at_ms+1,?) WHERE id=? AND updated_at_ms=?",
+			now, now, v.ID, v.UpdatedAt)
+		if err := mcpRequireWrite(result, err); err != nil {
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, "SELECT "+mcpToolColumns+" FROM mcp_service_tools WHERE service_id=?", v.ID)
+		stored, err := mcpRows(rows, err, scanMCPCatalogTool)
+		if err != nil {
+			return err
+		}
+		byName := make(map[string]mcpCatalogTool, len(stored))
+		for _, tool := range stored {
+			byName[tool.Name] = tool
+		}
+		for i := range incoming {
+			if old, ok := byName[incoming[i].Name]; ok {
+				incoming[i].Access = old.Access
+				incoming[i].ReadOnly = old.ReadOnly
+				incoming[i].ExposedName = old.ExposedName
+			}
+		}
+		if err := assignExposedNames(v.Name, incoming, byName); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM mcp_service_tools WHERE service_id=?", v.ID); err != nil {
+			return err
+		}
+		return writeMCPCatalog(ctx, tx, v.ID, incoming)
+	})
+}
+
+func (s mcpStore) setTools(ctx context.Context, tx *sql.Tx, id string, tools []MCPToolInput) error {
+	for _, tool := range tools {
+		if _, err := tx.ExecContext(ctx, "UPDATE mcp_service_tools SET access=?,read_only=? WHERE service_id=? AND tool_name=?",
+			tool.Access, tool.ReadOnly, id, tool.Name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func scanMCPBinding(row interface{ Scan(...any) error }) (mcpBinding, error) {
+	var b mcpBinding
+	var ref sql.NullString
+	err := row.Scan(&b.ServiceID, &b.Member, &b.State, &b.SecretCT, &b.ExpiresAt, &b.RevokedBy, &b.RevokedAt, &b.CreatedAt, &b.UpdatedAt, &ref)
+	b.CredentialRef = ref.String
+	return b, err
+}
+
+func (s mcpStore) getBinding(ctx context.Context, id, member string) (mcpBinding, error) {
+	return scanMCPBinding(s.db.QueryRowContext(ctx, "SELECT "+mcpBindingColumns+" FROM mcp_bindings WHERE service_id=? AND member=?", id, member))
+}
+
+func (s mcpStore) listBindings(ctx context.Context, serviceID string, members []string) ([]mcpBinding, error) {
+	args := make([]any, 1, len(members)+1)
+	args[0] = serviceID
+	for _, member := range members {
+		args = append(args, member)
+	}
+	rows, err := s.db.QueryContext(ctx, "SELECT member,state,updated_at_ms FROM mcp_bindings WHERE service_id=? AND member IN ("+mcpSQLSlots(len(members))+")", args...)
+	return mcpRows(rows, err, func(row interface{ Scan(...any) error }) (mcpBinding, error) {
+		var b mcpBinding
+		err := row.Scan(&b.Member, &b.State, &b.UpdatedAt)
+		return b, err
+	})
+}
+
+func (s mcpStore) bindingForUpdate(ctx context.Context, tx *sql.Tx, id, member string) (mcpBinding, error) {
+	return scanMCPBinding(tx.QueryRowContext(ctx, "SELECT "+mcpBindingColumns+" FROM mcp_bindings WHERE service_id=? AND member=? FOR UPDATE", id, member))
+}
+
+func (s mcpStore) deleteMemberOAuthFlow(ctx context.Context, tx *sql.Tx, id, member string) error {
+	_, err := tx.ExecContext(ctx, "DELETE FROM mcp_oauth_flows WHERE service_id=? AND member=?", id, member)
+	return err
+}
+
+func (s mcpStore) insertBinding(ctx context.Context, q mcpSQLWriter, v mcpBinding) error {
+	_, err := q.ExecContext(ctx, "INSERT INTO mcp_bindings ("+mcpBindingColumns+") VALUES (?,?,?,?,?,?,?,?,?,?)",
+		v.ServiceID, v.Member, v.State, v.SecretCT, v.ExpiresAt, v.RevokedBy, v.RevokedAt, v.CreatedAt, v.UpdatedAt, mcpNullableString(v.CredentialRef))
+	if mcpDuplicate(err) {
+		return errBindingStateChanged
+	}
+	return err
+}
+
+func (s mcpStore) transitionBinding(ctx context.Context, q mcpSQLWriter, b mcpBinding, from []string, to string, ct []byte, expires sql.NullInt64) error {
+	return s.transitionBindingCredential(ctx, q, b, from, to, ct, expires, "")
+}
+
+func (s mcpStore) transitionBindingCredential(ctx context.Context, q mcpSQLWriter, b mcpBinding, from []string, to string, ct []byte, expires sql.NullInt64, ref string) error {
+	if len(from) == 0 || slices.Contains(from, "revoked") {
+		return errBindingStateChanged
+	}
+	args := []any{to, ct, expires, mcpNullableString(ref), time.Now().UnixMilli(), b.ServiceID, b.Member, b.UpdatedAt}
+	for _, state := range from {
+		args = append(args, state)
+	}
+	result, err := q.ExecContext(ctx, `UPDATE mcp_bindings SET state=?,secret_ct=?,expires_at_ms=?,credential_ref=?,updated_at_ms=GREATEST(updated_at_ms+1,?)
+		WHERE service_id=? AND member=? AND updated_at_ms=? AND state IN (`+mcpSQLSlots(len(from))+")", args...)
+	return mcpRequireWrite(result, err)
+}
+
+func (s mcpStore) upsertRevoked(ctx context.Context, id, member, by string) error {
+	now := time.Now().UnixMilli()
+	_, err := s.db.ExecContext(ctx, `INSERT INTO mcp_bindings (service_id,member,state,revoked_by,revoked_at_ms,created_at_ms,updated_at_ms)
+			VALUES (?,?,'revoked',?,?,?,?) ON DUPLICATE KEY UPDATE state='revoked',secret_ct=NULL,credential_ref=NULL,expires_at_ms=NULL,
+			revoked_by=VALUES(revoked_by),revoked_at_ms=VALUES(revoked_at_ms),updated_at_ms=GREATEST(updated_at_ms+1,VALUES(updated_at_ms))`,
+		id, member, by, now, now, now)
+	return err
+}
+
+func (s mcpStore) deleteRevoked(ctx context.Context, id, member string) error {
+	return s.transaction(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, "DELETE FROM mcp_bindings WHERE service_id=? AND member=? AND state='revoked'", id, member)
+		if err := mcpRequireWrite(result, err); err != nil {
+			if errors.Is(err, errBindingStateChanged) {
+				return nil
+			}
+			return err
+		}
+		_, err = tx.ExecContext(ctx, "DELETE FROM mcp_oauth_flows WHERE service_id=? AND member=?", id, member)
+		return err
+	})
+}
+
+func (s mcpStore) deleteBinding(ctx context.Context, q mcpSQLWriter, v mcpBinding, from []string) error {
+	if len(from) == 0 || slices.Contains(from, "revoked") {
+		return errBindingStateChanged
+	}
+	args := []any{v.ServiceID, v.Member, v.UpdatedAt}
+	for _, state := range from {
+		args = append(args, state)
+	}
+	result, err := q.ExecContext(ctx, "DELETE FROM mcp_bindings WHERE service_id=? AND member=? AND updated_at_ms=? AND state IN ("+mcpSQLSlots(len(from))+")", args...)
+	return mcpRequireWrite(result, err)
+}
+
+type mcpSQLWriter interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func mcpRequireWrite(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return errBindingStateChanged
+	}
+	return nil
+}
+
+func (s mcpStore) transaction(ctx context.Context, run func(*sql.Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := run(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func scanMCPOAuthFlow(row interface{ Scan(...any) error }) (mcpOAuthFlow, error) {
+	var f mcpOAuthFlow
+	err := row.Scan(&f.State, &f.ServiceID, &f.Member, &f.VerifierCT, &f.ExpiresAt)
+	return f, err
+}
+
+func (s mcpStore) pendingOAuthFlow(ctx context.Context, id, member string) (mcpOAuthFlow, error) {
+	return scanMCPOAuthFlow(s.db.QueryRowContext(ctx, "SELECT state,service_id,member,verifier_ct,expires_at_ms FROM mcp_oauth_flows WHERE service_id=? AND member=?", id, member))
+}
+
+func (s mcpStore) putOAuthFlow(ctx context.Context, tx *sql.Tx, f mcpOAuthFlow, now int64) error {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM mcp_oauth_flows WHERE service_id=? AND member=? AND expires_at_ms<=?", f.ServiceID, f.Member, now); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "INSERT INTO mcp_oauth_flows (state,service_id,member,verifier_ct,expires_at_ms) VALUES (?,?,?,?,?)",
+		f.State, f.ServiceID, f.Member, f.VerifierCT, f.ExpiresAt)
+	return err
+}
+
+func (s mcpStore) takeOAuthFlow(ctx context.Context, state, actor string) (mcpOAuthFlow, error) {
+	var flow mcpOAuthFlow
+	err := s.transaction(ctx, func(tx *sql.Tx) error {
+		var err error
+		flow, err = scanMCPOAuthFlow(tx.QueryRowContext(ctx, "SELECT state,service_id,member,verifier_ct,expires_at_ms FROM mcp_oauth_flows WHERE state=? FOR UPDATE", state))
+		if err != nil {
+			return err
+		}
+		if flow.Member != actor {
+			return mcpFailure("mcp_oauth_flow_mismatch", "")
+		}
+		_, err = tx.ExecContext(ctx, "DELETE FROM mcp_oauth_flows WHERE state=?", state)
+		return err
+	})
+	return flow, err
+}
+
+func (s mcpStore) getSkill(ctx context.Context, id string) (mcpSkill, error) {
+	return scanMCPSkill(s.db.QueryRowContext(ctx, "SELECT "+mcpSkillColumns+" FROM skills WHERE id=?", id))
+}
+
+func (s mcpStore) getSkillNamed(ctx context.Context, scope wire.MCPSource, scopeID, name string) (mcpSkill, error) {
+	return scanMCPSkill(s.db.QueryRowContext(ctx, "SELECT "+mcpSkillColumns+" FROM skills WHERE scope=? AND scope_id=? AND name=?", scope, scopeID, name))
+}
+
+func (s mcpStore) listSkills(ctx context.Context, scope wire.MCPSource, scopeID string, visibleIDs []string, team string) ([]mcpSkill, error) {
+	where, args := mcpScopeWhere(scope, scopeID, visibleIDs, team)
+	rows, err := s.db.QueryContext(ctx, "SELECT "+mcpSkillColumns+" FROM skills WHERE "+where+" ORDER BY name,id", args...)
+	return mcpRows(rows, err, scanMCPSkill)
+}
+
+func (s mcpStore) createSkill(ctx context.Context, v mcpSkill) error {
+	refs, err := json.Marshal(v.ToolRefs)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, "INSERT INTO skills ("+mcpSkillColumns+") VALUES ("+mcpSQLSlots(14)+")",
+		v.ID, v.Scope, v.ScopeID, v.Name, v.Title, v.Summary, v.Body, refs, v.State, v.Version, v.CreatedBy, v.UpdatedBy, v.CreatedAt, v.UpdatedAt)
+	return err
+}
+
+func (s mcpStore) updateSkill(ctx context.Context, v mcpSkill) error {
+	refs, err := json.Marshal(v.ToolRefs)
+	if err != nil {
+		return err
+	}
+	result, err := s.db.ExecContext(ctx, `UPDATE skills SET title=?,summary=?,body=?,tool_refs=?,state=?,version=version+1,updated_by=?,updated_at_ms=?
+		WHERE id=? AND version=?`, v.Title, v.Summary, v.Body, refs, v.State, v.UpdatedBy, time.Now().UnixMilli(), v.ID, v.Version)
+	return mcpRequireWrite(result, err)
+}
+
+func (s mcpStore) deleteSkill(ctx context.Context, id string, expected int) error {
+	result, err := s.db.ExecContext(ctx, "DELETE FROM skills WHERE id=? AND (?=0 OR version=?)", id, expected, expected)
+	return mcpRequireWrite(result, err)
+}
+
+func (s mcpStore) purgeOwner(ctx context.Context, owner string) error {
+	return s.transaction(ctx, func(tx *sql.Tx) error {
+		for _, query := range []string{
+			"DELETE FROM mcp_call_counters WHERE member=?",
+			"DELETE FROM mcp_oauth_flows WHERE member=?",
+			"DELETE FROM mcp_bindings WHERE member=?",
+			"DELETE FROM mcp_services WHERE scope='user' AND scope_id=?",
+			"DELETE FROM skills WHERE scope='user' AND scope_id=?",
+		} {
+			if _, err := tx.ExecContext(ctx, query, owner); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}

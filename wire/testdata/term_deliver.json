@@ -1,0 +1,1 @@
+{"sessionId":"s1","deliveryId":"d1","text":"hello","source":"mcp","queuePolicy":"wait","generation":"g1","attachments":[{"path":"/work/.kite-uploads/a","name":"a","mime":"text/plain","size":7}],"whenBusy":"interject","onQuestion":"dismiss","initial":true,"deadlineInMs":12345,"join":true,"kind":"command","guard":{"noWait":true,"noInputAfter":"2026-10-30T06:41:39.543Z"}}

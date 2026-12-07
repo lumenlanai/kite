@@ -1,0 +1,42 @@
+{
+  "jsonrpc": "2.0",
+  "id": "x4-protocol-form",
+  "method": "mcpServer/elicitation/request",
+  "params": {
+    "serverName": "xkf-auth-fixture",
+    "threadId": "x4-isolated-thread",
+    "turnId": "x4-isolated-turn",
+    "mode": "form",
+    "message": "Allow download from https://example.com/test?",
+    "_meta": {
+      "codex_approval_kind": "mcp_tool_call",
+      "persist": [
+        "session",
+        "always"
+      ]
+    },
+    "requestedSchema": {
+      "type": "object",
+      "properties": {
+        "permission": {
+          "type": "string",
+          "title": "Allow download from https://example.com/test?",
+          "description": "origin: https://example.com",
+          "enum": [
+            "allow",
+            "allow_session",
+            "allow_always"
+          ],
+          "enumNames": [
+            "Allow",
+            "Allow for this session",
+            "Always allow"
+          ]
+        }
+      },
+      "required": [
+        "permission"
+      ]
+    }
+  }
+}

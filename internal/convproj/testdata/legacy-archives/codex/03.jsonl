@@ -1,0 +1,4 @@
+{"lastPrompt":"A00 中中，中中中中。中中中 aaaa_aaaaaa_aaaaaa，aaaaa=aaaaaaaaa，aaa…","type":"last-prompt"}
+{"message":{"content":[{"type":"text","text":"A00 中中，中中中中。中中中 aaaa_aaaaaa_aaaaaa，aaaaa=aaaaaaaaa，aaaaaaa=A00 中中 aaaaa。中中中中中中「中」，中中中中中中中中。"}],"role":"user"},"type":"user"}
+{"message":{"content":[{"type":"tool_use","name":"exec","input":{"raw":"aaaaa aaaa = AAA_AAAAA.aaaa(a => /aaaa_aaaaaa_aaaaaa$/.aaaa(a.aaaa)) ?? AAA_AAAAA.aaaa(a => /aaaa.*aaaaaa_aaaaaa/.aaaa(a.aaaa));\naa (!aaaa) aaaaa aaa Aaaaa(\"aaaa_aaaaaa_aaaaaa aa aaaaaaaaaaa\");\naaaaa aaaaaa = aaaaa aaaaa[aaaa.aaaa]({aaaaa:\"aaaaaaaaa\",aaaaaaa:\"A00 中中 aaaaa\"});\naaaa(aaaaaa);\n"}}],"role":"assistant"},"type":"assistant"}
+{"message":{"content":[{"type":"text","text":"中"}],"role":"assistant"},"type":"assistant"}

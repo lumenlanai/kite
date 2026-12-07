@@ -1,0 +1,84 @@
+// 统一设置弹框的开合与 tab 定位。
+// 收编前设置项散落四处：顶栏齿轮开「终端外观」（占了设置的位）、通知抽屉齿轮整页跳 /notify-settings、
+// 头像菜单整页跳 /security、隐私与权利桌面根本无入口。收编后统一由本 store 驱动一个弹框。
+//
+// 为什么用 store 而非各调用点自持 ref：入口有五处（顶栏齿轮 / 通知抽屉齿轮 / 头像菜单 /
+// 老路由深链），且都要能「开弹框并定位到某个 tab」。各自持 ref 就得逐个透传 tab，且通知抽屉那处还要跨组件。
+import { defineStore } from 'pinia'
+import { ref, shallowRef } from 'vue'
+import { anchorOf, type DialogOrigin } from '../lib/dialogMotion'
+import { settingsTabVisible } from '@lumenlanai/kite-web/surface'
+
+// tab 键。顺序即左导航呈现顺序。
+export type SettingsTab =
+  | 'appearance'
+  // 派活分档（牵线 H-2）：哪类活用哪个智能体、模型与思考深度。
+  | 'dispatchPolicy'
+  // 守则：派活时带给智能体的协作习惯（?settings=rules）。
+  | 'rules'
+  | 'approval'
+  | 'sayHi'
+  | 'notify'
+  | 'agents'
+  | 'connections'
+  | 'memory'
+  | 'security'
+  | 'privacy'
+  | 'about'
+
+const TABS: SettingsTab[] = [
+  'appearance',
+  'dispatchPolicy',
+  'rules',
+  'approval',
+  'sayHi',
+  'notify',
+  'agents',
+  'connections',
+  'memory',
+  'security',
+  'privacy',
+  'about',
+]
+
+export function isSettingsTab(v: unknown): v is SettingsTab {
+  return typeof v === 'string' && (TABS as string[]).includes(v)
+}
+
+export const useSettingsUiStore = defineStore('settingsUi', () => {
+  // open = 用户想要它开着；present = 它还挂在页面上。关的时候 open 先翻 false，收回动画播完 present 才翻 false，
+  // 两者之差就是「离场中」。App 用 present 决定挂不挂，弹框用 open 决定播进场还是离场。
+  const open = ref(false)
+  const present = ref(false)
+  const activeTab = ref<SettingsTab>('appearance')
+  // 弹框从哪长出来、关掉后焦点回到哪：由触发它的按钮决定；没有按钮的入口（深链等）为空 = 屏幕中央。
+  const origin = ref<DialogOrigin | null>(null)
+  const trigger = shallowRef<HTMLElement | null>(null)
+
+  // 开弹框；带 tab 则定位过去，不带则沿用上次停留的 tab（连续开合不跳回第一个，符合「回到我刚才在看的」直觉）。
+  // from = 触发它的元素或点击事件（必须在事件处理同步段里传，见 anchorOf）。
+  function openAt(tab?: SettingsTab, from?: Element | Event | null) {
+    // 这个版本没有的分页（如团队版的「通知外发」）：任何入口都定位不过去，沿用当前分页。
+    if (tab && settingsTabVisible(tab)) activeTab.value = tab
+    // 已经开着时再被深链 / 别处唤起：只换 tab，不重算锚点，免得面板上的缩放原点跟着跳。
+    if (!open.value) {
+      const a = anchorOf(from)
+      origin.value = a.origin
+      trigger.value = a.el
+    }
+    open.value = true
+    present.value = true
+  }
+  function close() {
+    open.value = false
+  }
+  // 收回动画播完（弹框 emit closed）后摘掉。期间若又被打开，open 已是 true，什么都不做。
+  function settle() {
+    if (!open.value) present.value = false
+  }
+  function switchTab(tab: SettingsTab) {
+    if (settingsTabVisible(tab)) activeTab.value = tab
+  }
+
+  return { open, present, activeTab, origin, trigger, openAt, close, settle, switchTab }
+})

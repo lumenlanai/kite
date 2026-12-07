@@ -1,0 +1,11 @@
+❯ Reply exactly x1-immediate-0. Do not use tools.                                                                                           
+
+❯ Reply exactly x1-immediate-1. Do not use tools.                                                                                           
+
+❯ Reply exactly x1-immediate-2. Do not use tools.                                                                                           
+  ctrl+x ctrl+s to send now
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ Press up to edit queued messages
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)

@@ -1,0 +1,261 @@
+package relay
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/lumenlanai/kite/internal/convproj"
+	"github.com/lumenlanai/kite/wire"
+)
+
+func TestConvFlightKeyNavFields(t *testing.T) {
+	base := wire.ConvSnapshotRequest{SessionID: "s"}
+	cases := []wire.ConvSnapshotRequest{{SessionID: "s", AroundSeq: 4}, {SessionID: "s", IndexOnly: true}, {SessionID: "s", Index: true}, {SessionID: "s", IndexSinceSeq: 3}}
+	for _, c := range cases {
+		if convFlightKey(c) == convFlightKey(base) {
+			t.Fatalf("requests merged: %+v", c)
+		}
+	}
+}
+func TestConvFlightKeyDeltaVsWindow(t *testing.T) {
+	window := wire.ConvSnapshotRequest{SessionID: "s"}
+	for _, delta := range []wire.ConvSnapshotRequest{{SessionID: "s", Epoch: "e"}, {SessionID: "s", SinceRev: 2}} {
+		if convFlightKey(window) == convFlightKey(delta) {
+			t.Fatalf("delta merged with window: %+v", delta)
+		}
+	}
+	a, dc := waitProjectionRig(t)
+	first := ingestWait(t, a, 2, waitItem(1))
+	w1, w2 := newMCPConvWaiter("userA"), newMCPConvWaiter("userA")
+	a.requestConversationSnapshot("m-waits", w1, wire.ConvSnapshotRequest{SessionID: "s-waits", RequestID: "window"})
+	a.requestConversationSnapshot("m-waits", w2, wire.ConvSnapshotRequest{SessionID: "s-waits", RequestID: "delta", Epoch: "epoch-waits", SinceRev: first.Rev})
+	var requests []wire.ConvSnapshotRequest
+	for range 2 {
+		select {
+		case msg := <-dc.send:
+			var req wire.ConvSnapshotRequest
+			if msg.json.Type != wire.TypeConvSnapshotRequest || msg.json.Decode(&req) != nil {
+				t.Fatal("missing snapshot request")
+			}
+			if len(requests) == 1 && req.SinceRev != 2 {
+				t.Fatalf("daemon received relay revision: %+v", req)
+			}
+			requests = append(requests, req)
+		default:
+			t.Fatal("delta and window waiters were merged")
+		}
+	}
+	for _, req := range requests {
+		snap := wire.ConvSnapshot{SessionID: req.SessionID, RequestID: req.RequestID, Delta: req.SinceRev > 0, Items: []wire.ConvItem{}}
+		a.replyConversationSnapshot(req.SessionID, req.RequestID, mustFrame(t, wire.TypeConvSnapshot, snap))
+	}
+	for _, tc := range []struct {
+		w     *mcpConvWaiter
+		delta bool
+	}{{w1, false}, {w2, true}} {
+		select {
+		case frame := <-tc.w.ch:
+			var snap wire.ConvSnapshot
+			if frame.Type != wire.TypeConvSnapshot || frame.Decode(&snap) != nil || snap.Delta != tc.delta {
+				t.Fatalf("wrong reply: %+v", snap)
+			}
+		default:
+			t.Fatal("waiter got no reply")
+		}
+	}
+}
+
+func TestServeRecordSnapshotAroundAndIndex(t *testing.T) {
+	p := convproj.New(convproj.Options{SessionID: "s-nav", Vendor: convproj.VendorDSH})
+	for i := 0; i < 8; i++ {
+		p.DSHUser(fmt.Sprint(i), "message", int64(i+1), "", "terminal")
+	}
+	rec := p.Record(convproj.RecordOptions{MachineID: "m-nav", Vendor: convproj.VendorDSH, EndedAt: 5000, Complete: true})
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	z := gzip.NewWriter(&buf)
+	if _, err = z.Write(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err = z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store := &localArchiveStore{base: t.TempDir()}
+	ctx := context.Background()
+	row := SessionArchive{ID: "arch_nav", SessionID: "s-nav", AccountID: "u-nav", MachineID: "m-nav", Vendor: convproj.VendorDSH, Status: archiveStatusArchived, StorageStatus: archiveStored, ArchivedAt: time.Now().UTC()}
+	if err = store.Put(ctx, recordKeyOf(row), buf.Bytes(), "application/gzip"); err != nil {
+		t.Fatal(err)
+	}
+	repo := newMemArchiveRepo()
+	if err = repo.Save(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	if err = repo.SetArchiveRecord(ctx, row, ArchiveRecordState{State: wire.ConvRecordStateReady, Source: wire.ConvRecordSourceNative, Version: 1, Items: len(rec.Items), Digest: "digest-nav", At: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	a := newTestApp()
+	a.archiveRepo = repo
+	a.archiveStore = store
+	req := wire.ConvSnapshotRequest{SessionID: "s-nav", AroundSeq: 4, Limit: 4, Index: true}
+	want := p.Snapshot(req)
+	waiter := newMCPConvWaiter("u-nav")
+	a.serveRecordSnapshot(waiter, req)
+	var got wire.ConvSnapshot
+	f := <-waiter.ch
+	if f.Type != wire.TypeConvSnapshot || f.Decode(&got) != nil {
+		t.Fatalf("frame %v", f.Type)
+	}
+	if !reflect.DeepEqual(got.Items, want.Items) || !reflect.DeepEqual(got.Index, want.Index) || got.OlderSeq != want.OlderSeq || got.More != want.More {
+		t.Fatalf("record %+v live %+v", got, want)
+	}
+}
+func TestReadConversationAroundAfter(t *testing.T) {
+	a := newTestApp()
+	for _, p := range []sessionToolArgs{{BeforeSeq: 1, AfterSeq: 2}, {BeforeSeq: 1, AroundSeq: 2}, {AfterSeq: 1, AroundSeq: 2}, {AfterSeq: -1}} {
+		if _, err := a.navToolRead(context.Background(), "owner", p); err == nil || err.Error() != "invalid_arguments" {
+			t.Fatalf("%+v: %v", p, err)
+		}
+	}
+}
+
+func TestReadConversationWindowsReachDaemon(t *testing.T) {
+	for _, req := range []sessionToolArgs{{SessionID: "s-window-nav", AroundSeq: 5}, {SessionID: "s-window-nav", AfterSeq: 5}} {
+		a := newTestApp()
+		dc := seedOwnedMachine(a, "u-window-nav", "m-window-nav", "s-window-nav")
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		type result struct {
+			v   any
+			err error
+		}
+		out := make(chan result, 1)
+		go func() { v, e := a.navToolRead(ctx, "u-window-nav", req); out <- result{v, e} }()
+		select {
+		case msg := <-dc.send:
+			var sent wire.ConvSnapshotRequest
+			if msg.json.Decode(&sent) != nil || sent.AroundSeq != req.AroundSeq || sent.AfterSeq != req.AfterSeq {
+				t.Fatalf("request %+v", sent)
+			}
+			snap := wire.ConvSnapshot{SessionID: sent.SessionID, RequestID: sent.RequestID, Support: wire.ConvSupport{Supported: true}, Items: []wire.ConvItem{{ID: "answer", Seq: 6}}}
+			a.replyConversationSnapshot(sent.SessionID, sent.RequestID, mustFrame(t, wire.TypeConvSnapshot, snap))
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		select {
+		case got := <-out:
+			if got.err != nil {
+				t.Fatal(got.err)
+			}
+			read, ok := got.v.(wire.ConversationRead)
+			if !ok || len(read.Items) != 1 || read.Items[0].Seq != 6 {
+				t.Fatalf("read %+v", got.v)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		cancel()
+	}
+}
+
+func TestConversationOutline(t *testing.T) {
+	for _, supported := range []bool{true, false} {
+		t.Run(fmt.Sprint(supported), func(t *testing.T) {
+			a := newTestApp()
+			dc := seedOwnedMachine(a, "u-outline", "m-outline", "s-outline")
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			type result struct {
+				v   any
+				err error
+			}
+			out := make(chan result, 1)
+			go func() {
+				v, e := a.navToolOutline(ctx, "u-outline", sessionToolArgs{SessionID: "s-outline", SinceSeq: 9})
+				out <- result{v, e}
+			}()
+			select {
+			case msg := <-dc.send:
+				var req wire.ConvSnapshotRequest
+				if msg.json.Type != wire.TypeConvSnapshotRequest || msg.json.Decode(&req) != nil || !req.IndexOnly || req.IndexSinceSeq != 9 {
+					t.Fatalf("request %+v", req)
+				}
+				snap := wire.ConvSnapshot{SessionID: req.SessionID, RequestID: req.RequestID, Support: wire.ConvSupport{Supported: true}, Items: []wire.ConvItem{}}
+				if supported {
+					snap.Support.Features = []string{wire.ConvFeatureNavV1}
+					snap.Index = &wire.ConvIndex{Entries: []wire.ConvIndexEntry{{Seq: 10, ID: "one"}}, Since: 9, More: true}
+				}
+				a.replyConversationSnapshot(req.SessionID, req.RequestID, mustFrame(t, wire.TypeConvSnapshot, snap))
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			select {
+			case got := <-out:
+				if !supported {
+					if got.err == nil || got.err.Error() != "outline_unsupported" {
+						t.Fatalf("error %v", got.err)
+					}
+					return
+				}
+				if got.err != nil {
+					t.Fatal(got.err)
+				}
+				idx, ok := got.v.(*wire.ConvIndex)
+				if !ok || !idx.More || idx.Since != 9 || len(idx.Entries) != 1 || idx.Entries[0].Seq != 10 {
+					t.Fatalf("result %+v", got.v)
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		})
+	}
+}
+
+func TestReadConversationAfterAtEnd(t *testing.T) {
+	a := newTestApp()
+	dc := seedOwnedMachine(a, "u-end", "m-end", "s-end")
+	p := convproj.New(convproj.Options{SessionID: "s-end", Vendor: convproj.VendorDSH})
+	p.DSHUser("one", "message", 1, "", "terminal")
+	last := p.Snapshot(wire.ConvSnapshotRequest{}).LastSeq
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	type result struct {
+		v   any
+		err error
+	}
+	out := make(chan result, 1)
+	go func() {
+		v, err := a.navToolRead(ctx, "u-end", sessionToolArgs{SessionID: "s-end", AfterSeq: last})
+		out <- result{v, err}
+	}()
+	select {
+	case msg := <-dc.send:
+		var req wire.ConvSnapshotRequest
+		if msg.json.Decode(&req) != nil || req.AfterSeq != last {
+			t.Fatalf("request %+v", req)
+		}
+		snap := p.Snapshot(req)
+		a.replyConversationSnapshot(req.SessionID, req.RequestID, mustFrame(t, wire.TypeConvSnapshot, snap))
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	select {
+	case got := <-out:
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		read, ok := got.v.(wire.ConversationRead)
+		if !ok || len(read.Items) != 0 || read.OlderSeq != 0 {
+			t.Fatalf("read %+v", got.v)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}

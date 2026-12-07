@@ -1,0 +1,88 @@
+import { defineStore } from 'pinia'
+import type { AuthProvider, KiteUser, Session } from '@lumenlanai/kite-web'
+
+const providers = new WeakMap<object, { provider: AuthProvider; unsubscribe?: () => void }>()
+
+function providerFor(store: object): AuthProvider {
+  const binding = providers.get(store)
+  if (!binding) throw new Error('Kite auth provider is not configured')
+  return binding.provider
+}
+
+// 鉴权薄壳：身份提供方持有会话与续登状态，store 只把 user 和 ready 暴露给页面与路由守卫。
+//
+// 登录门工作流：
+//   - bootstrap()：首屏静默续登（凭 account 会话 cookie）。成功 → 已登录、可连 WS；失败 → 未登录、留登录入口。
+//   - startLogin()：无会话时走 PKCE，跳 account 统一登录页（携 redirect 跨 bounce 回原路）。
+//   - handleCallback()：回调页消费 code+state 换 token。
+//   - logout()：吊销会话 + 清内存 access。
+export const useAuthStore = defineStore('auth', {
+  state: () => ({
+    user: null as KiteUser | null,
+    ready: false, // bootstrap 是否已跑完（守卫据此避免「未判定先放行」）
+  }),
+  getters: {
+    // isAuthed：是否已登录（有 user 即视为登录；access token 由 SDK 内部续登维持）。
+    isAuthed(): boolean {
+      return !!this.user
+    },
+  },
+  actions: {
+    useProvider(provider: AuthProvider) {
+      providers.get(this)?.unsubscribe?.()
+      this.user = null
+      const unsubscribe = provider.subscribe?.((session) => {
+        this.user = session?.user ?? null
+      })
+      providers.set(this, { provider, unsubscribe })
+    },
+
+    // bootstrap：首屏静默续登。返回是否已登录。无论结果都置 ready=true（守卫已可判定）。
+    // 加超时（~8s）：account 慢/不可达时不让 main.ts mount 前整页空白卡死——超时按未登录处理，
+    // 仍置 ready=true，让登录门 / 骨架解除。后台续登命中已登录时由订阅回写。
+    async bootstrap(): Promise<boolean> {
+      const TIMEOUT_MS = 8000
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const provider = providerFor(this)
+      const timeout = new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), TIMEOUT_MS)
+      })
+      let session: Session | null | undefined
+      try {
+        session = await Promise.race([provider.bootstrap(), timeout])
+      } catch {
+        // 订阅提供方仍可在后台续登成功后回写会话。
+      } finally {
+        if (timer) clearTimeout(timer)
+      }
+      if (session !== undefined) this.user = session?.user ?? null
+      this.ready = true
+      return !!session
+    },
+
+    async startLogin(redirect?: string): Promise<void> {
+      await providerFor(this).login(redirect)
+    },
+
+    // handleCallback：回调页拿 code+state 换 token。返回登录后应去的路径。
+    async handleCallback(code: string, state: string): Promise<string> {
+      const provider = providerFor(this)
+      if (!provider.completeLogin) throw new Error('Kite auth provider has no completeLogin')
+      const { session, redirect } = await provider.completeLogin(code, state)
+      this.user = session?.user ?? null
+      this.ready = true
+      return redirect
+    },
+
+    // markUnauthed：SDK onUnauthorized 触发时清 store 登录态（user→null），
+    // 让 App.vue watch isAuthed 断 WS、守卫据此打回登录页。导航由 main.ts 注入的回调做。
+    markUnauthed() {
+      this.user = null
+    },
+
+    async logout() {
+      await providerFor(this).logout()
+      this.user = null
+    },
+  },
+})

@@ -1,0 +1,84 @@
+/* 登录类整页（团队版登录 / 激活、个人版初始化 / 登录）的长空背景与卡片，和表单输入框（.t-field / .t-input）。
+   团队版由 team.css 开头引入，个人版的初始化页、登录页、修改登录密码弹框也引这一份：两版同一个样子，改只改这里。
+   各段按原先在 team.css 里的先后排列（后面的段覆盖前面的同名规则）；背景图由 composables/useAuthArt 预载后挂上。 */
+
+/* ── 表单 ── */
+.t-field{display:flex;flex-direction:column;gap:6px;margin-bottom:14px}
+.t-field label{font-size:12.5px;color:var(--ink-2);font-weight:600}
+.t-field .hint{font-size:12px;color:var(--ink-faint);line-height:1.5}
+.t-field .err{font-size:12px;color:var(--verm-ink);line-height:1.5}
+.t-input,.t-select,.t-textarea{width:100%;min-height:38px;padding:8px 11px;border:1px solid var(--line);border-radius:8px;background:var(--paper-2);color:var(--ink);font:inherit;font-size:14px}
+.t-input:focus,.t-select:focus,.t-textarea:focus{outline:2px solid var(--azure-ghost);outline-offset:0;border-color:var(--azure-soft)}
+.t-input.bad{border-color:var(--vermilion)}
+.t-input.mono,.t-textarea.mono{font-family:var(--mono);font-size:12.5px}
+
+/* ── 登录 / 激活：长空下的一张卡 ── */
+.auth{min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px 16px 90px;position:relative;overflow:hidden;
+  background:linear-gradient(180deg,var(--azure-wash) 0%,var(--paper) 62%)}
+:root[data-theme='dark'] .auth{background:linear-gradient(180deg,#17293B 0%,#121A26 65%)}
+.auth canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.auth .kite{pointer-events:none}
+.auth-card{position:relative;z-index:1;width:100%;max-width:380px;background:var(--paper-2);border:1px solid var(--line);border-top:2px solid var(--azure);border-radius:14px;padding:32px 30px 26px;box-shadow:0 24px 60px -30px rgba(var(--shadow-rgb),.35)}
+.auth-brand{display:flex;align-items:center;gap:10px;font-weight:600;font-size:20px}
+.auth-brand img{width:32px;height:32px}
+.auth-org{margin-top:4px;font-size:12.5px;color:var(--ink-faint)}
+.auth-card h1{margin:22px 0 14px;font-size:16px;font-weight:600}
+.auth-card .wb-btn.solid{width:100%;justify-content:center;min-height:40px;font-size:14px;margin-top:6px}
+.auth-foot{margin-top:16px;font-size:12px;color:var(--ink-faint);line-height:1.6}
+.auth-tools{position:absolute;top:14px;right:16px;z-index:2;display:flex;gap:6px}
+@media(max-width:720px){
+  .auth-card{padding:26px 20px 22px}
+}
+
+html.t-app .auth{height:100dvh;min-height:0;overflow-y:auto;overflow-x:hidden}
+
+/* 登录 / 激活：图没到之前的天空（多层渐变：正午天光 + 远处云带 + 地面田垄线），图到了在上面叠一层 */
+.auth{background:
+  radial-gradient(900px 520px at 86% -8%,rgba(255,255,255,.95),transparent 62%),
+  radial-gradient(1400px 260px at 30% 36%,rgba(255,255,255,.55),transparent 70%),
+  radial-gradient(1100px 200px at 74% 58%,rgba(255,255,255,.45),transparent 70%),
+  linear-gradient(180deg,#BBD5EE 0%,#D7E7F6 30%,var(--azure-wash) 58%,var(--paper) 100%)}
+:root[data-theme='dark'] .auth{background:
+  radial-gradient(900px 520px at 86% -8%,rgba(47,124,194,.22),transparent 62%),
+  radial-gradient(1400px 260px at 30% 36%,rgba(34,48,62,.55),transparent 70%),
+  linear-gradient(180deg,#17293B 0%,#142131 45%,#121A26 100%)}
+.auth::after{content:"";position:absolute;left:-10%;right:-10%;bottom:0;height:18%;pointer-events:none;opacity:.28;
+  background:repeating-linear-gradient(176deg,transparent 0 22px,color-mix(in srgb,var(--line) 80%,transparent) 22px 23px);
+  -webkit-mask:linear-gradient(180deg,transparent,#000 70%);mask:linear-gradient(180deg,transparent,#000 70%)}
+:root[data-theme='dark'] .auth::after{opacity:.35}
+.auth-card{border:1px solid color-mix(in srgb,var(--line) 70%,transparent);border-top:0;border-radius:18px;padding:34px 32px 28px;
+  background:color-mix(in srgb,var(--paper-2) 92%,transparent);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+  box-shadow:0 1px 0 rgba(255,255,255,.6) inset,0 2px 4px rgba(var(--shadow-rgb),.04),0 30px 70px -34px rgba(var(--shadow-rgb),.45)}
+.auth-card::before{content:"";position:absolute;left:28px;right:28px;top:0;height:2px;border-radius:0 0 2px 2px;background:linear-gradient(90deg,transparent,var(--azure),transparent)}
+.auth-card h1{font-size:18px;margin:24px 0 16px}
+.auth-card .t-field{margin-bottom:14px}
+.auth-card .t-input{min-height:40px}
+.auth-foot{padding-top:14px;border-top:1px solid var(--line-2)}
+@media (max-width:720px){
+  .auth-card{padding:28px 20px 22px;border-radius:16px}
+}
+
+/* ══ 氛围图接入（D2 第 4 版，proto/assets/，需求单 IMAGE-BRIEF.md）════════════════
+   html 上的 img-auth / img-empty 只在对应图片预载成功后才挂（core.js syncArt）；没挂就是上面的渐变与原来的小鸢。
+   图里已有纸鸢与金线，所以挂上后收起页面上那只鸢、画布牵线与田垄线，免得两只鸢。 */
+html.img-auth .auth>canvas,html.img-auth .auth>.kite,html.img-auth .auth::after{display:none}
+
+/* ── 登录 / 激活背景（候选 A / B / C，样稿条切换，默认 A）──
+   --auth-img 由 core.js 预载成功后写成绝对地址（V10）；没载到时是下面的渐变。图里已有鸢和线，页面不再叠 DOM 鸢。
+   窄屏同一张图：纸鸢在原图约 (81%, 26%)，按右上方对齐裁切，卡片从 34% 屏高往下排，把鸢让出来。 */
+html.img-auth .auth{background:var(--auth-img) 50% 50%/cover no-repeat,linear-gradient(180deg,#BBD5EE,var(--paper))}
+html.img-auth[data-theme='dark'] .auth{background:var(--auth-img) 50% 50%/cover no-repeat,linear-gradient(180deg,#17293B,#121A26)}
+html.img-auth .auth::after{display:none}
+.auth-card{background:color-mix(in srgb,var(--paper-2) 90%,transparent);backdrop-filter:blur(14px) saturate(1.1);-webkit-backdrop-filter:blur(14px) saturate(1.1);
+  border:1px solid color-mix(in srgb,#fff 55%,transparent);box-shadow:0 1px 0 rgba(255,255,255,.7) inset,0 2px 6px rgba(var(--shadow-rgb),.05),0 40px 80px -40px rgba(var(--shadow-rgb),.55)}
+:root[data-theme='dark'] .auth-card{border-color:color-mix(in srgb,var(--line) 80%,transparent);box-shadow:0 1px 0 rgba(255,255,255,.05) inset,0 40px 80px -40px rgba(0,0,0,.7)}
+/* 登录 / 激活卡片（v9）：与控制台一致的冷白——浅色白底 + 极浅蓝灰边线（--line）；深色照旧 */
+:root:not([data-theme='dark']) .auth-card{background:color-mix(in srgb,#FFFFFF 96%,transparent);border-color:var(--line)}
+.auth-card::before{display:none}
+.auth-card h1{margin:22px 0 18px}
+.auth-why{margin:-6px 0 16px;font-size:13px;color:var(--ink-2);line-height:1.6}
+.auth-foot{border-top:0;padding-top:0;margin-top:14px;text-align:center}
+@media (max-width:720px){
+  html.img-auth .auth,html.img-auth[data-theme='dark'] .auth{background-position:80% 24%}
+  html.img-auth .auth{justify-content:flex-start;padding-top:max(260px,34dvh)}
+}

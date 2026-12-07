@@ -1,0 +1,191 @@
+{
+  "items": [
+    {
+      "lane": "sa",
+      "name": "lifecycle.worker",
+      "phase": "lifecycle.lifecycle.worker"
+    },
+    {
+      "lane": "sa",
+      "name": "runDecisionSweeper",
+      "phase": "main.runDecisionSweeper"
+    },
+    {
+      "lane": "sa",
+      "name": "runHandoverFallbacks",
+      "phase": "main.runHandoverFallbacks"
+    },
+    {
+      "lane": "sa",
+      "name": "runLifecycleWorkers",
+      "phase": "main.runLifecycleWorkers"
+    },
+    {
+      "lane": "sa",
+      "name": "runMemberNotices",
+      "phase": "main.runMemberNotices"
+    },
+    {
+      "lane": "sa",
+      "name": "runNotifyMaterialization",
+      "phase": "main.runNotifyMaterialization"
+    },
+    {
+      "lane": "sa",
+      "name": "runRobinSync",
+      "phase": "main.runRobinSync"
+    },
+    {
+      "lane": "sa",
+      "name": "runSessionDeliveries",
+      "phase": "main.runSessionDeliveries"
+    },
+    {
+      "lane": "sa",
+      "name": "runStagedExpiry",
+      "phase": "main.runStagedExpiry"
+    },
+    {
+      "lane": "sa",
+      "name": "runTerminalFinalizationOutbox",
+      "phase": "main.runTerminalFinalizationOutbox"
+    },
+    {
+      "lane": "sa",
+      "name": "runTerminalPushOutbox",
+      "phase": "main.runTerminalPushOutbox"
+    },
+    {
+      "lane": "sa",
+      "name": "startStaged",
+      "phase": "main.startStaged"
+    },
+    {
+      "lane": "sb",
+      "name": "auditReporter.Start",
+      "phase": "main.auditReporter.Start"
+    },
+    {
+      "lane": "sb",
+      "name": "excReporter.Start",
+      "phase": "main.excReporter.Start"
+    },
+    {
+      "lane": "sb",
+      "name": "opsReporter.Start",
+      "phase": "main.opsReporter.Start"
+    },
+    {
+      "lane": "sb",
+      "name": "runActionClaimCoordinator",
+      "phase": "main.runActionClaimCoordinator"
+    },
+    {
+      "lane": "sb",
+      "name": "runActionQuotaPauseCoordinator",
+      "phase": "main.runActionQuotaPauseCoordinator"
+    },
+    {
+      "lane": "sb",
+      "name": "runActionQuotaPoolRefresher",
+      "phase": "main.runActionQuotaPoolRefresher"
+    },
+    {
+      "lane": "sb",
+      "name": "runAgentSayHiScheduler",
+      "phase": "main.runAgentSayHiScheduler"
+    },
+    {
+      "lane": "sb",
+      "name": "runFileXferSweeper",
+      "phase": "main.runFileXferSweeper"
+    },
+    {
+      "lane": "sb",
+      "name": "runJourneyRetention",
+      "phase": "main.runJourneyRetention"
+    },
+    {
+      "lane": "sb",
+      "name": "runMachineOfflineRecoveries",
+      "phase": "main.runMachineOfflineRecoveries"
+    },
+    {
+      "lane": "sb",
+      "name": "runMemberFollowups",
+      "phase": "main.runMemberFollowups"
+    },
+    {
+      "lane": "sb",
+      "name": "runMemoryCadenceWorker",
+      "phase": "main.runMemoryCadenceWorker"
+    },
+    {
+      "lane": "sb",
+      "name": "runNotifyRetentionSweeper",
+      "phase": "main.runNotifyRetentionSweeper"
+    },
+    {
+      "lane": "sb",
+      "name": "runReleaseGate",
+      "phase": "main.runReleaseGate"
+    },
+    {
+      "lane": "sb",
+      "name": "runRetentionSweeper",
+      "phase": "main.runRetentionSweeper"
+    },
+    {
+      "lane": "sb",
+      "name": "runSessionHydrationRecovery",
+      "phase": "main.runSessionHydrationRecovery"
+    },
+    {
+      "lane": "sb",
+      "name": "runShareExpirySweeper",
+      "phase": "main.runShareExpirySweeper"
+    },
+    {
+      "lane": "sb",
+      "name": "runStaleSweeper",
+      "phase": "main.runStaleSweeper"
+    },
+    {
+      "lane": "sb",
+      "name": "runStorageProducer",
+      "phase": "main.runStorageProducer"
+    },
+    {
+      "lane": "sb",
+      "name": "runTunnelSweeper",
+      "phase": "main.runTunnelSweeper"
+    },
+    {
+      "lane": "sb",
+      "name": "runUpgradeShutdownSweeper",
+      "phase": "main.runUpgradeShutdownSweeper"
+    },
+    {
+      "lane": "sb",
+      "name": "runUpgradeWaiting",
+      "phase": "main.runUpgradeWaiting"
+    },
+    {
+      "lane": "sb",
+      "name": "usageReporter.Start",
+      "phase": "main.usageReporter.Start"
+    }
+  ],
+  "startedWithoutRegistration": [
+    "lifecycle.agent.keys",
+    "main.fpConnect.RunDaily",
+    "main.runAccountDeletionConsumer",
+    "main.runBillingEventConsumers",
+    "main.runDesktopUsageFlusher",
+    "main.runMembershipSnapshotSync",
+    "main.runRenewalSweeper",
+    "main.runStorageHistoryImporter",
+    "main.runSubscriptionReconciler",
+    "main.runTrafficFlusher"
+  ]
+}

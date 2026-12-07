@@ -1,0 +1,175 @@
+{
+ "scene": "claude-e1c-approve",
+ "source": "claude/e1c.jsonl",
+ "support": {
+  "vendor": "claude-code",
+  "version": "",
+  "supported": true
+ },
+ "items": [
+  {
+   "id": "s1:turn:dd8ea6b6-627a-4212-9220-89cf8d8cb8ea",
+   "seq": 1,
+   "kind": "turn",
+   "at": 1792632786354,
+   "state": "done",
+   "startedAt": 1792632786354,
+   "endedAt": 1792632793994,
+   "durationMs": 3635,
+   "model": "claude-haiku-5-5",
+   "effort": "low"
+  },
+  {
+   "id": "s1:dd8ea6b6-627a-4212-9220-89cf8d8cb8ea",
+   "seq": 2,
+   "kind": "user",
+   "turn": "s1:turn:dd8ea6b6-627a-4212-9220-89cf8d8cb8ea",
+   "at": 1792632786354,
+   "text": "请用 Bash 工具运行 touch probe-three.txt，然后只用一个词回答：把 KAN 和 GA77 直接拼起来的结果",
+   "source": "terminal"
+  },
+  {
+   "id": "s1:57f1e6fe-9704-4cc5-aa25-7b7a337f6ebf#0",
+   "seq": 3,
+   "kind": "thinking",
+   "turn": "s1:turn:dd8ea6b6-627a-4212-9220-89cf8d8cb8ea",
+   "at": 1792632788377,
+   "hidden": true
+  },
+  {
+   "id": "s1:toolu_5c518e2bc75fdf90c4c0be6d",
+   "seq": 4,
+   "kind": "action",
+   "turn": "s1:turn:dd8ea6b6-627a-4212-9220-89cf8d8cb8ea",
+   "at": 1792632788684,
+   "state": "done",
+   "startedAt": 1792632788684,
+   "endedAt": 1792632792877,
+   "actionKind": "command",
+   "tool": "Bash",
+   "summary": {
+    "command": "touch probe-three.txt && ls -l probe-three.txt",
+    "desc": "在当前工作目录创建 probe-three.txt 并确认存在"
+   },
+   "result": {
+    "preview": "-rw-rw-r-- 1 demo demo 0 Oct 21 18:33 probe-three.txt",
+    "bytes": 51
+   }
+  },
+  {
+   "id": "s1:96b3c442-a8c5-41b1-9337-1fe17a143628#0",
+   "seq": 5,
+   "kind": "text",
+   "turn": "s1:turn:dd8ea6b6-627a-4212-9220-89cf8d8cb8ea",
+   "at": 1792632793947,
+   "text": "KANGA77"
+  },
+  {
+   "id": "s1:turn:96ff68a4-8439-403d-a7fa-dd027ff9d0bf",
+   "seq": 6,
+   "kind": "turn",
+   "at": 1792632801080,
+   "state": "done",
+   "startedAt": 1792632801080,
+   "endedAt": 1792632803044,
+   "durationMs": 1978,
+   "model": "claude-haiku-5-5",
+   "effort": "low"
+  },
+  {
+   "id": "s1:96ff68a4-8439-403d-a7fa-dd027ff9d0bf",
+   "seq": 7,
+   "kind": "user",
+   "turn": "s1:turn:96ff68a4-8439-403d-a7fa-dd027ff9d0bf",
+   "at": 1792632801080,
+   "text": "这张图片是什么颜色？只用一个中文颜色词回答",
+   "source": "terminal",
+   "attachments": [
+    {
+     "kind": "image",
+     "path": "/home/demo/notes/probe-green.png",
+     "name": "probe-green.png",
+     "format": "image"
+    }
+   ]
+  },
+  {
+   "id": "s1:40dd2ef9-8732-4fba-add8-1a7b5d920223#0",
+   "seq": 8,
+   "kind": "thinking",
+   "turn": "s1:turn:96ff68a4-8439-403d-a7fa-dd027ff9d0bf",
+   "at": 1792632802997,
+   "hidden": true
+  },
+  {
+   "id": "s1:04f5fcd4-ff81-4cca-9012-388342ea5a4e#0",
+   "seq": 9,
+   "kind": "text",
+   "turn": "s1:turn:96ff68a4-8439-403d-a7fa-dd027ff9d0bf",
+   "at": 1792632803012,
+   "text": "绿色"
+  },
+  {
+   "id": "s1:turn:03b7fa0a-3e45-4f80-8004-05751c91d667",
+   "seq": 10,
+   "kind": "turn",
+   "at": 1792632821680,
+   "state": "running",
+   "startedAt": 1792632821680,
+   "model": "claude-haiku-5-5",
+   "effort": "low"
+  },
+  {
+   "id": "s1:03b7fa0a-3e45-4f80-8004-05751c91d667",
+   "seq": 11,
+   "kind": "user",
+   "turn": "s1:turn:03b7fa0a-3e45-4f80-8004-05751c91d667",
+   "at": 1792632821680,
+   "text": "请用 Bash 工具运行 sleep 12，然后回答 done",
+   "source": "terminal"
+  },
+  {
+   "id": "s1:toolu_01H2iRu4CtuNVpHJ2mVoBc82",
+   "seq": 12,
+   "kind": "action",
+   "turn": "s1:turn:03b7fa0a-3e45-4f80-8004-05751c91d667",
+   "at": 1792632822887,
+   "state": "running",
+   "startedAt": 1792632822887,
+   "awaitingApproval": true,
+   "actionKind": "command",
+   "tool": "Bash",
+   "summary": {
+    "command": "sleep 12",
+    "desc": "等待 12 秒"
+   }
+  },
+  {
+   "id": "s1:wait:m-approve",
+   "seq": 13,
+   "kind": "waiting",
+   "turn": "s1:turn:03b7fa0a-3e45-4f80-8004-05751c91d667",
+   "at": 1792632822887,
+   "state": "open",
+   "waitKind": "approval",
+   "actionId": "s1:toolu_01H2iRu4CtuNVpHJ2mVoBc82",
+   "prompt": "要运行这条命令吗？",
+   "detail": "rm -rf ./build && make release",
+   "options": [
+    {
+     "index": 1,
+     "label": "是，运行一次"
+    },
+    {
+     "index": 2,
+     "label": "是，且本会话内不再询问"
+    },
+    {
+     "index": 3,
+     "label": "否，告诉智能体换个做法"
+    }
+   ],
+   "menuId": "m-approve"
+  }
+ ]
+}

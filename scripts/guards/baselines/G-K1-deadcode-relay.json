@@ -1,0 +1,10 @@
+{
+  "gate": "G-K1-deadcode-relay",
+  "keys": [
+    "internal/relay/app.go::NewApp",
+    "internal/relay/approval.go::NewApprovalStore",
+    "internal/relay/authn_mysql.go::NewMysqlAuthn",
+    "internal/relay/registry.go::NewRegistry",
+    "internal/relay/session_repo_mysql.go::OpenMySQL"
+  ]
+}

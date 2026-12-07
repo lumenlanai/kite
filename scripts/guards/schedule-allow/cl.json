@@ -1,0 +1,19 @@
+{
+  "entries": [
+    {
+      "key": "internal/relay/conn.go::wsConn.writePump::time.NewTicker",
+      "category": "conn-heartbeat",
+      "reason": "WebSocket 连接存活期间写 Ping 心跳；随连接退出，不读取数据库。"
+    },
+    {
+      "key": "internal/relay/sse_cursor_stream.go::sseCursorStream.run::time.NewTicker",
+      "category": "stream-consumer",
+      "reason": "SSE 长连接定时发送保活注释；随连接结束，不推进后台业务。"
+    },
+    {
+      "key": "internal/relay/upgrade_shutdown.go::App.startUpgradeResumeNotice::time.NewTimer",
+      "category": "request-timeout",
+      "reason": "等恢复的会话就绪后再投升级说明：一次性的有界等待（最多 90 秒，每个会话至多一次），不是常驻轮询，也不产生周期性工作。"
+    }
+  ]
+}

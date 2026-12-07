@@ -1,0 +1,335 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"go.uber.org/zap"
+
+	"github.com/lumenlanai/kite/wire"
+)
+
+func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
+	for _, fixture := range []struct {
+		name         string
+		listedOffset time.Duration
+		timeout      bool
+		wantNotices  int
+	}{
+		{name: "tools_ready_at_submit", listedOffset: -time.Second},
+		{name: "tools_ready_before_stop", listedOffset: time.Second},
+		{name: "tools_ready_after_stop", listedOffset: 3 * time.Second, wantNotices: 1},
+		{name: "first_turn_deadline", timeout: true, wantNotices: 1},
+		{name: "stop_without_submit"},
+		{name: "subsequent_stop", listedOffset: -time.Second},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			const sid = "s-first-prompt"
+			now := time.Now().Add(time.Minute).Truncate(time.Millisecond)
+			identity := &mcpIdentity{}
+			var notices int
+			sup := NewProcSupervisor(t.Context(), &Config{}, func(f wire.Frame) {
+				if f.Type == wire.TypeSessionUnapplied {
+					notices++
+				}
+			}, nil, zap.NewNop())
+			sup.sessMeta[sid] = sessionMeta{vendor: "claude-code", mcpIdentity: identity}
+			if fixture.listedOffset != 0 {
+				identity.toolsListedAt.Store(now.Add(fixture.listedOffset).UnixNano())
+			}
+			if fixture.name != "stop_without_submit" {
+				sup.reportTUIOutcome(sid, "claude-code", tuiCompletionRecord{Outcome: "prompt-submit", ObservedAtMs: now.UnixMilli()})
+			}
+			if notices != 0 {
+				t.Fatalf("reported %d notices before the first turn ended", notices)
+			}
+			stop := tuiCompletionRecord{Outcome: "completed", ObservedAtMs: now.Add(2 * time.Second).UnixMilli()}
+			if fixture.timeout {
+				sup.settleFirstTurnTools(sid, identity, now.Add(firstTurnToolsTimeout).UnixMilli())
+			} else {
+				sup.reportTUIOutcome(sid, "claude-code", stop)
+			}
+			if fixture.name == "subsequent_stop" {
+				identity.toolsListedAt.Store(0)
+				stop.ObservedAtMs++
+				sup.reportTUIOutcome(sid, "claude-code", stop)
+			}
+			if notices != fixture.wantNotices {
+				t.Fatalf("reported %d notices, want %d", notices, fixture.wantNotices)
+			}
+		})
+	}
+	for _, mode := range []string{"task_notification", "typed_input", "first_tool_hook", "late_tool_after_stop", "relay_turn_no_double", "held_for_upgrade"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(t.TempDir(), "daemon.json"))
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var mu sync.Mutex
+			var frames []wire.Frame
+			sup := NewProcSupervisor(ctx, &Config{}, func(f wire.Frame) { mu.Lock(); frames = append(frames, f); mu.Unlock() }, nil, zap.NewNop())
+			const sid, run = "s-native", "run-native"
+			ps := &ptySession{sessionID: sid, sup: sup}
+			ps.configureConv("claude-code")
+			sup.sessions[sid], sup.sessMeta[sid] = ps, sessionMeta{vendor: "claude-code"}
+			link := &RelayLink{sup: sup, log: zap.NewNop(), send: make(chan wire.Frame, 128)}
+			go func() {
+				for {
+					select {
+					case f := <-link.send:
+						mu.Lock()
+						frames = append(frames, f)
+						mu.Unlock()
+					case <-ctx.Done():
+						return
+					}
+				}
+			}()
+			sup.SetTurnGenerationCapture(link.peekTUITurnGeneration)
+			sup.SetCriticalEmitter(link.emitCritical)
+			if err := sup.bindArbiterRun(sid, "claude-code", run, ""); err != nil {
+				t.Fatal(err)
+			}
+			arb := sup.sessionTurnArbiter(sid, "claude-code")
+			fixture := "typed"
+			if mode == "task_notification" {
+				fixture = "bgwake"
+			}
+			read := func(part string) []byte {
+				data, err := os.ReadFile(filepath.Join("..", "..", "internal", "convproj", "testdata", "claude-live", "claude-2.1.322-"+fixture+"."+part+".jsonl"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return data
+			}
+			var user map[string]any
+			for _, line := range bytes.Split(read("lines"), []byte{'\n'}) {
+				var row map[string]any
+				if json.Unmarshal(line, &row) != nil || row["type"] != "user" {
+					continue
+				}
+				if fixture == "bgwake" && row["turnOrigin"] != "task_notification" || fixture == "typed" && row["turnOrigin"] != "human" {
+					continue
+				}
+				user = row
+				break
+			}
+			if user == nil {
+				t.Fatal("recorded native prompt missing")
+			}
+			prompt := user["promptId"].(string)
+			var pre, stop []byte
+			for _, line := range bytes.Split(read("hooks"), []byte{'\n'}) {
+				var hook struct {
+					Prompt string `json:"prompt_id"`
+					Event  string `json:"hook_event_name"`
+				}
+				if json.Unmarshal(line, &hook) != nil || hook.Prompt != prompt {
+					continue
+				}
+				if hook.Event == "PreToolUse" {
+					pre = line
+				}
+				if hook.Event == "Stop" {
+					stop = line
+				}
+			}
+			if len(pre) == 0 || len(stop) == 0 {
+				t.Fatal("recorded matching hooks missing")
+			}
+			sig, _, ok := parseToolSignal(bytes.NewReader(pre))
+			if !ok || sig.PromptID != prompt {
+				t.Fatal("prompt identity lost by hook scanner")
+			}
+			at := time.Now().Add(time.Second)
+			user["timestamp"] = at.UTC().Format(time.RFC3339Nano)
+			line, _ := json.Marshal(user)
+			feed := func() { ps.queueConvLine(line, 0, int64(len(line))+1); ps.flushConvLines(true) }
+			started := func() []wire.TurnStarted {
+				mu.Lock()
+				defer mu.Unlock()
+				var out []wire.TurnStarted
+				for _, f := range frames {
+					if f.Type == wire.TypeTurnStarted {
+						var s wire.TurnStarted
+						_ = f.Decode(&s)
+						out = append(out, s)
+					}
+				}
+				return out
+			}
+			waitStart := func() {
+				for end := time.Now().Add(3 * time.Second); len(started()) == 0; time.Sleep(time.Millisecond) {
+					if time.Now().After(end) {
+						t.Fatal("no turn.started before Stop")
+					}
+				}
+			}
+			if mode == "relay_turn_no_double" {
+				link.noteTurnStarted(wire.TurnStarted{SessionID: sid, RunID: run, Generation: "relay-g"})
+			}
+			if mode == "held_for_upgrade" {
+				release, idle := arb.holdIdle(run)
+				if !idle {
+					t.Fatal("not idle")
+				}
+				sig.ObservedAt = at.UnixMilli()
+				sup.observeToolSignal(sid, sig)
+				time.Sleep(30 * time.Millisecond)
+				if len(started()) != 0 {
+					t.Fatal("opened while held")
+				}
+				release()
+			}
+			if mode != "first_tool_hook" && mode != "held_for_upgrade" {
+				feed()
+			}
+			if mode == "task_notification" || mode == "typed_input" {
+				waitStart()
+			}
+			sig.ObservedAt = at.Add(time.Millisecond).UnixMilli()
+			sup.observeToolSignal(sid, sig)
+			if mode != "relay_turn_no_double" {
+				waitStart()
+			}
+			before := started()
+			if mode == "relay_turn_no_double" {
+				if len(before) != 0 {
+					t.Fatal("native duplicate of relay turn")
+				}
+			} else if len(before) != 1 || !strings.HasPrefix(before[0].Generation, "d:") {
+				t.Fatalf("starts=%+v", before)
+			}
+			record, ok := normalizeVendorOutcome("claude-code", "completed", stop)
+			if !ok || record.PromptID != prompt {
+				t.Fatal("Stop lost prompt identity")
+			}
+			record.ObservedAtMs = at.Add(2 * time.Second).UnixMilli()
+			if !sup.reportTUIOutcome(sid, "claude-code", record) {
+				t.Fatal("Stop rejected")
+			}
+			var done wire.TurnDone
+			for end := time.Now().Add(4 * time.Second); done.Generation == ""; time.Sleep(time.Millisecond) {
+				mu.Lock()
+				for _, f := range frames {
+					if f.Type == wire.TypeTurnDone {
+						_ = f.Decode(&done)
+					}
+				}
+				mu.Unlock()
+				if time.Now().After(end) {
+					t.Fatal("no turn.done")
+				}
+			}
+			want := "relay-g"
+			if len(before) > 0 {
+				want = before[0].Generation
+			}
+			if done.Generation != want {
+				t.Fatalf("done=%+v want=%s", done, want)
+			}
+			if mode == "late_tool_after_stop" {
+				sig.ObservedAt = at.Add(3 * time.Second).UnixMilli()
+				sup.observeToolSignal(sid, sig)
+				sig.PromptID, sig.ObservedAt = "different-but-old", at.UnixMilli()
+				sup.observeToolSignal(sid, sig)
+				time.Sleep(30 * time.Millisecond)
+			}
+			if got := started(); len(got) != 1 {
+				t.Fatalf("duplicate starts=%+v", got)
+			}
+			mu.Lock()
+			n := 0
+			for _, f := range frames {
+				if f.Type == wire.TypeTurnDone {
+					n++
+				}
+			}
+			mu.Unlock()
+			if n != 1 {
+				t.Fatalf("done count=%d", n)
+			}
+			arb.mu.Lock()
+			closed := len(arb.closedPrompts)
+			arb.mu.Unlock()
+			if closed != 1 {
+				t.Fatalf("one prompt must occupy one closed-history slot, got %d", closed)
+			}
+		})
+	}
+}
+
+// 防：用户在终端里按 Esc 打断 Claude Code，它不触发 Stop 钩子，relay 一直以为这一轮还在跑，
+// 之后终端回车提示「暂时无法安全提交本轮」、网页发送一直停在「正在送达」（2026-11-04 生产实撞）。
+// 记录里那条「[Request interrupted by user]」就是这一轮结束的原生证据：要收束成 cancelled 的 turn.done，
+// 且不带摘要（用户自己打断的，不发「完成」提醒）。
+func TestClaudeEscInterruptEndsTurn(t *testing.T) {
+	for _, screenFirst := range []bool{false, true} {
+		name, key := "marker", "u-2"
+		if screenFirst {
+			name, key = "late-marker", "u-1"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("KITE_DAEMON_CONF_FILE", t.TempDir()+"/daemon.json")
+			var dones []wire.Frame
+			sup := NewProcSupervisor(context.Background(), &Config{}, func(f wire.Frame) {
+				if f.Type == wire.TypeTurnDone {
+					dones = append(dones, f)
+				}
+			}, nil, zap.NewNop())
+			sup.SetTurnGenerationCapture(func(string) string { return "g-running" })
+			const sid = "s-claude-esc"
+			sess := &ptySession{sessionID: sid, sup: sup, tty: ttySpecFor("claude-code"), be: &promptWriteRecorder{}}
+			sess.configureConv("claude-code")
+			sup.mu.Lock()
+			sup.sessions[sid] = sess
+			sup.sessMeta[sid] = sessionMeta{vendor: "claude-code"}
+			sup.mu.Unlock()
+
+			at := time.Now().Add(2 * time.Second)
+			ts := func(d time.Duration) string { return at.Add(d).UTC().Format(time.RFC3339Nano) }
+			lines := []string{
+				fmt.Sprintf(`{"type":"user","uuid":"u-1","parentUuid":null,"timestamp":%q,"version":"2.1.320","message":{"role":"user","content":[{"type":"text","text":"把这个函数重构一下"}]}}`, ts(0)),
+				fmt.Sprintf(`{"type":"assistant","uuid":"a-1","parentUuid":"u-1","timestamp":%q,"version":"2.1.320","message":{"model":"claude-opus-5-5","content":[{"type":"text","text":"好的，我先读一下这个文件。"}]}}`, ts(time.Second)),
+				fmt.Sprintf(`{"type":"user","uuid":"u-2","parentUuid":"a-1","timestamp":%q,"version":"2.1.320","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}`, ts(2*time.Second)),
+			}
+			var off int64
+			for i, line := range lines {
+				if i == 2 && screenFirst {
+					sess.flushConvLines(true)
+					if err := sup.Stop(wire.SessionStop{SessionID: sid}); err != nil {
+						t.Fatal(err)
+					}
+					turn, _ := sess.convProj.CurrentTurn()
+					if !sess.convProj.InterruptAtPrompt(turn, at.Add(1500*time.Millisecond).UnixMilli()) {
+						t.Fatal("原生标记前应已收束这一轮")
+					}
+				}
+				end := off + int64(len(line)) + 1
+				sess.queueConvLine([]byte(line), off, end)
+				off = end
+			}
+			sess.flushConvLines(true)
+			if !sup.awaitPendingTUIOutcomes(sid) {
+				t.Fatal("轮末上报未完成")
+			}
+			if len(dones) != 1 {
+				t.Fatalf("一次打断只应收束一轮，得到 %d", len(dones))
+			}
+			var done wire.TurnDone
+			if err := dones[0].Decode(&done); err != nil || done.SessionID != sid || done.Generation != "g-running" || done.Code != "cancelled" || done.Message != "" {
+				t.Fatalf("打断应收束为无摘要的 cancelled：%+v err=%v", done, err)
+			}
+			if sup.reportTUITurnDone(sid, "claude-code", tuiCompletionRecord{Outcome: "completed", EventID: "claude-interrupt:" + key, StableID: true, Code: "cancelled"}) {
+				t.Fatal("同一次打断重复上报必须去重")
+			}
+		})
+	}
+}

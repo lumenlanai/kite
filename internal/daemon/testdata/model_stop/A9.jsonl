@@ -1,0 +1,1 @@
+{"timestamp":"2026-10-29T17:13:34.977Z","type":"event_msg","payload":{"type":"turn_aborted","root_turn_id":"01a1889a-e9f1-7aa3-855b-3f573c7db77c","turn_id":"01a188a6-b62e-7913-b2ac-f6e3b32c6b76","reason":"interrupted","started_at":1793293989,"completed_at":1793294014,"duration_ms":25552}}

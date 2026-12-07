@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {
+      "key": "internal/relay/runtime_key_peer.go::App.startAgentKeyPeer::go-for-select",
+      "category": "stream-consumer",
+      "reason": "D18 主持逐条批准 sb_fd8b：本连接只等待 c.closed/c.agentKeyFrames 并顺序消费 daemon 回执；随连接结束退出，没有计时器，非周期工作。"
+    },
+    {
+      "key": "internal/relay/archive_record_write.go::mysqlArchiveRepo.retryRecordTx::time.After",
+      "category": "request-timeout",
+      "reason": "RC9FIX P68：单次记录写入遇死锁/锁等待超时，至多重试5次，每次前按尝试次数随机退避（attempt×10–40ms，受请求ctx约束）；不常驻。"
+    }
+  ]
+}

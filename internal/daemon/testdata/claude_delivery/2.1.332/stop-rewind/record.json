@@ -1,0 +1,75 @@
+{
+  "version": "2.1.332",
+  "size": [
+    80,
+    24
+  ],
+  "segments": [
+    {
+      "name": "00-startup",
+      "file": "00-startup.raw",
+      "write": null,
+      "bytes": 1285
+    },
+    {
+      "name": "01-short-draft",
+      "file": "01-short-draft.raw",
+      "write": "KLF-SLOW Stop before the reply.",
+      "bytes": 98
+    },
+    {
+      "name": "02-short-busy",
+      "file": "02-short-busy.raw",
+      "write": "\r",
+      "bytes": 1024
+    },
+    {
+      "name": "03-short-spin",
+      "file": "03-short-spin.raw",
+      "write": null,
+      "bytes": 290
+    },
+    {
+      "name": "04-short-rewind",
+      "file": "04-short-rewind.raw",
+      "write": "\u001b",
+      "bytes": 135
+    },
+    {
+      "name": "05-clear",
+      "file": "05-clear.raw",
+      "write": "\u0015",
+      "bytes": 137
+    },
+    {
+      "name": "06-tall-request",
+      "file": "06-tall-request.raw",
+      "write": "KLF-SLOW Stop the second request before it replies.",
+      "bytes": 130
+    },
+    {
+      "name": "07-tall-start",
+      "file": "07-tall-start.raw",
+      "write": "\r",
+      "bytes": 816
+    },
+    {
+      "name": "08-tall-draft",
+      "file": "08-tall-draft.raw",
+      "write": "A viewport row for the long draft during model work. A viewport row for the long draft during model work. A viewport row for the long draft during model work. A viewport row for the long draft during model work. A viewport row for the long draft during model work. A viewport row for the long draft during model work. A viewport row for the long draft during model work. A viewport row for the long draft during model work. A viewport row for the long draft during model work.",
+      "bytes": 1403
+    },
+    {
+      "name": "09-tall-spin",
+      "file": "09-tall-spin.raw",
+      "write": null,
+      "bytes": 360
+    },
+    {
+      "name": "10-tall-rewind",
+      "file": "10-tall-rewind.raw",
+      "write": "\u001b",
+      "bytes": 138
+    }
+  ]
+}

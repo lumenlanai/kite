@@ -1,0 +1,6 @@
+/* 个人版初始化页与登录页：背景、卡片、输入框都是团队版那一份（styles/authSurface.css），这里只放本页自己的几样。 */
+/* 「登录」与「正在登录…」叠在同一格：提交中按钮不变宽。 */
+.sf-go { display: inline-grid; width: 100%; min-height: 40px; margin-top: 6px; font-size: 14px; }
+.sf-go > span { grid-area: 1 / 1; text-align: center; white-space: nowrap; }
+.off { visibility: hidden; }
+.sf-cmd { font-family: var(--mono); font-size: 11.5px; color: var(--ink-2); background: var(--paper-3); border-radius: 5px; padding: 1px 5px; white-space: nowrap; }

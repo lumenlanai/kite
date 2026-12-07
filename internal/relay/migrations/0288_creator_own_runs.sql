@@ -1,0 +1,36 @@
+-- 0281 is occupied by server enrollment; the next release migration is 0288.
+ALTER TABLE account_ui_prefs ADD COLUMN create_run_on VARCHAR(64) NULL,
+  ADD COLUMN create_own_ask VARCHAR(8) NULL;
+
+CREATE TABLE app_runs (
+  id VARCHAR(64) NOT NULL PRIMARY KEY,
+  owner VARCHAR(191) NOT NULL,
+  work_id VARCHAR(64) NOT NULL,
+  quote_id VARCHAR(64) NOT NULL,
+  request_hash CHAR(64) NOT NULL,
+  machine_id VARCHAR(64) NOT NULL,
+  machine_name VARCHAR(255) NOT NULL,
+  kind VARCHAR(8) NOT NULL DEFAULT 'site',
+  agent VARCHAR(16) NOT NULL,
+  agent_version VARCHAR(64) NOT NULL DEFAULT '',
+  state VARCHAR(16) NOT NULL,
+  step VARCHAR(32) NOT NULL DEFAULT '',
+  end_code VARCHAR(32) NOT NULL DEFAULT '',
+  phase VARCHAR(16) NOT NULL DEFAULT '',
+  phase_at DATETIME(3) NULL,
+  steps JSON NOT NULL,
+  machine_away_since DATETIME(3) NULL,
+  created_at DATETIME(3) NOT NULL,
+  finished_at DATETIME(3) NULL,
+  images INT NOT NULL DEFAULT 0,
+  image_keys JSON NOT NULL,
+  revision BIGINT UNSIGNED NOT NULL DEFAULT 1,
+  callback_enc BLOB NULL,
+  callback_body JSON NULL,
+  callback_ack_at DATETIME(3) NULL,
+  ticket_expires_at DATETIME(3) NOT NULL,
+  site_taken BOOLEAN NOT NULL DEFAULT FALSE,
+  away_count INT NOT NULL DEFAULT 0,
+  UNIQUE KEY app_runs_quote(owner,quote_id),
+  KEY app_runs_recent(owner,machine_id,created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

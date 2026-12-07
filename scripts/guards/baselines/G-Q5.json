@@ -1,0 +1,21 @@
+{
+  "gate": "G-Q5",
+  "keys": [
+    "internal/daemon/agent_run_options_tty.go::probeAgentRunOptionsTTY@350",
+    "internal/daemon/agentquota_tty.go::probeTTYAgentQuota@200",
+    "internal/relay/action_overview_store.go::applyCriteriaOps@200",
+    "internal/relay/action_reports_mysql.go::mysqlActionRuntimeRepo.SubmitWorkReport@200",
+    "internal/relay/action_runtime_repo_mysql.go::mysqlActionRuntimeRepo.CreatePlannedWorkOrder@200",
+    "internal/relay/action_runtime_repo_mysql.go::mysqlActionRuntimeRepo.tryAcquireClaimOnce@250",
+    "internal/relay/archive_api.go::App.postSessionArchive@200",
+    "internal/relay/audit_merged.go::App.buildAuditMerged@350",
+    "internal/relay/orchestrator_action_lease.go::App.reconcileActionClaims@200",
+    "internal/relay/orchestrator_action_tools.go::App.buildActionResourceSnapshotInWithProfile@300",
+    "internal/relay/orchestrator_action_tools.go::App.spawnActionWorker@550",
+    "internal/relay/orchestrator_headless_lead.go::App.invokeHeadlessLeadOnce@200",
+    "internal/relay/orchestrator_unattended_worker.go::renderUnattendedWorkerPrompt@200",
+    "internal/relay/session_control_v0143.go::App.sendSessionToolInput@200",
+    "internal/relay/workbench_machine_mcp.go::proposeMachineSettingsFrom@200",
+    "mcptools/loop.go::LoopTools@200"
+  ]
+}

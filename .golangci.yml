@@ -1,0 +1,55 @@
+# golangci-lint v2 配置。CI 与本机固定 v2.12.2；GOWORK=off 由调用方设置，
+# 避免仓根上层 go.work 干扰模块边界。
+version: "2"
+
+run:
+  go: "1.26"
+
+linters:
+  # 显式固定原 v1 门禁集合，避免 v2 默认集后续变化悄悄改变发布判据。
+  default: none
+  enable:
+    - errcheck
+    - govet
+    - ineffassign
+    - misspell
+    - staticcheck
+    - unused
+  settings:
+    staticcheck:
+      # v2 把 stylecheck/quickfix 并入 staticcheck；纯工具链迁移不在发布末期
+      # 扩大规则面，保持原 v1 的 correctness 门禁语义。
+      checks:
+        - all
+        - "-ST1*"
+        - "-QF1*"
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/lumenlanai/kite
+  exclusions:
+    generated: lax
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

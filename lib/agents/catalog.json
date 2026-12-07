@@ -1,0 +1,46 @@
+{
+  "agents": [
+    {
+      "vendor": "claude-code",
+      "display": "Claude Code",
+      "license": "Proprietary",
+      "licenseBasis": "https://github.com/anthropics/claude-code/blob/main/LICENSE.md"
+    },
+    {
+      "vendor": "codex",
+      "display": "Codex",
+      "license": "Apache-2.0",
+      "licenseBasis": "https://github.com/openai/codex/blob/main/LICENSE"
+    },
+    {
+      "vendor": "opencode",
+      "display": "OpenCode",
+      "license": "MIT",
+      "licenseBasis": "https://github.com/anomalyco/opencode/blob/dev/LICENSE"
+    },
+    {
+      "vendor": "copilot",
+      "display": "GitHub Copilot CLI",
+      "license": "Proprietary",
+      "licenseBasis": "https://github.com/github/copilot-cli/blob/main/LICENSE.md"
+    },
+    {
+      "vendor": "qoder",
+      "display": "Qoder",
+      "license": "Apache-2.0",
+      "licenseBasis": "https://unpkg.com/@qoder-ai/qodercli@1.1.85/LICENSE"
+    },
+    {
+      "vendor": "kimi",
+      "display": "Kimi Code",
+      "license": "MIT",
+      "licenseBasis": "https://github.com/MoonshotAI/kimi-code/blob/main/LICENSE"
+    },
+    {
+      "vendor": "deepseek-harness",
+      "display": "DeepSeek",
+      "license": "MIT",
+      "licenseBasis": "https://registry.npmjs.org/@deepseek-ai%2Fdsh/0.2.1-rc.2"
+    }
+  ]
+}

@@ -1,0 +1,1080 @@
+package relay
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"go.uber.org/zap"
+
+	"github.com/lumenlanai/kite/internal/stagedq"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/wire"
+)
+
+// 送达核心流程：会话一轮在跑 → 消息入送达 → daemon 回 ready → relay 决定写不写。
+// 生产 11-05：立即发送在这里被挡回最多 336 次直到 1 小时超时（relay 要求先能开新一轮）。
+
+func termDelivers(dc *wsConn) []wire.TermDeliver {
+	var out []wire.TermDeliver
+	for _, f := range collectDaemonFrames(dc) {
+		var td wire.TermDeliver
+		if f.Type == wire.TypeTermDeliver && f.Decode(&td) == nil {
+			out = append(out, td)
+		}
+	}
+	return out
+}
+
+// runningTurn 起一个在跑的对话并开一轮，返回假 daemon 与这一轮的代际。
+func runningTurn(t *testing.T, app *App, sid, vendor string) (*wsConn, string) {
+	t.Helper()
+	dc := seedOwnedMachine(app, "alice", "M1", "")
+	// 生产 daemon 握手时声明的送达能力：能并入当前轮、能交给 Codex 原生排队。
+	dc.termDeliverJoinCap, dc.termDeliverNativeQueueCap = true, true
+	seedTUISession(t, app, "M1", sid, vendor)
+	b, ok := app.prepareTurnStarted(sid)
+	if !ok {
+		t.Fatal("开不了第一轮")
+	}
+	if s, _ := app.sessions.Get(sid); s.Phase != wire.PhaseTurnRunning {
+		t.Fatalf("phase=%q，夹具没进入一轮进行中", s.Phase)
+	}
+	termDelivers(dc)
+	return dc, b.Generation
+}
+
+// sendAndReady 发一条消息并让 daemon 回 ready，返回之后 relay 发给 daemon 的帧。
+func sendAndReady(t *testing.T, app *App, dc *wsConn, sid, id, whenBusy string) (sessionDelivery, []wire.TermDeliver) {
+	t.Helper()
+	d, err := app.queueSessionDelivery(context.Background(), "alice", sid, id, "插一句", "web", nil, deliveryOpts{WhenBusy: whenBusy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	termDelivers(dc)
+	app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: sid, DeliveryID: daemonDeliveryID(d), Outcome: wire.DeliverReady})
+	return d, termDelivers(dc)
+}
+
+// holdInHook 把一条立即发送推到「钩子待取」：ready → 带当前轮代际下发 → daemon 回 waiting_tool。
+func holdInHook(t *testing.T, app *App, dc *wsConn, sid, id string) sessionDelivery {
+	t.Helper()
+	d, frames := sendAndReady(t, app, dc, sid, id, "interject")
+	if len(frames) != 1 || frames[0].Generation == "" {
+		t.Fatalf("立即发送应带当前轮代际下发：%+v", frames)
+	}
+	app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: sid, DeliveryID: daemonDeliveryID(d), Generation: frames[0].Generation, Outcome: wire.DeliverWaiting, Reason: wire.WaitTool, Via: "hook"})
+	got, _ := app.deliveries.lookup(context.Background(), "alice", sid, id)
+	return got
+}
+
+func TestInterjectWhileTurnRunningWritesIntoCurrentTurn(t *testing.T) {
+	for _, vendor := range []string{"claude-code", "codex"} {
+		t.Run(vendor, func(t *testing.T) {
+			app := newTestApp()
+			dc, gen := runningTurn(t, app, "s-"+vendor, vendor)
+			d, frames := sendAndReady(t, app, dc, "s-"+vendor, "d1", "interject")
+			if len(frames) != 1 || frames[0].Generation != gen {
+				t.Fatalf("立即发送必须带当前一轮的代际写下去，got %+v", frames)
+			}
+			// 并入的消息写失败：只结这一条，正在跑的那一轮不能被写成结束。
+			app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: d.SessionID, DeliveryID: daemonDeliveryID(d), Generation: gen, Outcome: wire.DeliverFailed, Reason: "paste_failed"})
+			if s, _ := app.sessions.Get(d.SessionID); s.Phase != wire.PhaseTurnRunning || s.PhaseGeneration != gen {
+				t.Fatalf("并入失败把当前轮写成了 phase=%q gen=%q", s.Phase, s.PhaseGeneration)
+			}
+			d2, _ := sendAndReady(t, app, dc, d.SessionID, "d2", "interject")
+			app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: d2.SessionID, DeliveryID: daemonDeliveryID(d2), Generation: gen, Outcome: wire.DeliverNotConfirmed, Reason: "echo_mismatch"})
+			app.deliveries.now = func() time.Time { return time.Now().Add(2 * sessionDeliveryReplayWindow) }
+			app.expireUnconfirmedTurns(context.Background())
+			restarted := newTestApp()
+			restarted.sessions = NewSessionStore(200, app.sessions.repo)
+			if err := restarted.sessions.Hydrate(); err != nil {
+				t.Fatal(err)
+			}
+			restarted.deliveries = app.deliveries
+			restarted.expireUnconfirmedTurns(context.Background())
+			for _, a := range []*App{app, restarted} {
+				if s, ok := a.sessions.Get(d.SessionID); !ok || s.Phase != wire.PhaseTurnRunning {
+					t.Fatalf("并入未确认结束了轮次：%+v", s)
+				}
+				if _, done, err := a.sessions.TurnDoneByGeneration(d.SessionID, gen); err != nil || done {
+					t.Fatalf("并入未确认写了 turn.done: %v %v", done, err)
+				}
+			}
+		})
+	}
+	// 钩子待取的行：退回的中间回执只清借来的代际，原因与版本不变；重投不再带旧代际；别的等待原因照常改写（I4、H1）。
+	app := newTestApp()
+	dc, _ := runningTurn(t, app, "s-hold", "claude-code")
+	held := holdInHook(t, app, dc, "s-hold", "h1")
+	note := func(reason string) sessionDelivery {
+		app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: "s-hold", DeliveryID: daemonDeliveryID(held), Outcome: wire.DeliverWaiting, Reason: reason})
+		got, _ := app.deliveries.lookup(context.Background(), "alice", "s-hold", "h1")
+		return got
+	}
+	if got := note(wire.WaitTurn); got.Generation != "" || got.Reason != wire.WaitTool || got.Revision != held.Revision {
+		t.Fatalf("中间回执只该清掉借来的代际：%+v", got)
+	}
+	termDelivers(dc)
+	app.sendSessionDelivery(context.Background(), held)
+	if frames := termDelivers(dc); len(frames) != 1 || frames[0].Generation != "" {
+		t.Fatalf("重投不能再带旧代际：%+v", frames)
+	}
+	if got := note(wire.WaitAnswer); got.Reason != wire.WaitAnswer || got.Generation != "" {
+		t.Fatalf("别的等待原因应照常改写：%+v", got)
+	}
+}
+
+func TestInterjectIsNotHeldBehindNativeQueuedMessage(t *testing.T) {
+	app := newTestApp()
+	dc, gen := runningTurn(t, app, "s-codex", "codex")
+	previous, frames := sendAndReady(t, app, dc, "s-codex", "q1", "queue")
+	if len(frames) != 1 {
+		t.Fatalf("普通消息应下发：%+v", frames)
+	}
+	app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: "s-codex", DeliveryID: daemonDeliveryID(previous), Generation: gen, Outcome: wire.DeliverWritten, Reason: "native_queued"})
+	previous, err := app.deliveries.lookup(context.Background(), "alice", "s-codex", "q1")
+	if err != nil || app.queuedUntilOf(previous, "codex") != "turn_end" || app.queuedUntilOf(previous, "claude-code") != "tool" {
+		t.Fatalf("原生排队送达时间不符：%+v err=%v", previous, err)
+	}
+	interject := previous
+	interject.WhenBusy = "interject"
+	// codex 的「立即发送」进它自己的排队，这一轮结束后单独发出；Claude 在工具调用的间隙并进当前一轮。
+	if app.queuedUntilOf(interject, "codex") != "turn_end" || app.queuedUntilOf(interject, "claude-code") != "tool" {
+		t.Fatal("立即发送的送达时机不符")
+	}
+	interject.Outcome = wire.DeliverDelivered
+	if app.queuedUntilOf(interject, "codex") != "" {
+		t.Fatal("已送达消息不能带 queuedUntil")
+	}
+	next, frames := sendAndReady(t, app, dc, "s-codex", "d2", "interject")
+	if len(frames) != 1 || frames[0].DeliveryID != daemonDeliveryID(next) {
+		t.Fatalf("立即发送不应等待原生排队：%+v", frames)
+	}
+	got, err := app.deliveries.lookup(context.Background(), "alice", "s-codex", "d2")
+	if err != nil || got.Reason == wire.WaitPrevious || got.Reason == wire.WaitTurnNoInterject {
+		t.Fatalf("立即发送被错误阻塞：%+v err=%v", got, err)
+	}
+	// 头一条停在钩子手里：后面的立即发送照常下发（holdInHook 里断言），排队消息仍等前一条；对头一条重投不改写它（I7、L3）。
+	hook := newTestApp()
+	hdc, _ := runningTurn(t, hook, "s-hook", "claude-code")
+	head := holdInHook(t, hook, hdc, "s-hook", "h1")
+	holdInHook(t, hook, hdc, "s-hook", "h2")
+	if _, err := hook.queueSessionDelivery(context.Background(), "alice", "s-hook", "q1", "排队", "web", nil, deliveryOpts{WhenBusy: "queue"}); err != nil {
+		t.Fatal(err)
+	}
+	hook.sendSessionDelivery(context.Background(), head)
+	for id, want := range map[string]string{"q1": wire.WaitPrevious, "h1": wire.WaitTool} {
+		if row, _ := hook.deliveries.lookup(context.Background(), "alice", "s-hook", id); row.Reason != want {
+			t.Fatalf("%s 应为 %s：%+v", id, want, row)
+		}
+	}
+}
+
+func TestSessionDraftListSkipsBlankAndOtherOwners(t *testing.T) {
+	dsn := mysqlDSN(t)
+	pg, done := openTestMySQL(t, dsn)
+	defer done()
+	store := newSessionDeliveryStore(pg.db)
+	ctx := context.Background()
+	owner := "dq-drafts-" + time.Now().Format("20060102150405.000000000")
+	other := owner + "-other"
+	for _, row := range []struct{ owner, sid, text string }{{owner, "blank", "   "}, {owner, "valid", "draft"}, {other, "private", "secret"}} {
+		if _, err := store.putDraft(ctx, row.owner, row.sid, sessionDraft{Text: row.text}, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d, err := store.putDraft(ctx, owner, "valid", sessionDraft{Text: "updated"}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := store.nonBlankDrafts(ctx, owner)
+	if err != nil || len(rows) != 1 || rows[0].SessionID != "valid" || rows[0].Rev != d.Rev {
+		t.Fatalf("草稿列表不符：%+v err=%v", rows, err)
+	}
+	recent, err := store.recentNonBlankDraftSessions(ctx, d.UpdatedAt.Add(-time.Minute))
+	if err != nil || recent["valid"].IsZero() || recent["private"].IsZero() || !recent["blank"].IsZero() {
+		t.Fatalf("upgrade draft refill (MySQL): %+v %v", recent, err)
+	}
+	newer, err := store.recentNonBlankDraftSessions(ctx, d.UpdatedAt.Add(time.Second))
+	if err != nil || !newer["valid"].IsZero() {
+		t.Fatalf("upgrade draft refill ignored timestamp cutoff: %+v %v", newer, err)
+	}
+
+}
+
+// 普通发送遇上这一轮在跑（受理时空着、握手时对方刚开了新一轮）：两家都写进终端排队，不在服务端扣着。
+func TestQueuedSendWhileTurnRunning(t *testing.T) {
+	t.Run("native_turn_stages_web_message", func(t *testing.T) {
+		app := newTestApp()
+		seedOwnedMachine(app, "alice", "M1", "")
+		const sid = "s_11111111-1111-4111-8111-111111111125"
+		prepared, _, err := app.sessions.prepareSession(wire.SessionStart{RequestedSessionID: sid, MachineID: "M1", Agent: "claude", Workspace: "~/work", StartedBy: "alice"}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := app.sessions.Start(wire.SessionStarted{SessionID: sid, MachineID: "M1", Agent: "claude", Vendor: "claude-code", Workspace: "~/work", TUI: true, StartedBy: "alice", RunID: prepared.RunID}); err != nil {
+			t.Fatal(err)
+		}
+		s, _ := app.sessions.Get(sid)
+		gen, err := wire.DaemonGeneration(s.ID, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame := mustFrame(t, wire.TypeTurnStarted, wire.TurnStarted{SessionID: s.ID, RunID: prepared.RunID, Generation: gen})
+		if err := app.applyArbiterTurnStarted(context.Background(), TerminalInboxEvent{MachineID: "M1", Frame: frame, SessionID: s.ID, Type: wire.TypeTurnStarted, ReceivedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		out, staged, err := app.admitQueuedSend(context.Background(), s.ID, nil, stagedq.Message{ID: "native-web", Text: "wait until done", Owner: "alice", At: time.Now().UnixMilli(), Source: "web"}, nil)
+		if err != nil || !staged || !out.OK || len(out.List.Items) != 1 {
+			t.Fatalf("web not staged during native turn: %+v staged=%v err=%v", out, staged, err)
+		}
+	})
+	for _, vendor := range []string{"codex", "claude-code"} {
+		app := newTestApp()
+		dc, gen := runningTurn(t, app, "s-"+vendor, vendor)
+		d, frames := sendAndReady(t, app, dc, "s-"+vendor, "q1", "queue")
+		if len(frames) != 1 || frames[0].Generation != gen || frames[0].WhenBusy != "queue" {
+			t.Fatalf("%s 普通发送应并入当前轮写进终端排队，got %+v", vendor, frames)
+		}
+		if got, _ := app.deliveries.lookup(context.Background(), "alice", d.SessionID, "q1"); got.Outcome == wire.DeliverWaiting && got.Reason == wire.WaitTurn {
+			t.Fatalf("%s 不应再有服务端扣着的 waiting_turn：%s/%s", vendor, got.Outcome, got.Reason)
+		}
+		// C6：经 send_session_message 的 waitTurnEnd 暂存，回执照实报列表状态；列表停住那一刻发件方收到通知。
+		sid := "s-" + vendor
+		seedTUISession(t, app, "M1", "s-host", vendor)
+		host := withSessionToolAgent(context.Background(), localSessionAgent("alice", "s-host"))
+		stage := func(id string) map[string]any {
+			t.Helper()
+			raw, _ := json.Marshal(map[string]any{"sessionId": sid, "deliveryId": id, "text": "等这一轮结束再说", "waitTurnEnd": true, "idempotencyKey": id})
+			out, err := app.sessionToolWrite(host, "alice", sessiontools.Send, raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, _ := out.(map[string]any)
+			if res["receipt"] != "staged" {
+				t.Fatalf("%s 对方在跑一轮，waitTurnEnd 应暂存：%+v", vendor, out)
+			}
+			return res
+		}
+		if res := stage("c6-auto"); res["mode"] != wire.StagedModeAuto || !strings.Contains(res["note"].(string), "一轮结束逐条送出") {
+			t.Fatalf("%s 逐条送出时回执：%+v", vendor, res)
+		}
+		heldNotices := func() []AgentEvent {
+			all, err := app.agentEvents.ListAgentEvents(context.Background(), "alice", 0, 200)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out []AgentEvent
+			for _, ev := range all {
+				if ev.Kind == sessiontools.EventSessionNotice && eventDetail(ev)["reason"] == "staged_held" {
+					out = append(out, ev)
+				}
+			}
+			return out
+		}
+		app.stagedSessionResumed(sid) // 续上：列表停住（三态不变）
+		heldAt, err := app.stagedDo(context.Background(), sid, stagedq.Op{Kind: stagedq.OpExpire}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := stage("c6-held")
+		if res["mode"] != wire.StagedModeHeld || strings.Contains(res["note"].(string), "一轮结束逐条送出") {
+			t.Fatalf("%s 列表停着时回执仍说会逐条送出：%+v", vendor, res)
+		}
+		got := heldNotices()
+		if len(got) != 1 {
+			t.Fatalf("%s 列表停住应给发件方发一条通知，got %d", vendor, len(got))
+		}
+		detail := eventDetail(got[0])
+		if got[0].SessionID != sid || got[0].DispatcherSession != "s-host" || detail["targetSessionId"] != sid || detail["count"] != float64(1) || detail["trigger"] != "session_resumed" {
+			t.Fatalf("%s 停住通知：session=%s dispatcher=%s detail=%+v", vendor, got[0].SessionID, got[0].DispatcherSession, detail)
+		}
+		if !app.memberEventVisible(localSessionAgent("alice", "s-host"), got[0]) {
+			t.Fatalf("%s 停住通知发件方读不到", vendor)
+		}
+		app.noticeStagedHeld(sid, stagedq.OpSessionResume, heldAt.List) // 同一次停住再来一遍（重放）
+		if n := len(heldNotices()); n != 1 {
+			t.Fatalf("%s 同一版本的停住只应通知一次，got %d", vendor, n)
+		}
+	}
+}
+
+// 网页上忙时发出的消息进暂存列表；在列表里点「立即发送」的那一条必须按插话送（用户 11-06 亲历被挡），
+// 写进终端排队、不打断这一轮：不下发停止（C3，两家各一行）。
+func TestStagedInsertNowSendsAsInterject(t *testing.T) {
+	for _, vendor := range []string{"claude-code", "codex"} {
+		app := newTestApp()
+		dc, _ := runningTurn(t, app, "s1", vendor)
+		ctx := context.Background()
+		at := app.staged.nowMs() - 60_000
+		out, err := app.stagedDo(ctx, "s1", stagedq.Op{Kind: stagedq.OpStage, Message: stagedq.Message{ID: "m1", Text: "插一句", At: at, Owner: "alice", Source: "web", ExpandMentions: true}}, nil)
+		if err != nil || !out.OK {
+			t.Fatalf("%s 忙时应进暂存：%+v err=%v", vendor, out, err)
+		}
+		rev := out.List.Rev
+		clicked := time.Now()
+		if _, err := app.stagedDo(ctx, "s1", stagedq.Op{Kind: stagedq.OpInsertNow, Rev: &rev, ID: "m1"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		d, err := app.deliveries.lookup(ctx, "alice", "s1", "m1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.State == "failed" {
+			t.Fatalf("%s 暂存那条没送出去就结案了：%s/%s", vendor, d.Outcome, d.Reason)
+		}
+		if d.WhenBusy != "interject" {
+			t.Fatalf("%s 立即发送的那一条按 %q 送出", vendor, d.WhenBusy)
+		}
+		// 一小时截止仍从进排队条那刻起算；交出的时刻单独记（对话里的气泡按它排位）。
+		if !d.CreatedAt.Equal(time.UnixMilli(at)) || d.SentAt == nil || d.SentAt.Before(clicked) {
+			t.Fatalf("%s 立即发送：createdAt=%v 应是排队时刻 %v，sentAt=%v 不应早于点击 %v", vendor, d.CreatedAt, time.UnixMilli(at), d.SentAt, clicked)
+		}
+		for _, f := range collectDaemonFrames(dc) {
+			if f.Type == wire.TypeSessionStop {
+				t.Fatalf("%s 立即发送不打断这一轮，却下发了停止", vendor)
+			}
+		}
+		// Exercise the MCP response while the daemon has not acknowledged
+		// submission; only its eventual result may produce written.
+		app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: "s1", DeliveryID: daemonDeliveryID(d), Outcome: wire.DeliverReady})
+		d, _ = app.deliveries.lookup(ctx, "alice", "s1", "m1")
+		app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: "s1", DeliveryID: daemonDeliveryID(d), Generation: d.Generation, Outcome: wire.DeliverWritten, Reason: "native_queued"})
+		termDelivers(dc)
+		out, err = app.stagedDo(ctx, "s1", stagedq.Op{Kind: stagedq.OpStage, Message: stagedq.Message{ID: "m2", Text: "MCP receipt", Owner: "alice", At: app.staged.nowMs(), Source: "mcp"}}, nil)
+		if err != nil || !out.OK {
+			t.Fatalf("stage m2: %+v %v", out, err)
+		}
+		rev = out.List.Rev
+		result := make(chan any, 1)
+		failure := make(chan error, 1)
+		go func() {
+			raw := json.RawMessage(fmt.Sprintf(`{"sessionId":"s1","messageId":"m2","rev":%d,"idempotencyKey":"insert-m2"}`, rev))
+			res, err := app.sessionToolWrite(ctx, "alice", sessiontools.SendStagedNow, raw)
+			if err != nil {
+				failure <- err
+			} else {
+				result <- res
+			}
+		}()
+		var sent wire.TermDeliver
+		for sent.DeliveryID == "" {
+			select {
+			case msg := <-dc.send:
+				if msg.json.Type == wire.TypeTermDeliver {
+					_ = msg.json.Decode(&sent)
+				}
+			case err := <-failure:
+				t.Fatal(err)
+			case <-time.After(time.Second):
+				t.Fatal("m2 not dispatched")
+			}
+		}
+		pending, _ := app.deliveries.lookup(ctx, "alice", "s1", "m2")
+		if sent.DeliveryID != daemonDeliveryID(pending) {
+			t.Fatalf("unexpected dispatch: %+v", sent)
+		}
+		select {
+		case early := <-result:
+			t.Fatalf("acknowledged before daemon: %+v", early)
+		case err := <-failure:
+			t.Fatal(err)
+		default:
+		}
+		app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: "s1", DeliveryID: daemonDeliveryID(pending), Outcome: wire.DeliverReady})
+		pending, _ = app.deliveries.lookup(ctx, "alice", "s1", "m2")
+		app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: "s1", DeliveryID: daemonDeliveryID(pending), Generation: pending.Generation, Outcome: wire.DeliverNotConfirmed, Reason: "echo_mismatch"})
+		select {
+		case got := <-result:
+			res := got.(map[string]any)
+			if res["status"] != "not_confirmed" || res["receipt"] != "not_confirmed" || res["deliveryId"] != "m2" || res["reason"] != "echo_mismatch" || res["note"] != nil {
+				t.Fatalf("false receipt: %+v", res)
+			}
+		case err := <-failure:
+			t.Fatal(err)
+		case <-time.After(time.Second):
+			t.Fatal("receipt not returned")
+		}
+	}
+
+	// 用户命令（X1）：忙时在排队条里点「立即发送」，命令不并入这一轮、落「只能排在这一轮之后」，一个字节都不写；
+	// 这一轮结束后才按 shell 类别发下去（开新一轮，带轮次标记，不并入）。
+	app := newTestApp()
+	dc, _ := runningTurn(t, app, "s1", "claude-code")
+	dc.termDeliverShellCap = true
+	ctx := context.Background()
+	out, err := app.stagedDo(ctx, "s1", stagedq.Op{Kind: stagedq.OpStage, Message: stagedq.Message{ID: "sh1", Text: "!ls", At: app.staged.nowMs(), Owner: "alice", Source: "web", ExpandMentions: true}}, nil)
+	if err != nil || !out.OK {
+		t.Fatalf("忙时命令应进暂存：%+v err=%v", out, err)
+	}
+	rev := out.List.Rev
+	if _, err := app.stagedDo(ctx, "s1", stagedq.Op{Kind: stagedq.OpInsertNow, Rev: &rev, ID: "sh1"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	cmd, err := app.deliveries.lookup(ctx, "alice", "s1", "sh1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if frames := termDelivers(dc); len(frames) != 1 || frames[0].Kind != wire.DeliverKindShell || frames[0].Join {
+		t.Fatalf("命令的握手帧应是 shell 且不并入：%+v", frames)
+	}
+	app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: "s1", DeliveryID: daemonDeliveryID(cmd), Outcome: wire.DeliverReady})
+	if frames := termDelivers(dc); len(frames) != 0 {
+		t.Fatalf("命令不并入这一轮：握手回 ready 后不该再写任何字节：%+v", frames)
+	}
+	if got, _ := app.deliveries.lookup(ctx, "alice", "s1", "sh1"); got.Outcome != wire.DeliverWaiting || got.Reason != wire.WaitTurnNoInterject {
+		t.Fatalf("命令应落「只能排在这一轮之后」：%s/%s", got.Outcome, got.Reason)
+	}
+	s, _ := app.sessions.Get("s1")
+	done := wire.TurnDone{SessionID: "s1", Generation: s.PhaseGeneration, Code: "completed"}
+	app.sessions.Append("s1", mustFrame(t, wire.TypeTurnDone, done))
+	if err := app.phaseTurnDone(done); err != nil {
+		t.Fatal(err)
+	}
+	if frames := termDelivers(dc); len(frames) != 1 || frames[0].Kind != wire.DeliverKindShell || frames[0].Generation != "" {
+		t.Fatalf("这一轮结束后应恰好再发一帧 shell 握手：%+v", frames)
+	}
+	app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: "s1", DeliveryID: daemonDeliveryID(cmd), Outcome: wire.DeliverReady})
+	if frames := termDelivers(dc); len(frames) != 1 || frames[0].Kind != wire.DeliverKindShell || frames[0].Generation == "" || frames[0].Join || frames[0].NativeQueue {
+		t.Fatalf("握手通过后命令应开新一轮、带轮次标记、不并入：%+v", frames)
+	}
+}
+
+// 用户在对话里运行的命令（判据 C5）：只有用户本人（来源 web）发的单行 `!命令`、这一家支持、这台 daemon 声明了能力，
+// 才按 shell 类别下发；来源是 MCP 的同一正文、daemon 没声明能力的，都按普通消息发，没有任何参数能改变这一点。
+func TestUserShellDeliveryIsSentAsShellKind(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, vendor, text string
+		cap                        bool
+		kind                       string
+	}{
+		{"web 的命令", "web", "claude-code", "!ls", true, wire.DeliverKindShell},
+		{"mcp 来源的同一正文是普通消息", "mcp", "claude-code", "!ls", true, wire.DeliverKindMessage},
+		{"daemon 没声明能力位", "web", "claude-code", "!ls", false, wire.DeliverKindMessage},
+		{"这一家不支持", "web", "codex", "!ls", true, wire.DeliverKindMessage},
+		{"多行不是命令", "web", "claude-code", "!ls\n!pwd", true, wire.DeliverKindMessage},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := newTestApp()
+			dc := seedOwnedMachine(app, "alice", "M1", "")
+			dc.termDeliverShellCap = tc.cap
+			seedTUISession(t, app, "M1", "s1", tc.vendor)
+			d, err := app.queueSessionDelivery(context.Background(), "alice", "s1", "d1", tc.text, tc.source, nil, deliveryOpts{WhenBusy: "queue"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if frames := termDelivers(dc); len(frames) != 1 || frames[0].Kind != tc.kind {
+				t.Fatalf("握手帧类别应是 %q：%+v", tc.kind, frames)
+			}
+			app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: "s1", DeliveryID: daemonDeliveryID(d), Outcome: wire.DeliverReady})
+			frames := termDelivers(dc)
+			if len(frames) != 1 || frames[0].Kind != tc.kind || frames[0].Generation == "" || frames[0].Join {
+				t.Fatalf("写入帧应是 %q、带轮次标记、不并入：%+v", tc.kind, frames)
+			}
+			if tc.kind == wire.DeliverKindShell && frames[0].NativeQueue {
+				t.Fatalf("命令不走原生排队：%+v", frames[0])
+			}
+		})
+	}
+}
+
+// 用户本人答复了主对话的待决项：主对话一轮正在跑（Claude 一样），答复当场写进终端，不等这一轮结束（用户 11-06）。
+func TestDecisionAnswerWhileTurnRunningWritesIntoCurrentTurn(t *testing.T) {
+	app := newTestApp()
+	dc, gen := runningTurn(t, app, "s-host", "claude-code")
+	ctx := context.Background()
+	if _, _, err := app.decisions.CreateDecision(ctx, AgentDecision{ID: "dec-1", Owner: "alice", MachineID: "M1", SessionID: "s-host", Question: "先做哪个？", Options: []string{"甲", "乙"}, Persistent: true, CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := app.finishDecision(ctx, "alice", "dec-1", decisionAnswered, "甲", "alice", "web"); err != nil || !ok {
+		t.Fatalf("答复失败 ok=%v err=%v", ok, err)
+	}
+	d, err := app.deliveries.lookup(ctx, "alice", "s-host", "decision:dec-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.WhenBusy != "interject" {
+		t.Fatalf("答复按 %q 送出，会等这一轮结束", d.WhenBusy)
+	}
+	termDelivers(dc)
+	app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: "s-host", DeliveryID: daemonDeliveryID(d), Outcome: wire.DeliverReady})
+	if frames := termDelivers(dc); len(frames) != 1 || frames[0].Generation != gen {
+		t.Fatalf("答复必须带当前一轮的代际当场写下去，got %+v", frames)
+	}
+}
+
+// 成员提醒的派发主路：主持一轮正在跑时，成员停下等派发者 → 提醒并入当前这一轮写进终端（交给它自己排队），
+// 不再等主持这一轮结束、也不另开一轮；写不进去时只结这条提醒，主持那一轮不被写成结束（用户 11-06）。
+func TestMemberNoticeWhileHostTurnRunningJoinsCurrentTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		tool string
+	}{
+		{name: "waiting"},
+		{name: "permission_request", tool: "approval"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := newTestApp()
+			dc, gen := runningTurn(t, app, "s-host", "claude-code")
+			dc.memberEventsCap = true
+			app.sessions.NoteDispatch("s-mem", sessionDispatch{BySession: "s-host"})
+			seedTUISession(t, app, "M1", "s-mem", "codex")
+			mem, ok := app.sessions.Get("s-mem")
+			if !ok || mem.DispatchedBySession != "s-host" {
+				t.Fatalf("前置：成员应由主持派出，得 %+v", mem)
+			}
+			ctx := context.Background()
+			app.memberQueue.mu.Lock()
+			app.memberQueue.last["s-host"] = time.Now()
+			app.memberQueue.mu.Unlock()
+			if tc.tool == "" {
+				if err := app.storeLoopEventContext(ctx, "alice", sessiontools.EventSessionWaiting, &mem, "", "", nil, ""); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				frame, err := wire.NewFrame(wire.TypeSessionBlocked, wire.SessionBlocked{SessionID: "s-mem", Blocked: true, Tool: tc.tool, Source: "vendor-hook"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				app.handleDaemonFrame("M1", frame)
+				events, err := app.agentEvents.ListAgentEvents(ctx, "alice", 0, 100)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var reason any
+				for _, event := range events {
+					if event.SessionID == "s-mem" && event.Kind == sessiontools.EventSessionWaiting {
+						reason = eventDetail(event)["reason"]
+					}
+				}
+				if reason != "approval" {
+					t.Fatalf("session.waiting reason = %v, want approval", reason)
+				}
+			}
+			if err := app.dispatchMemberNotices(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var notices []wire.MemberNotice
+			for _, f := range collectDaemonFrames(dc) {
+				var n wire.MemberNotice
+				if f.Type == wire.TypeMemberNotice && f.Decode(&n) == nil {
+					notices = append(notices, n)
+				}
+			}
+			if len(notices) != 1 || !notices[0].Join || notices[0].Generation != gen || notices[0].SessionID != "s-host" {
+				t.Fatalf("主持忙时提醒应带当前一轮代际并入写下去，got %+v", notices)
+			}
+			if s, _ := app.sessions.Get("s-host"); s.PhaseGeneration != gen {
+				t.Fatalf("提醒不该另开一轮：gen %q → %q", gen, s.PhaseGeneration)
+			}
+			app.noteMemberNoticeReceipt("M1", wire.MemberNoticeReceipt{SessionID: "s-host", NoticeID: notices[0].NoticeID, Generation: gen, Status: "failed"})
+			if s, _ := app.sessions.Get("s-host"); s.Phase != wire.PhaseTurnRunning || s.PhaseGeneration != gen {
+				t.Fatalf("提醒写失败把主持这一轮写成了 phase=%q gen=%q", s.Phase, s.PhaseGeneration)
+			}
+		})
+	}
+}
+
+// 网页给 Codex 发 /plan：斜杠命令不会在原生记录里变成一轮用户输入，写进去、回显对上就算送到；
+// 后面那条消息不能停在「等前一条」—— 时它等的正是这条永远配对不上的 /plan。
+func TestSlashCommandDoesNotBlockNextMessage(t *testing.T) {
+	app := newTestApp()
+	dc := seedOwnedMachine(app, "alice", "M1", "")
+	dc.termDeliverCommandCap = true
+	seedTUISession(t, app, "M1", "s-codex", "codex")
+	ctx := context.Background()
+
+	plan, err := app.queueSessionDelivery(ctx, "alice", "s-codex", "c1", "/plan", "web", nil, deliveryOpts{WhenBusy: "queue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	frames := termDelivers(dc)
+	if len(frames) != 1 || frames[0].Kind != wire.DeliverKindCommand || frames[0].Generation != "" {
+		t.Fatalf("/plan 应按命令直接写、不开轮，got %+v", frames)
+	}
+	app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: "s-codex", DeliveryID: daemonDeliveryID(plan), Outcome: wire.DeliverDelivered, Via: "command"}) // daemon 按命令写入时就这样回报
+	if got, _ := app.deliveries.lookup(ctx, "alice", "s-codex", "c1"); got.Outcome != wire.DeliverDelivered {
+		t.Fatalf("/plan 回显确认后应结案为已送到，got %s/%s", got.Outcome, got.Reason)
+	}
+
+	next, err := app.queueSessionDelivery(ctx, "alice", "s-codex", "m2", "按这个计划开始做", "web", nil, deliveryOpts{WhenBusy: "queue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if frames := termDelivers(dc); len(frames) != 1 || frames[0].DeliveryID != daemonDeliveryID(next) {
+		t.Fatalf("/plan 之后的消息应当场下发，got %+v", frames)
+	}
+	if got, _ := app.deliveries.lookup(ctx, "alice", "s-codex", "m2"); got.Reason == wire.WaitPrevious {
+		t.Fatalf("/plan 之后的消息卡在等前一条：blockedBy=%q", got.BlockedBy)
+	}
+}
+
+// 已写入的消息丢了配对回执（relay 重启 / 断线），它那一轮结束且过了配对窗口后要结成「没确认」，不能永远挡住后面的消息。
+func TestLostPairingOfEndedTurnDoesNotBlockNextMessage(t *testing.T) {
+	app := newTestApp()
+	ctx := context.Background()
+	dc, gen := runningTurn(t, app, "s-claude", "claude-code")
+	lookup := func(id string) sessionDelivery {
+		t.Helper()
+		got, err := app.deliveries.lookup(ctx, "alice", "s-claude", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	// d0 进了 Claude 自己的排队：补报要记下来，由排队上限兜底，不归配对扫描。
+	d0, _ := sendAndReady(t, app, dc, "s-claude", "d0", "interject")
+	queued := wire.TermDelivered{SessionID: d0.SessionID, DeliveryID: daemonDeliveryID(d0), Generation: gen, Outcome: wire.DeliverWritten}
+	app.noteSessionDelivered("M1", queued)
+	queued.Reason = "native_queued"
+	app.noteSessionDelivered("M1", queued)
+	if got := lookup("d0"); got.Reason != "native_queued" {
+		t.Fatalf("原生排队补报丢失：%+v", got)
+	}
+	d1, frames := sendAndReady(t, app, dc, "s-claude", "d1", "interject")
+	if len(frames) != 1 || frames[0].Generation != gen {
+		t.Fatalf("立即发送应并入当前轮：%+v", frames)
+	}
+	lost := wire.TermDelivered{SessionID: d1.SessionID, DeliveryID: daemonDeliveryID(d1), Generation: gen, Outcome: wire.DeliverWritten}
+	app.noteSessionDelivered("M1", lost)
+	done := wire.TurnDone{SessionID: d1.SessionID, Generation: gen, Code: "completed"}
+	app.sessions.Append(d1.SessionID, mustFrame(t, wire.TypeTurnDone, done))
+	if err := app.phaseTurnDone(done); err != nil {
+		t.Fatal(err)
+	}
+	if ready, err := app.saLostDeliveryPairsReady(ctx); err != nil || ready {
+		t.Fatalf("配对窗口内定时作业不该有活：ready=%v err=%v", ready, err)
+	}
+	app.settleLostDeliveryPairs(ctx)
+	if got := lookup("d1"); got.Outcome != wire.DeliverWritten {
+		t.Fatalf("配对窗口内不应结案：%+v", got)
+	}
+	app.deliveries.now = func() time.Time { return time.Now().Add(wire.DeliverPairTimeout + time.Second) }
+	if ready, err := app.saLostDeliveryPairsReady(ctx); err != nil || !ready {
+		t.Fatalf("过窗后定时作业应选出丢了回执的那条：ready=%v err=%v", ready, err)
+	}
+	app.settleLostDeliveryPairs(ctx)
+	if got := lookup("d1"); got.Outcome != wire.DeliverNotConfirmed || got.Reason != deliveryReasonPairLost {
+		t.Fatalf("过窗后应结为没确认：%+v", got)
+	}
+	if got := lookup("d0"); got.Outcome != wire.DeliverWritten || got.Reason != "native_queued" {
+		t.Fatalf("原生排队的那条不归配对扫描：%+v", got)
+	}
+	if ready, _ := app.saLostDeliveryPairsReady(ctx); ready {
+		t.Fatal("结案后定时作业不该再有活")
+	}
+	queued.Outcome, queued.Reason = wire.DeliverDelivered, ""
+	app.noteSessionDelivered("M1", queued)
+	d2, frames := sendAndReady(t, app, dc, "s-claude", "d2", "queue")
+	if len(frames) != 1 || frames[0].DeliveryID != daemonDeliveryID(d2) {
+		t.Fatalf("后续消息应送出：%+v", frames)
+	}
+	if got := lookup("d2"); got.Reason == wire.WaitPrevious {
+		t.Fatalf("后续消息卡在等前一条：%+v", got)
+	}
+	lost.Outcome = wire.DeliverDelivered
+	app.noteSessionDelivered("M1", lost)
+	if got := lookup("d1"); got.Outcome != wire.DeliverDelivered {
+		t.Fatalf("迟到的回执应补为已送达：%+v", got)
+	}
+}
+
+// 送达的每种结局都要落成终态，网页才能如实显示；没送到的留着原文以便重发。
+// 会话空闲 → 入送达 → daemon 回 ready → relay 开轮带代际写下去 → daemon 回最终结果。
+func TestDeliveryEndsInTerminalStateForEveryDaemonResult(t *testing.T) {
+	cases := []struct {
+		name, outcome, reason  string
+		wantState, wantOutcome string
+		turnStillRunning       bool
+		notSubmitted           bool
+	}{
+		{"记录里出现了这条", wire.DeliverDelivered, "", "done", wire.DeliverDelivered, true, false},
+		{"写进去但没等到记录确认", wire.DeliverNotConfirmed, "", "done", wire.DeliverNotConfirmed, true, false},
+		{"没按回车就没确认", wire.DeliverNotConfirmed, "image_not_confirmed", "done", wire.DeliverNotConfirmed, false, true},
+		{"写失败", wire.DeliverFailed, "paste_failed", "failed", wire.DeliverFailed, false, false},
+		{"同一会话内部消息写失败", wire.DeliverFailed, "submit_not_taken", "failed", wire.DeliverFailed, false, false},
+	}
+	for _, durable := range []bool{false, true} {
+		for _, tc := range cases {
+			name := tc.name
+			if durable {
+				name = "mysql/" + name
+			}
+			t.Run(name, func(t *testing.T) {
+				app := newTestApp()
+				dc := seedOwnedMachine(app, "alice", "M1", "")
+				seedTUISession(t, app, "M1", "s1", "claude-code")
+				if durable {
+					pg, err := OpenMySQL(context.Background(), mysqlDSN(t), zap.NewNop())
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { pg.Close() })
+					repo := NewMysqlSessionRepo(pg)
+					session, _ := app.sessions.Get("s1")
+					if err := repo.SaveSession(session); err != nil {
+						t.Fatal(err)
+					}
+					app.sessions.repo, app.deliveries = repo, newSessionDeliveryStore(pg.db)
+					t.Cleanup(func() {
+						_, _ = pg.db.Exec("DELETE FROM session_deliveries WHERE session_id=?", session.ID)
+						_ = repo.DeleteSession(session.ID)
+					})
+				}
+				ctx := context.Background()
+				source, opts := "web", deliveryOpts{WhenBusy: "queue"}
+				if tc.reason == "submit_not_taken" {
+					opts.Origin = &wire.DeliveryOrigin{Kind: wire.OriginSession, SessionID: "host"}
+					seedTUISession(t, app, "M1", "host", "claude-code")
+					for _, sid := range []string{"s1", "host"} {
+						if _, err := app.sessions.SetTask(sid, "same-action", "member"); err != nil {
+							t.Fatal(err)
+						}
+					}
+					source = "mcp"
+				}
+				d, err := app.queueSessionDelivery(ctx, "alice", "s1", "d1", "看一下这个报错", source, nil, opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				termDelivers(dc)
+				app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: "s1", DeliveryID: daemonDeliveryID(d), Outcome: wire.DeliverReady})
+				frames := termDelivers(dc)
+				if len(frames) != 1 || frames[0].Generation == "" {
+					t.Fatalf("空闲时 ready 之后应开轮带代际写下去，got %+v", frames)
+				}
+				gen := frames[0].Generation
+				app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: "s1", DeliveryID: daemonDeliveryID(d), Generation: gen, Outcome: tc.outcome, Reason: tc.reason, NotSubmitted: tc.notSubmitted})
+				got, err := app.deliveries.lookup(ctx, "alice", "s1", "d1")
+				if err != nil || got.State != tc.wantState || got.Outcome != tc.wantOutcome || got.Reason != tc.reason {
+					t.Fatalf("结局应为 %s/%s/%s，got %s/%s/%s err=%v", tc.wantState, tc.wantOutcome, tc.reason, got.State, got.Outcome, got.Reason, err)
+				}
+				// 交出的时刻落库后读回（直接发：与受理时刻是同一刻）。
+				if got.SentAt == nil || !got.SentAt.Equal(got.CreatedAt) {
+					t.Fatalf("sentAt 应读回且等于 createdAt，got sentAt=%v createdAt=%v", got.SentAt, got.CreatedAt)
+				}
+				// 未确认与失败都留原文供恢复。
+				if keep := tc.wantState == "failed" || tc.outcome == wire.DeliverNotConfirmed; keep != (got.Text == "看一下这个报错") {
+					t.Fatalf("原文保留应为 %v，got %q", keep, got.Text)
+				}
+				s, _ := app.sessions.Get("s1")
+				if running := s.Phase == wire.PhaseTurnRunning && s.PhaseGeneration == gen; running != tc.turnStillRunning {
+					t.Fatalf("这条开的那一轮：phase=%q gen=%q，期望仍在跑=%v", s.Phase, s.PhaseGeneration, tc.turnStillRunning)
+				}
+				if tc.reason == "submit_not_taken" || tc.notSubmitted {
+					events, err := app.sessions.repo.LoadEvents("s1", 0, 100)
+					n, done := 0, wire.TurnDone{}
+					for _, e := range events {
+						if e.Type == wire.TypeTurnDone && e.Frame.Decode(&done) == nil {
+							n++
+						}
+					}
+					if err != nil || n != 1 || s.Phase != wire.PhaseReady || done.Code != map[bool]string{true: turnInputUnconfirmedCode, false: turnInputNotDeliveredCode}[tc.notSubmitted] {
+						t.Fatalf("phase=%s count=%d done=%+v err=%v", s.Phase, n, done, err)
+					}
+				}
+				if tc.outcome == wire.DeliverNotConfirmed {
+					if err := app.deliveries.discard(ctx, "alice", "s1", "d1"); err != nil {
+						t.Fatalf("discard unconfirmed: %v", err)
+					}
+					// A second unconfirmed row exercises the real replaces admission path.
+					copy := got
+					copy.DeliveryID = "unconfirmed-copy"
+					if _, err := app.deliveries.create(ctx, copy); err != nil {
+						t.Fatal(err)
+					}
+					if err := app.deliveries.update(ctx, copy); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := app.queueSessionDelivery(ctx, "alice", "s1", "d2", "看一下这个报错", "web", nil, deliveryOpts{Replaces: copy.DeliveryID}); err != nil {
+						t.Fatalf("replace unconfirmed: %v", err)
+					}
+					old, err := app.deliveries.lookup(ctx, "alice", "s1", copy.DeliveryID)
+					if err != nil || old.State != deliveryStateReplaced || old.Text != "" {
+						t.Fatalf("old=%+v err=%v", old, err)
+					}
+				}
+			})
+		}
+
+	}
+	t.Run("旧 daemon 的空代际送达回执：这一轮不是这条开的也结案，后面不被压（Q1）", func(t *testing.T) {
+		ctx := context.Background()
+		app := newTestApp()
+		dc, _ := runningTurn(t, app, "s1", "claude-code")
+		d, _ := sendAndReady(t, app, dc, "s1", "d1", "interject")
+		app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: "s1", DeliveryID: daemonDeliveryID(d), Outcome: wire.DeliverDelivered})
+		if got, err := app.deliveries.lookup(ctx, "alice", "s1", "d1"); err != nil || got.State != "done" || got.Outcome != wire.DeliverDelivered {
+			t.Errorf("空代际送达回执应结案：%s/%s err=%v", got.State, got.Outcome, err)
+		}
+		next, err := app.queueSessionDelivery(ctx, "alice", "s1", "d2", "再说一句", "web", nil, deliveryOpts{WhenBusy: "interject"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if frames := termDelivers(dc); len(frames) != 1 || frames[0].DeliveryID != daemonDeliveryID(next) || frames[0].Generation != "" {
+			t.Fatalf("后面的消息应立即握手：%+v", frames)
+		}
+		if got, err := app.deliveries.lookup(ctx, "alice", "s1", "d2"); err != nil || got.Reason == wire.WaitPrevious {
+			t.Fatalf("后面的消息不应等待队首：reason=%q err=%v", got.Reason, err)
+		}
+	})
+	t.Run("一直没写进去就超时", func(t *testing.T) {
+		app := newTestApp()
+		dc := seedOwnedMachine(app, "alice", "M1", "")
+		seedTUISession(t, app, "M1", "s1", "claude-code")
+		ctx := context.Background()
+		now := app.deliveries.timeNow()
+		app.deliveries.now = func() time.Time { return now }
+		d, err := app.queueSessionDelivery(ctx, "alice", "s1", "d1", "看一下这个报错", "web", nil, deliveryOpts{WhenBusy: "queue"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		termDelivers(dc)
+		now = now.Add(sessionDeliveryReplayWindow)
+		app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: "s1", DeliveryID: daemonDeliveryID(d), Outcome: wire.DeliverReady})
+		got, err := app.deliveries.lookup(ctx, "alice", "s1", "d1")
+		if err != nil || got.State != "failed" || got.Reason != wire.DeliverReasonTimeout || got.Text != "看一下这个报错" {
+			t.Fatalf("超时应落失败终态并保留原文，got %s/%s/%s %q err=%v", got.State, got.Outcome, got.Reason, got.Text, err)
+		}
+		for _, f := range termDelivers(dc) {
+			if f.Generation != "" {
+				t.Fatalf("超时的那条不能再写进终端：%+v", f)
+			}
+		}
+	})
+	t.Run("代际不同的写入回执仍不采信", func(t *testing.T) {
+		ctx := context.Background()
+		app := newTestApp()
+		dc, gen := runningTurn(t, app, "s1", "claude-code")
+		d, _ := sendAndReady(t, app, dc, "s1", "d1", "interject")
+		res := wire.TermDelivered{SessionID: "s1", DeliveryID: daemonDeliveryID(d), Generation: "other-gen", Outcome: wire.DeliverWritten}
+		app.noteSessionDelivered("M1", res)
+		if got, err := app.deliveries.lookup(ctx, "alice", "s1", "d1"); err != nil || got.State != "inflight" || got.Generation != gen {
+			t.Fatalf("代际不同的写入回执应被丢弃：%s/%s generation=%q err=%v", got.State, got.Outcome, got.Generation, err)
+		}
+		res.Outcome = wire.DeliverDelivered
+		app.noteSessionDelivered("M1", res)
+		if got, err := app.deliveries.lookup(ctx, "alice", "s1", "d1"); err != nil || got.State != "done" || got.Outcome != wire.DeliverDelivered || got.Generation != res.Generation {
+			t.Fatalf("代际不同的送达回执应结案：%s/%s generation=%q err=%v", got.State, got.Outcome, got.Generation, err)
+		}
+	})
+}
+
+func joinedDeliveryForReceipt(t *testing.T, app *App) (*wsConn, sessionDelivery) {
+	t.Helper()
+	dc, gen := runningTurn(t, app, "s1", "claude-code")
+	d, frames := sendAndReady(t, app, dc, "s1", "d1", "interject")
+	if len(frames) != 1 || frames[0].DeliveryID != daemonDeliveryID(d) || frames[0].Generation != gen || !frames[0].Join {
+		t.Fatalf("夹具应并入当前轮 %q：%+v", gen, frames)
+	}
+	got, err := app.deliveries.lookup(context.Background(), "alice", "s1", "d1")
+	if err != nil || got.State != "inflight" || got.Generation != gen {
+		t.Fatalf("夹具应保存当前轮代际：state=%s generation=%q err=%v", got.State, got.Generation, err)
+	}
+	return dc, got
+}
+
+func TestDeliveredReceiptSettlesWhateverGeneration(t *testing.T) {
+	ctx := context.Background()
+	t.Run("旧尝试的代际", func(t *testing.T) {
+		app := newTestApp()
+		dc := seedOwnedMachine(app, "alice", "M1", "")
+		seedTUISession(t, app, "M1", "s1", "claude-code")
+		d, frames := sendAndReady(t, app, dc, "s1", "d1", "queue")
+		if len(frames) != 1 || frames[0].Generation == "" {
+			t.Fatalf("这条消息应开新一轮：%+v", frames)
+		}
+		gen := frames[0].Generation
+		if openedBy, open := app.sessions.TurnOpenedBy("s1", gen); !open || openedBy != daemonDeliveryID(d) {
+			t.Fatalf("新轮应由这条消息打开：openedBy=%q open=%v", openedBy, open)
+		}
+		before, err := app.sessions.repo.LoadEvents("s1", 0, 100)
+		if err != nil || len(before) == 0 {
+			t.Fatalf("应已有会话历史：%v", err)
+		}
+		res := wire.TermDelivered{SessionID: "s1", DeliveryID: daemonDeliveryID(d), Generation: "old-gen", Outcome: wire.DeliverDelivered}
+		app.noteSessionDelivered("M1", res)
+		got, err := app.deliveries.lookup(ctx, "alice", "s1", "d1")
+		if err != nil || got.State != "done" || got.Outcome != wire.DeliverDelivered || got.Generation != res.Generation {
+			t.Fatalf("旧代际的送达回执应结案并保存回执代际：%s/%s generation=%q err=%v", got.State, got.Outcome, got.Generation, err)
+		}
+		if _, open := app.sessions.TurnOpenedBy("s1", gen); open {
+			t.Errorf("这条消息开的轮 %q 应已撤销", gen)
+		}
+		events, err := app.sessions.repo.LoadEvents("s1", before[len(before)-1].Seq, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var done []wire.TurnDone
+		for _, event := range events {
+			if event.Type == wire.TypeTurnDone {
+				var frame wire.TurnDone
+				if err := event.Frame.Decode(&frame); err != nil {
+					t.Fatal(err)
+				}
+				done = append(done, frame)
+			}
+		}
+		if len(done) != 1 || done[0].Generation != gen || done[0].Code != "relay_input_already_delivered" || done[0].Message != "这条消息已经送到，无需重发" {
+			t.Fatalf("历史应恰好多出一条带结束码和文案的撤轮帧：%+v", done)
+		}
+	})
+
+	t.Run("撤回卡住的队首", func(t *testing.T) {
+		app := newTestApp()
+		dc, d := joinedDeliveryForReceipt(t, app)
+		withdrawCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		type withdrawResult struct {
+			value any
+			err   error
+		}
+		result := make(chan withdrawResult, 1)
+		go func() {
+			value, err := app.withdrawSessionDelivery(withdrawCtx, "alice", "s1", "d1")
+			result <- withdrawResult{value, err}
+		}()
+		select {
+		case msg := <-dc.send:
+			var frame wire.TermDeliveryCancel
+			if msg.json.Type != wire.TypeTermDeliveryCancel || msg.json.Decode(&frame) != nil || frame.DeliveryID != daemonDeliveryID(d) {
+				t.Fatalf("应向 daemon 撤回队首：%+v", msg.json)
+			}
+		case out := <-result:
+			t.Fatalf("撤回在询问 daemon 前返回：%+v err=%v", out.value, out.err)
+		case <-withdrawCtx.Done():
+			t.Fatal("未收到撤回帧")
+		}
+		app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: "s1", DeliveryID: daemonDeliveryID(d), Outcome: wire.DeliverDelivered})
+		out := <-result
+		status, _ := out.value.(map[string]any)
+		if out.err != nil || status["status"] != "already_final" {
+			t.Errorf("撤回应返回 already_final：%+v err=%v", out.value, out.err)
+		}
+		if got, err := app.deliveries.lookup(ctx, "alice", "s1", "d1"); err != nil || got.State != "done" || got.Outcome != wire.DeliverDelivered {
+			t.Fatalf("撤回后应保存已送达：%s/%s/%s err=%v", got.State, got.Outcome, got.Reason, err)
+		}
+	})
+
+	t.Run("到期中", func(t *testing.T) {
+		app := newTestApp()
+		now := app.deliveries.timeNow()
+		app.deliveries.now = func() time.Time { return now }
+		_, d := joinedDeliveryForReceipt(t, app)
+		now = d.CreatedAt.Add(sessionDeliveryReplayWindow)
+		app.retrySessionDeliveryPage(ctx, "")
+		got, err := app.deliveries.lookup(ctx, "alice", "s1", "d1")
+		if err != nil || got.State != "inflight" || got.Reason != deliveryReasonExpiring || got.Generation != d.Generation {
+			t.Fatalf("带代际的行应进入到期流程：%s/%s generation=%q err=%v", got.State, got.Reason, got.Generation, err)
+		}
+		app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: "s1", DeliveryID: daemonDeliveryID(d), Outcome: wire.DeliverDelivered})
+		if got, err := app.deliveries.lookup(ctx, "alice", "s1", "d1"); err != nil || got.State != "done" || got.Outcome != wire.DeliverDelivered || got.Generation != d.Generation {
+			t.Fatalf("到期中的行应采信空代际送达回执：%s/%s/%s generation=%q err=%v", got.State, got.Outcome, got.Reason, got.Generation, err)
+		}
+	})
+
+	t.Run("暂定超时后复活", func(t *testing.T) {
+		app := newTestApp()
+		now := app.deliveries.timeNow()
+		app.deliveries.now = func() time.Time { return now }
+		_, d := joinedDeliveryForReceipt(t, app)
+		now = d.CreatedAt.Add(sessionDeliveryReplayWindow)
+		app.retrySessionDeliveryPage(ctx, "")
+		got, err := app.deliveries.lookup(ctx, "alice", "s1", "d1")
+		if err != nil || got.State != "inflight" || got.Reason != deliveryReasonExpiring {
+			t.Fatalf("夹具应正在等待到期撤回的回执：%s/%s err=%v", got.State, got.Reason, err)
+		}
+		now = got.UpdatedAt.Add(expiringGrace + time.Second)
+		app.retrySessionDeliveryPage(ctx, "")
+		got, err = app.deliveries.lookup(ctx, "alice", "s1", "d1")
+		if err != nil || got.State != "failed" || got.Reason != deliveryReasonProvisional || got.Generation != d.Generation {
+			t.Fatalf("宽限期过后应落暂定超时：%s/%s generation=%q err=%v", got.State, got.Reason, got.Generation, err)
+		}
+		app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: "s1", DeliveryID: daemonDeliveryID(d), Outcome: wire.DeliverDelivered})
+		if got, err := app.deliveries.lookup(ctx, "alice", "s1", "d1"); err != nil || got.State != "done" || got.Outcome != wire.DeliverDelivered || got.Generation != d.Generation {
+			t.Fatalf("迟到的空代际送达回执应复活暂定超时的行：%s/%s/%s generation=%q err=%v", got.State, got.Outcome, got.Reason, got.Generation, err)
+		}
+	})
+
+	t.Run("重投自愈", func(t *testing.T) {
+		app := newTestApp()
+		now := app.deliveries.timeNow()
+		app.deliveries.now = func() time.Time { return now }
+		dc, d := joinedDeliveryForReceipt(t, app)
+		next, err := app.queueSessionDelivery(ctx, "alice", "s1", "d2", "再说一句", "web", nil, deliveryOpts{WhenBusy: "interject"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if frames := termDelivers(dc); len(frames) != 0 {
+			t.Fatalf("队首未结案，后面的消息应继续等待：%+v", frames)
+		}
+		now = now.Add(11 * time.Second)
+		app.retrySessionDeliveryPage(ctx, "")
+		if frames := termDelivers(dc); len(frames) != 1 || frames[0].DeliveryID != daemonDeliveryID(d) || frames[0].Generation != d.Generation {
+			t.Fatalf("第一拍应只重发带当前轮代际的队首：%+v", frames)
+		}
+		app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: "s1", DeliveryID: daemonDeliveryID(d), Outcome: wire.DeliverDelivered})
+		if got, err := app.deliveries.lookup(ctx, "alice", "s1", "d1"); err != nil || got.State != "done" || got.Outcome != wire.DeliverDelivered {
+			t.Errorf("重投收到送达回执后队首应结案：%s/%s err=%v", got.State, got.Outcome, err)
+		}
+		now = now.Add(11 * time.Second)
+		app.retrySessionDeliveryPage(ctx, "")
+		if frames := termDelivers(dc); len(frames) != 1 || frames[0].DeliveryID != daemonDeliveryID(next) || frames[0].Generation != "" {
+			t.Fatalf("第二拍应让后面的消息握手：%+v", frames)
+		}
+	})
+
+	t.Run("ACP 会话", func(t *testing.T) {
+		app := newTestApp()
+		dc := seedOwnedMachine(app, "alice", "M1", "")
+		dc.termDeliverJoinCap = true
+		if err := app.sessions.Start(wire.SessionStarted{SessionID: "s1", MachineID: "M1", Agent: "deepseek", Vendor: "deepseek-harness", Transport: wire.SessionTransportACP, StartedBy: "alice"}); err != nil {
+			t.Fatal(err)
+		}
+		boundary, started := app.prepareTurnStarted("s1")
+		if !started {
+			t.Fatal("ACP 会话应能开轮")
+		}
+		d, frames := sendAndReady(t, app, dc, "s1", "d1", "interject")
+		if len(frames) != 1 || frames[0].Generation != boundary.Generation || !frames[0].Join {
+			t.Fatalf("夹具应并入 ACP 当前轮：%+v", frames)
+		}
+		app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: "s1", DeliveryID: daemonDeliveryID(d), Outcome: wire.DeliverDelivered})
+		if got, err := app.deliveries.lookup(ctx, "alice", "s1", "d1"); err != nil || got.State != "inflight" || got.Generation != boundary.Generation {
+			t.Fatalf("ACP 送达仍应核对代际：state=%s generation=%q err=%v", got.State, got.Generation, err)
+		}
+	})
+}
+
+// 排在一条正在等的消息后面（第一条停在「等你先回答」）：第二条如实说在等前一条，并广播出去（C6）。
+func TestMessageBehindWaitingHeadSaysWaitingPrevious(t *testing.T) {
+	app := newTestApp()
+	dc := seedOwnedMachine(app, "alice", "M1", "")
+	dc.termDeliverJoinCap, dc.termDeliverNativeQueueCap = true, true
+	seedTUISession(t, app, "M1", "s1", "claude-code")
+	ctx := context.Background()
+	first, err := app.queueSessionDelivery(ctx, "alice", "s1", "d1", "先问一句", "web", nil, deliveryOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: "s1", DeliveryID: daemonDeliveryID(first), Outcome: wire.DeliverWaiting, Reason: wire.WaitAnswer})
+	if got, _ := app.deliveries.lookup(ctx, "alice", "s1", "d1"); got.Reason != wire.WaitAnswer {
+		t.Fatalf("夹具：第一条应停在等你先回答，got %s/%s", got.Outcome, got.Reason)
+	}
+	if _, err := app.queueSessionDelivery(ctx, "alice", "s1", "d2", "再说一句", "web", nil, deliveryOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := app.deliveries.lookup(ctx, "alice", "s1", "d2")
+	if err != nil || got.Outcome != wire.DeliverWaiting || got.Reason != wire.WaitPrevious || got.BlockedBy != "d1" {
+		t.Fatalf("第二条应如实在等前一条：%s/%s blockedBy=%q err=%v", got.Outcome, got.Reason, got.BlockedBy, err)
+	}
+	for _, f := range termDelivers(dc) {
+		if f.DeliveryID == daemonDeliveryID(got) {
+			t.Fatalf("前一条还在等，第二条不该下发：%+v", f)
+		}
+	}
+}

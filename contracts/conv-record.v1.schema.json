@@ -1,0 +1,221 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "kite.conv-record.v1",
+  "title": "Kite conversation record v1",
+  "type": "object",
+  "required": [
+    "schema",
+    "version",
+    "sessionId",
+    "machineId",
+    "vendor",
+    "startedAt",
+    "endedAt",
+    "outcome",
+    "source",
+    "complete",
+    "items",
+    "lastSeq",
+    "counts"
+  ],
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "kite.conv-record"
+    },
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "sessionId": {
+      "type": "string"
+    },
+    "taskId": {
+      "type": "string"
+    },
+    "machineId": {
+      "type": "string"
+    },
+    "machineName": {
+      "type": "string"
+    },
+    "vendor": {
+      "type": "string"
+    },
+    "agentVersion": {
+      "type": "string"
+    },
+    "workspace": {
+      "type": "string"
+    },
+    "startedAt": {
+      "type": "integer"
+    },
+    "endedAt": {
+      "type": "integer"
+    },
+    "source": {
+      "type": "string",
+      "enum": [
+        "native",
+        "legacy",
+        "legacy_text"
+      ]
+    },
+    "complete": {
+      "type": "boolean"
+    },
+    "lastSeq": {
+      "type": "integer"
+    },
+    "outcome": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    },
+    "counts": {
+      "type": "object",
+      "required": [
+        "messages",
+        "actions",
+        "questions",
+        "textBytes"
+      ],
+      "properties": {
+        "messages": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "actions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "questions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "textBytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/item"
+      }
+    }
+  },
+  "$defs": {
+    "item": {
+      "type": "object",
+      "required": [
+        "id",
+        "seq",
+        "kind"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "subtask": {
+          "$ref": "#/$defs/subtask"
+        }
+      }
+    },
+    "subtask": {
+      "type": "object",
+      "required": [
+        "title",
+        "state",
+        "startedAt"
+      ],
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "running",
+            "done",
+            "failed",
+            "stopped"
+          ]
+        },
+        "background": {
+          "type": "boolean"
+        },
+        "startedAt": {
+          "type": "integer"
+        },
+        "endedAt": {
+          "type": "integer"
+        },
+        "rounds": {
+          "type": "integer"
+        },
+        "tokens": {
+          "type": "integer"
+        },
+        "tokenBasis": {
+          "type": "string",
+          "enum": [
+            "claude",
+            "codex_cumulative"
+          ]
+        },
+        "steps": {
+          "type": "integer"
+        },
+        "result": {
+          "type": "string"
+        },
+        "failure": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "effort": {
+          "type": "string"
+        },
+        "recent": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "type": "object",
+            "required": [
+              "kind",
+              "label"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

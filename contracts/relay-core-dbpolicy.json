@@ -1,0 +1,5868 @@
+[
+  {
+    "owner": "core",
+    "Name": "account_action_defaults",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "缓存·限时；正常；保留；待量",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "owner_purge.go",
+        "Kind": "purge",
+        "Note": "账号注销清理；删除语句随公网注销流程从 action_grant.go 原样迁入"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "CachePlugin": "cloud",
+    "Name": "account_deletion_fences",
+    "Class": "resident",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "",
+    "Note": "常驻；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "account_deletion.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "account_deletion_purge.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_history_recovery.go",
+        "Kind": "purge",
+        "Note": "注销围栏阻止已注销账号的数据重建；只读保护"
+      },
+      {
+        "File": "storage_import.go",
+        "Kind": "purge",
+        "Note": "注销围栏阻止已注销账号的数据重建；只读保护"
+      },
+      {
+        "File": "storage_ops.go",
+        "Kind": "purge",
+        "Note": "注销围栏阻止已注销账号的数据重建；只读保护"
+      },
+      {
+        "File": "storage_snapshot.go",
+        "Kind": "purge",
+        "Note": "注销围栏阻止已注销账号的数据重建；只读保护"
+      },
+      {
+        "File": "account_fence_lock_sb.go",
+        "Kind": "purge",
+        "Note": "注销围栏阻止已注销账号的数据重建；只读保护"
+      },
+      {
+        "File": "control_jobs_sb.go",
+        "Kind": "purge",
+        "Note": "历史恢复只读注销围栏保护"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "account_deletion_quarantine",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "queue",
+    "Note": "不缓存(队列)；只写不读；保留：人工排查入口；不加保留期（注销留证）",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "account_deletion.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "保留：人工排查入口；不加保留期（注销留证）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "account_deletion_receipts",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "account_deletion.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "account_dispatch_policy",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "缓存·限时；正常；保留；待量",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "account_rule_events",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；保留",
+    "Home": "ca2",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "account_rules_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "account_rule_idem",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "idempotency",
+    "Note": "不缓存(幂等)；正常；保留",
+    "Home": "ca2",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "account_rules_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "account_rule_meta",
+    "Class": "cached",
+    "Freshness": "bounded",
+    "MaxStale": 30000000000,
+    "Reason": "",
+    "Note": "缓存·限时；正常；保留",
+    "Home": "ca2",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "account_rules",
+    "Class": "cached",
+    "Freshness": "bounded",
+    "MaxStale": 30000000000,
+    "Reason": "",
+    "Note": "缓存·限时；正常；保留",
+    "Home": "ca2",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "account_ui_prefs",
+    "Class": "cached",
+    "Freshness": "bounded",
+    "MaxStale": 30000000000,
+    "Reason": "rare",
+    "Note": "缓存·限时；正常；保留；待量",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "action_approvals",
+    "Class": "cached",
+    "Freshness": "immediate",
+    "MaxStale": 0,
+    "Reason": "",
+    "Note": "缓存·即时；正常；保留",
+    "Home": "ca2",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "light_actions_job.go",
+        "Kind": "migration",
+        "Note": "既有离线轻量任务迁移；只读经 NoStore，写经 standalone Entity.Write 与原维护事务"
+      },
+      {
+        "File": "owner_purge.go",
+        "Kind": "purge",
+        "Note": "账号注销清理；删除语句随公网注销流程从 approval_entity_ca2.go 原样迁入"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "action_attempt_receipts",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "idempotency",
+    "Note": "不缓存(幂等)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "action_call_turns",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "action_decision_inbox",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "queue",
+    "Note": "不缓存(队列)；正常；保留",
+    "Home": "sa",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "session_repo_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "action_reports_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无时间TTL；保留业务状态/回放事实，沿用既有显式业务删除及账号注销清理",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "action_dependencies",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "缓存·限时；正常；保留；待量",
+    "Home": "ca2",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "action_dossier_store_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "action_file_refs",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "不缓存(低频)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "account_deletion_tables.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_files_refs.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_files_restore.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_files_select.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_version_queries.go",
+        "Kind": "read",
+        "Note": "CA2 原存储 JOIN 完整搬迁；只读游标经 NoStore Entity"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "action_handoff_requests",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "sa",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "交接完成或超时后移除；任务清理和账号注销同步删除，无额外时间TTL",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "action_images",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "不缓存(低频)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_files_system.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_purge.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_account_purge.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_internal.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_trash_cloud.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_import.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "action_lead_invocations",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "action_member_reservations",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "sa",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "action_governance.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "session_repo_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "session_repo_ca2.go",
+        "Kind": "read",
+        "Note": "D42：D38 原 SessionRepo 结束事务迁移后的只读占位判定"
+      },
+      {
+        "File": "action_reservations.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "owner_purge.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "machine_merge.go",
+        "Kind": "merge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "light_actions_job.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "consumed/released且非墓碑保留24小时；墓碑保留到所属业务删除或账号注销",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "action_plan_nodes",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "sa",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "session_repo_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "action_plan_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无时间TTL；保留业务状态/回放事实，沿用既有显式业务删除及账号注销清理",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "action_plans",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "action_projects",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "sa",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "audit_merged_mysql.go",
+        "Kind": "merge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "action_query_pages_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "session_repo_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_purge.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_purge_queries.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "action_runtime_queries.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "action_slot_reservation_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_folder_labels.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_trash_cloud.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "action_reports_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "action_plan_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "action_images_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "orchestrator_headless_lead.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "action_runtime_repo_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无时间TTL；保留业务状态/回放事实，沿用既有显式业务删除及账号注销清理",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "action_resource_locks",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "sa",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "session_repo_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "action_runtime_repo_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无时间TTL；保留业务状态/回放事实，沿用既有显式业务删除及账号注销清理",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "action_scope_grants",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "缓存·即时；正常；保留；待量",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "action_slot_reservations",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "sa",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "action_slot_reservation_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无时间TTL；保留业务状态/回放事实，沿用既有显式业务删除及账号注销清理",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "action_templates",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "不缓存(低频)；遗留；本版摘除删号清单引用；DROP 顺延下一版（v0.26.10 回滚兼容）；生产数据归档需本人决策卡",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "遗留；本版不再读写；保留至下一版经授权归档后 DROP，兼容 v0.26.10",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "action_usage_summaries",
+    "Class": "ledger",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "",
+    "Note": "(INB-D)；正常；新建",
+    "Home": "us",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "注销扩展库存中删除本 owner 用量事实，提交后 Registry.PurgeOwner 清展示及Redis"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "行动结束后90天（INB-D §10.13）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "action_work_reports",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "action_worker_turns",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_auth_devices",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "ca1",
+    "CrossCut": [
+      {
+        "File": "machine_remove_scope_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_credentials",
+    "Class": "cached",
+    "Freshness": "immediate",
+    "MaxStale": 0,
+    "Reason": "",
+    "Note": "缓存·即时；JSON藏结构；拆字段：last_used_at 独立列（0240）",
+    "Home": "ca1",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": [
+      "last_used_at"
+    ],
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_criteria_proposals",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_decisions",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "agent_loop_store.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "agent_loop.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_event_heads",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "agent_loop_store.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "session_delivery_store.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_events",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "agent_loop_store.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "session_delivery_store.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "member_events_seal.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "schedule_decisions_sa.go",
+        "Kind": "purge",
+        "Note": "SAQ 公告或保留期任务的精确横切访问与只读候选探测；不改变原子范围。"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_key_deliveries",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "migration",
+    "Note": "待退役；DK-R 停止运行时读写，M 删除；仅保留账号注销清理登记",
+    "Home": "ca1",
+    "CrossCut": [
+      {
+        "File": "account_deletion_tables.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_key_machine_epochs",
+    "Class": "cached",
+    "Freshness": "immediate",
+    "MaxStale": 0,
+    "Reason": "",
+    "Note": "缓存·即时；正常；保留",
+    "Home": "ca1",
+    "CrossCut": [
+      {
+        "File": "account_deletion_tables.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_key_owners",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "migration",
+    "Note": "待退役；DK-R 停止运行时读写，M 删除；仅保留账号注销清理登记",
+    "Home": "ca1",
+    "CrossCut": [
+      {
+        "File": "account_deletion_tables.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_key_revoke_outbox",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "migration",
+    "Note": "待退役；DK-R 停止运行时读写，M 删除；仅保留账号注销清理登记",
+    "Home": "ca1",
+    "CrossCut": [
+      {
+        "File": "account_deletion_tables.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_key_stop_operations",
+    "Class": "cached",
+    "Freshness": "immediate",
+    "MaxStale": 0,
+    "Reason": "",
+    "Note": "缓存·即时；DK-R 仅卡片与幂等记录，M 改名；不再承载授权或补停",
+    "Home": "ca1",
+    "CrossCut": [
+      {
+        "File": "account_deletion_tables.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_keys",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "migration",
+    "Note": "待退役；DK-R 停止运行时读写，M 删除；仅保留账号注销清理登记",
+    "Home": "ca1",
+    "CrossCut": [
+      {
+        "File": "account_deletion_tables.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_lane_git",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "不缓存(观测)；正常；随行动结束清理",
+    "Home": "ca2",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "账号注销时按 owner 删除观测行"
+      },
+      {
+        "File": "lane_git_store.go",
+        "Kind": "read",
+        "Note": "lane.git.poll 观测与看板读同一行"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；行动删除 / 账号注销时清理）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_member_notice_queue",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "queue",
+    "Note": "不缓存(队列)；正常；保留",
+    "Home": "sa",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "每组owner/recipient/member保留当前合并状态；无时间TTL，账号注销清理",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_readiness",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "每台电脑每个入口保留最近一次检查",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "账号注销时删除电脑的检查结果"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "随电脑和账号删除",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_run_options",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "缓存·限时；正常；保留；待量",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_say_hi_policy",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "缓存·限时；正常；保留；待量",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_say_hi_run",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "sb",
+    "CrossCut": [
+      {
+        "File": "agent_say_hi_repo_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_say_hi_schedule",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "缓存·限时；正常；保留；待量",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_say_hi_window",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "缓存·限时；正常；保留；待量",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_start_previews",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "idempotency",
+    "Note": "不缓存(幂等)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_task_codenames",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "缓存·限时；正常；保留；待量",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_task_concurrency",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "缓存·限时；正常；保留；待量",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "owner_purge.go",
+        "Kind": "purge",
+        "Note": "账号注销清理；删除语句随公网注销流程从 action_grant.go 原样迁入"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_task_criteria",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_files_refs.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_task_dispatch_grants",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "缓存·即时；正常；保留；待量",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "owner_purge.go",
+        "Kind": "purge",
+        "Note": "账号注销清理；删除语句随公网注销流程从 action_grant.go 原样迁入"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_task_dispatchers",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "缓存·即时；正常；保留；待量",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "owner_purge.go",
+        "Kind": "purge",
+        "Note": "账号注销清理；删除语句随公网注销流程从 action_grant.go 原样迁入"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_task_docs",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "缓存·不可变；正常；保留；待量",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_files_worker.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_files_refs.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_account_purge.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_purge_queries.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_files_restore.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_internal.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_files_select.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_import.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_files_usage.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_files_cleanup.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_files_list.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_version_queries.go",
+        "Kind": "read",
+        "Note": "CA2 原存储 JOIN 完整搬迁；只读游标经 NoStore Entity"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_task_event_prefs",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "缓存·限时；正常；保留；待量",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_task_handoffs",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_task_lanes",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "action_robin_sync.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_files_refs.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_task_log",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "robinsync/sql.go",
+        "Kind": "read",
+        "Note": "既有知更同步仓储横切读取与状态提交，由 SA 落实。"
+      },
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_task_members",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_task_overview_meta",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "缓存·限时；正常；保留；待量",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_task_ref_tombstones",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "不缓存(低频)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_task_refs",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "不缓存(低频)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_task_robin_sync",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "queue",
+    "Note": "不缓存(队列)；正常；保留",
+    "Home": "sa",
+    "CrossCut": [
+      {
+        "File": "robinsync/sql.go",
+        "Kind": "read",
+        "Note": "既有知更同步仓储横切读取与状态提交，由 SA 落实。"
+      },
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无时间TTL；保留业务状态/回放事实，沿用既有显式业务删除及账号注销清理",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_task_todo_replies",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_task_todos",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_task_work_records",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "不缓存(低频)；JSON藏结构/一事多表；保留：冻结 kind 集合（白名单+CI 门）；telemetry_budget 改 Runtime 计数，见 §8 待定",
+    "Home": "ca2",
+    "CrossCut": [
+      {
+        "File": "action_usage_summaries_mysql.go",
+        "Kind": "purge",
+        "Note": "D26：US 按行动结束90天保留期盘点并仅删除 kind=usage，使用主键前缀分批清理"
+      },
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "action_work_records_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_files_refs.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "action_dossier_store_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": [
+      "telemetry_budget"
+    ],
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_task_write_keys",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "idempotency",
+    "Note": "不缓存(幂等)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_tasks",
+    "Class": "cached",
+    "Freshness": "immediate",
+    "MaxStale": 0,
+    "Reason": "",
+    "Note": "缓存·即时；正常；保留",
+    "Home": "ca2",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "action_binding_migration.go",
+        "Kind": "migration",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "action_lane_migration.go",
+        "Kind": "migration",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "action_criteria_references_migration.go",
+        "Kind": "migration",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "light_actions_job.go",
+        "Kind": "migration",
+        "Note": "既有离线轻量任务迁移；只读经 NoStore，写经 standalone Entity.Write 与原维护事务"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_view_requests",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "sa",
+    "CrossCut": [
+      {
+        "File": "view_review_store_mysql.go",
+        "Kind": "read",
+        "Note": "截图评审提交同事务落定待看记录"
+      },
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "app.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "view_store.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "main.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无时间TTL；保留业务状态/回放事实，沿用既有显式业务删除及账号注销清理",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "agent_wait_leases",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "lease",
+    "Note": "运行状态；正常；保留",
+    "Home": "sa",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "wait_leases.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "expires_at到期后按既有租约清理，或等待结束显式释放",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "announcement_reads",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "notify_platform_outbox.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "notify_app.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "notify_platform_announcements.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "announcement_cache_state.go",
+        "Kind": "purge",
+        "Note": "SAQ 公告或保留期任务的精确横切访问与只读候选探测；不改变原子范围。"
+      },
+      {
+        "File": "retention_legacy_sb.go",
+        "Kind": "purge",
+        "Note": "R34 的只读孤儿回执候选探测；不改加载、写边界与保留期"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "announcements",
+    "Class": "resident",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "",
+    "Note": "常驻；正常；保留",
+    "Home": "sa",
+    "CrossCut": [
+      {
+        "File": "notify_platform_retention.go",
+        "Kind": "purge",
+        "Note": "SAQ 公告或保留期任务的精确横切访问与只读候选探测；不改变原子范围。"
+      },
+      {
+        "File": "announcement_cache_state.go",
+        "Kind": "purge",
+        "Note": "SAQ 公告或保留期任务的精确横切访问与只读候选探测；不改变原子范围。"
+      },
+      {
+        "File": "cloud_notify_jobs.go",
+        "Kind": "purge",
+        "Note": "SAQ 公告或保留期任务的精确横切访问与只读候选探测；不改变原子范围。"
+      },
+      {
+        "File": "retention_legacy_sb.go",
+        "Kind": "purge",
+        "Note": "R33/R34 的只读过期候选探测；不改加载、写边界与保留期"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "结束超过NotifyReadRetentionDays（默认90天）删除；长期公告不删，共享公告不随单个账号注销删除",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "app_runs",
+    "Class": "cached",
+    "Freshness": "bounded",
+    "MaxStale": 30000000000,
+    "Reason": "",
+    "Note": "Own-computer creator run state; no prompt or upload credentials",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "account_deletion_tables.go",
+        "Kind": "purge",
+        "Note": "Owner purge"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "随账号；recent统计近30天；回调凭据在回执24小时后删除",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "approvals_pending",
+    "Class": "resident",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "",
+    "Note": "常驻；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "approvals_resolved",
+    "Class": "resident",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "",
+    "Note": "常驻；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "archive_rescrub_state",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "cursor",
+    "Note": "运行状态；正常；保留",
+    "Home": "cl",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "artifact_refs",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "不缓存(低频)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_files_system.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_purge.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_trash_cloud.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "audit_chain_anchor",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "cl",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "audit_forward_progress",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "cursor",
+    "Note": "运行状态；正常；保留",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "audit_forward_rejections",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "queue",
+    "Note": "不缓存(队列)；正常；保留",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "audit_log",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；保留",
+    "Home": "sb",
+    "CrossCut": [
+      {
+        "File": "audit_merged_mysql.go",
+        "Kind": "merge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "session_repo_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "config.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "restart_receipt_migration.go",
+        "Kind": "migration",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "audit_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "entitlement.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "machine_restart_dispatch.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "audit_query.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "audit.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "retention_legacy_sb.go",
+        "Kind": "purge",
+        "Note": "R33/R34 的只读过期候选探测；不改加载、写边界与保留期"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "审计保留期沿用 AuditRetentionDays；原 Prune 先重锚再删除，不裸删",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "code_project_workspaces",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "缓存·限时；正常；保留；待量",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "code_projects",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "缓存·限时；正常；保留；待量",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "command_rule",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "缓存·限时；正常；保留；待量",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "debug_toolbar_prefs",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "缓存·限时；正常；保留；待量",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "deerlight_sync_obligations",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "queue",
+    "Note": "不缓存(队列)；正常；保留",
+    "Home": "sa",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "session_repo_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "action_writeback_repo_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无时间TTL；保留写回回执/冲突记录供重试核对，账号注销清理",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "deerlight_tasks",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "不缓存(低频)；遗留；同上",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "遗留；本版不再读写；保留至下一版经授权归档后 DROP，兼容 v0.26.10",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "delegated_task",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "sb",
+    "CrossCut": [
+      {
+        "File": "audit_merged_mysql.go",
+        "Kind": "merge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "app.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "delegation_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "migrate_only.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "action_runtime_repo_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "delegation",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "缓存·即时；正常；保留；待量",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "audit_taxonomy.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "terminal_event_worker.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "device_attention_notices",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "queue",
+    "Note": "不缓存(队列)；只写不读；保留去重语义；noticed_at 保留 180 天，500 条/批、最多 20 批/轮；索引由 SB 0241 提供",
+    "Home": "ca1",
+    "CrossCut": [
+      {
+        "File": "account_deletion_tables.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "保留去重语义；noticed_at 保留 180 天，500 条/批、最多 20 批/轮；索引由 SB 0241 提供",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "device_limits",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "缓存·即时；正常；保留；待量",
+    "Home": "ca1",
+    "CrossCut": [
+      {
+        "File": "account_deletion_purge.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "device_nonces",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "idempotency",
+    "Note": "不缓存(幂等)；正常；保留",
+    "Home": "ca1",
+    "CrossCut": [
+      {
+        "File": "account_deletion_purge.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "device_prompt_episodes",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；保留",
+    "Home": "ca1",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "prompt_episodes.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "CachePlugin": "cloud",
+    "Name": "device_traffic",
+    "Class": "ledger",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "",
+    "Note": "计费累加；一事多表；同上",
+    "Home": "ca2",
+    "CrossCut": [
+      {
+        "File": "account_deletion_tables.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "CachePlugin": "cloud",
+    "Name": "devices",
+    "Class": "cached",
+    "Freshness": "immediate",
+    "MaxStale": 0,
+    "Reason": "",
+    "Note": "缓存·即时；JSON藏结构；拆字段：last_seen_at 独立列（0239），data_json 不再因心跳整行改写",
+    "Home": "ca1",
+    "CrossCut": [
+      {
+        "File": "account_deletion_tables.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "account_deletion_purge.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": [
+      "last_seen_at"
+    ],
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "direct_resource_claim_demands",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "cl",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "direct_resource_claims",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "dsh_containers",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "TG v28 §5.1 / 主持㊸：container_store.go · containerStore；读≤70/活跃账号/小时；状态广播复用行锁返回行；仅真running/idle翻转才读写；启动只扫starting/idle调度列一次；(owner,state)索引；v26 create_idem_key幂等查询与saved_sha256记账/恢复，读预算仍≤70",
+    "Home": "ca1",
+    "CrossCut": [
+      {
+        "File": "account_deletion_tables.go",
+        "Kind": "purge",
+        "Note": "v26：账号删除的owner列清单"
+      },
+      {
+        "File": "account_deletion_purge.go",
+        "Kind": "purge",
+        "Note": "账号删除经过既有清理器，不改变业务读取路径"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 70,
+    "Retention": "归档30天后释放；周期任务无到期行不写",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "dsh_hosted_runs",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "TG v28 §5.1 / 主持㊸：hosted_runs.go · hostedRunStore；读≤55/活跃账号/小时；启动只扫queued/starting/running一次；调度内存只排hr_编号，轮到时查库；v26持久请求与摘要、进入running清URL、v28开跑后不退点",
+    "Home": "ca1",
+    "CrossCut": [
+      {
+        "File": "account_deletion_tables.go",
+        "Kind": "purge",
+        "Note": "v26：账号删除的owner列清单"
+      },
+      {
+        "File": "account_deletion_purge.go",
+        "Kind": "purge",
+        "Note": "账号删除经过既有清理器，不改变业务读取路径"
+      },
+      {
+        "File": "storage_files_system.go",
+        "Kind": "read",
+        "Note": "v28：存储列表按真实产出记录与归属展示hosted_run_output，不按文件夹名字判断"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 55,
+    "Retention": "持久保留运行、归属与幂等事实；不做进程内行缓存",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "dsh_run_outputs",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "TG v28 §5.1 / 主持㊸：hosted_runs.go · runOutputStore；读≤15/活跃账号/小时；只在运行结束时读产出；每日按(state,hold_until_ms)扫描一次，变化在本表行锁内",
+    "Home": "ca1",
+    "CrossCut": [
+      {
+        "File": "account_deletion_tables.go",
+        "Kind": "purge",
+        "Note": "v26：账号删除的owner列清单"
+      },
+      {
+        "File": "account_deletion_purge.go",
+        "Kind": "purge",
+        "Note": "账号删除经过既有清理器，不改变业务读取路径"
+      },
+      {
+        "File": "storage_files_system.go",
+        "Kind": "read",
+        "Note": "v28：存储列表按真实产出记录与归属展示hosted_run_output，不按文件夹名字判断"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 15,
+    "Retention": "kept无期限；held保留7天，第6天提醒；到期删除对象并留deleted行",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "evidence_obligations",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "file_xfer_objects",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "sb",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "按账号清理既有数据，同一事务执行原删除语句"
+      },
+      {
+        "File": "remote_file_transfer.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "journey_account_fences",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "不缓存(低频)；正常；保留",
+    "Home": "sb",
+    "CrossCut": [
+      {
+        "File": "journey_repo.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "journey_browser_sessions",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；保留",
+    "Home": "sb",
+    "CrossCut": [
+      {
+        "File": "journey_visits.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "journey_visit_retention.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "journey_events",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；保留",
+    "Home": "sb",
+    "CrossCut": [
+      {
+        "File": "journey_session.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "journey_repo.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "journey_retention.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "journey_sb.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "journey_followups",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；保留",
+    "Home": "sb",
+    "CrossCut": [
+      {
+        "File": "journey_followups.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "journey_visits.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "journey_visit_retention.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "journey_metadata",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；保留",
+    "Home": "sb",
+    "CrossCut": [
+      {
+        "File": "journey_repo.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "journey_people",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；保留",
+    "Home": "sb",
+    "CrossCut": [
+      {
+        "File": "journey_repo.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "journey_visits",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；保留",
+    "Home": "sb",
+    "CrossCut": [
+      {
+        "File": "journey_visits.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "journey_visit_retention.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "lifecycle_actions",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "queue",
+    "Note": "不缓存(队列)；正常；保留",
+    "Home": "sa",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "lifecycle_repo_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "session_repo_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "成功且不再被其他动作依赖的回执保留30天；其他状态沿用原业务与账号清理",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "light_action_migration",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "migration",
+    "Note": "不缓存(迁移)；正常；保留",
+    "Home": "cl",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "light_action_migration_log",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；保留",
+    "Home": "cl",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "light_action_migration_rows",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "migration",
+    "Note": "不缓存(迁移)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "light_action_writer_gate",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "migration",
+    "Note": "不缓存(迁移)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "light_actions_writer.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "light_action_writer_leases",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "lease",
+    "Note": "运行状态；正常；保留",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 3,
+    "Retention": "TTL/4 续期，关机写入排空后删除；租约失效保留安全停机语义",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "machine_id_aliases",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "(新)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "machine_purpose_refs",
+    "Class": "cached",
+    "Freshness": "bounded",
+    "MaxStale": 30000000000,
+    "Reason": "",
+    "Note": "缓存·限时；正常；保留",
+    "Home": "ca2",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "machine_merge.go",
+        "Kind": "merge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "machine_purposes",
+    "Class": "cached",
+    "Freshness": "bounded",
+    "MaxStale": 30000000000,
+    "Reason": "",
+    "Note": "缓存·限时；正常；保留",
+    "Home": "ca2",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "machine_share_invites",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "sb",
+    "CrossCut": [
+      {
+        "File": "secret_backfill.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "app.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "machine_shares",
+    "Class": "resident",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "",
+    "Note": "常驻；正常；保留",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "machine_tokens",
+    "Class": "cached",
+    "Freshness": "immediate",
+    "MaxStale": 0,
+    "Reason": "",
+    "Note": "缓存·即时；正常；保留",
+    "Home": "ca1",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "machine_merge.go",
+        "Kind": "merge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "account_deletion_purge.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "machine_update_runs",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "(新)；正常；保留",
+    "Home": "sb",
+    "CrossCut": [
+      {
+        "File": "machine_ops.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "machine_upgrade_waiting",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "sb",
+    "CrossCut": [
+      {
+        "File": "upgrade_state.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "machine_ops.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "machines",
+    "Class": "resident",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "",
+    "Note": "常驻；正常；保留",
+    "Home": "ca1",
+    "CrossCut": [
+      {
+        "File": "machine_identity_migration.go",
+        "Kind": "migration",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "account_deletion.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "machine_merge_scopes.go",
+        "Kind": "merge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "machine_merge.go",
+        "Kind": "merge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "account_deletion_purge.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "owner_purge.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "machine_merge_http.go",
+        "Kind": "merge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": [
+      "last_seen"
+    ],
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "mcp_bindings",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "secret",
+    "Note": "Member credentials are stored as identity-bound ciphertext.",
+    "Home": "mcp",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Removed on disconnect, service withdrawal, or account deletion.",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "mcp_call_counters",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "Only configured quota windows are incremented.",
+    "Home": "mcp",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Swept after two days, on window disable, or when the member is deleted.",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "mcp_derived_keys",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "缓存·即时；正常；保留；待量",
+    "Home": "ca1",
+    "CrossCut": [
+      {
+        "File": "mcp_derived_keys.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "retention_legacy_sb.go",
+        "Kind": "purge",
+        "Note": "R33/R34 的只读过期候选探测；不改加载、写边界与保留期"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "mcp_limit_settings",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "A single versioned row; no row means unlimited.",
+    "Home": "mcp",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Deployment configuration independent of owner deletion.",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "mcp_oauth_flows",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "secret",
+    "Note": "Stores encrypted PKCE verifiers.",
+    "Home": "mcp",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Single use, expires in ten minutes. Removed with the service or account.",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "mcp_service_tools",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "Read current tool access on each call.",
+    "Home": "mcp",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Removed on catalog refresh or service withdrawal.",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "mcp_services",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "Resolve current service visibility and state on each call.",
+    "Home": "mcp",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Removed when withdrawn or when its personal owner is deleted.",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "memories",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "不缓存(低频)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "memory_cadence_worker.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "memory_directories",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "不缓存(低频)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "memory_settings",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "缓存·限时；正常；保留；待量",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "model_stop_breakers",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "(新)；正常；保留",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Until 与 Hits 最新有效时间超过90天且无活跃熔断时删除；无有效时间保留；每轮最多500行",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "model_stop_observations",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "(新)；正常；90 天；JSON view.at 经 UTC 校验，候选生成列索引；无效/缺失时间保留",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "90 天；JSON view.at 经 UTC 校验，候选生成列索引；无效/缺失时间保留",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "notification_stream_events",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；保留",
+    "Home": "sb",
+    "CrossCut": [
+      {
+        "File": "notification_stream_store.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "retention_legacy_sb.go",
+        "Kind": "purge",
+        "Note": "R33/R34 的只读过期候选探测；不改加载、写边界与保留期"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "保留期为 NotifyReadRetentionDays 与 NotifyUnreadRetentionDays 较短值；沿用原仓储",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "notification_stream_heads",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "sb",
+    "CrossCut": [
+      {
+        "File": "notification_stream_store.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "notifications",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "notify_platform_outbox.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "orchestrator_action_wait.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "notification_session_backfill.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "terminal_event_worker.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "terminal_finalization_worker.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "notify_platform_announcements.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "retention_legacy_sb.go",
+        "Kind": "purge",
+        "Note": "R33/R34 的只读过期候选探测；不改加载、写边界与保留期"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "notify_announcement_deliveries",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；保留",
+    "Home": "sa",
+    "CrossCut": [
+      {
+        "File": "account_deletion_tables.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "notify_forward_migration.go",
+        "Kind": "migration",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "notify_platform_retention.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "cloud_notify_jobs.go",
+        "Kind": "purge",
+        "Note": "SAQ 公告或保留期任务的精确横切访问与只读候选探测；不改变原子范围。"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "随通知事实删除；无事实且无活跃公告/待发队列保护的侧车保留NotifyUnreadRetentionDays（默认180天）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "notify_authority_accounts",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "migration",
+    "Note": "不缓存(迁移)；遗留；同上",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "遗留；本版摘除存在性检查与注销清单；DROP 顺延下一版",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "notify_business_notifications",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；团队版按账号分页、统计未读和置读；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "account_deletion_tables.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "machine_offline_notifications.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "notify_forward_migration.go",
+        "Kind": "migration",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "cloud_notify_jobs.go",
+        "Kind": "purge",
+        "Note": "SAQ 公告或保留期任务的精确横切访问与只读候选探测；不改变原子范围。"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "notify_forward_outbox",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "queue",
+    "Note": "不缓存(队列)；正常；保留",
+    "Home": "sa",
+    "CrossCut": [
+      {
+        "File": "account_deletion_tables.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "notify_forward_migration.go",
+        "Kind": "migration",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "notify_platform_retention.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "notify_platform_state.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "cloud_notify_jobs.go",
+        "Kind": "purge",
+        "Note": "SAQ 公告或保留期任务的精确横切访问与只读候选探测；不改变原子范围。"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "完成后30天分批删除；未完成队列保留供恢复，账号注销清理",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "notify_import_payloads",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "migration",
+    "Note": "不缓存(迁移)；只写不读；保留：已有保留删除",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "account_deletion_tables.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "notify_platform_outbox.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "notify_forward_migration.go",
+        "Kind": "migration",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "cloud_notify_jobs.go",
+        "Kind": "purge",
+        "Note": "SAQ 公告或保留期任务的精确横切访问与只读候选探测；不改变原子范围。"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "notify_legacy_cursors",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "cursor",
+    "Note": "运行状态；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "account_deletion_tables.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "notify_platform_outbox.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "notify_forward_migration.go",
+        "Kind": "migration",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "cloud_notify_jobs.go",
+        "Kind": "purge",
+        "Note": "SAQ 公告或保留期任务的精确横切访问与只读候选探测；不改变原子范围。"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "notify_legacy_state",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "migration",
+    "Note": "不缓存(迁移)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "account_deletion_tables.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "notify_platform_outbox.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "notify_forward_migration.go",
+        "Kind": "migration",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "cloud_notify_jobs.go",
+        "Kind": "purge",
+        "Note": "SAQ 公告或保留期任务的精确横切访问与只读候选探测；不改变原子范围。"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "notify_migration_accounts",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "migration",
+    "Note": "不缓存(迁移)；遗留；本版摘除存在性检查与删号清单引用；DROP 顺延下一版（v0.26.10 启动检查会失败）；决策卡",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "遗留；本版摘除存在性检查与注销清单；DROP 顺延下一版",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "notify_migration_runs",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "migration",
+    "Note": "不缓存(迁移)；遗留；同上",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "遗留；原注销清单中无此表；本版摘除存在性检查；DROP 顺延下一版",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "notify_outbound_channel",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "缓存·限时；正常；保留；待量",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "notify_proxy_cursors",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "cursor",
+    "Note": "运行状态；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "account_deletion_tables.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "notify_forward_migration.go",
+        "Kind": "migration",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "notify_proxy_receipts",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "idempotency",
+    "Note": "不缓存(幂等)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "account_deletion_tables.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "notify_platform_outbox.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "notify_forward_migration.go",
+        "Kind": "migration",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "cloud_notify_jobs.go",
+        "Kind": "purge",
+        "Note": "SAQ 公告或保留期任务的精确横切访问与只读候选探测；不改变原子范围。"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "onboarding_state",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "缓存·限时；正常；保留；待量",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "op_password",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "secret",
+    "Note": "不缓存(机密)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "personal_agent_key_vault",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "本人填写卡原子更新绑定，领取与确认按当前版本读",
+    "Home": "ca1",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "本人撤销后清除密文",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "release_events",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；保留",
+    "Home": "sb",
+    "CrossCut": [
+      {
+        "File": "cloud_release_runtime_repo_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "release_profiles",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "缓存·限时；正常；保留；待量",
+    "Home": "sb",
+    "CrossCut": [
+      {
+        "File": "cloud_release_runtime_repo_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "release_quotes",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "billing",
+    "Note": "不缓存(报价)；正常；保留",
+    "Home": "sb",
+    "CrossCut": [
+      {
+        "File": "cloud_release_runtime_repo_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "release_runs",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "sb",
+    "CrossCut": [
+      {
+        "File": "cloud_release_runtime_repo_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "release_stage_runs",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "sb",
+    "CrossCut": [
+      {
+        "File": "cloud_release_runtime_repo_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "resource_claim_demands",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "cl",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "resource_claims",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "restart_receipts",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "idempotency",
+    "Note": "不缓存(幂等)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "owner_purge.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "schema_migrations",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "migration",
+    "Note": "不缓存(迁移)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "session_waits_migration.go",
+        "Kind": "migration",
+        "Note": "0249 与回填同事务记账"
+      },
+      {
+        "File": "session_phase_migration.go",
+        "Kind": "migration",
+        "Note": "0246 回填后记账"
+      },
+      {
+        "File": "terminal_finalization_outbox_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "server_codes",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "idempotency",
+    "Note": "只存码哈希、代数、一次性领取事实、结束原因、认领到的机器号与最近取脚本时间；读：认领与取脚本≤8/活跃用户/小时，接入进度按码进程内缓存 3 秒、每签发人≤60 次/分钟；错码按来源限流",
+    "Home": "ca1",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "报到3小时、入册15分钟失效；保留已消费哈希和换代事实",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "session_archives",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "不缓存(低频)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "history_search.go",
+        "Kind": "read",
+        "Note": "历史检索只读联接归档的可见性与索引状态"
+      },
+      {
+        "File": "storage_archive_generation.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_files_worker.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_files_archive_batch.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_files_restore.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "trash_api.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_files_cleanup.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_files_list.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "account_deletion_purge.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_archive_shared_keys.go",
+        "Kind": "purge",
+        "Note": "删除归档时查同号对象是否仍被别的归档引用，并把本条记为已清理"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "session_deliveries",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "queue",
+    "Note": "不缓存(队列)；正常；保留",
+    "Home": "sa",
+    "CrossCut": [
+      {
+        "File": "session_waits_migration.go",
+        "Kind": "read",
+        "Note": "0249 排除已送达答复"
+      },
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "session_repo_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "成功终态清正文；失败/未确认正文最多7天；元数据沿用会话与账号清理",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "session_dispatch_notify",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "缓存·限时；正常；保留；待量",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "session_drafts",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "缓存·限时；正常；保留；待量",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "session_delivery_store.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "session_events",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "session_waits_migration.go",
+        "Kind": "read",
+        "Note": "0249 读取旧等待快照"
+      },
+      {
+        "File": "session_delivery_store.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "retention_legacy_sb.go",
+        "Kind": "purge",
+        "Note": "R33/R34 的只读过期候选探测；不改加载、写边界与保留期"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "session_model_stops",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "(新)；正常；保留",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "view.at 超过90天且非 scheduled/continuing、会话未运行时删除；回填未完成或无效时间保留；每轮最多500行",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "session_notice_refs",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；新建",
+    "Home": "sa",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "账号注销时按 owner 清理"
+      },
+      {
+        "File": "session_repo_mysql.go",
+        "Kind": "purge",
+        "Note": "对话删除时在同一事务里清理"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "与送达记录里没送到的正文同期（7天）；对话删除、账号注销时连带删除",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "session_record_text",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "脱敏历史记录检索块；不缓存正文",
+    "Home": "ca2",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "账号注销同步删除正文"
+      },
+      {
+        "File": "archive_record_repo.go",
+        "Kind": "purge",
+        "Note": "记录换代与清除时同事务删除正文"
+      },
+      {
+        "File": "archive_repo_mysql.go",
+        "Kind": "purge",
+        "Note": "归档替换时同事务删除正文"
+      },
+      {
+        "File": "storage_archive_shared_keys.go",
+        "Kind": "purge",
+        "Note": "共享键改写时同事务删除正文"
+      },
+      {
+        "File": "storage_files_worker.go",
+        "Kind": "purge",
+        "Note": "归档清除同步删除正文"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "随归档同事务删除或替换",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "session_runs",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "session_staged",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "sb",
+    "CrossCut": [
+      {
+        "File": "app.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "upgrade_state.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "session_staged_store.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "session_staged_items",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "sb",
+    "CrossCut": [
+      {
+        "File": "session_staged_store.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "session_staged_turns",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "sb",
+    "CrossCut": [
+      {
+        "File": "session_staged_store.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "session_tool_commands",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "idempotency",
+    "Note": "不缓存(幂等)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "account_deletion_purge.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "owner_purge.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "retention_legacy_sb.go",
+        "Kind": "purge",
+        "Note": "R33/R34 的只读过期候选探测；不改加载、写边界与保留期"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "session_wait_positions",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "等待项投影水位",
+    "Home": "wt",
+    "CrossCut": [
+      {
+        "File": "session_repo_mysql.go",
+        "Kind": "purge",
+        "Note": "会话删除时同事务清理"
+      },
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "账号删除时同事务清理"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 6000,
+    "Retention": "随会话或账号删除",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "session_waits",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "会话待答事项",
+    "Home": "wt",
+    "CrossCut": [
+      {
+        "File": "session_repo_mysql.go",
+        "Kind": "purge",
+        "Note": "会话删除时同事务清理"
+      },
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "账号删除时同事务清理"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 6000,
+    "Retention": "随会话或账号删除",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "sessions",
+    "Class": "resident",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "",
+    "Note": "常驻；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "session_waits_repo.go",
+        "Kind": "purge",
+        "Note": "删除机器时按会话清除等待项"
+      },
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "account_deletion.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "account_deletion_purge.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "retention_legacy_sb.go",
+        "Kind": "purge",
+        "Note": "R33/R34 的只读过期候选探测；不改加载、写边界与保留期"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "skills",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "Resolve effective skill state on each read.",
+    "Home": "mcp",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Removed when withdrawn or when its personal owner is deleted.",
+    "Pending": ""
+  },
+  {
+    "owner": "solo",
+    "Name": "solo_admin",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "secret",
+    "Note": "Administrator password hash and credential version",
+    "Home": "solo",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Lifetime of the deployment",
+    "Pending": ""
+  },
+  {
+    "owner": "solo",
+    "Name": "solo_sessions",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "secret",
+    "Note": "Session digest and credential version",
+    "Home": "solo",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Deleted on logout, expired sessions pruned on login",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "ssh_credentials",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "secret",
+    "Note": "",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Clear sealed credentials on rotation, retargeting, deletion and account removal.",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "ssh_servers",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Keep the connection state with usage records. Delete personal connections on account removal.",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "staged_attachments",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "queue",
+    "Note": "账号隔离的附件暂存",
+    "Home": "at",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "注销时按 owner 删除暂存行"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "一小时后过期",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_actual_deletions",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "queue",
+    "Note": "不缓存(队列)；正常；保留",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_actual_epochs",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_archive_generations",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_assertion_jti",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "idempotency",
+    "Note": "不缓存(幂等)；正常；保留",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_cleanup_tickets",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "sb",
+    "CrossCut": [
+      {
+        "File": "action_project_api.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_custom_nodes",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "缓存·限时；正常；保留；待量",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_file_audit",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；只写不读；保留：同上",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "审计按设计只追加，沿用既有审计留证；本版不引入未经授权的裁剪",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_file_keys",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "secret",
+    "Note": "不缓存(机密)；正常；保留",
+    "Home": "sb",
+    "CrossCut": [
+      {
+        "File": "storage_reference_queries.go",
+        "Kind": "read",
+        "Note": "CA2 原存储 JOIN 完整搬迁；只读游标经 NoStore Entity"
+      },
+      {
+        "File": "storage_version_queries.go",
+        "Kind": "read",
+        "Note": "CA2 原存储 JOIN 完整搬迁；只读游标经 NoStore Entity"
+      },
+      {
+        "File": "storage_reference_queries.go",
+        "Kind": "read",
+        "Note": "CA2 原存储 JOIN 完整搬迁；只读游标经 NoStore Entity"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_import_progress",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "cursor",
+    "Note": "运行状态；正常；保留",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_inventory",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "不缓存(低频)；正常；保留",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_inventory_export_runs",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；保留",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_inventory_exports",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；保留",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_inventory_history",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；保留",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_maintenance_cursors",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "cursor",
+    "Note": "运行状态；正常；保留",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_maintenance_runs",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；只写不读；保留：修复留痕；90 天；每轮最多 500 行，0241 finished_at 索引",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "保留：修复留痕；90 天；每轮最多 500 行，0241 finished_at 索引",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_operator_audit",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；只写不读；保留：审计按设计只追加；保留期沿用审计口径",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "审计按设计只追加，沿用既有审计留证；本版不引入未经授权的裁剪",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_outbox",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "queue",
+    "Note": "不缓存(队列)；正常；保留",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_probe_failures",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_probes",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "queue",
+    "Note": "不缓存(队列)；正常；保留",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_project_object_refs",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "不缓存(低频)；正常；保留",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_purge_jobs",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "queue",
+    "Note": "不缓存(队列)；正常；保留",
+    "Home": "sb",
+    "CrossCut": [
+      {
+        "File": "action_runtime_repo_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_purge_objects",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "queue",
+    "Note": "不缓存(队列)；正常；保留",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_quota_alerts",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_snapshot_attempt_stats",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "(新)；一事多表；同上",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "hour_start 超过30天；现有每轮最多1000行",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_snapshot_attempts",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "(新)；一事多表；保留：快照 6 表各管一段；本版只补保留期，合并放下一版评估",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "已结算且 budget_day 超过30天、无保留 log/build 引用；每轮最多500行",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_snapshot_builds",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；一事多表；同上",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "活跃构建恢复游标；原流程完成或重置时删除，不能按年龄删除未完成构建；账号注销清理",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_snapshot_faults",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；一事多表；同上",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "未解决故障是完整性门；原流程成功后删除，不能按年龄抹除故障；账号注销清理",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_snapshot_log",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；一事多表；同上",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "sent/superseded 超过7天；stale 仅原显式开关允许时删除；每状态每轮最多1000行；其余保留",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_snapshot_streams",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "(新)；一事多表；同上",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "权威认证水位、尝试序号及当日预算；保留至账号注销，不能按年龄重置",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "storage_streams",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "sb",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "task_member_event_seals",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "sb",
+    "CrossCut": [
+      {
+        "File": "agent_loop_store.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "task_member_events",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；保留",
+    "Home": "sb",
+    "CrossCut": [
+      {
+        "File": "agent_loop_store.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "terminal_event_inbox",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "queue",
+    "Note": "不缓存(队列)；正常；保留",
+    "Home": "in",
+    "CrossCut": [
+      {
+        "File": "action_usage_ingress_us.go",
+        "Kind": "read",
+        "Note": "D26：US 查询可靠投递冲突并在最终结算同事务中推进单调水位，不改变 IN 表策略"
+      },
+      {
+        "File": "session_repo_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "migrate_only.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "machine_remove.go",
+        "Kind": "purge",
+        "Note": "主持明确批准的机器移除/账号清除；在原事务内调用IN清理函数"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "应用后立即删除；dead 7天；旧行按已排空报告剪除",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "terminal_event_tombstones",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "queue",
+    "Note": "(新)；一事多表；与水位表重复；R2 开关打开后停写，DROP 随 R3 下一版",
+    "Home": "in",
+    "CrossCut": [
+      {
+        "File": "action_usage_ingress_us.go",
+        "Kind": "read",
+        "Note": "D26：US 查询可靠投递冲突并在最终结算同事务中推进单调水位，不改变 IN 表策略"
+      },
+      {
+        "File": "machine_remove.go",
+        "Kind": "purge",
+        "Note": "主持明确批准的机器移除/账号清除；在原事务内调用IN清理函数"
+      },
+      {
+        "File": "account_deletion_purge.go",
+        "Kind": "purge",
+        "Note": "主持明确批准的机器移除/账号清除；在原事务内调用IN清理函数"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "R1回滚镜像；R2停写；按已排空报告及会话水位生命周期剪除；机器清除即删",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "terminal_inbox_watermarks",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "idempotency",
+    "Note": "(INB-D)；正常；新建",
+    "Home": "in",
+    "CrossCut": [
+      {
+        "File": "action_usage_ingress_us.go",
+        "Kind": "read",
+        "Note": "D26：US 查询可靠投递冲突并在最终结算同事务中推进单调水位，不改变 IN 表策略"
+      },
+      {
+        "File": "machine_remove.go",
+        "Kind": "purge",
+        "Note": "主持明确批准的机器移除/账号清除；在原事务内调用IN清理函数"
+      },
+      {
+        "File": "account_deletion_purge.go",
+        "Kind": "purge",
+        "Note": "主持明确批准的机器移除/账号清除；在原事务内调用IN清理函数"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "已排空且已结束或24h不活跃；结束/离线90天兜底；机器清除即删",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "terminal_push_outbox",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "queue",
+    "Note": "不缓存(队列)；正常；保留",
+    "Home": "sa",
+    "CrossCut": [
+      {
+        "File": "session_repo_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "push_notify.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "migrate_only.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "已应用幂等墓碑长期保留且清敏感载荷；其余沿用发送恢复和账号注销清理",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "terminal_session_finalization",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "queue",
+    "Note": "不缓存(队列)；正常；保留",
+    "Home": "sa",
+    "CrossCut": [
+      {
+        "File": "session_repo_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "owner_purge.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "migrate_only.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "已应用生命周期键/哈希墓碑长期保留且清敏感载荷；账号注销清理",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "traffic_daily",
+    "Class": "ledger",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "",
+    "Note": "计费累加；一事多表；同上",
+    "Home": "ca2",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "traffic_entries",
+    "Class": "ledger",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "",
+    "Note": "计费累加；一事多表；保留：Ledger 内存后端的明细+汇总层级，见 §2.4",
+    "Home": "ca2",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "traffic_monthly",
+    "Class": "ledger",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "",
+    "Note": "计费累加；一事多表；同上",
+    "Home": "ca2",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "traffic_source_hourly",
+    "Class": "ledger",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "",
+    "Note": "计费累加；一事多表；同上",
+    "Home": "ca2",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "user_consents",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "rare",
+    "Note": "不缓存(低频)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "account_deletion_tables.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "view_review_images",
+    "Class": "cached",
+    "Freshness": "bounded",
+    "MaxStale": 1000000000,
+    "Reason": "",
+    "Note": "用户点开截图评审；实体读穿透、写时失效",
+    "Home": "sa",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "账号注销清理"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "终态七天清图；反馈随待看记录",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "view_review_shots",
+    "Class": "cached",
+    "Freshness": "bounded",
+    "MaxStale": 1000000000,
+    "Reason": "",
+    "Note": "用户点开截图评审；实体读穿透、写时失效",
+    "Home": "sa",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "账号注销清理"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "终态七天清图；反馈随待看记录",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "view_reviews",
+    "Class": "cached",
+    "Freshness": "bounded",
+    "MaxStale": 1000000000,
+    "Reason": "",
+    "Note": "用户点开截图评审；实体读穿透、写时失效",
+    "Home": "sa",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "账号注销清理"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "终态七天清图；反馈随待看记录",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "work_orders",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_files_system.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "storage_trash_cloud.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "workflow_events",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "不缓存(流水)；正常；保留",
+    "Home": "sa",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "workflow_repo_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无时间TTL；保留业务状态/回放事实，沿用既有显式业务删除及账号注销清理",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "workflow_plans",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "sa",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "workflow_repo_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无时间TTL；保留业务状态/回放事实，沿用既有显式业务删除及账号注销清理",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "workflow_runs",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "不缓存(状态机)；正常；保留",
+    "Home": "sa",
+    "CrossCut": [
+      {
+        "File": "owner_purge_sql.go",
+        "Kind": "purge",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "workflow_repo_mysql.go",
+        "Kind": "read",
+        "Note": "存量横切引用；按所属路落实上下文标记"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "无时间TTL；保留业务状态/回放事实，沿用既有显式业务删除及账号注销清理",
+    "Pending": ""
+  }
+]

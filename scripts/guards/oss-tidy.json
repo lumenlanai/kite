@@ -1,0 +1,19 @@
+{
+  "rules": {
+    "bracket-tag": "\\[(?:v\\d+\\.\\d+(?:\\.\\d+)?[^\\]]*|plan ?\\d+[^\\]]*|[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+(?: [^\\]]{0,30})?|[A-Z]{2,}\\d*(?: [A-Z0-9][^\\]]{0,20})?)\\]",
+    "private-ref": "(?<![\\w./])docs/[\\w./-]+|报告/|任务单/|规格/|交接单?/|\\bdoc-[0-9a-z]{4,}|\\btk_[0-9a-f]{8,}|\\bin_[0-9a-f]{8}|\\bmem_[0-9a-f]{6,}|\\bs_[0-9a-f]{8}\\b|filemap|附录 ?E|agent-key-web\\.json|notify-targets\\.json|runtime-key|edition-mcp-tools-solo\\.json",
+    "design-section": "§\\s?\\d|\\b[A-Z]{2,5}@\\d+\\b|设计稿|设计复审|设计审",
+    "lane-code": "\\b(?:BE\\d|ZR\\d{0,4}(?:-\\d)?|ADEP|TT-?\\d|K4(?:-\\d\\w?)?|DK-[A-Z0-9]+|DKD|DSK|DXK|R\\d-[A-Z0-9.]+|R-\\d+|G-[A-Z]\\d+|plan ?\\d+|PR ?#\\d+|#\\d{4}\\b|ADMIN-OPS|追加[一二三四五六七八九十]+)\\b",
+    "process-word": "主持(?:裁定|核|定|要求|批准)|用户(?:本人)?(?:\\d{1,2}-\\d{1,2}|拍板|裁定)|(?:生产|真机)实证|回退验真|拆库|本 ?PR|下一版|后续版本|暂未实现|先不做|已接线",
+    "eco-name": "灵澜|照野|知更|鹿灯|巡枝|守狸|信蜂|萤火|澜澜|知衡|(?i:\\blumenlan\\b|\\bdeerlight\\b|\\bkeytail\\b|\\bbeemail\\b|\\bsoundlan\\b|\\blanlan\\b|\\bzhaoye\\b)|\\bClariScale\\b|\\bRobin\\b|\\bFlicker\\b",
+    "version-story": "(?<![\\w./-])(?<!codex )\\bv0\\.\\d+(?:\\.\\d+)?\\b"
+  },
+  "allow": {
+    "bracket-tag": ["[REDACTED]", "[DONE]", "[A-Z]", "[PROMPT]", "[OPTIONS]", "[ECI CreateContainerGroup]"]
+  },
+  "exemptPaths": ["^web/src/test/fixtures/preview/readme\\.md$"],
+  "markdownMachineMarker": {
+    "pattern": "^<!-- guard:[a-z][a-z-]* [^>]*-->$",
+    "reason": "These marker lines carry data read by automated guards."
+  }
+}

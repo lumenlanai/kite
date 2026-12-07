@@ -1,0 +1,106 @@
+{
+  "completed": {
+    "path": "/home/you/.claude/projects/-home-you-Projects/5794cf48-35de-45a9-842a-790789587ff6.jsonl",
+    "startLine": 4266,
+    "endLine": 4274,
+    "toolUseId": "toolu_724e19073a8bc782df39fe05",
+    "taskId": "adeeedd66e4f84369",
+    "hasToolUseId": true,
+    "version": "2.1.292",
+    "type": "user",
+    "sha256": "8ce09990df0c7cb8e5b1f387f80d85dee03843333e8f220d367516ee9eab2ce0",
+    "bytes": 28575
+  },
+  "killed": {
+    "path": "/home/you/.claude/projects/-home-you-Projects/348f86d1-9952-4669-a296-a0bcea4d37fa.jsonl",
+    "startLine": 1105,
+    "endLine": 1122,
+    "toolUseId": "toolu_76872820f34decf8828d54e8",
+    "taskId": "a5036cb4ed8445d70",
+    "hasToolUseId": true,
+    "version": "2.1.292",
+    "type": "attachment",
+    "sha256": "0d2aa3645c236cce334f6bcb679c69a8c06a81808da9816bfeb26a7dee08b843",
+    "bytes": 35224
+  },
+  "stopped": {
+    "path": "/home/you/.claude/projects/-home-you-Projects/111637bd-3004-458f-abeb-5898fc1ff9e0.jsonl",
+    "startLine": 963,
+    "endLine": 975,
+    "toolUseId": "toolu_943ff3450981ff49aca0aca7",
+    "taskId": "a82365baf65801446",
+    "hasToolUseId": false,
+    "version": "2.1.303",
+    "type": "user",
+    "sha256": "9d7b6dcd7ff7e6701a3cb635205f1c36ee8cd1ce1508bed2c4ee8c8b3a9e0459",
+    "bytes": 18885
+  },
+  "foreground": {
+    "path": "/home/you/.claude/projects/-home-you-worktree-kite-XKH-artifacts-claude-a5-workspace/a3292d74-371a-485c-9c4f-1966e6e357e0.jsonl",
+    "startLine": 31,
+    "endLine": 33,
+    "toolUseId": "toolu_4af60aec160dcb865fc2aae5",
+    "taskId": "ad552dccae43d3c57",
+    "version": "2.1.318",
+    "sha256": "d617dbf314f8d11b7ab6ccb7f23c138e32186794e8ec2a3782e199fcc4c3f7cd",
+    "bytes": 5352,
+    "machine": "Linux",
+    "note": "Own isolated A5 probe; foreground disables background tasks per process; failed child uses deliberately nonexistent model, no retries."
+  },
+  "failed": {
+    "path": "/home/you/.claude/projects/-home-you-worktree-kite-XKH-artifacts-claude-a5-workspace/4bf884b9-26a8-4ca5-a7d9-f6dd6b9f6335.jsonl",
+    "startLine": 31,
+    "endLine": 47,
+    "toolUseId": "toolu_8bcf47f6761d7bc569203cc5",
+    "taskId": "ab11333cf25db7866",
+    "version": "2.1.318",
+    "sha256": "072db86b7e70aae178d9e767c11308d328b41011227c77bd4e94c64241d88e4e",
+    "bytes": 87111,
+    "machine": "Linux",
+    "note": "Own isolated A5 probe; foreground disables background tasks per process; failed child uses deliberately nonexistent model, no retries."
+  },
+  "handback": {
+    "path": "/home/you/.claude/projects/-home-you-worktree-kite-cli-artifacts-native-gates-tmp-TestRealCLIClaudeSubtask124275048-001/49e4e9df-b3cd-490d-86b9-33d0d5ef4abb.jsonl",
+    "startLine": 37,
+    "endLine": 70,
+    "toolUseId": "toolu_d1cb9a61205ea475af35bd3c",
+    "taskId": "a04841e1e5c717394",
+    "version": "2.1.318",
+    "machine": "Linux",
+    "sha256": "58f251c31ecfd712fa794c232771d9e85ad26bf7cc34a9d62904cf4dc5c42104",
+    "bytes": 221919,
+    "note": "Own native TUI gate: handback report is a structured peer-origin record; completion notice carries usage and a reference placeholder."
+  },
+  "mcpBackground": {
+    "path": "/home/you/.claude/projects/-home-you-Projects-lumenlan-app/a0fb213b-59ef-4b74-8963-b9d588d9d8f0.jsonl",
+    "startLine": 3015,
+    "endLine": 3172,
+    "lines": [
+      {
+        "line": 3015,
+        "sha256": "4d20c1a1140543114faadfab8070fe135f6b38a9b2214a195b1d8b15a5966eb4",
+        "bytes": 2102
+      },
+      {
+        "line": 3016,
+        "sha256": "62c6bf9ad743048893a01a9fc292842aadb6f4185e0b4a75d8ac96361cbb3d33",
+        "bytes": 1509
+      },
+      {
+        "line": 3172,
+        "sha256": "d55147890af4b8469d006cf7591522c17390282cd01b1a647b10a46b3b0d3081",
+        "bytes": 9940
+      }
+    ],
+    "toolUseId": "toolu_8176892168eeb0c189e5f00f",
+    "taskId": "kviwgihm8",
+    "hasToolUseId": false,
+    "version": "2.1.327",
+    "machine": "Linux",
+    "type": "attachment",
+    "sha256": "5edec8b363af4eaccb63170125563077af95813ea4b145a1fd0870ab8db02781",
+    "bytes": 13551,
+    "fixtureSha256": "1e12105682f010d29f0267883d0a8035b09286c7ccd218964cabd9246f581d84",
+    "note": "Host session main transcript; only the three records (MCP call_tool tool_use, its moved-to-background tool_result, the completed task-notification attachment) are kept, not contiguous. sha256/bytes are over the original three lines joined (each + newline). Removed sessionId/session_id/cwd/gitBranch/slug; action id replaced by tk_fixture; notification <result> bodies (both prompt and rendered) replaced by a fixed placeholder."
+  }
+}

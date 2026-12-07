@@ -1,0 +1,12 @@
+{
+  "total_count": 7,
+  "jobs": [
+    {"conclusion": "success", "head_sha": "1234567890abcdef1234567890abcdef12345678", "html_url": "https://github.com/lumenlanai/kite/actions/runs/1000000007/job/711653529572", "id": 711653529572, "name": "check", "status": "completed"},
+    {"conclusion": "failure", "head_sha": "1234567890abcdef1234567890abcdef12345678", "html_url": "https://github.com/lumenlanai/kite/actions/runs/1000000007/job/788871056679", "id": 788871056679, "name": "gate (opencode, 2.4.2)", "status": "completed"},
+    {"conclusion": "failure", "head_sha": "1234567890abcdef1234567890abcdef12345678", "html_url": "https://github.com/lumenlanai/kite/actions/runs/1000000007/job/767745109516", "id": 767745109516, "name": "gate (claude-code, 2.1.332)", "status": "completed"},
+    {"conclusion": "failure", "head_sha": "1234567890abcdef1234567890abcdef12345678", "html_url": "https://github.com/lumenlanai/kite/actions/runs/1000000007/job/763009831838", "id": 763009831838, "name": "gate (qoder, 1.1.101)", "status": "completed"},
+    {"conclusion": "failure", "head_sha": "1234567890abcdef1234567890abcdef12345678", "html_url": "https://github.com/lumenlanai/kite/actions/runs/1000000007/job/772426458694", "id": 772426458694, "name": "gate (copilot, 1.0.117)", "status": "completed"},
+    {"conclusion": "failure", "head_sha": "1234567890abcdef1234567890abcdef12345678", "html_url": "https://github.com/lumenlanai/kite/actions/runs/1000000007/job/715415128449", "id": 715415128449, "name": "gate (kimi, 2.8.1)", "status": "completed"},
+    {"conclusion": "failure", "head_sha": "1234567890abcdef1234567890abcdef12345678", "html_url": "https://github.com/lumenlanai/kite/actions/runs/1000000007/job/731314879401", "id": 731314879401, "name": "conclude", "status": "completed"}
+  ]
+}

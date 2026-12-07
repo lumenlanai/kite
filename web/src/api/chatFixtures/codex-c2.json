@@ -1,0 +1,271 @@
+{
+ "scene": "codex-c2",
+ "source": "codex/c2.jsonl",
+ "support": {
+  "vendor": "codex",
+  "version": "",
+  "supported": true
+ },
+ "items": [
+  {
+   "id": "s1:turn:01a16149-f395-7b30-8cbc-52ceb5ee2304",
+   "seq": 1,
+   "kind": "turn",
+   "at": 1792633598879,
+   "state": "done",
+   "startedAt": 1792633598879,
+   "endedAt": 1792633600907,
+   "durationMs": 2028,
+   "model": "gpt-6-luna",
+   "effort": "low"
+  },
+  {
+   "id": "s1:01a16149-f6d2-7862-9ee1-c056f834261f",
+   "seq": 2,
+   "kind": "user",
+   "turn": "s1:turn:01a16149-f395-7b30-8cbc-52ceb5ee2304",
+   "at": 1792633599699,
+   "text": "只用一个词回答：把 MOO 和 SE55 直接拼起来的结果，不要运行命令",
+   "source": "terminal"
+  },
+  {
+   "id": "s1:msg_05690e9d0cc2b0ae016ad96b00c8d88197902da7bfc6229df8",
+   "seq": 3,
+   "kind": "text",
+   "turn": "s1:turn:01a16149-f395-7b30-8cbc-52ceb5ee2304",
+   "at": 1792633600889,
+   "text": "MOOSE55"
+  },
+  {
+   "id": "s1:turn:01a1614a-2469-7021-a50b-b3ff1e42bf1c",
+   "seq": 4,
+   "kind": "turn",
+   "at": 1792633611373,
+   "state": "done",
+   "startedAt": 1792633611373,
+   "endedAt": 1792633612886,
+   "durationMs": 1512,
+   "model": "gpt-6-luna",
+   "effort": "low"
+  },
+  {
+   "id": "s1:01a1614a-247c-7912-a163-0b843f5a88e8",
+   "seq": 5,
+   "kind": "user",
+   "turn": "s1:turn:01a1614a-2469-7021-a50b-b3ff1e42bf1c",
+   "at": 1792633611389,
+   "text": "这张图片是什么颜色？只用一个中文颜色词回答",
+   "source": "terminal"
+  },
+  {
+   "id": "s1:msg_05690e9d0cc2b0ae016ad96b0c8cfc819797a4309dbd9aa3f3",
+   "seq": 6,
+   "kind": "text",
+   "turn": "s1:turn:01a1614a-2469-7021-a50b-b3ff1e42bf1c",
+   "at": 1792633612608,
+   "text": "蓝色"
+  },
+  {
+   "id": "s1:turn:01a1614a-62e9-7810-b772-6df7b5660592",
+   "seq": 7,
+   "kind": "turn",
+   "at": 1792633627375,
+   "state": "done",
+   "startedAt": 1792633627375,
+   "endedAt": 1792633638398,
+   "durationMs": 11023,
+   "model": "gpt-6-luna",
+   "effort": "low"
+  },
+  {
+   "id": "s1:01a1614a-62fb-7870-96da-3afe5b0a7f05",
+   "seq": 8,
+   "kind": "user",
+   "turn": "s1:turn:01a1614a-62e9-7810-b772-6df7b5660592",
+   "at": 1792633627387,
+   "text": "请用中文写 1 到 30 的编号清单，每行一句话介绍一种树，直接回答不要运行命令",
+   "source": "terminal"
+  },
+  {
+   "id": "s1:01a1614a-7477-7dc3-815e-6d16e289feb0",
+   "seq": 9,
+   "kind": "user",
+   "turn": "s1:turn:01a1614a-62e9-7810-b772-6df7b5660592",
+   "at": 1792633631865,
+   "text": "插话：清单写完后在最后一行写 steer-ok",
+   "source": "terminal"
+  },
+  {
+   "id": "s1:msg_05690e9d0cc2b0ae016ad96b213968819780a0ec36dfc9ca29",
+   "seq": 10,
+   "kind": "text",
+   "turn": "s1:turn:01a1614a-62e9-7810-b772-6df7b5660592",
+   "at": 1792633638204,
+   "text": "1. 松树四季常青，树脂还能制成松香。\n2. 柳树枝条柔软，常生长在水边。\n3. 樟树散发清香，常用于园林绿化。\n4. 银杏树叶呈扇形，秋天会变成金黄色。\n5. 橡树果实叫橡子，是许多动物的食物。\n6. 枫树的叶片常在秋季变红或变黄。\n7. 榕树树冠宽大，气根能垂落到地面。\n8. 白桦树树皮洁白，常见于寒冷地区。\n9. 桃树春天开花，夏天结出多汁的桃子。\n10. 苹果树花色淡雅，果实品种丰富。\n11. 梨树喜欢阳光充足、排水良好的环境。\n12. 椰子树高大挺拔，果实能提供椰汁和椰肉。\n13. 香蕉树叶片宽大，结出的果实成串生长。\n14. 橄榄树耐旱长寿，果实可榨取橄榄油。\n15. 桑树的叶子是蚕的重要食物。\n16. 桂花树秋季开花，香气常飘满庭院。\n17. 玉兰树春天开出硕大的花朵。\n18. 泡桐树生长较快，春天会开紫色花朵。\n19. 胡桃树能结出坚果，木材也常用于制作家具。\n20. 枣树耐旱，成熟的枣子甜美可口。\n21. 榆树适应力强，树冠常呈圆形。\n22. 雪松枝叶浓密，树形挺拔。\n23. 红杉树高大雄伟，能生长许多年。\n24. 竹子虽然外形像树，却属于禾本科植物。\n25. 杜仲树的树皮和叶片都具有独特特征。\n26. 柿子树秋天结出橙红色的果实。\n27. 枣椰树适合炎热干燥的气候。\n28. 檀香树木质带有香气，常用于工艺品。\n29. 合欢树羽状叶片轻柔，夏天会开粉色花朵。\n30. 火炬松树干笔直，常用于造林。\n31. 枫树的树叶在秋天会变红。\nsteer-ok"
+  },
+  {
+   "id": "s1:turn:01a1614a-8e01-7003-bee1-0570c2eda68e",
+   "seq": 11,
+   "kind": "turn",
+   "at": 1792633638406,
+   "state": "done",
+   "startedAt": 1792633638406,
+   "endedAt": 1792633640291,
+   "durationMs": 1885,
+   "model": "gpt-6-luna",
+   "effort": "low"
+  },
+  {
+   "id": "s1:01a1614a-8e14-7111-b3df-c566ec4d6985",
+   "seq": 12,
+   "kind": "user",
+   "turn": "s1:turn:01a1614a-8e01-7003-bee1-0570c2eda68e",
+   "at": 1792633638421,
+   "text": "排队：回答 queued-ok",
+   "source": "terminal"
+  },
+  {
+   "id": "s1:msg_05690e9d0cc2b0ae016ad96b282b808197bf97ed61e1eccdb9",
+   "seq": 13,
+   "kind": "text",
+   "turn": "s1:turn:01a1614a-8e01-7003-bee1-0570c2eda68e",
+   "at": 1792633640286,
+   "text": "queued-ok"
+  },
+  {
+   "id": "s1:turn:01a1614b-3fa0-72d1-bc6a-2fc0fd88278b",
+   "seq": 14,
+   "kind": "turn",
+   "at": 1792633683881,
+   "state": "done",
+   "startedAt": 1792633683881,
+   "endedAt": 1792633685363,
+   "durationMs": 1483,
+   "model": "gpt-6-luna",
+   "effort": "low"
+  },
+  {
+   "id": "s1:01a1614b-3fc8-7361-afaf-67fedb10c108",
+   "seq": 15,
+   "kind": "user",
+   "turn": "s1:turn:01a1614b-3fa0-72d1-bc6a-2fc0fd88278b",
+   "at": 1792633683912,
+   "text": "idle-send：只回答 idle-ok",
+   "source": "terminal"
+  },
+  {
+   "id": "s1:msg_05690e9d0cc2b0ae016ad96b5509988197af913fce4155ad30",
+   "seq": 16,
+   "kind": "text",
+   "turn": "s1:turn:01a1614b-3fa0-72d1-bc6a-2fc0fd88278b",
+   "at": 1792633685141,
+   "text": "idle-ok"
+  },
+  {
+   "id": "s1:turn:01a1614b-69d4-7150-86bb-aaff172ffef2",
+   "seq": 17,
+   "kind": "turn",
+   "at": 1792633694697,
+   "state": "done",
+   "startedAt": 1792633694697,
+   "endedAt": 1792633698280,
+   "durationMs": 3583,
+   "model": "gpt-6-luna",
+   "effort": "low"
+  },
+  {
+   "id": "s1:01a1614b-6a04-7bc0-8832-16f70accb2a9",
+   "seq": 18,
+   "kind": "user",
+   "turn": "s1:turn:01a1614b-69d4-7150-86bb-aaff172ffef2",
+   "at": 1792633694725,
+   "text": "draft line one\ndraft line two  tailX",
+   "source": "terminal"
+  },
+  {
+   "id": "s1:rs_05690e9d0cc2b0ae016ad96b61f5588197b182fef8a8af3521",
+   "seq": 19,
+   "kind": "thinking",
+   "turn": "s1:turn:01a1614b-69d4-7150-86bb-aaff172ffef2",
+   "at": 1792633698223,
+   "hidden": true
+  },
+  {
+   "id": "s1:msg_05690e9d0cc2b0ae016ad96b620548819785c1674f827f5e03",
+   "seq": 20,
+   "kind": "text",
+   "turn": "s1:turn:01a1614b-69d4-7150-86bb-aaff172ffef2",
+   "at": 1792633698270,
+   "text": "图片是蓝色。文字是“draft line one”“draft line two”和“tailX”。"
+  },
+  {
+   "id": "s1:turn:01a1614b-a857-7540-941f-c9aacfa522f4",
+   "seq": 21,
+   "kind": "turn",
+   "at": 1792633710689,
+   "state": "interrupted",
+   "startedAt": 1792633710689,
+   "endedAt": 1792633716187,
+   "durationMs": 5498,
+   "model": "gpt-6-luna",
+   "effort": "low"
+  },
+  {
+   "id": "s1:01a1614b-a878-7ff0-9c56-3576c7d4db3f",
+   "seq": 22,
+   "kind": "user",
+   "turn": "s1:turn:01a1614b-a857-7540-941f-c9aacfa522f4",
+   "at": 1792633710713,
+   "text": "请用中文写 1 到 40 的编号清单，每行一句话介绍一种花，直接回答不要运行命令",
+   "source": "terminal"
+  },
+  {
+   "id": "s1:turn:01a1614b-d926-7523-a2d3-9f2014bd4d76",
+   "seq": 23,
+   "kind": "turn",
+   "at": 1792633723180,
+   "state": "done",
+   "startedAt": 1792633723180,
+   "endedAt": 1792633725455,
+   "durationMs": 2276,
+   "model": "gpt-6-luna",
+   "effort": "low"
+  },
+  {
+   "id": "s1:01a1614b-d943-7f90-ac72-eef1c4c75cc0",
+   "seq": 24,
+   "kind": "user",
+   "turn": "s1:turn:01a1614b-d926-7523-a2d3-9f2014bd4d76",
+   "at": 1792633723204,
+   "text": "中断之后的一条：回答 after-ok",
+   "source": "terminal"
+  },
+  {
+   "id": "s1:msg_05690e9d0cc2b0ae016ad96b7d480c81979d79a1013d245a12",
+   "seq": 25,
+   "kind": "text",
+   "turn": "s1:turn:01a1614b-d926-7523-a2d3-9f2014bd4d76",
+   "at": 1792633725410,
+   "text": "after-ok"
+  },
+  {
+   "id": "s1:turn:01a1614c-0423-7880-a0a5-a55b7e769747",
+   "seq": 26,
+   "kind": "turn",
+   "at": 1792633734191,
+   "state": "running",
+   "startedAt": 1792633734191,
+   "model": "gpt-6-luna",
+   "effort": "low"
+  },
+  {
+   "id": "s1:01a1614c-044d-7160-8551-dd7051b35c58",
+   "seq": 27,
+   "kind": "user",
+   "turn": "s1:turn:01a1614c-0423-7880-a0a5-a55b7e769747",
+   "at": 1792633734222,
+   "text": "请用中文写 1 到 40 的编号清单，每行一句话介绍一种鱼，直接回答不要运行命令",
+   "source": "terminal"
+  }
+ ]
+}

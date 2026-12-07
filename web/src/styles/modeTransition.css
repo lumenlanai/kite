@@ -1,0 +1,43 @@
+/* 创作与开发的切换浮层挂在 <body> 上，高于页面内容并透传点击。
+   点击落到下面的真实页面，同时让过场直接到终态（util/modeTransition.ts）。
+   撕口、团纸、纸团、布褶都画在画布里（Worker 绘制）；元素本身只动 transform / opacity，撕完后副本另动 clip-path。 */
+.mt-root { position: fixed; inset: 0; z-index: 2147483000; pointer-events: none; overflow: hidden; contain: strict; }
+.mt-root * { pointer-events: none !important; }
+/* 撕、团、抛的两秒里新页面被纸完全挡住：先不显示它（照常挂载、取数据，也照常能点——这期间一点就到终态，点到的仍是真实页面） */
+html.mt-hold #app { opacity: 0; }
+
+/* 撕下之后露出来的那张空白纸：创作的纸色（此刻 <html> 上还没有创作令牌，所以直接写色值，与 creator.css 同值） */
+.mt-paper { position: absolute; inset: 0; background: #fbf8f3; }
+html[data-theme='dark'] .mt-paper { background: #121017; }
+.mt-sketch { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+html[data-theme='dark'] .mt-sketch { filter: invert(0.92) hue-rotate(180deg); }
+/* 线稿画完、作品墙还没取回：描边呼吸，代替加载动画 */
+.mt-sketch.breathe { animation: mt-breathe 1.6s ease-in-out infinite; }
+@keyframes mt-breathe { 50% { opacity: 0.45; } }
+
+/* 一张「纸」：外层做变换（里面 fixed 元素的包含块），内层滚到原来的位置 */
+.mt-sheet { position: absolute; inset: 0; overflow: hidden; will-change: transform, clip-path, opacity; backface-visibility: hidden; transform: translateZ(0); }
+.mt-scroller { position: absolute; inset: 0; overflow: hidden; z-index: 0; }
+.mt-scroller > * { min-height: 100%; }
+/* 副本是一张静止的纸：原页面自己的动画、过渡（骨架闪光、悬停过渡、呼吸点）在副本里一律停住，不占主线程 */
+.mt-scroller *, .mt-scroller *::before, .mt-scroller *::after { animation: none !important; transition: none !important; }
+
+/* 画布：撕口与卷边、本子上的毛边、团纸折面、纸团、布褶与下摆、顶上堆起的布 */
+.mt-cv { position: absolute; left: 0; top: 0; display: block; }
+.mt-ball { position: absolute; width: 160px; height: 160px; transform-origin: 50% 87%; will-change: transform, opacity; }
+.mt-ball .mt-cv { width: 100%; height: 100%; }
+.mt-ground {
+  position: absolute;
+  width: 120px;
+  height: 18px;
+  opacity: 0;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(40, 28, 10, 0.55), rgba(40, 28, 10, 0.18) 60%, transparent);
+  will-change: transform, opacity;
+}
+html[data-theme='dark'] .mt-ground { background: radial-gradient(closest-side, rgba(0, 0, 0, 0.85), rgba(0, 0, 0, 0.3) 60%, transparent); }
+
+/* 幕布：外层只做 transform，页面副本与布褶画布一起走；收到顶上时堆起的那一条 */
+.mt-curtain-wrap { position: absolute; inset: 0; will-change: transform; }
+.mt-curtain { background: var(--cr-paper); }
+.mt-gather { transform: scaleY(0); transform-origin: 50% 0; will-change: transform, opacity; }

@@ -1,0 +1,84 @@
+package daemon
+
+import (
+	"sort"
+
+	"github.com/lumenlanai/kite/wire"
+)
+
+// Epoch and sequence reset are one journal transaction. Pending legacy entries
+// drain under their original identities before activation (I6).
+func rotateOutboxEpoch(d *eventOutboxDisk) error {
+	epoch, err := newEventDeliveryID()
+	if err != nil {
+		return err
+	}
+	d.Epoch = epoch
+	d.NextSessionSeq = make(map[string]int64)
+	return nil
+}
+
+func (o *eventOutbox) negotiateEpoch(enabled bool) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.fatalErr != nil {
+		return o.fatalErr
+	}
+	if !enabled {
+		o.epochEnabled, o.epochPending = false, false
+		return nil
+	}
+	next := cloneEventOutboxDisk(o.disk)
+	if len(next.Entries) == 0 {
+		if err := rotateOutboxEpoch(&next); err != nil {
+			return err
+		}
+		if err := o.persist(next); err != nil {
+			return err
+		}
+		o.disk = next
+	}
+	o.epochEnabled, o.epochPending = true, false
+	for _, entry := range next.Entries {
+		if entry.Frame.OutboxEpoch != next.Epoch || next.Epoch == "" {
+			o.epochPending = true
+			break
+		}
+	}
+	return nil
+}
+
+func (o *eventOutbox) eventHello(h wire.Hello) wire.Hello {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	h.EventOutboxEpoch = o.disk.Epoch
+	h.EventOutboxPendingKnown = o.fatalErr == nil
+	seen := map[string]bool{}
+	for _, entry := range o.disk.Entries {
+		if entry.RestartStream != "" {
+			continue
+		}
+		seen[entry.SessionID] = true
+		if len(seen) > 512 {
+			h.EventOutboxPendingKnown = false
+			break
+		}
+	}
+	if h.EventOutboxPendingKnown {
+		h.EventOutboxPendingSessions = make([]string, 0, len(seen))
+		for id := range seen {
+			h.EventOutboxPendingSessions = append(h.EventOutboxPendingSessions, id)
+		}
+		sort.Strings(h.EventOutboxPendingSessions)
+	} else {
+		h.EventOutboxPendingSessions = nil
+	}
+	return h
+}
+
+func (l *RelayLink) dmHello(h wire.Hello) wire.Hello {
+	if box := l.currentEventOutbox(); box != nil {
+		return box.eventHello(h)
+	}
+	return h // nil/fatal is never an absence proof
+}

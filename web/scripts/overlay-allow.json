@@ -1,0 +1,16 @@
+{
+  "_说明": "check-overlays 的登记表：规则名 → { 相对 src 的文件 → 理由 }。确实不是锚点浮层的才能登记，理由必须写。",
+  "select": {},
+  "outside": {},
+  "menu": {
+    "views/MailView.vue": "邮件列表本身的 listbox（页面里的列表控件，方向键选信），不是弹出的浮层",
+    "components/chat/mention/MentionPopover.vue": "输入框 combobox 指向的 listbox：浮层本身由 AnchoredPopover 承载（落位、点外面 / Esc 收起都走它），这里只是放在它里面的候选清单",
+    "components/create/CreateRefMenu.vue": "输入区里「加参考图」的两项小菜单：与输入区同在 .cc 容器里绝对定位，不量锚点；点外面 / Esc 收起走 layerStack（由 CreateComposer 压层）",
+    "components/create/CreateComposer.vue": "输入区里风格 / 尺寸 / 张数的选项条：随输入框的文档流摆放（hero 在下、dock 在上），不量锚点、不脱离文档流，也没有点外面收起以外的浮层行为"
+  },
+  "placement": {
+    "components/FilePreview.vue": "量的是预览画布（viewport）的尺寸来算缩放，不是给浮层贴锚点",
+    "views/DeviceHubView.vue": "取「…」按钮左下角的坐标交给 ContextMenu 的 point；文件里的 position: fixed 是别处的遮罩，不是自己贴锚点落位",
+    "views/CreateView.vue": "量的是作品墙顶相对顶栏的滚动位置，用来把新的一张滚回视口；文件里的 position: fixed 是贴底输入区，不是给浮层贴锚点落位"
+  }
+}

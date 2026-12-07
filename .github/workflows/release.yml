@@ -1,0 +1,183 @@
+name: Release desktop binaries
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to release
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  GH_REPO: ${{ github.repository }}
+  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  GOWORK: 'off'
+
+jobs:
+  build:
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      sums_sha256: ${{ steps.build.outputs.sums_sha256 }}
+    steps:
+      - name: Check release prerequisites
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" ]]; then
+            echo '::error::请在标签上运行：gh workflow run release.yml --ref <tag> -f tag=<tag>'
+            exit 1
+          fi
+          git check-ref-format "refs/tags/$RELEASE_TAG"
+          version=$(gh --version)
+          if ! [[ "$version" =~ ^gh\ version\ ([0-9]+)\.([0-9]+) ]] ||
+             (( BASH_REMATCH[1] < 2 || (BASH_REMATCH[1] == 2 && BASH_REMATCH[2] < 40) )); then
+            echo '::error::GitHub CLI 2.40 or newer is required.'
+            exit 1
+          fi
+          if draft=$(gh release view --json isDraft --jq .isDraft -- "$RELEASE_TAG" 2>&1); then
+            if [[ "$draft" != true ]]; then
+              echo '::error::已发布的版本不能重新上传'
+              exit 1
+            fi
+          elif [[ "$draft" != "release not found" ]]; then
+            printf '::error::Could not look up the release: %s\n' "$draft"
+            exit 1
+          fi
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build desktop binaries and checksums
+        id: build
+        shell: bash
+        env:
+          CGO_ENABLED: '0'
+          TMPDIR: ${{ runner.temp }}
+          GOTMPDIR: ${{ runner.temp }}
+        run: |
+          output_dir=$(mktemp -d "$RUNNER_TEMP/kite-release.XXXXXX")
+          launcher_version="$RELEASE_TAG"
+          if [[ "$RELEASE_TAG" =~ ^(.+)-rc[0-9]+$ ]]; then
+            launcher_version="${BASH_REMATCH[1]}"
+          fi
+
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            export GOOS="${target%/*}" GOARCH="${target#*/}"
+            suffix=""
+            if [[ "$GOOS" == windows ]]; then
+              suffix=.exe
+            fi
+            platform="$GOOS-$GOARCH$suffix"
+
+            go build -ldflags "-s -w -X main.daemonVersion=$RELEASE_TAG -X main.daemonReleaseChannel=oss" \
+              -o "$output_dir/kite-daemon-$platform" ./cmd/kite-daemon
+            go build -ldflags "-s -w -X main.launcherVersion=$launcher_version -X main.launcherBuildRef=$RELEASE_TAG" \
+              -o "$output_dir/kite-launcher-$platform" ./cmd/kite-launcher
+          done
+
+          (cd "$output_dir" && sha256sum kite-* > SHA256SUMS)
+          echo "directory=$output_dir" >> "$GITHUB_OUTPUT"
+          echo "sums_sha256=$(sha256sum "$output_dir/SHA256SUMS" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload assets to the draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_DIR: ${{ steps.build.outputs.directory }}
+        run: |
+          assets=("$RELEASE_DIR"/kite-* "$RELEASE_DIR/SHA256SUMS")
+          if draft=$(gh release view --json isDraft --jq .isDraft -- "$RELEASE_TAG" 2>&1); then
+            if [[ "$draft" != true ]]; then
+              echo '::error::已发布的版本不能重新上传'
+              exit 1
+            fi
+            gh release upload --clobber -- "$RELEASE_TAG" "${assets[@]}"
+          elif [[ "$draft" == "release not found" ]]; then
+            release_flags=()
+            if [[ "$RELEASE_TAG" == *-rc* ]]; then
+              release_flags+=(--prerelease)
+            fi
+            gh release create --draft --verify-tag --title "$RELEASE_TAG" \
+              --notes "Desktop binaries for Linux, macOS, and Windows." \
+              "${release_flags[@]}" -- "$RELEASE_TAG" "${assets[@]}"
+          else
+            printf '::error::Could not look up the release: %s\n' "$draft"
+            exit 1
+          fi
+
+  sign:
+    needs: build
+    permissions:
+      contents: write
+    environment: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build the release signer
+        env:
+          TMPDIR: ${{ runner.temp }}
+          GOTMPDIR: ${{ runner.temp }}
+        run: go build -o "$RUNNER_TEMP/releasesign" ./tools/releasesign
+
+      - name: Download draft assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh release view --json isDraft --jq .isDraft -- "$RELEASE_TAG")" = true
+          gh release download "$RELEASE_TAG" -p 'kite-daemon-*' -p SHA256SUMS -D "$RUNNER_TEMP/dist"
+
+      - name: Sign
+        shell: bash
+        env:
+          KITE_RELEASE_SIGNING_KEY: ${{ secrets.KITE_RELEASE_SIGNING_KEY }}
+          SUMS_SHA256: ${{ needs.build.outputs.sums_sha256 }}
+        run: |
+          set +x
+          "$RUNNER_TEMP/releasesign" sign -dist "$RUNNER_TEMP/dist" -version "$RELEASE_TAG" -sums "$RUNNER_TEMP/dist/SHA256SUMS" -sums-sha256 "$SUMS_SHA256"
+
+      - name: Upload the manifest and signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload --clobber "$RELEASE_TAG" "$RUNNER_TEMP/dist/manifest.json" "$RUNNER_TEMP/dist/manifest.json.sig"
+
+      - name: Verify the uploaded manifest and binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$RELEASE_TAG" -p manifest.json -p manifest.json.sig -p 'kite-daemon-*' -D "$RUNNER_TEMP/verify"
+          "$RUNNER_TEMP/releasesign" verify -dist "$RUNNER_TEMP/verify" -version "$RELEASE_TAG"
+
+      - name: Publish verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$RELEASE_TAG" --draft=false

@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "key": "internal/relay/app.go::interruptEndedAt::process-cache",
+      "category": "waiter",
+      "reason": "停止请求等待这一轮结束的信号：只记本进程观察到的最近一次轮末时刻，供 Interrupt 判断是否在发出之后结束，不保存数据库实体副本。"
+    }
+  ]
+}

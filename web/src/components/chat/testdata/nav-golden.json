@@ -1,0 +1,225 @@
+{
+  "items": [
+    {
+      "id": "s1:turn:dd8ea6b6-627a-4212-9220-89cf8d8cb8ea",
+      "seq": 1,
+      "kind": "turn",
+      "at": 1792632786354,
+      "state": "done",
+      "startedAt": 1792632786354,
+      "endedAt": 1792632793994,
+      "durationMs": 3635,
+      "model": "claude-haiku-5-5",
+      "effort": "low"
+    },
+    {
+      "id": "s1:dd8ea6b6-627a-4212-9220-89cf8d8cb8ea",
+      "seq": 2,
+      "kind": "user",
+      "turn": "s1:turn:dd8ea6b6-627a-4212-9220-89cf8d8cb8ea",
+      "at": 1792632786354,
+      "text": "请用 Bash 工具运行 touch probe-three.txt，然后只用一个词回答：把 KAN 和 GA77 直接拼起来的结果",
+      "source": "terminal"
+    },
+    {
+      "id": "s1:57f1e6fe-9704-4cc5-aa25-7b7a337f6ebf#0",
+      "seq": 3,
+      "kind": "thinking",
+      "turn": "s1:turn:dd8ea6b6-627a-4212-9220-89cf8d8cb8ea",
+      "at": 1792632788377,
+      "hidden": true
+    },
+    {
+      "id": "s1:toolu_5c518e2bc75fdf90c4c0be6d",
+      "seq": 4,
+      "kind": "action",
+      "turn": "s1:turn:dd8ea6b6-627a-4212-9220-89cf8d8cb8ea",
+      "at": 1792632788684,
+      "state": "done",
+      "startedAt": 1792632788684,
+      "endedAt": 1792632792877,
+      "actionKind": "command",
+      "tool": "Bash",
+      "summary": {
+        "command": "touch probe-three.txt && ls -l probe-three.txt",
+        "desc": "在当前工作目录创建 probe-three.txt 并确认存在"
+      },
+      "result": {
+        "preview": "-rw-rw-r-- 1 demo demo 0 Oct 21 18:33 probe-three.txt",
+        "bytes": 51
+      }
+    },
+    {
+      "id": "s1:96b3c442-a8c5-41b1-9337-1fe17a143628#0",
+      "seq": 5,
+      "kind": "text",
+      "turn": "s1:turn:dd8ea6b6-627a-4212-9220-89cf8d8cb8ea",
+      "at": 1792632793947,
+      "text": "KANGA77"
+    },
+    {
+      "id": "s1:turn:96ff68a4-8439-403d-a7fa-dd027ff9d0bf",
+      "seq": 6,
+      "kind": "turn",
+      "at": 1792632801080,
+      "state": "done",
+      "startedAt": 1792632801080,
+      "endedAt": 1792632803044,
+      "durationMs": 1978,
+      "model": "claude-haiku-5-5",
+      "effort": "low"
+    },
+    {
+      "id": "s1:96ff68a4-8439-403d-a7fa-dd027ff9d0bf",
+      "seq": 7,
+      "kind": "user",
+      "turn": "s1:turn:96ff68a4-8439-403d-a7fa-dd027ff9d0bf",
+      "at": 1792632801080,
+      "text": "这张图片是什么颜色？只用一个中文颜色词回答",
+      "source": "terminal",
+      "attachments": [
+        {
+          "kind": "image",
+          "path": "/home/demo/notes/probe-green.png",
+          "name": "probe-green.png"
+        }
+      ]
+    },
+    {
+      "id": "s1:40dd2ef9-8732-4fba-add8-1a7b5d920223#0",
+      "seq": 8,
+      "kind": "thinking",
+      "turn": "s1:turn:96ff68a4-8439-403d-a7fa-dd027ff9d0bf",
+      "at": 1792632802997,
+      "hidden": true
+    },
+    {
+      "id": "s1:04f5fcd4-ff81-4cca-9012-388342ea5a4e#0",
+      "seq": 9,
+      "kind": "text",
+      "turn": "s1:turn:96ff68a4-8439-403d-a7fa-dd027ff9d0bf",
+      "at": 1792632803012,
+      "text": "绿色"
+    },
+    {
+      "id": "s1:turn:03b7fa0a-3e45-4f80-8004-05751c91d667",
+      "seq": 10,
+      "kind": "turn",
+      "at": 1792632821680,
+      "state": "done",
+      "startedAt": 1792632821680,
+      "endedAt": 1792632836663,
+      "durationMs": 14997,
+      "model": "claude-haiku-5-5",
+      "effort": "low"
+    },
+    {
+      "id": "nav-terminal",
+      "seq": 11,
+      "kind": "user",
+      "source": "terminal",
+      "text": "终端发言"
+    },
+    {
+      "id": "nav-session",
+      "seq": 12,
+      "kind": "user",
+      "source": "terminal",
+      "sender": {
+        "kind": "session"
+      },
+      "text": "成员发言"
+    }
+  ],
+  "weights": [
+    40,
+    146,
+    40,
+    40,
+    47,
+    40,
+    221,
+    40,
+    42,
+    40,
+    84,
+    84
+  ],
+  "heads": [
+    {
+      "head": "",
+      "cut": false
+    },
+    {
+      "head": "请用 Bash 工具运行 touch probe-three.txt，然后只用一个词回答：把 KAN 和 GA77 直接拼起来的结果",
+      "cut": false
+    },
+    {
+      "head": "",
+      "cut": false
+    },
+    {
+      "head": "",
+      "cut": false
+    },
+    {
+      "head": "KANGA77",
+      "cut": false
+    },
+    {
+      "head": "",
+      "cut": false
+    },
+    {
+      "head": "这张图片是什么颜色？只用一个中文颜色词回答",
+      "cut": false
+    },
+    {
+      "head": "",
+      "cut": false
+    },
+    {
+      "head": "绿色",
+      "cut": false
+    },
+    {
+      "head": "",
+      "cut": false
+    },
+    {
+      "head": "终端发言",
+      "cut": false
+    },
+    {
+      "head": "成员发言",
+      "cut": false
+    }
+  ],
+  "index": {
+    "entries": [
+      {
+        "seq": 2,
+        "id": "s1:dd8ea6b6-627a-4212-9220-89cf8d8cb8ea",
+        "off": 40,
+        "head": "请用 Bash 工具运行 touch probe-three.txt，然后只用一个词回答：把 KAN 和 GA77 直接拼起来的结果",
+        "at": 1792632786354
+      },
+      {
+        "seq": 7,
+        "id": "s1:96ff68a4-8439-403d-a7fa-dd027ff9d0bf",
+        "off": 353,
+        "head": "这张图片是什么颜色？只用一个中文颜色词回答",
+        "at": 1792632801080,
+        "att": "probe-green.png",
+        "atts": 1
+      },
+      {
+        "seq": 11,
+        "id": "nav-terminal",
+        "off": 696,
+        "head": "终端发言"
+      }
+    ],
+    "total": 864
+  }
+}

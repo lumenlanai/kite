@@ -1,0 +1,49 @@
+{
+  "effortOptions": [
+    {
+      "agent": "claude",
+      "companion": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "machineId": "PC-model-options",
+      "online": true
+    },
+    {
+      "agent": "codex",
+      "companion": [],
+      "machineId": "PC-model-options",
+      "online": true
+    }
+  ],
+  "modelOptions": [
+    {
+      "agent": "claude",
+      "cliVersion": "2.1.322 (Claude Code)",
+      "machineId": "PC-model-options",
+      "models": [
+        "opus[1m]",
+        "fable",
+        "sonnet",
+        "haiku"
+      ],
+      "online": true,
+      "readAt": "2026-11-12T02:00:00Z",
+      "readState": "ok",
+      "supported": true
+    },
+    {
+      "agent": "codex",
+      "cliVersion": "codex-cli 0.167.0",
+      "machineId": "PC-model-options",
+      "models": [],
+      "online": true,
+      "readAt": "2026-11-12T02:00:00Z",
+      "readState": "reading",
+      "supported": true
+    }
+  ]
+}

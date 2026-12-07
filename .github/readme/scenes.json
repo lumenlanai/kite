@@ -1,0 +1,221 @@
+{
+  "baseQuery": "mock=1&mockAgentIcons=1",
+  "locales": {
+    "zh": "zh-CN",
+    "en": "en-US"
+  },
+  "colorScheme": "dark",
+  "viewports": {
+    "desktop": [
+      1440,
+      900
+    ],
+    "phone": [
+      390,
+      844
+    ]
+  },
+  "canvas": {
+    "overview": [
+      1440,
+      900
+    ],
+    "hero": [
+      1200,
+      720
+    ],
+    "feature": [
+      1200,
+      780
+    ]
+  },
+  "scale": 1.5,
+  "shots": [
+    {
+      "id": "overview",
+      "layout": "overview",
+      "desktop": {
+        "path": "/actions",
+        "viewport": [1344, 780],
+        "query": "ov=office-readme&mockCap=5",
+        "steps": [
+          {
+            "click": {
+              "testid": "ac-task-task:t_qx"
+            }
+          },
+          {
+            "click": {
+              "role": "tab",
+              "name": {
+                "zh": "概览",
+                "en": "Overview"
+              }
+            }
+          },
+          {
+            "waitFor": {
+              "testid": "scene-stage"
+            }
+          },
+          {
+            "waitFor": {
+              "testid": "scene-host-badge"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "hero",
+      "layout": "hero",
+      "desktop": {
+        "path": "/actions",
+        "query": "mockUiMode=easy&chatDemo=claude-subtasks-login",
+        "steps": [
+          {
+            "click": {
+              "testid": "ac-task-task:t_login"
+            }
+          },
+          {
+            "waitFor": {
+              "testid": "chat-pane"
+            }
+          },
+          {
+            "waitFor": {
+              "testid": "chat-subtask-line"
+            }
+          }
+        ]
+      },
+      "phone": {
+        "path": "/actions",
+        "query": "dialog=waiting&dialogFocus=decision:dec_mock_1",
+        "steps": [
+          {
+            "waitFor": {
+              "testid": "decision-card"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "actions",
+      "layout": "feature",
+      "desktop": {
+        "path": "/actions",
+        "viewport": [1100, 700],
+        "query": "ov=two",
+        "steps": [
+          {
+            "click": {
+              "testid": "ac-task-task:t_qx"
+            }
+          },
+          {
+            "click": {
+              "role": "tab",
+              "name": {
+                "zh": "概览",
+                "en": "Overview"
+              }
+            }
+          },
+          {
+            "click": {
+              "testid": "scene-compact-goal"
+            }
+          },
+          {
+            "waitFor": {
+              "testid": "aov-criteria"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "decisions",
+      "layout": "feature",
+      "desktop": {
+        "path": "/actions",
+        "query": "mockChoices=1&dialog=waiting&dialogFocus=decision:cc_mock_choice",
+        "steps": [
+          {
+            "waitFor": {
+              "testid": "decision-card"
+            }
+          },
+          {
+            "click": {
+              "testid": "decision-context-toggle"
+            }
+          },
+          {
+            "waitFor": {
+              "testid": "decision-context"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "newwork",
+      "layout": "feature",
+      "desktop": {
+        "path": "/actions",
+        "query": "",
+        "steps": [
+          {
+            "click": {
+              "testid": "ac-create"
+            }
+          },
+          {
+            "waitFor": {
+              "testid": "new-work"
+            }
+          },
+          {
+            "click": {
+              "testid": "nwc-chip-agent"
+            }
+          },
+          {
+            "waitFor": {
+              "testid": "nwc-pop-agent"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "devices",
+      "layout": "feature",
+      "desktop": {
+        "path": "/devices",
+        "query": "",
+        "steps": [
+          {
+            "waitFor": {
+              "testid": "dev-pc"
+            }
+          },
+          {
+            "click": {
+              "testid": "dev-pc"
+            }
+          },
+          {
+            "waitFor": {
+              "testid": "dev-as-state"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

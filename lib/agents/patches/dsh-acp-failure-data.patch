@@ -1,0 +1,37 @@
+--- a/node_modules/@deepseek-ai/dsh-acp/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-acp/lib/index.js
+@@ -650,8 +650,8 @@
+ 	return RequestError.invalidParams(void 0, detail);
+ }
+ /** Standard internal failure with protocol-safe detail. */
+-function internalError$1(detail) {
+-	return RequestError.internalError(void 0, detail);
++function internalError$1(detail, failure) {
++	return RequestError.internalError(failure ? { failure: { code: failure.code, status: failure.status, providerRetryAfterMs: failure.providerRetryAfterMs, requestId: failure.requestId } } : void 0, detail);
+ }
+ /** Restore the latest logged route before falling back to deployment config. */
+ function selectionFor(logged, fallback) {
+@@ -939,7 +939,7 @@
+ 	onAgentError(error) {
+ 		const inflight = this.inflight;
+ 		if (inflight === void 0 || !inflight.messageQueued) return;
+-		inflight.agentError = new Error(errorChain(error));
++		inflight.agentError = Object.assign(new Error(errorChain(error)), { failure: error?.failure });
+ 		this.settleAfterQuiescence(inflight);
+ 	}
+ 	/**
+@@ -1055,12 +1055,12 @@
+ 				return;
+ 			}
+ 			if (inflight.agentError !== void 0) {
+-				inflight.reject(internalError$1(`turn failed: ${inflight.agentError.message}`));
++				inflight.reject(internalError$1(`turn failed: ${inflight.agentError.message}`, inflight.agentError.failure));
+ 				return;
+ 			}
+ 			const end = inflight.endReason;
+ 			if (end === void 0) inflight.resolve("cancelled");
+-			else if (end.kind === "error") inflight.reject(internalError$1(`turn failed: ${end.error.message}`));
++			else if (end.kind === "error") inflight.reject(internalError$1(`turn failed: ${end.error.message}`, end.error));
+ 			else inflight.resolve(turnEndToStopReason(end));
+ 		})().catch((error) => {
+ 			if (this.inflight !== inflight) return;

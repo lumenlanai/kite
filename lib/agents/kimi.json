@@ -1,0 +1,45 @@
+{
+  "kind": "archive",
+  "version": "2.5.2",
+  "minVersion": "2.5.2",
+  "sourceKind": "mirror",
+  "source": "https://oss-static.lumenlan.com/kite-dl/runtimes/kimi/2.5.2/",
+  "origin": "https://github.com/MoonshotAI/kimi-code/releases/download/%40moonshot-ai/kimi-code%402.5.2/",
+  "archive": {
+    "linux-x64": {
+      "file": "kimi-code-linux-x64.tar.gz",
+      "sha256": "6614a511048219d53996454cac8594c9541bbb6cf6e8f0a081d4e878be511ce2",
+      "size": 58177868
+    },
+    "linux-arm64": {
+      "file": "kimi-code-linux-arm64.tar.gz",
+      "sha256": "ac941c80c8b2b34451432323397a8e8c2e376948bc6d878fc7d2630be235b678",
+      "size": 57868645
+    },
+    "darwin-x64": {
+      "file": "kimi-code-darwin-x64.tar.gz",
+      "sha256": "9232c165f6c83409d620418343f77545ab5185867e59a060e19e2774b7cdb950",
+      "size": 56045265
+    },
+    "darwin-arm64": {
+      "file": "kimi-code-darwin-arm64.tar.gz",
+      "sha256": "974500f5360f21c00fb73ab978b7d362f44d6acfdb7110b975b8d7a44ff0da9c",
+      "size": 54792334
+    },
+    "win-x64": {
+      "file": "kimi-code-win32-x64.tar.gz",
+      "sha256": "7e18838ac3fcd0ffd293399dd228452926ca28a311ea388f5ed743ed836889ba",
+      "size": 49707836
+    }
+  },
+  "entry": {
+    "linux-x64": "kimi",
+    "linux-arm64": "kimi",
+    "darwin-x64": "kimi",
+    "darwin-arm64": "kimi",
+    "win-x64": "kimi.exe"
+  },
+  "selfCheck": [
+    "--version"
+  ]
+}

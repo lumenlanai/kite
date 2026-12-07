@@ -1,0 +1,1 @@
+{"type":"assistant","uuid":"ceg-api-error","parentUuid":"ceg-prompt","isSidechain":false,"isApiErrorMessage":true,"error":"authentication_failed","timestamp":"2026-11-23T21:51:44.050Z","version":"2.1.330","message":{"model":"<synthetic>","stop_reason":"stop_sequence","content":[{"type":"text","text":"Login reached its time limit · Please run /login"}]}}

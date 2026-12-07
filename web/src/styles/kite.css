@@ -1,0 +1,527 @@
+/* ============================================================================
+ * Kite 共享样式与设计变量
+ * 工具盘：浅底、克制、信息密度优先；牵线母题贯穿；思源黑体；全角标点。
+ * 来源：（原样落地，web 唯一视觉来源）。
+ * ========================================================================== */
+
+/* 英文界面的弯引号（’ ‘ “ ”）：字体栈里中文字体排第一，这几个字符会落到中文字体里变成全角宽，
+   「This period’s traffic」读成「This period’ s traffic」。给它们单独指定一个西文字体（只管这一段码位，
+   别的字符不受影响），仅英文界面启用；中文界面的引号仍按中文字体。（PENDING 139） */
+@font-face {
+  font-family: "Kite Quotes";
+  font-weight: 100 900;
+  src: local("Inter"), local("Helvetica Neue"), local("Helvetica"), local("Arial"), local("Segoe UI"), local("Roboto"), local("Liberation Sans"), local("DejaVu Sans");
+  unicode-range: U+2018-201D;
+}
+:root{
+  /* 页面钉在视口剩余高度的首帧兜底（唯一口径）：挂载后 composables/useFitViewportHeight 实测覆盖。 */
+  --kite-topbar-h:52px;
+  --kite-fit-h:calc(100dvh - var(--kite-topbar-h) - var(--kite-banner-h, 0px));
+  --paper:#F4F7FA; --paper-2:#FFFFFF; --paper-3:#EDF2F7;
+  --ink:#18222E; --ink-2:#46566A; --ink-faint:#8A99A8;
+  --azure:#2F7CC2; --azure-soft:#9FC0DF; --azure-wash:#EAF2FA;
+  /* 头像底色：两种模式、两种主题都用这一个（创作模式把 --azure 映射成了创作色，头像不跟着变） */
+  --avatar-bg:#2F7CC2;
+  --gold:#E0A23C; --gold-wash:#FBF3E4; --gold-ink:#9a6a16;
+  --vermilion:#CF5A45; --verm-wash:#FCF1EF;
+  --teal:#3E9E84;
+  --line:#DCE5EE; --line-2:#E7EDF3;
+  --cmd-ink:#26333F; --azure-strong:#2A70B2; --gold-line:#ECD7A8; --azure-ghost:rgba(47,124,194,.42);
+  --sans:"Source Han Sans SC","Noto Sans CJK SC","PingFang SC",Inter,system-ui,sans-serif;
+  --mono:"JetBrains Mono","Fira Code","Noto Sans Mono CJK SC",Menlo,Consolas,monospace;
+
+  /* ══ 角色层══════════════════════════════════════
+     上面 21 个是**色相名**（长空青 / 牵丝金…），下面这些是**角色名**——同一个色相在
+     「作填充」与「作文字」两种角色下，暗色化的走向相反，故必须分开表达。
+
+     纪律：本段每个 token 的**浅色值 = 它所替换的那个字面量的原值**，一字不差。
+     于是「把 color:#fff 换成 var(--on-accent)」这类替换在浅色下是**恒等变换**——
+     浅色零回归（判据 8）由构造保证，不靠事后肉眼比对。两个主题的分歧只发生在
+     下面 [data-theme='dark'] 块里。 */
+
+  /* 落在饱和色块上的反白文字 / 图标。**不是「纸白」**：它跟着色块走、不跟主题走，
+     故暗色下仍为白（全仓 61 处 color:#fff 无一例外都是这个角色，逐处核过）。 */
+  --on-accent:#FFFFFF;
+
+  /* 品牌色「作文字」的角色色。命名沿用仓内既有先例 --gold-ink（= 牵丝金当文字用），
+     不另造词。浅色下与对应色相同值 → 替换恒等；暗色下提亮至过 AA（暗底上 #2F7CC2
+     作正文只有 3.98，低于浅色今日的 4.08，不提亮就是**新增**对比度债）。 */
+  --azure-ink:#2F7CC2;
+  --verm-ink:#CF5A45;
+  --teal-ink:#3E9E84;
+  --teal-wash:#E9F5F1;
+
+  /* 遮罩基色。只给 rgba(24,34,46,α) 这一族用（α 保留在各自调用处，不在此收敛——
+     收敛 α 会改浅色像素）。暗色下必须转黑：长空墨 #18222E 在夜霄底 #121A26 上
+     几乎同色，遮罩会**整个消失**（这是暗色化里最隐蔽的一处坏死）。
+     另一族 rgba(0,0,0,α) 本就是黑、两个主题都成立，故不动、不 token 化。 */
+  --mask-rgb:24,34,46;
+
+  /* 阴影基色。同理只收 rgba(24,34,46,α) 一族；rgba(0,0,0,α) 那族已是黑，不动。 */
+  --shadow-rgb:24,34,46;
+
+  /* 滚动条滑块基色（浅底上用长空墨调，暗底上须转亮，否则滑块糊进底色看不见）。 */
+  --scrollbar-rgb:70,86,106;
+
+  /* 图片占位块（附件缩略图 / 截图占位）的天光渐变与图标色。 */
+  --thumb-a:#E0EAF3; --thumb-b:#CDDCEC; --thumb-ink:#8FB0CC;
+
+  /* ══ z-index 常量表（收口遗留风险）══════════════════════
+     此前层叠关系靠**散落在各组件注释里的人肉台账**协调（「.ctx-mask=90 / ConfirmDialog=120」
+     之类），没有单一真相源—— 的「操作密码 challenge 能否盖住设置弹框」之所以只能
+     读码推断，根因就是这里没有可查的常量。现收进一处，层叠由**常量表**保证而非约定：
+     改坏的成本从「读遍 43 个组件的注释」降到「看这一张表」。
+
+     梯级语义（自低到高）——同级并存时由 DOM 顺序决定，不再互相猜：
+       10   吸顶栏 / 底 tab（sticky）
+       50   轻浮层：下拉菜单遮罩 / 面板
+       60   浮层内容：下拉菜单本体 / 角落卡 / 引导层
+       80   （--z-ctxmenu 保留作梯级常量，现无组件使用：右键菜单已并入下面 135 的锚点浮层）
+       90   常规弹框遮罩（设置 / 机器设置 / 授权）
+       100  抽屉 / 通知中心（须高于常规弹框：通知抽屉要能盖住它们）
+       120  确认框（须高于抽屉：从抽屉里唤起的二次确认要在其上）
+       130  移动 bottom-sheet
+       135  锚点浮层（AnchoredPopover：菜单 / 右键菜单 / 下拉 / 悬停浮层，总是从当前最上面一层点开的，须盖住宿主，
+            含确认框与 sheet；点外面就收，不会和随后弹出的确认框叠在一起）
+       140 操作密码 challenge（**高危二次确认，必须压过一切常规弹框**—— 风险 2 即此）
+       150  同意门 / 强制阻断层
+       200  文件选择器 / 预览 / toast（全屏接管态）
+     既有数值全部照搬现状（改数值 = 改层叠 = 超出本 plan 范围），只是把它们**收进一处**。
+     层叠不变量由 `styles/layers.test.ts` 解析本表断言，不再靠注释里的口头承诺。
+
+     部分历史弹框沿用各自的 110、125、130，BrowserOnlyHint 也仍使用 130；
+     调整这些值前需先核对弹框重叠时的顺序。
+     另有草稿层 / 语音浮层自成一套 39-46 的局部微梯级（kite.css 内，注释已就地说明），不参与本表。 */
+  --z-sticky:10; --z-scrim-light:50; --z-float:60; --z-ctxmenu:80;
+  --z-dialog:90; --z-drawer:100; --z-confirm:120; --z-sheet:130; --z-popup:135;
+  --z-challenge:140; --z-gate:150; --z-top:200;
+
+  /* 决策卡外框（DecisionCard / AccessDecisionCard 同一来源）：中性边框，
+     强调色只用在「谁在等你决定」那一行（文字 + 一个小圆点），不再整圈描金。暗色随 --line / --azure-ink 走。 */
+  --ask-frame:var(--line); --ask-accent:var(--azure-ink); --ask-dot:var(--azure);
+
+  /* 差异视图的红绿底：取正文的青 / 朱两色压淡，明暗两套都不刺眼。 */
+  --diff-add-bg:color-mix(in srgb, var(--teal) 11%, transparent); --diff-add-gutter:color-mix(in srgb, var(--teal) 20%, transparent);
+  --diff-del-bg:color-mix(in srgb, var(--vermilion) 10%, transparent); --diff-del-gutter:color-mix(in srgb, var(--vermilion) 18%, transparent);
+}
+
+/* ══════════════════════════════════════════════════════════════════════════════
+   夜霄深色主题
+   浅色是默认主题，夜霄提供深色外观。
+
+   基底三值直接取自设计语言 Dark 表，不自创：
+     主背景 #121A26 NightSky 夜霄（比项目管理应用林谷青灰 #161D26 更蓝、更深）
+     浮层 1 #19232F / 浮层 2 #22303E
+   其余按角色派生，并逐条过 WCAG AA 实算（判据 9）——正文 / 次要文字全部 ≥4.5。
+
+   深色主题的背景应保留蓝色基调。
+   使用深蓝背景保留蓝色基调，同时避免纯黑与亮色产生过强对比。
+   ══════════════════════════════════════════════════════════════════════════════ */
+:root[data-theme='dark']{
+  /* 基底：浅色下 paper-3 比 paper-2 **暗**（凹陷/hover），暗色下反过来比它**亮**（抬升）。
+     两边都读作「与基面可辨的另一层」，语义不变、方向自然翻转。 */
+  --paper:#121A26; --paper-2:#19232F; --paper-3:#22303E;
+
+  /* 文字：不用纯白（同「不用纯黑」的对称理由——纯白在深蓝底上同样刺眼）。
+     实算：ink 14.41 / ink-2 8.52 / ink-faint 5.07（on --paper），全过 AA。
+     ink-faint 取 #8A9AAA 而非更暗——它要在 paper-3(#22303E) 抬升面上仍过 AA（4.67）。 */
+  --ink:#E3EAF2; --ink-2:#A7B7C7; --ink-faint:#8A9AAA;
+  --cmd-ink:#C6D3E0;
+
+  /* 品牌色**作填充**：保持长空青原值不动。理由有二：
+     ① 品牌辨识度是设计语言整段论证过的东西，不因主题漂移；
+     ② 填充块上压着 --on-accent 白字，#fff-on-#2F7CC2 = 4.39，与浅色**逐字相同**——
+        既不改善也不恶化，不在本 plan 制造新的对比度事实。
+     非文字对比（色块 vs 夜霄底）= 3.98 ≥ 3.0，过 AA 非文字门。 */
+  --azure:#2F7CC2; --azure-strong:#3A8AD0;
+  --gold:#E0A23C; --vermilion:#CF5A45; --teal:#3E9E84;
+
+  /* 品牌色**作文字**：必须提亮，否则暗底上低于浅色今日水平（见 --azure-ink 处注释）。
+     实算 on --paper-2：azure-ink 6.32 / verm-ink 5.06 / teal-ink 6.48 / gold-ink 8.95。
+     牵丝金 #E0A23C 在暗底上作文字本就有 7.11，无需拆分提亮——但仍给 --gold-ink 一个
+     暗色值，因为它的宿主是 --gold-wash（暗色下转深），不是 paper。 */
+  --azure-ink:#6BA9DF; --verm-ink:#E27059; --teal-ink:#4FB79A; --gold-ink:#E8BC6A;
+
+  /* soft / wash 派生色：**重配、不反转**。
+     「暗底上的极浅蓝」不是把 #EAF2FA 算法反转能得到的——它应当是「极深蓝」：
+     同色相、低明度、低饱和，作为色块底仍能托住其上的文字（azure-ink on azure-wash = 5.90）。 */
+  --azure-soft:#3E6E9B; --azure-wash:#17293B;
+  --gold-wash:#2C2416; --gold-line:#4A3D22;
+  --verm-wash:#2E1C18;
+  --teal-wash:#16302A;
+
+  /* 描边：浅色下 line 比 line-2 **深**（line 更实、line-2 更虚），暗色下同序——
+     line 更亮 = 更实。语义（实 / 虚）不变，只是明度方向随底翻转。 */
+  --line:#2E3D4D; --line-2:#26323F;
+
+  /* 焦点环：长空青原值在夜霄底上够亮，提高 α 补足暗底上的可见度。 */
+  --azure-ghost:rgba(107,169,223,.55);
+
+  /* 遮罩 / 阴影转黑（见 :root 处注释：ink 调遮罩在夜霄底上会整个消失）。 */
+  --mask-rgb:0,0,0;
+  --shadow-rgb:0,0,0;
+
+  /* 滚动条滑块转亮：暗底上用长空墨调会糊进底色。 */
+  --scrollbar-rgb:150,168,188;
+
+  /* 图片占位：天光渐变转夜色，图标随之压暗（否则暗界面里跳出两块亮蓝矩形）。 */
+  --thumb-a:#22303E; --thumb-b:#1A2634; --thumb-ink:#5A7590;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+/* 页面级滚动锁：overscroll-behavior:none 关掉「滚到尽头继续拖」的浏览器默认动作——
+   iOS 橡皮筋回弹 / Android Chrome 下拉刷新 / 滚动链上溢。只影响溢出行为，正常滚动（含桌面滚轮）不受
+   影响，桌面无害。移动会话页未被消费的 touchmove 从此不再整页平移（终端区手势归 WS-A）。 */
+html,body{height:100%;overscroll-behavior:none}
+html[lang="en"]{--sans:"Kite Quotes","Source Han Sans SC","Noto Sans CJK SC","PingFang SC",Inter,system-ui,sans-serif}
+body{background:var(--paper);color:var(--ink);font-family:var(--sans);font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased}
+a{color:inherit;text-decoration:none}
+/* 图片尺寸兜底（#2b）：任何无显式约束的 img（如 agent markdown 输出里的图）不超容器、按比例缩放，
+   防「图片特别大」。.thumb img / .row .shot img 有更高特异度的固定尺寸，不受此规则影响。 */
+img{max-width:100%;height:auto}
+a:focus-visible,button:focus-visible{outline:2px solid var(--azure-ghost);outline-offset:2px}
+.tnum{font-variant-numeric:tabular-nums}
+.mono{font-family:var(--mono)}
+input[type="checkbox"]{width:14px;height:14px;margin:0;accent-color:var(--azure);vertical-align:middle;flex:none;cursor:pointer}
+/* 原生 number spinner 在各浏览器/主题下形态割裂；保留 number 语义、键盘步进与移动端数字键盘，只统一外观。 */
+input[type="number"]{appearance:textfield;font-variant-numeric:tabular-nums}
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button{margin:0;appearance:none}
+/* 原生 <select> 的展开面板由**浏览器**渲染，不继承 select 自身的 background——
+   不显式给 option 上色，暗色主题下就是系统白底 + 浅色文字，选项几乎读不出来
+   统一下拉选择控件的呈现，避免平台样式不一致。
+   注意这条改不了的东西：展开态是 native UI、不进 DOM，Playwright 截不到也断言不到，
+   属视觉门已知盲区，只能靠人眼或改自绘下拉。 */
+select option{background:var(--paper-2);color:var(--ink)}
+
+/* ── 滚动条：槽位稳定、滑块按视口显隐 ──
+   滑块样式可以全局继承；槽位只能给真实 scrollport。把 scrollbar-gutter 写在 * 上会让
+   overflow:hidden 的省略号按钮、外层 aside 与内层列表各自再留 9px——按钮被压缩，右栏还会叠出
+   两层空白。下面只列本文件实际承担滚动的视口；组件自有 scrollport 在组件样式里就地声明。 */
+*{scrollbar-width:thin;scrollbar-color:transparent transparent}
+:where(.nav-scroll,.main,.stream,.m-outlet,.m-sheet,.dl-textarea,.dl-picker,.msheet-body,.mpage-body,.composer textarea){
+  scrollbar-gutter:stable
+}
+*:hover,*:focus-visible{scrollbar-color:rgba(var(--scrollbar-rgb),.3) transparent}
+::-webkit-scrollbar{width:9px;height:9px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:transparent;border-radius:8px}
+*:hover::-webkit-scrollbar-thumb,*:focus-visible::-webkit-scrollbar-thumb{background:rgba(var(--scrollbar-rgb),.26)}
+::-webkit-scrollbar-thumb:hover{background:rgba(var(--scrollbar-rgb),.42)}
+::-webkit-scrollbar-corner{background:transparent}
+
+/* ── 顶栏 ── */
+.topbar{
+  height:52px;display:flex;align-items:center;gap:20px;padding:0 20px;
+  background:var(--paper-2);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:10;
+}
+.brand{display:inline-flex;align-items:center;gap:8px;font-weight:600;font-size:15px;letter-spacing:.01em;flex:none}
+.brand .en{color:var(--ink-faint);font-weight:500;font-size:11px;letter-spacing:.16em;margin-left:6px}
+.status{display:flex;align-items:center;gap:13px;font-size:13px;color:var(--ink-2);min-width:0}
+.status .dot{width:7px;height:7px;border-radius:50%;background:var(--teal);display:inline-block;margin-right:6px;vertical-align:middle}
+.status .sep{color:var(--line)}
+.status .pending{color:var(--gold-ink);background:var(--gold-wash);border:1px solid var(--gold-line);border-radius:20px;padding:2px 10px;font-weight:600}
+.status .pending.zero{display:none}
+.nav-tabs{display:flex;gap:2px;margin-left:4px;flex:none}
+.nav-tabs a{font-size:13px;color:var(--ink-2);padding:6px 11px;border-radius:7px}
+.nav-tabs a:hover{background:var(--paper-3)}
+.nav-tabs a.on{color:var(--azure);background:var(--azure-wash);font-weight:600}
+.top-right{margin-left:auto;display:flex;align-items:center;gap:8px;flex:none}
+.pill{font-size:13px;color:var(--ink-2);padding:6px 11px;border-radius:7px;cursor:default}
+.pill:hover{background:var(--paper-3)}
+.pill .ca{color:var(--ink-faint);font-size:10px;margin-left:3px}
+
+/* ── 三栏壳：各列独立滚动，顶栏吸顶 ── */
+.shell{display:grid;grid-template-columns:222px 1fr 268px;height:var(--kite-fit-h)}
+/* 两栏壳（机群页：右侧机器工具栏已移除，动作改走机器右键菜单）：左栏机群树 + 主区。 */
+.shell.shell-2col{grid-template-columns:222px 1fr}
+/* 右栏收起：会话页右栏塌成细 rail（36px），主区（终端）随之变宽。 */
+.shell.shell-aside-collapsed{grid-template-columns:222px 1fr 36px}
+.nav,.aside{background:var(--paper-2)}
+/* .nav 从「整列滚动」改为「flex 列 + 内容区滚动」：额度挂件（TrafficMeter 等）要贴底常驻、
+   不随机器列表滚走。min-height:0 必需——否则 flex 子项不肯收缩，.nav-scroll 撑破容器、挂件被挤出视口。 */
+.nav{border-right:1px solid var(--line);padding:16px 14px;display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.nav-scroll{flex:1;min-height:0;overflow-y:auto}
+/* 额度坞（[真机反馈 2026-07-26]：额度区与上方机群树「样式太过一致」，读起来像树的最后几行）：
+   两条额度挂件（智能体订阅额度 + Kite 流量）收进侧栏底的独立面板。区分靠三件事一起做——
+   ① 换底（--paper-3，机群树是 --paper-2）；② 上缘实线 + 负外边距出血到侧栏两侧（占满整宽的色带
+   才读得出是另一层）；③ flex:none 贴底常驻、不随树滚动。
+   ⚠ 负外边距与紧邻上方 .nav 的 padding(16px 14px) 严格对偶：改一处必须同改另一处（两行相邻即为此）。
+   坞内各行之间只画一道浅分隔，且用相邻兄弟选择器——前一行不渲染时，后一行不会多出一条线。 */
+.quota-dock{flex:none;margin:10px -14px -16px;padding:11px 14px 13px;background:var(--paper-3);border-top:1px solid var(--line)}
+.quota-dock>*+*{margin-top:10px;padding-top:10px;border-top:1px solid var(--line-2)}
+.aside{border-left:1px solid var(--line);padding:16px 14px;overflow-y:auto}
+.main{padding:24px 28px;min-width:0;overflow-y:auto}
+.col-label{font-size:11px;letter-spacing:.12em;color:var(--ink-faint);font-weight:600;margin:0 2px 10px}
+
+/* ── 牵线字形（机器在线态） ── */
+.teth{width:26px;height:14px;position:relative;flex:none}
+.teth i{position:absolute;left:0;right:5px;top:50%;transform:translateY(-50%);height:1.5px;border-radius:2px}
+.teth b{position:absolute;right:0;top:50%;transform:translateY(-50%);width:6px;height:6px;border-radius:50%}
+.on .teth i{background:linear-gradient(90deg,var(--azure-soft),var(--azure))}
+.on .teth b{background:var(--azure);box-shadow:0 0 6px rgba(47,124,194,.5)}
+.off .teth i{background:repeating-linear-gradient(90deg,var(--ink-faint) 0 3px,transparent 3px 6px)}
+.off .teth b{background:var(--paper-2);border:1.5px solid var(--ink-faint)}
+
+/* ── 左·机群树 ── */
+.m{margin-bottom:6px}
+.m-head{display:flex;align-items:center;gap:9px;padding:7px 8px;border-radius:8px;cursor:default}
+.m-head:hover{background:var(--paper-3)}
+.m-head.sel{background:var(--azure-wash)}
+.m-name{font-family:var(--mono);font-size:12.5px;font-weight:500;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.m-uptime{margin-left:auto;flex:none;white-space:nowrap;font-size:11px;color:var(--ink-faint)}
+.agents{margin:2px 0 0 14px;border-left:1px solid var(--line-2);padding-left:8px}
+.ag{display:flex;align-items:center;gap:8px;height:28px;min-width:0;overflow:hidden;box-sizing:border-box;padding:5px 8px;border-radius:7px;font-size:13px;line-height:1;color:var(--ink-2);cursor:default}
+.ag:hover{background:var(--paper-3)}
+.ag.sel{color:var(--azure);font-weight:600}
+.ag .g{width:7px;height:7px;border-radius:50%;flex:none;background:var(--teal);opacity:.72}
+.ag .agent-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ag .default-agent{flex:none;padding:1px 5px;border-radius:999px;background:var(--azure-wash);color:var(--azure-strong);font-size:9.5px;line-height:1.4}
+.ag.dragging{opacity:.45}
+
+/* ── 区块标题 ── */
+.main-head{display:flex;align-items:baseline;gap:12px;margin-bottom:18px}
+.main-head h1{font-size:19px;font-weight:600}
+.main-head .cnt{font-size:19px;font-weight:600;color:var(--gold)}
+.main-head .sub{font-size:13px;color:var(--ink-faint);margin-left:2px}
+.main-head .filter{margin-left:auto;align-self:center;font-size:13px;color:var(--ink-2);display:flex;align-items:center;gap:6px;cursor:default}
+.main-head .filter input{accent-color:var(--azure)}
+
+/* ── 审批卡（紧凑） ── */
+.card{background:var(--paper-2);border:1px solid var(--line);border-radius:10px;padding:13px 15px;margin-bottom:10px}
+.card-head{display:flex;align-items:baseline;gap:8px;font-size:12.5px;margin-bottom:9px}
+.card-head .who{font-family:var(--mono);font-size:12px;color:var(--ink-2)}
+.card-head .who .at{color:var(--ink-faint)}
+.card-head .t{margin-left:auto;color:var(--ink-faint);font-size:11.5px}
+.cmd{font-family:var(--mono);font-size:13px;color:var(--cmd-ink);background:var(--paper);border:1px solid var(--line);border-radius:7px;padding:9px 11px;word-break:break-all;line-height:1.5}
+.cmd.danger{border-left:2px solid var(--vermilion)}
+.risk{font-size:12px;color:var(--vermilion);margin-top:7px}
+.risk.calm{color:var(--ink-faint)}
+.zhi{font-size:12px;color:var(--ink-2);margin-top:7px}
+.zhi b{color:var(--azure);font-weight:600}
+.zhi .ov{color:var(--ink-faint)}
+.acts{display:flex;align-items:center;gap:9px;margin-top:12px}
+.btn{min-height:34px;padding:6px 18px;border-radius:8px;font-size:13px;font-weight:600;border:1px solid var(--line);background:var(--paper-2);color:var(--ink);cursor:pointer;font-family:inherit;transition:.14s}
+.btn.no:hover{border-color:var(--vermilion);color:var(--vermilion);background:var(--verm-wash)}
+.btn.yes:hover{border-color:var(--azure);color:var(--azure);background:var(--azure-wash)}
+.btn:focus-visible{outline:2px solid rgba(47,124,194,.4);outline-offset:2px}
+.remember{margin-left:auto;font-size:12px;color:var(--ink-faint);display:flex;align-items:center;gap:5px;cursor:default}
+.remember input{accent-color:var(--azure)}
+.card.done .acts,.card.done .risk,.card.done .zhi{display:none}
+.card.done{background:var(--paper)}
+.card.done .cmd{opacity:.5;border-left-color:var(--line)}
+.resolved{display:none;align-items:center;gap:8px;margin-top:11px;font-size:13px;font-weight:600}
+.card.done .resolved{display:flex}
+.resolved.no{color:var(--vermilion)} .resolved.yes{color:var(--teal)}
+.resolved .why{font-weight:400;color:var(--ink-faint);font-size:12px}
+.empty{text-align:center;color:var(--ink-faint);padding:56px 0}
+.empty .big{font-size:15px;color:var(--ink-2);margin-bottom:6px}
+
+/* ── 右·流水/说明 ── */
+.log-row{display:flex;align-items:baseline;gap:9px;padding:8px 4px;border-bottom:1px solid var(--line-2);font-size:12.5px}
+.log-row .lt{color:var(--ink-faint);font-size:11.5px;width:34px;flex:none}
+.log-row .lm{font-family:var(--mono);font-size:11.5px;color:var(--ink-2)}
+.log-row .lr{margin-left:auto;font-weight:600}
+.log-row .lr.y{color:var(--teal)} .log-row .lr.n{color:var(--vermilion)}
+.reassure{margin-top:18px;padding:12px 13px;background:var(--azure-wash);border-radius:9px;font-size:12px;color:var(--ink-2);line-height:1.55}
+.reassure b{color:var(--azure);font-weight:600}
+.detail dt{font-size:11px;color:var(--ink-faint);margin-top:13px}
+/* 长值（工作区绝对路径 / 长标题）必须能断：下划线/长单词目录段没有合法断点（浏览器只在
+   `/`、`-` 等之后断行，`_` 不断），一段就能把整行顶出容器、让侧栏长出横向滚动条；即便全可断，
+   断行宽度取整也可能超容器 1px 触发横滚。anywhere 而非 break-all：优先在正常断点断，
+   放不下才任意断，且参与 min-content 计算，防撑破 flex 容器。 */
+.detail dd{font-size:13px;color:var(--ink-2);margin-top:3px;overflow-wrap:anywhere}
+.detail dd.mono{font-family:var(--mono);font-size:12px}
+
+/* ── 机群俯瞰（fleet 主区） ── */
+.fleet-bar{display:flex;align-items:center;gap:10px;margin-bottom:16px}
+.fleet-bar .f-filter{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--ink-2);padding:6px 11px;border:1px solid var(--line);border-radius:8px;cursor:default}
+.fleet-bar .f-add{margin-left:auto}
+.add-btn{font-size:13px;font-weight:600;color:var(--on-accent);background:var(--azure);border:none;border-radius:8px;padding:8px 15px;cursor:pointer;font-family:inherit}
+.add-btn:hover{background:var(--azure-strong)}
+.fleet-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(256px,1fr));gap:14px}
+.fcard{display:flex;flex-direction:column;background:var(--paper-2);border:1px solid var(--line);border-radius:11px;padding:15px 16px}
+.fcard.sel{border-color:var(--azure-soft)}
+.fc-top{display:flex;align-items:center;gap:11px}
+.fc-name{font-family:var(--mono);font-weight:600;font-size:14px;flex:none}
+.fc-line{flex:1;height:1.5px;position:relative;border-radius:2px}
+.fcard.on .fc-line{background:linear-gradient(90deg,var(--azure-soft),var(--azure))}
+.fcard.on .fc-line::after{content:"";position:absolute;right:-3px;top:50%;transform:translateY(-50%);width:6.5px;height:6.5px;border-radius:50%;background:var(--azure);box-shadow:0 0 7px rgba(47,124,194,.5)}
+.fcard.off .fc-line{background:repeating-linear-gradient(90deg,var(--ink-faint) 0 3px,transparent 3px 6px);opacity:.6}
+.fcard.off .fc-line::after{content:"";position:absolute;right:-3px;top:50%;transform:translateY(-50%);width:6.5px;height:6.5px;border-radius:50%;background:var(--paper-2);border:1.5px solid var(--ink-faint)}
+.fc-stat{font-size:11.5px;color:var(--ink-faint);flex:none}
+.fc-agents{margin-top:13px;display:flex;flex-direction:column;gap:2px;min-height:42px}
+.fc-ag{display:flex;align-items:center;gap:8px;min-width:0;font-size:13px;color:var(--ink-2)}
+.fc-ag .g{width:7px;height:7px;border-radius:50%;flex:none}
+.fc-ag.run .g{background:var(--teal)} .fc-ag.idle .g{background:none;border:1.5px solid var(--ink-faint)} .fc-ag.wait .g{background:var(--gold)}
+.fc-ag .fc-agent-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fc-ws{margin-top:9px;font-family:var(--mono);font-size:11px;color:var(--ink-faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* 机器 host 指标 CPU/内存/磁盘（[#8]）：迷你进度条 + 百分比，≥85% 标红。 */
+.fc-metrics{margin-top:10px;display:flex;flex-direction:column;gap:5px}
+.fc-m{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--ink-faint)}
+.fc-m-l{width:30px;flex:none}
+.fc-m-bar{flex:1;height:5px;border-radius:3px;background:var(--paper-3);overflow:hidden}
+.fc-m-bar i{display:block;height:100%;background:var(--azure);border-radius:3px;transition:width .4s ease}
+.fc-m-v{width:34px;flex:none;text-align:right;font-variant-numeric:tabular-nums;color:var(--ink-2)}
+.fc-m.hot .fc-m-bar i{background:var(--vermilion)} .fc-m.hot .fc-m-v{color:var(--vermilion)}
+.fc-foot{margin-top:auto;padding-top:13px;border-top:1px solid var(--line-2);display:flex;align-items:center}
+.fc-enter{font-size:13px;color:var(--azure);font-weight:600;cursor:pointer}
+.fc-enter:hover{text-decoration:underline}
+.fc-reconnect{font-size:12.5px;color:var(--ink-faint)}
+
+/* ── 会话流（session 主区） ── */
+.sess-wrap{display:flex;flex-direction:column;height:100%}
+.sess-head{display:flex;align-items:center;gap:10px;padding-bottom:14px;margin-bottom:4px;border-bottom:1px solid var(--line-2)}
+.sess-head .st{font-family:var(--mono);font-size:13px}
+.sess-head .vendor{margin-left:auto;font-size:12.5px;color:var(--ink-2);padding:5px 10px;border:1px solid var(--line);border-radius:7px;cursor:default}
+/* 会话流包裹层（#5 自动吸底）：撑满 flex 列、relative 让「回到末尾」按钮锚定其右下角。 */
+.stream-wrap{flex:1;min-height:0;position:relative;display:flex;flex-direction:column}
+.stream{flex:1;min-height:0;overflow-y:auto;padding:16px 2px}
+/* 回到末尾悬浮按钮：解除吸底时出现，绝对定位贴流区右下角，不被滚动内容顶飞。 */
+.to-end{position:absolute;right:14px;bottom:14px;z-index:6;display:inline-flex;align-items:center;gap:4px;font-family:inherit;font-size:12px;color:var(--on-accent);background:var(--azure);border:none;border-radius:16px;padding:6px 13px;cursor:pointer;box-shadow:0 2px 10px rgba(var(--shadow-rgb),.18)}
+.to-end:hover{filter:brightness(1.05)}
+.row{display:flex;gap:11px;margin-bottom:14px;align-items:flex-start}
+.row .glyph{flex:none;width:18px;text-align:center;color:var(--ink-faint);font-size:13px;line-height:1.55}
+.row .lbl{font-size:11px;color:var(--ink-faint);margin-right:4px}
+.row .body{min-width:0;font-size:13.5px;line-height:1.55;color:var(--ink)}
+.row .body code{font-family:var(--mono);font-size:12.5px;color:var(--ink);word-break:break-all;overflow-wrap:anywhere}
+.row.user .glyph{color:var(--azure);padding-top:8px}
+.row.user .body{background:var(--azure-wash);border-radius:9px;padding:8px 12px;overflow-wrap:anywhere}
+/* 用户消息正文保留换行（#2a）：shift+Enter 的 \n 字面成行（贴近 CLI 观感）。
+   只施于 .utext span、不施于 .body，避免模板里 span 与 .shot div 间的源码空白被 pre-wrap 字面渲染。 */
+.row.user .utext{white-space:pre-wrap}
+.row.tool .glyph{color:var(--teal)}
+.row.tool .body{color:var(--ink-2)}
+.row.delta .glyph{color:var(--ink-faint)}
+.row.perm{background:var(--paper-2);border:1px solid var(--line);border-left:2px solid var(--vermilion);border-radius:9px;padding:11px 13px;display:block}
+.row.perm .ph{font-size:12px;color:var(--ink-2);margin-bottom:7px}
+.row.perm .pc{font-family:var(--mono);font-size:13px;background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:7px 10px}
+.row.perm .pa{display:flex;gap:8px;margin-top:11px}
+.composer{border:1px solid var(--line);border-radius:11px;background:var(--paper-2);padding:10px 12px;display:flex;flex-direction:column;gap:9px}
+/* 快捷命令栏：textarea 上方一排 chip。 */
+.composer .cmd-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.composer .cmd-bar .cmd-label{font-size:11px;color:var(--ink-faint);margin-right:2px}
+.composer .cmd-bar .chip{font-size:12px;color:var(--ink-2);background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:3px 11px;cursor:pointer;font-family:inherit;line-height:1.4;white-space:nowrap}
+.composer .cmd-bar .chip:hover{color:var(--azure);border-color:var(--azure-soft);background:var(--azure-wash)}
+/* 顶端对齐：多行增高时附件/发送按钮贴在第一行而非垂直居中（#8 自动增高）。 */
+.composer-row{display:flex;align-items:flex-start;gap:10px}
+/* 输入自动增高（#8）：JS 按 scrollHeight 设内联 height，CSS max-height 封顶（约 8-10 行 / ≤40vh）后内部自滚。 */
+/* 静息单行 placeholder/文字与左右按钮垂直居中（#4）：全局 reset 清零了 textarea padding，rows=1 仅 ~21px、
+   而 .attach 34px / .send ~37px，align-items:flex-start 把矮 textarea 钉在行顶 → 文字偏上。
+   补 min-height:34px 与 .attach 等高 + padding:6px 0 把单行文字推到框内垂直中部；
+   box-sizing:border-box 下 scrollHeight 已含 padding，autogrow/resetHeight 逻辑无需改、多行增高仍正常。 */
+.composer textarea{flex:1;border:none;outline:none;resize:none;font-family:inherit;font-size:14px;color:var(--ink);background:transparent;line-height:1.5;padding:6px 0;min-height:34px;max-height:min(40vh,240px);overflow-y:auto}
+.composer .send{font-size:13px;font-weight:600;color:var(--on-accent);background:var(--azure);border:none;border-radius:8px;padding:8px 16px;cursor:pointer;font-family:inherit;flex:none}
+.composer .stop{font-size:13px;color:var(--ink-2);border:1px solid var(--line);background:var(--paper-2);border-radius:8px;padding:8px 13px;cursor:pointer;font-family:inherit;flex:none}
+/* 截图 / 图片输入 */
+.attach{flex:none;width:34px;height:34px;border:1px solid var(--line);border-radius:8px;background:var(--paper-2);color:var(--ink-faint);cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0}
+.attach:hover{border-color:var(--azure-soft);color:var(--azure)}
+.attach svg{width:18px;height:18px;display:block}
+.attached{display:flex;gap:8px;flex-wrap:wrap}
+.thumb{position:relative;width:58px;height:44px;border-radius:7px;border:1px solid var(--line);overflow:hidden;flex:none;background:linear-gradient(135deg,var(--thumb-a),var(--thumb-b));color:var(--thumb-ink)}
+.thumb .ph{position:absolute;inset:0;display:flex;align-items:center;justify-content:center}
+.thumb .ph svg{width:20px;height:20px}
+.thumb img{width:100%;height:100%;object-fit:cover}
+.thumb .nm{position:absolute;left:0;right:0;bottom:0;background:rgba(24,34,46,.5);color:var(--on-accent);font-size:9px;padding:1px 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.thumb .x{position:absolute;top:3px;right:3px;width:15px;height:15px;border-radius:50%;background:rgba(24,34,46,.55);color:var(--on-accent);font-size:11px;line-height:14px;text-align:center;cursor:pointer}
+.row .shot{margin-top:7px;width:190px;max-width:100%;aspect-ratio:16/10;border-radius:8px;border:1px solid var(--line);background:linear-gradient(135deg,var(--thumb-a),var(--thumb-b));position:relative;display:flex;align-items:center;justify-content:center;color:var(--thumb-ink);overflow:hidden}
+.row .shot img{width:100%;height:100%;object-fit:cover}
+.row .shot svg{width:30px;height:30px}
+.row .shot .cap{position:absolute;left:0;right:0;bottom:0;background:rgba(24,34,46,.5);color:var(--on-accent);font-size:10px;padding:2px 7px;border-radius:0 0 8px 8px}
+.running{font-size:12px;color:var(--ink-faint);display:flex;align-items:center;gap:7px;margin:0 2px 9px}
+.running .g{width:7px;height:7px;border-radius:50%;background:var(--teal)}
+
+/* ── 移动端安全区与视口回退 ──
+   · 安全区：顶/底吃刘海 / home indicator；env() 不支持的旧 X5 内核被忽略 → 回退 0px（包在 max(基准,env(…)) 里则退基准），不崩。
+   · 全屏面高度统一走级联 height: var(--kb-vh, var(--app-vh, 100dvh))
+       —— --kb-vh（键盘感知高，主路）→ --app-vh（JS 全视口高兜底，治 X5 无 dvh / 100vh 抖动）
+          → 100dvh（原生）→（旧浏览器再退默认 100vh）。任一层缺都有下一层。
+   · position:fixed 浮层（降级卡 / 底栏 / 草稿层）**禁**放在 transform/filter/will-change 祖先内，
+     否则后代 fixed 在移动端退化为相对定位、飘走（故 BrowserOnlyHint 挂 App.vue 顶层、无 transform 祖先）。 */
+.safe-top{padding-top:env(safe-area-inset-top,0px)}
+.safe-bottom{padding-bottom:env(safe-area-inset-bottom,0px)}
+/* 壳内深链通知条（ShellDeepLinkNotice）的顶部让位高度。 */
+:root{--m-top-h:52px}
+/* ── 响应式 ── */
+@media(max-width:1180px){.shell{grid-template-columns:210px 1fr 232px}.shell.shell-2col{grid-template-columns:210px 1fr}.shell.shell-aside-collapsed{grid-template-columns:210px 1fr 36px}}
+@media(max-width:920px){.shell{grid-template-columns:200px 1fr}.shell.shell-2col{grid-template-columns:200px 1fr}.aside{display:none}}
+@media(max-width:680px){
+  .shell{grid-template-columns:1fr}.shell.shell-2col{grid-template-columns:1fr}.nav{display:none}.main{padding:18px 16px}
+  .topbar{gap:12px;padding:0 14px}
+  .status .sep,.status>span:nth-child(3){display:none}
+  .top-right{display:none}.nav-tabs{margin-left:auto}
+  /* iOS 聚焦自动放大止血（[真机反馈⑪]）：iOS Safari 聚焦 computed font-size<16px 的可编辑元素时会整页
+     zoom 且失焦不回缩（真机「终端字体巨大且无法恢复」即此）。xterm 隐藏 helper textarea 字号跟随终端
+     （<16px），#326 已让它移动端不拿焦点，此处钉 16px 兜底 xterm 内部路径万一聚焦也不触发 zoom。
+     元素不可见（xterm 自身 opacity:0），字号只影响 iOS 判定，不影响终端渲染；桌面不动（IME 候选框定位）。
+     viewport meta 维持不加 maximum-scale（无障碍决策，见 index.html 注释）。
+     [真机反馈⑫] pointer-events:none 补最后一条路：xterm 把该 textarea 挪到**光标所在处**——正是 TUI 输入行、
+     用户最常点的位置；点它是浏览器**原生聚焦**（不经任何 JS focus()，#326 的守门拦不到）→ 系统键盘直弹。
+     禁指针事件后原生 tap 聚焦不再可能；触点落回 .xterm-screen，滚动/长按选择/升草稿层均不受影响。 */
+  .xterm-helper-textarea{font-size:16px!important;pointer-events:none!important}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+/* ── 牵线升空动效（在线连上 / 重连成功 → 线绷直微亮，仅 3 处 ritual 之一） ── */
+@keyframes teth-taut{0%{opacity:.55}60%{opacity:1}100%{opacity:.9}}
+.fcard.on .fc-line, .on .teth i{animation:teth-taut 6s cubic-bezier(.22,.8,.2,1) 1}
+/* 移动列表卡片（归档 / 分享 / agent / 会话 通用）。 */
+.mcard{position:relative;display:flex;align-items:center;gap:10px;background:var(--paper-2);
+  border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:10px;
+  -webkit-touch-callout:none;user-select:none}
+.mcard:active{background:var(--paper-3)}
+.mcard-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.mcard-ttl{font-size:14px;font-weight:600;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mcard-meta{font-size:12px;color:var(--ink-faint);display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.mcard-more{flex:none;width:36px;height:36px;display:inline-flex;align-items:center;justify-content:center;
+  font-size:20px;color:var(--ink-faint);background:none;border:none;cursor:pointer;border-radius:8px}
+.mcard-more:active{background:var(--paper-3)}
+
+/* ── 浮在模糊遮罩上的弹框（「等你决定」决策卡 WaitingDialog、「添加设备」卡片页同一来源）。
+   遮罩两个主题都是深色，所以浮在上面的标题与控件一律用浅色，不随主题翻转。
+   进出场共用下面四个关键帧：弹出从略低处浮起淡入，收起反向沉下淡出。 */
+:root{
+  --float-scrim:rgba(10,16,24,.62); --float-scrim-blur:2px;
+  --on-float:#f4f7fa; --on-float-2:rgba(244,247,250,.72);
+  --on-float-ctl:rgba(244,247,250,.8); --on-float-ctl-bg:rgba(255,255,255,.08); --on-float-ctl-line:rgba(255,255,255,.16);
+}
+@keyframes kite-pop-in { from { opacity:0; transform:translateY(8px) scale(.98); } to { opacity:1; transform:none; } }
+@keyframes kite-pop-out { from { opacity:1; transform:none; } to { opacity:0; transform:translateY(8px) scale(.98); } }
+@keyframes kite-fade-in { from { opacity:0; } to { opacity:1; } }
+@keyframes kite-fade-out { from { opacity:1; } to { opacity:0; } }
+
+/* ── 「选一个」能力卡片（components/common/ChoiceCards）：强调 / 已选 / 不可选三态共用的 token。
+   两个主题各写定值，不用 color-mix 套 var()（Chrome 下不生效）。强调只改描边、卡底与按钮，不改尺寸。 */
+:root{
+  --choice-accent-border:#2F7CC2; --choice-accent-bg:#EAF2FA;
+  --choice-btn-bg:var(--btn-primary-bg); --choice-btn-border:var(--btn-primary-line); --choice-btn-ink:var(--btn-primary-ink);
+  --cap-yes:#2B8A6E; --cap-no:#8A99A8;
+}
+:root[data-theme='dark']{
+  --choice-accent-border:#6BA9DF; --choice-accent-bg:#22303E;
+  --cap-yes:#4FB79A; --cap-no:#8A9AAA;
+}
+
+/* ── 主按钮（.wb-btn.primary 与「选一个」卡片里被强调那张的按钮）：浅蓝底、蓝字，克制地点出主操作；
+   尺寸与普通 .wb-btn 相同，只是配色不同。 */
+:root{
+  --btn-primary-bg:#EAF2FA; --btn-primary-line:#9FC0DF; --btn-primary-ink:#245F96;
+  --btn-primary-bg-h:#DCE9F6; --btn-primary-line-h:#7FAAD3; --btn-primary-ink-h:#1F5A8F;
+}
+:root[data-theme='dark']{
+  --btn-primary-bg:#1E3247; --btn-primary-line:#35587A; --btn-primary-ink:#8EC0EA;
+  --btn-primary-bg-h:#244060; --btn-primary-line-h:#4A73A0; --btn-primary-ink-h:#A9D0F2;
+}
+
+/* ── 设备类型点缀色（components/devices/deviceKindMarks）：添加设备卡顶场景条与卡名前标志、设备页左栏筛选、设备卡图标位共用。
+   ink 是线描色，wash 是底色；SVG 只当遮罩用，颜色全部从这里来。 */
+:root{
+  --dk-computer-ink:#2F7CC2; --dk-computer-wash:#EAF2FA;
+  --dk-host-ink:#2E8A71; --dk-host-wash:#E7F4EF;
+  --dk-server-ink:#5B7590; --dk-server-wash:#EDF1F5;
+  --dk-ctr-ink:#5A63AE; --dk-ctr-wash:#EEEFF8;
+}
+:root[data-theme='dark']{
+  --dk-computer-ink:#6BA9DF; --dk-computer-wash:#1C2B3B;
+  --dk-host-ink:#5DBE9F; --dk-host-wash:#182C29;
+  --dk-server-ink:#A3B6C8; --dk-server-wash:#222C37;
+  --dk-ctr-ink:#9CA4E2; --dk-ctr-wash:#23263D;
+}

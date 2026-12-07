@@ -1,0 +1,21 @@
+[
+ {
+  "question": "copilot 1.0.106 把 /model 选择器整个改版了，ubuntu 上现在是 free 档，屏幕写明「Only Copilot Fusion is available」，也就是只能自动选模型。真机门 tty-model-switch 要求 copilot 至少列出一个可选模型，free 档下它如实列不出，这一组就留不了证，#2074 合不进去。领队调用那条（答复前多一段模型说明）我已经修了，跟这个问题无关。怎么处理？",
+  "header": "Copilot",
+  "multiSelect": false,
+  "options": [
+   {
+    "label": "豁免这一项，解析顺延到 27（推荐）",
+    "description": "界面如实说「这个账号只能自动选模型」，用户可以手填模型。真机门里只给 copilot 模型清单这一子项登记一条带理由的基线豁免；新选择器的解析和付费档核实写进 v0.27.0。不挡 20 投产。"
+   },
+   {
+    "label": "你换回付费档，我本版做完",
+    "description": "你在 ubuntu 上把 copilot 切回付费账号，我按 1.0.106 的新屏写解析，再用付费档真机核实。上午付费档报过「Access denied by policy settings」，可能还要先处理组织策略。会多 1–2 小时。"
+   },
+   {
+    "label": "先拿掉 copilot 的真机用例",
+    "description": "像 CodeBuddy 那样，把 copilot 从这几组真机用例里移除，以后不再跑。"
+   }
+  ]
+ }
+]

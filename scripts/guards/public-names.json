@@ -1,0 +1,42 @@
+{
+  "_说明": "G-N1 对外名称词表。banned 是旧叫法黑名单：它们出现在用户或智能体会读到的文字里（daemon / relay 文案、网页文案、官网、公开 Skill）就算违例；代码注释不扫。新增旧叫法只改这个文件。 banned 条目可带 scopes（fnmatch 列表）把该词条限定在部分文件；不带则用顶层 scopes。词条只收确属已废弃的公开叫法，现役工具名 / 权限键不进。",
+  "canonical": {
+    "授权页": "授权管理（桌面「安全 → 授权管理」；窄屏整页标题同名）",
+    "单条授权请求": "等你决定（英文 Waiting for you）",
+    "设备页": "设备",
+    "会员档位": "Pro / Max（以会员中心在售目录为准）"
+  },
+  "banned": [
+    {
+      "id": "authz-center",
+      "pattern": "授权中心|(?i:authori[sz]ation center)",
+      "use": "授权管理；单条请求的放行说「等你决定」",
+      "why": "D4：授权页不再叫「授权中心」"
+    },
+    {
+      "id": "authz-pending-page",
+      "pattern": "等你授权|(?i:waiting for approval)",
+      "use": "等你决定（英文 Waiting for you）",
+      "why": "v0.22.1 汇流 DC-5c：单条授权请求（跨机待授权、接入请求）进了「等你决定」，安全页不再有「等你授权」"
+    },
+    {
+      "id": "fleet-overview",
+      "pattern": "机群俯瞰",
+      "use": "设备",
+      "why": "机群页已被设备页取代（D1）"
+    },
+    {
+      "id": "machine-addon",
+      "pattern": "加购机器|退购机器|机器加购|购买机器名额|加购名额|退购名额|加购并发|¥\\s*12\\s*/\\s*台|超出.{0,8}台.{0,12}加购",
+      "use": "机器与并发由会员档位决定，不再单独加购",
+      "why": "D11：机器加购已退役，官网与会员中心不再出现"
+    }
+  ],
+  "scopes": [
+    "internal/daemon/*.go",
+    "internal/relay/*.go",
+    "internal/relay/*.tmpl",
+    "web/src/*"
+  ],
+  "allow": {}
+}

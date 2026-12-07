@@ -1,0 +1,208 @@
+{
+ "dom": {
+  "badge": {
+   "dark": "#FFFFFF",
+   "light": "#FFFFFF"
+  },
+  "badgeEdge": {
+   "dark": "#D9D4CC",
+   "light": "#D9D4CC"
+  },
+  "bg": {
+   "dark": "#3A3040",
+   "light": "#F6DCC0"
+  },
+  "boardText": {
+   "dark": "#F3E6D3",
+   "light": "#2A1E1A"
+  },
+  "noteEdge": {
+   "dark": "#2A1E1A",
+   "light": "#8E5432"
+  },
+  "notePaper": {
+   "dark": "#4A4250",
+   "light": "#FBF3E6"
+  },
+  "noteText": {
+   "dark": "#F3E6D3",
+   "light": "#2A1E1A"
+  },
+  "overflowGold": {
+   "dark": "#F7CE46",
+   "light": "#F7CE46"
+  },
+  "overflowText": {
+   "dark": "#2A1E1A",
+   "light": "#2A1E1A"
+  },
+  "pill": {
+   "dark": "#2F2A33",
+   "light": "#FBF3E6"
+  },
+  "pillText": {
+   "dark": "#F3E6D3",
+   "light": "#2A1E1A"
+  }
+ },
+ "frame": [
+  {
+   "dark": "#4A4250",
+   "key": "framePaper",
+   "light": "#FBF3E6",
+   "symbol": "k"
+  },
+  {
+   "dark": "#2A1E1A",
+   "key": "frameEdge",
+   "light": "#8E5432",
+   "symbol": "l"
+  }
+ ],
+ "gold": [
+  {
+   "key": "gold",
+   "light": "#F7CE46",
+   "symbol": "m"
+  },
+  {
+   "key": "goldLight",
+   "light": "#FFF1B0",
+   "symbol": "n"
+  }
+ ],
+ "marks": [
+  {
+   "key": "cross",
+   "light": "#C8503C",
+   "symbol": "o"
+  },
+  {
+   "key": "z",
+   "light": "#6FA8D8",
+   "symbol": "p"
+  },
+  {
+   "key": "gear",
+   "light": "#8C96A6",
+   "symbol": "q"
+  },
+  {
+   "key": "bubble",
+   "light": "#FBF3E6",
+   "symbol": "r"
+  },
+  {
+   "key": "stamp",
+   "light": "#5E9A5A",
+   "symbol": "s"
+  }
+ ],
+ "nightGrade": [
+  0.771,
+  0.753,
+  0.75
+ ],
+ "outline": {
+  "key": "outline",
+  "light": "#2A1E1A",
+  "symbol": "A"
+ },
+ "progress": {
+  "dark": "#ABD6A4",
+  "light": "#3A6039"
+ },
+ "transparent": ".",
+ "variants": {
+  "bear": [
+   null,
+   {
+    "accessory": "#365A4D",
+    "clothes": "#B8954E"
+   },
+   {
+    "accessory": "#C25A78",
+    "clothes": "#2F6F6A"
+   },
+   {
+    "accessory": "#404E7A",
+    "clothes": "#86A078"
+   }
+  ],
+  "cat": [
+   null,
+   {
+    "accessory": "#365A4D",
+    "clothes": "#B8954E"
+   },
+   {
+    "accessory": "#C25A78",
+    "clothes": "#2F6F6A"
+   },
+   {
+    "accessory": "#404E7A",
+    "clothes": "#86A078"
+   }
+  ],
+  "fox": [
+   null,
+   {
+    "accessory": "#365A4D",
+    "clothes": "#B8954E"
+   },
+   {
+    "accessory": "#C25A78",
+    "clothes": "#2F6F6A"
+   },
+   {
+    "accessory": "#404E7A",
+    "clothes": "#86A078"
+   }
+  ],
+  "horse": [
+   null,
+   {
+    "accessory": "#365A4D",
+    "clothes": "#B8954E"
+   },
+   {
+    "accessory": "#C25A78",
+    "clothes": "#2F6F6A"
+   },
+   {
+    "accessory": "#404E7A",
+    "clothes": "#86A078"
+   }
+  ],
+  "ox": [
+   null,
+   {
+    "accessory": "#365A4D",
+    "clothes": "#B8954E"
+   },
+   {
+    "accessory": "#C25A78",
+    "clothes": "#2F6F6A"
+   },
+   {
+    "accessory": "#404E7A",
+    "clothes": "#86A078"
+   }
+  ],
+  "rabbit": [
+   null,
+   {
+    "accessory": "#365A4D",
+    "clothes": "#B8954E"
+   },
+   {
+    "accessory": "#C25A78",
+    "clothes": "#2F6F6A"
+   },
+   {
+    "accessory": "#404E7A",
+    "clothes": "#86A078"
+   }
+  ]
+ }
+}

@@ -1,0 +1,300 @@
+package daemon
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"go.uber.org/zap"
+
+	"github.com/lumenlanai/kite/internal/convproj"
+	"github.com/lumenlanai/kite/internal/daemon/adapter"
+	"github.com/lumenlanai/kite/wire"
+)
+
+func TestOpenCodeConvExportBeforeLive(t *testing.T) {
+	raw, err := os.ReadFile("../convproj/testdata/opencode/oc-a-tui-export.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := os.ReadFile("../convproj/testdata/opencode/oc-a-tui-live.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sup := &ProcSupervisor{ctx: context.Background(), log: zap.NewNop(), sessions: map[string]adapter.Session{}, sessMeta: map[string]sessionMeta{}}
+	s := &ptySession{sessionID: "s-oc", sup: sup, convVendor: convproj.VendorOpenCode, convProj: convproj.New(convproj.Options{SessionID: "s-oc", Vendor: convproj.VendorOpenCode, Version: "2.0.32"})}
+	started, release := make(chan struct{}), make(chan struct{})
+	s.openCodeConv = &openCodeConvState{export: func(context.Context, string) ([]byte, error) { close(started); <-release; return raw, nil }}
+	sup.sessions[s.sessionID] = s
+	sup.sessMeta[s.sessionID] = sessionMeta{vendor: "opencode", archiveID: "ses_xkgOCaTui20261105a"}
+	send := func(line []byte, native string) {
+		body, _ := json.Marshal(map[string]any{"sessionID": native, "event": json.RawMessage(line)})
+		sup.observeOpenCodeConv(s.sessionID, body)
+	}
+	send([]byte(`{"type":"session.execution.started","data":{}}`), "foreign")
+	if s.openCodeConv.loading {
+		t.Fatal("foreign export accepted")
+	}
+	for _, line := range bytes.Split(events, []byte("\n")) {
+		if len(line) > 0 {
+			send(line, "ses_xkgOCaTui20261105a")
+		}
+	}
+	<-started
+	if len(s.convProj.Snapshot(wire.ConvSnapshotRequest{Limit: 1000}).Items) != 0 {
+		t.Fatal("live preceded export baseline")
+	}
+	close(release)
+	s.openCodeConv.mu.Lock()
+	done := s.openCodeConv.done
+	s.openCodeConv.mu.Unlock()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("export did not drain")
+	}
+	items := s.convProj.Snapshot(wire.ConvSnapshotRequest{Limit: 1000}).Items
+	if len(items) < 30 {
+		t.Fatalf("missing native history: %d", len(items))
+	}
+	seen := map[string]bool{}
+	questions := 0
+	for _, it := range items {
+		if seen[it.ID] {
+			t.Fatal("duplicate")
+		}
+		seen[it.ID] = true
+		if it.WaitKind == wire.ConvWaitQuestion {
+			questions++
+			if it.Answer != "alpha" {
+				t.Fatal("missing export answer")
+			}
+		}
+	}
+	if questions != 1 {
+		t.Fatalf("questions=%d", questions)
+	}
+	if !s.finishOpenCodeConv() {
+		t.Fatal("complete export marked incomplete")
+	}
+}
+func TestOpenCodeConversationVersionSupport(t *testing.T) {
+	// C5：读得出 1.x 版本的说「这个版本做不到」，读不出版本的仍是「没有可读记录」。
+	const v1, none = convproj.ReasonVersionUnsupported, convproj.ReasonUnsupportedKind
+	for _, tc := range []struct {
+		version string
+		want    bool
+		reason  string
+	}{{"1.18.0", false, v1}, {"1.17.14", false, v1}, {"opencode v1.19.5", false, v1}, {"2.0.32", true, ""}, {"2.2.6", true, ""},
+		{"opencode v2.0.32", true, ""}, {"opencode 2.0.32", true, ""}, {"3.0.0", false, none}, {"20.0.32", false, none}, {"", false, none}} {
+		p := convproj.New(convproj.Options{SessionID: "s", Vendor: convproj.VendorOpenCode, Version: tc.version})
+		ok, why := p.Supported()
+		info := convproj.VendorSupport(convproj.VendorOpenCode, tc.version)
+		if ok != tc.want || info.Supported != tc.want || info.Reason != tc.reason || why != tc.reason {
+			t.Fatalf("version=%s projection=%v discovery=%+v want reason %q", tc.version, ok, info, tc.reason)
+		}
+	}
+}
+
+func TestOpenCodeExportBudget(t *testing.T) {
+	var b bytes.Buffer
+	w := &openCodeExportWriter{buffer: &b, remaining: 4}
+	if _, err := w.Write([]byte("1234")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("5")); err == nil || b.Len() != 4 {
+		t.Fatal("unbounded export")
+	}
+}
+
+// openCodeFakeTUI 按写入重画 OpenCode 2.x 的输入框（版面同 openCodeInputBox 认的那一种），回车时交给 onEnter。
+type openCodeFakeTUI struct {
+	promptWriteRecorder
+	ps      *ptySession
+	box     string
+	onEnter func()
+}
+
+func (b *openCodeFakeTUI) render() {
+	box := b.box
+	if box == "" {
+		box = "Ask anything..."
+	}
+	screen := "\x1b[2J\x1b[H┃  " + box + "\n┃\n┃  Build  DeepSeek V4.1 Flash Free\n╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀\n  esc interrupt   ctrl+p commands"
+	b.ps.emuMu.Lock()
+	_, _ = b.ps.emu.Write([]byte(strings.ReplaceAll(screen, "\n", "\r\n")))
+	b.ps.emuMu.Unlock()
+	select {
+	case b.ps.outputTick <- struct{}{}:
+	default:
+	}
+}
+
+func (b *openCodeFakeTUI) Write(data []byte) (int, error) {
+	_, _ = b.promptWriteRecorder.Write(data)
+	switch s := string(data); {
+	case s == "\r":
+		b.box = ""
+		if b.onEnter != nil {
+			b.onEnter()
+		}
+	case strings.Contains(s, "\x7f"):
+		b.box = ""
+	default:
+		b.box += strings.TrimSuffix(strings.TrimPrefix(s, bracketedPasteStart), bracketedPasteEnd)
+	}
+	b.render()
+	return len(data), nil
+}
+
+// 覆盖插件桥经过实际 MCP 端点时的握手、投影、送达计数、模型切换和断开。
+// 事件夹具是第 0 步在 @win-lab 上录的 OpenCode 2.2.6 一轮插话 + 强制送达。
+func TestOpenCodeBridge(t *testing.T) {
+	isolateMCPSocketDir(t)
+	const sid, native = "s-oc-bridge", "ses_01c2b34df0e7b897c5a0a2d0c9"
+	events, err := os.ReadFile("testdata/opencode-2.2.6-bridge.jsonl")
+	export, err2 := os.ReadFile("testdata/opencode-2.2.6-export.json")
+	if err != nil || err2 != nil {
+		t.Fatal(err, err2)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sup := NewProcSupervisor(ctx, &Config{}, func(wire.Frame) {}, nil, zap.NewNop())
+	sup.state = &sessionStateStore{path: filepath.Join(t.TempDir(), "sessions.json")}
+	tui := &openCodeFakeTUI{}
+	ps := newPTYSession(sup, sid, ttySpecFor("opencode"), "", tui, 100, 30)
+	tui.ps = ps
+	tui.render()
+	defer closeFixtureEmulator(ps)
+	ps.convVendor, ps.convProj = convproj.VendorOpenCode, convproj.New(convproj.Options{SessionID: sid, Vendor: convproj.VendorOpenCode, Version: "2.2.6"})
+	exports := make(chan string, 4)
+	ps.openCodeConv = &openCodeConvState{export: func(context.Context, string) ([]byte, error) { exports <- "export"; return export, nil }}
+	meta := sessionMeta{agent: "opencode", vendor: "opencode", ocStandalone: true}
+	sup.sessions[sid], sup.sessMeta[sid] = ps, meta
+	sup.prepareRuntimeOptions(sid, meta, false, true)
+	endpoint, err := startMCPEndpoint(ctx, &RelayLink{ctx: ctx, cfg: &Config{}, sup: sup, log: zap.NewNop(), remote: newRemoteInitiator()}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, key, _ := endpoint.identities.issue(sid, false)
+	dial := func(key string) (net.Conn, *bufio.Reader, string) {
+		conn, err := net.Dial("unix", endpoint.socketPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hello, _ := json.Marshal(map[string]any{"kiteTUIBridge": map[string]string{"sessionId": sid, "sessionKey": key, "token": "t"}})
+		_, _ = conn.Write(append(hello, '\n'))
+		r := bufio.NewReader(conn)
+		ack, _ := r.ReadString('\n')
+		return conn, r, strings.TrimSpace(ack)
+	}
+	eventually := func(what string, ok func() bool) {
+		for end := time.Now().Add(5 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal(what)
+			}
+		}
+	}
+	ready := func() bool { r, _ := openCodeInputState(ps); return r }
+	if _, _, ack := dial("wrong"); ack != `{"ok":false}` || ready() {
+		t.Fatalf("密钥不对的问候帧不该被收下：%s", ack)
+	}
+	conn, r, ack := dial(key)
+	if ack != `{"ok":true}` {
+		t.Fatalf("问候帧被拒：%s", ack)
+	}
+	eventually("问候帧通过后应可以发", ready)
+	// 2.x 的根会话在首条消息时才建，它的 id 比桥上的收件箱事件晚登记：登记前收下的那条也要算数。
+	_, _ = conn.Write([]byte(`{"kind":"conv-part","sessionID":"` + native + `","event":{"type":"session.inbox.enqueued","data":{}}}` + "\n"))
+	eventually("根会话登记前收下的一条应计数", func() bool { _, n := openCodeInputState(ps); return n == 1 })
+	meta.archiveID = native // native-session 那条路登记根会话 id
+	sup.mu.Lock()
+	sup.sessMeta[sid] = meta
+	sup.mu.Unlock()
+
+	t.Run("首行 replay 重拉导出，逐事件进投影，插话与强制送达后是新的一轮", func(t *testing.T) {
+		_, _ = conn.Write([]byte(`{"kind":"conv-part","sessionID":"` + native + `","replay":true}` + "\n"))
+		_, _ = conn.Write(events)
+		eventually("replay 后应重拉一次导出", func() bool { return len(exports) == 1 })
+		eventually("又两次 session.inbox.enqueued 应计到三条", func() bool { _, n := openCodeInputState(ps); return n == 3 })
+		var turns []string
+		eventually("投影应有两轮：被打断的一轮 + 处理插话的新一轮", func() bool {
+			turns = nil
+			for _, it := range ps.convProj.Snapshot(wire.ConvSnapshotRequest{Limit: 1000}).Items {
+				if it.Kind == "turn" {
+					turns = append(turns, it.State)
+				}
+			}
+			return strings.Join(turns, ",") == "interrupted,done"
+		})
+	})
+
+	t.Run("忙时立即发送：收件箱收下即在 OpenCode 自己的排队里（Q3）", func(t *testing.T) {
+		live := func(inbox string) []byte {
+			return []byte(`{"kind":"conv-part","sessionID":"` + native + `","event":{"type":"session.inbox.enqueued","data":{"sessionID":"` + native + `","inboxID":"` + inbox + `","item":{"type":"user","payload":{"text":"` + inbox + `"}}}}}` + "\n")
+		}
+		_, _ = conn.Write(live("msg_kz2b_long"))
+		eventually("应在跑一轮", func() bool { _, state := ps.convProj.CurrentTurn(); return state == wire.ConvTurnRunning })
+		tui.onEnter = func() { _, _ = conn.Write(live("msg_kz2b_steer")) }
+		res := sup.deliverOnce(wire.TermDeliver{SessionID: sid, DeliveryID: "oc-steer", Text: "插一句", Generation: "g-steer", Source: "web", Join: true, WhenBusy: "interject"})
+		if _, n := openCodeInputState(ps); res.Outcome != wire.DeliverWritten || res.Reason != "native_queued" || n != 5 {
+			t.Fatalf("忙时 steer 应回 written + native_queued 且计数到 5：%+v n=%d", res, n)
+		}
+	})
+
+	t.Run("model-state：不选模型起会话也写读回值（C8）", func(t *testing.T) {
+		_, _ = conn.Write([]byte(`{"kind":"model-state","sessionID":"` + native + `","model":{"providerID":"opencode","id":"deepseek-v4.1-flash-free","variant":"high"}}` + "\n"))
+		eventually("快照应为读回值", func() bool {
+			o := realOpenCodeOptions(sup, sid)
+			return o.Model == "opencode/deepseek-v4.1-flash-free" && o.Effort == "high" && o.Source == wire.RuntimeSourceReadback && o.ModelUnknown == "" && o.EffortUnknown == ""
+		})
+	})
+
+	t.Run("换模型只认读回", func(t *testing.T) {
+		reply := func(state, model string) {
+			for line, _ := r.ReadString('\n'); !strings.Contains(line, `"switch-model"`); line, _ = r.ReadString('\n') {
+			}
+			provider, id, _ := strings.Cut(model, "/")
+			_, _ = conn.Write([]byte(`{"kind":"switch-result","requestId":"` + state + model + `","state":"armed"}` + "\n"))
+			_, _ = conn.Write([]byte(`{"kind":"switch-result","requestId":"` + state + model + `","state":"` + state + `","reason":"session_unknown","model":{"providerID":"` + provider + `","id":"` + id + `"}}` + "\n"))
+		}
+		for _, tc := range []struct{ state, want, readback, reason string }{
+			{"applied", wire.SwitchOutcomeApplied, "huggingface/deepseek-ai/DeepSeek-R1", ""},
+			{"not_applied", wire.SwitchOutcomeNotApplied, "opencode/big-pickle", ""},
+			{"rejected", wire.SwitchOutcomeNotApplied, "", wire.SwitchReasonNotApplied}, // Q5：首条消息前还没有根会话
+		} {
+			go reply(tc.state, tc.readback)
+			res := sup.SwitchModel(wire.SessionSwitchModel{SessionID: sid, RequestID: tc.state + tc.readback, Model: "huggingface/deepseek-ai/DeepSeek-R1"})
+			if got := realOpenCodeOptions(sup, sid).Model; res.Outcome != tc.want || res.Reason != tc.reason || res.Model != tc.readback || got != tc.readback && tc.readback != "" {
+				t.Fatalf("%s：结局 %+v、快照 %q，应为 %s 且写读回值 %s", tc.state, res, got, tc.want, tc.readback)
+			}
+		}
+		opencodeSwitchWait = 200 * time.Millisecond
+		defer func() { opencodeSwitchWait = wire.SwitchTxMax }()
+		if res := sup.SwitchModel(wire.SessionSwitchModel{SessionID: sid, RequestID: "timeout", Model: "opencode/big-pickle"}); res.Outcome != wire.SwitchOutcomeUnconfirmed {
+			t.Fatalf("到点没有读回应是没能确认：%+v", res)
+		}
+	})
+
+	t.Run("桥断开就不能发，重连后首行 replay 再拉导出", func(t *testing.T) {
+		_ = conn.Close()
+		eventually("桥断开后不该还能发", func() bool { return !ready() })
+		if reason, _ := sup.deliveryWait(ps, "opencode"); reason != wire.WaitTerminal {
+			t.Fatalf("桥不在时应等终端：%q", reason)
+		}
+		if res := sup.SwitchModel(wire.SessionSwitchModel{SessionID: sid, RequestID: "no-bridge", Model: "opencode/big-pickle"}); res.Outcome != wire.SwitchOutcomeUnconfirmed {
+			t.Fatalf("桥不在时换模型应是没能确认：%+v", res)
+		}
+		again, _, _ := dial(key)
+		defer again.Close()
+		_, _ = again.Write([]byte(`{"kind":"conv-part","sessionID":"` + native + `","replay":true}` + "\n"))
+		eventually("新桥首行 replay 应再拉一次导出", func() bool { return len(exports) == 2 })
+	})
+}

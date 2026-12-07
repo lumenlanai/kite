@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "key": "internal/relay/agent_tasks_tidy.go::App.holdForOwnTurnEnd::time.NewTimer",
+      "category": "request-timeout",
+      "reason": "最后一段回复流出的宽限，单次，不轮询。"
+    }
+  ]
+}

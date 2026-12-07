@@ -1,0 +1,9 @@
+{
+  "_说明": "check-i18n-unused 的动态前缀白名单：代码里用 t(`前缀.${变量}`) 或把键名存在表里按需取的，静态扫描看不到完整键名；在这里登记前缀并写明理由，该前缀下的键一律视为在用。新增条目必须写理由。自动识别的模板字符串前缀不用在这里重复登记。",
+  "prefixes": {
+    "storage.group.": "存储页分组名按分组码取（groupName）",
+    "storage.ref.": "清理预览里引用类别按码取，认不得的走 storage.ref.other",
+    "storage.sug.": "清理建议标题与说明按码取（suggestionTitle/suggestionDetail），认不得的走 storage.sug.other",
+    "create.": "创作台文案是一整棵词表，createWords(locale) 一次按前缀取出再还原成树（i18n/createWords.ts），逐键静态扫描看不到"
+  }
+}

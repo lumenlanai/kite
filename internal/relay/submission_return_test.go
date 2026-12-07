@@ -1,0 +1,820 @@
+package relay
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/lumenlanai/kite/kit/agenttext"
+	"github.com/lumenlanai/kite/kit/digest"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/notify"
+	"github.com/lumenlanai/kite/relay/schedule"
+	"github.com/lumenlanai/kite/wire"
+)
+
+func TestActionMemberNoticeDelivery(t *testing.T) {
+	for _, scenario := range []string{"idle", "busy", "waiting", "replacement"} {
+		t.Run(scenario, func(t *testing.T) {
+			a := newTestApp()
+			ctx := t.Context()
+			dc := seedOwnedMachine(a, "userA", "m1", "")
+			dc.memberEventsCap, dc.termDeliverJoinCap = true, true
+			id := seedCodenameTask(t, a, "成员通知")
+			var job schedule.Job
+			for _, candidate := range a.saJobs() {
+				if candidate.Spec.Name == "member.notices" {
+					job = candidate
+					break
+				}
+			}
+			if job.Spec.Probe == nil {
+				t.Fatal("member notice job is not registered")
+			}
+			step := func() bool {
+				t.Helper()
+				ready, err := job.Spec.Probe(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if ready {
+					if _, err := job.Run(ctx); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return ready
+			}
+			notices := func() []wire.MemberNotice {
+				var out []wire.MemberNotice
+				for _, frame := range collectDaemonFrames(dc) {
+					if frame.Type == wire.TypeMemberNotice {
+						var notice wire.MemberNotice
+						if err := frame.Decode(&notice); err != nil {
+							t.Fatal(err)
+						}
+						out = append(out, notice)
+					}
+				}
+				return out
+			}
+			state := func(want string) {
+				t.Helper()
+				member, _ := a.sessions.Get("sMember")
+				got := a.sessionToolViewOf(member, a.sessionPendingIndexFor("userA")).NotifyDispatcher
+				if got == nil || !got.Enabled || got.State != want {
+					t.Fatalf("member reminder state = %+v, want %q", got, want)
+				}
+			}
+			startTurn := func(session string) string {
+				t.Helper()
+				b, ok := a.prepareTurnStarted(session)
+				if !ok {
+					t.Fatalf("cannot open turn for %s", session)
+				}
+				return b.Generation
+			}
+			finishTurn := func(session, generation string) {
+				t.Helper()
+				a.handleDaemonFrame("m1", mustFrame(t, wire.TypeTurnDone, wire.TurnDone{SessionID: session, Generation: generation, Code: "completed", Message: "工作已完成"}))
+			}
+			step() // startup replay must have no work to deliver
+			if step() {
+				t.Fatal("empty notice job must become idle")
+			}
+			host := "sLead"
+			var hostTurn string
+			if scenario == "busy" || scenario == "replacement" {
+				hostTurn = startTurn(host)
+			}
+			var submissionID string
+			switch scenario {
+			case "idle", "replacement":
+				memberTurn := startTurn("sMember")
+				raw, err := json.Marshal(map[string]any{"actionId": id, "laneKey": "J", "kind": "report", "payload": map[string]any{"title": "交付报告", "artifacts": []submissionArtifact{{Kind: "pr", Ref: "https://github.com/lumenlanai/kite/pull/100"}}}, "idempotencyKey": "submit-member-work"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for range 2 {
+					out, err := a.agentToolCall(ctx, localSessionAgent("userA", "sMember"), sessiontools.SubmitForReview, raw)
+					if err != nil || out.(map[string]any)["status"] != "routed_to_host" {
+						t.Fatalf("submit for review: %v, %v", out, err)
+					}
+					got := out.(map[string]any)["submissionId"].(string)
+					if submissionID != "" && submissionID != got {
+						t.Fatalf("submission replay created %s after %s", got, submissionID)
+					}
+					submissionID = got
+				}
+				finishTurn("sMember", memberTurn)
+			case "busy":
+				a.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionBlocked, wire.SessionBlocked{SessionID: "sMember", Blocked: true, Tool: "approval", Source: "vendor-hook"}))
+			case "waiting":
+				finishTurn("sMember", startTurn("sMember"))
+				// The host begins its first wait after the member stops but before
+				// a terminal notice is sent, as when it finishes another tool call.
+				wait, cancel := context.WithTimeout(ctx, 3*time.Second)
+				defer cancel()
+				out, err := a.agentToolCall(wait, localSessionAgent("userA", host), sessiontools.WaitEvents, json.RawMessage(`{"kinds":["session.idle"]}`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				result := out.(map[string]any)
+				events := result["events"].([]map[string]any)
+				if result["timedOut"] != false || len(events) != 1 || events[0]["kind"] != sessiontools.EventSessionIdle || events[0]["sessionId"] != "sMember" {
+					t.Fatalf("host wait must return the unread member turn: %+v", result)
+				}
+				step()
+				if got := notices(); len(got) != 0 {
+					t.Fatalf("waited event also reached the terminal: %+v", got)
+				}
+				state("watched")
+				// A subsequent wait is already blocked when the next member turn ends.
+				waiting := make(chan any, 1)
+				go func() {
+					raw, _ := json.Marshal(map[string]any{"cursor": result["cursor"], "kinds": []string{sessiontools.EventSessionIdle}})
+					next, err := a.agentToolCall(wait, localSessionAgent("userA", host), sessiontools.WaitEvents, raw)
+					if err != nil {
+						next = err
+					}
+					waiting <- next
+				}()
+				tick := time.NewTicker(time.Millisecond)
+				defer tick.Stop()
+				for !a.agentEventWaiters.waitingNow("userA", host, "sMember") {
+					select {
+					case <-wait.Done():
+						t.Fatal("host never began waiting for the next member turn")
+					case <-tick.C:
+					}
+				}
+				finishTurn("sMember", startTurn("sMember"))
+				select {
+				case next := <-waiting:
+					got, ok := next.(map[string]any)
+					if !ok || got["timedOut"] != false || len(got["events"].([]map[string]any)) != 1 {
+						t.Fatalf("active waiter did not wake for the next member turn: %+v", next)
+					}
+				case <-wait.Done():
+					t.Fatal("active waiter did not wake before its deadline")
+				}
+				step()
+				if got := notices(); len(got) != 0 {
+					t.Fatalf("live waiter and terminal both received the member event: %+v", got)
+				}
+				return
+			}
+			if scenario == "idle" && !step() {
+				t.Fatal("empty notice queue never became runnable after submission")
+			}
+			if scenario != "idle" {
+				step()
+				if got := notices(); len(got) != 0 {
+					t.Fatalf("notice went to a busy host: %+v", got)
+				}
+				state("queued")
+			}
+			switch scenario {
+			case "busy":
+				finishTurn(host, hostTurn)
+				step()
+			case "replacement":
+				seedTUISession(t, a, "m1", "sNewLead", "claude-code")
+				updated, changed, err := a.tasks.SetTaskMain(ctx, "userA", id, host, "sNewLead", time.Now().UTC())
+				if err != nil || !changed {
+					t.Fatalf("replace host: changed=%t err=%v", changed, err)
+				}
+				a.cacheTask(updated)
+				sessionMutationOK(a.sessions.SetTask(host, id, taskRoleFormer))
+				host = "sNewLead"
+				sessionMutationOK(a.sessions.SetTask(host, id, taskRoleMain))
+				step() // move the pending notice to the current host
+				step()
+			}
+			got := notices()
+			if len(got) != 1 || got[0].SessionID != host || got[0].Join || got[0].Generation == "" || got[0].Generation == hostTurn || len(got[0].Entries) != 1 {
+				t.Fatalf("expected exactly one new host turn for %s, got %+v", host, got)
+			}
+			notice := got[0]
+			step()
+			if got := notices(); len(got) != 0 {
+				t.Fatalf("notice sent again while its receipt is in flight: %+v", got)
+			}
+			if hostSession, _ := a.sessions.Get(host); hostSession.Phase != wire.PhaseTurnRunning || hostSession.PhaseGeneration != notice.Generation {
+				t.Fatalf("host did not start the reminder turn: %+v", hostSession)
+			}
+			if submissionID != "" {
+				refs, found, err := a.noticeRefs.get(ctx, "userA", host, notice.NoticeID)
+				if err != nil || !found {
+					t.Fatalf("read host notice refs: found=%t err=%v", found, err)
+				}
+				matches := 0
+				for _, ref := range refs.Refs {
+					if ref.Kind == wire.NoticeRefSubmission && ref.ID == submissionID {
+						matches++
+					}
+				}
+				if matches != 1 {
+					t.Fatalf("notice does not point to the submission exactly once: %+v", refs.Refs)
+				}
+			}
+			a.handleDaemonFrame("m1", mustFrame(t, wire.TypeMemberNoticeReceipt, wire.MemberNoticeReceipt{SessionID: host, NoticeID: notice.NoticeID, Generation: notice.Generation, Status: "injected"}))
+			step()
+			if got := notices(); len(got) != 0 {
+				t.Fatalf("notice sent again after its receipt: %+v", got)
+			}
+			state("delivered")
+		})
+	}
+}
+
+func TestMustFixReturnsToRunningSubmissionSource(t *testing.T) {
+	for _, sourceState := range []string{"running", "missing", "ended"} {
+		t.Run(sourceState, func(t *testing.T) {
+			a := newTestApp()
+			taskID := seedCodenameTask(t, a, "交审退回")
+			dc := seedOwnedMachine(a, "userA", "m1", "")
+			dc.termDeliverNativeQueueCap = true
+			ctx := context.Background()
+			lane, found, err := a.dossier.GetLane(ctx, "userA", taskID, "J")
+			if err != nil || !found {
+				t.Fatal(err)
+			}
+			lane.SessionID = "s-reviewed-gone"
+			if _, err := a.dossier.UpsertLane(ctx, lane); err != nil {
+				t.Fatal(err)
+			}
+			source := "sMember"
+			if sourceState == "missing" {
+				source = "s-source-gone"
+			}
+			if sourceState == "ended" {
+				a.sessions.Done(source, "completed")
+			}
+			body, _ := json.Marshal(actionSubmission{TargetSession: lane.SessionID, SourceSession: source, LaneKey: "J", Kind: "report", State: "submitted", Audience: "host", ReviewMode: "host_first"})
+			rec, err := a.dossier.WriteActionRecord(ctx, ActionRecordWrite{Record: ActionWorkRecord{Owner: "userA", TaskID: taskID, Kind: "submission", ID: "sb_return_source", Data: body}, Idem: &WriteKeyClaim{Key: "seed-return", Op: "submission", ArgsSHA: digest.JSON(string(body))}, Now: time.Now()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			args, _ := json.Marshal(decideSubmissionArgs{dossierTarget: dossierTarget{ActionID: taskID}, SubmissionID: rec.ID, ExpectedVersion: rec.Version, Decision: "must_fix", Note: "补齐证据", IdempotencyKey: "return-source"})
+			wait, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+			defer cancel()
+			out, err := a.decideSubmission(wait, localSessionAgent("userA", "sLead"), args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := out.(map[string]any)
+			if sourceState != "running" {
+				reason := "submission_source_session_not_found"
+				if sourceState == "ended" {
+					reason = "submission_source_session_ended"
+				}
+				if result["memberNotified"] != false || result["reason"] != reason {
+					t.Fatalf("non-actionable failure: %+v", result)
+				}
+				return
+			}
+			if result["memberNotified"] != true {
+				t.Fatalf("running reviewer not notified: %+v", result)
+			}
+			returned, err := a.deliveries.lookup(ctx, "userA", source, result["deliveryId"].(string))
+			if err != nil || returned.WhenBusy != "interject" {
+				t.Fatalf("return mode=%+v err=%v", returned, err)
+			}
+			var routed bool
+			for _, frame := range collectDaemonFrames(dc) {
+				if frame.Type == wire.TypeTermDeliver {
+					var cmd wire.TermDeliver
+					_ = frame.Decode(&cmd)
+					if cmd.SessionID == source && cmd.NativeQueue {
+						routed = true
+					}
+					if cmd.SessionID == lane.SessionID {
+						t.Fatal("feedback incorrectly sent to reviewed target")
+					}
+				}
+			}
+			if !routed {
+				t.Fatal("must_fix feedback did not use action-internal native queue")
+			}
+		})
+	}
+}
+
+// C4：真实 MCP 入口通过 PR 时回送附言；空白不送，重放不重复送。
+func TestSubmissionPassReturnsHostNoteOnce(t *testing.T) {
+	for _, note := range []string{"已合入，请清理", "", "  "} {
+		t.Run(fmt.Sprintf("note=%q", note), func(t *testing.T) {
+			a := newTestApp()
+			taskID := seedCodenameTask(t, a, "通过附言")
+			dc := seedOwnedMachine(a, "userA", "m1", "")
+			dc.termDeliverNativeQueueCap = true
+			ctx := context.Background()
+			raw, _ := json.Marshal(map[string]any{"actionId": taskID, "laneKey": "J", "kind": "pr", "payload": map[string]any{"title": "待审 PR", "artifacts": []submissionArtifact{{Kind: "pr", Ref: "https://github.com/lumenlanai/kite/pull/2194"}}}, "idempotencyKey": "pass-note-submit"})
+			out, err := a.agentToolCall(ctx, localSessionAgent("userA", "sMember"), sessiontools.SubmitForReview, raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			row := out.(map[string]any)["submission"].(ActionWorkRecord)
+			collectDaemonFrames(dc)
+			deliveryID := fmt.Sprintf("submission-return:%s:%d", row.ID, row.Version+1)
+			// 原版本重试、已通过版本重试都不得生成另一条送达。
+			for _, version := range []int{row.Version, row.Version, row.Version + 1} {
+				raw, _ = json.Marshal(decideSubmissionArgs{dossierTarget: dossierTarget{ActionID: taskID}, SubmissionID: row.ID, ExpectedVersion: version, Decision: "pass", Note: note, IdempotencyKey: fmt.Sprintf("pass-note-version-%d", version)})
+				wait, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+				_, err = a.agentToolCall(wait, localSessionAgent("userA", "sLead"), sessiontools.DecideSubmission, raw)
+				cancel()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			d, err := a.deliveries.lookup(ctx, "userA", "sMember", deliveryID)
+			if strings.TrimSpace(note) == "" {
+				if err == nil {
+					t.Fatalf("空附言不应送达：%+v", d)
+				}
+			} else if err != nil || d.WhenBusy != "interject" || !strings.Contains(d.Text, note) || !strings.Contains(d.Text, "通过") {
+				t.Fatalf("通过附言未按既有方式送回成员：%+v %v", d, err)
+			}
+			sends := 0
+			for _, f := range collectDaemonFrames(dc) {
+				if f.Type != wire.TypeTermDeliver {
+					continue
+				}
+				var cmd wire.TermDeliver
+				if f.Decode(&cmd) == nil && cmd.DeliveryID == daemonDeliveryID(d) {
+					sends++
+					if cmd.SessionID != "sMember" || !cmd.NativeQueue {
+						t.Fatalf("附言送错成员或方式：%+v", cmd)
+					}
+				}
+			}
+			want := 0
+			if strings.TrimSpace(note) != "" {
+				want = 1
+			}
+			if sends != want {
+				t.Fatalf("通过附言发送 %d 次，预期 %d", sends, want)
+			}
+		})
+	}
+}
+
+func TestHostClosesRosterMemberWithoutExtraConfirmation(t *testing.T) {
+	a := newTestApp()
+	taskID := seedCodenameTask(t, a, "交付收起")
+	dc := seedOwnedMachine(a, "userA", "m1", "")
+	a.declared.note("sMember", sessiontools.StatusDelivered, "report:rf", "已交付并由主持放行")
+	raw, _ := json.Marshal(map[string]any{"sessionId": "sMember", "idempotencyKey": "tidy-reported-member"})
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	out, err := a.agentConfirmSessionControl(ctx, localSessionAgent("userA", "sLead"), sessiontools.Close, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, _ := json.Marshal(out)
+	var preview map[string]any
+	_ = json.Unmarshal(encoded, &preview)
+	if preview["confirmationToken"] != nil {
+		t.Fatalf("roster member required per-member user approval: %s task=%s", encoded, taskID)
+	}
+	var closed bool
+	for _, frame := range collectDaemonFrames(dc) {
+		if frame.Type == wire.TypeSessionKill {
+			closed = true
+		}
+	}
+	if !closed {
+		t.Fatalf("authorized roster close not dispatched: %s", encoded)
+	}
+
+	// 主持直接派出、没登记成员名单的对话（如投产读回用的临时对话）：同样一次就关（用户 2026-11-06）。
+	a.sessions.NoteDispatch("sProbe", sessionDispatch{BySession: "sLead", Goal: "读回", TaskID: taskID, TaskRole: taskRoleMember})
+	seedTUISession(t, a, "m1", "sProbe", "claude-code")
+	raw, _ = json.Marshal(map[string]any{"sessionId": "sProbe", "idempotencyKey": "close-probe"})
+	ctx2, cancel2 := context.WithTimeout(context.Background(), time.Second) // 上一次关闭会等到超时才返回，不能共用
+	defer cancel2()
+	out, err = a.agentConfirmSessionControl(ctx2, localSessionAgent("userA", "sLead"), sessiontools.Close, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, _ = json.Marshal(out)
+	if strings.Contains(string(encoded), "confirmationToken") {
+		t.Fatalf("host-dispatched conversation required user approval to close: %s", encoded)
+	}
+	kills := 0
+	for _, frame := range collectDaemonFrames(dc) {
+		if frame.Type == wire.TypeSessionKill {
+			kills++
+		}
+	}
+	if kills != 1 {
+		t.Fatalf("host close of its own probe dispatched %d kill frames, want exactly 1: %s", kills, encoded)
+	}
+}
+
+// endFailRepo 让指定会话的结束落不了库（模拟持久化故障）。
+type endFailRepo struct {
+	SessionRepo
+	id   string
+	fail atomic.Bool
+}
+
+func (r *endFailRepo) SaveSession(s Session) error {
+	if r.fail.Load() && s.ID == r.id && s.EndedAt != nil {
+		return errors.New("sessions store unavailable")
+	}
+	return r.SessionRepo.SaveSession(s)
+}
+
+// C2：关闭指令送到 daemon 以后，daemon 不回结束（或说登记表里没有它），relay 也会在时限内把对话记成结束并留档。
+func TestCloseSessionSettlesWhenDaemonNeverEnds(t *testing.T) {
+	oldDeadline, oldRetry := closeSettleDeadline, closeSettleRetryEvery
+	t.Cleanup(func() { closeSettleDeadline, closeSettleRetryEvery = oldDeadline, oldRetry })
+	closeSettleDeadline, closeSettleRetryEvery = 50*time.Millisecond, 10*time.Millisecond
+	a := newTestApp()
+	taskID := seedCodenameTask(t, a, "关闭收敛")
+	dc := seedOwnedMachine(a, "userA", "m1", "")
+	repo := &endFailRepo{SessionRepo: a.sessions.repo, id: "sWeb"}
+	a.sessions.repo = repo
+	for _, sid := range []string{"sWeb", "sGone"} {
+		a.sessions.NoteDispatch(sid, sessionDispatch{BySession: "sLead", Goal: "读回", TaskID: taskID, TaskRole: taskRoleMember})
+		seedTUISession(t, a, "m1", sid, "codex")
+	}
+	// 复刻生产那一幕：relay 重启时挂起，daemon 重连报活后复活，之后再关。
+	alive := wire.Hello{HasRunningSessions: true, RunningSessions: []string{"sLead", "sMember", "sWeb", "sGone"}}
+	a.sessions.Suspend("sMember", "relay_restart")
+	a.reconcileDaemonSessions("m1", alive, false, 0)
+	mcpClose := func(sid, key string) (string, error) {
+		raw, _ := json.Marshal(map[string]any{"sessionId": sid, "idempotencyKey": key})
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+		out, err := a.agentConfirmSessionControl(ctx, localSessionAgent("userA", "sLead"), sessiontools.Close, raw)
+		js, _ := json.Marshal(out)
+		return string(js), err
+	}
+	until := func(check func() string) {
+		for end := time.Now().Add(2 * time.Second); ; time.Sleep(5 * time.Millisecond) { // poll-ok: 等定时器收尾
+			failure := check()
+			if failure == "" {
+				return
+			}
+			if time.Now().After(end) {
+				t.Fatal(failure)
+			}
+		}
+	}
+	forced := func(sid string) bool {
+		s, _ := a.sessions.Get(sid)
+		return s.EndedAt != nil && s.Code == wire.SessionEndCloseForced
+	}
+	// ① MCP：daemon 收下关闭、从不回结束。先回 closing + settleBy，到点 relay 记成 close_forced 并留档。
+	if js, err := mcpClose("sMember", "close-member"); err != nil || !strings.Contains(js, `"status":"closing"`) || !strings.Contains(js, `"settleBy"`) {
+		t.Fatalf("8 秒内没结束应回 closing + settleBy: %s %v", js, err)
+	}
+	until(func() string {
+		if !forced("sMember") {
+			return "sMember 应在时限内记成 close_forced"
+		}
+		if done, err := a.sessions.HasSessionDoneInCurrentLifecycle("sMember"); err != nil || !done {
+			return fmt.Sprintf("sMember 已记成 close_forced，留档检查未通过: done=%v err=%v", done, err)
+		}
+		return ""
+	})
+	// ③ 之后 hello 又报它还活着：不复活，补发一次关闭。
+	collectDaemonFrames(dc)
+	a.reconcileDaemonSessions("m1", alive, false, 0)
+	kills := 0
+	for _, f := range collectDaemonFrames(dc) {
+		if f.Type == wire.TypeSessionKill {
+			kills++
+		}
+	}
+	if !forced("sMember") || kills != 1 {
+		t.Fatalf("close_forced 不该被 hello 复活，应补发一次关闭: kills=%d", kills)
+	}
+	// 收尾持久化一直失败：重试 3 次后再调关闭回 close_unconfirmed；恢复后网页再关一次就收敛。
+	repo.fail.Store(true)
+	if js, err := mcpClose("sWeb", "close-web-1"); err != nil || !strings.Contains(js, `"status":"closing"`) {
+		t.Fatalf("第一次关闭应回 closing: %s %v", js, err)
+	}
+	until(func() string {
+		_, failed, _ := a.closeSettleState("sWeb")
+		if !failed {
+			return "持久化失败 3 次后应标成收尾失败"
+		}
+		return ""
+	})
+	if _, err := mcpClose("sWeb", "close-web-2"); err == nil || !strings.HasPrefix(err.Error(), "close_unconfirmed") {
+		t.Fatalf("收尾失败后再关应回 close_unconfirmed: %v", err)
+	}
+	repo.fail.Store(false)
+	a.killSessionAs("userA", nil, "", "", wire.SessionKill{RequestID: "web-close", SessionID: "sWeb"}, "")
+	until(func() string {
+		if !forced("sWeb") {
+			return "网页关闭同样收敛到 close_forced"
+		}
+		return ""
+	})
+
+	// ② daemon 回「登记表里没有」：不等时限，立即记成结束。
+	closeSettleDeadline = time.Hour
+	a.killSessionAs("userA", nil, "", "", wire.SessionKill{RequestID: "web-gone", SessionID: "sGone"}, "")
+	a.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionKillResult, wire.SessionKillResult{
+		RequestID: "web-gone", SessionID: "sGone", Status: wire.SessionKillFailed, Code: wire.SessionKillCodeNotFound,
+	}))
+	if !forced("sGone") {
+		t.Fatal("登记表里没有它就立即结束")
+	}
+}
+
+func TestRulingPayloadValidationAndReturnBody(t *testing.T) {
+	p := submissionPayload{
+		Question:  "这个字段用哪一种写法？",
+		Lanes:     []string{"J3"},
+		Object:    "internal/wire/events.ts:effort",
+		Options:   submissionOptions{{ID: "a", Label: "方案甲"}, {ID: "b", Label: "方案乙"}},
+		Recommend: "a",
+	}
+	if err := validateRulingPayload(p, 2); err != nil {
+		t.Fatalf("合法裁定被拒：%v", err)
+	}
+	if err := validateRulingPayload(p, 1); err == nil {
+		t.Fatal("少于 2 个选项应被拒")
+	}
+	dup := p
+	dup.Options = submissionOptions{{ID: "a", Label: "甲"}, {ID: "a", Label: "乙"}}
+	if err := validateRulingPayload(dup, 2); err == nil {
+		t.Fatal("重复选项 id 应被拒")
+	}
+	body := rulingReturnBody("sb_1", actionSubmission{Choice: "b", Payload: p}, "理由")
+	for _, want := range []string{"主持裁定（sb_1）", "方案乙（b）", "理由"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("回送正文缺 %q：%s", want, body)
+		}
+	}
+	if opt := findSubmissionOption(p.Options, "a"); opt == nil || opt.Label != "方案甲" {
+		t.Fatalf("按 id 找选项失败：%+v", opt)
+	}
+}
+
+func TestRulingReturnFailureNotifiesHostOnce(t *testing.T) {
+	a := newTestApp()
+	id := seedCodenameTask(t, a, "回送通知")
+	task, _ := a.taskOf(id)
+	row := ActionWorkRecord{ID: "sub-ruling", Version: 2}
+	for i := 0; i < 2; i++ {
+		if err := a.noticeRulingReturnFailed(context.Background(), task, row, "s-gone", "session_unavailable"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := a.pendingMemberNotices(context.Background())
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("notices=%+v err=%v", rows, err)
+	}
+	body := memberSessionNoticeText(agenttext.ZH, rows, noticeNames{}).Body
+	if !strings.Contains(body, "裁定没送到提交者") {
+		t.Fatalf("failure hidden: %s", body)
+	}
+	if err := a.collectMemberNotices(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	fresh, _ := a.pendingMemberNotices(context.Background())
+	if len(fresh) != 1 {
+		t.Fatalf("duplicate routed notice: %+v", fresh)
+	}
+}
+
+func TestRulingSubmissionRoundTrip(t *testing.T) {
+	longLabel := strings.Repeat("Long option ", 16)
+	for _, tc := range []struct {
+		name, first, choice, label, decision string
+		options                              any
+	}{
+		{"objects", "fifo", "fifo", "Keep FIFO", "pass", []submissionOption{{ID: "fifo", Label: "Keep FIFO"}, {ID: "interject", Label: "Allow interject"}}},
+		{"strings-id", "1", "2", "Allow interject", "pass", []string{"Keep FIFO", "Allow interject"}},
+		{"strings-label", "1", "Allow interject", "Allow interject", "pass", []string{"Keep FIFO", "Allow interject"}},
+		{"objects-missing-id", "1", "2", "Allow interject", "pass", []submissionOption{{Label: "Keep FIFO"}, {Label: "Allow interject"}}},
+		{"long-label", "fifo", longLabel, longLabel, "pass", []submissionOption{{ID: "fifo", Label: "Keep FIFO"}, {ID: "long", Label: longLabel}}},
+		{"must-fix", "fifo", "", "", "must_fix", []submissionOption{{ID: "fifo", Label: "Keep FIFO"}, {ID: "interject", Label: "Allow interject"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestApp()
+			ctx := t.Context()
+			id := seedCodenameTask(t, a, "裁定全链路")
+			dc := seedOwnedMachine(a, "userA", "m1", "")
+			dc.termDeliverNativeQueueCap = true
+			payload := map[string]any{"question": "Which delivery policy?", "object": "delivery policy", "lanes": []string{"J"}, "rulingOptions": tc.options, "recommend": tc.first}
+			if _, plain := tc.options.([]string); plain {
+				payload["options"] = payload["rulingOptions"]
+				delete(payload, "rulingOptions")
+			}
+			raw, _ := json.Marshal(map[string]any{"actionId": id, "laneKey": "J", "kind": "ruling", "audience": "host", "payload": payload, "idempotencyKey": "ruling-roundtrip"})
+			raw, _, argErr := checkToolArguments(sessiontools.DossierTools(), sessiontools.SubmitForReview, "sMember", raw)
+			if argErr != nil {
+				t.Fatal(argErr)
+			}
+			result, err := a.agentToolCall(ctx, localSessionAgent("userA", "sMember"), sessiontools.SubmitForReview, raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			row := result.(map[string]any)["submission"].(ActionWorkRecord)
+			events, err := a.agentEvents.ListAgentEvents(ctx, "userA", 0, 1000)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, ev := range events {
+				if ev.Kind != sessiontools.EventSubmissionRequested {
+					continue
+				}
+				var detail map[string]any
+				if err := json.Unmarshal(ev.Payload, &detail); err != nil {
+					t.Fatal(err)
+				}
+				if detail["submissionId"] == row.ID && detail["kind"] == "ruling" {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatal("host submission.requested omitted ruling kind")
+			}
+			// The fake daemon reports that the member's terminal is still getting ready.
+			// Wait for its reply without putting a short deadline on the dossier writes.
+			replied := make(chan struct{})
+			go func() {
+				defer close(replied)
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case msg := <-dc.send:
+						var delivery wire.TermDeliver
+						if msg.json.Type == wire.TypeTermDeliver && msg.json.Decode(&delivery) == nil && delivery.SessionID == "sMember" {
+							a.noteSessionDelivered("m1", wire.TermDelivered{SessionID: delivery.SessionID, DeliveryID: delivery.DeliveryID, Outcome: wire.DeliverWaiting, Reason: wire.WaitTerminal})
+							return
+						}
+					}
+				}
+			}()
+			t.Cleanup(func() { <-replied })
+			decide := func(choice, key string, version int) (any, error) {
+				args, _ := json.Marshal(decideSubmissionArgs{dossierTarget: dossierTarget{ActionID: id}, SubmissionID: row.ID, ExpectedVersion: version, Decision: tc.decision, Choice: choice, Note: "Keep one ordered lane", IdempotencyKey: key})
+				args, _, argErr := checkToolArguments(sessiontools.DossierTools(), sessiontools.DecideSubmission, "sLead", args)
+				if argErr != nil {
+					return nil, argErr
+				}
+				return a.agentToolCall(ctx, localSessionAgent("userA", "sLead"), sessiontools.DecideSubmission, args)
+			}
+			secondLabel := "Allow interject"
+			if tc.name == "long-label" {
+				secondLabel = longLabel
+			}
+			if tc.decision == "pass" {
+				for _, invalid := range []struct{ choice, code string }{{"", "ruling_choice_required"}, {"missing", "ruling_choice_invalid"}} {
+					_, err := decide(invalid.choice, "bad-"+invalid.code, row.Version)
+					var detail struct {
+						Options []submissionOption `json:"options"`
+					}
+					if err == nil || err.Error() != invalid.code || json.Unmarshal(toolArgumentDetail(err), &detail) != nil || len(detail.Options) != 2 || detail.Options[0].ID != tc.first || detail.Options[1].Label != secondLabel {
+						t.Fatalf("choice %q: %v %s", invalid.choice, err, toolArgumentDetail(err))
+					}
+				}
+			}
+			out, err := decide(tc.choice, "choose-fifo", row.Version)
+			if err != nil {
+				t.Fatal(err)
+			}
+			view := out.(map[string]any)
+			updated := view["submission"].(ActionWorkRecord)
+			delivery := fmt.Sprintf("submission-return:%s:%d", row.ID, updated.Version)
+			if view["deliveryId"] != delivery || view["memberNotified"] != true {
+				t.Fatalf("ruling was not returned to submitter: %+v", view)
+			}
+			reply, err := a.deliveries.lookup(ctx, "userA", "sMember", delivery)
+			if reply.WhenBusy != "interject" {
+				t.Fatalf("ruling return mode=%+v", reply)
+			}
+			if tc.decision == "must_fix" {
+				if err != nil || reply.Text != "交审被退回，主持意见：Keep one ordered lane" {
+					t.Fatalf("ruling feedback not returned: %+v %v", reply, err)
+				}
+				var returned actionSubmission
+				if json.Unmarshal(updated.Data, &returned) != nil || returned.State != "host_returned" {
+					t.Fatalf("ruling not returned: %s", updated.Data)
+				}
+				return
+			}
+			if err != nil || !strings.Contains(reply.Text, "Which delivery policy?") || !strings.Contains(reply.Text, tc.label) {
+				t.Fatalf("ruling message lost question/choice: %+v %v", reply, err)
+			}
+			if _, err := decide(tc.choice, "replay-fifo", updated.Version); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := decide("missing", "replace-choice", updated.Version); err == nil || err.Error() != "submission_already_decided" {
+				t.Fatalf("decision changed after ruling: %v", err)
+			}
+			events, err = a.agentEvents.ListAgentEvents(ctx, "userA", 0, 1000)
+			if err != nil {
+				t.Fatal(err)
+			}
+			count := 0
+			for _, ev := range events {
+				if ev.Kind == sessiontools.EventSubmissionDecided {
+					var detail map[string]any
+					_ = json.Unmarshal(ev.Payload, &detail)
+					if detail["submissionId"] == row.ID {
+						count++
+					}
+				}
+			}
+			if count != 1 {
+				t.Fatalf("ruling replay emitted %d decisions", count)
+			}
+			rows, err := a.deliveries.list(ctx, "userA", "sMember", false)
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("ruling replay duplicated delivery rows: %+v %v", rows, err)
+			}
+			payload["lanes"] = []string{"missing"}
+			raw, _ = json.Marshal(map[string]any{"actionId": id, "laneKey": "J", "kind": "ruling", "audience": "host", "payload": payload, "idempotencyKey": "ruling-unknown-lane"})
+			if _, err := a.agentToolCall(ctx, localSessionAgent("userA", "sMember"), sessiontools.SubmitForReview, raw); err == nil || err.Error() != "ruling_lane_unknown" {
+				t.Fatalf("unknown ruling lane accepted: %v", err)
+			}
+		})
+	}
+}
+
+func TestMemberWaitingHostRemindsOnce(t *testing.T) {
+	a := newTestApp()
+	seedOwnedMachine(a, "userA", "m1", "")
+	id := seedCodenameTask(t, a, "等待提醒")
+	ctx := context.Background()
+	raw, _ := json.Marshal(map[string]any{"actionId": id, "laneKey": "J", "kind": "report", "payload": map[string]any{"title": "成果", "question": "请主持评审成果"}, "idempotencyKey": "waiting-report"})
+	if _, err := a.submitForReview(ctx, localSessionAgent("userA", "sMember"), raw); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := a.agentEvents.ListAgentEvents(ctx, "userA", 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var since time.Time
+	for _, ev := range rows {
+		if ev.Kind == sessiontools.EventSubmissionRequested {
+			since = ev.CreatedAt
+		}
+	}
+	if since.IsZero() {
+		t.Fatal("submission event missing")
+	}
+	counts := func() (int, int) {
+		t.Helper()
+		events, err := a.agentEvents.ListAgentEvents(ctx, "userA", 0, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, ev := range events {
+			if ev.Kind == sessiontools.EventMemberWaitingHost {
+				n++
+				member, _ := a.sessions.Get(ev.SessionID)
+				if ev.SessionID != "sMember" || a.memberRecipient(member) != "sLead" {
+					t.Fatalf("wrong recipient: %+v", ev)
+				}
+			}
+		}
+		notices, err := a.notify.Store().(notify.LocalCenterStore).List(ctx, "userA", notify.CategorySession, "", 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nn := 0
+		for _, notice := range notices {
+			var payload map[string]any
+			_ = json.Unmarshal(notice.Payload, &payload)
+			if payload["noticeKind"] == "member_waiting_host" {
+				nn++
+			}
+		}
+		return n, nn
+	}
+	waiter := &agentEventWaiter{owner: "userA", session: "sLead", byDefault: true, blocking: true, kick: make(chan struct{}, 1)}
+	a.agentEventWaiters.add(waiter)
+	a.sweepMembersWaitingHost(ctx, since.Add(11*time.Minute))
+	if n, nn := counts(); n != 0 || nn != 0 {
+		t.Fatalf("waiting host: %d/%d", n, nn)
+	}
+	a.agentEventWaiters.remove(waiter)
+	a.sweepMembersWaitingHost(ctx, since.Add(9*time.Minute))
+	if n, nn := counts(); n != 0 || nn != 0 {
+		t.Fatalf("early notice: %d/%d", n, nn)
+	}
+	for _, minutes := range []int{11, 12, 40} {
+		a.sweepMembersWaitingHost(ctx, since.Add(time.Duration(minutes)*time.Minute))
+		if n, nn := counts(); n != 1 || nn != 1 {
+			t.Fatalf("minute %d: %d events / %d notices", minutes, n, nn)
+		}
+	}
+}

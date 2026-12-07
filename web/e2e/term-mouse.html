@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>终端鼠标 · 调试页</title>
+<style>
+  body { margin: 0; font: 14px/1.5 system-ui, sans-serif; display: flex; flex-direction: column; height: 100vh; color: #1f2937; }
+  aside { flex: none; padding: 10px 16px; box-sizing: border-box; border-bottom: 1px solid #d1d5db; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+  aside h1 { font-size: 15px; margin: 0; }
+  .group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .group > span { color: #6b7280; font-size: 13px; }
+  button { padding: 6px 10px; cursor: pointer; border: 1px solid #9ca3af; border-radius: 6px; background: #f9fafb; font: inherit; }
+  button:hover { background: #eef2ff; }
+  button.on { background: #dbeafe; border-color: #3b82f6; }
+  #out { padding: 4px 8px; background: #f3f4f6; border-radius: 6px; font: 12px/1.5 ui-monospace, monospace; }
+  #stage { flex: 1 1 0; min-height: 0; background: #e5e7eb; }
+  iframe { border: 0; width: 100%; height: 100%; background: #fff; display: block; }
+</style></head>
+<body>
+<aside>
+  <h1>终端鼠标</h1>
+  <div class="group"><span>智能体</span>
+    <button data-vendor="claude-code" class="on">Claude Code</button><button data-vendor="codex">codex</button></div>
+  <div class="group"><span>本端状态</span>
+    <button data-scene="owner" class="on">本端掌握尺寸</button>
+    <button data-scene="observer-smaller">观察态 · 远端更小 60×20</button>
+    <button data-scene="observer-larger">观察态 · 远端更大 220×70</button>
+    <button data-scene="multi">主视图 + 画中画</button></div>
+  <div class="group"><button data-act="clear">清零计数</button></div>
+  <div id="out">等页面加载…</div>
+</aside>
+<div id="stage"><iframe id="app" title="会话页"></iframe></div>
+<script type="module">
+// 开发用夹具：只在 pnpm dev 下可用。把真实的会话页（真 TerminalView + 真 xterm 6）放进同源 iframe，
+// 喂两家 CLI 启动时实录的鼠标开关，在 kite.sendTermInput / sendTermResize 处截下离开网页终端组件的每一段字节。
+// 人可以直接在 iframe 里点、滚、拖，右上的计数实时更新；e2e/term-mouse.mjs 通过 window.termMouse 驱动同一套。
+if (!import.meta.env.DEV) throw new Error('Development fixture only')
+const q = new URLSearchParams(location.search)
+try { localStorage.setItem('kite.lang', 'zh'); localStorage.setItem('kite.onboarded', '1') } catch { /* 无存储也能看 */ }
+const frame = document.getElementById('app')
+const out = document.getElementById('out')
+let vendor = ['claude-code', 'codex'].includes(q.get('vendor')) ? q.get('vendor') : 'claude-code'
+let scene = 'owner'
+let win = null
+let sid = ''
+let pipSid = ''
+const rec = { sent: [], resize: [] }
+
+// 两家 CLI 启动时实际发出的鼠标相关模式（claude 2.1.312 / codex 0.164.0 本机实录）
+const MODES = {
+  'claude-code': '\x1b[?1049h\x1b[?1004h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h',
+  codex: '\x1b[?1049h\x1b[?1004h\x1b[?1007l\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h',
+}
+const SGR = /\x1b\[<(\d+);(\d+);(\d+)([Mm])/g
+const decode = (sent) => sent.flatMap((s) => [...s.d.matchAll(SGR)].map((m) => ({ sid: s.sid, b: +m[1], x: +m[2], y: +m[3], up: m[4] === 'm' })))
+const summarize = (reports) => ({
+  press: reports.filter((r) => !r.up && r.b < 32).length,
+  release: reports.filter((r) => r.up).length,
+  motion: reports.filter((r) => !r.up && r.b >= 32 && r.b < 64).length,
+  wheel: reports.filter((r) => r.b >= 64).length,
+})
+const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+const snapshotBody = () => MODES[vendor] + '\x1b[2J\x1b[H' + Array.from({ length: 20 }, (_, i) => `line ${String(i + 1).padStart(2, '0')} ` + 'abcdefghij'.repeat(5)).join('\r\n')
+const feed = (id, cols, rows) =>
+  win.__KITE_MOCK__.session.applyEvent({ type: 'term.snapshot.response', payload: { sessionId: id, dataB64: btoa(snapshotBody()), lastSeq: 1, cols, rows } })
+
+async function load() {
+  rec.sent.length = 0
+  rec.resize.length = 0
+  out.textContent = '等页面加载…'
+  frame.src = '/actions?mock=1'
+  await new Promise((r) => frame.addEventListener('load', r, { once: true }))
+  win = frame.contentWindow
+  for (let i = 0; i < 100 && !win.__KITE_MOCK__; i++) await wait(200)
+  const style = win.document.createElement('style')
+  style.textContent = '[data-testid=attach-request-cards],[data-testid=debug-ask-host],.toast-host,.tut-backdrop{display:none!important}'
+  win.document.head.appendChild(style)
+  sid = vendor === 'codex' ? 's_mouse_codex' : 's_mouse_claude'
+  pipSid = 's_mouse_pip'
+  const action = `tk_mock_${sid.slice(2)}`
+  const now = new Date().toISOString()
+  const m = win.__KITE_MOCK__
+  m.fleet.upsertSession({ id: sid, machineId: 'PC-A', agent: vendor === 'codex' ? 'codex' : 'claude', vendor, workspace: '/home/me/work/myrepo', tui: true, title: '鼠标探针', running: true,
+    action: { id: action, kind: 'light', role: 'main' }, task: { id: action, title: '鼠标探针', role: 'main' }, startedAt: now, updatedAt: now })
+  m.session.running[sid] = true
+  const item = `[data-testid="ac-task-task:${action}"] .ac-item`
+  for (let i = 0; i < 40 && !win.document.querySelector(item); i++) await wait(200)
+  win.document.querySelector(item).click()
+  for (let i = 0; i < 40 && !win.document.querySelector('.term-host .xterm-screen'); i++) await wait(200)
+  const { kite } = await win.eval("import('/src/api/ws.ts')")
+  kite.sendTermInput = (id, d) => { rec.sent.push({ sid: id, d }); return true }
+  kite.sendTermResize = (id, cols, rows, transient) => { rec.resize.push({ sid: id, cols, rows, transient: transient === true }); return true }
+  feed(sid, 80, 24) // 出生尺寸 80×24；本端到场后认领并 fit 到容器
+  await wait(2500)
+  scene = 'owner'
+}
+
+async function setScene(next) {
+  scene = next
+  if (next === 'observer-smaller') win.__KITE_MOCK__.session.applyTermSize({ sessionId: sid, cols: 60, rows: 20 })
+  else if (next === 'observer-larger') win.__KITE_MOCK__.session.applyTermSize({ sessionId: sid, cols: 220, rows: 70 })
+  else if (next === 'multi') {
+    // 画中画里是另一台电脑上被观察的会话（passive 只读镜像）。
+    const now = new Date().toISOString()
+    const m = win.__KITE_MOCK__
+    m.fleet.upsertSession({ id: pipSid, machineId: 'PC-B', agent: 'claude', vendor: 'claude-code', workspace: '/home/me/work/other', tui: true, title: '被观察会话', running: true, startedAt: now, updatedAt: now })
+    m.session.running[pipSid] = true
+    const { useAttachStore } = await win.eval("import('/src/stores/attach.ts')")
+    useAttachStore().active = [{ id: 'att_mouse', targetMachine: 'PC-B', mode: 'observe', kind: 'agent', grant: false, mirrorSessionId: pipSid, inputOwner: 'agent', createdAt: now }]
+    await wait(600)
+    feed(pipSid, 80, 24)
+  }
+  await wait(700)
+  report()
+}
+
+// 页面坐标（顶层窗口）：iframe 自己的偏移加上框内元素的矩形。
+// 主视图的终端：画中画里也有一个 .term-host（只读镜像），不能把它当成主视图。
+const mainHost = () => [...win.document.querySelectorAll('.term-host')].find((h) => !h.closest('[data-testid=attach-pip]'))
+function rectOf(sel) {
+  const el = sel === 'screen' ? mainHost()?.querySelector('.xterm-screen') : win.document.querySelector(sel)
+  if (!el) return null
+  const r = el.getBoundingClientRect()
+  const f = frame.getBoundingClientRect()
+  return { left: r.left + f.left, top: r.top + f.top, width: r.width, height: r.height }
+}
+function geom() {
+  const d = win.document
+  const stage = mainHost()?.querySelector('.term-stage') || d.querySelector('.term-stage')
+  return {
+    screen: rectOf('screen'),
+    pipSwap: rectOf('[data-testid=pip-swap]'),
+    mouseEvents: !!mainHost()?.querySelector('.xterm')?.classList.contains('enable-mouse-events'),
+    followHint: !!d.querySelector('[data-testid=term-follow-hint]'),
+    claimBtn: !!d.querySelector('[data-testid=term-follow-claim]'),
+    pipCount: d.querySelectorAll('[data-testid=attach-pip]').length,
+    frameOffset: { left: frame.getBoundingClientRect().left, top: frame.getBoundingClientRect().top },
+    stageTransform: stage ? win.getComputedStyle(stage).transform : null,
+  }
+}
+function report() {
+  const rs = decode(rec.sent)
+  const s = summarize(rs)
+  const last = rs[rs.length - 1]
+  out.textContent = `${vendor} · ${scene} · 鼠标上报 ${rs.length} 条（按下 ${s.press} · 松开 ${s.release} · 滚轮 ${s.wheel} · 移动 ${s.motion}）` +
+    ` · 最近一条 ${last ? `${last.x};${last.y}` : '无'} · 尺寸上报 ${rec.resize.filter((r) => !r.transient).length} 次 · ${geom().followHint ? '角标：跟随远端尺寸' : '角标：无'}`
+}
+
+window.termMouse = {
+  ready: false,
+  data: () => ({ sent: rec.sent.slice(), resize: rec.resize.slice(), mouse: decode(rec.sent), sid, pipSid }),
+  reset: () => { rec.sent.length = 0; rec.resize.length = 0 },
+  geom,
+  load: async (v) => { vendor = v; await load() },
+  scene: setScene,
+}
+
+document.querySelector('aside').addEventListener('click', async (e) => {
+  const b = e.target.closest('button')
+  if (!b) return
+  if (b.dataset.vendor) {
+    vendor = b.dataset.vendor
+    for (const x of document.querySelectorAll('[data-vendor]')) x.classList.toggle('on', x === b)
+    await load()
+    report()
+  } else if (b.dataset.scene) {
+    // 每次从头来：状态是叠加不回去的（接管后就回不到观察态），所以先重载再设。
+    await load()
+    for (const x of document.querySelectorAll('[data-scene]')) x.classList.toggle('on', x === b)
+    await setScene(b.dataset.scene)
+  } else if (b.dataset.act === 'clear') {
+    window.termMouse.reset()
+    report()
+  }
+})
+setInterval(() => { if (win) report() }, 500)
+await load()
+window.termMouse.ready = true
+report()
+</script></body></html>

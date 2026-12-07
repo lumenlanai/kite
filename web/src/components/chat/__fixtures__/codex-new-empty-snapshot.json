@@ -1,0 +1,20 @@
+{
+  "sessionId": "codex-new-empty",
+  "epoch": "empty-conversation-fixture",
+  "rev": 0,
+  "lastSeq": 0,
+  "support": {
+    "vendor": "codex",
+    "version": "",
+    "supported": true,
+    "features": [
+      "conv.nav.v1",
+      "conv.slash.v1"
+    ],
+    "slashCommands": [
+      "plan"
+    ]
+  },
+  "items": [],
+  "compacting": null
+}

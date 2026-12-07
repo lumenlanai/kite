@@ -1,0 +1,8 @@
+{
+  "gate": "G-OS3",
+  "keys": [
+    "web/.env.example::eco-name::lumenlan",
+    "web/.env.example::eco-name::lumenlan#2",
+    "web/.env.example::eco-name::lumenlan#3"
+  ]
+}

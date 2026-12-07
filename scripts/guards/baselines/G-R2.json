@@ -1,0 +1,18 @@
+{
+  "gate": "G-R2",
+  "keys": [
+    "web/src/api/mockNotifyCenter.ts::/fleet",
+    "web/src/api/mockNotifyCenter.ts::/fleet#2",
+    "web/src/api/mockNotifyCenter.ts::/fleet#3",
+    "web/src/api/mockNotifyCenter.ts::/fleet#4",
+    "web/src/api/mockNotifyCenter.ts::/fleet#5",
+    "web/src/components/Topbar.vue::/audit",
+    "web/src/components/Topbar.vue::/authz",
+    "web/src/router/index.ts::/machines",
+    "web/src/router/routeRegistry.ts::/delegations",
+    "web/src/shell/bridgeAdapter.ts::/machines",
+    "web/src/shell/bridgeAdapter.ts::/machines#2",
+    "web/src/shell/bridgeAdapter.ts::/machines#3",
+    "web/src/shell/bridgeAdapter.ts::/machines#4"
+  ]
+}

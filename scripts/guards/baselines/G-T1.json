@@ -1,0 +1,9 @@
+{
+  "gate": "G-T1",
+  "keys": [
+    "unregistered::web/src/api/notifyNative.ts",
+    "unregistered::web/src/api/ws.ts",
+    "unregistered::web/src/stores/session.ts",
+    "unregistered::wire/remote_shell.go"
+  ]
+}

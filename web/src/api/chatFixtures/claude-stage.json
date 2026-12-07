@@ -1,0 +1,241 @@
+{
+ "scene": "claude-stage",
+ "source": "claude/stage.jsonl",
+ "support": {
+  "vendor": "claude-code",
+  "version": "",
+  "supported": true
+ },
+ "items": [
+  {
+   "id": "s1:turn:16321a3d-1d56-4d60-8302-b673dfdf0d8d",
+   "seq": 1,
+   "kind": "turn",
+   "at": 1792650768011,
+   "state": "done",
+   "startedAt": 1792650768011,
+   "endedAt": 1792650775298,
+   "durationMs": 7303,
+   "model": "claude-haiku-5-5",
+   "effort": "low"
+  },
+  {
+   "id": "s1:16321a3d-1d56-4d60-8302-b673dfdf0d8d",
+   "seq": 2,
+   "kind": "user",
+   "turn": "s1:turn:16321a3d-1d56-4d60-8302-b673dfdf0d8d",
+   "at": 1792650768011,
+   "text": "Use the Bash tool to run exactly: sleep 25 && echo slept . When it finishes, reply with exactly the word ONE and nothing else.",
+   "source": "terminal"
+  },
+  {
+   "id": "s1:toolu_db88c0dcb191d28aa5d65647",
+   "seq": 3,
+   "kind": "action",
+   "turn": "s1:turn:16321a3d-1d56-4d60-8302-b673dfdf0d8d",
+   "at": 1792650770627,
+   "state": "failed",
+   "startedAt": 1792650770627,
+   "endedAt": 1792650770642,
+   "actionKind": "command",
+   "tool": "Bash",
+   "summary": {
+    "command": "sleep 25 && echo slept",
+    "desc": "Sleep 25 seconds then echo slept"
+   },
+   "result": {
+    "preview": "<tool_use_error>Blocked: sleep 25 followed by: echo slept. To wait for a condition, use Monitor with an until-loop (e.g. `until <check>; do sleep 2; done`). To wait for a command you started, use run_in_background: true. Do not chain shorter sleeps to work around this block.</tool_use_error>",
+    "bytes": 292,
+    "isError": true
+   }
+  },
+  {
+   "id": "s1:24e75df3-cacd-41f0-bcf3-61b8fd65efb1#0",
+   "seq": 4,
+   "kind": "thinking",
+   "turn": "s1:turn:16321a3d-1d56-4d60-8302-b673dfdf0d8d",
+   "at": 1792650773023,
+   "hidden": true
+  },
+  {
+   "id": "s1:9af8d877-2f31-466b-8aeb-d889e564f4e5#0",
+   "seq": 5,
+   "kind": "text",
+   "turn": "s1:turn:16321a3d-1d56-4d60-8302-b673dfdf0d8d",
+   "at": 1792650773347,
+   "text": "The harness blocked the foreground `sleep`. It suggests `run_in_background` for waiting on a command, so I'll run the same command that way."
+  },
+  {
+   "id": "s1:toolu_7be552d73070abcfa47d601a",
+   "seq": 6,
+   "kind": "action",
+   "turn": "s1:turn:16321a3d-1d56-4d60-8302-b673dfdf0d8d",
+   "at": 1792650773507,
+   "state": "done",
+   "startedAt": 1792650773507,
+   "endedAt": 1792650773632,
+   "actionKind": "command",
+   "tool": "Bash",
+   "summary": {
+    "command": "sleep 25 && echo slept",
+    "desc": "Sleep 25 seconds then echo slept"
+   },
+   "result": {
+    "preview": "Command running in background with ID: bn2yejfws. Output is being written to: /tmp/claude-1000/-home-demo-notes/92452671-ea0a-6413-5ceb-d916a016ff19/tasks/bn2yejfws.output. You will be notified when it completes — do not poll that file or sleep while waiting. Read the file only if the user asks for progress, or if you need a line it prints before you can go on, such as a server's ready line or port.",
+    "bytes": 452
+   }
+  },
+  {
+   "id": "s1:80d952a6-8d63-4bbd-a73a-7d57baa6b1ab#0",
+   "seq": 7,
+   "kind": "text",
+   "turn": "s1:turn:16321a3d-1d56-4d60-8302-b673dfdf0d8d",
+   "at": 1792650775261,
+   "text": "还没完成。后台的 `sleep 25 && echo slept` 结束后我会收到通知，届时再给你最终结果。"
+  },
+  {
+   "id": "s1:turn:b5c53de9-269a-44c4-832b-d25469b0da16",
+   "seq": 8,
+   "kind": "turn",
+   "at": 1792650775993,
+   "state": "done",
+   "startedAt": 1792650775993,
+   "endedAt": 1792650777510,
+   "durationMs": 1536,
+   "model": "claude-haiku-5-5",
+   "effort": "low"
+  },
+  {
+   "id": "s1:b5c53de9-269a-44c4-832b-d25469b0da16",
+   "seq": 9,
+   "kind": "user",
+   "turn": "s1:turn:b5c53de9-269a-44c4-832b-d25469b0da16",
+   "at": 1792650775993,
+   "text": "Also reply with exactly the word TWO.",
+   "source": "terminal"
+  },
+  {
+   "id": "s1:732dc86e-c81b-4456-b24b-fbdb0894792b#0",
+   "seq": 10,
+   "kind": "thinking",
+   "turn": "s1:turn:b5c53de9-269a-44c4-832b-d25469b0da16",
+   "at": 1792650777471,
+   "hidden": true
+  },
+  {
+   "id": "s1:d7ab721c-7de2-49a9-99ea-888d4fdd47cc#0",
+   "seq": 11,
+   "kind": "text",
+   "turn": "s1:turn:b5c53de9-269a-44c4-832b-d25469b0da16",
+   "at": 1792650777474,
+   "text": "TWO"
+  },
+  {
+   "id": "s1:turn:704f6407-b1a2-42d0-b72f-4bbc1cc7b7b1",
+   "seq": 12,
+   "kind": "turn",
+   "at": 1792650798668,
+   "state": "done",
+   "startedAt": 1792650798668,
+   "endedAt": 1792650799986,
+   "durationMs": 1324,
+   "model": "claude-haiku-5-5",
+   "effort": "low"
+  },
+  {
+   "id": "s1:ab08178a-3b0c-4f2a-80f0-fa5d75ae88be#0",
+   "seq": 13,
+   "kind": "text",
+   "turn": "s1:turn:704f6407-b1a2-42d0-b72f-4bbc1cc7b7b1",
+   "at": 1792650799947,
+   "text": "ONE"
+  },
+  {
+   "id": "s1:turn:5a8fe177-e790-4fa1-99da-d8574fab158f",
+   "seq": 14,
+   "kind": "turn",
+   "at": 1792650834014,
+   "state": "done",
+   "startedAt": 1792650834014,
+   "endedAt": 1792650835384,
+   "durationMs": 1372,
+   "model": "claude-haiku-5-5",
+   "effort": "low"
+  },
+  {
+   "id": "s1:5a8fe177-e790-4fa1-99da-d8574fab158f",
+   "seq": 15,
+   "kind": "user",
+   "turn": "s1:turn:5a8fe177-e790-4fa1-99da-d8574fab158f",
+   "at": 1792650834014,
+   "text": "Reply with exactly the word THREE.",
+   "source": "terminal"
+  },
+  {
+   "id": "s1:53c1c76b-6861-4d5a-b1da-4e90d73d5944#0",
+   "seq": 16,
+   "kind": "text",
+   "turn": "s1:turn:5a8fe177-e790-4fa1-99da-d8574fab158f",
+   "at": 1792650835343,
+   "text": "THREE"
+  },
+  {
+   "id": "s1:turn:e1089f37-7e4b-4263-91af-c3cd36302cb0",
+   "seq": 17,
+   "kind": "turn",
+   "at": 1792650835402,
+   "state": "done",
+   "startedAt": 1792650835402,
+   "endedAt": 1792650836692,
+   "durationMs": 1300,
+   "model": "claude-haiku-5-5",
+   "effort": "low"
+  },
+  {
+   "id": "s1:e1089f37-7e4b-4263-91af-c3cd36302cb0",
+   "seq": 18,
+   "kind": "user",
+   "turn": "s1:turn:e1089f37-7e4b-4263-91af-c3cd36302cb0",
+   "at": 1792650835402,
+   "text": "Reply with exactly the word FOUR.",
+   "source": "terminal"
+  },
+  {
+   "id": "s1:9144f373-21c2-47de-9a07-e63277cc26f9#0",
+   "seq": 19,
+   "kind": "text",
+   "turn": "s1:turn:e1089f37-7e4b-4263-91af-c3cd36302cb0",
+   "at": 1792650836657,
+   "text": "FOUR"
+  },
+  {
+   "id": "s1:turn:3a4a8d32-4783-448c-ae43-3580713623b7",
+   "seq": 20,
+   "kind": "turn",
+   "at": 1792650878934,
+   "state": "done",
+   "startedAt": 1792650878934,
+   "endedAt": 1792650880355,
+   "durationMs": 1424,
+   "model": "claude-haiku-5-5",
+   "effort": "low"
+  },
+  {
+   "id": "s1:3a4a8d32-4783-448c-ae43-3580713623b7",
+   "seq": 21,
+   "kind": "user",
+   "turn": "s1:turn:3a4a8d32-4783-448c-ae43-3580713623b7",
+   "at": 1792650878934,
+   "text": "First line: reply with the word FIVE.\n\nSecond line: then also reply with the word SIX.",
+   "source": "terminal"
+  },
+  {
+   "id": "s1:bfa8c79d-b472-49c8-ae75-81e92d65b1a5#0",
+   "seq": 22,
+   "kind": "text",
+   "turn": "s1:turn:3a4a8d32-4783-448c-ae43-3580713623b7",
+   "at": 1792650880325,
+   "text": "FIVE\nSIX"
+  }
+ ]
+}

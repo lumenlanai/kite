@@ -1,0 +1,4 @@
+^go\.(mod|sum)$
+^(cmd|contracts|daemon|ext|internal|journey|kit|lib|mcptools|notify|relay|wire)/
+^\.github/workflows/(ci|release)\.yml$
+^scripts/ci_windows_build_paths\.txt$

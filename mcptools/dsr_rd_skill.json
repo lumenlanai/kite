@@ -1,0 +1,5 @@
+{
+  "id": "deepseek_readiness",
+  "title": "派 DeepSeek 前检查",
+  "body": "派 DeepSeek 前先用 kite_check_agent_readiness 检查目标电脑。ready 为 false 时不要派发；根据返回的余额确定并行数量，余额不足时暂停派发，请用户补足可用额度后再试。缺项码 key_sync_pending、key_not_allowed 要请用户去{{eco.rt.name.keytail}}处理，不要换模型或换电脑重试。缺项码 runtime_guard_unavailable 表示这台电脑暂时不能使用保存的密钥（系统时间不准或本机的密钥保护不可用），请用户校准这台电脑的系统时间或重启这台电脑上的云鸢后再检查；它不是密钥保管应用的设置问题，不要让用户去改密钥保管应用。"
+}

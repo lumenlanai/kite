@@ -1,0 +1,91 @@
+name: keep-evidence
+description: Record evidence checksums and small text files in the job log.
+inputs:
+  name:
+    description: 日志中的证据名称
+    required: true
+  path:
+    description: 文件或目录，可多行，支持 * 与 ** 通配
+    required: true
+  if-no-files-found:
+    description: warn（默认）/ error / ignore
+    required: false
+    default: warn
+runs:
+  using: composite
+  steps:
+    - name: Log evidence
+      shell: bash
+      env:
+        KE_NAME: ${{ inputs.name }}
+        KE_PATHS: ${{ inputs.path }}
+        KE_IF_NONE: ${{ inputs.if-no-files-found }}
+        KE_RUNNER: ${{ runner.name }}
+      run: |
+        set -euo pipefail
+        shopt -s globstar nullglob dotglob
+        case "$KE_IF_NONE" in warn|error|ignore) ;; *) echo "::error::if-no-files-found 只能是 warn / error / ignore：$KE_IF_NONE"; exit 1 ;; esac
+        case "$KE_NAME" in ''|*/*|.|..) echo "::error::name 不能为空或含 /：$KE_NAME"; exit 1 ;; esac
+        matched=()
+        while IFS= read -r line || [[ -n "$line" ]]; do
+          pat="${line#"${line%%[![:space:]]*}"}"; pat="${pat%"${pat##*[![:space:]]}"}"
+          [[ -z "$pat" ]] && continue
+          if [[ "$pat" == '!'* ]]; then echo "::error::keep-evidence 不支持排除写法：$pat"; exit 1; fi
+          [[ "$pat" == /* ]] || pat="$PWD/$pat"
+          for p in $pat; do [[ -e "$p" ]] && matched+=("${p%/}"); done
+        done <<< "$KE_PATHS"
+
+        if [[ ${#matched[@]} -eq 0 ]]; then
+          case "$KE_IF_NONE" in
+            warn) echo "::warning::没有找到要留存的文件（$KE_NAME）" ;;
+            error) echo "::error::没有找到要留存的文件（$KE_NAME）"; exit 1 ;;
+          esac
+          exit 0
+        fi
+
+        # 以所有命中路径的公共上级为根保留目录结构（目录本身算根，文件取所在目录）。
+        root=""
+        for p in "${matched[@]}"; do
+          d="$p"; [[ -d "$p" ]] || d="$(dirname "$p")"
+          if [[ -z "$root" ]]; then root="$d"; continue; fi
+          while [[ "$root" != / && "$d" != "$root" && "$d" != "$root/"* ]]; do root="$(dirname "$root")"; done
+        done
+        prefix="${root%/}/"
+        cd "$root"
+        files=()
+        while IFS= read -r -d '' rel; do
+          files+=("$rel")
+        done < <(
+          for p in "${matched[@]}"; do
+            if [[ -d "$p" ]]; then
+              find "$p" -type f -print0
+            else
+              printf '%s\0' "$p"
+            fi
+          done | sort -zu
+        )
+
+        echo "evidence: $KE_NAME"
+        echo "runner: $KE_RUNNER"
+        # 文件内容里可能带 :: 开头的行，打印期间停用工作流命令。
+        token="keep-evidence-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+        echo "::group::evidence checksums"
+        echo "::stop-commands::$token"
+        for p in "${files[@]}"; do
+          sha256sum -- "${p#"$prefix"}"
+        done
+        echo "::$token::"
+        echo "::endgroup::"
+
+        for p in "${files[@]}"; do
+          rel="${p#"$prefix"}"
+          size="$(stat -c %s -- "$rel")"
+          if [[ "$size" -le 262144 ]] && { [[ "$size" -eq 0 ]] || grep -Iq . -- "$rel"; }; then
+            echo "::group::evidence $rel"
+            echo "::stop-commands::$token"
+            cat -- "$rel"
+            echo
+            echo "::$token::"
+            echo "::endgroup::"
+          fi
+        done

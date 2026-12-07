@@ -1,0 +1,12 @@
+{
+  "machine": "macOS",
+  "cli": "2.0.32",
+  "source": "/Users/userwsw/worktree/kite-XKG/artifacts/oc-a-tui/terminal.ansi",
+  "sourceSha256": "733bda7fa4083b37f2f0b7432e1644389fcb44d1270522ff7da64e334bfbf002",
+  "rawCharRange": [
+    1268233,
+    1271348
+  ],
+  "sha256": "ed113eeb3261affaa15fcd02865dd25c63a7dfccdf2b66cf2b94d5d1067df3ce",
+  "note": "Contiguous native ANSI slice of the complete question pane, unchanged; no prompt/option synthesis."
+}

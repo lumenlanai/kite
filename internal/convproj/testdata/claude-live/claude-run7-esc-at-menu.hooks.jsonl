@@ -1,0 +1,3 @@
+{"t": 1792811316179, "cmd_sha8": "5c5a67ab", "tag": "pre", "event": "PreToolUse", "tool": "Bash", "tool_use_id": "toolu_01Y9ktwetacgeEdnv1cwopcX", "agent_id": null, "agent_type": null, "keys": ["cwd", "effort", "hook_event_name", "permission_mode", "prompt_id", "scratchpad_dir", "session_id", "tool_input", "tool_name", "tool_use_id", "transcript_path"]}
+{"t": 1792811316233, "cmd_sha8": "5c5a67ab", "tag": "perm", "event": "PermissionRequest", "tool": "Bash", "tool_use_id": null, "agent_id": null, "agent_type": null, "keys": ["cwd", "effort", "hook_event_name", "permission_mode", "permission_suggestions", "prompt_id", "scratchpad_dir", "session_id", "tool_input", "tool_name", "transcript_path"]}
+{"t": 1792811318330, "tag": "keys-sent"}

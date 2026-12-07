@@ -1,0 +1,307 @@
+package convproj
+
+import (
+	"reflect"
+	"sort"
+
+	"github.com/lumenlanai/kite/wire"
+)
+
+// 快照一次最多给多少条；请求里的 Limit 超过也按这个封顶。
+const (
+	DefaultSnapshotItems = 300
+	MaxSnapshotItems     = 1000
+)
+
+// store 是当前链上的条目：按原生 id 去重，seq 只在「新原生 id」时分配并且单调不回退。
+// 所有方法都在 Projection 的锁里调用。
+type store struct {
+	sessionID string
+	epoch     string
+	rev       int64
+	lastSeq   int64
+	items     map[string]*wire.ConvItem
+	order     []*wire.ConvItem // 按 seq 升序，只含没被撤回的
+	patches   map[string][]string
+	muted     bool
+
+	// itemRev：每个条目最后一次变化的帧号（flushLocked 发帧时记）。增量请求按「自某个 rev 以来变过的条目」取，
+	// 而不是按 seq——旧条目会被原地更新（动作结果晚到、提问卡收卡、送达状态），按 seq 取不到这些变化。
+	itemRev map[string]int64
+	// retired 是有界墓碑：被撤回的编号与撤回时的帧号；超出上限时丢最旧的并把墓碑下限抬到它的 rev，
+	// 下限之下的增量请求只能回整窗。
+	retired     []retireTomb
+	retireFloor int64
+
+	// 一次加锁期间被碰过的条目：按第一次碰到的顺序记下，Projection.flushLocked 收尾时只按最终态各发一帧
+	// （块内同一条目的多次变化不闪动），rev 也在那时才加——快照的 rev 与已发出的帧始终对得上。
+	touched     []string
+	touchedPrev map[string]bool // 第一次被碰到时条目是否已经存在
+}
+
+func newStore(sessionID, epoch string) *store {
+	return &store{sessionID: sessionID, epoch: epoch, items: map[string]*wire.ConvItem{}, patches: map[string][]string{}, itemRev: map[string]int64{}}
+}
+
+// maxRetiredTombstones 是墓碑上限：2000 个提回撤的编号足够覆盖一次网页会话的翻页跨度。
+const maxRetiredTombstones = 2000
+
+type retireTomb struct {
+	id  string
+	rev int64
+}
+
+// noteEmit 记下这一帧动了哪些条目（flushLocked 在 rev 定下来之后调）。
+func (s *store) noteEmit(d wire.ConvDelta) {
+	switch d.Op {
+	case wire.ConvOpUpsert:
+		if d.Item != nil {
+			s.itemRev[d.Item.ID] = s.rev
+		}
+	case wire.ConvOpRetract:
+		s.itemRev[d.ID] = s.rev
+		s.retired = append(s.retired, retireTomb{id: d.ID, rev: s.rev})
+		if len(s.retired) > maxRetiredTombstones {
+			s.retireFloor = s.retired[0].rev
+			s.retired = append([]retireTomb{}, s.retired[1:]...)
+		}
+	}
+}
+
+func (s *store) get(id string) *wire.ConvItem { return s.items[id] }
+
+// touch 记下一条被碰过的条目（必须在改动之前调，才知道它原来在不在）。
+func (s *store) touch(id string) {
+	if _, ok := s.touchedPrev[id]; ok {
+		return
+	}
+	if s.touchedPrev == nil {
+		s.touchedPrev = map[string]bool{}
+	}
+	s.touchedPrev[id] = s.items[id] != nil
+	s.touched = append(s.touched, id)
+}
+
+// pendingOp 是收尾时要发的一帧：条目最终还在 = upsert，原来在而现在没了 = retract。
+type pendingOp struct {
+	id     string
+	item   *wire.ConvItem // upsert 时是最终态的拷贝
+	retire bool
+}
+
+// takePending 取走本次加锁期间的变化（不加 rev，rev 由 flushLocked 按帧加）。
+func (s *store) takePending() []pendingOp {
+	var ops []pendingOp
+	for _, id := range s.touched {
+		cur := s.items[id]
+		switch {
+		case cur != nil:
+			c := *cur
+			ops = append(ops, pendingOp{id: id, item: &c})
+		case s.touchedPrev[id]:
+			ops = append(ops, pendingOp{id: id, retire: true})
+		}
+	}
+	s.touched, s.touchedPrev = nil, nil
+	return ops
+}
+
+// put 写入一条条目（新 id 分配 seq；已有 id 保留原 seq 整条替换）。内容没变就什么也不发，
+// 返回是否真的变了。
+func (s *store) put(it wire.ConvItem) bool {
+	cur := s.items[it.ID]
+	if cur != nil {
+		it.Seq = cur.Seq
+		if reflect.DeepEqual(*cur, it) {
+			return false
+		}
+		s.touch(it.ID)
+		*cur = it
+		return true
+	}
+	s.touch(it.ID)
+	s.lastSeq++
+	it.Seq = s.lastSeq
+	p := new(wire.ConvItem)
+	*p = it
+	s.items[it.ID] = p
+	s.order = append(s.order, p)
+	return true
+}
+
+func (s *store) retract(id string) bool {
+	cur := s.items[id]
+	if cur == nil {
+		return false
+	}
+	s.touch(id)
+	delete(s.items, id)
+	delete(s.patches, id)
+	i := sort.Search(len(s.order), func(i int) bool { return s.order[i].Seq >= cur.Seq })
+	if i < len(s.order) && s.order[i] == cur {
+		s.order = append(s.order[:i], s.order[i+1:]...)
+	}
+	return true
+}
+
+// SnapshotBudgetBytes 是一份快照里条目内容的字节预算（估算）：一帧不能大到被中继拒收，
+// 取不完的部分靠 OlderSeq（往上翻）或 More（往后取）继续拿。单个条目再大也至少放一条。
+const SnapshotBudgetBytes = 1 << 20
+
+// itemWeight 估算一个条目放进帧里的字节数（文本类字段之和加固定开销）。
+func itemWeight(it *wire.ConvItem) int {
+	n := 512 + len(it.Text) + len(it.Prompt) + len(it.Detail) + len(it.Answer)
+	if child := it.Subtask; child != nil {
+		n += 256 + len(child.Title) + len(child.Role) + len(child.Result) + len(child.Failure)
+		for _, step := range child.Recent {
+			n += len(step.Kind) + len(step.Label) + 32
+		}
+	}
+	if it.Summary != nil {
+		n += len(it.Summary.Command) + len(it.Summary.Desc) + len(it.Summary.Path) + len(it.Summary.Pattern) + len(it.Summary.URL)
+	}
+	if it.Result != nil {
+		n += len(it.Result.Preview)
+	}
+	if it.Shell != nil {
+		n += len(it.Shell.Command) + len(it.Shell.Stdout) + len(it.Shell.Stderr)
+	}
+	for _, o := range it.Options {
+		n += len(o.Label) + len(o.Hint) + 32
+	}
+	for _, q := range it.Questions {
+		n += len(q.Header) + len(q.Text) + 64
+		for _, o := range q.Options {
+			n += len(o.Label) + len(o.Hint) + 32
+		}
+		if q.Answer != nil {
+			n += len(q.Answer.Text) + len(q.Answer.Raw) + 32
+		}
+	}
+	return n
+}
+
+// window 按请求取一段条目（见 wire.ConvSnapshotRequest 的三种取法），条数与字节预算两头封顶。
+func (s *store) window(req wire.ConvSnapshotRequest) (items []wire.ConvItem, olderSeq int64, more bool) {
+	limit := req.Limit
+	if limit <= 0 {
+		limit = DefaultSnapshotItems
+	}
+	if limit > MaxSnapshotItems {
+		limit = MaxSnapshotItems
+	}
+	lo, hi := 0, len(s.order)
+	budget := SnapshotBudgetBytes
+	if req.AroundSeq > 0 && len(s.order) > 0 {
+		anchor := sort.Search(len(s.order), func(i int) bool { return s.order[i].Seq > req.AroundSeq }) - 1
+		if anchor < 0 {
+			anchor = 0
+		}
+		lo, hi = anchor, anchor+1
+		budget -= itemWeight(s.order[anchor])
+		// Reserve up to one third before the anchor, then fill either side.
+		for lo > 0 && anchor-lo < limit/3 && hi-lo < limit && itemWeight(s.order[lo-1]) <= budget {
+			lo--
+			budget -= itemWeight(s.order[lo])
+		}
+		for hi < len(s.order) && hi-lo < limit && itemWeight(s.order[hi]) <= budget {
+			budget -= itemWeight(s.order[hi])
+			hi++
+		}
+		for lo > 0 && hi-lo < limit && itemWeight(s.order[lo-1]) <= budget {
+			lo--
+			budget -= itemWeight(s.order[lo])
+		}
+		more = hi < len(s.order)
+	} else if req.AfterSeq > 0 {
+		lo = sort.Search(len(s.order), func(i int) bool { return s.order[i].Seq > req.AfterSeq })
+		hi = lo
+		for hi < len(s.order) && hi-lo < limit {
+			w := itemWeight(s.order[hi])
+			if hi > lo && w > budget {
+				break
+			}
+			budget -= w
+			hi++
+		}
+		more = hi < len(s.order)
+	} else {
+		if req.BeforeSeq > 0 {
+			hi = sort.Search(len(s.order), func(i int) bool { return s.order[i].Seq >= req.BeforeSeq })
+		}
+		lo = hi
+		for lo > 0 && hi-lo < limit {
+			w := itemWeight(s.order[lo-1])
+			if lo < hi && w > budget {
+				break
+			}
+			budget -= w
+			lo--
+		}
+	}
+	items = make([]wire.ConvItem, 0, hi-lo)
+	for _, it := range s.order[lo:hi] {
+		items = append(items, *it)
+	}
+	if lo > 0 && lo < hi {
+		olderSeq = s.order[lo].Seq
+	}
+	return items, olderSeq, more
+}
+
+// deltaWindow 按「自 req.SinceRev 以来变过的条目」取增量。回 ok=false 表示只能回整窗：
+// 纪元对不上、墓碑下限之下、条目条数或字节预算超了。
+func (s *store) deltaWindow(req wire.ConvSnapshotRequest) (items []wire.ConvItem, retracted []string, ok bool) {
+	if req.Epoch != s.epoch {
+		return nil, nil, false
+	}
+	if req.SinceRev < s.retireFloor || req.SinceRev > s.rev {
+		return nil, nil, false
+	}
+	if req.SinceRev == 0 {
+		// 「我什么都没有、但这个纪元是好的」：按线协议回空增量（记录视图用它省掉整份重发）。
+		return []wire.ConvItem{}, nil, true
+	}
+	budget := SnapshotBudgetBytes
+	items = make([]wire.ConvItem, 0, 16)
+	for _, it := range s.order {
+		if s.itemRev[it.ID] <= req.SinceRev {
+			continue
+		}
+		w := itemWeight(it)
+		if len(items) > 0 && w > budget {
+			return nil, nil, false
+		}
+		if len(items) >= MaxSnapshotItems {
+			return nil, nil, false
+		}
+		budget -= w
+		items = append(items, *it)
+	}
+	for _, t := range s.retired {
+		if t.rev > req.SinceRev {
+			retracted = append(retracted, t.id)
+		}
+	}
+	if len(items) == 0 && len(retracted) == 0 {
+		items = []wire.ConvItem{}
+	}
+	return items, retracted, true
+}
+
+// WindowItems 按与进行中快照完全相同的三种取法（最新 / beforeSeq / limit、afterSeq）切一段记录条目
+// 记录视图与 daemon 的 store.window 必须逐字段一致，所以共用同一份实现。
+func WindowItems(items []wire.ConvItem, req wire.ConvSnapshotRequest) (out []wire.ConvItem, olderSeq int64, more bool) {
+	s := newStore("", "")
+	for _, it := range items {
+		p := new(wire.ConvItem)
+		*p = it
+		s.items[it.ID] = p
+		s.order = append(s.order, p)
+		if it.Seq > s.lastSeq {
+			s.lastSeq = it.Seq
+		}
+	}
+	sort.SliceStable(s.order, func(i, j int) bool { return s.order[i].Seq < s.order[j].Seq })
+	return s.window(req)
+}

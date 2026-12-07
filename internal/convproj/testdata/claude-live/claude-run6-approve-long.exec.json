@@ -1,0 +1,1 @@
+{"execStartMs": 1792811277533, "execEndMs": 1792811283543, "keysSentMs": 1792811277399, "note": "命令自报执行起止（date +%s%N 取毫秒）；keysSentMs 是探针在确认框按下回车（批准）的时刻"}

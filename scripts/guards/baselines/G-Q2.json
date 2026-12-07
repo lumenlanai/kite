@@ -1,0 +1,9 @@
+{
+  "gate": "G-Q2",
+  "keys": [
+    "internal/relay/app.go::App.ensureShellCloseAudit::AuditQuery.Limit",
+    "internal/relay/audit_mysql.go::mysqlAudit.LogConfirmed::AuditQuery.Limit",
+    "internal/relay/memory_cadence_worker.go::App.memoryCadenceQuiet::ListProjects",
+    "internal/relay/memory_digest.go::App.digestPairings::ListProjects"
+  ]
+}

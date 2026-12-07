@@ -1,0 +1,8 @@
+<svg width="32" height="32" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!-- 云鸢 favicon：菱形风筝四折面，填满画布以保 16px 标签清晰，省去细牵线 -->
+  <path d="M16 3.5 L4 13 L16 13 Z" fill="#74AADB"/>
+  <path d="M16 3.5 L16 13 L28 13 Z" fill="#3F84C6"/>
+  <path d="M4 13 L16 13 L16 28.5 Z" fill="#265F97"/>
+  <path d="M16 13 L28 13 L16 28.5 Z" fill="#2F7CC2"/>
+  <path d="M16 3.5 L16 28.5 M4 13 L28 13" stroke="#FFFFFF" stroke-width="1" stroke-opacity="0.55" stroke-linecap="round"/>
+</svg>

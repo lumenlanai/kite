@@ -1,0 +1,118 @@
+{
+ "scene": "claude-bash-edits",
+ "source": "claude/bash-edits.jsonl",
+ "support": {
+  "vendor": "claude-code",
+  "version": "",
+  "supported": true
+ },
+ "items": [
+  {
+   "id": "s1:turn:bash-edits-1",
+   "seq": 1,
+   "kind": "turn",
+   "at": 1767246590191,
+   "state": "running",
+   "startedAt": 1767246590191,
+   "model": "claude-opus-5-5"
+  },
+  {
+   "id": "s1:toolu_bash_edits_1",
+   "seq": 2,
+   "kind": "action",
+   "turn": "s1:turn:bash-edits-1",
+   "at": 1767246590191,
+   "state": "done",
+   "startedAt": 1767246590191,
+   "endedAt": 1767246590282,
+   "actionKind": "write",
+   "tool": "Write",
+   "summary": {
+    "path": "/home/demo/notes/KMI.md"
+   },
+   "result": {
+    "preview": "File created successfully at: /home/demo/notes/KMI.md (file state is current in your context — no need to Read it back)",
+    "bytes": 121
+   },
+   "changes": [
+    {
+     "path": "/home/demo/notes/KMI.md",
+     "op": "create",
+     "added": 55,
+     "removed": 0,
+     "diffable": true
+    }
+   ]
+  },
+  {
+   "id": "s1:toolu_bash_edits_3",
+   "seq": 3,
+   "kind": "action",
+   "turn": "s1:turn:bash-edits-1",
+   "at": 1767246593056,
+   "state": "done",
+   "startedAt": 1767246593056,
+   "endedAt": 1767246593153,
+   "actionKind": "command",
+   "tool": "Bash",
+   "summary": {
+    "command": "cp /home/demo/notes/KMI.md /home/demo/notes/copy/KMI.md && echo ok"
+   },
+   "result": {
+    "preview": "ok",
+    "bytes": 2
+   },
+   "changes": [
+    {
+     "path": "/home/demo/notes/copy/KMI.md",
+     "op": "create",
+     "added": 55,
+     "removed": 0,
+     "diffable": true
+    }
+   ]
+  },
+  {
+   "id": "s1:toolu_bash_edits_5",
+   "seq": 4,
+   "kind": "action",
+   "turn": "s1:turn:bash-edits-1",
+   "at": 1767246597064,
+   "state": "done",
+   "startedAt": 1767246597064,
+   "endedAt": 1767246597151,
+   "actionKind": "command",
+   "tool": "Bash",
+   "summary": {
+    "command": "rm -f /home/demo/notes/copy/KMI.md; echo ok"
+   },
+   "result": {
+    "preview": "ok",
+    "bytes": 2
+   },
+   "changes": [
+    {
+     "path": "/home/demo/notes/copy/KMI.md",
+     "op": "delete",
+     "added": 0,
+     "removed": 55,
+     "diffable": true
+    }
+   ]
+  }
+ ],
+ "patches": {
+  "s1:toolu_bash_edits_1#0": {
+   "path": "/home/demo/notes/KMI.md",
+   "patch": "--- /dev/null\n+++ /home/demo/notes/KMI.md\n@@ -0,0 +1,55 @@\n+Example line 1\n+Example line 2\n+Example line 3\n+Example line 4\n+Example line 5\n+Example line 6\n+Example line 7\n+Example line 8\n+Example line 9\n+Example line 10\n+Example line 11\n+Example line 12\n+Example line 13\n+Example line 14\n+Example line 15\n+Example line 16\n+Example line 17\n+Example line 18\n+Example line 19\n+Example line 20\n+Example line 21\n+Example line 22\n+Example line 23\n+Example line 24\n+Example line 25\n+Example line 26\n+Example line 27\n+Example line 28\n+Example line 29\n+Example line 30\n+Example line 31\n+Example line 32\n+Example line 33\n+Example line 34\n+Example line 35\n+Example line 36\n+Example line 37\n+Example line 38\n+Example line 39\n+Example line 40\n+Example line 41\n+Example line 42\n+Example line 43\n+Example line 44\n+Example line 45\n+Example line 46\n+Example line 47\n+Example line 48\n+Example line 49\n+Example line 50\n+Example line 51\n+Example line 52\n+Example line 53\n+Example line 54\n+Example line 55"
+  },
+  "s1:toolu_bash_edits_3#0": {
+   "path": "/home/demo/notes/copy/KMI.md",
+   "patch": "--- /dev/null\n+++ /home/demo/notes/copy/KMI.md\n@@ -1,0 +1,55 @@\n+Example line 1\n+Example line 2\n+Example line 3\n+Example line 4\n+Example line 5\n+Example line 6\n+Example line 7\n+Example line 8\n+Example line 9\n+Example line 10\n+Example line 11\n+Example line 12\n+Example line 13\n+Example line 14\n+Example line 15\n+Example line 16\n+Example line 17\n+Example line 18\n+Example line 19\n+Example line 20\n+Example line 21\n+Example line 22\n+Example line 23\n+Example line 24\n+Example line 25\n+Example line 26\n+Example line 27\n+Example line 28\n+Example line 29\n+Example line 30\n+Example line 31\n+Example line 32\n+Example line 33\n+Example line 34\n+Example line 35\n+Example line 36\n+Example line 37\n+Example line 38\n+Example line 39\n+Example line 40\n+Example line 41\n+Example line 42\n+Example line 43\n+Example line 44\n+Example line 45\n+Example line 46\n+Example line 47\n+Example line 48\n+Example line 49\n+Example line 50\n+Example line 51\n+Example line 52\n+Example line 53\n+Example line 54\n+Example line 55"
+  },
+  "s1:toolu_bash_edits_5#0": {
+   "path": "/home/demo/notes/copy/KMI.md",
+   "patch": "--- /home/demo/notes/copy/KMI.md\n+++ /dev/null\n@@ -1,55 +1,0 @@\n-Example line 1\n-Example line 2\n-Example line 3\n-Example line 4\n-Example line 5\n-Example line 6\n-Example line 7\n-Example line 8\n-Example line 9\n-Example line 10\n-Example line 11\n-Example line 12\n-Example line 13\n-Example line 14\n-Example line 15\n-Example line 16\n-Example line 17\n-Example line 18\n-Example line 19\n-Example line 20\n-Example line 21\n-Example line 22\n-Example line 23\n-Example line 24\n-Example line 25\n-Example line 26\n-Example line 27\n-Example line 28\n-Example line 29\n-Example line 30\n-Example line 31\n-Example line 32\n-Example line 33\n-Example line 34\n-Example line 35\n-Example line 36\n-Example line 37\n-Example line 38\n-Example line 39\n-Example line 40\n-Example line 41\n-Example line 42\n-Example line 43\n-Example line 44\n-Example line 45\n-Example line 46\n-Example line 47\n-Example line 48\n-Example line 49\n-Example line 50\n-Example line 51\n-Example line 52\n-Example line 53\n-Example line 54\n-Example line 55"
+  }
+ }
+}

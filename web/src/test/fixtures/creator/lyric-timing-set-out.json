@@ -1,0 +1,80 @@
+{
+  "lyrics": "[Intro]\n(Guitar feedback, drums kick in)\nHey! Hey! Hey! Hey!\n[Verse]\nLockers slammed and the halls go quiet\nCap and gown in a paper bag\nWe signed our names on a worn-out wall\nTook the long way home so the night would last\nFour years stacked in a cardboard box\nPhotographs and a broken phone\nTomorrow's calling like a distant train\nAnd we're standing here with the unknown\n[Chorus]\nWe're heading out past the last bell\nChasing something only time will tell\nHands up high, let the whole world know\nThis is goodbye but we're not letting go\nWhoa-oh, whoa-oh, we're not letting go!",
+  "lines": [
+    {
+      "text": "(Guitar feedback, drums kick in)",
+      "startMs": null,
+      "endMs": null
+    },
+    {
+      "text": "Hey! Hey! Hey! Hey!",
+      "startMs": 6000,
+      "endMs": 12000
+    },
+    {
+      "text": "Lockers slammed and the halls go quiet",
+      "startMs": 12000,
+      "endMs": 15800
+    },
+    {
+      "text": "Cap and gown in a paper bag",
+      "startMs": 15800,
+      "endMs": 19600
+    },
+    {
+      "text": "We signed our names on a worn-out wall",
+      "startMs": 19600,
+      "endMs": 23400
+    },
+    {
+      "text": "Took the long way home so the night would last",
+      "startMs": 23400,
+      "endMs": 27200
+    },
+    {
+      "text": "Four years stacked in a cardboard box",
+      "startMs": 27200,
+      "endMs": 31000
+    },
+    {
+      "text": "Photographs and a broken phone",
+      "startMs": 31000,
+      "endMs": 34800
+    },
+    {
+      "text": "Tomorrow's calling like a distant train",
+      "startMs": 34800,
+      "endMs": 38600
+    },
+    {
+      "text": "And we're standing here with the unknown",
+      "startMs": 38600,
+      "endMs": 43500
+    },
+    {
+      "text": "We're heading out past the last bell",
+      "startMs": 43500,
+      "endMs": 47300
+    },
+    {
+      "text": "Chasing something only time will tell",
+      "startMs": 47300,
+      "endMs": 51100
+    },
+    {
+      "text": "Hands up high, let the whole world know",
+      "startMs": 51100,
+      "endMs": 54900
+    },
+    {
+      "text": "This is goodbye but we're not letting go",
+      "startMs": 54900,
+      "endMs": 58700
+    },
+    {
+      "text": "Whoa-oh, whoa-oh, we're not letting go!",
+      "startMs": 58700,
+      "endMs": 63200
+    }
+  ]
+}

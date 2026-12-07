@@ -1,0 +1,48 @@
+{
+  "version": "2.1.322",
+  "recordedAt": "2026-11-12T07:37:32Z",
+  "size": [
+    120,
+    40
+  ],
+  "pid": 3,
+  "exitCode": 0,
+  "segments": [
+    {
+      "file": "00-start.raw",
+      "write": ""
+    },
+    {
+      "file": "01-effort-typed.raw",
+      "write": "/effort medium"
+    },
+    {
+      "file": "02-effort-applied.raw",
+      "write": "\r"
+    },
+    {
+      "file": "03-model-typed.raw",
+      "write": "/model"
+    },
+    {
+      "file": "04-model-menu.raw",
+      "write": "\r"
+    },
+    {
+      "file": "05-model-next.raw",
+      "write": "\u001b[B"
+    },
+    {
+      "file": "06-model-sonnet.raw",
+      "write": "\u001b[B"
+    },
+    {
+      "file": "07-model-low.raw",
+      "write": "\u001b[D"
+    },
+    {
+      "file": "08-model-applied.raw",
+      "write": "s"
+    }
+  ]
+}

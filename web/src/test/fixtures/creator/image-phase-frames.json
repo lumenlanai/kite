@@ -1,0 +1,34 @@
+[
+  {
+    "type": "app_run.phase",
+    "payload": {
+      "runId": "ar_00000000-0000-0000-0000-000000000001",
+      "phase": "thinking",
+      "at": "2026-11-12T18:00:00Z"
+    }
+  },
+  {
+    "type": "app_run.phase",
+    "payload": {
+      "runId": "ar_00000000-0000-0000-0000-000000000001",
+      "phase": "painting",
+      "at": "2026-11-12T18:00:01Z"
+    }
+  },
+  {
+    "type": "app_run.phase",
+    "payload": {
+      "runId": "ar_00000000-0000-0000-0000-000000000001",
+      "phase": "collecting",
+      "at": "2026-11-12T18:00:02Z"
+    }
+  },
+  {
+    "type": "app_run.phase",
+    "payload": {
+      "runId": "ar_00000000-0000-0000-0000-000000000001",
+      "phase": "uploading",
+      "at": "2026-11-12T18:00:03Z"
+    }
+  }
+]

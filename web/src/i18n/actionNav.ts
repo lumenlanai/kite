@@ -1,0 +1,78 @@
+// 会话页的新增文案：列表筛选、只有一个对话的会话页、起代号、还没有对话的会话。
+// 只说用户看得见的事实，不出现内部状态名、接口名、研发进度话术。
+export const actionNavZh = {
+  // 起代号
+  'actionNav.upgrade.entry': '起代号',
+  'actionNav.upgrade.entryTitle': '起一个代号，往后能按代号找回这个会话',
+  'actionNav.upgrade.title': '起代号',
+  'actionNav.upgrade.hint': '起一个代号，往后说出代号就能找回这个会话，|换一台电脑|也能接着做，还能请成员各派对话。正在做的对话不受影响。',
+  'actionNav.upgrade.save': '升级',
+  // 列表筛选
+  'actionNav.filter.source': '来源',
+  'actionNav.filter.sourceAll': '全部来源',
+  'actionNav.filter.empty': '没有符合筛选条件的会话。',
+  'actionNav.filter.machine': '只看设备：{name}',
+  'actionNav.filter.machineClear': '清除设备筛选',
+  'actionNav.crew.n': '{n} 个成员',
+  'actionNav.crew.aria': '这个会话有 {n} 个成员',
+  'actionNav.dispatchedBy': '由{name}派出',
+  // 历史与收起
+  'actionNav.history.older': '显示更早的会话',
+  'actionNav.history.olderHint': '历史默认只显示最近 30 天',
+  'actionNav.history.windowEmpty': '最近 30 天没有会话。',
+  'actionNav.history.windowEmptyFiltered': '最近 30 天没有符合条件的会话。',
+  // 只有一个对话的会话页
+  'actionNav.tab.talk': '对话',
+  'actionNav.tab.devices': '设备',
+  // 还没有对话的会话
+  'actionNav.list.noSession': '还没有对话',
+  'actionNav.list.waitReply': '等你回复',
+  'actionNav.zero.title': '这个会话里还没有对话',
+  'actionNav.zero.body': '不需要的话，可以直接结束它。',
+  'actionNav.zero.end': '结束会话',
+  // 只有一个对话的会话（没有代号、没派成员）：作用在整个会话上的叫「会话」，里面那一个智能体的运行叫「对话」
+  'actionNav.session.zeroTitle': '这里还没有对话',
+  'actionNav.session.end': '结束会话',
+  'actionNav.session.endConfirm': '确认结束',
+  'actionNav.session.endKeep': '先不结束',
+  'actionNav.session.ending': '正在结束…',
+  'actionNav.session.endFailed': '没有结束成功，请重试。',
+  'actionNav.session.recordError': '会话记录暂时无法读取，请重试。',
+  'actionNav.session.recordUnavailable': '这个会话的记录当前账号读不到——它可能由其他账号发起，记录只有发起人能看。',
+  // 同屏
+} as const
+
+export const actionNavEn: Record<keyof typeof actionNavZh, string> = {
+  'actionNav.upgrade.entry': 'Add a codename',
+  'actionNav.upgrade.entryTitle': 'Give it a codename so you can find this session again by name',
+  'actionNav.upgrade.title': 'Add a codename',
+  'actionNav.upgrade.hint': 'Pick a codename and you can find this session again by name, |continue on another computer|, and bring in members with their own conversations. The conversation keeps running as it is.',
+  'actionNav.upgrade.save': 'Upgrade',
+  'actionNav.filter.source': 'Source',
+  'actionNav.filter.sourceAll': 'All sources',
+  'actionNav.filter.empty': 'No sessions match this filter.',
+  'actionNav.filter.machine': 'This computer only: {name}',
+  'actionNav.filter.machineClear': 'Clear computer filter',
+  'actionNav.crew.n': '{n} members',
+  'actionNav.crew.aria': 'This session has {n} members',
+  'actionNav.dispatchedBy': 'Sent by {name}',
+  'actionNav.history.older': 'Show earlier sessions',
+  'actionNav.history.olderHint': 'History shows the last 30 days by default',
+  'actionNav.history.windowEmpty': 'No sessions in the last 30 days.',
+  'actionNav.history.windowEmptyFiltered': 'No matching sessions in the last 30 days.',
+  'actionNav.tab.talk': 'Conversation',
+  'actionNav.tab.devices': 'Devices',
+  'actionNav.list.noSession': 'No conversation yet',
+  'actionNav.list.waitReply': 'Waiting for your reply',
+  'actionNav.zero.title': 'No conversation in this session yet',
+  'actionNav.zero.body': 'If you do not need it, you can end it right away.',
+  'actionNav.zero.end': 'End session',
+  'actionNav.session.zeroTitle': 'No conversation here yet',
+  'actionNav.session.end': 'End session',
+  'actionNav.session.endConfirm': 'End it',
+  'actionNav.session.endKeep': 'Not now',
+  'actionNav.session.ending': 'Ending…',
+  'actionNav.session.endFailed': 'Could not end it. Please try again.',
+  'actionNav.session.recordError': 'Could not load this session. Please retry.',
+  'actionNav.session.recordUnavailable': "This session's record isn't available to this account — it may have been started by another account, and only its starter can see the record.",
+}

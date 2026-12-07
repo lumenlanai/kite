@@ -1,0 +1,29 @@
+{
+  "version": "2.1.330",
+  "recordedAt": "2026-11-22T00:22:00Z",
+  "size": [
+    80,
+    24
+  ],
+  "image": "/home/you/worktree/kite-kio-artifacts/rec/img/shot.png",
+  "segments": [
+    {
+      "name": "00-startup",
+      "file": "00-startup.raw",
+      "write": null,
+      "bytes": 1957
+    },
+    {
+      "name": "01-image-paste",
+      "file": "01-image-paste.raw",
+      "write": "\u001b[200~/home/you/worktree/kite-kio-artifacts/rec/img/shot.png\u001b[201~",
+      "bytes": 139
+    },
+    {
+      "name": "02-enter",
+      "file": "02-enter.raw",
+      "write": "\r",
+      "bytes": 673
+    }
+  ]
+}

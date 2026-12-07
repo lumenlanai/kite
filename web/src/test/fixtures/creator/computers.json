@@ -1,0 +1,88 @@
+{
+  "enabled": true,
+  "computers": [
+    {
+      "id": "m-none",
+      "name": "host-m-none",
+      "online": true,
+      "draw": "none",
+      "canMakeSites": true,
+      "agents": [
+        {
+          "name": "Codex",
+          "draw": "none",
+          "site": "ready"
+        },
+        {
+          "name": "Claude Code",
+          "draw": "none",
+          "site": "signed_out"
+        }
+      ],
+      "recent": 0
+    },
+    {
+      "id": "m-out",
+      "name": "host-m-out",
+      "online": true,
+      "draw": "signed_out",
+      "canMakeSites": true,
+      "agents": [
+        {
+          "name": "Codex",
+          "draw": "signed_out",
+          "site": "ready"
+        },
+        {
+          "name": "Claude Code",
+          "draw": "none",
+          "site": "signed_out"
+        }
+      ],
+      "recent": 0,
+      "drawAgent": "codex"
+    },
+    {
+      "id": "m-plan",
+      "name": "host-m-plan",
+      "online": true,
+      "draw": "plan",
+      "canMakeSites": true,
+      "agents": [
+        {
+          "name": "Codex",
+          "draw": "plan",
+          "site": "ready"
+        },
+        {
+          "name": "Claude Code",
+          "draw": "none",
+          "site": "signed_out"
+        }
+      ],
+      "recent": 0,
+      "drawAgent": "codex"
+    },
+    {
+      "id": "m-ready",
+      "name": "host-m-ready",
+      "online": true,
+      "draw": "ready",
+      "canMakeSites": true,
+      "agents": [
+        {
+          "name": "Codex",
+          "draw": "ready",
+          "site": "ready"
+        },
+        {
+          "name": "Claude Code",
+          "draw": "none",
+          "site": "signed_out"
+        }
+      ],
+      "recent": 0,
+      "drawAgent": "codex"
+    }
+  ]
+}

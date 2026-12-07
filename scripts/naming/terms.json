@@ -1,0 +1,99 @@
+{
+  "$comment": "叫法术语表（C25「行动」改叫「会话」）。网页文案门（core/web/scripts/check-legacy-labels.mjs）与 Go 侧扫描测试共读这一份，改叫法只改这里。对照表与用法细则见 docs/conventions/naming.md。",
+  "retired": {
+    "zh": [
+      "行动",
+      "代号行动",
+      "轻量行动",
+      "单纯会话",
+      "行动项目",
+      "分路",
+      "各路",
+      "每一路",
+      "这一路",
+      "主对话",
+      "任务对话",
+      "成员会话",
+      "成员对话",
+      "执行体",
+      "自己负责的成员",
+      "成员（成员）",
+      "领队",
+      "委托派发"
+    ],
+    "zhPatterns": [
+      "(?:\\{\\w+\\}|\\d+|几)\\s*路(?![径由线况面口人过])",
+      "(?:更多|别的|新排队|已有)路|<路>"
+    ],
+    "en": [
+      "\\bactions?\\b",
+      "\\blanes?\\b",
+      "\\bcodenamed actions?\\b",
+      "\\b(?:main|task) conversations?\\b"
+    ]
+  },
+  "hints": {
+    "行动": "会话",
+    "代号行动": "会话（有代号的会话；动作叫「起代号」）",
+    "轻量行动": "会话",
+    "单纯会话": "会话",
+    "行动项目": "会话",
+    "分路": "成员",
+    "各路": "各个成员",
+    "每一路": "每个成员",
+    "这一路": "这个成员",
+    "主对话": "主持（指那段对话时写「主持的对话」）",
+    "任务对话": "成员",
+    "成员会话": "成员",
+    "成员对话": "成员",
+    "执行体": "执行的智能体",
+    "\\bactions?\\b": "session（泛指「操作」时请换成 operation / step，或登记白名单并写理由）",
+    "\\blanes?\\b": "member",
+    "\\bcodenamed actions?\\b": "codenamed session / Add a codename",
+    "\\b(?:main|task) conversations?\\b": "host / member（指那段对话时写 the host’s conversation）",
+    "(?:\\{\\w+\\}|\\d+|几)\\s*路(?![径由线况面口人过])": "{n} 个成员",
+    "自己负责的成员": "自己的报告与交付；报告路径使用 <laneKey>",
+    "成员（成员）": "成员",
+    "领队": "主持",
+    "委托派发": "派活"
+  },
+  "pairs": [
+    {
+      "zh": "会话",
+      "zhNot": "对话(?!模式|框)",
+      "enNot": "\\bconversations?\\b",
+      "say": "中文说「会话」，英文就是 session，不能写成 conversation"
+    },
+    {
+      "zh": "对话(?!模式|框)",
+      "zhNot": "会话",
+      "enNot": "\\b(?:sessions?|chats?)\\b",
+      "say": "中文说「对话」，英文就是 conversation，不能写成 session 或 chat（「对话模式」的 Chat mode 是视图名，不受此限）"
+    }
+  ],
+  "scopedTerms": {
+    "\\bLead\\b": [
+      "actionCenter.*",
+      "actionAsk.*",
+      "workflow.*",
+      "workflowCard.*",
+      "settings.orchestrator.*",
+      "delegations.*",
+      "delegateComposer.*",
+      "err.orchestrator.*",
+      "error.orchestratorProfileConflict",
+      "targetSelect.*",
+      "tree.sessionRoleLeader"
+    ]
+  },
+  "technicalReferences": [
+    "\\bGitHub Actions\\b",
+    "`(?:actions?|lanes?)`\\s*(?:字段|field)",
+    "`[A-Za-z_][A-Za-z0-9_.]*=(?:actions?|lanes?)`",
+    "\\b(?:actions?|lanes?)\\.[a-z][A-Za-z0-9_]*",
+    "\\blane=<laneKey>",
+    "(?i)[\"\\'](?:actions?|lanes?)[\"\\']\\s*:",
+    "(?:\\.?/?[A-Za-z0-9_.-]+/)+actions?/",
+    "/v[0-9]+/[A-Za-z0-9_./-]+"
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "audio": {
+    "bytes": 171,
+    "hex": "010403020102013412000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "pcmAll": 4660,
+    "pcmFirst": 4660,
+    "pcmLast": 4660,
+    "sampleCount": 320,
+    "seq": 258,
+    "turnId": 16909060
+  },
+  "connect": {
+    "canonical": "kite-device-v1\nGET\n/v1/device/connect\n1791126600\nAAECAwQFBgcICQoLDA0ODw",
+    "sha256": "f86ca224d8e59aa3b7cdecd058bb1f1019f22f2c657e35a67eb6220f27e1fec3",
+    "sig": "IGtDH8EtOETieug73NmU_3hsebS-hsJg7nBa9L3kohoGStXOGqQfxbpwZ1VsHMC9q_6wrqMMT3LwnWc4sy_zkQ"
+  },
+  "enroll": {
+    "body": {
+      "fwVersion": "0.2.0-dev",
+      "model": "waveshare-1.85c-box-v2",
+      "publicKey": "BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU",
+      "sig": "Yf6wUGuCrk2aBBDxAlKxRcZGQv34JSofo9GTkYMn4RxLctVjyh1JJCqSMfeVcQY9luKx0KRrIRe_lFGaQU7dLQ",
+      "ts": 1791126600
+    },
+    "canonical": "kite-device-enroll-v1\nPOST\n/v1/devices/enroll\nwaveshare-1.85c-box-v2\n0.2.0-dev\nBGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU\n1791126600",
+    "sha256": "8d6baebfc57f243ecd97586f48f5eec6b00d5b930450642369c35365d10c1cce",
+    "sig": "Yf6wUGuCrk2aBBDxAlKxRcZGQv34JSofo9GTkYMn4RxLctVjyh1JJCqSMfeVcQY9luKx0KRrIRe_lFGaQU7dLQ"
+  },
+  "nonce": "AAECAwQFBgcICQoLDA0ODw",
+  "profile": "kite.device.v1",
+  "publicKey": "BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU",
+  "testOnlyPrivateScalarHex": "01",
+  "ts": 1791126600
+}

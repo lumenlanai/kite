@@ -1,0 +1,3 @@
+{"type": "user", "message": {"role": "user", "content": "redacted"}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "redacted"}]}}
+{"type": "artifact-autoreact-ledger", "v": 1, "sessionId": "redacted", "artifacts": {}}

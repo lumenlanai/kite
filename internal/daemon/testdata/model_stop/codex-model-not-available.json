@@ -1,0 +1,4 @@
+# Codex model availability error captured on Linux.
+# 时刻：2026-11-05T00:35:02Z
+# 摘取自该会话的 turn.done（modelStop.excerpt 为原生那一行）；只读样本，未改写任何字节内容。
+{"code":"completed","modelStop":{"at":"2026-11-05T00:35:02.130Z","class":"unknown","code":"unknown","excerpt":"The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account.","native":"model_not_found","turnRef":"01a1a921-5d8a-7153-a1d5-cb1aeb6c3a6b","vendor":"codex"}}

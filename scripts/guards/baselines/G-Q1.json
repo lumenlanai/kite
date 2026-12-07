@@ -1,0 +1,11 @@
+{
+  "gate": "G-Q1",
+  "keys": [
+    "internal/daemon/relaylink.go::RelayLink.applyNewAuth::SaveMachineID",
+    "internal/daemon/relaylink.go::RelayLink.handleRemoved::SaveRefreshToken",
+    "internal/daemon/run.go::ensureCredentials::SaveMachineID",
+    "internal/daemon/run.go::ensureCredentials::SaveToken",
+    "internal/relay/agent_loop.go::App.noteDecisionDelivered::MarkDecisionDelivered",
+    "internal/relay/notify_api.go::App.postNotificationAction::MarkRead"
+  ]
+}

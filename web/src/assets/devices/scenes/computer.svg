@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 64" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+  <!-- 这台电脑：桌面上的笔记本 + 你的光标 + 旁边你自己的文件夹——就在手边，用你自己的环境。遮罩用。 -->
+  <path d="M24 56.5h192"/>
+  <rect x="78" y="14" width="56" height="35" rx="3"/>
+  <path d="M70 49.5h72l-3.5 6H73.5z"/>
+  <path d="M86 22h14M86 27h22M86 32h10"/>
+  <path d="M114 30v11.5l3-2.8 2.2 4.4 2.1-1-2.1-4.3h4.1z" fill="#000" stroke-width="1"/>
+  <path d="M154 56.5V40.5a2 2 0 0 1 2-2h7l2.5 3H182a2 2 0 0 1 2 2v13"/>
+</svg>

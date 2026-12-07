@@ -1,0 +1,131 @@
+{
+  "action": {
+    "codename": "契约",
+    "createdAt": "2026-10-15T00:00:00Z",
+    "dossierRevision": 3,
+    "goalDoc": "目标.md",
+    "id": "tk_wire",
+    "state": "draft",
+    "title": "契约",
+    "updatedAt": "2026-10-15T00:00:00Z"
+  },
+  "bindingView": {
+    "criteria": [
+      {
+        "code": "C1",
+        "id": "robin:p-kite:m3:C1",
+        "met": true,
+        "milestoneId": "m3",
+        "projectId": "p-kite",
+        "text": "能发布"
+      },
+      {
+        "code": "C2",
+        "id": "robin:p-kite:m3:C2",
+        "met": false,
+        "milestoneId": "m3",
+        "projectId": "p-kite",
+        "text": "有文档"
+      }
+    ],
+    "criteriaStatus": "available",
+    "governance": {
+      "binding": {
+        "projects": [
+          {
+            "milestoneIds": [
+              "m3"
+            ],
+            "robinProjectId": "p-kite"
+          }
+        ]
+      },
+      "criterionRefs": [
+        {
+          "code": "*",
+          "milestoneId": "m3",
+          "projectId": "p-kite"
+        }
+      ],
+      "mode": "enforce",
+      "policy": {
+        "reviewMode": "host_first"
+      }
+    }
+  },
+  "criteria": [],
+  "criteriaRev": 0,
+  "digest": {
+    "criteriaStatus": "available",
+    "cursor": "d1:0:0000000000000000000000000000000000000000000000000000000000000000",
+    "text": "【契约】对齐线格式。判据 1/2 已达成、0 转交、1 未闭合\n待处理：未分拣插单 0；排队成员 0；状态冲突 1。\n成员 A · 概览与报告 · session_ended（声明 running，lane_status_conflict） · claude Sonnet 5.5 high\n"
+  },
+  "docsStamp": 1,
+  "docsTotal": 2,
+  "intakes": [],
+  "keyDocs": [
+    {
+      "createdAt": "2026-10-15T00:00:00Z",
+      "kind": "goal",
+      "path": "目标.md",
+      "rev": 1,
+      "sha256": "9840adf90fa6efb2952bd3e874bf799ecb67704639e692258ccfee450d6c66ad",
+      "size": 15,
+      "taskId": "tk_wire",
+      "version": 1,
+      "writerKind": "user"
+    }
+  ],
+  "lanes": [
+    {
+      "agent": "claude",
+      "brief": {
+        "path": "",
+        "version": 0
+      },
+      "carrier": {
+        "actual": {
+          "agent": "claude",
+          "effort": "high",
+          "machineId": "m1",
+          "model": "Sonnet 5.5",
+          "source": "session",
+          "workspace": "/w"
+        },
+        "planned": {
+          "agent": "claude",
+          "effort": "high",
+          "model": "Sonnet 5.5"
+        }
+      },
+      "declaredStatus": "running",
+      "derived": {
+        "conflict": "lane_status_conflict",
+        "reason": "session_ended",
+        "status": "session_ended"
+      },
+      "effort": "high",
+      "kind": "implement",
+      "laneKey": "A",
+      "model": "Sonnet 5.5",
+      "reportDoc": "报告/A/报告.md",
+      "rev": 3,
+      "reworkCount": 0,
+      "status": "session_ended",
+      "title": "概览与报告",
+      "updatedAt": "2026-10-15T00:00:00Z"
+    }
+  ],
+  "log": [
+    {
+      "at": "2026-10-15T00:00:00Z",
+      "body": "建立草稿",
+      "id": 2,
+      "kind": "state",
+      "writer": "user"
+    }
+  ],
+  "refs": [],
+  "submissions": [],
+  "todos": []
+}

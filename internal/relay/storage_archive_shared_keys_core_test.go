@@ -1,0 +1,89 @@
+package relay
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/relay/relaytest"
+)
+
+func TestCoreArchiveCleanupFindsTicketBehindUninstalledKinds(t *testing.T) {
+	pg, ctx := historyTestMySQL(t)
+	const owner = "xkg-core-shared-archive-keys"
+	store := &localArchiveStore{base: t.TempDir()}
+	current := ext.SessionArchive{ID: "arch_core_xkg_shared", AccountID: owner, MachineID: "m1", SessionID: "s1",
+		Status: archiveStatusArchived, StorageStatus: archiveStored, ArchivedAt: time.Now().UTC()}
+	current.KeyJSONL = archiveKey(owner, "m1", "s1", archiveExtJSONL)
+	current.KeyMD = archiveKey(owner, "m1", "s1", archiveExtMD)
+	current.KeyMeta = archiveKey(owner, "m1", "s1", archiveExtMeta)
+	if err := NewMysqlArchiveRepo(pg).Save(ctx, current); err != nil {
+		t.Fatal(err)
+	}
+	defer relaytest.CleanupSQL(t, pg.db, "DELETE FROM session_archives WHERE id=?", current.ID)
+	keys := []string{current.KeyJSONL, current.KeyMD, current.KeyMeta, recordKeyOf(current)}
+	for _, key := range keys {
+		if err := store.Put(ctx, key, []byte("shared native history"), "application/octet-stream"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A pre-split store may have a full page of confirmed tickets with uninstalled kinds.
+	core := &trashStore{db: pg.db, store: store, bucket: "kite-db"}
+	items, err := core.storageArchiveItems(ctx, pg.db, owner, "id=?", current.ID)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("core archive selection: %v, %v", items, err)
+	}
+	if _, err := pg.db.ExecContext(ctx, "UPDATE session_archives SET state='purging' WHERE id=?", current.ID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { relaytest.CleanupSQL(t, pg.db, "DELETE FROM storage_cleanup_tickets WHERE owner=?", owner) })
+	now := time.Now().UTC()
+	due := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
+	var last string
+	for n := 0; n <= 10; n++ {
+		selected := items
+		if n < 10 {
+			selected = append([]ext.StorageFileItem{items[0]}, ext.StorageFileItem{Kind: "custom", ID: "uninstalled"})
+		}
+		last = storageNewID("sc_")
+		raw, err := json.Marshal(selected)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = pg.db.ExecContext(ctx, `INSERT INTO storage_cleanup_tickets
+       (id,owner,actor_kind,actor_id,mode,selections,items,items_hash,refs,state,decision_id,confirmed_by,job,confirmed_at,created_at,updated_at,expires_at)
+       VALUES (?,?,'user',?,'purge',JSON_ARRAY(),?,?,JSON_ARRAY(),'confirmed',?,?,JSON_ARRAY(),?,?,?,?)`,
+			last, owner, owner, raw, storageHash(selected), last, owner, due, due, due.Add(time.Duration(n)*time.Second), now)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := core.storageFilesRound(ctx, now); err == nil {
+		t.Fatal("mixed tickets should reject an uninstalled kind")
+	}
+	var untouched int
+	if err := pg.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM storage_cleanup_tickets WHERE owner=? AND state='confirmed' AND JSON_LENGTH(job)=0`, owner).Scan(&untouched); err != nil || untouched != 11 {
+		t.Fatalf("mixed batch changed a ticket: count=%d err=%v", untouched, err)
+	}
+	if head, err := store.Head(ctx, current.KeyMD); err != nil || !head.Present {
+		t.Fatalf("mixed batch removed the core object: present=%v err=%v", head.Present, err)
+	}
+	if err := core.storageFilesRound(ctx, now); err != nil {
+		t.Fatalf("core ticket behind mixed tickets: %v", err)
+	}
+	var state string
+	if err := pg.db.QueryRowContext(ctx, "SELECT state FROM storage_cleanup_tickets WHERE id=?", last).Scan(&state); err != nil || state != "done" {
+		t.Fatalf("next core ticket state=%s err=%v", state, err)
+	}
+	var status string
+	if err := pg.db.QueryRowContext(ctx, "SELECT status,state FROM session_archives WHERE id=?", current.ID).Scan(&status, &state); err != nil || status != ext.ArchiveStatusDeleted || state != "purged" {
+		t.Fatalf("last row status=%s/%s %v", status, state, err)
+	}
+	for _, key := range keys {
+		head, err := store.Head(ctx, key)
+		if err != nil || head.Present {
+			t.Fatalf("last row failed to remove object: key=%s head=%+v err=%v", key, head, err)
+		}
+	}
+}

@@ -1,0 +1,120 @@
+{
+  "sessions": [
+    {
+      "id": "s_74be0bed-44be-5799-9dd7-c3208970cc8b",
+      "title": "xxxxxxxxxxxxxxxxxxx",
+      "goal": "xxxxxxxxxxxxxxxxxxx",
+      "machineId": "m_sample205861f305dc32ccc3bedd9713",
+      "agent": "claude",
+      "vendor": "claude-code",
+      "workspace": "/home/you/worktree",
+      "tui": true,
+      "running": true,
+      "phase": "turn_running",
+      "phaseWaiting": false,
+      "runId": "a3b1d20a-3ebf-4b78-8fc3-251872102f07",
+      "startedAt": "2026-12-04T07:26:40.265314448Z",
+      "updatedAt": "2026-12-04T07:26:41.884615969Z",
+      "task": {
+        "codename": "创作",
+        "id": "tk_sampleec7d5bd257017afc4f",
+        "lane": "P271",
+        "mainSessionId": "s_29d84557-40a9-5c6b-8f97-a3f1041e50f3",
+        "role": "member",
+        "title": "xxxxxx"
+      },
+      "action": {
+        "codename": "创作",
+        "id": "tk_sampleec7d5bd257017afc4f",
+        "kind": "codename",
+        "role": "member"
+      }
+    },
+    {
+      "id": "s_f130c24b-2bae-5d5f-8c22-d741efa3db6a",
+      "title": "xxxxxxxxxxxxxxxx",
+      "goal": "xxxxxxxxxxxxxxxx",
+      "machineId": "m_sample205861f305dc32ccc3bedd9713",
+      "agent": "codex",
+      "vendor": "codex",
+      "workspace": "/home/you/worktree",
+      "tui": true,
+      "running": false,
+      "phase": "ended",
+      "phaseWaiting": false,
+      "runId": "ef7529e9-d174-4c03-8db3-c82cc10100ae",
+      "startedAt": "2026-12-02T20:48:21.600386Z",
+      "updatedAt": "2026-12-04T04:19:39.546203718Z",
+      "endedAt": "2026-12-03T00:52:50.146452Z",
+      "task": {
+        "codename": "创作",
+        "id": "tk_sampleec7d5bd257017afc4f",
+        "lane": "YDX",
+        "mainSessionId": "s_29d84557-40a9-5c6b-8f97-a3f1041e50f3",
+        "role": "member",
+        "title": "xxxxxx"
+      },
+      "action": {
+        "codename": "创作",
+        "id": "tk_sampleec7d5bd257017afc4f",
+        "kind": "codename",
+        "role": "member"
+      }
+    },
+    {
+      "id": "s_fbe9c604-9d56-4c1d-8284-488cc0be0062",
+      "title": "xxxxxxxxxxxx",
+      "machineId": "m_sample26295b09af0d92e8b4a4716899",
+      "agent": "codex",
+      "vendor": "codex",
+      "workspace": "/home/you/worktree",
+      "tui": true,
+      "running": true,
+      "phase": "ready",
+      "phaseWaiting": false,
+      "runId": "d9546362-b042-41e4-963a-d9eb2596ee7d",
+      "startedAt": "2026-12-02T09:34:29.816758Z",
+      "updatedAt": "2026-12-04T04:27:30.034173171Z",
+      "task": {
+        "id": "tk_samplef38b5f907fbc0cca234",
+        "mainSessionId": "s_fbe9c604-9d56-4c1d-8284-488cc0be0062",
+        "role": "main",
+        "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "action": {
+        "id": "tk_samplef38b5f907fbc0cca234",
+        "kind": "light",
+        "role": "main"
+      }
+    },
+    {
+      "id": "s_29d84557-40a9-5c6b-8f97-a3f1041e50f3",
+      "title": "xxxxxxxx",
+      "machineId": "m_sample205861f305dc32ccc3bedd9713",
+      "agent": "claude",
+      "vendor": "claude-code",
+      "workspace": "/home/you/worktree",
+      "tui": true,
+      "running": true,
+      "phase": "turn_running",
+      "phaseWaiting": false,
+      "runId": "e27d4ab8-f28d-4186-8d92-60029ff78df7",
+      "startedAt": "2026-12-02T07:31:06.200845Z",
+      "updatedAt": "2026-12-04T07:30:50.387337192Z",
+      "task": {
+        "codename": "创作",
+        "id": "tk_sampleec7d5bd257017afc4f",
+        "mainSessionId": "s_29d84557-40a9-5c6b-8f97-a3f1041e50f3",
+        "role": "main",
+        "title": "xxxxxx"
+      },
+      "action": {
+        "codename": "创作",
+        "id": "tk_sampleec7d5bd257017afc4f",
+        "kind": "codename",
+        "role": "main"
+      }
+    }
+  ],
+  "source": "kite_list_sessions 真实会话（2026-12-04 抓取，已脱敏：标题与目标换成 x、机器与行动编号换成样例、目录换成 /home/you/worktree；phase / phaseWaiting / runId 保留生产原值；phaseAt 生产上还没有，由各用例按需写入）"
+}

@@ -1,0 +1,174 @@
+{
+  "entries": [
+    {
+      "key": "internal/relay/action_concurrency.go::actionStartMutexes::process-cache",
+      "category": "inflight",
+      "reason": "存量请求/连接/任务的等待、在途或重复抑制索引，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::agentInstallPending::process-cache",
+      "category": "inflight",
+      "reason": "存量请求/连接/任务的等待、在途或重复抑制索引，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::autoRunOptionsSeen::process-cache",
+      "category": "dedupe",
+      "reason": "装好后替机器读一次可选模型的重复抑制索引（机器×智能体→上报版本），不保存数据库实体副本；丢了最多多读一次。"
+    },
+    {
+      "key": "internal/relay/app.go::sessionSnapshotWaits::process-cache",
+      "category": "waiter",
+      "reason": "存量请求/连接/任务的等待、在途或重复抑制索引，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::termInputWaits::process-cache",
+      "category": "waiter",
+      "reason": "存量请求/连接/任务的等待、在途或重复抑制索引，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::termMenuWaits::process-cache",
+      "category": "waiter",
+      "reason": "存量请求/连接/任务的等待、在途或重复抑制索引，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::convAnswerWaits::process-cache",
+      "category": "waiter",
+      "reason": "存量请求/连接/任务的等待、在途或重复抑制索引，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::binaryOfflineLog::process-cache",
+      "category": "dedupe",
+      "reason": "存量请求/连接/任务的等待、在途或重复抑制索引，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::sessionOrigins::process-cache",
+      "category": "inflight",
+      "reason": "存量请求/连接/任务的等待、在途或重复抑制索引，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::sessionMenus::process-cache",
+      "category": "waiter",
+      "reason": "存量请求/连接/任务的等待、在途或重复抑制索引，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::sessionQuestions::process-cache",
+      "category": "waiter",
+      "reason": "存量请求/连接/任务的等待、在途或重复抑制索引，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::nativeQuestionWaits::process-cache",
+      "category": "waiter",
+      "reason": "存量请求/连接/任务的等待、在途或重复抑制索引，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::debugProbes::process-cache",
+      "category": "inflight",
+      "reason": "存量请求/连接/任务的等待、在途或重复抑制索引，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::debugProbeFlights::process-cache",
+      "category": "inflight",
+      "reason": "存量请求/连接/任务的等待、在途或重复抑制索引，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::memberStalled::process-cache",
+      "category": "inflight",
+      "reason": "存量请求/连接/任务的等待、在途或重复抑制索引，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::unhostedNotified::process-cache",
+      "category": "dedupe",
+      "reason": "存量请求/连接/任务的等待、在途或重复抑制索引，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::closeOnStart::process-cache",
+      "category": "inflight",
+      "reason": "存量请求/连接/任务的等待、在途或重复抑制索引，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::handoffDone::process-cache",
+      "category": "dedupe",
+      "reason": "存量请求/连接/任务的等待、在途或重复抑制索引，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::taskEndRequests::process-cache",
+      "category": "inflight",
+      "reason": "存量请求/连接/任务的等待、在途或重复抑制索引，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::taskEndFailures::process-cache",
+      "category": "inflight",
+      "reason": "存量请求/连接/任务的等待、在途或重复抑制索引，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::upgradeResumePlans::process-cache",
+      "category": "inflight",
+      "reason": "存量请求/连接/任务的等待、在途或重复抑制索引，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::smallUploads::process-cache",
+      "category": "inflight",
+      "reason": "存量请求/连接/任务的等待、在途或重复抑制索引，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::actionHarnessRunning::process-cache",
+      "category": "inflight",
+      "reason": "存量请求/连接/任务的等待、在途或重复抑制索引，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::actionQueueDispatching::process-cache",
+      "category": "inflight",
+      "reason": "存量请求/连接/任务的等待、在途或重复抑制索引，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::actionOrphanSwept::process-cache",
+      "category": "dedupe",
+      "reason": "存量请求/连接/任务的等待、在途或重复抑制索引，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::dispatchFailureNotes::process-cache",
+      "category": "dedupe",
+      "reason": "存量请求/连接/任务的等待、在途或重复抑制索引，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::nodeWorkspaceUnreachable::process-cache",
+      "category": "inflight",
+      "reason": "存量请求/连接/任务的等待、在途或重复抑制索引，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::phaseStarts::process-cache",
+      "category": "inflight",
+      "reason": "开对话请求在途期间的对应关系（请求号到已预留会话），收到应答或失败即删，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/session.go::pendingDispatch::process-cache",
+      "category": "inflight",
+      "reason": "存量请求/连接/任务的等待、在途或重复抑制索引，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::laneGitPRSeen::process-cache",
+      "category": "dedupe",
+      "reason": "只记本轮GitHub PR观测时间以抑制重复请求；重启最多多查一次，不保存实体。"
+    },
+    {
+      "key": "internal/relay/session.go::startSelections::process-cache",
+      "category": "inflight",
+      "reason": "session.start到首个started回执间的来由暂存；回执LoadAndDelete后写入会话事实，重启前未确认的来由不推导。"
+    },
+    {
+      "key": "internal/relay/app.go::queueSendWaits::process-cache",
+      "category": "waiter",
+      "reason": "强制送达请求在等那台电脑回执的等待索引（requestId → 通道），收到回执或超时即删，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::queueWithdrawWaits::process-cache",
+      "category": "waiter",
+      "reason": "撤回排队请求在等那台电脑回执的等待索引（requestId → 通道），收到回执或超时即删，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::sessionNativeQueues::process-cache",
+      "category": "inflight",
+      "reason": "那台电脑最近一次上报的原生排队快照（按对话），下一次快照覆盖或清空；不保存数据库实体副本，丢了只是少显示一次排队数。"
+    }
+  ]
+}

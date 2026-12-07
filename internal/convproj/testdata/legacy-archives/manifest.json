@@ -1,0 +1,418 @@
+[
+  {
+    "file": "claude/01.jsonl",
+    "archiveId": "arch_663998fa6ecf3a72a4f5c4e2aed7f7d7ea38",
+    "vendor": "claude-code",
+    "archivedAt": "2026-08-27",
+    "readAt": "2026-11-05",
+    "rawBytes": 267,
+    "archiveRawBytes": 267,
+    "sha256": "3c5063cfaf3cf06d8f60a2294eb43ca98374ef8236987f8788df091033013d2e",
+    "pairs": 0,
+    "toolUses": 0,
+    "sourceFacts": {
+      "userText": 0,
+      "assistantText": 0,
+      "actions": 0,
+      "results": 0,
+      "thinking": 0,
+      "other": 0,
+      "rows": 1,
+      "ignored": {
+        "record:bridge-session": 1
+      }
+    },
+    "messages": 0
+  },
+  {
+    "file": "claude/02.jsonl",
+    "archiveId": "arch_6872699b5f231975517b096c599cde555767",
+    "vendor": "claude-code",
+    "archivedAt": "2026-10-12",
+    "readAt": "2026-11-05",
+    "rawBytes": 1007720,
+    "archiveRawBytes": 1007797,
+    "sha256": "e4f14b0cdcf4961ea4e16af0b2ca251436b2d15e258399bbc69f3189885be2b8",
+    "pairs": 65,
+    "toolUses": 65,
+    "sourceFacts": {
+      "userText": 2,
+      "assistantText": 15,
+      "actions": 65,
+      "results": 65,
+      "thinking": 34,
+      "other": 0,
+      "rows": 440,
+      "ignored": {
+        "record:mode": 22,
+        "record:permission-mode": 22,
+        "record:atis-latch": 22,
+        "record:attachment": 132,
+        "record:file-history-snapshot": 3,
+        "record:last-prompt": 22,
+        "record:ai-title": 21,
+        "record:file-history-delta": 1,
+        "record:pr-link": 8,
+        "record:system": 4,
+        "record:cost-state": 2
+      }
+    },
+    "messages": 146
+  },
+  {
+    "file": "claude/03.jsonl",
+    "archiveId": "arch_4568258431cdc3ffbc126b0289da66f7a1c6",
+    "vendor": "claude-code",
+    "archivedAt": "2026-07-16",
+    "readAt": "2026-11-05",
+    "rawBytes": 19266,
+    "archiveRawBytes": 19266,
+    "sha256": "85b5290265c73f546c7991146232eb6b0d1fd7670524c93d70dbfc3fdcbe6846",
+    "pairs": 0,
+    "toolUses": 0,
+    "sourceFacts": {
+      "userText": 1,
+      "assistantText": 0,
+      "actions": 0,
+      "results": 0,
+      "thinking": 0,
+      "other": 0,
+      "rows": 10,
+      "ignored": {
+        "record:mode": 1,
+        "record:permission-mode": 1,
+        "record:file-history-snapshot": 1,
+        "record:attachment": 4,
+        "record:ai-title": 1,
+        "record:last-prompt": 1
+      }
+    },
+    "messages": 1
+  },
+  {
+    "file": "claude/04.jsonl",
+    "archiveId": "arch_56ade1759dc6df5b43015e6c20656bfdb908",
+    "vendor": "claude-code",
+    "archivedAt": "2026-10-13",
+    "readAt": "2026-11-05",
+    "rawBytes": 656353,
+    "archiveRawBytes": 656353,
+    "sha256": "01bfc43b53010bf8b3cbf4f14075185cd882d5e24c390c49dfb6ec0dab327a4a",
+    "pairs": 23,
+    "toolUses": 23,
+    "sourceFacts": {
+      "userText": 1,
+      "assistantText": 6,
+      "actions": 23,
+      "results": 23,
+      "thinking": 10,
+      "other": 0,
+      "rows": 200,
+      "ignored": {
+        "record:last-prompt": 12,
+        "record:mode": 12,
+        "record:permission-mode": 12,
+        "record:atis-latch": 13,
+        "record:attachment": 59,
+        "record:file-history-snapshot": 2,
+        "record:ai-title": 11,
+        "record:system": 6,
+        "record:queue-operation": 4,
+        "system-origin": 2,
+        "record:pr-link": 2,
+        "record:cost-state": 2
+      }
+    },
+    "messages": 54
+  },
+  {
+    "file": "claude/05.jsonl",
+    "archiveId": "arch_e8644f02d87ec8ee233bda3505638ffb9bef",
+    "vendor": "claude-code",
+    "archivedAt": "2026-11-04",
+    "readAt": "2026-11-05",
+    "rawBytes": 2423558,
+    "archiveRawBytes": 2423558,
+    "sha256": "a38f76f3a9e6160310100e6c85163c9d4afa68f7d056f0e8afed6f8b221d0f14",
+    "pairs": 47,
+    "toolUses": 47,
+    "sourceFacts": {
+      "userText": 1,
+      "assistantText": 10,
+      "actions": 47,
+      "results": 47,
+      "thinking": 36,
+      "other": 0,
+      "rows": 470,
+      "ignored": {
+        "record:mode": 25,
+        "record:permission-mode": 25,
+        "record:session-owner": 25,
+        "record:atis-latch": 25,
+        "record:file-history-snapshot": 1,
+        "image-bytes": 3,
+        "record:attachment": 40,
+        "meta-user": 1,
+        "record:api-request-shape": 5,
+        "record:api-request-blob": 73,
+        "record:api-request": 46,
+        "record:last-prompt": 25,
+        "record:ai-title": 24,
+        "record:tools-used": 11,
+        "interrupted": 1,
+        "record:cost-state": 2
+      }
+    },
+    "messages": 112
+  },
+  {
+    "file": "codex/01.jsonl",
+    "archiveId": "arch_3c9a9718405c5c02cd2c721e9fc9ee930ea1",
+    "vendor": "codex",
+    "archivedAt": "2026-07-14",
+    "readAt": "2026-11-05",
+    "rawBytes": 8624,
+    "archiveRawBytes": 162597,
+    "sha256": "8d6e76e1213669a26f295e16e7a7511a27fe0f45c5b55fa34afd59adc75a8de0",
+    "pairs": 0,
+    "toolUses": 15,
+    "sourceFacts": {
+      "userText": 2,
+      "assistantText": 6,
+      "actions": 15,
+      "results": 2,
+      "thinking": 0,
+      "other": 0,
+      "rows": 26,
+      "ignored": {
+        "record:last-prompt": 1
+      }
+    },
+    "messages": 25
+  },
+  {
+    "file": "codex/02.jsonl",
+    "archiveId": "arch_30b7d58c30077d350d0dc1f4eeb118b2379d",
+    "vendor": "codex",
+    "archivedAt": "2026-08-22",
+    "readAt": "2026-11-05",
+    "rawBytes": 19738,
+    "archiveRawBytes": 835311,
+    "sha256": "ddce1a5ea86a2018d45eb852678f5a75ef23f326fcb3a18cc2d2bef36427e0fb",
+    "pairs": 0,
+    "toolUses": 30,
+    "sourceFacts": {
+      "userText": 1,
+      "assistantText": 5,
+      "actions": 30,
+      "results": 3,
+      "thinking": 0,
+      "other": 0,
+      "rows": 40,
+      "ignored": {
+        "record:last-prompt": 1
+      }
+    },
+    "messages": 39
+  },
+  {
+    "file": "codex/03.jsonl",
+    "archiveId": "arch_0d1a9b52e3f7d3d6d3d935fa98b9badc8c42",
+    "vendor": "codex",
+    "archivedAt": "2026-10-15",
+    "readAt": "2026-11-05",
+    "rawBytes": 888,
+    "archiveRawBytes": 85681,
+    "sha256": "e198f99e0d485513118db8146c1cd6fdaa793e5a885c375d478c7ab4cb3439fe",
+    "pairs": 0,
+    "toolUses": 1,
+    "sourceFacts": {
+      "userText": 1,
+      "assistantText": 1,
+      "actions": 1,
+      "results": 0,
+      "thinking": 0,
+      "other": 0,
+      "rows": 4,
+      "ignored": {
+        "record:last-prompt": 1
+      }
+    },
+    "messages": 3
+  },
+  {
+    "file": "codex/04.jsonl",
+    "archiveId": "arch_2ed8221948e20fa805ca51b7b7458582647f",
+    "vendor": "codex",
+    "archivedAt": "2026-11-02",
+    "readAt": "2026-11-05",
+    "rawBytes": 24553,
+    "archiveRawBytes": 724610,
+    "sha256": "883d7220f951e551e07c55c0209ab4116bd88e5155548c03d49ebed054625c94",
+    "pairs": 0,
+    "toolUses": 39,
+    "sourceFacts": {
+      "userText": 1,
+      "assistantText": 2,
+      "actions": 39,
+      "results": 9,
+      "thinking": 0,
+      "other": 0,
+      "rows": 52,
+      "ignored": {
+        "record:last-prompt": 1
+      }
+    },
+    "messages": 51
+  },
+  {
+    "file": "codex/05.jsonl",
+    "archiveId": "arch_18b10d648aaecb15502b32319746f232636f",
+    "vendor": "codex",
+    "archivedAt": "2026-11-02",
+    "readAt": "2026-11-05",
+    "rawBytes": 18171,
+    "archiveRawBytes": 1044824,
+    "sha256": "579a6065d3a40b7a602709c48e6f46e8ba5a56ca57b384dc1a9ae9f765917fca",
+    "pairs": 0,
+    "toolUses": 15,
+    "sourceFacts": {
+      "userText": 2,
+      "assistantText": 3,
+      "actions": 15,
+      "results": 0,
+      "thinking": 0,
+      "other": 0,
+      "rows": 21,
+      "ignored": {
+        "record:last-prompt": 1
+      }
+    },
+    "messages": 20
+  },
+  {
+    "file": "termtext/01.jsonl",
+    "archiveId": "arch_e4575af6bd540b7bf4f0353e4038f683dd59",
+    "vendor": "opencode",
+    "archivedAt": "2026-10-26",
+    "readAt": "2026-11-05",
+    "rawBytes": 187,
+    "archiveRawBytes": 68,
+    "sha256": "84647806994b3cf943c8d82fa2b3e7e37962b428b0e438d0575e47a961dd8f59",
+    "pairs": 0,
+    "toolUses": 0,
+    "sourceFacts": {
+      "userText": 0,
+      "assistantText": 1,
+      "actions": 0,
+      "results": 0,
+      "thinking": 0,
+      "other": 0,
+      "rows": 2,
+      "ignored": {
+        "record:last-prompt": 1
+      }
+    },
+    "messages": 1
+  },
+  {
+    "file": "termtext/02.jsonl",
+    "archiveId": "arch_e2c55fdc9ab26d8b57ea321bbb94bad23792",
+    "vendor": "kimi",
+    "archivedAt": "2026-07-21",
+    "readAt": "2026-11-05",
+    "rawBytes": 55534,
+    "archiveRawBytes": 53198,
+    "sha256": "925cf6f2287a59dfc5488c4099850a13e42c03fa13242653cb31842c706a5d4b",
+    "pairs": 0,
+    "toolUses": 0,
+    "sourceFacts": {
+      "userText": 0,
+      "assistantText": 1,
+      "actions": 0,
+      "results": 0,
+      "thinking": 0,
+      "other": 0,
+      "rows": 2,
+      "ignored": {
+        "record:last-prompt": 1
+      }
+    },
+    "messages": 1
+  },
+  {
+    "file": "termtext/03.jsonl",
+    "archiveId": "arch_25151e1a965452b803fc8260b2ceb583fc7e",
+    "vendor": "opencode",
+    "archivedAt": "2026-10-26",
+    "readAt": "2026-11-05",
+    "rawBytes": 3997,
+    "archiveRawBytes": 3798,
+    "sha256": "4e965ebc9008c01292046e512ef9b4b1969918706941972332f4a1c12e80e68d",
+    "pairs": 0,
+    "toolUses": 0,
+    "sourceFacts": {
+      "userText": 0,
+      "assistantText": 1,
+      "actions": 0,
+      "results": 0,
+      "thinking": 0,
+      "other": 0,
+      "rows": 2,
+      "ignored": {
+        "record:last-prompt": 1
+      }
+    },
+    "messages": 1
+  },
+  {
+    "file": "termtext/04.jsonl",
+    "archiveId": "arch_c70a7e680260c28791ebcb5c5b0445b7cbbb",
+    "vendor": "kimi",
+    "archivedAt": "2026-08-07",
+    "readAt": "2026-11-05",
+    "rawBytes": 4916,
+    "archiveRawBytes": 4746,
+    "sha256": "db3ce113a7e5e8414ec1744a935613dbd16b6c70bded3e2280f8f2626f662284",
+    "pairs": 0,
+    "toolUses": 0,
+    "sourceFacts": {
+      "userText": 0,
+      "assistantText": 1,
+      "actions": 0,
+      "results": 0,
+      "thinking": 0,
+      "other": 0,
+      "rows": 2,
+      "ignored": {
+        "record:last-prompt": 1
+      }
+    },
+    "messages": 1
+  },
+  {
+    "file": "termtext/05.jsonl",
+    "archiveId": "arch_08f073487cdb2f77e407843c83787b5f8e7c",
+    "vendor": "copilot",
+    "archivedAt": "2026-07-25",
+    "readAt": "2026-11-05",
+    "rawBytes": 9149,
+    "archiveRawBytes": 8938,
+    "sha256": "0c805fbc0d275a772f324cc518d0217b285b18256edc9be2ddc094d46058f4ef",
+    "pairs": 0,
+    "toolUses": 0,
+    "sourceFacts": {
+      "userText": 0,
+      "assistantText": 1,
+      "actions": 0,
+      "results": 0,
+      "thinking": 0,
+      "other": 0,
+      "rows": 2,
+      "ignored": {
+        "record:last-prompt": 1
+      }
+    },
+    "messages": 1
+  }
+]

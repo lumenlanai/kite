@@ -1,0 +1,1080 @@
+{
+  "info": {
+    "id": "ses_xkgOCaTui20261105a",
+    "projectID": "55e622135bab09418e8f6377fb54f1bf3c3d75b6",
+    "agent": "build",
+    "model": {
+      "id": "deepseek-flash",
+      "providerID": "deepseek",
+      "variant": "max"
+    },
+    "cost": 0.002510364,
+    "tokens": {
+      "input": 8290,
+      "output": 766,
+      "reasoning": 900,
+      "cache": {
+        "read": 89088,
+        "write": 0
+      }
+    },
+    "outcome": "interrupted",
+    "time": {
+      "created": 1793864461033,
+      "updated": 1793865773825,
+      "idle": 1793865773827,
+      "viewed": 1793865482583
+    },
+    "title": "XKG isolated TUI acceptance run",
+    "subpath": "artifacts/oc-a-tui/workspace",
+    "location": {
+      "directory": "/Users/node-7b/worktree/kite-XKG/artifacts/oc-a-tui/workspace"
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_2232678060c110413fc09dc927",
+      "time": {
+        "created": 1793864461056
+      },
+      "text": "XKG isolated TUI acceptance. Work only in this directory, no credentials. First read fixture.txt. Then run printf XKG_DENY_ONCE as a separate shell tool. If denied, do not retry and continue. Run pwd, edit result.txt to OC_A_TUI, and run sh -c \"exit 7\" as a separate tool for a genuine failure. Finally use your native question tool to ask whether alpha or beta is preferred. Do not answer it yourself. No unrelated tools or files.",
+      "files": [],
+      "agents": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_11a4bb3330b6d78054a511c185",
+      "time": {
+        "created": 1793864461073,
+        "streamed": 1793864463811,
+        "completed": 1793864513183
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "max"
+      },
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "The user wants me to:\n1. Read fixture.txt in the working directory.\n2. Run `printf XKG_DENY_ONCE` as a separate shell tool.\n3. If denied, do not retry, continue.\n4. Run pwd.\n5. Edit result.txt to OC_A_TUI.\n6. Run `sh -c \"exit 7\"` as a separate tool for genuine failure.\n7. Use question tool to ask alpha or beta.\n8. No unrelated tools or files.\n\nLet me start by reading fixture.txt and editing... wait, edit depends on nothing else. Let me read fixture first, then run printf.\n\nI should be careful: \"Run pwd, edit result.txt to OC_A_TUI, and run sh -c...\" — sequentially likely. Also question at the end.\n\nLet me do the first call: read fixture.txt. Then printf shell. These could be parallel? The user says \"First read fixture.txt. Then run printf ... as a separate shell tool.\" So sequential order. Let me respect it.\n\nI need to use the tools available. The shell tool is available directly. Let's read fixture.txt.",
+          "state": {
+            "reasoningField": "reasoning_content"
+          },
+          "time": {
+            "created": 1793864462546,
+            "completed": 1793864463807
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_81_04d52f528d820ef5546056f3",
+          "name": "read",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "/Users/node-7b/worktree/kite-XKG/artifacts/oc-a-tui/workspace/fixture.txt"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "Read file /Users/node-7b/worktree/kite-XKG/artifacts/oc-a-tui/workspace/fixture.txt, lines 1-1\n1: XKG isolated OpenCode TUI acceptance fixture. No private data."
+              }
+            ],
+            "metadata": {
+              "truncated": false
+            }
+          },
+          "time": {
+            "created": 1793864463774,
+            "ran": 1793864463810,
+            "completed": 1793864513031
+          }
+        }
+      ],
+      "snapshot": {
+        "start": "1c0865b1e2a71433948a2c52364b05dc0d95b85a",
+        "end": "1c0865b1e2a71433948a2c52364b05dc0d95b85a",
+        "files": []
+      },
+      "finish": "tool-calls",
+      "rawFinish": "tool_calls",
+      "cost": 0.000985668,
+      "tokens": {
+        "input": 5366,
+        "output": 64,
+        "reasoning": 236,
+        "cache": {
+          "read": 256,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_5c36c3c9636ba6fff79de2e585",
+      "time": {
+        "created": 1793864513225,
+        "streamed": 1793864515086,
+        "completed": 1793864617263
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "max"
+      },
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "Now run printf XKG_DENY_ONCE as a separate shell tool.",
+          "state": {
+            "reasoningField": "reasoning_content"
+          },
+          "time": {
+            "created": 1793864514619,
+            "completed": 1793864515082
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_00_HnnOGzycg4iEfgCbGS4C1008",
+          "name": "shell",
+          "executed": false,
+          "state": {
+            "status": "error",
+            "input": {
+              "command": "printf XKG_DENY_ONCE"
+            },
+            "error": {
+              "type": "aborted",
+              "message": "The user declined this tool call"
+            }
+          },
+          "time": {
+            "created": 1793864514781,
+            "ran": 1793864515085,
+            "completed": 1793864617177
+          }
+        }
+      ],
+      "snapshot": {
+        "start": "1c0865b1e2a71433948a2c52364b05dc0d95b85a",
+        "end": "1c0865b1e2a71433948a2c52364b05dc0d95b85a",
+        "files": []
+      },
+      "finish": "error",
+      "rawFinish": "tool_calls",
+      "cost": 0.00008718,
+      "tokens": {
+        "input": 226,
+        "output": 44,
+        "reasoning": 16,
+        "cache": {
+          "read": 5760,
+          "write": 0
+        }
+      },
+      "error": {
+        "type": "aborted",
+        "message": "Step interrupted"
+      }
+    },
+    {
+      "id": "msg_1aaaa6ab3001Fem18wzkoimfvT",
+      "time": {
+        "created": 1793864657634
+      },
+      "text": "Continue the remaining isolated acceptance steps. Do not retry the rejected printf command. Run pwd, edit result.txt to OC_A_TUI, then run sh -c \"exit 7\" as a separate shell tool to record a real failure, and finally use your native question tool to ask whether alpha or beta is preferred. Do not answer your own question. After I answer, say TUI_DONE. ",
+      "files": [],
+      "agents": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_1aaaa6aee001G7F49UhzXUs5lz",
+      "time": {
+        "created": 1793864657657,
+        "streamed": 1793864660578,
+        "completed": 1793864807396
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "max"
+      },
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "Continue: pwd, edit result.txt to OC_A_TUI, sh -c \"exit 7\", question tool asking alpha or beta. Then after user answers, say TUI_DONE.\n\nLet me run pwd first. Then edit result.txt. Need to know if result.txt exists. The instruction says edit result.txt to OC_A_TUI — presumably exists. Use edit tool. But if it doesn't exist, edit fails. Let me check? \"No unrelated tools or files.\" Reading result.txt isn't unrelated—it's the target. But maybe just run pwd then edit. If edit fails due to no file, I'd use write. Let's do pwd and maybe read result.txt in parallel? The user said run pwd, edit result.txt. Let me run pwd first, then edit.\n\nActually I can run pwd and read result.txt in parallel since independent, but \"no unrelated tools\" — reading result.txt is related. However, simpler: run pwd, then attempt edit. Edit requires oldString; need content. Let me read result.txt along with pwd. Actually tool restrictions: \"No unrelated tools or files\" — reading the file I need to edit is fine.\n\nLet me do shell pwd and read result.txt in parallel.",
+          "state": {
+            "reasoningField": "reasoning_content"
+          },
+          "time": {
+            "created": 1793864658920,
+            "completed": 1793864660573
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_54_7056cbdea2fa9c16617ebe03",
+          "name": "shell",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "command": "pwd"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "/Users/node-7b/worktree/kite-XKG/artifacts/oc-a-tui/workspace\n"
+              }
+            ],
+            "metadata": {
+              "status": "completed",
+              "truncated": false,
+              "exit": 0
+            }
+          },
+          "time": {
+            "created": 1793864660254,
+            "ran": 1793864660576,
+            "completed": 1793864807348
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_df_77bad83d3d829ae404594d5c",
+          "name": "read",
+          "executed": false,
+          "state": {
+            "status": "error",
+            "input": {
+              "path": "/Users/node-7b/worktree/kite-XKG/artifacts/oc-a-tui/workspace/result.txt"
+            },
+            "error": {
+              "type": "tool.execution",
+              "message": "File not found: /Users/node-7b/worktree/kite-XKG/artifacts/oc-a-tui/workspace/result.txt"
+            }
+          },
+          "time": {
+            "created": 1793864660566,
+            "ran": 1793864660577,
+            "completed": 1793864791469
+          }
+        }
+      ],
+      "snapshot": {
+        "start": "1c0865b1e2a71433948a2c52364b05dc0d95b85a",
+        "end": "1c0865b1e2a71433948a2c52364b05dc0d95b85a",
+        "files": []
+      },
+      "finish": "tool-calls",
+      "rawFinish": "tool_calls",
+      "cost": 0.000269964,
+      "tokens": {
+        "input": 274,
+        "output": 91,
+        "reasoning": 261,
+        "cache": {
+          "read": 5888,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_8b981dba953b4665a7090018a5",
+      "time": {
+        "created": 1793864807418,
+        "streamed": 1793864808910,
+        "completed": 1793864892143
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "max"
+      },
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "result.txt doesn't exist. \"edit result.txt to OC_A_TUI\" — I can use write to create it with content OC_A_TUI. That's effectively the edit. Use write tool.",
+          "state": {
+            "reasoningField": "reasoning_content"
+          },
+          "time": {
+            "created": 1793864808655,
+            "completed": 1793864808906
+          }
+        },
+        {
+          "type": "text",
+          "text": "`result.txt` doesn't exist yet, so I'll create it with the required content."
+        },
+        {
+          "type": "tool",
+          "id": "call_25_634a2e36b8a13e7874980483",
+          "name": "write",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "/Users/node-7b/worktree/kite-XKG/artifacts/oc-a-tui/workspace/result.txt",
+              "content": "OC_A_TUI\n"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "Created file successfully: result.txt"
+              }
+            ],
+            "metadata": {
+              "truncated": false
+            }
+          },
+          "time": {
+            "created": 1793864808662,
+            "ran": 1793864808908,
+            "completed": 1793864891989
+          }
+        }
+      ],
+      "snapshot": {
+        "start": "1c0865b1e2a71433948a2c52364b05dc0d95b85a",
+        "end": "4955bd2bc22d7b3afba2d90ba1e6129f2394732b",
+        "files": [
+          "artifacts/oc-a-tui/workspace/result.txt"
+        ]
+      },
+      "finish": "tool-calls",
+      "rawFinish": "tool_calls",
+      "cost": 0.00013515,
+      "tokens": {
+        "input": 205,
+        "output": 101,
+        "reasoning": 41,
+        "cache": {
+          "read": 6400,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_1aaadff08001r7zX3I01w13eTo",
+      "time": {
+        "created": 1793864892179,
+        "streamed": 1793864893733,
+        "completed": 1793864965318
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "max"
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "Now the deliberate failing command as its own tool call."
+        },
+        {
+          "type": "tool",
+          "id": "call_89_d4_aac8bde73553feb6e1f77291",
+          "name": "shell",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "command": "sh -c \"exit 7\""
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "(no output)"
+              },
+              {
+                "type": "text",
+                "text": "Exited with code 7"
+              }
+            ],
+            "metadata": {
+              "status": "completed",
+              "truncated": false,
+              "exit": 7
+            }
+          },
+          "time": {
+            "created": 1793864893320,
+            "ran": 1793864893731,
+            "completed": 1793864965274
+          }
+        }
+      ],
+      "snapshot": {
+        "start": "4955bd2bc22d7b3afba2d90ba1e6129f2394732b",
+        "end": "4955bd2bc22d7b3afba2d90ba1e6129f2394732b",
+        "files": []
+      },
+      "finish": "tool-calls",
+      "rawFinish": "tool_calls",
+      "cost": 0.00008753399999999999,
+      "tokens": {
+        "input": 237,
+        "output": 54,
+        "reasoning": 0,
+        "cache": {
+          "read": 6528,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_1aaaf1cde0012sxi5jrQcPe9PC",
+      "time": {
+        "created": 1793864965353,
+        "streamed": 1793864967103,
+        "completed": 1793865025176
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "max"
+      },
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "Now use native question tool to ask alpha or beta. Do not answer it myself. The question tool automatically adds \"Type your own answer\" option; don't include free-form option.\n\nQuestion: \"Which do you prefer: alpha or beta?\" Header short. Options: alpha (Recommended?) — no recommendation needed. Just alpha, beta.",
+          "state": {
+            "reasoningField": "reasoning_content"
+          },
+          "time": {
+            "created": 1793864966273,
+            "completed": 1793864967099
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_09_91745710a76c219b505897cf",
+          "name": "question",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "questions": [
+                {
+                  "question": "Which option do you prefer: alpha or beta?",
+                  "header": "Preference",
+                  "options": [
+                    {
+                      "label": "alpha",
+                      "description": "Choose alpha."
+                    },
+                    {
+                      "label": "beta",
+                      "description": "Choose beta."
+                    }
+                  ],
+                  "multiple": false
+                }
+              ]
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "User has answered your questions: \"Which option do you prefer: alpha or beta?\"=\"alpha\". You can now continue with the user's answers in mind."
+              }
+            ],
+            "metadata": {
+              "answers": [
+                [
+                  "alpha"
+                ]
+              ],
+              "truncated": false
+            }
+          },
+          "time": {
+            "created": 1793864966810,
+            "ran": 1793864967101,
+            "completed": 1793865025016
+          }
+        }
+      ],
+      "snapshot": {
+        "start": "4955bd2bc22d7b3afba2d90ba1e6129f2394732b",
+        "end": "4955bd2bc22d7b3afba2d90ba1e6129f2394732b",
+        "files": []
+      },
+      "finish": "tool-calls",
+      "rawFinish": "tool_calls",
+      "cost": 0.00014596799999999998,
+      "tokens": {
+        "input": 184,
+        "output": 96,
+        "reasoning": 68,
+        "cache": {
+          "read": 6656,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_1aab006af001AJ6RbiNtYUUK3E",
+      "time": {
+        "created": 1793865025211,
+        "streamed": 1793865026897,
+        "completed": 1793865026916
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "max"
+      },
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "User answered alpha. Now say TUI_DONE. The instructions say \"After I answer, say TUI_DONE.\" Just say TUI_DONE. Perhaps with a brief note? User explicitly says say TUI_DONE. Keep it exact.",
+          "state": {
+            "reasoningField": "reasoning_content"
+          },
+          "time": {
+            "created": 1793865026437,
+            "completed": 1793865026895
+          }
+        },
+        {
+          "type": "text",
+          "text": "TUI_DONE"
+        }
+      ],
+      "snapshot": {
+        "start": "4955bd2bc22d7b3afba2d90ba1e6129f2394732b",
+        "end": "4955bd2bc22d7b3afba2d90ba1e6129f2394732b",
+        "files": []
+      },
+      "finish": "stop",
+      "rawFinish": "stop",
+      "cost": 0.000074586,
+      "tokens": {
+        "input": 135,
+        "output": 5,
+        "reasoning": 51,
+        "cache": {
+          "read": 6912,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_5d06befd5eecb78365a8062009",
+      "time": {
+        "created": 1793865026918
+      },
+      "type": "idle",
+      "outcome": "succeeded"
+    },
+    {
+      "id": "msg_4214197d04d036e892a0624991",
+      "time": {
+        "created": 1793865043883
+      },
+      "text": "Run only the shell command sleep 30, then say XKG_INTERRUPT_DONE.",
+      "files": [],
+      "agents": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_020dba5c5c059031f8da905989",
+      "time": {
+        "created": 1793865043891,
+        "streamed": 1793865045699,
+        "completed": 1793865062793
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "max"
+      },
+      "content": [
+        {
+          "type": "tool",
+          "id": "call_75_42_5ffb078f1d304e646beffadd",
+          "name": "shell",
+          "executed": false,
+          "state": {
+            "status": "error",
+            "input": {
+              "command": "sleep 30",
+              "timeout": 60000
+            },
+            "error": {
+              "type": "aborted",
+              "message": "Interaction cancelled because the location shut down"
+            }
+          },
+          "time": {
+            "created": 1793865044989,
+            "ran": 1793865045698,
+            "completed": 1793865062729
+          }
+        }
+      ],
+      "snapshot": {
+        "start": "4955bd2bc22d7b3afba2d90ba1e6129f2394732b",
+        "end": "4955bd2bc22d7b3afba2d90ba1e6129f2394732b",
+        "files": []
+      },
+      "finish": "error",
+      "rawFinish": "tool_calls",
+      "cost": 0.00008718599999999999,
+      "tokens": {
+        "input": 215,
+        "output": 57,
+        "reasoning": 0,
+        "cache": {
+          "read": 6912,
+          "write": 0
+        }
+      },
+      "error": {
+        "type": "aborted",
+        "message": "Step interrupted"
+      }
+    },
+    {
+      "id": "msg_1aab1eba3001xb9j4c3KUVIXzf",
+      "time": {
+        "created": 1793865149374
+      },
+      "text": "Run only the shell command sleep 30, then say XKG_INTERRUPT_DONE.",
+      "files": [],
+      "agents": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_1aab1ebc60019DYmi2n9d1hDNc",
+      "time": {
+        "created": 1793865149390,
+        "streamed": 1793865151350,
+        "completed": 1793865254809
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "max"
+      },
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "The previous sleep 30 was aborted due to location shutdown. User asks again: run only the shell command sleep 30, then say XKG_INTERRUPT_DONE. Do it.",
+          "state": {
+            "reasoningField": "reasoning_content"
+          },
+          "time": {
+            "created": 1793865151222,
+            "completed": 1793865151346
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_b1_4b5181ceef3ccc689860c773",
+          "name": "shell",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "command": "sleep 30",
+              "timeout": 60000
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "(no output)"
+              }
+            ],
+            "metadata": {
+              "status": "completed",
+              "truncated": false,
+              "exit": 0
+            }
+          },
+          "time": {
+            "created": 1793865151264,
+            "ran": 1793865151349,
+            "completed": 1793865254768
+          }
+        }
+      ],
+      "snapshot": {
+        "start": "4955bd2bc22d7b3afba2d90ba1e6129f2394732b",
+        "end": "4955bd2bc22d7b3afba2d90ba1e6129f2394732b",
+        "files": []
+      },
+      "finish": "tool-calls",
+      "rawFinish": "tool_calls",
+      "cost": 0.00010902,
+      "tokens": {
+        "input": 198,
+        "output": 57,
+        "reasoning": 40,
+        "cache": {
+          "read": 7040,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_ee7134b8f3d68066c45705acdd",
+      "time": {
+        "created": 1793865254849,
+        "streamed": 1793865256229,
+        "completed": 1793865256246
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "max"
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "XKG_INTERRUPT_DONE"
+        }
+      ],
+      "snapshot": {
+        "start": "4955bd2bc22d7b3afba2d90ba1e6129f2394732b",
+        "end": "4955bd2bc22d7b3afba2d90ba1e6129f2394732b",
+        "files": []
+      },
+      "finish": "stop",
+      "rawFinish": "stop",
+      "cost": 0.000054054,
+      "tokens": {
+        "input": 181,
+        "output": 9,
+        "reasoning": 0,
+        "cache": {
+          "read": 7168,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_1aab38d38001M6qbqrK5FXtu31",
+      "time": {
+        "created": 1793865256248
+      },
+      "type": "idle",
+      "outcome": "succeeded"
+    },
+    {
+      "id": "msg_1aab5e9bd001tm9maJz84s8t9V",
+      "time": {
+        "created": 1793865411041
+      },
+      "text": "Run only the shell command sleep 30, then say XKG_INTERRUPT_DONE.",
+      "files": [],
+      "agents": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_19ad24f9a6659fd1bdf319f9d7",
+      "time": {
+        "created": 1793865411056,
+        "streamed": 1793865412503,
+        "completed": 1793865481248
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "max"
+      },
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "The user asks again the same. Run sleep 30, then say XKG_INTERRUPT_DONE.",
+          "state": {
+            "reasoningField": "reasoning_content"
+          },
+          "time": {
+            "created": 1793865412215,
+            "completed": 1793865412499
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_3d_0579a1e3512177345cd5dbd4",
+          "name": "shell",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "command": "sleep 30",
+              "timeout": 60000
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "(no output)"
+              }
+            ],
+            "metadata": {
+              "status": "completed",
+              "truncated": false,
+              "exit": 0
+            }
+          },
+          "time": {
+            "created": 1793865412489,
+            "ran": 1793865412502,
+            "completed": 1793865481193
+          }
+        }
+      ],
+      "snapshot": {
+        "start": "4955bd2bc22d7b3afba2d90ba1e6129f2394732b",
+        "end": "4955bd2bc22d7b3afba2d90ba1e6129f2394732b",
+        "files": []
+      },
+      "finish": "tool-calls",
+      "rawFinish": "tool_calls",
+      "cost": 0.000101604,
+      "tokens": {
+        "input": 214,
+        "output": 57,
+        "reasoning": 23,
+        "cache": {
+          "read": 7168,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_1aab6fc2a001pcYzT2Y9oZyOfZ",
+      "time": {
+        "created": 1793865481271,
+        "streamed": 1793865482561,
+        "completed": 1793865482581
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "max"
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "XKG_INTERRUPT_DONE"
+        }
+      ],
+      "snapshot": {
+        "start": "4955bd2bc22d7b3afba2d90ba1e6129f2394732b",
+        "end": "4955bd2bc22d7b3afba2d90ba1e6129f2394732b",
+        "files": []
+      },
+      "finish": "stop",
+      "rawFinish": "stop",
+      "cost": 0.000054288,
+      "tokens": {
+        "input": 180,
+        "output": 9,
+        "reasoning": 0,
+        "cache": {
+          "read": 7296,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_1aab70157001U86ar1JCAVXYZm",
+      "time": {
+        "created": 1793865482583
+      },
+      "type": "idle",
+      "outcome": "succeeded"
+    },
+    {
+      "id": "msg_1aab8820b001GGxL1DXwqnQcQx",
+      "time": {
+        "created": 1793865581094
+      },
+      "text": "Run only the shell command sleep 30, then say XKG_INTERRUPT_DONE.",
+      "files": [],
+      "agents": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_d17a6b4babb898ada8be03e27d",
+      "time": {
+        "created": 1793865581106,
+        "streamed": 1793865582992,
+        "completed": 1793865703614
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "max"
+      },
+      "content": [
+        {
+          "type": "tool",
+          "id": "call_4f_95_f026d50d2c411104bf2ab5e6",
+          "name": "shell",
+          "executed": false,
+          "state": {
+            "status": "error",
+            "input": {
+              "command": "sleep 30",
+              "timeout": 60000
+            },
+            "error": {
+              "type": "aborted",
+              "message": "Interaction cancelled because the location shut down"
+            }
+          },
+          "time": {
+            "created": 1793865582886,
+            "ran": 1793865582991,
+            "completed": 1793865703498
+          }
+        }
+      ],
+      "snapshot": {
+        "start": "4955bd2bc22d7b3afba2d90ba1e6129f2394732b",
+        "end": "4955bd2bc22d7b3afba2d90ba1e6129f2394732b",
+        "files": []
+      },
+      "finish": "error",
+      "rawFinish": "tool_calls",
+      "cost": 0.000088038,
+      "tokens": {
+        "input": 213,
+        "output": 57,
+        "reasoning": 0,
+        "cache": {
+          "read": 7296,
+          "write": 0
+        }
+      },
+      "error": {
+        "type": "aborted",
+        "message": "Step interrupted"
+      }
+    },
+    {
+      "id": "msg_9713baed2c917eb17d5a0f2044",
+      "time": {
+        "created": 1793865769922
+      },
+      "text": "Run only the shell command sleep 30, then say XKG_INTERRUPT_DONE.",
+      "files": [],
+      "agents": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_1aabb63ce001gE50bsJdYJyDmF",
+      "time": {
+        "created": 1793865769942,
+        "streamed": 1793865771555,
+        "completed": 1793865773825
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "max"
+      },
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "Again, the previous was aborted due to location shutdown. User repeats. Run sleep 30 and then say XKG_INTERRUPT_DONE. Keep it minimal.",
+          "state": {
+            "reasoningField": "reasoning_content"
+          },
+          "time": {
+            "created": 1793865771146,
+            "completed": 1793865771551
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_ec_dde0b89a1d9255320cc3609a",
+          "name": "shell",
+          "executed": false,
+          "state": {
+            "status": "error",
+            "input": {
+              "command": "sleep 30",
+              "timeout": 60000
+            },
+            "error": {
+              "type": "aborted",
+              "message": "Tool execution interrupted"
+            },
+            "metadata": {
+              "shellID": "sh_b885dd4f556d4c757aadff80a6"
+            }
+          },
+          "time": {
+            "created": 1793865771545,
+            "ran": 1793865771554,
+            "completed": 1793865773802
+          }
+        }
+      ],
+      "snapshot": {
+        "start": "4955bd2bc22d7b3afba2d90ba1e6129f2394732b",
+        "end": "4955bd2bc22d7b3afba2d90ba1e6129f2394732b",
+        "files": []
+      },
+      "finish": "error",
+      "rawFinish": "tool_calls",
+      "cost": 0.000106872,
+      "tokens": {
+        "input": 196,
+        "output": 57,
+        "reasoning": 35,
+        "cache": {
+          "read": 7424,
+          "write": 0
+        }
+      },
+      "error": {
+        "type": "aborted",
+        "message": "Step interrupted"
+      }
+    },
+    {
+      "id": "msg_1aabb7303002zG3ijeNUBHz73m",
+      "time": {
+        "created": 1793865773827
+      },
+      "type": "idle",
+      "outcome": "interrupted"
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+[
+  {
+    "header": "墙的布局",
+    "question": "没画成的内容应该放在哪里？",
+    "multiSelect": false,
+    "options": [
+      {
+        "label": "没画成的移到墙上方一条（推荐）",
+        "description": "把未完成内容放在墙上方。",
+        "preview": "墙上方：未完成\n────────────\n作品墙：已完成"
+      },
+      {
+        "label": "继续留在原来的位置",
+        "description": "保留当前墙面布局。",
+        "preview": "作品墙\n已完成与未完成并排"
+      }
+    ]
+  },
+  {
+    "header": "发布安排",
+    "question": "这次布局调整什么时候发布？",
+    "multiSelect": false,
+    "options": [
+      {
+        "label": "等这一轮验收完成后再发布（推荐）",
+        "description": "先完成验收。",
+        "preview": "实现 → 验收 → 发布"
+      },
+      {
+        "label": "下一轮再安排",
+        "description": "暂时保留现状。",
+        "preview": "本轮：保留\n下轮：调整"
+      }
+    ]
+  }
+]

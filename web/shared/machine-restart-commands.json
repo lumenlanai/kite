@@ -1,0 +1,17 @@
+[
+  {
+    "os": "linux",
+    "label": "Linux",
+    "cmd": "systemctl --user restart kite-daemon"
+  },
+  {
+    "os": "darwin",
+    "label": "macOS",
+    "cmd": "launchctl kickstart -k gui/$(id -u)/kite-daemon"
+  },
+  {
+    "os": "windows",
+    "label": "Windows",
+    "cmd": "Stop-Process -Name kite-daemon -Force -ErrorAction SilentlyContinue; if (-not (Get-Process kite-launcher -ErrorAction SilentlyContinue)) { Start-Process \"$env:LOCALAPPDATA\\Kite\\kite-launcher.exe\" -WindowStyle Hidden }"
+  }
+]

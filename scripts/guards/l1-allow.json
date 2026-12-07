@@ -1,0 +1,122 @@
+[
+  {
+    "key": "internal/daemon/dossier_localfile.go::dossierSensitiveErr::481de7970b",
+    "reason": "任务单/YEB.md@2 与报告/YE.md@3 第三部分明确规定：附件路径错误为智能体可读中文、不新增双语界面；附件 Skill 使用既有中文规范。仅豁免本项指定字面量，错误码与路径段负测仍强制。"
+  },
+  {
+    "key": "internal/daemon/dossier_localfile.go::dossierSensitiveErr::61a665fb9d",
+    "reason": "任务单/YEB.md@2 与报告/YE.md@3 第三部分明确规定：附件路径错误为智能体可读中文、不新增双语界面；附件 Skill 使用既有中文规范。仅豁免本项指定字面量，错误码与路径段负测仍强制。"
+  },
+  {
+    "key": "internal/daemon/dossier_localfile.go::dossierSensitiveErr::8f41d28506",
+    "reason": "任务单/YEB.md@2 与报告/YE.md@3 第三部分明确规定：附件路径错误为智能体可读中文、不新增双语界面；附件 Skill 使用既有中文规范。仅豁免本项指定字面量，错误码与路径段负测仍强制。"
+  },
+  {
+    "key": "internal/daemon/dossier_localfile.go::dossierSensitiveErr::9f8c4cbb53",
+    "reason": "任务单/YEB.md@2 与报告/YE.md@3 第三部分明确规定：附件路径错误为智能体可读中文、不新增双语界面；附件 Skill 使用既有中文规范。仅豁免本项指定字面量，错误码与路径段负测仍强制。"
+  },
+  {
+    "key": "internal/daemon/dossier_localfile.go::dossierSensitiveErr::a4bbf555e2",
+    "reason": "任务单/YEB.md@2 与报告/YE.md@3 第三部分明确规定：附件路径错误为智能体可读中文、不新增双语界面；附件 Skill 使用既有中文规范。仅豁免本项指定字面量，错误码与路径段负测仍强制。"
+  },
+  {
+    "key": "internal/daemon/dossier_localfile.go::openDossierLocalFile::66a9a0ee72",
+    "reason": "任务单/YEB.md@2 与报告/YE.md@3 第三部分明确规定：附件路径错误为智能体可读中文、不新增双语界面；附件 Skill 使用既有中文规范。仅豁免本项指定字面量，错误码与路径段负测仍强制。"
+  },
+  {
+    "key": "internal/relay/action_change_intake.go::App.validateIntakeTriage::bf6be71879",
+    "reason": "档案与内建文档路径使用固定标识。"
+  },
+  {
+    "key": "internal/relay/action_codename_api.go::dossierKeyDocPaths::17c1e999e8",
+    "reason": "档案与内建文档路径使用固定标识。"
+  },
+  {
+    "key": "internal/relay/action_doc_contract.go::actionDocContract::17c1e999e8",
+    "reason": "档案与内建文档路径使用固定标识。"
+  },
+  {
+    "key": "internal/relay/action_doc_contract.go::actionDocContract::3f98d02e54",
+    "reason": "档案与内建文档路径使用固定标识。"
+  },
+  {
+    "key": "internal/relay/action_doc_contract.go::actionDocContract::5fa93db916",
+    "reason": "档案与内建文档路径使用固定标识。"
+  },
+  {
+    "key": "internal/relay/action_dossier_service.go::<包级>::f6b2437fe7",
+    "reason": "档案与内建文档路径使用固定标识。"
+  },
+  {
+    "key": "internal/relay/action_dossier_service.go::App.createActionDraft::17c1e999e8",
+    "reason": "档案与内建文档路径使用固定标识。"
+  },
+  {
+    "key": "internal/relay/action_dossier_service.go::App.precheckDossierOps::17c1e999e8",
+    "reason": "档案与内建文档路径使用固定标识。"
+  },
+  {
+    "key": "internal/relay/action_dossier_service.go::App.updateActionDossier::17c1e999e8",
+    "reason": "档案与内建文档路径使用固定标识。"
+  },
+  {
+    "key": "internal/relay/action_dossier_service.go::laneOfDocPath::bf6be71879",
+    "reason": "档案与内建文档路径使用固定标识。"
+  },
+  {
+    "key": "internal/relay/action_dossier_store.go::docKindOf::17c1e999e8",
+    "reason": "档案与内建文档路径使用固定标识。"
+  },
+  {
+    "key": "internal/relay/action_dossier_store.go::docKindOf::5fa93db916",
+    "reason": "档案与内建文档路径使用固定标识。"
+  },
+  {
+    "key": "internal/relay/action_dossier_store.go::docKindOf::bf6be71879",
+    "reason": "档案与内建文档路径使用固定标识。"
+  },
+  {
+    "key": "internal/relay/action_dossier_class.go::dossierEssentialCandidate::4a3e9b93b3",
+    "reason": "档案分类使用固定路径标识，按原始路径匹配"
+  },
+  {
+    "key": "internal/relay/action_dossier_class.go::dossierEssentialCandidate::3f98d02e54",
+    "reason": "档案分类使用固定路径标识，按原始路径匹配"
+  },
+  {
+    "key": "internal/relay/action_dossier_class.go::dossierEssentialCandidate::2fbcb48a43",
+    "reason": "档案分类使用固定路径标识，按原始路径匹配"
+  },
+  {
+    "key": "internal/relay/action_governance.go::App.validateLaneDispatchChecked::bf6be71879",
+    "reason": "档案与内建文档路径使用固定标识。"
+  },
+  {
+    "key": "internal/relay/action_lane_contract.go::laneDeclarationSHA::bf6be71879",
+    "reason": "档案与内建文档路径使用固定标识。"
+  },
+  {
+    "key": "internal/relay/action_lane_facts.go::App.recordLaneDelivery::bf6be71879",
+    "reason": "档案与内建文档路径使用固定标识。"
+  },
+  {
+    "key": "internal/relay/action_rename.go::App.seedGoalFromBrief::17c1e999e8",
+    "reason": "档案与内建文档路径使用固定标识。"
+  },
+  {
+    "key": "internal/relay/action_retro.go::<包级>::90924dbffa",
+    "reason": "档案与内建文档路径使用固定标识。"
+  },
+  {
+    "key": "apps/kite-relay/external_decision_store.go::<包级>::b1cd2bf498",
+    "reason": "档案与内建文档路径使用固定标识。"
+  },
+  {
+    "key": "apps/kite-relay/external_decision_templates.go::<包级>::b1cd2bf498",
+    "reason": "档案与内建文档路径使用固定标识。"
+  },
+  {
+    "key": "mcptools/dsr_at.go::dsrATSkill::51a2908c80",
+    "reason": "任务单/YEB.md@2 与报告/YE.md@3 第三部分明确规定：附件路径错误为智能体可读中文、不新增双语界面；附件 Skill 使用既有中文规范。仅豁免本项指定字面量，错误码与路径段负测仍强制。"
+  }
+]

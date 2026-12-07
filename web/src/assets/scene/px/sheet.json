@@ -1,0 +1,5717 @@
+{
+ "atlases": {
+  "avatars.webp": {
+   "height": 48,
+   "width": 336
+  },
+  "band-fg-dark.webp": {
+   "height": 48,
+   "width": 58
+  },
+  "band-fg.webp": {
+   "height": 48,
+   "width": 58
+  },
+  "char-bear-mask.png": {
+   "height": 944,
+   "width": 512
+  },
+  "char-bear.webp": {
+   "height": 944,
+   "width": 512
+  },
+  "char-cat-mask.png": {
+   "height": 944,
+   "width": 512
+  },
+  "char-cat.webp": {
+   "height": 944,
+   "width": 512
+  },
+  "char-fox-mask.png": {
+   "height": 944,
+   "width": 512
+  },
+  "char-fox.webp": {
+   "height": 944,
+   "width": 512
+  },
+  "char-horse-mask.png": {
+   "height": 944,
+   "width": 512
+  },
+  "char-horse.webp": {
+   "height": 944,
+   "width": 512
+  },
+  "char-ox-mask.png": {
+   "height": 944,
+   "width": 512
+  },
+  "char-ox.webp": {
+   "height": 944,
+   "width": 512
+  },
+  "char-rabbit-mask.png": {
+   "height": 944,
+   "width": 512
+  },
+  "char-rabbit.webp": {
+   "height": 944,
+   "width": 512
+  },
+  "char-raccoon-mask.png": {
+   "height": 640,
+   "width": 512
+  },
+  "char-raccoon.webp": {
+   "height": 640,
+   "width": 512
+  },
+  "decor-dark.webp": {
+   "height": 373,
+   "width": 642
+  },
+  "decor.webp": {
+   "height": 373,
+   "width": 642
+  },
+  "frame-note-dark.png": {
+   "height": 48,
+   "width": 48
+  },
+  "frame-note.png": {
+   "height": 48,
+   "width": 48
+  },
+  "marks.png": {
+   "height": 216,
+   "width": 192
+  },
+  "pods-dark.webp": {
+   "height": 2176,
+   "width": 166
+  },
+  "pods.webp": {
+   "height": 2176,
+   "width": 166
+  },
+  "props.webp": {
+   "height": 287,
+   "width": 264
+  },
+  "room-dark.webp": {
+   "height": 681,
+   "width": 960
+  },
+  "room-light.webp": {
+   "height": 681,
+   "width": 960
+  },
+  "room-side-dark.webp": {
+   "height": 676,
+   "width": 1920
+  },
+  "room-side-light.webp": {
+   "height": 676,
+   "width": 1920
+  },
+  "scene-ui-dark.webp": {
+   "height": 100,
+   "width": 42
+  },
+  "scene-ui-light.webp": {
+   "height": 100,
+   "width": 42
+  }
+ },
+ "avatars": {
+  "bear": {
+   "h": 48,
+   "w": 48,
+   "x": 192,
+   "y": 0
+  },
+  "cat": {
+   "h": 48,
+   "w": 48,
+   "x": 96,
+   "y": 0
+  },
+  "fox": {
+   "h": 48,
+   "w": 48,
+   "x": 240,
+   "y": 0
+  },
+  "horse": {
+   "h": 48,
+   "w": 48,
+   "x": 48,
+   "y": 0
+  },
+  "ox": {
+   "h": 48,
+   "w": 48,
+   "x": 0,
+   "y": 0
+  },
+  "rabbit": {
+   "h": 48,
+   "w": 48,
+   "x": 144,
+   "y": 0
+  },
+  "raccoon": {
+   "h": 48,
+   "w": 48,
+   "x": 288,
+   "y": 0
+  }
+ },
+ "bandFg": {
+  "dark": {
+   "lamp": {
+    "h": 29,
+    "w": 58,
+    "x": 0,
+    "y": 0
+   },
+   "vase": {
+    "h": 19,
+    "w": 56,
+    "x": 0,
+    "y": 29
+   }
+  },
+  "light": {
+   "lamp": {
+    "h": 29,
+    "w": 58,
+    "x": 0,
+    "y": 0
+   },
+   "vase": {
+    "h": 19,
+    "w": 56,
+    "x": 0,
+    "y": 29
+   }
+  }
+ },
+ "decor": {
+  "dark": {
+   "decor.lounge": [
+    {
+     "h": 107,
+     "w": 230,
+     "x": 0,
+     "y": 0
+    }
+   ],
+   "decor.rugJoin": [
+    {
+     "h": 14,
+     "w": 642,
+     "x": 0,
+     "y": 353
+    },
+    {
+     "h": 6,
+     "w": 642,
+     "x": 0,
+     "y": 367
+    }
+   ],
+   "decor.slot": [
+    {
+     "h": 76,
+     "w": 105,
+     "x": 0,
+     "y": 107
+    },
+    {
+     "h": 75,
+     "w": 118,
+     "x": 0,
+     "y": 183
+    }
+   ],
+   "decor.wing": [
+    {
+     "h": 95,
+     "w": 141,
+     "x": 0,
+     "y": 258
+    }
+   ]
+  },
+  "light": {
+   "decor.lounge": [
+    {
+     "h": 107,
+     "w": 230,
+     "x": 0,
+     "y": 0
+    }
+   ],
+   "decor.rugJoin": [
+    {
+     "h": 14,
+     "w": 642,
+     "x": 0,
+     "y": 353
+    },
+    {
+     "h": 6,
+     "w": 642,
+     "x": 0,
+     "y": 367
+    }
+   ],
+   "decor.slot": [
+    {
+     "h": 76,
+     "w": 105,
+     "x": 0,
+     "y": 107
+    },
+    {
+     "h": 75,
+     "w": 118,
+     "x": 0,
+     "y": 183
+    }
+   ],
+   "decor.wing": [
+    {
+     "h": 95,
+     "w": 141,
+     "x": 0,
+     "y": 258
+    }
+   ]
+  }
+ },
+ "frameNote": {
+  "border": 16,
+  "height": 48,
+  "width": 48
+ },
+ "grids": {
+  "seat": {
+   "anchor": [
+    64,
+    108
+   ],
+   "height": 128,
+   "width": 128
+  },
+  "walk": {
+   "anchor": [
+    48,
+    142
+   ],
+   "body": {
+    "h": 144,
+    "w": 60,
+    "x": 18,
+    "y": 0
+   },
+   "height": 144,
+   "width": 96
+  }
+ },
+ "marks": {
+  "bang": {
+   "fps": 4,
+   "frames": [
+    {
+     "h": 24,
+     "w": 24,
+     "x": 0,
+     "y": 0
+    },
+    {
+     "h": 24,
+     "w": 24,
+     "x": 24,
+     "y": 0
+    }
+   ],
+   "offsets": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "order": [
+    0,
+    1
+   ],
+   "play": "loop",
+   "still": 0
+  },
+  "cross": {
+   "fps": null,
+   "frames": [
+    {
+     "h": 24,
+     "w": 24,
+     "x": 0,
+     "y": 24
+    }
+   ],
+   "offsets": [
+    [
+     0,
+     0
+    ]
+   ],
+   "order": [
+    0
+   ],
+   "play": "still",
+   "still": 0
+  },
+  "dots": {
+   "fps": 3,
+   "frames": [
+    {
+     "h": 24,
+     "w": 24,
+     "x": 0,
+     "y": 144
+    },
+    {
+     "h": 24,
+     "w": 24,
+     "x": 24,
+     "y": 144
+    },
+    {
+     "h": 24,
+     "w": 24,
+     "x": 48,
+     "y": 144
+    }
+   ],
+   "offsets": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "order": [
+    0,
+    1,
+    2
+   ],
+   "play": "loop",
+   "still": 2
+  },
+  "gear": {
+   "fps": 4,
+   "frames": [
+    {
+     "h": 24,
+     "w": 24,
+     "x": 0,
+     "y": 72
+    },
+    {
+     "h": 24,
+     "w": 24,
+     "x": 24,
+     "y": 72
+    },
+    {
+     "h": 24,
+     "w": 24,
+     "x": 48,
+     "y": 72
+    },
+    {
+     "h": 24,
+     "w": 24,
+     "x": 72,
+     "y": 72
+    }
+   ],
+   "offsets": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "order": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "play": "loop",
+   "still": 0
+  },
+  "note": {
+   "fps": 2,
+   "frames": [
+    {
+     "h": 24,
+     "w": 24,
+     "x": 0,
+     "y": 120
+    },
+    {
+     "h": 24,
+     "w": 24,
+     "x": 24,
+     "y": 120
+    }
+   ],
+   "offsets": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "order": [
+    0,
+    1
+   ],
+   "play": "loop",
+   "still": 0
+  },
+  "ripple": {
+   "fps": 12,
+   "frames": [
+    {
+     "h": 48,
+     "w": 48,
+     "x": 0,
+     "y": 168
+    },
+    {
+     "h": 48,
+     "w": 48,
+     "x": 48,
+     "y": 168
+    },
+    {
+     "h": 48,
+     "w": 48,
+     "x": 96,
+     "y": 168
+    },
+    {
+     "h": 48,
+     "w": 48,
+     "x": 144,
+     "y": 168
+    }
+   ],
+   "offsets": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "order": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "play": "once",
+   "still": null
+  },
+  "think": {
+   "fps": 2,
+   "frames": [
+    {
+     "h": 24,
+     "w": 24,
+     "x": 0,
+     "y": 96
+    },
+    {
+     "h": 24,
+     "w": 24,
+     "x": 24,
+     "y": 96
+    },
+    {
+     "h": 24,
+     "w": 24,
+     "x": 48,
+     "y": 96
+    }
+   ],
+   "offsets": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "order": [
+    0,
+    1,
+    2
+   ],
+   "play": "loop",
+   "still": 2
+  },
+  "z": {
+   "fps": 1.5,
+   "frames": [
+    {
+     "h": 24,
+     "w": 24,
+     "x": 0,
+     "y": 48
+    },
+    {
+     "h": 24,
+     "w": 24,
+     "x": 24,
+     "y": 48
+    },
+    {
+     "h": 24,
+     "w": 24,
+     "x": 48,
+     "y": 48
+    }
+   ],
+   "offsets": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     0
+    ]
+   ],
+   "order": [
+    0,
+    1,
+    2
+   ],
+   "play": "loop",
+   "still": [
+    0,
+    1,
+    2
+   ]
+  }
+ },
+ "pods": {
+  "dark": {
+   "front0": {
+    "ground": {
+     "h": 142,
+     "w": 166,
+     "x": 0,
+     "y": 1040
+    },
+    "unit": {
+     "h": 142,
+     "w": 166,
+     "x": 0,
+     "y": 1182
+    }
+   },
+   "front1": {
+    "ground": {
+     "h": 142,
+     "w": 158,
+     "x": 0,
+     "y": 1324
+    },
+    "unit": {
+     "h": 142,
+     "w": 158,
+     "x": 0,
+     "y": 1466
+    }
+   },
+   "front2": {
+    "ground": {
+     "h": 142,
+     "w": 153,
+     "x": 0,
+     "y": 1608
+    },
+    "unit": {
+     "h": 142,
+     "w": 153,
+     "x": 0,
+     "y": 1750
+    }
+   },
+   "front3": {
+    "ground": {
+     "h": 142,
+     "w": 165,
+     "x": 0,
+     "y": 1892
+    },
+    "unit": {
+     "h": 142,
+     "w": 165,
+     "x": 0,
+     "y": 2034
+    }
+   },
+   "rear0": {
+    "ground": {
+     "h": 130,
+     "w": 163,
+     "x": 0,
+     "y": 0
+    },
+    "unit": {
+     "h": 130,
+     "w": 163,
+     "x": 0,
+     "y": 130
+    }
+   },
+   "rear1": {
+    "ground": {
+     "h": 130,
+     "w": 159,
+     "x": 0,
+     "y": 260
+    },
+    "unit": {
+     "h": 130,
+     "w": 159,
+     "x": 0,
+     "y": 390
+    }
+   },
+   "rear2": {
+    "ground": {
+     "h": 130,
+     "w": 151,
+     "x": 0,
+     "y": 520
+    },
+    "unit": {
+     "h": 130,
+     "w": 151,
+     "x": 0,
+     "y": 650
+    }
+   },
+   "rear3": {
+    "ground": {
+     "h": 130,
+     "w": 159,
+     "x": 0,
+     "y": 780
+    },
+    "unit": {
+     "h": 130,
+     "w": 159,
+     "x": 0,
+     "y": 910
+    }
+   }
+  },
+  "light": {
+   "front0": {
+    "ground": {
+     "h": 142,
+     "w": 166,
+     "x": 0,
+     "y": 1040
+    },
+    "unit": {
+     "h": 142,
+     "w": 166,
+     "x": 0,
+     "y": 1182
+    }
+   },
+   "front1": {
+    "ground": {
+     "h": 142,
+     "w": 158,
+     "x": 0,
+     "y": 1324
+    },
+    "unit": {
+     "h": 142,
+     "w": 158,
+     "x": 0,
+     "y": 1466
+    }
+   },
+   "front2": {
+    "ground": {
+     "h": 142,
+     "w": 153,
+     "x": 0,
+     "y": 1608
+    },
+    "unit": {
+     "h": 142,
+     "w": 153,
+     "x": 0,
+     "y": 1750
+    }
+   },
+   "front3": {
+    "ground": {
+     "h": 142,
+     "w": 165,
+     "x": 0,
+     "y": 1892
+    },
+    "unit": {
+     "h": 142,
+     "w": 165,
+     "x": 0,
+     "y": 2034
+    }
+   },
+   "rear0": {
+    "ground": {
+     "h": 130,
+     "w": 163,
+     "x": 0,
+     "y": 0
+    },
+    "unit": {
+     "h": 130,
+     "w": 163,
+     "x": 0,
+     "y": 130
+    }
+   },
+   "rear1": {
+    "ground": {
+     "h": 130,
+     "w": 159,
+     "x": 0,
+     "y": 260
+    },
+    "unit": {
+     "h": 130,
+     "w": 159,
+     "x": 0,
+     "y": 390
+    }
+   },
+   "rear2": {
+    "ground": {
+     "h": 130,
+     "w": 151,
+     "x": 0,
+     "y": 520
+    },
+    "unit": {
+     "h": 130,
+     "w": 151,
+     "x": 0,
+     "y": 650
+    }
+   },
+   "rear3": {
+    "ground": {
+     "h": 130,
+     "w": 159,
+     "x": 0,
+     "y": 780
+    },
+    "unit": {
+     "h": 130,
+     "w": 159,
+     "x": 0,
+     "y": 910
+    }
+   }
+  }
+ },
+ "props": {
+  "bell": [
+   {
+    "h": 24,
+    "w": 28,
+    "x": 94,
+    "y": 118
+   }
+  ],
+  "cup": [
+   {
+    "h": 18,
+    "w": 19,
+    "x": 86,
+    "y": 267
+   }
+  ],
+  "desk.book": [
+   {
+    "h": 20,
+    "w": 32,
+    "x": 207,
+    "y": 215
+   },
+   {
+    "h": 20,
+    "w": 32,
+    "x": 0,
+    "y": 267
+   }
+  ],
+  "desk.folder": [
+   {
+    "h": 20,
+    "w": 18,
+    "x": 105,
+    "y": 267
+   }
+  ],
+  "desk.paper": [
+   {
+    "h": 18,
+    "w": 43,
+    "x": 164,
+    "y": 215
+   }
+  ],
+  "desk.pencils": [
+   {
+    "h": 19,
+    "w": 18,
+    "x": 68,
+    "y": 267
+   }
+  ],
+  "desk.sticky": [
+   {
+    "h": 9,
+    "w": 18,
+    "x": 32,
+    "y": 267
+   },
+   {
+    "h": 9,
+    "w": 18,
+    "x": 50,
+    "y": 267
+   }
+  ],
+  "door.open": [
+   {
+    "h": 118,
+    "w": 88,
+    "x": 0,
+    "y": 0
+   },
+   {
+    "h": 118,
+    "w": 88,
+    "x": 88,
+    "y": 0
+   },
+   {
+    "h": 118,
+    "w": 88,
+    "x": 176,
+    "y": 0
+   }
+  ],
+  "goldHalo": [
+   {
+    "h": 32,
+    "w": 38,
+    "x": 152,
+    "y": 118
+   }
+  ],
+  "goldNote": [
+   {
+    "h": 24,
+    "w": 30,
+    "x": 122,
+    "y": 118
+   }
+  ],
+  "hook.bag": [
+   {
+    "h": 32,
+    "w": 24,
+    "x": 0,
+    "y": 182
+   }
+  ],
+  "hook.coat": [
+   {
+    "h": 32,
+    "w": 24,
+    "x": 208,
+    "y": 150
+   }
+  ],
+  "hook.hat": [
+   {
+    "h": 32,
+    "w": 24,
+    "x": 232,
+    "y": 150
+   }
+  ],
+  "host.drafts": [
+   {
+    "h": 24,
+    "w": 52,
+    "x": 24,
+    "y": 182
+   }
+  ],
+  "host.pencil": [
+   {
+    "h": 8,
+    "w": 26,
+    "x": 76,
+    "y": 182
+   }
+  ],
+  "laptop": [
+   {
+    "h": 52,
+    "w": 82,
+    "x": 0,
+    "y": 215
+   },
+   {
+    "h": 39,
+    "w": 82,
+    "x": 82,
+    "y": 215
+   }
+  ],
+  "pageCard": [
+   {
+    "h": 24,
+    "w": 30,
+    "x": 190,
+    "y": 118
+   }
+  ],
+  "paper.bookmark": [
+   {
+    "h": 6,
+    "w": 32,
+    "x": 64,
+    "y": 150
+   }
+  ],
+  "paper.merged": [
+   {
+    "h": 6,
+    "w": 32,
+    "x": 96,
+    "y": 150
+   }
+  ],
+  "paper.passed": [
+   {
+    "h": 6,
+    "w": 32,
+    "x": 0,
+    "y": 150
+   }
+  ],
+  "paper.plain": [
+   {
+    "h": 6,
+    "w": 32,
+    "x": 220,
+    "y": 118
+   }
+  ],
+  "paper.returned": [
+   {
+    "h": 6,
+    "w": 32,
+    "x": 32,
+    "y": 150
+   }
+  ],
+  "plane": [
+   {
+    "h": 14,
+    "w": 20,
+    "x": 128,
+    "y": 150
+   },
+   {
+    "h": 14,
+    "w": 20,
+    "x": 148,
+    "y": 150
+   },
+   {
+    "h": 14,
+    "w": 20,
+    "x": 168,
+    "y": 150
+   },
+   {
+    "h": 14,
+    "w": 20,
+    "x": 188,
+    "y": 150
+   }
+  ]
+ },
+ "roomSides": {
+  "dark": {
+   "atlas": "room-side-dark.webp",
+   "left": {
+    "bottom": {
+     "h": 142,
+     "w": 960,
+     "x": 0,
+     "y": 534
+    },
+    "mid": {
+     "h": 136,
+     "w": 960,
+     "x": 0,
+     "y": 398
+    },
+    "top": {
+     "h": 398,
+     "w": 960,
+     "x": 0,
+     "y": 0
+    }
+   },
+   "outerFill": "#2d2532",
+   "right": {
+    "bottom": {
+     "h": 142,
+     "w": 960,
+     "x": 960,
+     "y": 534
+    },
+    "mid": {
+     "h": 136,
+     "w": 960,
+     "x": 960,
+     "y": 398
+    },
+    "top": {
+     "h": 398,
+     "w": 960,
+     "x": 960,
+     "y": 0
+    }
+   }
+  },
+  "light": {
+   "atlas": "room-side-light.webp",
+   "left": {
+    "bottom": {
+     "h": 142,
+     "w": 960,
+     "x": 0,
+     "y": 534
+    },
+    "mid": {
+     "h": 136,
+     "w": 960,
+     "x": 0,
+     "y": 398
+    },
+    "top": {
+     "h": 398,
+     "w": 960,
+     "x": 0,
+     "y": 0
+    }
+   },
+   "outerFill": "#684e40",
+   "right": {
+    "bottom": {
+     "h": 142,
+     "w": 960,
+     "x": 960,
+     "y": 534
+    },
+    "mid": {
+     "h": 136,
+     "w": 960,
+     "x": 960,
+     "y": 398
+    },
+    "top": {
+     "h": 398,
+     "w": 960,
+     "x": 960,
+     "y": 0
+    }
+   }
+  }
+ },
+ "rooms": {
+  "dark": {
+   "bottom": {
+    "h": 142,
+    "w": 960,
+    "x": 0,
+    "y": 534
+   },
+   "hostRug": {
+    "h": 5,
+    "stageX": 786,
+    "stageY": 398,
+    "w": 128,
+    "x": 0,
+    "y": 676
+   },
+   "mid": {
+    "h": 136,
+    "w": 960,
+    "x": 0,
+    "y": 398
+   },
+   "top": {
+    "h": 398,
+    "w": 960,
+    "x": 0,
+    "y": 0
+   }
+  },
+  "light": {
+   "bottom": {
+    "h": 142,
+    "w": 960,
+    "x": 0,
+    "y": 534
+   },
+   "hostRug": {
+    "h": 5,
+    "stageX": 786,
+    "stageY": 398,
+    "w": 128,
+    "x": 0,
+    "y": 676
+   },
+   "mid": {
+    "h": 136,
+    "w": 960,
+    "x": 0,
+    "y": 398
+   },
+   "top": {
+    "h": 398,
+    "w": 960,
+    "x": 0,
+    "y": 0
+   }
+  }
+ },
+ "sceneUI": {
+  "dark": {
+   "atlas": "scene-ui-dark.webp",
+   "bubble": {
+    "contentInsets": [
+     9,
+     10,
+     9,
+     10
+    ],
+    "frame": {
+     "h": 28,
+     "w": 36,
+     "x": 0,
+     "y": 30
+    },
+    "paper": "#563e3c",
+    "slice": [
+     7,
+     7,
+     7,
+     7
+    ],
+    "tailOverlap": 2,
+    "tails": {
+     "down": {
+      "attach": [
+       6,
+       0
+      ],
+      "frame": {
+       "h": 8,
+       "w": 13,
+       "x": 0,
+       "y": 58
+      },
+      "tip": [
+       6,
+       7
+      ]
+     },
+     "left": {
+      "attach": [
+       7,
+       6
+      ],
+      "frame": {
+       "h": 13,
+       "w": 8,
+       "x": 0,
+       "y": 66
+      },
+      "tip": [
+       0,
+       6
+      ]
+     },
+     "right": {
+      "attach": [
+       0,
+       6
+      ],
+      "frame": {
+       "h": 13,
+       "w": 8,
+       "x": 0,
+       "y": 87
+      },
+      "tip": [
+       7,
+       6
+      ]
+     },
+     "up": {
+      "attach": [
+       6,
+       7
+      ],
+      "frame": {
+       "h": 8,
+       "w": 13,
+       "x": 0,
+       "y": 79
+      },
+      "tip": [
+       6,
+       0
+      ]
+     }
+    },
+    "text": "#fff0db"
+   },
+   "criteriaCard": {
+    "contact": [
+     21,
+     28
+    ],
+    "frame": {
+     "h": 30,
+     "w": 42,
+     "x": 0,
+     "y": 0
+    }
+   }
+  },
+  "light": {
+   "atlas": "scene-ui-light.webp",
+   "bubble": {
+    "contentInsets": [
+     9,
+     10,
+     9,
+     10
+    ],
+    "frame": {
+     "h": 28,
+     "w": 36,
+     "x": 0,
+     "y": 30
+    },
+    "paper": "#f5e1c4",
+    "slice": [
+     7,
+     7,
+     7,
+     7
+    ],
+    "tailOverlap": 2,
+    "tails": {
+     "down": {
+      "attach": [
+       6,
+       0
+      ],
+      "frame": {
+       "h": 8,
+       "w": 13,
+       "x": 0,
+       "y": 58
+      },
+      "tip": [
+       6,
+       7
+      ]
+     },
+     "left": {
+      "attach": [
+       7,
+       6
+      ],
+      "frame": {
+       "h": 13,
+       "w": 8,
+       "x": 0,
+       "y": 66
+      },
+      "tip": [
+       0,
+       6
+      ]
+     },
+     "right": {
+      "attach": [
+       0,
+       6
+      ],
+      "frame": {
+       "h": 13,
+       "w": 8,
+       "x": 0,
+       "y": 87
+      },
+      "tip": [
+       7,
+       6
+      ]
+     },
+     "up": {
+      "attach": [
+       6,
+       7
+      ],
+      "frame": {
+       "h": 8,
+       "w": 13,
+       "x": 0,
+       "y": 79
+      },
+      "tip": [
+       6,
+       0
+      ]
+     }
+    },
+    "text": "#38251f"
+   },
+   "criteriaCard": {
+    "contact": [
+     21,
+     28
+    ],
+    "frame": {
+     "h": 30,
+     "w": 42,
+     "x": 0,
+     "y": 0
+    }
+   }
+  }
+ },
+ "states": {
+  "bear": {
+   "blink": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 128,
+      "y": 0
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "still": null
+   },
+   "chat": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 384,
+      "y": 256
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "seconds": 1.5,
+    "still": null
+   },
+   "doze": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 1.5,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 256,
+      "y": 128
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      2
+     ]
+    ],
+    "order": [
+     0,
+     0
+    ],
+    "play": "loop",
+    "still": 0
+   },
+   "hand": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 128,
+      "y": 384
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "seconds": 0.8,
+    "still": null
+   },
+   "happy": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 12,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 0,
+      "y": 384
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      -6
+     ],
+     [
+      0,
+      -3
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     0,
+     0
+    ],
+    "play": "once",
+    "stepMs": 80,
+    "still": 0,
+    "stillSeconds": 1.8
+   },
+   "look": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "flip": [
+     false,
+     true,
+     false
+    ],
+    "fps": 2,
+    "frames": [],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      17,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     0,
+     0
+    ],
+    "play": "sequence",
+    "source": "sit",
+    "still": null
+   },
+   "raise": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 4,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 0,
+      "y": 128
+     },
+     {
+      "h": 128,
+      "w": 128,
+      "x": 128,
+      "y": 128
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1,
+     1,
+     0
+    ],
+    "play": "pingPong",
+    "still": 1
+   },
+   "sip": {
+    "deskContact": {
+     "depth": 12,
+     "laptopClearance": [
+      [
+       33,
+       61,
+       63,
+       36
+      ]
+     ],
+     "replaces": [
+      "cup"
+     ]
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 128,
+      "y": 256
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "seconds": 1.2,
+    "still": null
+   },
+   "sit": {
+    "blinkInterval": [
+     3,
+     5
+    ],
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 0,
+      "y": 0
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "still",
+    "still": 0
+   },
+   "slump": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "enterOffsets": [
+     [
+      -2,
+      0
+     ],
+     [
+      2,
+      0
+     ],
+     [
+      -2,
+      0
+     ],
+     [
+      2,
+      0
+     ],
+     [
+      -2,
+      0
+     ],
+     [
+      2,
+      0
+     ]
+    ],
+    "fps": 1,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 384,
+      "y": 128
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      2
+     ]
+    ],
+    "order": [
+     0,
+     0
+    ],
+    "play": "loop",
+    "still": 0
+   },
+   "stretch": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 256,
+      "y": 256
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "seconds": 1,
+    "still": null
+   },
+   "walk": {
+    "fps": 8,
+    "frames": [
+     {
+      "h": 144,
+      "w": 96,
+      "x": 0,
+      "y": 512
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 96,
+      "y": 512
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 192,
+      "y": 512
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 288,
+      "y": 512
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "play": "loop",
+    "still": null
+   },
+   "walkBack": {
+    "fps": 8,
+    "frames": [
+     {
+      "h": 144,
+      "w": 96,
+      "x": 0,
+      "y": 800
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 96,
+      "y": 800
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 192,
+      "y": 800
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 288,
+      "y": 800
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "play": "loop",
+    "still": null
+   },
+   "walkFront": {
+    "fps": 8,
+    "frames": [
+     {
+      "h": 144,
+      "w": 96,
+      "x": 0,
+      "y": 656
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 96,
+      "y": 656
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 192,
+      "y": 656
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 288,
+      "y": 656
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "play": "loop",
+    "still": null
+   },
+   "work": {
+    "backgroundFps": 3,
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 6,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 256,
+      "y": 0
+     },
+     {
+      "h": 128,
+      "w": 128,
+      "x": 384,
+      "y": 0
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1
+    ],
+    "play": "loop",
+    "still": 0
+   },
+   "yawn": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 0,
+      "y": 256
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "sequence",
+    "sequence": [
+     [
+      "sit",
+      1
+     ],
+     [
+      "yawn",
+      1.2
+     ]
+    ],
+    "still": 0
+   }
+  },
+  "cat": {
+   "blink": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 128,
+      "y": 0
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "still": null
+   },
+   "chat": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 384,
+      "y": 256
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "seconds": 1.5,
+    "still": null
+   },
+   "doze": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 1.5,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 256,
+      "y": 128
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      2
+     ]
+    ],
+    "order": [
+     0,
+     0
+    ],
+    "play": "loop",
+    "still": 0
+   },
+   "hand": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 128,
+      "y": 384
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "seconds": 0.8,
+    "still": null
+   },
+   "happy": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 12,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 0,
+      "y": 384
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      -6
+     ],
+     [
+      0,
+      -3
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     0,
+     0
+    ],
+    "play": "once",
+    "stepMs": 80,
+    "still": 0,
+    "stillSeconds": 1.8
+   },
+   "look": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "flip": [
+     false,
+     true,
+     false
+    ],
+    "fps": 2,
+    "frames": [],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      20,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     0,
+     0
+    ],
+    "play": "sequence",
+    "source": "sit",
+    "still": null
+   },
+   "raise": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 4,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 0,
+      "y": 128
+     },
+     {
+      "h": 128,
+      "w": 128,
+      "x": 128,
+      "y": 128
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1,
+     1,
+     0
+    ],
+    "play": "pingPong",
+    "still": 1
+   },
+   "sip": {
+    "deskContact": {
+     "depth": 12,
+     "laptopClearance": [
+      [
+       33,
+       61,
+       63,
+       36
+      ]
+     ],
+     "replaces": [
+      "cup"
+     ]
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 128,
+      "y": 256
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "seconds": 1.2,
+    "still": null
+   },
+   "sit": {
+    "blinkInterval": [
+     3,
+     5
+    ],
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 0,
+      "y": 0
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "still",
+    "still": 0
+   },
+   "slump": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "enterOffsets": [
+     [
+      -2,
+      0
+     ],
+     [
+      2,
+      0
+     ],
+     [
+      -2,
+      0
+     ],
+     [
+      2,
+      0
+     ],
+     [
+      -2,
+      0
+     ],
+     [
+      2,
+      0
+     ]
+    ],
+    "fps": 1,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 384,
+      "y": 128
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      2
+     ]
+    ],
+    "order": [
+     0,
+     0
+    ],
+    "play": "loop",
+    "still": 0
+   },
+   "stretch": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 256,
+      "y": 256
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "seconds": 1,
+    "still": null
+   },
+   "walk": {
+    "fps": 8,
+    "frames": [
+     {
+      "h": 144,
+      "w": 96,
+      "x": 0,
+      "y": 512
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 96,
+      "y": 512
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 192,
+      "y": 512
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 288,
+      "y": 512
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "play": "loop",
+    "still": null
+   },
+   "walkBack": {
+    "fps": 8,
+    "frames": [
+     {
+      "h": 144,
+      "w": 96,
+      "x": 0,
+      "y": 800
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 96,
+      "y": 800
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 192,
+      "y": 800
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 288,
+      "y": 800
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "play": "loop",
+    "still": null
+   },
+   "walkFront": {
+    "fps": 8,
+    "frames": [
+     {
+      "h": 144,
+      "w": 96,
+      "x": 0,
+      "y": 656
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 96,
+      "y": 656
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 192,
+      "y": 656
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 288,
+      "y": 656
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "play": "loop",
+    "still": null
+   },
+   "work": {
+    "backgroundFps": 3,
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 6,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 256,
+      "y": 0
+     },
+     {
+      "h": 128,
+      "w": 128,
+      "x": 384,
+      "y": 0
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1
+    ],
+    "play": "loop",
+    "still": 0
+   },
+   "yawn": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 0,
+      "y": 256
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "sequence",
+    "sequence": [
+     [
+      "sit",
+      1
+     ],
+     [
+      "yawn",
+      1.2
+     ]
+    ],
+    "still": 0
+   }
+  },
+  "fox": {
+   "blink": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 128,
+      "y": 0
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "still": null
+   },
+   "chat": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 384,
+      "y": 256
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "seconds": 1.5,
+    "still": null
+   },
+   "doze": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 1.5,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 256,
+      "y": 128
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      2
+     ]
+    ],
+    "order": [
+     0,
+     0
+    ],
+    "play": "loop",
+    "still": 0
+   },
+   "hand": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 128,
+      "y": 384
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "seconds": 0.8,
+    "still": null
+   },
+   "happy": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 12,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 0,
+      "y": 384
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      -6
+     ],
+     [
+      0,
+      -3
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     0,
+     0
+    ],
+    "play": "once",
+    "stepMs": 80,
+    "still": 0,
+    "stillSeconds": 1.8
+   },
+   "look": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "flip": [
+     false,
+     true,
+     false
+    ],
+    "fps": 2,
+    "frames": [],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      34,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     0,
+     0
+    ],
+    "play": "sequence",
+    "source": "sit",
+    "still": null
+   },
+   "raise": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 4,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 0,
+      "y": 128
+     },
+     {
+      "h": 128,
+      "w": 128,
+      "x": 128,
+      "y": 128
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1,
+     1,
+     0
+    ],
+    "play": "pingPong",
+    "still": 1
+   },
+   "sip": {
+    "deskContact": {
+     "depth": 12,
+     "laptopClearance": [
+      [
+       33,
+       61,
+       63,
+       36
+      ]
+     ],
+     "replaces": [
+      "cup"
+     ]
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 128,
+      "y": 256
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "seconds": 1.2,
+    "still": null
+   },
+   "sit": {
+    "blinkInterval": [
+     3,
+     5
+    ],
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 0,
+      "y": 0
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "still",
+    "still": 0
+   },
+   "slump": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "enterOffsets": [
+     [
+      -2,
+      0
+     ],
+     [
+      2,
+      0
+     ],
+     [
+      -2,
+      0
+     ],
+     [
+      2,
+      0
+     ],
+     [
+      -2,
+      0
+     ],
+     [
+      2,
+      0
+     ]
+    ],
+    "fps": 1,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 384,
+      "y": 128
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      2
+     ]
+    ],
+    "order": [
+     0,
+     0
+    ],
+    "play": "loop",
+    "still": 0
+   },
+   "stretch": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 256,
+      "y": 256
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "seconds": 1,
+    "still": null
+   },
+   "walk": {
+    "fps": 8,
+    "frames": [
+     {
+      "h": 144,
+      "w": 96,
+      "x": 0,
+      "y": 512
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 96,
+      "y": 512
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 192,
+      "y": 512
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 288,
+      "y": 512
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "play": "loop",
+    "still": null
+   },
+   "walkBack": {
+    "fps": 8,
+    "frames": [
+     {
+      "h": 144,
+      "w": 96,
+      "x": 0,
+      "y": 800
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 96,
+      "y": 800
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 192,
+      "y": 800
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 288,
+      "y": 800
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "play": "loop",
+    "still": null
+   },
+   "walkFront": {
+    "fps": 8,
+    "frames": [
+     {
+      "h": 144,
+      "w": 96,
+      "x": 0,
+      "y": 656
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 96,
+      "y": 656
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 192,
+      "y": 656
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 288,
+      "y": 656
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "play": "loop",
+    "still": null
+   },
+   "work": {
+    "backgroundFps": 3,
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 6,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 256,
+      "y": 0
+     },
+     {
+      "h": 128,
+      "w": 128,
+      "x": 384,
+      "y": 0
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1
+    ],
+    "play": "loop",
+    "still": 0
+   },
+   "yawn": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 0,
+      "y": 256
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "sequence",
+    "sequence": [
+     [
+      "sit",
+      1
+     ],
+     [
+      "yawn",
+      1.2
+     ]
+    ],
+    "still": 0
+   }
+  },
+  "horse": {
+   "blink": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 128,
+      "y": 0
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "still": null
+   },
+   "chat": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 384,
+      "y": 256
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "seconds": 1.5,
+    "still": null
+   },
+   "doze": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 1.5,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 256,
+      "y": 128
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      2
+     ]
+    ],
+    "order": [
+     0,
+     0
+    ],
+    "play": "loop",
+    "still": 0
+   },
+   "hand": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 128,
+      "y": 384
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "seconds": 0.8,
+    "still": null
+   },
+   "happy": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 12,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 0,
+      "y": 384
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      -6
+     ],
+     [
+      0,
+      -3
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     0,
+     0
+    ],
+    "play": "once",
+    "stepMs": 80,
+    "still": 0,
+    "stillSeconds": 1.8
+   },
+   "look": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "flip": [
+     false,
+     true,
+     false
+    ],
+    "fps": 2,
+    "frames": [],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      20,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     0,
+     0
+    ],
+    "play": "sequence",
+    "source": "sit",
+    "still": null
+   },
+   "raise": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 4,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 0,
+      "y": 128
+     },
+     {
+      "h": 128,
+      "w": 128,
+      "x": 128,
+      "y": 128
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1,
+     1,
+     0
+    ],
+    "play": "pingPong",
+    "still": 1
+   },
+   "sip": {
+    "deskContact": {
+     "depth": 12,
+     "laptopClearance": [
+      [
+       33,
+       61,
+       63,
+       36
+      ]
+     ],
+     "replaces": [
+      "cup"
+     ]
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 128,
+      "y": 256
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "seconds": 1.2,
+    "still": null
+   },
+   "sit": {
+    "blinkInterval": [
+     3,
+     5
+    ],
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 0,
+      "y": 0
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "still",
+    "still": 0
+   },
+   "slump": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "enterOffsets": [
+     [
+      -2,
+      0
+     ],
+     [
+      2,
+      0
+     ],
+     [
+      -2,
+      0
+     ],
+     [
+      2,
+      0
+     ],
+     [
+      -2,
+      0
+     ],
+     [
+      2,
+      0
+     ]
+    ],
+    "fps": 1,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 384,
+      "y": 128
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      2
+     ]
+    ],
+    "order": [
+     0,
+     0
+    ],
+    "play": "loop",
+    "still": 0
+   },
+   "stretch": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 256,
+      "y": 256
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "seconds": 1,
+    "still": null
+   },
+   "walk": {
+    "fps": 8,
+    "frames": [
+     {
+      "h": 144,
+      "w": 96,
+      "x": 0,
+      "y": 512
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 96,
+      "y": 512
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 192,
+      "y": 512
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 288,
+      "y": 512
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "play": "loop",
+    "still": null
+   },
+   "walkBack": {
+    "fps": 8,
+    "frames": [
+     {
+      "h": 144,
+      "w": 96,
+      "x": 0,
+      "y": 800
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 96,
+      "y": 800
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 192,
+      "y": 800
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 288,
+      "y": 800
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "play": "loop",
+    "still": null
+   },
+   "walkFront": {
+    "fps": 8,
+    "frames": [
+     {
+      "h": 144,
+      "w": 96,
+      "x": 0,
+      "y": 656
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 96,
+      "y": 656
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 192,
+      "y": 656
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 288,
+      "y": 656
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "play": "loop",
+    "still": null
+   },
+   "work": {
+    "backgroundFps": 3,
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 6,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 256,
+      "y": 0
+     },
+     {
+      "h": 128,
+      "w": 128,
+      "x": 384,
+      "y": 0
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1
+    ],
+    "play": "loop",
+    "still": 0
+   },
+   "yawn": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 0,
+      "y": 256
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "sequence",
+    "sequence": [
+     [
+      "sit",
+      1
+     ],
+     [
+      "yawn",
+      1.2
+     ]
+    ],
+    "still": 0
+   }
+  },
+  "ox": {
+   "blink": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 128,
+      "y": 0
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "still": null
+   },
+   "chat": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 384,
+      "y": 256
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "seconds": 1.5,
+    "still": null
+   },
+   "doze": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 1.5,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 256,
+      "y": 128
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     0
+    ],
+    "play": "loop",
+    "still": 0
+   },
+   "hand": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 128,
+      "y": 384
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "seconds": 0.8,
+    "still": null
+   },
+   "happy": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 12,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 0,
+      "y": 384
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     0,
+     0
+    ],
+    "play": "once",
+    "stepMs": 80,
+    "still": 0,
+    "stillSeconds": 1.8
+   },
+   "look": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "flip": [
+     false,
+     true,
+     false
+    ],
+    "fps": 2,
+    "frames": [],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      22,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     0,
+     0
+    ],
+    "play": "sequence",
+    "source": "sit",
+    "still": null
+   },
+   "raise": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 4,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 0,
+      "y": 128
+     },
+     {
+      "h": 128,
+      "w": 128,
+      "x": 128,
+      "y": 128
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1,
+     1,
+     0
+    ],
+    "play": "pingPong",
+    "still": 1
+   },
+   "sip": {
+    "deskContact": {
+     "depth": 12,
+     "laptopClearance": [
+      [
+       47,
+       74,
+       50,
+       41
+      ]
+     ],
+     "replaces": [
+      "cup"
+     ]
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 128,
+      "y": 256
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "seconds": 1.2,
+    "still": null
+   },
+   "sit": {
+    "blinkInterval": [
+     3,
+     5
+    ],
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 0,
+      "y": 0
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "still",
+    "still": 0
+   },
+   "slump": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "enterOffsets": [
+     [
+      -2,
+      0
+     ],
+     [
+      2,
+      0
+     ],
+     [
+      -2,
+      0
+     ],
+     [
+      2,
+      0
+     ],
+     [
+      -2,
+      0
+     ],
+     [
+      2,
+      0
+     ]
+    ],
+    "fps": 1,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 384,
+      "y": 128
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     0
+    ],
+    "play": "loop",
+    "still": 0
+   },
+   "stretch": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 256,
+      "y": 256
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "seconds": 1,
+    "still": null
+   },
+   "walk": {
+    "fps": 8,
+    "frames": [
+     {
+      "h": 144,
+      "w": 96,
+      "x": 0,
+      "y": 512
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 96,
+      "y": 512
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 192,
+      "y": 512
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 288,
+      "y": 512
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "play": "loop",
+    "still": null
+   },
+   "walkBack": {
+    "fps": 8,
+    "frames": [
+     {
+      "h": 144,
+      "w": 96,
+      "x": 0,
+      "y": 800
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 96,
+      "y": 800
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 192,
+      "y": 800
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 288,
+      "y": 800
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "play": "loop",
+    "still": null
+   },
+   "walkFront": {
+    "fps": 8,
+    "frames": [
+     {
+      "h": 144,
+      "w": 96,
+      "x": 0,
+      "y": 656
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 96,
+      "y": 656
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 192,
+      "y": 656
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 288,
+      "y": 656
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "play": "loop",
+    "still": null
+   },
+   "work": {
+    "backgroundFps": 3,
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 6,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 256,
+      "y": 0
+     },
+     {
+      "h": 128,
+      "w": 128,
+      "x": 384,
+      "y": 0
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1
+    ],
+    "play": "loop",
+    "still": 0
+   },
+   "yawn": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 0,
+      "y": 256
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "sequence",
+    "sequence": [
+     [
+      "sit",
+      1
+     ],
+     [
+      "yawn",
+      1.2
+     ]
+    ],
+    "still": 0
+   }
+  },
+  "rabbit": {
+   "blink": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 128,
+      "y": 0
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "still": null
+   },
+   "chat": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 384,
+      "y": 256
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "seconds": 1.5,
+    "still": null
+   },
+   "doze": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 1.5,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 256,
+      "y": 128
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      2
+     ]
+    ],
+    "order": [
+     0,
+     0
+    ],
+    "play": "loop",
+    "still": 0
+   },
+   "hand": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 128,
+      "y": 384
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "seconds": 0.8,
+    "still": null
+   },
+   "happy": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 12,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 0,
+      "y": 384
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      -6
+     ],
+     [
+      0,
+      -3
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     0,
+     0
+    ],
+    "play": "once",
+    "stepMs": 80,
+    "still": 0,
+    "stillSeconds": 1.8
+   },
+   "look": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "flip": [
+     false,
+     true,
+     false
+    ],
+    "fps": 2,
+    "frames": [],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      38,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     0,
+     0
+    ],
+    "play": "sequence",
+    "source": "sit",
+    "still": null
+   },
+   "raise": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 4,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 0,
+      "y": 128
+     },
+     {
+      "h": 128,
+      "w": 128,
+      "x": 128,
+      "y": 128
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1,
+     1,
+     0
+    ],
+    "play": "pingPong",
+    "still": 1
+   },
+   "sip": {
+    "deskContact": {
+     "depth": 12,
+     "laptopClearance": [
+      [
+       33,
+       61,
+       63,
+       36
+      ]
+     ],
+     "replaces": [
+      "cup"
+     ]
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 128,
+      "y": 256
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "seconds": 1.2,
+    "still": null
+   },
+   "sit": {
+    "blinkInterval": [
+     3,
+     5
+    ],
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 0,
+      "y": 0
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "still",
+    "still": 0
+   },
+   "slump": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "enterOffsets": [
+     [
+      -2,
+      0
+     ],
+     [
+      2,
+      0
+     ],
+     [
+      -2,
+      0
+     ],
+     [
+      2,
+      0
+     ],
+     [
+      -2,
+      0
+     ],
+     [
+      2,
+      0
+     ]
+    ],
+    "fps": 1,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 384,
+      "y": 128
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      2
+     ]
+    ],
+    "order": [
+     0,
+     0
+    ],
+    "play": "loop",
+    "still": 0
+   },
+   "stretch": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 256,
+      "y": 256
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "seconds": 1,
+    "still": null
+   },
+   "walk": {
+    "fps": 8,
+    "frames": [
+     {
+      "h": 144,
+      "w": 96,
+      "x": 0,
+      "y": 512
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 96,
+      "y": 512
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 192,
+      "y": 512
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 288,
+      "y": 512
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "play": "loop",
+    "still": null
+   },
+   "walkBack": {
+    "fps": 8,
+    "frames": [
+     {
+      "h": 144,
+      "w": 96,
+      "x": 0,
+      "y": 800
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 96,
+      "y": 800
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 192,
+      "y": 800
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 288,
+      "y": 800
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "play": "loop",
+    "still": null
+   },
+   "walkFront": {
+    "fps": 8,
+    "frames": [
+     {
+      "h": 144,
+      "w": 96,
+      "x": 0,
+      "y": 656
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 96,
+      "y": 656
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 192,
+      "y": 656
+     },
+     {
+      "h": 144,
+      "w": 96,
+      "x": 288,
+      "y": 656
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "play": "loop",
+    "still": null
+   },
+   "work": {
+    "backgroundFps": 3,
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 6,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 256,
+      "y": 0
+     },
+     {
+      "h": 128,
+      "w": 128,
+      "x": 384,
+      "y": 0
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1
+    ],
+    "play": "loop",
+    "still": 0
+   },
+   "yawn": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 0,
+      "y": 256
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "sequence",
+    "sequence": [
+     [
+      "sit",
+      1
+     ],
+     [
+      "yawn",
+      1.2
+     ]
+    ],
+    "still": 0
+   }
+  },
+  "raccoon": {
+   "blink": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 128,
+      "y": 0
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "still": null
+   },
+   "doze": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 1.5,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 256,
+      "y": 128
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      2
+     ]
+    ],
+    "order": [
+     0,
+     0
+    ],
+    "play": "loop",
+    "still": 0
+   },
+   "hand": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 0,
+      "y": 384
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "seconds": 0.8,
+    "still": null
+   },
+   "happy": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 12,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 384,
+      "y": 256
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      -6
+     ],
+     [
+      0,
+      -3
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     0,
+     0
+    ],
+    "play": "once",
+    "stepMs": 80,
+    "still": 0,
+    "stillSeconds": 1.8
+   },
+   "look": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "flip": [
+     false,
+     true,
+     false
+    ],
+    "fps": 2,
+    "frames": [],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      -9,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     0,
+     0
+    ],
+    "play": "sequence",
+    "source": "sit",
+    "still": null
+   },
+   "raise": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 4,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 0,
+      "y": 128
+     },
+     {
+      "h": 128,
+      "w": 128,
+      "x": 128,
+      "y": 128
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1,
+     1,
+     0
+    ],
+    "play": "pingPong",
+    "still": 1
+   },
+   "read": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 2,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 128,
+      "y": 384
+     },
+     {
+      "h": 128,
+      "w": 128,
+      "x": 256,
+      "y": 384
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1
+    ],
+    "play": "once",
+    "still": null
+   },
+   "sip": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 128,
+      "y": 256
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "seconds": 1.2,
+    "still": null
+   },
+   "sit": {
+    "blinkInterval": [
+     3,
+     5
+    ],
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 0,
+      "y": 0
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "still",
+    "still": 0
+   },
+   "slump": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "enterOffsets": [
+     [
+      -2,
+      0
+     ],
+     [
+      2,
+      0
+     ],
+     [
+      -2,
+      0
+     ],
+     [
+      2,
+      0
+     ],
+     [
+      -2,
+      0
+     ],
+     [
+      2,
+      0
+     ]
+    ],
+    "fps": 1,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 384,
+      "y": 128
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      2
+     ]
+    ],
+    "order": [
+     0,
+     0
+    ],
+    "play": "loop",
+    "still": 0
+   },
+   "stamp": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 6,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 384,
+      "y": 384
+     },
+     {
+      "h": 128,
+      "w": 128,
+      "x": 0,
+      "y": 512
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1
+    ],
+    "play": "once",
+    "still": null
+   },
+   "stretch": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 256,
+      "y": 256
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "once",
+    "seconds": 1,
+    "still": null
+   },
+   "think": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": 1,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 256,
+      "y": 0
+     },
+     {
+      "h": 128,
+      "w": 128,
+      "x": 384,
+      "y": 0
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0,
+     1
+    ],
+    "play": "loop",
+    "still": 0
+   },
+   "yawn": {
+    "deskContact": {
+     "depth": 12,
+     "replaces": []
+    },
+    "fps": null,
+    "frames": [
+     {
+      "h": 128,
+      "w": 128,
+      "x": 0,
+      "y": 256
+     }
+    ],
+    "offsets": [
+     [
+      0,
+      0
+     ]
+    ],
+    "order": [
+     0
+    ],
+    "play": "sequence",
+    "sequence": [
+     [
+      "sit",
+      1
+     ],
+     [
+      "yawn",
+      1.2
+     ]
+    ],
+    "still": 0
+   }
+  }
+ }
+}

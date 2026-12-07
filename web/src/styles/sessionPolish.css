@@ -1,0 +1,47 @@
+/* 会话页整理：左栏机群树与上方会话标签栏。
+   只动排布与动效，不改信息与交互。 */
+
+/* ── 机群树：消横向滚动，统一三级缩进 / 行高 / 标签 ── */
+.nav .nav-scroll { overflow-x: hidden; scrollbar-width: thin; scrollbar-gutter: stable; }
+.nav .nav-scroll .m-head { min-height: 32px; transition: background .15s; }
+.nav .nav-scroll .agents { margin: 2px 0 4px 15px; padding-left: 6px; }
+.nav .nav-scroll .ag { height: 26px; transition: background .15s, color .15s; }
+.nav .nav-scroll .sess-leaf {
+  position: relative; min-width: 0; height: 24px; margin-left: 10px; padding: 0 6px 0 8px; gap: 6px;
+  transition: background .15s, color .15s;
+}
+/* 标签：统一尺寸与基线，放不下时自己收窄（全文在悬停提示里），不再把行撑出横向滚动 */
+.nav .nav-scroll .sess-leaf .task-badge,
+.nav .nav-scroll .sess-leaf .role-badge,
+.nav .nav-scroll .sess-leaf .wait-badge,
+.nav .nav-scroll .sess-leaf .ctl-badge {
+  flex: none; max-width: 64px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  height: 16px; line-height: 14px; padding: 0 5px; box-sizing: border-box; font-size: 10px;
+}
+.nav .nav-scroll .sess-leaf .sid { min-width: 32px; }
+/* 一行只留一个最重要的标签：等你输入 > 被控 > 任务角色；其余收进悬停提示 */
+.nav .nav-scroll .sess-leaf:has(.wait-badge) .task-badge,
+.nav .nav-scroll .sess-leaf:has(.wait-badge) .role-badge,
+.nav .nav-scroll .sess-leaf:has(.ctl-badge) .task-badge,
+.nav .nav-scroll .sess-leaf:has(.ctl-badge) .role-badge,
+.nav .nav-scroll .sess-leaf:has(.task-badge) .role-badge { display: none; }
+/* 选中会话：左侧一道细色条，比整块底色更清楚 */
+.nav .nav-scroll .sess-leaf.sel::before,
+.nav .nav-scroll .sess-leaf.on::before,
+.nav .nav-scroll .sess-leaf.active::before {
+  content: ''; position: absolute; left: 0; top: 5px; bottom: 5px; width: 2px; border-radius: 2px; background: var(--azure);
+  animation: sp-grow .25s cubic-bezier(.22,1,.36,1) both;
+}
+@keyframes sp-grow { from { transform: scaleY(0); } }
+
+/* ── 会话标签栏：标签限宽省略，切换 / 新开有过渡 ── */
+.sess-tabs .tab { max-width: 200px; transition: background .15s, border-color .15s, color .15s, box-shadow .2s; animation: sp-tab-in .28s cubic-bezier(.22,1,.36,1) both; }
+.sess-tabs .tab .tab-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sess-tabs .tab.on { box-shadow: 0 1px 0 var(--azure-soft); }
+.sess-tabs .tab .tab-x { opacity: .55; transition: opacity .15s, color .15s; }
+.sess-tabs .tab:hover .tab-x, .sess-tabs .tab.on .tab-x { opacity: 1; }
+@keyframes sp-tab-in { from { opacity: 0; transform: translateY(-3px) scale(.97); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .sess-tabs .tab, .nav .nav-scroll .sess-leaf.sel::before, .nav .nav-scroll .sess-leaf.on::before, .nav .nav-scroll .sess-leaf.active::before { animation: none; }
+}

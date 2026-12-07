@@ -1,0 +1,61 @@
+<svg width="420" height="360" viewBox="0 0 420 360" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-hidden="true">
+  <!-- 云鸢的产品叙事画成一张图：一面风筝飞在上面，一根金线牵下来，
+       线的另一头是散在各处的几台机器——「攥一根线，操控散在多台电脑上的编码助手」。 -->
+  <defs>
+    <radialGradient id="kh-glow" cx="0" cy="0" r="1" gradientTransform="translate(150 96) scale(140)" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3F84C6" stop-opacity=".34"/>
+      <stop offset="1" stop-color="#3F84C6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="kh-line" x1="150" y1="150" x2="300" y2="300" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#E0A23C"/>
+      <stop offset="1" stop-color="#E0A23C" stop-opacity=".35"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 光晕 -->
+  <circle cx="150" cy="96" r="140" fill="url(#kh-glow)"/>
+
+  <!-- 星点 -->
+  <g fill="#7FA8D4" opacity=".5">
+    <circle cx="42" cy="44" r="1.6"/><circle cx="330" cy="34" r="1.3"/><circle cx="378" cy="96" r="1.7"/>
+    <circle cx="76" cy="132" r="1.1"/><circle cx="292" cy="128" r="1.4"/><circle cx="24" cy="196" r="1.2"/>
+    <circle cx="356" cy="176" r="1.1"/><circle cx="112" cy="28" r="1.2"/>
+  </g>
+
+  <!-- 牵线：从风筝尾一路蜿蜒到底下那只手 -->
+  <path d="M150 152 C 146 190 168 206 176 232 C 184 258 208 268 236 282"
+        stroke="url(#kh-line)" stroke-width="2.2" stroke-linecap="round" fill="none"/>
+  <!-- 线上的两个蝴蝶结 -->
+  <path d="M158 186 l7.5 4.3 -7.5 4.3 -7.5 -4.3 z" fill="#E0A23C" opacity=".9"/>
+  <path d="M181 243 l6.6 3.8 -6.6 3.8 -6.6 -3.8 z" fill="#E0A23C" opacity=".7"/>
+
+  <!-- 风筝（品牌 mark 的放大版，略作倾斜） -->
+  <g transform="rotate(-12 150 96)">
+    <path d="M150 40 L110 78 L150 78 Z" fill="#74AADB"/>
+    <path d="M150 40 L150 78 L190 78 Z" fill="#3F84C6"/>
+    <path d="M110 78 L150 78 L150 152 Z" fill="#265F97"/>
+    <path d="M150 78 L190 78 L150 152 Z" fill="#2F7CC2"/>
+    <path d="M150 40 L150 152 M110 78 L190 78" stroke="#FFFFFF" stroke-opacity=".5" stroke-width="1.6" stroke-linecap="round"/>
+  </g>
+
+  <!-- 底下：三台散在各处的机器，其中一台被线牵着 -->
+  <g>
+    <!-- 被牵着的那台（亮） -->
+    <rect x="228" y="278" width="64" height="42" rx="5" fill="#16233A" stroke="#3F84C6" stroke-width="1.6"/>
+    <rect x="236" y="286" width="34" height="3.4" rx="1.7" fill="#6BA9DF"/>
+    <rect x="236" y="294" width="22" height="3.4" rx="1.7" fill="#3F6E9B"/>
+    <rect x="236" y="302" width="28" height="3.4" rx="1.7" fill="#3F6E9B"/>
+    <rect x="222" y="322" width="76" height="4" rx="2" fill="#1D2A41"/>
+
+    <!-- 另外两台（暗，表示还有别的机器） -->
+    <rect x="104" y="292" width="52" height="34" rx="4.5" fill="#131E31" stroke="#24354F" stroke-width="1.4"/>
+    <rect x="111" y="299" width="26" height="3" rx="1.5" fill="#33507A"/>
+    <rect x="111" y="306" width="17" height="3" rx="1.5" fill="#263D5C"/>
+    <rect x="99" y="328" width="62" height="3.4" rx="1.7" fill="#1A2537"/>
+
+    <rect x="170" y="302" width="46" height="30" rx="4" fill="#111A2B" stroke="#1F2E45" stroke-width="1.3"/>
+    <rect x="176" y="308" width="22" height="2.8" rx="1.4" fill="#2B4468"/>
+    <rect x="176" y="314" width="14" height="2.8" rx="1.4" fill="#22364F"/>
+    <rect x="166" y="334" width="54" height="3" rx="1.5" fill="#161f30"/>
+  </g>
+</svg>

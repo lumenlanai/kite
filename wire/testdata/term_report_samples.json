@@ -1,0 +1,254 @@
+{
+ "_\u8bf4\u660e": "\u7ec8\u7aef\u9f20\u6807\u4e0a\u62a5\u5224\u5b9a\u7684\u6837\u4f8b\u8868\uff1arelay\uff08apps/kite-relay/term_reports_test.go\uff09\u4e0e\u7f51\u9875\uff08apps/kite-web/src/util/termReportsSamples.test.ts\uff09\u5171\u7528\u8fd9\u4e00\u4efd\u3002mouse=\u6574\u6bb5\u662f\u5426\u90fd\u662f\u9f20\u6807\u4e0a\u62a5\uff1bkind \u7ed9\u51fa\u65f6\u540c\u65f6\u65ad\u8a00\u79cd\u7c7b\uff08move/press/release/wheel\uff09\uff0cnull \u8868\u793a\u4e0d\u662f\u4e0a\u62a5\u3002",
+ "samples": [
+  {
+   "name": "SGR \u79fb\u52a8",
+   "data": "\u001b[<35;123;34M",
+   "mouse": true,
+   "kind": "move"
+  },
+  {
+   "name": "SGR \u6eda\u8f6e",
+   "data": "\u001b[<64;1;1M",
+   "mouse": true,
+   "kind": "wheel"
+  },
+  {
+   "name": "SGR \u677e\u5f00",
+   "data": "\u001b[<0;10;5m",
+   "mouse": true,
+   "kind": "release"
+  },
+  {
+   "name": "SGR \u8fde\u5199",
+   "data": "\u001b[<35;1;1M\u001b[<35;2;1M\u001b[<0;2;1m",
+   "mouse": true,
+   "kind": "release"
+  },
+  {
+   "name": "X10",
+   "data": "\u001b[M #!",
+   "mouse": true,
+   "kind": "press"
+  },
+  {
+   "name": "X10 \u5750\u6807\u8d85\u8fc7 223 \u65f6\u7684\u5bbd\u5b57\u7b26",
+   "data": "\u001b[M #\u0100",
+   "mouse": true,
+   "kind": "press"
+  },
+  {
+   "name": "X10 \u8fde\u5199",
+   "data": "\u001b[M #!\u001b[M!#!",
+   "mouse": true,
+   "kind": "press"
+  },
+  {
+   "name": "urxvt",
+   "data": "\u001b[35;123;34M",
+   "mouse": true
+  },
+  {
+   "name": "urxvt \u8fde\u5199",
+   "data": "\u001b[35;123;34M\u001b[0;1;1M",
+   "mouse": true
+  },
+  {
+   "name": "\u7f16\u7801\u6df7\u5199",
+   "data": "\u001b[<35;1;1M\u001b[M #!\u001b[35;1;1M",
+   "mouse": true
+  },
+  {
+   "name": "SGR \u5e26\u79fb\u52a8\uff08\u65e0\u952e\uff09",
+   "data": "\u001b[<35;10;5M",
+   "mouse": true,
+   "kind": "move"
+  },
+  {
+   "name": "SGR \u5e26\u79fb\u52a8\uff08\u6309\u4f4f\u5de6\u952e\uff09",
+   "data": "\u001b[<32;10;5M",
+   "mouse": true,
+   "kind": "move"
+  },
+  {
+   "name": "SGR \u6309\u4e0b",
+   "data": "\u001b[<0;10;5M",
+   "mouse": true,
+   "kind": "press"
+  },
+  {
+   "name": "SGR \u53f3\u952e\u6309\u4e0b",
+   "data": "\u001b[<2;10;5M",
+   "mouse": true,
+   "kind": "press"
+  },
+  {
+   "name": "SGR \u6eda\u8f6e\u4e0a",
+   "data": "\u001b[<64;10;5M",
+   "mouse": true,
+   "kind": "wheel"
+  },
+  {
+   "name": "SGR \u6eda\u8f6e\u4e0b",
+   "data": "\u001b[<65;10;5M",
+   "mouse": true,
+   "kind": "wheel"
+  },
+  {
+   "name": "X10 \u677e\u5f00\uff08\u952e\u7801 3\uff09",
+   "data": "\u001b[M#!!",
+   "mouse": true,
+   "kind": "release"
+  },
+  {
+   "name": "X10 \u79fb\u52a8\uff08\u65e0\u952e\uff0c\u952e\u7801 35\uff09",
+   "data": "\u001b[MC!!",
+   "mouse": true,
+   "kind": "move"
+  },
+  {
+   "name": "X10 \u6eda\u8f6e",
+   "data": "\u001b[M`!!",
+   "mouse": true,
+   "kind": "wheel"
+  },
+  {
+   "name": "urxvt \u79fb\u52a8",
+   "data": "\u001b[67;10;5M",
+   "mouse": true,
+   "kind": "move"
+  },
+  {
+   "name": "urxvt \u6309\u4e0b",
+   "data": "\u001b[32;10;5M",
+   "mouse": true,
+   "kind": "press"
+  },
+  {
+   "name": "urxvt \u6eda\u8f6e",
+   "data": "\u001b[96;10;5M",
+   "mouse": true,
+   "kind": "wheel"
+  },
+  {
+   "name": "\u8fde\u5199\u5168\u662f\u79fb\u52a8",
+   "data": "\u001b[<35;1;1M\u001b[<35;2;1M",
+   "mouse": true,
+   "kind": "move"
+  },
+  {
+   "name": "\u8fde\u5199\u91cc\u6df7\u7740\u677e\u5f00",
+   "data": "\u001b[<35;1;1M\u001b[<0;2;1m",
+   "mouse": true,
+   "kind": "release"
+  },
+  {
+   "name": "\u8fde\u5199\u91cc\u6df7\u7740\u6309\u4e0b",
+   "data": "\u001b[<35;1;1M\u001b[<0;2;1M",
+   "mouse": true,
+   "kind": "press"
+  },
+  {
+   "name": "\u8fde\u5199\u91cc\u6df7\u7740\u6eda\u8f6e",
+   "data": "\u001b[<35;1;1M\u001b[<64;2;1M",
+   "mouse": true,
+   "kind": "wheel"
+  },
+  {
+   "name": "\u666e\u901a\u5b57\u7b26",
+   "data": "a",
+   "mouse": false,
+   "kind": null
+  },
+  {
+   "name": "\u56de\u8f66",
+   "data": "\r",
+   "mouse": false,
+   "kind": null
+  },
+  {
+   "name": "\u7c98\u8d34",
+   "data": "\u001b[200~text\u001b[201~",
+   "mouse": false,
+   "kind": null
+  },
+  {
+   "name": "\u65b9\u5411\u952e",
+   "data": "\u001b[A",
+   "mouse": false,
+   "kind": null
+  },
+  {
+   "name": "\u5e26\u4fee\u9970\u952e",
+   "data": "\u001b[1;5C",
+   "mouse": false,
+   "kind": null
+  },
+  {
+   "name": "\u62a5\u544a\u540e\u5939\u5e26\u5b57\u7b26",
+   "data": "\u001b[<35;1;1Mx",
+   "mouse": false,
+   "kind": null
+  },
+  {
+   "name": "\u5b57\u7b26\u540e\u5939\u5e26\u62a5\u544a",
+   "data": "x\u001b[<35;1;1M",
+   "mouse": false,
+   "kind": null
+  },
+  {
+   "name": "SGR \u7f3a\u7ed3\u5c3e",
+   "data": "\u001b[<35;1;1",
+   "mouse": false,
+   "kind": null
+  },
+  {
+   "name": "SGR \u591a\u4e00\u4e2a\u7ed3\u5c3e",
+   "data": "\u001b[<35;1;1MM",
+   "mouse": false,
+   "kind": null
+  },
+  {
+   "name": "SGR \u7f3a\u4e00\u4e2a\u6570",
+   "data": "\u001b[<35;1M",
+   "mouse": false,
+   "kind": null
+  },
+  {
+   "name": "X10 \u53ea\u6709\u4e24\u4e2a\u5b57\u8282",
+   "data": "\u001b[M #",
+   "mouse": false,
+   "kind": null
+  },
+  {
+   "name": "X10 \u5b57\u8282\u843d\u5728\u63a7\u5236\u5b57\u7b26\u533a",
+   "data": "\u001b[M\r\r\r",
+   "mouse": false,
+   "kind": null
+  },
+  {
+   "name": "urxvt \u53ea\u6709\u4e24\u4e2a\u6570",
+   "data": "\u001b[35;123M",
+   "mouse": false,
+   "kind": null
+  },
+  {
+   "name": "\u4efb\u610f\u4ee5 ESC [ \u5f00\u5934",
+   "data": "\u001b[2J",
+   "mouse": false,
+   "kind": null
+  },
+  {
+   "name": "\u8bbe\u5907\u5e94\u7b54",
+   "data": "\u001b[12;40R",
+   "mouse": false,
+   "kind": null
+  },
+  {
+   "name": "\u7a7a\u4e32",
+   "data": "",
+   "mouse": false,
+   "kind": null
+  }
+ ]
+}

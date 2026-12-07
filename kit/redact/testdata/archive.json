@@ -1,0 +1,4 @@
+{
+  "claude-code": "{\"type\":\"user\",\"uuid\":\"u1\",\"message\":{\"role\":\"user\",\"password\":\"ordinary9876\",\"PWD\":\"/work/project\",\"content\":\"password=abcd1234\\\" quoted\\nnext\"}}\n",
+  "codex": "{\"type\":\"session_meta\",\"payload\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"cwd\":\"<WORKSPACE>\",\"thread_source\":\"user\",\"password\":\"ordinary9876\",\"PWD\":\"/work/project\"}}\n{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"password=abcd1234\\\" quoted\\nnext\"}]}}\n"
+}

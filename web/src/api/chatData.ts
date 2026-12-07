@@ -1,0 +1,58 @@
+// 对话页要向会话所在那台电脑取的三样东西：自会话开始以来的工作目录改动、某个文件相对基线的差异、
+// 一次编辑本身的差异。都走会话自己的通道（relay 按会话认主人、查权限），网页拿不到的就如实说拿不到，不估算。
+import { kite } from './ws'
+import type { WorkdirChanges } from '../components/chat/chatTypes'
+import type { ConvSubtaskProcess, SessionChangesResponse, SessionFileDiffResponse } from '../wire/events'
+
+function reqId(): string {
+  return globalThis.crypto?.randomUUID?.() ?? `cd_${Date.now()}_${Math.round(Math.random() * 1e9)}`
+}
+
+/** 相对会话工作目录的路径 → 绝对路径（动作行里的路径是绝对的，两边要能对上）；已经是绝对 / ~ 开头的原样。 */
+export function inRoot(root: string, p: string): string {
+  if (p.startsWith('/') || p.startsWith('~')) return p
+  return `${root.replace(/\/+$/, '')}/${p}`
+}
+
+/** 绝对路径 → 相对会话工作目录（不在目录下的原样）。 */
+export function relToRoot(root: string, p: string): string {
+  const base = `${root.replace(/\/+$/, '')}/`
+  return p.startsWith(base) ? p.slice(base.length) : p
+}
+
+/** 会话自开始以来的改动。拿不到（不是 git 仓库、基线太大、读取超时、请求失败）一律是 unavailable：小条整条不出现。 */
+export async function loadSessionChanges(sessionId: string, machineId: string, root: string): Promise<WorkdirChanges> {
+  let r: SessionChangesResponse
+  try {
+    r = await kite.sendFileRequest<SessionChangesResponse>('session.changes.request', { reqId: reqId(), sessionId })
+  } catch {
+    return { state: 'unavailable' }
+  }
+  if (r.state !== 'ok') return { state: 'unavailable' }
+  return {
+    state: 'ok',
+    machineId,
+    root,
+    foreign: !!r.foreign,
+    files: (r.files ?? []).map((f) => ({ path: inRoot(root, f.path), status: f.status, added: f.added, removed: f.removed, binary: f.binary })),
+  }
+}
+
+/** 一个文件相对会话基线的差异原文（统一格式）；path 是相对会话工作目录的路径。 */
+export async function loadSessionFileDiff(sessionId: string, path: string): Promise<string> {
+  const r = await kite.sendFileRequest<SessionFileDiffResponse>('session.file-diff.request', { reqId: reqId(), sessionId, path })
+  if (r.status !== 'ok') throw new Error('diff_unavailable') // 页面自己说「没读到」，这里的码只进控制台
+  return r.diff ?? ''
+}
+
+/** 一次编辑本身的差异原文：取自智能体自己的编辑记录；记录里没有的如实失败。 */
+export async function loadEditDiff(sessionId: string, actionId: string, index: number): Promise<string> {
+  const r = await kite.requestConvEdit(sessionId, actionId, index)
+  if (!r.ok || r.patch === undefined) throw new Error('diff_unavailable')
+  return r.patch
+}
+
+/** 子任务自己的过程（按派出它的那条动作的编号）。回包原样交给弹窗：取不到的原因在 reason 里，由弹窗按码说话。 */
+export async function loadSubtaskProcess(sessionId: string, actionId: string, q: { beforeSeq?: number; sinceRev?: number; epoch?: string }): Promise<ConvSubtaskProcess> {
+  return kite.requestConvSubtask(sessionId, actionId, q)
+}

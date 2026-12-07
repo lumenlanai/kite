@@ -1,0 +1,123 @@
+{
+  "package": "@deepseek-ai/dsh",
+  "version": "0.2.1-rc.2",
+  "integrity": "sha512-tvY+yhfKRifthbqPe/OK0AYxM5ZkvqfYq/jMYgJcEUxiRRL1Vwra3Ti5TB6AXgSWQdiPHYh/Vp6SJa9yHwMNuw==",
+  "minVersion": "0.2.1-rc.2",
+  "node": {
+    "version": "24.22.2",
+    "platforms": {
+      "linux-x64": {
+        "file": "node-v24.22.2-linux-x64.tar.gz",
+        "sha256": "361718c444e49af2ca5a110c83ba6a8901143f23ab285ebbef0341f391f482a9",
+        "size": 58299872
+      },
+      "linux-arm64": {
+        "file": "node-v24.22.2-linux-arm64.tar.gz",
+        "sha256": "95c264150aceb7f3437a29fd6984924f5f8d1511ea3cbd6c508b83f6c555dae2",
+        "size": 58030966
+      },
+      "darwin-x64": {
+        "file": "node-v24.22.2-darwin-x64.tar.gz",
+        "sha256": "d5e336d588c45be0c37dbd52cc29895593009ca4997a77a1fd02815131ed0e52",
+        "size": 54383415
+      },
+      "darwin-arm64": {
+        "file": "node-v24.22.2-darwin-arm64.tar.gz",
+        "sha256": "aa9549349e47dffaa42dcf95d6e06ade8c4bdafc980979883b88767670df385a",
+        "size": 53068959
+      },
+      "win-x64": {
+        "file": "node-v24.22.2-win-x64.zip",
+        "sha256": "ca1bff5d8ead13c9f2ea404a176db46bd430704d5b5113734049fa365e7799e2",
+        "size": 37754834
+      }
+    }
+  },
+  "bundle": {
+    "revision": 2,
+    "platforms": {
+      "linux-x64": {
+        "file": "dsh-0.2.1-rc.2-r2-linux-x64.tar.gz",
+        "sha256": "b63eedad78a4ac9fae7b2e6e38d8742015651c1cdd5602f45961dbd639bdb3a0",
+        "size": 203620985,
+        "unpackedSize": 730431302,
+        "files": 63044,
+        "maxRelPath": 174,
+        "manifestSha256": "f57884728f7afca6a16847cbf0a704f9cf688ca845645a647522fa24197f1dee"
+      },
+      "linux-arm64": {
+        "file": "dsh-0.2.1-rc.2-r2-linux-arm64.tar.gz",
+        "sha256": "9b1dc12e547c687feb1a5f502360691de6e1b56dc28b452ad9e8712ae381675a",
+        "size": 206005261,
+        "unpackedSize": 736375864,
+        "files": 63044,
+        "maxRelPath": 174,
+        "manifestSha256": "4591acaac47e9222fc60f4c13f73a5162a3a7fa769db470fde2a956410b2cc79"
+      },
+      "darwin-x64": {
+        "file": "dsh-0.2.1-rc.2-r2-darwin-x64.tar.gz",
+        "sha256": "648a3844f8e6ffc7c809df2f11b1ce97320e1135675a0437c6346a872a511f34",
+        "size": 214881873,
+        "unpackedSize": 725596146,
+        "files": 63712,
+        "maxRelPath": 174,
+        "manifestSha256": "3a658a15797c01e29d16bcbd597761154dae5cb8f3291a1a6755edfd7d130536"
+      },
+      "darwin-arm64": {
+        "file": "dsh-0.2.1-rc.2-r2-darwin-arm64.tar.gz",
+        "sha256": "bb54078ac48f8f10c6a6f61f9009073ff375cd2b299fdf5795b93665a863d1f7",
+        "size": 208391761,
+        "unpackedSize": 709537872,
+        "files": 63712,
+        "maxRelPath": 174,
+        "manifestSha256": "f78994c00aac7eb6dcbc9f02c65e7cc9f6b741b33fae83482d9f6365810818e8"
+      },
+      "win-x64": {
+        "file": "dsh-0.2.1-rc.2-r2-win-x64.tar.gz",
+        "sha256": "2d468d2d61ddc1bf28c608c604b1586fc7dbbbf4fc092ba4128d6e672e654885",
+        "size": 213745184,
+        "unpackedSize": 738646178,
+        "files": 63702,
+        "maxRelPath": 174,
+        "manifestSha256": "d20ca0ca4c2ae988c7905c966a78629fc5b9f9625865b135b515ea3dab1879d1"
+      }
+    }
+  },
+  "gates": {},
+  "source": "https://oss-static.lumenlan.com/kite-dl/runtimes/",
+  "patches": [
+    {
+      "file": "patches/dsh-acp-failure-data.patch",
+      "sha256": "b1395d38b3fd26b9db07489c2ba99e009b348ebeb3440697e5d88fd8e5a74930",
+      "entrySha256": "f365441a3e003d96d263e60d7eec79978b5c4bc516158c9874d8cb4f57b2028f",
+      "purpose": "Preserve structured DSH failure data in ACP prompt errors."
+    }
+  ],
+  "bundleIndex": {
+    "linux-x64": {
+      "file": "dsh-0.2.1-rc.2-r2-linux-x64.tar.gz.index.json",
+      "sha256": "fe26032b99a8f78b5647131084b0507356f4b71e5985f4371dc9976fa79ae345",
+      "size": 163427
+    },
+    "linux-arm64": {
+      "file": "dsh-0.2.1-rc.2-r2-linux-arm64.tar.gz.index.json",
+      "sha256": "054884e94eee1a1d75b86df555eb6a6742d5a05342437a03cd35865f820ad183",
+      "size": 163447
+    },
+    "darwin-x64": {
+      "file": "dsh-0.2.1-rc.2-r2-darwin-x64.tar.gz.index.json",
+      "sha256": "ab17c65ea3931e604cc84fb77c5ddf08d2f4d8701d0c9b001ce5b224c4a3e6e1",
+      "size": 162627
+    },
+    "darwin-arm64": {
+      "file": "dsh-0.2.1-rc.2-r2-darwin-arm64.tar.gz.index.json",
+      "sha256": "b83faf2512d708dc06e92b52b5bbd2d498733c6f1edf7e7d313f9a36ab7f636c",
+      "size": 162642
+    },
+    "win-x64": {
+      "file": "dsh-0.2.1-rc.2-r2-win-x64.tar.gz.index.json",
+      "sha256": "c3570eac787d0017c10b92a382db3ed73fd8f5ba6980159914ce935f297ad1c2",
+      "size": 162082
+    }
+  }
+}

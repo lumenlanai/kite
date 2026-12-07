@@ -1,0 +1,111 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { locale } from '../../i18n'
+import { useDecisionsStore } from '../../stores/decisions'
+import type { DecisionView } from '../../wire/events'
+import DecisionCard from './DecisionCard.vue'
+import { resetAgentDisplays, setAgentDisplays } from '../../util/agentDisplay'
+import { storageSize } from '../../util/storageSize'
+
+// 云鸢自拟的五类封闭卡：选项按码出本语言的话、点下去回码；智能体自己发的卡没有码，原文显示、回原文。
+// 夹具用库里存的中文原文 + 码（与 relay 的码表同顺序）。
+const base = { status: 'pending', question: 'q', asker: { kind: 'session', name: 'Claude Code' }, createdAt: new Date().toISOString() } as const
+
+function card(over: Partial<DecisionView>): DecisionView {
+  return { ...base, ...over } as DecisionView
+}
+
+const CLOSED: { name: string; d: DecisionView; zh: string[]; en: string[] }[] = [
+  {
+    name: '同意才执行',
+    d: card({
+      id: 'ap_1', options: ['同意', '不同意'], optionCodes: ['approval.approve', 'approval.decline'],
+      approval: { kind: 'start_member', actionId: 't1', actionTitle: 'Login', machine: 'PC-B', agent: 'codex', running: 1, max: 4 },
+    }),
+    zh: ['同意', '不同意'],
+    en: ['Allow', 'Decline'],
+  },
+  { name: '强制结束', d: card({ id: 'av_retro_1', options: ['先不结束', '强制结束'], optionCodes: ['force_end.keep_open', 'force_end.force'] }), zh: ['先不结束', '强制结束'], en: ['Not yet', 'End anyway'] },
+  { name: '放弃条件', d: card({ id: 'av_drop_1', options: ['继续保留', '放弃这条'], optionCodes: ['criterion_drop.keep', 'criterion_drop.drop'] }), zh: ['继续保留', '放弃这条'], en: ['Keep it', 'Drop it'] },
+  { name: '这次不做', d: card({ id: 'av_intake_1', options: ['这次不做', '继续安排'], optionCodes: ['intake.decline', 'intake.continue'] }), zh: ['这次不做', '继续安排'], en: ['Skip this time', 'Keep it planned'] },
+  {
+    name: '修改达成条件',
+    d: card({
+      id: 'cc_1', kind: 'criteria_change', options: ['同意修改', '不同意'], optionCodes: ['criteria_change.agree', 'criteria_change.reject'],
+      criteria: { actionId: 't1', codename: 'Qx', changes: [] },
+    }),
+    zh: ['同意修改', '不同意'],
+    en: ['Approve the change', 'Don’t approve'],
+  },
+  {
+    name: '加大档案',
+    d: card({
+      id: 'av_dexp_1', kind: 'dossier_expand', options: ['先清理', '加大'], optionCodes: ['dossier_expand.cleanup', 'dossier_expand.approve'],
+      dossierExpand: { actionId: 't1', codename: 'Qx', usedBytes: 120 << 20, limitBytes: 128 << 20, nextLimitBytes: 256 << 20, round: 0, largest: [], moreFiles: 0 },
+    }),
+    zh: ['先清理', `加大到 ${storageSize(256 << 20)}`],
+    en: ['Clear files first', `Enlarge to ${storageSize(256 << 20)}`],
+  },
+]
+
+function buttons(d: DecisionView) {
+  const w = mount(DecisionCard, { props: { decision: d } })
+  const sel = d.approval ? '[data-testid="decision-approve"],[data-testid="decision-decline"]' : '[data-testid="decision-option"]'
+  return { w, btns: w.findAll(sel) }
+}
+
+beforeEach(() => setActivePinia(createPinia()))
+afterEach(() => { locale.value = 'zh'; resetAgentDisplays() })
+
+describe('决策卡选项按码', () => {
+  it('封闭卡在中英文下按码出文案，点选回码而不是回显示的话', async () => {
+    const answer = vi.spyOn(useDecisionsStore(), 'answer').mockResolvedValue(true)
+    for (const lang of ['zh', 'en'] as const) {
+      locale.value = lang
+      for (const c of CLOSED) {
+        const { btns } = buttons(c.d)
+        expect(btns.map((b) => b.text()), `${c.name}/${lang}`).toEqual(c[lang])
+        await btns[1].trigger('click')
+        expect(answer).toHaveBeenLastCalledWith(c.d.id, c.d.optionCodes![1])
+      }
+    }
+    // 开成员的卡：智能体写显示名、不露标识；取不到显示名写「智能体」；开容器时目标是「容器：<名称>」。
+    const q = (d: DecisionView) => mount(DecisionCard, { props: { decision: d } }).get('[data-testid="decision-approval-question"]').text()
+    expect(q(CLOSED[0].d)).toBe('"Login" wants to start a member on "PC-B". Start it?')
+    setAgentDisplays([{ name: 'codex', display: 'Codex' }])
+    expect(q(CLOSED[0].d)).toBe('"Login" wants to start a Codex member on "PC-B". Start it?')
+    locale.value = 'zh'
+    expect(q(card({ id: 'ap_2', approval: { kind: 'start_member', actionId: 't1', actionTitle: '登录', containerName: 'DSH 1', agent: 'deepseek', running: 0, max: 2 } }))).toBe('「登录」想在「容器：DSH 1」上开一个 DeepSeek 成员，要开吗？')
+
+    // 智能体提议添加自定义智能体：标题与正文逐字带电脑、名称与命令；两个按钮回服务端下发的码。
+    const ca = card({
+      id: 'ca_1', kind: 'custom_agent', options: ['确认', '取消'], optionCodes: ['approve', 'reject'],
+      customAgent: { machineId: 'm1', machineName: 'PC-B', op: 'upsert', name: 'Aider', command: ['aider', '--model', 'deepseek/deepseek-chat'] },
+    })
+    const cw = mount(DecisionCard, { props: { decision: ca } })
+    expect(cw.get('[data-testid="custom-agent-card-title"]').text()).toBe('要在「PC-B」上添加智能体「Aider」吗？')
+    expect(cw.get('[data-testid="custom-agent-card-body"]').text()).toBe('启动命令：aider --model deepseek/deepseek-chat。它会像终端一样在这台电脑上运行。')
+    expect(cw.findAll('button').map((b) => b.text())).toEqual(['不添加', '添加'])
+    await cw.get('[data-testid="custom-agent-approve"]').trigger('click')
+    expect(answer).toHaveBeenLastCalledWith('ca_1', 'approve')
+    await cw.get('[data-testid="custom-agent-reject"]').trigger('click')
+    expect(answer).toHaveBeenLastCalledWith('ca_1', 'reject')
+  })
+
+  it('智能体自己发的卡没有码：选项照原文显示，点选回原文', async () => {
+    const answer = vi.spyOn(useDecisionsStore(), 'answer').mockResolvedValue(true)
+    const d = card({ id: 'dec_agent', options: ['release/v0.27.1', 'main'] })
+    for (const lang of ['zh', 'en'] as const) {
+      locale.value = lang
+      const { btns } = buttons(d)
+      expect(btns.map((b) => b.text())).toEqual(['release/v0.27.1', 'main'])
+      await btns[0].trigger('click')
+      expect(answer).toHaveBeenLastCalledWith('dec_agent', 'release/v0.27.1')
+    }
+    // 这一版不认得的码：那一项回落原文，不把码漏到界面上。
+    const odd = card({ id: 'av_drop_2', options: ['继续保留', '放弃这条'], optionCodes: ['criterion_drop.keep', 'future.code'] })
+    expect(buttons(odd).btns.map((b) => b.text())).toEqual(['Keep it', '放弃这条'])
+  })
+})

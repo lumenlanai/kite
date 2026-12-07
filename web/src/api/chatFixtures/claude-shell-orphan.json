@@ -1,0 +1,32 @@
+{
+ "scene": "claude-shell-orphan",
+ "source": "claude/shell-kill.jsonl",
+ "support": {
+  "vendor": "claude-code",
+  "version": "",
+  "supported": true
+ },
+ "items": [
+  {
+   "id": "s-web-shell:turn:fc6a4e1f-7eef-4477-85a7-f50d6de25d73",
+   "seq": 1,
+   "kind": "turn",
+   "at": 1793759711557,
+   "state": "running",
+   "startedAt": 1793759711557
+  },
+  {
+   "id": "s-web-shell:fc6a4e1f-7eef-4477-85a7-f50d6de25d73",
+   "seq": 2,
+   "kind": "user",
+   "turn": "s-web-shell:turn:fc6a4e1f-7eef-4477-85a7-f50d6de25d73",
+   "at": 1793759711557,
+   "text": "!",
+   "source": "terminal",
+   "shell": {
+    "command": "",
+    "state": "done"
+   }
+  }
+ ]
+}

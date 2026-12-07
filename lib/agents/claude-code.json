@@ -1,0 +1,47 @@
+{
+  "kind": "archive",
+  "version": "2.1.319",
+  "minVersion": "2.1.319",
+  "sourceKind": "upstream",
+  "source": "https://downloads.claude.ai/claude-code-releases/2.1.319/",
+  "hosts": [
+    "downloads.claude.ai"
+  ],
+  "archive": {
+    "linux-x64": {
+      "file": "linux-x64/claude",
+      "sha256": "dabafec82ca1319fa43d8be36a10fc61b1d11821cb98ad5df04ad95e199b8eed",
+      "size": 340226576
+    },
+    "linux-arm64": {
+      "file": "linux-arm64/claude",
+      "sha256": "a7e687fd1cb054d651c7588223de3786c99d4c682365e3c3ae1e59ce7f3a591f",
+      "size": 339797432
+    },
+    "darwin-x64": {
+      "file": "darwin-x64/claude",
+      "sha256": "af6f1f5510ae98d56a155bf8f007aa9d5b44efccc9c10c8e10ef35039e95a940",
+      "size": 336699808
+    },
+    "darwin-arm64": {
+      "file": "darwin-arm64/claude",
+      "sha256": "1f53587e92dee8e089fa349188a4cda64fa34ace6e7b0ca2ee278ddaa3cc2ebd",
+      "size": 321995200
+    },
+    "win-x64": {
+      "file": "win32-x64/claude.exe",
+      "sha256": "2e055732c9d03d22700d9046251a8370b673607bfcc9e4d16a1b0e8fb1345cbd",
+      "size": 344807072
+    }
+  },
+  "entry": {
+    "linux-x64": "claude",
+    "linux-arm64": "claude",
+    "darwin-x64": "claude",
+    "darwin-arm64": "claude",
+    "win-x64": "claude.exe"
+  },
+  "selfCheck": [
+    "--version"
+  ]
+}

@@ -1,0 +1,86 @@
+{
+  "list": {
+    "archives": [
+      {
+        "id": "arch_xkg_golden",
+        "storageStatus": "stored",
+        "title": "黄金回归",
+        "machineId": "m-record",
+        "machineName": "host-m-record",
+        "workspace": "/w",
+        "vendor": "claude-code",
+        "archivedAt": "2026-11-01T12:00:00Z",
+        "bytes": 37,
+        "digested": false
+      }
+    ],
+    "groups": {
+      "machines": [
+        {
+          "key": "m-record",
+          "label": "host-m-record",
+          "n": 1
+        }
+      ],
+      "vendors": [
+        {
+          "key": "claude-code",
+          "n": 1
+        }
+      ]
+    },
+    "limit": 50,
+    "offset": 0,
+    "onlyPending": false,
+    "total": 1
+  },
+  "mark": {
+    "digestedAt": "<RFC3339>",
+    "marked": [
+      "arch_xkg_golden"
+    ],
+    "markedCount": 1,
+    "missing": [
+      "missing"
+    ]
+  },
+  "read": {
+    "archivedAt": "2026-11-01T12:00:00Z",
+    "bytes": 35,
+    "content": "黄金回归正文\n第二行内容\n",
+    "eof": true,
+    "format": "markdown-uncleaned",
+    "id": "arch_xkg_golden",
+    "offset": 0,
+    "redacted": false,
+    "storageStatus": "stored",
+    "title": "黄金回归",
+    "totalBytes": 35
+  },
+  "search": {
+    "candidates": 1,
+    "matchCount": 1,
+    "matches": [
+      {
+        "archivedAt": "2026-11-01T12:00:00Z",
+        "digested": false,
+        "format": "markdown-uncleaned",
+        "hitCount": 1,
+        "hits": [
+          {
+            "excerpt": "黄金回归正文\n第二行内容\n",
+            "excerptOffset": 0,
+            "offset": 0
+          }
+        ],
+        "id": "arch_xkg_golden",
+        "storageStatus": "stored",
+        "title": "黄金回归"
+      }
+    ],
+    "scanBytesPerArchive": 262144,
+    "scanned": 1,
+    "truncated": false,
+    "unreadable": 0
+  }
+}

@@ -1,0 +1,307 @@
+package relay
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"math"
+	"strings"
+	"sync"
+	"time"
+
+	"go.uber.org/zap"
+
+	"github.com/lumenlanai/kite/relay/cache"
+	"github.com/lumenlanai/kite/relay/schedule"
+	"github.com/lumenlanai/kite/wire"
+)
+
+func usageSummarySessionIDUS(frame wire.Frame) (string, error) {
+	var report wire.SessionUsageReport
+	if err := frame.Decode(&report); err != nil {
+		return "", err
+	}
+	return report.SessionID, nil
+}
+func validUsageReportUS(v wire.SessionUsageReport, final bool) bool {
+	if v.SessionID == "" || strings.TrimSpace(v.SessionID) != v.SessionID || len(v.SessionID) > 191 || v.NativeSessionID == "" || strings.TrimSpace(v.NativeSessionID) != v.NativeSessionID || len(v.NativeSessionID) > 191 || v.LedgerEpoch == "" || len(v.LedgerEpoch) > 191 || v.Revision == 0 || v.Revision > math.MaxInt64 || v.Final != final || v.At.IsZero() || v.At.After(time.Now().Add(5*time.Minute)) || v.FirstAt.IsZero() || v.LastAt.Before(v.FirstAt) || v.LastAt.After(v.At.Add(5*time.Minute)) {
+		return false
+	}
+	if v.Mode != "absolute" && v.Mode != "delta" || final && v.Mode != "absolute" || v.Coverage != "complete" && v.Coverage != "partial" {
+		return false
+	}
+	switch v.Source {
+	case "claude.transcript", "claude.statusline", "codex.rollout":
+	default:
+		return false
+	}
+	return validUsageSegmentUS(segmentFromReportUS(v))
+}
+func segmentFromReportUS(v wire.SessionUsageReport) actionUsageSegmentUS {
+	return actionUsageSegmentUS{Segment: usageReportSegmentUS(v)}
+}
+func (a *App) usageIdentityUS(ctx context.Context, machine string, v wire.SessionUsageReport) (actionUsageSummaryUS, bool, string, error) {
+	sess, ok := a.sessions.Get(v.SessionID)
+	if !ok {
+		return actionUsageSummaryUS{}, false, "usage_session_not_found", nil
+	}
+	if sess.MachineID != machine {
+		return actionUsageSummaryUS{}, false, "session belongs to another machine identity", nil
+	}
+	if sess.TaskID == "" {
+		return actionUsageSummaryUS{}, false, "", nil
+	}
+	task, found, err := a.TaskEntity().Get(ctx, sess.TaskID)
+	if err != nil {
+		return actionUsageSummaryUS{}, false, "", err
+	}
+	if !found || !task.hasCodename() {
+		return actionUsageSummaryUS{}, false, "", nil
+	}
+	if v.At.Before(task.CreatedAt) || task.EndedAt != nil && v.LastAt.After(*task.EndedAt) {
+		return actionUsageSummaryUS{}, false, "", nil
+	}
+	fenced, err := a.operationHooks().Fenced(ctx, task.Owner)
+	if err != nil {
+		return actionUsageSummaryUS{}, false, "", err
+	}
+	if fenced {
+		return actionUsageSummaryUS{}, false, "usage_owner_deleted", nil
+	}
+	row := actionUsageSummaryUS{Key: actionUsageSummaryKeyUS{Owner: task.Owner, TaskID: task.ID, MachineID: machine, NativeSessionID: v.NativeSessionID}, SessionID: sess.ID, LaneKey: sess.TaskLane, Agent: sess.Agent, UpdatedAt: v.At}
+	return row, true, "", nil
+}
+func usageReportSnapshotUS(row actionUsageSummaryUS, v wire.SessionUsageReport) cache.Snapshot {
+	segment := segmentFromReportUS(v)
+	s := usageSnapshotUS(row, segment)
+	s.UpdatedAt = v.At
+	s.Final = v.Final
+	s.Fields = usageFieldsUS(usageMetadataUS{TaskID: row.Key.TaskID, SessionID: row.SessionID, LaneKey: row.LaneKey, Agent: row.Agent, Source: v.Source}, segment)
+	return s
+}
+func usageReportDeltaUS(s cache.Snapshot, v wire.SessionUsageReport) cache.Delta {
+	d := cache.Delta{Key: s.Key, Epoch: s.Epoch, Rev: s.Rev, PrevRev: v.PrevRevision, Absolute: v.Mode == "absolute", Set: s.Fields}
+	if !d.Absolute {
+		d.Add = make(map[string]int64, 5)
+		d.Set = make(map[string]int64, len(s.Fields))
+		for name, value := range s.Fields {
+			switch name {
+			case "input", "output", "cache_read", "cache_write", "messages":
+				d.Add[name] = value
+			default:
+				d.Set[name] = value
+			}
+		}
+	}
+	return d
+}
+
+// Best-effort deltas use the bounded ingress pool, outside the hub replacement
+// gate. Dropping a saturated pool entry is repaired by the next revision gap.
+func (a *App) dispatchUsageDeltaUS(machine string, conn *wsConn, data []byte) (bool, bool) {
+	var f wire.Frame
+	if json.Unmarshal(data, &f) != nil || f.Type != wire.TypeSessionUsageDelta {
+		return false, false
+	}
+	if !a.hub.isCurrentDaemon(machine, conn) {
+		return true, false
+	}
+	if f.DeliveryID != "" || f.SessionSeq != 0 {
+		return false, false
+	}
+	a.registry.Touch(machine)
+	select {
+	case a.terminalInboxIngress <- struct{}{}:
+		go func() { defer func() { <-a.terminalInboxIngress }(); a.applyUsageDeltaUS(machine, f) }()
+	default:
+	}
+	return true, true
+}
+func (a *App) applyUsageDeltaUS(machine string, f wire.Frame) {
+	if !a.actionUsageSummaryEnabledUS() || a.usageLedger == nil {
+		return
+	}
+	var v wire.SessionUsageReport
+	if f.Decode(&v) != nil || !validUsageReportUS(v, false) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	row, inScope, reason, err := a.usageIdentityUS(ctx, machine, v)
+	if err != nil {
+		a.noteActionTelemetryFailure(err)
+		return
+	}
+	if !inScope || reason != "" {
+		return
+	}
+	work, release, err := a.operationHooks().Admit(ctx, row.Key.Owner)
+	if err != nil {
+		return
+	}
+	defer release()
+	ctx = work
+	s := usageReportSnapshotUS(row, v)
+	result, err := a.usageLedger.Apply(ctx, usageReportDeltaUS(s, v))
+	need := err != nil || result == cache.NeedResync || result == cache.Degraded
+	a.rememberUsageUS(s.Key, usageMetadataUS{TaskID: row.Key.TaskID, SessionID: row.SessionID, LaneKey: row.LaneKey, Agent: row.Agent, Source: v.Source}, s.Epoch, s.Rev, need)
+	if result == cache.Applied || result == cache.Duplicate {
+		if full, found, e := a.usageLedger.Read(ctx, s.Key); e == nil && found {
+			a.rememberUsageReplicaUS(full)
+		}
+	} else {
+		a.rememberDegradedUsageUS(s, v)
+	}
+	if result == cache.NeedResync {
+		infUsageResync.WithLabelValues("gap").Inc()
+		a.drainUsageResyncUS(1)
+	}
+	if err != nil {
+		a.noteActionTelemetryFailure(err)
+	}
+}
+
+func (a *App) usageCapabilityUS(durable bool) bool {
+	return durable && a.actionUsageSummaryEnabledUS() && a.usageLedger != nil && a.usageSettler != nil && a.usageSettler.store != nil
+}
+
+func (a *App) acceptUsageSummaryUS(machine string, conn *wsConn, frame wire.Frame) bool {
+	r, ok := a.terminalInbox.(*mysqlTerminalEventInbox)
+	if !ok || a.usageLedger == nil || a.usageSettler == nil || a.usageSettler.store == nil {
+		return false
+	}
+	e, err := newTerminalInboxEvent(machine, frame, time.Now())
+	if err != nil {
+		return false
+	}
+	var v wire.SessionUsageReport
+	reason := ""
+	if frame.Decode(&v) != nil || !validUsageReportUS(v, true) {
+		reason = "invalid_usage_summary"
+	}
+	if !a.actionUsageSummaryEnabledUS() {
+		reason = "usage_summary_disabled"
+	}
+	ctx, cancel := context.WithTimeout(schedule.WithSource(context.Background(), "action.usage.final"), 5*time.Second)
+	defer cancel()
+	var row actionUsageSummaryUS
+	inScope := false
+	if reason == "" {
+		row, inScope, reason, err = a.usageIdentityUS(ctx, machine, v)
+		if err != nil {
+			return false
+		}
+	}
+	if inScope && reason == "" {
+		var release func()
+		ctx, release, err = a.operationHooks().Admit(ctx, row.Key.Owner)
+		if errors.Is(err, ErrWebTokenInvalid) {
+			return a.enqueueTerminalEventAck(conn, frame.DeliveryID, false, "usage_owner_deleted")
+		}
+		if err != nil {
+			return false
+		}
+		defer release()
+	}
+	// Preserve the repository's watermark-first lock order. No Redis call may
+	// execute while this lock or the SQL transaction is held.
+	unlock := sync.OnceFunc(terminalWatermarkLock(machine, e.SessionID))
+	defer unlock()
+	tx, err := r.pg.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return false
+	}
+	var snapshot cache.Snapshot
+	accepted := reason == ""
+	written, markErr, err := commitUsageFinalUS(ctx, tx, func(ctx context.Context, tx *sql.Tx) (bool, error) {
+		w, _, err := r.lockWatermark(ctx, tx, e)
+		if err != nil {
+			return false, err
+		}
+		if e.SessionSeq == w.seq {
+			if w.delivery != e.DeliveryID || w.typ != string(e.Type) || w.sha != e.PayloadSHA {
+				return false, errors.New("usage_watermark_conflict")
+			}
+			if w.ack.Valid {
+				accepted = w.ack.Bool
+				reason = w.reason.String
+				return false, nil
+			}
+		}
+		// D29: a higher done admission does not prove an earlier revisioned
+		// usage fact was settled. Keep the admission head monotonic and let
+		// the locked SQL settlement baseline decide whether anything is new.
+		if err = checkUsageDeliveryUS(ctx, tx, e); err != nil {
+			return false, err
+		}
+		settled := false
+		if accepted && inScope {
+			snapshot = usageReportSnapshotUS(row, v)
+			settled, err = a.usageLedger.SettleFinal(ctx, tx, snapshot)
+			if err != nil {
+				return false, err
+			}
+		}
+		if e.SessionSeq > w.seq {
+			var ackReason any
+			if !accepted {
+				ackReason = reason
+			}
+			result, err := tx.ExecContext(ctx, `UPDATE terminal_inbox_watermarks SET w_seq=?,w_delivery_id=?,w_type=?,w_payload_sha=?,w_ack=?,w_ack_reason=?,updated_at=? WHERE machine_id=? AND session_id=? AND outbox_epoch=? AND w_seq=?`, e.SessionSeq, e.DeliveryID, string(e.Type), e.PayloadSHA, accepted, ackReason, time.Now().UTC(), e.MachineID, e.SessionID, e.OutboxEpoch, w.seq)
+			if err != nil {
+				return false, err
+			}
+			n, err := result.RowsAffected()
+			if err != nil {
+				return false, err
+			}
+			if n != 1 {
+				return false, errors.New("usage_watermark_cas_lost")
+			}
+		} else if settled {
+			if _, err = tx.ExecContext(ctx, `UPDATE terminal_inbox_watermarks SET updated_at=? WHERE machine_id=? AND session_id=? AND outbox_epoch=?`, time.Now().UTC(), e.MachineID, e.SessionID, e.OutboxEpoch); err != nil {
+				return false, err
+			}
+		}
+		return settled, nil
+	}, func(context.Context) error {
+		unlock() // Neither SQL locks nor the process gate spans Redis I/O.
+		markCtx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+		defer cancel()
+		_, mirrorErr := a.usageLedger.Apply(markCtx, usageReportDeltaUS(snapshot, v))
+		markErr := a.usageLedger.FinalCommitted(markCtx, snapshot)
+		return errors.Join(mirrorErr, markErr)
+	})
+	if err != nil {
+		a.log.Warn("relay: usage summary not committed", zap.Error(err))
+		return false
+	}
+	if markErr != nil {
+		a.noteActionTelemetryFailure(markErr)
+	}
+	if written {
+		infUsageSummaryWrites.WithLabelValues("final", "written").Inc()
+	}
+
+	return a.enqueueTerminalEventAck(conn, frame.DeliveryID, accepted, reason)
+}
+
+func checkUsageDeliveryUS(ctx context.Context, tx *sql.Tx, e TerminalInboxEvent) error {
+	for _, table := range []string{"terminal_event_inbox", "terminal_event_tombstones"} {
+		var old TerminalInboxEvent
+		var typ string
+		err := tx.QueryRowContext(ctx, `SELECT machine_id,delivery_id,session_id,outbox_epoch,session_seq,type,payload_sha FROM `+table+` WHERE machine_id=? AND (delivery_id=? OR (session_id=? AND outbox_epoch=? AND session_seq=?)) LIMIT 1`, e.MachineID, e.DeliveryID, e.SessionID, e.OutboxEpoch, e.SessionSeq).Scan(&old.MachineID, &old.DeliveryID, &old.SessionID, &old.OutboxEpoch, &old.SessionSeq, &typ, &old.PayloadSHA)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		old.Type = wire.Type(typ)
+		if !sameTerminalInboxEnvelope(old, e) {
+			return errors.New("usage_delivery_conflict")
+		}
+	}
+	return nil
+}

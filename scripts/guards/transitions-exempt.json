@@ -1,0 +1,23 @@
+{
+  "_说明": "G-T1 非过渡例外：含 legacy / compat / shim 字样，但确属现役技术术语 / 对方协议术语 / 现役守门的文件（写明理由）。真正的过渡代码不许放这里——登记进 scripts/guards/transitions.md。新增条目必须写理由。",
+  "files": {
+    "internal/daemon/adapter/codex.go": "codex 协议自带的 legacy 方法名（execCommandApproval），是对方协议术语；adapter 回退路径的去留另见 D9",
+    "internal/daemon/agentquota_copilot.go": "Windows 上 npm / scoop 安装的 .cmd shim 的启动与引号转义，现役运行能力，不是过渡代码",
+    "internal/daemon/childwindow_windows.go": "Windows 上 npm / scoop 安装的 .cmd shim 的启动与引号转义，现役运行能力，不是过渡代码",
+    "internal/daemon/codex_rollout.go": "codex 自身的 legacy 历史模式（ThreadHistoryMode），是对方协议术语",
+    "internal/daemon/headless_tools.go": "Windows 上 npm / scoop 安装的 .cmd shim 的启动与引号转义，现役运行能力，不是过渡代码（这里只是描述 shim 的引号行为）",
+    "internal/daemon/journey_cmdline_other.go": "Windows 上 npm / scoop 安装的 .cmd shim 的启动与引号转义，现役运行能力，不是过渡代码",
+    "internal/daemon/journey_cmdline_windows.go": "Windows 上 npm / scoop 安装的 .cmd shim 的启动与引号转义，现役运行能力，不是过渡代码",
+    "internal/daemon/pathfix.go": "scoop 的 shims 目录是 PATH 里的现役安装位置，不是过渡代码",
+    "internal/daemon/proc.go": "Windows 上 npm / scoop 安装的 .cmd shim 的启动与引号转义，现役运行能力，不是过渡代码",
+    "internal/daemon/proc_pty_windows.go": "Windows 上 npm / scoop 安装的 .cmd shim 的启动与引号转义，现役运行能力，不是过渡代码",
+    "internal/daemon/tty_spec.go": "Windows 上 npm / scoop 安装的 .cmd shim 的启动与引号转义，现役运行能力，不是过渡代码",
+    "internal/daemon/win_cmdline.go": "Windows 上 npm / scoop 安装的 .cmd shim 的启动与引号转义，现役运行能力，不是过渡代码（isCmdShimInvocation / winCmdShimLine 是安全转义，不可删）",
+    "web/src/composables/useReducedMotion.ts": "浏览器 matchMedia 的历史接口名（addListener），浏览器 API 兼容，不是仓内过渡",
+    "web/src/composables/useTermTouchGestures.ts": "浏览器 wheelDeltaY 历史属性，浏览器 API 兼容，不是仓内过渡",
+    "web/src/views/AuditView.vue": "历史审计记录里旧 origin 取值到分类的映射；审计记录不可改写，映射随历史数据长期存在",
+    "web/src/views/SecurityHubView.vue": "同 AuditView：历史审计记录旧 origin 取值映射，长期存在",
+    "deployments/common/ops/kitectl.sh": "固定 compat floor 的现役运维读取，绝不删除（见 T-21 / T-26）",
+    "deployments/deploy-prod.sh": "固定 compat floor（生产 relay 不得降到 v0.6.15 以下）是现役发布守门，绝不删除（见 T-21 / T-26）"
+  }
+}

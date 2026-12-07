@@ -1,0 +1,63 @@
+{
+  "version": "2.1.331",
+  "size": [
+    120,
+    40
+  ],
+  "segments": [
+    {
+      "name": "00-draft-ready",
+      "file": "00-draft-ready.raw",
+      "write": null,
+      "bytes": 3334
+    },
+    {
+      "name": "04-stash",
+      "file": "04-stash.raw",
+      "write": "\u0013",
+      "bytes": 153
+    },
+    {
+      "name": "05-command",
+      "file": "05-command.raw",
+      "write": "/model",
+      "bytes": 449
+    },
+    {
+      "name": "06-picker",
+      "file": "06-picker.raw",
+      "write": "\r",
+      "bytes": 1503
+    },
+    {
+      "name": "07-up",
+      "file": "07-up.raw",
+      "write": "\u001b[A",
+      "bytes": 65
+    },
+    {
+      "name": "08-opus",
+      "file": "08-opus.raw",
+      "write": "\u001b[A",
+      "bytes": 73
+    },
+    {
+      "name": "09-high",
+      "file": "09-high.raw",
+      "write": "\u001b[C",
+      "bytes": 93
+    },
+    {
+      "name": "10-save-session",
+      "file": "10-save-session.raw",
+      "write": "s",
+      "bytes": 937
+    },
+    {
+      "name": "11-answer-yes",
+      "file": "11-answer-yes.raw",
+      "write": "\r",
+      "bytes": 1388
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+  <!-- 云服务器：两层机架 + 一把横放的带齿钥匙——你云账号里的服务器，按你给的权限执行。 -->
+  <rect x="2.5" y="2.5" width="15" height="5.5" rx="1.4"/>
+  <rect x="2.5" y="10" width="15" height="5.5" rx="1.4"/>
+  <path d="M5.5 5.25h.01M5.5 12.75h.01" stroke-width="2.2"/>
+  <circle cx="7" cy="19.6" r="2.1"/>
+  <path d="M9.1 19.6h12.4M18 19.6v2M21 19.6v1.6"/>
+</svg>

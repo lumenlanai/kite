@@ -1,0 +1,35 @@
+{
+  "version": "2.1.332",
+  "recordedAt": "2026-11-28T17:10:24Z",
+  "size": [
+    100,
+    30
+  ],
+  "command": "sleep 20; echo done",
+  "segments": [
+    {
+      "name": "00-startup",
+      "file": "00-startup.raw",
+      "write": null,
+      "bytes": 2562
+    },
+    {
+      "name": "01-shell-paste",
+      "file": "01-shell-paste.raw",
+      "write": "\u001b[200~!sleep 20; echo done\u001b[201~",
+      "bytes": 737
+    },
+    {
+      "name": "02-shell-enter",
+      "file": "02-shell-enter.raw",
+      "write": "\r",
+      "bytes": 1025
+    },
+    {
+      "name": "03-shell-done",
+      "file": "03-shell-done.raw",
+      "write": null,
+      "bytes": 1654
+    }
+  ]
+}

@@ -1,0 +1,586 @@
+//go:build !windows
+
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"go.uber.org/zap"
+
+	"github.com/lumenlanai/kite/wire"
+)
+
+// 使用真实子进程测试跨机委派的发起与执行。
+// Unix-tagged：用真 `sh -c` + syscall.Kill 验组杀收割（win-build 门只编译不跑测，go test 在 Linux 跑）。
+
+func newRemoteTestLink(cfg *Config) *RelayLink {
+	return &RelayLink{
+		cfg:    cfg,
+		log:    zap.NewNop(),
+		ctx:    context.Background(),
+		remote: newRemoteInitiator(),
+	}
+}
+
+func TestCodexHeadlessSchemaStaysInsideExecSubcommand(t *testing.T) {
+	base, ok := remoteAgentArgv("codex", "prompt")
+	if !ok {
+		t.Fatal("codex headless argv unavailable")
+	}
+	base, ok = minimalRemoteAgentArgv("codex", base)
+	if !ok {
+		t.Fatal("codex minimal context unavailable")
+	}
+	permission, _, ok := headlessPermissionArgs("codex", headlessPermissionReadOnly)
+	if !ok {
+		t.Fatal("codex read-only permission form unavailable")
+	}
+	base = append(permission, base...)
+	got, ok := applyHeadlessSchemaArgs("codex", base, []string{"--output-schema", "/tmp/schema.json"})
+	if !ok {
+		t.Fatal("codex schema placement failed")
+	}
+	execIndex, schemaIndex, promptIndex := -1, -1, -1
+	for index, arg := range got {
+		switch arg {
+		case "exec":
+			execIndex = index
+		case "--output-schema":
+			schemaIndex = index
+		case "prompt":
+			promptIndex = index
+		}
+	}
+	if execIndex < 0 || schemaIndex != execIndex+1 || promptIndex <= schemaIndex {
+		t.Fatalf("--output-schema 必须位于 codex exec 之后、prompt 之前：%v", got)
+	}
+}
+
+func TestRemoteExecArgvBypassesShellAndHonorsTimeout(t *testing.T) {
+	ws := t.TempDir()
+	l := newRemoteTestLink(&Config{AllowShell: true, Workspace: ws, MachineID: "m-target"})
+
+	resp := l.runRemoteExec(wire.RemoteExecRequest{
+		ReqID: "r-argv", Argv: []string{"printf", "%s", "hello; touch should-not-exist"},
+	})
+	if resp.Status != wire.RemoteStatusOK || resp.Stdout != "hello; touch should-not-exist" {
+		t.Fatalf("shell-free argv response=%+v", resp)
+	}
+	if _, err := os.Stat(filepath.Join(ws, "should-not-exist")); !os.IsNotExist(err) {
+		t.Fatalf("argv metacharacters escaped into a shell: %v", err)
+	}
+
+	// The real child must be killed (signal exit), not finish its 2s sleep normally.
+	// Exact execution/grace deadlines are verified on the production wait path with a virtual clock.
+	timed := l.runRemoteExec(wire.RemoteExecRequest{
+		ReqID: "r-argv-timeout", Argv: []string{"sleep", "2"}, TimeoutMs: 100,
+	})
+	if timed.Status != wire.RemoteStatusError || !strings.Contains(timed.Error, "timed out") ||
+		timed.EffectiveTimeoutMs != 100 || timed.ExitCode != -1 || timed.OutputIncomplete {
+		t.Fatalf("argv timeout did not kill and reap the process: response=%+v", timed)
+	}
+}
+
+// TestRemoteExecCwdIsWorkspace：命令在目标机 workspace 里跑（cmd.Dir=workspace）。
+func TestRemoteExecCwdIsWorkspace(t *testing.T) {
+	ws := t.TempDir()
+	l := newRemoteTestLink(&Config{AllowShell: true, Workspace: ws, MachineID: "m-target"})
+	resp := l.runRemoteExec(wire.RemoteExecRequest{ReqID: "r-cwd", Command: "pwd"})
+	if resp.Status != wire.RemoteStatusOK {
+		t.Fatalf("Status=%q want ok", resp.Status)
+	}
+	// macOS 的 TempDir 可能含 /private 前缀软链，故用 HasSuffix 容错。
+	got := strings.TrimSpace(resp.Stdout)
+	if !strings.HasSuffix(got, filepath.Base(ws)) {
+		t.Fatalf("pwd=%q 不在 workspace %q 内", got, ws)
+	}
+}
+
+// TestRemoteExecTimeoutGroupKillReaps：SIGTERM-ignoring 命令超时 → 进程组 SIGTERM→SIGKILL 收割：
+//   - timedOut 状态 error；
+//   - 不 hang（有界返回，证明 SIGKILL 逃生对 TERM-ignoring 忙循环生效）；
+//   - 后台子进程被组杀收割（无孤儿——只杀组长会漏掉它）。
+func TestRemoteExecTimeoutGroupKillReaps(t *testing.T) {
+	oldGrace := remoteProcKillGrace
+	remoteProcKillGrace = 150 * time.Millisecond
+	defer func() { remoteProcKillGrace = oldGrace }()
+
+	ws := t.TempDir()
+	pidFile := filepath.Join(ws, "child.pid")
+	l := newRemoteTestLink(&Config{AllowShell: true, Workspace: ws, MachineID: "m-target"})
+
+	// 父 shell：后台起一个 `sleep 60` 子进程记录其 pid，然后 trap 掉 TERM + 忙循环——
+	// 父只有 SIGKILL 才死（证逃生升级），子 sleep 由组杀收割（证组targeting、无孤儿）。
+	cmd := fmt.Sprintf(`sleep 60 & echo $! > %s; trap "" TERM; while true; do :; done`, pidFile)
+	start := time.Now()
+	resp := l.runRemoteExec(wire.RemoteExecRequest{ReqID: "r-timeout", Command: cmd, TimeoutMs: 300})
+	elapsed := time.Since(start)
+
+	if resp.Status != wire.RemoteStatusError || !strings.Contains(resp.Error, "timed out") {
+		t.Fatalf("want error/timed out, got Status=%q Error=%q", resp.Status, resp.Error)
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("疑似 hang：耗时 %v（应在 timeout+grace 内返回）", elapsed)
+	}
+	// 子进程应被组杀收割：读回 pid，断言进程已不存在（kill(pid,0)=ESRCH）。
+	data, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("读子进程 pidFile 失败: %v", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 0 {
+		t.Fatalf("子进程 pid 解析失败: %q", string(data))
+	}
+	// 给收割一点传播时间后断言已死。
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if err := syscall.Kill(pid, 0); err != nil {
+			break // ESRCH：已被收割
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("子进程 %d 未被组杀收割（孤儿）", pid)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestRemoteExecTimeoutClampAndTruncate：TimeoutMs 生效缩短 + 大输出诚实截断标注。
+func TestRemoteExecOutputTruncation(t *testing.T) {
+	oldMax := maxRemoteOutputBytes
+	maxRemoteOutputBytes = 128
+	defer func() { maxRemoteOutputBytes = oldMax }()
+
+	ws := t.TempDir()
+	l := newRemoteTestLink(&Config{AllowShell: true, Workspace: ws, MachineID: "m-target"})
+	// 打印 1000 个字符，远超 128 上限。
+	resp := l.runRemoteExec(wire.RemoteExecRequest{
+		ReqID:   "r-trunc",
+		Command: `for i in $(seq 1 1000); do printf x; done`,
+	})
+	if resp.Status != wire.RemoteStatusOK {
+		t.Fatalf("Status=%q want ok", resp.Status)
+	}
+	if !strings.Contains(resp.Stdout, "输出已截断") {
+		t.Fatalf("大输出未标注截断: %q", resp.Stdout)
+	}
+}
+
+// TestRemoteAgentHeadlessNoSkipPermissions：headless 一次性委派拿回 claude json result；
+// 且 argv **不含** --dangerously-skip-permissions（安全关键，用假 agent 脚本核 argv）。
+func TestRemoteAgentHeadlessNoSkipPermissions(t *testing.T) {
+	ws := t.TempDir()
+	argvFile := filepath.Join(ws, "argv.txt")
+	fake := filepath.Join(ws, "fakeclaude.sh")
+	// 桩要吐 claude 事件流里真正带结果的那一行（type=result），不是一坨裸 JSON——
+	// streamed 之后结果就不在老地方了，吐错地方的桩会把「取结果」这条路验成假绿。
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" > " + argvFile + "\necho '{\"type\":\"result\",\"result\":\"delegated-ok\"}'\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &Config{
+		Workspace: ws,
+		MachineID: "m-target",
+		AgentBins: map[string]AgentSpec{"claude-code": {Bin: fake}},
+	}
+	l := newRemoteTestLink(cfg)
+
+	resp := l.runRemoteAgent(wire.RemoteAgentRequest{ReqID: "r-agent", Agent: "claude", Prompt: "hi there"})
+	if resp.Status != wire.RemoteStatusOK {
+		t.Fatalf("Status=%q want ok（Error=%q）", resp.Status, resp.Error)
+	}
+	if resp.Result != "delegated-ok" {
+		t.Fatalf("result=%q want delegated-ok（应从 --output-format json 提取）", resp.Result)
+	}
+	argv, err := os.ReadFile(argvFile)
+	if err != nil {
+		t.Fatalf("读 argv 文件失败: %v", err)
+	}
+	got := string(argv)
+	if strings.Contains(got, "dangerously-skip-permissions") {
+		t.Fatalf("argv 含 skip-permissions（安全回归！）: %q", got)
+	}
+	for _, want := range []string{"-p", "hi there", "--output-format", "json"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("argv 缺 %q: %q", want, got)
+		}
+	}
+}
+
+// TestRemoteAgentCodexArgv（[F 批]）：codex headless 委派 argv 含 `--skip-git-repo-check` +
+// `-c check_for_update_on_startup=false`（跳目录信任门 + 抑制更新弹窗），且**绝不含** skip-permissions。
+func TestRemoteAgentCodexArgv(t *testing.T) {
+	ws := t.TempDir()
+	argvFile := filepath.Join(ws, "argv.txt")
+	fake := filepath.Join(ws, "fakecodex.sh")
+	// codex 的结果落在最后一条 item.completed(agent_message) 上（真机形态）。
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" > " + argvFile + "\ncat > prompt.txt\necho '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"codex-done\"}}'\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	l := newRemoteTestLink(&Config{
+		Workspace: ws, MachineID: "m-target",
+		AgentBins: map[string]AgentSpec{"codex": {Bin: fake}},
+	})
+	resp := l.runRemoteAgent(wire.RemoteAgentRequest{ReqID: "r-cx", Agent: "codex", Prompt: "现在几点"})
+	if resp.Status != wire.RemoteStatusOK {
+		t.Fatalf("Status=%q want ok（Error=%q）", resp.Status, resp.Error)
+	}
+	got, err := os.ReadFile(argvFile)
+	if err != nil {
+		t.Fatalf("读 argv 文件失败: %v", err)
+	}
+	s := string(got)
+	if strings.Contains(s, "dangerously-skip-permissions") {
+		t.Fatalf("argv 含 skip-permissions（安全回归！）: %q", s)
+	}
+	for _, want := range []string{"exec", "--skip-git-repo-check", "check_for_update_on_startup=false"} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("codex argv 缺 %q: %q", want, s)
+		}
+	}
+	if prompt, err := os.ReadFile(filepath.Join(ws, "prompt.txt")); err != nil || string(prompt) != "现在几点" || strings.Contains(s, "现在几点") {
+		t.Fatalf("codex prompt must only arrive on stdin: argv=%q stdin=%q err=%v", s, prompt, err)
+	}
+	if strings.Index(s, "check_for_update_on_startup=false") > strings.Index(s, "exec") {
+		t.Fatalf("global Codex -c must precede exec so MCP overrides remain active: %q", s)
+	}
+
+	for _, tc := range []struct {
+		version string
+		blocked bool
+	}{
+		{version: "codex-cli 0.40.0", blocked: true},
+		{version: "version unavailable"},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			ws := t.TempDir()
+			fake, output := filepath.Join(ws, "codex"), filepath.Join(ws, "argv.txt")
+			script := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = --version ]; then printf '%%s\n' '%s'; exit 0; fi
+printf '%%s\n' "$@" > %q
+cat > prompt.txt
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}'
+`, tc.version, output)
+			if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			link := newRemoteTestLink(&Config{Workspace: ws, AgentBins: map[string]AgentSpec{"codex": {Bin: fake}}})
+			response := link.runRemoteAgent(wire.RemoteAgentRequest{
+				ReqID: "version-gate", Agent: "codex", Prompt: "probe", OutputSchema: `{"type":"object"}`,
+			})
+			if tc.blocked {
+				want := wire.UnappliedDetail{Code: "schema", Reason: "version_too_old"}
+				if response.ErrorCode != launchFlagRefused || response.Detail == nil || response.Detail.Arg != "--output-schema" ||
+					!slices.Contains(response.UnappliedOptions, want.Code) ||
+					!slices.Contains(response.UnappliedDetails, want) {
+					t.Fatalf("required schema flag must report its version refusal: %+v", response)
+				}
+				if _, err := os.Stat(output); !os.IsNotExist(err) {
+					t.Fatalf("required flag refusal started a process, stat err=%v", err)
+				}
+				row, _ := rowFor("codex")
+				gates := newLaunchFlags(t.Context(), row, fake, nil, ws, tc.version, false, "")
+				got, details, rejected := gates.filter([]string{"exec", "--output-schema", "schema.json", "prompt"})
+				if !slices.Equal(got, []string{"exec", "prompt"}) || !slices.Contains(details, want) || rejected != "" {
+					t.Fatalf("optional schema flag was not removed with its operand: %v %v %q", got, details, rejected)
+				}
+				response = link.runRemoteAgent(wire.RemoteAgentRequest{ReqID: "prompt-matches-option", Agent: "codex", Prompt: "--output-schema"})
+				argv, err := os.ReadFile(output)
+				prompt, promptErr := os.ReadFile(filepath.Join(ws, "prompt.txt"))
+				if err != nil || response.Status != wire.RemoteStatusOK || len(response.UnappliedDetails) != 0 ||
+					slices.Contains(strings.Split(string(argv), "\n"), "--output-schema") || promptErr != nil || string(prompt) != "--output-schema" {
+					t.Fatalf("literal prompt changed by startup flag handling: %+v argv=%q stdin=%q err=%v", response, argv, prompt, errors.Join(err, promptErr))
+				}
+				return
+			}
+			argv, err := os.ReadFile(output)
+			if err != nil || response.Status != wire.RemoteStatusOK || !strings.Contains(string(argv), "--output-schema\n") {
+				t.Fatalf("unknown version must leave the schema flag in place: %+v argv=%q err=%v", response, argv, err)
+			}
+		})
+	}
+}
+
+func TestRemoteAgentNeverLeaksPerProcessCredentialIntoArgv(t *testing.T) {
+	ws := t.TempDir()
+	argvFile := filepath.Join(ws, "argv.txt")
+	fake := filepath.Join(ws, "fakecodex.sh")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" > " + argvFile + "\ncat >/dev/null\necho '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"ok\"}}'\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	l := newRemoteTestLink(&Config{
+		Workspace: ws, MachineID: "m-target",
+		AgentBins: map[string]AgentSpec{"codex": {Bin: fake}},
+	})
+	resp := l.runRemoteAgent(wire.RemoteAgentRequest{
+		ReqID: "r-cx-credential", Agent: "codex", Prompt: "perform scoped task",
+		EphemeralEnv: map[string]string{"DEERLIGHT_CONTEXT_TOKEN": "dlt_secret"},
+	})
+	if resp.Status != wire.RemoteStatusOK {
+		t.Fatalf("Status=%q Error=%q", resp.Status, resp.Error)
+	}
+	got, err := os.ReadFile(argvFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(got), "dlt_secret") {
+		t.Fatalf("per-process credential escaped into argv: %q", got)
+	}
+	prompt := "-start\n" + strings.Repeat("stdin-data-01234\n", 12_800) + "tail"
+	for _, tc := range []struct {
+		name, input, code string
+	}{
+		{name: "complete", input: "cat > prompt.txt\n"},
+		{name: "unread", code: wire.RemoteAgentErrorPromptShortRead},
+		{name: "inherited pipe", input: "sleep 2 <&0 >/dev/null 2>&1 &\n", code: wire.RemoteAgentErrorPromptShortRead},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			script := "#!/bin/sh\nprintf '%s\\n' \"$*\" > argv.txt\n" + tc.input +
+				"echo '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"ok\"}}'\n"
+			if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			resp := l.runRemoteAgent(wire.RemoteAgentRequest{
+				ReqID: "probe-stdin", Agent: "codex", Prompt: prompt, MaxRuntimeSeconds: 12,
+			})
+			if time.Since(start) > 11*time.Second {
+				t.Fatal("prompt delivery did not return within its pipe wait budget")
+			}
+			if resp.ErrorCode != tc.code || (resp.Status == wire.RemoteStatusOK) != (tc.code == "") {
+				t.Fatalf("status=%q, code=%q, want code %q", resp.Status, resp.ErrorCode, tc.code)
+			}
+			args, err := os.ReadFile(argvFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(args), "stdin-data-01234") || !strings.Contains(string(args), " -") {
+				t.Fatalf("prompt leaked into argument list or stdin marker missing: %q", args)
+			}
+			if tc.code == "" {
+				received, err := os.ReadFile(filepath.Join(ws, "prompt.txt"))
+				if err != nil || string(received) != prompt {
+					t.Fatalf("received %d prompt bytes, want %d: %v", len(received), len(prompt), err)
+				}
+			}
+		})
+	}
+	t.Run("copilot documented piped prompt", func(t *testing.T) {
+		work := t.TempDir()
+		copilot := filepath.Join(work, "copilot")
+		script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > argv.txt\ncat > prompt.txt\necho copilot-done\n"
+		if err := os.WriteFile(copilot, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		link := newRemoteTestLink(&Config{Workspace: work, AgentBins: map[string]AgentSpec{"copilot": {Bin: copilot}}})
+		response := link.runRemoteAgent(wire.RemoteAgentRequest{
+			ReqID: "copilot-stdin", Agent: "copilot", Prompt: prompt, PermissionMode: "readOnly",
+		})
+		args, argsErr := os.ReadFile(filepath.Join(work, "argv.txt"))
+		body, bodyErr := os.ReadFile(filepath.Join(work, "prompt.txt"))
+		if response.Status != wire.RemoteStatusOK || argsErr != nil || bodyErr != nil || string(body) != prompt {
+			t.Fatalf("documented piped prompt failed: %+v, read errors=%v", response, errors.Join(argsErr, bodyErr))
+		}
+		if strings.Contains(string(args), "stdin-data-01234") || slices.Contains(strings.Split(string(args), "\n"), "-p") {
+			t.Fatalf("copilot piped prompt carried a positional argument: %q", args)
+		}
+	})
+}
+
+// TestRemoteAgentFailureNeverBecomesResult：agent 非零退出或没有 stdout 最终消息时必须
+// fail closed。RC2 曾把 exit 1 的 Codex stderr 当作 Result + Status=ok，令调用方把
+// 网络/启动失败误报成结果校验失败。
+func TestRemoteAgentFailureNeverBecomesResult(t *testing.T) {
+	tests := []struct {
+		name     string
+		script   string
+		wantCode string
+	}{
+		{
+			name:     "nonzero stderr",
+			script:   "#!/bin/sh\ncat >/dev/null\necho '{\"looks\":\"complete\"}'\necho 'transport reconnecting' >&2\nexit 1\n",
+			wantCode: wire.RemoteAgentErrorProcessFailed,
+		},
+		{
+			name:     "zero with stderr only",
+			script:   "#!/bin/sh\ncat >/dev/null\necho 'diagnostic only' >&2\nexit 0\n",
+			wantCode: wire.RemoteAgentErrorResultMissing,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ws := t.TempDir()
+			fake := filepath.Join(ws, "fakecodex.sh")
+			if err := os.WriteFile(fake, []byte(tt.script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			l := newRemoteTestLink(&Config{
+				Workspace: ws, MachineID: "m-target",
+				AgentBins: map[string]AgentSpec{"codex": {Bin: fake}},
+			})
+			resp := l.runRemoteAgent(wire.RemoteAgentRequest{
+				ReqID: "r-codex-failure", Agent: "codex", Prompt: "return JSON",
+			})
+			if resp.Status != wire.RemoteStatusError {
+				t.Fatalf("Status=%q want error（Error=%q Result=%q）", resp.Status, resp.Error, resp.Result)
+			}
+			if resp.Result != "" {
+				t.Fatalf("失败诊断不得进入业务 Result，got %q", resp.Result)
+			}
+			if resp.ErrorCode != tt.wantCode {
+				t.Fatalf("失败必须带稳定错误码，got %q want %q", resp.ErrorCode, tt.wantCode)
+			}
+		})
+	}
+}
+
+func TestRemoteAgentFailureCodesAreStable(t *testing.T) {
+	for _, tc := range []struct {
+		goos string
+		args []string
+		shim bool
+	}{
+		{"linux", []string{"agent", strings.Repeat("é", 64*1024)}, false},
+		{"windows", []string{"agent.exe", strings.Repeat("🪁", 16383)}, false},
+		{"windows", []string{"cmd.exe", "/c", "agent.cmd", strings.Repeat("a", 8191)}, true},
+	} {
+		if code := checkPromptTransport(tc.goos, tc.shim, tc.args); code != wire.RemoteAgentErrorPromptTransport {
+			t.Errorf("%s shim=%t returned %q", tc.goos, tc.shim, code)
+		}
+	}
+	if code := checkPromptTransport("linux", false, []string{"agent", strings.Repeat("a", 128*1024-1)}); code != "" {
+		t.Errorf("last valid Linux argument produced %q", code)
+	}
+	tests := []struct {
+		name       string
+		script     string
+		maxRuntime int64
+		wantCode   string
+	}{
+		{
+			name: "no result", script: "#!/bin/sh\nexit 0\n",
+			wantCode: wire.RemoteAgentErrorResultMissing,
+		},
+		{
+			name: "timeout", script: "#!/bin/sh\nsleep 3\n",
+			maxRuntime: 1, wantCode: wire.RemoteAgentErrorTimeout,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ws := t.TempDir()
+			fake := filepath.Join(ws, "fake-opencode.sh")
+			if err := os.WriteFile(fake, []byte(tt.script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			link := newRemoteTestLink(&Config{
+				Workspace: ws, MachineID: "m-target",
+				AgentBins: map[string]AgentSpec{"opencode": {Bin: fake}},
+			})
+			resp := link.runRemoteAgent(wire.RemoteAgentRequest{
+				ReqID: "r-stable-code", Agent: "opencode", Prompt: "probe",
+				MaxRuntimeSeconds: tt.maxRuntime,
+			})
+			if resp.Status != wire.RemoteStatusError || resp.ErrorCode != tt.wantCode {
+				t.Fatalf("stable failure code: got=%+v want=%q", resp, tt.wantCode)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name, cases, schema string
+		profile             string
+		launches            int
+		wantCode, wantArg   string
+	}{
+		{name: "optional", cases: `*" --model "*) reject --model;;`, launches: 2},
+		{name: "second refusal", cases: `*" --model "*) reject --model;; *" --effort "*) reject --effort;;`, launches: 2, wantCode: launchFlagRefused, wantArg: "--effort"},
+		{name: "required", cases: `*" --json-schema "*) reject --json-schema;;`, schema: `{"type":"object"}`, launches: 1, wantCode: launchFlagRefused, wantArg: "--json-schema"},
+		{name: "required for worker", cases: `*" --mcp-config "*) reject --mcp-config;;`, profile: wire.ToolProfileWorker, launches: 1, wantCode: launchFlagRefused, wantArg: "--mcp-config"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("KITE_DAEMON_FLAG_REFUSAL_RETRY", "1")
+			ws := t.TempDir()
+			fake, log := filepath.Join(ws, "claude"), filepath.Join(ws, "launches")
+			script := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = --version ]; then echo '2.1.335'; exit 0; fi
+echo launch >> %q
+reject() { printf "error: unknown option '%%s'\n" "$1" >&2; exit 1; }
+case " $* " in %s esac
+echo '{"type":"result","result":"ok"}'
+`, log, tc.cases)
+			if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			link := newRemoteTestLink(&Config{Workspace: ws, AgentBins: map[string]AgentSpec{"claude-code": {Bin: fake}}})
+			if tc.profile != "" {
+				link.sup = NewProcSupervisor(t.Context(), link.cfg, func(wire.Frame) {}, nil, link.log)
+				link.sup.SetMCPEndpoint(filepath.Join(ws, "mcp.sock"), fake)
+				link.sup.SetMCPIdentities(newMCPIdentityRegistry())
+			}
+			response := link.runRemoteAgent(wire.RemoteAgentRequest{
+				ReqID: "refusal-gate", Agent: "claude", Prompt: "probe", Model: "sonnet", Effort: "low",
+				OutputSchema: tc.schema, ToolProfile: tc.profile,
+			})
+			contents, err := os.ReadFile(log)
+			if err != nil || strings.Count(string(contents), "launch\n") != tc.launches || response.ErrorCode != tc.wantCode {
+				t.Fatalf("launches=%q err=%v response=%+v, want %d launches and code %q", contents, err, response, tc.launches, tc.wantCode)
+			}
+			if tc.wantArg != "" && (response.Detail == nil || response.Detail.Arg != tc.wantArg) {
+				t.Fatalf("refusal argument: got %+v, want %q", response.Detail, tc.wantArg)
+			}
+			if len(response.UnappliedDetails) == 0 || response.UnappliedDetails[0].Reason != "unknown_option" {
+				t.Fatalf("refusal did not preserve its reason: %+v", response)
+			}
+			if tc.name == "second refusal" {
+				row, _ := rowFor("claude-code")
+				flags := newLaunchFlags(t.Context(), row, fake, nil, ws, "2.1.335", false, "")
+				for _, gate := range flags.gates {
+					if (gate.arg == "--model" || gate.arg == "--effort") && flags.blockReason(gate) != "unknown_option" {
+						t.Fatalf("missing cached refusal for %s", gate.arg)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestShellExecArgv：登录 shell -c argv 选择（Unix 用 -c）。
+func TestShellExecArgv(t *testing.T) {
+	if got := shellExecArgv("/bin/bash", "echo x"); len(got) != 2 || got[0] != "-c" || got[1] != "echo x" {
+		t.Fatalf("unix argv=%v", got)
+	}
+	if got := shellExecArgv(`C:\Windows\System32\cmd.exe`, "dir"); got[0] != "/c" {
+		t.Fatalf("cmd.exe argv=%v", got)
+	}
+	if got := shellExecArgv("powershell.exe", "ls"); got[0] != "-NoProfile" {
+		t.Fatalf("powershell argv=%v", got)
+	}
+}
+
+// copilot free 档自动挑模型时，答复前多一段模型说明：取结果要剥掉它，答复本身一字不动；
+// 没有这段说明（指定了模型 / 付费档）时原样返回。夹具是 1.0.106 free 档的原样输出。
+func TestExtractAgentResultCopilotDropsModelBanner(t *testing.T) {
+	const banner = " ● Copilot Fusion selected MAI-Code-1.1-Flash because it was the best choice out of the models\n   available in your plan.\n\n"
+	plan := `{"objective":"给玩具项目加单元测试","tasks":[{"title":"写用例"}]}`
+	if got := extractAgentResult("copilot", banner+plan+"\n\n"); got != plan {
+		t.Fatalf("应只剩答复本身，got %q", got)
+	}
+	if got := extractAgentResult("copilot", plan+"\n"); got != plan {
+		t.Fatalf("没有说明时原样返回，got %q", got)
+	}
+	answer := "第一段\n\n● Copilot Fusion selected 这一行在正文里，不能剥"
+	if got := extractAgentResult("copilot", answer); got != answer {
+		t.Fatalf("正文中间的同样文字不能动，got %q", got)
+	}
+}

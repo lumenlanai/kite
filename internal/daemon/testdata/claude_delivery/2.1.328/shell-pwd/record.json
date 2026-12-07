@@ -1,0 +1,29 @@
+{
+  "version": "2.1.328",
+  "recordedAt": "2026-11-19T04:24:02Z",
+  "size": [
+    100,
+    30
+  ],
+  "command": "pwd",
+  "segments": [
+    {
+      "name": "00-startup",
+      "file": "00-startup.raw",
+      "write": null,
+      "bytes": 2419
+    },
+    {
+      "name": "01-shell-paste",
+      "file": "01-shell-paste.raw",
+      "write": "\u001b[200~!pwd\u001b[201~",
+      "bytes": 709
+    },
+    {
+      "name": "02-shell-enter",
+      "file": "02-shell-enter.raw",
+      "write": "\r",
+      "bytes": 1313
+    }
+  ]
+}

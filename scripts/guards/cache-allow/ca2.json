@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "key": "internal/relay/action_approval.go::approvalInflight::process-cache",
+      "category": "inflight",
+      "reason": "合并同一个审批计算的在途调用；不是数据库结果副本。"
+    }
+  ]
+}

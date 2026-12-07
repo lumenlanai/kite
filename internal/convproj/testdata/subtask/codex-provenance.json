@@ -1,0 +1,47 @@
+{
+  "parent": {
+    "machine": "macOS",
+    "cliVersion": "0.166.0",
+    "sourceArtifact": "/Users/node-7b/worktree/kite-XKG/artifacts/codex-a4/parent.jsonl",
+    "rawSha256": "245b7900602006dbf76128d8054b9e5490ff53d3b2760d148b583ea617093465",
+    "fixtureSha256": "a701797f8600b0f54e8f48bcd995d46e6927466387139cd20313b0a5c33148aa",
+    "bytes": 14090,
+    "note": "One native A4 run. Filtered record types; metadata allowlist, provider quota and encrypted delegated prompts removed. Ordinals and lifecycle payloads retained, including inherited pre-start records."
+  },
+  "child-completed": {
+    "machine": "macOS",
+    "cliVersion": "0.166.0",
+    "sourceArtifact": "/Users/node-7b/worktree/kite-XKG/artifacts/codex-a4/child-01a1aa19-ee55-7862-b0ee-18a68c34d83c.jsonl",
+    "rawSha256": "ec63c1b18ce231303598b94c39890e0e7bad18ca80856ac252a7df6a8376ede7",
+    "fixtureSha256": "76872bf7858c8761714e063e29f92730b2db78da418225a4fcafac4f3dfb469b",
+    "bytes": 6932,
+    "note": "One native A4 run. Filtered record types; metadata allowlist, provider quota and encrypted delegated prompts removed. Ordinals and lifecycle payloads retained, including inherited pre-start records."
+  },
+  "child-interrupted": {
+    "machine": "macOS",
+    "cliVersion": "0.166.0",
+    "sourceArtifact": "/Users/node-7b/worktree/kite-XKG/artifacts/codex-a4/child-01a1aa1a-67f4-71a2-96b5-dd49ecd8ed1a.jsonl",
+    "rawSha256": "3a2612621a068ffa4f71dfe0eff53d4e06f9e25dc41160d302e90f25fb60c65b",
+    "fixtureSha256": "538c26df3021ac9914a23079b153274f5b9e78f95f52dc718cc991df976903d2",
+    "bytes": 11622,
+    "note": "One native A4 run. Filtered record types; metadata allowlist, provider quota and encrypted delegated prompts removed. Ordinals and lifecycle payloads retained, including inherited pre-start records."
+  },
+  "model-parent": {
+    "machine": "Linux",
+    "cliVersion": "0.166.0",
+    "sourceArtifact": "~/.codex/sessions/2026/11/06/rollout-2026-11-06T10-25-14-a02ef401-2002-9220-6140-5ca6c7d85125.jsonl",
+    "rawSha256": "054a9ab9d0442fbef52a4f9cf0e2befc5e361f7629f0983b36757420c29147c5",
+    "fixtureSha256": "1781e264df054684b29bbd34d1f4437ad8c0140588644a243bd93bd5874a7b2b",
+    "bytes": 7955,
+    "note": "D9：Linux 本机 Codex 0.166.0 真实录样（原 macOS 原件已不在，改用 ~/.codex/sessions/2026/11/06 的 XKG 直接子线程）。同上筛选规则，另放行 turn_context（payload 只留 model、effort、turn_id）；账号标识、完整元数据、加密任务正文与 spawn/followup 的 message 参数已剔除。"
+  },
+  "model-child": {
+    "machine": "Linux",
+    "cliVersion": "0.166.0",
+    "sourceArtifact": "~/.codex/sessions/2026/11/06/rollout-2026-11-06T10-25-19-4e4a29c8-dd21-5a35-0f77-d15fc828354c.jsonl",
+    "rawSha256": "7f3beb2010f1d2b5730c71c755a8c4ef90ae1ff0fbf99ee09694a61b68c5ed6d",
+    "fixtureSha256": "56fb45ffc15d3324385e01f3f7421f0d2757153d919ea92f33c54095ddcb49d8",
+    "bytes": 8032,
+    "note": "D9：Linux 本机 Codex 0.166.0 真实录样（原 macOS 原件已不在，改用 ~/.codex/sessions/2026/11/06 的 XKG 直接子线程）。同上筛选规则，另放行 turn_context（payload 只留 model、effort、turn_id）；账号标识、完整元数据、加密任务正文与 spawn/followup 的 message 参数已剔除。"
+  }
+}

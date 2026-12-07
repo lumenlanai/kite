@@ -1,0 +1,33 @@
+{
+ "scene": "claude-shell-kill",
+ "source": "claude/shell-kill.jsonl",
+ "support": {
+  "vendor": "claude-code",
+  "version": "",
+  "supported": true
+ },
+ "items": [
+  {
+   "id": "s-web-shell:turn:a23cd315-1bfd-495c-a789-420ff5a574e7",
+   "seq": 1,
+   "kind": "turn",
+   "at": 1793759711531,
+   "state": "running",
+   "startedAt": 1793759711531
+  },
+  {
+   "id": "s-web-shell:a23cd315-1bfd-495c-a789-420ff5a574e7",
+   "seq": 2,
+   "kind": "user",
+   "turn": "s-web-shell:turn:a23cd315-1bfd-495c-a789-420ff5a574e7",
+   "at": 1793759711531,
+   "text": "! kill 2551014",
+   "source": "terminal",
+   "shell": {
+    "command": "kill 2551014",
+    "state": "done",
+    "durationMs": 26
+   }
+  }
+ ]
+}

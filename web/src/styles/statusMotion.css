@@ -1,0 +1,78 @@
+/* 对话页状态行风筝的唯一一处参数（main.ts 引入一次）。
+   规则：循环只动 transform / opacity；风筝本体（身子、尾巴）始终是刚体——只平移、转动，不缩放不变形；
+   每个循环的 0% 与 100% 都是静止姿态，状态切换时先把当前姿态平滑交回静止再起下一段；
+   减少动态效果：所有循环停，换成能单看就分得清的静态姿态；过渡只留 120ms 的淡入淡出。 */
+
+:root {
+  /* 缓动 */
+  --km-ease-out: cubic-bezier(.22, 1, .36, 1);       /* 落定、进场、交接 */
+  --km-ease-in: cubic-bezier(.55, 0, .75, .2);       /* 退场 */
+  --km-ease-sway: cubic-bezier(.37, 0, .63, 1);      /* 往复（正弦近似） */
+  --km-ease-spring: cubic-bezier(.34, 1.56, .64, 1); /* 起飞弹入 */
+
+  /* 一次性时长 */
+  --km-dur-fade: 180ms;    /* 附件层淡入淡出、状态行退场 */
+  --km-dur-enter: 240ms;   /* 状态行进场 */
+  --km-dur-text: 140ms;    /* 状态行换句 */
+  --km-dur-settle: 380ms;  /* 从任意姿态交回静止 */
+  --km-dur-takeoff: 420ms; /* 挂载时起飞 */
+
+  /* 工作中：绕提线点小幅摆、身子走一条很浅的 8 字、尾巴慢半拍 */
+  --km-fly-period: 2.2s;
+  --km-fly-tilt: 6deg;
+  --km-drift-period: 4.4s;   /* 正好两倍：8 字的横向半频 */
+  --km-drift-x: .9px;
+  --km-drift-y: 1.3px;
+  --km-tail-swing: 13deg;
+  --km-tail-lag: -.42s;
+
+  /* 准备中：同一套飞行，幅度减半、更慢、更淡 */
+  --km-prep-period: 3.2s;
+
+  /* 压缩上下文 · 括线收拢：两侧括线往里收、本体轻点一下头、尾巴轻摆；风筝本体不变形 */
+  --km-compact-period: 1.8s;
+  --km-compact-tail: 5deg;
+  --km-bracket-travel: 2.2px;
+  --km-nod: 5deg;
+
+  /* 等你回复：信标环从身子上扩散 */
+  --km-beacon-period: 2.6s;
+  --km-beacon-scale: 2.1;
+}
+
+/* ── 关键帧：全部以静止姿态开头和结尾 ── */
+@keyframes km-fly {
+  0%, 100% { transform: rotate(0deg); }
+  25% { transform: rotate(var(--km-fly-tilt)); }
+  75% { transform: rotate(calc(var(--km-fly-tilt) * -1)); }
+}
+/* 8 字：x = sin t，y = sin 2t / 2 采 8 个点 */
+@keyframes km-drift {
+  0%, 100% { transform: translate(0, 0); }
+  12.5% { transform: translate(calc(var(--km-drift-x) * .71), calc(var(--km-drift-y) * -1)); }
+  25% { transform: translate(var(--km-drift-x), 0); }
+  37.5% { transform: translate(calc(var(--km-drift-x) * .71), var(--km-drift-y)); }
+  50% { transform: translate(0, 0); }
+  62.5% { transform: translate(calc(var(--km-drift-x) * -.71), calc(var(--km-drift-y) * -1)); }
+  75% { transform: translate(calc(var(--km-drift-x) * -1), 0); }
+  87.5% { transform: translate(calc(var(--km-drift-x) * -.71), var(--km-drift-y)); }
+}
+@keyframes km-tail {
+  0%, 100% { transform: rotate(0deg); }
+  25% { transform: rotate(calc(var(--km-tail-swing) * -1)); }
+  75% { transform: rotate(var(--km-tail-swing)); }
+}
+@keyframes km-beacon {
+  0% { transform: scale(1); opacity: .6; }
+  70%, 100% { transform: scale(var(--km-beacon-scale)); opacity: 0; }
+}
+
+/* 压缩上下文 · 括线收拢 */
+@keyframes km-bracket {
+  0%, 100% { transform: translateX(0); opacity: .45; }
+  38%, 56% { transform: translateX(var(--km-bracket-travel)); opacity: 1; }
+}
+@keyframes km-nod {
+  0%, 30%, 70%, 100% { transform: rotate(0deg); }
+  46% { transform: rotate(calc(var(--km-nod) * -1)); }
+}

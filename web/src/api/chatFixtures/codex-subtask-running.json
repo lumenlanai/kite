@@ -1,0 +1,72 @@
+{
+ "scene": "codex-subtask-running",
+ "source": "subtask/codex-parent.jsonl",
+ "support": {
+  "vendor": "codex",
+  "version": "",
+  "supported": true
+ },
+ "items": [
+  {
+   "id": "s-web-codex-subtask:turn:01a1aa19-d79b-7383-ab84-d86881869c6b",
+   "seq": 1,
+   "kind": "turn",
+   "at": 1793855182807,
+   "state": "done",
+   "startedAt": 1793855182807,
+   "endedAt": 1793855237598,
+   "durationMs": 54844
+  },
+  {
+   "id": "s-web-codex-subtask:call_6c2b6fa046914cb6a6a81c358561dbbe",
+   "seq": 2,
+   "kind": "action",
+   "at": 1793855188547,
+   "state": "done",
+   "endedAt": 1793855188785,
+   "actionKind": "agent",
+   "subtask": {
+    "title": "xkg completed",
+    "state": "running",
+    "background": true,
+    "startedAt": 1793855188547,
+    "result": "A4_SECOND"
+   },
+   "tool": "spawn_agent"
+  },
+  {
+   "id": "s-web-codex-subtask:call_5d4753837637432385eb29b11753052d",
+   "seq": 3,
+   "kind": "action",
+   "at": 1793855190929,
+   "state": "failed",
+   "endedAt": 1793855191319,
+   "actionKind": "agent",
+   "subtask": {
+    "title": "xkg limit probe",
+    "state": "failed",
+    "background": true,
+    "startedAt": 1793855190929,
+    "endedAt": 1793855191319,
+    "failure": "thread_limit"
+   },
+   "tool": "spawn_agent"
+  },
+  {
+   "id": "s-web-codex-subtask:call_6d3669c42a914415ac1704ce0e72ebf3",
+   "seq": 4,
+   "kind": "action",
+   "at": 1793855219676,
+   "state": "done",
+   "endedAt": 1793855220091,
+   "actionKind": "agent",
+   "subtask": {
+    "title": "xkg interrupted",
+    "state": "running",
+    "background": true,
+    "startedAt": 1793855219676
+   },
+   "tool": "spawn_agent"
+  }
+ ]
+}

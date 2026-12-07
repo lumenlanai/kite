@@ -1,0 +1,13 @@
+-- 0013 机器操作系统持久化（[v0.2.0 plan04 需求8]：web 按 OS 给对的命令文案 + 离线重拉引导）。
+--
+-- 背景：machines 表此前不存 OS，web 无从知道每台机是 linux/darwin/windows，所有「给用户去客户机敲的
+-- 命令」（删除/卸载弹窗、shell 授予提示、安装引导、离线重新拉起 daemon）只能写死一种（Linux）——
+-- Windows 用户拿到 Linux 命令（用户真机反馈）。本列让 daemon hello.OS（runtime.GOOS）落库。
+--
+-- 为何落库（不像 DaemonVersion 纯内存）：离线机 daemon 已断连，但 web 仍要据其 OS 给「怎么恢复」引导，
+-- 故须跨重启回填（Hydrate 读回）。写入端 machine_repo_mysql.go 的 UPSERT 恒带 os（os 空则 IF 守门不覆盖
+-- 已存值，同 display_name 不被覆盖 philosophy）；旧 daemon 不报 → os='' → web 回落「多平台全列」。
+--
+-- 用常量 DEFAULT ''（非表达式），GTID-safe：阿里云生产 RDS 开 GTID 强一致拒「ADD COLUMN 带表达式 DEFAULT」
+-- （Error 3775，见迁移 0008 教训）；VARCHAR 的常量默认与 0009 的 TINYINT DEFAULT 0 同属安全形式。
+ALTER TABLE machines ADD COLUMN os VARCHAR(32) NOT NULL DEFAULT '';

@@ -1,0 +1,771 @@
+package relay
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
+
+	"github.com/lumenlanai/kite/internal/updatepolicy"
+	"github.com/lumenlanai/kite/kit/agenttext"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/notify"
+	"github.com/lumenlanai/kite/wire"
+)
+
+func TestUpgradeNonTerminalConversationsK1(t *testing.T) {
+	for _, tc := range []struct {
+		name, agent, vendor          string
+		advertisesResume, wantResume bool
+		losesContext                 bool
+	}{
+		{name: "deepseek_rc4", agent: "deepseek", vendor: "deepseek-harness", wantResume: true},
+		{name: "grok", agent: "grok", vendor: "grok", advertisesResume: true, wantResume: true},
+		{name: "unsupported", agent: "grok", vendor: "grok"},
+		{name: "context_not_saved", agent: "grok", vendor: "grok", advertisesResume: true, losesContext: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const machine, sid, owner = "m-k1", "s-k1", "userA"
+			const from, to = "v0.43.0-rc.4", "v0.43.0-rc.5"
+			ctx := context.Background()
+			a := newTestApp()
+			a.cfg.DaemonAutoupdate, a.cfg.DaemonVersion = true, to
+			seedOwnedMachine(a, owner, machine, "")
+			a.registry.SetDaemonVersion(machine, from, "")
+			a.registry.SetUpgradeBlockers(machine, nil)
+			started := wire.SessionStarted{SessionID: sid, MachineID: machine, Agent: tc.agent, Vendor: tc.vendor,
+				Workspace: "~/work", StartedBy: owner, Transport: wire.SessionTransportACP}
+			mustStartLegacySessionFixture(a.sessions, started)
+			connect := func(version string, running, resumable []string) (*websocket.Conn, *daemonFrameLog, func()) {
+				conn := openDaemonWS(t, a, machine)
+				pong := make(chan struct{}, 1)
+				conn.SetPongHandler(func(string) error {
+					pong <- struct{}{}
+					return nil
+				})
+				hello := wire.Hello{MachineID: machine, Version: version, HasRunningSessions: true,
+					RunningSessions: running, ResumableSessions: resumable,
+					Caps: []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown, wire.CapTermDeliverV2, wire.CapAgentACPV1},
+					Agents: []wire.AgentInfo{{Name: tc.agent, Vendor: tc.vendor, Installed: true,
+						Caps: &wire.AgentCaps{ACP: true, Resume: tc.advertisesResume}}}}
+				writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHello, hello))
+				awaitRead := func() {
+					t.Helper()
+					if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)); err != nil {
+						t.Fatal(err)
+					}
+					select {
+					case <-pong:
+					case <-time.After(5 * time.Second):
+						t.Fatal("relay did not read through the upgrade frames")
+					}
+				}
+				return conn, startDaemonFrameLog(conn), awaitRead
+			}
+			old, frames, _ := connect(from, []string{sid}, nil)
+			first := frames.wait(t, func(f wire.Frame) bool {
+				return f.Type == wire.TypeSessionUpgradeDrain || f.Type == wire.TypeDaemonUpgrade
+			}, 5*time.Second)
+			planned := a.openUpgradeShutdownRecords(machine)
+			if tc.wantResume || tc.losesContext {
+				var drain wire.SessionUpgradeDrain
+				if first.Type != wire.TypeSessionUpgradeDrain || first.Decode(&drain) != nil || drain.SessionID != sid || !drain.Shutdown || len(planned) != 1 || planned[0].ID != sid {
+					t.Fatalf("K1: resumable ACP missing from shutdown list: first=%s planned=%d", first.Type, len(planned))
+				}
+				writeDaemonFrame(t, old, mustFrame(t, wire.TypeSessionDone, wire.SessionDone{SessionID: sid, Code: wire.DSRErrorDaemonUpgrading, Resumable: tc.wantResume}))
+				first = frames.wait(t, func(f wire.Frame) bool { return f.Type == wire.TypeDaemonUpgrade }, 5*time.Second)
+			} else if len(planned) != 0 {
+				t.Fatalf("K1: unsupported ACP entered the shutdown list: %+v", planned)
+			}
+			var force wire.DaemonUpgrade
+			if first.Type != wire.TypeDaemonUpgrade || first.Decode(&force) != nil || !force.Force || force.TargetVersion != to {
+				t.Fatalf("K1: expected Force to %s, got %s %+v", to, first.Type, force)
+			}
+			_ = old.Close()
+			// Model a full disconnect before the upgraded daemon reports its empty live set.
+			for deadline := time.Now().Add(5 * time.Second); a.registry.OfflineSinceOf(machine).IsZero(); time.Sleep(10 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("old daemon did not disconnect")
+				}
+			}
+			a.registry.mu.Lock()
+			a.registry.machines[machine].OfflineSince = time.Now().Add(-2 * ghostFlapWindow)
+			a.registry.mu.Unlock()
+			var resumable []string
+			if tc.wantResume {
+				resumable = []string{sid}
+			}
+			conn, frames, awaitRead := connect(to, nil, resumable)
+			sendHealthyFrame(t, conn, to)
+			if tc.wantResume {
+				frame := frames.wait(t, func(f wire.Frame) bool { return f.Type == wire.TypeSessionResume }, 5*time.Second)
+				var resume wire.SessionResume
+				if frame.Decode(&resume) != nil || resume.SessionID != sid || resume.RequestID == "" {
+					t.Fatalf("K1: expected the ACP resume request, got %+v", resume)
+				}
+				started.RequestID, started.RunID, started.AwaitReady = resume.RequestID, resume.RunID, true
+				writeDaemonFrame(t, conn, mustFrame(t, wire.TypeSessionStarted, started))
+				writeDaemonFrame(t, conn, mustFrame(t, wire.TypeSessionReady, wire.SessionReady{SessionID: sid, RunID: resume.RunID, RequestID: resume.RequestID}))
+				notice := expectNotice(t, frames, sid, from)
+				lead := agenttext.T(a.agentLocaleOf(sid), "upgrade.resumed_notice.lead.updated", agenttext.P{
+					"from": from, "to": to, "at": planned[0].AutoUpgradeResume.DecidedAt.UTC().Format("2006-01-02 15:04:05"),
+				})
+				if !strings.HasPrefix(notice.Text, lead) || mustResumeRecord(t, a, sid).Result != "ok" {
+					t.Fatalf("K1: restored ACP did not receive the updated notice: %q", notice.Text)
+				}
+				writeDaemonFrame(t, conn, mustFrame(t, wire.TypeTermDelivered, wire.TermDelivered{
+					SessionID: sid, DeliveryID: notice.DeliveryID, Generation: notice.Generation, Outcome: wire.DeliverDelivered,
+				}))
+			}
+			// Replay healthy on a subsequent hello. A restored conversation is now live.
+			var live []string
+			if tc.wantResume {
+				live = []string{sid}
+			}
+			sendHealthyFrame(t, conn, to)
+			// The read loop starts after hello reconciliation and handles healthy before
+			// answering the ping. Replacing the link earlier can discard both inputs.
+			awaitRead()
+			conn, _, awaitRead = connect(to, live, nil)
+			sendHealthyFrame(t, conn, to)
+			awaitRead()
+			a.sweepUpgradeShutdownLists(ctx, time.Now().Add(updatepolicy.UpgradeHealthBackstop+time.Second))
+			center := testLocalNotificationCenter(t, a.notifyStore)
+			failures := func() int {
+				rows, err := center.List(ctx, owner, notify.CategorySession, "", 20)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return len(slices.DeleteFunc(rows, func(row notify.Notification) bool {
+					return row.Title != agenttext.T(a.agentLocaleOf(sid), "upgrade.resume_failed_title", nil)
+				}))
+			}
+			wantNotices, wantFailures := 1, 0
+			if !tc.wantResume {
+				wantNotices, wantFailures = 0, 1
+				for deadline := time.Now().Add(5 * time.Second); failures() == 0; time.Sleep(10 * time.Millisecond) {
+					if time.Now().After(deadline) {
+						t.Fatal("K1: missing upgrade failure notification for unsupported ACP")
+					}
+				}
+			}
+			a.sweepUpgradeShutdownLists(ctx, time.Now().Add(2*updatepolicy.UpgradeHealthBackstop))
+			rows, err := a.deliveries.list(ctx, owner, sid, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			notices := slices.DeleteFunc(rows, func(row sessionDelivery) bool { return !strings.HasPrefix(row.DeliveryID, "upgrade-notice:"+sid+":") })
+			if gotFailures := failures(); len(notices) != wantNotices || gotFailures != wantFailures {
+				t.Fatalf("K1: updated notices=%d failure notices=%d, want %d/%d", len(notices), gotFailures, wantNotices, wantFailures)
+			}
+			resumes := a.audit.Query(AuditQuery{Kind: AuditSessionResume, MachineID: machine, SessionID: sid, Limit: 20})
+			resumes = slices.DeleteFunc(resumes, func(entry AuditEntry) bool { return entry.Result != "ok" })
+			if len(resumes) != wantNotices {
+				t.Fatalf("K1: upgrade dispatched %d resume requests, want %d", len(resumes), wantNotices)
+			}
+			if !tc.wantResume {
+				s, _ := a.sessions.Get(sid)
+				if s.Running || s.EndedAt == nil || s.AutoUpgradeResume == nil || s.AutoUpgradeResume.Result != "failed" {
+					t.Fatalf("K1: failed upgrade recovery did not settle the conversation: %+v", s)
+				}
+			}
+		})
+	}
+}
+
+// beginAutoUpgradeResumeForTest 造出「relay 重启前发起、还没落定」的待结算续接记录（生产里不再有人发起新的）。
+func beginAutoUpgradeResumeForTest(s *SessionStore, id string) (bool, error) {
+	return s.updateSession(id, sessionUpdateAutoUpgradeResume, func(next *Session) bool {
+		if next.AutoUpgradeResume != nil || next.EndedAt == nil || next.Code != wire.DSRErrorDaemonUpgrading {
+			return false
+		}
+		next.AutoUpgradeResume = &autoUpgradeResume{At: time.Now().UTC(), Result: "pending"}
+		return true
+	})
+}
+
+// 更新后不再替任何对话自动续接（行动主持 / 成员与普通对话同口径）：已结束的对话保持结束、由用户点「继续」；
+// 旧版接入程序自行重挂出来的已结束对话（没有在途继续）收到 session.started 时，relay 让它被终结。
+func TestUpgradeReconnectResumesActionConversations(t *testing.T) {
+	// C16-b~e：升级关停名单 + 恢复（真实 hello / healthy 帧入口）。
+	for _, scenario := range []string{"shutdown_mixed", "member_slot_full", "healthy_stable_target", "install_failed", "healthy_lost", "restart_midway", "reliable_ready", "rolled_back", "not_run"} {
+		t.Run(scenario, func(t *testing.T) { runUpgradeShutdownResumeScenario(t, scenario) })
+	}
+	for _, scenario := range []string{"host", "member", "ordinary", "already_attempted", "residual"} {
+		t.Run(scenario, func(t *testing.T) {
+			a := newTestApp()
+			a.upgradeActionResumeConfirm = 300 * time.Millisecond
+			seedOwnedMachine(a, "userA", "m1", "")
+			seedCodenameTask(t, a, "升级续接")
+			sid := "sLead"
+			if scenario == "member" {
+				sid = "sMember"
+			} else if scenario == "ordinary" || scenario == "residual" {
+				sid = "sOrdinary"
+				seedTUISession(t, a, "m1", sid, "claude-code")
+			}
+			token, err := a.authn.(*memAuthn).IssueOwnedChecked("m1", "userA", MachineScope{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			router := gin.New()
+			router.GET("/v1/daemon/connect", a.handleDaemonConnect)
+			server := httptest.NewServer(router)
+			defer server.Close()
+			connect := func(afterUpgrade bool) *websocket.Conn {
+				conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/v1/daemon/connect", http.Header{"Authorization": []string{"Bearer " + token.Token}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				running := []string{"sLead", "sMember"}
+				if scenario == "ordinary" || scenario == "residual" {
+					running = append(running, sid)
+				}
+				if afterUpgrade {
+					kept := running[:0]
+					for _, id := range running {
+						if id != sid {
+							kept = append(kept, id)
+						}
+					}
+					running = kept
+				}
+				resumable := []string(nil)
+				if afterUpgrade {
+					resumable = []string{sid}
+				}
+				hello, _ := wire.NewFrame(wire.TypeHello, wire.Hello{MachineID: "m1", Hostname: "test", RunningSessions: running, HasRunningSessions: true, ResumableSessions: resumable})
+				if err := conn.WriteJSON(hello); err != nil {
+					t.Fatal(err)
+				}
+				return conn
+			}
+			conn := connect(false)
+			done, _ := wire.NewFrame(wire.TypeSessionDone, wire.SessionDone{SessionID: sid, Code: wire.DSRErrorDaemonUpgrading, Resumable: true})
+			if err := conn.WriteJSON(done); err != nil {
+				t.Fatal(err)
+			}
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				if s, ok := a.sessions.Get(sid); ok && s.EndedAt != nil {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if s, ok := a.sessions.Get(sid); !ok || s.EndedAt == nil {
+				t.Fatal("upgrade done not persisted")
+			}
+			if scenario == "already_attempted" {
+				if ok, err := beginAutoUpgradeResumeForTest(a.sessions, sid); err != nil || !ok {
+					t.Fatalf("claim: %v %v", ok, err)
+				}
+			}
+			_ = conn.Close()
+			conn = connect(true)
+			defer conn.Close()
+			if scenario == "residual" {
+				started, _ := wire.NewFrame(wire.TypeSessionStarted, wire.SessionStarted{SessionID: sid, MachineID: "m1", Agent: "claude", Vendor: "claude-code", StartedBy: "userA", TUI: true})
+				if err := conn.WriteJSON(started); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			gotResume, gotKill := false, false
+			for !gotKill {
+				var frame wire.Frame
+				if err := conn.ReadJSON(&frame); err != nil {
+					break
+				}
+				switch frame.Type {
+				case wire.TypeSessionResume:
+					var resume wire.SessionResume
+					gotResume = gotResume || frame.Decode(&resume) == nil && resume.SessionID == sid
+				case wire.TypeSessionKill:
+					var kill wire.SessionKill
+					gotKill = frame.Decode(&kill) == nil && kill.SessionID == sid
+				}
+			}
+			if gotResume {
+				t.Fatal("更新后不该替对话发起续接")
+			}
+			if gotKill != (scenario == "residual") {
+				t.Fatalf("残留对话的 kill sent=%v scenario=%s", gotKill, scenario)
+			}
+			s, ok := a.sessions.Get(sid)
+			if !ok || s.EndedAt == nil || s.Code != wire.DSRErrorDaemonUpgrading {
+				t.Fatalf("对话应保持已结束、留给用户点继续: %+v", s)
+			}
+			if scenario != "already_attempted" && s.AutoUpgradeResume != nil {
+				t.Fatalf("不该再登记自动续接: %+v", s.AutoUpgradeResume)
+			}
+		})
+	}
+	for _, item := range []struct {
+		code, zh, en string
+	}{
+		{"machine_offline", "电脑已离线，请等电脑上线后打开对话手动继续。", "The computer is offline. Once it is back online, open the conversation to resume it manually."},
+		{"machine_upgrading", "电脑仍在更新，请等更新完成后打开对话手动继续。", "The computer is still updating. Once it finishes, open the conversation to resume it manually."},
+		{"execution_denied", "当前账号无法运行这个对话，请打开对话查看后手动继续。", "The current account cannot run this conversation. Open it to review and resume it manually."},
+		{"not_resumable", "这个对话暂时无法继续，请打开对话查看详情。", "This conversation cannot be resumed right now. Open it for details."},
+		{"not_found", "找不到这个对话，请打开云鸢查看会话记录。", "The conversation could not be found. Open Kite to check the session history."},
+		{"session_not_ended", "这个对话的状态已经改变，请打开对话查看。", "The conversation's state has changed. Open it to check its status."},
+		{"lifecycle_converging", "对话上一次结束还在处理中，请稍后打开对话手动继续。", "The previous conversation ending is still being processed. Try resuming it manually later."},
+		{"workspace_jail_unavailable", "暂时无法确认工作目录的访问权限，请打开对话查看后手动继续。", "Access to the working directory cannot be confirmed. Open the conversation to review and resume it manually."},
+		{"resume_unconfirmed", "暂时无法确认对话是否已继续，请打开对话查看。", "We could not confirm whether the conversation resumed. Open it to check."},
+		{"unknown_failure_code", "请打开对话手动继续。", "Open the conversation to resume it manually."},
+	} {
+		for _, locale := range []string{"zh", "en"} {
+			t.Run("notification/"+locale+"/"+item.code, func(t *testing.T) {
+				a := newTestApp()
+				a.sessions.SetLocaleResolver(func(string) string { return locale })
+				seedOwnedMachine(a, "userA", "m1", "")
+				seedCodenameTask(t, a, "续接提醒")
+				if changed, _, err := a.sessions.DoneDurable("sLead", wire.DSRErrorDaemonUpgrading, true); err != nil || !changed {
+					t.Fatalf("end: changed=%v err=%v", changed, err)
+				}
+				if claimed, err := beginAutoUpgradeResumeForTest(a.sessions, "sLead"); err != nil || !claimed {
+					t.Fatalf("claim: claimed=%v err=%v", claimed, err)
+				}
+				a.finishUpgradeActionResume("sLead", "failed", item.code)
+				rows, err := testLocalNotificationCenter(t, a.notifyStore).List(context.Background(), "userA", notify.CategorySession, "", 20)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var found *notify.Notification
+				for i := range rows {
+					if rows[i].Type == TypeUpgradeWaiting {
+						found = &rows[i]
+					}
+				}
+				if found == nil {
+					t.Fatal("missing failure notification")
+					return
+				}
+				want := item.zh
+				if locale == "en" {
+					want = item.en
+				}
+				if found.Body != want || strings.Contains(found.Body, item.code) {
+					t.Fatalf("body = %q, want %q", found.Body, want)
+				}
+				var payload struct {
+					Reason string `json:"reason"`
+				}
+				if err := json.Unmarshal(found.Payload, &payload); err != nil || payload.Reason != item.code {
+					t.Fatalf("payload = %s, err=%v", found.Payload, err)
+				}
+			})
+		}
+	}
+}
+
+// runUpgradeShutdownResumeScenario 覆盖 C16-b~e：新版健康、兜底、中途重启、回滚、目标被撤
+// 五种结局的恢复行为；入口是真实的 hello / healthy 帧。
+func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
+	a := newTestApp()
+	a.upgradeActionResumeConfirm = 600 * time.Millisecond
+	const machine, from, to = "m1", "v0.1.0", "v9.9.9"
+	a.cfg.DaemonAutoupdate = true
+	a.cfg.DaemonVersion = to
+	seedOwnedMachine(a, "userA", machine, "")
+	a.registry.SetDaemonVersion(machine, from, "")
+	ctx := context.Background()
+	taskID := seedCodenameTask(t, a, "升级关停")
+	task, _ := a.taskOf(taskID)
+	loadBefore, err := a.actionLoad(ctx, task, "")
+	if err != nil || loadBefore.Total() != 1 {
+		t.Fatalf("member load before shutdown = %+v, err %v", loadBefore, err)
+	}
+	seedTUISession(t, a, machine, "sSolo", "codex")
+	seedTUISession(t, a, machine, "sWait", "claude-code")
+	for _, id := range []string{"sLead", "sWait"} {
+		if _, _, err := a.sessions.transitionPhase(id, phaseTurnStarted, "", "gen-"+id, nil); err != nil {
+			t.Fatalf("%s turn: %v", id, err)
+		}
+	}
+	a.sessions.SetBlocked("sWait", true, "request_user_input")
+	unlock := a.lockMachineLifecycle(machine)
+	started := a.beginUpgradeShutdown(machine, to, "userA")
+	unlock()
+	if !started || !a.sessions.hasUpgradeShutdownWork() {
+		t.Fatal("关停名单没有建立")
+	}
+	records := a.openUpgradeShutdownRecords(machine)
+	byID := map[string]Session{}
+	for _, record := range records {
+		byID[record.ID] = record
+	}
+	want := map[string][2]string{"sLead": {"host", "interrupted"}, "sSolo": {"solo", "idle"}, "sWait": {"solo", "waiting"}, "sMember": {"member", "idle"}}
+	if len(records) != len(want) {
+		t.Fatalf("shutdown list = %d, want %d", len(records), len(want))
+	}
+	for id, exp := range want {
+		if rec := byID[id].AutoUpgradeResume; rec == nil || rec.Kind != exp[0] || rec.State != exp[1] {
+			t.Fatalf("%s record = %+v", id, rec)
+		}
+	}
+	host := byID["sLead"].AutoUpgradeResume
+	if len(host.Members) != 1 || host.Members[0].SessionID != "sMember" || host.Members[0].Lane != "J" {
+		t.Fatalf("host members = %+v", host.Members)
+	}
+	decidedAt := host.DecidedAt
+	for _, id := range []string{"sLead", "sMember", "sSolo", "sWait"} {
+		if _, _, err := a.sessions.DoneDurable(id, wire.DSRErrorDaemonUpgrading, true); err != nil {
+			t.Fatalf("done %s: %v", id, err)
+		}
+	}
+	ids := []string{"sLead", "sSolo", "sWait", "sMember"}
+	switch scenario {
+	case "member_slot_full":
+		const otherMachine = "m2"
+		seedOwnedMachine(a, "userA", otherMachine, "")
+		a.sessions.NoteDispatch("sOtherMember", sessionDispatch{BySession: "sLead", TaskID: taskID, TaskRole: taskRoleMember})
+		seedTUISession(t, a, otherMachine, "sOtherMember", "claude-code")
+		if err := a.actionGrants.setLimit(ctx, taskID, task.Owner, 1, task.Owner); err != nil {
+			t.Fatal(err)
+		}
+		conn, frames := dialShutdownDaemon(t, a, machine, to, nil)
+		sendHealthyFrame(t, conn, to)
+		expectResumed(t, frames, []string{"sLead", "sSolo", "sWait"})
+		for deadline := time.Now().Add(time.Second); ; time.Sleep(10 * time.Millisecond) {
+			rec := mustResumeRecord(t, a, "sMember")
+			if rec.Result == "failed" && rec.Code == codeActionConcurrencyFull {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("full member slot must block resume: %+v", rec)
+			}
+		}
+		frames.mu.Lock()
+		var memberFrame bool
+		for _, frame := range frames.frames {
+			var resume wire.SessionResume
+			if frame.Type == wire.TypeSessionResume && frame.Decode(&resume) == nil && resume.SessionID == "sMember" {
+				memberFrame = true
+			}
+		}
+		frames.mu.Unlock()
+		if memberFrame {
+			t.Fatal("member received a resume frame with a full slot")
+		}
+		out, err := a.workbenchMachineToolCall(ctx, task.Owner, "user", sessiontools.GetMachineUpdateStatus, json.RawMessage(`{"machineId":"m1"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan := out.(map[string]any)["resumePlan"].([]map[string]any)
+		member, lead := false, false
+		for _, row := range plan {
+			switch row["sessionId"] {
+			case "sMember":
+				member = row["result"] == "failed" && row["code"] == codeActionConcurrencyFull
+			case "sLead":
+				lead = row["result"] == upgradeResumePending || row["result"] == "ok"
+			}
+		}
+		if !member || !lead {
+			t.Fatalf("resumePlan must show the member failure and host recovery: %+v", plan)
+		}
+	case "shutdown_mixed", "healthy_stable_target":
+		conn, frames := dialShutdownDaemon(t, a, machine, to, nil)
+		reported := to
+		if scenario == "healthy_stable_target" {
+			reported = to + "-rc1"
+		}
+		sendHealthyFrame(t, conn, reported)
+		expectResumed(t, frames, ids)
+		for _, id := range ids {
+			noticeID := "upgrade-notice:" + id + ":" + strconv.FormatInt(decidedAt.UnixMilli(), 10)
+			for deadline := time.Now().Add(time.Second); ; time.Sleep(10 * time.Millisecond) {
+				queued, err := a.deliveries.lookup(context.Background(), "userA", id, noticeID)
+				if err == nil && queued.State == "inflight" {
+					if queued.Reason != wire.WaitStart || queued.Outcome != wire.DeliverWaiting || queued.Source != "resume" {
+						t.Fatalf("%s: notice must be waiting for startup with resume source: %+v", id, queued)
+					}
+					break
+				}
+				if err != nil && !errors.Is(err, sql.ErrNoRows) || !time.Now().Before(deadline) {
+					t.Fatalf("%s: notice must be queued before session.started: %+v (lookup: %v)", id, queued, err)
+				}
+			}
+			started := wire.SessionStarted{SessionID: id, MachineID: machine, Agent: "claude", Vendor: "claude-code", TUI: true, StartedBy: "userA", AwaitReady: true}
+			writeDaemonFrame(t, conn, mustFrame(t, wire.TypeSessionStarted, started))
+			writeDaemonFrame(t, conn, mustFrame(t, wire.TypeSessionReady, wire.SessionReady{SessionID: id}))
+		}
+		for _, id := range ids {
+			notice := expectNotice(t, frames, id, from)
+			if !strings.Contains(notice.Text, to) || (id == "sLead" && (!strings.Contains(notice.Text, "sMember") || !strings.Contains(notice.Text, "J"))) {
+				t.Fatalf("%s notice = %q", id, notice.Text)
+			}
+			rows, err := a.deliveries.list(context.Background(), "userA", id, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			notices := slices.DeleteFunc(rows, func(row sessionDelivery) bool {
+				return !strings.HasPrefix(row.DeliveryID, "upgrade-notice:"+id+":")
+			})
+			if len(notices) != 1 {
+				t.Fatalf("%s: notice deliveries = %d, want exactly one", id, len(notices))
+			}
+		}
+		for deadline := time.Now().Add(time.Second); ; time.Sleep(10 * time.Millisecond) {
+			reservation, found, err := a.actionGrants.reservationOf(ctx, "sMember")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if found && reservation.State == reservationConsumed && mustResumeRecord(t, a, "sMember").Result == "ok" {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("member recovery did not consume its slot: %+v", reservation)
+			}
+		}
+		loadAfter, err := a.actionLoad(ctx, task, "")
+		if err != nil || loadAfter != loadBefore {
+			t.Fatalf("member load changed after recovery: before=%+v after=%+v err=%v", loadBefore, loadAfter, err)
+		}
+	case "install_failed":
+		conn, frames := dialShutdownDaemon(t, a, machine, from, nil)
+		frames.wait(t, func(f wire.Frame) bool { return f.Type == wire.TypeDaemonUpgrade }, time.Second)
+		status := func(event, detail string) {
+			writeDaemonFrame(t, conn, mustFrame(t, wire.TypeDaemonUpgradeStatus, wire.DaemonUpgradeStatus{TargetVersion: to, Event: event, Level: "warn", Detail: detail}))
+		}
+		status(wire.UpgradeEventDeltaFallback, "delta_disabled")
+		status(wire.UpgradeEventPackFallback, "pack_missing")
+		waitDaemonUpgradeDetail(t, a, machine, "pack_missing")
+		if rec := mustResumeRecord(t, a, "sLead"); rec.Result != upgradeResumePlanned || !a.upgradeScheduler.shutdownForced(machine) {
+			t.Fatalf("C3: fallback ended the shutdown attempt: %+v", rec)
+		}
+		status("binary-fetch-failed", "download failed")
+		status("download-retry-wait", "更新下载未完成，稍后自动再试")
+		expectResumed(t, frames, ids)
+		waitDaemonUpgradeDetail(t, a, machine, "更新下载未完成，稍后自动再试")
+		if rec := mustResumeRecord(t, a, "sLead"); rec.Outcome != upgradeOutcomeNotRun {
+			t.Fatalf("failed install left list open: %+v", rec)
+		}
+		if a.upgradeScheduler.shutdownForced(machine) {
+			t.Fatal("failed install left shutdown force set")
+		}
+		if delay := a.upgradeBackoff.remaining(machine, to, time.Now()); delay <= 9*time.Minute {
+			t.Fatalf("C2: failed continued Force left only %s of backoff", delay)
+		}
+	case "healthy_lost":
+		_, frames := dialShutdownDaemon(t, a, machine, to+"-rc1", nil)
+		a.registry.mu.Lock()
+		a.registry.machines[machine].ConnectedAt = time.Now().Add(-updatepolicy.UpgradeHealthBackstop - time.Second)
+		a.registry.mu.Unlock()
+		previousHeartbeat := fleetUpdatePolicy.Heartbeat
+		fleetUpdatePolicy.Heartbeat = time.Second
+		t.Cleanup(func() { fleetUpdatePolicy.Heartbeat = previousHeartbeat })
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		a.startLoops(ctx, loopPhase("main.runUpgradeShutdownSweeper"))
+		expectResumed(t, frames, ids)
+		if rec := mustResumeRecord(t, a, "sLead"); rec.Result != upgradeResumePending {
+			t.Fatalf("registered sweeper did not recover: %+v", rec)
+		}
+		// The failure notice follows the timeout's lifecycle effects, if any.
+		for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			if seen, err := a.notifyStore.MarkReadByDedupe(ctx, "userA", "kite:auto-upgrade-resume-failed:sLead"); seen {
+				break
+			} else if err != nil || time.Now().After(deadline) {
+				t.Fatalf("T4: did not observe the resume timeout notice: %v", err)
+			}
+		}
+		s, _ := a.sessions.Get("sLead")
+		if rec := s.AutoUpgradeResume; rec == nil || rec.Result != "failed" || rec.Code != "resume_unconfirmed" || s.EndedAt != nil || !s.Running {
+			t.Fatalf("T4: timeout must leave sLead running: result=%+v ended=%v running=%v", rec, s.EndedAt, s.Running)
+		}
+		// A marker on the same ordered socket proves all preceding commands have arrived.
+		if err := a.hub.SendToDaemonChecked(machine, wire.Frame{Type: wire.TypeHeartbeat}); err != nil {
+			t.Fatal(err)
+		}
+		frame := frames.wait(t, func(f wire.Frame) bool {
+			var target wire.SessionStop
+			return f.Type == wire.TypeHeartbeat || (f.Type == wire.TypeSessionKill || f.Type == wire.TypeSessionStop) &&
+				f.Decode(&target) == nil && target.SessionID == "sLead"
+		}, time.Second)
+		if frame.Type != wire.TypeHeartbeat {
+			t.Fatalf("T4: resume timeout sent %s for sLead", frame.Type)
+		}
+	case "restart_midway":
+		for i := 0; i < 2; i++ {
+			_, frames := dialShutdownDaemon(t, a, machine, from, nil)
+			frames.wait(t, func(f wire.Frame) bool {
+				var up wire.DaemonUpgrade
+				return f.Type == wire.TypeDaemonUpgrade && f.Decode(&up) == nil && up.Force && up.TargetVersion == to
+			}, 5*time.Second)
+			if rec := mustResumeRecord(t, a, "sLead"); rec.Result != upgradeResumePlanned {
+				t.Fatalf("midway restart should keep the list planned: %+v", rec)
+			}
+		}
+		conn, frames := dialShutdownDaemon(t, a, machine, to, nil)
+		sendHealthyFrame(t, conn, to)
+		sendHealthyFrame(t, conn, to)
+		got := expectResumed(t, frames, ids)
+		sendSessionStarted(t, conn, ids...)
+		time.Sleep(300 * time.Millisecond)
+		for _, id := range ids {
+			if rec := mustResumeRecord(t, a, id); rec.Result != "ok" || got[id] != 1 {
+				t.Fatalf("%s resumed %d times / result=%s", id, got[id], rec.Result)
+			}
+		}
+		rows, err := a.deliveries.list(context.Background(), "userA", "sLead", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		notices := 0
+		for _, row := range rows {
+			if strings.HasPrefix(row.DeliveryID, "upgrade-notice:sLead:") {
+				notices++
+			}
+		}
+		if notices != 1 {
+			t.Fatalf("host notices = %d, want exactly one", notices)
+		}
+	case "reliable_ready":
+		a.upgradeActionResumeConfirm = 300 * time.Millisecond
+		conn, frames := dialShutdownDaemon(t, a, machine, to, nil)
+		a.registry.ApplyReportedAgents(machine, []AgentInfo{{Name: "claude", Vendor: "claude-code", Installed: true, State: AgentIdle, RunIDEcho: true}}, MachineScope{})
+		sendHealthyFrame(t, conn, to)
+		expectResumed(t, frames, ids)
+		const sid = "sLead"
+		s, ok := a.sessions.Get(sid)
+		if !ok || s.RunID == "" || s.PhaseLegacy {
+			t.Fatalf("reopen did not establish a RunID-enabled lifecycle: %+v", s)
+		}
+		ctx := context.Background()
+		started := wire.SessionStarted{SessionID: sid, MachineID: machine, RunID: s.RunID,
+			Agent: s.Agent, Vendor: s.Vendor, Workspace: s.Workspace, TUI: true, StartedBy: "userA", AwaitReady: true}
+		inbox := TerminalInboxEvent{MachineID: machine, SessionID: sid, DeliveryID: "reliable-upgrade-started",
+			Type: wire.TypeSessionStarted, Frame: mustFrame(t, wire.TypeSessionStarted, started), ReceivedAt: time.Now().UTC()}
+		if err := a.applyReliableSessionStarted(ctx, inbox); err != nil {
+			t.Fatal(err)
+		}
+		if _, registered, err := a.sessions.EventByDelivery(sid, "reliable-upgrade-started"); err != nil || !registered {
+			t.Fatalf("reliable started not persisted: registered=%v err=%v", registered, err)
+		}
+		pending := mustResumeRecord(t, a, sid)
+		if pending.Result != upgradeResumePending {
+			t.Fatalf("before ready: %+v, want pending", pending)
+		}
+		if err := a.applySessionReady(machine, wire.SessionReady{SessionID: sid, RunID: s.RunID}); err != nil {
+			t.Fatal(err)
+		}
+		if record := mustResumeRecord(t, a, sid); record.Result != "ok" {
+			t.Errorf("after ready: %+v, want ok", record)
+		}
+		deadline := pending.At.Add(a.upgradeActionResumeConfirm)
+		time.Sleep(time.Until(deadline))
+		record := mustResumeRecord(t, a, sid)
+		for record.Result == upgradeResumePending && time.Now().Before(deadline.Add(time.Second)) {
+			time.Sleep(10 * time.Millisecond)
+			record = mustResumeRecord(t, a, sid)
+		}
+		if record.Result != "ok" {
+			t.Fatalf("after confirmation window: %+v, want ok", record)
+		}
+		rows, err := testLocalNotificationCenter(t, a.notifyStore).List(ctx, "userA", notify.CategorySession, "", 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(rows, func(row notify.Notification) bool { return row.DedupeKey == "kite:auto-upgrade-resume-failed:"+sid }) {
+			t.Fatal("successful upgrade resume emitted a failure notice")
+		}
+	case "rolled_back":
+		_, frames := dialShutdownDaemon(t, a, machine, from, []string{to})
+		a.sweepUpgradeShutdownLists(context.Background(), time.Now().Add(updatepolicy.UpgradeHealthBackstop+time.Second))
+		expectResumed(t, frames, ids)
+		if rec := mustResumeRecord(t, a, "sLead"); rec.Outcome != upgradeOutcomeRolledBack {
+			t.Fatalf("outcome = %q, want rolled_back", rec.Outcome)
+		}
+	case "not_run":
+		a.cfg.DaemonVersion = ""
+		_, frames := dialShutdownDaemon(t, a, machine, from, nil)
+		a.sweepUpgradeShutdownLists(context.Background(), time.Now().Add(updatepolicy.UpgradeHealthBackstop+time.Second))
+		expectResumed(t, frames, ids)
+		if rec := mustResumeRecord(t, a, "sLead"); rec.Outcome != upgradeOutcomeNotRun {
+			t.Fatalf("outcome = %q, want not_run", rec.Outcome)
+		}
+	}
+}
+func dialShutdownDaemon(t *testing.T, a *App, machine, version string, failed []string) (*websocket.Conn, *daemonFrameLog) {
+	t.Helper()
+	conn := openDaemonWS(t, a, machine)
+	hello, _ := wire.NewFrame(wire.TypeHello, wire.Hello{
+		MachineID: machine, Hostname: "test", Version: version, FailedVersions: failed,
+		Caps:               []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown, wire.CapTermDeliverV2},
+		HasRunningSessions: true, ResumableSessions: []string{"sLead", "sSolo", "sWait", "sMember"},
+	})
+	writeDaemonFrame(t, conn, hello)
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if candidate, ok := a.upgradeScheduler.candidate(machine); ok && candidate.Version == version {
+			return conn, startDaemonFrameLog(conn)
+		}
+	}
+	t.Fatalf("hello with version %s was not observed", version)
+	return nil, nil
+}
+func writeDaemonFrame(t *testing.T, conn *websocket.Conn, frame wire.Frame) {
+	t.Helper()
+	if err := conn.WriteJSON(frame); err != nil {
+		t.Fatal(err)
+	}
+}
+func sendHealthyFrame(t *testing.T, conn *websocket.Conn, version string) {
+	frame, _ := wire.NewFrame(wire.TypeDaemonUpgradeStatus, wire.DaemonUpgradeStatus{Event: wire.UpgradeEventHealthy, TargetVersion: version})
+	writeDaemonFrame(t, conn, frame)
+}
+func sendSessionStarted(t *testing.T, conn *websocket.Conn, ids ...string) {
+	for _, id := range ids {
+		frame, _ := wire.NewFrame(wire.TypeSessionStarted, wire.SessionStarted{SessionID: id, MachineID: "m1", Agent: "claude", Vendor: "claude-code", TUI: true, StartedBy: "userA"})
+		writeDaemonFrame(t, conn, frame)
+	}
+}
+
+// expectResumed 读完每个会话的一次 session.resume。
+func expectResumed(t *testing.T, frames *daemonFrameLog, ids []string) map[string]int {
+	t.Helper()
+	got := map[string]int{}
+	for len(got) < len(ids) {
+		frame := frames.wait(t, func(f wire.Frame) bool {
+			var resume wire.SessionResume
+			return f.Type == wire.TypeSessionResume && f.Decode(&resume) == nil && containsStr(ids, resume.SessionID)
+		}, 5*time.Second)
+		var resume wire.SessionResume
+		if err := frame.Decode(&resume); err != nil {
+			t.Fatal(err)
+		}
+		got[resume.SessionID]++
+	}
+	return got
+}
+func expectNotice(t *testing.T, frames *daemonFrameLog, id, from string) wire.TermDeliver {
+	t.Helper()
+	frame := frames.wait(t, func(f wire.Frame) bool {
+		var deliver wire.TermDeliver
+		return f.Type == wire.TypeTermDeliver && f.Decode(&deliver) == nil && deliver.SessionID == id && strings.Contains(deliver.Text, from)
+	}, 5*time.Second)
+	var deliver wire.TermDeliver
+	if err := frame.Decode(&deliver); err != nil {
+		t.Fatal(err)
+	}
+	return deliver
+}
+func mustResumeRecord(t *testing.T, a *App, id string) *autoUpgradeResume {
+	t.Helper()
+	s, ok := a.sessions.Get(id)
+	if !ok || s.AutoUpgradeResume == nil {
+		t.Fatalf("%s: no resume record", id)
+	}
+	return s.AutoUpgradeResume
+}

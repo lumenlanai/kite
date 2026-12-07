@@ -1,0 +1,62 @@
+[
+  {
+    "header": "原则",
+    "question": "窄终端页脚折行后，提问卡应该怎样处理？",
+    "options": [
+      {
+        "label": "保持可答",
+        "description": "拼接连续页脚行后校验。"
+      },
+      {
+        "label": "只在终端答",
+        "description": "不提供网页作答。"
+      }
+    ],
+    "multiSelect": false
+  },
+  {
+    "header": "范围",
+    "question": "这次修复覆盖哪些入口？",
+    "options": [
+      {
+        "label": "只改解析",
+        "description": "只覆盖一个入口。"
+      },
+      {
+        "label": "四处共用",
+        "description": "解析、卡状态和驱动共用。"
+      }
+    ],
+    "multiSelect": false
+  },
+  {
+    "header": "排期",
+    "question": "选定的方案何时执行？",
+    "options": [
+      {
+        "label": "改：真的等这一轮结束 (Recommended)",
+        "description": "保留题面供核对页反例使用。"
+      },
+      {
+        "label": "不改",
+        "description": "维持现状。"
+      }
+    ],
+    "multiSelect": false
+  },
+  {
+    "header": "验证",
+    "question": "宽终端的已有夹具应怎样验证？",
+    "options": [
+      {
+        "label": "全部通过",
+        "description": "保持已有判据。"
+      },
+      {
+        "label": "跳过检查",
+        "description": "只检查窄终端。"
+      }
+    ],
+    "multiSelect": false
+  }
+]

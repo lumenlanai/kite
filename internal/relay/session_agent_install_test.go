@@ -1,0 +1,188 @@
+package relay
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"go.uber.org/zap"
+
+	"github.com/lumenlanai/kite/contracts"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/relay/relaytest"
+	"github.com/lumenlanai/kite/wire"
+)
+
+func TestSessionAgentInstallTools(t *testing.T) {
+	a := NewApp(&Config{}, zap.NewNop())
+	useTestWebAuthn(a, stubWebAuthn{})
+	a.agentInstallSchedule = func(time.Duration, func()) {}
+	dc := seedOwnedMachine(a, "owner", "m1", "")
+	seedOwnedMachine(a, "another-owner", "m2", "")
+	dc.agentInstallCap, dc.agentRuntimeCap, dc.agentInstallV2Cap = true, true, true
+	if err := a.sessions.Start(wire.SessionStarted{SessionID: "s-attended", MachineID: "m1", Agent: "codex", StartedBy: "owner", TUI: true}); err != nil {
+		t.Fatal(err)
+	}
+	a.registry.ApplyReportedAgents("m1", agentInfosFromWire([]wire.AgentInfo{{Name: "qoder", Vendor: "qoder", SelfInstall: true, InstallState: wire.AgentInstallStateAbsent, InstallVersion: "1.1.85", InstallPlan: &wire.AgentInstallPlan{DownloadBytes: 100, DiskBytes: 200}}, {Name: "agy", Vendor: "antigravity", Installed: true, Version: "1.5.23"}, {Name: "grok", Vendor: "grok"}}), MachineScope{})
+	call := func(sid, method string, args map[string]any) wire.ActionToolResponse {
+		t.Helper()
+		raw, _ := json.Marshal(args)
+		req := wire.ActionToolRequest{ReqID: "req-" + method, SessionID: sid, Method: method, Arguments: raw}
+		a.handleActionToolRequest("m1", mustFrame(t, wire.TypeActionToolRequest, req))
+		for _, f := range collectDaemonFrames(dc) {
+			if f.Type == wire.TypeActionToolResponse {
+				var out wire.ActionToolResponse
+				if err := f.Decode(&out); err != nil {
+					t.Fatal(err)
+				}
+				return out
+			}
+		}
+		t.Fatalf("no action response for %s", method)
+		return wire.ActionToolResponse{}
+	}
+	identity := call("s-attended", "identity", nil)
+	var id map[string]any
+	if err := json.Unmarshal(identity.Data, &id); err != nil || id["canInstallAgents"] != true {
+		t.Fatalf("identity: %+v %v", identity, err)
+	}
+	list := call("s-attended", sessiontools.ListAgentInstalls, map[string]any{"machineId": "m1"})
+	if list.Status != wire.ActionToolStatusOK {
+		t.Fatalf("list: %+v", list)
+	}
+	type installItem struct {
+		Agent, State, Source, InstalledVersion string
+		Installable                            bool
+	}
+	listed := func(args map[string]any) []installItem {
+		t.Helper()
+		resp := call("s-attended", sessiontools.ListAgentInstalls, args)
+		var out struct{ Agents []installItem }
+		if resp.Status != wire.ActionToolStatusOK || json.Unmarshal(resp.Data, &out) != nil {
+			t.Fatalf("list %v: %+v", args, resp)
+		}
+		return out.Agents
+	}
+	// 安装表条目 installable:true；已装的非安装表家在末尾，只读；没装的非安装表家不列。
+	all := listed(map[string]any{"machineId": "m1"})
+	if last := all[len(all)-1]; last != (installItem{Agent: "antigravity", State: "installed", Source: "self", InstalledVersion: "1.5.23"}) || !all[0].Installable {
+		t.Fatalf("read-only entry: %+v", all)
+	}
+	for _, it := range all {
+		if it.Agent == "grok" || (it.Agent != "antigravity" && !it.Installable) {
+			t.Fatalf("unexpected entry: %+v", it)
+		}
+	}
+	if one := listed(map[string]any{"machineId": "m1", "agent": "agy"}); len(one) != 1 || one[0].Agent != "antigravity" || one[0].Installable {
+		t.Fatalf("filter to read-only agent: %+v", one)
+	}
+	if notListed := call("s-attended", sessiontools.ListAgentInstalls, map[string]any{"machineId": "m1", "agent": "grok"}); notListed.Message != "not_installable" {
+		t.Fatalf("filter to uninstalled agent: %+v", notListed)
+	}
+	other := call("s-attended", sessiontools.InstallAgent, map[string]any{"machineId": "m2", "agent": "qoder"})
+	if other.Status != wire.ActionToolStatusError || other.Message != "not_found" {
+		t.Fatalf("other owner's machine: %+v", other)
+	}
+	missing := call("s-attended", sessiontools.InstallAgent, map[string]any{"machineId": "m-missing", "agent": "qoder"})
+	if missing.Status != other.Status || missing.Message != other.Message || missing.ErrorCode != other.ErrorCode {
+		t.Fatalf("missing and other owner's machines differ: %+v / %+v", missing, other)
+	}
+	preview := call("s-attended", sessiontools.InstallAgent, map[string]any{"machineId": "m1", "agent": "qoder"})
+	if preview.Status != wire.ActionToolStatusOK {
+		t.Fatalf("preview: %+v", preview)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(preview.Data, &body); err != nil {
+		t.Fatal(err)
+	}
+	token, ok := body["confirmationToken"].(string)
+	if !ok || token == "" {
+		t.Fatalf("preview missing token: %s", preview.Data)
+	}
+	confirmed := call("s-attended", sessiontools.InstallAgent, map[string]any{"confirmationToken": token})
+	if confirmed.Status != wire.ActionToolStatusOK {
+		t.Fatalf("confirm: %+v", confirmed)
+	}
+	if err := json.Unmarshal(confirmed.Data, &body); err != nil || body["status"] != "requested" {
+		t.Fatalf("confirm data: %s %v", confirmed.Data, err)
+	}
+	if err := a.sessions.Start(wire.SessionStarted{SessionID: "s-shell", MachineID: "m1", Agent: "shell", Kind: wire.SessionKindShell, StartedBy: "owner", TUI: true}); err != nil {
+		t.Fatal(err)
+	}
+	denied := call("s-shell", sessiontools.ListAgentInstalls, map[string]any{"machineId": "m1"})
+	if denied.ErrorCode != "attended_session_required" {
+		t.Fatalf("shell: %+v", denied)
+	}
+	for _, role := range []wire.ActionRole{wire.ActionRoleOrchestrator, wire.ActionRoleWorker} {
+		sid := "s-" + string(role)
+		if err := a.sessions.Start(wire.SessionStarted{SessionID: sid, MachineID: "m1", Agent: "codex", StartedBy: "owner", TUI: true, ActionRole: role}); err != nil {
+			t.Fatal(err)
+		}
+		response := call(sid, sessiontools.ListAgentInstalls, map[string]any{"machineId": "m1"})
+		if response.ErrorCode != "session_identity_denied" {
+			t.Fatalf("%s: %+v", role, response)
+		}
+	}
+	sections := map[string]string{}
+	var daemonCatalog struct{ Tools []sessiontools.Tool }
+	raw, err := contracts.Snapshots.ReadFile("mcp-tools-daemon.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &daemonCatalog); err != nil {
+		t.Fatal(err)
+	}
+	skillSections := map[string]string{"criticalRules": strings.Join(sessiontools.KiteSkill().CriticalRules, "\n")}
+	for _, section := range sessiontools.KiteSkill().Sections {
+		sections[section.ID] = section.Body
+		if section.ID != "team-edition" && section.ID != "team-edition-install" {
+			skillSections[section.ID] = section.Title + "\n" + section.Body
+		}
+	}
+	t.Run("skill tools per entry", func(t *testing.T) {
+		mcpCheck.NotEmpty(t, skillSections["mcp-services"])
+		app, router, _ := setupMCP(t)
+		token := seedManagementCredential(t, app, agentCredential{ID: "ac_fixture_skill", Owner: "user-alice", Scopes: agentScopes})
+		names := func(tools []sessiontools.Tool) map[string]bool {
+			out := map[string]bool{}
+			for _, tool := range tools {
+				out[tool.Name] = true
+			}
+			return out
+		}
+		entries := map[relaytest.SkillEntry]map[string]bool{"conversation": names(daemonCatalog.Tools)}
+		for entry, bearer := range map[relaytest.SkillEntry]string{"user": "alice", "agent": token} {
+			tools, _ := relaytest.ListMCPTools(t, router, func(req *http.Request) { req.Header.Set("Authorization", "Bearer "+bearer) })
+			entries[entry] = names(tools)
+			mcpCheck.ElementsMatch(t, []string{"kite_call_mcp_tool", "kite_get_mcp_binding_link", "kite_get_mcp_limits", "kite_preview_mcp_limits_change"},
+				relaytest.SkillToolEntryExceptions[entry]["mcp-services"])
+		}
+		relaytest.CheckSkillToolsPerEntry(t, skillSections, entries, relaytest.SkillSectionGaps, relaytest.SkillSectionsAtV0433, nil)
+		for _, tc := range []struct{ section, reason string }{{"mcp-services", "remove its gap"}, {"new-skill-section", "cannot declare an entry gap"}} {
+			t.Run(tc.reason, func(t *testing.T) {
+				record := &skillGapErrors{TB: t}
+				relaytest.CheckSkillToolsPerEntry(record, map[string]string{tc.section: "kite_fixture_read"},
+					map[relaytest.SkillEntry]map[string]bool{"conversation": {"kite_fixture_read": true}},
+					map[string][]relaytest.SkillEntry{tc.section: {"conversation"}}, relaytest.SkillSectionsAtV0433, nil)
+				mcpCheck.Contains(t, strings.Join(record.messages, "\n"), tc.reason)
+			})
+		}
+	})
+	for _, check := range []struct{ id, text string }{{"machine-update", "lastDownload"}, {"machine-update", "未上报"}, {"agent-install", "download"}, {"agent-install", "未上报"}, {"agent-install", "kite_list_agent_installs"}} {
+		if !strings.Contains(sections[check.id], check.text) {
+			t.Fatalf("skill %s missing %s", check.id, check.text)
+		}
+	}
+}
+
+type skillGapErrors struct {
+	testing.TB
+	messages []string
+}
+
+func (r *skillGapErrors) Errorf(format string, args ...any) {
+	r.messages = append(r.messages, fmt.Sprintf(format, args...))
+}

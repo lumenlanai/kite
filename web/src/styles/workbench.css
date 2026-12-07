@@ -1,0 +1,298 @@
+/* 工作台模块（邮件 / 知识 / 项目 / 发布 / 设备 / 密钥）共用的页面骨架。
+   形态对齐审计页：居中 1180 栏、18px 标题 + 行内说明、白底细边表格卡。 */
+.wb-page { width: min(1180px, calc(100% - 40px)); margin: 0 auto; padding: 26px 0 60px; color: var(--ink); animation: wb-rise .32s cubic-bezier(.22,1,.36,1) both; }
+.wb-page.full { width: auto; padding: 0; margin: 0; animation: none; }
+.wb-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.wb-head h1 { margin: 0; font-size: 18px; font-weight: 600; }
+.wb-intro { margin: 0; color: var(--ink-faint); font-size: 12.5px; }
+.wb-head-r { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.wb-bar { display: flex; align-items: center; gap: 10px; margin: 14px 0; flex-wrap: wrap; }
+.wb-btn {
+  display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--paper-2); color: var(--ink-2); padding: 6px 12px; font: inherit; font-size: 12.5px; cursor: pointer;
+  transition: border-color .18s, color .18s, background .18s, transform .18s cubic-bezier(.34,1.56,.64,1);
+}
+.wb-btn:hover { border-color: var(--azure); color: var(--azure); }
+.wb-btn:active { transform: scale(.97); }
+.wb-btn.primary { background: var(--btn-primary-bg); border-color: var(--btn-primary-line); color: var(--btn-primary-ink); font-weight: 600; }
+.wb-btn.primary:hover:not(:disabled) { background: var(--btn-primary-bg-h); border-color: var(--btn-primary-line-h); color: var(--btn-primary-ink-h); }
+.wb-btn.primary:disabled { opacity: .5; cursor: not-allowed; }
+.wb-card { border: 1px solid var(--line); border-radius: 11px; background: var(--paper-2); overflow: hidden; }
+.wb-row {
+  display: grid; align-items: center; gap: 11px; padding: 12px 16px; border-top: 1px solid var(--line-2);
+  font-size: 13px; transition: background .15s;
+}
+.wb-card > .wb-row:first-child { border-top: 0; }
+.wb-row:hover { background: var(--paper-3); }
+.wb-row-head { min-height: 38px; padding-top: 9px; padding-bottom: 9px; color: var(--ink-faint); background: var(--paper-3); font-size: 11.5px; }
+.wb-row-head:hover { background: var(--paper-3); }
+.wb-faint { color: var(--ink-faint); font-size: 12px; }
+.wb-ok { color: var(--teal-ink); } .wb-warn { color: var(--gold-ink); } .wb-bad { color: var(--verm-ink); } .wb-az { color: var(--azure-ink); }
+.wb-tag { display: inline-flex; align-items: center; font-size: 11.5px; padding: 1px 8px; border-radius: 999px; background: var(--paper-3); color: var(--ink-2); white-space: nowrap; }
+.wb-tag.ok { background: var(--teal-wash); color: var(--teal-ink); }
+.wb-tag.warn { background: var(--gold-wash); color: var(--gold-ink); }
+.wb-tag.az { background: var(--azure-wash); color: var(--azure-ink); }
+.wb-tag.bad { background: var(--verm-wash); color: var(--verm-ink); }
+.wb-sec { margin: 22px 0 10px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.wb-ico { display: inline-block; width: 14px; height: 14px; flex: none; background: currentColor; -webkit-mask: var(--src) center/contain no-repeat; mask: var(--src) center/contain no-repeat; }
+/* 列表依次入场：每行一个 --i 序号 */
+.wb-stagger > * { animation: wb-rise .36s cubic-bezier(.22,1,.36,1) both; animation-delay: calc(var(--i, 0) * 30ms); }
+@keyframes wb-rise { from { opacity: 0; transform: translateY(6px); } }
+@media (prefers-reduced-motion: reduce) { .wb-page, .wb-stagger > * { animation: none; } }
+
+/* ── 左右布局：与行动页同构（左栏 222px 列表 + 右侧主区），所有工作台模块共用 ── */
+.wb-shell {
+  display: grid; grid-template-columns: 222px minmax(0, 1fr); gap: 12px;
+  height: var(--kite-fit-h); min-height: 420px; padding: 12px clamp(12px, 2vw, 24px) 14px;
+  overflow: hidden; background: var(--paper);
+}
+.wb-shell.with-aside { grid-template-columns: 222px minmax(0, 1fr) minmax(272px, 316px); }
+.wb-list { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper-2); }
+.wb-list-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+.wb-group { margin: 12px 2px 6px; color: var(--ink-faint); font-size: 11px; font-weight: 600; letter-spacing: .1em; }
+.wb-group:first-child { margin-top: 0; }
+.wb-item {
+  display: block; width: 100%; min-width: 0; margin-bottom: 4px; padding: 8px 9px; border: 1px solid transparent; border-radius: 9px;
+  background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; transition: background .15s, border-color .15s;
+}
+.wb-item:hover { background: var(--paper-3); }
+.wb-item.on { border-color: var(--azure-soft); background: var(--azure-wash); }
+.wb-item.off { opacity: .55; }
+.wb-item-name { display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--ink); font-size: 13px; }
+.wb-item-name b { min-width: 0; overflow: hidden; font-weight: inherit; text-overflow: ellipsis; white-space: nowrap; }
+.wb-item-name .cnt { margin-left: auto; flex: none; color: var(--ink-faint); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.wb-item-meta { display: flex; align-items: center; gap: 6px; margin-top: 3px; padding-left: 15px; color: var(--ink-faint); font-size: 11.5px; min-width: 0; }
+.wb-item-meta span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 状态点：与行动页同一套语言——实心蓝=正常，金+扩散环=等你，空心灰=离线/已结束，朱=出错 */
+.wb-dot { position: relative; flex: none; box-sizing: border-box; width: 8px; height: 8px; border-radius: 50%; background: var(--azure); }
+.wb-dot[data-state="waiting"] { background: var(--gold); }
+.wb-dot[data-state="waiting"]::after { content: ""; position: absolute; inset: -3px; border: 1px solid var(--gold); border-radius: 50%; animation: wb-ring 2.6s ease-out infinite; }
+.wb-dot[data-state="off"] { border: 1.5px solid var(--ink-faint); background: none; }
+.wb-dot[data-state="failed"] { border: 1.5px solid var(--verm-ink); background: none; }
+.wb-dot[data-state="running"] { animation: wb-breathe 1.6s ease-in-out infinite; }
+@keyframes wb-ring { 0% { opacity: .55; transform: scale(1); } 70%, 100% { opacity: 0; transform: scale(2.1); } }
+@keyframes wb-breathe { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
+.wb-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: var(--paper-2); }
+.wb-main-head { display: flex; align-items: center; gap: 10px; flex: none; padding: 12px 16px; border-bottom: 1px solid var(--line-2); }
+.wb-main-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.wb-main-head .r { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+.wb-main-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 16px; animation: wb-rise .3s cubic-bezier(.22,1,.36,1) both; }
+.wb-aside { min-width: 0; min-height: 0; overflow-y: auto; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper-2); }
+.wb-sample { display: inline-flex; align-items: center; font-size: 11px; padding: 0 6px; border-radius: 4px; border: 1px dashed var(--line); color: var(--ink-faint); }
+@media (prefers-reduced-motion: reduce) {
+  .wb-dot, .wb-dot[data-state="running"], .wb-dot[data-state="waiting"]::after, .wb-main-body { animation: none; }
+}
+
+/* ── 第四版：左栏「牵线」视觉 ──
+   云鸢的意象是风筝与牵线：每组条目挂在一根细线上，节点是线上的结；选中的那一项，
+   线这一段绷紧变蓝、节点亮起。左栏底部压一只极淡的风筝。所有工作台模块的左栏共用。 */
+.wb-list { position: relative; padding: 12px 10px 10px; background: linear-gradient(180deg, var(--paper-2) 0%, var(--paper-2) 70%, color-mix(in srgb, var(--azure-wash) 60%, var(--paper-2)) 100%); }
+.wb-rail-head { display: flex; align-items: center; gap: 8px; margin: 2px 4px 12px; }
+.wb-rail-head::before { content: ''; width: 18px; height: 18px; flex: none; background: url(/favicon.svg) center/contain no-repeat; transform: rotate(-12deg); }
+.wb-rail-head b { font-size: 15px; font-weight: 600; letter-spacing: .02em; }
+.wb-rail-head span { color: var(--ink-faint); font-size: 12px; font-variant-numeric: tabular-nums; }
+.wb-group { display: flex; align-items: center; gap: 6px; margin: 14px 4px 6px; }
+.wb-group::before { content: ''; width: 6px; height: 6px; transform: rotate(45deg); border-radius: 1px; background: var(--azure-soft); flex: none; }
+.wb-group .cnt { margin-left: auto; font-weight: 500; letter-spacing: 0; }
+.wb-list .wb-item { position: relative; margin: 0 0 2px 14px; width: calc(100% - 14px); border-radius: 8px; }
+/* 线：贯穿同组条目 */
+.wb-list .wb-item::before { content: ''; position: absolute; left: -9px; top: -2px; bottom: -2px; border-left: 1px solid color-mix(in srgb, var(--azure-soft) 55%, var(--line)); transition: border-color .25s; }
+/* 结：线上的节点 */
+.wb-list .wb-item::after {
+  content: ''; position: absolute; left: -12px; top: 15px; width: 7px; height: 7px; border-radius: 50%; box-sizing: border-box;
+  background: var(--paper-2); border: 1.5px solid var(--line); transition: transform .3s cubic-bezier(.34,1.56,.64,1), background .25s, border-color .25s, box-shadow .25s;
+}
+.wb-list .wb-item:hover { background: var(--paper-3); transform: translateX(1px); }
+.wb-list .wb-item:hover::after { border-color: var(--azure-soft); transform: scale(1.15); }
+.wb-list .wb-item.on { border-color: transparent; background: linear-gradient(90deg, var(--azure-wash), transparent 92%); }
+.wb-list .wb-item.on::before { border-left: 2px solid var(--azure); left: -9.5px; }
+.wb-list .wb-item.on::after { background: var(--azure); border-color: var(--azure); transform: scale(1.25); box-shadow: 0 0 0 3px var(--azure-wash), 0 0 8px rgba(47,124,194,.45); }
+.wb-list .wb-item.on .wb-item-name { font-weight: 600; color: var(--azure-strong); }
+.wb-list .wb-item.on .wb-item-name .cnt { color: var(--azure-ink); }
+.wb-list .wb-item { transition: background .18s, transform .2s cubic-bezier(.22,1,.36,1); }
+/* 计数做成小胶囊 */
+.wb-list .wb-item-name .cnt { min-width: 18px; padding: 0 6px; border-radius: 999px; background: var(--paper-3); text-align: center; line-height: 17px; }
+.wb-list .wb-item.on .wb-item-name .cnt { background: color-mix(in srgb, var(--azure) 14%, var(--paper-2)); }
+/* 子级（如项目下的里程碑）：从结上再分出一小段枝 */
+.wb-sub { margin: 0 0 4px 28px; position: relative; }
+.wb-sub::before { content: ''; position: absolute; left: -9px; top: -4px; bottom: 10px; border-left: 1px dashed var(--line); }
+.wb-sub-item { position: relative; display: flex; align-items: center; gap: 6px; width: 100%; padding: 4px 8px; border: 0; border-radius: 6px; background: none; font: inherit; font-size: 12px; color: var(--ink-2); text-align: left; cursor: pointer; transition: background .15s, color .15s; }
+.wb-sub-item::before { content: ''; position: absolute; left: -9px; top: 50%; width: 6px; border-top: 1px dashed var(--line); }
+.wb-sub-item:hover { background: var(--paper-3); }
+.wb-sub-item.on { color: var(--azure-strong); background: var(--azure-wash); font-weight: 600; }
+.wb-sub-item .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wb-sub-item .ms { flex: none; width: 9px; height: 9px; border-radius: 50%; box-sizing: border-box; border: 1.5px solid var(--ink-faint); }
+.wb-sub-item .ms[data-s="closed"] { background: var(--teal); border-color: var(--teal); }
+.wb-sub-item .ms[data-s="active"] { border-color: var(--azure); background: conic-gradient(var(--azure) var(--p, 0%), transparent 0); }
+.wb-sub-item .ms[data-s="planned"] { border-style: dashed; }
+.wb-sub-enter-active, .wb-sub-leave-active { transition: opacity .25s, transform .3s cubic-bezier(.22,1,.36,1); }
+.wb-sub-enter-from, .wb-sub-leave-to { opacity: 0; transform: translateY(-4px); }
+@media (prefers-reduced-motion: reduce) { .wb-list .wb-item, .wb-list .wb-item::after { transition: none; } }
+
+/* ── 第五版：选中块只有一个，弹性滑动（取代逐项加粗线段与发光节点） ── */
+.wb-list-scroll { position: relative; }
+.wb-rail-ind {
+  position: absolute; left: 14px; right: 0; top: 0; z-index: 0; border-radius: 8px; pointer-events: none;
+  background: linear-gradient(90deg, var(--azure-wash), color-mix(in srgb, var(--azure-wash) 30%, transparent));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--azure-soft) 55%, transparent);
+  transition: transform .52s cubic-bezier(.34,1.62,.5,1), height .32s cubic-bezier(.22,1,.36,1), opacity .2s;
+}
+/* 线上的亮珠跟着选中块一起滑 */
+.wb-rail-ind::before {
+  content: ''; position: absolute; left: -12px; top: 15px; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--azure); box-shadow: 0 0 0 3px var(--azure-wash), 0 0 6px rgba(47,124,194,.4);
+}
+.wb-list .wb-item { z-index: 1; }
+.wb-list .wb-item.on { background: transparent; }
+.wb-list .wb-item.on::before { border-left: 1px solid color-mix(in srgb, var(--azure-soft) 55%, var(--line)); left: -9px; }
+.wb-list .wb-item.on::after { opacity: 0; }
+.wb-list .wb-item:hover:not(.on) { background: color-mix(in srgb, var(--paper-3) 70%, transparent); }
+@media (prefers-reduced-motion: reduce) { .wb-rail-ind { transition: none; } }
+.wb-rail-head { min-width: 0; }
+.wb-rail-head b { flex: none; white-space: nowrap; }
+.wb-rail-head span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ── 第六版：悬浮不再挪动整行（线不会弯）；亮珠单独一层盖在线上 ── */
+.wb-list .wb-item:hover { transform: none; }
+.wb-rail-ind::before { display: none; }
+.wb-rail-bead {
+  position: absolute; left: 2px; top: 0; z-index: 3; width: 9px; height: 9px; margin-top: -0.5px; border-radius: 50%; pointer-events: none;
+  background: var(--azure); box-shadow: 0 0 0 3px var(--paper-2), 0 0 0 4.5px color-mix(in srgb, var(--azure) 35%, transparent), 0 0 8px rgba(47,124,194,.35);
+  transition: transform .52s cubic-bezier(.34,1.62,.5,1), opacity .2s;
+}
+@media (prefers-reduced-motion: reduce) { .wb-rail-bead { transition: none; } }
+
+/* ── 滚动条贴卡片右缘（与会话页一致，悬浮才显示由全局规则负责） ── */
+.wb-list { padding-right: 2px; }
+.wb-list-scroll { padding-right: 8px; scrollbar-gutter: stable; }
+/* 多级目录模式：选中块铺满整行，不用线上的亮珠 */
+.wb-tree-mode .wb-rail-ind { left: 0; }
+.wb-tree-mode .wb-rail-bead { display: none; }
+
+/* 表头：不再用和选中行接近的色块，改成透明底 + 细分隔线 + 小字 */
+.wb-row-head, .wb-row-head:hover { background: transparent; border-bottom: 1px solid var(--line); font-size: 11.5px; letter-spacing: .04em; }
+.wb-card > .wb-row-head + .wb-row { border-top: 0; }
+
+/* ── 顶栏浮层统一出场动效：从触发点所在的右上角弹出 ── */
+.top-right .menu, .menu.app-menu, .nav-more-menu { transform-origin: top right; animation: wb-pop .28s cubic-bezier(.34,1.56,.64,1) both; }
+.nav-more-menu { transform-origin: top left; }
+.nc { animation: wb-slide-in .34s cubic-bezier(.22,1,.36,1) both; }
+.tp-dialog { animation: wb-pop .34s cubic-bezier(.34,1.56,.64,1) both; }
+.menu-item { transition: background .15s, color .15s; }
+@keyframes wb-pop { from { opacity: 0; transform: translateY(-6px) scale(.94); } }
+@keyframes wb-slide-in { from { opacity: 0; transform: translateX(16px); } }
+@media (prefers-reduced-motion: reduce) { .top-right .menu, .menu.app-menu, .nav-more-menu, .nc, .tp-dialog { animation: none; } }
+
+/* ── 顶栏：窄于 1440 隐藏 KITE 字样与 App 入口，把位置让给导航 ── */
+@media (max-width: 1439px) { .wb-narrow-hide { display: none !important; } }
+/* 对话中的可打开路径展示为文件卡，未识别的路径维持原文。 */
+.md-path.ok {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  margin: 0 1px;
+  padding: 0 8px 0 6px;
+  height: 1.6em;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper-3);
+  font: inherit;
+  /* 固定字号：正文里和动作行里的小卡是同一种，不随所在那一行的字号变大变小。 */
+  font-size: 12.4px;
+  line-height: 1;
+  color: var(--ink);
+  vertical-align: -0.2em;
+  cursor: pointer;
+}
+.md-path.ok.md-path-link {
+  /* 正文里的本机文件链接：不是小卡，是正文里的一个链接——链接色、下划线，前面一个小图标；问到「在」才会变成它。 */
+  display: inline;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  height: auto;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font-size: inherit;
+  line-height: inherit;
+  color: var(--azure);
+  text-align: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  vertical-align: baseline;
+}
+.md-path.ok.md-path-link:hover { background: none; color: var(--azure-ink); }
+.md-path.ok.md-path-link .md-path-ic {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 3px;
+  vertical-align: -1px;
+  background: currentColor;
+}
+/* 还没问到 / 不在 / 在目录外：普通文字，没有下划线、不可点。 */
+span.md-path.md-path-link { cursor: text; }
+.md-path.ok:hover {
+  border-color: var(--azure-soft);
+  background: var(--azure-wash);
+}
+.md-path.ok:focus-visible {
+  outline: 2px solid var(--azure);
+  outline-offset: 1px;
+}
+.md-path.ok .md-path-ic {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  background: var(--azure-ink);
+  -webkit-mask: var(--src) center/contain no-repeat;
+  mask: var(--src) center/contain no-repeat;
+}
+.md-path.ok .md-path-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.md-path.ok .md-path-dir {
+  flex: none;
+  max-width: 14em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-faint);
+  font-size: 0.9em;
+}
+/* 智能体引用、那台电脑上已经没有了的文件：虚线框、底色透明、图标转灰，名字后跟「已删除」；不可点。 */
+.md-path.missing {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  margin: 0 1px;
+  padding: 0 8px 0 6px;
+  height: 1.6em;
+  border: 1px dashed var(--ink-faint);
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  font-size: 12.4px;
+  line-height: 1;
+  color: var(--ink-2);
+  vertical-align: -0.2em;
+  cursor: default;
+}
+.md-path.missing .md-path-ic { flex: none; width: 13px; height: 13px; -webkit-mask: var(--src) center/contain no-repeat; mask: var(--src) center/contain no-repeat; }
+.md-path.missing .md-path-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.md-path.missing .md-path-dir { flex: none; color: var(--ink-faint); font-size: 11px; }
+/* 不在对话文件夹里 / 电脑离线：淡下去、不可点。 */
+.md-path.ok.dim { opacity: .6; cursor: default; }
+.md-path.ok.dim:hover { border-color: var(--line); background: var(--paper-3); }
+/* 正文里单独成行的文件块卡：同一行相邻的横排、窄屏换行，上下各留 6px。 */
+.md-embed-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
+.md-embed[data-layout='block'] { display: inline-flex; max-width: 100%; }
+/* 行内签连同紧挨着的标点不断行（标点不落到行首 / 行末）。 */
+.md-embed-glue { white-space: nowrap; }

@@ -1,0 +1,29 @@
+{
+  "kind": "npm_tree",
+  "package": "@github/copilot",
+  "version": "1.0.107",
+  "minVersion": "1.0.107",
+  "integrity": "sha512-/ZNZTjIblK+8UznLp+wCu27DwhFgIveF5QvPNi0YmRIVaIx1UMzXmApZNuVcOsbdthCAHCVRnPz+J1Hq3wYotw==",
+  "sourceKind": "upstream",
+  "source": "https://registry.npmjs.org/",
+  "hosts": [
+    "registry.npmjs.org"
+  ],
+  "unpackedBytes": {
+    "linux-x64": 409008100,
+    "linux-arm64": 396145740,
+    "darwin-x64": 201412825,
+    "darwin-arm64": 191833941,
+    "win-x64": 184152079
+  },
+  "entry": {
+    "linux-x64": "node_modules/@github/copilot/npm-loader.js",
+    "linux-arm64": "node_modules/@github/copilot/npm-loader.js",
+    "darwin-x64": "node_modules/@github/copilot/npm-loader.js",
+    "darwin-arm64": "node_modules/@github/copilot/npm-loader.js",
+    "win-x64": "node_modules/@github/copilot/npm-loader.js"
+  },
+  "selfCheck": [
+    "--version"
+  ]
+}

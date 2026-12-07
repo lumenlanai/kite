@@ -1,0 +1,277 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/lumenlanai/kite/kit/agenttext"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/wire"
+)
+
+var mcpServiceToolPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{1,15}__`)
+
+type mcpCachedServices struct {
+	list    wire.MCPServicesList
+	expires time.Time
+}
+
+type mcpServiceEmitter struct {
+	mu   sync.Mutex
+	emit func()
+}
+
+type mcpServiceState struct {
+	mu       sync.Mutex
+	cache    map[string]mcpCachedServices
+	emitters map[string]map[*mcpServiceEmitter]struct{}
+	version  uint64
+}
+
+func (l *RelayLink) MCPServicesOffered() bool { return l.mcpServicesOffered.Load() }
+
+func (s *mcpServer) mcpServicesOffered() bool {
+	provider, ok := s.del.(interface{ MCPServicesOffered() bool })
+	return ok && provider.MCPServicesOffered()
+}
+
+func (s *mcpServiceState) invalidate() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.version++
+	clear(s.cache)
+}
+
+func (s *mcpServiceState) addEmitter(session string, emit func()) func() {
+	emitter := &mcpServiceEmitter{emit: emit}
+	s.mu.Lock()
+	if s.emitters == nil {
+		s.emitters = make(map[string]map[*mcpServiceEmitter]struct{})
+	}
+	if s.emitters[session] == nil {
+		s.emitters[session] = make(map[*mcpServiceEmitter]struct{})
+	}
+	s.emitters[session][emitter] = struct{}{}
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		delete(s.emitters[session], emitter)
+		if len(s.emitters[session]) == 0 {
+			delete(s.emitters, session)
+			delete(s.cache, session)
+		}
+		s.mu.Unlock()
+		emitter.mu.Lock()
+		emitter.emit = nil
+		emitter.mu.Unlock()
+	}
+}
+
+func (l *RelayLink) handleMCPServicesChanged(f wire.Frame) {
+	var changed wire.MCPServicesChanged
+	if f.Decode(&changed) != nil {
+		return
+	}
+	state := &l.mcpServices
+	state.mu.Lock()
+	state.version++
+	for _, id := range changed.SessionIDs {
+		delete(state.cache, id)
+	}
+	state.mu.Unlock()
+	for _, id := range changed.SessionIDs {
+		state.emit(id)
+	}
+}
+
+func (s *mcpServiceState) emit(session string) {
+	s.mu.Lock()
+	emitters := make([]*mcpServiceEmitter, 0, len(s.emitters[session]))
+	for e := range s.emitters[session] {
+		emitters = append(emitters, e)
+	}
+	s.mu.Unlock()
+	for _, e := range emitters {
+		go func() {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			if e.emit != nil {
+				e.emit()
+			}
+		}()
+	}
+}
+
+func (s *mcpServer) mcpServicesFor(ctx context.Context) (wire.MCPServicesList, bool) {
+	id := mcpSessionIDFrom(ctx)
+	profile := mcpToolProfileFrom(ctx)
+	if id == "" || !s.mcpServicesOffered() || profile == wire.ToolProfileLead || profile == wire.ToolProfileMemory {
+		return wire.MCPServicesList{}, false
+	}
+	state := s.mcpServices
+	state.mu.Lock()
+	cached, found := state.cache[id]
+	version := state.version
+	state.mu.Unlock()
+	if found && time.Now().Before(cached.expires) {
+		return cached.list, true
+	}
+	readCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	response, err := s.del.ActionCall(readCtx, id, wire.MethodMCPServicesList, nil)
+	var list wire.MCPServicesList
+	if err != nil || response.Status != wire.ActionToolStatusOK || json.Unmarshal(response.Data, &list) != nil || list.Rev == "" {
+		return wire.MCPServicesList{}, false
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.version == version {
+		if state.cache == nil {
+			state.cache = make(map[string]mcpCachedServices)
+		}
+		now := time.Now()
+		for sid, entry := range state.cache {
+			if !now.Before(entry.expires) {
+				delete(state.cache, sid)
+			}
+		}
+		state.cache[id] = mcpCachedServices{list: list, expires: now.Add(time.Minute)}
+	}
+	return list, true
+}
+
+func (s *mcpServer) serviceTools(ctx context.Context, worker bool) []mcpTool {
+	if mcpSessionIDFrom(ctx) == "" || !s.mcpServicesOffered() {
+		return nil
+	}
+	profile := mcpToolProfileFrom(ctx)
+	if profile == wire.ToolProfileLead || profile == wire.ToolProfileMemory {
+		return nil
+	}
+	list, loaded := s.mcpServicesFor(ctx)
+	tools := mcpServiceCatalogTools(list)
+	for _, v := range sessiontools.MCPServiceTools() {
+		if (v.Name == sessiontools.GetMCPLimits || v.Name == sessiontools.PreviewMCPLimitsChange) &&
+			(!loaded || !list.LimitsManageable) {
+			continue
+		}
+		guide := mcpGuideTool(v.Name) || v.Name == sessiontools.CallMCPTool
+		if !guide && (worker || !loaded) {
+			continue
+		}
+		tools = append(tools, mcpTool{Name: v.Name, Description: v.Description, Annotations: v.Annotations, InputSchema: s.plugins.amendToolSchema(v.Name, v.InputSchema)})
+	}
+	return tools
+}
+
+func (s *mcpServer) serviceToolsForHub(ctx context.Context) []mcpTool {
+	list, _ := s.mcpServicesFor(ctx)
+	tools, _ := s.localToolListResult(mcpServiceCatalogTools(list))["tools"].([]mcpTool)
+	return tools
+}
+
+func mcpServiceCatalogTools(list wire.MCPServicesList) []mcpTool {
+	tools := make([]mcpTool, 0, len(list.Tools))
+	for _, v := range list.Tools {
+		if len(v.Name) > 48 || !mcpServiceToolPattern.MatchString(v.Name) {
+			continue
+		}
+		var schema map[string]any
+		if json.Unmarshal(v.InputSchema, &schema) != nil || schema == nil {
+			continue
+		}
+		var annotations *sessiontools.ToolAnnotations
+		if v.ReadOnly {
+			annotations = sessiontools.ReadOnly()
+		}
+		tools = append(tools, mcpTool{Name: v.Name, Description: v.Description, Annotations: annotations, InputSchema: schema})
+	}
+	return tools
+}
+
+func mcpGuideTool(name string) bool {
+	switch name {
+	case sessiontools.ReadSkill, sessiontools.ListSkills, sessiontools.ListMCPServices:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *mcpServer) callServiceTool(ctx context.Context, name string, args json.RawMessage) any {
+	if s.del == nil || mcpSessionIDFrom(ctx) == "" ||
+		mcpToolProfileFrom(ctx) == wire.ToolProfileLead || mcpToolProfileFrom(ctx) == wire.ToolProfileMemory {
+		result := textResult("mcp_tool_not_found", true)
+		result.StructuredContent = wire.MCPServicesDenied{Code: "mcp_tool_not_found"}
+		return result
+	}
+	if !s.mcpServicesOffered() {
+		result := textResult("mcp_feature_off", true)
+		result.StructuredContent = wire.MCPServicesDenied{Code: "mcp_feature_off"}
+		return result
+	}
+	call := wire.MCPServicesCall{Name: name, Arguments: args}
+	if name == sessiontools.CallMCPTool {
+		if json.Unmarshal(args, &call) != nil || call.Name == "" {
+			result := textResult("mcp_input_invalid", true)
+			result.StructuredContent = wire.MCPServicesDenied{Code: "mcp_input_invalid"}
+			return result
+		}
+	}
+	payload, err := json.Marshal(call)
+	if err != nil {
+		return textResult("mcp_input_invalid", true)
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 80*time.Second)
+	defer cancel()
+	response, err := s.del.ActionCall(callCtx, mcpSessionIDFrom(ctx), wire.MethodMCPServicesCall, payload)
+	if err != nil {
+		return textResult("mcp_upstream_unreachable", true)
+	}
+	if response.Status == wire.ActionToolStatusOK && json.Valid(response.Data) {
+		return json.RawMessage(response.Data)
+	}
+	result := textResult(response.Message, true)
+	if json.Valid(response.Detail) {
+		result.StructuredContent = response.Detail
+	}
+	return result
+}
+
+func (s *mcpServer) skillIndexSection(ctx context.Context, locale agenttext.Locale, hub bool) string {
+	list, ok := s.mcpServicesFor(ctx)
+	if !ok || (len(list.Skills) == 0 && list.Omitted == 0) {
+		return ""
+	}
+	var result strings.Builder
+	if len(list.Skills) > 0 {
+		title := agenttext.T(locale, "mcp.skill.index.title", nil)
+		result.WriteString("\n\n" + title + "\n")
+	}
+	omitted := list.SkillsOmitted
+	for i, skill := range list.Skills {
+		line := fmt.Sprintf("- %s · %s · %s\n", skill.Name, strings.Join(strings.Fields(skill.Title), " "), strings.Join(strings.Fields(skill.Summary), " "))
+		if i >= 20 || result.Len()+len(line) > 3900 || !utf8.ValidString(line) {
+			omitted++
+			continue
+		}
+		result.WriteString(line)
+	}
+	if omitted > 0 {
+		result.WriteString(agenttext.T(locale, "mcp.skill.index.omitted", agenttext.P{"count": fmt.Sprint(omitted)}) + "\n")
+	}
+	if list.Omitted > 0 {
+		key := "mcp.service.index.omitted"
+		if hub {
+			key = "mcp.service.index.omitted.hub"
+		}
+		result.WriteString(agenttext.T(locale, key, agenttext.P{"count": fmt.Sprint(list.Omitted)}) + "\n")
+	}
+	return result.String()
+}

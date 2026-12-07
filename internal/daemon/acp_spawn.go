@@ -1,0 +1,712 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"time"
+
+	"go.uber.org/zap"
+	"golang.org/x/mod/semver"
+
+	"github.com/lumenlanai/kite/ext/daemonext"
+	"github.com/lumenlanai/kite/internal/acp"
+	"github.com/lumenlanai/kite/kit/agenttext"
+	"github.com/lumenlanai/kite/wire"
+)
+
+func acpRoute(row agentRow, transport wire.SessionTransport) bool {
+	return transport == wire.SessionTransportACP && row.acp != nil
+}
+
+// acpSessionEnvironment 是 ACP 会话进程环境里与密钥交付有关的三项：会话号、本机 socket、daemon 路径。
+// 与终端承载同名同值（proc_term.go），**不含会话凭据**：命令靠进程树身份取值，凭据只用于云鸢工具调用。
+func acpSessionEnvironment(sessionID, socket, daemonBin string) []string {
+	if sessionID == "" || socket == "" || daemonBin == "" {
+		return nil
+	}
+	return []string{
+		waitEventsSessionEnv + "=" + sessionID,
+		waitEventsSocketEnv + "=" + socket,
+		daemonBinEnv + "=" + daemonBin,
+	}
+}
+
+func agentUsesACP(vendor string, transport wire.SessionTransport) bool {
+	row, _ := rowFor(vendor)
+	return acpRoute(row, transport)
+}
+
+// acpSessionFor 取已登记的 DSH ACP 对象；不是 DSH ACP 会话（PTY、Kimi 等）返回 nil。
+func (p *ProcSupervisor) acpSessionFor(sessionID string) *acpSession {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s, _ := p.sessions[sessionID].(*acpSession)
+	return s
+}
+
+// spawnACPSession 起 `dsh --profile acp`，建对象，握手，登记。resume 为真时用 dsh-state 里记下的 nativeId 做 session/resume，
+// 并把 meta.requestID（relay 的 SessionResume.RequestID）回显在 SessionStarted 上。
+// 起 TUI 的红线照旧：不注入 API key、不覆盖 HOME。
+func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta sessionMeta, resume, emitStarted bool) error {
+	row, _ := rowFor(meta.vendor)
+	profile := row.acp
+	if profile == nil {
+		return errors.New("transport_unsupported")
+	}
+	sessionKeyed := profile.keyEnv != "" && meta.ephemeralEnv[profile.keyEnv] != ""
+	if err := p.prepareSessionApps(sessionID, &meta); err != nil {
+		return err
+	}
+	if profile.startManaged != nil {
+		if reason := runtimePlanReason(meta.keyPlan); reason != "" {
+			return &runtimeKeyUnavailable{Reason: reason}
+		}
+	}
+	settle := p.markStarting(sessionID)
+	defer settle()
+	deadline := meta.startDeadline
+	meta.startDeadline = time.Time{}
+	if deadline.IsZero() {
+		deadline = time.Now().Add(runtimeACPBudget)
+	}
+	startCtx, cancelStart := context.WithDeadline(p.ctx, deadline)
+	defer cancelStart()
+	var managed *managedCmd
+	var cmd *exec.Cmd
+	var err error
+	hasAuthKey := false
+	releaseProviderKey := func() {}
+	providerKeyHanded := false
+	defer func() {
+		if !providerKeyHanded {
+			releaseProviderKey()
+		}
+	}()
+	if profile.startManaged != nil {
+		managed, err = profile.startManaged(p.ctx, startCtx, spec)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = managed.closeResolutionLock() }()
+		cmd = managed.Cmd
+		if len(meta.ephemeralEnv) > 0 {
+			cmd.Env = append([]string{}, ptyEnv()...)
+			for key, value := range meta.ephemeralEnv {
+				managed.ephemeralEnv = append(managed.ephemeralEnv, key+"="+value)
+			}
+		}
+	} else {
+		if profile.minVersion != "" {
+			_, version := launchBinVersion(startCtx, spec.Bin, nil, meta.workspace, "")
+			if version != "" && semver.Compare(version, "v"+profile.minVersion) < 0 {
+				return errors.New("transport_unsupported")
+			}
+		}
+		args := append(append([]string(nil), profile.argv...), profile.modeArgs[meta.permissionMode]...)
+		cmd = agentExecCmd(p.ctx, spec.Bin, append(args, spec.ExtraArgs...))
+		if profile.keyEnv != "" {
+			key := meta.ephemeralEnv[profile.keyEnv]
+			if key == "" {
+				key = os.Getenv(profile.keyEnv)
+			}
+			cmd.Env = cmd.Environ()
+			if key != "" {
+				guard := secretEgressGuard()
+				requestID := "acp-provider:" + sessionID + ":" + meta.lifecycleRunID
+				value := []byte(key)
+				_, guardErr := guard.Add(sessionID, requestID, value)
+				clear(value)
+				if guardErr != nil {
+					return errors.New("ephemeral_env_invalid")
+				}
+				releaseProviderKey = func() { guard.Remove(requestID) }
+				cmd.Env = append(envWithout(cmd.Env, profile.keyEnv), profile.keyEnv+"="+key)
+			}
+			hasAuthKey = key != ""
+		}
+	}
+	cmd.Dir = meta.workspace
+	var mcpServers any
+	var mcpDeclared []wire.SessionMCPListingServer
+	identityHandedToProcess := false
+	releaseHub := func() {}
+	defer func() {
+		if !identityHandedToProcess {
+			appMCPCredentials.release(sessionID)
+			releaseHub()
+		}
+	}()
+	var identity *mcpIdentity
+	if p.mcpIdentities != nil && p.mcpSocket != "" && p.mcpDaemonBin != "" {
+		var ident *mcpIdentity
+		var key string
+		var err error
+		if profile.startManaged != nil {
+			ident, key, err = issueDSHMCPIdentity(p.mcpIdentities, sessionID, meta.actionRole)
+		} else {
+			ident, key, err = p.mcpIdentities.issueWithProfile(sessionID, mcpPeerCredSupported, "")
+			if ident != nil {
+				ident.markActionRole(meta.actionRole)
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", agenttext.T(agenttext.ZH, "acp.issue_tool_identity", nil), err)
+		}
+		// G3：ACP 承载与终端路径同一套判据——插件认可这个形态，且系统 / 权限档 / 版本命中核对记录。
+		// 打标之后 request_secret 与取值都只认这份凭据；没有记录的组合不打标，发起时就拒（G4）。
+		profile := p.secretEligible != nil && p.secretEligible(meta.vendor, meta.kind, meta.purpose)
+		markSecretDelivery(ident, profile, row, runtime.GOOS, meta.permissionMode, "")
+		identity = ident
+		servers := kiteACPMCPServers(p.mcpSocket, p.mcpDaemonBin, sessionID, key)
+		mcpDeclared = append(mcpDeclared, wire.SessionMCPListingServer{Name: mcpServerName, Transport: "stdio", Source: "kite"})
+		if meta.appMCP != nil && meta.appMCP.Hub != nil {
+			releaseHub = p.plugins.registerSessionHub(startCtx, sessionID, meta.appMCP, meta.appEnv, meta.vendor)
+		}
+		if meta.appMCP != nil && meta.appMCP.Hub == nil {
+			credentials := make([]appMCPServerCredential, 0, len(meta.appMCP.Servers))
+			for _, server := range meta.appMCP.Servers {
+				mcpDeclared = append(mcpDeclared, wire.SessionMCPListingServer{Name: server.Name, Transport: "stdio", Source: "app"})
+				credentials = append(credentials, appMCPServerCredential{Name: server.Name, Endpoint: server.Endpoint, Token: meta.appEnv[server.TokenEnv]})
+				serverEnv := []map[string]string{
+					{"name": mcpSessionKeyEnv, "value": key},
+					{"name": daemonEditionEnv, "value": string(configuredDaemonEdition())},
+				}
+				if proxy := daemonext.MCPBridgeProxyFromEnv(); proxy != "" {
+					serverEnv = append(serverEnv, map[string]string{"name": daemonext.MCPBridgeProxyEnv, "value": proxy})
+				}
+				servers = append(servers, map[string]any{"name": server.Name, "command": p.mcpDaemonBin,
+					"args": []string{"app-mcp-stdio", "--endpoint", server.Endpoint, "--socket", p.mcpSocket, "--call", sessionID, "--server", server.Name}, "env": serverEnv})
+			}
+			appMCPCredentials.register(sessionID, credentials)
+		}
+		mcpServers = servers
+	}
+	if meta.actionRole == wire.ActionRoleWorker && identity == nil {
+		if managed == nil {
+			return errKiteToolsNotConnected
+		}
+		return errors.New(agenttext.T(agenttext.ZH, "acp.report_tools_unavailable", nil))
+	}
+	defer func() {
+		if identity != nil && !identityHandedToProcess {
+			p.mcpIdentities.release(identity)
+		}
+	}()
+	_, permissionEnv, _ := permissionSpecFor(meta.vendor).permissionArgs(string(meta.permissionMode))
+	cmd.Env = append(cmd.Environ(), permissionEnv...)
+	// G3.2：ACP 进程环境补上会话号、本机 socket 与 daemon 路径（与终端承载同名同值），命令据此
+	// 找到 daemon 并以进程树身份取值。**不加会话凭据**：凭据只用于云鸢工具调用，不进子命令环境。
+	if identity != nil {
+		cmd.Env = append(cmd.Env, acpSessionEnvironment(sessionID, p.mcpSocket, p.mcpDaemonBin)...)
+	}
+	meta.ephemeralEnv = nil
+	for key, value := range meta.appEnv {
+		if key == "LUMENLAN_MCP_TOKEN" || (hasAuthKey && key == profile.keyEnv) {
+			continue
+		}
+		cmd.Env = append(cmd.Env, key+"="+value)
+	}
+	meta.appEnv, meta.appMCP = nil, nil
+	meta.appMCPLoaded = false
+	var keyResult runtimeKeyResult
+	if managed != nil {
+		keyResult = p.runtimeKeys.EnvFor(startCtx, meta.vendor, cmd.Env, spawnACP, meta.keyPlan)
+		cmd.Env = keyResult.Env
+		keyResult.Env = nil
+	}
+	if keyResult.Code != "" {
+		return &runtimeKeyUnavailable{Reason: keyResult.Reason, RetryAfterSeconds: keyResult.RetryAfter}
+	}
+	handedKey := false
+	cleanupPatch := func() {}
+	defer func() {
+		if !handedKey {
+			cleanupPatch()
+			if keyResult.Release != nil {
+				keyResult.Release()
+			}
+		}
+	}()
+	modelOption, effortOption := meta.model, meta.effort
+	var team daemonext.DSHSelection
+	var teamModel string
+	launchProvider, launchModel, hasLaunch := dshModelPair(meta.launchModel)
+	if managed != nil && p.cfg.ContainerChannel == "team" {
+		gateway := p.runtimeKeys.gateway.Load()
+		if gateway == nil {
+			return errors.New("container_channel_unavailable")
+		}
+		var err error
+		team, err = gateway.channelDSHSelection("interactive")
+		if err != nil {
+			return err
+		}
+		modelOption = dshTeamStartModel(team, modelOption, resume)
+		var model, effort string
+		if strings.Contains(modelOption, "/") {
+			// The team selection is a catalogue key (route/id). The patch carries the
+			// provider; the ACP session still has to be switched to it below.
+			model, effort = modelOption, effortOption
+			teamModel, modelOption = modelOption, ""
+		}
+		selection, err := headlessSelectionArgs(meta.vendor, model, effort, "", headlessSelectionSource{
+			ctx: startCtx, bin: spec.Bin, dir: cmd.Dir, env: cmd.Env, extraArgs: spec.ExtraArgs, profile: "acp", team: team, launchModel: meta.launchModel,
+		})
+		if err != nil {
+			return err
+		}
+		cleanupPatch = selection.cleanup
+		cmd.Args = append(cmd.Args, selection.model...)
+	} else if managed != nil {
+		if !resume && modelOption != "" {
+			launchProvider, launchModel, hasLaunch = "deepseek-official", modelOption, true
+			if _, id, ok := dshModelPair(modelOption); ok {
+				launchModel = id
+			}
+		}
+		if hasLaunch {
+			var args []string
+			args, cleanupPatch, err = stageDSHPatch("", []dshPatchEntry{dshACPLaunchEntry(launchProvider, launchModel)})
+			if err != nil {
+				return err
+			}
+			cmd.Args = append(cmd.Args, args...)
+		}
+	}
+	p.runtimeKeys.Cover(sessionID)
+	if err := startCtx.Err(); err != nil {
+		return err
+	}
+	setProcGroup(cmd)
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	var stderr lockedBuffer
+	stderrGuard := newRuntimeGuardWriter(&stderr)
+	cmd.Stderr = stderrGuard
+	s := newACPSession(dshOptions{
+		Identity:  dshIdentity{ProjectID: meta.actionProjectID, WorkOrderID: meta.actionWorkOrderID, Role: meta.actionRole, Attempt: meta.actionAttempt, PermissionMode: meta.permissionMode},
+		SessionID: sessionID, Workspace: meta.workspace, Agent: meta.agent, Cmd: cmd, Emit: p.emit, Log: p.log,
+		LedgerDir: p.deliveryDir(sessionID), RecordsDir: p.acpRecordsDir(profile), RequestID: meta.requestID, MCPServers: mcpServers,
+		MCPDeclared: mcpDeclared, AppMCPUnavailable: meta.appMCPUnavailable,
+		Vendor: meta.vendor, Profile: profile, AuthKeyPresent: hasAuthKey,
+		EmitTerminal: p.emitTerminal,
+		RecordUpload: p.recordUpload,
+		MachineID:    daemonMachineID(p.cfg),
+	})
+	s.turnArbiter = p.sessionTurnArbiter(sessionID, meta.vendor)
+	s.lifecycleRunID = meta.lifecycleRunID
+	if managed != nil {
+		s.runtimeVersion = managed.launch.RuntimeVersion
+	}
+	if managed != nil && keyResult.Identity.Source == "local" {
+		s.onLocalResult = p.runtimeKeys.localObserver(managed.launch.PairID + ":" + managed.launch.NodeDir + ":" + managed.launch.DSHDir)
+	}
+	if p.dshAskAnswer != nil {
+		s.onAskAnswered = func(waitID string, ids []string) error { return p.dshAskAnswer(sessionID, waitID, ids) }
+	}
+	_, nativeID, rerr := s.restore()
+	if rerr != nil {
+		return fmt.Errorf("%s: %w", agenttext.T(agenttext.ZH, "acp.read_state_failed", nil), rerr)
+	}
+	if resume && nativeID == "" {
+		return errors.New("dsh: no native session to resume")
+	}
+	start, wait := cmd.Start, cmd.Wait
+	if managed != nil {
+		managed.withRuntimeKey(keyResult)
+		start, wait = managed.Start, managed.Wait
+	}
+	startErr := start()
+	clearEnvSecret(cmd)
+	if startErr != nil {
+		return startErr
+	}
+	handedKey = true
+	var envNames []string
+	if managed != nil {
+		envNames = managed.envNames
+	}
+	argvShape := dshArgvShape(cmd.Args)
+	p.mcpIdentities.bindPID(sessionID, cmd.Process.Pid)
+	identityHandedToProcess = true
+	providerKeyHanded = true
+	s.peer = acp.NewPeer(in, out, s.handleRequest, s.handleNotification)
+	peerDone := make(chan struct{})
+	go func() {
+		waitErr := wait()
+		cleanupPatch()
+		stderrGuard.Close()
+		// 进程退出留一条记录（退出码 + stderr 尾部）：对话被关时据此分辨是 DSH 自己退出还是别处关的（rc5 P41）。
+		exitCode := -1
+		if cmd.ProcessState != nil {
+			exitCode = cmd.ProcessState.ExitCode()
+		}
+		p.log.Info("DSH ACP 进程退出", zap.String("session", sessionID), zap.Int("exitCode", exitCode),
+			zap.Bool("waitErr", waitErr != nil), zap.String("stderrTail", dshStderrTail(sessionID, stderr.String())),
+			zap.Strings("lastStdoutMethods", s.peerRecentMethods()), zap.Strings("envNames", envNames), zap.Strings("argv", argvShape))
+		appMCPCredentials.release(sessionID)
+		releaseHub()
+		if identity != nil {
+			p.mcpIdentities.release(identity) // 会话进程退出：密钥作废
+		}
+		s.onProcessExit(waitErr)
+		s.markProcessDone()
+		<-peerDone // retain fingerprints until ACP buffered output has drained
+		releaseProviderKey()
+		if keyResult.Release != nil {
+			keyResult.Release()
+		}
+	}()
+	go func() {
+		defer close(peerDone)
+		s.serveACP(p.ctx)
+	}()
+	resumeID := ""
+	if resume {
+		resumeID = nativeID
+	}
+	if err := s.handshake(startCtx, resumeID); err != nil {
+		s.killProcess()
+		if tail := stderr.String(); tail != "" {
+			return fmt.Errorf("%w (%s)", err, truncateACPRunes(tail, 300))
+		}
+		return err
+	}
+	if managed == nil && meta.actionRole != "" {
+		if err := awaitAgentToolsReady(startCtx, s.processDone, identity); err != nil {
+			_ = s.ForceKill()
+			return fmt.Errorf("%w: %v", errKiteToolsNotConnected, err)
+		}
+	}
+	if managed != nil {
+		if resume && hasLaunch {
+			s.mu.Lock()
+			current := s.modelRawLocked()
+			s.mu.Unlock()
+			if current != meta.launchModel {
+				err = s.configureContext(startCtx, meta.launchModel, effortOption)
+			}
+		} else if teamModel != "" {
+			err = s.configureTeamContext(startCtx, team, teamModel, effortOption)
+		} else {
+			s.mu.Lock()
+			current := s.modelRawLocked()
+			s.mu.Unlock()
+			provider, model, paired := dshModelPair(current)
+			if modelOption == current || paired && provider == "deepseek-official" && modelOption == model {
+				modelOption = ""
+			}
+			err = s.configureContext(startCtx, modelOption, effortOption)
+		}
+	}
+	if err != nil {
+		s.Close()
+		return fmt.Errorf("configure DSH: %w", err)
+	}
+	if managed == nil {
+		requested := meta.model
+		var models []string
+		s.mu.Lock()
+		if acpModelsHandshake(meta.vendor) && !sessionKeyed && p.onACPModelsObserved != nil {
+			models = acpModelValues(s.configOptions)
+		}
+		if resume {
+			requested = s.selectedModel
+		}
+		current := s.modelRawLocked()
+		s.mu.Unlock()
+		if requested != "" {
+			if current != requested {
+				err = s.configureContext(startCtx, requested, "")
+			}
+			switch {
+			case err == nil:
+				if !resume {
+					s.mu.Lock()
+					s.selectedModel = requested
+					s.saveStateLocked()
+					s.mu.Unlock()
+				}
+			case errors.Is(err, errDSHClosed):
+				s.Close()
+				return err
+			default:
+				reason := "not_confirmed"
+				if err.Error() == wire.SwitchReasonModelNotListed {
+					reason = "not_listed"
+				}
+				meta.unapplied = append(meta.unapplied, wire.UnappliedDetail{Code: "model", Reason: reason})
+			}
+		}
+		if len(models) > 0 {
+			p.onACPModelsObserved(meta.agent, models)
+		}
+	}
+	actualModel, actualEffort := s.configValues()
+	if managed == nil {
+		meta.model, meta.effort = actualModel, actualEffort
+		if s.permissionUnapplied {
+			meta.unapplied = append(meta.unapplied, wire.UnappliedDetail{Code: "permission", Reason: "unsupported"})
+		}
+	}
+	if actualModel != "" {
+		meta.model = actualModel
+	}
+	if actualEffort != "" {
+		meta.effort = actualEffort
+	}
+	// ACP echoes are actual evidence, including on resume; do not read machine defaults.
+	p.prepareRuntimeOptions(sessionID, meta, false, false)
+	// 连接收不了图片要随 session.started 交出去：网页据此在发送前说「这个对话发不了图片」，
+	// 提前校验图片能力，避免用户发送图片后整条消息被拒。
+	p.recordImageConn(sessionID, s.imageConn())
+	p.recordConnCommands(sessionID, s.commands())
+	if emitStarted {
+		meta.transport = wire.SessionTransportACP
+		frame, ferr := p.sessionStartedFrame(sessionID, meta, false)
+		if ferr != nil {
+			s.Close()
+			return ferr
+		}
+		if gerr := p.reserveAndAwaitSessionStartedContext(startCtx, frame, min(sessionStartBarrierTimeout, time.Until(startDeadline(startCtx)))); gerr != nil {
+			s.Close()
+			return fmt.Errorf("durable session.started: %w", gerr)
+		}
+	}
+	p.mu.Lock()
+	if p.draining.Load() {
+		p.mu.Unlock()
+		if emitStarted {
+			p.rejectSessionStart(meta.requestID, sessionID, meta.lifecycleRunID, "upgrade_draining", errUpgradeDraining.Error(), "")
+		}
+		_ = s.ForceKill()
+		return errUpgradeDraining
+	}
+	meta.transport = wire.SessionTransportACP
+	p.registerSessionLocked(sessionID, s, meta)
+	p.mu.Unlock()
+	s.mu.Lock()
+	s.onConfig = func(model, effort string) {
+		p.recordImageConn(sessionID, s.imageConn())
+		p.changeSessionOptions(sessionID, model, effort, "user_switch", s.clock.Now())
+	}
+	s.mu.Unlock()
+	p.observeInitialOptions(sessionID, actualModel, actualEffort, s.clock.Now())
+	if emitStarted && p.commitSessionStarted != nil {
+		p.commitSessionStarted(sessionID)
+	}
+	if emitStarted {
+		p.emitSessionReady(sessionID, meta)
+	}
+	if managed == nil && meta.actionRole == "" {
+		go func() {
+			if !errors.Is(awaitAgentToolsReady(p.ctx, s.processDone, identity), errKiteToolsNotConnected) {
+				return
+			}
+			select {
+			case <-s.processDone:
+			default:
+				p.reportSessionUnapplied(sessionID, wire.UnappliedDetail{Code: "kite_tools", Reason: "not_connected"})
+			}
+		}()
+	}
+	go func() {
+		s.Run()
+		p.mu.Lock()
+		removed := p.sessions[sessionID] == s
+		if removed {
+			delete(p.sessions, sessionID)
+			delete(p.sessMeta, sessionID)
+			delete(p.sessActivity, sessionID)
+		}
+		p.mu.Unlock()
+		if removed {
+			p.deltas.forget(sessionID)
+		}
+		p.noteSessionClosed(removed)
+	}()
+	// 上一个对象留下的、可能已经写出的送达：握手成功、登记之后对 relay 回报 uncertain（不重发）。
+	s.announceRecovered()
+	if meta.initialPrompt != "" && meta.initialDeliveryID == "" {
+		go func() { _, _ = s.submitInitial(meta.initialPrompt, meta.initialPromptClass) }()
+	}
+	s.mu.Lock()
+	agentSession := s.agentID
+	s.mu.Unlock()
+	p.emitSessionAppsNotice(sessionID, meta)
+	p.log.Info("起 DSH ACP 会话", zap.String("session", sessionID), zap.String("agentSession", agentSession), zap.Bool("resumed", resume))
+	return nil
+}
+
+// dshResumeState 读出 ACP 对象的续接信息（工作区、智能体名）。没有 nativeId 就不是一个能续接的 ACP 会话。
+func (p *ProcSupervisor) dshResumeState(sessionID string) (dshStateDoc, bool, error) {
+	st, err := loadDSHState(p.deliveryDir(sessionID))
+	if err != nil {
+		return dshStateDoc{}, false, fmt.Errorf("%w: %v", errDSHStateCorrupt, err)
+	}
+	if st.NativeID == "" || st.Workspace == "" {
+		return dshStateDoc{}, false, nil
+	}
+	return st, true, nil
+}
+
+// acpResumableIDs 列出本机已结束、能按原 nativeId 接回的 ACP 会话（Hello.ResumableSessions 的 ACP 部分）。
+// ACP 会话不写 tui-sessions，续接凭据只在 session-deliveries/<digest>/dsh-state.json；目录名是 sessionID 的摘要，
+// 会话 id 取同目录送达账本里记下的 sessionId，并以摘要回核。各情形落的记录：
+//   - 升级关停（closeForUpgrade）与普通关闭（Close / CloseAll）：closeLocked 写 dsh-state，带 closedAt、nativeId、workspace；
+//   - daemon 崩溃 / 进程被杀：dsh-state 停在运行中的样子（closedAt 为空），关闭时的可恢复判定没有发生，不报；
+//   - 升级强杀（ForceKill）：dsh-state 冻结、不写 closedAt，不报；
+//   - 用户删除（ForgetSession）：整个账本目录删掉，自然不报。
+//
+// 超出 endedRecordTTL / maxEndedRecords 的与 TUI 记录同口径不报；仍在跑的会话不报。
+func (p *ProcSupervisor) acpResumableIDs() []string {
+	if p.state == nil || p.state.path == "" {
+		return nil
+	}
+	root := filepath.Join(filepath.Dir(p.state.path), "session-deliveries")
+	dirs, err := os.ReadDir(root)
+	if err != nil {
+		return nil
+	}
+	type candidate struct {
+		id       string
+		closedAt time.Time
+	}
+	cutoff := timeNow().Add(-endedRecordTTL)
+	var found []candidate
+	for _, dir := range dirs {
+		if !dir.IsDir() {
+			continue
+		}
+		path := filepath.Join(root, dir.Name())
+		st, err := loadDSHState(path)
+		if err != nil || !acpStateResumable(st) || st.ClosedAt.Before(cutoff) {
+			continue
+		}
+		ledger, err := loadDeliveryLedger(path)
+		if err != nil || ledger.SessionID == "" || deliveryDigest(ledger.SessionID) != dir.Name() {
+			continue
+		}
+		found = append(found, candidate{id: ledger.SessionID, closedAt: st.ClosedAt})
+	}
+	sort.Slice(found, func(i, j int) bool { return found[i].closedAt.After(found[j].closedAt) })
+	if len(found) > maxEndedRecords {
+		found = found[:maxEndedRecords]
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]string, 0, len(found))
+	for _, c := range found {
+		if _, running := p.sessions[c.id]; !running {
+			out = append(out, c.id)
+		}
+	}
+	return out
+}
+
+// acpStateResumable 与关闭时的判定（closeLocked 的 closeResumable）同口径：关闭时成功落了 closedAt、nativeId、
+// 工作区，且该承载的续接不依赖运行时才知道的能力声明——内置托管的 ACP（DeepSeek）固定走 session/resume。
+// 第三方 ACP 的续接方式要握手时由对端声明，重启后无从核实，不报（宁漏不冒充）。
+func acpStateResumable(st dshStateDoc) bool {
+	if st.ClosedAt.IsZero() || st.NativeID == "" || st.Workspace == "" {
+		return false
+	}
+	row, ok := rowFor(st.vendorOrLegacy())
+	return ok && row.acp != nil && row.acp.startManaged != nil
+}
+
+// resumeACP 用 relay 的 SessionResume 续接一个 ACP 会话：新建对象、新 runId，SessionStarted.RequestID 回显
+// relay 带来的值；旧对象留下的未决送达判 uncertain、不重发。
+func (p *ProcSupervisor) resumeACP(cmd wire.SessionResume, st dshStateDoc, deadline time.Time) error {
+	vendor := st.vendorOrLegacy()
+	spec := p.cfg.AgentSpecFor(vendor)
+	workspace, err := canonicalWorkspaceForCommand(st.Workspace, cmd.WorkspacePolicy)
+	if err != nil {
+		p.emitSessionErrorForRequest(cmd.RequestID, cmd.SessionID, "resume_no_context", agenttext.T(agenttext.ZH, "acp.resume_workspace_missing", nil), "")
+		return fmt.Errorf("%s %s: %w", agenttext.T(agenttext.ZH, "acp.resume_workspace_invalid", nil), cmd.SessionID, err)
+	}
+	resumed := true
+	meta := sessionMeta{lifecycleRunID: cmd.RunID, appMCP: cmd.AppMCP, appEnv: cmd.AppEnv, appMCPLoaded: true, appMCPUnavailable: cmd.AppMCPUnavailable, keyPlan: runtimePlan(cmd.KeySource, cmd.KeyVersion), startDeadline: deadline, actionProjectID: st.Identity.ProjectID, actionWorkOrderID: st.Identity.WorkOrderID, actionRole: st.Identity.Role, actionAttempt: st.Identity.Attempt, permissionMode: st.Identity.PermissionMode, agent: st.Agent, vendor: vendor, workspace: workspace, launchModel: st.Model, requestID: cmd.RequestID, transport: wire.SessionTransportACP, resumed: &resumed}
+	if err := p.bindArbiterRun(cmd.SessionID, vendor, cmd.RunID, cmd.RequestID); err != nil {
+		return err
+	}
+	if err := p.spawnACPSession(cmd.SessionID, spec, meta, true, true); err != nil {
+		if errors.Is(err, errRuntimeMarkerFailed) {
+			p.emitSessionErrorForRequest(cmd.RequestID, cmd.SessionID, "runtime_marker_failed", "", "")
+			return err
+		}
+		code := "resume_failed"
+		var keyErr *runtimeKeyUnavailable
+		if errors.As(err, &keyErr) {
+			code = keyErr.sessionErrorCode()
+			p.emitSessionErrorForRequest(cmd.RequestID, cmd.SessionID, code, "", "", keyErr.RetryAfterSeconds)
+			return err
+		}
+		p.emitSessionErrorForRequest(cmd.RequestID, cmd.SessionID, code, agenttext.T(agenttext.ZH, "acp.resume_failed", agenttext.P{"error": err}), "")
+		return err
+	}
+	return nil
+}
+
+func dshTeamStartModel(team daemonext.DSHSelection, selected string, resume bool) string {
+	if selected == "" && !resume {
+		if model, ok := team.Default(); ok {
+			return model
+		}
+	}
+	return selected
+}
+
+// issueDSHMCPIdentity 为 DeepSeek 对话签发云鸢 MCP 身份：签发、标行动角色、标可走原生提问，三步一处完成。
+// 🔴 真机门也调这一处：DSH 的 MCP 客户端会探 resources/list，只有带「可提问」标记的身份才答空清单；
+// 答 method not found 时 DSH 会在 ACP 标准输出写调试行，破坏协议连接。
+func issueDSHMCPIdentity(ids *mcpIdentityRegistry, sessionID string, role wire.ActionRole) (*mcpIdentity, string, error) {
+	ident, key, err := ids.issue(sessionID, mcpPeerCredSupported)
+	if err != nil {
+		return nil, "", err
+	}
+	ident.markActionRole(role)
+	ident.markDSHAskEligible()
+	return ident, key, nil
+}
+
+// dshStderrTail 取 stderr 最后 300 个字符：先整体遮密钥再截，切点不会留下半截密钥。
+func dshStderrTail(sessionID, text string) string {
+	masked, _ := secretEgressGuard().String(strings.TrimSpace(text))
+	runes := []rune(secretText(sessionID, masked))
+	if len(runes) > 300 {
+		return "…" + truncateACPRunes(string(runes[len(runes)-300:]), 300)
+	}
+	return string(runes)
+}
+
+// dshArgvShape 是 argv 的形态：可执行文件只留文件名，以 - 开头的选项原样保留，其余取值一律换成 <value>。
+// 只用于诊断日志（rc6 P57），不带路径与取值。
+func dshArgvShape(args []string) []string {
+	out := make([]string, 0, len(args))
+	for i, arg := range args {
+		switch {
+		case i == 0:
+			out = append(out, filepath.Base(arg))
+		case strings.HasPrefix(arg, "-"):
+			name, _, _ := strings.Cut(arg, "=")
+			out = append(out, name)
+		default:
+			out = append(out, "<value>")
+		}
+	}
+	return out
+}

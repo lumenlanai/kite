@@ -1,0 +1,19 @@
+{
+  "deviceRequest": {
+    "method": "POST",
+    "path": "/v1/connect/app/runs/ar_00000000-0000-0000-0000-000000000001/site-package",
+    "authentication": "device bearer",
+    "contentType": "application/zip"
+  },
+  "forwardedRequest": {
+    "method": "PUT",
+    "path": "/v1/lumi/kite/runs/ar_00000000-0000-0000-0000-000000000001/site",
+    "authentication": "one-run site upload token held only on relay",
+    "contentType": "application/zip",
+    "idempotencyKey": "ar_00000000-0000-0000-0000-000000000001:site"
+  },
+  "response": {
+    "slug": "fixture",
+    "url": "https://fixture.example.org"
+  }
+}

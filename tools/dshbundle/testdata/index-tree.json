@@ -1,0 +1,17 @@
+{
+  "entries": [
+    {
+      "path": "bin/tool",
+      "type": "f",
+      "mode": 493,
+      "content": "#!/bin/sh\n"
+    },
+    {
+      "path": "data.txt",
+      "type": "f",
+      "mode": 420,
+      "content": "hello\n"
+    }
+  ],
+  "treeDigest": "879bf9ab60a7525d356c6c6ed4f275b6fc1d7f6643dfcc7f0efb33d4ce7d375d"
+}

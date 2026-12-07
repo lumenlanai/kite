@@ -1,0 +1,98 @@
+{
+ "scene": "codex-apply-patch",
+ "source": "codex/apply-patch.jsonl",
+ "support": {
+  "vendor": "codex",
+  "version": "",
+  "supported": true
+ },
+ "items": [
+  {
+   "id": "s1:turn:01a16247-2b4b-72b0-a5cb-1e07c9acd276",
+   "seq": 1,
+   "kind": "turn",
+   "at": 1792650193741,
+   "state": "done",
+   "startedAt": 1792650193741,
+   "endedAt": 1792650207318,
+   "durationMs": 13577,
+   "model": "gpt-6-luna",
+   "effort": "low"
+  },
+  {
+   "id": "s1:01a16247-38a5-72a3-b5ab-f2182abf704b",
+   "seq": 2,
+   "kind": "user",
+   "turn": "s1:turn:01a16247-2b4b-72b0-a5cb-1e07c9acd276",
+   "at": 1792650197159,
+   "text": "Use only the apply_patch tool, exactly three times, and nothing else (no shell commands, no reading files). 1) apply_patch updating notes.md: change the line 'line two' to 'line 2 (edited)'. 2) apply_patch updating notes.md with a hunk whose context line is 'NOT_PRESENT_XYZ' changed to 'x' - this is expected to fail; do not retry. 3) apply_patch adding a new file summary.md with two lines '# Summary' and 'done'. Then reply finished.",
+   "source": "terminal"
+  },
+  {
+   "id": "s1:exec-bc4e3f32-add8-40b8-9fff-9b8727cfec70",
+   "seq": 3,
+   "kind": "action",
+   "turn": "s1:turn:01a16247-2b4b-72b0-a5cb-1e07c9acd276",
+   "at": 1792650198737,
+   "state": "done",
+   "startedAt": 1792650198737,
+   "endedAt": 1792650198737,
+   "actionKind": "edit",
+   "tool": "apply_patch",
+   "summary": {
+    "path": "/home/demo/notes/notes.md"
+   },
+   "changes": [
+    {
+     "path": "/home/demo/notes/notes.md",
+     "op": "modify",
+     "added": 1,
+     "removed": 1,
+     "diffable": true
+    }
+   ]
+  },
+  {
+   "id": "s1:exec-f30939c0-0727-47bf-8dc6-5ad20f098c9e",
+   "seq": 4,
+   "kind": "action",
+   "turn": "s1:turn:01a16247-2b4b-72b0-a5cb-1e07c9acd276",
+   "at": 1792650204289,
+   "state": "done",
+   "startedAt": 1792650204289,
+   "endedAt": 1792650204289,
+   "actionKind": "write",
+   "tool": "apply_patch",
+   "summary": {
+    "path": "/home/demo/notes/summary.md"
+   },
+   "changes": [
+    {
+     "path": "/home/demo/notes/summary.md",
+     "op": "create",
+     "added": 2,
+     "removed": 0,
+     "diffable": true
+    }
+   ]
+  },
+  {
+   "id": "s1:msg_0e2979d144017586016ad9abded19881909f5c24023c2ce6f2",
+   "seq": 5,
+   "kind": "text",
+   "turn": "s1:turn:01a16247-2b4b-72b0-a5cb-1e07c9acd276",
+   "at": 1792650207050,
+   "text": "finished"
+  }
+ ],
+ "patches": {
+  "s1:exec-bc4e3f32-add8-40b8-9fff-9b8727cfec70#0": {
+   "path": "/home/demo/notes/notes.md",
+   "patch": "--- /home/demo/notes/notes.md\n+++ /home/demo/notes/notes.md\n@@ -3,3 +3,3 @@\n line one\n-line two\n+line 2 (edited)\n line three"
+  },
+  "s1:exec-f30939c0-0727-47bf-8dc6-5ad20f098c9e#0": {
+   "path": "/home/demo/notes/summary.md",
+   "patch": "--- /dev/null\n+++ /home/demo/notes/summary.md\n@@ -0,0 +1,2 @@\n+# Summary\n+done"
+  }
+ }
+}

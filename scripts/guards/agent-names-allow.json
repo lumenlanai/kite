@@ -1,0 +1,9 @@
+{
+  "words": {
+    "cmd": "Windows 命令解释器 cmd.exe 与服务模板函数名，与 command-code 的别名同形"
+  },
+  "constExclude": {
+    "wire.ConvTokenBasisClaude": "用量计量口径名，值与 Claude 的别名同形"
+  },
+  "sites": []
+}

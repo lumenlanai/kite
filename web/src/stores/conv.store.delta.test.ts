@@ -1,0 +1,184 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { convKey, RECORD_RETRY_DELAYS_MS, useConvStore, type ConvTransport, type SnapshotWindow } from './conv'
+import { setConvCacheAccount, setConvCacheBackendForTest, type CachedConv, type ConvCacheBackend } from '../util/convCache'
+import { CONV_RECORD_ARRIVAL_WINDOW_MS, type ConvItem, type ConvSnapshot } from '../wire/events'
+
+const item = (n: number, text = `第 ${n} 条`): ConvItem => ({ id: `i${n}`, seq: n, kind: 'text', text })
+const full = (over: Partial<ConvSnapshot> & { requestId?: string }): ConvSnapshot => ({
+  sessionId: 's1',
+  epoch: 'e1',
+  rev: 0,
+  lastSeq: 0,
+  support: { vendor: 'claude', version: '1', supported: true },
+  items: [],
+  compacting: null,
+  ...over,
+})
+
+function setup() {
+  const map = new Map<string, unknown>()
+  const backend: ConvCacheBackend = {
+    get: async (k) => map.get(k),
+    put: async (k, v) => void map.set(k, v),
+    remove: async (k) => void map.delete(k),
+    list: async () => [...map].map(([key, v]) => ({ key, bytes: (v as CachedConv).bytes ?? 0, usedAt: (v as CachedConv).usedAt ?? 0 })),
+  }
+  setConvCacheBackendForTest(backend)
+  setConvCacheAccount('u1')
+  const requests: { sessionId: string; requestId: string; window?: SnapshotWindow }[] = []
+  const transport: ConvTransport = {
+    watch: () => {},
+    requestSnapshot: (sessionId, requestId, window) => void requests.push({ sessionId, requestId, window }),
+  }
+  const conv = useConvStore()
+  conv.setTransport(transport)
+  return { conv, map, requests }
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  setActivePinia(createPinia())
+})
+afterEach(() => {
+  setConvCacheBackendForTest(null)
+  vi.useRealTimers()
+})
+
+describe('对话增量加载与浏览器缓存', () => {
+  it('首开整窗取；再开先显示缓存、只请求此后变过的，合并后与同一时刻的整份快照逐条相同', async () => {
+    const a = setup()
+    // 首次：无缓存，整窗。
+    const release = a.conv.watch('s1'); a.conv.ensureLoaded('s1')
+    await vi.advanceTimersByTimeAsync(10)
+    expect(a.requests).toHaveLength(1)
+    expect(a.requests[0]!.window?.sinceRev).toBeUndefined()
+    a.conv.onSnapshot(full({ requestId: a.requests[0]!.requestId, rev: 5, lastSeq: 5, items: [1, 2, 3, 4, 5].map((n) => item(n)) }))
+    await vi.advanceTimersByTimeAsync(2100) // 缓存写入
+    release()
+
+    // 此后：第 2 条被更新、第 4 条被撤回、新增第 6、7 条。
+    const afterChange: ConvItem[] = [item(1), item(2, '第 2 条（已更新）'), item(3), item(5), item(6), item(7)]
+
+    // 再开：缓存先出现，请求带纪元与版本。
+    a.requests.length = 0
+    const release2 = a.conv.watch('s1'); a.conv.ensureLoaded('s1')
+    await vi.advanceTimersByTimeAsync(10)
+    expect(a.conv.entries['s1']!.items.map((x) => x.id)).toEqual(['i1', 'i2', 'i3', 'i4', 'i5'])
+    expect(a.conv.entries['s1']!.hydrated).toBe(true)
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(a.requests).toHaveLength(1)
+    expect(a.requests[0]!.window).toMatchObject({ epoch: 'e1', sinceRev: 5 })
+    a.conv.onSnapshot(
+      full({ requestId: a.requests[0]!.requestId, delta: true, retracted: ['i4'], rev: 9, lastSeq: 7, items: [item(2, '第 2 条（已更新）'), item(6), item(7)] }),
+    )
+    expect(a.conv.entries['s1']!.items).toEqual(afterChange)
+    expect(a.conv.entries['s1']!.rev).toBe(9)
+    release2()
+
+    // 对照：一份全新的整份快照得到同样的条目序列。
+    setActivePinia(createPinia())
+    const b = setup()
+    b.conv.watch('s1'); b.conv.ensureLoaded('s1')
+    await vi.advanceTimersByTimeAsync(10)
+    b.conv.onSnapshot(full({ requestId: b.requests[0]!.requestId, rev: 9, lastSeq: 7, items: afterChange }))
+    // b 共用同一个缓存后端，已有 a 留下的缓存 → 先读到缓存再被整份快照对齐
+    expect(b.conv.entries['s1']!.items).toEqual(afterChange)
+  })
+
+  it('纪元换了：服务端回整窗，本地旧内容整份替换（不和缓存拼）', async () => {
+    const a = setup()
+    a.map.set('u1:s1:live', { v: 2, epoch: 'old', rev: 4, lastSeq: 4, olderSeq: 0, support: null, items: [item(1), item(2), item(3), item(4)], bytes: 100, usedAt: 1 })
+    a.conv.watch('s1'); a.conv.ensureLoaded('s1')
+    await vi.advanceTimersByTimeAsync(1300)
+    expect(a.requests[0]!.window).toMatchObject({ epoch: 'old', sinceRev: 4 })
+    a.conv.onSnapshot(full({ requestId: a.requests[0]!.requestId, epoch: 'new', rev: 2, lastSeq: 2, items: [item(1, 'x'), item(2, 'y')] }))
+    expect(a.conv.entries['s1']!.items.map((x) => x.text)).toEqual(['x', 'y'])
+    expect(a.conv.entries['s1']!.epoch).toBe('new')
+  })
+
+  it('请求了增量却回了整窗（服务端不支持增量）：整份替换成这一窗，不和旧内容拼；更早的留给往上翻', async () => {
+    const a = setup()
+    a.map.set('u1:s1:live', { v: 2, epoch: 'e1', rev: 5, lastSeq: 5, olderSeq: 0, support: null, items: [1, 2, 3, 4, 5].map((n) => item(n)), bytes: 100, usedAt: 1 })
+    a.conv.watch('s1'); a.conv.ensureLoaded('s1')
+    await vi.advanceTimersByTimeAsync(1300)
+    a.conv.onSnapshot(full({ requestId: a.requests[0]!.requestId, rev: 8, lastSeq: 6, olderSeq: 4, items: [item(4), item(5), item(6)] }))
+    expect(a.conv.entries['s1']!.items.map((x) => x.id)).toEqual(['i4', 'i5', 'i6'])
+    expect(a.conv.entries['s1']!.olderSeq).toBe(4)
+  })
+
+  // 用户往上翻看的位置不能被重取快照抽走（回归：对话输出时被拉回底部）。
+  it('服务端对过的内容：要增量却回整窗，窗口之前（往上翻加载过的更早页）照留', async () => {
+    const a = setup()
+    a.conv.watch('s1'); a.conv.ensureLoaded('s1')
+    await vi.advanceTimersByTimeAsync(10)
+    a.conv.onSnapshot(full({ requestId: a.requests[0]!.requestId, rev: 6, lastSeq: 6, olderSeq: 0, items: [1, 2, 3, 4, 5, 6].map((n) => item(n)) }))
+    // 缺了几条变化：重取快照，服务端嫌变化太多、回了一整窗（不含最早几条）。
+    a.conv.onEvent({ sessionId: 's1', epoch: 'e1', rev: 99, op: 'upsert', item: item(7) })
+    await vi.advanceTimersByTimeAsync(1300)
+    expect(a.requests[1]!.window).toMatchObject({ epoch: 'e1', sinceRev: 6 })
+    a.conv.onSnapshot(full({ requestId: a.requests[1]!.requestId, rev: 99, lastSeq: 7, olderSeq: 4, items: [5, 6, 7].map((n) => item(n)) }))
+    expect(a.conv.entries['s1']!.items.map((x) => x.id)).toEqual(['i1', 'i2', 'i3', 'i4', 'i5', 'i6', 'i7'])
+  })
+
+  it('纪元换了：旧内容先留着不清空、不退回「正在读取」，整窗取回来一次换掉', async () => {
+    const a = setup()
+    a.conv.watch('s1'); a.conv.ensureLoaded('s1')
+    await vi.advanceTimersByTimeAsync(10)
+    a.conv.onSnapshot(full({ requestId: a.requests[0]!.requestId, rev: 3, lastSeq: 3, items: [1, 2, 3].map((n) => item(n)) }))
+    a.conv.onEvent({ sessionId: 's1', epoch: 'e2', rev: 1, op: 'upsert', item: item(10) })
+    const e = a.conv.entries['s1']!
+    expect(e.hydrated).toBe(true)
+    expect(e.items.map((x) => x.id)).toEqual(['i1', 'i2', 'i3'])
+    await vi.advanceTimersByTimeAsync(1300)
+    expect(a.requests[1]!.window?.sinceRev).toBeUndefined()
+    a.conv.onSnapshot(full({ requestId: a.requests[1]!.requestId, epoch: 'e2', rev: 1, lastSeq: 10, items: [item(8), item(9)] }))
+    expect(a.conv.entries['s1']!.items.map((x) => x.id).slice(0, 2)).toEqual(['i8', 'i9'])
+    expect(a.conv.entries['s1']!.epoch).toBe('e2')
+  })
+
+  it('缓存损坏：按没有缓存走，整窗加载', async () => {
+    const a = setup()
+    a.map.set('u1:s1:live', { v: 2, epoch: 'e1', rev: 3, lastSeq: 3, olderSeq: 0, items: 'oops' })
+    a.conv.watch('s1'); a.conv.ensureLoaded('s1')
+    await vi.advanceTimersByTimeAsync(1300)
+    expect(a.requests[0]!.window?.sinceRev).toBeUndefined()
+    expect(a.conv.entries['s1']!.hydrated).toBe(false)
+  })
+
+  it('对话结束后缓存被删除', async () => {
+    const a = setup()
+    a.map.set('u1:s1:live', { v: 2, epoch: 'e1', rev: 3, lastSeq: 3, olderSeq: 0, support: null, items: [item(1)], bytes: 100, usedAt: 1 })
+    a.conv.dropCache('s1')
+    await vi.advanceTimersByTimeAsync(10)
+    expect(a.map.has('u1:s1:live')).toBe(false)
+  })
+
+  it('记录还在整理：自动重读，取到即显示；重读用完落成读不出来', async () => {
+    const a = setup()
+    const sentFor = (id: string) => a.requests.filter((r) => r.sessionId === id)
+    const pending = (id: string) => a.conv.onSnapshotDenied({ sessionId: id, requestId: sentFor(id).at(-1)!.requestId, reason: 'record_pending' })
+    // ① 整理中先显示「整理中」，3 秒后自动重读，取到就显示记录。
+    const meta = { version: 1, source: 'native', complete: true, startedAt: 1, endedAt: 2, outcome: {}, counts: { messages: 1, actions: 0, questions: 0, textBytes: 4 } } as const
+    a.conv.watch('s1', 'record'); a.conv.ensureLoaded('s1', 'record')
+    await vi.advanceTimersByTimeAsync(10)
+    pending('s1')
+    expect(a.conv.entries[convKey('s1', 'record')]!.unavailable).toBe('record_pending')
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(sentFor('s1')).toHaveLength(2)
+    a.conv.onSnapshot(full({ requestId: sentFor('s1')[1]!.requestId, rev: 1, lastSeq: 1, items: [item(1)], record: meta }))
+    expect(a.conv.entries[convKey('s1', 'record')]).toMatchObject({ hydrated: true, unavailable: null })
+    // ② 一直整理不好：每次都回「整理中」，重读次数由到达时限推出，最后一次重读不早于时限，用完落成「读不出来」。
+    a.conv.watch('s2', 'record'); a.conv.ensureLoaded('s2', 'record')
+    await vi.advanceTimersByTimeAsync(10)
+    const t0 = Date.now()
+    for (const wait of RECORD_RETRY_DELAYS_MS) {
+      pending('s2')
+      await vi.advanceTimersByTimeAsync(wait)
+    }
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(CONV_RECORD_ARRIVAL_WINDOW_MS)
+    pending('s2')
+    expect(sentFor('s2')).toHaveLength(1 + RECORD_RETRY_DELAYS_MS.length)
+    expect(a.conv.entries[convKey('s2', 'record')]!.unavailable).toBe('record_failed')
+  })
+})
