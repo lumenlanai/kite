@@ -24,6 +24,7 @@ import { effortLevelName, modelDisplayName } from '../../util/modelLabel'
 import { snapshotText } from '../../util/modelSnapshot'
 import { terminalTargetLabel } from '../../util/sessionLine'
 import { useModelLabels } from '../../composables/useModelLabels'
+import { choiceLabels } from '../../util/sessionChoices'
 import { toast } from '../../composables/useToast'
 import { sessionHeaderMessages } from '../../i18n/sessionHeader'
 import { t, locale, type MessageKey } from '../../i18n'
@@ -59,7 +60,8 @@ const dirTail = computed(() => pathTail(dir.value))
 
 // 创建时写死的快照，只读 runtimeOptions；读不到写「模型未知」并带原因，不用“默认”冒充事实，也不拿 session.model 兜底。
 const { labelsFor } = useModelLabels()
-const modelLabels = computed(() => labelsFor(props.session.machineId, props.session.agent))
+// 与换模型小卡同一合并顺序：会话自报的 choices 名字优先于就绪清单的名字。
+const modelLabels = computed(() => ({ ...labelsFor(props.session.machineId, props.session.agent), ...choiceLabels(props.session.runtimeOptions?.choices) }))
 const snap = computed(() => snapshotText(props.session, modelLabels.value))
 const modelRaw = computed(() => props.session.runtimeOptions?.model?.trim() || '')
 const effortRaw = computed(() => props.session.runtimeOptions?.effort?.trim() || '')
