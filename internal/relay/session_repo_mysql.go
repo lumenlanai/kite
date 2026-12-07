@@ -2455,7 +2455,7 @@ func (r *mysqlSessionRepo) DeleteSession(id string) error {
 		if err != nil {
 			return err
 		}
-		defer tx.Rollback()
+		defer func() { _ = tx.Rollback() }()
 		if err := deleteSessionTx(ctx, tx, id); err != nil {
 			return err
 		}
@@ -2490,7 +2490,7 @@ func (r *mysqlSessionRepo) ArchiveSession(id string, at time.Time) error {
 		if err != nil {
 			return err
 		}
-		defer tx.Rollback()
+		defer func() { _ = tx.Rollback() }()
 		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET archived_at=? WHERE id=? AND archived_at IS NULL`, at, id); err != nil {
 			return err
 		}
@@ -2513,7 +2513,7 @@ func (r *mysqlSessionRepo) DeleteArchivedSessionIfUnreferenced(id string) (bool,
 		if err != nil {
 			return err
 		}
-		defer tx.Rollback()
+		defer func() { _ = tx.Rollback() }()
 		var candidate string
 		err = tx.QueryRowContext(ctx, `SELECT id FROM sessions WHERE id=? AND archived_at IS NOT NULL FOR UPDATE`, id).Scan(&candidate)
 		if errors.Is(err, sql.ErrNoRows) {
