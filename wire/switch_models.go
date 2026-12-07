@@ -34,6 +34,7 @@ const CapOpenCodeSwitchModel = "opencode.switch-model.v1"
 // SwitchSupportedVendor 报告这一家在会话里的 `/model` 选择器操作已经真机核实过（核实表）。
 // 没核实的家（copilot 等）不开放换模型：入口只读，MCP 回 switch_unsupported。OpenCode 2.x 不走选择器，
 // 由 CapOpenCodeSwitchModel 单独开放。
+// ACP 会话按 CapACPSessionSwitch 和会话自报的可选值判断。
 func SwitchSupportedVendor(vendor string) bool {
 	switch VendorOf(vendor) {
 	case "claude-code", "codex":
