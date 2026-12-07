@@ -958,6 +958,16 @@ func (a *App) agentConfirmSessionControlInner(ctx context.Context, c agentCreden
 	if json.Unmarshal(raw, &input) != nil {
 		return nil, errors.New("invalid_arguments")
 	}
+	archivedRemoval := func(sid string) (map[string]any, bool) {
+		if name != sessiontools.Remove {
+			return nil, false
+		}
+		archived, visible := a.visibleArchivedSession(ctx, c.Owner, sid)
+		if !visible || !a.agentMachineAllowed(c, archived.MachineID) {
+			return nil, false
+		}
+		return map[string]any{"status": "archived", "sessionId": archived.ID}, true
+	}
 	if confirm, ok := input["confirmationToken"]; ok {
 		if len(input) != 1 && !(name == sessiontools.Close && len(input) == 2 && input["sessionId"] != nil) {
 			return nil, errors.New("invalid_arguments")
@@ -977,6 +987,11 @@ func (a *App) agentConfirmSessionControlInner(ctx context.Context, c agentCreden
 			}
 		}
 		s, ok := a.sessions.Get(preview.Args.SessionID)
+		if !ok {
+			if result, archived := archivedRemoval(preview.Args.SessionID); archived {
+				return result, nil
+			}
+		}
 		if !ok || !a.agentMachineAllowed(c, s.MachineID) {
 			return nil, errors.New("not_found")
 		}
@@ -991,6 +1006,11 @@ func (a *App) agentConfirmSessionControlInner(ctx context.Context, c agentCreden
 		return nil, errors.New("invalid_arguments")
 	}
 	s, ok := a.sessions.Get(args.SessionID)
+	if !ok {
+		if result, archived := archivedRemoval(args.SessionID); archived {
+			return result, nil
+		}
+	}
 	if !ok || !a.agentMachineAllowed(c, s.MachineID) || !a.sessionAccessibleTo(c.Owner, s.ID) {
 		return nil, errors.New("not_found")
 	}

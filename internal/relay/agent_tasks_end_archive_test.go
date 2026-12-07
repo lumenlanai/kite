@@ -127,10 +127,28 @@ func TestEndActionArchivesSessionsAndKeepsThemReadable(t *testing.T) {
 	a.retirePreviousMain(owner, action, former, false)
 	waitTidy(former)
 	archived(former)
-	for range 2 {
-		out, handled, err := a.executeSessionControl(ctx, owner, mcptools.Remove, sessionToolArgs{SessionID: removed})
-		if err != nil || !handled || out.(map[string]any)["status"] != "archived" {
-			t.Fatalf("remove action member: %v %t %v", out, handled, err)
+	credential := agentCredential{ID: "archive-fixture", Owner: owner, Scopes: agentScopes, Machines: []string{machine}}
+	guestCredential := agentCredential{ID: "guest-fixture", Owner: guest, Scopes: agentScopes, Machines: []string{machine}}
+	otherMachine := credential
+	otherMachine.Machines = []string{"m-elsewhere"}
+	removeArgs := json.RawMessage(`{"sessionId":"` + removed + `"}`)
+	removePreview, err := a.agentToolCall(ctx, credential, mcptools.Remove, removeArgs)
+	if err != nil || removePreview.(map[string]any)["status"] != "confirmation_required" {
+		t.Fatalf("remove preview: %v %v", removePreview, err)
+	}
+	if _, ok := a.sessions.Get(removed); !ok {
+		t.Fatal("remove preview archived the member before confirmation")
+	}
+	removeTicket, _ := json.Marshal(map[string]any{"confirmationToken": removePreview.(map[string]any)["confirmationToken"]})
+	for _, args := range []json.RawMessage{removeTicket, removeArgs, removeTicket} {
+		out, err := a.agentToolCall(ctx, credential, mcptools.Remove, args)
+		if err != nil || out.(map[string]any)["status"] != "archived" || out.(map[string]any)["sessionId"] != removed {
+			t.Fatalf("remove action member: %v %v", out, err)
+		}
+	}
+	for _, denied := range []agentCredential{guestCredential, otherMachine} {
+		if out, err := a.agentToolCall(ctx, denied, mcptools.Remove, removeArgs); err == nil || err.Error() != "not_found" {
+			t.Fatalf("unauthorized repeat remove: %v %v", out, err)
 		}
 	}
 	archived(removed)
@@ -203,6 +221,18 @@ func TestEndActionArchivesSessionsAndKeepsThemReadable(t *testing.T) {
 		out, err = read(owner, mcptools.Get, "sessionId", id)
 		if err != nil || out.(map[string]any)["source"] != "relay_archived_session" || out.(map[string]any)["session"].(sessionToolView).ArchivedAt == nil {
 			t.Fatalf("get archived %s: %v, err=%v", id, out, err)
+		}
+	}
+	hostArgs := json.RawMessage(`{"sessionId":"` + host + `"}`)
+	for method, source := range map[string]string{mcptools.Get: "relay_archived_session", mcptools.Content: "record"} {
+		out, err := a.agentToolCall(ctx, credential, method, hostArgs)
+		if err != nil || out.(map[string]any)["source"] != source {
+			t.Fatalf("external %s for archived host: %v %v", method, out, err)
+		}
+		for _, denied := range []agentCredential{guestCredential, otherMachine} {
+			if out, err := a.agentToolCall(ctx, denied, method, hostArgs); err == nil || err.Error() != "not_found" {
+				t.Fatalf("unauthorized external %s for archived host: %v %v", method, out, err)
+			}
 		}
 	}
 	if ids := list(owner); !slices.Equal(ids, []string{former, host, restarted, member, removed}) {
