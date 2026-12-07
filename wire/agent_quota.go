@@ -99,3 +99,7 @@ type AgentQuotaResponse struct {
 	ErrorCode          string              `json:"errorCode,omitempty"`
 	Message            string              `json:"message,omitempty"`
 }
+
+func (r AgentQuotaResponse) HasReading() bool {
+	return len(r.Buckets) > 0 || len(r.Balances) > 0
+}

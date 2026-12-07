@@ -42,3 +42,13 @@ func SwitchSupportedVendor(vendor string) bool {
 	}
 	return false
 }
+
+// ACPSwitchVerifiedVendor reports whether mid-conversation ACP switching is verified for this vendor.
+// New vendors need a record from a real device.
+func ACPSwitchVerifiedVendor(vendor string) bool {
+	switch VendorOf(vendor) {
+	case "antigravity", "grok", "deepseek-harness":
+		return true
+	}
+	return false
+}

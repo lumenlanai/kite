@@ -54,6 +54,7 @@ type RuntimeChoices struct {
 type RuntimeChoice struct {
 	Value string `json:"value"`
 	Label string `json:"label,omitempty"`
+	Group string `json:"group,omitempty"`
 }
 
 // 快照的来源（RuntimeOptions.Source）。
@@ -206,7 +207,7 @@ func CopyRuntimeChoicesForAgent(choices *RuntimeChoices, agent string) *RuntimeC
 	if choices == nil {
 		return nil
 	}
-	copyChoices := func(input []RuntimeChoice, limit int, valid func(string) bool) []RuntimeChoice {
+	copyChoices := func(input []RuntimeChoice, limit int, valid func(string) bool, allowGroup bool) []RuntimeChoice {
 		result := make([]RuntimeChoice, 0, min(len(input), limit))
 		seen := make(map[string]struct{}, cap(result))
 		for _, choice := range input {
@@ -220,6 +221,9 @@ func CopyRuntimeChoicesForAgent(choices *RuntimeChoices, agent string) *RuntimeC
 			if utf8.RuneCountInString(choice.Label) > 80 || redact.HasSecret([]byte(choice.Label)) {
 				choice.Label = ""
 			}
+			if !allowGroup || utf8.RuneCountInString(choice.Group) > 40 || redact.HasSecret([]byte(choice.Group)) {
+				choice.Group = ""
+			}
 			result = append(result, choice)
 			if len(result) == limit {
 				break
@@ -228,8 +232,8 @@ func CopyRuntimeChoicesForAgent(choices *RuntimeChoices, agent string) *RuntimeC
 		return result
 	}
 	result := &RuntimeChoices{
-		Models:  copyChoices(choices.Models, 64, func(value string) bool { return RuntimeModelValueValid(agent, value) }),
-		Efforts: copyChoices(choices.Efforts, 16, EffortValueValid),
+		Models:  copyChoices(choices.Models, 64, func(value string) bool { return RuntimeModelValueValid(agent, value) }, true),
+		Efforts: copyChoices(choices.Efforts, 16, EffortValueValid, false),
 	}
 	if len(result.Models) == 0 && len(result.Efforts) == 0 {
 		return nil

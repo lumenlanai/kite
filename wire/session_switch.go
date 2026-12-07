@@ -12,7 +12,9 @@ import "time"
 // 旧 daemon 不声明，relay 据此不给这台机器开放换模型入口（switchModel.available=false），MCP 回 switch_unsupported。
 const CapSessionSwitchModel = "session.switch-model.v1"
 
-// CapACPSessionSwitch identifies daemons that report ACP choices and persist applied selections.
+// CapACPSessionSwitch identifies daemons that report choices and persist applied selections
+// for verified ACP vendors. Sessions that are not ready report session_busy, and a refusal
+// from the ACP peer reports not_applied.
 const CapACPSessionSwitch = "session.acp-switch.v1"
 
 const (
