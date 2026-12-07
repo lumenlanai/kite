@@ -16,6 +16,7 @@ import { useFleetStore } from '../../stores/fleet'
 import { useAuthStore } from '../../stores/auth'
 import type { Machine, Session } from '../../wire/view'
 import ChatPane from './ChatPane.vue'
+import ConfirmDialog from '../ConfirmDialog.vue'
 import ok from './__fixtures__/model-options-ok.json'
 import reading from './__fixtures__/model-options-reading.json'
 import failed from './__fixtures__/model-options-failed.json'
@@ -198,4 +199,17 @@ it('B C3 发不了图时图片不进附件也不在输入区另起提示行；�
   await pane!.setProps({ session: acp(true) }); await addImage()
   expect(att.items.value).toHaveLength(1)
   att.clear(session.id)
+})
+it('ACP 对话的小卡模型清单来自对话自己报的取值，不读机器清单；选模型只提交模型', async () => {
+  const choices = { models: [{ value: 'gemini-4-carbon', label: 'Gemini 4 Carbon' }, { value: 'gemini-4-silicon', label: 'Gemini 4 Silicon' }], efforts: [{ value: 'low' }, { value: 'high' }] }
+  const acp = { ...session, agent: 'agy', vendor: 'antigravity', transport: 'acp', tui: false, runtimeOptions: { model: 'gemini-4-carbon', effort: 'high', choices } } as unknown as Session
+  pane = mount(ChatPane, { props: { session: acp }, attachTo: document.body, global: { plugins: [pinia], stubs: { ChatStaged: true, ChatRecordBar: true, SwitchStatusBar: true, DraftConflictDialog: true, ConfirmDialog: true, RouterLink: true } } })
+  await flushPromises(); await open()
+  const rows = [...pop().querySelectorAll('[data-testid="switch-pop-model"]')] as HTMLElement[]
+  expect(rows.map((r) => r.textContent)).toEqual([expect.stringContaining('Gemini 4 Carbon'), expect.stringContaining('Gemini 4 Silicon')])
+  expect(modelGets).toBe(0)
+  rows[1]!.click(); await flushPromises()
+  pane.findAllComponents(ConfirmDialog).find((c) => c.props('open'))!.vm.$emit('confirm'); await flushPromises()
+  const sent = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith('/switch'))!
+  expect(JSON.parse(String(sent[1]!.body))).toEqual({ model: 'gemini-4-silicon', acknowledgeQualityImpact: true })
 })

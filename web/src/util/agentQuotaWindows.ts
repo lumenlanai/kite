@@ -3,7 +3,7 @@
 // 水位分档仍以 @/util/quotaLevel 为唯一口径。
 import { t } from '../i18n'
 import { quotaLevel, type QuotaLevel } from './quotaLevel'
-import type { AgentQuotaBucket, AgentQuotaWindow } from '../wire/events'
+import type { AgentQuotaBalance, AgentQuotaBucket, AgentQuotaWindow } from '../wire/events'
 
 export interface QuotaWindowView {
   key: string
@@ -113,4 +113,16 @@ export function sortQuotaByUrgency(views: QuotaWindowView[]): QuotaWindowView[] 
 
 export function primaryQuotaWindow(views: QuotaWindowView[]): QuotaWindowView | null {
   return sortQuotaByUrgency(views)[0] ?? null
+}
+
+/** 账户余额的写法：按币种带符号（¥12.34）；金额是十进制字符串原值，小数位不丢；认不出的币种退回「币种 金额」。 */
+export function formatBalance(b: AgentQuotaBalance, lang: 'zh' | 'en'): string {
+  const n = Number(b.amount)
+  const digits = Math.max(2, b.amount.split('.')[1]?.length ?? 0)
+  try {
+    if (!Number.isFinite(n)) throw new RangeError('amount')
+    return new Intl.NumberFormat(lang === 'zh' ? 'zh-CN' : 'en-US', { style: 'currency', currency: b.currency, currencyDisplay: 'narrowSymbol', minimumFractionDigits: digits, maximumFractionDigits: digits }).format(n)
+  } catch {
+    return `${b.currency} ${b.amount}`
+  }
 }
