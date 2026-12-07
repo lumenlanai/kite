@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -172,9 +173,13 @@ type Session struct {
 	BlockedTool       string             `json:"-"` // 内部诊断/派生专用；用户可见快照只下发 attentionKind
 	StartedAt         time.Time          `json:"startedAt"`
 	UpdatedAt         time.Time          `json:"updatedAt"`
-	EndedAt           *time.Time         `json:"endedAt,omitempty"` // 结束时间（持久化 + UI 显示「已结束」）
-	Code              string             `json:"code,omitempty"`    // 结束原因（done.code / machine_offline 等）
+	EndedAt           *time.Time         `json:"endedAt,omitempty"`    // 结束时间（持久化 + UI 显示「已结束」）
+	ArchivedAt        *time.Time         `json:"archivedAt,omitempty"` // 收起归档的时刻；归档后只读
+	Code              string             `json:"code,omitempty"`       // 结束原因（done.code / machine_offline 等）
 	AutoUpgradeResume *autoUpgradeResume `json:"autoUpgradeResume,omitempty"`
+
+	archivedBackfillNotice *string // 回填时原样保留成员快照的 last_notice_json
+
 	// SuspendedAt —— 会话「挂起·可重连」起点（[修 #13]）：daemon 离线超 grace 但未超 suspend TTL 时由 Suspend 置、
 	// 复活/真结束时清。suspended 语义 = SuspendedAt!=nil && EndedAt==nil（Running 仍由 phase 推导，web 显「离线·
 	// 重连中」而非「已结束」，DELETE 因 Running=false 不 409）。**仅内存态**（同 Effort 不持久化；relay 重启
@@ -273,6 +278,13 @@ type SessionRepo interface {
 	sessionWaitRepository
 	// LoadSessions 取全部会话快照（relay 启动回填热缓存用；内存实现可返回空）。
 	LoadSessions() ([]Session, error)
+	ArchiveSession(id string, at time.Time) error
+	LoadArchivedSession(id string) (Session, bool, error)
+	ListArchivedSessionsByTask(taskID, after string, limit int) ([]Session, error)
+	ListArchivedSessionIDsByTask(taskID string) ([]string, error)
+	ListArchivedSessionIDsByMachine(machineID string) ([]string, error)
+	InsertArchivedSessionIfAbsent(Session) (bool, error)
+	DeleteArchivedSessionIfUnreferenced(id string) (bool, error)
 	// MaxSeq 返回 repo 里已落事件的最大 seq（无事件返回 0）。relay 启动据此恢复 seq 水位，
 	// 续接不撞 DB 旧 seq。
 	MaxSeq() (int64, error)
@@ -514,20 +526,105 @@ func (r *memSessionRepo) LoadSessions() ([]Session, error) {
 	defer r.mu.RUnlock()
 	out := make([]Session, 0, len(r.sessions))
 	for _, s := range r.sessions {
-		out = append(out, s)
+		if s.ArchivedAt == nil {
+			out = append(out, s)
+		}
 	}
 	return out, nil
+}
+
+func (r *memSessionRepo) ArchiveSession(id string, at time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s, ok := r.sessions[id]; ok && s.ArchivedAt == nil {
+		s.ArchivedAt = &at
+		r.sessions[id] = s
+		r.deleteMemoryWaitsLocked(id)
+	}
+	return nil
+}
+
+func (r *memSessionRepo) LoadArchivedSession(id string) (Session, bool, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	s, ok := r.sessions[id]
+	if !ok || s.ArchivedAt == nil {
+		return Session{}, false, nil
+	}
+	return s, true, nil
+}
+
+func (r *memSessionRepo) ListArchivedSessionsByTask(taskID, after string, limit int) ([]Session, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var out []Session
+	for _, s := range r.sessions {
+		if s.ArchivedAt != nil && s.TaskID == taskID && s.ID > after {
+			out = append(out, s)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (r *memSessionRepo) ListArchivedSessionIDsByTask(taskID string) ([]string, error) {
+	return r.archivedSessionIDs(func(s Session) bool { return s.TaskID == taskID }), nil
+}
+
+func (r *memSessionRepo) ListArchivedSessionIDsByMachine(machineID string) ([]string, error) {
+	return r.archivedSessionIDs(func(s Session) bool { return s.MachineID == machineID }), nil
+}
+
+func (r *memSessionRepo) archivedSessionIDs(matches func(Session) bool) []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var ids []string
+	for _, s := range r.sessions {
+		if s.ArchivedAt != nil && matches(s) {
+			ids = append(ids, s.ID)
+		}
+	}
+	return ids
+}
+
+func (r *memSessionRepo) InsertArchivedSessionIfAbsent(s Session) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.sessions[s.ID]; ok {
+		return false, nil
+	}
+	r.sessions[s.ID] = s
+	return true, nil
+}
+
+// Storage trash and its archive references use MySQL. The memory repository
+// has no storage-trash references to check.
+func (r *memSessionRepo) DeleteArchivedSessionIfUnreferenced(id string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.sessions[id].ArchivedAt == nil {
+		return false, nil
+	}
+	r.deleteSessionLocked(id)
+	return true, nil
 }
 
 // DeleteSession 删一个会话及其事件。
 func (r *memSessionRepo) DeleteSession(id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.deleteSessionLocked(id)
+	return nil
+}
+
+func (r *memSessionRepo) deleteSessionLocked(id string) {
 	delete(r.sessions, id)
 	delete(r.events, id)
 	r.deleteMemoryWaitsLocked(id)
 	delete(r.eventsTruncated, id)
-	return nil
 }
 
 // SessionStore 维护会话注册表 + 路由映射（sessionId→machineId）+ 单调 seq 事件热缓存，
@@ -591,6 +688,7 @@ type SessionStore struct {
 	// deleteHook 在会话被删之前调用（陪同行动的记录要留下这个对话）。约束挂在仓储入口：
 	// 用户移除、机器移除、账号注销清会话都经过 Delete，换一条删的路也不会漏。
 	deleteHook      func(Session) error
+	archiveHook     func(Session) error
 	afterDeleteHook func(Session)
 	// removedHook 在会话删净之后调用（所有删除路径都经 DeleteDurable，约束挂在仓储入口）：通知网页「这个会话没了」。
 	removedHook func(Session)
@@ -2071,6 +2169,67 @@ func (s *SessionStore) DeleteEndedDurable(sessionID string) (bool, error) {
 	return s.deleteDurable(sessionID, true)
 }
 
+func (s *SessionStore) ArchiveEndedDurable(sessionID string) (bool, error) {
+	writeLock := s.sessionWriteLock(sessionID)
+	writeLock.Lock()
+	defer writeLock.Unlock()
+	snap, found := s.Get(sessionID)
+	if !found || snap.EndedAt == nil || snap.Running {
+		return false, nil
+	}
+	if s.archiveHook != nil {
+		if err := s.archiveHook(snap); err != nil {
+			return false, err
+		}
+	}
+	archivedAt := s.now()
+	if err := s.repo.ArchiveSession(sessionID, archivedAt); err != nil {
+		return false, err
+	}
+	snap.ArchivedAt = &archivedAt
+	s.evictSession(snap, true)
+	return true, nil
+}
+
+func (s *SessionStore) GetArchived(ctx context.Context, sid string) (Session, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return Session{}, false, err
+	}
+	return s.repo.LoadArchivedSession(sid)
+}
+
+func (s *SessionStore) ListArchivedByTask(ctx context.Context, taskID, after string, limit int) ([]Session, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return s.repo.ListArchivedSessionsByTask(taskID, after, limit)
+}
+
+func (s *SessionStore) ArchivedIDsByTask(ctx context.Context, taskID string) (map[string]bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ids, err := s.repo.ListArchivedSessionIDsByTask(taskID)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out, nil
+}
+
+func (s *SessionStore) DeleteArchivedIfUnreferenced(ctx context.Context, sid string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	writeLock := s.sessionWriteLock(sid)
+	writeLock.Lock()
+	defer writeLock.Unlock()
+	return s.repo.DeleteArchivedSessionIfUnreferenced(sid)
+}
+
 func (s *SessionStore) RecentlyEnded(sessionID string) (endedTicket, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2106,6 +2265,12 @@ func (s *SessionStore) deleteDurable(sessionID string, keepEndedTicket bool) (bo
 	if err := s.repo.DeleteSession(sessionID); err != nil {
 		return false, err
 	}
+	s.evictSession(snap, keepEndedTicket)
+	return true, nil
+}
+
+func (s *SessionStore) evictSession(snap Session, keepEndedTicket bool) {
+	sessionID := snap.ID
 	s.mu.Lock()
 	now := s.now()
 	for id, ticket := range s.endedTickets {
@@ -2120,6 +2285,9 @@ func (s *SessionStore) deleteDurable(sessionID string, keepEndedTicket bool) (bo
 		s.endedTickets[sessionID] = endedTicket{StartedBy: snap.StartedBy, ArchiveMachine: snap.ArchiveMachineOf(), EndedAt: *snap.EndedAt}
 	}
 	delete(s.sessions, sessionID)
+	if snap.ArchivedAt != nil {
+		delete(s.dispatched, sessionID)
+	}
 	delete(s.hotEvents, sessionID)
 	delete(s.hydrated, sessionID)
 	if !s.sessionsHydrated {
@@ -2136,7 +2304,6 @@ func (s *SessionStore) deleteDurable(sessionID string, keepEndedTicket bool) (bo
 		s.removedHook(snap)
 	}
 	saNotifySessionSA(s, sessionID)
-	return true, nil
 }
 
 // Append 把一条上行事件分配单调 seq、进热缓存、写穿落库。

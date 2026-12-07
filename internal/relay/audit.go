@@ -88,6 +88,9 @@ const (
 	AuditSessionRename AuditKind = ext.AuditSessionRename // 用户改会话标题
 	AuditSessionDelete AuditKind = "session.delete"       // 用户删已结束会话
 	AuditArchiveClear  AuditKind = "archive.clear"        // 用户清空当前可见归档
+
+	AuditSessionArchive AuditKind = "session.archive" // 收起已结束会话
+
 	// 记忆的写入与撤销：记忆会影响后续决策，来历必须查得到。
 	// 手工写的、某次会话经 MCP 写的、记忆整理写的，走的都是这一条，靠 Actor / SessionID 分得清是谁。
 	AuditMemoryWrite  AuditKind = ext.AuditMemoryWrite

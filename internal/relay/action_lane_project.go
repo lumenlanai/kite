@@ -1,6 +1,11 @@
 package relay
 
-import "time"
+import (
+	"context"
+	"time"
+
+	"go.uber.org/zap"
+)
 
 const (
 	laneStatusSessionEnded = "session_ended"
@@ -41,6 +46,10 @@ func laneSessionActive(state string) bool {
 // decisions remain intact; an ended pointer cannot hide a newly resumed conversation.
 func (a *App) projectActionLanes(t AgentTask, lanes []ActionLane, now time.Time) []resumeLaneView {
 	sessions := a.taskSessions(t.ID)
+	archived, err := a.sessions.ArchivedIDsByTask(context.Background(), t.ID)
+	if err != nil {
+		a.log.Warn("relay: 查询行动已归档对话失败", zap.String("task", t.ID), zap.Error(err))
+	}
 	governance, governanceErr := governanceOf(t)
 	out := make([]resumeLaneView, 0, len(lanes))
 	conflicts := map[string]string{}
@@ -63,7 +72,11 @@ func (a *App) projectActionLanes(t AgentTask, lanes []ActionLane, now time.Time)
 			sv.State = laneSessionState(*best, now, a.laneReconnectGrace())
 			v.Session, v.SessionID = &sv, best.ID
 		} else if lane.SessionID != "" {
-			v.Session = &resumeSessionView{SessionID: lane.SessionID, State: "removed"}
+			state := "removed"
+			if archived[lane.SessionID] {
+				state = "archived"
+			}
+			v.Session = &resumeSessionView{SessionID: lane.SessionID, State: state}
 		}
 		switch lane.Status {
 		case laneStatusDone, laneStatusDropped:
