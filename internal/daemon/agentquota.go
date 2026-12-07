@@ -313,7 +313,8 @@ type quotaCacheEntry struct {
 }
 
 type quotaRecentEntry struct {
-	result quotaProbeResult
+	result   quotaProbeResult
+	storedAt time.Time
 }
 
 type quotaFlight struct {
@@ -390,6 +391,8 @@ func defaultAgentQuotaProviders() map[string]agentQuotaProvider {
 			message = "CodeBuddy Code 暂无稳定的账户订阅额度导出契约"
 		case "deepseek_account_quota_not_exported":
 			message = "DeepSeek Harness 没有可读取的账户额度，用量请在 DeepSeek 开放平台查看"
+		case "acp_account_quota_not_exported":
+			message = "This agent does not report account quota"
 		}
 		providers[vendor] = unsupportedAgentQuotaProvider{errorCode: code, message: message}
 	}
@@ -410,8 +413,26 @@ func (s *agentQuotaService) get(ctx context.Context, request wire.AgentQuotaRequ
 	}
 	key := vendor
 	now := s.now()
+	if vendor == "antigravity" {
+		request.Force = request.Force && request.Trigger == "user"
+	}
 
 	s.mu.Lock()
+	if agentRows[vendor].account.quotaManualOnly && !(request.Force && request.Trigger == "user") {
+		cached, found := s.cache[key]
+		s.mu.Unlock()
+		if age := now.Sub(cached.storedAt); found && age < s.staleMaxAge {
+			result := cloneQuotaResult(cached.result)
+			if age >= s.successTTL {
+				result = quotaFailure(wire.AgentQuotaStatusUnavailable, "refresh_on_request", "Refresh quota on request")
+				result.buckets = cloneQuotaBuckets(cached.result.buckets)
+				result.fetchedAtMs = cached.result.fetchedAtMs
+				result.stale = true
+			}
+			return quotaResponse(request, result, true)
+		}
+		return quotaResponse(request, quotaFailure(wire.AgentQuotaStatusUnavailable, "refresh_on_request", "Refresh quota on request"), false)
+	}
 	if flight := s.flights[key]; flight != nil {
 		if request.Force {
 			s.lastForce[key] = now
@@ -434,7 +455,7 @@ func (s *agentQuotaService) get(ctx context.Context, request wire.AgentQuotaRequ
 						result.buckets = nil
 						result.fetchedAtMs = 0
 						result.stale = false
-						s.recent[key] = quotaRecentEntry{result: cloneQuotaResult(result)}
+						s.recent[key] = quotaRecentEntry{result: cloneQuotaResult(result), storedAt: recent.storedAt}
 					}
 				}
 				s.mu.Unlock()
@@ -451,6 +472,16 @@ func (s *agentQuotaService) get(ctx context.Context, request wire.AgentQuotaRequ
 		result := cloneQuotaResult(cached.result)
 		s.mu.Unlock()
 		return quotaResponse(request, result, true)
+	}
+	if !request.Force && vendor == "antigravity" {
+		if recent, ok := s.recent[key]; ok && now.Sub(recent.storedAt) < s.successTTL {
+			result := cloneQuotaResult(recent.result)
+			if cached := s.cache[key]; result.stale && now.Sub(cached.storedAt) >= s.staleMaxAge {
+				result.buckets, result.fetchedAtMs, result.stale = nil, 0, false
+			}
+			s.mu.Unlock()
+			return quotaResponse(request, result, true)
+		}
 	}
 
 	flight := &quotaFlight{done: make(chan struct{})}
@@ -500,7 +531,7 @@ func (s *agentQuotaService) get(ctx context.Context, request wire.AgentQuotaRequ
 		// 明确登出意味着账户身份已经失效；超过 stale 上限也不再保留旧账号真值。
 		delete(s.cache, key)
 	}
-	s.recent[key] = quotaRecentEntry{result: cloneQuotaResult(result)}
+	s.recent[key] = quotaRecentEntry{result: cloneQuotaResult(result), storedAt: completedAt}
 	flight.result = cloneQuotaResult(result)
 	delete(s.flights, key)
 	close(flight.done)

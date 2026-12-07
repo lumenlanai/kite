@@ -284,9 +284,14 @@ func (s *SessionStore) SetRuntimeOptions(sessionID string, options wire.RuntimeO
 	if next.Commands == nil && snap.RuntimeOptions != nil {
 		next.Commands = snap.RuntimeOptions.Commands
 	}
+	if !isACPSession(snap) {
+		next.Choices = nil
+	} else if next.Choices == nil && snap.RuntimeOptions != nil {
+		next.Choices = snap.RuntimeOptions.Choices
+	}
 	next = wire.CopyRuntimeOptionsForAgent(next, snap.Agent)
 	next.ClearEffort = false // 一次性指令，用完不进快照、不进库
-	if snap.RuntimeOptions != nil && snap.RuntimeOptions.Model == next.Model && snap.RuntimeOptions.Effort == next.Effort && snap.RuntimeOptions.Source == next.Source && snap.RuntimeOptions.ModelUnknown == next.ModelUnknown && snap.RuntimeOptions.EffortUnknown == next.EffortUnknown && sameBoolPtr(snap.RuntimeOptions.ImageInput, next.ImageInput) && sameBoolPtr(snap.RuntimeOptions.ImageConn, next.ImageConn) && slices.Equal(snap.RuntimeOptions.Commands, next.Commands) {
+	if snap.RuntimeOptions != nil && snap.RuntimeOptions.Model == next.Model && snap.RuntimeOptions.Effort == next.Effort && snap.RuntimeOptions.Source == next.Source && snap.RuntimeOptions.ModelUnknown == next.ModelUnknown && snap.RuntimeOptions.EffortUnknown == next.EffortUnknown && sameBoolPtr(snap.RuntimeOptions.ImageInput, next.ImageInput) && sameBoolPtr(snap.RuntimeOptions.ImageConn, next.ImageConn) && slices.Equal(snap.RuntimeOptions.Commands, next.Commands) && sameRuntimeChoices(snap.RuntimeOptions.Choices, next.Choices) {
 		return false, nil // A replay or a confirmation without a value change is not a new snapshot.
 	}
 	snap.RuntimeOptions = next
@@ -299,6 +304,11 @@ func (s *SessionStore) SetRuntimeOptions(sessionID string, options wire.RuntimeO
 	}
 	s.mu.Unlock()
 	return true, nil
+}
+
+func sameRuntimeChoices(left, right *wire.RuntimeChoices) bool {
+	return left == right || left != nil && right != nil &&
+		slices.Equal(left.Models, right.Models) && slices.Equal(left.Efforts, right.Efforts)
 }
 
 func (a *App) handleRuntimeOptions(machineID string, f wire.Frame) {

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +25,16 @@ const (
 // 注意：显式 `t.Setenv(k, ""); os.Unsetenv(k)` 会绕开本兜底重新露出真实文件——LoadConfig 相关
 // 测试一律改为指向 TempDir 下不存在的路径，别 unset。
 func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == "usage" && os.Getenv("KITE_ACP_FAKE_ENTRY") == "main" {
+		data, err := os.ReadFile(os.Getenv("KITE_ACP_FAKE_USAGE"))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		_, _ = os.Stdout.Write(data)
+		code, _ := strconv.Atoi(os.Getenv("KITE_ACP_FAKE_USAGE_RC"))
+		os.Exit(code)
+	}
 	if mode := os.Getenv("KITE_ACP_FAKE_MODE"); mode != "" && os.Getenv("KITE_ACP_FAKE_ENTRY") == "main" {
 		if slices.Contains(os.Args[1:], "--version") {
 			version := os.Getenv("KITE_ACP_FAKE_VERSION")

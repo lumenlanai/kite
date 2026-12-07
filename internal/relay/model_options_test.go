@@ -10,12 +10,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/lumenlanai/kite/internal/convproj"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -393,5 +395,62 @@ func TestACPAgentModelOptionsAndStartGate(t *testing.T) {
 	}
 	if row := get(); row.Supported || len(row.Models) != 0 {
 		t.Fatalf("old ACP daemon advertised model selection: %+v", row)
+	}
+	const sid = "s_acp_switch_options"
+	dc.switchModelCap, dc.acpSwitchCap = true, true
+	mustStartLegacySessionFixture(app.sessions, wire.SessionStarted{
+		SessionID: sid, MachineID: machine, Agent: agent, Vendor: agent, Workspace: "/work", Transport: wire.SessionTransportACP,
+		RuntimeOptions: &wire.RuntimeOptions{Source: wire.RuntimeSourceStartup, At: time.Now(), Model: models[0], Choices: &wire.RuntimeChoices{
+			Models: []wire.RuntimeChoice{{Value: models[0]}, {Value: models[1]}}, Efforts: []wire.RuntimeChoice{{Value: "low"}},
+		}},
+	})
+	session, _ := app.sessions.Get(sid)
+	if view := app.decorateSessionSwitch(session); view.SwitchModel == nil || !view.SwitchModel.Available {
+		t.Fatalf("ACP with session choices must be available: %+v", view.SwitchModel)
+	}
+	for _, tc := range []struct {
+		args sessionToolArgs
+		code string
+	}{
+		{sessionToolArgs{Model: "outside-catalogue", AcknowledgeQualityImpact: true}, errSwitchModelNotListed},
+		{sessionToolArgs{Effort: "high"}, errSwitchEffortNotListed},
+	} {
+		if _, err := app.executeSessionSwitchTool(t.Context(), owner, session, sessiontools.SwitchModel, tc.args); err == nil || err.Error() != tc.code {
+			t.Fatalf("MCP switch got %v, want %s", err, tc.code)
+		}
+	}
+	drain(dc)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/sessions/"+sid+"/switch",
+		strings.NewReader(`{"model":"gemini-4-carbon","acknowledgeQualityImpact":true}`))
+	req.Header.Set("Authorization", "Bearer alice")
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(w, req)
+	var result struct{ Request switchView }
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Request.State != switchApplying {
+		t.Fatalf("ACP switch POST: %d %s", w.Code, w.Body.String())
+	}
+	var sent wire.SessionSwitchModel
+	for _, frame := range collectDaemonFrames(dc) {
+		if frame.Type == wire.TypeSessionSwitchModel {
+			_ = frame.Decode(&sent)
+		}
+	}
+	if sent.SessionID != sid || sent.Model != models[1] {
+		t.Fatalf("switch downlink = %+v", sent)
+	}
+	dc.acpSwitchCap = false
+	if app.decorateSessionSwitch(session).SwitchModel.Available {
+		t.Fatal("old ACP daemon must not advertise switching")
+	}
+	if _, err := app.executeSessionSwitchTool(t.Context(), owner, session, sessiontools.SwitchModel, sessionToolArgs{Effort: "low"}); err == nil || err.Error() != errSwitchUnsupported {
+		t.Fatalf("old ACP daemon MCP switch = %v", err)
+	}
+	dc.acpSwitchCap = true
+	options := *session.RuntimeOptions
+	options.Choices = nil
+	session.RuntimeOptions = &options
+	if app.decorateSessionSwitch(session).SwitchModel.Available {
+		t.Fatal("ACP without choices must not advertise switching")
 	}
 }

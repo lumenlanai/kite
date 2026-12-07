@@ -408,9 +408,8 @@ func (s *acpSession) restore() (recovered []wire.TermDelivered, nativeID string,
 	}
 	s.recovered = recovered
 	nativeID = st.NativeID
-	if !s.isDSH() {
-		s.selectedModel = st.SelectedModel
-	}
+	s.selectedModel = st.SelectedModel
+	s.selectedEffort = st.SelectedEffort
 	s.asks = st.Asks
 	if !st.ClosedAt.IsZero() {
 		for i := range s.asks {

@@ -52,6 +52,13 @@ type sessionQuotaView struct {
 	FetchedAt *time.Time           `json:"fetchedAt,omitempty"`
 	Primary   *sessionQuotaWindow  `json:"primary,omitempty"`
 	Windows   []sessionQuotaWindow `json:"windows"`
+	Balance   *sessionQuotaBalance `json:"balance,omitempty"`
+}
+
+type sessionQuotaBalance struct {
+	Currency  string `json:"currency"`
+	Amount    string `json:"amount"`
+	Exhausted bool   `json:"exhausted"`
 }
 
 func (a *App) sessionToolQuota(ctx context.Context, owner string, s Session) sessionQuotaView {
@@ -94,6 +101,14 @@ func (a *App) sessionToolQuota(ctx context.Context, owner string, s Session) ses
 		out.Reason = "agent_does_not_report_quota"
 	case target.QuotaStatus == ActionQuotaUnavailable:
 		out.Reason = "quota_unreadable"
+	}
+	switch target.quotaReason {
+	case "team_billing", "key_missing", "key_invalid", "refresh_on_request", "usage_parse_failed":
+		out.Reason = target.quotaReason
+	}
+	if len(target.QuotaBalances) > 0 {
+		balance := target.QuotaBalances[0]
+		out.Balance = &sessionQuotaBalance{Currency: balance.Currency, Amount: balance.Amount, Exhausted: balance.Exhausted}
 	}
 	if target.AccountDiscoveryStatus == ActionAccountDetected {
 		out.Account = target.AccountLabel

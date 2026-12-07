@@ -22,6 +22,7 @@ import (
 
 	"github.com/lumenlanai/kite/internal/acp"
 	"github.com/lumenlanai/kite/internal/daemon/adapter"
+	"github.com/lumenlanai/kite/kit/agents"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -188,7 +189,7 @@ type acpFixtureCall struct {
 func runACPPeerFixture(ctx context.Context, mode string) {
 	if os.Getenv("KITE_ACP_FAKE_ENTRY") == "main" {
 		name := "antigravity-1.5.25"
-		if mode == "grok_shape" {
+		if mode == "grok_shape" || mode == "grok_switch" {
 			name = "grok-1.0.104"
 		}
 		data, err := acpModelFixtures.ReadFile("testdata/acp_models/" + name + "-session-new.json")
@@ -201,6 +202,9 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 		}
 		if err := json.Unmarshal(data, &fixture); err != nil {
 			panic(err)
+		}
+		if mode == "dsh_switch" {
+			fixture.SessionNew = json.RawMessage(dshRealSessionNew)
 		}
 		var response dshConfigResult
 		if err := json.Unmarshal(fixture.SessionNew, &response); err != nil {
@@ -260,7 +264,7 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 				}
 				return fixture.SessionNew, nil
 			case "session/set_config_option":
-				if mode == "revert_on_resume" && os.Getenv("KITE_ACP_FAKE_REFUSE_SET") == "1" {
+				if (mode == "revert_on_resume" || mode == "dsh_switch" && call.Params.ConfigID == "model") && os.Getenv("KITE_ACP_FAKE_REFUSE_SET") == "1" {
 					return nil, &acp.Error{Code: -32603, Message: "cannot configure model"}
 				}
 				echo := response
@@ -272,6 +276,9 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 							echo.ConfigOptions[i].Options = nil
 						}
 					}
+				}
+				if mode == "agy_switch" || mode == "grok_switch" || mode == "dsh_switch" {
+					response = echo
 				}
 				return echo, nil
 			case "session/close":
@@ -608,6 +615,182 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 					check(want, "")
 				}
 			}
+		})
+	}
+}
+
+func TestACPSessionSwitchesMidConversation(t *testing.T) {
+	const flash = `["deepseek-official","deepseek-v4-flash"]`
+	const pro = `["deepseek-official","deepseek-v4-pro"]`
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		agent, vendor, mode, target, effortID string
+		models, efforts                       []string
+	}{
+		{"agy", "antigravity", "agy_switch", "gemini-4-carbon", "thought_level",
+			[]string{"gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator", "gemini-pro-orchestrator-argon", "claude-opus-5-5", "claude-sonnet-5-5"},
+			[]string{"low", "medium", "high", "xhigh"}},
+		{"grok", "grok", "grok_switch", "grok-4.7-build-fast", "reasoning_effort",
+			[]string{"grok-4.7", "grok-4.7-build-fast", "grok-4.6", "grok-4.5"}, []string{"xhigh", "high", "medium", "low"}},
+		{"deepseek", "deepseek-harness", "dsh_switch", pro, "reasoning_effort",
+			[]string{flash, `["deepseek-official","deepseek-flash"]`, pro}, []string{"off", "low", "high", "max"}},
+	} {
+		t.Run(tc.agent, func(t *testing.T) {
+			dir := t.TempDir()
+			trace := filepath.Join(dir, "trace.jsonl")
+			t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(dir, "daemon.env"))
+			t.Setenv("KITE_ACP_FAKE_ENTRY", "main")
+			t.Setenv("KITE_ACP_FAKE_MODE", tc.mode)
+			t.Setenv("KITE_ACP_FAKE_TRACE", trace)
+			if tc.agent == "deepseek" {
+				t.Setenv(dshBinEnv, self)
+				dshManagerMu.Lock()
+				previous := dshManagerInst
+				dshManagerInst = newManagedDSHManager(filepath.Join(dir, "dsh"), agents.Lock{})
+				dshManagerMu.Unlock()
+				t.Cleanup(func() {
+					dshManagerMu.Lock()
+					dshManagerInst = previous
+					dshManagerMu.Unlock()
+				})
+			}
+			cfg := &Config{Workspace: dir, AgentBins: map[string]AgentSpec{tc.vendor: {Bin: self}}}
+			starts := make(chan wire.SessionStarted, 2)
+			updates := make(chan wire.SessionRuntimeOptions, 16)
+			p := NewProcSupervisor(t.Context(), cfg, func(f wire.Frame) {
+				switch f.Type {
+				case wire.TypeSessionStarted:
+					var start wire.SessionStarted
+					if f.Decode(&start) == nil {
+						starts <- start
+					}
+				case wire.TypeSessionRuntimeOptions:
+					var update wire.SessionRuntimeOptions
+					if f.Decode(&update) == nil && update.Options.Source == wire.RuntimeSourceUserSwitch {
+						updates <- update
+					}
+				}
+			}, nil, zap.NewNop())
+			t.Cleanup(p.CloseAll)
+			sid, err := p.StartAgent(wire.SessionStart{Agent: tc.agent, Workspace: dir, Transport: wire.SessionTransportACP, RunID: "start", KeySource: wire.AgentKeySourceLocal})
+			if err != nil {
+				t.Fatal(err)
+			}
+			getStart := func() wire.SessionStarted {
+				t.Helper()
+				select {
+				case start := <-starts:
+					return start
+				case <-time.After(5 * time.Second):
+					t.Fatal("missing session.started")
+					return wire.SessionStarted{}
+				}
+			}
+			initial := getStart()
+			values := func(choices []wire.RuntimeChoice) []string {
+				out := make([]string, 0, len(choices))
+				for _, choice := range choices {
+					out = append(out, choice.Value)
+				}
+				return out
+			}
+			if initial.RuntimeOptions == nil || initial.RuntimeOptions.Choices == nil {
+				t.Fatalf("session.started omitted ACP choices: %+v", initial.RuntimeOptions)
+			}
+			choices := initial.RuntimeOptions.Choices
+			if !slices.Equal(values(choices.Models), tc.models) || !slices.Equal(values(choices.Efforts), tc.efforts) {
+				t.Fatalf("ACP choices differ from recorded native choices: %+v", choices)
+			}
+			switchTo := func(id, model, effort string) wire.SessionSwitchResult {
+				return p.SwitchModel(wire.SessionSwitchModel{SessionID: sid, RequestID: id, Model: model, Effort: effort})
+			}
+			if got := switchTo("model", tc.target, ""); got.Outcome != wire.SwitchOutcomeApplied || got.Model != tc.target {
+				t.Fatalf("model switch = %+v", got)
+			}
+			select {
+			case update := <-updates:
+				if update.Options.Model != tc.target || update.Options.Choices == nil {
+					t.Fatalf("user_switch omitted model readback or choices: %+v", update)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("missing model switch readback")
+			}
+			if got := switchTo("effort", "", "low"); got.Outcome != wire.SwitchOutcomeApplied || got.Effort != "low" {
+				t.Fatalf("effort switch = %+v", got)
+			}
+			if got := switchTo("outside", "missing", ""); got.Outcome != wire.SwitchOutcomeNotApplied || got.Reason != wire.SwitchReasonModelNotListed {
+				t.Fatalf("out-of-catalog model = %+v", got)
+			}
+			checkTrace := func() {
+				t.Helper()
+				data, err := os.ReadFile(trace)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var calls []string
+				for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+					var call acpFixtureCall
+					if err := json.Unmarshal([]byte(line), &call); err != nil {
+						t.Fatal(err)
+					}
+					if call.Method == "session/set_config_option" {
+						calls = append(calls, call.Params.ConfigID+"="+call.Params.Value)
+					}
+				}
+				if !slices.Equal(calls, []string{"model=" + tc.target, tc.effortID + "=low"}) {
+					t.Fatalf("set_config_option calls = %v", calls)
+				}
+			}
+			checkTrace()
+			s := p.acpSessionFor(sid)
+			if tc.agent == "deepseek" {
+				s.mu.Lock()
+				s.state = dshStarting
+				s.mu.Unlock()
+				got := switchTo("not-ready", "", "high")
+				s.mu.Lock()
+				s.state = dshIdle
+				s.mu.Unlock()
+				if got.Outcome != wire.SwitchOutcomeNotApplied || got.Reason != wire.SwitchReasonSessionBusy {
+					t.Fatalf("starting ACP switch = %+v", got)
+				}
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			eventuallyWithin(t, 5*time.Second, "ACP process retired", func() bool { return p.acpSessionFor(sid) == nil })
+			if err := os.WriteFile(trace, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.agent == "deepseek" {
+				t.Setenv("KITE_ACP_FAKE_REFUSE_SET", "1")
+				if err := p.ResumeSession(wire.SessionResume{SessionID: sid, RunID: "refused-resume", KeySource: wire.AgentKeySourceLocal}); err != nil {
+					t.Fatal(err)
+				}
+				failed := getStart()
+				if failed.Model != flash || !slices.Contains(failed.UnappliedDetails, wire.UnappliedDetail{Code: "model", Reason: "not_confirmed"}) {
+					t.Fatalf("refused reapply was not reflected in session.started: %+v", failed)
+				}
+				if err := p.acpSessionFor(sid).Close(); err != nil {
+					t.Fatal(err)
+				}
+				eventuallyWithin(t, 5*time.Second, "ACP process retired", func() bool { return p.acpSessionFor(sid) == nil })
+				t.Setenv("KITE_ACP_FAKE_REFUSE_SET", "")
+				if err := os.WriteFile(trace, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := p.ResumeSession(wire.SessionResume{SessionID: sid, RunID: "resume", KeySource: wire.AgentKeySourceLocal}); err != nil {
+				t.Fatal(err)
+			}
+			start := getStart()
+			if start.RuntimeOptions == nil || start.RuntimeOptions.Model != tc.target || start.RuntimeOptions.Effort != "low" {
+				t.Fatalf("resume did not restore model and effort: %+v", start.RuntimeOptions)
+			}
+			checkTrace()
 		})
 	}
 }

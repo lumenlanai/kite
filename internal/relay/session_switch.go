@@ -113,7 +113,7 @@ type switchView struct {
 
 // switchModelView 是会话视图里的 switchModel{available, blocked?}。
 type switchModelView struct {
-	// Available：daemon 有这项能力、这一家在核实表里、模型清单读得出、是真 TUI 会话。
+	// Available reports whether the session can switch using its ACP choices or verified vendor catalogue.
 	Available bool `json:"available"`
 	// Blocked：Available 但此刻不能点——machine_offline / session_ended；有未结束的请求时不给（界面看状态条）。
 	Blocked string `json:"blocked,omitempty"`
@@ -246,10 +246,18 @@ func (s *SessionStore) SetSwitchSlot(sessionID string, slot *switchSlot) error {
 
 // ── 视图 ──────────────────────────────────────────────────────────────
 
-// switchCapability 判「这个对话能不能换模型 / 深度」（S8，与此刻在不在线无关）：
-// 真 TUI 会话 + 这一家在核实表里 + 这台电脑上这一家的模型清单读得出 + daemon 有这项能力。
-// daemon 离线时认不出它的版本，按「有」处理（上线后再被 MCP 的入口校验兜住）。
+func (a *App) usesSessionSwitchChoices(s Session) bool {
+	return isACPSession(s) && s.Kind != wire.SessionKindShell &&
+		!(isDSHVendor(s.Agent) && a.teamPolicy().TeamWorkspaceMachine(s.MachineID)) &&
+		a.hub != nil && a.hub.DaemonSupportsACPSwitch(s.MachineID)
+}
+
+// switchCapability uses the session's reported choices for ACP and the machine catalogue for TUI.
 func (a *App) switchCapability(ctx context.Context, s Session) bool {
+	if a.usesSessionSwitchChoices(s) {
+		return s.RuntimeOptions != nil && s.RuntimeOptions.Choices != nil &&
+			(len(s.RuntimeOptions.Choices.Models) > 0 || len(s.RuntimeOptions.Choices.Efforts) > 0)
+	}
 	if dshACPSession(s) {
 		return a.machineDeclaresDSHACP(s.MachineID) && a.hub.DaemonSupportsSwitchModel(s.MachineID) &&
 			(a.teamPolicy().TeamWorkspaceMachine(s.MachineID) || len(a.reportedAgentModels(ctx, s.MachineID, s.Agent)) > 0)
@@ -397,21 +405,34 @@ func (a *App) requestSessionSwitch(ctx context.Context, actor, sessionID string,
 			pair, _ := json.Marshal([]string{provider, id})
 			in.Model = string(pair)
 		}
-	} else if in.Model != "" && !slices.Contains(a.reportedAgentModels(ctx, s.MachineID, s.Agent), in.Model) {
-		return nil, false, switchRejection{errSwitchModelNotListed}
-	}
-	if !teamWorkspace && in.Effort != "" {
-		allowed := a.reportedAgentEfforts(ctx, s.MachineID, s.Agent)
-		// DeepSeek 的深度按模型给：换到的（或不换时当前的）模型在表里，就以它自己的档位为准。
-		target := in.Model
-		if target == "" {
-			target = before.Model
+	} else if a.usesSessionSwitchChoices(s) {
+		if s.RuntimeOptions == nil || s.RuntimeOptions.Choices == nil {
+			return nil, false, switchRejection{errSwitchUnsupported}
 		}
-		if list, perModel := a.dshEffortsForModel(ctx, s.MachineID, s.Agent, target); perModel {
-			allowed = list
+		choices := s.RuntimeOptions.Choices
+		if in.Model != "" && !slices.ContainsFunc(choices.Models, func(choice wire.RuntimeChoice) bool { return choice.Value == in.Model }) {
+			return nil, false, switchRejection{errSwitchModelNotListed}
 		}
-		if !slices.Contains(allowed, in.Effort) {
+		if in.Model == "" && in.Effort != "" && !slices.ContainsFunc(choices.Efforts, func(choice wire.RuntimeChoice) bool { return choice.Value == in.Effort }) {
 			return nil, false, switchRejection{errSwitchEffortNotListed}
+		}
+	} else {
+		if in.Model != "" && !slices.Contains(a.reportedAgentModels(ctx, s.MachineID, s.Agent), in.Model) {
+			return nil, false, switchRejection{errSwitchModelNotListed}
+		}
+		if in.Effort != "" {
+			allowed := a.reportedAgentEfforts(ctx, s.MachineID, s.Agent)
+			// DeepSeek 的深度按模型给：换到的（或不换时当前的）模型在表里，就以它自己的档位为准。
+			target := in.Model
+			if target == "" {
+				target = before.Model
+			}
+			if list, perModel := a.dshEffortsForModel(ctx, s.MachineID, s.Agent, target); perModel {
+				allowed = list
+			}
+			if !slices.Contains(allowed, in.Effort) {
+				return nil, false, switchRejection{errSwitchEffortNotListed}
+			}
 		}
 	}
 	if in.Model != "" && in.Model != before.Model && !in.Acknowledged {

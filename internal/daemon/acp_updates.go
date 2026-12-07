@@ -140,9 +140,10 @@ func (s *acpSession) handleNotification(method string, raw json.RawMessage) {
 			cfg[k] = v
 		}
 		cb := s.onConfig
+		choices := s.choicesLocked()
 		s.mu.Unlock()
 		if cb != nil {
-			cb(cfg[dshOptModel], cfg[dshOptEffort])
+			cb(cfg[dshOptModel], cfg[dshOptEffort], choices)
 		}
 	case "usage_update":
 		s.rec.add(s.clock.Now(), "usage", map[string]any{"used": max(0, u.Used), "size": max(0, u.Size)})
@@ -921,10 +922,10 @@ func (s *acpSession) saveStateLocked() {
 		return
 	}
 	doc := dshStateDoc{Identity: s.identity, RunID: s.runID, NativeID: s.agentID, Agent: s.agent, Workspace: s.workspace}
+	doc.SelectedModel = s.selectedModel
+	doc.SelectedEffort = s.selectedEffort
 	if s.isDSH() {
 		doc.Model = s.modelRawLocked()
-	} else {
-		doc.SelectedModel = s.selectedModel
 	}
 	if s.state == dshClosed {
 		doc.ClosedAt = s.clock.Now()

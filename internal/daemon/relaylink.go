@@ -3450,7 +3450,7 @@ func (l *RelayLink) caps() []string {
 	}
 	// 模型与中途换模型能力按已核实的 PTY 承载声明。
 	// 中途换模型替用户走原生 /model 选择器。
-	caps = append(caps, wire.CapTTYModelV1, wire.CapSessionSwitchModel)
+	caps = append(caps, wire.CapTTYModelV1, wire.CapSessionSwitchModel, wire.CapACPSessionSwitch)
 	// OpenCode 2.x 可通过插件桥切换模型。
 	caps = append(caps, wire.CapOpenCodeSwitchModel)
 	box := l.currentEventOutbox()

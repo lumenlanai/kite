@@ -64,14 +64,42 @@ func TestFleetBroadcastNeverWaitsOnExpiredDeepSeekReadiness(t *testing.T) {
 	}
 
 	deadline := time.After(3 * time.Second)
+waitForRefresh:
 	for {
 		select {
 		case m := <-dc.send:
 			if m.json.Type == wire.TypeAgentReadinessCheck {
-				return
+				break waitForRefresh
 			}
 		case <-deadline:
 			t.Fatal("结果已过期却没有在后台向那台机器发起核实：清单会一直停在旧的")
 		}
 	}
+	now := time.Now().UnixMilli()
+	if err := app.agentReadiness.store.Put(t.Context(), wire.AgentReadiness{
+		Version: 1, CheckID: "rd_balance_only", MachineID: machine, Agent: "deepseek",
+		CheckedAt: now, ExpiresAt: now, Items: []wire.ReadinessItem{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dc.acpSwitchCap = true
+	if _, err := app.sessions.SetRuntimeOptions(sid, wire.RuntimeOptions{
+		Source: wire.RuntimeSourceObserved, At: time.Now(),
+		Model: "deepseek-v4", Choices: &wire.RuntimeChoices{Models: []wire.RuntimeChoice{{Value: "deepseek-v4"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	drain(web)
+	app.broadcastFleet()
+	for _, frame := range collectDaemonFrames(web) {
+		var snap fleetSnapshot
+		if frame.Type == wire.TypeFleetSnapshot && frame.Decode(&snap) == nil {
+			for _, session := range snap.Sessions {
+				if session.ID == sid && session.SwitchModel != nil && session.SwitchModel.Available {
+					return
+				}
+			}
+		}
+	}
+	t.Fatal("DSH session choices should keep switching available after the readiness catalogue is lost")
 }

@@ -12,6 +12,35 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
+var errDSHNotReady = errors.New("dsh: session not ready")
+
+func (s *acpSession) choicesLocked() *wire.RuntimeChoices {
+	choices := &wire.RuntimeChoices{}
+	var collect func([]dshConfigChoice, *[]wire.RuntimeChoice)
+	collect = func(options []dshConfigChoice, dst *[]wire.RuntimeChoice) {
+		for _, option := range options {
+			if len(option.Options) > 0 {
+				collect(option.Options, dst)
+				continue
+			}
+			if len(runtimeSafeCatalogValues([]string{option.Value})) == 0 {
+				continue
+			}
+			label := string(secretEgressText(s.id, []byte(option.Name), secretExitOrdinaryJSON))
+			*dst = append(*dst, wire.RuntimeChoice{Value: option.Value, Label: label})
+		}
+	}
+	for _, option := range s.configOptions {
+		switch option.ID {
+		case dshOptModel:
+			collect(option.Options, &choices.Models)
+		case dshOptEffort:
+			collect(option.Options, &choices.Efforts)
+		}
+	}
+	return wire.CopyRuntimeChoicesForAgent(choices, s.agent)
+}
+
 func (s *acpSession) setConfigEchoLocked(options []dshConfigOption) {
 	options = normalizeDSHOptions(options)
 	if s.config == nil {
@@ -83,7 +112,7 @@ func (s *acpSession) configureContext(parent context.Context, model, effort stri
 		return errDSHTurnRunning
 	case s.state != dshIdle:
 		s.mu.Unlock()
-		return errors.New("dsh: session not ready")
+		return errDSHNotReady
 	}
 	s.configuring = true
 	agentID := s.agentID
@@ -133,18 +162,27 @@ func (s *acpSession) finishConfig() {
 		cfg[k] = v
 	}
 	cb := s.onConfig
+	choices := s.choicesLocked()
 	if s.state != dshClosed {
 		s.pumpLocked()
 	}
 	s.mu.Unlock()
 	if cb != nil {
-		cb(cfg[dshOptModel], cfg[dshOptEffort])
+		cb(cfg[dshOptModel], cfg[dshOptEffort], choices)
 	}
 }
 
 func (p *ProcSupervisor) runDSHSwitch(cmd wire.SessionSwitchModel, s *acpSession) (res wire.SessionSwitchResult) {
-	res = wire.SessionSwitchResult{SessionID: cmd.SessionID, RequestID: cmd.RequestID, Outcome: wire.SwitchOutcomeNotApplied}
-	if cmd.RequestID == "" || cmd.Model == "" && cmd.Effort == "" || cmd.Model != "" && !wire.DSRModelValueValid("deepseek", cmd.Model) || cmd.Effort != "" && !wire.EffortValueValid(cmd.Effort) {
+	res = wire.SessionSwitchResult{SessionID: cmd.SessionID, RequestID: cmd.RequestID, Outcome: wire.SwitchOutcomeNotApplied, Reason: wire.SwitchReasonNotApplied}
+	if cmd.Model != "" && !wire.RuntimeModelValueValid(s.agent, cmd.Model) {
+		res.Reason = wire.SwitchReasonModelNotListed
+		return res
+	}
+	if cmd.Effort != "" && !wire.EffortValueValid(cmd.Effort) {
+		res.Reason = wire.SwitchReasonEffortNotListed
+		return res
+	}
+	if cmd.RequestID == "" || cmd.Model == "" && cmd.Effort == "" {
 		return res
 	}
 	p.switchMu.Lock()
@@ -156,6 +194,9 @@ func (p *ProcSupervisor) runDSHSwitch(cmd wire.SessionSwitchModel, s *acpSession
 		p.switchMu.Unlock()
 		if active == cmd.RequestID {
 			res.Outcome = ""
+			res.Reason = ""
+		} else {
+			res.Reason = wire.SwitchReasonSessionBusy
 		}
 		return res
 	}
@@ -177,32 +218,41 @@ func (p *ProcSupervisor) runDSHSwitch(cmd wire.SessionSwitchModel, s *acpSession
 		p.switchMu.Unlock()
 	}()
 	err := s.configure(cmd.Model, cmd.Effort)
-	res.Model, res.Effort = s.configValues()
-	if err == nil {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res.Model, res.Effort = s.config[dshOptModel], s.config[dshOptEffort]
+	switch {
+	case err == nil:
 		res.Outcome = wire.SwitchOutcomeApplied
-		return res
-	}
-	if errors.Is(err, errDSHConfigUnconfirmed) {
+		if (cmd.Model != "" && res.Model != cmd.Model) || (cmd.Effort != "" && res.Effort != cmd.Effort) {
+			res.Outcome = wire.SwitchOutcomeUnconfirmed
+		}
+	case errors.Is(err, errDSHConfigUnconfirmed):
 		res.Outcome = wire.SwitchOutcomeUnconfirmed
-		return res
-	}
-	if errors.Is(err, errDSHClosed) {
+	case errors.Is(err, errDSHClosed):
 		res.Reason = wire.SwitchReasonSessionEnded
-		return res
-	}
-	if errors.Is(err, errDSHTurnRunning) {
+	case errors.Is(err, errDSHNotReady):
+		res.Reason = wire.SwitchReasonSessionBusy
+	case errors.Is(err, errDSHTurnRunning):
 		// No choice was applied. Return the turn-running cause in the existing Reason
 		// field and let the same request retry instead of caching a transient refusal.
 		res.Reason = "turn_running"
 		cacheResult = false
-		return res
-	}
-	if cmd.Model != "" && res.Model == cmd.Model && cmd.Effort != "" {
+	case cmd.Model != "" && res.Model == cmd.Model && cmd.Effort != "" && err.Error() == wire.SwitchReasonEffortNotListed:
 		res.Outcome = wire.SwitchOutcomePartial
-		return res
-	}
-	if err.Error() == wire.SwitchReasonModelNotListed || err.Error() == wire.SwitchReasonEffortNotListed {
+		res.ClearEffort = res.Effort == ""
+	case err.Error() == wire.SwitchReasonModelNotListed || err.Error() == wire.SwitchReasonEffortNotListed:
 		res.Reason = err.Error()
+	}
+	if res.Outcome != wire.SwitchOutcomeNotApplied {
+		res.Reason = ""
+	}
+	if res.Outcome == wire.SwitchOutcomeApplied || res.Outcome == wire.SwitchOutcomePartial {
+		if cmd.Model != "" {
+			s.selectedModel = res.Model
+		}
+		s.selectedEffort = res.Effort
+		s.saveStateLocked()
 	}
 	return res
 }
