@@ -35,6 +35,8 @@ const primary = computed(() => primaryQuotaWindow(views.value))
 const stale = computed(() => !!entry.value?.data && !!entry.value.stale)
 const balances = computed(() => entry.value?.data?.balances ?? [])
 const balance = computed(() => balances.value[0] ?? null)
+// 密钥没配好 / 用不了：旧值下面写原因，不再说「可能不是最新」。
+const keyProblem = computed(() => entry.value?.errorCode === 'key_missing' || entry.value?.errorCode === 'key_invalid')
 
 type ChipState = 'value' | 'balance' | 'manual' | 'loading' | 'unsupported' | 'unavailable' | 'empty'
 const state = computed<ChipState>(() => {
@@ -94,6 +96,7 @@ const reason = computed(() => {
   }
   if (e?.errorCode === 'refresh_on_request') return t('agentQuota.chip.reason.manual')
   if (e?.errorCode === 'key_missing') return t('agentQuota.chip.reason.keyMissing')
+  if (e?.errorCode === 'key_invalid') return t('agentQuota.chip.reason.keyInvalid')
   if (e?.status === 'not_logged_in') return t('agentQuota.chip.reason.notLoggedIn')
   if (e?.status === 'timeout') return t('agentQuota.chip.reason.timeout')
   if (e?.errorCode === 'daemon_offline') return t('agentQuota.chip.reason.offline')
@@ -246,7 +249,7 @@ watch(
         </template>
         <p v-else class="aqc-note">{{ state === 'loading' ? t('agentQuota.loading') : reason || t('agentQuota.chip.reason.empty') }}</p>
         <p v-if="(sorted.length || balances.length) && (stale || reason)" class="aqc-note warn">
-          {{ stale && entry?.errorCode !== 'key_missing' ? t('agentQuota.chip.staleLong') : reason }}
+          {{ stale && !keyProblem ? t('agentQuota.chip.staleLong') : reason }}
         </p>
         <!-- 弹层底部一行：左边是读取时间（刷新没成功时换成提示），右边是「刷新」（用户 2026-10-06 定）。 -->
         <div class="aqc-foot">

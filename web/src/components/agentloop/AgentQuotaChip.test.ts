@@ -17,7 +17,7 @@ let pinia: Pinia
 let wrapper: VueWrapper | undefined
 let sent: AgentQuotaRequest[]
 
-// 页头里芯片左右各有一个邻居：三种状态来回切换，邻居的位置与内容都不该动。
+// 页头里芯片左右各有一个邻居：状态来回切换，节点数与邻居内容都不该变（版面位置与高度由视觉门在真实浏览器里量）。
 const Row = { render: () => h('div', { 'data-testid': 'row' }, [h('span', { 'data-testid': 'left' }, '标题'), h(AgentQuotaChip, { session }), h('span', { 'data-testid': 'right' }, '上下文')]) }
 const chipText = () => wrapper!.get('[data-testid="companion-quota-text"]').text()
 // 回包只能兑现本页真实发出的请求：有在途的就回它，没有就先发一条（强制）再回。
@@ -54,6 +54,10 @@ it('余额以币种符号显示，中英文都读得出，用完时换成「余�
   locale.value = 'zh'
   await reply({ balances: [{ currency: 'CNY', amount: '0.00', exhausted: true }] })
   expect(chipText()).toBe('余额已用完')
+  // 之后读取失败（密钥没配好）：旧余额仍然显示，不因为回包没有额度桶就丢掉。
+  await reply({ balances: [{ currency: 'CNY', amount: '12.34' }] })
+  await reply({ status: 'unavailable', errorCode: 'key_missing', balances: undefined, fetchedAtMs: undefined })
+  expect(chipText()).toBe('余额 ¥12.34')
 })
 
 it('只在点刷新时才读的额度：无读数时提示点刷新，点了带上用户触发', async () => {
@@ -68,16 +72,16 @@ it('只在点刷新时才读的额度：无读数时提示点刷新，点了带�
   expect(sent[0]!.trigger).toBeUndefined()
 })
 
-it('状态来回切换时，芯片的邻居位置与内容不变，说明只在浮层里', async () => {
+it('状态来回切换时，芯片所在行的节点数与邻居内容不变，说明只在浮层里', async () => {
   await mountRow()
-  const snap = () => ['left', 'right'].map((k) => { const el = wrapper!.get(`[data-testid="${k}"]`).element; return `${el.outerHTML}@${JSON.stringify(el.getBoundingClientRect())}` })
   const row = wrapper!.get('[data-testid="row"]').element
+  const sides = () => ['left', 'right'].map((k) => wrapper!.get(`[data-testid="${k}"]`).element.outerHTML)
   await reply({ buckets: [{ windows: [{ source: 'weekly', windowDurationMins: 10080, usedPercent: 2 }] }] })
-  const before = snap(); const kids = row.children.length
-  for (const body of [{ balances: [{ currency: 'CNY', amount: '12.34' }] }, { status: 'unavailable' as const, errorCode: 'refresh_on_request' }, { balances: [{ currency: 'CNY', amount: '0', exhausted: true }] }] as Partial<AgentQuotaResponse>[]) {
+  const before = sides(); const kids = row.children.length
+  for (const body of [{ balances: [{ currency: 'CNY', amount: '12.34' }] }, { balances: [{ currency: 'CNY', amount: '0', exhausted: true }] }, { status: 'unsupported' as const }, { status: 'unavailable' as const, errorCode: 'refresh_on_request' }] as Partial<AgentQuotaResponse>[]) {
     await reply(body)
     await wrapper!.get('[data-testid="companion-quota-toggle"]').trigger('click')
-    expect(snap()).toEqual(before); expect(row.children.length).toBe(kids)
+    expect(sides()).toEqual(before); expect(row.children.length).toBe(kids)
     expect(wrapper!.get('.aqc').element.querySelector('[data-testid="companion-quota-pop"]')).toBeNull()
   }
 })
