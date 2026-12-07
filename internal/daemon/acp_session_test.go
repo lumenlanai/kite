@@ -649,7 +649,7 @@ func TestACPSessionSwitchesMidConversation(t *testing.T) {
 				t.Setenv(dshBinEnv, self)
 				dshManagerMu.Lock()
 				previous := dshManagerInst
-				dshManagerInst = newManagedDSHManager(filepath.Join(dir, "dsh"), agents.Lock{})
+				dshManagerInst = newManagedDSHManager(filepath.Join(dir, "agents", "dsh"), agents.Lock{})
 				dshManagerMu.Unlock()
 				t.Cleanup(func() {
 					dshManagerMu.Lock()

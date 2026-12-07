@@ -61,12 +61,17 @@ type sessionQuotaBalance struct {
 	Exhausted bool   `json:"exhausted"`
 }
 
+var sessionOnlyQuotaVendors = map[string]struct{}{
+	"antigravity": {}, "deepseek-harness": {},
+}
+
 func sessionOnlyProviderQuota(vendor, agent string) bool {
 	canonical := wire.VendorOf(vendor)
 	if canonical == "" {
 		canonical = wire.VendorOf(agent)
 	}
-	return isDSHVendor(canonical) || canonical == "antigravity"
+	_, onlySession := sessionOnlyQuotaVendors[canonical]
+	return onlySession
 }
 
 func (a *App) sessionToolQuota(ctx context.Context, owner string, s Session) sessionQuotaView {
