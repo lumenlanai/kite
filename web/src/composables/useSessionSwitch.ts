@@ -117,7 +117,7 @@ export function useSessionSwitch(
   const readinessCatalog = computed(() => readinessStore.of(session.value.machineId, session.value.agent)?.catalog ?? null)
   const modelLabels = computed<Record<string, string>>(() => ({ ...Object.fromEntries((readinessCatalog.value?.models ?? []).map((m) => [m.id, m.label])), ...choiceLabels(choices.value) }))
   const nameOf = (m: string | undefined) => modelDisplayName(m, modelLabels.value)
-  const row = computed(() => (choices.value ? choicesToModelOption(session.value.machineId, session.value.agent, choices.value, current.value.model) : readinessCatalog.value ? catalogToModelOption(session.value.machineId, session.value.agent, readinessCatalog.value, modelOptionFor(runOptions.value.models, session.value.machineId, session.value.agent)?.modelGroups) : modelOptionFor(runOptions.value.models, session.value.machineId, session.value.agent)))
+  const row = computed(() => (choices.value ? choicesToModelOption(session.value.machineId, session.value.agent, choices.value, current.value.model ?? '') : readinessCatalog.value ? catalogToModelOption(session.value.machineId, session.value.agent, readinessCatalog.value, modelOptionFor(runOptions.value.models, session.value.machineId, session.value.agent)?.modelGroups) : modelOptionFor(runOptions.value.models, session.value.machineId, session.value.agent)))
   const shownModel = computed(() => pending.value?.target.model ?? current.value.model ?? '')
   const shownEffort = computed(() => pending.value?.target.effort ?? current.value.effort ?? '')
   const baseEfforts = computed(() => (choices.value ? (choices.value.efforts ?? []).map((e) => e.value) : effortChoicesFor(runOptions.value.efforts, session.value.machineId, session.value.agent)))
