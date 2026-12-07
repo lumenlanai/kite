@@ -1414,7 +1414,8 @@ func (s *SessionStore) start(ev wire.SessionStarted, locale string, terminalFact
 		startup.Effort = ""
 	}
 	// 快照不被空值覆盖：只有旧记录确实有快照时才沿用；否则取本次 session.started 的值。
-	if hadPrev && prev.RuntimeOptions != nil && prev.RuntimeOptions.Source != wire.RuntimeSourceUnknown {
+	if hadPrev && prev.RuntimeOptions != nil && prev.RuntimeOptions.Source != wire.RuntimeSourceUnknown &&
+		!(isACPSession(*sess) && ev.RuntimeOptions != nil && ev.RuntimeOptions.Choices != nil) {
 		sess.RuntimeOptions = prev.RuntimeOptions
 	} else if sess.RuntimeOptions == nil {
 		sess.RuntimeOptions = receivedRuntimeOptions(startup, now, ev.Agent)
@@ -1436,8 +1437,12 @@ func (s *SessionStore) start(ev wire.SessionStarted, locale string, terminalFact
 		next := *sess.RuntimeOptions
 		next.ImageConn = copyBoolPtr(imageConn)
 		next.Commands = nil
+		next.Choices = prev.RuntimeOptions.Choices
 		if ev.RuntimeOptions != nil {
 			next.Commands = slices.Clone(ev.RuntimeOptions.Commands)
+			if ev.RuntimeOptions.Choices != nil && isACPSession(*sess) {
+				next.Choices = wire.CopyRuntimeChoicesForAgent(ev.RuntimeOptions.Choices, sess.Agent)
+			}
 		}
 		sess.RuntimeOptions = &next
 		if prev.RuntimeOptions.Origin != "" {

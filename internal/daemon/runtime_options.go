@@ -81,6 +81,7 @@ type sessionRunOptions struct {
 	options          wire.RuntimeOptions
 	initialChecked   bool
 	imageConnChanged bool
+	choicesChanged   bool
 	vendor           string
 }
 
@@ -183,12 +184,13 @@ func (p *ProcSupervisor) changeSessionOptionsClear(sessionID, model, effort, sou
 		state.initialChecked = true
 	}
 
-	if options.Model == state.options.Model && options.Effort == state.options.Effort && !state.imageConnChanged {
+	if options.Model == state.options.Model && options.Effort == state.options.Effort && !state.imageConnChanged && !state.choicesChanged {
 		return
 	}
 	options.Source, options.At = source, at
 	previous := state.options
 	state.imageConnChanged = false
+	state.choicesChanged = false
 	state.options = options
 	if source == "user_switch" {
 		// 清深度的帧必须带上模型：只剩 clearEffort 的帧在 relay 侧是空快照，会被整个丢掉。
@@ -240,5 +242,23 @@ func (p *ProcSupervisor) recordConnCommands(sessionID string, commands []wire.Co
 	defer p.runtimeOptionsMu.Unlock()
 	if state := p.runtimeOptions[sessionID]; state != nil {
 		state.options.Commands = slices.Clone(commands)
+	}
+}
+
+func (p *ProcSupervisor) recordACPChoices(sessionID string, choices *wire.RuntimeChoices) {
+	p.runtimeOptionsMu.Lock()
+	defer p.runtimeOptionsMu.Unlock()
+	state := p.runtimeOptions[sessionID]
+	if state == nil {
+		return
+	}
+	prev := state.options.Choices
+	if prev == choices || prev != nil && choices != nil && slices.Equal(prev.Models, choices.Models) && slices.Equal(prev.Efforts, choices.Efforts) {
+		return
+	}
+	state.options.Choices = choices
+	state.choicesChanged = true
+	if choices != nil && state.options.Source == wire.RuntimeSourceUnknown {
+		state.options.Source = wire.RuntimeSourceStartup
 	}
 }

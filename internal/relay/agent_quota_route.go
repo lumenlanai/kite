@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -60,6 +61,7 @@ type agentQuotaPending struct {
 	agent     string
 	vendor    string
 	origin    *wsConn
+	reply     chan wire.AgentQuotaResponse
 	expiresAt time.Time
 }
 
@@ -98,10 +100,10 @@ func (r *agentQuotaReqRouter) record(reqID string, pending agentQuotaPending) bo
 	}
 	// origin=nil 只用于内部兼容与单测；真实 WS 路径总带已登记连接。对真实请求同时限制
 	// 单 tab、多 tab 和单 daemon 三个放大维度，避免任何一个租户/机器占满全局资源。
-	if pending.origin != nil {
+	if pending.origin != nil || pending.reply != nil {
 		var sameOrigin, sameOwner, sameMachine int
 		for _, current := range r.m {
-			if current.origin == pending.origin {
+			if pending.origin != nil && current.origin == pending.origin {
 				sameOrigin++
 			}
 			if current.owner == pending.owner {
@@ -130,7 +132,7 @@ func (r *agentQuotaReqRouter) cancel(reqID string, pending agentQuotaPending) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	current, ok := r.m[reqID]
-	if ok && current.sameIdentity(pending) && current.origin == pending.origin {
+	if ok && current.sameIdentity(pending) && current.origin == pending.origin && current.reply == pending.reply {
 		delete(r.m, reqID)
 	}
 }
@@ -253,6 +255,9 @@ func (a *App) handleAgentQuotaRequest(actor string, origin *wsConn, frame wire.F
 	request.MachineID = session.MachineID
 	request.Agent = agent
 	request.Vendor = vendor
+	if request.Trigger != "user" {
+		request.Trigger = ""
+	}
 
 	if !a.hub.DaemonOnline(session.MachineID) {
 		a.sendAgentQuotaToRequester(origin, owner, wire.AgentQuotaResponse{
@@ -262,7 +267,7 @@ func (a *App) handleAgentQuotaRequest(actor string, origin *wsConn, frame wire.F
 		})
 		return
 	}
-	if !a.hub.DaemonSupportsAgentQuota(session.MachineID) {
+	if !isDSHVendor(vendor) && !a.hub.DaemonSupportsAgentQuota(session.MachineID) {
 		a.sendAgentQuotaToRequester(origin, owner, wire.AgentQuotaResponse{
 			ReqID: request.ReqID, SessionID: session.ID, MachineID: session.MachineID,
 			Agent: agent, Vendor: vendor, Status: wire.AgentQuotaStatusUnsupported,
@@ -288,6 +293,20 @@ func (a *App) handleAgentQuotaRequest(actor string, origin *wsConn, frame wire.F
 			Agent: agent, Vendor: vendor, Status: wire.AgentQuotaStatusUnavailable,
 			ErrorCode: "relay_busy", Message: "额度请求正在处理中，请稍后重试",
 		})
+		return
+	}
+	if isDSHVendor(vendor) {
+		go func() {
+			response := a.deepSeekQuota(context.Background(), owner, session.MachineID, request.Force && request.Trigger == "user")
+			response.ReqID, response.SessionID = request.ReqID, request.SessionID
+			response.Agent, response.Vendor = agent, vendor
+			reply, err := wire.NewFrame(wire.TypeAgentQuotaResponse, response)
+			if err == nil {
+				a.handleAgentQuotaResponse(session.MachineID, reply)
+			} else {
+				a.agentQuotaReqs.cancel(request.ReqID, pending)
+			}
+		}()
 		return
 	}
 	if !a.hub.SendToDaemon(session.MachineID, routed) {
@@ -353,17 +372,22 @@ func (a *App) handleAgentQuotaResponse(machineID string, frame wire.Frame) {
 	}
 	owner, owned, ownerErr := lookupMachineOwner(a.authn, pending.machineID)
 	if ownerErr != nil {
-		a.sendAgentQuotaToRequester(pending.origin, pending.owner, wire.AgentQuotaResponse{
+		response = wire.AgentQuotaResponse{
 			ReqID: response.ReqID, SessionID: pending.sessionID, MachineID: pending.machineID,
 			Agent: pending.agent, Vendor: pending.vendor, Status: wire.AgentQuotaStatusUnavailable,
 			ErrorCode: "auth_unavailable", Message: "机器归属校验暂不可用，请稍后重试",
-		})
+		}
+		if pending.reply != nil {
+			pending.reply <- response
+		} else {
+			a.sendAgentQuotaToRequester(pending.origin, pending.owner, response)
+		}
 		return
 	}
 	if !owned || strings.TrimSpace(owner) != pending.owner || currentVendor != pending.vendor {
 		return // 账户级数据无严格、稳定 owner/session 身份时 fail-close
 	}
-	if window, found := preferredAgentSayHiWindow(response); found {
+	if window, found := preferredAgentSayHiWindow(response); found && !sessionOnlyQuotaVendor(pending.vendor, pending.agent) {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		err := a.agentSayHi.ObserveWindow(ctx, pending.owner, AgentSayHiWindow{
 			Vendor:        pending.vendor,
@@ -382,6 +406,10 @@ func (a *App) handleAgentQuotaResponse(machineID string, frame wire.Frame) {
 	response.MachineID = pending.machineID
 	response.Agent = pending.agent
 	response.Vendor = pending.vendor
+	if pending.reply != nil {
+		pending.reply <- response
+		return
+	}
 	a.sendAgentQuotaToRequester(pending.origin, pending.owner, response)
 }
 
@@ -409,6 +437,11 @@ func preferredAgentSayHiWindow(response wire.AgentQuotaResponse) (wire.AgentQuot
 
 // validateAgentQuotaResponse 只返回稳定原因码，不回传也不记录 daemon 的文本。
 // 它在 pending 精确消费后运行：身份不匹配的帧不能借非法 payload 抢掉合法请求。
+var (
+	agentQuotaCurrency = regexp.MustCompile(`^[A-Z]{3}$`)
+	agentQuotaAmount   = regexp.MustCompile(`^-?\d{1,15}(\.\d{1,8})?$`)
+)
+
 func validateAgentQuotaResponse(response wire.AgentQuotaResponse, now time.Time) string {
 	if !response.Status.Valid() {
 		return "invalid_status"
@@ -422,8 +455,17 @@ func validateAgentQuotaResponse(response wire.AgentQuotaResponse, now time.Time)
 	if len(response.Buckets) > maxAgentQuotaBuckets {
 		return "too_many_buckets"
 	}
+	if len(response.Balances) > 4 {
+		return "too_many_balances"
+	}
+	for _, balance := range response.Balances {
+		if !agentQuotaCurrency.MatchString(balance.Currency) || !agentQuotaAmount.MatchString(balance.Amount) {
+			return "invalid_balance"
+		}
+	}
 
 	hasBuckets := len(response.Buckets) > 0
+	hasReadings := response.HasReading()
 	if response.AccountFingerprint != "" && !validAgentAccountFingerprint(response.AccountFingerprint) {
 		return "invalid_account_fingerprint"
 	}
@@ -437,22 +479,22 @@ func validateAgentQuotaResponse(response wire.AgentQuotaResponse, now time.Time)
 		return "orphan_account_fingerprint"
 	}
 	if response.Status == wire.AgentQuotaStatusOK {
-		if !hasBuckets || response.Stale || response.ErrorCode != "" || response.Message != "" {
+		if !hasReadings || response.Stale || response.ErrorCode != "" || response.Message != "" {
 			return "invalid_ok_semantics"
 		}
 	} else {
 		if response.ErrorCode == "" || response.Message == "" {
 			return "missing_failure_detail"
 		}
-		if response.Status == wire.AgentQuotaStatusNotLoggedIn && (response.Stale || hasBuckets || response.FetchedAtMs != 0) {
+		if response.Status == wire.AgentQuotaStatusNotLoggedIn && (response.Stale || hasReadings || response.FetchedAtMs != 0) {
 			return "invalid_logout_semantics"
 		}
-		if response.Stale != hasBuckets {
+		if response.Stale != hasReadings {
 			return "invalid_stale_semantics"
 		}
 	}
 
-	if hasBuckets {
+	if hasReadings {
 		if response.FetchedAtMs <= 0 || !plausibleAgentQuotaFetchTime(response.FetchedAtMs, now) {
 			return "invalid_fetched_at"
 		}

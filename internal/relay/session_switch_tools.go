@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 )
 
@@ -17,9 +18,9 @@ import (
 
 // switchRejectionHints 给智能体看的下一步。Error() 仍只回码。
 var switchRejectionHints = map[string]string{
-	errSwitchUnsupported:     "这个对话不能换：先读 get_session 的 switchModel.available；为 false 就是这台电脑上的云鸢版本、这个智能体或这个模型清单暂不支持。告诉用户，不要改用终端输入去操作 /model。",
-	errSwitchModelNotListed:  "这个模型不在这台电脑上这个智能体的清单里：先用 list_action_options 看 modelOptions，原样使用，不要自己猜名字。",
-	errSwitchEffortNotListed: "这个深度不在这台电脑上这个智能体的清单里：先用 list_action_options 看 effortOptions，原样使用。",
+	errSwitchUnsupported:     agenttext.T(agenttext.ZH, "tool.switch_session_model.unsupported", nil),
+	errSwitchModelNotListed:  agenttext.T(agenttext.ZH, "tool.switch_session_model.model_not_listed", nil),
+	errSwitchEffortNotListed: agenttext.T(agenttext.ZH, "tool.switch_session_model.effort_not_listed", nil),
 	errSwitchAckRequired:     "换模型必须带 acknowledgeQualityImpact=true：先告诉用户「对话进行到一半换模型，可能影响回答质量」并得到同意，不要替用户默认同意。只换深度不需要。",
 	errSwitchSessionEnded:    "这个对话已经结束，不能再换模型。",
 	errSwitchMachineOffline:  "这台电脑不在线，什么都没记；等它连上再请求。",

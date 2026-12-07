@@ -143,6 +143,7 @@ type wsConn struct {
 	opencodeEffortCap         bool // daemon 支持 OpenCode 2.x 按模型深度（hello.Caps: opencode.effort.v1）
 	opencodeSwitchCap         bool // daemon 能经 OpenCode 2.x 插件桥在对话中换模型（hello.Caps = opencode.switch-model.v1）
 	switchModelCap            bool // daemon 会处理 session.switch-model 并回 session.switch-result（hello.Caps = session.switch-model.v1）；旧 daemon 不认，relay 不开放换模型
+	acpSwitchCap              bool
 	sessionResumeCheckCap     bool // daemon 会现查「这段对话还能不能接上」（hello.Caps = session.resume.check.v1）；旧 daemon 退回 hello 旗标
 	restartMu                 sync.Mutex
 	restartRetryWake          chan struct{}

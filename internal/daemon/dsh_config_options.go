@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"slices"
 
 	"github.com/lumenlanai/kite/internal/acp"
@@ -60,6 +62,9 @@ func setDSHConfigOption(ctx context.Context, peer dshConfigCaller, sessionID, id
 	}
 	var result dshConfigResult
 	if err := peer.Call(ctx, "session/set_config_option", map[string]any{"sessionId": sessionID, "configId": id, "value": value}, &result); err != nil {
+		if errors.Is(err, acp.ErrClosed) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, os.ErrClosed) {
+			return nil, errDSHClosed
+		}
 		var rpcErr *acp.Error
 		if errors.As(err, &rpcErr) {
 			return nil, err

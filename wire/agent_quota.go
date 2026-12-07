@@ -50,6 +50,7 @@ type AgentQuotaRequest struct {
 	Agent     string `json:"agent,omitempty"`
 	Vendor    string `json:"vendor,omitempty"`
 	Force     bool   `json:"force,omitempty"`
+	Trigger   string `json:"trigger,omitempty"`
 }
 
 // AgentQuotaWindow 是服务商返回的一个滚动窗口。窗口语义只取决于 WindowDurationMins；
@@ -71,23 +72,34 @@ type AgentQuotaBucket struct {
 	Windows []AgentQuotaWindow `json:"windows"`
 }
 
+type AgentQuotaBalance struct {
+	Currency  string `json:"currency"`
+	Amount    string `json:"amount"`
+	Exhausted bool   `json:"exhausted,omitempty"`
+}
+
 // AgentQuotaResponse 是 daemon→relay→web 的严格白名单响应。它刻意不含账户 email、token、
 // credits/reset-credit ID 或 provider 原始 JSON。AccountFingerprint 是 daemon 从实际登录身份
 // 派生的版本化 SHA-256 摘要，只用于同一 owner 内自动合并账号资源边界。失败时可同时携带上次成功 Buckets 并置 Stale，
 // 让 UI 保留较早真值而不冒充本次刷新成功。
 type AgentQuotaResponse struct {
-	ReqID              string             `json:"reqId"`
-	SessionID          string             `json:"sessionId"`
-	MachineID          string             `json:"machineId,omitempty"`
-	Agent              string             `json:"agent,omitempty"`
-	Vendor             string             `json:"vendor,omitempty"`
-	AccountFingerprint string             `json:"accountFingerprint,omitempty"`
-	AccountLabel       string             `json:"accountLabel,omitempty"`
-	Status             AgentQuotaStatus   `json:"status"`
-	FetchedAtMs        int64              `json:"fetchedAtMs,omitempty"`
-	Cached             bool               `json:"cached,omitempty"`
-	Stale              bool               `json:"stale,omitempty"`
-	Buckets            []AgentQuotaBucket `json:"buckets,omitempty"`
-	ErrorCode          string             `json:"errorCode,omitempty"`
-	Message            string             `json:"message,omitempty"`
+	ReqID              string              `json:"reqId"`
+	SessionID          string              `json:"sessionId"`
+	MachineID          string              `json:"machineId,omitempty"`
+	Agent              string              `json:"agent,omitempty"`
+	Vendor             string              `json:"vendor,omitempty"`
+	AccountFingerprint string              `json:"accountFingerprint,omitempty"`
+	AccountLabel       string              `json:"accountLabel,omitempty"`
+	Status             AgentQuotaStatus    `json:"status"`
+	FetchedAtMs        int64               `json:"fetchedAtMs,omitempty"`
+	Cached             bool                `json:"cached,omitempty"`
+	Stale              bool                `json:"stale,omitempty"`
+	Buckets            []AgentQuotaBucket  `json:"buckets,omitempty"`
+	Balances           []AgentQuotaBalance `json:"balances,omitempty"`
+	ErrorCode          string              `json:"errorCode,omitempty"`
+	Message            string              `json:"message,omitempty"`
+}
+
+func (r AgentQuotaResponse) HasReading() bool {
+	return len(r.Buckets) > 0 || len(r.Balances) > 0
 }

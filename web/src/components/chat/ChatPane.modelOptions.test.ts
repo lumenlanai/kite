@@ -16,6 +16,7 @@ import { useFleetStore } from '../../stores/fleet'
 import { useAuthStore } from '../../stores/auth'
 import type { Machine, Session } from '../../wire/view'
 import ChatPane from './ChatPane.vue'
+import ConfirmDialog from '../ConfirmDialog.vue'
 import ok from './__fixtures__/model-options-ok.json'
 import reading from './__fixtures__/model-options-reading.json'
 import failed from './__fixtures__/model-options-failed.json'
@@ -198,4 +199,31 @@ it('B C3 发不了图时图片不进附件也不在输入区另起提示行；�
   await pane!.setProps({ session: acp(true) }); await addImage()
   expect(att.items.value).toHaveLength(1)
   att.clear(session.id)
+})
+it('带 choices 的对话，小卡清单来自对话自报的取值（DeepSeek 两层）、换模型只提交模型；没有 choices 的团队 DeepSeek 仍带落档深度', async () => {
+  const acp = (extra: object) => ({ ...session, transport: 'acp', tui: false, ...extra }) as unknown as Session
+  const remount = async (s: Session) => {
+    pane?.unmount()
+    pane = mount(ChatPane, { props: { session: s }, attachTo: document.body, global: { plugins: [pinia], stubs: { ChatStaged: true, ChatRecordBar: true, SwitchStatusBar: true, DraftConflictDialog: true, ConfirmDialog: true, RouterLink: true } } })
+    await flushPromises(); await open()
+  }
+  const switchBody = async (row: number) => {
+    ;(pop().querySelectorAll('[data-testid="switch-pop-model"]')[row] as HTMLElement).click(); await flushPromises()
+    pane!.findAllComponents(ConfirmDialog).find((c) => c.props('open'))!.vm.$emit('confirm'); await flushPromises()
+    const sent = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/switch')).at(-1)!
+    return JSON.parse(String(sent[1]!.body))
+  }
+  const runtimeOptions = (choices: object) => ({ model: 'm1', effort: 'high', choices })
+  // DeepSeek：对端给了厂商，清单按厂商两层；不去读机器清单。
+  await remount(acp({ agent: 'deepseek', vendor: 'deepseek-harness', runtimeOptions: runtimeOptions({ models: [{ value: 'm1', group: 'A' }, { value: 'm2', group: 'B' }], efforts: [{ value: 'high' }] }) }))
+  expect(pop().querySelectorAll('[data-testid="model-pick-group"]')).toHaveLength(2)
+  expect(modelGets).toBe(0)
+  // agy：平铺，显示对端给的名字，选另一个模型只提交模型。
+  await remount(acp({ agent: 'agy', vendor: 'antigravity', runtimeOptions: runtimeOptions({ models: [{ value: 'm1', label: 'Gemini 4 Carbon' }, { value: 'm2', label: 'Gemini 4 Silicon' }], efforts: [{ value: 'low' }, { value: 'high' }] }) }))
+  const rows = [...pop().querySelectorAll('[data-testid="switch-pop-model"]')]
+  expect(rows.map((r) => r.textContent)).toEqual([expect.stringContaining('Gemini 4 Carbon'), expect.stringContaining('Gemini 4 Silicon')])
+  expect(await switchBody(1)).toEqual({ model: 'm2', acknowledgeQualityImpact: true })
+  // 没有 choices 的 acp 对话（团队 DeepSeek、旧接入程序）：照旧读机器清单，换模型时原深度不在档位里就落到最近的一档。
+  await remount(acp({ runtimeOptions: { model: 'gpt-6.1-sol', effort: 'max' } }))
+  expect(await switchBody(1)).toEqual({ model: 'gpt-6-astra', effort: 'xhigh', acknowledgeQualityImpact: true })
 })

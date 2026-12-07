@@ -114,6 +114,10 @@ type acpSession struct {
 	authKeyPresent      bool
 	permissionUnapplied bool
 	selectedModel       string
+	selectedEffort      string
+	selectionLive       bool
+	lastEchoModel       string
+	lastEchoEffort      string
 	restoreReplaying    atomic.Bool
 	restoreChunkKind    string
 	restoreChunkText    string
@@ -154,7 +158,7 @@ type acpSession struct {
 	configuring   bool
 	configOptions []dshConfigOption
 	config        map[string]string
-	onConfig      func(string, string)
+	onConfig      func(model, effort string, effortAbsent bool)
 	// imageAdvertised：握手时 DSH 声明的 promptCapabilities.image——这条连接本身收不收图片块。
 	// 声明为否时发图片块会被整条拒绝（-32602），连文字都送不到；见 acp_image.go。
 	imageAdvertised   bool

@@ -4,13 +4,18 @@ import "time"
 
 // 定义对话中途换模型或思考深度的协议。
 //
-// 切换只发生在真 TUI 会话里：relay 下发 session.switch-model，daemon 在 PTY 里替用户走一遍原生
-// `/model` 选择器（只对本会话生效），把结果用 session.switch-result 回给 relay。
+// relay 下发 session.switch-model，daemon 通过 PTY 的原生选择器或 ACP 配置完成切换，
+// 并用 session.switch-result 报告结果。切换只对本会话生效。
 // 状态机（排队 / 正在换 / 终态）在 relay：daemon 只报「这一次事务的结果」，不保存请求。
 
 // CapSessionSwitchModel：daemon 会处理 session.switch-model 并回 session.switch-result。
 // 旧 daemon 不声明，relay 据此不给这台机器开放换模型入口（switchModel.available=false），MCP 回 switch_unsupported。
 const CapSessionSwitchModel = "session.switch-model.v1"
+
+// CapACPSessionSwitch identifies daemons that report choices and persist applied selections
+// for verified ACP vendors. Sessions that are not ready report session_busy, and a refusal
+// from the ACP peer reports not_applied.
+const CapACPSessionSwitch = "session.acp-switch.v1"
 
 const (
 	// TypeSessionSwitchModel：relay → daemon，换模型 / 深度。按 sessionId 路由到所属机器。
@@ -40,6 +45,7 @@ const (
 	SwitchReasonEffortNotListed    = "effort_not_listed"  // 只换深度，档位不在清单里
 	SwitchReasonMachineOffline     = "machine_offline"    // 排队时电脑掉线
 	SwitchReasonSessionEnded       = "session_ended"      // 对话结束
+	SwitchReasonSessionBusy        = "session_busy"       // 对话正在启动或收尾
 	SwitchReasonNotApplied         = "not_applied"        // daemon 确认没换上，无具体原因
 	SwitchReasonConfigUnprotected  = "config_unprotected" // 这一家的配置文件没能完整备份：为了不动它，一个键都没按
 	SwitchReasonInputFailed        = "switch_input_failed"

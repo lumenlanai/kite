@@ -737,6 +737,13 @@ func (h *Hub) DaemonSupportsSwitchModel(machineID string) bool {
 	return ok && c.switchModelCap
 }
 
+func (h *Hub) DaemonSupportsACPSwitch(machineID string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	c, ok := h.daemons[machineID]
+	return ok && c.acpSwitchCap
+}
+
 // DaemonSupportsOpenCodeSwitch：这台机器的 daemon 能在 OpenCode 2.x 对话中换模型。
 func (h *Hub) DaemonSupportsOpenCodeSwitch(machineID string) bool {
 	h.mu.RLock()

@@ -130,6 +130,11 @@ func (a *App) lookupActionQuota(
 	target ActionResourceTargetSnapshot,
 	staleAfter time.Duration,
 ) ActionResourceTargetSnapshot {
+	if sessionOnlyQuotaVendor(target.Vendor, target.Agent) {
+		target.QuotaStatus = ActionQuotaUnsupported
+		target.AccountDiscoveryStatus = ActionAccountUnsupported
+		return target
+	}
 	if !target.Online {
 		target.QuotaStatus = ActionQuotaUnavailable
 		target.AccountDiscoveryStatus = ActionAccountUnavailable
@@ -193,6 +198,11 @@ func (a *App) queryActionQuotaWithRefresh(
 	target ActionResourceTargetSnapshot,
 	staleAfter, refreshAfter time.Duration,
 ) ActionResourceTargetSnapshot {
+	if sessionOnlyQuotaVendor(target.Vendor, target.Agent) {
+		target.QuotaStatus = ActionQuotaUnsupported
+		target.AccountDiscoveryStatus = ActionAccountUnsupported
+		return target
+	}
 	if !target.Online {
 		target.QuotaStatus = ActionQuotaUnavailable
 		target.AccountDiscoveryStatus = ActionAccountUnavailable
@@ -273,6 +283,48 @@ func (a *App) queryActionQuotaWithRefresh(
 		return target
 	case <-waitCtx.Done():
 		return actionQuotaFallback(target, cached, cachedFound)
+	}
+}
+
+var sessionOnlyQuotaVendors = map[string]struct{}{
+	"antigravity": {}, "deepseek-harness": {},
+}
+
+func sessionOnlyQuotaVendor(vendor, agent string) bool {
+	canonical := wire.VendorOf(vendor)
+	if canonical == "" {
+		canonical = wire.VendorOf(agent)
+	}
+	_, onlySession := sessionOnlyQuotaVendors[canonical]
+	return onlySession
+}
+
+func (a *App) querySessionAgentQuota(ctx context.Context, owner string, s Session, target ActionResourceTargetSnapshot) wire.AgentQuotaResponse {
+	vendor := target.Vendor
+	unavailable := wire.AgentQuotaResponse{Status: wire.AgentQuotaStatusUnavailable, ErrorCode: "probe_failed"}
+	request := wire.AgentQuotaRequest{
+		ReqID: "session_quota_" + uuid.NewString(), SessionID: s.ID, MachineID: s.MachineID,
+		Vendor: vendor, Agent: strings.TrimSpace(s.Agent),
+	}
+	pending := agentQuotaPending{
+		owner: owner, machineID: s.MachineID, sessionID: s.ID, vendor: vendor, agent: request.Agent,
+		reply: make(chan wire.AgentQuotaResponse, 1),
+	}
+	frame, err := wire.NewFrame(wire.TypeAgentQuotaRequest, request)
+	if err != nil || !a.agentQuotaReqs.record(request.ReqID, pending) {
+		return unavailable
+	}
+	defer a.agentQuotaReqs.cancel(request.ReqID, pending)
+	if !a.hub.SendToDaemon(s.MachineID, frame) {
+		return unavailable
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, 22*time.Second)
+	defer cancel()
+	select {
+	case response := <-pending.reply:
+		return response
+	case <-waitCtx.Done():
+		return unavailable
 	}
 }
 

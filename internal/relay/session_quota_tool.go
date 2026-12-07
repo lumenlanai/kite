@@ -52,6 +52,13 @@ type sessionQuotaView struct {
 	FetchedAt *time.Time           `json:"fetchedAt,omitempty"`
 	Primary   *sessionQuotaWindow  `json:"primary,omitempty"`
 	Windows   []sessionQuotaWindow `json:"windows"`
+	Balance   *sessionQuotaBalance `json:"balance,omitempty"`
+}
+
+type sessionQuotaBalance struct {
+	Currency  string `json:"currency"`
+	Amount    string `json:"amount"`
+	Exhausted bool   `json:"exhausted"`
 }
 
 func (a *App) sessionToolQuota(ctx context.Context, owner string, s Session) sessionQuotaView {
@@ -83,6 +90,32 @@ func (a *App) sessionToolQuota(ctx context.Context, owner string, s Session) ses
 		MachineID: s.MachineID, Agent: s.Agent, Vendor: vendor,
 		Online: a.hub.DaemonOnline(s.MachineID),
 	}
+	if sessionOnlyQuotaVendor(vendor, s.Agent) {
+		if !target.Online {
+			out.Status, out.Reason = ActionQuotaUnavailable, "machine_offline"
+			return out
+		}
+		if !isDSHVendor(vendor) && !a.hub.DaemonSupportsAgentQuota(s.MachineID) {
+			out.Status, out.Reason = ActionQuotaUnsupported, "agent_does_not_report_quota"
+			return out
+		}
+		var response wire.AgentQuotaResponse
+		if isDSHVendor(vendor) {
+			response = a.deepSeekQuota(ctx, owner, s.MachineID, false)
+			currentOwner, owned, err := lookupMachineOwner(a.authn, s.MachineID)
+			if err != nil || !owned || currentOwner != owner {
+				out.Status, out.Reason = ActionQuotaUnavailable, "not_machine_owner"
+				return out
+			}
+		} else {
+			response = a.querySessionAgentQuota(ctx, owner, s, target)
+		}
+		staleAfter := sessionQuotaStaleAfter
+		if !isDSHVendor(vendor) {
+			staleAfter = 2 * sessionQuotaStaleAfter
+		}
+		return sessionQuotaViewFromResponse(out, response, staleAfter)
+	}
 	target = a.queryActionQuotaWithRefresh(ctx, owner, s.ID, target, sessionQuotaStaleAfter, sessionQuotaRefreshAfter)
 	out.Status = target.QuotaStatus
 	switch {
@@ -102,14 +135,49 @@ func (a *App) sessionToolQuota(ctx context.Context, owner string, s Session) ses
 		at := target.QuotaFetchedAt
 		out.FetchedAt = &at
 	}
-	now := time.Now().UTC()
-	out.Windows = sessionQuotaWindows(target.QuotaBuckets, now)
+	out.setWindows(target.QuotaBuckets)
+	return out
+}
+
+func sessionQuotaViewFromResponse(out sessionQuotaView, response wire.AgentQuotaResponse, staleAfter time.Duration) sessionQuotaView {
+	switch {
+	case response.Stale:
+		out.Status = ActionQuotaStale
+	case response.Status == wire.AgentQuotaStatusOK:
+		out.Status = ActionQuotaFresh
+		if response.FetchedAtMs > 0 && time.Since(time.UnixMilli(response.FetchedAtMs)) > staleAfter {
+			out.Status = ActionQuotaStale
+		}
+	case response.Status == wire.AgentQuotaStatusUnsupported:
+		out.Status, out.Reason = ActionQuotaUnsupported, "agent_does_not_report_quota"
+	case response.Status == wire.AgentQuotaStatusNotLoggedIn:
+		out.Status, out.Reason = ActionQuotaUnavailable, "agent_not_logged_in"
+	default:
+		out.Status, out.Reason = ActionQuotaUnavailable, "quota_unreadable"
+	}
+	switch response.ErrorCode {
+	case "team_billing", "key_missing", "key_invalid", "refresh_on_request", "usage_parse_failed", "probe_failed", "not_logged_in", "not_machine_owner":
+		out.Reason = response.ErrorCode
+	}
+	if len(response.Balances) > 0 {
+		balance := response.Balances[0]
+		out.Balance = &sessionQuotaBalance{Currency: balance.Currency, Amount: balance.Amount, Exhausted: balance.Exhausted}
+	}
+	if response.FetchedAtMs > 0 {
+		at := time.UnixMilli(response.FetchedAtMs).UTC()
+		out.FetchedAt = &at
+	}
+	out.setWindows(response.Buckets)
+	return out
+}
+
+func (out *sessionQuotaView) setWindows(buckets []wire.AgentQuotaBucket) {
+	out.Windows = sessionQuotaWindows(buckets, time.Now().UTC())
 	sortQuotaWindowsByUrgency(out.Windows)
 	if len(out.Windows) > 0 {
 		primary := out.Windows[0]
 		out.Primary = &primary
 	}
-	return out
 }
 
 func sessionQuotaWindowName(w wire.AgentQuotaWindow) string {

@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/lumenlanai/kite/kit/redact"
 )
@@ -38,9 +39,22 @@ type RuntimeOptions struct {
 	ImageConn *bool `json:"imageConn,omitempty"`
 	// Commands 是这条连接可用的对话命令，与 Support.Commands 同源。
 	Commands []ConvCommand `json:"commands,omitempty"`
+	// Choices contains the latest model and depth options reported by an ACP session.
+	Choices *RuntimeChoices `json:"choices,omitempty"`
 	// ClearEffort is a transient instruction on a user_switch: the new model has no adjustable depth,
 	// so the previous depth must not be carried over. It is never part of a stored snapshot.
 	ClearEffort bool `json:"clearEffort,omitempty"`
+}
+
+type RuntimeChoices struct {
+	Models  []RuntimeChoice `json:"models"`
+	Efforts []RuntimeChoice `json:"efforts"`
+}
+
+type RuntimeChoice struct {
+	Value string `json:"value"`
+	Label string `json:"label,omitempty"`
+	Group string `json:"group,omitempty"`
 }
 
 // 快照的来源（RuntimeOptions.Source）。
@@ -131,6 +145,14 @@ func CopyRuntimeOptionsForAgent(options *RuntimeOptions, agent string) *RuntimeO
 	}
 	result := *options
 	result.Commands = slices.Clone(options.Commands)
+	switch result.Source {
+	case RuntimeSourceStartup, RuntimeSourceCorrection, RuntimeSourceUserSwitch, RuntimeSourceObserved:
+		if choices := options.Choices; choices != nil {
+			result.Choices = CopyRuntimeChoicesForAgent(choices, agent)
+		}
+	default:
+		result.Choices = nil
+	}
 	if options.ImageInput != nil {
 		v := *options.ImageInput
 		result.ImageInput = &v
@@ -173,11 +195,50 @@ func CopyRuntimeOptionsForAgent(options *RuntimeOptions, agent string) *RuntimeO
 				result.EffortReason = ""
 			}
 		}
-		if result.Model == "" && result.Effort == "" && result.Source == RuntimeSourceStartup {
+		if result.Model == "" && result.Effort == "" && result.Choices == nil && result.Source == RuntimeSourceStartup {
 			result.Source = RuntimeSourceUnknown
 		}
 	}
 	return &result
+}
+
+// CopyRuntimeChoicesForAgent applies the wire limits and preserves the order of the agent's values.
+func CopyRuntimeChoicesForAgent(choices *RuntimeChoices, agent string) *RuntimeChoices {
+	if choices == nil {
+		return nil
+	}
+	copyChoices := func(input []RuntimeChoice, limit int, valid func(string) bool, allowGroup bool) []RuntimeChoice {
+		result := make([]RuntimeChoice, 0, min(len(input), limit))
+		seen := make(map[string]struct{}, cap(result))
+		for _, choice := range input {
+			if !valid(choice.Value) || redact.HasSecret([]byte(choice.Value)) {
+				continue
+			}
+			if _, ok := seen[choice.Value]; ok {
+				continue
+			}
+			seen[choice.Value] = struct{}{}
+			if utf8.RuneCountInString(choice.Label) > 80 || redact.HasSecret([]byte(choice.Label)) {
+				choice.Label = ""
+			}
+			if !allowGroup || utf8.RuneCountInString(choice.Group) > 40 || redact.HasSecret([]byte(choice.Group)) {
+				choice.Group = ""
+			}
+			result = append(result, choice)
+			if len(result) == limit {
+				break
+			}
+		}
+		return result
+	}
+	result := &RuntimeChoices{
+		Models:  copyChoices(choices.Models, 64, func(value string) bool { return RuntimeModelValueValid(agent, value) }, true),
+		Efforts: copyChoices(choices.Efforts, 16, EffortValueValid, false),
+	}
+	if len(result.Models) == 0 && len(result.Efforts) == 0 {
+		return nil
+	}
+	return result
 }
 
 func RuntimeModelValueValid(agent, model string) bool {

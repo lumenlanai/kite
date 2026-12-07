@@ -217,6 +217,7 @@ type accountSpec struct {
 	probe            func(context.Context, AgentSpec) agentAccountResult
 	quota            agentQuotaProvider
 	quotaUnsupported string
+	quotaReadPolicy  quotaReadPolicy
 	quotaProcessEnv  []string
 	quotaTTYEnv      []string
 	quotaTTYAliases  []string // Historical TTY probe spellings outside the shared vendor aliases.
@@ -287,7 +288,8 @@ func newACPAgentRow(profile acpProfile, reference string, report verifyNote) age
 	}
 	return agentRow{acp: &profile, carrier: carrierACP, tty: defaultTTYSpec(), ttyOnly: true,
 		nativeDelivery: wire.DeliveredOnResponse, verified: notes,
-		models: modelsSpec{autoRead: true, acpHandshake: true}}
+		account: accountSpec{quotaUnsupported: "acp_account_quota_not_exported"},
+		models:  modelsSpec{autoRead: true, acpHandshake: true}}
 }
 
 // withSecretDelivery 给生成的行挂上真机核对记录（G1）。
@@ -1634,6 +1636,13 @@ func init() {
 	})
 	kimi.account.sayHi = prepareKimiSayHi
 	agentRows["kimi"] = kimi
+
+	agy := agentRows["antigravity"]
+	agy.account.quotaReadPolicy = quotaReadCostly
+	agy.account.quota = agentQuotaProviderFunc(func(ctx context.Context, spec AgentSpec) quotaProbeResult {
+		return probeAntigravityAgentQuota(ctx, spec, nil)
+	})
+	agentRows["antigravity"] = agy
 
 	codebuddy := agentRows["codebuddy"]
 	codebuddy.models.tty = &runOptionsTTYContract{

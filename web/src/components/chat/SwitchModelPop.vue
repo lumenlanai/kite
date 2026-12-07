@@ -33,6 +33,8 @@ const props = defineProps<{
   efforts: readonly string[]
   /** 当前模型不能调深度（核实过的模型，如 Haiku 4.5）：不画轨道，只留一行字。 */
   effortFixed?: boolean
+  /** 带 choices 的会话正在换模型：深度区置灰并只说「换好模型后可调」（新模型的档位换好才知道）。 */
+  effortPendingModel?: boolean
   /** 有一个切换正在生效：这时不接新的。 */
   switching?: boolean
   /** 此刻换不了的原因码：清单与滑块换成一句原因；要更新云鸢才有按钮，没配密钥只说原因。 */
@@ -87,11 +89,11 @@ function onCommit(value: string) {
       <div v-if="!optionsState || optionsState === 'loading' || optionsState === 'ready' || efforts.length > 0" class="smp-effort">
         <EffortSlider
           v-model="draft"
-          :options="effortFixed ? [] : efforts"
+          :options="effortFixed || effortPendingModel ? [] : efforts"
           :with-default="false"
           :disabled="switching"
           :pending="optionsState === 'loading'"
-          :note="optionsState === 'ready' ? (effortFixed ? t('newSession.effort.modelFixed') : t('newSession.effort.none')) : ''"
+          :note="(effortPendingModel ? words.effortAfterModel : '') || (optionsState === 'ready' ? (effortFixed ? t('newSession.effort.modelFixed') : t('newSession.effort.none')) : '')"
           @commit="onCommit"
         />
       </div>

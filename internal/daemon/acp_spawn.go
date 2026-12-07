@@ -397,7 +397,15 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 			current := s.modelRawLocked()
 			s.mu.Unlock()
 			if current != meta.launchModel {
-				err = s.configureContext(startCtx, meta.launchModel, effortOption)
+				err = s.configureContext(startCtx, meta.launchModel, "")
+			}
+			if err != nil && !errors.Is(err, errDSHClosed) {
+				reason := "not_confirmed"
+				if err.Error() == wire.SwitchReasonModelNotListed {
+					reason = "not_listed"
+				}
+				meta.unapplied = append(meta.unapplied, wire.UnappliedDetail{Code: "model", Reason: reason})
+				err = nil
 			}
 		} else if teamModel != "" {
 			err = s.configureTeamContext(startCtx, team, teamModel, effortOption)
@@ -433,17 +441,10 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 				err = s.configureContext(startCtx, requested, "")
 			}
 			switch {
-			case err == nil:
-				if !resume {
-					s.mu.Lock()
-					s.selectedModel = requested
-					s.saveStateLocked()
-					s.mu.Unlock()
-				}
 			case errors.Is(err, errDSHClosed):
 				s.Close()
 				return err
-			default:
+			case err != nil:
 				reason := "not_confirmed"
 				if err.Error() == wire.SwitchReasonModelNotListed {
 					reason = "not_listed"
@@ -453,6 +454,25 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		}
 		if len(models) > 0 {
 			p.onACPModelsObserved(meta.agent, models)
+		}
+	}
+	if resume {
+		s.mu.Lock()
+		selected := s.selectedEffort
+		current := s.config[dshOptEffort]
+		s.mu.Unlock()
+		if selected != "" && selected != current {
+			if err := s.configureContext(startCtx, "", selected); err != nil {
+				if errors.Is(err, errDSHClosed) {
+					s.Close()
+					return err
+				}
+				reason := "not_confirmed"
+				if err.Error() == wire.SwitchReasonEffortNotListed {
+					reason = "not_listed"
+				}
+				meta.unapplied = append(meta.unapplied, wire.UnappliedDetail{Code: "effort", Reason: reason})
+			}
 		}
 	}
 	actualModel, actualEffort := s.configValues()
@@ -474,6 +494,16 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	// 提前校验图片能力，避免用户发送图片后整条消息被拒。
 	p.recordImageConn(sessionID, s.imageConn())
 	p.recordConnCommands(sessionID, s.commands())
+	s.mu.Lock()
+	if !resume {
+		s.lastEchoModel, s.lastEchoEffort = "", ""
+	}
+	s.selectionLive = !resume
+	s.noteSelectionEchoLocked()
+	s.selectionLive = true
+	startChoices := s.choicesLocked()
+	s.mu.Unlock()
+	p.recordACPChoices(sessionID, startChoices)
 	if emitStarted {
 		meta.transport = wire.SessionTransportACP
 		frame, ferr := p.sessionStartedFrame(sessionID, meta, false)
@@ -499,11 +529,20 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	p.registerSessionLocked(sessionID, s, meta)
 	p.mu.Unlock()
 	s.mu.Lock()
-	s.onConfig = func(model, effort string) {
+	s.onConfig = func(_, _ string, _ bool) {
+		s.mu.Lock()
+		model := s.config[dshOptModel]
+		effort, hasEffort := s.config[dshOptEffort]
+		choices := s.choicesLocked()
+		s.mu.Unlock()
 		p.recordImageConn(sessionID, s.imageConn())
-		p.changeSessionOptions(sessionID, model, effort, "user_switch", s.clock.Now())
+		p.recordACPChoices(sessionID, choices)
+		p.changeSessionOptionsClear(sessionID, model, effort, wire.RuntimeSourceUserSwitch, s.clock.Now(), !hasEffort)
 	}
+	actualModel, actualEffort = s.config[dshOptModel], s.config[dshOptEffort]
+	startChoices = s.choicesLocked()
 	s.mu.Unlock()
+	p.recordACPChoices(sessionID, startChoices)
 	p.observeInitialOptions(sessionID, actualModel, actualEffort, s.clock.Now())
 	if emitStarted && p.commitSessionStarted != nil {
 		p.commitSessionStarted(sessionID)
@@ -639,7 +678,13 @@ func (p *ProcSupervisor) resumeACP(cmd wire.SessionResume, st dshStateDoc, deadl
 		return fmt.Errorf("%s %s: %w", agenttext.T(agenttext.ZH, "acp.resume_workspace_invalid", nil), cmd.SessionID, err)
 	}
 	resumed := true
-	meta := sessionMeta{lifecycleRunID: cmd.RunID, appMCP: cmd.AppMCP, appEnv: cmd.AppEnv, appMCPLoaded: true, appMCPUnavailable: cmd.AppMCPUnavailable, keyPlan: runtimePlan(cmd.KeySource, cmd.KeyVersion), startDeadline: deadline, actionProjectID: st.Identity.ProjectID, actionWorkOrderID: st.Identity.WorkOrderID, actionRole: st.Identity.Role, actionAttempt: st.Identity.Attempt, permissionMode: st.Identity.PermissionMode, agent: st.Agent, vendor: vendor, workspace: workspace, launchModel: st.Model, requestID: cmd.RequestID, transport: wire.SessionTransportACP, resumed: &resumed}
+	launchModel := st.SelectedModel
+	row, _ := rowFor(vendor)
+	if launchModel == "" && row.acp != nil && row.acp.startManaged != nil {
+		// Compatibility with pre-upgrade state files. Remove in the next release.
+		launchModel = st.Model
+	}
+	meta := sessionMeta{lifecycleRunID: cmd.RunID, appMCP: cmd.AppMCP, appEnv: cmd.AppEnv, appMCPLoaded: true, appMCPUnavailable: cmd.AppMCPUnavailable, keyPlan: runtimePlan(cmd.KeySource, cmd.KeyVersion), startDeadline: deadline, actionProjectID: st.Identity.ProjectID, actionWorkOrderID: st.Identity.WorkOrderID, actionRole: st.Identity.Role, actionAttempt: st.Identity.Attempt, permissionMode: st.Identity.PermissionMode, agent: st.Agent, vendor: vendor, workspace: workspace, launchModel: launchModel, requestID: cmd.RequestID, transport: wire.SessionTransportACP, resumed: &resumed}
 	if err := p.bindArbiterRun(cmd.SessionID, vendor, cmd.RunID, cmd.RequestID); err != nil {
 		return err
 	}

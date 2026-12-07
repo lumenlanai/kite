@@ -357,12 +357,13 @@ type dshIdentity struct {
 }
 
 type dshStateDoc struct {
-	ClosedAt      time.Time   `json:"closedAt,omitzero"`
-	Identity      dshIdentity `json:"identity,omitempty"`
-	RunID         string      `json:"runId"`
-	NativeID      string      `json:"nativeId,omitempty"`
-	Model         string      `json:"model,omitempty"`
-	SelectedModel string      `json:"selectedModel,omitempty"`
+	ClosedAt       time.Time   `json:"closedAt,omitzero"`
+	Identity       dshIdentity `json:"identity,omitempty"`
+	RunID          string      `json:"runId"`
+	NativeID       string      `json:"nativeId,omitempty"`
+	Model          string      `json:"model,omitempty"`
+	SelectedModel  string      `json:"selectedModel,omitempty"`
+	SelectedEffort string      `json:"selectedEffort,omitempty"`
 	// Agent / Workspace 是 relay 发 SessionResume 时续接要用的：工作区与智能体名只在本机账本目录里留一份。
 	Agent     string         `json:"agent,omitempty"`
 	Workspace string         `json:"workspace,omitempty"`

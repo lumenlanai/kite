@@ -192,6 +192,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	conn.agentKeyCap = conn.agentKeyV2 || wire.HasCap(hello.Caps, wire.CapAgentKeyInjectV1)
 	conn.opencodeEffortCap = wire.HasCap(hello.Caps, wire.CapOpencodeEffortV1)
 	conn.switchModelCap = wire.HasCap(hello.Caps, wire.CapSessionSwitchModel)
+	conn.acpSwitchCap = wire.HasCap(hello.Caps, wire.CapACPSessionSwitch)
 	conn.opencodeSwitchCap = wire.HasCap(hello.Caps, wire.CapOpenCodeSwitchModel)
 	conn.endActionToolCap = wire.HasCap(hello.Caps, wire.CapEndActionTool)
 	conn.restartReceiptsCap = wire.HasCap(hello.Caps, wire.CapDaemonRestartReceipts) && a.restartReceipts.Durable()

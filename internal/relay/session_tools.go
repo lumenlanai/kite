@@ -223,6 +223,11 @@ func (a *App) sessionToolRead(ctx context.Context, owner, method string, raw jso
 		}
 		views := a.sessionToolViews(owner, out)
 		for i := range views {
+			if current := views[i].RuntimeOptions; current != nil && current.Choices != nil {
+				options := *current
+				options.Choices = nil
+				views[i].RuntimeOptions = &options
+			}
 			if out[i].ArchivedAt != nil {
 				continue
 			}
