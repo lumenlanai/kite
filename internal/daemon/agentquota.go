@@ -413,12 +413,13 @@ func (s *agentQuotaService) get(ctx context.Context, request wire.AgentQuotaRequ
 	}
 	key := vendor
 	now := s.now()
-	if vendor == "antigravity" {
+	account := agentRows[vendor].account
+	if account.quotaUserForceOnly {
 		request.Force = request.Force && request.Trigger == "user"
 	}
 
 	s.mu.Lock()
-	if agentRows[vendor].account.quotaManualOnly && !(request.Force && request.Trigger == "user") {
+	if account.quotaManualOnly && !(request.Force && request.Trigger == "user") {
 		cached, found := s.cache[key]
 		s.mu.Unlock()
 		if age := now.Sub(cached.storedAt); found && age < s.staleMaxAge {
@@ -473,7 +474,7 @@ func (s *agentQuotaService) get(ctx context.Context, request wire.AgentQuotaRequ
 		s.mu.Unlock()
 		return quotaResponse(request, result, true)
 	}
-	if !request.Force && vendor == "antigravity" {
+	if !request.Force && account.quotaUserForceOnly {
 		if recent, ok := s.recent[key]; ok && now.Sub(recent.storedAt) < s.successTTL {
 			result := cloneQuotaResult(recent.result)
 			if cached := s.cache[key]; result.stale && now.Sub(cached.storedAt) >= s.staleMaxAge {

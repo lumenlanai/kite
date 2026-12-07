@@ -13,7 +13,7 @@ func TestDeepSeekBalanceQuota(t *testing.T) {
 	app := newTestApp()
 	const owner, machine, sid = "alice", "PC-dsh-balance", "s_dsh_balance"
 	dc := seedOwnedMachine(app, owner, machine, "")
-	dc.agentQuotaCap = true
+	dc.quotaCap = true
 	app.registry.Connect(machine, "host-"+machine, "/work", []AgentInfo{{
 		Name: "deepseek", Vendor: "deepseek-harness", Installed: true, Readiness: new(true),
 	}}, MachineScope{})
