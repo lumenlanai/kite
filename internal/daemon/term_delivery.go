@@ -206,6 +206,9 @@ func (p *ProcSupervisor) deliverOnce(cmd wire.TermDeliver, admitted ...func()) (
 		if at < 0 && len(ledger.Entries) >= deliveryLedgerMaxEntries {
 			return fail("ledger_full")
 		}
+		if ps.pairer != nil {
+			ps.pairer.ExpectInterject(pairExpectation{ID: cmd.DeliveryID, Text: cmd.Text, Sender: convSenderOf(cmd.Source)})
+		}
 		entry := newDeliveryEntry(cmd, hash, p.deliveryTime())
 		entry.Stage, entry.Outcome, entry.Reason, entry.Via = interjectPendingStage, wire.DeliverWaiting, interjectPendingStage, "hook"
 		if at < 0 {

@@ -101,12 +101,21 @@ func (a *App) purgeMachineDataWithCredentialLocked(ctx context.Context, machineI
 	credentialMutation func() error,
 ) (sessions, archives int, err error) {
 	candidates := a.sessions.ListByMachine(machineID)
-	sessionIDs := make([]string, 0, len(candidates))
+	archivedIDs, err := a.sessions.repo.ListArchivedSessionIDsByMachine(machineID)
+	if err != nil {
+		return 0, 0, fmt.Errorf("list archived sessions before purge: %w", err)
+	}
+	sessionIDs := make([]string, 0, len(candidates)+len(archivedIDs))
 	for _, sess := range candidates {
 		sessionIDs = append(sessionIDs, sess.ID)
 	}
+	sessionIDs = append(sessionIDs, archivedIDs...)
 	unlockSessions := a.lockSessionLifecycles(sessionIDs)
 	defer unlockSessions()
+	archivedIDs, err = a.sessions.repo.ListArchivedSessionIDsByMachine(machineID)
+	if err != nil {
+		return 0, 0, fmt.Errorf("list archived sessions before purge: %w", err)
+	}
 	// End every lifecycle and durably hand off shell audit/notification/traffic before
 	// deleting the session row or its history.  A transient 0044/auth failure must leave
 	// the evidence available for a safe retry.
@@ -147,6 +156,12 @@ func (a *App) purgeMachineDataWithCredentialLocked(ctx context.Context, machineI
 			a.forgetSessionTurnGenerations(s.ID)
 			sessions++
 		}
+	}
+	for _, id := range archivedIDs {
+		if err := a.sessions.repo.DeleteSession(id); err != nil {
+			return sessions, archives, err
+		}
+		sessions++
 	}
 	detail := "purge machine: sessions=" + itoaSmall(sessions) + " archives=" + itoaSmall(archives)
 	if !purgeArchives {

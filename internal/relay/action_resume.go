@@ -497,7 +497,7 @@ func laneStatusLabel(s string) string {
 }
 
 func sessionStateLabel(s string) string {
-	return map[string]string{"running": "在跑", "waiting": "停下来等人", "reconnecting": "在跑", "ended": "已结束", "offline": "所在电脑离线", "removed": "已移除"}[s]
+	return map[string]string{"running": "在跑", "waiting": "停下来等人", "reconnecting": "在跑", "ended": "已结束", "offline": "所在电脑离线", "removed": "已移除", "archived": agenttext.T(agenttext.ZH, "resume.session_state.archived", nil)}[s]
 }
 
 // packSection 是续接包里的一节。keep 的节（分路名册、待办）保底不截；其余的节超出预算时先砍。

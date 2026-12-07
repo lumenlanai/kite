@@ -367,7 +367,13 @@ func (p *trashStore) purgeStorageItem(ctx context.Context, owner string, i stora
 	// Persist the claim before deleting any object. Failure retains its source row
 	// and state; the same job resumes after restart, including delete/HEAD gaps.
 	if i.Kind == "archive" {
-		return p.purgeArchiveItemTx(ctx, tx, owner, ticket, i)
+		if err := p.purgeArchiveItemTx(ctx, tx, owner, ticket, i); err != nil {
+			return err
+		}
+		if p.onArchivePurged != nil && i.Path != "" {
+			p.onArchivePurged(i.Path) // For archive items, Path is the stored session_id.
+		}
+		return nil
 	}
 	if purge := p.handlers[i.Kind].PurgeLocked; purge != nil {
 		return purge(ctx, tx, owner, ticket, i)

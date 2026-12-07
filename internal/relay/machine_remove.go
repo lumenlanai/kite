@@ -237,7 +237,19 @@ func (a *App) buildMachineRemovalPreview(ctx context.Context, owner, id string, 
 	p.Machine.machineBrief = a.machineBriefOf(m)
 	p.Machine.Online = a.hub.DaemonOnline(id)
 	p.Machine.PossiblyReplacedBy = a.possiblyReplacedBy(owner, m)
-	p.Sessions = len(a.sessions.ListByMachine(id))
+	hot := a.sessions.ListByMachine(id)
+	archived, err := a.sessions.repo.ListArchivedSessionIDsByMachine(id)
+	if err != nil {
+		return p, errMachineUnavailable
+	}
+	sessionIDs := make(map[string]struct{}, len(hot)+len(archived))
+	for _, sess := range hot {
+		sessionIDs[sess.ID] = struct{}{}
+	}
+	for _, sid := range archived {
+		sessionIDs[sid] = struct{}{}
+	}
+	p.Sessions = len(sessionIDs)
 	affected, exhaust, grants, err := machineScopeImpact(ctx, db, owner, id)
 	if err != nil {
 		return p, errMachineUnavailable
@@ -348,8 +360,17 @@ func (a *App) removeMachineLocked(ctx context.Context, req machineRemovalRequest
 	for _, sess := range a.sessions.ListByMachine(id) {
 		sessionIDs = append(sessionIDs, sess.ID)
 	}
+	archivedIDs, err := a.sessions.repo.ListArchivedSessionIDsByMachine(id)
+	if err != nil {
+		return machineRemovalOutcome{}, errMachineUnavailable
+	}
+	sessionIDs = append(sessionIDs, archivedIDs...)
 	unlockSessions := a.lockSessionLifecycles(sessionIDs)
 	defer unlockSessions()
+	archivedIDs, err = a.sessions.repo.ListArchivedSessionIDsByMachine(id)
+	if err != nil {
+		return machineRemovalOutcome{}, errMachineUnavailable
+	}
 	endCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	prepareErr := a.prepareSessionsForPurgeLocked(endCtx, id, "machine_removed")
 	cancel()
@@ -387,7 +408,7 @@ func (a *App) removeMachineLocked(ctx context.Context, req machineRemovalRequest
 			return machineRemovalOutcome{}, errMachineUnavailable
 		}
 	}
-	a.publishMachineRemoved(owner, id, req)
+	a.publishMachineRemoved(owner, id, req, archivedIDs)
 	a.kickProjectsOfSettledOrders(owner, orders)
 	return out, nil
 }
@@ -450,7 +471,7 @@ func (a *App) removeMachineTx(ctx context.Context, tx *sql.Tx, req machineRemova
 }
 
 // publishMachineRemoved 在提交之后（仍持有身份锁与 stripe）刷新内存视图。每一步都可重复执行。
-func (a *App) publishMachineRemoved(owner, id string, req machineRemovalRequest) {
+func (a *App) publishMachineRemoved(owner, id string, req machineRemovalRequest, archivedIDs []string) {
 	if cache, ok := a.authn.(*cachedAuthn); ok {
 		cache.invalidate(id)
 	}
@@ -467,6 +488,11 @@ func (a *App) publishMachineRemoved(owner, id string, req machineRemovalRequest)
 		if deleted {
 			a.resumeInflight.clear(sess.ID)
 			a.forgetSessionTurnGenerations(sess.ID)
+		}
+	}
+	for _, sid := range archivedIDs {
+		if err := a.sessions.repo.DeleteSession(sid); err != nil {
+			a.log.Warn("machine removal: archived session row cleanup failed", zap.String("machine", id), zap.String("session", sid), zap.Error(err))
 		}
 	}
 	a.closeMachineDebugTunnels(id, "machine_removed")

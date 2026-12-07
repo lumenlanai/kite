@@ -26,6 +26,7 @@ type pairExpectation struct {
 // deliveryPairer 是原生记录读取器的登记入口。登记发生在回车之前，实现据此记下记录文件当时的偏移。
 type deliveryPairer interface {
 	Expect(e pairExpectation)
+	ExpectInterject(e pairExpectation)
 	Forget(id string)
 }
 

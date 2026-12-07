@@ -35,11 +35,35 @@ const (
 // Pairing 登记待配对的送达。同一会话的送达由 daemon 单 worker 串行，
 // 所以「偏移之后第一条规范化文本相等的输入」不会张冠李戴。
 type Pairing struct {
-	mu      sync.Mutex
-	pending []*Delivery
+	mu         sync.Mutex
+	pending    []*Delivery
+	interjects map[string]*Delivery // 只按钩子记录里的送达编号认领，不参与终端配对。
 }
 
 func NewPairing() *Pairing { return &Pairing{} }
+
+// ExpectInterject 登记钩子插话的身份。同一编号只留第一份。
+func (pr *Pairing) ExpectInterject(d Delivery) {
+	pr.mu.Lock()
+	defer pr.mu.Unlock()
+	if pr.interjects == nil {
+		pr.interjects = make(map[string]*Delivery)
+	}
+	if _, exists := pr.interjects[d.ID]; !exists {
+		pr.interjects[d.ID] = &d
+	}
+}
+
+func (pr *Pairing) claimInterject(id string) *Delivery {
+	if pr == nil {
+		return nil
+	}
+	pr.mu.Lock()
+	defer pr.mu.Unlock()
+	d := pr.interjects[id]
+	delete(pr.interjects, id)
+	return d
+}
 
 // Expect 登记一条待配对的送达。同一编号重复登记只留一份。
 func (pr *Pairing) Expect(d Delivery) {

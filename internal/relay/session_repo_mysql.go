@@ -2455,30 +2455,119 @@ func (r *mysqlSessionRepo) DeleteSession(id string) error {
 		if err != nil {
 			return err
 		}
-		for _, table := range []string{"session_deliveries", "session_drafts", "session_notice_refs"} {
-			if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE session_id=?", id); err != nil {
-				_ = tx.Rollback()
-				return err
-			}
-		}
-		if err := deleteStagedTx(ctx, tx, id); err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-		if err := deleteSessionWaitsTx(ctx, tx, id); err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM session_events WHERE session_id=?`, id); err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE id=?`, id); err != nil {
-			_ = tx.Rollback()
+		defer func() { _ = tx.Rollback() }()
+		if err := deleteSessionTx(ctx, tx, id); err != nil {
 			return err
 		}
 		return tx.Commit()
 	})
+}
+
+func deleteSessionTx(ctx context.Context, tx *sql.Tx, id string) error {
+	for _, table := range []string{"session_deliveries", "session_drafts", "session_notice_refs"} {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE session_id=?", id); err != nil {
+			return err
+		}
+	}
+	if err := deleteStagedTx(ctx, tx, id); err != nil {
+		return err
+	}
+	if err := deleteSessionWaitsTx(ctx, tx, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM session_events WHERE session_id=?`, id); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE id=?`, id)
+	return err
+}
+
+func (r *mysqlSessionRepo) ArchiveSession(id string, at time.Time) error {
+	ctx, cancel := r.queryCtx()
+	defer cancel()
+	return r.sessionResidentCL().Write(ctx, func(ctx context.Context) error {
+		tx, err := r.pg.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET archived_at=? WHERE id=? AND archived_at IS NULL`, at, id); err != nil {
+			return err
+		}
+		if err := deleteStagedTx(ctx, tx, id); err != nil {
+			return err
+		}
+		if err := deleteSessionWaitsTx(ctx, tx, id); err != nil {
+			return err
+		}
+		return tx.Commit()
+	})
+}
+
+func (r *mysqlSessionRepo) DeleteArchivedSessionIfUnreferenced(id string) (bool, error) {
+	ctx, cancel := r.queryCtx()
+	defer cancel()
+	deleted := false
+	err := r.sessionResidentCL().Write(ctx, func(ctx context.Context) error {
+		tx, err := r.pg.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		var candidate string
+		err = tx.QueryRowContext(ctx, `SELECT id FROM sessions WHERE id=? AND archived_at IS NOT NULL FOR UPDATE`, id).Scan(&candidate)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var archiveID string
+		err = tx.QueryRowContext(ctx, `SELECT id FROM session_archives WHERE session_id=? AND status<>'deleted' AND state<>'purged' LIMIT 1 FOR UPDATE`, candidate).Scan(&archiveID)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err := deleteSessionTx(ctx, tx, candidate); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		deleted = true
+		return nil
+	})
+	return deleted, err
+}
+
+func (r *mysqlSessionRepo) InsertArchivedSessionIfAbsent(s Session) (bool, error) {
+	ctx, cancel := r.queryCtx()
+	defer cancel()
+	notice := encodeSessionNotice(s.LastNotice)
+	if s.archivedBackfillNotice != nil {
+		notice = *s.archivedBackfillNotice
+	}
+	inserted := false
+	err := r.sessionResidentCL().Write(ctx, func(ctx context.Context) error {
+		result, err := r.pg.db.ExecContext(ctx, `
+			INSERT INTO sessions (id, machine_id, archive_machine_id, agent, vendor, workspace, title,
+				started_by, dispatch_goal, task_id, task_role, last_notice_json, running, phase,
+				started_at, ended_at, code, archived_at, updated_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,'ended',?,?,?,?,?)
+			ON DUPLICATE KEY UPDATE id=id`,
+			s.ID, s.MachineID, s.ArchiveMachineID, s.Agent, s.Vendor, s.Workspace, s.Title,
+			s.StartedBy, s.Goal, s.TaskID, s.TaskRole, notice,
+			s.StartedAt, s.EndedAt, s.Code, s.ArchivedAt, s.UpdatedAt)
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		inserted = count == 1
+		return err
+	})
+	return inserted, err
 }
 
 // PruneEvents 删除「已结束（running=0）且 ended_at 早于 retentionDays 天」会话的事件流
@@ -2789,6 +2878,75 @@ func (r *mysqlSessionRepo) LoadStateEvents(sessionID string, limit, maxBytes int
 	return out, true, nil
 }
 
+const archivedSessionSelect = `SELECT id, machine_id, archive_machine_id, agent, vendor, workspace, title, title_source,
+	started_by, dispatch_goal, task_id, task_role, task_lane, last_notice_json, started_at, updated_at, ended_at, code, archived_at
+	FROM sessions WHERE archived_at IS NOT NULL`
+
+func scanArchivedSession(row interface{ Scan(...any) error }) (Session, error) {
+	s := Session{Phase: wire.PhaseEnded}
+	var notice sql.NullString
+	err := row.Scan(&s.ID, &s.MachineID, &s.ArchiveMachineID, &s.Agent, &s.Vendor, &s.Workspace, &s.Title, &s.TitleSource,
+		&s.StartedBy, &s.Goal, &s.TaskID, &s.TaskRole, &s.TaskLane, &notice, &s.StartedAt, &s.UpdatedAt, &s.EndedAt, &s.Code, &s.ArchivedAt)
+	s.LastNotice = decodeSessionNotice(notice.String)
+	return s, err
+}
+
+func (r *mysqlSessionRepo) LoadArchivedSession(id string) (Session, bool, error) {
+	ctx, cancel := r.queryCtx()
+	defer cancel()
+	s, err := scanArchivedSession(r.pg.db.QueryRowContext(ctx, archivedSessionSelect+` AND id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Session{}, false, nil
+	}
+	return s, err == nil, err
+}
+
+func (r *mysqlSessionRepo) ListArchivedSessionsByTask(taskID, after string, limit int) ([]Session, error) {
+	ctx, cancel := r.queryCtx()
+	defer cancel()
+	rows, err := r.pg.db.QueryContext(ctx, archivedSessionSelect+` AND task_id=? AND id>? ORDER BY id LIMIT ?`, taskID, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Session
+	for rows.Next() {
+		s, err := scanArchivedSession(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+func (r *mysqlSessionRepo) ListArchivedSessionIDsByTask(taskID string) ([]string, error) {
+	return r.listArchivedSessionIDs(`SELECT id FROM sessions WHERE task_id=? AND archived_at IS NOT NULL`, taskID)
+}
+
+func (r *mysqlSessionRepo) ListArchivedSessionIDsByMachine(machineID string) ([]string, error) {
+	return r.listArchivedSessionIDs(`SELECT id FROM sessions WHERE machine_id=? AND archived_at IS NOT NULL`, machineID)
+}
+
+func (r *mysqlSessionRepo) listArchivedSessionIDs(query, key string) ([]string, error) {
+	ctx, cancel := r.queryCtx()
+	defer cancel()
+	rows, err := r.pg.db.QueryContext(ctx, query, key)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 func (r *mysqlSessionRepo) LoadSessions() ([]Session, error) {
 	ctx, cancel := r.queryCtx()
 	defer cancel()
@@ -2808,7 +2966,7 @@ func (r *mysqlSessionRepo) LoadSessions() ([]Session, error) {
 		       (SELECT payload FROM session_events slot
 		        WHERE slot.session_id=sessions.id AND slot.type='session.switch_slot'
 		        ORDER BY slot.seq DESC LIMIT 1)
-		FROM sessions`)
+		FROM sessions WHERE archived_at IS NULL`)
 	if err != nil {
 		return nil, err
 	}

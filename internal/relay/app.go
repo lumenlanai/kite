@@ -1331,6 +1331,13 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 	app.archiveStore = store
 	if pg, ok := deps.DB.(*MySQLStore); ok && pg != nil {
 		app.storage = &trashStore{db: pg.db, store: store, bucket: orDefault(cfg.StorageBucketAlias, "private")}
+		app.storage.onArchivePurged = func(sid string) {
+			unlock := app.lockSessionLifecycle(sid)
+			defer unlock()
+			if _, err := app.sessions.DeleteArchivedIfUnreferenced(context.Background(), sid); err != nil {
+				app.log.Warn("relay: 清除最后一条归档后删除对话行失败", zap.String("session", sid), zap.Error(err))
+			}
+		}
 		if r, ok := app.actionRuntime.(*mysqlActionRuntimeRepo); ok {
 			r.trash = app.storage
 			r.beforeAccountDelete = nil
@@ -1443,6 +1450,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 
 	// 删会话的路都经过 SessionStore.Delete：属于陪同行动的会话，删之前先把它写进行动记录。
 	app.sessions.SetDeleteHook(app.noteTaskSessionRemoved)
+	app.sessions.archiveHook = app.noteTaskSessionArchived
 	app.sessions.SetStartAdmission(app.admitSessionStart)
 	app.sessions.SetLocaleResolver(app.sessionLocaleResolver)
 	app.sessions.afterStart = app.reconcileDSHOrphanTurn

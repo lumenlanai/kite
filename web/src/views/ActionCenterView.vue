@@ -1155,7 +1155,7 @@ function toggleDrawer(key: string) {
       >
         <template #talk>
           <ZeroSessionPanel v-if="selectedGroup && groupHasNoSession(selectedGroup)" :group="selectedGroup" @ended="agentWork.refreshRecords()" />
-          <HistoryRecordView v-else-if="selectedTaskEnded && selectedGroup" :group="selectedGroup" @deleted="agentWork.refreshRecords()" />
+          <HistoryRecordView v-else-if="selectedTaskEnded && selectedGroup" :group="selectedGroup" :focus-session-id="selectedTaskSession" @deleted="agentWork.refreshRecords()" />
           <CompanionTaskPanel
             v-else-if="selectedTaskSession"
             embedded

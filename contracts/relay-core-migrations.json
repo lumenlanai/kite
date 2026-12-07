@@ -1168,5 +1168,10 @@
     "set": "core",
     "name": "0329_mcp_limit_settings.sql",
     "sha256": "11d0726e9aa9a5bca0edbb1b6b2b9aded9088a02d19062683c5025e66a34ec6b"
+  },
+  {
+    "set": "core",
+    "name": "0330_sessions_archived_at.sql",
+    "sha256": "a7c9f728bfa4907d0ffd644889ba4e8a408041be91c7eeb1cf194b98181d25d5"
   }
 ]

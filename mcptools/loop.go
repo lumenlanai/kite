@@ -287,7 +287,7 @@ func LoopTools(remote bool, extraKinds ...string) []Tool {
 				"放进 summary；接手的对话从这份说明开始，不背你的全部上下文，需要细节时它会自己去读你的对话。" +
 				"successorSessionId 不给时新开一个对话（同一台机器、同一目录、同一智能体）；给了就交给任务里那个在跑的对话。" +
 				"接手对话正在作答时返回 successor_waiting_question，交接尚未成立，等它答完再发起交接。" +
-				"closePrevious 默认 true：交接成立后关闭你这个对话并把它从对话列表移除（你发起的，云鸢等你这一轮回复完再收，不会截断你还没说完的话；对话记录和归档都保留）。" +
+				agenttext.T(agenttext.ZH, "tool.handoff_task.close_previous", nil) +
 				"用户在网页上已经确认过交接时，云鸢会在你的对话里给出 requestId：带上它和 summary 直接执行，不必再问用户。" +
 				"否则第一次调用只拿预览（谁接手、会不会关掉你），把它告诉用户、得到同意后只带 confirmationToken 再调一次；确认是幂等的。" +
 				"远程调用（不在任务的对话里）时必须给 taskId。",
@@ -307,15 +307,15 @@ func LoopTools(remote bool, extraKinds ...string) []Tool {
 				"产出、结束原因。事情做完了、不做了、或要换个方式做时用；只是暂时停一停不要用。" +
 				"summary 填你写的收尾记录——写给以后回来翻记录的人：目标、做了什么、产出（PR / 版本 / 文件 / 证据路径，写全链接或路径）、" +
 				"每个成员的结论、没做完或留给以后的事。reason：done 做完了（默认）/ abandoned 不做了 / changed_course 换个方式做 / other；note 一句补充。" +
-				"结束时会把成员的对话一并收起：在跑的先关闭、停下后从对话列表移除，已关闭的（含还能继续的）直接移除；机器离线的（挂起、在跑却连不上机器、或被云鸢判为已结束而机器还没上线确认的）不会立刻删，等那台机器重新上线、云鸢确认机器上的进程已结束（没报活，或补发结束指令后收到结束回报；还在跑的先关闭）才移除。会话记录、成员快照和对话归档都保留，以后仍可用 get_action 与归档工具回看，但被移除的对话不能再恢复（包括还能继续的）。" +
+				agenttext.T(agenttext.ZH, "tool.end_action.tidy", nil) +
 				"结束后收起在后台进行：get_action 里成员 tidying=true 表示正在收起，waitingOnline=true 表示机器离线、上线后自动收起，这两种都不要自己去关、去删；只有收起结束后仍带 notTidied=true 的（重试用尽、已放弃）才需要手动处理。收起放弃的、以及结束会话之后用户对它操作过（恢复、在终端里输入、发送消息、答菜单、改名；终端自己自动发出的应答不算）的成员，之后不会再被自动收起。" +
 				"closeSessionIds 不给时：会话里仍在对话列表中的主持的对话与成员（在跑与否）都收起；给了就只收起列出的这些，没列出的保留（解除归属、继续存在；空数组 = 一个都不收起）。要全部收起就别传 closeSessionIds，不要只列在跑的——已关闭、还能继续的成员不在名单里就会留在对话列表里。" +
-				"你自己是主持的对话时也在收起名单里：云鸢等你这一轮回复完（最多十分钟）再关闭并移除你，不会截断你正在写的回复，所以不要为了怕被打断把自己列为保留——保留下来的主持的对话会脱离会话，成为没人认领的孤立对话。" +
+				agenttext.T(agenttext.ZH, "tool.end_action.host_in_tidy", nil) +
 				"用户在网页上已经确认过结束时，云鸢会在你的对话里给出 requestId：带上它和 summary 直接执行，不必再问用户。" +
-				"否则第一次调用只拿预览。预览 status=blocked 时 blockers 把所有没过的门（达成条件、复盘）一次列全，逐项处理后再重新预览（处理办法见 Skill『结束会话』），mainReach.canAsk=false 时不要请主持的对话写；门全过才有确认票（sessions 里每个对话的 state 与 effect：close_and_remove 先关闭再移除、remove 直接移除、close_and_remove_when_online 机器离线上线后再关再移除、keep 保留；state=resumable 的对话收起后不能再继续，要向用户说明），把它告诉用户、得到同意后只带 confirmationToken 再调一次；确认是幂等的，" +
+				agenttext.T(agenttext.ZH, "tool.end_action.preview", nil) +
 				"已经结束的会话再结束只回现状。不在这个会话里调用时（远程，或你是派出它的另一个会话的主持的对话）必须给 actionId（tk_ 开头，取自 list_actions 的 companions）；这个会话自己的成员不能结束它。" +
-				"机器离线、被云鸢判为已结束的成员会显示 removeNow=true：机器上线前不会自动移除，用户确认后可用 remove_session 现在移除（机器上的进程可能还在跑，先告诉用户）。" +
-				"结束后用 get_action 读这个会话的记录。",
+				agenttext.T(agenttext.ZH, "tool.end_action.remove_now", nil) +
+				agenttext.T(agenttext.ZH, "tool.end_action.read_after", nil),
 			InputSchema: obj(map[string]any{
 				"actionId":          str(64),
 				"requestId":         str(64),

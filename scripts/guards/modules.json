@@ -188,6 +188,7 @@
         "archive_rescrub_state.go",
         "archive_store.go",
         "archive_tools.go",
+        "archived_session_backfill.go",
         "artifact_ref.go",
         "artifact_ref_repo_mem.go",
         "artifact_ref_repo_mysql.go",

@@ -458,7 +458,10 @@ func (a *App) tidyMemberOnce(owner, caller, taskID, sid string, waits taskTidyWa
 			outcome = tidyReleased
 			return false, nil
 		}
-		code = a.deleteSessionAs(ctx, owner, sid, extra)
+		code = a.archiveSessionAs(ctx, owner, sid, extra)
+		if code == "" {
+			a.markTidyRecord(taskID, sid, tidyMarkReleased)
+		}
 		switch code {
 		case "", "not_found":
 			outcome = tidyDone
@@ -907,7 +910,10 @@ func (a *App) removeTidyMemberNow(ctx context.Context, owner, taskID, sid string
 	if a.tidyStateOf(t, decodeTaskRecordDoc(t.Record), sid) != tidyStateOffline || !a.memberRemovableNow(s) {
 		return "not_removable"
 	}
-	code := a.deleteSessionAs(ctx, owner, sid, "source=task_remove_now task="+taskID)
+	code := a.archiveSessionAs(ctx, owner, sid, "source=task_remove_now task="+taskID)
+	if code == "" {
+		a.markTidyRecord(taskID, sid, tidyMarkReleased)
+	}
 	if code == "" || code == "not_found" {
 		a.tidy.undefer(sid)
 		a.tidy.forget(sid)

@@ -663,7 +663,7 @@ func (j *lightActionJob) rollbackPreview(ctx context.Context, tx *sql.Tx, lock b
 			continue
 		}
 		var count, matched int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(id=?),0) FROM sessions WHERE task_id=?`, r.SessionID, r.TaskID).Scan(&count, &matched); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(id=?),0) FROM sessions WHERE task_id=? AND archived_at IS NULL`, r.SessionID, r.TaskID).Scan(&count, &matched); err != nil {
 			return p, err
 		}
 		if count != 1 || matched != 1 {
