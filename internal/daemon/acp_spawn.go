@@ -681,7 +681,7 @@ func (p *ProcSupervisor) resumeACP(cmd wire.SessionResume, st dshStateDoc, deadl
 	launchModel := st.SelectedModel
 	row, _ := rowFor(vendor)
 	if launchModel == "" && row.acp != nil && row.acp.startManaged != nil {
-		// 兼容升级前的状态文件，下一版删除。
+		// Compatibility with pre-upgrade state files. Remove in the next release.
 		launchModel = st.Model
 	}
 	meta := sessionMeta{lifecycleRunID: cmd.RunID, appMCP: cmd.AppMCP, appEnv: cmd.AppEnv, appMCPLoaded: true, appMCPUnavailable: cmd.AppMCPUnavailable, keyPlan: runtimePlan(cmd.KeySource, cmd.KeyVersion), startDeadline: deadline, actionProjectID: st.Identity.ProjectID, actionWorkOrderID: st.Identity.WorkOrderID, actionRole: st.Identity.Role, actionAttempt: st.Identity.Attempt, permissionMode: st.Identity.PermissionMode, agent: st.Agent, vendor: vendor, workspace: workspace, launchModel: launchModel, requestID: cmd.RequestID, transport: wire.SessionTransportACP, resumed: &resumed}
