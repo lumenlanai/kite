@@ -227,7 +227,18 @@ func (c *claudeImpl) interjected(p *Projection, r *claudeRecord, at int64) {
 			}
 			body, next, _ := strings.Cut(text, "\n"+marker)
 			id := p.id(r.UUID + ":" + deliveryID)
-			p.addItem(wire.ConvItem{ID: id, Kind: wire.ConvKindUser, Source: wire.ConvSourceKite, DeliveryID: deliveryID, Text: p.cut(body, maxItemText), At: at})
+			item := wire.ConvItem{ID: id, Kind: wire.ConvKindUser, Source: wire.ConvSourceKite, DeliveryID: deliveryID, Text: p.cut(body, maxItemText), At: at}
+			if d := p.opt.Pairing.claimInterject(deliveryID); d != nil {
+				item.Sender = &d.Sender
+				if p.opt.Ledger != nil {
+					rec := PairRecord{ItemID: id, DeliveryID: deliveryID, Text: body, Norm: NormalizeUserText(body), Sender: d.Sender}
+					p.restored[id] = rec
+					p.opt.Ledger.Save(rec)
+				}
+			} else if rec, ok := p.restored[id]; ok && rec.DeliveryID == deliveryID {
+				item.Sender = &rec.Sender
+			}
+			p.addItem(item)
 			c.own(r.UUID, id)
 			rest = next
 		}

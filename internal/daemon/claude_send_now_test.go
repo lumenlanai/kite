@@ -80,19 +80,25 @@ func TestClaudeInterjectSendNowRequiresNativeHint(t *testing.T) {
 		t.Cleanup(func() { closeFixtureEmulator(ps) })
 		ps.hookInterject = true
 		ps.memberWorking.Store(true)
+		ps.convPairing = convproj.NewPairing()
+		ps.convProj = convproj.New(convproj.Options{SessionID: sid, Vendor: convproj.VendorClaude, Version: "2.1.318", Epoch: "hook-inbox", Pairing: ps.convPairing})
+		ps.pairer = convPairer{s: ps}
 		sup.sessions[sid] = ps
 		sup.sessMeta[sid] = sessionMeta{agent: "claude-code", vendor: "claude-code", completionToken: hookToken}
-		deliver := func(id, body string) {
+		deliver := func(id, body, source string) {
 			t.Helper()
 			result := sup.deliverOnce(wire.TermDeliver{
-				SessionID: sid, DeliveryID: id, Text: body, Join: true, NativeQueue: true, WhenBusy: "interject",
+				SessionID: sid, DeliveryID: id, Text: body, Source: source, Join: true, NativeQueue: true, WhenBusy: "interject",
 			})
 			if result.Outcome != wire.DeliverWaiting || result.Reason != interjectPendingStage {
 				t.Fatalf("hook delivery did not reach the inbox: %+v", result)
 			}
 		}
-		deliver("first", "first body")
-		deliver("second", "second body")
+		deliver("first", "first body", "mcp")
+		deliver("second", "second body", "web")
+		if n := ps.convPairing.Pending(); n != 0 {
+			t.Fatalf("interjections entered ordinary pairing: %d", n)
+		}
 		var added string
 		sup.claimInterjects(sid, hookToken, func(body string) bool {
 			added = body
@@ -102,6 +108,28 @@ func TestClaudeInterjectSendNowRequiresNativeHint(t *testing.T) {
 			t.Fatalf("hook did not receive both messages in order: %q", added)
 		}
 		sup.claimInterjects(sid, hookToken, func(body string) bool { return body == added })
+		record, err := json.Marshal(map[string]any{
+			"type": "attachment", "uuid": "hook-context",
+			"attachment": map[string]any{"type": "hook_additional_context", "hookEvent": "PostToolUse", "content": []string{added}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ps.convProj.FeedBatchNoDefer([]convproj.Line{{Data: record, End: int64(len(record)) + 1}}, time.Now().UnixMilli())
+		wantSenders := map[string]wire.ConvSender{
+			"first": {Kind: wire.ConvSenderSession}, "second": {Kind: wire.ConvSenderUser},
+		}
+		for _, item := range ps.convProj.Snapshot(wire.ConvSnapshotRequest{}).Items {
+			if want, ok := wantSenders[item.DeliveryID]; ok {
+				if item.Sender == nil || *item.Sender != want {
+					t.Fatalf("delivery %s sender = %+v, want %+v", item.DeliveryID, item.Sender, want)
+				}
+				delete(wantSenders, item.DeliveryID)
+			}
+		}
+		if len(wantSenders) != 0 {
+			t.Fatalf("missing interjection senders: %+v", wantSenders)
+		}
 		ledger, err := loadDeliveryLedger(sup.deliveryDir(sid))
 		if err != nil || len(ledger.Entries) != 2 {
 			t.Fatalf("could not reload delivered interjections: %+v, %v", ledger, err)
@@ -113,7 +141,7 @@ func TestClaudeInterjectSendNowRequiresNativeHint(t *testing.T) {
 		}
 		var fallback []wire.TermDeliver
 		sup.interjectFallback = func(cmd wire.TermDeliver) { fallback = append(fallback, cmd) }
-		deliver("ordinary", "original message")
+		deliver("ordinary", "original message", "")
 		sup.settlePendingInterjects(ps, false)
 		sup.settlePendingInterjects(ps, false)
 		if len(fallback) != 1 || fallback[0].Text != "original message" || fallback[0].Join || fallback[0].NativeQueue {
