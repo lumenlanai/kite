@@ -102,6 +102,12 @@ func (c convPairer) Expect(e pairExpectation) {
 	pr.Expect(convproj.Delivery{ID: e.ID, Text: e.Text, Images: e.Images, Attachments: e.Attachments, Sender: e.Sender, Path: path, Offset: off})
 }
 
+func (c convPairer) ExpectInterject(e pairExpectation) {
+	if pr := c.s.convPairing; pr != nil {
+		pr.ExpectInterject(convproj.Delivery{ID: e.ID, Text: e.Text, Sender: e.Sender})
+	}
+}
+
 func (c convPairer) Forget(id string) {
 	if c.s.convPairing != nil {
 		c.s.convPairing.Forget(id)
