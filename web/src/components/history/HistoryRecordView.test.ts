@@ -48,7 +48,7 @@ describe('已结束行动的对话页', () => {
     expect(pane(w)).toMatchObject({ 'data-source': 'record', 'data-id': 's_fake_3', 'data-archive': 'arch_fake_3' })
   })
 
-  it('对话多于 8 个时成员收进「成员对话」浮层：浮层挂在 body 下、不进胶囊行，开合前后胶囊行子节点数不变，选中后出现当前成员胶囊', async () => {
+  it('对话多于 8 个时成员收进「成员」按钮的浮层：浮层挂在 body 下、不进胶囊行，开合前后胶囊行子节点数不变，选中后出现当前成员胶囊', async () => {
     const w = await view([rec(0, 'main'), ...Array.from({ length: 11 }, (_, i) => rec(i + 1, 'member'))])
     const nav = w.get('[data-testid="history-record-chips"]').element
     const before = nav.children.length

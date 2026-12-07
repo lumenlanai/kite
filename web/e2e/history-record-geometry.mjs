@@ -1,5 +1,5 @@
-// 已结束行动「对话」页的几何门：成员对话浮层打开 / 收起前后，胶囊行与对话区的位置、尺寸一个像素都不变（提示一律不占位）。
-// 页面是 dev server 的 mock 数据：演示行动 t_hw 有 17 个对话（主持 1 + 成员 16，含已收起的），多于 8 个，走「成员对话」浮层。
+// 已结束行动「对话」页的几何门：成员浮层打开 / 收起前后，胶囊行与对话区的位置、尺寸一个像素都不变（提示一律不占位）。
+// 页面是 dev server 的 mock 数据：演示行动 t_hw 有 17 个对话（主持 1 + 成员 16，含已收起的），多于 8 个，走成员浮层。
 // 用法：pnpm dev --host 127.0.0.1 --port 5763 --strictPort & ，再
 //   PLAYWRIGHT_CORE_MODULE=<playwright-core/index.mjs> BASE_URL=http://127.0.0.1:5763 GATE_OUT=<目录> node e2e/history-record-geometry.mjs
 // 有断言失败时退出码为 1，失败清单与截图都在 GATE_OUT。
@@ -58,7 +58,7 @@ const closePicker = async () => {
 
 try {
   at('打开已结束行动的对话页')
-  await page.goto(`${base}/actions?mock=1&task=t_hw`, { waitUntil: 'load' })
+  await page.goto(`${base}/actions?mock=1&task=task:t_hw`, { waitUntil: 'load' })
   await page.waitForSelector('[data-testid="history-record-talks"]', { timeout: 60_000 })
   await settle()
   const closed = await layout()
@@ -66,7 +66,7 @@ try {
   check((await page.textContent('[data-testid="history-record-talks"]'))?.includes('成员 · 16'), '按钮应写「成员 · 16」')
   await page.screenshot({ path: path.join(out, 'closed.png') })
 
-  at('打开成员对话浮层')
+  at('打开成员浮层')
   await openPicker()
   const info = await page.evaluate((sel) => {
     const p = document.querySelector(sel)

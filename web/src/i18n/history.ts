@@ -64,7 +64,7 @@ export const historyEn: Record<keyof typeof historyZh, string> = {
   'history.record.retry': 'Retry',
   'history.record.gone': 'This record has been deleted.',
   'history.record.noConversation': 'There is no conversation to look back on in this session.',
-  'history.record.talks': 'Members · {n}',
+  'history.record.talks': 'Member conversations · {n}',
   'history.record.formerHosts': 'Previous hosts ×{n}',
   'history.record.formerHost': 'Previous host · {name}',
   'history.record.filter': 'Filter by name',
