@@ -54,7 +54,7 @@ function freshStatus(status: AgentQuotaStatus): boolean {
 function quotaTruthWithinStaleLifetime(entry: AgentQuotaEntry, now: number): boolean {
   // unsupported/no-window 状态不是可续命的额度真值；只有明确携带 buckets 或余额的历史响应
   // 才可在 hard max 内作为 stale 展示。
-  if (!hasQuotaReading(entry.data)) return false
+  if (!entry.data || !hasQuotaReading(entry.data)) return false
   const truthAtMs = entry.fetchedAtMs ?? entry.data.fetchedAtMs ?? entry.receivedAtMs
   if (!truthAtMs || !Number.isFinite(truthAtMs)) return false
   const ageMs = now - truthAtMs

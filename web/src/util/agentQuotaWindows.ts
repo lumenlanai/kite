@@ -117,7 +117,7 @@ export function primaryQuotaWindow(views: QuotaWindowView[]): QuotaWindowView | 
 
 /** 这份回包有没有读数：额度桶或账户余额任一非空（凡判「有没有读数」都用它）。 */
 export function hasQuotaReading(r: Pick<AgentQuotaResponse, 'buckets' | 'balances'> | null | undefined): boolean {
-  return !!r && (r.buckets !== undefined || !!r.balances?.length)
+  return !!r && (!!r.buckets?.length || !!r.balances?.length)
 }
 
 /** 账户余额的写法：按币种带符号（¥12.34）；金额是十进制字符串原值，小数位不丢；认不出的币种退回「币种 金额」。 */
