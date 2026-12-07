@@ -63,7 +63,7 @@ try {
   await settle()
   const closed = await layout()
   check(!!closed.chips && !!closed.pane, '对话页没有胶囊行或对话区')
-  check((await page.textContent('[data-testid="history-record-talks"]'))?.includes('成员对话 · 16'), '按钮应写「成员对话 · 16」')
+  check((await page.textContent('[data-testid="history-record-talks"]'))?.includes('成员 · 16'), '按钮应写「成员 · 16」')
   await page.screenshot({ path: path.join(out, 'closed.png') })
 
   at('打开成员对话浮层')

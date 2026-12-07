@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lumenlanai/kite/mcptools"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/relay/dbpolicy/dbpolicytest"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -93,7 +93,7 @@ func TestEndActionArchivesSessionsAndKeepsThemReadable(t *testing.T) {
 	}
 	list := func(actor string) []string {
 		t.Helper()
-		out, err := read(actor, mcptools.List, "actionId", action)
+		out, err := read(actor, sessiontools.List, "actionId", action)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -132,7 +132,7 @@ func TestEndActionArchivesSessionsAndKeepsThemReadable(t *testing.T) {
 	otherMachine := credential
 	otherMachine.Machines = []string{"m-elsewhere"}
 	removeArgs := json.RawMessage(`{"sessionId":"` + removed + `"}`)
-	removePreview, err := a.agentToolCall(ctx, credential, mcptools.Remove, removeArgs)
+	removePreview, err := a.agentToolCall(ctx, credential, sessiontools.Remove, removeArgs)
 	if err != nil || removePreview.(map[string]any)["status"] != "confirmation_required" {
 		t.Fatalf("remove preview: %v %v", removePreview, err)
 	}
@@ -141,13 +141,13 @@ func TestEndActionArchivesSessionsAndKeepsThemReadable(t *testing.T) {
 	}
 	removeTicket, _ := json.Marshal(map[string]any{"confirmationToken": removePreview.(map[string]any)["confirmationToken"]})
 	for _, args := range []json.RawMessage{removeTicket, removeArgs, removeTicket} {
-		out, err := a.agentToolCall(ctx, credential, mcptools.Remove, args)
+		out, err := a.agentToolCall(ctx, credential, sessiontools.Remove, args)
 		if err != nil || out.(map[string]any)["status"] != "archived" || out.(map[string]any)["sessionId"] != removed {
 			t.Fatalf("remove action member: %v %v", out, err)
 		}
 	}
 	for _, denied := range []agentCredential{guestCredential, otherMachine} {
-		if out, err := a.agentToolCall(ctx, denied, mcptools.Remove, removeArgs); err == nil || err.Error() != "not_found" {
+		if out, err := a.agentToolCall(ctx, denied, sessiontools.Remove, removeArgs); err == nil || err.Error() != "not_found" {
 			t.Fatalf("unauthorized repeat remove: %v %v", out, err)
 		}
 	}
@@ -209,7 +209,7 @@ func TestEndActionArchivesSessionsAndKeepsThemReadable(t *testing.T) {
 			t.Fatalf("archived session %s is in memory", id)
 		}
 		archived(id)
-		out, err := read(owner, mcptools.Content, "sessionId", id)
+		out, err := read(owner, sessiontools.Content, "sessionId", id)
 		if err != nil {
 			t.Fatalf("read %s: %v", id, err)
 		}
@@ -218,13 +218,13 @@ func TestEndActionArchivesSessionsAndKeepsThemReadable(t *testing.T) {
 		if body["source"] != "record" || body["archived"] != true || len(conv.Items) != 3 || (id == host && conv.Items[1].Text != hostText) {
 			t.Fatalf("archive content for %s: %+v", id, body)
 		}
-		out, err = read(owner, mcptools.Get, "sessionId", id)
+		out, err = read(owner, sessiontools.Get, "sessionId", id)
 		if err != nil || out.(map[string]any)["source"] != "relay_archived_session" || out.(map[string]any)["session"].(sessionToolView).ArchivedAt == nil {
 			t.Fatalf("get archived %s: %v, err=%v", id, out, err)
 		}
 	}
 	hostArgs := json.RawMessage(`{"sessionId":"` + host + `"}`)
-	for method, source := range map[string]string{mcptools.Get: "relay_archived_session", mcptools.Content: "record"} {
+	for method, source := range map[string]string{sessiontools.Get: "relay_archived_session", sessiontools.Content: "record"} {
 		out, err := a.agentToolCall(ctx, credential, method, hostArgs)
 		if err != nil || out.(map[string]any)["source"] != source {
 			t.Fatalf("external %s for archived host: %v %v", method, out, err)
@@ -243,7 +243,7 @@ func TestEndActionArchivesSessionsAndKeepsThemReadable(t *testing.T) {
 			t.Fatalf("%s can enumerate archived sessions: %v", actor, ids)
 		}
 		for id := range archiveIDs {
-			for _, method := range []string{mcptools.Content, mcptools.Get} {
+			for _, method := range []string{sessiontools.Content, sessiontools.Get} {
 				if out, err := read(actor, method, "sessionId", id); err == nil || err.Error() != "not_found" {
 					t.Fatalf("%s used %s on %s: %v %v", actor, method, id, out, err)
 				}

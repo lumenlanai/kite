@@ -53,7 +53,7 @@ describe('已结束行动的对话页', () => {
     const nav = w.get('[data-testid="history-record-chips"]').element
     const before = nav.children.length
     const btn = w.get('[data-testid="history-record-talks"]')
-    expect(btn.text()).toBe('成员对话 · 11')
+    expect(btn.text()).toBe('成员 · 11')
     expect(w.find('[data-testid="history-talk-picker"]').exists()).toBe(false)
 
     await btn.trigger('click')
