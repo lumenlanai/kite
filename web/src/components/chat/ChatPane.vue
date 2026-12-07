@@ -1221,6 +1221,7 @@ onBeforeUnmount(() => {
       :effort="sw.shownEffort.value"
       :efforts="sw.efforts.value"
       :effort-fixed="sw.effortFixed.value"
+      :effort-note="sw.effortNote.value"
       :switching="sw.applying.value"
       :options-state="sw.optionsState.value"
       :fail-text="sw.failText.value"

@@ -51,9 +51,9 @@ function freshStatus(status: AgentQuotaStatus): boolean {
 }
 
 function quotaTruthWithinStaleLifetime(entry: AgentQuotaEntry, now: number): boolean {
-  // unsupported/no-window 状态不是可续命的额度真值；只有明确携带 buckets 的历史响应
+  // unsupported/no-window 状态不是可续命的额度真值；只有明确携带 buckets 或余额的历史响应
   // 才可在 hard max 内作为 stale 展示。
-  if (!entry.data || entry.data.buckets === undefined) return false
+  if (!entry.data || (entry.data.buckets === undefined && !entry.data.balances?.length)) return false
   const truthAtMs = entry.fetchedAtMs ?? entry.data.fetchedAtMs ?? entry.receivedAtMs
   if (!truthAtMs || !Number.isFinite(truthAtMs)) return false
   const ageMs = now - truthAtMs
@@ -92,6 +92,8 @@ export const useAgentQuotaStore = defineStore('agentQuota', () => {
     machineId: string
     vendor: string
     force?: boolean
+    /** 用户点了「刷新」：有些智能体的额度只在这时才读。 */
+    trigger?: 'user'
   }): AgentQuotaRequest | null {
     const sessionId = input.sessionId.trim()
     const machineId = input.machineId.trim()
@@ -111,6 +113,7 @@ export const useAgentQuotaStore = defineStore('agentQuota', () => {
       reqId,
       sessionId,
       ...(input.force ? { force: true } : {}),
+      ...(input.force && input.trigger ? { trigger: input.trigger } : {}),
     }
     entry.loading = true
     entry.lastAttemptAtMs = now
@@ -187,7 +190,7 @@ export const useAgentQuotaStore = defineStore('agentQuota', () => {
       entry.fetchedAtMs = undefined
       entry.stale = false
     } else if (
-      resp.buckets !== undefined &&
+      (resp.buckets !== undefined || !!resp.balances?.length) &&
       !!resp.fetchedAtMs &&
       now - resp.fetchedAtMs >= 0 &&
       now - resp.fetchedAtMs < AGENT_QUOTA_STALE_MAX_MS

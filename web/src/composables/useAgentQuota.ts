@@ -56,7 +56,7 @@ export function useAgentQuota(context: ComputedRef<AgentQuotaContext | null>) {
     return c ? `${c.sessionId}\u001f${c.machineId}\u001f${c.vendor}` : ''
   })
 
-  function request(force = false): boolean {
+  function request(force = false, trigger?: 'user'): boolean {
     const c = context.value
     if (!c || !eligible.value) return false
     const req = quota.beginRequest({
@@ -64,6 +64,7 @@ export function useAgentQuota(context: ComputedRef<AgentQuotaContext | null>) {
       machineId: c.machineId,
       vendor: c.vendor,
       force,
+      trigger,
     })
     if (!req) return false
     kite.requestAgentQuota(req)

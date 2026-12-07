@@ -475,6 +475,19 @@ export interface RuntimeOptions {
   commands?: ConvCommand[]
   /** 只出现在 user_switch 帧上的一次性指令：新模型不能调深度，不要沿用旧深度；不进存档快照。 */
   clearEffort?: boolean
+  /** ACP 会话自己最近一次回显的可选值：中途换模型 / 深度的取值只认它；PTY 会话没有。 */
+  choices?: RuntimeChoices
+}
+export interface RuntimeChoice {
+  /** 对端原值，原样回传。 */
+  value: string
+  /** 对端给的名字；缺省时界面退回原值的通用写法。 */
+  label?: string
+}
+export interface RuntimeChoices {
+  models: RuntimeChoice[]
+  /** 当前模型的深度档位；当前模型没有深度项时为空数组。 */
+  efforts: RuntimeChoice[]
 }
 export interface SessionRuntimeOptions {
   sessionId: string
@@ -1063,6 +1076,8 @@ export interface AgentQuotaRequest {
   reqId: string
   sessionId: string
   force?: boolean
+  /** 只有额度芯片里的「刷新」填 user：有些智能体的额度只在用户点刷新时才读。 */
+  trigger?: 'user'
 }
 
 export type AgentQuotaStatus = 'ok' | 'unsupported' | 'unavailable' | 'not_logged_in' | 'timeout'
@@ -1083,6 +1098,13 @@ export interface AgentQuotaBucket {
   windows: AgentQuotaWindow[]
 }
 
+/** 账户余额（DeepSeek）：币种 + 十进制字符串金额，原值不换算。 */
+export interface AgentQuotaBalance {
+  currency: string
+  amount: string
+  exhausted?: boolean
+}
+
 export interface AgentQuotaResponse {
   reqId: string
   sessionId: string
@@ -1094,6 +1116,7 @@ export interface AgentQuotaResponse {
   cached?: boolean
   stale?: boolean
   buckets?: AgentQuotaBucket[]
+  balances?: AgentQuotaBalance[]
   errorCode?: string
   message?: string
 }

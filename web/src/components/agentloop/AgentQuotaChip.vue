@@ -1,13 +1,15 @@
 <script setup lang="ts">
 // 行动页主对话标题行里的智能体额度：紧挨「上下文」左侧，横向、窄。
 // 默认只显示最该看的那一项（最快用完的窗口，规则见 @/util/agentQuotaWindows），点开看全部窗口与重置时间；
+// 账户余额（DeepSeek）走同一个芯片：圆环置空、文字是金额，用完了圆环红色满格；
+// 额度只在用户点刷新时才读的智能体，没有读数时芯片只说「点刷新查看额度」。
 // 刷新按钮常驻。数据、缓存与 5 分钟轮询与侧栏额度挂件同一条通路（@/composables/useAgentQuota）。
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import AnchoredPopover from '../AnchoredPopover.vue'
 import MeterRing from '../MeterRing.vue'
 import { useFleetStore } from '../../stores/fleet'
 import { useAgentQuota, useAgentQuotaContext } from '../../composables/useAgentQuota'
-import { primaryQuotaWindow, quotaWindowViews, sortQuotaByUrgency, type QuotaWindowView } from '../../util/agentQuotaWindows'
+import { formatBalance, primaryQuotaWindow, quotaWindowViews, sortQuotaByUrgency, type QuotaWindowView } from '../../util/agentQuotaWindows'
 import { sessionIdentityLabel } from '../../util/format'
 import { t, locale } from '../../i18n'
 import type { Session } from '../../wire/view'
@@ -31,11 +33,15 @@ const views = computed(() => quotaWindowViews(entry.value?.data?.buckets, nowMs.
 const sorted = computed(() => sortQuotaByUrgency(views.value))
 const primary = computed(() => primaryQuotaWindow(views.value))
 const stale = computed(() => !!entry.value?.data && !!entry.value.stale)
+const balances = computed(() => entry.value?.data?.balances ?? [])
+const balance = computed(() => balances.value[0] ?? null)
 
-type ChipState = 'value' | 'loading' | 'unsupported' | 'unavailable' | 'empty'
+type ChipState = 'value' | 'balance' | 'manual' | 'loading' | 'unsupported' | 'unavailable' | 'empty'
 const state = computed<ChipState>(() => {
   const e = entry.value
   if (primary.value) return 'value'
+  if (balance.value) return 'balance'
+  if (e?.errorCode === 'refresh_on_request') return 'manual'
   if (e?.status === 'unsupported') return 'unsupported'
   if (e?.data?.status === 'ok') return 'empty'
   if (!e?.status && (e?.loading || eligible.value)) return 'loading'
@@ -53,6 +59,10 @@ function chipText(w: QuotaWindowView | null): string {
       if (w.unlimited) return t('agentQuota.chip.unlimited', { window: w.shortLabel })
       if (w.remainingPercent <= 0) return t('agentQuota.chip.out', { window: w.shortLabel })
       return t('agentQuota.chip.left', { window: w.shortLabel, pct: pctText(w.remainingPercent) })
+    case 'balance':
+      return balance.value?.exhausted ? t('agentQuota.chip.balanceOut') : t('agentQuota.chip.balance', { amount: formatBalance(balance.value!, locale.value) })
+    case 'manual':
+      return t('agentQuota.chip.manual')
     case 'loading':
       return t('agentQuota.chip.loading')
     case 'unsupported':
@@ -66,6 +76,7 @@ function chipText(w: QuotaWindowView | null): string {
 // 窄位只留数字：「剩 18%」；没有数字可看时只留「额度 —」。
 function chipShort(w: QuotaWindowView | null): string {
   if (state.value === 'loading') return t('agentQuota.chip.loadingShort')
+  if (state.value === 'balance' && balance.value) return balance.value.exhausted ? t('agentQuota.chip.outShort') : formatBalance(balance.value, locale.value)
   if (state.value !== 'value' || !w) return t('agentQuota.chip.noneShort')
   if (w.unlimited) return t('agentQuota.unlimited')
   if (w.remainingPercent <= 0) return t('agentQuota.chip.outShort')
@@ -81,6 +92,8 @@ const reason = computed(() => {
       ? t('agentQuota.chip.reason.upgrade')
       : t('agentQuota.chip.reason.unsupported')
   }
+  if (e?.errorCode === 'refresh_on_request') return t('agentQuota.chip.reason.manual')
+  if (e?.errorCode === 'key_missing') return t('agentQuota.chip.reason.keyMissing')
   if (e?.status === 'not_logged_in') return t('agentQuota.chip.reason.notLoggedIn')
   if (e?.status === 'timeout') return t('agentQuota.chip.reason.timeout')
   if (e?.errorCode === 'daemon_offline') return t('agentQuota.chip.reason.offline')
@@ -123,7 +136,7 @@ let manual = false
 let failTimer: ReturnType<typeof setTimeout> | null = null
 function refresh() {
   refreshFailed.value = false
-  manual = request(true)
+  manual = request(true, 'user')
 }
 watch(
   () => !!entry.value?.loading,
@@ -169,7 +182,7 @@ watch(
   <div
     v-if="context && state !== 'unavailable'"
     class="aqc"
-    :class="[`st-${state}`, primary ? `lv-${primary.level}` : '', { stale, open }]"
+    :class="[`st-${state}`, primary ? `lv-${primary.level}` : balance?.exhausted ? 'lv-critical' : '', { stale, open }]"
     data-testid="companion-quota"
   >
     <button
@@ -184,9 +197,9 @@ watch(
       @click="toggle"
     >
       <MeterRing
-        :used="primary && !primary.unlimited ? primary.usedPercent : 0"
-        :level="primary?.level ?? 'ok'"
-        :empty="state !== 'value'"
+        :used="primary && !primary.unlimited ? primary.usedPercent : balance?.exhausted ? 100 : 0"
+        :level="primary?.level ?? (balance?.exhausted ? 'critical' : 'ok')"
+        :empty="state !== 'value' && !(state === 'balance' && balance?.exhausted)"
         :dim="stale"
       />
       <span class="aqc-text aqc-full" data-testid="companion-quota-text">{{ chipText(primary) }}</span>
@@ -220,9 +233,20 @@ watch(
             </div>
           </li>
         </ul>
+        <template v-else-if="balances.length">
+          <ul class="aqc-list">
+            <li v-for="b in balances" :key="b.currency" class="aqc-item" data-testid="companion-quota-balance">
+              <div class="aqc-row">
+                <span class="aqc-label">{{ t('agentQuota.balance.row') }}</span>
+                <span class="aqc-pct" :class="{ 'lv-critical': b.exhausted }">{{ formatBalance(b, locale) }}{{ b.exhausted ? ` · ${t('agentQuota.balance.outTag')}` : '' }}</span>
+              </div>
+            </li>
+          </ul>
+          <p class="aqc-note">{{ t('agentQuota.balance.note') }}</p>
+        </template>
         <p v-else class="aqc-note">{{ state === 'loading' ? t('agentQuota.loading') : reason || t('agentQuota.chip.reason.empty') }}</p>
-        <p v-if="sorted.length && (stale || reason)" class="aqc-note warn">
-          {{ stale ? t('agentQuota.chip.staleLong') : reason }}
+        <p v-if="(sorted.length || balances.length) && (stale || reason)" class="aqc-note warn">
+          {{ stale && entry?.errorCode !== 'key_missing' ? t('agentQuota.chip.staleLong') : reason }}
         </p>
         <!-- 弹层底部一行：左边是读取时间（刷新没成功时换成提示），右边是「刷新」（用户 2026-10-06 定）。 -->
         <div class="aqc-foot">
@@ -301,6 +325,7 @@ watch(
 .aqc.st-loading .aqc-chip,
 .aqc.st-unsupported .aqc-chip,
 .aqc.st-unavailable .aqc-chip,
+.aqc.st-manual .aqc-chip,
 .aqc.st-empty .aqc-chip {
   color: var(--ink-faint);
 }

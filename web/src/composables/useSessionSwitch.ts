@@ -14,6 +14,7 @@ import { runOptionsState, runOptionsFailText } from '../util/runOptionsState'
 import { useFleetStore } from '../stores/fleet'
 import { useAgentReadinessStore } from '../stores/agentReadiness'
 import { catalogToModelOption } from '../util/agentReadiness'
+import { choiceLabels, choicesToModelOption } from '../util/sessionChoices'
 import { noTerminalSession } from '../util/conversationMount'
 import { agentModelLabel, fitEffort, modelDisplayName } from '../util/modelLabel'
 import type { ModelGroup } from '../api/workflows'
@@ -108,17 +109,22 @@ export function useSessionSwitch(
   // ── 选项（模型清单与深度档位，向服务端取，打开小卡时刷新）──
   const optionsStore = useRunOptionsStore()
   const runOptions = computed(() => ({ models: optionsStore.models, efforts: optionsStore.efforts }))
-  // DeepSeek 的模型与深度只认就绪检查给的清单（该入口检查过才有）；别的家照旧用服务端的清单。
+  // ACP 会话（agy、grok、DeepSeek 的结构化对话）的模型与深度只认这个会话自己回显的 choices；
+  // 没带 choices 的会话（旧版接入程序、PTY）：DeepSeek 认就绪检查给的清单（该入口检查过才有），别的家照旧用服务端的清单。
+  const choices = computed(() => session.value.runtimeOptions?.choices)
+  const acpSession = computed(() => session.value.transport === 'acp')
   const readinessStore = useAgentReadinessStore()
   const readinessCatalog = computed(() => readinessStore.of(session.value.machineId, session.value.agent)?.catalog ?? null)
-  const modelLabels = computed<Record<string, string>>(() => Object.fromEntries((readinessCatalog.value?.models ?? []).map((m) => [m.id, m.label])))
+  const modelLabels = computed<Record<string, string>>(() => ({ ...Object.fromEntries((readinessCatalog.value?.models ?? []).map((m) => [m.id, m.label])), ...choiceLabels(choices.value) }))
   const nameOf = (m: string | undefined) => modelDisplayName(m, modelLabels.value)
-  const row = computed(() => (readinessCatalog.value ? catalogToModelOption(session.value.machineId, session.value.agent, readinessCatalog.value, modelOptionFor(runOptions.value.models, session.value.machineId, session.value.agent)?.modelGroups) : modelOptionFor(runOptions.value.models, session.value.machineId, session.value.agent)))
+  const row = computed(() => (choices.value ? choicesToModelOption(session.value.machineId, session.value.agent, choices.value, current.value.model ?? '') : readinessCatalog.value ? catalogToModelOption(session.value.machineId, session.value.agent, readinessCatalog.value, modelOptionFor(runOptions.value.models, session.value.machineId, session.value.agent)?.modelGroups) : modelOptionFor(runOptions.value.models, session.value.machineId, session.value.agent)))
   const shownModel = computed(() => pending.value?.target.model ?? current.value.model ?? '')
   const shownEffort = computed(() => pending.value?.target.effort ?? current.value.effort ?? '')
-  const baseEfforts = computed(() => effortChoicesFor(runOptions.value.efforts, session.value.machineId, session.value.agent))
-  const efforts = computed(() => effortChoicesForModel(row.value, baseEfforts.value, shownModel.value))
-  const effortFixed = computed(() => baseEfforts.value.length > 0 && efforts.value.length === 0)
+  const baseEfforts = computed(() => (choices.value ? (choices.value.efforts ?? []).map((e) => e.value) : effortChoicesFor(runOptions.value.efforts, session.value.machineId, session.value.agent)))
+  // ACP 会话换模型时只带模型：别的模型的档位换过去才知道，所以模型在换的时候深度区置灰，换好再调。
+  const effortNote = computed(() => (acpSession.value && pending.value?.target.model && pending.value.target.model !== current.value.model ? words.value.effortAfterModel : ''))
+  const efforts = computed(() => (effortNote.value ? [] : effortChoicesForModel(row.value, baseEfforts.value, shownModel.value)))
+  const effortFixed = computed(() => !effortNote.value && baseEfforts.value.length > 0 && efforts.value.length === 0)
   // 这一家此刻换不了模型的原因（DeepSeek）：小卡换成一句原因，不画空清单和滑块。
   const blocked = computed<'' | DshBlock>(() => dshBlockOf(row.value) ?? '')
   const models = computed(() => {
@@ -128,7 +134,7 @@ export function useSessionSwitch(
   })
 
   const optionsKey = computed(() => runOptionsKey(session.value.machineId, session.value.agent))
-  const optionsState = computed(() => runOptionsState(optionsStore.state, row.value, optionsStore.refreshing.has(optionsKey.value), optionsStore.readErrors.get(optionsKey.value)))
+  const optionsState = computed(() => choices.value ? 'ready' as const : runOptionsState(optionsStore.state, row.value, optionsStore.refreshing.has(optionsKey.value), optionsStore.readErrors.get(optionsKey.value)))
   const failText = computed(() => runOptionsFailText(optionsStore.readErrors.get(optionsKey.value) ?? row.value?.reason, opts.agentName.value))
   const reread = () => optionsStore.reread(session.value.machineId, session.value.agent)
 
@@ -146,8 +152,10 @@ export function useSessionSwitch(
     popOpen.value = !popOpen.value
     if (popOpen.value) {
       rejected.value = null
-      if (session.value.agent === 'deepseek') void readinessStore.ensure(session.value.machineId, session.value.agent)
-      void optionsStore.ensure()
+      if (!choices.value) {
+        if (session.value.agent === 'deepseek') void readinessStore.ensure(session.value.machineId, session.value.agent)
+        void optionsStore.ensure()
+      }
     }
   }
   function chooseModel(m: string) {
@@ -173,6 +181,8 @@ export function useSessionSwitch(
     const c = confirm.value
     confirm.value = null
     if (!c) return
+    // ACP 会话只带模型：新模型的档位换过去才知道，换完按新模型给出的档位再调。
+    if (acpSession.value) return void submit({ model: c.model })
     // 原档位不在新模型的清单里：落到新模型有的、不高于原档的最高一档（与新建会话同一条规则）；新模型不能调深度就不带深度。
     const next = effortChoicesForModel(row.value, baseEfforts.value, c.model)
     const fit = fitEffort(shownEffort.value, next)
@@ -287,7 +297,7 @@ export function useSessionSwitch(
   return {
     words, entry, entryTitle, applying,
     popOpen, anchor, confirm, confirmTitle, confirmLines,
-    shownModel, shownEffort, models, groups, modelLabels, efforts, effortFixed, blocked, optionsState, failText, reread,
+    shownModel, shownEffort, models, groups, modelLabels, efforts, effortFixed, effortNote, blocked, optionsState, failText, reread,
     strip, result,
     open, chooseModel, chooseEffort, onConfirm, cancelConfirm, undo, retry, dismiss,
   }
