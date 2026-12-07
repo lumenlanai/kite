@@ -151,15 +151,13 @@ type ActionResourceTargetSnapshot struct {
 	// OtherRunning 是这台机器上这个智能体**不占执行名额**的在跑会话数（用户自己开的终端、
 	// 领队自己的会话）。它们照常烧账号并发，但不参与执行名额仲裁——界面要如实展示两者的区别，
 	// 否则用户会把「我自己开着一个终端」误读成「名额被工单占满了」。
-	OtherRunning   int                      `json:"otherRunning"`
-	Reserved       int                      `json:"reserved"`
-	Available      int                      `json:"available"`
-	EffectiveLimit int                      `json:"effectiveLimit"`
-	QuotaStatus    string                   `json:"quotaStatus"`
-	QuotaFetchedAt time.Time                `json:"quotaFetchedAt,omitempty"`
-	QuotaBuckets   []wire.AgentQuotaBucket  `json:"quotaBuckets,omitempty"`
-	QuotaBalances  []wire.AgentQuotaBalance `json:"quotaBalances,omitempty"`
-	quotaReason    string
+	OtherRunning   int                     `json:"otherRunning"`
+	Reserved       int                     `json:"reserved"`
+	Available      int                     `json:"available"`
+	EffectiveLimit int                     `json:"effectiveLimit"`
+	QuotaStatus    string                  `json:"quotaStatus"`
+	QuotaFetchedAt time.Time               `json:"quotaFetchedAt,omitempty"`
+	QuotaBuckets   []wire.AgentQuotaBucket `json:"quotaBuckets,omitempty"`
 	// Provider account identity is not currently available from every CLI. Until an irreversible
 	// scope identifier exists, the relay must not pretend machine-local observations are global.
 	QuotaScopeConfidence string   `json:"quotaScopeConfidence"`

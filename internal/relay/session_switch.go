@@ -247,6 +247,15 @@ func (s *SessionStore) SetSwitchSlot(sessionID string, slot *switchSlot) error {
 // ── 视图 ──────────────────────────────────────────────────────────────
 
 func (a *App) usesSessionSwitchChoices(s Session) bool {
+	vendor := wire.VendorOf(s.Vendor)
+	if vendor == "" {
+		vendor = wire.VendorOf(s.Agent)
+	}
+	switch vendor {
+	case "antigravity", "grok", "deepseek-harness":
+	default:
+		return false
+	}
 	return isACPSession(s) && s.Kind != wire.SessionKindShell &&
 		!(isDSHVendor(s.Agent) && a.teamPolicy().TeamWorkspaceMachine(s.MachineID)) &&
 		a.hub != nil && a.hub.DaemonSupportsACPSwitch(s.MachineID)

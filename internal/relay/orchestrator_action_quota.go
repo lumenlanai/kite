@@ -130,6 +130,11 @@ func (a *App) lookupActionQuota(
 	target ActionResourceTargetSnapshot,
 	staleAfter time.Duration,
 ) ActionResourceTargetSnapshot {
+	if sessionOnlyProviderQuota(target.Vendor, target.Agent) {
+		target.QuotaStatus = ActionQuotaUnsupported
+		target.AccountDiscoveryStatus = ActionAccountUnsupported
+		return target
+	}
 	if !target.Online {
 		target.QuotaStatus = ActionQuotaUnavailable
 		target.AccountDiscoveryStatus = ActionAccountUnavailable
@@ -151,7 +156,7 @@ func (a *App) lookupActionQuota(
 		target.AccountDiscoveryStatus = ActionAccountUnsupported
 		return target
 	}
-	if !found || len(cached.Buckets) == 0 && len(cached.Balances) == 0 {
+	if !found || len(cached.Buckets) == 0 {
 		target.QuotaStatus = ActionQuotaUnavailable
 		target.AccountDiscoveryStatus = ActionAccountUnavailable
 		return target
@@ -193,6 +198,11 @@ func (a *App) queryActionQuotaWithRefresh(
 	target ActionResourceTargetSnapshot,
 	staleAfter, refreshAfter time.Duration,
 ) ActionResourceTargetSnapshot {
+	if sessionOnlyProviderQuota(target.Vendor, target.Agent) {
+		target.QuotaStatus = ActionQuotaUnsupported
+		target.AccountDiscoveryStatus = ActionAccountUnsupported
+		return target
+	}
 	if !target.Online {
 		target.QuotaStatus = ActionQuotaUnavailable
 		target.AccountDiscoveryStatus = ActionAccountUnavailable
@@ -205,27 +215,6 @@ func (a *App) queryActionQuotaWithRefresh(
 	}
 	key := actionQuotaKey{
 		owner: owner, machineID: target.MachineID, agent: target.Agent, vendor: target.Vendor,
-	}
-	if isDSHVendor(target.Vendor) {
-		response := a.deepSeekQuota(ctx, owner, target.MachineID, false)
-		currentOwner, owned, err := lookupMachineOwner(a.authn, target.MachineID)
-		if err != nil || !owned || currentOwner != owner {
-			return actionQuotaFallback(target, wire.AgentQuotaResponse{}, false)
-		}
-		a.actionQuotaReqs.store(key, response)
-		status := ActionQuotaUnavailable
-		switch {
-		case response.Status == wire.AgentQuotaStatusUnsupported:
-			status = ActionQuotaUnsupported
-		case response.Stale:
-			status = ActionQuotaStale
-		case response.Status == wire.AgentQuotaStatusOK:
-			status = ActionQuotaFresh
-			if time.Since(time.UnixMilli(response.FetchedAtMs)) > staleAfter {
-				status = ActionQuotaStale
-			}
-		}
-		return projectActionQuota(target, response, status)
 	}
 	cached, dirty, cachedFound := a.actionQuotaReqs.cachedEntry(key)
 	if !dirty && cachedFound && cached.Status == wire.AgentQuotaStatusOK && cached.FetchedAtMs > 0 {
@@ -291,7 +280,6 @@ func (a *App) queryActionQuotaWithRefresh(
 			target.QuotaStatus = ActionQuotaUnavailable
 			target.AccountDiscoveryStatus = ActionAccountUnavailable
 		}
-		target.quotaReason = response.ErrorCode
 		return target
 	case <-waitCtx.Done():
 		return actionQuotaFallback(target, cached, cachedFound)
@@ -303,7 +291,7 @@ func actionQuotaFallback(
 	cached wire.AgentQuotaResponse,
 	found bool,
 ) ActionResourceTargetSnapshot {
-	if found && (len(cached.Buckets) > 0 || len(cached.Balances) > 0) {
+	if found && len(cached.Buckets) > 0 {
 		return projectActionQuota(target, cached, ActionQuotaStale)
 	}
 	target.QuotaStatus = ActionQuotaUnavailable
@@ -318,13 +306,6 @@ func projectActionQuota(
 ) ActionResourceTargetSnapshot {
 	target.QuotaStatus = status
 	target.QuotaBuckets = append([]wire.AgentQuotaBucket(nil), response.Buckets...)
-	target.QuotaBalances = append([]wire.AgentQuotaBalance(nil), response.Balances...)
-	target.quotaReason = response.ErrorCode
-	if status == ActionQuotaUnavailable {
-		target.AccountDiscoveryStatus = ActionAccountUnavailable
-	} else {
-		target.AccountDiscoveryStatus = ActionAccountUnsupported
-	}
 	if validAgentAccountFingerprint(response.AccountFingerprint) {
 		target.AccountID = response.AccountFingerprint
 		target.AccountLabel = strings.TrimSpace(response.AccountLabel)
@@ -333,6 +314,8 @@ func projectActionQuota(
 		}
 		target.QuotaScopeConfidence = "verified"
 		target.AccountDiscoveryStatus = ActionAccountDetected
+	} else {
+		target.AccountDiscoveryStatus = ActionAccountUnsupported
 	}
 	if response.FetchedAtMs > 0 {
 		target.QuotaFetchedAt = time.UnixMilli(response.FetchedAtMs).UTC()
