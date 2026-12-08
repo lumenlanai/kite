@@ -33,8 +33,8 @@ const CARD_STATES = [
 const DIALOG_STATES = ['requested', 'awaiting_password', 'running', 'succeeded']
 const ENDED = new Set(['succeeded', 'failed', 'auth_failed', 'timeout', 'cancelled', 'machine_offline'])
 
-const adminCard = (over) => ({
-  id: 'am_adm_gate', kind: 'access', status: ENDED.has(over.state) ? 'answered' : 'pending', question: '', asker: { kind: 'agent', name: '' },
+const adminCard = (over, pending = false) => ({
+  id: 'am_adm_gate', kind: 'access', status: !pending && ENDED.has(over.state) ? 'answered' : 'pending', question: '', asker: { kind: 'agent', name: '' },
   createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 1_800_000).toISOString(), machineId: 'm1',
   access: {
     sub: 'admin', sourceId: 'adm_gate', cardStatus: 'pending', origin: { id: 's1', name: 'Fix sandbox', kind: 'session' }, target: { id: 'm1', name: 'lgt-pc', kind: 'machine' },
@@ -103,7 +103,7 @@ async function showAdminCard(page) {
   return false
 }
 
-const push = (page, over) => page.evaluate((d) => window.__KITE_MOCK_PUSH_DECISION__(d), adminCard(over))
+const push = (page, over, pending = false) => page.evaluate((d) => window.__KITE_MOCK_PUSH_DECISION__(d), adminCard(over, pending))
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
 try {
@@ -138,8 +138,12 @@ try {
         await page.screenshot({ path: path.join(out, `${label}-card-${name}.png`) })
       }
 
-      // 授权终端弹框：回到「等你处理」，点「确认并执行」打开，再逐个状态切换。
-      await push(page, {})
+      // 授权终端弹框：重新进入页面，卡在「等你处理」时点「确认并执行」打开，再逐个状态切换（弹框只看 admin 状态，卡始终留在牌堆里）。
+      await openDeck(page)
+      await page.waitForTimeout(1800)
+      await push(page, {}, true)
+      await page.waitForTimeout(800)
+      check(await showAdminCard(page), `${label}: 弹框阶段没找到管理员操作卡`)
       await page.waitForTimeout(900)
       await page.locator('[data-testid="waiting-deck-top"] [data-testid="admin-run"]').click()
       await page.locator(DIALOG.dialog).waitFor({ timeout: 10000 })
@@ -147,7 +151,7 @@ try {
       const dialogs = {}
       let dbase = null
       for (const name of DIALOG_STATES) {
-        await push(page, { ...CARD_STATES.find((s) => s.name === name).over, state: name })
+        await push(page, { ...CARD_STATES.find((s) => s.name === name).over, state: name }, true)
         await page.waitForTimeout(500)
         const m = await measureDialog(page)
         dialogs[name] = m

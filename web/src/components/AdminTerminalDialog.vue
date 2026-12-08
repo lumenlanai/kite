@@ -91,11 +91,10 @@ function buildTerminal() {
     theme: termTheme(prefs.bgColor, false),
     // 屏幕阅读器模式会把终端里的字符复制进页面的另一块可读区域；这里不允许。
     screenReaderMode: false,
-    cols: 80,
-    rows: ROWS,
   })
   term = surface.term
   fit = surface.fit
+  term.resize(80, ROWS)
   term.open(host.value)
   // 手机输入法的联想、自动更正、首字母大写都会学习输入过的字：全部关掉。
   const input = term.textarea
