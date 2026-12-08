@@ -15,12 +15,14 @@ import { useWebCapsStore } from '../stores/webCaps'
 import { useFleetStore } from '../stores/fleet'
 import { useUiModeStore } from '../stores/uiMode'
 import type { AgentCatalogItem } from '../api/agentCatalog'
+import type { EffortOption, ModelOption } from '../api/modelOptions'
 import type { Machine } from '../wire/view'
 
 const ALL = ['linux-x64', 'linux-arm64', 'darwin-x64', 'darwin-arm64', 'win-x64']
 const catalog = vi.hoisted(() => ({ rows: [] as AgentCatalogItem[] }))
+const runOpts = vi.hoisted(() => ({ models: [] as ModelOption[], efforts: [] as EffortOption[] }))
 vi.mock('../api/agentCatalog', async (orig) => ({ ...(await orig<typeof import('../api/agentCatalog')>()), fetchAgentCatalog: async () => catalog.rows }))
-vi.mock('../api/modelOptions', async (orig) => ({ ...(await orig<typeof import('../api/modelOptions')>()), fetchRunOptions: async () => ({ models: [], efforts: [] }) }))
+vi.mock('../api/modelOptions', async (orig) => ({ ...(await orig<typeof import('../api/modelOptions')>()), fetchRunOptions: async () => ({ models: runOpts.models, efforts: runOpts.efforts }) }))
 vi.mock('../api/memory', async (orig) => ({ ...(await orig<typeof import('../api/memory')>()), fetchMemoryFacts: async () => [] }))
 
 import NewWorkComposer from './NewWorkComposer.vue'
@@ -39,11 +41,11 @@ const machine = (over: Partial<Machine> = {}): Machine => ({
 
 const wasMock = config.mock
 const push = vi.fn()
-async function mountComposer(m: Machine, mode: 'easy' | 'geek', pinia = createPinia()) {
+async function mountComposer(m: Machine, mode: 'easy' | 'geek', pinia = createPinia(), initialAgent = 'opencode') {
   useFleetStore(pinia).machines = [m]
   useUiModeStore(pinia).mode = mode
   const w = mount(NewWorkComposer, {
-    props: { initialMachineId: 'm1', initialAgent: 'opencode' },
+    props: { initialMachineId: 'm1', initialAgent },
     global: { plugins: [pinia], provide: { [routerKey as symbol]: { push } } },
     attachTo: document.body,
   })
@@ -55,6 +57,8 @@ beforeEach(() => {
   locale.value = 'zh'
   localStorage.clear()
   push.mockClear()
+  runOpts.models = []
+  runOpts.efforts = []
   catalog.rows = [{ vendor: 'opencode', display: 'OpenCode', platforms: ALL, lockedVersion: '2.2.6', kind: 'archive', source: 'mirror' }]
 })
 afterEach(() => {
@@ -123,5 +127,57 @@ describe('新建对话里的 OpenCode 1.x 提示', () => {
     const two = machine()
     two.agents = two.agents.map((a) => (a.name === 'opencode' ? { ...a, conversation: { vendor: 'opencode', version: '2.2.6', supported: true } } : a))
     expect((await mountComposer(two, 'easy')).find('[data-testid="nwc-managed-hint"]').exists()).toBe(false)
+
+    // 其它电脑 × 智能体的新开对话：审批小标签与思考深度都按这台电脑上报的能力来，不按智能体名写死。
+    const agentOf = (name: string, caps: object) => ({ name, vendor: name, installed: true, state: 'idle', caps })
+    const mountAgent = async (name: string, caps: object) => {
+      document.body.innerHTML = ''
+      const m = machine({ agents: [agentOf(name, caps)] as never, supportedAgents: [{ name, vendor: name, display: name, installed: true }] as never })
+      return mountComposer(m, 'easy', createPinia(), name)
+    }
+
+    // C9-d：没有可选审批档的智能体，如实显示不可点的小标签；「默认」项写清楚默认到底是什么；没报就什么都不显示。
+    const ask = await mountAgent('auggie', { permissionModes: ['default'], autoApproval: 'ask' })
+    expect(ask.get('[data-testid="nwc-chip-approval-static"]').text()).toBe('需要你确认')
+    expect(ask.get('[data-testid="nwc-chip-approval-static"]').attributes('title')).toBe('这个智能体遇到要批准的操作会先问你，没有可以不问的方式。')
+    expect(ask.find('[data-testid="nwc-chip-approval"]').exists()).toBe(false)
+    expect((await mountAgent('pi', { permissionModes: null, autoApproval: 'native' })).get('[data-testid="nwc-chip-approval-static"]').text()).toBe('不逐条询问')
+    const unknown = await mountAgent('jcode', { permissionModes: null })
+    expect(unknown.find('[data-testid="nwc-chip-approval-static"]').exists()).toBe(false)
+    expect(unknown.find('[data-testid="nwc-chip-approval"]').exists()).toBe(false)
+    const allowAll = await mountAgent('agy', { permissionModes: ['default', 'auto', 'bypassPermissions'], autoApproval: 'allow_all' })
+    expect(allowAll.find('[data-testid="nwc-chip-approval-static"]').exists()).toBe(false)
+    await allowAll.get('[data-testid="nwc-chip-approval"]').trigger('click')
+    expect(Array.from(document.body.querySelectorAll('.nwc-opt')).map((el) => el.textContent?.trim())).toEqual(['默认（全部放行）', '自动', '全部放行'])
+
+    // C11-c：按模型取深度的家（caps.perModelEfforts）新开对话也能选，可选值随所选模型变；原选的档新模型没有就落到不高于它的最高一档。
+    const perModel = { neon: ['low', 'medium', 'high', 'xhigh'], carbon: ['low', 'medium', 'high'] }
+    runOpts.models = [{ machineId: 'm1', agent: 'agy', online: true, models: ['gemini-4-neon', 'gemini-4-carbon'], upgradeRequired: false, supported: true, readState: 'ok', modelEfforts: { 'gemini-4-neon': perModel.neon, 'gemini-4-carbon': perModel.carbon } }]
+    const stops = () => Array.from(document.body.querySelectorAll<HTMLElement>('[data-testid="effort-dot"]')).map((el) => el.dataset.stop).filter(Boolean)
+    const slider = () => document.body.querySelector<HTMLElement>('[data-testid="effort-slider-track"]')!
+    const pickModel = async (name: string) => {
+      document.body.querySelector<HTMLElement>('[data-testid="model-effort-head"]')!.click()
+      await flushPromises()
+      document.body.querySelector<HTMLElement>(`[data-model="${name}"]`)!.click()
+      await flushPromises()
+    }
+    const per = await mountAgent('agy', { permissionModes: ['default'], perModelEfforts: true })
+    await per.get('[data-testid="nwc-chip-model"]').trigger('click')
+    await flushPromises()
+    await pickModel('gemini-4-neon')
+    expect(stops()).toEqual(perModel.neon)
+    slider().dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true })) // 选到最高档 xhigh
+    await flushPromises()
+    expect(slider().getAttribute('aria-valuenow')).toBe('4')
+    await pickModel('gemini-4-carbon')
+    expect(stops()).toEqual(perModel.carbon)
+    expect(slider().getAttribute('aria-valuenow')).toBe('3') // 落到 high（默认那一格在最左，序号 0）
+    expect(per.find('[data-testid="nwc-drop-note"]').exists()).toBe(false)
+
+    // 旧版本的电脑不报 perModelEfforts：仍如实说这个智能体在这台电脑上不能选思考深度。
+    const old = await mountAgent('agy', { permissionModes: ['default'] })
+    await old.get('[data-testid="nwc-chip-model"]').trigger('click')
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="effort-slider-none"]')?.textContent).toBe('这个智能体在这台电脑上不能选思考深度')
   })
 })

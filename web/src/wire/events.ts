@@ -3536,6 +3536,7 @@ export interface AgentCaps {
   /** 这个智能体本身的默认就不逐条询问（对话里「智能体自己的默认」那一行据此区分写法）。 */
   nativeNoPrompt?: boolean
 }
+}
 
 export interface CustomAgent {
   id: string

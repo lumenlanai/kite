@@ -13,6 +13,7 @@ import { useAsideState, reloadAsideState } from '../composables/useAsideState'
 import { kite } from '../api/ws'
 import { deliverTextThenEnter } from '../util/termDraft'
 import { canUpgrade, lightActionId } from '../util/sessionCodename'
+import { sessionPermissionLabel } from '../util/agentPermissions'
 import { midEllipsis, sessionLabel, sessionIdentityLabel, compactTokens, formatCost, contextPercent } from '../util/format'
 import type { GitExecOp } from '../wire/events'
 import type { Session } from '../wire/view'
@@ -45,6 +46,13 @@ const actions = useSessionActions()
 
 const current = computed(() => props.session)
 const sid = computed(() => props.session?.id ?? null)
+// 这次对话实际用的审批方式（起会话时定下的档）；旧对话 / 旧版本不报就不显示这一行。
+const approvalText = computed(() => {
+  const s = props.session
+  if (!s) return ''
+  const caps = fleet.machines.find((m) => m.id === s.machineId)?.agents?.find((a) => a.name === s.agent)?.caps
+  return sessionPermissionLabel(s.agent, s.runtimeOptions?.permission, caps)
+})
 const filesMachineId = computed(() => props.session?.machineId ?? props.machineId ?? '')
 const { running, isTUI } = useSessionLifecycle(current)
 
@@ -307,6 +315,10 @@ watch(sid, () => {
             </template>
             <dt>{{ t('session.detail.machineAgent') }}</dt>
             <dd class="mono" :title="`${current.machineId} · ${current.vendor || 'shell'}`">{{ fleet.machineLabel(current.machineId) }} · {{ sessionIdentityLabel(current.agent, current.vendor) }}</dd>
+            <template v-if="approvalText">
+              <dt>{{ t('session.detail.approval') }}</dt>
+              <dd data-testid="aside-approval">{{ approvalText }}</dd>
+            </template>
             <dt>{{ t('session.detail.workspace') }}</dt>
             <dd class="mono" :title="current.workspace">{{ current.workspace }}</dd>
             <dt>{{ t('session.detail.sessionId') }}</dt>

@@ -20,6 +20,7 @@ import { orderMachineAgents, useFleetStore } from '../stores/fleet'
 import { startFailureHook, useUsageGate } from '@lumenlanai/kite-web/hooks'
 import { machineDispatchable } from '../util/machinePurpose'
 import { machinePermissionModes, isAgentPermissionMode } from '../util/agentPermissions'
+import { sessionErrorText } from '../api/errors'
 import { agentModelLabel, effortLevelName, fitEffort, groupedModelLabel, isLayeredGroups, modelDisplayName } from '../util/modelLabel'
 import { keepPhrases } from '../util/keepPhrases'
 import { rejectedRunOption, type RejectedRunOption } from '../util/runOptions'
@@ -311,12 +312,14 @@ const modelChoices = computed(() => modelRow.value?.models ?? [])
 // 按厂商分好的清单（OpenCode / DeepSeek）：两个以上厂商时浮卡分两层，芯片写「厂商 · 模型」；只有一个厂商或没有就平铺。
 const modelGroups = computed(() => modelRow.value?.modelGroups)
 // 深度选择为什么不能用（只有按模型取档位的家会有）：云鸢要更新 / 这台电脑上它本来就不开放。
-const effortBlock = computed(() => (isShell.value ? null : effortBlockFor(modelOptionFor(modelRows.value, machineId.value, agent.value), agent.value)))
+// 这台电脑上报的这个智能体的能力：深度是不是按模型取、默认审批是不是免逐条，都看它。
+const agentCaps = computed(() => (isShell.value ? undefined : currentMachine.value?.agents?.find((a) => a.name === agent.value)?.caps))
+const effortBlock = computed(() => (isShell.value ? null : effortBlockFor(modelOptionFor(modelRows.value, machineId.value, agent.value), agentCaps.value)))
 // 这一家整张清单；选了有自己档位表的模型就用它自己的。OpenCode 没有整张清单：没选模型或这个模型没有档位就是空。
-const agentEffortChoices = computed(() => (isShell.value ? [] : effortChoicesFor(effortOptions.value, machineId.value, agent.value)))
+const agentEffortChoices = computed(() => (isShell.value ? [] : effortChoicesFor(effortOptions.value, machineId.value, agent.value, agentCaps.value)))
 const effortChoices = computed(() => (isShell.value || effortBlock.value ? [] : effortChoicesForModel(modelRow.value, agentEffortChoices.value, model.value)))
 // 按模型取档位的家，清单读回来之后档位为空 = 不提供深度选择：不画滑块，更新提示以外也不说多余的话。
-const effortHidden = computed(() => optionsReady.value && !isShell.value && effortByModel(agent.value) && (!!effortBlock.value || effortChoices.value.length === 0))
+const effortHidden = computed(() => optionsReady.value && !isShell.value && effortByModel(agentCaps.value) && (!!effortBlock.value || effortChoices.value.length === 0))
 const effortHiddenNote = computed(() => (effortBlock.value === 'upgrade' ? t('newSession.effort.upgrade') : ''))
 const optionsKey = computed(() => runOptionsKey(machineId.value, agent.value))
 const optionsState = computed(() => runOptionsState(optionsStore.state, modelRow.value, optionsStore.refreshing.has(optionsKey.value), optionsStore.readErrors.get(optionsKey.value)))
@@ -528,6 +531,14 @@ const approvalText = computed(() => {
   const mode = approvals.value.find((x) => x.value === approval.value)
   return mode ? mode.label : t('nwc.approval')
 })
+// 没有可选审批档的智能体：只能逐条确认 / 本身不逐条问。给一个不可点的同款小标签说清楚，不是什么都不显示。
+const staticApproval = computed(() => {
+  if (!agent.value || isShell.value || approvals.value.length) return null
+  const auto = agentCaps.value?.autoApproval
+  if (auto === 'ask') return { label: t('nwc.approval.askOnly'), hint: t('nwc.approval.askOnlyHint') }
+  if (auto === 'native') return { label: t('nwc.approval.native'), hint: t('nwc.approval.nativeHint') }
+  return null
+})
 // 「默认」= 沿用这台电脑设置的该智能体默认档；选了别的就用选的。
 function permissionModeToSend(): string | undefined {
   const picked = agent.value
@@ -676,6 +687,8 @@ function startFailureText(outcome: SessionError, spec: StartSpec): string {
   if (outcome.code === 'session_start_rate_limited') return t('newTerm.err.startRateLimited')
   // 一键使用的云电脑这次没拿到模型凭据：开会话失败，稍后再试一次就行（没有密钥可填）。
   if (outcome.code === 'container_channel_unavailable') return t('newTerm.err.hostedUnavailable')
+  // 所选的审批方式这个智能体 / 这台电脑用不了而被拒：按码说一句人话，不露服务端原句。
+  if (outcome.code?.startsWith('permission_mode_')) return sessionErrorText({ code: outcome.code })
   return outcome.message || t('newTerm.startFailed')
 }
 
@@ -917,8 +930,19 @@ function onKeydown(e: KeyboardEvent) {
 const unconfirmedText = computed(() => (starter.phase.value === 'unconfirmed' ? t('newTerm.stateUnconfirmed') : ''))
 const slowText = computed(() => (starter.phase.value === 'slow' ? t('newTerm.stateSlow') : ''))
 const hostedRetryShown = computed(() => starter.error.value === t('newTerm.err.hostedUnavailable'))
-const statusText = computed(() => starter.error.value || note.value || unconfirmedText.value || slowText.value || taskHint.value)
-const statusBad = computed(() => !!(starter.error.value || note.value || unconfirmedText.value))
+// 起会话失败的原因用浮层告诉用户（9 秒、可关闭），不插进输入框下方的文档流：弹出与消失前后输入框、标签行、发送按钮的位置与高度都不变。
+// 同一次提交只弹一次；托管不可用时浮层带「重试」，浮层消失后再点发送同样是重试。
+let failToastKey = ''
+watch([() => starter.phase.value, () => starter.error.value], ([phase, err]) => {
+  if (phase !== 'failed') { failToastKey = ''; return }
+  if (!err) return
+  const key = `${starter.requestId() ?? ''}\n${err}`
+  if (key === failToastKey) return
+  failToastKey = key
+  toast(err, 9000, 'error', hostedRetryShown.value ? { label: t('newTerm.err.hostedRetry'), run: onSend } : undefined)
+})
+const statusText = computed(() => note.value || unconfirmedText.value || slowText.value || taskHint.value)
+const statusBad = computed(() => !!(note.value || unconfirmedText.value))
 // 按钮灰着时说一句缺什么：写过东西或离开过输入框之后才说，刚打开时不先报。
 const touched = ref(false)
 const taskHint = computed(() => {
@@ -1179,6 +1203,11 @@ watch(() => props.prefill, (v) => {
             </template>
           </AnchoredPopover>
         </span>
+        <span v-else-if="staticApproval && !launching" class="nwc-anchor">
+          <span class="nwc-chip nwc-chip-static" :title="staticApproval.hint" data-testid="nwc-chip-approval-static">
+            <i class="wb-ico" style="--src: url(/icons/wb/shield.svg)" aria-hidden="true"></i><span class="nwc-t">{{ staticApproval.label }}</span>
+          </span>
+        </span>
         <span class="nwc-gap"></span>
         <span v-if="agent && !isShell" class="nwc-anchor">
           <button :ref="(el) => setAnchor('model', el)" type="button" class="nwc-chip" :disabled="busy" :aria-expanded="modelOpen" data-testid="nwc-chip-model" @click="toggleModel">
@@ -1319,7 +1348,7 @@ watch(() => props.prefill, (v) => {
     </div>
     <p v-else-if="!keyView.view.value && dshBlockNote && !panelSpeaks" class="nwc-note" data-testid="nwc-dsh-blocked" :data-code="dshBlock">{{ dshBlockNote }}</p>
     <p v-if="dropNote" class="nwc-note" data-testid="nwc-drop-note">{{ dropNote }}</p>
-    <p v-if="statusText" class="nwc-note" :class="{ bad: statusBad }" role="status" aria-live="polite" data-testid="nwc-status">{{ statusText }}<button v-if="unconfirmedText && statusText === unconfirmedText" type="button" class="nwc-link" data-testid="nwc-show-list" @click="emit('showList')">{{ t('newTerm.toConversations') }}</button><button v-if="hostedRetryShown" type="button" class="nwc-link" data-testid="nwc-hosted-retry" @click="onSend">{{ t('newTerm.err.hostedRetry') }}</button></p>
+    <p v-if="statusText" class="nwc-note" :class="{ bad: statusBad }" role="status" aria-live="polite" data-testid="nwc-status">{{ statusText }}<button v-if="unconfirmedText && statusText === unconfirmedText" type="button" class="nwc-link" data-testid="nwc-show-list" @click="emit('showList')">{{ t('newTerm.toConversations') }}</button></p>
 
     <!-- 目录浏览器：浏览目标电脑真实目录树选目录。 -->
     <DirPicker v-if="browsing && machineId" :machine-id="machineId" :prefixes="allowedPrefixes" modal @select="(p: string) => { pickDir(p); browsing = false }" @close="browsing = false" />
@@ -1370,6 +1399,7 @@ watch(() => props.prefill, (v) => {
 .nwc-chip:hover, .nwc-chip[aria-expanded='true'] { color: var(--ink); background: var(--paper-3); }
 .nwc-chip.on { color: var(--azure-ink); background: var(--paper-3); }
 .nwc-chip.dim { color: var(--ink-faint); }
+.nwc-chip-static, .nwc-chip-static:hover { cursor: default; color: var(--ink-2); background: transparent; }
 .nwc-caret { width: 10px; height: 10px; opacity: .7; }
 .nwc-send {
   flex: none; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0;

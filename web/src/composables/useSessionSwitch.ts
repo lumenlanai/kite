@@ -5,7 +5,7 @@
 //   · 请求在服务端按「忙时排队、不忙立刻生效、排队中再请求合并」处理；这一轮结束后才真正去换。
 //   · 被拒的原因按码查人话（i18n/chatSwitch），查不到有兜底，码本身不出现在界面上。
 import { computed, ref, shallowReactive, watch, type ComputedRef } from 'vue'
-import { dshBlockOf, effortChoicesForModel, modelLacksAutoPermission, modelOptionFor, effortChoicesFor, type DshBlock } from '../api/modelOptions'
+import { agentCapsOf, dshBlockOf, effortChoicesForModel, modelLacksAutoPermission, modelOptionFor, effortChoicesFor, type DshBlock } from '../api/modelOptions'
 import { cancelSwitch, requestSwitch } from '../api/sessionSwitch'
 import { interpolate, locale } from '../i18n'
 import { chatSwitchMessages, switchReasonText } from '../i18n/chatSwitch'
@@ -119,7 +119,7 @@ export function useSessionSwitch(
   const row = computed(() => (choices.value ? choicesToModelOption(session.value.machineId, session.value.agent, choices.value, current.value.model ?? '') : readinessCatalog.value ? catalogToModelOption(session.value.machineId, session.value.agent, readinessCatalog.value, modelOptionFor(runOptions.value.models, session.value.machineId, session.value.agent)?.modelGroups) : modelOptionFor(runOptions.value.models, session.value.machineId, session.value.agent)))
   const shownModel = computed(() => pending.value?.target.model ?? current.value.model ?? '')
   const shownEffort = computed(() => pending.value?.target.effort ?? current.value.effort ?? '')
-  const baseEfforts = computed(() => (choices.value ? (choices.value.efforts ?? []).map((e) => e.value) : effortChoicesFor(runOptions.value.efforts, session.value.machineId, session.value.agent)))
+  const baseEfforts = computed(() => (choices.value ? (choices.value.efforts ?? []).map((e) => e.value) : effortChoicesFor(runOptions.value.efforts, session.value.machineId, session.value.agent, agentCapsOf(fleet.machines, session.value.machineId, session.value.agent))))
   // 带 choices 的会话换模型时只带模型：别的模型的档位换过去才知道，所以模型在换的时候深度区置灰，换好再调。
   const effortPendingModel = computed(() => !!choices.value && !!pending.value?.target.model && pending.value.target.model !== current.value.model)
   const efforts = computed(() => (effortPendingModel.value ? [] : effortChoicesForModel(row.value, baseEfforts.value, shownModel.value)))

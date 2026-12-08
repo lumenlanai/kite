@@ -5,6 +5,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { kite } from '../api/ws'
 import { locale } from '../i18n'
 import { useUiModeStore } from '../stores/uiMode'
+import { useSessionStore } from '../stores/session'
+import { dismissToast, useToasts } from '../composables/useToast'
 import type { Session } from '../wire/view'
 import SessionStage from './SessionStage.vue'
 import ChatView from './chat/ChatView.vue'
@@ -101,5 +103,16 @@ describe('极客模式页头换成对话模式', () => {
     expect(managed.get('[data-testid="chat-managed-version"]').text()).toBe("OpenCode on this computer is too old for Chat mode. Update it in Coding tools on the Devices page, and new chats will be able to use it.")
     expect(managed.get('[data-testid="chat-to-tools"]').text()).toBe('Go to Devices')
     expect(managed.get('[data-testid="chat-terminal-only"]').text()).not.toMatch(/[一-鿿]/)
+
+    // 终端对话也弹「没生效」浮层：起会话带来未生效项时在角落弹一次（不占位），再挂一份不重复弹。
+    const toasts = useToasts()
+    for (const item of [...toasts.items.value]) dismissToast(item.id)
+    useSessionStore().unapplied.s1 = { value: { options: ['permission'], details: [{ code: 'permission', reason: 'not_supported' }] }, added: 1 }
+    mountStage(false)
+    await flushPromises()
+    expect(toasts.items.value.map((item) => item.message)).toEqual(['有 1 项设置没生效'])
+    mountStage(false)
+    await flushPromises()
+    expect(toasts.items.value).toHaveLength(1)
   })
 })

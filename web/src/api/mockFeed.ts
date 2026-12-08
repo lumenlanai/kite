@@ -168,6 +168,7 @@ const GB = 1024 ** 3
           ...(config.mockModelMode.startsWith('opencode')
             ? [{
                 name: 'opencode', vendor: 'opencode', installed: true, version: config.mockModelMode.startsWith('opencodeV1') ? '1.19.4' : '2.2.6', state: 'idle' as const, detail: L('空闲', 'Idle'),
+                caps: { ...mockCaps, perModelEfforts: true }, // 深度按模型取：网页据此判断，不再写死智能体名
                 // 2.x 对话页可用；1.x 如实回答「这个版本用不了对话模式」（原因码 version_unsupported）。
                 conversation: config.mockModelMode.startsWith('opencodeV1')
                   ? { vendor: 'opencode', version: '1.19.4', supported: false, reason: 'version_unsupported' }
