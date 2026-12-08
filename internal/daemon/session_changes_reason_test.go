@@ -11,9 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"go.uber.org/zap"
+
 	"github.com/lumenlanai/kite/internal/acp"
 	"github.com/lumenlanai/kite/wire"
-	"go.uber.org/zap"
 )
 
 // file.stat 的 reason：不存在 / 工作目录外 / 目录 / 没权限 / 特殊文件分得开。
