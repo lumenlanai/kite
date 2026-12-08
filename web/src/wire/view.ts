@@ -181,7 +181,7 @@ export interface Machine {
   agents: AgentInfo[] // 可见 agents = 允许(A) ∩ 已装(I)：机群树 / 起会话选择器用
   // 「可驱动智能体」弹窗数据（owner-only）：kite 支持全集(S) ⋈ 本机已装(I)。空/缺=旧 relay 未下发→回落
   supportedAgents?: SupportedAgent[]
-  // 允许集 A（scope.Agents 原样，剔除 shell）：弹窗勾选态真相源。空/缺=不限（全 S 允许）
+  // 允许集 A（scope.Agents 原样，剔除 shell / agent-shell）：弹窗勾选态真相源。空/缺=不限（全 S 允许）
   allowedAgents?: string[]
   connectedAt?: string
   lastSeen?: string
