@@ -144,7 +144,7 @@ func perfScrub(t testing.TB, v any, key string) any {
 	return v
 }
 
-// perfStreamTicks 取最长的一条正文，按 daemon 的合批方式切成 12 个逐步变长的前缀（同一编号、挂在最后一轮下），追加为 12 拍。
+// perfStreamTicks 取最长的一条正文，按 daemon 的合批方式切成 12 个逐步变长的前缀（同一编号、挂在进行中的一轮下），追加为 12 拍。
 func perfStreamTicks(t testing.TB, p *Projection, items []wire.ConvItem) []perfTick {
 	last, li := (*wire.ConvItem)(nil), -1
 	var maxSeq, maxAt int64
@@ -159,15 +159,22 @@ func perfStreamTicks(t testing.TB, p *Projection, items []wire.ConvItem) []perfT
 			last = it
 		}
 	}
-	if li < 0 || last == nil || last.State != wire.ConvTurnRunning {
-		t.Fatalf("样本不合格：需要一条正文，且最后一轮仍在进行（最后一轮 %+v）", last)
+	if li < 0 || last == nil {
+		t.Fatalf("样本不合格：需要一条正文和至少一轮（最后一轮 %+v）", last)
+	}
+	// 真实录制的对话是结束后才导出的，最后一轮多半已结束：此时流式拍前先接一个进行中的新轮，流式拍挂在它下面（网页走的仍是进行中轮的流式路径）。
+	turn, head := *last, []wire.ConvItem(nil)
+	if last.State != wire.ConvTurnRunning {
+		turn.ID, turn.Seq, turn.At, turn.StartedAt, turn.State, turn.EndedAt, turn.DurationMs, turn.EndReason = "perf-stream-turn", maxSeq+1, maxAt, maxAt, wire.ConvTurnRunning, 0, 0, ""
+		head, maxSeq = []wire.ConvItem{turn}, maxSeq+1
 	}
 	st, runes := items[li], []rune(items[li].Text)
-	st.ID, st.Seq, st.Turn, st.At = "perf-stream", maxSeq+1, last.ID, maxAt
+	st.ID, st.Seq, st.Turn, st.At = "perf-stream", maxSeq+1, turn.ID, maxAt
 	var out []perfTick
 	for i := 1; i <= 12; i++ {
 		st.Text = string(runes[:(len(runes)*i+11)/12])
-		out = append(out, perfTick{Items: []wire.ConvItem{st}})
+		out = append(out, perfTick{Items: append(head, st)})
+		head = nil
 	}
 	return out
 }
