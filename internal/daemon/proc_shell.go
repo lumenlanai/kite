@@ -15,20 +15,15 @@ import (
 // startShell 起一个「远端机器原生 shell 终端」会话：把用户登录 shell 跑进 PTY、
 // 裸字节镜像到网页 xterm，与 agent TUI 同一 transport（复用 ptySession，不另写一套）。
 //
-// 安全闸（daemon 侧物理闸）：本机 KITE_DAEMON_ALLOW_SHELL 默认 off。未开 →
-// **拒起 + emit session.error**「该机未开放 shell 终端」（红线 G1：诚实拒绝、绝不静默起一个无声 RCE
-// 通道）。开 → spawn 登录 shell（$SHELL→passwd→/bin/sh）进 PTY，cmd.Dir=workspace，env 同 agent TUI
-// （继承宿主、不注入凭据、不覆盖 HOME，见 ptyEnv）。
-//
-// 注意 relay 侧另有 owner-only + scope 含 shell + open/close 审计三道闸（「这个用户能不能」）；本闸是
-// 「这台机愿不愿意」。两道门都必须通过，relay 侧判断由 handleWebCommand 执行。
+// 本机硬关闭时拒绝并发送 session.error。否则在工作目录内启动登录 shell，
+// 环境沿用 ptyEnv。Relay 另行检查机主归属、操作密码和工作目录并审计。
 func (p *ProcSupervisor) startShell(cmd wire.SessionStart) (string, error) {
 	if !p.cfg.AllowShell {
-		p.log.Warn("shell 会话被拒：本机未开放 shell 终端（KITE_DAEMON_ALLOW_SHELL 默认 off）",
+		p.log.Warn("shell 会话被拒：这台电脑在本机关掉了终端",
 			zap.String("machine", p.cfg.MachineID))
 		p.emitSessionErrorForRequest(cmd.RequestID, "", "shell_disabled",
-			"该机未开放 shell 终端（需在该机配置 KITE_DAEMON_ALLOW_SHELL=1 显式开启）", "")
-		return "", fmt.Errorf("daemon: 本机未开放 shell 终端")
+			"这台电脑在本机关掉了终端", "")
+		return "", fmt.Errorf("shell_disabled")
 	}
 
 	workspace := cmd.Workspace

@@ -42,14 +42,19 @@ func TestSessionStartDeniedEchoesRequestID(t *testing.T) {
 	}{
 		{code: "op_password_required", password: true},
 		{code: "machine_offline"},
-		{code: "shell_not_granted", online: true},
+		{code: "shell_owner_only", online: true},
+		{code: "shell_disabled", online: true},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
 			app := newTestApp()
 			app.opPassword.required = tc.password
 			const machine = "shell-device"
-			if tc.online {
-				seedOwnedMachineScoped(app, "alice", machine, MachineScope{Agents: []string{"claude"}})
+			var dc *wsConn
+			if tc.code == "shell_owner_only" {
+				dc = seedSharedMachine(app, "owner", "alice", machine, MachineScope{}, MachineScope{})
+			} else if tc.online {
+				dc = seedOwnedMachineScoped(app, "alice", machine, MachineScope{Agents: []string{"claude"}})
+				app.registry.SetShellEnabled(machine, new(bool), true)
 			} else {
 				app.authn.Issue(machine, MachineScope{})
 				app.authn.BindOwner(machine, "alice")
@@ -67,6 +72,13 @@ func TestSessionStartDeniedEchoesRequestID(t *testing.T) {
 				}
 			default:
 				t.Fatal("missing correlated startup error")
+			}
+			if dc != nil {
+				for _, frame := range collectDaemonFrames(dc) {
+					if frame.Type == wire.TypeSessionStart {
+						t.Fatal("denied terminal start was forwarded")
+					}
+				}
 			}
 		})
 	}

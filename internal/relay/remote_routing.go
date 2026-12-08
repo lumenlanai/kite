@@ -201,7 +201,21 @@ func (a *App) remoteTargetWithinEffectiveScope(actor, target, agent, requestedPa
 		if resolvedAgent == "" {
 			resolvedAgent = strings.TrimSpace(scope.DefaultAgent)
 		}
-		if (resolvedAgent == "" && len(scope.Agents) > 0) ||
+		if resolvedAgent == wire.SessionKindShell {
+			owner, err := a.ownsMachineStrictChecked(actor, target)
+			if err != nil {
+				return resolvedAgent, policy, false, err
+			}
+			if !owner || isDevEscapeActor(actor) {
+				return resolvedAgent, policy, false, remoteShellDenial("shell_owner_only")
+			}
+			if m, ok := a.registry.Get(target); ok && m.ShellEnabled != nil && !*m.ShellEnabled {
+				return resolvedAgent, policy, false, remoteShellDenial("shell_disabled")
+			}
+			if !scope.AgentShellAllowed() {
+				return resolvedAgent, policy, false, remoteShellDenial("agent_shell_not_allowed")
+			}
+		} else if (resolvedAgent == "" && len(scope.Agents) > 0) ||
 			(resolvedAgent != "" && !scope.AllowsAgent(resolvedAgent)) {
 			return resolvedAgent, policy, false, nil
 		}
@@ -231,6 +245,21 @@ func (a *App) remoteTargetWithinEffectiveScope(actor, target, agent, requestedPa
 		return resolvedAgent, policy, false, nil
 	}
 	return resolvedAgent, policy, true, nil
+}
+
+type remoteShellDenial string
+
+func (d remoteShellDenial) Error() string { return string(d) }
+
+func (a *App) replyRemoteShellDenial(w remoteWriteReq, err error) bool {
+	denial, ok := err.(remoteShellDenial)
+	if !ok {
+		return false
+	}
+	a.auditRemote(w.auditKind, w.originMachine, w.claimedActor, w.target, w.action, w.command,
+		wire.RemoteStatusDenied, denial.Error())
+	w.reply(wire.RemoteStatusDenied, denial.Error())
+	return true
 }
 
 // pendingSnapshotOf 补齐展示快照的来源、发起方（[汇流 DC-5b · V2-3]）。只在首次创建事件时被冻结。
@@ -332,6 +361,10 @@ func (a *App) dispatchRemoteWrite(w remoteWriteReq) {
 	if !match {
 		// 跨机越权：拒 + 审计「越权尝试」+ 通知受害 owner + 计数（复用 denyCrossTenant，比照跨租开 shell 最严重级）。
 		a.denyCrossTenant(a.remoteActor(w.originMachine), w.target, "", w.deniedOp)
+		if w.action == wire.RemoteActionExec {
+			w.reply(wire.RemoteStatusDenied, "shell_owner_only")
+			return
+		}
 		w.reply(wire.RemoteStatusDenied, "cross-machine owner mismatch")
 		return
 	}
@@ -355,6 +388,9 @@ func (a *App) dispatchRemoteWrite(w remoteWriteReq) {
 		owner, w.target, w.targetAgent, w.targetPath, w.root, w.agentScoped, w.pathRelative,
 	)
 	if scopeErr != nil {
+		if a.replyRemoteShellDenial(w, scopeErr) {
+			return
+		}
 		a.auditRemote(w.auditKind, w.originMachine, w.claimedActor, w.target, w.action, w.command,
 			wire.RemoteStatusError, "target scope unavailable")
 		w.reply(wire.RemoteStatusError, "target machine scope temporarily unavailable")
@@ -447,6 +483,9 @@ func (a *App) dispatchRemoteWrite(w remoteWriteReq) {
 		owner, w.target, w.targetAgent, w.targetPath, w.root, w.agentScoped, w.pathRelative,
 	)
 	if scopeErr != nil {
+		if a.replyRemoteShellDenial(w, scopeErr) {
+			return
+		}
 		a.auditRemote(w.auditKind, w.originMachine, w.claimedActor, w.target, w.action, w.command,
 			wire.RemoteStatusError, "target scope changed or became unavailable before dispatch")
 		w.reply(wire.RemoteStatusError, "target machine scope temporarily unavailable")
@@ -459,7 +498,7 @@ func (a *App) dispatchRemoteWrite(w remoteWriteReq) {
 		return
 	}
 	if w.action == wire.RemoteActionAgent {
-		if code := a.checkAgentLaunch(owner, w.target, resolvedAgent, true); code != "" {
+		if code := a.checkAgentLaunch(owner, w.target, resolvedAgent, true, true); code != "" {
 			w.reply(wire.RemoteStatusDenied, code)
 			return
 		}

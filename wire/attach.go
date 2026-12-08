@@ -36,7 +36,7 @@ const (
 
 // ── 接入方式 / 目标 / 请求受理结论（跨语言稳定字符串）──
 const (
-	AttachModeTool    = "tool"    // 注入执行工具：无镜像会话，agent 用 run_remote_shell/agent，自有机 grant 自动放行
+	AttachModeTool    = "tool"    // 注入执行工具：无镜像会话，目标机仍需满足工具各自的授权范围
 	AttachModeObserve = "observe" // 接管观察：起镜像 PTY 会话（shell/agent），PiP 只读镜像 + 接手/交还
 
 	AttachKindShell = "shell" // 接管目标 = 裸 shell（分享机禁）

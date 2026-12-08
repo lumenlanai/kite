@@ -865,7 +865,7 @@ func (a *App) reopenSessionAs(ctx context.Context, actor, sid, auditExtra string
 		return "not_found"
 	}
 	if strings.HasPrefix(sess.Agent, "custom:") {
-		if code := a.checkAgentLaunch(actor, sess.MachineID, sess.Agent, false); code == "scope_denied" {
+		if code := a.checkAgentLaunch(actor, sess.MachineID, sess.Agent, false, false); code == "shell_owner_only" || code == "shell_disabled" {
 			return code
 		}
 		a.audit.Log(AuditEntry{Kind: AuditSessionResume, MachineID: sess.MachineID, SessionID: sid, Actor: actor, Result: "denied", Detail: "not-resumable"})

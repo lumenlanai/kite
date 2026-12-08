@@ -1,6 +1,8 @@
 {
   "relay.shell.machine_offline": "The device is offline.",
-  "relay.shell.not_granted": "To open this terminal, the owner must allow shell access in device settings and enable KITE_DAEMON_ALLOW_SHELL on the device.",
+  "relay.shell.owner_only": "Only this computer's owner can open its terminal",
+  "relay.shell.disabled": "Terminal access is turned off on this computer",
+  "relay.shell.agent_not_allowed": "This computer doesn't let agents use its terminal. Ask the user to allow it in the computer's settings",
   "relay.shell.offline_log": "relay: session target device is offline",
   "relay.shell.op_password_required": "Verify the operation password to open a shell.",
   "relay.shell.profile_upgrade": "Update the connector to open a PowerShell terminal.",

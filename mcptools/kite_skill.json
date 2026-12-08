@@ -68,7 +68,7 @@
     {
       "id": "remote",
       "title": "远程执行",
-      "body": "先确认当前 tools/list 的能力、目标机器和对话工作区。跨机文件用 kite_put_remote_file / kite_read_remote_file，不把文件字节内联进 kite_run_remote_shell。远程命令保持前台并匹配执行时限；客户端超时先查原任务与日志，不重复提交。只有明确 op_password_required 才按原命令重试等授权；明确拒绝不能换路径绕过。受限目录、机器、角色和授权错误按真实边界处理。"
+      "body": "先确认当前 tools/list 的能力、目标机器和对话工作区。跨机文件用 kite_put_remote_file / kite_read_remote_file，不把文件字节内联进 kite_run_remote_shell。远程命令保持前台并匹配执行时限；客户端超时先查原任务与日志，不重复提交。只有明确 op_password_required 才按原命令重试等授权；明确拒绝不能换路径绕过。受限目录、机器、角色和授权错误按真实边界处理。\n\n智能体要用某台电脑的终端（kite_run_remote_shell），那台电脑要在机器设置里允许智能体使用终端：用 kite_get_machine_settings 看 `shellAllowed`。为假时，告诉用户在「设备」页的机器设置里打开「允许智能体使用这台电脑的终端」，不要用别的工具绕开；你只能关掉它，不能打开。`shellOnComputer` 为 off 表示那台电脑在本机关掉了终端，网页上改不了。"
     },
     {
       "id": "sessions",

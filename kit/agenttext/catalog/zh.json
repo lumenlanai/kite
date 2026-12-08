@@ -1,6 +1,8 @@
 {
   "relay.shell.machine_offline": "目标机器当前不在线",
-  "relay.shell.not_granted": "该机未开放 shell 终端：机主需在机器设置中授予 shell，且目标机接入程序开启 KITE_DAEMON_ALLOW_SHELL",
+  "relay.shell.owner_only": "终端只有这台电脑的主人能打开",
+  "relay.shell.disabled": "这台电脑在本机关掉了终端",
+  "relay.shell.agent_not_allowed": "这台电脑没有允许智能体使用终端，请用户在机器设置里打开",
   "relay.shell.offline_log": "relay: 起会话目标机器不在线",
   "relay.shell.op_password_required": "开 shell 需验证操作密码",
   "relay.shell.profile_upgrade": "目标机器接入程序版本过旧，升级后才能创建 PowerShell 终端",

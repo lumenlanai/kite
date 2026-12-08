@@ -322,7 +322,7 @@ func (a *App) startUserSessionWithOptions(owner, machineID, agent, workspace, ef
 // （wire.ConvClass*：行动续接 / 分路开工 / 任务交接），空 = 用户自己写的。类别随 session.start 交给 daemon，
 // 对话页据此把那条输入画成「云鸢送的话」，不靠正文开头猜。
 func (a *App) startUserSessionClassed(owner, machineID, agent, workspace, effort, model, prompt, key, source, auditExtra, promptClass string, initialOptions ...initialStartOptions) (string, string, error) {
-	if code := a.checkAgentLaunch(owner, machineID, agent, promptClass == wire.ConvClassDispatch); code != "" {
+	if code := a.checkAgentLaunch(owner, machineID, agent, promptClass == wire.ConvClassDispatch, false); code != "" {
 		return "", code, nil
 	}
 	if !a.hub.DaemonOnline(machineID) {
