@@ -519,8 +519,12 @@ func (r *agentVendorRuntime) client() (runtimedl.Client, error) {
 	if r.download != nil {
 		return r.download, nil
 	}
+	source, err := r.lock.SourceURL(daemonUpdateChannel().RuntimeMirror)
+	if err != nil {
+		return nil, dshFail(err.Error(), err)
+	}
 	dl, err := r.newDownload(runtimedl.Options{
-		Source:          r.lock.Source,
+		Source:          source,
 		DownloadDir:     filepath.Join(r.root, ".dl"),
 		AttemptStateDir: r.root,
 		Now:             r.now,

@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "name": "oss",
+  "region": "private",
+  "artifactForbid": [],
+  "daemon": {
+    "releaseBase": "https://github.com/lumenlanai/kite/releases",
+    "releasePublicKey": "siATQa/BWw2SquOfe1IOUPP9KfiLIQxUQnaIkK5/4Ec=",
+    "runtimeMirrorBase": "https://oss-static.lumenlan.com/kite-dl/runtimes/",
+    "keytailApiBase": "https://keytail.lumenlan.com",
+    "trustedMcpHostSuffixes": [
+      ".lumenlan.com"
+    ]
+  },
+  "relay": {},
+  "web": {
+    "siteUrl": "https://kite.lumenlan.com",
+    "accountBaseUrl": "https://account.lumenlan.com",
+    "ecosystemMcpUrl": "https://mcp.lumenlan.com/mcp",
+    "ecosystemMcpGuideUrl": "https://www.lumenlan.com/mcp",
+    "ecoUrls": {
+      "robin": "https://robinapp.lumenlan.com",
+      "deerlight": "https://deerlightapp.lumenlan.com",
+      "beemail": "https://beemailapp.lumenlan.com",
+      "flicker": "https://flickerapp.lumenlan.com",
+      "keytail": "https://keytailapp.lumenlan.com"
+    },
+    "selectModelBase": "https://oss-static.lumenlan.com/kite-dl/models/mobile-sam/r1",
+    "zhaoyeDownloadUrl": "https://www.lumenlan.com/app/download",
+    "zhaoyeIosUrl": "https://apps.apple.com/cn/app/id6789828193",
+    "zhaoyeApkUrl": "https://download.lumenlan.com/lumenlan-app/android/latest/lumenlan-app-latest.apk",
+    "contactEmail": "contact@lumenlan.com",
+    "fallbackLocale": "zh",
+    "docLinks": {
+      "connect": {
+        "zh": "https://www.lumenlan.com/docs/kite/connect/",
+        "en": "https://www.lumenlan.com/en/docs/kite/connect/"
+      }
+    }
+  }
+}

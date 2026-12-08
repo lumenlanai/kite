@@ -241,7 +241,11 @@ func (r *dshRuntime) client() (runtimedl.Client, error) {
 	if r.download != nil {
 		return r.download, nil
 	}
-	dl, err := r.newDownload(runtimedl.Options{Source: r.manager.lock.Source, DownloadDir: filepath.Join(r.rt, ".dl"), AttemptStateDir: r.rt, Now: r.now, OnProgress: func(p runtimedl.Progress) {
+	source, err := r.manager.lock.SourceURL(daemonUpdateChannel().RuntimeMirror)
+	if err != nil {
+		return nil, dshFail(err.Error(), err)
+	}
+	dl, err := r.newDownload(runtimedl.Options{Source: source, DownloadDir: filepath.Join(r.rt, ".dl"), AttemptStateDir: r.rt, Now: r.now, OnProgress: func(p runtimedl.Progress) {
 		r.manager.mu.Lock()
 		r.snapshot.Progress = &wire.AgentInstallProgress{DoneBytes: r.progressBase + max(0, p.Received-r.progressOffset), TotalBytes: r.progressTotal}
 		r.manager.mu.Unlock()

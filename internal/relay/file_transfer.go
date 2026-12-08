@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"go.uber.org/zap"
@@ -25,9 +26,12 @@ type teamFileAudience = ext.TeamFileAudience
 // maxFileXferBytes 单文件中转上限：与 daemon、网页同读 wire.MaxAttachmentBytes 这一处（50MB）。
 const maxFileXferBytes = wire.MaxAttachmentBytes
 
-// fileXferMode 仅允许真实 OSS 后端，缺失或签名失败均不可回退。
+var presignedArchiveBackends = [...]string{"oss", "s3"}
+
+// fileXferMode 仅允许支持预签名的后端，缺失或签名失败均不可回退。
 func (a *App) fileXferMode() string {
-	if a.archiveStore != nil && (a.archiveStore.Backend() == "oss" || (a.hasTeamPolicy() && a.teamPolicy().TeamFileXferAvailable())) {
+	if a.archiveStore != nil && (slices.Contains(presignedArchiveBackends[:], a.archiveStore.Backend()) ||
+		(a.hasTeamPolicy() && a.teamPolicy().TeamFileXferAvailable())) {
 		return wire.FileModePresigned
 	}
 	return ""

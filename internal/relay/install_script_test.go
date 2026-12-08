@@ -3,15 +3,71 @@ package relay
 import (
 	"bytes"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/lumenlanai/kite/ext"
 )
+
+func TestInstallScriptSpeaksDeploymentLocale(t *testing.T) {
+	t.Setenv("KITE_RELAY_DEFAULT_LOCALE", "en")
+	cfg, err := LoadConfig(ext.Edition{Name: "solo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, engine := newEnrollApp()
+	a.cfg.DefaultLocale = cfg.DefaultLocale
+	for _, platform := range []struct{ path, asset string }{
+		{"/install", "install.sh"},
+		{"/install.ps1", "install.ps1"},
+	} {
+		for _, tc := range []struct {
+			query, domain string
+			chinese       bool
+		}{
+			{"", "www.codebuddy.ai", false},
+			{"?lang=en", "www.codebuddy.ai", false},
+			{"?lang=zh", "www.codebuddy.cn", true},
+			{"?lang=fr", "www.codebuddy.ai", false},
+		} {
+			req := httptest.NewRequest(http.MethodGet, platform.path+tc.query, nil)
+			resp := httptest.NewRecorder()
+			engine.ServeHTTP(resp, req)
+			body := resp.Body.String()
+			if resp.Code != http.StatusOK || strings.ContainsFunc(body, func(r rune) bool { return unicode.Is(unicode.Han, r) }) != tc.chinese ||
+				!strings.Contains(body, "https://"+tc.domain+"/cli/"+platform.asset) {
+				t.Fatalf("%s%s failed locale contract (HTTP %d)", platform.path, tc.query, resp.Code)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		locale  string
+		notices []string
+	}{
+		{"en", []string{"Your membership expired", "needs a valid license", "has reached its computer limit"}},
+		{"zh", []string{"会员已到期", "还没有有效授权", "账号电脑名额已满"}},
+	} {
+		a.cfg.DefaultLocale = tc.locale
+		for _, windows := range []bool{false, true} {
+			var script bytes.Buffer
+			if err := a.Containers().WriteInstallScript(&script, ext.InstallParams{EnrollCode: strings.Repeat("A", 43)}, windows); err != nil {
+				t.Fatal(err)
+			}
+			for _, notice := range tc.notices {
+				if !strings.Contains(script.String(), notice) {
+					t.Errorf("enrollment script (Windows=%t, locale=%s) does not render %q", windows, tc.locale, notice)
+				}
+			}
+		}
+	}
+}
 
 func TestInstallScriptStopsBeforeSwitchingSite(t *testing.T) {
 	if runtime.GOOS != "linux" {

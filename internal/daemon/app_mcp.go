@@ -31,8 +31,9 @@ func validateAppMCPAccess(access *wire.AppMCPAccess, env map[string]string, inva
 	if access == nil {
 		return nil, nil
 	}
+	trustedSuffixes := Deployment().TrustedMCPHostSuffixes
 	if access.Hub != nil {
-		endpoint, err := daemonext.ValidateAppMCPEndpoint(access.Hub.Endpoint)
+		endpoint, err := daemonext.ValidateAppMCPEndpoint(access.Hub.Endpoint, trustedSuffixes)
 		if err != nil || env["LUMENLAN_MCP_TOKEN"] == "" || access.Hub.ConnectionID == "" {
 			return nil, []string{invalid}
 		}
@@ -71,7 +72,7 @@ func validateAppMCPAccess(access *wire.AppMCPAccess, env map[string]string, inva
 			skipped = append(skipped, label+"：与另一项连接抢同一环境变量")
 			continue
 		}
-		endpoint, err := daemonext.ValidateAppMCPEndpoint(server.Endpoint)
+		endpoint, err := daemonext.ValidateAppMCPEndpoint(server.Endpoint, trustedSuffixes)
 		if err != nil {
 			skipped = append(skipped, label+"：服务地址不可信")
 			continue

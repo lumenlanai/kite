@@ -3,7 +3,7 @@
   "version": "0.2.1-rc.2",
   "minVersion": "0.2.1-rc.2",
   "integrity": "sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-  "source": "https://oss-static.lumenlan.com/kite-dl/runtimes/",
+  "source": "mirror:",
   "node": {
     "version": "24.11.1",
     "platforms": {

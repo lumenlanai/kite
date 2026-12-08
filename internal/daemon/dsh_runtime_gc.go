@@ -192,7 +192,7 @@ func (r *dshRuntime) gc(ctx context.Context) error {
 			}
 		}
 	}
-	(r.store()).gc()
+	(runtimeStore{root: r.storeRoot()}).gc()
 	return nil
 }
 func (r *dshRuntime) scheduleGC(ctx context.Context) {

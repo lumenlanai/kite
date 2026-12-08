@@ -3,6 +3,7 @@ package agents
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -11,6 +12,22 @@ import (
 
 	"golang.org/x/mod/semver"
 )
+
+const mirrorSourcePrefix = "mirror:"
+
+var ErrRuntimeMirrorUnconfigured = errors.New("runtime_mirror_unconfigured")
+
+// SourceURL resolves a catalog source against the deployment's runtime mirror.
+func (l Lock) SourceURL(mirror string) (string, error) {
+	path, mirrored := strings.CutPrefix(l.Source, mirrorSourcePrefix)
+	if !mirrored {
+		return l.Source, nil
+	}
+	if mirror == "" {
+		return "", ErrRuntimeMirrorUnconfigured
+	}
+	return mirror + path, nil
+}
 
 // 安装表（catalog）是「云鸢替用户装哪几家、每家怎么装」的唯一清单。
 //
@@ -293,9 +310,6 @@ func (l Lock) validateArchive() error {
 	if l.MinVersion != "" && semver.Compare("v"+l.MinVersion, "v"+l.Version) > 0 {
 		return fmt.Errorf("agents lock: minVersion exceeds version")
 	}
-	if !validSource(l.Source) {
-		return fmt.Errorf("agents lock: source must be an HTTPS base ending in /")
-	}
 	if l.SourceName() == SourceMirror {
 		if err := validateMirrorSource(l.Source); err != nil {
 			return err
@@ -318,7 +332,7 @@ func (l Lock) validateArchive() error {
 		if _, ok := platformSuffix[platform]; !ok {
 			return fmt.Errorf("agents lock: unsupported platform %q", platform)
 		}
-		if err := validateArtifact(l.Source, a); err != nil {
+		if err := validateArtifact(a); err != nil {
 			return fmt.Errorf("agents lock: %s: %w", platform, err)
 		}
 		// mirror 的 CDN 路径是 <vendor>/<version>/<文件名>，与官方发布物同名、平铺一层。
@@ -365,6 +379,9 @@ func (l Lock) validateDSH() error {
 	}
 	if err := validateMirrorSource(l.Source); err != nil {
 		return err
+	}
+	if l.Source != mirrorSourcePrefix {
+		return fmt.Errorf("agents lock: DSH source must use the mirror root")
 	}
 	if len(l.Patches) > 1 {
 		return fmt.Errorf("agents lock: duplicate patch metadata")
@@ -469,7 +486,7 @@ func (l Lock) validateNPMTree() error {
 }
 
 // validateArtifact 校验一件下载物：相对路径干净、摘要与大小是真的。
-func validateArtifact(source string, a Artifact) error {
+func validateArtifact(a Artifact) error {
 	if !cleanRelPath(a.File) {
 		return fmt.Errorf("invalid artifact file %q", a.File)
 	}
@@ -478,9 +495,6 @@ func validateArtifact(source string, a Artifact) error {
 	}
 	if a.Size <= 0 {
 		return fmt.Errorf("invalid size for %q", a.File)
-	}
-	if !validSource(source) {
-		return fmt.Errorf("invalid source")
 	}
 	return nil
 }
@@ -503,7 +517,7 @@ func cleanRelPath(p string) bool {
 	return true
 }
 
-// validSource 是两种 source 的共同形状：HTTPS、无账号、无 query / fragment、以 / 结尾。
+// validSource checks HTTPS upstream bases.
 func validSource(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
@@ -513,18 +527,13 @@ func validSource(raw string) bool {
 }
 
 func validateMirrorSource(raw string) error {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return fmt.Errorf("agents lock: invalid source")
-	}
-	if !validSource(raw) || u.Host != "oss-static.lumenlan.com" || !strings.HasPrefix(u.Path, "/kite-dl/runtimes/") || !strings.HasPrefix(raw, mirrorBase) {
-		return fmt.Errorf("agents lock: mirror source must be on oss-static.lumenlan.com/kite-dl/runtimes/")
+	path, ok := strings.CutPrefix(raw, mirrorSourcePrefix)
+	if !ok || (path != "" && (!strings.HasSuffix(path, "/") ||
+		!cleanRelPath(strings.TrimSuffix(path, "/")) || strings.ContainsAny(path, "?#%"))) {
+		return fmt.Errorf("agents lock: source must use mirror: with a relative directory")
 	}
 	return nil
 }
-
-// mirrorBase 是云鸢 CDN 上运行时与 mirror 家归档的根；每家每版一个不可变目录 <vendor>/<version>/。
-const mirrorBase = "https://oss-static.lumenlan.com/kite-dl/runtimes/"
 
 // officialReleaseRepos 是 mirror 家官方 GitHub Release 所在的仓库（许可证核实时的同一份事实，
 // 见 catalog.json 的 licenseBasis）。origin 只许指向这里，CI 才不会把别处的字节搬上云鸢 CDN。
@@ -568,17 +577,17 @@ func validateMirrorVendor(vendor string, l Lock) error {
 	if !strings.HasPrefix(l.Origin, "https://github.com/"+repo+"/releases/download/") {
 		return fmt.Errorf("agents catalog: %s 的 origin 不在官方仓库 %s 的 Release 下", vendor, repo)
 	}
-	if l.Source != mirrorBase+vendor+"/"+l.Version+"/" {
-		return fmt.Errorf("agents catalog: %s 的 source 应为 %s%s/%s/", vendor, mirrorBase, vendor, l.Version)
+	if l.Source != mirrorSourcePrefix+vendor+"/"+l.Version+"/" {
+		return fmt.Errorf("agents catalog: %s 的 source 应为 %s%s/%s/", vendor, mirrorSourcePrefix, vendor, l.Version)
 	}
 	return nil
 }
 
 func validateUpstreamSource(raw string, hosts []string) error {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return fmt.Errorf("agents lock: invalid source")
+	if !validSource(raw) {
+		return fmt.Errorf("agents lock: upstream source must be an HTTPS base ending in /")
 	}
+	u, _ := url.Parse(raw)
 	if len(hosts) == 0 {
 		return fmt.Errorf("agents lock: upstream source requires hosts")
 	}

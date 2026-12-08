@@ -116,6 +116,7 @@ func runtimeFixture(t *testing.T) (*dshRuntime, *runtimeTestDownload) {
 
 func runtimeFixtureWithNode(t *testing.T, node []byte) (*dshRuntime, *runtimeTestDownload) {
 	t.Helper()
+	applyFixtureDeployment(t)
 	base := t.TempDir()
 	input := filepath.Join(base, "input")
 	if err := os.MkdirAll(input, 0700); err != nil {
@@ -510,7 +511,8 @@ func TestRuntimeStoreUpgradeReusesUnchanged(t *testing.T) {
 	}
 	r.manager.lock.Bundle.Revision++
 	delete(dl.files, idx.Objects[0].SHA256)
-	store := r.store()
+	store, err := r.store()
+	check(err)
 	record, _ := store.objectPath(idx.Objects[0].SHA256)
 	check(os.Remove(record))
 	full := filepath.Join(t.TempDir(), "bundle")

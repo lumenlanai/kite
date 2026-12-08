@@ -217,6 +217,7 @@ func TestContainerWorkspaceArchive(t *testing.T) {
 }
 
 func TestContainerSnapshotRestoresOnlyDSHSessionState(t *testing.T) {
+	applyFixtureDeployment(t)
 	t.Run("retry keeps new hub", func(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("fake DSH is a POSIX script")

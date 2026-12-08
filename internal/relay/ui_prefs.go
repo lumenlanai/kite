@@ -323,12 +323,14 @@ func (a *App) sessionLocaleResolver(owner string) string {
 }
 
 // accountAgentLocale 是账号当前的语言。一次性无人值守调用在发出时取一次。
-// 读不到按 zh：兜底是中文，不是「不知道怎么出话」。
-// 团队版账号没设语言时按部署的默认语言（KITE_RELAY_TEAM_LOCALE）出。
+// 账号没设语言时用部署的默认语言。
 func (a *App) accountAgentLocale(owner string) agenttext.Locale {
 	locale := a.sessionLocaleResolver(owner)
 	if locale == "" && a.hasTeamPolicy() && a.cfg.deployment != nil {
 		return teamDeploymentLocale(a.cfg.deployment.DefaultLocale())
+	}
+	if locale == "" {
+		return teamDeploymentLocale(a.cfg.DefaultLocale)
 	}
 	return agenttext.Normalize(locale)
 }
@@ -344,15 +346,15 @@ func teamDeploymentLocale(tag string) agenttext.Locale {
 }
 
 // agentLocaleOf 是送进某个对话的文字该用的语言：那个对话开始时记下的值。
-// 对话不存在 / 旧对话 / 未知值一律按 zh。
+// 对话未保存语言时使用部署的默认语言。
 func (a *App) agentLocaleOf(sessionID string) agenttext.Locale {
 	if sessionID == "" {
-		return agenttext.ZH
+		return teamDeploymentLocale(a.cfg.DefaultLocale)
 	}
-	if s, ok := a.sessions.Get(sessionID); ok {
+	if s, ok := a.sessions.Get(sessionID); ok && validLocale(s.AgentLocale) {
 		return agenttext.Normalize(s.AgentLocale)
 	}
-	return agenttext.ZH
+	return teamDeploymentLocale(a.cfg.DefaultLocale)
 }
 
 // ── 网页（用户本人）──────────────────────────────────────────────────────────

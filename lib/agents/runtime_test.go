@@ -9,7 +9,7 @@ import (
 )
 
 func runtimeFixture() Lock {
-	l := Lock{Package: "@deepseek-ai/dsh", Version: "0.2.1-rc.2", MinVersion: "0.2.1-rc.2", Integrity: "sha512-" + strings.Repeat("A", 86) + "==", Source: "https://oss-static.lumenlan.com/kite-dl/runtimes/", Gates: map[string]Gate{}}
+	l := Lock{Package: "@deepseek-ai/dsh", Version: "0.2.1-rc.2", MinVersion: "0.2.1-rc.2", Integrity: "sha512-" + strings.Repeat("A", 86) + "==", Source: "mirror:", Gates: map[string]Gate{}}
 	l.Node = NodeLock{Version: "24.22.2", Platforms: map[string]Artifact{"linux-x64": {File: "node-v24.22.2-linux-x64.tar.gz", SHA256: strings.Repeat("a", 64), Size: 123}}}
 	l.Bundle = BundleLock{Revision: 1, Platforms: map[string]BundleArtifact{"linux-x64": {Artifact: Artifact{File: "dsh-0.2.1-rc.2-r1-linux-x64.tar.gz", SHA256: strings.Repeat("b", 64), Size: 456}, UnpackedSize: 900, Files: 4, MaxRelPath: 70, ManifestSHA256: strings.Repeat("c", 64)}}}
 	return l
@@ -36,7 +36,7 @@ func TestGTLOCK(t *testing.T) {
 		{"SourceHTTP", "source", func(l *Lock) { l.Source = "http://oss-static.lumenlan.com/kite-dl/runtimes/" }},
 		{"SourceHost", "source", func(l *Lock) { l.Source = "https://evil.example/kite-dl/runtimes/" }},
 		{"SourceProxy", "source", func(l *Lock) { l.Source = "https://kite.lumenlan.com/dl/runtimes/" }},
-		{"SourceSlash", "source", func(l *Lock) { l.Source = strings.TrimSuffix(l.Source, "/") }},
+		{"SourceSlash", "source", func(l *Lock) { l.Source = "mirror:node" }},
 		{"SourceUser", "source", func(l *Lock) { l.Source = "https://user@oss-static.lumenlan.com/kite-dl/runtimes/" }},
 		{"SourceQuery", "source", func(l *Lock) { l.Source += "?download=1" }},
 		{"SourceFragment", "source", func(l *Lock) { l.Source += "#part" }},
