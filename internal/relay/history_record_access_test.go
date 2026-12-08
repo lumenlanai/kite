@@ -248,7 +248,7 @@ func TestContinueEntryUsesSessionEndedState(t *testing.T) {
 	if got := a.continueCheck(ctx, "u-entry", "s-entry"); !got.Available {
 		t.Fatalf("ended entry=%+v", got)
 	}
-	if code := a.reopenSessionAs(ctx, "u-entry", "s-entry", ""); code != "" {
+	if code := a.reopenSessionAs(ctx, "u-entry", "s-entry", "", ""); code != "" {
 		t.Fatal(code)
 	}
 	if got := a.continueCheck(ctx, "u-entry", "s-entry"); got.Available || got.Reason != wire.ContinueReasonResuming {

@@ -223,6 +223,11 @@ func (h hostWeb) DaemonSupportsSecretEligible(machine string) bool {
 	return h.a.hub != nil && h.a.hub.DaemonSupportsSecretEligible(machine)
 }
 
+func (h hostWeb) DaemonSupportsSessionResumeMode(machine string) bool {
+	conn, ok := h.a.hub.DaemonConn(machine)
+	return ok && conn.sessionResumeModeCap
+}
+
 func (h hostWeb) SendToDaemon(machine string, frame wire.Frame) bool {
 	return h.a.hub != nil && h.a.hub.SendToDaemon(machine, frame)
 }

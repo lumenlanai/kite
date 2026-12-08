@@ -201,6 +201,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	// 密钥交付（汇流 KY）：daemon 声明了、且本 relay 开着这项能力，才算协商成功并在 hello.ack 里回显。
 	conn.secretDeliveryCap = a.secretDeliveryAvailable && wire.HasCap(hello.Caps, wire.CapSecretDelivery)
 	conn.secretEligibleCap = wire.HasCap(hello.Caps, wire.CapSecretEligible)
+	conn.sessionResumeModeCap = wire.HasCap(hello.Caps, wire.CapSessionResumeModeV1)
 	conn.secretFieldsCap = conn.secretDeliveryCap && wire.HasCap(hello.Caps, wire.CapSecretFields)
 	conn.secretValueFormatCap = conn.secretDeliveryCap && wire.HasCap(hello.Caps, wire.CapSecretValueFormat)
 	// 智能体额度能力：旧 daemon 不声明则 relay 不下发未知帧，直接回

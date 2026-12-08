@@ -85,6 +85,8 @@ type SessionNormRef struct {
 	Version uint64
 }
 
+type PermissionSwitchSecretNameKey struct{}
+
 type SessionReader interface {
 	GetSession(sessionID string) (Session, bool)
 	ListSessions() []Session

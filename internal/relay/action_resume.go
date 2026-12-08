@@ -1226,7 +1226,7 @@ func (a *App) executeActionStart(ctx context.Context, owner string, actor dossie
 		if p.ExpectedMain != "" && p.ExpectedMain != t.MainSessionID {
 			return nil, errors.New("handoff_conflict")
 		}
-		code := a.reopenSessionAs(ctx, owner, t.MainSessionID, "action-continue")
+		code := a.reopenSessionAs(ctx, owner, t.MainSessionID, "action-continue", "")
 		if code != "" && code != "resuming" {
 			return nil, errors.New(code)
 		}

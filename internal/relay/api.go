@@ -827,7 +827,7 @@ func (a *App) reopenSession(c *gin.Context) {
 			return
 		}
 	}
-	switch a.reopenSessionAs(ctx, actor, sid, "") {
+	switch a.reopenSessionAs(ctx, actor, sid, "", "") {
 	case "", "resuming":
 		c.JSON(http.StatusAccepted, gin.H{"resuming": true})
 	case "execution_denied":
@@ -853,7 +853,7 @@ func (a *App) reopenSession(c *gin.Context) {
 
 // reopenSessionAs 以 actor 身份恢复一个已结束会话。返回空串 = 已下发恢复；"resuming" = 已有一次在途
 // （幂等、不二次下发、不重复落审计）；其余为稳定拒绝码。auditExtra 追加在审计明细后。
-func (a *App) reopenSessionAs(ctx context.Context, actor, sid, auditExtra string, checkedGeneration ...uint64) string {
+func (a *App) reopenSessionAs(ctx context.Context, actor, sid, auditExtra string, mode wire.PermissionMode, checkedGeneration ...uint64) string {
 	unlockLifecycle := a.lockSessionLifecycle(sid)
 	defer unlockLifecycle()
 	if !a.sessionAccessibleTo(actor, sid) {
@@ -942,11 +942,14 @@ func (a *App) reopenSessionAs(ctx context.Context, actor, sid, auditExtra string
 	if prepared.PhaseLegacy {
 		resumeRunID = "" // a legacy lifecycle never carries a runId (R1)
 	}
-	resume := wire.SessionResume{SessionID: sid, RunID: resumeRunID, WorkspacePolicy: policy, RequestID: resumeRequestID}
+	resume := wire.SessionResume{SessionID: sid, RunID: resumeRunID, WorkspacePolicy: policy, RequestID: resumeRequestID, PermissionMode: mode}
 	if p, ok := installedOperation[ext.SessionAppProvider](a.plugins); ok {
 		resume.AppMCP, resume.AppEnv, resume.AppMCPUnavailable = p.SessionApps(ctx, actor, sess.Kind)
 	}
 	f, err := wire.NewFrame(wire.TypeSessionResume, resume)
+	if err == nil && auditExtra == "permission_switch" {
+		f, err = a.prepareDSHFrame(ctx, actor, sess.MachineID, f)
+	}
 	if err != nil {
 		_, _, _ = a.sessions.DoneDurable(sid, wire.DSRErrorStartFailed, sess.Resumable)
 		_ = a.publishCurrentPhase(sid)
@@ -969,7 +972,9 @@ func (a *App) reopenSessionAs(ctx context.Context, actor, sid, auditExtra string
 	a.sessions.MarkLifecycleDispatched(sid, prepared.RunID, gen)
 	a.reconcileContinuedTask(ctx, sess)
 	a.broadcastFleet()
-	a.stagedSessionResumed(sid) // 暂存里留着的不自动送，等用户定
+	if auditExtra != "permission_switch" {
+		a.stagedSessionResumed(sid) // 暂存里留着的不自动送，等用户定
+	}
 	a.audit.Log(AuditEntry{Kind: AuditSessionResume, MachineID: sess.MachineID, SessionID: sid, Actor: actor, Result: "ok", Detail: withExtra("requested")})
 	return ""
 }

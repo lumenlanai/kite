@@ -595,7 +595,8 @@ type App struct {
 	// resumeInflight —— session.resume 在途标记（见 resume_inflight.go）：reopenSession
 	// 下发时 begin（重复请求幂等去重）；session.started/session.error 回流即 clear；重连对账分支③凭 active
 	// 把「Ended 但 daemon 报活」的刚复活会话走 Reopen 补投而非误杀 kill。总非 nil（NewAppWithDeps 装配）。
-	resumeInflight *resumeInflightTracker
+	resumeInflight      *resumeInflightTracker
+	permissionSwitching sync.Map
 
 	// ── 通知外发（群机器人 webhook）──
 	// outboundStore —— per-owner 外发渠道配置存储（nil deps → 内存兜底）。总非 nil。
@@ -2938,6 +2939,13 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		a.settleLegacyInitial(ev.SessionID, true)
 		a.sessionQuestions.Delete(ev.SessionID)
 		a.nativeQuestionWaits.Delete(ev.SessionID)
+		if a.isPermissionSwitching(ev.SessionID) {
+			if err := a.convergeEndedSession(ended, ev.Message); err != nil {
+				a.log.Warn("会话换档时保存旧进程结束记录失败", zap.Error(err))
+			}
+			a.broadcastFleet()
+			return
+		}
 		a.stagedSessionEnded(ev.SessionID) // 暂存里留着的标「没送到」，不再接受改动
 		a.handleActionSessionEnded(ended)
 		a.hnRecipientEnded(ended.ID)
@@ -3201,6 +3209,9 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		if f.Decode(&ev) != nil {
 			return
 		}
+		if a.notePermissionSwitchKillFailure(machineID, ev.SessionID, ev.RequestID, ev.Code) {
+			return
+		}
 		// 旧版本 daemon 对「输入没送到」仍会推 session.error：这不是会话级错误，既不写进会话历史也不广播
 		// （新版本 daemon 已改成只回一条不落库的失败回执，由 forwardUnsolicitedTermInputFailure 送给敲键的那一页）。
 		if ev.Code == "input_unavailable" || ev.Code == "input_queue_full" {
@@ -3319,6 +3330,10 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 	case wire.TypeSessionKillResult:
 		var result wire.SessionKillResult
 		if f.Decode(&result) != nil || result.SessionID == "" {
+			return
+		}
+		if result.Status == wire.SessionKillFailed &&
+			a.notePermissionSwitchKillFailure(machineID, result.SessionID, result.RequestID, result.Code) {
 			return
 		}
 		// 对账发出的取消（占位到期后问 daemon 这个派发号的下落）：不论它说有（accepted）还是没有（failed），都围栏占位。

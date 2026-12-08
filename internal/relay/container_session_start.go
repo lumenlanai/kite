@@ -353,7 +353,7 @@ func (e *containerSessionEngine) resumeAfterContainerPower(ctx context.Context, 
 	if peer, ok := e.host.containerPeer(machine, actor); ok && peer.sessionResumeCheckCap {
 		result = e.host.probeResumeAvailability(ctx, actor, sid, peer.admissionGen)
 		if result.Available {
-			if code := e.host.reopenSessionAs(ctx, actor, sid, "container-power", peer.admissionGen); code != "" && code != "resuming" {
+			if code := e.host.reopenSessionAs(ctx, actor, sid, "container-power", "", peer.admissionGen); code != "" && code != "resuming" {
 				e.host.streamToWeb(sid, wire.TypeSessionError, wire.SessionError{SessionID: sid, Code: code})
 			}
 			return nil

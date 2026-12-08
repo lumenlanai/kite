@@ -828,7 +828,7 @@ func (a *App) executeSessionControl(ctx context.Context, owner, method string, p
 			}
 			return nil, true, gateErr
 		}
-		code := a.reopenSessionAs(ctx, owner, s.ID, extra)
+		code := a.reopenSessionAs(ctx, owner, s.ID, extra, "")
 		if code != "" && code != "resuming" {
 			if attempt != 0 {
 				a.resumeTexts.abort(s.ID, attempt)
