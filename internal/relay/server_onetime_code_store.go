@@ -186,6 +186,7 @@ func (s *serverCodeStore) claimServerCode(ctx context.Context, code, kind string
 	var failures int
 	var claimed sql.NullInt64
 	err = tx.QueryRowContext(ctx, `SELECT id,owner,target_id,kind,expires_at_ms,failures,claimed_at_ms FROM server_codes WHERE code_hash=? FOR UPDATE`, serverCodeHash(code)).Scan(&id, &result.Owner, &result.TargetID, &result.Kind, &expires, &failures, &claimed)
+	result.CodeID, result.CodeExpiresAtMS = id, expires
 	if errors.Is(err, sql.ErrNoRows) {
 		return claimedServerCode{}, unknownServerCode(kind)
 	}
@@ -294,8 +295,8 @@ func noteEnrollClaim(ctx context.Context, tx *sql.Tx, code, machineID string) er
 
 func (s *serverCodeStore) progressRow(ctx context.Context, hash string) (enrollProgressRow, error) {
 	var row enrollProgressRow
-	err := s.db.QueryRowContext(ctx, `SELECT owner,kind,target_id,expires_at_ms,claimed_at_ms,ended_reason,machine_id,last_fetch_at_ms
-		FROM server_codes WHERE code_hash=?`, hash).Scan(&row.Owner, &row.Kind, &row.TargetID, &row.ExpiresAtMS, &row.ClaimedAtMS, &row.EndedReason, &row.MachineID, &row.LastFetchAtMS)
+	err := s.db.QueryRowContext(ctx, `SELECT id,owner,kind,target_id,expires_at_ms,claimed_at_ms,ended_reason,machine_id,last_fetch_at_ms
+		FROM server_codes WHERE code_hash=?`, hash).Scan(&row.CodeID, &row.Owner, &row.Kind, &row.TargetID, &row.ExpiresAtMS, &row.ClaimedAtMS, &row.EndedReason, &row.MachineID, &row.LastFetchAtMS)
 	return row, err
 }
 

@@ -59,10 +59,18 @@ func (a *App) postInstallCode(c *gin.Context) {
 	install := ext.InstallCommands(base+"/v1/install/c.sh", base+"/v1/install/c.ps1", issued.Code, false)
 	commands := map[string]string{"linux": install.Unix, "macos": install.Unix, "windows": install.Windows}
 	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusCreated, gin.H{
+	response := gin.H{
 		"code": issued.Code, "command": commands[req.OS], "commands": commands,
 		"expiresAt": issued.ExpiresAtMS, "expiresInSec": (issued.ExpiresAtMS - a.installCodes.store.millis()) / 1000,
-	})
+	}
+	ctx := ext.WithGateBearer(c.Request.Context(), webBearerToken(c))
+	if denial := a.peekGate(ctx, ext.GateMachineEnroll, owner, ""); denial != nil && denial.Reason != "" && denial.Limit != nil {
+		response["quota"] = gin.H{
+			"reason": denial.Reason, "maxMachines": denial.Limit.Max, "currentMachines": denial.Limit.Current,
+			"upgradable": denial.Upgradable,
+		}
+	}
+	c.JSON(http.StatusCreated, response)
 }
 
 // getInstallScriptWithCode validates the header and does not consume the code.

@@ -1413,6 +1413,11 @@ func (p *ProcSupervisor) ResumeSession(cmd wire.SessionResume) error {
 	return p.resumeSessionAt(cmd, time.Now())
 }
 
+func validResumePermissionMode(vendor string, mode wire.PermissionMode) bool {
+	return slices.Contains(wire.PermissionModeVocabulary(vendor), string(mode)) ||
+		slices.Contains(wire.PermissionModeUniversal, string(mode))
+}
+
 func (p *ProcSupervisor) resumeSessionAt(cmd wire.SessionResume, receivedAt time.Time) error {
 	sid := cmd.SessionID
 	// 「查活 + 置 in-flight 占位」在同一把 p.mu 下原子化——旧 check-then-act（查完释放锁
@@ -1451,6 +1456,13 @@ func (p *ProcSupervisor) resumeSessionAt(cmd wire.SessionResume, receivedAt time
 			"该会话的续接记录已不存在（超出可恢复窗口 / 记录已清 / 智能体重装），无法恢复。", "")
 		return fmt.Errorf("daemon: resume 记录缺失或非终结态 %s", sid)
 	}
+	if cmd.PermissionMode != "" {
+		if !validResumePermissionMode(rec.Vendor, cmd.PermissionMode) {
+			p.emitSessionErrorForRequest(cmd.RequestID, sid, "permission_mode_invalid", "", "")
+			return errors.New("permission_mode_invalid")
+		}
+		rec.PermissionMode = cmd.PermissionMode
+	}
 	if !ttySpecFor(rec.Vendor).canResume() {
 		p.emitSessionError(sid, "resume_unsupported",
 			fmt.Sprintf("智能体 %s 暂不支持恢复会话（无原生 resume 原语）。", rec.Agent), "")
@@ -1483,6 +1495,7 @@ func (p *ProcSupervisor) resumeSessionAt(cmd wire.SessionResume, receivedAt time
 	}
 	meta := sessionMeta{
 		lifecycleRunID: cmd.RunID,
+		requestID:      cmd.RequestID,
 		appMCP:         cmd.AppMCP, appEnv: cmd.AppEnv, appMCPLoaded: true, appMCPUnavailable: cmd.AppMCPUnavailable,
 		agent: rec.Agent, vendor: rec.Vendor, workspace: workspace,
 		cols: rec.Cols, rows: rec.Rows, permissionMode: rec.PermissionMode, effort: rec.Effort, model: rec.Model,

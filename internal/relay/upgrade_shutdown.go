@@ -572,7 +572,7 @@ func (a *App) resumeShutdownSession(sessionID, outcome string, at time.Time) {
 			}
 		}
 	}
-	switch code := a.reopenSessionAs(ctx, owner, sessionID, "upgrade-shutdown"); code {
+	switch code := a.reopenSessionAs(ctx, owner, sessionID, "upgrade-shutdown", ""); code {
 	case "", "resuming":
 		a.watchUpgradeActionResume(sessionID, at)
 		if !isACPSession(session) || session.TUI {

@@ -1,10 +1,58 @@
 package relay
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/lumenlanai/kite/wire"
 )
+
+type permissionAuthority uint8
+
+const (
+	authorityGranteeWeb permissionAuthority = iota
+	authorityOwnerWeb
+	authorityAgent
+)
+
+func requestedPermissionMode(scope MachineScope, caps *wire.AgentCaps, agent string, requested wire.PermissionMode, authority permissionAuthority) (wire.PermissionMode, string) {
+	machineDefault := permissionModeFromScope(scope, agent, false)
+	if requested == wire.PermissionModeAttended {
+		return requested, ""
+	}
+	if requested == "" || authority == authorityGranteeWeb {
+		return machineDefault, ""
+	}
+	mode := string(requested)
+	vendor := wire.VendorOf(agent)
+	if (!slices.Contains(wire.PermissionModeVocabulary(vendor), mode) && !slices.Contains(wire.PermissionModeUniversal, mode)) ||
+		caps == nil || !slices.Contains(caps.PermissionModes, mode) {
+		return "", "permission_mode_invalid"
+	}
+	if authority == authorityOwnerWeb || requested == machineDefault {
+		return requested, ""
+	}
+	ref := string(machineDefault)
+	if ref == "" || ref == "default" {
+		ref = wire.PermissionModeDefaultReference(vendor)
+	}
+	if slices.Contains(caps.SecretModes, mode) && wire.PermissionModeNoWider(vendor, mode, ref) {
+		return requested, ""
+	}
+	return "", "permission_mode_not_allowed"
+}
+
+func permissionModeReceivesSecrets(caps *wire.AgentCaps, mode wire.PermissionMode) bool {
+	if mode == "" {
+		mode = "default"
+	}
+	return caps != nil && slices.Contains(caps.SecretModes, string(mode))
+}
+
+func (a *App) putSessionPermissionReceipt(out map[string]any, machine, agent string, mode wire.PermissionMode) {
+	out["permissionMode"] = mode
+	out["canReceiveSecrets"] = permissionModeReceivesSecrets(a.reportedDispatchCaps(machine, agent), mode)
+}
 
 // permissionModeFromScope is the single relay-side projection from the authoritative machine scope
 // to session.start. Web terminals, action leads and action workers must not each encode their own

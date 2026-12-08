@@ -167,6 +167,10 @@ func (a *App) decisionViewOf(d AgentDecision) decisionView {
 			v.Kind = decisionKindOpsSwitch
 			v.OpsSwitch = json.RawMessage(d.Context)
 			v.Context = ""
+		case strings.HasPrefix(d.ID, "qf_"):
+			v.Kind = "machine_quota"
+			v.MachineQuota = json.RawMessage(d.Context)
+			v.Context = ""
 		case strings.HasPrefix(d.ID, "sv_"):
 			v.Kind = decisionKindServerAccess
 			v.ServerAccess = json.RawMessage(d.Context)

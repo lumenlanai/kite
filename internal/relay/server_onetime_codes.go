@@ -85,6 +85,7 @@ type relayDeviceCodes struct {
 	*codeGate
 	*serverCodeStore
 	online func(string) bool
+	quota  func(string) (ext.EnrollQuotaNote, bool)
 }
 
 type enrollProgressLookup struct {
@@ -121,7 +122,7 @@ func (d relayDeviceCodes) Progress(ctx context.Context, owner, code string) (ext
 	if row.Owner != owner || row.Kind != "enroll" || row.TargetID != "pc:"+owner {
 		return ext.EnrollProgress{}, ext.ErrEnrollProgressNotFound
 	}
-	return deriveEnrollProgress(row, d.millis(), d.online), nil
+	return deriveEnrollProgress(row, d.millis(), d.online, d.quota), nil
 }
 
 func (d relayDeviceCodes) cachedProgressRow(ctx context.Context, hash string) (enrollProgressRow, error) {
@@ -166,7 +167,7 @@ func (a *App) DeviceCodes() ext.DeviceCodes {
 	if a.installCodes == nil || a.installCodes.store == nil {
 		return nil
 	}
-	return relayDeviceCodes{a.installCodes, a.installCodes.store, a.Machines().Online}
+	return relayDeviceCodes{a.installCodes, a.installCodes.store, a.Machines().Online, a.enrollQuotaNote}
 }
 
 func (g *codeGate) Allowed(ip string) bool { return g.limiter.allowed(ip) }

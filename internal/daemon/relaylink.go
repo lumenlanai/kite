@@ -1687,6 +1687,10 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 				if errors.Is(err, errKillSessionNotFound) {
 					result.Code = wire.SessionKillCodeNotFound
 				}
+				if errors.Is(err, errKillPermissionMode) {
+					result.Code = "permission_mode_unavailable"
+					l.sup.emitSessionErrorForRequest(cmd.RequestID, cmd.SessionID, result.Code, "", "")
+				}
 				result.Message = err.Error()
 			}
 			if rf, err := wire.NewFrame(wire.TypeSessionKillResult, result); err == nil {
@@ -3421,6 +3425,7 @@ func (l *RelayLink) caps() []string {
 		// 密钥交付：本版会话启动帧里的 SecretEligible 是 daemon 按核对记录逐会话判出来的，
 		// relay 可以信它代替厂商白名单 + TUI。旧 daemon 不声明，relay 沿用旧规则。
 		wire.CapSecretEligible,
+		wire.CapSessionResumeModeV1,
 	}
 	if l.customAgents.path != "" && l.cfg.AllowShell {
 		caps = append(caps, wire.CapCustomAgentsV1)

@@ -19,12 +19,21 @@ func (openGates) Concurrency(context.Context, string, string) (int, string, *ext
 }
 
 func (a *App) allowHTTP(c *gin.Context, op, actor, machine string) bool {
+	_, allowed := a.allowHTTPDenial(c, op, actor, machine)
+	return allowed
+}
+
+func (a *App) peekGate(ctx context.Context, op, actor, machine string) *ext.Denial {
+	return a.gateProvider().Check(ctx, op, actor, machine, "")
+}
+
+func (a *App) allowHTTPDenial(c *gin.Context, op, actor, machine string) (*ext.Denial, bool) {
 	ctx := ext.WithGateBearer(c.Request.Context(), webBearerToken(c))
-	if d := a.gateProvider().Check(ctx, op, actor, machine, ""); d != nil {
+	if d := a.peekGate(ctx, op, actor, machine); d != nil {
 		c.JSON(d.HTTPStatus, d.Body)
-		return false
+		return d, false
 	}
-	return true
+	return nil, true
 }
 func (a *App) evaluateGate(op, actor, machine string) (bool, string, string) {
 	if d := a.gateProvider().Check(context.Background(), op, actor, machine, ""); d != nil {

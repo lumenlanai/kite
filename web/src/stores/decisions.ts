@@ -17,6 +17,8 @@ import { accountOptions, decisionsHook } from '@lumenlanai/kite-web/hooks'
 import { isOpPwCancelled } from '../api/opPassword'
 import { answerMachineIdentityDecision, machineIdentityErrorText, MachineIdentityError } from '../api/machineIdentity'
 import { AgentKeyError, fetchKeySupport, stopAgentKey } from '../api/agentKey'
+import { useFleetStore } from './fleet'
+import { secretModeAgentName, secretModeFailText, secretModeLabel } from '../util/limitDecision'
 
 // 等你决定：智能体问你的、还没答的事。relay 持久保存，网页只是它的一面镜子：
 //   - 连上 / 每次重连 → GET /v1/decisions?status=pending 整个纠偏；
@@ -540,7 +542,9 @@ export const useDecisionsStore = defineStore('decisions', () => {
     const d = items.value.find((x) => x.id === id)
     if (!d || d.status !== 'pending' || !text || inflight.value[id]) return false
     // 加大卡同理：答完在原位说「已加大 / 你选了先清理」，点「知道了」才收起。
-    const keepInPlace = d.kind === 'criteria_change' || d.kind === 'dossier_expand'
+    // 换档卡也不先拿掉：切换要等对话续接完，期间卡原位显示「正在切换…」，成功才离开、失败留着。
+    const isSecretMode = d.kind === 'secret_mode'
+    const keepInPlace = d.kind === 'criteria_change' || d.kind === 'dossier_expand' || isSecretMode
     inflight.value = { ...inflight.value, [id]: 'answer' }
     // 申请卡不先拿掉：答完在原位翻成结局（已生效 / 没同意 / 条件已变）；其余提问照旧乐观拿掉。
     if (!keepInPlace) remove(id)
@@ -550,7 +554,11 @@ export const useDecisionsStore = defineStore('decisions', () => {
       closed.add(id)
       noteActionAskSettled(d)
       if (res && approvalFailed(res) && !ackedFailures.has(id)) put(res)
-      if (keepInPlace) {
+      if (isSecretMode) {
+        remove(id)
+        const card = d.secretMode
+        if (card) toastSuccess(t('sm.switched', { mode: secretModeLabel(secretModeAgentName(card, useFleetStore().machines), text.slice('secret_mode.switch:'.length)) }))
+      } else if (keepInPlace) {
         if (res && res.status !== 'pending') put(res)
         else remove(id)
       }
@@ -564,6 +572,13 @@ export const useDecisionsStore = defineStore('decisions', () => {
           remove(id)
           void load()
         }
+        return false
+      }
+      if (isSecretMode && e instanceof DecisionApiError && e.code !== 'decision_not_pending') {
+        // 换档没成：卡还在原位（服务端会把失败原因写进卡里随帧到达），浮层按失败原因说一句。
+        toastError(secretModeFailText(e.code, d.secretMode ? secretModeAgentName(d.secretMode, useFleetStore().machines) : ''))
+        // 答复在路上时到的「失败原因」帧会被挡掉，这里补拉一次，卡上带最新的原因。
+        void load()
         return false
       }
       if (e instanceof DecisionApiError && e.code === 'decision_not_pending') {

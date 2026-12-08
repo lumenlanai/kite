@@ -76,6 +76,7 @@ const (
 	DecisionPending                                = "pending"
 	DecisionRouteAgentKey                          = "agent_key"
 	DecisionRouteContainer                         = "container"
+	DecisionRoutePlugin                            = "plugin"
 	DecisionWithdrawn                              = "withdrawn"
 	DefaultMailFetchStaleAfter                     = 30 * time.Minute
 	DelegationAttachLinked                         = "attach-linked"

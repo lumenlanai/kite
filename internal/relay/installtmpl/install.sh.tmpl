@@ -31,6 +31,7 @@ LAUNCHER_NAME="kite-launcher"
 
 log() { printf '\033[36m▸\033[0m %s\n' "$1" >&2; }
 die() { printf '\033[31m✗\033[0m %s：%s\n' "$phase" "$1" >&2; exit 1; }
+die_quota() { printf '\033[31m✗\033[0m %s：%s\n' "$phase" "$1" >&2; exit 3; }
 phase='检查这台电脑'
 
 reset_requested=0
@@ -336,6 +337,17 @@ if [ -n "$code_file" ]; then
         ;;
       *'"enrollProblem":"code_rejected"'*)
         die "这条接入命令已失效（超过 15 分钟、已经用过，或网页上已生成了新的命令）。请回到网页「添加电脑」重新生成命令，再在这台电脑上执行。"
+        ;;
+      *'"enrollProblem":"subscription_expired"'*)
+        die_quota "已装好，但会员已到期，新电脑接不进来。去会员页续费后，在设备页取新安装命令。"
+        ;;
+      *'"enrollProblem":"machine_quota_exceeded"'*)
+        max="$(printf '%s\n' "$s" | sed -n 's/.*"max":[[:space:]]*\([0-9][0-9]*\).*/\1/p')"
+        current="$(printf '%s\n' "$s" | sed -n 's/.*"current":[[:space:]]*\([0-9][0-9]*\).*/\1/p')"
+        [ "$max" != 0 ] || die_quota "已装好，但这台云鸢服务器还没有有效授权。请管理员导入有效授权。"
+        detail=''
+        if [ -n "$max" ] && [ -n "$current" ]; then detail="（已接入 ${current} / ${max} 台）"; fi
+        die_quota "已装好，但账号电脑名额已满${detail}。去设备页移除不用的电脑或升级套餐。名额空出后这台会在约 1 分钟内自动接入。接入码 15 分钟后过期，过期就在设备页取新安装命令重跑。不要卸载。"
         ;;
     esac
     i=$((i + 1))

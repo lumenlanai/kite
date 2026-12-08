@@ -3,6 +3,8 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -253,6 +255,14 @@ func TestReliableRegistrationKeepsStartOutcomePendingUntilReady(t *testing.T) {
 }
 
 func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T) {
+	for _, name := range []string{sessiontools.Start, sessiontools.DispatchLane} {
+		tools := append(sessiontools.Tools(true), sessiontools.DossierTools()...)
+		for _, tool := range tools {
+			if tool.Name == name && tool.InputSchema["properties"].(map[string]any)["permissionMode"] == nil {
+				t.Fatalf("%s does not advertise permissionMode", name)
+			}
+		}
+	}
 	for _, origin := range []string{wire.RuntimeOriginExplicit, wire.RuntimeOriginTier, wire.RuntimeOriginAgentDefault, "confirmed_tier"} {
 		t.Run(origin, func(t *testing.T) {
 			confirmed := origin == "confirmed_tier"
@@ -262,7 +272,7 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 			a := newTestApp()
 			dc := seedOwnedMachine(a, "userA", "m-model", "")
 			dc.ttyModelCap, dc.ttyEffortCap = true, true
-			a.registry.Connect("m-model", "fixture", "~/work", []AgentInfo{{Name: "claude", Vendor: "claude-code", Installed: true, State: AgentIdle, Models: []string{"claude-sonnet-5-5", "claude-opus-5-5"}, Efforts: []string{"medium", "high"}}}, MachineScope{})
+			a.registry.Connect("m-model", "fixture", "~/work", []AgentInfo{{Name: "claude", Vendor: "claude-code", Installed: true, State: AgentIdle, Models: []string{"claude-sonnet-5-5", "claude-opus-5-5"}, Efforts: []string{"medium", "high"}, Caps: &wire.AgentCaps{PermissionModes: []string{"auto", "acceptEdits"}, SecretModes: []string{"auto", "acceptEdits"}}}}, MachineScope{})
 			policy, err := a.dispatchPolicies.put(context.Background(), "userA", 0, dispatchPolicy{Tiers: []dispatchTier{{Key: "design", Agent: "claude", Model: "claude-sonnet-5-5", Effort: "high"}}}, "fixture")
 			if err != nil {
 				t.Fatal(err)
@@ -295,7 +305,7 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 				}
 			}()
 			defer func() { cancel(); <-worker }()
-			args := sessionToolArgs{MachineID: "m-model", Workspace: "~/work", Agent: "claude", Key: "full-start-" + origin}
+			args := sessionToolArgs{MachineID: "m-model", Workspace: "~/work", Agent: "claude", Key: "full-start-" + origin, PermissionMode: "acceptEdits"}
 			if origin == wire.RuntimeOriginTier {
 				args.Tier = "design"
 			} else if origin == wire.RuntimeOriginExplicit {
@@ -323,12 +333,18 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 				t.Fatal(err)
 			}
 			receipt := result.(map[string]any)
+			if receipt["permissionMode"] != wire.PermissionMode("acceptEdits") || receipt["canReceiveSecrets"] != true {
+				t.Fatalf("tool receipt lost permission mode: %+v", receipt)
+			}
 			sid, _ := receipt["sessionId"].(string)
 			if receipt["origin"] != origin || origin != wire.RuntimeOriginAgentDefault && (receipt["modelApplied"] != true || receipt["effortApplied"] != true) {
 				t.Fatalf("tool receipt lost selection: %+v", receipt)
 			}
 			select {
 			case start := <-starts:
+				if start.PermissionMode != "acceptEdits" {
+					t.Fatalf("start command carried %q", start.PermissionMode)
+				}
 				if origin != wire.RuntimeOriginAgentDefault && (start.Model != "claude-sonnet-5-5" || start.Effort != "high") {
 					t.Fatalf("start command dropped selection: %+v", start)
 				}
@@ -404,6 +420,37 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 				t.Fatal("preparing registration lost durable runtime snapshot")
 			}
 		})
+	}
+	// Permission source matrix on a machine whose default is manual: owner web may pick any mode,
+	// other web tickets fall back to the default, agents may not widen past it.
+	a := newTestApp()
+	dc := seedOwnedMachineScoped(a, "userA", "m-perm", MachineScope{AgentPermissions: map[string]string{"claude": "manual"}})
+	a.registry.Connect("m-perm", "fixture", "~/work", []AgentInfo{{Name: "claude", Vendor: "claude-code", Installed: true, State: AgentIdle, Conversation: &wire.ConvSupport{Vendor: "claude", Version: "2.1.307", Supported: true}, Caps: &wire.AgentCaps{PermissionModes: []string{"manual", "acceptEdits", "auto", "bypassPermissions"}, SecretModes: []string{"manual", "acceptEdits", "auto"}}}}, MachineScope{AgentPermissions: map[string]string{"claude": "manual"}})
+	sentMode := func() wire.PermissionMode {
+		for len(dc.send) != 0 {
+			var start wire.SessionStart
+			if m := <-dc.send; m.json.Type == wire.TypeSessionStart && m.json.Decode(&start) == nil {
+				return start.PermissionMode
+			}
+		}
+		return "none"
+	}
+	for i, ownerWeb := range []bool{true, false} {
+		web := fakeWebConn("userA", false)
+		web.userWeb = ownerWeb
+		a.handleWebCommandCtx("userA", "", "", web, mustFrame(t, wire.TypeSessionStart, wire.SessionStart{RequestID: fmt.Sprintf("web-%d", i), MachineID: "m-perm", Agent: "claude", Workspace: "~/work", PermissionMode: "bypassPermissions"}))
+		if got, want := sentMode(), map[bool]wire.PermissionMode{true: "bypassPermissions", false: "manual"}[ownerWeb]; got != want {
+			t.Fatalf("web start (owner web %v) sent %q, want %q", ownerWeb, got, want)
+		}
+	}
+	for _, row := range []struct{ mode, code string }{{"manual", ""}, {"acceptEdits", "permission_mode_not_allowed"}, {"auto", "permission_mode_not_allowed"}, {"bypassPermissions", "permission_mode_not_allowed"}, {"bogus", "permission_mode_invalid"}} {
+		raw, _ := json.Marshal(sessionToolArgs{MachineID: "m-perm", Workspace: "~/work", Agent: "claude", Key: "matrix-" + row.mode, PermissionMode: wire.PermissionMode(row.mode)})
+		short, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		result, err := a.sessionToolWrite(short, "userA", sessiontools.Start, raw)
+		cancel()
+		if got := sentMode(); row.code == "" && got != "manual" || row.code != "" && (got != "none" || !strings.Contains(fmt.Sprint(err, result), row.code)) {
+			t.Fatalf("agent %s: sent %q, result %v %v", row.mode, got, result, err)
+		}
 	}
 }
 

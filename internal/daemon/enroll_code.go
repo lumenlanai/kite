@@ -74,6 +74,7 @@ func (e codeEnroller) Acquire(ctx context.Context, host daemonext.EnrollHost) (d
 	}
 	cleanupEnrollmentCode(e.log)
 	clearEnrollCodeRejected()
+	clearEnrollQuota()
 	clearDeviceAuthFile()
 	return daemonext.MachineCredential{Token: res.Token, MachineID: res.MachineID}, nil
 }

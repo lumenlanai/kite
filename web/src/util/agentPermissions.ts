@@ -21,6 +21,11 @@ function modeOf(agent: string, value: string): AgentPermissionMode {
   return { value, label: text !== key ? text : value }
 }
 
+/** 某智能体某档位的本语言叫法；没有登记的档位显示档位原名。 */
+export function permissionModeLabel(agent: string, value: string): string {
+  return modeOf(agent, value).label
+}
+
 // agentPermissionModes 取某智能体可选的权限档；没有权限开关的（caps 里没有档位）/ 电脑没报 caps → undefined。
 function agentPermissionModes(agent: string, caps: Pick<AgentCaps, 'permissionModes'> | null | undefined): AgentPermissionMode[] | undefined {
   // 电脑上报的档位里含 default：首项恒为「默认」，列表里不再重复它；除 default 外没有别的档 = 没有权限开关。

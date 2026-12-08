@@ -6,6 +6,7 @@ import { locale } from '../../i18n'
 import { useDecisionsStore } from '../../stores/decisions'
 import type { DecisionView } from '../../wire/events'
 import DecisionCard from './DecisionCard.vue'
+import { installPluginHooks } from '@lumenlanai/kite-web/hooks'
 import { resetAgentDisplays, setAgentDisplays } from '../../util/agentDisplay'
 import { storageSize } from '../../util/storageSize'
 
@@ -57,7 +58,7 @@ function buttons(d: DecisionView) {
 }
 
 beforeEach(() => setActivePinia(createPinia()))
-afterEach(() => { locale.value = 'zh'; resetAgentDisplays() })
+afterEach(() => { locale.value = 'zh'; resetAgentDisplays(); installPluginHooks([]) })
 
 describe('决策卡选项按码', () => {
   it('封闭卡在中英文下按码出文案，点选回码而不是回显示的话', async () => {
@@ -107,5 +108,34 @@ describe('决策卡选项按码', () => {
     // 这一版不认得的码：那一项回落原文，不把码漏到界面上。
     const odd = card({ id: 'av_drop_2', options: ['继续保留', '放弃这条'], optionCodes: ['criterion_drop.keep', 'future.code'] })
     expect(buttons(odd).btns.map((b) => b.text())).toEqual(['Keep it', '放弃这条'])
+  })
+})
+
+// A-C5①：名额卡（一台电脑因名额已满没能接入）：标题、数字副行与按钮；没有升级入口的版本、或不可升级的账号不出「升级套餐」；
+// 上限为 0（团队版授权还没生效）不出数字。
+describe('名额卡', () => {
+  const quota = (over: Partial<NonNullable<DecisionView['machineQuota']>>) =>
+    card({
+      id: 'qf_1', kind: 'machine_quota', options: ['machine_quota.manage', 'machine_quota.upgrade', 'machine_quota.dismiss'],
+      machineQuota: { hostname: 'rustdesk-sv', os: 'linux', reason: 'machine_quota_exceeded', maxMachines: 20, currentMachines: 20, upgradable: true, attemptAt: 1, ...over },
+    })
+
+  it('按名额渲染标题、数字与按钮，忽略走撤下接口', async () => {
+    installPluginHooks([{ id: 'gate', usage: () => ({ isLocked: false, trafficBlocked: false, async refetch() {}, presentLimit() {} }) }])
+    const dismiss = vi.spyOn(useDecisionsStore(), 'dismiss').mockResolvedValue(true)
+    locale.value = 'en'
+    const w = mount(DecisionCard, { props: { decision: quota({}) } })
+    expect(w.get('[data-testid="mqc-title"]').text()).toBe("A computer couldn't connect")
+    expect(w.get('[data-testid="mqc-sub"]').text()).toBe('rustdesk-sv (Linux) · Computer limit reached')
+    expect(w.get('[data-testid="mqc-count"]').text()).toBe('20 of 20 computers connected')
+    expect(w.findAll('button').map((b) => b.text())).toEqual(['Manage computers', 'Upgrade plan', 'Dismiss'])
+    await w.get('[data-testid="mqc-dismiss"]').trigger('click')
+    expect(dismiss).toHaveBeenCalledWith('qf_1')
+
+    expect(mount(DecisionCard, { props: { decision: quota({ upgradable: false }) } }).findAll('button').map((b) => b.text())).toEqual(['Manage computers', 'Dismiss'])
+    const license = mount(DecisionCard, { props: { decision: quota({ maxMachines: 0, currentMachines: 0, upgradable: false, os: '' }) } })
+    expect(license.get('[data-testid="mqc-sub"]').text()).toBe('rustdesk-sv · No active license')
+    expect(license.get('[data-testid="mqc-count"]').text()).toBe('Ask your administrator to import a valid license.')
+    expect(license.text()).not.toMatch(/\b0\b/)
   })
 })

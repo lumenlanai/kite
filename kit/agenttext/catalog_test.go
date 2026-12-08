@@ -38,7 +38,7 @@ func hasHan(text string) bool {
 func scanUsage(t *testing.T, root string) (used, known, prefixes map[string]bool) {
 	t.Helper()
 	used, known, prefixes = map[string]bool{}, map[string]bool{}, map[string]bool{}
-	for _, dir := range []string{"internal", "lib", "wire", "mcptools", "kit", "notify", "journey"} {
+	for _, dir := range []string{"internal", "lib", "wire", "mcptools", "kit", "notify", "journey", "ext"} {
 		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, entry fs.DirEntry, err error) error {
 			if err != nil || entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 				return err

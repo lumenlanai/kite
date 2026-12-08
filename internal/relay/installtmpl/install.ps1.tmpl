@@ -15,9 +15,9 @@
 
 param([switch]$Reset, [switch]$Yes)
 
-function Stop-KiteInstall {
-  if ({{nonInteractivePS}}) { exit 1 }
-  $global:LASTEXITCODE = 1
+function Stop-KiteInstall([int]$Code = 1) {
+  if ({{nonInteractivePS}}) { exit $Code }
+  $global:LASTEXITCODE = $Code
   return
 }
 
@@ -48,6 +48,10 @@ function Info($m) { Write-Host "▸ $m" -ForegroundColor Cyan }
 function Die($m) {
   Write-Host "✗ ${script:KitePhase}：$m" -ForegroundColor Red
   throw 'kite-install-stop'
+}
+function Die-Quota($m) {
+  Write-Host "✗ ${script:KitePhase}：$m" -ForegroundColor Red
+  throw 'kite-install-quota'
 }
 if ($Yes -and -not $Reset) { Die "-Yes 仅用于重置。" }
 if ($Reset -and -not $Yes -and [Console]::IsInputRedirected) { Die "非交互重置需要 -Reset -Yes。" }
@@ -393,6 +397,24 @@ if ($codeFile) {
     if ($null -ne $problem -and $problem.Value -eq 'code_rejected') {
       Die "这条接入命令已失效（超过 15 分钟、已经用过，或网页上已生成了新的命令）。请回到网页「添加电脑」重新生成命令，再在这台电脑上执行。"
     }
+    if ($null -ne $problem -and $problem.Value -eq 'subscription_expired') {
+      Die-Quota "已装好，但会员已到期，新电脑接不进来。去会员页续费后，在设备页取新安装命令。"
+    }
+    if ($null -ne $problem -and $problem.Value -eq 'machine_quota_exceeded') {
+      $limit = $currentIdentity.PSObject.Properties['enrollLimit']
+      $detail = ''
+      if ($null -ne $limit -and $null -ne $limit.Value) {
+        $max = $limit.Value.PSObject.Properties['max']
+        $current = $limit.Value.PSObject.Properties['current']
+        if ($null -ne $max -and $max.Value -eq 0) {
+          Die-Quota "已装好，但这台云鸢服务器还没有有效授权。请管理员导入有效授权。"
+        }
+        if ($null -ne $max -and $null -ne $current -and $max.Value -gt 0) {
+          $detail = "（已接入 $($current.Value) / $($max.Value) 台）"
+        }
+      }
+      Die-Quota "已装好，但账号电脑名额已满${detail}。去设备页移除不用的电脑或升级套餐。名额空出后这台会在约 1 分钟内自动接入。接入码 15 分钟后过期，过期就在设备页取新安装命令重跑。不要卸载。"
+    }
   }
   if ($i -eq 30) {
     Info "还没连上云鸢。请确认这台电脑能打开你的云鸢网站，稍后在网页设备页查看；在这台电脑上执行 ${statusCommand} 查看运行状态。"
@@ -466,6 +488,10 @@ Write-Host "查看任务 / 卸载：schtasks /Query /TN KiteDaemon ；卸载 & `
 
 try { Invoke-KiteInstall @PSBoundParameters @args }
 catch {
+  if ($_.Exception.Message -eq 'kite-install-quota') {
+    Stop-KiteInstall 3
+    return
+  }
   if ($_.Exception.Message -ne 'kite-install-stop') {
     Write-Host "✗ 「${script:KitePhase}」这一步出错：$($_.Exception.Message)。可以再执行一次网页上的命令；仍然失败，把这几行发给管理员。" -ForegroundColor Red
   }

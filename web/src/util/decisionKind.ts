@@ -18,6 +18,8 @@ import { isAdminOpDecision } from './adminOpDecision'
  * server_access = 智能体想在你的某台云服务器上执行命令、等你答复（卡上「允许 30 分钟 / 只允许这一次 / 拒绝」，答一次只生效一次）；
  * ops_switch = 运营开关的改动（卡上「确认 / 取消」，确认后才生效）；
  * dossier_expand = 主持请你决定是否加大会话档案（卡上列出用量与占用最多的文件，「先清理 / 加大到 X」，只有本人能答）；
+ * machine_quota = 一台电脑因名额已满（或会员到期）没能接入（卡上「管理电脑 / 升级套餐 / 忽略」；提示不是授权，点哪个都不会让它接入）；
+ * secret_mode = 一个对话当前的权限模式不能接收存好的密钥（卡上列出可换的模式，换模式会停掉它正在做的这一步，只有本人能答）；
  * custom_agent = 智能体提议在某台电脑上添加或删除一个自定义智能体（卡上逐字列出名称与启动命令，只有本人在网页上能答）；
  * admin_op = 账号运营发来、要你本人确认的事（网页自己合成，卡上只去确认页，见 util/adminOpDecision.ts）；
  * unknown = 这一版页面不认得的新种类——画一张中性的提示卡，不画问题为空的怪卡，也不给能误点的作答按钮。
@@ -42,6 +44,8 @@ export function decisionKindOf(d: Partial<DecisionView>): string {
   if (d.kind === 'ops_switch' && d.opsSwitch?.name === 'containerPlatform') return 'ops_switch'
   if (d.kind === 'custom_agent' && d.customAgent?.machineId) return 'custom_agent'
   if (d.kind === 'dossier_expand' && d.dossierExpand?.actionId) return 'dossier_expand'
+  if (d.kind === 'machine_quota' && d.machineQuota) return 'machine_quota'
+  if (d.kind === 'secret_mode' && d.secretMode?.sessionId) return 'secret_mode'
   if (isAdminOpDecision(d)) return 'admin_op'
   if (decisionsHook().extraCards?.[d.kind]?.matches(d)) return d.kind
   return 'unknown'

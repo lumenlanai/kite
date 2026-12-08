@@ -1327,6 +1327,8 @@ export const mockDecisionsApi = {
     const { useDecisionsStore } = await import('../stores/decisions')
     const store = useDecisionsStore()
     mockAccessApi.setFrameSink((d) => store.applyUpdate(d))
+    // 视觉门用（仅 dev mock）：页面里把一张卡当作 decision.updated 帧推进来，量它出现前后其它卡有没有被挤动。
+    if (typeof window !== 'undefined') (window as unknown as { __KITE_MOCK_PUSH_DECISION__?: (d: DecisionView) => void }).__KITE_MOCK_PUSH_DECISION__ = (d) => store.applyUpdate(d)
     const access = mockAccessApi.list(status)
     const identity = config.mockIdentity ? (await import('./machineIdentityMock')).mockIdentityApi.cards().filter((d) => status === 'all' || d.status === 'pending') : []
     const mcpCards = config.mockMcpCards ? (await import('./mcpServicesMock')).mockMcp.cards().filter((d) => status === 'all' || d.status === 'pending') : []

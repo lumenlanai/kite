@@ -64,6 +64,7 @@ type AgentDecisionStore interface {
 	DossierExpandDecisions(ctx context.Context, owner, taskID string) ([]AgentDecision, error)
 	// CreateDecision 幂等落一条 pending；同 id 已存在时返回已有那条、created=false。
 	CreateDecision(ctx context.Context, d AgentDecision) (AgentDecision, bool, error)
+	UpdatePending(ctx context.Context, owner, id, body string, options []string) (bool, error)
 	GetDecision(ctx context.Context, owner, id string) (AgentDecision, bool, error)
 	// ListDecisions 按创建时间倒序；pendingOnly 只列仍在等的。
 	ListDecisions(ctx context.Context, owner string, pendingOnly bool, limit int) ([]AgentDecision, error)
@@ -155,6 +156,18 @@ func (s *memAgentDecisionStore) GetDecision(_ context.Context, owner, id string)
 		return AgentDecision{}, false, nil
 	}
 	return cloneDecision(d), true, nil
+}
+
+func (s *memAgentDecisionStore) UpdatePending(_ context.Context, owner, id, body string, options []string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, found := s.rows[id]
+	if !found || d.Owner != owner || !d.pending() {
+		return false, nil
+	}
+	d.Context, d.Options = body, append([]string(nil), options...)
+	s.rows[id] = d
+	return true, nil
 }
 
 func (s *memAgentDecisionStore) ListDecisions(_ context.Context, owner string, pendingOnly bool, limit int) ([]AgentDecision, error) {
@@ -455,6 +468,20 @@ func (s *mysqlAgentDecisionStore) GetDecision(ctx context.Context, owner, id str
 		return AgentDecision{}, false, err
 	}
 	return d, true, nil
+}
+
+func (s *mysqlAgentDecisionStore) UpdatePending(ctx context.Context, owner, id, body string, options []string) (bool, error) {
+	encoded, err := json.Marshal(options)
+	if err != nil {
+		return false, err
+	}
+	result, err := s.pg.db.ExecContext(ctx, `UPDATE agent_decisions SET context_text=?,options_json=? WHERE owner=? AND id=? AND status=?`,
+		body, encoded, owner, id, decisionPending)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
 }
 
 func (s *mysqlAgentDecisionStore) queryDecisions(ctx context.Context, query string, args ...any) ([]AgentDecision, error) {

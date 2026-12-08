@@ -18,6 +18,8 @@ package daemon
 import (
 	"context"
 	"regexp"
+	"slices"
+	"sort"
 	"time"
 
 	"go.uber.org/zap"
@@ -82,6 +84,30 @@ func (r agentRow) secretRecordsFor(osName string) []secretCheckRecord {
 // secretDeliveryOpen 报告这个系统上是否存在任何一条核对记录（AgentCaps 的粗粒度能力位）。
 func (r agentRow) secretDeliveryOpen(osName string) bool {
 	return len(r.secretRecordsFor(osName)) > 0
+}
+
+func (r agentRow) secretModesFor(vendor, osName, version string) []string {
+	if !r.secretDeliveryOpen(osName) {
+		return nil
+	}
+	candidates := append(wire.PermissionModeVocabulary(vendor), "default", "attended")
+	var modes []string
+	for _, mode := range r.tty.factoryPermissionChain {
+		if slices.Contains(candidates, mode) && r.secretDeliveryVerdict(osName, mode, version) == "" {
+			modes = append(modes, mode)
+		}
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		a, knownA := wire.PermissionModeRank(vendor, candidates[i])
+		b, knownB := wire.PermissionModeRank(vendor, candidates[j])
+		return knownA && (!knownB || a < b)
+	})
+	for _, mode := range candidates {
+		if !slices.Contains(modes, mode) && r.secretDeliveryVerdict(osName, mode, version) == "" {
+			modes = append(modes, mode)
+		}
+	}
+	return modes
 }
 
 // secretDeliveryVerdict 返回密钥投递未命中的原因，空串表示可投递。仅在插件确认本系统有核对记录时调用。

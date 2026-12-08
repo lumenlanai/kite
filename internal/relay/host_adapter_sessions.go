@@ -26,6 +26,10 @@ func (h hostSessions) MachineOf(sessionID string) (string, bool) {
 	return h.a.sessions.MachineOf(sessionID)
 }
 
+func (h hostSessions) SwitchPermission(ctx context.Context, owner, sessionID string, mode wire.PermissionMode) error {
+	return h.a.switchSessionPermission(ctx, owner, sessionID, mode)
+}
+
 func (h hostSessions) SessionRuns() ext.SessionRunRepo { return h.a.sessionRuns }
 
 func (h hostSessions) GetSession(sessionID string) (ext.Session, bool) {
@@ -61,6 +65,7 @@ func publicRelaySession(s Session) ext.Session {
 		},
 		Agent: s.Agent, Workspace: s.Workspace, Kind: s.Kind, StartedBy: s.StartedBy, StartedAt: s.StartedAt,
 		ActionRole: s.ActionRole, Running: s.Running, Attended: attendedSession(s), SecretEligible: s.SecretEligible,
+		SecretReason: s.SecretReason, PermissionMode: s.PermissionMode,
 	}
 	if s.EndedAt != nil {
 		ended := *s.EndedAt

@@ -191,6 +191,7 @@ type RowScanner = interface {
 // Sessions 是会话侧服务。
 type Sessions interface {
 	SessionReader
+	SwitchPermission(ctx context.Context, owner, sessionID string, mode wire.PermissionMode) error
 	DecisionKinds() []string
 	MachineOf(sessionID string) (string, bool)
 	DoneDurable(sessionID, code string, resumable bool) (transitioned, refined bool, err error)
@@ -262,6 +263,7 @@ type AgentDeviceFlowProvider interface {
 type Web interface {
 	DaemonSupportsSecretDelivery(machine string) bool
 	DaemonSupportsSecretEligible(machine string) bool
+	DaemonSupportsSessionResumeMode(machine string) bool
 	SendToDaemon(machine string, frame wire.Frame) bool
 	FleetReader
 	AttachClock() time.Time
@@ -362,6 +364,7 @@ type Decisions interface {
 	DecisionViewOf(AgentDecision) (DecisionProjection, error)
 	NormalizeRelayChoice(d AgentDecision, raw string, extensions ...DecisionFamily) (string, error)
 	LookupReviewDecision(ctx context.Context, owner, id string) (AgentDecision, bool, error)
+	UpdatePending(ctx context.Context, owner, id, body string, options []string) (bool, error)
 	SettleReview(ctx context.Context, owner, id, status, answer, by, via string, audit *AuditEntry, apply func(*sql.Tx, AgentDecision) error) (AgentDecision, bool, error)
 	PendingOwnerDecisions(ctx context.Context, owner string) ([]AgentDecision, error)
 	DecisionViaOfRequest(c *gin.Context) string

@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -55,6 +56,21 @@ func (a *App) postDecisionAnswer(c *gin.Context) {
 	if !a.requireDecisionUser(c) {
 		return
 	}
+	id := c.Param("id")
+	route := a.decisionHooks().DecisionRoute(id)
+	if strings.HasPrefix(id, machineQuotaPrefix) {
+		c.JSON(http.StatusConflict, gin.H{"error": "decision_kind_mismatch"})
+		return
+	}
+	if route == ext.DecisionRoutePlugin {
+		if !a.requireOwnerWebDecision(c) {
+			return
+		}
+		if strings.HasPrefix(id, "sa_") {
+			a.decisionHooks().AnswerPluginDecision(c, actor, id, "")
+			return
+		}
+	}
 	if a.decisionHooks().DecisionRoute(c.Param("id")) == decisionKindCreateConfirm {
 		a.decisionHooks().AnswerCreateConfirmDecision(c, actor, c.Param("id"))
 		return
@@ -100,7 +116,10 @@ func (a *App) postDecisionAnswer(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "answer_required"})
 		return
 	}
-	id := c.Param("id")
+	if route == ext.DecisionRoutePlugin {
+		a.decisionHooks().AnswerPluginDecision(c, actor, id, req.Answer)
+		return
+	}
 	if a.decisionHooks().DecisionRoute(id) == decisionRouteContainer {
 		a.decisionHooks().AnswerContainerDecision(c, actor, id, req.Answer)
 		return
@@ -180,6 +199,19 @@ func (a *App) postDecisionDismiss(c *gin.Context) {
 	if !a.requireDecisionUser(c) {
 		return
 	}
+	id := c.Param("id")
+	if strings.HasPrefix(id, machineQuotaPrefix) {
+		if a.requireOwnerWebDecision(c) {
+			a.dismissMachineQuotaCard(c, actor, id)
+		}
+		return
+	}
+	if a.decisionHooks().DecisionRoute(id) == ext.DecisionRoutePlugin {
+		if a.requireOwnerWebDecision(c) {
+			a.decisionHooks().DismissPluginDecision(c, actor, id)
+		}
+		return
+	}
 	if isAcceptancePlanRef(c.Param("id")) || a.decisionHooks().DecisionRoute(c.Param("id")) == decisionKindCreateConfirm || a.decisionHooks().DecisionRoute(c.Param("id")) == decisionKindMediaQuote {
 		c.JSON(http.StatusConflict, gin.H{"error": "decision_kind_mismatch"})
 		return
@@ -238,6 +270,14 @@ func (a *App) postDecisionDismiss(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"decision": a.decisionViewOf(d)})
+}
+
+func (a *App) requireOwnerWebDecision(c *gin.Context) bool {
+	if !a.isUserWebSession(c) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "decision_requires_owner_web"})
+		return false
+	}
+	return true
 }
 
 // answerProposalDecision 是 POST /v1/decisions/:id/answer 对 cc_ 的分派：只有本人网页或精确手机应用用户委托身份能同意 / 不同意

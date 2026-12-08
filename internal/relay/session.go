@@ -95,7 +95,9 @@ type Session struct {
 	// 回填时仍取回真值，已结束 TUI 会话不再被误当 headless 渲染。
 	TUI bool `json:"tui,omitempty"`
 	// SecretEligible 是 daemon 按核对记录给出的逐会话结论；旧 daemon 不报。**不入库**：重启后为 false，按不开放处理。
-	SecretEligible bool `json:"secretEligible,omitempty"`
+	SecretEligible bool   `json:"secretEligible,omitempty"`
+	SecretReason   string `json:"secretReason,omitempty"`
+	PermissionMode string `json:"permissionMode,omitempty"`
 	// Kind 标记会话类别：wire.SessionKindShell=远端原生 shell 终端；空=agent 会话。
 	// 随 session.started 由 daemon 权威落入，进 fleet 快照让 web 把 shell 格与 agent 格视觉区分；
 	// 也供 session.done 时判定是否落 shell.close 审计。**已持久化**（sessions.kind 列，同 TUI
@@ -1324,6 +1326,8 @@ func (s *SessionStore) start(ev wire.SessionStarted, locale string, terminalFact
 		RuntimeOptions:    receivedRuntimeOptions(ev.RuntimeOptions, now, ev.Agent),
 		TUI:               ev.TUI, // 进快照供 web 刷新/重连据此渲染终端镜像
 		SecretEligible:    ev.SecretEligible,
+		SecretReason:      ev.SecretReason,
+		PermissionMode:    ev.PermissionMode,
 		Kind:              ev.Kind, // 进快照供 web 区分 shell 格与 agent 格
 		Transport:         ev.Transport,
 		StartedBy:         ev.StartedBy, // 发起 actor：归档 AccountID 据此归 grantee
