@@ -102,6 +102,14 @@ function rendersByComponent(meas, from, to) {
   return Object.fromEntries(Object.entries(by).filter(([, n]) => n > 0))
 }
 
+// 现场快照（失败时用来看清为什么）：滚动位置、挂着的行与占位块、状态行，以及 ChatView 的跟随状态。
+function sceneOf() {
+  const sc = document.querySelector('[data-testid="chat-scroll"]')
+  const st = sc?.__vueParentComponent?.setupState ?? {}
+  const keys = [...document.querySelectorAll('[data-row-key]')].map((e) => e.getAttribute('data-row-key'))
+  return { scrollTop: sc?.scrollTop, scrollHeight: sc?.scrollHeight, clientHeight: sc?.clientHeight, rows: keys.length, tail: keys.slice(-3), gaps: document.querySelectorAll('[data-testid="chat-gap"]').length, working: !!document.querySelector('[data-testid="chat-working"]'), away: st.away, released: st.released, holdFollow: st.holdFollow }
+}
+
 async function onePass(index) {
   const context = await browser.newContext({ viewport: { width: 1366, height: 860 }, locale: 'zh-CN' })
   await context.route('**/__perf/fixture.json', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: fixture }))
@@ -138,6 +146,7 @@ async function onePass(index) {
   })
   await page.waitForFunction(() => document.querySelector('[data-testid="chat-rows"]')?.lastElementChild?.classList.contains('chv-row'), null, { timeout: 9000 })
   await page.waitForTimeout(500)
+  const sceneBefore = await page.evaluate(sceneOf)
   // 观测器自检：页里故意占 120ms，长任务观测器必须记到，否则「长任务 0」不可信。
   await page.evaluate(() => { for (const t = performance.now(); performance.now() - t < 120;); })
   await page.waitForFunction(() => window.__kiteReplay?.started, null, { timeout: 120000 })
@@ -165,11 +174,7 @@ async function onePass(index) {
   })
   const lastRowShown = await page.locator(`[data-row-key="${data.replay.lastKey}"]`).count()
   // 未过时的现场：滚动位置、挂着的行与占位块、状态行，失败时用来看清为什么。
-  const scene = await page.evaluate(() => {
-    const sc = document.querySelector('[data-testid="chat-scroll"]')
-    const keys = [...document.querySelectorAll('[data-row-key]')].map((e) => e.getAttribute('data-row-key'))
-    return { scrollTop: sc?.scrollTop, scrollHeight: sc?.scrollHeight, clientHeight: sc?.clientHeight, rows: keys.length, tail: keys.slice(-4), gaps: document.querySelectorAll('[data-testid="chat-gap"]').length, working: !!document.querySelector('[data-testid="chat-working"]'), latestPill: !!document.querySelector('.chv-latest') }
-  })
+  const scene = await page.evaluate(sceneOf)
   await page.screenshot({ path: path.join(out, `pass${index}-end.png`) })
   await context.close()
 
@@ -209,6 +214,7 @@ async function onePass(index) {
     quietByComponent: rendersByComponent(data.meas, quietFrom, quietEnd),
     lastRowShown: lastRowShown > 0,
     scene,
+    sceneBefore,
     lastKey: data.replay.lastKey,
     tickRenders: [5, 20, 34, 36, 40].map((i) => data.meas.filter(([n, t]) => t >= tickAt[i] && t < tickAt[i + 1] && /^<(ChatPane|ChatView|ChatWorkingLine|ChatUserBubble|MarkdownRenderer|ChatActionRow)> /.test(n)).map(([n, t]) => `${Math.round(t - tickAt[i])}ms ${n}`)),
     quietEntries: data.meas.filter(([, t]) => t >= quietFrom && t < quietEnd).slice(0, 40).map(([n, t]) => `${Math.round(t - quietFrom)}ms ${n}`),
