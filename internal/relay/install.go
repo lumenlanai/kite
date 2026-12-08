@@ -2,6 +2,8 @@ package relay
 
 import (
 	"embed"
+	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net/url"
@@ -11,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/lib/release"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 )
@@ -21,13 +24,31 @@ import (
 // 脚本本身公开可读（curl|sh 一键），无 CORS、无鉴权——里面没有任何机器凭证；token 走 daemon
 // 设备授权后存系统 keyring，安装脚本不再粘 token。
 
-//go:embed installtmpl/install.sh.tmpl installtmpl/install.ps1.tmpl
+//go:embed installtmpl/install.sh.tmpl installtmpl/install.ps1.tmpl installtmpl/text.*.json
 var installTemplates embed.FS
+
+var installText = map[string]map[string]string{
+	"zh": loadInstallText("zh"),
+	"en": loadInstallText("en"),
+}
+
+func loadInstallText(locale string) map[string]string {
+	raw, err := installTemplates.ReadFile("installtmpl/text." + locale + ".json")
+	if err != nil {
+		panic(err)
+	}
+	var catalog map[string]string
+	if err := json.Unmarshal(raw, &catalog); err != nil {
+		panic(err)
+	}
+	return catalog
+}
 
 var installEnvFuncs = template.FuncMap{
 	"shLine":           func(key, value string) string { return strings.ReplaceAll(key+"="+value, "'", "'\"'\"'") },
 	"psLine":           func(key, value string) string { return strings.ReplaceAll(key+"="+value, "'", "''") },
 	"eco":              func(key string) string { return (sessiontools.TextOverlay{}).Unit(key, nil) },
+	"t":                func(key string) string { return installText["zh"][key] },
 	"nonInteractivePS": func() string { return ext.InstallPowerShellNonInteractive },
 }
 
@@ -82,20 +103,43 @@ func (a *App) getInstallPS1(c *gin.Context) {
 func (a *App) renderInstall(c *gin.Context, tmpl *template.Template, contentType string) {
 	c.Header("Content-Type", contentType)
 	c.Header("Cache-Control", "no-store")
-	if err := a.executeInstall(c.Writer, tmpl, a.installScriptParams(c)); err != nil {
+	if err := a.executeInstallForLocale(c.Writer, tmpl, a.installScriptParams(c), a.installLocale(c.Query("lang"))); err != nil {
 		// 已开始写响应体，无法再改状态码；记日志即可。
 		a.log.Warn("install 脚本渲染失败")
 	}
 }
 
+func (a *App) installLocale(requested string) string {
+	if validLocale(requested) {
+		return requested
+	}
+	return string(teamDeploymentLocale(a.cfg.DefaultLocale))
+}
+
 func (a *App) executeInstall(w io.Writer, tmpl *template.Template, params installParams) error {
+	return a.executeInstallForLocale(w, tmpl, params, a.installLocale(""))
+}
+
+func (a *App) executeInstallForLocale(w io.Writer, tmpl *template.Template, params installParams, locale string) error {
 	editionTemplate, err := tmpl.Clone()
 	if err != nil {
 		return err
 	}
-	editionTemplate.Funcs(template.FuncMap{"eco": func(key string) string {
-		return a.textOverlay.Unit(key, nil)
-	}})
+	editionTemplate.Funcs(template.FuncMap{
+		"eco": func(key string) string {
+			if locale == "en" {
+				return agenttext.T(agenttext.EN, key, nil)
+			}
+			return a.textOverlay.Unit(key, nil)
+		},
+		"t": func(key string) (string, error) {
+			value, ok := installText[locale][key]
+			if !ok {
+				return "", fmt.Errorf("install %s: missing text key %q", locale, key)
+			}
+			return value, nil
+		},
+	})
 	return editionTemplate.Execute(w, params)
 }
 

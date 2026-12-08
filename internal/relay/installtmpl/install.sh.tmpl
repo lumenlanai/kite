@@ -1,71 +1,71 @@
 #!/bin/sh
-# 云鸢（Kite）daemon 一键接入脚本（Linux / macOS）。
+{{/* # 云鸢（Kite）daemon 一键接入脚本（Linux / macOS）。 */}}
 #
-# relay 在渲染脚本时根据部署配置填入 RELAY_WS、下载基址和固定版本。
-# 同一个脚本可用于不同部署，安装时使用该部署提供的地址。
+{{/* # relay 在渲染脚本时根据部署配置填入 RELAY_WS、下载基址和固定版本。 */}}
+{{/* # 同一个脚本可用于不同部署，安装时使用该部署提供的地址。 */}}
 #
-# 装好后 daemon 首启走「生态设备授权」：弹浏览器登录平台账号，或无浏览器时显示机器码在网页授权，
-# 拿到 per-machine token 存系统 keyring——**无需手工粘 token**。
+{{/* # 装好后 daemon 首启走「生态设备授权」：弹浏览器登录平台账号，或无浏览器时显示机器码在网页授权， */}}
+{{/* # 拿到 per-machine token 存系统 keyring——**无需手工粘 token**。 */}}
 #
-# 幂等：set -eu + 每步可重入（二进制 .new 原子覆盖、服务 unit 无条件覆盖 + 重载 + 重启）；
-# 跑第二次 = 覆盖重装，不报「已安装」。
+{{/* # 幂等：set -eu + 每步可重入（二进制 .new 原子覆盖、服务 unit 无条件覆盖 + 重载 + 重启）； */}}
+{{/* # 跑第二次 = 覆盖重装，不报「已安装」。 */}}
 #
-# ⚠️ 约定：变量展开若**紧贴**中日韩全角标点（如 `${BIN_NAME}（…`）必须加花括号 `${VAR}`，不能裸写 `$VAR（`。
-# macOS `/bin/sh` = bash 3.2，其多字节词法有 bug：裸 `$VAR` 后紧跟全角字符时会把该字符首字节（如 `（`=0xEF）
-# 吞进变量名 → 得到一个未定义的名字 → `set -u` 报 `unbound variable`（真机踩过：`BIN_NAME?: unbound variable`）。
-# 花括号显式界定名字边界即根治；ASCII 分隔（`/`、空格）后的 `$VAR` 无此问题。
+{{/* # ⚠️ 约定：变量展开若**紧贴**中日韩全角标点（如 `${BIN_NAME}（…`）必须加花括号 `${VAR}`，不能裸写 `$VAR（`。 */}}
+{{/* # macOS `/bin/sh` = bash 3.2，其多字节词法有 bug：裸 `$VAR` 后紧跟全角字符时会把该字符首字节（如 `（`=0xEF） */}}
+{{/* # 吞进变量名 → 得到一个未定义的名字 → `set -u` 报 `unbound variable`（真机踩过：`BIN_NAME?: unbound variable`）。 */}}
+{{/* # 花括号显式界定名字边界即根治；ASCII 分隔（`/`、空格）后的 `$VAR` 无此问题。 */}}
 kite_install() {
 set -eu
 
-# ── 模板注入（relay 渲染，禁脚本端硬编码域名 / 下载源）──
+{{/* # ── 模板注入（relay 渲染，禁脚本端硬编码域名 / 下载源）── */}}
 RELAY_WS="{{.RelayWS}}"               # wss://<relay-host>/v1/daemon/connect
-RELEASE_BASE="{{.DaemonReleaseBase}}" # daemon 二进制下载基址，由 relay 环境配置提供
-VERSION="{{.DaemonVersion}}"          # 固定的发行标签，留空时使用最新版本
+RELEASE_BASE="{{.DaemonReleaseBase}}"{{/* # daemon 二进制下载基址，由 relay 环境配置提供 */}}
+VERSION="{{.DaemonVersion}}"{{/* # 固定的发行标签，留空时使用最新版本 */}}
 
-INSTALL_DIR="${KITE_INSTALL_DIR:-/usr/local/bin}" # launcher 装这（可能需一次 sudo，之后永不自更新）
+INSTALL_DIR="${KITE_INSTALL_DIR:-/usr/local/bin}"{{/* # launcher 装这（可能需一次 sudo，之后永不自更新） */}}
 BIN_NAME="kite-daemon"
 LAUNCHER_NAME="kite-launcher"
-# CONF_DIR / CONF_FILE / PAYLOAD_DIR 在 OS 探测（第 1 步）后定，因默认值按平台分叉（XDG vs macOS App Support）。
-# 自更新防变砖布局：launcher（永不自更新）装 INSTALL_DIR；daemon payload（自更新对象）
-# 落**用户可写** PAYLOAD_DIR——daemon 跑用户态，payload 在 root-owned 目录则无权覆盖自己、自更新不可用。
+{{/* # CONF_DIR / CONF_FILE / PAYLOAD_DIR 在 OS 探测（第 1 步）后定，因默认值按平台分叉（XDG vs macOS App Support）。 */}}
+{{/* # 自更新防变砖布局：launcher（永不自更新）装 INSTALL_DIR；daemon payload（自更新对象） */}}
+{{/* # 落**用户可写** PAYLOAD_DIR——daemon 跑用户态，payload 在 root-owned 目录则无权覆盖自己、自更新不可用。 */}}
 
 log() { printf '\033[36m▸\033[0m %s\n' "$1" >&2; }
-die() { printf '\033[31m✗\033[0m %s：%s\n' "$phase" "$1" >&2; exit 1; }
-die_quota() { printf '\033[31m✗\033[0m %s：%s\n' "$phase" "$1" >&2; exit 3; }
-phase='检查这台电脑'
+die() { printf '\033[31m✗\033[0m %s{{t "phase_separator"}}%s\n' "$phase" "$1" >&2; exit 1; }
+die_quota() { printf '\033[31m✗\033[0m %s{{t "phase_separator"}}%s\n' "$phase" "$1" >&2; exit 3; }
+phase='{{t "phase_check"}}'
 
 reset_requested=0
 yes_requested=0
 for option in "$@"; do
-  case "$option" in --reset) reset_requested=1 ;; --yes) yes_requested=1 ;; *) die "未知安装选项：${option}" ;; esac
+  case "$option" in --reset) reset_requested=1 ;; --yes) yes_requested=1 ;; *) die "{{t "unknown_option"}}" ;; esac
 done
-[ "$yes_requested" = 0 ] || [ "$reset_requested" = 1 ] || die "--yes 仅用于重置。"
+[ "$yes_requested" = 0 ] || [ "$reset_requested" = 1 ] || die "{{t "sh_yes_reset"}}"
 if [ "$reset_requested" = 1 ] && [ "$yes_requested" = 0 ] && [ ! -t 0 ]; then
-  die "非交互重置需要 --reset --yes。"
+  die "{{t "sh_reset_noninteractive"}}"
 fi
 
-# ── 1. 检测 OS / arch → 拼二进制名 ──
+{{/* # ── 1. 检测 OS / arch → 拼二进制名 ── */}}
 os="$(uname -s)"
 case "$os" in
   Linux)  GOOS="linux" ;;
   Darwin) GOOS="darwin" ;;
-  *) die "不支持的操作系统：${os}（仅 Linux / macOS；Windows 用 install.ps1）" ;;
+  *) die "{{t "unsupported_os"}}" ;;
 esac
 
 arch="$(uname -m)"
 case "$arch" in
   x86_64 | amd64)        GOARCH="amd64" ;;
   arm64 | aarch64)       GOARCH="arm64" ;;
-  *) die "不支持的架构 ${arch}（只支持 amd64 / arm64）" ;;
+  *) die "{{t "unsupported_arch"}}" ;;
 esac
 
-# 配置目录默认落**登录用户可写、用户态 daemon 可读**处（WS-2 主线：daemon 跑登录用户态，
-# 以登录用户身份起 systemd --user / LaunchAgent，**无权读 root:600 的 /etc/kite/daemon.env**，
-# 叠加 config.go loadEnvFile 对 ReadFile 错误静默 return → daemon 拿不到 relay 地址静默起不来）。
-#   · Linux ：$XDG_CONFIG_HOME/kite（默认 ~/.config/kite）——遵 XDG，用户拥有、用户态可读写。
-#   · macOS ：$HOME/Library/Application Support/Kite——Apple 推荐的 per-user 应用数据目录。
-# device-auth.txt 也落 conf 同目录（见 daemon deviceauth.go），故此目录必须用户态可**写**——
-# 以登录用户身份（不 sudo）写、mode 600 user-owned，与服务进程身份一致。
+{{/* # 配置目录默认落**登录用户可写、用户态 daemon 可读**处（WS-2 主线：daemon 跑登录用户态， */}}
+{{/* # 以登录用户身份起 systemd --user / LaunchAgent，**无权读 root:600 的 /etc/kite/daemon.env**， */}}
+{{/* # 叠加 config.go loadEnvFile 对 ReadFile 错误静默 return → daemon 拿不到 relay 地址静默起不来）。 */}}
+{{/* #   · Linux ：$XDG_CONFIG_HOME/kite（默认 ~/.config/kite）——遵 XDG，用户拥有、用户态可读写。 */}}
+{{/* #   · macOS ：$HOME/Library/Application Support/Kite——Apple 推荐的 per-user 应用数据目录。 */}}
+{{/* # device-auth.txt 也落 conf 同目录（见 daemon deviceauth.go），故此目录必须用户态可**写**—— */}}
+{{/* # 以登录用户身份（不 sudo）写、mode 600 user-owned，与服务进程身份一致。 */}}
 if [ -n "${KITE_CONF_DIR:-}" ]; then
   CONF_DIR="$KITE_CONF_DIR"
 elif [ "$GOOS" = "darwin" ]; then
@@ -115,16 +115,16 @@ if [ -f "$CONF_FILE" ]; then
     fi
     if [ -e "$service_file" ]; then
       other="$(relay_host "$existing_relay")"
-      die "它已经接入了另一个云鸢站点（${other}）。同一个账户只能接入一个站点，改接后那边会离线。确定要改接到这里，依次执行：${logout}，${uninstall}，然后再执行一次这条命令。"
+      die "{{t "other_site"}}"
     fi
   fi
 fi
 {{end}}
 
-# PAYLOAD_DIR：daemon payload 的**用户可写**安装目录（与 selfupdate.PayloadDir 同款规则）。
+{{/* # PAYLOAD_DIR：daemon payload 的**用户可写**安装目录（与 selfupdate.PayloadDir 同款规则）。 */}}
 #   · Linux ：${XDG_DATA_HOME:-$HOME/.local/share}/kite/bin
 #   · macOS ：$HOME/Library/Application Support/Kite/bin
-# 覆盖：KITE_DAEMON_PAYLOAD_DIR。launcher 据同款默认/同一 env 定位 payload，两端一致。
+{{/* # 覆盖：KITE_DAEMON_PAYLOAD_DIR。launcher 据同款默认/同一 env 定位 payload，两端一致。 */}}
 if [ -n "${KITE_DAEMON_PAYLOAD_DIR:-}" ]; then
   PAYLOAD_DIR="$KITE_DAEMON_PAYLOAD_DIR"
 elif [ "$GOOS" = "darwin" ]; then
@@ -133,15 +133,15 @@ else
   PAYLOAD_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/kite/bin"
 fi
 
-phase='下载程序'
+phase='{{t "phase_download"}}'
 host="$(relay_authority "$RELAY_WS")"
 if [ -z "$RELEASE_BASE" ]; then
-  die "relay 未配置 daemon 下载基址（KITE_RELAY_DAEMON_RELEASE_BASE）——联系管理员。"
+  die "{{t "missing_release"}}"
 fi
 
-# 资产名固定不带版本号：kite-<comp>-<os>-<arch>（版本由 Release tag / latest 别名经 URL 路径体现，
-# 不进文件名——与 build-daemon.sh / release.yml 同款命名；带版本会让 latest/download 别名永远命不中）。
-# asset_url <资产基名> → 回完整下载 URL（按 VERSION pin / latest 分支）。
+{{/* # 资产名固定不带版本号：kite-<comp>-<os>-<arch>（版本由 Release tag / latest 别名经 URL 路径体现， */}}
+{{/* # 不进文件名——与 build-daemon.sh / release.yml 同款命名；带版本会让 latest/download 别名永远命不中）。 */}}
+{{/* # asset_url <资产基名> → 回完整下载 URL（按 VERSION pin / latest 分支）。 */}}
 asset_url() {
   _asset="$1-${GOOS}-${GOARCH}"
   if [ -n "$VERSION" ]; then
@@ -153,9 +153,9 @@ asset_url() {
 DAEMON_URL="$(asset_url "$BIN_NAME")"
 LAUNCHER_URL="$(asset_url "$LAUNCHER_NAME")"
 
-# ── 2. 下载二进制（.new 原子 mv -f 覆盖，重入安全）──
-# launcher 装 INSTALL_DIR（可能需一次 sudo）；daemon payload 落 PAYLOAD_DIR（用户家目录、用户态可写，
-# **绝不** sudo——daemon 跑用户态、自更新要能覆盖自己；root-owned 则自更新不可用）。配置同样不 sudo。
+{{/* # ── 2. 下载二进制（.new 原子 mv -f 覆盖，重入安全）── */}}
+{{/* # launcher 装 INSTALL_DIR（可能需一次 sudo）；daemon payload 落 PAYLOAD_DIR（用户家目录、用户态可写， */}}
+{{/* # **绝不** sudo——daemon 跑用户态、自更新要能覆盖自己；root-owned 则自更新不可用）。配置同样不 sudo。 */}}
 need_sudo=""
 if [ ! -w "$INSTALL_DIR" ]; then
   if [ "$(id -u)" -ne 0 ]; then
@@ -166,7 +166,7 @@ if [ ! -w "$INSTALL_DIR" ]; then
       INSTALL_DIR="$HOME/.local/bin"
     fi
 {{else}}
-    command -v sudo >/dev/null 2>&1 || die "需要 root 写 ${INSTALL_DIR}，且无 sudo——请以 root 运行或设 KITE_INSTALL_DIR 指向可写目录。"
+    command -v sudo >/dev/null 2>&1 || die "{{t "need_root"}}"
     need_sudo="sudo"
 {{end}}
   fi
@@ -178,7 +178,7 @@ dl() {
   elif command -v wget >/dev/null 2>&1; then
     wget -qO "$2" "$1"
   else
-    printf '%s\n' '缺 curl / wget，无法下载。' >&2
+    printf '%s\n' '{{t "no_downloader"}}' >&2
     return 1
   fi
 }
@@ -187,91 +187,91 @@ download() {
   if reason="$(dl "$1" "$2" 2>&1)" && [ -s "$2" ]; then
     return
   fi
-  die "$1 下载失败（${reason:-下载文件不存在或为空}）。确认这台电脑能打开 https://${host}，再执行一次网页上的命令。"
+  die "{{t "sh_download_failed"}}"
 }
 
-# 2a. launcher → INSTALL_DIR（防变砖兜底 supervisor，装一次、永不自更新）。
+{{/* # 2a. launcher → INSTALL_DIR（防变砖兜底 supervisor，装一次、永不自更新）。 */}}
 ltmp="$(mktemp)"
-log "下载 launcher：$LAUNCHER_URL"
+log "{{t "sh_download_launcher"}}"
 download "$LAUNCHER_URL" "$ltmp"
 chmod +x "$ltmp"
-log "安装 launcher 到 $INSTALL_DIR/$LAUNCHER_NAME"
+log "{{t "sh_install_launcher"}}"
 $need_sudo mkdir -p "$INSTALL_DIR"
 $need_sudo mv -f "$ltmp" "$INSTALL_DIR/$LAUNCHER_NAME"
 LAUNCHER_PATH="$INSTALL_DIR/$LAUNCHER_NAME"
 
-# 2b. daemon payload → PAYLOAD_DIR（用户可写，自更新对象；**不 sudo**）。
+{{/* # 2b. daemon payload → PAYLOAD_DIR（用户可写，自更新对象；**不 sudo**）。 */}}
 mkdir -p "$PAYLOAD_DIR"
 dtmp="$(mktemp "$PAYLOAD_DIR/.kite-install.XXXXXX")"
-log "下载 daemon：$DAEMON_URL"
+log "{{t "sh_download_daemon"}}"
 download "$DAEMON_URL" "$dtmp"
 chmod +x "$dtmp"
-log "安装 daemon payload 到 $PAYLOAD_DIR/${BIN_NAME}（用户可写，自更新对象）"
+log "{{t "sh_install_daemon"}}"
 mv -f "$dtmp" "$PAYLOAD_DIR/$BIN_NAME"
 DAEMON_BIN="$PAYLOAD_DIR/$BIN_NAME"
 
-# 现存机迁移：旧版把 daemon 装在 INSTALL_DIR（root-owned），且 supervisor ExecStart
-# 直指它。新布局 ExecStart=launcher、daemon 在 PAYLOAD_DIR。旧 INSTALL_DIR/kite-daemon 留着无害（不再被
-# 引用），但为免版本困惑、best-effort 清掉（失败不致命——下方 service install 会用新 ExecStart 覆盖）。
-# 只删**真旧二进制**，不删下方我们建的软链（`! -L`）——否则每次重装先删掉刚要建的软链、白折腾。
+{{/* # 现存机迁移：旧版把 daemon 装在 INSTALL_DIR（root-owned），且 supervisor ExecStart */}}
+{{/* # 直指它。新布局 ExecStart=launcher、daemon 在 PAYLOAD_DIR。旧 INSTALL_DIR/kite-daemon 留着无害（不再被 */}}
+{{/* # 引用），但为免版本困惑、best-effort 清掉（失败不致命——下方 service install 会用新 ExecStart 覆盖）。 */}}
+{{/* # 只删**真旧二进制**，不删下方我们建的软链（`! -L`）——否则每次重装先删掉刚要建的软链、白折腾。 */}}
 if [ -e "$INSTALL_DIR/$BIN_NAME" ] && [ ! -L "$INSTALL_DIR/$BIN_NAME" ]; then
-  log "迁移：移除旧位 $INSTALL_DIR/${BIN_NAME}（改由 PAYLOAD_DIR 管理 + launcher supervise）"
+  log "{{t "sh_remove_old"}}"
   $need_sudo rm -f "$INSTALL_DIR/$BIN_NAME" || true
 fi
 
-# kite-daemon 入 PATH（「禁给用户不可用命令」）：INSTALL_DIR（默认
-# /usr/local/bin）在 PATH，软链指向 PAYLOAD_DIR 的 daemon → 用户可直接敲 `kite-daemon service uninstall`
-# / `kite-daemon logout`（否则 payload 不在任何 PATH，报 command not found——真机踩过）。自更新在 payload
-# 原地原子替换、软链恒有效。放在迁移 rm 之后（否则被当旧位删掉）。失败仅提示、不致命（不阻断安装）。
+{{/* # kite-daemon 入 PATH（「禁给用户不可用命令」）：INSTALL_DIR（默认 */}}
+{{/* # /usr/local/bin）在 PATH，软链指向 PAYLOAD_DIR 的 daemon → 用户可直接敲 `kite-daemon service uninstall` */}}
+{{/* # / `kite-daemon logout`（否则 payload 不在任何 PATH，报 command not found——真机踩过）。自更新在 payload */}}
+{{/* # 原地原子替换、软链恒有效。放在迁移 rm 之后（否则被当旧位删掉）。失败仅提示、不致命（不阻断安装）。 */}}
 if $need_sudo ln -sf "$DAEMON_BIN" "$INSTALL_DIR/$BIN_NAME" 2>/dev/null; then
-  log "已建 PATH 软链 $INSTALL_DIR/$BIN_NAME → ${DAEMON_BIN}（可直接敲 kite-daemon 子命令）"
+  log "{{t "sh_link_ok"}}"
 else
-  log "提示：未能在 $INSTALL_DIR 建 kite-daemon 软链；如需直接敲 kite-daemon，可手动：ln -sf \"$DAEMON_BIN\" \"$INSTALL_DIR/$BIN_NAME\""
+  log "{{t "sh_link_failed"}}"
 fi
 
-# ── 3. 写配置（用户态、**不 sudo**、mode 600 user-owned，relay 地址来自模板）──
-#   写到用户家目录的 conf，故无需 sudo；user-owned 600 让登录用户态 daemon 既能读 conf、
-#   又能往同目录写 device-auth.txt。绝不用 $need_sudo 写这里。
-phase='写配置'
-log "写配置 $CONF_FILE"
-mkdir -p "$CONF_DIR" || die "无法创建配置目录 ${CONF_DIR}。请确认当前账户能写入这个目录，再执行一次网页上的命令。"
-conf_tmp="$(mktemp)" || die '无法创建配置临时文件。请检查磁盘空间，再执行一次网页上的命令。'
+{{/* # ── 3. {{t "phase_config"}}（用户态、**不 sudo**、mode 600 user-owned，relay 地址来自模板）── */}}
+{{/* #   写到用户家目录的 conf，故无需 sudo；user-owned 600 让登录用户态 daemon 既能读 conf、 */}}
+{{/* #   又能往同目录写 device-auth.txt。绝不用 $need_sudo 写这里。 */}}
+phase='{{t "phase_config"}}'
+log "{{t "sh_config_path"}}"
+mkdir -p "$CONF_DIR" || die "{{t "sh_create_config_dir"}}"
+conf_tmp="$(mktemp)" || die '{{t "sh_create_config_temp"}}'
 {
-  echo "# 云鸢 daemon 配置（install.sh 生成；token 不在此文件——走设备授权存 keyring）。"
+  echo "{{t "sh_config_header"}}"
   echo "KITE_DAEMON_RELAY_URL=$RELAY_WS"
 {{range $key, $value := .Environment}}  printf '%s\n' '{{shLine $key $value}}'
 {{end}}
-  # 默认空：不再烤死探测/允许白名单。探测恒为 kite 支持全集（含 copilot/qoder/trae），
-  # 允许范围(A)由网页「可驱动智能体」控制。旧默认 claude,codex,opencode 会把本机锁死成这三个、
-  # 装了 copilot 也探不到/起不了。仅高安部署可显式设 KITE_DAEMON_AGENTS 收窄。
+{{/*   # 默认空：不再烤死探测/允许白名单。探测恒为 kite 支持全集（含 copilot/qoder/trae）， */}}
+{{/*   # 允许范围(A)由网页「可驱动智能体」控制。旧默认 claude,codex,opencode 会把本机锁死成这三个、 */}}
+{{/*   # 装了 copilot 也探不到/起不了。仅高安部署可显式设 KITE_DAEMON_AGENTS 收窄。 */}}
   echo "KITE_DAEMON_AGENTS=${KITE_DAEMON_AGENTS:-}"
-  # 合并写入（重装不覆写用户自定义行）：既有 conf 里非管理键（如 HTTPS_PROXY /
-  # KITE_DAEMON_USE_SYSTEM_PROXY / ALLOW_SHELL）原样保留——走代理出网的机器重装后不再失联。
-  # AUTOSTART 是已退役的旧受管键：继续列在过滤式里，只为重装时清掉存量 `=true`，绝不保留回来。
+{{/*   # 合并写入（重装不覆写用户自定义行）：既有 conf 里非管理键（如 HTTPS_PROXY / */}}
+{{/*   # KITE_DAEMON_USE_SYSTEM_PROXY / ALLOW_SHELL）原样保留——走代理出网的机器重装后不再失联。 */}}
+{{/*   # AUTOSTART 是已退役的旧受管键：继续列在过滤式里，只为重装时清掉存量 `=true`，绝不保留回来。 */}}
   if [ -f "$CONF_FILE" ]; then
     preserved="$(grep -vE '^KITE_DAEMON_(RELAY_URL|ACCOUNT_BASE_URL|EDITION|AGENTS|AUTOSTART|RELEASE_MIRROR)=' "$CONF_FILE" \
-      | grep -v '^# 云鸢 daemon 配置' | grep -v '^# ── 以下为用户自定义行' \
+      | grep -Ev "^(# Kite daemon settings|# $(printf '%b' '{{t "sh_legacy_config"}}'))" | grep -Ev "^(# ── Your settings are preserved|# $(printf '%b' '{{t "sh_legacy_custom"}}'))" \
       | grep -vE '^[[:space:]]*$' || true)"
     if [ -n "$preserved" ]; then
-      echo "# ── 以下为用户自定义行（重装保留）──"
+      echo "{{t "config_preserved_header"}}"
       printf '%s\n' "$preserved"
     fi
   fi
-} > "$conf_tmp" || die "无法写入配置临时文件。请检查磁盘空间，再执行一次网页上的命令。"
-install -m 600 "$conf_tmp" "$CONF_FILE" || die "无法写入 ${CONF_FILE}。请确认当前账户能写入这个文件，再执行一次网页上的命令。"
+} > "$conf_tmp" || die "{{t "sh_write_config_temp"}}"
+install -m 600 "$conf_tmp" "$CONF_FILE" || die "{{t "sh_write_config"}}"
 rm -f "$conf_tmp"
 if [ "$switching_site" = 1 ]; then
-  env KITE_DAEMON_CONF_FILE="$CONF_FILE" "$DAEMON_BIN" logout || die "无法退出本站点的登录。请执行 ${logout} 后，再执行一次网页上的命令。"
+  env KITE_DAEMON_CONF_FILE="$CONF_FILE" "$DAEMON_BIN" logout || die "{{t "logout_failed"}}"
 fi
 
-# ── 4. 装用户态服务（systemd --user / launchd LaunchAgent），用 daemon 内置 service 子命令 ──
-#   WS-2：daemon 改**登录用户态**运行（继承用户 PATH/profile/keyring/桌面），
-#   故 service install 必须以**当前登录用户**身份跑（不能 sudo——sudo 会落到 root 的 user bus）。
-#   只有下载二进制到 /usr/local/bin 可能需 sudo；写用户态 conf / 注册自启服务都不需、也不该用 sudo。
-phase='注册开机自启'
-log "注册并启动用户态自启服务（幂等覆盖）"
-# 清陈旧授权提示文件（上轮未完成授权的过期机器码）——服务重启后 daemon 需要授权时
-# 会写**新**的 device-auth.txt，下方直显轮询据此只可能读到本轮的新码。
+{{/* # ── 4. 装用户态服务（systemd --user / launchd LaunchAgent），用 daemon 内置 service 子命令 ── */}}
+{{/* #   WS-2：daemon 改**登录用户态**运行（继承用户 PATH/profile/keyring/桌面）， */}}
+{{/* #   故 service install 必须以**当前登录用户**身份跑（不能 sudo——sudo 会落到 root 的 user bus）。 */}}
+{{/* #   只有下载二进制到 /usr/local/bin 可能需 sudo；写用户态 conf / 注册自启服务都不需、也不该用 sudo。 */}}
+phase='{{t "phase_startup"}}'
+log "{{t "sh_register"}}"
+{{/* # 清陈旧授权提示文件（上轮未完成授权的过期机器码）——服务重启后 daemon 需要授权时 */}}
+{{/* # 会写**新**的 device-auth.txt，下方直显轮询据此只可能读到本轮的新码。 */}}
 AUTH_FILE="$CONF_DIR/device-auth.txt"
 auth_reference="$(mktemp "$CONF_DIR/.auth-start.XXXXXX")"
 code_file=""
@@ -279,14 +279,14 @@ trap 'rm -f "$auth_reference" ${code_file:+"$code_file"}' EXIT
 status_exit=0
 enrolled_status="$(env KITE_DAEMON_CONF_FILE="$CONF_FILE" "$DAEMON_BIN" status --json{{if .EnrollCode}} --verify-relay{{end}})" || status_exit=$?
 if [ "$status_exit" -eq 3 ]; then
-  # 无法核验：daemon 已用文案目录给出人话；保留原接入与正在跑的程序，不再写码。
+{{/*   # 无法核验：daemon 已用文案目录给出人话；保留原接入与正在跑的程序，不再写码。 */}}
   exit 1
 fi
-[ "$status_exit" -eq 0 ] || die "无法读取接入状态。"
+[ "$status_exit" -eq 0 ] || die "{{t "read_status_failed"}}"
 case "$enrolled_status" in
   *'"enrolled":true'*) enrolled=1 ;;
   *'"enrolled":false'*) enrolled=0 ;;
-  *) die "无法读取接入状态。" ;;
+  *) die "{{t "read_status_failed"}}" ;;
 esac
 {{if .EnrollCode}}
 if [ "$enrolled" = 0 ] || [ "$reset_requested" = 1 ]; then
@@ -297,33 +297,33 @@ if [ "$enrolled" = 0 ] || [ "$reset_requested" = 1 ]; then
 fi
 {{end}}
 if [ "$enrolled" = 1 ]; then
-  log "这台电脑已经接入云鸢。这次只更新程序，保留接入，不需要重新授权。"
+  log "{{t "already_enrolled"}}"
 fi
 
-# ── 4.1 接入新电脑的一次性凭证──
-# 只写进 conf 同目录的独立文件（0600），**不写进 daemon.env**：长期配置会把它留住，重装还会原样带回来。
-# daemon 首启读出即删，带它向 relay 提交接入申请，用户的「等你决定」里出现一张授权卡。
+{{/* # ── 4.1 接入新电脑的一次性凭证── */}}
+{{/* # 只写进 conf 同目录的独立文件（0600），**不写进 daemon.env**：长期配置会把它留住，重装还会原样带回来。 */}}
+{{/* # daemon 首启读出即删，带它向 relay 提交接入申请，用户的「等你决定」里出现一张授权卡。 */}}
 ticket_written=0
 if [ -n "${KITE_ENROLL_TICKET:-}" ]; then
   if [ "$enrolled" = 1 ]; then
-    log "这台电脑已经接入云鸢，忽略这次携带的接入凭证。"
+    log "{{t "ticket_ignored"}}"
   else
     ( umask 077; printf '%s\n' "$KITE_ENROLL_TICKET" > "$CONF_DIR/enroll-ticket" )
     chmod 600 "$CONF_DIR/enroll-ticket" 2>/dev/null || true
     ticket_written=1
-    log "已收到接入凭证：这台电脑会向你发起一次接入请求，请在云鸢网页「等你决定」里同意。"
+    log "{{t "ticket_received"}}"
   fi
 fi
-# service install 子命令读 $CONF_FILE 注册 systemd --user unit / ~/Library/LaunchAgents plist 并 enable+restart。
-# 注入 KITE_LAUNCHER_PATH + KITE_DAEMON_PAYLOAD_DIR → daemon 把 supervisor ExecStart
-# 指向 launcher（永不自更新、负责回滚），且 launcher 与 install 用同一 payload 目录。
+{{/* # service install 子命令读 $CONF_FILE 注册 systemd --user unit / ~/Library/LaunchAgents plist 并 enable+restart。 */}}
+{{/* # 注入 KITE_LAUNCHER_PATH + KITE_DAEMON_PAYLOAD_DIR → daemon 把 supervisor ExecStart */}}
+{{/* # 指向 launcher（永不自更新、负责回滚），且 launcher 与 install 用同一 payload 目录。 */}}
 env KITE_DAEMON_CONF_FILE="$CONF_FILE" \
     KITE_LAUNCHER_PATH="$LAUNCHER_PATH" \
     KITE_DAEMON_PAYLOAD_DIR="$PAYLOAD_DIR" \
     "$DAEMON_BIN" service install "$@" || \
-  die "未能启动云鸢。请查看上面的错误，再运行网页上的安装命令。"
+  die "{{t "start_failed"}}"
 
-phase='连接服务器'
+phase='{{t "phase_connect"}}'
 {{if .EnrollCode}}
 if [ -n "$code_file" ]; then
   i=0
@@ -332,93 +332,93 @@ if [ -n "$code_file" ]; then
     s="$(env KITE_DAEMON_CONF_FILE="$CONF_FILE" "$DAEMON_BIN" status --json 2>/dev/null)" || s=""
     case "$s" in
       *'"enrolled":true'*)
-        printf '%s\n' '✓ 这台电脑已接入云鸢，回到网页就能看到它。' >&2
+        printf '%s\n' '{{t "connected"}}' >&2
         break
         ;;
       *'"enrollProblem":"code_rejected"'*)
-        die "这条接入命令已失效（超过 15 分钟、已经用过，或网页上已生成了新的命令）。请回到网页「添加电脑」重新生成命令，再在这台电脑上执行。"
+        die "{{t "command_expired"}}"
         ;;
       *'"enrollProblem":"subscription_expired"'*)
-        die_quota "已装好，但会员已到期，新电脑接不进来。去会员页续费后，在设备页取新安装命令。"
+        die_quota "{{t "enroll_membership_expired"}}"
         ;;
       *'"enrollProblem":"machine_quota_exceeded"'*)
         max="$(printf '%s\n' "$s" | sed -n 's/.*"max":[[:space:]]*\([0-9][0-9]*\).*/\1/p')"
         current="$(printf '%s\n' "$s" | sed -n 's/.*"current":[[:space:]]*\([0-9][0-9]*\).*/\1/p')"
-        [ "$max" != 0 ] || die_quota "已装好，但这台云鸢服务器还没有有效授权。请管理员导入有效授权。"
+        [ "$max" != 0 ] || die_quota "{{t "enroll_team_license_missing"}}"
         detail=''
-        if [ -n "$max" ] && [ -n "$current" ]; then detail="（已接入 ${current} / ${max} 台）"; fi
-        die_quota "已装好，但账号电脑名额已满${detail}。去设备页移除不用的电脑或升级套餐。名额空出后这台会在约 1 分钟内自动接入。接入码 15 分钟后过期，过期就在设备页取新安装命令重跑。不要卸载。"
+        if [ -n "$max" ] && [ -n "$current" ]; then detail="{{t "sh_enroll_quota_detail"}}"; fi
+        die_quota "{{t "enroll_quota_full"}}"
         ;;
     esac
     i=$((i + 1))
   done
   if [ "$i" -eq 30 ]; then
-    log "还没连上云鸢。请确认这台电脑能打开你的云鸢网站，稍后在网页设备页查看；在这台电脑上执行 ${status} 查看运行状态。"
+    log "{{t "sh_connecting"}}"
   fi
 fi
 {{end}}
 
-# ── 5. 探测并引导安装 agent CLI（只展示官网当前原生安装入口，不静默执行第三方脚本）──
+{{/* # ── 5. 探测并引导安装 agent CLI（只展示官网当前原生安装入口，不静默执行第三方脚本）── */}}
 probe_agents() {
-  log "探测本机编码 agent CLI"
+  log "{{t "checking_tools"}}"
 
-  # claude：探到即用；未探到则展示官网原生安装脚本，无 Node/npm 前置。
+{{/*   # claude：探到即用；未探到则展示官网原生安装脚本，无 Node/npm 前置。 */}}
   if command -v claude >/dev/null 2>&1; then
-    printf '  \033[32m✓\033[0m claude 已安装：%s\n' "$(command -v claude)" >&2
+    printf '  \033[32m✓\033[0m {{t "claude_installed"}}%s\n' "$(command -v claude)" >&2
   else
-    printf '  \033[33m·\033[0m 未探测到 claude（Claude Code CLI）。\n' >&2
-    printf '    官方安装：\033[36mcurl -fsSL https://claude.ai/install.sh | bash\033[0m\n' >&2
+    printf '  \033[33m·\033[0m {{t "claude_unavailable"}}\n' >&2
+    printf '    {{t "official_installer"}}\033[36mcurl -fsSL https://claude.ai/install.sh | bash\033[0m\n' >&2
   fi
 
-  # codex / opencode：官方安装命令属 调研项，未定前不硬写安装命令（红线：不确定不硬写）。
-  # TODO: 确认 codex / opencode 官方安装来源 + node 依赖后，补探测+可选安装引导。
-  # 用 if（非 `cmd && printf`）：set -e 下 `A && B` 若 A 失败会让整条语句非零 → 误中断脚本。
+{{/*   # codex / opencode：官方安装命令属 调研项，未定前不硬写安装命令（红线：不确定不硬写）。 */}}
+{{/*   # TODO: 确认 codex / opencode 官方安装来源 + node 依赖后，补探测+可选安装引导。 */}}
+{{/*   # 用 if（非 `cmd && printf`）：set -e 下 `A && B` 若 A 失败会让整条语句非零 → 误中断脚本。 */}}
   if command -v codex >/dev/null 2>&1; then
-    printf '  \033[32m✓\033[0m codex 已安装：%s\n' "$(command -v codex)" >&2
+    printf '  \033[32m✓\033[0m {{t "codex_installed"}}%s\n' "$(command -v codex)" >&2
   fi
   if command -v opencode >/dev/null 2>&1; then
-    printf '  \033[32m✓\033[0m opencode 已安装：%s\n' "$(command -v opencode)" >&2
+    printf '  \033[32m✓\033[0m {{t "opencode_installed"}}%s\n' "$(command -v opencode)" >&2
   fi
-  # Kimi Code 官方原生安装器；只展示，不由 Kite 静默执行第三方脚本。
+{{/*   # Kimi Code 官方原生安装器；只展示，不由 Kite 静默执行第三方脚本。 */}}
   if command -v kimi >/dev/null 2>&1; then
-    printf '  \033[32m✓\033[0m kimi 已安装：%s\n' "$(command -v kimi)" >&2
+    printf '  \033[32m✓\033[0m {{t "kimi_installed"}}%s\n' "$(command -v kimi)" >&2
   else
-    printf '  \033[33m·\033[0m 未探测到 kimi（Kimi Code）。官方安装：\n' >&2
+    printf '  \033[33m·\033[0m {{t "kimi_unavailable"}}\n' >&2
     printf '      \033[36mcurl -fsSL https://code.kimi.com/kimi-code/install.sh | bash\033[0m\n' >&2
   fi
   if command -v codebuddy >/dev/null 2>&1; then
-    printf '  \033[32m✓\033[0m codebuddy 已安装：%s\n' "$(command -v codebuddy)" >&2
+    printf '  \033[32m✓\033[0m {{t "codebuddy_installed"}}%s\n' "$(command -v codebuddy)" >&2
   elif command -v cbc >/dev/null 2>&1; then
-    printf '  \033[32m✓\033[0m codebuddy 已安装（cbc）：%s\n' "$(command -v cbc)" >&2
+    printf '  \033[32m✓\033[0m {{t "cbc_installed"}}%s\n' "$(command -v cbc)" >&2
   else
-    printf '  \033[33m·\033[0m 未探测到 codebuddy（CodeBuddy Code）。官方安装：\n' >&2
-    printf '      \033[36mcurl -fsSL https://www.codebuddy.cn/cli/install.sh | bash\033[0m\n' >&2
+    printf '  \033[33m·\033[0m {{t "codebuddy_unavailable"}}\n' >&2
+    printf '      \033[36mcurl -fsSL https://{{t "codebuddy_host"}}/cli/install.sh | bash\033[0m\n' >&2
   fi
-  # DeepSeek：云鸢只认自己装在自管前缀里的锁定版本，永不回退 PATH 里的 dsh（与
-  # internal/daemon/dsh_resolve.go 同口径，DS-T23）。所以这里也只看自管前缀：版本目录
-  # （<前缀>/<semver>/）或运行时配对（<前缀>/../rt/pairs/*.json）任一存在即算已装好。
-  # PATH 里另有一份不算数，否则用户会以为已就绪、网页上却显示未安装。
+{{/*   # DeepSeek：云鸢只认自己装在自管前缀里的锁定版本，永不回退 PATH 里的 dsh（与 */}}
+{{/*   # internal/daemon/dsh_resolve.go 同口径，DS-T23）。所以这里也只看自管前缀：版本目录 */}}
+{{/*   # （<前缀>/<semver>/）或运行时配对（<前缀>/../rt/pairs/*.json）任一存在即算已装好。 */}}
+{{/*   # PATH 里另有一份不算数，否则用户会以为已就绪、网页上却显示未安装。 */}}
   dsh_root="${KITE_DAEMON_AGENTS_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/kite/agents/dsh}"
   dsh_ready=""
   for d in "$dsh_root"/[0-9]*.[0-9]*.[0-9]* "$(dirname "$dsh_root")"/rt/pairs/*.json; do
     if [ -e "$d" ]; then dsh_ready=1; break; fi
   done
   if [ -n "$dsh_ready" ]; then
-    printf '  \033[32m✓\033[0m DeepSeek 已可用\n' >&2
+    printf '  \033[32m✓\033[0m {{t "deepseek_available"}}\n' >&2
   else
-    printf '  \033[33m·\033[0m 要用 DeepSeek：在网页「编码工具」里安装 DeepSeek 后即可使用。\n' >&2
+    printf '  \033[33m·\033[0m {{t "deepseek_install"}}\n' >&2
   fi
 }
 probe_agents
 
-# ── 6. 设备授权直显（与 install.ps1 第 6 步同款）——
-#    daemon 需要授权时把机器码 + 网址写 $AUTH_FILE（deviceauth.go），此前只能 journalctl 才看到
-#    （无界面 Linux 真机反馈：「非要我执行命令，这对用户来讲太复杂了」）。这里轮询直印到安装终端：
-#    · 文件出现 → 打印机器码框，继续等授权完成（授权 + 入册成功后 daemon 会删除该文件）；
-#    · 窗口内未出现 → 本机多半已授权过（重装 / token 仍有效），如实说明后收尾。
+{{/* # ── 6. 设备授权直显（与 install.ps1 第 6 步同款）—— */}}
+{{/* #    daemon 需要授权时把机器码 + 网址写 $AUTH_FILE（deviceauth.go），此前只能 journalctl 才看到 */}}
+{{/* #    （无界面 Linux 真机反馈：「非要我执行命令，这对用户来讲太复杂了」）。这里轮询直印到安装终端： */}}
+{{/* #    · 文件出现 → 打印机器码框，继续等授权完成（授权 + 入册成功后 daemon 会删除该文件）； */}}
+{{/* #    · 窗口内未出现 → 本机多半已授权过（重装 / token 仍有效），如实说明后收尾。 */}}
 {{if not .EnrollCode}}
 if [ "$enrolled" = 1 ] && [ "$#" -eq 0 ]; then
-  log "接入信息已保留。"
+  log "{{t "enrollment_preserved"}}"
   exit 0
 fi
 case "$enrolled_status" in
@@ -427,25 +427,25 @@ case "$enrolled_status" in
     exit 0
     ;;
 esac
-log "检查是否需要设备授权（最多等 ~20s）…"
+log "{{t "check_device_auth"}}"
 auth_shown=""
 i=0
 while [ $i -lt 20 ]; do
   if [ -f "$AUTH_FILE" ] && [ "$AUTH_FILE" -nt "$auth_reference" ]; then auth_shown=1; break; fi
   status_message="$(env KITE_DAEMON_CONF_FILE="$CONF_FILE" "$DAEMON_BIN" status)" || status_message=""
-  case "$status_message" in *'旧记录已停用'*) log "$status_message"; exit 1 ;; esac
+  case "$status_message" in *"$(printf '%b' '{{t "sh_status_retired"}}')"*) log "$status_message"; exit 1 ;; esac
   i=$((i + 1)); sleep 1
 done
 if [ -n "$auth_shown" ]; then
-  printf '\n  \033[33m┌─ 云鸢设备授权 ────────────────────────────────\033[0m\n' >&2
+  printf '\n  \033[33m┌─ {{t "device_auth_title"}} ────────────────────────────────\033[0m\n' >&2
   while IFS= read -r _line; do
     printf '  \033[33m│\033[0m %s\n' "$_line" >&2
   done < "$AUTH_FILE"
   printf '  \033[33m└───────────────────────────────────────────────\033[0m\n\n' >&2
   if [ "$ticket_written" = 1 ]; then
-    log "请在云鸢网页「等你决定」里同意这台电脑接入；本终端将等待完成（最多 ~3 分钟，Ctrl-C 退出不影响后台授权）…"
+    log "{{t "wait_ticket_approval"}}"
   else
-    log "在任意设备打开上方网址输码授权；本终端将等待授权完成（最多 ~3 分钟，Ctrl-C 退出不影响后台授权）…"
+    log "{{t "wait_device_code"}}"
   fi
   j=0
   while [ $j -lt 180 ]; do
@@ -454,24 +454,24 @@ if [ -n "$auth_shown" ]; then
   done
   if [ ! -f "$AUTH_FILE" ]; then
     status_message="$(env KITE_DAEMON_CONF_FILE="$CONF_FILE" "$DAEMON_BIN" status)" || status_message=""
-    case "$status_message" in *'旧记录已停用'*) log "$status_message"; exit 1 ;; esac
-    printf '\n\033[32m✓ 授权完成，{{eco "eco.rt.install.linked"}}。\033[0m\n' >&2
+    case "$status_message" in *"$(printf '%b' '{{t "sh_status_retired"}}')"*) log "$status_message"; exit 1 ;; esac
+    printf '\n\033[32m✓ {{t "authorization_done"}}{{eco "eco.rt.install.linked"}}{{t "sentence_end"}}\033[0m\n' >&2
   else
-    printf '\n\033[33m· 尚未完成授权（不影响：随时可授权）。\033[0m机器码见 %s，或 journalctl --user -u kite-daemon -f\n' "$AUTH_FILE" >&2
+    printf '\n\033[33m· {{t "authorization_later"}}\033[0m{{t "authorization_file_hint"}}\n' "$AUTH_FILE" >&2
   fi
 else
-  log "暂未出现授权提示，请稍后查看服务状态。"
+  log "{{t "authorization_not_shown"}}"
 fi
 
 {{end}}
-printf '\n\033[32m✓ 云鸢 daemon 已安装并启动。\033[0m\n' >&2
+printf '\n\033[32m✓ {{t "sh_install_success"}}\033[0m\n' >&2
 cat >&2 <<EOF
 
-  · 配置：$CONF_FILE
-  · 服务：登录用户态自启（systemd --user / launchd LaunchAgent），崩溃自重启
+  · {{t "sh_summary_config"}}
+  · {{t "sh_summary_service"}}
 
-{{if not .EnrollCode}}如需再次查看授权提示 / 运行状态：
-  · 授权文件：${AUTH_FILE}（需要授权时才存在）
+{{if not .EnrollCode}}{{t "sh_summary_status"}}
+  · {{t "sh_summary_authfile"}}
 {{end}}
   · Linux ：journalctl --user -u kite-daemon -f
   · macOS ：log stream --predicate 'process == "kite-daemon"'
