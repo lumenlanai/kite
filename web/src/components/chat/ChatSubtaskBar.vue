@@ -12,9 +12,11 @@ import { pushLayer } from '../../util/layerStack'
 import ChatSubtaskLine from './ChatSubtaskLine.vue'
 import { useSubtaskText } from './subtaskText'
 import type { ActionEntry, ChatEntry } from './chatTypes'
+import { useChatClock } from './chatClock'
 
-const props = defineProps<{ entries: ChatEntry[]; now: number; /** 回看已结束的对话：不画条。 */ record?: boolean }>()
+const props = defineProps<{ entries: ChatEntry[]; /** 回看已结束的对话：不画条。 */ record?: boolean }>()
 const emit = defineEmits<{ open: [id: string, event: MouseEvent] }>()
+const clock = useChatClock()
 const words = computed(() => chatMessages[locale.value])
 const w = (k: ChatMessageKey, p: Record<string, string | number> = {}) => interpolate(words.value[k], p)
 
@@ -27,7 +29,7 @@ const batch = computed(() => subs.value.filter((a) => a.turn === lastTurn.value 
 const batchEnded = computed(() => batch.value.filter((a) => !isRunning(a)).length)
 const active = computed(() => !props.record && running.value.length > 0)
 const single = computed(() => (subs.value.length === 1 ? subs.value[0]! : null))
-const one = useSubtaskText(() => single.value ?? subs.value[0]!, () => props.now)
+const one = useSubtaskText(() => single.value ?? subs.value[0]!, clock)
 
 const label = computed(() => {
   if (single.value) return single.value.subtask!.title
@@ -57,7 +59,7 @@ function place() {
 watch([() => subs.value.map((a) => `${a.id}:${groupOf(a)}`).join(','), frozen], () => !frozen.value && place(), { immediate: true })
 const byId = computed(() => new Map(subs.value.map((a) => [a.id, a])))
 const timeOf = (at: number) => {
-  const same = new Date(at).toDateString() === new Date(props.now).toDateString()
+  const same = new Date(at).toDateString() === new Date(clock()).toDateString()
   return formatDateTime(at, same ? { year: undefined, month: undefined, day: undefined } : { year: undefined })
 }
 // ── 二级组（v3 默认收起；v4 改为普通折叠，用户 11-17）：已完成、已关闭默认只露组头（组名 + 个数 + 箭头），
@@ -176,7 +178,7 @@ watch(() => !active.value || subs.value.length < 2, (v) => v && close())
           @focusout="onFocusOut"
         >
           <li v-for="r in runRows" :key="r.key" class="stb-row g-running" data-group="running">
-            <ChatSubtaskLine :action="r.action" :now="now" :when="r.when" bare @open="(id, ev) => emit('open', id, ev)" />
+            <ChatSubtaskLine :action="r.action" :when="r.when" bare @open="(id, ev) => emit('open', id, ev)" />
           </li>
           <li v-for="g in groups" :key="g.group" :class="['stb-grp', `g-${g.group}`, { 'stb-sep': g.sep }]" data-testid="chat-subtask-group" :data-group="g.group">
             <button v-if="g.head" type="button" class="stb-gbtn" :aria-expanded="g.open" @click="toggleGroup(g.group, $event)">
@@ -185,7 +187,7 @@ watch(() => !active.value || subs.value.length < 2, (v) => v && close())
             </button>
             <ul class="stb-grows" :data-open="g.open" :inert="!g.open || undefined">
               <li v-for="r in g.rows" :key="r.key" :class="['stb-row', `g-${r.group}`]" :data-group="r.group">
-                <ChatSubtaskLine :action="r.action" :now="now" :when="r.when" minor bare @open="(id, ev) => emit('open', id, ev)" />
+                <ChatSubtaskLine :action="r.action" :when="r.when" minor bare @open="(id, ev) => emit('open', id, ev)" />
               </li>
             </ul>
           </li>

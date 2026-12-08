@@ -2,17 +2,22 @@
 // 读写全部包在 try/catch 里——隐私窗口、清过站点数据、存储被禁时 IndexedDB 不可用，这时整个缓存层停用，
 // 行为与没有缓存时完全相同，所以这里的函数永远不抛错。
 import type { ConvItem, ConvLive, ConvRecordMeta, ConvSupport } from '../wire/events'
+import { itemTextBytes } from './convWeight'
 
 /** 缓存值的格式版本；对不上的一律当作损坏，删掉后整份重取。 */
 // 1 版缓存的 rev 可能已越过漏补的条目，整份丢掉重取一次。
 const CACHE_VERSION = 2
-const MAX_ENTRY_BYTES = 8 * 1024 * 1024
+// 单段对话缓存的上限：按文本字段长度估算的字符数（itemTextBytes），不做序列化。
+const MAX_ENTRY_BYTES = 2_000_000
 const MAX_TOTAL_BYTES = 64 * 1024 * 1024
 /** 超过总量后淘汰到这个大小。 */
 const EVICT_TO_BYTES = 48 * 1024 * 1024
 /** 单条超限时只留最新的这么多条（与服务端一窗的条数上限一致）。 */
 const KEEP_ITEMS = 300
-const WRITE_THROTTLE_MS = 2000
+// 写入：内容停止变化 2 秒后写；持续变化时最迟 10 秒写一次；到点后放进浏览器空闲回调。
+const WRITE_DEBOUNCE_MS = 2000
+const WRITE_MAX_WAIT_MS = 10_000
+const IDLE_TIMEOUT_MS = 2000
 
 export type CacheSource = 'live' | 'record'
 
@@ -43,8 +48,12 @@ export interface ConvCacheBackend {
   list(): Promise<CacheMeta[]>
 }
 
-const DB_NAME = 'kite-conv-cache'
+// 新库：值与「大小 / 最近使用时间」分两个仓放，淘汰清单只读 meta，不碰别人的值。旧库 kite-conv-cache 首次打开新库时删掉（不读内容）。
+const DB_NAME = 'kite-conv-cache-v2'
+const OLD_DB_NAME = 'kite-conv-cache'
 const STORE = 'entries'
+const META = 'meta'
+let oldDbDropped = false
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -55,44 +64,71 @@ function openDb(): Promise<IDBDatabase> {
     const req = indexedDB.open(DB_NAME, 1)
     req.onupgradeneeded = () => {
       req.result.createObjectStore(STORE)
+      req.result.createObjectStore(META)
     }
-    req.onsuccess = () => resolve(req.result)
+    req.onsuccess = () => {
+      if (!oldDbDropped) {
+        oldDbDropped = true
+        try {
+          indexedDB.deleteDatabase(OLD_DB_NAME)
+        } catch {
+          // 删不掉就留着，缓存可丢弃
+        }
+      }
+      resolve(req.result)
+    }
     req.onerror = () => reject(req.error ?? new Error('indexedDB open failed'))
   })
 }
 
-function run<T>(mode: IDBTransactionMode, fn: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+/** 在一个事务里（两个仓）做一件事；事务提交后才算完成。 */
+function run<T>(mode: IDBTransactionMode, fn: (tx: IDBTransaction) => IDBRequest<T>): Promise<T> {
   return openDb().then(
     (db) =>
       new Promise<T>((resolve, reject) => {
-        const tx = db.transaction(STORE, mode)
-        const req = fn(tx.objectStore(STORE))
-        req.onsuccess = () => resolve(req.result)
+        const tx = db.transaction([STORE, META], mode)
+        let result: T
+        const req = fn(tx)
+        req.onsuccess = () => {
+          result = req.result
+        }
         req.onerror = () => reject(req.error ?? new Error('indexedDB request failed'))
-        tx.oncomplete = () => db.close()
-        tx.onabort = () => db.close()
+        tx.oncomplete = () => {
+          db.close()
+          resolve(result)
+        }
+        tx.onabort = () => {
+          db.close()
+          reject(tx.error ?? new Error('indexedDB aborted'))
+        }
       }),
   )
 }
 
 const idbBackend: ConvCacheBackend = {
-  get: (key) => run<unknown>('readonly', (s) => s.get(key)),
+  get: (key) => run<unknown>('readonly', (tx) => tx.objectStore(STORE).get(key)),
   async put(key, value) {
-    await run('readwrite', (s) => s.put(value, key))
+    await run('readwrite', (tx) => {
+      tx.objectStore(STORE).put(value, key)
+      return tx.objectStore(META).put({ bytes: value.bytes, usedAt: value.usedAt }, key)
+    })
   },
   async remove(key) {
-    await run('readwrite', (s) => s.delete(key))
+    await run('readwrite', (tx) => {
+      tx.objectStore(STORE).delete(key)
+      return tx.objectStore(META).delete(key)
+    })
   },
   async list() {
     const db = await openDb()
     return new Promise<CacheMeta[]>((resolve, reject) => {
       const out: CacheMeta[] = []
-      const tx = db.transaction(STORE, 'readonly')
-      const req = tx.objectStore(STORE).openCursor()
+      const tx = db.transaction(META, 'readonly')
+      const req = tx.objectStore(META).openCursor()
       req.onsuccess = () => {
         const cur = req.result
         if (!cur) return
-        const v = cur.value as Partial<CachedConv> | null
+        const v = cur.value as Partial<CacheMeta> | null
         out.push({ key: String(cur.key), bytes: typeof v?.bytes === 'number' ? v.bytes : 0, usedAt: typeof v?.usedAt === 'number' ? v.usedAt : 0 })
         cur.continue()
       }
@@ -184,18 +220,20 @@ export interface CacheSnapshot {
   live?: ConvLive | null
 }
 
-const pending = new Map<string, { timer: ReturnType<typeof setTimeout>; read: () => CacheSnapshot | null }>()
+const pending = new Map<string, { timer: ReturnType<typeof setTimeout>; firstAt: number; read: () => CacheSnapshot | null }>()
 // 已结束的对话：之后的写入一律忽略，直到它重新开始。
 const blocked = new Set<string>()
+
+const sizeOf = (items: readonly ConvItem[]) => items.reduce((n, it) => n + itemTextBytes(it), 0)
 
 function pack(s: CacheSnapshot): CachedConv {
   let items = s.items
   let olderSeq = s.olderSeq
-  let bytes = JSON.stringify(items).length
+  let bytes = sizeOf(items)
   if (bytes > MAX_ENTRY_BYTES && items.length > KEEP_ITEMS) {
     items = items.slice(-KEEP_ITEMS)
     olderSeq = items[0]!.seq
-    bytes = JSON.stringify(items).length
+    bytes = sizeOf(items)
   }
   return { v: CACHE_VERSION, epoch: s.epoch, rev: s.rev, lastSeq: s.lastSeq, olderSeq, support: s.support, items, record: s.record ?? null, bytes, usedAt: Date.now() }
 }
@@ -219,22 +257,30 @@ async function writeNow(key: string, read: () => CacheSnapshot | null): Promise<
   }
 }
 
-/** 登记一次写入：同一段对话 2 秒内最多写一次，写的是到点时的最新内容。 */
+/** 到点后放进浏览器空闲回调（没有该接口时下一个宏任务）；写之前再看一眼它有没有被拦下。 */
+function whenIdle(fn: () => void): void {
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(fn, { timeout: IDLE_TIMEOUT_MS })
+  else setTimeout(fn, 0)
+}
+
+/** 登记一次写入：内容停止变化 2 秒后写；持续变化时最迟 10 秒写一次；写的是到点时的最新内容。 */
 export function scheduleConvCacheWrite(sessionId: string, source: CacheSource, read: () => CacheSnapshot | null): void {
   if (disabled || !account) return
   const key = keyOf(sessionId, source)
   if (blocked.has(key)) return
   const cur = pending.get(key)
-  if (cur) {
-    cur.read = read
-    return
-  }
+  const firstAt = cur?.firstAt ?? Date.now()
+  if (cur) clearTimeout(cur.timer)
+  const wait = Math.max(0, Math.min(WRITE_DEBOUNCE_MS, firstAt + WRITE_MAX_WAIT_MS - Date.now()))
   const timer = setTimeout(() => {
     const p = pending.get(key)
     pending.delete(key)
-    if (p) void writeNow(key, p.read)
-  }, WRITE_THROTTLE_MS)
-  pending.set(key, { timer, read })
+    if (!p) return
+    whenIdle(() => {
+      if (!blocked.has(key)) void writeNow(key, p.read)
+    })
+  }, wait)
+  pending.set(key, { timer, firstAt, read })
 }
 
 /** 关页前把排队的写入立刻发出去（尽力而为）。 */

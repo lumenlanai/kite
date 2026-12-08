@@ -20,5 +20,11 @@ describe('配上对的气泡跟着送达记录写失败', () => {
     expect(failed).toMatchObject({ delivery: 'failed', deliveryReason: 'key_missing', keptForResend: true, deliveryId: 'd1' })
     expect(userOf([rec({})])).toMatchObject({ delivery: 'delivered' })
     expect(userOf([])).toMatchObject({ delivery: 'delivered' })
+    // 派生函数不改入参：传入的条目数组与其中的对象逐字段不变（气泡的失败写在副本上）。
+    const input = chatEntriesOf(items)
+    const before = JSON.parse(JSON.stringify(input))
+    const out = withLocalDeliveries(input, [rec({ state: 'failed', outcome: 'failed', reason: 'key_missing' })], T0 + 1000)
+    expect(input).toEqual(before)
+    expect(out.find((e) => e.kind === 'user')).toMatchObject({ delivery: 'failed' })
   })
 })

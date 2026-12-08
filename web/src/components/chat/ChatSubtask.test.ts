@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { nextTick, ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { interpolate, locale } from '../../i18n'
 import { chatMessages } from '../../i18n/chat'
@@ -12,9 +13,13 @@ import ChatSubtaskLine from './ChatSubtaskLine.vue'
 import ChatSubtaskDialog from './ChatSubtaskDialog.vue'
 import ChatSubtaskBar from './ChatSubtaskBar.vue'
 import ChatView from './ChatView.vue'
+import { chatClockKey } from './chatClock'
 
 // 子任务行、弹窗和任务条的行为测试。
 const T0 = Date.parse('2026-11-05T00:00:00Z')
+// 秒级时钟由 ChatView 提供；单独挂载子组件时在这里给一个。
+const clockAt = (now: number) => ref(now)
+const withClock = (c: ReturnType<typeof clockAt>) => ({ global: { provide: { [chatClockKey as symbol]: c } } })
 const st = (over: Partial<ConvSubtask>): ConvSubtask => ({ title: '整理发布说明', state: 'running', startedAt: T0, ...over })
 let n = 0
 const action = (sub: ConvSubtask | undefined, over: Partial<ActionEntry> = {}): ActionEntry =>
@@ -65,7 +70,7 @@ describe('子任务进消息流', () => {
 })
 
 describe('子任务行', () => {
-  const lines = (actions: ActionEntry[], now = T0 + 192_000) => actions.map((a) => mount(ChatSubtaskLine, { props: { action: a, now } }))
+  const lines = (actions: ActionEntry[], now = T0 + 192_000) => actions.map((a) => mount(ChatSubtaskLine, { props: { action: a }, ...withClock(clockAt(now)) }))
   const q = (w: ReturnType<typeof lines>[number], id: string) => w.find(`[data-testid="${id}"]`)
 
   it('四态的状态点与现状文字；未知终态值按已停止，不当成完成（S7）', () => {
@@ -150,7 +155,8 @@ describe('子任务弹窗', () => {
   const read = (seq: number): ConvItem => ({ id: `r${seq}`, seq, kind: 'action', turn: 't', state: 'done', actionKind: 'read', tool: 'Read', summary: { path: `/w/f${seq}.md` } })
   const items: ConvItem[] = [{ id: 'u', seq: 1, kind: 'user', turn: 't', text: '整理发布说明', source: 'kite', sender: { kind: 'user' } }, read(2), read(3), { id: 'x', seq: 4, kind: 'text', turn: 't', text: '先看模板。' }, cmd(5), cmd(6), cmd(7)]
   const ok = (over: Partial<ConvSubtaskProcess> = {}) => async (id: string): Promise<ConvSubtaskProcess> => ({ sessionId: 's', actionId: id, ok: true, epoch: 'e', rev: 1, items, ...over })
-  const dialog = (a: ActionEntry, load: (id: string, q: object) => Promise<ConvSubtaskProcess>) => mount(ChatSubtaskDialog, { attachTo: document.body, props: { action: a, now: T0 + 5000, load } })
+  const clock = clockAt(T0 + 5000)
+  const dialog = (a: ActionEntry, load: (id: string, q: object) => Promise<ConvSubtaskProcess>) => mount(ChatSubtaskDialog, { attachTo: document.body, props: { action: a, load }, ...withClock(clock) })
   const $ = (id: string) => document.querySelector(`[data-testid="${id}"]`) as HTMLElement | null
 
   it('弹窗里的过程按主对话规则折叠，可展开', async () => {
@@ -174,7 +180,8 @@ describe('子任务弹窗', () => {
     const w = dialog(action(st({ steps: 1 }), { id: 'a' }), load)
     gates[0]!(reply(1, false))
     await flushPromises()
-    await w.setProps({ now: T0 + 9000 }) // 时间走不触发取数
+    clock.value = T0 + 9000 // 时间走不触发取数
+    await nextTick()
     await w.setProps({ action: action(st({ steps: 2 }), { id: 'a' }) })
     expect(calls[1]).toEqual({ sinceRev: 1, epoch: 'e' })
     await w.setProps({ action: action(st({ steps: 3 }), { id: 'a' }) })
@@ -217,7 +224,7 @@ describe('子任务弹窗', () => {
 })
 
 describe('子任务条（假时钟）', () => {
-  const bar = (entries: ChatEntry[], now: number) => mount(ChatSubtaskBar, { props: { entries, now } })
+  const bar = (entries: ChatEntry[], now: number) => mount(ChatSubtaskBar, { props: { entries }, ...withClock(clockAt(now)) })
 
   it('收起态写在跑与已结束的个数；只有 1 个时点条直开它', async () => {
     const w = bar([action(st({ startedAt: T0 })), action(st({ startedAt: T0 + 100_000 })), action(st({ state: 'done', endedAt: T0 + 50_000 }))], T0 + 192_000)
@@ -237,7 +244,7 @@ describe('子任务条（假时钟）', () => {
     expect(w.get('[data-testid="chat-subtask-bar"]').attributes('data-state')).toBe('running')
     await w.setProps({ entries: [{ ...sub, subtask: st({ state: 'stopped', endedAt: T0 + 6000 }) }] })
     expect(w.find('[data-testid="chat-subtask-bar"]').exists()).toBe(false)
-    expect(mount(ChatSubtaskBar, { props: { entries: [action(st({}))], now: T0 + 5000, record: true } }).find('[data-testid="chat-subtask-bar"]').exists()).toBe(false)
+    expect(mount(ChatSubtaskBar, { props: { entries: [action(st({}))], record: true }, ...withClock(clockAt(T0 + 5000)) }).find('[data-testid="chat-subtask-bar"]').exists()).toBe(false)
   })
 
   it('正在进行整组列出，已完成、已关闭默认只露组头，点组头在它下方展开；指针在列表上时不换组，移开后才换', async () => {

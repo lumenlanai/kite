@@ -35,6 +35,8 @@ export function createKiteApp(opts: { auth: AuthProvider; plugins: KitePlugin[] 
   const router = createKiteRouter(opts.plugins)
   const pinia = createPinia()
   const app = createApp(KiteRoot)
+  // 开发态性能打点：?vuePerf=1 打开 Vue 的组件渲染计时（性能门按它数每个组件的重渲染；生产包里这一行整段摇掉）。
+  if (import.meta.env.DEV && new URLSearchParams(location.search).get('vuePerf') === '1') app.config.performance = true
   app.directive('rail', rail)
   app.use(pinia)
   app.provide(kiteAppKey, { pinia, router })

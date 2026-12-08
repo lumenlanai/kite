@@ -49,8 +49,14 @@ afterEach(() => {
 })
 
 describe('convCache', () => {
-  it('写入按 2 秒节流，到点写的是最新内容；再读回来与写入一致', async () => {
+  it('写入按防抖：停止变化 2 秒后写最新内容，持续变化最迟 10 秒写一次；再读回来与写入一致', async () => {
     const { backend, map } = memoryBackend()
+    const puts: number[] = []
+    const rawPut = backend.put
+    backend.put = async (k, v) => {
+      puts.push(v.rev)
+      await rawPut(k, v)
+    }
     setConvCacheBackendForTest(backend)
     setConvCacheAccount('u1')
     let cur = snap(2)
@@ -63,6 +69,16 @@ describe('convCache', () => {
     const got = await readConvCache('s1', 'live')
     expect(got?.rev).toBe(3)
     expect(got?.items).toHaveLength(3)
+    // 每 500ms 变化一次：10 秒内一次不写，到第 10 秒恰好写 1 次，写的是到点时的最新内容。
+    puts.length = 0
+    for (let i = 1; i <= 20; i++) {
+      const cur = snap(10 + i)
+      scheduleConvCacheWrite('s2', 'live', () => cur)
+      await vi.advanceTimersByTimeAsync(500)
+      if (i < 20) expect(puts).toHaveLength(0)
+    }
+    await vi.advanceTimersByTimeAsync(10)
+    expect(puts).toEqual([30])
   })
 
   it('对话结束删掉进行中的缓存，之后迟到的写入被忽略，续接后恢复；记录视图的缓存不受影响', async () => {

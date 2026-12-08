@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { shallowReactive } from 'vue'
 import { CONV_FEATURE_NAV_V1, CONV_RECORD_ARRIVAL_WINDOW_MS, CONV_SNAPSHOT_DENIED_SESSION_STARTING, CONV_SNAPSHOT_NEGATIVE_REASONS } from '../wire/events'
 import { allowLiveConvCache, dropLiveConvCache, readConvCache, scheduleConvCacheWrite } from '../util/convCache'
+import { itemTextBytes } from '../util/convWeight'
 import { isOwnUserItem, type NavIndex } from '../util/chatNav'
 import type { ConvCompacting, ConvDelta, ConvIndex, ConvItem, ConvLive, ConvRecordMeta, ConvSnapshot, ConvSnapshotDenied, ConvSupport, ConvUnavailableReason } from '../wire/events'
 
@@ -212,16 +213,6 @@ function applyDelta(items: readonly ConvItem[], d: ConvDelta): ConvItem[] {
 }
 
 const hasNav = (s: ConvSupport | null | undefined) => !!s?.features?.includes(CONV_FEATURE_NAV_V1)
-
-// 文本字节估算（I3.2）：按 text / prompt / detail / result.preview 的长度；条目不可变，按对象缓存。
-const weightMemo = new WeakMap<ConvItem, number>()
-function textBytes(it: ConvItem): number {
-  let n = weightMemo.get(it)
-  if (n !== undefined) return n
-  n = (it.text?.length ?? 0) + (it.prompt?.length ?? 0) + (it.detail?.length ?? 0) + (it.result?.preview?.length ?? 0)
-  weightMemo.set(it, n)
-  return n
-}
 
 /** 钉住、不得卸下的条目：开着的等待 / 提问卡、在跑的动作与轮、跳转目标。 */
 function pinnedItem(it: ConvItem, jumpSeq: number | undefined): boolean {
@@ -603,7 +594,7 @@ export const useConvStore = defineStore('conv', () => {
     if (!e) return
     let items = e.items
     let bytes = 0
-    for (const it of items) bytes += textBytes(it)
+    for (const it of items) bytes += itemTextBytes(it)
     if (items.length <= CACHE_MAX_ITEMS && bytes <= CACHE_MAX_BYTES) return
     const vp = e.viewport
     const last = items[items.length - 1]?.seq ?? 0
@@ -635,7 +626,7 @@ export const useConvStore = defineStore('conv', () => {
       const side = order.find((s) => (s === 'top' ? topOk() : bottomOk()))
       if (!side) break
       const gone = side === 'top' ? items.slice(0, EVICT_CHUNK) : items.slice(-EVICT_CHUNK)
-      for (const it of gone) bytes -= textBytes(it)
+      for (const it of gone) bytes -= itemTextBytes(it)
       if (side === 'top') {
         items = items.slice(EVICT_CHUNK)
         olderSeq = items[0]!.seq

@@ -19,7 +19,7 @@ import { useLinkGateStore } from '../stores/linkGate'
 import { copyText } from '../util/clipboard'
 import { isLocalImageSrc, localImageName } from '../util/localImage'
 import { isDiagramCode, useMarkdownDiagrams } from '../composables/useMarkdownDiagrams'
-import { t } from '../i18n'
+import { locale, t } from '../i18n'
 
 // variant：chat（默认）= 智能体输出，紧凑、单换行即换行；doc = 成篇的文档（知识页读文档应用文档），
 // 按阅读产品排版：标题分级、宽行距、列表 / 表格 / 代码 / 引用各有版式，换行按标准 Markdown（空行分段）。
@@ -34,23 +34,6 @@ const props = withDefaults(
 
 // markdown-it 实例整页共用（util/markdownEngines）：chat = 智能体输出，单换行即换行；doc = 成篇文档，按标准 Markdown；
 // plain = 原始 HTML 当文字。代码块高亮也在那里。
-
-// 清洗之后、进入任何会真正解析的 DOM 之前：本机图片的 src 挪到 data-local-src。
-// 用 template 解析（内容是惰性的、不会触发图片请求），后面的 decorate / codeShell 才不会把本机路径发给网页服务器。
-function moveLocalSrc(html: string): string {
-  if (typeof document === 'undefined' || !html.includes('<img')) return html
-  const tpl = document.createElement('template')
-  tpl.innerHTML = html
-  let moved = false
-  for (const img of Array.from(tpl.content.querySelectorAll('img[src]'))) {
-    const src = img.getAttribute('src') ?? ''
-    if (!isLocalImageSrc(src)) continue
-    img.setAttribute('data-local-src', src)
-    img.removeAttribute('src')
-    moved = true
-  }
-  return moved ? tpl.innerHTML : html
-}
 
 // 清洗之后再补两处只为排版的外壳（只插入固定的标签与 class，不引入任何外来内容）：
 // - 表格包一层可横向滚动的框，宽表不把正文撑出去；
@@ -132,7 +115,7 @@ function onAuxClick(e: MouseEvent) {
 // 这两步都在清洗之后，只插入固定的标签、class 与 data 属性，文字一律走 textContent。
 const paths = inject(chatPathsKey, null)
 // 每个代码块（pre）包一层 div.md-code，右上角放一个固定的「复制」按钮（标签、class 固定，文字走 textContent）。
-function wrapCode(box: HTMLElement, diagram: boolean) {
+function wrapCode(box: ParentNode, diagram: boolean) {
   for (const pre of Array.from(box.querySelectorAll('pre'))) {
     const shell = document.createElement('div')
     shell.setAttribute('class', 'md-code')
@@ -178,17 +161,32 @@ function wrapCode(box: HTMLElement, diagram: boolean) {
     } else shell.append(pre, btn)
   }
 }
-function codeShell(html: string): string {
-  if (typeof document === 'undefined' || !html.includes('<pre')) return html
-  const box = document.createElement('div')
-  box.innerHTML = html
-  wrapCode(box, true)
-  return box.innerHTML
-}
-function decorate(html: string): string {
-  if (typeof document === 'undefined') return html
-  const box = document.createElement('div')
-  box.innerHTML = html
+// 清洗之后一次解析、一次序列化：清洗后的字符串放进一个 template（内容是惰性的、不会触发图片请求），
+// 依次做「本机图片 src 挪到 data-local-src」「代码块外壳」「链接装饰」「嵌入记号」「路径记号」，最后序列化一次。
+// 只插入固定的标签、class 与 data 属性，文字一律走 textContent。
+function enhance(clean: string, doc: boolean): string {
+  const shelled = doc ? docShell(clean) : clean
+  if (typeof document === 'undefined') return shelled
+  // 成篇文档只有含代码块或图片时才需要再走一遍 DOM；没有就原样返回。
+  if (doc && !shelled.includes('<pre') && !shelled.includes('<img')) return shelled
+  const tpl = document.createElement('template')
+  tpl.innerHTML = shelled
+  const box = tpl.content
+  let changed = !doc
+  for (const img of Array.from(box.querySelectorAll('img[src]'))) {
+    const src = img.getAttribute('src') ?? ''
+    if (!isLocalImageSrc(src)) continue
+    img.setAttribute('data-local-src', src)
+    img.removeAttribute('src')
+    changed = true
+  }
+  if (doc) {
+    if (shelled.includes('<pre')) {
+      wrapCode(box, true)
+      changed = true
+    }
+    return changed ? tpl.innerHTML : shelled
+  }
   wrapCode(box, !props.noHtml)
   for (const a of Array.from(box.querySelectorAll('a[href]'))) {
     const u = parseWebUrl(a.getAttribute('href') ?? '')
@@ -203,13 +201,39 @@ function decorate(html: string): string {
   if (paths) markPaths(box)
   // 不在对话页（没有路径判断）：本机路径的锚点拆成纯文字，不留假链接。
   else for (const a of Array.from(box.querySelectorAll(`a[href^="${PATH_ANCHOR}"]`))) a.replaceWith(...Array.from(a.childNodes))
-  return box.innerHTML
+  return tpl.innerHTML
+}
+
+// 渲染结果按输入复用（模块级 LRU，最多 100 条、总字符不超过 4,000,000）：同一段正文换个行或回到视口再挂上时不重算。
+// 键 = 写法、是否纯文本、有无路径判断、界面语言、嵌入布局、原文——这些就是输出的全部输入。
+const RENDER_MAX_ENTRIES = 100
+const RENDER_MAX_CHARS = 4_000_000
+const rendered = new Map<string, string>()
+let renderedChars = 0
+function renderOnce(key: string, make: () => string): string {
+  const hit = rendered.get(key)
+  if (hit !== undefined) {
+    rendered.delete(key)
+    rendered.set(key, hit)
+    return hit
+  }
+  const out = make()
+  rendered.set(key, out)
+  renderedChars += key.length + out.length
+  for (const [oldest, v] of rendered) {
+    if (rendered.size <= RENDER_MAX_ENTRIES && renderedChars <= RENDER_MAX_CHARS) break
+    rendered.delete(oldest)
+    renderedChars -= oldest.length + v.length
+  }
+  return out
 }
 
 const html = computed(() => {
   const text = props.text ?? ''
-  if (props.variant === 'doc') return codeShell(docShell(moveLocalSrc(sanitizeHtml(markdownEngine('doc').render(text)))))
-  return decorate(moveLocalSrc(sanitizeHtml(markdownEngine(props.noHtml ? 'plain' : 'chat').render(text))))
+  const doc = props.variant === 'doc'
+  const layouts = doc ? [] : (props.embeds ?? []).map((e) => e.layout)
+  const key = `${doc ? 'doc' : props.noHtml ? 'plain' : 'chat'}|${paths ? 1 : 0}|${locale.value}|${layouts.join(',')}|${text}`
+  return renderOnce(key, () => enhance(sanitizeHtml(markdownEngine(doc ? 'doc' : props.noHtml ? 'plain' : 'chat').render(text)), doc))
 })
 const body = ref<HTMLElement | null>(null)
 let stopPaths: (() => void) | null = null

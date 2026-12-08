@@ -250,7 +250,7 @@ jobs:
           if [ "$EVENT_NAME" = pull_request ]; then
             hit=false
             changed_paths=$(git diff --name-only "origin/$BASE_REF...HEAD")
-            if grep -Eq '^(\.github/workflows/ci\.yml$|web/src/components/install/|web/src/components/OnboardModal\.vue|web/src/components/DeviceActivate\.vue|web/e2e/install-steps|web/src/i18n/messages\.ts|web/src/styles/|web/src/components/mcp/|web/src/views/AgentAccessView\.vue|web/src/i18n/mcpServices\.ts|web/src/util/phraseSplit\.ts|web/src/components/PhraseText\.vue|web/src/App\.vue|web/e2e/mcp-services|web/src/components/history/|web/src/components/agentloop/LightActionPage\.vue|web/src/i18n/history\.ts|web/e2e/history-record|web/e2e/agent-quota|web/src/components/agentloop/AgentQuotaChip|web/e2e/new-work|web/src/components/NewWorkComposer\.vue|web/src/composables/useSessionStarter\.ts|web/src/composables/useToast\.ts|web/src/components/ToastHost\.vue)' <<< "$changed_paths"; then hit=true; fi
+            if grep -Eq '^(\.github/workflows/ci\.yml$|web/src/components/install/|web/src/components/OnboardModal\.vue|web/src/components/DeviceActivate\.vue|web/e2e/install-steps|web/src/i18n/messages\.ts|web/src/styles/|web/src/components/mcp/|web/src/views/AgentAccessView\.vue|web/src/i18n/mcpServices\.ts|web/src/util/phraseSplit\.ts|web/src/components/PhraseText\.vue|web/src/App\.vue|web/e2e/mcp-services|web/src/components/history/|web/src/components/agentloop/LightActionPage\.vue|web/src/i18n/history\.ts|web/e2e/history-record|web/e2e/agent-quota|web/src/components/agentloop/AgentQuotaChip|web/e2e/new-work|web/src/components/NewWorkComposer\.vue|web/src/composables/useSessionStarter\.ts|web/src/composables/useToast\.ts|web/src/components/ToastHost\.vue|web/src/components/chat/|web/src/components/MarkdownRenderer\.vue|web/src/util/(convCache|convWeight|chatModel|keepIdentity|markdownEngines|sanitizeHtml)\.ts|web/src/stores/conv\.ts|web/src/api/mock(Chat|Nav)\.ts|web/src/main\.ts|web/e2e/chat-stream-perf|web/e2e/fixtures/chat-replay)' <<< "$changed_paths"; then hit=true; fi
           fi
           echo "hit=$hit" >> "$GITHUB_OUTPUT"
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
@@ -283,7 +283,7 @@ jobs:
         if: steps.paths.outputs.hit == 'true'
         working-directory: web
         run: |
-          mkdir -p "$RUNNER_TEMP/install-steps-gate" "$RUNNER_TEMP/mcp-services-gate" "$RUNNER_TEMP/history-record-gate" "$RUNNER_TEMP/agent-quota-gate" "$RUNNER_TEMP/new-work-failure-gate"
+          mkdir -p "$RUNNER_TEMP/install-steps-gate" "$RUNNER_TEMP/mcp-services-gate" "$RUNNER_TEMP/history-record-gate" "$RUNNER_TEMP/agent-quota-gate" "$RUNNER_TEMP/new-work-failure-gate" "$RUNNER_TEMP/chat-stream-perf-gate"
           pnpm dev --host 127.0.0.1 --port 5761 --strictPort > "$RUNNER_TEMP/vite.log" 2>&1 &
           vite_pid=$!
           trap 'kill "$vite_pid" 2>/dev/null || true' EXIT
@@ -306,6 +306,7 @@ jobs:
           GATE_OUT="$RUNNER_TEMP/history-record-gate" node e2e/history-record-geometry.mjs || rc=1
           GATE_OUT="$RUNNER_TEMP/agent-quota-gate" node e2e/agent-quota-geometry.mjs || rc=1
           GATE_OUT="$RUNNER_TEMP/new-work-failure-gate" node e2e/new-work-failure-geometry.mjs || rc=1
+          GATE_OUT="$RUNNER_TEMP/chat-stream-perf-gate" node e2e/chat-stream-perf.mjs || rc=1
           exit "$rc"
       - name: Log geometry evidence
         if: always() && steps.paths.outputs.hit == 'true'
@@ -337,9 +338,15 @@ jobs:
         with:
           name: new-work-failure-geometry
           path: ${{ runner.temp }}/new-work-failure-gate
+      - name: Log chat stream perf evidence
+        if: always() && steps.paths.outputs.hit == 'true'
+        uses: ./.github/actions/keep-evidence
+        with:
+          name: chat-stream-perf
+          path: ${{ runner.temp }}/chat-stream-perf-gate
       - name: Clean up scratch
         if: always()
-        run: rm -rf "$RUNNER_TEMP/install-steps-gate" "$RUNNER_TEMP/mcp-services-gate" "$RUNNER_TEMP/history-record-gate" "$RUNNER_TEMP/agent-quota-gate" "$RUNNER_TEMP/new-work-failure-gate"
+        run: rm -rf "$RUNNER_TEMP/install-steps-gate" "$RUNNER_TEMP/mcp-services-gate" "$RUNNER_TEMP/history-record-gate" "$RUNNER_TEMP/agent-quota-gate" "$RUNNER_TEMP/new-work-failure-gate" "$RUNNER_TEMP/chat-stream-perf-gate"
 
   guards:
     name: Anti-regression guards

@@ -226,10 +226,21 @@ export function useRenderWindow<R extends { key: string }>(o: RenderWindowOption
     compute()
   }
 
+  // 停在底部时，末尾 TAIL_ROWS 行在这里直接按「已挂载」算：新行第一遍渲染就是真行，不先画成占位块（I5）；
+  // 随后 compute 提交的 mounted 也包含它们，结果与这里逐块相同，沿用上一次的数组，ChatView 不再渲染第二遍。
+  let lastBlocks: RenderBlock<R>[] = []
+  const sameBlocks = (a: RenderBlock<R>[], b: RenderBlock<R>[]) =>
+    a.length === b.length &&
+    a.every((x, i) => {
+      const y = b[i]!
+      if (x.type === 'row') return y.type === 'row' && x.key === y.key && x.row === y.row
+      return y.type === 'gap' && x.key === y.key && x.px === y.px && x.from === y.from && x.to === y.to
+    })
   const blocks = computed<RenderBlock<R>[]>(() => {
     void gapsVersion.value
     const rows = o.rows()
     const keep = mounted.value
+    const tailFrom = o.stickTail() ? rows.length - TAIL_ROWS : Infinity
     const out: RenderBlock<R>[] = []
     let gap: { px: number; from: string; to: string; n: number } | null = null
     const flush = () => {
@@ -238,8 +249,9 @@ export function useRenderWindow<R extends { key: string }>(o: RenderWindowOption
       out.push({ type: 'gap', key: `gap:${gap.from}`, px: gap.px + (gap.n - 1) * ROW_GAP, from: gap.from, to: gap.to })
       gap = null
     }
-    for (const r of rows) {
-      if (keep.has(r.key)) {
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i]!
+      if (i >= tailFrom || keep.has(r.key)) {
         flush()
         out.push({ type: 'row', key: r.key, row: r })
         continue
@@ -251,13 +263,16 @@ export function useRenderWindow<R extends { key: string }>(o: RenderWindowOption
       } else gap = { px: heightOf(r), from: r.key, to: r.key, n: 1 }
     }
     flush()
+    if (sameBlocks(lastBlocks, out)) return lastBlocks
+    lastBlocks = out
     return out
   })
 
   /** 行挂上 / 卸下时登记（模板里的函数 ref）。 */
   function track(key: string, el: Element | null) {
     const prev = els.get(key)
-    if (prev && prev !== el) {
+    if (prev === el) return
+    if (prev) {
       ro?.unobserve(prev)
       els.delete(key)
     }
