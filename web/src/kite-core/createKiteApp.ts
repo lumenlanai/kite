@@ -36,7 +36,12 @@ export function createKiteApp(opts: { auth: AuthProvider; plugins: KitePlugin[] 
   const pinia = createPinia()
   const app = createApp(KiteRoot)
   // 开发态性能打点：?vuePerf=1 打开 Vue 的组件渲染计时（性能门按它数每个组件的重渲染；生产包里这一行整段摇掉）。
-  if (import.meta.env.DEV && new URLSearchParams(location.search).get('vuePerf') === '1') app.config.performance = true
+  if (import.meta.env.DEV && new URLSearchParams(location.search).get('vuePerf') === '1') {
+    app.config.performance = true
+    // TEMP-DIAG
+    const trig: unknown[] = ((window as unknown as { __perfTrig: unknown[] }).__perfTrig = [])
+    app.mixin({ renderTriggered(this: { $options: { __name?: string } }, e: { type: string; key: unknown; target: unknown }) { const n = this.$options.__name; if (n === 'ChatPane' || n === 'ChatView') trig.push([Math.round(performance.now()), n, e.type, String(e.key), Object.prototype.toString.call(e.target), (e.target as { id?: string })?.id ?? '']) } })
+  }
   app.directive('rail', rail)
   app.use(pinia)
   app.provide(kiteAppKey, { pinia, router })

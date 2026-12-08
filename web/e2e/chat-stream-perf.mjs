@@ -142,7 +142,7 @@ async function onePass(index) {
       }
     })
     const r = window.__kiteReplay
-    return { long: window.__perf.long, meas: window.__perf.meas, replay: { ticks: r.ticks, tickAt: r.tickAt, tickItems: r.tickItems, replies: r.replies, lastKey: r.lastKey }, metaKeys: keys }
+    return { trig: window.__perfTrig, long: window.__perf.long, meas: window.__perf.meas, replay: { ticks: r.ticks, tickAt: r.tickAt, tickItems: r.tickItems, replies: r.replies, lastKey: r.lastKey }, metaKeys: keys }
   })
   const lastRowShown = await page.locator(`[data-row-key="${data.replay.lastKey}"]`).count()
   // 未过时的现场：滚动位置、挂着的行与占位块、状态行，失败时用来看清为什么。
@@ -188,6 +188,8 @@ async function onePass(index) {
     lastRowShown: lastRowShown > 0,
     scene,
     lastKey: data.replay.lastKey,
+    trigQuiet: data.trig.filter((x) => x[0] >= quietFrom && x[0] < quietEnd).slice(0, 24),
+    trigCounts: Object.entries(data.trig.reduce((m, x) => ((m[`${x[1]} ${x[2]} ${x[3]} ${x[5]}`] = (m[`${x[1]} ${x[2]} ${x[3]} ${x[5]}`] ?? 0) + 1), m), {})).sort((a, b) => b[1] - a[1]).slice(0, 12),
     quietEntries: data.meas.filter(([, t]) => t >= quietFrom && t < quietEnd).slice(0, 40).map(([n, t]) => `${Math.round(t - quietFrom)}ms ${n}`),
   }
 }
