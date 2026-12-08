@@ -1848,15 +1848,13 @@ func (a *App) buildFleetSnapshotForKeeping(actor string, keepEnded int) fleetSna
 	sort.Slice(selected, func(i, j int) bool { return selected[i].ID < selected[j].ID })
 	a.withMentionNamesFor(actor, selected)
 	rawSessions := a.sessions.ListForMachines(owned)
-	if filter {
-		kept := rawSessions[:0]
-		for _, session := range rawSessions {
-			if a.sessionAccessibleTo(actor, session.ID) {
-				kept = append(kept, session)
-			}
+	kept := rawSessions[:0]
+	for _, session := range rawSessions {
+		if (!filter && !sessionRequiresMachineOwner(session)) || a.sessionAccessibleTo(actor, session.ID) {
+			kept = append(kept, session)
 		}
-		rawSessions = kept
 	}
+	rawSessions = kept
 	for _, session := range a.sessions.ListForMachines(map[string]struct{}{"": {}}) {
 		if visible, _ := a.hostedTerminalAccess(actor, session.ID); visible {
 			rawSessions = append(rawSessions, session)
@@ -4436,7 +4434,7 @@ func (a *App) broadcastSessionEvent(sessionID string, f wire.Frame) {
 // become an executable capability.
 func (a *App) activeSessionExecutionAllowed(actor, sessionID, operation string) bool {
 	sess, ok := a.sessions.Get(sessionID)
-	if !ok {
+	if !ok || sessionRequiresMachineOwner(sess) && !a.sessionVisibleToActor(actor, sess) {
 		return false
 	}
 	allowed, err := a.sessionWithinEffectiveScope(actor, sess)

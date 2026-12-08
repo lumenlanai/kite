@@ -78,6 +78,15 @@ func TestOpenDeviceShellUsesMemberAccess(t *testing.T) {
 	if allowed, err := a.sessionWithinEffectiveScope("alice", s); err != nil || !allowed {
 		t.Fatalf("owner shell rejected by effective scope: allowed=%v err=%v", allowed, err)
 	}
+	if err := a.shares.SaveGrant(ctx, ShareGrant{
+		ID: "device-terminal-share", MachineID: machine, SharerAccount: "alice", GranteeAccount: "bob", Status: ShareStatusActive,
+		Scope: MachineScope{Agents: []string{wire.ScopeAgentShell}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if a.sessionAccessibleTo("bob", sessionID) || a.activeSessionExecutionAllowed("bob", sessionID, "term.input") {
+		t.Fatal("shared access exposed the owner's terminal session")
+	}
 	for _, method := range []string{sessiontools.Screen, sessiontools.Input} {
 		args := json.RawMessage(`{"sessionId":"device-shell"}`)
 		if method == sessiontools.Input {
