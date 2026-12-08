@@ -322,7 +322,7 @@ export function ecoProductUrl(product: 'robin' | 'deerlight' | 'beemail' | 'flic
 // ?mockFleet=empty（仅 dev，视觉门 / 支给用户看用）：扮演一个还没接入任何电脑、也没有语音助手设备硬件的新账号
 // （首页落设备页空态）。不带时与原来一致。开机即取值（同 wfmock）。
 // ?mockFleet=kindUnknown：示例机群里 PC-D 的用途读不到（relay 暂时确认不了），看「用途暂未确认」各处的显示。
-// ?mockFleet=shellUnknown：PC-A 看不出是否已允许开终端（新建终端里看第三种状态）。
+// ?mockFleet=shellUnknown：PC-A 看不出终端是否可用（新建终端里看未上报的状态）；?mockFleet=shellLocalOff / shellUpdate：PC-A 的终端不可用（本机关掉了 / 云鸢需要更新）。
 // ?mockFleet=manyEfforts：Codex 报满 7 档思考深度；?mockFleet=deliveryOld：PC-B 接入程序太旧、对话消息送不进去。
 function useMockFleet(): string {
   if (import.meta.env.PROD) return ''

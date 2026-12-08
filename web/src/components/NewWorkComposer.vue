@@ -29,7 +29,7 @@ import { openCodeNeedsManaged } from '../util/conversationMount'
 import { useUiModeStore } from '../stores/uiMode'
 import { useAgentCatalog } from '../composables/useAgentCatalog'
 import { useRouter } from 'vue-router'
-import { normalizeOS, shellEnableSteps } from '../util/osCommands'
+import { normalizeOS } from '../util/osCommands'
 import { isPortableAbsoluteWorkspace, workspaceWithinPrefixes } from '../util/workspacePaths'
 import { companionStartErrorText } from '../util/companionStartError'
 import { actionErrorText } from '../util/actionCodenameError'
@@ -72,7 +72,6 @@ import ModelEffortPopover from './ModelEffortPopover.vue'
 import AttachmentTray from './attachments/AttachmentTray.vue'
 import MentionPopover from './chat/mention/MentionPopover.vue'
 import DirPicker from './DirPicker.vue'
-import ShellEnableSteps from './ShellEnableSteps.vue'
 
 // prefill：「重开领队」把原来那场行动的目标带过来（并打开「起代号」），用户改一改就能再发。
 // preferMachine：从设备页按某台电脑进来时，新建默认选这台电脑（盖过上次记住的）。
@@ -623,10 +622,10 @@ const shellGateState = computed<'on' | 'off' | 'unknown'>(() => {
   const v = currentMachine.value?.shellEnabled
   return v === true ? 'on' : v === false ? 'off' : 'unknown'
 })
+const shellOffText = (m?: { shellOffReason?: string }) => t(m?.shellOffReason === 'update_required' ? 'nwc.shellUpdate' : 'nwc.shellOff')
 const shellGateText = computed(() =>
-  shellGateState.value === 'on' ? t('nwc.shellGate.on') : shellGateState.value === 'off' ? t('nwc.shellGate.off') : t('nwc.shellGate.unknown'),
+  shellGateState.value === 'on' ? t('nwc.shellGate.on') : shellGateState.value === 'off' ? shellOffText(currentMachine.value) : t('nwc.shellGate.unknown'),
 )
-const shellSteps = computed(() => shellEnableSteps(currentMachine.value?.os))
 const fsAuthTodo = computed<string[]>(() => currentMachine.value?.fsAuthPending ?? [])
 // 到期锁控：只锁自有机（分享机由 owner 承担计费）。
 const lockedForMachine = computed(() => ent.isLocked && !!currentMachine.value && currentMachine.value.owned !== false)
@@ -1005,7 +1004,7 @@ const menus = computed<Record<Key, Menu>>(() => ({
         icon: 'monitor',
         on: m.id === machineId.value,
         off: !m.online && !cloudWake(m),
-        sub: cloudWake(m) ? cloudSub(m) : !m.online ? t('nwc.offline') : isShell.value && m.shellEnabled === false ? t('nwc.shellOff') : !isShell.value && m.deliveryNeedsUpdate ? t('nwc.needUpdate') : m.updateState === 'scheduled' ? t('dev.update.newSession') : project.value && projectPlaces(project.value).some((w) => w.machineId === m.id) ? t('nwc.hasProject') : '',
+        sub: cloudWake(m) ? cloudSub(m) : !m.online ? t('nwc.offline') : isShell.value && m.shellEnabled === false ? shellOffText(m) : !isShell.value && m.deliveryNeedsUpdate ? t('nwc.needUpdate') : m.updateState === 'scheduled' ? t('dev.update.newSession') : project.value && projectPlaces(project.value).some((w) => w.machineId === m.id) ? t('nwc.hasProject') : '',
         act: () => { pickMachine(m.id); close() },
       })),
     }],
@@ -1098,9 +1097,6 @@ const dirWarn = computed(() => {
   if (!wsWithinScope.value) return t('newTerm.workspaceOutsideScope', { prefixes: allowedPrefixes.value.join('、') })
   return ''
 })
-const showShellSteps = ref(false)
-// 这台电脑还没允许开终端时，开启步骤直接展开；换了电脑重新判。
-watch(shellGateState, (v) => { showShellSteps.value = v === 'off' }, { immediate: true })
 
 onMounted(() => {
   void loadOptions()
@@ -1286,17 +1282,10 @@ watch(() => props.prefill, (v) => {
       <button type="button" class="nwc-draft" :disabled="!canSaveDraft" data-testid="nwc-save-draft" @click="saveDraft">{{ t('nwc.saveDraft') }}</button>
     </div>
 
-    <!-- 终端：提醒它是整台电脑的命令行；这台电脑没开终端时，给出开启步骤。 -->
+    <!-- 终端：提醒它是整台电脑的命令行；这台电脑的终端不可用时，在状态行说原因。 -->
     <div v-if="isShell" class="nwc-shell" data-testid="nwc-shell">
       <p class="nwc-note warn">{{ t('nwc.shellWarn') }}</p>
       <p class="nwc-gate" :class="`gate-${shellGateState}`" data-testid="newterm-shell-gate"><span class="gd"></span>{{ shellGateText }}</p>
-      <div v-if="shellGateState !== 'on'" class="nwc-steps" data-testid="nwc-shell-steps">
-        <button type="button" class="nwc-link" data-testid="nwc-shell-steps-toggle" @click="showShellSteps = !showShellSteps">{{ showShellSteps ? '▾ ' : '▸ ' }}{{ t('nwc.shellSteps.toggle') }}</button>
-        <template v-if="showShellSteps">
-          <p class="nwc-note">{{ t('nwc.shellSteps.owner') }}</p>
-          <ShellEnableSteps :steps="shellSteps" />
-        </template>
-      </div>
     </div>
 
     <!-- 未装智能体的安装引导。 -->
@@ -1452,8 +1441,6 @@ watch(() => props.prefill, (v) => {
 .nwc-gate.gate-on .gd { background: var(--teal); }
 .nwc-gate.gate-off .gd { background: var(--gold); }
 .nwc-gate.gate-off { color: var(--gold-ink); }
-.nwc-steps { margin: 6px 16px 0; }
-.nwc-steps .nwc-note { margin: 6px 0 6px; }
 .nwc-link { padding: 0; font: inherit; font-size: 12.5px; color: var(--azure-strong, var(--azure)); background: none; border: 0; cursor: pointer; }
 .nwc-link:hover { text-decoration: underline; }
 .nwc-note .nwc-link { margin-left: 8px; }

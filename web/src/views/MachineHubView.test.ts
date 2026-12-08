@@ -59,7 +59,7 @@ it('设备卡片打开终端三态', async () => {
   Object.assign(kite, { pinia }) // 不调 init：它会真连 relay
   ;(kite as unknown as { ws: unknown }).ws = { readyState: WebSocket.OPEN, send: (raw: string) => sent.push(JSON.parse(raw)) }
   const fleet = useFleetStore(pinia)
-  fleet.machines = [pc('ok'), pc('off', { online: false }), pc('mine-no', { shellAllowed: false }), pc('shared-no', { shellAllowed: false, owned: false }), pc('local-off', { shellEnabled: false })]
+  fleet.machines = [pc('ok'), pc('off', { online: false }), pc('mine-no', { shellAllowed: false }), pc('shared-no', { shellAllowed: false, owned: false }), pc('local-off', { shellEnabled: false, shellOffReason: 'local_off' }), pc('needs-update', { shellEnabled: false, shellOffReason: 'update_required' })]
   fleet.synced = true
   const router = createRouter({ history: createMemoryHistory(), routes: ['/devices', '/actions'].map((path) => ({ path, component: { render: () => null } })) })
   await router.push('/devices')
@@ -71,15 +71,18 @@ it('设备卡片打开终端三态', async () => {
   const cards = () => w.findAll('[data-testid="dev-pc"]')
   const card = (id: string) => cards().find((c) => c.find('.dv-id b').text() === id)!
   const shellBtn = (id: string) => card(id).get('[data-testid="open-shell"]')
-  expect(cards()).toHaveLength(5)
+  expect(cards()).toHaveLength(6)
+
+  // 机主不看智能体授权：shellAllowed=false 的机主电脑照样可点。
+  expect(shellBtn('mine-no').attributes('aria-disabled')).toBeUndefined()
 
   // 不可用的四种：按钮灰显但仍可点按，气泡是浮层（在卡片之外），出现前后每张卡的位置与高度不变，没有任何会话请求发出。
   const before = cards().map((c) => JSON.stringify(c.element.getBoundingClientRect()))
   const blocked: [string, string][] = [
     ['off', t('shellEntry.offline')],
-    ['mine-no', t('shellEntry.ownerNotAllowed')],
     ['shared-no', t('shellEntry.sharedNotAllowed')],
-    ['local-off', t('shellEntry.notEnabled')],
+    ['local-off', t('shellEntry.localOff')],
+    ['needs-update', t('shellEntry.needsUpdate')],
   ]
   for (const [id, text] of blocked) {
     expect(shellBtn(id).attributes('aria-disabled')).toBe('true')
