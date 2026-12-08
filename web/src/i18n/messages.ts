@@ -3105,7 +3105,12 @@ const zh = {
 
   // ── 登录 LoginView ──
   'login.tag': '厂商中立 · 跨 NAT 的智能体控制中枢',
-  'login.expired': '登录态已过期，请重新进入。',
+  'login.resuming': '正在回到云鸢…',
+  'login.autoFailed': '没能自动回到云鸢，请点下面的按钮再试一次。',
+  'login.disconnected': '你在账号中心断开了云鸢，登录一次即可重新连接。',
+  'login.unreachable': '暂时连不上账号中心，正在自动重试…',
+  'login.retryNow': '立即重试',
+  'auth.renew.unstable': '网络不太稳定，正在自动恢复…',
   'login.startError': '发起登录失败，请重试。',
   'login.going': '正在前往…',
   'login.go': '用账号登录',
@@ -7554,7 +7559,12 @@ const en: Record<keyof typeof zh, string> = {
 
   // ── LoginView ──
   'login.tag': 'Vendor-neutral · cross-NAT agent control hub',
-  'login.expired': 'Your session has expired, please sign in again.',
+  'login.resuming': 'Taking you back to Kite…',
+  'login.autoFailed': "We couldn't sign you back in automatically. Please try again below.",
+  'login.disconnected': 'You disconnected Kite in your account center. Sign in to reconnect.',
+  'login.unreachable': "Can't reach the account center right now. Retrying automatically…",
+  'login.retryNow': 'Retry now',
+  'auth.renew.unstable': 'Your connection is unstable. Reconnecting…',
   'login.startError': 'Could not start sign-in, please retry.',
   'login.going': 'Taking you there…',
   'login.go': 'Sign in with your account',

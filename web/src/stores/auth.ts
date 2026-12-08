@@ -12,7 +12,8 @@ function providerFor(store: object): AuthProvider {
 // 鉴权薄壳：身份提供方持有会话与续登状态，store 只把 user 和 ready 暴露给页面与路由守卫。
 //
 // 登录门工作流：
-//   - bootstrap()：首屏静默续登（凭 account 会话 cookie）。成功 → 已登录、可连 WS；失败 → 未登录、留登录入口。
+//   - bootstrap()：首屏静默续登（凭 account 会话 cookie）。成功 → 已登录、可连 WS；会话没了 → 未登录、留登录入口；
+//     暂时连不上账号中心（网络 / 超时 / 5xx）→ unreachable，登录门给「立即重试」，不当成未登录。
 //   - startLogin()：无会话时走 PKCE，跳 account 统一登录页（携 redirect 跨 bounce 回原路）。
 //   - handleCallback()：回调页消费 code+state 换 token。
 //   - logout()：吊销会话 + 清内存 access。
@@ -20,6 +21,8 @@ export const useAuthStore = defineStore('auth', {
   state: () => ({
     user: null as KiteUser | null,
     ready: false, // bootstrap 是否已跑完（守卫据此避免「未判定先放行」）
+    unreachable: false, // 首屏暂时连不上账号中心（不是未登录）
+    loginReason: '' as '' | 'disconnected', // 首屏没登上的原因（本人在账号中心断开了本应用），登录门据此写明
   }),
   getters: {
     // isAuthed：是否已登录（有 user 即视为登录；access token 由 SDK 内部续登维持）。
@@ -33,13 +36,14 @@ export const useAuthStore = defineStore('auth', {
       this.user = null
       const unsubscribe = provider.subscribe?.((session) => {
         this.user = session?.user ?? null
+        if (session) this.unreachable = false
       })
       providers.set(this, { provider, unsubscribe })
     },
 
     // bootstrap：首屏静默续登。返回是否已登录。无论结果都置 ready=true（守卫已可判定）。
-    // 加超时（~8s）：account 慢/不可达时不让 main.ts mount 前整页空白卡死——超时按未登录处理，
-    // 仍置 ready=true，让登录门 / 骨架解除。后台续登命中已登录时由订阅回写。
+    // 加超时（~8s）：account 慢/不可达时不让 main.ts mount 前整页空白卡死——超时按「暂时连不上」处理
+    // （unreachable，不是未登录），仍置 ready=true，让登录门 / 骨架解除。后台续登命中已登录时由订阅回写。
     async bootstrap(): Promise<boolean> {
       const TIMEOUT_MS = 8000
       let timer: ReturnType<typeof setTimeout> | undefined
@@ -48,16 +52,27 @@ export const useAuthStore = defineStore('auth', {
         timer = setTimeout(() => resolve(undefined), TIMEOUT_MS)
       })
       let session: Session | null | undefined
+      let transient = false
+      let threw = false
       try {
         session = await Promise.race([provider.bootstrap(), timeout])
-      } catch {
-        // 订阅提供方仍可在后台续登成功后回写会话。
+      } catch (e) {
+        // 暂时性失败（网络 / 超时 / 5xx）带 kind='transient'；订阅提供方仍可在后台续登成功后回写会话。
+        threw = true
+        transient = (e as { kind?: unknown } | null)?.kind === 'transient'
       } finally {
         if (timer) clearTimeout(timer)
       }
       if (session !== undefined) this.user = session?.user ?? null
+      this.unreachable = (transient || (session === undefined && !threw)) && !this.user
+      this.loginReason = session === null && provider.lastFailure?.() === 'disconnected' ? 'disconnected' : ''
       this.ready = true
       return !!session
+    },
+
+    // retryBootstrap：登录门「立即重试」/ 自动重试用；和首屏续登是同一件事。
+    async retryBootstrap(): Promise<boolean> {
+      return this.bootstrap()
     },
 
     async startLogin(redirect?: string): Promise<void> {

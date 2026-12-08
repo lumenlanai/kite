@@ -1,7 +1,7 @@
 // kite-web 全局 AccountSDK 单例。
 //
 // 接入模式 = 生态轻 BFF 跨子域 SSO（对齐邮件应用 / lumi-studio）：
-//   - 首屏 await sdk.bootstrap()：凭 account 域 host-only 会话 cookie `__lumenlan_sess`
+//   - 首屏 await sdk.bootstrap()：凭 account 域父域会话 cookie `__lumenlan_sess`
 //     调 ${baseURL}/v1/auth/session/token 静默换 access → 零 redirect 进入。
 //   - 无会话（真首登 / 换浏览器）才回落 PKCE：sdk.startPKCE() → 跳 ${baseURL}/v1/auth/authorize
 //     → account portal 渲染统一登录页 → /callback?code+state → sdk.exchangePKCE() 换 token。
@@ -22,6 +22,8 @@ import { getShellAccessToken, isInShell, notifySessionExpired } from '../shell/b
 import { isTeamEdition } from './edition'
 import { notifyUnauthorized } from '@lumenlanai/kite-web/auth'
 import { buildProfile } from '../api/profile'
+import { t } from '../i18n'
+import { dismissToast, toast, useToasts } from '../composables/useToast'
 
 // 容器运行时注入点（对齐 lumi 三段式）：部署侧用 server 模板写 window.__KITE_RUNTIME__。
 // 类型 SSOT = src/vite-env.d.ts 的全局 `interface KiteRuntime` / `interface Window`（accountBaseUrl 等字段在那里统一声明，
@@ -91,7 +93,7 @@ export const sdk = new AccountSDK({
   // 内嵌 WebView 通过原生应用桥读取 token，网页无需访问会话端点，
   // 不依赖 cookie。__LUMENLAN_APP__ 由壳在 bundle 执行前同步注入，模块装载期判定即定。
   tokenProvider: isInShell() ? getShellAccessToken : undefined,
-  onUnauthorized: () => {
+  onUnauthorized: (reason) => {
     // 防抖：1.5s 内的重复 401 只导航一次，避免续登反复失败时连环跳。
     const now = Date.now()
     if (now - unauthorizedDebounce < 1500) return
@@ -101,12 +103,31 @@ export const sdk = new AccountSDK({
       notifySessionExpired()
       return
     }
-    if (notifyUnauthorized()) return
+    if (notifyUnauthorized(reason)) return
     // 兜底（回调未注入，如极早期 / 测试）：整页跳，避免卡死。
     if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/login')) {
-      window.location.assign('/login?reason=expired')
+      window.location.assign(`/login?reason=${reason === 'disconnected' ? 'disconnected' : 'expired'}`)
+    }
+  },
+  // 续期连续失败时弹一条全局浮层（不占位），恢复后收起；浮层按文案在显示列表里找回，不重复弹。
+  onRenewTrouble: (state) => {
+    const message = t('auth.renew.unstable')
+    const shown = () => useToasts().items.value.find((it) => it.message === message)
+    if (state === 'recovered') {
+      const item = shown()
+      if (item) dismissToast(item.id)
+    } else if (!shown()) {
+      toast(message, 5 * 60 * 1000)
     }
   },
 })
+
+// 网络恢复 / 页面回到前台：已登录且票快到期（或没票）就立即续期，不等定时器。
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => sdk.wake())
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') sdk.wake()
+  })
+}
 
 export type { User, DeviceInfo } from './account-sdk'

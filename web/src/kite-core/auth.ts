@@ -48,21 +48,25 @@ export interface AuthProvider {
   deviceFlow?(): DeviceFlow
   /** 登录回调页：用 code + state 换会话，并给出登录后该去的路径。 */
   completeLogin?(code: string, state: string): Promise<{ session: Session | null; redirect: string }>
+  /** 首屏续登没成功时的原因（会话没了 / 本人已断开 / 配置问题）；登录门据此写明原因。没有就按普通登录。 */
+  lastFailure?(): 'session' | 'disconnected' | 'config' | 'transient' | null
   /** 忘记操作密码时，用登录密码代替短信验证码设新的（没有短信的部署）；失败抛出带人话的 Error。 */
   resetOpPasswordByLogin?(password: string, pin: string): Promise<void>
 }
 
 // 会话失效的通知口：版本自己的账号实现发现会话已失效（续不上 / 被撤销）时调用；处理由启动时注入（清登录态、去登录页）。
-let unauthorizedHandler: (() => void) | null = null
+export type UnauthorizedReason = 'session' | 'disconnected' | 'config'
 
-export function setUnauthorizedHandler(fn: (() => void) | null): void {
+let unauthorizedHandler: ((reason: UnauthorizedReason) => void) | null = null
+
+export function setUnauthorizedHandler(fn: ((reason: UnauthorizedReason) => void) | null): void {
   unauthorizedHandler = fn
 }
 
-/** 交给启动时注入的处理并返回 true；还没注入（极早期 / 测试）返回 false，由调用方自己兜底。 */
-export function notifyUnauthorized(): boolean {
+/** 交给启动时注入的处理并返回 true；还没注入（极早期 / 测试）返回 false，由调用方自己兜底。reason 缺省按「会话没了」。 */
+export function notifyUnauthorized(reason: UnauthorizedReason = 'session'): boolean {
   if (!unauthorizedHandler) return false
-  unauthorizedHandler()
+  unauthorizedHandler(reason)
   return true
 }
 

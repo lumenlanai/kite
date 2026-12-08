@@ -5,9 +5,11 @@
 //
 // 形态：
 //   - access token **仅存内存**（页面刷新即丢，绝不落 localStorage）——XSS 拿不到可长期复用的凭据。
-//   - **不持久化 refresh token**。长期凭据的唯一载体是 account 域种的 host-only 会话 cookie
+//   - **不持久化 refresh token**。长期凭据的唯一载体是 account 域种的父域会话 cookie
 //     `__lumenlan_sess`（HttpOnly，浏览器读不到）。bootstrap() / 刷新都走
 //     POST /v1/auth/session/token：凭 cookie 换一枚新的短时 access token（credentials:'include'）。
+//   - 续期失败分类：只有账号服务明确回 401（会话没了 / 本人断开了本应用）才算掉线；断网、超时、
+//     408 / 429 / 5xx 都是暂时性失败，后台按退避重试，不清用户、不打回登录门。
 //   - PKCE 仅用于「首次登录无会话」：startPKCE() → 跳 ${baseURL}/v1/auth/authorize →
 //     account portal 渲染统一登录页 → /callback?code+state → exchangePKCE() 换 token。
 //
@@ -26,7 +28,8 @@ export interface AccountSDKOptions {
   clientID?: string // 不传回落到 product
   deviceId?: string // 持久化在 localStorage（device id 不是 secret）
   scopes?: string[] // 申请 scope，默认 ['identity']
-  onUnauthorized?: () => void // 会话失效时触发，应用层导航到登录页
+  onUnauthorized?: (reason: Exclude<RenewFailure, 'transient'>) => void // 会话失效时触发，应用层导航到登录页
+  onRenewTrouble?: (state: 'degraded' | 'recovered') => void // 续期连续失败 / 恢复，应用层用浮层提示
   /**
    * 配置由移动应用桥提供的 token 源后，SDK 绕过网页
    * cookie 会话（silentRenew / logout 的 session 端点都不再打）——登录态由壳原生持有，
@@ -38,6 +41,36 @@ export interface AccountSDKOptions {
 }
 
 export type User = KiteUser
+
+// 续期失败的四类：transient 暂时性（网络 / 超时 / 5xx，会自己恢复）；session 会话没了；
+// disconnected 本人在账号中心断开了本应用；config 来源未登记（配置问题）。
+export type RenewFailure = 'transient' | 'session' | 'disconnected' | 'config'
+
+export class RenewError extends Error {
+  readonly kind: RenewFailure
+  constructor(kind: RenewFailure, message: string) {
+    super(message)
+    this.name = 'RenewError'
+    this.kind = kind
+  }
+}
+
+const RENEW_TIMEOUT_MS = 10_000
+const RENEW_RETRY_MS = [5_000, 15_000, 30_000, 60_000]
+const RENEW_DEGRADED_AFTER = 3
+const WAKE_WINDOW_MS = 5 * 60 * 1000
+// 「这个浏览器登录过」只记一个布尔，不含任何凭据；自动回登录的时间戳放 sessionStorage，防循环。
+const SIGNED_IN_KEY = 'kite.auth.signedIn'
+const AUTO_RESUME_KEY = 'kite.auth.autoResumeAt'
+
+function markSignedIn(on: boolean) {
+  try {
+    if (on) localStorage.setItem(SIGNED_IN_KEY, '1')
+    else localStorage.removeItem(SIGNED_IN_KEY)
+  } catch {
+    /* 存储不可用：退回按钮，最坏等同旧行为 */
+  }
+}
 
 interface TokenSet {
   accessToken: string
@@ -83,24 +116,65 @@ export class AccountSDK {
   private refreshTimer: ReturnType<typeof setTimeout> | null = null
   private listeners = new Set<Listener>()
   private user: User | null = null
+  private renewFailures = 0
+  private degraded = false
+  private lastFail: Exclude<RenewFailure, 'transient'> | null = null
+  private backgroundRenew: Promise<void> | null = null
 
   constructor(opts: AccountSDKOptions) {
     this.opts = opts
   }
 
-  // bootstrap 在 app mount 前调用：凭 host-only 会话 cookie 静默换 access + 拉 user。
-  // 有会话 → true（零 redirect 进入）；无会话 / 失效 → false，由调用方决定跳登录页。
+  // bootstrap 在 app mount 前调用：凭父域会话 cookie 静默换 access + 拉 user。
+  // 有会话 → true（零 redirect 进入）；会话没了 / 已断开 → false 并记 lastFailure，由调用方决定跳登录页；
+  // 暂时连不上（网络 / 超时 / 5xx）→ 抛 RenewError(transient)，不当成未登录。
   async bootstrap(): Promise<boolean> {
+    this.lastFail = null
     try {
       await this.silentRenew()
-      const user = await this.fetchCurrentUser()
+      let resp: Response
+      try {
+        resp = await this.fetch(this.opts.baseURL + (this.opts.mode === 'team' ? '/v1/auth/me' : '/v1/me'))
+      } catch {
+        throw new RenewError('transient', t('err.account.noSession'))
+      }
+      if (resp.status >= 500 || resp.status === 408 || resp.status === 429) {
+        throw new RenewError('transient', t('err.account.request', { status: resp.status }))
+      }
+      const user = await parseEnvelope<User>(resp)
+      this.lastFail = null
       this.setUser(user)
+      markSignedIn(true)
       return true
-    } catch {
+    } catch (e) {
+      if (e instanceof RenewError && e.kind === 'transient') throw e
       this.clearTokens()
       this.setUser(null)
+      // fetch() 里已按原因记过的（如已断开）不覆盖。
+      this.lastFail ??= e instanceof RenewError && e.kind !== 'transient' ? e.kind : 'session'
       return false
     }
+  }
+
+  // 最近一次非暂时性失败的原因（登录门据此区分「已断开」）。
+  lastFailure(): RenewFailure | null {
+    return this.lastFail
+  }
+
+  // 此浏览器登录过云鸢、且不是本人主动退出：掉线后登录门可以自动回去。
+  hadSignedIn(): boolean {
+    try {
+      return localStorage.getItem(SIGNED_IN_KEY) === '1'
+    } catch {
+      return false
+    }
+  }
+
+  // 网络恢复 / 页面回到前台时调：已登录且没票或剩余不足 5 分钟就立即续期（失败走同一套处理）。
+  wake(): void {
+    if (!this.user) return
+    if (this.accessToken && this.expiresAt - Date.now() > WAKE_WINDOW_MS) return
+    void this.renewInBackground()
   }
 
   // startPKCE：生成 verifier/state 存 sessionStorage，返回 account authorize URL（调用方 location 跳转）。
@@ -144,7 +218,14 @@ export class AccountSDK {
     if (!accessToken) throw new Error(t('err.account.noAccessToken'))
     this.applyAccess({ accessToken, expiresIn: tokens.expiresIn && tokens.expiresIn > 0 ? tokens.expiresIn : 15 * 60 })
     const user = await this.fetchCurrentUser()
+    this.lastFail = null
     this.setUser(user)
+    markSignedIn(true)
+    try {
+      sessionStorage.removeItem(AUTO_RESUME_KEY)
+    } catch {
+      /* 同上 */
+    }
     return user
   }
 
@@ -189,6 +270,7 @@ export class AccountSDK {
   // logout：吊销 host-only 会话（CSRF 双提交）+ 清内存 access。
   // 壳内（tokenProvider）：登录态归壳管（壳设置页登出/注销），H5 只清本地内存态、不碰会话端点。
   async logout(): Promise<void> {
+    markSignedIn(false) // 本人退出：不再自动回登录
     if (this.opts.tokenProvider) {
       this.clearTokens()
       this.setUser(null)
@@ -288,10 +370,9 @@ export class AccountSDK {
         await this.silentRenew()
         headers.set('Authorization', 'Bearer ' + this.accessToken)
         return fetch(input, { ...init, headers, credentials: init.credentials ?? 'include' })
-      } catch {
-        this.clearTokens()
-        this.setUser(null)
-        this.opts.onUnauthorized?.()
+      } catch (e) {
+        // 暂时性失败：原样返回 401 响应，不登出；会话没了 / 已断开 / 配置问题才掉线。
+        if (e instanceof RenewError && e.kind !== 'transient') this.failSession(e.kind)
       }
     }
     return resp
@@ -317,21 +398,37 @@ export class AccountSDK {
 
   private async doSilentRenew(): Promise<void> {
     if (this.opts.tokenProvider) {
-      const tk = await this.opts.tokenProvider()
-      if (!tk) throw new Error(t('err.account.noSession'))
+      let tk: string | null
+      try {
+        tk = await this.opts.tokenProvider()
+      } catch {
+        throw new RenewError('transient', t('err.account.noSession'))
+      }
+      if (!tk) throw new RenewError('session', t('err.account.noSession'))
       // 名义有效期取短值：到点再问 provider（壳 tokenMachine 自管真实刷新，重复取只是一次 postMessage）。
       this.applyAccess({ accessToken: tk, expiresIn: 120 })
       return
     }
-    const resp = await fetch(this.opts.baseURL + '/v1/auth/session/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Lumenlan-Product': this.opts.product },
-      body: JSON.stringify({ clientId: this.clientID(), scopes: this.scopes() }),
-      credentials: 'include',
-    })
-    const data = await parseEnvelope<TeamTokenReply>(resp)
+    const ctl = new AbortController()
+    const timer = setTimeout(() => ctl.abort(), RENEW_TIMEOUT_MS)
+    let data: TeamTokenReply
+    try {
+      const resp = await fetch(this.opts.baseURL + '/v1/auth/session/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Lumenlan-Product': this.opts.product },
+        body: JSON.stringify({ clientId: this.clientID(), scopes: this.scopes() }),
+        credentials: 'include',
+        signal: ctl.signal,
+      })
+      data = await classifyRenewResponse(resp)
+    } catch (e) {
+      if (e instanceof RenewError) throw e
+      throw new RenewError('transient', t('err.account.noSession')) // 断网 / 超时 / 读体失败
+    } finally {
+      clearTimeout(timer)
+    }
     const accessToken = data?.accessToken || data?.access_token
-    if (!accessToken) throw new Error(t('err.account.noAccessToken'))
+    if (!accessToken) throw new RenewError('transient', t('err.account.noAccessToken'))
     this.applyAccess({ accessToken, expiresIn: data.expiresIn ?? data.expires_in ?? 15 * 60 })
   }
 
@@ -344,7 +441,25 @@ export class AccountSDK {
   private applyAccess(t: TokenSet) {
     this.accessToken = t.accessToken
     this.expiresAt = Date.now() + (t.expiresIn - 60) * 1000 // 提前 60s 视为过期
+    this.renewFailures = 0
+    if (this.degraded) {
+      this.degraded = false
+      this.opts.onRenewTrouble?.('recovered')
+    }
     this.scheduleRefresh()
+  }
+
+  // 会话掉线：清令牌与用户，按原因通知应用层（收起「网络不稳」提示，免得和登录门叠在一起）。
+  private failSession(kind: Exclude<RenewFailure, 'transient'>) {
+    this.clearTokens()
+    this.setUser(null)
+    this.lastFail = kind
+    this.renewFailures = 0
+    if (this.degraded) {
+      this.degraded = false
+      this.opts.onRenewTrouble?.('recovered')
+    }
+    this.opts.onUnauthorized?.(kind)
   }
 
   private clearTokens() {
@@ -357,13 +472,33 @@ export class AccountSDK {
   private scheduleRefresh() {
     if (this.refreshTimer) clearTimeout(this.refreshTimer)
     const delay = Math.max(0, this.expiresAt - Date.now())
-    this.refreshTimer = setTimeout(() => {
-      this.silentRenew().catch(() => {
-        this.clearTokens()
-        this.setUser(null)
-        this.opts.onUnauthorized?.()
+    this.refreshTimer = setTimeout(() => void this.renewInBackground(), delay)
+  }
+
+  // 后台续期（定时器 / wake 共用，单飞）：暂时性失败按 5s、15s、30s、60s、此后每 60s 重试，
+  // 连续 3 次起提示一次；其余失败才掉线。
+  private renewInBackground(): Promise<void> {
+    if (this.backgroundRenew) return this.backgroundRenew
+    const flight = this.silentRenew()
+      .catch((e) => {
+        if (e instanceof RenewError && e.kind !== 'transient') {
+          this.failSession(e.kind)
+          return
+        }
+        this.renewFailures++
+        if (this.renewFailures >= RENEW_DEGRADED_AFTER && !this.degraded) {
+          this.degraded = true
+          this.opts.onRenewTrouble?.('degraded')
+        }
+        if (this.refreshTimer) clearTimeout(this.refreshTimer)
+        const wait = RENEW_RETRY_MS[Math.min(this.renewFailures - 1, RENEW_RETRY_MS.length - 1)]
+        this.refreshTimer = setTimeout(() => void this.renewInBackground(), wait)
       })
-    }, delay)
+      .finally(() => {
+        if (this.backgroundRenew === flight) this.backgroundRenew = null
+      })
+    this.backgroundRenew = flight
+    return flight
   }
 
   private async ensureFresh(): Promise<void> {
@@ -392,6 +527,28 @@ export class AccountSDK {
     this.user = u
     this.listeners.forEach((fn) => fn(u))
   }
+}
+
+// 续期回执分类：成功取 token；失败按状态码与 error.code 归类，不再把任何失败都当成会话失效。
+async function classifyRenewResponse(resp: Response): Promise<TeamTokenReply> {
+  const raw = await resp.text()
+  let body: unknown = null
+  try {
+    body = raw ? JSON.parse(raw) : null
+  } catch {
+    body = null
+  }
+  const env = (body && typeof body === 'object' ? body : {}) as TeamTokenReply & { data?: TeamTokenReply; error?: unknown }
+  if (resp.ok) return env.data ?? env
+  const detail = env.error && typeof env.error === 'object' ? (env.error as { code?: unknown }).code : undefined
+  throw new RenewError(classifyRenewStatus(resp.status, typeof detail === 'string' ? detail : undefined), t('err.account.request', { status: resp.status }))
+}
+
+function classifyRenewStatus(status: number, code?: string): RenewFailure {
+  if (status === 408 || status === 429 || status >= 500) return 'transient'
+  if (status === 401 && code === 'product_disconnected') return 'disconnected'
+  if (status === 403) return 'config'
+  return 'session' // 401（含缺码，兼容旧服务端）与其它 4xx
 }
 
 // ---- error helpers ----
