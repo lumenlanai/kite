@@ -874,14 +874,18 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 		p.secretEligible = func(string, string, string) bool { return true }
 		t.Cleanup(p.CloseAll)
 		for _, tc := range []struct {
-			request           wire.PermissionMode
-			mode, source      string
-			setAuto, eligible bool
+			request                    wire.PermissionMode
+			mode, source               string
+			setAuto, eligible, recheck bool
 		}{
-			{"", "default", wire.RuntimePermissionFallback, true, false},
-			{"", "bypassPermissions", wire.RuntimePermissionFactory, false, false},
-			{"auto", "default", wire.RuntimePermissionFallback, false, true},
+			{"", "default", wire.RuntimePermissionFallback, true, false, false},
+			{"", "bypassPermissions", wire.RuntimePermissionFactory, false, false, false},
+			{"auto", "default", wire.RuntimePermissionFallback, false, true, false},
+			{"auto", "default", wire.RuntimePermissionFallback, true, true, true},
 		} {
+			if tc.recheck {
+				p.permissionStartFailures.clearRefused(agent, "v1.5.25", "auto")
+			}
 			if tc.eligible {
 				row.secretDelivery = []secretCheckRecord{{os: runtime.GOOS, permissionModes: []string{"default"}, level: verifyReal}}
 				agentRows[agent] = row

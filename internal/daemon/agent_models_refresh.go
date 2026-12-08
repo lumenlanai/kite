@@ -261,6 +261,13 @@ func (c *agentModelsCache) record(agent string, models []string, status, code, c
 	rec.Status, rec.Code, rec.At = status, code, now.UTC()
 	if good || !manual {
 		rec.ReaderRev, rec.CLIVer = modelsReaderRev, cliVer
+		if version := permissionCLIVersion(cliVer); version != "" {
+			for key := range rec.PermissionFailures {
+				if !strings.HasPrefix(key, version+"/") {
+					delete(rec.PermissionFailures, key)
+				}
+			}
+		}
 	}
 	if good {
 		rec.Code = ""

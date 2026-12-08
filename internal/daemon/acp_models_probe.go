@@ -42,7 +42,7 @@ func acpModelValues(options []dshConfigOption) []string {
 	return runtimeSafeCatalogValues(models)
 }
 
-func readACPModelEfforts(ctx context.Context, peer dshConfigCaller, sessionID string, options []dshConfigOption, models []string) map[string][]string {
+func readACPModelEfforts(ctx context.Context, peer dshConfigCaller, sessionID string, options []dshConfigOption, models []string) (map[string][]string, bool) {
 	var model dshConfigOption
 	var hasThoughtLevel bool
 	for _, option := range normalizeDSHOptions(options) {
@@ -54,18 +54,22 @@ func readACPModelEfforts(ctx context.Context, peer dshConfigCaller, sessionID st
 		}
 	}
 	if !hasThoughtLevel || model.WireID == "" || model.CurrentValue == "" {
-		return nil
+		return nil, true
 	}
+	const modelCallTimeout = 2 * time.Second
+	deadline, bounded := ctx.Deadline()
 	setModel := func(value string) ([]dshConfigOption, error) {
-		callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		callCtx, cancel := context.WithTimeout(ctx, modelCallTimeout)
 		defer cancel()
 		return setDSHConfigOption(callCtx, peer, sessionID, model.WireID, value, false)
 	}
 	efforts := make(map[string][]string, len(models))
+	attempted := false
 	for _, value := range models {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || bounded && time.Until(deadline) < 2*modelCallTimeout {
 			break
 		}
+		attempted = true
 		echoed, err := setModel(value)
 		if err != nil {
 			continue
@@ -80,8 +84,11 @@ func readACPModelEfforts(ctx context.Context, peer dshConfigCaller, sessionID st
 		values = slices.DeleteFunc(values, func(value string) bool { return !wire.EffortValueValid(value) })
 		efforts[value] = append([]string{}, runtimeSafeCatalogValues(values)...)
 	}
-	_, _ = setModel(model.CurrentValue)
-	return efforts
+	if !attempted {
+		return efforts, true
+	}
+	_, err := setModel(model.CurrentValue)
+	return efforts, err == nil
 }
 
 func acpProbeDir(vendor string) (string, bool) {
@@ -325,7 +332,11 @@ func probeACPModels(ctx context.Context, vendor string, spec AgentSpec, st acpPr
 		}
 	}
 	read := func(models []string, options []dshConfigOption) acpModelsRead {
-		return acpModelsRead{models: models, modelEfforts: readACPModelEfforts(ctx, peer, sessionID, options, models), status: wire.AgentRunOptionsOK}
+		efforts, restored := readACPModelEfforts(ctx, peer, sessionID, options, models)
+		if !restored {
+			st.session = ""
+		}
+		return acpModelsRead{models: models, modelEfforts: efforts, status: wire.AgentRunOptionsOK}
 	}
 	if models := acpModelValues(result.ConfigOptions); len(models) > 0 {
 		return read(models, result.ConfigOptions)
