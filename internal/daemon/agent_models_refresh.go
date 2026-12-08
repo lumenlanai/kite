@@ -656,7 +656,7 @@ func (l *RelayLink) scanSandboxSupport(agent, bin string, probing bool) (string,
 		}
 		l.sandboxStates[agent] = state
 	}
-	if changed {
+	if changed && bin != "" && l.modelsCache != nil && l.modelsCache.path != "" {
 		if l.sandboxProbes == nil {
 			l.sandboxProbes = make(map[string]bool)
 		}
@@ -686,7 +686,7 @@ func (l *RelayLink) refreshSandboxSupport(agent string) {
 	}
 	var bin string
 	for _, info := range l.currentAgents() {
-		if info.Name == agent && info.Installed {
+		if info.Name == agent && info.Installed && info.Path != "" {
 			bin = info.Path
 			if l.cfg != nil {
 				bin = l.cfg.AgentSpecFor(vendor).Bin

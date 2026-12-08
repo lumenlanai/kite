@@ -1,6 +1,8 @@
 {
   "admin_run.prompt": "Password for %p on this computer:",
   "admin_run.diag_whoami": "Read the administrator process user ID",
+  "admin_run.sandbox_userns_enable": "Turn on sandbox support for {agent}: keep an administrator-only copy of {agent} on this computer and let only that copy use its sandbox",
+  "admin_run.sandbox_userns_disable": "Turn off sandbox support for {agent}: remove that copy and its permission",
   "admin_run.trial_notification": "An administrator operation ran without a password",
   "admin_run.initiator_user": "You",
   "admin_run.initiator_agent": "Agent",

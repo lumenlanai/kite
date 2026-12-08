@@ -108,7 +108,7 @@ func TestSandboxSupportDetect(t *testing.T) {
 		args := map[string]string{"agent": agent}
 		enable, _ := adminTemplateByName("sandbox_userns_enable")
 		disable, _ := adminTemplateByName("sandbox_userns_disable")
-		// PRIV-D §3.7 script digests (including the final newline).
+		// Fixed script digests include the final newline.
 		const wantEnable = "6d68a005740de575b678dcaad3066b1e9b6f1fb6cc67731b85b6b02057aaa933"
 		const wantDisable = "f782c51ee5deb63aa9b934178a4659901d9b18f5ad1e8013cc1fbf6e1b051447"
 		for _, tc := range []struct {

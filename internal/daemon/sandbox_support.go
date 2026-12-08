@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -211,11 +212,11 @@ func sandboxResolveSource(bin string) string {
 			return ""
 		}
 	}
-	absolute, err := filepath.Abs(bin)
-	if err != nil {
+	// A configured relative path can resolve differently in each workspace.
+	if !filepath.IsAbs(bin) {
 		return ""
 	}
-	src, err := filepath.EvalSymlinks(absolute)
+	src, err := filepath.EvalSymlinks(bin)
 	if err != nil {
 		return ""
 	}
@@ -310,8 +311,8 @@ func init() {
 		name: "sandbox_userns_enable", platforms: []string{"linux"}, params: []adminParam{param},
 		derive: sandboxDeriveEnable, script: sandboxEnableScript, timeout: 120 * time.Second,
 		summary: map[string]string{
-			"zh": "为 {agent} 开启沙箱支持：在这台电脑上保存一份只有管理员能改的 {agent}，并只允许这一份使用沙箱",
-			"en": "Turn on sandbox support for {agent}: keep an administrator-only copy of {agent} on this computer and let only that copy use its sandbox",
+			"zh": agenttext.T(agenttext.ZH, "admin_run.sandbox_userns_enable", nil),
+			"en": agenttext.T(agenttext.EN, "admin_run.sandbox_userns_enable", nil),
 		},
 		initiators: adminWeb | adminAgent, noPasswordTrial: false, onFinished: sandboxTemplateFinished,
 	})
@@ -320,8 +321,8 @@ func init() {
 		derive: func(args map[string]string) (adminDerived, error) { return sandboxDeriveDisable(args), nil },
 		script: sandboxDisableScript, timeout: 30 * time.Second,
 		summary: map[string]string{
-			"zh": "关闭 {agent} 的沙箱支持：删掉那份副本和它的放行设置",
-			"en": "Turn off sandbox support for {agent}: remove that copy and its permission",
+			"zh": agenttext.T(agenttext.ZH, "admin_run.sandbox_userns_disable", nil),
+			"en": agenttext.T(agenttext.EN, "admin_run.sandbox_userns_disable", nil),
 		},
 		initiators: adminWeb | adminAgent, noPasswordTrial: false, onFinished: sandboxTemplateFinished,
 	})

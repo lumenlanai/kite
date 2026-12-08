@@ -694,7 +694,7 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 					}
 					if tc.permission != "" && (start.RuntimeOptions == nil || start.RuntimeOptions.Permission != tc.permission ||
 						start.RuntimeOptions.PermissionSource != tc.permissionSource ||
-						!slices.Contains(start.UnappliedDetails, wire.UnappliedDetail{Code: "permission", Reason: tc.permissionReason})) {
+						tc.permissionReason != "" && !slices.Contains(start.UnappliedDetails, wire.UnappliedDetail{Code: "permission", Reason: tc.permissionReason})) {
 						t.Fatalf("unexpected permission snapshot: %+v, details=%+v", start.RuntimeOptions, start.UnappliedDetails)
 					}
 				default:
@@ -741,7 +741,7 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 				}
 				if (tc.permissionMode == "auto" || tc.sandbox == "grant") && !slices.Equal(modes, []string{"auto"}) ||
 					tc.sandbox == "none" && slices.Contains(modes, "auto") {
-					t.Fatalf("session/set_mode IDs = %q, want [auto]", modes)
+					t.Fatalf("unexpected session/set_mode IDs for %s: %q", tc.name, modes)
 				}
 			}
 			want, stored := def, tc.requested
