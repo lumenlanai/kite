@@ -357,6 +357,8 @@ export const config = {
   siteUrl: settingUrl(runtime()?.siteUrl, profile.siteUrl, import.meta.env.VITE_KITE_SITE_URL as string | undefined),
   ecosystemMcpUrl: settingUrl(runtime()?.ecosystemMcpUrl, profile.ecosystemMcpUrl, import.meta.env.VITE_KITE_ECOSYSTEM_MCP_URL as string | undefined),
   ecosystemMcpGuideUrl: settingUrl(runtime()?.ecosystemMcpGuideUrl, profile.ecosystemMcpGuideUrl, import.meta.env.VITE_KITE_ECOSYSTEM_MCP_GUIDE_URL as string | undefined),
+  // 「接入 AI 助手」说明页：按界面语言取；这个部署没配就是空对象，调用方不出链接。
+  docLinks: runtime()?.docLinks ?? profile.docLinks ?? {},
   wsURL: wsBase(),
   apiBase: apiBase(),
   zhaoyeDownloadUrl: zhaoyeDownloadUrl(),
