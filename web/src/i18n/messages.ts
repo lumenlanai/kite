@@ -25,6 +25,7 @@ import { approvalZh, approvalEn } from './approval'
 import { attachmentsZh, attachmentsEn } from './attachments'
 import { viewerZh, viewerEn } from './viewer'
 import { machineIdentityZh, machineIdentityEn } from './machineIdentity'
+import { limitDecisionZh, limitDecisionEn } from './limitDecision'
 import { containersZh, containersEn } from './containers'
 import { sharedCopyZh, sharedCopyEn } from './sharedCopy'
 import { agentCustomZh, agentCustomEn } from './agentCustom'
@@ -4621,6 +4622,7 @@ const zh = {
   ...attachmentsZh,
   ...viewerZh,
   ...machineIdentityZh,
+  ...limitDecisionZh,
   ...containersZh,
   ...sharedCopyZh,
   ...agentCustomZh,
@@ -9058,6 +9060,7 @@ const en: Record<keyof typeof zh, string> = {
   ...attachmentsEn,
   ...viewerEn,
   ...machineIdentityEn,
+  ...limitDecisionEn,
   ...containersEn,
   ...sharedCopyEn,
   ...agentCustomEn,

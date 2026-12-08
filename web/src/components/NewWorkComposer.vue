@@ -513,6 +513,18 @@ if (settingsTabVisible('dispatchPolicy')) useDefaultTier(
 // ── 审批方式（智能体遇到要批准的操作时怎么办）；起代号时由行动自己的审批方式管 ──────────────────────
 const approval = ref('default')
 const approvals = computed(() => (agent.value && !isShell.value ? machinePermissionModes(currentMachine.value?.agents, agent.value) ?? [] : []))
+// 菜单里的选项文字：这台电脑上报了「能接收守狸密钥的档」时，不在其中的选项后面加「· 不能接收守狸密钥」（只加后缀，不加行、不加提示条）。
+// 「默认」按它实际落到的档判断：这台电脑给该智能体设了默认档就看那一档，没设就看 default。
+const approvalItems = computed(() => {
+  const caps = currentMachine.value?.agents?.find((a) => a.name === agent.value)?.caps
+  const receivable = caps?.secretDelivery && Array.isArray(caps.secretModes) ? caps.secretModes : null
+  if (!receivable) return approvals.value
+  const configured = currentMachine.value?.agentPermissions?.[agent.value]
+  return approvals.value.map((m) => {
+    const effective = m.value === 'default' && configured ? configured : m.value
+    return receivable.includes(effective) ? m : { ...m, label: `${m.label} ${t('nwc.noKeys')}` }
+  })
+})
 const approvalText = computed(() => {
   const mode = approvals.value.find((x) => x.value === approval.value)
   return mode ? mode.label : t('nwc.approval')
@@ -1056,7 +1068,7 @@ const menus = computed<Record<Key, Menu>>(() => ({
   approval: {
     sections: [{
       head: t('nwc.approvalHint', { agent: agent.value }),
-      items: approvals.value.map((m) => ({ id: m.value, label: m.label, on: m.value === approval.value, act: () => { approval.value = m.value; close() } })),
+      items: approvalItems.value.map((m) => ({ id: m.value, label: m.label, on: m.value === approval.value, act: () => { approval.value = m.value; close() } })),
     }],
   },
   profile: {
