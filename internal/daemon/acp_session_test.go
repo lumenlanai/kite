@@ -532,8 +532,9 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 	for _, tc := range []struct {
 		name, mode, requested, machineDefault, configID, reason string
 		keyed, resume, retry                                    bool
+		permissionMode                                          wire.PermissionMode
 	}{
-		{name: "selection", mode: "agy_shape", requested: selected, configID: "model"},
+		{name: "selection", mode: "agy_shape", requested: selected, configID: "model", permissionMode: "auto"},
 		{name: "already_current", mode: "agy_shape", requested: def},
 		{name: "outside_catalog", mode: "agy_shape", requested: "missing", reason: "not_listed"},
 		{name: "default", mode: "agy_shape", resume: true},
@@ -552,6 +553,20 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 			t.Setenv("KITE_ACP_FAKE_TRACE", trace)
 			const agent, version = "antigravity", "reported-cli-version"
 			cfg := &Config{Workspace: dir, Model: tc.machineDefault, AgentBins: map[string]AgentSpec{agent: {Bin: self}}}
+			if tc.permissionMode != "" {
+				t.Setenv("KITE_DAEMON_RELAY_URL", "ws://127.0.0.1")
+				t.Setenv("KITE_DAEMON_PERMISSION_MODE_AGENTS", "")
+				defaults, err := loadConfig(false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				mode, fallback, err := effectivePermissionMode(defaults, agent, tc.permissionMode, false)
+				if err != nil || fallback || mode != tc.permissionMode {
+					t.Fatalf("effective permission mode = %q, fallback = %t, err = %v; want %q", mode, fallback, err, tc.permissionMode)
+				}
+				cfg.PermissionModeAgents = defaults.PermissionModeAgents
+				cfg.PermissionModeAgentsConfigured = defaults.PermissionModeAgentsConfigured
+			}
 			link := &RelayLink{cfg: cfg, modelsCache: newAgentModelsCache(), log: zap.NewNop(),
 				send: make(chan wire.Frame, 64), agents: []wire.AgentInfo{{Name: agent, Installed: true, Version: version}}}
 			starts := make(chan wire.SessionStarted, 4)
