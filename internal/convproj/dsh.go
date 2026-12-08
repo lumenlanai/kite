@@ -50,11 +50,12 @@ func (p *Projection) DSHTurnClose(key, state, endReason string, at int64) {
 }
 
 // DSHUser 放一条用户消息（云鸢送入的，或 REPL 里本地提交的）。source 是 wire.ConvSourceKite / ConvSourceTerminal。
-func (p *Projection) DSHUser(id, text string, at int64, deliveryID, source string, sender ...*wire.ConvSender) {
+func (p *Projection) DSHUser(id, text string, at int64, deliveryID, source string, sender *wire.ConvSender, atts []wire.ConvAttachment) {
 	p.dshLocked(func() {
-		it := wire.ConvItem{ID: p.id(id), Kind: wire.ConvKindUser, At: at, Text: p.cut(text, maxItemText), Source: source, DeliveryID: deliveryID}
-		if len(sender) > 0 && sender[0] != nil {
-			copy := *sender[0]
+		it := wire.ConvItem{ID: p.id(id), Kind: wire.ConvKindUser, At: at, Text: p.cut(text, maxItemText), Source: source, DeliveryID: deliveryID,
+			Attachments: mergeAttachments(atts, nil)}
+		if sender != nil {
+			copy := *sender
 			it.Sender = &copy
 		}
 		p.addItem(it)

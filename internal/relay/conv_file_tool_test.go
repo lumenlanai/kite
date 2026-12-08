@@ -76,7 +76,7 @@ func TestReadConversationFile(t *testing.T) {
 	repo := newMemArchiveRepo()
 	a.archiveRepo = repo
 	p := convproj.New(convproj.Options{SessionID: "s-file", Vendor: convproj.VendorDSH})
-	p.DSHUser("first", "attachment", 1000, "", "kite")
+	p.DSHUser("first", "attachment", 1000, "", "kite", nil, nil)
 	rec := p.Record(convproj.RecordOptions{MachineID: "m-file", EndedAt: 2000, Complete: true})
 	rec.Workspace = "/w"
 	rec.Items[0].Attachments = []wire.ConvAttachment{{Kind: "file", Path: "/w/.kite-uploads/report.docx"}, {Kind: "file", Path: "/outside/private.txt"}, {Kind: "file", Path: "/w/clip.mp4"}, {Kind: "file", Path: "/w/rec.mkv"}, {Kind: "file", Path: "/w/big.mp4"}}

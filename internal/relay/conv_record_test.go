@@ -17,7 +17,7 @@ import (
 func TestRecordSnapshotWindowMatchesLive(t *testing.T) {
 	p := convproj.New(convproj.Options{SessionID: "s-window", Vendor: convproj.VendorDSH})
 	for i := 0; i < 6; i++ {
-		p.DSHUser("u"+string(rune('0'+i)), "第 "+string(rune('0'+i))+" 句", int64(1000+i), "", "kite")
+		p.DSHUser("u"+string(rune('0'+i)), "第 "+string(rune('0'+i))+" 句", int64(1000+i), "", "kite", nil, nil)
 	}
 	live := p.Snapshot(wire.ConvSnapshotRequest{Limit: 3})
 	rec := p.Record(convproj.RecordOptions{MachineID: "m1", Vendor: convproj.VendorDSH, EndedAt: 5000, Complete: true})

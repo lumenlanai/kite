@@ -105,7 +105,8 @@ func (a *App) onFileStatRequest(actor string, cmd wire.FileStatRequest) {
 		return
 	}
 	if cmd.SessionID != "" {
-		if len(policy.AllowedRoots) > 0 || !a.fileStatSessionMatches(actor, cmd) {
+		s, ok := a.sessions.Get(cmd.SessionID)
+		if !ok || s.MachineID != cmd.MachineID || s.Workspace != cmd.Root || len(policy.AllowedRoots) > 0 || !a.sessionAccessibleTo(actor, cmd.SessionID) {
 			cmd.SessionID = ""
 		}
 	}
@@ -113,16 +114,6 @@ func (a *App) onFileStatRequest(actor string, cmd wire.FileStatRequest) {
 	if f, err := wire.NewFrame(wire.TypeFileStatRequest, cmd); err == nil {
 		a.routeToDaemon(cmd.MachineID, f)
 	}
-}
-
-func (a *App) fileStatSessionMatches(actor string, cmd wire.FileStatRequest) bool {
-	if s, ok := a.sessions.Get(cmd.SessionID); ok {
-		return s.MachineID == cmd.MachineID && s.Workspace == cmd.Root && a.sessionAccessibleTo(actor, cmd.SessionID)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	rec, _, code := a.recordForActor(ctx, actor, cmd.SessionID)
-	return code == "" && rec != nil && rec.MachineID == cmd.MachineID && rec.Workspace == cmd.Root && a.sessionAccessibleTo(actor, cmd.SessionID)
 }
 
 // ── daemon 回包 ──

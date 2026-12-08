@@ -69,6 +69,8 @@ func (realDSHClock) AfterFunc(d time.Duration, f func()) dshTimer {
 type dshHooks struct {
 	// afterSend：Peer.Write（Send）返回之后、written 落盘之前。
 	afterSend func(id string)
+	// beforePromptRead runs before attachment contents are read, outside the session lock.
+	beforePromptRead func(id string)
 }
 
 type dshOptions struct {
@@ -229,6 +231,7 @@ type dshTurn struct {
 	key          string
 	item         *deliveryItem
 	userID       string
+	user         dshHistoryFact
 	message      []rune
 	messageSpace bool
 	errorCode    string

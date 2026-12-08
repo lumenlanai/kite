@@ -74,7 +74,7 @@ func TestConvFlightKeyDeltaVsWindow(t *testing.T) {
 func TestServeRecordSnapshotAroundAndIndex(t *testing.T) {
 	p := convproj.New(convproj.Options{SessionID: "s-nav", Vendor: convproj.VendorDSH})
 	for i := 0; i < 8; i++ {
-		p.DSHUser(fmt.Sprint(i), "message", int64(i+1), "", "terminal")
+		p.DSHUser(fmt.Sprint(i), "message", int64(i+1), "", "terminal", nil, nil)
 	}
 	rec := p.Record(convproj.RecordOptions{MachineID: "m-nav", Vendor: convproj.VendorDSH, EndedAt: 5000, Complete: true})
 	raw, err := json.Marshal(rec)
@@ -222,7 +222,7 @@ func TestReadConversationAfterAtEnd(t *testing.T) {
 	a := newTestApp()
 	dc := seedOwnedMachine(a, "u-end", "m-end", "s-end")
 	p := convproj.New(convproj.Options{SessionID: "s-end", Vendor: convproj.VendorDSH})
-	p.DSHUser("one", "message", 1, "", "terminal")
+	p.DSHUser("one", "message", 1, "", "terminal", nil, nil)
 	last := p.Snapshot(wire.ConvSnapshotRequest{}).LastSeq
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

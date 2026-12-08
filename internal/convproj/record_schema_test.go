@@ -26,7 +26,7 @@ func TestConvRecordSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := New(Options{SessionID: "s-schema", Vendor: VendorDSH})
-	p.DSHUser("u", "记录正文", 1000, "", "kite")
+	p.DSHUser("u", "记录正文", 1000, "", "kite", nil, nil)
 	record := p.Record(RecordOptions{MachineID: "m1", Vendor: VendorDSH, StartedAt: 1000, EndedAt: 2000, Complete: true})
 	data, err := json.Marshal(record)
 	if err != nil {

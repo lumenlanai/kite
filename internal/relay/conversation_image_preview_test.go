@@ -52,8 +52,18 @@ func TestFileStatSessionRootNeedsOwnSession(t *testing.T) {
 		{"other-root", "owner", s.ID, "/other", ""},
 		{"missing", "owner", "s-missing", s.Workspace, ""},
 		{"other-actor", "other", s.ID, s.Workspace, ""},
+		{"ended", "owner", s.ID, s.Workspace, s.ID},
+		{"archived", "owner", s.ID, s.Workspace, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "ended" {
+				a.sessions.Done(s.ID, "closed")
+			}
+			if tc.name == "archived" {
+				if changed, err := a.sessions.ArchiveEndedDurable(s.ID); err != nil || !changed {
+					t.Fatalf("archive session: changed=%t, err=%v", changed, err)
+				}
+			}
 			a.onFileStatRequest(tc.actor, wire.FileStatRequest{
 				ReqID: tc.name, MachineID: s.MachineID, SessionID: tc.sessionID, Root: tc.root, Paths: []string{"/outside/plan.md"},
 			})

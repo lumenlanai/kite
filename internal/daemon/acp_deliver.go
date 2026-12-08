@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 
 	"go.uber.org/zap"
 
@@ -61,18 +62,33 @@ func (s *acpSession) waitReasonLocked() string {
 	return wire.WaitTurn
 }
 
-func (s *acpSession) writePromptBlocks(it *deliveryItem) []map[string]any {
-	s.mu.Lock()
-	images := s.imageReadyLocked()
-	s.mu.Unlock()
-	return promptBlocksWith(it.cmd.Text, it.cmd.Attachments, images, os.ReadFile)
+func (s *acpSession) writePromptBlocks(it *deliveryItem) ([]map[string]any, []string) {
+	return promptBlocksWith(it.cmd.Text, it.cmd.Attachments, it.plan, os.ReadFile)
 }
 
 func (s *acpSession) writePrompt(it *deliveryItem) {
+	if h := s.hooks.beforePromptRead; h != nil {
+		h(it.id)
+	}
+	blocks, sent := s.writePromptBlocks(it)
 	s.mu.Lock()
 	agentID := s.agentID
+	if !slices.Equal(sent, it.plan) && s.state != dshClosed && s.inflight == it && s.turn != nil && s.turn.item == it {
+		user := &s.turn.user
+		user.Attachments = acpConvAttachments(s.id, it.cmd.Attachments, sent)
+		s.proj.DSHUser(user.ProjectionID, user.Text, user.At, user.DeliveryID, user.Source, user.Sender, user.Attachments)
+		s.recordHistoryLocked(dshHistoryFact{Kind: dshHistoryUserAttachments, TurnID: s.turn.key, Attachments: user.Attachments})
+		var downgraded []int
+		for i, planned := range it.plan {
+			if planned != sent[i] {
+				downgraded = append(downgraded, i+1)
+			}
+		}
+		it.plan = sent
+		s.log.Warn("ACP 图片读入失败，按文件发送", zap.Ints("attachments", downgraded))
+	}
 	s.mu.Unlock()
-	pd, err := s.peer.Send("session/prompt", map[string]any{"sessionId": agentID, "prompt": s.writePromptBlocks(it)})
+	pd, err := s.peer.Send("session/prompt", map[string]any{"sessionId": agentID, "prompt": blocks})
 	// Send 一返回就在锁内置位：撤回从这一刻起看到的就是「已写出」，不会在 Send 返回与置位之间的缝里回 uncertain。
 	s.mu.Lock()
 	if s.state == dshClosed || s.inflight != it {
@@ -291,7 +307,9 @@ func (s *acpSession) openTurnLocked(it *deliveryItem) error {
 		delivery = ""
 	}
 	safeText := secretText(s.id, it.cmd.Text)
-	s.proj.DSHUser(s.turn.userID, safeText, at, delivery, source, it.sender)
+	it.plan = acpAttachmentPlan(it.cmd.Attachments, s.imageReadyLocked(), os.Stat)
+	atts := acpConvAttachments(s.id, it.cmd.Attachments, it.plan)
+	s.proj.DSHUser(s.turn.userID, safeText, at, delivery, source, it.sender, atts)
 	if s.turnSeq == 1 && !s.resumed {
 		if title := dshTitleFromPrompt(safeText); title != "" {
 			s.outFrame(wire.TypeSessionAITitle, wire.SessionAITitle{SessionID: s.id, Title: title})
@@ -304,7 +322,9 @@ func (s *acpSession) openTurnLocked(it *deliveryItem) error {
 		copy.Role, copy.Class = secretText(s.id, copy.Role), secretText(s.id, copy.Class)
 		historySender = &copy
 	}
-	s.recordHistoryLocked(dshHistoryFact{Kind: dshHistoryUser, TurnID: key, Text: secretText(s.id, it.cmd.Text), ProjectionID: s.turn.userID, Source: source, DeliveryID: delivery, Sender: historySender})
+	s.turn.user = dshHistoryFact{Kind: dshHistoryUser, TurnID: key, Text: safeText, At: at, ProjectionID: s.turn.userID,
+		Source: source, DeliveryID: delivery, Sender: historySender, Attachments: atts}
+	s.recordHistoryLocked(s.turn.user)
 	s.recordHistoryLocked(dshHistoryFact{Kind: dshHistoryTurnOpen, TurnID: key})
 	return nil
 }

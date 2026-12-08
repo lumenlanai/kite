@@ -210,7 +210,7 @@ func (s *acpSession) applyACPReplay(u dshUpdate) {
 	at := s.clock.Now().UnixMilli()
 	switch u.SessionUpdate {
 	case "user_message_chunk":
-		s.proj.DSHUser(id, s.restoreChunkText, at, "", wire.ConvSourceTerminal)
+		s.proj.DSHUser(id, s.restoreChunkText, at, "", wire.ConvSourceTerminal, nil, nil)
 	case "agent_message_chunk":
 		s.proj.DSHText(id, s.restoreChunkText, at)
 	case "agent_thought_chunk":

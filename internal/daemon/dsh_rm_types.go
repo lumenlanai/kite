@@ -12,14 +12,15 @@ var (
 )
 
 const (
-	dshWaitPermission   = "permission"
-	dshWaitAsk          = "ask"
-	dshHistoryUser      = "user_msg"
-	dshHistoryText      = "text_delta"
-	dshHistoryThought   = "thought"
-	dshHistoryTool      = "tool"
-	dshHistoryTurnOpen  = "turn_open"
-	dshHistoryTurnClose = "turn_close"
+	dshWaitPermission         = "permission"
+	dshWaitAsk                = "ask"
+	dshHistoryUser            = "user_msg"
+	dshHistoryUserAttachments = "user_attachments"
+	dshHistoryText            = "text_delta"
+	dshHistoryThought         = "thought"
+	dshHistoryTool            = "tool"
+	dshHistoryTurnOpen        = "turn_open"
+	dshHistoryTurnClose       = "turn_close"
 )
 
 type dshWaitOption struct{ ID, Label string }
@@ -37,6 +38,7 @@ type dshHistoryFact struct {
 	At                               int64
 	ProjectionID, Source, DeliveryID string
 	Sender                           *wire.ConvSender
+	Attachments                      []wire.ConvAttachment
 	TurnState, EndReason             string
 	Tool                             *dshHistoryToolView
 }

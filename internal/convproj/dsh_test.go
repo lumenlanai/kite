@@ -78,7 +78,7 @@ func TestDSHProjectionTurnLifecycle(t *testing.T) {
 	if p.DSHTurnOpen("k2", 1001) {
 		t.Fatal("已经有一轮开着，再开应返回 false")
 	}
-	p.DSHUser("user:d1", "你好", 1000, "d1", wire.ConvSourceKite)
+	p.DSHUser("user:d1", "你好", 1000, "d1", wire.ConvSourceKite, nil, nil)
 	p.DSHText("text:1", "半", 1001)
 	p.DSHText("text:1", "半句话", 1002) // 同编号只更新
 	p.DSHAction("tool:1", "t1", wire.ConvActionCommand, "ls", wire.ConvActionRunning, "", 1003)

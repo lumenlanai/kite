@@ -16,7 +16,7 @@ import (
 func TestBuildRecordPayloadDSH(t *testing.T) {
 	p := convproj.New(convproj.Options{SessionID: "s-dsh-record", Vendor: convproj.VendorDSH})
 	p.DSHTurnOpen("t1", 1000)
-	p.DSHUser("u1", "把发布脚本跑一遍", 1000, "d1", "kite")
+	p.DSHUser("u1", "把发布脚本跑一遍", 1000, "d1", "kite", nil, nil)
 	p.DSHText("x1", "好的，这就跑", 1100)
 	p.DSHProcessExited(2000)
 

@@ -27,7 +27,6 @@ import (
 	"github.com/lumenlanai/kite/internal/acp"
 	"github.com/lumenlanai/kite/internal/convproj"
 	"github.com/lumenlanai/kite/kit/secretguard"
-	"github.com/lumenlanai/kite/kit/secretmem"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -37,21 +36,6 @@ import (
 func secretTestValue(t *testing.T) string {
 	t.Helper()
 	return "kt-k13-" + strings.Repeat("a1B2c3D4", 4) // 低熵以外的普通测试值，长度足够
-}
-
-func installSecretTestGuard(t *testing.T, sessionID string, value string) *secretguard.Guard {
-	t.Helper()
-	pool := secretmem.NewUnlocked(1 << 20)
-	g, err := secretguard.New(secretguard.Options{Pool: pool, Key: bytes.Repeat([]byte{9}, 32), PersistLowEntropy: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := g.Add(sessionID, "sr_k13", []byte(value)); err != nil {
-		t.Fatal(err)
-	}
-	installSecretEgress(g, nil)
-	t.Cleanup(func() { installSecretEgress(nil, nil) })
-	return g
 }
 
 func TestACPMessageChunksKeepWholeCharacters(t *testing.T) {
