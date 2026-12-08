@@ -106,6 +106,8 @@ async function onePass(index) {
   await context.route('**/__perf/fixture.json', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: fixture }))
   await context.addInitScript(collector)
   const page = await context.newPage()
+  // opsEligible=1 的演示账号会弹新手引导遮罩：出现时点「跳过」，不挡后面的点击。
+  await page.addLocatorHandler(page.locator('.tut-skip'), (skip) => skip.click())
   const loaded = await preload(page)
   const url = new URL('/actions', origin)
   url.search = new URLSearchParams({ mock: '1', opsEligible: '1', task: 'task:t_login', session: 's_lead', chatDemo: 'perf-large', chatReplay: '1', chatWindow: '1200', vuePerf: '1' })
