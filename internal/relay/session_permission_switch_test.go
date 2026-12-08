@@ -2,6 +2,7 @@ package relay
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/internal/stagedq"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -52,6 +54,10 @@ func TestSecretModeSwitchResumesSession(t *testing.T) {
 			mustStartLegacySessionFixture(a.sessions, wire.SessionStarted{SessionID: sid, MachineID: machine, StartedBy: owner, Agent: "claude", Vendor: "claude-code", Workspace: "~/work", TUI: true, PermissionMode: "bypassPermissions"})
 			if _, _, err := a.recordReviewDecision(t.Context(), owner, wire.ReviewRequest{ReqID: cardID, Question: "Change mode", Persistent: true}, "", ""); err != nil {
 				t.Fatal(err)
+			}
+			queued, err := a.stagedDo(t.Context(), sid, stagedq.Op{Kind: stagedq.OpStage, Message: stagedq.Message{ID: "queued", Text: "later", At: a.staged.nowMs(), Owner: owner, Source: "web"}}, nil)
+			if err != nil || !queued.OK {
+				t.Fatalf("stage: %+v %v", queued, err)
 			}
 			choice := mustFrame(t, wire.TypeReviewResponse, wire.ReviewAnswer{ReqID: cardID, Answer: "secret_mode.switch:auto"})
 			if a.resolveSessionReview(owner, choice, "web") {
@@ -107,6 +113,14 @@ func TestSecretModeSwitchResumesSession(t *testing.T) {
 				}
 			case <-time.After(5 * time.Second):
 				t.Fatal("decision did not finish")
+			}
+			after, _ := a.stagedDo(t.Context(), sid, stagedq.Op{Kind: stagedq.OpExpire}, nil)
+			if want := map[bool]string{true: wire.StagedModeEnded, false: queued.List.Mode}[tc.name == "ended"]; after.List.Mode != want || len(after.List.Items) != 1 {
+				t.Fatalf("queued message state %q with %d items, want %q", after.List.Mode, len(after.List.Items), want)
+			}
+			rows, _ := a.deliveries.list(t.Context(), "", sid, false)
+			if notice := slices.ContainsFunc(rows, func(d sessionDelivery) bool { return strings.HasPrefix(d.DeliveryID, "permission-switch:") }); notice != (tc.status == 200) {
+				t.Fatalf("switch notice queued=%v", notice)
 			}
 			row, _, _ := a.decisions.GetDecision(t.Context(), owner, cardID)
 			if (row.Status == decisionAnswered) != (tc.status == 200) {

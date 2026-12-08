@@ -3,6 +3,8 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -418,6 +420,37 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 				t.Fatal("preparing registration lost durable runtime snapshot")
 			}
 		})
+	}
+	// Permission source matrix on a machine whose default is manual: owner web may pick any mode,
+	// other web tickets fall back to the default, agents may not widen past it.
+	a := newTestApp()
+	dc := seedOwnedMachineScoped(a, "userA", "m-perm", MachineScope{AgentPermissions: map[string]string{"claude": "manual"}})
+	a.registry.Connect("m-perm", "fixture", "~/work", []AgentInfo{{Name: "claude", Vendor: "claude-code", Installed: true, State: AgentIdle, Conversation: &wire.ConvSupport{Vendor: "claude", Version: "2.1.307", Supported: true}, Caps: &wire.AgentCaps{PermissionModes: []string{"manual", "acceptEdits", "auto", "bypassPermissions"}, SecretModes: []string{"manual", "acceptEdits", "auto"}}}}, MachineScope{AgentPermissions: map[string]string{"claude": "manual"}})
+	sentMode := func() wire.PermissionMode {
+		for len(dc.send) != 0 {
+			var start wire.SessionStart
+			if m := <-dc.send; m.json.Type == wire.TypeSessionStart && m.json.Decode(&start) == nil {
+				return start.PermissionMode
+			}
+		}
+		return "none"
+	}
+	for i, ownerWeb := range []bool{true, false} {
+		web := fakeWebConn("userA", false)
+		web.userWeb = ownerWeb
+		a.handleWebCommandCtx("userA", "", "", web, mustFrame(t, wire.TypeSessionStart, wire.SessionStart{RequestID: fmt.Sprintf("web-%d", i), MachineID: "m-perm", Agent: "claude", Workspace: "~/work", PermissionMode: "bypassPermissions"}))
+		if got, want := sentMode(), map[bool]wire.PermissionMode{true: "bypassPermissions", false: "manual"}[ownerWeb]; got != want {
+			t.Fatalf("web start (owner web %v) sent %q, want %q", ownerWeb, got, want)
+		}
+	}
+	for _, row := range []struct{ mode, code string }{{"manual", ""}, {"acceptEdits", "permission_mode_not_allowed"}, {"auto", "permission_mode_not_allowed"}, {"bypassPermissions", "permission_mode_not_allowed"}, {"bogus", "permission_mode_invalid"}} {
+		raw, _ := json.Marshal(sessionToolArgs{MachineID: "m-perm", Workspace: "~/work", Agent: "claude", Key: "matrix-" + row.mode, PermissionMode: wire.PermissionMode(row.mode)})
+		short, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		result, err := a.sessionToolWrite(short, "userA", sessiontools.Start, raw)
+		cancel()
+		if got := sentMode(); row.code == "" && got != "manual" || row.code != "" && (got != "none" || !strings.Contains(fmt.Sprint(err, result), row.code)) {
+			t.Fatalf("agent %s: sent %q, result %v %v", row.mode, got, result, err)
+		}
 	}
 }
 
