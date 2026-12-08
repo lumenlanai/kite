@@ -1664,8 +1664,10 @@ func init() {
 // defaultPermissionModeAgents 是出厂的「权限档生效名单」（KITE_DAEMON_PERMISSION_MODE_AGENTS 默认值）。
 // 必须覆盖**所有登记了权限档映射的 vendor**，否则用户在机器设置里选的默认权限档对该家静默失效
 // ——codebuddy / trae 此前就漏在名单外（既存漂移），deepseek 随接入一并登记。
-// 漏登记由 TestSupportedVendorsWiredIntoDaemon 在测试期拦下。
-const defaultPermissionModeAgents = "claude,codex,opencode,copilot,qoder,kimi,codebuddy,trae,deepseek"
+// 漏登记由 TestTTYSpecForRegistered 在测试期拦下。
+const defaultPermissionModeAgents = "claude,codex,opencode,copilot,qoder,kimi,codebuddy,trae,deepseek," +
+	"antigravity,minimax-code,qwen-code,openclaude,auggie,amp,mistral-vibe,mimo-code,pi," +
+	"autohand,crush,cline,gemini-cli,ante,openclaw,aider,goose,kilo,oh-my-pi,factory-droid,rovo-dev,muse,jcode,freebuff"
 
 // legacyAgentsSeeds 是历代 install 脚本写死进 daemon.env 的 KITE_DAEMON_AGENTS 默认种子
 // 归一化后忽略顺序。旧安装脚本曾填入仅有 Claude Code 的集合，或

@@ -184,7 +184,7 @@ var acpModelFixtures embed.FS
 type acpFixtureCall struct {
 	Method string
 	PID    int
-	Params struct{ ConfigID, Value string }
+	Params struct{ ConfigID, Value, ModeID string }
 }
 
 func runACPPeerFixture(ctx context.Context, mode string) {
@@ -270,6 +270,8 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 					return response, nil
 				}
 				return fixture.SessionNew, nil
+			case "session/set_mode":
+				return struct{}{}, nil
 			case "session/set_config_option":
 				refuse := os.Getenv("KITE_ACP_FAKE_REFUSE_SET")
 				if refuse == "1" && mode == "revert_on_resume" || refuse == call.Params.ConfigID ||
@@ -532,8 +534,9 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 	for _, tc := range []struct {
 		name, mode, requested, machineDefault, configID, reason string
 		keyed, resume, retry                                    bool
+		permissionMode                                          wire.PermissionMode
 	}{
-		{name: "selection", mode: "agy_shape", requested: selected, configID: "model"},
+		{name: "selection", mode: "agy_shape", requested: selected, configID: "model", permissionMode: "auto"},
 		{name: "already_current", mode: "agy_shape", requested: def},
 		{name: "outside_catalog", mode: "agy_shape", requested: "missing", reason: "not_listed"},
 		{name: "default", mode: "agy_shape", resume: true},
@@ -552,6 +555,19 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 			t.Setenv("KITE_ACP_FAKE_TRACE", trace)
 			const agent, version = "antigravity", "reported-cli-version"
 			cfg := &Config{Workspace: dir, Model: tc.machineDefault, AgentBins: map[string]AgentSpec{agent: {Bin: self}}}
+			if tc.permissionMode != "" {
+				t.Setenv("KITE_DAEMON_RELAY_URL", "ws://127.0.0.1")
+				t.Setenv("KITE_DAEMON_PERMISSION_MODE_AGENTS", "")
+				if err := os.Unsetenv("KITE_DAEMON_PERMISSION_MODE_AGENTS"); err != nil {
+					t.Fatal(err)
+				}
+				defaults, err := loadConfig(false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg.PermissionModeAgents = defaults.PermissionModeAgents
+				cfg.PermissionModeAgentsConfigured = defaults.PermissionModeAgentsConfigured
+			}
 			link := &RelayLink{cfg: cfg, modelsCache: newAgentModelsCache(), log: zap.NewNop(),
 				send: make(chan wire.Frame, 64), agents: []wire.AgentInfo{{Name: agent, Installed: true, Version: version}}}
 			starts := make(chan wire.SessionStarted, 4)
@@ -566,6 +582,7 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 			p.onACPModelsObserved = link.observeACPSessionModels
 			t.Cleanup(p.CloseAll)
 			cmd := wire.SessionStart{Agent: agent, Model: tc.requested, Workspace: dir, Transport: wire.SessionTransportACP, RunID: "start"}
+			cmd.PermissionMode = tc.permissionMode
 			if tc.keyed {
 				installEgressGuard(t, "")
 				cmd.EphemeralEnv = map[string]string{"GEMINI_API_KEY": "fixture-provider-key"}
@@ -589,12 +606,16 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 					t.Fatal(err)
 				}
 				pid, count := 0, 0
+				var modes []string
 				for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 					var call acpFixtureCall
 					if err := json.Unmarshal([]byte(line), &call); err != nil || pid != 0 && pid != call.PID {
 						t.Fatalf("expected a single ACP process: %v", err)
 					}
 					pid = call.PID
+					if call.Method == "session/set_mode" {
+						modes = append(modes, call.Params.ModeID)
+					}
 					if call.Method == "session/set_config_option" {
 						count++
 						if call.Params.ConfigID != tc.configID || call.Params.Value != tc.requested {
@@ -604,6 +625,9 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 				}
 				if count != map[bool]int{true: 1}[tc.configID != ""] {
 					t.Fatalf("set_config_option count=%d", count)
+				}
+				if tc.permissionMode == "auto" && !slices.Equal(modes, []string{"auto"}) {
+					t.Fatalf("session/set_mode IDs = %q, want [auto]", modes)
 				}
 			}
 			want, stored := def, tc.requested

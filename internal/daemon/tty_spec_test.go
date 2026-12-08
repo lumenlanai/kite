@@ -211,7 +211,16 @@ func assertAgentRowsGolden(t *testing.T) {
 		t.Fatal("agent rows differ from the pre-refactor fixture")
 	}
 	declared := map[string]bool{}
+	permissionConfig := Config{
+		PermissionModeAgents:           splitCSV(defaultPermissionModeAgents),
+		PermissionModeAgentsConfigured: true,
+	}
 	for vendor, row := range agentRows {
+		hasPermissionMapping := len(row.tty.permissionModes) > 0 || len(row.acpPermissions) > 0 ||
+			row.acp != nil && len(row.acp.modes)+len(row.acp.modeArgs) > 0
+		if hasPermissionMapping && !permissionConfig.PermissionModeEnabled(vendor) {
+			t.Errorf("%s registers permission modes but is missing from defaultPermissionModeAgents", vendor)
+		}
 		for property, enabled := range map[string]bool{"self": row.self != nil, "plan.key": row.plan.key} {
 			if enabled && declared[property] {
 				t.Errorf("%s registers a second %s", vendor, property)
