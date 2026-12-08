@@ -127,7 +127,7 @@ func (fs *sandboxFS) sha256(path string) (string, error) {
 		cached.dev == dev && cached.ino == ino && cached.size == record.size && cached.mtime.Equal(record.mtime) {
 		return cached.sum, nil
 	}
-	f, err := os.Open(path)
+	f, err := openNoBlock(path)
 	if err != nil {
 		return "", err
 	}
