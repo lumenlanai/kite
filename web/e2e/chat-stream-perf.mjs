@@ -203,6 +203,7 @@ async function onePass(index) {
     scene,
     lastKey: data.replay.lastKey,
     tickRenders: [5, 20, 34, 36, 40].map((i) => data.meas.filter(([n, t]) => t >= tickAt[i] && t < tickAt[i + 1] && /^<(ChatPane|ChatView|ChatWorkingLine|ChatUserBubble|MarkdownRenderer|ChatActionRow)> /.test(n)).map(([n, t]) => `${Math.round(t - tickAt[i])}ms ${n}`)),
+    trigTick20: data.trig.filter((x) => x[0] >= tickAt[20] && x[0] < tickAt[21]).map((x) => `${Math.round(x[0] - tickAt[20])}ms ${x[1]} ${x[2]} ${x[3]} :: ${x[6]}`),
     trigQuiet: data.trig.filter((x) => x[0] >= quietFrom && x[0] < quietEnd).slice(0, 24),
     trigCounts: Object.entries(data.trig.reduce((m, x) => ((m[`${x[1]} ${x[2]} ${x[3]} ${x[5]}`] = (m[`${x[1]} ${x[2]} ${x[3]} ${x[5]}`] ?? 0) + 1), m), {})).sort((a, b) => b[1] - a[1]).slice(0, 12),
     quietEntries: data.meas.filter(([, t]) => t >= quietFrom && t < quietEnd).slice(0, 40).map(([n, t]) => `${Math.round(t - quietFrom)}ms ${n}`),

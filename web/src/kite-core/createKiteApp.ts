@@ -40,7 +40,7 @@ export function createKiteApp(opts: { auth: AuthProvider; plugins: KitePlugin[] 
     app.config.performance = true
     // TEMP-DIAG
     const trig: unknown[] = ((window as unknown as { __perfTrig: unknown[] }).__perfTrig = [])
-    app.mixin({ renderTriggered(this: { $options: { __name?: string } }, e: { type: string; key: unknown; target: unknown }) { const n = this.$options.__name; if (n === 'ChatPane' || n === 'ChatView') trig.push([Math.round(performance.now()), n, e.type, String(e.key), Object.prototype.toString.call(e.target), (e.target as { id?: string })?.id ?? '']) } })
+    app.mixin({ renderTriggered(this: { $options: { __name?: string } }, e: { type: string; key: unknown; target: unknown }) { const n = this.$options.__name; if (n === 'ChatPane' || n === 'ChatView') trig.push([Math.round(performance.now()), n, e.type, String(e.key), Object.prototype.toString.call(e.target), (e.target as { id?: string })?.id ?? '', (new Error().stack ?? '').split('\n').slice(2, 10).map((l) => l.replace(/\(?https?:\/\/[^/]+/, '(').replace(/\?t=\d+/g, '').trim()).join(' | ')]) } })
   }
   app.directive('rail', rail)
   app.use(pinia)
