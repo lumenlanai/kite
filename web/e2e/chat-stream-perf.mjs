@@ -21,7 +21,8 @@ const PASSES = 3
 const QUIET_MS = 3000
 const ROW_COMPONENTS = ['ChatActionRow', 'ChatRunningRow', 'ChatThought', 'ChatNotice', 'ChatUserBubble', 'ChatQuestionCard', 'ChatWaitingCard', 'ModelStopLine', 'MarkdownRenderer', 'ChatSubtaskLine']
 const QUIET_ROW_COMPONENTS = ROW_COMPONENTS.filter((c) => c !== 'ChatSubtaskLine')
-const SESSIONS = 24
+const SESSIONS = 60
+const CPU = Number(process.env.GATE_CPU_THROTTLE || 1)
 const PER_SESSION = 600
 
 const fixture = gunzipSync(await readFile(fixturePath))
@@ -106,6 +107,7 @@ async function onePass(index) {
   await context.route('**/__perf/fixture.json', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: fixture }))
   await context.addInitScript(collector)
   const page = await context.newPage()
+  if (CPU > 1) await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: CPU })
   // opsEligible=1 的演示账号会弹新手引导遮罩：出现时点「跳过」，不挡后面的点击。
   await page.addLocatorHandler(page.locator('.tut-skip'), (skip) => skip.click())
   const loaded = await preload(page)
@@ -121,6 +123,8 @@ async function onePass(index) {
   if (!(await composer.isVisible()) && (await more.isVisible())) await more.click()
   if (await toChat.isVisible()) await toChat.click()
   await composer.waitFor({ timeout: 90000 })
+  // 观测器自检：页里故意占 120ms，长任务观测器必须记到，否则「长任务 0」不可信。
+  await page.evaluate(() => { for (const t = performance.now(); performance.now() - t < 120;); })
   await page.waitForFunction(() => window.__kiteReplay?.started, null, { timeout: 120000 })
   await page.waitForFunction(() => window.__kiteReplay.done, null, { timeout: 180000, polling: 200 })
   // 最后一拍上屏之后再静置 3 秒（此时最后一轮仍在进行）。
@@ -175,6 +179,9 @@ async function onePass(index) {
     ticks,
     replies,
     longestTaskMs: longs[0]?.d ?? 0,
+    observerSawProbe: data.long.some((l) => l.d >= 100),
+    allLongMs: data.long.map((l) => Math.round(l.d)).sort((a, b) => b - a).slice(0, 6),
+    cpu: CPU,
     topLongTasks: longs.slice(0, 3).map((l) => ({ start: Math.round(l.s), ms: Math.round(l.d), renders: rendersByComponent(data.meas, l.s - 100, l.s + l.d + 100) })),
     metaHasConversationKey: data.metaKeys.some((k) => !k.startsWith('preload:')),
     metaKeys: data.metaKeys.length,
@@ -209,6 +216,7 @@ const bestQuietRows = best((p) => p.quietRows)
 const failures = []
 const check = (ok, msg) => { if (!ok) failures.push(msg) }
 check(best1 <= MAX_LONG_TASK_MS, `J1 回放窗口内单次长任务最好一遍仍有 ${best1.toFixed(1)}ms（上限 ${MAX_LONG_TASK_MS}ms）；三遍 ${passes.map((p) => p.longestTaskMs.toFixed(1)).join(' / ')}；最长几个任务与对应时段的组件渲染：${JSON.stringify(passes.map((p) => p.topLongTasks))}`)
+check(passes.every((p) => p.observerSawProbe), 'J1 长任务观测器没有记到页里故意占的 120ms，门不可信')
 check(passes.every((p) => p.metaHasConversationKey), 'J1 回放期间新库 meta 里没有出现本对话的键（缓存写入没有走过）')
 check(best2 <= 0, `J2 有一拍行级组件重渲染超过 2 + 本拍条目数：最好一遍最多超 ${best2}；${JSON.stringify(passes.map((p) => p.worstTick))}`)
 check(passes.every((p) => p.lastRowShown), 'J2 最后一拍后 DOM 里没有 data-row-key 等于 lastKey 的行（新内容没有上屏）')

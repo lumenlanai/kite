@@ -1130,7 +1130,8 @@ export function mockSnapshot(sid: string, requestId: string | undefined, window:
   return {
     ...base,
     items: win.items,
-    ...(win.olderSeq ? { olderSeq: win.olderSeq } : {}),
+    // 回放时只看最新一窗：不提供更早的页（门量的是新消息到达，不是翻页）。
+    ...(win.olderSeq && !REPLAY_ON ? { olderSeq: win.olderSeq } : {}),
     ...(win.more ? { more: true } : {}),
     ...(turn ? { turn } : {}),
     ...(tail && m.live ? { live: m.live } : {}),
