@@ -98,7 +98,7 @@ func (a *App) laneCoverageReceipt(ctx context.Context, t AgentTask, lane, code s
 		switch p.Kind {
 		case "support":
 			if keys := e.Candidates.Lanes; len(keys) > 0 {
-				e.Examples[p.Kind] = LaneCover{Kind: p.Kind, LaneKey: keys[0], Reason: "为 " + keys[0] + " 提供支持"}
+				e.Examples[p.Kind] = LaneCover{Kind: p.Kind, LaneKey: keys[0], Reason: agenttext.T(agenttext.ZH, "lane.coverage.support_example", agenttext.P{"laneKey": keys[0]})}
 			}
 		case "local_criterion":
 			if cs := e.Candidates.LocalCriteria; len(cs) > 0 {
@@ -130,6 +130,9 @@ func scopeCoverageReceipt(t AgentTask, b ActionBinding, r ActionCriterionRef, fi
 	issue, got := "robin_milestone_not_bound", r.MilestoneID
 	if _, bound := b.project(r.ProjectID); !bound {
 		issue, got = "robin_project_not_bound", r.ProjectID
+		if field == "milestoneId" {
+			field = "projectId"
+		}
 	}
 	return &laneCoverageError{
 		Code: "lane_coverage_out_of_scope", DossierRevision: t.DossierRev,

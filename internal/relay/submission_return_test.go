@@ -256,7 +256,8 @@ func TestActionMemberNoticeDelivery(t *testing.T) {
 					args, _ := json.Marshal(map[string]string{"actionId": id, "cursor": cursor})
 					value, err := a.agentToolCall(ctx, caller, sessiontools.GetActionDigest, args)
 					d, ok := value.(actionDigest)
-					if err != nil || !ok || d.Unchanged != (i == 1) || len(d.PendingSubmissions) != 1 || d.PendingSubmissions[0].SubmissionID != submissionID {
+					if err != nil || !ok || d.Unchanged != (i == 1) || d.PendingSubmissions == nil ||
+						len(*d.PendingSubmissions) != 1 || (*d.PendingSubmissions)[0].SubmissionID != submissionID {
 						t.Fatalf("digest %d: %+v %v", i, value, err)
 					}
 					cursor = d.Cursor

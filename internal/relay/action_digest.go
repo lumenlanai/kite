@@ -44,14 +44,14 @@ type memberReview struct {
 }
 
 type actionDigest struct {
-	PendingSubmissions []pendingSubmission `json:"pendingSubmissions"`
-	LatestReview       *memberReview       `json:"latestReview,omitempty"`
-	Changes            []string            `json:"changes,omitempty"`
-	Text               string              `json:"text"`
-	Cursor             string              `json:"cursor"`
-	Unchanged          bool                `json:"unchanged,omitempty"`
-	Truncated          bool                `json:"truncated,omitempty"`
-	CriteriaStatus     string              `json:"criteriaStatus"`
+	PendingSubmissions *[]pendingSubmission `json:"pendingSubmissions,omitempty"`
+	LatestReview       *memberReview        `json:"latestReview,omitempty"`
+	Changes            []string             `json:"changes,omitempty"`
+	Text               string               `json:"text"`
+	Cursor             string               `json:"cursor"`
+	Unchanged          bool                 `json:"unchanged,omitempty"`
+	Truncated          bool                 `json:"truncated,omitempty"`
+	CriteriaStatus     string               `json:"criteriaStatus"`
 }
 
 func (a *App) projectActionDigest(ctx context.Context, t AgentTask, lane string) (actionDigestState, error) {
@@ -183,7 +183,7 @@ func renderActionDigest(t AgentTask, p actionDigestState, cursor string, maxByte
 	}
 	hash := kitdigest.JSON([]any{t.ID, p})
 	nextCursor := "d1:" + strconv.FormatInt(latest, 10) + ":" + hash
-	d := actionDigest{Cursor: nextCursor, CriteriaStatus: p.Binding.CriteriaStatus, Unchanged: cursor == nextCursor, PendingSubmissions: p.PendingSubmissions}
+	d := actionDigest{Cursor: nextCursor, CriteriaStatus: p.Binding.CriteriaStatus, Unchanged: cursor == nextCursor}
 	parts := strings.Split(cursor, ":")
 	if !d.Unchanged && len(parts) == 3 && parts[0] == "d1" {
 		after, err := strconv.ParseInt(parts[1], 10, 64)
@@ -299,6 +299,7 @@ func (a *App) actionDigestFor(ctx context.Context, c agentCredential, t AgentTas
 		return actionDigest{}, err
 	}
 	d := renderActionDigest(t, p, cursor, maxBytes)
+	d.PendingSubmissions = &p.PendingSubmissions
 	if lane != "" {
 		current, found, err := a.dossier.GetLane(ctx, t.Owner, t.ID, lane)
 		if err != nil {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -319,7 +320,7 @@ func (p *actionResumePack) rerenderText(level int, omit map[string]bool) {
 	p.textLevel, p.textOmit = level, omit
 	p.Text = p.renderText(resumeTextOpts{
 		level: level, omit: omit, lanes: p.Lanes, aliases: p.MilestoneAliases,
-		continuations: p.Continuations, paged: p.paging, goal: p.Goal,
+		continuations: p.Continuations, paged: p.paging, goal: p.Goal, finishedLanes: p.Truncated["finishedLanes"],
 	})
 }
 
@@ -333,6 +334,7 @@ type resumeTextOpts struct {
 	continuations []resumeContinuation
 	paged         bool
 	goal          string
+	finishedLanes int
 }
 
 // ensureMilestoneAliases 给绑定的「项目 / 里程碑」起别名 m1、m2……（按绑定里出现的先后，再补各路覆盖里出现的）。
@@ -377,11 +379,42 @@ func resumeAliasesForLanes(lanes []resumeLaneView, aliases map[string][2]string)
 		for _, c := range lane.Covers {
 			pair := [2]string{c.ProjectID, c.MilestoneID}
 			if alias := lane.aliases[pair]; alias != "" {
-				used[alias] = aliases[alias]
+				used[alias] = boundedResumeAlias(alias, aliases[alias])
 			}
 		}
 	}
 	return used
+}
+
+func resumeJSONSize(value any) int {
+	raw, _ := json.Marshal(value)
+	return len(raw)
+}
+
+func boundedResumeAlias(alias string, pair [2]string) [2]string {
+	// Include the JSON map key, colon and comma in the allowance for this alias.
+	budget := resumeCoverMaxBytes - resumeJSONSize(alias) - len(`:["",""],`)
+	projBytes, milestoneBytes := resumeJSONSize(pair[0])-2, resumeJSONSize(pair[1])-2
+	if projBytes+milestoneBytes <= budget {
+		return pair
+	}
+	projBudget := min(projBytes, max(budget/2, budget-milestoneBytes))
+	return [2]string{boundResumeJSONString(pair[0], projBudget), boundResumeJSONString(pair[1], budget-projBudget)}
+}
+
+func boundResumeJSONString(value string, budget int) string {
+	if resumeJSONSize(value)-2 <= budget {
+		return value
+	}
+	const ellipsis = "…"
+	if budget < len(ellipsis) {
+		return ""
+	}
+	characters := []rune(value)
+	cut := sort.Search(len(characters)+1, func(n int) bool {
+		return resumeJSONSize(string(characters[:n])+ellipsis)-2 > budget
+	})
+	return string(characters[:cut-1]) + ellipsis
 }
 
 // aliasLookup 把别名表倒过来：[项目, 里程碑] → 别名。
@@ -734,6 +767,7 @@ func cutLaneToMinimal(p *actionResumePack) bool {
 		}
 		n++
 		l.compact, l.aliases = true, byPair
+		l.compactCovers = groupLaneCovers(l.Covers, byPair)
 		if l.Session != nil {
 			withSession(l, func(s *resumeSessionView) { s.Machine, s.Agent, s.LastNotice = "", "", "" })
 		}
@@ -872,7 +906,6 @@ func collapseFinishedLanes(p *actionResumePack) bool {
 	if p.renderText != nil {
 		p.rerenderText(p.textLevel, p.textOmit)
 	}
-	p.Text += fmt.Sprintf(resumeFinishedLanesNote, len(finished))
 	return true
 }
 

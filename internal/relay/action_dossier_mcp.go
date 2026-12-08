@@ -357,7 +357,7 @@ func (a *App) agentDossierDispatch(ctx context.Context, c agentCredential, name 
 		if p.Section != "" {
 			return a.resumePackSection(ctx, t, p.Section, p.After)
 		}
-		pack, err := a.buildResumePackFor(ctx, t)
+		pack, err := a.buildResumePack(ctx, owner, t.ID)
 		if err != nil {
 			return nil, err
 		}

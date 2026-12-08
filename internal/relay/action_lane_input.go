@@ -126,7 +126,7 @@ func (a *App) normalizeDossierLane(t AgentTask, actor dossierActor, l *dossierLa
 		return ActionLane{}, laneInputProblem(argcheck.Problem{Issue: "missing", Expected: "object"})
 	}
 	if strings.TrimSpace(l.LaneKey) == "" || len(l.LaneKey) > 64 || strings.ContainsFunc(l.LaneKey, unicode.IsControl) {
-		return ActionLane{}, laneInputProblem(argcheck.Problem{Path: "laneKey", Issue: "pattern", Expected: "1–64 字节、不含控制字符"})
+		return ActionLane{}, laneInputProblem(argcheck.Problem{Path: "laneKey", Issue: "pattern", Expected: agenttext.T(agenttext.ZH, "lane.input.lane_key", nil)})
 	}
 	if l.Status != "" && !validLaneStatus(l.Status) {
 		field := "status"
@@ -189,7 +189,7 @@ func (a *App) normalizeDossierLane(t AgentTask, actor dossierActor, l *dossierLa
 				}
 			}
 			if cover.Kind == "robin_plan_item" && cover.Code != "" && !regexp.MustCompile(`(?i)^AC-[1-9][0-9]*$`).MatchString(cover.Code) {
-				return ActionLane{}, laneInputProblem(argcheck.Problem{Path: fmt.Sprintf("covers[%d].code", i), Issue: "pattern", Expected: "AC-<正整数>"})
+				return ActionLane{}, laneInputProblem(argcheck.Problem{Path: fmt.Sprintf("covers[%d].code", i), Issue: "pattern", Expected: agenttext.T(agenttext.ZH, "lane.input.plan_code", nil)})
 			}
 		}
 
@@ -272,7 +272,7 @@ func (a *App) validateLaneGit(owner string, git LaneGit) error {
 	}
 	if !validLaneBranch(git.Branch) {
 		return laneInputProblem(argcheck.Problem{Path: "git.branch", Issue: "pattern",
-			Expected: "git 分支名：≤200 字节，不以 - 或 / 开头、不以 / 或 . 结尾，不含空白、..、@{、//，也不含 ~ ^ : ? * [ 和反斜杠"})
+			Expected: agenttext.T(agenttext.ZH, "lane.input.git_branch", nil)})
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

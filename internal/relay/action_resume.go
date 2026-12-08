@@ -81,7 +81,8 @@ type resumeLaneView struct {
 	// compact：续接包装箱到最后一档时置位，这一路只按 resumeLaneMin 序列化。不进 JSON，只影响序列化形态。
 	compact bool
 	// aliases：紧凑名册里项目管理应用判据覆盖用的「项目 / 里程碑」别名（与 actionResumePack.MilestoneAliases 同一份）。不进 JSON。
-	aliases map[[2]string]string
+	aliases       map[[2]string]string
+	compactCovers *resumeCoversMin
 }
 
 // resumeLaneMin 是续接包里一路的最小名册投影：路编号、状态、会话（编号与状态）、报告路径，
@@ -95,6 +96,7 @@ type resumeLaneMin struct {
 	Session     *resumeSessionView `json:"session,omitempty"`
 	Covers      *resumeCoversMin   `json:"covers,omitempty"`
 	ReportDoc   string             `json:"reportDoc,omitempty"`
+	Truncated   bool               `json:"truncated,omitempty"`
 }
 
 // resumeCoversMin 是覆盖的分组形态：
@@ -111,8 +113,11 @@ type resumeCoversMin struct {
 
 type resumeOtherCover struct {
 	LaneCover
-	Alias string `json:"alias,omitempty"`
+	Alias     string `json:"alias,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
 }
+
+const resumeCoverMaxBytes = 200
 
 func groupLaneCovers(cs []LaneCover, aliases map[[2]string]string) *resumeCoversMin {
 	if len(cs) == 0 {
@@ -120,28 +125,55 @@ func groupLaneCovers(cs []LaneCover, aliases map[[2]string]string) *resumeCovers
 	}
 	g := &resumeCoversMin{}
 	for _, c := range cs {
+		pair := [2]string{c.ProjectID, c.MilestoneID}
+		alias := aliases[pair]
+		shortAlias := alias != "" && boundedResumeAlias(alias, pair) != pair
 		plain := c.EvidenceStage == "" && c.PlanItemID == "" && c.LaneKey == "" && c.Reason == ""
-		switch {
-		case plain && c.Kind == "local_criterion" && c.ProjectID == "" && c.MilestoneID == "":
+		if plain && c.Kind == "local_criterion" && pair == ([2]string{}) && resumeJSONSize(c.Code) <= resumeCoverMaxBytes {
 			g.Local = append(g.Local, c.Code)
-		case plain && c.Kind == "robin_criterion":
-			if alias, ok := aliases[[2]string{c.ProjectID, c.MilestoneID}]; ok {
-				g.Robin = append(g.Robin, []string{alias, c.Code})
-			} else {
-				g.Robin = append(g.Robin, []string{c.ProjectID, c.MilestoneID, c.Code})
-			}
-		default:
-			item := resumeOtherCover{LaneCover: c, Alias: aliases[[2]string{c.ProjectID, c.MilestoneID}]}
-			if item.Alias != "" {
-				item.ProjectID, item.MilestoneID = "", ""
-			}
-			if item.Kind == "support" {
-				item.Reason = clampRunes(oneLine(item.Reason), 40)
-			}
-			g.Other = append(g.Other, item)
+			continue
 		}
+		if plain && c.Kind == "robin_criterion" && !shortAlias {
+			coords := []string{c.ProjectID, c.MilestoneID, c.Code}
+			if alias != "" {
+				coords = []string{alias, c.Code}
+			}
+			if resumeJSONSize(coords) <= resumeCoverMaxBytes {
+				g.Robin = append(g.Robin, coords)
+				continue
+			}
+		}
+		g.Other = append(g.Other, compactResumeCover(c, alias, shortAlias))
 	}
 	return g
+}
+
+func compactResumeCover(c LaneCover, alias string, shortAlias bool) resumeOtherCover {
+	item := resumeOtherCover{LaneCover: c, Alias: alias, Truncated: shortAlias}
+	if alias != "" {
+		item.ProjectID, item.MilestoneID = "", ""
+	}
+	if c.Kind == "support" {
+		item.Reason = clampRunes(oneLine(c.Reason), 40)
+		item.Truncated = item.Truncated || item.Reason != c.Reason
+	}
+	fields := []*string{&item.ProjectID, &item.MilestoneID, &item.PlanItemID, &item.Code,
+		&item.LaneKey, &item.Reason, &item.EvidenceStage, &item.Kind}
+	for size := resumeJSONSize(item); size > resumeCoverMaxBytes; size = resumeJSONSize(item) {
+		if !item.Truncated {
+			item.Truncated = true
+			continue
+		}
+		longest, maxBytes := fields[0], 0
+		for _, field := range fields {
+			if n := resumeJSONSize(*field) - 2; n > maxBytes {
+				longest, maxBytes = field, n
+			}
+		}
+		budget := max(len("…"), maxBytes-(size-resumeCoverMaxBytes))
+		*longest = boundResumeJSONString(*longest, budget)
+	}
+	return item
 }
 
 // resumeAliasMark 标记一条还没还原的别名覆盖：读回单独一路时没有别名表，先把别名放在 MilestoneID 前面带这个记号，
@@ -204,7 +236,18 @@ func (p *actionResumePack) UnmarshalJSON(b []byte) error {
 
 func (v resumeLaneView) MarshalJSON() ([]byte, error) {
 	if v.compact {
-		return json.Marshal(resumeLaneMin{Role: v.Role, Coordinator: v.Coordinator, Rev: v.Rev, LaneKey: v.LaneKey, Status: v.Status, Session: v.Session, Covers: groupLaneCovers(v.Covers, v.aliases), ReportDoc: v.ReportDoc})
+		covers := v.compactCovers
+		truncated := covers != nil && slices.ContainsFunc(covers.Other, func(c resumeOtherCover) bool { return c.Truncated })
+		compact := resumeLaneMin{Role: v.Role, Coordinator: v.Coordinator, Rev: v.Rev, LaneKey: v.LaneKey, Status: v.Status,
+			Session: v.Session, Covers: covers, ReportDoc: v.ReportDoc, Truncated: truncated}
+		if size := resumeJSONSize(compact); size > 12<<10 {
+			compact.Role, compact.Coordinator, compact.Truncated = "", "", true
+			if size = resumeJSONSize(compact); size > 12<<10 {
+				allowance := resumeJSONSize(compact.ReportDoc) - 2 - (size - (12 << 10))
+				compact.ReportDoc = boundResumeJSONString(compact.ReportDoc, allowance)
+			}
+		}
+		return json.Marshal(compact)
 	}
 	type plain resumeLaneView // 没有方法，避免递归；字段与此前逐字相同
 	return json.Marshal(plain(v))
@@ -497,7 +540,6 @@ func (a *App) buildResumePackFor(ctx context.Context, t AgentTask) (actionResume
 	// The rendered pack is the sole prose copy; keep the digest cursor and
 	// status without repeating goal and lane text in a second summary.
 	pack.Digest.Text = ""
-	pack.Digest.PendingSubmissions = nil // 交审明细在续接包的 submissions 中。
 	pack.Milestones, pack.MilestonesStatus = resumeMilestones(pack.BindingView)
 	pack.PullRequests, pack.MergedPullRequests, pack.SkippedPullRequests = a.resumePullRequests(ctx, t, pack.Lanes)
 	// PR 要从完整的交付里取，所以去重封顶放在它之后。
@@ -511,6 +553,7 @@ func (a *App) buildResumePackFor(ctx context.Context, t AgentTask) (actionResume
 		p := snapshot
 		p.textLevel, p.textOmit, p.Lanes, p.MilestoneAliases = o.level, o.omit, o.lanes, o.aliases
 		p.Continuations = o.continuations
+		p.Truncated = map[string]int{"finishedLanes": o.finishedLanes}
 		if o.paged {
 			p.paging = true
 			p.Goal, p.Criteria, p.OpenTodos, p.Log = o.goal, nil, nil, nil
@@ -643,9 +686,6 @@ func (a *App) resumePackSection(ctx context.Context, t AgentTask, section, after
 			return resumeSectionPage{}, err
 		}
 		if len(raw) > resumePackMaxBytes {
-			if len(page.Items) == 0 {
-				return resumeSectionPage{}, resumePartError{"lanes", errors.New("resume item exceeds page budget")}
-			}
 			break
 		}
 		page = candidate
@@ -987,7 +1027,10 @@ func (a *App) renderResumePack(t AgentTask, p actionResumePack, budgets ...int) 
 	if p.HeldNotices > 0 {
 		held = fmt.Sprintf(qualifyKiteText("\n## 攒下的成员动静\n没人主持期间攒下了 %d 条成员动静，还没送出；你接手后它们会补送到你这里，也可以直接用 wait_events（不带 cursor）取。\n"), p.HeldNotices)
 	}
-	footer := "\n## 接手第一步\n"
+	if n := p.Truncated["finishedLanes"]; n > 0 {
+		held += fmt.Sprintf(resumeFinishedLanesNote, n)
+	}
+	footer := "\n## " + agenttext.T(agenttext.ZH, "resume.paged.heading", nil) + "\n"
 	if len(p.Continuations) > 0 {
 		loc := a.agentLocaleOf(t.MainSessionID)
 		sections := make([]string, 0, len(p.Continuations))
@@ -996,7 +1039,7 @@ func (a *App) renderResumePack(t AgentTask, p actionResumePack, budgets ...int) 
 		}
 		footer += agenttext.T(loc, "resume.paged.first", agenttext.P{"sections": strings.Join(sections, agenttext.T(loc, "resume.paged.separator", nil))}) + "\n"
 	}
-	footer += qualifyKiteText("先核对上面各个成员的对话此刻的状态（list_sessions），再挂上 wait_events 等成员的动静，然后处理「等用户」的待办，并按各个成员进展及时更新「达成条件」的状态与进度；需要用户拍板时用 request_review，并把待决项编号记到那条待办上。需要细节时读档案文件，不读本地路径；文件目录被裁剪时用 list_action_files 分页，证据链接按其固定版本读取。每做一个裁定、派出、审查、合入，都记一条运行记录。")
+	footer += qualifyKiteText(agenttext.T(agenttext.ZH, "resume.paged.handoff", nil))
 	if p.Dossier.State == "near" || p.Dossier.State == "full" {
 		usage := agenttext.T(agenttext.ZH, "runtime.dossier.resume_usage", agenttext.P{
 			"used": dossierByteLabel(p.Dossier.UsedBytes), "limit": dossierByteLabel(p.Dossier.LimitBytes),

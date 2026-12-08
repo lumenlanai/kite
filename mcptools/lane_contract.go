@@ -13,14 +13,12 @@ func LaneContractSchema() map[string]any {
 		return map[string]any{"type": "object", "properties": p, "additionalProperties": false}
 	}
 	cover := obj(map[string]any{"kind": map[string]any{"type": "string", "enum": []string{"robin_criterion", "robin_plan_item", "local_criterion", "support"}}, "evidenceStage": map[string]any{"type": "string", "enum": []string{"merge", "production"}}, "projectId": str(160), "milestoneId": str(160), "code": str(64), "planItemId": str(160), "laneKey": str(64), "reason": str(500)})
-	for field, description := range map[string]string{
-		"kind":      coreText("lane.coverage.description"),
-		"projectId": "本会话绑定中的知更项目编号。", "milestoneId": "这个项目下已绑定的里程碑编号，判据覆盖必填。",
-		"code": "知更判据代码，或本会话自有条件的 c_ 编号。", "planItemId": "已绑定里程碑下的计划项编号。",
-		"laneKey": "support 指向的另一条现有成员路。", "reason": "support 提供的支持。",
-		"evidenceStage": "仅用于带 code 的知更覆盖，取 merge 或 production。",
+	for field, key := range map[string]string{
+		"kind": "description", "projectId": "project_id", "milestoneId": "milestone_id",
+		"code": "code", "planItemId": "plan_item_id", "laneKey": "lane_key",
+		"reason": "reason", "evidenceStage": "evidence_stage",
 	} {
-		cover["properties"].(map[string]any)[field].(map[string]any)["description"] = description
+		cover["properties"].(map[string]any)[field].(map[string]any)["description"] = coreText("lane.coverage." + key)
 	}
 	kinds := make([]string, 0, len(LaneKinds))
 	for _, kind := range LaneKinds {

@@ -412,6 +412,14 @@ func TestResumePackPagesRequiredContentWhenOversize(t *testing.T) {
 	if _, err := a.dossier.UpsertLane(ctx, ActionLane{TaskID: id, Owner: "userA", LaneKey: "A-LONG", Contract: &LaneContract{Covers: longCovers}, UpdatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
+	maxCovers := make([]LaneCover, 50)
+	for i := range maxCovers {
+		maxCovers[i] = LaneCover{Kind: "robin_criterion", ProjectID: fmt.Sprintf("%03d%s", i, strings.Repeat("项", 157)),
+			MilestoneID: fmt.Sprintf("%03d%s", i, strings.Repeat("段", 157)), Code: strings.Repeat("条", 64)}
+	}
+	if _, err := a.dossier.UpsertLane(ctx, ActionLane{TaskID: id, Owner: "userA", LaneKey: "A-MAX", Contract: &LaneContract{Covers: maxCovers}, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
 	pack, err := buildResumePackWithin(t, a, id)
 	if err != nil || marshaledSize(t, pack) > resumePackMaxBytes {
 		t.Fatalf("resume pack: %v, %d bytes", err, marshaledSize(t, pack))
@@ -464,6 +472,7 @@ func TestResumePackPagesRequiredContentWhenOversize(t *testing.T) {
 			t.Fatalf("cursor after closing todo %d: %v", todo.ID, err)
 		}
 	}
+	found := map[string]bool{}
 	for args := (resumeSectionArgs{ActionID: id, Section: "lanes"}); ; {
 		page, err := read(args)
 		if err != nil {
@@ -471,18 +480,35 @@ func TestResumePackPagesRequiredContentWhenOversize(t *testing.T) {
 		}
 		for _, item := range page.Items {
 			lane := item.(resumeLaneView)
-			if lane.LaneKey == "A-LONG" {
-				if marshaledSize(t, lane) > 12288 || len(lane.Covers) != 50 {
-					t.Fatal("long lane exceeds the item budget or lost coverage")
+			if lane.LaneKey != "A-LONG" && lane.LaneKey != "A-MAX" {
+				continue
+			}
+			raw, _ := json.Marshal(lane)
+			var compact resumeLaneMin
+			if len(raw) > 12288 || json.Unmarshal(raw, &compact) != nil || compact.Covers == nil || len(compact.Covers.Other) != 50 || !compact.Truncated {
+				t.Fatalf("lane %s exceeds its budget or lost coverage: %d bytes", lane.LaneKey, len(raw))
+			}
+			for _, c := range compact.Covers.Other {
+				if marshaledSize(t, c) > 200 || !c.Truncated || !utf8.ValidString(c.Code) {
+					t.Fatalf("invalid compact cover: %+v", c)
 				}
-				if reason := groupLaneCovers(lane.Covers, lane.aliases).Other[0].Reason; utf8.RuneCountInString(reason) > 40 {
+				if lane.LaneKey == "A-LONG" && utf8.RuneCountInString(c.Reason) > 40 {
 					t.Fatal("support reason exceeds 40 runes")
 				}
-				return
+				if lane.LaneKey == "A-MAX" {
+					pair, ok := page.MilestoneAliases[c.Alias]
+					if !ok || !strings.HasSuffix(pair[0], "…") || !strings.HasSuffix(pair[1], "…") || !strings.HasSuffix(c.Code, "…") {
+						t.Fatalf("unbounded coordinate: %+v alias=%v", c, pair)
+					}
+				}
 			}
+			found[lane.LaneKey] = true
 		}
 		if page.Next == nil {
-			t.Fatal("long lane is missing")
+			if len(found) != 2 {
+				t.Fatalf("long lanes are missing: %v", found)
+			}
+			break
 		}
 		args = page.Next.Arguments
 	}
