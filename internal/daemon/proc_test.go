@@ -27,6 +27,7 @@ func TestStartAgentPermissionFallback(t *testing.T) {
 		{name: "factory_unavailable", agent: "kilo", rejectHelp: true, source: wire.RuntimePermissionFallback, detail: "version_too_old"},
 		{name: "disabled_relaxing_mode", agent: "kilo", mode: "auto", disable: true, source: wire.RuntimePermissionFallback},
 		{name: "missing_relaxing_mode", agent: "kilo", mode: "yolo", source: wire.RuntimePermissionFallback, detail: "not_supported"},
+		{name: "carrier_cannot_apply_relaxing_mode", agent: "kilo", mode: "yolo", source: wire.RuntimePermissionFallback, detail: "not_supported"},
 		{name: "cli_refuses_relaxing_mode", agent: "kilo", mode: "auto", rejectHelp: true, source: wire.RuntimePermissionFallback, detail: "version_too_old"},
 		{name: "factory_early_exit", agent: "kilo", earlyExit: true, source: wire.RuntimePermissionFallback, detail: "version_too_old"},
 		{name: "disabled_narrowing_mode", agent: "kilo", mode: "attended", disable: true, failure: "permission_mode_disabled"},
@@ -34,6 +35,13 @@ func TestStartAgentPermissionFallback(t *testing.T) {
 		{name: "attended_native_no_prompt", agent: "pi", mode: "attended", failure: "permission_mode_unsupported"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "carrier_cannot_apply_relaxing_mode" {
+				original := agentRows[tc.agent]
+				row := original
+				row.acp = &acpProfile{permissions: map[wire.PermissionMode]acpPermissionForm{"yolo": {setMode: "yolo"}}}
+				agentRows[tc.agent] = row
+				t.Cleanup(func() { agentRows[tc.agent] = original })
+			}
 			dir := t.TempDir()
 			t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(dir, "daemon.env"))
 			bin := filepath.Join(dir, "fixture-cli")

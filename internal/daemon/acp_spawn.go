@@ -559,6 +559,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	if resume {
 		meta.permissionSource = ""
 	}
+	meta.mcpIdentity = identity
 	if actualModel != "" {
 		meta.model = actualModel
 	}

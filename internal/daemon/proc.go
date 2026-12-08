@@ -1239,13 +1239,8 @@ func (p *ProcSupervisor) resolveStartPermission(spec AgentSpec, vendor string, t
 		return native, nil
 	}
 	enabled := p.cfg.PermissionModeEnabled(vendor)
-	tty := permissionSpecFor(vendor)
 	mapped := func(candidate wire.PermissionMode) bool {
-		if genericACP {
-			_, ok := row.acp.permissions[candidate]
-			return ok
-		}
-		_, _, ok := tty.permissionArgs(string(candidate))
+		ok, _ := permissionModeForTransport(row, vendor, candidate, transport)
 		return ok
 	}
 	direction := row.permissionDirection(string(mode))
@@ -1266,16 +1261,14 @@ func (p *ProcSupervisor) resolveStartPermission(spec AgentSpec, vendor string, t
 		return unavailable("permission_mode_disabled", "")
 	}
 	if !mapped(mode) && mode != "" {
+		if _, known := permissionModeForTransport(row, vendor, mode, transport); known {
+			return unavailable("permission_mode_transport_unsupported", "not_supported")
+		}
 		if mode == wire.PermissionModeAttended && row.nativeApproval != nativeApprovalNoPrompt {
 			native.source = wire.RuntimePermissionMachine
 			return native, nil
 		}
 		return unavailable("permission_mode_unsupported", "not_supported")
-	}
-	if mode != "" && !genericACP && !agentUsesACP(vendor, transport) {
-		if err := permissionModeForTransport(tty, mode, transport); err != nil {
-			return unavailable("permission_mode_transport_unsupported", "not_supported")
-		}
 	}
 	_, version := launchBinVersion(p.ctx, spec.Bin, nil, workspace, "")
 	preflight := func(candidate wire.PermissionMode) error {
@@ -1319,12 +1312,16 @@ func (p *ProcSupervisor) factoryPermissionMode(vendor, version string, chain []w
 	return ""
 }
 
-func permissionModeForTransport(spec ttySpec, mode wire.PermissionMode, transport wire.SessionTransport) error {
-	args, env, _ := spec.permissionArgs(string(mode))
-	if len(args)+len(env) != 0 && transport == wire.SessionTransportACP {
-		return fmt.Errorf("permission mode %q cannot be represented by transport %q", mode, transport)
+func permissionModeForTransport(row agentRow, vendor string, mode wire.PermissionMode, transport wire.SessionTransport) (mapped, known bool) {
+	_, _, tty := permissionSpecFor(vendor).permissionArgs(string(mode))
+	if row.acp == nil || row.acp.startManaged != nil {
+		return tty, tty
 	}
-	return nil
+	_, acp := row.acp.permissions[mode]
+	if transport == wire.SessionTransportACP {
+		return acp, tty || acp
+	}
+	return tty, tty || acp
 }
 
 func agentAutoApproval(vendor, version string, failures permissionStartFailures, enabled bool) string {

@@ -271,6 +271,11 @@ func assertAgentRowsGolden(t *testing.T) {
 	t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(t.TempDir(), "daemon.env"))
 	t.Setenv("KITE_DAEMON_RELAY_URL", "ws://127.0.0.1")
 	t.Setenv("KITE_DAEMON_PERMISSION_MODE_AGENTS", "claude")
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KITE_DAEMON_BUILD_CACHE_DIR", filepath.Join(dir, "fixture-build-cache"))
 	cfg, err := loadConfig(false)
 	if err != nil || !cfg.PermissionModeEnabled("claude") || cfg.PermissionModeEnabled("goose") {
 		t.Fatalf("explicit permission agents filter = %+v, error %v", cfg, err)

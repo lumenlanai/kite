@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -192,12 +193,12 @@ func (a *App) checkSessionEffort(ctx context.Context, machineID, agent, model, e
 	if table := a.modelEffortsOf(ctx, machineID, agent); len(table) > 0 {
 		model = strings.TrimSpace(model)
 		if model == "" {
-			return hintedError{code: errEffortRequiresModel, hint: "这个智能体的思考深度按模型提供，请先选模型。"}
+			return hintedError{code: errEffortRequiresModel, hint: agenttext.T(agenttext.ZH, "relay.start_effort.requires_model", nil)}
 		}
 		if effortAllowed(table[model], effort) {
 			return nil
 		}
-		return hintedError{code: errEffortUnsupported, hint: "这个模型没有这一档。请在 modelEfforts 中查看所选模型实际提供的档位。"}
+		return hintedError{code: errEffortUnsupported, hint: agenttext.T(agenttext.ZH, "relay.start_effort.not_listed", nil)}
 	}
 	if effortAllowed(a.interactiveEffortOptions(ctx, machineID, agent), effort) {
 		return nil

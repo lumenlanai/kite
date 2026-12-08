@@ -1,4 +1,6 @@
 {
+  "relay.start_effort.requires_model": "这个智能体的思考深度按模型提供，请先选模型。",
+  "relay.start_effort.not_listed": "这个模型没有这一档。请在 modelEfforts 中查看所选模型实际提供的档位。",
   "relay.shell.machine_offline": "目标机器当前不在线",
   "relay.shell.owner_only": "终端只有这台电脑的主人能打开",
   "relay.shell.disabled": "这台电脑在本机关掉了终端",
