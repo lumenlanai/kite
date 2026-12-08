@@ -828,8 +828,9 @@ func TestDispatchLaneScopeDeniedNamesAgentOrWorkspace(t *testing.T) {
 		}
 		rev := int64(0)
 		enabled := true
+		dc.workspaceJailCap = true
+		a.registry.Connect("m1", "host-m1", "/home/u/work", []AgentInfo{{Name: "claude", Installed: true}}, scope, &rev)
 		a.registry.SetShellEnabled("m1", &enabled, true)
-		a.registry.ApplyReportedAgents("m1", []AgentInfo{{Name: "claude", Installed: true}}, scope, &rev)
 		registerCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
 		registered := make(chan error, 1)
