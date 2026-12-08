@@ -26,6 +26,8 @@ func acpRoute(row agentRow, transport wire.SessionTransport) bool {
 	return transport == wire.SessionTransportACP && row.acp != nil
 }
 
+var errACPPermissionUnsupported = errors.New("permission_mode_unsupported")
+
 // acpSessionEnvironment 是 ACP 会话进程环境里与密钥交付有关的三项：会话号、本机 socket、daemon 路径。
 // 与终端承载同名同值（proc_term.go），**不含会话凭据**：命令靠进程树身份取值，凭据只用于云鸢工具调用。
 func acpSessionEnvironment(sessionID, socket, daemonBin string) []string {
@@ -145,7 +147,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 				return errors.New("transport_unsupported")
 			}
 		}
-		args := append(append([]string(nil), profile.argv...), profile.modeArgs[meta.permissionMode]...)
+		args := profile.permissions[meta.permissionMode].launchArgs(profile.argv)
 		cmd = agentExecCmd(p.ctx, spec.Bin, append(args, spec.ExtraArgs...))
 		if profile.keyEnv != "" {
 			key := meta.ephemeralEnv[profile.keyEnv]
@@ -236,6 +238,9 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		}
 	}()
 	_, permissionEnv, _ := permissionSpecFor(meta.vendor).permissionArgs(string(meta.permissionMode))
+	if profile.startManaged == nil {
+		permissionEnv = profile.permissions[meta.permissionMode].env
+	}
 	cmd.Env = append(cmd.Environ(), permissionEnv...)
 	// G3.2：ACP 进程环境补上会话号、本机 socket 与 daemon 路径（与终端承载同名同值），命令据此
 	// 找到 daemon 并以进程树身份取值。**不加会话凭据**：凭据只用于云鸢工具调用，不进子命令环境。
@@ -430,6 +435,27 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		}
 		return err
 	}
+	if managed == nil && (s.permissionUnapplied || s.permissionMetaRejected) {
+		if row.permissionDirection(string(meta.permissionMode)) != permissionRelaxing {
+			_ = s.ForceKill()
+			return errACPPermissionUnsupported
+		}
+		version := s.permissionCLIVersion
+		if version == "" {
+			version = meta.permissionVersion
+		}
+		p.permissionStartFailures.record(meta.vendor, version, string(meta.permissionMode), permissionRefused)
+		meta.permissionMode = "default"
+		meta.permissionSource = wire.RuntimePermissionFallback
+		meta.permissionFallback = &wire.UnappliedDetail{Code: "permission", Reason: "not_supported"}
+		s.mu.Lock()
+		s.identity.PermissionMode = "default"
+		s.saveStateLocked()
+		s.mu.Unlock()
+		resetSecretDelivery(identity)
+		eligible := p.secretEligible != nil && p.secretEligible(meta.vendor, meta.kind, meta.purpose)
+		markSecretDelivery(identity, eligible, row, runtime.GOOS, meta.permissionMode, "")
+	}
 	if managed == nil && meta.actionRole != "" {
 		if err := awaitAgentToolsReady(startCtx, s.processDone, identity); err != nil {
 			_ = s.ForceKill()
@@ -470,7 +496,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		return fmt.Errorf("configure DSH: %w", err)
 	}
 	if managed == nil {
-		requested := meta.model
+		requested, effort := meta.model, meta.effort
 		var models []string
 		s.mu.Lock()
 		if acpModelsHandshake(meta.vendor) && !sessionKeyed && p.onACPModelsObserved != nil {
@@ -478,24 +504,27 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		}
 		if resume {
 			requested = s.selectedModel
+			effort = ""
 		}
 		current := s.modelRawLocked()
 		s.mu.Unlock()
-		if requested != "" {
-			if current != requested {
-				err = s.configureContext(startCtx, requested, "")
-			}
-			switch {
-			case errors.Is(err, errDSHClosed):
+		if requested == current {
+			requested = ""
+		}
+		if err := s.configureContext(startCtx, requested, effort); err != nil {
+			if errors.Is(err, errDSHClosed) {
 				s.Close()
 				return err
-			case err != nil:
-				reason := "not_confirmed"
-				if err.Error() == wire.SwitchReasonModelNotListed {
-					reason = "not_listed"
-				}
-				meta.unapplied = append(meta.unapplied, wire.UnappliedDetail{Code: "model", Reason: reason})
 			}
+			actual, _ := s.configValues()
+			code, reason := "model", "not_confirmed"
+			if requested == "" || actual == requested {
+				code = "effort"
+			}
+			if err.Error() == wire.SwitchReasonModelNotListed || err.Error() == wire.SwitchReasonEffortNotListed {
+				reason = "not_listed"
+			}
+			meta.unapplied = append(meta.unapplied, wire.UnappliedDetail{Code: code, Reason: reason})
 		}
 		if len(models) > 0 {
 			p.onACPModelsObserved(meta.agent, models)
@@ -523,10 +552,14 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	actualModel, actualEffort := s.configValues()
 	if managed == nil {
 		meta.model, meta.effort = actualModel, actualEffort
-		if s.permissionUnapplied {
-			meta.unapplied = append(meta.unapplied, wire.UnappliedDetail{Code: "permission", Reason: "unsupported"})
-		}
 	}
+	if meta.permissionFallback != nil {
+		meta.unapplied = append(meta.unapplied, *meta.permissionFallback)
+	}
+	if resume {
+		meta.permissionSource = ""
+	}
+	meta.mcpIdentity = identity
 	if actualModel != "" {
 		meta.model = actualModel
 	}

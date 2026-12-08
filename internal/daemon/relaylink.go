@@ -429,6 +429,7 @@ func NewRelayLinkWithProbe(ctx context.Context, cfg *Config, log *zap.Logger, pr
 			zap.String("path", a.Path), zap.String("version", a.Version))
 	}
 	l.sup = NewProcSupervisor(ctx, cfg, l.emit, l.fetchBlob, log)
+	l.sup.permissionStartFailures = permissionStartFailures{cache: l.modelsCache, changed: l.emitModelsReading}
 	l.sup.onACPModelsObserved = l.observeACPSessionModels
 	l.sup.loadSessionApps = l.sessionApps
 	l.sup.interjectFallback = func(cmd wire.TermDeliver) { l.termDeliveries.fallbackInterjection(l, cmd) }
@@ -3784,10 +3785,8 @@ func (l *RelayLink) runAgentRunOptionsProbe(request wire.AgentRunOptionsRequest,
 	defer cancel()
 	// 取数优先级：有「列模型」子命令的家先走它（几百毫秒、输出就是取值），
 	// 没有的才起 PTY 问那一屏（十几秒，还要按家维护展示名→取值的映射）。
-	var models []string
-	var status, code string
-	models, status, code = l.readAgentModels(ctx, agent, bin)
-	response.Models, response.Status, response.Code = models, status, code
+	models, status, code, modelEfforts := l.readAgentModels(ctx, agent, bin)
+	response.Models, response.Status, response.Code, response.ModelEfforts = models, status, code, modelEfforts
 	// OpenCode 2.x：深度按模型给，随同一次刷新一起读；1.x / 判不出时留空。
 	if refresh := modelEffortsOnRefresh(wire.VendorOf(agent)); refresh != nil {
 		refresh(ctx, bin, l.log, &response)

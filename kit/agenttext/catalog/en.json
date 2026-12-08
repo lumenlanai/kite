@@ -1,4 +1,6 @@
 {
+  "relay.start_effort.requires_model": "Select a model first. This agent offers different thinking depths for different models.",
+  "relay.start_effort.not_listed": "This model does not offer that thinking depth. Check modelEfforts for its available depths.",
   "relay.shell.machine_offline": "The device is offline.",
   "relay.shell.owner_only": "Only this computer's owner can open its terminal",
   "relay.shell.disabled": "Terminal access is turned off on this computer",

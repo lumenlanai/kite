@@ -212,14 +212,37 @@ func assertAgentRowsGolden(t *testing.T) {
 	}
 	declared := map[string]bool{}
 	permissionConfig := Config{
-		PermissionModeAgents:           splitCSV(defaultPermissionModeAgents),
+		PermissionModeAgents:           permissionModeAgentsFromRows(),
 		PermissionModeAgentsConfigured: true,
 	}
 	for vendor, row := range agentRows {
 		hasPermissionMapping := len(row.tty.permissionModes) > 0 || len(row.acpPermissions) > 0 ||
-			row.acp != nil && len(row.acp.modes)+len(row.acp.modeArgs) > 0
+			row.acp != nil && len(row.acp.permissions) > 0
 		if hasPermissionMapping && !permissionConfig.PermissionModeEnabled(vendor) {
 			t.Errorf("%s registers permission modes but is missing from defaultPermissionModeAgents", vendor)
+		}
+		genericACP := row.acp != nil && row.acp.startManaged == nil
+		for _, mode := range agentPermissionModes(vendor) {
+			if mode != "default" && (row.permissionDirection(mode) == 0 ||
+				row.nativeApproval == nativeApprovalNoPrompt && row.direction[mode] == 0) {
+				t.Errorf("%s mode %s has no approval direction", vendor, mode)
+			}
+		}
+		for _, mode := range row.permissionChain(genericACP) {
+			reach := row.tty.permissionModes[string(mode)].reach
+			if genericACP {
+				reach = row.acp.permissions[mode].reach
+			}
+			if reach == 0 || row.permissionDirection(string(mode)) != permissionRelaxing {
+				t.Errorf("%s factory mode %s does not declare its reach", vendor, mode)
+			}
+			for _, record := range row.secretDelivery {
+				if !slices.ContainsFunc(row.secretRecordsFor(record.os), func(check secretCheckRecord) bool {
+					return secretRecordModeHit(check, string(mode))
+				}) {
+					t.Errorf("%s factory mode %s lacks a secret verification record on %s", vendor, mode, record.os)
+				}
+			}
 		}
 		for property, enabled := range map[string]bool{"self": row.self != nil, "plan.key": row.plan.key} {
 			if enabled && declared[property] {
@@ -238,7 +261,30 @@ func assertAgentRowsGolden(t *testing.T) {
 			t.Errorf("%s violates the exact carrier mapping", vendor)
 		}
 	}
+	for vendor, want := range map[string]string{"goose": "native", "pi": "native", "auggie": "ask",
+		"jcode": "", "gemini-cli": "allow_all", "qwen-code": "auto"} {
+		if got := agentAutoApproval(vendor, "", permissionStartFailures{}, true); got != want {
+			t.Errorf("%s autoApproval = %q, want %q", vendor, got, want)
+		}
+	}
+	var goose wire.AgentInfo
+	projectAgentCaps("goose", &goose)
+	if goose.Caps == nil || !goose.Caps.NativeNoPrompt {
+		t.Fatal("Goose did not report its native approval behavior")
+	}
 	snapshot.Check(t, "testdata/agent_capabilities.json", "UPDATE_AGENT_CAPABILITIES", agentCapabilitySnapshot(t))
+	t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(t.TempDir(), "daemon.env"))
+	t.Setenv("KITE_DAEMON_RELAY_URL", "ws://127.0.0.1")
+	t.Setenv("KITE_DAEMON_PERMISSION_MODE_AGENTS", "claude")
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KITE_DAEMON_BUILD_CACHE_DIR", filepath.Join(dir, "fixture-build-cache"))
+	cfg, err := loadConfig(false)
+	if err != nil || !cfg.PermissionModeEnabled("claude") || cfg.PermissionModeEnabled("goose") {
+		t.Fatalf("explicit permission agents filter = %+v, error %v", cfg, err)
+	}
 }
 
 func TestNoVendorBranchGrowth(t *testing.T) {
@@ -632,6 +678,38 @@ func TestTTYSpecPermissionModes(t *testing.T) {
 		{"codebuddy", "dontAsk", []string{"--permission-mode", "dontAsk"}, nil},
 		{"codebuddy", "plan", []string{"--permission-mode", "plan"}, nil},
 		{"codebuddy", "bypassPermissions", []string{"--permission-mode", "bypassPermissions"}, nil},
+		{"qwen-code", "attended", []string{"--approval-mode", "default"}, nil},
+		{"qwen-code", "auto", []string{"--approval-mode", "auto"}, nil},
+		{"qwen-code", "auto-edit", []string{"--approval-mode", "auto-edit"}, nil},
+		{"qwen-code", "yolo", []string{"--approval-mode", "yolo"}, nil},
+		{"gemini-cli", "attended", []string{"--approval-mode", "default"}, nil},
+		{"gemini-cli", "auto_edit", []string{"--approval-mode", "auto_edit"}, nil},
+		{"gemini-cli", "yolo", []string{"--approval-mode", "yolo"}, nil},
+		{"openclaude", "attended", []string{"--permission-mode", "default"}, nil},
+		{"openclaude", "auto", []string{"--permission-mode", "auto"}, nil},
+		{"openclaude", "acceptEdits", []string{"--permission-mode", "acceptEdits"}, nil},
+		{"openclaude", "bypassPermissions", []string{"--permission-mode", "bypassPermissions"}, nil},
+		{"aider", "attended", nil, nil},
+		{"aider", "yolo", []string{"--yes-always"}, nil},
+		{"goose", "attended", nil, []string{"GOOSE_MODE=approve"}},
+		{"goose", "auto", nil, []string{"GOOSE_MODE=auto"}},
+		{"goose", "smart_approve", nil, []string{"GOOSE_MODE=smart_approve"}},
+		{"ante", "attended", []string{"--permission-mode", "strict"}, nil},
+		{"ante", "auto", []string{"--permission-mode", "auto"}, nil},
+		{"ante", "yolo", []string{"--yolo"}, nil},
+		{"kilo", "attended", nil, nil},
+		{"kilo", "auto", []string{"--auto"}, nil},
+		{"rovo-dev", "attended", nil, nil},
+		{"rovo-dev", "yolo", []string{"--yolo"}, nil},
+		{"muse", "never", []string{"--approval-mode", "never"}, nil},
+		{"mistral-vibe", "smart-approve", []string{"--approval-policy", "smart-approve"}, nil},
+		{"mistral-vibe", "auto-approve", []string{"--approval-policy", "auto-approve"}, nil},
+		{"mimo-code", "attended", nil, nil},
+		{"mimo-code", "allow", nil, []string{`MIMOCODE_PERMISSION={"*":"allow","external_directory":"ask"}`}},
+		{"autohand", "unrestricted", []string{"--unrestricted"}, nil},
+		{"oh-my-pi", "attended", []string{"--approval-mode", "always-ask"}, nil},
+		{"crush", "attended", nil, nil},
+		{"crush", "yolo", []string{"--yolo"}, nil},
 	}
 	for _, c := range cases {
 		args, env, ok := ttySpecFor(c.vendor).permissionArgs(c.mode)
@@ -645,6 +723,48 @@ func TestTTYSpecPermissionModes(t *testing.T) {
 		if !equalStrs(env, c.env) {
 			t.Errorf("%s 档位 %q env 错：得 %v 期望 %v", c.vendor, c.mode, env, c.env)
 		}
+	}
+	for vendor, chain := range map[string][]string{"qwen-code": {"auto", "auto-edit"}, "gemini-cli": {"yolo", "auto_edit"},
+		"openclaude": {"auto", "acceptEdits"}, "aider": {"yolo"}, "goose": nil, "ante": {"auto"}, "kilo": {"auto"},
+		"rovo-dev": {"yolo"}, "muse": nil, "mistral-vibe": {"smart-approve"}, "mimo-code": nil,
+		"autohand": {"unrestricted"}, "oh-my-pi": nil, "crush": {"yolo"}} {
+		if !slices.Equal(ttySpecFor(vendor).factoryPermissionChain, chain) {
+			t.Errorf("%s factory chain = %q, want %q", vendor, ttySpecFor(vendor).factoryPermissionChain, chain)
+		}
+	}
+	for _, expected := range []struct {
+		vendor string
+		mode   wire.PermissionMode
+		form   acpPermissionForm
+	}{
+		{"antigravity", "attended", acpPermissionForm{setMode: "default"}},
+		{"antigravity", "auto", acpPermissionForm{setMode: "auto", reach: permissionGuarded}},
+		{"antigravity", "plan", acpPermissionForm{setMode: "plan"}},
+		{"antigravity", "accept-edits", acpPermissionForm{setMode: "accept-edits", reach: permissionEdits}},
+		{"antigravity", "bypassPermissions", acpPermissionForm{args: []string{"--dangerously-skip-permissions"}, argsBefore: "acp", reach: permissionAll}},
+		{"grok", "attended", acpPermissionForm{}},
+		{"grok", "auto", acpPermissionForm{sessionMeta: map[string]any{"autoMode": true}, reach: permissionGuarded}},
+		{"grok", "yolo", acpPermissionForm{sessionMeta: map[string]any{"yoloMode": true}, reach: permissionAll}},
+		{"kiro", "attended", acpPermissionForm{}},
+		{"kiro", "approve-for-me", acpPermissionForm{sessionMeta: map[string]any{"kiro": map[string]any{"policyPreset": []string{"approve-for-me"}}}, reach: permissionGuarded}},
+		{"kiro", "allow-all", acpPermissionForm{sessionMeta: map[string]any{"kiro": map[string]any{"policyPreset": []string{"allow-all"}}}, reach: permissionAll}},
+		{"hermes", "attended", acpPermissionForm{setMode: "default"}},
+		{"hermes", "accept_edits", acpPermissionForm{setMode: "accept_edits", reach: permissionEdits}},
+		{"hermes", "yolo", acpPermissionForm{env: []string{"HERMES_YOLO_MODE=1"}, reach: permissionAll}},
+		{"minimax-code", "attended", acpPermissionForm{setMode: "default"}},
+		{"minimax-code", "plan", acpPermissionForm{setMode: "plan"}},
+		{"minimax-code", "auto", acpPermissionForm{configValue: "auto", reach: permissionGuarded}},
+		{"minimax-code", "bypassPermissions", acpPermissionForm{configValue: "bypassPermissions", reach: permissionAll}},
+		{"command-code", "attended", acpPermissionForm{setMode: "default"}},
+		{"command-code", "bypass", acpPermissionForm{setMode: "bypass", reach: permissionAll}},
+		{"command-code", "auto-accept", acpPermissionForm{setMode: "auto-accept", reach: permissionEdits}},
+	} {
+		if actual, ok := agentRows[expected.vendor].acp.permissions[expected.mode]; !ok || !reflect.DeepEqual(actual, expected.form) {
+			t.Errorf("%s ACP permission %s = %+v, want %+v", expected.vendor, expected.mode, actual, expected.form)
+		}
+	}
+	if agentRows["minimax-code"].acp.permissionConfigID != "permissionMode" || !ttySpecFor("rovo-dev").permissionArgsAfterBase {
+		t.Fatal("missing ACP config ID or terminal subcommand positioning")
 	}
 	// 别名归一（claude → claude-code）同表命中。
 	if _, _, ok := ttySpecFor("claude").permissionArgs("plan"); !ok {
@@ -758,7 +878,7 @@ func agentCapabilitySnapshot(t *testing.T) []string {
 	for key, value := range map[string]any{
 		"candidateBinDirs/linux": candidateBinDirs(root, "linux"), "candidateBinDirs/darwin": candidateBinDirs(root, "darwin"), "candidateBinDirs/windows": candidateBinDirs(root, "windows"),
 		"legacyDefaultAgent": legacyDefaultAgent, "legacyClaudeBin": legacyClaudeBin, "legacyAgentsSeeds": legacyAgentsSeeds,
-		"defaultPermissionModeAgents": defaultPermissionModeAgents, "planKeyAgent": planKeyAgent(),
+		"defaultPermissionModeAgents": strings.Join(permissionModeAgentsFromRows(), ","), "planKeyAgent": planKeyAgent(),
 	} {
 		add("_global", key, value)
 	}

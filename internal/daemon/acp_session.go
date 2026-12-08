@@ -112,19 +112,21 @@ type dshOptions struct {
 }
 
 type acpSession struct {
-	vendor              string
-	profile             *acpProfile
-	authKeyPresent      bool
-	permissionUnapplied bool
-	selectedModel       string
-	selectedEffort      string
-	selectionLive       bool
-	lastEchoModel       string
-	lastEchoEffort      string
-	restoreReplaying    atomic.Bool
-	restoreChunkKind    string
-	restoreChunkText    string
-	restoreChunkID      int
+	vendor                 string
+	profile                *acpProfile
+	authKeyPresent         bool
+	permissionUnapplied    bool
+	permissionMetaRejected bool
+	permissionCLIVersion   string
+	selectedModel          string
+	selectedEffort         string
+	selectionLive          bool
+	lastEchoModel          string
+	lastEchoEffort         string
+	restoreReplaying       atomic.Bool
+	restoreChunkKind       string
+	restoreChunkText       string
+	restoreChunkID         int
 
 	turnArbiter        *turnArbiter
 	waitSnapshotSendMu sync.Mutex
@@ -476,7 +478,10 @@ func (s *acpSession) handshake(parent context.Context, resumeID string) error {
 	}
 	var initialized struct {
 		ProtocolVersion int `json:"protocolVersion"`
-		AuthMethods     []struct {
+		AgentInfo       struct {
+			Version string `json:"version"`
+		} `json:"agentInfo"`
+		AuthMethods []struct {
 			ID string `json:"id"`
 		} `json:"authMethods"`
 		AgentCapabilities struct {
@@ -499,6 +504,7 @@ func (s *acpSession) handshake(parent context.Context, resumeID string) error {
 	if initialized.ProtocolVersion != 1 {
 		return fail("handshake_failed", fmt.Errorf("unsupported ACP protocol %d", initialized.ProtocolVersion))
 	}
+	s.permissionCLIVersion = permissionCLIVersion(initialized.AgentInfo.Version)
 	if s.authKeyPresent && s.profile.authMethod != "" {
 		for _, method := range initialized.AuthMethods {
 			if method.ID != s.profile.authMethod {
@@ -528,6 +534,24 @@ func (s *acpSession) handshake(parent context.Context, resumeID string) error {
 		}
 	}
 	var created dshConfigResult
+	form := s.profile.permissions[s.identity.PermissionMode]
+	create := func(method string, params map[string]any) error {
+		if len(form.sessionMeta) == 0 {
+			return s.peer.Call(ctx, method, params, &created)
+		}
+		params["_meta"] = form.sessionMeta
+		err := s.peer.Call(ctx, method, params, &created)
+		var refused *acp.Error
+		if !errors.As(err, &refused) || ctx.Err() != nil {
+			return err
+		}
+		delete(params, "_meta")
+		created = dshConfigResult{}
+		if err = s.peer.Call(ctx, method, params, &created); err == nil {
+			s.permissionMetaRejected = true
+		}
+		return err
+	}
 	if resumeID != "" {
 		if resumeMethod == "" {
 			return fail("not_resumable", errors.New("ACP peer did not advertise an allowed resume method"))
@@ -536,7 +560,7 @@ func (s *acpSession) handshake(parent context.Context, resumeID string) error {
 			s.restoreReplaying.Store(true)
 			s.proj.Replaying(true)
 		}
-		err := s.peer.Call(ctx, resumeMethod, map[string]any{"sessionId": resumeID, "cwd": s.workspace, "mcpServers": servers}, &created)
+		err := create(resumeMethod, map[string]any{"sessionId": resumeID, "cwd": s.workspace, "mcpServers": servers})
 		if resumeMethod == "session/load" {
 			s.flushOutputPumps()
 			s.proj.Replaying(false)
@@ -549,20 +573,17 @@ func (s *acpSession) handshake(parent context.Context, resumeID string) error {
 			created.SessionID = resumeID
 		}
 	} else {
-		if err := s.peer.Call(ctx, "session/new", map[string]any{"cwd": s.workspace, "mcpServers": servers}, &created); err != nil {
+		if err := create("session/new", map[string]any{"cwd": s.workspace, "mcpServers": servers}); err != nil {
 			return fail(s.handshakeCode(err), fmt.Errorf("session/new: %w", err))
 		}
 		if created.SessionID == "" {
 			return fail("handshake_failed", errors.New("session/new returned an empty sessionId"))
 		}
 	}
-	if s.profile.startManaged == nil && s.identity.PermissionMode != "" && s.identity.PermissionMode != "default" {
-		if mode := s.profile.modes[s.identity.PermissionMode]; mode != "" {
-			err := s.peer.Call(ctx, "session/set_mode", map[string]string{"sessionId": created.SessionID, "modeId": mode}, nil)
-			s.permissionUnapplied = err != nil
-		} else if _, implementedByArgs := s.profile.modeArgs[s.identity.PermissionMode]; !implementedByArgs {
-			s.permissionUnapplied = true
-		}
+	options, permissionErr := s.profile.applyPermission(ctx, s.peer, created.SessionID, form)
+	s.permissionUnapplied = permissionErr != nil
+	if len(options) != 0 {
+		created.ConfigOptions = options
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
