@@ -1894,25 +1894,6 @@ export interface AdminDetached {
   runId: string
 }
 
-/** 授权通道登记的模板：名字、给人看的说明（zh / en）与各参数允许的取值。 */
-export interface AdminTemplateParam {
-  name: string
-  values: string[]
-}
-export interface AdminTemplateInfo {
-  name: string
-  summary: Record<string, string>
-  params: AdminTemplateParam[]
-}
-/** hello 里的授权通道可用性：available=false 时 reason 说明原因。 */
-export interface AdminRunAvailability {
-  available: boolean
-  reason?: 'platform_unsupported' | 'terminal_off' | 'container' | 'sudo_missing' | 'extra_auth' | (string & {})
-  templates: AdminTemplateInfo[]
-  /** 这台电脑是否接受智能体提交的命令。 */
-  commands?: boolean
-}
-
 /** 机器快照里这台电脑正在进行的申请（只给机主，非终态才有；preparing、trial 也算）。 */
 export interface AdminRunActiveView {
   runId: string
@@ -3873,8 +3854,6 @@ export interface Hello {
   fsAuthPending?: string[]
   credFileFallback?: boolean
   secretUnavailable?: string
-  /** 管理员授权通道的可用性。 */
-  adminRun?: AdminRunAvailability
 }
 
 export interface AgentsUpdated {
