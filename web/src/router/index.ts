@@ -144,7 +144,9 @@ export function createKiteRouter(plugins: KitePlugin[]): Router {
     // 调试地址失效）不在此列，照旧要求登录——分享邀请正是靠这条链在手机上承接的。
     if (shellsHook().zhaoye && !kiteCap('narrowKeepsConsole') && isNarrowViewport() && !isMobileKeptRoute(to.name)) return true
     // 推广参数跟着去登录页：之后记来源时读的是登录页自己的地址，参数只留在 redirect 里就丢了。
-    return { name: 'login', query: { redirect: to.fullPath, ...campaignQuery(to.query) } }
+    // 暂时连不上账号中心 / 本人在账号中心断开了本应用：把原因带给登录门，不当成普通未登录。
+    const reason = auth.unreachable ? 'unreachable' : auth.loginReason
+    return { name: 'login', query: { redirect: to.fullPath, ...(reason ? { reason } : {}), ...campaignQuery(to.query) } }
   })
 
   // 埋点 page_view：导航完成后上报，page = 路由 name（稳定、不含 id/query 敏感值）。

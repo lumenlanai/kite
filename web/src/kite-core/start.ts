@@ -46,15 +46,15 @@ async function boot(app: App, edition: KiteEdition) {
 
 /**
  * 会话失效时（版本的账号实现经 notifyUnauthorized 通知）：清登录态，走 router 导航到登录页（不整页跳、不丢未存态），
- * 带上原地址与 reason=expired。lib 层不直依赖 router 单例。
+ * 带上原地址与 reason（本人断开了应用 = disconnected，其余 = expired）。lib 层不直依赖 router 单例。
  */
 export function installUnauthorizedRedirect(app: App): void {
   const router = kiteRouterOf(app)
   const auth = app.runWithContext(() => useAuthStore())
-  setUnauthorizedHandler(() => {
+  setUnauthorizedHandler((reason) => {
     auth.markUnauthed()
     const cur = router.currentRoute.value
     if (cur.name === 'login' || cur.name === 'callback') return
-    void router.replace({ name: 'login', query: { redirect: cur.fullPath, reason: 'expired' } })
+    void router.replace({ name: 'login', query: { redirect: cur.fullPath, reason: reason === 'disconnected' ? 'disconnected' : 'expired' } })
   })
 }
