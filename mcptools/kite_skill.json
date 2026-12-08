@@ -206,7 +206,7 @@
     {
       "id": "admin_run",
       "title": "管理员操作",
-      "body": "管理员操作：有些事要在电脑上以管理员身份（sudo）执行，例如开启某个智能体的沙箱支持。你只能发起、查询和取消；**用户本人在「等你决定」里确认，需要时输入电脑密码**，你看不到也输不了。先用 kite_get_machine_settings 看那台电脑的 `adminRun`：`available=false` 时按 `reason` 用人话告诉用户（例如这台电脑上的云鸢要更新、这台电脑在本机关掉了终端、这台电脑用指纹或安全密钥确认管理员操作），不要改用 kite_run_remote_shell 或别的办法替用户执行。可用时用 kite_request_admin_run 按 `templates` 里的名字和参数发起，转告用户「去『等你决定』里确认」；然后用 kite_get_admin_run（可带 waitSeconds）等结果，按 `meaning` 如实转告。`auth_failed`（密码不对或账号没有管理员权限）、`cancelled`（用户拒绝）之后，不要自己再次发起同一件事，先问用户。同一台电脑一次只能有一项管理员操作，`adminRun.active` 里能看到正在进行的那一项。只有本人在看的对话和对外接入能发起，行动里的对话没有这几件工具。"
+      "body": "管理员操作：有些事要在电脑上以管理员身份（sudo）执行，例如开启某个智能体的沙箱支持。你只能发起、查询和取消；**用户本人在「等你决定」里确认，需要时输入电脑密码**，你看不到也输不了。先用 kite_get_machine_settings 看那台电脑的 `adminRun`：`available=false` 时按 `reason` 用人话告诉用户（例如这台电脑上的云鸢要更新、这台电脑在本机关掉了终端、这台电脑用指纹或安全密钥确认管理员操作），不要改用远程 Shell 或别的办法替用户执行。可用时用 kite_request_admin_run 按 `templates` 里的名字和参数发起，转告用户「去『等你决定』里确认」；然后用 kite_get_admin_run（可带 waitSeconds）等结果，按 `meaning` 如实转告。`auth_failed`（密码不对或账号没有管理员权限）、`cancelled`（用户拒绝）之后，不要自己再次发起同一件事，先问用户。同一台电脑一次只能有一项管理员操作，`adminRun.active` 里能看到正在进行的那一项。只有本人在看的对话和对外接入能发起，行动里的对话没有这几件工具。"
     },
     {
       "id": "agent-install",
