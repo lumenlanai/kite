@@ -223,7 +223,8 @@ type ttySpec struct {
 	// 用户在机器设置按 vendor 定制起会话默认权限档，daemon 起 TUI 时翻成该 vendor 的启动参数 / 注入环境
 	// （档位串经 SessionStart.PermissionMode 到达，本表是 daemon 侧唯一权威映射）。各家权限类别不同、
 	// 单独处理；无权限开关的 vendor 只登记 default/attended 空形态，不暴露自动档。
-	permissionModes map[string]permissionMode
+	permissionModes         map[string]permissionMode
+	permissionArgsAfterBase bool
 }
 
 // permissionMode 是一个权限档位的启动形态：args 前置进 TUI argv（与 startupArgs 同位置，须在
@@ -234,6 +235,8 @@ type permissionMode struct {
 	args               []string
 	env                []string
 	strictProjectTrust bool
+	minVersion         string
+	reach              permissionReach
 }
 
 // opencodePermissionAskJSON 是 opencode「全部询问」档的内联配置（无 CLI flag，只能

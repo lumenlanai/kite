@@ -1,5 +1,6 @@
 // 额度芯片几何门：真浏览器里依次切换 有读数 / 余额 / 余额用完 / 不提供 / 只在点刷新时读 五种状态，
 // 芯片所在行的其它元素、对话列表与输入框的位置与高度前后不变；展开浮层也不挤动它们（浮层不进文档流）。
+// 同一份 mock 页上还量机器设置「终端」段：这台电脑的终端 可用 / 本机关掉 / 需要更新 三种状态下，段内各行的位置与高度不变（状态行位置固定）。
 // 在 dev mock 页上运行：BASE_URL、PLAYWRIGHT_CORE_MODULE、GATE_OUT（输出目录）。有断言失败时退出码为 1。
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -80,6 +81,41 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     }
   } catch (error) {
     failures.push(`${label}: ${error.message}`)
+  } finally {
+    await page.close()
+  }
+}
+
+// 机器设置「终端」段三态：同一台电脑（PC-A）在三种终端状态下各打开一次机器设置，量段内每一行的位置与高度。
+const SHELL_STATES = [
+  { name: 'on', mockFleet: '', text: '这台电脑的终端：可用' },
+  { name: 'localOff', mockFleet: 'shellLocalOff', text: '这台电脑在本机关掉了终端，只能在那台电脑上改回' },
+  { name: 'update', mockFleet: 'shellUpdate', text: '这台电脑上的云鸢需要更新后才能使用终端' },
+]
+let shellBase = null
+for (const st of SHELL_STATES) {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN' })
+  try {
+    const url = new URL('/devices', origin)
+    url.search = new URLSearchParams({ mock: '1', ...(st.mockFleet ? { mockFleet: st.mockFleet } : {}) })
+    await page.goto(url.href)
+    await page.getByTestId('dev-pc').filter({ has: page.locator('.dv-id b', { hasText: /^PC-A$/ }) }).click({ timeout: 30000 })
+    await page.getByTestId('dev-settings').click()
+    await page.locator('.ms-nav-item[data-section="shell"]').click()
+    const gate = page.getByTestId('shell-gate-state')
+    await gate.waitFor({ timeout: 10000 })
+    await page.evaluate(() => document.fonts.ready)
+    const rows = await page.evaluate(() => {
+      const sec = document.querySelector('[data-testid="shell-gate-state"]').parentElement
+      return [...sec.children].map((e) => { const b = e.getBoundingClientRect(); return { t: +b.top.toFixed(1), h: +b.height.toFixed(1) } })
+    })
+    await page.screenshot({ path: path.join(out, `shell-section-${st.name}.png`) })
+    check((await gate.textContent()).trim() === st.text, `终端段 ${st.name}: 状态行文字不对：${await gate.textContent()}`)
+    check(rows.length === 4, `终端段 ${st.name}: 段内行数不是 4：${rows.length}`)
+    shellBase ??= rows
+    check(JSON.stringify(rows) === JSON.stringify(shellBase), `终端段 ${st.name}: 各行位置或高度变了 ${JSON.stringify([shellBase, rows])}`)
+  } catch (error) {
+    failures.push(`终端段 ${st.name}: ${error.message}`)
   } finally {
     await page.close()
   }

@@ -262,6 +262,7 @@ func (s *SessionStore) SetRuntimeOptions(sessionID string, options wire.RuntimeO
 	}
 	if snap.RuntimeOptions != nil {
 		next.Origin, next.Tier = snap.RuntimeOptions.Origin, snap.RuntimeOptions.Tier
+		next.Permission, next.PermissionSource = snap.RuntimeOptions.Permission, snap.RuntimeOptions.PermissionSource
 	}
 	// OpenCode 读回：帧里带了模型（换模型 / 起会话读回，KZ2 Q1、C8）就用帧里的，只读回深度的帧沿用旧模型。
 	if next.Source == "opencode_readback" && next.Model == "" && snap.RuntimeOptions != nil {
@@ -291,7 +292,7 @@ func (s *SessionStore) SetRuntimeOptions(sessionID string, options wire.RuntimeO
 	}
 	next = wire.CopyRuntimeOptionsForAgent(next, snap.Agent)
 	next.ClearEffort = false // 一次性指令，用完不进快照、不进库
-	if snap.RuntimeOptions != nil && snap.RuntimeOptions.Model == next.Model && snap.RuntimeOptions.Effort == next.Effort && snap.RuntimeOptions.Source == next.Source && snap.RuntimeOptions.ModelUnknown == next.ModelUnknown && snap.RuntimeOptions.EffortUnknown == next.EffortUnknown && sameBoolPtr(snap.RuntimeOptions.ImageInput, next.ImageInput) && sameBoolPtr(snap.RuntimeOptions.ImageConn, next.ImageConn) && slices.Equal(snap.RuntimeOptions.Commands, next.Commands) && sameRuntimeChoices(snap.RuntimeOptions.Choices, next.Choices) {
+	if snap.RuntimeOptions != nil && snap.RuntimeOptions.Model == next.Model && snap.RuntimeOptions.Effort == next.Effort && snap.RuntimeOptions.Source == next.Source && snap.RuntimeOptions.ModelUnknown == next.ModelUnknown && snap.RuntimeOptions.EffortUnknown == next.EffortUnknown && snap.RuntimeOptions.Permission == next.Permission && snap.RuntimeOptions.PermissionSource == next.PermissionSource && sameBoolPtr(snap.RuntimeOptions.ImageInput, next.ImageInput) && sameBoolPtr(snap.RuntimeOptions.ImageConn, next.ImageConn) && slices.Equal(snap.RuntimeOptions.Commands, next.Commands) && sameRuntimeChoices(snap.RuntimeOptions.Choices, next.Choices) {
 		return false, nil // A replay or a confirmation without a value change is not a new snapshot.
 	}
 	snap.RuntimeOptions = next

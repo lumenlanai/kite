@@ -134,7 +134,7 @@ describe('设备页「编码工具」区', () => {
     expect(w.findAll('button')).toHaveLength(0)
 
     // 添加入口离线或没放行终端时置灰：悬停与点按都说原因，点按走角落浮层，列表里的行与文字一点不变。
-    for (const [over, why] of [[{ online: false }, '电脑在线时才能添加'], [{ shellAllowed: false }, '这台电脑没有允许打开终端，不能添加']] as const) {
+    for (const [over, why] of [[{ online: false }, '电脑在线时才能添加'], [{ shellEnabled: false }, '这台电脑在本机关掉了终端，不能添加']] as const) {
       for (const item of [...useToasts().items.value]) dismissToast(item.id)
       const m = await mountList(machine({ ...over, agents: [aider], customAgentsRev: 0 }))
       const add = m.get('[data-testid="car-add"]')

@@ -2,7 +2,7 @@
 // 设备卡片上的「打开终端」。设备卡片（个人版 / 团队版成员电脑）与团队版主机卡片共用同一个按钮。
 //   · 目标有两种：device（有接入程序的电脑，按机器编号）与 host（团队主机，按资产编号，没有接入程序）。
 //   · 不可用时按钮变灰但仍可聚焦，悬停 / 聚焦 / 点按时贴一个气泡说原因——气泡是浮层，卡片的高度与各行位置前后不变。
-//   · 判定顺序固定：离线 → 权限范围不含终端（机主与被分享者说法不同）→ 电脑本机没开终端（带「怎么开启」）。
+//   · 判定顺序固定：离线 → 被分享者（终端只有机主能开）→ 这台电脑的终端不可用（本机关掉 / 云鸢需要更新，两种说法）。机主本人开终端不看智能体授权。
 //   · 主机目标的判定只有调用方知道（团队版按部署管理员与主机是否开了终端算），经 blocked 传入，这里只负责呈现。
 //   · 点击后转圈、不可重复点；成功就进入会话，失败用顶部浮层说原因。
 //   · 服务器（SSH）目标自己不起会话：点击只发出 open，由服务器列表接着走操作密码、补凭据、确认身份那一套；外观与上面一致，停用与进行中由调用方传入。
@@ -12,11 +12,9 @@ import { toast } from '../../composables/useToast'
 import { useLandOnNewSession } from '../../composables/useLandOnNewSession'
 import { useSessionStarter, type StartSpec } from '../../composables/useSessionStarter'
 import { useFleetStore } from '../../stores/fleet'
-import { shellEnableSteps } from '../../util/osCommands'
 import { sharedStartText } from '../../util/startFailureShared'
 import type { SessionError } from '../../wire/events'
 import AnchoredPopover from '../AnchoredPopover.vue'
-import ShellEnableSteps from '../ShellEnableSteps.vue'
 
 export type ShellTarget = { kind: 'device'; machineId: string } | { kind: 'host'; serverId: string } | { kind: 'ssh' }
 export type ShellBlock = 'offline' | 'hostAdminOnly' | 'hostNotEnabled'
@@ -36,24 +34,22 @@ const fleet = useFleetStore()
 const land = useLandOnNewSession()
 const machine = computed(() => (props.target.kind === 'device' ? fleet.machines.find((m) => m.id === (props.target as { machineId: string }).machineId) : undefined))
 
-type Reason = '' | 'offline' | 'ownerNotAllowed' | 'sharedNotAllowed' | 'notEnabled' | 'hostAdminOnly' | 'hostNotEnabled'
+type Reason = '' | 'offline' | 'sharedNotAllowed' | 'localOff' | 'needsUpdate' | 'hostAdminOnly' | 'hostNotEnabled'
 const reason = computed<Reason>(() => {
   if (props.target.kind === 'ssh') return ''
   if (props.target.kind === 'host') return props.blocked ?? ''
   const m = machine.value
   if (!m || !m.online) return 'offline'
-  if (m.shellAllowed === false) return m.owned === false ? 'sharedNotAllowed' : 'ownerNotAllowed'
+  if (m.owned === false) return 'sharedNotAllowed'
   // shellEnabled 为空（旧接入程序没上报）按可点，服务端 shell_disabled 兜底。
-  if (m.shellEnabled === false) return 'notEnabled'
+  if (m.shellEnabled === false) return m.shellOffReason === 'update_required' ? 'needsUpdate' : 'localOff'
   return ''
 })
 const reasonText = computed(() => (reason.value ? t(`shellEntry.${reason.value}`) : ''))
-const steps = computed(() => shellEnableSteps(machine.value?.os))
 
 // ── 气泡 ──
 const btn = ref<HTMLElement | null>(null)
 const tip = ref(false)
-const showSteps = ref(false)
 const tipId = useId()
 let hideTimer: ReturnType<typeof setTimeout> | undefined
 function showTip() {
@@ -62,14 +58,10 @@ function showTip() {
 }
 function hideSoon() {
   clearTimeout(hideTimer)
-  hideTimer = setTimeout(() => {
-    tip.value = false
-    showSteps.value = false
-  }, 160)
+  hideTimer = setTimeout(() => { tip.value = false }, 160)
 }
 function closeTip() {
   tip.value = false
-  showSteps.value = false
 }
 watch(reason, (r) => { if (!r) closeTip() })
 
@@ -78,8 +70,8 @@ function failureText(outcome: SessionError): string {
   const host = props.target.kind === 'host'
   switch (outcome.code) {
     case 'machine_offline': return t('shellEntry.offline')
-    case 'shell_not_granted': return host ? t('shellEntry.hostAdminOnly') : t(machine.value?.owned === false ? 'shellEntry.sharedNotAllowed' : 'shellEntry.ownerNotAllowed')
-    case 'shell_disabled': return host ? t('shellEntry.hostNotEnabled') : t('shellEntry.notEnabled')
+    case 'shell_not_granted': case 'shell_owner_only': return host ? t('shellEntry.hostAdminOnly') : t('shellEntry.sharedNotAllowed')
+    case 'shell_disabled': return host ? t('shellEntry.hostNotEnabled') : t(machine.value?.shellOffReason === 'update_required' ? 'shellEntry.needsUpdate' : 'shellEntry.localOff')
   }
   return sharedStartText(outcome.code)
 }
@@ -132,10 +124,6 @@ onBeforeUnmount(() => clearTimeout(hideTimer))
     >
       <div :id="tipId" class="osb-tip" @mouseenter="showTip" @mouseleave="hideSoon" @focusin="showTip">
         <p class="osb-tip-t" data-testid="open-shell-reason">{{ reasonText }}</p>
-        <template v-if="reason === 'notEnabled'">
-          <button type="button" class="osb-how" data-testid="open-shell-how" :aria-expanded="showSteps" @click="showSteps = !showSteps">{{ showSteps ? '▾ ' : '▸ ' }}{{ t('shellEntry.howTo') }}</button>
-          <ShellEnableSteps v-if="showSteps" :steps="steps" />
-        </template>
       </div>
     </AnchoredPopover>
   </span>
@@ -161,5 +149,4 @@ onBeforeUnmount(() => clearTimeout(hideTimer))
 }
 .osb-tip { display: flex; flex-direction: column; gap: 6px; padding: 9px 11px; font-size: 12.5px; line-height: 1.55; color: var(--ink-2); overflow-wrap: anywhere; }
 .osb-tip-t { margin: 0; }
-.osb-how { align-self: flex-start; padding: 0; border: 0; background: none; font: inherit; font-size: 12.5px; color: var(--azure-strong); cursor: pointer; }
 </style>

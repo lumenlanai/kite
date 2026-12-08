@@ -32,6 +32,7 @@ type acpProbeState struct {
 
 type acpModelsRead struct {
 	models       []string
+	modelEfforts map[string][]string
 	status, code string
 }
 
@@ -39,6 +40,55 @@ func acpModelValues(options []dshConfigOption) []string {
 	models := dshConfigValues(normalizeDSHOptions(options), dshOptModel)
 	models = slices.DeleteFunc(models, func(model string) bool { return !wire.ModelValueValid(model) })
 	return runtimeSafeCatalogValues(models)
+}
+
+func readACPModelEfforts(ctx context.Context, peer dshConfigCaller, sessionID string, options []dshConfigOption, models []string) (map[string][]string, bool) {
+	var model dshConfigOption
+	var hasThoughtLevel bool
+	for _, option := range normalizeDSHOptions(options) {
+		if option.ID == dshOptModel {
+			model = option
+		}
+		if option.Category == dshCategoryEffort {
+			hasThoughtLevel = true
+		}
+	}
+	if !hasThoughtLevel || model.WireID == "" || model.CurrentValue == "" {
+		return nil, true
+	}
+	const modelCallTimeout = 2 * time.Second
+	deadline, bounded := ctx.Deadline()
+	setModel := func(value string) ([]dshConfigOption, error) {
+		callCtx, cancel := context.WithTimeout(ctx, modelCallTimeout)
+		defer cancel()
+		return setDSHConfigOption(callCtx, peer, sessionID, model.WireID, value, false)
+	}
+	efforts := make(map[string][]string, len(models))
+	attempted := false
+	for _, value := range models {
+		if ctx.Err() != nil || bounded && time.Until(deadline) < 2*modelCallTimeout {
+			break
+		}
+		attempted = true
+		echoed, err := setModel(value)
+		if err != nil {
+			continue
+		}
+		var values []string
+		for _, option := range normalizeDSHOptions(echoed) {
+			if option.Category == dshCategoryEffort {
+				values = dshConfigValues([]dshConfigOption{option}, dshOptEffort)
+				break
+			}
+		}
+		values = slices.DeleteFunc(values, func(value string) bool { return !wire.EffortValueValid(value) })
+		efforts[value] = append([]string{}, runtimeSafeCatalogValues(values)...)
+	}
+	if !attempted {
+		return efforts, true
+	}
+	_, err := setModel(model.CurrentValue)
+	return efforts, err == nil
 }
 
 func acpProbeDir(vendor string) (string, bool) {
@@ -50,7 +100,7 @@ func acpProbeDir(vendor string) (string, bool) {
 	return dir, os.MkdirAll(dir, 0o700) == nil
 }
 
-func probeACPModels(ctx context.Context, vendor string, spec AgentSpec, st acpProbeState, save func(acpProbeState)) acpModelsRead {
+func probeACPModels(ctx context.Context, vendor string, spec AgentSpec, st acpProbeState, save func(acpProbeState), failureCache ...permissionStartFailures) acpModelsRead {
 	failure := func(code string) acpModelsRead {
 		return acpModelsRead{status: wire.AgentRunOptionsUnavailable, code: code}
 	}
@@ -167,7 +217,10 @@ func probeACPModels(ctx context.Context, vendor string, spec AgentSpec, st acpPr
 	}()
 
 	var initialized struct {
-		ProtocolVersion   int `json:"protocolVersion"`
+		ProtocolVersion int `json:"protocolVersion"`
+		AgentInfo       struct {
+			Version string `json:"version"`
+		} `json:"agentInfo"`
 		AgentCapabilities struct {
 			LoadSession         bool `json:"loadSession"`
 			SessionCapabilities struct {
@@ -243,8 +296,50 @@ func probeACPModels(ctx context.Context, vendor string, spec AgentSpec, st acpPr
 		st.session = sessionID
 		save(st)
 	}
+	if len(failureCache) != 0 && len(profile.factory) != 0 {
+		version := permissionCLIVersion(initialized.AgentInfo.Version)
+		if version == "" {
+			_, version = launchBinVersion(ctx, spec.Bin, nil, dir, "")
+		}
+		for _, mode := range profile.factory {
+			form := profile.permissions[mode]
+			if form.setMode == "" && form.configValue == "" {
+				continue
+			}
+			callCtx, cancelCall := context.WithTimeout(ctx, 2*time.Second)
+			_, err := profile.applyPermission(callCtx, peer, sessionID, form)
+			expired := callCtx.Err() != nil
+			cancelCall()
+			var refusal *acp.Error
+			if err != nil {
+				if !expired && (errors.As(err, &refusal) || errors.Is(err, errDSHConfigUnconfirmed)) {
+					failureCache[0].record(vendor, version, string(mode), permissionRefused)
+				}
+				continue
+			}
+			failureCache[0].clearRefused(vendor, version, string(mode))
+			reset := acpPermissionForm{setMode: "default"}
+			if form.configValue != "" {
+				reset = acpPermissionForm{configValue: "default"}
+			}
+			resetCtx, cancelReset := context.WithTimeout(ctx, 2*time.Second)
+			_, err = profile.applyPermission(resetCtx, peer, sessionID, reset)
+			cancelReset()
+			if err != nil {
+				st.session = ""
+				break
+			}
+		}
+	}
+	read := func(models []string, options []dshConfigOption) acpModelsRead {
+		efforts, restored := readACPModelEfforts(ctx, peer, sessionID, options, models)
+		if !restored {
+			st.session = ""
+		}
+		return acpModelsRead{models: models, modelEfforts: efforts, status: wire.AgentRunOptionsOK}
+	}
 	if models := acpModelValues(result.ConfigOptions); len(models) > 0 {
-		return acpModelsRead{models: models, status: wire.AgentRunOptionsOK}
+		return read(models, result.ConfigOptions)
 	}
 
 	graceCtx, cancelGrace := context.WithTimeout(ctx, acpModelsGrace)
@@ -254,7 +349,7 @@ func probeACPModels(ctx context.Context, vendor string, spec AgentSpec, st acpPr
 		case update := <-updates:
 			if update.SessionID == "" || update.SessionID == sessionID {
 				if models := acpModelValues(update.Update.ConfigOptions); len(models) > 0 {
-					return acpModelsRead{models: models, status: wire.AgentRunOptionsOK}
+					return read(models, update.Update.ConfigOptions)
 				}
 			}
 		case <-graceCtx.Done():

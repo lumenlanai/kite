@@ -1439,6 +1439,7 @@ func (s *SessionStore) start(ev wire.SessionStarted, locale string, terminalFact
 			imageConn = ev.RuntimeOptions.ImageConn
 		}
 		next := *sess.RuntimeOptions
+		next.Permission, next.PermissionSource = prev.RuntimeOptions.Permission, prev.RuntimeOptions.PermissionSource
 		next.ImageConn = copyBoolPtr(imageConn)
 		next.Commands = nil
 		next.Choices = prev.RuntimeOptions.Choices

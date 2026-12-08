@@ -492,6 +492,8 @@ type AgentCaps struct {
 	JoinRunningTurn bool            `json:"joinRunningTurn"`
 	Status          string          `json:"status"` // full, basic, or quiet
 	PermissionModes []string        `json:"permissionModes"`
+	AutoApproval    string          `json:"autoApproval,omitempty"`
+	NativeNoPrompt  bool            `json:"nativeNoPrompt,omitempty"`
 	UnattendedWrite bool            `json:"unattendedWrite"`
 	ImageGenerate   bool            `json:"imageGenerate"`
 	SecretDelivery  bool            `json:"secretDelivery"`
@@ -1119,6 +1121,11 @@ const (
 // "default" = 该 CLI 原生默认，"attended" 是 relay/daemon 内部档（恒落最保守的可交互形态）。
 var PermissionModeUniversal = []string{"", "default", string(PermissionModeAttended)}
 
+var PermissionModeNarrowing = []string{"attended", "manual", "plan", "readOnly", "ask", "restricted", "strict", "dontAsk", "dont_ask"}
+var PermissionModeRelaxing = []string{"auto", "acceptEdits", "accept_edits", "accept-edits", "auto-edit", "auto_edit",
+	"yolo", "allow", "allow-all-tools", "allow-all", "autopilot", "bypassPermissions", "bypass_permissions", "fullAccess",
+	"smart-approve", "auto-approve", "smart_approve", "unrestricted", "never", "approve-for-me", "bypass", "auto-accept"}
+
 // permissionModeVocabulary 是各 vendor 的跨端档位词表（**枚举形态**，不是一串 ||）。
 //
 // 词表按各家官方档位补齐（2026-07-24 核对官方文档 + 本机 CLI --help）：claude 的 dontAsk、
@@ -1143,6 +1150,25 @@ var permissionModeVocabulary = map[string][]string{
 	// （auto = 可写工作区），不为一家新造第二套词。dsh 原始串不入词表：档位串是 kite 的跨端
 	// 词汇，翻译成 CLI 形态是 daemon ttySpec 的事。
 	"deepseek-harness": {"readOnly", "auto", "fullAccess"},
+	"antigravity":      {"accept-edits", "plan", "auto", "bypassPermissions"},
+	"grok":             {"auto", "yolo"},
+	"kiro":             {"approve-for-me", "allow-all"},
+	"hermes":           {"accept_edits", "yolo"},
+	"minimax-code":     {"plan", "auto", "bypassPermissions"},
+	"command-code":     {"bypass", "auto-accept"},
+	"qwen-code":        {"plan", "auto-edit", "auto", "yolo"},
+	"gemini-cli":       {"auto_edit", "yolo"},
+	"openclaude":       {"plan", "acceptEdits", "auto", "bypassPermissions"},
+	"aider":            {"yolo"},
+	"goose":            {"auto", "smart_approve"},
+	"ante":             {"strict", "auto", "yolo"},
+	"kilo":             {"auto"},
+	"rovo-dev":         {"yolo"},
+	"muse":             {"never"},
+	"mistral-vibe":     {"smart-approve", "auto-approve"},
+	"mimo-code":        {"allow"},
+	"autohand":         {"restricted", "unrestricted"},
+	"crush":            {"yolo"},
 	// trae 没有任何权限开关，只有通用档 → 不登记专属档位。
 }
 

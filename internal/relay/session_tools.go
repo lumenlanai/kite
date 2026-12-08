@@ -285,6 +285,14 @@ func (a *App) sessionToolRead(ctx context.Context, owner, method string, raw jso
 		if view.EffortEffective != "" {
 			out["effortEffective"] = view.EffortEffective
 		}
+		if current := view.RuntimeOptions; current != nil {
+			if current.Permission != "" {
+				out["permissionMode"] = current.Permission
+			}
+			if current.PermissionSource != "" {
+				out["permissionSource"] = current.PermissionSource
+			}
+		}
 		if view.ToolsAttached != nil {
 			out["toolsAttached"] = *view.ToolsAttached
 		}

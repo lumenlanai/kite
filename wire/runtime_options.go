@@ -20,7 +20,9 @@ type RuntimeOptions struct {
 	// 「当时是显式指定的」还是「智能体默认」，不拿账号默认反推。
 	Origin string `json:"origin,omitempty"`
 	// Tier 是 origin=tier 时的档位键。
-	Tier string `json:"tier,omitempty"`
+	Tier             string `json:"tier,omitempty"`
+	Permission       string `json:"permission,omitempty"`
+	PermissionSource string `json:"permissionSource,omitempty"`
 	// ModelUnknown / EffortUnknown 是「未知」的原因码（source=unknown 时带）：
 	// evidence_pending（第一轮还没出现）/ evidence_unavailable（这家没有可读证据）/ managed_settings（受管配置读不到）
 	// / alias_unresolved（只拿到别名）。
@@ -59,16 +61,20 @@ type RuntimeChoice struct {
 
 // 快照的来源（RuntimeOptions.Source）。
 const (
-	RuntimeSourceStartup      = "startup"
-	RuntimeSourceCorrection   = "startup_correction"
-	RuntimeSourceUserSwitch   = "user_switch"
-	RuntimeSourceReadback     = "opencode_readback"
-	RuntimeSourceImage        = "image_capability"
-	RuntimeSourceObserved     = "observed" // 承载实际报出的值（智能体默认这条路）
-	RuntimeSourceUnknown      = "unknown"  // 还不知道，带原因码
-	RuntimeOriginExplicit     = "explicit"
-	RuntimeOriginTier         = "tier"
-	RuntimeOriginAgentDefault = "agent_default"
+	RuntimeSourceStartup          = "startup"
+	RuntimeSourceCorrection       = "startup_correction"
+	RuntimeSourceUserSwitch       = "user_switch"
+	RuntimeSourceReadback         = "opencode_readback"
+	RuntimeSourceImage            = "image_capability"
+	RuntimeSourceObserved         = "observed" // 承载实际报出的值（智能体默认这条路）
+	RuntimeSourceUnknown          = "unknown"  // 还不知道，带原因码
+	RuntimeOriginExplicit         = "explicit"
+	RuntimeOriginTier             = "tier"
+	RuntimeOriginAgentDefault     = "agent_default"
+	RuntimePermissionMachine      = "machine"
+	RuntimePermissionFactory      = "factory"
+	RuntimePermissionAgentDefault = "agent_default"
+	RuntimePermissionFallback     = "fallback"
 )
 
 // 快照「未知」的原因码（RuntimeOptions.ModelUnknown / EffortUnknown）。
@@ -144,6 +150,14 @@ func CopyRuntimeOptionsForAgent(options *RuntimeOptions, agent string) *RuntimeO
 		return nil
 	}
 	result := *options
+	if result.Permission != "default" && !slices.Contains(PermissionModeNarrowing, result.Permission) && !slices.Contains(PermissionModeRelaxing, result.Permission) {
+		result.Permission = ""
+	}
+	switch result.PermissionSource {
+	case RuntimePermissionMachine, RuntimePermissionFactory, RuntimePermissionAgentDefault, RuntimePermissionFallback:
+	default:
+		result.PermissionSource = ""
+	}
 	result.Commands = slices.Clone(options.Commands)
 	switch result.Source {
 	case RuntimeSourceStartup, RuntimeSourceCorrection, RuntimeSourceUserSwitch, RuntimeSourceObserved:

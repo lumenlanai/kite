@@ -339,7 +339,7 @@ func loadConfig(includeToken bool) (*Config, error) {
 		ContainerMode:                  envBool("KITE_DAEMON_CONTAINER", false),
 		Workspace:                      env("KITE_DAEMON_WORKSPACE", ""),
 		WorktreeRoot:                   worktreeRoot,
-		PermissionModeAgents:           splitCSV(env("KITE_DAEMON_PERMISSION_MODE_AGENTS", defaultPermissionModeAgents)),
+		PermissionModeAgents:           splitCSV(env("KITE_DAEMON_PERMISSION_MODE_AGENTS", strings.Join(permissionModeAgentsFromRows(), ","))),
 		PermissionModeAgentsConfigured: true,
 		ClaudeBin:                      env("KITE_DAEMON_CLAUDE_BIN", legacyClaudeBin),
 		Model:                          env("KITE_DAEMON_MODEL", ""),

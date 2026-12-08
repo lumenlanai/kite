@@ -3,8 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { kite } from '../api/ws'
+import { locale } from '../i18n'
+import { useFleetStore } from '../stores/fleet'
 import { useAsideState } from '../composables/useAsideState'
-import type { Session } from '../wire/view'
+import type { Machine, Session } from '../wire/view'
 import SessionAside from './SessionAside.vue'
 
 // 对话页右栏的「对话」页签：任何对话里页签下面都直接是原有各节（Git 状态等），
@@ -58,5 +60,27 @@ describe('对话页右栏', () => {
     expect(w.find('[data-testid="aside-tab-ind"]').exists()).toBe(false)
     aside.toggleAsideCollapsed()
     w.unmount()
+
+    // 「审批方式」一行：起会话时定下的实际档。具体档显示该档的叫法；default 看这个智能体本来的默认；旧对话（没报档）不渲染。
+    const agent = (name: string, caps: object) => ({ name, vendor: name, installed: true, state: 'idle', caps })
+    useFleetStore().machines = [{ id: 'm1', online: true, owned: true, pending: 0, agents: [
+      agent('agy', { autoApproval: 'allow_all' }), agent('claude', { autoApproval: 'ask' }), agent('goose', { autoApproval: 'native', nativeNoPrompt: true }),
+    ] }] as unknown as Machine[]
+    const approval = async (name: string, permission?: string) => {
+      const session = { ...base, agent: name, vendor: name, runtimeOptions: permission ? { permission, source: 'startup', at: '' } : undefined } as unknown as Session
+      const mounted = mount(SessionAside, { props: { session }, global: { stubs: STUBS } })
+      await flushPromises()
+      const dd = mounted.find('[data-testid="aside-approval"]')
+      const row = dd.exists() ? `${dd.element.previousElementSibling?.textContent}：${dd.text()}` : ''
+      mounted.unmount()
+      return row
+    }
+    expect(await approval('agy', 'bypassPermissions')).toBe('审批方式：全部放行')
+    expect(await approval('claude', 'default')).toBe('审批方式：逐条确认')
+    expect(await approval('goose', 'default')).toBe('审批方式：智能体自己的默认（不逐条询问）')
+    expect(await approval('agy')).toBe('')
+    locale.value = 'en'
+    expect(await approval('claude', 'default')).toBe('Approval：Asks each step')
+    locale.value = 'zh'
   })
 })

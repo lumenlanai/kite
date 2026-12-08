@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 机器设置弹窗（从 MachineTree 内联单列弹窗抽出重构）：宽两栏 + 左侧分区导航。
-// 三区段：①可驱动智能体（含默认智能体——同属「谁能驱动」语义）②Shell 终端 ③安全工作区。
+// 三区段：①可驱动智能体（含默认智能体——同属「谁能驱动」语义）②终端 ③安全工作区。
 // 左导航项带当前值摘要（随编辑态实时变化），不进区段也能一眼总览；区段用 v-show 切换——
 // 编辑态跨区段保留，且既有测试/自动化按 DOM 查询的锚点（.sc-agent-tog 等）恒在。
 // 纯前端信息架构重构：保存/校验/Shell 闸态/目录浏览逻辑与拆出前逐字等价，不动 relay 契约。
@@ -9,20 +9,20 @@ import DirPicker from './DirPicker.vue'
 import DefaultFolderPicker from './DefaultFolderPicker.vue'
 import DefaultAgentPicker from './DefaultAgentPicker.vue'
 import CustomAgentRows from './CustomAgentRows.vue'
-import ShellEnableSteps from './ShellEnableSteps.vue'
 import KSelect from './ui/KSelect.vue'
 import { useMachineActions } from '../composables/useMachineActions'
-import { shellEnableSteps, workspaceExample } from '../util/osCommands'
+import { workspaceExample } from '../util/osCommands'
 import { installSectionLocation } from '../util/agentInstall'
 import { useAgentCatalog } from '../composables/useAgentCatalog'
 import { useRouter } from 'vue-router'
-import { machinePermissionModes, normalizeAgentPermissionMode } from '../util/agentPermissions'
+import { machineAutoApproval, machinePermissionModes, noModeLabel, normalizeAgentPermissionMode } from '../util/agentPermissions'
 import { t } from '../i18n'
 import AgentKeyRow from './agentKey/AgentKeyRow.vue'
 import { useAgentKeyStore } from '../stores/agentKey'
 import { useFleetStore } from '../stores/fleet'
 import { MACHINE_NAME_MAX } from '../util/machineName'
 import { commitBasics } from '../util/machineDefaults'
+import type { AgentCaps } from '../wire/events'
 import type { Machine, SupportedAgent } from '../wire/view'
 
 // 「支持全集(S)」由 relay 下发的 m.supportedAgents 提供（每项带本机已装标注 I），
@@ -62,7 +62,7 @@ const scopeSel = ref<string[]>(
     ? [...allowed]
     : (machine.value.supportedAgents?.map((s) => s.name) ?? machine.value.agents.map((a) => a.name)),
 )
-const scopeShell = ref(!!machine.value.shellAllowed) // 回显现态，避免存 scope 时误撤 shell
+const scopeShell = ref(!!machine.value.shellAllowed) // 回显现态：智能体可以使用这台电脑的终端（授权范围里的 agent-shell）
 const scopeDefaultAgent = ref(machine.value.defaultAgent ?? '') // [B9] 回显默认 agent（空=未设）
 // 各 agent 默认权限档（机器级）：回显该机现态（agentPermissions），未配 / 档串已不在枚举内（旧配置）→ 'default'。
 const permStored = machine.value.agentPermissions ?? {}
@@ -78,7 +78,6 @@ const scopeWs = ref((machine.value.workspaces ?? []).join('\n')) // 回显工作
 const scopeErr = ref('')
 const scopeSaving = ref(false)
 const wsBrowsing = ref(false)
-const showShellSteps = ref(false)
 
 // 「可驱动智能体」行 = 支持全集(S) ⋈ 本机已装(I)。优先 relay 下发的 supportedAgents；
 // 旧 relay 未下发时回落：只列这台电脑上报的（已装的）几家。
@@ -96,6 +95,7 @@ const permRows = computed(() =>
   scopeRows.value.map((agent) => ({
     agent: agent.name,
     modes: machinePermissionModes(machine.value.agents, agent.name) ?? [],
+    autoApproval: machineAutoApproval(machine.value.agents, agent.name),
   })),
 )
 // 默认 agent 候选 = 允许(A) ∩ 已装(I)：只有既允许又装了的才能当委派/起会话回落。
@@ -103,8 +103,8 @@ const defaultAgentCandidates = computed(() => {
   const installedNames = new Set(scopeRows.value.filter((r) => r.installed).map((r) => r.name))
   return scopeSel.value.filter((n) => installedNames.has(n))
 })
-// daemon 物理 shell 闸现态（hello.AllowShell 上报）：与「授予 shell」权限开关
-// 互相独立，两门都开才真能起 shell。三态诚实展示：已开启 / 未开启（给指引）/ 未知（旧 daemon 不冒充）。
+// 这台电脑的终端现态（hello.AllowShell 上报）：默认可用；本机硬关闭或云鸢需要更新时不可用（原因见 shellOffReason）；
+// 旧 daemon 没上报就如实说看不出，不冒充。与「允许智能体使用终端」勾选项互相独立。
 const shellGateState = computed<'on' | 'off' | 'unknown'>(() => {
   const v = machine.value.shellEnabled
   return v === true ? 'on' : v === false ? 'off' : 'unknown'
@@ -113,10 +113,9 @@ const shellGateText = computed(() =>
   shellGateState.value === 'on'
     ? t('fleet.scope.shellGateOn')
     : shellGateState.value === 'off'
-      ? t('fleet.scope.shellGateOff')
+      ? t(machine.value.shellOffReason === 'update_required' ? 'fleet.scope.shellGateUpdate' : 'fleet.scope.shellGateLocalOff')
       : t('fleet.scope.shellGateUnknown'),
 )
-const shellSteps = computed(() => shellEnableSteps(machine.value.os))
 // 工作区前缀输入示例随该机真实 OS 自适应：Windows 盘符反斜杠 / 类 Unix 正斜杠；OS 未知给两形态。
 const wsPlaceholder = computed(() => workspaceExample(machine.value.os))
 
@@ -132,19 +131,14 @@ const installedCount = computed(() => scopeRows.value.filter((r) => r.installed)
 const agentsSummary = computed(() =>
   t('fleet.scope.sum.agents', { allowed: scopeSel.value.length, installed: installedCount.value }),
 )
-const shellSummary = computed(() => {
-  const grant = scopeShell.value ? t('fleet.scope.sum.shellGranted') : t('fleet.scope.sum.shellNotGranted')
-  if (shellGateState.value === 'unknown') return grant
-  const gate = shellGateState.value === 'on' ? t('fleet.scope.sum.gateOn') : t('fleet.scope.sum.gateOff')
-  return `${grant} · ${gate}`
-})
+const shellSummary = computed(() => (scopeShell.value ? t('fleet.scope.sum.shellGranted') : t('fleet.scope.sum.shellNotGranted')))
 const wsSummary = computed(() =>
   wsCount.value ? t('fleet.scope.sum.wsN', { n: wsCount.value }) : t('fleet.scope.sum.wsAny'),
 )
 // 某个 agent 的放行档下拉项；无开关的 agent 只给一条「暂无可配置」并整个禁用。
-const permOptions = (row: { modes: readonly { value: string; label: string }[] }) =>
+const permOptions = (row: { modes: readonly { value: string; label: string }[]; autoApproval?: AgentCaps['autoApproval'] }) =>
   row.modes.length === 0
-    ? [{ value: 'default', label: t('fleet.scope.perm.unsupported') }]
+    ? [{ value: 'default', label: noModeLabel(row.autoApproval, 'fleet.scope.perm.unsupported') }]
     : row.modes.map((m) => ({ value: m.value, label: m.label }))
 // 权限档导航摘要：定制数（非 'default' 的项数），全默认则如实说。
 const permCustomCount = computed(
@@ -249,12 +243,12 @@ async function submitScope() {
   scopeErr.value = ''
   scopeSaving.value = true
   try {
-    // [#4B] 显式构 scope 列表：选中的 agent + （授权时）shell。不再「全选=空 scope」——空 scope 在 relay 侧
-    // 默认放行 shell（违 shell 显式 opt-in），故 shell 授权状态须靠显式 'shell' 表达、与开关一致。
+    // 显式构 scope 列表：选中的 agent + （勾选「允许智能体使用终端」时）agent-shell。
+    // 智能体用终端默认关，只认显式的 agent-shell；本人开终端不看它。
     // 名称：较现态有变更才 PATCH；空 = 恢复显示主机名。
     await commitBasics(machineActions, m, 'name', nameText.value)
     const agents = [...scopeSel.value]
-    if (scopeShell.value) agents.push('shell')
+    if (scopeShell.value) agents.push('agent-shell')
     await machineActions.setScope(m, agents)
     // 工作区前缀：每行一个、去空白空行；仅当较现态有变更才单独 PATCH（避免无谓审计 / 请求）。
     const ws = scopeWs.value
@@ -464,25 +458,17 @@ async function submitScope() {
             </div>
             <div class="desc">{{ t('fleet.scope.perm.hint') }}</div>
           </section>
-          <!-- ③ Shell 终端（[#4B]）：独立 RCE 开关（别于智能体勾选）+ 物理闸现态 + 完整开启步骤。 -->
+          <!-- ③ 终端：这台电脑的终端现态（三态，位置固定）+ 是否开放给智能体的勾选项。 -->
           <section v-show="activeSection === 'shell'" class="ms-sec">
             <div class="scope-sec-lbl">{{ t('fleet.scope.shellSec') }}</div>
+            <div class="shell-gate" :class="`gate-${shellGateState}`" data-testid="shell-gate-state">
+              <span class="gd"></span>{{ shellGateText }}
+            </div>
             <label class="scope-shell">
               <input type="checkbox" :checked="scopeShell" @change="scopeShell = ($event.target as HTMLInputElement).checked" />
               <span>{{ t('fleet.scope.shell') }}</span>
             </label>
             <div class="desc scope-shell-hint">{{ t('fleet.scope.shellHint') }}</div>
-            <!-- E4：daemon 物理 shell 闸现态（与授予开关独立，两门都开才真能起 shell）。未开启时下方步骤即开启指引。 -->
-            <div class="shell-gate" :class="`gate-${shellGateState}`" data-testid="shell-gate-state">
-              <span class="gd"></span>{{ shellGateText }}
-            </div>
-            <!-- 完整开启步骤：可展开，按该机 OS 给配置路径 + 开启命令 + 重启命令。 -->
-            <template v-if="shellGateState !== 'on'">
-              <button type="button" class="shell-steps-toggle" data-testid="shell-steps-toggle" @click="showShellSteps = !showShellSteps">
-                {{ showShellSteps ? '▾ ' : '▸ ' }}{{ t('fleet.scope.shellSteps.toggle') }}
-              </button>
-              <ShellEnableSteps v-if="showShellSteps" :steps="shellSteps" with-fallback :fallback-os="machine.os" />
-            </template>
           </section>
           <!-- ④ 安全工作区：每行一个前缀，空=不限目录；示例随该机 OS 自适应，与新建终端联动。 -->
           <section v-show="activeSection === 'workspaces'" class="ms-sec">
@@ -864,7 +850,7 @@ async function submitScope() {
   flex: 1;
   min-width: 0;
 }
-/* shell 终端授予开关（[#4B]）：RCE，金色提示突出谨慎。 */
+/* 允许智能体使用终端的勾选项：金色提示突出谨慎。 */
 .scope-shell {
   display: flex;
   align-items: center;
@@ -882,7 +868,7 @@ async function submitScope() {
   font-size: 12px !important;
   margin-bottom: 6px;
 }
-/* daemon 物理 shell 闸现态：三态点 + 一句现况。 */
+/* 这台电脑的终端现态：三态点 + 一句现况。 */
 .shell-gate {
   display: flex;
   align-items: center;
@@ -906,18 +892,6 @@ async function submitScope() {
 }
 .shell-gate.gate-off {
   color: var(--gold-ink);
-}
-.shell-steps-toggle {
-  background: none;
-  border: none;
-  padding: 0;
-  margin-bottom: 8px;
-  font-size: 12px;
-  color: var(--azure-strong);
-  cursor: pointer;
-}
-.shell-steps-toggle:hover {
-  text-decoration: underline;
 }
 /* 工作区前缀编辑。宽布局下不再需要区段顶部分隔线（分区已由导航承担）。 */
 .scope-ws-input {

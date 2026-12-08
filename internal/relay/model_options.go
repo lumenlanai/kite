@@ -474,10 +474,11 @@ func (a *App) modelOptionsFor(ctx context.Context, actor string) []modelOptionVi
 				}
 			}
 			notes, efforts := verifiedModelFacts(info.Name, models)
-			// DeepSeek 的深度按模型读回：清单里每个模型有表就带上（空数组 = 这个模型不能调深度）。
-			if isDSHVendor(info.Name) {
+			// ACP 深度按模型读回（空数组 = 这个模型不能调深度）。
+			if isDSHVendor(info.Name) || info.Caps != nil && info.Caps.ACP && info.Caps.PerModelEfforts {
+				reportedEfforts := a.modelEffortsOf(ctx, machine.ID, info.Name)
 				for _, model := range models {
-					if list, ok := a.modelEffortsOf(ctx, machine.ID, info.Name)[model]; ok {
+					if list, ok := reportedEfforts[model]; ok {
 						if efforts == nil {
 							efforts = map[string][]string{}
 						}

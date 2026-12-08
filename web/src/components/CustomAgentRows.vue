@@ -31,7 +31,7 @@ const owner = computed(() => props.machine.owned !== false)
 const supported = computed(() => props.machine.customAgentsRev != null)
 const addBlock = computed(() => {
   if (!props.machine.online) return t('agentCustom.offline')
-  if (props.machine.shellAllowed === false) return t('agentCustom.noShell')
+  if (props.machine.shellEnabled === false) return t('agentCustom.noShell')
   return ''
 })
 

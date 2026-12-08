@@ -235,6 +235,9 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 	meta.kiteToolsInjected = false
 	meta.mcpState = nil
 	meta.unapplied = nil
+	if meta.permissionFallback != nil {
+		meta.unapplied = append(meta.unapplied, *meta.permissionFallback)
+	}
 	meta.ocStandalone = false
 	meta.effortState = ""
 	meta.effortEffective = ""
@@ -345,7 +348,12 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 	}
 	if permOK && (len(permArgs) > 0 || len(permEnv) > 0) {
 		if len(permArgs) > 0 {
-			args = append(append([]string{}, permArgs...), args...)
+			if tty.permissionArgsAfterBase {
+				prefix := len(tty.launchBaseArgs())
+				args = slices.Insert(args, prefix, permArgs...)
+			} else {
+				args = append(append([]string{}, permArgs...), args...)
+			}
 		}
 		if tty.permissionModes[string(meta.permissionMode)].strictProjectTrust {
 			args = enforceCodexHumanReviewer(args)
@@ -587,10 +595,7 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 	if err != nil {
 		p.log.Warn("合并 TUI 注入环境失败，保留 MCP、降级完成提醒", zap.Error(err))
 		fallbackGroups := [][]string{mcpInj.env, modelInj.env, effortInj.env, managedEnv, buildCacheEnv}
-		if opencodeCarrier {
-			// 只有 OpenCode 的权限档走内联环境配置；其它厂商的兜底路径不额外加 permEnv。
-			fallbackGroups = append(fallbackGroups, permEnv)
-		}
+		fallbackGroups = append(fallbackGroups, permEnv)
 		injectEnv = mergeTUIInjectEnvBestEffort(fallbackGroups...)
 		meta.completionEventFile = ""
 		meta.completionContextFile = ""
@@ -1098,6 +1103,11 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 		}
 		defer sessionTermPin.release()
 		sess.Run() // 泵 PTY 输出 → term.output，直到进程退出 / 被 Close；自身在退出时 emit session.done
+		if ps, ok := sess.(*ptySession); ok && meta.permissionSource == wire.RuntimePermissionFactory &&
+			time.Since(spawnedAt) < 10*time.Second && ps.waitDone.Load() && !ps.waitOK.Load() &&
+			!ps.closed.Load() && ps.lastConvTurn.Load() == nil {
+			p.permissionStartFailures.record(meta.vendor, meta.permissionVersion, string(meta.permissionMode), permissionEarlyExit)
+		}
 		if processDone != nil {
 			close(processDone)
 		}
