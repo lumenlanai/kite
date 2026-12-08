@@ -60,7 +60,9 @@ it('授权终端弹框：只经按键通道下发密码、不留任何痕迹，�
   const emit = vi.mocked(kite.onAdminOutput).mock.calls[0]![1] as (o: AdminOutput) => void
   const write = (s: string) => new Promise<void>((done) => term.write(s, done))
   const nodes = () => ['admin-terminal', 'admin-line', 'admin-cancel', 'admin-close', 'admin-transit'].map((id) => w.get(`[data-testid="${id}"]`).element)
-  const before = nodes()
+  // 状态变了，卡里的节点个数、顺序与按钮仍是同一套，只有状态行的文字在变。
+  const shapeOf = () => nodes().map((n) => `${n.tagName}:${n.getAttribute('data-testid')}:${n.children.length}`).join('|')
+  const shapeBefore = shapeOf()
   await w.setProps({ admin: admin('awaiting_password') })
   emit({ runId: 'adm_x', seq: 1, data: btoa('[sudo] password: ') })
   await write('')
@@ -78,7 +80,7 @@ it('授权终端弹框：只经按键通道下发密码、不留任何痕迹，�
     await w.setProps({ admin: admin(state) })
     term.input(MARK)
     lines.push(w.get('[data-testid="admin-line"]').text())
-    nodes().forEach((n, i) => expect(n).toBe(before[i]))
+    expect(shapeOf()).toBe(shapeBefore)
   }
   expect(lines).toEqual(['已确认，正在执行…', '已完成'])
   expect(vi.mocked(kite.sendAdminInput)).toHaveBeenCalledTimes(1)

@@ -81,7 +81,7 @@ async function openDeck(page) {
   url.search = new URLSearchParams({ mock: '1', mockChoices: '1', dialog: 'waiting' })
   await page.goto(url.href)
   const easy = page.getByTestId('uimode-pick-easy')
-  const top = page.getByTestId('waiting-deck-top')
+  const top = page.getByTestId('waiting-deck-top').last()
   await top.or(easy).first().waitFor({ timeout: 30000 })
   if (await easy.isVisible()) {
     await easy.click()
