@@ -105,9 +105,11 @@ function rendersByComponent(meas, from, to) {
 // 现场快照（失败时用来看清为什么）：滚动位置、挂着的行与占位块、状态行，以及 ChatView 的跟随状态。
 function sceneOf() {
   const sc = document.querySelector('[data-testid="chat-scroll"]')
-  const st = sc?.__vueParentComponent?.setupState ?? {}
+  const c = sc?.__vueParentComponent
+  const st = c?.setupState ?? {}
+  const pr = c?.props ?? {}
   const keys = [...document.querySelectorAll('[data-row-key]')].map((e) => e.getAttribute('data-row-key'))
-  return { scrollTop: sc?.scrollTop, scrollHeight: sc?.scrollHeight, clientHeight: sc?.clientHeight, rows: keys.length, tail: keys.slice(-3), gaps: document.querySelectorAll('[data-testid="chat-gap"]').length, working: !!document.querySelector('[data-testid="chat-working"]'), away: st.away, released: st.released, holdFollow: st.holdFollow }
+  return { scrollTop: sc?.scrollTop, scrollHeight: sc?.scrollHeight, clientHeight: sc?.clientHeight, rows: keys.length, tail: keys.slice(-3), gaps: document.querySelectorAll('[data-testid="chat-gap"]').length, working: !!document.querySelector('[data-testid="chat-working"]'), away: st.away, released: st.released, holdFollow: st.holdFollow, detached: pr.detached, newerMore: pr.newerMore, olderMore: pr.olderMore, entries: pr.entries?.length }
 }
 
 async function onePass(index) {
