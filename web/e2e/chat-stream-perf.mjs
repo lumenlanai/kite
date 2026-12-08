@@ -129,14 +129,14 @@ async function onePass(index) {
     if (sc) sc.scrollTop = sc.scrollHeight
     return !!document.querySelector('[data-testid="chat-rows"]')?.lastElementChild?.classList.contains('chv-row')
   }, null, { timeout: 9000, polling: 150 })
-  // 回放开始前一直贴底（滚动位置与「跟随」状态一起守住），回放一开始就交给页面自己跟随。
-  await page.evaluate(() => {
-    const timer = setInterval(() => {
-      if (window.__kiteReplay?.started) return clearInterval(timer)
-      const sc = document.querySelector('[data-testid="chat-scroll"]')
-      if (sc) sc.scrollTop = sc.scrollHeight
-    }, 100)
+  // 像用户那样往上一点再回到底：页面据此确认「在最新一条、跟随中」，之后新消息由页面自己跟随。
+  await page.evaluate(async () => {
+    const sc = document.querySelector('[data-testid="chat-scroll"]')
+    sc.scrollTop = Math.max(0, sc.scrollHeight - 3000)
+    await new Promise((r) => setTimeout(r, 300))
+    sc.scrollTop = sc.scrollHeight
   })
+  await page.waitForFunction(() => document.querySelector('[data-testid="chat-rows"]')?.lastElementChild?.classList.contains('chv-row'), null, { timeout: 9000 })
   await page.waitForTimeout(500)
   // 观测器自检：页里故意占 120ms，长任务观测器必须记到，否则「长任务 0」不可信。
   await page.evaluate(() => { for (const t = performance.now(); performance.now() - t < 120;); })
