@@ -273,6 +273,9 @@ func TestSessionStartedReportsSecretEligible(t *testing.T) {
 			if got := meta.mcpIdentity.SecretEligible(); got != tc.wantMarked || started.SecretEligible != tc.wantMarked {
 				t.Errorf("凭据和 session.started 的密钥投递资格 = %t, %t，期望都为 %t", got, started.SecretEligible, tc.wantMarked)
 			}
+			if started.SecretReason != tc.wantReason || started.PermissionMode != string(tc.mode) {
+				t.Errorf("session started mode=%q reason=%q", started.PermissionMode, started.SecretReason)
+			}
 		})
 	}
 }

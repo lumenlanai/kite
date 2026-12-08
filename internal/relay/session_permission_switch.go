@@ -21,17 +21,39 @@ type permissionSwitch struct {
 }
 
 func (a *App) isPermissionSwitching(sid string) bool {
-	_, found := a.permissionSwitching.Load(sid)
-	return found
+	return a.permissionSwitchOf(sid) != nil
+}
+
+func (a *App) permissionSwitchOf(sid string) *permissionSwitch {
+	a.permissionSwitchMu.Lock()
+	defer a.permissionSwitchMu.Unlock()
+	return a.permissionSwitching[sid]
+}
+
+func (a *App) beginPermissionSwitch(sid string, switching *permissionSwitch) bool {
+	a.permissionSwitchMu.Lock()
+	defer a.permissionSwitchMu.Unlock()
+	if a.permissionSwitching[sid] != nil {
+		return false
+	}
+	if a.permissionSwitching == nil {
+		a.permissionSwitching = make(map[string]*permissionSwitch)
+	}
+	a.permissionSwitching[sid] = switching
+	return true
+}
+
+func (a *App) endPermissionSwitch(sid string, switching *permissionSwitch) {
+	a.permissionSwitchMu.Lock()
+	defer a.permissionSwitchMu.Unlock()
+	if a.permissionSwitching[sid] == switching {
+		delete(a.permissionSwitching, sid)
+	}
 }
 
 func (a *App) notePermissionSwitchKillFailure(machine, sid, request, code string) bool {
-	value, found := a.permissionSwitching.Load(sid)
-	if !found {
-		return false
-	}
-	switching := value.(*permissionSwitch)
-	if machine != switching.machineID || request != switching.killID {
+	switching := a.permissionSwitchOf(sid)
+	if switching == nil || machine != switching.machineID || request != switching.killID {
 		return false
 	}
 	switching.killError(errors.New(orDefault(code, "permission_mode_unavailable")))
@@ -69,11 +91,11 @@ func (a *App) switchSessionPermission(ctx context.Context, owner, sid string, mo
 		machineID: session.MachineID, killID: uuid.NewString(),
 		original: wire.PermissionMode(session.PermissionMode), killError: cancelKill,
 	}
-	if _, active := a.permissionSwitching.LoadOrStore(sid, switching); active {
+	if !a.beginPermissionSwitch(sid, switching) {
 		unlock()
 		return errors.New("switch_in_progress")
 	}
-	defer a.permissionSwitching.CompareAndDelete(sid, switching)
+	defer a.endPermissionSwitch(sid, switching)
 	frame, err := wire.NewFrame(wire.TypeSessionKill, wire.SessionKill{
 		RequestID: switching.killID, SessionID: sid, Reason: "permission_switch", PreflightMode: mode,
 	})
@@ -120,10 +142,13 @@ func (a *App) resumeWithPermissionMode(ctx context.Context, owner, sid string, m
 		return found && (current.EndedAt != nil || current.Running && current.Phase != wire.PhasePreparing)
 	})
 	if err != nil {
+		unlock := a.lockSessionLifecycle(sid)
+		defer unlock()
 		sess, found := a.sessions.Get(sid)
 		if found && sess.Phase == wire.PhasePreparing {
 			_ = a.failPreparingResume(sess.MachineID, sid, sess.PendingResumeRequestID)
 			a.resumeInflight.clear(sid)
+			_, _ = a.sessions.ClearPendingResume(sid, "")
 		}
 		return false
 	}
@@ -133,7 +158,7 @@ func (a *App) resumeWithPermissionMode(ctx context.Context, owner, sid string, m
 func (a *App) replaySuppressedEndEffects(ctx context.Context, sid string, switching *permissionSwitch) {
 	unlock := a.lockSessionLifecycle(sid)
 	defer unlock()
-	a.permissionSwitching.CompareAndDelete(sid, switching)
+	a.endPermissionSwitch(sid, switching)
 	session, found := a.sessions.Get(sid)
 	if !found || session.EndedAt == nil {
 		return

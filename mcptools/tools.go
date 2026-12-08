@@ -278,7 +278,7 @@ func Tools(writes bool) []Tool {
 func permissionModeSchema() map[string]any {
 	return map[string]any{
 		"type":        "string",
-		"description": "留空用这台电脑给该智能体设的默认档。只能填默认档、attended，或能接收守狸密钥且不比默认档宽的档；成员要用守狸密钥时填能接收的档。",
+		"description": agenttext.T(agenttext.ZH, "tool.start_session.permission_mode", nil),
 	}
 }
 

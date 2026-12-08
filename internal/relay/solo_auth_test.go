@@ -164,7 +164,11 @@ func TestSoloAdministratorSession(t *testing.T) {
 		checkPS := func(script string) {
 			t.Helper()
 			script = regexp.MustCompile(`(?m)^\s*#.*$`).ReplaceAllString(script, "")
-			if len(regexp.MustCompile(`\bexit\b`).FindAllString(script, -1)) != 1 || !strings.Contains(script, "if ("+ext.InstallPowerShellNonInteractive+") { exit 1 }") || !strings.Contains(script, "$global:LASTEXITCODE = 1") {
+			exitCode := "1"
+			if strings.Contains(script, "function Invoke-KiteInstall") {
+				exitCode = "$Code"
+			}
+			if len(regexp.MustCompile(`\bexit\b`).FindAllString(script, -1)) != 1 || !strings.Contains(script, "if ("+ext.InstallPowerShellNonInteractive+") { exit "+exitCode+" }") || !strings.Contains(script, "$global:LASTEXITCODE = "+exitCode) {
 				t.Error("PowerShell installer must exit only for non-interactive failures")
 			}
 		}

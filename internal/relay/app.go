@@ -93,7 +93,8 @@ type App struct {
 	workdays                  *cnworkday.Calendar
 	memberWaitingDone         *cache.External[memberWaitingCacheKey, time.Time]
 	installCodes              *codeGate
-	enrollQuotaNotes          sync.Map
+	enrollQuotaMu             sync.Mutex
+	enrollQuotaNotes          map[string]ext.EnrollQuotaNote
 	serverInventory           ext.ServerInventory
 	arbiterTurnLifecycle      arbiterTurnLifecycle // J15: 原生开轮的消费端，NewApp 装配 phaseArbiterTurnLifecycle
 	waitSnapshotParts         waitSnapshotAssembler
@@ -596,7 +597,8 @@ type App struct {
 	// 下发时 begin（重复请求幂等去重）；session.started/session.error 回流即 clear；重连对账分支③凭 active
 	// 把「Ended 但 daemon 报活」的刚复活会话走 Reopen 补投而非误杀 kill。总非 nil（NewAppWithDeps 装配）。
 	resumeInflight      *resumeInflightTracker
-	permissionSwitching sync.Map
+	permissionSwitchMu  sync.Mutex
+	permissionSwitching map[string]*permissionSwitch
 
 	// ── 通知外发（群机器人 webhook）──
 	// outboundStore —— per-owner 外发渠道配置存储（nil deps → 内存兜底）。总非 nil。
@@ -3275,6 +3277,9 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		// resume 在途标记随该会话的错误回流即清（resume 失败诚实报因 / 会话异常——
 		// 不该继续压制重连对账的孤儿 kill 收口）。非 resume 场景的 session.error 清标记无副作用（标记不存在）。
 		if ev.SessionID != "" {
+			// 结束态、在途标记与 pending 续接号在同一把 lifecycle 锁内一起收口：等结束态醒来的换档编排
+			// 接着调 reopenSessionAs 时要先拿这把锁，不会看到「已结束但仍在续接」的半截状态。
+			unlockLifecycle := a.lockSessionLifecycle(ev.SessionID)
 			wasPreparing := false
 			if session, found := a.sessions.Get(ev.SessionID); found && session.Phase == wire.PhasePreparing {
 				wasPreparing = true
@@ -3282,18 +3287,22 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 				a.finishUpgradeActionResume(ev.SessionID, "failed", ev.Code)
 			}
 			if err := a.failPreparingResume(machineID, ev.SessionID, ev.RequestID); err != nil {
+				unlockLifecycle()
 				a.log.Warn("relay: 保存续接失败状态失败", zap.String("session", ev.SessionID), zap.Error(err))
 				return
 			}
 			// 等着启动的消息只在这个对话确实没起来时才判失败：没收口成结束的错误（新建对话的非致命错误）
-			// 之后仍会有 session.ready，首条要留到那时发出。
-			if session, found := a.sessions.Get(ev.SessionID); wasPreparing && found && session.Phase != wire.PhasePreparing && session.EndedAt != nil {
-				a.failStartingDeliveries(ev.SessionID, "resume_not_started")
-			}
+			// 之后仍会有 session.ready，首条要留到那时发出。换档中的失败尝试不算：排队条保持原样。
+			session, found := a.sessions.Get(ev.SessionID)
+			failStarting := wasPreparing && found && session.Phase != wire.PhasePreparing && session.EndedAt != nil && !a.isPermissionSwitching(ev.SessionID)
 			a.resumeInflight.clear(ev.SessionID)
 			// daemon 明说这次续接没成：pending 不必再等 10 分钟。
 			if _, err := a.sessions.ClearPendingResume(ev.SessionID, ""); err != nil {
 				a.log.Warn("relay: 续接失败后清 pending 失败", zap.String("session", ev.SessionID), zap.Error(err))
+			}
+			unlockLifecycle()
+			if failStarting {
+				a.failStartingDeliveries(ev.SessionID, "resume_not_started")
 			}
 		}
 		// 起会话结果闩：同一 requestId 已经广播过成功证据，后来这条起会话类错误
@@ -4719,7 +4728,7 @@ func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wir
 		// [should-fix STB-3] 重建帧失败 **fail-closed**：不回退 web 原传帧（其 StartedBy 可被 web 伪造），直接拒起会话
 		// （marshal 简单结构体几乎不可能失败；宁拒一次也不路由带伪造 StartedBy 的帧）。
 		authority := authorityGranteeWeb
-		if !isShell && conn.userWeb {
+		if !isShell && origin != nil && origin.userWeb {
 			if owns, err := a.ownsMachineStrictChecked(actor, cmd.MachineID); err == nil && owns {
 				authority = authorityOwnerWeb
 			}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -48,9 +49,11 @@ func TestDaemonEnrollsFromCodeFile(t *testing.T) {
 		Hostname    string   `json:"hostname"`
 		Fingerprint string   `json:"fingerprint"`
 		Agents      []string `json:"agents"`
+		OS          string   `json:"os"`
 	}
 	gotRequest := make(chan enrollmentRequest, 1)
 	var identityRequests, startupIdentityRequests atomic.Int32
+	var quotaFull atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/v1/daemon/identity" {
 			switch r.Header.Get("Authorization") {
@@ -84,6 +87,11 @@ func TestDaemonEnrollsFromCodeFile(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if quotaFull.Load() {
+			w.WriteHeader(http.StatusPaymentRequired)
+			_, _ = w.Write([]byte(`{"error":"电脑名额已满","upgrade":{"reason":"machine_quota_exceeded","maxMachines":20,"currentMachines":20}}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{"machineId":"m_result","token":"token"}`))
 	}))
 	defer server.Close()
@@ -113,6 +121,60 @@ func TestDaemonEnrollsFromCodeFile(t *testing.T) {
 	if _, err := os.Stat(codePath); !os.IsNotExist(err) {
 		t.Fatalf("code file remains: %v", err)
 	}
+
+	t.Run("quota denial records enrollment status", func(t *testing.T) {
+		quotaFull.Store(true)
+		defer quotaFull.Store(false)
+		t.Setenv("KITE_DAEMON_CRED_STORE", "file")
+		t.Setenv("KITE_DAEMON_TOKEN_FILE_FALLBACK", "1")
+		t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(t.TempDir(), "daemon.env"))
+		t.Setenv("KITE_DAEMON_RELAY_URL", "ws"+strings.TrimPrefix(server.URL, "http")+"/v1/daemon/connect")
+		t.Setenv("KITE_DAEMON_TOKEN", "")
+		cfg, err := LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(enrollmentCodeFilePath(), []byte("quota-code"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		logger, logs := observer.New(zap.InfoLevel)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- ensureCredentialsWithRetry(ctx, cfg, zap.New(logger)) }()
+		deadline := time.Now().Add(3 * time.Second)
+		for logs.FilterField(zap.String("reason", "machine_quota_exceeded")).Len() == 0 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected to keep retrying: %v", err)
+		}
+		select {
+		case request := <-gotRequest:
+			if request.OS == "" || request.OS != daemonext.EnrollmentOS() {
+				t.Fatalf("enrollment OS = %q", request.OS)
+			}
+		default:
+			t.Fatal("daemon did not call the enrollment endpoint")
+		}
+		read, write, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer read.Close()
+		old := os.Stdout
+		os.Stdout = write
+		exit := runIdentityStatus([]string{"--json"})
+		os.Stdout = old
+		_ = write.Close()
+		body, _ := io.ReadAll(read)
+		if exit != 0 || !strings.Contains(string(body), `"enrolled":false`) ||
+			!strings.Contains(string(body), `"enrollProblem":"machine_quota_exceeded"`) ||
+			!strings.Contains(string(body), `"enrollLimit":{"max":20,"current":20}`) {
+			t.Fatalf("unexpected status: exit=%d %s", exit, body)
+		}
+	})
 
 	t.Run("unlink_failure_keeps_credentials_and_truncates", func(t *testing.T) {
 		if runtime.GOOS != "linux" || os.Geteuid() == 0 {
