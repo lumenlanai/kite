@@ -363,6 +363,7 @@ export const chatMessages = {
     degraded: '这个对话暂时只能在{mode}里查看',
     offline: '这台电脑现在不在线，附件发不过去',
     ended: '这个对话已经结束',
+    agentFiles: '{agent} 生成的文件',
   },
   en: {
     actCommand: 'Ran a command',
@@ -709,6 +710,7 @@ export const chatMessages = {
     degraded: 'This conversation can only be viewed in {mode} for now',
     offline: "This computer is offline, so attachments can't be sent",
     ended: 'This conversation has ended',
+    agentFiles: 'Files from {agent}',
   },
 } as const
 
