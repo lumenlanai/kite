@@ -10,6 +10,7 @@ const (
 	TypeAdminRunCancel   Type = "admin.run.cancel"
 	TypeAdminOpen        Type = "admin.open"
 	TypeAdminOpenResult  Type = "admin.open.result"
+	TypeAdminClose       Type = "admin.close"
 	TypeAdminInput       Type = "admin.input"
 	TypeAdminResize      Type = "admin.resize"
 	TypeAdminOutput      Type = "admin.output"
@@ -122,6 +123,10 @@ type AdminOpenResult struct {
 	RunID     string `json:"runId"`
 	OK        bool   `json:"ok"`
 	Code      string `json:"code,omitempty"`
+}
+
+type AdminClose struct {
+	RunID string `json:"runId"`
 }
 
 // AdminInput contains sensitive keystrokes. Forward it only on the dedicated
