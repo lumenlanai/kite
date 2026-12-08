@@ -107,3 +107,19 @@ it('没等到回音后再点沿用原键；改了正文换新键；收到失败�
   expect(calls()).toHaveLength(4)
   expect(requestIdOf(3)).not.toBe(requestIdOf(2)) // 已有明确失败回执：换新键
 })
+
+// S-C3②：电脑报了「能接收守狸密钥的档」时，审批方式菜单里不能接收的选项带后缀，能接收的不带。
+it('审批方式选项：不能接收存好的密钥的带后缀，能接收的不带', async () => {
+  const agent = { name: 'claude', vendor: 'claude-code', installed: true, state: 'idle', caps: { permissionModes: ['default', 'auto', 'bypassPermissions'], secretDelivery: true, secretModes: ['default', 'auto'] } }
+  const pinia = createPinia()
+  useFleetStore(pinia).machines = [structuredClone({ ...machine, agents: [agent] }) as unknown as Machine]
+  useUiModeStore(pinia).mode = 'easy'
+  const w = mount(NewWorkComposer, { props: { initialMachineId: 'm1', initialAgent: 'claude' }, global: { plugins: [pinia], provide: { [routerKey as symbol]: { push: vi.fn() } } }, attachTo: document.body })
+  await flushPromises()
+  await vi.waitFor(() => expect(w.find('[data-testid="nwc-chip-approval"]').exists()).toBe(true))
+  await w.get('[data-testid="nwc-chip-approval"]').trigger('click')
+  const rows = Array.from(document.body.querySelectorAll('.nwc-opt')).map((el) => el.textContent ?? '')
+  expect(rows).toHaveLength(3)
+  expect(rows.filter((r) => r.includes('不能接收存好的密钥'))).toHaveLength(1)
+  expect(rows.find((r) => r.includes('bypassPermissions'))).toContain('不能接收存好的密钥')
+})

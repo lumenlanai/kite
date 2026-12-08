@@ -413,8 +413,9 @@ export interface SessionStarted {
   // daemon 按「智能体 × 系统 × 权限档 × 版本」核对记录给出的交付结论；
   // 只在 daemon 声明了 secret.eligible.v1 时可信，旧 daemon 不报（relay 沿用厂商 + TUI 规则）。
   secretEligible?: boolean
-  permissionMode?: string
+  /** 不能接收密钥时的原因：permission_mode / agent / agent_version；能接收时不带。 */
   secretReason?: string
+  permissionMode?: string
   // 会话类别：'shell'=远端原生 shell 终端；空/'agent'=agent 会话。
   // daemon 权威上报，web 据此把 shell 格与 agent 格视觉区分。
   kind?: SessionKind
@@ -1326,7 +1327,7 @@ export interface DecisionView {
    * dossier_expand = 主持请你决定是否加大会话档案（卡号 `av_dexp_` 开头，数据在 dossierExpand；只有本人能答）；
    * agent_key.fill / agent_key.stop = 智能体请你填写 / 更换、或停止使用 DeepSeek 密钥（数据在 agentKey）。后端以后加的新种类也会走这个字段，所以界面遇到认不得的种类要有兜底（见 decisionKindOf）。
    */
-  kind?: 'ask' | 'view' | 'criteria_change' | 'release' | 'secret' | 'action_ask' | 'workflow' | 'access' | 'storage_cleanup' | 'agent_key.fill' | 'agent_key.stop' | 'machine_removal' | 'machine_merge' | 'acceptance_plan' | 'server_access' | 'ops_switch' | 'custom_agent' | 'create_confirm' | 'media_quote' | 'dossier_expand' | (string & {})
+  kind?: 'ask' | 'view' | 'criteria_change' | 'release' | 'secret' | 'action_ask' | 'workflow' | 'access' | 'storage_cleanup' | 'agent_key.fill' | 'agent_key.stop' | 'machine_removal' | 'machine_merge' | 'acceptance_plan' | 'server_access' | 'ops_switch' | 'custom_agent' | 'create_confirm' | 'media_quote' | 'dossier_expand' | 'machine_quota' | 'secret_mode' | (string & {})
   /** 只在 kind=view 时有：要看的那一页。 */
   view?: DecisionViewPage
   /** 只在 kind=view 时有：提醒首次真正出现在用户屏幕上的时刻（展示遥测，不是看过的证据）。 */
@@ -1406,6 +1407,47 @@ export interface DecisionView {
   mediaQuote?: MediaQuoteView
   mcpChange?: MCPChangePreview
   skillChange?: SkillChangePreview
+  /** 只在 kind=machine_quota 时有：一台电脑因名额已满 / 会员到期没能接入（卡号 `qf_` 开头；只有本人在网页上能忽略）。 */
+  machineQuota?: DecisionMachineQuota
+  /** 只在 kind=secret_mode 时有：一个对话当前的模式不能接收守狸密钥，卡上给可换的模式（卡号 `sm_` 开头；只有本人在网页上能答）。 */
+  secretMode?: DecisionSecretMode
+}
+
+/** 名额卡（kind=machine_quota）的内容。os 旧 daemon 不带时为空串；max 为 0 表示团队版授权还没生效。 */
+export interface DecisionMachineQuota {
+  hostname: string
+  os: string
+  reason: 'machine_quota_exceeded' | 'subscription_expired'
+  maxMachines: number
+  currentMachines: number
+  upgradable: boolean
+  attemptAt: number
+}
+
+/** 换档卡（kind=secret_mode）里的一个可换的模式；label 是服务端给的档位原名，界面按智能体与档位另查本语言文案。 */
+interface DecisionSecretModeOption {
+  mode: string
+  label: string
+}
+
+/**
+ * 换档卡（kind=secret_mode）的内容。reason 取值 permission_mode / agent / os / agent_version（认不得的值只不写原因句）；
+ * resumable 为 false 或 modes 为空时卡上只有「知道了」；lastError 是上一次换档失败的码。
+ */
+export interface DecisionSecretMode {
+  sessionId: string
+  sessionTitle: string
+  machineId: string
+  machineName: string
+  agent: string
+  name: string
+  purpose?: string
+  reason: string
+  currentMode: string
+  modes: DecisionSecretModeOption[]
+  recommended?: string
+  resumable: boolean
+  lastError?: string
 }
 
 export const TypeMCPServicesChanged = 'mcp.services.changed'
@@ -3478,8 +3520,9 @@ export interface AgentCaps {
   unattendedWrite: boolean
   imageGenerate: boolean
   secretDelivery: boolean
-  secretModes?: string[]
   acp: boolean
+  /** 这台电脑上这家智能体能接收守狸密钥的权限档（含 default / attended）；旧 daemon 不报。 */
+  secretModes?: string[]
 }
 
 export interface CustomAgent {

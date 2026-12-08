@@ -24,6 +24,8 @@ import McpChangeCard from '../mcp/McpChangeCard.vue'
 import SkillChangeCard from '../mcp/SkillChangeCard.vue'
 import AgentKeyDecisionCard from './AgentKeyDecisionCard.vue'
 import DossierExpandDecisionCard from './DossierExpandDecisionCard.vue'
+import MachineQuotaDecisionCard from './MachineQuotaDecisionCard.vue'
+import SecretModeDecisionCard from './SecretModeDecisionCard.vue'
 import InlineConfirm from '../ui/InlineConfirm.vue'
 import DirPicker from '../DirPicker.vue'
 import MachineSelect from '../MachineSelect.vue'
@@ -440,6 +442,8 @@ function wfReply(action: string) {
     <CustomAgentDecisionCard :decision="d" :busy="decisions.isBusy(d.id)" @answer="(c) => decisions.answer(d.id, c)" />
   </div>
   <DossierExpandDecisionCard v-else-if="kind === 'dossier_expand'" :decision="d" />
+  <MachineQuotaDecisionCard v-else-if="kind === 'machine_quota'" :decision="d" />
+  <SecretModeDecisionCard v-else-if="kind === 'secret_mode'" :decision="d" />
   <article v-else-if="kind === 'unknown'" class="dc dc-unknown" data-testid="decision-unknown">
     <div class="dc-meta">
       <span v-full-text="askerName" class="dc-asker">{{ t('decision.askedBy', { name: askerName }) }}</span>
