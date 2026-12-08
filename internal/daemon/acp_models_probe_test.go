@@ -84,12 +84,12 @@ func TestACPModelsProbeReadsEffortsAndPermissions(t *testing.T) {
 	}
 	t.Run("sandbox_template_completion", func(t *testing.T) {
 		fs, src, copyPath, grant := sandboxTestBinaries(t, self)
-		info.Path, info.Installed, info.Version = src, true, version
+		info.Name, info.Path, info.Installed, info.Version = "agy", src, true, version
 		link := &RelayLink{sandboxFS: fs, modelsCache: newAgentModelsCache(), agents: []wire.AgentInfo{info},
 			ctx: t.Context(), log: zap.NewNop(), send: make(chan wire.Frame, 8)}
 		prior := sandboxTemplateLink.Swap(link)
 		defer sandboxTemplateLink.Store(prior)
-		link.scanSandboxSupport(vendor, src, true)
+		link.scanSandboxSupport(info.Name, src, true)
 		args := map[string]string{"agent": vendor}
 		finish := func(template, state, approval string) {
 			t.Helper()

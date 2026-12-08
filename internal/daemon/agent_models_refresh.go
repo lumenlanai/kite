@@ -679,22 +679,26 @@ func (l *RelayLink) scanSandboxSupport(agent, bin string, probing bool) (string,
 	return bin, state, pending
 }
 
-func (l *RelayLink) refreshSandboxSupport(agent string) {
+func (l *RelayLink) refreshSandboxSupport(agent string) string {
 	vendor := wire.VendorOf(agent)
 	if runtime.GOOS != "linux" || !agentRows[vendor].tty.sandboxUserns {
-		return
+		return ""
 	}
 	var bin string
 	for _, info := range l.currentAgents() {
-		if info.Name == agent && info.Installed && info.Path != "" {
-			bin = info.Path
-			if l.cfg != nil {
-				bin = l.cfg.AgentSpecFor(vendor).Bin
+		if wire.VendorOf(info.Name) == vendor && info.Custom == nil {
+			agent = info.Name
+			if info.Installed && info.Path != "" {
+				bin = info.Path
+				if l.cfg != nil {
+					bin = l.cfg.AgentSpecFor(vendor).Bin
+				}
 			}
 			break
 		}
 	}
 	l.scanSandboxSupport(agent, bin, false)
+	return agent
 }
 
 func (l *RelayLink) startSandboxProbe(agent string) {

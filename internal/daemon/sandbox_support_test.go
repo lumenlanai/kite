@@ -108,7 +108,6 @@ func TestSandboxSupportDetect(t *testing.T) {
 		args := map[string]string{"agent": agent}
 		enable, _ := adminTemplateByName("sandbox_userns_enable")
 		disable, _ := adminTemplateByName("sandbox_userns_disable")
-		// Fixed script digests include the final newline.
 		const wantEnable = "6d68a005740de575b678dcaad3066b1e9b6f1fb6cc67731b85b6b02057aaa933"
 		const wantDisable = "f782c51ee5deb63aa9b934178a4659901d9b18f5ad1e8013cc1fbf6e1b051447"
 		for _, tc := range []struct {
@@ -127,7 +126,8 @@ func TestSandboxSupportDetect(t *testing.T) {
 		const profile = "abi <abi/4.0>,\ninclude <tunables/global>\n\nprofile kite-antigravity /usr/local/lib/kite/sandbox/antigravity/agy flags=(unconfined) {\n  userns,\n  include if exists <local/kite-antigravity>\n}\n"
 		got, err := enable.derive(args)
 		want := []string{agent, src, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "agy", profile}
-		if err != nil || validateAdminPositional(got, false) != nil || !slices.Equal(got.positional, want) {
+		if err != nil || validateAdminPositional(got, false) != nil || !slices.Equal(got.positional, want) ||
+			!slices.Equal(enable.params[0].values(), []string{agent}) {
 			t.Fatalf("enable parameters: %+v, %v", got, err)
 		}
 		if got, err := disable.derive(args); err != nil || !slices.Equal(got.positional, []string{agent}) {

@@ -260,11 +260,12 @@ func sandboxTemplateSource(agent string) string {
 
 func sandboxTemplateAgents() []string {
 	var agents []string
-	for _, vendor := range wire.SupportedVendors {
-		if agentRows[vendor.Name].tty.sandboxUserns {
-			if src := sandboxTemplateSource(vendor.Name); src != "" {
+	for _, spec := range wire.SupportedVendors {
+		vendor := wire.VendorOf(spec.Name)
+		if agentRows[vendor].tty.sandboxUserns {
+			if src := sandboxTemplateSource(vendor); src != "" {
 				if _, ok := resolveAgentBin(src); ok {
-					agents = append(agents, vendor.Name)
+					agents = append(agents, vendor)
 				}
 			}
 		}
@@ -300,8 +301,9 @@ func sandboxDeriveDisable(args map[string]string) adminDerived {
 
 func sandboxTemplateFinished(args map[string]string, _ string) {
 	if link := sandboxTemplateLink.Load(); link != nil {
-		link.refreshSandboxSupport(args["agent"])
-		link.startSandboxProbe(args["agent"])
+		if agent := link.refreshSandboxSupport(args["agent"]); agent != "" {
+			link.startSandboxProbe(agent)
+		}
 	}
 }
 
