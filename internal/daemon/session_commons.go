@@ -46,7 +46,11 @@ func (p *ProcSupervisor) sessionFileRoots(sessionID, workspace string) []string 
 	p.mu.Unlock()
 	var vendor, sessionWorkspace string
 	var ids []string
-	if source, ok := sess.(nativeIDSource); ok {
+	if sess != nil {
+		source, ok := sess.(nativeIDSource)
+		if !ok {
+			return nil
+		}
 		vendor, sessionWorkspace, ids = source.nativeSessionIDs()
 	} else {
 		st, ok, err := p.dshResumeState(sessionID)

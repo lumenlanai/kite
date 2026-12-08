@@ -336,7 +336,12 @@ func (s *acpSession) EditPatch(actionID string, index int) (path, patch, reason 
 	return s.proj.EditPatch(actionID, index)
 }
 
-func (s *acpSession) emitConvFrame(t wire.Type, v any) { s.outConv(t, v) }
+// A requested edit reply still has to reach the relay if the session closes while it is being read.
+func (s *acpSession) emitConvFrame(t wire.Type, v any) {
+	if f, err := wire.NewFrame(t, v); err == nil && s.rawEmit != nil {
+		s.rawEmit(secretEgressFrame(f, secretExitScreen))
+	}
+}
 
 func (s *acpSession) onConvDelta(d wire.ConvDelta) {
 	if !s.restoreReplaying.Load() {

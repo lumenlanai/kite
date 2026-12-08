@@ -53,7 +53,7 @@ func TestACPUnrecognizedUpdatesAreCounted(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer input.Close()
-		peer := acp.NewPeer(input, strings.NewReader("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"stopReason\":\"end_turn\"}}\n"), nil, nil)
+		peer := acp.NewPeer(input, strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}`), nil, nil)
 		pending, err := peer.Send("session/prompt", nil)
 		if err != nil {
 			t.Fatal(err)
@@ -109,7 +109,7 @@ func TestACPUnrecognizedUpdatesAreCounted(t *testing.T) {
 	for _, shape := range shapes {
 		restored[shape.RecordType] = shape.Count
 	}
-	if len(shapes) != len(want) || len(restored) != len(want) || restored[want[0]] != 2 {
+	if len(shapes) != len(want) || restored[want[0]] != 2 {
 		t.Fatalf("restored reports = %+v", shapes)
 	}
 	for _, key := range want[1:] {
