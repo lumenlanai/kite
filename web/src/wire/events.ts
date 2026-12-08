@@ -3730,8 +3730,14 @@ export interface CustomAgent {
   argv: string[]
 }
 
+/** 这台电脑上某智能体的「沙箱支持」状态；不需要时整个字段缺省。与 Go wire.AgentSandbox 逐字对齐。 */
+export interface AgentSandbox {
+  state: 'suggested' | 'enabled' | 'stale' | 'failed'
+}
+
 export interface AgentInfo {
   tier?: '' | 'custom'
+  sandbox?: AgentSandbox
   custom?: CustomAgent
   caps?: AgentCaps
   accountStatus?: 'detected' | 'not_logged_in' | 'unsupported' | 'unavailable'
