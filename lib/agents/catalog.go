@@ -3,6 +3,7 @@ package agents
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -11,6 +12,22 @@ import (
 
 	"golang.org/x/mod/semver"
 )
+
+const mirrorSourcePrefix = "mirror:"
+
+var ErrRuntimeMirrorUnconfigured = errors.New("runtime_mirror_unconfigured")
+
+// SourceURL resolves a catalog source against the deployment's runtime mirror.
+func (l Lock) SourceURL(mirror string) (string, error) {
+	path, mirrored := strings.CutPrefix(l.Source, mirrorSourcePrefix)
+	if !mirrored {
+		return l.Source, nil
+	}
+	if mirror == "" {
+		return "", ErrRuntimeMirrorUnconfigured
+	}
+	return mirror + path, nil
+}
 
 // 安装表（catalog）是「云鸢替用户装哪几家、每家怎么装」的唯一清单。
 //
