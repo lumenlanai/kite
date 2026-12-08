@@ -11,7 +11,7 @@ import type { Machine } from '../wire/view'
 import MachineSettingsModal from './MachineSettingsModal.vue'
 
 vi.mock('../api/adminRuns', async (orig) => ({ ...(await orig<object>()), createAdminRun: vi.fn() }))
-vi.mock('./AdminTerminalDialog.vue', () => ({ default: { props: ['admin'], setup: (p: { admin: { runId: string } }) => () => h('div', { 'data-testid': 'admin-dialog' }, p.admin.runId) } }))
+vi.mock('./AdminTerminalDialog.vue', () => ({ __esModule: true, default: { props: ['admin'], setup: (p: { admin: { runId: string } }) => () => h('div', { 'data-testid': 'admin-dialog' }, p.admin.runId) } }))
 
 // 机器设置·默认审批：沙箱支持按钮各状态的文案、发起与确认；通道用不了时置灰并悬停说明；各状态下行结构不变。
 const tpl = (name: string) => ({ name, summary: { zh: '', en: '' }, params: [{ name: 'agent', values: ['antigravity'] }] })
