@@ -10,6 +10,7 @@ import { useActionAttentionStore } from '../stores/actionAttention'
 import { inboxArrivalSeq, inboxArrivalViewIds } from '../composables/useInboxArrival'
 import { useDecisionsStore } from '../stores/decisions'
 import { useSettingsUiStore } from '../stores/settingsUi'
+import { useWebCapsStore } from '../stores/webCaps'
 import { t, locale, localeOptions, currentLocaleLabel, setLocale, type Locale } from '../i18n'
 import ContactDialog from './ContactDialog.vue'
 import NotificationCenter from './NotificationCenter.vue'
@@ -34,6 +35,7 @@ const actionAttention = useActionAttentionStore()
 const decisions = useDecisionsStore()
 const route = useRoute()
 const settingsUi = useSettingsUiStore()
+const webCaps = useWebCapsStore()
 const { online, running, vendorFilter, vendorOptions } = storeToRefs(fleet)
 const { connected, stale, reconnecting } = storeToRefs(conn)
 const { user } = storeToRefs(auth)
@@ -170,6 +172,8 @@ onMounted(() => {
     notify.refreshUnread()
     void actionAttention.refresh()
     void decisions.load()
+    // 通知中心等入口按这个部署提供什么来显示：先问一次能力位（没问到就按「有」，入口不闪退）。
+    void webCaps.load()
   }
 })
 
@@ -442,7 +446,7 @@ function toggleMore() {
     </div>
     <ContactDialog v-if="contactOpen" @close="contactOpen = false" />
     <component :is="TrafficPanelSlot" v-if="TrafficPanelSlot" />
-    <NotificationCenter />
+    <NotificationCenter v-if="webCaps.notificationCenter !== false" />
   </div>
 </template>
 

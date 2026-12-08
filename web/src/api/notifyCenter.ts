@@ -5,6 +5,7 @@
 
 import { extraNotifyCategory } from '@lumenlanai/kite-web/surface'
 import { config } from './config'
+import { buildProfile } from './profile'
 import { keepsKitePanel, markNotifyConfirmed, notifyConfirmed, refreshNotifyCapabilities, type NotifyCapabilities } from './notifyAuthority'
 import { authIssuer } from '@lumenlanai/kite-web/auth'
 import { NotifyFailure, reportProgramError } from './notifyFailure'
@@ -114,14 +115,15 @@ export function failureCode(e: unknown): string {
 }
 
 /**
- * 其它产品的外链只开登记域名（评审）：运行时 notifyLinkDomains / 构建期 VITE_NOTIFY_LINK_DOMAINS（逗号分隔）。
+ * 其它产品的外链只开登记域名（评审）：运行时 notifyLinkDomains / 部署参数 / 构建期 VITE_NOTIFY_LINK_DOMAINS（逗号分隔）。
  * 都没配时只放行与 Account 完全相同的域名，不做「去掉首段」之类的推导（那会在公共后缀上放宽到不该放的站点）。
  * 生产要打开各产品的外链，必须显式配置。只认 HTTPS，域名本身或其子域。
  */
 function notifyLinkDomains(): string[] {
   const fromRuntime = window.__KITE_RUNTIME__?.notifyLinkDomains
+  const fromProfile = buildProfile().notifyLinkDomains
   const fromEnv = (import.meta.env.VITE_NOTIFY_LINK_DOMAINS as string | undefined)?.split(',')
-  const list = (fromRuntime?.length ? fromRuntime : fromEnv ?? []).map((d) => d.trim().toLowerCase()).filter(Boolean)
+  const list = (fromRuntime?.length ? fromRuntime : fromProfile?.length ? fromProfile : fromEnv ?? []).map((d) => d.trim().toLowerCase()).filter(Boolean)
   if (list.length) return list
   try {
     return [new URL(authIssuer().baseURL).hostname.toLowerCase()]

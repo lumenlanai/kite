@@ -3,6 +3,8 @@
 // relay 基址可由移动应用的内嵌页面通过 window.__KITE_RUNTIME__.apiBase 和 wsBase 注入，
 // 运行时配置优先。本地包缺少同源反向代理，因此传入绝对地址。
 
+import { buildProfile } from './profile'
+
 function runtime(): KiteRuntime | undefined {
   return typeof window !== 'undefined' ? window.__KITE_RUNTIME__ : undefined
 }
@@ -24,37 +26,42 @@ function apiBase(): string {
   return '/api' // vite 代理 → relay /v1
 }
 
-// 窄屏不再承载云鸢 web 控制台，统一引导到手机应用。下载地址仍归配置层管理：
-// 依次使用运行时配置、构建期配置、公网站点入口。组件只读取解析后的地址。
+// 窄屏不再承载云鸢 web 控制台，统一引导到手机应用。下载地址归配置层管理：
+// 依次使用运行时配置、部署参数、构建期配置；都没有就是空串，组件据此整块不渲染。
+// 组件只读取解析后的地址，不感知环境或生产域名（本仓红线）。
+const profile = buildProfile()
+
 function zhaoyeDownloadUrl(): string {
   const injected = runtime()?.zhaoyeDownloadUrl?.trim()
   if (injected) return injected
-  const explicit = import.meta.env.VITE_ZHAOYE_DOWNLOAD_URL as string | undefined
-  if (explicit?.trim()) return explicit.trim()
-  return 'https://www.lumenlan.com/app/download'
+  const fromProfile = profile.zhaoyeDownloadUrl?.trim()
+  if (fromProfile) return fromProfile
+  return ((import.meta.env.VITE_ZHAOYE_DOWNLOAD_URL as string | undefined) ?? '').trim()
 }
 
 // 手机应用的两个正式下载入口：iOS 走 App Store，Android 走官方下载页。
 //
 // 两条渠道形态本就不同，不能共用一个地址：App Store 有自己的产品页，Android 由官网下载页
-// 承载版本号、SHA-256 与安装说明。同一条 config 机制（运行时注入 > 构建期 env > 稳定入口），
+// 承载版本号、SHA-256 与安装说明。同一条取值顺序（运行时注入 > 部署参数 > 构建期 env），
 // 组件不感知环境或生产域名（本仓红线）。
 //
-// 🔴 「配置缺失就不渲染」在这里是**错的**取舍：入口的用处正是让人在没有任何配置的默认部署上
-// 也拿得到手机端。稳定入口就是那个兜底，与 zhaoyeDownloadUrl 同性质。
+// 🔴 这一侧配置被清空 = 这个部署不提供手机应用入口：空串就整块不渲染（顶栏的入口、二维码都不出），
+// 不再用写死的地址兜底——指向别的地区的下载页比没有更糟。
 function zhaoyeIosUrl(): string {
   const injected = runtime()?.zhaoyeIosUrl?.trim()
   if (injected) return injected
-  const explicit = import.meta.env.VITE_ZHAOYE_IOS_URL as string | undefined
-  if (explicit?.trim()) return explicit.trim()
-  return 'https://apps.apple.com/cn/app/id6789828193'
+  const fromProfile = profile.zhaoyeIosUrl?.trim()
+  if (fromProfile) return fromProfile
+  return ((import.meta.env.VITE_ZHAOYE_IOS_URL as string | undefined) ?? '').trim()
 }
 
 function zhaoyeAndroidUrl(): string {
   const injected = runtime()?.zhaoyeAndroidUrl?.trim()
   if (injected) return injected
-  const explicit = import.meta.env.VITE_ZHAOYE_ANDROID_URL as string | undefined
-  if (explicit?.trim()) return explicit.trim()
+  const fromProfile = profile.zhaoyeAndroidUrl?.trim()
+  if (fromProfile) return fromProfile
+  const explicit = ((import.meta.env.VITE_ZHAOYE_ANDROID_URL as string | undefined) ?? '').trim()
+  if (explicit) return explicit
   // Android 没有单独的商店页，官方下载页就是它的正式渠道（版本、SHA-256、安装说明都在那里）。
   return zhaoyeDownloadUrl()
 }
@@ -62,13 +69,13 @@ function zhaoyeAndroidUrl(): string {
 // zhaoyeApkUrl 是 Android 手机上「下载」这一下真正落到的地方：安装包直链，点了就开始下。
 // 与上面那条 Android 下载页**不共用一个地址、也不能互相替代**：下载页承载版本号、SHA-256 与安装说明，
 // 是桌面扫码与需要核对的人该去的地方；而站在手机上的人已经决定要装了，再跳一次页面只是让他多找一次按钮。
-// 同一条 config 机制（运行时注入 > 构建期 env > 稳定入口），组件不感知环境或生产域名（本仓红线）。
+// 同一条取值顺序（运行时注入 > 部署参数 > 构建期 env），组件不感知环境或生产域名（本仓红线）。
 function zhaoyeApkUrl(): string {
   const injected = runtime()?.zhaoyeApkUrl?.trim()
   if (injected) return injected
-  const explicit = import.meta.env.VITE_ZHAOYE_APK_URL as string | undefined
-  if (explicit?.trim()) return explicit.trim()
-  return 'https://download.lumenlan.com/lumenlan-app/android/latest/lumenlan-app-latest.apk'
+  const fromProfile = profile.zhaoyeApkUrl?.trim()
+  if (fromProfile) return fromProfile
+  return ((import.meta.env.VITE_ZHAOYE_APK_URL as string | undefined) ?? '').trim()
 }
 
 // mock 模式：
@@ -266,7 +273,7 @@ function useTermBinary(): boolean {
 
 // 浏览器端语音识别默认关闭。启用时音频可能由浏览器供应商处理。
 // 运行时模板（nginx 注入 window.__KITE_RUNTIME__.speechEnabled，源自部署 env KITE_WEB_CLIENT_SPEECH_ENABLED）
-// > 构建期 env（VITE_KITE_CLIENT_SPEECH_ENABLED）> false。境内合规主路是 Layer2（getUserMedia → relay /v1/asr）。
+// > 部署参数 > 构建期 env（VITE_KITE_CLIENT_SPEECH_ENABLED）> false。境内合规主路是 Layer2（getUserMedia → relay /v1/asr）。
 function speechEnabled(): boolean {
   const rt =
     typeof window !== 'undefined'
@@ -274,6 +281,7 @@ function speechEnabled(): boolean {
           ?.speechEnabled
       : undefined
   if (typeof rt === 'boolean') return rt
+  if (typeof profile.speechEnabled === 'boolean') return profile.speechEnabled
   const env = import.meta.env.VITE_KITE_CLIENT_SPEECH_ENABLED as string | undefined
   return env === '1' || env === 'true'
 }
@@ -300,16 +308,14 @@ function onboardVideo(): { mp4: string; webm: string; poster: string; vtt: strin
   }
 }
 
-// 生态里其它产品的独立页面（「进入项目管理应用 / 文档应用」）。运行时注入 > 构建期 env > 稳定入口，组件不感知环境。
-// 稳定入口是生产域，只给正式构建用：开发构建（调试页、视觉门、单测）没配置就返回空串，调用方不出链接、
-// 密钥保管应用框直接出退路，不会对线上发任何请求。要联调就显式配 VITE_ECO_<产品>_URL（测试站或本机）。
-export function ecoProductUrl(
-  product: 'robin' | 'deerlight' | 'beemail' | 'flicker' | 'keytail',
-  dev: boolean = import.meta.env.DEV,
-): string {
+// 生态里其它产品的独立页面（「进入项目管理应用 / 文档应用」）。运行时注入 > 部署参数 > 构建期 env，组件不感知环境。
+// 这个部署没有配某个产品的地址就返回空串：调用方不出链接、密钥保管应用框直接出退路，不会对线上发任何请求。
+// 要联调就显式配 VITE_ECO_<产品>_URL（测试站或本机）。
+export function ecoProductUrl(product: 'robin' | 'deerlight' | 'beemail' | 'flicker' | 'keytail'): string {
   const injected = runtime()?.ecoUrls?.[product]?.trim()
+  const fromProfile = profile.ecoUrls?.[product]?.trim()
   const explicit = (import.meta.env as Record<string, string | undefined>)[`VITE_ECO_${product.toUpperCase()}_URL`]?.trim()
-  return (injected || explicit || (dev ? '' : `https://${product}app.lumenlan.com`)).replace(/\/+$/, '')
+  return (injected || fromProfile || explicit || '').replace(/\/+$/, '')
 }
 // ?inbox=（仅 dev，「等你决定」并入调试页提示的样例用）：decisions=只有要你决定的、views=只有想请你看的页面、
 // mixed=两者都有、many=两者都有且页面很多。不带时与原来一致。开机即取值（同 wfmock）。
@@ -336,16 +342,21 @@ function useMockInbox(): string {
   return new URLSearchParams(location.search).get('inbox') ?? ''
 }
 
-// 「点选」识别用的模型文件（约 40 MB，第一次点「点选」才下载）放在自家 CDN；地址只走运行时配置，不硬编码域名，没配就没有这个按钮。
+// 「点选」识别用的模型文件（约 40 MB，第一次点「点选」才下载）放在自家 CDN；地址只走配置（运行时注入 > 部署参数 > 构建期 env），不硬编码域名，没配就没有这个按钮。
 function selectModelBase(): string {
-  return (runtime()?.selectModelBase || (import.meta.env.VITE_KITE_SELECT_MODEL_BASE as string | undefined) || '').trim().replace(/\/+$/, '')
+  return (runtime()?.selectModelBase || profile.selectModelBase || (import.meta.env.VITE_KITE_SELECT_MODEL_BASE as string | undefined) || '').trim().replace(/\/+$/, '')
+}
+
+// 站点与生态 MCP 的地址：运行时注入 > 部署参数 > 构建期 env > 空；空就不渲染对应入口。
+function settingUrl(injected: string | undefined, fromProfile: string | undefined, fromEnv: string | undefined): string {
+  return (injected || fromProfile || fromEnv || '').trim().replace(/\/+$/, '')
 }
 
 export const config = {
   selectModelBase: selectModelBase(),
-  siteUrl: (runtime()?.siteUrl || import.meta.env.VITE_KITE_SITE_URL || 'https://kite.lumenlan.com').replace(/\/+$/, ''),
-  ecosystemMcpUrl: (runtime()?.ecosystemMcpUrl || import.meta.env.VITE_KITE_ECOSYSTEM_MCP_URL || 'https://mcp.lumenlan.com/mcp').replace(/\/+$/, ''),
-  ecosystemMcpGuideUrl: (runtime()?.ecosystemMcpGuideUrl || import.meta.env.VITE_KITE_ECOSYSTEM_MCP_GUIDE_URL || 'https://www.lumenlan.com/mcp').replace(/\/+$/, ''),
+  siteUrl: settingUrl(runtime()?.siteUrl, profile.siteUrl, import.meta.env.VITE_KITE_SITE_URL as string | undefined),
+  ecosystemMcpUrl: settingUrl(runtime()?.ecosystemMcpUrl, profile.ecosystemMcpUrl, import.meta.env.VITE_KITE_ECOSYSTEM_MCP_URL as string | undefined),
+  ecosystemMcpGuideUrl: settingUrl(runtime()?.ecosystemMcpGuideUrl, profile.ecosystemMcpGuideUrl, import.meta.env.VITE_KITE_ECOSYSTEM_MCP_GUIDE_URL as string | undefined),
   wsURL: wsBase(),
   apiBase: apiBase(),
   zhaoyeDownloadUrl: zhaoyeDownloadUrl(),

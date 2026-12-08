@@ -40,7 +40,7 @@ function setTab(k: string) {
     history.replaceState(history.state, '', u)
   } catch { /* 地址写不进去也不影响切换 */ }
 }
-// 生态 MCP 入口：地址与说明页都来自配置层（运行时注入 > 构建期 env > 稳定入口），组件不写域名。
+// 生态 MCP 入口：地址与说明页都来自配置层（运行时注入 > 部署参数 > 构建期 env），组件不写域名；这个部署没配地址就整块不渲染。
 const ECO_LOCAL_COMMAND = 'lumenlan mcp'
 const ecoCopied = ref<'' | 'remote' | 'local'>('')
 const ecoSkillUrl = computed(() => `${config.ecosystemMcpGuideUrl}#skill`)
@@ -86,7 +86,7 @@ onMounted(() => { void load(); void releases?.probe() })
  <main class="agent-access">
   <div class="aa-tabs" data-testid="agent-access-tabs"><WbTabs :aria-label="t('agentAccess.title')" :items="tabItems" :model-value="tab" @update:model-value="setTab" /></div>
   <template v-if="tab === 'mcp'">
-  <section v-if="surfaceVisible(SURFACE.agentAccessEco)" class="eco" data-testid="eco-mcp">
+  <section v-if="surfaceVisible(SURFACE.agentAccessEco) && config.ecosystemMcpUrl" class="eco" data-testid="eco-mcp">
    <p class="eco-intro">{{ t('agentAccess.eco.intro') }}</p>
    <dl class="eco-rows">
     <div class="eco-row"><dt>{{ t('agentAccess.eco.remote') }}</dt><dd><code data-testid="eco-remote">{{ config.ecosystemMcpUrl }}</code><button type="button" data-testid="eco-copy-remote" @click="copyEco('remote')">{{ t(ecoCopied === 'remote' ? 'common.copied' : 'common.copy') }}</button></dd></div>
