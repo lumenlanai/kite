@@ -45,13 +45,24 @@ func TestInstallScriptSpeaksDeploymentLocale(t *testing.T) {
 				!strings.Contains(body, "https://"+tc.domain+"/cli/"+platform.asset) {
 				t.Fatalf("%s%s failed locale contract (HTTP %d)", platform.path, tc.query, resp.Code)
 			}
-			notices := []string{"Your membership expired", "needs a valid license", "has reached its computer limit"}
-			if tc.chinese {
-				notices = []string{"会员已到期", "还没有有效授权", "账号电脑名额已满"}
+		}
+	}
+	for _, tc := range []struct {
+		locale  string
+		notices []string
+	}{
+		{"en", []string{"Your membership expired", "needs a valid license", "has reached its computer limit"}},
+		{"zh", []string{"会员已到期", "还没有有效授权", "账号电脑名额已满"}},
+	} {
+		a.cfg.DefaultLocale = tc.locale
+		for _, windows := range []bool{false, true} {
+			var script bytes.Buffer
+			if err := a.Containers().WriteInstallScript(&script, ext.InstallParams{EnrollCode: strings.Repeat("A", 43)}, windows); err != nil {
+				t.Fatal(err)
 			}
-			for _, notice := range notices {
-				if !strings.Contains(body, notice) {
-					t.Errorf("%s%s does not render %q", platform.path, tc.query, notice)
+			for _, notice := range tc.notices {
+				if !strings.Contains(script.String(), notice) {
+					t.Errorf("enrollment script (Windows=%t, locale=%s) does not render %q", windows, tc.locale, notice)
 				}
 			}
 		}
