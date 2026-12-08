@@ -1,6 +1,7 @@
 package convproj
 
 import (
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -129,6 +130,51 @@ func TestDSHProjectionActionKeepsToolName(t *testing.T) {
 		if it.Tool == it.ID {
 			t.Fatalf("%s 的工具名不应是条目编号：%q", want.id, it.Tool)
 		}
+	}
+	path := filepath.Join(t.TempDir(), "notes.md")
+	old := "before\n"
+	change, patch, ok := DSHEditChange(path, &old, "after\n", 64<<10)
+	if !ok || !change.Diffable {
+		t.Fatal("fixture edit unavailable")
+	}
+	result := &wire.ConvActionResult{Preview: "masked output", Bytes: 13}
+	p.DSHActionOutcome("tool:1", result, []wire.ConvChange{change}, []string{patch})
+	p.DSHAction("tool:1", "", wire.ConvActionRead, "", wire.ConvActionDone, "", 1005)
+	if item := dshItems(p)["s1:tool:1"]; !reflect.DeepEqual(item.Result, result) || !reflect.DeepEqual(item.Changes, []wire.ConvChange{change}) {
+		t.Fatalf("terminal update dropped existing outcome: %+v", item)
+	}
+	prefix, suffix := strings.Repeat("a\n", 9999), strings.Repeat("z\n", 10000)
+	largeOld, largeNew := prefix+"old\n"+suffix, prefix+"new\n"+suffix
+	excessLines := strings.Repeat("a\n", 100001)
+	for _, tc := range []struct {
+		name, path, newText, op, hunk string
+		oldText                       *string
+		budget                        int64
+		ok, diffable                  bool
+		added, removed                int // -1 means the count is absent
+	}{
+		{"relative", "notes.md", "new\n", "", "", &old, 64 << 10, false, false, -1, -1},
+		{"equal", path, old, "", "", &old, 64 << 10, false, false, -1, -1},
+		{"create", path, "one\ntwo\n", wire.ConvChangeCreate, "@@ -0,0 +1,2 @@", nil, 64 << 10, true, true, 2, 0},
+		{"trailing newline", path, "after\n", wire.ConvChangeModify, "", &old, 64 << 10, true, true, 1, 1},
+		{"large input, small edit", path, largeNew, wire.ConvChangeModify, "@@ -9997,7 +9997,7 @@", &largeOld, 64 << 10, true, true, 1, 1},
+		{"large patch", path, strings.Repeat("x", 64<<10), wire.ConvChangeModify, "", &old, 256 << 10, true, false, 1, 1},
+		{"too many lines", path, excessLines, wire.ConvChangeModify, "", &old, 256 << 10, true, false, -1, -1},
+		{"short budget", path, "after\n", wire.ConvChangeModify, "", &old, 1, true, false, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			change, patch, ok := DSHEditChange(tc.path, tc.oldText, tc.newText, tc.budget)
+			count := func(n *int) int {
+				if n == nil {
+					return -1
+				}
+				return *n
+			}
+			if ok != tc.ok || change.Op != tc.op || change.Diffable != tc.diffable || (patch != "") != tc.diffable ||
+				!strings.Contains(patch, tc.hunk) || count(change.Added) != tc.added || count(change.Removed) != tc.removed {
+				t.Fatalf("change=%+v added=%d removed=%d ok=%t patch=%q", change, count(change.Added), count(change.Removed), ok, patch)
+			}
+		})
 	}
 }
 

@@ -16,6 +16,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,12 +28,154 @@ import (
 	"github.com/lumenlanai/kite/ext/daemonext"
 	"github.com/lumenlanai/kite/internal/acp"
 	"github.com/lumenlanai/kite/internal/convproj"
+	"github.com/lumenlanai/kite/internal/daemon/adapter"
 	"github.com/lumenlanai/kite/kit/secretguard"
 	"github.com/lumenlanai/kite/wire"
 )
 
 // K13：云鸢对话在用户确认后用上密钥保管应用里的密钥（全部智能体）。
 // 这一组用例走各出口的真实入口，覆盖 G1–G4 与 E1–E9 的核心侧断言。
+
+func TestACPToolOutputAndEditsAreMaskedEverywhere(t *testing.T) {
+	const id = "s-acp-masked-tools"
+	secrets := []string{"fixture-private-old-text-value-7182", "fixture-private-new-text-value-7293", "fixture-private-path-value-7304", "fixture-private-command-output-7415"}
+	g := installSecretTestGuard(t, id, secrets[0])
+	for i, value := range secrets[1:] {
+		_, err := g.Add(id, "acp-tool-"+string(rune('1'+i)), []byte(value))
+		parityMust(t, err)
+	}
+	noSecrets := func(label string, data []byte) {
+		t.Helper()
+		for i, secret := range secrets {
+			if bytes.Contains(data, []byte(secret)) {
+				t.Fatalf("%s leaked fixture marker %d", label, i)
+			}
+		}
+	}
+	sink := &frameSink{}
+	uploaded := make(chan []byte, 1)
+	opts := dshOptions{SessionID: id, Vendor: "antigravity", Agent: "agy", Workspace: t.TempDir(), LedgerDir: t.TempDir(), RecordsDir: t.TempDir(),
+		Emit: sink.emit, MachineID: "m1", RecordUpload: func(_ string, data []byte) error { uploaded <- data; return nil }}
+	s := newACPSession(opts)
+	s.mu.Lock()
+	err := s.openTurnLocked(&deliveryItem{id: "fixture-tool-prompt", repl: true})
+	s.mu.Unlock()
+	parityMust(t, err)
+	p := &ProcSupervisor{sessions: map[string]adapter.Session{id: s}}
+	tool := func(name, kind, status string, content ...map[string]any) {
+		t.Helper()
+		update := map[string]any{"sessionUpdate": "tool_call", "toolCallId": name, "kind": kind, "title": name, "status": status}
+		if len(content) == 0 {
+			update["sessionUpdate"] = "tool_call_update"
+		} else {
+			update["content"] = content
+		}
+		params, err := json.Marshal(map[string]any{"update": update})
+		parityMust(t, err)
+		s.handleNotification("session/update", params)
+	}
+	items := func(s *acpSession) map[string]wire.ConvItem {
+		out := make(map[string]wire.ConvItem)
+		snapshot := s.snapshotDSH(wire.ConvSnapshotRequest{})
+		data, err := json.Marshal(snapshot)
+		parityMust(t, err)
+		noSecrets("snapshot", data)
+		for _, item := range snapshot.Items {
+			if item.Kind == wire.ConvKindAction {
+				out[item.Tool] = item
+			}
+		}
+		return out
+	}
+	diff := map[string]any{"type": "diff", "path": filepath.Join(opts.Workspace, secrets[2], "notes.md"),
+		"oldText": "one\ntwo\nold " + secrets[0] + "\nfour\nfive\n", "newText": "one\ntwo\nnew " + secrets[1] + "\nfour\nfive\nextra\n"}
+	output := map[string]any{"type": "content", "content": map[string]string{"type": "text", "text": "output " + secrets[3]}}
+	tool("edit", "edit", "pending", diff)
+	tool("exec", "execute", "pending", output)
+	for name, item := range items(s) {
+		if item.Result != nil || len(item.Changes) != 0 {
+			t.Fatalf("%s published its outcome before completion", name)
+		}
+	}
+	noSecrets("pending diff", []byte(s.toolOutcomes["edit"].patches[0]))
+	noSecrets("pending preview", []byte(s.toolOutcomes["exec"].preview))
+	tool("edit", "edit", "completed")
+	tool("exec", "execute", "completed", output)
+	tool("failed", "edit", "failed", diff, output)
+	tool("bulk", "edit", "completed", slices.Repeat([]map[string]any{diff}, 17)...)
+	tool("secret-only", "edit", "completed", map[string]any{"type": "diff", "path": diff["path"], "oldText": secrets[0], "newText": secrets[1]})
+	s.patchBytes = 8<<20 - 1
+	tool("budget", "edit", "completed", diff)
+	got := items(s)
+	for name, diffable := range map[string]bool{"edit": true, "budget": false} {
+		changes := got[name].Changes
+		if len(changes) != 1 || changes[0].Diffable != diffable || changes[0].Added == nil || *changes[0].Added != 2 ||
+			changes[0].Removed == nil || *changes[0].Removed != 1 {
+			t.Fatalf("%s changes = %+v", name, changes)
+		}
+	}
+	if len(got["bulk"].Changes) != 16 {
+		t.Fatal("more than 16 edits in one tool outcome")
+	}
+	if changes := got["secret-only"].Changes; len(changes) != 1 || changes[0].Op != wire.ConvChangeModify || changes[0].Diffable ||
+		changes[0].Added != nil || changes[0].Removed != nil {
+		t.Fatalf("secret-only change: %+v", changes)
+	}
+	if failed := got["failed"]; len(failed.Changes) != 0 || failed.Result == nil || !failed.Result.IsError {
+		t.Fatalf("failed tool outcome = %+v", failed)
+	}
+	if result := got["exec"].Result; result == nil || !strings.Contains(result.Preview, secretguard.Mask) {
+		t.Fatal("missing masked command preview")
+	}
+	edit := func(actionID, req string) string {
+		t.Helper()
+		p.EditConv(wire.ConvEditRequest{SessionID: id, ActionID: actionID, RequestID: req})
+		frames := parityFrames(sink, id, wire.TypeConvEdit)
+		var reply wire.ConvEdit
+		if len(frames) == 0 || frames[len(frames)-1].Decode(&reply) != nil || reply.RequestID != req ||
+			!reply.OK || !strings.Contains(reply.Patch, secretguard.Mask) {
+			t.Fatal("missing masked edit reply")
+		}
+		return reply.Patch
+	}
+	before := edit(got["edit"].ID, "live")
+	parityMust(t, s.Close())
+	for _, path := range []string{s.rec.path, filepath.Join(opts.LedgerDir, dshStateFile+".json")} {
+		data, err := os.ReadFile(path)
+		parityMust(t, err)
+		noSecrets(filepath.Base(path), data)
+	}
+	select {
+	case payload := <-uploaded:
+		z, err := gzip.NewReader(bytes.NewReader(payload))
+		parityMust(t, err)
+		data, err := io.ReadAll(z)
+		parityMust(t, err)
+		parityMust(t, z.Close())
+		noSecrets("record upload", data)
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing closed conversation upload")
+	}
+	restored := newACPSession(opts)
+	restored.mu.Lock()
+	restored.restoreHistoryLocked()
+	restored.mu.Unlock()
+	p.sessions[id] = restored
+	again := items(restored)
+	for name, item := range got {
+		if restored := again[name]; restored.ID != item.ID || !reflect.DeepEqual(restored.Changes, item.Changes) || !reflect.DeepEqual(restored.Result, item.Result) {
+			t.Fatalf("%s outcome changed during replay", name)
+		}
+	}
+	if after := edit(got["edit"].ID, "replay"); after != before {
+		t.Fatal("replayed patch differs")
+	}
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	for _, frame := range sink.frames {
+		noSecrets(string(frame.Type), frame.Payload)
+	}
+}
 
 func secretTestValue(t *testing.T) string {
 	t.Helper()

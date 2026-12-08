@@ -209,7 +209,10 @@ type acpSession struct {
 	thoughtPump *secretOutputPump
 	// toolPumps：每个工具调用编号一个流式过滤泵（E7）。工具输出可能分多块上报，
 	// 逐块遮会在块边界漏掉值；按工具调用编号攒成一条流再遮。
-	toolPumps map[string]*acpToolPump
+	toolPumps        map[string]*acpToolPump
+	toolOutcomes     map[string]*acpToolOutcome
+	toolOutcomeOrder []string
+	patchBytes       int64
 
 	proj *convproj.Projection
 
@@ -431,6 +434,7 @@ func (s *acpSession) ForceKill() error {
 			}
 		}
 		s.fifo, s.inflight, s.turn = nil, nil, nil
+		s.clearToolOutcomesLocked()
 	}
 	s.mu.Unlock()
 	// Upgrade has no terminal session or ask-withdrawal event.
@@ -771,6 +775,7 @@ func (s *acpSession) closeLocked(via, code, message string, cause error) {
 
 	s.state = dshClosed
 	s.closeCode = code
+	s.clearToolOutcomesLocked()
 	if s.cancelKill != nil {
 		s.cancelKill.Stop()
 	}

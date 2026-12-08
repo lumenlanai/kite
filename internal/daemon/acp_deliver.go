@@ -343,6 +343,7 @@ func (s *acpSession) closeTurnLocked(state, endReason string) {
 	key := s.turn.key
 	s.proj.DSHTurnClose(key, state, endReason, s.clock.Now().UnixMilli())
 	s.backlogChangedLocked()
+	s.clearToolOutcomesLocked()
 	s.recordHistoryLocked(dshHistoryFact{Kind: dshHistoryTurnClose, TurnID: key, EndReason: endReason, TurnState: state})
 	code := "completed"
 	if endReason != "" {

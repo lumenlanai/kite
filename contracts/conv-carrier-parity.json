@@ -3,8 +3,17 @@
   "version": 1,
   "carriers": ["claude-code","codex","opencode","acp"],
   "samples": {
-    "codex": {"file": ""},
-    "acp": {"file": "", "agent": "antigravity"}
+    "codex": {
+      "file": "internal/daemon/testdata/conv_parity/codex-0.170.0-parity.jsonl",
+      "supplements": [
+        {
+          "file": "internal/convproj/testdata/codex/apply-patch.jsonl",
+          "rows": ["action.path", "action.changes", "action.diffable", "edit.fetch"],
+          "reason": "这一版 Codex 做这四个动作时没用改文件工具，改文件的几项取仓库已有的真实录制"
+        }
+      ]
+    },
+    "acp": {"file": "internal/daemon/testdata/conv_parity/antigravity-1.5.26-parity.jsonl", "agent": "antigravity"}
   },
   "workspacePlaceholder": "/w/parity",
   "actions": [
@@ -135,7 +144,7 @@
       "id":"todo","title":"计划与待办面板","level":"frame","check":{"frame":"todo.update"},
       "cells": {
         "claude-code": {"state":"required"},
-        "codex": {"state":"required"},
+        "codex": {"state":"optional","reason":"Codex 只在调用计划工具时更新待办面板；计划只写在回复里时没有"},
         "opencode": {"state":"optional","reason":"未核对"},
         "acp": {"state":"required"}
       }
