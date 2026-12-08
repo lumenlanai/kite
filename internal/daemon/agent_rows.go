@@ -334,7 +334,7 @@ var antigravityNativeID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{
 
 // agentRows uses the canonical vendor names in wire.SupportedVendors.
 var agentRows = map[string]agentRow{
-	// 真机门：default、auto 两档在 Linux 上从对话里取到值，default 档上行无明文。
+	// 真机门：default、auto、bypassPermissions 在 Linux 上均取到值，上行无明文。
 	"antigravity": withSecretDelivery(newACPAgentRow(acpProfile{
 		argv: []string{"acp"}, minVersion: "1.5.16", resume: acpResumeSession | acpLoadSession,
 		keyEnv: "GEMINI_API_KEY",
@@ -344,7 +344,7 @@ var agentRows = map[string]agentRow{
 			}
 			return filepath.Join(home, ".gemini", "antigravity-cli", "brain", nativeID)
 		},
-		factory: []wire.PermissionMode{"auto"},
+		factory: []wire.PermissionMode{"auto", "bypassPermissions"},
 		permissions: map[wire.PermissionMode]acpPermissionForm{
 			wire.PermissionModeAttended: {setMode: "default"},
 			"accept-edits":              {setMode: "accept-edits", reach: permissionEdits},
@@ -354,17 +354,18 @@ var agentRows = map[string]agentRow{
 		},
 	}, "https://antigravity.google/docs/ide/extensions/acp/",
 		verifyNote{capability: "report", form: "acp-session-mcp", source: "TestRealCLI_DSH_MCP/antigravity (1.5.23)", level: verifyReal}),
-		secretCheckRecord{os: "linux", permissionModes: []string{"default", "auto"}, evidence: "TestRealCLISecretDeliveryAgents/antigravity", level: verifyReal}),
-	// 真机门：default 档在 Linux 上从对话里取到值，上行无明文（Grok 1.0.104）。
+		secretCheckRecord{os: "linux", permissionModes: []string{"default", "auto", "bypassPermissions"}, evidence: "TestRealCLISecretDeliveryAgents/antigravity", level: verifyReal}),
+	// 真机门：Grok 1.0.104 的 default 和 auto 在 Linux 上均取到值，上行无明文。
 	"grok": withSecretDelivery(newACPAgentRow(acpProfile{
 		argv: []string{"agent", "stdio"}, resume: acpResumeSession | acpLoadSession, keyEnv: "XAI_API_KEY",
+		factory: []wire.PermissionMode{"auto"},
 		permissions: map[wire.PermissionMode]acpPermissionForm{
 			wire.PermissionModeAttended: {},
 			"auto":                      {sessionMeta: map[string]any{"autoMode": true}, reach: permissionGuarded},
 			"yolo":                      {sessionMeta: map[string]any{"yoloMode": true}, reach: permissionAll},
 		},
 	}, "https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/15-agent-mode.md", acpReportViaHermes),
-		secretCheckRecord{os: "linux", permissionModes: []string{"default"}, evidence: "TestRealCLISecretDeliveryAgents/grok", level: verifyReal}),
+		secretCheckRecord{os: "linux", permissionModes: []string{"default", "auto"}, evidence: "TestRealCLISecretDeliveryAgents/grok", level: verifyReal}),
 	"kiro": newACPAgentRow(acpProfile{
 		argv: []string{"acp"}, minVersion: "1.25.0", resume: acpLoadSession, keyEnv: "KIRO_API_KEY",
 		permissions: map[wire.PermissionMode]acpPermissionForm{
