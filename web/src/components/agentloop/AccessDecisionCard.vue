@@ -664,6 +664,7 @@ onBeforeUnmount(() => {
 .am-cmd { gap: 4px; }
 .am-pre { margin: 0 0 4px; font-family: var(--mono); font-size: 12px; line-height: 1.55; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: hidden; }
 .am-foot .ac-btn { min-width: 10em; text-align: center; }
+.am-foot .ac-yes { box-sizing: border-box; width: 12em; }
 .am-off { visibility: hidden; }
 @media (prefers-reduced-motion: reduce) {
   .ac-fold-enter-active, .ac-fold-leave-active, .ac-caret, .ac-btn { transition: none; }

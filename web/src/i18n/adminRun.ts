@@ -89,7 +89,7 @@ export const adminRunEn: Record<keyof typeof adminRunZh, string> = {
   'adminRun.err.machine_offline': 'This computer is offline',
   'adminRun.err.admin_run_unsupported': 'Kite on this computer needs an update first',
   'adminRun.err.platform_unsupported': "This computer's system doesn't support running as administrator remotely",
-  'adminRun.err.extra_auth': "This computer confirms administrator actions with a fingerprint, security key or code, so a password can't be entered remotely",
+  'adminRun.err.extra_auth': "This computer confirms administrator operations with a fingerprint, security key or code, so a password can't be entered remotely",
   'adminRun.err.sudo_missing': 'No usable administrator command was found on this computer',
   'adminRun.err.shell_disabled': 'Terminal access is turned off on this computer',
   'adminRun.err.admin_run_busy': 'This computer already has an administrator operation in progress',
