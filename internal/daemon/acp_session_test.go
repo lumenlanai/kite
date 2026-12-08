@@ -109,13 +109,9 @@ func TestACPUnrecognizedUpdatesAreCounted(t *testing.T) {
 	for _, shape := range shapes {
 		restored[shape.RecordType] = shape.Count
 	}
-	if len(shapes) != len(want) || restored[want[0]] != 2 {
+	missing := slices.ContainsFunc(want[1:], func(key string) bool { return restored[key] != 1 })
+	if len(shapes) != len(want) || restored[want[0]] != 2 || missing {
 		t.Fatalf("restored reports = %+v", shapes)
-	}
-	for _, key := range want[1:] {
-		if restored[key] != 1 {
-			t.Fatalf("restored count for %q = %d", key, restored[key])
-		}
 	}
 	update(s, "brand_new_kind", "")
 	endTurn(s)
