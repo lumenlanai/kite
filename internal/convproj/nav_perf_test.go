@@ -174,7 +174,7 @@ func perfStreamTicks(t testing.TB, p *Projection, items []wire.ConvItem) []perfT
 
 func TestGenPerfFixture(t *testing.T) {
 	tail, _ := strconv.Atoi(os.Getenv("KITE_PERF_REPLAY_LINES"))
-	p, items, ticks := perfProjection(t, true, tail)
+	p, items, ticks := perfProjection(t, tail == 0, tail)
 	if p == nil {
 		return
 	}
