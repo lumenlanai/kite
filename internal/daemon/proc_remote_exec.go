@@ -88,7 +88,7 @@ func (l *RelayLink) handleRemoteAgent(req wire.RemoteAgentRequest, received ...t
 // runRemoteExec 在目标机执行一次 shell 命令并构造回传响应。
 //
 // 前置**物理闸**（防御纵深，红线：relay 能 RCE 你全部开发机 → daemon 侧必须再拦一道）：本机
-// KITE_DAEMON_ALLOW_SHELL 未开 → 直接回 `shell_disabled`——**即便 relay 四粒度授权已放行也拦得住**
+// KITE_DAEMON_ALLOW_SHELL=0 或容器模式 → 直接回 `shell_disabled`，包括 relay 已授权的命令
 // （叠在 relay 授权之上，二者都要过）。工作区 = 目标机 workspace（cmd.Dir）。
 func (l *RelayLink) runRemoteExec(req wire.RemoteExecRequest) wire.RemoteExecResponse {
 	resp := wire.RemoteExecResponse{
@@ -106,7 +106,7 @@ func (l *RelayLink) runRemoteExec(req wire.RemoteExecRequest) wire.RemoteExecRes
 	defer l.endRemoteWork(workID)
 
 	if l.cfg.ContainerMode || !l.cfg.AllowShell {
-		l.log.Warn("跨机 remote_exec 被本机物理闸拦截：本机未开放 shell（KITE_DAEMON_ALLOW_SHELL 默认 off）",
+		l.log.Warn("跨机 remote_exec 被拒：这台电脑在本机关掉了终端",
 			zap.String("origin", req.OriginMachineID), zap.String("reqId", req.ReqID))
 		resp.Status = wire.RemoteStatusError
 		resp.Error = "shell_disabled"

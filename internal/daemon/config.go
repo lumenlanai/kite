@@ -92,15 +92,8 @@ type Config struct {
 	BuildCacheMaxAge        time.Duration
 	BuildCacheCheckInterval time.Duration
 
-	// AllowShell —— 本机是否开放「远端原生 shell 终端」能力。
-	//
-	// shell = 该机 daemon 运行用户的任意 RCE，比 agent 更危险（agent 至少受其自身审批约束，raw shell
-	// 无任何约束）。故**默认 off**：未显式 KITE_DAEMON_ALLOW_SHELL=1/true 的机器，收到 kind=shell 的
-	// session.start 一律**拒起 + emit session.error**「该机未开放 shell 终端」（红线 G1 诚实拒绝、绝不静默
-	// 起一个无声的 RCE 通道）。机器 owner 在该机配置里显式开启，才把这台机交给能登录 web 的人。
-	//
-	// 注意分层：本字段是「这台机愿不愿意开 shell」（daemon 侧物理闸）；relay 侧另有 owner-only + scope
-	// 另有用户授权、范围与审计约束。两个条件都要满足。本机开关由 KITE_DAEMON_ALLOW_SHELL 注入。
+	// AllowShell 默认开；KITE_DAEMON_ALLOW_SHELL=0 为本机硬关闭，容器模式强制关闭。
+	// Relay 仍检查机主归属、工作区范围和各入口所需的用户授权，并记录审计。
 	AllowShell bool
 
 	// TermBinary —— 本机 PTY 字节是否走二进制子流。
@@ -346,7 +339,7 @@ func loadConfig(includeToken bool) (*Config, error) {
 		ContainerMode:                  envBool("KITE_DAEMON_CONTAINER", false),
 		Workspace:                      env("KITE_DAEMON_WORKSPACE", ""),
 		WorktreeRoot:                   worktreeRoot,
-		PermissionModeAgents:           splitCSV(env("KITE_DAEMON_PERMISSION_MODE_AGENTS", defaultPermissionModeAgents)),
+		PermissionModeAgents:           splitCSV(env("KITE_DAEMON_PERMISSION_MODE_AGENTS", strings.Join(permissionModeAgentsFromRows(), ","))),
 		PermissionModeAgentsConfigured: true,
 		ClaudeBin:                      env("KITE_DAEMON_CLAUDE_BIN", legacyClaudeBin),
 		Model:                          env("KITE_DAEMON_MODEL", ""),
@@ -363,8 +356,7 @@ func loadConfig(includeToken bool) (*Config, error) {
 		Archive:       envBool("KITE_DAEMON_ARCHIVE", true), // 默认开：会话结束捕获 claude jsonl 归档
 		// 真 TUI 菜单旁路探测默认 off：灰度 claude 时置 1，识别结构化菜单上报 term.menu chips。
 		MenuDetect: envBool("KITE_DAEMON_MENU_DETECT", true),
-		// shell 终端默认 off、按机 opt-in（RCE 防线第一道，daemon 侧物理闸）。
-		AllowShell: envBool("KITE_DAEMON_ALLOW_SHELL", false),
+		AllowShell: envBool("KITE_DAEMON_ALLOW_SHELL", true),
 		// kite MCP server 注入默认 on：起真 TUI 时给 agent 跨机委派 + 评审工具面（临时配置、不污染全局）。
 		MCPInject: envBool("KITE_DAEMON_MCP_INJECT", true),
 		// 会话阻塞信号探测默认 on：claude 卡在原生提示时点亮「等待中」灯（翻转才发帧）。
@@ -498,7 +490,7 @@ func splitArgs(s string) []string {
 // daemon 起 shell 会话即用它进 PTY（Windows 经 ConPTY）。
 //
 // 不注入凭据、不覆盖 HOME（同 agent TUI，ptyEnv 兜底）——shell 继承宿主环境是 RCE 本义，安全态靠
-// 上层「默认 off + owner-only + scope + 审计」四道闸（见 config.AllowShell 注）。
+// 本机硬关闭、机主归属、用户授权与审计（见 Config.AllowShell）。
 func loginShellBin() string {
 	return loginShellBinFor(runtime.GOOS, os.Getenv, passwdLoginShell)
 }

@@ -36,6 +36,14 @@ func (a *App) startShellGate(actor, srcIP, ua string, cmd wire.SessionStart) (Ma
 		a.denyCrossTenant(actor, machine, "", "shell.open")
 		return MachineScope{}, nil, "not_found", ""
 	}
+	owner, err := a.ownsMachineStrictChecked(actor, machine)
+	if err != nil {
+		return MachineScope{}, nil, "machine_scope_unavailable", agenttext.T(agenttext.ZH, "relay.shell.scope_unavailable", nil)
+	}
+	if !owner || isDevEscapeActor(actor) {
+		a.audit.Log(AuditEntry{Kind: AuditShellOpen, MachineID: machine, Actor: actor, Result: "denied", Detail: "shell_owner_only"})
+		return MachineScope{}, nil, "shell_owner_only", agenttext.T(agenttext.ZH, "relay.shell.owner_only", nil)
+	}
 	if code, message := a.sessionStartDenial(actor, machine); code != "" {
 		return MachineScope{}, nil, code, message
 	}
@@ -48,6 +56,9 @@ func (a *App) startShellGate(actor, srcIP, ua string, cmd wire.SessionStart) (Ma
 		a.log.Warn(agenttext.T(agenttext.ZH, "relay.shell.offline_log", nil), zap.String("machine", machine))
 		return MachineScope{}, nil, "machine_offline", agenttext.T(agenttext.ZH, "relay.shell.machine_offline", nil)
 	}
+	if m, ok := a.registry.Get(machine); ok && m.ShellEnabled != nil && !*m.ShellEnabled {
+		return MachineScope{}, nil, "shell_disabled", agenttext.T(agenttext.ZH, "relay.shell.disabled", nil)
+	}
 	if cmd.ShellProfile != "" && !a.hub.DaemonSupportsShellProfiles(machine) {
 		return MachineScope{}, nil, "shell_profile_upgrade_required", agenttext.T(agenttext.ZH, "relay.shell.profile_upgrade", nil)
 	}
@@ -59,12 +70,6 @@ func (a *App) startShellGate(actor, srcIP, ua string, cmd wire.SessionStart) (Ma
 	policy, valid := workspacePolicyFromScope(scope)
 	if !valid || !a.daemonCanEnforceWorkspacePolicy(machine, policy) {
 		return MachineScope{}, nil, "workspace_jail_required", agenttext.T(agenttext.ZH, "relay.shell.workspace_upgrade", nil)
-	}
-	if !scope.AllowsAgent(wire.SessionKindShell) {
-		a.audit.Log(AuditEntry{Kind: AuditShellOpen, MachineID: machine, Actor: actor,
-			Detail: "denied: scope (shell not granted)"})
-		return MachineScope{}, nil, "shell_not_granted",
-			agenttext.T(agenttext.ZH, "relay.shell.not_granted", nil)
 	}
 	if !scope.AllowsWorkspace(cmd.Workspace) {
 		return MachineScope{}, nil, "workspace_not_granted", agenttext.T(agenttext.ZH, "relay.shell.workspace_not_granted", nil) + cmd.Workspace
@@ -116,6 +121,9 @@ func (a *App) openDeviceShell(ctx context.Context, caller agentCredential, raw j
 		return nil, hintedError{code: code, hint: strings.TrimRight(a.cfg.WebAppBaseURL, "/") + "/devices"}
 	}
 	if code != "" {
+		if hint := shellDenialMessage(code, agenttext.ZH); hint != "" {
+			return nil, hintedError{code: code, hint: hint}
+		}
 		return nil, errors.New(code)
 	}
 	cmd.PermissionMode = permissionModeFromScope(scope, cmd.Agent, false)
@@ -164,5 +172,18 @@ func (a *App) openDeviceShell(ctx context.Context, caller agentCredential, raw j
 		}, nil
 	case <-ctx.Done():
 		return nil, errors.New("dispatch_unconfirmed")
+	}
+}
+
+func shellDenialMessage(code string, locale agenttext.Locale) string {
+	switch code {
+	case "shell_owner_only":
+		return agenttext.T(locale, "relay.shell.owner_only", nil)
+	case "shell_disabled":
+		return agenttext.T(locale, "relay.shell.disabled", nil)
+	case "agent_shell_not_allowed":
+		return agenttext.T(locale, "relay.shell.agent_not_allowed", nil)
+	default:
+		return ""
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -68,6 +69,8 @@ func (realDSHClock) AfterFunc(d time.Duration, f func()) dshTimer {
 type dshHooks struct {
 	// afterSend：Peer.Write（Send）返回之后、written 落盘之前。
 	afterSend func(id string)
+	// beforePromptRead runs before attachment contents are read, outside the session lock.
+	beforePromptRead func(id string)
 }
 
 type dshOptions struct {
@@ -109,19 +112,21 @@ type dshOptions struct {
 }
 
 type acpSession struct {
-	vendor              string
-	profile             *acpProfile
-	authKeyPresent      bool
-	permissionUnapplied bool
-	selectedModel       string
-	selectedEffort      string
-	selectionLive       bool
-	lastEchoModel       string
-	lastEchoEffort      string
-	restoreReplaying    atomic.Bool
-	restoreChunkKind    string
-	restoreChunkText    string
-	restoreChunkID      int
+	vendor                 string
+	profile                *acpProfile
+	authKeyPresent         bool
+	permissionUnapplied    bool
+	permissionMetaRejected bool
+	permissionCLIVersion   string
+	selectedModel          string
+	selectedEffort         string
+	selectionLive          bool
+	lastEchoModel          string
+	lastEchoEffort         string
+	restoreReplaying       atomic.Bool
+	restoreChunkKind       string
+	restoreChunkText       string
+	restoreChunkID         int
 
 	turnArbiter        *turnArbiter
 	waitSnapshotSendMu sync.Mutex
@@ -168,6 +173,8 @@ type acpSession struct {
 	state             dshState
 	upgradeStopped    bool // old instance is quiesced; its durable resume snapshot is frozen
 	agentID           string
+	nativeIDs         []string
+	lastPlanSig       string
 	led               deliveryLedger
 	fifo              []*deliveryItem
 	inflight          *deliveryItem // 正在写或等响应的那一条
@@ -226,6 +233,7 @@ type dshTurn struct {
 	key          string
 	item         *deliveryItem
 	userID       string
+	user         dshHistoryFact
 	message      []rune
 	messageSpace bool
 	errorCode    string
@@ -470,7 +478,10 @@ func (s *acpSession) handshake(parent context.Context, resumeID string) error {
 	}
 	var initialized struct {
 		ProtocolVersion int `json:"protocolVersion"`
-		AuthMethods     []struct {
+		AgentInfo       struct {
+			Version string `json:"version"`
+		} `json:"agentInfo"`
+		AuthMethods []struct {
 			ID string `json:"id"`
 		} `json:"authMethods"`
 		AgentCapabilities struct {
@@ -493,6 +504,7 @@ func (s *acpSession) handshake(parent context.Context, resumeID string) error {
 	if initialized.ProtocolVersion != 1 {
 		return fail("handshake_failed", fmt.Errorf("unsupported ACP protocol %d", initialized.ProtocolVersion))
 	}
+	s.permissionCLIVersion = permissionCLIVersion(initialized.AgentInfo.Version)
 	if s.authKeyPresent && s.profile.authMethod != "" {
 		for _, method := range initialized.AuthMethods {
 			if method.ID != s.profile.authMethod {
@@ -522,6 +534,24 @@ func (s *acpSession) handshake(parent context.Context, resumeID string) error {
 		}
 	}
 	var created dshConfigResult
+	form := s.profile.permissions[s.identity.PermissionMode]
+	create := func(method string, params map[string]any) error {
+		if len(form.sessionMeta) == 0 {
+			return s.peer.Call(ctx, method, params, &created)
+		}
+		params["_meta"] = form.sessionMeta
+		err := s.peer.Call(ctx, method, params, &created)
+		var refused *acp.Error
+		if !errors.As(err, &refused) || ctx.Err() != nil {
+			return err
+		}
+		delete(params, "_meta")
+		created = dshConfigResult{}
+		if err = s.peer.Call(ctx, method, params, &created); err == nil {
+			s.permissionMetaRejected = true
+		}
+		return err
+	}
 	if resumeID != "" {
 		if resumeMethod == "" {
 			return fail("not_resumable", errors.New("ACP peer did not advertise an allowed resume method"))
@@ -530,7 +560,7 @@ func (s *acpSession) handshake(parent context.Context, resumeID string) error {
 			s.restoreReplaying.Store(true)
 			s.proj.Replaying(true)
 		}
-		err := s.peer.Call(ctx, resumeMethod, map[string]any{"sessionId": resumeID, "cwd": s.workspace, "mcpServers": servers}, &created)
+		err := create(resumeMethod, map[string]any{"sessionId": resumeID, "cwd": s.workspace, "mcpServers": servers})
 		if resumeMethod == "session/load" {
 			s.flushOutputPumps()
 			s.proj.Replaying(false)
@@ -543,20 +573,17 @@ func (s *acpSession) handshake(parent context.Context, resumeID string) error {
 			created.SessionID = resumeID
 		}
 	} else {
-		if err := s.peer.Call(ctx, "session/new", map[string]any{"cwd": s.workspace, "mcpServers": servers}, &created); err != nil {
+		if err := create("session/new", map[string]any{"cwd": s.workspace, "mcpServers": servers}); err != nil {
 			return fail(s.handshakeCode(err), fmt.Errorf("session/new: %w", err))
 		}
 		if created.SessionID == "" {
 			return fail("handshake_failed", errors.New("session/new returned an empty sessionId"))
 		}
 	}
-	if s.profile.startManaged == nil && s.identity.PermissionMode != "" && s.identity.PermissionMode != "default" {
-		if mode := s.profile.modes[s.identity.PermissionMode]; mode != "" {
-			err := s.peer.Call(ctx, "session/set_mode", map[string]string{"sessionId": created.SessionID, "modeId": mode}, nil)
-			s.permissionUnapplied = err != nil
-		} else if _, implementedByArgs := s.profile.modeArgs[s.identity.PermissionMode]; !implementedByArgs {
-			s.permissionUnapplied = true
-		}
+	options, permissionErr := s.profile.applyPermission(ctx, s.peer, created.SessionID, form)
+	s.permissionUnapplied = permissionErr != nil
+	if len(options) != 0 {
+		created.ConfigOptions = options
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -564,6 +591,7 @@ func (s *acpSession) handshake(parent context.Context, resumeID string) error {
 		return errDSHClosed
 	}
 	s.agentID = created.SessionID
+	s.rememberNativeIDLocked(s.agentID)
 	s.resumed = resumeID != ""
 	s.resumeMethod = resumeMethod
 	s.setConfigEchoLocked(created.ConfigOptions)
@@ -629,6 +657,20 @@ func (s *acpSession) SetConfig(id, value string) error {
 	}
 }
 
+func (s *acpSession) rememberNativeIDLocked(id string) {
+	if id == "" {
+		return
+	}
+	if i := slices.Index(s.nativeIDs, id); i >= 0 {
+		s.nativeIDs = slices.Delete(s.nativeIDs, i, i+1)
+	}
+	s.nativeIDs = append(s.nativeIDs, id)
+	const maxNativeIDs = 16
+	if len(s.nativeIDs) > maxNativeIDs {
+		s.nativeIDs = slices.Delete(s.nativeIDs, 0, len(s.nativeIDs)-maxNativeIDs)
+	}
+}
+
 // Clear 是 /clear：开新的 ACP 会话（session/new），旧记录保留。
 func (s *acpSession) Clear() error {
 	s.configMu.Lock()
@@ -667,6 +709,7 @@ func (s *acpSession) Clear() error {
 		return errDSHClosed
 	}
 	s.agentID = created.SessionID
+	s.rememberNativeIDLocked(s.agentID)
 	s.configOptions, s.config = nil, map[string]string{}
 	s.setConfigEchoLocked(created.ConfigOptions)
 	s.rec.add(s.clock.Now(), "session", map[string]any{"runId": s.runID, "nativeId": s.agentID, "cleared": true})

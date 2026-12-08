@@ -430,6 +430,7 @@ func NewRelayLinkWithProbe(ctx context.Context, cfg *Config, log *zap.Logger, pr
 			zap.String("path", a.Path), zap.String("version", a.Version))
 	}
 	l.sup = NewProcSupervisor(ctx, cfg, l.emit, l.fetchBlob, log)
+	l.sup.permissionStartFailures = permissionStartFailures{cache: l.modelsCache, changed: l.emitModelsReading}
 	l.sup.onACPModelsObserved = l.observeACPSessionModels
 	l.sup.loadSessionApps = l.sessionApps
 	l.sup.interjectFallback = func(cmd wire.TermDeliver) { l.termDeliveries.fallbackInterjection(l, cmd) }
@@ -2106,7 +2107,11 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 				return
 			}
 			go func() {
-				if rf, err := wire.NewFrame(wire.TypeFileStatResponse, handleFileStat(cmd)); err == nil {
+				var agentRoots []string
+				if l.sup != nil && cmd.SessionID != "" && (cmd.WorkspacePolicy == nil || len(cmd.WorkspacePolicy.AllowedRoots) == 0) {
+					agentRoots = l.sup.agentFilesRoots(cmd.SessionID, cmd.Root)
+				}
+				if rf, err := wire.NewFrame(wire.TypeFileStatResponse, handleFileStat(cmd, agentRoots...)); err == nil {
 					l.emit(rf)
 				}
 			}()
@@ -3468,7 +3473,7 @@ func (l *RelayLink) caps() []string {
 	caps := []string{
 		wire.CapEnrollCodeFile, wire.CapUnappliedDetailsV1, wire.CapAgentACPV1, wire.CapACPModelV1,
 		wire.CapDaemonRestartPlan, wire.CapAgentQuota, wire.CapAgentAccount, wire.CapAgentSayHi,
-		wire.CapFileReadExtract, wire.CapCachePutTagging, wire.CapSmallAttachmentV1, wire.CapWorkspaceJailV1, wire.CapShellProfilesV1, wire.CapWorkspaceCloneV1,
+		wire.CapFileReadExtract, wire.CapCachePutTagging, wire.CapSmallAttachmentV1, wire.CapWorkspaceJailV1, wire.CapShellProfilesV1, wire.CapShellDefaultOn, wire.CapWorkspaceCloneV1,
 		wire.CapActionWorkdirV1, wire.CapMemberEventsV1, wire.CapTTYEffortV1, wire.CapRemoteShellV2, wire.CapTermSubmitV1, wire.CapTermDeliverV2, wire.CapInitialDelivery, wire.CapTermDeliverGuardV1, wire.CapTermDeliverJoinV1, wire.CapTermDeliverNativeQueueV1, wire.CapTermQueueWithdrawV1, wire.CapTermDeliverCommandV1, wire.CapTermDeliverShellV1, wire.CapCodexAppServerV1,
 		wire.CapTermInputReceiptV1, wire.CapTermMenuResultV1, wire.CapOpencodeEffortV1, wire.CapConvAnswerV1, wire.CapConvAnswerForwardV1, wire.CapSessionReadyV1,
 		wire.CapSessionShellsV1, wire.CapConvDeltaV1, wire.CapConvRecordV1, wire.CapSessionResumeCheckV1, wire.CapConvSubtaskV1, wire.CapConvSubtaskProcessV1, wire.CapConvTurnReplayV1, wire.CapMCPServicesV1, wire.CapConversationToolsV1,
@@ -3830,10 +3835,8 @@ func (l *RelayLink) runAgentRunOptionsProbe(request wire.AgentRunOptionsRequest,
 	defer cancel()
 	// 取数优先级：有「列模型」子命令的家先走它（几百毫秒、输出就是取值），
 	// 没有的才起 PTY 问那一屏（十几秒，还要按家维护展示名→取值的映射）。
-	var models []string
-	var status, code string
-	models, status, code = l.readAgentModels(ctx, agent, bin)
-	response.Models, response.Status, response.Code = models, status, code
+	models, status, code, modelEfforts := l.readAgentModels(ctx, agent, bin)
+	response.Models, response.Status, response.Code, response.ModelEfforts = models, status, code, modelEfforts
 	// OpenCode 2.x：深度按模型给，随同一次刷新一起读；1.x / 判不出时留空。
 	if refresh := modelEffortsOnRefresh(wire.VendorOf(agent)); refresh != nil {
 		refresh(ctx, bin, l.log, &response)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -139,6 +140,23 @@ type decideSubmissionArgs struct {
 	IdempotencyKey  string `json:"idempotencyKey"`
 }
 
+type submitReceipt struct {
+	SubmissionID string           `json:"submissionId"`
+	Version      int              `json:"version"`
+	Status       string           `json:"status"`
+	LaneKey      string           `json:"laneKey"`
+	Submission   ActionWorkRecord `json:"submission"`
+}
+
+type submissionReceiptError struct {
+	hintedError
+	detail error
+}
+
+func (e submissionReceiptError) Unwrap() []error {
+	return []error{e.hintedError, e.detail}
+}
+
 func (a *App) actionWorkRecord(ctx context.Context, t AgentTask, kind, id string) (ActionWorkRecord, error) {
 	row, found, err := a.dossier.GetActionRecord(ctx, t.Owner, t.ID, kind, id)
 	if err == nil && !found {
@@ -244,7 +262,7 @@ func (a *App) submitForReview(ctx context.Context, c agentCredential, raw json.R
 	if sub.Forward {
 		status = "shown_to_user"
 	}
-	return map[string]any{"status": status, "submissionId": row.ID, "submission": row}, nil
+	return submitReceipt{SubmissionID: row.ID, Version: row.Version, Status: status, LaneKey: sub.LaneKey, Submission: row}, nil
 }
 
 func (a *App) validateSubmissionPayload(kind string, p submissionPayload) error {
@@ -300,7 +318,7 @@ func (a *App) notifySubmissionHost(t AgentTask, row ActionWorkRecord, sub action
 	}
 	// The event belongs to the action. memberRecipient resolves its current host
 	// again at delivery time, so a replacement host can receive the same fact.
-	return a.storeLoopEvent(t.Owner, sessiontools.EventSubmissionRequested, &sess, "", "", map[string]any{"submissionId": row.ID, "laneKey": sub.LaneKey, "kind": sub.Kind, "summary": "成员 " + sub.LaneKey + " 已交审，等主持处理。"}, "submission:"+t.ID+":"+row.ID)
+	return a.storeLoopEvent(t.Owner, sessiontools.EventSubmissionRequested, &sess, "", "", map[string]any{"submissionId": row.ID, "submissionVersion": row.Version, "laneKey": sub.LaneKey, "kind": sub.Kind, "summary": "成员 " + sub.LaneKey + " 已交审，等主持处理。"}, "submission:"+t.ID+":"+row.ID)
 }
 
 func (a *App) decideSubmission(ctx context.Context, c agentCredential, raw json.RawMessage) (any, error) {
@@ -324,6 +342,16 @@ func (a *App) decideSubmission(ctx context.Context, c agentCredential, raw json.
 	}
 	row, err := a.actionWorkRecord(ctx, t, "submission", p.SubmissionID)
 	if err != nil {
+		if err.Error() == "submission_not_found" {
+			var pending actionDigestState
+			if err := a.projectSubmissions(ctx, t, "", &pending); err != nil {
+				return nil, err
+			}
+			return nil, submissionReceiptError{
+				hintedError: hintedError{code: "submission_not_found", hint: agenttext.T(agenttext.ZH, "submission.not_found", agenttext.P{"got": p.SubmissionID})},
+				detail:      storageErr("submission_not_found", map[string]any{"pending": pending.PendingSubmissions}),
+			}
+		}
 		return nil, err
 	}
 	var sub actionSubmission
@@ -419,6 +447,14 @@ func (a *App) decideSubmission(ctx context.Context, c agentCredential, raw json.
 	}
 	row, err = a.dossier.WriteActionRecord(ctx, ActionRecordWrite{Record: row, ExpectedVersion: p.ExpectedVersion, Idem: actionRecordKey(actor, "decide_submission", p.IdempotencyKey, p), Guard: guard, ReviewFact: &LaneFact{Owner: t.Owner, TaskID: t.ID, LaneKey: sub.LaneKey, TargetSession: &sub.TargetSession, Review: review, At: now}, ReturnDelivery: returnDelivery, DeliveryStore: a.deliveries, Now: now})
 	if err != nil {
+		if errors.Is(err, errDossierConflict) {
+			if current, readErr := a.actionWorkRecord(ctx, t, "submission", p.SubmissionID); readErr == nil && current.Version != p.ExpectedVersion {
+				return nil, submissionReceiptError{
+					hintedError: hintedError{code: errDossierConflict.Error()},
+					detail:      errors.Join(err, storageErr(errDossierConflict.Error(), map[string]any{"currentVersion": current.Version})),
+				}
+			}
+		}
 		return nil, err
 	}
 	if sub.Kind == "ruling" && p.Decision == "pass" {
@@ -516,6 +552,7 @@ func (a *App) projectSubmissions(ctx context.Context, t AgentTask, lane string, 
 		return err
 	}
 	p.Submissions = []ActionWorkRecord{}
+	p.PendingSubmissions = []pendingSubmission{}
 	for _, r := range rows {
 		var sub actionSubmission
 		if err = json.Unmarshal(r.Data, &sub); err != nil {
@@ -525,6 +562,11 @@ func (a *App) projectSubmissions(ctx context.Context, t AgentTask, lane string, 
 			continue
 		}
 		p.Submissions = append(p.Submissions, r)
+		if sub.State == "submitted" || (sub.State == "host_passed" && sub.Forward) {
+			p.PendingSubmissions = append(p.PendingSubmissions, pendingSubmission{
+				SubmissionID: r.ID, Version: r.Version, LaneKey: sub.LaneKey, Kind: sub.Kind, State: sub.State, SubmittedAt: r.CreatedAt,
+			})
+		}
 		if sub.State != "submitted" || sub.Kind == "ruling" {
 			continue
 		}
@@ -535,6 +577,12 @@ func (a *App) projectSubmissions(ctx context.Context, t AgentTask, lane string, 
 				v.Status, v.Derived.Status, v.Derived.Reason = laneStatusInReview, laneStatusInReview, "submission_pending"
 			}
 		}
+	}
+	sort.SliceStable(p.PendingSubmissions, func(i, j int) bool {
+		return p.PendingSubmissions[i].SubmittedAt.After(p.PendingSubmissions[j].SubmittedAt)
+	})
+	if len(p.PendingSubmissions) > 20 {
+		p.PendingSubmissions = p.PendingSubmissions[:20]
 	}
 	return nil
 }

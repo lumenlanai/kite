@@ -104,6 +104,12 @@ func (a *App) onFileStatRequest(actor string, cmd wire.FileStatRequest) {
 		reject("无权限或机器离线")
 		return
 	}
+	if cmd.SessionID != "" {
+		s, ok := a.sessions.Get(cmd.SessionID)
+		if !ok || s.MachineID != cmd.MachineID || s.Workspace != cmd.Root || len(policy.AllowedRoots) > 0 || !a.sessionAccessibleTo(actor, cmd.SessionID) {
+			cmd.SessionID = ""
+		}
+	}
 	cmd.WorkspacePolicy = policy
 	if f, err := wire.NewFrame(wire.TypeFileStatRequest, cmd); err == nil {
 		a.routeToDaemon(cmd.MachineID, f)

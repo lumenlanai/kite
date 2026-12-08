@@ -116,6 +116,13 @@ func (p *ProcSupervisor) prepareRuntimeOptions(sessionID string, meta sessionMet
 				At:            time.Now().UTC(),
 			}
 		}
+		if meta.permissionSource != "" && (meta.resumed == nil || !*meta.resumed) {
+			state.options.Permission = string(meta.permissionMode)
+			if state.options.Permission == "" {
+				state.options.Permission = "default"
+			}
+			state.options.PermissionSource = meta.permissionSource
+		}
 	}
 	p.runtimeOptions[sessionID] = state
 }

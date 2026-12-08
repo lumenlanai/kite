@@ -80,7 +80,7 @@ func (a *App) writeDispatchPolicy(ctx context.Context, owner, by string, expecte
 		}
 	}
 	for _, tier := range next.Tiers {
-		if code := a.checkAgentLaunch(owner, "", tier.Agent, true); code != "" {
+		if code := a.checkAgentLaunch(owner, "", tier.Agent, true, true); code != "" {
 			return dispatchPolicyRecord{}, errors.New(code)
 		}
 	}

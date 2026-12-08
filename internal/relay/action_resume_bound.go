@@ -2,10 +2,10 @@ package relay
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -32,17 +32,9 @@ import (
 // 10. 仍装不下：逐条让出里程碑进度行（最后一档，见 dropMilestoneProgressRow）；
 // 11. 已收尾的路（完成 / 放弃 / 已交付且对话不在跑）只留路编号（finishedLanes），再不行连编号也让出、只记条数；
 //     在跑、待派、返工中的路一路不少（2026-11-06 生产：42 个对话的行动「继续」报服务暂时没有响应）；
-// 12. 还装不下：显式失败 resume_required_content_too_large，不返回超大结果。
+// 12. 还装不下：按运行记录、待办、里程碑、成员、条件的顺序减少包中条目。
 //
-// 必备内容只压缩、不删除：
-//   - 达成条件（编号、version、状态、进度、标题）：update_action_criteria_status 必须带 expectedVersion，
-//     条件被整组删掉，新主持就连状态都改不了；
-//   - 每个绑定里程碑的判据进度行（项目 / 里程碑编号、已达成数 / 总数）：明细可以压掉，
-//     但整条进度行不能删；否则新主持连绑定了哪几段、各自达成多少都不知道；
-//   - 各路的最小名册（laneKey、状态、会话编号、覆盖、报告路径）：整路删掉，调用方就丢了这一路的会话与覆盖关联；
-//   - 运行记录的紧凑尾部（最近几条：编号、时刻、类别、截短正文）：它是接手者还原经过的唯一现成依据，
-//     整节清空等于让「续接包含最近的关键运行记录」在生产规模下不成立；更早的由 list_action_log 翻页补读；
-//   - 开着的待办、「接手第一步」。
+// 少带必读条目时，continuations 提供分节读取入口。「接手第一步」始终保留。
 //
 // 文字不从拼好的 Markdown 里再解析：让位按内部章节键做（actionResumePack.renderText 带 omit 重新渲染），
 // 条件标题、待办正文这类用户文本在渲染时就压成单行，不会冒充章节标题。
@@ -60,7 +52,7 @@ const (
 //   - 档位 0（8 条 × 100 字 ≈ 3 KB）：装不下 24 KB 的第一步。8 条够还原最近一两个动作的来龙去脉，
 //     100 字能写下一句完整的裁定或合入说明；它占的是整包的八分之一，不会逼着条件和各路先让位；
 //   - 档位 1（5 条 × 60 字 ≈ 1.3 KB）：各路可选明细都让完之后；
-//   - 档位 2（3 条 × 40 字 ≈ 0.6 KB）：最后一档，也是下限——再往下就是清空，宁可显式失败。
+//   - 档位 2（3 条 × 40 字 ≈ 0.6 KB）：分页前最后一档。
 //
 // 生产形态实测（35 路长编号 + 20 条自有条件 + 20 条绑定判据 + 30 条中文长记录）所有可选内容让完后只剩 1 KB 出头，
 // 所以最后一档必须小到能放进去；更宽松的包会停在前面的档位。
@@ -195,15 +187,14 @@ func resumeOmitNotice(omitted []string, o sessiontools.TextOverlay) string {
 	return qualifyKiteText("\n（篇幅所限，下面这几节没有写进文字，读法如下；「字段」指 get_action_resume_pack 返回的 JSON 里的字段。）\n- ") + strings.Join(hows, "\n- ") + "\n"
 }
 
-var errResumeRequiredTooLarge = errors.New("resume_required_content_too_large")
-
-// boundActionResumePack 把续接包压进 24 KB。p.renderText 非空时，文字可以按紧凑形态、整节不写重新渲染（条目一条不少）。
+// boundActionResumePack 把续接包压进 24 KB。条目超限时，分节续读。
 func boundActionResumePack(p *actionResumePack) error {
 	if p.Truncated == nil {
 		p.Truncated = map[string]int{}
 	}
 	laneStep := 0
 	for {
+		writeContinuations(p)
 		raw, err := json.Marshal(p)
 		if err != nil {
 			return err
@@ -211,11 +202,115 @@ func boundActionResumePack(p *actionResumePack) error {
 		if len(raw) <= resumePackMaxBytes {
 			return nil
 		}
-		if !yieldResumePackOnce(p, &laneStep) {
-			// 必备内容（条件、各路最小名册、待办与交接说明）不能静默消失。
-			// 超限的必备内容是显式失败，不是超大的成功结果，更不是死循环。
-			return errResumeRequiredTooLarge
+		if !p.paging && yieldResumePackOnce(p, &laneStep) {
+			continue
 		}
+		pageRequiredSections(p)
+	}
+}
+
+func pageRequiredSections(p *actionResumePack) {
+	if !p.paging {
+		p.paging = true
+		p.BindingView = actionBindingView{CriteriaStatus: p.BindingView.CriteriaStatus}
+		p.Action.Brief = clampUTF8(p.Action.Brief, 1024)
+		p.Action.Launch, p.Action.StartFailure, p.Action.Lanes = nil, nil, nil
+		p.Goal = clampUTF8(p.Goal, 1024)
+		p.LastHandoff = ""
+		p.Rules = nil
+		p.TodoReplies = nil
+		p.OpenTodos = append([]ActionTodo{}, p.OpenTodos...)
+		for i := range p.OpenTodos {
+			todo := &p.OpenTodos[i]
+			todo.Body = clampRunes(todo.Body, actionTodoBodyMaxRunes)
+			todo.Refs, todo.Links, todo.DecisionID, todo.DoneBy, todo.DoneAt = nil, nil, "", "", nil
+		}
+		prioritizeResumeLanes(p.Lanes)
+		slices.SortStableFunc(p.Criteria, func(a, b resumeCriterionView) int {
+			return resumeCompleted(a.State) - resumeCompleted(b.State)
+		})
+		p.MilestoneAliases = resumeAliasesForLanes(p.Lanes, p.MilestoneAliases)
+		if p.renderText != nil {
+			p.rerenderText(p.textLevel, p.textOmit)
+		}
+		return
+	}
+	switch {
+	case len(p.Log) > 0:
+		p.Log = p.Log[1:]
+		p.Truncated["log"]++
+		shortened := 0
+		for _, e := range p.Log {
+			if full, ok := p.logFull[e.ID]; ok && e.Body != full {
+				shortened++
+			}
+		}
+		if shortened == 0 {
+			delete(p.Truncated, "logBody")
+		} else {
+			p.Truncated["logBody"] = shortened
+		}
+	case len(p.OpenTodos) > 0:
+		p.OpenTodos = p.OpenTodos[:len(p.OpenTodos)-1]
+		p.Truncated["todos"]++
+	case dropMilestoneProgressRow(p):
+	case len(p.Lanes) > 0:
+		p.Lanes = p.Lanes[:len(p.Lanes)-1]
+		p.Truncated["lanes"]++
+		p.MilestoneAliases = resumeAliasesForLanes(p.Lanes, p.MilestoneAliases)
+	case len(p.Criteria) > 0:
+		p.Criteria = p.Criteria[:len(p.Criteria)-1]
+		p.Truncated["criteria"]++
+	}
+}
+
+func resumeCompleted(state string) int {
+	switch state {
+	case criterionMet, criterionDropped, criterionHandoff:
+		return 1
+	default:
+		return 0
+	}
+}
+
+func prioritizeResumeLanes(lanes []resumeLaneView) {
+	rank := func(l resumeLaneView) int {
+		switch l.Status {
+		case laneStatusDispatched, laneStatusRunning, laneStatusRework:
+			return 0
+		case laneStatusPlanned, laneStatusQueued:
+			return 1
+		default:
+			return 2
+		}
+	}
+	slices.SortStableFunc(lanes, func(a, b resumeLaneView) int { return rank(a) - rank(b) })
+}
+
+func writeContinuations(p *actionResumePack) {
+	var next []resumeContinuation
+	for _, s := range []struct {
+		name           string
+		shown, omitted int
+	}{
+		{"log", len(p.Log), p.Truncated["log"]},
+		{"todos", len(p.OpenTodos), p.Truncated["todos"]},
+		{"milestones", len(p.Milestones), p.Truncated["milestones"]},
+		{"lanes", len(p.Lanes), p.Truncated["lanes"] + p.Truncated["finishedLanes"]},
+		{"criteria", len(p.Criteria), p.Truncated["criteria"]},
+	} {
+		if s.omitted > 0 {
+			total := s.shown + s.omitted
+			if s.name == "log" {
+				total = max(total, p.logTotal)
+			}
+			next = append(next, resumeContinuation{Section: s.name, Shown: s.shown, Total: total, Next: resumeSectionCall(p.Action.ID, s.name, "")})
+		}
+	}
+	changed := len(next) != len(p.Continuations)
+	p.Continuations = next
+	if changed && p.renderText != nil {
+		p.rerenderText(p.textLevel, p.textOmit)
 	}
 }
 
@@ -223,16 +318,23 @@ func boundActionResumePack(p *actionResumePack) error {
 // 选项推进一步就算让位一步（每个选项只会推进一次，所以必然终止）。
 func (p *actionResumePack) rerenderText(level int, omit map[string]bool) {
 	p.textLevel, p.textOmit = level, omit
-	p.Text = p.renderText(resumeTextOpts{level: level, omit: omit, lanes: p.Lanes, aliases: p.MilestoneAliases})
+	p.Text = p.renderText(resumeTextOpts{
+		level: level, omit: omit, lanes: p.Lanes, aliases: p.MilestoneAliases,
+		continuations: p.Continuations, paged: p.paging, goal: p.Goal, finishedLanes: p.Truncated["finishedLanes"],
+	})
 }
 
 // resumeTextOpts 是重新渲染文字时的选项：level 见 actionResumePack.textLevel，omit 是整节不写的内部章节键，
 // lanes 是此刻（可能已让位的）各路，aliases 是紧凑名册用的「项目 / 里程碑」别名表。
 type resumeTextOpts struct {
-	level   int
-	omit    map[string]bool
-	lanes   []resumeLaneView
-	aliases map[string][2]string
+	level         int
+	omit          map[string]bool
+	lanes         []resumeLaneView
+	aliases       map[string][2]string
+	continuations []resumeContinuation
+	paged         bool
+	goal          string
+	finishedLanes int
 }
 
 // ensureMilestoneAliases 给绑定的「项目 / 里程碑」起别名 m1、m2……（按绑定里出现的先后，再补各路覆盖里出现的）。
@@ -246,7 +348,7 @@ func ensureMilestoneAliases(p *actionResumePack) {
 	var pairs [][2]string
 	add := func(project, milestone string) {
 		k := [2]string{project, milestone}
-		if project == "" || milestone == "" || seen[k] {
+		if project == "" && milestone == "" || seen[k] {
 			return
 		}
 		seen[k] = true
@@ -259,9 +361,7 @@ func ensureMilestoneAliases(p *actionResumePack) {
 	}
 	for _, l := range p.Lanes {
 		for _, c := range l.Covers {
-			if c.Kind == "robin_criterion" {
-				add(c.ProjectID, c.MilestoneID)
-			}
+			add(c.ProjectID, c.MilestoneID)
 		}
 	}
 	if len(pairs) == 0 {
@@ -271,6 +371,50 @@ func ensureMilestoneAliases(p *actionResumePack) {
 	for i, k := range pairs {
 		p.MilestoneAliases[fmt.Sprintf("m%d", i+1)] = k
 	}
+}
+
+func resumeAliasesForLanes(lanes []resumeLaneView, aliases map[string][2]string) map[string][2]string {
+	used := make(map[string][2]string)
+	for _, lane := range lanes {
+		for _, c := range lane.Covers {
+			pair := [2]string{c.ProjectID, c.MilestoneID}
+			if alias := lane.aliases[pair]; alias != "" {
+				used[alias] = boundedResumeAlias(alias, aliases[alias])
+			}
+		}
+	}
+	return used
+}
+
+func resumeJSONSize(value any) int {
+	raw, _ := json.Marshal(value)
+	return len(raw)
+}
+
+func boundedResumeAlias(alias string, pair [2]string) [2]string {
+	// Include the JSON map key, colon and comma in the allowance for this alias.
+	budget := resumeCoverMaxBytes - resumeJSONSize(alias) - len(`:["",""],`)
+	projBytes, milestoneBytes := resumeJSONSize(pair[0])-2, resumeJSONSize(pair[1])-2
+	if projBytes+milestoneBytes <= budget {
+		return pair
+	}
+	projBudget := min(projBytes, max(budget/2, budget-milestoneBytes))
+	return [2]string{boundResumeJSONString(pair[0], projBudget), boundResumeJSONString(pair[1], budget-projBudget)}
+}
+
+func boundResumeJSONString(value string, budget int) string {
+	if resumeJSONSize(value)-2 <= budget {
+		return value
+	}
+	const ellipsis = "…"
+	if budget < len(ellipsis) {
+		return ""
+	}
+	characters := []rune(value)
+	cut := sort.Search(len(characters)+1, func(n int) bool {
+		return resumeJSONSize(string(characters[:n])+ellipsis)-2 > budget
+	})
+	return string(characters[:cut-1]) + ellipsis
 }
 
 // aliasLookup 把别名表倒过来：[项目, 里程碑] → 别名。
@@ -623,6 +767,7 @@ func cutLaneToMinimal(p *actionResumePack) bool {
 		}
 		n++
 		l.compact, l.aliases = true, byPair
+		l.compactCovers = groupLaneCovers(l.Covers, byPair)
 		if l.Session != nil {
 			withSession(l, func(s *resumeSessionView) { s.Machine, s.Agent, s.LastNotice = "", "", "" })
 		}
@@ -761,7 +906,6 @@ func collapseFinishedLanes(p *actionResumePack) bool {
 	if p.renderText != nil {
 		p.rerenderText(p.textLevel, p.textOmit)
 	}
-	p.Text += fmt.Sprintf(resumeFinishedLanesNote, len(finished))
 	return true
 }
 

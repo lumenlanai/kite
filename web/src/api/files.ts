@@ -43,9 +43,9 @@ export function fileTree(machineId: string, root: string, relPath = ''): Promise
   return kite.sendFileRequest<FileTreeResponse>('file.tree.request', { reqId: reqId(), machineId, root, relPath })
 }
 
-/** 批量判断这些路径在不在（对话正文里的路径）：只回存在与否、类型和相对 root 的写法，不回内容。一批最多 MAX_FILE_STAT_PATHS 条。 */
-export function fileStat(machineId: string, root: string, paths: string[]): Promise<FileStatResponse> {
-  return kite.sendFileRequest<FileStatResponse>('file.stat.request', { reqId: reqId(), machineId, root, paths })
+/** 批量判断这些路径在不在（对话正文里的路径）：只回存在与否、类型和相对 root 的写法，不回内容。一批最多 MAX_FILE_STAT_PATHS 条。带 sessionId 时也认这场对话的智能体自己的文件夹。 */
+export function fileStat(machineId: string, root: string, paths: string[], sessionId?: string): Promise<FileStatResponse> {
+  return kite.sendFileRequest<FileStatResponse>('file.stat.request', { reqId: reqId(), machineId, root, paths, ...(sessionId ? { sessionId } : {}) })
 }
 
 /**

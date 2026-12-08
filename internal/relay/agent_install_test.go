@@ -192,6 +192,51 @@ func TestInstallAgentWebAndMCPShareState(t *testing.T) {
 		len(templates) != 1 || templates[0].(map[string]any)["name"] != "fixture" {
 		t.Fatalf("administrator settings: %v", adminSettings)
 	}
+	if settings["shellAllowed"] != false || settings["shellOnComputer"] != "unknown" || settings["shellOffReason"] != "" {
+		t.Fatalf("default machine terminal settings: %v", settings)
+	}
+	for _, tc := range []struct {
+		defaultOn bool
+		reason    string
+	}{{false, "update_required"}, {true, "local_off"}} {
+		a.registry.SetShellEnabled("m1", new(bool), tc.defaultOn)
+		gate := mustCall(wbGetMachineSettings, map[string]any{"machineId": "m1"})
+		if gate["shellAllowed"] != false || gate["shellOnComputer"] != "off" || gate["shellOffReason"] != tc.reason {
+			t.Fatalf("terminal off state: %v", gate)
+		}
+	}
+	enabled := true
+	a.registry.SetShellEnabled("m1", &enabled, true)
+	_, enableErr := call(cred, wbUpdateMachineSettings, map[string]any{"machineId": "m1", "shellAllowed": true})
+	wantErr(enableErr, needsUserConfirmationInWeb)
+	if !agentsWiden(MachineScope{}, MachineScope{Agents: []string{wire.ScopeAgentShell}}) {
+		t.Fatal("the settings write gate must treat a terminal grant as wider")
+	}
+	if !a.authn.UpdateScope("m1", MachineScope{Agents: []string{"claude", wire.ScopeAgentShell}}) {
+		t.Fatal("fixture could not enable agent terminal access")
+	}
+	if gate := mustCall(wbGetMachineSettings, map[string]any{"machineId": "m1"}); gate["shellAllowed"] != true || gate["shellOnComputer"] != "on" || gate["shellOffReason"] != "" {
+		t.Fatalf("terminal on state: %v", gate)
+	}
+	if err := a.shares.SaveGrant(ctx, ShareGrant{
+		ID: "terminal-settings-share", MachineID: "m1", SharerAccount: owner, GranteeAccount: "shell-viewer", Status: ShareStatusActive,
+		Scope: MachineScope{Agents: []string{wire.ScopeAgentShell}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	shared := a.buildFleetSnapshotFor("shell-viewer").Machines
+	if len(shared) != 1 || shared[0].ID != "m1" || shared[0].ShellAllowed {
+		t.Fatalf("shared terminal grant was exposed: %+v", shared)
+	}
+	disabled := mustCall(wbUpdateMachineSettings, map[string]any{"machineId": "m1", "shellAllowed": false})
+	changes, _ := disabled["changes"].([]any)
+	if disabled["status"] != "confirmation_required" || len(changes) != 1 ||
+		changes[0].(map[string]any)["effect"] != "Agents can no longer use this computer's terminal. Your own terminal is not affected." {
+		t.Fatalf("disable agent terminal preview: %v", disabled)
+	}
+	if !a.authn.UpdateScope("m1", MachineScope{}) {
+		t.Fatal("fixture could not reset machine scope")
+	}
 	foundDownload := false
 	for _, value := range settings["agents"].([]any) {
 		row := value.(map[string]any)

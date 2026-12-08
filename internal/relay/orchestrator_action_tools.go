@@ -1315,7 +1315,7 @@ func (a *App) spawnActionWorker(
 	if !actionProjectDispatchable(caller.project.State) {
 		return nil, actionError("project_not_running", "会话当前不可调度")
 	}
-	if code := a.checkAgentLaunch(caller.owner, order.TargetMachine, order.TargetAgent, true); code != "" {
+	if code := a.checkAgentLaunch(caller.owner, order.TargetMachine, order.TargetAgent, true, true); code != "" {
 		return nil, actionError(code, agentCannotTakeWorkOrderMessage(order.TargetAgent))
 	}
 	// 交不回工作报告的智能体不能承接工单：派过去只会一直空等，领队也永远等不到结果。

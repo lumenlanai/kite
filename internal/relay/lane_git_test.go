@@ -687,6 +687,14 @@ func TestLaneGitDeclarationThroughPublicTool(t *testing.T) {
 			if err := repo.StoreReleaseProfile(ctx, ext.ReleaseProfile{Owner: "other", Product: "private", Repo: "acme/private"}); err != nil {
 				t.Fatal(err)
 			}
+			err = submit(map[string]any{"laneKey": "J", "git": map[string]any{"repo": "acme/repo", "branch": "-x"}})
+			var detail struct {
+				Problems []struct{ Path, Issue string }
+			}
+			if err == nil || err.Error() != "invalid_arguments" || json.Unmarshal(toolArgumentDetail(err), &detail) != nil ||
+				len(detail.Problems) == 0 || !strings.HasSuffix(detail.Problems[0].Path, ".git.branch") || detail.Problems[0].Issue != "pattern" {
+				t.Fatalf("invalid branch detail: %v %s", err, toolArgumentDetail(err))
+			}
 			for _, repository := range []string{"acme/private", "acme/missing"} {
 				err := submit(map[string]any{"laneKey": "J", "git": map[string]any{"repo": repository, "branch": "feat/private"}})
 				if err == nil || !strings.Contains(err.Error(), "lane_repo_unreadable") {

@@ -153,6 +153,7 @@ func TestAgentModelsReadAcrossDaemonUpgrade(t *testing.T) {
 	for _, reusable := range []bool{false, true} {
 		acp := old
 		acp.ProbeReusable = reusable
+		acp.ProbeNewAt = acp.ReadAt
 		cache.data.Agents["antigravity"] = acp
 		if cache.due("antigravity", old.CLIVer, now) != reusable ||
 			!cache.due("antigravity", "different-cli-version", now) {
@@ -271,7 +272,9 @@ func TestACPModelsHandshakeRead(t *testing.T) {
 					if err := json.Unmarshal([]byte(line), &call); err != nil {
 						t.Fatalf("%s: missing or malformed ACP call trace: %v", mode, err)
 					}
-					got = append(got, call.Method)
+					if call.Method != "session/set_mode" && call.Method != "session/set_config_option" {
+						got = append(got, call.Method)
+					}
 				}
 				if !slices.Equal(got, methods) {
 					t.Fatalf("%s: methods=%v, want %v", mode, got, methods)

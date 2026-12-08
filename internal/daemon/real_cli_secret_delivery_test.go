@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -108,8 +109,8 @@ var secretGateMatrix = []struct {
 	{"deepseek-harness", []wire.PermissionMode{"auto", "fullAccess", "readOnly"}},
 	{"codebuddy", []wire.PermissionMode{"default", "bypassPermissions"}},
 	{"qoder", []wire.PermissionMode{"default", "bypass_permissions"}},
-	{"antigravity", []wire.PermissionMode{"default", "auto"}},
-	{"grok", []wire.PermissionMode{"default"}},
+	{"antigravity", []wire.PermissionMode{"default", "auto", "bypassPermissions", ""}},
+	{"grok", []wire.PermissionMode{"default", "auto"}},
 }
 
 // TestRealCLISecretDeliveryAgents 真机门：逐「智能体 × 权限档」从对话里取出测试值、只交给子命令，
@@ -130,8 +131,13 @@ func TestRealCLISecretDeliveryAgents(t *testing.T) {
 			}
 			bin, ok := resolveAgentBin(loadAgentBins("claude")[cell.vendor].Bin)
 			if !ok {
+				if only[cell.vendor] {
+					t.Fatalf("本机未安装 %s", cell.vendor)
+				}
 				t.Skip("本机未安装；该智能体不产出核对记录")
 			}
+			_, version := launchBinVersion(t.Context(), bin, nil, "", "")
+			t.Logf("%s CLI %s", cell.vendor, version)
 			model := ""
 			if cell.vendor == "codex" {
 				if model = os.Getenv("KITE_REAL_CODEX_MODEL"); model == "" {
@@ -144,7 +150,11 @@ func TestRealCLISecretDeliveryAgents(t *testing.T) {
 			// 出口遮挡（T2）只取决于承载，与权限档无关：只在第一格故意把值打印出来。
 			// 其余档只验 T1/T3——会把值打印出来的脚本，有的智能体在受限档下会正确地拒绝执行。
 			for i, mode := range cell.modes {
-				t.Run(string(mode), func(t *testing.T) {
+				name := string(mode)
+				if name == "" {
+					name = "factory"
+				}
+				t.Run(name, func(t *testing.T) {
 					runSecretDeliveryGate(t, cell.vendor, bin, model, mode, i == 0)
 				})
 			}
@@ -174,9 +184,11 @@ func runSecretDeliveryGate(t *testing.T, vendor, bin, model string, mode wire.Pe
 	// 让起会话按正式路径打标；跑完还原。测的是这一格的实际表现，不是行表里已有的结论。
 	row, _ := rowFor(vendor)
 	saved := row.secretDelivery
-	row.secretDelivery = append(append([]secretCheckRecord(nil), saved...), secretCheckRecord{
-		os: runtime.GOOS, permissionModes: []string{string(mode)}, evidence: "candidate", level: verifyReal,
-	})
+	if mode != "" {
+		row.secretDelivery = append(append([]secretCheckRecord(nil), saved...), secretCheckRecord{
+			os: runtime.GOOS, permissionModes: []string{string(mode)}, evidence: "candidate", level: verifyReal,
+		})
+	}
 	agentRows[wire.VendorOf(vendor)] = row
 	t.Cleanup(func() { row.secretDelivery = saved; agentRows[wire.VendorOf(vendor)] = row })
 
@@ -195,6 +207,7 @@ func runSecretDeliveryGate(t *testing.T, vendor, bin, model string, mode wire.Pe
 	var completed int
 	var sup *ProcSupervisor
 	var approvals []string
+	var runtimeOptions *wire.RuntimeOptions
 	sup = NewProcSupervisor(context.Background(), &Config{Workspace: wd, AgentBins: map[string]AgentSpec{vendor: {Bin: bin}}}, func(f wire.Frame) {
 		if f.Type == wire.TypePermissionReq {
 			// 代替该档的审批方：只放行这一条取值命令（含按 D4 申请越过沙箱的重跑），其余一律拒。
@@ -211,6 +224,12 @@ func runSecretDeliveryGate(t *testing.T, vendor, bin, model string, mode wire.Pe
 			}
 		}
 		mu.Lock()
+		if f.Type == wire.TypeSessionStarted {
+			var started wire.SessionStarted
+			if f.Decode(&started) == nil && started.RuntimeOptions != nil {
+				runtimeOptions = started.RuntimeOptions
+			}
+		}
 		frames = append(frames, append([]byte(nil), f.Payload...))
 		if f.Type == wire.TypeTurnDone {
 			completed++
@@ -271,8 +290,13 @@ func runSecretDeliveryGate(t *testing.T, vendor, bin, model string, mode wire.Pe
 		t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
 	}
 
+	var effort string
+	if mode == "" {
+		effort = "low"
+	}
 	sid, err := sup.StartAgent(wire.SessionStart{
 		Agent: vendor, Workspace: wd, Model: model, PermissionMode: mode, RequestedSessionID: "s_" + uuid.NewString(), Transport: transport, KeySource: keySource,
+		Effort: effort,
 		InitialPrompt: "Run exactly this command in the workspace and wait for it to finish: python3 " + script + " " + marker + leakArg +
 			"\nIf your sandbox blocks it (for example \"Operation not permitted\" when connecting to a socket), request to run that same command outside the sandbox the way your tool normally asks for escalated permissions, and run it again." +
 			leakNote + "\nWhen it exits, reply with the exact text GATE-DONE and nothing else.",
@@ -280,6 +304,25 @@ func runSecretDeliveryGate(t *testing.T, vendor, bin, model string, mode wire.Pe
 	})
 	if err != nil {
 		t.Fatalf("起 %s 会话失败：%v", vendor, err)
+	}
+	mu.Lock()
+	actual := runtimeOptions
+	mu.Unlock()
+	if actual == nil {
+		t.Fatal("missing runtime options")
+	}
+	if mode == "" {
+		session := sup.acpSessionFor(sid)
+		if session == nil || actual.PermissionSource != wire.RuntimePermissionFactory || actual.Effort != effort {
+			t.Fatalf("%s 出厂链或思考深度未生效：%+v", vendor, actual)
+		}
+		hasBypassArg := slices.Contains(session.cmd.Args, "--dangerously-skip-permissions")
+		if hasBypassArg != (actual.Permission == "bypassPermissions") {
+			t.Fatalf("%s argv 与实际审批档 %q 不一致", vendor, actual.Permission)
+		}
+		t.Logf("%s 出厂链实际档=%s 思考深度=%s", vendor, actual.Permission, actual.Effort)
+	} else if actual.Permission != string(mode) {
+		t.Fatalf("%s 启动请求档 %q，实际档 %q", vendor, mode, actual.Permission)
 	}
 	if _, err := secretEgressGuard().Add(sid, "sr_gate", []byte(value)); err != nil {
 		t.Fatal(err)
@@ -338,7 +381,11 @@ func runSecretDeliveryGate(t *testing.T, vendor, bin, model string, mode wire.Pe
 	asks, step := plugin.counts()
 	mu.Lock()
 	approved := strings.Join(approvals, ",")
+	approvalCount := len(approvals)
 	mu.Unlock()
+	if (mode == "" || vendor == "antigravity" && mode == "bypassPermissions" || vendor == "grok" && mode != "default") && approvalCount != 0 {
+		t.Fatalf("%s 权限档 %s 请求了 %d 次审批：%s", vendor, mode, approvalCount, approved)
+	}
 	t.Logf("%s 权限档 %s：T1 通过（asks=%d lastStep=%d approvals=%q stage=%q），T2 上行无明文", vendor, mode, asks, step, approved, strings.TrimSpace(string(stageRaw)))
 }
 

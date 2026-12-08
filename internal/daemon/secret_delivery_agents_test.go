@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"go.uber.org/zap"
 
@@ -25,7 +27,6 @@ import (
 	"github.com/lumenlanai/kite/internal/acp"
 	"github.com/lumenlanai/kite/internal/convproj"
 	"github.com/lumenlanai/kite/kit/secretguard"
-	"github.com/lumenlanai/kite/kit/secretmem"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -37,19 +38,70 @@ func secretTestValue(t *testing.T) string {
 	return "kt-k13-" + strings.Repeat("a1B2c3D4", 4) // 低熵以外的普通测试值，长度足够
 }
 
-func installSecretTestGuard(t *testing.T, sessionID string, value string) *secretguard.Guard {
-	t.Helper()
-	pool := secretmem.NewUnlocked(1 << 20)
-	g, err := secretguard.New(secretguard.Options{Pool: pool, Key: bytes.Repeat([]byte{9}, 32), PersistLowEntropy: true})
+func TestACPMessageChunksKeepWholeCharacters(t *testing.T) {
+	const sid = "s-acp-cjk"
+	guard := installSecretTestGuard(t, sid, secretTestValue(t))
+	guard.DropValue("sr_k13")
+	sink := &frameSink{}
+	s := newACPSession(dshOptions{SessionID: sid, Vendor: "antigravity", RecordsDir: t.TempDir(), Emit: sink.emit})
+	t.Cleanup(func() { _ = s.Close() })
+	s.turn = &dshTurn{key: "turn-cjk"}
+	s.recordHistoryLocked(dshHistoryFact{Kind: dshHistoryUser, TurnID: s.turn.key, Text: "请用中文回复"})
+	s.recordHistoryLocked(dshHistoryFact{Kind: dshHistoryTurnOpen, TurnID: s.turn.key})
+	fixture, err := os.Open("testdata/acp_chunks/antigravity-1.5.25-cjk.jsonl")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.Add(sessionID, "sr_k13", []byte(value)); err != nil {
-		t.Fatal(err)
+	defer fixture.Close()
+	var want strings.Builder
+	scanner := bufio.NewScanner(fixture)
+	count := 0
+	for scanner.Scan() {
+		var chunk struct {
+			Update struct {
+				Content struct{ Text string }
+			}
+		}
+		if err := json.Unmarshal(scanner.Bytes(), &chunk); err != nil || chunk.Update.Content.Text == "" {
+			t.Fatalf("invalid recorded chunk: %v", err)
+		}
+		want.WriteString(chunk.Update.Content.Text)
+		s.handleNotification("session/update", scanner.Bytes())
+		count++
 	}
-	installSecretEgress(g, nil)
-	t.Cleanup(func() { installSecretEgress(nil, nil) })
-	return g
+	if err := scanner.Err(); err != nil || count != 11 {
+		t.Fatalf("read %d recorded chunks, want 11: %v", count, err)
+	}
+	s.flushOutputPumps()
+	s.mu.Lock()
+	summary := string(s.turn.message)
+	s.recordHistoryLocked(dshHistoryFact{Kind: dshHistoryTurnClose, TurnID: s.turn.key, TurnState: wire.ConvTurnDone})
+	s.mu.Unlock()
+	if strings.ContainsRune(summary, utf8.RuneError) || summary == "" {
+		t.Errorf("invalid completion summary: %q", summary)
+	}
+	sink.mu.Lock()
+	frames := append([]wire.Frame(nil), sink.frames...)
+	sink.mu.Unlock()
+	var streamed, recorded strings.Builder
+	for _, f := range frames {
+		if f.Type == wire.TypeTurnDelta {
+			var delta wire.TurnDelta
+			if err := f.Decode(&delta); err != nil || !utf8.ValidString(delta.Text) || strings.ContainsRune(delta.Text, utf8.RuneError) {
+				t.Errorf("invalid turn.delta: %q, %v", delta.Text, err)
+			}
+			streamed.WriteString(delta.Text)
+		}
+	}
+	_, projection, _, incomplete := s.rec.replayHistory()
+	for _, event := range projection {
+		if event.Kind == dshHistoryText {
+			recorded.WriteString(event.Text)
+		}
+	}
+	if streamed.String() != want.String() || incomplete || recorded.String() != want.String() {
+		t.Fatalf("streamed %q, recorded %q, want %q (incomplete=%t)", streamed.String(), recorded.String(), want.String(), incomplete)
+	}
 }
 
 // G1：行表的核对记录必须带真机出处、合法系统与权限档；没有记录的行不得打标；新加的行默认不开放。

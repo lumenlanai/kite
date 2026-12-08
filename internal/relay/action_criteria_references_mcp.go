@@ -84,7 +84,7 @@ func (a *App) changeCriterionRefsTool(ctx context.Context, c agentCredential, to
 		} else {
 			project, ok := g.Binding.project(p.ProjectID)
 			if !ok || !slices.Contains(project.MilestoneIDs, p.MilestoneID) {
-				return nil, errors.New("lane_coverage_out_of_scope")
+				return nil, scopeCoverageReceipt(t, g.Binding, ActionCriterionRef{ProjectID: p.ProjectID, MilestoneID: p.MilestoneID}, "robin_criterion", "milestoneId")
 			}
 			codes := p.Codes
 			if p.All {

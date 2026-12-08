@@ -56,7 +56,7 @@ func generationApp(t *testing.T, mysql bool) (*App, string, *generationStore) {
 func generationRecord(ended int64, texts ...string) wire.ConvRecord {
 	p := convproj.New(convproj.Options{SessionID: "s-record", Vendor: convproj.VendorDSH})
 	for i, text := range texts {
-		p.DSHUser(string(rune('a'+i)), text, 1000+int64(i)*1000, "", "kite")
+		p.DSHUser(string(rune('a'+i)), text, 1000+int64(i)*1000, "", "kite", nil, nil)
 	}
 	rec := p.Record(convproj.RecordOptions{MachineID: "m-record", EndedAt: ended, Complete: true})
 	rec.EndedAt = ended

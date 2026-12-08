@@ -17,18 +17,56 @@ const (
 )
 
 type acpProfile struct {
-	argv         []string
-	windowsBin   string
-	minVersion   string
-	keyEnv       string
-	authMethod   string
-	modes        map[wire.PermissionMode]string
-	modeArgs     map[wire.PermissionMode][]string
-	resume       acpResumeMode
-	recordsDir   string
-	startManaged func(context.Context, context.Context, AgentSpec) (*managedCmd, error)
+	argv               []string
+	windowsBin         string
+	minVersion         string
+	keyEnv             string
+	authMethod         string
+	permissions        map[wire.PermissionMode]acpPermissionForm
+	permissionConfigID string
+	factory            []wire.PermissionMode
+	resume             acpResumeMode
+	recordsDir         string
+	filesDir           func(home, nativeID string) string
+	startManaged       func(context.Context, context.Context, AgentSpec) (*managedCmd, error)
 	// Dispatch still requires the session process to connect its tool bridge.
 	reportChannelVerified bool
+}
+
+type acpPermissionForm struct {
+	setMode     string
+	configValue string
+	args        []string
+	argsBefore  string
+	env         []string
+	sessionMeta map[string]any
+	minVersion  string
+	reach       permissionReach
+}
+
+func (f acpPermissionForm) launchArgs(base []string) []string {
+	index := len(base)
+	for i, arg := range base {
+		if arg == f.argsBefore {
+			index = i
+			break
+		}
+	}
+	args := append([]string{}, base[:index]...)
+	args = append(args, f.args...)
+	return append(args, base[index:]...)
+}
+
+func (p *acpProfile) applyPermission(ctx context.Context, peer dshConfigCaller, sessionID string, form acpPermissionForm) ([]dshConfigOption, error) {
+	switch {
+	case form.setMode != "":
+		err := peer.Call(ctx, "session/set_mode", map[string]string{"sessionId": sessionID, "modeId": form.setMode}, nil)
+		return nil, err
+	case form.configValue != "":
+		return setDSHConfigOption(ctx, peer, sessionID, p.permissionConfigID, form.configValue, false)
+	default:
+		return nil, nil
+	}
 }
 
 var acpProfileDSH = acpProfile{

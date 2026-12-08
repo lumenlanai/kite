@@ -28,7 +28,7 @@ var knownDossierErrors = []error{
 	errNotActionHost, errNotForHost, errCriteriaNeedsApproval,
 	// 草稿的先后依赖。
 	errDependencyLimit, errDependencyCycle, errDependencyNotFound, errDependencyTargetNotFound, errDependencyTargetInvalid, errDependencyUnmet, errDependencyChanged,
-	errActionBindingInvalid, errBindingProjectNotFound,
+	errActionBindingInvalid, errBindingProjectNotFound, errResumeCursorStale,
 }
 
 // dossierErrorCode 把服务层错误落成稳定码；不是码形态的记一条日志，对外只说 request_unavailable。

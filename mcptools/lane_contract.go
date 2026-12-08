@@ -13,6 +13,13 @@ func LaneContractSchema() map[string]any {
 		return map[string]any{"type": "object", "properties": p, "additionalProperties": false}
 	}
 	cover := obj(map[string]any{"kind": map[string]any{"type": "string", "enum": []string{"robin_criterion", "robin_plan_item", "local_criterion", "support"}}, "evidenceStage": map[string]any{"type": "string", "enum": []string{"merge", "production"}}, "projectId": str(160), "milestoneId": str(160), "code": str(64), "planItemId": str(160), "laneKey": str(64), "reason": str(500)})
+	for field, key := range map[string]string{
+		"kind": "description", "projectId": "project_id", "milestoneId": "milestone_id",
+		"code": "code", "planItemId": "plan_item_id", "laneKey": "lane_key",
+		"reason": "reason", "evidenceStage": "evidence_stage",
+	} {
+		cover["properties"].(map[string]any)[field].(map[string]any)["description"] = coreText("lane.coverage." + key)
+	}
 	kinds := make([]string, 0, len(LaneKinds))
 	for _, kind := range LaneKinds {
 		implements, _ := LaneKindImplements(kind)

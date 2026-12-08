@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -41,20 +42,29 @@ var (
 // MachineScope 限定一枚 token 能驱动哪些 agent、碰哪些工作区前缀。
 type MachineScope ext.MachineScope
 
-// AllowsAgent 报告 scope 是否允许该 agent。
+// AllowsAgent 检查可驱动的智能体。终端和自定义智能体由各入口检查归属、
+// 本机终端状态，以及智能体发起时所需的终端授权。
 func (s MachineScope) AllowsAgent(agent string) bool {
-	if strings.HasPrefix(agent, "custom:") {
-		agent = wire.SessionKindShell
+	if agent == wire.SessionKindShell || strings.HasPrefix(agent, "custom:") {
+		return true
 	}
 	if len(s.Agents) == 0 {
 		return true
 	}
 	for _, a := range s.Agents {
+		if strings.EqualFold(a, wire.SessionKindShell) || strings.EqualFold(a, wire.ScopeAgentShell) {
+			continue
+		}
 		if strings.EqualFold(a, agent) {
 			return true
 		}
 	}
 	return false
+}
+
+// AgentShellAllowed requires an explicit grant on this machine's scope.
+func (s MachineScope) AgentShellAllowed() bool {
+	return slices.Contains(s.Agents, wire.ScopeAgentShell)
 }
 
 // AllowsWorkspace 报告 scope 是否允许该工作区路径（词法清理后的目录边界匹配）。

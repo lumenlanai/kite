@@ -58,13 +58,13 @@ func TestAgentModelListParsing(t *testing.T) {
 			probes++
 			return nil, wire.AgentRunOptionsUnavailable, "picker_unrecognized"
 		}}
-		got, status, _ := link.readAgentModels(ctx, "codex", "")
+		got, status, _, _ := link.readAgentModels(ctx, "codex", "")
 		want := []string{"gpt-6.1-sol", "gpt-6-astra", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"}
 		if status != wire.AgentRunOptionsOK || probes != 0 || !reflect.DeepEqual(got, want) {
 			t.Fatalf("catalog read: models=%v status=%s probes=%d", got, status, probes)
 		}
 		link.agents[0].Version = "codex-cli 0.167.0"
-		_, status, code := link.readAgentModels(ctx, "codex", "")
+		_, status, code, _ := link.readAgentModels(ctx, "codex", "")
 		if status != wire.AgentRunOptionsUnavailable || code != "picker_unrecognized" || probes != 1 {
 			t.Fatalf("mismatched catalog must use probe: %s %s probes=%d", status, code, probes)
 		}

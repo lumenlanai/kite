@@ -525,7 +525,7 @@ func (a *App) updateActionDossier(ctx context.Context, owner string, actor dossi
 			break
 		}
 	}
-	for _, op := range ops {
+	for opIndex, op := range ops {
 		if err := a.authorizeDossierWrite(t, actor, opLane(op)); err != nil {
 			return res, err
 		}
@@ -607,6 +607,14 @@ func (a *App) updateActionDossier(ctx context.Context, owner string, actor dossi
 			}
 			lane, err := a.normalizeDossierLane(t, actor, op.Lane, now)
 			if err != nil {
+				var input laneInputError
+				if errors.As(err, &input) {
+					for i := range input.Problems {
+						p := &input.Problems[i]
+						p.Path = strings.TrimSuffix(fmt.Sprintf("ops[%d].lane.%s", opIndex, p.Path), ".")
+					}
+					return res, input
+				}
 				return res, err
 			}
 			lanes = append(lanes, lane)

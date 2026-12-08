@@ -8,6 +8,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/ids"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -61,7 +62,13 @@ func (a *App) agentRemote(ctx context.Context, c agentCredential, tool string, r
 	workdir := a.withDefaultWorkspace(p.Machine, p.Workdir)
 	w := remoteWriteReq{reqID: id, originMachine: c.ID, target: p.Machine, claimedActor: c.Name, external: &c, externalContext: ctx, targetPath: workdir, agentScoped: true,
 		snap: PendingSnapshot{Workdir: snapOf(p.Workdir), ResolvedWorkdir: snapOf(workdir)}}
-	w.reply = func(status, message string) { send(map[string]any{"status": status, "error": message}) }
+	w.reply = func(status, code string) {
+		out := map[string]any{"status": status, "error": code}
+		if message := shellDenialMessage(code, agenttext.EN); message != "" {
+			out["message"] = message
+		}
+		send(out)
+	}
 	if tool == "kite_run_remote_shell" {
 		w.action = wire.RemoteActionExec
 		w.command = p.Command

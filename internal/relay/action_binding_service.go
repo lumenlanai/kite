@@ -46,7 +46,7 @@ func (a *App) changeActionBindingWithCriteria(ctx context.Context, owner string,
 				}
 			}
 		}
-		return g, validateCriterionRefs(referenceReadScope(g.Binding, g.CriterionRefs), g.CriterionRefs)
+		return g, validateCriterionRefs(t, referenceReadScope(g.Binding, g.CriterionRefs), g.CriterionRefs)
 	})
 }
 func (a *App) changeActionGovernance(ctx context.Context, owner string, actor dossierActor, taskID string, expected uint64, mutate func(AgentTask, ActionGovernance) (ActionGovernance, error), removals ...criterionRefRemoval) (dossierUpdateResult, actionBindingView, error) {

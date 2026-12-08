@@ -492,6 +492,8 @@ type AgentCaps struct {
 	JoinRunningTurn bool            `json:"joinRunningTurn"`
 	Status          string          `json:"status"` // full, basic, or quiet
 	PermissionModes []string        `json:"permissionModes"`
+	AutoApproval    string          `json:"autoApproval,omitempty"`
+	NativeNoPrompt  bool            `json:"nativeNoPrompt,omitempty"`
 	UnattendedWrite bool            `json:"unattendedWrite"`
 	ImageGenerate   bool            `json:"imageGenerate"`
 	SecretDelivery  bool            `json:"secretDelivery"`
@@ -791,11 +793,9 @@ type Hello struct {
 	// 首连无「上一次」→ nil → omitempty 省略（向后兼容：旧 daemon 不带、旧 relay 收到忽略）。
 	LastDisconnect *DisconnectInfo `json:"lastDisconnect,omitempty"`
 
-	// AllowShell 由 daemon 报告 KITE_DAEMON_ALLOW_SHELL 对应的本机配置。
-	// 此前该闸只在起 shell 撞墙时以 session.error(shell_disabled) 暴露，web 无从预先置灰——relay 侧
-	// shellAllowed（scope 权限门）与本物理门相互独立、错位只能事后发现。三态指针：nil=旧 daemon 未报
-	// （web 不置灰、维持撞墙回退），&false=明确未开启（web 预先置灰 + 给开启指引），&true=已开启。
-	// 只上报现态供展示/置灰，relay 不能据此代开（RCE 红线仍在 daemon 侧终判）。
+	// AllowShell 报告本机终端状态。新版 daemon 默认开，KITE_DAEMON_ALLOW_SHELL=0
+	// 可在本机硬关闭，容器模式强制关闭。nil 表示旧 daemon 未上报。
+	// 智能体的终端授权另由 ScopeAgentShell 表示。
 	AllowShell *bool `json:"allowShell,omitempty"`
 
 	// FsAuthPending 是 macOS TCC 预检查发现当前不可访问的常用目录名称，
@@ -886,6 +886,12 @@ const CapWorkspaceCloneV1 = "workspace.clone.v1"
 // CapShellProfilesV1 表示 daemon 会校验并执行 SessionStart.ShellProfile。Relay 只会把非空选择
 // 下发给声明该能力的新 daemon，防止旧 daemon 忽略字段后把用户选择的 PowerShell 静默开成 CMD。
 const CapShellProfilesV1 = "shell.profiles.v1"
+
+// CapShellDefaultOn identifies daemons with the default-on terminal policy.
+const CapShellDefaultOn = "shell.default-on.v1"
+
+// ScopeAgentShell is the explicit machine-scope grant for agent terminal use.
+const ScopeAgentShell = "agent-shell"
 
 // CapReleaseToolsV1 由 relay 单向下发：这台机器的账号接入了发布（总开关开着、且至少有一个可用的
 // 发布档案）。daemon 只在收到它时，才在会话内本地 MCP 里列出发布工具；没接入的账号看不到八件
@@ -1071,9 +1077,7 @@ type AgentsUpdated struct {
 
 // 会话类别区分编码智能体和远端登录 shell。
 //
-// 空串 = agent（向后兼容：旧 web / 旧 daemon 不带 kind 时按 agent 处理）。relay 据 kind 走不同安全闸——
-// shell 是该机任意 RCE，必须额外过「daemon 默认 off + owner-only + scope 含 shell + open/close 审计」
-// 四项检查见 relay 的 handleWebCommand 和 daemon 的 StartAgent。
+// 空串按 agent 处理。电脑终端只供机主使用，受本机终端状态、操作密码和工作目录限制，并记录审计。
 const (
 	SessionKindAgent = "agent" // 编码 agent（claude/codex/opencode）会话——既有主路
 	SessionKindSSH   = "ssh"
@@ -1118,6 +1122,11 @@ const (
 // "default" = 该 CLI 原生默认，"attended" 是 relay/daemon 内部档（恒落最保守的可交互形态）。
 var PermissionModeUniversal = []string{"", "default", string(PermissionModeAttended)}
 
+var PermissionModeNarrowing = []string{"attended", "manual", "plan", "readOnly", "ask", "restricted", "strict", "dontAsk", "dont_ask"}
+var PermissionModeRelaxing = []string{"auto", "acceptEdits", "accept_edits", "accept-edits", "auto-edit", "auto_edit",
+	"yolo", "allow", "allow-all-tools", "allow-all", "autopilot", "bypassPermissions", "bypass_permissions", "fullAccess",
+	"smart-approve", "auto-approve", "smart_approve", "unrestricted", "never", "approve-for-me", "bypass", "auto-accept"}
+
 // permissionModeVocabulary 是各 vendor 的跨端档位词表（**枚举形态**，不是一串 ||）。
 //
 // 词表按各家官方档位补齐（2026-07-24 核对官方文档 + 本机 CLI --help）：claude 的 dontAsk、
@@ -1142,6 +1151,25 @@ var permissionModeVocabulary = map[string][]string{
 	// （auto = 可写工作区），不为一家新造第二套词。dsh 原始串不入词表：档位串是 kite 的跨端
 	// 词汇，翻译成 CLI 形态是 daemon ttySpec 的事。
 	"deepseek-harness": {"readOnly", "auto", "fullAccess"},
+	"antigravity":      {"accept-edits", "plan", "auto", "bypassPermissions"},
+	"grok":             {"auto", "yolo"},
+	"kiro":             {"approve-for-me", "allow-all"},
+	"hermes":           {"accept_edits", "yolo"},
+	"minimax-code":     {"plan", "auto", "bypassPermissions"},
+	"command-code":     {"bypass", "auto-accept"},
+	"qwen-code":        {"plan", "auto-edit", "auto", "yolo"},
+	"gemini-cli":       {"auto_edit", "yolo"},
+	"openclaude":       {"plan", "acceptEdits", "auto", "bypassPermissions"},
+	"aider":            {"yolo"},
+	"goose":            {"auto", "smart_approve"},
+	"ante":             {"strict", "auto", "yolo"},
+	"kilo":             {"auto"},
+	"rovo-dev":         {"yolo"},
+	"muse":             {"never"},
+	"mistral-vibe":     {"smart-approve", "auto-approve"},
+	"mimo-code":        {"allow"},
+	"autohand":         {"restricted", "unrestricted"},
+	"crush":            {"yolo"},
 	// trae 没有任何权限开关，只有通用档 → 不登记专属档位。
 }
 
@@ -2418,8 +2446,8 @@ type SessionStart struct {
 	Workspace          string `json:"workspace"`       // 工作区路径（参数化，不写死 daemon 默认）
 	Model              string `json:"model,omitempty"` // 可选：指定模型
 	// Kind 选择会话类型。SessionKindShell 启动远端登录 shell，此时忽略 Agent、Model 和 Effort；
-	// 空/SessionKindAgent=agent 会话（既有主路）。relay 据此走 shell 专属安全闸（owner-only + scope 含 shell
-	// + 审计），daemon 据此分流到起登录 shell 进 PTY（且过本机 AllowShell 物理闸）。omitempty 向后兼容。
+	// 空/SessionKindAgent=agent 会话。Relay 检查机主、操作密码和工作目录并审计；daemon 检查
+	// 本机 AllowShell 后在 PTY 内启动登录 shell。omitempty 向后兼容。
 	Kind string `json:"kind,omitempty"`
 	// ShellProfile 只在 Kind=shell 时生效。空=平台既有默认；Windows 支持 cmd / powershell。
 	// Relay 与 daemon 都按 ShellProfile.Valid 白名单校验，绝不接受任意 bin/path。

@@ -23,7 +23,7 @@ func TestDSHCloseUploadsRecord(t *testing.T) {
 		uploaded <- payload
 		return nil
 	}})
-	s.proj.DSHUser("u1", "结束时上传正文", 1000, "", "kite")
+	s.proj.DSHUser("u1", "结束时上传正文", 1000, "", "kite", nil, nil)
 	s.mu.Lock()
 	s.closeLocked(dshCloseViaClose, "closed", "", nil)
 	s.mu.Unlock()

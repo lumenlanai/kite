@@ -22,8 +22,13 @@ var permissionRanks = map[string]map[string]permissionRank{
 	"deepseek-harness": {
 		"readOnly": {1, false}, "auto": {2, false}, "fullAccess": {3, false},
 	},
-	"antigravity": {"attended": {2, true}, "default": {2, true}},
-	"grok":        {"attended": {2, true}, "default": {2, true}},
+	"antigravity": {
+		"plan": {1, false}, "attended": {2, true}, "default": {2, true},
+		"accept-edits": {3, false}, "auto": {4, false}, "bypassPermissions": {5, false},
+	},
+	"grok": {
+		"attended": {2, true}, "default": {2, true}, "auto": {3, false}, "yolo": {4, false},
+	},
 }
 
 var permissionDefaultReferences = map[string]string{

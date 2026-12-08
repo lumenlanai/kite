@@ -9,13 +9,14 @@ import type { FileStatEntry, FileStatResponse } from '../../wire/events'
 
 // 文件卡状态：成批、同路径只问一次、问不到不缓存、离线不问 / 重新上线重问、确实没了同路径全部「已删除」。
 // 走真实的 createChatPathSource → probeOf：那台电脑的回答（含 reason）原样进来。
-const stat = vi.fn<(machineId: string, root: string, paths: string[]) => Promise<FileStatResponse>>()
-vi.mock('../../api/files', async (orig) => ({ ...(await orig<object>()), fileStat: (...a: [string, string, string[]]) => stat(...a) }))
+const stat = vi.fn<(machineId: string, root: string, paths: string[], sessionId?: string) => Promise<FileStatResponse>>()
+vi.mock('../../api/files', async (orig) => ({ ...(await orig<object>()), fileStat: (...a: [string, string, string[], string?]) => stat(...a) }))
 
 const { createChatPathSource } = await import('./chatPathSource')
 const { useFileProbe } = await import('./useFileProbe')
 const { watchPaths, chatPathsKey } = await import('./chatPaths')
 const MarkdownRenderer = (await import('../MarkdownRenderer.vue')).default
+const { locale } = await import('../../i18n')
 type Hub = ReturnType<typeof useFileProbe>
 
 const ROOT = '/ws'
@@ -241,5 +242,38 @@ describe('useFileProbe', () => {
     hub.observe(document.createElement('div'), '/ws/a.md')
     await flush()
     expect(stat).toHaveBeenCalledTimes(1)
+  })
+
+  it('智能体自己文件夹里的文件：电脑回答带 root 时用它打开，位置写「… 生成的文件」', async () => {
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(private readonly cb: (entries: { isIntersecting: boolean; target: Element }[]) => void) {}
+        observe(target: Element) {
+          this.cb([{ isIntersecting: true, target }])
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    )
+    locale.value = 'zh'
+    const brain = '/h/.gemini/antigravity-cli/brain/931f7203'
+    answers = {
+      [`${brain}/plan.md`]: { path: `${brain}/plan.md`, exists: true, kind: 'file', relPath: 'plan.md', root: brain },
+      [`${brain}/out/notes.md`]: { path: `${brain}/out/notes.md`, exists: true, kind: 'file', relPath: 'out/notes.md', root: brain },
+    }
+    const source = createChatPathSource(() => ({ machineId: 'PC', root: ROOT, sessionId: 's-1', agentName: 'Antigravity' }))
+    const open = vi.fn()
+    const text = `[计划](file://${brain}/plan.md) 另见 ${brain}/out/notes.md 。`
+    const w = mount(MarkdownRenderer, { props: { text }, global: { plugins: [createPinia()], provide: { [chatPathsKey as symbol]: { ...source, open } } }, attachTo: document.body })
+    await flush()
+    expect(stat).toHaveBeenCalledTimes(1)
+    expect(stat.mock.calls[0]![1]).toBe(ROOT)
+    expect(stat.mock.calls[0]![3]).toBe('s-1')
+    await w.get('[data-testid="chat-path-link"]').trigger('click')
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(open.mock.calls[0]![0]).toMatchObject({ root: brain, relPath: 'plan.md', dirLabel: 'Antigravity 生成的文件' })
+    expect(w.get('[data-testid="chat-path-chip"] .md-path-dir').text()).toBe('Antigravity 生成的文件 · out')
+    w.unmount()
   })
 })

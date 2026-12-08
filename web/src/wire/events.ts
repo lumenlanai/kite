@@ -477,6 +477,10 @@ export interface RuntimeOptions {
   imageConn?: boolean
   /** 这条连接可执行的对话命令，与 ConvSupport.commands 同源。 */
   commands?: ConvCommand[]
+  /** 交给智能体的审批档位键；default = 智能体自己的默认档。只在新起会话的首个快照写，之后沿用。 */
+  permission?: string
+  /** 审批档的来由：machine 电脑设置里选的 / factory 默认的自动档 / agent_default 这个智能体没有自动档 / fallback 电脑设置的档在这台电脑上用不了。 */
+  permissionSource?: 'machine' | 'factory' | 'agent_default' | 'fallback'
   /** 只出现在 user_switch 帧上的一次性指令：新模型不能调深度，不要沿用旧深度；不进存档快照。 */
   clearEffort?: boolean
   /** ACP 会话自己最近一次回显的可选值：中途换模型 / 深度的取值只认它；PTY 会话没有。 */
@@ -2353,6 +2357,8 @@ export interface FileStatRequest {
   machineId: string
   root: string
   paths: string[]
+  /** 对话页带上，表示也认这场对话的智能体自己的文件夹；relay 核过才转发，否则清空 */
+  sessionId?: string
 }
 
 export interface FileStatEntry {
@@ -2362,6 +2368,8 @@ export interface FileStatEntry {
   kind?: 'file' | 'dir'
   /** 该路径相对 root 的写法（正斜杠），仅 exists 时有；点开预览用它 */
   relPath?: string
+  /** 仅当该路径落在会话智能体自己的文件夹时有：relPath 相对它，打开预览用它作根 */
+  root?: string
   /** 仅 exists=false 时有：missing 不存在 / outside 不在会话工作目录内 / denied 没权限 / not_file 特殊文件；旧 daemon 不给 */
   reason?: 'missing' | 'outside' | 'denied' | 'not_file'
   /** 文件字节数，仅 exists && kind=file 时有；旧电脑端不给 = 大小未知 */
@@ -3523,6 +3531,10 @@ export interface AgentCaps {
   acp: boolean
   /** 这台电脑上这家智能体能接收存好的密钥的权限档（含 default / attended）；旧 daemon 不报。 */
   secretModes?: string[]
+  /** 默认是否免逐条批准：auto 自动 / allow_all 全部放行 / native 本来就不逐条问 / ask 只能逐条确认；缺省 = 不确定。旧 daemon 不报。 */
+  autoApproval?: 'auto' | 'allow_all' | 'native' | 'ask'
+  /** 这个智能体本身的默认就不逐条询问（对话里「智能体自己的默认」那一行据此区分写法）。 */
+  nativeNoPrompt?: boolean
 }
 
 export interface CustomAgent {
