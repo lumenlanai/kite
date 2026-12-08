@@ -202,7 +202,7 @@ async function onePass(index) {
     lastRowShown: lastRowShown > 0,
     scene,
     lastKey: data.replay.lastKey,
-    tickRenders: [20, 21, 30].map((i) => data.meas.filter(([n, t]) => t >= tickAt[i] && t < tickAt[i + 1] && /^<(ChatPane|ChatView|ChatWorkingLine|ChatUserBubble|MarkdownRenderer|ChatActionRow)> /.test(n)).map(([n, t]) => `${Math.round(t - tickAt[i])}ms ${n}`)),
+    tickRenders: [5, 20, 34, 36, 40].map((i) => data.meas.filter(([n, t]) => t >= tickAt[i] && t < tickAt[i + 1] && /^<(ChatPane|ChatView|ChatWorkingLine|ChatUserBubble|MarkdownRenderer|ChatActionRow)> /.test(n)).map(([n, t]) => `${Math.round(t - tickAt[i])}ms ${n}`)),
     trigQuiet: data.trig.filter((x) => x[0] >= quietFrom && x[0] < quietEnd).slice(0, 24),
     trigCounts: Object.entries(data.trig.reduce((m, x) => ((m[`${x[1]} ${x[2]} ${x[3]} ${x[5]}`] = (m[`${x[1]} ${x[2]} ${x[3]} ${x[5]}`] ?? 0) + 1), m), {})).sort((a, b) => b[1] - a[1]).slice(0, 12),
     quietEntries: data.meas.filter(([, t]) => t >= quietFrom && t < quietEnd).slice(0, 40).map(([n, t]) => `${Math.round(t - quietFrom)}ms ${n}`),
@@ -210,6 +210,7 @@ async function onePass(index) {
 }
 
 const passes = []
+await onePass(0) // 预热：开发服务器第一次出页面会预构建依赖、可能整页重载，这一遍不计入
 for (let i = 1; i <= PASSES; i++) {
   const r = await onePass(i)
   passes.push(r)
