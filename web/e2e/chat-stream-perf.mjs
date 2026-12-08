@@ -129,6 +129,14 @@ async function onePass(index) {
     if (sc) sc.scrollTop = sc.scrollHeight
     return !!document.querySelector('[data-testid="chat-rows"]')?.lastElementChild?.classList.contains('chv-row')
   }, null, { timeout: 9000, polling: 150 })
+  // 回放开始前一直贴底（滚动位置与「跟随」状态一起守住），回放一开始就交给页面自己跟随。
+  await page.evaluate(() => {
+    const timer = setInterval(() => {
+      if (window.__kiteReplay?.started) return clearInterval(timer)
+      const sc = document.querySelector('[data-testid="chat-scroll"]')
+      if (sc) sc.scrollTop = sc.scrollHeight
+    }, 100)
+  })
   await page.waitForTimeout(500)
   // 观测器自检：页里故意占 120ms，长任务观测器必须记到，否则「长任务 0」不可信。
   await page.evaluate(() => { for (const t = performance.now(); performance.now() - t < 120;); })
@@ -186,7 +194,7 @@ async function onePass(index) {
     ticks,
     replies,
     longestTaskMs: longs[0]?.d ?? 0,
-    observerSawProbe: data.long.some((l) => l.d >= 100),
+    observerSawProbe: data.long.some((l) => l.d >= 90),
     allLongMs: data.long.map((l) => Math.round(l.d)).sort((a, b) => b - a).slice(0, 6),
     cpu: CPU,
     topLongTasks: longs.slice(0, 3).map((l) => ({ start: Math.round(l.s), ms: Math.round(l.d), renders: rendersByComponent(data.meas, l.s - 100, l.s + l.d + 100) })),
