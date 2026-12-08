@@ -124,9 +124,16 @@ const GB = 1024 ** 3
         online: true,
         owned: true,
         mentionable: true,
-        // 物理 shell 闸已开启（PC-B 未开启、PC-C 未上报，三态齐全供自验）。
-        // ?mockFleet=shellUnknown：PC-A 的云鸢版本较旧、看不出是否已允许开终端（视觉门看第三种状态）。
-        ...(config.mockFleet === 'shellUnknown' ? {} : { shellEnabled: true }),
+        // 这台电脑的终端可用（PC-B 本机关掉了终端、PC-C 未上报，状态齐全供自验）。
+        // ?mockFleet=shellUnknown：PC-A 的云鸢版本较旧、看不出终端是否可用（视觉门看未上报的状态）。
+        // ?mockFleet=shellLocalOff / shellUpdate：PC-A 的终端不可用，原因分别是本机关掉了、云鸢需要更新（机器设置「终端」段三态视觉门用）。
+        ...(config.mockFleet === 'shellUnknown'
+          ? {}
+          : config.mockFleet === 'shellLocalOff'
+            ? { shellEnabled: false, shellOffReason: 'local_off' as const }
+            : config.mockFleet === 'shellUpdate'
+              ? { shellEnabled: false, shellOffReason: 'update_required' as const }
+              : { shellEnabled: true }),
         workspace: '/home/me/work/myrepo',
         pending: 0,
         connectedAt: connA,
@@ -161,6 +168,7 @@ const GB = 1024 ** 3
           ...(config.mockModelMode.startsWith('opencode')
             ? [{
                 name: 'opencode', vendor: 'opencode', installed: true, version: config.mockModelMode.startsWith('opencodeV1') ? '1.19.4' : '2.2.6', state: 'idle' as const, detail: L('空闲', 'Idle'),
+                caps: { ...mockCaps, perModelEfforts: true }, // 深度按模型取：网页据此判断，不再写死智能体名
                 // 2.x 对话页可用；1.x 如实回答「这个版本用不了对话模式」（原因码 version_unsupported）。
                 conversation: config.mockModelMode.startsWith('opencodeV1')
                   ? { vendor: 'opencode', version: '1.19.4', supported: false, reason: 'version_unsupported' }
@@ -233,8 +241,9 @@ const GB = 1024 ** 3
           disks: [{ mount: '/', totalBytes: 457 * GB, usedBytes: 265 * GB, usedPercent: 58 }],
         },
         shellAllowed: true,
-        // [E4] 物理 shell 闸明确未开启：从 PC-A 会话发起接入时默认目标即本机 → Shell 目标置灰 + 指引可见（自验用）。
+        // 这台电脑在本机关掉了终端：从 PC-A 会话发起接入时默认目标即本机 → Shell 目标置灰 + 原因可见（自验用）。
         shellEnabled: false,
+        shellOffReason: 'local_off' as const,
         // ?mockFleet=machineSettings：设备设置弹框里两种少见的状态（视觉门 / 支给用户看用）——
         // 这台电脑没有系统钥匙串；这台电脑上的云鸢太旧、还认不出其中一家智能体（有更新在等）。
         ...(config.mockFleet === 'machineSettings'
@@ -287,7 +296,7 @@ const GB = 1024 ** 3
         owned: true,
         mentionable: true,
         shellAllowed: true,
-        shellEnabled: true, // [E4] 物理 shell 闸已开启：接管观察×Shell 的自验目标（PC-B 未开启不可选）
+        shellEnabled: true, // 终端可用：接管观察×Shell 的自验目标（PC-B 本机关掉了终端、不可选）
         workspace: '/home/me/lab/very-long-project-directory-name/services/gateway',
         connectedAt: connD,
         daemonVersion: '0.24.4',

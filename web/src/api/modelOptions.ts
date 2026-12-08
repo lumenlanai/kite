@@ -7,6 +7,8 @@ import { config } from './config'
 import { accessToken } from '@lumenlanai/kite-web/auth'
 import { parseEffortOptions, parseModelOptions, type EffortOption, type ModelOption } from './workflows'
 import { buildMockEffortOptions, buildMockModelOptions } from './modelOptionsMock'
+import type { AgentCaps } from '../wire/events'
+import type { AgentInfo } from '../wire/view'
 
 export type { ModelOption, EffortOption }
 
@@ -60,12 +62,18 @@ export function modelReadNoticeKey(
   }
 }
 
+/** 某台电脑上某个智能体那一行的能力（电脑没报 / 没这个智能体 = undefined）。 */
+export function agentCapsOf(machines: readonly { id: string; agents?: readonly Pick<AgentInfo, 'name' | 'caps'>[] }[], machineId: string | null | undefined, agent: string | null | undefined): AgentCaps | undefined {
+  if (!machineId || !agent) return undefined
+  return machines.find((m) => m.id === machineId)?.agents?.find((a) => a.name === agent)?.caps
+}
+
 /**
- * 按模型取档位的家（OpenCode）：同一台电脑上它的深度因模型而异，没有「这个智能体能选哪些」的扁平清单。
- * 判的是智能体本身，不是服务端这一刻给没给表——旧版本 / 判不出的电脑也不能拿扁平清单去充数。
+ * 按模型取档位的家（OpenCode、通用 ACP 智能体）：同一台电脑上它的深度因模型而异，没有「这个智能体能选哪些」的扁平清单。
+ * 判的是这台电脑上报的该智能体能力（caps.perModelEfforts），不是服务端这一刻给没给表——旧版本 / 判不出的电脑也不能拿扁平清单去充数。
  */
-export function effortByModel(agent: string | null | undefined): boolean {
-  return agent === 'opencode'
+export function effortByModel(caps: Pick<AgentCaps, 'perModelEfforts'> | null | undefined): boolean {
+  return !!caps?.perModelEfforts
 }
 
 /**
@@ -86,18 +94,18 @@ export function effortChoicesForModel(
  * 在清单里找 机器 × 智能体 那一行的陪同可选深度（这一家整张清单）；没有就是没有清单。
  * 按模型取档位的家没有整张清单，恒为空——它的档位只从所选模型的 modelEfforts 里来。
  */
-export function effortChoicesFor(options: readonly EffortOption[], machineId: string | null | undefined, agent: string | null | undefined): string[] {
-  if (!machineId || !agent || effortByModel(agent)) return []
+export function effortChoicesFor(options: readonly EffortOption[], machineId: string | null | undefined, agent: string | null | undefined, caps?: Pick<AgentCaps, 'perModelEfforts'> | null): string[] {
+  if (!machineId || !agent || effortByModel(caps)) return []
   return [...(options.find((o) => o.machineId === machineId && o.agent === agent)?.companion ?? [])]
 }
 
 /**
- * OpenCode 的各模型档位服务端放在深度清单那一行（effortOptions[].modelEfforts），其它家放在模型清单的行上。
+ * 按模型取档位的家的各模型档位服务端放在深度清单那一行（effortOptions[].modelEfforts），其它家放在模型清单的行上。
  * 读回来时把前者并到同一台电脑同一家的模型行上：之后全站只认模型行的 modelEfforts，一种取法。
  */
 function withModelEfforts(rows: { models: ModelOption[]; efforts: EffortOption[] }): { models: ModelOption[]; efforts: EffortOption[] } {
   const tables = new Map<string, Record<string, string[]>>()
-  for (const e of rows.efforts) if (effortByModel(e.agent) && e.modelEfforts) tables.set(`${e.machineId}\n${e.agent}`, e.modelEfforts)
+  for (const e of rows.efforts) if (e.modelEfforts) tables.set(`${e.machineId}\n${e.agent}`, e.modelEfforts)
   if (tables.size === 0) return rows
   return {
     efforts: rows.efforts,
@@ -111,8 +119,8 @@ function withModelEfforts(rows: { models: ModelOption[]; efforts: EffortOption[]
 /** 这台电脑上这一家的深度选择为什么不能用：需要先更新云鸢，还是这家这台电脑本来就不开放。能用 / 不是按模型取档位的家 = null。 */
 export type EffortBlock = 'upgrade' | 'unsupported'
 
-export function effortBlockFor(row: ModelOption | null | undefined, agent: string | null | undefined): EffortBlock | null {
-  if (!effortByModel(agent) || !row) return null
+export function effortBlockFor(row: ModelOption | null | undefined, caps: Pick<AgentCaps, 'perModelEfforts'> | null | undefined): EffortBlock | null {
+  if (!effortByModel(caps) || !row) return null
   if (row.upgradeRequired) return 'upgrade'
   return row.supported ? null : 'unsupported'
 }

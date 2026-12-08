@@ -183,20 +183,22 @@ export interface Machine {
   agents: AgentInfo[] // 可见 agents = 允许(A) ∩ 已装(I)：机群树 / 起会话选择器用
   // 「可驱动智能体」弹窗数据（owner-only）：kite 支持全集(S) ⋈ 本机已装(I)。空/缺=旧 relay 未下发→回落
   supportedAgents?: SupportedAgent[]
-  // 允许集 A（scope.Agents 原样，剔除 shell）：弹窗勾选态真相源。空/缺=不限（全 S 允许）
+  // 允许集 A（scope.Agents 原样，剔除 shell / agent-shell）：弹窗勾选态真相源。空/缺=不限（全 S 允许）
   allowedAgents?: string[]
   connectedAt?: string
   lastSeen?: string
   offlineSince?: string // 转离线那一刻（修 #9）：离线时长优先据此起算；空则回落 lastSeen（旧 relay / 跨重启）
   metrics?: MachineMetrics // 本机 host 资源指标（[#8]）：CPU/内存/磁盘 %；无则不显（旧 daemon）
-  shellAllowed?: boolean // 该机 scope 是否放行 shell 终端（[#4B]）：scope 编辑器回显「授予 shell」开关现态
-  // 该机 daemon 物理 shell 闸现态（KITE_DAEMON_ALLOW_SHELL，与 shellAllowed 权限门独立）。
-  // 三态：true=已开启；false=明确未开启（接入弹框/新开终端预先置灰 + 开启指引）；缺省=旧 daemon 未报（不置灰，撞墙回退）。
+  shellAllowed?: boolean // 智能体可以使用这台电脑的终端（机器设置「终端」勾选项；授权范围里的 agent-shell）。机主本人开终端不看它；被分享者恒为 false
+  // 该机 daemon 的终端闸现态（默认开；本机 KITE_DAEMON_ALLOW_SHELL=0 为硬关闭，与 shellAllowed 独立）。
+  // 三态：true=可用；false=不可用（原因见 shellOffReason）；缺省=旧 daemon 未报（不置灰，撞墙回退）。
   shellEnabled?: boolean
   /** 这台电脑能否以管理员身份执行登记过的操作（有哪些、不能用的原因）；缺省 = 旧版本未报。 */
   adminRun?: AdminRunAvailability
   /** 这台电脑上正在进行的一项管理员操作（只给机主，非终态才有）；缺省 = 没有。 */
   adminRunActive?: AdminRunActiveView
+  // shellEnabled=false 的原因：local_off=这台电脑在本机关掉了终端；update_required=这台电脑上的云鸢需要更新。
+  shellOffReason?: 'local_off' | 'update_required'
   // 该机受系统权限保护、当前不可访问的常用目录（macOS TCC 预检待办，如 ['~/Documents']）。
   // 新开终端 / 选目录面显示授权待办 + 修复指引；空/缺=无待办（全通过 / 非 mac / 旧 daemon 未报，一律不显示）。
   fsAuthPending?: string[]

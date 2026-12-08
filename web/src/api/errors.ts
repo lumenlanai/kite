@@ -121,14 +121,16 @@ const SESSION_ERROR_TEXT_KEYS: Record<string, MessageKey> = {
   effort_unsupported: 'err.session.effortUnsupported',
   turn_start_failed: 'err.session.turnStartFailed',
   codex_upgrade_required: 'err.session.codexUpgradeRequired',
+  permission_mode_disabled: 'err.session.permissionDisabled',
+  permission_mode_invalid: 'err.session.permissionInvalid',
+  permission_mode_unsupported: 'err.session.permissionUnsupported',
+  permission_mode_cli_unsupported: 'err.session.permissionCliUnsupported',
+  permission_mode_transport_unsupported: 'err.session.permissionTransportUnsupported',
 }
 
 // Permission preflight diagnostics contain CLI flags and local settings. Render
 // the stable reason in both live errors and replayed history, never raw stderr.
 export function sessionErrorText(error: { code?: string; message?: string; stderrTail?: string }): string {
-  if (error.code === 'permission_mode_cli_unsupported') {
-    return t('actionCodename.startFailure.whereNoMachine', { reason: t('actionCodename.startFailure.reason.permission_mode_cli_unsupported') })
-  }
   const codeKey = error.code ? SESSION_ERROR_TEXT_KEYS[error.code] : undefined
   if (codeKey) return t(codeKey)
   const tail = error.stderrTail ? `\n${error.stderrTail}` : ''
