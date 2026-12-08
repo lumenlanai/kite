@@ -120,7 +120,7 @@ func (a *App) switchSessionPermission(ctx context.Context, owner, sid string, mo
 		text := agenttext.T(loc, "secret.notice.mode_switched", agenttext.P{"mode": mode, "name": name})
 		noticeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
-		if _, err := a.queueNoticeDelivery(noticeCtx, owner, sid, "permission-switch:"+switching.killID, noticeText{Body: text}, "decision", noticeSourceDecision, deliveryOpts{WhenBusy: "queue"}); err != nil {
+		if _, err := a.queueNoticeDelivery(noticeCtx, owner, sid, "permission-switch:"+switching.killID, noticeText{Body: text, Refs: []wire.NoticeRef{{Kind: wire.NoticeRefSession, ID: sid, Label: noticeLabel(session.Title)}}}, "decision", noticeSourceDecision, deliveryOpts{WhenBusy: "queue"}); err != nil {
 			a.log.Warn("会话已换档，发送换档提示失败", zap.Error(err))
 		}
 		return nil
