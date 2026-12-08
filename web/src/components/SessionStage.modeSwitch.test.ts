@@ -104,6 +104,7 @@ describe('极客模式页头换成对话模式', () => {
     expect(managed.get('[data-testid="chat-to-tools"]').text()).toBe('Go to Devices')
     expect(managed.get('[data-testid="chat-terminal-only"]').text()).not.toMatch(/[一-鿿]/)
 
+    locale.value = 'zh' // 上面最后一段停在英文界面
     // 终端对话也弹「没生效」浮层：起会话带来未生效项时在角落弹一次（不占位），再挂一份不重复弹。
     const toasts = useToasts()
     for (const item of [...toasts.items.value]) dismissToast(item.id)

@@ -14,7 +14,7 @@ describe('permission startup errors', () => {
       if (language === 'en') expect(text).not.toMatch(/[一-龥]/)
     }
   })
-  // 起会话被拒的五个审批码：文案逐字照设计稿，不带命令行参数、不露码、不露服务端原句，英文界面不混中文。
+  // 起会话被拒的五个审批码：文案逐字固定，不带命令行参数、不露码、不露服务端原句，英文界面不混中文。
   it.each(['zh', 'en'] as const)('renders the approval-mode refusals in %s without CLI diagnostics', (language) => {
     locale.value = language
     const expected: Record<string, [string, string]> = {

@@ -128,6 +128,7 @@ describe('新建对话里的 OpenCode 1.x 提示', () => {
     two.agents = two.agents.map((a) => (a.name === 'opencode' ? { ...a, conversation: { vendor: 'opencode', version: '2.2.6', supported: true } } : a))
     expect((await mountComposer(two, 'easy')).find('[data-testid="nwc-managed-hint"]').exists()).toBe(false)
 
+    locale.value = 'zh' // 上面最后一段停在英文界面
     // 其它电脑 × 智能体的新开对话：审批小标签与思考深度都按这台电脑上报的能力来，不按智能体名写死。
     const agentOf = (name: string, caps: object) => ({ name, vendor: name, installed: true, state: 'idle', caps })
     const mountAgent = async (name: string, caps: object) => {
@@ -136,7 +137,7 @@ describe('新建对话里的 OpenCode 1.x 提示', () => {
       return mountComposer(m, 'easy', createPinia(), name)
     }
 
-    // C9-d：没有可选审批档的智能体，如实显示不可点的小标签；「默认」项写清楚默认到底是什么；没报就什么都不显示。
+    // 没有可选审批档的智能体，如实显示不可点的小标签；「默认」项写清楚默认到底是什么；没报就什么都不显示。
     const ask = await mountAgent('auggie', { permissionModes: ['default'], autoApproval: 'ask' })
     expect(ask.get('[data-testid="nwc-chip-approval-static"]').text()).toBe('需要你确认')
     expect(ask.get('[data-testid="nwc-chip-approval-static"]').attributes('title')).toBe('这个智能体遇到要批准的操作会先问你，没有可以不问的方式。')
@@ -150,7 +151,7 @@ describe('新建对话里的 OpenCode 1.x 提示', () => {
     await allowAll.get('[data-testid="nwc-chip-approval"]').trigger('click')
     expect(Array.from(document.body.querySelectorAll('.nwc-opt')).map((el) => el.textContent?.trim())).toEqual(['默认（全部放行）', '自动', '全部放行'])
 
-    // C11-c：按模型取深度的家（caps.perModelEfforts）新开对话也能选，可选值随所选模型变；原选的档新模型没有就落到不高于它的最高一档。
+    // 按模型取深度的家（caps.perModelEfforts）新开对话也能选，可选值随所选模型变；原选的档新模型没有就落到不高于它的最高一档。
     const perModel = { neon: ['low', 'medium', 'high', 'xhigh'], carbon: ['low', 'medium', 'high'] }
     runOpts.models = [{ machineId: 'm1', agent: 'agy', online: true, models: ['gemini-4-neon', 'gemini-4-carbon'], upgradeRequired: false, supported: true, readState: 'ok', modelEfforts: { 'gemini-4-neon': perModel.neon, 'gemini-4-carbon': perModel.carbon } }]
     const stops = () => Array.from(document.body.querySelectorAll<HTMLElement>('[data-testid="effort-dot"]')).map((el) => el.dataset.stop).filter(Boolean)
