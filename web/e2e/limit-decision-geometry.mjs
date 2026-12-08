@@ -98,10 +98,11 @@ try {
     try {
       await ctx.addInitScript(([t, l]) => { try { localStorage.setItem('kite.theme', t); localStorage.setItem('kite.lang', l) } catch { /* 无存储时按浏览器设置 */ } }, [theme, lang.name])
       await openDeck(page)
+      await page.waitForTimeout(1800) // 弹框与牌堆入场动画播完再量，否则「前」量在动画中途
       const before = await measure(page)
       const now = new Date().toISOString()
       await page.evaluate(([q, m]) => { window.__KITE_MOCK_PUSH_DECISION__(q); window.__KITE_MOCK_PUSH_DECISION__(m) }, [quotaCard(now), modeCard(now)])
-      await page.waitForTimeout(600)
+      await page.waitForTimeout(1500)
       const after = await measure(page)
       // 新卡最新，排在牌堆最后：其它卡与弹框的盒子前后一致（后面的卡可以多出几张，只比较原有的几张）。
       const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)

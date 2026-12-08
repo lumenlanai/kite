@@ -1,5 +1,5 @@
-// 「等你决定」里两种卡的文案：电脑名额已满没能接入（名额卡）、对话当前模式不能接收守狸密钥（换档卡），
-// 以及新建对话时审批方式选项上的「不能接收守狸密钥」后缀。只写用户看得见的事实，不出现状态码、接口名与内部字段；
+// 「等你决定」里两种卡的文案：电脑名额已满没能接入（名额卡）、对话当前模式不能接收已存好的密钥（换档卡），
+// 以及新建对话时审批方式选项上的「不能接收已存好的密钥」后缀。只写用户看得见的事实，不出现状态码、接口名与内部字段；
 // 原因与失败码在界面里按码查话（见 util/limitDecision.ts），认不得的码走兜底句，绝不把码本身给人看。
 export const limitDecisionZh = {
   // 名额卡
@@ -23,9 +23,9 @@ export const limitDecisionZh = {
   'sm.session.fallback': '这个对话',
   'sm.wants': '想要：{name} · {purpose}',
   'sm.wantsName': '想要：{name}',
-  'sm.reason.permission_mode': '只有在这台电脑上核对过的模式才能接收守狸密钥。',
-  'sm.reason.agent': '这台电脑上的 {agent} 不能接收守狸密钥。',
-  'sm.reason.agent_version': '把这台电脑上的 {agent} 更新后，才能接收守狸密钥。',
+  'sm.reason.permission_mode': '只有在这台电脑上核对过的模式才能接收你存好的密钥。',
+  'sm.reason.agent': '这台电脑上的 {agent} 不能接收你存好的密钥。',
+  'sm.reason.agent_version': '把这台电脑上的 {agent} 更新后，才能接收你存好的密钥。',
   'sm.interrupt': '换模式会停掉它正在做的这一步，然后继续对话。',
   'sm.switchTo': '用「{mode}」模式继续',
   'sm.notNow': '先不用',
@@ -40,7 +40,7 @@ export const limitDecisionZh = {
   'sm.fail.switch_failed_ended': '对话已停止，可以在它的卡片上恢复。',
   'sm.agent.fallback': '这个智能体',
   // 新建对话：审批方式选项后缀
-  'nwc.noKeys': '· 不能接收守狸密钥',
+  'nwc.noKeys': '· 不能接收存好的密钥',
 }
 
 export const limitDecisionEn: Record<keyof typeof limitDecisionZh, string> = {
@@ -64,8 +64,8 @@ export const limitDecisionEn: Record<keyof typeof limitDecisionZh, string> = {
   'sm.wants': 'Wants: {name} · {purpose}',
   'sm.wantsName': 'Wants: {name}',
   'sm.reason.permission_mode': 'Keys only go to modes that have been checked on this computer.',
-  'sm.reason.agent': "{agent} on this computer can't receive keys from Keytail.",
-  'sm.reason.agent_version': 'Update {agent} on this computer to receive keys from Keytail.',
+  'sm.reason.agent': "{agent} on this computer can't receive your saved keys.",
+  'sm.reason.agent_version': 'Update {agent} on this computer to receive your saved keys.',
   'sm.interrupt': 'Switching stops the step it\'s working on, then the conversation continues.',
   'sm.switchTo': 'Continue in {mode} mode',
   'sm.notNow': 'Not now',
@@ -79,5 +79,5 @@ export const limitDecisionEn: Record<keyof typeof limitDecisionZh, string> = {
   'sm.fail.switch_reverted': 'The conversation is back in its previous mode.',
   'sm.fail.switch_failed_ended': 'The conversation stopped. Resume it from its card.',
   'sm.agent.fallback': 'This agent',
-  'nwc.noKeys': "· can't receive Keytail keys",
+  'nwc.noKeys': "· can't receive saved keys",
 }
