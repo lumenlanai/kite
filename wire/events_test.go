@@ -27,6 +27,19 @@ func TestPermissionModeVocabularyMatchesSupported(t *testing.T) {
 	if len(PermissionModeVocabulary("totally-unknown")) != 0 {
 		t.Error("未知 vendor 不该有专属档位")
 	}
+	for vendor, ranks := range permissionRanks {
+		vocabulary := PermissionModeVocabulary(vendor)
+		for mode := range ranks {
+			if !slices.Contains(vocabulary, mode) && !slices.Contains(PermissionModeUniversal, mode) {
+				t.Errorf("%s permission rank has unrecognized mode %q", vendor, mode)
+			}
+		}
+		for _, mode := range vocabulary {
+			if _, ok := PermissionModeRank(vendor, mode); !ok {
+				t.Errorf("%s permission vocabulary has unranked mode %q", vendor, mode)
+			}
+		}
+	}
 }
 
 // 登记表里的图标与动作必须落得了地：动作在五种之内，登记了的图标文件真的在网页的图标目录里。

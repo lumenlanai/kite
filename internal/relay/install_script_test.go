@@ -114,6 +114,10 @@ if [ "$1" = status ]; then
     printf '%s\n' '暂时连不上云鸢，先保留这台电脑原来的接入；若网页上它一直离线，网络恢复后再运行一次安装命令。' >&2
     exit 3
   fi
+  if [ "${3-}" != --verify-relay ] && [ -n "${KITE_TEST_INSTALL_QUOTA-}" ]; then
+    printf '{"enrolled":false,"enrollProblem":"machine_quota_exceeded","enrollLimit":{"max":%s,"current":20}}\n' "$KITE_TEST_INSTALL_QUOTA"
+    exit 0
+  fi
   if [ -f "$KITE_TEST_INSTALL_STATE" ] || [ "${3-}" != --verify-relay ] || [ "$KITE_TEST_INSTALL_VALID" = 1 ]; then
     printf '%s\n' '{"enrolled":true}'
   else
@@ -135,11 +139,14 @@ fi
 		wantVerify        bool
 		wantRestart       bool
 		unverified        bool
+		quota             string
 	}{
 		{name: "upgrade preserves the running service", valid: "0"},
 		{name: "valid credentials preserve the running service", code: code, valid: "1", wantVerify: true},
 		{name: "stale local credentials activate the new code", code: code, valid: "0", wantVerify: true, wantRestart: true},
 		{name: "unverifiable identity keeps the running service", code: code, valid: "0", wantVerify: true, unverified: true},
+		{name: "computer limit exits with a quota notice", code: code, valid: "0", quota: "20"},
+		{name: "inactive team license exits without a count", code: code, valid: "0", quota: "0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -169,6 +176,7 @@ fi
 				"KITE_ENROLL_TICKET":      "", "KITE_TEST_DAEMON": daemonPath, "KITE_TEST_INSTALL_TRACE": trace,
 				"KITE_TEST_INSTALL_STATE": state, "KITE_TEST_INSTALL_VALID": tc.valid, "KITE_TEST_INSTALL_CODE": code,
 				"KITE_TEST_INSTALL_UNVERIFIED": unverified,
+				"KITE_TEST_INSTALL_QUOTA":      tc.quota,
 				"PATH":                         bin + string(os.PathListSeparator) + os.Getenv("PATH"),
 			} {
 				t.Setenv(name, value)
@@ -183,6 +191,17 @@ fi
 			cmd := exec.CommandContext(t.Context(), "sh")
 			cmd.Stdin = &script
 			output, err := cmd.CombinedOutput()
+			if tc.quota != "" {
+				var exitErr *exec.ExitError
+				if !errors.As(err, &exitErr) || exitErr.ExitCode() != 3 || bytes.Contains(output, []byte("已安装并启动")) {
+					t.Fatalf("quota response: exit=%v\n%s", err, output)
+				}
+				if tc.quota == "20" && !bytes.Contains(output, []byte("20 / 20 台")) ||
+					tc.quota == "0" && (!bytes.Contains(output, []byte("请管理员导入有效授权")) || bytes.Contains(output, []byte("/ 0"))) {
+					t.Fatalf("quota notice mismatch: %s", output)
+				}
+				return
+			}
 			if tc.unverified {
 				var exitErr *exec.ExitError
 				if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
