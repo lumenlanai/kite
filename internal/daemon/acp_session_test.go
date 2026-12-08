@@ -47,7 +47,7 @@ func TestACPCarrierGenericAgent(t *testing.T) {
 	}
 	for _, tc := range []testCase{
 		{mode: "tools"}, {mode: "ignored_tools"}, {mode: "reject_tools"}, {mode: "load"}, {mode: "resume"},
-		{mode: "authenticate"}, {mode: "login_required"}, {mode: "permission"}, {mode: "refuse_mode"},
+		{mode: "authenticate"}, {mode: "login_required"}, {mode: "permission"},
 		{mode: "resume", vendor: "antigravity", argv: "acp", keyEnv: "GEMINI_API_KEY", resume: acpResumeSession | acpLoadSession},
 		{mode: "resume", vendor: "grok", argv: "agent stdio", keyEnv: "XAI_API_KEY", resume: acpResumeSession | acpLoadSession},
 		{mode: "load", vendor: "kiro", argv: "acp", keyEnv: "KIRO_API_KEY", resume: acpLoadSession},
@@ -59,7 +59,7 @@ func TestACPCarrierGenericAgent(t *testing.T) {
 	} {
 		mode, vendor := tc.mode, tc.vendor
 		t.Run(strings.TrimPrefix(vendor+"_"+mode, "_"), func(t *testing.T) {
-			profile := &acpProfile{resume: acpResumeSession | acpLoadSession, keyEnv: "FIXTURE_KEY", authMethod: "fixture-auth", modes: map[wire.PermissionMode]string{wire.PermissionModeAttended: "review"}}
+			profile := &acpProfile{resume: acpResumeSession | acpLoadSession, keyEnv: "FIXTURE_KEY", authMethod: "fixture-auth"}
 			if vendor == "" {
 				vendor = "fixture-cli"
 			} else {
@@ -86,10 +86,6 @@ func TestACPCarrierGenericAgent(t *testing.T) {
 				t.Fatal(err)
 			}
 			frames := make(chan wire.Frame, 16)
-			var startMode wire.PermissionMode
-			if mode == "refuse_mode" {
-				startMode = wire.PermissionModeAttended
-			}
 			wantErr := map[string]int{"reject_tools": -32602, "login_required": -32000}[mode]
 			if wantErr != 0 {
 				installEgressGuard(t, "fixture")
@@ -97,8 +93,7 @@ func TestACPCarrierGenericAgent(t *testing.T) {
 			session := newACPSession(dshOptions{
 				SessionID: "fixture", Workspace: dir, LedgerDir: dir, Cmd: cmd, AuthKeyPresent: mode == "authenticate",
 				Agent: vendor, Vendor: vendor,
-				Identity: dshIdentity{PermissionMode: startMode},
-				Profile:  profile,
+				Profile: profile,
 				Emit: func(frame wire.Frame) {
 					if frame.Type == wire.TypeConvEvent || frame.Type == wire.TypePermissionReq {
 						frames <- frame
@@ -138,7 +133,7 @@ func TestACPCarrierGenericAgent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if session.permissionUnapplied != (mode == "refuse_mode") || session.resumeMethod != wantResumeMethod {
+			if session.permissionUnapplied || session.resumeMethod != wantResumeMethod {
 				t.Fatalf("unexpected handshake settings: unapplied=%t, resume method=%q, want %q", session.permissionUnapplied, session.resumeMethod, wantResumeMethod)
 			}
 			switch mode {
@@ -184,7 +179,12 @@ var acpModelFixtures embed.FS
 type acpFixtureCall struct {
 	Method string
 	PID    int
-	Params struct{ ConfigID, Value, ModeID string }
+	Args   []string
+	Env    string
+	Params struct {
+		ConfigID, Value, ModeID string
+		Meta                    map[string]any `json:"_meta"`
+	}
 }
 
 func runACPPeerFixture(ctx context.Context, mode string) {
@@ -208,6 +208,19 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 			fixture.SessionNew = json.RawMessage(dshRealSessionNew)
 		}
 		var response dshConfigResult
+		var recorded struct {
+			AutoModeError, AutoConfigError, XhighError acp.Error
+			Carbon                                     dshConfigResult
+		}
+		if mode == "recorded_options" || mode == "recorded_refusal" {
+			data, err := acpModelFixtures.ReadFile("testdata/acp_models/antigravity-1.5.25-set-config.json")
+			if err != nil {
+				panic(err)
+			}
+			if err := json.Unmarshal(data, &recorded); err != nil {
+				panic(err)
+			}
+		}
 		if err := json.Unmarshal(fixture.SessionNew, &response); err != nil {
 			panic(err)
 		}
@@ -221,10 +234,11 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 		if mode == "mode_only" {
 			response.ConfigOptions = []dshConfigOption{{ID: "mode", Category: "mode", CurrentValue: "default"}}
 		}
+		initialResponse := response
 		var peer *acp.Peer
 		var late dshConfigResult
 		peer = acp.NewPeer(os.Stdout, os.Stdin, func(ctx context.Context, req acp.Request) (any, *acp.Error) {
-			call := acpFixtureCall{Method: req.Method, PID: os.Getpid()}
+			call := acpFixtureCall{Method: req.Method, PID: os.Getpid(), Args: os.Args[1:], Env: os.Getenv("KITE_ACP_FIXTURE_PERMISSION")}
 			_ = json.Unmarshal(req.Params, &call.Params)
 			trace, err := os.OpenFile(os.Getenv("KITE_ACP_FAKE_TRACE"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 			if err != nil {
@@ -234,7 +248,7 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 			_ = trace.Close()
 			switch req.Method {
 			case "initialize":
-				return map[string]any{"protocolVersion": 1, "agentCapabilities": fixture.AgentCapabilities}, nil
+				return map[string]any{"protocolVersion": 1, "agentCapabilities": fixture.AgentCapabilities, "agentInfo": map[string]string{"version": "1.5.25"}}, nil
 			case "session/resume", "session/load":
 				if mode == "resume_error" {
 					return nil, &acp.Error{Code: -32603, Message: "session not found"}
@@ -245,6 +259,10 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 					switch mode {
 					case "login_required":
 						return nil, &acp.Error{Code: -32000, Message: "login required"}
+					case "reject_meta":
+						if len(call.Params.Meta) > 0 {
+							return nil, &acp.Error{Code: -32602, Message: "unsupported session metadata"}
+						}
 					case "hang":
 						<-ctx.Done()
 						return nil, nil
@@ -271,8 +289,27 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 				}
 				return fixture.SessionNew, nil
 			case "session/set_mode":
+				if mode == "recorded_refusal" && call.Params.ModeID == "auto" {
+					return nil, &recorded.AutoModeError
+				}
+				if mode == "recorded_refusal" && call.Params.ModeID == "plan" {
+					return nil, &acp.Error{Code: -32602, Message: "unsupported mode"}
+				}
 				return struct{}{}, nil
 			case "session/set_config_option":
+				if mode == "recorded_options" || mode == "recorded_refusal" {
+					switch {
+					case call.Params.ConfigID == "mode" && call.Params.Value == "auto" && mode == "recorded_refusal":
+						return nil, &recorded.AutoConfigError
+					case call.Params.ConfigID == "model" && call.Params.Value == "gemini-4-carbon":
+						response = recorded.Carbon
+						return recorded.Carbon, nil
+					case call.Params.ConfigID == "model":
+						response = initialResponse
+					case call.Params.ConfigID == "thought_level" && call.Params.Value == "xhigh":
+						return nil, &recorded.XhighError
+					}
+				}
 				refuse := os.Getenv("KITE_ACP_FAKE_REFUSE_SET")
 				if refuse == "1" && mode == "revert_on_resume" || refuse == call.Params.ConfigID ||
 					mode == "no_effort_model" && call.Params.Value == "gemini-pro-orchestrator-argon" {
@@ -347,10 +384,7 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 				return nil, &acp.Error{Code: -32603, Message: "unexpected authentication"}
 			}
 		case "session/set_mode":
-			if mode != "refuse_mode" || params.ModeID != "review" || params.SessionID != "native" {
-				return nil, &acp.Error{Code: -32603, Message: "unexpected ACP mode request"}
-			}
-			return nil, &acp.Error{Code: -32602, Message: "unsupported mode"}
+			return nil, &acp.Error{Code: -32603, Message: "unexpected ACP mode request"}
 		case "fixture/request_permission":
 			params := json.RawMessage(`{"sessionId":"native","options":[{"optionId":"deny","name":"No","kind":"reject_once"}],"toolCall":{"toolCallId":"permission","title":"fixture approval","kind":"execute"}}`)
 			_ = peer.Call(ctx, "session/request_permission", params, nil)
@@ -535,6 +569,9 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 		name, mode, requested, machineDefault, configID, reason string
 		keyed, resume, retry                                    bool
 		permissionMode                                          wire.PermissionMode
+		effort, effective, effortReason                         string
+		permission, permissionSource, permissionReason          string
+		startError                                              string
 	}{
 		{name: "selection", mode: "agy_shape", requested: selected, configID: "model", permissionMode: "auto"},
 		{name: "already_current", mode: "agy_shape", requested: def},
@@ -545,6 +582,10 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 		{name: "resume", mode: "revert_on_resume", requested: selected, configID: "model", resume: true},
 		{name: "resume_retries", mode: "revert_on_resume", requested: selected, configID: "model", resume: true, retry: true},
 		{name: "private_catalog", mode: "agy_shape", requested: selected, configID: "model", keyed: true},
+		{name: "effort_applied", mode: "recorded_options", requested: selected, configID: "model", effort: "low", effective: "low"},
+		{name: "effort_unlisted", mode: "recorded_options", requested: selected, configID: "model", effort: "xhigh", effective: "high", effortReason: "not_listed"},
+		{name: "permission_refused", mode: "recorded_refusal", permissionMode: "auto", permission: "default", permissionSource: wire.RuntimePermissionFallback, permissionReason: "not_supported"},
+		{name: "plan_refused", mode: "recorded_refusal", permissionMode: "plan", startError: "permission_mode_unsupported"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -571,6 +612,7 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 			link := &RelayLink{cfg: cfg, modelsCache: newAgentModelsCache(), log: zap.NewNop(),
 				send: make(chan wire.Frame, 64), agents: []wire.AgentInfo{{Name: agent, Installed: true, Version: version}}}
 			starts := make(chan wire.SessionStarted, 4)
+			startErrors := make(chan wire.SessionError, 4)
 			p := NewProcSupervisor(t.Context(), cfg, func(f wire.Frame) {
 				if f.Type == wire.TypeSessionStarted {
 					var started wire.SessionStarted
@@ -578,16 +620,31 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 						starts <- started
 					}
 				}
+				if f.Type == wire.TypeSessionError {
+					var failed wire.SessionError
+					if f.Decode(&failed) == nil {
+						startErrors <- failed
+					}
+				}
 			}, nil, zap.NewNop())
 			p.onACPModelsObserved = link.observeACPSessionModels
 			t.Cleanup(p.CloseAll)
-			cmd := wire.SessionStart{Agent: agent, Model: tc.requested, Workspace: dir, Transport: wire.SessionTransportACP, RunID: "start"}
+			cmd := wire.SessionStart{Agent: agent, Model: tc.requested, Effort: tc.effort, Workspace: dir, Transport: wire.SessionTransportACP, RunID: "start"}
 			cmd.PermissionMode = tc.permissionMode
 			if tc.keyed {
 				installEgressGuard(t, "")
 				cmd.EphemeralEnv = map[string]string{"GEMINI_API_KEY": "fixture-provider-key"}
 			}
 			sid, err := p.StartAgent(cmd)
+			if tc.startError != "" {
+				if err == nil || len(starts) != 0 || len(startErrors) == 0 {
+					t.Fatalf("start=%q, error=%v, started events=%d", sid, err, len(starts))
+				}
+				if failed := <-startErrors; failed.Code != tc.startError {
+					t.Fatalf("session.error = %+v, want %s", failed, tc.startError)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -598,6 +655,17 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 					if start.Model != want || reason != "" && !slices.Contains(start.UnappliedDetails, wire.UnappliedDetail{Code: "model", Reason: reason}) {
 						t.Fatalf("unexpected session.started model=%q, details=%v", start.Model, start.UnappliedDetails)
 					}
+					if tc.effective != "" && (start.RuntimeOptions == nil || start.RuntimeOptions.Effort != tc.effective) {
+						t.Fatalf("runtime effort = %+v, want %s", start.RuntimeOptions, tc.effective)
+					}
+					if tc.effortReason != "" && !slices.Contains(start.UnappliedDetails, wire.UnappliedDetail{Code: "effort", Reason: tc.effortReason}) {
+						t.Fatalf("missing effort warning: %+v", start.UnappliedDetails)
+					}
+					if tc.permission != "" && (start.RuntimeOptions == nil || start.RuntimeOptions.Permission != tc.permission ||
+						start.RuntimeOptions.PermissionSource != tc.permissionSource ||
+						!slices.Contains(start.UnappliedDetails, wire.UnappliedDetail{Code: "permission", Reason: tc.permissionReason})) {
+						t.Fatalf("unexpected permission snapshot: %+v, details=%+v", start.RuntimeOptions, start.UnappliedDetails)
+					}
 				default:
 					t.Fatal("missing session.started")
 				}
@@ -605,7 +673,7 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				pid, count := 0, 0
+				pid, count, efforts := 0, 0, 0
 				var modes []string
 				for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 					var call acpFixtureCall
@@ -617,6 +685,13 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 						modes = append(modes, call.Params.ModeID)
 					}
 					if call.Method == "session/set_config_option" {
+						if call.Params.ConfigID == "thought_level" {
+							if call.Params.Value != tc.effort {
+								t.Fatalf("unexpected effort RPC: %+v", call)
+							}
+							efforts++
+							continue
+						}
 						count++
 						if call.Params.ConfigID != tc.configID || call.Params.Value != tc.requested {
 							t.Fatalf("unexpected set_config_option: %+v", call)
@@ -625,6 +700,9 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 				}
 				if count != map[bool]int{true: 1}[tc.configID != ""] {
 					t.Fatalf("set_config_option count=%d", count)
+				}
+				if efforts != map[bool]int{true: 1}[tc.effort != "" && tc.effortReason == ""] {
+					t.Fatalf("thought_level RPC count = %d", efforts)
 				}
 				if tc.permissionMode == "auto" && !slices.Equal(modes, []string{"auto"}) {
 					t.Fatalf("session/set_mode IDs = %q, want [auto]", modes)
@@ -641,6 +719,10 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 			state, err := loadDSHState(p.deliveryDir(sid))
 			if err != nil || state.SelectedModel != stored {
 				t.Fatalf("selected model was not durably recorded: %+v, %v", state, err)
+			}
+			if tc.permission != "" && (state.Identity.PermissionMode != wire.PermissionMode(tc.permission) ||
+				!p.permissionStartFailures.skip(agent, "v1.5.25", string(tc.permissionMode))) {
+				t.Fatalf("permission fallback was not recorded: %+v", state.Identity)
 			}
 			rec := link.modelsCache.data.Agents[agent]
 			if tc.keyed && (len(rec.Models) != 0 || len(link.send) != 0) ||
@@ -671,6 +753,193 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("factory_forms", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, fixture string
+			form          acpPermissionForm
+			check         func([]acpFixtureCall) bool
+		}{
+			{"set_mode", "agy_shape", acpPermissionForm{setMode: "auto"}, func(calls []acpFixtureCall) bool {
+				return slices.ContainsFunc(calls, func(c acpFixtureCall) bool { return c.Method == "session/set_mode" && c.Params.ModeID == "auto" })
+			}},
+			{"config_value", "agy_shape", acpPermissionForm{configValue: "accept-edits"}, func(calls []acpFixtureCall) bool {
+				return slices.ContainsFunc(calls, func(c acpFixtureCall) bool {
+					return c.Method == "session/set_config_option" && c.Params.ConfigID == "mode" && c.Params.Value == "accept-edits"
+				})
+			}},
+			{"args", "agy_shape", acpPermissionForm{args: []string{"--fixture-permission"}, argsBefore: "acp"}, func(calls []acpFixtureCall) bool {
+				return slices.Equal(calls[0].Args, []string{"--fixture-permission", "acp"})
+			}},
+			{"env", "agy_shape", acpPermissionForm{env: []string{"KITE_ACP_FIXTURE_PERMISSION=auto"}}, func(calls []acpFixtureCall) bool {
+				return calls[0].Env == "auto"
+			}},
+			{"meta", "agy_shape", acpPermissionForm{sessionMeta: map[string]any{"autoMode": true}}, func(calls []acpFixtureCall) bool {
+				return len(calls) == 2 && calls[1].Method == "session/new" && calls[1].Params.Meta["autoMode"] == true
+			}},
+			{"meta_refused", "reject_meta", acpPermissionForm{sessionMeta: map[string]any{"autoMode": true}}, func(calls []acpFixtureCall) bool {
+				return len(calls) == 3 && calls[1].Method == "session/new" && calls[1].Params.Meta["autoMode"] == true &&
+					calls[2].Method == "session/new" && len(calls[2].Params.Meta) == 0
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				const agent = "antigravity"
+				dir := t.TempDir()
+				trace := filepath.Join(dir, "trace.jsonl")
+				t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(dir, "daemon.env"))
+				t.Setenv("KITE_ACP_FAKE_ENTRY", "main")
+				t.Setenv("KITE_ACP_FAKE_MODE", tc.fixture)
+				t.Setenv("KITE_ACP_FAKE_TRACE", trace)
+				original := agentRows[agent]
+				row, profile := original, *original.acp
+				profile.permissions = map[wire.PermissionMode]acpPermissionForm{"auto": tc.form}
+				profile.permissionConfigID = "mode"
+				profile.factory = []wire.PermissionMode{"auto"}
+				row.acp = &profile
+				agentRows[agent] = row
+				t.Cleanup(func() { agentRows[agent] = original })
+
+				start := make(chan wire.SessionStarted, 1)
+				p := NewProcSupervisor(t.Context(), &Config{Workspace: dir, AgentBins: map[string]AgentSpec{agent: {Bin: self}}}, func(f wire.Frame) {
+					if f.Type == wire.TypeSessionStarted {
+						var event wire.SessionStarted
+						if f.Decode(&event) == nil {
+							start <- event
+						}
+					}
+				}, nil, zap.NewNop())
+				t.Cleanup(p.CloseAll)
+				cmd := wire.SessionStart{Agent: agent, Workspace: dir, Transport: wire.SessionTransportACP}
+				if _, err := p.StartAgent(cmd); err != nil {
+					t.Fatal(err)
+				}
+				event := <-start
+				mode, source := "auto", wire.RuntimePermissionFactory
+				if tc.fixture == "reject_meta" {
+					mode, source = "default", wire.RuntimePermissionFallback
+					if !p.permissionStartFailures.skip(agent, "v1.5.25", "auto") ||
+						!slices.Contains(event.UnappliedDetails, wire.UnappliedDetail{Code: "permission", Reason: "not_supported"}) {
+						t.Fatalf("metadata rejection not recorded: %+v", event.UnappliedDetails)
+					}
+				}
+				if event.RuntimeOptions == nil || event.RuntimeOptions.Permission != mode || event.RuntimeOptions.PermissionSource != source {
+					t.Fatalf("runtime permission = %+v", event.RuntimeOptions)
+				}
+				data, err := os.ReadFile(trace)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var calls []acpFixtureCall
+				for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+					var call acpFixtureCall
+					if err := json.Unmarshal([]byte(line), &call); err != nil {
+						t.Fatal(err)
+					}
+					calls = append(calls, call)
+				}
+				if len(calls) == 0 || !tc.check(calls) {
+					t.Fatalf("unexpected ACP trace: %+v", calls)
+				}
+			})
+		}
+	})
+
+	t.Run("factory_refusal_and_explicit_auto", func(t *testing.T) {
+		const agent = "antigravity"
+		dir := t.TempDir()
+		trace := filepath.Join(dir, "trace.jsonl")
+		t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(dir, "daemon.env"))
+		t.Setenv("KITE_ACP_FAKE_ENTRY", "main")
+		t.Setenv("KITE_ACP_FAKE_MODE", "recorded_refusal")
+		t.Setenv("KITE_ACP_FAKE_TRACE", trace)
+		original := agentRows[agent]
+		row, profile := original, *original.acp
+		profile.factory = []wire.PermissionMode{"auto", "bypassPermissions"}
+		row.acp = &profile
+		row.secretDelivery = []secretCheckRecord{{os: runtime.GOOS, permissionModes: []string{"auto"}, level: verifyReal}}
+		agentRows[agent] = row
+		t.Cleanup(func() { agentRows[agent] = original })
+
+		starts := make(chan wire.SessionStarted, 4)
+		p := NewProcSupervisor(t.Context(), &Config{Workspace: dir, AgentBins: map[string]AgentSpec{agent: {Bin: self}}}, func(f wire.Frame) {
+			if f.Type == wire.TypeSessionStarted {
+				var event wire.SessionStarted
+				if f.Decode(&event) == nil {
+					starts <- event
+				}
+			}
+		}, nil, zap.NewNop())
+		p.SetMCPIdentities(newMCPIdentityRegistry())
+		p.SetMCPEndpoint(filepath.Join(dir, "mcp.sock"), self)
+		p.secretEligible = func(string, string, string) bool { return true }
+		t.Cleanup(p.CloseAll)
+		for _, tc := range []struct {
+			request           wire.PermissionMode
+			mode, source      string
+			setAuto, eligible bool
+		}{
+			{"", "default", wire.RuntimePermissionFallback, true, false},
+			{"", "bypassPermissions", wire.RuntimePermissionFactory, false, false},
+			{"auto", "default", wire.RuntimePermissionFallback, false, true},
+		} {
+			if tc.eligible {
+				row.secretDelivery = []secretCheckRecord{{os: runtime.GOOS, permissionModes: []string{"default"}, level: verifyReal}}
+				agentRows[agent] = row
+			}
+			if err := os.WriteFile(trace, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			id, err := p.StartAgent(wire.SessionStart{Agent: agent, Workspace: dir, Transport: wire.SessionTransportACP, PermissionMode: tc.request})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var event wire.SessionStarted
+			select {
+			case event = <-starts:
+			default:
+				t.Fatal("missing session.started")
+			}
+			if event.RuntimeOptions == nil || event.RuntimeOptions.Permission != tc.mode || event.RuntimeOptions.PermissionSource != tc.source {
+				t.Fatalf("request %q runtime options = %+v", tc.request, event.RuntimeOptions)
+			}
+			if tc.source == wire.RuntimePermissionFallback &&
+				!slices.Contains(event.UnappliedDetails, wire.UnappliedDetail{Code: "permission", Reason: "not_supported"}) {
+				t.Fatalf("fallback did not report the refusal: %+v", event.UnappliedDetails)
+			}
+			data, err := os.ReadFile(trace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var auto, bypass bool
+			for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+				var call acpFixtureCall
+				if err := json.Unmarshal([]byte(line), &call); err != nil {
+					t.Fatal(err)
+				}
+				auto = auto || call.Method == "session/set_mode" && call.Params.ModeID == "auto"
+				bypass = bypass || slices.Equal(call.Args, []string{"--dangerously-skip-permissions", "acp"})
+			}
+			if auto != tc.setAuto || bypass != (tc.mode == "bypassPermissions") ||
+				!p.permissionStartFailures.skip(agent, "v1.5.25", "auto") ||
+				agentAutoApproval(agent, "1.5.25", p.permissionStartFailures, true) != "allow_all" {
+				t.Fatalf("request %q selected the wrong factory mode: %s", tc.request, data)
+			}
+			identity := p.mcpIdentities.lookup(id)
+			if identity == nil {
+				t.Fatal("missing session MCP identity")
+			}
+			identity.mu.Lock()
+			eligible, reason := identity.secretEligible, identity.secretIneligible
+			identity.mu.Unlock()
+			if eligible != tc.eligible || tc.eligible && reason != "" {
+				t.Fatalf("permission %s secret eligibility = %t (%s)", tc.mode, eligible, reason)
+			}
+			if err := p.acpSessionFor(id).Close(); err != nil {
+				t.Fatal(err)
+			}
+			eventuallyWithin(t, 5*time.Second, "ACP process retired", func() bool { return p.acpSessionFor(id) == nil })
+		}
+	})
 }
 
 func TestACPPlanAndToolLocationsReachPanels(t *testing.T) {

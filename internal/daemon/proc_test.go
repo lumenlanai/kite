@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,97 @@ import (
 	"github.com/lumenlanai/kite/internal/daemon/adapter"
 	"github.com/lumenlanai/kite/wire"
 )
+
+func TestStartAgentPermissionFallback(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX shell")
+	}
+	for _, tc := range []struct {
+		name, agent, mode, source, detail, failure string
+		disable, rejectHelp, earlyExit             bool
+	}{
+		{name: "factory_unavailable", agent: "kilo", rejectHelp: true, source: wire.RuntimePermissionFallback, detail: "version_too_old"},
+		{name: "disabled_relaxing_mode", agent: "kilo", mode: "auto", disable: true, source: wire.RuntimePermissionFallback},
+		{name: "missing_relaxing_mode", agent: "kilo", mode: "yolo", source: wire.RuntimePermissionFallback, detail: "not_supported"},
+		{name: "cli_refuses_relaxing_mode", agent: "kilo", mode: "auto", rejectHelp: true, source: wire.RuntimePermissionFallback, detail: "version_too_old"},
+		{name: "factory_early_exit", agent: "kilo", earlyExit: true, source: wire.RuntimePermissionFallback, detail: "version_too_old"},
+		{name: "disabled_narrowing_mode", agent: "kilo", mode: "attended", disable: true, failure: "permission_mode_disabled"},
+		{name: "attended_native_approval", agent: "auggie", mode: "attended", source: wire.RuntimePermissionMachine},
+		{name: "attended_native_no_prompt", agent: "pi", mode: "attended", failure: "permission_mode_unsupported"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(dir, "daemon.env"))
+			bin := filepath.Join(dir, "fixture-cli")
+			script := "#!/bin/sh\n"
+			script += "case \"$*\" in\n  --version) echo 1.2.3; exit 0;;\n"
+			if tc.rejectHelp {
+				script += "  *--help*) exit 2;;\n"
+			} else {
+				script += "  *--help*) exit 0;;\n"
+			}
+			if tc.earlyExit {
+				script += "  --auto*) exit 2;;\n"
+			}
+			script += "esac\nexit 0\n"
+			if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			sink := &frameSink{}
+			cfg := &Config{Workspace: dir, AgentBins: map[string]AgentSpec{tc.agent: {Bin: bin}}, PermissionModeAgentsConfigured: tc.disable}
+			p := NewProcSupervisor(t.Context(), cfg, sink.emit, nil, zap.NewNop())
+			t.Cleanup(func() { releaseAndWaitTestSessions(t, p, p.CloseAll) })
+			cmd := wire.SessionStart{Agent: tc.agent, Workspace: dir, PermissionMode: wire.PermissionMode(tc.mode)}
+			start := func() (wire.SessionStarted, wire.SessionError, error) {
+				t.Helper()
+				_, err := p.StartAgent(cmd)
+				if !waitGroupTimeout(&p.sessWG, 5*time.Second) {
+					t.Fatal("fixture PTY did not exit")
+				}
+				sink.mu.Lock()
+				defer sink.mu.Unlock()
+				var started wire.SessionStarted
+				var failed wire.SessionError
+				for _, frame := range sink.frames {
+					switch frame.Type {
+					case wire.TypeSessionStarted:
+						if decodeErr := frame.Decode(&started); decodeErr != nil {
+							t.Fatal(decodeErr)
+						}
+					case wire.TypeSessionError:
+						if decodeErr := frame.Decode(&failed); decodeErr != nil {
+							t.Fatal(decodeErr)
+						}
+					}
+				}
+				sink.frames = nil
+				return started, failed, err
+			}
+			started, failed, err := start()
+			if tc.failure != "" {
+				if err == nil || started.SessionID != "" || failed.Code != tc.failure {
+					t.Fatalf("start=%+v, failure=%+v, err=%v", started, failed, err)
+				}
+				return
+			}
+			if tc.earlyExit {
+				if err != nil || started.RuntimeOptions == nil || started.RuntimeOptions.Permission != "auto" ||
+					!p.permissionStartFailures.skip(tc.agent, "v1.2.3", "auto") {
+					t.Fatalf("factory early exit was not recorded: %+v, %v", started.RuntimeOptions, err)
+				}
+				started, _, err = start()
+			}
+			if err != nil || started.RuntimeOptions == nil || started.RuntimeOptions.Permission != "default" ||
+				started.RuntimeOptions.PermissionSource != tc.source {
+				t.Fatalf("runtime options = %+v, err=%v", started.RuntimeOptions, err)
+			}
+			if tc.source == wire.RuntimePermissionFallback &&
+				!slices.Contains(started.UnappliedDetails, wire.UnappliedDetail{Code: "permission", Reason: tc.detail}) {
+				t.Fatalf("missing fallback reason %q: %+v", tc.detail, started.UnappliedDetails)
+			}
+		})
+	}
+}
 
 func TestClaudeInteractiveLogin(t *testing.T) {
 	if runtime.GOOS == "windows" {

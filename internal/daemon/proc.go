@@ -228,8 +228,9 @@ func (t *procTransport) Close() error {
 
 // ProcSupervisor 管理本机的 agent 会话子进程生命周期。
 type ProcSupervisor struct {
-	onACPModelsObserved func(agent string, models []string)
-	interjectFallback   func(wire.TermDeliver)
+	onACPModelsObserved     func(agent string, models []string)
+	permissionStartFailures permissionStartFailures
+	interjectFallback       func(wire.TermDeliver)
 
 	shellsEnabled           atomic.Bool
 	turnArbiters            map[string]*turnArbiter // p.mu; retained across resumed runIds
@@ -409,9 +410,12 @@ type sessionMeta struct {
 	// permissionMode —— 机器级「各 agent 默认权限档」的档位串（vendor 专属，已经 StartAgent 按
 	// ttySpec.permissionModes 白名单校验）：spawnPTYSession 据此翻成该 vendor 的启动参数 / 注入环境。
 	// 空 = 原生默认；未知档在入口拒绝，attended 委派显式收窄且不继承用户自动档。
-	permissionMode wire.PermissionMode
-	transport      wire.SessionTransport
-	ephemeralEnv   map[string]string
+	permissionMode     wire.PermissionMode
+	permissionSource   string
+	permissionFallback *wire.UnappliedDetail
+	permissionVersion  string
+	transport          wire.SessionTransport
+	ephemeralEnv       map[string]string
 	// appMCP / appEnv —— 生态互联「连接云鸢」的工具面与凭据。
 	// 起进程后立即从元数据清除——凭据只活在子进程环境里，恢复会话须重新向 relay 取。
 	appMCPSkipped     []string
@@ -525,21 +529,22 @@ func clampDim(v int) uint16 {
 func NewProcSupervisor(ctx context.Context, cfg *Config, emit adapter.Emit, fetch BlobFetcher, log *zap.Logger) *ProcSupervisor {
 	deltas := newSecretDeltaFunnel(emit) // turn.delta 正文先过密钥交付的流式过滤 ③（secret_delta.go）
 	p := &ProcSupervisor{
-		cfg:               cfg,
-		emit:              deltas.emitter(),
-		deltas:            deltas,
-		fetch:             fetch,
-		log:               log,
-		ctx:               ctx,
-		state:             newSessionStateStore(),
-		sessions:          make(map[string]adapter.Session),
-		sessMeta:          make(map[string]sessionMeta),
-		sessActivity:      make(map[string]*atomic.Int64),
-		resumeInflight:    make(map[string]bool),
-		turnDoneSeen:      make(map[string]*tuiCompletionDedupe),
-		tuiBlocked:        make(map[string]tuiBlockedState),
-		tuiOutcomeLatches: make(map[string]*tuiOutcomeLatch),
-		tuiClosing:        make(map[string]bool),
+		cfg:                     cfg,
+		emit:                    deltas.emitter(),
+		deltas:                  deltas,
+		fetch:                   fetch,
+		log:                     log,
+		ctx:                     ctx,
+		state:                   newSessionStateStore(),
+		sessions:                make(map[string]adapter.Session),
+		sessMeta:                make(map[string]sessionMeta),
+		sessActivity:            make(map[string]*atomic.Int64),
+		resumeInflight:          make(map[string]bool),
+		turnDoneSeen:            make(map[string]*tuiCompletionDedupe),
+		tuiBlocked:              make(map[string]tuiBlockedState),
+		tuiOutcomeLatches:       make(map[string]*tuiOutcomeLatch),
+		tuiClosing:              make(map[string]bool),
+		permissionStartFailures: permissionStartFailures{cache: &agentModelsCache{data: agentModelsFile{Agents: make(map[string]agentModelsRecord)}}},
 	}
 	if cfg != nil && cfg.BuildCacheDir != "" {
 		p.buildCache = newAgentBuildCache(agentBuildCacheOptions{
@@ -1097,55 +1102,14 @@ func (p *ProcSupervisor) startAgentAt(cmd wire.SessionStart, receivedAt time.Tim
 	// 深度现在真的会拼进启动参数，而 relay 给出的「智能体默认」必须真是智能体默认，回显才可信。
 	effort := sessionEffort(p.cfg, vendor, transport, cmd.Effort)
 
-	// 各 agent 默认权限档（机器级设置）：web 从该机 scope.agentPermissions 取选中 agent 的档随
-	// session.start 下发。按 vendor 档位表（ttySpec.permissionModes，daemon 侧唯一权威）白名单校验——
-	// Unknown profiles are rejected: an invalid/forward value must never collapse to a more
-	// permissive default.
-	permMode, rollbackFallback, err := effectivePermissionMode(p.cfg, vendor, cmd.PermissionMode, false)
+	permission, err := p.resolveStartPermission(spec, vendor, transport, cmd.PermissionMode, workspace)
 	if err != nil {
-		p.emitSessionErrorForRequest(cmd.RequestID, "", "permission_mode_disabled", fmt.Sprintf("%s 权限档增强已在该机关闭，请改用原生默认档", agent), "")
+		p.emitSessionErrorForRequest(cmd.RequestID, "", permission.errorCode, err.Error(), "")
 		return "", err
 	}
-	if rollbackFallback {
-		p.log.Warn("permission mode enhancement disabled; delegation uses native conservative mode", zap.String("vendor", vendor))
-	}
-	// 出厂默认审批档：用户没在「机器 × 智能体」矩阵里指定时，起会话直接用各家的自动审批档，而不是
-	// 让远程会话卡在逐条询问上（用户 2026-07-24 拍板）。只作用于真 TUI 的自起会话，
-	// 关掉权限增强的机器保持原生默认。
-	if transport != wire.SessionTransportACP &&
-		p.cfg.PermissionModeEnabled(vendor) {
-		permMode = p.factoryPermissionMode(spec, vendor, permMode)
-	}
-	transportFallback := false
-	if !agentUsesACP(vendor, transport) {
-		permMode, transportFallback, err = permissionModeForTransport(permissionSpecFor(vendor), permMode, false, transport)
-	}
-	if err != nil {
-		p.emitSessionErrorForRequest(cmd.RequestID, "", "permission_mode_transport_unsupported", fmt.Sprintf("%s 当前会话承载无法应用权限档 %q，请改用原生默认档", agent, permMode), "")
-		return "", err
-	}
-	if transportFallback {
-		p.log.Warn("non-TUI delegated session uses native conservative permission mode", zap.String("vendor", vendor), zap.String("transport", string(transport)))
-	}
-	if !slices.Contains(wire.PermissionModeUniversal, string(permMode)) && !slices.Contains(agentPermissionModes(vendor), string(permMode)) {
-		p.emitSessionErrorForRequest(cmd.RequestID, "", "permission_mode_invalid",
-			fmt.Sprintf("%s 不支持权限档 %q，请刷新机器设置后重试", agent, permMode), "")
-		return "", fmt.Errorf("daemon: vendor %q 不支持权限档 %q", vendor, permMode)
-	}
-	// Generic ACP checks permissions with its row and login through the ACP peer.
 	row, _ := rowFor(vendor)
 	genericACP := acpRoute(row, transport) && row.acp.startManaged == nil
 	if !genericACP {
-		if _, _, ok := permissionSpecFor(vendor).permissionArgs(string(permMode)); !ok {
-			p.emitSessionErrorForRequest(cmd.RequestID, "", "permission_mode_unsupported",
-				fmt.Sprintf("%s 当前版本无法安全应用权限档 %q", agent, permMode), "")
-			return "", fmt.Errorf("daemon: vendor %q 无法映射权限档 %q", vendor, permMode)
-		}
-		if err := preflightPermissionMode(p.ctx, spec, vendor, permMode, workspace); err != nil {
-			p.emitSessionErrorForRequest(cmd.RequestID, "", "permission_mode_cli_unsupported",
-				fmt.Sprintf("%s 当前安装版本无法安全应用权限档 %q：%v", agent, permMode, err), "")
-			return "", fmt.Errorf("daemon: permission mode preflight: %w", err)
-		}
 
 		// Check login before spawning the terminal so interactive setup can report an actionable error.
 		// 该机该 vendor 未订阅登录 → 不静默起一个未登录终端，而是 emit session.error 明确该去那台机登录。
@@ -1182,16 +1146,19 @@ func (p *ProcSupervisor) startAgentAt(cmd wire.SessionStart, receivedAt time.Tim
 	// lifecycleRunID：relay 为这次启动分配的 runId，session.started 必须原样回带；漏了 relay 会把
 	// 这次启动当成别的生命周期丢掉，会话无法启动。
 	meta := sessionMeta{lifecycleRunID: cmd.RunID, requestID: cmd.RequestID, agent: agent, vendor: vendor, workspace: workspace, model: model, effort: effort, startedBy: cmd.StartedBy,
-		permissionMode:    permMode,
-		transport:         transport,
-		actionProjectID:   cmd.ActionProjectID,
-		actionWorkOrderID: cmd.ActionWorkOrderID,
-		actionRole:        cmd.ActionRole,
-		actionAttempt:     cmd.ActionAttempt,
-		purpose:           cmd.Purpose,
-		ephemeralEnv:      ephemeralEnv,
-		appMCP:            cmd.AppMCP,
-		appMCPLoaded:      true, appMCPUnavailable: cmd.AppMCPUnavailable,
+		permissionMode:     permission.mode,
+		permissionSource:   permission.source,
+		permissionFallback: permission.detail,
+		permissionVersion:  permission.version,
+		transport:          transport,
+		actionProjectID:    cmd.ActionProjectID,
+		actionWorkOrderID:  cmd.ActionWorkOrderID,
+		actionRole:         cmd.ActionRole,
+		actionAttempt:      cmd.ActionAttempt,
+		purpose:            cmd.Purpose,
+		ephemeralEnv:       ephemeralEnv,
+		appMCP:             cmd.AppMCP,
+		appMCPLoaded:       true, appMCPUnavailable: cmd.AppMCPUnavailable,
 		appEnv: cmd.AppEnv,
 		cols:   clampDim(cmd.Cols), rows: clampDim(cmd.Rows),
 		keyPlan: runtimePlan(cmd.KeySource, cmd.KeyVersion), initialPrompt: cmd.InitialPrompt, initialPromptClass: cmd.InitialPromptClass, initialDeliveryID: cmd.InitialDeliveryID, initialAttachments: cmd.InitialAttachments}
@@ -1207,89 +1174,187 @@ func (p *ProcSupervisor) startAgentAt(cmd wire.SessionStart, receivedAt time.Tim
 	return sessionID, nil
 }
 
-// factoryPermissionModes 是各 vendor 的出厂默认审批档**优先级链**（档位串对齐官方，见 ttySpec）：
-// 未在矩阵里配置时按链首档起会话，该档在本机装的 CLI 上不可用就顺延下一档，全不可用才回原生默认。
-// 链首刻意避开「完全无护栏」那类档（claude bypassPermissions / codex Full Access / copilot --allow-all）：
-// 远程操控要省事，但不该默认把沙箱一起卸了。
-//
-//   - claude：auto = 官方「全部放行 + 后台安全检查」，账号不满足条件时顺延 acceptEdits（放行编辑与
-//     常见文件操作）。
-//   - codex：auto = 官方 Approve for me / Auto-review（on-request + workspace-write，由自动 reviewer
-//     代用户审查越界请求）；不是 approval_policy=never。
-//   - copilot：autopilot = 官方自主模式；官方同时要求配齐工具权限，否则它会自动拒绝需批准的工具。
-//   - qoder：auto，顺延 accept_edits。kimi：yolo（官方跳过常规审批）。CodeBuddy：auto，顺延
-//     acceptEdits。opencode：allow。
-//   - trae 无权限开关，不登记。
-//   - deepseek 不登记：它出厂就是 workspace-write（可读写工作区、不逐步询问），已经是「省事」那一端；
-//     另外两档一个更严一个卸沙箱，都不该由我们替用户默认切过去。
-//
-// factoryPermissionUnavailable 记「某 bin 的某档刚探测失败」的时刻。preflight 只缓存成功（好让原地
-// 升级 CLI 能自动恢复），但出厂默认是**每次起会话**都要过的路：不记失败的话，链首档不可用的机器每
-// 次起会话都要白等一次 5s 探测超时。这里按 TTL 记短期失败，既不拖慢起会话，也不会把结论钉死。
-var factoryPermissionUnavailable sync.Map // key: bin\x00vendor\x00mode → time.Time
+type permissionReach uint8
 
-// factoryPermissionRetryAfter 是失败档的重探间隔：远小于用户升级 CLI 的节奏，又足够挡住连续起会话。
-const factoryPermissionRetryAfter = 10 * time.Minute
+const (
+	permissionGuarded permissionReach = iota + 1
+	permissionEdits
+	permissionAll
+)
 
-// factoryPermissionMode 在未显式指定档位时挑一个可用的出厂默认档。显式档（含 default）原样返回：
-// 用户选了什么就是什么，出厂默认只填空缺。
-func (p *ProcSupervisor) factoryPermissionMode(spec AgentSpec, vendor string, mode wire.PermissionMode) wire.PermissionMode {
-	if strings.TrimSpace(string(mode)) != "" {
-		return mode
+type nativeApprovalKind uint8
+
+const (
+	nativeApprovalUnknown nativeApprovalKind = iota
+	nativeApprovalNoPrompt
+	nativeApprovalAsks
+)
+
+type permissionDirection uint8
+
+const (
+	permissionNarrowing permissionDirection = iota + 1
+	permissionRelaxing
+)
+
+func (row agentRow) permissionDirection(mode string) permissionDirection {
+	if direction := row.direction[mode]; direction != 0 {
+		return direction
 	}
-	tty := ttySpecFor(vendor)
-	for _, candidate := range tty.factoryPermissionChain {
-		if _, _, ok := tty.permissionArgs(candidate); !ok {
+	if slices.Contains(wire.PermissionModeNarrowing, mode) {
+		return permissionNarrowing
+	}
+	if slices.Contains(wire.PermissionModeRelaxing, mode) {
+		return permissionRelaxing
+	}
+	return 0
+}
+
+func (row agentRow) permissionChain(genericACP bool) []wire.PermissionMode {
+	if genericACP {
+		return row.acp.factory
+	}
+	chain := make([]wire.PermissionMode, 0, len(row.tty.factoryPermissionChain))
+	for _, mode := range row.tty.factoryPermissionChain {
+		chain = append(chain, wire.PermissionMode(mode))
+	}
+	return chain
+}
+
+type permissionResolution struct {
+	mode      wire.PermissionMode
+	source    string
+	detail    *wire.UnappliedDetail
+	version   string
+	errorCode string
+}
+
+func (p *ProcSupervisor) resolveStartPermission(spec AgentSpec, vendor string, transport wire.SessionTransport, requested wire.PermissionMode, workspace string) (permissionResolution, error) {
+	mode := wire.PermissionMode(strings.TrimSpace(string(requested)))
+	row, _ := rowFor(vendor)
+	genericACP := acpRoute(row, transport) && row.acp.startManaged == nil
+	native := permissionResolution{mode: "default", source: wire.RuntimePermissionAgentDefault}
+	if mode == "default" {
+		native.source = wire.RuntimePermissionMachine
+		return native, nil
+	}
+	enabled := p.cfg.PermissionModeEnabled(vendor)
+	tty := permissionSpecFor(vendor)
+	mapped := func(candidate wire.PermissionMode) bool {
+		if genericACP {
+			_, ok := row.acp.permissions[candidate]
+			return ok
+		}
+		_, _, ok := tty.permissionArgs(string(candidate))
+		return ok
+	}
+	direction := row.permissionDirection(string(mode))
+	unavailable := func(code, reason string) (permissionResolution, error) {
+		if direction == permissionRelaxing || mode == "" {
+			return permissionResolution{mode: "default", source: wire.RuntimePermissionFallback,
+				detail: &wire.UnappliedDetail{Code: "permission", Reason: reason}}, nil
+		}
+		return permissionResolution{errorCode: code}, fmt.Errorf("%s cannot apply permission mode %q (%s)", vendor, mode, code)
+	}
+	if mode == "" && (!enabled || len(row.permissionChain(genericACP)) == 0) {
+		return native, nil
+	}
+	if mode != "" && direction == 0 {
+		return unavailable("permission_mode_invalid", "")
+	}
+	if !enabled {
+		return unavailable("permission_mode_disabled", "")
+	}
+	if !mapped(mode) && mode != "" {
+		if mode == wire.PermissionModeAttended && row.nativeApproval != nativeApprovalNoPrompt {
+			native.source = wire.RuntimePermissionMachine
+			return native, nil
+		}
+		return unavailable("permission_mode_unsupported", "not_supported")
+	}
+	if mode != "" && !genericACP && !agentUsesACP(vendor, transport) {
+		if err := permissionModeForTransport(tty, mode, transport); err != nil {
+			return unavailable("permission_mode_transport_unsupported", "not_supported")
+		}
+	}
+	_, version := launchBinVersion(p.ctx, spec.Bin, nil, workspace, "")
+	preflight := func(candidate wire.PermissionMode) error {
+		if genericACP {
+			return preflightACPPermission(p.ctx, spec, row.acp, candidate, workspace)
+		}
+		return preflightPermissionMode(p.ctx, spec, vendor, candidate, workspace)
+	}
+	if mode == "" {
+		selected := p.factoryPermissionMode(vendor, version, row.permissionChain(genericACP), mapped, preflight)
+		if selected == "" {
+			return unavailable("permission_mode_cli_unsupported", "version_too_old")
+		}
+		return permissionResolution{mode: selected, source: wire.RuntimePermissionFactory, version: version}, nil
+	}
+	if p.permissionStartFailures.skip(vendor, version, string(mode)) {
+		return unavailable("permission_mode_unsupported", "not_supported")
+	}
+	if err := preflight(mode); err != nil {
+		p.permissionStartFailures.record(vendor, version, string(mode), permissionPreflightFailure)
+		return unavailable("permission_mode_cli_unsupported", "version_too_old")
+	}
+	return permissionResolution{mode: mode, source: wire.RuntimePermissionMachine, version: version}, nil
+}
+
+// The factory chain prefers guarded automation, then a permitted alternative for
+// that vendor. Editions supplied by machine policy never advance this chain.
+func (p *ProcSupervisor) factoryPermissionMode(vendor, version string, chain []wire.PermissionMode, mapped func(wire.PermissionMode) bool, preflight func(wire.PermissionMode) error) wire.PermissionMode {
+	for _, candidate := range chain {
+		if !mapped(candidate) || p.permissionStartFailures.skip(vendor, version, string(candidate)) {
 			continue
 		}
-		key := spec.Bin + "\x00" + wire.VendorOf(vendor) + "\x00" + candidate
-		if at, ok := factoryPermissionUnavailable.Load(key); ok {
-			if failedAt, isTime := at.(time.Time); isTime && time.Since(failedAt) < factoryPermissionRetryAfter {
+		if err := preflight(candidate); err != nil {
+			p.permissionStartFailures.record(vendor, version, string(candidate), permissionPreflightFailure)
+			p.log.Info("出厂默认审批档在本机不可用，顺延下一档",
+				zap.String("vendor", vendor), zap.String("mode", string(candidate)), zap.Error(err))
+			continue
+		}
+		return candidate
+	}
+	return ""
+}
+
+func permissionModeForTransport(spec ttySpec, mode wire.PermissionMode, transport wire.SessionTransport) error {
+	args, env, _ := spec.permissionArgs(string(mode))
+	if len(args)+len(env) != 0 && transport == wire.SessionTransportACP {
+		return fmt.Errorf("permission mode %q cannot be represented by transport %q", mode, transport)
+	}
+	return nil
+}
+
+func agentAutoApproval(vendor, version string, failures permissionStartFailures, enabled bool) string {
+	row, _ := rowFor(vendor)
+	genericACP := row.acp != nil && row.acp.startManaged == nil
+	if enabled {
+		for _, mode := range row.permissionChain(genericACP) {
+			if failures.skip(vendor, permissionCLIVersion(version), string(mode)) {
 				continue
 			}
-			factoryPermissionUnavailable.Delete(key)
+			reach := row.tty.permissionModes[string(mode)].reach
+			if genericACP {
+				reach = row.acp.permissions[mode].reach
+			}
+			switch reach {
+			case permissionAll:
+				return "allow_all"
+			case permissionGuarded, permissionEdits:
+				return "auto"
+			}
 		}
-		if err := preflightPermissionMode(p.ctx, spec, vendor, wire.PermissionMode(candidate)); err != nil {
-			factoryPermissionUnavailable.Store(key, time.Now())
-			p.log.Info("出厂默认审批档在本机不可用，顺延下一档",
-				zap.String("vendor", vendor), zap.String("mode", candidate), zap.Error(err))
-			continue
-		}
-		return wire.PermissionMode(candidate)
 	}
-	return mode
-}
-
-func effectivePermissionMode(cfg *Config, vendor string, requested wire.PermissionMode, delegated bool) (wire.PermissionMode, bool, error) {
-	mode := wire.PermissionMode(strings.TrimSpace(string(requested)))
-	if delegated {
-		mode = wire.PermissionModeAttended
+	switch row.nativeApproval {
+	case nativeApprovalNoPrompt:
+		return "native"
+	case nativeApprovalAsks:
+		return "ask"
+	default:
+		return ""
 	}
-	if cfg.PermissionModeEnabled(vendor) {
-		return mode, false, nil
-	}
-	if delegated {
-		// Native default is the rollback posture: no auto/yolo permission arguments are injected.
-		return "", true, nil
-	}
-	if mode != "" && mode != "default" {
-		return "", false, fmt.Errorf("daemon: permission mode enhancement disabled for %q", vendor)
-	}
-	return mode, false, nil
-}
-
-func permissionModeForTransport(spec ttySpec, mode wire.PermissionMode, delegated bool, transport wire.SessionTransport) (wire.PermissionMode, bool, error) {
-	args, env, ok := spec.permissionArgs(string(mode))
-	if !ok {
-		return "", false, fmt.Errorf("permission mode %q has no mapping", mode)
-	}
-	if len(args)+len(env) == 0 || transport != wire.SessionTransportACP {
-		return mode, false, nil
-	}
-	if delegated {
-		return "", true, nil
-	}
-	return "", false, fmt.Errorf("permission mode %q cannot be represented by transport %q", mode, transport)
 }
 
 func validRequestedSessionID(value string) bool {
@@ -1348,6 +1413,10 @@ func (p *ProcSupervisor) spawnSession(sessionID string, spec AgentSpec, meta ses
 	if agentUsesACP(meta.vendor, meta.transport) {
 		// An ACP startup failure is terminal because PTY cannot restore its session state.
 		if err := p.spawnACPSession(sessionID, spec, meta, false, emitStarted); err != nil {
+			if errors.Is(err, errACPPermissionUnsupported) {
+				p.emitSessionErrorForRequest(meta.requestID, "", errACPPermissionUnsupported.Error(), "", "")
+				return err
+			}
 			if errors.Is(err, errRuntimeMarkerFailed) {
 				p.emitSessionErrorForRequest(meta.requestID, sessionID, "runtime_marker_failed", "", "")
 				return err
@@ -1924,10 +1993,7 @@ func agentPermissionModes(vendor string) []string {
 	row, _ := rowFor(vendor)
 	if row.acp != nil && row.acp.startManaged == nil {
 		modes := []string{"default"}
-		for mode := range row.acp.modes {
-			modes = append(modes, string(mode))
-		}
-		for mode := range row.acp.modeArgs {
+		for mode := range row.acp.permissions {
 			modes = append(modes, string(mode))
 		}
 		sort.Strings(modes)
@@ -2010,12 +2076,13 @@ func projectAgentCaps(vendor string, info *wire.AgentInfo) {
 		info.Caps = &wire.AgentCaps{
 			PhaseShape:      phaseShape,
 			ReadOnlyWork:    row.readOnlyWork,
-			PerModelEfforts: row.perModelEfforts,
+			PerModelEfforts: row.perModelEfforts || acpModelsHandshake(vendor),
 			Dispatchable:    info.ReportChannel == wire.ReportChannelReady,
 			Resume:          resume,
 			JoinRunningTurn: row.tty.joinsRunningTurn || row.carrier == carrierCodexProto,
 			Status:          status,
 			PermissionModes: agentPermissionModes(vendor),
+			AutoApproval:    agentAutoApproval(vendor, info.Version, permissionStartFailures{}, true),
 			UnattendedWrite: row.headless != nil && row.headless.unattendedWrite,
 			ImageGenerate:   row.imageGenerate,
 			SecretDelivery:  row.secretDeliveryOpen(runtime.GOOS),
