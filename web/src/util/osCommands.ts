@@ -8,7 +8,7 @@
 //   - OS 空（旧 daemon 未上报）→ **回落「多平台全列」**，不臆测、不回归（让用户照自己系统挑）。
 //   - 命令本身（kite-daemon service …）是产品自带 CLI 的静态文案，可内置；运行时配置（域名等）不在此。
 //
-// 供需求 12（删除/卸载命令）/ 需求 2（shell 授予）/ 需求 5（安装引导）/ 需求 7（离线重拉）共用，
+// 供需求 12（删除/卸载命令）/ 需求 5（安装引导）/ 需求 7（离线重拉）共用，
 // 避免各 UI 再各写一份 OS 判断而漂移。
 
 import restartCommands from '../../shared/machine-restart-commands.json'
@@ -80,68 +80,24 @@ export function inlineCommands(cmds: OsCommand[]): string {
   return cmds.map((c) => `${c.label}：${c.cmd}`).join('；')
 }
 
-// ── shell 授予完整开启步骤──
-// 真机反馈：原 shell 授予提示太空泛（用户不知在哪设、要重启）。按该机 OS 给完整命令：
-// daemon.env 配置文件路径 + 写入 KITE_DAEMON_ALLOW_SHELL=1 的命令 + 重启 daemon 命令。
-// 配置真相核自 daemon config.go：defaultConfFile()（路径）+ envBool ALLOW_SHELL（开关）。
-export interface ShellEnableSteps {
-  os: KnownOS
-  label: string
-  confPath: string // daemon.env 路径（按 OS）
-  enableCmd: string // 写入 ALLOW_SHELL=1 的命令（可复制粘贴）
-  restartCmd: string // 重启 user 态 daemon 服务令配置生效
-}
-
-const SHELL_STEPS: Record<KnownOS, Omit<ShellEnableSteps, 'os' | 'label'>> = {
+// ── daemon.env 位置与重启命令（按 OS）──
+// 连通性自助（代理排查）用：daemon.env 路径 + 重启 user 态 daemon 服务令配置生效的命令。
+// 配置真相核自 daemon config.go：defaultConfFile()（路径）。
+const DAEMON_ENV: Record<KnownOS, { confPath: string; restartCmd: string }> = {
   linux: {
     confPath: '~/.config/kite/daemon.env',
-    enableCmd:
-      'mkdir -p ~/.config/kite && echo "KITE_DAEMON_ALLOW_SHELL=1" >> ~/.config/kite/daemon.env',
     restartCmd: restartCommand('linux'),
   },
   darwin: {
-    // 路径含空格（"Application Support"）须转义——否则用户把这段 <code> 复制进命令（cat/open/编辑）时 zsh
-    // 在空格处断开 → `no such file or directory: …/Library/Application`（真机反馈）。
-    // 与下方 enableCmd 同款转义，保持一致、copy-safe。
+    // 路径含空格（"Application Support"）须转义——否则用户把这段 <code> 复制进命令时 zsh 在空格处断开。
     confPath: '~/Library/Application\\ Support/Kite/daemon.env',
-    enableCmd:
-      'mkdir -p ~/Library/Application\\ Support/Kite && echo "KITE_DAEMON_ALLOW_SHELL=1" >> ~/Library/Application\\ Support/Kite/daemon.env',
     restartCmd: restartCommand('darwin'),
   },
   windows: {
     confPath: '%LOCALAPPDATA%\\Kite\\daemon.env',
-    // PowerShell 一行写入（比记事本手改更可复制；目录由 daemon 首启已建）。
-    enableCmd: 'Add-Content "$env:LOCALAPPDATA\\Kite\\daemon.env" "KITE_DAEMON_ALLOW_SHELL=1"',
-    // 重启 = 杀掉 daemon **并确保有人把它拉回来**，新 daemon 重读 daemon.env → ALLOW_SHELL 生效。
-    // 真机教训（别再给「错误命令」）：装好后这一会话里 daemon 常是 install 直接拉起的**裸进程、没有 launcher 在 supervise**
-    //（launcher 只注册到「下次登录自启」）。此时光 `Stop-Process kite-daemon` 没人重拉 → 客户机直接离线到下次登录。
-    // 故：先停 daemon；若没有 launcher 在跑，就隐藏窗口拉起 launcher（它再 spawn→wait→respawn daemon，读新 env）。
-    // 已有 launcher 在跑则它自己会重拉，不重复起。全程 PowerShell 原生 `;`（**不用 `&&`**，Win PowerShell 5.x 不认 `&&`）。
+    // 重启 = 杀掉 daemon **并确保有人把它拉回来**（命令正文见 shared/machine-restart-commands.json）。
     restartCmd: restartCommand('windows'),
   },
-}
-
-// 任意平台兜底重启（上面平台专属命令不通时用这条）——按 OS 给**该平台 shell 能跑**的形式：
-// 类 Unix 用 `&&`（bash 认）；Windows 用 PowerShell 原生 `;`（Win PowerShell 5.x 不认 `&&`，会报
-//「标记"&&"不是此版本中的有效语句分隔符」——真机踩过）。Win 兜底直接重拉 launcher（不依赖 kite-daemon 在 PATH）。
-export function shellRestartFallback(os: MachineOS): string {
-  if (normalizeOS(os) === 'windows') {
-    return 'Start-Process "$env:LOCALAPPDATA\\Kite\\kite-launcher.exe" -WindowStyle Hidden'
-  }
-  // 类 Unix：全路径（不依赖 kite-daemon 在 PATH）+ && 串联（bash 认）。未知 OS 回落 linux 路径。
-  const p = DAEMON_PATH[normalizeOS(os) === 'darwin' ? 'darwin' : 'linux']
-  return `${p} service stop && ${p} service start`
-}
-
-// 按机器 OS 返回 shell 开启步骤：已知 OS → 单条该平台；未知 → 三平台全列（让用户照自己系统挑）。
-export function shellEnableSteps(os: MachineOS): ShellEnableSteps[] {
-  const all: ShellEnableSteps[] = PLATFORMS.map((p) => ({
-    os: p.os,
-    label: p.label,
-    ...SHELL_STEPS[p.os],
-  }))
-  const norm = normalizeOS(os)
-  return norm ? all.filter((s) => s.os === norm) : all
 }
 
 // ── 离线机重新拉起 daemon 的命令──
@@ -184,7 +140,7 @@ export function workspaceExample(os: MachineOS): string {
 
 // ── 连通性自助：代理排查步骤──
 // 整机靠代理出网（clash / sing-box 等）时 relay 长连可能连不上：给「在 daemon.env 配 HTTPS_PROXY 或开
-// KITE_DAEMON_USE_SYSTEM_PROXY=1 后按 OS 重启」的步骤。confPath / restartCmd 复用 SHELL_STEPS 单一真相源，
+// KITE_DAEMON_USE_SYSTEM_PROXY=1 后按 OS 重启」的步骤。confPath / restartCmd 复用 DAEMON_ENV 单一真相源，
 // 命令不在组件硬编码；代理地址用占位示例（用户替换成自己的）。
 export interface ProxyTroubleshootSteps {
   os: KnownOS
@@ -198,7 +154,7 @@ export interface ProxyTroubleshootSteps {
 // 代理地址占位示例（clash / sing-box 常见本地 http 口）；用户替换成自己的实际代理。不是运行时配置、是文案示例。
 const PROXY_PLACEHOLDER = 'http://127.0.0.1:7890'
 
-// 各平台「往 daemon.env 追加配置行」的命令（confPath / restartCmd 复用 SHELL_STEPS，不重复维护）。
+// 各平台「往 daemon.env 追加配置行」的命令（confPath / restartCmd 复用 DAEMON_ENV，不重复维护）。
 const PROXY_APPEND: Record<KnownOS, Pick<ProxyTroubleshootSteps, 'setProxyCmd' | 'useSystemProxyCmd'>> = {
   linux: {
     setProxyCmd: `mkdir -p ~/.config/kite && echo "HTTPS_PROXY=${PROXY_PLACEHOLDER}" >> ~/.config/kite/daemon.env`,
@@ -221,8 +177,8 @@ export function proxyTroubleshootSteps(os: MachineOS): ProxyTroubleshootSteps[] 
   const all: ProxyTroubleshootSteps[] = PLATFORMS.map((p) => ({
     os: p.os,
     label: p.label,
-    confPath: SHELL_STEPS[p.os].confPath,
-    restartCmd: SHELL_STEPS[p.os].restartCmd,
+    confPath: DAEMON_ENV[p.os].confPath,
+    restartCmd: DAEMON_ENV[p.os].restartCmd,
     ...PROXY_APPEND[p.os],
   }))
   const norm = normalizeOS(os)

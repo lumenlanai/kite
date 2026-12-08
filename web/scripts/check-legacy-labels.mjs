@@ -15,7 +15,7 @@
  *   - 「动静留在成员动态里」：成员动态的浮钮与抽屉已拿掉，不能再指向它；
  *   - 文案里单独出现的 daemon（中英文都算；用户看到的是「云鸢」/ Kite），以及 relay（Kite 的服务端对用户不是一个要认的名字）。
  *     程序名 kite-daemon、文件名 daemon.env、注册名 KiteDaemon 是用户真要认的名字，不算。
- * 步骤块里的命令（含 KITE_DAEMON_ALLOW_SHELL=1）放在 src/util/osCommands.ts，不在扫描范围内，这就是它们的白名单；
+ * 步骤块里的命令放在 src/util/osCommands.ts，不在扫描范围内，这就是它们的白名单；
  * 往 i18n 文案或模板里写这些词一律算命中。
  *
  * 扫两处用户眼前的文字，命中任何一条退出码 1：
