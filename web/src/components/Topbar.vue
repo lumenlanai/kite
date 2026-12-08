@@ -370,6 +370,7 @@ function toggleMore() {
 
       <!-- 通知中心铃铛：单色 SVG，未读角标（红点=安全/账单失败，否则中性点；零未读不渲）。 -->
       <button
+        v-if="webCaps.notificationCenter !== false"
         type="button"
         class="pill icon-pill bell-pill"
         :title="t('notify.title')"
