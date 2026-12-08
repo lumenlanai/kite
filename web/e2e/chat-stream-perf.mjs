@@ -123,6 +123,11 @@ async function onePass(index) {
   if (!(await composer.isVisible()) && (await more.isVisible())) await more.click()
   if (await toChat.isVisible()) await toChat.click()
   await composer.waitFor({ timeout: 90000 })
+  // 回放开始前一直贴底（与用户停在最新一条一样）：行挂上去、高度量准之前，位置可能差几像素。
+  await page.evaluate(() => {
+    const go = () => { const sc = document.querySelector('[data-testid="chat-scroll"]'); if (sc) sc.scrollTop = sc.scrollHeight }
+    const timer = setInterval(() => (window.__kiteReplay?.started ? clearInterval(timer) : go()), 150)
+  })
   // 观测器自检：页里故意占 120ms，长任务观测器必须记到，否则「长任务 0」不可信。
   await page.evaluate(() => { for (const t = performance.now(); performance.now() - t < 120;); })
   await page.waitForFunction(() => window.__kiteReplay?.started, null, { timeout: 120000 })
@@ -195,6 +200,7 @@ async function onePass(index) {
     lastRowShown: lastRowShown > 0,
     scene,
     lastKey: data.replay.lastKey,
+    tickRenders: [20, 21, 30].map((i) => data.meas.filter(([n, t]) => t >= tickAt[i] && t < tickAt[i + 1] && /^<(ChatPane|ChatView|ChatWorkingLine|ChatUserBubble|MarkdownRenderer|ChatActionRow)> /.test(n)).map(([n, t]) => `${Math.round(t - tickAt[i])}ms ${n}`)),
     trigQuiet: data.trig.filter((x) => x[0] >= quietFrom && x[0] < quietEnd).slice(0, 24),
     trigCounts: Object.entries(data.trig.reduce((m, x) => ((m[`${x[1]} ${x[2]} ${x[3]} ${x[5]}`] = (m[`${x[1]} ${x[2]} ${x[3]} ${x[5]}`] ?? 0) + 1), m), {})).sort((a, b) => b[1] - a[1]).slice(0, 12),
     quietEntries: data.meas.filter(([, t]) => t >= quietFrom && t < quietEnd).slice(0, 40).map(([n, t]) => `${Math.round(t - quietFrom)}ms ${n}`),
