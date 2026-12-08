@@ -146,11 +146,11 @@ func perfScrub(t testing.TB, v any, key string) any {
 
 // perfStreamTicks 取最长的一条正文，按 daemon 的合批方式切成 12 个逐步变长的前缀（同一编号、挂在最后一轮下），追加为 12 拍。
 func perfStreamTicks(t testing.TB, p *Projection, items []wire.ConvItem) []perfTick {
-	var long, last *wire.ConvItem
+	last, li := (*wire.ConvItem)(nil), -1
 	var maxSeq, maxAt int64
 	for i := range items {
-		if items[i].Kind == wire.ConvKindText && (long == nil || len(items[i].Text) > len(long.Text)) {
-			long = &items[i]
+		if items[i].Kind == wire.ConvKindText && (li < 0 || len(items[i].Text) > len(items[li].Text)) {
+			li = i
 		}
 	}
 	for _, it := range p.st.order {
@@ -159,10 +159,10 @@ func perfStreamTicks(t testing.TB, p *Projection, items []wire.ConvItem) []perfT
 			last = it
 		}
 	}
-	if long == nil || last == nil || last.State != wire.ConvTurnRunning {
+	if li < 0 || last == nil || last.State != wire.ConvTurnRunning {
 		t.Fatalf("样本不合格：需要一条正文，且最后一轮仍在进行（最后一轮 %+v）", last)
 	}
-	st, runes := *long, []rune(long.Text)
+	st, runes := items[li], []rune(items[li].Text)
 	st.ID, st.Seq, st.Turn, st.At = "perf-stream", maxSeq+1, last.ID, maxAt
 	var out []perfTick
 	for i := 1; i <= 12; i++ {
@@ -199,8 +199,10 @@ func TestGenPerfFixture(t *testing.T) {
 	if strings.HasSuffix(path, ".gz") {
 		var zb bytes.Buffer
 		zw := gzip.NewWriter(&zb)
-		zw.Write(raw)
-		zw.Close()
+		_, werr := zw.Write(raw)
+		if werr != nil || zw.Close() != nil {
+			t.Fatal("压缩样本失败", werr)
+		}
 		raw = zb.Bytes()
 	}
 	if err != nil {
