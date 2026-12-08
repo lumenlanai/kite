@@ -26,6 +26,7 @@ type terminalSessionFacts struct {
 
 // Session 是一个 agent 会话的 relay 侧视图（[architecture SessionStore]）。
 type Session struct {
+	convDiagnostics  map[string]wire.ConvShape `json:"-"`
 	terminalFacts    terminalSessionFacts
 	ResumeFailure    string `json:"resumeFailure,omitempty"`
 	BackgroundShells int    `json:"backgroundShells,omitempty"`
@@ -2792,6 +2793,53 @@ func (s *SessionStore) SetEffortState(sessionID, state, effective string) bool {
 	// effective 仍由调用方按 wire.EffortValueValid 校验，非法按「读不到」处理后再进来。
 	_ = effective
 	return true
+}
+
+// NoteConvShape 记下会话的对话诊断，包括已结束的会话。重报只保留更强的事实。
+func (s *SessionStore) NoteConvShape(sessionID string, c wire.ConvShape) bool {
+	if len(c.RecordType) > 96 || len(c.Field) > 96 || len(c.Vendor) > 64 || len(c.Version) > 64 {
+		return false
+	}
+	c.SessionID = ""
+	c.Count = max(0, c.Count)
+	key := c.RecordType + "\x00" + c.Field
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[sessionID]
+	if !ok {
+		return false
+	}
+	if prev, exists := sess.convDiagnostics[key]; exists {
+		if prev.Fatal && !c.Fatal || prev.Fatal == c.Fatal && prev.Count >= c.Count {
+			return false
+		}
+	} else if len(sess.convDiagnostics) >= 32 {
+		return false
+	}
+	if sess.convDiagnostics == nil {
+		sess.convDiagnostics = make(map[string]wire.ConvShape)
+	}
+	sess.convDiagnostics[key] = c
+	return true
+}
+
+func (s *SessionStore) ConvDiagnostics(sessionID string) []wire.ConvShape {
+	s.mu.RLock()
+	sess := s.sessions[sessionID]
+	var out []wire.ConvShape
+	if sess != nil {
+		for _, c := range sess.convDiagnostics {
+			out = append(out, c)
+		}
+	}
+	s.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].RecordType == out[j].RecordType {
+			return out[i].Field < out[j].Field
+		}
+		return out[i].RecordType < out[j].RecordType
+	})
+	return out
 }
 
 // SetMCPState 落 OpenCode 2.x 插件读回的云鸢工具面状态。nil 的 toolsAttached 表示这一家没装桥，

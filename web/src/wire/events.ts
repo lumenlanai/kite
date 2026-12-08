@@ -3465,6 +3465,7 @@ export interface SessionLiveState {
   effortState?: string
   toolsAttached?: boolean
   mcpState?: Record<string, string>
+  convShapes?: ConvShape[]
 }
 
 export interface DisconnectInfo {

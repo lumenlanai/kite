@@ -44,5 +44,16 @@ type dshHistoryFact struct {
 }
 type dshHistoryToolView struct {
 	ID, Kind, Title, Status string
-	Path                    string `json:"path,omitempty"`
+	Path                    string            `json:"path,omitempty"`
+	Preview                 string            `json:"preview,omitempty"`
+	PreviewBytes            int64             `json:"previewBytes,omitempty"`
+	Changes                 []wire.ConvChange `json:"changes,omitempty"`
+	Patches                 []string          `json:"patches,omitempty"`
+}
+
+func (tool *dshHistoryToolView) result() *wire.ConvActionResult {
+	if tool.Preview == "" {
+		return nil
+	}
+	return &wire.ConvActionResult{Preview: tool.Preview, Bytes: tool.PreviewBytes, IsError: tool.Status == "failed"}
 }

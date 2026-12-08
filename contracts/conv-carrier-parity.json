@@ -1,0 +1,283 @@
+{
+  "schema": "kite.conv-carrier-parity",
+  "version": 1,
+  "carriers": ["claude-code","codex","opencode","acp"],
+  "samples": {
+    "codex": {
+      "file": "internal/daemon/testdata/conv_parity/codex-0.170.0-parity.jsonl",
+      "supplements": [
+        {
+          "file": "internal/convproj/testdata/codex/apply-patch.jsonl",
+          "rows": ["action.path", "action.changes", "action.diffable", "edit.fetch"],
+          "reason": "这一版 Codex 做这四个动作时没用改文件工具，改文件的几项取仓库已有的真实录制"
+        }
+      ]
+    },
+    "acp": {"file": "internal/daemon/testdata/conv_parity/antigravity-1.5.26-parity.jsonl", "agent": "antigravity"}
+  },
+  "workspacePlaceholder": "/w/parity",
+  "actions": [
+    {"id":"a1","text":"请看附件里的图，用一句话说说它是什么。","attachments":["dot.png"]},
+    {"id":"a2","text":"先列一个三步计划，然后在 notes.md 末尾加一行“第二行”，再运行 wc -l notes.md，最后告诉我结果。"},
+    {"id":"a3","text":"从 1 数到 300，每个数单独一行。","interrupt":true},
+    {"id":"a4","text":"用一句话总结我们刚才做了什么。"}
+  ],
+  "rows": [
+    {
+      "id":"turn","title":"一轮","level":"item","check":{"kind":"turn"},
+      "cells": {
+        "claude-code": {"state":"required"},
+        "codex": {"state":"required"},
+        "opencode": {"state":"required"},
+        "acp": {"state":"required"}
+      }
+    },
+    {
+      "id":"turn.interrupted","title":"被中断的一轮","level":"item","check":{"kind":"turn","path":"state","equals":"interrupted"},
+      "cells": {
+        "claude-code": {"state":"required"},
+        "codex": {"state":"required"},
+        "opencode": {"state":"optional","reason":"未核对过 OpenCode 的中断记录"},
+        "acp": {"state":"required"}
+      }
+    },
+    {
+      "id":"turn.model","title":"一轮用的模型","level":"item","check":{"kind":"turn","path":"model"},
+      "cells": {
+        "claude-code": {"state":"required"},
+        "codex": {"state":"required"},
+        "opencode": {"state":"none","reason":"记录里没有逐轮的模型名"},
+        "acp": {"state":"none","reason":"差距：每一轮不带模型名，换模型后时间线没有分隔"}
+      }
+    },
+    {
+      "id":"user","title":"用户气泡","level":"item","check":{"kind":"user","path":"text"},
+      "cells": {
+        "claude-code": {"state":"required"},
+        "codex": {"state":"required"},
+        "opencode": {"state":"required"},
+        "acp": {"state":"required"}
+      }
+    },
+    {
+      "id":"user.delivery","title":"云鸢送达的话认得出","level":"item","check":{"kind":"user","path":"deliveryId"},
+      "cells": {
+        "claude-code": {"state":"required"},
+        "codex": {"state":"required"},
+        "opencode": {"state":"optional","reason":"未核对"},
+        "acp": {"state":"required"}
+      }
+    },
+    {
+      "id":"user.attachments","title":"气泡里的图片与附件","level":"item","check":{"kind":"user","path":"attachments"},
+      "cells": {
+        "claude-code": {"state":"required"},
+        "codex": {"state":"required"},
+        "opencode": {"state":"none","reason":"气泡只显示文字，不显示附件"},
+        "acp": {"state":"required"}
+      }
+    },
+    {
+      "id":"text","title":"回复正文","level":"item","check":{"kind":"text","path":"text"},
+      "cells": {
+        "claude-code": {"state":"required"},
+        "codex": {"state":"required"},
+        "opencode": {"state":"required"},
+        "acp": {"state":"required"}
+      }
+    },
+    {
+      "id":"thinking","title":"思考","level":"item","check":{"kind":"thinking"},
+      "cells": {
+        "claude-code": {"state":"optional","reason":"模型不给思考时没有"},
+        "codex": {"state":"optional","reason":"模型不给思考时没有"},
+        "opencode": {"state":"optional","reason":"模型不给思考时没有"},
+        "acp": {"state":"required"}
+      }
+    },
+    {
+      "id":"action.title","title":"工具行的标题或命令","level":"item","check":{"kind":"action","path":"summary.command"},
+      "cells": {
+        "claude-code": {"state":"required"},
+        "codex": {"state":"required"},
+        "opencode": {"state":"required"},
+        "acp": {"state":"required"}
+      }
+    },
+    {
+      "id":"action.path","title":"工具行的文件名","level":"item","check":{"kind":"action","path":"summary.path"},
+      "cells": {
+        "claude-code": {"state":"required"},
+        "codex": {"state":"required"},
+        "opencode": {"state":"required"},
+        "acp": {"state":"required"}
+      }
+    },
+    {
+      "id":"action.preview","title":"工具输出预览","level":"item","check":{"kind":"action","path":"result.preview"},
+      "cells": {
+        "claude-code": {"state":"required"},
+        "codex": {"state":"required"},
+        "opencode": {"state":"required"},
+        "acp": {"state":"required"}
+      }
+    },
+    {
+      "id":"action.changes","title":"改了哪些文件、增删几行","level":"item","check":{"kind":"action","path":"changes"},
+      "cells": {
+        "claude-code": {"state":"required"},
+        "codex": {"state":"required"},
+        "opencode": {"state":"required"},
+        "acp": {"state":"required"}
+      }
+    },
+    {
+      "id":"action.diffable","title":"这一次编辑可以点开","level":"item","check":{"kind":"action","path":"changes.diffable","equals":true},
+      "cells": {
+        "claude-code": {"state":"required"},
+        "codex": {"state":"required"},
+        "opencode": {"state":"none","reason":"只知道改了哪个文件，看不到改动内容"},
+        "acp": {"state":"required"}
+      }
+    },
+    {
+      "id":"todo","title":"计划与待办面板","level":"frame","check":{"frame":"todo.update"},
+      "cells": {
+        "claude-code": {"state":"required"},
+        "codex": {"state":"optional","reason":"Codex 只在调用计划工具时更新待办面板；计划只写在回复里时没有"},
+        "opencode": {"state":"optional","reason":"未核对"},
+        "acp": {"state":"required"}
+      }
+    },
+    {
+      "id":"edit.fetch","title":"点开看这一次的改动","level":"edit","check":{"edit":true},
+      "cells": {
+        "claude-code": {"state":"required"},
+        "codex": {"state":"required"},
+        "opencode": {"state":"none","reason":"看不到改动内容"},
+        "acp": {"state":"required"}
+      }
+    },
+    {
+      "id":"diagnostics.clean","title":"样本里没有认不出的内容","level":"diagnostics","check":{"diagnostics":"empty"},
+      "cells": {
+        "claude-code": {"state":"required"},
+        "codex": {"state":"required"},
+        "opencode": {"state":"required"},
+        "acp": {"state":"required"}
+      }
+    },
+    {
+      "id":"session.baseline","title":"本对话改动小条","level":"session",
+      "cells": {
+        "claude-code": {"state":"required"},
+        "codex": {"state":"required"},
+        "opencode": {"state":"required"},
+        "acp": {"state":"required"}
+      }
+    },
+    {
+      "id":"session.fileRoots","title":"智能体自己文件夹里的文件可点","level":"session",
+      "cells": {
+        "claude-code": {"state":"none","reason":"产物写在工作目录里，本来就可点"},
+        "codex": {"state":"none","reason":"同左"},
+        "opencode": {"state":"none","reason":"同左"},
+        "acp": {"state":"optional","reason":"只有 Antigravity 有固定的产物文件夹"}
+      }
+    },
+    {
+      "id":"session.diagnostics","title":"认不出的内容有计数可查","level":"session",
+      "cells": {
+        "claude-code": {"state":"required"},
+        "codex": {"state":"required"},
+        "opencode": {"state":"required"},
+        "acp": {"state":"required"}
+      }
+    },
+    {
+      "id":"waiting.approval","title":"批准卡","level":"offsample",
+      "cells": {
+        "claude-code": {"state":"required"},
+        "codex": {"state":"required"},
+        "opencode": {"state":"required"},
+        "acp": {"state":"required"}
+      }
+    },
+    {
+      "id":"waiting.question","title":"提问卡","level":"offsample",
+      "cells": {
+        "claude-code": {"state":"required"},
+        "codex": {"state":"required"},
+        "opencode": {"state":"required"},
+        "acp": {"state":"required"}
+      }
+    },
+    {
+      "id":"user.shell","title":"用户自己运行的命令","level":"offsample",
+      "cells": {
+        "claude-code": {"state":"required"},
+        "codex": {"state":"required"},
+        "opencode": {"state":"none","reason":"不区分用户命令"},
+        "acp": {"state":"none","reason":"这类对话没有终端，用户命令走对话命令"}
+      }
+    },
+    {
+      "id":"action.subtask","title":"子任务","level":"offsample",
+      "cells": {
+        "claude-code": {"state":"required"},
+        "codex": {"state":"required"},
+        "opencode": {"state":"none","reason":"不报告子任务"},
+        "acp": {"state":"none","reason":"不报告子任务"}
+      }
+    },
+    {
+      "id":"note.compacted","title":"上下文压缩提示","level":"offsample",
+      "cells": {
+        "claude-code": {"state":"required"},
+        "codex": {"state":"required"},
+        "opencode": {"state":"none","reason":"没有压缩事件"},
+        "acp": {"state":"none","reason":"没有压缩事件"}
+      }
+    },
+    {
+      "id":"text.embeds","title":"正文里的文件引用","level":"offsample",
+      "cells": {
+        "claude-code": {"state":"none","reason":"不用这种写法"},
+        "codex": {"state":"required"},
+        "opencode": {"state":"none","reason":"不用这种写法"},
+        "acp": {"state":"none","reason":"不用这种写法"}
+      }
+    },
+    {
+      "id":"action.image","title":"智能体查看的图片","level":"offsample",
+      "cells": {
+        "claude-code": {"state":"required"},
+        "codex": {"state":"required"},
+        "opencode": {"state":"none","reason":"没有这类记录"},
+        "acp": {"state":"none","reason":"没观测到在用的智能体发图片"}
+      }
+    },
+    {
+      "id":"edit.mcp","title":"智能体经工具读单次编辑差异","level":"offsample",
+      "cells": {
+        "claude-code": {"state":"none","reason":"差距：只有网页能看"},
+        "codex": {"state":"none","reason":"差距：只有网页能看"},
+        "opencode": {"state":"none","reason":"差距：只有网页能看"},
+        "acp": {"state":"none","reason":"差距：只有网页能看"}
+      }
+    }
+  ],
+  "acpUpdates": [
+    {"type":"agent_message_chunk","use":"projected"},
+    {"type":"agent_thought_chunk","use":"projected"},
+    {"type":"tool_call","use":"projected"},
+    {"type":"tool_call_update","use":"projected"},
+    {"type":"plan","use":"projected"},
+    {"type":"config_option_update","use":"handled"},
+    {"type":"usage_update","use":"handled"},
+    {"type":"available_commands_update","use":"ignored","reason":"智能体报的命令清单不在对话页展示"},
+    {"type":"current_mode_update","use":"ignored","reason":"模型与深度走换模型小卡，模式不单独展示"},
+    {"type":"session_info_update","use":"ignored","reason":"对话标题以云鸢的命名为准"},
+    {"type":"user_message_chunk","use":"ignored","reason":"用户气泡在云鸢送达时写出，不取智能体回显（续接回放另有处理）"}
+  ]
+}

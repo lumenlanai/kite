@@ -3,7 +3,13 @@ package convproj
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
+	"unicode"
+
+	"github.com/pmezard/go-difflib/difflib"
 
 	"github.com/lumenlanai/kite/wire"
 )
@@ -50,6 +56,83 @@ func createPatch(path, content string) editChange {
 		Change: wire.ConvChange{Path: path, Op: wire.ConvChangeCreate, Added: &added, Removed: &removed, Diffable: true},
 		Patch:  b.String(),
 	}
+}
+
+// DSHEditChange derives an edit from already filtered ACP content.
+func DSHEditChange(path string, oldText *string, newText string, budget int64) (wire.ConvChange, string, bool) {
+	if !filepath.IsAbs(path) || len(path) > 1024 || strings.IndexFunc(path, unicode.IsControl) >= 0 {
+		return wire.ConvChange{}, "", false
+	}
+	change := wire.ConvChange{Path: path, Op: wire.ConvChangeModify}
+	if oldText == nil {
+		change.Op = wire.ConvChangeCreate
+	} else if *oldText == newText {
+		return wire.ConvChange{}, "", false
+	}
+	tooLarge := func(text string) bool {
+		return len(text) > 8<<20 || strings.Count(strings.TrimSuffix(text, "\n"), "\n") >= 100_000
+	}
+	if tooLarge(newText) || oldText != nil && tooLarge(*oldText) {
+		return change, "", true
+	}
+	var patch string
+	if oldText == nil {
+		edit := createPatch(path, newText)
+		change, patch = edit.Change, edit.Patch
+	} else {
+		var err error
+		patch, err = dshUnifiedPatch(path, *oldText, newText)
+		if err != nil || patch == "" {
+			return change, "", true
+		}
+		added, removed := countHunkLines(strings.Split(patch, "\n")[2:])
+		change.Added, change.Removed = &added, &removed
+	}
+	change.Diffable = len(patch) <= 64<<10 && int64(len(patch)) <= budget
+	if !change.Diffable {
+		patch = ""
+	}
+	return change, patch, true
+}
+
+var dshHunkHeader = regexp.MustCompile(`(?m)^@@ -(\d+)(,\d+)? \+(\d+)(,\d+)? @@$`)
+
+func dshUnifiedPatch(path, oldText, newText string) (string, error) {
+	lines := func(text string) []string {
+		if text == "" {
+			return nil
+		}
+		lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+		for i := range lines {
+			lines[i] += "\n"
+		}
+		return lines
+	}
+	oldLines, newLines := lines(oldText), lines(newText)
+	prefix := 0
+	for prefix < min(len(oldLines), len(newLines)) && oldLines[prefix] == newLines[prefix] {
+		prefix++
+	}
+	suffix := 0
+	for suffix < min(len(oldLines), len(newLines))-prefix &&
+		oldLines[len(oldLines)-1-suffix] == newLines[len(newLines)-1-suffix] {
+		suffix++
+	}
+	const contextLines = 3
+	start, trimTail := max(0, prefix-contextLines), max(0, suffix-contextLines)
+	patch, err := difflib.GetUnifiedDiffString(difflib.UnifiedDiff{
+		A: oldLines[start : len(oldLines)-trimTail], B: newLines[start : len(newLines)-trimTail],
+		FromFile: path, ToFile: path, Context: contextLines,
+	})
+	if start != 0 {
+		patch = dshHunkHeader.ReplaceAllStringFunc(patch, func(header string) string {
+			parts := dshHunkHeader.FindStringSubmatch(header)
+			oldStart, _ := strconv.Atoi(parts[1])
+			newStart, _ := strconv.Atoi(parts[3])
+			return fmt.Sprintf("@@ -%d%s +%d%s @@", oldStart+start, parts[2], newStart+start, parts[4])
+		})
+	}
+	return patch, err
 }
 
 type claudeHunk struct {

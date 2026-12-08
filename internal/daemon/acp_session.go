@@ -86,9 +86,10 @@ type dshOptions struct {
 	Peer *acp.Peer
 	Cmd  *exec.Cmd
 	// Emit 是上行（未过门）。对象自己在它前面加 closed 吸收门。
-	Emit  adapter.Emit
-	Clock dshClock
-	Log   *zap.Logger
+	Emit          adapter.Emit
+	Clock         dshClock
+	Log           *zap.Logger
+	NoteConvShape func(wire.ConvShape)
 	// LedgerDir / RecordsDir 为空表示不落盘（只有无账本的测试会这样；生产恒给）。
 	LedgerDir  string
 	RecordsDir string
@@ -127,6 +128,11 @@ type acpSession struct {
 	restoreChunkKind       string
 	restoreChunkText       string
 	restoreChunkID         int
+	noteConvShape          func(wire.ConvShape)
+	ignored                map[string]int
+	ignoredSent            map[string]int
+	ignoredDirty           bool
+	shapeBacklog           []wire.ConvShape
 
 	turnArbiter        *turnArbiter
 	waitSnapshotSendMu sync.Mutex
@@ -203,7 +209,10 @@ type acpSession struct {
 	thoughtPump *secretOutputPump
 	// toolPumps：每个工具调用编号一个流式过滤泵（E7）。工具输出可能分多块上报，
 	// 逐块遮会在块边界漏掉值；按工具调用编号攒成一条流再遮。
-	toolPumps map[string]*acpToolPump
+	toolPumps        map[string]*acpToolPump
+	toolOutcomes     map[string]*acpToolOutcome
+	toolOutcomeOrder []string
+	patchBytes       int64
 
 	proj *convproj.Projection
 
@@ -270,6 +279,7 @@ func newACPSession(o dshOptions) *acpSession {
 		saveLedger: o.SaveLedger, hooks: o.Hooks, cmd: o.Cmd, peer: o.Peer, rawEmit: o.Emit,
 		processDone: make(chan struct{}), state: dshStarting, emitTerminal: o.EmitTerminal,
 		recordUpload: o.RecordUpload, machineID: o.MachineID,
+		noteConvShape: o.NoteConvShape, ignoredSent: make(map[string]int),
 		waits: map[string]*dshWait{}, permissionClasses: map[string]bool{}, permissionTools: map[string]string{},
 		toolPumps: map[string]*acpToolPump{},
 	}
@@ -316,6 +326,23 @@ func (s *acpSession) outFrame(t wire.Type, v any) {
 func (s *acpSession) outConv(t wire.Type, v any) {
 	if f, err := wire.NewFrame(t, v); err == nil {
 		s.out(secretEgressFrame(f, secretExitScreen))
+	}
+}
+
+func (s *acpSession) nativeSessionIDs() (vendor, workspace string, ids []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.vendor, s.workspace, append(slices.Clone(s.nativeIDs), s.agentID)
+}
+
+func (s *acpSession) EditPatch(actionID string, index int) (path, patch, reason string) {
+	return s.proj.EditPatch(actionID, index)
+}
+
+// A requested edit reply still has to reach the relay if the session closes while it is being read.
+func (s *acpSession) emitConvFrame(t wire.Type, v any) {
+	if f, err := wire.NewFrame(t, v); err == nil && s.rawEmit != nil {
+		s.rawEmit(secretEgressFrame(f, secretExitScreen))
 	}
 }
 
@@ -407,6 +434,7 @@ func (s *acpSession) ForceKill() error {
 			}
 		}
 		s.fifo, s.inflight, s.turn = nil, nil, nil
+		s.clearToolOutcomesLocked()
 	}
 	s.mu.Unlock()
 	// Upgrade has no terminal session or ask-withdrawal event.
@@ -747,6 +775,7 @@ func (s *acpSession) closeLocked(via, code, message string, cause error) {
 
 	s.state = dshClosed
 	s.closeCode = code
+	s.clearToolOutcomesLocked()
 	if s.cancelKill != nil {
 		s.cancelKill.Stop()
 	}

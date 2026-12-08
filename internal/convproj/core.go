@@ -115,9 +115,9 @@ type Projection struct {
 
 	live liveState // 进行中层（live.go）
 
-	degraded      *wire.ConvShape
-	unknownCounts map[string]int
-	reportedShape map[string]bool
+	degraded        *wire.ConvShape
+	unknownCounts   map[string]int
+	reportedUnknown map[string]int
 
 	// 锁内攒着、锁外送出的东西
 	turnReports         []wire.ConvTurn
@@ -174,17 +174,17 @@ func New(opt Options) *Projection {
 		opt.Sink, opt.TurnSink, opt.ShapeSink, opt.SubtaskSink, opt.LateApprovalResultSink = nil, nil, nil, nil, nil
 	}
 	p := &Projection{
-		opt:            opt,
-		st:             newStore(opt.SessionID, opt.Epoch),
-		openActions:    map[string]struct{}{},
-		openShells:     map[string]struct{}{},
-		openWaits:      map[string]struct{}{},
-		endedApprovals: map[string]string{},
-		live:           newLiveState(),
-		unknownCounts:  map[string]int{},
-		reportedShape:  map[string]bool{},
-		restored:       map[string]PairRecord{},
-		sendPending:    map[uint64]outbox{},
+		opt:             opt,
+		st:              newStore(opt.SessionID, opt.Epoch),
+		openActions:     map[string]struct{}{},
+		openShells:      map[string]struct{}{},
+		openWaits:       map[string]struct{}{},
+		endedApprovals:  map[string]string{},
+		live:            newLiveState(),
+		unknownCounts:   map[string]int{},
+		reportedUnknown: map[string]int{},
+		restored:        map[string]PairRecord{},
+		sendPending:     map[uint64]outbox{},
 	}
 	if opt.Ledger != nil {
 		for _, r := range opt.Ledger.Load() {
@@ -463,25 +463,28 @@ func (p *Projection) EditPatch(actionID string, index int) (path, patch, reason 
 	return c.Path, ps[index], ""
 }
 
-// FlushUnknown 把攒着的「忽略了的未知记录类型」汇总成一次上报（按类型去重，只报一次）。
+// FlushUnknown 上报自上次报告以来有变化的未知记录类型及其累计次数。
 func (p *Projection) FlushUnknown() {
 	p.mu.Lock()
-	types := make([]string, 0, len(p.unknownCounts))
-	for t := range p.unknownCounts {
-		types = append(types, t)
-	}
-	sort.Strings(types)
-	for _, t := range types {
-		key := "unknown:" + t
-		if p.reportedShape[key] {
-			continue
-		}
-		p.reportedShape[key] = true
-		p.shapes = append(p.shapes, wire.ConvShape{SessionID: p.opt.SessionID, Vendor: p.opt.Vendor, Version: p.opt.Version, RecordType: t, Count: p.unknownCounts[t]})
-	}
+	p.flushUnknownLocked()
 	out := p.takeOutLocked()
 	p.mu.Unlock()
 	p.deliver(out)
+}
+
+func (p *Projection) flushUnknownLocked() {
+	types := make([]string, 0, len(p.unknownCounts))
+	for t, count := range p.unknownCounts {
+		if p.reportedUnknown[t] != count {
+			types = append(types, t)
+		}
+	}
+	sort.Strings(types)
+	for _, t := range types {
+		count := p.unknownCounts[t]
+		p.reportedUnknown[t] = count
+		p.shapes = append(p.shapes, wire.ConvShape{SessionID: p.opt.SessionID, Vendor: p.opt.Vendor, Version: p.opt.Version, RecordType: t, Count: count})
+	}
 }
 
 // ── 以下都在锁内，供两家的映射使用 ─────────────────────────────────────────────
@@ -651,6 +654,9 @@ func (p *Projection) endTurnLocked(state, key string, at, durationMs int64) {
 		key = id
 	}
 	p.reportTurn(wire.ConvTurn{SessionID: p.opt.SessionID, TurnKey: key, TurnID: id, State: state, At: at})
+	if !p.st.muted && !p.replaying {
+		p.flushUnknownLocked()
+	}
 }
 
 func (p *Projection) settleOpenLocked(state string, at int64) {

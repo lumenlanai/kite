@@ -3135,7 +3135,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		}
 
 	case wire.TypeConvShape:
-		// 原生记录形态与形态表不符：审计线索，只进日志（按会话所属机器核对来源）。
+		// 按会话所属机器核对诊断来源。
 		var ev wire.ConvShape
 		if f.Decode(&ev) != nil {
 			return
@@ -3143,6 +3143,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		if owner, ok := a.sessions.MachineOf(ev.SessionID); !ok || owner != machineID {
 			return
 		}
+		a.sessions.NoteConvShape(ev.SessionID, ev)
 		a.log.Warn("relay: 对话记录形态不符", zap.String("session", ev.SessionID), zap.String("vendor", ev.Vendor), zap.String("version", ev.Version),
 			zap.String("recordType", ev.RecordType), zap.String("field", ev.Field), zap.Bool("fatal", ev.Fatal), zap.Int("count", ev.Count))
 
@@ -4023,6 +4024,11 @@ func (a *App) applyHelloSessionStates(machineID string, states []wire.SessionLiv
 		}
 		if state.ToolsAttached != nil || len(state.MCPState) > 0 {
 			if a.sessions.SetMCPState(state.SessionID, state.ToolsAttached, sanitizeMCPState(state.MCPState)) {
+				changed = true
+			}
+		}
+		for _, c := range state.ConvShapes {
+			if a.sessions.NoteConvShape(state.SessionID, c) {
 				changed = true
 			}
 		}
