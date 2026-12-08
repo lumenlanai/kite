@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/lumenlanai/kite/kit/agenttext"
 )
 
 type Tool struct {
@@ -37,6 +39,7 @@ type Problem struct {
 	Max        any    `json:"max,omitempty"`
 	Length     any    `json:"length,omitempty"`
 	DidYouMean string `json:"didYouMean,omitempty"`
+	With       string `json:"with,omitempty"`
 }
 
 type ArgError struct {
@@ -60,6 +63,9 @@ func (e *ArgError) Message() string {
 		fmt.Fprintf(&b, "%d. %s (%s)", i+1, p.Path, p.Issue)
 		if p.Expected != nil {
 			fmt.Fprintf(&b, "，需要 %v", p.Expected)
+		}
+		if p.Got != nil {
+			b.WriteString(agenttext.T(agenttext.ZH, "argcheck.got_type", agenttext.P{"type": argumentType(p.Got)}))
 		}
 		if p.Allowed != nil {
 			fmt.Fprintf(&b, "，可选 %v", p.Allowed)
@@ -115,10 +121,18 @@ func Check(tool Tool, caller CallerFacts, raw json.RawMessage) (json.RawMessage,
 	if err != nil {
 		return nil, nil, NewError(tool, Problem{Path: "$", Issue: "type", Expected: "object"})
 	}
+	var notes []Note
+	if encoded, ok := v.(string); ok {
+		if parsed, err := decode([]byte(encoded)); err == nil {
+			if object, ok := parsed.(map[string]any); ok {
+				v = object
+				notes = append(notes, "$: "+agenttext.T(agenttext.ZH, "argcheck.object_string", nil))
+			}
+		}
+	}
 	if _, ok := v.(map[string]any); !ok {
 		return nil, nil, NewError(tool, Problem{Path: "$", Issue: "type", Expected: "object", Got: v})
 	}
-	var notes []Note
 	var problems []Problem
 	inputSchema := tool.InputSchema
 	if caller.Transport {

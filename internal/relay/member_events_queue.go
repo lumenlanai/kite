@@ -425,6 +425,7 @@ func memberSessionNoticeText(loc agenttext.Locale, rows []memberNoticeRow, names
 		"headline": agenttext.T(loc, "notice.member.headline_text", nil),
 	})}
 	var refs []wire.NoticeRef
+	var reviewItems []string
 	var first uint64
 	counts := map[string]int{} // 需要主持处理的动静只数数、不贴正文（HN）
 	for _, row := range rows {
@@ -464,6 +465,9 @@ func memberSessionNoticeText(loc agenttext.Locale, rows []memberNoticeRow, names
 			counts[cat]++
 			if ref, ok := hnSubmissionRef(row, text, names); ok {
 				refs = append(refs, ref)
+				if len(reviewItems) < 5 {
+					reviewItems = append(reviewItems, hnSubmissionItem(loc, text("laneKey"), ref.ID, d["submissionVersion"]))
+				}
 			}
 			if first == 0 || row.Event.Cursor < first {
 				first = row.Event.Cursor
@@ -523,7 +527,7 @@ func memberSessionNoticeText(loc agenttext.Locale, rows []memberNoticeRow, names
 			first = row.Event.Cursor
 		}
 	}
-	lines = append(lines, hnDigestLines(loc, counts)...)
+	lines = append(lines, hnDigestLines(loc, counts, reviewItems)...)
 	if n := counts["lane_pushed"]; n > 0 {
 		lines = append(lines, agenttext.T(loc, "notice.member.digest_lane_pushed", agenttext.P{"count": n}))
 	}

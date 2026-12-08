@@ -104,6 +104,14 @@ func TestSingleItemNestedJSON(t *testing.T) {
 	if !strings.Contains(string(raw), `"count":2`) {
 		t.Fatal(string(raw))
 	}
+	raw, notes, err := Check(tool, CallerFacts{}, json.RawMessage(`"{\"op\":\"x\"}"`))
+	if err != nil || string(raw) != `{"ops":[{"op":"x"}]}` || len(notes) == 0 || !strings.HasPrefix(notes[0], "$") {
+		t.Fatalf("raw=%s notes=%v err=%v", raw, notes, err)
+	}
+	_, _, err = Check(tool, CallerFacts{}, json.RawMessage(`"abc"`))
+	if err == nil || !strings.Contains(err.Message(), "实际是 string") {
+		t.Fatalf("wrong type: %#v", err)
+	}
 }
 func TestExclusiveSelector(t *testing.T) {
 	tool := Tool{Name: "selector", InputSchema: map[string]any{"type": "object", "x-oneOf": []any{[]string{"actionId"}, []string{"codename"}}, "properties": map[string]any{"actionId": map[string]any{"type": "string"}, "codename": map[string]any{"type": "string"}}}}

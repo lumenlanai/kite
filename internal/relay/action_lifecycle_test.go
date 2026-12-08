@@ -2,8 +2,12 @@ package relay
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
+
+	sessiontools "github.com/lumenlanai/kite/mcptools"
 )
 
 // ── N2：交接 / 主持没了时，还没送出的成员提醒怎么办 ──────────────────────────────
@@ -34,6 +38,31 @@ func TestResumePackStaysWithinLimit(t *testing.T) {
 	}
 	if len(pack.Log)+pack.Truncated["log"] != resumePackLogTail {
 		t.Fatalf("最近 %d 条记录应保留或明确计入省略数，got %d + %d", resumePackLogTail, len(pack.Log), pack.Truncated["log"])
+	}
+}
+
+type resumeUnreadableTodos struct{ ActionDossierStore }
+
+func (s resumeUnreadableTodos) ListTodos(context.Context, string, string, bool) ([]ActionTodo, error) {
+	return nil, errors.New("fixture: todos could not be read")
+}
+
+func TestResumePackNamesUnreadablePart(t *testing.T) {
+	a := newTestApp()
+	seedOwnedMachine(a, "userA", "m1", "")
+	id := seedCodenameTask(t, a, "待办读取失败")
+	a.dossier = resumeUnreadableTodos{a.dossier}
+	raw, _ := json.Marshal(map[string]string{"actionId": id})
+	_, err := a.agentToolCall(t.Context(), localSessionAgent("userA", "sLead"), sessiontools.GetActionResumePack, raw)
+	if err == nil || err.Error() != "request_unavailable" || !strings.Contains(mcpErrorText(err), "待办") {
+		t.Fatalf("resume error: %v", err)
+	}
+	var detail struct {
+		Part  string `json:"part"`
+		Retry int    `json:"retryAfterSec"`
+	}
+	if json.Unmarshal(toolArgumentDetail(err), &detail) != nil || detail.Part != "todos" || detail.Retry != 5 {
+		t.Fatalf("read error detail: %s", toolArgumentDetail(err))
 	}
 }
 

@@ -134,10 +134,10 @@ func (a *App) dispatchLane(ctx context.Context, c agentCredential, raw json.RawM
 	if !ok {
 		return nil, errors.New("lane_brief_required")
 	}
-	var warnings []string
+	var notices laneDispatchWarnings
 	finished := a.sessionCommands.finished(ctx, c.Owner, grantedStartKey(callerSessionOf(c), p.IdempotencyKey))
 	if !finished {
-		l, warnings, err = a.validateLaneDispatch(ctx, t, p.LaneKey, p.OverrideReason)
+		l, notices, err = a.validateLaneDispatch(ctx, t, p.LaneKey, p.OverrideReason)
 		if err != nil {
 			return nil, err
 		}
@@ -227,6 +227,10 @@ func (a *App) dispatchLane(ctx context.Context, c agentCredential, raw json.RawM
 		}
 	}
 	if m, ok := result.(map[string]any); ok {
+		warnings := notices.codes
+		if len(notices.coverage) > 0 {
+			m["coverageProblems"] = notices.coverage
+		}
 		switch existing := m["warnings"].(type) {
 		case []string:
 			warnings = append(warnings, existing...)

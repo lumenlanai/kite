@@ -25,6 +25,160 @@ type staleBriefFixture struct {
 	changed bool
 }
 
+func TestDispatchLaneCoverageReceiptListsEachProblem(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	a := newTestApp()
+	dc := seedOwnedMachine(a, "userA", "m1", "")
+	id := seedCodenameTask(t, a, "覆盖回执")
+	bindResumeScale(t, a, id, "p_scale", "m_bound", 20)
+	criteria := seedResumeScale(t, a, id)
+	if len(criteria) == 0 {
+		t.Fatal("fixture has no local criteria")
+	}
+	call := func(name string, args map[string]any) (any, error) {
+		t.Helper()
+		args["actionId"] = id
+		raw, _ := json.Marshal(args)
+		return a.agentToolCall(ctx, localSessionAgent("userA", "sLead"), name, raw)
+	}
+	if _, err := call(sessiontools.PutActionDoc, map[string]any{"path": "任务单/K.md", "content": "覆盖校验"}); err != nil {
+		t.Fatal(err)
+	}
+	head := func() AgentTask {
+		t.Helper()
+		task, err := a.loadCodenameTask(ctx, "userA", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return task
+	}
+	declare := func(lane map[string]any) error {
+		_, err := call(sessiontools.UpdateActionDossier, map[string]any{"expectedRevision": head().DossierRev,
+			"ops": []any{map[string]any{"op": "upsert_lane", "lane": lane}}})
+		return err
+	}
+	for _, bad := range []struct {
+		lane          map[string]any
+		suffix, issue string
+		allowed       []string
+	}{
+		{map[string]any{"laneKey": "K", "covers": []LaneCover{{Kind: "local_criterion", Code: "x", EvidenceStage: "merge"}}}, ".evidenceStage", "not_allowed_for_kind", nil},
+		{map[string]any{"laneKey": "K\nX"}, ".laneKey", "pattern", nil},
+		{map[string]any{"laneKey": "K", "status": "flying"}, ".status", "enum", []string{"planned", "queued", "dispatched", "rework", "blocked", "running", "delivered", "in_review", "done", "dropped"}},
+	} {
+		err := declare(bad.lane)
+		var detail struct {
+			Problems []struct {
+				Path, Issue string
+				Allowed     []string
+			}
+		}
+		if err == nil || err.Error() != "invalid_arguments" || json.Unmarshal(toolArgumentDetail(err), &detail) != nil ||
+			len(detail.Problems) != 1 || !strings.HasSuffix(detail.Problems[0].Path, bad.suffix) || detail.Problems[0].Issue != bad.issue {
+			t.Fatalf("semantic error for %s: %v %s", bad.suffix, err, toolArgumentDetail(err))
+		}
+		if bad.allowed != nil {
+			slices.Sort(detail.Problems[0].Allowed)
+			slices.Sort(bad.allowed)
+			if !slices.Equal(detail.Problems[0].Allowed, bad.allowed) {
+				t.Fatalf("allowed statuses: %v", detail.Problems[0].Allowed)
+			}
+		}
+	}
+	covers := []LaneCover{
+		{Kind: "support", Reason: "配合"},
+		{Kind: "support", LaneKey: "K", Reason: "配合"},
+		{Kind: "local_criterion", Code: "AGY-1"},
+		{Kind: "robin_criterion", ProjectID: "p_scale", MilestoneID: "m_missing", Code: "C1"},
+		{Kind: "robin_criterion", ProjectID: "p_scale", Code: "C1"},
+	}
+	lane := map[string]any{"laneKey": "K", "title": "覆盖检查", "briefDoc": "任务单/K.md", "covers": covers}
+	if err := declare(lane); err != nil {
+		t.Fatal(err)
+	}
+	args := map[string]any{"laneKey": "K", "machineId": "m1", "workspace": "~/work", "agent": "claude", "idempotencyKey": "coverage-bad"}
+	_, err := call(sessiontools.DispatchLane, args)
+	var detail struct {
+		Problems    []laneCoverageProblem
+		Candidates  laneCoverCandidates
+		BindExample struct {
+			Arguments struct {
+				ExpectedRevision uint64
+				Binding          ActionBinding
+			}
+		}
+	}
+	if err == nil || err.Error() != "lane_coverage_out_of_scope" || json.Unmarshal(toolArgumentDetail(err), &detail) != nil ||
+		len(detail.Problems) != len(covers) || !strings.Contains(mcpErrorText(err), "第 3 条覆盖（local_criterion）") {
+		t.Fatalf("coverage failure: %v %s %s", err, toolArgumentDetail(err), mcpErrorText(err))
+	}
+	for i, issue := range []string{"support_lane_missing", "support_lane_self", "local_criterion_not_found", "robin_milestone_not_bound", "robin_milestone_missing"} {
+		p := detail.Problems[i]
+		if p.Index == nil || *p.Index != i || p.Issue != issue {
+			t.Fatalf("problem %d: %+v, want %s", i, p, issue)
+		}
+	}
+	binding := detail.BindExample.Arguments
+	if len(detail.Candidates.LocalCriteria) == 0 || !strings.HasPrefix(detail.Candidates.LocalCriteria[0]["id"], "c_") ||
+		binding.ExpectedRevision != head().DossierRev || len(binding.Binding.Projects) != 1 ||
+		binding.Binding.Projects[0].RobinProjectID != "p_scale" ||
+		!slices.Equal(binding.Binding.Projects[0].MilestoneIDs, []string{"m_bound", "m_missing"}) {
+		t.Fatalf("coverage candidates or binding: %+v", detail)
+	}
+	argsJSON, _ := json.Marshal(map[string]any{"actionId": id, "expectedRevision": binding.ExpectedRevision, "binding": binding.Binding})
+	if _, _, err := checkToolArguments(sessiontools.DossierTools(), sessiontools.BindActionProject, "sLead", argsJSON); err != nil {
+		t.Fatalf("binding example cannot be copied into the tool: %v", err)
+	}
+	_, err = call(sessiontools.AddActionCriteriaRefs, map[string]any{"expectedRevision": head().DossierRev,
+		"projectId": "p_scale", "milestoneId": "m_missing", "codes": []string{"C1"}})
+	if err == nil || err.Error() != "lane_coverage_out_of_scope" || !strings.Contains(string(toolArgumentDetail(err)), `"field":"milestoneId"`) ||
+		!strings.Contains(string(toolArgumentDetail(err)), `"bindExample"`) {
+		t.Fatalf("criterion reference detail: %v %s", err, toolArgumentDetail(err))
+	}
+	lane["covers"] = []LaneCover{{Kind: "support", LaneKey: "J", Reason: "为 J 配合"}, {Kind: "local_criterion", Code: criteria[0].ID}}
+	if err := declare(lane); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.createActionGrant(ctx, head(), actionGrantSpec{Machines: []string{"m1"}, Agents: []string{"claude"}}, "userA", grantViaWeb, writeGrantReplace); err != nil {
+		t.Fatal(err)
+	}
+	worker := make(chan struct{})
+	go func() {
+		defer close(worker)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case message := <-dc.send:
+				if message.json.Type != wire.TypeSessionStart {
+					continue
+				}
+				var start wire.SessionStart
+				if message.json.Decode(&start) != nil {
+					return
+				}
+				started, _ := wire.NewFrame(wire.TypeSessionStarted, wire.SessionStarted{SessionID: start.RequestedSessionID, RequestID: start.RequestID, RunID: start.RunID, MachineID: "m1", Agent: start.Agent, Vendor: "claude-code", Workspace: start.Workspace, StartedBy: "userA", TUI: true, AwaitReady: true})
+				a.handleDaemonFrame("m1", started)
+				ready, _ := wire.NewFrame(wire.TypeSessionReady, wire.SessionReady{SessionID: start.RequestedSessionID, RequestID: start.RequestID, RunID: start.RunID})
+				a.handleDaemonFrame("m1", ready)
+				return
+			}
+		}
+	}()
+	defer func() { cancel(); <-worker }()
+	args["idempotencyKey"] = "coverage-good"
+	result, err := call(sessiontools.DispatchLane, args)
+	if err != nil || result == nil {
+		t.Fatalf("dispatch with valid covers: %v %v", result, err)
+	}
+	select {
+	case <-worker:
+	case <-ctx.Done():
+		t.Fatal("dispatch did not reach the daemon")
+	}
+}
+
 func (s *staleBriefFixture) GetDoc(ctx context.Context, owner, taskID, path string, version int) (ActionDoc, bool, error) {
 	if !s.changed && path == "任务单/S.md" && version > 0 {
 		s.changed = true
