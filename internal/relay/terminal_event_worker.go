@@ -1116,6 +1116,17 @@ func (a *App) applyReliableSessionDone(ctx context.Context, inbox TerminalInboxE
 	if !exists || ended.EndedAt == nil {
 		return errors.New("session.done state missing after durable transition")
 	}
+	if a.isPermissionSwitching(ended.ID) {
+		a.settleLegacyInitial(ended.ID, true)
+		a.sessionQuestions.Delete(ended.ID)
+		a.nativeQuestionWaits.Delete(ended.ID)
+		frame := inbox.Frame
+		frame.Seq = seq
+		a.broadcastSessionEvent(ended.ID, frame)
+		_ = a.publishCurrentPhase(ended.ID)
+		a.broadcastFleet()
+		return nil
+	}
 	// Hand off the user-visible notification/push and once-only ops/traffic effects as
 	// soon as the durable EndedAt exists.  Review/delegation/attach cleanup is retryable
 	// auxiliary work and must not prevent the finalization worker from notifying the user.

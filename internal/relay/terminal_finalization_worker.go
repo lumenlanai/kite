@@ -303,7 +303,10 @@ func (a *App) convergeEndedSession(sess Session, message string) error {
 	// 每条结束路径（可靠 done、直通 done、僵尸清扫、用户删会话）都经过这里：代号行动的主对话没了，
 	// 行动当场进「没人主持」，不等 20 秒一轮的清扫。可靠 done 路径曾漏掉这一步（换承载时没带过来），
 	// 起不来的主会话要 17 秒后才被承认；挂在收敛入口上，再换承载也不会丢。
-	a.reconcileTaskOfSession(sess)
+	switching := a.isPermissionSwitching(sess.ID)
+	if !switching {
+		a.reconcileTaskOfSession(sess)
+	}
 	hasDone, err := a.sessions.HasSessionDoneInCurrentLifecycle(sess.ID)
 	if err != nil {
 		return fmt.Errorf("check current lifecycle terminal history: %w", err)
@@ -339,6 +342,9 @@ func (a *App) convergeEndedSession(sess Session, message string) error {
 		}
 	}
 
+	if switching {
+		return nil
+	}
 	// 记忆治理会话的回程：这一场聊完了，把它记成一次整理。
 	//
 	// 🔴 挂在**收敛**这一步而不是某一条具体路径上：真结束、僵尸清扫、daemon 明说结束、
@@ -393,6 +399,9 @@ func (a *App) finalizeAndConvergeEndedSessionLocked(ctx context.Context, session
 	}
 	if code == "" {
 		code = sess.Code
+	}
+	if a.isPermissionSwitching(sessionID) {
+		return a.convergeEndedSession(sess, message)
 	}
 	if err := a.ensureSessionFinalization(ctx, sess, code, notice); err != nil {
 		return fmt.Errorf("persist terminal finalization intent: %w", err)

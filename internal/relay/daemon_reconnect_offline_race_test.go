@@ -154,7 +154,7 @@ func TestReconnectHelloOnlyJudgesEarlierLifecycles(t *testing.T) {
 					t.Fatal(err)
 				}
 				hello.EndedSessions = []string{sid}
-				window <- func() { resume <- a.reopenSessionAs(context.Background(), owner, sid, "") }
+				window <- func() { resume <- a.reopenSessionAs(context.Background(), owner, sid, "", "") }
 			case "start_in_window", "start_in_window_flap":
 				window <- func() { route <- a.routeSessionStart(machine, start) }
 			}

@@ -21,7 +21,7 @@ func testContinueReopensTask(t *testing.T, codename string) {
 	if _, _, err := a.sessions.DoneDurable(sid, "", true); err != nil {
 		t.Fatal(err)
 	}
-	if got := a.reopenSessionAs(ctx, owner, sid, ""); got != "" {
+	if got := a.reopenSessionAs(ctx, owner, sid, "", ""); got != "" {
 		t.Fatalf("resume=%q", got)
 	}
 	got, ok, err := a.tasks.GetTask(ctx, task.ID)
@@ -37,7 +37,7 @@ func testContinueReopensTask(t *testing.T, codename string) {
 	if view := a.decorateSessionTask(mustGetContinueSession(t, a, sid)).Task; view == nil || view.Ended {
 		t.Fatal("fleet label still says ended")
 	}
-	if got := a.reopenSessionAs(ctx, owner, sid, ""); got != "resuming" {
+	if got := a.reopenSessionAs(ctx, owner, sid, "", ""); got != "resuming" {
 		t.Fatalf("repeat=%q", got)
 	}
 }
