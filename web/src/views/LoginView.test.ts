@@ -33,7 +33,7 @@ async function open(query: Record<string, string>) {
   await router.push({ name: 'login', query })
   const wrapper = mount(LoginView, { global: { plugins: [pinia, router] } })
   await flushPromises()
-  const hint = wrapper.get('[data-testid="login-hint"]')
+  const hint = wrapper.find('[data-testid="login-hint"]')
   const button = wrapper.get('button.login__btn')
   return { wrapper, hint, button, card: wrapper.get('.login__card') }
 }
