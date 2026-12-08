@@ -256,7 +256,7 @@ export type WireType =
   // 持久待决项变化（F13，relay→web，按账号广播）：载荷 DecisionView。重连后网页 GET 一次纠偏。
   | 'decision.updated'
   // 管理员授权通道（一台电脑上以管理员身份执行一项操作）：daemon 与 relay 之间的 admin.run.*；
-  // 网页只收发 admin.open / admin.input / admin.resize / admin.output / admin.detached。
+  // 网页只收发 admin.open / admin.close / admin.input / admin.resize / admin.output / admin.detached。
   | 'admin.run.prepare'
   | 'admin.run.prepared'
   | 'admin.run.start'
@@ -264,6 +264,7 @@ export type WireType =
   | 'admin.run.cancel'
   | 'admin.open'
   | 'admin.open.result'
+  | 'admin.close'
   | 'admin.input'
   | 'admin.resize'
   | 'admin.output'
@@ -1851,6 +1852,11 @@ export interface AdminOpenResult {
   runId: string
   ok: boolean
   code?: string
+}
+
+/** web→relay：弹框关了，这条连接不再是这次申请的查看者。 */
+export interface AdminClose {
+  runId: string
 }
 
 /** web→relay→daemon：授权终端的按键（base64，单帧解码后不超过 256 字节）。密码就是这样的按键。 */

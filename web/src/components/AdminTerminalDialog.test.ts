@@ -9,7 +9,7 @@ import { openAdminRun, cancelAdminRun } from '../api/adminRuns'
 import type { AdminOutput, DecisionAccessAdmin } from '../wire/events'
 import AdminTerminalDialog from './AdminTerminalDialog.vue'
 
-vi.mock('../api/ws', () => ({ kite: { sendAdminInput: vi.fn(() => true), sendAdminResize: vi.fn(), onAdminOutput: vi.fn(() => () => {}), onAdminDetached: vi.fn(() => () => {}) } }))
+vi.mock('../api/ws', () => ({ kite: { sendAdminInput: vi.fn(() => true), sendAdminResize: vi.fn(), onAdminOutput: vi.fn(() => () => {}), onAdminDetached: vi.fn(() => () => {}), sendAdminClose: vi.fn() } }))
 vi.mock('../api/adminRuns', async (orig) => ({ ...(await orig<object>()), openAdminRun: vi.fn(), cancelAdminRun: vi.fn() }))
 vi.mock('../api/opPassword', async (orig) => ({ ...(await orig<object>()), getOpPwStatus: vi.fn().mockResolvedValue({ hasPin: true, required: true }) }))
 
@@ -27,6 +27,7 @@ beforeEach(() => {
   vi.mocked(openAdminRun).mockReset().mockResolvedValueOnce({ ok: false, code: 'op_password_required' }).mockResolvedValue({ ok: true })
   vi.mocked(cancelAdminRun).mockReset().mockResolvedValue({ state: 'cancelled' })
   vi.mocked(kite.sendAdminInput).mockClear()
+  vi.mocked(kite.sendAdminClose).mockClear()
   vi.mocked(kite.onAdminOutput).mockClear()
   // 终端的渲染依赖浏览器排版，这里只替它挂上隐藏输入框；缓冲、选项与按键回调都是真的 xterm。
   vi.spyOn(Terminal.prototype, 'open').mockImplementation(function (this: Terminal) {
@@ -89,5 +90,12 @@ it('授权终端弹框：只经按键通道下发密码、不留任何痕迹，�
 
   // 任何存储、控制台、错误上报里都没有这串按键。
   expect(JSON.stringify([stored, logged])).not.toContain(MARK)
+  // 关闭弹框：告诉 relay 一次；被别处接走（收到 detached）之后再关，不再发。
   w.unmount()
+  expect(vi.mocked(kite.sendAdminClose).mock.calls).toEqual([['adm_x']])
+  const second = mount(AdminTerminalDialog, { props: { machineName: 'lgt-pc', admin: admin('awaiting_password') }, global: { stubs: { teleport: true } } })
+  await flushPromises()
+  vi.mocked(kite.onAdminDetached).mock.calls.at(-1)![1]({ runId: 'adm_x' })
+  second.unmount()
+  expect(vi.mocked(kite.sendAdminClose)).toHaveBeenCalledTimes(1)
 })

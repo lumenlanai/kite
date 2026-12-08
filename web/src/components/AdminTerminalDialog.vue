@@ -190,6 +190,8 @@ onMounted(() => {
   maybeOpen()
 })
 onBeforeUnmount(() => {
+  // 弹框关闭（或组件卸载）时告诉 relay 一次；已经被别处接走（收到 detached）就不再发。
+  if (opened && !movedAway.value) kite.sendAdminClose(runId.value)
   observer?.disconnect()
   stopOutput?.()
   stopDetached?.()

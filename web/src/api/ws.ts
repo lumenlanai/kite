@@ -1595,6 +1595,13 @@ export class KiteSocket {
     this.send({ type: 'admin.resize', payload: { runId, cols, rows } })
   }
 
+  /** 弹框关了：这条连接不再看这次申请，relay 把它放回等你处理。 */
+  sendAdminClose(runId: string) {
+    if (!runId) return
+    if (import.meta.env.DEV && config.mock) return
+    this.send({ type: 'admin.close', payload: { runId } })
+  }
+
   onAdminOutput(runId: string, listener: (o: AdminOutput) => void): () => void {
     const own = (o: AdminOutput) => {
       if (o.runId === runId) listener(o)
