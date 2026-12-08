@@ -165,6 +165,7 @@ describe('新建对话里的 OpenCode 1.x 提示', () => {
     const per = await mountAgent('agy', { permissionModes: ['default'], perModelEfforts: true })
     await per.get('[data-testid="nwc-chip-model"]').trigger('click')
     await flushPromises()
+    expect(document.body.querySelector('[data-testid="effort-slider-none"]')).toBeNull() // 还没选模型：按模型取档位的家不画滑块、也不说「不能选」
     await pickModel('gemini-4-neon')
     expect(stops()).toEqual(perModel.neon)
     slider().dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true })) // 选到最高档 xhigh
