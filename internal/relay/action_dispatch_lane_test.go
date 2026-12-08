@@ -126,6 +126,10 @@ func TestDispatchLaneCoverageReceiptListsEachProblem(t *testing.T) {
 		!slices.Equal(binding.Binding.Projects[0].MilestoneIDs, []string{"m_bound", "m_missing"}) {
 		t.Fatalf("coverage candidates or binding: %+v", detail)
 	}
+	argsJSON, _ := json.Marshal(map[string]any{"actionId": id, "expectedRevision": binding.ExpectedRevision, "binding": binding.Binding})
+	if _, _, err := checkToolArguments(sessiontools.DossierTools(), sessiontools.BindActionProject, "sLead", argsJSON); err != nil {
+		t.Fatalf("binding example cannot be copied into the tool: %v", err)
+	}
 	_, err = call(sessiontools.AddActionCriteriaRefs, map[string]any{"expectedRevision": head().DossierRev,
 		"projectId": "p_scale", "milestoneId": "m_missing", "codes": []string{"C1"}})
 	if err == nil || err.Error() != "lane_coverage_out_of_scope" || !strings.Contains(string(toolArgumentDetail(err)), `"field":"milestoneId"`) ||

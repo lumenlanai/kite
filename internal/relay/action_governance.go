@@ -212,6 +212,9 @@ func (a *App) validateLaneDispatchChecked(ctx context.Context, t AgentTask, key,
 
 	g, err := governanceOf(t)
 	if err != nil {
+		if errors.Is(err, errActionBindingInvalid) {
+			err = hintedError{code: errActionBindingInvalid.Error(), hint: agenttext.T(agenttext.ZH, "action.binding_invalid", nil)}
+		}
 		return ActionLane{}, warnings, err
 	}
 	reject := func(code string) error {
@@ -304,7 +307,7 @@ func (a *App) validateLaneDispatchChecked(ctx context.Context, t AgentTask, key,
 
 func (a *App) validateLaneCoverage(ctx context.Context, t AgentTask, b ActionBinding, l ActionLane) error {
 	if err := validateActionBinding(b); err != nil {
-		return hintedError{code: "action_binding_invalid", hint: agenttext.T(agenttext.ZH, "action.binding_invalid", nil)}
+		return hintedError{code: errActionBindingInvalid.Error(), hint: agenttext.T(agenttext.ZH, "action.binding_invalid", nil)}
 	}
 	var milestones []ext.ProjectMilestone
 	loadedMilestones := false

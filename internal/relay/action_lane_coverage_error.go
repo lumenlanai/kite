@@ -110,23 +110,31 @@ func (a *App) laneCoverageReceipt(ctx context.Context, t AgentTask, lane, code s
 }
 
 func laneCoverageBindExample(t AgentTask, b ActionBinding, missing []ActionCriterionRef) map[string]any {
-	example := referenceReadScope(b, nil)
+	refs := make([]ActionCriterionRef, 0, len(missing))
 	for _, r := range missing {
-		if r.ProjectID == "" {
-			continue
+		if r.ProjectID != "" && r.MilestoneID != "" {
+			refs = append(refs, r)
 		}
-		if r.MilestoneID != "" {
-			example = referenceReadScope(example, []ActionCriterionRef{r})
-		} else if _, ok := example.project(r.ProjectID); !ok {
-			example.Projects = append(example.Projects, ActionProjectBinding{RobinProjectID: r.ProjectID, MilestoneIDs: []string{}})
-		}
+	}
+	if len(refs) == 0 {
+		return nil
+	}
+	example := referenceReadScope(b, refs)
+	// The write schema accepts the binding fields. The relay restores existing
+	// project association metadata from storage when it applies the replacement.
+	for i := range example.Projects {
+		example.Projects[i].Basis = nil
+		example.Projects[i].FlickerLinks = nil
+	}
+	if validateActionBinding(example) != nil {
+		return nil
 	}
 	return map[string]any{"tool": sessiontools.BindActionProject, "arguments": map[string]any{
 		"actionId": t.ID, "expectedRevision": t.DossierRev, "binding": example,
 	}}
 }
 
-func scopeCoverageReceipt(t AgentTask, b ActionBinding, r ActionCriterionRef, field string) *laneCoverageError {
+func scopeCoverageReceipt(t AgentTask, b ActionBinding, r ActionCriterionRef, kind, field string) *laneCoverageError {
 	issue, got := "robin_milestone_not_bound", r.MilestoneID
 	if _, bound := b.project(r.ProjectID); !bound {
 		issue, got = "robin_project_not_bound", r.ProjectID
@@ -136,7 +144,7 @@ func scopeCoverageReceipt(t AgentTask, b ActionBinding, r ActionCriterionRef, fi
 	}
 	return &laneCoverageError{
 		Code: "lane_coverage_out_of_scope", DossierRevision: t.DossierRev,
-		Problems:    []laneCoverageProblem{{Kind: "robin_criterion", Field: field, Issue: issue, Got: got, ProjectID: r.ProjectID, MilestoneID: r.MilestoneID}},
+		Problems:    []laneCoverageProblem{{Kind: kind, Field: field, Issue: issue, Got: got, ProjectID: r.ProjectID, MilestoneID: r.MilestoneID}},
 		BindExample: laneCoverageBindExample(t, b, []ActionCriterionRef{r}),
 	}
 }

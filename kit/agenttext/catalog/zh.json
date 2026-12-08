@@ -755,7 +755,7 @@
   "submission.not_found": "本会话没有交审 {got}；待处理的交审见 pending。",
   "argcheck.got_type": "，实际是 {type}",
   "argcheck.object_string": "参数以字符串形式传入，已按 JSON 对象解析",
-  "tool.list_action_projects.tail": "改绑定（kite_bind_action_project 是整表替换）前先用它读当前全部绑定和 dossierRevision。",
+  "tool.list_action_projects.tail": "改绑定（kite_bind_action_project 是整表替换）前先用它读当前全部项目绑定（binding）和 dossierRevision。",
   "lane.coverage.support_example": "为 {laneKey} 提供支持",
   "lane.coverage.project_id": "本会话绑定中的项目管理应用项目编号。",
   "lane.coverage.milestone_id": "这个项目下已绑定的里程碑编号，判据覆盖必填。",

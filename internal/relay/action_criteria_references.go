@@ -21,7 +21,7 @@ func validateCriterionRefs(t AgentTask, b ActionBinding, refs []ActionCriterionR
 	for _, r := range refs {
 		p, ok := b.project(r.ProjectID)
 		if !ok || !slices.Contains(p.MilestoneIDs, r.MilestoneID) {
-			return scopeCoverageReceipt(t, b, r, "milestoneId")
+			return scopeCoverageReceipt(t, b, r, "robin_criterion", "milestoneId")
 		}
 		if r.ProjectID == "" || r.MilestoneID == "" || r.Code == "" || len(r.Code) > 64 || seen[r] {
 			return errInvalidArguments
@@ -43,7 +43,7 @@ func (a *App) setActionCriterionRefs(ctx context.Context, owner string, actor do
 		scope := g.Binding
 		for _, r := range refs {
 			if !refInBinding(scope, r) && !slices.Contains(g.CriterionRefs, r) {
-				return g, scopeCoverageReceipt(t, scope, r, "milestoneId")
+				return g, scopeCoverageReceipt(t, scope, r, "robin_criterion", "milestoneId")
 			}
 		}
 		if err := validateCriterionRefs(t, referenceReadScope(scope, refs), refs); err != nil {
