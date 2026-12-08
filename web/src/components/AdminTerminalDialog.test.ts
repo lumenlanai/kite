@@ -9,7 +9,7 @@ import { openAdminRun, cancelAdminRun } from '../api/adminRuns'
 import type { AdminOutput, DecisionAccessAdmin } from '../wire/events'
 import AdminTerminalDialog from './AdminTerminalDialog.vue'
 
-vi.mock('../api/ws', () => ({ kite: { sendAdminInput: vi.fn(() => true), sendAdminResize: vi.fn(), onAdminOutput: vi.fn(() => () => {}), onAdminDetached: vi.fn(() => () => {}), sendAdminClose: vi.fn() } }))
+vi.mock('../api/ws', () => ({ kite: { sendAdminInput: vi.fn(() => true), sendAdminResize: vi.fn(), onAdminOutput: vi.fn((_id: string, _cb: (o: AdminOutput) => void) => () => {}), onAdminDetached: vi.fn((_id: string, _cb: (d: { runId: string }) => void) => () => {}), sendAdminClose: vi.fn() } }))
 vi.mock('../api/adminRuns', async (orig) => ({ ...(await orig<object>()), openAdminRun: vi.fn(), cancelAdminRun: vi.fn() }))
 vi.mock('../api/opPassword', async (orig) => ({ ...(await orig<object>()), getOpPwStatus: vi.fn().mockResolvedValue({ hasPin: true, required: true }) }))
 
@@ -58,7 +58,7 @@ it('授权终端弹框：只经按键通道下发密码、不留任何痕迹，�
   expect(input.getAttribute('spellcheck')).toBe('false')
 
   // 终端的输出照写；等密码时输入的按键原样（一个字节不差）交给 sendAdminInput，终端缓冲里不出现它。
-  const emit = vi.mocked(kite.onAdminOutput).mock.calls[0]![1] as (o: AdminOutput) => void
+  const emit = vi.mocked(kite.onAdminOutput).mock.calls[0]![1]
   const write = (s: string) => new Promise<void>((done) => term.write(s, done))
   const nodes = () => ['admin-terminal', 'admin-line', 'admin-cancel', 'admin-close', 'admin-transit'].map((id) => w.get(`[data-testid="${id}"]`).element)
   // 状态变了，卡里的节点个数、顺序与按钮仍是同一套，只有状态行的文字在变。
