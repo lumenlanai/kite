@@ -2,7 +2,7 @@
 // 看主线程长任务与组件重渲染。在 dev mock 页上运行：BASE_URL、PLAYWRIGHT_CORE_MODULE、GATE_OUT（输出目录）。有断言失败时退出码为 1。
 //   J1 回放窗口内单次长任务 ≤ 50ms，且回放期间新库 meta 里出现了本对话的键（缓存写入这条路真的走过）
 //   J2 每拍行级组件重渲染合计 ≤ 2 + 本拍发出的条目数，且最后一拍的行真的上屏
-//   J3 回放期间 ChatView 重渲染 ≤ 拍数 + 演示服务的应答次数
+//   J3 回放期间 ChatView 重渲染 ≤ 2 × 拍数（一条新消息最多两遍：新行上屏一遍，滑出尾部的那一行卸成占位块一遍）
 //   J4 回放结束静置 3 秒，ChatView 与行级组件（不含子任务行）重渲染 = 0
 // 阈值是这里的常量，不取自被测代码；每项指标跑 3 遍取最好的一遍；浏览器里预置约 20–40MB 的旧缓存，模拟长期使用的用户。
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
@@ -195,7 +195,7 @@ async function onePass(index) {
     rowOverBudgetWorst: worstOver,
     worstTick: worst,
     chatViewRenders: chatView,
-    chatViewBudget: ticks + replies,
+    chatViewBudget: 2 * ticks,
     quietChatView: renders(data.meas, 'ChatView', quietFrom, quietEnd),
     quietRows: rowSum(quietFrom, quietEnd, QUIET_ROW_COMPONENTS),
     quietByComponent: rendersByComponent(data.meas, quietFrom, quietEnd),
@@ -229,7 +229,7 @@ check(passes.every((p) => p.observerSawProbe), 'J1 长任务观测器没有记�
 check(passes.every((p) => p.metaHasConversationKey), 'J1 回放期间新库 meta 里没有出现本对话的键（缓存写入没有走过）')
 check(best2 <= 0, `J2 有一拍行级组件重渲染超过 2 + 本拍条目数：最好一遍最多超 ${best2}；${JSON.stringify(passes.map((p) => p.worstTick))}`)
 check(passes.every((p) => p.lastRowShown), 'J2 最后一拍后 DOM 里没有 data-row-key 等于 lastKey 的行（新内容没有上屏）')
-check(best3 <= 0, `J3 回放期间 ChatView 重渲染 ${passes.map((p) => `${p.chatViewRenders}/${p.chatViewBudget}`).join(' / ')}（渲染次数 / 拍数加应答数），最好一遍仍超 ${best3}`)
+check(best3 <= 0, `J3 回放期间 ChatView 重渲染 ${passes.map((p) => `${p.chatViewRenders}/${p.chatViewBudget}`).join(' / ')}（渲染次数 / 2×拍数），最好一遍仍超 ${best3}`)
 check(bestQuietView === 0 && bestQuietRows === 0, `J4 静置 ${QUIET_MS / 1000} 秒仍有重渲染：ChatView ${bestQuietView}、行级组件 ${bestQuietRows}；${JSON.stringify(passes.map((p) => p.quietByComponent))}`)
 const result = { thresholds: { maxLongTaskMs: MAX_LONG_TASK_MS, rowSlack: ROW_SLACK, quietMs: QUIET_MS }, best: { longestTaskMs: best1, rowOverBudgetWorst: best2, chatViewOverBudget: best3, quietChatView: bestQuietView, quietRows: bestQuietRows }, passes, failures }
 await writeFile(path.join(out, 'result.json'), JSON.stringify(result, null, 2))
