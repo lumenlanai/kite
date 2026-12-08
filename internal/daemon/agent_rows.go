@@ -1775,6 +1775,7 @@ func init() {
 	agentRows["kimi"] = kimi
 
 	agy := agentRows["antigravity"]
+	agy.tty.sandboxUserns = true
 	agy.nativeApproval = nativeApprovalAsks
 	agy.account.quotaReadPolicy = quotaReadCostly
 	agy.account.quota = agentQuotaProviderFunc(func(ctx context.Context, spec AgentSpec) quotaProbeResult {

@@ -106,9 +106,10 @@ const (
 //     codex（Rust/ratatui）单 Esc 即时中断，false 即可。
 //   - fileRef：AttachFile 注入上传文件路径的格式（见 fileRefStyle）。
 type ttySpec struct {
-	askPanel   *askPanelForm
-	panel      func([]byte) claudePanelResult
-	switchSpec *switchSpec
+	sandboxUserns bool
+	askPanel      *askPanelForm
+	panel         func([]byte) claudePanelResult
+	switchSpec    *switchSpec
 
 	hookInterject bool
 	programStatus programStatusSpec

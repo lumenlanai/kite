@@ -4,9 +4,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/wire"
 )
@@ -75,4 +79,48 @@ func TestACPModelsProbeReadsEffortsAndPermissions(t *testing.T) {
 	if info.Caps == nil || !info.Caps.PerModelEfforts {
 		t.Fatal("ACP agent does not advertise per-model effort")
 	}
+	if runtime.GOOS != "linux" {
+		return
+	}
+	t.Run("sandbox_template_completion", func(t *testing.T) {
+		fs, src, copyPath, grant := sandboxTestBinaries(t, self)
+		info.Name, info.Path, info.Installed, info.Version = "agy", src, true, version
+		link := &RelayLink{sandboxFS: fs, modelsCache: newAgentModelsCache(), agents: []wire.AgentInfo{info},
+			ctx: t.Context(), log: zap.NewNop(), send: make(chan wire.Frame, 8)}
+		prior := sandboxTemplateLink.Swap(link)
+		defer sandboxTemplateLink.Store(prior)
+		link.scanSandboxSupport(info.Name, src, true)
+		args := map[string]string{"agent": vendor}
+		finish := func(template, state, approval string) {
+			t.Helper()
+			fireAdminTemplateFinished("sandbox_userns_"+template, args, "succeeded")
+			select {
+			case frame := <-link.send:
+				var update wire.AgentsUpdated
+				if frame.Type != wire.TypeAgentsUpdated || frame.Decode(&update) != nil || len(update.Agents) != 1 {
+					t.Fatalf("unexpected update: %+v", frame)
+				}
+				if a := update.Agents[0]; a.Sandbox == nil || a.Sandbox.State != state || a.Caps.AutoApproval != approval || len(link.send) != 0 {
+					t.Fatalf("unexpected sandbox update: %+v", a)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("completion did not schedule a model probe")
+			}
+		}
+		t.Setenv("KITE_ACP_FAKE_MODE", "recorded_options")
+		grant(true)
+		(permissionStartFailures{cache: link.modelsCache, fingerprint: fs.detectSandboxSupport(vendor, src).fingerprint}).record(vendor, version, "auto", permissionRefused)
+		finish("enable", "enabled", "auto")
+		checks := 0
+		fs.rootOwned = func(path string) bool { checks++; return path == copyPath }
+		fireAdminTemplateFinished("sandbox_userns_enable", args, "auth_failed")
+		if checks != 1 || len(link.send) != 0 {
+			t.Fatalf("unchanged failed authorization: %d detections, %d frames", checks, len(link.send))
+		}
+		t.Setenv("KITE_ACP_FAKE_MODE", "recorded_refusal")
+		grant(false)
+		finish("disable", "suggested", "allow_all")
+		grant(true)
+		finish("enable", "failed", "allow_all")
+	})
 }

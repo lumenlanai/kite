@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -38,6 +39,7 @@ func TestInstallAgentWebAndMCPShareState(t *testing.T) {
 		return &wire.AgentInstallPlan{DownloadBytes: download, DiskBytes: disk}
 	}
 	facts := map[string]wire.AgentInfo{
+		"agy": {Name: "agy", Vendor: "antigravity", Installed: true, Sandbox: &wire.AgentSandbox{State: "suggested"}},
 		// 用户自己装的旧版 Codex；这台 daemon 比 relay 新，锁的是 0.168.0（relay 编译进的是 0.167.0）。
 		"codex": {Name: "codex", Vendor: "codex", Installed: true, Version: "codex-cli 0.150.0", SelfInstall: true,
 			InstallState: wire.AgentInstallStateAbsent, InstallVersion: "0.168.0", InstallPlan: plan(61_234_567, 180_000_000), InstallSource: wire.AgentInstallSourceSelf, InstallDownload: &wire.UpdateDownload{Version: "0.168.0", Mode: wire.UpdateDownloadFull, Bytes: 123}},
@@ -185,6 +187,18 @@ func TestInstallAgentWebAndMCPShareState(t *testing.T) {
 		t.Fatal(failure)
 	}
 	settings := mustCall(wbGetMachineSettings, map[string]any{"machineId": "m1"})
+	if !slices.ContainsFunc(settings["agents"].([]any), func(item any) bool {
+		row := item.(map[string]any)
+		return row["name"] == "agy" && reflect.DeepEqual(row["sandbox"], map[string]any{"state": "suggested"})
+	}) {
+		t.Fatal("machine settings lost sandbox fact")
+	}
+	machines := a.buildFleetSnapshotFor(owner).Machines
+	if len(machines) != 1 || !slices.ContainsFunc(machines[0].Agents, func(row AgentInfo) bool {
+		return row.Name == "agy" && row.Sandbox != nil && row.Sandbox.State == "suggested"
+	}) {
+		t.Fatal("fleet lost sandbox fact")
+	}
 	adminSettings := settings["adminRun"].(map[string]any)
 	active := adminSettings["active"].(map[string]any)
 	templates := adminSettings["templates"].([]any)

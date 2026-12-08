@@ -452,6 +452,9 @@ func machineSettingsView(m Machine, cur machineSettings) map[string]any {
 	agents := []map[string]any{}
 	for _, s := range wire.SupportedVendors {
 		row := map[string]any{"name": s.Name, "display": s.Display, "installed": installed[s.Name], "allowed": allowed[s.Name]}
+		if sv := supported[s.Name]; sv.Sandbox != nil {
+			row["sandbox"] = sv.Sandbox
+		}
 		// 云鸢替用户安装的那一家：给出能不能请求安装与安装进度，智能体据此决定下一步、并在请求之后读回结果。
 		if sv, ok := supported[s.Name]; ok && sv.SelfInstall {
 			row["selfInstall"] = true

@@ -184,6 +184,10 @@ type RelayLink struct {
 	// 用户连点两下刷新不该起两个。
 	runOptionsProbing map[string]bool
 	modelsQueued      map[string]bool
+	sandboxScanMu     sync.Mutex
+	sandboxFS         *sandboxFS
+	sandboxStates     map[string]sandboxDetection
+	sandboxProbes     map[string]bool
 	// modelsCache / modelsRefreshing / ttyProbe：daemon 自己定期读模型清单（见 agent_models_refresh.go）。
 	modelsCache        *agentModelsCache
 	modelsRefreshing   bool
@@ -663,6 +667,8 @@ func (l *RelayLink) shutdown() {
 
 // Run 跑出站连接主循环：拨号 → 服务 → 断开 → 退避重连，直到 ctx 取消。
 func (l *RelayLink) Run(ctx context.Context) {
+	sandboxTemplateLink.Store(l)
+	defer sandboxTemplateLink.CompareAndSwap(l, nil)
 	l.bindRuntime(ctx)
 	// 升级避让重试轮询：relay 通常只在(重)连时下发升级、不轮询，故 daemon 侧须
 	// 自己定时复检「已避让的升级是否可落地 / 已过 cap 该逃生」——否则稳定长连的忙机永远等不到下一次下发。

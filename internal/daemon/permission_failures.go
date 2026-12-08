@@ -19,8 +19,24 @@ type permissionStartFailure struct {
 }
 
 type permissionStartFailures struct {
-	cache   *agentModelsCache
-	changed func()
+	cache        *agentModelsCache
+	changed      func()
+	fingerprint  string
+	sandboxFS    *sandboxFS
+	sandboxProbe func(string) (string, sandboxDetection, bool)
+}
+
+func (f permissionStartFailures) withSandbox(fingerprint string) permissionStartFailures {
+	f.fingerprint = fingerprint
+	return f
+}
+
+func (f permissionStartFailures) key(version, mode string) string {
+	key := version + "/" + mode
+	if f.fingerprint != "" {
+		key += "/" + f.fingerprint
+	}
+	return key
 }
 
 func permissionCLIVersion(value string) string {
@@ -36,8 +52,14 @@ func (f permissionStartFailures) skip(agent, version, mode string) bool {
 	}
 	f.cache.mu.Lock()
 	defer f.cache.mu.Unlock()
-	value, ok := f.cache.data.Agents[agent].PermissionFailures[version+"/"+mode]
+	value, ok := f.cache.data.Agents[agent].PermissionFailures[f.key(version, mode)]
 	return ok && (value.Until.IsZero() || time.Now().Before(value.Until))
+}
+
+func (f permissionStartFailures) refused(agent, version, mode string) bool {
+	f.cache.mu.Lock()
+	defer f.cache.mu.Unlock()
+	return f.cache.data.Agents[agent].PermissionFailures[f.key(version, mode)].Kind == permissionRefused
 }
 
 func (f permissionStartFailures) record(agent, version, mode string, kind permissionFailureKind) {
@@ -62,7 +84,7 @@ func (f permissionStartFailures) clearRefused(agent, version, mode string) {
 
 func (f permissionStartFailures) update(agent, version, mode string, entry *permissionStartFailure) {
 	cache := f.cache
-	key := version + "/" + mode
+	key := f.key(version, mode)
 	cache.mu.Lock()
 	rec := cache.data.Agents[agent]
 	old := rec.PermissionFailures[key]

@@ -830,6 +830,7 @@ func agentInfosFromWire(agents []wire.AgentInfo) []AgentInfo {
 			Version:       a.Version,
 			Conversation:  a.Conversation,
 			Caps:          a.Caps,
+			Sandbox:       a.Sandbox,
 			Tier:          a.Tier,
 			Custom:        a.Custom,
 			RuntimeKey:    copyRuntimeKey(a.RuntimeKey),
