@@ -493,6 +493,7 @@ type AgentCaps struct {
 	Status          string          `json:"status"` // full, basic, or quiet
 	PermissionModes []string        `json:"permissionModes"`
 	AutoApproval    string          `json:"autoApproval,omitempty"`
+	NativeNoPrompt  bool            `json:"nativeNoPrompt,omitempty"`
 	UnattendedWrite bool            `json:"unattendedWrite"`
 	ImageGenerate   bool            `json:"imageGenerate"`
 	SecretDelivery  bool            `json:"secretDelivery"`

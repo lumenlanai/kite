@@ -267,6 +267,11 @@ func assertAgentRowsGolden(t *testing.T) {
 			t.Errorf("%s autoApproval = %q, want %q", vendor, got, want)
 		}
 	}
+	var goose wire.AgentInfo
+	projectAgentCaps("goose", &goose)
+	if goose.Caps == nil || !goose.Caps.NativeNoPrompt {
+		t.Fatal("Goose did not report its native approval behavior")
+	}
 	snapshot.Check(t, "testdata/agent_capabilities.json", "UPDATE_AGENT_CAPABILITIES", agentCapabilitySnapshot(t))
 	t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(t.TempDir(), "daemon.env"))
 	t.Setenv("KITE_DAEMON_RELAY_URL", "ws://127.0.0.1")

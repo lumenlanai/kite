@@ -2080,6 +2080,7 @@ func projectAgentCaps(vendor string, info *wire.AgentInfo) {
 			Status:          status,
 			PermissionModes: agentPermissionModes(vendor),
 			AutoApproval:    agentAutoApproval(vendor, info.Version, permissionStartFailures{}, true),
+			NativeNoPrompt:  row.nativeApproval == nativeApprovalNoPrompt,
 			UnattendedWrite: row.headless != nil && row.headless.unattendedWrite,
 			ImageGenerate:   row.imageGenerate,
 			SecretDelivery:  row.secretDeliveryOpen(runtime.GOOS),
