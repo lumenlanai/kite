@@ -363,6 +363,8 @@ func (absentHooks) DecisionRoute(id string) string {
 }
 
 func (absentHooks) AnswerContainerDecision(c *gin.Context, _, _, _ string)  { missingDecision(c) }
+func (absentHooks) AnswerPluginDecision(c *gin.Context, _, _, _ string)     { missingDecision(c) }
+func (absentHooks) DismissPluginDecision(c *gin.Context, _, _ string)       { missingDecision(c) }
 func (absentHooks) AnswerCreateConfirmDecision(c *gin.Context, _, _ string) { missingDecision(c) }
 func (absentHooks) AnswerMediaQuoteDecision(c *gin.Context, _, _ string)    { missingDecision(c) }
 func (absentHooks) DismissReleaseDecision(c *gin.Context, _, _ string)      { missingDecision(c) }

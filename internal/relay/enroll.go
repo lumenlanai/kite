@@ -36,6 +36,7 @@ type enrollRequest struct {
 	MachineID string `json:"machineId"`
 	// Hostname 便于人读的主机名（仅审计 / 展示用）。
 	Hostname string `json:"hostname"`
+	OS       string `json:"os"`
 	// Fingerprint 本机稳定指纹：machineId 为空时，relay 据 hash(owner+指纹) 派生
 	// **同机恒等** machine_id——同一台机同一账号无论重装 / 换 keyring 多少次都得同一 id，从源头消灭
 	// 重复僵尸。空（旧 daemon 不上报）→ 回落随机 uuid，向后兼容。
@@ -99,7 +100,10 @@ func (a *App) postEnrollPreflight(c *gin.Context) {
 	if !a.guardMachineOwner(c, machineID, owner) {
 		return
 	}
-	if !a.allowHTTP(c, ext.GateMachineEnroll, owner, machineID) {
+	if denied, allowed := a.allowHTTPDenial(c, ext.GateMachineEnroll, owner, machineID); !allowed {
+		if fingerprintUsable(req.Fingerprint) || strings.TrimSpace(req.MachineID) != "" {
+			a.upsertMachineQuotaCard(c.Request.Context(), owner, machineID, req.Hostname, req.OS, denied)
+		}
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true, "machineId": machineID})
@@ -195,7 +199,9 @@ func (a *App) enrollMachine(c *gin.Context, owner string, req enrollRequest, ser
 	// 运维层、不压 C 端消费者」，step-up 重构为「操作密码」门并**改挂删机器 / 发起分享**（高危且低频、可事后二次
 	// 确认），首接机不再设二次鉴别门（owner 校验 + 配额闸已足）。见 与记忆 kite-stepup-totp-dengbao-deferred。
 	// 接机准入由已安装的提供方判断；拒绝时在登记机器之前返回提供方给出的响应。
-	if !a.allowHTTP(c, ext.GateMachineEnroll, owner, machineID) {
+	if denied, allowed := a.allowHTTPDenial(c, ext.GateMachineEnroll, owner, machineID); !allowed {
+		c.Set("enrollmentDenial", denied)
+		a.upsertMachineQuotaCard(c.Request.Context(), owner, machineID, req.Hostname, req.OS, denied)
 		return ""
 	}
 
@@ -296,6 +302,7 @@ func (a *App) enrollMachine(c *gin.Context, owner string, req enrollRequest, ser
 
 	// 首次接机授予 Pro 试用（best-effort）：token 已发、机器已入册，记账失败不回滚接机。
 	a.firstEnrollHook(c.Request.Context(), owner)
+	a.settleMachineQuotaCard(c.Request.Context(), owner, machineID)
 
 	c.JSON(http.StatusOK, enrollResponse{
 		MachineID: mt.MachineID,
@@ -405,6 +412,7 @@ func (a *App) postEnrollCode(c *gin.Context) {
 	original := c.Writer
 	capture := &enrollmentCapture{ResponseWriter: original, header: make(http.Header)}
 	defer func() { clear(capture.body.Bytes()) }()
+	var attemptedCode ext.DeviceCodeTarget
 	_, err := a.installCodes.Claim(c.Request.Context(), c.ClientIP(), req.Code, "enroll", func(tx *sql.Tx, code claimedServerCode) (bool, error) {
 		if strings.HasPrefix(code.TargetID, "pc:") {
 			if code.TargetID != "pc:"+code.Owner {
@@ -445,6 +453,7 @@ func (a *App) postEnrollCode(c *gin.Context) {
 		machineID := a.enrollMachine(c, code.Owner, req.enrollRequest, serverID)
 		c.Writer = original
 		if capture.Status() < 200 || capture.Status() >= 300 {
+			attemptedCode = code
 			return false, errEnrollCaptured
 		}
 		if err := noteEnrollClaim(c.Request.Context(), tx, req.Code, machineID); err != nil {
@@ -458,6 +467,11 @@ func (a *App) postEnrollCode(c *gin.Context) {
 		return
 	}
 	if errors.Is(err, errEnrollCaptured) {
+		if capture.Status() == http.StatusPaymentRequired {
+			denial, _ := c.Get("enrollmentDenial")
+			quota, _ := denial.(*ext.Denial)
+			a.noteEnrollQuota(attemptedCode, quota)
+		}
 		for key, values := range capture.header {
 			for _, value := range values {
 				c.Writer.Header().Add(key, value)

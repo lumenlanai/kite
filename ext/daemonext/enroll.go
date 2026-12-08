@@ -2,8 +2,13 @@ package daemonext
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"runtime"
 	"time"
+
+	"github.com/lumenlanai/kite/kit/agenttext"
 )
 
 type MachineCredential struct {
@@ -59,3 +64,46 @@ var (
 
 // DeviceFlowDeadline is the time available to complete device authorization.
 const DeviceFlowDeadline time.Duration = 10 * time.Minute
+
+type EnrollQuotaError struct {
+	Reason  string `json:"reason"`
+	Max     int    `json:"max"`
+	Current int    `json:"current"`
+}
+
+func (*EnrollQuotaError) Error() string {
+	return agenttext.T(agenttext.ZH, "enroll.quota_full", nil)
+}
+
+func EnrollQuotaFromResponse(status int, body []byte) *EnrollQuotaError {
+	if status != http.StatusPaymentRequired {
+		return nil
+	}
+	var reply struct {
+		Upgrade struct {
+			Reason  string `json:"reason"`
+			Max     int    `json:"maxMachines"`
+			Current int    `json:"currentMachines"`
+		} `json:"upgrade"`
+	}
+	if json.Unmarshal(body, &reply) != nil {
+		return nil
+	}
+	u := reply.Upgrade
+	switch u.Reason {
+	case "machine_quota_exceeded", "subscription_expired":
+		return &EnrollQuotaError{Reason: u.Reason, Max: u.Max, Current: u.Current}
+	}
+	return nil
+}
+
+func EnrollmentOS() string {
+	switch runtime.GOOS {
+	case "darwin":
+		return "macos"
+	case "linux", "windows":
+		return runtime.GOOS
+	default:
+		return ""
+	}
+}

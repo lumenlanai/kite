@@ -35,6 +35,11 @@ func choiceStored(code string) string { return agenttext.T(agenttext.ZH, "choice
 
 // relayChoiceSets 是唯一的码表。顺序就是选项在卡上的顺序。
 var relayChoiceSets = []relayChoiceSet{
+	{Family: "machine_quota", Prefix: "qf_", Choices: []relayChoice{
+		{Code: "machine_quota.manage", Stored: "machine_quota.manage"},
+		{Code: "machine_quota.upgrade", Stored: "machine_quota.upgrade"},
+		{Code: "machine_quota.dismiss", Stored: "machine_quota.dismiss"},
+	}},
 	{Family: decisionKindCustomAgent, Prefix: customAgentDecisionPrefix, Choices: []relayChoice{
 		{Code: "approve", Stored: agenttext.T(agenttext.ZH, "container.ops.approve", nil)},
 		{Code: "reject", Stored: agenttext.T(agenttext.ZH, "container.ops.reject", nil)},

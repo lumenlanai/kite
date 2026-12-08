@@ -253,6 +253,7 @@ func ensureCredentials(ctx context.Context, cfg *Config, log *zap.Logger) error 
 			cleanupEnrollmentCode(log)
 		}
 		clearEnrollCodeRejected()
+		clearEnrollQuota()
 		if cfg.MachineID == "" {
 			cfg.MachineID = cfg.Hostname
 		}
@@ -362,6 +363,17 @@ func ensureCredentialsWithRetry(ctx context.Context, cfg *Config, log *zap.Logge
 		if errors.As(err, &rateLimited) {
 			log.Info(rateLimited.Error(), zap.Duration("retryAfter", rateLimited.wait))
 			if err := credentialRetryWait(ctx, rateLimited.wait); err != nil {
+				return err
+			}
+			continue
+		}
+		var quota *daemonext.EnrollQuotaError
+		if errors.As(err, &quota) {
+			if markErr := markEnrollQuota(*quota); markErr != nil {
+				log.Warn("电脑名额状态无法记录", zap.Error(markErr))
+			}
+			log.Info(agenttext.T(agenttext.ZH, "enroll.quota_full_log", nil), zap.String("reason", quota.Reason))
+			if err := credentialRetryWait(ctx, 60*time.Second); err != nil {
 				return err
 			}
 			continue

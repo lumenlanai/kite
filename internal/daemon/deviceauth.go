@@ -143,6 +143,7 @@ func enrollCodeRejectedPath() string {
 }
 
 func markEnrollCodeRejected() error {
+	clearEnrollQuota()
 	return os.WriteFile(enrollCodeRejectedPath(), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0600)
 }
 
@@ -155,6 +156,37 @@ func enrollCodeRejected() bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
+func enrollQuotaPath() string {
+	if path := enrollmentCodeFilePath(); path != "" {
+		return filepath.Join(filepath.Dir(path), "enroll-quota")
+	}
+	return ""
+}
+
+func markEnrollQuota(quota daemonext.EnrollQuotaError) error {
+	body, err := json.Marshal(struct {
+		daemonext.EnrollQuotaError
+		AtMS int64 `json:"atMS"`
+	}{EnrollQuotaError: quota, AtMS: time.Now().UnixMilli()})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(enrollQuotaPath(), body, 0600)
+}
+
+func readEnrollQuota() (daemonext.EnrollQuotaError, bool) {
+	var quota daemonext.EnrollQuotaError
+	body, err := os.ReadFile(enrollQuotaPath())
+	if err != nil || json.Unmarshal(body, &quota) != nil {
+		return quota, false
+	}
+	return quota, quota.Reason == "machine_quota_exceeded" || quota.Reason == "subscription_expired"
+}
+
+func clearEnrollQuota() {
+	_ = os.Remove(enrollQuotaPath())
+}
+
 func enrollWithCode(ctx context.Context, cfg *Config, host daemonext.EnrollHost, code string) (*enrollResult, error) {
 	if code == "" {
 		return nil, errEnrollCodeRejected
@@ -165,7 +197,7 @@ func enrollWithCode(ctx context.Context, cfg *Config, host daemonext.EnrollHost,
 	}
 	body, err := json.Marshal(map[string]any{
 		"code": code, "machineId": cfg.MachineID, "hostname": host.Hostname(),
-		"fingerprint": host.Fingerprint(), "agents": cfg.Agents,
+		"fingerprint": host.Fingerprint(), "agents": cfg.Agents, "os": daemonext.EnrollmentOS(),
 	})
 	if err != nil {
 		return nil, err
@@ -187,6 +219,12 @@ func enrollWithCode(ctx context.Context, cfg *Config, host daemonext.EnrollHost,
 			return nil, &enrollRateLimitError{wait: enrollmentRetryAfter(response.Header.Get("Retry-After"), time.Now())}
 		case http.StatusForbidden, http.StatusGone:
 			return nil, errEnrollCodeRejected
+		case http.StatusPaymentRequired:
+			reply, _ := io.ReadAll(io.LimitReader(response.Body, 4<<10))
+			if quota := daemonext.EnrollQuotaFromResponse(response.StatusCode, reply); quota != nil {
+				return nil, quota
+			}
+			return nil, fmt.Errorf("relay enrollment unavailable: HTTP %d", response.StatusCode)
 		}
 		if response.StatusCode >= 400 && response.StatusCode < 500 {
 			var reply struct {

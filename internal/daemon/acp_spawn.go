@@ -671,6 +671,13 @@ func acpStateResumable(st dshStateDoc) bool {
 // relay 带来的值；旧对象留下的未决送达判 uncertain、不重发。
 func (p *ProcSupervisor) resumeACP(cmd wire.SessionResume, st dshStateDoc, deadline time.Time) error {
 	vendor := st.vendorOrLegacy()
+	if cmd.PermissionMode != "" {
+		if !validResumePermissionMode(vendor, cmd.PermissionMode) {
+			p.emitSessionErrorForRequest(cmd.RequestID, cmd.SessionID, "permission_mode_invalid", "", "")
+			return errors.New("permission_mode_invalid")
+		}
+		st.Identity.PermissionMode = cmd.PermissionMode
+	}
 	spec := p.cfg.AgentSpecFor(vendor)
 	workspace, err := canonicalWorkspaceForCommand(st.Workspace, cmd.WorkspacePolicy)
 	if err != nil {

@@ -848,6 +848,8 @@ func (p *ProcSupervisor) sessionStartedFrame(sessionID string, meta sessionMeta,
 		MCPState:          cloneMCPState(meta.mcpState),
 		TUI:               tui,
 		SecretEligible:    meta.mcpIdentity.isSecretEligible(),
+		SecretReason:      meta.mcpIdentity.SecretIneligibleReason(),
+		PermissionMode:    string(meta.permissionMode),
 		Kind:              meta.kind,
 		StartedBy:         meta.startedBy,
 		Transport:         meta.transport,
@@ -1478,14 +1480,29 @@ func (p *ProcSupervisor) Stop(cmd wire.SessionStop) error {
 
 // errKillSessionNotFound：登记表里没有这个会话（回执用 session_not_found 码，与「有会话、关闭失败」区分）。
 var errKillSessionNotFound = errors.New("session not found")
+var errKillPermissionMode = errors.New("permission_mode_unavailable")
 
 // Kill 终结某会话进程（杀子进程，不可续）；从登记表移除。
 func (p *ProcSupervisor) Kill(cmd wire.SessionKill) error {
 	p.mu.Lock()
 	sess := p.sessions[cmd.SessionID]
+	meta := p.sessMeta[cmd.SessionID]
 	p.mu.Unlock()
 	if sess == nil {
 		return fmt.Errorf("session %s: %w", cmd.SessionID, errKillSessionNotFound)
+	}
+	if cmd.PreflightMode != "" {
+		if cmd.Reason != "permission_switch" ||
+			!validResumePermissionMode(meta.vendor, cmd.PreflightMode) ||
+			preflightPermissionMode(p.ctx, p.cfg.AgentSpecFor(meta.vendor), meta.vendor, cmd.PreflightMode, meta.workspace) != nil {
+			return errKillPermissionMode
+		}
+		p.mu.Lock()
+		current := p.sessions[cmd.SessionID] == sess
+		p.mu.Unlock()
+		if !current {
+			return errKillSessionNotFound
+		}
 	}
 	// 用户的关闭意图先落本机记录：收尾 goroutine 可能卡在退出链路上迟迟不标结束，
 	// 之后任何一次重启都不该把这条已关闭的对话重新拉起（shell 无恢复语义，仍由收尾删记录）。
@@ -2002,6 +2019,7 @@ func projectAgentCaps(vendor string, info *wire.AgentInfo) {
 			UnattendedWrite: row.headless != nil && row.headless.unattendedWrite,
 			ImageGenerate:   row.imageGenerate,
 			SecretDelivery:  row.secretDeliveryOpen(runtime.GOOS),
+			SecretModes:     row.secretModesFor(vendor, runtime.GOOS, secretDeliveryVersion(vendor, opencodeFeatures{Version: firstLine(info.Version)})),
 			ACP:             row.acp != nil,
 		}
 	}

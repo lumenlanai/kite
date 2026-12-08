@@ -137,12 +137,21 @@ func runIdentityStatus(args []string) int {
 		return 1
 	}
 	var enrollProblem string
+	type enrollLimit struct {
+		Max     int `json:"max"`
+		Current int `json:"current"`
+	}
+	var limit *enrollLimit
 	if !enrolled {
+		quota, quotaFull := readEnrollQuota()
 		switch {
 		case removedIdentity(id):
 			enrollProblem = "removed"
 		case enrollCodeRejected():
 			enrollProblem = "code_rejected"
+		case quotaFull:
+			enrollProblem = quota.Reason
+			limit = &enrollLimit{Max: quota.Max, Current: quota.Current}
 		case cfg.enrollment.AccountBaseURL == "" && !enrollmentCodePresent():
 			enrollProblem = "awaiting_code"
 		}
@@ -156,6 +165,8 @@ func runIdentityStatus(args []string) int {
 			fmt.Println(agenttext.T(agenttext.ZH, "enroll.removed_hint", nil))
 		} else if enrollProblem == "code_rejected" {
 			fmt.Println(agenttext.T(agenttext.ZH, "enroll.code_rejected_status", nil))
+		} else if limit != nil {
+			fmt.Println(agenttext.T(agenttext.ZH, "enroll.quota_full_status", nil))
 		} else if enrollProblem == "awaiting_code" {
 			fmt.Println(agenttext.T(agenttext.ZH, "enroll.awaiting_code", nil))
 		} else {
@@ -164,10 +175,11 @@ func runIdentityStatus(args []string) int {
 		return 0
 	}
 	if err := json.NewEncoder(os.Stdout).Encode(struct {
-		Enrolled      bool   `json:"enrolled"`
-		MachineID     string `json:"machineId"`
-		EnrollProblem string `json:"enrollProblem,omitempty"`
-	}{enrolled, id, enrollProblem}); err != nil {
+		Enrolled      bool         `json:"enrolled"`
+		MachineID     string       `json:"machineId"`
+		EnrollProblem string       `json:"enrollProblem,omitempty"`
+		EnrollLimit   *enrollLimit `json:"enrollLimit,omitempty"`
+	}{enrolled, id, enrollProblem, limit}); err != nil {
 		return 1
 	}
 	return 0

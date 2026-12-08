@@ -39,7 +39,7 @@ func MachineEnrollTools() []Tool {
 			Annotations: ReadOnly(),
 			Description: "Read where one enrollment request stands: status is waiting_user (the user has not acted yet), approving (the user allowed it and the account service call is in progress), approved, enrolled (the computer is connected), rejected, expired or failed, plus code when it failed, hostname and os of the computer, machineId only once enrolled, and expiresAt. " +
 				"Never tell the user the computer is connected before status is enrolled. rejected and expired are not failures to retry by yourself: ask the user first. " +
-				"A request that this Kite restarted past is gone and returns not_found, so start again.",
+				"machine_quota_exceeded means the account has no slot for a new computer. A request that this Kite restarted past is gone and returns not_found, so start again.",
 			InputSchema: obj(map[string]any{"requestId": map[string]any{"type": "string", "minLength": 1, "maxLength": 64, "description": "The requestId returned by start_machine_enrollment."}}, "requestId"),
 		},
 	}

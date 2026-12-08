@@ -80,6 +80,14 @@ type Denial struct {
 	HTTPStatus  int
 	Body        any
 	AuditDetail string
+	Reason      string
+	Limit       *QuotaLimit
+	Upgradable  bool
+}
+
+type QuotaLimit struct {
+	Max     int
+	Current int
 }
 
 // SessionObserver 在会话与机器的关键时刻收到通知；核心在原位置、按登记顺序调用。
@@ -150,6 +158,8 @@ type TeamMemoryProposalProvider interface {
 // DecisionProvider 承接核心待决项页面里插件那几类待决项。
 type DecisionProvider interface {
 	DecisionRoute(id string) string
+	AnswerPluginDecision(c *gin.Context, owner, id, answer string)
+	DismissPluginDecision(c *gin.Context, owner, id string)
 	AnswerContainerDecision(c *gin.Context, owner, id, answer string)
 	AnswerCreateConfirmDecision(c *gin.Context, owner, id string)
 	AnswerMediaQuoteDecision(c *gin.Context, owner, id string)

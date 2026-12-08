@@ -111,6 +111,9 @@ func (a *App) resolveSessionReview(actor string, f wire.Frame, via string) bool 
 		// 密钥请求（sr_）不是提问：值只能由本人在密钥保管应用的嵌入框里粘贴，WS、语音、委托票、远程凭据都不能替用户答。
 		return false
 	}
+	if strings.HasPrefix(cmd.ReqID, machineQuotaPrefix) || a.decisionHooks().DecisionRoute(cmd.ReqID) == ext.DecisionRoutePlugin {
+		return false
+	}
 	p, found := a.reviews.Peek(cmd.ReqID)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

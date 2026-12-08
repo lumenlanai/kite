@@ -93,6 +93,7 @@ type App struct {
 	workdays                  *cnworkday.Calendar
 	memberWaitingDone         *cache.External[memberWaitingCacheKey, time.Time]
 	installCodes              *codeGate
+	enrollQuotaNotes          sync.Map
 	serverInventory           ext.ServerInventory
 	arbiterTurnLifecycle      arbiterTurnLifecycle // J15: 原生开轮的消费端，NewApp 装配 phaseArbiterTurnLifecycle
 	waitSnapshotParts         waitSnapshotAssembler
@@ -4702,13 +4703,18 @@ func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wir
 		// relay 据此落 Session.StartedBy 贯穿创建→归档（grantee 起的会话归 grantee、owner 仍能看自己机器上 grantee 会话）。
 		// [should-fix STB-3] 重建帧失败 **fail-closed**：不回退 web 原传帧（其 StartedBy 可被 web 伪造），直接拒起会话
 		// （marshal 简单结构体几乎不可能失败；宁拒一次也不路由带伪造 StartedBy 的帧）。
-		// Permission profile is relay-authored from the persisted machine scope. The sole client
-		// override is `attended`, which is a monotonic narrowing used by Attach observe/takeover.
-		// A caller can therefore request more prompting but can never smuggle yolo/bypass. Every
-		// other client value is discarded before the machine's validated default is applied.
-		cmd.PermissionMode = permissionModeFromScope(
-			scope, cmd.Agent, cmd.PermissionMode == wire.PermissionModeAttended,
-		)
+		authority := authorityGranteeWeb
+		if !isShell && conn.userWeb {
+			if owns, err := a.ownsMachineStrictChecked(actor, cmd.MachineID); err == nil && owns {
+				authority = authorityOwnerWeb
+			}
+		}
+		mode, modeCode := requestedPermissionMode(scope, a.reportedDispatchCaps(cmd.MachineID, cmd.Agent), cmd.Agent, cmd.PermissionMode, authority)
+		if modeCode != "" {
+			denyStart(cmd.MachineID, modeCode, "", cmd.RequestID)
+			return
+		}
+		cmd.PermissionMode = mode
 		cmd.StartedBy = actor
 		cmd.WorkspacePolicy = workspacePolicy
 		cmd.Transport = transport

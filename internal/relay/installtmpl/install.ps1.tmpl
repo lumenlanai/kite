@@ -49,6 +49,10 @@ function Die($m) {
   Write-Host "✗ ${script:KitePhase}：$m" -ForegroundColor Red
   throw 'kite-install-stop'
 }
+function Die-Quota($m) {
+  Write-Host "✗ ${script:KitePhase}：$m" -ForegroundColor Red
+  exit 3
+}
 if ($Yes -and -not $Reset) { Die "-Yes 仅用于重置。" }
 if ($Reset -and -not $Yes -and [Console]::IsInputRedirected) { Die "非交互重置需要 -Reset -Yes。" }
 $InstallArgs = @()
@@ -392,6 +396,24 @@ if ($codeFile) {
     $problem = $currentIdentity.PSObject.Properties['enrollProblem']
     if ($null -ne $problem -and $problem.Value -eq 'code_rejected') {
       Die "这条接入命令已失效（超过 15 分钟、已经用过，或网页上已生成了新的命令）。请回到网页「添加电脑」重新生成命令，再在这台电脑上执行。"
+    }
+    if ($null -ne $problem -and $problem.Value -eq 'subscription_expired') {
+      Die-Quota "已装好，但会员已到期，新电脑接不进来。去会员页续费后，在设备页取新安装命令。"
+    }
+    if ($null -ne $problem -and $problem.Value -eq 'machine_quota_exceeded') {
+      $limit = $currentIdentity.PSObject.Properties['enrollLimit']
+      $detail = ''
+      if ($null -ne $limit -and $null -ne $limit.Value) {
+        $max = $limit.Value.PSObject.Properties['max']
+        $current = $limit.Value.PSObject.Properties['current']
+        if ($null -ne $max -and $max.Value -eq 0) {
+          Die-Quota "已装好，但这台云鸢服务器还没有有效授权。请管理员导入有效授权。"
+        }
+        if ($null -ne $max -and $null -ne $current -and $max.Value -gt 0) {
+          $detail = "（已接入 $($current.Value) / $($max.Value) 台）"
+        }
+      }
+      Die-Quota "已装好，但账号电脑名额已满${detail}。去设备页移除不用的电脑或升级套餐。名额空出后这台会在约 1 分钟内自动接入。接入码 15 分钟后过期，过期就在设备页取新安装命令重跑。不要卸载。"
     }
   }
   if ($i -eq 30) {

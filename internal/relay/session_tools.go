@@ -30,9 +30,10 @@ type sessionToolNotice struct {
 }
 
 type sessionToolArgs struct {
-	PreloadTools    []string `json:"preloadTools,omitempty"`
-	ContainerID     string   `json:"containerId,omitempty"`
-	Standalone      bool     `json:"standalone,omitempty"`
+	PermissionMode  wire.PermissionMode `json:"permissionMode,omitempty"`
+	PreloadTools    []string            `json:"preloadTools,omitempty"`
+	ContainerID     string              `json:"containerId,omitempty"`
+	Standalone      bool                `json:"standalone,omitempty"`
 	dshAutoApproval bool
 	// notice：这条输入作为云鸢通知送出时，它背后的编号；sendSessionToolInput 在交给送达事务之前先落库。
 	notice             *sessionToolNotice
@@ -601,7 +602,8 @@ func (a *App) executeSessionToolWrite(ctx context.Context, owner, method string,
 		if lane != "" && p.Text != "" {
 			promptClass = wire.ConvClassDispatch
 		}
-		sid, code, err := a.startUserToolSession(owner, p.MachineID, p.Agent, p.Workspace, strings.TrimSpace(p.Effort), strings.TrimSpace(p.Model), p.Text, p.Key, sessionToolCredentialSuffix(ctx), promptClass, initialStartOptions{PreloadTools: p.PreloadTools, ContainerID: p.ContainerID, DeliveryID: p.InitialDeliveryID, Attachments: p.InitialAttachments, StagedAttachments: p.StagedAttachments, Origin: originFor(ctx, "mcp", nil), DSHAutoApproval: p.dshAutoApproval, ModelOrigin: modelOrigin, ModelTier: modelTier})
+		var appliedPermission wire.PermissionMode
+		sid, code, err := a.startUserToolSession(owner, p.MachineID, p.Agent, p.Workspace, strings.TrimSpace(p.Effort), strings.TrimSpace(p.Model), p.Text, p.Key, sessionToolCredentialSuffix(ctx), promptClass, initialStartOptions{PermissionMode: p.PermissionMode, AppliedPermission: &appliedPermission, PreloadTools: p.PreloadTools, ContainerID: p.ContainerID, DeliveryID: p.InitialDeliveryID, Attachments: p.InitialAttachments, StagedAttachments: p.StagedAttachments, Origin: originFor(ctx, "mcp", nil), DSHAutoApproval: p.dshAutoApproval, ModelOrigin: modelOrigin, ModelTier: modelTier})
 		if err != nil || code != "" {
 			a.sessions.ForgetDispatch(plannedID)
 			if isMachinePurposeCode(code) && notifyOff {
@@ -626,8 +628,12 @@ func (a *App) executeSessionToolWrite(ctx context.Context, owner, method string,
 		})
 		if observedFound {
 			s := observed
+			if s.PermissionMode != "" {
+				appliedPermission = wire.PermissionMode(s.PermissionMode)
+			}
 			if !s.Running {
 				out := map[string]any{"status": "ended", "sessionId": sid, "actionId": s.TaskID, "running": false}
+				a.putSessionPermissionReceipt(out, p.MachineID, p.Agent, appliedPermission)
 				if eff.TierFallback != nil {
 					out["tierFallback"] = eff.TierFallback
 				}
@@ -640,6 +646,7 @@ func (a *App) executeSessionToolWrite(ctx context.Context, owner, method string,
 				return out, nil
 			}
 			out := map[string]any{"status": "started", "sessionId": sid, "actionId": s.TaskID, "running": s.Running}
+			a.putSessionPermissionReceipt(out, p.MachineID, p.Agent, appliedPermission)
 			if eff.TierFallback != nil {
 				out["tierFallback"] = eff.TierFallback
 			}
@@ -661,6 +668,7 @@ func (a *App) executeSessionToolWrite(ctx context.Context, owner, method string,
 			return a.withMachineUpdateNotice(out, p.MachineID), nil
 		}
 		out := a.laneUnconfirmed(owner, laneTask, lane, sid)
+		a.putSessionPermissionReceipt(out, p.MachineID, p.Agent, appliedPermission)
 		if eff.TierFallback != nil {
 			out["tierFallback"] = eff.TierFallback
 		}

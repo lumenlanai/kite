@@ -495,6 +495,7 @@ type SecretRequestCreate struct {
 	RecipientPK string `json:"recipientPk,omitempty"` // base64url 无填充，43 字符
 	Verifier    string `json:"verifier,omitempty"`    // base64url 无填充，43 字符
 	Locator     string `json:"locator,omitempty"`     // 22 字符
+	Blocked     string `json:"blocked,omitempty"`
 }
 
 // String 不输出公钥、验证值与定位符，避免被结构化日志 / %v 顺手带出去。
@@ -561,7 +562,9 @@ type SecretRequestUpdated struct {
 	CloseReason   SecretCloseReason `json:"closeReason,omitempty"`
 	ErrorCode     SecretErrorCode   `json:"errorCode,omitempty"`
 	// Message 只在密钥保管应用给出可读原因时透传（例如保留词拒绝），不含内部字段。
-	Message string `json:"message,omitempty"`
+	Message         string   `json:"message,omitempty"`
+	DecisionID      string   `json:"decisionId,omitempty"`
+	ReceivableModes []string `json:"receivableModes,omitempty"`
 }
 
 // SecretReady 是 TypeSecretReady 的 payload。刻意只有 requestId。
