@@ -26,6 +26,19 @@ var permissionRanks = map[string]map[string]permissionRank{
 	"grok":        {"attended": {2, true}, "default": {2, true}},
 }
 
+var permissionDefaultReferences = map[string]string{
+	"claude-code":      "auto",
+	"codex":            "auto",
+	"deepseek-harness": "auto",
+	"antigravity":      "default",
+	"grok":             "default",
+}
+
+// PermissionModeDefaultReference is the rank reference for an unset or native default.
+func PermissionModeDefaultReference(vendor string) string {
+	return permissionDefaultReferences[VendorOf(vendor)]
+}
+
 // PermissionModeRank reports a reviewed ordering for comparing permission width.
 // Larger values represent wider permissions.
 func PermissionModeRank(vendor, mode string) (int, bool) {

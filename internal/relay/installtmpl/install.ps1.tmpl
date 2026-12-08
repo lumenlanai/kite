@@ -15,9 +15,9 @@
 
 param([switch]$Reset, [switch]$Yes)
 
-function Stop-KiteInstall {
-  if ({{nonInteractivePS}}) { exit 1 }
-  $global:LASTEXITCODE = 1
+function Stop-KiteInstall([int]$Code = 1) {
+  if ({{nonInteractivePS}}) { exit $Code }
+  $global:LASTEXITCODE = $Code
   return
 }
 
@@ -51,7 +51,7 @@ function Die($m) {
 }
 function Die-Quota($m) {
   Write-Host "✗ ${script:KitePhase}：$m" -ForegroundColor Red
-  exit 3
+  throw 'kite-install-quota'
 }
 if ($Yes -and -not $Reset) { Die "-Yes 仅用于重置。" }
 if ($Reset -and -not $Yes -and [Console]::IsInputRedirected) { Die "非交互重置需要 -Reset -Yes。" }
@@ -488,6 +488,10 @@ Write-Host "查看任务 / 卸载：schtasks /Query /TN KiteDaemon ；卸载 & `
 
 try { Invoke-KiteInstall @PSBoundParameters @args }
 catch {
+  if ($_.Exception.Message -eq 'kite-install-quota') {
+    Stop-KiteInstall 3
+    return
+  }
   if ($_.Exception.Message -ne 'kite-install-stop') {
     Write-Host "✗ 「${script:KitePhase}」这一步出错：$($_.Exception.Message)。可以再执行一次网页上的命令；仍然失败，把这几行发给管理员。" -ForegroundColor Red
   }

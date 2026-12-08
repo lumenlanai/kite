@@ -34,12 +34,7 @@ func requestedPermissionMode(scope MachineScope, caps *wire.AgentCaps, agent str
 	}
 	ref := string(machineDefault)
 	if ref == "" || ref == "default" {
-		switch vendor {
-		case "claude-code", "codex", "deepseek-harness":
-			ref = "auto"
-		case "antigravity", "grok":
-			ref = "default"
-		}
+		ref = wire.PermissionModeDefaultReference(vendor)
 	}
 	if slices.Contains(caps.SecretModes, mode) && wire.PermissionModeNoWider(vendor, mode, ref) {
 		return requested, ""
