@@ -17,12 +17,16 @@ import (
 
 var agentStoreEnabled atomic.Bool
 
+func (r *dshRuntime) storeRoot() string {
+	return filepath.Join(filepath.Dir(r.rt), ".store")
+}
+
 func (r *dshRuntime) store() (runtimeStore, error) {
 	source, err := r.manager.lock.SourceURL(daemonUpdateChannel().RuntimeMirror)
 	if err != nil {
 		return runtimeStore{}, dshFail(err.Error(), err)
 	}
-	return runtimeStore{root: filepath.Join(filepath.Dir(r.rt), ".store"), source: source, newDownload: r.newDownload, now: r.now, retry: r.downloadRetry, notify: r.manager.notify}, nil
+	return runtimeStore{root: r.storeRoot(), source: source, newDownload: r.newDownload, now: r.now, retry: r.downloadRetry, notify: r.manager.notify}, nil
 }
 func (r *dshRuntime) index(ctx context.Context) (runtimeIndex, error) {
 	l := r.manager.lock
