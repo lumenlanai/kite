@@ -15,7 +15,7 @@ import (
 // 场景：当前会话的 agent 不迁移，经 kite 接管另一台**自有**机器的 shell/agent 做验证。两条接入路
 // （用户显式二选一）：
 //   - 注入执行工具（tool）：给当前会话 agent 注入 run_remote_shell/agent（已注入），自有机接入
-//     即装一个 blanket grant（③点对点委派，controller=发起机▶target）→ 后续调用 Decide 自动放行、不逐条问。
+//     即装一个 blanket grant（③点对点委派，controller=发起机▶target）。后续调用仍检查目标机授权范围。
 //   - 接管观察（observe）：起一个真 shell/agent PTY 会话（复用 SessionKindShell / attended 主路），PiP 只读
 //     镜像 term.output；「接手↔交还」双向切换控制权（inputOwner=user 时放行 web 按键、agent 时丢弃 = 只读）。
 //

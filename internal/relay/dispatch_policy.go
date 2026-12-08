@@ -575,7 +575,7 @@ func (a *App) checkTierAvailable(ctx context.Context, machineID string, entry di
 			"不要自己换成别的：把情况告诉用户，由用户决定改用别的分档、显式指定 model / effort，或到设置的「派活分档」里调整这一档。"}
 	}
 	if fromTier.Agent != "" {
-		if code := a.checkAgentLaunch("", machineID, eff.Agent, true); code != "" {
+		if code := a.checkAgentLaunch("", machineID, eff.Agent, true, true); code != "" {
 			return errors.New(code)
 		}
 		if m, ok := a.registry.Get(machineID); !ok || !machineHasInstalledAgent(m, eff.Agent) {

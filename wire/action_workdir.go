@@ -16,7 +16,7 @@ import (
 //	<repo>/.kite/cache/action/<runId>/plan.md       任务书
 //	<repo>/.kite/cache/action/<runId>/tasks/task-NN.md
 //
-// 🔴 为什么不复用通用 remote.exec：那条通道受每机 ALLOW_SHELL 物理闸，而这几步是行动自己的
+// 🔴 为什么不复用通用 remote.exec：那条通道受本机终端状态和智能体终端授权约束，而这几步是行动自己的
 // 簿记（建目录、提交、推送），不是「替用户在远端跑一条命令」。把它们做成固定 argv 的专用帧，
 // 模型与 relay 都指定不了任意路径或任意 git 参数；唯一的「任意命令」是计划里的验收命令，
 // 它与执行体本来就能跑的命令同一个信任级别（执行体拿的是 workspaceWrite 档），且只在该 worktree 里跑。

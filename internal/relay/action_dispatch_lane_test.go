@@ -804,8 +804,10 @@ func TestDispatchLaneScopeDeniedNamesAgentOrWorkspace(t *testing.T) {
 			t.Fatalf("%s：应按 scope_denied 透出并说明允许取值，实际 code=%q text=%q", tc.lane, err.Error(), text)
 		}
 	}
-	t.Run("custom agent requires ordinary chat and shell authorization", func(t *testing.T) {
-		const custom = "custom:aider"
+	var customSetFrames int
+	t.Run("owner can use a custom agent while agent launches require terminal permission", func(t *testing.T) {
+		const customID = "c0123abcd"
+		const custom = "custom:" + customID
 		request := map[string]any{
 			"actionId": taskID, "laneKey": "C", "machineId": "m1",
 			"workspace": "/home/u/work", "agent": custom, "idempotencyKey": "dispatch-custom",
@@ -825,25 +827,75 @@ func TestDispatchLaneScopeDeniedNamesAgentOrWorkspace(t *testing.T) {
 				t.Fatalf("custom dispatch reached final routing: %+v", route)
 			}
 		}
-		if _, err := a.applyCustomAgentChange(ctx, "userA", customAgentChange{
-			MachineID: "m1", Key: "register-custom", Op: "upsert", Name: "Aider", Command: []string{"aider"},
-		}, auditOrigin{Via: "test"}); err == nil || err.Error() != "scope_denied" {
-			t.Fatalf("registration without shell authorization must be denied, got %v", err)
+		rev := int64(0)
+		enabled := true
+		dc.workspaceJailCap = true
+		a.registry.Connect("m1", "host-m1", "/home/u/work", []AgentInfo{{Name: "claude", Installed: true}}, scope, &rev)
+		a.registry.SetShellEnabled("m1", &enabled, true)
+		registerCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		registered := make(chan error, 1)
+		go func() {
+			_, err := a.applyCustomAgentChange(registerCtx, "userA", customAgentChange{
+				MachineID: "m1", Key: "register-custom", Op: "upsert", Name: "Aider", Command: []string{"aider"},
+			}, auditOrigin{Via: "test"})
+			registered <- err
+		}()
+		select {
+		case outbound := <-dc.send:
+			var req wire.CustomAgentSet
+			if outbound.json.Type != wire.TypeCustomAgentSet || outbound.json.Decode(&req) != nil {
+				t.Fatalf("unexpected custom agent registration frame: %s", outbound.json.Type)
+			}
+			customSetFrames++
+			a.handleDaemonFrame("m1", mustFrame(t, wire.TypeCustomAgentResult, wire.CustomAgentResult{RequestID: req.RequestID, OK: true, Rev: 1, ID: customID}))
+		case err := <-registered:
+			t.Fatalf("registration returned before forwarding: %v", err)
+		case <-registerCtx.Done():
+			t.Fatal("registration did not reach daemon")
+		}
+		if err := <-registered; err != nil {
+			t.Fatalf("owner registration failed: %v", err)
+		}
+		rev = 1
+		a.handleDaemonFrame("m1", mustFrame(t, wire.TypeAgentsUpdated, wire.AgentsUpdated{
+			CustomAgentsRev: &rev,
+			Agents: []wire.AgentInfo{{Name: "claude", Installed: true}, {Name: custom, Tier: "custom", Installed: true,
+				Custom: &wire.CustomAgent{ID: customID, Display: "Aider", Argv: []string{"aider"}}}},
+		}))
+		fleet := a.buildFleetSnapshotFor("userA")
+		if !slices.ContainsFunc(fleet.Machines, func(m Machine) bool {
+			return m.ID == "m1" && slices.ContainsFunc(m.Agents, func(ag AgentInfo) bool { return ag.Name == custom })
+		}) {
+			t.Fatal("daemon-reported custom agent absent from owner's fleet")
+		}
+		frame := mustFrame(t, wire.TypeSessionStart, wire.SessionStart{
+			Agent: custom, StartedBy: "userA", Workspace: "/home/u/work", RequestID: "owner-custom-chat",
+		})
+		if route := a.routeSessionStart("m1", frame); !route.Routed {
+			t.Fatalf("owner custom agent launch failed: %+v", route)
 		}
 		if _, err := call(sessiontools.Start, map[string]any{
 			"machineId": "m1", "workspace": "/home/u/work", "agent": custom, "standalone": true, "idempotencyKey": "custom-chat",
-		}); err == nil || err.Error() != "scope_denied" {
-			t.Fatalf("custom chat without shell authorization must be denied, got %v", err)
+		}); err == nil || err.Error() != "agent_shell_not_allowed" {
+			t.Fatalf("agent launch without terminal permission: %v", err)
 		}
 		rows := a.audit.Query(AuditQuery{MachineID: "m1", Kind: AuditShellOpen, Result: "denied", Target: "custom_agent"})
-		if len(rows) != 2 {
-			t.Fatalf("registration and startup denial must both be audited: %+v", rows)
+		if len(rows) != 1 {
+			t.Fatalf("only the agent launch denial should be audited: %+v", rows)
 		}
 	})
+	var startFrames int
 	for _, m := range collectDaemonFrames(dc) {
-		if m.Type == wire.TypeSessionStart || m.Type == wire.TypeCustomAgentSet {
-			t.Fatal("被授权范围拒绝的派活不应下发起会话")
+		switch m.Type {
+		case wire.TypeSessionStart:
+			startFrames++
+		case wire.TypeCustomAgentSet:
+			customSetFrames++
 		}
+	}
+	if startFrames != 1 || customSetFrames != 1 {
+		t.Fatalf("expected one owner start and registration, got %d starts and %d registrations", startFrames, customSetFrames)
 	}
 }
 

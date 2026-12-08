@@ -203,7 +203,7 @@ func (a *App) dispatchLane(ctx context.Context, c agentCredential, raw json.RawM
 		}
 		next.Source = "set_launch"
 	}
-	if code := a.checkAgentLaunch(c.Owner, next.MachineID, next.Agent, true); code != "" {
+	if code := a.checkAgentLaunch(c.Owner, next.MachineID, next.Agent, true, true); code != "" {
 		return nil, errors.New(code)
 	}
 	if !finished && (explicit || needsDefaults) {

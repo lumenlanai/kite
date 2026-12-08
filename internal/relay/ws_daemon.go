@@ -333,7 +333,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 			a.notifyCenter.ScheduleMaterialization(owner, true)
 		}
 	}
-	a.registry.SetShellEnabled(machineID, hello.AllowShell)           // 物理 shell 闸现态，web 预先置灰 + 机器设置展示
+	a.registry.SetShellEnabled(machineID, hello.AllowShell, wire.HasCap(hello.Caps, wire.CapShellDefaultOn))
 	a.registry.SetFsAuthPending(machineID, hello.FsAuthPending)       // 受保护目录授权待办（macOS TCC 预检），web 新开终端/选目录面显示 + 指引
 	a.registry.SetCredFileFallback(machineID, hello.CredFileFallback) // 凭证存储降级标注（headless 文件回退），web 机器详情显示
 	// 断连可观测：daemon 重连 hello 携带「上次连接怎么断的」诊断 → 结构化
