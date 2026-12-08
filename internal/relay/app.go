@@ -93,7 +93,8 @@ type App struct {
 	workdays                  *cnworkday.Calendar
 	memberWaitingDone         *cache.External[memberWaitingCacheKey, time.Time]
 	installCodes              *codeGate
-	enrollQuotaNotes          sync.Map
+	enrollQuotaMu             sync.Mutex
+	enrollQuotaNotes          map[string]ext.EnrollQuotaNote
 	serverInventory           ext.ServerInventory
 	arbiterTurnLifecycle      arbiterTurnLifecycle // J15: 原生开轮的消费端，NewApp 装配 phaseArbiterTurnLifecycle
 	waitSnapshotParts         waitSnapshotAssembler
@@ -596,7 +597,8 @@ type App struct {
 	// 下发时 begin（重复请求幂等去重）；session.started/session.error 回流即 clear；重连对账分支③凭 active
 	// 把「Ended 但 daemon 报活」的刚复活会话走 Reopen 补投而非误杀 kill。总非 nil（NewAppWithDeps 装配）。
 	resumeInflight      *resumeInflightTracker
-	permissionSwitching sync.Map
+	permissionSwitchMu  sync.Mutex
+	permissionSwitching map[string]*permissionSwitch
 
 	// ── 通知外发（群机器人 webhook）──
 	// outboundStore —— per-owner 外发渠道配置存储（nil deps → 内存兜底）。总非 nil。
@@ -4719,7 +4721,7 @@ func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wir
 		// [should-fix STB-3] 重建帧失败 **fail-closed**：不回退 web 原传帧（其 StartedBy 可被 web 伪造），直接拒起会话
 		// （marshal 简单结构体几乎不可能失败；宁拒一次也不路由带伪造 StartedBy 的帧）。
 		authority := authorityGranteeWeb
-		if !isShell && conn.userWeb {
+		if !isShell && origin != nil && origin.userWeb {
 			if owns, err := a.ownsMachineStrictChecked(actor, cmd.MachineID); err == nil && owns {
 				authority = authorityOwnerWeb
 			}

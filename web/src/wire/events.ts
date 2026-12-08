@@ -346,6 +346,7 @@ export interface SessionResume {
   sessionId: string
   workspacePolicy?: WorkspacePolicy
   requestId?: string
+  permissionMode?: string
 }
 /** relay 下发给 daemon 的工作区白名单。 */
 export interface WorkspacePolicy {
@@ -413,6 +414,7 @@ export interface SessionStarted {
   // 只在 daemon 声明了 secret.eligible.v1 时可信，旧 daemon 不报（relay 沿用厂商 + TUI 规则）。
   secretEligible?: boolean
   permissionMode?: string
+  secretReason?: string
   // 会话类别：'shell'=远端原生 shell 终端；空/'agent'=agent 会话。
   // daemon 权威上报，web 据此把 shell 格与 agent 格视觉区分。
   kind?: SessionKind
@@ -1975,6 +1977,8 @@ export interface SessionStop {
 export interface SessionKill {
   requestId?: string
   sessionId: string
+  reason?: string
+  preflightMode?: string
 }
 
 export interface SessionKillResult {
@@ -3474,6 +3478,7 @@ export interface AgentCaps {
   unattendedWrite: boolean
   imageGenerate: boolean
   secretDelivery: boolean
+  secretModes?: string[]
   acp: boolean
 }
 

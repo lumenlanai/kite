@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -66,19 +65,28 @@ func (a *App) noteEnrollQuota(code ext.DeviceCodeTarget, denial *ext.Denial) {
 		Reason: denial.Reason, Max: denial.Limit.Max, Current: denial.Limit.Current,
 		AtMS: now, ExpiresAtMS: code.CodeExpiresAtMS,
 	}
-	a.enrollQuotaNotes.Store(code.CodeID, note)
-	time.AfterFunc(time.Duration(note.ExpiresAtMS-now)*time.Millisecond, func() {
-		a.enrollQuotaNotes.CompareAndDelete(code.CodeID, note)
-	})
+	a.enrollQuotaMu.Lock()
+	defer a.enrollQuotaMu.Unlock()
+	if a.enrollQuotaNotes == nil {
+		a.enrollQuotaNotes = make(map[string]ext.EnrollQuotaNote)
+	}
+	for id, existing := range a.enrollQuotaNotes {
+		if existing.ExpiresAtMS <= now {
+			delete(a.enrollQuotaNotes, id)
+		}
+	}
+	a.enrollQuotaNotes[code.CodeID] = note
 }
 
 func (a *App) enrollQuotaNote(codeID string) (ext.EnrollQuotaNote, bool) {
-	value, found := a.enrollQuotaNotes.Load(codeID)
-	if !found {
-		return ext.EnrollQuotaNote{}, false
+	a.enrollQuotaMu.Lock()
+	defer a.enrollQuotaMu.Unlock()
+	note, found := a.enrollQuotaNotes[codeID]
+	if found && note.ExpiresAtMS <= a.installCodes.store.millis() {
+		delete(a.enrollQuotaNotes, codeID)
+		found = false
 	}
-	note := value.(ext.EnrollQuotaNote)
-	return note, note.ExpiresAtMS > a.installCodes.store.millis()
+	return note, found
 }
 
 type EnrollProgressResponse struct {

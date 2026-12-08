@@ -10,6 +10,7 @@ import (
 	"github.com/lumenlanai/kite/kit/jsonx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/mcptools/argcheck"
+	"github.com/lumenlanai/kite/wire"
 )
 
 type bindActionArgs struct {
