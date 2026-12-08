@@ -257,6 +257,9 @@ func Tools(writes bool) []Tool {
 			d.props["subtaskId"] = map[string]any{"type": "string", "minLength": 1, "maxLength": 256, "description": agenttext.T(agenttext.ZH, "history.read_subtask_param", nil)}
 		}
 		t := Tool{Annotations: &ToolAnnotations{ReadOnlyHint: i < readOnlyCount}, Name: d.name, Description: d.desc, InputSchema: map[string]any{"type": "object", "properties": d.props, "required": d.required, "additionalProperties": false}}
+		if d.name == Start {
+			d.props["permissionMode"] = permissionModeSchema()
+		}
 		if d.name == Get {
 			t.Description += " " + agenttext.T(agenttext.ZH, "session.sync_paused_tool", nil)
 		}
@@ -270,6 +273,13 @@ func Tools(writes bool) []Tool {
 		out = append(out, openDeviceShellTool())
 	}
 	return ArgumentTools(append(out, dsrTools(writes)...))
+}
+
+func permissionModeSchema() map[string]any {
+	return map[string]any{
+		"type":        "string",
+		"description": "留空用这台电脑给该智能体设的默认档。只能填默认档、attended，或能接收守狸密钥且不比默认档宽的档；成员要用守狸密钥时填能接收的档。",
+	}
 }
 
 // ReadArgKeys 是只读会话工具认的参数名（来自它自己的 inputSchema）；不是只读会话工具时 ok=false。

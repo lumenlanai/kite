@@ -75,6 +75,8 @@ type Session struct {
 	// SecretEligible 是 daemon 对这个会话的「可以接受密钥交付」结论（wire.SessionStarted.SecretEligible）。
 	// 旧 daemon 不报时为 false；配合 DaemonSupportsSecretEligible 才分得清「旧 daemon 没说」与「新 daemon 说不可以」。
 	SecretEligible bool
+	SecretReason   string
+	PermissionMode string
 	TeamNorms      []SessionNormRef
 }
 

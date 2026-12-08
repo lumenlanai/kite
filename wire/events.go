@@ -496,6 +496,7 @@ type AgentCaps struct {
 	ImageGenerate   bool            `json:"imageGenerate"`
 	SecretDelivery  bool            `json:"secretDelivery"`
 	ACP             bool            `json:"acp"`
+	SecretModes     []string        `json:"secretModes,omitempty"`
 }
 
 const (
@@ -1272,7 +1273,9 @@ type SessionStarted struct {
 	WorkspaceRemote string `json:"workspaceRemote,omitempty"`
 	// StartedVia 是 relay 判定的发起渠道：web、action、mcp 或 delegate。
 	// json:"-"：不上线、daemon 无从自报；relay 在登记前按自己派发时的记录填入。
-	StartedVia string `json:"-"`
+	StartedVia     string `json:"-"`
+	SecretReason   string `json:"secretReason,omitempty"`
+	PermissionMode string `json:"permissionMode,omitempty"`
 }
 
 // TurnDelta —— agent 文本流式输出的一片。
@@ -1616,7 +1619,8 @@ type SessionResume struct {
 	WorkspacePolicy   *WorkspacePolicy `json:"workspacePolicy,omitempty"`
 	// RequestID 由 relay 发起续接时生成；daemon 在 SessionStarted.RequestID 里原样回显，
 	// relay 据此只认自己发出的那一次续接。老 relay 不填，老 daemon 不回显。
-	RequestID string `json:"requestId,omitempty"`
+	RequestID      string         `json:"requestId,omitempty"`
+	PermissionMode PermissionMode `json:"permissionMode,omitempty"`
 }
 
 // SessionForget 在 relay 删除会话后发送给该会话所在机器。
@@ -2541,8 +2545,10 @@ type SessionStop struct {
 
 // SessionKill —— 终结一个会话进程（interrupt + 杀子进程；不可续）。
 type SessionKill struct {
-	RequestID string `json:"requestId,omitempty"`
-	SessionID string `json:"sessionId"`
+	RequestID     string         `json:"requestId,omitempty"`
+	SessionID     string         `json:"sessionId"`
+	Reason        string         `json:"reason,omitempty"`
+	PreflightMode PermissionMode `json:"preflightMode,omitempty"`
 }
 
 const (
@@ -3275,6 +3281,7 @@ type AgentRuntimeKeyFacts struct {
 const (
 	CapDaemonOutboxEpoch         = "daemon.outbox-epoch.v1"
 	CapSessionContextNotice      = "session.context-notice.v1"
+	CapSessionResumeModeV1       = "session.resume-mode.v1"
 	CapSessionUsageSummary       = "session.usage-summary.v1"
 	TypeSessionUsageDelta   Type = "session.usage_delta"
 	TypeSessionUsageSummary Type = "session.usage_summary"

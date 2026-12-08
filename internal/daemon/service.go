@@ -311,6 +311,7 @@ func prepareServiceEnrollment(cfg *Config, reset bool, codeFile string, stop fun
 		return fmt.Errorf("%s: %w", agenttext.T(agenttext.ZH, "enroll.code_activate_failed", nil), err)
 	}
 	clearEnrollCodeRejected()
+	clearEnrollQuota()
 	clearDeviceAuthFile()
 	return nil
 }

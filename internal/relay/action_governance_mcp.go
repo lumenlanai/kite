@@ -111,9 +111,10 @@ func (a *App) dispatchLane(ctx context.Context, c agentCredential, raw json.RawM
 	var p struct {
 		dossierTarget
 		actionLaunchSpec
-		LaneKey        string `json:"laneKey"`
-		IdempotencyKey string `json:"idempotencyKey"`
-		OverrideReason string `json:"overrideReason,omitempty"`
+		LaneKey        string              `json:"laneKey"`
+		IdempotencyKey string              `json:"idempotencyKey"`
+		OverrideReason string              `json:"overrideReason,omitempty"`
+		PermissionMode wire.PermissionMode `json:"permissionMode,omitempty"`
 	}
 	if jsonx.DecodeStrict(raw, &p) != nil || !validLaneKey(p.LaneKey) || !ids.ValidIdemKey(p.IdempotencyKey) {
 		return nil, errInvalidArguments
@@ -212,7 +213,7 @@ func (a *App) dispatchLane(ctx context.Context, c agentCredential, raw json.RawM
 	}
 
 	planned = &next
-	args := sessionToolArgs{OverrideReason: p.OverrideReason, Lane: l.LaneKey, Key: p.IdempotencyKey, MachineID: planned.MachineID, Workspace: planned.Workspace, Agent: planned.Agent, Model: planned.Model, Effort: planned.Effort, Tier: planned.Tier, Goal: l.Title}
+	args := sessionToolArgs{PermissionMode: p.PermissionMode, OverrideReason: p.OverrideReason, Lane: l.LaneKey, Key: p.IdempotencyKey, MachineID: planned.MachineID, Workspace: planned.Workspace, Agent: planned.Agent, Model: planned.Model, Effort: planned.Effort, Tier: planned.Tier, Goal: l.Title}
 	encoded, err := json.Marshal(args)
 	if err != nil {
 		return nil, err

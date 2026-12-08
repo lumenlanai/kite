@@ -18,12 +18,25 @@ type IssuedDeviceCode struct {
 
 type DeviceCodeTarget struct {
 	Owner, TargetID, Kind string
+	CodeID                string `json:"-"`
+	CodeExpiresAtMS       int64  `json:"-"`
 }
 
 type EnrollProgress struct {
-	State        string
-	MachineID    string
-	ExpiresInSec int64
+	State           string
+	MachineID       string
+	ExpiresInSec    int64
+	Reason          string `json:"reason,omitempty"`
+	MaxMachines     int    `json:"maxMachines,omitempty"`
+	CurrentMachines int    `json:"currentMachines,omitempty"`
+}
+
+type EnrollQuotaNote struct {
+	Reason      string
+	Max         int
+	Current     int
+	AtMS        int64
+	ExpiresAtMS int64
 }
 
 var (

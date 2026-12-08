@@ -292,11 +292,11 @@ func (catalog relayToolCatalog) agentTools(c agentCredential, extraKinds ...stri
 			out = append(out, tool)
 		}
 	}
-	if tool := (sessiontools.Tool{Name: "kite_get_install_command", Description: "Create a single-use installation command for this computer.", Annotations: sessiontools.Mutating(), InputSchema: map[string]any{"type": "object", "properties": map[string]any{"os": map[string]any{"type": "string", "enum": []string{"linux", "macos", "windows"}}}, "required": []string{"os"}, "additionalProperties": false}}); catalog.allowed(c, tool.Name) {
+	if tool := (sessiontools.Tool{Name: "kite_get_install_command", Description: "Create a single-use installation command. A quota warning means a new computer would be refused at enrollment. Exit code 3 means the computer is installed and will connect automatically when a slot opens. Do not uninstall and reinstall it.", Annotations: sessiontools.Mutating(), InputSchema: map[string]any{"type": "object", "properties": map[string]any{"os": map[string]any{"type": "string", "enum": []string{"linux", "macos", "windows"}}}, "required": []string{"os"}, "additionalProperties": false}}); catalog.allowed(c, tool.Name) {
 		out = append(out, tool)
 	}
 	if tool := (sessiontools.Tool{
-		Name: "kite_get_install_progress", Description: "Check whether the computer you are adding has connected, using the code returned by kite_get_install_command.",
+		Name: "kite_get_install_progress", Description: "Check whether the computer you are adding has connected, using the code returned by kite_get_install_command. State quota_full includes reason, maxMachines, and currentMachines.",
 		Annotations: sessiontools.ReadOnly(),
 		InputSchema: map[string]any{
 			"type": "object", "properties": map[string]any{"code": map[string]any{"type": "string"}},

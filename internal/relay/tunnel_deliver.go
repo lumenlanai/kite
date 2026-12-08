@@ -242,6 +242,8 @@ func initialDeliveryID(id, sid string) string {
 }
 
 type initialStartOptions struct {
+	PermissionMode    wire.PermissionMode
+	AppliedPermission *wire.PermissionMode
 	PreloadTools      []string
 	ContainerID       string
 	DeliveryID        string
@@ -341,6 +343,20 @@ func (a *App) startUserSessionClassed(owner, machineID, agent, workspace, effort
 	if !valid || !a.daemonCanEnforceWorkspacePolicy(machineID, policy) {
 		return "", "workspace.jail_required", nil
 	}
+	options := initialStartOptions{}
+	if len(initialOptions) > 0 {
+		options = initialOptions[0]
+	}
+	mode, modeCode := requestedPermissionMode(scope, a.reportedDispatchCaps(machineID, agent), agent, options.PermissionMode, authorityAgent)
+	if modeCode != "" {
+		return "", modeCode, nil
+	}
+	if options.PermissionMode == "" {
+		mode = dshDispatchPermissionMode(mode, agent, options.DSHAutoApproval)
+	}
+	if options.AppliedPermission != nil {
+		*options.AppliedPermission = mode
+	}
 	appMCP, appEnv, appsUnavailable := a.sessionAppProvider().SessionApps(context.Background(), owner, "")
 	sessionID := sessionCommandSessionID(owner, key)
 	if len(initialOptions) > 0 && initialOptions[0].ModelOrigin != "" {
@@ -350,7 +366,7 @@ func (a *App) startUserSessionClassed(owner, machineID, agent, workspace, effort
 	start := wire.SessionStart{
 		RequestID: "mcp_" + sessionCommandID(owner, key), RequestedSessionID: sessionID, InitialPrompt: prompt, InitialPromptClass: promptClass,
 		MachineID: machineID, Agent: agent, Workspace: workspace, Effort: effort, Model: model,
-		PermissionMode: permissionModeFromScope(scope, agent, false),
+		PermissionMode: mode,
 		StartedBy:      owner, Transport: wire.SessionTransportPTY,
 		AppMCP: appMCP, AppEnv: appEnv, AppMCPUnavailable: appsUnavailable, WorkspacePolicy: policy,
 	}
@@ -359,7 +375,6 @@ func (a *App) startUserSessionClassed(owner, machineID, agent, workspace, effort
 		if start.AppMCP != nil && start.AppMCP.Hub != nil {
 			start.AppMCP.Preload = append([]string(nil), initialOptions[0].PreloadTools...)
 		}
-		start.PermissionMode = dshDispatchPermissionMode(start.PermissionMode, agent, initialOptions[0].DSHAutoApproval)
 	}
 	f, err := wire.NewFrame(wire.TypeSessionStart, start)
 	if err != nil {

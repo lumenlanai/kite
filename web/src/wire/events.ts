@@ -412,6 +412,7 @@ export interface SessionStarted {
   // daemon 按「智能体 × 系统 × 权限档 × 版本」核对记录给出的交付结论；
   // 只在 daemon 声明了 secret.eligible.v1 时可信，旧 daemon 不报（relay 沿用厂商 + TUI 规则）。
   secretEligible?: boolean
+  permissionMode?: string
   // 会话类别：'shell'=远端原生 shell 终端；空/'agent'=agent 会话。
   // daemon 权威上报，web 据此把 shell 格与 agent 格视觉区分。
   kind?: SessionKind

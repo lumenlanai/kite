@@ -362,6 +362,7 @@ type Decisions interface {
 	DecisionViewOf(AgentDecision) (DecisionProjection, error)
 	NormalizeRelayChoice(d AgentDecision, raw string, extensions ...DecisionFamily) (string, error)
 	LookupReviewDecision(ctx context.Context, owner, id string) (AgentDecision, bool, error)
+	UpdatePending(ctx context.Context, owner, id, body string, options []string) (bool, error)
 	SettleReview(ctx context.Context, owner, id, status, answer, by, via string, audit *AuditEntry, apply func(*sql.Tx, AgentDecision) error) (AgentDecision, bool, error)
 	PendingOwnerDecisions(ctx context.Context, owner string) ([]AgentDecision, error)
 	DecisionViaOfRequest(c *gin.Context) string
