@@ -674,7 +674,9 @@ type ConvTurn struct {
 }
 
 // ConvShape 报告记录形态与形态表不符（审计线索，按 vendor+version+recordType+field 去重）。
-// Fatal 为真表示这一个会话已降级成只能看终端；为假只是汇总一次「忽略了未知类型」。
+// Fatal 为真表示这一个会话已降级成只能看终端；为假表示「忽略了未知类型」。
+// ACP 的 RecordType 是诊断键（update: / content: / tool_item: / tool_block: / method: / request: / malformed / other），
+// Count 是累计次数；标准承载的未知类型每轮收束时上报有变化的累计次数。
 type ConvShape struct {
 	SessionID  string `json:"sessionId"`
 	Vendor     string `json:"vendor"`

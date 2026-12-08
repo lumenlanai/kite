@@ -393,7 +393,7 @@ func (p *ProcSupervisor) ForgetSession(sessionID string) {
 		_ = os.RemoveAll(dir)
 	}
 	p.forgetRuntimeObservation(sessionID)
-	p.removeSessionBaseline(sessionID)
+	p.endSessionCommons(sessionID, false)
 	p.log.Info("已清除被删除会话的续接记录（relay session.forget，[v0.6.3 plan14 Y4]）",
 		zap.String("session", sessionID))
 }

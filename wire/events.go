@@ -672,6 +672,8 @@ type SessionLiveState struct {
 	EffortState      string            `json:"effortState,omitempty"`
 	ToolsAttached    *bool             `json:"toolsAttached,omitempty"`
 	MCPState         map[string]string `json:"mcpState,omitempty"`
+	// 这个会话已上报的对话诊断（未认出的类型与次数）；relay 重启后靠 hello 收回。
+	ConvShapes []ConvShape `json:"convShapes,omitempty"`
 }
 
 const (

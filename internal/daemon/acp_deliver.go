@@ -132,7 +132,14 @@ func (s *acpSession) awaitResponse(it *deliveryItem, pd *acp.Pending) {
 	// 响应之前的 session/update 已经按序处理完（读循环顺序处理）；先放行扣住的正文再收尾，持锁时不能碰泵。
 	s.flushOutputPumps()
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer func() {
+		shapes := s.shapeBacklog
+		s.shapeBacklog = nil
+		s.mu.Unlock()
+		for _, c := range shapes {
+			s.reportShape(c)
+		}
+	}()
 	if s.state == dshClosed || s.inflight != it {
 		return
 	}
@@ -335,6 +342,7 @@ func (s *acpSession) closeTurnLocked(state, endReason string) {
 	}
 	key := s.turn.key
 	s.proj.DSHTurnClose(key, state, endReason, s.clock.Now().UnixMilli())
+	s.backlogChangedLocked()
 	s.recordHistoryLocked(dshHistoryFact{Kind: dshHistoryTurnClose, TurnID: key, EndReason: endReason, TurnState: state})
 	code := "completed"
 	if endReason != "" {
@@ -421,6 +429,7 @@ func (s *acpSession) restore() (recovered []wire.TermDelivered, nativeID string,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.led = led
+	s.ignored = st.IgnoredUpdates
 	s.restoreHistoryLocked()
 	recovered = s.deliveryCoreLocked().restore()
 	if len(recovered) > 0 || len(s.led.Entries) > 0 {

@@ -277,6 +277,24 @@ func (a *App) sessionToolRead(ctx context.Context, owner, method string, raw jso
 			view.NativeQueue = &value
 		}
 		out := map[string]any{"session": view, "source": "relay_session_store", "observedAt": time.Now().UTC(), "summary": map[string]any{"available": false, "reason": "no_stored_session_summary"}}
+		if shapes := a.sessions.ConvDiagnostics(s.ID); len(shapes) > 0 {
+			type diagnostic struct {
+				RecordType string `json:"recordType"`
+				Field      string `json:"field,omitempty"`
+				Fatal      bool   `json:"fatal,omitempty"`
+				Count      int    `json:"count,omitempty"`
+				Vendor     string `json:"vendor"`
+				Version    string `json:"version"`
+			}
+			diagnostics := make([]diagnostic, 0, len(shapes))
+			for _, c := range shapes {
+				diagnostics = append(diagnostics, diagnostic{
+					RecordType: c.RecordType, Field: c.Field, Fatal: c.Fatal, Count: c.Count,
+					Vendor: c.Vendor, Version: c.Version,
+				})
+			}
+			out["conversationDiagnostics"] = diagnostics
+		}
 		// 顶层再给一次（与网页会话快照同源）：MCP 读「深度到底是不是所选那一档」「云鸢工具接上没有」
 		// 时不必钻进 session 对象，也不会把内部字段当成事实。
 		if view.EffortState != "" {

@@ -86,21 +86,35 @@ type dshUpdate struct {
 }
 
 func (s *acpSession) handleNotification(method string, raw json.RawMessage) {
-	if method != "session/update" {
-		return
-	}
-	var p struct {
-		SessionID string    `json:"sessionId"`
-		Update    dshUpdate `json:"update"`
-	}
 	s.mu.Lock()
 	closed, agentID := s.state == dshClosed, s.agentID
 	s.mu.Unlock()
-	if closed || json.Unmarshal(raw, &p) != nil || (p.SessionID != "" && agentID != "" && p.SessionID != agentID) {
+	replaying := s.restoreReplaying.Load()
+	if closed {
 		return
 	}
-	u := p.Update
-	if s.restoreReplaying.Load() {
+	if method != "session/update" {
+		if !replaying {
+			s.noteIgnored(s.acpDiagKey("method", method))
+		}
+		return
+	}
+	var p struct {
+		SessionID string          `json:"sessionId"`
+		Update    json.RawMessage `json:"update"`
+	}
+	parseErr := json.Unmarshal(raw, &p)
+	if p.SessionID != "" && agentID != "" && p.SessionID != agentID {
+		return
+	}
+	var u dshUpdate
+	if parseErr != nil || json.Unmarshal(p.Update, &u) != nil {
+		if !replaying {
+			s.noteIgnored("malformed")
+		}
+		return
+	}
+	if replaying {
 		s.applyACPReplay(u)
 		return
 	}
@@ -110,7 +124,11 @@ func (s *acpSession) handleNotification(method string, raw json.RawMessage) {
 			Type string `json:"type"`
 			Text string `json:"text"`
 		}
-		if json.Unmarshal(u.Content, &content) != nil || content.Type != "text" || content.Text == "" {
+		if json.Unmarshal(u.Content, &content) != nil || content.Type != "text" {
+			s.noteIgnored(s.acpDiagKey("content", u.SessionUpdate, content.Type))
+			return
+		}
+		if content.Text == "" {
 			return
 		}
 		if u.SessionUpdate == "agent_message_chunk" {
@@ -176,7 +194,9 @@ func (s *acpSession) handleNotification(method string, raw json.RawMessage) {
 	case "usage_update":
 		s.rec.add(s.clock.Now(), "usage", map[string]any{"used": max(0, u.Used), "size": max(0, u.Size)})
 	default:
-		s.log.Debug("ignored DSH ACP session update", zap.String("session", s.id), zap.String("update", u.SessionUpdate))
+		if !acpKnownIgnoredUpdates[u.SessionUpdate] {
+			s.noteIgnored(s.acpDiagKey("update", u.SessionUpdate))
+		}
 	}
 }
 
@@ -514,6 +534,7 @@ var dshCancelledOutcome = map[string]any{"outcome": map[string]string{"outcome":
 
 func (s *acpSession) handleRequest(ctx context.Context, req acp.Request) (any, *acp.Error) {
 	if req.Method != "session/request_permission" {
+		s.noteIgnored(s.acpDiagKey("request", req.Method))
 		return nil, &acp.Error{Code: -32601, Message: "method not implemented by Kite ACP client"}
 	}
 	var p struct {
@@ -959,6 +980,7 @@ func (s *acpSession) saveStateLocked() {
 	doc := dshStateDoc{Identity: s.identity, RunID: s.runID, NativeID: s.agentID, NativeIDs: s.nativeIDs, Agent: s.agent, Workspace: s.workspace}
 	doc.SelectedModel = s.selectedModel
 	doc.SelectedEffort = s.selectedEffort
+	doc.IgnoredUpdates = s.ignored
 	if s.isDSH() {
 		doc.Model = s.modelRawLocked()
 	}
@@ -970,6 +992,7 @@ func (s *acpSession) saveStateLocked() {
 		return
 	}
 	s.lastSavedModel = doc.Model
+	s.ignoredDirty = false
 }
 
 func (s *acpSession) flushOutputPumps() {

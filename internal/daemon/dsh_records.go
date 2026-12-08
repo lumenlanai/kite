@@ -381,9 +381,10 @@ type dshStateDoc struct {
 	SelectedModel  string      `json:"selectedModel,omitempty"`
 	SelectedEffort string      `json:"selectedEffort,omitempty"`
 	// Agent / Workspace 是 relay 发 SessionResume 时续接要用的：工作区与智能体名只在本机账本目录里留一份。
-	Agent     string         `json:"agent,omitempty"`
-	Workspace string         `json:"workspace,omitempty"`
-	Asks      []dshAskRecord `json:"asks,omitempty"`
+	Agent          string         `json:"agent,omitempty"`
+	Workspace      string         `json:"workspace,omitempty"`
+	Asks           []dshAskRecord `json:"asks,omitempty"`
+	IgnoredUpdates map[string]int `json:"ignoredUpdates,omitempty"`
 }
 
 // errDSHStateCorrupt：dsh-state 存在但读不出来。续接据此显式失败并说明原因，而不是装作没有记录。

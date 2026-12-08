@@ -86,9 +86,10 @@ type dshOptions struct {
 	Peer *acp.Peer
 	Cmd  *exec.Cmd
 	// Emit 是上行（未过门）。对象自己在它前面加 closed 吸收门。
-	Emit  adapter.Emit
-	Clock dshClock
-	Log   *zap.Logger
+	Emit          adapter.Emit
+	Clock         dshClock
+	Log           *zap.Logger
+	NoteConvShape func(wire.ConvShape)
 	// LedgerDir / RecordsDir 为空表示不落盘（只有无账本的测试会这样；生产恒给）。
 	LedgerDir  string
 	RecordsDir string
@@ -127,6 +128,11 @@ type acpSession struct {
 	restoreChunkKind       string
 	restoreChunkText       string
 	restoreChunkID         int
+	noteConvShape          func(wire.ConvShape)
+	ignored                map[string]int
+	ignoredSent            map[string]int
+	ignoredDirty           bool
+	shapeBacklog           []wire.ConvShape
 
 	turnArbiter        *turnArbiter
 	waitSnapshotSendMu sync.Mutex
@@ -270,6 +276,7 @@ func newACPSession(o dshOptions) *acpSession {
 		saveLedger: o.SaveLedger, hooks: o.Hooks, cmd: o.Cmd, peer: o.Peer, rawEmit: o.Emit,
 		processDone: make(chan struct{}), state: dshStarting, emitTerminal: o.EmitTerminal,
 		recordUpload: o.RecordUpload, machineID: o.MachineID,
+		noteConvShape: o.NoteConvShape, ignoredSent: make(map[string]int),
 		waits: map[string]*dshWait{}, permissionClasses: map[string]bool{}, permissionTools: map[string]string{},
 		toolPumps: map[string]*acpToolPump{},
 	}
@@ -318,6 +325,18 @@ func (s *acpSession) outConv(t wire.Type, v any) {
 		s.out(secretEgressFrame(f, secretExitScreen))
 	}
 }
+
+func (s *acpSession) nativeSessionIDs() (vendor, workspace string, ids []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.vendor, s.workspace, append(slices.Clone(s.nativeIDs), s.agentID)
+}
+
+func (s *acpSession) EditPatch(actionID string, index int) (path, patch, reason string) {
+	return s.proj.EditPatch(actionID, index)
+}
+
+func (s *acpSession) emitConvFrame(t wire.Type, v any) { s.outConv(t, v) }
 
 func (s *acpSession) onConvDelta(d wire.ConvDelta) {
 	if !s.restoreReplaying.Load() {

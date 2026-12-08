@@ -27,6 +27,109 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
+func TestACPUnrecognizedUpdatesAreCounted(t *testing.T) {
+	const id, secret = "s-acp-diagnostics", "fixture-sensitive-acp-content-7129"
+	installSecretTestGuard(t, id, secret)
+	var shapes []wire.ConvShape
+	opts := dshOptions{SessionID: id, Vendor: "antigravity", LedgerDir: t.TempDir(), Emit: func(f wire.Frame) {
+		if strings.Contains(string(f.Payload), secret) {
+			t.Fatalf("diagnostics leaked fixture text in %s", f.Type)
+		}
+		if f.Type == wire.TypeConvShape {
+			var shape wire.ConvShape
+			if err := f.Decode(&shape); err != nil {
+				t.Fatal(err)
+			}
+			shapes = append(shapes, shape)
+		}
+	}}
+	update := func(s *acpSession, kind, fields string) {
+		s.handleNotification("session/update", json.RawMessage(fmt.Sprintf(`{"update":{"sessionUpdate":%q%s}}`, kind, fields)))
+	}
+	endTurn := func(s *acpSession) {
+		t.Helper()
+		input, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer input.Close()
+		peer := acp.NewPeer(input, strings.NewReader("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"stopReason\":\"end_turn\"}}\n"), nil, nil)
+		pending, err := peer.Send("session/prompt", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := peer.Serve(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		it := &deliveryItem{id: s.runID, repl: true}
+		s.mu.Lock()
+		err = s.openTurnLocked(it)
+		s.inflight, s.state = it, dshRunning
+		s.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.awaitResponse(it, pending)
+	}
+	s := newACPSession(opts)
+	update(s, "brand_new_kind", `,"text":"`+secret+`"`)
+	update(s, "brand_new_kind", `,"text":"`+secret+`"`)
+	update(s, "agent_message_chunk", `,"content":{"type":"image"}`)
+	s.handleNotification("fixture/odd", nil)
+	s.handleNotification("session/update", json.RawMessage(`{`))
+	update(s, "available_commands_update", "")
+	if _, err := s.handleRequest(t.Context(), acp.Request{Method: "fixture/ask"}); err == nil || err.Code != -32601 {
+		t.Fatalf("unknown request reply = %v", err)
+	}
+	update(s, strings.Repeat("x", 60), "")
+	s.restoreReplaying.Store(true)
+	update(s, "brand_new_kind", "")
+	s.restoreReplaying.Store(false)
+	want := []string{"update:brand_new_kind", "content:agent_message_chunk:image", "method:fixture/odd", "malformed", "request:fixture/ask", "update:other"}
+	if !slices.EqualFunc(shapes, want, func(c wire.ConvShape, key string) bool {
+		return c.RecordType == key && c.Count == 1
+	}) {
+		t.Fatalf("first reports = %+v", shapes)
+	}
+	endTurn(s)
+	if len(shapes) != len(want)+1 || shapes[len(want)].RecordType != want[0] || shapes[len(want)].Count != 2 {
+		t.Fatalf("turn reports = %+v", shapes)
+	}
+	state, err := os.ReadFile(filepath.Join(opts.LedgerDir, dshStateFile+".json"))
+	if err != nil || strings.Contains(string(state), secret) {
+		t.Fatalf("unsafe or unreadable diagnostics state, read error = %v", err)
+	}
+	shapes = nil
+	s = newACPSession(opts)
+	if _, _, err := s.restore(); err != nil || len(shapes) != 0 {
+		t.Fatalf("restore emitted %d diagnostics, err = %v", len(shapes), err)
+	}
+	s.reportRestoredShapes()
+	restored := make(map[string]int)
+	for _, shape := range shapes {
+		restored[shape.RecordType] = shape.Count
+	}
+	if len(shapes) != len(want) || len(restored) != len(want) || restored[want[0]] != 2 {
+		t.Fatalf("restored reports = %+v", shapes)
+	}
+	for _, key := range want[1:] {
+		if restored[key] != 1 {
+			t.Fatalf("restored count for %q = %d", key, restored[key])
+		}
+	}
+	update(s, "brand_new_kind", "")
+	endTurn(s)
+	if len(shapes) != len(want)+1 || shapes[len(want)].RecordType != want[0] || shapes[len(want)].Count != 3 {
+		t.Fatalf("post-restore reports = %+v", shapes)
+	}
+	for i := range 28 {
+		update(s, fmt.Sprintf("new_%d", i), "")
+	}
+	if len(s.ignored) != 32 || s.ignored["other"] != 3 {
+		t.Fatalf("bounded counts = %v", s.ignored)
+	}
+}
+
 func TestACPCarrierGenericAgent(t *testing.T) {
 	if mode := os.Getenv("KITE_ACP_FAKE_MODE"); mode != "" {
 		runACPPeerFixture(t.Context(), mode)
