@@ -519,7 +519,7 @@
   "enroll.quota_full": "Your account has no available computer slots.",
   "enroll.quota_full_log": "Your account has no available computer slots. Retrying in about a minute.",
   "enroll.quota_full_status": "This computer is installed and waiting for a slot. Open Devices on the Kite site to see what to do.",
-  "tool.start_session.permission_mode": "Omit to use this computer's default for the agent. Choose the default, attended, or a mode that receives Keytail secrets with permissions within the default. Choose a mode that can receive secrets when the member needs Keytail.",
+  "tool.start_session.permission_mode": "Omit to use this computer's default for the agent. Choose the default, attended, or a mode that receives secrets with permissions within the default. Choose a mode that can receive secrets when the member needs secrets.",
   "secret.notice.mode_switched": "Switched this conversation to {mode}. To use {name} from Keytail, call kite_request_secret again.",
   "enroll.relay_url_invalid": "Unable to determine the enrollment address from RelayURL",
   "enroll.store_prepare_failed": "Device enrollment could not be saved safely. Try again shortly.",
