@@ -14,6 +14,8 @@ export const MAX_MOUNTED_ROWS = 160
 export const OVERSCAN_SCREENS = 1.5
 /** 尾部恒挂多少行（贴底与流式增长）。 */
 export const TAIL_ROWS = 30
+/** 贴底时滑出尾部的行最多再留这么多行，攒满才一并卸。 */
+const TAIL_SLACK = 20
 /** 行间距：与 .chv-rows 的 gap 一致。 */
 export const ROW_GAP = 6
 const MIN_ROW_PX = 28
@@ -146,7 +148,7 @@ export function useRenderWindow<R extends { key: string }>(o: RenderWindowOption
       // 还没有布局（隐藏 / 单测里没有排版）：先挂钉住的行，再从末尾往前补到 MAX_MOUNTED_ROWS 行。
       for (const r of rows) if (o.pinned(r)) keep.add(r.key)
       for (let i = rows.length - 1; i >= 0 && keep.size < MAX_MOUNTED_ROWS; i--) keep.add(rows[i]!.key)
-      commit(keep)
+      commit(keep, rows)
       o.onView?.({ first: rows.length ? Math.max(0, rows.length - 1) : -1, last: rows.length - 1, guardFirst: 0, guardLast: rows.length - 1, aboveTop: Infinity, belowBottom: 0, height: 0 })
       return
     }
@@ -197,7 +199,7 @@ export function useRenderWindow<R extends { key: string }>(o: RenderWindowOption
       }
       keep.add(k)
     }
-    commit(keep)
+    commit(keep, rows)
     o.onView?.(view)
     // 视口外还有没挂上的：下一帧接着挂。
     if (deferred) schedule()
@@ -209,8 +211,18 @@ export function useRenderWindow<R extends { key: string }>(o: RenderWindowOption
     return !!el && !!a && a !== document.body && el.contains(a)
   }
 
-  function commit(keep: Set<string>) {
+  function commit(keep: Set<string>, rows: readonly R[]) {
     const cur = mounted.value
+    // 贴底时尾部每来一行就有一行滑出尾部：刚滑出的行先留着、攒满 TAIL_SLACK 行再一并卸，
+    // 这样每条新消息 ChatView 只渲染一次（逐条卸会让每条新消息多渲染一遍）。有行滑到更远处或已不存在时照常卸。
+    if (o.stickTail()) {
+      const edge = rows.length - TAIL_ROWS - TAIL_SLACK
+      const at = new Map(rows.map((r, i) => [r.key, i]))
+      const hold: string[] = []
+      let far = false
+      for (const k of cur) if (!keep.has(k)) (at.get(k) ?? -1) >= edge ? hold.push(k) : (far = true)
+      if (!far) for (const k of hold) keep.add(k)
+    }
     if (cur.size === keep.size && [...keep].every((k) => cur.has(k))) return
     mounted.value = keep
   }
