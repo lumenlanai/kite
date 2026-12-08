@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/digest"
 	"github.com/lumenlanai/kite/kit/jsonx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
@@ -39,7 +40,7 @@ func workbenchMachineTools() []sessiontools.Tool {
 		return sessiontools.Tool{Annotations: &sessiontools.ToolAnnotations{ReadOnlyHint: readOnly}, Name: name, Description: desc, InputSchema: map[string]any{"type": "object", "properties": props, "additionalProperties": false}}
 	}
 	return []sessiontools.Tool{
-		tool(wbUpdateMachineSettings, "Change one computer's settings. Give machineId plus only the fields to change: displayName, allowedAgents (non-empty list of agent names), shellAllowed, workspaces (list of folder prefixes; [] = any folder), defaultAgent ('' clears = follow the computer; must be allowed and installed), defaultWorkspace (absolute folder used when a task or session does not say where to work; '' clears = use the folder the computer reports; must be inside the allowed workspace folders), agentOrder, agentPermissions (agent name → mode; {} clears all; 'default' removes one). Only changes that keep or reduce what the computer can do are accepted here (turn shell off, fewer agents, fewer folders or a limit where there was none, permission mode 'attended', name, order, default agent). A change that makes the computer able to do more (shell on, any folder or more folders, more agents, any other permission mode, or going back to the default mode) is refused with needs_user_confirmation_in_web: tell the user to change it themselves on the console's 设备 page. Preview first: it shows each change as from → to. After the user agrees call again with confirmationToken alone; if any setting changed meanwhile the confirmation is refused and a new preview is needed. Rotating the access credential and removing the computer are not available here; restart uses preview_machine_restart and restart_machine.", false, map[string]any{
+		tool(wbUpdateMachineSettings, "Change one computer's settings. Give machineId plus only the fields to change: displayName, allowedAgents (non-empty list of agent names), shellAllowed, workspaces (list of folder prefixes; [] = any folder), defaultAgent ('' clears = follow the computer; must be allowed and installed), defaultWorkspace (absolute folder used when a task or session does not say where to work; '' clears = use the folder the computer reports; must be inside the allowed workspace folders), agentOrder, agentPermissions (agent name → mode; {} clears all; 'default' removes one). Only changes that keep or reduce what the computer can do are accepted here (turn agent terminal access off, fewer agents, fewer folders or a limit where there was none, permission mode 'attended', name, order, default agent). A change that makes the computer able to do more (agent terminal access on, any folder or more folders, more agents, any other permission mode, or going back to the default mode) is refused with needs_user_confirmation_in_web: tell the user to change it themselves on the console's Devices page. Preview first: it shows each change as from → to. After the user agrees call again with confirmationToken alone; if any setting changed meanwhile the confirmation is refused and a new preview is needed. Rotating the access credential and removing the computer are not available here; restart uses preview_machine_restart and restart_machine.", false, map[string]any{
 			"machineId": str, "displayName": str, "allowedAgents": strs, "shellAllowed": map[string]any{"type": "boolean"},
 			"workspaces": strs, "defaultAgent": str, "defaultWorkspace": str, "agentOrder": strs,
 			"agentPermissions":  map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string", "maxLength": 64}},
@@ -108,6 +109,11 @@ func (a *App) workbenchMachineToolCall(ctx context.Context, owner, credential, n
 		cur, err := a.machineSettingsNow(m)
 		if err != nil {
 			return nil, err
+		}
+		if a.adminOwns(owner, m.ID) {
+			m.AdminRunActive = a.adminRunActiveView(owner, m.ID)
+		} else {
+			m.AdminRun, m.AdminRunActive = nil, nil
 		}
 		return machineSettingsView(m, cur), nil
 	case wbUpdateMachineSettings:
@@ -392,7 +398,7 @@ func nonNilStrings(in []string) []string {
 }
 
 // buildMachineSettings 把各项规整成设置。allowed 必须是已经分清「不限」与「没有任何智能体」之后的结果：
-// 不限 = 全部支持的智能体，只剩 shell = 空集（见 resolveAllowedAgents）。
+// 原始列表为空表示不限，剔除终端设置项和空集哨兵后为空表示空集。
 func buildMachineSettings(displayName string, allowed []string, shell bool, workspaces []string, defaultAgent, defaultWorkspace string, order []string, perms map[string]string) machineSettings {
 	p := map[string]string{}
 	for k, v := range perms {
@@ -406,7 +412,7 @@ func buildMachineSettings(displayName string, allowed []string, shell bool, work
 }
 
 // resolveAllowedAgents 由原始接入范围的允许集得到智能体允许集：原始为空 = 不限（全部支持的智能体）；
-// 非空但剔除 shell 后为空 = 一个智能体都不允许（只开了终端）。
+// 非空但剔除终端设置项和空集哨兵后为空 = 一个智能体都不允许。
 func resolveAllowedAgents(rawAgents []string) []string {
 	if len(rawAgents) == 0 {
 		return supportedAgentNames()
@@ -414,7 +420,7 @@ func resolveAllowedAgents(rawAgents []string) []string {
 	return agentsOnly(rawAgents)
 }
 
-// currentMachineSettings 把快照里的机器规整成设置。快照里的允许集已经剔除 shell，分不清「不限」与「只剩 shell」，
+// currentMachineSettings 把快照里的机器规整成设置。快照里的允许集已经剔除终端设置项，分不清「不限」与「空集」，
 // 只在拿不到原始接入范围时兜底；写类路径一律用 scopeSettings（原始接入范围）。
 func currentMachineSettings(m Machine) machineSettings {
 	return buildMachineSettings(m.DisplayName, resolveAllowedAgents(m.AllowedAgents), m.ShellAllowed, m.Workspaces, m.DefaultAgent, m.DefaultWorkspace, m.AgentOrder, m.AgentPermissions)
@@ -484,7 +490,7 @@ func machineSettingsView(m Machine, cur machineSettings) map[string]any {
 	}
 	out := map[string]any{
 		"machineId": m.ID, "name": machineName(m), "displayName": cur.DisplayName, "purposes": m.Purposes, "dispatchable": m.Dispatchable, "online": m.Online, "os": m.OS,
-		"agents": agents, "allowedAgents": cur.AllowedAgents, "shellAllowed": cur.ShellAllowed, "shellOnComputer": gate,
+		"agents": agents, "allowedAgents": cur.AllowedAgents, "shellAllowed": cur.ShellAllowed, "shellOnComputer": gate, "shellOffReason": m.ShellOffReason,
 		"workspaces": cur.Workspaces, "defaultAgent": cur.DefaultAgent, "defaultWorkspace": cur.DefaultWorkspace,
 		"effectiveWorkspace": m.Workspace, "workspaceSource": m.WorkspaceSource, "defaultWorkspaceStale": m.DefaultWorkspaceStale,
 		"agentOrder": cur.AgentOrder, "agentPermissions": cur.AgentPermissions,
@@ -492,6 +498,20 @@ func machineSettingsView(m Machine, cur machineSettings) map[string]any {
 	if m.DaemonVersion != "" {
 		out["version"] = m.DaemonVersion
 	}
+	admin := map[string]any{"available": false, "reason": "admin_run_unsupported", "templates": []wire.AdminTemplateInfo{}}
+	if m.AdminRun != nil {
+		admin["templates"] = m.AdminRun.Templates
+		if unavailable := adminMachineError(m); unavailable != nil {
+			admin["reason"] = orDefault(unavailable.reason, unavailable.code)
+		} else {
+			admin["available"] = true
+			delete(admin, "reason")
+		}
+	}
+	if m.AdminRunActive != nil {
+		admin["active"] = m.AdminRunActive
+	}
+	out["adminRun"] = admin
 	return out
 }
 
@@ -519,7 +539,7 @@ func proposeMachineSettingsFrom(m Machine, cur machineSettings, args machineTool
 	}
 	if args.AllowedAgents != nil {
 		if len(*args.AllowedAgents) == 0 {
-			// 空列表在服务端表示「不限」，含 shell；这里不接受含糊的写法，要放开就明确列出。
+			// 空列表在服务端表示「不限」；工具要求明确列出可驱动的智能体。
 			return cur, nil, nil, errors.New("invalid_arguments")
 		}
 		seen := map[string]bool{}
@@ -612,12 +632,11 @@ func proposeMachineSettingsFrom(m Machine, cur machineSettings, args machineTool
 	if !reflect.DeepEqual(next.AllowedAgents, cur.AllowedAgents) || next.ShellAllowed != cur.ShellAllowed {
 		agents := append([]string{}, next.AllowedAgents...)
 		if next.ShellAllowed {
-			agents = append(agents, "shell")
+			agents = append(agents, wire.ScopeAgentShell)
 		}
 		if len(agents) == 0 {
-			// 空列表在服务端表示「不限」，不能用它表达「一个智能体都不留」。
-			return cur, nil, nil, hintedError{code: "invalid_arguments",
-				hint: "这样改完这台电脑就没有任何可驱动的智能体了，这种状态没法用工具设置。请至少保留一个智能体，或让用户在云鸢「设备」页自己处理。"}
+			// Removing the sole terminal grant must preserve the empty agent set.
+			agents = []string{scopeNoneSentinel}
 		}
 		body["agents"] = agents
 	}
@@ -630,9 +649,9 @@ func proposeMachineSettingsFrom(m Machine, cur machineSettings, args machineTool
 		changes = append(changes, settingsChange{Field: "allowedAgents", From: cur.AllowedAgents, To: next.AllowedAgents, Broader: len(added) > 0, Effect: eff})
 	}
 	if next.ShellAllowed != cur.ShellAllowed {
-		eff := "Shell terminals on this computer are no longer permitted."
+		eff := "Agents can no longer use this computer's terminal. Your own terminal is not affected."
 		if next.ShellAllowed {
-			eff = "Shell terminals on this computer become permitted: whoever can reach it through the console can run any command on it. The computer itself must also have terminals switched on for this to take effect."
+			eff = "Agents may run commands through this computer's terminal; each command still follows your authorization rules."
 		}
 		changes = append(changes, settingsChange{Field: "shellAllowed", From: cur.ShellAllowed, To: next.ShellAllowed, Broader: next.ShellAllowed, Effect: eff})
 	}
@@ -721,7 +740,7 @@ const needsUserConfirmationInWeb = "needs_user_confirmation_in_web"
 
 // settingFieldLabels 是设置项在界面上的叫法：拒绝提示要原样转告用户，不能带字段原名（shellAllowed……）。
 var settingFieldLabels = map[string]string{
-	"displayName": "名称", "allowedAgents": "可用的智能体", "shellAllowed": "终端",
+	"displayName": "名称", "allowedAgents": "可用的智能体", "shellAllowed": agenttext.T(agenttext.ZH, "relay.shell.settings_label", nil),
 	"workspaces": "可访问的目录", "defaultAgent": "默认智能体", "defaultWorkspace": "默认目录",
 	"agentOrder": "智能体顺序", "agentPermissions": "智能体的默认权限",
 }

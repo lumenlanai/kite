@@ -246,7 +246,10 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 	web.GET("/audit/export", auditExportGate, a.getAuditExport)
 	web.GET("/audit/verify", auditExportGate, a.getAuditVerify)
 	// 站内信 / 通知中心（owner 守门：account_id=actor，越权 404）。
-	web.GET("/decisions", a.getDecisions)                     // 等你决定：持久待决项（?status=pending|all）
+	web.GET("/decisions", a.getDecisions) // 等你决定：持久待决项（?status=pending|all）
+	web.POST("/admin-runs", a.denyDemo("admin.run.request"), a.postAdminRun)
+	web.GET("/admin-runs/:runId", a.getAdminRun)
+	web.POST("/admin-runs/:runId/cancel", a.postAdminRunCancel)
 	web.GET("/decisions/:id", a.getDecision)                  // [汇流 DC-5b] 安全类卡（at_ / az_）的权威现态，只给本人网页
 	web.POST("/decisions/:id/answer", a.postDecisionAnswer)   // 用户本人答复
 	web.POST("/decisions/:id/dismiss", a.postDecisionDismiss) // 用户本人撤下（没有答复，不是拒绝）；vw_ = 「不用看了」
@@ -865,7 +868,7 @@ func (a *App) reopenSessionAs(ctx context.Context, actor, sid, auditExtra string
 		return "not_found"
 	}
 	if strings.HasPrefix(sess.Agent, "custom:") {
-		if code := a.checkAgentLaunch(actor, sess.MachineID, sess.Agent, false); code == "scope_denied" {
+		if code := a.checkAgentLaunch(actor, sess.MachineID, sess.Agent, false, false); code == "shell_owner_only" || code == "shell_disabled" {
 			return code
 		}
 		a.audit.Log(AuditEntry{Kind: AuditSessionResume, MachineID: sess.MachineID, SessionID: sid, Actor: actor, Result: "denied", Detail: "not-resumable"})

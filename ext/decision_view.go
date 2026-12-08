@@ -146,6 +146,32 @@ type DecisionAccess struct {
 	Reason *string `json:"reason,omitempty"`
 	// Enroll 只在 sub=enroll 时有：要接入的电脑、到期时刻与失败码。
 	Enroll *AccessEnroll `json:"enroll,omitempty"`
+	// Admin 只在 sub=admin 时有：机主确认并查看管理员操作。
+	Admin *AccessAdmin `json:"admin,omitempty"`
+}
+
+type AccessAdmin struct {
+	RunID          string                 `json:"runId"`
+	State          wire.AdminRunStateName `json:"state"`
+	Kind           string                 `json:"kind"`
+	Template       string                 `json:"template,omitempty"`
+	Summary        map[string]string      `json:"summary"`
+	Command        string                 `json:"command"`
+	Full           string                 `json:"full"`
+	Lines          []string               `json:"lines,omitempty"`
+	Purpose        *string                `json:"purpose,omitempty"`
+	Initiator      AccessAsker            `json:"initiator"`
+	InitiatorKind  string                 `json:"initiatorKind"`
+	TimeoutSeconds int                    `json:"timeoutSeconds"`
+	ExitCode       *int                   `json:"exitCode,omitempty"`
+	Phase          string                 `json:"phase,omitempty"`
+	Reason         string                 `json:"reason,omitempty"`
+	ExitConfirmed  *bool                  `json:"exitConfirmed,omitempty"`
+	CancelledBy    string                 `json:"cancelledBy,omitempty"`
+	OutcomeKnown   *bool                  `json:"outcomeKnown,omitempty"`
+	Unreachable    bool                   `json:"unreachable,omitempty"`
+	Opens          int                    `json:"opens"`
+	Viewing        bool                   `json:"viewing,omitempty"`
 }
 
 type AccessEnroll struct {

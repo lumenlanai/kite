@@ -10,7 +10,7 @@ import (
 	"unicode/utf8"
 )
 
-// 续接包里的运行记录：超限时压成最近几条的紧凑尾部，不整节清空；更早的由 list_action_log 翻页补读。
+// 续接包里的运行记录：超限时先压成紧凑尾部，仍装不下则提供分节续读。
 // 生产里撞上的是 2026-10-18「接力」读回：20 条条件、24 路都在，30 条运行记录一条不剩（truncated.log=30）。
 
 const resumeLogEntries = 30
@@ -92,25 +92,27 @@ func assertLogTail(t *testing.T, name string, pack actionResumePack, seeded []Ac
 	}
 }
 
-// 运行记录的紧凑尾部是必备内容：偏重夹具逐路加，装不下只能是显式失败，装得下时尾部绝不为空。
+// 运行记录先以紧凑尾部保留，装箱最后一档可按节续读。
 func TestResumePackLogTailIsRequiredContent(t *testing.T) {
 	for lanes := 30; lanes <= 70; lanes += 4 {
 		a, id, _, _ := fullScaleApp(t, lanes, prodProjectID, prodMilestoneID)
 		seeded := seedLongLog(t, a, id, resumeLogEntries)
 		pack, err := buildResumePackWithin(t, a, id)
 		if err != nil {
-			if !strings.Contains(err.Error(), "resume_required_content_too_large") {
-				t.Fatalf("%d 路：装不下只能是显式失败：%v", lanes+1, err)
-			}
-			return
+			t.Fatalf("%d 路：续接包应分页：%v", lanes+1, err)
 		}
-		if len(pack.Log) == 0 {
-			t.Fatalf("%d 路：运行记录被整节清空（truncated=%v）", lanes+1, pack.Truncated)
-		}
-		assertLogTail(t, fmt.Sprintf("%d 路", lanes+1), pack, seeded)
 		if size := marshaledSize(t, pack); size > resumePackMaxBytes {
 			t.Fatalf("%d 路：成功返回却超限 %d", lanes+1, size)
 		}
+		if len(pack.Log) < resumeLogTiers[len(resumeLogTiers)-1].keep {
+			if !slices.ContainsFunc(pack.Continuations, func(c resumeContinuation) bool {
+				return c.Section == "log" && c.Shown == len(pack.Log) && c.Total == len(seeded)
+			}) {
+				t.Fatalf("%d 路：运行记录缺少续读指引（truncated=%v）", lanes+1, pack.Truncated)
+			}
+			return
+		}
+		assertLogTail(t, fmt.Sprintf("%d 路", lanes+1), pack, seeded)
 	}
-	t.Fatal("夹具没有走到装不下的那一路，显式失败的路径没有被验到")
+	t.Fatal("夹具没有走到运行记录需要分节续读的规模")
 }

@@ -91,19 +91,18 @@ func (s *customAgentWaitStore) reply(machine string, result wire.CustomAgentResu
 }
 
 func (a *App) customAgentMachine(actor, machineID string, origin auditOrigin) (Machine, error) {
-	owner, found, err := lookupMachineOwner(a.authn, machineID)
-	if err != nil {
-		return Machine{}, errors.New("request_unavailable")
-	}
-	scope, _, err := lookupMachineScope(a.authn, machineID)
+	owner, err := a.ownsMachineStrictChecked(actor, machineID)
 	if err != nil {
 		return Machine{}, errors.New("request_unavailable")
 	}
 	check := AuditEntry{Kind: AuditShellOpen, Actor: actor, MachineID: machineID, Target: "custom_agent"}
-	if !found || owner != actor || !scope.AllowsAgent(wire.SessionKindShell) {
+	if !owner || isDevEscapeActor(actor) {
 		check.Result = "denied"
 		a.audit.Log(origin.entry(check))
-		return Machine{}, errors.New("scope_denied")
+		return Machine{}, errors.New("shell_owner_only")
+	}
+	if _, active, err := lookupMachineScope(a.authn, machineID); err != nil || !active {
+		return Machine{}, errors.New("request_unavailable")
 	}
 	machine, found := a.registry.Get(machineID)
 	if !found || !a.hub.DaemonOnline(machineID) {
@@ -112,7 +111,7 @@ func (a *App) customAgentMachine(actor, machineID string, origin auditOrigin) (M
 	if machine.ShellEnabled != nil && !*machine.ShellEnabled {
 		check.Result = "denied"
 		a.audit.Log(origin.entry(check))
-		return Machine{}, errors.New("scope_denied")
+		return Machine{}, errors.New("shell_disabled")
 	}
 	if machine.CustomAgentsRev == nil {
 		return Machine{}, errors.New("daemon_upgrade")
@@ -232,7 +231,7 @@ func (a *App) writeCustomAgentChange(c *gin.Context, change customAgentChange) {
 	code := err.Error()
 	status := http.StatusBadRequest
 	switch code {
-	case "scope_denied":
+	case "shell_owner_only", "shell_disabled":
 		status = http.StatusForbidden
 	case "daemon_upgrade", "machine_offline", "rev_conflict", "idempotency_conflict", "command_in_progress":
 		status = http.StatusConflict

@@ -588,6 +588,7 @@ type App struct {
 	parkRecheckHook     func(reqID string)
 	// accessLocks —— access 卡按 owner + 卡号的分段锁（[汇流 DC-5b · V2-3]）：同一张卡的建通知 / 推帧与终态投递串行。
 	accessLocks [accessLockStripes]sync.Mutex
+	adminRuns   adminRunStore
 
 	// ── 委派任务一等对象──
 	// delegations —— 委派任务存储（nil deps → 内存兜底）。总非 nil；记录旁路 + 只读 API 用。
@@ -1666,14 +1667,14 @@ func (a *App) buildFleetSnapshotFromKeeping(machines []Machine, sessions []Sessi
 			m.DualInstanceSuspect = false
 			a.registry.SetDualInstanceSuspect(m.ID, false)
 		}
-		// [#4B] 该机是否已授 shell 终端（scope 含 "shell"，或无 scope 记录=不限）：web 据此回显「授予 shell」
-		// 开关现态，避免存 scope 时误撤。无 scope 记录时与起会话闸一致（不拦）。
+		// 智能体使用终端需要显式授权，无 scope 时默认为关。
+		m.ShellAllowed = false
 		scope, ok, scopeErr := lookupMachineScope(a.authn, m.ID)
 		if scopeErr != nil {
 			projectNoExecutableCapabilities(m)
 			capabilitiesConfirmed = false
 		} else if ok {
-			m.ShellAllowed = scope.AllowsAgent(wire.SessionKindShell)
+			m.ShellAllowed = scope.AgentShellAllowed()
 			// 工作区前缀 scope 回填（接入后按机器设置工作区）：供 web 回显现态 + 新建终端联动。
 			// 空=不限（scope.Workspaces 为空）；omitempty 时不下发空数组。
 			m.Workspaces = scope.Workspaces
@@ -1683,7 +1684,7 @@ func (a *App) buildFleetSnapshotFromKeeping(machines []Machine, sessions []Sessi
 			applyDefaultWorkspaceView(m, scope)
 			m.AgentOrder = append([]string(nil), scope.AgentOrder...)
 			m.AgentPermissions = scope.AgentPermissions
-			// 允许集 A 原样回填（弹窗勾选态真相源；空=不限）。shell 不算 agent chip，剔除。
+			// 回填可驱动的智能体，剔除终端设置项。
 			m.AllowedAgents = agentsOnly(scope.Agents)
 		} else {
 			// A missing active scope is unrestricted only for a genuinely unowned
@@ -1694,8 +1695,6 @@ func (a *App) buildFleetSnapshotFromKeeping(machines []Machine, sessions []Sessi
 			if ownerErr != nil || owned {
 				projectNoExecutableCapabilities(m)
 				capabilitiesConfirmed = false
-			} else {
-				m.ShellAllowed = true
 			}
 		}
 		// 「可驱动智能体」弹窗数据：支持全集(S) ⋈ 本机已装(I)。owner-only（grantee 在
@@ -1850,15 +1849,13 @@ func (a *App) buildFleetSnapshotForKeeping(actor string, keepEnded int) fleetSna
 	sort.Slice(selected, func(i, j int) bool { return selected[i].ID < selected[j].ID })
 	a.withMentionNamesFor(actor, selected)
 	rawSessions := a.sessions.ListForMachines(owned)
-	if filter {
-		kept := rawSessions[:0]
-		for _, session := range rawSessions {
-			if a.sessionAccessibleTo(actor, session.ID) {
-				kept = append(kept, session)
-			}
+	kept := rawSessions[:0]
+	for _, session := range rawSessions {
+		if (!filter && !sessionRequiresMachineOwner(session)) || a.sessionAccessibleTo(actor, session.ID) {
+			kept = append(kept, session)
 		}
-		rawSessions = kept
 	}
+	rawSessions = kept
 	for _, session := range a.sessions.ListForMachines(map[string]struct{}{"": {}}) {
 		if visible, _ := a.hostedTerminalAccess(actor, session.ID); visible {
 			rawSessions = append(rawSessions, session)
@@ -1870,6 +1867,7 @@ func (a *App) buildFleetSnapshotForKeeping(actor string, keepEnded int) fleetSna
 		// dev 逃生：全量可见、全部视为本人拥有（无隔离）。
 		for i := range scoped.Machines {
 			scoped.Machines[i].Owned = true
+			scoped.Machines[i].AdminRun, scoped.Machines[i].AdminRunActive = nil, nil
 		}
 		return scoped
 	}
@@ -1884,6 +1882,11 @@ func (a *App) buildFleetSnapshotForKeeping(actor string, keepEnded int) fleetSna
 		}
 		if !hasOwner || ownerOf == strings.TrimSpace(actor) {
 			m.Owned = true
+			if hasOwner && !isDevEscapeActor(actor) {
+				m.AdminRunActive = a.adminRunActiveView(actor, m.ID)
+			} else {
+				m.AdminRun, m.AdminRunActive = nil, nil
+			}
 			a.ca1AgentKeyProjection(actor, &m)
 		} else {
 			m.Owned = false
@@ -1915,16 +1918,18 @@ func (a *App) buildFleetSnapshotForKeeping(actor string, keepEnded int) fleetSna
 }
 
 // projectGrantView 把分享机器的快照视图重投影到 grantee 的 effectiveScope：
-// ShellAllowed / Workspaces / 可见 agents 全用 grant∩token 重算（全局快照投的是 owner 完整 scope），并打来源徽标。
+// Workspaces 和可见的常规智能体按 grant∩token 重算，终端与自定义智能体仅供机主使用。
 //
 // [should-fix F2] 撤销竞态 fail-closed：若取来源徽标时 ActiveGrant 已落空（grant 在 machineIDsOwnedBy 与本调用
 // 间被撤销 / 到期），**不沿用 owner 完整 scope 投影**（effectiveScope 此刻会回落 owner token scope = 泄漏），
 // 改投空集 + 哨兵目录（grantee 即便看到该机一帧也碰不到任何 agent / 目录）。先取 grant、据此决定。
 func (a *App) projectGrantView(m *Machine, actor string) {
+	m.AdminRun, m.AdminRunActive = nil, nil
 	// 「可驱动智能体」弹窗（编辑允许集 A）是 owner-only；grantee 不得见全 S / A 编辑数据。
 	m.SupportedAgents = nil
 	m.AllowedAgents = nil
 	m.CustomAgentsRev = nil
+	m.ShellAllowed = false
 	m.Agents = registeredAgentInfos(m.Agents)
 	m.ReportedAgents = registeredAgentInfos(m.ReportedAgents)
 	// 授权待办与凭证存储降级都是 owner 机器的内部基础设施状态（grantee 既修不了
@@ -1941,7 +1946,6 @@ func (a *App) projectGrantView(m *Machine, actor string) {
 	// 默认目录的设置与来源是 owner 的配置，被分享者只看到生效的目录本身。
 	m.DefaultWorkspace, m.ReportedWorkspace, m.DefaultWorkspaceStale, m.WorkspaceSource = "", "", false, ""
 	if scope, ok, err := a.effectiveScope(actor, m.ID); err == nil && ok {
-		m.ShellAllowed = scope.AllowsAgent(wire.SessionKindShell)
 		m.Workspaces = scope.Workspaces
 		if !scope.AllowsWorkspace(m.Workspace) && len(scope.Workspaces) > 0 {
 			m.Workspace = scope.Workspaces[0]
@@ -2044,14 +2048,15 @@ func (a *App) notifySessionRemoved(sess Session) {
 // 其余客户端（包括旧网页和手机应用）接收完整数据。同一账号的同类内容每轮只构建一次。
 func (a *App) broadcastFleetNow() {
 	type key struct {
-		actor   string
-		paging  bool
-		runtime bool
+		actor     string
+		paging    bool
+		runtime   bool
+		delegated bool
 	}
 	built := map[key]wire.Frame{}
 	failed := map[key]bool{}
 	a.hub.BroadcastPerWebConn(func(c *wsConn) (wire.Frame, bool) {
-		k := key{c.actor, c.sessionPaging, c.agentRuntimeView}
+		k := key{c.actor, c.sessionPaging, c.agentRuntimeView, c.delegated}
 		if f, ok := built[k]; ok {
 			return f, true
 		}
@@ -2063,6 +2068,11 @@ func (a *App) broadcastFleetNow() {
 			snapshot = a.buildWebFleetSnapshotFor(c.actor)
 		}
 		snapshot = a.projectAgentRuntimeSnapshot(snapshot, c.agentRuntimeView)
+		if c.delegated {
+			for i := range snapshot.Machines {
+				snapshot.Machines[i].AdminRun, snapshot.Machines[i].AdminRunActive = nil, nil
+			}
+		}
 		f, err := wire.NewFrame(wire.TypeFleetSnapshot, snapshot)
 		if err != nil {
 			failed[k] = true
@@ -2090,6 +2100,11 @@ func (a *App) pushSnapshots(c *wsConn) {
 		snapshot = a.buildWebFleetSnapshotFor(actor)
 	}
 	snapshot = a.projectAgentRuntimeSnapshot(snapshot, c.agentRuntimeView)
+	if c.delegated {
+		for i := range snapshot.Machines {
+			snapshot.Machines[i].AdminRun, snapshot.Machines[i].AdminRunActive = nil, nil
+		}
+	}
 	if f, err := wire.NewFrame(wire.TypeFleetSnapshot, snapshot); err == nil {
 		c.enqueue(f)
 	}
@@ -2147,6 +2162,18 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 	frameCtx := schedule.WithSource(context.Background(), frameSource(f.Type))
 	defer a.observeContainerSessions(machineID)
 	switch f.Type {
+	case wire.TypeAdminRunPrepared:
+		var event wire.AdminRunPrepared
+		if f.Decode(&event) == nil {
+			a.onAdminRunPrepared(machineID, event)
+		}
+	case wire.TypeAdminRunState:
+		var event wire.AdminRunState
+		if f.Decode(&event) == nil {
+			a.onAdminRunState(machineID, event)
+		}
+	case wire.TypeAdminOutput:
+		a.onAdminOutput(machineID, f)
 	case wire.TypeContainerSnapshotResult:
 		a.onSnapshotResult(machineID, f)
 	case wire.TypeContainerRunIOResult:
@@ -4438,7 +4465,7 @@ func (a *App) broadcastSessionEvent(sessionID string, f wire.Frame) {
 // become an executable capability.
 func (a *App) activeSessionExecutionAllowed(actor, sessionID, operation string) bool {
 	sess, ok := a.sessions.Get(sessionID)
-	if !ok {
+	if !ok || sessionRequiresMachineOwner(sess) && !a.sessionVisibleToActor(actor, sess) {
 		return false
 	}
 	allowed, err := a.sessionWithinEffectiveScope(actor, sess)
@@ -4688,7 +4715,7 @@ func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wir
 				return
 			}
 		}
-		// token scope 约束：限定该机能起哪些 agent / 开不开 shell / 碰哪些工作区前缀（红线：scope 真生效）。
+		// Token scope 限定常规智能体与工作区前缀，自定义智能体只允许机主启动。
 		// 走 effectiveScope 单一收口——grantee 起会话用 grant∩token（收窄根随 cmd.Workspace
 		// 传 daemon 形成真双重）；owner 仍 token.Scope。绝不直读 ScopeOf（CI 红线守护）。
 		scope, workspacePolicy := shellScope, shellPolicy
@@ -4708,6 +4735,17 @@ func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wir
 					zap.String("machine", cmd.MachineID))
 				denyStart(cmd.MachineID, "workspace_jail_required", "目标接入程序需升级后才能执行受限工作区动作", cmd.RequestID)
 				return
+			}
+			if strings.HasPrefix(strings.TrimSpace(cmd.Agent), "custom:") {
+				owner, err := a.ownsMachineStrictChecked(actor, cmd.MachineID)
+				if err != nil {
+					denyStart(cmd.MachineID, "machine_scope_unavailable", agenttext.T(agenttext.ZH, "relay.shell.scope_unavailable", nil), cmd.RequestID)
+					return
+				}
+				if !owner || isDevEscapeActor(actor) {
+					denyStart(cmd.MachineID, "shell_owner_only", agenttext.T(agenttext.ZH, "relay.shell.owner_only", nil), cmd.RequestID)
+					return
+				}
 			}
 			if !scope.AllowsAgent(cmd.Agent) {
 				a.log.Warn("relay: 起会话被 scope 拒绝（agent/shell）",
@@ -5696,7 +5734,7 @@ func (a *App) routeSessionStartLocked(machineID string, f wire.Frame) sessionRou
 		if !isShell {
 			dispatch := start.ActionRole != "" || start.ActionProjectID != "" || start.ActionWorkOrderID != "" ||
 				start.InitialPromptClass == wire.ConvClassDispatch
-			if code := a.checkAgentLaunch(start.StartedBy, machineID, start.Agent, dispatch); code != "" {
+			if code := a.checkAgentLaunch(start.StartedBy, machineID, start.Agent, dispatch, false); code != "" {
 				return sessionRoute{KindCode: code}
 			}
 			if code, msg := a.denyMachinePurpose(start.StartedBy, machineID); code != "" {

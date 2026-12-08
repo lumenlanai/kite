@@ -94,29 +94,42 @@ func (a *App) machineIDsOwnedByChecked(actor string) (set map[string]struct{}, o
 // 宁可本人也暂看不到（重连绑回 owner 后即恢复），也不跨租泄露。真正 live 的 bootstrap 会话
 // （非 hydrated）不受影响，仍按 WS-A 既有「无主公开」语义。
 func (a *App) sessionVisibleTo(actor, sessionID string) bool {
+	sess, ok := a.sessions.Get(sessionID)
+	if !ok {
+		return isDevEscapeActor(actor)
+	}
+	return a.sessionVisibleToActor(actor, sess)
+}
+
+func sessionRequiresMachineOwner(sess Session) bool {
+	return sess.MachineID != "" && (sess.Kind == wire.SessionKindShell || strings.HasPrefix(sess.Agent, "custom:"))
+}
+
+func (a *App) sessionVisibleToActor(actor string, sess Session) bool {
+	if sessionRequiresMachineOwner(sess) {
+		owner, err := a.ownsMachineStrictChecked(actor, sess.MachineID)
+		return err == nil && owner && !isDevEscapeActor(actor)
+	}
 	if isDevEscapeActor(actor) {
 		return true
 	}
-	machineID, ok := a.sessions.MachineOf(sessionID)
-	if !ok {
-		return false
-	}
-	_, owned, ownerErr := lookupMachineOwner(a.authn, machineID)
+	_, owned, ownerErr := lookupMachineOwner(a.authn, sess.MachineID)
 	if ownerErr != nil {
 		return false
 	}
-	if !owned && a.sessions.WasHydrated(sessionID) {
+	if !owned && a.sessions.WasHydrated(sess.ID) {
 		// 持久会话但机器 owner 解不出（重启 owner 丢失）→ fail-close，不当公开。
 		return false
 	}
-	return a.machineVisibleTo(strings.TrimSpace(actor), machineID)
+	return a.machineVisibleTo(strings.TrimSpace(actor), sess.MachineID)
 }
 
 // sessionAccessibleTo 报告某会话对 actor **可读写**：在机器级 sessionVisibleTo 之上
 // 对 grantee 叠加会话级 scope 双校验——分享 scope 收窄须下沉到「看会话/发输入/收 PTY」路径，否则
 // grantee 命中机器 grant 即能越 grant 的 workspace/agent 收窄读写该机任意会话（实时层越权根因）。
 //
-//   - dev 逃生 → true（无隔离）。
+//   - 电脑终端和自定义智能体会话只对严格机主开放。
+//   - 其余会话保持既有 dev、owner 与分享授权判定。
 //   - 机器级不可见（sessionVisibleTo=false，含 hydrated owner 解不出 fail-close）→ false。
 //   - owner / 无主机器 → true（owner 看自己机器上全部会话，含 grantee 起的；机器级已足够）。
 //   - grantee（经 active grant 可见但非 owner）→ 会话 Workspace ∈ effectiveScope.Workspaces
@@ -125,29 +138,16 @@ func (a *App) sessionVisibleTo(actor, sessionID string) bool {
 //
 // 不直读 a.authn.ScopeOf——经 effectiveScope 单一收口（effectivescope_guard_test.go AST 守卫保持绿）。
 func (a *App) sessionAccessibleTo(actor, sessionID string) bool {
-	if a.isHostedTerminal(sessionID) {
-		return false
-	}
-	if isDevEscapeActor(actor) {
-		return true
-	}
 	actor = strings.TrimSpace(actor)
-	machineID, ok := a.sessions.MachineOf(sessionID)
-	if !ok {
-		return false // 会话无所属机器（重启未回填等）→ fail-close
-	}
-	// ① 机器级可见性先拦（owner / 无主 / 命中 active grant；含 WS-B hydrated fail-close）。
-	if !a.sessionVisibleTo(actor, sessionID) {
-		return false
-	}
-	// ② owner / dev / 无主机器 → 机器级已足够，豁免会话级 scope。
-	if a.machineOwnerExempt(actor, machineID) {
-		return true
-	}
-	// ③ grantee：会话级 scope 双校验（fail-close）。
 	sess, ok := a.sessions.Get(sessionID)
 	if !ok {
+		return isDevEscapeActor(actor)
+	}
+	if sess.MachineID == "" && sess.ServerID != "" || !a.sessionVisibleToActor(actor, sess) {
 		return false
+	}
+	if sessionRequiresMachineOwner(sess) || a.machineOwnerExempt(actor, sess.MachineID) {
+		return true
 	}
 	allowed, err := a.sessionWithinEffectiveScope(actor, sess)
 	return err == nil && allowed

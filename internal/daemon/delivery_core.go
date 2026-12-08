@@ -292,6 +292,7 @@ type deliveryItem struct {
 	hash        string
 	repl        bool
 	attachments []wire.DeliverAttachment
+	plan        []string // ACP attachment dispositions planned when the turn opens
 	acceptedAt  time.Time
 	deadline    time.Time
 	hasDeadline bool

@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/mod/semver"
+
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -33,6 +35,9 @@ func preflightPermissionMode(ctx context.Context, spec AgentSpec, vendor string,
 	args, env, ok := tty.permissionArgs(string(mode))
 	if !ok {
 		return fmt.Errorf("permission mode %q has no safe CLI mapping", mode)
+	}
+	if err := preflightPermissionVersion(ctx, spec, tty.permissionModes[string(mode)].minVersion, workspace); err != nil {
+		return err
 	}
 	if len(args) == 0 && len(env) == 0 {
 		return nil
@@ -57,7 +62,7 @@ func preflightPermissionMode(ctx context.Context, spec AgentSpec, vendor string,
 			ocFeatures = f
 		}
 	}
-	key := spec.Bin + "\x00" + wire.VendorOf(vendor) + "\x00" + string(mode) + "\x00" + string(ocFeatures.Standalone)
+	key := spec.Bin + "\x00" + modelsBinaryStamp(spec.Bin) + "\x00" + wire.VendorOf(vendor) + "\x00" + string(mode) + "\x00" + string(ocFeatures.Standalone)
 	if _, ok := permissionPreflightCache.Load(key); ok && !isManagedAgentVendor(vendor) {
 		return nil
 	}
@@ -73,6 +78,9 @@ func preflightPermissionMode(ctx context.Context, spec AgentSpec, vendor string,
 		}
 	} else {
 		probeArgs = append(append([]string{}, args...), "--help")
+		if tty.permissionArgsAfterBase {
+			probeArgs = append(append([]string{}, tty.launchBaseArgs()...), probeArgs...)
+		}
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -115,6 +123,37 @@ func preflightPermissionMode(ctx context.Context, spec AgentSpec, vendor string,
 		}
 	}
 	permissionPreflightCache.Store(key, struct{}{})
+	return nil
+}
+
+func preflightPermissionVersion(ctx context.Context, spec AgentSpec, minimum, workspace string) error {
+	if minimum == "" {
+		return nil
+	}
+	_, version := launchBinVersion(ctx, spec.Bin, nil, workspace, "")
+	if version == "" || semver.Compare(version, "v"+minimum) < 0 {
+		return fmt.Errorf("permission mode requires CLI version %s", minimum)
+	}
+	return nil
+}
+
+func preflightACPPermission(ctx context.Context, spec AgentSpec, profile *acpProfile, mode wire.PermissionMode, workspace string) error {
+	form := profile.permissions[mode]
+	if err := preflightPermissionVersion(ctx, spec, form.minVersion, workspace); err != nil {
+		return err
+	}
+	if len(form.args) == 0 {
+		return nil
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	args := append(form.launchArgs(profile.argv), "--help")
+	cmd := agentExecCmd(probeCtx, spec.Bin, args)
+	cmd.Dir = workspace
+	result := runCappedProcess(probeCtx, cmd, 5*time.Second, nil)
+	if result.startErr != nil || result.timedOut || result.exitCode != 0 {
+		return fmt.Errorf("installed CLI could not preflight permission mode %q", mode)
+	}
 	return nil
 }
 

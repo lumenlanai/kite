@@ -9,6 +9,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext/daemonext"
+	"github.com/lumenlanai/kite/internal/acp"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -148,6 +149,13 @@ func (s *acpSession) configureContext(parent context.Context, model, effort stri
 		}
 		options, callErr := setDSHConfigOption(ctx, s.peer, agentID, s.readinessWireConfigID(choice.id), raw, s.isDSH())
 		if callErr != nil {
+			var response *acp.Error
+			if errors.As(callErr, &response) && response.Code == -32602 {
+				if choice.id == dshOptModel {
+					return errors.New(wire.SwitchReasonModelNotListed)
+				}
+				return errors.New(wire.SwitchReasonEffortNotListed)
+			}
 			return callErr
 		}
 		s.mu.Lock()

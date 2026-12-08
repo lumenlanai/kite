@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -24,6 +25,8 @@ import (
 func acpRoute(row agentRow, transport wire.SessionTransport) bool {
 	return transport == wire.SessionTransportACP && row.acp != nil
 }
+
+var errACPPermissionUnsupported = errors.New("permission_mode_unsupported")
 
 // acpSessionEnvironment 是 ACP 会话进程环境里与密钥交付有关的三项：会话号、本机 socket、daemon 路径。
 // 与终端承载同名同值（proc_term.go），**不含会话凭据**：命令靠进程树身份取值，凭据只用于云鸢工具调用。
@@ -49,6 +52,41 @@ func (p *ProcSupervisor) acpSessionFor(sessionID string) *acpSession {
 	defer p.mu.Unlock()
 	s, _ := p.sessions[sessionID].(*acpSession)
 	return s
+}
+
+func (p *ProcSupervisor) agentFilesRoots(sessionID, workspace string) []string {
+	var vendor, sessionWorkspace string
+	var ids []string
+	if s := p.acpSessionFor(sessionID); s != nil {
+		s.mu.Lock()
+		vendor, sessionWorkspace = s.vendor, s.workspace
+		ids = append(slices.Clone(s.nativeIDs), s.agentID)
+		s.mu.Unlock()
+	} else {
+		st, ok, err := p.dshResumeState(sessionID)
+		if err != nil || !ok {
+			return nil
+		}
+		vendor, sessionWorkspace = wire.VendorOf(st.Agent), st.Workspace
+		ids = append(st.NativeIDs, st.NativeID)
+	}
+	row, _ := rowFor(vendor)
+	if sessionWorkspace != workspace || row.acp == nil || row.acp.filesDir == nil {
+		return nil
+	}
+	home := homeDir()
+	var roots []string
+	for _, id := range ids {
+		root := row.acp.filesDir(home, id)
+		if root == "" || slices.Contains(roots, root) {
+			continue
+		}
+		// The native session directory itself cannot be a link to another session's directory.
+		if info, err := os.Lstat(root); err == nil && info.IsDir() {
+			roots = append(roots, root)
+		}
+	}
+	return roots
 }
 
 // spawnACPSession 起 `dsh --profile acp`，建对象，握手，登记。resume 为真时用 dsh-state 里记下的 nativeId 做 session/resume，
@@ -109,7 +147,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 				return errors.New("transport_unsupported")
 			}
 		}
-		args := append(append([]string(nil), profile.argv...), profile.modeArgs[meta.permissionMode]...)
+		args := profile.permissions[meta.permissionMode].launchArgs(profile.argv)
 		cmd = agentExecCmd(p.ctx, spec.Bin, append(args, spec.ExtraArgs...))
 		if profile.keyEnv != "" {
 			key := meta.ephemeralEnv[profile.keyEnv]
@@ -200,6 +238,9 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		}
 	}()
 	_, permissionEnv, _ := permissionSpecFor(meta.vendor).permissionArgs(string(meta.permissionMode))
+	if profile.startManaged == nil {
+		permissionEnv = profile.permissions[meta.permissionMode].env
+	}
 	cmd.Env = append(cmd.Environ(), permissionEnv...)
 	// G3.2：ACP 进程环境补上会话号、本机 socket 与 daemon 路径（与终端承载同名同值），命令据此
 	// 找到 daemon 并以进程树身份取值。**不加会话凭据**：凭据只用于云鸢工具调用，不进子命令环境。
@@ -329,6 +370,15 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		managed.withRuntimeKey(keyResult)
 		start, wait = managed.Start, managed.Wait
 	}
+	baselineFresh, baselineKept := false, false
+	if meta.kind != wire.SessionKindShell {
+		baselineFresh = p.ensureSessionBaseline(sessionID, meta.workspace)
+	}
+	defer func() {
+		if baselineFresh && !baselineKept {
+			p.removeSessionBaseline(sessionID)
+		}
+	}()
 	startErr := start()
 	clearEnvSecret(cmd)
 	if startErr != nil {
@@ -385,6 +435,27 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		}
 		return err
 	}
+	if managed == nil && (s.permissionUnapplied || s.permissionMetaRejected) {
+		if row.permissionDirection(string(meta.permissionMode)) != permissionRelaxing {
+			_ = s.ForceKill()
+			return errACPPermissionUnsupported
+		}
+		version := s.permissionCLIVersion
+		if version == "" {
+			version = meta.permissionVersion
+		}
+		p.permissionStartFailures.record(meta.vendor, version, string(meta.permissionMode), permissionRefused)
+		meta.permissionMode = "default"
+		meta.permissionSource = wire.RuntimePermissionFallback
+		meta.permissionFallback = &wire.UnappliedDetail{Code: "permission", Reason: "not_supported"}
+		s.mu.Lock()
+		s.identity.PermissionMode = "default"
+		s.saveStateLocked()
+		s.mu.Unlock()
+		resetSecretDelivery(identity)
+		eligible := p.secretEligible != nil && p.secretEligible(meta.vendor, meta.kind, meta.purpose)
+		markSecretDelivery(identity, eligible, row, runtime.GOOS, meta.permissionMode, "")
+	}
 	if managed == nil && meta.actionRole != "" {
 		if err := awaitAgentToolsReady(startCtx, s.processDone, identity); err != nil {
 			_ = s.ForceKill()
@@ -425,7 +496,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		return fmt.Errorf("configure DSH: %w", err)
 	}
 	if managed == nil {
-		requested := meta.model
+		requested, effort := meta.model, meta.effort
 		var models []string
 		s.mu.Lock()
 		if acpModelsHandshake(meta.vendor) && !sessionKeyed && p.onACPModelsObserved != nil {
@@ -433,24 +504,27 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		}
 		if resume {
 			requested = s.selectedModel
+			effort = ""
 		}
 		current := s.modelRawLocked()
 		s.mu.Unlock()
-		if requested != "" {
-			if current != requested {
-				err = s.configureContext(startCtx, requested, "")
-			}
-			switch {
-			case errors.Is(err, errDSHClosed):
+		if requested == current {
+			requested = ""
+		}
+		if err := s.configureContext(startCtx, requested, effort); err != nil {
+			if errors.Is(err, errDSHClosed) {
 				s.Close()
 				return err
-			case err != nil:
-				reason := "not_confirmed"
-				if err.Error() == wire.SwitchReasonModelNotListed {
-					reason = "not_listed"
-				}
-				meta.unapplied = append(meta.unapplied, wire.UnappliedDetail{Code: "model", Reason: reason})
 			}
+			actual, _ := s.configValues()
+			code, reason := "model", "not_confirmed"
+			if requested == "" || actual == requested {
+				code = "effort"
+			}
+			if err.Error() == wire.SwitchReasonModelNotListed || err.Error() == wire.SwitchReasonEffortNotListed {
+				reason = "not_listed"
+			}
+			meta.unapplied = append(meta.unapplied, wire.UnappliedDetail{Code: code, Reason: reason})
 		}
 		if len(models) > 0 {
 			p.onACPModelsObserved(meta.agent, models)
@@ -478,10 +552,14 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	actualModel, actualEffort := s.configValues()
 	if managed == nil {
 		meta.model, meta.effort = actualModel, actualEffort
-		if s.permissionUnapplied {
-			meta.unapplied = append(meta.unapplied, wire.UnappliedDetail{Code: "permission", Reason: "unsupported"})
-		}
 	}
+	if meta.permissionFallback != nil {
+		meta.unapplied = append(meta.unapplied, *meta.permissionFallback)
+	}
+	if resume {
+		meta.permissionSource = ""
+	}
+	meta.mcpIdentity = identity
 	if actualModel != "" {
 		meta.model = actualModel
 	}
@@ -527,6 +605,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	}
 	meta.transport = wire.SessionTransportACP
 	p.registerSessionLocked(sessionID, s, meta)
+	baselineKept = true
 	p.mu.Unlock()
 	s.mu.Lock()
 	s.onConfig = func(_, _ string, _ bool) {
@@ -574,6 +653,12 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		p.mu.Unlock()
 		if removed {
 			p.deltas.forget(sessionID)
+			s.mu.Lock()
+			upgradeStopped := s.upgradeStopped
+			s.mu.Unlock()
+			if !upgradeStopped {
+				p.removeSessionBaseline(sessionID)
+			}
 		}
 		p.noteSessionClosed(removed)
 	}()
@@ -592,7 +677,12 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 
 // dshResumeState 读出 ACP 对象的续接信息（工作区、智能体名）。没有 nativeId 就不是一个能续接的 ACP 会话。
 func (p *ProcSupervisor) dshResumeState(sessionID string) (dshStateDoc, bool, error) {
-	st, err := loadDSHState(p.deliveryDir(sessionID))
+	if p.state == nil || p.state.path == "" {
+		return dshStateDoc{}, false, nil
+	}
+	// A read must not register the session in the delivery ledger's reverse index.
+	dir := filepath.Join(filepath.Dir(p.state.path), "session-deliveries", deliveryDigest(sessionID))
+	st, err := loadDSHState(dir)
 	if err != nil {
 		return dshStateDoc{}, false, fmt.Errorf("%w: %v", errDSHStateCorrupt, err)
 	}

@@ -24,6 +24,11 @@ func (a *App) filterActionToolMentions(c agentCredential, text string) string {
 }
 
 func (a *App) filterActionError(c agentCredential, err error) error {
+	var submission submissionReceiptError
+	if errors.As(err, &submission) {
+		submission.hint = a.filterActionToolMentions(c, submission.hint)
+		return submission
+	}
 	var he hintedError
 	if errors.As(err, &he) {
 		he.hint = a.filterActionToolMentions(c, he.hint)

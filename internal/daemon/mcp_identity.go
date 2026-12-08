@@ -236,6 +236,16 @@ func (ident *mcpIdentity) markSecretIneligible(reason string) {
 	ident.mu.Unlock()
 }
 
+func resetSecretDelivery(ident *mcpIdentity) {
+	if ident == nil {
+		return
+	}
+	ident.mu.Lock()
+	ident.secretEligible = false
+	ident.secretIneligible = ""
+	ident.mu.Unlock()
+}
+
 // markDSHAskEligible is only set by daemon-owned DSH ACP spawn, before Start.
 func (ident *mcpIdentity) markDSHAskEligible() {
 	if ident != nil {

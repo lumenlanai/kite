@@ -69,6 +69,7 @@ import ChatView from './ChatView.vue'
 import type { FormAnswer } from './ChatQuestionCard.vue'
 import { useQuestionLocalStore, WAIT_TAKE_EFFECT_MS } from '../../stores/questionLocal'
 import { createChatPathSource } from './chatPathSource'
+import { agentDisplayOf } from '../../util/agentDisplay'
 import { chatComposerKey } from './chatComposer'
 import { createRemoteImages } from './chatRemoteImages'
 import { createChatVideos } from './chatVideos'
@@ -874,7 +875,11 @@ const workdir = ref<WorkdirChanges>({ state: 'unavailable' })
 const machineId = computed(() => props.session.machineId)
 const root = computed(() => props.session.workspace ?? '')
 // 路径判断与图片预览都向会话所在那台电脑问，只认会话工作目录之下的东西；没有电脑 / 目录时问不了（路径照原文）。
-const where = () => (machineId.value && root.value ? { machineId: machineId.value, root: root.value } : null)
+// 带上会话号与智能体名：电脑据此也认这场对话的智能体自己的文件夹（它生成的文件放在那里），文件小卡写「{agent} 生成的文件」。
+const where = () =>
+  machineId.value && root.value
+    ? { machineId: machineId.value, root: root.value, sessionId: sid.value, agentName: agentDisplayOf(props.session.agent) ?? props.session.agent }
+    : null
 const files = createChatPathSource(where)
 // 文件卡的「电脑离线」只看设备列表里这台电脑的在线状态（不靠请求失败去猜）；设备列表里还没有它时按在线算。
 const sessionMachine = computed(() => fleet.machines.find((m) => m.id === props.session.machineId))

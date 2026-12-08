@@ -42,14 +42,19 @@ func TestSessionStartDeniedEchoesRequestID(t *testing.T) {
 	}{
 		{code: "op_password_required", password: true},
 		{code: "machine_offline"},
-		{code: "shell_not_granted", online: true},
+		{code: "shell_owner_only", online: true},
+		{code: "shell_disabled", online: true},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
 			app := newTestApp()
 			app.opPassword.required = tc.password
 			const machine = "shell-device"
-			if tc.online {
-				seedOwnedMachineScoped(app, "alice", machine, MachineScope{Agents: []string{"claude"}})
+			var dc *wsConn
+			if tc.code == "shell_owner_only" {
+				dc = seedSharedMachine(app, "owner", "alice", machine, MachineScope{}, MachineScope{})
+			} else if tc.online {
+				dc = seedOwnedMachineScoped(app, "alice", machine, MachineScope{Agents: []string{"claude"}})
+				app.registry.SetShellEnabled(machine, new(bool), true)
 			} else {
 				app.authn.Issue(machine, MachineScope{})
 				app.authn.BindOwner(machine, "alice")
@@ -67,6 +72,13 @@ func TestSessionStartDeniedEchoesRequestID(t *testing.T) {
 				}
 			default:
 				t.Fatal("missing correlated startup error")
+			}
+			if dc != nil {
+				for _, frame := range collectDaemonFrames(dc) {
+					if frame.Type == wire.TypeSessionStart {
+						t.Fatal("denied terminal start was forwarded")
+					}
+				}
 			}
 		})
 	}
@@ -296,7 +308,7 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 							continue
 						}
 						starts <- start
-						frame, _ := wire.NewFrame(wire.TypeSessionStarted, wire.SessionStarted{SessionID: start.RequestedSessionID, RequestID: start.RequestID, RunID: start.RunID, MachineID: "m-model", Agent: start.Agent, Vendor: "claude-code", Workspace: start.Workspace, StartedBy: "userA", TUI: true, AwaitReady: true, Model: start.Model, Effort: start.Effort, RuntimeOptions: &wire.RuntimeOptions{Model: start.Model, Effort: start.Effort, Source: wire.RuntimeSourceStartup, At: time.Now().UTC()}})
+						frame, _ := wire.NewFrame(wire.TypeSessionStarted, wire.SessionStarted{SessionID: start.RequestedSessionID, RequestID: start.RequestID, RunID: start.RunID, MachineID: "m-model", Agent: start.Agent, Vendor: "claude-code", Workspace: start.Workspace, StartedBy: "userA", TUI: true, AwaitReady: true, Model: start.Model, Effort: start.Effort, RuntimeOptions: &wire.RuntimeOptions{Model: start.Model, Effort: start.Effort, Source: wire.RuntimeSourceStartup, At: time.Now().UTC(), Permission: "default", PermissionSource: wire.RuntimePermissionFallback}})
 						a.handleDaemonFrame("m-model", frame)
 						ready, _ := wire.NewFrame(wire.TypeSessionReady, wire.SessionReady{SessionID: start.RequestedSessionID, RequestID: start.RequestID, RunID: start.RunID})
 						a.handleDaemonFrame("m-model", ready)
@@ -374,13 +386,16 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 			// original selection through the same daemon-frame route used in production.
 			for _, event := range []wire.RuntimeOptions{
 				{Model: "claude-sonnet-5-5", Effort: "high", Source: "observed", At: time.Now().UTC()},
-				{Model: "claude-opus-5-5", Effort: "medium", Source: "user_switch", At: time.Now().UTC().Add(time.Second)},
+				{Model: "claude-opus-5-5", Effort: "medium", Source: "user_switch", At: time.Now().UTC().Add(time.Second), Permission: "auto", PermissionSource: wire.RuntimePermissionMachine},
 			} {
 				frame, _ := wire.NewFrame(wire.TypeSessionRuntimeOptions, wire.SessionRuntimeOptions{SessionID: sid, Options: event})
 				a.handleDaemonFrame("m-model", frame)
 				session, _ := a.sessions.Get(sid)
 				if session.RuntimeOptions == nil || session.RuntimeOptions.Origin != origin || session.RuntimeOptions.Model != event.Model || session.RuntimeOptions.Effort != event.Effort {
 					t.Fatalf("native frame lost session-owned origin or values: %+v", session.RuntimeOptions)
+				}
+				if session.RuntimeOptions.Permission != "default" || session.RuntimeOptions.PermissionSource != wire.RuntimePermissionFallback {
+					t.Fatalf("native frame rewrote startup permission: %+v", session.RuntimeOptions)
 				}
 			}
 			// Account defaults change after dispatch. Both get_session and the durable
@@ -389,13 +404,16 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 				t.Fatal(err)
 			}
 			get, _ := json.Marshal(map[string]any{"sessionId": sid})
-			view, err := a.sessionToolRead(ctx, "userA", sessiontools.Get, get)
+			cred := agentCredential{ID: "permission-snapshot-reader", Owner: "userA", Scopes: agentScopes, Machines: []string{"m-model"}}
+			view, err := a.agentToolCall(ctx, cred, sessiontools.Get, get)
 			if err != nil {
 				t.Fatal(err)
 			}
 			encoded, _ := json.Marshal(view)
 			var decoded struct {
-				Session struct {
+				PermissionMode   string `json:"permissionMode"`
+				PermissionSource string `json:"permissionSource"`
+				Session          struct {
 					Model          string               `json:"model"`
 					Effort         string               `json:"effort"`
 					RuntimeOptions *wire.RuntimeOptions `json:"runtimeOptions"`
@@ -403,6 +421,9 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 			}
 			if json.Unmarshal(encoded, &decoded) != nil || decoded.Session.Model != "claude-opus-5-5" || decoded.Session.Effort != "medium" || decoded.Session.RuntimeOptions == nil || decoded.Session.RuntimeOptions.Origin != origin {
 				t.Fatalf("get_session consulted new policy: %s", encoded)
+			}
+			if decoded.PermissionMode != "default" || decoded.PermissionSource != wire.RuntimePermissionFallback {
+				t.Fatalf("external get_session lost actual permission: %s", encoded)
 			}
 			events, err := a.sessions.repo.LoadEvents(sid, 0, 100)
 			if err != nil {
@@ -418,6 +439,17 @@ func TestStartToolPersistsExplicitAndTierSnapshotAcrossPolicyChange(t *testing.T
 			}
 			if !durable {
 				t.Fatal("preparing registration lost durable runtime snapshot")
+			}
+			resumed := wire.SessionStarted{SessionID: sid, Agent: "claude", Vendor: "claude-code", MachineID: "m-model",
+				RuntimeOptions: &wire.RuntimeOptions{Source: wire.RuntimeSourceStartup, At: time.Now().UTC(),
+					Permission: "auto", PermissionSource: wire.RuntimePermissionFactory}}
+			if err := a.sessions.Start(resumed); err != nil {
+				t.Fatal(err)
+			}
+			snapshot, _ := a.sessions.Get(sid)
+			if snapshot.RuntimeOptions == nil || snapshot.RuntimeOptions.Permission != "default" ||
+				snapshot.RuntimeOptions.PermissionSource != wire.RuntimePermissionFallback {
+				t.Fatalf("resume rewrote startup permission: %+v", snapshot.RuntimeOptions)
 			}
 		})
 	}

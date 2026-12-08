@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,18 +19,53 @@ func TestAgentToolsDoNotOfferDaemonRestartCommand(t *testing.T) {
 	if agentToolAllowed(read, "kite_run_remote_shell") || !agentToolAllowed(operate, "kite_run_remote_shell") || agentToolAllowed(operate, "kite_request_secret") {
 		t.Fatal("hub scope widened existing operation gates")
 	}
-	for _, row := range []struct{ scope, owner, want string }{
-		{"kite:mcp.operate", "userA", wire.RemoteStatusOK},
-		{"kite:mcp.operate", "userB", "machine_denied"},
-		{"kite:mcp.read", "userA", "scope_denied"},
+	for _, row := range []struct {
+		name, credentialScope, owner, want string
+		scope                              MachineScope
+	}{
+		{"explicit grant", "kite:mcp.operate", "userA", wire.RemoteStatusOK, MachineScope{Agents: []string{"claude", wire.ScopeAgentShell}}},
+		{"empty scope", "kite:mcp.operate", "userA", "agent_shell_not_allowed", MachineScope{}},
+		{"legacy shell", "kite:mcp.operate", "userA", "agent_shell_not_allowed", MachineScope{Agents: []string{"shell"}}},
+		{"foreign machine", "kite:mcp.operate", "userB", "machine_denied", MachineScope{}},
+		{"read-only credential", "kite:mcp.read", "userA", "scope_denied", MachineScope{}},
 	} {
-		t.Run("remote "+row.scope+" "+row.owner, func(t *testing.T) {
+		t.Run("remote "+row.name, func(t *testing.T) {
 			a := newTestApp()
-			dc := seedOwnedMachine(a, row.owner, "hub-target", "")
+			dc := seedOwnedMachineScoped(a, row.owner, "hub-target", row.scope)
 			a.crossAuthz.AddDelegation(Delegation{Owner: "userA", ControllerMachine: "hub", TargetMachine: "hub-target"})
-			credential := agentCredential{ID: "hub", Owner: "userA", Source: "lumenlanmcp", Scopes: []string{row.scope}}
+			credential := agentCredential{ID: "hub", Owner: "userA", Source: "lumenlanmcp", Scopes: []string{row.credentialScope}}
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
+			if row.want == wire.RemoteStatusOK || row.want == "agent_shell_not_allowed" {
+				origin := seedOwnedMachineScoped(a, "userA", "daemon-origin", MachineScope{})
+				a.crossAuthz.AddDelegation(Delegation{Owner: "userA", ControllerMachine: "daemon-origin", TargetMachine: "hub-target"})
+				a.handleRemoteExecRequest("daemon-origin", mustFrame(t, wire.TypeRemoteExecRequest, wire.RemoteExecRequest{
+					ReqID: "scope-test", TargetMachineID: "hub-target", Command: "uname -sr",
+				}))
+				frames := collectDaemonFrames(dc)
+				forwarded := slices.ContainsFunc(frames, func(f wire.Frame) bool { return f.Type == wire.TypeRemoteExecRequest })
+				if row.want == wire.RemoteStatusOK {
+					if !forwarded {
+						t.Fatal("daemon command did not reach target")
+					}
+					a.handleRemoteResponse("hub-target", mustFrame(t, wire.TypeRemoteExecResponse,
+						wire.RemoteExecResponse{ReqID: "scope-test", Status: wire.RemoteStatusOK}))
+				} else {
+					select {
+					case message := <-origin.send:
+						var got wire.RemoteExecResponse
+						if message.json.Type != wire.TypeRemoteExecResponse || message.json.Decode(&got) != nil ||
+							got.Status != wire.RemoteStatusDenied || got.Error != row.want {
+							t.Fatalf("daemon denial: %+v", got)
+						}
+					default:
+						t.Fatal("missing daemon denial")
+					}
+					if forwarded {
+						t.Fatal("denied daemon command was forwarded")
+					}
+				}
+			}
 			forwarded := make(chan wire.RemoteExecRequest, 1)
 			go func() {
 				select {
@@ -44,6 +80,13 @@ func TestAgentToolsDoNotOfferDaemonRestartCommand(t *testing.T) {
 				}
 			}()
 			out, err := a.agentToolCall(ctx, credential, "kite_run_remote_shell", json.RawMessage(`{"machineId":"hub-target","command":"uname -sr"}`))
+			if row.want == "agent_shell_not_allowed" {
+				result, _ := out.(map[string]any)
+				if err != nil || result["status"] != wire.RemoteStatusDenied || result["error"] != row.want || len(forwarded) != 0 || len(dc.send) != 0 {
+					t.Fatalf("hub shell denial: out=%v err=%v forwarded=%d", out, err, len(forwarded))
+				}
+				return
+			}
 			if row.want != wire.RemoteStatusOK {
 				if err == nil || err.Error() != row.want || len(forwarded) != 0 {
 					t.Fatalf("hub denial %s: out=%v err=%v forwarded=%d", row.want, out, err, len(forwarded))

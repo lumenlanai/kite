@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -100,7 +101,7 @@ func normalizeEffortList(in []string) []string {
 }
 
 // modelEffortsOf 取这台机器上这一家「按模型给」的深度表（model → 档位，空数组 = 这个模型不能调深度）。
-// OpenCode 2.x 与 DeepSeek 都按模型给；其它家只有扁平清单。没有表（旧版本、没读到）= 空，调用方退回扁平清单。
+// OpenCode 2.x 与声明了按模型深度的 ACP 承载都能提供这张表。
 func (a *App) modelEffortsOf(ctx context.Context, machineID, agent string) map[string][]string {
 	switch {
 	case wire.VendorOf(agent) == "opencode":
@@ -109,6 +110,10 @@ func (a *App) modelEffortsOf(ctx context.Context, machineID, agent string) map[s
 		}
 	case isDSHVendor(agent):
 		if a.machineDeclaresDSHACP(machineID) {
+			return a.reportedAgentModelEfforts(ctx, machineID, agent)
+		}
+	default:
+		if info, ok := a.reportedAgentInfo(machineID, agent); ok && info.Caps != nil && info.Caps.ACP && info.Caps.PerModelEfforts {
 			return a.reportedAgentModelEfforts(ctx, machineID, agent)
 		}
 	}
@@ -184,6 +189,16 @@ func (a *App) checkSessionEffort(ctx context.Context, machineID, agent, model, e
 			return nil
 		}
 		return hintedError{code: errEffortUnsupported, hint: "这个模型在 DeepSeek 里没有这一档。用 list_action_options 的 effortOptions[].modelEfforts 看该模型实际有哪些档位；没有档位的模型不选深度。"}
+	}
+	if table := a.modelEffortsOf(ctx, machineID, agent); len(table) > 0 {
+		model = strings.TrimSpace(model)
+		if model == "" {
+			return hintedError{code: errEffortRequiresModel, hint: agenttext.T(agenttext.ZH, "relay.start_effort.requires_model", nil)}
+		}
+		if effortAllowed(table[model], effort) {
+			return nil
+		}
+		return hintedError{code: errEffortUnsupported, hint: agenttext.T(agenttext.ZH, "relay.start_effort.not_listed", nil)}
 	}
 	if effortAllowed(a.interactiveEffortOptions(ctx, machineID, agent), effort) {
 		return nil

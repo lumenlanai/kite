@@ -594,7 +594,7 @@ func (s *mcpServer) tools() []mcpTool {
 				"请转达用户放行后**重试完全相同的本次调用**，命令/参数一字不差）；被用户**明确拒绝**则返回明确的拒绝提示（此时**勿重试**）。" +
 				"若要在该机**连发多条**命令（如一串诊断/验证）且尚无机器级授权，可先调 request_attach；" +
 				"已有长期委派/全部设备解锁时它会直接确认已授权，不会重复生成审批。" +
-				"目标机还须自身开放了 shell 能力（ALLOW_SHELL），否则会返回 denied / error。" +
+				agenttext.T(agenttext.ZH, "d1.tool.remote.shell_permission", nil) +
 				agenttext.T(agenttext.ZH, "d1.tool.remote.daemon_guard", nil) +
 				"用 list_machines 先确认目标 machineId 在线。" +
 				"**跨机传文件内容切勿用本工具**：不要把文件内容 base64 / heredoc 内联进 command 去目标机重建文件——" +
@@ -895,7 +895,7 @@ func (s *mcpServer) fullToolsListResult(ctx context.Context) map[string]any {
 		}
 	}
 	if caps.canInstall {
-		for _, tool := range sessiontools.AgentInstallTools() {
+		for _, tool := range append(sessiontools.AgentInstallTools(), sessiontools.AdminRunTools()...) {
 			tools = append(tools, mcpTool{Name: tool.Name, Annotations: tool.Annotations, Description: tool.Description, InputSchema: tool.InputSchema})
 		}
 	}
@@ -1603,6 +1603,12 @@ func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) 
 		}
 		return s.encode(req.ID, s.callActionTool(ctx, method, p.Arguments), nil)
 	}
+	if method := sessiontools.AdminRunToolForMethod(p.Name); method != "" {
+		if !s.localSessionCaps(ctx).canInstall {
+			return s.encode(req.ID, textResult("scope_denied", true), nil)
+		}
+		return s.encode(req.ID, s.callActionTool(ctx, method, p.Arguments), nil)
+	}
 	if method := sessiontools.CustomAgentToolForMethod(p.Name); method != "" {
 		if !s.localSessionCaps(ctx).canEnroll {
 			return s.encode(req.ID, textResult(localSessionOnlyText(), true), nil)
@@ -2050,7 +2056,16 @@ func (s *mcpServer) callRemoteShell(ctx context.Context, args json.RawMessage) t
 		}
 		return appendShellSizeHint(textResult(strings.TrimRight(b.String(), "\n"), resp.ExitCode != 0), len(a.Command))
 	default:
-		res := remoteNonOKResult("跨机 shell", a.Machine, resp.Status, resp.Error)
+		detail := resp.Error
+		switch resp.Error {
+		case "shell_owner_only":
+			detail += "：" + agenttext.T(agenttext.ZH, "relay.shell.owner_only", nil)
+		case "shell_disabled":
+			detail += "：" + agenttext.T(agenttext.ZH, "relay.shell.disabled", nil)
+		case "agent_shell_not_allowed":
+			detail += "：" + agenttext.T(agenttext.ZH, "relay.shell.agent_not_allowed", nil)
+		}
+		res := remoteNonOKResult("跨机 shell", a.Machine, resp.Status, detail)
 		if len(res.Content) > 0 {
 			if resp.EffectiveTimeoutMs > 0 {
 				res.Content[0].Text += fmt.Sprintf("\n本次执行时限 %g 秒；退出码 %d（-1 表示未取得正常退出码）。", float64(resp.EffectiveTimeoutMs)/1000, resp.ExitCode)

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -563,61 +564,107 @@ func rebuildDiffHeader(diff, wsRel, state string) string {
 
 // ── file.stat：对话里的路径在不在 ──
 
-// StatPaths 批量判断路径是不是落在 root 之内且存在。只认 root 下的东西（与文件页同一道根目录校验）：
-// 根目录外的、越界的、读不到的一律「不在」，不区分原因，也不回任何内容。
-func statPathsInRoot(root string, policy *wire.WorkspacePolicy, paths []string) ([]wire.FileStatEntry, error) {
+// statPathsInRoot 批量判断路径是否存在。工作目录优先，outside 时才查询已获准的智能体产物目录。
+func statPathsInRoot(root string, policy *wire.WorkspacePolicy, paths []string, agentRoots ...string) ([]wire.FileStatEntry, error) {
 	realRoot, err := canonicalWorkspaceForCommand(root, policy)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]wire.FileStatEntry, len(paths))
 	for i, raw := range paths {
-		out[i] = wire.FileStatEntry{Path: raw}
-		rel, ok := statRelPath(root, realRoot, raw)
-		if !ok {
-			out[i].Reason = wire.FileStatReasonOutside
-			continue
-		}
-		resolved, err := resolveInWorkspaceWithPolicy(root, rel, policy)
-		if err != nil {
-			// 解析失败多半是越出工作目录；路径上某一层没有权限进去时如实回 denied（对用户都是「打不开」）。
-			out[i].Reason = wire.FileStatReasonOutside
-			if filepath.IsLocal(rel) {
-				if _, lerr := os.Lstat(filepath.Join(realRoot, rel)); errors.Is(lerr, fs.ErrPermission) {
-					out[i].Reason = wire.FileStatReasonDenied
+		out[i] = statWorkspacePath(root, realRoot, raw, policy)
+		if out[i].Reason == wire.FileStatReasonOutside {
+			for _, agentRoot := range agentRoots {
+				if entry := statAgentPath(agentRoot, raw); entry.Reason != wire.FileStatReasonOutside {
+					out[i] = entry
+					break
 				}
 			}
-			continue
-		}
-		info, err := os.Stat(resolved)
-		if err != nil {
-			// 其它错误不填原因：网页与 MCP 当「没问到」，不猜成已删除。
-			switch {
-			case errors.Is(err, fs.ErrNotExist):
-				out[i].Reason = wire.FileStatReasonMissing
-			case errors.Is(err, fs.ErrPermission):
-				out[i].Reason = wire.FileStatReasonDenied
-			}
-			continue
-		}
-		switch {
-		case info.IsDir():
-			out[i].Exists, out[i].Kind = true, wire.FileStatKindDir
-		case info.Mode().IsRegular():
-			out[i].Exists, out[i].Kind = true, wire.FileStatKindFile
-			out[i].Size = info.Size()
-		default:
-			out[i].Reason = wire.FileStatReasonNotFile
-		}
-		if out[i].Exists {
-			out[i].RelPath = filepath.ToSlash(rel)
 		}
 	}
 	return out, nil
 }
 
-// statRelPath 把对话里的路径原文换成相对 root 的路径；换不出来（不在 root 之下、含控制字符、过长）回 false。
-func statRelPath(root, realRoot, raw string) (string, bool) {
+func statWorkspacePath(root, realRoot, raw string, policy *wire.WorkspacePolicy) wire.FileStatEntry {
+	outside := wire.FileStatEntry{Path: raw, Reason: wire.FileStatReasonOutside}
+	rel, ok := statRelPath(root, realRoot, raw)
+	if !ok {
+		return outside
+	}
+	resolved, err := resolveInWorkspaceWithPolicy(root, rel, policy)
+	if err != nil {
+		if filepath.IsLocal(rel) {
+			if _, lerr := os.Lstat(filepath.Join(realRoot, rel)); errors.Is(lerr, fs.ErrPermission) {
+				outside.Reason = wire.FileStatReasonDenied
+			}
+		}
+		return outside
+	}
+	return statResolvedPath(raw, rel, resolved)
+}
+
+func statAgentPath(root, raw string) wire.FileStatEntry {
+	outside := wire.FileStatEntry{Path: raw, Reason: wire.FileStatReasonOutside}
+	path, ok := statInputPath(raw)
+	if !ok || !filepath.IsAbs(path) {
+		return outside
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return outside
+	}
+	for _, base := range []string{root, realRoot} {
+		rel, err := filepath.Rel(base, path)
+		if err != nil || !filepath.IsLocal(rel) {
+			continue
+		}
+		resolved, err := resolveInWorkspaceWithPolicy(root, rel, nil)
+		if err != nil {
+			return outside
+		}
+		realRel, err := filepath.Rel(realRoot, resolved)
+		if err != nil || hasHiddenStatPath(rel) || hasHiddenStatPath(realRel) {
+			return outside
+		}
+		entry := statResolvedPath(raw, rel, resolved)
+		if entry.Exists {
+			entry.Root = root
+		}
+		return entry
+	}
+	return outside
+}
+
+func hasHiddenStatPath(rel string) bool {
+	return slices.ContainsFunc(strings.Split(filepath.ToSlash(rel), "/"), func(part string) bool {
+		return part != "." && strings.HasPrefix(part, ".")
+	})
+}
+
+func statResolvedPath(raw, rel, resolved string) wire.FileStatEntry {
+	entry := wire.FileStatEntry{Path: raw}
+	info, err := os.Stat(resolved)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		entry.Reason = wire.FileStatReasonMissing
+	case errors.Is(err, fs.ErrPermission):
+		entry.Reason = wire.FileStatReasonDenied
+	case err != nil:
+		// 网页与 MCP 把其它错误当「没问到」。
+	case info.IsDir():
+		entry.Exists, entry.Kind = true, wire.FileStatKindDir
+	case info.Mode().IsRegular():
+		entry.Exists, entry.Kind, entry.Size = true, wire.FileStatKindFile, info.Size()
+	default:
+		entry.Reason = wire.FileStatReasonNotFile
+	}
+	if entry.Exists {
+		entry.RelPath = filepath.ToSlash(rel)
+	}
+	return entry
+}
+
+func statInputPath(raw string) (string, bool) {
 	if raw == "" || len(raw) > wire.MaxFileStatPathLen || strings.ContainsAny(raw, "\x00\r\n") {
 		return "", false
 	}
@@ -628,6 +675,15 @@ func statRelPath(root, realRoot, raw string) (string, bool) {
 			return "", false
 		}
 		p = filepath.Join(home, p[1:])
+	}
+	return p, true
+}
+
+// statRelPath 把对话里的路径原文换成相对 root 的路径；换不出来回 false。
+func statRelPath(root, realRoot, raw string) (string, bool) {
+	p, ok := statInputPath(raw)
+	if !ok {
+		return "", false
 	}
 	if !filepath.IsAbs(p) {
 		return filepath.Clean(p), true // 相对会话工作目录；穿越由 resolveInWorkspace 拒
@@ -648,13 +704,13 @@ func statRelPath(root, realRoot, raw string) (string, bool) {
 }
 
 // handleFileStat 是 file.stat 的 daemon 侧入口。
-func handleFileStat(req wire.FileStatRequest) wire.FileStatResponse {
+func handleFileStat(req wire.FileStatRequest, agentRoots ...string) wire.FileStatResponse {
 	resp := wire.FileStatResponse{ReqID: req.ReqID, Status: wire.FileStatusError}
 	if len(req.Paths) == 0 || len(req.Paths) > wire.MaxFileStatPaths {
 		resp.Error = "invalid_paths"
 		return resp
 	}
-	entries, err := statPathsInRoot(req.Root, req.WorkspacePolicy, req.Paths)
+	entries, err := statPathsInRoot(req.Root, req.WorkspacePolicy, req.Paths, agentRoots...)
 	if err != nil {
 		resp.Error = workspaceJailRejectMessage
 		return resp

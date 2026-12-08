@@ -1038,6 +1038,9 @@ func leadRawForDiagnosis(raw string) string {
 }
 
 func headlessAuditErrorCode(err error) string {
+	if denial, ok := err.(remoteShellDenial); ok {
+		return denial.Error()
+	}
 	switch {
 	case err == nil:
 		return ""
@@ -1069,7 +1072,7 @@ func (a *App) invokeHeadlessLeadOnce(
 	call headlessLeadCall,
 	prompt string,
 ) (string, []string, error) {
-	if code := a.checkAgentLaunch(call.Owner, call.MachineID, call.Agent, true); code != "" {
+	if code := a.checkAgentLaunch(call.Owner, call.MachineID, call.Agent, true, true); code != "" {
 		return "", nil, errors.New(code)
 	}
 	// 🔴 领队调用**也要过准入**：机器归属、该机的 agent scope、工作区 jail 一样都不能少。
@@ -1082,6 +1085,9 @@ func (a *App) invokeHeadlessLeadOnce(
 		call.Owner, call.MachineID, call.Agent, call.Workspace, "", true, false,
 	)
 	if scopeErr != nil {
+		if _, ok := scopeErr.(remoteShellDenial); ok {
+			return "", nil, scopeErr
+		}
 		return "", nil, errHeadlessLeadUnavailable
 	}
 	if !allowed {

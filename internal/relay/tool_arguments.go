@@ -15,6 +15,21 @@ func checkToolArguments(tools []sessiontools.Tool, name, sessionID string, raw j
 	return sessiontools.CheckToolArguments(tools, name, sessionID, raw, transport...)
 }
 func toolArgumentDetail(err error) json.RawMessage {
+	var part resumePartError
+	if errors.As(err, &part) {
+		raw, _ := json.Marshal(map[string]any{"error": part.Error(), "part": part.Part, "retryAfterSec": 5})
+		return raw
+	}
+	var coverage *laneCoverageError
+	if errors.As(err, &coverage) {
+		raw, _ := json.Marshal(coverage)
+		return raw
+	}
+	var laneInput laneInputError
+	if errors.As(err, &laneInput) {
+		raw, _ := json.Marshal(laneInput.argumentError())
+		return raw
+	}
 	var merge intakeMergeTargetError
 	if errors.As(err, &merge) {
 		raw, _ := json.Marshal(map[string]any{"error": merge.code, "validFormats": intakeMergeValidFormats, "openTodos": merge.OpenTodos})

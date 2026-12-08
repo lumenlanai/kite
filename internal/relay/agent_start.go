@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/digest"
 	"github.com/lumenlanai/kite/kit/ids"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
@@ -321,7 +322,10 @@ func (a *App) agentStart(ctx context.Context, c agentCredential, raw json.RawMes
 	if callerErr != nil {
 		return nil, callerErr // 读不到行动：拒绝（fail closed），不发预览、不走旧 token 流程
 	}
-	if code := a.checkAgentLaunch(c.Owner, p.MachineID, p.Agent, inAction && !p.Standalone); code != "" {
+	if code := a.checkAgentLaunch(c.Owner, p.MachineID, p.Agent, inAction && !p.Standalone, true); code != "" {
+		if hint := shellDenialMessage(code, agenttext.ZH); hint != "" {
+			return nil, hintedError{code: code, hint: hint}
+		}
 		return nil, errors.New(code)
 	}
 	if inAction {

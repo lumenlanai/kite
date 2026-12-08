@@ -21,7 +21,7 @@ import (
 func historyUpload(t *testing.T, a *App, token, sid, archive, text string) *httptest.ResponseRecorder {
 	t.Helper()
 	p := convproj.New(convproj.Options{SessionID: sid, Vendor: convproj.VendorDSH})
-	p.DSHUser("user", text, 1000, "", "kite")
+	p.DSHUser("user", text, 1000, "", "kite", nil, nil)
 	rec := p.Record(convproj.RecordOptions{MachineID: "m-record", Vendor: convproj.VendorDSH, Complete: true, EndedAt: 2000})
 	raw, err := json.Marshal(rec)
 	if err != nil {

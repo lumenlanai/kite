@@ -155,12 +155,11 @@ const (
 	AgentDetectionNotProbed AgentDetection = "not_probed"
 )
 
-// agentsOnly 从 scope.Agents 里剔除 shell 哨兵——shell 走独立的「授予 shell 终端」开关，
-// 不是「可驱动智能体」chip；弹窗勾选态(A)只含真 agent 名。
+// agentsOnly 从 scope.Agents 里剔除终端设置项和空集哨兵，只留下可驱动的智能体。
 func agentsOnly(agents []string) []string {
 	out := make([]string, 0, len(agents))
 	for _, a := range agents {
-		if a == wire.SessionKindShell {
+		if strings.EqualFold(a, wire.SessionKindShell) || strings.EqualFold(a, wire.ScopeAgentShell) || a == scopeNoneSentinel {
 			continue
 		}
 		out = append(out, a)
@@ -331,17 +330,16 @@ type Machine struct {
 	// 内存态、不下发 web（unexported 不被 MarshalJSON 序列化）；Connect 重连清零，故每段离线只发一次。
 	offlineNotified bool
 	Pending         int `json:"pending"` // 该机待审批数（牵丝金角标 ⚑）
-	// ShellAllowed —— 该机 scope 是否放行 shell 终端（[#4B]）：buildFleetSnapshot 据 scope.AllowsAgent("shell")
-	// 派生，供 web 回显「授予 shell」开关现态（避免存 scope 时误撤）。注：真能开还需目标机 daemon
-	// KITE_DAEMON_ALLOW_SHELL=1（RCE 红线 env opt-in，relay 不能代开）。仅快照态、不持久化。
+	// ShellAllowed is the owner-visible, explicit grant for agents to use this computer's terminal.
 	ShellAllowed bool `json:"shellAllowed,omitempty"`
-	// ShellEnabled —— 该机 daemon **物理 shell 闸**现态（hello.AllowShell=
-	// KITE_DAEMON_ALLOW_SHELL）。与 ShellAllowed（scope 权限门）互相独立：权限给了但物理闸没开，起 shell
-	// 仍会被 daemon 诚实拒绝（shell_disabled）——此前 web 无从预先置灰、只能撞墙。三态指针：nil=旧 daemon
-	// 未上报（web 不置灰）；&false=明确未开启（web 预先置灰 + 开启指引）；&true=已开启。实时态、不持久化
-	// （随重连刷新，同 DaemonVersion；改 env 需重启 daemon → 重连自然更新）。指针值只整体替换、绝不原地改
-	// （同 Metrics，防 cloneMachine 浅拷后并发序列化 data race）。
+	// ShellEnabled is the last reported local terminal state, with nil meaning unknown.
 	ShellEnabled *bool `json:"shellEnabled,omitempty"`
+	// ShellOffReason is local_off or update_required when ShellEnabled is false.
+	ShellOffReason string                     `json:"shellOffReason,omitempty"`
+	AdminRun       *wire.AdminRunAvailability `json:"adminRun,omitempty"`
+	AdminRunActive *AdminRunActiveView        `json:"adminRunActive,omitempty"`
+	adminRunBootID string
+	adminRunCap    bool
 	// CredFileFallback —— 该机 daemon 凭证存储已降级为 0600 文件（headless 无
 	// Secret Service，keyring 失败自动回退）。web 机器详情标注 + 修复指引。实时态、不持久化（随
 	// hello 刷新）；false/缺 = keyring 正常 / 旧 daemon 未报。
@@ -726,7 +724,7 @@ func (r *Registry) SetLastDisconnect(id string, info *wire.DisconnectInfo) {
 // SetShellEnabled 记某机 daemon 物理 shell 闸现态（hello.AllowShell）。仿
 // SetLastDisconnect 单列方法、不改 Connect 签名。实时态、**不落库**（随重连刷新）。v 为 nil（旧 daemon
 // 不报）→ 不覆盖（三态语义：未知就保持未知/上次值，web 不置灰）。机器不存在则忽略。
-func (r *Registry) SetShellEnabled(id string, v *bool) {
+func (r *Registry) SetShellEnabled(id string, v *bool, defaultOn bool) {
 	if v == nil {
 		return
 	}
@@ -734,6 +732,21 @@ func (r *Registry) SetShellEnabled(id string, v *bool) {
 	defer r.mu.Unlock()
 	if m, ok := r.machines[id]; ok {
 		m.ShellEnabled = v
+		m.ShellOffReason = ""
+		if !*v {
+			m.ShellOffReason = "update_required"
+			if defaultOn {
+				m.ShellOffReason = "local_off"
+			}
+		}
+	}
+}
+
+func (r *Registry) SetAdminRun(id, bootID string, available *wire.AdminRunAvailability, cap bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if m := r.machines[id]; m != nil {
+		m.AdminRun, m.adminRunBootID, m.adminRunCap = available, bootID, cap
 	}
 }
 

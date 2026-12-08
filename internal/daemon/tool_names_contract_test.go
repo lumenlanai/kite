@@ -26,7 +26,7 @@ func TestMCPToolNamesContract(t *testing.T) {
 	for _, tool := range localLoopTools() {
 		tools = append(tools, mcpTool{Name: tool.Name, Annotations: tool.Annotations, Description: tool.Description, InputSchema: tool.InputSchema})
 	}
-	for _, tool := range append(append(append(append(sessiontools.RestartTools(), sessiontools.MachineUpdateTools()...), sessiontools.ReleaseTools()...), sessiontools.AgentInstallTools()...), sessiontools.MachineEnrollTools()...) {
+	for _, tool := range append(append(append(append(append(sessiontools.RestartTools(), sessiontools.MachineUpdateTools()...), sessiontools.ReleaseTools()...), sessiontools.AgentInstallTools()...), sessiontools.MachineEnrollTools()...), sessiontools.AdminRunTools()...) {
 		tools = append(tools, mcpTool{Name: tool.Name, Annotations: tool.Annotations, Description: tool.Description, InputSchema: tool.InputSchema})
 	}
 	for _, role := range []wire.ActionRole{wire.ActionRoleOrchestrator, wire.ActionRoleWorker} {
@@ -65,6 +65,7 @@ func TestEveryListedToolIsDispatched(t *testing.T) {
 	}
 	withdrew := false
 	installSeen := map[string]bool{}
+	adminSeen := map[string]bool{}
 	for _, tool := range listed.Result.Tools {
 		t.Run(tool.Name, func(t *testing.T) {
 			schema := tool.InputSchema // Already canonicalized by the real tools/list serialization.
@@ -81,6 +82,12 @@ func TestEveryListedToolIsDispatched(t *testing.T) {
 					t.Fatalf("install method not delegated: method=%s reply=%s", delegate.gotActionMethod, reply)
 				}
 			}
+			if method := sessiontools.AdminRunToolForMethod(tool.Name); method != "" {
+				adminSeen[method] = true
+				if delegate.gotActionMethod != method {
+					t.Fatalf("administrator method not delegated: method=%s reply=%s", delegate.gotActionMethod, reply)
+				}
+			}
 			if tool.Name == sessiontools.Canonical(sessiontools.Withdraw) {
 				withdrew = true
 				if delegate.gotActionMethod != sessiontools.Withdraw {
@@ -91,6 +98,11 @@ func TestEveryListedToolIsDispatched(t *testing.T) {
 	}
 	if !withdrew {
 		t.Fatal("withdraw missing from discovery")
+	}
+	for _, name := range []string{sessiontools.RequestAdminRun, sessiontools.GetAdminRun, sessiontools.CancelAdminRun} {
+		if !adminSeen[name] {
+			t.Fatalf("administrator tool missing from discovery: %s", name)
+		}
 	}
 	for _, name := range []string{sessiontools.ListAgentInstalls, sessiontools.InstallAgent, sessiontools.GetMachineSettings} {
 		if !installSeen[name] {

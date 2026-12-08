@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -189,7 +190,7 @@ type machineApplyResult struct {
 
 // scopeSettings 把「该机现在的接入范围 + 显示名」规整成工具看到的设置（与 currentMachineSettings 同口径）。
 func scopeSettings(scope MachineScope, displayName string) machineSettings {
-	return buildMachineSettings(displayName, resolveAllowedAgents(scope.Agents), scope.AllowsAgent(wire.SessionKindShell),
+	return buildMachineSettings(displayName, resolveAllowedAgents(scope.Agents), scope.AgentShellAllowed(),
 		scope.Workspaces, scope.DefaultAgent, scope.DefaultWorkspace, scope.AgentOrder, scope.AgentPermissions)
 }
 
@@ -223,6 +224,16 @@ func (a *App) planMachineSettings(id string, req machineSettingsReq, scope Machi
 	if req.Agents != nil {
 		p.after.Agents = normalizeList(*req.Agents)
 	}
+	if slices.ContainsFunc(p.after.Agents, func(name string) bool { return strings.EqualFold(name, wire.SessionKindShell) }) {
+		p.after.Agents = slices.DeleteFunc(slices.Clone(p.after.Agents), func(name string) bool {
+			return strings.EqualFold(name, wire.SessionKindShell)
+		})
+		if len(p.after.Agents) == 0 {
+			// A legacy shell-only list grants no regular agents. An empty list would grant all.
+			p.after.Agents = []string{scopeNoneSentinel}
+		}
+		p.scopeChange = true
+	}
 	if req.Workspaces != nil {
 		p.after.Workspaces = normalizeList(*req.Workspaces)
 	}
@@ -252,7 +263,7 @@ func (a *App) planMachineSettings(id string, req machineSettingsReq, scope Machi
 		}
 		p.after.AgentPermissions = permissions
 	}
-	p.scopeChange = req.Agents != nil || req.Workspaces != nil || req.DefaultAgent != nil || req.DefaultWorkspace != nil || req.AgentOrder != nil || req.AgentPermissions != nil
+	p.scopeChange = p.scopeChange || req.Agents != nil || req.Workspaces != nil || req.DefaultAgent != nil || req.DefaultWorkspace != nil || req.AgentOrder != nil || req.AgentPermissions != nil
 	// 带预览快照的写入（智能体工具）：以权威的原始接入范围复核「可驱动的智能体不扩大」，
 	// 不靠两份已经压平的快照——空列表 = 不限，只开终端 = 没有智能体，压平后分不开。
 	if p.scopeChange && expect != nil && foundScope && agentsWiden(scope, p.after) {
@@ -367,12 +378,15 @@ func machineSettingsEqual(x, y machineSettings) bool {
 		reflect.DeepEqual(x.AgentOrder, y.AgentOrder) && reflect.DeepEqual(x.AgentPermissions, y.AgentPermissions)
 }
 
-// agentsWiden 报告新的接入范围是否让更多智能体 / 终端可用。允许集为空 = 不限（含终端）。
+// agentsWiden 检查是否扩大可驱动的智能体范围，或新增智能体终端授权。
 func agentsWiden(before, after MachineScope) bool {
+	if after.AgentShellAllowed() && !before.AgentShellAllowed() {
+		return true
+	}
 	if len(after.Agents) == 0 {
 		return len(before.Agents) != 0
 	}
-	for _, name := range after.Agents {
+	for _, name := range agentsOnly(after.Agents) {
 		if !before.AllowsAgent(name) {
 			return true
 		}

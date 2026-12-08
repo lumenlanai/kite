@@ -193,7 +193,7 @@ func TestSubmissionQuotaAfterReview(t *testing.T) {
 				if err != nil {
 					t.Fatalf("submit %d: %v", i, err)
 				}
-				ids = append(ids, out.(map[string]any)["submissionId"].(string))
+				ids = append(ids, out.(submitReceipt).SubmissionID)
 			}
 			if _, err := submit(actionTodosMax); !errors.Is(err, errDossierFull) {
 				t.Fatalf("500 pending reviews: got %v, want dossier_full", err)

@@ -20,13 +20,22 @@ const actionDigestWakeBytes = 2 << 10
 const actionDigestFullBytes = 6 << 10
 
 type actionDigestState struct {
-	Submissions []ActionWorkRecord `json:"submissions"`
-	Brief       string             `json:"brief"`
-	Goal        string             `json:"goal"`
-	Binding     actionBindingView  `json:"binding"`
-	Criteria    []ActionCriterion  `json:"criteria"`
-	Lanes       []resumeLaneView   `json:"lanes"`
-	Intakes     []ActionWorkRecord `json:"intakes"`
+	PendingSubmissions []pendingSubmission `json:"-"`
+	Submissions        []ActionWorkRecord  `json:"submissions"`
+	Brief              string              `json:"brief"`
+	Goal               string              `json:"goal"`
+	Binding            actionBindingView   `json:"binding"`
+	Criteria           []ActionCriterion   `json:"criteria"`
+	Lanes              []resumeLaneView    `json:"lanes"`
+	Intakes            []ActionWorkRecord  `json:"intakes"`
+}
+type pendingSubmission struct {
+	SubmissionID string    `json:"submissionId"`
+	Version      int       `json:"version"`
+	LaneKey      string    `json:"laneKey"`
+	Kind         string    `json:"kind"`
+	State        string    `json:"state"`
+	SubmittedAt  time.Time `json:"submittedAt"`
 }
 type memberReview struct {
 	SubmissionID string `json:"submissionId"`
@@ -35,13 +44,14 @@ type memberReview struct {
 }
 
 type actionDigest struct {
-	LatestReview   *memberReview `json:"latestReview,omitempty"`
-	Changes        []string      `json:"changes,omitempty"`
-	Text           string        `json:"text"`
-	Cursor         string        `json:"cursor"`
-	Unchanged      bool          `json:"unchanged,omitempty"`
-	Truncated      bool          `json:"truncated,omitempty"`
-	CriteriaStatus string        `json:"criteriaStatus"`
+	PendingSubmissions *[]pendingSubmission `json:"pendingSubmissions,omitempty"`
+	LatestReview       *memberReview        `json:"latestReview,omitempty"`
+	Changes            []string             `json:"changes,omitempty"`
+	Text               string               `json:"text"`
+	Cursor             string               `json:"cursor"`
+	Unchanged          bool                 `json:"unchanged,omitempty"`
+	Truncated          bool                 `json:"truncated,omitempty"`
+	CriteriaStatus     string               `json:"criteriaStatus"`
 }
 
 func (a *App) projectActionDigest(ctx context.Context, t AgentTask, lane string) (actionDigestState, error) {
@@ -289,6 +299,7 @@ func (a *App) actionDigestFor(ctx context.Context, c agentCredential, t AgentTas
 		return actionDigest{}, err
 	}
 	d := renderActionDigest(t, p, cursor, maxBytes)
+	d.PendingSubmissions = &p.PendingSubmissions
 	if lane != "" {
 		current, found, err := a.dossier.GetLane(ctx, t.Owner, t.ID, lane)
 		if err != nil {

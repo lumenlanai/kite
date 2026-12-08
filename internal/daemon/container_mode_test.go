@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -14,6 +16,44 @@ import (
 func TestContainerModeRefusesShell(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("SHELL", "/bin/sh")
+	conf := filepath.Join(t.TempDir(), "daemon.env")
+	if err := os.WriteFile(conf, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KITE_DAEMON_CONF_FILE", conf)
+	workdir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KITE_DAEMON_BUILD_CACHE_DIR", filepath.Join(workdir, ".test-build-cache"))
+	t.Setenv("KITE_DAEMON_RELAY_URL", "ws://127.0.0.1")
+	t.Setenv("KITE_DAEMON_CONTAINER", "0")
+	t.Setenv("KITE_DAEMON_ALLOW_SHELL", "")
+	if err := os.Unsetenv("KITE_DAEMON_ALLOW_SHELL"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadConfig(false)
+	if err != nil || !cfg.AllowShell {
+		t.Fatalf("ordinary terminal should default to available: config=%v err=%v", cfg, err)
+	}
+	t.Setenv("KITE_DAEMON_ALLOW_SHELL", "0")
+	cfg, err = loadConfig(false)
+	if err != nil || cfg.AllowShell {
+		t.Fatalf("local hard-off should disable the terminal: config=%v err=%v", cfg, err)
+	}
+	cfg.BuildCacheDir = t.TempDir()
+	var frame wire.Frame
+	sup := NewProcSupervisor(t.Context(), cfg, func(f wire.Frame) { frame = f }, nil, zap.NewNop())
+	defer sup.CloseAll()
+	var denied wire.SessionError
+	if id, err := sup.startShell(wire.SessionStart{RequestID: "local-off"}); err == nil || id != "" ||
+		frame.Type != wire.TypeSessionError || frame.Decode(&denied) != nil || denied.Code != "shell_disabled" {
+		t.Fatalf("local terminal start: id=%q err=%v rejection=%+v", id, err, denied)
+	}
+	link := &RelayLink{cfg: cfg, log: zap.NewNop(), ctx: t.Context()}
+	if response := link.runRemoteExec(wire.RemoteExecRequest{ReqID: "local-off", Command: "must not execute"}); response.Error != "shell_disabled" {
+		t.Fatalf("local hard-off accepted remote command: %+v", response)
+	}
 	t.Cleanup(func() { containerImageAgents.Store(false) })
 	for _, agent := range []string{"deepseek-harness", "opencode"} {
 		t.Run(agent, func(t *testing.T) {

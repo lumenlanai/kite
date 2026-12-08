@@ -218,6 +218,16 @@ func briefWaitEvents(events []any) []map[string]any {
 			}
 		}
 		if detail, ok := ev["detail"].(map[string]any); ok {
+			if ev["kind"] == "submission.requested" {
+				for _, key := range []string{"submissionId", "submissionVersion", "laneKey"} {
+					if v, ok := detail[key]; ok && v != nil && v != "" {
+						item[key] = v
+					}
+				}
+				if v, ok := detail["kind"].(string); ok && v != "" {
+					item["submissionKind"] = v
+				}
+			}
 			for _, key := range []string{"goal", "title"} {
 				if v, ok := detail[key].(string); ok && v != "" {
 					item[key] = v
