@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/base64"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -27,22 +28,40 @@ func dshImageMime(a wire.DeliverAttachment) string {
 	return ""
 }
 
-// promptBlocksWith 组装 session/prompt 的内容块。images 为真且读得到文件时，图片附件走 image 块；
-// 读不到（或不是 DSH 接受的图片类型）的退回文件链接，行为与不支持图片时一致。
-func promptBlocksWith(text string, atts []wire.DeliverAttachment, images bool, read func(string) ([]byte, error)) []map[string]any {
-	blocks := []map[string]any{}
+func acpAttachmentPlan(atts []wire.DeliverAttachment, images bool, stat func(string) (os.FileInfo, error)) []string {
+	if len(atts) == 0 {
+		return nil
+	}
+	plan := make([]string, len(atts))
+	for i, a := range atts {
+		plan[i] = "as_file"
+		if images && dshImageMime(a) != "" {
+			if info, err := stat(a.Path); err == nil && info.Mode().IsRegular() && info.Size() > 0 && info.Size() <= wire.MaxAttachmentBytes {
+				plan[i] = "image"
+			}
+		}
+	}
+	return plan
+}
+
+// promptBlocksWith returns the contents of session/prompt and the actual disposition of each attachment.
+func promptBlocksWith(text string, atts []wire.DeliverAttachment, plan []string, read func(string) ([]byte, error)) (blocks []map[string]any, sent []string) {
+	blocks = []map[string]any{}
+	if len(atts) > 0 {
+		sent = make([]string, len(atts))
+	}
 	if strings.TrimSpace(text) != "" {
 		blocks = append(blocks, map[string]any{"type": "text", "text": text})
 	}
-	for _, a := range atts {
-		if images && read != nil {
-			if mime := dshImageMime(a); mime != "" {
-				if raw, err := read(a.Path); err == nil && len(raw) > 0 && int64(len(raw)) <= wire.MaxAttachmentBytes {
-					blocks = append(blocks, map[string]any{"type": "image", "mimeType": mime, "data": base64.StdEncoding.EncodeToString(raw)})
-					continue
-				}
+	for i, a := range atts {
+		if i < len(plan) && plan[i] == "image" && read != nil {
+			if raw, err := read(a.Path); err == nil && len(raw) > 0 && int64(len(raw)) <= wire.MaxAttachmentBytes {
+				blocks = append(blocks, map[string]any{"type": "image", "mimeType": dshImageMime(a), "data": base64.StdEncoding.EncodeToString(raw)})
+				sent[i] = "image"
+				continue
 			}
 		}
+		sent[i] = "as_file"
 		b := map[string]any{"type": "resource_link", "uri": "file://" + a.Path, "name": a.Name}
 		if b["name"] == "" {
 			b["name"] = a.Path
@@ -52,7 +71,22 @@ func promptBlocksWith(text string, atts []wire.DeliverAttachment, images bool, r
 		}
 		blocks = append(blocks, b)
 	}
-	return blocks
+	return blocks, sent
+}
+
+func acpConvAttachments(sessionID string, atts []wire.DeliverAttachment, as []string) []wire.ConvAttachment {
+	if len(atts) == 0 {
+		return nil
+	}
+	out := make([]wire.ConvAttachment, 0, len(atts))
+	for i, a := range atts {
+		c := wire.ConvAttachment{Kind: "file", DeliveredAs: "as_file", Name: secretText(sessionID, a.Name), Path: secretText(sessionID, a.Path), Mime: a.Mime, Size: a.Size}
+		if i < len(as) && as[i] == "image" {
+			c.Kind, c.DeliveredAs = "image", "image"
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 // imageReadyLocked reports whether the current model can receive an image block.

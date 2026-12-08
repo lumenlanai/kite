@@ -2353,6 +2353,8 @@ export interface FileStatRequest {
   machineId: string
   root: string
   paths: string[]
+  /** 对话页带上，表示也认这场对话的智能体自己的文件夹；relay 核过才转发，否则清空 */
+  sessionId?: string
 }
 
 export interface FileStatEntry {
@@ -2362,6 +2364,8 @@ export interface FileStatEntry {
   kind?: 'file' | 'dir'
   /** 该路径相对 root 的写法（正斜杠），仅 exists 时有；点开预览用它 */
   relPath?: string
+  /** 仅当该路径落在会话智能体自己的文件夹时有：relPath 相对它，打开预览用它作根 */
+  root?: string
   /** 仅 exists=false 时有：missing 不存在 / outside 不在会话工作目录内 / denied 没权限 / not_file 特殊文件；旧 daemon 不给 */
   reason?: 'missing' | 'outside' | 'denied' | 'not_file'
   /** 文件字节数，仅 exists && kind=file 时有；旧电脑端不给 = 大小未知 */

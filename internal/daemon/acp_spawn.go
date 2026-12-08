@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -49,6 +50,41 @@ func (p *ProcSupervisor) acpSessionFor(sessionID string) *acpSession {
 	defer p.mu.Unlock()
 	s, _ := p.sessions[sessionID].(*acpSession)
 	return s
+}
+
+func (p *ProcSupervisor) agentFilesRoots(sessionID, workspace string) []string {
+	var vendor, sessionWorkspace string
+	var ids []string
+	if s := p.acpSessionFor(sessionID); s != nil {
+		s.mu.Lock()
+		vendor, sessionWorkspace = s.vendor, s.workspace
+		ids = append(slices.Clone(s.nativeIDs), s.agentID)
+		s.mu.Unlock()
+	} else {
+		st, ok, err := p.dshResumeState(sessionID)
+		if err != nil || !ok {
+			return nil
+		}
+		vendor, sessionWorkspace = wire.VendorOf(st.Agent), st.Workspace
+		ids = append(st.NativeIDs, st.NativeID)
+	}
+	row, _ := rowFor(vendor)
+	if sessionWorkspace != workspace || row.acp == nil || row.acp.filesDir == nil {
+		return nil
+	}
+	home := homeDir()
+	var roots []string
+	for _, id := range ids {
+		root := row.acp.filesDir(home, id)
+		if root == "" || slices.Contains(roots, root) {
+			continue
+		}
+		// The native session directory itself cannot be a link to another session's directory.
+		if info, err := os.Lstat(root); err == nil && info.IsDir() {
+			roots = append(roots, root)
+		}
+	}
+	return roots
 }
 
 // spawnACPSession 起 `dsh --profile acp`，建对象，握手，登记。resume 为真时用 dsh-state 里记下的 nativeId 做 session/resume，
@@ -329,6 +365,15 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		managed.withRuntimeKey(keyResult)
 		start, wait = managed.Start, managed.Wait
 	}
+	baselineFresh, baselineKept := false, false
+	if meta.kind != wire.SessionKindShell {
+		baselineFresh = p.ensureSessionBaseline(sessionID, meta.workspace)
+	}
+	defer func() {
+		if baselineFresh && !baselineKept {
+			p.removeSessionBaseline(sessionID)
+		}
+	}()
 	startErr := start()
 	clearEnvSecret(cmd)
 	if startErr != nil {
@@ -527,6 +572,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	}
 	meta.transport = wire.SessionTransportACP
 	p.registerSessionLocked(sessionID, s, meta)
+	baselineKept = true
 	p.mu.Unlock()
 	s.mu.Lock()
 	s.onConfig = func(_, _ string, _ bool) {
@@ -574,6 +620,12 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		p.mu.Unlock()
 		if removed {
 			p.deltas.forget(sessionID)
+			s.mu.Lock()
+			upgradeStopped := s.upgradeStopped
+			s.mu.Unlock()
+			if !upgradeStopped {
+				p.removeSessionBaseline(sessionID)
+			}
 		}
 		p.noteSessionClosed(removed)
 	}()
@@ -592,7 +644,12 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 
 // dshResumeState 读出 ACP 对象的续接信息（工作区、智能体名）。没有 nativeId 就不是一个能续接的 ACP 会话。
 func (p *ProcSupervisor) dshResumeState(sessionID string) (dshStateDoc, bool, error) {
-	st, err := loadDSHState(p.deliveryDir(sessionID))
+	if p.state == nil || p.state.path == "" {
+		return dshStateDoc{}, false, nil
+	}
+	// A read must not register the session in the delivery ledger's reverse index.
+	dir := filepath.Join(filepath.Dir(p.state.path), "session-deliveries", deliveryDigest(sessionID))
+	st, err := loadDSHState(dir)
 	if err != nil {
 		return dshStateDoc{}, false, fmt.Errorf("%w: %v", errDSHStateCorrupt, err)
 	}

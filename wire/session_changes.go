@@ -32,12 +32,14 @@ const (
 )
 
 // FileStatRequest 批量问：这些路径在不在、是什么。web→relay→daemon。
-// Paths 是对话正文里出现的原文（绝对路径、~/ 路径、相对 Root 的路径）；daemon 只认落在 Root 内的。
+// Paths 是对话正文里出现的原文（绝对路径、~/ 路径、相对 Root 的路径）。
 type FileStatRequest struct {
-	ReqID           string           `json:"reqId"`
-	MachineID       string           `json:"machineId"`
-	Root            string           `json:"root"`
-	Paths           []string         `json:"paths"`
+	ReqID     string   `json:"reqId"`
+	MachineID string   `json:"machineId"`
+	Root      string   `json:"root"`
+	Paths     []string `json:"paths"`
+	// 对话页带上，表示也认这场对话的智能体自己的文件夹；relay 核过才转发，否则清空。
+	SessionID       string           `json:"sessionId,omitempty"`
 	WorkspacePolicy *WorkspacePolicy `json:"workspacePolicy,omitempty"`
 }
 
@@ -50,6 +52,8 @@ type FileStatEntry struct {
 	// RelPath 是该路径相对 Root 的写法（正斜杠），仅 Exists 时有：~/ 路径与绝对路径网页自己换不出，
 	// 点开文件预览要的正是它；与文件页的相对路径同一种写法。
 	RelPath string `json:"relPath,omitempty"`
+	// 仅当该路径落在会话智能体自己的文件夹时有：RelPath 相对它，打开预览用它作根。
+	Root string `json:"root,omitempty"`
 	// Reason 只在 Exists=false 时有（FileStatReason*）；旧 daemon 不给，网页与 MCP 按「没问到」处理。
 	Reason string `json:"reason,omitempty"`
 	// Size 是文件的字节数，只在 Exists && Kind=file 时有。旧电脑端不给：网页按「大小未知」处理（不自动取视频首帧）。

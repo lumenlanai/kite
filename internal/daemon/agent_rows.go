@@ -17,6 +17,7 @@ package daemon
 
 import (
 	"context"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -327,12 +328,20 @@ func withSecretDelivery(row agentRow, records ...secretCheckRecord) agentRow {
 var acpReportViaHermes = verifyNote{capability: "report", form: "acp-session-mcp", source: "TestACPCarrierGenericAgent",
 	representative: "hermes", level: verifyViaRepresentative}
 
+var antigravityNativeID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
 // agentRows uses the canonical vendor names in wire.SupportedVendors.
 var agentRows = map[string]agentRow{
 	// 真机门：default、auto 两档在 Linux 上从对话里取到值，default 档上行无明文。
 	"antigravity": withSecretDelivery(newACPAgentRow(acpProfile{
 		argv: []string{"acp"}, minVersion: "1.5.16", resume: acpResumeSession | acpLoadSession,
 		keyEnv: "GEMINI_API_KEY",
+		filesDir: func(home, nativeID string) string {
+			if home == "" || !antigravityNativeID.MatchString(nativeID) {
+				return ""
+			}
+			return filepath.Join(home, ".gemini", "antigravity-cli", "brain", nativeID)
+		},
 		modes: map[wire.PermissionMode]string{
 			wire.PermissionModeAttended: "default",
 			"accept-edits":              "accept-edits",

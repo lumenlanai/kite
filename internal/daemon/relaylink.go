@@ -2056,7 +2056,11 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 				return
 			}
 			go func() {
-				if rf, err := wire.NewFrame(wire.TypeFileStatResponse, handleFileStat(cmd)); err == nil {
+				var agentRoots []string
+				if l.sup != nil && cmd.SessionID != "" && (cmd.WorkspacePolicy == nil || len(cmd.WorkspacePolicy.AllowedRoots) == 0) {
+					agentRoots = l.sup.agentFilesRoots(cmd.SessionID, cmd.Root)
+				}
+				if rf, err := wire.NewFrame(wire.TypeFileStatResponse, handleFileStat(cmd, agentRoots...)); err == nil {
 					l.emit(rf)
 				}
 			}()

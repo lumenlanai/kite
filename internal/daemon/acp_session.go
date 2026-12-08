@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -68,6 +69,8 @@ func (realDSHClock) AfterFunc(d time.Duration, f func()) dshTimer {
 type dshHooks struct {
 	// afterSend：Peer.Write（Send）返回之后、written 落盘之前。
 	afterSend func(id string)
+	// beforePromptRead runs before attachment contents are read, outside the session lock.
+	beforePromptRead func(id string)
 }
 
 type dshOptions struct {
@@ -168,6 +171,8 @@ type acpSession struct {
 	state             dshState
 	upgradeStopped    bool // old instance is quiesced; its durable resume snapshot is frozen
 	agentID           string
+	nativeIDs         []string
+	lastPlanSig       string
 	led               deliveryLedger
 	fifo              []*deliveryItem
 	inflight          *deliveryItem // 正在写或等响应的那一条
@@ -226,6 +231,7 @@ type dshTurn struct {
 	key          string
 	item         *deliveryItem
 	userID       string
+	user         dshHistoryFact
 	message      []rune
 	messageSpace bool
 	errorCode    string
@@ -564,6 +570,7 @@ func (s *acpSession) handshake(parent context.Context, resumeID string) error {
 		return errDSHClosed
 	}
 	s.agentID = created.SessionID
+	s.rememberNativeIDLocked(s.agentID)
 	s.resumed = resumeID != ""
 	s.resumeMethod = resumeMethod
 	s.setConfigEchoLocked(created.ConfigOptions)
@@ -629,6 +636,20 @@ func (s *acpSession) SetConfig(id, value string) error {
 	}
 }
 
+func (s *acpSession) rememberNativeIDLocked(id string) {
+	if id == "" {
+		return
+	}
+	if i := slices.Index(s.nativeIDs, id); i >= 0 {
+		s.nativeIDs = slices.Delete(s.nativeIDs, i, i+1)
+	}
+	s.nativeIDs = append(s.nativeIDs, id)
+	const maxNativeIDs = 16
+	if len(s.nativeIDs) > maxNativeIDs {
+		s.nativeIDs = slices.Delete(s.nativeIDs, 0, len(s.nativeIDs)-maxNativeIDs)
+	}
+}
+
 // Clear 是 /clear：开新的 ACP 会话（session/new），旧记录保留。
 func (s *acpSession) Clear() error {
 	s.configMu.Lock()
@@ -667,6 +688,7 @@ func (s *acpSession) Clear() error {
 		return errDSHClosed
 	}
 	s.agentID = created.SessionID
+	s.rememberNativeIDLocked(s.agentID)
 	s.configOptions, s.config = nil, map[string]string{}
 	s.setConfigEchoLocked(created.ConfigOptions)
 	s.rec.add(s.clock.Now(), "session", map[string]any{"runId": s.runID, "nativeId": s.agentID, "cleared": true})

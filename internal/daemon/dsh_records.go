@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -113,14 +114,18 @@ func (r *dshRecorder) truncateLocked() {
 	}
 }
 
-// historyEvent 只保存重建对话所需的白名单字段；不保存工具输入、附件或待决数据。
+// historyEvent 只保存重建对话所需的白名单字段。附件只保存已过滤的元数据。
 func (r *dshRecorder) historyEvent(at time.Time, ev dshHistoryFact) {
 	switch ev.Kind {
-	case dshHistoryUser, dshHistoryText, dshHistoryThought, dshHistoryTool, dshHistoryTurnOpen, dshHistoryTurnClose:
-		r.add(at, "history", map[string]any{"version": 1, "seq": ev.Seq, "event": ev.Kind,
+	case dshHistoryUser, dshHistoryUserAttachments, dshHistoryText, dshHistoryThought, dshHistoryTool, dshHistoryTurnOpen, dshHistoryTurnClose:
+		fields := map[string]any{"version": 1, "seq": ev.Seq, "event": ev.Kind,
 			"turnId": ev.TurnID, "text": ev.Text, "endReason": ev.EndReason, "at": ev.At,
 			"projectionId": ev.ProjectionID, "source": ev.Source, "deliveryId": ev.DeliveryID,
-			"sender": ev.Sender, "turnState": ev.TurnState, "tool": ev.Tool})
+			"sender": ev.Sender, "turnState": ev.TurnState, "tool": ev.Tool}
+		if ev.Kind == dshHistoryUserAttachments || (ev.Kind == dshHistoryUser && len(ev.Attachments) != 0) {
+			fields["attachments"] = ev.Attachments
+		}
+		r.add(at, "history", fields)
 	}
 }
 
@@ -167,20 +172,21 @@ func (r *dshRecorder) replayHistory() (events, projection []dshHistoryFact, maxS
 			break
 		}
 		var row struct {
-			Kind         string              `json:"kind"`
-			Version      int                 `json:"version"`
-			Seq          int64               `json:"seq"`
-			Event        string              `json:"event"`
-			TurnID       string              `json:"turnId"`
-			Text         string              `json:"text"`
-			EndReason    string              `json:"endReason"`
-			At           int64               `json:"at"`
-			ProjectionID string              `json:"projectionId"`
-			Source       string              `json:"source"`
-			DeliveryID   string              `json:"deliveryId"`
-			Sender       *wire.ConvSender    `json:"sender"`
-			TurnState    string              `json:"turnState"`
-			Tool         *dshHistoryToolView `json:"tool"`
+			Kind         string                `json:"kind"`
+			Version      int                   `json:"version"`
+			Seq          int64                 `json:"seq"`
+			Event        string                `json:"event"`
+			TurnID       string                `json:"turnId"`
+			Text         string                `json:"text"`
+			EndReason    string                `json:"endReason"`
+			At           int64                 `json:"at"`
+			ProjectionID string                `json:"projectionId"`
+			Source       string                `json:"source"`
+			DeliveryID   string                `json:"deliveryId"`
+			Sender       *wire.ConvSender      `json:"sender"`
+			Attachments  []wire.ConvAttachment `json:"attachments"`
+			TurnState    string                `json:"turnState"`
+			Tool         *dshHistoryToolView   `json:"tool"`
 		}
 		if json.Unmarshal(line, &row) != nil || row.Kind == "" {
 			incomplete = true
@@ -208,7 +214,7 @@ func (r *dshRecorder) replayHistory() (events, projection []dshHistoryFact, maxS
 			continue
 		}
 		maxSeq = row.Seq
-		ev := dshHistoryFact{Seq: row.Seq, Kind: row.Event, TurnID: row.TurnID, Text: row.Text, EndReason: row.EndReason, At: row.At, ProjectionID: row.ProjectionID, Source: row.Source, DeliveryID: row.DeliveryID, Sender: row.Sender, TurnState: row.TurnState, Tool: row.Tool}
+		ev := dshHistoryFact{Seq: row.Seq, Kind: row.Event, TurnID: row.TurnID, Text: row.Text, EndReason: row.EndReason, At: row.At, ProjectionID: row.ProjectionID, Source: row.Source, DeliveryID: row.DeliveryID, Sender: row.Sender, Attachments: row.Attachments, TurnState: row.TurnState, Tool: row.Tool}
 		valid := true
 		switch ev.Kind {
 		case dshHistoryUser:
@@ -222,7 +228,7 @@ func (r *dshRecorder) replayHistory() (events, projection []dshHistoryFact, maxS
 			if valid {
 				pending = append(pending, ev)
 			}
-		case dshHistoryText, dshHistoryThought, dshHistoryTool, dshHistoryTurnClose:
+		case dshHistoryUserAttachments, dshHistoryText, dshHistoryThought, dshHistoryTool, dshHistoryTurnClose:
 			valid = len(pending) >= 2 && pending[1].Kind == dshHistoryTurnOpen && pending[0].TurnID == ev.TurnID
 			if valid {
 				pending = append(pending, ev)
@@ -271,20 +277,29 @@ func (s *acpSession) restoreProjectionHistory(events []dshHistoryFact) {
 	defer s.proj.Muted(false)
 	defer s.proj.Replaying(false)
 	var user dshHistoryFact
+	var userID string
 	var textID, text, thoughtID, thought string
 	for _, ev := range events {
 		ev.Text = secretText(s.id, ev.Text)
+		ev.Attachments = slices.Clone(ev.Attachments)
+		for i := range ev.Attachments {
+			a := &ev.Attachments[i]
+			a.Name, a.Path = secretText(s.id, a.Name), secretText(s.id, a.Path)
+		}
 		switch ev.Kind {
 		case dshHistoryUser:
 			user = ev
 		case dshHistoryTurnOpen:
 			textID, text, thoughtID, thought = "", "", "", ""
 			s.proj.DSHTurnOpen(ev.TurnID, ev.At)
-			id := user.ProjectionID
-			if id == "" {
-				id = fmt.Sprintf("history-user:%d", user.Seq)
+			userID = user.ProjectionID
+			if userID == "" {
+				userID = fmt.Sprintf("history-user:%d", user.Seq)
 			}
-			s.proj.DSHUser(id, user.Text, user.At, user.DeliveryID, user.Source, user.Sender)
+			s.proj.DSHUser(userID, user.Text, user.At, user.DeliveryID, user.Source, user.Sender, user.Attachments)
+		case dshHistoryUserAttachments:
+			user.Attachments = ev.Attachments
+			s.proj.DSHUser(userID, user.Text, user.At, user.DeliveryID, user.Source, user.Sender, user.Attachments)
 		case dshHistoryText:
 			thoughtID, thought = "", ""
 			if textID == "" {
@@ -317,7 +332,7 @@ func (s *acpSession) restoreProjectionHistory(events []dshHistoryFact) {
 				state = wire.ConvActionFailed
 			}
 			title := secretText(s.id, ev.Tool.Title)
-			s.proj.DSHAction("tool:"+ev.TurnID+":"+ev.Tool.ID, title, convActionKind(ev.Tool.Kind), title, state, ev.At)
+			s.proj.DSHAction("tool:"+ev.TurnID+":"+ev.Tool.ID, title, convActionKind(ev.Tool.Kind), title, state, secretText(s.id, ev.Tool.Path), ev.At)
 		case dshHistoryTurnClose:
 			state := ev.TurnState
 			if state == "" {
@@ -361,6 +376,7 @@ type dshStateDoc struct {
 	Identity       dshIdentity `json:"identity,omitempty"`
 	RunID          string      `json:"runId"`
 	NativeID       string      `json:"nativeId,omitempty"`
+	NativeIDs      []string    `json:"nativeIds,omitempty"`
 	Model          string      `json:"model,omitempty"`
 	SelectedModel  string      `json:"selectedModel,omitempty"`
 	SelectedEffort string      `json:"selectedEffort,omitempty"`

@@ -26,6 +26,7 @@ type acpProfile struct {
 	modeArgs     map[wire.PermissionMode][]string
 	resume       acpResumeMode
 	recordsDir   string
+	filesDir     func(home, nativeID string) string
 	startManaged func(context.Context, context.Context, AgentSpec) (*managedCmd, error)
 	// Dispatch still requires the session process to connect its tool bridge.
 	reportChannelVerified bool
