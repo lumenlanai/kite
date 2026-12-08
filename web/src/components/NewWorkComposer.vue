@@ -622,7 +622,7 @@ const shellGateState = computed<'on' | 'off' | 'unknown'>(() => {
   const v = currentMachine.value?.shellEnabled
   return v === true ? 'on' : v === false ? 'off' : 'unknown'
 })
-const shellOffText = (m?: { shellOffReason?: string }) => t(m?.shellOffReason === 'update_required' ? 'nwc.shellUpdate' : 'nwc.shellOff')
+const shellOffText = (m?: { shellOffReason?: string } | null) => t(m?.shellOffReason === 'update_required' ? 'nwc.shellUpdate' : 'nwc.shellOff')
 const shellGateText = computed(() =>
   shellGateState.value === 'on' ? t('nwc.shellGate.on') : shellGateState.value === 'off' ? shellOffText(currentMachine.value) : t('nwc.shellGate.unknown'),
 )
