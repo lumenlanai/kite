@@ -199,8 +199,7 @@ func TestGenPerfFixture(t *testing.T) {
 	if strings.HasSuffix(path, ".gz") {
 		var zb bytes.Buffer
 		zw := gzip.NewWriter(&zb)
-		_, werr := zw.Write(raw)
-		if werr != nil || zw.Close() != nil {
+		if _, werr := zw.Write(raw); werr != nil || zw.Close() != nil {
 			t.Fatal("压缩样本失败", werr)
 		}
 		raw = zb.Bytes()
