@@ -58,6 +58,10 @@ export const agentCustomZh = {
   'unapplied.toastView': '查看',
   'unapplied.join': '；',
   'agentPerm.default': '默认',
+  'agentPerm.defaultAuto': '默认（自动）',
+  'agentPerm.defaultAllowAll': '默认（全部放行）',
+  'agentPerm.defaultNative': '默认（不逐条询问）',
+  'agentPerm.defaultAsk': '默认（逐条确认）',
 }
 
 export const agentCustomEn: Record<keyof typeof agentCustomZh, string> = {
@@ -118,4 +122,8 @@ export const agentCustomEn: Record<keyof typeof agentCustomZh, string> = {
   'unapplied.toastView': 'View',
   'unapplied.join': '; ',
   'agentPerm.default': 'Default',
+  'agentPerm.defaultAuto': 'Default (automatic)',
+  'agentPerm.defaultAllowAll': 'Default (approve everything)',
+  'agentPerm.defaultNative': "Default (doesn't ask each step)",
+  'agentPerm.defaultAsk': 'Default (asks each step)',
 }

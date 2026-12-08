@@ -14,15 +14,21 @@ describe('permission startup errors', () => {
       if (language === 'en') expect(text).not.toMatch(/[一-龥]/)
     }
   })
-  it.each(['zh', 'en'] as const)('renders the reason in %s without CLI diagnostics', (language) => {
+  // 起会话被拒的五个审批码：文案逐字固定，不带命令行参数、不露码、不露服务端原句，英文界面不混中文。
+  it.each(['zh', 'en'] as const)('renders the approval-mode refusals in %s without CLI diagnostics', (language) => {
     locale.value = language
-    const text = sessionErrorText({
-      code: 'permission_mode_cli_unsupported',
-      message: 'codex -a untrusted approval_policy unsupported',
-      stderrTail: '/private/config.toml internal-marker',
-    })
-    expect(text).toContain(language === 'zh' ? '权限设置' : 'selected permissions')
-    expect(text).not.toMatch(/untrusted|approval_policy|config.toml|internal-marker|-a/)
+    const expected: Record<string, [string, string]> = {
+      permission_mode_disabled: ['这台电脑关掉了审批设置，所选的审批方式用不了。请在电脑设置里改成「默认」后再试。', "Approval settings are turned off on this computer, so the selected approval mode can't be used. Switch it to Default in the computer's settings and try again."],
+      permission_mode_invalid: ['这个智能体没有所选的审批方式。请刷新电脑设置后重试。', "This agent doesn't have the selected approval mode. Refresh the computer's settings and try again."],
+      permission_mode_unsupported: ['这个智能体用不了所选的审批方式。', "This agent can't use the selected approval mode."],
+      permission_mode_cli_unsupported: ['这台电脑上的智能体版本用不了所选的审批方式，请更新后再试。', "The agent version on this computer can't use the selected approval mode. Update it and try again."],
+      permission_mode_transport_unsupported: ['这种对话方式用不了所选的审批方式。', "This kind of conversation can't use the selected approval mode."],
+    }
+    for (const [code, [zh, en]] of Object.entries(expected)) {
+      const text = sessionErrorText({ code, message: 'codex -a untrusted approval_policy unsupported', stderrTail: '/private/config.toml internal-marker' })
+      expect(text, code).toBe(language === 'zh' ? zh : en)
+      expect(text, code).not.toMatch(/untrusted|approval_policy|config.toml|internal-marker|permission_mode/)
+    }
   })
   // 设备用途闸：relay 只回码，话由网页按当前语言说；英文界面不得出现服务端的中文原句，也不露码。
   it.each(['zh', 'en'] as const)('renders the computer-purpose refusals in %s', (language) => {

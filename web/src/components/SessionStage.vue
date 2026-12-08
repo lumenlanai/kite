@@ -13,6 +13,7 @@ import { useAgentKeyStore } from '../stores/agentKey'
 import { kite } from '../api/ws'
 import { useSessionActions } from '../composables/useSessionActions'
 import { useSessionLifecycle } from '../composables/useSessionLifecycle'
+import { useUnappliedToast } from '../composables/useUnappliedToast'
 import { sessionDeleteCopy } from '../util/sessionDelete'
 import type { Session } from '../wire/view'
 import TerminalView from './TerminalView.vue'
@@ -46,6 +47,8 @@ const { globalError, errorCode, errorRetryAfterSeconds } = storeToRefs(sessionSt
 const current = computed(() => props.session)
 const sid = computed(() => current.value.id)
 const { running, suspended, isTUI, suspendClaudeNote } = useSessionLifecycle(current)
+// 起会话时没生效的设置（权限设置、思考深度等）：终端对话也在角落弹一次浮层，与对话模式同一处实现。
+useUnappliedToast(() => sid.value)
 
 // 点开 / 切换会话时按需拉历史（relay 重启 / 超长会话本地记录为空时补上）。
 watch(sid, (id) => { if (id) kite.requestHistory(id) }, { immediate: true })

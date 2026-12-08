@@ -10,6 +10,7 @@ import { kite } from '../api/ws'
 import { useFleetStore } from '../stores/fleet'
 import { useUiModeStore } from '../stores/uiMode'
 import { useDeliveriesStore } from '../stores/deliveries'
+import { dismissToast, useToasts } from '../composables/useToast'
 import type { Machine } from '../wire/view'
 import type { SessionError, SessionStarted } from '../wire/events'
 
@@ -106,6 +107,18 @@ it('没等到回音后再点沿用原键；改了正文换新键；收到失败�
   await click()
   expect(calls()).toHaveLength(4)
   expect(requestIdOf(3)).not.toBe(requestIdOf(2)) // 已有明确失败回执：换新键
+
+  // 起会话被拒（审批方式用不了）：原因只用浮层说一次；输入框下方不新增文字，也不留错误节点（提示出现前后布局不变）。
+  const toasts = useToasts()
+  for (const item of [...toasts.items.value]) dismissToast(item.id)
+  const before = w.get('.nwc-row').element.parentElement!.children.length
+  outcome({ requestId: requestIdOf(3) as string, code: 'permission_mode_unsupported', message: '服务端原句（不应出现）' } as SessionError)
+  await flushPromises()
+  const reason = '这个智能体用不了所选的审批方式。'
+  const status = w.find('[data-testid="nwc-status"]')
+  expect(status.exists() ? status.text() : '').not.toContain(reason)
+  expect(w.get('.nwc-row').element.parentElement!.children.length).toBe(before)
+  expect(toasts.items.value.map((item) => [item.kind, item.message])).toEqual([['error', reason]])
 })
 
 // S-C3②：电脑报了「能接收存好的密钥的档」时，审批方式菜单里不能接收的选项带后缀，能接收的不带。

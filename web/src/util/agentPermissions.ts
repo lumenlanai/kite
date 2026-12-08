@@ -18,7 +18,9 @@ const camel = (mode: string) => mode.replace(/[-_]+([a-zA-Z0-9])/g, (_, c: strin
 function modeOf(agent: string, value: string): AgentPermissionMode {
   const key = `fleet.scope.perm.${agent}.${camel(value)}` as MessageKey
   const text = t(key)
-  return { value, label: text !== key ? text : value }
+  if (text !== key) return { value, label: text }
+  // 「逐条确认」各家同一句：不为每个智能体各登记一份。
+  return { value, label: value === 'attended' ? t('fleet.scope.perm.attended') : value }
 }
 
 /** 某智能体某档位的本语言叫法；没有登记的档位显示档位原名。 */
@@ -26,12 +28,45 @@ export function permissionModeLabel(agent: string, value: string): string {
   return modeOf(agent, value).label
 }
 
+// 「默认」项的写法：按这台电脑上报的该智能体「默认是否免逐条批准」说清楚默认到底是什么；没报就是原来的「默认」。
+const DEFAULT_LABEL: Record<NonNullable<AgentCaps['autoApproval']>, MessageKey> = {
+  auto: 'agentPerm.defaultAuto',
+  allow_all: 'agentPerm.defaultAllowAll',
+  native: 'agentPerm.defaultNative',
+  ask: 'agentPerm.defaultAsk',
+}
+
 // agentPermissionModes 取某智能体可选的权限档；没有权限开关的（caps 里没有档位）/ 电脑没报 caps → undefined。
-function agentPermissionModes(agent: string, caps: Pick<AgentCaps, 'permissionModes'> | null | undefined): AgentPermissionMode[] | undefined {
+function agentPermissionModes(agent: string, caps: Pick<AgentCaps, 'permissionModes' | 'autoApproval'> | null | undefined): AgentPermissionMode[] | undefined {
   // 电脑上报的档位里含 default：首项恒为「默认」，列表里不再重复它；除 default 外没有别的档 = 没有权限开关。
   const modes = (caps?.permissionModes ?? []).filter((m) => m !== 'default')
   if (!modes.length) return undefined
-  return [{ value: 'default', label: t('agentPerm.default') }, ...modes.map((m) => modeOf(agent, m))]
+  const auto = caps?.autoApproval
+  return [{ value: 'default', label: t(auto ? DEFAULT_LABEL[auto] : 'agentPerm.default') }, ...modes.map((m) => modeOf(agent, m))]
+}
+
+/** 没有可选档位的智能体，下拉里那一条禁用项的说法：本来就不逐条问 / 只能逐条确认 / 没有可配置的档。 */
+export function noModeLabel(autoApproval: AgentCaps['autoApproval'], unsupportedKey: MessageKey): string {
+  if (autoApproval === 'native') return t('settings.approval.native')
+  if (autoApproval === 'ask') return t('settings.approval.askOnly')
+  return t(unsupportedKey)
+}
+
+/** 这台电脑上报的某智能体「默认是否免逐条批准」。 */
+export function machineAutoApproval(agents: readonly AgentInfo[] | undefined, agent: string): AgentCaps['autoApproval'] {
+  return agents?.find((a) => a.name === agent)?.caps?.autoApproval
+}
+
+/**
+ * 对话里「审批方式」一行的说法。permission 缺省（旧对话、没报）→ 空串，调用方不渲染。
+ * 具体档 → 该档的标签；default（智能体自己的默认档）→ 看这个智能体本来的默认是不是逐条问。
+ */
+export function sessionPermissionLabel(agent: string, permission: string | undefined, caps: Pick<AgentCaps, 'autoApproval' | 'nativeNoPrompt'> | null | undefined): string {
+  if (!permission) return ''
+  if (permission !== 'default') return permissionModeLabel(agent, permission)
+  if (caps?.nativeNoPrompt) return t('perm.actual.agentDefaultNative')
+  const auto = caps?.autoApproval
+  return auto === 'auto' || auto === 'allow_all' || auto === 'ask' ? t('perm.actual.agentDefaultAsk') : t('perm.actual.agentDefault')
 }
 
 // 这台电脑上某个智能体的可选档位（读它上报的那一行）。
