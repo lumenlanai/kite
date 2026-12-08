@@ -8,14 +8,15 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"go.uber.org/zap"
-	"go.uber.org/zap/zaptest/observer"
 	"os"
 	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/lumenlanai/kite/wire"
 )
@@ -47,7 +48,7 @@ if mode == "no_hangup":
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
 if mode == "no_prompt":
     emit(b"waiting without prompt\n")
-    os.read(1, 1)
+    select.select([1], [], [], 3)
     sys.exit(1)
 if mode == "exclusive":
     value = array.array("i", [0])
@@ -101,7 +102,6 @@ type adminDaemonFixture struct {
 	runner       *adminRunner
 	frames       chan wire.Frame
 	timers       chan adminTestTimer
-	request      wire.AdminRunRequest
 	start        wire.AdminRunStart
 	stdout       []byte
 	outputOffset int
@@ -139,16 +139,17 @@ func newAdminDaemonFixture(t *testing.T, mode string, trial bool) *adminDaemonFi
 		return wire.AdminRunAvailability{Available: true}
 	}
 	f.runner.afterFunc = func(delay time.Duration, fire func()) *time.Timer {
-		timer := time.AfterFunc(time.Hour, func() {})
-		timer.Stop()
+		if mode == "no_prompt" && delay == adminStopTimeout {
+			return time.AfterFunc(0, fire)
+		}
 		f.timers <- adminTestTimer{after: delay, fire: fire}
-		return timer
+		return time.NewTimer(time.Hour)
 	}
 	f.link = &RelayLink{admin: f.runner, log: zap.New(core)}
 	f.runner.resync()
 	t.Cleanup(f.runner.onLinkLost)
-	f.request = wire.AdminRunRequest{Kind: "template", Template: tmpl.name}
-	f.dispatch(wire.TypeAdminRunPrepare, wire.AdminRunPrepare{RunID: "adm_1234567890123456789012", Request: f.request, Initiator: "agent", Locale: "en"})
+	request := wire.AdminRunRequest{Kind: "template", Template: tmpl.name}
+	f.dispatch(wire.TypeAdminRunPrepare, wire.AdminRunPrepare{RunID: "adm_1234567890123456789012", Request: request, Initiator: "agent", Locale: "en"})
 	var prepared wire.AdminRunPrepared
 	if err := f.next(wire.TypeAdminRunPrepared).Decode(&prepared); err != nil {
 		t.Fatal(err)
@@ -156,7 +157,7 @@ func newAdminDaemonFixture(t *testing.T, mode string, trial bool) *adminDaemonFi
 	if prepared.NoPasswordTrial != trial || prepared.Fingerprint == "" {
 		t.Fatalf("prepare: %+v", prepared)
 	}
-	f.start = wire.AdminRunStart{RunID: prepared.RunID, Request: f.request, Fingerprint: prepared.Fingerprint, Locale: "en", Mode: "interactive"}
+	f.start = wire.AdminRunStart{RunID: prepared.RunID, Request: request, Fingerprint: prepared.Fingerprint, Locale: "en", Mode: "interactive"}
 	if trial {
 		f.start.Mode = "trial"
 	}
@@ -223,7 +224,6 @@ func (f *adminDaemonFixture) output(want string) {
 }
 
 func (f *adminDaemonFixture) input(data string) {
-	f.t.Helper()
 	f.dispatch(wire.TypeAdminInput, wire.AdminInput{RunID: f.start.RunID, DataB64: base64.StdEncoding.EncodeToString([]byte(data))})
 }
 
@@ -376,7 +376,7 @@ func TestAdminRunLifecycle(t *testing.T) {
 		f := newAdminDaemonFixture(t, "disconnect", false)
 		f.dispatch(wire.TypeAdminRunStart, f.start)
 		f.state(wire.AdminRunAwaitingPassword)
-		f.dispatch(wire.TypeAdminRunPrepare, wire.AdminRunPrepare{RunID: "adm_abcdefghijklmnopqrstuv", Request: f.request, Initiator: "web"})
+		f.dispatch(wire.TypeAdminRunPrepare, wire.AdminRunPrepare{RunID: "adm_abcdefghijklmnopqrstuv", Request: f.start.Request, Initiator: "web"})
 		if busy := f.state(wire.AdminRunFailed); busy.Reason != "daemon_busy" {
 			t.Fatalf("concurrent prepare = %+v", busy)
 		}

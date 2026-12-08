@@ -13,8 +13,9 @@ import (
 
 	"github.com/charmbracelet/x/termios"
 	"github.com/creack/pty"
-	"github.com/lumenlanai/kite/wire"
 	"golang.org/x/sys/unix"
+
+	"github.com/lumenlanai/kite/wire"
 )
 
 func adminAvailability(cfg *Config, sudoPath, shellPath, pamDir string) wire.AdminRunAvailability {
