@@ -8,6 +8,7 @@ import type {
   AdminRunActiveView,
   AdminRunAvailability,
   AgentCaps,
+  AgentSandbox,
   CustomAgent,
   AgentInstallState,
   AgentInstallReason,
@@ -62,6 +63,8 @@ export interface AgentInfo {
   tier?: '' | 'custom'
   custom?: CustomAgent
   caps?: AgentCaps
+  /** 这台电脑上这家智能体的沙箱支持状态（机群快照原样带来）；不需要时缺省。 */
+  sandbox?: AgentSandbox
   /** daemon 上报的能力（relay 原样带进快照）：有没有终端 / 送达以记录还是以回应为准。缺失 = 旧 daemon 没上报，不等于 false。 */
   terminal?: boolean
   deliveredOn?: DeliveredOn
