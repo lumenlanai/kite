@@ -145,6 +145,12 @@ async function onePass(index) {
     return { long: window.__perf.long, meas: window.__perf.meas, replay: { ticks: r.ticks, tickAt: r.tickAt, tickItems: r.tickItems, replies: r.replies, lastKey: r.lastKey }, metaKeys: keys }
   })
   const lastRowShown = await page.locator(`[data-row-key="${data.replay.lastKey}"]`).count()
+  // 未过时的现场：滚动位置、挂着的行与占位块、状态行，失败时用来看清为什么。
+  const scene = await page.evaluate(() => {
+    const sc = document.querySelector('[data-testid="chat-scroll"]')
+    const keys = [...document.querySelectorAll('[data-row-key]')].map((e) => e.getAttribute('data-row-key'))
+    return { scrollTop: sc?.scrollTop, scrollHeight: sc?.scrollHeight, clientHeight: sc?.clientHeight, rows: keys.length, tail: keys.slice(-4), gaps: document.querySelectorAll('[data-testid="chat-gap"]').length, working: !!document.querySelector('[data-testid="chat-working"]'), latestPill: !!document.querySelector('.chv-latest') }
+  })
   await page.screenshot({ path: path.join(out, `pass${index}-end.png`) })
   await context.close()
 
@@ -180,6 +186,9 @@ async function onePass(index) {
     quietRows: rowSum(quietFrom, quietEnd, QUIET_ROW_COMPONENTS),
     quietByComponent: rendersByComponent(data.meas, quietFrom, quietEnd),
     lastRowShown: lastRowShown > 0,
+    scene,
+    lastKey: data.replay.lastKey,
+    quietEntries: data.meas.filter(([, t]) => t >= quietFrom && t < quietEnd).slice(0, 40).map(([n, t]) => `${Math.round(t - quietFrom)}ms ${n}`),
   }
 }
 
