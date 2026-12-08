@@ -11,7 +11,7 @@ import { config } from './config'
 import { locale } from '../i18n'
 import { expandWireText } from '../components/chat/mention/mentionText'
 import { DraftConflictError, WithdrawTooLateError, type DraftPut, type SessionMessages } from './convApi'
-import { indexOf, navLongItems, perfLargeItems, perfReady, windowOf } from './mockNav'
+import { indexOf, navLongItems, perfLargeItems, perfReady, perfReplayTicks, windowOf } from './mockNav'
 import { CONV_FEATURE_NAV_V1, CONV_FEATURE_SHELL_V1, CONV_FEATURE_SLASH_V1 } from '../wire/events'
 import type { SnapshotWindow } from '../stores/conv'
 import { pluginMockData } from '@lumenlanai/kite-web/hooks'
@@ -1049,8 +1049,70 @@ export function mockReady(): Promise<void> {
 }
 
 const LATEST_WINDOW = 200
+// ?chatWindow=<n>（≤1500）：改演示服务最新一窗的条数（性能门用，看长对话挂着很多行时的表现）。
+function latestWindow(): number {
+  const n = Number(new URLSearchParams(location.search).get('chatWindow') ?? '')
+  return n > 0 ? Math.min(1500, n) : LATEST_WINDOW
+}
+
+// ?chatReplay=1（perf-large）：模型以样本里的 items 起头；第一次快照应答后等 chatReplayDelay（默认 3000ms），
+// 再按样本 replay.ticks 每 250ms 一拍，用同一套 upsert / 撤回发出该拍的全部条目。性能门读 window.__kiteReplay 对时与计数。
+const REPLAY_ON = new URLSearchParams(location.search).get('chatReplay') === '1'
+const REPLAY_BEAT_MS = 250
+interface ReplayProbe {
+  started: boolean
+  /** 已发出的拍数。 */
+  ticks: number
+  done: boolean
+  /** 每拍发出时刻（performance.now()，与长任务 / Vue 渲染计时同一时钟）。 */
+  tickAt: number[]
+  /** 每拍发出的条目数（取自样本）。 */
+  tickItems: number[]
+  /** 回放开始后演示服务应答的快照与索引次数。 */
+  replies: number
+  /** 最后一拍最后一条对应的行键。 */
+  lastKey: string
+}
+const replay: ReplayProbe = { started: false, ticks: 0, done: false, tickAt: [], tickItems: [], replies: 0, lastKey: '' }
+if (REPLAY_ON) (window as unknown as { __kiteReplay?: ReplayProbe }).__kiteReplay = replay
+let replayArmed = false
+function playReplay(sid: string) {
+  const ticks = perfReplayTicks()
+  replay.started = true
+  const step = (i: number) => {
+    const m = models.get(sid)
+    const tick = ticks[i]
+    if (!m || !tick) {
+      replay.done = true
+      return
+    }
+    replay.tickAt.push(performance.now())
+    replay.tickItems.push(tick.items.length)
+    for (const it of tick.items) upsert(sid, it)
+    for (const r of tick.retract ?? []) {
+      const at = m.items.findIndex((x) => x.id === r.id)
+      if (at < 0) continue
+      m.items.splice(at, 1)
+      m.rev++
+      sink?.event({ sessionId: sid, epoch: EPOCH, rev: m.rev, op: 'retract', id: r.id })
+    }
+    const last = tick.items[tick.items.length - 1]
+    if (last) replay.lastKey = last.kind === 'thinking' ? `th:${last.id}` : last.id
+    replay.ticks = i + 1
+    if (i + 1 >= ticks.length) replay.done = true
+    else later(REPLAY_BEAT_MS, () => step(i + 1))
+  }
+  step(0)
+}
 export function mockSnapshot(sid: string, requestId: string | undefined, window: SnapshotWindow = {}): ConvSnapshot {
   const m = modelOf(sid)
+  if (REPLAY_ON && m.scene === 'perf-large') {
+    if (replay.started) replay.replies++
+    else if (!replayArmed && !window.indexOnly) {
+      replayArmed = true
+      later(Number(new URLSearchParams(location.search).get('chatReplayDelay') ?? '3000'), () => playReplay(sid))
+    }
+  }
   // 新版带能力位（nav-old / 不支持的场景除外）；与 daemon 一致。
   // Claude Code 的对话还带「能直接运行命令」（与 daemon 的 ShellVendor 一致）。
   const features = [CONV_FEATURE_NAV_V1, ...(m.support.vendor === 'claude-code' ? [CONV_FEATURE_SHELL_V1, CONV_FEATURE_SLASH_V1] : [])]
@@ -1061,7 +1123,7 @@ export function mockSnapshot(sid: string, requestId: string | undefined, window:
   if (window.indexOnly) return { ...base, items: [] }
   // 旧版不认得 aroundSeq：回最新一窗。
   const w = nav ? window : { ...window, aroundSeq: undefined }
-  const win = windowOf(m.items, { beforeSeq: w.beforeSeq, afterSeq: w.afterSeq, aroundSeq: w.aroundSeq, limit: w.limit ?? LATEST_WINDOW })
+  const win = windowOf(m.items, { beforeSeq: w.beforeSeq, afterSeq: w.afterSeq, aroundSeq: w.aroundSeq, limit: w.limit ?? latestWindow() })
   // 与 daemon 一致：只有尾部那一窗（最新一窗、往后取到底）带最近一轮与进行中层；往上翻 / 以某条为锚 / 往后还有的不带。
   const tail = !w.aroundSeq && w.beforeSeq === undefined && !win.more
   const turn = tail ? [...m.items].reverse().find((it) => it.kind === 'turn') : undefined

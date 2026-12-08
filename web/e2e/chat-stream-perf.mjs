@@ -1,0 +1,212 @@
+// 对话持续收到新消息时的性能门：真浏览器（Chromium 1366×860）里把一段真实长对话的录制样本（保形脱敏）按拍回放，
+// 看主线程长任务与组件重渲染。在 dev mock 页上运行：BASE_URL、PLAYWRIGHT_CORE_MODULE、GATE_OUT（输出目录）。有断言失败时退出码为 1。
+//   J1 回放窗口内单次长任务 ≤ 50ms，且回放期间新库 meta 里出现了本对话的键（缓存写入这条路真的走过）
+//   J2 每拍行级组件重渲染合计 ≤ 2 + 本拍发出的条目数，且最后一拍的行真的上屏
+//   J3 回放期间 ChatView 重渲染 ≤ 拍数 + 演示服务的应答次数
+//   J4 回放结束静置 3 秒，ChatView 与行级组件（不含子任务行）重渲染 = 0
+// 阈值是这里的常量，不取自被测代码；每项指标跑 3 遍取最好的一遍；浏览器里预置约 20–40MB 的旧缓存，模拟长期使用的用户。
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { gunzipSync } from 'node:zlib'
+
+const origin = process.env.BASE_URL || 'http://127.0.0.1:5761'
+const out = path.resolve(process.env.GATE_OUT || 'chat-stream-perf-gate')
+const fixturePath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'chat-replay.json.gz')
+await mkdir(out, { recursive: true })
+
+const MAX_LONG_TASK_MS = 50
+const ROW_SLACK = 2
+const PASSES = 3
+const QUIET_MS = 3000
+const ROW_COMPONENTS = ['ChatActionRow', 'ChatRunningRow', 'ChatThought', 'ChatNotice', 'ChatUserBubble', 'ChatQuestionCard', 'ChatWaitingCard', 'ModelStopLine', 'MarkdownRenderer', 'ChatSubtaskLine']
+const QUIET_ROW_COMPONENTS = ROW_COMPONENTS.filter((c) => c !== 'ChatSubtaskLine')
+const SESSIONS = 24
+const PER_SESSION = 600
+
+const fixture = gunzipSync(await readFile(fixturePath))
+const { chromium } = await import(process.env.PLAYWRIGHT_CORE_MODULE || 'playwright-core')
+const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN, headless: true })
+
+// 页面里收集：longtask 与 Vue 的组件渲染 / 挂载计时（measure）。
+const collector = () => {
+  window.__perf = { long: [], meas: [] }
+  const take = (list) => {
+    for (const e of list) {
+      if (e.entryType === 'longtask') window.__perf.long.push({ s: e.startTime, d: e.duration })
+      else if (/ (render|mount)$/.test(e.name)) window.__perf.meas.push([e.name, e.startTime])
+    }
+  }
+  const watch = (type) => {
+    try {
+      const po = new PerformanceObserver((l) => take(l.getEntries()))
+      po.observe({ type, buffered: true })
+      return po
+    } catch {
+      return null
+    }
+  }
+  const observers = [watch('longtask'), watch('measure')]
+  window.__perfFlush = () => observers.forEach((o) => o && take(o.takeRecords()))
+}
+
+// 在同源静态页里向新旧两个库各写 24 段缓存对话（与真实缓存同形：连续 600 条的对象数组），模拟长期使用的用户。
+async function preload(page) {
+  await page.goto(new URL('/icons/chat/arrow-down.svg', origin).href)
+  return page.evaluate(async ({ sessions, per }) => {
+    const j = await (await fetch('/__perf/fixture.json')).json()
+    const items = Array.isArray(j) ? j : j.items
+    const size = (it) => (it.text?.length ?? 0) + (it.prompt?.length ?? 0) + (it.detail?.length ?? 0) + (it.result?.preview?.length ?? 0)
+    const values = []
+    for (let k = 0; k < sessions; k++) {
+      const from = Math.floor((k * Math.max(0, items.length - per)) / (sessions - 1))
+      const slice = items.slice(from, from + per)
+      values.push([`preload:s${k}:live`, { v: 2, epoch: 'e', rev: 1, lastSeq: slice.at(-1).seq, olderSeq: slice[0].seq, support: null, items: slice, record: null, bytes: slice.reduce((n, it) => n + size(it), 0), usedAt: Date.now() - (k + 1) * 60_000 }])
+    }
+    const open = (name, stores) => new Promise((resolve, reject) => {
+      const req = indexedDB.open(name, 1)
+      req.onupgradeneeded = () => stores.forEach((s) => req.result.createObjectStore(s))
+      req.onsuccess = () => resolve(req.result)
+      req.onerror = () => reject(req.error)
+    })
+    const fill = (db, stores, put) => new Promise((resolve, reject) => {
+      const tx = db.transaction(stores, 'readwrite')
+      for (const [key, v] of values) put(tx, key, v)
+      tx.oncomplete = () => (db.close(), resolve())
+      tx.onerror = () => reject(tx.error)
+    })
+    await fill(await open('kite-conv-cache', ['entries']), ['entries'], (tx, k, v) => tx.objectStore('entries').put(v, k))
+    await fill(await open('kite-conv-cache-v2', ['entries', 'meta']), ['entries', 'meta'], (tx, k, v) => (tx.objectStore('entries').put(v, k), tx.objectStore('meta').put({ bytes: v.bytes, usedAt: v.usedAt }, k)))
+    return { items: items.length, bytes: values.reduce((n, [, v]) => n + v.bytes, 0), json: values.reduce((n, [, v]) => n + JSON.stringify(v).length, 0) }
+  }, { sessions: SESSIONS, per: PER_SESSION })
+}
+
+// 某个时间段里某组件的重渲染次数 = render 条数 − mount 条数（新挂上的组件不算重渲染）。
+function renders(meas, comp, from, to) {
+  let n = 0
+  for (const [name, t] of meas) {
+    if (t < from || t >= to) continue
+    if (name === `<${comp}> render`) n++
+    else if (name === `<${comp}> mount`) n--
+  }
+  return n
+}
+function rendersByComponent(meas, from, to) {
+  const by = {}
+  for (const [name, t] of meas) {
+    if (t < from || t >= to) continue
+    const m = /^<(.+)> (render|mount)$/.exec(name)
+    if (m) by[m[1]] = (by[m[1]] ?? 0) + (m[2] === 'render' ? 1 : -1)
+  }
+  return Object.fromEntries(Object.entries(by).filter(([, n]) => n > 0))
+}
+
+async function onePass(index) {
+  const context = await browser.newContext({ viewport: { width: 1366, height: 860 }, locale: 'zh-CN' })
+  await context.route('**/__perf/fixture.json', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: fixture }))
+  await context.addInitScript(collector)
+  const page = await context.newPage()
+  const loaded = await preload(page)
+  const url = new URL('/actions', origin)
+  url.search = new URLSearchParams({ mock: '1', opsEligible: '1', task: 'task:t_login', session: 's_lead', chatDemo: 'perf-large', chatReplay: '1', chatWindow: '1200', vuePerf: '1' })
+  await page.goto(url.href)
+  const composer = page.getByTestId('chat-composer')
+  const easy = page.getByTestId('uimode-pick-easy')
+  const toChat = page.getByTestId('stage-to-chat')
+  const more = page.getByTestId('stage-more')
+  await composer.or(easy).or(toChat).or(more).first().waitFor({ timeout: 90000 })
+  if (await easy.isVisible()) await easy.click()
+  if (!(await composer.isVisible()) && (await more.isVisible())) await more.click()
+  if (await toChat.isVisible()) await toChat.click()
+  await composer.waitFor({ timeout: 90000 })
+  await page.waitForFunction(() => window.__kiteReplay?.started, null, { timeout: 120000 })
+  await page.waitForFunction(() => window.__kiteReplay.done, null, { timeout: 180000, polling: 200 })
+  // 最后一拍上屏之后再静置 3 秒（此时最后一轮仍在进行）。
+  const lastAt = await page.evaluate(() => window.__kiteReplay.tickAt.at(-1))
+  const quietFrom = lastAt + 600
+  const wait = quietFrom + QUIET_MS - (await page.evaluate(() => performance.now()))
+  if (wait > 0) await page.waitForTimeout(wait + 100)
+  const data = await page.evaluate(async () => {
+    window.__perfFlush()
+    const keys = await new Promise((resolve) => {
+      const req = indexedDB.open('kite-conv-cache-v2')
+      req.onerror = () => resolve([])
+      req.onsuccess = () => {
+        const db = req.result
+        if (!db.objectStoreNames.contains('meta')) return resolve([])
+        const get = db.transaction('meta', 'readonly').objectStore('meta').getAllKeys()
+        get.onsuccess = () => (db.close(), resolve(get.result.map(String)))
+        get.onerror = () => resolve([])
+      }
+    })
+    const r = window.__kiteReplay
+    return { long: window.__perf.long, meas: window.__perf.meas, replay: { ticks: r.ticks, tickAt: r.tickAt, tickItems: r.tickItems, replies: r.replies, lastKey: r.lastKey }, metaKeys: keys }
+  })
+  const lastRowShown = await page.locator(`[data-row-key="${data.replay.lastKey}"]`).count()
+  await page.screenshot({ path: path.join(out, `pass${index}-end.png`) })
+  await context.close()
+
+  const { tickAt, tickItems, replies, ticks } = data.replay
+  const winFrom = tickAt[0]
+  const winTo = tickAt.at(-1) + 1000
+  const longs = data.long.filter((l) => l.s >= winFrom && l.s <= winTo).sort((a, b) => b.d - a.d)
+  const rowSum = (from, to, list) => list.reduce((n, c) => n + renders(data.meas, c, from, to), 0)
+  let worstOver = -Infinity
+  let worst = null
+  for (let i = 0; i < ticks; i++) {
+    const to = tickAt[i + 1] ?? winTo - 750
+    const n = rowSum(tickAt[i], to, ROW_COMPONENTS)
+    const over = n - (ROW_SLACK + tickItems[i])
+    if (over > worstOver) [worstOver, worst] = [over, { tick: i, count: n, budget: ROW_SLACK + tickItems[i], by: rendersByComponent(data.meas, tickAt[i], to) }]
+  }
+  const chatView = renders(data.meas, 'ChatView', winFrom, winTo)
+  const quietEnd = quietFrom + QUIET_MS
+  return {
+    pass: index,
+    preload: loaded,
+    ticks,
+    replies,
+    longestTaskMs: longs[0]?.d ?? 0,
+    topLongTasks: longs.slice(0, 3).map((l) => ({ start: Math.round(l.s), ms: Math.round(l.d), renders: rendersByComponent(data.meas, l.s - 100, l.s + l.d + 100) })),
+    metaHasConversationKey: data.metaKeys.some((k) => !k.startsWith('preload:')),
+    metaKeys: data.metaKeys.length,
+    rowOverBudgetWorst: worstOver,
+    worstTick: worst,
+    chatViewRenders: chatView,
+    chatViewBudget: ticks + replies,
+    quietChatView: renders(data.meas, 'ChatView', quietFrom, quietEnd),
+    quietRows: rowSum(quietFrom, quietEnd, QUIET_ROW_COMPONENTS),
+    quietByComponent: rendersByComponent(data.meas, quietFrom, quietEnd),
+    lastRowShown: lastRowShown > 0,
+  }
+}
+
+const passes = []
+for (let i = 1; i <= PASSES; i++) {
+  const r = await onePass(i)
+  passes.push(r)
+  console.log(`pass ${i}: ${JSON.stringify({ ...r, topLongTasks: undefined, worstTick: undefined })}`)
+}
+const best = (f) => Math.min(...passes.map(f))
+const best1 = best((p) => p.longestTaskMs)
+const best2 = best((p) => p.rowOverBudgetWorst)
+const best3 = best((p) => p.chatViewRenders - p.chatViewBudget)
+const bestQuietView = best((p) => p.quietChatView)
+const bestQuietRows = best((p) => p.quietRows)
+const failures = []
+const check = (ok, msg) => { if (!ok) failures.push(msg) }
+check(best1 <= MAX_LONG_TASK_MS, `J1 回放窗口内单次长任务最好一遍仍有 ${best1.toFixed(1)}ms（上限 ${MAX_LONG_TASK_MS}ms）；三遍 ${passes.map((p) => p.longestTaskMs.toFixed(1)).join(' / ')}；最长几个任务与对应时段的组件渲染：${JSON.stringify(passes.map((p) => p.topLongTasks))}`)
+check(passes.every((p) => p.metaHasConversationKey), 'J1 回放期间新库 meta 里没有出现本对话的键（缓存写入没有走过）')
+check(best2 <= 0, `J2 有一拍行级组件重渲染超过 2 + 本拍条目数：最好一遍最多超 ${best2}；${JSON.stringify(passes.map((p) => p.worstTick))}`)
+check(passes.every((p) => p.lastRowShown), 'J2 最后一拍后 DOM 里没有 data-row-key 等于 lastKey 的行（新内容没有上屏）')
+check(best3 <= 0, `J3 回放期间 ChatView 重渲染 ${passes.map((p) => `${p.chatViewRenders}/${p.chatViewBudget}`).join(' / ')}（渲染次数 / 拍数加应答数），最好一遍仍超 ${best3}`)
+check(bestQuietView === 0 && bestQuietRows === 0, `J4 静置 ${QUIET_MS / 1000} 秒仍有重渲染：ChatView ${bestQuietView}、行级组件 ${bestQuietRows}；${JSON.stringify(passes.map((p) => p.quietByComponent))}`)
+const result = { thresholds: { maxLongTaskMs: MAX_LONG_TASK_MS, rowSlack: ROW_SLACK, quietMs: QUIET_MS }, best: { longestTaskMs: best1, rowOverBudgetWorst: best2, chatViewOverBudget: best3, quietChatView: bestQuietView, quietRows: bestQuietRows }, passes, failures }
+await writeFile(path.join(out, 'result.json'), JSON.stringify(result, null, 2))
+console.log(`best: ${JSON.stringify(result.best)}`)
+await browser.close()
+if (failures.length) {
+  console.error(failures.join('\n'))
+  process.exit(1)
+}
+console.log('chat-stream-perf: ok')

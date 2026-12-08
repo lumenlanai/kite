@@ -39,8 +39,33 @@ export function markdownEngine(kind: MarkdownEngine): MarkdownIt {
   return md
 }
 
-// 代码块经 highlight.js 高亮。
+// 代码块经 highlight.js 高亮。同一段代码（语言 + 原文）只高亮一次：流式输出时前面已写完的代码块不再每次重算。
+// 模块级 LRU：最多 300 条、原文总字符不超过 2,000,000，超了按最久未用淘汰。
+const HIGHLIGHT_MAX_ENTRIES = 300
+const HIGHLIGHT_MAX_CHARS = 2_000_000
+const highlighted = new Map<string, { html: string; chars: number }>()
+let highlightedChars = 0
+
 function highlight(md: MarkdownIt, code: string, lang: string): string {
+  const key = `${lang}\0${code}`
+  const hit = highlighted.get(key)
+  if (hit) {
+    highlighted.delete(key)
+    highlighted.set(key, hit)
+    return hit.html
+  }
+  const html = highlightFresh(md, code, lang)
+  highlighted.set(key, { html, chars: code.length })
+  highlightedChars += code.length
+  for (const [oldest, v] of highlighted) {
+    if (highlighted.size <= HIGHLIGHT_MAX_ENTRIES && highlightedChars <= HIGHLIGHT_MAX_CHARS) break
+    highlighted.delete(oldest)
+    highlightedChars -= v.chars
+  }
+  return html
+}
+
+function highlightFresh(md: MarkdownIt, code: string, lang: string): string {
   if (lang && hljs.getLanguage(lang)) {
     try {
       return hljs.highlight(code, { language: lang, ignoreIllegals: true }).value

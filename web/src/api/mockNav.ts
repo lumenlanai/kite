@@ -118,7 +118,9 @@ export function navLongItems(now = Date.now()): ConvItem[] {
 
 /** 往后 / 以某条为锚 / 最新一窗：与 daemon 的 window() 同一语义（条数两头封顶，锚之前最多 limit/3）。 */
 export function windowOf(all: readonly ConvItem[], w: { beforeSeq?: number; afterSeq?: number; aroundSeq?: number; limit?: number }): { items: ConvItem[]; olderSeq: number; more: boolean; tail: boolean } {
-  const limit = Math.min(Math.max(1, w.limit ?? SNAPSHOT_DEFAULT_ITEMS), SNAPSHOT_MAX_ITEMS)
+  // ?chatWindow=<n>（≤1500，性能门用）把一窗的上限抬到 n；不带时与 daemon 一致。
+  const wanted = typeof location === 'undefined' ? 0 : Math.min(1500, Number(new URLSearchParams(location.search).get('chatWindow')) || 0)
+  const limit = Math.min(Math.max(1, w.limit ?? SNAPSHOT_DEFAULT_ITEMS), Math.max(SNAPSHOT_MAX_ITEMS, wanted))
   if (w.aroundSeq) {
     let anchor = -1
     for (let i = 0; i < all.length; i++) if (all[i]!.seq <= w.aroundSeq) anchor = i
@@ -170,8 +172,14 @@ export function totalNav(all: readonly ConvItem[]): number {
   return all.reduce((n, it) => n + navWeight(it), 0)
 }
 
-// perf-large：由 vite 中间件提供（不进仓库）。夹具可以是 ConvItem[] 或 { items: ConvItem[] }。
+// perf-large：由 vite 中间件提供（本机调试）或性能门的浏览器路由接到仓内样本。夹具可以是 ConvItem[] 或 { items: ConvItem[]; replay?: { ticks } }。
+// replay.ticks 是回放的各拍：每拍一批要 upsert 的条目与要撤回的编号（?chatReplay=1 时由演示服务按拍发出）。
+export interface PerfReplayTick {
+  items: ConvItem[]
+  retract?: { id: string }[]
+}
 let perfItems: ConvItem[] | null = null
+let perfTicks: PerfReplayTick[] = []
 let perfLoad: Promise<void> | null = null
 export function perfReady(): Promise<void> {
   // 性能门把这段（取回并解析整份夹具，真实链路上没有）从首屏时长里单独拆出来看。
@@ -181,6 +189,7 @@ export function perfReady(): Promise<void> {
     .then((j: unknown) => {
       const list = Array.isArray(j) ? j : ((j as { items?: ConvItem[] })?.items ?? [])
       perfItems = (list as ConvItem[]).filter((x) => !x.provisional).sort((a, b) => a.seq - b.seq)
+      perfTicks = (j as { replay?: { ticks?: PerfReplayTick[] } } | null)?.replay?.ticks ?? []
       performance.measure?.('kite-mock:fixture', { start: t0 })
     })
     .catch(() => {
@@ -190,5 +199,8 @@ export function perfReady(): Promise<void> {
 }
 export function perfLargeItems(): ConvItem[] {
   return perfItems ?? []
+}
+export function perfReplayTicks(): PerfReplayTick[] {
+  return perfTicks
 }
 // i18n-allow-block-end

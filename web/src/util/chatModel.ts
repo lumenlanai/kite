@@ -307,29 +307,33 @@ function localShell(record: DeliveryRecord, shellReady: boolean): { shellCommand
 export function withLocalDeliveries(entries: ChatEntry[], records: readonly DeliveryRecord[], now: number, previewOf?: PreviewOf, deliveredOn?: DeliveredOn, shellReady = false): ChatEntry[] {
   const paired = new Set<string>()
   const byId = new Map(records.map((r) => [r.deliveryId, r]))
-  for (const e of entries) {
+  // 不改入参：要改的条目写副本，其余原样（I1：派生函数不修改入参，身份才能按内容复用）。
+  const out = entries.slice()
+  for (let k = 0; k < out.length; k++) {
+    const e = out[k]!
     if (e.kind !== 'user' || !e.deliveryId) continue
     paired.add(e.deliveryId)
     const rec = byId.get(e.deliveryId)
+    const patch: Partial<Extract<ChatEntry, { kind: 'user' }>> = {}
     // 对话记录里这条送入的话只带「云鸢送的」，分不出是不是自动续上；来源以配对的送达记录为准，不按正文猜；无论记录里记的发送者是谁，都不冒充用户。
-    if (rec?.source === AUTO_CONTINUE) e.sender = { kind: 'system', name: '', class: AUTO_CONTINUE }
+    if (rec?.source === AUTO_CONTINUE) patch.sender = { kind: 'system', name: '', class: AUTO_CONTINUE }
     // Claude 的原生记录保留入队标识。匹配到已送达回执后，同一条气泡显示已读。
-    if (e.delivery === 'queued' && rec?.receipt === 'delivered') e.delivery = 'delivered'
+    if (e.delivery === 'queued' && rec?.receipt === 'delivered') patch.delivery = 'delivered'
     // 送达记录说这一轮没处理成，气泡显示失败。
     if (rec && deliveryUi(rec) === 'failed') {
       const failed = deliveryStateOf(rec, now, deliveredOn)
       if (failed === 'failed' || failed === 'needs_update') {
-        e.delivery = failed
-        if (rec.reason) e.deliveryReason = rec.reason
-        if (e.text || e.attachments.length) e.keptForResend = true
+        patch.delivery = failed
+        if (rec.reason) patch.deliveryReason = rec.reason
+        if (e.text || e.attachments.length) patch.keptForResend = true
       }
     }
+    if (Object.keys(patch).length) out[k] = { ...e, ...patch }
   }
   const lastTurn = [...entries].reverse().find((e) => e.kind === 'turn')
   const last = entries[entries.length - 1]
   // 排在最后的本机消息归到正在跑的这一轮；没有在跑的，算新的一轮。
   const tailTurn = lastTurn ? (lastTurn.kind === 'turn' && lastTurn.state === 'running' ? lastTurn.turn : lastTurn.turn + 1) : (last?.turn ?? 0) + 1
-  const out = entries.slice()
   const shown = records
     .filter((r) => !paired.has(r.deliveryId) && showLocalBubble(r, now, deliveredOn))
     .map((r) => ({ r, at: Date.parse(r.sentAt ?? r.createdAt) }))
