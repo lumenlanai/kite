@@ -112,7 +112,7 @@ async function onePass(index) {
   await page.addLocatorHandler(page.locator('.tut-skip'), (skip) => skip.click())
   const loaded = await preload(page)
   const url = new URL('/actions', origin)
-  url.search = new URLSearchParams({ mock: '1', opsEligible: '1', task: 'task:t_login', session: 's_lead', chatDemo: 'perf-large', chatReplay: '1', chatWindow: '1200', vuePerf: '1' })
+  url.search = new URLSearchParams({ mock: '1', opsEligible: '1', task: 'task:t_login', session: 's_lead', chatDemo: 'perf-large', chatReplay: '1', chatReplayDelay: '10000', chatWindow: '1200', vuePerf: '1' })
   await page.goto(url.href)
   const composer = page.getByTestId('chat-composer')
   const easy = page.getByTestId('uimode-pick-easy')
@@ -123,11 +123,13 @@ async function onePass(index) {
   if (!(await composer.isVisible()) && (await more.isVisible())) await more.click()
   if (await toChat.isVisible()) await toChat.click()
   await composer.waitFor({ timeout: 90000 })
-  // 回放开始前一直贴底（与用户停在最新一条一样）：行挂上去、高度量准之前，位置可能差几像素。
-  await page.evaluate(() => {
-    const go = () => { const sc = document.querySelector('[data-testid="chat-scroll"]'); if (sc) sc.scrollTop = sc.scrollHeight }
-    const timer = setInterval(() => (window.__kiteReplay?.started ? clearInterval(timer) : go()), 150)
-  })
+  // 回放开始前停在最新一条（与用户停在底部一样）：贴到底并等尾部那一行真的挂上，再让回放开始（回放延迟 10 秒）。
+  await page.waitForFunction(() => {
+    const sc = document.querySelector('[data-testid="chat-scroll"]')
+    if (sc) sc.scrollTop = sc.scrollHeight
+    return !!document.querySelector('[data-testid="chat-rows"]')?.lastElementChild?.classList.contains('chv-row')
+  }, null, { timeout: 9000, polling: 150 })
+  await page.waitForTimeout(500)
   // 观测器自检：页里故意占 120ms，长任务观测器必须记到，否则「长任务 0」不可信。
   await page.evaluate(() => { for (const t = performance.now(); performance.now() - t < 120;); })
   await page.waitForFunction(() => window.__kiteReplay?.started, null, { timeout: 120000 })
