@@ -62,7 +62,7 @@ func hnCategory(kind string, detail map[string]any) string {
 }
 
 // hnDigestLines 写合并提醒：只有数量与分类，不带任何一路的正文；末尾一句告诉主持去哪里看。
-func hnDigestLines(loc agenttext.Locale, counts map[string]int) []string {
+func hnDigestLines(loc agenttext.Locale, counts map[string]int, reviewItems []string) []string {
 	phrases := []struct{ cat, key string }{
 		{hnCatAsk, "notice.member.hn.ask"},
 		{hnCatReview, "notice.member.hn.review"},
@@ -74,16 +74,35 @@ func hnDigestLines(loc agenttext.Locale, counts map[string]int) []string {
 	var parts []string
 	for _, p := range phrases {
 		if n := counts[p.cat]; n > 0 {
-			parts = append(parts, agenttext.T(loc, p.key, agenttext.P{"count": n}))
+			part := agenttext.T(loc, p.key, agenttext.P{"count": n})
+			if p.cat == hnCatReview && len(reviewItems) > 0 {
+				part += strings.Join(reviewItems, "")
+				if n > 5 {
+					part += agenttext.T(loc, "notice.member.hn.review_more", agenttext.P{"n": n})
+				}
+			}
+			parts = append(parts, part)
 		}
 	}
 	if len(parts) == 0 {
 		return nil
 	}
-	return []string{
+	lines := []string{
 		agenttext.T(loc, "notice.member.hn.head", agenttext.P{"parts": strings.Join(parts, agenttext.T(loc, "notice.member.hn.separator", nil))}),
 		agenttext.T(loc, "notice.member.hn.tail", nil),
 	}
+	if counts[hnCatReview] > 0 {
+		lines = append(lines, agenttext.T(loc, "notice.member.hn.tail_review", nil))
+	}
+	return lines
+}
+
+func hnSubmissionItem(loc agenttext.Locale, lane, id string, version any) string {
+	item := agenttext.T(loc, "notice.member.hn.review_item", agenttext.P{"laneKey": lane, "submissionId": id})
+	if n, ok := version.(float64); ok && n > 0 {
+		item += fmt.Sprintf(" v%d", int(n))
+	}
+	return item
 }
 
 // hnSubmissionRef：交审提醒带上交审编号，主持经 get_notice_refs 取。

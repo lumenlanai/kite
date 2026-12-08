@@ -342,15 +342,22 @@ func (a *App) agentDossierDispatch(ctx context.Context, c agentCredential, name 
 		}
 		return map[string]any{"actions": list}, nil
 	case sessiontools.GetActionResumePack:
-		var p dossierTarget
-		if jsonx.DecodeStrict(raw, &p) != nil {
+		var p struct {
+			dossierTarget
+			Section string `json:"section"`
+			After   string `json:"after"`
+		}
+		if jsonx.DecodeStrict(raw, &p) != nil || p.After != "" && p.Section == "" {
 			return nil, errInvalidArguments
 		}
-		t, err := a.resolveDossierTask(ctx, owner, p)
+		t, err := a.resolveDossierTask(ctx, owner, p.dossierTarget)
 		if err != nil {
 			return nil, err
 		}
-		pack, err := a.buildResumePack(ctx, owner, t.ID)
+		if p.Section != "" {
+			return a.resumePackSection(ctx, t, p.Section, p.After)
+		}
+		pack, err := a.buildResumePackFor(ctx, t)
 		if err != nil {
 			return nil, err
 		}
@@ -1217,13 +1224,32 @@ func (a *App) agentOverviewTool(ctx context.Context, c agentCredential, name str
 		if err != nil {
 			return nil, err
 		}
-		views, err := a.todoViews(ctx, owner, t.ID, func(td ActionTodo) bool {
-			return (p.Who == "all" || td.Who == p.Who) && (p.State == "all" || td.State == p.State)
-		})
+		views, err := a.todoViews(ctx, owner, t.ID, nil)
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"actionId": t.ID, "todos": views}, nil
+		counts := map[string]map[string]int{
+			"user": {"open": 0, "done": 0, "dropped": 0},
+			"host": {"open": 0, "done": 0, "dropped": 0},
+		}
+		filtered := views[:0]
+		for _, td := range views {
+			if byState := counts[td.Who]; byState != nil {
+				if _, known := byState[td.State]; known {
+					byState[td.State]++
+				}
+			}
+			if (p.Who == "all" || td.Who == p.Who) && (p.State == "all" || td.State == p.State) {
+				filtered = append(filtered, td)
+			}
+		}
+		out := map[string]any{"actionId": t.ID, "filter": map[string]string{"who": p.Who, "state": p.State}, "todos": filtered, "counts": counts}
+		if len(filtered) == 0 {
+			if hint := actionTodoEmptyHint(a.agentLocaleOf(callerSessionOf(c)), counts, p.Who, p.State); hint != "" {
+				out["hint"] = hint
+			}
+		}
+		return out, nil
 	case sessiontools.SetActionTodoState:
 		var p struct {
 			dossierTarget
@@ -1270,6 +1296,25 @@ func (a *App) agentOverviewTool(ctx context.Context, c agentCredential, name str
 }
 
 // todoViews 取待办加上用户对它们的回复（网页档案与 list_action_todos 共用）。
+func actionTodoEmptyHint(loc agenttext.Locale, counts map[string]map[string]int, who, state string) string {
+	for _, otherState := range []string{"open", "done", "dropped"} {
+		for _, otherWho := range []string{"host", "user"} {
+			n := counts[otherWho][otherState]
+			if n == 0 {
+				continue
+			}
+			return agenttext.T(loc, "action.todos.empty_filter", agenttext.P{
+				"who":        agenttext.T(loc, "action.todos.who_"+who, nil),
+				"state":      agenttext.T(loc, "action.todos.state_"+state, nil),
+				"otherWho":   agenttext.T(loc, "action.todos.who_"+otherWho, nil),
+				"otherState": agenttext.T(loc, "action.todos.state_"+otherState, nil),
+				"n":          n, "w": otherWho, "s": otherState,
+			})
+		}
+	}
+	return ""
+}
+
 func (a *App) todoViews(ctx context.Context, owner, taskID string, keep func(ActionTodo) bool) ([]actionTodoView, error) {
 	todos, err := a.dossier.ListTodos(ctx, owner, taskID, false)
 	if err != nil {

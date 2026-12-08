@@ -2,10 +2,13 @@ package relay
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -99,11 +102,16 @@ type resumeLaneMin struct {
 //	local：自有条件编号；
 //	robin：项目管理应用判据覆盖，每条是 [别名, 判据编号]（别名在顶层 milestoneAliases 里对应 [项目, 里程碑]），
 //	       没有别名可用时是完整的 [项目, 里程碑, 判据编号]；
-//	other：其余覆盖（计划条目、带理由或证据阶段的覆盖等）原样完整保留。
+//	other：其余覆盖，项目与里程碑坐标同样使用别名。
 type resumeCoversMin struct {
-	Local []string    `json:"local,omitempty"`
-	Robin [][]string  `json:"robin,omitempty"`
-	Other []LaneCover `json:"other,omitempty"`
+	Local []string           `json:"local,omitempty"`
+	Robin [][]string         `json:"robin,omitempty"`
+	Other []resumeOtherCover `json:"other,omitempty"`
+}
+
+type resumeOtherCover struct {
+	LaneCover
+	Alias string `json:"alias,omitempty"`
 }
 
 func groupLaneCovers(cs []LaneCover, aliases map[[2]string]string) *resumeCoversMin {
@@ -123,7 +131,14 @@ func groupLaneCovers(cs []LaneCover, aliases map[[2]string]string) *resumeCovers
 				g.Robin = append(g.Robin, []string{c.ProjectID, c.MilestoneID, c.Code})
 			}
 		default:
-			g.Other = append(g.Other, c)
+			item := resumeOtherCover{LaneCover: c, Alias: aliases[[2]string{c.ProjectID, c.MilestoneID}]}
+			if item.Alias != "" {
+				item.ProjectID, item.MilestoneID = "", ""
+			}
+			if item.Kind == "support" {
+				item.Reason = clampRunes(oneLine(item.Reason), 40)
+			}
+			g.Other = append(g.Other, item)
 		}
 	}
 	return g
@@ -150,7 +165,14 @@ func (g *resumeCoversMin) ungroup() []LaneCover {
 			out = append(out, LaneCover{Kind: "robin_criterion", MilestoneID: resumeAliasMark + r[0], Code: r[1]})
 		}
 	}
-	return append(out, g.Other...)
+	for _, item := range g.Other {
+		c := item.LaneCover
+		if item.Alias != "" {
+			c.MilestoneID = resumeAliasMark + item.Alias
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 // resolveAliases 把读回的别名覆盖还原成完整坐标。别名表里没有的别名保持原样（带记号），不猜。
@@ -160,7 +182,7 @@ func (p *actionResumePack) resolveAliases() {
 	}
 	for i := range p.Lanes {
 		for j, c := range p.Lanes[i].Covers {
-			if c.Kind != "robin_criterion" || c.ProjectID != "" || !strings.HasPrefix(c.MilestoneID, resumeAliasMark) {
+			if c.ProjectID != "" || !strings.HasPrefix(c.MilestoneID, resumeAliasMark) {
 				continue
 			}
 			if pair, ok := p.MilestoneAliases[strings.TrimPrefix(c.MilestoneID, resumeAliasMark)]; ok {
@@ -229,7 +251,8 @@ type resumeProposal struct {
 }
 
 type actionResumePack struct {
-	Dossier       ext.DossierUsage `json:"dossier"`
+	Continuations []resumeContinuation `json:"continuations,omitempty"`
+	Dossier       ext.DossierUsage     `json:"dossier"`
 	teamNormsText string
 	Rules         *resumeRulesView   `json:"rules,omitempty"`
 	RulesWarning  string             `json:"rulesWarning,omitempty"`
@@ -280,7 +303,9 @@ type actionResumePack struct {
 	textOmit   map[string]bool
 	// logFull：运行记录压缩前各条的单行原文（按编号），truncated.logBody 据此按「最终保留的记录里正文被截短的条数」重算，
 	// 同一条经过多个档位只计一次，后来被丢掉的记录不计。
-	logFull map[int64]string
+	logFull  map[int64]string
+	logTotal int
+	paging   bool
 }
 
 type resumeRulesView struct {
@@ -330,8 +355,8 @@ func (a *App) buildResumePack(ctx context.Context, owner, taskID string) (action
 }
 
 func (a *App) buildResumePackFor(ctx context.Context, t AgentTask) (actionResumePack, error) {
-	fail := func(err error) (actionResumePack, error) {
-		return actionResumePack{}, fmt.Errorf("request_unavailable: %w", err)
+	fail := func(part string, err error) (actionResumePack, error) {
+		return actionResumePack{}, resumePartError{part, err}
 	}
 	pack := actionResumePack{Action: actionHeadOf(t)}
 	if a.rules == nil {
@@ -352,15 +377,15 @@ func (a *App) buildResumePackFor(ctx context.Context, t AgentTask) (actionResume
 	var err error
 	pack.Dossier, err = a.dossierUsage(ctx, t.Owner, t.ID)
 	if err != nil {
-		return fail(err)
+		return fail("usage", err)
 	}
 	pack.BindingView, err = a.projectActionBinding(ctx, t)
 	if err != nil {
-		return fail(err)
+		return fail("binding", err)
 	}
 	docs, err := a.dossier.ListDocs(ctx, t.Owner, t.ID)
 	if err != nil {
-		return fail(err)
+		return fail("docs", err)
 	}
 	pack.Files = withGeneratedPlan(docs, t)
 	for _, d := range docs {
@@ -370,7 +395,7 @@ func (a *App) buildResumePackFor(ctx context.Context, t AgentTask) (actionResume
 	}
 	if t.GoalDocPath != "" {
 		if goal, ok, err := a.dossier.GetDoc(ctx, t.Owner, t.ID, t.GoalDocPath, 0); err != nil {
-			return fail(err)
+			return fail("goal", err)
 		} else if ok && utf8.Valid(goal.Content) {
 			if len(goal.Content) > resumePackGoalBytes {
 				pack.Goal, pack.GoalTruncated = clampUTF8(string(goal.Content), resumePackGoalBytes), true
@@ -381,7 +406,7 @@ func (a *App) buildResumePackFor(ctx context.Context, t AgentTask) (actionResume
 	}
 	lanes, err := a.dossier.ListLanes(ctx, t.Owner, t.ID)
 	if err != nil {
-		return fail(err)
+		return fail("lanes", err)
 	}
 	live := a.taskSessions(t.ID)
 	inLane := map[string]bool{}
@@ -398,17 +423,22 @@ func (a *App) buildResumePackFor(ctx context.Context, t AgentTask) (actionResume
 	}
 	todos, err := a.dossier.ListTodos(ctx, t.Owner, t.ID, true)
 	if err != nil {
-		return fail(err)
+		return fail("todos", err)
 	}
 	todos = presentTodos(todos)
-	sort.SliceStable(todos, func(i, j int) bool { return todos[i].Who == "user" && todos[j].Who != "user" })
+	sort.SliceStable(todos, func(i, j int) bool {
+		if todos[i].Who != todos[j].Who {
+			return todos[i].Who == "user"
+		}
+		return todos[i].UpdatedAt.After(todos[j].UpdatedAt)
+	})
 	pack.OpenTodos = todos
 	if pack.OpenTodos == nil {
 		pack.OpenTodos = []ActionTodo{}
 	}
 	pack.Log, err = a.dossier.ListLogTail(ctx, t.Owner, t.ID, resumePackLogTail)
 	if err != nil {
-		return fail(err)
+		return fail("log", err)
 	}
 	if pack.Log == nil {
 		pack.Log = []ActionLogEntry{}
@@ -423,7 +453,7 @@ func (a *App) buildResumePackFor(ctx context.Context, t AgentTask) (actionResume
 	}
 	pack.Refs, err = a.dossier.ListRefs(ctx, t.Owner, t.ID)
 	if err != nil {
-		return fail(err)
+		return fail("docs", err)
 	}
 	if pack.Refs == nil {
 		pack.Refs = []ActionRef{}
@@ -431,7 +461,7 @@ func (a *App) buildResumePackFor(ctx context.Context, t AgentTask) (actionResume
 	pack.HeldNotices = a.heldNoticeCount(ctx, t)
 	criteria, rev, err := a.dossier.ListCriteria(ctx, t.Owner, t.ID)
 	if err != nil {
-		return fail(err)
+		return fail("binding", err)
 	}
 	pack.Criteria, pack.CriteriaRev = resumeCriterionViews(criteria), rev
 	if props, err := a.dossier.ListCriteriaProposals(ctx, t.Owner, true, 50); err == nil {
@@ -458,7 +488,7 @@ func (a *App) buildResumePackFor(ctx context.Context, t AgentTask) (actionResume
 	pack.WhileAwayUpdate = a.heldUserUpdates(ctx, t)
 	projection, err := a.projectActionDigestWithBinding(ctx, t, "", pack.BindingView)
 	if err != nil {
-		return fail(err)
+		return fail("lanes", err)
 	}
 	pack.Digest = renderActionDigest(t, projection, "", actionDigestFullBytes)
 	pack.Intakes = projection.Intakes
@@ -467,6 +497,7 @@ func (a *App) buildResumePackFor(ctx context.Context, t AgentTask) (actionResume
 	// The rendered pack is the sole prose copy; keep the digest cursor and
 	// status without repeating goal and lane text in a second summary.
 	pack.Digest.Text = ""
+	pack.Digest.PendingSubmissions = nil // 交审明细在续接包的 submissions 中。
 	pack.Milestones, pack.MilestonesStatus = resumeMilestones(pack.BindingView)
 	pack.PullRequests, pack.MergedPullRequests, pack.SkippedPullRequests = a.resumePullRequests(ctx, t, pack.Lanes)
 	// PR 要从完整的交付里取，所以去重封顶放在它之后。
@@ -479,13 +510,248 @@ func (a *App) buildResumePackFor(ctx context.Context, t AgentTask) (actionResume
 	pack.renderText = func(o resumeTextOpts) string {
 		p := snapshot
 		p.textLevel, p.textOmit, p.Lanes, p.MilestoneAliases = o.level, o.omit, o.lanes, o.aliases
+		p.Continuations = o.continuations
+		if o.paged {
+			p.paging = true
+			p.Goal, p.Criteria, p.OpenTodos, p.Log = o.goal, nil, nil, nil
+			p.BindingView, p.Milestones, p.Finalized = actionBindingView{}, nil, nil
+			p.Lanes, p.TodoReplies, p.Unassigned = nil, nil, nil
+			p.Files, p.Refs, p.WhileAwayUpdate, p.PullRequests = nil, nil, nil, nil
+			p.LastHandoff, p.teamNormsText = "", ""
+			p.Rules = nil
+		}
 		return a.renderResumePack(t, p, 8<<10)
 	}
 	pack.Text = pack.renderText(resumeTextOpts{lanes: pack.Lanes})
 	if err = boundActionResumePack(&pack); err != nil {
-		return fail(err)
+		return actionResumePack{}, err
+	}
+	if pack.Truncated["log"] > 0 {
+		if err := a.visitResumeLog(ctx, t, func(ActionLogEntry) { pack.logTotal++ }); err != nil {
+			return fail("log", err)
+		}
+		if err := boundActionResumePack(&pack); err != nil {
+			return actionResumePack{}, err
+		}
 	}
 	return pack, nil
+}
+
+type resumePartError struct {
+	Part  string
+	cause error
+}
+
+func (e resumePartError) Error() string { return "request_unavailable" }
+func (e resumePartError) Unwrap() error { return e.cause }
+
+var errResumeCursorStale = errors.New("resume_cursor_stale")
+
+type resumeSectionArgs struct {
+	ActionID string `json:"actionId"`
+	Section  string `json:"section"`
+	After    string `json:"after,omitempty"`
+}
+
+type resumeSectionNext struct {
+	Tool      string            `json:"tool"`
+	Arguments resumeSectionArgs `json:"arguments"`
+}
+
+func resumeSectionCall(actionID, section, key string) resumeSectionNext {
+	args := resumeSectionArgs{ActionID: actionID, Section: section}
+	if key != "" {
+		args.After = base64.StdEncoding.EncodeToString([]byte(section + ":" + key))
+	}
+	return resumeSectionNext{Tool: sessiontools.GetActionResumePack, Arguments: args}
+}
+
+type resumeContinuation struct {
+	Section string            `json:"section"`
+	Shown   int               `json:"shown"`
+	Total   int               `json:"total"`
+	Next    resumeSectionNext `json:"next"`
+}
+
+type resumeSectionPage struct {
+	ActionID         string               `json:"actionId"`
+	Section          string               `json:"section"`
+	Items            []any                `json:"items"`
+	Total            int                  `json:"total"`
+	MilestoneAliases map[string][2]string `json:"milestoneAliases,omitempty"`
+	Next             *resumeSectionNext   `json:"next,omitempty"`
+}
+
+type resumeSectionItem struct {
+	key   string
+	value any
+}
+
+type resumeTodoMin struct {
+	ID          int64  `json:"id"`
+	Version     int    `json:"version"`
+	Who         string `json:"who"`
+	State       string `json:"state"`
+	Kind        string `json:"kind"`
+	LaneKey     string `json:"laneKey,omitempty"`
+	Body        string `json:"body"`
+	ReplyCount  int    `json:"replyCount,omitempty"`
+	LatestReply string `json:"latestReply,omitempty"`
+}
+
+func (a *App) resumePackSection(ctx context.Context, t AgentTask, section, after string) (resumeSectionPage, error) {
+	var anchor string
+	if after != "" {
+		decoded, err := base64.StdEncoding.DecodeString(after)
+		prefix, key, found := strings.Cut(string(decoded), ":")
+		if err != nil || !found || prefix != section || key == "" {
+			return resumeSectionPage{}, errInvalidArguments
+		}
+		anchor = key
+	}
+	items, aliases, err := a.resumeSectionItems(ctx, t, section)
+	if err != nil {
+		return resumeSectionPage{}, err
+	}
+	start := 0
+	if anchor != "" {
+		i := slices.IndexFunc(items, func(item resumeSectionItem) bool { return item.key == anchor })
+		if i < 0 {
+			return resumeSectionPage{}, hintedError{code: errResumeCursorStale.Error(), hint: agenttext.T(agenttext.ZH, "resume.paged.cursor_stale", nil)}
+		}
+		start = i + 1
+	}
+	page := resumeSectionPage{ActionID: t.ID, Section: section, Total: len(items), Items: []any{}}
+	for i := start; i < len(items); i++ {
+		item := items[i]
+		candidate := page
+		candidate.Items = append(page.Items, item.value)
+		if lane, ok := item.value.(resumeLaneView); ok {
+			candidate.MilestoneAliases = resumeAliasesForLanes([]resumeLaneView{lane}, aliases)
+			for alias, pair := range page.MilestoneAliases {
+				candidate.MilestoneAliases[alias] = pair
+			}
+		}
+		if i+1 < len(items) {
+			next := resumeSectionCall(t.ID, section, item.key)
+			candidate.Next = &next
+		} else {
+			candidate.Next = nil
+		}
+		raw, err := json.Marshal(candidate)
+		if err != nil {
+			return resumeSectionPage{}, err
+		}
+		if len(raw) > resumePackMaxBytes {
+			if len(page.Items) == 0 {
+				return resumeSectionPage{}, resumePartError{"lanes", errors.New("resume item exceeds page budget")}
+			}
+			break
+		}
+		page = candidate
+	}
+	return page, nil
+}
+
+func (a *App) resumeSectionItems(ctx context.Context, t AgentTask, section string) ([]resumeSectionItem, map[string][2]string, error) {
+	var items []resumeSectionItem
+	var aliases map[string][2]string
+	fail := func(part string, err error) ([]resumeSectionItem, map[string][2]string, error) {
+		return nil, nil, resumePartError{part, err}
+	}
+	switch section {
+	case "log":
+		err := a.visitResumeLog(ctx, t, func(row ActionLogEntry) {
+			row.Writer, row.Refs, row.Body = "", nil, clampRunes(oneLine(row.Body), 100)
+			items = append(items, resumeSectionItem{strconv.FormatInt(row.ID, 10), row})
+		})
+		if err != nil {
+			return fail("log", err)
+		}
+		slices.Reverse(items)
+	case "todos":
+		todos, err := a.dossier.ListTodos(ctx, t.Owner, t.ID, true)
+		if err != nil {
+			return fail("todos", err)
+		}
+		replies, err := a.dossier.ListTodoReplies(ctx, t.Owner, t.ID)
+		if err != nil {
+			return fail("todos", err)
+		}
+		count, latest := map[int64]int{}, map[int64]string{}
+		for _, reply := range replies {
+			count[reply.TodoID]++
+			latest[reply.TodoID] = clampRunes(oneLine(reply.Text), 100)
+		}
+		todos = presentTodos(todos)
+		sort.Slice(todos, func(i, j int) bool { return todos[i].ID < todos[j].ID })
+		for _, row := range todos {
+			view := resumeTodoMin{ID: row.ID, Version: row.Version, Who: row.Who, State: row.State, Kind: row.Kind,
+				LaneKey: row.LaneKey, Body: clampRunes(row.Body, actionTodoBodyMaxRunes), ReplyCount: count[row.ID], LatestReply: latest[row.ID]}
+			items = append(items, resumeSectionItem{strconv.FormatInt(row.ID, 10), view})
+		}
+	case "milestones":
+		binding, err := a.projectActionBinding(ctx, t)
+		if err != nil {
+			return fail("binding", err)
+		}
+		if binding.CriteriaStatus == "unavailable" {
+			return fail("binding", errRobinUnavailable)
+		}
+		milestones, _ := resumeMilestones(binding)
+		for _, row := range milestones {
+			row.Name, row.Status, row.Unmet, row.UnmetMore = "", "", nil, 0
+			items = append(items, resumeSectionItem{row.ProjectID + "/" + row.MilestoneID, row})
+		}
+	case "lanes":
+		lanes, err := a.dossier.ListLanes(ctx, t.Owner, t.ID)
+		if err != nil {
+			return fail("lanes", err)
+		}
+		projection := actionDigestState{Lanes: a.projectActionLanes(t, lanes, time.Now())}
+		if err := a.projectSubmissions(ctx, t, "", &projection); err != nil {
+			return fail("lanes", err)
+		}
+		pack := actionResumePack{Lanes: projection.Lanes, Truncated: map[string]int{}}
+		cutLaneToMinimal(&pack)
+		aliases = pack.MilestoneAliases
+		for _, row := range pack.Lanes {
+			items = append(items, resumeSectionItem{row.LaneKey, row})
+		}
+	case "criteria":
+		criteria, _, err := a.dossier.ListCriteria(ctx, t.Owner, t.ID)
+		if err != nil {
+			return fail("binding", err)
+		}
+		for _, row := range criteria {
+			view := resumeCriterionView{ID: row.ID, Version: row.Version, State: row.State, Progress: row.Progress, Title: clampRunes(row.Title, 24)}
+			items = append(items, resumeSectionItem{row.ID, view})
+		}
+	default:
+		return nil, nil, errInvalidArguments
+	}
+	if section != "todos" && section != "log" {
+		slices.SortFunc(items, func(a, b resumeSectionItem) int { return strings.Compare(a.key, b.key) })
+	}
+	return items, aliases, nil
+}
+
+func (a *App) visitResumeLog(ctx context.Context, t AgentTask, visit func(ActionLogEntry)) error {
+	const batchSize = 500
+	var last int64
+	for {
+		rows, err := a.dossier.ListLogAfter(ctx, t.Owner, t.ID, last, batchSize)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			visit(row)
+			last = row.ID
+		}
+		if len(rows) < batchSize {
+			return nil
+		}
+	}
 }
 
 func laneStatusLabel(s string) string {
@@ -546,10 +812,10 @@ func (a *App) renderResumePack(t AgentTask, p actionResumePack, budgets ...int) 
 	}
 	var head strings.Builder
 	fmt.Fprintf(&head, "【云鸢 · 会话续接】你现在是会话「%s」的主持（会话编号 %s，状态 %s）。这份说明代替了前任主持的全部上下文；需要细节时用工具读，不要读前任所在电脑上的本地路径。\n", oneLine(t.Codename), t.ID, oneLine(p.Action.State))
-	if t.Brief != "" {
+	if t.Brief != "" && !p.paging {
 		fmt.Fprintf(&head, "简介：%s\n", oneLine(t.Brief))
 	}
-	if l := decodeLaunch(t.LaunchJSON); l != (actionLaunchSpec{}) {
+	if l := decodeLaunch(t.LaunchJSON); l != (actionLaunchSpec{}) && !p.paging {
 		fmt.Fprintf(&head, "建议的启动设定：电脑 %s · 目录 %s · %s %s %s\n", orDash(oneLine(a.machineNameOnly(l.MachineID))), orDash(oneLine(l.Workspace)), orDash(oneLine(l.Agent)), oneLine(l.Model), oneLine(l.Effort))
 	}
 	if p.textLevel >= 2 {
@@ -721,7 +987,16 @@ func (a *App) renderResumePack(t AgentTask, p actionResumePack, budgets ...int) 
 	if p.HeldNotices > 0 {
 		held = fmt.Sprintf(qualifyKiteText("\n## 攒下的成员动静\n没人主持期间攒下了 %d 条成员动静，还没送出；你接手后它们会补送到你这里，也可以直接用 wait_events（不带 cursor）取。\n"), p.HeldNotices)
 	}
-	footer := qualifyKiteText("\n## 接手第一步\n先核对上面各个成员的对话此刻的状态（list_sessions），再挂上 wait_events 等成员的动静，然后处理「等用户」的待办，并按各个成员进展及时更新「达成条件」的状态与进度；需要用户拍板时用 request_review，并把待决项编号记到那条待办上。需要细节时读档案文件，不读本地路径；文件目录被裁剪时用 list_action_files 分页，证据链接按其固定版本读取。每做一个裁定、派出、审查、合入，都记一条运行记录。")
+	footer := "\n## 接手第一步\n"
+	if len(p.Continuations) > 0 {
+		loc := a.agentLocaleOf(t.MainSessionID)
+		sections := make([]string, 0, len(p.Continuations))
+		for _, c := range p.Continuations {
+			sections = append(sections, agenttext.T(loc, "resume.paged."+c.Section, nil))
+		}
+		footer += agenttext.T(loc, "resume.paged.first", agenttext.P{"sections": strings.Join(sections, agenttext.T(loc, "resume.paged.separator", nil))}) + "\n"
+	}
+	footer += qualifyKiteText("先核对上面各个成员的对话此刻的状态（list_sessions），再挂上 wait_events 等成员的动静，然后处理「等用户」的待办，并按各个成员进展及时更新「达成条件」的状态与进度；需要用户拍板时用 request_review，并把待决项编号记到那条待办上。需要细节时读档案文件，不读本地路径；文件目录被裁剪时用 list_action_files 分页，证据链接按其固定版本读取。每做一个裁定、派出、审查、合入，都记一条运行记录。")
 	if p.Dossier.State == "near" || p.Dossier.State == "full" {
 		usage := agenttext.T(agenttext.ZH, "runtime.dossier.resume_usage", agenttext.P{
 			"used": dossierByteLabel(p.Dossier.UsedBytes), "limit": dossierByteLabel(p.Dossier.LimitBytes),
@@ -784,7 +1059,7 @@ func (a *App) renderResumePack(t AgentTask, p actionResumePack, budgets ...int) 
 	}
 	body := assemble()
 	// 仍超出就继续整节让掉可选的几节；条件、分路名册、待办与「接手第一步」是必备内容，不截。
-	// 必备内容自己就超限的极端情形，由 boundActionResumePack 给出显式失败。
+	// 必备内容超限时，由 boundActionResumePack 提供分节续读。
 	for _, key := range resumeTextYield {
 		if len(body) <= maxBytes {
 			break
@@ -1049,7 +1324,7 @@ func (a *App) planActionStart(ctx context.Context, owner string, actor dossierAc
 	}
 	// 预览里的摘要（待办数、目标前 200 字）只是给用户看一眼；续接包装不下也不能挡住「继续」。
 	pack, err := a.buildResumePackFor(ctx, t)
-	if err != nil && !errors.Is(err, errResumeRequiredTooLarge) {
+	if err != nil {
 		return actionStartPlan{}, err
 	}
 	plan := actionStartPlan{Mode: a.actionStartMode(ctx, owner, t, p), Action: actionHeadOf(t), Params: startParamsView(p), executionParams: p, MachineName: a.machineNameOnly(p.MachineID), SlotsRequired: 1}

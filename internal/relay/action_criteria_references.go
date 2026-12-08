@@ -2,7 +2,6 @@ package relay
 
 import (
 	"context"
-	"errors"
 	"slices"
 )
 
@@ -14,7 +13,7 @@ func appendCriterionRef(refs []ActionCriterionRef, r ActionCriterionRef) []Actio
 	}
 	return refs
 }
-func validateCriterionRefs(b ActionBinding, refs []ActionCriterionRef) error {
+func validateCriterionRefs(t AgentTask, b ActionBinding, refs []ActionCriterionRef) error {
 	if len(refs) > actionCriterionRefsMax {
 		return errInvalidArguments
 	}
@@ -22,7 +21,7 @@ func validateCriterionRefs(b ActionBinding, refs []ActionCriterionRef) error {
 	for _, r := range refs {
 		p, ok := b.project(r.ProjectID)
 		if !ok || !slices.Contains(p.MilestoneIDs, r.MilestoneID) {
-			return errors.New("lane_coverage_out_of_scope")
+			return scopeCoverageReceipt(t, b, r, "milestoneId")
 		}
 		if r.ProjectID == "" || r.MilestoneID == "" || r.Code == "" || len(r.Code) > 64 || seen[r] {
 			return errInvalidArguments
@@ -35,7 +34,7 @@ func validateCriterionRefs(b ActionBinding, refs []ActionCriterionRef) error {
 	return nil
 }
 func (a *App) setActionCriterionRefs(ctx context.Context, owner string, actor dossierActor, taskID string, expected uint64, refs []ActionCriterionRef) (dossierUpdateResult, actionBindingView, error) {
-	return a.changeActionGovernance(ctx, owner, actor, taskID, expected, func(_ AgentTask, g ActionGovernance) (ActionGovernance, error) {
+	return a.changeActionGovernance(ctx, owner, actor, taskID, expected, func(t AgentTask, g ActionGovernance) (ActionGovernance, error) {
 		for _, r := range refs {
 			if r.Code == "*" && !slices.Contains(g.CriterionRefs, r) {
 				return g, errInvalidArguments
@@ -44,10 +43,10 @@ func (a *App) setActionCriterionRefs(ctx context.Context, owner string, actor do
 		scope := g.Binding
 		for _, r := range refs {
 			if !refInBinding(scope, r) && !slices.Contains(g.CriterionRefs, r) {
-				return g, errors.New("lane_coverage_out_of_scope")
+				return g, scopeCoverageReceipt(t, scope, r, "milestoneId")
 			}
 		}
-		if err := validateCriterionRefs(referenceReadScope(scope, refs), refs); err != nil {
+		if err := validateCriterionRefs(t, referenceReadScope(scope, refs), refs); err != nil {
 			return g, err
 		}
 		g.CriterionRefs = refs

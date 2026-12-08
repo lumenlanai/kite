@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/kit/digest"
@@ -387,23 +389,102 @@ func seedResumeIntakes(t *testing.T, a *App, taskID string, n, runes int) {
 	}
 }
 
-// 必备内容自己就装不下（开着的待办是必备的）时，显式失败，不返回超大结果，也不悄悄丢待办。
-func TestResumePackFailsExplicitlyWhenRequiredContentCannotFit(t *testing.T) {
+func TestResumePackPagesRequiredContentWhenOversize(t *testing.T) {
 	ctx := context.Background()
 	a := newTestApp()
 	seedOwnedMachine(a, "userA", "m1", "")
 	id := seedCodenameTask(t, a, "接力极端")
 	seedResumeScale(t, a, id)
 	now := time.Now()
+	var want []int64
 	for i := 0; i < 80; i++ {
 		body := scaleSentence("待办", i, actionTodoBodyMaxRunes)
-		if _, _, err := upsertTodoForTest(ctx, a.dossier, ActionTodo{TaskID: id, Owner: "userA", Body: body, Who: "user", State: "open", CreatedAt: now, UpdatedAt: now}); err != nil {
+		row, _, err := upsertTodoForTest(ctx, a.dossier, ActionTodo{TaskID: id, Owner: "userA", Body: body, Who: "user", State: "open", CreatedAt: now, UpdatedAt: now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, row.ID)
+	}
+	longCovers := make([]LaneCover, 50)
+	for i := range longCovers {
+		longCovers[i] = LaneCover{Kind: "support", LaneKey: "J", Reason: strings.Repeat("理", 500)}
+	}
+	if _, err := a.dossier.UpsertLane(ctx, ActionLane{TaskID: id, Owner: "userA", LaneKey: "A-LONG", Contract: &LaneContract{Covers: longCovers}, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	pack, err := buildResumePackWithin(t, a, id)
+	if err != nil || marshaledSize(t, pack) > resumePackMaxBytes {
+		t.Fatalf("resume pack: %v, %d bytes", err, marshaledSize(t, pack))
+	}
+	at := slices.IndexFunc(pack.Continuations, func(c resumeContinuation) bool { return c.Section == "todos" })
+	if at == -1 || pack.Continuations[at].Total != len(want) {
+		t.Fatalf("todo continuations: %+v", pack.Continuations)
+	}
+	read := func(args resumeSectionArgs) (resumeSectionPage, error) {
+		t.Helper()
+		raw, _ := json.Marshal(args)
+		value, err := a.agentToolCall(ctx, localSessionAgent("userA", "sLead"), sessiontools.GetActionResumePack, raw)
+		if err != nil {
+			return resumeSectionPage{}, err
+		}
+		page := value.(resumeSectionPage)
+		if marshaledSize(t, page) > resumePackMaxBytes {
+			t.Fatal("section exceeds resume budget")
+		}
+		return page, nil
+	}
+	first, err := read(pack.Continuations[at].Next.Arguments)
+	if err != nil || first.Next == nil || len(first.Items) < 2 {
+		t.Fatalf("first page: %+v %v", first.Next, err)
+	}
+	var got []int64
+	for page := first; ; {
+		for _, row := range page.Items {
+			got = append(got, row.(resumeTodoMin).ID)
+		}
+		if page.Next == nil {
+			break
+		}
+		page, err = read(page.Next.Arguments)
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	pack, err := a.buildResumePack(ctx, "userA", id)
-	if err == nil || !strings.Contains(err.Error(), "resume_required_content_too_large") {
-		t.Fatalf("应显式失败 resume_required_content_too_large，got err=%v 包 %d 字节", err, marshaledSize(t, pack))
+	if !slices.Equal(got, want) {
+		t.Fatalf("todo ids = %v, want %v", got, want)
+	}
+	for i, item := range []any{first.Items[0], first.Items[len(first.Items)-1]} {
+		todo := item.(resumeTodoMin)
+		if _, err := a.dossier.SetTodoState(ctx, TodoStateChange{Owner: "userA", TaskID: id, TodoID: todo.ID, ExpectedVersion: todo.Version,
+			State: "done", By: "user", Now: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		_, err := read(first.Next.Arguments)
+		if i == 0 && err != nil || i == 1 && (err == nil || err.Error() != "resume_cursor_stale") {
+			t.Fatalf("cursor after closing todo %d: %v", todo.ID, err)
+		}
+	}
+	for args := (resumeSectionArgs{ActionID: id, Section: "lanes"}); ; {
+		page, err := read(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range page.Items {
+			lane := item.(resumeLaneView)
+			if lane.LaneKey == "A-LONG" {
+				if marshaledSize(t, lane) > 12288 || len(lane.Covers) != 50 {
+					t.Fatal("long lane exceeds the item budget or lost coverage")
+				}
+				if reason := groupLaneCovers(lane.Covers, lane.aliases).Other[0].Reason; utf8.RuneCountInString(reason) > 40 {
+					t.Fatal("support reason exceeds 40 runes")
+				}
+				return
+			}
+		}
+		if page.Next == nil {
+			t.Fatal("long lane is missing")
+		}
+		args = page.Next.Arguments
 	}
 }
 
@@ -610,5 +691,9 @@ func TestResumePackManyFinishedLanesStillFits(t *testing.T) {
 	}
 	if !strings.Contains(pack.Text, "已收尾的") {
 		t.Fatal("文字里没交代已收尾的路去哪读")
+	}
+	at := slices.IndexFunc(pack.Continuations, func(c resumeContinuation) bool { return c.Section == "lanes" })
+	if at < 0 || pack.Continuations[at].Total != p.lanes+1 || pack.Continuations[at].Shown != len(pack.Lanes) {
+		t.Fatalf("finished lanes continuation: %+v", pack.Continuations)
 	}
 }

@@ -259,6 +259,7 @@ func Tools(writes bool) []Tool {
 		t := Tool{Annotations: &ToolAnnotations{ReadOnlyHint: i < readOnlyCount}, Name: d.name, Description: d.desc, InputSchema: map[string]any{"type": "object", "properties": d.props, "required": d.required, "additionalProperties": false}}
 		if d.name == Start {
 			d.props["permissionMode"] = permissionModeSchema()
+			t.Description += "\n\n" + coreText("lane.coverage.description")
 		}
 		if d.name == Get {
 			t.Description += " " + agenttext.T(agenttext.ZH, "session.sync_paused_tool", nil)

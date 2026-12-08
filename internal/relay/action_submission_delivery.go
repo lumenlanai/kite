@@ -146,7 +146,7 @@ func (a *App) routeMemberPage(ctx context.Context, owner string, sess Session, r
 	if err != nil {
 		return reject()
 	}
-	id, _ := out.(map[string]any)["submissionId"].(string)
+	id := out.(submitReceipt).SubmissionID
 	return wire.DebugTunnelRequestResult{Status: wire.DebugAskRoutedToHost, Outcome: wire.DebugAskRoutedToHost, SubmissionID: id}, true
 }
 
@@ -164,7 +164,7 @@ func (a *App) routeMemberReview(ctx context.Context, owner string, sess Session,
 	if err != nil {
 		return wire.ReviewAnswer{}, true, err
 	}
-	id, _ := out.(map[string]any)["submissionId"].(string)
+	id := out.(submitReceipt).SubmissionID
 	return wire.ReviewAnswer{ReqID: req.ReqID, SessionID: sess.ID, Status: wire.ReviewStatusRoutedToHost, SubmissionID: id}, true, nil
 }
 

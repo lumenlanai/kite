@@ -189,31 +189,36 @@ func (e bindingReadError) Error() string   { return errRobinUnavailable.Error() 
 func (e bindingReadError) Unwrap() []error { return []error{errRobinUnavailable, e.cause} }
 
 // validateLaneDispatch is shared by preview and execution; it does not mutate.
-func (a *App) validateLaneDispatch(ctx context.Context, t AgentTask, key, override string) (ActionLane, []string, error) {
+type laneDispatchWarnings struct {
+	codes    []string
+	coverage []laneCoverageProblem
+}
+
+func (a *App) validateLaneDispatch(ctx context.Context, t AgentTask, key, override string) (ActionLane, laneDispatchWarnings, error) {
 	return a.validateLaneDispatchChecked(ctx, t, key, override, true)
 }
 
-func (a *App) validateLaneDispatchChecked(ctx context.Context, t AgentTask, key, override string, resolveCoverage bool) (ActionLane, []string, error) {
+func (a *App) validateLaneDispatchChecked(ctx context.Context, t AgentTask, key, override string, resolveCoverage bool) (ActionLane, laneDispatchWarnings, error) {
+	var warnings laneDispatchWarnings
 	if key != "" && !validLaneKey(key) {
-		return ActionLane{}, nil, errInvalidArguments
+		return ActionLane{}, warnings, errInvalidArguments
 	}
 	if len(override) > 2000 {
-		return ActionLane{}, nil, errInvalidArguments
+		return ActionLane{}, warnings, errInvalidArguments
 	}
 	if err := scanDossierText(override); err != nil {
-		return ActionLane{}, nil, err
+		return ActionLane{}, warnings, err
 	}
 
 	g, err := governanceOf(t)
 	if err != nil {
-		return ActionLane{}, nil, err
+		return ActionLane{}, warnings, err
 	}
-	var warnings []string
 	reject := func(code string) error {
 		if g.Mode == "enforce" {
 			return errors.New(code)
 		}
-		warnings = append(warnings, code)
+		warnings.codes = append(warnings.codes, code)
 		return nil
 	}
 	if key == "" {
@@ -250,20 +255,18 @@ func (a *App) validateLaneDispatchChecked(ctx context.Context, t AgentTask, key,
 		}
 	}
 	if l.Contract == nil || len(l.Contract.Covers) == 0 {
-		if err = reject("lane_coverage_required"); err != nil {
+		err = a.laneCoverageReceipt(ctx, t, l.LaneKey, "lane_coverage_required", g.Binding,
+			[]laneCoverageProblem{{Field: "covers", Issue: "coverage_missing"}})
+	} else if resolveCoverage {
+		err = a.validateLaneCoverage(ctx, t, g.Binding, l)
+	}
+	if err != nil {
+		var coverage *laneCoverageError
+		if g.Mode == "enforce" || !errors.As(err, &coverage) {
 			return l, warnings, err
 		}
-	} else {
-		if resolveCoverage {
-			if err = a.validateLaneCoverage(ctx, t, g.Binding, l); err != nil {
-				if stableCodeShape.MatchString(err.Error()) {
-					err = reject(err.Error())
-				}
-				if err != nil {
-					return l, warnings, err
-				}
-			}
-		}
+		warnings.codes = append(warnings.codes, coverage.Code)
+		warnings.coverage = coverage.Problems
 	}
 	if l.Contract != nil && len(l.Contract.DependsOn) > 0 && strings.TrimSpace(override) == "" {
 		others, e := a.dossier.ListLanes(ctx, t.Owner, t.ID)
@@ -300,44 +303,75 @@ func (a *App) validateLaneDispatchChecked(ctx context.Context, t AgentTask, key,
 }
 
 func (a *App) validateLaneCoverage(ctx context.Context, t AgentTask, b ActionBinding, l ActionLane) error {
+	if err := validateActionBinding(b); err != nil {
+		return hintedError{code: "action_binding_invalid", hint: agenttext.T(agenttext.ZH, "action.binding_invalid", nil)}
+	}
 	var milestones []ext.ProjectMilestone
 	loadedMilestones := false
+	var criteria []ActionCriterion
+	loadedCriteria := false
 	plans := map[string][]ext.ProjectPlanItem{}
-	for _, c := range l.Contract.Covers {
+	var problems []laneCoverageProblem
+	code := "lane_coverage_unresolved"
+	for i, c := range l.Contract.Covers {
+		add := func(field, issue, got string) {
+			p := laneCoverageProblem{Index: &i, Kind: c.Kind, Field: field, Issue: issue, ProjectID: c.ProjectID, MilestoneID: c.MilestoneID}
+			if got != "" {
+				p.Got = got
+			}
+			problems = append(problems, p)
+		}
 		switch c.Kind {
 		case "support":
-			if c.LaneKey == "" || c.LaneKey == l.LaneKey || strings.TrimSpace(c.Reason) == "" {
-				return errors.New("lane_coverage_unresolved")
+			switch {
+			case c.LaneKey == "":
+				add("laneKey", "support_lane_missing", "")
+				continue
+			case c.LaneKey == l.LaneKey:
+				add("laneKey", "support_lane_self", c.LaneKey)
+				continue
+			case strings.TrimSpace(c.Reason) == "":
+				add("reason", "support_reason_missing", "")
+				continue
 			}
 			_, ok, err := a.dossier.GetLane(ctx, t.Owner, t.ID, c.LaneKey)
 			if err != nil {
 				return err
 			}
 			if !ok {
-				return errors.New("lane_coverage_unresolved")
+				add("laneKey", "support_lane_not_found", c.LaneKey)
 			}
 		case "local_criterion":
-			cs, _, err := a.dossier.ListCriteria(ctx, t.Owner, t.ID)
-			if err != nil {
-				return err
-			}
-			found := false
-			for _, v := range cs {
-				if v.ID == c.Code {
-					found = true
-					break
+			if !loadedCriteria {
+				var err error
+				criteria, _, err = a.dossier.ListCriteria(ctx, t.Owner, t.ID)
+				if err != nil {
+					return err
 				}
+				loadedCriteria = true
 			}
-			if !found {
-				return errors.New("lane_coverage_unresolved")
+			if !slices.ContainsFunc(criteria, func(v ActionCriterion) bool { return v.ID == c.Code }) {
+				add("code", "local_criterion_not_found", c.Code)
 			}
 		case "robin_criterion", "robin_plan_item":
 			project, bound := b.project(c.ProjectID)
-			if !bound || (c.MilestoneID != "" && !slices.Contains(project.MilestoneIDs, c.MilestoneID)) {
-				return errors.New("lane_coverage_out_of_scope")
+			if !bound {
+				code = "lane_coverage_out_of_scope"
+				add("projectId", "robin_project_not_bound", c.ProjectID)
+				continue
+			}
+			c.ProjectID = project.RobinProjectID
+			if c.MilestoneID != "" && !slices.Contains(project.MilestoneIDs, c.MilestoneID) {
+				code = "lane_coverage_out_of_scope"
+				add("milestoneId", "robin_milestone_not_bound", c.MilestoneID)
+				continue
 			}
 			found := false
 			if c.Kind == "robin_criterion" {
+				if c.MilestoneID == "" {
+					add("milestoneId", "robin_milestone_missing", "")
+					continue
+				}
 				if !loadedMilestones {
 					var err error
 					milestones, err = a.bindingProjection(ctx, t, b)
@@ -358,6 +392,10 @@ func (a *App) validateLaneCoverage(ctx context.Context, t AgentTask, b ActionBin
 				}
 			} else {
 				ids := project.MilestoneIDs
+				if c.MilestoneID == "" && len(ids) == 0 {
+					add("milestoneId", "robin_project_no_milestones", "")
+					continue
+				}
 				if c.MilestoneID != "" {
 					ids = []string{c.MilestoneID}
 				}
@@ -383,11 +421,18 @@ func (a *App) validateLaneCoverage(ctx context.Context, t AgentTask, b ActionBin
 				}
 			}
 			if !found {
-				return errors.New("lane_coverage_unresolved")
+				if c.Kind == "robin_criterion" {
+					add("code", "robin_criterion_not_found", c.Code)
+				} else {
+					add("planItemId", "robin_plan_item_not_found", c.PlanItemID)
+				}
 			}
 		default:
-			return errors.New("lane_coverage_unresolved")
+			add("kind", "kind_unknown", c.Kind)
 		}
+	}
+	if len(problems) > 0 {
+		return a.laneCoverageReceipt(ctx, t, l.LaneKey, code, b, problems)
 	}
 	return nil
 }

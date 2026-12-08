@@ -45,6 +45,19 @@ func mcpErrorText(err error) string {
 		return "conflict：" + objects.hint()
 	}
 	var args *argcheck.ArgError
+	var part resumePartError
+	if errors.As(err, &part) {
+		name := agenttext.T(agenttext.ZH, "resume.part."+part.Part, nil)
+		return part.Error() + "：" + agenttext.T(agenttext.ZH, "resume.part.unavailable", agenttext.P{"part": name})
+	}
+	var coverage *laneCoverageError
+	if errors.As(err, &coverage) {
+		return coverage.Error() + "：" + coverage.hint()
+	}
+	var laneInput laneInputError
+	if errors.As(err, &laneInput) {
+		return laneInput.argumentError().Message()
+	}
 	if errors.As(err, &args) {
 		return args.Message()
 	}

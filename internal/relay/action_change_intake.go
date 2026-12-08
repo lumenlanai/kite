@@ -333,7 +333,7 @@ func (a *App) validateIntakeTriage(ctx context.Context, t AgentTask, p triageInt
 			return nil, errors.New("intake_next_requires_robin_plan")
 		}
 		if g.Binding.hasProjects() && !bindingContainsProject(g.Binding, project) {
-			return nil, errors.New("lane_coverage_out_of_scope")
+			return nil, scopeCoverageReceipt(t, g.Binding, ActionCriterionRef{ProjectID: project, MilestoneID: tr.MilestoneID}, "robinProjectId")
 		}
 		plans, err := a.projectsSource().PlanItems(ctx, t.Owner, "intake_next", project, tr.MilestoneID)
 		if err != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -13,7 +14,30 @@ import (
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/textx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/mcptools/argcheck"
 )
+
+type laneInputError struct {
+	Problems []argcheck.Problem
+}
+
+func (e laneInputError) Error() string { return errInvalidArguments.Error() }
+func (e laneInputError) Unwrap() error { return errInvalidArguments }
+
+func (e laneInputError) argumentError() *argcheck.ArgError {
+	p := dossierArgError(sessiontools.UpdateActionDossier, e.Problems...).(*argcheck.ArgError)
+	example := p.Example.(map[string]any)
+	example["ops"] = []any{map[string]any{
+		"op": "upsert_lane", "lane": map[string]any{"laneKey": "J", "covers": []LaneCover{
+			{Kind: "robin_criterion", ProjectID: "…", MilestoneID: "…", Code: "C1", EvidenceStage: "merge"},
+		}},
+	}}
+	return p
+}
+
+func laneInputProblem(p argcheck.Problem) error {
+	return laneInputError{Problems: []argcheck.Problem{p}}
+}
 
 // Old flat inputs are accepted at the write boundary only. Stored and projected
 // carriers have a single home in the contract; old SQL columns are not read.
@@ -76,7 +100,7 @@ func (a *App) normalizeDossierLane(t AgentTask, actor dossierActor, l *dossierLa
 	if l != nil {
 		if l.DeclaredStatus != "" {
 			if l.Status != "" && l.Status != l.DeclaredStatus {
-				return ActionLane{}, errInvalidArguments
+				return ActionLane{}, laneInputProblem(argcheck.Problem{Path: "status", Issue: "conflict", With: "declaredStatus"})
 			}
 			l.Status = l.DeclaredStatus
 		}
@@ -98,9 +122,26 @@ func (a *App) normalizeDossierLane(t AgentTask, actor dossierActor, l *dossierLa
 	}
 
 	// 路编号与派发入口（validLaneKey）同口径：不含控制字符（换行会让它在续接文字里冒充章节）。
-	if l == nil || strings.TrimSpace(l.LaneKey) == "" || len(l.LaneKey) > 64 || strings.ContainsFunc(strings.TrimSpace(l.LaneKey), unicode.IsControl) || (l.Status != "" && !validLaneStatus(l.Status)) ||
-		len(l.BriefDoc) > actionDocPathMaxBytes || len(l.ReportDoc) > actionDocPathMaxBytes {
-		return ActionLane{}, errors.New("invalid_arguments")
+	if l == nil {
+		return ActionLane{}, laneInputProblem(argcheck.Problem{Issue: "missing", Expected: "object"})
+	}
+	if strings.TrimSpace(l.LaneKey) == "" || len(l.LaneKey) > 64 || strings.ContainsFunc(l.LaneKey, unicode.IsControl) {
+		return ActionLane{}, laneInputProblem(argcheck.Problem{Path: "laneKey", Issue: "pattern", Expected: "1–64 字节、不含控制字符"})
+	}
+	if l.Status != "" && !validLaneStatus(l.Status) {
+		field := "status"
+		if l.DeclaredStatus != "" {
+			field = "declaredStatus"
+		}
+		return ActionLane{}, laneInputProblem(argcheck.Problem{Path: field, Issue: "enum", Allowed: []string{
+			laneStatusPlanned, laneStatusQueued, laneStatusDispatched, laneStatusRework, laneStatusBlocked,
+			laneStatusRunning, laneStatusDelivered, laneStatusInReview, laneStatusDone, laneStatusDropped,
+		}})
+	}
+	for _, doc := range []struct{ field, path string }{{"briefDoc", l.BriefDoc}, {"reportDoc", l.ReportDoc}} {
+		if len(doc.path) > actionDocPathMaxBytes {
+			return ActionLane{}, laneInputProblem(argcheck.Problem{Path: doc.field, Issue: "max_length", Max: actionDocPathMaxBytes})
+		}
 	}
 	if err := scanDossierText(l.LaneKey, l.Title, l.Agent, l.Model, l.Effort, l.BriefDoc, l.ReportDoc); err != nil {
 		return ActionLane{}, err
@@ -132,20 +173,48 @@ func (a *App) normalizeDossierLane(t AgentTask, actor dossierActor, l *dossierLa
 				return ActionLane{}, errors.New("lane_scene_invalid")
 			}
 		}
-		for _, cover := range c.Covers {
-			if cover.EvidenceStage != "" && ((cover.Kind != "robin_plan_item" && cover.Kind != "robin_criterion") || cover.Code == "" || (cover.EvidenceStage != "merge" && cover.EvidenceStage != "production")) {
-				return ActionLane{}, errInvalidArguments
+		for i, cover := range c.Covers {
+			p := argcheck.Problem{Path: fmt.Sprintf("covers[%d].evidenceStage", i)}
+			if cover.EvidenceStage != "" {
+				switch {
+				case cover.Kind != "robin_plan_item" && cover.Kind != "robin_criterion":
+					p.Issue, p.Allowed = "not_allowed_for_kind", []string{"robin_criterion", "robin_plan_item"}
+				case cover.Code == "":
+					p.Issue = "requires:code"
+				case cover.EvidenceStage != "merge" && cover.EvidenceStage != "production":
+					p.Issue, p.Allowed = "enum", []string{"merge", "production"}
+				}
+				if p.Issue != "" {
+					return ActionLane{}, laneInputProblem(p)
+				}
 			}
 			if cover.Kind == "robin_plan_item" && cover.Code != "" && !regexp.MustCompile(`(?i)^AC-[1-9][0-9]*$`).MatchString(cover.Code) {
-				return ActionLane{}, errInvalidArguments
+				return ActionLane{}, laneInputProblem(argcheck.Problem{Path: fmt.Sprintf("covers[%d].code", i), Issue: "pattern", Expected: "AC-<正整数>"})
 			}
 		}
 
 		if c.Planned != nil && c.Planned.Source != "" {
-			return ActionLane{}, errInvalidArguments
+			return ActionLane{}, laneInputProblem(argcheck.Problem{Path: "carrier.planned.source", Issue: "server_owned"})
 		}
-		if c.DependencyOverrideReason != "" || c.Actual != nil || c.DispatchedAt != nil || c.DispatchKey != "" || c.BriefVersion != 0 || len(c.Deliverables) > 0 || len(c.Reviews) > 0 || len(c.Covers) > 50 || len(c.DependsOn) > 100 || len(c.Tags) > 20 {
-			return ActionLane{}, errInvalidArguments
+		for _, field := range []struct {
+			name string
+			set  bool
+		}{
+			{"dependencyOverrideReason", c.DependencyOverrideReason != ""}, {"actual", c.Actual != nil},
+			{"dispatchedAt", c.DispatchedAt != nil}, {"dispatchKey", c.DispatchKey != ""}, {"briefVersion", c.BriefVersion != 0},
+			{"deliverables", len(c.Deliverables) > 0}, {"reviews", len(c.Reviews) > 0},
+		} {
+			if field.set {
+				return ActionLane{}, laneInputProblem(argcheck.Problem{Path: field.name, Issue: "server_owned"})
+			}
+		}
+		for _, field := range []struct {
+			name   string
+			n, max int
+		}{{"covers", len(c.Covers), 50}, {"dependsOn", len(c.DependsOn), 100}, {"tags", len(c.Tags), 20}} {
+			if field.n > field.max {
+				return ActionLane{}, laneInputProblem(argcheck.Problem{Path: field.name, Issue: "max_items", Max: field.max})
+			}
 		}
 		if err := a.authorizeDossierWrite(t, actor, ""); err != nil {
 			return ActionLane{}, err
@@ -202,7 +271,8 @@ func (a *App) validateLaneGit(owner string, git LaneGit) error {
 		return errors.New("lane_repo_unreadable")
 	}
 	if !validLaneBranch(git.Branch) {
-		return errInvalidArguments
+		return laneInputProblem(argcheck.Problem{Path: "git.branch", Issue: "pattern",
+			Expected: "git 分支名：≤200 字节，不以 - 或 / 开头、不以 / 或 . 结尾，不含空白、..、@{、//，也不含 ~ ^ : ? * [ 和反斜杠"})
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

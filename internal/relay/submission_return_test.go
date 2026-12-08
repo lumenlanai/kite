@@ -101,10 +101,18 @@ func TestActionMemberNoticeDelivery(t *testing.T) {
 				}
 				for range 2 {
 					out, err := a.agentToolCall(ctx, localSessionAgent("userA", "sMember"), sessiontools.SubmitForReview, raw)
-					if err != nil || out.(map[string]any)["status"] != "routed_to_host" {
+					receipt, ok := out.(submitReceipt)
+					if err != nil || !ok || receipt.Status != "routed_to_host" {
 						t.Fatalf("submit for review: %v, %v", out, err)
 					}
-					got := out.(map[string]any)["submissionId"].(string)
+					if scenario == "idle" {
+						text, _ := json.Marshal(receipt)
+						first, record := strings.Index(string(text), `"submissionId":`), strings.Index(string(text), `"submission":`)
+						if first < 0 || record <= first {
+							t.Fatalf("submission number follows the record: %s", text)
+						}
+					}
+					got := receipt.SubmissionID
 					if submissionID != "" && submissionID != got {
 						t.Fatalf("submission replay created %s after %s", got, submissionID)
 					}
@@ -228,6 +236,40 @@ func TestActionMemberNoticeDelivery(t *testing.T) {
 				t.Fatalf("notice sent again after its receipt: %+v", got)
 			}
 			state("delivered")
+			if scenario == "idle" {
+				if !strings.Contains(notice.Entries[0].Text+notice.Text, "（J："+submissionID+"）") {
+					t.Fatalf("missing submission reference in reminder: %+v", notice)
+				}
+				caller := localSessionAgent("userA", host)
+				wait, stop := context.WithTimeout(ctx, 3*time.Second)
+				defer stop()
+				events, err := a.agentToolCall(wait, caller, sessiontools.WaitEvents, json.RawMessage(`{"cursor":"0","kinds":["submission.requested"]}`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				entries := events.(map[string]any)["events"].([]map[string]any)
+				if len(entries) != 1 || entries[0]["detail"].(map[string]any)["submissionVersion"] != float64(1) {
+					t.Fatalf("submission event: %+v", entries)
+				}
+				cursor := ""
+				for i := range 2 {
+					args, _ := json.Marshal(map[string]string{"actionId": id, "cursor": cursor})
+					value, err := a.agentToolCall(ctx, caller, sessiontools.GetActionDigest, args)
+					d, ok := value.(actionDigest)
+					if err != nil || !ok || d.Unchanged != (i == 1) || len(d.PendingSubmissions) != 1 || d.PendingSubmissions[0].SubmissionID != submissionID {
+						t.Fatalf("digest %d: %+v %v", i, value, err)
+					}
+					cursor = d.Cursor
+				}
+				args, _ := json.Marshal(decideSubmissionArgs{dossierTarget: dossierTarget{ActionID: id}, SubmissionID: "sb_nope",
+					ExpectedVersion: 1, Decision: "pass", IdempotencyKey: "verify-missing-submission"})
+				_, err = a.agentToolCall(ctx, caller, sessiontools.DecideSubmission, args)
+				var detail struct{ Pending []pendingSubmission }
+				if err == nil || err.Error() != "submission_not_found" || json.Unmarshal(toolArgumentDetail(err), &detail) != nil ||
+					len(detail.Pending) != 1 || detail.Pending[0].SubmissionID != submissionID {
+					t.Fatalf("unknown submission: %v %s", err, toolArgumentDetail(err))
+				}
+			}
 		})
 	}
 }
@@ -319,7 +361,7 @@ func TestSubmissionPassReturnsHostNoteOnce(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			row := out.(map[string]any)["submission"].(ActionWorkRecord)
+			row := out.(submitReceipt).Submission
 			collectDaemonFrames(dc)
 			deliveryID := fmt.Sprintf("submission-return:%s:%d", row.ID, row.Version+1)
 			// 原版本重试、已通过版本重试都不得生成另一条送达。
@@ -622,7 +664,7 @@ func TestRulingSubmissionRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			row := result.(map[string]any)["submission"].(ActionWorkRecord)
+			row := result.(submitReceipt).Submission
 			events, err := a.agentEvents.ListAgentEvents(ctx, "userA", 0, 1000)
 			if err != nil {
 				t.Fatal(err)

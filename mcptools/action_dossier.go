@@ -247,7 +247,11 @@ func DossierTools() []Tool {
 			Name:        GetActionResumePack,
 			Annotations: ReadOnly(),
 			Description: coreText("tool.get_action_resume_pack.desc"),
-			InputSchema: ref(),
+			InputSchema: obj(map[string]any{
+				"actionId": actionID, "codename": codename,
+				"section": map[string]any{"type": "string", "enum": []string{"log", "todos", "milestones", "lanes", "criteria"}},
+				"after":   described(str(1024), "分节续读游标，和 section 一起使用，取上页 next.arguments.after。"),
+			}),
 		},
 		{
 			Name:        ReadActionDoc,
@@ -279,7 +283,8 @@ func DossierTools() []Tool {
 				"必须带 expectedRevision（取自 find_action / get_action_resume_pack 的 dossierRevision），按本次触及的对象核对；只有这些对象在你读过之后被改过才回 conflict，读冲突对象的现值再提交。" +
 				"未定稿的部分只记审计。改已定稿的目标、「定稿」本身要先预览（改代号撞名直接得到 codename_taken，不用预览）：第一次调用返回 confirmation_required、reasons 和 confirmationToken，" +
 				"用人话告诉用户要改什么（定稿时预览里 willLock 列着要锁的文件和版本），用户明确同意后只带 confirmationToken 再调一次。写档案的资格：此刻的主持的对话；本会话的成员只能改自己的成员信息和待办；前任主持的对话交接后只读。" +
-				"要用户答复或动手的事只走统一决策卡：先 request_review，再写 who=user 的待办并带上它的 decisionId；没带或卡已答复 / 过期 / 撤回会得到 decision_required / decision_closed。只是你自己要跟进的写 who=host。",
+				"要用户答复或动手的事只走统一决策卡：先 request_review，再写 who=user 的待办并带上它的 decisionId；没带或卡已答复 / 过期 / 撤回会得到 decision_required / decision_closed。只是你自己要跟进的写 who=host。\n\n" +
+				coreText("lane.coverage.description"),
 			InputSchema: obj(map[string]any{
 				"actionId": actionID, "codename": codename,
 				"expectedRevision":  described(map[string]any{"type": "integer", "minimum": 0}, "必填：档案修订号，取自 find_action / get_action_resume_pack 的 dossierRevision。只有凭 confirmationToken 确认时不用带。"),
@@ -386,7 +391,7 @@ func DossierTools() []Tool {
 		{
 			Name:        ListActionTodos,
 			Annotations: ReadOnly(),
-			Description: "会话（工具里叫 action）：列出一个会话的待办：编号、版本、种类（do 网页上能办 / external 要到别处做 / decide 等你决定里的事）、关联入口、状态、谁标的完成，以及用户给每条的回复（含是否已送到主持）。" +
+			Description: coreText("action.todos.description") + "返回编号、版本、种类（do 网页上能办 / external 要到别处做 / decide 等你决定里的事）、关联入口、状态、谁标的完成，以及用户给每条的回复（含是否已送到主持）。" +
 				"默认只列等用户的、还开着的（每条都挂着一张统一决策卡，用户在「等你决定」里答复）；who=host 看主持自己的，who=all 都看；state=done / dropped / all 看别的。只读。",
 			InputSchema: obj(map[string]any{
 				"actionId": actionID, "codename": codename,
@@ -472,9 +477,9 @@ func DossierTools() []Tool {
 			"include": include("binding", "criteria", "criterionRefs"),
 		})},
 		{Name: UnbindActionProject, Annotations: Mutating(), Description: "会话（工具里叫 action）：按本次触及的对象核对。删除会话的一个项目绑定。默认回执只给本次移除的项目、最新版本号与引用总数；要当前完整绑定传 include:[\"binding\"]，要引用判据全文传 include:[\"criteria\"]。先读取修订号；已定稿的目标需要预览与本人确认。", InputSchema: obj(map[string]any{"actionId": actionID, "codename": codename, "expectedRevision": map[string]any{"type": "integer", "minimum": 0}, "robinProjectId": str(160), "confirmationToken": token, "include": include("binding", "criteria", "criterionRefs")})},
-		{Name: AddActionCriteriaRefs, Annotations: Mutating(), Description: coreText("tool.add_action_criteria_refs.desc"), InputSchema: obj(map[string]any{"actionId": actionID, "codename": codename, "expectedRevision": map[string]any{"type": "integer", "minimum": 0}, "projectId": str(160), "milestoneId": str(160), "codes": map[string]any{"type": "array", "maxItems": 10000, "items": str(64)}, "all": map[string]any{"type": "boolean"}, "confirmationToken": token, "include": include("criteria", "criterionRefs")})},
+		{Name: AddActionCriteriaRefs, Annotations: Mutating(), Description: coreText("tool.add_action_criteria_refs.desc") + "\n\n" + coreText("lane.coverage.description"), InputSchema: obj(map[string]any{"actionId": actionID, "codename": codename, "expectedRevision": map[string]any{"type": "integer", "minimum": 0}, "projectId": str(160), "milestoneId": str(160), "codes": map[string]any{"type": "array", "maxItems": 10000, "items": str(64)}, "all": map[string]any{"type": "boolean"}, "confirmationToken": token, "include": include("criteria", "criterionRefs")})},
 		{Name: RemoveActionCriterionRef, Annotations: Mutating(), Description: coreText("tool.remove_action_criterion_ref.desc"), InputSchema: obj(map[string]any{"actionId": actionID, "codename": codename, "expectedRevision": map[string]any{"type": "integer", "minimum": 0}, "projectId": str(160), "milestoneId": str(160), "code": str(64), "confirmationToken": token, "include": include("criteria", "criterionRefs")})},
-		{Name: ListActionProjects, Annotations: ReadOnly(), Description: "会话（工具里叫 action）：列出会话关联的项目和关联依据。每个项目带 basis.kind：manual 是人或主持绑定的；milestone 是派出成员时 relay 发现这个成员覆盖了它的里程碑而自动关联的（basis.laneKey 是哪个成员）；workspace 是这个成员的工作目录对应账号登记过的仓库而自动关联的（basis 里有 laneKey、machineId、path、repo）。unlinkedProjects 是被取消过关联的项目，自动关联不会再把它们加回来；用 bind_action_project 重新绑定才解除。关联错了用 unbind_action_project 取消。只读，与网页「项目」页签同一份。", InputSchema: ref()},
+		{Name: ListActionProjects, Annotations: ReadOnly(), Description: "会话（工具里叫 action）：列出会话关联的项目、当前 dossierRevision 和关联依据，供修改项目绑定（binding）使用。每个项目带 basis.kind：manual 是人或主持绑定的；milestone 是派出成员时 relay 发现这个成员覆盖了它的里程碑而自动关联的（basis.laneKey 是哪个成员）；workspace 是这个成员的工作目录对应账号登记过的仓库而自动关联的（basis 里有 laneKey、machineId、path、repo）。unlinkedProjects 是被取消过关联的项目，自动关联不会再把它们加回来；用 bind_action_project 重新绑定才解除。关联错了用 unbind_action_project 取消。只读，与网页「项目」页签同一份。" + coreText("tool.list_action_projects.tail"), InputSchema: ref()},
 		{Name: RetriageIntake, Annotations: Mutating(), Description: agenttext.T(agenttext.ZH, "intake_reopen.tool", nil), InputSchema: obj(map[string]any{"actionId": actionID, "codename": codename, "intakeId": str(64), "expectedVersion": map[string]any{"type": "integer", "minimum": 1}, "triage": obj(map[string]any{"state": str(32), "laneKey": str(64), "planItemId": str(160), "robinProjectId": str(160), "milestoneId": str(160), "mergedInto": str(160), "reason": str(2000), "decisionId": str(160)}, "state"), "lane": obj(map[string]any{"laneKey": str(64), "title": str(400), "briefDoc": str(255), "agent": str(64), "model": str(80), "effort": str(40), "machineId": str(160), "workspace": str(1000), "tier": TierSchema(), "covers": LaneContractSchema()["properties"].(map[string]any)["covers"], "dependsOn": LaneContractSchema()["properties"].(map[string]any)["dependsOn"]}, "laneKey", "title", "briefDoc", "covers"), "reason": str(500), "decisionId": str(160), "idempotencyKey": str(80)}, "intakeId", "expectedVersion", "triage", "reason", "idempotencyKey")},
 		{Name: DispatchLane, Annotations: Mutating(), Description: agenttext.T(agenttext.ZH, "dispatch.tool.peak_hours", nil) + "会话（工具里叫 action）：按成员名单派出一个成员。先写任务单、标题、覆盖、依赖。派出可直接带承载；分拣新成员可直接在成员声明中带 agent/model/effort/machineId/workspace 或 tier。缺计划承载时自动使用 set_launch 的启动设定，返回 carrierDefaults；也没有默认则 lane_carrier_required 附最小正确示例。服务端校验后复用会话派活授权；缺授权转用户决策卡，同一 idempotencyKey 重试只派一次。" + ActionContractInstructions(), InputSchema: obj(map[string]any{"actionId": actionID, "codename": codename, "laneKey": str(64), "agent": str(64), "model": str(80), "effort": str(40), "machineId": str(160), "workspace": str(1000), "tier": TierSchema(), "idempotencyKey": str(80), "overrideReason": str(2000), "permissionMode": permissionModeSchema()}, "laneKey", "idempotencyKey")},
 		{Name: ListActionSync, Annotations: ReadOnly(), Description: coreText("tool.list_action_sync.desc"), InputSchema: obj(map[string]any{"actionId": actionID, "codename": codename, "after": str(64), "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 100}})},
