@@ -34,6 +34,25 @@ function appVersion(): string {
   }
 }
 
+// 开源个人版部署参数文件里属于网页的那一段，构建期整段注入为 __KITE_PROFILE__（网页各处的默认值来源，见 src/api/profile.ts）。
+// 被别的仓当依赖构建时没有这个文件：返回空对象，由那个仓自己的构建配置覆盖 define。文件在但读不通就让构建失败。
+function deployWebProfile(): Record<string, unknown> {
+  const file = new URL('../cmd/kite-daemon/profile_oss.json', import.meta.url)
+  if (!existsSync(file)) return {}
+  return (JSON.parse(readFileSync(file, 'utf8')) as { web?: Record<string, unknown> }).web ?? {}
+}
+
+// 构建出的 <html lang> 跟着部署参数的回落语言走（识别不出浏览器语言时界面用哪种语言，页面就声明哪种）。
+function htmlLang(web: Record<string, unknown>) {
+  const lang = web.fallbackLocale === 'en' ? 'en' : 'zh-CN'
+  return {
+    name: 'kite-html-lang',
+    transformIndexHtml: (html: string) => html.replace(/<html lang="[^"]*"/, `<html lang="${lang}"`),
+  }
+}
+
+const webProfile = deployWebProfile()
+
 // 云鸢 web 控制台构建配置。
 // 开发态把 /ws、/api 代理到本地 relay（默认 8789）；可用 VITE_RELAY_TARGET 覆盖。
 const base = defineConfig({
@@ -41,8 +60,9 @@ const base = defineConfig({
     __APP_VERSION__: JSON.stringify(appVersion()),
     // 部署没写版本时的缺省版本：核心是个人版；公网的构建片段（scripts/editions/cloud/vite.fragment.mjs）覆盖成公网版。
     __KITE_DEFAULT_EDITION__: JSON.stringify('solo'),
+    __KITE_PROFILE__: JSON.stringify(webProfile),
   },
-  plugins: [vue()],
+  plugins: [vue(), htmlLang(webProfile)],
   build: {
     // 压缩器用 terser，**不可换回默认 esbuild**：
     // @xterm/xterm 发布的是**已压缩**的 .mjs，Vite 默认 esbuild 对其**二次压缩**会把 InputHandler.requestMode

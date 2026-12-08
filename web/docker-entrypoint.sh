@@ -29,8 +29,8 @@ fi
 ACCOUNT_BASE_URL="${KITE_ACCOUNT_BASE_URL:-}"
 
 if [ -z "$ACCOUNT_BASE_URL" ]; then
-  # 未传 env：不注入，保留占位 → sdk 回落 VITE_ACCOUNT_BASE_URL / DEFAULT_BASE。
-  echo "[kite-runtime-inject] 未设 KITE_ACCOUNT_BASE_URL，保留占位（sdk 将回落构建期 env / 默认域）" >&2
+  # 未传 env：不注入，保留占位 → sdk 回落部署参数里的账号地址 / VITE_ACCOUNT_BASE_URL。
+  echo "[kite-runtime-inject] 未设 KITE_ACCOUNT_BASE_URL，保留占位（sdk 将回落部署参数 / 构建期 env）" >&2
   exit 0
 fi
 

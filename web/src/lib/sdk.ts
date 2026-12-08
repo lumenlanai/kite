@@ -8,8 +8,9 @@
 //
 // 配置注入（红线：禁硬编码 client_id / redirect / 域名）：
 //   - accountBase = window.__KITE_RUNTIME__?.accountBaseUrl（容器运行时模板优先）
+//                 || 部署参数的 accountBaseUrl（构建期 __KITE_PROFILE__）
 //                 || import.meta.env.VITE_ACCOUNT_BASE_URL（构建期注入）
-//                 || DEFAULT_BASE（开发兜底）
+//                 || 空（登录页提示账号地址没有配置）
 //   - clientID = import.meta.env.VITE_OAUTH_CLIENT_ID（kiteapp）|| product 字面回落
 //   - redirect_uri 一律 window.location.origin + '/callback'（在 SDK 内固定，禁外部传）
 //
@@ -20,8 +21,7 @@ import { AccountSDK } from './account-sdk'
 import { getShellAccessToken, isInShell, notifySessionExpired } from '../shell/bridgeAdapter'
 import { isTeamEdition } from './edition'
 import { notifyUnauthorized } from '@lumenlanai/kite-web/auth'
-
-const DEFAULT_BASE = 'https://account.lumenlan.com'
+import { buildProfile } from '../api/profile'
 
 // 容器运行时注入点（对齐 lumi 三段式）：部署侧用 server 模板写 window.__KITE_RUNTIME__。
 // 类型 SSOT = src/vite-env.d.ts 的全局 `interface KiteRuntime` / `interface Window`（accountBaseUrl 等字段在那里统一声明，
@@ -34,8 +34,9 @@ function detectBaseURL(): string {
   const fromRuntime = window.__KITE_RUNTIME__?.accountBaseUrl?.trim()
   if (fromRuntime) return fromRuntime
   if (teamEdition) return ''
-  const fromEnv = (import.meta.env.VITE_ACCOUNT_BASE_URL as string | undefined)?.trim()
-  return fromEnv || DEFAULT_BASE
+  const fromProfile = buildProfile().accountBaseUrl?.trim()
+  if (fromProfile) return fromProfile
+  return (import.meta.env.VITE_ACCOUNT_BASE_URL as string | undefined)?.trim() ?? ''
 }
 
 function detectClientID(): string {
@@ -55,8 +56,8 @@ function ensureDeviceId(): string {
 }
 
 export const accountBaseURL = detectBaseURL()
-/** 团队版没有注入账号地址：登录页据此显示配置提示，而不是去请求别处。 */
-export const teamAccountConfigMissing = teamEdition && !accountBaseURL
+/** 没有拿到账号地址（团队版没注入、其它版本部署参数也是空）：登录页据此显示配置提示，而不是去请求别处。 */
+export const accountConfigMissing = !accountBaseURL
 export const oauthClientID = detectClientID()
 
 // 账号中心域名（从 baseURL 派生），给登录页文案用——避免硬编码出与实际验签域对不上的串。
@@ -64,7 +65,7 @@ export const accountHost = (() => {
   try {
     return new URL(accountBaseURL).host
   } catch {
-    return teamEdition ? window.location.host : 'account.lumenlan.com'
+    return window.location.host
   }
 })()
 
