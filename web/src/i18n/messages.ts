@@ -30,6 +30,7 @@ import { containersZh, containersEn } from './containers'
 import { sharedCopyZh, sharedCopyEn } from './sharedCopy'
 import { agentCustomZh, agentCustomEn } from './agentCustom'
 import { sshServersZh, sshServersEn } from './sshServers'
+import { adminRunZh, adminRunEn } from './adminRun'
 import { mcpServicesZh, mcpServicesEn } from './mcpServices'
 
 export type Locale = 'zh' | 'en'
@@ -4632,6 +4633,7 @@ const zh = {
   ...sharedCopyZh,
   ...agentCustomZh,
   ...sshServersZh,
+  ...adminRunZh,
   ...mcpServicesZh,
 } as const
 
@@ -9075,6 +9077,7 @@ const en: Record<keyof typeof zh, string> = {
   ...sharedCopyEn,
   ...agentCustomEn,
   ...sshServersEn,
+  ...adminRunEn,
   ...mcpServicesEn,
 }
 

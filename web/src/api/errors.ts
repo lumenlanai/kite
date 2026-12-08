@@ -61,6 +61,15 @@ const CODE_KEYS: Record<string, MessageKey> = {
   intake_lane_dispatched: 'error.intake_lane_dispatched',
   intake_merge_target_triaged: 'error.intake_merge_target_triaged',
   intake_reopen_requires_decision: 'error.intake_reopen_requires_decision',
+  machine_offline: 'adminRun.err.machine_offline',
+  admin_run_unsupported: 'adminRun.err.admin_run_unsupported',
+  platform_unsupported: 'adminRun.err.platform_unsupported',
+  extra_auth: 'adminRun.err.extra_auth',
+  sudo_missing: 'adminRun.err.sudo_missing',
+  shell_disabled: 'adminRun.err.shell_disabled',
+  admin_run_busy: 'adminRun.err.admin_run_busy',
+  run_not_openable: 'adminRun.err.run_not_openable',
+  template_unavailable: 'adminRun.err.template_unavailable',
 }
 
 // 裸机器码：小写字母开头 + 仅小写字母/数字/下划线（如 step_up_required）。中文句子 / 带空格的英文句子都不命中。

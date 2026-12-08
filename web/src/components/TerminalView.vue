@@ -10,16 +10,15 @@
 import { TermWriteQueue } from '../util/termWriteQueue'
 import { isDeviceReply, isMouseReport } from '../util/termReports'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Terminal } from '@xterm/xterm'
-import { FitAddon } from '@xterm/addon-fit'
-import { Unicode11Addon } from '@xterm/addon-unicode11'
-import { WebglAddon } from '@xterm/addon-webgl'
-import '@xterm/xterm/css/xterm.css'
+import type { Terminal } from '@xterm/xterm'
+import type { FitAddon } from '@xterm/addon-fit'
+import type { WebglAddon } from '@xterm/addon-webgl'
+import { useXtermSurface } from '../composables/useXtermSurface'
 import { useSessionStore } from '../stores/session'
 import { useFleetStore } from '../stores/fleet'
 import { terminalObserver, useUsageGate } from '@lumenlanai/kite-web/hooks'
 import { useConnStore } from '../stores/conn'
-import { useTermPrefsStore, FONT_SIZE_MIN, FONT_SIZE_MAX, effectiveTermBg, LIGHT_DEFAULT_BG } from '../stores/termPrefs'
+import { useTermPrefsStore, FONT_SIZE_MIN, FONT_SIZE_MAX } from '../stores/termPrefs'
 import { useThemeStore } from '../stores/theme'
 import { useLinkGateStore } from '../stores/linkGate'
 import { useViewport } from '../composables/useViewport'
@@ -518,60 +517,8 @@ function forceReveal() {
   terminalReady.value = true
 }
 
-// xterm 主题：非默认纯黑、精调暗色 + 柔和前景与 ANSI 调色板。
-const THEME = {
-  background: '#1a1b26',
-  foreground: '#c0caf5',
-  cursor: '#c0caf5',
-  cursorAccent: '#1a1b26',
-  selectionBackground: '#33467c',
-  black: '#15161e',
-  red: '#f7768e',
-  green: '#9ece6a',
-  yellow: '#e0af68',
-  blue: '#7aa2f7',
-  magenta: '#bb9af7',
-  cyan: '#7dcfff',
-  white: '#a9b1d6',
-  brightBlack: '#414868',
-  brightRed: '#f7768e',
-  brightGreen: '#9ece6a',
-  brightYellow: '#e0af68',
-  brightBlue: '#7aa2f7',
-  brightMagenta: '#bb9af7',
-  brightCyan: '#7dcfff',
-  brightWhite: '#c0caf5',
-}
-// 浅色终端调色板（Tokyo Night Day 取向）：白底深字，ANSI 色压暗一档保证白底可读。
-const LIGHT_THEME = {
-  background: LIGHT_DEFAULT_BG,
-  foreground: '#343b58',
-  cursor: '#343b58',
-  cursorAccent: LIGHT_DEFAULT_BG,
-  selectionBackground: '#c4d3ef',
-  black: '#0f0f14',
-  red: '#c64343',
-  green: '#3d7a2f',
-  yellow: '#8f5e15',
-  blue: '#2e5fb3',
-  magenta: '#7847bd',
-  cyan: '#166775',
-  white: '#6a6f87',
-  brightBlack: '#8990b3',
-  brightRed: '#c64343',
-  brightGreen: '#3d7a2f',
-  brightYellow: '#8f5e15',
-  brightBlue: '#2e5fb3',
-  brightMagenta: '#7847bd',
-  brightCyan: '#166775',
-  brightWhite: '#343b58',
-}
 const themeStore = useThemeStore()
-function termTheme(bgColor: string, transparent: boolean) {
-  const bg = effectiveTermBg(bgColor, themeStore.isDark)
-  const base = bg === LIGHT_DEFAULT_BG ? LIGHT_THEME : THEME
-  return { ...base, background: transparent ? 'rgba(0,0,0,0)' : bg }
-}
+const { termTheme, createSurface, loadWebgl } = useXtermSurface()
 
 // 上报尺寸（去重，只在真变化时发）。调用契约：仅由 doFit 的**非 follower 分支**到达
 //（follower 不上报的唯一守门在 doFit 入口，此处不重复判定，[评审修·S1]）。
@@ -1154,13 +1101,10 @@ function initTerm() {
   // 从未 fit 过（缓存空）回落 80×24（与 daemon 侧回落一致）。
   const passiveSize = props.passive ? (getLastTerminalSize() ?? { cols: 80, rows: 24 }) : null
   writeQueue = new TermWriteQueue()
-  term = new Terminal({
-    allowProposedApi: true, // unicode11 addon 需要
-    cursorBlink: true,
+  const surface = createSurface({
     fontFamily: tp.fontFamily,
     fontSize: tp.fontSize,
     lineHeight: tp.lineHeight,
-    scrollback: 5000,
     allowTransparency: hasBg, // 仅背景图时透明；否则 false 保 WebGL 不细字
     theme: termTheme(tp.bgColor, hasBg),
     ...(passiveSize ? { cols: passiveSize.cols, rows: passiveSize.rows } : {}),
@@ -1168,10 +1112,8 @@ function initTerm() {
     // 这里交给云鸢自己的确认框；只认 http / https，别的协议不开。
     linkHandler: { activate: (e, uri) => linkGate.open(uri, e), allowNonHttpProtocols: false },
   })
-  fit = new FitAddon()
-  term.loadAddon(fit)
-  term.loadAddon(new Unicode11Addon())
-  term.unicode.activeVersion = '11' // CJK 全角占 2 列，防中文错位
+  term = surface.term
+  fit = surface.fit
   // OSC 52 剪贴板写入（真机复修：claude/codex TUI 鼠标模式下选中文本→发 OSC 52 写系统剪贴板，
   // 但 xterm 默认不处理 → 网页里「选中复制」哑了。这里 honor 写入：解 base64 → navigator.clipboard。
   // 这是 TUI 的**原生复制路**（普通拖拽即可，agent 自管选区），比靠 xterm 自身选区 + Ctrl+C 更贴合用户操作。
@@ -1196,24 +1138,17 @@ function initTerm() {
   // WebGL 渲染：失败 / context lost 自动回落 canvas，不阻断（红线 G1：降级诚实可用）。
   // 背景图（透明）下不加载——WebGL 透明会细字且背景透不出（xtermjs #4212），回落 canvas/DOM 渲染。
   if (!hasBg) {
-    try {
-      const webgl = new WebglAddon()
-      // WebGL 上下文丢失：浏览器对每页 WebGL 上下文有上限（~16），
-      // 终端开得多会驱逐较旧的上下文触发 context loss，挂得久也更易撞（正是真机「开多/挂久概率更高」）。
-      // dispose 让 xterm 回落 canvas/DOM 渲染，但被驱逐那一刻 WebGL 画布残留**最后一帧像素**、回落渲染器
-      // 未必立即整屏重绘 → 旧输入行「幽灵文本」冻结残留，直到用户选中/滚动强制重绘才被擦（即真机「选中变黑」
-      // 表象：selection 层重画那几格才露出残影本不存在）。故 dispose 后主动整屏 refresh，从行缓冲（真相源）
-      // 重画所有行，清掉冻结旧帧。term 可能已在 teardown 置空 → ?. + try 守。
-      webgl.onContextLoss(() => {
-        webgl.dispose()
-        if (webglAddon === webgl) webglAddon = null // 锚定本实例再置空：防迟到回调误清重建后的新引用
-        forceFullRepaint()
-      })
-      term.loadAddon(webgl)
-      webglAddon = webgl // 持引用供 forceFullRepaint 清渲染器 model 缓存
-    } catch {
-      // 无 GPU / WebGL 不可用 → 用 xterm 默认 canvas 渲染
-    }
+    // WebGL 上下文丢失：浏览器对每页 WebGL 上下文有上限（~16），
+    // 终端开得多会驱逐较旧的上下文触发 context loss，挂得久也更易撞（正是真机「开多/挂久概率更高」）。
+    // dispose 让 xterm 回落 canvas/DOM 渲染，但被驱逐那一刻 WebGL 画布残留**最后一帧像素**、回落渲染器
+    // 未必立即整屏重绘 → 旧输入行「幽灵文本」冻结残留，直到用户选中/滚动强制重绘才被擦（即真机「选中变黑」
+    // 表象：selection 层重画那几格才露出残影本不存在）。故 dispose 后主动整屏 refresh，从行缓冲（真相源）
+    // 重画所有行，清掉冻结旧帧。term 可能已在 teardown 置空 → ?. + try 守。
+    // 拿不到 addon（无 GPU / WebGL 不可用）时 webglAddon 保持 null，用 xterm 默认 canvas 渲染。
+    webglAddon = loadWebgl(surface.term, (lost) => {
+      if (webglAddon === lost) webglAddon = null // 锚定本实例再置空：防迟到回调误清重建后的新引用
+      forceFullRepaint()
+    })
   }
   // 重挂拼接状态机：每次 term 重建配一个全新实例（被动镜像行列出生钉死、不 fit
   // 不上报，由 passive 旗标内化——原 realFitDone 语义并入状态机）。须先于下方 doFit（其内回喂 fitDone）。

@@ -285,7 +285,8 @@ export const useDecisionsStore = defineStore('decisions', () => {
     if (d.kind === 'access') {
       // 授权卡的帧不带原文与理由：先按帧落卡（终态立刻收口），仍在等的再按卡号拉一次完整内容。
       landAccess(d)
-      if (d.status === 'pending' && !closed.has(d.id)) void refreshAccess(d.id)
+      // 管理员操作卡的帧就带着全部内容（命令原文也在里面），没有要补拉的原文。
+      if (d.status === 'pending' && !closed.has(d.id) && d.access?.sub !== 'admin') void refreshAccess(d.id)
       return
     }
     if (d.kind === 'view') {
@@ -437,8 +438,9 @@ export const useDecisionsStore = defineStore('decisions', () => {
     closed.add(id)
     const prev = items.value.find((x) => x.id === id)
     if (!prev || prev.status !== 'pending' || !prev.access) return
-    const { sub, sourceId, origin, target, action, mode, kind } = prev.access
-    put({ ...prev, status: 'expired', access: { sub, sourceId, origin, target, action, mode, kind, cardStatus: 'gone' } })
+    const { sub, sourceId, origin, target, action, mode, kind, admin } = prev.access
+    // 管理员操作卡的内容全在 admin 里，已经不在了就按「已过期」收口，卡的结构不变。
+    put({ ...prev, status: 'expired', access: { sub, sourceId, origin, target, action, mode, kind, cardStatus: 'gone', ...(admin ? { admin: { ...admin, state: 'expired' as const } } : {}) } })
   }
 
   const ACCESS_OUTCOME: Record<AccessAnswer, string> = { once: 'allow_once', always: 'always', reject: 'rejected' }
@@ -463,7 +465,9 @@ export const useDecisionsStore = defineStore('decisions', () => {
         const now = new Date().toISOString()
         const cur = items.value.find((x) => x.id === id)
         // 帧可能已经先到、把卡翻成了终态：以那份为准。
-        if (cur && cur.status === 'pending') put({ ...cur, status: 'answered', answeredAt: now, answeredBy: 'user', access: { ...acc, cardStatus: outcomeOf(acc.sub, how) } })
+        // 管理员操作卡上只有「拒绝」，结果是「你拒绝了」。
+        const admin = acc.admin ? { admin: { ...acc.admin, state: 'cancelled' as const, cancelledBy: 'user' as const } } : {}
+        if (cur && cur.status === 'pending') put({ ...cur, status: 'answered', answeredAt: now, answeredBy: 'user', access: { ...acc, cardStatus: outcomeOf(acc.sub, how), ...admin } })
         settleAccess(id)
         if (accessIncomplete.value) void load()
         return true

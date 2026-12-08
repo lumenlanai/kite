@@ -5,6 +5,8 @@ export type { TeamMemoryProposal } from './events'
 
 import type {
   ActionRole,
+  AdminRunActiveView,
+  AdminRunAvailability,
   AgentCaps,
   CustomAgent,
   AgentInstallState,
@@ -191,6 +193,10 @@ export interface Machine {
   // 该机 daemon 物理 shell 闸现态（KITE_DAEMON_ALLOW_SHELL，与 shellAllowed 权限门独立）。
   // 三态：true=已开启；false=明确未开启（接入弹框/新开终端预先置灰 + 开启指引）；缺省=旧 daemon 未报（不置灰，撞墙回退）。
   shellEnabled?: boolean
+  /** 这台电脑能否以管理员身份执行登记过的操作（有哪些、不能用的原因）；缺省 = 旧版本未报。 */
+  adminRun?: AdminRunAvailability
+  /** 这台电脑上正在进行的一项管理员操作（只给机主，非终态才有）；缺省 = 没有。 */
+  adminRunActive?: AdminRunActiveView
   // 该机受系统权限保护、当前不可访问的常用目录（macOS TCC 预检待办，如 ['~/Documents']）。
   // 新开终端 / 选目录面显示授权待办 + 修复指引；空/缺=无待办（全通过 / 非 mac / 旧 daemon 未报，一律不显示）。
   fsAuthPending?: string[]

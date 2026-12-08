@@ -28,7 +28,7 @@ import { useAgentReadinessStore } from '../stores/agentReadiness'
 import { useSessionPhaseStore } from '../stores/sessionPhase'
 import { toast } from '../composables/useToast'
 import { menuAnswerFailureMessage } from '../util/menuAnswerFailure'
-import type { ContainerState, AgentQuotaRequest, AgentQuotaResponse, DirListResponse, Frame, WebVersion, GitStatusResponse, GitExecResponse, GitExecOp, DecisionView, ReviewResolved, SessionCommandResponse, SessionError, SessionHistoryPage, SessionHistoryWindow, SessionKillResult, SessionPurpose, SessionStarted, TermMenu, TermSize, TermInputResult, TermMenuResult, ConvAnswer, ConvAnswerResult, ConvDelta, ConvEdit, ConvSubtaskProcess, ConvSnapshot, ConvSnapshotDenied, SessionDraftChanged, StagedList, TermDelivered, SessionPhase } from '../wire/events'
+import type { AdminOpenResult, AdminOutput, ContainerState, AgentQuotaRequest, AgentQuotaResponse, DirListResponse, Frame, WebVersion, GitStatusResponse, GitExecResponse, GitExecOp, DecisionView, ReviewResolved, SessionCommandResponse, SessionError, SessionHistoryPage, SessionHistoryWindow, SessionKillResult, SessionPurpose, SessionStarted, TermMenu, TermSize, TermInputResult, TermMenuResult, ConvAnswer, ConvAnswerResult, ConvDelta, ConvEdit, ConvSubtaskProcess, ConvSnapshot, ConvSnapshotDenied, SessionDraftChanged, StagedList, TermDelivered, SessionPhase } from '../wire/events'
 import { SESSION_KIND_SHELL, SESSION_KIND_SSH } from '../wire/events'
 import { decodeTermOutputBinary, encodeTermInputBinary } from '../wire/binary'
 import { TermAckThrottle } from '../util/termAckThrottle'
@@ -53,10 +53,19 @@ export interface MenuOutcome {
   reason?: string
   deliveryId?: string
 }
+/** 打开授权终端的结果：ok=false 时 code 是 relay 的错误码，或 no_reply（没等到回应）。 */
+export interface AdminOpenOutcome {
+  ok: boolean
+  code?: string
+}
 /** 等回执的上限：旧 relay / 旧 daemon 不回，超过它就按「没有收到回应」交给调用方。 */
 const MENU_RESULT_WAIT_MS = 8000
 // 提问卡作答等结局：必须大于 relay 等 daemon 的 30 秒（它又大于 daemon 整次驱动的 20 秒），外层不能先放弃。
 const CONV_ANSWER_WAIT_MS = 40_000
+/** 打开授权终端等回执的上限：relay 要先过操作密码门、再让那台电脑准备好，超过它就按「没有回应」交给调用方。 */
+const ADMIN_OPEN_WAIT_MS = 15_000
+/** 授权终端一帧按键解码后的字节上限（relay 与那台电脑都只认这个大小以内的帧）。 */
+const ADMIN_INPUT_CHUNK = 256
 
 const initialWinMock = import.meta.env.DEV
   ? new URLSearchParams(window.location.search).get('winmock')
@@ -135,6 +144,10 @@ export class KiteSocket {
 
   // 点选在等结局：requestId → 收到 term.menu.result（或等不到）时把结局交给调用方。
   private menuPending = new Map<string, { sessionId: string; resolve: (o: MenuOutcome) => void; timer: ReturnType<typeof setTimeout> }>()
+  // 打开授权终端在等回执：requestId → 收到 admin.open.result（或等不到）时把结果交给调用方。
+  private adminOpenPending = new Map<string, { runId: string; resolve: (r: AdminOpenOutcome) => void; timer: ReturnType<typeof setTimeout> }>()
+  private adminOutputListeners = new Set<(o: AdminOutput) => void>()
+  private adminDetachedListeners = new Set<(runId: string) => void>()
   // 提问卡作答在等结局：requestId → 收到 conv.answer.result（或等不到）时把结局交给调用方。
   private convAnswerPending = new Map<string, { sessionId: string; resolve: (o: MenuOutcome) => void; timer: ReturnType<typeof setTimeout> }>()
   private nativeInputPending = new Map<string, { sessionId: string; snapshot: string; seq: number; own?: string; timer: ReturnType<typeof setTimeout> }>()
@@ -491,6 +504,27 @@ export class KiteSocket {
       // 提示只给发起这次发送的那一页：智能体、系统发起的和别的页面发起的结果不弹。
       const mine = result.origin?.kind === 'page' && result.origin.pageId === PAGE_ID
       if (result.outcome === 'failed' && mine) toast(deliveryFailureMessage(result.reason))
+    }
+    // 授权终端的三种下行帧：不进会话流、不记录内容。
+    if (f.type === 'admin.open.result') {
+      const r = f.payload as AdminOpenResult
+      const pending = this.adminOpenPending.get(r.requestId)
+      if (pending && pending.runId === r.runId) {
+        clearTimeout(pending.timer)
+        this.adminOpenPending.delete(r.requestId)
+        pending.resolve({ ok: r.ok, ...(r.code ? { code: r.code } : {}) })
+      }
+      return
+    }
+    if (f.type === 'admin.output') {
+      const o = f.payload as AdminOutput
+      for (const listener of this.adminOutputListeners) listener(o)
+      return
+    }
+    if (f.type === 'admin.detached') {
+      const runId = (f.payload as { runId?: string })?.runId
+      if (runId) for (const listener of this.adminDetachedListeners) listener(runId)
+      return
     }
     if (f.type === 'term.menu.result') {
       const r = f.payload as TermMenuResult
@@ -1523,6 +1557,60 @@ export class KiteSocket {
     return sent
   }
 
+  // ── 管理员授权通道（授权终端）──
+  // 打开：本连接自己发 admin.open，成为这次申请的查看者；回执里的 code 由调用方按码说话（op_password_required 要先过操作密码门再重发）。
+  openAdminTerminal(runId: string, cols: number, rows: number): Promise<AdminOpenOutcome> {
+    if (!runId) return Promise.resolve({ ok: false, code: 'not_found' })
+    if (import.meta.env.DEV && config.mock) return Promise.resolve({ ok: true })
+    const requestId = crypto.randomUUID()
+    return new Promise<AdminOpenOutcome>((resolve) => {
+      const timer = setTimeout(() => {
+        this.adminOpenPending.delete(requestId)
+        resolve({ ok: false, code: 'no_reply' })
+      }, ADMIN_OPEN_WAIT_MS)
+      this.adminOpenPending.set(requestId, { runId, resolve, timer })
+      if (!this.send({ type: 'admin.open', payload: { requestId, runId, cols, rows } })) {
+        clearTimeout(timer)
+        this.adminOpenPending.delete(requestId)
+        resolve({ ok: false, code: 'no_reply' })
+      }
+    })
+  }
+
+  // 授权终端的按键（密码就是这样一串按键）：只经这一个口下发，一帧至多 256 字节，不记日志、不进任何存储。
+  sendAdminInput(runId: string, data: string): boolean {
+    if (!runId || !data) return false
+    if (import.meta.env.DEV && config.mock) return true
+    const bytes = new TextEncoder().encode(data)
+    let sent = true
+    for (let i = 0; i < bytes.length; i += ADMIN_INPUT_CHUNK) {
+      sent = this.send({ type: 'admin.input', payload: { runId, data: bytesToB64(bytes.subarray(i, i + ADMIN_INPUT_CHUNK)) } }) && sent
+    }
+    return sent
+  }
+
+  sendAdminResize(runId: string, cols: number, rows: number) {
+    if (!runId || cols <= 0 || rows <= 0) return
+    if (import.meta.env.DEV && config.mock) return
+    this.send({ type: 'admin.resize', payload: { runId, cols, rows } })
+  }
+
+  onAdminOutput(runId: string, listener: (o: AdminOutput) => void): () => void {
+    const own = (o: AdminOutput) => {
+      if (o.runId === runId) listener(o)
+    }
+    this.adminOutputListeners.add(own)
+    return () => this.adminOutputListeners.delete(own)
+  }
+
+  onAdminDetached(runId: string, listener: () => void): () => void {
+    const own = (id: string) => {
+      if (id === runId) listener()
+    }
+    this.adminDetachedListeners.add(own)
+    return () => this.adminDetachedListeners.delete(own)
+  }
+
   // 真·交互 TUI 镜像：终端尺寸变化 → 远端 pty.Setsize（agent 收 SIGWINCH 重排）。
   // transient=瞬态抖动帧（「重绘」jiggle）：relay 照转 daemon 但不抄送 term.size。
   sendTermResize(sessionId: string, cols: number, rows: number, transient?: boolean) {
@@ -1724,7 +1812,10 @@ export class KiteSocket {
 // 控制序列（ESC[A 等全 ASCII）与 IME 整串中文都忠实透传——daemon 解 base64 写进 PTY，
 // claude（UTF-8 locale）原样读到。
 function strToB64(s: string): string {
-  const bytes = new TextEncoder().encode(s)
+  return bytesToB64(new TextEncoder().encode(s))
+}
+
+function bytesToB64(bytes: Uint8Array): string {
   let bin = ''
   for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i])
   return btoa(bin)
