@@ -13,8 +13,9 @@ import { useSettingsUiStore } from '../../stores/settingsUi'
 import { useMachineActions } from '../../composables/useMachineActions'
 import KSelect from '../ui/KSelect.vue'
 import { settingsFootSlot } from './footActions'
-import { machinePermissionModes, normalizeAgentPermissionMode } from '../../util/agentPermissions'
+import { machineAutoApproval, machinePermissionModes, noModeLabel, normalizeAgentPermissionMode } from '../../util/agentPermissions'
 import { countCustomApprovalModes, installedApprovalAgents as installedAgents } from '../../util/approvalSummary'
+import type { AgentCaps } from '../../wire/events'
 import type { Machine } from '../../wire/view'
 import { t } from '../../i18n'
 
@@ -73,6 +74,7 @@ const groups = computed<ApprovalGroup[]>(() =>
       rows: installedAgents(machine).map((agent) => ({
         agent,
         mode: draft.value.get(keyOf(machine.id, agent)) ?? storedMode(machine, agent),
+        autoApproval: machineAutoApproval(machine.agents, agent),
         modes: (machinePermissionModes(machine.agents, agent) ?? []).map((mode) => ({
           value: mode.value,
           label: mode.label,
@@ -88,9 +90,9 @@ const customCount = computed(() => countCustomApprovalModes(fleet.machines))
 const dirty = computed(() => draft.value.size > 0)
 
 // 某个 agent 的放行档下拉项；无开关的 agent 只给一条「暂无可配置」并整个禁用。
-function rowOptions(row: { modes: readonly { value: string; label: string }[] }) {
+function rowOptions(row: { modes: readonly { value: string; label: string }[]; autoApproval?: AgentCaps['autoApproval'] }) {
   return row.modes.length === 0
-    ? [{ value: 'default', label: t('settings.approval.unsupported') }]
+    ? [{ value: 'default', label: noModeLabel(row.autoApproval, 'settings.approval.unsupported') }]
     : row.modes.map((mode) => ({ value: mode.value, label: mode.label }))
 }
 function select(machineId: string, agent: string, mode: string) {

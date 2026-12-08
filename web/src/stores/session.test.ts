@@ -39,7 +39,7 @@ describe('session store applyEvent', () => {
       sessionId: '', code: 'permission_mode_cli_unsupported',
       message: 'codex -a untrusted approval_policy', stderrTail: '/private/config.toml',
     } } as Frame)
-    expect(s.globalError).toContain('权限设置')
+    expect(s.globalError).toContain('审批方式')
     expect(s.globalError).not.toMatch(/untrusted|approval_policy|config.toml/)
     expect(s.errorCode).toBe('permission_mode_cli_unsupported')
   })

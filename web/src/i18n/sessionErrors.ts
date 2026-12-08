@@ -8,6 +8,11 @@ export const sessionErrorsZh = {
   'err.session.effortUnsupported': '这个智能体在这台电脑上不能调思考深度，请改用它自己的设置。',
   'err.session.turnStartFailed': '这次没能发出，请稍后再试。',
   'err.session.codexUpgradeRequired': '需要把这台电脑上的 Codex 升级到 0.161.0 或更新版本，才能打开这个对话。',
+  'err.session.permissionDisabled': '这台电脑关掉了审批设置，所选的审批方式用不了。请在电脑设置里改成「默认」后再试。',
+  'err.session.permissionInvalid': '这个智能体没有所选的审批方式。请刷新电脑设置后重试。',
+  'err.session.permissionUnsupported': '这个智能体用不了所选的审批方式。',
+  'err.session.permissionCliUnsupported': '这台电脑上的智能体版本用不了所选的审批方式，请更新后再试。',
+  'err.session.permissionTransportUnsupported': '这种对话方式用不了所选的审批方式。',
 } as const
 
 export const sessionErrorsEn = {
@@ -18,4 +23,9 @@ export const sessionErrorsEn = {
   'err.session.effortUnsupported': "This agent can't take a chosen thinking depth on this computer. Use its own setting instead.",
   'err.session.turnStartFailed': "This message couldn't be sent. Please try again later.",
   'err.session.codexUpgradeRequired': 'Update Codex on this computer to version 0.161.0 or later to open this conversation.',
+  'err.session.permissionDisabled': "Approval settings are turned off on this computer, so the selected approval mode can't be used. Switch it to Default in the computer's settings and try again.",
+  'err.session.permissionInvalid': "This agent doesn't have the selected approval mode. Refresh the computer's settings and try again.",
+  'err.session.permissionUnsupported': "This agent can't use the selected approval mode.",
+  'err.session.permissionCliUnsupported': "The agent version on this computer can't use the selected approval mode. Update it and try again.",
+  'err.session.permissionTransportUnsupported': "This kind of conversation can't use the selected approval mode.",
 } as const

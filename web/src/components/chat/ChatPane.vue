@@ -58,7 +58,7 @@ import SessionCommandDialog from './SessionCommandDialog.vue'
 import { parseSlashCommand } from '../../util/shellCommand'
 import ChatModeText from './ChatModeText.vue'
 import { toast, toastError } from '../../composables/useToast'
-import { unappliedLines } from '../../util/unapplied'
+import { useUnappliedToast } from '../../composables/useUnappliedToast'
 import { useSessionActions } from '../../composables/useSessionActions'
 import ChatStaged from './ChatStaged.vue'
 import SwitchModelPop from './SwitchModelPop.vue'
@@ -1014,24 +1014,14 @@ const sw = useSessionSwitch(current, {
   now: computed(() => now.value),
 })
 
-// ── 没生效的设置：常驻在「模型 · 深度」小卡末尾；会话起来时、以及之后又有新的一项到达时，在角落弹一次浮层（不占位）。──
-const unappliedText = computed(() => unappliedLines(sessionStore.unapplied[sid.value]?.value))
-watch(
-  () => sessionStore.unapplied[sid.value],
-  (entry) => {
-    if (isRecord.value || !entry || entry.added <= 0) return
-    sessionStore.ackUnapplied(sid.value)
-    if (!unappliedText.value.length) return
+// ── 没生效的设置：常驻在「模型 · 深度」小卡末尾；会话起来时、以及之后又有新的一项到达时，在角落弹一次浮层（不占位，与终端页同一处实现）。──
+const { lines: unappliedText } = useUnappliedToast(() => sid.value, {
+  skip: () => isRecord.value,
+  view: () => {
     const chip = document.querySelector<HTMLElement>('[data-testid="chat-model"]')
-    toast(
-      t('unapplied.toastTitle', { n: unappliedText.value.length }),
-      6000,
-      'info',
-      chip ? { label: t('unapplied.toastView'), run: () => { if (!sw.popOpen.value) sw.open(chip) } } : undefined,
-    )
+    return chip ? { label: t('unapplied.toastView'), run: () => { if (!sw.popOpen.value) sw.open(chip) } } : undefined
   },
-  { immediate: true },
-)
+})
 
 onBeforeUnmount(() => {
   clearInterval(clock)

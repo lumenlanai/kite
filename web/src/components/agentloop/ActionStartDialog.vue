@@ -55,6 +55,8 @@ const pickerOpen = ref(false)
 const key = ref(crypto.randomUUID())
 
 const machine = computed(() => fleet.activeMachines.find((m) => m.id === machineId.value) ?? null)
+// 这台电脑上报的这个智能体的能力：深度是不是按模型取，看 caps.perModelEfforts。
+const agentCaps = computed(() => machine.value?.agents.find((a) => a.name === agent.value)?.caps)
 const onlineMachines = computed(() => fleet.activeMachines.filter((m) => m.online && machineDispatchable(m) && m.agents.some((a) => a.installed !== false)))
 
 const titleKey = computed(() => `actionCodename.startDialog.${props.mode}` as MessageKey)
@@ -146,11 +148,11 @@ function dropOption(field: RejectedRunOption): boolean {
 // OpenCode 的深度档位按模型取：预览之前拿这台电脑的各模型档位表（与新建浮卡同一来源）核对当前这一档，
 // 落到新模型有的、不高于原档的最高一档，一档都落不下才丢回默认并说一句。表读不到（旧版本 / 读取失败）就原样去预览，由被拒后的重新落档兜底。
 async function normalizeEffortBeforePreview() {
-  if (!effortByModel(agent.value) || !effort.value) return
+  if (!effortByModel(agentCaps.value) || !effort.value) return
   await loadRunModels()
   const row = modelOptionFor(runModels.value, machineId.value, agent.value)
   if (!row?.modelEfforts) return
-  const legal = effortBlockFor(row, agent.value) ? [] : effortChoicesForModel(row, [], model.value)
+  const legal = effortBlockFor(row, agentCaps.value) ? [] : effortChoicesForModel(row, [], model.value)
   if (legal.includes(effort.value)) return
   const fit = fitEffort(effort.value, legal)
   if (fit) setEffortQuietly(fit)
@@ -159,7 +161,7 @@ async function normalizeEffortBeforePreview() {
 // 预览因深度被拒（档位表在打开弹框之后变了，或事先没读到表）：不带深度要一份预览拿到这个模型的档位表，再按它落档。
 // 返回 true = 深度已调整（落档或丢回默认），调用方照新组合重新预览；false = 没能调整，交回给通用的「丢回默认」。
 async function refitEffortFromServer(seq: number): Promise<boolean> {
-  if (!effortByModel(agent.value) || !effort.value || !model.value) return false
+  if (!effortByModel(agentCaps.value) || !effort.value || !model.value) return false
   try {
     const probe = await planStart(props.action.id, {
       machineId: machineId.value, workspace: workspace.value.trim(), agent: agent.value, model: model.value, keepPrevious: keepPrevious.value,
@@ -190,7 +192,7 @@ function setEffortQuietly(value: string) {
 }
 // 这份预览下、当前所选模型能选的深度档位。OpenCode 没有整张清单（base 空），只认所选模型自己的表。
 function effortChoicesIn(p: StartPlan | null | undefined): string[] {
-  const base = effortByModel(agent.value) ? [] : (p?.effortOptions ?? [])
+  const base = effortByModel(agentCaps.value) ? [] : (p?.effortOptions ?? [])
   return effortChoicesForModel({ modelEfforts: parseModelEfforts(p?.modelEfforts) }, base, model.value)
 }
 function schedulePlan() {
@@ -234,18 +236,18 @@ const modelList = computed<string[]>(() => (Array.isArray(plan.value?.modelOptio
 const optionsStore = useRunOptionsStore()
 const runModels = computed({ get: () => optionsStore.models, set: (rows: ModelOption[]) => { optionsStore.models = rows } })
 function loadRunModels(): Promise<void> { return optionsStore.ensure() }
-watch(agent, (a) => {
-  if (effortByModel(a)) void loadRunModels()
+watch([agent, agentCaps], () => {
+  if (effortByModel(agentCaps.value)) void loadRunModels()
 }, { immediate: true })
-const effortBlock = computed(() => effortBlockFor(modelOptionFor(runModels.value, machineId.value, agent.value), agent.value))
+const effortBlock = computed(() => effortBlockFor(modelOptionFor(runModels.value, machineId.value, agent.value), agentCaps.value))
 const effortList = computed(() => (effortBlock.value ? [] : effortChoicesIn(plan.value)))
 // 预览还没回来时照实画出预填的那一档（禁用），不画成空轨道；回来后只认这台电脑上报的清单。
 const effortStops = computed(() => (plan.value ? effortList.value : effort.value ? [effort.value] : []))
 // 按模型取档位的家：预览回来后没有档位 = 不提供深度选择，不画滑块。
-const effortHidden = computed(() => !!plan.value && effortByModel(agent.value) && (!!effortBlock.value || effortList.value.length === 0))
+const effortHidden = computed(() => !!plan.value && effortByModel(agentCaps.value) && (!!effortBlock.value || effortList.value.length === 0))
 // 换了模型、原选的档位这个模型没有：落到新模型有的、不高于原档的最高一档，一档都落不下才丢回默认（预览随后照新组合重算）。
 watch(model, () => {
-  if (!effortByModel(agent.value) || !plan.value || !effort.value || effortList.value.includes(effort.value)) return
+  if (!effortByModel(agentCaps.value) || !plan.value || !effort.value || effortList.value.includes(effort.value)) return
   const fit = fitEffort(effort.value, effortList.value)
   if (fit) setEffortQuietly(fit)
   else dropOption('effort')

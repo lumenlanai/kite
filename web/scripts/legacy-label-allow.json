@@ -19,6 +19,10 @@
     "nwc.openCodeManaged": {
       "term": "Chat",
       "reason": "「对话模式」的英文是 Chat mode（视图名），同一句里另说「对话」指单个对话；Chat mode 不是把「对话」写成 chat"
+    },
+    "nwc.approval.askOnlyHint": {
+      "term": "actions",
+      "reason": "泛指智能体要执行的「操作」（需要批准的那一步），不是产品名词「会话」"
     }
   }
 }
