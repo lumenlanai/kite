@@ -78,7 +78,7 @@ it('授权终端弹框：只经按键通道下发密码、不留任何痕迹，�
     await w.setProps({ admin: admin(state) })
     term.input(MARK)
     lines.push(w.get('[data-testid="admin-line"]').text())
-    expect(nodes()).toEqual(before)
+    nodes().forEach((n, i) => expect(n).toBe(before[i]))
   }
   expect(lines).toEqual(['已确认，正在执行…', '已完成'])
   expect(vi.mocked(kite.sendAdminInput)).toHaveBeenCalledTimes(1)

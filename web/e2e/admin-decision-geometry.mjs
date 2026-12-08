@@ -65,7 +65,7 @@ const measureCard = (page) => page.evaluate((nodes) => {
 }, NODES)
 
 const DIALOG = {
-  dialog: '[role="dialog"]', term: '[data-testid="admin-terminal"]', line: '[data-testid="admin-line"]', transit: '[data-testid="admin-transit"]',
+  dialog: '[data-testid="admin-terminal-dialog"] [role="dialog"]', term: '[data-testid="admin-terminal"]', line: '[data-testid="admin-line"]', transit: '[data-testid="admin-transit"]',
   cancel: '[data-testid="admin-cancel"]', close: '[data-testid="admin-close"]',
 }
 const measureDialog = (page) => page.evaluate((nodes) => {
@@ -146,7 +146,7 @@ try {
       check(await showAdminCard(page), `${label}: 弹框阶段没找到管理员操作卡`)
       await page.waitForTimeout(900)
       await page.locator('[data-testid="waiting-deck-top"] [data-testid="admin-run"]').click()
-      await page.locator(DIALOG.dialog).waitFor({ timeout: 10000 })
+      await page.locator(DIALOG.dialog).first().waitFor({ timeout: 10000 })
       await page.waitForTimeout(700)
       const dialogs = {}
       let dbase = null

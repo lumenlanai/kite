@@ -1758,6 +1758,7 @@ export interface DecisionAccess {
 export type AdminRunStateName =
   | 'preparing'
   | 'trial'
+  | 'needs_password'
   | 'requested'
   | 'awaiting_password'
   | 'running'

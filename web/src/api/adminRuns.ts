@@ -108,11 +108,12 @@ export const ADMIN_TERMINAL_STATES: readonly AdminRunStateName[] = ['succeeded',
 
 /** 一项申请此刻该怎么说：卡上的状态胶囊与弹框的状态行共用这一份，文案只取 adminRun.state.*。 */
 export function adminStatePill(a: Pick<DecisionAccessAdmin, 'state' | 'reason' | 'exitCode' | 'phase' | 'exitConfirmed' | 'cancelledBy' | 'outcomeKnown' | 'unreachable'>, opts: { offline?: boolean; expired?: boolean } = {}): AdminPill {
-  const waiting = a.state === 'preparing' || a.state === 'trial' || a.state === 'requested'
+  const waiting = a.state === 'preparing' || a.state === 'trial' || a.state === 'needs_password' || a.state === 'requested'
   const state = opts.expired && waiting ? 'expired' : a.state
   switch (state) {
     case 'preparing':
     case 'trial':
+    case 'needs_password':
     case 'requested':
       return opts.offline ? { key: 'adminRun.state.offline_now', tone: 'warn' } : { key: 'adminRun.state.requested', tone: 'info' }
     case 'awaiting_password':
