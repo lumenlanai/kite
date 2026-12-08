@@ -1409,7 +1409,7 @@ export interface DecisionView {
   skillChange?: SkillChangePreview
   /** 只在 kind=machine_quota 时有：一台电脑因名额已满 / 会员到期没能接入（卡号 `qf_` 开头；只有本人在网页上能忽略）。 */
   machineQuota?: DecisionMachineQuota
-  /** 只在 kind=secret_mode 时有：一个对话当前的模式不能接收守狸密钥，卡上给可换的模式（卡号 `sm_` 开头；只有本人在网页上能答）。 */
+  /** 只在 kind=secret_mode 时有：一个对话当前的模式不能接收存好的密钥，卡上给可换的模式（卡号 `sm_` 开头；只有本人在网页上能答）。 */
   secretMode?: DecisionSecretMode
 }
 
@@ -3521,7 +3521,7 @@ export interface AgentCaps {
   imageGenerate: boolean
   secretDelivery: boolean
   acp: boolean
-  /** 这台电脑上这家智能体能接收守狸密钥的权限档（含 default / attended）；旧 daemon 不报。 */
+  /** 这台电脑上这家智能体能接收存好的密钥的权限档（含 default / attended）；旧 daemon 不报。 */
   secretModes?: string[]
 }
 
