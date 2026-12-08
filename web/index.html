@@ -37,7 +37,7 @@
     运行时配置注入点（B9 治本）：sdk.ts detectBaseURL() 优先读 window.__KITE_RUNTIME__.accountBaseUrl。
     一份静态产物换域复用——容器 entrypoint / nginx sub_filter 在「部署时」把真实 account 域写进下面占位行
     （把 __KITE_ACCOUNT_BASE_URL__ 替换成 KITE_ACCOUNT_BASE_URL 的值），禁把域名 build 期写死进 bundle（红线）。
-    未被替换时（如本地 dev / 占位未渲染）保持空对象，sdk 回落 VITE_ACCOUNT_BASE_URL → DEFAULT_BASE。
+    未被替换时（如本地 dev / 占位未渲染）保持空对象，sdk 回落部署参数里的账号地址 → VITE_ACCOUNT_BASE_URL。
 
     首登宣传视频源（config.ts onboardVideo 读 window.__KITE_RUNTIME__.onboardVideo）同机制注入：
     部署模板须在此占位区同步映射 onboardVideo:{mp4,webm,poster,vtt}（OSS URL），与 accountBaseUrl 同位补字段，

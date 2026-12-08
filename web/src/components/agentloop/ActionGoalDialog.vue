@@ -58,7 +58,8 @@ const links = computed(() =>
       if (r.kind === 'deerlight_doc') return { key: r.kind + r.ref, productName: registeredAppName('deerlight', locale.value), href: ecoProductUrl('deerlight') }
       return null
     })
-    .filter((x): x is NonNullable<typeof x> => !!x),
+    // 这个部署没有配某个产品的地址（空串）：不出这个入口，也不让「相关链接」标题孤零零留着。
+    .filter((x): x is NonNullable<typeof x> => !!x && !!x.href),
 )
 // 同一个产品只放一个入口，不要一串重复的按钮。
 const uniqueLinks = computed(() => {

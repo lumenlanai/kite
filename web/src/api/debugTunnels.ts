@@ -165,7 +165,7 @@ export async function listListeningPorts(machineId: string): Promise<ListeningPo
 
 function mockTunnel(machineId: string, port: number, opts: OpenTunnelOptions): DebugTunnel {
   const now = Date.now()
-  const url = `https://kite-debug-mock${port}.lumenlan.com`
+  const url = `https://kite-debug-mock${port}.example.test`
   return {
     id: `mock-${port}`,
     machineId,

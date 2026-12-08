@@ -4,10 +4,12 @@
 // modal 范式（蒙版 + Esc 关 + 焦点收进/返回 + 尊重 prefers-reduced-motion）对齐 RecoveryModal。
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { t } from '../i18n'
+import { buildProfile } from '../api/profile'
 
 const emit = defineEmits<{ close: [] }>()
 
-const CONTACT_EMAIL = 'contact@lumenlan.com'
+// 联系邮箱来自部署配置（运行时注入 > 部署参数）；这个部署没配就不显示邮箱那一行。
+const CONTACT_EMAIL = (window.__KITE_RUNTIME__?.contactEmail ?? buildProfile().contactEmail ?? '').trim()
 const copied = ref(false)
 let copyTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -61,7 +63,7 @@ onBeforeUnmount(() => {
       <p class="ct-lead">{{ t('contact.lead') }}</p>
       <p class="ct-biz">{{ t('contact.biz') }}</p>
 
-      <div class="ct-mail-row">
+      <div v-if="CONTACT_EMAIL" class="ct-mail-row">
         <code class="ct-mail" data-testid="contact-email">{{ CONTACT_EMAIL }}</code>
         <button type="button" class="ct-copy" data-testid="contact-copy" @click="copyEmail">
           {{ copied ? t('onboard.copied') : t('onboard.copy') }}

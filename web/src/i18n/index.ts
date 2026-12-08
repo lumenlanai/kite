@@ -9,6 +9,7 @@ import { computed, ref } from 'vue'
 import { messages, type Locale, type MessageKey } from './messages'
 import { registeredAppName, type AppNameForm } from './ecoApps'
 import { setTableText, type TableTextKey } from './tableText'
+import { buildProfile } from '../api/profile'
 
 
 const STORAGE_KEY = 'kite.lang'
@@ -27,7 +28,9 @@ function detectBrowserLocale(): Locale {
   } catch {
     // navigator 不可用（SSR / 老环境）→ 回落默认。
   }
-  return 'zh'
+  // 识别不出：用部署参数给的回落语言（运行时注入优先），没给就中文。
+  const injected = typeof window !== 'undefined' ? window.__KITE_RUNTIME__?.fallbackLocale : undefined
+  return injected ?? buildProfile().fallbackLocale ?? 'zh'
 }
 
 // 优先级铁律：**手动选择 > 浏览器识别**。localStorage 有值即为用户手动切过（setLocale 是唯一写入方），

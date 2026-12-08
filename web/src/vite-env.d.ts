@@ -4,6 +4,8 @@
 declare const __APP_VERSION__: string
 // 部署没写版本时的缺省版本，构建时写入（见 vite.config.ts 与各版构建片段）。
 declare const __KITE_DEFAULT_EDITION__: 'cloud' | 'team' | 'solo'
+// 部署参数里属于网页的那一段，构建期由 vite 的 define 注入（见 vite.config.ts 与 src/api/profile.ts）。
+declare const __KITE_PROFILE__: KiteRuntime
 
 declare module '*.vue' {
   import type { DefineComponent } from 'vue'
@@ -70,6 +72,12 @@ interface KiteRuntime {
   notifyLinkDomains?: string[]
   // 运营确认站点基址。省略时取账号服务地址并将首段域名替换为 confirm。
   confirmOrigin?: string
+  /** 「联系我们」弹框里的邮箱；空 = 不显示邮箱那一行。 */
+  contactEmail?: string
+  /** 浏览器语言对不上时的回落语言；也决定构建出的 <html lang>。 */
+  fallbackLocale?: 'zh' | 'en'
+  /** 「接入 AI 助手」说明页，按界面语言取。 */
+  docLinks?: { connect?: { zh: string; en: string } }
 }
 
 /** 由移动应用在同源 iframe 中同步注入。ua.ts 通过它识别内嵌页面。 */
