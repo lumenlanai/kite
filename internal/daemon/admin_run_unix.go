@@ -141,13 +141,13 @@ func startAdminPTY(argv []string, sudoPath string, cols, rows int) (*os.File, *e
 	if err != nil {
 		return nil, nil, err
 	}
-	defer slave.Close()
+	defer func() { _ = slave.Close() }()
 	if err := setExclusive(slave); err != nil {
-		master.Close()
+		_ = master.Close()
 		return nil, nil, err
 	}
 	if err := resizeAdminPTY(master, cols, rows); err != nil {
-		master.Close()
+		_ = master.Close()
 		return nil, nil, err
 	}
 	home, _ := os.UserHomeDir()
@@ -166,7 +166,7 @@ func startAdminPTY(argv []string, sudoPath string, cols, rows int) (*os.File, *e
 		SysProcAttr: &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 1},
 	}
 	if err := cmd.Start(); err != nil {
-		master.Close()
+		_ = master.Close()
 		return nil, nil, err
 	}
 	return master, cmd, nil

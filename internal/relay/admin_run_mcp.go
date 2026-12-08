@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/ids"
 	"github.com/lumenlanai/kite/kit/jsonx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
@@ -59,7 +60,7 @@ func (a *App) adminRunToolCall(ctx context.Context, owner, credential, name stri
 		}
 		r, failure := a.createAdminRun(owner, args.MachineID, args.Key, string(a.accountAgentLocale(owner)), wire.AdminRunRequest{
 			Kind: "template", Template: args.Template, Args: args.Args,
-		}, adminInitiator{id: credential, name: orDefault(c.Name, "智能体"), session: session, agent: true})
+		}, adminInitiator{id: credential, name: orDefault(c.Name, agenttext.T(agenttext.ZH, "admin_run.initiator_agent", nil)), session: session, agent: true})
 		if failure != nil {
 			return nil, adminMCPError(failure)
 		}
@@ -155,73 +156,68 @@ func adminRunProjection(r adminRun, outputAllowed bool) map[string]any {
 func adminRunMeaning(r adminRun) string {
 	switch r.state() {
 	case wire.AdminRunPreparing:
-		return "正在等电脑准备管理员操作。"
+		return agenttext.T(agenttext.ZH, "admin_run.meaning.preparing", nil)
 	case wire.AdminRunRequested:
-		return "请用户到云鸢「等你决定」核对命令并确认。"
+		return agenttext.T(agenttext.ZH, "admin_run.meaning.requested", nil)
 	case wire.AdminRunAwaitingPassword:
-		return "正在等用户本人在授权终端输入这台电脑的登录密码。"
+		return agenttext.T(agenttext.ZH, "admin_run.meaning.awaiting_password", nil)
 	case wire.AdminRunRunning:
 		if r.unreachable {
-			return "电脑已断开，云鸢正在等它重连后报告执行结果。"
+			return agenttext.T(agenttext.ZH, "admin_run.meaning.unreachable", nil)
 		}
-		return "管理员操作正在执行。"
+		return agenttext.T(agenttext.ZH, "admin_run.meaning.running", nil)
 	case wire.AdminRunSucceeded:
-		return "管理员操作已完成。"
+		return agenttext.T(agenttext.ZH, "admin_run.meaning.succeeded", nil)
 	case wire.AdminRunFailed:
 		if r.result.Reason == "no_prompt" {
-			return "这台电脑没有出现密码提示，没有执行。"
+			return agenttext.T(agenttext.ZH, "admin_run.meaning.no_prompt", nil)
 		}
-		return "管理员操作没有完成，查看回执中的原因或结束码。"
+		return agenttext.T(agenttext.ZH, "admin_run.meaning.failed", nil)
 	case wire.AdminRunAuthFailed:
-		return "密码不对，或这个账号没有管理员权限。请先问用户，再决定是否重新发起。"
+		return agenttext.T(agenttext.ZH, "admin_run.meaning.auth_failed", nil)
 	case wire.AdminRunTimeout:
 		if r.result.Reason == "no_prompt" {
-			return "这台电脑没有出现密码提示，没有执行。"
+			return agenttext.T(agenttext.ZH, "admin_run.meaning.no_prompt", nil)
 		}
 		if r.result.Phase == "password" {
-			return "等密码超时，没有执行。"
+			return agenttext.T(agenttext.ZH, "admin_run.meaning.password_timeout", nil)
 		}
 		if r.result.ExitConfirmed != nil && *r.result.ExitConfirmed {
-			return "执行超时，已让它停下。"
+			return agenttext.T(agenttext.ZH, "admin_run.meaning.run_timeout_confirmed", nil)
 		}
-		return "执行超时，没能确认它已停下。"
+		return agenttext.T(agenttext.ZH, "admin_run.meaning.run_timeout_unconfirmed", nil)
 	case wire.AdminRunCancelled:
-		return "管理员操作已取消。请先问用户，再决定是否重新发起。"
+		return agenttext.T(agenttext.ZH, "admin_run.meaning.cancelled", nil)
 	case wire.AdminRunMachineOffline:
 		if r.outcomeKnown != nil && *r.outcomeKnown {
-			return "电脑断开了，这次没有执行。"
+			return agenttext.T(agenttext.ZH, "admin_run.meaning.offline_known", nil)
 		}
-		return "电脑断开了，结果不确定。"
+		return agenttext.T(agenttext.ZH, "admin_run.meaning.offline_unknown", nil)
 	case wire.AdminRunDaemonRestarted:
-		return "电脑上的云鸢重启了，执行结果不确定。"
+		return agenttext.T(agenttext.ZH, "admin_run.meaning.daemon_restarted", nil)
 	case wire.AdminRunExpired:
-		return "申请已过期。"
+		return agenttext.T(agenttext.ZH, "admin_run.meaning.expired", nil)
 	case wire.AdminRunStale:
-		return "电脑上的情况变了，请重新发起。"
+		return agenttext.T(agenttext.ZH, "admin_run.meaning.stale", nil)
 	default:
-		return "管理员操作状态未知。"
+		return agenttext.T(agenttext.ZH, "admin_run.meaning.unknown", nil)
 	}
 }
 
 func adminMCPError(e *adminRunError) error {
-	hint := map[string]string{
-		"not_found":             "找不到这台用户本人电脑或这条申请。",
-		"machine_offline":       "这台电脑已离线，等它重新接入后再处理。",
-		"admin_run_unsupported": "这台电脑当前无法执行管理员操作。",
-		"shell_disabled":        "这台电脑在本机关掉了终端。",
-		"admin_run_busy":        "这台电脑已有一项管理员操作在处理。",
-		"template_unknown":      "先读取 kite_get_machine_settings，只使用列出的模板。",
-		"template_args_invalid": "请使用模板列出的参数名和可选值。",
-		"idempotency_conflict":  "同一重试键要使用完全一样的参数。",
-	}[e.code]
+	key := "admin_run.error." + e.code
+	hint := agenttext.T(agenttext.ZH, key, nil)
+	if hint == key {
+		hint = ""
+	}
 	if e.reason != "" {
 		hint += "（" + e.reason + "）"
 	}
 	if e.field != "" {
-		hint += " 参数 " + e.field + "。"
+		hint += agenttext.T(agenttext.ZH, "admin_run.error.field", agenttext.P{"field": e.field})
 	}
 	if e.runID != "" {
-		hint += " 当前申请 " + e.runID + "。"
+		hint += agenttext.T(agenttext.ZH, "admin_run.error.run_id", agenttext.P{"runId": e.runID})
 	}
 	return hintedError{code: e.code, hint: hint}
 }

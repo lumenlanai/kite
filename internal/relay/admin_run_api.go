@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/ids"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -64,7 +65,8 @@ func (a *App) postAdminRun(c *gin.Context) {
 		locale = "zh"
 	}
 	r, err := a.createAdminRun(owner, args.MachineID, args.RequestID, locale,
-		wire.AdminRunRequest{Kind: "template", Template: args.Template, Args: args.Args}, adminInitiator{name: "你"})
+		wire.AdminRunRequest{Kind: "template", Template: args.Template, Args: args.Args},
+		adminInitiator{name: agenttext.T(agenttext.Normalize(locale), "admin_run.initiator_user", nil)})
 	if err != nil {
 		replyAdminRunError(c, err)
 		return

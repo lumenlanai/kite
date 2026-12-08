@@ -304,7 +304,7 @@ func TestAdminRunCardAndMCP(t *testing.T) {
 			}) {
 				t.Fatal("trial start audit missing")
 			}
-			notices, err := f.a.notifyStore.List(context.Background(), adminFixtureOwner, notify.CategorySecurity, "", 10)
+			notices, err := f.a.notifyStore.(notify.LocalCenterStore).List(context.Background(), adminFixtureOwner, notify.CategorySecurity, "", 10)
 			if err != nil || len(notices) != 1 || notices[0].Type != notify.TypeAdminRunExecuted {
 				t.Fatalf("trial notification: %v (%v)", notices, err)
 			}

@@ -114,6 +114,12 @@ func (a *App) buildSBJobs() []schedule.Job {
 	// Budgets are per-minute at the retained cadence and bounded page size.
 	small := schedule.Budget{Reads: 600, Writes: 600, Tx: 300, RowsWritten: 6000}
 	jobs := []schedule.Job{
+		sbSpec("sb.admin_runs.sweep", 30*time.Second, small, func(context.Context) (bool, error) {
+			s := &a.adminRuns
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return len(s.byID) != 0 || len(s.idem) != 0 || len(s.orphans) != 0, nil
+		}, sbWork(func(context.Context) { a.sweepAdminRunsOnce() })),
 		sbSpec("sb.member.followups", memberFollowupTick, small, func(context.Context) (bool, error) {
 			f := a.memberFollowups
 			if f == nil {

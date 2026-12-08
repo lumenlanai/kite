@@ -319,7 +319,7 @@ func (a *App) handleActionToolRequest(originMachine string, frame wire.Frame) {
 		owner, err := a.actionTrackingOwnerFor(originMachine, request.SessionID)
 		caller, ok := a.sessions.Get(request.SessionID)
 		if err != nil || !ok || !attendedSession(caller) {
-			finish(nil, actionError("scope_denied", "只有本人在看的独立对话可以使用管理员操作工具。"))
+			finish(nil, actionError("scope_denied", agenttext.T(agenttext.ZH, "admin_run.attended_only", nil)))
 			return
 		}
 		data, err := a.agentToolCall(ctx, localSessionAgent(owner, request.SessionID), tool, request.Arguments)

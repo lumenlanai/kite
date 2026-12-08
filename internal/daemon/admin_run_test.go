@@ -41,13 +41,13 @@ if "-n" in args[:2]:
         sys.exit(1)
     emit(mark + b"completed\n")
     sys.exit(0)
-if mode == "run_timeout":
+if mode in ("run_timeout", "no_prompt"):
     signal.signal(signal.SIGHUP, lambda *_: os._exit(1))
 if mode == "no_hangup":
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
 if mode == "no_prompt":
     emit(b"waiting without prompt\n")
-    time.sleep(10)
+    os.read(1, 1)
     sys.exit(1)
 if mode == "exclusive":
     value = array.array("i", [0])
@@ -79,7 +79,7 @@ else:
 if mode == "input_gate":
     emit(b"restored echo\n")
     time.sleep(0.2)
-    tty.setraw(1)
+    tty.setraw(1, termios.TCSANOW)
     emit(mark)
     if select.select([1], [], [], 0.2)[0]:
         emit(os.read(1, 128))

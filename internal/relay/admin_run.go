@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/ids"
 	"github.com/lumenlanai/kite/notify"
 	"github.com/lumenlanai/kite/wire"
@@ -335,6 +336,7 @@ func (a *App) createAdminRun(owner, machineID, key, locale string, req wire.Admi
 	}
 	s.mu.Lock()
 	if s.now == nil {
+		// poll-ok: the prepared frame cancels this one-shot request deadline.
 		r.prepareTimer = time.AfterFunc(adminPrepareTTL, func() { a.expireAdminRun(owner, runID, time.Now()) })
 	}
 	s.mu.Unlock()
@@ -797,16 +799,7 @@ func (a *App) updateAdminMachine(machine, boot string, online bool) {
 }
 
 func (a *App) sweepAdminRuns(ctx context.Context) {
-	ticker := time.NewTicker(30 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			a.sweepAdminRunsOnce()
-		}
-	}
+	a.startSBJob(ctx, "sb.admin_runs.sweep", nil)
 }
 
 func (a *App) sweepAdminRunsOnce() {
@@ -989,7 +982,7 @@ func (a *App) emitAdminTrialNotice(r adminRun) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	n, inserted, err := a.notify.Emit(ctx, notify.EmitInput{AccountID: r.owner, Type: notify.TypeAdminRunExecuted,
-		Category: notify.CategorySecurity, Title: "已免密执行管理员操作", Body: r.display.Summary["zh"],
+		Category: notify.CategorySecurity, Title: agenttext.T(agenttext.ZH, "admin_run.trial_notification", nil), Body: r.display.Summary["zh"],
 		DedupeKey: "admin.run.executed:" + r.id})
 	if err == nil && inserted && n != nil {
 		a.PushNew(r.owner, n)

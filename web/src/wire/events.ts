@@ -3598,6 +3598,24 @@ export interface DaemonUpgradeStatus {
   runId?: string
 }
 
+export interface AdminRunAvailability {
+  available: boolean
+  reason?: 'platform_unsupported' | 'terminal_off' | 'container' | 'sudo_missing' | 'extra_auth'
+  templates: AdminTemplateInfo[]
+  commands?: boolean
+}
+
+export interface AdminTemplateInfo {
+  name: string
+  summary: Record<'zh' | 'en', string>
+  params: AdminTemplateParam[]
+}
+
+export interface AdminTemplateParam {
+  name: string
+  values: string[]
+}
+
 export interface Hello {
   customAgentsRev?: number
   lastUpdateDownload?: UpdateDownload
@@ -3607,6 +3625,7 @@ export interface Hello {
   upgradeRunId?: string
   upgradeInProgress?: boolean
   bootId?: string
+  adminRun?: AdminRunAvailability
   restartOutboxKnown: boolean
   restartOutboxPending: RestartOutboxPending[] | null
   restartAttemptKnown: boolean

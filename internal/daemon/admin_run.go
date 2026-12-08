@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/ids"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -84,10 +85,7 @@ func (r *adminRunner) availability() *wire.AdminRunAvailability {
 }
 
 func adminPrompt(locale string) string {
-	if strings.HasPrefix(strings.ToLower(locale), "zh") {
-		return "请输入 %p 在这台电脑上的登录密码："
-	}
-	return "Password for %p on this computer:"
+	return agenttext.T(agenttext.Normalize(locale), "admin_run.prompt", nil)
 }
 
 func (r *adminRunner) prepare(req wire.AdminRunPrepare) {
