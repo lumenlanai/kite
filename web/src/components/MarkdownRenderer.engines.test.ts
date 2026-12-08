@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { installTestAuth } from '../test/auth.fixture'
 
 import { mount } from '@vue/test-utils'
+import hljs from 'highlight.js/lib/common'
 
 const built = vi.hoisted(() => ({ n: 0 }))
 vi.mock('markdown-it', async (importOriginal) => {
@@ -24,11 +25,15 @@ beforeEach(() => installTestAuth('tok', 'account.example.com'))
 describe('markdown-it 实例', () => {
   it('同一种写法渲染 100 次只构造 1 个实例', async () => {
     const { default: MarkdownRenderer } = await import('./MarkdownRenderer.vue')
+    const spy = vi.spyOn(hljs, 'highlight')
     for (let i = 0; i < 100; i++) {
-      const w = mount(MarkdownRenderer, { props: { text: `第 ${i} 条，见 https://example.com/${i}` } })
+      // 正文每条不同（渲染结果缓存不命中）、代码块相同：同一段代码只高亮一次。
+      const w = mount(MarkdownRenderer, { props: { text: `第 ${i} 条，见 https://example.com/${i}\n\n\`\`\`js\nconst answer = 42\n\`\`\`` } })
       expect(w.find('a').exists()).toBe(true)
       w.unmount()
     }
     expect(built.n).toBe(1)
+    expect(spy).toHaveBeenCalledTimes(1)
+    spy.mockRestore()
   })
 })

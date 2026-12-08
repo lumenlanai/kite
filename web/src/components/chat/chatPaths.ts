@@ -96,7 +96,7 @@ export function localHrefPath(href: string): { path: string; line?: number } | n
 }
 
 /** 在渲染好的正文里给路径打记号（不进链接、不进代码块；整段行内代码就是一个路径时整段打）。 */
-export function markPaths(root: HTMLElement): void {
+export function markPaths(root: HTMLElement | DocumentFragment): void {
   const doc = root.ownerDocument
   // 指向本机文件的链接：整个 <a> 换成带记号的 span（原来的子节点原样搬过去），从此 DOM 里没有能让浏览器跳走的链接；
   // 问到「在」才升级成可点的预览，其余情况就是普通文字。

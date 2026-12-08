@@ -7,7 +7,7 @@ const CLOSE = '\uE201'
 const MARK = /\uE200(\d*)\uE201?|\uE201/g
 
 /** layouts：每个 embed 的版式（与 embeds 同序）；长度就是认得的占位个数。 */
-export function markEmbeds(root: HTMLElement, layouts: readonly string[]): void {
+export function markEmbeds(root: HTMLElement | DocumentFragment, layouts: readonly string[]): void {
   const doc = root.ownerDocument
   const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT)
   const texts: Text[] = []

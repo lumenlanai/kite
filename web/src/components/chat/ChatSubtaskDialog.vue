@@ -19,13 +19,12 @@ import ChatSubtaskLine from './ChatSubtaskLine.vue'
 import ChatThought from './ChatThought.vue'
 import { chatRows, type ActionEntry, type ChatEntry } from './chatTypes'
 import { failureKey, useSubtaskText } from './subtaskText'
+import { useChatClock } from './chatClock'
 
 export type SubtaskQuery = { beforeSeq?: number; sinceRev?: number; epoch?: string }
 const props = defineProps<{
   action: ActionEntry | null
   anchor?: DialogAnchor | null
-  /** 当前时刻（毫秒）：在跑的用时按它走。 */
-  now: number
   load: (actionId: string, q: SubtaskQuery) => Promise<ConvSubtaskProcess>
 }>()
 const emit = defineEmits<{ close: [] }>()
@@ -43,7 +42,7 @@ watch(
   },
 )
 const open = computed(() => !!props.action)
-const text = useSubtaskText(() => shown.value!, () => props.now)
+const text = useSubtaskText(() => shown.value!, useChatClock())
 const { words, w, state } = text
 
 type Phase = 'loading' | 'ready' | 'failed'
@@ -231,7 +230,7 @@ const retryable = computed(() => whyCode.value === 'unavailable' || whyCode.valu
                 <ChatActionRow v-if="r.type === 'actions'" :expand-key="expandKey(r.key)" :kind="r.kind" :server="r.server" :actions="r.actions" :halted="r.halted" />
                 <ChatRunningRow v-else-if="r.type === 'running'" :kind="r.kind" :command="r.command" />
                 <ChatThought v-else-if="r.type === 'thought'" :text="r.entry.text ?? ''" :expand-key="expandKey(r.key)" />
-                <ChatSubtaskLine v-else-if="r.type === 'subtask'" :action="r.action" :now="now" disabled />
+                <ChatSubtaskLine v-else-if="r.type === 'subtask'" :action="r.action" disabled />
                 <div v-else-if="r.type === 'entry' && r.entry.kind === 'text'" class="csd-text" data-testid="subtask-dialog-text">
                   <MarkdownRenderer :text="r.entry.text" :embeds="r.entry.embeds" variant="chat" />
                 </div>

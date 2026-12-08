@@ -8,7 +8,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref,
 import ImageViewer, { type ViewerImage } from '../ImageViewer.vue'
 import MarkdownRenderer from '../MarkdownRenderer.vue'
 import { anchorOf, type DialogAnchor } from '../../lib/dialogMotion'
-import { interpolate, locale, t } from '../../i18n'
+import { interpolate, locale } from '../../i18n'
 import { keepPhrases } from '../../util/keepPhrases'
 import { chatMessages } from '../../i18n/chat'
 import { convMessages } from '../../i18n/conv'
@@ -48,7 +48,9 @@ import type { QuestionLocal } from '../../stores/questionLocal'
 import { chatAskMessages } from '../../i18n/chatAsk'
 import { turnEndTime } from './chatTurnTime'
 import ChatStatusKite from './ChatStatusKite.vue'
-import { chatRows, formatDuration, integrationSources, type ActionEntry, type ChatEntry, type ChatRow, type KeyFill, type WorkdirChanges, type WorkdirFile } from './chatTypes'
+import ChatWorkingLine from './ChatWorkingLine.vue'
+import { chatClockKey } from './chatClock'
+import { chatRows, formatDuration, integrationSources, stableRows, type ActionEntry, type ChatEntry, type ChatRow, type KeyFill, type WorkdirChanges, type WorkdirFile } from './chatTypes'
 
 const props = defineProps<{
   entries: ChatEntry[]
@@ -169,7 +171,13 @@ type RunningRow = Extract<ChatRow, { type: 'running' }>
 type ViewRow = ChatRow | (RunningRow & { leaving: true })
 // 收起的过渡走完由那一行自己通知（gone）；这个定时是兜底（减少动态效果时没有过渡、不会有通知）。
 const RUN_ROW_LEAVE_MS = 600
-const baseRows = computed(() => chatRows(props.entries))
+// 行对象按 key 与上一次对齐（I2）：内容没变的行是上一次的同一个对象，只有变化的行换新；全部没变时数组也是上一次的本身。
+let prevRowMap: ReadonlyMap<string, ChatRow> = new Map()
+const baseRows = computed(() => {
+  const kept = stableRows(prevRowMap, chatRows(props.entries))
+  prevRowMap = kept.byKey
+  return kept.rows
+})
 const leavingRow = ref<{ at: number; row: RunningRow } | null>(null)
 let leavingTimer: ReturnType<typeof setTimeout> | null = null
 function clearLeaving() {
@@ -185,23 +193,40 @@ watch(baseRows, (now, prev) => {
   leavingRow.value = { at: was, row: prev[was] as RunningRow }
   leavingTimer = setTimeout(clearLeaving, RUN_ROW_LEAVE_MS)
 })
+// 离场行同样按身份复用：同一个在跑行只造一次离场形态。
+const leavingViews = new WeakMap<RunningRow, ViewRow>()
 const rows = computed<ViewRow[]>(() => {
   const l = leavingRow.value
   if (!l) return baseRows.value
+  let view = leavingViews.get(l.row)
+  if (!view) {
+    view = { ...l.row, leaving: true }
+    leavingViews.set(l.row, view)
+  }
   const out: ViewRow[] = [...baseRows.value]
-  out.splice(Math.min(l.at, out.length), 0, { ...l.row, leaving: true })
+  out.splice(Math.min(l.at, out.length), 0, view)
   return out
 })
-const lastUserId = computed(() => [...props.entries].reverse().find((e) => e.kind === 'user' && e.sender.kind === 'user')?.id) // 云鸢送的、别的会话发来的都不是用户亲手写的话，「已读」只跟着用户自己的最后一条（本机气泡另算，见 show-delivered）
+// 倒序找最后一条满足条件的条目编号：不复制整段数组。
+function lastEntryId(match: (e: ChatEntry) => boolean): string | undefined {
+  const list = props.entries
+  for (let i = list.length - 1; i >= 0; i--) if (match(list[i]!)) return list[i]!.id
+  return undefined
+}
+const lastUserId = computed(() => lastEntryId((e) => e.kind === 'user' && e.sender.kind === 'user')) // 云鸢送的、别的会话发来的都不是用户亲手写的话，「已读」只跟着用户自己的最后一条（本机气泡另算，见 show-delivered）
 const runningTurn = computed(() => runningTurnOf(props.entries))
 // 强制送达按钮只挂在排队中的最后一条（画成气泡的那种）上：原生能力一次送出排队里的全部，一个按钮就够。
-const lastQueuedBubbleId = computed(() => [...props.entries].reverse().find((e) => e.kind === 'user' && e.delivery === 'native_queued' && (e.sender.kind === 'user' || e.attachments.length > 0))?.id)
+const lastQueuedBubbleId = computed(() => lastEntryId((e) => e.kind === 'user' && e.delivery === 'native_queued' && (e.sender.kind === 'user' || e.attachments.length > 0)))
 // 强制送达按钮只挂在「已交出、还没读」的最新一条上（智能体自己排队的，或钩子待取的）：一次打断让两种消息一起送进去，一个按钮就够。
-const lastForceBubbleId = computed(() => [...props.entries].reverse().find((e) => e.kind === 'user' && (e.sender.kind === 'user' || e.attachments.length > 0) && (e.delivery === 'native_queued' || (e.delivery === 'unread' && e.deliveryReason === DELIVER_REASON_WAITING_TOOL)))?.id)
-const lastModelStopTurn = computed(() => [...props.entries].reverse().find((e) => e.kind === 'turn' && e.endReason === 'model_error')?.id)
+const lastForceBubbleId = computed(() => lastEntryId((e) => e.kind === 'user' && (e.sender.kind === 'user' || e.attachments.length > 0) && (e.delivery === 'native_queued' || (e.delivery === 'unread' && e.deliveryReason === DELIVER_REASON_WAITING_TOOL))))
+const lastModelStopTurn = computed(() => lastEntryId((e) => e.kind === 'turn' && e.endReason === 'model_error'))
 
 // 「正在工作 · 用时」：只看最后一轮是否 running，时间从记录里的开始时间算（刷新页面也不归零）。
+// 秒级时钟由 ChatView 提供出去，只有要计时的子组件（正在工作行、子任务行 / 条 / 弹框）自己读；
+// ChatView 的渲染不读它（I4）。结束分隔线只读本地日界：同一天内值不变，不会因时钟跳动重渲染。
 const now = ref(Date.now())
+provide(chatClockKey, now)
+const dayStart = computed(() => new Date(now.value).setHours(0, 0, 0, 0))
 let tick: ReturnType<typeof setInterval> | null = null
 // 有一张开着的等待卡：这一轮停在等你，状态行写「在等你选择」，不写「正在工作」。
 // 终端上已经离开这一题、只是在等结果时不算在等你：状态行照常写本轮的状态。
@@ -218,13 +243,9 @@ const lineKite = computed<'preparing' | 'working' | 'compacting' | 'waiting'>(()
   if (compacting.value) return 'compacting'
   return 'working'
 })
-const workingText = computed(() => {
-  if (openWaiting.value) return openWaiting.value.waitKind === 'question' ? chatAskMessages[locale.value].askWaitingLine : chatAskMessages[locale.value].askDecideLine
-  if (compacting.value) return interpolate(words.value.compactingLine, { t: formatDuration(Math.max(0, now.value - compactingSince.value!), durTpl.value) })
-  const from = runningTurn.value?.startedAt ?? now.value
-  return interpolate(words.value.working, { t: formatDuration(Math.max(0, now.value - from), durTpl.value) })
-})
-const lastFailedTurn = computed(() => [...props.entries].reverse().find((e) => e.kind === 'turn' && e.state === 'done' && isDsrCode(e.endReason))?.id)
+// 状态行的文字与用时由 ChatWorkingLine 自己算；这里只给等你的那一句（它不随时钟变）。
+const waitText = computed(() => (openWaiting.value ? (openWaiting.value.waitKind === 'question' ? chatAskMessages[locale.value].askWaitingLine : chatAskMessages[locale.value].askDecideLine) : ''))
+const lastFailedTurn = computed(() => lastEntryId((e) => e.kind === 'turn' && e.state === 'done' && isDsrCode(e.endReason)))
 // 每轮结束的分隔线（XKW6 追加 2）：做完、被停下、没做成、对话结束这几种，前面加上本地时区的结束时间；
 // 模型侧停下与写了具体原因的失败照旧；没有结束时间（旧数据）只写原来的内容。
 function endText(e: Extract<ChatEntry, { kind: 'turn' }>): string {
@@ -235,9 +256,9 @@ function endText(e: Extract<ChatEntry, { kind: 'turn' }>): string {
 function endTime(e: Extract<ChatEntry, { kind: 'turn' }>) {
   if (e.endReason === 'model_error') return null
   if (e.state === 'done' && isDsrCode(e.endReason) && endBase(e) !== words.value.turnFailed) return null
-  return turnEndTime(e.endedAt, now.value, locale.value)
+  return turnEndTime(e.endedAt, dayStart.value, locale.value)
 }
-const lastTurnId = computed(() => [...props.entries].reverse().find((e) => e.kind === 'turn')?.id)
+const lastTurnId = computed(() => lastEntryId((e) => e.kind === 'turn'))
 // 答完了、后台还有任务在跑：只对最近一轮，且对话在 ready（等你与失败不走这里）；数变成 0 立刻回到原来的结尾。
 function backgroundEndText(e: Extract<ChatEntry, { kind: 'turn' }>): string {
   const n = props.backgroundShells ?? 0
@@ -571,6 +592,90 @@ function onView(v: RenderView) {
   if (props.olderMore && !props.loadingOlder && (v.aboveTop < PREFETCH_SCREENS * v.height || v.first < PREFETCH_ROWS)) emit('older')
   if (props.detached && props.newerMore && !props.loadingNewer && (v.belowBottom < PREFETCH_SCREENS * v.height || all.length - 1 - v.last < PREFETCH_ROWS)) emit('newer')
 }
+// 行模板里的事件处理器与函数 ref 按行 key 各记一份（I3）：数据没变时行组件拿到的每个 prop 都与上一次引用相等；
+// 处理器被调用时才按 key 从当前 rows 查那一行，不在模板里写引用循环变量的内联函数。
+type WaitingEntry = Extract<ChatEntry, { kind: 'waiting' }>
+interface RowHandlers {
+  retry: () => void
+  withdraw: () => void
+  putBack: () => void
+  answerForm: (answers: FormAnswer[], label: string) => void
+  chatForm: () => void
+  withdrawReply: () => void
+  resendReply: () => void
+  pick: (index: number) => void
+}
+function rowEntry(key: string): ChatEntry | undefined {
+  const r = rows.value.find((x) => x.key === key)
+  return r?.type === 'entry' ? r.entry : undefined
+}
+const handlerMemo = new Map<string, RowHandlers>()
+function rowHandlers(key: string): RowHandlers {
+  let h = handlerMemo.get(key)
+  if (h) return h
+  const waiting = (): WaitingEntry | undefined => {
+    const e = rowEntry(key)
+    return e?.kind === 'waiting' ? e : undefined
+  }
+  const deliveryId = (): string | undefined => {
+    const e = rowEntry(key)
+    return e?.kind === 'user' ? e.deliveryId : undefined
+  }
+  h = {
+    retry: () => {
+      const id = deliveryId()
+      if (id) emit('retryDelivery', id)
+    },
+    withdraw: () => {
+      const id = deliveryId()
+      if (id) emit('withdrawDelivery', id)
+    },
+    putBack: () => {
+      const id = deliveryId()
+      if (id) emit('putBackDelivery', id)
+    },
+    answerForm: (answers, label) => {
+      const e = waiting()
+      if (e) emit('answerForm', e, answers, label)
+    },
+    chatForm: () => {
+      const e = waiting()
+      if (e) emit('chatForm', e)
+    },
+    withdrawReply: () => {
+      const e = waiting()
+      if (e) emit('withdrawReply', e)
+    },
+    resendReply: () => {
+      const e = waiting()
+      if (e) emit('resendReply', e)
+    },
+    pick: (index) => {
+      const e = waiting()
+      if (e) emit('pick', e, index)
+    },
+  }
+  handlerMemo.set(key, h)
+  return h
+}
+const refMemo = new Map<string, (el: unknown) => void>()
+function rowRef(key: string): (el: unknown) => void {
+  let f = refMemo.get(key)
+  if (!f) {
+    f = (el) => rw.track(key, el as Element | null)
+    refMemo.set(key, f)
+  }
+  return f
+}
+// 行被卸载（key 不在 rows 里）时丢掉它的记忆。
+watch(
+  baseRows,
+  () => {
+    for (const k of handlerMemo.keys()) if (!prevRowMap.has(k)) handlerMemo.delete(k)
+    for (const k of refMemo.keys()) if (!prevRowMap.has(k)) refMemo.delete(k)
+  },
+  { flush: 'post' },
+)
 const rw = useRenderWindow<ViewRow>({
   rows: () => rows.value,
   weight: rowWeight,
@@ -760,11 +865,11 @@ onBeforeUnmount(() => {
               <div ref="list" class="chv-rows" data-testid="chat-rows">
                 <template v-for="b in blocks" :key="b.key">
                   <div v-if="b.type === 'gap'" class="chv-gap" data-testid="chat-gap" :style="{ height: `${b.px}px` }" aria-hidden="true"></div>
-                  <div v-else :ref="(el) => rw.track(b.key, el as Element | null)" class="chv-row" :data-row-key="b.key">
+                  <div v-else :ref="rowRef(b.key)" class="chv-row" :data-row-key="b.key">
                     <ChatActionRow v-if="b.row.type === 'actions'" :expand-key="b.row.key" :kind="b.row.kind" :server="b.row.server" :actions="b.row.actions" :halted="b.row.halted" />
                     <ChatRunningRow v-else-if="b.row.type === 'running'" :kind="b.row.kind" :command="b.row.command" :leaving="'leaving' in b.row" @gone="clearLeaving" />
                     <ChatThought v-else-if="b.row.type === 'thought'" :text="b.row.entry.text ?? ''" :expand-key="b.row.key" />
-                    <ChatSubtaskLine v-else-if="b.row.type === 'subtask'" :action="b.row.action" :now="now" @open="openSubtask" />
+                    <ChatSubtaskLine v-else-if="b.row.type === 'subtask'" :action="b.row.action" @open="openSubtask" />
                     <template v-else>
                       <ChatNotice v-if="b.row.entry.kind === 'user' && b.row.entry.sender.kind !== 'user' && !b.row.entry.attachments.length" :text="b.row.entry.text" :sender="b.row.entry.sender" :delivery="b.row.entry.delivery" :refs="b.row.entry.refs" />
                       <ChatUserBubble
@@ -777,11 +882,11 @@ onBeforeUnmount(() => {
                         :queue-withdraw="b.row.entry.id === lastQueuedBubbleId ? queueWithdraw : 'none'"
                         @force="emit('forceQueued')"
                         @fill-key="(a) => emit('fillKey', a)"
-                        @retry="b.row.entry.deliveryId && emit('retryDelivery', b.row.entry.deliveryId)"
+                        :onRetry="rowHandlers(b.key).retry"
                         @update="emit('updateMachine')"
-                        @withdraw="b.row.entry.deliveryId && emit('withdrawDelivery', b.row.entry.deliveryId)"
+                        :onWithdraw="rowHandlers(b.key).withdraw"
                         :put-back-blocked="putBackBlocked"
-                        @put-back="b.row.entry.deliveryId && emit('putBackDelivery', b.row.entry.deliveryId)"
+                        :onPutBack="rowHandlers(b.key).putBack"
                         @stop="emit('stopTurn')"
                         :geekless="geekless"
                         @geek="emit('geek')"
@@ -795,10 +900,10 @@ onBeforeUnmount(() => {
                         :agent="agent"
                         :local-state="b.row.entry.menuId ? waitLocal?.[b.row.entry.menuId] : undefined"
                         :session-id="sessionId"
-                        @submit="(a, l) => emit('answerForm', (b.row as Extract<ChatRow, { type: 'entry' }>).entry as Extract<ChatEntry, { kind: 'waiting' }>, a, l)"
-                        @chat="emit('chatForm', b.row.entry as Extract<ChatEntry, { kind: 'waiting' }>)"
-                        @withdraw="emit('withdrawReply', b.row.entry as Extract<ChatEntry, { kind: 'waiting' }>)"
-                        @resend="emit('resendReply', b.row.entry as Extract<ChatEntry, { kind: 'waiting' }>)"
+                        :onSubmit="rowHandlers(b.key).answerForm"
+                        :onChat="rowHandlers(b.key).chatForm"
+                        :onWithdraw="rowHandlers(b.key).withdrawReply"
+                        :onResend="rowHandlers(b.key).resendReply"
                         :geekless="geekless"
                         @geek="emit('geek')"
                         @update="emit('updateMachine')"
@@ -809,7 +914,7 @@ onBeforeUnmount(() => {
                         :agent="agent"
                         :local-state="b.row.entry.menuId ? waitLocal?.[b.row.entry.menuId] : undefined"
                         :geekless="geekless"
-                        @pick="(i) => emit('pick', (b.row as Extract<ChatRow, { type: 'entry' }>).entry as Extract<ChatEntry, { kind: 'waiting' }>, i)"
+                        :onPick="rowHandlers(b.key).pick"
                         @geek="emit('geek')"
                         @update="emit('updateMachine')"
                       />
@@ -831,10 +936,16 @@ onBeforeUnmount(() => {
               <p v-if="detached && loadingNewer" class="chv-older" role="status" data-testid="chat-newer-loading">{{ conv.loading }}</p>
               <ChatTurnFailure v-if="failure && !runningTurn && !detached" :code="failure.code" :failure="failure.failure" @action="(a) => emit('failureAction', a)" />
               <Transition name="km-line">
-                <p v-if="((phase === 'preparing' && !runningTurn) || runningTurn || idleCompactingSince !== undefined) && !detached" class="chv-working" role="status" :data-testid="lineKite === 'preparing' ? 'chat-preparing' : 'chat-working'" :data-waiting="openWaiting ? true : undefined" :data-compacting="compacting ? true : undefined">
-                  <ChatStatusKite :state="lineKite" />
-                  <Transition name="km-text" mode="out-in"><span :key="lineKite">{{ lineKite === 'preparing' ? t('dsrUI.phase.preparing') : workingText }}</span></Transition>
-                </p>
+                <ChatWorkingLine
+                  v-if="((phase === 'preparing' && !runningTurn) || runningTurn || idleCompactingSince !== undefined) && !detached"
+                  :kite="lineKite"
+                  :started-at="runningTurn?.startedAt"
+                  :compacting-since="compactingSince"
+                  :wait-text="waitText"
+                  :data-testid="lineKite === 'preparing' ? 'chat-preparing' : 'chat-working'"
+                  :data-waiting="openWaiting ? true : undefined"
+                  :data-compacting="compacting ? true : undefined"
+                />
               </Transition>
             </template>
           </div>
@@ -859,7 +970,7 @@ onBeforeUnmount(() => {
               <i class="wb-ico" style="--src: url(/icons/chat/arrow-down.svg)" aria-hidden="true"></i>
             </button>
           </Transition>
-          <ChatSubtaskBar :entries="entries" :now="now" :record="record" @open="openSubtask" />
+          <ChatSubtaskBar :entries="entries" :record="record" @open="openSubtask" />
           <slot name="composer" />
         </div>
       </div>
@@ -873,7 +984,7 @@ onBeforeUnmount(() => {
       @close="viewer.open = false"
     />
     <ChatFilePreview v-if="filePreview" :file="filePreview" @close="filePreview = null" />
-    <ChatSubtaskDialog :action="subtaskAction" :anchor="subtaskView?.anchor ?? null" :now="now" :load="loadSubtask" @close="closeSubtask" />
+    <ChatSubtaskDialog :action="subtaskAction" :anchor="subtaskView?.anchor ?? null" :load="loadSubtask" @close="closeSubtask" />
     <ChatDiffViewer :file="diffView.file" :load="loadDiffFor" :anchor="diffView.anchor" :scope="diffView.scope" :nth="diffView.nth" @close="diffView.file = null" />
   </div>
 </template>
@@ -917,15 +1028,10 @@ onBeforeUnmount(() => {
 .chv-switched::before, .chv-switched::after { content: ''; flex: 1; height: 1px; background: var(--line-2); }
 .chv-switched > span { min-width: 0; overflow-wrap: anywhere; }
 .chv-older { margin: 0; text-align: center; font-size: 12px; color: var(--ink-faint); }
-.chv-working { display: inline-flex; align-items: center; gap: 8px; margin: 6px 0 0; font-size: 13px; color: var(--ink-2); }
 .km-line-enter-active { transition: opacity var(--km-dur-enter) var(--km-ease-out), transform var(--km-dur-enter) var(--km-ease-out); }
 .km-line-leave-active { transition: opacity var(--km-dur-fade) var(--km-ease-in); }
 .km-line-enter-from { opacity: 0; transform: translateY(4px); }
 .km-line-leave-to { opacity: 0; }
-.km-text-enter-active { transition: opacity var(--km-dur-text) var(--km-ease-out), transform var(--km-dur-text) var(--km-ease-out); }
-.km-text-leave-active { transition: opacity var(--km-dur-text) var(--km-ease-in), transform var(--km-dur-text) var(--km-ease-in); }
-.km-text-enter-from { opacity: 0; transform: translateY(3px); }
-.km-text-leave-to { opacity: 0; transform: translateY(-3px); }
 .chv-pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--azure); animation: chv-pulse 1.4s ease-in-out infinite; }
 @keyframes chv-pulse { 50% { opacity: .3; } }
 .chv-foot { position: relative; flex: none; padding: 4px 0 14px; }
@@ -964,5 +1070,5 @@ onBeforeUnmount(() => {
   color: var(--ink); cursor: pointer;
 }
 .chv-btn:hover { background: var(--paper-3); }
-@media (prefers-reduced-motion: reduce) { .chv-pulse { animation: none; } .km-line-enter-from, .km-text-enter-from, .km-text-leave-to { transform: none; } .chv-latest-enter-active, .chv-latest-leave-active { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .chv-pulse { animation: none; } .km-line-enter-from { transform: none; } .chv-latest-enter-active, .chv-latest-leave-active { transition: none; } }
 </style>
