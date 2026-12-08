@@ -40,4 +40,7 @@ type dshHistoryFact struct {
 	TurnState, EndReason             string
 	Tool                             *dshHistoryToolView
 }
-type dshHistoryToolView struct{ ID, Kind, Title, Status string }
+type dshHistoryToolView struct {
+	ID, Kind, Title, Status string
+	Path                    string `json:"path,omitempty"`
+}

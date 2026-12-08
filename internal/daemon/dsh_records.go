@@ -317,7 +317,7 @@ func (s *acpSession) restoreProjectionHistory(events []dshHistoryFact) {
 				state = wire.ConvActionFailed
 			}
 			title := secretText(s.id, ev.Tool.Title)
-			s.proj.DSHAction("tool:"+ev.TurnID+":"+ev.Tool.ID, title, convActionKind(ev.Tool.Kind), title, state, ev.At)
+			s.proj.DSHAction("tool:"+ev.TurnID+":"+ev.Tool.ID, title, convActionKind(ev.Tool.Kind), title, state, secretText(s.id, ev.Tool.Path), ev.At)
 		case dshHistoryTurnClose:
 			state := ev.TurnState
 			if state == "" {
@@ -361,6 +361,7 @@ type dshStateDoc struct {
 	Identity       dshIdentity `json:"identity,omitempty"`
 	RunID          string      `json:"runId"`
 	NativeID       string      `json:"nativeId,omitempty"`
+	NativeIDs      []string    `json:"nativeIds,omitempty"`
 	Model          string      `json:"model,omitempty"`
 	SelectedModel  string      `json:"selectedModel,omitempty"`
 	SelectedEffort string      `json:"selectedEffort,omitempty"`

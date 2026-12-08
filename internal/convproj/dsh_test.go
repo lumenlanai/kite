@@ -51,7 +51,7 @@ func TestDSHProjectionThoughtOrderAndEmpty(t *testing.T) {
 	p.DSHThought("empty", "", 1001)
 	p.DSHThought("thought:1", "first", 1002)
 	p.DSHThought("thought:1", "first part", 1003)
-	p.DSHAction("tool:1", "Read", wire.ConvActionRead, "Read", wire.ConvActionDone, 1004)
+	p.DSHAction("tool:1", "Read", wire.ConvActionRead, "Read", wire.ConvActionDone, "", 1004)
 	p.DSHThought("thought:2", "second", 1005)
 	p.DSHText("text:1", "answer", 1006)
 	var got []string
@@ -81,8 +81,8 @@ func TestDSHProjectionTurnLifecycle(t *testing.T) {
 	p.DSHUser("user:d1", "你好", 1000, "d1", wire.ConvSourceKite)
 	p.DSHText("text:1", "半", 1001)
 	p.DSHText("text:1", "半句话", 1002) // 同编号只更新
-	p.DSHAction("tool:1", "t1", wire.ConvActionCommand, "ls", wire.ConvActionRunning, 1003)
-	p.DSHAction("tool:1", "t1", wire.ConvActionCommand, "ls", wire.ConvActionDone, 1004)
+	p.DSHAction("tool:1", "t1", wire.ConvActionCommand, "ls", wire.ConvActionRunning, "", 1003)
+	p.DSHAction("tool:1", "t1", wire.ConvActionCommand, "ls", wire.ConvActionDone, "", 1004)
 	p.DSHTurnClose("k1", wire.ConvTurnDone, "max_tokens", 1005)
 
 	items := dshItems(p)
@@ -112,10 +112,10 @@ func TestDSHProjectionTurnLifecycle(t *testing.T) {
 func TestDSHProjectionActionKeepsToolName(t *testing.T) {
 	p, _ := newDSHProj(t)
 	p.DSHTurnOpen("k1", 1000)
-	p.DSHAction("tool:1", "Read file", wire.ConvActionRead, "Read file", wire.ConvActionRunning, 1001)
-	p.DSHAction("tool:1", "", wire.ConvActionRead, "", wire.ConvActionDone, 1002)
-	p.DSHAction("tool:2", "", wire.ConvActionSearch, "", wire.ConvActionRunning, 1003)
-	p.DSHAction("tool:2", "", wire.ConvActionSearch, "", wire.ConvActionDone, 1004)
+	p.DSHAction("tool:1", "Read file", wire.ConvActionRead, "Read file", wire.ConvActionRunning, "", 1001)
+	p.DSHAction("tool:1", "", wire.ConvActionRead, "", wire.ConvActionDone, "", 1002)
+	p.DSHAction("tool:2", "", wire.ConvActionSearch, "", wire.ConvActionRunning, "", 1003)
+	p.DSHAction("tool:2", "", wire.ConvActionSearch, "", wire.ConvActionDone, "", 1004)
 
 	items := dshItems(p)
 	for _, want := range []struct{ id, name string }{{"s1:tool:1", "Read file"}, {"s1:tool:2", "Search"}} {

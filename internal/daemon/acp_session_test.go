@@ -673,6 +673,43 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 	}
 }
 
+func TestACPPlanAndToolLocationsReachPanels(t *testing.T) {
+	sink := &frameSink{}
+	s := newACPSession(dshOptions{SessionID: "s-acp-panels", Vendor: "antigravity", Emit: sink.emit})
+	t.Cleanup(func() { _ = s.Close() })
+	s.turn = &dshTurn{key: "turn-panels"}
+	const plan = `{"update":{"sessionUpdate":"plan","entries":[{"content":"read","priority":"high","status":"completed"},{"content":"edit","priority":"medium","status":"in_progress"},{"content":"check","priority":"low","status":"unknown"}]}}`
+	s.handleNotification("session/update", json.RawMessage(plan))
+	s.handleNotification("session/update", json.RawMessage(plan))
+	var updates []wire.TodoUpdate
+	for _, f := range sink.frames {
+		if f.Type == wire.TypeTodoUpdate {
+			var update wire.TodoUpdate
+			if err := f.Decode(&update); err != nil {
+				t.Fatal(err)
+			}
+			updates = append(updates, update)
+		}
+	}
+	wantTodos := []wire.TodoItem{{Content: "read", Status: wire.TodoCompleted}, {Content: "edit", Status: wire.TodoInProgress}, {Content: "check", Status: wire.TodoPending}}
+	if len(updates) != 1 || updates[0].SessionID != s.id || !slices.Equal(updates[0].Todos, wantTodos) {
+		t.Errorf("todo.update = %+v, want one update with %+v", updates, wantTodos)
+	}
+	path, err := filepath.Abs("/w/a.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	toolCall := fmt.Sprintf(`{"update":{"sessionUpdate":"tool_call","toolCallId":"read-1","title":"Read","kind":"read","status":"in_progress","locations":[{"path":%q}]}}`, path)
+	const toolUpdate = `{"update":{"sessionUpdate":"tool_call_update","toolCallId":"read-1","kind":"read","status":"completed"}}`
+	for _, notification := range []string{toolCall, toolUpdate} {
+		s.handleNotification("session/update", json.RawMessage(notification))
+		items := s.proj.Snapshot(wire.ConvSnapshotRequest{}).Items
+		if len(items) != 1 || items[0].Summary == nil || items[0].Summary.Path != path {
+			t.Errorf("projected tool location after %s: %+v", notification, items)
+		}
+	}
+}
+
 func TestACPSessionSwitchesMidConversation(t *testing.T) {
 	const flash = `["deepseek-official","deepseek-v4-flash"]`
 	const pro = `["deepseek-official","deepseek-v4-pro"]`
@@ -749,6 +786,9 @@ func TestACPSessionSwitchesMidConversation(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatal(err)
+			}
+			if _, ok := loadBaselineMeta(p.baselineDir(sid)); !ok {
+				t.Fatal("ACP session did not capture its worktree baseline")
 			}
 			getStart := func() wire.SessionStarted {
 				t.Helper()

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // IdleFlush 是流式过滤扣住的尾巴在没有新数据时放行的等待时间。
@@ -188,6 +189,17 @@ func (s *Stream) processLocked(raw []byte, final bool) []byte {
 			hold = len(full) - base // 已经放行的不可能再扣
 		}
 		end = len(full) - hold
+		// Fingerprint holdback is measured in bytes. Keep a rune that crosses the cut intact.
+		if end < len(full) && !utf8.RuneStart(full[end]) {
+			for start := end - 1; start >= base && end-start < utf8.UTFMax; start-- {
+				if utf8.RuneStart(full[start]) {
+					if _, size := utf8.DecodeRune(full[start:]); start+size > end {
+						end = start
+					}
+					break
+				}
+			}
+		}
 	}
 	if partial >= 0 && len(full)-partial >= MinCarryMask && (final || partial < base) {
 		// 写到一半的值：要么等不到后半截、现在就得放行（final），要么它的前半截已经放行过、这里是接着来的

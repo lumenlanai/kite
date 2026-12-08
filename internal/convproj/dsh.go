@@ -81,7 +81,7 @@ func (p *Projection) DSHThought(id, text string, at int64) {
 // DSHAction 放（或更新）一次工具调用。state 是 wire.ConvAction* 之一；actionKind 是 wire.ConvAction* 里的种类；
 // tool 是给用户看的工具名（ACP 的 title）。tool_call_update 可能不带 title：更新时保留已有名字，不能清空；
 // 第一次就没有 title 时按 actionKind 归一个名字。工具调用编号只作标识，不放进这里。
-func (p *Projection) DSHAction(id, tool, actionKind, title, state string, at int64) {
+func (p *Projection) DSHAction(id, tool, actionKind, title, state, path string, at int64) {
 	p.dshLocked(func() {
 		aid := p.id(id)
 		cur := p.st.get(aid)
@@ -93,9 +93,12 @@ func (p *Projection) DSHAction(id, tool, actionKind, title, state string, at int
 			name = dshActionToolName(actionKind)
 		}
 		it := wire.ConvItem{ID: aid, Kind: wire.ConvKindAction, At: at, State: state, ActionKind: actionKind, Tool: name,
-			Summary: &wire.ConvActionSummary{Command: p.cut(title, maxCommand)}}
+			Summary: &wire.ConvActionSummary{Command: p.cut(title, maxCommand), Path: path}}
 		if cur != nil {
 			it.At, it.StartedAt = cur.At, cur.StartedAt
+			if path == "" && cur.Summary != nil {
+				it.Summary.Path = cur.Summary.Path
+			}
 		} else {
 			it.StartedAt = at
 		}

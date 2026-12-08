@@ -408,6 +408,8 @@ func (s *acpSession) restore() (recovered []wire.TermDelivered, nativeID string,
 	}
 	s.recovered = recovered
 	nativeID = st.NativeID
+	s.nativeIDs = st.NativeIDs
+	s.rememberNativeIDLocked(nativeID)
 	s.selectedModel = st.SelectedModel
 	s.selectedEffort = st.SelectedEffort
 	s.asks = st.Asks

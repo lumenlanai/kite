@@ -36,3 +36,38 @@ func TestConversationImagePreviewChecksSessionAccess(t *testing.T) {
 		t.Fatal("unknown conversation reached daemon")
 	}
 }
+
+func TestFileStatSessionRootNeedsOwnSession(t *testing.T) {
+	a := newTestApp()
+	dc := seedOwnedMachine(a, "owner", "m-stat", "")
+	seedOwnedMachine(a, "owner", "m-other", "")
+	seedTUISession(t, a, "m-stat", "s-stat", "antigravity")
+	seedTUISession(t, a, "m-other", "s-other", "antigravity")
+	s, _ := a.sessions.Get("s-stat")
+	for _, tc := range []struct {
+		name, actor, sessionID, root, wantID string
+	}{
+		{"owner", "owner", s.ID, s.Workspace, s.ID},
+		{"other-machine", "owner", "s-other", s.Workspace, ""},
+		{"other-root", "owner", s.ID, "/other", ""},
+		{"missing", "owner", "s-missing", s.Workspace, ""},
+		{"other-actor", "other", s.ID, s.Workspace, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a.onFileStatRequest(tc.actor, wire.FileStatRequest{
+				ReqID: tc.name, MachineID: s.MachineID, SessionID: tc.sessionID, Root: tc.root, Paths: []string{"/outside/plan.md"},
+			})
+			frames := collectDaemonFrames(dc)
+			if tc.actor != "owner" {
+				if len(frames) != 0 {
+					t.Fatal("unauthorized file.stat reached the daemon")
+				}
+				return
+			}
+			var got wire.FileStatRequest
+			if len(frames) != 1 || frames[0].Type != wire.TypeFileStatRequest || frames[0].Decode(&got) != nil || got.SessionID != tc.wantID {
+				t.Fatalf("file.stat frame = %+v, session ID = %q, want %q", frames, got.SessionID, tc.wantID)
+			}
+		})
+	}
+}

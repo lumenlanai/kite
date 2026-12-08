@@ -3,12 +3,17 @@
 package daemon
 
 import (
+	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 
+	"github.com/lumenlanai/kite/internal/acp"
 	"github.com/lumenlanai/kite/wire"
+	"go.uber.org/zap"
 )
 
 // file.stat 的 reason：不存在 / 工作目录外 / 目录 / 没权限 / 特殊文件分得开。
@@ -68,4 +73,113 @@ func TestStatPaths_Reason(t *testing.T) {
 			t.Errorf("%s: got %#v; want %#v", paths[i], got[i], want[i])
 		}
 	}
+}
+
+func TestFileStatFindsAgentOwnFiles(t *testing.T) {
+	const oldID = "931f7203-0000-4000-8000-000000000001"
+	const newID = "931f7203-0000-4000-8000-000000000002"
+	const otherID = "931f7203-0000-4000-8000-000000000003"
+	home, workspace, otherWorkspace := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	brain := filepath.Join(home, ".gemini", "antigravity-cli", "brain")
+	agentRoot := filepath.Join(brain, oldID)
+	plan := filepath.Join(agentRoot, "plan.md")
+	hidden := filepath.Join(agentRoot, ".system_generated", "logs", "transcript.jsonl")
+	other := filepath.Join(brain, otherID, "plan.md")
+	escape := filepath.Join(agentRoot, "escape.md")
+	for _, name := range []string{plan, hidden, other} {
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte("plan"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(other, escape); err != nil {
+		t.Fatal(err)
+	}
+	sup, sink := hardeningSup(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	nativeID := oldID
+	peer := acp.NewPeer(server, server, func(_ context.Context, req acp.Request) (any, *acp.Error) {
+		switch req.Method {
+		case "initialize":
+			return map[string]any{"protocolVersion": 1}, nil
+		case "session/new":
+			result := dshConfigResult{SessionID: nativeID}
+			nativeID = newID
+			return result, nil
+		default:
+			return nil, &acp.Error{Code: -32601}
+		}
+	}, nil)
+	s := newACPSession(dshOptions{
+		SessionID: "s-stat-ACP", Workspace: workspace, Agent: "antigravity", Vendor: "antigravity",
+		LedgerDir: sup.deliveryDir("s-stat-ACP"), Emit: sink.emit, Peer: acp.NewPeer(client, client, nil, nil),
+	})
+	go func() { _ = peer.Serve(ctx) }()
+	go func() { _ = s.peer.Serve(ctx) }()
+	if err := s.handshake(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	sup.sessions[s.id] = s
+	hermes := newACPSession(dshOptions{SessionID: "s-stat-hermes", Workspace: workspace, Agent: "hermes", Vendor: "hermes"})
+	hermes.agentID = oldID
+	sup.sessions[hermes.id] = hermes
+	link := &RelayLink{sup: sup, ctx: ctx, log: zap.NewNop(), send: make(chan wire.Frame, 4)}
+	stat := func(sessionID, root string, policy *wire.WorkspacePolicy, paths ...string) []wire.FileStatEntry {
+		t.Helper()
+		f, err := wire.NewFrame(wire.TypeFileStatRequest, wire.FileStatRequest{
+			ReqID: "stat", SessionID: sessionID, Root: root, Paths: paths, WorkspacePolicy: policy,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		link.dispatch(f)
+		select {
+		case result := <-link.send:
+			var got wire.FileStatResponse
+			if result.Type != wire.TypeFileStatResponse || result.Decode(&got) != nil || got.Status != wire.FileStatusOK || len(got.Entries) != len(paths) {
+				t.Fatalf("unexpected file.stat response: %+v", got)
+			}
+			return got.Entries
+		case <-ctx.Done():
+			t.Fatal("file.stat response timed out")
+			return nil
+		}
+	}
+	exists := func(entries []wire.FileStatEntry) {
+		t.Helper()
+		for _, got := range entries {
+			if !got.Exists || got.Kind != wire.FileStatKindFile || got.Root != agentRoot || got.RelPath != "plan.md" {
+				t.Errorf("own artifact did not resolve: %+v", got)
+			}
+		}
+	}
+	outside := func(entries []wire.FileStatEntry) {
+		t.Helper()
+		for _, got := range entries {
+			if got.Exists || got.Root != "" || got.Reason != wire.FileStatReasonOutside {
+				t.Errorf("unexpected artifact exposure: %+v", got)
+			}
+		}
+	}
+	exists(stat(s.id, workspace, nil, plan, "~/.gemini/antigravity-cli/brain/"+oldID+"/plan.md"))
+	outside(stat(s.id, workspace, nil, hidden, other, escape))
+	outside(stat(s.id, workspace, &wire.WorkspacePolicy{AllowedRoots: []string{workspace}}, plan))
+	outside(stat(s.id, otherWorkspace, nil, plan))
+	outside(stat(hermes.id, workspace, nil, plan))
+	if err := s.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	exists(stat(s.id, workspace, nil, plan))
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	delete(sup.sessions, s.id)
+	exists(stat(s.id, workspace, nil, plan))
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"unicode"
@@ -75,6 +76,13 @@ type dshUpdate struct {
 	Used          int64             `json:"used"`
 	Size          int64             `json:"size"`
 	ConfigOptions []dshConfigOption `json:"configOptions"`
+	Locations     []struct {
+		Path string `json:"path"`
+		Line int    `json:"line"`
+	} `json:"locations"`
+	Entries []struct {
+		Content, Priority, Status string
+	} `json:"entries"`
 }
 
 func (s *acpSession) handleNotification(method string, raw json.RawMessage) {
@@ -129,6 +137,24 @@ func (s *acpSession) handleNotification(method string, raw json.RawMessage) {
 			}
 		}
 		s.onTool(u)
+	case "plan":
+		s.flushOutputPumps()
+		entries := u.Entries[:min(len(u.Entries), 100)]
+		todos := make([]wire.TodoItem, 0, len(entries))
+		for _, entry := range entries {
+			status := wire.TodoStatus(entry.Status)
+			if status != wire.TodoInProgress && status != wire.TodoCompleted {
+				status = wire.TodoPending
+			}
+			todos = append(todos, wire.TodoItem{Content: secretText(s.id, sanitizeACPText(entry.Content, 500)), Status: status})
+		}
+		sig := panelSig(todos)
+		s.mu.Lock()
+		if s.state != dshClosed && sig != s.lastPlanSig && (len(todos) > 0 || s.lastPlanSig != "") {
+			s.lastPlanSig = sig
+			s.outFrame(wire.TypeTodoUpdate, wire.TodoUpdate{SessionID: s.id, Todos: todos})
+		}
+		s.mu.Unlock()
 	case "config_option_update":
 		s.mu.Lock()
 		model := s.config[dshOptModel]
@@ -371,6 +397,13 @@ func (s *acpSession) closeToolPumps() {
 func (s *acpSession) onTool(u dshUpdate) {
 	title := secretText(s.id, sanitizeACPText(u.Title, 512))
 	id := sanitizeACPText(u.ToolCallID, 256)
+	var path string
+	if len(u.Locations) > 0 {
+		candidate := u.Locations[0].Path
+		if len(candidate) <= 1024 && filepath.IsAbs(candidate) && strings.IndexFunc(candidate, unicode.IsControl) < 0 {
+			path = secretText(s.id, candidate)
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state == dshClosed || s.turn == nil || id == "" {
@@ -398,7 +431,7 @@ func (s *acpSession) onTool(u dshUpdate) {
 		state = wire.ConvActionFailed
 	}
 	// 工具行显示智能体给的名字（ACP title），toolCallId 只进条目编号作标识。
-	s.proj.DSHAction("tool:"+s.turn.key+":"+id, title, convActionKind(kind), title, state, s.clock.Now().UnixMilli())
+	s.proj.DSHAction("tool:"+s.turn.key+":"+id, title, convActionKind(kind), title, state, path, s.clock.Now().UnixMilli())
 	if u.SessionUpdate == "tool_call" {
 		toolKind := wire.ToolOther
 		switch kind {
@@ -411,7 +444,7 @@ func (s *acpSession) onTool(u dshUpdate) {
 		}
 		s.outFrame(wire.TypeToolCall, wire.ToolCall{SessionID: s.id, Kind: toolKind, Target: title})
 	}
-	s.recordHistoryLocked(dshHistoryFact{Kind: dshHistoryTool, TurnID: s.turn.key, Tool: &dshHistoryToolView{ID: id, Kind: kind, Title: title, Status: status}})
+	s.recordHistoryLocked(dshHistoryFact{Kind: dshHistoryTool, TurnID: s.turn.key, Tool: &dshHistoryToolView{ID: id, Kind: kind, Title: title, Status: status, Path: path}})
 	fields := map[string]any{"toolCallId": id, "kind": kind, "title": title, "status": status}
 	summary := ""
 	if len(u.RawOutput) > 0 {
@@ -923,7 +956,7 @@ func (s *acpSession) saveStateLocked() {
 	if s.ledgerDir == "" || s.upgradeStopped {
 		return
 	}
-	doc := dshStateDoc{Identity: s.identity, RunID: s.runID, NativeID: s.agentID, Agent: s.agent, Workspace: s.workspace}
+	doc := dshStateDoc{Identity: s.identity, RunID: s.runID, NativeID: s.agentID, NativeIDs: s.nativeIDs, Agent: s.agent, Workspace: s.workspace}
 	doc.SelectedModel = s.selectedModel
 	doc.SelectedEffort = s.selectedEffort
 	if s.isDSH() {
