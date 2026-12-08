@@ -3,6 +3,9 @@ name: CI
 on:
   pull_request:
     branches: [main]
+  # 版本标签上整套再跑一次：云版 / 团队版只认这次 run 判定钉住的核心库版本全绿，不再自己重跑核心库测试。
+  push:
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -63,7 +66,17 @@ jobs:
       - name: Configure test MySQL
         env:
           MYSQL_CI_CONTAINER: ${{ job.services.mysql.id }}
+        # 与生产一致：GTID ON/ON（GTID 不安全的语句会被拒），设完读回核对，不对就失败。
         run: |
+          set -euo pipefail
+          docker exec -e MYSQL_PWD=ci_root_pw "$MYSQL_CI_CONTAINER" mysql -uroot -e \
+            'SET GLOBAL enforce_gtid_consistency=ON; SET GLOBAL gtid_mode=OFF_PERMISSIVE; SET GLOBAL gtid_mode=ON_PERMISSIVE; SET GLOBAL gtid_mode=ON;'
+          gtid_state=$(docker exec -e MYSQL_PWD=ci_root_pw "$MYSQL_CI_CONTAINER" mysql -uroot --batch --skip-column-names -e \
+            'SELECT @@GLOBAL.gtid_mode, @@GLOBAL.enforce_gtid_consistency')
+          if [[ "$gtid_state" != $'ON\tON' ]]; then
+            echo "::error::MySQL GTID expected ON/ON, got: $gtid_state"
+            exit 1
+          fi
           docker exec -e MYSQL_PWD=ci_root_pw "$MYSQL_CI_CONTAINER" mysql -uroot -e \
             'SET GLOBAL innodb_flush_log_at_trx_commit=0; SET GLOBAL sync_binlog=0; SET GLOBAL innodb_file_per_table=OFF; SET GLOBAL max_binlog_size=67108864;'
       - name: Test shard Go packages
@@ -192,6 +205,28 @@ jobs:
             -o "$output_dir/kite-daemon-windows-$GOARCH.exe" ./cmd/kite-daemon
           go build -ldflags "-s -w -X main.launcherVersion=$CI_VERSION -X main.launcherBuildRef=$CI_VERSION" \
             -o "$output_dir/kite-launcher-windows-$GOARCH.exe" ./cmd/kite-launcher
+
+  windows-vet:
+    name: Windows daemon vet
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      # Windows 目标下 vet daemon（含测试文件）：Linux 上的 vet 看不到 windows 构建标签下的文件。
+      # -unsafeptr=false 只关这一项：internal/daemon/proc_pty_windows.go 把 HPCON 句柄按值传给
+      # PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE（ConPTY 标准用法），unsafeptr 在那里是已知误报。
+      - name: go vet (GOOS=windows)
+        env:
+          GOOS: windows
+          TMPDIR: ${{ runner.temp }}
+          GOTMPDIR: ${{ runner.temp }}
+        run: go vet -unsafeptr=false ./internal/daemon/...
 
   web:
     name: Web type-check, build and unit tests
