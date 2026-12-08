@@ -341,7 +341,11 @@ type Machine struct {
 	// 未上报（web 不置灰）；&false=明确未开启（web 预先置灰 + 开启指引）；&true=已开启。实时态、不持久化
 	// （随重连刷新，同 DaemonVersion；改 env 需重启 daemon → 重连自然更新）。指针值只整体替换、绝不原地改
 	// （同 Metrics，防 cloneMachine 浅拷后并发序列化 data race）。
-	ShellEnabled *bool `json:"shellEnabled,omitempty"`
+	ShellEnabled   *bool                      `json:"shellEnabled,omitempty"`
+	AdminRun       *wire.AdminRunAvailability `json:"adminRun,omitempty"`
+	AdminRunActive *AdminRunActiveView        `json:"adminRunActive,omitempty"`
+	adminRunBootID string
+	adminRunCap    bool
 	// CredFileFallback —— 该机 daemon 凭证存储已降级为 0600 文件（headless 无
 	// Secret Service，keyring 失败自动回退）。web 机器详情标注 + 修复指引。实时态、不持久化（随
 	// hello 刷新）；false/缺 = keyring 正常 / 旧 daemon 未报。
@@ -734,6 +738,14 @@ func (r *Registry) SetShellEnabled(id string, v *bool) {
 	defer r.mu.Unlock()
 	if m, ok := r.machines[id]; ok {
 		m.ShellEnabled = v
+	}
+}
+
+func (r *Registry) SetAdminRun(id, bootID string, available *wire.AdminRunAvailability, cap bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if m := r.machines[id]; m != nil {
+		m.AdminRun, m.adminRunBootID, m.adminRunCap = available, bootID, cap
 	}
 }
 

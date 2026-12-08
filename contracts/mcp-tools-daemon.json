@@ -32,6 +32,9 @@
       "name": "kite_call_mcp_tool"
     },
     {
+      "name": "kite_cancel_admin_run"
+    },
+    {
       "name": "kite_cancel_session_switch"
     },
     {
@@ -93,6 +96,9 @@
     },
     {
       "name": "kite_get_action_retro_facts"
+    },
+    {
+      "name": "kite_get_admin_run"
     },
     {
       "name": "kite_get_agent_key_status"
@@ -423,6 +429,9 @@
     },
     {
       "name": "kite_request_action_force_end"
+    },
+    {
+      "name": "kite_request_admin_run"
     },
     {
       "name": "kite_request_agent_key"

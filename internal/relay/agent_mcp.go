@@ -148,7 +148,8 @@ func agentToolAllowed(c agentCredential, name string) bool {
 
 func (catalog relayToolCatalog) allowed(c agentCredential, name string) bool {
 	// Like end_action, local session confirmation is ticket-only, not blanket remote.exec.
-	if (sessiontools.Canonical(name) == sessiontools.RestartMachine || sessiontools.Canonical(name) == sessiontools.InstallAgent) && c.Source == "session" && callerSessionOf(c) != "" {
+	if (sessiontools.Canonical(name) == sessiontools.RestartMachine || sessiontools.Canonical(name) == sessiontools.InstallAgent ||
+		sessiontools.AdminRunToolForMethod(sessiontools.Canonical(name)) != "") && c.Source == "session" && callerSessionOf(c) != "" {
 		return hasScope(c.Scopes, "sessions.write")
 	}
 	// 会话里的智能体没有记忆权限，但守则是它定下协作习惯的地方：放行，谁能写由 ruleWriterFor 按会话在行动里的角色判。

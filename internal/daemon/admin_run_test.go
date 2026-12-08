@@ -1,0 +1,400 @@
+//go:build linux
+
+package daemon
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
+	"os"
+	"os/user"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lumenlanai/kite/wire"
+)
+
+const fakeAdminSudo = `#!/usr/bin/python3
+import array
+import fcntl
+import os
+import select
+import signal
+import sys
+import termios
+import time
+import tty
+def emit(b):
+    os.write(1, b)
+args = sys.argv[1:]
+nonce, mode = args[args.index("kite-admin") + 1:][:2]
+mark = b"\x1b]7799;kite-admin;" + nonce.encode() + b"\x07"
+if "-n" in args[:2]:
+    if mode == "trial_password":
+        emit(b"sudo: a password is required\n")
+        sys.exit(1)
+    emit(mark + b"completed\n")
+    sys.exit(0)
+if mode == "run_timeout":
+    signal.signal(signal.SIGHUP, lambda *_: os._exit(1))
+if mode == "no_hangup":
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+if mode == "no_prompt":
+    emit(b"waiting without prompt\n")
+    time.sleep(10)
+    sys.exit(1)
+if mode == "exclusive":
+    value = array.array("i", [0])
+    fcntl.ioctl(1, 0x80045440, value)
+    emit(("exclusive=%s\n" % value[0]).encode())
+if mode == "input_gate":
+    emit(b"prelude\n")
+    if select.select([1], [], [], 0.2)[0]:
+        emit(os.read(1, 128))
+original = termios.tcgetattr(1)
+prompt = args[args.index("-p") + 1].replace("%p", os.environ["HOME"].split("/")[-1])
+for attempt in range(3):
+    settings = termios.tcgetattr(1)
+    settings[3] &= ~(termios.ECHO | termios.ICANON | termios.ECHONL)
+    termios.tcsetattr(1, termios.TCSANOW, settings)
+    emit(prompt.encode())
+    line = bytearray()
+    while True:
+        ch = os.read(1, 1)
+        if ch in (b"\r", b"\n", b""):
+            break
+        line.extend(ch)
+        emit(b"*")
+    termios.tcsetattr(1, termios.TCSANOW, original)
+    if line == b"pw":
+        break
+else:
+    sys.exit(1)
+if mode == "input_gate":
+    emit(b"restored echo\n")
+    time.sleep(0.2)
+    tty.setraw(1)
+    emit(mark)
+    if select.select([1], [], [], 0.2)[0]:
+        emit(os.read(1, 128))
+else:
+    emit(mark)
+if mode in ("run_timeout", "no_hangup"):
+    time.sleep(3)
+emit(b"completed\n")
+`
+
+type adminTestTimer struct {
+	after time.Duration
+	fire  func()
+}
+
+type adminDaemonFixture struct {
+	t            *testing.T
+	link         *RelayLink
+	runner       *adminRunner
+	frames       chan wire.Frame
+	timers       chan adminTestTimer
+	request      wire.AdminRunRequest
+	start        wire.AdminRunStart
+	stdout       []byte
+	outputOffset int
+	logs         *observer.ObservedLogs
+}
+
+func newAdminDaemonFixture(t *testing.T, mode string, trial bool) *adminDaemonFixture {
+	t.Helper()
+	f := &adminDaemonFixture{t: t, frames: make(chan wire.Frame, 128), timers: make(chan adminTestTimer, 32)}
+	path := filepath.Join(t.TempDir(), "sudo-stub")
+	user, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := strings.Replace(fakeAdminSudo, "os.environ[\"HOME\"].split(\"/\")[-1]", "'"+user.Username+"'", 1)
+	if err := os.WriteFile(path, []byte(stub), 0700); err != nil {
+		t.Fatal(err)
+	}
+	tmpl := adminTemplate{
+		name: "test_" + mode, platforms: []string{"linux"}, timeout: time.Second, initiators: adminAgent | adminWeb,
+		script: `printf '%s' "$1"`, summary: map[string]string{"zh": "测试", "en": "Test"},
+		noPasswordTrial: trial,
+		derive: func(map[string]string) (adminDerived, error) {
+			data, err := os.ReadFile(path)
+			sum := sha256.Sum256(data)
+			return adminDerived{positional: []string{mode, hex.EncodeToString(sum[:])}, positionalNames: []string{"mode", "stub_sha256"}}, err
+		},
+	}
+	registerTestAdminTemplate(t, tmpl)
+	core, logs := observer.New(zap.DebugLevel)
+	f.logs = logs
+	f.runner = newAdminRunner(&Config{AllowShell: true}, "test-boot", func(frame wire.Frame) { f.frames <- frame })
+	f.runner.sudoPath = path
+	f.runner.inspect = func(*Config, string, string, string) wire.AdminRunAvailability {
+		return wire.AdminRunAvailability{Available: true}
+	}
+	f.runner.afterFunc = func(delay time.Duration, fire func()) *time.Timer {
+		timer := time.AfterFunc(time.Hour, func() {})
+		timer.Stop()
+		f.timers <- adminTestTimer{after: delay, fire: fire}
+		return timer
+	}
+	f.link = &RelayLink{admin: f.runner, log: zap.New(core)}
+	f.runner.resync()
+	t.Cleanup(f.runner.onLinkLost)
+	f.request = wire.AdminRunRequest{Kind: "template", Template: tmpl.name}
+	f.dispatch(wire.TypeAdminRunPrepare, wire.AdminRunPrepare{RunID: "adm_1234567890123456789012", Request: f.request, Initiator: "agent", Locale: "en"})
+	var prepared wire.AdminRunPrepared
+	if err := f.next(wire.TypeAdminRunPrepared).Decode(&prepared); err != nil {
+		t.Fatal(err)
+	}
+	if prepared.NoPasswordTrial != trial || prepared.Fingerprint == "" {
+		t.Fatalf("prepare: %+v", prepared)
+	}
+	f.start = wire.AdminRunStart{RunID: prepared.RunID, Request: f.request, Fingerprint: prepared.Fingerprint, Locale: "en", Mode: "interactive"}
+	if trial {
+		f.start.Mode = "trial"
+	}
+	return f
+}
+
+func (f *adminDaemonFixture) dispatch(kind wire.Type, payload any) {
+	f.t.Helper()
+	frame, err := wire.NewFrame(kind, payload)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.link.dispatch(frame)
+}
+
+func (f *adminDaemonFixture) next(kind wire.Type) wire.Frame {
+	f.t.Helper()
+	timeout := time.NewTimer(5 * time.Second)
+	defer timeout.Stop()
+	for {
+		select {
+		case frame := <-f.frames:
+			if frame.Type == wire.TypeAdminOutput {
+				var out wire.AdminOutput
+				if err := frame.Decode(&out); err != nil {
+					f.t.Fatal(err)
+				}
+				data, err := base64.StdEncoding.DecodeString(out.DataB64)
+				if err != nil {
+					f.t.Fatal(err)
+				}
+				f.stdout = append(f.stdout, data...)
+			}
+			if frame.Type == kind {
+				return frame
+			}
+			if frame.Type == wire.TypeAdminRunState {
+				f.t.Fatalf("unexpected state while waiting for %s: %s", kind, frame.Payload)
+			}
+		case <-timeout.C:
+			f.t.Fatalf("timed out waiting for %s; output=%q", kind, f.stdout)
+		}
+	}
+}
+
+func (f *adminDaemonFixture) state(want wire.AdminRunStateName) wire.AdminRunState {
+	f.t.Helper()
+	var ev wire.AdminRunState
+	if err := f.next(wire.TypeAdminRunState).Decode(&ev); err != nil || ev.State != want {
+		f.t.Fatalf("state = %+v, want %s (%v)", ev, want, err)
+	}
+	return ev
+}
+
+func (f *adminDaemonFixture) output(want string) {
+	f.t.Helper()
+	for {
+		if index := bytes.Index(f.stdout[f.outputOffset:], []byte(want)); index >= 0 {
+			f.outputOffset += index + len(want)
+			return
+		}
+		f.next(wire.TypeAdminOutput)
+	}
+}
+
+func (f *adminDaemonFixture) input(data string) {
+	f.t.Helper()
+	f.dispatch(wire.TypeAdminInput, wire.AdminInput{RunID: f.start.RunID, DataB64: base64.StdEncoding.EncodeToString([]byte(data))})
+}
+
+func (f *adminDaemonFixture) fire(delay time.Duration) {
+	f.t.Helper()
+	timeout := time.NewTimer(5 * time.Second)
+	defer timeout.Stop()
+	for {
+		select {
+		case timer := <-f.timers:
+			if timer.after == delay {
+				timer.fire()
+				return
+			}
+		case <-timeout.C:
+			f.t.Fatalf("timer %s was not armed", delay)
+		}
+	}
+}
+
+func TestAdminRunLifecycle(t *testing.T) {
+	t.Run("success", func(t *testing.T) {
+		f := newAdminDaemonFixture(t, "success", false)
+		f.dispatch(wire.TypeAdminRunStart, f.start)
+		f.state(wire.AdminRunAwaitingPassword)
+		f.output("on this computer:")
+		f.input("pw\r")
+		f.state(wire.AdminRunRunning)
+		done := f.state(wire.AdminRunSucceeded)
+		if done.ExitCode == nil || *done.ExitCode != 0 || !strings.Contains(done.OutputTail, "completed") ||
+			strings.Contains(done.OutputTail, "*") || bytes.Contains(f.stdout, []byte("7799;kite-admin;")) {
+			t.Fatalf("completion = %+v; output %q", done, f.stdout)
+		}
+	})
+	t.Run("wrong_password", func(t *testing.T) {
+		f := newAdminDaemonFixture(t, "wrong_password", false)
+		f.dispatch(wire.TypeAdminRunStart, f.start)
+		f.state(wire.AdminRunAwaitingPassword)
+		for range 3 {
+			f.output("on this computer:")
+			f.input("no\r")
+		}
+		if done := f.state(wire.AdminRunAuthFailed); done.OutputTail != "" {
+			t.Fatalf("authentication output tail = %q", done.OutputTail)
+		}
+	})
+	t.Run("no_prompt", func(t *testing.T) {
+		f := newAdminDaemonFixture(t, "no_prompt", false)
+		f.dispatch(wire.TypeAdminRunStart, f.start)
+		f.state(wire.AdminRunAwaitingPassword)
+		f.output("waiting without prompt")
+		f.fire(adminPasswordTimeout)
+		if done := f.state(wire.AdminRunTimeout); done.Phase != "password" || done.Reason != "no_prompt" || done.OutputTail != "" {
+			t.Fatalf("password timeout = %+v", done)
+		}
+	})
+	t.Run("input_gate", func(t *testing.T) {
+		stateDir := t.TempDir()
+		t.Setenv("XDG_STATE_HOME", stateDir)
+		f := newAdminDaemonFixture(t, "input_gate", false)
+		f.dispatch(wire.TypeAdminRunStart, f.start)
+		f.state(wire.AdminRunAwaitingPassword)
+		f.output("prelude")
+		f.input("sentinel-before\r")
+		f.output("on this computer:")
+		f.input("pw\rsentinel-after\r")
+		f.output("restored echo")
+		f.input("sentinel-between\r")
+		f.state(wire.AdminRunRunning)
+		done := f.state(wire.AdminRunSucceeded)
+		for _, value := range []string{"sentinel-before", "sentinel-after", "sentinel-between"} {
+			if bytes.Contains(f.stdout, []byte(value)) || strings.Contains(done.OutputTail, value) {
+				t.Fatalf("secret escaped the input gate: %s", value)
+			}
+			logs, _ := json.Marshal(f.logs.All())
+			if bytes.Contains(logs, []byte(value)) ||
+				bytes.Contains(logs, []byte(base64.StdEncoding.EncodeToString([]byte(value)))) {
+				t.Fatal("sensitive input logged")
+			}
+		}
+		if files, err := os.ReadDir(stateDir); err != nil || len(files) != 0 {
+			t.Fatalf("run wrote files: %v (%v)", files, err)
+		}
+	})
+	t.Run("slave_exclusive", func(t *testing.T) {
+		f := newAdminDaemonFixture(t, "exclusive", false)
+		f.dispatch(wire.TypeAdminRunStart, f.start)
+		f.state(wire.AdminRunAwaitingPassword)
+		f.output("exclusive=1")
+		f.runner.mu.Lock()
+		master := f.runner.active.master.Name()
+		f.runner.mu.Unlock()
+		fds, err := os.ReadDir("/proc/self/fd")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, fd := range fds {
+			path, err := os.Readlink(filepath.Join("/proc/self/fd", fd.Name()))
+			if err == nil && strings.HasPrefix(path, "/dev/pts/") && path != master {
+				t.Fatalf("retained slave fd: %s", path)
+			}
+		}
+		f.output("on this computer:")
+		f.input("pw\r")
+		f.state(wire.AdminRunRunning)
+		f.state(wire.AdminRunSucceeded)
+	})
+	t.Run("fingerprint", func(t *testing.T) {
+		f := newAdminDaemonFixture(t, "fingerprint", false)
+		restarted := newAdminRunner(f.runner.cfg, "restarted-boot", f.runner.emit)
+		restarted.inspect, restarted.sudoPath, restarted.afterFunc = f.runner.inspect, f.runner.sudoPath, f.runner.afterFunc
+		restarted.resync()
+		f.link.admin = restarted
+		f.dispatch(wire.TypeAdminRunStart, f.start)
+		f.state(wire.AdminRunAwaitingPassword)
+		f.dispatch(wire.TypeAdminRunCancel, wire.AdminRunCancel{RunID: f.start.RunID, Reason: "closed"})
+		f.state(wire.AdminRunCancelled)
+		if err := os.WriteFile(restarted.sudoPath, []byte("#!/bin/sh\nexit 42\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		f.dispatch(wire.TypeAdminRunStart, f.start)
+		f.state(wire.AdminRunStale)
+	})
+	t.Run("trial", func(t *testing.T) {
+		success := newAdminDaemonFixture(t, "trial_success", true)
+		success.dispatch(wire.TypeAdminRunStart, success.start)
+		success.state(wire.AdminRunRunning)
+		success.state(wire.AdminRunSucceeded)
+		prompt := newAdminDaemonFixture(t, "trial_password", true)
+		prompt.dispatch(wire.TypeAdminRunStart, prompt.start)
+		prompt.state(wire.AdminRunNeedsPassword)
+	})
+	t.Run("timeouts", func(t *testing.T) {
+		for _, mode := range []string{"run_timeout", "no_hangup"} {
+			f := newAdminDaemonFixture(t, mode, false)
+			f.dispatch(wire.TypeAdminRunStart, f.start)
+			f.state(wire.AdminRunAwaitingPassword)
+			f.output("on this computer:")
+			f.input("pw\r")
+			f.state(wire.AdminRunRunning)
+			f.fire(time.Second)
+			if mode == "no_hangup" {
+				f.fire(adminStopTimeout)
+			}
+			done := f.state(wire.AdminRunTimeout)
+			if done.Phase != "run" || done.ExitConfirmed == nil || *done.ExitConfirmed != (mode == "run_timeout") {
+				t.Fatalf("%s: timeout = %+v", mode, done)
+			}
+		}
+		f := newAdminDaemonFixture(t, "disconnect", false)
+		f.dispatch(wire.TypeAdminRunStart, f.start)
+		f.state(wire.AdminRunAwaitingPassword)
+		f.dispatch(wire.TypeAdminRunPrepare, wire.AdminRunPrepare{RunID: "adm_abcdefghijklmnopqrstuv", Request: f.request, Initiator: "web"})
+		if busy := f.state(wire.AdminRunFailed); busy.Reason != "daemon_busy" {
+			t.Fatalf("concurrent prepare = %+v", busy)
+		}
+		f.runner.onLinkLost()
+		f.runner.mu.Lock()
+		p := f.runner.active
+		f.runner.mu.Unlock()
+		if p != nil {
+			select {
+			case <-p.done:
+			default:
+				t.Fatal("disconnect did not close the password terminal")
+			}
+		}
+		f.runner.resync()
+		if p != nil {
+			f.state(wire.AdminRunAwaitingPassword)
+		}
+		f.state(wire.AdminRunCancelled)
+	})
+}

@@ -96,7 +96,8 @@ const (
 	TypeAgentKeyMachineUsed = "agent_key.machine_used"
 	// TypeAccessRequested 有一项授权请求在等用户（汇流 DC-5b；操作类）：智能体请求控制另一台电脑，或请求在另一台电脑上
 	// 执行一项操作。点开进入「等你决定」里的那张卡；卡结清（放行 / 拒绝 / 过期）后撤回（标已读）。正文不带原文与理由。
-	TypeAccessRequested = "access.requested"
+	TypeAccessRequested  = "access.requested"
+	TypeAdminRunExecuted = "admin.run.executed"
 )
 
 // Notification 是一条个人通知（fan-out-on-write，迁移 0020 notifications 表一行）。

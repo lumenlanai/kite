@@ -195,6 +195,12 @@ func (a *App) handleWebConnect(c *gin.Context) {
 			}
 			continue
 		}
+		if a.handleAdminWebFrame(c.Request.Context(), id, conn, f) {
+			if f.Type == wire.TypeAdminInput {
+				clear(data)
+			}
+			continue
+		}
 		// 通知回执：网页说「这条 notification.new 我收到了」。连接级就地受理、不进通用路由。
 		// 只认本连接的 actor：回执按账号对账，别人的通知编号回执了也不会算到别人头上。
 		if f.Type == wire.TypeNotificationReceived {
@@ -223,6 +229,7 @@ func (a *App) handleWebConnect(c *gin.Context) {
 		a.handleWebCommandCtx(actor, conn.sourceIP, conn.ua, conn, f)
 	}
 
+	a.adminRunsOnWebDisconnect(id, conn)
 	a.hub.removeWeb(conn)
 	if a.notifyCenter != nil {
 		a.notifyCenter.DisconnectWeb(actor)
@@ -240,6 +247,29 @@ func (a *App) handleWebConnect(c *gin.Context) {
 	annotateDelegated(&logoutEntry, id)
 	a.audit.Log(logoutEntry)
 	a.log.Info("web 断开", zap.Int("webCount", a.hub.WebCount()))
+}
+
+func (a *App) handleAdminWebFrame(ctx context.Context, id Identity, conn *wsConn, f wire.Frame) bool {
+	switch f.Type {
+	case wire.TypeAdminOpen:
+		var req wire.AdminOpen
+		if f.Decode(&req) == nil {
+			code := a.openAdminRun(ctx, id, conn, req)
+			sendAdminToWeb(conn, wire.TypeAdminOpenResult, wire.AdminOpenResult{RequestID: req.RequestID, RunID: req.RunID, OK: code == "", Code: code})
+		}
+	case wire.TypeAdminInput:
+		a.relayAdminInput(id, conn, f)
+	case wire.TypeAdminResize:
+		a.relayAdminResize(id, conn, f)
+	case wire.TypeAdminClose:
+		var req wire.AdminClose
+		if f.Decode(&req) == nil {
+			a.closeAdminViewer(id, conn, req.RunID)
+		}
+	default:
+		return false
+	}
+	return true
 }
 
 // wantsDecisionKinds 报告 web 连接是否声明认得待看记录（query caps 里含 decision-kinds，逗号分隔）。

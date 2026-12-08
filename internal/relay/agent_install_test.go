@@ -178,7 +178,20 @@ func TestInstallAgentWebAndMCPShareState(t *testing.T) {
 	if _, ok := rows["qoder"]["download"]; ok {
 		t.Fatal("unreported download appeared")
 	}
+	a.registry.SetAdminRun("m1", "boot-settings", &wire.AdminRunAvailability{Available: true, Templates: []wire.AdminTemplateInfo{{Name: "fixture"}}}, true)
+	admin, failure := a.createAdminRun(owner, "m1", "settings-fixture", "zh",
+		wire.AdminRunRequest{Kind: "template", Template: "fixture"}, adminInitiator{name: "你"})
+	if failure != nil {
+		t.Fatal(failure)
+	}
 	settings := mustCall(wbGetMachineSettings, map[string]any{"machineId": "m1"})
+	adminSettings := settings["adminRun"].(map[string]any)
+	active := adminSettings["active"].(map[string]any)
+	templates := adminSettings["templates"].([]any)
+	if adminSettings["available"] != true || active["runId"] != admin.id || active["state"] != "preparing" ||
+		len(templates) != 1 || templates[0].(map[string]any)["name"] != "fixture" {
+		t.Fatalf("administrator settings: %v", adminSettings)
+	}
 	foundDownload := false
 	for _, value := range settings["agents"].([]any) {
 		row := value.(map[string]any)

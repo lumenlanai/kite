@@ -15,6 +15,9 @@ import (
 type AuditKind = ext.AuditKind
 
 const (
+	AuditAdminRunRequested           = ext.AuditAdminRunRequested
+	AuditAdminRunStarted             = ext.AuditAdminRunStarted
+	AuditAdminRunFinished            = ext.AuditAdminRunFinished
 	AuditMachineConnect    AuditKind = "machine.connect"
 	AuditMachineDisconnect AuditKind = "machine.disconnect"
 	AuditMachineEnroll     AuditKind = "machine.enroll"    // daemon 凭 account 身份入册、签发 per-machine token

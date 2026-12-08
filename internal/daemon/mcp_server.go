@@ -895,7 +895,7 @@ func (s *mcpServer) fullToolsListResult(ctx context.Context) map[string]any {
 		}
 	}
 	if caps.canInstall {
-		for _, tool := range sessiontools.AgentInstallTools() {
+		for _, tool := range append(sessiontools.AgentInstallTools(), sessiontools.AdminRunTools()...) {
 			tools = append(tools, mcpTool{Name: tool.Name, Annotations: tool.Annotations, Description: tool.Description, InputSchema: tool.InputSchema})
 		}
 	}
@@ -1600,6 +1600,12 @@ func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) 
 	if method := sessiontools.AgentInstallToolForMethod(p.Name); method != "" {
 		if !s.localSessionCaps(ctx).canInstall {
 			return s.encode(req.ID, textResult(localSessionOnlyText(), true), nil)
+		}
+		return s.encode(req.ID, s.callActionTool(ctx, method, p.Arguments), nil)
+	}
+	if method := sessiontools.AdminRunToolForMethod(p.Name); method != "" {
+		if !s.localSessionCaps(ctx).canInstall {
+			return s.encode(req.ID, textResult("scope_denied", true), nil)
 		}
 		return s.encode(req.ID, s.callActionTool(ctx, method, p.Arguments), nil)
 	}

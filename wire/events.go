@@ -701,6 +701,7 @@ type Hello struct {
 	// BootID is the same process identity used by agent.key.release/delivered, never derived from StartedAt.
 	// Missing on legacy daemons. The key vault expires rows from earlier boots by TTL or its hard cap.
 	BootID                   string                 `json:"bootId,omitempty"`
+	AdminRun                 *AdminRunAvailability  `json:"adminRun,omitempty"`
 	RestartOutboxKnown       bool                   `json:"restartOutboxKnown"`
 	RestartOutboxPending     []RestartOutboxPending `json:"restartOutboxPending"`
 	RestartAttemptKnown      bool                   `json:"restartAttemptKnown"`

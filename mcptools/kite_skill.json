@@ -1,7 +1,7 @@
 {
   "name": "云鸢使用规范",
   "toolDescription": "读取带版本的云鸢使用规范：主持、成员、决策卡、远程执行、对话与续接、先后依赖、会话内授权与同时成员数、新会话的默认设置、使用方式（极客模式与对话模式）、记忆、复盘与证据文件；先读规范再操作，当前 tools/list 是能力边界。",
-  "version": 58,
+  "version": 59,
   "criticalRules": [
     "界面叫法与工具名按下面对应：界面上的『会话』就是工具里的 action（`kite_find_action`、`kite_get_action_resume_pack`…），界面上的『对话』就是工具里的 session（`kite_start_session`、`kite_read_session_screen`…）。用户说『会话』先按 action 找，说『对话』才按 session 找。",
     "会话计划由成员名单生成；不要手写计划.md。用户新增要求逐字落成插单，再由主持分拣。",
@@ -202,6 +202,11 @@
       "title": "会话设备与重启接入程序",
       "body": "用 kite_list_action_devices 读会话涉及的电脑（含历史、交接前和启动设定），与网页设备页同源；daemonStartedAt 是接入程序进程启动时间，缺失就说未上报，不能用 connectedAt 冒充。智能体条目的 version 是本机探测值。重启前先用 kite_preview_machine_restart 选 now 或 drain，必须把会打断哪些对话、每条是否可恢复、哪些会话会暂时没人主持先告诉用户；预览不是同意。activeRemoteCommands 列出将中止的远程命令，每项含 id、不带敏感参数的简述 summary 和开始时间 startedAt，没有时为空数组；逐项告知用户。drain 按自更新活跃判据等工作空闲，空闲但还开着的对话也会断开，进行中的远程命令也会中止；drain 会等待这些一次性远程命令结束，并拒绝新远程命令，shell 对话需先结束。排空目前只等待对话及远程 shell/agent 命令，不等待文件上传、下载或工作目录准备；重启可能打断这些操作，文件或目录可能只完成一部分，须完成后再确认重启。重启的若是本对话所在的电脑，本对话也会断开。drain复用升级避让上限且最多24小时（默认24小时），到时取消并重新开放入口；可重新预览now票抢占排空，或预览cancel票取消；取消排空不会关闭对话。用户明确同意后才调 kite_restart_machine，只带 confirmationToken；重试沿用原票，不换票重复执行。preview_stale 要重读预览并重新取得同意；invalid_confirmation 表示票过期、改变或身份不符。确认返回requestId，可用kite_get_machine_restart_result查询accepted/rejected/draining/exiting/canceled回执与审计（超过48小时仍无终态时查询标为expired，不表示执行成功）；dispatched 只表示已下发，不等于已重启或已回连；读 online 与 daemonStartedAt 变化验证。resumable=true仅表示最近连接时的预检支持重新打开恢复上下文，实际重开仍会重新校验；resumable=false 不承诺保住上下文，都不承诺自动恢复。method=manual（manualRequired=true，reason 是原因码）时告诉用户需要在那台电脑上本人处理，不要经 kite_run_remote_shell 代为执行停止或重启云鸢接入程序的命令；机器仍可正常上线，记录恢复后后台自动恢复远程重启能力（reason=restart_audit_unavailable 时电脑其实在线，应告诉用户稍后重新预览即可，本机步骤只作兜底）；没有独立看守远程通道。",
       "teamBody": "用 kite_list_action_devices 读会话涉及的电脑（含历史、交接前和启动设定），与网页设备页同源；daemonStartedAt 是接入程序进程启动时间，缺失就说未上报，不能用 connectedAt 冒充。智能体条目的 version 是本机探测值。重启前先用 kite_preview_machine_restart 选 now 或 drain，必须把会打断哪些对话、每条是否可恢复、哪些会话会暂时没人主持先告诉用户；预览不是同意。activeRemoteCommands 列出将中止的远程命令，每项含 id、不带敏感参数的简述 summary 和开始时间 startedAt，没有时为空数组；逐项告知用户。drain 按自更新活跃判据等工作空闲，空闲但还开着的对话也会断开，进行中的远程命令也会中止；drain 会等待这些一次性远程命令结束，并拒绝新远程命令，shell 对话需先结束。排空目前只等待对话及远程 shell/agent 命令，不等待文件上传、下载或工作目录准备；重启可能打断这些操作，文件或目录可能只完成一部分，须完成后再确认重启。重启的若是本对话所在的电脑，本对话也会断开。drain复用升级避让上限且最多24小时（默认24小时），到时取消并重新开放入口；可重新预览now票抢占排空，或预览cancel票取消；取消排空不会关闭对话。用户明确同意后才调 kite_restart_machine，只带 confirmationToken；重试沿用原票，不换票重复执行。preview_stale 要重读预览并重新取得同意；invalid_confirmation 表示票过期、改变或身份不符。确认返回requestId，可用kite_get_machine_restart_result查询accepted/rejected/draining/exiting/canceled回执与审计（超过48小时仍无终态时查询标为expired，不表示执行成功）；dispatched 只表示已下发，不等于已重启或已回连；读 online 与 daemonStartedAt 变化验证。resumable=true仅表示最近连接时的预检支持重新打开恢复上下文，实际重开仍会重新校验；resumable=false 不承诺保住上下文，都不承诺自动恢复。method=manual（manualRequired=true，reason 是原因码）时告诉用户需要在那台电脑上本人处理，不要经 kite_run_remote_shell 代为执行停止或重启云鸢接入程序的命令；机器仍可正常上线，记录恢复后后台自动恢复远程重启能力（reason=restart_audit_unavailable 时电脑其实在线，应告诉用户稍后重新预览即可，本机步骤只作兜底）；没有独立看守远程通道。"
+    },
+    {
+      "id": "admin_run",
+      "title": "管理员操作",
+      "body": "管理员操作：有些事要在电脑上以管理员身份（sudo）执行，例如开启某个智能体的沙箱支持。你只能发起、查询和取消；**用户本人在「等你决定」里确认，需要时输入电脑密码**，你看不到也输不了。先用 kite_get_machine_settings 看那台电脑的 `adminRun`：`available=false` 时按 `reason` 用人话告诉用户（例如这台电脑上的云鸢要更新、这台电脑在本机关掉了终端、这台电脑用指纹或安全密钥确认管理员操作），不要改用 kite_run_remote_shell 或别的办法替用户执行。可用时用 kite_request_admin_run 按 `templates` 里的名字和参数发起，转告用户「去『等你决定』里确认」；然后用 kite_get_admin_run（可带 waitSeconds）等结果，按 `meaning` 如实转告。`auth_failed`（密码不对或账号没有管理员权限）、`cancelled`（用户拒绝）之后，不要自己再次发起同一件事，先问用户。同一台电脑一次只能有一项管理员操作，`adminRun.active` 里能看到正在进行的那一项。只有本人在看的对话和对外接入能发起，行动里的对话没有这几件工具。"
     },
     {
       "id": "agent-install",

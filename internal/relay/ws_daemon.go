@@ -333,7 +333,9 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 			a.notifyCenter.ScheduleMaterialization(owner, true)
 		}
 	}
-	a.registry.SetShellEnabled(machineID, hello.AllowShell)           // 物理 shell 闸现态，web 预先置灰 + 机器设置展示
+	a.registry.SetShellEnabled(machineID, hello.AllowShell) // 物理 shell 闸现态，web 预先置灰 + 机器设置展示
+	a.registry.SetAdminRun(machineID, hello.BootID, hello.AdminRun, wire.HasCap(hello.Caps, wire.CapAdminRun))
+	a.adminRunsOnDaemonHello(machineID, hello.BootID)
 	a.registry.SetFsAuthPending(machineID, hello.FsAuthPending)       // 受保护目录授权待办（macOS TCC 预检），web 新开终端/选目录面显示 + 指引
 	a.registry.SetCredFileFallback(machineID, hello.CredFileFallback) // 凭证存储降级标注（headless 文件回退），web 机器详情显示
 	// 断连可观测：daemon 重连 hello 携带「上次连接怎么断的」诊断 → 结构化
@@ -540,6 +542,7 @@ func (a *App) cleanupDaemonDisconnect(machineID string, conn *wsConn) {
 	// 同守门、语义一致：只记真实「在线→离线」跳变，不记连接替换。观测不丢：下方「daemon 断开」INFO 照打。
 	if offline {
 		// poll-ok: daemon 上下线事件为主信号；此调用只安排两分钟离线宽限核对。
+		a.adminRunsOnDaemonDisconnect(machineID)
 		a.sessionObserver().ScheduleCloudMachineOffline(machineID)
 		a.noteContainerDisconnected(machineID)
 		a.failInitialStarts(context.Background(), machineID, "", nil)

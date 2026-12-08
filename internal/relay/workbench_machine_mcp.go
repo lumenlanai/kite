@@ -109,6 +109,11 @@ func (a *App) workbenchMachineToolCall(ctx context.Context, owner, credential, n
 		if err != nil {
 			return nil, err
 		}
+		if a.adminOwns(owner, m.ID) {
+			m.AdminRunActive = a.adminRunActiveView(owner, m.ID)
+		} else {
+			m.AdminRun, m.AdminRunActive = nil, nil
+		}
 		return machineSettingsView(m, cur), nil
 	case wbUpdateMachineSettings:
 		return a.workbenchUpdateMachineSettings(ctx, owner, credential, args)
@@ -492,6 +497,20 @@ func machineSettingsView(m Machine, cur machineSettings) map[string]any {
 	if m.DaemonVersion != "" {
 		out["version"] = m.DaemonVersion
 	}
+	admin := map[string]any{"available": false, "reason": "admin_run_unsupported", "templates": []wire.AdminTemplateInfo{}}
+	if m.AdminRun != nil {
+		admin["templates"] = m.AdminRun.Templates
+		if unavailable := adminMachineError(m); unavailable != nil {
+			admin["reason"] = orDefault(unavailable.reason, unavailable.code)
+		} else {
+			admin["available"] = true
+			delete(admin, "reason")
+		}
+	}
+	if m.AdminRunActive != nil {
+		admin["active"] = m.AdminRunActive
+	}
+	out["adminRun"] = admin
 	return out
 }
 
