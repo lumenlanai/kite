@@ -25,6 +25,7 @@ import (
 
 	"github.com/lumenlanai/kite/ext/daemonext"
 	"github.com/lumenlanai/kite/kit/agenttext"
+	"github.com/lumenlanai/kite/lib/deployprofile"
 )
 
 // Composition selects the plugins included in one edition.
@@ -38,18 +39,12 @@ type Composition struct {
 	OwnerFromRelay bool
 }
 
-// ReleaseChannel contains the update trust and download settings supplied by the build.
-type ReleaseChannel struct {
-	Base         string
-	PublicKeyPEM []byte
-}
-
 // Options configure the daemon process.
 type Options struct {
 	Compositions      []Composition
 	DefaultEdition    string
 	Version, BuildRef string
-	Release           ReleaseChannel
+	Profile           deployprofile.Profile
 }
 
 var buildOptions = Options{Version: "dev"}

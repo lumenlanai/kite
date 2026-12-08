@@ -84,7 +84,7 @@
     }
   },
   "gates": {},
-  "source": "https://oss-static.lumenlan.com/kite-dl/runtimes/",
+  "source": "mirror:",
   "patches": [
     {
       "file": "patches/dsh-acp-failure-data.patch",

@@ -225,6 +225,9 @@ func (p Profile) validateArtifactPolicy() error {
 
 // Compact serializes a validated profile for use in Go linker flags.
 func (p Profile) Compact() string {
+	if len(p.Web) == 0 {
+		p.Web = json.RawMessage("{}")
+	}
 	data, _ := json.Marshal(p)
 	return string(data)
 }

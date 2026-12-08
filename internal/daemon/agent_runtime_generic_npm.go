@@ -93,8 +93,12 @@ func (r *agentVendorRuntime) nodeRuntime(ctx context.Context, allowDownload bool
 	if err := runtimeRemoteBlocked(); err != nil {
 		return "", err
 	}
+	source, err := lock.SourceURL(daemonUpdateChannel().RuntimeMirror)
+	if err != nil {
+		return "", dshFail(err.Error(), err)
+	}
 	dl, err := r.newDownload(runtimedl.Options{
-		Source:          lock.Source,
+		Source:          source,
 		DownloadDir:     filepath.Join(base, ".dl"),
 		AttemptStateDir: base,
 		Now:             r.now,

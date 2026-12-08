@@ -177,6 +177,7 @@ type Config struct {
 	// InstallBaseURL 是接入新电脑的安装命令基址，例如 https://kite.example.com。
 	// 用于拼 `curl -fsSL <base>/install | sh`，**从 env 注入，不硬编码**。
 	InstallBaseURL string
+	DefaultLocale  string
 
 	// DaemonReleaseBase 是 daemon 二进制的 GitHub Release 基址
 	//例如 https://example.com/releases。安装脚本据此拼接下载 URL。
@@ -581,6 +582,7 @@ func LoadConfig(edition ext.Edition) (*Config, error) {
 		DebugProbeGrace:            envDuration("KITE_RELAY_DEBUG_PROBE_GRACE", 60*time.Second),
 		DebugProbeFailures:         envInt("KITE_RELAY_DEBUG_PROBE_FAILURES", 3),
 		InstallBaseURL:             strings.TrimRight(env("KITE_RELAY_INSTALL_BASE_URL", ""), "/"),
+		DefaultLocale:              string(teamDeploymentLocale(env("KITE_RELAY_DEFAULT_LOCALE", ""))),
 		DaemonReleaseBase:          strings.TrimRight(env("KITE_RELAY_DAEMON_RELEASE_BASE", ""), "/"),
 		DaemonVersion:              strings.TrimSpace(env("KITE_RELAY_DAEMON_VERSION", "")),
 		DaemonManualVersion:        strings.TrimSpace(env("KITE_RELAY_DAEMON_MANUAL_VERSION", "")),

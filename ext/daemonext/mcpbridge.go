@@ -177,14 +177,8 @@ func ValidAppMCPTokenEnv(name string) bool {
 	return true
 }
 
-// trustedAppMCPHost 是 daemon 侧的兜底可信域判定。真正的准入闸是 relay 的应用登记表；
-// 这里再拦一道，是为了「即便 relay 被攻陷或配错，也不会把用户机器上的 agent 指向任意外部端点」。
-// 口径：生态自有域及其子域。
-func trustedAppMCPHost(host string) bool {
-	return host == "lumenlan.com" || strings.HasSuffix(host, ".lumenlan.com")
-}
-
-func ValidateAppMCPEndpoint(raw string) (string, error) {
+// ValidateAppMCPEndpoint limits app endpoints to the deployment's trusted domains.
+func ValidateAppMCPEndpoint(raw string, trustedSuffixes []string) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return "", errors.New("daemon: app MCP endpoint must be a plain HTTPS URL")
@@ -196,9 +190,12 @@ func ValidateAppMCPEndpoint(raw string) (string, error) {
 		return "", errors.New("daemon: app MCP endpoint must carry a path")
 	}
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	if !trustedAppMCPHost(host) {
-		return "", errors.New("daemon: app MCP endpoint host is not trusted")
+	for _, suffix := range trustedSuffixes {
+		suffix = strings.ToLower(suffix)
+		if strings.HasPrefix(suffix, ".") && (host == suffix[1:] || strings.HasSuffix(host, suffix)) {
+			u.Host = host
+			return u.String(), nil
+		}
 	}
-	u.Host = host
-	return u.String(), nil
+	return "", errors.New("daemon: app MCP endpoint host is not trusted")
 }

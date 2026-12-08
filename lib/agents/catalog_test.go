@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -87,14 +88,16 @@ func TestCatalogPlansPerPlatform(t *testing.T) {
 		// agents-runtime-publish 只照这三样搬，CDN 路径 = <vendor>/<version>/<官方文件名>，永不复用。
 		if l.SourceName() == SourceMirror && !l.dshShaped() {
 			mirrored = append(mirrored, l.Vendor)
-			cdnDir := "https://oss-static.lumenlan.com/kite-dl/runtimes/" + l.Vendor + "/" + l.Version + "/"
-			if l.Source != cdnDir || !strings.HasPrefix(l.Origin, "https://github.com/"+officialReleaseRepos[l.Vendor]+"/releases/download/") {
+			dir := l.Vendor + "/" + l.Version + "/"
+			const mirror = "https://mirror.example.test/runtimes/"
+			cdnDir, err := l.SourceURL(mirror)
+			if err != nil || l.Source != "mirror:"+dir || !strings.HasPrefix(l.Origin, "https://github.com/"+officialReleaseRepos[l.Vendor]+"/releases/download/") {
 				t.Errorf("%s: source %s / origin %s 不是本家官方 Release → CDN 版本目录", l.Vendor, l.Source, l.Origin)
 			}
 			for _, platform := range platforms {
 				a := l.Archive[platform]
-				origin, cdn := l.Origin+a.File, l.Source+a.File
-				if strings.Contains(a.File, "/") || !strings.HasSuffix(origin, "/"+a.File) || cdn != cdnDir+a.File || !sha256Hex.MatchString(a.SHA256) || a.Size <= 0 {
+				origin, cdn := l.Origin+a.File, cdnDir+a.File
+				if strings.Contains(a.File, "/") || !strings.HasSuffix(origin, "/"+a.File) || cdn != mirror+dir+a.File || !sha256Hex.MatchString(a.SHA256) || a.Size <= 0 {
 					t.Errorf("%s: %s 的搬运计划对不上: origin=%s cdn=%s sha256=%s size=%d", l.Vendor, platform, origin, cdn, a.SHA256, a.Size)
 				}
 			}
@@ -105,7 +108,7 @@ func TestCatalogPlansPerPlatform(t *testing.T) {
 					m.Origin = "https://objects.githubusercontent.com/x/releases/download/v" + m.Version + "/"
 				},
 				"没有原始地址": func(m *Lock) { m.Origin = "" },
-				"别的版本目录": func(m *Lock) { m.Source = "https://oss-static.lumenlan.com/kite-dl/runtimes/" + m.Vendor + "/0.0.1/" },
+				"别的版本目录": func(m *Lock) { m.Source = "mirror:" + m.Vendor + "/0.0.1/" },
 			} {
 				m := l
 				mutate(&m)
@@ -122,6 +125,7 @@ func TestCatalogPlansPerPlatform(t *testing.T) {
 
 // 镜像只许指向云鸢 CDN，upstream 只许指向本条登记过的主机。
 func TestCatalogSourcesStayInsideTheirLists(t *testing.T) {
+	const mirror = "https://dl.example.test/kite-dl/runtimes/"
 	list, err := Catalog()
 	if err != nil {
 		t.Fatal(err)
@@ -129,8 +133,16 @@ func TestCatalogSourcesStayInsideTheirLists(t *testing.T) {
 	for _, l := range list {
 		switch l.SourceName() {
 		case SourceMirror:
-			if !strings.HasPrefix(l.Source, "https://oss-static.lumenlan.com/kite-dl/runtimes/") {
-				t.Errorf("%s: mirror 源不在云鸢 CDN: %s", l.Vendor, l.Source)
+			want := l.Vendor + "/" + l.Version + "/"
+			if l.dshShaped() {
+				want = ""
+			}
+			got, err := l.SourceURL(mirror)
+			if l.Source != "mirror:"+want || strings.Contains(string(vendorLocks[l.Vendor]), "https://oss-static") || err != nil || got != mirror+want {
+				t.Errorf("%s: source = %s, resolved = %s, err = %v", l.Vendor, l.Source, got, err)
+			}
+			if _, err := l.SourceURL(""); !errors.Is(err, ErrRuntimeMirrorUnconfigured) {
+				t.Errorf("%s: missing mirror error = %v", l.Vendor, err)
 			}
 		case SourceUpstream:
 			if len(l.Hosts) == 0 {

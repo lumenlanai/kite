@@ -67,6 +67,7 @@ func TestHeadlessToolArgsClaudeWritesConfigFile(t *testing.T) {
 }
 
 func TestHeadlessToolArgsCodexUsesConfigOverride(t *testing.T) {
+	applyFixtureDeployment(t)
 	injection, ok := headlessToolArgs(
 		"codex", wire.ToolProfileLead, "/run/user/1000/kite.sock",
 		"/opt/kite/kite-daemon", "lead_xyz", nil,

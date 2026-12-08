@@ -2,21 +2,31 @@ package daemon
 
 import (
 	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext/daemonext"
 	"github.com/lumenlanai/kite/kit/agenttext"
-	"github.com/lumenlanai/kite/lib/release"
+	"github.com/lumenlanai/kite/lib/deployprofile"
 )
 
 var updateChannel daemonext.UpdateChannel
+var deployment deployprofile.Daemon
 
 func daemonUpdateChannel() daemonext.UpdateChannel { return updateChannel }
+
+// Deployment returns the daemon settings supplied by the build.
+func Deployment() deployprofile.Daemon {
+	cfg := deployment
+	cfg.TrustedMCPHostSuffixes = slices.Clone(cfg.TrustedMCPHostSuffixes)
+	return cfg
+}
 
 type configEnrollHost struct{ cfg *Config }
 
@@ -42,23 +52,23 @@ var compositions = map[daemonEdition]Composition{editionSolo: soloComposition}
 
 // ApplyOptions validates the composition and selects the default edition.
 func ApplyOptions(opts Options) error {
-	channel := daemonext.UpdateChannel{}
-	if opts.Release.Base != "" {
-		if len(opts.Release.PublicKeyPEM) == 0 {
-			return errors.New("daemon: release base requires a trusted public key")
+	profile := opts.Profile
+	if !reflect.DeepEqual(profile, deployprofile.Profile{}) {
+		if err := profile.Validate(); err != nil {
+			return err
 		}
-		base, ok := release.MirrorBase(opts.Release.Base)
-		if !ok {
-			return errors.New("daemon: invalid release base")
-		}
-		channel.ReleaseBase = base
 	}
-	if len(opts.Release.PublicKeyPEM) != 0 {
-		key, err := release.ParsePublicKeyPEM(opts.Release.PublicKeyPEM)
+	settings := profile.Daemon
+	settings.TrustedMCPHostSuffixes = slices.Clone(settings.TrustedMCPHostSuffixes)
+	channel := daemonext.UpdateChannel{
+		ReleaseBase: settings.ReleaseBase, RuntimeMirror: settings.RuntimeMirrorBase,
+	}
+	if settings.ReleasePublicKey != "" {
+		key, err := base64.StdEncoding.DecodeString(settings.ReleasePublicKey)
 		if err != nil {
 			return fmt.Errorf("daemon: release public key: %w", err)
 		}
-		channel.PublicKeys = []ed25519.PublicKey{key}
+		channel.PublicKeys = []ed25519.PublicKey{ed25519.PublicKey(key)}
 	}
 	table := map[daemonEdition]Composition{editionSolo: soloComposition}
 	for _, composition := range opts.Compositions {
@@ -84,6 +94,7 @@ func ApplyOptions(opts Options) error {
 	}
 	compositions, defaultEdition = table, selected
 	updateChannel = channel
+	deployment = settings
 	return nil
 }
 

@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/lumenlanai/kite/internal/selfupdate"
 	"github.com/lumenlanai/kite/internal/updatedownload"
+	"github.com/lumenlanai/kite/lib/deployprofile"
 	"github.com/lumenlanai/kite/lib/release"
 	"github.com/lumenlanai/kite/wire"
 
@@ -313,29 +315,26 @@ func TestUpgradeResumedBinaryStillVerified(t *testing.T) {
 }
 
 func TestAutoUpdateRequiresTrustedChannel(t *testing.T) {
-	publicPEM, err := os.ReadFile("../../lib/release/testdata/release_signing_pubkey.pem")
-	if err != nil {
-		t.Fatal(err)
-	}
 	publicKey := devTestPubkey(t)
+	publicBase64 := base64.StdEncoding.EncodeToString(publicKey)
 	const base, mirror = "https://releases.example.test", "https://mirror.example.test/kite"
 	t.Cleanup(func() { _ = ApplyOptions(Options{}) })
 	for _, tc := range []struct {
 		name, mirror, wantBase string
-		release                ReleaseChannel
+		release                deployprofile.Daemon
 		wantError              bool
 	}{
 		{name: "no channel", mirror: mirror},
-		{name: "base", release: ReleaseChannel{base, publicPEM}, wantBase: base},
-		{name: "mirror only", release: ReleaseChannel{"", publicPEM}, mirror: mirror + "/", wantBase: mirror},
-		{name: "invalid mirror", release: ReleaseChannel{base, publicPEM}, mirror: mirror + "?download=1", wantBase: base},
-		{name: "missing key", release: ReleaseChannel{Base: base}, wantError: true},
-		{name: "bad key", release: ReleaseChannel{base, []byte("invalid PEM")}, wantError: true},
-		{name: "insecure base", release: ReleaseChannel{"http://releases.example.test", publicPEM}, wantError: true},
+		{name: "base", release: deployprofile.Daemon{ReleaseBase: base, ReleasePublicKey: publicBase64}, wantBase: base},
+		{name: "mirror only", release: deployprofile.Daemon{ReleasePublicKey: publicBase64}, mirror: mirror + "/", wantBase: mirror},
+		{name: "invalid mirror", release: deployprofile.Daemon{ReleaseBase: base, ReleasePublicKey: publicBase64}, mirror: mirror + "?download=1", wantBase: base},
+		{name: "missing key", release: deployprofile.Daemon{ReleaseBase: base}, wantError: true},
+		{name: "bad key", release: deployprofile.Daemon{ReleaseBase: base, ReleasePublicKey: "invalid base64"}, wantError: true},
+		{name: "insecure base", release: deployprofile.Daemon{ReleaseBase: "http://releases.example.test", ReleasePublicKey: publicBase64}, wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("KITE_DAEMON_RELEASE_MIRROR", tc.mirror)
-			err := ApplyOptions(Options{Release: tc.release})
+			err := ApplyOptions(Options{Profile: deployprofile.Profile{Schema: 1, Name: "team", Region: "private", Daemon: tc.release}})
 			if (err != nil) != tc.wantError {
 				t.Fatalf("ApplyOptions error = %v, want error %t", err, tc.wantError)
 			}
@@ -352,8 +351,8 @@ func TestAutoUpdateRequiresTrustedChannel(t *testing.T) {
 			if executor.releaseBase != tc.wantBase {
 				t.Fatalf("release base = %q, want %q", executor.releaseBase, tc.wantBase)
 			}
-			if (len(tc.release.PublicKeyPEM) == 0 && len(executor.pubkeys) != 0) ||
-				(len(tc.release.PublicKeyPEM) != 0 && !reflect.DeepEqual(executor.pubkeys, []ed25519.PublicKey{publicKey})) {
+			if (tc.release.ReleasePublicKey == "" && len(executor.pubkeys) != 0) ||
+				(tc.release.ReleasePublicKey != "" && !reflect.DeepEqual(executor.pubkeys, []ed25519.PublicKey{publicKey})) {
 				t.Fatal("executor did not use exactly the configured release keys")
 			}
 		})
@@ -363,15 +362,14 @@ func TestAutoUpdateRequiresTrustedChannel(t *testing.T) {
 // TestUpgradeDownloadModes exercises patch -> compressed -> full fallback with the trusted channel key.
 func TestUpgradeDownloadModes(t *testing.T) {
 	const releaseBase = "https://releases.example.test"
-	publicPEM, err := os.ReadFile("../../lib/release/testdata/release_signing_pubkey.pem")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := ApplyOptions(Options{Release: ReleaseChannel{releaseBase, publicPEM}}); err != nil {
+	pub, priv := devTestPubkey(t), devSigningKey(t)
+	profile := deployprofile.Profile{Schema: 1, Name: "team", Region: "private", Daemon: deployprofile.Daemon{
+		ReleaseBase: releaseBase, ReleasePublicKey: base64.StdEncoding.EncodeToString(pub),
+	}}
+	if err := ApplyOptions(Options{Profile: profile}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ApplyOptions(Options{}) })
-	pub, priv := devTestPubkey(t), devSigningKey(t)
 	for _, tc := range []struct {
 		name                                       string
 		pack, patch, mirror                        bool

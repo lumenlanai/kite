@@ -3,7 +3,7 @@
   "version": "0.167.0",
   "minVersion": "0.167.0",
   "sourceKind": "mirror",
-  "source": "https://oss-static.lumenlan.com/kite-dl/runtimes/codex/0.167.0/",
+  "source": "mirror:codex/0.167.0/",
   "origin": "https://github.com/openai/codex/releases/download/rust-v0.167.0/",
   "archive": {
     "linux-x64": {

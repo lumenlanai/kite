@@ -17,8 +17,12 @@ import (
 
 var agentStoreEnabled atomic.Bool
 
-func (r *dshRuntime) store() runtimeStore {
-	return runtimeStore{root: filepath.Join(filepath.Dir(r.rt), ".store"), source: r.manager.lock.Source, newDownload: r.newDownload, now: r.now, retry: r.downloadRetry, notify: r.manager.notify}
+func (r *dshRuntime) store() (runtimeStore, error) {
+	source, err := r.manager.lock.SourceURL(daemonUpdateChannel().RuntimeMirror)
+	if err != nil {
+		return runtimeStore{}, dshFail(err.Error(), err)
+	}
+	return runtimeStore{root: filepath.Join(filepath.Dir(r.rt), ".store"), source: source, newDownload: r.newDownload, now: r.now, retry: r.downloadRetry, notify: r.manager.notify}, nil
 }
 func (r *dshRuntime) index(ctx context.Context) (runtimeIndex, error) {
 	l := r.manager.lock
@@ -61,7 +65,10 @@ func (r *dshRuntime) storePlan(ctx context.Context) (int64, bool) {
 	if err != nil {
 		return 0, false
 	}
-	store := r.store()
+	store, err := r.store()
+	if err != nil {
+		return 0, false
+	}
 	lock, err := store.lock(ctx)
 	if err != nil {
 		return 0, false
@@ -84,7 +91,10 @@ func (r *dshRuntime) storePlan(ctx context.Context) (int64, bool) {
 	return missing, true
 }
 func (r *dshRuntime) installFromStore(ctx context.Context, stage string, idx runtimeIndex, a agents.BundleArtifact) error {
-	store := r.store()
+	store, err := r.store()
+	if err != nil {
+		return err
+	}
 	lock, err := store.lock(ctx)
 	if err != nil {
 		return err

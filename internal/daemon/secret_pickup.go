@@ -10,17 +10,15 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"go.uber.org/zap"
 )
 
 // secret_pickup.go —— 凭取件码向密钥保管应用取走密文。
 //
-// 取件地址是 daemon 内置的常量，**不接受 relay 下发的地址**：secret.ready 只带 requestId。
-// 测试渠道的构建通过 ldflags 内置测试地址，或由安装器写进 daemon.env 的 KITE_KEYTAIL_API_BASE。
+// 取件地址由构建的部署参数给出，secret.ready 只带 requestId。
 // 取件使用 POST，请求体为空，Authorization 头使用 Pickup 方案并携带 base64url 编码的取件码。
 // 失败一律是同一个 404；响应丢失时允许重取一次（密钥保管应用 pick_count < 2）。
-
-// keytailAPIBase 是密钥保管应用 API 的内置地址（-ldflags "-X main.keytailAPIBase=..." 可换测试渠道）。
-var keytailAPIBase = "https://keytail.lumenlan.com"
 
 // keytailAPIBaseEnv 是安装器写进 daemon.env 的覆盖项（只认 https，或回环地址的 http 以便本机联调）。
 const keytailAPIBaseEnv = "KITE_KEYTAIL_API_BASE"
@@ -30,7 +28,7 @@ func secretPickupBase() string {
 	if v := strings.TrimRight(strings.TrimSpace(os.Getenv(keytailAPIBaseEnv)), "/"); v != "" && secretBaseAllowed(v) {
 		return v
 	}
-	return strings.TrimRight(keytailAPIBase, "/")
+	return strings.TrimRight(deployment.KeytailAPIBase, "/")
 }
 
 func secretBaseAllowed(base string) bool {
@@ -79,6 +77,10 @@ func (c *secretPickupClient) pickup(ctx context.Context, locator, pickupHeader s
 	base := secretPickupBase()
 	if c != nil && c.base != "" {
 		base = strings.TrimRight(c.base, "/")
+	}
+	if base == "" {
+		zap.L().Debug("secret pickup unconfigured")
+		return sealedDelivery{}, errPickupGone
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/keytail/deliveries/"+locator+":pickup", nil)
 	if err != nil {

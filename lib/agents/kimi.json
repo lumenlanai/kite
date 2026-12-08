@@ -3,7 +3,7 @@
   "version": "2.5.2",
   "minVersion": "2.5.2",
   "sourceKind": "mirror",
-  "source": "https://oss-static.lumenlan.com/kite-dl/runtimes/kimi/2.5.2/",
+  "source": "mirror:kimi/2.5.2/",
   "origin": "https://github.com/MoonshotAI/kimi-code/releases/download/%40moonshot-ai/kimi-code%402.5.2/",
   "archive": {
     "linux-x64": {

@@ -14,7 +14,11 @@ import (
 
 func (r *agentVendorRuntime) installTreePackages(ctx context.Context, stage string) error {
 	shared := agentStoreEnabled.Load()
-	store := runtimeStore{root: filepath.Join(filepath.Dir(r.root), ".store"), source: r.lock.Source, newDownload: r.newDownload, allowedHosts: r.lock.Hosts, now: r.now, retry: r.downloadRetry, onFailure: r.noteRetry, notify: r.notify}
+	source, err := r.lock.SourceURL(daemonUpdateChannel().RuntimeMirror)
+	if err != nil {
+		return dshFail(err.Error(), err)
+	}
+	store := runtimeStore{root: filepath.Join(filepath.Dir(r.root), ".store"), source: source, newDownload: r.newDownload, allowedHosts: r.lock.Hosts, now: r.now, retry: r.downloadRetry, onFailure: r.noteRetry, notify: r.notify}
 	if !shared {
 		root, err := os.MkdirTemp(filepath.Dir(stage), ".package-store-")
 		if err != nil {
@@ -35,7 +39,7 @@ func (r *agentVendorRuntime) installTreePackages(ctx context.Context, stage stri
 		if err != nil {
 			return dshFail(wire.AgentInstallReasonIntegrity, err)
 		}
-		remote, ok := strings.CutPrefix(pkg.Resolved, r.lock.Source)
+		remote, ok := strings.CutPrefix(pkg.Resolved, source)
 		if !ok {
 			return dshFail(wire.AgentInstallReasonIntegrity, errors.New("package outside locked source"))
 		}

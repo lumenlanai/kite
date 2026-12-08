@@ -64,6 +64,7 @@ func fakeCLIArchive(t *testing.T, dir, version string) (string, string, int64) {
 // 好让真实入口（安装帧、启动解析、探测）拿到它。KITE_DAEMON_AGENTS_DIR 指到同一个根。
 func newFakeVendorRuntime(t *testing.T, lock agents.Lock) *agentVendorRuntime {
 	t.Helper()
+	applyFixtureDeployment(t)
 	base := t.TempDir()
 	t.Setenv(dshAgentsDirEnv, filepath.Join(base, "agents", "dsh"))
 	vendor := lock.Vendor
@@ -89,7 +90,7 @@ func installLock(t *testing.T, file string, digest string, size int64, version s
 	platform := runtimePlatform(runtime.GOOS, runtime.GOARCH)
 	return agents.Lock{
 		Vendor: "codex", Kind: agents.KindArchive, Version: version, MinVersion: version,
-		Source:    "https://oss-static.lumenlan.com/kite-dl/runtimes/codex/" + version + "/",
+		Source:    "mirror:codex/" + version + "/",
 		Archive:   map[string]agents.Artifact{platform: {File: file, SHA256: digest, Size: size}},
 		Entry:     map[string]string{platform: "bin/fakecli"},
 		SelfCheck: []string{"--version"},
@@ -180,7 +181,7 @@ func npmFixture(t *testing.T, vendor string, raw ...[]byte) (r *agentVendorRunti
 		}
 		d.files[sum] = path
 		r.nodeFrom = func() (agents.Lock, error) {
-			return agents.Lock{Source: "https://oss-static.lumenlan.com/kite-dl/runtimes/", Node: agents.NodeLock{Version: "24.0.0",
+			return agents.Lock{Source: "mirror:", Node: agents.NodeLock{Version: "24.0.0",
 				Platforms: map[string]agents.Artifact{r.platform(): {File: "node-v24.0.0-" + r.platform() + ".tar.gz", SHA256: sum, Size: int64(len(archive))}}}}, nil
 		}
 	}
