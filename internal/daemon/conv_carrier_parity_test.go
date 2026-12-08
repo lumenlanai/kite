@@ -215,12 +215,15 @@ func TestConversationCarriersMatchParityContract(t *testing.T) {
 		parityMust(t, png.Encode(&imageData, image.NewRGBA(image.Rect(0, 0, 8, 8))))
 		for _, action := range contract.Actions {
 			cmd := wire.TermDeliver{SessionID: sid, DeliveryID: "parity-" + action.ID, Text: action.Text}
+			cmd.Generation = "d:" + cmd.DeliveryID
 			for _, name := range action.Attachments {
 				path := filepath.Join(dir, name)
 				parityMust(t, os.WriteFile(path, imageData.Bytes(), 0600))
 				cmd.Attachments = append(cmd.Attachments, wire.DeliverAttachment{Path: path, Name: name, Mime: "image/png", Size: int64(imageData.Len())})
 			}
-			s.Deliver(cmd)
+			if receipt := s.Deliver(cmd); receipt.Outcome == wire.DeliverFailed || receipt.Outcome == wire.DeliverReady {
+				t.Fatalf("ACP delivery %s: %+v", action.ID, receipt)
+			}
 			parityWaitACPTurn(t, events, s, action.ID, action.Interrupt)
 		}
 		snapshot, ok := p.ConversationSnapshot(sid)

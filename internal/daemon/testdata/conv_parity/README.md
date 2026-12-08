@@ -59,4 +59,4 @@ Antigravity 样本的白名单：
 - 命令输出里带账号名（`ls -l` 的属主）会命中检查：这两处输出字段（`aggregated_output` 与 `custom_tool_call_output` 的 `output`）置空，其余命令输出保留。
 - 检查：脱敏后下面这条必须零命中，命中了就把对应字段加进删除名单，不改检查规则：
 
-  `grep -P -n -i '/home/|lgt|lumenlan|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[a-z]{2,}|ya29\.|AIza|sk-|ghp_|github\.com' <样本>`
+  `grep -P -n -i '/home/|lgt|[l]umenlan|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[a-z]{2,}|ya29\.|AIza|sk-|ghp_|github\.com' <样本>`
