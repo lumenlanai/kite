@@ -214,10 +214,12 @@ for (let i = 1; i <= PASSES; i++) {
   passes.push(r)
   console.log(`pass ${i}: ${JSON.stringify({ ...r, topLongTasks: undefined, worstTick: undefined })}`)
 }
-const best = (f) => Math.min(...passes.map(f))
+// 新内容没有上屏的那一遍（页面没停在最新一条）里，渲染次数没有可比性：J2 / J3 只在上屏了的几遍里取最好的一遍。
+const landed = passes.filter((p) => p.lastRowShown)
+const best = (f, list = passes) => (list.length ? Math.min(...list.map(f)) : Infinity)
 const best1 = best((p) => p.longestTaskMs)
-const best2 = best((p) => p.rowOverBudgetWorst)
-const best3 = best((p) => p.chatViewRenders - p.chatViewBudget)
+const best2 = best((p) => p.rowOverBudgetWorst, landed)
+const best3 = best((p) => p.chatViewRenders - p.chatViewBudget, landed)
 const bestQuietView = best((p) => p.quietChatView)
 const bestQuietRows = best((p) => p.quietRows)
 const failures = []
