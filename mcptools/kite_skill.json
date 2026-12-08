@@ -1,7 +1,7 @@
 {
   "name": "云鸢使用规范",
   "toolDescription": "读取带版本的云鸢使用规范：主持、成员、决策卡、远程执行、对话与续接、先后依赖、会话内授权与同时成员数、新会话的默认设置、使用方式（极客模式与对话模式）、记忆、复盘与证据文件；先读规范再操作，当前 tools/list 是能力边界。",
-  "version": 60,
+  "version": 61,
   "criticalRules": [
     "界面叫法与工具名按下面对应：界面上的『会话』就是工具里的 action（`kite_find_action`、`kite_get_action_resume_pack`…），界面上的『对话』就是工具里的 session（`kite_start_session`、`kite_read_session_screen`…）。用户说『会话』先按 action 找，说『对话』才按 session 找。",
     "会话计划由成员名单生成；不要手写计划.md。用户新增要求逐字落成插单，再由主持分拣。",
@@ -24,7 +24,7 @@
     {
       "id": "agents",
       "title": "选择智能体",
-      "body": "先用 kite_list_action_options 或 kite_list_machines 查这台电脑上各智能体的 caps。caps.dispatchable=false 的智能体不能派活。tier=custom 时只用 kite_start_session 起独立对话，且这台电脑须放行终端。要加其它 CLI，向用户问清启动命令，用 kite_set_custom_agent 提议，将可执行文件和各参数分别放进 command 数组。修改或删除用当前 customAgentsRev，删除用 kite_remove_custom_agent。回 confirmation_required 时等用户在云鸢确认。caps.acp=true 的智能体走对话记录，kite_read_session_screen 读到的是对话内容。"
+      "body": "先用 kite_list_action_options 或 kite_list_machines 查这台电脑上各智能体的 caps。caps.dispatchable=false 的智能体不能派活。tier=custom 时只用 kite_start_session 起独立对话，且这台电脑须放行终端。要加其它 CLI，向用户问清启动命令，用 kite_set_custom_agent 提议，将可执行文件和各参数分别放进 command 数组。修改或删除用当前 customAgentsRev，删除用 kite_remove_custom_agent。回 confirmation_required 时等用户在云鸢确认。caps.acp=true 的智能体走对话记录，kite_read_session_screen 读到的是对话内容。\n\n沙箱支持：有的智能体自带沙箱，在部分 Linux 电脑上会被系统安全设置挡住，这时它的自动档用不了，云鸢改用全部放行运行它。用 kite_get_machine_settings 看该智能体那一行的 `sandbox.state`：没有这个字段表示不需要；suggested 表示可以开启；stale 表示智能体更新过，需要重新开启；enabled 表示已开启；failed 表示开启后仍用不了，可以关闭来恢复原样。开启用 kite_request_admin_run 发起模板 `sandbox_userns_enable`，关闭用 `sandbox_userns_disable`，args 只有 `agent`（用该行的 name）。发起前先看同一台电脑的 `adminRun`：不可用时按「管理员操作」一节如实告诉用户，不要改用别的办法。发起后用户会在「等你决定」里看到授权卡，由用户本人确认，需要时输入电脑密码；你拿不到也输不了密码，不要用 kite_run_remote_shell 或任何其他办法替用户执行。用 kite_get_admin_run 等结果；结束后再用 kite_get_machine_settings 读回 `sandbox.state`，如实告诉用户。"
     },
     {
       "id": "team-edition",

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -342,13 +343,22 @@ func (l *RelayLink) overlayModels(agents []wire.AgentInfo) []wire.AgentInfo {
 		return agents
 	}
 	agents = slices.Clone(agents)
-	failures := permissionStartFailures{cache: l.modelsCache}
 	for i := range agents {
-		if agents[i].Caps == nil || agents[i].Custom != nil {
+		if agents[i].Custom != nil {
+			continue
+		}
+		vendor := wire.VendorOf(agents[i].Name)
+		sandbox := l.sandboxStates[agents[i].Name]
+		failures := permissionStartFailures{cache: l.modelsCache, fingerprint: sandbox.fingerprint}
+		if sandbox.fingerprint != "" && agents[i].Installed {
+			agents[i].Sandbox = sandbox.sandboxState(failures.refused(vendor, permissionCLIVersion(agents[i].Version), "auto"))
+		} else {
+			agents[i].Sandbox = nil
+		}
+		if agents[i].Caps == nil {
 			continue
 		}
 		caps := *agents[i].Caps
-		vendor := wire.VendorOf(agents[i].Name)
 		caps.AutoApproval = agentAutoApproval(vendor, agents[i].Version, failures, l.cfg.PermissionModeEnabled(vendor))
 		agents[i].Caps = &caps
 	}
@@ -431,8 +441,18 @@ func (l *RelayLink) readAgentModels(ctx context.Context, agent, bin string) (mod
 			return nil, wire.AgentRunOptionsUnavailable, "handshake_failed", nil
 		}
 		spec := AgentSpec{Bin: bin}
+		failures := permissionStartFailures{cache: l.modelsCache, changed: l.emitModelsReading}
 		if l.cfg != nil {
 			spec.ExtraArgs = l.cfg.AgentSpecFor(vendor).ExtraArgs
+		}
+		if agentRows[vendor].tty.sandboxUserns && runtime.GOOS == "linux" {
+			if l.cfg != nil {
+				spec = l.cfg.AgentSpecFor(vendor)
+			}
+			failures.changed = nil // storeReadModels publishes the probe result and sandbox state together.
+			failures.sandboxProbe = func(bin string) (string, sandboxDetection, bool) {
+				return l.scanSandboxSupport(agent, bin, true)
+			}
 		}
 		probeCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
@@ -441,7 +461,7 @@ func (l *RelayLink) readAgentModels(ctx context.Context, agent, bin string) (mod
 				cancel()
 				l.log.Warn("ACP 探测会话状态落盘失败", zap.String("agent", agent))
 			}
-		}, permissionStartFailures{cache: l.modelsCache, changed: l.emitModelsReading})
+		}, failures)
 		return result.models, result.status, result.code, result.modelEfforts
 	}
 	if catalogFor := modelCatalog(vendor); catalogFor != nil {
@@ -480,6 +500,7 @@ func (l *RelayLink) storeReadModels(agent, cliVer string, models []string, statu
 	agents := l.storeReadModelsLocked(agent, cliVer, models, status, code, manual, now, efforts, modelEfforts)
 	l.mu.Unlock()
 	l.emitReadModels(agents)
+	l.startSandboxProbe(agent)
 }
 
 func (l *RelayLink) storeReadModelsLocked(agent, cliVer string, models []string, status, code string, manual bool, now time.Time, efforts []string, modelEfforts map[string][]string) []wire.AgentInfo {
@@ -562,6 +583,9 @@ func (l *RelayLink) RefreshModelsIfDue(ctx context.Context, now time.Time) {
 		l.modelsRefreshing = false
 		l.mu.Unlock()
 	}()
+	for _, info := range agents {
+		l.refreshSandboxSupport(info.Name)
+	}
 	agents = l.refreshModelsBinaryVersions(ctx, agents)
 	sort.SliceStable(agents, func(i, j int) bool { return agents[i].Name < agents[j].Name })
 	for _, info := range agents {
@@ -585,7 +609,10 @@ func (l *RelayLink) RefreshModelsIfDue(ctx context.Context, now time.Time) {
 		if !acpRead && !known && len(info.Models) > 0 {
 			continue // 常规探测（help / 子命令）已经给出清单
 		}
-		if !l.modelsCache.due(info.Name, info.Version, now) {
+		l.mu.Lock()
+		sandboxDue := l.sandboxProbes[info.Name]
+		l.mu.Unlock()
+		if !sandboxDue && !l.modelsCache.due(info.Name, info.Version, now) {
 			continue
 		}
 		l.mu.Lock()
@@ -594,7 +621,9 @@ func (l *RelayLink) RefreshModelsIfDue(ctx context.Context, now time.Time) {
 		if !reserved {
 			continue
 		}
-		l.emitModelsReading()
+		if !sandboxDue {
+			l.emitModelsReading()
+		}
 		if catalogFor := modelCatalog(wire.VendorOf(info.Name)); catalogFor != nil {
 			models, ok := catalogFor(info.Version)
 			status, code := wire.AgentRunOptionsOK, ""
@@ -610,6 +639,74 @@ func (l *RelayLink) RefreshModelsIfDue(ctx context.Context, now time.Time) {
 		l.log.Info("自动读取可选模型", zap.String("agent", info.Name), zap.String("status", status),
 			zap.String("code", code), zap.Int("models", len(models)))
 		l.storeReadModels(info.Name, info.Version, models, status, code, false, now, nil, modelEfforts)
+	}
+}
+
+// scanSandboxSupport serializes observations from the timer, probe and admin
+// callback. The first probe for a new fingerprint starts a fresh ACP session.
+func (l *RelayLink) scanSandboxSupport(agent, bin string, probing bool) (string, sandboxDetection, bool) {
+	l.sandboxScanMu.Lock()
+	bin, state := l.sandboxFS.orSystem().sandboxLaunchBin(wire.VendorOf(agent), bin)
+	l.mu.Lock()
+	previous := l.sandboxStates[agent]
+	changed := previous.fingerprint != state.fingerprint
+	if previous != state {
+		if l.sandboxStates == nil {
+			l.sandboxStates = make(map[string]sandboxDetection)
+		}
+		l.sandboxStates[agent] = state
+	}
+	if changed {
+		if l.sandboxProbes == nil {
+			l.sandboxProbes = make(map[string]bool)
+		}
+		l.sandboxProbes[agent] = true
+	}
+	pending := l.sandboxProbes[agent]
+	if probing || bin == "" {
+		delete(l.sandboxProbes, agent)
+	}
+	var emit []wire.AgentInfo
+	if !probing && previous != state && (!pending || bin == "") {
+		l.agents = l.overlayModels(l.agents)
+		emit = l.agents
+	}
+	l.mu.Unlock()
+	l.sandboxScanMu.Unlock()
+	if emit != nil {
+		l.emitReadModels(emit)
+	}
+	return bin, state, pending
+}
+
+func (l *RelayLink) refreshSandboxSupport(agent string) {
+	vendor := wire.VendorOf(agent)
+	if runtime.GOOS != "linux" || !agentRows[vendor].tty.sandboxUserns {
+		return
+	}
+	var bin string
+	for _, info := range l.currentAgents() {
+		if info.Name == agent && info.Installed {
+			bin = info.Path
+			if l.cfg != nil {
+				bin = l.cfg.AgentSpecFor(vendor).Bin
+			}
+			break
+		}
+	}
+	l.scanSandboxSupport(agent, bin, false)
+}
+
+func (l *RelayLink) startSandboxProbe(agent string) {
+	l.mu.Lock()
+	if !l.sandboxProbes[agent] {
+		l.mu.Unlock()
+		return
+	}
+	bin, efforts, reserved := l.reserveRunOptionsProbeLocked(agent)
+	l.mu.Unlock()
+	if reserved {
+		go l.runAgentRunOptionsProbe(wire.AgentRunOptionsRequest{}, agent, bin, efforts)
 	}
 }
 

@@ -444,7 +444,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		if version == "" {
 			version = meta.permissionVersion
 		}
-		p.permissionStartFailures.record(meta.vendor, version, string(meta.permissionMode), permissionRefused)
+		p.permissionStartFailures.withSandbox(meta.sandboxFingerprint).record(meta.vendor, version, string(meta.permissionMode), permissionRefused)
 		meta.permissionMode = "default"
 		meta.permissionSource = wire.RuntimePermissionFallback
 		meta.permissionFallback = &wire.UnappliedDetail{Code: "permission", Reason: "not_supported"}

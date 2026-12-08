@@ -178,6 +178,7 @@ var acpModelFixtures embed.FS
 
 type acpFixtureCall struct {
 	Method string
+	Path   string
 	PID    int
 	Args   []string
 	Env    string
@@ -210,9 +211,12 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 		var response dshConfigResult
 		var recorded struct {
 			AutoModeError, AutoConfigError, XhighError acp.Error
+			AutoModeOK                                 json.RawMessage
+			AutoConfigOK                               dshConfigResult
 			Carbon                                     dshConfigResult
 		}
-		if mode == "recorded_options" || mode == "recorded_refusal" {
+		sandboxCopy := os.Getenv("KITE_ACP_SANDBOX_COPY")
+		if mode == "recorded_options" || mode == "recorded_refusal" || sandboxCopy != "" {
 			data, err := acpModelFixtures.ReadFile("testdata/acp_models/antigravity-1.5.25-set-config.json")
 			if err != nil {
 				panic(err)
@@ -238,7 +242,7 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 		var peer *acp.Peer
 		var late dshConfigResult
 		peer = acp.NewPeer(os.Stdout, os.Stdin, func(ctx context.Context, req acp.Request) (any, *acp.Error) {
-			call := acpFixtureCall{Method: req.Method, PID: os.Getpid(), Args: os.Args[1:], Env: os.Getenv("KITE_ACP_FIXTURE_PERMISSION")}
+			call := acpFixtureCall{Method: req.Method, Path: os.Args[0], PID: os.Getpid(), Args: os.Args[1:], Env: os.Getenv("KITE_ACP_FIXTURE_PERMISSION")}
 			_ = json.Unmarshal(req.Params, &call.Params)
 			trace, err := os.OpenFile(os.Getenv("KITE_ACP_FAKE_TRACE"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 			if err != nil {
@@ -289,8 +293,13 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 				}
 				return fixture.SessionNew, nil
 			case "session/set_mode":
-				if mode == "recorded_refusal" && call.Params.ModeID == "auto" {
-					return nil, &recorded.AutoModeError
+				if call.Params.ModeID == "auto" {
+					if mode == "recorded_refusal" || sandboxCopy != "" && sandboxCopy != os.Args[0] {
+						return nil, &recorded.AutoModeError
+					}
+					if len(recorded.AutoModeOK) > 0 {
+						return recorded.AutoModeOK, nil
+					}
 				}
 				if mode == "recorded_refusal" && call.Params.ModeID == "plan" {
 					return nil, &acp.Error{Code: -32602, Message: "unsupported mode"}
@@ -301,6 +310,8 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 					switch {
 					case call.Params.ConfigID == "mode" && call.Params.Value == "auto" && mode == "recorded_refusal":
 						return nil, &recorded.AutoConfigError
+					case call.Params.ConfigID == "mode" && call.Params.Value == "auto":
+						return recorded.AutoConfigOK, nil
 					case call.Params.ConfigID == "model" && call.Params.Value == "gemini-4-carbon":
 						response = recorded.Carbon
 						return recorded.Carbon, nil
@@ -572,6 +583,7 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 		effort, effective, effortReason                         string
 		permission, permissionSource, permissionReason          string
 		startError                                              string
+		sandbox                                                 string
 	}{
 		{name: "selection", mode: "agy_shape", requested: selected, configID: "model", permissionMode: "auto"},
 		{name: "already_current", mode: "agy_shape", requested: def},
@@ -586,7 +598,12 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 		{name: "effort_unlisted", mode: "recorded_options", requested: selected, configID: "model", effort: "xhigh", effective: "high", effortReason: "not_listed"},
 		{name: "permission_refused", mode: "recorded_refusal", permissionMode: "auto", permission: "default", permissionSource: wire.RuntimePermissionFallback, permissionReason: "not_supported"},
 		{name: "plan_refused", mode: "recorded_refusal", permissionMode: "plan", startError: "permission_mode_unsupported"},
+		{name: "sandbox_factory_granted", mode: "agy_shape", sandbox: "grant", permission: "auto", permissionSource: wire.RuntimePermissionFactory},
+		{name: "sandbox_factory_closed", mode: "agy_shape", sandbox: "none", permission: "bypassPermissions", permissionSource: wire.RuntimePermissionFactory},
 	} {
+		if tc.sandbox != "" && runtime.GOOS != "linux" {
+			continue
+		}
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(dir, "daemon.env"))
@@ -628,6 +645,20 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 				}
 			}, nil, zap.NewNop())
 			p.onACPModelsObserved = link.observeACPSessionModels
+			p.permissionStartFailures.sandboxFS = &sandboxFS{}
+			var sandboxBin string
+			if tc.sandbox != "" {
+				fs, src, copyPath, grant := sandboxTestBinaries(t, self)
+				grant(tc.sandbox == "grant")
+				cfg.AgentBins[agent] = AgentSpec{Bin: src}
+				p.permissionStartFailures.sandboxFS = fs
+				p.permissionStartFailures.withSandbox("none").record(agent, "v1.5.25", "auto", permissionRefused)
+				sandboxBin = src
+				if tc.sandbox == "grant" {
+					sandboxBin = copyPath
+				}
+				t.Setenv("KITE_ACP_SANDBOX_COPY", copyPath)
+			}
 			t.Cleanup(p.CloseAll)
 			cmd := wire.SessionStart{Agent: agent, Model: tc.requested, Effort: tc.effort, Workspace: dir, Transport: wire.SessionTransportACP, RunID: "start"}
 			cmd.PermissionMode = tc.permissionMode
@@ -681,6 +712,10 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 						t.Fatalf("expected a single ACP process: %v", err)
 					}
 					pid = call.PID
+					if tc.sandbox != "" && (call.Path != sandboxBin ||
+						tc.sandbox == "none" && !slices.Equal(call.Args, []string{"--dangerously-skip-permissions", "acp"})) {
+						t.Fatalf("unexpected sandbox launch: %+v", call)
+					}
 					if call.Method == "session/set_mode" {
 						modes = append(modes, call.Params.ModeID)
 					}
@@ -704,7 +739,8 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 				if efforts != map[bool]int{true: 1}[tc.effort != "" && tc.effortReason == ""] {
 					t.Fatalf("thought_level RPC count = %d", efforts)
 				}
-				if tc.permissionMode == "auto" && !slices.Equal(modes, []string{"auto"}) {
+				if (tc.permissionMode == "auto" || tc.sandbox == "grant") && !slices.Equal(modes, []string{"auto"}) ||
+					tc.sandbox == "none" && slices.Contains(modes, "auto") {
 					t.Fatalf("session/set_mode IDs = %q, want [auto]", modes)
 				}
 			}
@@ -720,7 +756,7 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 			if err != nil || state.SelectedModel != stored {
 				t.Fatalf("selected model was not durably recorded: %+v, %v", state, err)
 			}
-			if tc.permission != "" && (state.Identity.PermissionMode != wire.PermissionMode(tc.permission) ||
+			if tc.permission != "" && tc.permissionMode != "" && (state.Identity.PermissionMode != wire.PermissionMode(tc.permission) ||
 				!p.permissionStartFailures.skip(agent, "v1.5.25", string(tc.permissionMode))) {
 				t.Fatalf("permission fallback was not recorded: %+v", state.Identity)
 			}
@@ -808,6 +844,7 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 						}
 					}
 				}, nil, zap.NewNop())
+				p.permissionStartFailures.sandboxFS = &sandboxFS{}
 				t.Cleanup(p.CloseAll)
 				cmd := wire.SessionStart{Agent: agent, Workspace: dir, Transport: wire.SessionTransportACP}
 				if _, err := p.StartAgent(cmd); err != nil {
@@ -869,6 +906,7 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 				}
 			}
 		}, nil, zap.NewNop())
+		p.permissionStartFailures.sandboxFS = &sandboxFS{}
 		p.SetMCPIdentities(newMCPIdentityRegistry())
 		p.SetMCPEndpoint(filepath.Join(dir, "mcp.sock"), self)
 		p.secretEligible = func(string, string, string) bool { return true }
