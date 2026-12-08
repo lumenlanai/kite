@@ -806,7 +806,8 @@ func TestDispatchLaneScopeDeniedNamesAgentOrWorkspace(t *testing.T) {
 	}
 	var customSetFrames int
 	t.Run("owner can use a custom agent while agent launches require terminal permission", func(t *testing.T) {
-		const custom = "custom:aider"
+		const customID = "c0123abcd"
+		const custom = "custom:" + customID
 		request := map[string]any{
 			"actionId": taskID, "laneKey": "C", "machineId": "m1",
 			"workspace": "/home/u/work", "agent": custom, "idempotencyKey": "dispatch-custom",
@@ -847,7 +848,7 @@ func TestDispatchLaneScopeDeniedNamesAgentOrWorkspace(t *testing.T) {
 				t.Fatalf("unexpected custom agent registration frame: %s", outbound.json.Type)
 			}
 			customSetFrames++
-			a.handleDaemonFrame("m1", mustFrame(t, wire.TypeCustomAgentResult, wire.CustomAgentResult{RequestID: req.RequestID, OK: true, Rev: 1, ID: "aider"}))
+			a.handleDaemonFrame("m1", mustFrame(t, wire.TypeCustomAgentResult, wire.CustomAgentResult{RequestID: req.RequestID, OK: true, Rev: 1, ID: customID}))
 		case err := <-registered:
 			t.Fatalf("registration returned before forwarding: %v", err)
 		case <-registerCtx.Done():
@@ -860,7 +861,7 @@ func TestDispatchLaneScopeDeniedNamesAgentOrWorkspace(t *testing.T) {
 		a.handleDaemonFrame("m1", mustFrame(t, wire.TypeAgentsUpdated, wire.AgentsUpdated{
 			CustomAgentsRev: &rev,
 			Agents: []wire.AgentInfo{{Name: "claude", Installed: true}, {Name: custom, Tier: "custom", Installed: true,
-				Custom: &wire.CustomAgent{ID: "aider", Display: "Aider", Argv: []string{"aider"}}}},
+				Custom: &wire.CustomAgent{ID: customID, Display: "Aider", Argv: []string{"aider"}}}},
 		}))
 		fleet := a.buildFleetSnapshotFor("userA")
 		if !slices.ContainsFunc(fleet.Machines, func(m Machine) bool {

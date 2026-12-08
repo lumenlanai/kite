@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/digest"
 	"github.com/lumenlanai/kite/kit/jsonx"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
@@ -39,7 +40,7 @@ func workbenchMachineTools() []sessiontools.Tool {
 		return sessiontools.Tool{Annotations: &sessiontools.ToolAnnotations{ReadOnlyHint: readOnly}, Name: name, Description: desc, InputSchema: map[string]any{"type": "object", "properties": props, "additionalProperties": false}}
 	}
 	return []sessiontools.Tool{
-		tool(wbUpdateMachineSettings, "Change one computer's settings. Give machineId plus only the fields to change: displayName, allowedAgents (non-empty list of agent names), shellAllowed, workspaces (list of folder prefixes; [] = any folder), defaultAgent ('' clears = follow the computer; must be allowed and installed), defaultWorkspace (absolute folder used when a task or session does not say where to work; '' clears = use the folder the computer reports; must be inside the allowed workspace folders), agentOrder, agentPermissions (agent name → mode; {} clears all; 'default' removes one). Only changes that keep or reduce what the computer can do are accepted here (turn agent terminal access off, fewer agents, fewer folders or a limit where there was none, permission mode 'attended', name, order, default agent). A change that makes the computer able to do more (agent terminal access on, any folder or more folders, more agents, any other permission mode, or going back to the default mode) is refused with needs_user_confirmation_in_web: tell the user to change it themselves on the console's 设备 page. Preview first: it shows each change as from → to. After the user agrees call again with confirmationToken alone; if any setting changed meanwhile the confirmation is refused and a new preview is needed. Rotating the access credential and removing the computer are not available here; restart uses preview_machine_restart and restart_machine.", false, map[string]any{
+		tool(wbUpdateMachineSettings, "Change one computer's settings. Give machineId plus only the fields to change: displayName, allowedAgents (non-empty list of agent names), shellAllowed, workspaces (list of folder prefixes; [] = any folder), defaultAgent ('' clears = follow the computer; must be allowed and installed), defaultWorkspace (absolute folder used when a task or session does not say where to work; '' clears = use the folder the computer reports; must be inside the allowed workspace folders), agentOrder, agentPermissions (agent name → mode; {} clears all; 'default' removes one). Only changes that keep or reduce what the computer can do are accepted here (turn agent terminal access off, fewer agents, fewer folders or a limit where there was none, permission mode 'attended', name, order, default agent). A change that makes the computer able to do more (agent terminal access on, any folder or more folders, more agents, any other permission mode, or going back to the default mode) is refused with needs_user_confirmation_in_web: tell the user to change it themselves on the console's Devices page. Preview first: it shows each change as from → to. After the user agrees call again with confirmationToken alone; if any setting changed meanwhile the confirmation is refused and a new preview is needed. Rotating the access credential and removing the computer are not available here; restart uses preview_machine_restart and restart_machine.", false, map[string]any{
 			"machineId": str, "displayName": str, "allowedAgents": strs, "shellAllowed": map[string]any{"type": "boolean"},
 			"workspaces": strs, "defaultAgent": str, "defaultWorkspace": str, "agentOrder": strs,
 			"agentPermissions":  map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string", "maxLength": 64}},
@@ -720,7 +721,7 @@ const needsUserConfirmationInWeb = "needs_user_confirmation_in_web"
 
 // settingFieldLabels 是设置项在界面上的叫法：拒绝提示要原样转告用户，不能带字段原名（shellAllowed……）。
 var settingFieldLabels = map[string]string{
-	"displayName": "名称", "allowedAgents": "可用的智能体", "shellAllowed": "允许智能体使用终端",
+	"displayName": "名称", "allowedAgents": "可用的智能体", "shellAllowed": agenttext.T(agenttext.ZH, "relay.shell.settings_label", nil),
 	"workspaces": "可访问的目录", "defaultAgent": "默认智能体", "defaultWorkspace": "默认目录",
 	"agentOrder": "智能体顺序", "agentPermissions": "智能体的默认权限",
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -19,10 +20,9 @@ import (
 // 环境沿用 ptyEnv。Relay 另行检查机主归属、操作密码和工作目录并审计。
 func (p *ProcSupervisor) startShell(cmd wire.SessionStart) (string, error) {
 	if !p.cfg.AllowShell {
-		p.log.Warn("shell 会话被拒：这台电脑在本机关掉了终端",
-			zap.String("machine", p.cfg.MachineID))
-		p.emitSessionErrorForRequest(cmd.RequestID, "", "shell_disabled",
-			"这台电脑在本机关掉了终端", "")
+		message := agenttext.T(agenttext.ZH, "relay.shell.disabled", nil)
+		p.log.Warn(message, zap.String("machine", p.cfg.MachineID))
+		p.emitSessionErrorForRequest(cmd.RequestID, "", "shell_disabled", message, "")
 		return "", fmt.Errorf("shell_disabled")
 	}
 

@@ -594,7 +594,7 @@ func (s *mcpServer) tools() []mcpTool {
 				"请转达用户放行后**重试完全相同的本次调用**，命令/参数一字不差）；被用户**明确拒绝**则返回明确的拒绝提示（此时**勿重试**）。" +
 				"若要在该机**连发多条**命令（如一串诊断/验证）且尚无机器级授权，可先调 request_attach；" +
 				"已有长期委派/全部设备解锁时它会直接确认已授权，不会重复生成审批。" +
-				"目标电脑要在机器设置里允许智能体使用终端，否则返回 agent_shell_not_allowed。本机关闭终端时返回 shell_disabled。" +
+				agenttext.T(agenttext.ZH, "d1.tool.remote.shell_permission", nil) +
 				agenttext.T(agenttext.ZH, "d1.tool.remote.daemon_guard", nil) +
 				"用 list_machines 先确认目标 machineId 在线。" +
 				"**跨机传文件内容切勿用本工具**：不要把文件内容 base64 / heredoc 内联进 command 去目标机重建文件——" +
