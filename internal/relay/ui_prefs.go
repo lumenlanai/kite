@@ -346,15 +346,15 @@ func teamDeploymentLocale(tag string) agenttext.Locale {
 }
 
 // agentLocaleOf 是送进某个对话的文字该用的语言：那个对话开始时记下的值。
-// 对话不存在 / 旧对话 / 未知值一律按 zh。
+// 对话未保存语言时使用部署的默认语言。
 func (a *App) agentLocaleOf(sessionID string) agenttext.Locale {
 	if sessionID == "" {
 		return teamDeploymentLocale(a.cfg.DefaultLocale)
 	}
-	if s, ok := a.sessions.Get(sessionID); ok {
+	if s, ok := a.sessions.Get(sessionID); ok && validLocale(s.AgentLocale) {
 		return agenttext.Normalize(s.AgentLocale)
 	}
-	return agenttext.ZH
+	return teamDeploymentLocale(a.cfg.DefaultLocale)
 }
 
 // ── 网页（用户本人）──────────────────────────────────────────────────────────
