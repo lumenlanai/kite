@@ -3277,6 +3277,9 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		// resume 在途标记随该会话的错误回流即清（resume 失败诚实报因 / 会话异常——
 		// 不该继续压制重连对账的孤儿 kill 收口）。非 resume 场景的 session.error 清标记无副作用（标记不存在）。
 		if ev.SessionID != "" {
+			// 结束态、在途标记与 pending 续接号在同一把 lifecycle 锁内一起收口：等结束态醒来的换档编排
+			// 接着调 reopenSessionAs 时要先拿这把锁，不会看到「已结束但仍在续接」的半截状态。
+			unlockLifecycle := a.lockSessionLifecycle(ev.SessionID)
 			wasPreparing := false
 			if session, found := a.sessions.Get(ev.SessionID); found && session.Phase == wire.PhasePreparing {
 				wasPreparing = true
@@ -3284,18 +3287,22 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 				a.finishUpgradeActionResume(ev.SessionID, "failed", ev.Code)
 			}
 			if err := a.failPreparingResume(machineID, ev.SessionID, ev.RequestID); err != nil {
+				unlockLifecycle()
 				a.log.Warn("relay: 保存续接失败状态失败", zap.String("session", ev.SessionID), zap.Error(err))
 				return
 			}
 			// 等着启动的消息只在这个对话确实没起来时才判失败：没收口成结束的错误（新建对话的非致命错误）
-			// 之后仍会有 session.ready，首条要留到那时发出。
-			if session, found := a.sessions.Get(ev.SessionID); wasPreparing && found && session.Phase != wire.PhasePreparing && session.EndedAt != nil {
-				a.failStartingDeliveries(ev.SessionID, "resume_not_started")
-			}
+			// 之后仍会有 session.ready，首条要留到那时发出。换档中的失败尝试不算：排队条保持原样。
+			session, found := a.sessions.Get(ev.SessionID)
+			failStarting := wasPreparing && found && session.Phase != wire.PhasePreparing && session.EndedAt != nil && !a.isPermissionSwitching(ev.SessionID)
 			a.resumeInflight.clear(ev.SessionID)
 			// daemon 明说这次续接没成：pending 不必再等 10 分钟。
 			if _, err := a.sessions.ClearPendingResume(ev.SessionID, ""); err != nil {
 				a.log.Warn("relay: 续接失败后清 pending 失败", zap.String("session", ev.SessionID), zap.Error(err))
+			}
+			unlockLifecycle()
+			if failStarting {
+				a.failStartingDeliveries(ev.SessionID, "resume_not_started")
 			}
 		}
 		// 起会话结果闩：同一 requestId 已经广播过成功证据，后来这条起会话类错误

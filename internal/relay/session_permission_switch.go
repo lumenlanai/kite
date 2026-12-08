@@ -142,10 +142,13 @@ func (a *App) resumeWithPermissionMode(ctx context.Context, owner, sid string, m
 		return found && (current.EndedAt != nil || current.Running && current.Phase != wire.PhasePreparing)
 	})
 	if err != nil {
+		unlock := a.lockSessionLifecycle(sid)
+		defer unlock()
 		sess, found := a.sessions.Get(sid)
 		if found && sess.Phase == wire.PhasePreparing {
 			_ = a.failPreparingResume(sess.MachineID, sid, sess.PendingResumeRequestID)
 			a.resumeInflight.clear(sid)
+			_, _ = a.sessions.ClearPendingResume(sid, "")
 		}
 		return false
 	}
