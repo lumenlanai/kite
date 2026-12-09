@@ -174,7 +174,17 @@ func (o *mcpOutbound) do(egress mcpEgress, req *http.Request) (_ *http.Response,
 	client := o.client
 	var sent atomic.Bool
 	if egress.MachineID != "" {
-		if err := egress.verifyDestination(req.URL); err != nil {
+		var err error
+		if egress.service.CatalogID != "" && o.app != nil {
+			entry, ok := o.app.mcp.catalog.Find(egress.service.CatalogID)
+			if !ok || !entry.AllowsHost(req.URL.Hostname()) || req.URL.Scheme != "https" ||
+				req.URL.Port() != "" && req.URL.Port() != "443" {
+				err = errMCPUpstreamDenied
+			}
+		} else {
+			err = egress.verifyDestination(req.URL)
+		}
+		if err != nil {
 			return nil, err
 		}
 		if o.app == nil {

@@ -126,7 +126,8 @@ describe('草稿提醒', () => {
 // 落点只定一次，分组怎么变都不再重选、不再连发「最近打开」，用户点到别处就留在别处，地址栏跟着走。
 describe('深链落点', () => {
   const rec = (id: string, status: TaskListItem['status'] = 'ended'): TaskListItem =>
-    ({ id, title: id, codename: id, status, createdAt: '2026-11-09T19:00:00Z', endedAt: '2026-11-09T19:30:00Z', members: 2, running: 0, waiting: 0 })
+    // 结束时间取「一小时前」：历史栏只列最近 30 天，写死日期过一个月就会被藏起来。
+    ({ id, title: id, codename: id, status, createdAt: new Date(Date.now() - 2 * 3600_000).toISOString(), endedAt: new Date(Date.now() - 3600_000).toISOString(), members: 2, running: 0, waiting: 0 })
   const regroup = async (n: number) => {
     for (let i = 0; i < n; i++) {
       records = [...records, rec(`tk_x${records.length}`)]

@@ -7,13 +7,15 @@
 //   · 服务多了（≥ 8）才出搜索与来源筛选；区块内分页（每页 20 行），不另出滚动条；
 //   · 「调用上限」是部署管理员偶尔用的设置，放在区块底部一行，不和「登记服务」并排。
 // 所有操作结果走顶部浮层；任何行、分组、区块的位置与高度不因提示出现或消失而变。
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, getCurrentInstance, nextTick, ref, watch } from 'vue'
 import { t } from '../../i18n'
 import { toast, toastError } from '../../composables/useToast'
 import { mcpApi, mcpErrorText } from '../../api/mcpServicesApi'
 import type { MCPLimitsView, MCPServiceView } from '../../api/mcpServices'
 import { useMcpServicesStore } from '../../stores/mcpServices'
 import { useWebCapsStore } from '../../stores/webCaps'
+import { RISK_KEY } from '../../util/opsFormat'
+import { OPS_PATH } from '../ops/opsEntry'
 import { agoText } from '../../util/agoText'
 import AnchoredPopover from '../AnchoredPopover.vue'
 import ConfirmDialog from '../ConfirmDialog.vue'
@@ -41,7 +43,13 @@ const PAGE = 20
 const TOOLBAR_AT = 8
 const store = useMcpServicesStore()
 store.ensure()
-void useWebCapsStore().load()
+const caps = useWebCapsStore()
+void caps.load()
+// 「在运维里看」：路由跳转（面板放在没有路由的环境里时什么都不做）。
+const appRouter = getCurrentInstance()?.appContext.config.globalProperties.$router
+function openOps() {
+  void appRouter?.push(OPS_PATH)
+}
 
 const ago = (ms?: number) => (ms ? agoText(new Date(ms).toISOString()) : '')
 const states = computed(() => new Map(store.services.map((s) => [s.id, rowState(s, ago)])))
@@ -312,6 +320,7 @@ watch(
                 <dt>{{ t('mcp.d.source') }}</dt><dd>{{ sourceText(it.s) }}</dd>
                 <dt>{{ t('mcp.d.signin') }}</dt><dd>{{ signinText(it.s) }}</dd>
                 <template v-if="it.s.source === 'user'"><dt>{{ t('mcp.d.via') }}</dt><dd>{{ viaText(it.s) }}</dd></template>
+                <template v-if="it.s.catalogId && caps.ops"><dt>{{ t('mcp.d.ops') }}</dt><dd><a :href="OPS_PATH" data-testid="mcp-open-ops" @click.prevent="openOps">{{ t('mcp.d.opsLink') }}</a></dd></template>
                 <template v-if="it.s.endpoint"><dt>{{ t('mcp.d.endpoint') }}</dt><dd class="msp-mono">{{ it.s.endpoint }}</dd></template>
                 <dt>{{ t('mcp.d.tools') }}</dt>
                 <dd>
@@ -319,6 +328,7 @@ watch(
                     <li v-for="x in it.s.tools" :key="x.name" class="msp-tool">
                       <span class="msp-tname">{{ x.exposedName }}</span>
                       <span v-if="x.readOnly" class="msp-ro">{{ t('mcp.readonly') }}</span>
+                      <span v-else-if="caps.ops" class="msp-risk" :data-r="x.risk ?? 'unrated'" data-testid="mcp-tool-risk">{{ t(RISK_KEY[x.risk ?? 'unrated']) }}</span>
                       <span v-if="x.mine !== 'usable'" class="msp-tmine" :data-tone="toolTone(x.mine)">{{ t(TOOL_MINE_KEY[x.mine]) }}</span>
                     </li>
                   </ul>
@@ -404,6 +414,10 @@ watch(
 .msp-tools { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 .msp-tool { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
 .msp-ro { padding: 0 6px; font-size: 11px; color: var(--ink-2); background: var(--paper-3); border-radius: 4px; }
+.msp-risk { padding: 0 6px; font-size: 11px; color: var(--ink-2); background: var(--paper-3); border-radius: 4px; }
+.msp-risk[data-r='write'] { background: var(--azure-wash); color: var(--azure-ink); }
+.msp-risk[data-r='cost'] { background: var(--gold-wash); color: var(--gold-ink); }
+.msp-risk[data-r='delete'] { background: var(--verm-wash); color: var(--verm-ink); }
 .msp-tmine { font-size: 12px; color: var(--ink-faint); }
 .msp-tmine[data-tone='warn'] { color: var(--gold-ink); }
 .msp-tmine[data-tone='bad'] { color: var(--vermilion); }

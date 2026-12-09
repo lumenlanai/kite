@@ -99,6 +99,12 @@ func TestServiceToolsFollowSessionProfile(t *testing.T) {
 				_, generic := tools[sessiontools.CallMCPTool]
 				_, guide := tools[sessiontools.ReadSkill]
 				_, registry := tools[sessiontools.ListMCPServices]
+				for _, ops := range sessiontools.OpsTools() {
+					_, offered := tools[ops.Name]
+					if offered != test.read {
+						t.Fatalf("%s offered=%v for %s", ops.Name, offered, test.sid)
+					}
+				}
 				if read != test.read || write != test.write || generic != test.read || guide != test.read || registry != test.read {
 					t.Fatalf("unexpected tools for %s", test.sid)
 				}

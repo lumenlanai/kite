@@ -9,6 +9,15 @@ import DecisionCard from './DecisionCard.vue'
 import { installPluginHooks } from '@lumenlanai/kite-web/hooks'
 import { resetAgentDisplays, setAgentDisplays } from '../../util/agentDisplay'
 import { storageSize } from '../../util/storageSize'
+import { OpsApiError, opsApi } from '../../api/ops'
+import { dismissToast, useToasts } from '../../composables/useToast'
+
+const push = vi.hoisted(() => vi.fn())
+vi.mock('vue-router', async (orig) => ({ ...(await orig<typeof import('vue-router')>()), useRouter: () => ({ push }) }))
+vi.mock('../../api/ops', async (orig) => {
+  const real = await orig<typeof import('../../api/ops')>()
+  return { ...real, opsApi: { confirm: vi.fn(), reject: vi.fn() } }
+})
 
 // 云鸢自拟的五类封闭卡：选项按码出本语言的话、点下去回码；智能体自己发的卡没有码，原文显示、回原文。
 // 夹具用库里存的中文原文 + 码（与 relay 的码表同顺序）。
@@ -137,5 +146,72 @@ describe('名额卡', () => {
     expect(license.get('[data-testid="mqc-sub"]').text()).toBe('rustdesk-sv · No active license')
     expect(license.get('[data-testid="mqc-count"]').text()).toBe('Ask your administrator to import a valid license.')
     expect(license.text()).not.toMatch(/\b0\b/)
+  })
+})
+
+// 判据 C9 / 决策卡：运维调用卡（mx_）——花钱的先报价、删除的先列清单，同意只执行一次；团队成员发起的由管理员批准；
+// 连接卡只带「去连接」；结果只走浮层，卡本身在答复后撤下（不在卡下插提示）。
+describe('运维调用卡', () => {
+  const money = (amountMinor: number) => ({ amountMinor, currency: 'CNY' })
+  const ops = (over: Partial<NonNullable<DecisionView['opsCall']>>) =>
+    card({
+      id: 'mx_1', kind: 'ops_call', options: [],
+      opsCall: {
+        callId: 'c1', serviceId: 'aliyun', serviceName: 'Aliyun', tool: 'run_instances', toolLabel: 'Create server', risk: 'cost', status: 'awaiting_confirmation', kind: 'call',
+        who: { kind: 'agent', name: 'Claude Code' }, createdAt: '2026-12-09T00:00:00Z',
+        preview: { summary: { zh: '创建一台云服务器', en: 'Create a server' }, lines: [{ zh: '2 核 4G · 东京', en: '2 vCPU 4G · Tokyo' }], quote: { unit: money(12), per: 'hour', monthlyEstimate: money(8640) }, previewHash: 'h1' },
+        ...over,
+      },
+    })
+  const toastTexts = () => useToasts().items.value.map((x) => x.message)
+
+  it('报价卡同意只执行一次并出浮层、删除卡列清单、团队卡只写批准与驳回、连接卡带去连接', async () => {
+    const decisions = useDecisionsStore()
+    const forget = vi.spyOn(decisions, 'forget')
+    vi.mocked(opsApi.confirm).mockResolvedValue({} as never)
+    vi.mocked(opsApi.reject).mockResolvedValue({} as never)
+    const before = useToasts().items.value.map((x) => x.id)
+    for (const id of before) dismissToast(id)
+
+    const quote = mount(DecisionCard, { props: { decision: ops({}) } })
+    expect(quote.get('[data-testid="decision-card"]').attributes('data-kind')).toBe('ops_call')
+    expect(quote.text()).toContain('创建一台云服务器')
+    expect(quote.text()).toContain('¥0.12')
+    expect(quote.text()).toContain('约 ¥86.40/月')
+    expect(quote.text()).toContain('2 核 4G · 东京')
+    expect(quote.findAll('button').map((b) => b.text())).toEqual(['不同意', '同意并创建'])
+    await quote.get('[data-testid="ops-call-approve"]').trigger('click')
+    await vi.waitFor(() => expect(opsApi.confirm).toHaveBeenCalledWith('c1', 'h1'))
+    await vi.waitFor(() => expect(forget).toHaveBeenCalledWith('mx_1'))
+    expect(toastTexts()).toEqual(['已同意，云鸢按这份报价创建一次，进度在设备列表里'])
+    expect(quote.text()).not.toContain('已同意') // 结果只在浮层里说，卡面不插提示
+
+    // 内容变了：同意被拒，卡撤下并用浮层说明，不回「已同意」。
+    vi.mocked(opsApi.confirm).mockRejectedValueOnce(new OpsApiError('ops_preview_stale', 409))
+    const stale = mount(DecisionCard, { props: { decision: ops({ callId: 'c2' }) } })
+    await stale.get('[data-testid="ops-call-approve"]').trigger('click')
+    await vi.waitFor(() => expect(toastTexts().at(-1)).toBe('情况变了，请重新发起'))
+
+    const del = mount(DecisionCard, { props: { decision: ops({ risk: 'delete', preview: { summary: { zh: '释放云服务器 web-1', en: 'Release server web-1' }, lines: [], deletes: [{ kind: 'disk', name: 'sys-disk' }], keepsBilled: [{ kind: 'ip', name: '1.2.3.4', cost: money(500), costPer: 'month' }], previewHash: 'h2' }, priorUnknown: true }) } })
+    expect(del.findAll('li').map((l) => l.text())).toEqual(['一起删掉：sys-disk', '留下并继续计费：1.2.3.4 · ¥5.00/月'])
+    expect(del.get('[data-testid="ops-call-prior-unknown"]').text()).toBe('上一笔结局未知，请先到对方页面核对')
+    expect(del.get('[data-testid="ops-call-approve"]').text()).toBe('同意删除')
+
+    const team = mount(DecisionCard, { props: { decision: ops({ who: { kind: 'member', name: 'Alice' } }) } })
+    expect(team.findAll('button').map((b) => b.text())).toEqual(['驳回', '批准'])
+    expect(team.text()).toContain('成员 Alice · Aliyun')
+    await team.get('[data-testid="ops-call-reject"]').trigger('click')
+    await vi.waitFor(() => expect(opsApi.reject).toHaveBeenCalledWith('c1'))
+    await vi.waitFor(() => expect(toastTexts().at(-1)).toBe('已驳回，已告诉Alice'))
+    const settled = mount(DecisionCard, { props: { decision: ops({ who: { kind: 'member', name: 'Alice' }, settledBy: 'Bob' }) } })
+    expect([settled.findAll('button').length, settled.text()]).toEqual([0, expect.stringContaining('已由 Bob 处理')])
+
+    const connect = mount(DecisionCard, { props: { decision: ops({ kind: 'connect', risk: 'write', catalogId: 'aliyun', preview: undefined, toolLabel: '连接 Aliyun' }) } })
+    expect(connect.findAll('button').map((b) => b.text())).toEqual(['不用了', '去连接'])
+    await connect.get('[data-testid="ops-call-connect"]').trigger('click')
+    expect(push).toHaveBeenCalledWith({ path: '/ops', query: { connect: 'aliyun', card: 'mx_1' } })
+
+    locale.value = 'en'
+    expect(mount(DecisionCard, { props: { decision: ops({}) } }).findAll('button').map((b) => b.text())).toEqual(['Decline', 'Approve and create'])
   })
 })

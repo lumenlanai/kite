@@ -31,6 +31,10 @@ func (a *App) getDecisions(c *gin.Context) {
 
 // postDecisionAnswer 用户答复一条待决项：与 WS review.response 走同一处（resolveSessionReview）。
 func (a *App) postDecisionAnswer(c *gin.Context) {
+	if isOpsDecision(c.Param("id")) {
+		a.answerOpsDecision(c)
+		return
+	}
 	if strings.HasPrefix(c.Param("id"), "mc_") {
 		a.answerMCPChangeDecision(c)
 		return

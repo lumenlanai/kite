@@ -1,0 +1,314 @@
+package relay
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/lumenlanai/kite/internal/relay/opscatalog"
+	"github.com/lumenlanai/kite/internal/relay/opsconn"
+	"github.com/lumenlanai/kite/wire"
+)
+
+type opsOverviewCache struct {
+	mu   sync.Mutex
+	rows map[opsOverviewKey]opsCachedConnection
+}
+
+type opsOverviewKey struct {
+	member, service string
+	serviceRev      int64
+	bindingRev      int64
+}
+
+type opsCachedConnection struct {
+	until      time.Time
+	connection wire.OpsConnection
+}
+
+func (a *App) opsOverview(ctx context.Context, member, scope string, refresh bool) (wire.OpsOverview, error) {
+	view := wire.OpsOverview{Connections: make([]wire.OpsConnection, 0)}
+	if scope != "" && scope != "user" && scope != "team" && scope != "org" {
+		return view, mcpFailure("mcp_input_invalid", "scope")
+	}
+	e, err := a.resolveMCP(ctx, member)
+	if err != nil {
+		return view, err
+	}
+	type item struct {
+		svc     mcpService
+		binding mcpBinding
+		entry   opscatalog.Entry
+	}
+	var items []item
+	for _, svc := range e.services {
+		entry, found := a.mcp.catalog.Find(svc.CatalogID)
+		if !found || scope != "" && scope != string(svc.Scope) {
+			continue
+		}
+		access, binding, err := e.serviceAccess(ctx, svc)
+		if err != nil {
+			return view, err
+		}
+		if access == "pending" || access == "shadowed" || access == "revoked" {
+			continue
+		}
+		items = append(items, item{svc, binding, entry})
+	}
+	view.Connections = make([]wire.OpsConnection, len(items))
+	var group sync.WaitGroup
+	for i, item := range items {
+		group.Go(func() {
+			view.Connections[i] = a.probeOpsConnection(ctx, member, item.svc, item.binding, item.entry, refresh)
+		})
+	}
+	group.Wait()
+	return view, nil
+}
+
+func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpService, binding mcpBinding, entry opscatalog.Entry, refresh bool) wire.OpsConnection {
+	key := opsOverviewKey{member: member, service: svc.ID, serviceRev: svc.UpdatedAt, bindingRev: binding.UpdatedAt}
+	cache := &a.mcp.overview
+	now := time.Now()
+	cache.mu.Lock()
+	old := cache.rows[key]
+	cache.mu.Unlock()
+	if !refresh && now.Before(old.until) {
+		return old.connection
+	}
+	view := wire.OpsConnection{ServiceID: svc.ID, CatalogID: svc.CatalogID, Name: svc.DisplayName, Scope: string(svc.Scope), WriteMode: svc.WriteMode}
+	if binding.ExpiresAt.Valid {
+		view.ExpiresAt = time.UnixMilli(binding.ExpiresAt.Int64).UTC().Format(time.RFC3339)
+	}
+	if svc.EgressMachineID != "" {
+		view.Egress = &wire.OpsEgress{MachineID: svc.EgressMachineID, MachineName: a.machineDisplayName(svc.EgressMachineID)}
+		view.Egress.Online = a.checkMCPEgress(ctx, svc, false) == nil
+	}
+	if svc.State == "disabled" {
+		view.Health = "disabled"
+		return view
+	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	callID := newOpsID(now)
+	ctx = a.opsCredentialContext(ctx, svc, callID)
+	credential, current, err := a.credentialFor(ctx, svc, member, 0)
+	if err != nil {
+		view.Health, view.HealthCode = deriveHealth(svc, binding, view, err, now)
+		return view
+	}
+	defer credential.Ops.Close()
+	var probeErr error
+	var group sync.WaitGroup
+	call := func(tool string) (json.RawMessage, error) {
+		return a.mcp.upstream.opsVendorCall(ctx, svc, member, credential, current.UpdatedAt, tool, nil, callID)
+	}
+	if entry.Probe != "" {
+		group.Go(func() {
+			var raw json.RawMessage
+			raw, probeErr = call(entry.Probe)
+			view.Account = opsAccountName(raw)
+		})
+	}
+	if tool := entry.Standard["billing"]; tool != "" {
+		group.Go(func() {
+			raw, err := call(tool)
+			billing := wire.OpsBilling{Status: opsBlockStatus(err), FetchedAt: now.UTC().Format(time.RFC3339)}
+			if err == nil {
+				if json.Unmarshal(raw, &billing) != nil {
+					billing.Status = "unreachable"
+				}
+			}
+			if billing.Status == "unreachable" && old.connection.Billing != nil {
+				billing = *old.connection.Billing
+				billing.Status = "unreachable"
+			}
+			view.Billing = &billing
+		})
+	}
+	if tool := entry.Standard["resources"]; tool != "" {
+		group.Go(func() {
+			raw, err := call(tool)
+			resources := wire.OpsResources{Status: opsBlockStatus(err), Rows: []wire.OpsResource{}, FetchedAt: now.UTC().Format(time.RFC3339)}
+			if err == nil {
+				if json.Unmarshal(raw, &resources) != nil {
+					resources.Status = "unreachable"
+				}
+			}
+			if resources.Status == "unreachable" && old.connection.Resources != nil {
+				resources = *old.connection.Resources
+				resources.Status = "unreachable"
+			}
+			view.Resources = &resources
+		})
+	}
+	group.Wait()
+	view.Health, view.HealthCode = deriveHealth(svc, binding, view, probeErr, now)
+	cache.mu.Lock()
+	if cache.rows == nil {
+		cache.rows = make(map[opsOverviewKey]opsCachedConnection)
+	}
+	if len(cache.rows) >= 2048 {
+		for cacheKey, value := range cache.rows {
+			if now.Sub(value.until) > 5*time.Minute {
+				delete(cache.rows, cacheKey)
+			}
+		}
+	}
+	if len(cache.rows) < 2048 {
+		cache.rows[key] = opsCachedConnection{until: now.Add(time.Minute), connection: view}
+	}
+	cache.mu.Unlock()
+	return view
+}
+
+func opsAccountName(raw json.RawMessage) string {
+	var value struct {
+		Account string `json:"account"`
+		Login   string `json:"login"`
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(raw, &value) != nil {
+		return ""
+	}
+	if value.Account == "" {
+		value.Account = value.Login
+	}
+	if value.Account == "" {
+		for _, content := range value.Content {
+			var user struct{ Login string }
+			if json.Unmarshal([]byte(content.Text), &user) == nil && user.Login != "" {
+				value.Account = user.Login
+				break
+			}
+		}
+	}
+	if _, domain, found := strings.Cut(value.Account, "@"); found {
+		return "…" + "@" + domain
+	}
+	return mcpTrimRunes(value.Account, 255)
+}
+
+func deriveHealth(svc mcpService, binding mcpBinding, view wire.OpsConnection, probeErr error, now time.Time) (string, string) {
+	if svc.State == "disabled" {
+		return "disabled", ""
+	}
+	code := opsFailureCode(probeErr)
+	var upstream *opsconn.UpstreamError
+	if binding.State == "expired" || code == "mcp_binding_expired" || code == "mcp_credential_gone" ||
+		errors.As(probeErr, &upstream) && (upstream.Status == http.StatusUnauthorized || upstream.Status == http.StatusForbidden) ||
+		mcpUpstreamStatus(probeErr, http.StatusUnauthorized) || mcpUpstreamStatus(probeErr, http.StatusForbidden) {
+		return "auth_failed", code
+	}
+	if code == "ops_needs_you" || code == "ops_needs_presence" {
+		return "needs_you", code
+	}
+	if probeErr != nil || view.Egress != nil && !view.Egress.Online {
+		return "unreachable", code
+	}
+	if binding.ExpiresAt.Valid && time.UnixMilli(binding.ExpiresAt.Int64).Before(now.Add(7*24*time.Hour)) {
+		return "credential_expiring", ""
+	}
+	if view.Billing != nil && view.Billing.Status == "ok" && view.Billing.Balance != nil && view.Billing.Forecast != nil &&
+		view.Billing.Balance.Currency == view.Billing.Forecast.Currency && view.Billing.Balance.AmountMinor <= view.Billing.Forecast.AmountMinor {
+		return "balance_low", ""
+	}
+	if view.Billing != nil && view.Billing.Status == "permission_denied" ||
+		view.Resources != nil && view.Resources.Status == "permission_denied" {
+		return "partial", "ops_permission_denied"
+	}
+	return "ok", ""
+}
+
+func opsBlockStatus(err error) string {
+	if err == nil {
+		return "ok"
+	}
+	if opsFailureCode(err) == "ops_permission_denied" {
+		return "permission_denied"
+	}
+	return "unreachable"
+}
+
+func (a *App) visibleOpsConnection(ctx context.Context, member, id string) (mcpService, mcpBinding, opscatalog.Entry, error) {
+	e, err := a.resolveMCP(ctx, member)
+	if err != nil {
+		return mcpService{}, mcpBinding{}, opscatalog.Entry{}, err
+	}
+	for _, svc := range e.services {
+		if svc.ID != id {
+			continue
+		}
+		entry, defined := a.mcp.catalog.Find(svc.CatalogID)
+		access, binding, err := e.serviceAccess(ctx, svc)
+		if err != nil {
+			return svc, binding, entry, err
+		}
+		if defined && access != "shadowed" && access != "revoked" {
+			return svc, binding, entry, nil
+		}
+	}
+	return mcpService{}, mcpBinding{}, opscatalog.Entry{}, mcpFailure("mcp_service_not_found", "")
+}
+
+func (a *App) opsResources(ctx context.Context, member, id, kind, cursor string) (wire.OpsResources, error) {
+	var view wire.OpsResources
+	svc, _, entry, err := a.visibleOpsConnection(ctx, member, id)
+	if err != nil {
+		return view, err
+	}
+	name := entry.Standard["resources"]
+	if name == "" {
+		return wire.OpsResources{Status: "unsupported", Rows: []wire.OpsResource{}}, nil
+	}
+	svc, tool, err := a.authorizeOpsTool(ctx, member, svc.ID, name, false)
+	if err != nil {
+		return view, err
+	}
+	args := map[string]string{}
+	if kind != "" {
+		args["kind"] = kind
+	}
+	if cursor != "" {
+		args["cursor"] = cursor
+	}
+	raw, _ := json.Marshal(args)
+	call := newOpsCall(member, "", "", "web", raw)
+	call.setTool(svc, tool, raw)
+	call.Status = "running"
+	if err := insertOpsCall(ctx, a.opsCalls().db, call); err != nil {
+		return view, err
+	}
+	result, executionErr := a.executeOpsTool(ctx, call, svc, tool, raw, false)
+	if err := a.recordOpsOutcome(ctx, &call, result, executionErr, "running"); err != nil {
+		return view, err
+	}
+	if executionErr != nil {
+		return wire.OpsResources{Status: opsBlockStatus(executionErr), Rows: []wire.OpsResource{}}, nil
+	}
+	var wrapped struct {
+		Structured json.RawMessage `json:"structuredContent"`
+	}
+	if json.Unmarshal(result, &wrapped) != nil || json.Unmarshal(wrapped.Structured, &view) != nil {
+		return view, errMCPBadResponse
+	}
+	return view, nil
+}
+
+func (a *App) opsTestConnection(ctx context.Context, member, id string) (wire.OpsConnection, error) {
+	svc, binding, entry, err := a.visibleOpsConnection(ctx, member, id)
+	if err != nil {
+		return wire.OpsConnection{}, err
+	}
+	if !slices.Contains(entry.Provides, "health") {
+		return wire.OpsConnection{}, mcpFailure("mcp_tool_unknown", "")
+	}
+	return a.probeOpsConnection(ctx, member, svc, binding, entry, true), nil
+}

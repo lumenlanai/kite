@@ -205,6 +205,7 @@ func (a *App) buildSAJobs() []schedule.Job {
 		jobs = append(jobs, a.requestRetryJob(queueBudget))
 	}
 	jobs = append(jobs, a.saDecisionJobs()...)
+	jobs = append(jobs, saJobSpec(opsSweepJob, time.Minute, maintenanceBudget, a.opsSweepReady, saWorked(func(ctx context.Context) { a.sweepOpsCalls(ctx, time.Time{}) })))
 	jobs = append(jobs, a.saAnnouncementJobs()...)
 	jobs = append(jobs, a.saDelayedJobs()...)
 	return jobs

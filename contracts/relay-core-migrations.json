@@ -1173,5 +1173,15 @@
     "set": "core",
     "name": "0330_sessions_archived_at.sql",
     "sha256": "a7c9f728bfa4907d0ffd644889ba4e8a408041be91c7eeb1cf194b98181d25d5"
+  },
+  {
+    "set": "core",
+    "name": "0331_ops_mcp_catalog.sql",
+    "sha256": "41b63d8eb0ae88e710a1ba413094670573848bf27faf77a2a77257e454e7f188"
+  },
+  {
+    "set": "core",
+    "name": "0332_ops_calls.sql",
+    "sha256": "0259b2c29197be2e30d4c9ab3e73276a6544b928a0c4fbaa60ee1f799d3ce1fc"
   }
 ]

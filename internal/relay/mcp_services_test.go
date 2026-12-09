@@ -7,10 +7,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -22,6 +25,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/tunnel"
@@ -43,7 +47,12 @@ type mcpTestCatalog struct {
 	callAttempts   int
 	nextCallStatus int
 	interruptCall  func()
+	rawReply       func(token string) string
 }
+
+type opsTestTransport func(*http.Request) (*http.Response, error)
+
+func (p opsTestTransport) RoundTrip(req *http.Request) (*http.Response, error) { return p(req) }
 
 type mcpTestChecks struct{}
 
@@ -179,6 +188,12 @@ func (fixture *mcpTestCatalog) rpc(w http.ResponseWriter, r *http.Request, heade
 			interrupt()
 			return
 		}
+		if reply := fixture.rawReply; reply != nil {
+			fixture.rawReply = nil
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, reply(token))
+			return
+		}
 		fixture.headers = append(fixture.headers, token)
 		fixture.sessions = append(fixture.sessions, r.Header.Get("Mcp-Session-Id"))
 		mcpTestJSON(w, gin.H{"jsonrpc": "2.0", "id": 1, "result": gin.H{"content": []gin.H{{"type": "text", "text": "report " + token}}}})
@@ -196,7 +211,9 @@ func setupMCP(t *testing.T, plugins ...ext.RelayPlugin) (*App, *gin.Engine, *wsC
 	t.Helper()
 	pg, fixtureCtx := historyTestMySQL(t)
 	t.Cleanup(func() {
-		_, err := pg.db.ExecContext(fixtureCtx, "DELETE FROM mcp_services")
+		_, err := pg.db.ExecContext(fixtureCtx, "DELETE FROM ops_calls WHERE member IN ('user-alice','user-bob')")
+		mcpCheck.NoError(t, err)
+		_, err = pg.db.ExecContext(fixtureCtx, "DELETE FROM mcp_services")
 		mcpCheck.NoError(t, err)
 		_, err = pg.db.ExecContext(fixtureCtx, "DELETE FROM skills")
 		mcpCheck.NoError(t, err)
@@ -246,6 +263,13 @@ func mcpTestService(t *testing.T, r *gin.Engine, user string, in MCPServiceInput
 	check := client.Request("POST", "/v1/mcp/services", in)
 	mcpCheck.Equal(t, 200, check.Code, check.Body.String())
 	mcpCheck.Contains(t, check.Body.String(), `"check"`)
+	if in.Tools == nil && in.Scope == "user" {
+		// Like the registration dialog: the registerer confirms the read-only
+		// hints the inspection showed, so read tools run without a card.
+		var inspected MCPServiceCheckResponse
+		mcpCheck.NoError(t, json.Unmarshal(check.Body.Bytes(), &inspected))
+		in.Tools = inspected.Check.Tools
+	}
 	in.Confirm = true
 	created := client.Request("POST", "/v1/mcp/services", in)
 	mcpCheck.Equal(t, 200, created.Code, created.Body.String())
@@ -283,7 +307,17 @@ func TestPersonalMCPBindAndCall(t *testing.T) {
 	mcpCheck.NotContains(t, string(call.Data), "fixture-token")
 	fixture.mu.Lock()
 	mcpCheck.Equal(t, []string{"fixture-token"}, fixture.headers)
+	// C2：回包超过 1 MiB 上限被截断，切口正好落在令牌中间；留下的半截也不能出现在结果里。
+	fixture.rawReply = func(token string) string {
+		head := `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"`
+		return head + strings.Repeat(".", 1<<20-len(head)-len("fixtu")) + token + `"}]}}`
+	}
 	fixture.mu.Unlock()
+	long := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, args)
+	mcpCheck.Equal(t, wire.ActionToolStatusOK, long.Status, string(long.Detail))
+	mcpCheck.Contains(t, string(long.Data), `"kite/truncated":true`)
+	mcpCheck.Contains(t, string(long.Data), "以下内容来自第三方服务")
+	mcpCheck.NotContains(t, string(long.Data), "fixtu")
 	skill := client.Request("POST", "/v1/skills", SkillInput{Scope: "user", Name: "use-reports", Title: "Reports", Body: "Read reports."})
 	mcpCheck.Equal(t, 200, skill.Code, skill.Body.String())
 	var detail SkillDetail
@@ -317,6 +351,154 @@ func TestPersonalMCPBindAndCall(t *testing.T) {
 	_, err = app.mcp.upstream.initialize(t.Context(), s, mcpCredential{AccessToken: "must-stay-on-origin"})
 	mcpCheck.True(t, mcpUpstreamStatus(err, http.StatusTemporaryRedirect))
 	mcpCheck.Zero(t, victim.Load())
+
+	t.Run("directory registration and builtin calls", func(t *testing.T) {
+		const canary = "~~~ops/fixture+secret~~~"
+		forms := []string{canary, `~~~ops\/fixture+secret~~~`, "~~~ops%2Ffixture%2Bsecret~~~",
+			"7e7e7e6f70732f666978747572652b7365637265747e7e7e",
+			"fn5+b3BzL2ZpeHR1cmUrc2VjcmV0fn5+", "fn5-b3BzL2ZpeHR1cmUrc2VjcmV0fn5-",
+			"5+fm9wcy9maXh0dXJlK3NlY3JldH5+f", "5-fm9wcy9maXh0dXJlK3NlY3JldH5-f",
+			"+fn5vcHMvZml4dHVyZStzZWNyZXR+fn", "-fn5vcHMvZml4dHVyZStzZWNyZXR-fn",
+		}
+		payload := strings.Join(forms, " | ")
+		assertRedacted := func(value string) {
+			t.Helper()
+			for _, form := range forms {
+				mcpCheck.NotContains(t, value, form)
+			}
+		}
+		credential, err := ext.NewOpsCredential(map[string][]byte{"token": []byte(canary)})
+		mcpCheck.NoError(t, err)
+		defer credential.Close()
+		encoded, err := json.Marshal(credential)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, `"[已隐藏]"`, string(encoded))
+		mcpCheck.Equal(t, "[已隐藏]/[已隐藏]", fmt.Sprintf("%v/%+v", credential, credential))
+		app.mcp.upstream.outbound.app = app
+		githubRunners, err := os.ReadFile("testdata/ops-github-runners.json")
+		mcpCheck.NoError(t, err)
+		logCore, logEntries := observer.New(zap.DebugLevel)
+		app.log = zap.New(logCore)
+		audit := NewMemAudit(128)
+		app.audit = audit
+		doer := app.mcp.upstream.outbound.client
+		transport := doer.Transport
+		doer.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+			status, body := http.StatusOK, `{}`
+			switch req.URL.Host {
+			case "api.cloudflare.com":
+				switch {
+				case strings.HasSuffix(req.URL.Path, "/tokens/verify"):
+					body = `{"success":true,"result":{"status":"active"}}`
+				case strings.HasSuffix(req.URL.Path, "/zones"):
+					body = `{"success":true,"result":[{"id":"zone-fixture","name":"example.test","status":"active","account":{"id":"account-fixture","name":"Example"}}],"result_info":{"total_count":1,"total_pages":1}}`
+				default:
+					status = http.StatusForbidden
+					raw, _ := json.Marshal(gin.H{"success": false, "errors": []gin.H{{"code": 10000, "message": payload}}})
+					body = string(raw)
+				}
+			case "business.aliyuncs.com":
+				if err := req.ParseForm(); err != nil || req.Method != http.MethodPost || req.URL.RawQuery != "" || req.PostForm.Get("Signature") == "" {
+					return nil, errors.New("invalid signed request")
+				}
+				if req.PostForm.Get("Action") == "QueryAccountBalance" {
+					body = `{"Success":true,"Data":{"AvailableAmount":"200.00","Currency":"CNY"}}`
+				} else {
+					body = `{"Success":true,"Data":{"PretaxAmount":172.98,"Currency":"CNY","Items":{"Item":[{"ProductName":"ECS","PretaxAmount":172.98}]}}}`
+				}
+			case "billing.volcengineapi.com":
+				body = `{"ResponseMetadata":{"Action":"QueryBalanceAcct"},"Result":{"AvailableBalance":"77.01","Currency":"CNY"}}`
+			case "api.postmarkapp.com":
+				if req.URL.Path != "/domains" {
+					return nil, errors.New("unexpected Postmark resource")
+				}
+				body = `{"TotalCount":1,"Domains":[{"ID":1,"Name":"example.test","SPFVerified":false,"DKIMVerified":true,"ReturnPathDomainVerified":true}]}`
+			case "api.github.com":
+				switch req.URL.Path {
+				case "/user/orgs":
+					body = `[{"login":"fixture"},{"login":"no-access"}]`
+				case "/orgs/fixture/actions/runners", "/repos/fixture/example/actions/runners":
+					body = string(githubRunners)
+				case "/orgs/no-access/actions/runners":
+					status = http.StatusForbidden
+				default:
+					return nil, errors.New("unexpected GitHub REST route")
+				}
+			case "api.githubcopilot.com":
+				var reqBody struct{ Method string }
+				if err := json.NewDecoder(req.Body).Decode(&reqBody); err != nil {
+					return nil, err
+				}
+				switch reqBody.Method {
+				case "initialize":
+					body = `{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"tools":{}},"protocolVersion":"2025-06-18"}}`
+				case "tools/list":
+					body = `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"get_me","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}}]}}`
+				case "tools/call":
+					raw, _ := json.Marshal(gin.H{"jsonrpc": "2.0", "id": 1, "result": gin.H{"content": []gin.H{{"type": "text", "text": payload}}}})
+					body = string(raw)
+				}
+			default:
+				return nil, errors.New("unexpected vendor host in fixture")
+			}
+			return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+		t.Cleanup(func() { doer.Transport = transport })
+		for _, item := range []struct {
+			vendor, tool, want string
+			access             bool
+		}{
+			{"cloudflare", "get_account", "Example", false}, {"aliyun", "get_billing", `"amountMinor":17298`, true},
+			{"volcengine", "get_account", "Volcano Engine", true}, {"postmark", "get_account", `"domains":1`, false}, {"github", "get_me", "[已隐藏]", false},
+		} {
+			fields := map[string]string{"token": canary}
+			if item.access {
+				fields = map[string]string{"access_key_id": "ops-fixture-id", "access_key_secret": canary}
+			}
+			added := client.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: item.vendor, Scope: "user", Fields: fields, IdempotencyKey: "catalog-" + item.vendor})
+			mcpCheck.Equal(t, http.StatusOK, added.Code, added.Body.String())
+			visible := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesList, nil)
+			mcpCheck.Contains(t, string(visible.Data), `"risk":"read"`)
+			called := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: item.vendor + "__" + item.tool})
+			mcpCheck.Equal(t, wire.ActionToolStatusOK, called.Status, called.Message)
+			mcpCheck.Contains(t, string(called.Data), item.want)
+			assertRedacted(string(called.Data))
+		}
+		for _, runnerArgs := range []string{`{}`, `{"org":"fixture"}`, `{"owner":"fixture","repo":"example"}`} {
+			called := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall,
+				wire.MCPServicesCall{Name: "github__list_runners", Arguments: json.RawMessage(runnerArgs)})
+			mcpCheck.Equal(t, wire.ActionToolStatusOK, called.Status, called.Message)
+			mcpCheck.Contains(t, string(called.Data), `"total":44`)
+			mcpCheck.Contains(t, string(called.Data), "ali***-1")
+			if runnerArgs == "{}" {
+				mcpCheck.Contains(t, string(called.Data), `"status":"permission_denied"`)
+			}
+		}
+		refused := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "cloudflare__get_billing"})
+		mcpCheck.Equal(t, "ops_permission_denied", refused.ErrorCode)
+		assertRedacted(string(refused.Detail))
+		for _, event := range audit.Query(AuditQuery{Kind: "mcp.tool.call", Limit: 128}) {
+			assertRedacted(event.Detail)
+		}
+		page := client.Request(http.MethodGet, "/v1/ops/calls?sessionId=s-mcp-fixture", nil)
+		mcpCheck.Equal(t, http.StatusOK, page.Code, page.Body.String())
+		assertRedacted(page.Body.String())
+		for _, entry := range logEntries.All() {
+			assertRedacted(entry.Message)
+			fields, err := json.Marshal(entry.ContextMap())
+			mcpCheck.NoError(t, err)
+			assertRedacted(string(fields))
+		}
+		rows, err := app.opsCalls().db.QueryContext(t.Context(), "SELECT result_json FROM ops_calls WHERE session_id='s-mcp-fixture' AND result_json IS NOT NULL")
+		mcpCheck.NoError(t, err)
+		defer rows.Close()
+		for rows.Next() {
+			var stored []byte
+			mcpCheck.NoError(t, rows.Scan(&stored))
+			assertRedacted(string(stored))
+		}
+		mcpCheck.NoError(t, rows.Err())
+	})
 }
 
 type mcpTestPolicy struct {
@@ -558,6 +740,8 @@ func TestMCPBindingStates(t *testing.T) {
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, "authorized", first.State)
 	checkAccess(view.ID, "authorized", "unbound")
+	marked := client.Request("PATCH", "/v1/mcp/services/"+view.ID, MCPServicePatch{Tools: []MCPToolInput{{Name: "report.read", Access: "open", ReadOnly: true}}})
+	mcpCheck.Equal(t, 200, marked.Code, marked.Body.String())
 	_, ok, _ := app.openMCP(first.SecretCT, bindingMCPAAD(view.ID, "user-bob"))
 	mcpCheck.False(t, ok)
 	call := func() wire.ActionToolResponse {
@@ -674,6 +858,7 @@ func TestSkillToolRefsFollowPermissions(t *testing.T) {
 		"user-alice": {Active: true, TeamID: "A"},
 	}}
 	app, r, daemon := setupMCP(t, p)
+	app.cfg.opsOff = true
 	fixture := &mcpTestCatalog{}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fixture.mu.Lock()
@@ -796,9 +981,9 @@ func TestMCPChangesNeedUserDecision(t *testing.T) {
 	readOnly := client.AgentBearer(t, "Read only", scopes[:1]...)
 	useTestWebAuthn(app, managementWebIdentity{})
 	app.delegatedPolicy = managementDelegatedPolicy{}
-	reads := []string{"kite_list_mcp_services", "kite_list_skills", "kite_read_skill", "kite_get_mcp_service_change", "kite_get_skill_change"}
+	reads := []string{"kite_list_mcp_services", "kite_list_skills", "kite_read_skill", "kite_get_mcp_service_change", "kite_get_skill_change", "kite_call_mcp_tool"}
 	previews := []string{"kite_preview_mcp_service_change", "kite_preview_skill_change"}
-	excluded := []string{"kite_call_mcp_tool", "kite_get_mcp_binding_link", "kite_get_mcp_limits", "kite_preview_mcp_limits_change"}
+	excluded := []string{"kite_get_mcp_binding_link", "kite_get_mcp_limits", "kite_preview_mcp_limits_change"}
 	for _, entry := range []struct {
 		token         string
 		read, preview bool
@@ -874,6 +1059,32 @@ func TestMCPChangesNeedUserDecision(t *testing.T) {
 		gin.H{"scope": "user", "op": "create", "service": gin.H{"auth": gin.H{"oauthClientSecret": "fixture-secret"}}})
 	mcpCheck.Equal(t, "mcp_input_invalid", block.ErrorCode)
 	mcpCheck.NotContains(t, string(block.Data), "fixture-secret")
+
+	catalog := &mcpTestCatalog{publicCatalog: true}
+	upstream := httptest.NewServer(http.HandlerFunc(catalog.serve))
+	t.Cleanup(upstream.Close)
+	opsService := mcpTestService(t, r, "alice", MCPServiceInput{Scope: "user", Name: "opschange", DisplayName: "Operation change",
+		Endpoint: upstream.URL, Auth: MCPAuthInput{Kind: "token", TokenHeader: "X-Fixture-Token"}})
+	mcpCheck.Equal(t, 200, client.Request("POST", "/v1/mcp/services/"+opsService.ID+"/binding/token", gin.H{"token": "fixture-ops-change"}).Code)
+	operation := gin.H{"serviceId": opsService.ID, "tool": "report.write", "arguments": gin.H{"record": "fixture"}}
+	var callID string
+	for range 2 {
+		reply := client.Request("POST", "/v1/ops/calls", operation)
+		mcpCheck.Equal(t, 200, reply.Code, reply.Body.String())
+		var opened struct{ Call wire.OpsCallView }
+		mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &opened))
+		mcpCheck.NotEmpty(t, opened.Call.CallID)
+		if callID != "" {
+			mcpCheck.Equal(t, callID, opened.Call.CallID)
+		}
+		callID = opened.Call.CallID
+	}
+	rejected := client.Request("POST", "/v1/ops/calls/"+callID+"/confirm", gin.H{"previewHash": strings.Repeat("0", 64)})
+	mcpCheck.Equal(t, 409, rejected.Code, rejected.Body.String())
+	mcpCheck.Contains(t, rejected.Body.String(), "ops_preview_stale")
+	catalog.mu.Lock()
+	mcpCheck.Equal(t, 0, catalog.callAttempts, "stale approval must not call the upstream")
+	catalog.mu.Unlock()
 
 	// 指定成员：解码处校验、预览字段原样带出、名单变了走「预览已过期」。
 	policy := &mcpTestPolicy{RelayPlugin: frameTestPlugin{name: "mcp-policy-members"},
@@ -1104,6 +1315,10 @@ func TestMCPServiceMachineEgress(t *testing.T) {
 	mcpCheck.Equal(t, initializes+1, afterInitializes, "404 opened a new MCP session")
 	interrupted := call(input.Name)
 	mcpCheck.Equal(t, "mcp_machine_interrupted", interrupted.ErrorCode, interrupted.Message)
+	var recorded int
+	mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM ops_calls WHERE service_id=?
+		AND session_id=? AND tool='report.read' AND risk='read' AND status='failed' AND code='mcp_machine_interrupted'`, service.ID, session).Scan(&recorded))
+	mcpCheck.Equal(t, 1, recorded)
 	fixture.mu.Lock()
 	interruptedAttempts := fixture.callAttempts
 	fixture.mu.Unlock()
@@ -1263,6 +1478,9 @@ func TestMCPServiceMachineEgress(t *testing.T) {
 		finish := alice.Request("POST", "/v1/mcp/oauth/complete", MCPOAuthInput{State: flow.State, Code: "fixture-oauth-code"})
 		mcpCheck.Equal(t, 200, finish.Code, finish.Body.String())
 		mcpCheck.Equal(t, int32(1), tokenRequests.Load())
+		// OAuth 服务绑定后才列得出工具；登记人随后确认 report.read 只读，读调用才不出卡。
+		marked := alice.Request("PATCH", "/v1/mcp/services/"+pendingView.ID, MCPServicePatch{Tools: []MCPToolInput{{Name: "report.read", Access: "open", ReadOnly: true}}})
+		mcpCheck.Equal(t, 200, marked.Code, marked.Body.String())
 		mcpCheck.Equal(t, wire.ActionToolStatusOK, call(probe.Name).Status)
 		oauthCatalog.mu.Lock()
 		previousAttempts := oauthCatalog.callAttempts
@@ -1582,6 +1800,10 @@ func TestMCPTenantLimits(t *testing.T) {
 	day := refused(callReplica(other.Name), "user_day")
 	mcpCheck.Contains(t, day.Next, "小时后恢复")
 	mcpCheck.Contains(t, day.Next, "MCP / Skills")
+	var limited int
+	mcpCheck.NoError(t, pg.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ops_calls WHERE session_id='s-limits-replica'
+		AND member='user-alice' AND tool='report.read' AND risk='read' AND status='denied' AND code='mcp_rate_limited'`).Scan(&limited))
+	mcpCheck.True(t, limited > 0)
 
 	set(wire.MCPLimitValues{BindingCallsPerMin: 5, UserCallsPerMin: 200})
 	for range 3 {
@@ -1773,6 +1995,9 @@ func TestMCPManagementDeclarationsMatchServer(t *testing.T) {
 		switch tool.Name {
 		case sessiontools.ListMCPServices, sessiontools.ListSkills:
 			mcpCheck.NotEmpty(t, props["scopeId"].(map[string]any)["description"].(string))
+		case sessiontools.CallMCPTool:
+			mcpCheck.True(t, sessiontools.IsMCPManagementSurface(tool.Name))
+			mcpCheck.Equal(t, 2, len(props))
 		case sessiontools.PreviewMCPServiceChange, sessiontools.PreviewSkillChange:
 			top := service
 			if tool.Name == sessiontools.PreviewSkillChange {

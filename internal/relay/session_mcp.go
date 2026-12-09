@@ -289,6 +289,7 @@ func (a *App) postSessionMCP(c *gin.Context) {
 			} else {
 				who = a.mcpCallerOfCredential(*credential)
 			}
+			who.via = "external"
 		}
 		result, callErr = a.runDerivedTool(callCtx, owner, p.Name, p.Arguments, meta, func() (any, error) {
 			if management {
@@ -358,6 +359,16 @@ func (a *App) postSessionMCP(c *gin.Context) {
 			return
 		}
 		encoded, _ := json.Marshal(result)
+		if p.Name == sessiontools.CallMCPTool {
+			var direct gin.H
+			if json.Unmarshal(encoded, &direct) == nil && direct["content"] != nil {
+				if len(meta) > 0 {
+					direct["_meta"] = meta
+				}
+				respond(direct)
+				return
+			}
+		}
 		reply := gin.H{"content": []any{gin.H{"type": "text", "text": string(encoded)}}}
 		if images, ok := result.(reviewImageResult); ok && p.Name == sessiontools.ReadReviewImage {
 			content := []any{}

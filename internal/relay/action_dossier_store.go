@@ -96,7 +96,7 @@ const (
 
 func validLogKind(k string) bool {
 	switch k {
-	case logKindDecision, logKindDispatch, logKindReview, logKindMerge, logKindHandoff, logKindState, logKindNote:
+	case logKindDecision, logKindDispatch, logKindReview, logKindMerge, logKindHandoff, logKindState, logKindNote, "ops_call":
 		return true
 	}
 	return false

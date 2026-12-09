@@ -45,7 +45,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   ready: []
   busy: [boolean]
-  result: [{ outcome: FrameOutcome; requestId?: string; credentialId?: string; bound?: boolean; publicKey?: string; host?: string; port?: number; username?: string }]
+  result: [{ outcome: FrameOutcome; requestId?: string; credentialId?: string; bound?: boolean; bindingId?: string; publicKey?: string; host?: string; port?: number; username?: string }]
   error: [FrameErrorCode]
   close: []
 }>()
@@ -103,9 +103,11 @@ function onMessage(ev: MessageEvent) {
       break
     case 'result': {
       if (!resultMatches(m, props.expectId)) break
-      const out: { outcome: FrameOutcome; requestId?: string; credentialId?: string; bound?: boolean; publicKey?: string; host?: string; port?: number; username?: string } = { outcome: m.outcome }
+      const out: { outcome: FrameOutcome; requestId?: string; credentialId?: string; bound?: boolean; bindingId?: string; publicKey?: string; host?: string; port?: number; username?: string } = { outcome: m.outcome }
       // 绑定编号与公钥只用来确认「已绑定」，不往外传。
       if (m.bindingId && m.publicKey) out.bound = true
+      // 运维连接（mb_ 绑定）的框要把绑定编号交给连接弹框去建连接；服务器绑定（sb_）的编号仍不往外传。
+      if (m.bindingId?.startsWith('mb_')) out.bindingId = m.bindingId
       // 公钥只给阿里云一键创建换创建页地址用；三项公开信息原样往外给（保存服务器登录信息后交给 connect）。
       if (m.publicKey) out.publicKey = m.publicKey
       if (m.host) out.host = m.host

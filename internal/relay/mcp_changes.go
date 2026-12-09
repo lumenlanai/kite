@@ -55,6 +55,7 @@ type mcpCaller struct {
 	session   string
 	asker     string
 	askerName string
+	via       string
 }
 
 func (a *App) handleMCPManagementAction(machine string, request wire.ActionToolRequest) {
@@ -91,6 +92,23 @@ func (a *App) mcpManagementCall(ctx context.Context, who mcpCaller, method strin
 	defer release()
 	if !a.mcpEnabled() {
 		return nil, actionError("mcp_feature_off", "")
+	}
+	if sessiontools.IsOps(method) {
+		if !a.opsEnabled() {
+			return nil, actionError("mcp_feature_off", "")
+		}
+		return a.callOpsTool(ctx, who, method, raw)
+	}
+	if method == sessiontools.CallMCPTool && a.opsEnabled() {
+		var machine string
+		if session, found := a.sessions.Get(who.session); found {
+			machine = session.MachineID
+		}
+		result, denied := a.mcpServicesCall(ctx, mcpSessionIdentity{member: who.member, attended: who.attended, en: who.en, via: who.via}, machine, who.session, raw)
+		if denied != nil {
+			return gin.H{"content": []gin.H{{"type": "text", "text": denied.Next}}, "isError": true, "structuredContent": denied}, nil
+		}
+		return result, nil
 	}
 	switch {
 	case sessiontools.IsMCPServiceRead(method):

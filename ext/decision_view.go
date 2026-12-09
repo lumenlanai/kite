@@ -87,10 +87,11 @@ type DecisionView struct {
 	// Workflow 只在 kind=workflow 时有：受控工作流行动停下来等你的那一步（workflow_decisions.go）。
 	Workflow *DecisionWorkflow `json:"workflow,omitempty"`
 	// Access 只在 kind=access 时有：接入请求 / 跨机单条待授权（access_decision.go，只给本人网页）。
-	Access       *DecisionAccess `json:"access,omitempty"`
-	MCPChange    json.RawMessage `json:"mcpChange,omitempty"`
-	SkillChange  json.RawMessage `json:"skillChange,omitempty"`
-	MachineQuota json.RawMessage `json:"machineQuota,omitempty"`
+	Access       *DecisionAccess   `json:"access,omitempty"`
+	MCPChange    json.RawMessage   `json:"mcpChange,omitempty"`
+	OpsCall      *wire.OpsCallView `json:"opsCall,omitempty"`
+	SkillChange  json.RawMessage   `json:"skillChange,omitempty"`
+	MachineQuota json.RawMessage   `json:"machineQuota,omitempty"`
 }
 
 type DecisionCriteriaText struct {

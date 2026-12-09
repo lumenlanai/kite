@@ -1,0 +1,176 @@
+<script setup lang="ts">
+// 「等你决定」里运维相关的卡（kind=ops_call，卡号前缀 mx_）：
+//   call = 智能体（或团队成员）发起、会花钱 / 删除 / 没标级别的一件事，卡上给冻结的预览，你同意才执行一次；
+//   connect = 智能体请你连接一家服务，卡上只有「去连接」，表单在弹框里；
+//   checkin_failed = 一键开出的服务器长时间没接入，选释放或再等。
+// 卡面结构照平台报价卡：来源行、问题、正文、底部有效期 + 按钮；结果用浮层说，不在卡下插提示。
+import { computed, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { t } from '../../i18n'
+import { toast, toastError } from '../../composables/useToast'
+import { useDecisionsStore } from '../../stores/decisions'
+import { useRouteDialogsStore } from '../../stores/routeDialogs'
+import { OpsApiError, opsApi, opsErrorText } from '../../api/ops'
+import { lt, opsMoney } from '../../util/opsFormat'
+import type { DecisionView, OpsPreviewItem } from '../../wire/events'
+import { OPS_PATH } from './opsEntry'
+import ServerReleaseDialog from './ServerReleaseDialog.vue'
+
+const props = defineProps<{ decision: DecisionView }>()
+const decisions = useDecisionsStore()
+const routeDialogs = useRouteDialogsStore()
+const router = useRouter()
+const c = computed(() => props.decision.opsCall!)
+const busy = ref(false)
+const releaseOpen = ref(false)
+
+const variant = computed(() => c.value.kind)
+const isTeam = computed(() => c.value.who.kind === 'member')
+const preview = computed(() => c.value.preview)
+const asker = computed(() => {
+  const w = c.value.who
+  if (w.kind === 'kite') return t('decision.ops.fromKite')
+  if (w.kind === 'member') return t('decision.ops.fromMember', { name: w.name, service: c.value.serviceName })
+  if (w.kind === 'me') return t('decision.ops.fromMe')
+  return w.actionName ? `${w.name} · ${w.actionName}` : w.name
+})
+const title = computed(() => lt(preview.value?.summary) || c.value.toolLabel)
+const tag = computed<[string, string]>(() => {
+  if (variant.value === 'connect') return ['write', t('decision.ops.tag.connect')]
+  if (variant.value === 'checkin_failed') return ['cost', t('decision.ops.tag.billing')]
+  return [c.value.risk, t(`ops.risk.${c.value.risk}`)]
+})
+const itemLine = (i: OpsPreviewItem) => [i.name, lt(i.detail), i.cost ? opsMoney(i.cost, i.costPer) : ''].filter(Boolean).join(' · ')
+const lines = computed(() => (preview.value?.lines ?? []).map(lt))
+const settled = computed(() => !!c.value.settledBy)
+const yesLabel = computed(() => {
+  if (isTeam.value) return t('decision.ops.approveTeam')
+  if (preview.value?.quote) return t('decision.ops.approveCreate')
+  return c.value.risk === 'delete' ? t('decision.ops.approveDelete') : t('decision.ops.approve')
+})
+const noLabel = computed(() => (isTeam.value ? t('decision.ops.declineTeam') : variant.value === 'connect' ? t('decision.ops.notNow') : t('decision.ops.decline')))
+const foot = computed(() => {
+  if (isTeam.value) return t('decision.ops.foot.team')
+  if (preview.value?.quote) return t('decision.ops.foot.quote')
+  return t('decision.ops.foot.default')
+})
+
+function settle(msg: string, kind: 'info' | 'error' = 'info') {
+  if (kind === 'error') toastError(msg)
+  else toast(msg)
+  decisions.forget(props.decision.id)
+}
+async function answer(yes: boolean) {
+  if (busy.value) return
+  busy.value = true
+  try {
+    if (yes) {
+      await opsApi.confirm(c.value.callId, preview.value?.previewHash ?? '')
+      settle(preview.value?.quote ? t('decision.ops.done.create') : isTeam.value ? t('decision.ops.done.team', { name: c.value.who.name }) : t('decision.ops.done.approve'))
+    } else {
+      await opsApi.reject(c.value.callId)
+      settle(isTeam.value ? t('decision.ops.done.declineTeam', { name: c.value.who.name }) : t('decision.ops.done.decline'))
+    }
+  } catch (e) {
+    busy.value = false
+    // 已有结局（别的管理员处理了、已过期、内容变了）：这张卡的使命结束，用一句浮层说明现状。
+    if (e instanceof OpsApiError && ['ops_preview_stale', 'ops_call_expired', 'ops_call_settled'].includes(e.code)) settle(opsErrorText(e), 'error')
+    else toastError(opsErrorText(e))
+  }
+}
+// 「去连接」：把人带到运维页、打开已选好这家的添加服务弹框；卡本身不放表单。连接成功后运维页会把这张卡结清。
+function goConnect() {
+  routeDialogs.close()
+  void router.push({ path: OPS_PATH, query: { connect: c.value.catalogId ?? '', card: props.decision.id } })
+}
+async function keepWaiting() {
+  if (busy.value || !c.value.serverId) return
+  busy.value = true
+  try {
+    await opsApi.keepWaiting(c.value.serverId)
+    settle(t('decision.ops.done.wait'))
+  } catch (e) {
+    busy.value = false
+    toastError(opsErrorText(e))
+  }
+}
+function released() {
+  settle(t('decision.ops.done.release', { name: c.value.serviceName }))
+}
+</script>
+
+<template>
+  <article class="dc" data-testid="decision-card" data-kind="ops_call" :data-variant="variant">
+    <div class="dc-meta"><span class="dc-asker">{{ asker }}</span><span class="oc-tag" :data-r="tag[0]">{{ tag[1] }}</span></div>
+    <p class="dc-question">{{ title }}</p>
+    <div class="oc-body">
+      <template v-if="variant === 'connect'">
+        <p class="oc-txt">{{ t('decision.ops.connect.body', { name: c.serviceName }) }}</p>
+      </template>
+      <template v-else-if="variant === 'checkin_failed'">
+        <ul><li v-for="(l, i) in lines" :key="i" :class="{ keep: i === 0 }">{{ l }}</li></ul>
+        <p class="oc-why">{{ t('decision.ops.checkin.note') }}</p>
+      </template>
+      <template v-else>
+        <div v-if="preview?.quote" class="oc-price">
+          <b>{{ opsMoney(preview.quote.unit) }}</b><span>{{ t(`ops.per.${preview.quote.per}`) }}</span>
+          <small v-if="preview.quote.monthlyEstimate">{{ t('decision.ops.monthly', { amount: opsMoney(preview.quote.monthlyEstimate) }) }}</small>
+        </div>
+        <ul v-if="lines.length || preview?.deletes?.length || preview?.keepsBilled?.length">
+          <li v-for="(l, i) in lines" :key="`l${i}`">{{ l }}</li>
+          <li v-for="i in preview?.deletes ?? []" :key="`d${i.kind}${i.name}`" class="del">{{ t('decision.ops.deletes', { item: itemLine(i) }) }}</li>
+          <li v-for="i in preview?.keepsBilled ?? []" :key="`k${i.kind}${i.name}`" class="keep">{{ t('decision.ops.keeps', { item: itemLine(i) }) }}</li>
+        </ul>
+        <p v-if="c.priorUnknown" class="oc-warn" data-testid="ops-call-prior-unknown">{{ t('decision.ops.priorUnknown') }}</p>
+        <p v-if="preview?.reason" class="oc-why">{{ t('decision.ops.reason', { reason: preview.reason }) }}</p>
+        <p v-if="isTeam" class="oc-why">{{ t('decision.ops.teamNote', { name: c.who.name }) }}</p>
+      </template>
+    </div>
+    <div class="oc-foot">
+      <span class="oc-faint">{{ settled ? t('decision.ops.settledBy', { name: c.settledBy ?? '' }) : foot }}</span>
+      <div v-if="!settled" class="oc-btns">
+        <template v-if="variant === 'connect'">
+          <button type="button" class="dc-opt" :disabled="busy" data-testid="ops-call-reject" @click="answer(false)">{{ noLabel }}</button>
+          <button type="button" class="dc-opt dc-yes" data-testid="ops-call-connect" @click="goConnect">{{ t('decision.ops.goConnect') }}</button>
+        </template>
+        <template v-else-if="variant === 'checkin_failed'">
+          <button type="button" class="dc-opt" :disabled="busy" data-testid="ops-call-wait" @click="keepWaiting">{{ t('decision.ops.wait') }}</button>
+          <button type="button" class="dc-opt dc-yes danger" :disabled="busy" data-testid="ops-call-release" @click="releaseOpen = true">{{ t('decision.ops.release') }}</button>
+        </template>
+        <template v-else>
+          <button type="button" class="dc-opt" :disabled="busy" data-testid="ops-call-reject" @click="answer(false)">{{ noLabel }}</button>
+          <button type="button" class="dc-opt dc-yes" :class="{ danger: c.risk === 'delete' }" :disabled="busy" data-testid="ops-call-approve" @click="answer(true)">{{ yesLabel }}</button>
+        </template>
+      </div>
+    </div>
+    <ServerReleaseDialog v-if="releaseOpen && c.serverId" :server-id="c.serverId" :name="c.serviceName" @close="releaseOpen = false" @released="released" />
+  </article>
+</template>
+
+<style scoped>
+.dc { box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; height: 100%; padding: 16px 18px; border: 1px solid var(--ask-frame); border-radius: 14px; background: var(--paper-2); min-width: 0; }
+.dc-meta { display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: 11px; color: var(--ink-faint); }
+.dc-asker { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ask-accent); font-weight: 600; }
+.dc-asker::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--ask-dot); vertical-align: 1px; }
+.dc-question { flex: none; margin: 0; font-size: 15px; font-weight: 600; line-height: 1.55; color: var(--ink); }
+.oc-tag { flex: none; white-space: nowrap; font-size: 11px; padding: 1px 8px; border-radius: 9px; background: var(--gold-wash); color: var(--gold-ink); }
+.oc-tag[data-r='write'], .oc-tag[data-r='unrated'] { background: var(--azure-wash); color: var(--azure-ink); }
+.oc-tag[data-r='delete'] { background: var(--verm-wash); color: var(--verm-ink); }
+.oc-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+.oc-price { display: flex; align-items: baseline; gap: 4px; font-size: 13px; color: var(--ink-2); }
+.oc-price b { font-size: 22px; color: var(--ink); }
+.oc-price small { margin-left: 10px; color: var(--ink-faint); }
+.oc-body ul { margin: 0; padding-left: 16px; font-size: 13px; color: var(--ink-2); line-height: 1.7; }
+.oc-body li.del { color: var(--verm-ink); }
+.oc-body li.keep { color: var(--gold-ink); }
+.oc-txt { margin: 0; font-size: 13px; color: var(--ink-2); line-height: 1.7; }
+.oc-warn { margin: 0; font-size: 12px; color: var(--gold-ink); }
+.oc-why { margin: 0; font-size: 12px; color: var(--ink-faint); }
+.oc-foot { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.oc-faint { color: var(--ink-faint); font-size: 12px; }
+.oc-btns { display: flex; gap: 8px; margin-left: auto; }
+.dc-opt { font: inherit; font-size: 12.5px; line-height: 1.4; color: var(--azure-strong); background: var(--azure-wash); border: 1px solid color-mix(in srgb, var(--azure) 30%, transparent); border-radius: 6px; padding: 7px 14px; cursor: pointer; white-space: nowrap; }
+.dc-opt:disabled { opacity: 0.5; cursor: not-allowed; }
+.dc-yes { color: var(--on-accent); background: var(--azure); border-color: var(--azure); font-weight: 600; }
+.dc-yes.danger { background: var(--vermilion); border-color: var(--vermilion); }
+</style>

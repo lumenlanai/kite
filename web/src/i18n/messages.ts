@@ -32,6 +32,7 @@ import { agentCustomZh, agentCustomEn } from './agentCustom'
 import { sshServersZh, sshServersEn } from './sshServers'
 import { adminRunZh, adminRunEn } from './adminRun'
 import { mcpServicesZh, mcpServicesEn } from './mcpServices'
+import { opsZh, opsEn } from './ops'
 
 export type Locale = 'zh' | 'en'
 
@@ -4685,6 +4686,7 @@ const zh = {
   ...sshServersZh,
   ...adminRunZh,
   ...mcpServicesZh,
+  ...opsZh,
 } as const
 
 /** 版本插件带来的文案键：各版用 declare module 扩展它，词条随插件装上（见 index.ts 的 registerMessages）。 */
@@ -9178,6 +9180,7 @@ const en: Record<keyof typeof zh, string> = {
   ...sshServersEn,
   ...adminRunEn,
   ...mcpServicesEn,
+  ...opsEn,
 }
 
 // 装上版本插件时会并入它的词条，所以按字符串键取。

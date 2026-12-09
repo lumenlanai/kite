@@ -189,15 +189,29 @@ func (e *mcpEffective) serviceAccess(ctx context.Context, s mcpService) (string,
 	if s.State == "disabled" {
 		return "disabled", mcpBinding{}, nil
 	}
+	if s.CatalogID != "" && !e.app.opsEnabled() {
+		return "disabled", mcpBinding{}, nil
+	}
 	b, err := e.binding(ctx, s.ID)
 	if err != nil {
 		return "", b, err
+	}
+	if s.CatalogID != "" && s.Scope != "user" && b.State != "revoked" {
+		if variant := e.app.opsEdition(); variant != nil {
+			shared, err := variant.HasSharedCredential(ctx, s.ID)
+			if err != nil {
+				return "", b, err
+			}
+			if shared {
+				return "authorized", b, nil
+			}
+		}
 	}
 	return mcpBindingAccess(s, b, mcpNow()), b, nil
 }
 
 func (e *mcpEffective) toolState(s mcpService, tool mcpCatalogTool, access string) string {
-	if tool.Access == "blocked" {
+	if tool.Access == "blocked" || e.app.opsToolInternal(s, tool.Name) {
 		return "unknown"
 	}
 	if tool.Access == "grant" {

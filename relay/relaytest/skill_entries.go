@@ -28,8 +28,8 @@ var SkillSectionGaps = func() map[string][]SkillEntry {
 	return gaps
 }()
 var SkillToolEntryExceptions = map[SkillEntry]map[string][]string{
-	"user":  {"mcp-services": {"kite_call_mcp_tool", "kite_get_mcp_binding_link", "kite_get_mcp_limits", "kite_preview_mcp_limits_change"}},
-	"agent": {"mcp-services": {"kite_call_mcp_tool", "kite_get_mcp_binding_link", "kite_get_mcp_limits", "kite_preview_mcp_limits_change"}},
+	"user":  {"mcp-services": {"kite_get_mcp_binding_link", "kite_get_mcp_limits", "kite_preview_mcp_limits_change"}},
+	"agent": {"mcp-services": {"kite_get_mcp_binding_link", "kite_get_mcp_limits", "kite_preview_mcp_limits_change"}},
 }
 
 // SkillSectionsAtV0433 is the frozen list of sections eligible for section-wide gaps.

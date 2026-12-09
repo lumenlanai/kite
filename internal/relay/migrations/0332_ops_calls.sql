@@ -1,0 +1,43 @@
+CREATE TABLE IF NOT EXISTS ops_calls (
+  id CHAR(29) NOT NULL,
+  owner VARCHAR(255) NOT NULL,
+  member VARCHAR(255) NOT NULL,
+  scope ENUM('user','team','org') NOT NULL,
+  scope_id VARCHAR(255) NOT NULL,
+  service_id VARCHAR(64) NOT NULL,
+  tool VARBINARY(512) NOT NULL,
+  risk ENUM('read','write','cost','delete','unrated') NOT NULL,
+  session_id VARCHAR(255) NULL,
+  action_id VARCHAR(64) NULL,
+  via ENUM('session','web','external','team_member','internal') NOT NULL,
+  args_sha CHAR(64) NOT NULL,
+  idem_key VARCHAR(64) NULL,
+  preview_hash CHAR(64) NULL,
+  preview_json MEDIUMTEXT NULL,
+  approver_kind ENUM('self','admin') NULL,
+  status ENUM('denied','awaiting_confirmation','confirmed','running','succeeded','failed','unknown','rejected','expired','stale') NOT NULL,
+  code VARCHAR(64) NULL,
+  result_json MEDIUMTEXT NULL,
+  args_ct MEDIUMBLOB NULL,
+  created_at_ms BIGINT NOT NULL,
+  decided_at_ms BIGINT NULL,
+  decided_by VARCHAR(255) NULL,
+  finished_at_ms BIGINT NULL,
+  expires_at_ms BIGINT NULL,
+  PRIMARY KEY (id),
+  KEY ix_ops_call_owner (owner, created_at_ms),
+  KEY ix_ops_call_scope (scope, scope_id, created_at_ms),
+  KEY ix_ops_call_service (service_id, created_at_ms),
+  KEY ix_ops_call_session (session_id, created_at_ms),
+  KEY ix_ops_call_action (action_id, created_at_ms),
+  KEY ix_ops_call_status (status, expires_at_ms),
+  UNIQUE KEY uq_ops_call_idempotency (service_id, member, tool, args_sha, idem_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+CREATE TABLE IF NOT EXISTS ops_call_decisions (
+  call_id CHAR(29) NOT NULL,
+  decision_id VARCHAR(64) NOT NULL,
+  approver VARCHAR(255) NOT NULL,
+  PRIMARY KEY (call_id, decision_id),
+  CONSTRAINT fk_ops_call_decision_call FOREIGN KEY (call_id) REFERENCES ops_calls(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

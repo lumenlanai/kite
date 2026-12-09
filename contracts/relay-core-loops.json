@@ -61,6 +61,11 @@
       "phase": "main.startStaged"
     },
     {
+      "lane": "sa",
+      "name": "sweepOpsCalls",
+      "phase": "main.sweepOpsCalls"
+    },
+    {
       "lane": "sb",
       "name": "auditReporter.Start",
       "phase": "main.auditReporter.Start"

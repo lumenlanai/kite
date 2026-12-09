@@ -3414,6 +3414,7 @@ type ServerState struct {
 	MachineID             string `json:"machineId,omitempty"`
 	Purpose               string `json:"purpose,omitempty"`
 	UpdatedAt             int64  `json:"updatedAt"`
+	KiteManaged           bool   `json:"kiteManaged,omitempty"`
 }
 
 // ContainerState is published only to the container owner.

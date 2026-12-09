@@ -36,6 +36,7 @@ type MCPServiceTool struct {
 	InputSchema  json.RawMessage `json:"inputSchema"`        // ≤8 KB
 	ReadOnly     bool            `json:"readOnly,omitempty"` // 管理员确认的标记
 	NeedsBinding bool            `json:"needsBinding,omitempty"`
+	Risk         string          `json:"risk,omitempty"` // read | write | cost | delete | unrated
 }
 type MCPSkillIndex struct {
 	Name    string    `json:"name"`
@@ -62,6 +63,8 @@ type MCPServicesDenied struct {
 	Window        string `json:"window,omitempty"`
 	RetryAfterSec int    `json:"retryAfterSec,omitempty"`
 	Next          string `json:"next"` // 给模型转述的下一步，一句话
+	Reason        string `json:"reason,omitempty"`
+	VendorCode    string `json:"vendorCode,omitempty"`
 }
 
 type MCPChangePreview struct {

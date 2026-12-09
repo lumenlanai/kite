@@ -86,7 +86,7 @@ const LIMITS: MCPLimitsView = {
 }
 beforeEach(() => {
   locale.value = 'zh'; setActivePinia(createPinia()); h.rows = []; h.effectiveError = ''; h.bindingSeen = 0; h.bindStartUrl = 'https://auth.example.test/authorize?demo=1'
-  h.caps.mcpMachineEgress = false; h.caps.mcpCredentialVault = false; h.creds = []; h.admin = false; h.svcLimit = null; h.stale = false; h.limits = structuredClone(LIMITS); h.user = null
+  h.caps.mcpMachineEgress = false; h.caps.mcpCredentialVault = false; h.caps.ops = false; h.creds = []; h.admin = false; h.svcLimit = null; h.stale = false; h.limits = structuredClone(LIMITS); h.user = null
   localStorage.clear(); scrolled.length = 0
   Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this) }
 })
@@ -147,6 +147,21 @@ it('状态收敛：每种服务状态落进哪一组、有没有按钮、副行�
   expect(rowOf(again, 'gone').get('[data-testid="mcp-primary"]').text()).toBe('Edit settings')
   expect(again.findAll('li.msp-group').map((g) => g.text().replace('›', ''))).toEqual(['Needs you14', 'Ready2', 'Unavailable7'])
   expect(again.text()).not.toMatch(/[一-鿿]/)
+
+  // 运维：开了运维才标每个工具的风险档，目录里没标级别的非只读工具写「没标级别」，从目录登记的服务多一行「在运维里看」。
+  expect(again.find('[data-testid="mcp-tool-risk"]').exists()).toBe(false)
+  h.caps.ops = true
+  h.rows = [svc('cat', 'authorized', { catalogId: 'aliyun', tools: [
+    { name: 'a', exposedName: 'cat__a', description: '', readOnly: true, access: 'open', mine: 'usable', risk: 'read' },
+    { name: 'b', exposedName: 'cat__b', description: '', readOnly: false, access: 'open', mine: 'usable', risk: 'cost' },
+    { name: 'c', exposedName: 'cat__c', description: '', readOnly: false, access: 'open', mine: 'usable' },
+  ] }), svc('own', 'authorized')]
+  const opsPanel = await mountPanel()
+  await rowOf(opsPanel, 'cat').get('[data-testid="mcp-row-main"]').trigger('click')
+  await rowOf(opsPanel, 'own').get('[data-testid="mcp-row-main"]').trigger('click')
+  expect(opsPanel.findAll('[data-testid="mcp-tool-risk"]').map((x) => x.text())).toEqual(['Costs money', 'Unrated'])
+  expect([rowOf(opsPanel, 'cat').find('[data-testid="mcp-open-ops"]').exists(), rowOf(opsPanel, 'own').find('[data-testid="mcp-open-ops"]').exists()]).toEqual([true, false])
+  expect(opsPanel.text()).not.toMatch(/[一-鿿]/)
 })
 const read2 = (w: VueWrapper, id: string) => rowOf(w, id).get('[data-testid="mcp-sub"]').text()
 

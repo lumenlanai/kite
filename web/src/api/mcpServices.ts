@@ -12,6 +12,8 @@ export interface MCPToolInput {
   name: string
   access: MCPToolAccess
   readOnly: boolean
+  /** 风险档（目录登记的服务才有；没有 = 没标级别，非只读的这类每次先问）。 */
+  risk?: 'read' | 'write' | 'cost' | 'delete'
 }
 
 export interface MCPServiceInput {
@@ -68,6 +70,8 @@ export interface MCPServiceView extends MCPBindingView {
   state: MCPEntryState
   shadowedBy?: 'org' | 'team'
   manageable: boolean
+  /** 从运维目录登记的服务才有；空 = 自定义 MCP 服务。 */
+  catalogId?: string
   endpoint?: string
   catalogAt?: number
   setup?: MCPServiceSetup

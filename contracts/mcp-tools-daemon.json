@@ -50,6 +50,9 @@
       "name": "kite_close_session"
     },
     {
+      "name": "kite_connect_ops_service"
+    },
+    {
       "name": "kite_create_action_draft"
     },
     {
@@ -138,6 +141,12 @@
     },
     {
       "name": "kite_get_notice_refs"
+    },
+    {
+      "name": "kite_get_ops_call"
+    },
+    {
+      "name": "kite_get_ops_overview"
     },
     {
       "name": "kite_get_project"
@@ -252,6 +261,15 @@
     },
     {
       "name": "kite_list_member_events"
+    },
+    {
+      "name": "kite_list_ops_calls"
+    },
+    {
+      "name": "kite_list_ops_catalog"
+    },
+    {
+      "name": "kite_list_ops_resources"
     },
     {
       "name": "kite_list_projects"

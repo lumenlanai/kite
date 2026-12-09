@@ -163,6 +163,7 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 	}
 	web.GET("/features", a.getFeatures)
 	a.registerMCPRoutes(web)
+	a.registerOpsRoutes(web)
 	if a.personalVault() != nil {
 		vault := r.Group("/v1/agent-keys", personalVaultNoStore)
 		vault.Use(webChain...)

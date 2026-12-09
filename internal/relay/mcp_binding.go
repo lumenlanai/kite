@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/lumenlanai/kite/ext"
-	"github.com/lumenlanai/kite/kit/agenttext"
+	"github.com/lumenlanai/kite/internal/relay/opscatalog"
+	"github.com/lumenlanai/kite/internal/relay/opsconn"
 	"github.com/lumenlanai/kite/kit/keylock"
 )
 
@@ -23,21 +23,38 @@ type mcpRuntime struct {
 	bindingLocks, registrationLocks, decisions keylock.Keyed
 	quota                                      mcpQuota
 	resources                                  func() hostResources
+	catalog                                    opscatalog.Catalog
+	overview                                   opsOverviewCache
 }
 
 func (a *App) initMCP() {
 	outbound := newMCPOutbound(a.cfg.mcpOutboundPolicy)
 	outbound.app = a
+	catalog, err := opscatalog.Load()
+	if err == nil {
+		catalog, err = catalog.Overlay(a.opsEdition())
+	}
+	if err == nil {
+		err = catalog.Validate(opsconn.Installed)
+	}
+	if err != nil {
+		panic(err)
+	}
 	a.mcp = &mcpRuntime{
 		store:     mcpStore{db: a.sqlDB()},
 		quota:     mcpQuota{db: a.sqlDB()},
 		resources: readHostResources,
 		upstream:  &mcpUpstream{outbound: outbound},
+		catalog:   catalog,
 	}
 }
 
 func (a *App) mcpEnabled() bool {
 	return a.mcp != nil && a.mcp.store.db != nil && !a.cfg.mcpServicesOff
+}
+
+func (a *App) opsEnabled() bool {
+	return a.mcpEnabled() && !a.cfg.opsOff
 }
 
 func mcpNow() int64 { return time.Now().UnixMilli() }
@@ -356,6 +373,18 @@ func (a *App) credentialFor(ctx context.Context, s mcpService, member string, re
 	if err != nil {
 		return mcpCredential{}, b, err
 	}
+	if a.opsEnabled() && s.CatalogID != "" && s.Scope != "user" && b.State != "revoked" {
+		if variant := a.opsEdition(); variant != nil {
+			shared, err := variant.HasSharedCredential(ctx, s.ID)
+			if err != nil {
+				return mcpCredential{}, b, err
+			}
+			if shared {
+				credential, err := variant.SharedCredential(ctx, s.ID)
+				return mcpCredential{Ops: credential}, mcpBinding{}, err
+			}
+		}
+	}
 	if s.AuthKind != "oauth" || !mcpRefreshNeeded(b, rejectVersion) {
 		c, err := a.openAuthorizedMCP(ctx, b)
 		return c, b, err
@@ -413,14 +442,63 @@ func (a *App) openAuthorizedMCP(ctx context.Context, b mcpBinding) (mcpCredentia
 		cred, err := a.useMCPCredential(ctx, b.Member, b.CredentialRef, b.ServiceID)
 		if errors.Is(err, ext.ErrMCPCredentialGone) {
 			err = a.markExpired(ctx, b)
+			if use, ok := ext.OpsCredentialUseOf(ctx); ok && use.Spec.Type != "" && mcpFailureCode(err) == "mcp_binding_expired" {
+				err = mcpFailure("mcp_credential_gone", "")
+			}
 		}
 		return cred, err
 	}
 	text, ok, legacy := a.openMCP(b.SecretCT, bindingMCPAAD(b.ServiceID, b.Member))
-	if !ok || legacy || json.Unmarshal([]byte(text), &c) != nil || !validMCPToken(c.AccessToken) {
-		return mcpCredential{}, a.markExpired(ctx, b)
+	if ok && !legacy {
+		data := []byte(text)
+		defer clear(data)
+		if decoded, decodedOK, err := decodeStoredMCPCredential(data); decodedOK || err != nil {
+			return decoded, err
+		}
 	}
-	return c, nil
+	return mcpCredential{}, a.markExpired(ctx, b)
+}
+
+func decodeStoredMCPCredential(data []byte) (mcpCredential, bool, error) {
+	var envelope struct {
+		Version int               `json:"v"`
+		Fields  map[string]string `json:"fields"`
+		Token   string            `json:"token"`
+		mcpCredential
+	}
+	if json.Unmarshal(data, &envelope) != nil {
+		return mcpCredential{}, false, nil
+	}
+	switch envelope.Version {
+	case 0:
+		if envelope.AccessToken == "" {
+			envelope.AccessToken = envelope.Token
+		}
+		return envelope.mcpCredential, validMCPToken(envelope.AccessToken), nil
+	case 2:
+		if len(envelope.Fields) == 0 {
+			return mcpCredential{}, false, nil
+		}
+		fields := make(map[string][]byte, len(envelope.Fields))
+		defer func() {
+			for _, value := range fields {
+				clear(value)
+			}
+		}()
+		for key, value := range envelope.Fields {
+			if !validMCPToken(value) {
+				return mcpCredential{}, false, nil
+			}
+			fields[key] = []byte(value)
+		}
+		credential, err := ext.NewOpsCredential(fields)
+		if err != nil {
+			return mcpCredential{}, false, mcpFailure("mcp_vault_unreachable", "")
+		}
+		return mcpCredential{Ops: credential}, true, nil
+	default:
+		return mcpCredential{}, false, nil
+	}
 }
 
 func (a *App) useMCPCredential(ctx context.Context, member, ref, service string) (mcpCredential, error) {
@@ -434,6 +512,21 @@ func (a *App) useMCPCredential(ctx context.Context, member, ref, service string)
 	defer clear(secret)
 	if errors.Is(err, ext.ErrMCPCredentialGone) {
 		return mcpCredential{}, ext.ErrMCPCredentialGone
+	}
+	var needsYou ext.OpsNeedsYou
+	if errors.As(err, &needsYou) {
+		return mcpCredential{}, needsYou
+	}
+	if errors.Is(err, ext.ErrOpsNeedsPresence) {
+		return mcpCredential{}, mcpFailure("ops_needs_presence", "")
+	}
+	if err == nil && json.Valid(secret) {
+		if credential, ok, _ := decodeStoredMCPCredential(secret); ok && credential.Ops != nil {
+			return credential, nil
+		}
+	}
+	if use, ops := ext.OpsCredentialUseOf(ctx); ops && use.Spec.Type != "" {
+		return mcpCredential{}, mcpFailure("mcp_vault_unreachable", "")
 	}
 	if err != nil || !validMCPToken(string(secret)) {
 		return mcpCredential{}, mcpFailure("mcp_vault_unreachable", "")
@@ -497,37 +590,5 @@ func mcpClientSecretRequired(s mcpService) bool {
 }
 
 func redactCredential(v any, credential mcpCredential) any {
-	values := []string{credential.AccessToken, credential.RefreshToken}
-	slices.SortFunc(values, func(a, b string) int { return len(b) - len(a) })
-	var pairs []string
-	for _, secret := range values {
-		if secret != "" {
-			pairs = append(pairs, secret, agenttext.T(agenttext.ZH, "mcp.result.hidden", nil))
-		}
-	}
-	if len(pairs) == 0 {
-		return v
-	}
-	replacer := strings.NewReplacer(pairs...)
-	var clean func(any) any
-	clean = func(value any) any {
-		switch value := value.(type) {
-		case string:
-			return replacer.Replace(value)
-		case []any:
-			for i := range value {
-				value[i] = clean(value[i])
-			}
-			return value
-		case map[string]any:
-			out := make(map[string]any, len(value))
-			for key, item := range value {
-				out[replacer.Replace(key)] = clean(item)
-			}
-			return out
-		default:
-			return value
-		}
-	}
-	return clean(v)
+	return opsconn.Redact(v, false, credential.redactionFields()...)
 }

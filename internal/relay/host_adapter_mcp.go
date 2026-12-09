@@ -17,6 +17,10 @@ type hostMCP struct{ a *App }
 
 func (a *App) MCP() ext.MCPHost { return hostMCP{a} }
 
+func (h hostMCP) Ops() ext.OpsInternal { return opsInternalHost{h.a} }
+
+func (h hostMCP) OpsEnabled() bool { return h.a.opsEnabled() }
+
 func (h hostMCP) RevokeMemberAccess(ctx context.Context, id, member, by string) error {
 	if !h.a.mcpEnabled() {
 		return mcpFailure("mcp_feature_off", "")
@@ -57,7 +61,8 @@ func (h hostMCP) ServiceRecord(ctx context.Context, id string) (ext.MCPServiceRe
 	if err != nil {
 		return ext.MCPServiceRecord{}, false, err
 	}
-	out := ext.MCPServiceRecord{ID: s.ID, Scope: ext.MCPScopeKind(s.Scope), ScopeID: s.ScopeID, Name: s.Name, DisplayName: s.DisplayName, State: s.State}
+	out := ext.MCPServiceRecord{ID: s.ID, Scope: ext.MCPScopeKind(s.Scope), ScopeID: s.ScopeID, Name: s.Name, DisplayName: s.DisplayName, State: s.State,
+		CatalogID: s.CatalogID, ServerKey: s.Auth.ServerKey}
 	for _, t := range tools {
 		out.Tools = append(out.Tools, ext.MCPToolRecord{Name: t.Name, Access: t.Access, ReadOnly: t.ReadOnly})
 	}

@@ -51,6 +51,7 @@ type DeviceCodes interface {
 	Issue(ctx context.Context, id, owner, target, kind string) (IssuedDeviceCode, error)
 	IssueFixed(ctx context.Context, id, owner, target, kind, code string) (IssuedDeviceCode, bool, error)
 	IssueCheckinInTx(ctx context.Context, db *sql.DB, tx *sql.Tx, id, owner, target string, deadline int64) (IssuedDeviceCode, error)
+	ExtendCheckinInTx(ctx context.Context, db *sql.DB, tx *sql.Tx, owner, target string) error
 	Invalidate(ctx context.Context, owner, target, kind string) error
 	InvalidateOwnerTargets(ctx context.Context, kind, targetPrefix string, nowMS int64) error
 	PeekActive(ctx context.Context, code string) (DeviceCodeTarget, bool, error)

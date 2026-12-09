@@ -14,6 +14,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/internal/relay/opsconn"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -21,6 +23,7 @@ import (
 type mcpSessionIdentity struct {
 	member       string
 	attended, en bool
+	via          string
 }
 
 func (a *App) mcpSessionFor(ctx context.Context, origin, sessionID string) (mcpSessionIdentity, error) {
@@ -125,7 +128,7 @@ func (a *App) mcpServicesList(ctx context.Context, identity mcpSessionIdentity) 
 			return list, err
 		}
 		for _, tool := range tools {
-			if tool.Access == "blocked" || (!identity.attended && !tool.ReadOnly) {
+			if tool.Access == "blocked" || (!a.opsEnabled() && !identity.attended && !tool.ReadOnly) {
 				continue
 			}
 			mine := e.toolState(s, tool, access)
@@ -148,6 +151,7 @@ func (a *App) mcpServicesList(ctx context.Context, identity mcpSessionIdentity) 
 			list.Tools = append(list.Tools, wire.MCPServiceTool{
 				Name: tool.ExposedName, Service: s.Name, ServiceTitle: s.DisplayName, Source: s.Scope, Title: tool.Title,
 				Description: description, InputSchema: tool.InputSchema, ReadOnly: tool.ReadOnly, NeedsBinding: mine == "needs_binding",
+				Risk: tool.Risk,
 			})
 		}
 	}
@@ -164,14 +168,42 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 	ctx = context.WithValue(ctx, mcpCallBytesKey{}, &responseBytes)
 	var service mcpService
 	var tool mcpCatalogTool
+	var call opsCall
+	ops := a.opsEnabled()
+	if ops {
+		via := identity.via
+		if via == "" {
+			via = "session"
+		}
+		action := ""
+		if existing, found := a.sessions.Get(session); found {
+			action = existing.TaskID
+		}
+		call = newOpsCall(identity.member, session, action, via, args)
+	}
 	defer func() {
-		a.mcpAuditCall(identity.member, machine, session, service, tool, denied, len(args), responseBytes, time.Since(begin))
+		if ops && denied != nil && call.Status == "" {
+			a.recordDeniedOpsCall(ctx, call, denied.Code)
+		}
+		a.mcpAuditCall(identity.member, machine, session, service, tool, denied, len(args), responseBytes, time.Since(begin), call)
 	}()
 	reject := func(code string) (json.RawMessage, *wire.MCPServicesDenied) {
 		return nil, a.mcpDenial(code, service, tool, identity.en)
 	}
 	rejectRequest := func(err error) (json.RawMessage, *wire.MCPServicesDenied) {
-		d := a.mcpDenial(mcpNetworkCode(err), service, tool, identity.en)
+		code := mcpNetworkCode(err)
+		if ops {
+			code = opsFailureCode(err)
+		}
+		d := a.mcpDenial(code, service, tool, identity.en)
+		var you ext.OpsNeedsYou
+		if errors.As(err, &you) {
+			d.Reason = you.Reason
+		}
+		var upstream *opsconn.UpstreamError
+		if errors.As(err, &upstream) {
+			d.VendorCode = mcpTrimRunes(upstream.VendorCode, 64)
+		}
 		var reason mcpError
 		if errors.As(err, &reason) {
 			d.MachineState, d.Machine = reason.machineState, reason.machineName
@@ -206,13 +238,22 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 	if err != nil {
 		return reject(mcpFailureCode(err))
 	}
-	if service.State == "disabled" {
+	if ops {
+		call.setTool(service, tool, input.Arguments)
+		if service.Scope != "user" && call.Via == "session" {
+			call.Via = "team_member"
+		}
+	}
+	if service.State == "disabled" || service.CatalogID != "" && !ops {
 		return reject("mcp_service_disabled")
+	}
+	if ops && a.opsToolInternal(service, tool.Name) {
+		return reject("mcp_tool_unknown")
 	}
 	if tool.Access == "grant" && (slices.Contains(e.scope.Revoked[service.ID], tool.Name) || !slices.Contains(e.scope.Grants[service.ID], tool.Name)) {
 		return reject("mcp_tool_grant_required")
 	}
-	if !identity.attended && !tool.ReadOnly {
+	if !ops && !identity.attended && !tool.ReadOnly {
 		return reject("mcp_attended_required")
 	}
 	access, _, err := e.serviceAccess(ctx, service)
@@ -258,6 +299,52 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 			}
 			return nil, d
 		}
+	}
+	if ops {
+		normalized, err := normalizedOpsArgs(input.Arguments)
+		if err != nil {
+			return rejectRequest(err)
+		}
+		input.Arguments = normalized
+		call.setTool(service, tool, normalized)
+		confirm := opsGate(service, tool, call.Via, identity.attended)
+		if !confirm && call.Risk != "read" {
+			confirm, err = a.opsCalls().priorUnknown(ctx, call)
+			if err != nil {
+				return rejectRequest(err)
+			}
+		}
+		if confirm {
+			opened, ids, err := a.openOpsCall(ctx, call, service, tool, normalized, "", "")
+			if err != nil {
+				return rejectRequest(err)
+			}
+			call = opened
+			if opsIsTerminal(opened.Status) {
+				if len(opened.Result) != 0 {
+					return opened.Result, nil
+				}
+				return reject("ops_call_settled")
+			}
+			result, err := opsConfirmationResult(call, ids, identity.en)
+			if err != nil {
+				return rejectRequest(err)
+			}
+			return result, nil
+		}
+		call.Status = "running"
+		if err := insertOpsCall(ctx, a.opsCalls().db, call); err != nil {
+			call.Status = ""
+			return rejectRequest(err)
+		}
+		result, executionErr := a.executeOpsTool(ctx, call, service, tool, input.Arguments, identity.en)
+		if err := a.recordOpsOutcome(ctx, &call, result, executionErr, "running"); err != nil {
+			return rejectRequest(err)
+		}
+		if executionErr != nil {
+			return rejectRequest(executionErr)
+		}
+		return result, nil
 	}
 	credential, b, err := a.credentialFor(ctx, service, identity.member, 0)
 	if err != nil {
@@ -311,7 +398,7 @@ func (a *App) mcpDenial(code string, s mcpService, t mcpCatalogTool, en bool) *w
 		locale = agenttext.EN
 	}
 	switch code {
-	case "mcp_binding_required", "mcp_binding_expired":
+	case "mcp_binding_required", "mcp_binding_expired", "mcp_credential_gone":
 		d.BindURL = a.mcpBindingURL(s.ID)
 		d.Next = agenttext.T(locale, "mcp.binding.next", nil)
 	case "mcp_tool_grant_required", "mcp_access_revoked":
@@ -328,7 +415,7 @@ func (a *App) mcpAuditMutation(kind, member, target string) {
 	}
 }
 
-func (a *App) mcpAuditCall(actor, machine, session string, s mcpService, t mcpCatalogTool, denied *wire.MCPServicesDenied, argBytes, respBytes int, duration time.Duration) {
+func (a *App) mcpAuditCall(actor, machine, session string, s mcpService, t mcpCatalogTool, denied *wire.MCPServicesDenied, argBytes, respBytes int, duration time.Duration, call opsCall) {
 	if a.audit == nil {
 		return
 	}
@@ -340,6 +427,12 @@ func (a *App) mcpAuditCall(actor, machine, session string, s mcpService, t mcpCa
 		"respBytes": respBytes, "egress": s.egressAuditPoint()}
 	if endpoint, err := url.Parse(s.Endpoint); err == nil {
 		details["host"] = endpoint.Hostname()
+	}
+	if call.ID != "" {
+		details["risk"], details["callId"], details["actionId"], details["via"] = call.Risk, call.ID, call.ActionID, call.Via
+		if entry, ok := a.mcp.catalog.Find(s.CatalogID); ok && strings.HasPrefix(s.Endpoint, "builtin:") {
+			details["hosts"] = entry.Hosts
+		}
 	}
 	if denied != nil && denied.Window != "" {
 		details["window"] = denied.Window

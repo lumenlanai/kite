@@ -2,6 +2,7 @@ export const loadConfig = () => import('../api/config')
 export const loadContainers = () => import('../api/containers')
 export const loadNotifyAuthority = () => import('../api/notifyAuthority')
 export const loadWs = () => import('../api/ws')
+export const loadOps = () => import('../api/ops')
 export type * as ConfigTypes from '../api/config'
 export type * as ContainersTypes from '../api/containers'
 export type * as DecisionsTypes from '../api/decisions'
