@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/tunnel"
@@ -327,10 +329,32 @@ func TestPersonalMCPBindAndCall(t *testing.T) {
 	mcpCheck.Zero(t, victim.Load())
 
 	t.Run("directory registration and builtin calls", func(t *testing.T) {
-		const canary = "ops/fixture+secret"
+		const canary = "~~~ops/fixture+secret~~~"
+		forms := []string{canary, `~~~ops\/fixture+secret~~~`, "~~~ops%2Ffixture%2Bsecret~~~",
+			"7e7e7e6f70732f666978747572652b7365637265747e7e7e",
+			"fn5+b3BzL2ZpeHR1cmUrc2VjcmV0fn5+", "fn5-b3BzL2ZpeHR1cmUrc2VjcmV0fn5-",
+			"5+fm9wcy9maXh0dXJlK3NlY3JldH5+f", "5-fm9wcy9maXh0dXJlK3NlY3JldH5-f",
+			"+fn5vcHMvZml4dHVyZStzZWNyZXR+fn", "-fn5vcHMvZml4dHVyZStzZWNyZXR-fn",
+		}
+		payload := strings.Join(forms, " | ")
+		assertRedacted := func(value string) {
+			t.Helper()
+			for _, form := range forms {
+				mcpCheck.NotContains(t, value, form)
+			}
+		}
+		credential, err := ext.NewOpsCredential(map[string][]byte{"token": []byte(canary)})
+		mcpCheck.NoError(t, err)
+		defer credential.Close()
+		encoded, err := json.Marshal(credential)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, `"[已隐藏]"`, string(encoded))
+		mcpCheck.Equal(t, "[已隐藏]/[已隐藏]", fmt.Sprintf("%v/%+v", credential, credential))
 		app.mcp.upstream.outbound.app = app
 		githubRunners, err := os.ReadFile("testdata/ops-github-runners.json")
 		mcpCheck.NoError(t, err)
+		logCore, logEntries := observer.New(zap.DebugLevel)
+		app.log = zap.New(logCore)
 		audit := NewMemAudit(128)
 		app.audit = audit
 		doer := app.mcp.upstream.outbound.client
@@ -346,7 +370,8 @@ func TestPersonalMCPBindAndCall(t *testing.T) {
 					body = `{"success":true,"result":[{"id":"zone-fixture","name":"example.test","status":"active","account":{"id":"account-fixture","name":"Example"}}],"result_info":{"total_count":1,"total_pages":1}}`
 				default:
 					status = http.StatusForbidden
-					body = `{"success":false,"errors":[{"code":10000,"message":"ops/fixture+secret ops%2Ffixture%2Bsecret b3BzL2ZpeHR1cmUrc2VjcmV0"}]}`
+					raw, _ := json.Marshal(gin.H{"success": false, "errors": []gin.H{{"code": 10000, "message": payload}}})
+					body = string(raw)
 				}
 			case "business.aliyuncs.com":
 				if err := req.ParseForm(); err != nil || req.Method != http.MethodPost || req.URL.RawQuery != "" || req.PostForm.Get("Signature") == "" {
@@ -386,7 +411,8 @@ func TestPersonalMCPBindAndCall(t *testing.T) {
 				case "tools/list":
 					body = `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"get_me","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}}]}}`
 				case "tools/call":
-					body = `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"ops/fixture+secret ops\/fixture+secret ops%2Ffixture%2Bsecret 6f70732f666978747572652b736563726574 b3BzL2ZpeHR1cmUrc2VjcmV0"}]}}`
+					raw, _ := json.Marshal(gin.H{"jsonrpc": "2.0", "id": 1, "result": gin.H{"content": []gin.H{{"type": "text", "text": payload}}}})
+					body = string(raw)
 				}
 			default:
 				return nil, errors.New("unexpected vendor host in fixture")
@@ -412,9 +438,7 @@ func TestPersonalMCPBindAndCall(t *testing.T) {
 			called := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: item.vendor + "__" + item.tool})
 			mcpCheck.Equal(t, wire.ActionToolStatusOK, called.Status, called.Message)
 			mcpCheck.Contains(t, string(called.Data), item.want)
-			for _, form := range []string{canary, `ops\/fixture+secret`, "ops%2Ffixture%2Bsecret", "6f70732f666978747572652b736563726574", "b3BzL2ZpeHR1cmUrc2VjcmV0"} {
-				mcpCheck.NotContains(t, string(called.Data), form)
-			}
+			assertRedacted(string(called.Data))
 		}
 		for _, runnerArgs := range []string{`{}`, `{"org":"fixture"}`, `{"owner":"fixture","repo":"example"}`} {
 			called := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall,
@@ -428,13 +452,28 @@ func TestPersonalMCPBindAndCall(t *testing.T) {
 		}
 		refused := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "cloudflare__get_billing"})
 		mcpCheck.Equal(t, "ops_permission_denied", refused.ErrorCode)
-		mcpCheck.NotContains(t, string(refused.Detail), canary)
+		assertRedacted(string(refused.Detail))
 		for _, event := range audit.Query(AuditQuery{Kind: "mcp.tool.call", Limit: 128}) {
-			mcpCheck.NotContains(t, event.Detail, canary)
+			assertRedacted(event.Detail)
 		}
 		page := client.Request(http.MethodGet, "/v1/ops/calls?sessionId=s-mcp-fixture", nil)
 		mcpCheck.Equal(t, http.StatusOK, page.Code, page.Body.String())
-		mcpCheck.NotContains(t, page.Body.String(), canary)
+		assertRedacted(page.Body.String())
+		for _, entry := range logEntries.All() {
+			assertRedacted(entry.Message)
+			fields, err := json.Marshal(entry.ContextMap())
+			mcpCheck.NoError(t, err)
+			assertRedacted(string(fields))
+		}
+		rows, err := app.opsCalls().db.QueryContext(t.Context(), "SELECT result_json FROM ops_calls WHERE session_id='s-mcp-fixture' AND result_json IS NOT NULL")
+		mcpCheck.NoError(t, err)
+		defer rows.Close()
+		for rows.Next() {
+			var stored []byte
+			mcpCheck.NoError(t, rows.Scan(&stored))
+			assertRedacted(string(stored))
+		}
+		mcpCheck.NoError(t, rows.Err())
 	})
 }
 
