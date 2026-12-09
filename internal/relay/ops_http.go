@@ -267,11 +267,11 @@ func (a *App) createOpsConnection(ctx context.Context, actor string, input opsCo
 			return err
 		}
 		if scope != "user" {
-			edition := a.opsEdition()
-			if edition == nil {
+			variant := a.opsEdition()
+			if variant == nil {
 				return mcpFailure("mcp_scope_forbidden", "")
 			}
-			return edition.PutSharedCredentialTx(ctx, tx, id, actor, fields, nil)
+			return variant.PutSharedCredentialTx(ctx, tx, id, actor, fields, nil)
 		}
 		return a.mcp.store.insertBinding(ctx, tx, binding)
 	})

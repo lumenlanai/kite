@@ -48,7 +48,7 @@ const ready = computed(() => {
   if (!e) return false
   return useVault.value ? !!bindingId.value && (!e.cloudServers || !!serverKey.value) : e.fields.every((f) => !!fields.value[f.key]?.trim())
 })
-// 凭据类型：单个令牌是 api_token，访问密钥对（两个字段）是 access_key（守狸的嵌入页按它出表单）。
+// 凭据类型：单个令牌是 api_token，访问密钥对（两个字段）是 access_key（密钥保管应用的嵌入页按它出表单）。
 const credentialType = computed(() => ((entry.value?.fields.length ?? 0) > 1 ? 'access_key' : 'api_token'))
 const embedPath = computed(() => {
   const b = begun.value

@@ -197,8 +197,8 @@ func (e *mcpEffective) serviceAccess(ctx context.Context, s mcpService) (string,
 		return "", b, err
 	}
 	if s.CatalogID != "" && s.Scope != "user" && b.State != "revoked" {
-		if edition := e.app.opsEdition(); edition != nil {
-			shared, err := edition.HasSharedCredential(ctx, s.ID)
+		if variant := e.app.opsEdition(); variant != nil {
+			shared, err := variant.HasSharedCredential(ctx, s.ID)
 			if err != nil {
 				return "", b, err
 			}

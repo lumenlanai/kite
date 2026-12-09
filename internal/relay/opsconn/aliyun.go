@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -373,9 +375,9 @@ func (a aliyun) quote(ctx context.Context, cred *OpsCredential, in cloudArgs, st
 	price := quote.PriceInfo.Price
 	unit, estimate := moneyMinor(price.TradePrice, 1, price.Currency), moneyMinor(price.TradePrice, 730, price.Currency)
 	if start {
-		return cloudPreview("启动服务器", "Start server", in, unit, nil, estimate, in.InstanceID, in.InstanceType, price.TradePrice, price.Currency)
+		return cloudPreview(agenttext.T(agenttext.ZH, "ops.preview.start_server", nil), agenttext.T(agenttext.EN, "ops.preview.start_server", nil), in, unit, nil, estimate, in.InstanceID, in.InstanceType, price.TradePrice, price.Currency)
 	}
-	return cloudPreview("创建服务器", "Create server", in, unit, nil, estimate, in.InstanceType, in.Region, in.Image, in.DiskGiB,
+	return cloudPreview(agenttext.T(agenttext.ZH, "ops.preview.create_server", nil), agenttext.T(agenttext.EN, "ops.preview.create_server", nil), in, unit, nil, estimate, in.InstanceType, in.Region, in.Image, in.DiskGiB,
 		in.BandwidthMbps, price.TradePrice, price.Currency)
 }
 
@@ -472,7 +474,7 @@ func (a aliyun) releasePreview(ctx context.Context, cred *OpsCredential, in clou
 	if err != nil {
 		return nil, err
 	}
-	view := cloudQuote{OpsPreview: wire.OpsPreview{Summary: wire.LocalText{ZH: "释放服务器", EN: "Release server"}, Lines: []wire.LocalText{}}}
+	view := cloudQuote{OpsPreview: wire.OpsPreview{Summary: wire.LocalText{ZH: agenttext.T(agenttext.ZH, "ops.preview.release_server", nil), EN: agenttext.T(agenttext.EN, "ops.preview.release_server", nil)}, Lines: []wire.LocalText{}}}
 	view.Deletes = append(view.Deletes, wire.OpsPreviewItem{Kind: "server", Name: instance.InstanceName})
 	deletes := []string{instance.InstanceID}
 	var billed, free []string

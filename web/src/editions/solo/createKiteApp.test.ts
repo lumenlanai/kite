@@ -32,7 +32,7 @@ it('个人版：核心页面加一张设备页与初始化页，登录页是自�
   // 自带的管理员登录：初始化页公开、不带控制台外壳；登录页换成个人版那一页，演示时也不带外壳。
   const login = router.getRoutes().find((r) => r.name === 'login')
   expect([router.resolve('/setup').name, router.resolve('/setup').meta, login?.components?.default === soloPlugin.routeComponents?.login, login?.meta.gate]).toEqual(['solo-setup', { gate: true, public: true }, true, true])
-  expect(names.filter(Boolean).sort()).toEqual(['actions', 'agent-access', 'agent-auth', 'audit', 'authz', 'callback', 'debug', 'debug-unavailable', 'devices', 'home', 'invite', 'knowledge', 'login', 'machine-files', 'mcp-oauth-callback', 'solo-setup', 'trust'])
+  expect(names.filter(Boolean).sort()).toEqual(['actions', 'agent-access', 'agent-auth', 'audit', 'authz', 'callback', 'debug', 'debug-unavailable', 'devices', 'home', 'invite', 'knowledge', 'login', 'machine-files', 'mcp-oauth-callback', 'ops', 'solo-setup', 'trust'])
 
   expect([SURFACE.platformAnnouncements, SURFACE.notifyAuthority, SURFACE.notifyCategory, SURFACE.agentAccessEco].map(surfaceVisible)).toEqual([false, false, false, false])
   expect(visibleTabs()).toEqual(['session', 'system', 'share', 'security'])

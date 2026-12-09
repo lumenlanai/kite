@@ -114,6 +114,11 @@ var ErrOpsNeedsPresence = errors.New("ops_needs_presence")
 
 // OpsCredential owns the decoded fields for one upstream invocation.
 type OpsCredential struct {
+	opsSecrets
+}
+
+// opsSecrets keeps the locked-memory holders out of the exported surface.
+type opsSecrets struct {
 	pool   *secretmem.Pool
 	fields map[string]*secretmem.Buf
 }
@@ -123,7 +128,7 @@ func NewOpsCredential(fields map[string][]byte) (*OpsCredential, error) {
 	for _, value := range fields {
 		size += secretmem.RoundUp(len(value))
 	}
-	credential := &OpsCredential{fields: make(map[string]*secretmem.Buf, len(fields))}
+	credential := &OpsCredential{opsSecrets{fields: make(map[string]*secretmem.Buf, len(fields))}}
 	if size == 0 {
 		return credential, nil
 	}

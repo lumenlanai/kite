@@ -63,11 +63,11 @@ func (entry Entry) AllowsHost(host string) bool {
 	return false
 }
 
-func (catalog Catalog) Overlay(edition ext.OpsEdition) (Catalog, error) {
-	if edition == nil {
+func (catalog Catalog) Overlay(variant ext.OpsEdition) (Catalog, error) {
+	if variant == nil {
 		return catalog, nil
 	}
-	// Use a fresh base for the edition so changes can be checked against the original.
+	// Use a fresh base for the variant so changes can be checked against the original.
 	base, err := Load()
 	if err != nil {
 		return nil, err
@@ -76,7 +76,7 @@ func (catalog Catalog) Overlay(edition ext.OpsEdition) (Catalog, error) {
 	for i, entry := range base {
 		entries[i] = ext.OpsCatalogEntry(entry)
 	}
-	adjusted := edition.CatalogOverlay(entries)
+	adjusted := variant.CatalogOverlay(entries)
 	result := make(Catalog, 0, len(adjusted))
 	for _, entry := range adjusted {
 		if original, found := catalog.Find(entry.ID); found {

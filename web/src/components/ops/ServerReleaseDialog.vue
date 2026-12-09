@@ -2,7 +2,7 @@
 // 释放云服务器前的清单：先列「会一起删掉 / 会留下并继续计费 / 会留下不计费」，再确认。
 // 清单来自云厂商的只读接口；确认时带上这份清单的哈希，清单在你看过之后变了就让你重新看，不会按没看过的清单执行。
 // 被拒（包年包月、删除保护等）的说明占页脚那一行原位，弹框尺寸不变。
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { t } from '../../i18n'
 import { toast } from '../../composables/useToast'
 import { newKey } from '../../util/idempotencyKey'
@@ -16,23 +16,45 @@ const emit = defineEmits<{ close: []; released: [] }>()
 
 const preview = ref<OpsReleasePreview | null>(null)
 const failed = ref(false)
+const loading = ref(false)
 const alsoDisk = ref(false)
 const busy = ref(false)
 const note = ref('')
+// 能不能选系统盘去留：第一份清单里有留下计费的磁盘才出开关；云厂商不接受这项选择（系统盘一定随删）时收起，不再出。
+const diskChoice = ref(false)
+let choiceRefused = false
+let seq = 0
 
+// 清单与预览哈希都由服务端按「系统盘是否同删」算：勾选变了就重新取一份，确认时带的是这一份的哈希。
 async function load() {
+  const mine = ++seq
+  const choice = diskChoice.value ? alsoDisk.value : undefined
   failed.value = false
+  loading.value = true
   try {
-    preview.value = await opsApi.releasePreview(props.serverId)
-  } catch {
+    const next = await opsApi.releasePreview(props.serverId, choice)
+    if (mine !== seq) return
+    preview.value = next
+    if (choice === undefined && !choiceRefused) diskChoice.value = (next.keepsBilled ?? []).some(isDisk)
+  } catch (e) {
+    if (mine !== seq) return
+    if (choice !== undefined && e instanceof OpsApiError && e.code === 'invalid_arguments') {
+      choiceRefused = true
+      diskChoice.value = false
+      alsoDisk.value = false
+      return load()
+    }
     failed.value = true
+  } finally {
+    if (mine === seq) loading.value = false
   }
 }
 const isDisk = (i: OpsPreviewItem) => i.kind === 'disk'
-// 勾上「系统盘也一起删掉」：不随服务器删除的系统盘从「留下」挪到「删掉」。随服务器一定删除的系统盘清单里本来就在「删掉」，不出这个开关、也不带 deleteDisks。
-const deletes = computed(() => [...(preview.value?.deletes ?? []), ...(alsoDisk.value ? (preview.value?.keepsBilled ?? []).filter(isDisk) : [])])
-const keepsBilled = computed(() => (preview.value?.keepsBilled ?? []).filter((i) => !(alsoDisk.value && isDisk(i))))
-const hasDisk = computed(() => (preview.value?.keepsBilled ?? []).some(isDisk))
+const deletes = computed(() => preview.value?.deletes ?? [])
+const keepsBilled = computed(() => preview.value?.keepsBilled ?? [])
+watch(alsoDisk, () => {
+  if (diskChoice.value) void load()
+})
 const keepsFree = computed(() => preview.value?.keepsFree ?? [])
 const costText = (i: OpsPreviewItem) => (i.cost ? opsMoney(i.cost, i.costPer) : '')
 
@@ -42,7 +64,7 @@ async function confirm() {
   busy.value = true
   note.value = ''
   try {
-    await opsApi.release(props.serverId, { previewHash: p.previewHash, ...(hasDisk.value ? { deleteDisks: alsoDisk.value } : {}), idempotencyKey: newKey() })
+    await opsApi.release(props.serverId, { previewHash: p.previewHash, ...(diskChoice.value ? { deleteDisks: alsoDisk.value } : {}), idempotencyKey: newKey() })
     toast(t('srv.release.toast', { name: props.name }))
     emit('released')
     emit('close')
@@ -81,7 +103,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
               <h3 class="keep">{{ t('srv.release.keepsBilled') }}</h3>
               <ul v-if="keepsBilled.length"><li v-for="i in keepsBilled" :key="`${i.kind}-${i.name}`"><b>{{ i.name }}</b> {{ lt(i.detail) }} {{ costText(i) }}<span v-if="lt(i.note)">{{ lt(i.note) }}</span></li></ul>
               <p v-else class="srd-none">{{ t('srv.release.none') }}</p>
-              <label v-if="hasDisk" class="srd-opt"><input v-model="alsoDisk" type="checkbox" data-testid="srv-release-disk"> {{ t('srv.release.alsoDisk') }}</label>
+              <label v-if="diskChoice" class="srd-opt"><input v-model="alsoDisk" type="checkbox" :disabled="busy" data-testid="srv-release-disk"> {{ t('srv.release.alsoDisk') }}</label>
             </section>
             <section v-if="keepsFree.length">
               <h3>{{ t('srv.release.keepsFree') }}</h3>
@@ -96,7 +118,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         <footer class="srd-f">
           <span class="srd-fn" :class="{ bad: !!note }" role="status">{{ note || t('srv.release.recorded') }}</span>
           <button type="button" class="srd-btn" :disabled="busy" @click="emit('close')">{{ t('common.cancel') }}</button>
-          <button type="button" class="srd-btn danger" :disabled="busy || !preview" data-testid="srv-release-confirm" @click="confirm">{{ busy ? t('srv.release.busy') : t('srv.release.go') }}</button>
+          <button type="button" class="srd-btn danger" :disabled="busy || loading || !preview" data-testid="srv-release-confirm" @click="confirm">{{ busy ? t('srv.release.busy') : t('srv.release.go') }}</button>
         </footer>
       </div>
     </div>

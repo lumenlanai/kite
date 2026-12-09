@@ -18,8 +18,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/relay/opsconn"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -164,11 +166,11 @@ func (a *App) opsApprovers(ctx context.Context, svc mcpService, member string) (
 	if svc.Scope == "user" || svc.Scope == "" {
 		return []string{member}, nil
 	}
-	edition := a.opsEdition()
-	if edition == nil {
+	variant := a.opsEdition()
+	if variant == nil {
 		return nil, mcpFailure("ops_not_approver", "")
 	}
-	approvers, err := edition.Approvers(ctx, svc.ID, member)
+	approvers, err := variant.Approvers(ctx, svc.ID, member)
 	if err != nil {
 		return nil, err
 	}
@@ -280,8 +282,7 @@ func (a *App) openOpsCall(ctx context.Context, call opsCall, svc mcpService, too
 	err = a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
 		var id string
 		if call.SessionID != "" {
-			err := tx.QueryRowContext(ctx, "SELECT id FROM sessions WHERE id=? FOR UPDATE", call.SessionID).Scan(&id)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			if err := lockOpsSessionTx(ctx, tx, call.SessionID); err != nil {
 				return err
 			}
 		}
@@ -347,15 +348,10 @@ func (a *App) openOpsCall(ctx context.Context, call opsCall, svc mcpService, too
 }
 
 func insertOpsDecision(ctx context.Context, tx *sql.Tx, d AgentDecision, callID string) error {
-	options, _ := json.Marshal(d.Options)
-	_, err := tx.ExecContext(ctx, `INSERT INTO agent_decisions
-		(id,owner,machine_id,session_id,asker_credential,asker_name,question,context_text,options_json,persistent,status,created_at,expires_at,task_id,intake_id)
-		VALUES (?,?,'',?,'','',?,?,?,?,?,?,?,?, '')`,
-		d.ID, d.Owner, d.SessionID, d.Question, d.Context, options, d.Persistent, d.Status, d.CreatedAt, d.ExpiresAt, d.TaskID)
-	if err != nil {
+	if err := insertOpsDecisionCardTx(ctx, tx, d); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO ops_call_decisions (call_id,decision_id,approver) VALUES (?,?,?)", callID, d.ID, d.Owner)
+	_, err := tx.ExecContext(ctx, "INSERT INTO ops_call_decisions (call_id,decision_id,approver) VALUES (?,?,?)", callID, d.ID, d.Owner)
 	return err
 }
 
@@ -393,18 +389,15 @@ func (a *App) opsCallView(call opsCall, svc mcpService) wire.OpsCallView {
 }
 
 func opsConfirmationResult(call opsCall, decisions []string, en bool) (json.RawMessage, error) {
-	message := "已发到「等你决定」"
+	locale := agenttext.ZH
 	if en {
-		message = "Sent for your decision"
+		locale = agenttext.EN
 	}
 	var preview opsStoredPreview
 	_ = json.Unmarshal(call.Preview, &preview)
+	message := agenttext.T(locale, "ops.confirm.sent", nil)
 	if preview.PriorUnknown {
-		if en {
-			message += ". Check the provider for the previous operation's outcome."
-		} else {
-			message += "。上一笔结局未知，请先到对方页面核对。"
-		}
+		message = agenttext.T(locale, "ops.confirm.sent_prior_unknown", nil)
 	}
 	return json.Marshal(map[string]any{
 		"content":           []map[string]string{{"type": "text", "text": message + " (callId=" + call.ID + ")"}},
@@ -662,11 +655,11 @@ func (a *App) answerOpsCall(ctx context.Context, callID, actor, previewHash stri
 		if err != nil || !claimed {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE agent_decisions SET status='answered', answer=IF(owner=?,?,'settled'),
-			resolved_by='user', resolved_via='web', resolved_at=?
-			WHERE status='pending' AND id IN (SELECT decision_id FROM ops_call_decisions WHERE call_id=?)`,
-			actor, answer, time.UnixMilli(now).UTC(), call.ID)
-		return err
+		ids, err := opsDecisionIDs(ctx, tx, call.ID)
+		if err != nil {
+			return err
+		}
+		return answerOpsDecisionCardsTx(ctx, tx, ids, actor, answer, time.UnixMilli(now).UTC())
 	})
 	if err != nil {
 		return call, err
@@ -863,8 +856,9 @@ func (a *App) sweepOpsCalls(ctx context.Context, startup time.Time) {
 			if err := store.receipt(ctx, call, previous); err == nil {
 				a.logOpsCallToAction(ctx, call)
 				if call.Status == "expired" {
-					_, _ = store.db.ExecContext(ctx, `UPDATE agent_decisions SET status='expired', resolved_at=?
-						WHERE status='pending' AND id IN (SELECT decision_id FROM ops_call_decisions WHERE call_id=?)`, now, call.ID)
+					if ids, err := opsDecisionIDs(ctx, store.db, call.ID); err == nil {
+						expireOpsDecisionCards(ctx, store.db, ids, now)
+					}
 					a.emitOpsSettlement(ctx, call.ID)
 				}
 			}
@@ -897,21 +891,20 @@ func opsSweeperExpiry(now time.Time, enabled bool) int64 {
 	return now.UnixMilli()
 }
 
+// opsSweepJob expires unanswered cards, moves silent calls to unknown and
+// reconciles them every minute; runOpsSweeper does the startup pass first.
+const opsSweepJob = "ops.calls.sweep"
+
+func (a *App) opsSweepReady(context.Context) (bool, error) {
+	return a.mcp != nil && a.mcp.store.db != nil, nil
+}
+
 func (a *App) runOpsSweeper(ctx context.Context) {
 	if a.mcp == nil || a.mcp.store.db == nil {
 		return
 	}
 	a.sweepOpsCalls(ctx, time.Now().UTC())
-	ticker := time.NewTicker(time.Minute)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			a.sweepOpsCalls(ctx, time.Time{})
-		}
-	}
+	a.startSAJobs(ctx, opsSweepJob)
 }
 
 func (a *App) reconcileOpsCalls(ctx context.Context, now time.Time) {

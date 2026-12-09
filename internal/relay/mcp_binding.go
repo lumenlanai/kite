@@ -374,13 +374,13 @@ func (a *App) credentialFor(ctx context.Context, s mcpService, member string, re
 		return mcpCredential{}, b, err
 	}
 	if a.opsEnabled() && s.CatalogID != "" && s.Scope != "user" && b.State != "revoked" {
-		if edition := a.opsEdition(); edition != nil {
-			shared, err := edition.HasSharedCredential(ctx, s.ID)
+		if variant := a.opsEdition(); variant != nil {
+			shared, err := variant.HasSharedCredential(ctx, s.ID)
 			if err != nil {
 				return mcpCredential{}, b, err
 			}
 			if shared {
-				credential, err := edition.SharedCredential(ctx, s.ID)
+				credential, err := variant.SharedCredential(ctx, s.ID)
 				return mcpCredential{Ops: credential}, mcpBinding{}, err
 			}
 		}

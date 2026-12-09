@@ -7,10 +7,11 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/secretguard"
 )
 
-const hidden = "[已隐藏]"
+var hidden = agenttext.T(agenttext.ZH, "mcp.result.hidden", nil)
 
 func credentialForms(values [][]byte) []string {
 	seen := make(map[string]struct{})

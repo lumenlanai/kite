@@ -371,6 +371,7 @@ const title = computed(() => t(OPS_NAV_KEY))
               <div class="ops-kv"><span>{{ t('ops.bill.forecast') }}</span><b class="dim">—</b></div>
               <div class="ops-kv"><span>{{ t('ops.bill.last') }}</span><b class="dim">—</b></div>
               <p class="ops-bill-items ops-bill-miss" data-testid="ops-billing-unavailable">{{ t(billingCode(cur.billing)) }}</p>
+              <span class="ops-fresh">{{ cur.billing?.status === 'unreachable' && cur.billing.fetchedAt ? updated(cur.billing.fetchedAt) : '' }}</span>
             </template>
           </div>
 

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -59,7 +60,7 @@ func (v volcengine) Call(ctx context.Context, cred *OpsCredential, tool string, 
 		input.InstanceType, input.Image, input.Name = instance.InstanceTypeId, instance.ImageId, instance.InstanceName
 		config := strings.Trim(input.Name+" · "+input.InstanceType+" · "+input.Region, " ·")
 		return json.Marshal(wire.OpsPreview{
-			Summary: wire.LocalText{ZH: "以火山引擎页面为准", EN: "Check the price in Volcano Engine"},
+			Summary: wire.LocalText{ZH: agenttext.T(agenttext.ZH, "ops.preview.price_on_volcengine", nil), EN: agenttext.T(agenttext.EN, "ops.preview.price_on_volcengine", nil)},
 			Lines:   []wire.LocalText{{ZH: config, EN: config}},
 		})
 	case "ensure_network":
@@ -371,8 +372,8 @@ func (v volcengine) releasePreview(ctx context.Context, cred *OpsCredential, in 
 	if err := v.rpc(ctx, cred, "ebs", in.Region, "DescribeVolumes", url.Values{"InstanceId": {in.InstanceID}, "PageSize": {"100"}}, &response); err != nil {
 		return nil, err
 	}
-	view := cloudQuote{OpsPreview: wire.OpsPreview{Summary: wire.LocalText{ZH: "释放服务器", EN: "Release server"},
-		Lines:   []wire.LocalText{{ZH: "系统盘会随服务器一起删除", EN: "The system volume will be deleted with the server."}},
+	view := cloudQuote{OpsPreview: wire.OpsPreview{Summary: wire.LocalText{ZH: agenttext.T(agenttext.ZH, "ops.preview.release_server", nil), EN: agenttext.T(agenttext.EN, "ops.preview.release_server", nil)},
+		Lines:   []wire.LocalText{{ZH: agenttext.T(agenttext.ZH, "ops.preview.system_disk_with_server", nil), EN: agenttext.T(agenttext.EN, "ops.preview.system_disk_with_server", nil)}},
 		Deletes: []wire.OpsPreviewItem{{Kind: "server", Name: instance.InstanceName}}}}
 	deletes := []string{instance.InstanceId}
 	var billed, free []string

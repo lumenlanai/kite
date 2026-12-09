@@ -141,8 +141,10 @@ export const opsApi = {
   reject(callId: string): Promise<OpsCallView> {
     return call('POST', `/ops/calls/${enc(callId)}/reject`, {})
   },
-  releasePreview(serverId: string): Promise<OpsReleasePreview> {
-    return call('GET', `/servers/${enc(serverId)}/release-preview`)
+  // deleteDisks 只在可以选择系统盘去留时带（阿里云）；清单与预览哈希按这个选择算。
+  releasePreview(serverId: string, deleteDisks?: boolean): Promise<OpsReleasePreview> {
+    const q = deleteDisks === undefined ? '' : `?deleteDisks=${deleteDisks}`
+    return call('GET', `/servers/${enc(serverId)}/release-preview${q}`)
   },
   release(serverId: string, input: { previewHash: string; deleteDisks?: boolean; idempotencyKey: string }): Promise<void> {
     return call('POST', `/servers/${enc(serverId)}/release`, input)

@@ -1,6 +1,8 @@
 package relay
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -11,12 +13,33 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/wire"
 )
 
+// opsTestApprovers stands in for the team edition: every team or org service
+// is approved by the two administrators.
+type opsTestApprovers struct {
+	*mcpTestPolicy
+	approvers []string
+}
+
+func (opsTestApprovers) CatalogOverlay(base []ext.OpsCatalogEntry) []ext.OpsCatalogEntry { return base }
+func (opsTestApprovers) HasSharedCredential(context.Context, string) (bool, error)       { return false, nil }
+func (opsTestApprovers) SharedCredential(context.Context, string) (*ext.OpsCredential, error) {
+	return nil, ext.ErrMCPCredentialGone
+}
+func (p opsTestApprovers) Approvers(context.Context, string, string) ([]string, error) {
+	return p.approvers, nil
+}
+func (opsTestApprovers) PutSharedCredentialTx(context.Context, *sql.Tx, string, string, map[string][]byte, *int64) error {
+	return nil
+}
+
 func TestOpsCallConfirmRunsOnce(t *testing.T) {
-	app, router, daemon := setupMCP(t)
+	policy := &mcpTestPolicy{RelayPlugin: frameTestPlugin{name: "ops-approvers"}, scopes: map[string]ext.MCPScope{"user-alice": {Active: true, TeamID: "A"}}}
+	app, router, daemon := setupMCP(t, opsTestApprovers{mcpTestPolicy: policy, approvers: []string{"user-admin", "user-bob"}})
 	upstream := &mcpTestCatalog{publicCatalog: true}
 	server := httptest.NewServer(http.HandlerFunc(upstream.serve))
 	t.Cleanup(server.Close)
@@ -85,6 +108,74 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	mcpCheck.NoError(t, err)
 	mcpCheck.True(t, found)
 	mcpCheck.True(t, app.decisionViewOf(card).OpsCall.PriorUnknown)
+
+	// C3：团队服务由两名管理员审批，各自一张卡；两人各从网页与卡两个入口同轮确认，上游恰好执行一次，两张卡都结清。
+	teamUpstream := &mcpTestCatalog{}
+	teamServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		teamUpstream.mu.Lock()
+		defer teamUpstream.mu.Unlock()
+		teamUpstream.rpc(w, r, "")
+	}))
+	t.Cleanup(teamServer.Close)
+	org := mcpTestService(t, router, "admin", MCPServiceInput{Scope: "org", Name: "opsteam", DisplayName: "Team records", Endpoint: teamServer.URL, Auth: MCPAuthInput{Kind: "none"}})
+	policy.scopes["user-alice"] = ext.MCPScope{Active: true, TeamID: "A", Services: []string{org.ID}, Grants: map[string][]string{org.ID: {"report.write"}}}
+	reply := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "opsteam__report_write", Arguments: json.RawMessage(`{"ref":"team"}`)})
+	mcpCheck.Equal(t, wire.ActionToolStatusOK, reply.Status, reply.Message)
+	var team struct {
+		Structured wire.OpsNeedsConfirmation `json:"structuredContent"`
+	}
+	mcpCheck.NoError(t, json.Unmarshal(reply.Data, &team))
+	mcpCheck.Len(t, team.Structured.DecisionIDs, 2)
+	cards := map[string]string{}
+	for _, id := range team.Structured.DecisionIDs {
+		for _, owner := range []string{"user-admin", "user-bob"} {
+			if _, found, err := app.decisions.GetDecision(t.Context(), owner, id); err == nil && found {
+				cards[owner] = id
+			}
+		}
+	}
+	mcpCheck.Len(t, cards, 2)
+	mcpCheck.Equal(t, "ops_not_approver", mcpFailureCode(func() error {
+		_, err := app.answerOpsCall(t.Context(), team.Structured.CallID, "user-alice", team.Structured.Preview.PreviewHash, false)
+		return err
+	}()))
+	teamUpstream.mu.Lock()
+	teamBefore := teamUpstream.callAttempts
+	teamUpstream.mu.Unlock()
+	var race sync.WaitGroup
+	var teamCodes [4]int
+	for i := range teamCodes {
+		race.Go(func() {
+			admin := relaytestHTTP(router, []string{"admin", "bob"}[i/2])
+			if i%2 == 0 {
+				teamCodes[i] = admin.Request(http.MethodPost, "/v1/ops/calls/"+team.Structured.CallID+"/confirm", gin.H{"previewHash": team.Structured.Preview.PreviewHash}).Code
+			} else {
+				teamCodes[i] = admin.Request(http.MethodPost, "/v1/decisions/"+cards["user-"+[]string{"admin", "bob"}[i/2]]+"/answer", gin.H{"answer": "confirm"}).Code
+			}
+		})
+	}
+	race.Wait()
+	won := 0
+	for _, code := range teamCodes {
+		if code == http.StatusOK {
+			won++
+			continue
+		}
+		mcpCheck.Equal(t, http.StatusConflict, code)
+	}
+	mcpCheck.Equal(t, 1, won)
+	teamUpstream.mu.Lock()
+	mcpCheck.Equal(t, teamBefore+1, teamUpstream.callAttempts)
+	teamUpstream.mu.Unlock()
+	settled, err := app.opsCalls().get(t.Context(), team.Structured.CallID)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "succeeded", settled.Status)
+	for owner, id := range cards {
+		card, found, err := app.decisions.GetDecision(t.Context(), owner, id)
+		mcpCheck.NoError(t, err)
+		mcpCheck.True(t, found)
+		mcpCheck.Equal(t, decisionAnswered, card.Status)
+	}
 }
 
 func TestOpsCallsRecordEveryOutcome(t *testing.T) {
@@ -96,6 +187,11 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 	svc := mcpTestService(t, router, "alice", MCPServiceInput{Scope: "user", Name: "opslog", DisplayName: "Reports", Endpoint: server.URL,
 		Auth: MCPAuthInput{Kind: "token", TokenHeader: "X-Fixture-Token"}})
 	web := relaytestHTTP(router, "alice")
+	// 对话挂在一场行动下：调用记录带 actionId，非只读的另写进行动运行记录。
+	action, err := app.createActionDraft(t.Context(), "user-alice", userActor, createDraftInput{Codename: "运维记录", Brief: "运维调用记录", Goal: "# 目标\n记录每次运维调用"})
+	mcpCheck.NoError(t, err)
+	_, err = app.sessions.SetTask("s-mcp-fixture", action.ID, taskRoleMain)
+	mcpCheck.NoError(t, err)
 	call := func(name, arg string) wire.ActionToolResponse {
 		t.Helper()
 		return mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall,
@@ -142,6 +238,28 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 	mcpCheck.NotContains(t, response.Body.String(), "ops-record-fixture")
 	other := web.Request(http.MethodGet, "/v1/ops/calls?serviceId="+svc.ID+"&sessionId=other-session", nil)
 	mcpCheck.Contains(t, other.Body.String(), `"calls":[]`)
+	// C4：按行动筛得到同样六条；别的行动一条没有。
+	byAction := web.Request(http.MethodGet, "/v1/ops/calls?serviceId="+svc.ID+"&actionId="+action.ID, nil)
+	mcpCheck.Equal(t, http.StatusOK, byAction.Code, byAction.Body.String())
+	var actionPage wire.OpsCallsPage
+	mcpCheck.NoError(t, json.Unmarshal(byAction.Body.Bytes(), &actionPage))
+	mcpCheck.Len(t, actionPage.Calls, 6)
+	mcpCheck.Contains(t, web.Request(http.MethodGet, "/v1/ops/calls?serviceId="+svc.ID+"&actionId=tk_other", nil).Body.String(), `"calls":[]`)
+	// 行动运行记录只记非只读的三次（拒绝、过期、完成）；记录里没有凭据。
+	logs, err := app.dossier.ListLogTail(t.Context(), "user-alice", action.ID, 50)
+	mcpCheck.NoError(t, err)
+	var logged []string
+	for _, entry := range logs {
+		if entry.Kind != "ops_call" {
+			continue
+		}
+		var body struct{ Risk, Status string }
+		mcpCheck.NoError(t, json.Unmarshal([]byte(entry.Body), &body))
+		mcpCheck.NotEqual(t, "read", body.Risk)
+		mcpCheck.NotContains(t, entry.Body, "ops-record-fixture")
+		logged = append(logged, body.Status)
+	}
+	mcpCheck.ElementsMatch(t, []string{"rejected", "expired", "succeeded"}, logged)
 
 	doer := app.mcp.upstream.outbound.client
 	transport := doer.Transport
@@ -174,7 +292,7 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 	}
 	checkHealth("partial", "ops_permission_denied")
 	vault.err = ext.OpsNeedsYou{Reason: "escrow"}
-	_, err := app.opsCalls().db.ExecContext(t.Context(), "UPDATE mcp_bindings SET credential_ref='fixture-ref' WHERE service_id=? AND member='user-alice'", service.ServiceID)
+	_, err = app.opsCalls().db.ExecContext(t.Context(), "UPDATE mcp_bindings SET credential_ref='fixture-ref' WHERE service_id=? AND member='user-alice'", service.ServiceID)
 	mcpCheck.NoError(t, err)
 	checkHealth("needs_you", "ops_needs_you")
 	var probes int

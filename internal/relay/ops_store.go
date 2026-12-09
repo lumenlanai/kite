@@ -112,7 +112,13 @@ func (s opsCallStore) receipt(ctx context.Context, call opsCall, from string) er
 }
 
 func (s opsCallStore) listDecisions(ctx context.Context, id string) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT decision_id FROM ops_call_decisions WHERE call_id=? ORDER BY decision_id`, id)
+	return opsDecisionIDs(ctx, s.db, id)
+}
+
+func opsDecisionIDs(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, id string) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT decision_id FROM ops_call_decisions WHERE call_id=? ORDER BY decision_id`, id)
 	return mcpRows(rows, err, func(row interface{ Scan(...any) error }) (string, error) {
 		var id string
 		err := row.Scan(&id)

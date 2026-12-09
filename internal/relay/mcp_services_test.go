@@ -47,6 +47,7 @@ type mcpTestCatalog struct {
 	callAttempts   int
 	nextCallStatus int
 	interruptCall  func()
+	rawReply       func(token string) string
 }
 
 type opsTestTransport func(*http.Request) (*http.Response, error)
@@ -187,6 +188,12 @@ func (fixture *mcpTestCatalog) rpc(w http.ResponseWriter, r *http.Request, heade
 			interrupt()
 			return
 		}
+		if reply := fixture.rawReply; reply != nil {
+			fixture.rawReply = nil
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, reply(token))
+			return
+		}
 		fixture.headers = append(fixture.headers, token)
 		fixture.sessions = append(fixture.sessions, r.Header.Get("Mcp-Session-Id"))
 		mcpTestJSON(w, gin.H{"jsonrpc": "2.0", "id": 1, "result": gin.H{"content": []gin.H{{"type": "text", "text": "report " + token}}}})
@@ -256,6 +263,13 @@ func mcpTestService(t *testing.T, r *gin.Engine, user string, in MCPServiceInput
 	check := client.Request("POST", "/v1/mcp/services", in)
 	mcpCheck.Equal(t, 200, check.Code, check.Body.String())
 	mcpCheck.Contains(t, check.Body.String(), `"check"`)
+	if in.Tools == nil && in.Scope == "user" {
+		// Like the registration dialog: the registerer confirms the read-only
+		// hints the inspection showed, so read tools run without a card.
+		var inspected MCPServiceCheckResponse
+		mcpCheck.NoError(t, json.Unmarshal(check.Body.Bytes(), &inspected))
+		in.Tools = inspected.Check.Tools
+	}
 	in.Confirm = true
 	created := client.Request("POST", "/v1/mcp/services", in)
 	mcpCheck.Equal(t, 200, created.Code, created.Body.String())
@@ -293,7 +307,17 @@ func TestPersonalMCPBindAndCall(t *testing.T) {
 	mcpCheck.NotContains(t, string(call.Data), "fixture-token")
 	fixture.mu.Lock()
 	mcpCheck.Equal(t, []string{"fixture-token"}, fixture.headers)
+	// C2：回包超过 1 MiB 上限被截断，切口正好落在令牌中间；留下的半截也不能出现在结果里。
+	fixture.rawReply = func(token string) string {
+		head := `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"`
+		return head + strings.Repeat(".", 1<<20-len(head)-len("fixtu")) + token + `"}]}}`
+	}
 	fixture.mu.Unlock()
+	long := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, args)
+	mcpCheck.Equal(t, wire.ActionToolStatusOK, long.Status, string(long.Detail))
+	mcpCheck.Contains(t, string(long.Data), `"kite/truncated":true`)
+	mcpCheck.Contains(t, string(long.Data), "以下内容来自第三方服务")
+	mcpCheck.NotContains(t, string(long.Data), "fixtu")
 	skill := client.Request("POST", "/v1/skills", SkillInput{Scope: "user", Name: "use-reports", Title: "Reports", Body: "Read reports."})
 	mcpCheck.Equal(t, 200, skill.Code, skill.Body.String())
 	var detail SkillDetail
@@ -716,6 +740,8 @@ func TestMCPBindingStates(t *testing.T) {
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, "authorized", first.State)
 	checkAccess(view.ID, "authorized", "unbound")
+	marked := client.Request("PATCH", "/v1/mcp/services/"+view.ID, MCPServicePatch{Tools: []MCPToolInput{{Name: "report.read", Access: "open", ReadOnly: true}}})
+	mcpCheck.Equal(t, 200, marked.Code, marked.Body.String())
 	_, ok, _ := app.openMCP(first.SecretCT, bindingMCPAAD(view.ID, "user-bob"))
 	mcpCheck.False(t, ok)
 	call := func() wire.ActionToolResponse {
