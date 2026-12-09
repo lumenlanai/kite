@@ -4205,6 +4205,8 @@ export interface ServerState {
   passwordLoginDisabled: boolean
   machineId?: string
   purpose?: string
+  /** 云鸢一键创建的（云厂商那边有对应实例）：卡片上可以「释放…」。 */
+  kiteManaged?: boolean
   updatedAt: number
 }
 

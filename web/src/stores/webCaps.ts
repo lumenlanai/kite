@@ -93,6 +93,7 @@ export const useWebCapsStore = defineStore('webCaps', () => {
       const off = new URLSearchParams(location.search).get('mcpCaps') === 'off'
       mcpMachineEgress.value = !off
       mcpCredentialVault.value = !off
+      ops.value = true // 开发示例环境里运维页与入口一直开着（接口由视觉门脚本拦截供数）
       if (settled) return
       const { mockContainerFeatureScenarios } = await import('../api/containersMock')
       const name = new URLSearchParams(location.search).get('containerScenario') ?? 'default'
