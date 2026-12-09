@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -29,7 +30,7 @@ func TestKiteSkillHasNoNewRetiredTerms(t *testing.T) {
 	walk = func(path string, v any) {
 		switch v := v.(type) {
 		case string:
-			if hits := scanner.PublicSkillHits(v); len(hits) > 0 {
+			if hits := publicSkillHits(scanner, v); len(hits) > 0 {
 				got[path] = hits
 			}
 		case []any:
@@ -101,6 +102,15 @@ func excerpt(skill map[string]any, path string) string {
 	return text
 }
 
+// 「领队预算」句只豁免限定词（如 Lead），句中本身是弃用词的「领队」照拦——与云版门一致。
+func TestPublicSkillHitsLeadBudgetExemptsOnlyScopedTerms(t *testing.T) {
+	scanner := namingtest.New(t, "..")
+	hits := publicSkillHits(scanner, "领队预算里 Lead 负责收口。")
+	if slices.Contains(hits, `\bLead\b`) || !slices.Contains(hits, "领队") {
+		t.Fatalf("领队预算句的命中应只有「领队」，实际 %v", hits)
+	}
+}
+
 // 同一条规则的边界：网址、工具名、桥接句、受控工作流 / 领队预算句里的限定词不算；正文里的弃用词照拦。
 func TestPublicSkillHitsMatchesTheCloudRule(t *testing.T) {
 	scanner := namingtest.New(t, "..")
@@ -115,8 +125,61 @@ func TestPublicSkillHitsMatchesTheCloudRule(t *testing.T) {
 		"领队预算里 Lead 负责收口。":              false,
 		"受控工作流里 Lead 负责收口。":             false,
 	} {
-		if got := len(scanner.PublicSkillHits(text)) > 0; got != want {
-			t.Errorf("PublicSkillHits(%q) 命中=%v，期望 %v：%v", text, got, want, scanner.PublicSkillHits(text))
+		if got := len(publicSkillHits(scanner, text)) > 0; got != want {
+			t.Errorf("PublicSkillHits(%q) 命中=%v，期望 %v：%v", text, got, want, publicSkillHits(scanner, text))
 		}
 	}
+}
+
+var publicToolIdentifier = regexp.MustCompile(`\b(?:lumenlan\.kite\.|kite_|mcp__kite__)[a-zA-Z0-9_]+\b`)
+var publicSentences = regexp.MustCompile(`[。！？\n]|[.!?]\s`)
+var publicLink = regexp.MustCompile("(?:https?://|kite-action://)[^\\s`）]*")
+
+// publicBridges are the explicit "在工具里叫…" bridges that may quote an internal word.
+var publicBridges = []string{"工具里叫 action", "工具里叫 session", "工具里叫 lane", "工具里的 action", "工具里的 session", "先按 action 找", "才按 session 找", "host / `lane`", "host / lane", "`conversation.live.actions`"}
+
+// publicSkillHits is the same rule the cloud edition applies to its rendered public
+// Skill (kitecloud scripts/naming/check-public-skill.mjs, retiredPublicTerms), so a
+// retired word in mcptools/kite_skill.json fails here instead of after the next pin.
+// Unlike Hits it strips URLs, keeps backticked words (the public Skill has no schema
+// to tell identifiers apart), and also exempts sentences about the lead budget.
+func publicSkillHits(s *namingtest.Scanner, content string) []string {
+	text := publicToolIdentifier.ReplaceAllString(content, "")
+	text = publicLink.ReplaceAllString(text, "")
+	for _, bridge := range publicBridges {
+		text = strings.ReplaceAll(text, bridge, "")
+	}
+	for _, pattern := range s.Terms.Technical {
+		text = regexp.MustCompile(pattern).ReplaceAllString(text, "")
+	}
+	var hits []string
+	for _, word := range s.Terms.Retired.ZH {
+		if strings.Contains(text, word) {
+			hits = append(hits, word)
+		}
+	}
+	for _, pattern := range append(append([]string{}, s.Terms.Retired.Patterns...), s.Terms.Retired.EN...) {
+		// Go regexp has no lookahead: "X(?![abc])" is matched as X and then the next rune is checked.
+		base, suffix, _ := strings.Cut(pattern, "(?![")
+		excluded := strings.TrimSuffix(suffix, "])")
+		for _, loc := range regexp.MustCompile("(?i)"+base).FindAllStringIndex(text, -1) {
+			if excluded != "" && loc[1] < len(text) && strings.ContainsRune(excluded, []rune(text[loc[1]:])[0]) {
+				continue
+			}
+			hits = append(hits, pattern)
+			break
+		}
+	}
+	for _, sentence := range publicSentences.Split(text, -1) {
+		if strings.Contains(sentence, "受控工作流") || strings.Contains(sentence, "direct/route") || strings.Contains(sentence, "领队预算") {
+			continue
+		}
+		for pattern := range s.Terms.Scoped {
+			if regexp.MustCompile(pattern).MatchString(sentence) {
+				hits = append(hits, pattern)
+			}
+		}
+	}
+	slices.Sort(hits)
+	return slices.Compact(hits)
 }
