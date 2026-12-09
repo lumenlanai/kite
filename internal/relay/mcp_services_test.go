@@ -793,6 +793,7 @@ func TestSkillToolRefsFollowPermissions(t *testing.T) {
 		"user-alice": {Active: true, TeamID: "A"},
 	}}
 	app, r, daemon := setupMCP(t, p)
+	app.cfg.opsOff = true
 	fixture := &mcpTestCatalog{}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fixture.mu.Lock()

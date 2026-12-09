@@ -367,6 +367,13 @@ func (a *App) activateOpsConnection(c *gin.Context) {
 	}
 	ref := "keytail:" + input.KeytailBindingID
 	err = a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
+		var lockedID string
+		if err := tx.QueryRowContext(ctx, "SELECT id FROM mcp_services WHERE id=? FOR UPDATE", id).Scan(&lockedID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return mcpFailure("mcp_service_not_found", "")
+			}
+			return err
+		}
 		binding, err := a.mcp.store.bindingForUpdate(ctx, tx, id, actor)
 		if err != nil {
 			return err
@@ -397,17 +404,37 @@ func (a *App) activateOpsConnection(c *gin.Context) {
 }
 
 func (a *App) dropPendingOps(ctx context.Context, svc mcpService) error {
-	result, err := a.mcp.store.db.ExecContext(ctx, `DELETE FROM mcp_services WHERE id=? AND scope='user' AND scope_id=?
-		AND EXISTS (SELECT 1 FROM mcp_bindings WHERE service_id=? AND member=? AND state='pending')`,
-		svc.ID, svc.ScopeID, svc.ID, svc.ScopeID)
-	if err != nil {
+	var removed bool
+	err := a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
+		var lockedID string
+		err := tx.QueryRowContext(ctx, "SELECT id FROM mcp_services WHERE id=? AND scope='user' AND scope_id=? FOR UPDATE",
+			svc.ID, svc.ScopeID).Scan(&lockedID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		binding, err := a.mcp.store.bindingForUpdate(ctx, tx, svc.ID, svc.ScopeID)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && binding.State != "pending" {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if vault, ok := a.mcpCredentialVault().(ext.OpsVaultBinding); ok {
+			unbindCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			if err := vault.UnbindOps(unbindCtx, svc.ScopeID, svc.ID, svc.Auth.ServerKey); err != nil {
+				return err
+			}
+		}
+		_, err = tx.ExecContext(ctx, "DELETE FROM mcp_services WHERE id=?", svc.ID)
+		removed = err == nil
 		return err
-	}
-	if count, err := result.RowsAffected(); err != nil || count == 0 {
+	})
+	if err != nil || !removed {
 		return err
-	}
-	if vault, ok := a.mcpCredentialVault().(ext.OpsVaultBinding); ok {
-		_ = vault.UnbindOps(ctx, svc.ScopeID, svc.ID, svc.Auth.ServerKey)
 	}
 	a.mcp.upstream.dropService(svc.ID)
 	a.notifyMCPChanged(ctx, []string{svc.ScopeID})

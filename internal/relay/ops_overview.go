@@ -31,11 +31,6 @@ type opsCachedConnection struct {
 	connection wire.OpsConnection
 }
 
-type opsProbeResult struct {
-	err error
-	old wire.OpsConnection
-}
-
 func (a *App) opsOverview(ctx context.Context, member, scope string, refresh bool) (wire.OpsOverview, error) {
 	view := wire.OpsOverview{Connections: make([]wire.OpsConnection, 0)}
 	if scope != "" && scope != "user" && scope != "team" && scope != "org" {
