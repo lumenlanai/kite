@@ -155,10 +155,10 @@ func TestSessionQuotaSources(t *testing.T) {
 			}
 			response := wire.AgentQuotaResponse{
 				ReqID: req.ReqID, SessionID: req.SessionID, MachineID: machine, Agent: req.Agent, Vendor: req.Vendor,
-				Status: wire.AgentQuotaStatusUnavailable, ErrorCode: "refresh_on_request",
+				Status: wire.AgentQuotaStatusUnavailable, ErrorCode: "refresh_on_request", Message: "Refresh quota on request",
 			}
 			if refresh {
-				response.Status, response.ErrorCode, response.FetchedAtMs = wire.AgentQuotaStatusOK, "", time.Now().UnixMilli()
+				response.Status, response.ErrorCode, response.Message, response.FetchedAtMs = wire.AgentQuotaStatusOK, "", "", time.Now().UnixMilli()
 				response.Buckets = []wire.AgentQuotaBucket{{ID: "gemini", Name: "Gemini Models", Windows: []wire.AgentQuotaWindow{{UsedPercent: 9, WindowDurationMins: 300}}}}
 			}
 			app.handleAgentQuotaResponse(machine, mustFrame(t, wire.TypeAgentQuotaResponse, response))
