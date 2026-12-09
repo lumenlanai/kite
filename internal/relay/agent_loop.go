@@ -384,11 +384,7 @@ func (a *App) finishDecision(ctx context.Context, owner, id, status, answer, by,
 	// 发问的会话自己撤下的不提醒、也不唤醒 wait_events：事件这里不记，送达由各入口按已落库的
 	// resolved_by 抑制（deliverDecisionToAsker / deliverDecisionDirect / forwardDecisionToMain / 补送清扫）。
 	if !d.selfWithdrawn() {
-		kind := map[string]string{
-			decisionAnswered: sessiontools.EventDecisionAnswered, decisionExpired: sessiontools.EventDecisionExpired,
-			decisionWithdrawn: sessiontools.EventDecisionWithdrawn,
-		}[status]
-		a.emitDecisionEvent(owner, d, kind)
+		a.emitDecisionEvent(owner, d, decisionEventKind(status))
 		a.deliverDecisionToAsker(d)
 	}
 	a.audit.Log(AuditEntry{
@@ -398,11 +394,24 @@ func (a *App) finishDecision(ctx context.Context, owner, id, status, answer, by,
 	return d, true, nil
 }
 
+func decisionEventKind(status string) string {
+	switch status {
+	case decisionAnswered:
+		return sessiontools.EventDecisionAnswered
+	case decisionExpired:
+		return sessiontools.EventDecisionExpired
+	case decisionWithdrawn:
+		return sessiontools.EventDecisionWithdrawn
+	default:
+		return ""
+	}
+}
+
 // deliverDecisionToAsker 把结束的待决项送回发问的会话：
 //   - 远程凭据发问：没有会话可送，对方凭 get_decision / wait_events 取；
 //   - 老 daemon（非持久）只在答复时回帧——它不认 expired / withdrawn，也一直在自己的等待窗里；
-//   - 持久待决项：发问那次调用还在等就交给它；不在等了，除非有 wait_events 正等着它，
-//     否则作为一条带来源标注的输入送进会话（daemon 送完回 review.delivered）。
+//   - 持久待决项：匹配的 wait_events 交出事件时记为已送达。没有匹配的等待者时，
+//     答复作为一条带来源标注的输入送进会话（daemon 送完回 review.delivered）。
 func (a *App) deliverDecisionToAsker(d AgentDecision) {
 	if d.selfWithdrawn() {
 		return
@@ -428,14 +437,21 @@ func (a *App) deliverDecisionDirect(d AgentDecision) {
 	out := wire.ReviewAnswer{ReqID: d.ID, SessionID: d.SessionID, Answer: d.Answer}
 	if d.Persistent {
 		out.Status = d.Status
-		if !a.agentEventWaiters.watching(d.Owner, d.SessionID, d.ID) {
+		if !a.agentEventWaiters.watching(d.Owner, d.SessionID, d.ID, decisionEventKind(d.Status)) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			loc := a.agentLocaleOf(d.SessionID)
-			text := decisionInjectText(loc, d, a.decisionFamilies...).join(a.approvalNote(loc, d))
-			// 用户本人的答复当场写进终端、交给它自己排队，不等发问的这一轮结束（用户 2026-11-06）。
-			if _, err := a.queueNoticeDelivery(ctx, d.Owner, d.SessionID, "decision:"+d.ID, text, "decision", noticeSourceDecision, deliveryOpts{WhenBusy: "interject"}); err != nil {
-				a.log.Warn("decision delivery rejected", zap.String("decision", d.ID), zap.Error(err))
-				a.noteDecisionDeliveryAttempt(d, d.MachineID, err)
+			// 事件唤醒后，等待者可能已经记账并离开；补送清扫也可能拿的是记账前的快照。
+			current, found, err := a.decisions.GetDecision(ctx, d.Owner, d.ID)
+			if err != nil {
+				a.log.Warn("decision delivery status unavailable", zap.String("decision", d.ID), zap.Error(err))
+			}
+			if !found || current.DeliveredVia != wire.ReviewDeliveredWaiter {
+				loc := a.agentLocaleOf(d.SessionID)
+				text := decisionInjectText(loc, d, a.decisionFamilies...).join(a.approvalNote(loc, d))
+				// 用户本人的答复当场写进终端、交给它自己排队，不等发问的这一轮结束（用户 2026-11-06）。
+				if _, err := a.queueNoticeDelivery(ctx, d.Owner, d.SessionID, "decision:"+d.ID, text, "decision", noticeSourceDecision, deliveryOpts{WhenBusy: "interject"}); err != nil {
+					a.log.Warn("decision delivery rejected", zap.String("decision", d.ID), zap.Error(err))
+					a.noteDecisionDeliveryAttempt(d, d.MachineID, err)
+				}
 			}
 			cancel()
 		}
@@ -667,14 +683,15 @@ func (h *agentEventHub) notify(owner string) {
 
 // watching 回答「发问的那个会话此刻是否正有一次 wait_events 在等这条待决项」——在等就由它接走答复，
 // 不再往会话里送一条输入（免得同一个答复说两遍）。
-func (h *agentEventHub) watching(owner, sessionID, decisionID string) bool {
+func (h *agentEventHub) watching(owner, sessionID, decisionID, kind string) bool {
 	if h == nil || sessionID == "" {
 		return false
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for w := range h.waiters {
-		if w.owner == owner && w.session == sessionID && (w.byDefault || w.decisions[decisionID]) {
+		if w.owner == owner && w.session == sessionID &&
+			(w.byDefault || w.decisions[decisionID]) && w.filter.Match(kind, nil) {
 			return true
 		}
 	}
@@ -1723,6 +1740,40 @@ func (a *App) agentWaitEvents(ctx context.Context, c agentCredential, raw json.R
 	}
 }
 
+func (a *App) claimWaiterDecisions(c agentCredential, callerSession string, events []AgentEvent) {
+	if callerSession == "" || len(events) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	for _, ev := range events {
+		if ev.DecisionID == "" || ev.SessionID != callerSession || ev.AskerCredential != "" {
+			continue
+		}
+		switch ev.Kind {
+		case sessiontools.EventDecisionAnswered, sessiontools.EventDecisionExpired, sessiontools.EventDecisionWithdrawn:
+		default:
+			continue
+		}
+		d, found, err := a.decisions.GetDecision(ctx, c.Owner, ev.DecisionID)
+		if err != nil {
+			a.log.Warn("读取等待者接走的答复失败", zap.String("decision", ev.DecisionID), zap.Error(err))
+			continue
+		}
+		if !found || !d.Persistent || d.SessionID != callerSession || d.AskerCredential != "" || d.DeliveredVia != "" {
+			continue
+		}
+		if err := a.decisions.MarkDecisionDelivered(ctx, c.Owner, d.ID, wire.ReviewDeliveredWaiter, time.Now()); err != nil {
+			a.log.Warn("记录等待者接走的答复失败", zap.String("decision", d.ID), zap.Error(err))
+			continue
+		}
+		a.audit.Log(AuditEntry{
+			Kind: AuditReviewResolve, Actor: c.Owner, MachineID: d.MachineID, SessionID: d.SessionID, Target: d.ID,
+			Result: "delivered", Detail: "via=" + wire.ReviewDeliveredWaiter,
+		})
+	}
+}
+
 func (a *App) waitEventsResult(c agentCredential, events []AgentEvent, cursor uint64, timedOut, cursorReset bool,
 	sessions, decisions map[string]bool, byDefault bool, callerSession string, continuation ...bool) (map[string]any, error) {
 	// Only wait_events passes this option; member-event readers retain their contract.
@@ -1733,6 +1784,7 @@ func (a *App) waitEventsResult(c agentCredential, events []AgentEvent, cursor ui
 		changedDecisions[ev.DecisionID] = true
 	}
 	a.claimReadMemberNotices(c, events)
+	a.claimWaiterDecisions(c, callerSession, events)
 	a.advanceNoticeCursorForCaller(callerSession, cursor)
 	evs := make([]map[string]any, 0, len(events))
 	for _, ev := range events {

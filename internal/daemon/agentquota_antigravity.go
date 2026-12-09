@@ -56,14 +56,15 @@ func parseAntigravityUsage(output string) []wire.AgentQuotaBucket {
 	for _, line := range strings.Split(strings.TrimRight(output, "\r\n"), "\n") {
 		columns := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
 		if len(columns) != 4 {
-			return nil
+			skipped = true
+			continue
 		}
 		number, percent := strings.CutSuffix(columns[2], "%")
 		remaining, err := strconv.Atoi(number)
-		reset, timeErr := time.Parse(time.RFC3339, columns[3])
 		if !percent || err != nil || remaining < 0 || remaining > 100 ||
-			strings.ContainsAny(number, "+-") || timeErr != nil {
-			return nil
+			strings.ContainsAny(number, "+-") {
+			skipped = true
+			continue
 		}
 		window := wire.AgentQuotaWindow{UsedPercent: float64(100 - remaining)}
 		switch columns[1] {
@@ -75,8 +76,15 @@ func parseAntigravityUsage(output string) []wire.AgentQuotaBucket {
 			skipped = true
 			continue
 		}
-		if remaining < 100 {
-			window.ResetsAt = reset.Unix()
+		if columns[3] != "" {
+			reset, err := time.Parse(time.RFC3339, columns[3])
+			if err != nil {
+				skipped = true
+				continue
+			}
+			if remaining < 100 {
+				window.ResetsAt = reset.Unix()
+			}
 		}
 		name := safeQuotaLabel(columns[0])
 		if name == "" || redact.HasSecret([]byte(columns[0])) || len(runtimeSafeCatalogValues(columns[:1])) == 0 {
@@ -96,7 +104,7 @@ func parseAntigravityUsage(output string) []wire.AgentQuotaBucket {
 		buckets[i].Windows = append(buckets[i].Windows, window)
 	}
 	if skipped {
-		zap.L().Debug("Antigravity usage included an unknown window")
+		zap.L().Debug("Antigravity usage included unrecognized rows")
 	}
 	return buckets
 }

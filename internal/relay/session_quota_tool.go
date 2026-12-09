@@ -61,7 +61,7 @@ type sessionQuotaBalance struct {
 	Exhausted bool   `json:"exhausted"`
 }
 
-func (a *App) sessionToolQuota(ctx context.Context, owner string, s Session) sessionQuotaView {
+func (a *App) sessionToolQuota(ctx context.Context, owner string, s Session, refresh bool) sessionQuotaView {
 	out := sessionQuotaView{
 		Scope:     "machine_agent_login",
 		MachineID: s.MachineID,
@@ -101,14 +101,14 @@ func (a *App) sessionToolQuota(ctx context.Context, owner string, s Session) ses
 		}
 		var response wire.AgentQuotaResponse
 		if isDSHVendor(vendor) {
-			response = a.deepSeekQuota(ctx, owner, s.MachineID, false)
+			response = a.deepSeekQuota(ctx, owner, s.MachineID, refresh)
 			currentOwner, owned, err := lookupMachineOwner(a.authn, s.MachineID)
 			if err != nil || !owned || currentOwner != owner {
 				out.Status, out.Reason = ActionQuotaUnavailable, "not_machine_owner"
 				return out
 			}
 		} else {
-			response = a.querySessionAgentQuota(ctx, owner, s, target)
+			response = a.querySessionAgentQuota(ctx, owner, s, target, refresh)
 		}
 		staleAfter := sessionQuotaStaleAfter
 		if !isDSHVendor(vendor) {
@@ -116,7 +116,12 @@ func (a *App) sessionToolQuota(ctx context.Context, owner string, s Session) ses
 		}
 		return sessionQuotaViewFromResponse(out, response, staleAfter)
 	}
-	target = a.queryActionQuotaWithRefresh(ctx, owner, s.ID, target, sessionQuotaStaleAfter, sessionQuotaRefreshAfter)
+	refreshAfter := sessionQuotaRefreshAfter
+	if refresh {
+		// Bypass the relay cache even when the daemon timestamp is ahead of this clock.
+		refreshAfter = -actionQuotaMaxFutureSkew - time.Nanosecond
+	}
+	target = a.queryActionQuotaWithRefresh(ctx, owner, s.ID, target, sessionQuotaStaleAfter, refreshAfter)
 	out.Status = target.QuotaStatus
 	switch {
 	case !target.Online:

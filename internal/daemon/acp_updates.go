@@ -766,6 +766,31 @@ func (s *acpSession) handleRequest(ctx context.Context, req acp.Request) (any, *
 		s.mu.Unlock()
 		return nil, &acp.Error{Code: -32600, Message: "duplicate permission request"}
 	}
+	if agentID != "" && s.profile.ownMCPCall != nil && !s.permissionUnapplied &&
+		s.profile.permissions[s.identity.PermissionMode].reach >= permissionGuarded {
+		server, tool, ok := s.profile.ownMCPCall(p.ToolCall.RawInput)
+		kiteServer := ok && server == mcpServerName && slices.ContainsFunc(s.mcpDeclared, func(declared wire.SessionMCPListingServer) bool {
+			return declared.Name == server && declared.Source == "kite"
+		})
+		if option := chooseACPOption(p.Options, wire.DecisionAllowOnce); kiteServer && option != "" {
+			if s.waitTaken(reqID) {
+				s.mu.Unlock()
+				return nil, &acp.Error{Code: -32600, Message: "duplicate permission request"}
+			}
+			s.noteWaitDone(reqID)
+			classKey := "mcp:" + server + "/" + tool
+			s.rec.add(s.clock.Now(), "permission_auto", map[string]any{
+				"waitId": reqID, "action": toolKind, "title": truncateACPRunes(command, 256),
+				"decision": wire.DecisionAllowOnce, "classKey": classKey,
+			})
+			s.mu.Unlock()
+			s.outFrame(wire.TypePermissionAuto, wire.PermissionAuto{
+				ReqID: reqID, SessionID: s.id, Vendor: s.vendor, Action: toolKind, Command: command,
+				Decision: wire.DecisionAllowOnce, ClassKey: classKey,
+			})
+			return selectOption(option), nil
+		}
+	}
 	if s.identity.PermissionMode == "fullAccess" || class != "" && s.permissionClasses[class] {
 		option := chooseACPOption(p.Options, wire.DecisionAllowOnce)
 		if option == "" {

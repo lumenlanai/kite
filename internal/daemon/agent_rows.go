@@ -17,6 +17,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -350,6 +351,16 @@ var agentRows = map[string]agentRow{
 		argv: []string{"acp"}, minVersion: "1.5.16", resume: acpResumeSession | acpLoadSession,
 		keyEnv:  "GEMINI_API_KEY",
 		factory: []wire.PermissionMode{"auto", "bypassPermissions"},
+		ownMCPCall: func(raw json.RawMessage) (server, tool string, ok bool) {
+			var call struct {
+				ServerName string
+				ToolName   string
+			}
+			if json.Unmarshal(raw, &call) != nil || !validACPToken(call.ToolName, 128) {
+				return "", "", false
+			}
+			return call.ServerName, call.ToolName, true
+		},
 		permissions: map[wire.PermissionMode]acpPermissionForm{
 			wire.PermissionModeAttended: {setMode: "default"},
 			"accept-edits":              {setMode: "accept-edits", reach: permissionEdits},

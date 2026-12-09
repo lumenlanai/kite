@@ -118,4 +118,30 @@ func TestAntigravityQuotaFromUsage(t *testing.T) {
 		t.Fatalf("manual expired read = %+v", expired)
 	}
 	calls(4)
+
+	// C5-a: agy 1.5.27 omits the reset timestamp for a full window.
+	current, err := os.ReadFile("testdata/agy_usage/1.5.27.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, remaining, _ := strings.Cut(string(current), "\n")
+	for _, input := range []struct {
+		name, output  string
+		geminiWindows int
+	}{
+		{"1.5.27", string(current), 2},
+		{"malformed row", "bad row\n" + remaining, 1},
+	} {
+		t.Run(input.name, func(t *testing.T) {
+			if err := os.WriteFile(fixture, []byte(input.output), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got := probeAntigravityAgentQuota(t.Context(), AgentSpec{Bin: launcher}, nil)
+			if got.status != wire.AgentQuotaStatusOK || len(got.buckets) != 2 ||
+				len(got.buckets[0].Windows) != input.geminiWindows || len(got.buckets[1].Windows) != 2 ||
+				got.buckets[1].Windows[1].ResetsAt != 0 {
+				t.Fatalf("unexpected 1.5.27 reading: %+v", got)
+			}
+		})
+	}
 }

@@ -74,10 +74,27 @@ func TestACPModelsProbeReadsEffortsAndPermissions(t *testing.T) {
 			}
 		})
 	}
-	info := wire.AgentInfo{Name: vendor, Vendor: vendor}
-	projectAgentCaps(vendor, &info)
+	// C1: ProbeAgents projects capabilities with the registered agent name.
+	index := slices.IndexFunc(wire.SupportedVendors, func(spec wire.VendorSpec) bool { return spec.Vendor == vendor })
+	if index < 0 {
+		t.Fatal("Antigravity is missing from the agent registry")
+	}
+	info := wire.AgentInfo{Name: wire.SupportedVendors[index].Name, Vendor: vendor}
+	projectAgentCaps(info.Name, &info)
 	if info.Caps == nil || !info.Caps.PerModelEfforts {
 		t.Fatal("ACP agent does not advertise per-model effort")
+	}
+	for _, spec := range wire.SupportedVendors {
+		if spec.Name == spec.Vendor || agentRows[spec.Vendor].acp == nil {
+			continue
+		}
+		byName := wire.AgentInfo{Name: spec.Name, Vendor: spec.Vendor}
+		byVendor := byName
+		projectAgentCaps(spec.Name, &byName)
+		projectAgentCaps(spec.Vendor, &byVendor)
+		if byName.Caps == nil || byVendor.Caps == nil || byName.Caps.PerModelEfforts != byVendor.Caps.PerModelEfforts {
+			t.Errorf("%s and %s disagree about per-model effort", spec.Name, spec.Vendor)
+		}
 	}
 	if runtime.GOOS != "linux" {
 		return

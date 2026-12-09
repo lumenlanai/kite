@@ -1,0 +1,103 @@
+{
+ "source": "agy 1.5.27 ACP, session/set_mode auto, Kite-shaped lumenlan stdio MCP",
+ "requests": [
+  {
+   "sessionId": "6c0885d3-6e17-4cc2-8dba-d7a1e35627e3",
+   "toolCall": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "call_10677114085072766658",
+    "name": "call_mcp_tool",
+    "args": {
+     "Arguments": {
+      "product": "beemail"
+     },
+     "ServerName": "lumenlan",
+     "ToolName": "load_tools"
+    },
+    "status": "pending",
+    "kind": "execute",
+    "title": "MCP Tool load_tools",
+    "rawInput": {
+     "Arguments": {
+      "product": "beemail"
+     },
+     "ServerName": "lumenlan",
+     "ToolName": "load_tools"
+    }
+   },
+   "options": [
+    {
+     "optionId": "allow",
+     "name": "Allow",
+     "kind": "allow_once"
+    },
+    {
+     "optionId": "deny",
+     "name": "Deny",
+     "kind": "reject_once"
+    }
+   ],
+   "_meta": {
+    "antigravity": {
+     "autoReview": {
+      "decision": "escalated",
+      "mode": "auto",
+      "trigger": {
+       "type": "default_fallback"
+      }
+     }
+    }
+   }
+  },
+  {
+   "sessionId": "6c0885d3-6e17-4cc2-8dba-d7a1e35627e3",
+   "toolCall": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "call_7102020273150622191",
+    "name": "call_mcp_tool",
+    "args": {
+     "Arguments": {
+      "arguments": {},
+      "name": "beemail_list_mailboxes"
+     },
+     "ServerName": "lumenlan",
+     "ToolName": "call_tool"
+    },
+    "status": "pending",
+    "kind": "execute",
+    "title": "MCP Tool call_tool",
+    "rawInput": {
+     "Arguments": {
+      "arguments": {},
+      "name": "beemail_list_mailboxes"
+     },
+     "ServerName": "lumenlan",
+     "ToolName": "call_tool"
+    }
+   },
+   "options": [
+    {
+     "optionId": "allow",
+     "name": "Allow",
+     "kind": "allow_once"
+    },
+    {
+     "optionId": "deny",
+     "name": "Deny",
+     "kind": "reject_once"
+    }
+   ],
+   "_meta": {
+    "antigravity": {
+     "autoReview": {
+      "decision": "escalated",
+      "mode": "auto",
+      "trigger": {
+       "type": "default_fallback"
+      }
+     }
+    }
+   }
+  }
+ ]
+}

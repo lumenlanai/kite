@@ -2,7 +2,9 @@ package relay
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -504,6 +506,67 @@ func TestDecisionAnswerWhileTurnRunningWritesIntoCurrentTurn(t *testing.T) {
 	app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: "s-host", DeliveryID: daemonDeliveryID(d), Outcome: wire.DeliverReady})
 	if frames := termDelivers(dc); len(frames) != 1 || frames[0].Generation != gen {
 		t.Fatalf("答复必须带当前一轮的代际当场写下去，got %+v", frames)
+	}
+}
+
+func TestDecisionAnswerTakenByWaitEventsIsNotSentAgain(t *testing.T) {
+	// C3: a matching wait consumes the answer; an unrelated wait can't block it.
+	for _, filter := range []string{`{}`, `{"kinds":["session.idle"]}`} {
+		t.Run(filter, func(t *testing.T) {
+			const owner, sid, id = "alice", "s-host", "dec-waiter"
+			app := newTestApp()
+			runningTurn(t, app, sid, "claude-code")
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			now := time.Now()
+			task := AgentTask{ID: "tk_waiter", Owner: owner, MainSessionID: sid, Codename: "waiter", State: actionStateActive, CreatedAt: now, UpdatedAt: now}
+			if err := app.tasks.CreateTask(ctx, task); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := app.sessions.SetTask(sid, task.ID, taskRoleMain); !ok || err != nil {
+				t.Fatalf("bind host: %v, %v", ok, err)
+			}
+			decision := AgentDecision{ID: id, Owner: owner, MachineID: "M1", SessionID: sid, TaskID: task.ID, Question: "先做哪个？", Options: []string{"甲", "乙"}, Persistent: true, CreatedAt: now}
+			if _, _, err := app.decisions.CreateDecision(ctx, decision); err != nil {
+				t.Fatal(err)
+			}
+			reading := make(chan struct{}, 1)
+			app.agentEvents = waitEventsObservedLog{AgentEventLog: app.agentEvents, reading: reading}
+			done := make(chan []map[string]any, 1)
+			caller := agentCredential{Owner: owner, ID: "session:" + sid, Source: "session", Scopes: agentScopes}
+			go func() {
+				out, _ := app.agentToolCall(ctx, caller, sessiontools.WaitEvents, json.RawMessage(filter))
+				page, _ := out.(map[string]any)
+				events, _ := page["events"].([]map[string]any)
+				done <- events
+			}()
+			select {
+			case <-reading:
+			case <-ctx.Done():
+				t.Fatal("wait_events did not subscribe")
+			}
+			if _, changed, err := app.finishDecision(ctx, owner, id, decisionAnswered, "甲", owner, "web"); !changed || err != nil {
+				t.Fatalf("finish decision: %v, %v", changed, err)
+			}
+			if filter != `{}` {
+				if delivery, err := app.deliveries.lookup(ctx, owner, sid, "decision:"+id); err != nil || delivery.WhenBusy != "interject" {
+					t.Fatalf("filtered wait blocked direct delivery: %+v, %v", delivery, err)
+				}
+				cancel()
+				<-done
+				return
+			}
+			if events := <-done; len(events) != 1 || events[0]["kind"] != sessiontools.EventDecisionAnswered || events[0]["decisionId"] != id {
+				t.Fatalf("wait_events = %+v", events)
+			}
+			if got, found, err := app.decisions.GetDecision(ctx, owner, id); err != nil || !found || got.DeliveredVia != wire.ReviewDeliveredWaiter {
+				t.Fatalf("waiter delivery was not recorded: %+v, %v", got, err)
+			}
+			app.redeliverTaskDecisions(ctx, task)
+			if delivery, err := app.deliveries.lookup(ctx, owner, sid, "decision:"+id); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("waiter answer was injected: %+v, %v", delivery, err)
+			}
+		})
 	}
 }
 

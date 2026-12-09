@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 
 	"github.com/lumenlanai/kite/wire"
@@ -28,6 +29,7 @@ type acpProfile struct {
 	resume             acpResumeMode
 	recordsDir         string
 	startManaged       func(context.Context, context.Context, AgentSpec) (*managedCmd, error)
+	ownMCPCall         func(raw json.RawMessage) (server, tool string, ok bool)
 	// Dispatch still requires the session process to connect its tool bridge.
 	reportChannelVerified bool
 }

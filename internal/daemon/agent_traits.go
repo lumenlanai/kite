@@ -46,7 +46,7 @@ func autoReadsModels(vendor string) bool {
 }
 
 func acpModelsHandshake(vendor string) bool {
-	row := agentRows[vendor]
+	row, _ := rowFor(vendor)
 	return row.models.acpHandshake && row.acp != nil && row.acp.startManaged == nil
 }
 
