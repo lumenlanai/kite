@@ -78,10 +78,14 @@ it('状态来回切换时，芯片所在行的节点数与邻居内容不变，�
   const sides = () => ['left', 'right'].map((k) => wrapper!.get(`[data-testid="${k}"]`).element.outerHTML)
   await reply({ buckets: [{ windows: [{ source: 'weekly', windowDurationMins: 10080, usedPercent: 2 }] }] })
   const before = sides(); const kids = row.children.length
-  for (const body of [{ balances: [{ currency: 'CNY', amount: '12.34' }] }, { balances: [{ currency: 'CNY', amount: '0', exhausted: true }] }, { status: 'unsupported' as const }, { status: 'unavailable' as const, errorCode: 'refresh_on_request' }] as Partial<AgentQuotaResponse>[]) {
+  for (const body of [{ balances: [{ currency: 'CNY', amount: '12.34' }] }, { balances: [{ currency: 'CNY', amount: '0', exhausted: true }] }, { status: 'unsupported' as const }, { status: 'unavailable' as const, errorCode: 'refresh_on_request' }, { status: 'unavailable' as const, errorCode: 'usage_parse_failed' }] as Partial<AgentQuotaResponse>[]) {
     await reply(body)
     await wrapper!.get('[data-testid="companion-quota-toggle"]').trigger('click')
     expect(sides()).toEqual(before); expect(row.children.length).toBe(kids)
+    expect(wrapper!.find('[data-testid="companion-quota"]').exists()).toBe(true) // C5：读不到时胶囊也不消失
     expect(wrapper!.get('.aqc').element.querySelector('[data-testid="companion-quota-pop"]')).toBeNull()
   }
+  // C5：最后一轮是读不出格式（浮层已展开）：胶囊写「额度暂不可用」，弹层写专门原因
+  expect(chipText()).toBe('额度暂不可用')
+  expect(document.querySelector('[data-testid="companion-quota-pop"]')!.textContent).toContain('读不出这一版智能体的额度')
 })

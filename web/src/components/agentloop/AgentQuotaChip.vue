@@ -97,6 +97,7 @@ const reason = computed(() => {
   if (e?.errorCode === 'refresh_on_request') return t('agentQuota.chip.reason.manual')
   if (e?.errorCode === 'key_missing') return t('agentQuota.chip.reason.keyMissing')
   if (e?.errorCode === 'key_invalid') return t('agentQuota.chip.reason.keyInvalid')
+  if (e?.errorCode === 'usage_parse_failed') return t('agentQuota.chip.reason.unreadable')
   if (e?.status === 'not_logged_in') return t('agentQuota.chip.reason.notLoggedIn')
   if (e?.status === 'timeout') return t('agentQuota.chip.reason.timeout')
   if (e?.errorCode === 'daemon_offline') return t('agentQuota.chip.reason.offline')
@@ -181,9 +182,8 @@ watch(
 </script>
 
 <template>
-  <!-- 额度读不到（超时、机器离线、探测失败）又没有旧值可看时整项不出现：一个「暂不可用」的灰块对人没有用处。 -->
   <div
-    v-if="context && state !== 'unavailable'"
+    v-if="context"
     class="aqc"
     :class="[`st-${state}`, primary ? `lv-${primary.level}` : balance?.exhausted ? 'lv-critical' : '', { stale, open }]"
     data-testid="companion-quota"
@@ -248,9 +248,8 @@ watch(
           <p class="aqc-note">{{ t('agentQuota.balance.note') }}</p>
         </template>
         <p v-else class="aqc-note">{{ state === 'loading' ? t('agentQuota.loading') : reason || t('agentQuota.chip.reason.empty') }}</p>
-        <p v-if="(sorted.length || balances.length) && (stale || reason)" class="aqc-note warn">
-          {{ stale && !keyProblem ? t('agentQuota.chip.staleLong') : reason }}
-        </p>
+        <p v-if="(sorted.length || balances.length) && stale && !keyProblem" class="aqc-note warn">{{ t('agentQuota.chip.staleLong') }}</p>
+        <p v-if="(sorted.length || balances.length) && reason" class="aqc-note warn">{{ reason }}</p>
         <!-- 弹层底部一行：左边是读取时间（刷新没成功时换成提示），右边是「刷新」（用户 2026-10-06 定）。 -->
         <div class="aqc-foot">
           <span class="aqc-foot-status" :class="{ fail: refreshFailed }" role="status" aria-live="polite" data-testid="companion-quota-live">
