@@ -8,13 +8,41 @@
       "status": "online",
       "busy": false,
       "labels": [
-        "self-hosted",
-        "Linux",
-        "X64",
-        "kite-pr",
-        "lumenlan-ci-linux",
-        "aws-burst",
-        "ali-spot"
+        {
+          "id": 1,
+          "name": "self-hosted",
+          "type": "read-only"
+        },
+        {
+          "id": 2,
+          "name": "Linux",
+          "type": "read-only"
+        },
+        {
+          "id": 3,
+          "name": "X64",
+          "type": "read-only"
+        },
+        {
+          "id": 4,
+          "name": "kite-pr",
+          "type": "custom"
+        },
+        {
+          "id": 5,
+          "name": "lumenlan-ci-linux",
+          "type": "custom"
+        },
+        {
+          "id": 6,
+          "name": "aws-burst",
+          "type": "custom"
+        },
+        {
+          "id": 7,
+          "name": "ali-spot",
+          "type": "custom"
+        }
       ]
     },
     {
@@ -24,7 +52,11 @@
       "status": "online",
       "busy": false,
       "labels": [
-        "lumenlan-ci-light"
+        {
+          "id": 8,
+          "name": "lumenlan-ci-light",
+          "type": "custom"
+        }
       ]
     },
     {
@@ -34,7 +66,11 @@
       "status": "online",
       "busy": false,
       "labels": [
-        "lumenlan-ci-light"
+        {
+          "id": 8,
+          "name": "lumenlan-ci-light",
+          "type": "custom"
+        }
       ]
     },
     {
@@ -44,7 +80,11 @@
       "status": "online",
       "busy": false,
       "labels": [
-        "lumenlan-ci-light"
+        {
+          "id": 8,
+          "name": "lumenlan-ci-light",
+          "type": "custom"
+        }
       ]
     },
     {
@@ -54,13 +94,41 @@
       "status": "online",
       "busy": false,
       "labels": [
-        "self-hosted",
-        "Linux",
-        "X64",
-        "kite-pr",
-        "lumenlan-ci-linux",
-        "aws-burst",
-        "ali-spot"
+        {
+          "id": 1,
+          "name": "self-hosted",
+          "type": "read-only"
+        },
+        {
+          "id": 2,
+          "name": "Linux",
+          "type": "read-only"
+        },
+        {
+          "id": 3,
+          "name": "X64",
+          "type": "read-only"
+        },
+        {
+          "id": 4,
+          "name": "kite-pr",
+          "type": "custom"
+        },
+        {
+          "id": 5,
+          "name": "lumenlan-ci-linux",
+          "type": "custom"
+        },
+        {
+          "id": 6,
+          "name": "aws-burst",
+          "type": "custom"
+        },
+        {
+          "id": 7,
+          "name": "ali-spot",
+          "type": "custom"
+        }
       ]
     },
     {
@@ -70,7 +138,11 @@
       "status": "online",
       "busy": false,
       "labels": [
-        "lumenlan-ci-light"
+        {
+          "id": 8,
+          "name": "lumenlan-ci-light",
+          "type": "custom"
+        }
       ]
     },
     {
@@ -80,7 +152,11 @@
       "status": "online",
       "busy": true,
       "labels": [
-        "lumenlan-ci-light"
+        {
+          "id": 8,
+          "name": "lumenlan-ci-light",
+          "type": "custom"
+        }
       ]
     },
     {
@@ -90,7 +166,11 @@
       "status": "online",
       "busy": false,
       "labels": [
-        "lumenlan-ci-light"
+        {
+          "id": 8,
+          "name": "lumenlan-ci-light",
+          "type": "custom"
+        }
       ]
     },
     {
@@ -100,12 +180,36 @@
       "status": "offline",
       "busy": false,
       "labels": [
-        "self-hosted",
-        "Linux",
-        "X64",
-        "kite-pr",
-        "lumenlan-ci-linux",
-        "aws-burst"
+        {
+          "id": 1,
+          "name": "self-hosted",
+          "type": "read-only"
+        },
+        {
+          "id": 2,
+          "name": "Linux",
+          "type": "read-only"
+        },
+        {
+          "id": 3,
+          "name": "X64",
+          "type": "read-only"
+        },
+        {
+          "id": 4,
+          "name": "kite-pr",
+          "type": "custom"
+        },
+        {
+          "id": 5,
+          "name": "lumenlan-ci-linux",
+          "type": "custom"
+        },
+        {
+          "id": 6,
+          "name": "aws-burst",
+          "type": "custom"
+        }
       ]
     },
     {
@@ -115,12 +219,36 @@
       "status": "offline",
       "busy": false,
       "labels": [
-        "self-hosted",
-        "Linux",
-        "X64",
-        "kite-pr",
-        "lumenlan-ci-linux",
-        "aws-burst"
+        {
+          "id": 1,
+          "name": "self-hosted",
+          "type": "read-only"
+        },
+        {
+          "id": 2,
+          "name": "Linux",
+          "type": "read-only"
+        },
+        {
+          "id": 3,
+          "name": "X64",
+          "type": "read-only"
+        },
+        {
+          "id": 4,
+          "name": "kite-pr",
+          "type": "custom"
+        },
+        {
+          "id": 5,
+          "name": "lumenlan-ci-linux",
+          "type": "custom"
+        },
+        {
+          "id": 6,
+          "name": "aws-burst",
+          "type": "custom"
+        }
       ]
     },
     {
@@ -130,12 +258,36 @@
       "status": "offline",
       "busy": false,
       "labels": [
-        "self-hosted",
-        "Linux",
-        "X64",
-        "kite-pr",
-        "lumenlan-ci-linux",
-        "aws-burst"
+        {
+          "id": 1,
+          "name": "self-hosted",
+          "type": "read-only"
+        },
+        {
+          "id": 2,
+          "name": "Linux",
+          "type": "read-only"
+        },
+        {
+          "id": 3,
+          "name": "X64",
+          "type": "read-only"
+        },
+        {
+          "id": 4,
+          "name": "kite-pr",
+          "type": "custom"
+        },
+        {
+          "id": 5,
+          "name": "lumenlan-ci-linux",
+          "type": "custom"
+        },
+        {
+          "id": 6,
+          "name": "aws-burst",
+          "type": "custom"
+        }
       ]
     },
     {
@@ -145,12 +297,36 @@
       "status": "offline",
       "busy": false,
       "labels": [
-        "self-hosted",
-        "Linux",
-        "X64",
-        "kite-pr",
-        "lumenlan-ci-linux",
-        "aws-burst"
+        {
+          "id": 1,
+          "name": "self-hosted",
+          "type": "read-only"
+        },
+        {
+          "id": 2,
+          "name": "Linux",
+          "type": "read-only"
+        },
+        {
+          "id": 3,
+          "name": "X64",
+          "type": "read-only"
+        },
+        {
+          "id": 4,
+          "name": "kite-pr",
+          "type": "custom"
+        },
+        {
+          "id": 5,
+          "name": "lumenlan-ci-linux",
+          "type": "custom"
+        },
+        {
+          "id": 6,
+          "name": "aws-burst",
+          "type": "custom"
+        }
       ]
     },
     {
@@ -160,12 +336,36 @@
       "status": "offline",
       "busy": false,
       "labels": [
-        "self-hosted",
-        "Linux",
-        "X64",
-        "kite-pr",
-        "lumenlan-ci-linux",
-        "aws-burst"
+        {
+          "id": 1,
+          "name": "self-hosted",
+          "type": "read-only"
+        },
+        {
+          "id": 2,
+          "name": "Linux",
+          "type": "read-only"
+        },
+        {
+          "id": 3,
+          "name": "X64",
+          "type": "read-only"
+        },
+        {
+          "id": 4,
+          "name": "kite-pr",
+          "type": "custom"
+        },
+        {
+          "id": 5,
+          "name": "lumenlan-ci-linux",
+          "type": "custom"
+        },
+        {
+          "id": 6,
+          "name": "aws-burst",
+          "type": "custom"
+        }
       ]
     },
     {
@@ -175,12 +375,36 @@
       "status": "offline",
       "busy": false,
       "labels": [
-        "self-hosted",
-        "Linux",
-        "X64",
-        "kite-pr",
-        "lumenlan-ci-linux",
-        "aws-burst"
+        {
+          "id": 1,
+          "name": "self-hosted",
+          "type": "read-only"
+        },
+        {
+          "id": 2,
+          "name": "Linux",
+          "type": "read-only"
+        },
+        {
+          "id": 3,
+          "name": "X64",
+          "type": "read-only"
+        },
+        {
+          "id": 4,
+          "name": "kite-pr",
+          "type": "custom"
+        },
+        {
+          "id": 5,
+          "name": "lumenlan-ci-linux",
+          "type": "custom"
+        },
+        {
+          "id": 6,
+          "name": "aws-burst",
+          "type": "custom"
+        }
       ]
     },
     {
@@ -190,12 +414,36 @@
       "status": "offline",
       "busy": false,
       "labels": [
-        "self-hosted",
-        "Linux",
-        "X64",
-        "kite-pr",
-        "lumenlan-ci-linux",
-        "aws-burst"
+        {
+          "id": 1,
+          "name": "self-hosted",
+          "type": "read-only"
+        },
+        {
+          "id": 2,
+          "name": "Linux",
+          "type": "read-only"
+        },
+        {
+          "id": 3,
+          "name": "X64",
+          "type": "read-only"
+        },
+        {
+          "id": 4,
+          "name": "kite-pr",
+          "type": "custom"
+        },
+        {
+          "id": 5,
+          "name": "lumenlan-ci-linux",
+          "type": "custom"
+        },
+        {
+          "id": 6,
+          "name": "aws-burst",
+          "type": "custom"
+        }
       ]
     },
     {
@@ -205,12 +453,36 @@
       "status": "offline",
       "busy": false,
       "labels": [
-        "self-hosted",
-        "Linux",
-        "X64",
-        "kite-pr",
-        "lumenlan-ci-linux",
-        "aws-burst"
+        {
+          "id": 1,
+          "name": "self-hosted",
+          "type": "read-only"
+        },
+        {
+          "id": 2,
+          "name": "Linux",
+          "type": "read-only"
+        },
+        {
+          "id": 3,
+          "name": "X64",
+          "type": "read-only"
+        },
+        {
+          "id": 4,
+          "name": "kite-pr",
+          "type": "custom"
+        },
+        {
+          "id": 5,
+          "name": "lumenlan-ci-linux",
+          "type": "custom"
+        },
+        {
+          "id": 6,
+          "name": "aws-burst",
+          "type": "custom"
+        }
       ]
     },
     {
@@ -220,7 +492,11 @@
       "status": "online",
       "busy": false,
       "labels": [
-        "lumenlan-ci-light"
+        {
+          "id": 8,
+          "name": "lumenlan-ci-light",
+          "type": "custom"
+        }
       ]
     },
     {
@@ -230,7 +506,11 @@
       "status": "online",
       "busy": false,
       "labels": [
-        "lumenlan-ci-light"
+        {
+          "id": 8,
+          "name": "lumenlan-ci-light",
+          "type": "custom"
+        }
       ]
     },
     {
@@ -240,13 +520,41 @@
       "status": "online",
       "busy": false,
       "labels": [
-        "self-hosted",
-        "Linux",
-        "X64",
-        "kite-pr",
-        "lumenlan-ci-linux",
-        "aws-burst",
-        "ali-spot"
+        {
+          "id": 1,
+          "name": "self-hosted",
+          "type": "read-only"
+        },
+        {
+          "id": 2,
+          "name": "Linux",
+          "type": "read-only"
+        },
+        {
+          "id": 3,
+          "name": "X64",
+          "type": "read-only"
+        },
+        {
+          "id": 4,
+          "name": "kite-pr",
+          "type": "custom"
+        },
+        {
+          "id": 5,
+          "name": "lumenlan-ci-linux",
+          "type": "custom"
+        },
+        {
+          "id": 6,
+          "name": "aws-burst",
+          "type": "custom"
+        },
+        {
+          "id": 7,
+          "name": "ali-spot",
+          "type": "custom"
+        }
       ]
     },
     {
@@ -256,7 +564,11 @@
       "status": "online",
       "busy": false,
       "labels": [
-        "lumenlan-ci-light"
+        {
+          "id": 8,
+          "name": "lumenlan-ci-light",
+          "type": "custom"
+        }
       ]
     }
   ]

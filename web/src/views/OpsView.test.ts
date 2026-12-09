@@ -117,7 +117,8 @@ it('换一家（换 id、名字，provides 相同）页面结构逐节点一致�
   expect(denied.get('[data-testid="ops-summary"]').text()).toContain('甲云未计入')
   locale.value = 'en'
   await flushPromises()
-  expect(denied.get('[data-testid="ops-page"]').text()).not.toMatch(/[一-鿿]/)
+  // 服务名是目录 / 用户给的专名，不随界面语言翻译；去掉专名后界面文字里不能再有中文。
+  expect(denied.get('[data-testid="ops-page"]').text().replace(/甲云|乙云|丙发信/g, '')).not.toMatch(/[一-鿿]/)
   denied.unmount()
 })
 

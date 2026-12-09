@@ -1460,6 +1460,7 @@ func TestMCPServiceMachineEgress(t *testing.T) {
 		mcpCheck.NoError(t, json.Unmarshal(check.Body.Bytes(), &checkView))
 		mcpCheck.Equal(t, []string{strings.TrimPrefix(tokenServer.URL, "http://")}, checkView.Check.ExtraHosts)
 		mcpCheck.Equal(t, int32(0), tokenRequests.Load())
+		probe.Tools = checkView.Check.Tools
 		probe.Confirm = true
 		pending := alice.Request("POST", "/v1/mcp/services", probe)
 		mcpCheck.Equal(t, 200, pending.Code, pending.Body.String())

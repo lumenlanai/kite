@@ -585,6 +585,12 @@ func (a *App) executeOpsWithCredential(ctx context.Context, call opsCall, svc mc
 		defer credential.Ops.Close()
 		result, cut, err = a.mcp.upstream.callTool(ctx, svc, call.Member, binding.UpdatedAt, credential, tool.Name, args)
 	}
+	if mcpUpstreamStatus(err, http.StatusUnauthorized) && binding.State == "authorized" && (svc.AuthKind != "oauth" || call.Risk == "read") {
+		// Same as a plain service call: the upstream no longer accepts the
+		// binding (after the one refresh read calls get), so it turns expired
+		// and the member is asked to bind again.
+		return nil, a.markExpired(ctx, binding)
+	}
 	if err != nil {
 		return nil, err
 	}
