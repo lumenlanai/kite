@@ -1,4 +1,21 @@
 {
-  "$comment": "叫法棘轮基线（C25）：网页文案里替换开始前的全部命中（规则|文件|语言|键 → 命中词），门只拦基线之外的新命中，基线里已经改好的条目必须删掉，只许变短。web 一节本版已清空；Go 侧（Skill、MCP 描述、通知）由 N-AGENT 另起一节。",
-  "web": {}
+  "$comment": "叫法棘轮基线（C25）：替换开始前的全部命中，门只拦基线之外的新命中，基线里已经改好的条目必须删掉，只许变短。web 一节本版已清空。skill 一节是 mcptools/kite_skill.json 的存量命中（字段路径 → 命中规则），由 mcptools/kite_skill_terms_test.go 把关；这几处在云版由 kitecloud internal/cloudbilling/skill.json 的 wording 改写后才公开。",
+  "web": {},
+  "skill": {
+    "sections/action_scene/body": [
+      "行动"
+    ],
+    "sections/action_scene/title": [
+      "行动"
+    ],
+    "sections/dependencies/teamBody": [
+      "\\bactions?\\b"
+    ],
+    "sections/host/body": [
+      "\\blanes?\\b"
+    ],
+    "sections/host/teamBody": [
+      "\\blanes?\\b"
+    ]
+  }
 }
