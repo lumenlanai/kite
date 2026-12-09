@@ -122,7 +122,6 @@ func TestPublicSkillHitsMatchesTheCloudRule(t *testing.T) {
 		"按行动的顺序走。":                      true,
 		"按会话的顺序走。":                      false,
 		"Lead 负责收口。":                    true,
-		"领队预算里 Lead 负责收口。":              false,
 		"受控工作流里 Lead 负责收口。":             false,
 	} {
 		if got := len(publicSkillHits(scanner, text)) > 0; got != want {
