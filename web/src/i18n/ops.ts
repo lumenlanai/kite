@@ -316,7 +316,7 @@ export const opsEn: Record<keyof typeof opsZh, string> = {
   'ops.col.status': 'Status',
   'ops.col.region': 'Region',
   'ops.col.detail': 'Details',
-  'ops.col.actions': 'Actions',
+  'ops.col.actions': 'Operations',
   'ops.col.time': 'Time',
   'ops.col.who': 'Who',
   'ops.col.where': 'Where',
