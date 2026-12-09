@@ -1344,7 +1344,8 @@ export interface DecisionView {
    * workflow = 受控工作流行动停下来等你的那一步（`wp_` 开头）；access = 接入请求与跨机单条待授权（`at_` / `az_` 开头）；
    * storage_cleanup = 智能体想清理一批文件、等你本人确认（归仓；卡上列出文件与引用，确认前什么都不会动）；
    * dossier_expand = 主持请你决定是否加大会话档案（卡号 `av_dexp_` 开头，数据在 dossierExpand；只有本人能答）；
-   * agent_key.fill / agent_key.stop = 智能体请你填写 / 更换、或停止使用 DeepSeek 密钥（数据在 agentKey）。后端以后加的新种类也会走这个字段，所以界面遇到认不得的种类要有兜底（见 decisionKindOf）。
+   * agent_key.fill / agent_key.stop = 智能体请你填写 / 更换、或停止使用 DeepSeek 密钥（数据在 agentKey）；
+   * ops_call = 运维服务上等你本人（团队：管理员）确认的一件事、或请你去连接一家服务、或开机后没接入的服务器（卡号 `mx_` 开头，数据在 opsCall）。后端以后加的新种类也会走这个字段，所以界面遇到认不得的种类要有兜底（见 decisionKindOf）。
    */
   kind?: 'ask' | 'view' | 'criteria_change' | 'release' | 'secret' | 'action_ask' | 'workflow' | 'access' | 'storage_cleanup' | 'agent_key.fill' | 'agent_key.stop' | 'machine_removal' | 'machine_merge' | 'acceptance_plan' | 'server_access' | 'ops_switch' | 'custom_agent' | 'create_confirm' | 'media_quote' | 'dossier_expand' | 'machine_quota' | 'secret_mode' | (string & {})
   /** 只在 kind=view 时有：要看的那一页。 */
@@ -1426,6 +1427,8 @@ export interface DecisionView {
   mediaQuote?: MediaQuoteView
   mcpChange?: MCPChangePreview
   skillChange?: SkillChangePreview
+  /** 只在 kind=ops_call 时有：运维卡（卡号 `mx_` 开头）。 */
+  opsCall?: OpsCallView
   /** 只在 kind=machine_quota 时有：一台电脑因名额已满 / 会员到期没能接入（卡号 `qf_` 开头；只有本人在网页上能忽略）。 */
   machineQuota?: DecisionMachineQuota
   /** 只在 kind=secret_mode 时有：一个对话当前的模式不能接收存好的密钥，卡上给可换的模式（卡号 `sm_` 开头；只有本人在网页上能答）。 */
@@ -4202,6 +4205,8 @@ export interface ServerState {
   passwordLoginDisabled: boolean
   machineId?: string
   purpose?: string
+  /** 云鸢一键创建的（云厂商那边有对应实例）：卡片上可以「释放…」。 */
+  kiteManaged?: boolean
   updatedAt: number
 }
 
@@ -4294,3 +4299,111 @@ export interface ReviewBody { comment: string; items: ReviewItemFeedback[] }
 export interface ReviewDraft { version: number; round: number; updatedAt: string; body: ReviewBody }
 export interface ReviewFeedback extends ReviewBody { verdict: 'approved' | 'changes'; round: number; submittedAt: string; submittedVia: 'app' | 'web'; imagesPurged?: boolean }
 export interface ReviewDoc extends DecisionViewReview { decisionId: string; title: string; note?: string; agent?: string; machineLabel?: string; expiresAt: string; items: ReviewItem[]; shots: ReviewShot[]; draft?: ReviewDraft; feedback?: ReviewFeedback }
+
+// ── 运维（/v1/ops/*，/v1/servers/*）：与 Go 一侧 wire/ops.go 逐字段对齐 ─────────────────────────────
+
+/** 中英两份文案；界面按当前语言取，缺的那份回落另一份。 */
+export interface LocalText { zh: string; en: string }
+/** 金额：最小货币单位（分）+ ISO 4217 币种。 */
+export interface Money { amountMinor: number; currency: string }
+export type OpsRisk = 'read' | 'write' | 'cost' | 'delete' | 'unrated'
+export type OpsProvide = 'billing' | 'resources' | 'health' | 'activity'
+export type OpsHealth = 'ok' | 'partial' | 'credential_expiring' | 'balance_low' | 'needs_you' | 'auth_failed' | 'unreachable' | 'disabled'
+export type OpsBlockStatus = 'ok' | 'permission_denied' | 'unreachable' | 'unsupported' | 'empty'
+export type OpsWriteMode = 'direct' | 'ask'
+export type OpsScope = 'user' | 'team' | 'org'
+
+export interface OpsCredField { key: string; label: LocalText; secret: boolean }
+export interface OpsToolView { name: string; label: LocalText; risk: OpsRisk }
+export interface OpsCatalogEntry {
+  id: string
+  name: LocalText
+  blurb: LocalText
+  source: 'official' | 'kite'
+  authKind: string
+  fields: OpsCredField[]
+  provides: OpsProvide[]
+  tools: OpsToolView[]
+  help: LocalText
+  /** 能一键开云服务器的服务：连接时还要在保管应用里准备一份登录密钥对。 */
+  cloudServers?: boolean
+}
+export interface OpsEgress { machineId: string; machineName: string; online: boolean }
+export interface OpsBillItem { label: string; amount: Money }
+export interface OpsBilling {
+  status: OpsBlockStatus
+  balance?: Money
+  monthToDate?: Money
+  forecast?: Money
+  lastMonth?: Money
+  items?: OpsBillItem[]
+  fetchedAt: string
+}
+export type OpsResourceAction = 'start' | 'stop' | 'release' | 'edit' | 'delete' | 'open_device'
+export interface OpsResource {
+  id: string
+  kind: string
+  name: string
+  state: string
+  region?: string
+  monthly?: Money
+  detail?: string
+  deviceId?: string
+  kiteManaged?: boolean
+  actions: OpsResourceAction[]
+}
+export interface OpsResources { status: OpsBlockStatus; total: number; rows: OpsResource[]; next?: string; fetchedAt: string }
+export interface OpsConnection {
+  serviceId: string
+  catalogId: string
+  name: string
+  account: string
+  scope: OpsScope
+  health: OpsHealth
+  healthCode?: string
+  expiresAt?: string
+  egress?: OpsEgress
+  billing?: OpsBilling
+  resources?: OpsResources
+  writeMode: OpsWriteMode
+}
+export interface OpsOverview { connections: OpsConnection[] }
+
+export interface OpsActor { kind: 'me' | 'agent' | 'member' | 'kite'; name: string; sessionId?: string; actionId?: string; actionName?: string }
+export interface OpsPreviewItem { kind: string; name: string; detail?: LocalText; note?: LocalText; cost?: Money; costPer?: 'hour' | 'day' | 'month' }
+export interface OpsQuote { unit: Money; per: 'hour' | 'month' | 'once'; bandwidth?: Money; monthlyEstimate?: Money; revalidatedAt?: string }
+export interface OpsPreview {
+  summary: LocalText
+  lines: LocalText[]
+  quote?: OpsQuote
+  deletes?: OpsPreviewItem[]
+  keepsBilled?: OpsPreviewItem[]
+  keepsFree?: OpsPreviewItem[]
+  reason?: string
+  previewHash: string
+}
+/** 「等你决定」运维卡（kind=ops_call）与操作记录共用的一行。 */
+export interface OpsCallView {
+  callId: string
+  serviceId: string
+  serviceName: string
+  tool: string
+  toolLabel: string
+  risk: OpsRisk
+  status: string
+  code?: string
+  kind: 'call' | 'connect' | 'checkin_failed'
+  who: OpsActor
+  preview?: OpsPreview
+  priorUnknown?: boolean
+  settledBy?: string
+  catalogId?: string
+  serverId?: string
+  createdAt: string
+  decidedAt?: string
+  finishedAt?: string
+  expiresAt?: string
+}
+export interface OpsCallsPage { calls: OpsCallView[]; next?: string }
+/** 释放前清单：三组资源 + 本月已花（POST /v1/servers/:id/release 前的 GET release-preview）。 */
+export interface OpsReleasePreview extends OpsPreview { monthToDate?: Money; serverName: string; provider: LocalText }
