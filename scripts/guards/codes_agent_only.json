@@ -11,5 +11,7 @@
   "prompt_stdin_short_read": "一次性调用的 CLI 在提示完整写入前关闭了 stdin。稳定码随 RemoteAgentResponse 返回调用方，行动侧只使用其 Error 文本。",
   "acp_no_model_option": "通用 ACP 模型探测没有读到可用模型。网页只显示智能体默认，MCP 继续提供原因码。",
   "probe_session_unavailable": "通用 ACP 模型探测无法复用会话且未到下次新建时间。已有清单仍可用，网页无清单时只显示智能体默认，MCP 继续提供原因码。",
-  "purpose_required": "使用已存（带 credentialId）时用途必填。只在本机/远程 MCP 的密钥工具入口校验并回给智能体；请求没有创建成功，网页不会出现这张卡，也不消费这个码。"
+  "purpose_required": "使用已存（带 credentialId）时用途必填。只在本机/远程 MCP 的密钥工具入口校验并回给智能体；请求没有创建成功，网页不会出现这张卡，也不消费这个码。",
+  "recently_declined": "密钥建单拒绝码，只经本机或远程 MCP 的密钥工具回给智能体；请求没有创建，网页不发起建单、不消费此码。",
+  "rate_limited": "密钥建单拒绝码，只经本机或远程 MCP 的密钥工具回给智能体；请求没有创建，网页不发起建单、不消费此码。"
 }
