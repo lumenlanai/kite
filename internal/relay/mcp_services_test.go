@@ -1460,7 +1460,6 @@ func TestMCPServiceMachineEgress(t *testing.T) {
 		mcpCheck.NoError(t, json.Unmarshal(check.Body.Bytes(), &checkView))
 		mcpCheck.Equal(t, []string{strings.TrimPrefix(tokenServer.URL, "http://")}, checkView.Check.ExtraHosts)
 		mcpCheck.Equal(t, int32(0), tokenRequests.Load())
-		probe.Tools = checkView.Check.Tools
 		probe.Confirm = true
 		pending := alice.Request("POST", "/v1/mcp/services", probe)
 		mcpCheck.Equal(t, 200, pending.Code, pending.Body.String())
@@ -1479,6 +1478,9 @@ func TestMCPServiceMachineEgress(t *testing.T) {
 		finish := alice.Request("POST", "/v1/mcp/oauth/complete", MCPOAuthInput{State: flow.State, Code: "fixture-oauth-code"})
 		mcpCheck.Equal(t, 200, finish.Code, finish.Body.String())
 		mcpCheck.Equal(t, int32(1), tokenRequests.Load())
+		// OAuth 服务绑定后才列得出工具；登记人随后确认 report.read 只读，读调用才不出卡。
+		marked := alice.Request("PATCH", "/v1/mcp/services/"+pendingView.ID, MCPServicePatch{Tools: []MCPToolInput{{Name: "report.read", Access: "open", ReadOnly: true}}})
+		mcpCheck.Equal(t, 200, marked.Code, marked.Body.String())
 		mcpCheck.Equal(t, wire.ActionToolStatusOK, call(probe.Name).Status)
 		oauthCatalog.mu.Lock()
 		previousAttempts := oauthCatalog.callAttempts
