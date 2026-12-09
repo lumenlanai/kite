@@ -157,7 +157,7 @@ func TestSessionAgentInstallTools(t *testing.T) {
 		for entry, bearer := range map[relaytest.SkillEntry]string{"user": "alice", "agent": token} {
 			tools, _ := relaytest.ListMCPTools(t, router, func(req *http.Request) { req.Header.Set("Authorization", "Bearer "+bearer) })
 			entries[entry] = names(tools)
-			mcpCheck.ElementsMatch(t, []string{"kite_call_mcp_tool", "kite_get_mcp_binding_link", "kite_get_mcp_limits", "kite_preview_mcp_limits_change"},
+			mcpCheck.ElementsMatch(t, []string{"kite_get_mcp_binding_link", "kite_get_mcp_limits", "kite_preview_mcp_limits_change"},
 				relaytest.SkillToolEntryExceptions[entry]["mcp-services"])
 		}
 		relaytest.CheckSkillToolsPerEntry(t, skillSections, entries, relaytest.SkillSectionGaps, relaytest.SkillSectionsAtV0433, nil)

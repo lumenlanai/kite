@@ -7,10 +7,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -44,6 +46,10 @@ type mcpTestCatalog struct {
 	nextCallStatus int
 	interruptCall  func()
 }
+
+type opsTestTransport func(*http.Request) (*http.Response, error)
+
+func (p opsTestTransport) RoundTrip(req *http.Request) (*http.Response, error) { return p(req) }
 
 type mcpTestChecks struct{}
 
@@ -196,7 +202,9 @@ func setupMCP(t *testing.T, plugins ...ext.RelayPlugin) (*App, *gin.Engine, *wsC
 	t.Helper()
 	pg, fixtureCtx := historyTestMySQL(t)
 	t.Cleanup(func() {
-		_, err := pg.db.ExecContext(fixtureCtx, "DELETE FROM mcp_services")
+		_, err := pg.db.ExecContext(fixtureCtx, "DELETE FROM ops_calls WHERE member IN ('user-alice','user-bob')")
+		mcpCheck.NoError(t, err)
+		_, err = pg.db.ExecContext(fixtureCtx, "DELETE FROM mcp_services")
 		mcpCheck.NoError(t, err)
 		_, err = pg.db.ExecContext(fixtureCtx, "DELETE FROM skills")
 		mcpCheck.NoError(t, err)
@@ -317,6 +325,117 @@ func TestPersonalMCPBindAndCall(t *testing.T) {
 	_, err = app.mcp.upstream.initialize(t.Context(), s, mcpCredential{AccessToken: "must-stay-on-origin"})
 	mcpCheck.True(t, mcpUpstreamStatus(err, http.StatusTemporaryRedirect))
 	mcpCheck.Zero(t, victim.Load())
+
+	t.Run("directory registration and builtin calls", func(t *testing.T) {
+		const canary = "ops/fixture+secret"
+		app.mcp.upstream.outbound.app = app
+		githubRunners, err := os.ReadFile("testdata/ops-github-runners.json")
+		mcpCheck.NoError(t, err)
+		audit := NewMemAudit(128)
+		app.audit = audit
+		doer := app.mcp.upstream.outbound.client
+		transport := doer.Transport
+		doer.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+			status, body := http.StatusOK, `{}`
+			switch req.URL.Host {
+			case "api.cloudflare.com":
+				switch {
+				case strings.HasSuffix(req.URL.Path, "/tokens/verify"):
+					body = `{"success":true,"result":{"status":"active"}}`
+				case strings.HasSuffix(req.URL.Path, "/zones"):
+					body = `{"success":true,"result":[{"id":"zone-fixture","name":"example.test","status":"active","account":{"id":"account-fixture","name":"Example"}}],"result_info":{"total_count":1,"total_pages":1}}`
+				default:
+					status = http.StatusForbidden
+					body = `{"success":false,"errors":[{"code":10000,"message":"ops/fixture+secret ops%2Ffixture%2Bsecret b3BzL2ZpeHR1cmUrc2VjcmV0"}]}`
+				}
+			case "business.aliyuncs.com":
+				if err := req.ParseForm(); err != nil || req.Method != http.MethodPost || req.URL.RawQuery != "" || req.PostForm.Get("Signature") == "" {
+					return nil, errors.New("invalid signed request")
+				}
+				if req.PostForm.Get("Action") == "QueryAccountBalance" {
+					body = `{"Success":true,"Data":{"AvailableAmount":"200.00","Currency":"CNY"}}`
+				} else {
+					body = `{"Success":true,"Data":{"PretaxAmount":172.98,"Currency":"CNY","Items":{"Item":[{"ProductName":"ECS","PretaxAmount":172.98}]}}}`
+				}
+			case "billing.volcengineapi.com":
+				body = `{"ResponseMetadata":{"Action":"QueryBalanceAcct"},"Result":{"AvailableBalance":"77.01","Currency":"CNY"}}`
+			case "api.postmarkapp.com":
+				if req.URL.Path != "/domains" {
+					return nil, errors.New("unexpected Postmark resource")
+				}
+				body = `{"TotalCount":1,"Domains":[{"ID":1,"Name":"example.test","SPFVerified":false,"DKIMVerified":true,"ReturnPathDomainVerified":true}]}`
+			case "api.github.com":
+				switch req.URL.Path {
+				case "/user/orgs":
+					body = `[{"login":"fixture"},{"login":"no-access"}]`
+				case "/orgs/fixture/actions/runners", "/repos/fixture/example/actions/runners":
+					body = string(githubRunners)
+				case "/orgs/no-access/actions/runners":
+					status = http.StatusForbidden
+				default:
+					return nil, errors.New("unexpected GitHub REST route")
+				}
+			case "api.githubcopilot.com":
+				var reqBody struct{ Method string }
+				if err := json.NewDecoder(req.Body).Decode(&reqBody); err != nil {
+					return nil, err
+				}
+				switch reqBody.Method {
+				case "initialize":
+					body = `{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"tools":{}},"protocolVersion":"2025-06-18"}}`
+				case "tools/list":
+					body = `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"get_me","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}}]}}`
+				case "tools/call":
+					body = `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"ops/fixture+secret ops\/fixture+secret ops%2Ffixture%2Bsecret 6f70732f666978747572652b736563726574 b3BzL2ZpeHR1cmUrc2VjcmV0"}]}}`
+				}
+			default:
+				return nil, errors.New("unexpected vendor host in fixture")
+			}
+			return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+		t.Cleanup(func() { doer.Transport = transport })
+		for _, item := range []struct {
+			vendor, tool, want string
+			access             bool
+		}{
+			{"cloudflare", "get_account", "Example", false}, {"aliyun", "get_billing", `"amountMinor":17298`, true},
+			{"volcengine", "get_account", "Volcano Engine", true}, {"postmark", "get_account", `"domains":1`, false}, {"github", "get_me", "[已隐藏]", false},
+		} {
+			fields := map[string]string{"token": canary}
+			if item.access {
+				fields = map[string]string{"access_key_id": "ops-fixture-id", "access_key_secret": canary}
+			}
+			added := client.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: item.vendor, Scope: "user", Fields: fields, IdempotencyKey: "catalog-" + item.vendor})
+			mcpCheck.Equal(t, http.StatusOK, added.Code, added.Body.String())
+			visible := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesList, nil)
+			mcpCheck.Contains(t, string(visible.Data), `"risk":"read"`)
+			called := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: item.vendor + "__" + item.tool})
+			mcpCheck.Equal(t, wire.ActionToolStatusOK, called.Status, called.Message)
+			mcpCheck.Contains(t, string(called.Data), item.want)
+			for _, form := range []string{canary, `ops\/fixture+secret`, "ops%2Ffixture%2Bsecret", "6f70732f666978747572652b736563726574", "b3BzL2ZpeHR1cmUrc2VjcmV0"} {
+				mcpCheck.NotContains(t, string(called.Data), form)
+			}
+		}
+		for _, runnerArgs := range []string{`{}`, `{"org":"fixture"}`, `{"owner":"fixture","repo":"example"}`} {
+			called := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall,
+				wire.MCPServicesCall{Name: "github__list_runners", Arguments: json.RawMessage(runnerArgs)})
+			mcpCheck.Equal(t, wire.ActionToolStatusOK, called.Status, called.Message)
+			mcpCheck.Contains(t, string(called.Data), `"total":44`)
+			mcpCheck.Contains(t, string(called.Data), "ali***-1")
+			if runnerArgs == "{}" {
+				mcpCheck.Contains(t, string(called.Data), `"status":"permission_denied"`)
+			}
+		}
+		refused := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "cloudflare__get_billing"})
+		mcpCheck.Equal(t, "ops_permission_denied", refused.ErrorCode)
+		mcpCheck.NotContains(t, string(refused.Detail), canary)
+		for _, event := range audit.Query(AuditQuery{Kind: "mcp.tool.call", Limit: 128}) {
+			mcpCheck.NotContains(t, event.Detail, canary)
+		}
+		page := client.Request(http.MethodGet, "/v1/ops/calls?sessionId=s-mcp-fixture", nil)
+		mcpCheck.Equal(t, http.StatusOK, page.Code, page.Body.String())
+		mcpCheck.NotContains(t, page.Body.String(), canary)
+	})
 }
 
 type mcpTestPolicy struct {
@@ -796,9 +915,9 @@ func TestMCPChangesNeedUserDecision(t *testing.T) {
 	readOnly := client.AgentBearer(t, "Read only", scopes[:1]...)
 	useTestWebAuthn(app, managementWebIdentity{})
 	app.delegatedPolicy = managementDelegatedPolicy{}
-	reads := []string{"kite_list_mcp_services", "kite_list_skills", "kite_read_skill", "kite_get_mcp_service_change", "kite_get_skill_change"}
+	reads := []string{"kite_list_mcp_services", "kite_list_skills", "kite_read_skill", "kite_get_mcp_service_change", "kite_get_skill_change", "kite_call_mcp_tool"}
 	previews := []string{"kite_preview_mcp_service_change", "kite_preview_skill_change"}
-	excluded := []string{"kite_call_mcp_tool", "kite_get_mcp_binding_link", "kite_get_mcp_limits", "kite_preview_mcp_limits_change"}
+	excluded := []string{"kite_get_mcp_binding_link", "kite_get_mcp_limits", "kite_preview_mcp_limits_change"}
 	for _, entry := range []struct {
 		token         string
 		read, preview bool
@@ -874,6 +993,32 @@ func TestMCPChangesNeedUserDecision(t *testing.T) {
 		gin.H{"scope": "user", "op": "create", "service": gin.H{"auth": gin.H{"oauthClientSecret": "fixture-secret"}}})
 	mcpCheck.Equal(t, "mcp_input_invalid", block.ErrorCode)
 	mcpCheck.NotContains(t, string(block.Data), "fixture-secret")
+
+	catalog := &mcpTestCatalog{publicCatalog: true}
+	upstream := httptest.NewServer(http.HandlerFunc(catalog.serve))
+	t.Cleanup(upstream.Close)
+	opsService := mcpTestService(t, r, "alice", MCPServiceInput{Scope: "user", Name: "opschange", DisplayName: "Operation change",
+		Endpoint: upstream.URL, Auth: MCPAuthInput{Kind: "token", TokenHeader: "X-Fixture-Token"}})
+	mcpCheck.Equal(t, 200, client.Request("POST", "/v1/mcp/services/"+opsService.ID+"/binding/token", gin.H{"token": "fixture-ops-change"}).Code)
+	operation := gin.H{"serviceId": opsService.ID, "tool": "report.write", "arguments": gin.H{"record": "fixture"}}
+	var callID string
+	for range 2 {
+		reply := client.Request("POST", "/v1/ops/calls", operation)
+		mcpCheck.Equal(t, 200, reply.Code, reply.Body.String())
+		var opened struct{ Call wire.OpsCallView }
+		mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &opened))
+		mcpCheck.NotEmpty(t, opened.Call.CallID)
+		if callID != "" {
+			mcpCheck.Equal(t, callID, opened.Call.CallID)
+		}
+		callID = opened.Call.CallID
+	}
+	rejected := client.Request("POST", "/v1/ops/calls/"+callID+"/confirm", gin.H{"previewHash": strings.Repeat("0", 64)})
+	mcpCheck.Equal(t, 409, rejected.Code, rejected.Body.String())
+	mcpCheck.Contains(t, rejected.Body.String(), "ops_preview_stale")
+	catalog.mu.Lock()
+	mcpCheck.Equal(t, 0, catalog.callAttempts, "stale approval must not call the upstream")
+	catalog.mu.Unlock()
 
 	// 指定成员：解码处校验、预览字段原样带出、名单变了走「预览已过期」。
 	policy := &mcpTestPolicy{RelayPlugin: frameTestPlugin{name: "mcp-policy-members"},
@@ -1104,6 +1249,10 @@ func TestMCPServiceMachineEgress(t *testing.T) {
 	mcpCheck.Equal(t, initializes+1, afterInitializes, "404 opened a new MCP session")
 	interrupted := call(input.Name)
 	mcpCheck.Equal(t, "mcp_machine_interrupted", interrupted.ErrorCode, interrupted.Message)
+	var recorded int
+	mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM ops_calls WHERE service_id=?
+		AND session_id=? AND tool='report.read' AND risk='read' AND status='failed' AND code='mcp_machine_interrupted'`, service.ID, session).Scan(&recorded))
+	mcpCheck.Equal(t, 1, recorded)
 	fixture.mu.Lock()
 	interruptedAttempts := fixture.callAttempts
 	fixture.mu.Unlock()
@@ -1582,6 +1731,10 @@ func TestMCPTenantLimits(t *testing.T) {
 	day := refused(callReplica(other.Name), "user_day")
 	mcpCheck.Contains(t, day.Next, "小时后恢复")
 	mcpCheck.Contains(t, day.Next, "MCP / Skills")
+	var limited int
+	mcpCheck.NoError(t, pg.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ops_calls WHERE session_id='s-limits-replica'
+		AND member='user-alice' AND tool='report.read' AND risk='read' AND status='denied' AND code='mcp_rate_limited'`).Scan(&limited))
+	mcpCheck.True(t, limited > 0)
 
 	set(wire.MCPLimitValues{BindingCallsPerMin: 5, UserCallsPerMin: 200})
 	for range 3 {
@@ -1773,6 +1926,9 @@ func TestMCPManagementDeclarationsMatchServer(t *testing.T) {
 		switch tool.Name {
 		case sessiontools.ListMCPServices, sessiontools.ListSkills:
 			mcpCheck.NotEmpty(t, props["scopeId"].(map[string]any)["description"].(string))
+		case sessiontools.CallMCPTool:
+			mcpCheck.True(t, sessiontools.IsMCPManagementSurface(tool.Name))
+			mcpCheck.Equal(t, 2, len(props))
 		case sessiontools.PreviewMCPServiceChange, sessiontools.PreviewSkillChange:
 			top := service
 			if tool.Name == sessiontools.PreviewSkillChange {
