@@ -2,7 +2,16 @@ package ext
 
 import (
 	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
+
+	"github.com/lumenlanai/kite/kit/secretmem"
+	"github.com/lumenlanai/kite/wire"
 )
 
 type MCPScopeKind string // "user" | "team" | "org"
@@ -53,6 +62,8 @@ type MCPHost interface {
 	// available | unbound | pending | authorized | expired | revoked，每个请求的成员都在结果里。
 	// members 至多 200 个；不含凭据；不判操作者权限。
 	MemberAccess(ctx context.Context, serviceID string, members []string) (map[string]string, error)
+	Ops() OpsInternal
+	OpsEnabled() bool
 }
 
 // MCPServiceRecord is the credential-free catalog record available to edition policy.
@@ -63,6 +74,8 @@ type MCPServiceRecord struct {
 	Name        string
 	DisplayName string
 	State       string
+	CatalogID   string
+	ServerKey   *OpsServerKey
 	Tools       []MCPToolRecord
 }
 
@@ -96,3 +109,205 @@ type MCPCredentialVault interface {
 }
 
 var ErrMCPCredentialGone = errors.New("mcp_credential_gone")
+
+var ErrOpsNeedsPresence = errors.New("ops_needs_presence")
+
+// OpsCredential owns the decoded fields for one upstream invocation.
+type OpsCredential struct {
+	pool   *secretmem.Pool
+	fields map[string]*secretmem.Buf
+}
+
+func NewOpsCredential(fields map[string][]byte) (*OpsCredential, error) {
+	var size int
+	for _, value := range fields {
+		size += secretmem.RoundUp(len(value))
+	}
+	credential := &OpsCredential{fields: make(map[string]*secretmem.Buf, len(fields))}
+	if size == 0 {
+		return credential, nil
+	}
+	pool, err := secretmem.New(size)
+	if err != nil {
+		return nil, err
+	}
+	credential.pool = pool
+	for key, value := range fields {
+		if len(value) == 0 {
+			continue
+		}
+		buf, err := pool.Copy(value)
+		if err != nil {
+			credential.Close()
+			return nil, err
+		}
+		credential.fields[key] = buf
+	}
+	return credential, nil
+}
+
+// Bytes lends a field until Close. The caller must not mutate it.
+func (c *OpsCredential) Bytes(key string) []byte {
+	if c == nil || c.fields[key] == nil {
+		return nil
+	}
+	return c.fields[key].Bytes()
+}
+
+// Visit lends each field to f for the duration of the call.
+func (c *OpsCredential) Visit(f func([]byte)) {
+	if c == nil {
+		return
+	}
+	for _, field := range c.fields {
+		f(field.Bytes())
+	}
+}
+
+func (c *OpsCredential) Close() {
+	if c == nil {
+		return
+	}
+	for _, field := range c.fields {
+		field.Free()
+	}
+	clear(c.fields)
+	if c.pool != nil {
+		_ = c.pool.Close()
+		c.pool = nil
+	}
+}
+
+const hiddenOpsCredential = "[已隐藏]"
+
+func (OpsCredential) String() string   { return hiddenOpsCredential }
+func (OpsCredential) GoString() string { return hiddenOpsCredential }
+func (OpsCredential) MarshalJSON() ([]byte, error) {
+	return []byte(`"` + hiddenOpsCredential + `"`), nil
+}
+func (OpsCredential) LogValue() slog.Value { return slog.StringValue(hiddenOpsCredential) }
+
+type OpsEdition interface {
+	CatalogOverlay(base []OpsCatalogEntry) []OpsCatalogEntry
+	HasSharedCredential(ctx context.Context, serviceID string) (bool, error)
+	SharedCredential(ctx context.Context, serviceID string) (*OpsCredential, error)
+	Approvers(ctx context.Context, serviceID, initiator string) ([]string, error)
+	PutSharedCredentialTx(ctx context.Context, tx *sql.Tx, serviceID, actor string, fields map[string][]byte, expiresAtMS *int64) error
+}
+
+type OpsInternal interface {
+	Open(ctx context.Context, in OpsInternalCall) (OpsCallOutcome, error)
+	Confirm(ctx context.Context, owner, callID, actor, previewHash string) (OpsCallOutcome, error)
+	Reject(ctx context.Context, owner, callID, actor string) (OpsCallOutcome, error)
+}
+
+// OpsInternalHooks let the cloud edition prepare and finish server operations
+// after the core has claimed the approval and revalidated its frozen preview.
+type OpsInternalHooks interface {
+	PrepareOpsInternal(ctx context.Context, callID string, call OpsInternalCall) (json.RawMessage, error)
+	SettleOpsInternal(ctx context.Context, callID string, call OpsInternalCall, upstream json.RawMessage) (json.RawMessage, error)
+}
+
+type OpsInternalCall struct {
+	Owner, Member, ServiceID, Tool string
+	Args                           json.RawMessage
+	Via                            string
+	SessionID, ActionID, Reason    string
+	IdempotencyKey                 string
+}
+
+type OpsCallOutcome struct {
+	CallID, Status, Code string
+	DecisionIDs          []string
+	Result               json.RawMessage
+}
+
+func OpsPreviewHash(tool string, args, fields []byte) string {
+	hash := sha256.New()
+	for _, value := range [][]byte{[]byte(tool), args, fields} {
+		fmt.Fprintf(hash, "%d:", len(value))
+		_, _ = hash.Write(value)
+	}
+	return hex.EncodeToString(hash.Sum(nil))
+}
+
+type OpsServerKey struct {
+	TargetID  string `json:"targetId"`
+	PublicKey string `json:"publicKey,omitempty"`
+}
+
+type OpsCredentialSpec struct {
+	Type   string
+	Fields map[string]string
+}
+
+type OpsNeedsYou struct{ Reason string }
+
+func (OpsNeedsYou) Error() string { return "ops_needs_you" }
+
+type opsContextKey struct{}
+
+type OpsCredentialUse struct {
+	CallID string
+	Spec   OpsCredentialSpec
+}
+
+func WithOpsCredentialUse(ctx context.Context, use OpsCredentialUse) context.Context {
+	return context.WithValue(ctx, opsContextKey{}, use)
+}
+
+func OpsCredentialUseOf(ctx context.Context) (OpsCredentialUse, bool) {
+	use, ok := ctx.Value(opsContextKey{}).(OpsCredentialUse)
+	return use, ok
+}
+
+// OpsVaultBinding handles the lifecycle metadata for the cloud edition.
+type OpsVaultBinding interface {
+	VerifyOpsBinding(ctx context.Context, member, serviceID, bindingID string, spec OpsCredentialSpec, serverKey *OpsServerKey) (expiresAtMS int64, err error)
+	UnbindOps(ctx context.Context, member, serviceID string, serverKey *OpsServerKey) error
+}
+
+type OpsCatalogEntry struct {
+	ID       string            `json:"id"`
+	Name     wire.LocalText    `json:"name"`
+	Blurb    wire.LocalText    `json:"blurb"`
+	Source   string            `json:"source"`
+	Endpoint string            `json:"endpoint"`
+	Hosts    []string          `json:"hosts"`
+	Auth     OpsCatalogAuth    `json:"auth"`
+	Provides []string          `json:"provides"`
+	Probe    string            `json:"probeTool"`
+	Standard map[string]string `json:"standard"`
+	Tools    []OpsCatalogTool  `json:"tools"`
+	TopUpURL string            `json:"topUpUrl"`
+	Regions  []string          `json:"regions"`
+}
+
+type OpsCatalogAuth struct {
+	Kind           string            `json:"kind"`
+	CredentialType string            `json:"credentialType"`
+	Fields         []OpsCatalogField `json:"fields"`
+	Header         *OpsTokenHeader   `json:"header"`
+	Help           wire.LocalText    `json:"help"`
+	PolicyHint     []string          `json:"policyHint"`
+}
+
+type OpsCatalogField struct {
+	wire.OpsCredField
+	VaultField string `json:"vaultField"`
+}
+
+type OpsTokenHeader struct {
+	Name   string `json:"name"`
+	Prefix string `json:"prefix"`
+}
+
+type OpsCatalogTool struct {
+	Name         string          `json:"name"`
+	Label        wire.LocalText  `json:"label"`
+	Risk         string          `json:"risk"`
+	PreviewTool  string          `json:"previewTool"`
+	Internal     bool            `json:"internal"`
+	Reconcilable bool            `json:"reconcilable"`
+	InputSchema  json.RawMessage `json:"inputSchema"`
+}

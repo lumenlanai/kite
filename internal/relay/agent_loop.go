@@ -167,6 +167,18 @@ func (a *App) decisionViewOf(d AgentDecision) decisionView {
 			v.Kind = decisionKindOpsSwitch
 			v.OpsSwitch = json.RawMessage(d.Context)
 			v.Context = ""
+		case isOpsDecision(d.ID):
+			var ops wire.OpsCallView
+			if json.Unmarshal([]byte(d.Context), &ops) == nil && ops.CallID != "" {
+				if ops.Kind == "call" && d.Status != decisionPending && a.opsEnabled() {
+					ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+					if latest, err := a.opsCalls().get(ctx, ops.CallID); err == nil {
+						ops.Status, ops.Code, ops.SettledBy = latest.Status, latest.Code, latest.DecidedBy
+					}
+					cancel()
+				}
+				v.Kind, v.OpsCall, v.Context = "ops_call", &ops, ""
+			}
 		case strings.HasPrefix(d.ID, "qf_"):
 			v.Kind = "machine_quota"
 			v.MachineQuota = json.RawMessage(d.Context)

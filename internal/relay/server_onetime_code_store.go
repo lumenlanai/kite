@@ -77,6 +77,22 @@ func (s *serverCodeStore) IssueCheckinInTx(ctx context.Context, db *sql.DB, tx *
 	return s.issueInTx(ctx, tx, id, owner, target, "checkin", deadline)
 }
 
+func (s *serverCodeStore) ExtendCheckinInTx(ctx context.Context, db *sql.DB, tx *sql.Tx, owner, target string) error {
+	if s.db != db || owner == "" || target == "" {
+		return errors.New("invalid checkin transaction")
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE server_codes SET expires_at_ms=?
+		WHERE owner=? AND target_id=? AND kind='checkin' AND claimed_at_ms IS NULL AND failures<5`,
+		s.millis()+(3*time.Hour).Milliseconds(), owner, target)
+	if err != nil {
+		return err
+	}
+	if changed, err := result.RowsAffected(); err != nil || changed != 1 {
+		return errors.New("ops_call_settled")
+	}
+	return nil
+}
+
 func (s *serverCodeStore) issueInTx(ctx context.Context, tx *sql.Tx, id, owner, target, kind string, deadline int64, derived ...string) (issuedServerCode, error) {
 	var duration int64
 	switch kind {

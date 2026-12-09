@@ -161,7 +161,7 @@ func (s *mcpServer) serviceTools(ctx context.Context, worker bool) []mcpTool {
 			(!loaded || !list.LimitsManageable) {
 			continue
 		}
-		guide := mcpGuideTool(v.Name) || v.Name == sessiontools.CallMCPTool
+		guide := mcpGuideTool(v.Name) || v.Name == sessiontools.CallMCPTool || worker && loaded && sessiontools.IsOps(v.Name)
 		if !guide && (worker || !loaded) {
 			continue
 		}

@@ -19,6 +19,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/internal/relay/opsconn"
 	"github.com/lumenlanai/kite/kit/agenttext"
 )
 
@@ -52,8 +54,20 @@ type mcpUpstreamSession struct {
 }
 
 type mcpCredential struct {
-	AccessToken  string `json:"accessToken"`
-	RefreshToken string `json:"refreshToken,omitempty"`
+	AccessToken  string             `json:"accessToken"`
+	RefreshToken string             `json:"refreshToken,omitempty"`
+	Ops          *ext.OpsCredential `json:"-"`
+}
+
+func (c mcpCredential) redactionFields() [][]byte {
+	var fields [][]byte
+	for _, value := range []string{c.AccessToken, c.RefreshToken} {
+		if value != "" {
+			fields = append(fields, []byte(value))
+		}
+	}
+	c.Ops.Visit(func(field []byte) { fields = append(fields, field) })
+	return fields
 }
 
 type mcpUpstreamError struct {
@@ -125,12 +139,19 @@ func (u *mcpUpstream) rpc(ctx context.Context, s mcpService, credential mcpCrede
 	if session.version != "" {
 		req.Header.Set("MCP-Protocol-Version", session.version)
 	}
-	if credential.AccessToken != "" {
+	accessToken := credential.AccessToken
+	if accessToken == "" && credential.Ops != nil {
+		accessToken = string(credential.Ops.Bytes("token"))
+	}
+	if accessToken != "" {
 		header, prefix := "Authorization", "Bearer "
 		if s.AuthKind == "token" {
 			header, prefix = s.Auth.TokenHeader, s.Auth.TokenPrefix
 		}
-		req.Header.Set(header, prefix+credential.AccessToken)
+		req.Header.Set(header, prefix+accessToken)
+	}
+	if s.CatalogID == "github" {
+		req.Header.Set("X-MCP-Toolsets", "context,repos,issues,pull_requests,users,actions")
 	}
 	member, use := mcpEgressContext(ctx)
 	if method == "tools/call" {
@@ -356,6 +377,8 @@ func (u *mcpUpstream) dropSession(service, member string) {
 	}
 }
 
+func (u *mcpUpstream) dropService(service string) { u.dropSession(service, "") }
+
 func (u *mcpUpstream) dropMemberSessions(member string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -367,7 +390,7 @@ func (u *mcpUpstream) dropMemberSessions(member string) {
 }
 
 func (u *mcpUpstream) withSession(ctx context.Context, s mcpService, member string, binding int64, credential mcpCredential,
-	call func(mcpUpstreamSession) error) error {
+	retry bool, call func(mcpUpstreamSession) error) error {
 	key := mcpSessionKey{s.ID, member}
 	session, cached := u.cachedSession(key, binding)
 	if cached {
@@ -376,6 +399,9 @@ func (u *mcpUpstream) withSession(ctx context.Context, s mcpService, member stri
 			return err
 		}
 		u.dropSession(s.ID, member)
+		if !retry {
+			return err
+		}
 	}
 	session, err := u.initialize(ctx, s, credential)
 	if err != nil {
@@ -389,7 +415,7 @@ func (u *mcpUpstream) withSession(ctx context.Context, s mcpService, member stri
 
 func (u *mcpUpstream) listTools(ctx context.Context, s mcpService, member string, binding int64, credential mcpCredential, initial bool) ([]mcpCatalogTool, error) {
 	tools := make([]mcpCatalogTool, 0)
-	err := u.withSession(ctx, s, member, binding, credential, func(session mcpUpstreamSession) error {
+	err := u.withSession(ctx, s, member, binding, credential, true, func(session mcpUpstreamSession) error {
 		tools = tools[:0]
 		cursor := ""
 		seen := make(map[string]bool)
@@ -496,20 +522,52 @@ func mcpTrimRunes(text string, maxRunes int) string {
 	return text
 }
 
+type mcpPreventToolReplay struct{}
+
 func (u *mcpUpstream) callTool(ctx context.Context, s mcpService, member string, binding int64, credential mcpCredential,
 	tool string, args json.RawMessage) (json.RawMessage, bool, error) {
+	if strings.HasPrefix(s.Endpoint, "builtin:") || s.CatalogID == "github" && tool == "list_runners" {
+		use, _ := ext.OpsCredentialUseOf(ctx)
+		result, err := u.opsVendorCall(ctx, s, member, credential, binding, tool, args, use.CallID)
+		if err != nil {
+			return nil, false, err
+		}
+		frame, err := json.Marshal(map[string]any{
+			"content":           []map[string]string{{"type": "text", "text": string(result)}},
+			"structuredContent": result,
+		})
+		return frame, false, err
+	}
 	if len(args) == 0 {
 		args = json.RawMessage("{}")
 	}
 	var content json.RawMessage
 	var truncated bool
-	err := u.withSession(ctx, s, member, binding, credential, func(session mcpUpstreamSession) error {
+	err := u.withSession(ctx, s, member, binding, credential, ctx.Value(mcpPreventToolReplay{}) == nil, func(session mcpUpstreamSession) error {
 		var err error
 		content, _, truncated, err = u.rpc(ctx, s, credential, session, "tools/call",
 			map[string]any{"name": tool, "arguments": args}, true)
 		return err
 	})
 	return content, truncated, err
+}
+
+func (u *mcpUpstream) opsVendorCall(ctx context.Context, svc mcpService, member string, credential mcpCredential,
+	binding int64, tool string, args json.RawMessage, callID string) (json.RawMessage, error) {
+	entry, found := u.outbound.app.mcp.catalog.Find(svc.CatalogID)
+	if !found {
+		return nil, opsconn.ErrUnknownTool
+	}
+	if connector := opsconn.For(entry, func(req *http.Request) (*http.Response, error) {
+		return u.outbound.do(svc.outboundFor(member, "call"), req)
+	}); connector != nil && (entry.Source != "official" || tool == "list_runners") {
+		return connector.Call(ctx, credential.Ops, tool, args, callID)
+	}
+	result, cut, err := u.callTool(ctx, svc, member, binding, credential, tool, args)
+	if err != nil {
+		return nil, err
+	}
+	return frameResult(result, svc.DisplayName, false, cut, credential)
 }
 
 func frameResult(raw json.RawMessage, name string, en, truncated bool, credential mcpCredential) (json.RawMessage, error) {
@@ -533,7 +591,7 @@ func frameResult(raw json.RawMessage, name string, en, truncated bool, credentia
 	if truncated {
 		if text, ok := content[len(content)-1].(map[string]any); ok {
 			if value, ok := text["text"].(string); ok {
-				text["text"] = mcpTrimPartialCredential(value, credential)
+				text["text"] = opsconn.Redact(value, true, credential.redactionFields()...)
 			}
 		}
 		content = append(content, map[string]any{"type": "text", "text": cut})
@@ -548,21 +606,6 @@ func frameResult(raw json.RawMessage, name string, en, truncated bool, credentia
 	result["content"] = content
 	clean := redactCredential(result, credential)
 	return json.Marshal(clean)
-}
-
-func mcpTrimPartialCredential(text string, credential mcpCredential) string {
-	for _, secret := range []string{credential.AccessToken, credential.RefreshToken} {
-		if len(secret) == 0 || strings.HasSuffix(text, secret) {
-			continue
-		}
-		for n := min(len(text), len(secret)-1); n > 0; n-- {
-			if strings.HasSuffix(text, secret[:n]) {
-				text = text[:len(text)-n]
-				break
-			}
-		}
-	}
-	return text
 }
 
 func mcpNetworkFailure(err error) error {

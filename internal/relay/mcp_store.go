@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 
+	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/relay/dbpolicy"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -34,21 +35,23 @@ var errBindingStateChanged = errors.New("mcp binding state changed")
 type mcpStore struct{ db *sql.DB }
 
 type mcpAuthConfig struct {
-	TokenHeader        string   `json:"tokenHeader,omitempty"`
-	TokenPrefix        string   `json:"tokenPrefix,omitempty"`
-	ClientID           string   `json:"clientId,omitempty"`
-	AuthorizationURL   string   `json:"authorizationUrl,omitempty"`
-	TokenURL           string   `json:"tokenUrl,omitempty"`
-	RegistrationURL    string   `json:"registrationUrl,omitempty"`
-	Resource           string   `json:"resource,omitempty"`
-	OAuthScope         string   `json:"oauthScope,omitempty"`
-	ClientAuthMethod   string   `json:"clientAuthMethod,omitempty"`
-	RegistrationHash   string   `json:"registrationHash,omitempty"`
-	EgressPendingHosts []string `json:"egressPendingHosts,omitempty"`
-	ConfiguredClientID string   `json:"configuredClientId,omitempty"`
+	ServerKey          *ext.OpsServerKey `json:"serverKey,omitempty"`
+	TokenHeader        string            `json:"tokenHeader,omitempty"`
+	TokenPrefix        string            `json:"tokenPrefix,omitempty"`
+	ClientID           string            `json:"clientId,omitempty"`
+	AuthorizationURL   string            `json:"authorizationUrl,omitempty"`
+	TokenURL           string            `json:"tokenUrl,omitempty"`
+	RegistrationURL    string            `json:"registrationUrl,omitempty"`
+	Resource           string            `json:"resource,omitempty"`
+	OAuthScope         string            `json:"oauthScope,omitempty"`
+	ClientAuthMethod   string            `json:"clientAuthMethod,omitempty"`
+	RegistrationHash   string            `json:"registrationHash,omitempty"`
+	EgressPendingHosts []string          `json:"egressPendingHosts,omitempty"`
+	ConfiguredClientID string            `json:"configuredClientId,omitempty"`
 }
 
 type mcpService struct {
+	CatalogID, WriteMode                                                 string
 	EgressMachineID                                                      string
 	EgressHosts                                                          []string
 	ID, ScopeID, Name, DisplayName, Endpoint, AuthKind, State, CreatedBy string
@@ -61,6 +64,7 @@ type mcpService struct {
 
 type mcpCatalogTool struct {
 	Name, ExposedName, Title, Description, Access string
+	Risk, WriteMode                               string
 	InputSchema                                   json.RawMessage
 	ReadOnly                                      bool
 }
@@ -87,20 +91,23 @@ type mcpSkill struct {
 	CreatedAt, UpdatedAt                                                 int64
 }
 
-const mcpServiceColumns = "id,scope,scope_id,name,display_name,endpoint,auth_kind,auth_json,client_secret_ct,state,catalog_at_ms,catalog_needs_binding,created_by,created_at_ms,updated_at_ms,egress_machine_id,egress_hosts"
-const mcpToolColumns = "tool_name,exposed_name,title,description,input_schema,read_only,access"
+const defaultOpsWriteMode = "direct"
+
+const mcpServiceColumns = "id,scope,scope_id,name,display_name,endpoint,auth_kind,auth_json,client_secret_ct,state,catalog_at_ms,catalog_needs_binding,created_by,created_at_ms,updated_at_ms,egress_machine_id,egress_hosts,catalog_id,write_mode"
+const mcpToolColumns = "tool_name,exposed_name,title,description,input_schema,read_only,access,risk,write_mode"
 const mcpBindingColumns = "service_id,member,state,secret_ct,expires_at_ms,revoked_by,revoked_at_ms,created_at_ms,updated_at_ms,credential_ref"
 const mcpSkillColumns = "id,scope,scope_id,name,title,summary,body,tool_refs,state,version,created_by,updated_by,created_at_ms,updated_at_ms"
 
 func scanMCPService(row interface{ Scan(...any) error }) (mcpService, error) {
 	var s mcpService
 	var auth, hosts []byte
-	var machine sql.NullString
-	err := row.Scan(&s.ID, &s.Scope, &s.ScopeID, &s.Name, &s.DisplayName, &s.Endpoint, &s.AuthKind, &auth, &s.ClientSecretCT, &s.State, &s.CatalogAt, &s.CatalogNeedsBinding, &s.CreatedBy, &s.CreatedAt, &s.UpdatedAt, &machine, &hosts)
+	var machine, catalog sql.NullString
+	err := row.Scan(&s.ID, &s.Scope, &s.ScopeID, &s.Name, &s.DisplayName, &s.Endpoint, &s.AuthKind, &auth, &s.ClientSecretCT, &s.State, &s.CatalogAt, &s.CatalogNeedsBinding, &s.CreatedBy, &s.CreatedAt, &s.UpdatedAt, &machine, &hosts, &catalog, &s.WriteMode)
 	if err == nil {
 		err = json.Unmarshal(auth, &s.Auth)
 	}
 	s.EgressMachineID = machine.String
+	s.CatalogID = catalog.String
 	if err == nil && len(hosts) != 0 {
 		err = json.Unmarshal(hosts, &s.EgressHosts)
 	}
@@ -204,6 +211,12 @@ func (s mcpStore) nameVisibleConflict(ctx context.Context, scope wire.MCPSource,
 }
 
 func (s mcpStore) createService(ctx context.Context, v mcpService, tools []mcpCatalogTool) error {
+	return s.transaction(ctx, func(tx *sql.Tx) error {
+		return insertMCPService(ctx, tx, v, tools)
+	})
+}
+
+func insertMCPService(ctx context.Context, tx *sql.Tx, v mcpService, tools []mcpCatalogTool) error {
 	auth, err := json.Marshal(v.Auth)
 	if err != nil {
 		return err
@@ -212,14 +225,16 @@ func (s mcpStore) createService(ctx context.Context, v mcpService, tools []mcpCa
 	if err != nil {
 		return err
 	}
-	return s.transaction(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "INSERT INTO mcp_services ("+mcpServiceColumns+") VALUES ("+mcpSQLSlots(17)+")",
-			v.ID, v.Scope, v.ScopeID, v.Name, v.DisplayName, v.Endpoint, v.AuthKind, auth, v.ClientSecretCT, v.State, v.CatalogAt, v.CatalogNeedsBinding, v.CreatedBy, v.CreatedAt, v.UpdatedAt, mcpNullableString(v.EgressMachineID), hosts)
-		if err != nil {
-			return err
-		}
-		return writeMCPCatalog(ctx, tx, v.ID, tools)
-	})
+	if v.WriteMode == "" {
+		v.WriteMode = defaultOpsWriteMode
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO mcp_services ("+mcpServiceColumns+") VALUES ("+mcpSQLSlots(19)+")",
+		v.ID, v.Scope, v.ScopeID, v.Name, v.DisplayName, v.Endpoint, v.AuthKind, auth, v.ClientSecretCT, v.State, v.CatalogAt, v.CatalogNeedsBinding, v.CreatedBy, v.CreatedAt, v.UpdatedAt,
+		mcpNullableString(v.EgressMachineID), hosts, mcpNullableString(v.CatalogID), v.WriteMode)
+	if err != nil {
+		return err
+	}
+	return writeMCPCatalog(ctx, tx, v.ID, tools)
 }
 
 func mcpNullableString(value string) sql.NullString {
@@ -304,7 +319,9 @@ func (s mcpStore) deleteService(ctx context.Context, id string, expected int64) 
 
 func scanMCPCatalogTool(row interface{ Scan(...any) error }) (mcpCatalogTool, error) {
 	var tool mcpCatalogTool
-	err := row.Scan(&tool.Name, &tool.ExposedName, &tool.Title, &tool.Description, &tool.InputSchema, &tool.ReadOnly, &tool.Access)
+	var risk, writeMode sql.NullString
+	err := row.Scan(&tool.Name, &tool.ExposedName, &tool.Title, &tool.Description, &tool.InputSchema, &tool.ReadOnly, &tool.Access, &risk, &writeMode)
+	tool.Risk, tool.WriteMode = risk.String, writeMode.String
 	return tool, err
 }
 
@@ -315,8 +332,9 @@ func (s mcpStore) listTools(ctx context.Context, serviceID string) ([]mcpCatalog
 
 func writeMCPCatalog(ctx context.Context, tx *sql.Tx, id string, tools []mcpCatalogTool) error {
 	for _, tool := range tools {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO mcp_service_tools (service_id,"+mcpToolColumns+") VALUES (?,?,?,?,?,?,?,?)",
-			id, tool.Name, tool.ExposedName, tool.Title, tool.Description, []byte(tool.InputSchema), tool.ReadOnly, tool.Access); err != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO mcp_service_tools (service_id,"+mcpToolColumns+") VALUES ("+mcpSQLSlots(10)+")",
+			id, tool.Name, tool.ExposedName, tool.Title, tool.Description, []byte(tool.InputSchema), tool.ReadOnly, tool.Access,
+			mcpNullableString(tool.Risk), mcpNullableString(tool.WriteMode)); err != nil {
 			return err
 		}
 	}
@@ -345,6 +363,8 @@ func (s mcpStore) replaceCatalog(ctx context.Context, v mcpService, incoming []m
 				incoming[i].Access = old.Access
 				incoming[i].ReadOnly = old.ReadOnly
 				incoming[i].ExposedName = old.ExposedName
+				incoming[i].Risk = old.Risk
+				incoming[i].WriteMode = old.WriteMode
 			}
 		}
 		if err := assignExposedNames(v.Name, incoming, byName); err != nil {

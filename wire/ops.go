@@ -1,0 +1,174 @@
+package wire
+
+type LocalText struct {
+	ZH string `json:"zh"`
+	EN string `json:"en"`
+}
+
+type Money struct {
+	AmountMinor int64  `json:"amountMinor"`
+	Currency    string `json:"currency"`
+}
+
+type OpsCredField struct {
+	Key    string    `json:"key"`
+	Label  LocalText `json:"label"`
+	Secret bool      `json:"secret"`
+}
+
+type OpsToolView struct {
+	Name  string    `json:"name"`
+	Label LocalText `json:"label"`
+	Risk  string    `json:"risk"`
+}
+
+type OpsCatalogEntry struct {
+	ID           string         `json:"id"`
+	Name         LocalText      `json:"name"`
+	Blurb        LocalText      `json:"blurb"`
+	Source       string         `json:"source"`
+	AuthKind     string         `json:"authKind"`
+	Fields       []OpsCredField `json:"fields"`
+	Provides     []string       `json:"provides"`
+	Tools        []OpsToolView  `json:"tools"`
+	Help         LocalText      `json:"help"`
+	CloudServers bool           `json:"cloudServers,omitempty"`
+}
+
+type OpsEgress struct {
+	MachineID   string `json:"machineId"`
+	MachineName string `json:"machineName"`
+	Online      bool   `json:"online"`
+}
+
+type OpsConnection struct {
+	ServiceID  string        `json:"serviceId"`
+	CatalogID  string        `json:"catalogId"`
+	Name       string        `json:"name"`
+	Account    string        `json:"account"`
+	Scope      string        `json:"scope"`
+	Health     string        `json:"health"`
+	HealthCode string        `json:"healthCode,omitempty"`
+	ExpiresAt  string        `json:"expiresAt,omitempty"`
+	Egress     *OpsEgress    `json:"egress,omitempty"`
+	Billing    *OpsBilling   `json:"billing,omitempty"`
+	Resources  *OpsResources `json:"resources,omitempty"`
+	WriteMode  string        `json:"writeMode"`
+}
+
+type OpsBillItem struct {
+	Label  string `json:"label"`
+	Amount Money  `json:"amount"`
+}
+
+type OpsBilling struct {
+	Status      string        `json:"status"`
+	Balance     *Money        `json:"balance,omitempty"`
+	MonthToDate *Money        `json:"monthToDate,omitempty"`
+	Forecast    *Money        `json:"forecast,omitempty"`
+	LastMonth   *Money        `json:"lastMonth,omitempty"`
+	Items       []OpsBillItem `json:"items,omitempty"`
+	FetchedAt   string        `json:"fetchedAt"`
+}
+
+type OpsResources struct {
+	Status    string        `json:"status"`
+	Total     int           `json:"total"`
+	Rows      []OpsResource `json:"rows"`
+	Next      string        `json:"next,omitempty"`
+	FetchedAt string        `json:"fetchedAt"`
+}
+
+type OpsResource struct {
+	ID          string   `json:"id"`
+	Kind        string   `json:"kind"`
+	Name        string   `json:"name"`
+	State       string   `json:"state"`
+	Region      string   `json:"region,omitempty"`
+	Monthly     *Money   `json:"monthly,omitempty"`
+	Detail      string   `json:"detail,omitempty"`
+	DeviceID    string   `json:"deviceId,omitempty"`
+	KiteManaged bool     `json:"kiteManaged,omitempty"`
+	Actions     []string `json:"actions"`
+}
+
+type OpsCallView struct {
+	CallID       string      `json:"callId"`
+	ServiceID    string      `json:"serviceId"`
+	ServiceName  string      `json:"serviceName"`
+	Tool         string      `json:"tool"`
+	ToolLabel    string      `json:"toolLabel"`
+	Risk         string      `json:"risk"`
+	Status       string      `json:"status"`
+	Code         string      `json:"code,omitempty"`
+	Kind         string      `json:"kind"`
+	Who          OpsActor    `json:"who"`
+	Preview      *OpsPreview `json:"preview,omitempty"`
+	PriorUnknown bool        `json:"priorUnknown,omitempty"`
+	SettledBy    string      `json:"settledBy,omitempty"`
+	CatalogID    string      `json:"catalogId,omitempty"`
+	ServerID     string      `json:"serverId,omitempty"`
+	CreatedAt    string      `json:"createdAt"`
+	DecidedAt    string      `json:"decidedAt,omitempty"`
+	FinishedAt   string      `json:"finishedAt,omitempty"`
+	ExpiresAt    string      `json:"expiresAt,omitempty"`
+}
+
+type OpsActor struct {
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+	SessionID  string `json:"sessionId,omitempty"`
+	ActionID   string `json:"actionId,omitempty"`
+	ActionName string `json:"actionName,omitempty"`
+}
+
+type OpsQuote struct {
+	Unit            Money  `json:"unit"`
+	Per             string `json:"per"`
+	Bandwidth       *Money `json:"bandwidth,omitempty"`
+	MonthlyEstimate *Money `json:"monthlyEstimate,omitempty"`
+	RevalidatedAt   string `json:"revalidatedAt,omitempty"`
+}
+
+type OpsPreviewItem struct {
+	Kind    string     `json:"kind"`
+	Name    string     `json:"name"`
+	Detail  *LocalText `json:"detail,omitempty"`
+	Note    *LocalText `json:"note,omitempty"`
+	Cost    *Money     `json:"cost,omitempty"`
+	CostPer string     `json:"costPer,omitempty"`
+}
+
+type OpsPreview struct {
+	Summary     LocalText        `json:"summary"`
+	Lines       []LocalText      `json:"lines"`
+	Quote       *OpsQuote        `json:"quote,omitempty"`
+	Deletes     []OpsPreviewItem `json:"deletes,omitempty"`
+	KeepsBilled []OpsPreviewItem `json:"keepsBilled,omitempty"`
+	KeepsFree   []OpsPreviewItem `json:"keepsFree,omitempty"`
+	Reason      string           `json:"reason,omitempty"`
+	PreviewHash string           `json:"previewHash"`
+}
+
+type OpsNeedsConfirmation struct {
+	Status      string      `json:"status"`
+	CallID      string      `json:"callId"`
+	DecisionIDs []string    `json:"decisionIds"`
+	Preview     *OpsPreview `json:"preview"`
+}
+
+type OpsOverview struct {
+	Connections []OpsConnection `json:"connections"`
+}
+
+type OpsCallsPage struct {
+	Calls []OpsCallView `json:"calls"`
+	Next  string        `json:"next,omitempty"`
+}
+
+type OpsReleasePreview struct {
+	OpsPreview
+	MonthToDate *Money    `json:"monthToDate,omitempty"`
+	ServerName  string    `json:"serverName"`
+	Provider    LocalText `json:"provider"`
+}

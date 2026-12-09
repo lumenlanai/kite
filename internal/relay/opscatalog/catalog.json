@@ -1,0 +1,115 @@
+[
+  {
+    "id": "cloudflare",
+    "name": {"zh": "Cloudflare", "en": "Cloudflare"},
+    "blurb": {"zh": "网站、域名解析与用量费用", "en": "Sites, DNS and usage costs"},
+    "source": "kite",
+    "endpoint": "builtin:cloudflare",
+    "hosts": ["api.cloudflare.com"],
+    "auth": {"kind": "token", "credentialType": "api_token", "fields": [{"key": "token", "label": {"zh": "令牌", "en": "Token"}, "secret": true, "vaultField": "secret"}], "header": {"name": "Authorization", "prefix": "Bearer "}, "help": {"zh": "使用有域名和解析权限的 API 令牌。读取费用需要账单读取权限。", "en": "Use an API token with zone and DNS access. Usage costs require Billing Read."}},
+    "provides": ["billing", "resources", "health", "activity"],
+    "probeTool": "get_account",
+    "standard": {"billing": "get_billing", "resources": "list_resources"},
+    "tools": [
+      {"name": "get_account", "risk": "read", "label": {"zh": "查看账号", "en": "Get account"}, "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}},
+      {"name": "get_billing", "risk": "read", "label": {"zh": "查看用量费用", "en": "Get usage costs"}, "inputSchema": {"type": "object", "properties": {"accountId": {"type": "string"}}, "additionalProperties": false}},
+      {"name": "list_resources", "risk": "read", "label": {"zh": "查看域名", "en": "List zones"}, "inputSchema": {"type": "object", "properties": {"cursor": {"type": "string"}}, "additionalProperties": false}},
+      {"name": "list_dns_records", "risk": "read", "label": {"zh": "查看解析记录", "en": "List DNS records"}, "inputSchema": {"type": "object", "properties": {"zoneId": {"type": "string"}, "cursor": {"type": "string"}}, "required": ["zoneId"], "additionalProperties": false}},
+      {"name": "get_dns_record", "risk": "read", "label": {"zh": "查看解析记录详情", "en": "Get DNS record"}, "inputSchema": {"type": "object", "properties": {"zoneId": {"type": "string"}, "recordId": {"type": "string"}}, "required": ["zoneId", "recordId"], "additionalProperties": false}},
+      {"name": "create_dns_record", "risk": "write", "label": {"zh": "添加解析记录", "en": "Create DNS record"}, "inputSchema": {"type": "object", "properties": {"zoneId": {"type": "string"}, "name": {"type": "string"}, "type": {"type": "string"}, "content": {"type": "string"}, "ttl": {"type": "integer"}, "proxied": {"type": "boolean"}}, "required": ["zoneId", "name", "type", "content"], "additionalProperties": false}},
+      {"name": "update_dns_record", "risk": "write", "label": {"zh": "修改解析记录", "en": "Update DNS record"}, "inputSchema": {"type": "object", "properties": {"zoneId": {"type": "string"}, "recordId": {"type": "string"}, "name": {"type": "string"}, "type": {"type": "string"}, "content": {"type": "string"}, "ttl": {"type": "integer"}, "proxied": {"type": "boolean"}}, "required": ["zoneId", "recordId"], "additionalProperties": false}},
+      {"name": "delete_dns_record", "risk": "delete", "label": {"zh": "删除解析记录", "en": "Delete DNS record"}, "inputSchema": {"type": "object", "properties": {"zoneId": {"type": "string"}, "recordId": {"type": "string"}}, "required": ["zoneId", "recordId"], "additionalProperties": false}, "previewTool": "get_dns_record"}
+    ]
+  },
+  {
+    "id": "aliyun",
+    "name": {"zh": "阿里云", "en": "Alibaba Cloud"},
+    "blurb": {"zh": "云服务器、存储、账单", "en": "Servers, storage, billing"},
+    "source": "kite",
+    "endpoint": "builtin:aliyun",
+    "hosts": ["ecs.*.aliyuncs.com", "business.aliyuncs.com", "vpc.*.aliyuncs.com", "alidns.aliyuncs.com"],
+    "auth": {"kind": "access_key", "credentialType": "access_key", "fields": [{"key": "access_key_id", "label": {"zh": "AccessKey ID", "en": "AccessKey ID"}, "secret": false, "vaultField": "access_key_id"}, {"key": "access_key_secret", "label": {"zh": "AccessKey Secret", "en": "AccessKey Secret"}, "secret": true, "vaultField": "secret"}], "header": null, "help": {"zh": "使用单独的运维子账号，按要用的功能授权。", "en": "Use a dedicated RAM account with permissions for the operations you need."}, "policyHint": ["AliyunECSFullAccess", "AliyunVPCFullAccess", "AliyunBSSReadOnlyAccess"]},
+    "provides": ["billing", "resources", "health", "activity"],
+    "probeTool": "get_account",
+    "standard": {"billing": "get_billing", "resources": "list_resources", "quote_server": "quote_server", "create_server": "create_server", "release_preview": "preview_release_server", "release_server": "release_server"},
+    "topUpUrl": "https://usercenter2.aliyun.com/finance/fund-management/recharge",
+    "regions": ["cn-hangzhou", "cn-beijing", "cn-shanghai", "cn-shenzhen", "ap-southeast-1", "us-west-1"],
+    "tools": [
+      {"name": "get_account", "risk": "read", "label": {"zh": "查看账号", "en": "Get account"}, "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}},
+      {"name": "get_billing", "risk": "read", "label": {"zh": "查看费用", "en": "Get billing"}, "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}},
+      {"name": "list_resources", "risk": "read", "label": {"zh": "查看资源", "en": "List resources"}, "inputSchema": {"type": "object", "properties": {"region": {"type": "string"}, "kind": {"type": "string"}, "cursor": {"type": "string"}}, "additionalProperties": false}},
+      {"name": "list_network", "risk": "read", "label": {"zh": "查看网络", "en": "List networks"}, "inputSchema": {"type": "object", "properties": {"region": {"type": "string"}}, "required": ["region"], "additionalProperties": false}},
+      {"name": "quote_server", "risk": "read", "label": {"zh": "查看服务器报价", "en": "Quote server"}, "inputSchema": {"type": "object", "properties": {"region": {"type": "string"}, "instanceType": {"type": "string"}, "image": {"type": "string"}, "diskGiB": {"type": "integer"}, "bandwidthMbps": {"type": "integer"}, "zone": {"type": "string"}}, "required": ["region", "instanceType", "image", "diskGiB"], "additionalProperties": false}},
+      {"name": "ensure_network", "risk": "write", "label": {"zh": "准备网络", "en": "Prepare network"}, "inputSchema": {"type": "object", "properties": {"region": {"type": "string"}, "instanceType": {"type": "string"}, "zone": {"type": "string"}}, "required": ["region", "instanceType"], "additionalProperties": false}, "reconcilable": true},
+      {"name": "create_server", "risk": "cost", "label": {"zh": "创建服务器", "en": "Create server"}, "inputSchema": {"type": "object", "properties": {"region": {"type": "string"}, "instanceType": {"type": "string"}, "image": {"type": "string"}, "diskGiB": {"type": "integer"}, "zone": {"type": "string"}, "name": {"type": "string"}, "bandwidthMbps": {"type": "integer"}}, "required": ["region", "instanceType", "image", "diskGiB"], "additionalProperties": false}, "previewTool": "quote_server", "reconcilable": true},
+      {"name": "stop_server", "risk": "write", "label": {"zh": "停止服务器", "en": "Stop server"}, "inputSchema": {"type": "object", "properties": {"region": {"type": "string"}, "instanceId": {"type": "string"}}, "required": ["region", "instanceId"], "additionalProperties": false}, "reconcilable": true},
+      {"name": "preview_start_server", "risk": "read", "label": {"zh": "预览服务器开机费用", "en": "Preview server start"}, "inputSchema": {"type": "object", "properties": {"instanceId": {"type": "string"}, "region": {"type": "string"}}, "required": ["instanceId"], "additionalProperties": false}},
+      {"name": "start_server", "risk": "cost", "label": {"zh": "启动服务器", "en": "Start server"}, "inputSchema": {"type": "object", "properties": {"instanceId": {"type": "string"}, "region": {"type": "string"}}, "required": ["instanceId"], "additionalProperties": false}, "previewTool": "preview_start_server", "reconcilable": true},
+      {"name": "preview_release_server", "risk": "read", "label": {"zh": "查看释放清单", "en": "Preview server release"}, "inputSchema": {"type": "object", "properties": {"region": {"type": "string"}, "instanceId": {"type": "string"}, "deleteDisks": {"type": "boolean"}}, "required": ["region", "instanceId"], "additionalProperties": false}},
+      {"name": "release_server", "risk": "delete", "label": {"zh": "释放服务器", "en": "Release server"}, "inputSchema": {"type": "object", "properties": {"region": {"type": "string"}, "instanceId": {"type": "string"}, "deleteDisks": {"type": "boolean"}}, "required": ["region", "instanceId"], "additionalProperties": false}, "previewTool": "preview_release_server", "reconcilable": true},
+      {"name": "list_dns_records", "risk": "read", "label": {"zh": "查看解析记录", "en": "List DNS records"}, "inputSchema": {"type": "object", "properties": {"domain": {"type": "string"}}, "required": ["domain"], "additionalProperties": false}}
+    ]
+  },
+  {
+    "id": "volcengine",
+    "name": {"zh": "火山引擎", "en": "Volcano Engine"},
+    "blurb": {"zh": "云服务器、网络、账单", "en": "Servers, networks and billing"},
+    "source": "kite",
+    "endpoint": "builtin:volcengine",
+    "hosts": ["open.volcengineapi.com", "billing.volcengineapi.com"],
+    "regions": ["cn-beijing", "cn-guangzhou"],
+    "auth": {"kind": "access_key", "credentialType": "access_key", "fields": [{"key": "access_key_id", "label": {"zh": "AccessKey ID", "en": "AccessKey ID"}, "secret": false, "vaultField": "access_key_id"}, {"key": "access_key_secret", "label": {"zh": "AccessKey Secret", "en": "AccessKey Secret"}, "secret": true, "vaultField": "secret"}], "header": null, "help": {"zh": "使用单独的运维子账号，按要用的功能授权。", "en": "Use a dedicated sub-account with permissions for the operations you need."}, "policyHint": ["ECSFullAccess", "BillingCenterReadOnlyAccess"]},
+    "provides": ["billing", "resources", "health", "activity"],
+    "probeTool": "get_account",
+    "standard": {"billing": "get_billing", "resources": "list_resources", "release_preview": "preview_release_server", "release_server": "release_server"},
+    "tools": [
+      {"name": "get_account", "risk": "read", "label": {"zh": "查看账号", "en": "Get account"}, "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}},
+      {"name": "get_billing", "risk": "read", "label": {"zh": "查看费用", "en": "Get billing"}, "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}},
+      {"name": "list_resources", "risk": "read", "label": {"zh": "查看资源", "en": "List resources"}, "inputSchema": {"type": "object", "properties": {"region": {"type": "string"}, "kind": {"type": "string"}, "cursor": {"type": "string"}}, "additionalProperties": false}},
+      {"name": "list_network", "risk": "read", "label": {"zh": "查看网络", "en": "List networks"}, "inputSchema": {"type": "object", "properties": {"region": {"type": "string"}}, "required": ["region"], "additionalProperties": false}},
+      {"name": "ensure_network", "risk": "write", "label": {"zh": "准备网络", "en": "Prepare network"}, "inputSchema": {"type": "object", "properties": {"region": {"type": "string"}, "instanceType": {"type": "string"}, "zone": {"type": "string"}}, "required": ["region", "instanceType"], "additionalProperties": false}, "reconcilable": true},
+      {"name": "stop_server", "risk": "write", "label": {"zh": "停止服务器", "en": "Stop server"}, "inputSchema": {"type": "object", "properties": {"region": {"type": "string"}, "instanceId": {"type": "string"}}, "required": ["region", "instanceId"], "additionalProperties": false}, "reconcilable": true},
+      {"name": "preview_start_server", "risk": "read", "label": {"zh": "预览服务器开机费用", "en": "Preview server start"}, "inputSchema": {"type": "object", "properties": {"instanceId": {"type": "string"}, "region": {"type": "string"}}, "required": ["instanceId"], "additionalProperties": false}},
+      {"name": "start_server", "risk": "cost", "label": {"zh": "启动服务器", "en": "Start server"}, "inputSchema": {"type": "object", "properties": {"instanceId": {"type": "string"}, "region": {"type": "string"}}, "required": ["instanceId"], "additionalProperties": false}, "previewTool": "preview_start_server", "reconcilable": true},
+      {"name": "preview_release_server", "risk": "read", "label": {"zh": "查看释放清单", "en": "Preview server release"}, "inputSchema": {"type": "object", "properties": {"region": {"type": "string"}, "instanceId": {"type": "string"}}, "required": ["region", "instanceId"], "additionalProperties": false}},
+      {"name": "release_server", "risk": "delete", "label": {"zh": "释放服务器", "en": "Release server"}, "inputSchema": {"type": "object", "properties": {"region": {"type": "string"}, "instanceId": {"type": "string"}}, "required": ["region", "instanceId"], "additionalProperties": false}, "previewTool": "preview_release_server", "reconcilable": true}
+    ]
+  },
+  {
+    "id": "postmark",
+    "name": {"zh": "Postmark", "en": "Postmark"},
+    "blurb": {"zh": "发信域名", "en": "Sending domains"},
+    "source": "kite",
+    "endpoint": "builtin:postmark",
+    "hosts": ["api.postmarkapp.com"],
+    "auth": {"kind": "token", "credentialType": "api_token", "fields": [{"key": "token", "label": {"zh": "令牌", "en": "Token"}, "secret": true, "vaultField": "secret"}], "header": {"name": "X-Postmark-Account-Token", "prefix": ""}, "help": {"zh": "使用账号令牌管理发信域名。", "en": "Use an account token to manage sending domains."}},
+    "provides": ["resources", "health", "activity"],
+    "probeTool": "get_account",
+    "standard": {"resources": "list_resources"},
+    "tools": [
+      {"name": "get_account", "risk": "read", "label": {"zh": "查看账号", "en": "Get account"}, "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}},
+      {"name": "list_resources", "risk": "read", "label": {"zh": "查看发信资源", "en": "List mail resources"}, "inputSchema": {"type": "object", "properties": {"kind": {"type": "string"}, "cursor": {"type": "string"}}, "additionalProperties": false}},
+      {"name": "get_domain", "risk": "read", "label": {"zh": "查看发信域名", "en": "Get sending domain"}, "inputSchema": {"type": "object", "properties": {"domainId": {"type": "integer"}}, "required": ["domainId"], "additionalProperties": false}},
+      {"name": "create_domain", "risk": "write", "label": {"zh": "创建发信域名", "en": "Create sending domain"}, "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"], "additionalProperties": false}},
+      {"name": "verify_dkim", "risk": "write", "label": {"zh": "验证 DKIM", "en": "Verify DKIM"}, "inputSchema": {"type": "object", "properties": {"domainId": {"type": "integer"}}, "required": ["domainId"], "additionalProperties": false}},
+      {"name": "verify_return_path", "risk": "write", "label": {"zh": "验证退信地址", "en": "Verify return path"}, "inputSchema": {"type": "object", "properties": {"domainId": {"type": "integer"}}, "required": ["domainId"], "additionalProperties": false}},
+      {"name": "delete_domain", "risk": "delete", "label": {"zh": "删除发信域名", "en": "Delete sending domain"}, "inputSchema": {"type": "object", "properties": {"domainId": {"type": "integer"}}, "required": ["domainId"], "additionalProperties": false}, "previewTool": "get_domain"}
+    ]
+  },
+  {
+    "id": "github",
+    "name": {"zh": "GitHub", "en": "GitHub"},
+    "blurb": {"zh": "GitHub 官方 MCP 与调用记录", "en": "Official GitHub MCP and call history"},
+    "source": "official",
+    "endpoint": "https://api.githubcopilot.com/mcp/",
+    "hosts": ["api.githubcopilot.com", "api.github.com"],
+    "auth": {"kind": "token", "credentialType": "api_token", "fields": [{"key": "token", "label": {"zh": "令牌", "en": "Token"}, "secret": true, "vaultField": "secret"}], "header": {"name": "Authorization", "prefix": "Bearer "}, "help": {"zh": "使用已授予所需权限的个人访问令牌。", "en": "Use a personal access token with the permissions you need."}},
+    "provides": ["resources", "health", "activity"],
+    "probeTool": "get_me",
+    "standard": {"resources": "list_runners"},
+    "tools": [
+      {"name": "get_me", "risk": "read", "label": {"zh": "查看账号", "en": "Get account"}, "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}},
+      {"name": "list_runners", "risk": "read", "label": {"zh": "查看自托管执行器", "en": "List self-hosted runners"}, "inputSchema": {"type": "object", "properties": {"org": {"type": "string"}, "owner": {"type": "string"}, "repo": {"type": "string"}, "cursor": {"type": "string"}}, "additionalProperties": false}}
+    ]
+  }
+]

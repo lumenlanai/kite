@@ -374,6 +374,7 @@ func New(ctx context.Context, cfg *Config, opts AssembleOptions) (*Relay, error)
 	go func() { defer close(checkpointDone); app.registry.runLastSeenCheckpoints(ctx) }()
 	r.checkpointDone = checkpointDone
 	app.startLoops(ctx, loopPhase("main.runDecisionSweeper"))
+	app.startLoops(ctx, loopPhase("main.sweepOpsCalls"))
 	// daemon P0 终态可靠收件箱：只在 MySQL durable 实现下处理；内存 fallback 不宣告
 	// ACK 能力也不启动 worker，避免 relay 重启后丢掉已 ACK 的事件。
 	app.startTerminalInboxSchedule(ctx)

@@ -47,7 +47,7 @@ func MCPServiceTools() []Tool {
 		"maxUserServices": integer(1000), "bindingCallsPerMin": integer(100000),
 		"userCallsPerMin": integer(100000), "userCallsPerDay": integer(10000000),
 	}}
-	return []Tool{
+	return append([]Tool{
 		def(GetMCPLimits, agenttext.T(agenttext.ZH, "mcp.limits.tool.get", nil), true, map[string]any{}),
 		def(PreviewMCPLimitsChange, agenttext.T(agenttext.ZH, "mcp.limits.tool.preview", nil), false, map[string]any{
 			"version": map[string]any{"type": "integer", "minimum": 0}, "values": limitValues,
@@ -70,7 +70,7 @@ func MCPServiceTools() []Tool {
 			map[string]any{"op": choices("create", "update", "enable", "disable", "delete"), "scope": scope(), "skillId": str(),
 				"skill": object(), "change": mcpScopeChangeSchema()}, "op", "scope"),
 		def(GetSkillChange, agenttext.T(agenttext.ZH, "mcp.skill.tool.get_change", nil), true, map[string]any{"decisionId": str()}, "decisionId"),
-	}
+	}, OpsTools()...)
 }
 
 func mcpScopeChangeSchema() map[string]any {
@@ -109,16 +109,17 @@ func MCPManagementSurfaceTools() []Tool {
 
 func IsMCPManagementSurface(name string) bool {
 	switch name {
-	case ListMCPServices, ListSkills, ReadSkill, GetMCPServiceChange, GetSkillChange, PreviewMCPServiceChange, PreviewSkillChange:
+	case ListMCPServices, ListSkills, ReadSkill, GetMCPServiceChange, GetSkillChange, PreviewMCPServiceChange, PreviewSkillChange, CallMCPTool:
 		return true
 	default:
-		return false
+		return IsOps(name)
 	}
 }
 
 func IsMCPServiceRead(name string) bool {
 	switch name {
-	case GetMCPLimits, ListMCPServices, ListSkills, ReadSkill, GetMCPBindingLink, GetMCPServiceChange, GetSkillChange:
+	case GetMCPLimits, ListMCPServices, ListSkills, ReadSkill, GetMCPBindingLink, GetMCPServiceChange, GetSkillChange,
+		GetOpsOverview, ListOpsResources, ListOpsCalls, ListOpsCatalog, GetOpsCall:
 		return true
 	default:
 		return false
@@ -126,5 +127,5 @@ func IsMCPServiceRead(name string) bool {
 }
 
 func IsMCPServicePreview(name string) bool {
-	return name == PreviewMCPServiceChange || name == PreviewSkillChange || name == PreviewMCPLimitsChange
+	return name == PreviewMCPServiceChange || name == PreviewSkillChange || name == PreviewMCPLimitsChange || name == ConnectOpsService
 }

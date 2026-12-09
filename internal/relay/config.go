@@ -328,6 +328,7 @@ type Config struct {
 	// `<base>/invite/<token>`。**从 env 注入，禁硬编码**；空 → 邀请链接回相对路径（前端自拼源）。
 	WebAppBaseURL       string
 	mcpServicesOff      bool
+	opsOff              bool
 	mcpMachineEgress    string
 	mcpPrivateUpstreams map[string]bool
 	mcpPrivateAllowlist []netip.Prefix
@@ -853,6 +854,13 @@ func LoadConfig(edition ext.Edition) (*Config, error) {
 }
 
 func (cfg *Config) loadMCPConfig(getenv func(string, string) string) error {
+	switch getenv("KITE_OPS", "on") {
+	case "on":
+	case "off":
+		cfg.opsOff = true
+	default:
+		return errors.New("KITE_OPS must be on or off")
+	}
 	const serviceKey = "KITE_RELAY_MCP_SERVICES"
 	switch getenv("KITE_RELAY_MCP_SERVICES", "on") {
 	case "on":

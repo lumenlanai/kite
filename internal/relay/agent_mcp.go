@@ -236,6 +236,9 @@ func (a *App) mcpManagementAllowed(id Identity, credential *agentCredential, nam
 	if id.IsDelegated() || !a.mcpEnabled() || !sessiontools.IsMCPManagementSurface(name) {
 		return false
 	}
+	if (sessiontools.IsOps(name) || name == sessiontools.CallMCPTool) && !a.opsEnabled() {
+		return false
+	}
 	if credential == nil {
 		return true
 	}

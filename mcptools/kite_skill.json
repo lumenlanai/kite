@@ -1,7 +1,7 @@
 {
   "name": "云鸢使用规范",
   "toolDescription": "读取带版本的云鸢使用规范：主持、成员、决策卡、远程执行、对话与续接、先后依赖、会话内授权与同时成员数、新会话的默认设置、使用方式（极客模式与对话模式）、记忆、复盘与证据文件；先读规范再操作，当前 tools/list 是能力边界。",
-  "version": 60,
+  "version": 61,
   "criticalRules": [
     "界面叫法与工具名按下面对应：界面上的『会话』就是工具里的 action（`kite_find_action`、`kite_get_action_resume_pack`…），界面上的『对话』就是工具里的 session（`kite_start_session`、`kite_read_session_screen`…）。用户说『会话』先按 action 找，说『对话』才按 session 找。",
     "会话计划由成员名单生成；不要手写计划.md。用户新增要求逐字落成插单，再由主持分拣。",
@@ -11,6 +11,11 @@
     "长期稳定判断才进账号记忆；秘密值、项目进度和临时状态不进记忆。用量缺失写未上报，不估算补齐。"
   ],
   "sections": [
+    {
+      "id": "ops",
+      "title": "运维 / Operations",
+      "body": "先用 kite_get_ops_overview 看已经连接的服务。需要连接时，先用 kite_list_ops_catalog 查目录，再用 kite_connect_ops_service 请用户本人在连接弹框中处理凭据。用 kite_list_ops_resources 分页查看资源，用 kite_list_ops_calls 查看操作记录。通过 kite_call_mcp_tool 调用服务工具时，只读操作可以直接执行。有人在看的对话中，已标为写入的操作按服务设置执行，无人值守或对外调用时先确认。会花钱、删除、没有标级别的操作也要确认。收到 needs_confirmation 时记下 callId，用 kite_get_ops_call 查进度，别重复发起。结局未知时，请用户到服务商页面核对。凭据失效时请用户到「运维」更新。需要本人处理时，请用户去密钥保管应用确认一次。团队成员发起的危险操作由管理员批准。被拒绝后停下。\n\nUse kite_get_ops_overview to see connected services. To request a connection, find the service with kite_list_ops_catalog, then use kite_connect_ops_service. The owner enters credentials in the connection dialog. Page through resources with kite_list_ops_resources and see operation history with kite_list_ops_calls. Read-only tools can run immediately through kite_call_mcp_tool. In an attended conversation, a classified write follows the service setting. External and unattended writes, billable operations, deletions and unclassified operations require confirmation. When you receive needs_confirmation, keep the callId and check kite_get_ops_call. If the outcome is unknown, ask the owner to check the provider's console before proceeding. Ask the owner to renew expired credentials in Ops or approve use in the Key Vault app when prompted. Never request credentials in the conversation. An administrator approves risky team operations. Stop if the request is declined."
+    },
     {
       "id": "mcp-services",
       "title": "MCP 服务与 Skill",
