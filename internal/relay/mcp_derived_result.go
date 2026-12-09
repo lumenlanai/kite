@@ -107,7 +107,8 @@ func (a *App) runDerivedTool(ctx context.Context, owner, name string, raw json.R
 	name = sessiontools.Canonical(name)
 	// Runtime-key retry owns a fixed 30s reservation. The general 10min journal
 	// would hide coalesced=true and prevent a fresh attempt after that window.
-	if !idem.Derived || name == sessiontools.RetryAgentKey || sessiontools.IsWrite(name) || a.toolReadOnly(name) {
+	if !idem.Derived || name == sessiontools.RetryAgentKey || sessiontools.IsWrite(name) ||
+		sessiontools.AdminRunToolForMethod(name) != "" || a.toolReadOnly(name) {
 		return fn()
 	}
 	return a.sessionCommands.run(ctx, owner, name, sessionToolArgs{Key: "derived-tool:" + idem.Key, Text: string(raw)}, fn, map[string]any{"idempotencyKey": idem.Key})

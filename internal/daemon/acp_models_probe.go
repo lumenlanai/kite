@@ -121,6 +121,19 @@ func probeACPModels(ctx context.Context, vendor string, spec AgentSpec, st acpPr
 	if spec.Bin == "" {
 		return failure("cli_not_found")
 	}
+	var failures permissionStartFailures
+	if len(failureCache) != 0 {
+		failures = failureCache[0]
+		if failures.sandboxProbe != nil {
+			bin, sandbox, changed := failures.sandboxProbe(spec.Bin)
+			spec.Bin = bin
+			failures = failures.withSandbox(sandbox.fingerprint)
+			if changed {
+				// A saved probe session belongs to the previous launch path.
+				st = acpProbeState{}
+			}
+		}
+	}
 
 	select {
 	case acpModelsProbeSlots <- struct{}{}:
@@ -313,11 +326,11 @@ func probeACPModels(ctx context.Context, vendor string, spec AgentSpec, st acpPr
 			var refusal *acp.Error
 			if err != nil {
 				if !expired && (errors.As(err, &refusal) || errors.Is(err, errDSHConfigUnconfirmed)) {
-					failureCache[0].record(vendor, version, string(mode), permissionRefused)
+					failures.record(vendor, version, string(mode), permissionRefused)
 				}
 				continue
 			}
-			failureCache[0].clearRefused(vendor, version, string(mode))
+			failures.clearRefused(vendor, version, string(mode))
 			reset := acpPermissionForm{setMode: "default"}
 			if form.configValue != "" {
 				reset = acpPermissionForm{configValue: "default"}

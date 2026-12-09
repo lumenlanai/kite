@@ -152,6 +152,7 @@ type RelayLink struct {
 
 	sup            *ProcSupervisor
 	containerFiles *containerArchive
+	admin          *adminRunner
 
 	// Persisted-session restore may wait on the durable session.started barrier, so it runs outside
 	// ConnectOnce's socket/read-pump goroutine and is admitted only once per daemon process.
@@ -183,6 +184,10 @@ type RelayLink struct {
 	// 用户连点两下刷新不该起两个。
 	runOptionsProbing map[string]bool
 	modelsQueued      map[string]bool
+	sandboxScanMu     sync.Mutex
+	sandboxFS         *sandboxFS
+	sandboxStates     map[string]sandboxDetection
+	sandboxProbes     map[string]bool
 	// modelsCache / modelsRefreshing / ttyProbe：daemon 自己定期读模型清单（见 agent_models_refresh.go）。
 	modelsCache        *agentModelsCache
 	modelsRefreshing   bool
@@ -466,6 +471,7 @@ func NewRelayLinkWithProbe(ctx context.Context, cfg *Config, log *zap.Logger, pr
 	SetOpencodeFeaturesChanged(func() { l.rescanAgents() })
 	// 出口守卫：插件启动之前装好（插件交付的值经它遮挡）。
 	l.initSecretGuard(store)
+	l.admin = newAdminRunner(cfg, l.bootID, l.emit)
 	// 插件：装配帧表与各挂点、按顺序启动，要在 MCP 端点起来之前（端点的指引、工具清单、取值通道与身份表回调要问插件）。
 	// 诊断队列在插件启动之前接上：插件启动时就可能经核心记旅程事件。
 	l.journey.host = daemonPluginHost{l}
@@ -661,6 +667,8 @@ func (l *RelayLink) shutdown() {
 
 // Run 跑出站连接主循环：拨号 → 服务 → 断开 → 退避重连，直到 ctx 取消。
 func (l *RelayLink) Run(ctx context.Context) {
+	sandboxTemplateLink.Store(l)
+	defer sandboxTemplateLink.CompareAndSwap(l, nil)
 	l.bindRuntime(ctx)
 	// 升级避让重试轮询：relay 通常只在(重)连时下发升级、不轮询，故 daemon 侧须
 	// 自己定时复检「已避让的升级是否可落地 / 已过 cap 该逃生」——否则稳定长连的忙机永远等不到下一次下发。
@@ -1098,6 +1106,11 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	}
 	running := l.sup.RunningSessionIDs() // 永不 nil（零会话回 []），配 HasRunningSessions 区分「报了零」vs「旧 daemon 没报」
 	allowShell := l.cfg.AllowShell       // 上报物理 shell 闸现态（改 env 需重启 daemon → 重连 hello 自然刷新）
+	adminRun := l.admin.availability()
+	caps := l.caps()
+	if adminRun.Available {
+		caps = append(caps, wire.CapAdminRun)
+	}
 	secretUnavailable := l.plugins.helloSecretUnavailable()
 	activeRemoteCommands, remoteWorkSequence := l.remoteWorkSnapshot()
 	eventEpoch := l.eventEpoch.Add(1)
@@ -1121,7 +1134,8 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 		Workspace:                l.cfg.Workspace,
 		Version:                  buildOptions.Version,  // 基线 SemVer（展示用）
 		BuildRef:                 buildOptions.BuildRef, // 完整 build 标识（含 -rcN），供 relay 自更新精确比对
-		Caps:                     l.caps(),              // 开关开时声明 term.binary，relay 据此与本机走二进制子流
+		Caps:                     caps,
+		AdminRun:                 adminRun,
 		RunningSessions:          running,
 		HasRunningSessions:       true,
 		SessionStates:            l.sup.liveSessionStates(),
@@ -1206,6 +1220,7 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 			}
 			l.eventCausalMu.Unlock()
 			l.mu.Unlock()
+			l.admin.onLinkLost()
 			close(done)
 			// 连接没了，隧道流一条也活不下去：收干净本机那些 TCP，
 			// 不留半开连接给系统超时去回收。
@@ -1220,6 +1235,7 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 
 	// 写 pump（唯一写者）：JSON 队列 + 二进制 PTY 队列 + 周期心跳 ping。
 	go l.writePump(ws, ch, chBin, chTun, done, teardown, eventEpoch)
+	l.admin.resync()
 	l.sup.replayDeliveryOutcomes()
 	l.sup.replayConvState()
 	l.resyncAllWaits()
@@ -1282,6 +1298,11 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 				msg.binary = data
 			} else if json.Unmarshal(data, &msg.frame) != nil {
 				continue // bad JSON is isolated to that frame
+			}
+			if msg.frame.Type == wire.TypeAdminInput {
+				l.dispatch(msg.frame)
+				clear(data)
+				continue
 			}
 			if !inbound.push(msg) {
 				l.log.Error("下行帧积压超过上限，派发已长时间卡住，断开重连", zap.Int("limit", inboundQueueLimit), zap.String("type", msg.kind()))
@@ -1489,6 +1510,41 @@ var (
 // dispatch 把下行命令派给 supervisor。
 func (l *RelayLink) dispatch(f wire.Frame) {
 	switch f.Type {
+	case wire.TypeAdminRunPrepare:
+		var cmd wire.AdminRunPrepare
+		if l.admin != nil && f.Decode(&cmd) == nil {
+			l.admin.prepare(cmd)
+		}
+	case wire.TypeAdminRunStart:
+		var cmd wire.AdminRunStart
+		if l.admin != nil && f.Decode(&cmd) == nil {
+			l.admin.start(cmd)
+		}
+	case wire.TypeAdminRunCancel:
+		var cmd wire.AdminRunCancel
+		if l.admin != nil && f.Decode(&cmd) == nil {
+			l.admin.cancel(cmd)
+		}
+	case wire.TypeAdminInput:
+		var cmd struct {
+			RunID string `json:"runId"`
+			Data  []byte `json:"data"`
+		}
+		if l.admin != nil && len(f.Payload) <= 512 && f.Decode(&cmd) == nil {
+			l.admin.input(cmd.RunID, cmd.Data)
+		}
+		clear(cmd.Data)
+		clear(f.Payload)
+	case wire.TypeAdminResize:
+		var cmd wire.AdminResize
+		if l.admin != nil && f.Decode(&cmd) == nil {
+			l.admin.resize(cmd)
+		}
+	case wire.TypeAdminAttach:
+		var cmd wire.AdminAttach
+		if l.admin != nil && f.Decode(&cmd) == nil {
+			l.admin.attach(cmd)
+		}
 	case wire.TypeMCPServicesChanged:
 		l.handleMCPServicesChanged(f)
 	case wire.TypeAgentReadinessCheck:

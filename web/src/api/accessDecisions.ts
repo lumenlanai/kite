@@ -14,6 +14,7 @@ import { config } from './config'
 import { guardedFetch, isOpPwCancelled } from './opPassword'
 import { accessToken, authIssuer } from '@lumenlanai/kite-web/auth'
 import type { DecisionAccess, DecisionAccessEnrollCode, DecisionView } from '../wire/events'
+import { AdminRunError, cancelAdminRun } from './adminRuns'
 
 export type AccessAnswer = 'once' | 'always' | 'reject'
 
@@ -130,7 +131,19 @@ async function answerEnroll(sourceId: string, how: AccessAnswer): Promise<Access
   }
 }
 
-export async function answerAccess(acc: Pick<DecisionAccess, 'sub' | 'sourceId'>, how: AccessAnswer): Promise<AccessActResult> {
+/** 管理员操作卡上的「拒绝」：取消这一项申请（已经结束的回当前状态，也算处理完）。「确认并执行」不走这里，由卡打开授权终端。 */
+async function answerAdmin(acc: Pick<DecisionAccess, 'sourceId' | 'admin'>): Promise<AccessActResult> {
+  try {
+    await cancelAdminRun(acc.admin?.runId ?? acc.sourceId)
+    return 'ok'
+  } catch (e) {
+    if (e instanceof AdminRunError) return e.code === 'not_found' ? 'gone' : 'failed'
+    return 'network'
+  }
+}
+
+export async function answerAccess(acc: Pick<DecisionAccess, 'sub' | 'sourceId' | 'admin'>, how: AccessAnswer): Promise<AccessActResult> {
+  if (acc.sub === 'admin') return how === 'reject' ? answerAdmin(acc) : 'failed'
   if (import.meta.env.DEV && config.mock) return (await import('./accessDecisionMock')).mockAccessApi.answer(acc.sourceId, how)
   if (acc.sub === 'enroll') return answerEnroll(acc.sourceId, how)
   const { path, body } = accessEndpoint(acc, how)

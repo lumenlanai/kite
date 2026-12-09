@@ -315,6 +315,17 @@ func (a *App) handleActionToolRequest(originMachine string, frame wire.Frame) {
 	}
 	// 密钥请求（汇流 KY）：get / list / cancel / list_secrets 原样从会话转来，身份是「这个会话里的智能体」。
 	// request_secret 由 daemon 本地处理（要生成一次性密钥对），转到这里的一律答「这台电脑需要更新」。
+	if tool := sessiontools.AdminRunToolForMethod(request.Method); tool != "" {
+		owner, err := a.actionTrackingOwnerFor(originMachine, request.SessionID)
+		caller, ok := a.sessions.Get(request.SessionID)
+		if err != nil || !ok || !attendedSession(caller) {
+			finish(nil, actionError("scope_denied", agenttext.T(agenttext.ZH, "admin_run.attended_only", nil)))
+			return
+		}
+		data, err := a.agentToolCall(ctx, localSessionAgent(owner, request.SessionID), tool, request.Arguments)
+		finish(data, err)
+		return
+	}
 	if tool := sessiontools.AgentInstallToolForMethod(request.Method); tool != "" {
 		owner, err := a.actionTrackingOwnerFor(originMachine, request.SessionID)
 		if err != nil {

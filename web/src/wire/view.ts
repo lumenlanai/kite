@@ -5,7 +5,10 @@ export type { TeamMemoryProposal } from './events'
 
 import type {
   ActionRole,
+  AdminRunActiveView,
+  AdminRunAvailability,
   AgentCaps,
+  AgentSandbox,
   CustomAgent,
   AgentInstallState,
   AgentInstallReason,
@@ -60,6 +63,8 @@ export interface AgentInfo {
   tier?: '' | 'custom'
   custom?: CustomAgent
   caps?: AgentCaps
+  /** 这台电脑上这家智能体的沙箱支持状态（机群快照原样带来）；不需要时缺省。 */
+  sandbox?: AgentSandbox
   /** daemon 上报的能力（relay 原样带进快照）：有没有终端 / 送达以记录还是以回应为准。缺失 = 旧 daemon 没上报，不等于 false。 */
   terminal?: boolean
   deliveredOn?: DeliveredOn
@@ -191,6 +196,10 @@ export interface Machine {
   // 该机 daemon 的终端闸现态（默认开；本机 KITE_DAEMON_ALLOW_SHELL=0 为硬关闭，与 shellAllowed 独立）。
   // 三态：true=可用；false=不可用（原因见 shellOffReason）；缺省=旧 daemon 未报（不置灰，撞墙回退）。
   shellEnabled?: boolean
+  /** 这台电脑能否以管理员身份执行登记过的操作（有哪些、不能用的原因）；缺省 = 旧版本未报。 */
+  adminRun?: AdminRunAvailability
+  /** 这台电脑上正在进行的一项管理员操作（只给机主，非终态才有）；缺省 = 没有。 */
+  adminRunActive?: AdminRunActiveView
   // shellEnabled=false 的原因：local_off=这台电脑在本机关掉了终端；update_required=这台电脑上的云鸢需要更新。
   shellOffReason?: 'local_off' | 'update_required'
   // 该机受系统权限保护、当前不可访问的常用目录（macOS TCC 预检待办，如 ['~/Documents']）。

@@ -415,6 +415,7 @@ type sessionMeta struct {
 	permissionSource   string
 	permissionFallback *wire.UnappliedDetail
 	permissionVersion  string
+	sandboxFingerprint string
 	transport          wire.SessionTransport
 	ephemeralEnv       map[string]string
 	// appMCP / appEnv —— 生态互联「连接云鸢」的工具面与凭据。
@@ -1086,6 +1087,8 @@ func (p *ProcSupervisor) startAgentAt(cmd wire.SessionStart, receivedAt time.Tim
 
 	// 解析该 vendor 的 bin/args + model 回落。
 	spec := p.cfg.AgentSpecFor(vendor)
+	bin, sandbox := p.permissionStartFailures.sandboxFS.orSystem().sandboxLaunchBin(vendor, spec.Bin)
+	spec.Bin = bin
 	if spec.Bin == "" && !isManagedAgentVendor(vendor) {
 		p.emitSessionErrorForRequest(cmd.RequestID, "", "no_bin",
 			fmt.Sprintf("vendor %q 未配置可执行（KITE_DAEMON_<VENDOR>_BIN）", vendor), "")
@@ -1103,7 +1106,7 @@ func (p *ProcSupervisor) startAgentAt(cmd wire.SessionStart, receivedAt time.Tim
 	// 深度现在真的会拼进启动参数，而 relay 给出的「智能体默认」必须真是智能体默认，回显才可信。
 	effort := sessionEffort(p.cfg, vendor, transport, cmd.Effort)
 
-	permission, err := p.resolveStartPermission(spec, vendor, transport, cmd.PermissionMode, workspace)
+	permission, err := p.resolveStartPermission(spec, vendor, transport, cmd.PermissionMode, workspace, sandbox.fingerprint)
 	if err != nil {
 		p.emitSessionErrorForRequest(cmd.RequestID, "", permission.errorCode, err.Error(), "")
 		return "", err
@@ -1151,6 +1154,7 @@ func (p *ProcSupervisor) startAgentAt(cmd wire.SessionStart, receivedAt time.Tim
 		permissionSource:   permission.source,
 		permissionFallback: permission.detail,
 		permissionVersion:  permission.version,
+		sandboxFingerprint: sandbox.fingerprint,
 		transport:          transport,
 		actionProjectID:    cmd.ActionProjectID,
 		actionWorkOrderID:  cmd.ActionWorkOrderID,
@@ -1230,7 +1234,7 @@ type permissionResolution struct {
 	errorCode string
 }
 
-func (p *ProcSupervisor) resolveStartPermission(spec AgentSpec, vendor string, transport wire.SessionTransport, requested wire.PermissionMode, workspace string) (permissionResolution, error) {
+func (p *ProcSupervisor) resolveStartPermission(spec AgentSpec, vendor string, transport wire.SessionTransport, requested wire.PermissionMode, workspace, fingerprint string) (permissionResolution, error) {
 	mode := wire.PermissionMode(strings.TrimSpace(string(requested)))
 	row, _ := rowFor(vendor)
 	genericACP := acpRoute(row, transport) && row.acp.startManaged == nil
@@ -1272,6 +1276,7 @@ func (p *ProcSupervisor) resolveStartPermission(spec AgentSpec, vendor string, t
 		return unavailable("permission_mode_unsupported", "not_supported")
 	}
 	_, version := launchBinVersion(p.ctx, spec.Bin, nil, workspace, "")
+	failures := p.permissionStartFailures.withSandbox(fingerprint)
 	preflight := func(candidate wire.PermissionMode) error {
 		if genericACP {
 			return preflightACPPermission(p.ctx, spec, row.acp, candidate, workspace)
@@ -1279,17 +1284,17 @@ func (p *ProcSupervisor) resolveStartPermission(spec AgentSpec, vendor string, t
 		return preflightPermissionMode(p.ctx, spec, vendor, candidate, workspace)
 	}
 	if mode == "" {
-		selected := p.factoryPermissionMode(vendor, version, row.permissionChain(genericACP), mapped, preflight)
+		selected := p.factoryPermissionMode(vendor, version, row.permissionChain(genericACP), mapped, preflight, failures)
 		if selected == "" {
 			return unavailable("permission_mode_cli_unsupported", "version_too_old")
 		}
 		return permissionResolution{mode: selected, source: wire.RuntimePermissionFactory, version: version}, nil
 	}
-	if p.permissionStartFailures.skip(vendor, version, string(mode)) {
+	if failures.skip(vendor, version, string(mode)) {
 		return unavailable("permission_mode_unsupported", "not_supported")
 	}
 	if err := preflight(mode); err != nil {
-		p.permissionStartFailures.record(vendor, version, string(mode), permissionPreflightFailure)
+		failures.record(vendor, version, string(mode), permissionPreflightFailure)
 		return unavailable("permission_mode_cli_unsupported", "version_too_old")
 	}
 	return permissionResolution{mode: mode, source: wire.RuntimePermissionMachine, version: version}, nil
@@ -1297,13 +1302,13 @@ func (p *ProcSupervisor) resolveStartPermission(spec AgentSpec, vendor string, t
 
 // The factory chain prefers guarded automation, then a permitted alternative for
 // that vendor. Editions supplied by machine policy never advance this chain.
-func (p *ProcSupervisor) factoryPermissionMode(vendor, version string, chain []wire.PermissionMode, mapped func(wire.PermissionMode) bool, preflight func(wire.PermissionMode) error) wire.PermissionMode {
+func (p *ProcSupervisor) factoryPermissionMode(vendor, version string, chain []wire.PermissionMode, mapped func(wire.PermissionMode) bool, preflight func(wire.PermissionMode) error, failures permissionStartFailures) wire.PermissionMode {
 	for _, candidate := range chain {
-		if !mapped(candidate) || p.permissionStartFailures.skip(vendor, version, string(candidate)) {
+		if !mapped(candidate) || failures.skip(vendor, version, string(candidate)) {
 			continue
 		}
 		if err := preflight(candidate); err != nil {
-			p.permissionStartFailures.record(vendor, version, string(candidate), permissionPreflightFailure)
+			failures.record(vendor, version, string(candidate), permissionPreflightFailure)
 			p.log.Info("出厂默认审批档在本机不可用，顺延下一档",
 				zap.String("vendor", vendor), zap.String("mode", string(candidate)), zap.Error(err))
 			continue

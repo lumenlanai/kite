@@ -69,7 +69,7 @@ const (
 
 func isAccessRef(id string) bool {
 	return strings.HasPrefix(id, accessAttachPrefix) || strings.HasPrefix(id, accessCommandPrefix) ||
-		strings.HasPrefix(id, accessEnrollPrefix)
+		strings.HasPrefix(id, accessEnrollPrefix) || strings.HasPrefix(id, accessAdminPrefix)
 }
 
 func accessAttachRef(requestID string) string  { return ext.AccessAttachRef(requestID) }
@@ -143,6 +143,13 @@ func accessQuestion(sub string, origin, target accessParty) string {
 // accessDecisionView 按卡号取投影（纯读，不就地结清过期——过期的按 expired 呈现，由清扫产出正式终态）：
 // 先查仍在等的，再查终态记录，都没有回 false。非本人的卡视作不存在。
 func (a *App) accessDecisionView(owner, id string) (decisionView, bool) {
+	if runID, admin := strings.CutPrefix(id, accessAdminPrefix); admin {
+		r, ok := a.adminRuns.lookup(owner, runID)
+		if !ok || !r.card || !a.adminOwns(owner, r.machineID) {
+			return decisionView{}, false
+		}
+		return a.adminDecisionView(r, false), true
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	now := time.Now()
@@ -438,9 +445,23 @@ func (a *App) listAccessDecisions(c *gin.Context, owner string, pendingOnly bool
 			out = append(out, a.accessEnrollView(owner, rec, a.enrollNow()))
 		}
 	}
+	var adminDone []decisionView
+	if a.isUserWebSession(c) {
+		for _, r := range a.adminRuns.ownersRuns(owner) {
+			if !r.card || !a.adminOwns(owner, r.machineID) {
+				continue
+			}
+			dv := a.adminDecisionView(r, false)
+			if dv.Status == decisionPending {
+				out = append(out, dv)
+			} else if !pendingOnly {
+				adminDone = append(adminDone, dv)
+			}
+		}
+	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	if !pendingOnly {
-		done := []decisionView{}
+		done := adminDone
 		for _, t := range a.crossAuthz.ListTerminals(owner) {
 			done = append(done, a.accessCommandTerminalView(ctx, owner, t))
 		}
@@ -605,6 +626,9 @@ func (a *App) broadcastAccessDecision(owner string, dv decisionView) {
 		return
 	}
 	a.hub.BroadcastFilteredConn(f, func(c *wsConn) bool {
+		if dv.Access != nil && dv.Access.Sub == accessSubAdmin {
+			return c.decisionKinds && c.userWeb && !c.delegated && c.actor == owner
+		}
 		return c.decisionKinds && (c.userWeb || c.decisionApp) && c.actor == owner
 	})
 }
@@ -700,7 +724,7 @@ func accessToolMeaning(card string) string {
 // accessToolGet 是 get_decision 对 at_ / az_ 的实现：依次核对 owner（投影按 owner 取）与凭据不限机器
 // （externalToolAllowed）。机器受限的凭据一律 not_found；猜编号同样 not_found。
 func (a *App) accessToolGet(c agentCredential, id string) (any, error) {
-	if !externalToolAllowed(c) || c.Owner == "" {
+	if !externalToolAllowed(c) || c.Owner == "" || strings.HasPrefix(id, accessAdminPrefix) {
 		return nil, errors.New("not_found")
 	}
 	dv, ok := a.accessDecisionView(c.Owner, id)

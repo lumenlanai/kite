@@ -255,6 +255,21 @@ export type WireType =
   | 'review.resolved'
   // 持久待决项变化（F13，relay→web，按账号广播）：载荷 DecisionView。重连后网页 GET 一次纠偏。
   | 'decision.updated'
+  // 管理员授权通道（一台电脑上以管理员身份执行一项操作）：daemon 与 relay 之间的 admin.run.*；
+  // 网页只收发 admin.open / admin.close / admin.input / admin.resize / admin.output / admin.detached。
+  | 'admin.run.prepare'
+  | 'admin.run.prepared'
+  | 'admin.run.start'
+  | 'admin.run.state'
+  | 'admin.run.cancel'
+  | 'admin.open'
+  | 'admin.open.result'
+  | 'admin.close'
+  | 'admin.input'
+  | 'admin.resize'
+  | 'admin.output'
+  | 'admin.attach'
+  | 'admin.detached'
   | 'mcp.services.changed'
   // 线上网页当前版本 / 最低兼容版本（relay→web，每次（重）连下发一次；没配则不发）。
   | 'web.version'
@@ -1710,7 +1725,7 @@ export interface DecisionAccessField {
 
 /** kind=access 的内容（与 relay 的 decisionAccess 逐字段对齐，见 apps/kite-relay/access_decision.go）。 */
 export interface DecisionAccess {
-  sub: 'attach' | 'command' | 'enroll' | (string & {})
+  sub: 'attach' | 'command' | 'enroll' | 'admin' | (string & {})
   /** 原端点认的编号：卡上按钮据它调 /v1/attach/requests/:id/… 或 /v1/authz/pending/:id/…。 */
   sourceId: string
   cardStatus: 'pending' | 'allow_once' | 'always' | 'rejected' | 'covered' | 'expired' | 'approving' | 'approved' | 'enrolled' | 'failed' | (string & {})
@@ -1740,6 +1755,178 @@ export interface DecisionAccess {
   reason?: string
   /** 只在 sub=enroll 时有。 */
   enroll?: DecisionAccessEnroll
+  /** 只在 sub=admin 时有：一台电脑上以管理员身份执行一项操作。 */
+  admin?: DecisionAccessAdmin
+}
+
+/** 管理员授权通道的申请状态（与 Go `wire.AdminRunStateName` 对齐）。 */
+export type AdminRunStateName =
+  | 'preparing'
+  | 'trial'
+  | 'needs_password'
+  | 'requested'
+  | 'awaiting_password'
+  | 'running'
+  | 'succeeded'
+  | 'failed'
+  | 'auth_failed'
+  | 'timeout'
+  | 'cancelled'
+  | 'machine_offline'
+  | 'daemon_restarted'
+  | 'expired'
+  | 'stale'
+
+/** 申请的内容：网页只按登记的模板名发起（kind=template）；kind=command 是智能体提交的命令，只在卡上原样展示。 */
+export interface AdminRunRequest {
+  kind: 'template' | 'command'
+  template?: string
+  args?: Record<string, string>
+  /** kind=command 时的完整参数列表。 */
+  argv?: string[]
+}
+
+/** 卡上给人看的内容：summary 是 zh / en 两种说法，command 与 full 原样显示、不翻译。 */
+export interface AdminRunDisplay {
+  summary: Record<string, string>
+  command: string
+  full: string
+  lines?: string[]
+}
+
+/** relay→daemon：准备一项申请。 */
+export interface AdminRunPrepare {
+  runId: string
+  request: AdminRunRequest
+  initiator: 'web' | 'agent'
+  locale: string
+}
+
+/** daemon→relay：命令原文与指纹已备好。 */
+export interface AdminRunPrepared {
+  runId: string
+  display: AdminRunDisplay
+  fingerprint: string
+  timeoutSeconds: number
+  noPasswordTrial: boolean
+}
+
+/** relay→daemon：开始执行（trial = 免密试跑，interactive = 打开授权终端）。 */
+export interface AdminRunStart {
+  runId: string
+  mode: 'trial' | 'interactive'
+  request: AdminRunRequest
+  fingerprint: string
+  cols: number
+  rows: number
+  locale: string
+}
+
+/** daemon→relay：一次状态变化（网页不直接收，卡上看到的是 DecisionAccessAdmin）。 */
+export interface AdminRunState {
+  runId: string
+  state: 'needs_password' | 'awaiting_password' | 'running' | 'succeeded' | 'failed' | 'auth_failed' | 'timeout' | 'cancelled' | 'stale'
+  phase?: 'password' | 'run'
+  reason?: string
+  exitCode?: number
+  exitConfirmed?: boolean
+  outputTail?: string
+  bootId: string
+  resync?: boolean
+  target?: string
+}
+
+/** relay→daemon：取消。 */
+export interface AdminRunCancel {
+  runId: string
+  reason: 'user' | 'initiator' | 'closed' | 'timeout' | 'orphan'
+}
+
+/** web→relay：打开授权终端（由发起打开的那条连接自己发，成为这次申请的查看者）。 */
+export interface AdminOpen {
+  requestId: string
+  runId: string
+  cols: number
+  rows: number
+}
+
+/** relay→web：打开的结果；code 取 relay 的错误码（not_found / machine_offline / run_not_openable / op_password_required …）。 */
+export interface AdminOpenResult {
+  requestId: string
+  runId: string
+  ok: boolean
+  code?: string
+}
+
+/** web→relay：弹框关了，这条连接不再是这次申请的查看者。 */
+export interface AdminClose {
+  runId: string
+}
+
+/** web→relay→daemon：授权终端的按键（base64，单帧解码后不超过 256 字节）。密码就是这样的按键。 */
+export interface AdminInput {
+  runId: string
+  data: string
+}
+
+/** web→relay→daemon：授权终端尺寸。 */
+export interface AdminResize {
+  runId: string
+  cols: number
+  rows: number
+}
+
+/** daemon→relay→web：授权终端的输出；reset=true 表示这是整个缓冲，先清屏再写。 */
+export interface AdminOutput {
+  runId: string
+  seq: number
+  data: string
+  reset?: boolean
+}
+
+/** relay→daemon：查看者换了，补发一次整个缓冲。 */
+export interface AdminAttach {
+  runId: string
+}
+
+/** relay→web：这条连接不再是这次申请的查看者。 */
+export interface AdminDetached {
+  runId: string
+}
+
+/** 机器快照里这台电脑正在进行的申请（只给机主，非终态才有；preparing、trial 也算）。 */
+export interface AdminRunActiveView {
+  runId: string
+  template: string
+  args?: Record<string, string>
+  state: AdminRunStateName
+}
+
+/** sub=admin：卡上的内容（与 relay 的 AccessAdmin 逐字段对齐）。 */
+export interface DecisionAccessAdmin {
+  runId: string
+  state: AdminRunStateName
+  kind: 'template' | 'command'
+  template?: string
+  summary: Record<string, string>
+  command: string
+  full: string
+  lines?: string[]
+  /** 智能体写的用途说明，只在仍在等的卡上有。 */
+  purpose?: string
+  initiator: { name: string; selfClaimed?: boolean }
+  initiatorKind: 'user' | 'agent'
+  timeoutSeconds: number
+  exitCode?: number
+  phase?: 'password' | 'run'
+  reason?: string
+  exitConfirmed?: boolean
+  cancelledBy?: 'user' | 'initiator'
+  outcomeKnown?: boolean
+  unreachable?: boolean
+  opens: number
+  /** 只发给查看者那条连接。 */
+  viewing?: boolean
 }
 
 /** kind=workflow 的内容（与 relay 的 decisionWorkflow 逐字段对齐）。 */
@@ -3544,8 +3731,14 @@ export interface CustomAgent {
   argv: string[]
 }
 
+/** 这台电脑上某智能体的「沙箱支持」状态；不需要时整个字段缺省。与 Go wire.AgentSandbox 逐字对齐。 */
+export interface AgentSandbox {
+  state: 'suggested' | 'enabled' | 'stale' | 'failed'
+}
+
 export interface AgentInfo {
   tier?: '' | 'custom'
+  sandbox?: AgentSandbox
   custom?: CustomAgent
   caps?: AgentCaps
   accountStatus?: 'detected' | 'not_logged_in' | 'unsupported' | 'unavailable'
@@ -3611,6 +3804,24 @@ export interface DaemonUpgradeStatus {
   runId?: string
 }
 
+export interface AdminRunAvailability {
+  available: boolean
+  reason?: 'platform_unsupported' | 'terminal_off' | 'container' | 'sudo_missing' | 'extra_auth'
+  templates: AdminTemplateInfo[]
+  commands?: boolean
+}
+
+export interface AdminTemplateInfo {
+  name: string
+  summary: Record<'zh' | 'en', string>
+  params: AdminTemplateParam[]
+}
+
+export interface AdminTemplateParam {
+  name: string
+  values: string[]
+}
+
 export interface Hello {
   customAgentsRev?: number
   lastUpdateDownload?: UpdateDownload
@@ -3620,6 +3831,7 @@ export interface Hello {
   upgradeRunId?: string
   upgradeInProgress?: boolean
   bootId?: string
+  adminRun?: AdminRunAvailability
   restartOutboxKnown: boolean
   restartOutboxPending: RestartOutboxPending[] | null
   restartAttemptKnown: boolean

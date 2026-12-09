@@ -172,6 +172,11 @@
     },
     {
       "lane": "sb",
+      "name": "sweepAdminRuns",
+      "phase": "main.runStaleSweeper"
+    },
+    {
+      "lane": "sb",
       "name": "usageReporter.Start",
       "phase": "main.usageReporter.Start"
     }

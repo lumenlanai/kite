@@ -43,6 +43,7 @@ type AgentInfo struct {
 	RuntimeKey   *wire.AgentRuntimeKeyFacts `json:"-"`
 	Conversation *wire.ConvSupport          `json:"conversation,omitempty"`
 	Caps         *wire.AgentCaps            `json:"caps,omitempty"`
+	Sandbox      *wire.AgentSandbox         `json:"sandbox,omitempty"`
 	Name         string                     `json:"name"`              // 实例名（claude / codex …）
 	Vendor       string                     `json:"vendor"`            // 厂商
 	Installed    bool                       `json:"installed"`         // 本机是否真装了该 agent CLI（web 据此置灰未装项）
@@ -92,19 +93,20 @@ type AgentInfo struct {
 // 与机群树的可见 agents（A∩I）分离——弹窗要列**全 S**（含未装、未允许项）供用户勾选编辑允许集(A)，
 // 每项标注本机装没装。S 权威取自 wire.SupportedVendors（离线机 ReportedAgents 空时仍能列全 S、标未装）。
 type SupportedAgentView struct {
-	Caps          *wire.AgentCaps   `json:"caps,omitempty"`
-	OneShot       *bool             `json:"oneShot,omitempty"` // relay is the authority; R populates it.
-	KeySupport    *wire.KeySupport  `json:"keySupport,omitempty"`
-	KeyResult     *agentKeyResult   `json:"keyResult,omitempty"`
-	Conversation  *wire.ConvSupport `json:"conversation,omitempty"`
-	DefaultModel  string            `json:"defaultModel,omitempty"`
-	DefaultEffort string            `json:"defaultEffort,omitempty"`
-	Name          string            `json:"name"`              // 实例名 / scope 键（由 wire.SupportedVendors 定义）
-	Vendor        string            `json:"vendor"`            // 归一化厂商串
-	Display       string            `json:"display"`           // 展示名
-	Installed     bool              `json:"installed"`         // 本机是否已装（I）
-	Version       string            `json:"version,omitempty"` // 已装版本
-	TTYOnly       bool              `json:"ttyOnly,omitempty"` // 仅真 TUI（Windows 无 ConPTY 时会诚实回退失败，web 可提示）
+	Caps          *wire.AgentCaps    `json:"caps,omitempty"`
+	Sandbox       *wire.AgentSandbox `json:"sandbox,omitempty"`
+	OneShot       *bool              `json:"oneShot,omitempty"` // relay is the authority; R populates it.
+	KeySupport    *wire.KeySupport   `json:"keySupport,omitempty"`
+	KeyResult     *agentKeyResult    `json:"keyResult,omitempty"`
+	Conversation  *wire.ConvSupport  `json:"conversation,omitempty"`
+	DefaultModel  string             `json:"defaultModel,omitempty"`
+	DefaultEffort string             `json:"defaultEffort,omitempty"`
+	Name          string             `json:"name"`              // 实例名 / scope 键（由 wire.SupportedVendors 定义）
+	Vendor        string             `json:"vendor"`            // 归一化厂商串
+	Display       string             `json:"display"`           // 展示名
+	Installed     bool               `json:"installed"`         // 本机是否已装（I）
+	Version       string             `json:"version,omitempty"` // 已装版本
+	TTYOnly       bool               `json:"ttyOnly,omitempty"` // 仅真 TUI（Windows 无 ConPTY 时会诚实回退失败，web 可提示）
 	// Models / Efforts 是这台机器上这个 CLI 自己说的可选值（都可空 = 给不出清单）。
 	// 束策略界面据此渲染下拉；空时如实说「请填它认的标识」，绝不编一个清单出来。
 	Models  []string `json:"models,omitempty"`
@@ -185,6 +187,7 @@ func buildSupportedAgents(reported []AgentInfo, runtimeV1 ...bool) []SupportedAg
 			v.Version = a.Version
 			v.Conversation = a.Conversation
 			v.Caps = a.Caps
+			v.Sandbox = a.Sandbox
 			v.Models = append([]string(nil), a.Models...)
 			v.Efforts = append([]string(nil), a.Efforts...)
 			v.DefaultModel, v.DefaultEffort = safeDefaultModel(a.DefaultModel), safeDefaultEffort(a.DefaultEffort)
@@ -335,7 +338,11 @@ type Machine struct {
 	// ShellEnabled is the last reported local terminal state, with nil meaning unknown.
 	ShellEnabled *bool `json:"shellEnabled,omitempty"`
 	// ShellOffReason is local_off or update_required when ShellEnabled is false.
-	ShellOffReason string `json:"shellOffReason,omitempty"`
+	ShellOffReason string                     `json:"shellOffReason,omitempty"`
+	AdminRun       *wire.AdminRunAvailability `json:"adminRun,omitempty"`
+	AdminRunActive *AdminRunActiveView        `json:"adminRunActive,omitempty"`
+	adminRunBootID string
+	adminRunCap    bool
 	// CredFileFallback —— 该机 daemon 凭证存储已降级为 0600 文件（headless 无
 	// Secret Service，keyring 失败自动回退）。web 机器详情标注 + 修复指引。实时态、不持久化（随
 	// hello 刷新）；false/缺 = keyring 正常 / 旧 daemon 未报。
@@ -735,6 +742,14 @@ func (r *Registry) SetShellEnabled(id string, v *bool, defaultOn bool) {
 				m.ShellOffReason = "local_off"
 			}
 		}
+	}
+}
+
+func (r *Registry) SetAdminRun(id, bootID string, available *wire.AdminRunAvailability, cap bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if m := r.machines[id]; m != nil {
+		m.AdminRun, m.adminRunBootID, m.adminRunCap = available, bootID, cap
 	}
 }
 

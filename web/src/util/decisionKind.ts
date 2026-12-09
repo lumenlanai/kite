@@ -32,7 +32,7 @@ export function decisionKindOf(d: Partial<DecisionView>): string {
   if (d.kind === 'secret') return 'secret'
   if (d.kind === 'action_ask' && d.actionAsk) return 'action_ask'
   if (d.kind === 'workflow' && d.workflow?.runId) return 'workflow'
-  if (d.kind === 'access' && d.access?.sourceId && (d.access.sub === 'attach' || d.access.sub === 'command' || d.access.sub === 'enroll')) return 'access'
+  if (d.kind === 'access' && d.access?.sourceId && (d.access.sub === 'attach' || d.access.sub === 'command' || d.access.sub === 'enroll' || (d.access.sub === 'admin' && d.access.admin?.runId))) return 'access'
   if (d.kind === 'storage_cleanup' && d.storageCleanup?.id) return 'storage_cleanup'
   if ((d.kind === 'machine_removal' && d.machineRemoval?.previewHash) || (d.kind === 'machine_merge' && d.machineMerge?.previewHash)) return 'machine_identity'
   if (d.kind === 'mcp_change' && d.mcpChange?.previewHash) return 'mcp_change'

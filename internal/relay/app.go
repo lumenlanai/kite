@@ -588,6 +588,7 @@ type App struct {
 	parkRecheckHook     func(reqID string)
 	// accessLocks —— access 卡按 owner + 卡号的分段锁（[汇流 DC-5b · V2-3]）：同一张卡的建通知 / 推帧与终态投递串行。
 	accessLocks [accessLockStripes]sync.Mutex
+	adminRuns   adminRunStore
 
 	// ── 委派任务一等对象──
 	// delegations —— 委派任务存储（nil deps → 内存兜底）。总非 nil；记录旁路 + 只读 API 用。
@@ -1866,6 +1867,7 @@ func (a *App) buildFleetSnapshotForKeeping(actor string, keepEnded int) fleetSna
 		// dev 逃生：全量可见、全部视为本人拥有（无隔离）。
 		for i := range scoped.Machines {
 			scoped.Machines[i].Owned = true
+			scoped.Machines[i].AdminRun, scoped.Machines[i].AdminRunActive = nil, nil
 		}
 		return scoped
 	}
@@ -1880,6 +1882,11 @@ func (a *App) buildFleetSnapshotForKeeping(actor string, keepEnded int) fleetSna
 		}
 		if !hasOwner || ownerOf == strings.TrimSpace(actor) {
 			m.Owned = true
+			if hasOwner && !isDevEscapeActor(actor) {
+				m.AdminRunActive = a.adminRunActiveView(actor, m.ID)
+			} else {
+				m.AdminRun, m.AdminRunActive = nil, nil
+			}
 			a.ca1AgentKeyProjection(actor, &m)
 		} else {
 			m.Owned = false
@@ -1917,6 +1924,7 @@ func (a *App) buildFleetSnapshotForKeeping(actor string, keepEnded int) fleetSna
 // 间被撤销 / 到期），**不沿用 owner 完整 scope 投影**（effectiveScope 此刻会回落 owner token scope = 泄漏），
 // 改投空集 + 哨兵目录（grantee 即便看到该机一帧也碰不到任何 agent / 目录）。先取 grant、据此决定。
 func (a *App) projectGrantView(m *Machine, actor string) {
+	m.AdminRun, m.AdminRunActive = nil, nil
 	// 「可驱动智能体」弹窗（编辑允许集 A）是 owner-only；grantee 不得见全 S / A 编辑数据。
 	m.SupportedAgents = nil
 	m.AllowedAgents = nil
@@ -2040,14 +2048,15 @@ func (a *App) notifySessionRemoved(sess Session) {
 // 其余客户端（包括旧网页和手机应用）接收完整数据。同一账号的同类内容每轮只构建一次。
 func (a *App) broadcastFleetNow() {
 	type key struct {
-		actor   string
-		paging  bool
-		runtime bool
+		actor     string
+		paging    bool
+		runtime   bool
+		delegated bool
 	}
 	built := map[key]wire.Frame{}
 	failed := map[key]bool{}
 	a.hub.BroadcastPerWebConn(func(c *wsConn) (wire.Frame, bool) {
-		k := key{c.actor, c.sessionPaging, c.agentRuntimeView}
+		k := key{c.actor, c.sessionPaging, c.agentRuntimeView, c.delegated}
 		if f, ok := built[k]; ok {
 			return f, true
 		}
@@ -2059,6 +2068,11 @@ func (a *App) broadcastFleetNow() {
 			snapshot = a.buildWebFleetSnapshotFor(c.actor)
 		}
 		snapshot = a.projectAgentRuntimeSnapshot(snapshot, c.agentRuntimeView)
+		if c.delegated {
+			for i := range snapshot.Machines {
+				snapshot.Machines[i].AdminRun, snapshot.Machines[i].AdminRunActive = nil, nil
+			}
+		}
 		f, err := wire.NewFrame(wire.TypeFleetSnapshot, snapshot)
 		if err != nil {
 			failed[k] = true
@@ -2086,6 +2100,11 @@ func (a *App) pushSnapshots(c *wsConn) {
 		snapshot = a.buildWebFleetSnapshotFor(actor)
 	}
 	snapshot = a.projectAgentRuntimeSnapshot(snapshot, c.agentRuntimeView)
+	if c.delegated {
+		for i := range snapshot.Machines {
+			snapshot.Machines[i].AdminRun, snapshot.Machines[i].AdminRunActive = nil, nil
+		}
+	}
 	if f, err := wire.NewFrame(wire.TypeFleetSnapshot, snapshot); err == nil {
 		c.enqueue(f)
 	}
@@ -2143,6 +2162,18 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 	frameCtx := schedule.WithSource(context.Background(), frameSource(f.Type))
 	defer a.observeContainerSessions(machineID)
 	switch f.Type {
+	case wire.TypeAdminRunPrepared:
+		var event wire.AdminRunPrepared
+		if f.Decode(&event) == nil {
+			a.onAdminRunPrepared(machineID, event)
+		}
+	case wire.TypeAdminRunState:
+		var event wire.AdminRunState
+		if f.Decode(&event) == nil {
+			a.onAdminRunState(machineID, event)
+		}
+	case wire.TypeAdminOutput:
+		a.onAdminOutput(machineID, f)
 	case wire.TypeContainerSnapshotResult:
 		a.onSnapshotResult(machineID, f)
 	case wire.TypeContainerRunIOResult:

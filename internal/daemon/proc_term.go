@@ -1099,7 +1099,7 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 		if ps, ok := sess.(*ptySession); ok && meta.permissionSource == wire.RuntimePermissionFactory &&
 			time.Since(spawnedAt) < 10*time.Second && ps.waitDone.Load() && !ps.waitOK.Load() &&
 			!ps.closed.Load() && ps.lastConvTurn.Load() == nil {
-			p.permissionStartFailures.record(meta.vendor, meta.permissionVersion, string(meta.permissionMode), permissionEarlyExit)
+			p.permissionStartFailures.withSandbox(meta.sandboxFingerprint).record(meta.vendor, meta.permissionVersion, string(meta.permissionMode), permissionEarlyExit)
 		}
 		if processDone != nil {
 			close(processDone)

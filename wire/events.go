@@ -537,6 +537,10 @@ const (
 	UpdateDownloadFull       = "full"
 )
 
+type AgentSandbox struct {
+	State string `json:"state"`
+}
+
 type AgentInfo struct {
 	AccountStatus   AgentAccountStatus `json:"accountStatus,omitempty"`
 	InstallDownload *UpdateDownload    `json:"installDownload,omitempty"`
@@ -554,9 +558,10 @@ type AgentInfo struct {
 	Path         string                `json:"path,omitempty"`    // 解析出的可执行绝对路径
 	Version      string                `json:"version,omitempty"` // <bin> --version 输出（首行裁剪）
 
-	Tier   string       `json:"tier,omitempty"` // Empty for a registered vendor, "custom" for a local entry.
-	Custom *CustomAgent `json:"custom,omitempty"`
-	Caps   *AgentCaps   `json:"caps,omitempty"`
+	Tier    string        `json:"tier,omitempty"` // Empty for a registered vendor, "custom" for a local entry.
+	Custom  *CustomAgent  `json:"custom,omitempty"`
+	Caps    *AgentCaps    `json:"caps,omitempty"`
+	Sandbox *AgentSandbox `json:"sandbox,omitempty"`
 
 	// ReportChannel 标记此机器上的该智能体是否具备回传工作报告的通道。
 	//
@@ -705,6 +710,7 @@ type Hello struct {
 	// BootID is the same process identity used by agent.key.release/delivered, never derived from StartedAt.
 	// Missing on legacy daemons. The key vault expires rows from earlier boots by TTL or its hard cap.
 	BootID                   string                 `json:"bootId,omitempty"`
+	AdminRun                 *AdminRunAvailability  `json:"adminRun,omitempty"`
 	RestartOutboxKnown       bool                   `json:"restartOutboxKnown"`
 	RestartOutboxPending     []RestartOutboxPending `json:"restartOutboxPending"`
 	RestartAttemptKnown      bool                   `json:"restartAttemptKnown"`

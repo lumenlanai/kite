@@ -110,6 +110,11 @@ func (a *App) workbenchMachineToolCall(ctx context.Context, owner, credential, n
 		if err != nil {
 			return nil, err
 		}
+		if a.adminOwns(owner, m.ID) {
+			m.AdminRunActive = a.adminRunActiveView(owner, m.ID)
+		} else {
+			m.AdminRun, m.AdminRunActive = nil, nil
+		}
 		return machineSettingsView(m, cur), nil
 	case wbUpdateMachineSettings:
 		return a.workbenchUpdateMachineSettings(ctx, owner, credential, args)
@@ -447,6 +452,9 @@ func machineSettingsView(m Machine, cur machineSettings) map[string]any {
 	agents := []map[string]any{}
 	for _, s := range wire.SupportedVendors {
 		row := map[string]any{"name": s.Name, "display": s.Display, "installed": installed[s.Name], "allowed": allowed[s.Name]}
+		if sv := supported[s.Name]; sv.Sandbox != nil {
+			row["sandbox"] = sv.Sandbox
+		}
 		// 云鸢替用户安装的那一家：给出能不能请求安装与安装进度，智能体据此决定下一步、并在请求之后读回结果。
 		if sv, ok := supported[s.Name]; ok && sv.SelfInstall {
 			row["selfInstall"] = true
@@ -493,6 +501,20 @@ func machineSettingsView(m Machine, cur machineSettings) map[string]any {
 	if m.DaemonVersion != "" {
 		out["version"] = m.DaemonVersion
 	}
+	admin := map[string]any{"available": false, "reason": "admin_run_unsupported", "templates": []wire.AdminTemplateInfo{}}
+	if m.AdminRun != nil {
+		admin["templates"] = m.AdminRun.Templates
+		if unavailable := adminMachineError(m); unavailable != nil {
+			admin["reason"] = orDefault(unavailable.reason, unavailable.code)
+		} else {
+			admin["available"] = true
+			delete(admin, "reason")
+		}
+	}
+	if m.AdminRunActive != nil {
+		admin["active"] = m.AdminRunActive
+	}
+	out["adminRun"] = admin
 	return out
 }
 

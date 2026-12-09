@@ -11,21 +11,27 @@
 //   - 按钮不自动聚焦、不绑定回车、不响应牌堆快捷键；Tab 仍能聚焦。点完清掉焦点。
 //   - 原文没读到之前「允许」不可点（拒绝随时可点）。
 // 范围说明一律按服务端给的范围码取文案，网页不自己推断范围。
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+// 管理员操作卡（sub=admin）：在一台电脑上以管理员身份执行一项操作。卡的各个节点在每个状态下都在原位，状态变化只改状态胶囊的文字与按钮的可用性；
+// 「拒绝」取消这一项，「确认并执行」打开授权终端弹框，在弹框里输入那台电脑的登录密码。
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useDecisionsStore } from '../../stores/decisions'
 import { agoText } from '../../util/agoText'
 import { splitTail } from '../../util/cjkText'
 import { messages } from '../../i18n/messages'
-import { interpolate, locale, type TParams } from '../../i18n'
+import { interpolate, locale, t, type TParams } from '../../i18n'
 import { accessDecisionMessages, type AccessMessageKey } from '../../i18n/accessDecision'
 import { hiddenCharNameZh, scriptNameZh } from '../../i18n/hiddenCharNames'
 import { vFullText } from '../../directives/fullText'
 import { codePointLabel, codePointName, revealInline, revealText, type RevealMark } from '../../util/revealText'
 import type { AccessAnswer } from '../../api/accessDecisions'
 import type { DecisionAccessField, DecisionView } from '../../wire/events'
+import { useFleetStore } from '../../stores/fleet'
+import { ADMIN_TERMINAL_STATES, adminStatePill } from '../../api/adminRuns'
 import AccessRevealedText from './AccessRevealedText.vue'
 import AccessTextViewer from './AccessTextViewer.vue'
 
+// 授权终端弹框带着终端模拟器，点了「确认并执行」才加载。
+const AdminTerminalDialog = defineAsyncComponent(() => import('../AdminTerminalDialog.vue'))
 const props = defineProps<{ decision: DecisionView }>()
 const decisions = useDecisionsStore()
 
@@ -39,6 +45,8 @@ const acc = computed(() => d.value.access!)
 const isAttach = computed(() => acc.value.sub === 'attach')
 /** 一台电脑请求接入你的账号：卡上没有原文、范围与「以后都允许」，只有电脑信息与「同意接入 / 拒绝」。 */
 const isEnroll = computed(() => acc.value.sub === 'enroll')
+/** 管理员操作卡：内容都在 admin 里，没有原文、范围与「以后都允许」。 */
+const isAdmin = computed(() => acc.value.sub === 'admin' && !!acc.value.admin)
 const words = computed(() => accessDecisionMessages[locale.value])
 function w(key: AccessMessageKey, params?: TParams): string {
   return interpolate(words.value[key], params)
@@ -108,7 +116,7 @@ function scheduleExpire() {
 
 // ── 原文 ──
 const raw = computed(() => (isAttach.value || isEnroll.value ? undefined : acc.value.text))
-const loaded = computed(() => (isEnroll.value ? true : isAttach.value ? acc.value.reason !== undefined : raw.value !== undefined))
+const loaded = computed(() => (isEnroll.value || isAdmin.value ? true : isAttach.value ? acc.value.reason !== undefined : raw.value !== undefined))
 const revealed = computed(() => (raw.value === undefined ? null : revealText(raw.value)))
 const lineCount = computed(() => revealed.value?.lines.length ?? 0)
 const extraLines = computed(() => Math.max(0, lineCount.value - MAX_LINES))
@@ -227,6 +235,35 @@ const outcome = computed(() => {
 /** 在这里点出来、正在原位停留的结果：不给「知道了」，稍后自己离场。 */
 const settlingHere = computed(() => decisions.accessSettling.includes(d.value.id))
 
+// ── 管理员操作卡 ──
+const fleet = useFleetStore()
+const adm = computed(() => acc.value.admin!)
+const admMachine = computed(() => {
+  const id = acc.value.target?.id || d.value.machineId
+  return id ? fleet.machines.find((m) => m.id === id) : undefined
+})
+/** 电脑不在线：「确认并执行」置灰，胶囊写「电脑离线」。查不到这台电脑时不下结论。 */
+const admOffline = computed(() => admMachine.value?.online === false)
+const admPill = computed(() => adminStatePill(adm.value, { offline: admOffline.value, expired: expiredLocally.value }))
+const admEnded = computed(() => ADMIN_TERMINAL_STATES.includes(adm.value.state) || d.value.status !== 'pending' || expiredLocally.value)
+const admQuestion = computed(() => t('adminRun.card.question', { machine: target.value }))
+const admBy = computed(() => (adm.value.initiatorKind === 'agent' ? t('adminRun.card.byAgent', { who: name(adm.value.initiator?.name, w('fallbackAgent')) }) : t('adminRun.card.byUser')))
+const admValid = computed(() => {
+  if (admEnded.value || adm.value.state !== 'requested' || Number.isNaN(expiresMs.value)) return ''
+  return t('adminRun.card.validFor', { minutes: Math.max(1, Math.ceil((expiresMs.value - now.value) / 60_000)) })
+})
+const admSummary = computed(() => adm.value.summary?.[locale.value] ?? adm.value.summary?.zh ?? adm.value.summary?.en ?? '')
+/** 还能处理的状态才有按钮：等你处理、正在输入密码。执行中与终态的按钮位留空（节点在、不可见）。 */
+const admActionable = computed(() => !admEnded.value && (adm.value.state === 'requested' || adm.value.state === 'awaiting_password'))
+const admShowCommand = ref(false)
+const admDialog = ref(false)
+function openAdmin(e: MouseEvent) {
+  const btn = e.currentTarget as HTMLElement | null
+  if (!btn || btn.dataset.source !== acc.value.sourceId || !ready.value || busy.value || !admActionable.value || admOffline.value) return
+  btn.blur()
+  admDialog.value = true
+}
+
 // ── 按钮与防连点 ──
 const busy = computed(() => decisions.isBusy(d.value.id))
 const acting = computed(() => decisions.accessActing[d.value.id] ?? '')
@@ -269,6 +306,8 @@ watch(
   (cur, prev) => {
     if (cur[0] === prev[0] && cur[1] === prev[1]) return
     viewing.value = false
+    admShowCommand.value = false
+    admDialog.value = false
     showScope.value = false
     showMarks.value = false
     showMixed.value = false
@@ -295,9 +334,47 @@ onBeforeUnmount(() => {
     data-testid="decision-access"
     :data-sub="acc.sub"
     :data-card-status="expiredLocally ? 'expired' : acc.cardStatus"
+    :data-admin-state="isAdmin ? (expiredLocally ? 'expired' : adm.state) : undefined"
     :data-ready="ready ? '1' : '0'"
     :aria-busy="busy || undefined"
   >
+    <!-- 管理员操作卡：每个状态下节点都在原位，只改状态胶囊的文字与按钮的可用性，不在卡片外或卡片内插提示条。 -->
+    <template v-if="isAdmin">
+      <div class="dc-meta">
+        <span v-full-text="admBy" class="dc-asker" data-testid="admin-by">{{ admBy }}</span>
+        <span class="dc-ago" data-testid="admin-valid">{{ admValid }}</span>
+      </div>
+      <p v-full-text="admQuestion" class="dc-question" tabindex="0" data-testid="access-question">{{ admQuestion }}</p>
+      <p class="am-pill" :data-tone="admPill.tone" role="status" data-testid="admin-pill"><i class="am-dot" aria-hidden="true"></i><span>{{ t(admPill.key, admPill.params) }}</span></p>
+      <div class="ac-body am-body" tabindex="-1" data-testid="access-body">
+        <p class="ac-hint" data-testid="admin-summary">{{ admSummary }}</p>
+        <div class="ac-scope">
+          <button type="button" class="ac-toggle" :aria-expanded="admShowCommand" data-testid="admin-cmd-toggle" @click="admShowCommand = !admShowCommand">
+            <span class="ac-caret" :class="{ open: admShowCommand }" aria-hidden="true">›</span>{{ t('adminRun.card.showCommand') }}
+          </button>
+          <div v-show="admShowCommand" class="ac-scope-body am-cmd" data-testid="admin-cmd-body">
+            <p class="ac-example-h">{{ t('adminRun.card.command') }}</p>
+            <pre class="am-pre" data-testid="admin-command">{{ adm.command }}</pre>
+            <p class="ac-example-h">{{ t('adminRun.card.full') }}</p>
+            <pre class="am-pre" data-testid="admin-full">{{ adm.full }}</pre>
+          </div>
+        </div>
+      </div>
+      <div class="ac-foot am-foot" role="group">
+        <button type="button" class="ac-btn ac-reject" :class="{ 'am-off': !admActionable }" :disabled="!admActionable || !canReject" :tabindex="admActionable ? 0 : -1" :data-source="acc.sourceId" data-testid="access-reject" @click="act('reject', $event)">
+          {{ acting === 'reject' ? w('working') : t('adminRun.card.reject') }}
+        </button>
+        <span class="ac-gap"></span>
+        <button v-if="!admEnded" type="button" class="ac-btn ac-yes" :class="{ 'am-off': !admActionable }" :disabled="!admActionable || !ready || busy || admOffline" :tabindex="admActionable ? 0 : -1" :data-source="acc.sourceId" data-testid="admin-run" @click="openAdmin">
+          {{ t('adminRun.card.run') }}
+        </button>
+        <button v-else type="button" class="ac-btn ac-yes" :class="{ 'am-off': settlingHere }" :disabled="settlingHere" :tabindex="settlingHere ? -1 : 0" data-testid="access-ack" @click="ack">
+          {{ w('ack') }}
+        </button>
+      </div>
+      <AdminTerminalDialog v-if="admDialog" :machine-name="target" :admin="adm" @close="admDialog = false" />
+    </template>
+    <template v-else>
     <div class="dc-meta">
       <span v-if="!isEnroll" v-full-text="who" class="dc-asker" data-testid="access-who">{{ who }}</span>
       <span v-if="selfClaimed" class="ac-claim" data-testid="access-self-claimed">{{ w('selfClaimed') }}</span>
@@ -431,6 +508,8 @@ onBeforeUnmount(() => {
     <div v-else-if="!settlingHere" class="ac-foot ac-foot-end">
       <button type="button" class="ac-btn ac-yes" data-testid="access-ack" @click="ack">{{ w('ack') }}</button>
     </div>
+
+    </template>
 
     <AccessTextViewer
       v-if="viewing && revealed && raw !== undefined"
@@ -572,6 +651,21 @@ onBeforeUnmount(() => {
 
 .ac-fold-enter-active, .ac-fold-leave-active { transition: opacity 0.18s ease, transform 0.18s ease; }
 .ac-fold-enter-from, .ac-fold-leave-to { opacity: 0; transform: translateY(-4px); }
+/* 管理员操作卡：状态胶囊一行高度固定（最多两行文字），正文区撑满中间、按钮钉在底部，各状态下卡内各块的位置不变。 */
+.am-pill { flex: none; display: flex; align-items: flex-start; gap: 8px; box-sizing: border-box; height: calc(3em + 12px); margin: 0; padding: 6px 10px; border-radius: 8px; background: var(--paper-3); color: var(--ink-2); font-size: 12.5px; line-height: 1.5; overflow: hidden; }
+.am-pill > span { min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.am-dot { flex: none; width: 8px; height: 8px; margin-top: 0.5em; border-radius: 50%; background: var(--azure); }
+.am-pill[data-tone='done'] { background: var(--teal-wash); color: var(--teal-ink); }
+.am-pill[data-tone='done'] .am-dot { background: var(--teal-ink); }
+.am-pill[data-tone='warn'] { background: var(--gold-wash); color: var(--gold-ink); }
+.am-pill[data-tone='warn'] .am-dot { background: var(--gold-ink); }
+.am-pill[data-tone='muted'] .am-dot { background: var(--ink-faint); }
+.am-body { flex: 1 1 auto; }
+.am-cmd { gap: 4px; }
+.am-pre { margin: 0 0 4px; font-family: var(--mono); font-size: 12px; line-height: 1.55; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: hidden; }
+.am-foot .ac-btn { min-width: 10em; text-align: center; }
+.am-foot .ac-yes { box-sizing: border-box; width: 12em; }
+.am-off { visibility: hidden; }
 @media (prefers-reduced-motion: reduce) {
   .ac-fold-enter-active, .ac-fold-leave-active, .ac-caret, .ac-btn { transition: none; }
   .ac-skel i { animation: none; }

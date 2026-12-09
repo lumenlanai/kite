@@ -4,12 +4,17 @@
 // 左导航项带当前值摘要（随编辑态实时变化），不进区段也能一眼总览；区段用 v-show 切换——
 // 编辑态跨区段保留，且既有测试/自动化按 DOM 查询的锚点（.sc-agent-tog 等）恒在。
 // 纯前端信息架构重构：保存/校验/Shell 闸态/目录浏览逻辑与拆出前逐字等价，不动 relay 契约。
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import DirPicker from './DirPicker.vue'
 import DefaultFolderPicker from './DefaultFolderPicker.vue'
 import DefaultAgentPicker from './DefaultAgentPicker.vue'
 import CustomAgentRows from './CustomAgentRows.vue'
 import KSelect from './ui/KSelect.vue'
+import ConfirmDialog from './ConfirmDialog.vue'
+import AnchoredPopover from './AnchoredPopover.vue'
+import { AdminRunError, adminRunErrorText, createAdminRun } from '../api/adminRuns'
+import { toastError } from '../composables/useToast'
+import { useDecisionsStore } from '../stores/decisions'
 import { useMachineActions } from '../composables/useMachineActions'
 import { workspaceExample } from '../util/osCommands'
 import { installSectionLocation } from '../util/agentInstall'
@@ -22,7 +27,8 @@ import { useAgentKeyStore } from '../stores/agentKey'
 import { useFleetStore } from '../stores/fleet'
 import { MACHINE_NAME_MAX } from '../util/machineName'
 import { commitBasics } from '../util/machineDefaults'
-import type { AgentCaps } from '../wire/events'
+import type { MessageKey } from '../i18n/messages'
+import type { AgentCaps, AgentSandbox } from '../wire/events'
 import type { Machine, SupportedAgent } from '../wire/view'
 
 // 「支持全集(S)」由 relay 下发的 m.supportedAgents 提供（每项带本机已装标注 I），
@@ -94,10 +100,106 @@ const hasKeyRow = (r: SupportedAgent) => !!r.keySupport || r.keyResult?.code ===
 const permRows = computed(() =>
   scopeRows.value.map((agent) => ({
     agent: agent.name,
+    vendor: agent.vendor,
+    display: agent.display || agent.name,
     modes: machinePermissionModes(machine.value.agents, agent.name) ?? [],
     autoApproval: machineAutoApproval(machine.value.agents, agent.name),
   })),
 )
+// ── 沙箱支持：默认审批行末尾的操作位 ──
+// 状态来自 machine.agents[].sandbox；点击经管理员授权通道执行登记好的模板，授权终端弹框与各种结局的呈现归通道自己。
+// 操作位在每一行都占同样的位置，状态出现、消失、切换时行高与下拉的位置、宽度都不变；通道用不了时置灰，悬停说明原因。
+const SANDBOX_ENABLE = 'sandbox_userns_enable'
+const SANDBOX_DISABLE = 'sandbox_userns_disable'
+const SANDBOX_ACTION: Record<AgentSandbox['state'], MessageKey> = {
+  suggested: 'sandbox.action.suggested',
+  enabled: 'sandbox.action.enabled',
+  stale: 'sandbox.action.stale',
+  failed: 'sandbox.action.failed',
+}
+const SANDBOX_TIP: Partial<Record<AgentSandbox['state'], MessageKey>> = { suggested: 'sandbox.tip.suggested', stale: 'sandbox.tip.stale' }
+const CHANNEL_OFF: Record<string, MessageKey> = {
+  platform_unsupported: 'adminRun.err.platform_unsupported',
+  extra_auth: 'adminRun.err.extra_auth',
+  sudo_missing: 'adminRun.err.sudo_missing',
+  terminal_off: 'adminRun.err.shell_disabled',
+}
+interface SandboxView {
+  state: AgentSandbox['state']
+  busy: boolean
+  label: MessageKey
+  template: string
+  /** 通道此刻用不了的原因（悬停说明用的词条）；空 = 能点。 */
+  off: MessageKey | ''
+  tip: MessageKey | ''
+}
+function sandboxOff(template: string, vendor: string): MessageKey | '' {
+  const m = machine.value
+  const unsupported: MessageKey = 'adminRun.err.admin_run_unsupported'
+  if (!m.adminRun) return unsupported
+  if (!m.adminRun.available) return CHANNEL_OFF[m.adminRun.reason ?? ''] ?? unsupported
+  const tpl = m.adminRun.templates.find((x) => x.name === template)
+  if (!tpl?.params.some((p) => p.name === 'agent' && p.values.includes(vendor))) return unsupported
+  if (!m.online) return 'adminRun.err.machine_offline'
+  if (m.adminRunActive) return 'adminRun.err.admin_run_busy'
+  return ''
+}
+const sandboxViews = computed(() => {
+  const out: Record<string, SandboxView> = {}
+  const active = machine.value.adminRunActive
+  for (const row of permRows.value) {
+    const state = machine.value.agents.find((a) => a.name === row.agent)?.sandbox?.state
+    if (!state) continue
+    const template = state === 'enabled' || state === 'failed' ? SANDBOX_DISABLE : SANDBOX_ENABLE
+    const mine = !!active && (active.template === SANDBOX_ENABLE || active.template === SANDBOX_DISABLE) && active.args?.agent === row.vendor
+    out[row.agent] = {
+      state,
+      busy: mine,
+      label: mine ? 'sandbox.action.busy' : SANDBOX_ACTION[state],
+      template,
+      off: mine ? '' : sandboxOff(template, row.vendor),
+      tip: mine ? '' : (SANDBOX_TIP[state] ?? ''),
+    }
+  }
+  return out
+})
+const sandboxStarting = ref(false)
+const sandboxAsk = ref<{ vendor: string; display: string; state: AgentSandbox['state'] } | null>(null)
+const sandboxRunId = ref('')
+const SandboxTerminal = defineAsyncComponent(() => import('./AdminTerminalDialog.vue'))
+// 授权终端弹框读的是等你决定里同一张卡：发起后卡一到就打开，状态随卡走。
+const decisions = useDecisionsStore()
+const sandboxRun = computed(() => (sandboxRunId.value ? decisions.items.find((d) => d.access?.admin?.runId === sandboxRunId.value)?.access?.admin : undefined))
+async function startSandbox(vendor: string, template: string) {
+  if (sandboxStarting.value) return
+  sandboxStarting.value = true
+  try {
+    const created = await createAdminRun({ machineId: machine.value.id, template, args: { agent: vendor }, requestId: globalThis.crypto?.randomUUID?.() ?? `rq_${Date.now()}_${Math.round(Math.random() * 1e9)}` })
+    sandboxRunId.value = created.runId
+  } catch (e) {
+    toastError(e instanceof AdminRunError ? adminRunErrorText(e.code, e.reason, t('adminRun.err.template_unavailable')) : t('adminRun.err.template_unavailable'))
+  } finally {
+    sandboxStarting.value = false
+  }
+}
+function onSandbox(row: { vendor: string; display: string; agent: string }) {
+  const v = sandboxViews.value[row.agent]
+  if (!v || v.busy || v.off) return
+  if (v.template === SANDBOX_DISABLE) sandboxAsk.value = { vendor: row.vendor, display: row.display, state: v.state }
+  else void startSandbox(row.vendor, v.template)
+}
+function confirmSandboxOff() {
+  const ask = sandboxAsk.value
+  sandboxAsk.value = null
+  if (ask) void startSandbox(ask.vendor, SANDBOX_DISABLE)
+}
+// 悬停 / 聚焦浮出说明：置灰时说原因，能点时说这一项是做什么的。
+const sandboxTip = ref<{ agent: string; el: HTMLElement; text: string } | null>(null)
+function showSandboxTip(row: { agent: string; display: string }, e: Event) {
+  const v = sandboxViews.value[row.agent]
+  const key = v?.off || v?.tip
+  sandboxTip.value = key ? { agent: row.agent, el: e.currentTarget as HTMLElement, text: t(key, { agent: row.display }) } : null
+}
 // 默认 agent 候选 = 允许(A) ∩ 已装(I)：只有既允许又装了的才能当委派/起会话回落。
 const defaultAgentCandidates = computed(() => {
   const installedNames = new Set(scopeRows.value.filter((r) => r.installed).map((r) => r.name))
@@ -454,9 +556,39 @@ async function submitScope() {
                   :disabled="row.modes.length === 0"
                   :testid="`ms-perm-${row.agent}`"
                 />
+                <span class="sc-perm-extra" :data-testid="`sandbox-slot-${row.agent}`">
+                  <button
+                    v-if="sandboxViews[row.agent]"
+                    type="button"
+                    class="sc-sandbox"
+                    :class="{ quiet: sandboxViews[row.agent].busy || sandboxViews[row.agent].state === 'enabled' || sandboxViews[row.agent].state === 'failed', off: !!sandboxViews[row.agent].off }"
+                    :aria-disabled="sandboxViews[row.agent].busy || !!sandboxViews[row.agent].off ? 'true' : undefined"
+                    :data-state="sandboxViews[row.agent].busy ? 'busy' : sandboxViews[row.agent].state"
+                    :data-testid="`sandbox-${row.agent}`"
+                    @click="onSandbox(row)"
+                    @mouseenter="showSandboxTip(row, $event)"
+                    @focus="showSandboxTip(row, $event)"
+                    @mouseleave="sandboxTip = null"
+                    @blur="sandboxTip = null"
+                  >{{ t(sandboxViews[row.agent].label) }}</button>
+                </span>
               </div>
             </div>
             <div class="desc">{{ t('fleet.scope.perm.hint') }}</div>
+            <AnchoredPopover :open="!!sandboxTip" :anchor="sandboxTip?.el ?? null" placement="bottom-end" :width="300" role="tooltip" initial-focus="none" :restore-focus="false" testid="sandbox-tip" @close="sandboxTip = null">
+              <span class="sc-sandbox-tip">{{ sandboxTip?.text }}</span>
+            </AnchoredPopover>
+            <ConfirmDialog
+              :open="!!sandboxAsk"
+              :title="t('sandbox.off.title', { agent: sandboxAsk?.display ?? '' })"
+              :message="sandboxAsk?.state === 'failed' ? t('sandbox.off.body.failed', { agent: sandboxAsk?.display ?? '' }) : t('sandbox.off.body.enabled', { agent: sandboxAsk?.display ?? '' })"
+              :confirm-label="t('sandbox.off.confirm')"
+              :cancel-label="t('sandbox.off.cancel')"
+              data-testid="sandbox-off-confirm"
+              @confirm="confirmSandboxOff"
+              @cancel="sandboxAsk = null"
+            />
+            <SandboxTerminal v-if="sandboxRun" :machine-name="machineName" :admin="sandboxRun" @close="sandboxRunId = ''" />
           </section>
           <!-- ③ 终端：这台电脑的终端现态（三态，位置固定）+ 是否开放给智能体的勾选项。 -->
           <section v-show="activeSection === 'shell'" class="ms-sec">
@@ -850,6 +982,49 @@ async function submitScope() {
   flex: 1;
   min-width: 0;
 }
+/* 行末操作位：每一行都有、宽度固定，平时为空；状态变化只改里面的字，行高与下拉的位置、宽度不动。 */
+.sc-perm-extra {
+  flex: none;
+  box-sizing: border-box;
+  width: 120px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 32px;
+}
+.sc-sandbox {
+  max-width: 100%;
+  font-size: 12px;
+  line-height: 15px;
+  max-height: 30px;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  text-align: right;
+  color: var(--azure);
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+.sc-sandbox.quiet {
+  color: var(--ink-faint);
+}
+.sc-sandbox[data-state='busy'],
+.sc-sandbox.off {
+  cursor: not-allowed;
+}
+.sc-sandbox.off {
+  color: var(--ink-faint);
+  opacity: 0.7;
+}
+.sc-sandbox-tip {
+  display: block;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink);
+}
 /* 允许智能体使用终端的勾选项：金色提示突出谨慎。 */
 .scope-shell {
   display: flex;
@@ -931,6 +1106,9 @@ async function submitScope() {
 }
 /* 窄视口（≤720px）降级：上下结构，导航横排可滚，摘要收起。 */
 @media (max-width: 720px) {
+  .sc-perm-extra {
+    width: 96px;
+  }
   .ctx-dialog.ms-dialog {
     width: 94vw;
     max-height: 90vh;

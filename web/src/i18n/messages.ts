@@ -30,6 +30,7 @@ import { containersZh, containersEn } from './containers'
 import { sharedCopyZh, sharedCopyEn } from './sharedCopy'
 import { agentCustomZh, agentCustomEn } from './agentCustom'
 import { sshServersZh, sshServersEn } from './sshServers'
+import { adminRunZh, adminRunEn } from './adminRun'
 import { mcpServicesZh, mcpServicesEn } from './mcpServices'
 
 export type Locale = 'zh' | 'en'
@@ -2260,6 +2261,19 @@ const zh = {
   'fleet.scope.perm.sec': '各智能体默认权限档',
   'fleet.scope.perm.hint': '仅对新对话生效；当前对话需结束后重开。括号里是该智能体自己的模式原名。',
   'fleet.scope.perm.unsupported': '暂无可配置的审批档',
+  // 沙箱支持：这台电脑的安全设置挡住智能体自带的沙箱时，在默认审批那一行给一个开启入口。
+  'sandbox.action.suggested': '开启沙箱支持',
+  'sandbox.action.busy': '正在处理…',
+  'sandbox.action.enabled': '沙箱已开启',
+  'sandbox.action.stale': '重新开启沙箱支持',
+  'sandbox.action.failed': '沙箱没起作用',
+  'sandbox.tip.suggested': '这台电脑的安全设置不让 {agent} 使用它自带的沙箱，所以它现在以全部放行运行。开启后 {agent} 会在沙箱里自动运行，只对 {agent} 生效。需要你确认，可能要输入这台电脑的登录密码。',
+  'sandbox.tip.stale': '{agent} 更新过，需要再开启一次，才能继续在沙箱里自动运行。在这之前它以全部放行运行。',
+  'sandbox.off.title': '关闭 {agent} 的沙箱支持？',
+  'sandbox.off.body.enabled': '关闭后 {agent} 以全部放行运行。需要你确认，可能要输入这台电脑的登录密码。',
+  'sandbox.off.body.failed': '{agent} 的沙箱在这台电脑上还是用不了，它会继续以全部放行运行。可以关闭沙箱支持，恢复原样。需要你确认，可能要输入这台电脑的登录密码。',
+  'sandbox.off.confirm': '关闭沙箱支持',
+  'sandbox.off.cancel': '取消',
   'fleet.scope.perm.kimi.default': 'YOLO（yolo）',
   'fleet.scope.perm.kimi.auto': '无人值守（auto）',
   'fleet.scope.perm.kimi.plan': '计划（plan）',
@@ -4668,6 +4682,7 @@ const zh = {
   ...sharedCopyZh,
   ...agentCustomZh,
   ...sshServersZh,
+  ...adminRunZh,
   ...mcpServicesZh,
 } as const
 
@@ -6777,6 +6792,20 @@ const en: Record<keyof typeof zh, string> = {
   'fleet.scope.perm.hint':
     "Applies to new conversations only; end and reopen the current conversation. Parentheses show the agent's own mode name.",
   'fleet.scope.perm.unsupported': 'No configurable approval mode',
+  'sandbox.action.suggested': 'Turn on sandbox support',
+  'sandbox.action.busy': 'Working…',
+  'sandbox.action.enabled': 'Sandbox on',
+  'sandbox.action.stale': 'Turn sandbox support back on',
+  'sandbox.action.failed': 'Sandbox not working',
+  'sandbox.tip.suggested':
+    "This computer's security settings keep {agent} from using its built-in sandbox, so it currently runs with full access. Turn this on and {agent} runs automatically inside its sandbox. Only {agent} is affected. You'll need to confirm, and may be asked for this computer's login password.",
+  'sandbox.tip.stale': '{agent} has been updated. Turn this on again to keep it running inside its sandbox. Until then it runs with full access.',
+  'sandbox.off.title': 'Turn off sandbox support for {agent}?',
+  'sandbox.off.body.enabled': "After this, {agent} runs with full access. You'll need to confirm, and may be asked for this computer's login password.",
+  'sandbox.off.body.failed':
+    "{agent}'s sandbox still can't be used on this computer, so it keeps running with full access. You can turn sandbox support off to undo the change. You'll need to confirm, and may be asked for this computer's login password.",
+  'sandbox.off.confirm': 'Turn off',
+  'sandbox.off.cancel': 'Cancel',
   'fleet.scope.perm.kimi.default': 'YOLO',
   'fleet.scope.perm.kimi.auto': 'Unattended (auto)',
   'fleet.scope.perm.kimi.plan': 'Plan (plan)',
@@ -9145,6 +9174,7 @@ const en: Record<keyof typeof zh, string> = {
   ...sharedCopyEn,
   ...agentCustomEn,
   ...sshServersEn,
+  ...adminRunEn,
   ...mcpServicesEn,
 }
 

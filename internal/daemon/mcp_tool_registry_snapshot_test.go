@@ -59,7 +59,7 @@ func currentMCPToolRegistry() mcpToolRegistry {
 		add(tool.Name)
 	}
 	// 发布工具只在 relay 说这个账号接入了发布时才列（toolsListResult），但属于有人在看的会话的工具集。
-	for _, tool := range sessiontools.AgentInstallTools() {
+	for _, tool := range append(sessiontools.AgentInstallTools(), sessiontools.AdminRunTools()...) {
 		add(tool.Name)
 	}
 	for _, tool := range sessiontools.MachineUpdateTools() {

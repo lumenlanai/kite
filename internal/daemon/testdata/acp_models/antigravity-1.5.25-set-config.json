@@ -1,5 +1,23 @@
 {
   "source": "agy-acp-probe2.txt lines 1–5, with configOptions object shape and labels from antigravity-1.5.25-session-new.json",
+  "sandboxSource": "agy-acp-probe5-apparmor.txt lines 1–2",
+  "autoModeOK": {},
+  "autoConfigOK": {
+    "configOptions": [
+      {
+        "id": "mode",
+        "category": "mode",
+        "type": "select",
+        "currentValue": "auto",
+        "options": [
+          {"value": "default", "name": "Default"},
+          {"value": "accept-edits", "name": "Accept edits"},
+          {"value": "auto", "name": "Auto"},
+          {"value": "plan", "name": "Plan"}
+        ]
+      }
+    ]
+  },
   "autoModeError": {
     "code": -32602,
     "message": "Auto mode is not available: it needs the OS terminal sandbox and may not be rolled out to you yet"
