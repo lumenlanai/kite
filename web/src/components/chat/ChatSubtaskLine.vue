@@ -5,11 +5,10 @@
 // 角色、编号、路径这类内部字段不出现（S6）。
 import { useSubtaskText } from './subtaskText'
 import type { ActionEntry } from './chatTypes'
+import { useChatClock } from './chatClock'
 
 const props = defineProps<{
   action: ActionEntry
-  /** 当前时刻（毫秒）：在跑的用时按它走。 */
-  now: number
   /** 弹窗里嵌套的子任务：只显示，不能再点开。 */
   disabled?: boolean
   /** 子任务条的列表里：不画图标与「子任务」两个字（条本身已经说了）。 */
@@ -20,7 +19,7 @@ const props = defineProps<{
   when?: string
 }>()
 const emit = defineEmits<{ open: [id: string, event: MouseEvent] }>()
-const { words, w, st, state, stateText, elapsed, stepsText, usageText, modelText } = useSubtaskText(() => props.action, () => props.now)
+const { words, w, st, state, stateText, elapsed, stepsText, usageText, modelText } = useSubtaskText(() => props.action, useChatClock())
 </script>
 
 <template>

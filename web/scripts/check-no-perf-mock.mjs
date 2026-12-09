@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url'
 
 const webRoot = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const dir = resolve(webRoot, process.argv[2] ?? 'dist')
-const MARKERS = ['/__perf/fixture.json', 'kite-mock:fixture', 'nl:turn:', 'perf-large', '__selectGate']
+const MARKERS = ['/__perf/fixture.json', 'kite-mock:fixture', 'nl:turn:', 'perf-large', '__selectGate', 'chatReplay', '__kiteReplay']
 
 function* walk(d) {
   for (const name of readdirSync(d)) {

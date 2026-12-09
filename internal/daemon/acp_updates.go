@@ -2,10 +2,12 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"unicode"
@@ -25,7 +27,7 @@ import (
 // 不静默丢弃。
 //
 // 记录（dsh-records）走白名单：session/new 只记 cwd 与 mcpServers 的名称、不记 command/args/env；工具调用只记
-// id/kind/title/status 与过滤后的短摘要，不记 rawInput/rawOutput 原文；文本先过秘密过滤。
+// id/kind/title/status、过滤后的短摘要、过滤并截断的输出预览与过滤后的改动差异；不记 rawInput/rawOutput 原文。
 
 var (
 	errDSHNoWait              = errors.New("dsh: no such wait")
@@ -86,21 +88,35 @@ type dshUpdate struct {
 }
 
 func (s *acpSession) handleNotification(method string, raw json.RawMessage) {
-	if method != "session/update" {
-		return
-	}
-	var p struct {
-		SessionID string    `json:"sessionId"`
-		Update    dshUpdate `json:"update"`
-	}
 	s.mu.Lock()
 	closed, agentID := s.state == dshClosed, s.agentID
 	s.mu.Unlock()
-	if closed || json.Unmarshal(raw, &p) != nil || (p.SessionID != "" && agentID != "" && p.SessionID != agentID) {
+	replaying := s.restoreReplaying.Load()
+	if closed {
 		return
 	}
-	u := p.Update
-	if s.restoreReplaying.Load() {
+	if method != "session/update" {
+		if !replaying {
+			s.noteIgnored(s.acpDiagKey("method", method))
+		}
+		return
+	}
+	var p struct {
+		SessionID string          `json:"sessionId"`
+		Update    json.RawMessage `json:"update"`
+	}
+	parseErr := json.Unmarshal(raw, &p)
+	if p.SessionID != "" && agentID != "" && p.SessionID != agentID {
+		return
+	}
+	var u dshUpdate
+	if parseErr != nil || json.Unmarshal(p.Update, &u) != nil {
+		if !replaying {
+			s.noteIgnored("malformed")
+		}
+		return
+	}
+	if replaying {
 		s.applyACPReplay(u)
 		return
 	}
@@ -110,7 +126,11 @@ func (s *acpSession) handleNotification(method string, raw json.RawMessage) {
 			Type string `json:"type"`
 			Text string `json:"text"`
 		}
-		if json.Unmarshal(u.Content, &content) != nil || content.Type != "text" || content.Text == "" {
+		if json.Unmarshal(u.Content, &content) != nil || content.Type != "text" {
+			s.noteIgnored(s.acpDiagKey("content", u.SessionUpdate, content.Type))
+			return
+		}
+		if content.Text == "" {
 			return
 		}
 		if u.SessionUpdate == "agent_message_chunk" {
@@ -148,12 +168,8 @@ func (s *acpSession) handleNotification(method string, raw json.RawMessage) {
 			}
 			todos = append(todos, wire.TodoItem{Content: secretText(s.id, sanitizeACPText(entry.Content, 500)), Status: status})
 		}
-		sig := panelSig(todos)
 		s.mu.Lock()
-		if s.state != dshClosed && sig != s.lastPlanSig && (len(todos) > 0 || s.lastPlanSig != "") {
-			s.lastPlanSig = sig
-			s.outFrame(wire.TypeTodoUpdate, wire.TodoUpdate{SessionID: s.id, Todos: todos})
-		}
+		s.publishTodosLocked(todos)
 		s.mu.Unlock()
 	case "config_option_update":
 		s.mu.Lock()
@@ -176,7 +192,9 @@ func (s *acpSession) handleNotification(method string, raw json.RawMessage) {
 	case "usage_update":
 		s.rec.add(s.clock.Now(), "usage", map[string]any{"used": max(0, u.Used), "size": max(0, u.Size)})
 	default:
-		s.log.Debug("ignored DSH ACP session update", zap.String("session", s.id), zap.String("update", u.SessionUpdate))
+		if !acpKnownIgnoredUpdates[u.SessionUpdate] {
+			s.noteIgnored(s.acpDiagKey("update", u.SessionUpdate))
+		}
 	}
 }
 
@@ -394,6 +412,137 @@ func (s *acpSession) closeToolPumps() {
 	}
 }
 
+func (s *acpSession) publishTodosLocked(todos []wire.TodoItem) {
+	sig := panelSig(todos)
+	if s.state != dshClosed && sig != s.lastPlanSig && (len(todos) > 0 || s.lastPlanSig != "") {
+		s.lastPlanSig = sig
+		s.outFrame(wire.TypeTodoUpdate, wire.TodoUpdate{SessionID: s.id, Todos: todos})
+	}
+}
+
+func acpStepsTodos(sessionID string, u dshUpdate) ([]wire.TodoItem, bool) {
+	title := strings.TrimSpace(u.Title)
+	if u.Kind != "other" || title != "Run update_steps" && title != "update_steps" {
+		return nil, false
+	}
+	var input struct {
+		Steps []struct{ Title, Status string }
+	}
+	if json.Unmarshal(u.RawInput, &input) != nil || len(input.Steps) == 0 {
+		return nil, false
+	}
+	todos := make([]wire.TodoItem, 0, min(len(input.Steps), 100))
+	for i, step := range input.Steps {
+		if strings.TrimSpace(step.Title) == "" {
+			return nil, false
+		}
+		if i >= 100 {
+			continue
+		}
+		status := wire.TodoPending
+		switch step.Status {
+		case "in_progress":
+			status = wire.TodoInProgress
+		case "done", "completed":
+			status = wire.TodoCompleted
+		}
+		todos = append(todos, wire.TodoItem{Content: secretText(sessionID, sanitizeACPText(step.Title, 500)), Status: status})
+	}
+	return todos, true
+}
+
+const (
+	acpToolOutcomesMax = 64
+	acpToolPreviewMax  = 64 << 10
+	acpToolChangesMax  = 16
+	acpToolPatchMax    = 256 << 10
+	acpSessionPatchMax = 8 << 20
+)
+
+type acpToolOutcome struct {
+	contentSum  [32]byte
+	preview     string
+	previewSize int64
+	changes     []wire.ConvChange
+	patches     []string
+	patchBytes  int64
+}
+
+type acpToolContent struct {
+	Type    string
+	Path    string
+	OldText *string
+	NewText *string
+	Content struct{ Type, Text string }
+}
+
+func (s *acpSession) parseToolOutcome(content json.RawMessage, sum [32]byte, budget int64) (*acpToolOutcome, []string) {
+	var items []json.RawMessage
+	if err := json.Unmarshal(content, &items); err != nil || items == nil {
+		return nil, nil
+	}
+	outcome := &acpToolOutcome{contentSum: sum}
+	budget = min(budget, acpToolPatchMax)
+	var text strings.Builder
+	var ignored []string
+	for _, raw := range items {
+		var item acpToolContent
+		if err := json.Unmarshal(raw, &item); err != nil {
+			ignored = append(ignored, s.acpDiagKey("tool_item", ""))
+			continue
+		}
+		switch item.Type {
+		case "content":
+			if item.Content.Type == "text" {
+				text.WriteString(item.Content.Text)
+			} else {
+				ignored = append(ignored, s.acpDiagKey("tool_block", item.Content.Type))
+			}
+		case "diff":
+			if len(outcome.changes) >= acpToolChangesMax {
+				continue
+			}
+			change, patch, ok := s.toolEditChange(item, budget-outcome.patchBytes)
+			if ok {
+				outcome.changes = append(outcome.changes, change)
+				outcome.patches = append(outcome.patches, patch)
+				outcome.patchBytes += int64(len(patch))
+			}
+		default:
+			ignored = append(ignored, s.acpDiagKey("tool_item", item.Type))
+		}
+	}
+	outcome.previewSize = int64(text.Len())
+	filtered := secretText(s.id, text.String())
+	outcome.preview = strings.ToValidUTF8(filtered[:min(len(filtered), acpToolPreviewMax)], "")
+	return outcome, ignored
+}
+
+func (s *acpSession) toolEditChange(item acpToolContent, budget int64) (wire.ConvChange, string, bool) {
+	if item.NewText == nil || len(item.Path) > 1024 || !filepath.IsAbs(item.Path) ||
+		strings.IndexFunc(item.Path, unicode.IsControl) >= 0 {
+		return wire.ConvChange{}, "", false
+	}
+	path := secretText(s.id, item.Path)
+	newText := secretText(s.id, *item.NewText)
+	var oldText *string
+	if item.OldText != nil {
+		if *item.OldText == *item.NewText {
+			return wire.ConvChange{}, "", false
+		}
+		old := secretText(s.id, *item.OldText)
+		if old == newText {
+			return wire.ConvChange{Path: path, Op: wire.ConvChangeModify}, "", true
+		}
+		oldText = &old
+	}
+	return convproj.DSHEditChange(path, oldText, newText, budget)
+}
+
+func (s *acpSession) clearToolOutcomesLocked() {
+	s.toolOutcomes, s.toolOutcomeOrder = nil, nil
+}
+
 func (s *acpSession) onTool(u dshUpdate) {
 	title := secretText(s.id, sanitizeACPText(u.Title, 512))
 	id := sanitizeACPText(u.ToolCallID, 256)
@@ -405,9 +554,38 @@ func (s *acpSession) onTool(u dshUpdate) {
 		}
 	}
 	s.mu.Lock()
+	turn, prior, budget := s.turn, s.toolOutcomes[id], int64(acpSessionPatchMax)-s.patchBytes
+	s.mu.Unlock()
+	var next *acpToolOutcome
+	if len(u.Content) > 0 {
+		sum := sha256.Sum256(u.Content)
+		if prior == nil || sum != prior.contentSum {
+			var ignored []string
+			next, ignored = s.parseToolOutcome(u.Content, sum, budget)
+			if len(ignored) > 0 {
+				s.noteIgnored(ignored...)
+			}
+		}
+	}
+	todos, isTodo := acpStepsTodos(s.id, u)
+	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.state == dshClosed || s.turn == nil || id == "" {
+	if s.state == dshClosed || turn == nil || s.turn != turn || id == "" {
 		return
+	}
+	if next != nil {
+		if s.toolOutcomes == nil {
+			s.toolOutcomes = make(map[string]*acpToolOutcome)
+		}
+		if s.toolOutcomes[id] == nil {
+			if len(s.toolOutcomeOrder) == acpToolOutcomesMax {
+				delete(s.toolOutcomes, s.toolOutcomeOrder[0])
+				s.toolOutcomeOrder = s.toolOutcomeOrder[1:]
+			}
+			s.toolOutcomeOrder = append(s.toolOutcomeOrder, id)
+		}
+		s.toolOutcomes[id] = next
+		s.patchBytes += next.patchBytes
 	}
 	s.flushTextLocked()
 	s.text.id, s.text.acc = "", "" // 后面的正文是新的一段
@@ -431,7 +609,28 @@ func (s *acpSession) onTool(u dshUpdate) {
 		state = wire.ConvActionFailed
 	}
 	// 工具行显示智能体给的名字（ACP title），toolCallId 只进条目编号作标识。
-	s.proj.DSHAction("tool:"+s.turn.key+":"+id, title, convActionKind(kind), title, state, path, s.clock.Now().UnixMilli())
+	actionID := "tool:" + s.turn.key + ":" + id
+	actionKind := convActionKind(kind)
+	if isTodo {
+		actionKind = wire.ConvActionTodo
+	}
+	s.proj.DSHAction(actionID, title, actionKind, title, state, path, s.clock.Now().UnixMilli())
+	if isTodo {
+		s.publishTodosLocked(todos)
+	}
+	history := &dshHistoryToolView{ID: id, Kind: kind, Title: title, Status: status, Path: path}
+	if outcome := s.toolOutcomes[id]; outcome != nil && (status == "completed" || status == "failed") {
+		history.Preview = truncateACPRunes(outcome.preview, 2000)
+		history.PreviewBytes = outcome.previewSize
+		if status == "completed" {
+			history.Changes, history.Patches = outcome.changes, outcome.patches
+		}
+		s.proj.DSHActionOutcome(actionID, history.result(), history.Changes, history.Patches)
+		delete(s.toolOutcomes, id)
+		if i := slices.Index(s.toolOutcomeOrder, id); i >= 0 {
+			s.toolOutcomeOrder = slices.Delete(s.toolOutcomeOrder, i, i+1)
+		}
+	}
 	if u.SessionUpdate == "tool_call" {
 		toolKind := wire.ToolOther
 		switch kind {
@@ -444,7 +643,7 @@ func (s *acpSession) onTool(u dshUpdate) {
 		}
 		s.outFrame(wire.TypeToolCall, wire.ToolCall{SessionID: s.id, Kind: toolKind, Target: title})
 	}
-	s.recordHistoryLocked(dshHistoryFact{Kind: dshHistoryTool, TurnID: s.turn.key, Tool: &dshHistoryToolView{ID: id, Kind: kind, Title: title, Status: status, Path: path}})
+	s.recordHistoryLocked(dshHistoryFact{Kind: dshHistoryTool, TurnID: s.turn.key, Tool: history})
 	fields := map[string]any{"toolCallId": id, "kind": kind, "title": title, "status": status}
 	summary := ""
 	if len(u.RawOutput) > 0 {
@@ -514,6 +713,7 @@ var dshCancelledOutcome = map[string]any{"outcome": map[string]string{"outcome":
 
 func (s *acpSession) handleRequest(ctx context.Context, req acp.Request) (any, *acp.Error) {
 	if req.Method != "session/request_permission" {
+		s.noteIgnored(s.acpDiagKey("request", req.Method))
 		return nil, &acp.Error{Code: -32601, Message: "method not implemented by Kite ACP client"}
 	}
 	var p struct {
@@ -959,6 +1159,7 @@ func (s *acpSession) saveStateLocked() {
 	doc := dshStateDoc{Identity: s.identity, RunID: s.runID, NativeID: s.agentID, NativeIDs: s.nativeIDs, Agent: s.agent, Workspace: s.workspace}
 	doc.SelectedModel = s.selectedModel
 	doc.SelectedEffort = s.selectedEffort
+	doc.IgnoredUpdates = s.ignored
 	if s.isDSH() {
 		doc.Model = s.modelRawLocked()
 	}
@@ -970,6 +1171,7 @@ func (s *acpSession) saveStateLocked() {
 		return
 	}
 	s.lastSavedModel = doc.Model
+	s.ignoredDirty = false
 }
 
 func (s *acpSession) flushOutputPumps() {

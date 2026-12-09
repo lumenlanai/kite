@@ -3,6 +3,8 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -73,5 +75,48 @@ func TestSessionSyncStateFollowsDaemonFacts(t *testing.T) {
 	sess, _ = a.sessions.Get("s1")
 	if sess.SyncState != "" {
 		t.Fatalf("resume retained old sync state: %+v", sess)
+	}
+	shape := wire.ConvShape{SessionID: "s1", RecordType: "update:kite_probe", Vendor: "antigravity", Version: "1.5.25", Count: 2}
+	sendShape := func(machine string, c wire.ConvShape) {
+		a.handleDaemonFrame(machine, mustFrame(t, wire.TypeConvShape, c))
+	}
+	sendShape("m1", shape)
+	view, err = a.sessionToolRead(t.Context(), "userA", sessiontools.Get, json.RawMessage(`{"sessionId":"s1"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err = json.Marshal(view)
+	const want = `"conversationDiagnostics":[{"recordType":"update:kite_probe","count":2,"vendor":"antigravity","version":"1.5.25"}]`
+	if err != nil || !strings.Contains(string(encoded), want) {
+		t.Fatalf("MCP diagnostics = %s, err = %v", encoded, err)
+	}
+	foreign := shape
+	foreign.Count = 3
+	sendShape("other-machine", foreign)
+	if got := a.sessions.ConvDiagnostics("s1"); len(got) != 1 || got[0].Count != 2 {
+		t.Fatalf("another machine changed diagnostics: %+v", got)
+	}
+	a.sessions.mu.Lock()
+	a.sessions.sessions["s1"].convDiagnostics = nil
+	a.sessions.mu.Unlock()
+	if !a.applyHelloSessionStates("m1", []wire.SessionLiveState{{SessionID: "s1", ConvShapes: []wire.ConvShape{shape}}}) {
+		t.Fatal("hello did not restore diagnostics")
+	}
+	fatal := shape
+	fatal.Fatal, fatal.Count = true, 0
+	sendShape("m1", fatal)
+	sendShape("m1", foreign)
+	oversize := shape
+	oversize.RecordType = strings.Repeat("x", 97)
+	sendShape("m1", oversize)
+	if got := a.sessions.ConvDiagnostics("s1"); len(got) != 1 || !got[0].Fatal || got[0].Count != 0 {
+		t.Fatalf("fatal priority or length bound failed: %+v", got)
+	}
+	for i := range 32 {
+		shape.RecordType = "z" + strconv.Itoa(i)
+		sendShape("m1", shape)
+	}
+	if got := a.sessions.ConvDiagnostics("s1"); len(got) != 32 || slices.ContainsFunc(got, func(c wire.ConvShape) bool { return c.RecordType == "z31" }) {
+		t.Fatalf("diagnostic key limit failed: %+v", got)
 	}
 }

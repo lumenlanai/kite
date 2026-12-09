@@ -97,6 +97,7 @@ func (p *Projection) DSHAction(id, tool, actionKind, title, state, path string, 
 			Summary: &wire.ConvActionSummary{Command: p.cut(title, maxCommand), Path: path}}
 		if cur != nil {
 			it.At, it.StartedAt = cur.At, cur.StartedAt
+			it.Result, it.Changes = cur.Result, cur.Changes
 			if path == "" && cur.Summary != nil {
 				it.Summary.Path = cur.Summary.Path
 			}
@@ -108,6 +109,36 @@ func (p *Projection) DSHAction(id, tool, actionKind, title, state, path string, 
 		}
 		p.addItem(it)
 		p.trackAction(aid, state == wire.ConvActionRunning)
+	})
+}
+
+// DSHActionOutcome publishes a terminal ACP tool result and its filtered edits.
+func (p *Projection) DSHActionOutcome(id string, result *wire.ConvActionResult, changes []wire.ConvChange, patches []string) {
+	p.dshLocked(func() {
+		aid := p.id(id)
+		cur := p.st.get(aid)
+		if cur == nil {
+			return
+		}
+		item := *cur
+		if result != nil {
+			copy := *result
+			copy.Preview = p.cut(copy.Preview, maxPreview)
+			item.Result = &copy
+		}
+		if len(changes) > 0 {
+			edits := make([]editChange, len(changes))
+			item.Changes = make([]wire.ConvChange, len(changes))
+			for i, change := range changes {
+				change.Diffable = change.Diffable && i < len(patches) && patches[i] != ""
+				edits[i].Change, item.Changes[i] = change, change
+				if change.Diffable {
+					edits[i].Patch = patches[i]
+				}
+			}
+			p.setPatches(aid, edits)
+		}
+		p.addItem(item)
 	})
 }
 

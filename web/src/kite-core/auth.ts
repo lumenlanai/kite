@@ -108,6 +108,11 @@ export function authIssuer(): AuthIssuer {
   return p.issuer()
 }
 
+/** 有账号服务的版本才有账号服务地址；没有时（个人版）返回 null。 */
+export function authIssuerIfAny(): AuthIssuer | null {
+  return installed?.issuer?.() ?? null
+}
+
 /** 有账号服务的版本才有这些链接；没有时（个人版）返回 null，调用方不出对应的入口。 */
 export function authLinksIfAny(): AuthLinks | null {
   return installed?.links?.() ?? null

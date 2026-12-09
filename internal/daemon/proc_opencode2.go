@@ -183,7 +183,17 @@ func (p *ProcSupervisor) liveSessionStates() []wire.SessionLiveState {
 			ToolsAttached:    sessionToolsAttached(meta),
 			MCPState:         cloneMCPState(meta.mcpState),
 		}
-		if state.SyncState == "" && state.EffortState == "" && state.ToolsAttached == nil && len(state.MCPState) == 0 {
+		for _, shape := range meta.convShapes {
+			state.ConvShapes = append(state.ConvShapes, shape)
+		}
+		sort.Slice(state.ConvShapes, func(i, j int) bool {
+			a, b := state.ConvShapes[i], state.ConvShapes[j]
+			if a.RecordType == b.RecordType {
+				return a.Field < b.Field
+			}
+			return a.RecordType < b.RecordType
+		})
+		if state.SyncState == "" && state.EffortState == "" && state.ToolsAttached == nil && len(state.MCPState) == 0 && len(state.ConvShapes) == 0 {
 			continue
 		}
 		out = append(out, state)

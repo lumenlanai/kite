@@ -27,6 +27,105 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
+func TestACPUnrecognizedUpdatesAreCounted(t *testing.T) {
+	const id, secret = "s-acp-diagnostics", "fixture-sensitive-acp-content-7129"
+	installSecretTestGuard(t, id, secret)
+	var shapes []wire.ConvShape
+	opts := dshOptions{SessionID: id, Vendor: "antigravity", LedgerDir: t.TempDir(), Emit: func(f wire.Frame) {
+		if strings.Contains(string(f.Payload), secret) {
+			t.Fatalf("diagnostics leaked fixture text in %s", f.Type)
+		}
+		if f.Type == wire.TypeConvShape {
+			var shape wire.ConvShape
+			if err := f.Decode(&shape); err != nil {
+				t.Fatal(err)
+			}
+			shapes = append(shapes, shape)
+		}
+	}}
+	update := func(s *acpSession, kind, fields string) {
+		s.handleNotification("session/update", json.RawMessage(fmt.Sprintf(`{"update":{"sessionUpdate":%q%s}}`, kind, fields)))
+	}
+	endTurn := func(s *acpSession) {
+		t.Helper()
+		input, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer input.Close()
+		peer := acp.NewPeer(input, strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}`), nil, nil)
+		pending, err := peer.Send("session/prompt", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := peer.Serve(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		it := &deliveryItem{id: s.runID, repl: true}
+		s.mu.Lock()
+		err = s.openTurnLocked(it)
+		s.inflight, s.state = it, dshRunning
+		s.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.awaitResponse(it, pending)
+	}
+	s := newACPSession(opts)
+	update(s, "brand_new_kind", `,"text":"`+secret+`"`)
+	update(s, "brand_new_kind", `,"text":"`+secret+`"`)
+	update(s, "agent_message_chunk", `,"content":{"type":"image"}`)
+	s.handleNotification("fixture/odd", nil)
+	s.handleNotification("session/update", json.RawMessage(`{`))
+	update(s, "available_commands_update", "")
+	if _, err := s.handleRequest(t.Context(), acp.Request{Method: "fixture/ask"}); err == nil || err.Code != -32601 {
+		t.Fatalf("unknown request reply = %v", err)
+	}
+	update(s, strings.Repeat("x", 60), "")
+	s.restoreReplaying.Store(true)
+	update(s, "brand_new_kind", "")
+	s.restoreReplaying.Store(false)
+	want := []string{"update:brand_new_kind", "content:agent_message_chunk:image", "method:fixture/odd", "malformed", "request:fixture/ask", "update:other"}
+	if !slices.EqualFunc(shapes, want, func(c wire.ConvShape, key string) bool {
+		return c.RecordType == key && c.Count == 1
+	}) {
+		t.Fatalf("first reports = %+v", shapes)
+	}
+	endTurn(s)
+	if len(shapes) != len(want)+1 || shapes[len(want)].RecordType != want[0] || shapes[len(want)].Count != 2 {
+		t.Fatalf("turn reports = %+v", shapes)
+	}
+	state, err := os.ReadFile(filepath.Join(opts.LedgerDir, dshStateFile+".json"))
+	if err != nil || strings.Contains(string(state), secret) {
+		t.Fatalf("unsafe or unreadable diagnostics state, read error = %v", err)
+	}
+	shapes = nil
+	s = newACPSession(opts)
+	if _, _, err := s.restore(); err != nil || len(shapes) != 0 {
+		t.Fatalf("restore emitted %d diagnostics, err = %v", len(shapes), err)
+	}
+	s.reportRestoredShapes()
+	restored := make(map[string]int)
+	for _, shape := range shapes {
+		restored[shape.RecordType] = shape.Count
+	}
+	missing := slices.ContainsFunc(want[1:], func(key string) bool { return restored[key] != 1 })
+	if len(shapes) != len(want) || restored[want[0]] != 2 || missing {
+		t.Fatalf("restored reports = %+v", shapes)
+	}
+	update(s, "brand_new_kind", "")
+	endTurn(s)
+	if len(shapes) != len(want)+1 || shapes[len(want)].RecordType != want[0] || shapes[len(want)].Count != 3 {
+		t.Fatalf("post-restore reports = %+v", shapes)
+	}
+	for i := range 28 {
+		update(s, fmt.Sprintf("new_%d", i), "")
+	}
+	if len(s.ignored) != 32 || s.ignored["other"] != 3 {
+		t.Fatalf("bounded counts = %v", s.ignored)
+	}
+}
+
 func TestACPCarrierGenericAgent(t *testing.T) {
 	if mode := os.Getenv("KITE_ACP_FAKE_MODE"); mode != "" {
 		runACPPeerFixture(t.Context(), mode)
@@ -239,6 +338,33 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 			response.ConfigOptions = []dshConfigOption{{ID: "mode", Category: "mode", CurrentValue: "default"}}
 		}
 		initialResponse := response
+		type replayFrame struct {
+			Marker string `json:"kite_recording"`
+			Method string
+			Params json.RawMessage
+			Result json.RawMessage
+		}
+		var replay [][]replayFrame
+		var prompt atomic.Int32
+		cancelled := make(chan struct{}, 1)
+		if mode == "replay" {
+			record, err := os.ReadFile(os.Getenv("KITE_ACP_FAKE_REPLAY"))
+			if err != nil {
+				panic(err)
+			}
+			workspace, _ := json.Marshal(os.Getenv("KITE_ACP_FAKE_WORKSPACE"))
+			for _, line := range strings.Split(strings.TrimSpace(string(record)), "\n") {
+				var row replayFrame
+				if err := json.Unmarshal([]byte(strings.ReplaceAll(line, "/w/parity", string(workspace[1:len(workspace)-1]))), &row); err != nil {
+					panic(err)
+				}
+				if row.Marker == "prompt" {
+					replay = append(replay, nil)
+				} else {
+					replay[len(replay)-1] = append(replay[len(replay)-1], row)
+				}
+			}
+		}
 		var peer *acp.Peer
 		var late dshConfigResult
 		peer = acp.NewPeer(os.Stdout, os.Stdin, func(ctx context.Context, req acp.Request) (any, *acp.Error) {
@@ -363,10 +489,47 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 				return struct{}{}, nil
 			case "session/close":
 				return struct{}{}, nil
+			case "session/prompt":
+				if mode != "replay" {
+					return nil, &acp.Error{Code: -32601, Message: req.Method}
+				}
+				n := int(prompt.Add(1)) - 1
+				if n >= len(replay) {
+					return nil, &acp.Error{Code: -32603, Message: "missing recorded prompt"}
+				}
+				for _, row := range replay[n] {
+					switch {
+					case row.Marker == "cancel":
+						select {
+						case <-cancelled:
+						case <-time.After(10 * time.Second):
+							return nil, &acp.Error{Code: -32603, Message: "missing recorded cancellation"}
+						}
+					case row.Method == "session/update":
+						var params map[string]json.RawMessage
+						if err := json.Unmarshal(row.Params, &params); err != nil {
+							panic(err)
+						}
+						params["sessionId"], _ = json.Marshal(initialResponse.SessionID)
+						if err := peer.Notify(row.Method, params); err != nil {
+							return nil, &acp.Error{Code: -32603, Message: err.Error()}
+						}
+					case row.Result != nil:
+						return row.Result, nil
+					}
+				}
+				return nil, &acp.Error{Code: -32603, Message: "missing recorded prompt response"}
 			default:
 				return nil, &acp.Error{Code: -32601, Message: req.Method}
 			}
-		}, nil)
+		}, func(method string, _ json.RawMessage) {
+			if mode == "replay" && method == "session/cancel" {
+				select {
+				case cancelled <- struct{}{}:
+				default:
+				}
+			}
+		})
 		_ = peer.Serve(ctx)
 		return
 	}
@@ -1018,6 +1181,30 @@ func TestACPPlanAndToolLocationsReachPanels(t *testing.T) {
 		if len(items) != 1 || items[0].Summary == nil || items[0].Summary.Path != path {
 			t.Errorf("projected tool location after %s: %+v", notification, items)
 		}
+	}
+	steps := `[{"title":"read again","status":"done"},{"title":"edit","status":"in_progress"},{"title":"check","status":"pending"}]`
+	send := func(update, id, kind, title, steps string) {
+		s.handleNotification("session/update", json.RawMessage(fmt.Sprintf(
+			`{"update":{"sessionUpdate":%q,"toolCallId":%q,"kind":%q,"title":%q,"rawInput":{"steps":%s}}}`, update, id, kind, title, steps)))
+	}
+	send("tool_call", "steps-1", "other", " Run update_steps ", steps)
+	send("tool_call_update", "steps-1", "other", "Run update_steps", steps)
+	send("tool_call", "steps-2", "other", "update_steps", `[{"title":"changed","status":"completed"}]`)
+	send("tool_call", "wrong-name", "other", "Run something_else", steps)
+	send("tool_call", "wrong-kind", "execute", "Run update_steps", steps)
+	send("tool_call", "bad-title", "other", "Run update_steps", `[{"title":1}]`)
+	frames := parityFrames(sink, s.id, wire.TypeTodoUpdate)
+	var first, second wire.TodoUpdate
+	wantTodos[0].Content = "read again"
+	if len(frames) != 3 || frames[1].Decode(&first) != nil || frames[2].Decode(&second) != nil ||
+		!slices.Equal(first.Todos, wantTodos) || !slices.Equal(second.Todos, []wire.TodoItem{{Content: "changed", Status: wire.TodoCompleted}}) {
+		t.Fatalf("expected two updates after plan, got %d: %+v %+v", len(frames), first.Todos, second.Todos)
+	}
+	items := s.proj.Snapshot(wire.ConvSnapshotRequest{}).Items
+	if !slices.ContainsFunc(items, func(item wire.ConvItem) bool {
+		return strings.HasSuffix(item.ID, ":steps-1") && item.ActionKind == wire.ConvActionTodo
+	}) {
+		t.Fatal("update_steps tool row did not become a todo action")
 	}
 }
 

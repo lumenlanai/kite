@@ -773,15 +773,8 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 	}
 	// 会话基线必须在智能体进程起来之前记下：之后它对工作目录做的任何改动才算「这个会话改的」。
 	// 起进程失败（含后面任何一步拒绝启动）就撤销刚记的基线；daemon 重启后重挂的会话沿用原来那份。
-	baselineFresh, baselineKept := false, false
-	if meta.kind != wire.SessionKindShell {
-		baselineFresh = p.ensureSessionBaseline(sessionID, meta.workspace)
-	}
-	defer func() {
-		if baselineFresh && !baselineKept {
-			p.removeSessionBaseline(sessionID)
-		}
-	}()
+	commons := p.beginSessionCommons(sessionID, meta)
+	defer commons.abort()
 	rejectInitialLedger := func(cause error) error {
 		p.cleanupTTYInjection(sessionID, meta)
 		message := "首条送达账本不可用，已拒绝启动：" + cause.Error()
@@ -1051,7 +1044,7 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 	sessionTermPin := termPin
 	termPin = nil // 存活引用同样交给会话 goroutine：进程退出之后才释放
 	runOwnsSession = true
-	baselineKept = true
+	commons.keep()
 	permissionProfileTransferred = true
 	// Run 之后的收尾只做一次：Run 自己返回时做，关闭看门弃置 Run 时（AbandonRun）也做。
 	sessionCodex := codexLaunch.cs
@@ -2011,6 +2004,6 @@ func (p *ProcSupervisor) finishTermSession(sessionID string, sess adapter.Sessio
 		}
 		// 会话真结束：基线随之清掉（用户再「恢复会话」时会在重新起进程前记一份新的）。
 		// 升级强杀（drainingNow）保留，重挂的会话还要接着用它。
-		p.removeSessionBaseline(sessionID)
+		p.endSessionCommons(sessionID, false)
 	}
 }

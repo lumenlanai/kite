@@ -332,7 +332,21 @@ func (s *acpSession) restoreProjectionHistory(events []dshHistoryFact) {
 				state = wire.ConvActionFailed
 			}
 			title := secretText(s.id, ev.Tool.Title)
-			s.proj.DSHAction("tool:"+ev.TurnID+":"+ev.Tool.ID, title, convActionKind(ev.Tool.Kind), title, state, secretText(s.id, ev.Tool.Path), ev.At)
+			actionID := "tool:" + ev.TurnID + ":" + ev.Tool.ID
+			s.proj.DSHAction(actionID, title, convActionKind(ev.Tool.Kind), title, state, secretText(s.id, ev.Tool.Path), ev.At)
+			if ev.Tool.Preview != "" || len(ev.Tool.Changes) > 0 {
+				tool := *ev.Tool
+				tool.Preview = secretText(s.id, tool.Preview)
+				tool.Changes, tool.Patches = slices.Clone(tool.Changes), slices.Clone(tool.Patches)
+				for i := range tool.Changes {
+					tool.Changes[i].Path = secretText(s.id, tool.Changes[i].Path)
+					if i < len(tool.Patches) && tool.Changes[i].Diffable {
+						tool.Patches[i] = secretText(s.id, tool.Patches[i])
+						s.patchBytes += int64(len(tool.Patches[i]))
+					}
+				}
+				s.proj.DSHActionOutcome(actionID, tool.result(), tool.Changes, tool.Patches)
+			}
 		case dshHistoryTurnClose:
 			state := ev.TurnState
 			if state == "" {
@@ -381,9 +395,10 @@ type dshStateDoc struct {
 	SelectedModel  string      `json:"selectedModel,omitempty"`
 	SelectedEffort string      `json:"selectedEffort,omitempty"`
 	// Agent / Workspace 是 relay 发 SessionResume 时续接要用的：工作区与智能体名只在本机账本目录里留一份。
-	Agent     string         `json:"agent,omitempty"`
-	Workspace string         `json:"workspace,omitempty"`
-	Asks      []dshAskRecord `json:"asks,omitempty"`
+	Agent          string         `json:"agent,omitempty"`
+	Workspace      string         `json:"workspace,omitempty"`
+	Asks           []dshAskRecord `json:"asks,omitempty"`
+	IgnoredUpdates map[string]int `json:"ignoredUpdates,omitempty"`
 }
 
 // errDSHStateCorrupt：dsh-state 存在但读不出来。续接据此显式失败并说明原因，而不是装作没有记录。

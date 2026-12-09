@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -127,6 +128,7 @@ func TestCustomAgentRowInjectsNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 		fmt.Println(marker + string(b))
+		_, _ = io.Copy(io.Discard, os.Stdin)
 		return
 	}
 	dir := t.TempDir()
@@ -174,8 +176,9 @@ func TestCustomAgentRowInjectsNothing(t *testing.T) {
 	supervisor.SetMCPEndpoint(filepath.Join(dir, "mcp.sock"), bin)
 	supervisor.SetDaemonExecutable(bin)
 	t.Cleanup(supervisor.CloseAll)
-	if _, err := supervisor.StartAgent(wire.SessionStart{Agent: "custom:" + create.ID, Workspace: dir,
-		AppEnv: map[string]string{"LUMENLAN_KITE_TEST": "fixture"}, EphemeralEnv: map[string]string{"MCP_KITE_TEST": "fixture"}}); err != nil {
+	sid, err := supervisor.StartAgent(wire.SessionStart{Agent: "custom:" + create.ID, Workspace: dir,
+		AppEnv: map[string]string{"LUMENLAN_KITE_TEST": "fixture"}, EphemeralEnv: map[string]string{"MCP_KITE_TEST": "fixture"}})
+	if err != nil {
 		t.Fatal(err)
 	}
 	var screen strings.Builder
@@ -194,6 +197,9 @@ func TestCustomAgentRowInjectsNothing(t *testing.T) {
 			if err := json.Unmarshal([]byte(strings.TrimSpace(line)), &got); err != nil ||
 				len(got) != 2 || !slices.Equal(got[0], want) || len(got[1]) != 0 {
 				t.Fatalf("custom child argv and selected env names = %s, decode error = %v", line, err)
+			}
+			if _, ok := loadBaselineMeta(supervisor.baselineDir(sid)); !ok {
+				t.Fatal("terminal session did not capture its worktree baseline")
 			}
 			return
 		case <-timer.C:

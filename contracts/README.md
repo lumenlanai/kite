@@ -5,6 +5,7 @@
 | 文件 | 内容 | 谁在读 |
 |---|---|---|
 | `conv-record.v1.schema.json` | 会话记录（JSON Lines）的 JSON Schema | `internal/convproj` 与 `internal/relay` 的会话记录测试 |
+| `conv-carrier-parity.json` | 各承载必须产出的对话条目、字段与会话能力 | `internal/daemon` 的对照回放用例 |
 | `dsr-wire-v1.json` | 智能体就绪检查等消息的字段定义 | 网页测试把它与 `web/src/wire/events.ts` 的类型逐字段对照 |
 | `relay-core-frame-handlers.json`、`daemon-core-frame-handlers.json` | relay、daemon 各自处理的消息类型 | `internal/relay`、`internal/daemon` 的快照测试 |
 | `relay-core-loops.json` | relay 的后台循环 | `internal/relay` 的快照测试 |
@@ -21,6 +22,7 @@ Machine-readable definitions and core snapshots shared by Kite and the extension
 | File | What it defines | Read by |
 |---|---|---|
 | `conv-record.v1.schema.json` | JSON Schema of a conversation record (JSON Lines) | conversation record tests in `internal/convproj` and `internal/relay` |
+| `conv-carrier-parity.json` | Conversation items, fields, and session capabilities required of each carrier | parity replay tests in `internal/daemon` |
 | `dsr-wire-v1.json` | Fields of agent readiness checks and related messages | a web test compares it with the types in `web/src/wire/events.ts` field by field |
 | `relay-core-frame-handlers.json`, `daemon-core-frame-handlers.json` | Message types handled by the relay and the daemon | snapshot tests in `internal/relay` and `internal/daemon` |
 | `relay-core-loops.json` | Background loops of the relay | snapshot test in `internal/relay` |

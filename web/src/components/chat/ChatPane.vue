@@ -41,6 +41,7 @@ import { useSessionStore } from '../../stores/session'
 import ConfirmDialog from '../ConfirmDialog.vue'
 import { useModeSwitch } from '../../composables/useModeSwitch'
 import { chatEntriesOf, runningTurnOf, withLocalDeliveries } from '../../util/chatModel'
+import { reuseById } from '../../util/keepIdentity'
 import { localUploadView } from '../../util/localUploads'
 import { buildLocalIndex, navHead, type NavIndex } from '../../util/chatNav'
 import { useStopStuck } from '../../composables/useStopStuck'
@@ -270,11 +271,19 @@ const sessionCommands = computed<ConvCommand[]>(() => {
 const unknownCommand = ref<{ name: string; text: string } | null>(null)
 const commandOpen = ref(false)
 const commandListing = ref<SessionMCPListing | null>(null)
+// 每次重算出的条目按 id 与上一次对齐：内容没变的换回上一次的同一个对象，全部没变时数组也是上一次的本身（I1），
+// 这样 ChatView 与行组件只对真正变化的那一项重渲染。prevEntries 是非响应式变量，只在这个计算属性里更新。
+let prevEntries: ReadonlyMap<string, ChatEntry> = new Map()
 const entries = computed<ChatEntry[]>(() => {
+  const kept = reuseById(prevEntries, freshEntries(), (e) => e.id)
+  prevEntries = kept.byKey
+  return kept.list
+})
+function freshEntries(): ChatEntry[] {
   if (isRecord.value) return chatEntriesOf(entry.value?.items ?? [], previewOf, null)
   const all = withLocalDeliveries(chatEntriesOf(entry.value?.items ?? [], previewOf, entry.value?.detached ? null : entry.value?.live), deliveries.list(sid.value).map((r) => localUploadView(r, deliveries.firstFilesOf(sid.value, r.deliveryId), heldPreview)), now.value, previewOf, deliveredOn.value, shellMode.value === 'ready')
   return syncPaused.value ? all.map((e) => (e.kind === 'user' && e.delivery === 'unread' ? { ...e, delivery: 'not_confirmed' as const } : e)) : all
-})
+}
 // 刻度条的数据：有整段索引就用它，再把本页还没进记录的本机发送放在末尾（total 处）；
 // 旧版没有能力位、或索引还没到：用已加载的条目自己算（只覆盖已加载部分）。
 const navView = computed<NavIndex | null>(() => {
@@ -983,7 +992,14 @@ const blocked = computed<'offline' | 'ended' | undefined>(() => chatBlockedOf({ 
 watch(blocked, (now, was) => {
   if (now === 'ended' && was !== 'ended' && !isRecord.value) void draft.flush()
 })
-const lastTurnEndReason = computed(() => [...entries.value].reverse().find((e) => e.kind === 'turn')?.endReason)
+const lastTurnEndReason = computed(() => {
+  const list = entries.value
+  for (let i = list.length - 1; i >= 0; i--) {
+    const e = list[i]!
+    if (e.kind === 'turn') return e.endReason
+  }
+  return undefined
+})
 const turnFailure = computed(() => {
   if (runningTurn.value) return null
   // 这一轮因模型报错停下、且已读到原因：原因与下一步由对话里的停下提示说，不再叠一张「原因不明」的失败卡。

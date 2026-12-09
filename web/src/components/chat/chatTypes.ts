@@ -2,6 +2,7 @@
 // 数据由智能体自己的对话记录投影而来（daemon 下发的 ConvItem，见 util/chatModel.ts 的转换）；这里不读屏幕、不猜配对。
 
 import type { ConvEmbed, ConvQuestion, ConvReply, ConvSenderClass, ConvShell, ConvSubtask, NoticeRef } from '../../wire/events'
+import { reuseBy } from '../../util/keepIdentity'
 
 /** 云鸢在模型连接断了之后自动续上时送入的话（送达来源 auto_continue）：不是用户写的，页面上标成「云鸢自动续上」。 */
 export const AUTO_CONTINUE = 'auto_continue'
@@ -209,6 +210,28 @@ export function chatRows(entries: ChatEntry[]): ChatRow[] {
   flushEnd()
   markHalted(rows, entries)
   return rows
+}
+
+// 行对象身份（I2）：按 key 与上一次对齐，type / entry / action / actions 逐项 / kind / server / command / halted / leaving 全部相同的，
+// 返回上一次的同一个行对象；全部复用且长度、顺序不变时返回上一次的数组本身。halted 在比较之前由 chatRows 算完。
+function sameRow(a: ChatRow, b: ChatRow): boolean {
+  const x = a as unknown as Record<string, unknown>
+  const y = b as unknown as Record<string, unknown>
+  const keys = Object.keys(x)
+  if (keys.length !== Object.keys(y).length) return false
+  for (const k of keys) {
+    const p = x[k]
+    const q = y[k]
+    if (p === q) continue
+    if (k === 'actions' && Array.isArray(p) && Array.isArray(q) && p.length === q.length && p.every((v, i) => v === q[i])) continue
+    return false
+  }
+  return true
+}
+
+export function stableRows(prev: ReadonlyMap<string, ChatRow>, fresh: ChatRow[]): { rows: ChatRow[]; byKey: Map<string, ChatRow> } {
+  const kept = reuseBy(prev, fresh, (r) => r.key, sameRow)
+  return { rows: kept.list, byKey: kept.byKey }
 }
 
 // 「这一组动作没成功、这一轮就此停下」：整组都没成功（失败 / 被拒绝）、后面再没有这一轮的内容，且这一轮已经结束。

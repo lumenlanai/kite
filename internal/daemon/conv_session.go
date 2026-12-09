@@ -116,7 +116,7 @@ func (c convPairer) Forget(id string) {
 
 func (s *ptySession) emitConvFrame(t wire.Type, v any) {
 	f, err := wire.NewFrame(t, v)
-	if err != nil {
+	if err != nil || s.sup == nil {
 		return
 	}
 	s.sup.emit(secretEgressFrame(f, secretExitScreen))
@@ -194,7 +194,13 @@ func (s *ptySession) onConvModelError(e convproj.ModelError) {
 	})
 }
 
-func (s *ptySession) onConvShape(c wire.ConvShape) { s.emitConvFrame(wire.TypeConvShape, c) }
+func (s *ptySession) onConvShape(c wire.ConvShape) {
+	if s.sup != nil {
+		s.sup.noteConvShape(c)
+		return
+	}
+	s.emitConvFrame(wire.TypeConvShape, c)
+}
 
 // queueConvLine 把读到的一行记录排进待投影队列（tail 读到的一整块先全部排进来，再 flushConvLines 一次投完）。line 的底层缓冲读完这一块就会被复用，所以这里拷贝。
 func (s *ptySession) queueConvLine(line []byte, start, end int64) {
@@ -452,24 +458,11 @@ func (p *ProcSupervisor) ConversationSnapshot(sessionID string) (wire.ConvSnapsh
 	return s.conversationSnapshot(wire.ConvSnapshotRequest{SessionID: sessionID}), true
 }
 
-// EditConv 回应「这一次编辑」的差异请求：只从智能体自己记下的改动里取，没有就如实说没有。
-func (p *ProcSupervisor) EditConv(cmd wire.ConvEditRequest) {
-	p.mu.Lock()
-	sess := p.sessions[cmd.SessionID]
-	p.mu.Unlock()
-	s, ok := sess.(*ptySession)
-	if !ok {
-		return
-	}
-	reply := wire.ConvEdit{SessionID: cmd.SessionID, RequestID: cmd.RequestID, ActionID: cmd.ActionID, Index: cmd.Index}
+func (s *ptySession) EditPatch(actionID string, index int) (path, patch, reason string) {
 	if s.convProj == nil {
-		reply.Reason = wire.ConvEditUnavailable
-	} else if path, patch, reason := s.convProj.EditPatch(cmd.ActionID, cmd.Index); reason != "" {
-		reply.Reason = reason
-	} else {
-		reply.OK, reply.Path, reply.Patch = true, path, patch
+		return "", "", wire.ConvEditUnavailable
 	}
-	s.emitConvFrame(wire.TypeConvEdit, reply)
+	return s.convProj.EditPatch(actionID, index)
 }
 
 // convProcessExited 进程没了：开着的轮记为已结束，还在跑的动作记为未知，等待卡撤回。

@@ -394,6 +394,7 @@ type ProcSupervisor struct {
 
 // sessionMeta 是重起一个会话子进程所需的参数快照（9C 切 effort 用）。
 type sessionMeta struct {
+	convShapes       map[string]wire.ConvShape // guarded by ProcSupervisor.mu
 	syncState        string
 	syncObservedAtMs int64
 	startDeadline    time.Time // ephemeral ACP startup budget, never persisted
