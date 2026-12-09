@@ -1,6 +1,5 @@
 {
   "admin_run.prompt": "请输入 %p 在这台电脑上的登录密码：",
-  "admin_run.diag_whoami": "读取管理员进程的用户编号",
   "admin_run.sandbox_userns_enable": "为 {agent} 开启沙箱支持：在这台电脑上保存一份只有管理员能改的 {agent}，并只允许这一份使用沙箱",
   "admin_run.sandbox_userns_disable": "关闭 {agent} 的沙箱支持：删掉那份副本和它的放行设置",
   "admin_run.trial_notification": "已免密执行管理员操作",
