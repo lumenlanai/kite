@@ -6,6 +6,7 @@ import { writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { installTestAuth } from '../test/auth.fixture'
+import { installAuthProvider } from '@lumenlanai/kite-web/auth'
 
 import { flushPromises, mount } from '@vue/test-utils'
 import MarkdownRenderer from './MarkdownRenderer.vue'
@@ -87,6 +88,11 @@ describe('MarkdownRenderer 输出', () => {
     expect(writeText).toHaveBeenCalledWith('const a: number = 1\nfunction f(x: string) { return `${x}!` }\n')
     expect(btn.text()).toBe('已复制')
     w.unmount()
+    // 个人版没有账号服务（身份提供方不带 issuer）：正文里的网址照常渲染、按外部站点标记，不抛错。
+    installAuthProvider({ bootstrap: async () => null, login: async () => {}, logout: async () => {}, accessToken: async () => 'tok' })
+    const solo = mount(MarkdownRenderer, { props: { text: '见 https://solo.example.com/x' } })
+    expect(solo.findAll('a.md-link.ext').map((a) => a.text())).toEqual(['solo.example.com/…'])
+    solo.unmount()
   })
   it('指向本机文件的图片不交给浏览器：没有 src，读不了出占位卡，读得到换成 blob:', async () => {
     const text = '![业务全景](./img/a.png) ![绝对](/ws/docs/b.png) ![](../../../out/c.png) ![远程](https://example.com/d.png)'
