@@ -30,6 +30,7 @@ export interface WebCapsPatch {
   containerPower?: boolean
   mcpMachineEgress?: boolean
   mcpCredentialVault?: boolean
+  ops?: boolean
   voice?: boolean
   notificationCenter?: boolean
   teamBundle?: boolean
@@ -57,6 +58,8 @@ export const useWebCapsStore = defineStore('webCaps', () => {
   // MCP 服务：能不能选「从哪里访问」的电脑、绑定时能不能从保险箱选凭据。没问到就当没有，入口不出现。
   const mcpMachineEgress = ref(false)
   const mcpCredentialVault = ref(false)
+  // 运维（费用 / 资源 / 操作记录与智能体运维）：relay 说有才出「运维」入口；没问到或请求失败按「没有」。
+  const ops = ref(false)
   // 语音、通知中心、团队版安装包：这个部署没提供就不出入口。缺省都按「有」（保持现状）：relay 明说 false 才藏，
   // 没问到或请求失败不动它——入口先藏起来再冒出来，比一直在更扰人。
   const voice = ref(true)
@@ -74,6 +77,7 @@ export const useWebCapsStore = defineStore('webCaps', () => {
     if (typeof p.containerPower === 'boolean') containerPower.value = p.containerPower
     if (typeof p.mcpMachineEgress === 'boolean') mcpMachineEgress.value = p.mcpMachineEgress
     if (typeof p.mcpCredentialVault === 'boolean') mcpCredentialVault.value = p.mcpCredentialVault
+    if (typeof p.ops === 'boolean') ops.value = p.ops
     if (typeof p.voice === 'boolean') voice.value = p.voice
     if (typeof p.notificationCenter === 'boolean') notificationCenter.value = p.notificationCenter
     if (typeof p.teamBundle === 'boolean') teamBundle.value = p.teamBundle
@@ -100,7 +104,7 @@ export const useWebCapsStore = defineStore('webCaps', () => {
       const token = await accessToken()
       const resp = await fetch(`${config.apiBase}/features`, { headers: { Authorization: `Bearer ${token}` } })
       if (!resp.ok) throw new Error('features')
-      const data = (await resp.json()) as Partial<ContainerFeatures> & { mcpMachineEgress?: boolean; mcpCredentialVault?: boolean; voice?: boolean; notificationCenter?: boolean; teamBundle?: boolean }
+      const data = (await resp.json()) as Partial<ContainerFeatures> & { mcpMachineEgress?: boolean; mcpCredentialVault?: boolean; ops?: boolean; voice?: boolean; notificationCenter?: boolean; teamBundle?: boolean }
       cloudServers.value = data.cloudServers === true
       dshContainers.value = data.dshContainers === true
       containerPlatform.value = data.containerPlatform === true
@@ -111,6 +115,7 @@ export const useWebCapsStore = defineStore('webCaps', () => {
       containerPower.value = data.containerPower === true
       mcpMachineEgress.value = data.mcpMachineEgress === true
       mcpCredentialVault.value = data.mcpCredentialVault === true
+      ops.value = data.ops === true
       if (typeof data.voice === 'boolean') voice.value = data.voice
       if (typeof data.notificationCenter === 'boolean') notificationCenter.value = data.notificationCenter
       if (typeof data.teamBundle === 'boolean') teamBundle.value = data.teamBundle
@@ -121,8 +126,9 @@ export const useWebCapsStore = defineStore('webCaps', () => {
       containerPower.value = false
       mcpMachineEgress.value = false
       mcpCredentialVault.value = false
+      ops.value = false
     }
   }
 
-  return { cloudServers, dshContainers, containerPlatform, platformModelFiling, containerPrice, containerAgents, containerPower, mcpMachineEgress, mcpCredentialVault, voice, notificationCenter, teamBundle, apply, load }
+  return { cloudServers, dshContainers, containerPlatform, platformModelFiling, containerPrice, containerAgents, containerPower, mcpMachineEgress, mcpCredentialVault, ops, voice, notificationCenter, teamBundle, apply, load }
 })

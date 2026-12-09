@@ -26,6 +26,7 @@ import { useInboxCount, useWaitingCount } from '../composables/useWaitingCount'
 import { useRouteDialogsStore } from '../stores/routeDialogs'
 import { SURFACE, surfaceComponent, topbarEntryVisible } from '@lumenlanai/kite-web/surface'
 import { topNavHook, type TopNavItem } from '@lumenlanai/kite-web/hooks'
+import { OPS_AFTER, OPS_NAV_KEY, OPS_PATH } from './ops/opsEntry'
 
 const fleet = useFleetStore()
 const conn = useConnStore()
@@ -84,7 +85,7 @@ type NavItem = TopNavItem
 // 插件可以在同一份导航上过滤、改名、追加（团队版：按版本收页、按角色多一格「团队」；公网版：按需补上「发布」「密钥」）；没有插件改写时原样。
 const topNav = topNavHook()
 const showTop = (name: string) => topbarEntryVisible(name)
-const cloudNavItems = computed<NavItem[]>(() => [
+const cloudNavItems = computed<NavItem[]>(() => withOpsEntry([
   {
     to: '/actions', label: t('topbar.tab.actions'), match: ['/actions'], testid: 'nav-actions',
     badge: actionWaiting.value > 0 ? { text: actionBadge.value, testid: 'actions-badge' } : undefined,
@@ -99,7 +100,12 @@ const cloudNavItems = computed<NavItem[]>(() => [
   { to: '/storage', label: t('topbar.tab.storage'), match: ['/storage'], testid: 'nav-storage' },
   { to: '/devices', label: t('devices.title'), match: ['/devices'], testid: 'nav-devices', tour: 'nav-fleet' },
   { to: '/trust', label: t('topbar.tab.security'), match: ['/trust', '/authz', '/audit'], testid: 'nav-authz', tour: 'nav-authz' },
-])
+]))
+// 「运维」入口：这个部署开了运维才有，紧跟在 OPS_AFTER 那一格后面（名字与位置集中在 components/ops/opsEntry.ts）。
+function withOpsEntry(items: NavItem[]): NavItem[] {
+  if (!webCaps.ops) return items
+  return items.flatMap((it) => (it.to === OPS_AFTER ? [it, { to: OPS_PATH, label: t(OPS_NAV_KEY), match: [OPS_PATH], testid: 'nav-ops' }] : [it]))
+}
 // 只列这个版本里确实有的页面：地址落在兜底路由上（没有插件登记这一页，例如个人版的邮件 / 项目 / 存储）就不出这一格。
 const router = useRouter()
 const pageRegistered = (to: string) => router.resolve(to).matched.some((r) => r.path !== '/:pathMatch(.*)*')
