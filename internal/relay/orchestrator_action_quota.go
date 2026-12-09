@@ -299,12 +299,15 @@ func sessionOnlyQuotaVendor(vendor, agent string) bool {
 	return onlySession
 }
 
-func (a *App) querySessionAgentQuota(ctx context.Context, owner string, s Session, target ActionResourceTargetSnapshot) wire.AgentQuotaResponse {
+func (a *App) querySessionAgentQuota(ctx context.Context, owner string, s Session, target ActionResourceTargetSnapshot, refresh bool) wire.AgentQuotaResponse {
 	vendor := target.Vendor
 	unavailable := wire.AgentQuotaResponse{Status: wire.AgentQuotaStatusUnavailable, ErrorCode: "probe_failed"}
 	request := wire.AgentQuotaRequest{
 		ReqID: "session_quota_" + uuid.NewString(), SessionID: s.ID, MachineID: s.MachineID,
-		Vendor: vendor, Agent: strings.TrimSpace(s.Agent),
+		Vendor: vendor, Agent: strings.TrimSpace(s.Agent), Force: refresh,
+	}
+	if refresh {
+		request.Trigger = "user"
 	}
 	pending := agentQuotaPending{
 		owner: owner, machineID: s.MachineID, sessionID: s.ID, vendor: vendor, agent: request.Agent,

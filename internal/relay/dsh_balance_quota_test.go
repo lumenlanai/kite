@@ -2,10 +2,12 @@ package relay
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/lumenlanai/kite/ext"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -79,7 +81,7 @@ func TestSessionQuotaSources(t *testing.T) {
 	}
 	webRead("balance-first", "12.34", false)
 	s, _ := app.sessions.Get(sid)
-	view := app.sessionToolQuota(ctx, owner, s)
+	view := app.sessionToolQuota(ctx, owner, s, false)
 	if view.Status != ActionQuotaFresh || view.Balance == nil || *view.Balance != (sessionQuotaBalance{Currency: "CNY", Amount: "12.34"}) {
 		t.Fatalf("MCP quota disagrees with web quota: %+v", view)
 	}
@@ -95,11 +97,11 @@ func TestSessionQuotaSources(t *testing.T) {
 	team := s
 	team.MachineID = "m-mcp-team-space"
 	seedOwnedMachine(app, owner, team.MachineID, "")
-	if got := app.sessionToolQuota(ctx, owner, team); got.Status != ActionQuotaUnsupported || got.Reason != "team_billing" {
+	if got := app.sessionToolQuota(ctx, owner, team, false); got.Status != ActionQuotaUnsupported || got.Reason != "team_billing" {
 		t.Fatalf("team quota = %+v", got)
 	}
 	keyCode = "local_key_missing"
-	if got := app.sessionToolQuota(ctx, owner, s); got.Status != ActionQuotaUnavailable || got.Reason != "key_missing" || got.Balance != nil {
+	if got := app.sessionToolQuota(ctx, owner, s, false); got.Status != ActionQuotaUnavailable || got.Reason != "key_missing" || got.Balance != nil {
 		t.Fatalf("missing DeepSeek key must not return a prior balance: %+v", got)
 	}
 	keyCode = ""
@@ -126,23 +128,53 @@ func TestSessionQuotaSources(t *testing.T) {
 	mustStartLegacySessionFixture(app.sessions, wire.SessionStarted{
 		SessionID: agySID, MachineID: machine, Agent: "agy", Vendor: "antigravity", Transport: wire.SessionTransportACP,
 	})
-	agy, _ := app.sessions.Get(agySID)
-	done := make(chan sessionQuotaView, 1)
-	go func() { done <- app.sessionToolQuota(ctx, owner, agy) }()
-	select {
-	case f := <-dc.send:
-		var req wire.AgentQuotaRequest
-		if f.json.Type != wire.TypeAgentQuotaRequest || f.json.Decode(&req) != nil || req.Force || req.Trigger != "" {
-			t.Fatalf("Antigravity MCP quota request = %+v", f.json)
+	// C5-c: both MCP modes use the session quota path; refresh alone opts in.
+	caller := agentCredential{Owner: owner, ID: "session:" + agySID, Source: "session", Scopes: agentScopes}
+	for _, refresh := range []bool{false, true} {
+		argument, trigger := "includeQuota", ""
+		if refresh {
+			argument, trigger = "refreshQuota", "user"
 		}
-		app.handleAgentQuotaResponse(machine, mustFrame(t, wire.TypeAgentQuotaResponse, wire.AgentQuotaResponse{
-			ReqID: req.ReqID, SessionID: req.SessionID, MachineID: machine, Agent: req.Agent, Vendor: req.Vendor,
-			Status: wire.AgentQuotaStatusUnavailable, ErrorCode: "refresh_on_request", Message: "Refresh quota on request",
-		}))
-	case <-time.After(5 * time.Second):
-		t.Fatal("missing Antigravity MCP quota request")
-	}
-	if got := <-done; got.Status != ActionQuotaUnavailable || got.Reason != "refresh_on_request" {
-		t.Fatalf("Antigravity MCP quota = %+v", got)
+		raw := json.RawMessage(`{"sessionId":"` + agySID + `","` + argument + `":true}`)
+		type result struct {
+			out any
+			err error
+		}
+		waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		done := make(chan result, 1)
+		go func() {
+			out, err := app.agentToolCall(waitCtx, caller, sessiontools.Get, raw)
+			done <- result{out, err}
+		}()
+		select {
+		case f := <-dc.send:
+			var req wire.AgentQuotaRequest
+			if f.json.Type != wire.TypeAgentQuotaRequest || f.json.Decode(&req) != nil || req.Force != refresh || req.Trigger != trigger || req.SessionID != agySID {
+				t.Fatalf("Antigravity MCP quota request = %+v", f.json)
+			}
+			response := wire.AgentQuotaResponse{
+				ReqID: req.ReqID, SessionID: req.SessionID, MachineID: machine, Agent: req.Agent, Vendor: req.Vendor,
+				Status: wire.AgentQuotaStatusUnavailable, ErrorCode: "refresh_on_request",
+			}
+			if refresh {
+				response.Status, response.ErrorCode, response.FetchedAtMs = wire.AgentQuotaStatusOK, "", time.Now().UnixMilli()
+				response.Buckets = []wire.AgentQuotaBucket{{ID: "gemini", Name: "Gemini Models", Windows: []wire.AgentQuotaWindow{{UsedPercent: 9, WindowDurationMins: 300}}}}
+			}
+			app.handleAgentQuotaResponse(machine, mustFrame(t, wire.TypeAgentQuotaResponse, response))
+		case early := <-done:
+			t.Fatalf("quota tool returned without dispatching: %+v, %v", early.out, early.err)
+		case <-waitCtx.Done():
+			t.Fatal("missing Antigravity MCP quota request")
+		}
+		got := <-done
+		payload, _ := got.out.(map[string]any)
+		quota, ok := payload["agentQuota"].(sessionQuotaView)
+		if got.err != nil || !ok || (!refresh && (quota.Status != ActionQuotaUnavailable || quota.Reason != "refresh_on_request")) {
+			t.Fatalf("Antigravity MCP quota = %+v, %v", got.out, got.err)
+		}
+		if refresh && (quota.Status != ActionQuotaFresh || len(quota.Windows) != 1 || quota.Windows[0].Window != "5h" || quota.Windows[0].RemainingPercent != 91) {
+			t.Fatalf("refreshed Antigravity MCP windows = %+v", quota)
+		}
 	}
 }

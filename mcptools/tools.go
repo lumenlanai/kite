@@ -173,7 +173,7 @@ func Tools(writes bool) []Tool {
 		required   []string
 	}{
 		{List, agenttext.T(agenttext.ZH, "tool.list_sessions.desc", nil), map[string]any{"actionId": map[string]any{"type": "string", "maxLength": 64, "description": "只列这个会话的对话。"}, "after": str(), "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 100}, "machineId": map[string]any{"type": "string", "maxLength": 160, "description": "只列这台电脑上的对话；用 list_machines 里的 id。不填 = 全部电脑。"}}, nil},
-		{Get, agenttext.T(agenttext.ZH, "tool.get_session.desc", nil), map[string]any{"sessionId": str(), "deliveryId": str(), "includeQuota": map[string]any{"type": "boolean"}}, []string{"sessionId"}},
+		{Get, agenttext.T(agenttext.ZH, "tool.get_session.desc", nil), map[string]any{"sessionId": str(), "deliveryId": str(), "includeQuota": map[string]any{"type": "boolean"}, "refreshQuota": map[string]any{"type": "boolean"}}, []string{"sessionId"}},
 		{Content, agenttext.T(agenttext.ZH, "tool.read_session_content.desc", nil), map[string]any{"sessionId": str(), "beforeSeq": map[string]any{"type": "integer", "minimum": 0}, "maxFrames": map[string]any{"type": "integer", "minimum": 1, "maximum": 256}}, []string{"sessionId"}},
 		{Pending, "对话（工具里叫 session）：列出对话的待审批、评审和提问卡（kind=question，带 waitId、questions、phase、answerable；answerable=true 的卡用 answer_session_menu 作答）；原生 TUI 菜单明确标为需要终端人工操作。", map[string]any{"sessionId": str()}, []string{"sessionId"}},
 		{Screen, agenttext.T(agenttext.ZH, "tool.read_session_screen.desc", nil), map[string]any{"sessionId": str(), "lines": map[string]any{"type": "integer", "minimum": 1, "maximum": 10000}}, []string{"sessionId"}},

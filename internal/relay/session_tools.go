@@ -76,6 +76,7 @@ type sessionToolArgs struct {
 	Decision      wire.Decision `json:"decision"`
 	// get_session 顺带读这个会话所用智能体账号的额度（见 session_quota_tool.go）。
 	IncludeQuota bool `json:"includeQuota,omitempty"`
+	RefreshQuota bool `json:"refreshQuota,omitempty"`
 	// PTY 会话输入与菜单应答。
 	Keys        []string `json:"keys,omitempty"`
 	Submit      bool     `json:"submit,omitempty"`
@@ -330,8 +331,8 @@ func (a *App) sessionToolRead(ctx context.Context, owner, method string, raw jso
 		} else if modelStop != nil {
 			out["modelStop"] = modelStop
 		}
-		if p.IncludeQuota {
-			out["agentQuota"] = a.sessionToolQuota(ctx, owner, s)
+		if p.IncludeQuota || p.RefreshQuota {
+			out["agentQuota"] = a.sessionToolQuota(ctx, owner, s, p.RefreshQuota)
 		}
 		return out, nil
 	case sessiontools.Pending:

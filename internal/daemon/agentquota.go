@@ -14,6 +14,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.uber.org/zap"
+
 	"github.com/lumenlanai/kite/ext/daemonext"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -510,6 +512,9 @@ func (s *agentQuotaService) get(ctx context.Context, request wire.AgentQuotaRequ
 	cancel()
 	if !result.status.Valid() {
 		result = quotaFailure(wire.AgentQuotaStatusUnavailable, "invalid_probe_status", "额度探针返回了无效状态")
+	}
+	if result.status != wire.AgentQuotaStatusOK {
+		zap.L().Info("额度读取失败", zap.String("vendor", vendor), zap.String("errorCode", result.errorCode))
 	}
 	if result.status == wire.AgentQuotaStatusNotLoggedIn {
 		// 身份已失效是账户边界：即使 provider bug 错带窗口，也不能让旧/无主账号真值

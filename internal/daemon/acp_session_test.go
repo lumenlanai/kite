@@ -143,10 +143,13 @@ func TestACPCarrierGenericAgent(t *testing.T) {
 	type testCase struct {
 		mode, vendor, argv, keyEnv string
 		resume                     acpResumeMode
+		permission                 wire.PermissionMode
 	}
 	for _, tc := range []testCase{
 		{mode: "tools"}, {mode: "ignored_tools"}, {mode: "reject_tools"}, {mode: "load"}, {mode: "resume"},
 		{mode: "authenticate"}, {mode: "login_required"}, {mode: "permission"},
+		{mode: "permission", vendor: "antigravity", argv: "acp", keyEnv: "GEMINI_API_KEY", resume: acpResumeSession | acpLoadSession, permission: "auto"},
+		{mode: "permission", vendor: "antigravity", argv: "acp", keyEnv: "GEMINI_API_KEY", resume: acpResumeSession | acpLoadSession, permission: wire.PermissionModeAttended},
 		{mode: "resume", vendor: "antigravity", argv: "acp", keyEnv: "GEMINI_API_KEY", resume: acpResumeSession | acpLoadSession},
 		{mode: "resume", vendor: "grok", argv: "agent stdio", keyEnv: "XAI_API_KEY", resume: acpResumeSession | acpLoadSession},
 		{mode: "load", vendor: "kiro", argv: "acp", keyEnv: "KIRO_API_KEY", resume: acpLoadSession},
@@ -157,7 +160,11 @@ func TestACPCarrierGenericAgent(t *testing.T) {
 		{mode: "load", vendor: "devin", argv: "acp", keyEnv: "WINDSURF_API_KEY", resume: acpLoadSession},
 	} {
 		mode, vendor := tc.mode, tc.vendor
-		t.Run(strings.TrimPrefix(vendor+"_"+mode, "_"), func(t *testing.T) {
+		name := strings.TrimPrefix(vendor+"_"+mode, "_")
+		if tc.permission != "" {
+			name += "_" + string(tc.permission)
+		}
+		t.Run(name, func(t *testing.T) {
 			profile := &acpProfile{resume: acpResumeSession | acpLoadSession, keyEnv: "FIXTURE_KEY", authMethod: "fixture-auth"}
 			if vendor == "" {
 				vendor = "fixture-cli"
@@ -192,13 +199,16 @@ func TestACPCarrierGenericAgent(t *testing.T) {
 			session := newACPSession(dshOptions{
 				SessionID: "fixture", Workspace: dir, LedgerDir: dir, Cmd: cmd, AuthKeyPresent: mode == "authenticate",
 				Agent: vendor, Vendor: vendor,
-				Profile: profile,
+				Profile: profile, Identity: dshIdentity{PermissionMode: tc.permission},
 				Emit: func(frame wire.Frame) {
-					if frame.Type == wire.TypeConvEvent || frame.Type == wire.TypePermissionReq {
+					if frame.Type == wire.TypePermissionAuto || frame.Type == wire.TypePermissionReq || tc.permission == "" && frame.Type == wire.TypeConvEvent {
 						frames <- frame
 					}
 				},
 				MCPServers: kiteACPMCPServers("/socket", self, "fixture", sessionKey),
+				MCPDeclared: []wire.SessionMCPListingServer{
+					{Name: mcpServerName, Transport: "stdio", Source: "kite"},
+				},
 			})
 			session.peer = acp.NewPeer(input, output, session.handleRequest, session.handleNotification)
 			if err := cmd.Start(); err != nil {
@@ -253,6 +263,53 @@ func TestACPCarrierGenericAgent(t *testing.T) {
 					t.Fatal("load should restore every chunk in the snapshot without publishing live deltas")
 				}
 			case "permission":
+				// C2: use agy's recorded requests through the same ACP peer as the generic fixture.
+				if tc.permission != "" {
+					for _, check := range []struct {
+						sample    int
+						server    string
+						tool      string
+						allowAuto bool
+					}{
+						{0, mcpServerName, "load_tools", tc.permission == "auto"},
+						{1, mcpServerName, "call_tool", tc.permission == "auto"},
+						{0, "other", "load_tools", false},
+					} {
+						request, err := session.peer.Send("fixture/request_permission", map[string]any{"sample": check.sample, "server": check.server})
+						if err != nil {
+							t.Fatal(err)
+						}
+						wantOption := "deny"
+						select {
+						case f := <-frames:
+							if check.allowAuto {
+								var auto wire.PermissionAuto
+								if f.Type != wire.TypePermissionAuto || f.Decode(&auto) != nil || auto.Decision != wire.DecisionAllowOnce ||
+									auto.ClassKey != "mcp:"+mcpServerName+"/"+check.tool {
+									t.Fatalf("unexpected auto permission: %s %+v", f.Type, auto)
+								}
+								wantOption = "allow"
+							} else {
+								var prompt wire.PermissionRequest
+								if f.Type != wire.TypePermissionReq || f.Decode(&prompt) != nil {
+									t.Fatalf("expected permission request, got %s", f.Type)
+								}
+								if err := session.Resolve(wire.PermissionResponse{ReqID: prompt.ReqID, Decision: wire.DecisionDenyOnce}); err != nil {
+									t.Fatal(err)
+								}
+							}
+						case <-ctx.Done():
+							t.Fatal("permission flow did not emit a frame")
+						}
+						var result struct {
+							Outcome struct{ Outcome, OptionID string }
+						}
+						if err := request.Wait(ctx, &result); err != nil || result.Outcome.Outcome != "selected" || result.Outcome.OptionID != wantOption || len(frames) != 0 {
+							t.Fatalf("permission reply = %+v, want %s, extra frames=%d: %v", result, wantOption, len(frames), err)
+						}
+					}
+					return
+				}
 				request, err := session.peer.Send("fixture/request_permission", nil)
 				if err != nil {
 					t.Fatal(err)
@@ -538,6 +595,8 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 	peer = acp.NewPeer(os.Stdout, os.Stdin, func(_ context.Context, req acp.Request) (any, *acp.Error) {
 		var params struct {
 			MethodID, ModeID, SessionID string
+			Sample                      *int
+			Server                      string
 			MCPServers                  []struct {
 				Name string
 				Args []string
@@ -558,8 +617,29 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 				return nil, &acp.Error{Code: -32603, Message: "unexpected authentication"}
 			}
 		case "session/set_mode":
+			if mode == "permission" && (params.ModeID == "auto" || params.ModeID == "default") {
+				return struct{}{}, nil
+			}
 			return nil, &acp.Error{Code: -32603, Message: "unexpected ACP mode request"}
 		case "fixture/request_permission":
+			if params.Sample != nil {
+				data, err := acpModelFixtures.ReadFile("testdata/acp_models/antigravity-1.5.27-mcp-permission.json")
+				var sample struct{ Requests []map[string]any }
+				if err != nil || json.Unmarshal(data, &sample) != nil {
+					return nil, &acp.Error{Code: -32603, Message: "invalid permission recording"}
+				}
+				record := sample.Requests[*params.Sample]
+				record["sessionId"] = "native"
+				call := record["toolCall"].(map[string]any)
+				call["rawInput"].(map[string]any)["ServerName"] = params.Server
+				// Each tool invocation has its own request id, even when reusing a sample.
+				call["toolCallId"] = call["toolCallId"].(string) + ":" + params.Server
+				var result json.RawMessage
+				if err := peer.Call(ctx, "session/request_permission", record, &result); err != nil {
+					return nil, &acp.Error{Code: -32603, Message: err.Error()}
+				}
+				return result, nil
+			}
 			params := json.RawMessage(`{"sessionId":"native","options":[{"optionId":"deny","name":"No","kind":"reject_once"}],"toolCall":{"toolCallId":"permission","title":"fixture approval","kind":"execute"}}`)
 			_ = peer.Call(ctx, "session/request_permission", params, nil)
 		case "session/new", "session/resume", "session/load":
