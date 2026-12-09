@@ -247,7 +247,9 @@ const (
 	SecretErrAIAccessNone       SecretErrorCode = "ai_access_none"             // 这个密钥不给智能体用
 	SecretErrConflictPending    SecretErrorCode = "conflict_pending_request"   // 同会话同变量名已有不同的待处理请求
 	SecretErrLocatorConflict    SecretErrorCode = "locator_conflict"           // 取件定位符撞车，daemon 换取件码重发
-	SecretErrLimitExceeded      SecretErrorCode = "limit_exceeded"             // 会话 3 条 / 账号 20 条待处理
+	SecretErrLimitExceeded      SecretErrorCode = "limit_exceeded"             // 未过期限的待处理：同对话 3 条 / 同账号 20 条
+	SecretErrRateLimited        SecretErrorCode = "rate_limited"               // 一小时内没被用户接下的请求太多，或密钥保管应用限流
+	SecretErrRecentlyDeclined   SecretErrorCode = "recently_declined"          // 同一项刚被用户拒绝
 	SecretErrNotConnected       SecretErrorCode = "keytail_not_connected"      // 用户还没把密钥保管应用连到云鸢 / 连接已断开
 	SecretErrKeytailUnavailable SecretErrorCode = "keytail_unavailable"        // 密钥保管应用暂时连不上
 	SecretErrNotFound           SecretErrorCode = "not_found"                  // 请求不存在或不属于这个会话
@@ -552,7 +554,7 @@ type SecretGuardHit struct {
 // SecretRequestUpdated 是 TypeSecretRequestUpdated 的 payload。
 //
 // 作为 create 的回执：CorrelationID 非空；成功时 RequestID + Status=pending + ExpiresAtMs，
-// 失败时返回 ErrorCode，可附带密钥保管应用给出的 Message。此时 RequestID 为空。
+// 失败时返回 ErrorCode，限流和刚被拒绝时带 RetryAfterSec，可附带密钥保管应用给出的 Message。此时 RequestID 为空。
 // 作为状态推送：CorrelationID 为空，RequestID + Status（+ CloseReason）。
 type SecretRequestUpdated struct {
 	CorrelationID string            `json:"correlationId,omitempty"`
@@ -561,6 +563,7 @@ type SecretRequestUpdated struct {
 	ExpiresAtMs   int64             `json:"expiresAtMs,omitempty"`
 	CloseReason   SecretCloseReason `json:"closeReason,omitempty"`
 	ErrorCode     SecretErrorCode   `json:"errorCode,omitempty"`
+	RetryAfterSec int               `json:"retryAfterSec,omitempty"`
 	// Message 只在密钥保管应用给出可读原因时透传（例如保留词拒绝），不含内部字段。
 	Message         string   `json:"message,omitempty"`
 	DecisionID      string   `json:"decisionId,omitempty"`
