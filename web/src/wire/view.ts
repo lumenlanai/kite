@@ -66,6 +66,7 @@ export interface AgentInfo {
   caps?: AgentCaps
   /** 这台电脑上这家智能体的沙箱支持状态（机群快照原样带来）；不需要时缺省。 */
   sandbox?: AgentSandbox
+  readiness?: boolean
   /** daemon 上报的能力（relay 原样带进快照）：有没有终端 / 送达以记录还是以回应为准。缺失 = 旧 daemon 没上报，不等于 false。 */
   terminal?: boolean
   deliveredOn?: DeliveredOn
@@ -107,6 +108,7 @@ export interface SupportedAgent {
    * CLI 不符，用户选了个看着合法的值，最后在派发时才失败，比没有清单更糟。
    */
   models?: string[]
+  modelLabels?: Record<string, string>
   efforts?: string[]
   /** 清单为空时：ok 有清单 / failed 读过但没读成（reason 是成因码）/ never 没读过（缺省）。界面只在 failed 时说「读不到」。 */
   modelsReadState?: 'ok' | 'reading' | 'failed' | 'never'

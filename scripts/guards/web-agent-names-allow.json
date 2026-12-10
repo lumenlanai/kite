@@ -1,0 +1,136 @@
+{
+  "sites": [
+    {
+      "path": "web/src/api/agentRunOptions.ts",
+      "rule": "R1",
+      "text": "return agent === 'claude'",
+      "reason": "该分支只为开发预览构造示例数据"
+    },
+    {
+      "path": "web/src/api/ws.ts",
+      "rule": "R1",
+      "text": "vendor: agent === 'codex' ? 'codex' : agent === 'opencode' ? 'opencode' : 'claude-code',",
+      "reason": "该分支只为开发预览构造示例数据"
+    },
+    {
+      "path": "web/src/components/DeviceMachineMenu.vue",
+      "rule": "R2",
+      "text": "t('fleet.remove.dialogLine4', { cmd: inlineCommands(uninstallCommands(target.value?.os)) }),",
+      "reason": "展示给用户的命令文本字段"
+    },
+    {
+      "path": "web/src/components/NewWorkComposer.vue",
+      "rule": "R1",
+      "text": "const shellProfile = ref<ShellProfile>('cmd')",
+      "reason": "Windows 命令解释器的启动配置"
+    },
+    {
+      "path": "web/src/components/NewWorkComposer.vue",
+      "rule": "R1",
+      "text": "{ id: 'cmd', label: t('newTerm.shellProfileCmd'), on: shellProfile.value === 'cmd', act: () => { shellProfile.value = 'cmd'; close() } },",
+      "reason": "Windows 命令解释器的启动配置"
+    },
+    {
+      "path": "web/src/components/chat/subtaskText.ts",
+      "rule": "R1",
+      "text": "const usageText = computed(() => (st.value.tokens && st.value.tokenBasis === 'claude' ? formatUsage(st.value.tokens, locale.value) : ''))",
+      "reason": "协议的用量计量口径"
+    },
+    {
+      "path": "web/src/components/install/InstallSteps.vue",
+      "rule": "R2",
+      "text": "return m ? { text: '', cmd: m[1] as HelpCmd } : { text: p, cmd: '' }",
+      "reason": "展示给用户的命令文本字段"
+    },
+    {
+      "path": "web/src/i18n/chat.ts",
+      "rule": "R3",
+      "text": "delForceClaudeUpgrade: 'Upgrade Claude Code to version 2.1.275 or later, then try again.',",
+      "reason": "现有服务端强制送达错误的专用提示"
+    },
+    {
+      "path": "web/src/i18n/chat.ts",
+      "rule": "R3",
+      "text": "delForceClaudeUpgrade: '请把 Claude Code 升级到 2.1.275 版或以上后再试。',",
+      "reason": "现有服务端强制送达错误的专用提示"
+    },
+    {
+      "path": "web/src/i18n/messages.ts",
+      "rule": "R3",
+      "text": "'err.session.opencodeTerminalOnly': 'OpenCode can only be used in terminal sessions.',",
+      "reason": "现有服务端错误的专用提示，随 relay 专项调整"
+    },
+    {
+      "path": "web/src/i18n/messages.ts",
+      "rule": "R3",
+      "text": "'err.session.opencodeTerminalOnly': 'OpenCode 只能在终端会话里使用。',",
+      "reason": "现有服务端错误的专用提示，随 relay 专项调整"
+    },
+    {
+      "path": "web/src/i18n/messages.ts",
+      "rule": "R3",
+      "text": "'err.session.opencodeUndetermined': \"OpenCode on this computer can't be confirmed as working right now. Check that it is installed correctly and try again.\",",
+      "reason": "现有服务端错误的专用提示，随 relay 专项调整"
+    },
+    {
+      "path": "web/src/i18n/messages.ts",
+      "rule": "R3",
+      "text": "'err.session.opencodeUndetermined': '这台电脑上的 OpenCode 暂时无法确认可用，请检查它是否安装完好后重试。',",
+      "reason": "现有服务端错误的专用提示，随 relay 专项调整"
+    },
+    {
+      "path": "web/src/i18n/messages.ts",
+      "rule": "R3",
+      "text": "'tutorial.machine.claudeOnline': 'claude · online',",
+      "reason": "教程中展示指定智能体的示例"
+    },
+    {
+      "path": "web/src/i18n/messages.ts",
+      "rule": "R3",
+      "text": "'tutorial.machine.claudeOnline': 'claude · 在线',",
+      "reason": "教程中展示指定智能体的示例"
+    },
+    {
+      "path": "web/src/i18n/modelStopCopy.ts",
+      "rule": "R3",
+      "text": "loginHintClaude: 'Open the terminal, type /login and follow the prompts, then send a message to continue.',",
+      "reason": "手机应用生成脚本仍读取旧键，切换到 loginHintTui/Shell 后删除"
+    },
+    {
+      "path": "web/src/i18n/modelStopCopy.ts",
+      "rule": "R3",
+      "text": "loginHintClaude: '打开终端，输入 /login 按提示登录，登录好后再发一条消息就能继续。',",
+      "reason": "手机应用生成脚本仍读取旧键，切换到 loginHintTui/Shell 后删除"
+    },
+    {
+      "path": "web/src/i18n/modelStopCopy.ts",
+      "rule": "R3",
+      "text": "loginHintCodex: 'Open the terminal, run codex login and follow the prompts, then send a message to continue.',",
+      "reason": "手机应用生成脚本仍读取旧键，切换到 loginHintTui/Shell 后删除"
+    },
+    {
+      "path": "web/src/i18n/modelStopCopy.ts",
+      "rule": "R3",
+      "text": "loginHintCodex: '打开终端，运行 codex login 按提示登录，登录好后再发一条消息就能继续。',",
+      "reason": "手机应用生成脚本仍读取旧键，切换到 loginHintTui/Shell 后删除"
+    },
+    {
+      "path": "web/src/i18n/sessionErrors.ts",
+      "rule": "R3",
+      "text": "'err.session.codexUpgradeRequired': 'Update Codex on this computer to version 0.161.0 or later to open this conversation.',",
+      "reason": "现有服务端错误的专用提示，随 relay 专项调整"
+    },
+    {
+      "path": "web/src/i18n/sessionErrors.ts",
+      "rule": "R3",
+      "text": "'err.session.codexUpgradeRequired': '需要把这台电脑上的 Codex 升级到 0.161.0 或更新版本，才能打开这个对话。',",
+      "reason": "现有服务端错误的专用提示，随 relay 专项调整"
+    },
+    {
+      "path": "web/src/util/osCommands.ts",
+      "rule": "R2",
+      "text": "const all: OsCommand[] = PLATFORMS.map((p) => ({ os: p.os, label: p.label, cmd: build(p.os) }))",
+      "reason": "展示给用户的命令文本字段"
+    }
+  ]
+}

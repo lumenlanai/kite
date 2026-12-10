@@ -518,9 +518,41 @@ type AgentCaps struct {
 	SecretDelivery  bool            `json:"secretDelivery"`
 	ACP             bool            `json:"acp"`
 	SecretModes     []string        `json:"secretModes,omitempty"`
+
+	ResumeKeepsContext  *bool                `json:"resumeKeepsContext,omitempty"`
+	OpaqueBackground    *bool                `json:"opaqueBackground,omitempty"`
+	NativeSelectionCopy *bool                `json:"nativeSelectionCopy,omitempty"`
+	Login               *AgentLogin          `json:"login,omitempty"`
+	PermissionModeInfo  []PermissionModeInfo `json:"permissionModeInfo,omitempty"`
+	Quota               *AgentQuotaCap       `json:"quota,omitempty"`
+	SayHi               *AgentSayHiCap       `json:"sayHi,omitempty"`
+}
+
+type AgentLogin struct {
+	Where   string `json:"where"`
+	Command string `json:"command"`
+}
+
+type PermissionModeInfo struct {
+	Mode   string   `json:"mode"`
+	Kind   string   `json:"kind,omitempty"`
+	Native string   `json:"native,omitempty"`
+	Limits []string `json:"limits,omitempty"`
+}
+
+type AgentQuotaCap struct {
+	Read   string `json:"read"`
+	Reason string `json:"reason,omitempty"`
+}
+
+type AgentSayHiCap struct {
+	Offered bool   `json:"offered"`
+	Reason  string `json:"reason,omitempty"`
 }
 
 const (
+	CapConvPageV1         = "agent.conv.page.v1"
+	CapTermInputPasteV1   = "term.input.paste.v1"
 	CapCustomAgentsV1     = "agent.custom.v1"
 	CapProgramStatusV1    = "agent.program-status.v1"
 	CapUnappliedDetailsV1 = "session.unapplied.v1"
@@ -603,8 +635,9 @@ type AgentInfo struct {
 	// 🔴 空**不等于**「这家不支持指定模型」，只等于「它没有可列的清单」：
 	// 界面据此如实说「请填它认的标识」，**绝不编一个下拉出来**——编出来的清单一旦与真 CLI
 	// 不符，用户选了个看着合法的值，最后在派发时才失败，比没有清单更糟。
-	Models  []string `json:"models,omitempty"`
-	Efforts []string `json:"efforts,omitempty"`
+	Models      []string          `json:"models,omitempty"`
+	Efforts     []string          `json:"efforts,omitempty"`
+	ModelLabels map[string]string `json:"modelLabels,omitempty"`
 	// ModelEfforts is the per-model thinking-depth matrix for agents whose efforts depend on the
 	// selected model (currently OpenCode 2.x). Non-empty means "efforts belong to a model"; callers
 	// must not fall back to the flat Efforts list for this vendor.
@@ -1060,11 +1093,12 @@ type AgentRunOptionsRequest struct {
 //	unsupported  云鸢还没有已核实的读法能问这一家。同样请用户手填。
 //	unavailable  这一次没问成（没装、起不来、超时）。**绝不能拿上一次的清单冒充此刻的事实**。
 type AgentRunOptionsResponse struct {
-	ReqID   string   `json:"reqId"`
-	Agent   string   `json:"agent"`
-	Status  string   `json:"status"`
-	Models  []string `json:"models,omitempty"`
-	Efforts []string `json:"efforts,omitempty"`
+	ReqID       string            `json:"reqId"`
+	Agent       string            `json:"agent"`
+	Status      string            `json:"status"`
+	Models      []string          `json:"models,omitempty"`
+	Efforts     []string          `json:"efforts,omitempty"`
+	ModelLabels map[string]string `json:"modelLabels,omitempty"`
 	// ModelEfforts carries per-model efforts for vendors whose depth depends on the model.
 	ModelEfforts map[string][]string `json:"modelEfforts,omitempty"`
 	// Code 是失败成因的语义码（内部判据，relay 只回码不回文案）。
@@ -1805,6 +1839,8 @@ type TermInput struct {
 	SessionID  string `json:"sessionId"`
 	DataB64    string `json:"dataB64"`
 	Generation string `json:"generation,omitempty"`
+	Paste      bool   `json:"paste,omitempty"`
+	Submit     bool   `json:"submit,omitempty"`
 	// Via / WaitID：智能体经工具对一张提问卡逐键作答时由 relay 填（Via=agent，WaitID 是卡编号），
 	// daemon 据此记这张卡最后一次作答输入的来源；网页极客模式里敲的键盘两项都空，按在终端里答的算。
 	Via    string `json:"via,omitempty"`
