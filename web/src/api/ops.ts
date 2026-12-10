@@ -5,12 +5,14 @@
 //   GET    /v1/ops/calls                                    调用记录分页（serviceId / member / sessionId / actionId / cursor）
 //   POST   /v1/ops/connections · POST /:id/test             连接一家服务 · 试连（云版先不带凭据建「待绑定」的连接，再 :activate）
 //   POST   /v1/ops/connections/:id:activate · DELETE /:id   凭据绑好后启用 · 弹框取消时删掉没启用的
+//   PATCH  /v1/ops/connections/:id/policy                    改「允许智能体做什么」（立即生效；团队成员只读）
 //   POST   /v1/ops/calls · /:id/confirm · /:id/reject       网页发起调用 · 确认 · 拒绝（只执行一次）
 //   GET    /v1/servers/:id/release-preview · POST /v1/servers/:id/release · POST /v1/servers/:id/keep-waiting
 // relay 只回码不回文案：这里只往外抛 OpsApiError(code)，给人看的话由 opsErrorText 按码查，认不得的码走兜底。
 import { accessToken } from '@lumenlanai/kite-web/auth'
 import { t, type MessageKey } from '../i18n'
-import type { OpsCallView, OpsCallsPage, OpsCatalogEntry, OpsConnection, OpsOverview, OpsReleasePreview, OpsResources, OpsWriteMode } from '../wire/events'
+import type { OpsCallView, OpsCallsPage, OpsCatalogEntry, OpsConnection, OpsOverview, OpsPolicy, OpsReleasePreview, OpsResources, OpsWriteMode } from '../wire/events'
+import { newKey } from '../util/idempotencyKey'
 import { config } from './config'
 
 export class OpsApiError extends Error {
@@ -57,7 +59,12 @@ export function opsErrorText(e: unknown): string {
   return t(key ?? 'ops.err.generic', { vault: t('ops.vault') })
 }
 
-async function call<T>(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown): Promise<T> {
+async function call<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<T> {
+  // 开发环境的示例页（地址带 opsDemo=1）：不走网络，用内置的示例数据。
+  if (import.meta.env.DEV && config.mock) {
+    const demo = await import('./opsMock')
+    if (demo.opsDemoOn()) return demo.mockOps(method, path, body) as T
+  }
   let resp: Response
   try {
     const token = await accessToken()
@@ -94,7 +101,9 @@ export interface OpsConnectInput {
   scopeId?: string
   /** 个人版 / 团队版：直接填的凭据字段（云版不带，走 begin → activate）。 */
   fields?: Record<string, string>
+  /** 兼容旧服务端的写入方式；新服务端以 policy 为准。 */
   writeMode: OpsWriteMode
+  policy?: OpsPolicy
   egressMachineId?: string
   idempotencyKey: string
 }
@@ -132,6 +141,10 @@ export const opsApi = {
   /** 弹框取消：只删还没启用的连接（已启用的服务端会拒绝）。 */
   discard(serviceId: string): Promise<void> {
     return call('DELETE', `/ops/connections/${enc(serviceId)}`)
+  },
+  /** 改「允许智能体做什么」：只影响之后的调用，已经在「等你决定」里的不变。 */
+  setPolicy(serviceId: string, policy: OpsPolicy): Promise<OpsConnection> {
+    return call('PATCH', `/ops/connections/${enc(serviceId)}/policy`, { policy, idempotencyKey: newKey() })
   },
   test(serviceId: string): Promise<OpsConnection> {
     return call('POST', `/ops/connections/${enc(serviceId)}/test`, {})

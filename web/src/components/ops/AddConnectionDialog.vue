@@ -3,20 +3,22 @@
 // 云版的凭据只在密钥保管应用里选或新建（叠在上面的嵌入框，页面读不到框里填的内容）：先不带凭据建一条「待绑定」的连接拿到服务号，
 // 再在框里建绑定（云服务器类紧接着准备一份登录密钥对），最后启用；弹框取消就把没启用的连接删掉。个人版 / 团队版直接填字段、由云鸢封存。
 // 试连结果在固定高度的结果位里替换，弹框尺寸不变；结果另走浮层。
+// 「允许智能体做什么」用 OpsTierPicker（与运维页的「权限」同一个选择组件）；凭据一行有三态（还没有 / 有可选的 / 已选好），三态等高，其下各节位置不动。
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { t, type MessageKey } from '../../i18n'
+import { t, tn, type MessageKey } from '../../i18n'
 import { toast, toastError } from '../../composables/useToast'
 import { mcpApi } from '../../api/mcpServicesApi'
-import type { MCPEgressMachine } from '../../api/mcpServices'
+import type { MCPCredentialChoice, MCPEgressMachine } from '../../api/mcpServices'
 import { OpsApiError, opsApi, opsErrorText, type OpsBegun } from '../../api/ops'
 import { useWebCapsStore } from '../../stores/webCaps'
 import { newKey } from '../../util/idempotencyKey'
-import { RISK_KEY, lt, opsList, vaultParams } from '../../util/opsFormat'
-import type { OpsCatalogEntry, OpsConnection, OpsRisk, OpsWriteMode } from '../../wire/events'
+import { lt, opsList, vaultParams } from '../../util/opsFormat'
+import type { OpsCatalogEntry, OpsConnection, OpsPolicy } from '../../wire/events'
 import type { ScopeOption } from '../mcp/McpServiceDialog.vue'
 import KeytailFrame from '../keytail/KeytailFrame.vue'
 import KSelect, { type KOption } from '../ui/KSelect.vue'
-import { OPS_DEFAULT_WRITE_MODE } from './opsEntry'
+import { OPS_DEFAULT_POLICY } from './opsEntry'
+import OpsTierPicker from './OpsTierPicker.vue'
 
 const props = defineProps<{ preset?: string; catalog: OpsCatalogEntry[]; scopeOptions?: ScopeOption[] }>()
 const emit = defineEmits<{ close: []; connected: [catalogId: string] }>()
@@ -25,12 +27,17 @@ const caps = useWebCapsStore()
 const step = ref<1 | 2 | 3>(props.preset ? 2 : 1)
 const entry = ref<OpsCatalogEntry | undefined>(props.catalog.find((e) => e.id === props.preset))
 const scopeIdx = ref('0')
-const writeMode = ref<OpsWriteMode>(OPS_DEFAULT_WRITE_MODE)
+const policy = ref<OpsPolicy>(OPS_DEFAULT_POLICY())
+// 兼容旧服务端：它只认写入方式（直接 / 先问），「不允许」按先问交给它；新服务端以 policy 为准。
+const legacyWriteMode = () => (policy.value.write === 'direct' ? 'direct' : 'ask')
+const beganPolicy = ref('')
 const egress = ref('')
 const machines = ref<MCPEgressMachine[]>([])
 const fields = ref<Record<string, string>>({})
 const bindingId = ref('')
 const serverKey = ref('')
+const pickedName = ref('')
+const vaultCreds = ref<MCPCredentialChoice[]>([])
 const begun = ref<OpsBegun | null>(null)
 const vaultStage = ref<'bind' | 'server'>('bind')
 const vaultOpen = ref(false)
@@ -56,10 +63,21 @@ const embedPath = computed(() => {
   return `/embed/mcp/bind?${new URLSearchParams({ service: entry.value?.id ?? '', type: credentialType.value, targetId: b?.serviceId ?? '' })}`
 })
 const vaultTitleKey = computed<MessageKey>(() => (vaultStage.value === 'server' ? 'ops.add.vaultServerTitle' : 'ops.add.vaultTitle'))
+// 凭据一行的三态：picked（已选好并允许）/ pick（保管应用里已有凭据，选一份）/ none（还没有，直接新建）。
+const credPicked = computed(() => !!bindingId.value && (!entry.value?.cloudServers || !!serverKey.value))
+const credState = computed<'none' | 'pick' | 'picked'>(() => (credPicked.value ? 'picked' : vaultCreds.value.length ? 'pick' : 'none'))
+async function loadVaultCreds() {
+  try {
+    vaultCreds.value = await mcpApi.credentials()
+  } catch {
+    vaultCreds.value = []
+  }
+}
 
 onMounted(() => {
   window.addEventListener('keydown', onKey)
   if (caps.mcpMachineEgress) void mcpApi.egressMachines().then((m) => { machines.value = m }).catch(() => {})
+  if (caps.mcpCredentialVault) void loadVaultCreds()
 })
 onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 function onKey(e: KeyboardEvent) {
@@ -79,18 +97,12 @@ function choose(e: OpsCatalogEntry) {
   fields.value = {}
   bindingId.value = ''
   serverKey.value = ''
+  pickedName.value = ''
+  policy.value = OPS_DEFAULT_POLICY()
   discardBegun()
   step.value = 2
 }
 
-type Row = OpsRisk
-const tierRows = computed<Row[]>(() => [...(['read', 'write', 'cost', 'delete'] as const).filter((r) => r === 'read' || entry.value?.tools.some((x) => x.risk === r)), 'unrated'])
-const tierNote = (r: Row) => t(`ops.add.tier.${r}` as MessageKey)
-const toolsOf = (r: Row) => opsList((entry.value?.tools ?? []).filter((x) => x.risk === r).map((x) => lt(x.label)))
-const writeOptions = computed<KOption[]>(() => [
-  { value: 'direct', label: t('ops.add.write.direct') },
-  { value: 'ask', label: t('ops.add.write.ask') },
-])
 const scopeChoices = computed<KOption[]>(() => (props.scopeOptions ?? []).map((o, i) => ({ value: String(i), label: o.label })))
 const egressOptions = computed<KOption[]>(() => [{ value: '', label: t('ops.add.egress.kite') }, ...machines.value.map((m) => ({ value: m.id, label: m.name }))])
 
@@ -110,7 +122,8 @@ async function openVault() {
   busy.value = true
   try {
     if (!begun.value) {
-      begun.value = await opsApi.begin({ catalogId: e.id, ...scopeInput(), writeMode: writeMode.value, ...(egress.value ? { egressMachineId: egress.value } : {}), idempotencyKey: newKey() })
+      begun.value = await opsApi.begin({ catalogId: e.id, ...scopeInput(), writeMode: legacyWriteMode(), policy: policy.value, ...(egress.value ? { egressMachineId: egress.value } : {}), idempotencyKey: newKey() })
+      beganPolicy.value = JSON.stringify(policy.value)
     }
     vaultStage.value = bindingId.value && e.cloudServers && !serverKey.value ? 'server' : 'bind'
     vaultOpen.value = true
@@ -120,9 +133,12 @@ async function openVault() {
     busy.value = false
   }
 }
-function onVaultResult(r: { outcome: string; bindingId?: string; publicKey?: string }) {
+function onVaultResult(r: { outcome: string; bindingId?: string; credentialId?: string; publicKey?: string }) {
   if (vaultStage.value === 'bind' && r.bindingId) {
     bindingId.value = r.bindingId
+    // 只拿得到凭据的名字（拿不到值）：在刚拉的清单里按编号找，找不到就用服务名。
+    pickedName.value = vaultCreds.value.find((c) => c.ref === r.credentialId)?.title ?? ''
+    void loadVaultCreds().then(() => { pickedName.value = vaultCreds.value.find((c) => c.ref === r.credentialId)?.title ?? pickedName.value })
     // 云服务器类：紧接着在同一个框里准备登录密钥对；其它服务到这里就绑好了。
     if (entry.value?.cloudServers) vaultStage.value = 'server'
     else {
@@ -145,8 +161,10 @@ async function connect() {
     if (useVault.value) {
       if (!begun.value) return
       conn = await opsApi.activate(begun.value.serviceId, { keytailBindingId: bindingId.value, ...(serverKey.value ? { serverPublicKey: serverKey.value } : {}) })
+      // 打开保管应用之后又改了权限：启用后补一次，保证落库的是最后选的那份。
+      if (beganPolicy.value && beganPolicy.value !== JSON.stringify(policy.value)) conn = await opsApi.setPolicy(conn.serviceId, policy.value)
     } else {
-      conn = await opsApi.connect({ catalogId: e.id, ...scopeInput(), fields: fields.value, writeMode: writeMode.value, ...(egress.value ? { egressMachineId: egress.value } : {}), idempotencyKey: newKey() })
+      conn = await opsApi.connect({ catalogId: e.id, ...scopeInput(), fields: fields.value, writeMode: legacyWriteMode(), policy: policy.value, ...(egress.value ? { egressMachineId: egress.value } : {}), idempotencyKey: newKey() })
     }
     connection.value = conn
     fields.value = {}
@@ -213,8 +231,14 @@ const name = computed(() => lt(entry.value?.name))
               <p v-if="lt(entry.help)" class="acd-note">{{ lt(entry.help) }}</p>
               <template v-if="useVault">
                 <p class="acd-note">{{ t('ops.add.credVault', { fields: opsList(entry.fields.map((f) => lt(f.label))), ...vaultParams() }) }}</p>
-                <p v-if="bindingId && (!entry.cloudServers || serverKey)" class="acd-picked" data-testid="ops-add-picked">{{ t('ops.add.vaultPicked', vaultParams()) }}</p>
-                <button type="button" class="acd-link" data-testid="ops-add-vault" :disabled="busy" @click="openVault">{{ bindingId && (!entry.cloudServers || serverKey) ? t('ops.add.vaultAgain', vaultParams()) : t('ops.add.vaultOpen', vaultParams()) }}</button>
+                <div class="acd-credrow" data-testid="ops-add-cred" :data-state="credState">
+                  <div class="acd-credtxt">
+                    <template v-if="credState === 'picked'"><b>{{ t('ops.add.credRow.picked', { name: pickedName || name }) }}</b><span>{{ t('ops.add.credRow.pickedNote', vaultParams()) }}</span></template>
+                    <span v-else-if="credState === 'pick'">{{ tn('ops.add.credRow.pick', vaultCreds.length, { ...vaultParams(), vendor: name }) }}</span>
+                    <span v-else>{{ t('ops.add.credRow.none', vaultParams()) }}</span>
+                  </div>
+                  <button type="button" class="acd-btn sm" :class="{ pri: credState !== 'picked' }" data-testid="ops-add-vault" :disabled="busy" @click="openVault">{{ credState === 'picked' ? t('ops.add.credRow.btnAgain') : t(credState === 'pick' ? 'ops.add.credRow.btnPick' : 'ops.add.credRow.btnNone', vaultParams()) }}</button>
+                </div>
               </template>
               <template v-else>
                 <p class="acd-note">{{ t('ops.add.credDirect') }}</p>
@@ -226,14 +250,7 @@ const name = computed(() => lt(entry.value?.name))
             </section>
             <section>
               <h3>{{ t('ops.add.allow') }}</h3>
-              <div class="acd-tiers" data-testid="ops-add-tiers">
-                <div v-for="r in tierRows" :key="r" class="acd-tier" :data-r="r">
-                  <span class="acd-risk" :data-r="r">{{ t(RISK_KEY[r]) }}</span>
-                  <KSelect v-if="r === 'write'" v-model="writeMode" :options="writeOptions" variant="pill" :label="t('ops.risk.write')" testid="ops-add-write-mode" />
-                  <span v-else class="acd-tn">{{ tierNote(r) }}</span>
-                  <small>{{ r === 'unrated' ? t('ops.add.unratedNote') : toolsOf(r) }}</small>
-                </div>
-              </div>
+              <OpsTierPicker v-model="policy" :tools="entry.tools" />
             </section>
             <section v-if="showEgress">
               <h3>{{ t('ops.add.egress') }}</h3>
@@ -304,17 +321,13 @@ const name = computed(() => lt(entry.value?.name))
 .acd-form { display: flex; flex-direction: column; gap: 18px; }
 .acd-form h3 { margin: 0 0 6px; font-size: 14px; }
 .acd-note { margin: 0 0 8px; font-size: 12px; color: var(--ink-faint); line-height: 1.6; }
-.acd-picked { margin: 0 0 6px; font-size: 13px; color: var(--teal-ink); }
-.acd-link { border: 0; background: none; color: var(--azure-ink); font: inherit; font-size: 13px; cursor: pointer; padding: 0; }
+.acd-credrow { display: flex; align-items: center; gap: 12px; height: 62px; overflow: hidden; padding: 8px 10px 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); box-sizing: border-box; }
+.acd-credtxt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 13px; line-height: 1.5; }
+.acd-credtxt b { font-weight: 600; color: var(--teal-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acd-credtxt span { font-size: 12px; color: var(--ink-2); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.acd-btn.sm { min-height: 28px; padding: 2px 12px; flex: none; }
 .acd-field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; font-size: 13px; }
 .acd-input { font: inherit; font-size: 13px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); }
-.acd-tiers { display: flex; flex-direction: column; gap: 6px; }
-.acd-tier { display: grid; grid-template-columns: 76px 1fr; grid-template-rows: auto auto; gap: 2px 10px; align-items: center; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; font-size: 13px; }
-.acd-tier small { grid-column: 2; font-size: 11px; color: var(--ink-faint); }
-.acd-risk { justify-self: start; font-size: 11px; padding: 1px 8px; border-radius: 9px; background: var(--paper-3); white-space: nowrap; }
-.acd-risk[data-r='write'] { background: var(--azure-wash); color: var(--azure-ink); }
-.acd-risk[data-r='cost'] { background: var(--gold-wash); color: var(--gold-ink); }
-.acd-risk[data-r='delete'] { background: var(--verm-wash); color: var(--verm-ink); }
 .acd-test { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; text-align: center; }
 .acd-test p { margin: 0; }
 .acd-okmark, .acd-errmark { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; font-size: 22px; margin-bottom: 8px; background: var(--teal-wash); color: var(--teal-ink); }
@@ -325,7 +338,7 @@ const name = computed(() => lt(entry.value?.name))
 .acd-btn { font: inherit; font-size: 13px; min-height: 32px; padding: 4px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--paper-2); color: var(--ink); cursor: pointer; }
 .acd-btn.pri { background: var(--btn-primary-bg); color: var(--btn-primary-ink); border-color: var(--btn-primary-line); }
 .acd-btn:disabled { opacity: .5; cursor: default; }
-@media (max-width: 600px) {
+@media (max-width: 680px) {
   .acd-mask { padding: 0; place-items: end stretch; }
   .acd { width: 100%; height: 92dvh; border-radius: 18px 18px 0 0; }
 }
