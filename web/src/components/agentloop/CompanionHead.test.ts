@@ -95,7 +95,7 @@ it('两种模式下关闭入口只有页头一个，各状态的显示与可用�
   }
   // FX5：对话模式页头有「换成极客模式」（与极客模式同一个切换函数）；没有终端的 DeepSeek 结构化对话不给。
   const choose = vi.spyOn(useUiModeStore(), 'choose').mockResolvedValue(true)
-  const machineWith = (terminal: boolean) => [{ id: 'm1', online: true, agents: [{ name: 'codex', conversation: { supported: true }, terminal }] }] as never
+  const machineWith = (terminal: boolean) => [{ id: 'm1', online: true, agents: [{ name: 'codex', conversation: { supported: true, features: ['conv.page.v1'] }, terminal }] }] as never
   useFleetStore().machines = machineWith(true)
   useUiModeStore().mode = 'easy'
   await flushPromises()

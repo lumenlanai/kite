@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 一台电脑上 DeepSeek 的「密钥行」：一句话 + 按钮 + 可选模型。机器设置与「编码工具」弹框共用这一个，说法与按钮完全一致。
+// 一台电脑上带密钥能力的那一家智能体的「密钥行」：一句话 + 按钮 + 可选模型。机器设置与「编码工具」弹框共用这一个，说法与按钮完全一致。
 // 一键使用的云电脑不用密钥，这一行写「一键使用，不需要密钥」，不给按钮。
 // 本组件只读这一家的 keySupport / keyResult，点按钮走密钥仓库；「更新云鸢」交给外面。
 import { computed } from 'vue'
@@ -20,13 +20,13 @@ const stopped = computed(() => store.stoppedNoteFor(props.agent.keySupport?.agen
 
 function onAction(a: MachineKeyActionName) {
   if (a === 'update') return emit('upgrade')
-  store.handle(a, { machineId: props.machineId, support: props.agent.keySupport })
+  store.handle(a, { agent: props.agent.name, machineId: props.machineId, support: props.agent.keySupport })
 }
 </script>
 
 <template>
   <div class="akr" :data-testid="`agent-key-row-${agent.name}`">
-    <AgentKeyStopNote v-if="stopped" :failed="stopped === 'failed'" />
-    <AgentKeyNote :view="view" :models="models" variant="row" @action="onAction" />
+    <AgentKeyStopNote v-if="stopped" :agent="agent.name" :failed="stopped === 'failed'" />
+    <AgentKeyNote :agent="agent.name" :view="view" :models="models" variant="row" @action="onAction" />
   </div>
 </template>

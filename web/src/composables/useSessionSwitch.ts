@@ -13,6 +13,7 @@ import { useRunOptionsStore, runOptionsKey } from '../stores/runOptions'
 import { runOptionsState, runOptionsFailText } from '../util/runOptionsState'
 import { useFleetStore } from '../stores/fleet'
 import { useAgentReadinessStore } from '../stores/agentReadiness'
+import { useAgentFactsStore } from '../stores/agentFacts'
 import { catalogToModelOption } from '../util/agentReadiness'
 import { choiceLabels, choicesToModelOption } from '../util/sessionChoices'
 import { noTerminalSession } from '../util/conversationMount'
@@ -113,6 +114,7 @@ export function useSessionSwitch(
   // 没带 choices 的会话（旧版接入程序、PTY）：DeepSeek 认就绪检查给的清单（该入口检查过才有），别的家照旧用服务端的清单。
   const choices = computed(() => session.value.runtimeOptions?.choices)
   const readinessStore = useAgentReadinessStore()
+  const agentFacts = useAgentFactsStore()
   const readinessCatalog = computed(() => readinessStore.of(session.value.machineId, session.value.agent)?.catalog ?? null)
   const modelLabels = computed<Record<string, string>>(() => ({ ...Object.fromEntries((readinessCatalog.value?.models ?? []).map((m) => [m.id, m.label])), ...choiceLabels(choices.value) }))
   const nameOf = (m: string | undefined) => modelDisplayName(m, modelLabels.value)
@@ -152,7 +154,7 @@ export function useSessionSwitch(
     if (popOpen.value) {
       rejected.value = null
       if (!choices.value) {
-        if (session.value.agent === 'deepseek') void readinessStore.ensure(session.value.machineId, session.value.agent)
+        if (agentFacts.bySession(session.value).info?.readiness === true) void readinessStore.ensure(session.value.machineId, session.value.agent)
         void optionsStore.ensure()
       }
     }

@@ -17,12 +17,19 @@ import { useUiModeStore } from '../stores/uiMode'
 import type { AgentCatalogItem } from '../api/agentCatalog'
 import type { EffortOption, ModelOption } from '../api/modelOptions'
 import type { Machine } from '../wire/view'
+import { fixtureDaemonRow, fixtureMachine } from '../test/fleetFixture'
+import { resetAgentDisplays, setAgentDisplays } from '../util/agentDisplay'
+import { useContainersStore } from '../stores/containers'
+import { dismissToast, useToasts } from '../composables/useToast'
 
 const ALL = ['linux-x64', 'linux-arm64', 'darwin-x64', 'darwin-arm64', 'win-x64']
 const catalog = vi.hoisted(() => ({ rows: [] as AgentCatalogItem[] }))
 const runOpts = vi.hoisted(() => ({ models: [] as ModelOption[], efforts: [] as EffortOption[] }))
 vi.mock('../api/agentCatalog', async (orig) => ({ ...(await orig<typeof import('../api/agentCatalog')>()), fetchAgentCatalog: async () => catalog.rows }))
 vi.mock('../api/modelOptions', async (orig) => ({ ...(await orig<typeof import('../api/modelOptions')>()), fetchRunOptions: async () => ({ models: runOpts.models, efforts: runOpts.efforts }) }))
+// 检查一直在进行中：面板停在「正在检查」。
+const readinessCheck = vi.hoisted(() => vi.fn((_machineId: string, _agent: string) => new Promise<null>(() => {})))
+vi.mock('../api/agentReadiness', async (orig) => ({ ...(await orig<typeof import('../api/agentReadiness')>()), checkAgentReadiness: readinessCheck }))
 vi.mock('../api/memory', async (orig) => ({ ...(await orig<typeof import('../api/memory')>()), fetchMemoryFacts: async () => [] }))
 
 import NewWorkComposer from './NewWorkComposer.vue'
@@ -62,6 +69,7 @@ beforeEach(() => {
   catalog.rows = [{ vendor: 'opencode', display: 'OpenCode', platforms: ALL, lockedVersion: '2.2.6', kind: 'archive', source: 'mirror' }]
 })
 afterEach(() => {
+  resetAgentDisplays()
   config.mock = wasMock
   vi.unstubAllGlobals()
   document.body.innerHTML = ''
@@ -146,10 +154,10 @@ describe('新建对话里的 OpenCode 1.x 提示', () => {
     const unknown = await mountAgent('jcode', { permissionModes: null })
     expect(unknown.find('[data-testid="nwc-chip-approval-static"]').exists()).toBe(false)
     expect(unknown.find('[data-testid="nwc-chip-approval"]').exists()).toBe(false)
-    const allowAll = await mountAgent('agy', { permissionModes: ['default', 'auto', 'bypassPermissions'], autoApproval: 'allow_all' })
+    const allowAll = await mountAgent('agy', { permissionModes: ['default', 'auto', 'bypassPermissions'], autoApproval: 'allow_all', permissionModeInfo: [{ mode: 'auto', kind: 'auto' }, { mode: 'bypassPermissions', kind: 'allow_all' }] })
     expect(allowAll.find('[data-testid="nwc-chip-approval-static"]').exists()).toBe(false)
     await allowAll.get('[data-testid="nwc-chip-approval"]').trigger('click')
-    expect(Array.from(document.body.querySelectorAll('.nwc-opt')).map((el) => el.textContent?.trim())).toEqual(['默认（全部放行）', '自动', '全部放行'])
+    expect(Array.from(document.body.querySelectorAll('.nwc-opt')).map((el) => el.textContent?.trim())).toEqual(['默认（全部放行）', '自动判断', '全部放行'])
 
     // 按模型取深度的家（caps.perModelEfforts）新开对话也能选，可选值随所选模型变；原选的档新模型没有就落到不高于它的最高一档。
     const perModel = { neon: ['low', 'medium', 'high', 'xhigh'], carbon: ['low', 'medium', 'high'] }
@@ -181,5 +189,67 @@ describe('新建对话里的 OpenCode 1.x 提示', () => {
     await old.get('[data-testid="nwc-chip-model"]').trigger('click')
     await flushPromises()
     expect(document.body.querySelector('[data-testid="effort-slider-none"]')?.textContent).toBe('这个智能体在这台电脑上不能选思考深度')
+  })
+})
+
+// 新建对话里的就绪检查和密钥入口只看后台对这一家声明的能力（readiness / keySupport），名字叫什么都一样。
+describe('新建对话的就绪检查与密钥入口', () => {
+  const keySupport = {
+    account: { state: 'ready' }, binding: { active: false }, actions: { canSetup: true, canReplace: false, canStop: false }, machines: [],
+    agentKey: {
+      account: { state: 'A0', checkedAt: '2026-12-10T00:00:00Z' }, machines: [{ machineId: 'm1', state: 'M3', local: 'missing' }],
+      actions: { canSetup: true, canReplace: false, canStop: false, canManage: false, canRetry: false },
+    },
+  }
+  // 电脑的智能体行来自 daemon 投影夹具；叫什么、带不带 readiness / keySupport 由变体决定。
+  const variant = (name: string, withCaps: boolean) => {
+    setAgentDisplays([{ name, vendor: name, display: 'Zz Harness' }])
+    const m = fixtureMachine({ os: 'linux' })
+    // 声明了 readiness 的那一行取自 daemon 夹具里的 deepseek；没声明的取 codex 行。
+    m.agents = [{ ...fixtureDaemonRow(withCaps ? 'deepseek' : 'codex'), name, vendor: name }]
+    m.supportedAgents = [{ name, vendor: name, display: 'Zz Harness', installed: true, ...(withCaps ? { keySupport } : {}) }] as never
+    return m
+  }
+
+  it('声明了 readiness 与 keySupport 的任意名字：发起就绪检查，缺密钥提示里用后台给的名字；没声明的（哪怕叫 deepseek）两样都没有', async () => {
+    readinessCheck.mockClear()
+    const on = await mountComposer(variant('zz-agent', true), 'easy', createPinia(), 'zz-agent')
+    expect(readinessCheck.mock.calls).toEqual([['m1', 'zz-agent']])
+    expect(on.get('[data-testid="nwc-readiness"]').attributes('data-state')).toBe('checking')
+    expect(on.get('[data-testid="nwc-agent-key"]').text()).toContain('还没有保存 Zz 密钥') // 显示名取后台给的「Zz Harness」，密钥文案去掉 Harness 后缀
+    on.unmount()
+
+    readinessCheck.mockClear()
+    const off = await mountComposer(variant('deepseek', false), 'easy', createPinia(), 'deepseek')
+    expect(readinessCheck).not.toHaveBeenCalled()
+    expect(off.find('[data-testid="nwc-readiness"]').exists()).toBe(false)
+    expect(off.find('[data-testid="nwc-agent-key"]').exists()).toBe(false)
+  })
+})
+
+// 关着的云电脑里开会话用哪一家，只看后台能力表里这类云电脑的 sessionAgent；表里没有就不开，只弹一句浮层，输入区不变。
+describe('关着的云电脑新建对话', () => {
+  const cloud = async (caps: { agent: string; sessionAgent?: string }[]) => {
+    const pinia = createPinia()
+    useWebCapsStore(pinia).apply({ containerPower: true, containerAgents: caps.map((c) => ({ ...c, channels: [], hostedRun: true })) })
+    useContainersStore(pinia).apply({ containerId: 'c1', name: '云电脑', agent: 'zz-cloud', channel: 'x', purpose: 'interactive', state: 'stopped', blocksCharged: 0 })
+    const m = fixtureMachine({ online: false, containerId: 'c1' })
+    m.agents = []
+    m.supportedAgents = []
+    return mountComposer(m, 'easy', pinia, '')
+  }
+  afterEach(() => useToasts().items.value.slice().forEach((x) => dismissToast(x.id)))
+
+  it('能力表给了 sessionAgent 就用它开；没有这一行就不开会话、弹浮层，页面内容不因提示变化', async () => {
+    const ok = await cloud([{ agent: 'zz-cloud', sessionAgent: 'zz-session' }])
+    expect(ok.get('[data-testid="nwc-chip-agent"]').text()).toBe('zz-session')
+    expect(useToasts().items.value).toHaveLength(0)
+    ok.unmount()
+
+    const missing = await cloud([{ agent: 'other' }])
+    expect(missing.get('[data-testid="nwc-chip-agent"]').text()).not.toBe('zz-session')
+    expect(useToasts().items.value.map((x) => x.message)).toEqual(['这台云电脑暂时开不了对话，请稍后再试。'])
+    expect(missing.text()).not.toContain('暂时开不了对话')
+    expect(missing.get('[data-testid="nwc-send"]').attributes('disabled')).toBeDefined()
   })
 })

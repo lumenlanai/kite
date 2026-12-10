@@ -1,10 +1,11 @@
 // 新建容器第一步「选智能体」的矩阵：智能体 × 四个维度，单一来源（卡片、文案测试、视觉门都读这里）。
 // ✓ / — 由能力位 containerAgents 推出（分派表的 channels、hostedRun），组件不另判、也不写死哪一家支持什么。
-// 能力位里有、但这里没有名字的智能体不画卡（界面只列表里有的行）。
+// 能力位里没声明会话智能体（sessionAgent）的不画卡。
 import { t, type TParams } from '../../i18n'
 import type { MessageKey } from '../../i18n/messages'
 import type { ChoiceOption, ChoiceRow } from '../common/choiceCards'
 import type { ContainerAgentCapability } from '../../wire/events'
+import { agentDisplayOf } from '../../util/agentDisplay'
 
 export type ContainerAgentDim = 'platform' | 'byok' | 'hostedRun' | 'persist'
 
@@ -15,19 +16,8 @@ export const CONTAINER_AGENT_DIMENSIONS: readonly { key: ContainerAgentDim; labe
   { key: 'persist', labelKey: 'ctr.agent.cap.persist' },
 ]
 
-/** 能力位里的智能体编号 → 卡名文案键。 */
-const AGENT_NAME: Record<string, MessageKey> = {
-  'deepseek-harness': 'ctr.agent.dsh.name',
-  opencode: 'ctr.agent.opencode.name',
-}
-
 /** 「没有」时附的灰色短说明。 */
 const NO_NOTE: Partial<Record<ContainerAgentDim, MessageKey>> = { platform: 'ctr.agent.cap.platform.no' }
-
-/** 「有」时附的短说明（某一家某个维度上多一句，其余家没有）。 */
-const HAS_NOTE: Record<string, Partial<Record<ContainerAgentDim, MessageKey>>> = {
-  opencode: { persist: 'ctr.agent.opencode.persistNote' },
-}
 
 export interface ContainerAgentState {
   agents: readonly ContainerAgentCapability[]
@@ -43,24 +33,26 @@ export function containerAgentHas(cap: ContainerAgentCapability, dim: ContainerA
   return true
 }
 
-export function containerAgentNameKey(agent: string): MessageKey | undefined {
-  return AGENT_NAME[agent]
+/** 卡上的名字：取后台登记的显示名（按这一类容器开会话用的智能体找）；没有登记就用能力位自己的编号。 */
+export function containerAgentName(cap: ContainerAgentCapability): string {
+  return (cap.sessionAgent && agentDisplayOf(cap.sessionAgent)) || cap.agent
 }
 
-/** 能画卡的智能体（顺序跟能力位）。 */
+/** 能画卡的智能体（顺序跟能力位）：能力位里声明了会话智能体的才有卡。 */
 export function containerAgentList(agents: readonly ContainerAgentCapability[]): ContainerAgentCapability[] {
-  return agents.filter((a) => a.agent in AGENT_NAME)
+  return agents.filter((a) => !!a.sessionAgent)
 }
 
 export function containerAgentOptions(state: ContainerAgentState): ChoiceOption[] {
   const price = state.price
   const params: TParams = price ? { points: price.points, minutes: price.minutes } : {}
   return containerAgentList(state.agents).map((cap) => {
-    const name = t(AGENT_NAME[cap.agent])
+    const name = containerAgentName(cap)
     const rows: ChoiceRow[] = CONTAINER_AGENT_DIMENSIONS.map((d) => {
       const has = containerAgentHas(cap, d.key)
-      const noteKey = has ? HAS_NOTE[cap.agent]?.[d.key] : NO_NOTE[d.key]
-      return { key: d.key, mark: has ? 'yes' : 'no', label: t(d.labelKey), note: noteKey ? t(noteKey) : undefined }
+      // 「有」时的短说明：这一类容器会把你在智能体里自己添加的账号随文件一起保存，由后台能力位声明。
+      const note = has ? (d.key === 'persist' && cap.persistsAgentAccounts ? t('ctr.agent.persistsAccounts', { agent: name }) : undefined) : NO_NOTE[d.key] ? t(NO_NOTE[d.key]!) : undefined
+      return { key: d.key, mark: has ? 'yes' : 'no', label: t(d.labelKey), note }
     })
     return {
       id: cap.agent,
@@ -78,9 +70,8 @@ export function containerAgentOptions(state: ContainerAgentState): ChoiceOption[
 export function containerAgentMatrixKeys(): MessageKey[] {
   return [
     ...CONTAINER_AGENT_DIMENSIONS.map((d) => d.labelKey),
-    ...Object.values(AGENT_NAME),
     ...Object.values(NO_NOTE),
-    ...Object.values(HAS_NOTE).flatMap((m) => Object.values(m)),
+    'ctr.agent.persistsAccounts',
     'ctr.agent.cta',
     'ctr.agent.note',
     'dev.card.fee.container',

@@ -38,6 +38,7 @@ import { useRenderWindow, type RenderView } from './useRenderWindow'
 import ChatUserBubble from './ChatUserBubble.vue'
 import ChatNotice from './ChatNotice.vue'
 import ModelStopLine from '../modelstop/ModelStopLine.vue'
+import type { ModelStopLogin } from '../../i18n/modelStop'
 import ChatTurnFailure from './ChatTurnFailure.vue'
 import { dsrFailureView, isDsrCode, type DsrAction } from '../../util/dsrFailure'
 import type { ConvSubtaskProcess, SessionPhaseValue, TurnFailure } from '../../wire/events'
@@ -50,6 +51,7 @@ import { turnEndTime } from './chatTurnTime'
 import ChatStatusKite from './ChatStatusKite.vue'
 import ChatWorkingLine from './ChatWorkingLine.vue'
 import { chatClockKey } from './chatClock'
+import { chatModelLabelsKey } from './chatModelLabels'
 import { chatRows, formatDuration, integrationSources, stableRows, type ActionEntry, type ChatEntry, type ChatRow, type KeyFill, type WorkdirChanges, type WorkdirFile } from './chatTypes'
 
 const props = defineProps<{
@@ -99,6 +101,8 @@ const props = defineProps<{
   videos?: ChatVideoHub
   /** 会话上读回的最近一次「模型报错停下」；只对应最后一个因模型报错停下的那一轮，更早的几轮读不到原因，说「未识别」那一句。 */
   modelStop?: ModelStopView | null
+  /** 后台说这一家怎么登录；登录失效的停下那一行据此告诉用户去终端敲什么。 */
+  login?: ModelStopLogin | null
   /** 对话阶段（relay 的状态机）；准备中时对话区说一句「正在准备」。缺省 = 旧服务端没给。 */
   phase?: SessionPhaseValue
   /** 这一轮答完后终端里还在跑的后台任务数（Claude Code 对话）；只在 phase=ready 且大于 0 时让最近一轮的结尾行说出来，不改任何发送 / 排队判断。 */
@@ -230,6 +234,7 @@ const lastModelStopTurn = computed(() => lastEntryId((e) => e.kind === 'turn' &&
 // ChatView 的渲染不读它（I4）。结束分隔线只读本地日界：同一天内值不变，不会因时钟跳动重渲染。
 const now = ref(Date.now())
 provide(chatClockKey, now)
+provide(chatModelLabelsKey, computed(() => props.modelLabels))
 const dayStart = computed(() => new Date(now.value).setHours(0, 0, 0, 0))
 let tick: ReturnType<typeof setInterval> | null = null
 // 有一张开着的等待卡：这一轮停在等你，状态行写「在等你选择」，不写「正在工作」。
@@ -928,7 +933,7 @@ onBeforeUnmount(() => {
                           <i v-if="backgroundEndText(b.row.entry)" class="chv-pulse" aria-hidden="true"></i>
                           <span :title="endTime(b.row.entry)?.title">{{ endText(b.row.entry) }}</span>
                         </div>
-                        <ModelStopLine v-if="b.row.entry.endReason === 'model_error'" class="chv-stop" :stop="b.row.entry.id === lastModelStopTurn ? modelStop : null" :can-terminal="!geekless" @terminal="emit('geek')" />
+                        <ModelStopLine v-if="b.row.entry.endReason === 'model_error'" class="chv-stop" :stop="b.row.entry.id === lastModelStopTurn ? modelStop : null" :login="login" :can-terminal="!geekless" @terminal="emit('geek')" />
                       </template>
                       <p v-else-if="b.row.entry.kind === 'note'" class="chv-note">{{ noteText(b.row.entry.noteKind) }}</p>
                       <p v-else-if="b.row.entry.kind === 'switched'" class="chv-note chv-switched" role="separator" data-testid="chat-switched">

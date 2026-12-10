@@ -47,7 +47,7 @@ import { buildLocalIndex, navHead, type NavIndex } from '../../util/chatNav'
 import { useStopStuck } from '../../composables/useStopStuck'
 import { deliveryUi, isInNativeQueue, type DeliveryRecord } from '../../util/deliveryModel'
 import { FILE_REF_MIME, fileRefPath, parseFileRef } from '../../util/fileRefText'
-import { vendorModelLabel } from '../../util/format'
+import { useAgentFactsStore } from '../../stores/agentFacts'
 import { snapshotText } from '../../util/modelSnapshot'
 import { CONV_FEATURE_COMMAND_V1, CONV_FEATURE_SHELL_V1, CONV_FEATURE_SLASH_V1, DELIVER_REASON_WAITING_TOOL, STAGED_MAX } from '../../wire/events'
 import { useMentionMachines } from '../../composables/useMentionMachines'
@@ -174,6 +174,7 @@ const load = computed<'ready' | 'loading' | 'failed' | 'offline' | 'gone' | 'res
   return 'loading'
 })
 const fleet = useFleetStore()
+const agentFacts = useAgentFactsStore()
 const deliveredOn = computed(() => fleet.machines.find((m) => m.id === props.session.machineId)?.agents?.find((a) => a.name === props.session.agent)?.deliveredOn)
 // 没有终端的智能体（看 daemon 上报的能力，不看厂商名）：极客模式里也只有这个对话页，「换成极客模式」解决不了，界面改说更新这台电脑上的云鸢。
 const geekless = computed(() => noTerminalSession(props.session, fleet.machines.find((m) => m.id === props.session.machineId)))
@@ -189,8 +190,8 @@ const needsManaged = computed(() => {
   if (!versionUnsupported.value) return false
   const m = fleet.machines.find((x) => x.id === props.session.machineId)
   const vendor = m?.supportedAgents?.find((a) => a.name === props.session.agent)?.vendor ?? props.session.agent
-  const installable = vendor === 'opencode' && !!installCatalog.value?.some((it) => it.vendor === 'opencode' && platformInstallable(it, m?.os))
-  return vendor === 'opencode' && openCodeNeedsManaged(m, props.session.agent, installable, entry.value?.support?.reason)
+  const installable = !!installCatalog.value?.some((it) => it.vendor === vendor && platformInstallable(it, m?.os))
+  return openCodeNeedsManaged(m, props.session.agent, installable, entry.value?.support?.reason)
 })
 const router = inject(routerKey, null)
 function onOpenTools() {
@@ -299,7 +300,7 @@ const navView = computed<NavIndex | null>(() => {
   return { ...base, entries: [...base.entries, ...extra] }
 })
 const runningTurn = computed(() => runningTurnOf(entries.value))
-const agentName = computed(() => vendorModelLabel(props.session.vendor).replace(/\s*\(.*\)$/, ''))
+const agentName = computed(() => agentFacts.bySession(props.session).display)
 
 // 当前在用的模型与深度：创建时写死的快照，只认会话上的 runtimeOptions（启动值与每一次切换回显落在这里，relay 是唯一真相）。
 // 不再拿会话上回报的 model / effort 兜底，也不看最近一轮记录里自报的：读不到就写「模型未知」并带原因，按钮不留空白。
@@ -685,22 +686,21 @@ function onResolveBlocked(code: string) {
   if (code === 'dsh_update_required') goUpdateMachine(machineId.value)
 }
 
-// ── DeepSeek 密钥状态（只有 DeepSeek 对话的小卡里才出现）──
-// 取这台电脑 deepseek 那一行里 relay 下发的 keySupport.agentKey；填写、更换、停止使用都走 agentKey 仓库。
+// ── 密钥状态（只有这一家在这台电脑上带密钥能力时，小卡里才出现）──
+// 取这台电脑当前会话智能体那一行里 relay 下发的 keySupport.agentKey；填写、更换、停止使用都走 agentKey 仓库。
 const agentKey = useAgentKeyStore()
 const keyRow = computed(() => {
-  if (props.session.agent !== 'deepseek') return null
-  const m = fleet.activeMachines.find((x) => x.id === machineId.value)
-  return m?.supportedAgents?.find((a) => a.name === 'deepseek') ?? null
+  const row = agentFacts.bySession(props.session).row
+  return row?.keySupport ? row : null
 })
 const keyView = useAgentKeyView(() => keyRow.value, () => machineId.value)
 // 缺密钥这一轮（送达回执 failed / key_missing）的下一步：按账号级能力给「填写密钥」或「更换」；
 // 这台电脑上云鸢填不了（有能力信息但两样都不能做）就只说一句去哪里填；旧服务端没给能力信息时什么都不加。
 // 一键使用的云电脑没有密钥可填：这一类失败统一说「托管服务这次没连上模型」，只给「再发一次」。
 const keyFill = computed<KeyFill | undefined>(() => {
-  if (hostedContainer.value) return { action: null, blocked: false, bound: false, hosted: true }
+  if (hostedContainer.value) return { agent: props.session.agent, action: null, blocked: false, bound: false, hosted: true }
   const row = keyRow.value
-  return row ? keyFillOf(row.keySupport?.agentKey) : undefined
+  return row ? keyFillOf(row.keySupport?.agentKey, props.session.agent ?? '') : undefined
 })
 // 最近一条没处理成的消息：保存密钥后「再发一次刚才那条」就是它。
 function lastFailedDeliveryId(): string {
@@ -712,9 +712,9 @@ function lastFailedDeliveryId(): string {
 }
 function onFillKey(action: 'setup' | 'replace') {
   const failed = lastFailedDeliveryId()
-  const w = currentAgentKeyWords()
+  const w = currentAgentKeyWords(props.session.agent ?? '')
   const onSaved = failed ? () => toast(w.savedToast, 10_000, 'success', { label: w.resendLast, run: () => void onRetry(failed) }) : undefined
-  agentKey.handle(action, { machineId: machineId.value, support: keyRow.value?.keySupport, onSaved })
+  agentKey.handle(action, { agent: props.session.agent ?? '', machineId: machineId.value, support: keyRow.value?.keySupport, onSaved })
 }
 function onKeyAction(kind: MachineKeyActionName) {
   if (kind === 'update') {
@@ -722,7 +722,7 @@ function onKeyAction(kind: MachineKeyActionName) {
     goUpdateMachine(machineId.value)
     return
   }
-  agentKey.handle(kind, { machineId: machineId.value, support: keyRow.value?.keySupport })
+  agentKey.handle(kind, { agent: props.session.agent ?? '', machineId: machineId.value, support: keyRow.value?.keySupport })
 }
 
 // ── 停止与回答 ──
@@ -1099,6 +1099,7 @@ onBeforeUnmount(() => {
       :images="images"
       :videos="videos"
       :model-stop="session.modelStop"
+      :login="agentFacts.cap(agentFacts.bySession(session), 'login')"
       :record="isRecord"
       :phase="isRecord ? undefined : phase?.phase"
       :background-shells="isRecord ? 0 : phaseStore.shellsOf(sid, props.session.backgroundShells)"
@@ -1239,6 +1240,7 @@ onBeforeUnmount(() => {
       @reread="sw.reread"
       :blocked="sw.blocked.value"
       :key-view="keyView.view.value"
+      :key-agent="props.session.agent"
       :key-stopped="keyView.stopped.value"
       :unapplied="unappliedText"
       @resolve="(code: string) => onResolveBlocked(code)"

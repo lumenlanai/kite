@@ -303,7 +303,7 @@ describe('缺密钥这一轮失败后', () => {
     // 失败卡「去填写密钥」→ 保存成功 → 提示里「再发一次刚才那条」。
     await w.get('[data-testid="chat-turn-failure-action"]').trigger('click')
     const keys = useAgentKeyStore()
-    expect(keys.dialog).toEqual({ intent: 'setup', expected: null, silent: true })
+    expect(keys.dialog).toEqual({ agent: 'deepseek', intent: 'setup', expected: null, silent: true })
     await keys.onDialogDone()
     const saved = useToasts().items.value.at(-1)
     expect(saved?.action?.label).toBe('再发一次刚才那条')

@@ -6,14 +6,11 @@ export const containersZh = {
   'ctr.add': '新建容器',
   'ctr.next': '下一步',
   'ctr.agent.note': '建好后不能更换智能体；想用另一个，可以再新建一个容器。',
-  'ctr.agent.dsh.name': 'DSH',
-  'ctr.agent.opencode.name': 'OpenCode',
   'ctr.agent.cap.platform': '一键使用，不用准备密钥',
   'ctr.agent.cap.platform.no': '只能用自己的密钥',
-  'ctr.agent.cap.byok': '用自己的 DeepSeek 密钥',
+  'ctr.agent.cap.byok': '可以用自己的密钥',
   'ctr.agent.cap.hostedRun': '创作用的就是它',
   'ctr.agent.cap.persist': '文件和对话记录帮你存着',
-  'ctr.agent.opencode.persistNote': '你在 OpenCode 里自己添加的其它账号，也会随文件一起保存。',
   'ctr.agent.cta': '选 {agent}',
 
   // 第二步：怎么使用模型
@@ -97,6 +94,7 @@ export const containersZh = {
   'nwc.ctrStarting': '正在开机',
   'nwc.ctrStart': '开机并开始',
   'nwc.ctrNeedKey': '先在密钥保管应用里存一把 DeepSeek 密钥',
+  'nwc.ctrAgentUnavailable': '这台云电脑暂时开不了对话，请稍后再试。',
 
   // 码
   'container_busy': '你已经有一个容器在使用（{name}），先结束它再开新的。',
@@ -159,14 +157,11 @@ export const containersEn = {
   'ctr.add': 'New container',
   'ctr.next': 'Next',
   'ctr.agent.note': "You can't change the agent later. To use another one, create another container.",
-  'ctr.agent.dsh.name': 'DSH',
-  'ctr.agent.opencode.name': 'OpenCode',
   'ctr.agent.cap.platform': 'One-click, no key needed',
   'ctr.agent.cap.platform.no': 'Your own key only',
-  'ctr.agent.cap.byok': 'Use your own DeepSeek key',
+  'ctr.agent.cap.byok': 'You can use your own key',
   'ctr.agent.cap.hostedRun': 'Powers Creation',
   'ctr.agent.cap.persist': 'Files and conversation history are kept',
-  'ctr.agent.opencode.persistNote': 'Other accounts you add inside OpenCode are kept with your files too.',
   'ctr.agent.cta': 'Choose {agent}',
 
   'ctr.channel.title': 'How to use the model',
@@ -247,6 +242,7 @@ export const containersEn = {
   'nwc.ctrStarting': 'Starting',
   'nwc.ctrStart': 'Start it and begin',
   'nwc.ctrNeedKey': 'Save a DeepSeek key in the Key Vault app first',
+  'nwc.ctrAgentUnavailable': 'This cloud computer can’t start a conversation right now. Please try again later.',
 
   'container_busy': 'You already have a container in use ({name}). End it before starting another.',
   'container_key_missing': "There's no usable DeepSeek key in the Key Vault app. Save one, then start.",

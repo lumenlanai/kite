@@ -3,10 +3,10 @@
 // 文案只按归一码查表（i18n/modelStop.ts），读不到这一轮的原因（stop 为空）或码查不到都说「未识别」那一句；原文摘要、模型名、内部码一律不上屏。
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { locale } from '../../i18n'
-import { describeModelStop, modelStopMessages } from '../../i18n/modelStop'
+import { describeModelStop, modelStopMessages, type ModelStopLogin } from '../../i18n/modelStop'
 import type { ModelStopView } from '../../wire/view'
 
-const props = withDefaults(defineProps<{ stop?: ModelStopView | null; canTerminal?: boolean }>(), { canTerminal: true })
+const props = withDefaults(defineProps<{ stop?: ModelStopView | null; canTerminal?: boolean; login?: ModelStopLogin | null }>(), { canTerminal: true })
 const emit = defineEmits<{ terminal: [] }>()
 // 「{n} 秒后自动续上」要跟着时间走：只在已排好续接时才起计时。
 const now = ref(new Date())
@@ -20,7 +20,7 @@ watch(
   { immediate: true },
 )
 onBeforeUnmount(() => clearInterval(clock))
-const text = computed(() => describeModelStop(props.stop, locale.value, now.value))
+const text = computed(() => describeModelStop(props.stop, locale.value, now.value, props.login))
 const terminalLabel = computed(() => modelStopMessages[locale.value].signIn)
 </script>
 

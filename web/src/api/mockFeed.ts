@@ -152,7 +152,7 @@ const GB = 1024 ** 3
         defaultAgent: 'codex', // [B9] 演示该机默认 agent（机器设置持久化）：新建终端/委派预选 + 标「默认」
         // 可见 agents = 允许(A) ∩ 已装(I)：只列能真正驱动的。
         agents: [
-          { name: 'claude', vendor: 'claude-code', installed: true, version: '2.1.205', state: 'run', detail: L('编译中', 'Compiling'), conversation: { vendor: 'claude-code', version: '2.1.205', supported: true }, caps: { ...mockCaps, permissionModes: ['default', 'manual', 'acceptEdits', 'plan', 'dontAsk', 'bypassPermissions'] } },
+          { name: 'claude', vendor: 'claude-code', installed: true, version: '2.1.205', state: 'run', detail: L('编译中', 'Compiling'), conversation: { vendor: 'claude-code', version: '2.1.205', supported: true, features: ['conv.page.v1'] }, caps: { ...mockCaps, permissionModes: ['default', 'manual', 'acceptEdits', 'plan', 'dontAsk', 'bypassPermissions'] } },
           { name: 'codex', vendor: 'codex', installed: true, version: '0.142.5', state: 'idle', detail: L('空闲', 'Idle'), conversation: { vendor: 'codex', version: '0.142.5', supported: false, reason: 'version_unverified' }, caps: { ...mockCaps, permissionModes: ['default', 'manual', 'readOnly', 'fullAccess'] } },
           // 通用档（演示）：只能直接对话；第二个是电脑上找不到命令的样子。
           { name: 'custom:caider001', vendor: 'custom', installed: true, state: 'idle' as const, detail: L('空闲', 'Idle'), tier: 'custom' as const, custom: { id: 'caider001', display: 'Aider', argv: ['aider', '--model', 'deepseek/deepseek-chat'] }, caps: { ...mockCaps, dispatchable: false, resume: false, joinRunningTurn: false, status: 'quiet' as const, permissionModes: null } },
@@ -172,7 +172,7 @@ const GB = 1024 ** 3
                 // 2.x 对话页可用；1.x 如实回答「这个版本用不了对话模式」（原因码 version_unsupported）。
                 conversation: config.mockModelMode.startsWith('opencodeV1')
                   ? { vendor: 'opencode', version: '1.19.4', supported: false, reason: 'version_unsupported' }
-                  : { vendor: 'opencode', version: '2.2.6', supported: true },
+                  : { vendor: 'opencode', version: '2.2.6', supported: true, features: ['conv.page.v1'] },
               }]
             : []),
         ],
@@ -260,7 +260,7 @@ const GB = 1024 ** 3
         workspace: '~/work/myrepo',
         workspaces: ['/home/me/work', '/srv/repos'],
         pending: 1,
-        agents: [{ name: 'claude', vendor: 'claude-code', state: 'wait', detail: L('等审批', 'Awaiting approval'), conversation: { vendor: 'claude-code', version: '2.1.205', supported: true } }],
+        agents: [{ name: 'claude', vendor: 'claude-code', state: 'wait', detail: L('等审批', 'Awaiting approval'), conversation: { vendor: 'claude-code', version: '2.1.205', supported: true, features: ['conv.page.v1'] } }],
       },
       {
         id: 'PC-C',

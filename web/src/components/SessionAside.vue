@@ -51,7 +51,7 @@ const approvalText = computed(() => {
   const s = props.session
   if (!s) return ''
   const caps = fleet.machines.find((m) => m.id === s.machineId)?.agents?.find((a) => a.name === s.agent)?.caps
-  return sessionPermissionLabel(s.agent, s.runtimeOptions?.permission, caps)
+  return sessionPermissionLabel(s.runtimeOptions?.permission, caps)
 })
 const filesMachineId = computed(() => props.session?.machineId ?? props.machineId ?? '')
 const { running, isTUI } = useSessionLifecycle(current)
@@ -102,7 +102,7 @@ watch(
 async function onGitInject(text: string) {
   const s = current.value
   if (!s || !gitCanInject.value) return
-  await deliverTextThenEnter((d) => kite.sendTermInput(s.id, d), text, s.vendor, false, undefined, s.transport)
+  await deliverTextThenEnter((d, opts) => kite.sendTermInput(s.id, d, opts), text, false)
 }
 function injectTextForExec(payload: { op: GitExecOp; branch?: string }): string {
   switch (payload.op) {

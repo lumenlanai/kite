@@ -299,6 +299,8 @@ export interface ModelOption {
   modelNotes?: Record<string, { autoPermission?: boolean }>
   /** 只填真机核实过的模型：该模型自己的深度档位，空数组 = 不能调深度。缺 = 用这一家的整张清单。 */
   modelEfforts?: Record<string, string[]>
+  /** 取值 → 后台给的显示名（例如 Opus 5.5）；缺 = 没有，界面原样显示取值。 */
+  modelLabels?: Record<string, string>
 }
 
 /** 服务端支持的合同能力。没有这一项的老服务端：不显示深度选择、不带新字段。 */
@@ -334,9 +336,16 @@ export function parseModelOptions(raw: unknown): ModelOption[] {
       reason: typeof o.reason === 'string' ? o.reason : '',
       cliVersion: typeof o.cliVersion === 'string' ? o.cliVersion : undefined,
       readAt: typeof o.readAt === 'string' ? o.readAt : undefined,
+      ...parseModelLabels(o.modelLabels),
       ...parseModelFacts(o),
       ...parseModelGroups(o.modelGroups),
     }))
+}
+
+function parseModelLabels(raw: unknown): Pick<ModelOption, 'modelLabels'> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const out = Object.fromEntries(Object.entries(raw).filter((e): e is [string, string] => typeof e[1] === 'string' && e[1].trim() !== ''))
+  return Object.keys(out).length ? { modelLabels: out } : {}
 }
 
 function parseModelFamilies(raw: unknown): ModelFamilyGroup[] {

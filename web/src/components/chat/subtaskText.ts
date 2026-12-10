@@ -5,12 +5,14 @@ import { interpolate, locale } from '../../i18n'
 import { chatMessages, type ChatMessageKey } from '../../i18n/chat'
 import { formatUsage } from '../../util/subtaskUsage'
 import { agentModelLabel } from '../../util/modelLabel'
+import { useChatModelLabels } from './chatModelLabels'
 import { formatDuration, type ActionEntry } from './chatTypes'
 import type { ConvSubtask } from '../../wire/events'
 
 export type SubtaskState = 'running' | 'done' | 'failed' | 'stopped'
 
 export function useSubtaskText(action: () => ActionEntry, now: () => number) {
+  const labels = useChatModelLabels()
   const words = computed(() => chatMessages[locale.value])
   const w = (k: ChatMessageKey, p: Record<string, string | number> = {}) => interpolate(words.value[k], p)
   const st: ComputedRef<ConvSubtask> = computed(() => action().subtask!)
@@ -29,7 +31,7 @@ export function useSubtaskText(action: () => ActionEntry, now: () => number) {
   const stepsText = computed(() => (st.value.steps ? (st.value.steps === 1 ? w('subtaskStepsOne') : w('subtaskSteps', { n: st.value.steps })) : ''))
   const usageText = computed(() => (st.value.tokens && st.value.tokenBasis === 'claude' ? formatUsage(st.value.tokens, locale.value) : ''))
   // 模型与深度（D9）：只读这条子任务自己的 model / effort，写法与对话页其它处同一个函数；没有模型就整段不写（深度单独不成话）。
-  const modelText = computed(() => (st.value.model ? agentModelLabel(st.value.model, st.value.effort) : ''))
+  const modelText = computed(() => (st.value.model ? agentModelLabel(st.value.model, st.value.effort, labels()) : ''))
   return { words, w, st, state, stateText, elapsed, stepsText, usageText, modelText }
 }
 

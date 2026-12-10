@@ -6,9 +6,11 @@
 // 既即时又重连安全；这些字段早于 #212 即存在于所有已部署 relay，只发 web 即修，不依赖 relay 重新部署。
 import { computed, type Ref } from 'vue'
 import type { Session } from '../wire/view'
-import { isArchivableVendor } from '../util/sessionDelete'
+import { isArchivableSession } from '../util/sessionDelete'
+import { useAgentFactsStore } from '../stores/agentFacts'
 
 export function useSessionLifecycle(current: Ref<Session | null>) {
+  const facts = useAgentFactsStore()
   // 在线可交互：挂起时 phase 仍存活，但暂时不能向 daemon 发送输入。
   const running = computed(() => !!current.value?.running && !current.value?.suspendedAt)
   // 挂起·可重连中间态（[修 #13]）：daemon 离线但会话槽未真结束——有挂起起点（suspendedAt）且尚未真结束
@@ -18,10 +20,13 @@ export function useSessionLifecycle(current: Ref<Session | null>) {
   const ended = computed(() => !running.value && !suspended.value)
   // 真·交互 TUI 镜像模式：daemon 权威上报（current.tui）。为真则渲 xterm 终端镜像。
   const isTUI = computed(() => !!current.value?.tui)
-  // 归档是否可回看： 放开全 TUI vendor——codex 走原生 rollout、
-  // opencode/qoder/copilot/trae 走 termstream 兜底，均可归档回放；仅 shell 不归档。与删除文案同口径。
-  const archivable = computed(() => isArchivableVendor(current.value?.vendor, current.value?.transport))
-  // claude TUI 不可真续上下文（红线 G1 如实告知）：恢复后历史可能未续接，仅对 claude 系提示。
-  const suspendClaudeNote = computed(() => suspended.value && current.value?.vendor === 'claude-code')
-  return { running, suspended, ended, isTUI, archivable, suspendClaudeNote }
+  // 归档是否可回看：智能体会话都可回放（看承载与类别，不看是哪一家）；仅 shell / ssh 不归档。与删除文案同口径。
+  const archivable = computed(() => isArchivableSession(current.value))
+  // 这家恢复后接不上之前的上下文（红线 G1 如实告知）：后台明确报 false 才提示；缺失（旧版 daemon）与 true 都不提示。
+  const resumeContextNote = computed(() => {
+    const session = current.value
+    if (!suspended.value || !session) return false
+    return facts.cap(facts.bySession(session), 'resumeKeepsContext') === false
+  })
+  return { running, suspended, ended, isTUI, archivable, resumeContextNote }
 }

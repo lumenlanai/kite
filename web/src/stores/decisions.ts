@@ -18,7 +18,7 @@ import { isOpPwCancelled } from '../api/opPassword'
 import { answerMachineIdentityDecision, machineIdentityErrorText, MachineIdentityError } from '../api/machineIdentity'
 import { AgentKeyError, fetchKeySupport, stopAgentKey } from '../api/agentKey'
 import { useFleetStore } from './fleet'
-import { secretModeAgentName, secretModeFailText, secretModeLabel } from '../util/limitDecision'
+import { secretModeAgentName, secretModeCaps, secretModeFailText, secretModeLabel } from '../util/limitDecision'
 
 // 等你决定：智能体问你的、还没答的事。relay 持久保存，网页只是它的一面镜子：
 //   - 连上 / 每次重连 → GET /v1/decisions?status=pending 整个纠偏；
@@ -561,7 +561,7 @@ export const useDecisionsStore = defineStore('decisions', () => {
       if (isSecretMode) {
         remove(id)
         const card = d.secretMode
-        if (card) toastSuccess(t('sm.switched', { mode: secretModeLabel(secretModeAgentName(card, useFleetStore().machines), text.slice('secret_mode.switch:'.length)) }))
+        if (card) toastSuccess(t('sm.switched', { mode: secretModeLabel(secretModeCaps(card, useFleetStore().machines), text.slice('secret_mode.switch:'.length)) }))
       } else if (keepInPlace) {
         if (res && res.status !== 'pending') put(res)
         else remove(id)
@@ -1046,7 +1046,7 @@ export const useDecisionsStore = defineStore('decisions', () => {
         return
       }
       if (err.code === 'conflict' || err.code === 'not_found') settleAgentKey(id, 'superseded')
-      else toastError(currentAgentKeyWords().err[err.code === 'unauthorized' ? 'unauthorized' : 'fallback'])
+      else toastError(currentAgentKeyWords(ak.agent).err[err.code === 'unauthorized' ? 'unauthorized' : 'fallback'])
     }
   }
 
@@ -1060,7 +1060,7 @@ export const useDecisionsStore = defineStore('decisions', () => {
       settleAgentKey(id, 'declined')
     } catch (e) {
       if (e instanceof DecisionApiError && e.code === 'decision_not_pending') void load()
-      else toastError(currentAgentKeyWords().err.fallback)
+      else toastError(currentAgentKeyWords(d.agentKey.agent).err.fallback)
     } finally {
       clearAgentKeyActing(id)
     }

@@ -23,7 +23,7 @@ export interface SnapshotText {
   effortUnknown: boolean
 }
 
-type SnapshotSource = { runtimeOptions?: Pick<RuntimeOptions, 'model' | 'effort' | 'modelUnknown' | 'effortUnknown' | 'modelState' | 'effortState' | 'modelReason' | 'effortReason'> | null }
+type SnapshotSource = { runtimeOptions?: Pick<RuntimeOptions, 'model' | 'modelLabel' | 'effort' | 'modelUnknown' | 'effortUnknown' | 'modelState' | 'effortState' | 'modelReason' | 'effortReason'> | null }
 
 /** 页头 / 输入框按钮 / 成员列表共用：只读 runtimeOptions 这一份快照。 */
 export function snapshotText(s: SnapshotSource, labels?: Readonly<Record<string, string>> | null): SnapshotText {
@@ -36,7 +36,8 @@ export function snapshotText(s: SnapshotSource, labels?: Readonly<Record<string,
   const effortWhy = reasonOf(ro?.effortReason) || reasonOf(ro?.effortUnknown)
   const effortReason = !effort ? effortWhy : ''
   const effortUnknown = !effort && (ro?.effortState ? ro.effortState === 'unknown' : effortReason !== '')
-  const modelPart = model ? modelDisplayName(model, labels) : t('modelSnap.modelUnknown')
+  // 会话自己带的显示名（创建时后台写下的）优先；没有再按清单查；都没有就是原样取值。
+  const modelPart = model ? ro?.modelLabel?.trim() || modelDisplayName(model, labels) : t('modelSnap.modelUnknown')
   const effortPart = effort ? effortLevelName(effort) : effortUnknown ? t('modelSnap.effortUnknown') : ''
   const lines: string[] = []
   if (model) lines.push(model === modelPart ? modelPart : `${modelPart}（${model}）`)

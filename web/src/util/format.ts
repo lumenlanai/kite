@@ -1,4 +1,5 @@
 import { t } from '../i18n'
+import { agentDisplayOf } from './agentDisplay'
 import { SESSION_PURPOSE_MEMORY_GOVERN } from '../wire/events'
 
 import type { ActionRole, SessionPurpose } from '../wire/events'
@@ -13,6 +14,8 @@ export function midEllipsis(s: string, head = 3, tail = 4): string {
 // 用于栅格格头 / 流量面板等「不展示所属 agent」的场景，故保留完整 "claude · 工作区" 标题。
 type SessionLabelSource = {
   title?: string
+  /** 这条会话的智能体名：标题里「<名字> · 」的前缀只按它去。 */
+  agent?: string
   id: string
   workspace?: string
   actionRole?: ActionRole
@@ -65,10 +68,16 @@ export function sessionLabel(s: SessionLabelSource | null | undefined): string {
 //
 // **不带角色前缀**（用户反馈）：用这个标签的三处（机群树 / 会话切换面板 / 机器详情卡片）
 // 行内都紧跟一枚角色徽章，再拼一遍 `[领队]` 就是同一件事在一行里说两次，还把窄侧栏挤到换行。
-const AGENT_TITLE_PREFIX = /^(claude|codex|opencode|copilot|qoder|trae|kimi|codebuddy|deepseek|shell)\s·\s/
-/** 去掉标题里冗余的「<智能体> · 」前缀（智能体在别处单独显示时用）；去完为空就原样返回。 */
-export function stripAgentTitlePrefix(title: string): string {
-  const stripped = title.replace(AGENT_TITLE_PREFIX, '').trim()
+/** 去掉标题里冗余的「<智能体> · 」前缀（智能体在别处单独显示时用）；只认这条会话自己的智能体名与 shell，去完为空就原样返回。 */
+export function stripAgentTitlePrefix(title: string, agent?: string): string {
+  let stripped = title
+  for (const name of ['shell', agent]) {
+    if (name && stripped.startsWith(`${name} · `)) {
+      stripped = stripped.slice(name.length + 3)
+      break
+    }
+  }
+  stripped = stripped.trim()
   return stripped || title
 }
 export function sessionTreeLabel(
@@ -76,40 +85,17 @@ export function sessionTreeLabel(
 ): string {
   if (!s) return ''
   const title = s.title?.trim()
-  if (title) return stripAgentTitlePrefix(title)
+  if (title) return stripAgentTitlePrefix(title, s.agent)
   const ws = (s.workspace ?? '').replace(/[/\\]+$/, '')
   const base = ws.split(/[/\\]/).pop() ?? ''
   return base || midEllipsis(s.id)
 }
 
-// 会话详情面板「模型」读出（WS-F ④）：据会话真实 vendor 显示，
-// 不再恒显 claude（codex/opencode 会话以前被写死成 claude-opus-4-8 是误导）。
-// 注意：relay 当前不回传精确模型名，故按 vendor 给厂商级标签——诚实「按 vendor」
-// 优于「假精确」。已知 vendor 给代表模型族；未知 vendor 原样回显；缺席回落 '—'。
-//
-// 去 slug 括注：`Claude (claude-code)` 收成 `Claude`——slug `claude-code`
-// 与 vendor 显示名同义（纯 slug 重复），对用户零增量信息，反把「机器·智能体·模型」行拱成
-// `claude · Claude (claude-code)` 三现。**只去 slug≈vendor 名的括注**（claude-code）；
-// 保留**有信息**的厂商括注（OpenAI / GitHub / ByteDance——标注模型出处，非重复 slug）。
-const VENDOR_MODEL: Record<string, string> = {
-  'claude-code': 'Claude',
-  claude: 'Claude',
-  codex: 'Codex (OpenAI)',
-  opencode: 'OpenCode',
-  //
-  copilot: 'Copilot (GitHub)',
-  qoder: 'Qoder',
-  // Trae（ByteDance）——自带 provider key（非订阅），标注 vendor 名不冒充订阅计费。
-  trae: 'Trae (ByteDance)',
-  // 精确模型由 Kimi 用户配置决定；这里只显示 agent 厂商，不冒充固定 K3。
-  kimi: 'Kimi Code',
-  codebuddy: 'CodeBuddy Code',
-  // DeepSeek Harness（bin `dsh`）：模型由 DeepSeek 自己的凭据决定，这里只标厂商名。
-  'deepseek-harness': 'DeepSeek Harness',
-}
+// 会话详情面板里这个智能体的读出：取后台登记的显示名；没有登记就原样回显 vendor，缺席回落 '—'。
+// 不再逐家写死标签——新增一家智能体不用改这里。
 export function vendorModelLabel(vendor: string | null | undefined): string {
   if (!vendor) return '—'
-  return VENDOR_MODEL[vendor] ?? vendor
+  return agentDisplayOf(vendor) ?? vendor
 }
 
 // 会话标识行去冗余：详情面板「机器 · 智能体 · 模型」行，当 agent 实例名

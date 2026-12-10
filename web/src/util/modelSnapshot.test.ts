@@ -7,9 +7,13 @@ afterEach(() => setLocale('zh'))
 
 describe('模型 · 深度快照文案', () => {
   it('只读 runtimeOptions：已知值显示「模型 · 深度」', () => {
-    const s = snapshotText({ runtimeOptions: { model: 'claude-opus-5-5', effort: 'high' } })
+    // 显示名只来自后台给的名字表；没有表就原样显示取值，不按型号猜。
+    const s = snapshotText({ runtimeOptions: { model: 'claude-opus-5-5', effort: 'high' } }, { 'claude-opus-5-5': 'Opus 5.5' })
     expect(s.modelUnknown).toBe(false)
-    expect(s.label).toContain('Opus')
+    expect(s.label).toBe('Opus 5.5 · 高')
+    expect(snapshotText({ runtimeOptions: { model: 'claude-opus-5-5', effort: 'high' } }).label).toBe('claude-opus-5-5 · 高')
+    // 会话自己带的显示名（创建时后台写下的）优先于名字表。
+    expect(snapshotText({ runtimeOptions: { model: 'claude-opus-5-5', modelLabel: 'Opus 5.5 (1M)', effort: 'high' } }, { 'claude-opus-5-5': 'Opus 5.5' }).label).toBe('Opus 5.5 (1M) · 高')
     expect(s.label).toContain(' · ')
     expect(s.title).toContain('claude-opus-5-5')
     // Codex 目录里的五个取值（terra 不再带空格、不再被截成 gpt-6.1）：显示名就是取值本身，五个两两可区分，悬停里是原样取值。
@@ -30,8 +34,9 @@ describe('模型 · 深度快照文案', () => {
     expect(agentModelLabel(raw, 'max')).toBe('deepseek-flash · 最高')
     // 解析不了 / 不是恰好两段字符串：照旧原样返回。
     for (const bad of ['["deepseek-official"', '["a"]', '["a","b","c"]', '["a",1]', '["a",""]', '[]', '{"a":"b"}']) expect(modelDisplayName(bad)).toBe(bad)
-    // 既有写法不受影响（1M 后缀、服务商前缀、Claude 产品名）。
-    expect(modelDisplayName('opus[1m]')).toBe('Opus 1M')
+    // 既有写法不受影响（1M 后缀、服务商前缀）；不再按型号猜产品名。
+    expect(modelDisplayName('gpt-6.1-sol[1m]')).toBe('gpt-6.1-sol 1M')
+    expect(modelDisplayName('opus[1m]')).toBe('opus 1M')
     expect(modelDisplayName('deepseek/deepseek-v4.1')).toBe('deepseek-v4.1')
     // 有清单：优先清单里的名字；清单没这一项退回通用写法。
     expect(modelDisplayName(raw, named)).toBe('DeepSeek-V4.1-Flash')
@@ -103,7 +108,7 @@ describe('按项显示：每个原因码都有自己的话（模型、深度各�
 
 describe('按项状态（relay 的 modelState / effortState + 原因）', () => {
   it('读 modelReason / effortReason 的原因；模型已知、深度未知互不影响', () => {
-    const s = snapshotText({ runtimeOptions: { model: 'claude-opus-5-5', effort: '', modelState: 'known', effortState: 'unknown', effortReason: 'evidence_unavailable' } })
+    const s = snapshotText({ runtimeOptions: { model: 'claude-opus-5-5', effort: '', modelState: 'known', effortState: 'unknown', effortReason: 'evidence_unavailable' } }, { 'claude-opus-5-5': 'Opus 5.5' })
     expect(s.modelUnknown).toBe(false)
     expect(s.effortUnknown).toBe(true)
     expect(s.label).toContain('Opus')
