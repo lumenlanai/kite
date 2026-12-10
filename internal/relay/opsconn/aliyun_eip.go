@@ -45,17 +45,17 @@ func (a aliyun) eip(ctx context.Context, cred *OpsCredential, region, id string)
 }
 
 func aliWait(ctx context.Context, probe func() (bool, error)) error {
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
 	for {
 		done, err := probe()
 		if done || err != nil {
 			return err
 		}
+		timer := time.NewTimer(time.Second)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return ctx.Err()
-		case <-ticker.C:
+		case <-timer.C:
 		}
 	}
 }
