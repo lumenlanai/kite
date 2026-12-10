@@ -105,6 +105,8 @@ it('换一家（换 id、名字，provides 相同）页面结构逐节点一致�
   const ok = await mountPage()
   await pickService(ok, 'a')
   const okShape = [ok.findAll('[data-testid="ops-billing"] .ops-kv').length, ok.findAll('[data-testid="ops-billing"] > *').length]
+  // 明细为空也留着明细那一行（与读不到时的说明同一行规则），两态区块同高。
+  const okRow = ok.get('[data-testid="ops-billing"] > .ops-bill-items').element.tagName
   expect(ok.find('[data-testid="ops-account-line"]').exists()).toBe(true)
   ok.unmount()
   h.conns = [conn('a', '甲云', { health: 'partial' as OpsHealth, billing: { status: 'permission_denied', fetchedAt: new Date().toISOString() } })]
@@ -112,6 +114,8 @@ it('换一家（换 id、名字，provides 相同）页面结构逐节点一致�
   await pickService(denied, 'a')
   expect([denied.findAll('[data-testid="ops-billing"] .ops-kv').length, denied.findAll('[data-testid="ops-billing"] > *').length]).toEqual([okShape[0], okShape[1]])
   expect(denied.get('[data-testid="ops-billing-unavailable"]').text()).toContain('账单读取权限')
+  expect(denied.get('[data-testid="ops-billing"] > .ops-bill-items').element.tagName).toBe(okRow)
+  expect(denied.get('[data-testid="ops-billing"] > .ops-bill-items').attributes('data-testid')).toBe('ops-billing-unavailable')
   expect([denied.find('[data-testid="ops-account-line"]').exists(), denied.get('[data-testid="ops-health-line"]').text()]).toEqual([false, expect.stringContaining('读不到费用')])
   expect(denied.get('[data-testid="ops-health-cap"]').text()).toBe('部分读不到')
   expect(denied.get('[data-testid="ops-summary"]').text()).toContain('甲云未计入')

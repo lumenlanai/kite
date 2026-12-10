@@ -370,7 +370,7 @@ const title = computed(() => t(OPS_NAV_KEY))
               <div class="ops-kv"><span>{{ t('ops.bill.month') }}</span><b class="dim">{{ opsMoney(cur.billing?.monthToDate) }}</b></div>
               <div class="ops-kv"><span>{{ t('ops.bill.forecast') }}</span><b class="dim">—</b></div>
               <div class="ops-kv"><span>{{ t('ops.bill.last') }}</span><b class="dim">—</b></div>
-              <p class="ops-bill-items ops-bill-miss" data-testid="ops-billing-unavailable">{{ t(billingCode(cur.billing)) }}</p>
+              <div class="ops-bill-items ops-bill-miss" data-testid="ops-billing-unavailable">{{ t(billingCode(cur.billing)) }}</div>
               <span class="ops-fresh">{{ cur.billing?.status === 'unreachable' && cur.billing.fetchedAt ? updated(cur.billing.fetchedAt) : '' }}</span>
             </template>
           </div>
@@ -478,8 +478,9 @@ const title = computed(() => t(OPS_NAV_KEY))
 .ops-kv { display: flex; flex-direction: column; gap: 2px; }
 .ops-kv span { font-size: 12px; color: var(--ink-faint); }
 .ops-kv b { font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
-.ops-bill-items { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--ink-2); }
-.ops-bill-miss { flex: 1; margin: 0; align-self: center; font-size: 13px; color: var(--ink-2); }
+/* 明细行与「读不到」说明共用同一行：固定一行高、独占整行，明细为空也占位，两态区块同高。 */
+.ops-bill-items { flex-basis: 100%; display: flex; flex-wrap: nowrap; gap: 14px; height: 18px; line-height: 18px; overflow: hidden; white-space: nowrap; font-size: 12px; color: var(--ink-2); }
+.ops-bill-miss { display: block; text-overflow: ellipsis; }
 .ops-fresh { position: absolute; top: 10px; right: 14px; font-size: 11px; color: var(--ink-faint); }
 .ops-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
 .ops-tile { padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper-2); cursor: pointer; }
