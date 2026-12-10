@@ -254,8 +254,7 @@ const activeSource = computed(() => (sourceVisible.value && sourceOptions.value.
 function taskSubtitle(g: WorkGroup): string {
   const m = g.main ?? g.sessions[0]
   if (!m) return ''
-  // 纯终端会话没有智能体：第二段写「终端」，不露内部的 shell 标识。
-  return [fleet.machineLabel(m.machineId)(g) ? t('nwc.terminalChip') : m.agent].filter(Boolean).join(' · ')
+  return [fleet.machineLabel(m.machineId), m.agent].filter(Boolean).join(' · ')
 }
 function taskSourceName(g: WorkGroup): string {
   return groupSource(g)?.name ?? ''

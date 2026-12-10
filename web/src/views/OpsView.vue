@@ -251,6 +251,10 @@ function openTerminal(row: OpsResource) {
   else if (row.terminal?.state === 'not_joined' && row.terminal.joinable) joinRow.value = row
 }
 const terminalAnchors = new Map<string, HTMLElement>()
+function setTerminalAnchor(id: string, el: unknown) {
+  if (el instanceof HTMLElement) terminalAnchors.set(id, el)
+  else terminalAnchors.delete(id)
+}
 const linkTip = ref<{ row: OpsResource; message: string }>()
 let linkTipTimer: ReturnType<typeof setTimeout> | undefined
 function linkUnavailable(row: OpsResource | undefined) {
@@ -492,7 +496,7 @@ const title = computed(() => t(OPS_NAV_KEY))
                   <td class="nm">{{ r.name }}</td><td>{{ kindLabel(r.kind) }}</td>
                   <td><span class="ops-dot" :data-s="r.state"></span>{{ stateLabel(r.state) }}</td>
                   <td>{{ r.region ?? '—' }}</td><td class="dim">{{ r.detail }}</td>
-                  <td class="r ops-resource-actions" :ref="(el) => { if (el instanceof HTMLElement) terminalAnchors.set(r.id, el); else terminalAnchors.delete(r.id) }">
+                  <td class="r ops-resource-actions" :ref="(el) => setTerminalAnchor(r.id, el)">
                     <button v-if="(r.terminal?.state === 'ready' && r.terminal.serverId) || (r.terminal?.state === 'not_joined' && r.terminal.joinable)"
                       type="button" class="ops-act ops-terminal" data-testid="ops-terminal" @click="openTerminal(r)">
                       <i v-if="terminalCount(r)" class="ops-terminal-dot" aria-hidden="true"></i>
