@@ -25,6 +25,7 @@ if str(ROOT) not in sys.path:
 
 from scripts.guards import (  # noqa: E402
     g_ar1_agent_names,
+    g_ar2_web_agent_names,
     g_f1_binaries,
     g_l1_backend_text,
     g_m1_mysql_version,
@@ -62,6 +63,7 @@ from scripts.guards.core import (  # noqa: E402
 # 这些检查也读取 modes.json 和 baselines/。
 GATES: list[Gate] = [
     g_ar1_agent_names.GATE,
+    g_ar2_web_agent_names.GATE,
     g_f1_binaries.GATE,
     g_f1_binaries.GATE_CASE,
     g_m1_mysql_version.GATE,
@@ -107,7 +109,7 @@ def changed_files(base: str, head: str) -> list[str]:
 
 
 def triggered_gates(gates: list[Gate], changed: list[str]) -> list[Gate]:
-    """改动清单命中的门（守门自身或配置变了则全部）。ci.yml 的 changes 作业靠它决定防回潮守门作业跑不跑。"""
+    """改动清单命中的门（守门自身或配置变了则全部）。"""
     if any(matches_any(p, SELF_TRIGGERS) for p in changed):
         return list(gates)
     return [g for g in gates if any(matches_any(p, g.triggers) for p in changed)]
