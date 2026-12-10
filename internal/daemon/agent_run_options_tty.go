@@ -148,14 +148,6 @@ func (c runOptionsTTYContract) trustKeys() string {
 
 // probeAgentRunOptionsTTY 起一次隔离 PTY，问这一家要它的模型清单。
 func probeAgentRunOptionsTTY(
-	ctx context.Context,
-	vendor, bin string,
-	open quotaPTYFactory,
-) (models []string, status, code string) {
-	return probeAgentRunOptionsTTYWithLabels(ctx, vendor, bin, open, nil)
-}
-
-func probeAgentRunOptionsTTYWithLabels(
 	ctx context.Context, vendor, bin string, open quotaPTYFactory, labels *map[string]string,
 ) (models []string, status, code string) {
 	contract, known := ttyContractFor(wire.VendorOf(vendor))

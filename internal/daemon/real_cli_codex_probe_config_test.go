@@ -21,7 +21,7 @@ func TestRealCLICodexProbeLeavesUserConfigAlone(t *testing.T) {
 	config := filepath.Join(codexHomeDir(homeDir()), "config.toml")
 	before, readErr := os.ReadFile(config)
 	existedBefore := readErr == nil
-	models, status, code := probeAgentRunOptionsTTY(context.Background(), "codex", resolved, nil)
+	models, status, code := probeAgentRunOptionsTTY(context.Background(), "codex", resolved, nil, nil)
 	t.Logf("probe: status=%s code=%q models=%v", status, code, models)
 	after, afterErr := os.ReadFile(config)
 	if existedBefore != (afterErr == nil) || string(before) != string(after) {

@@ -25,7 +25,7 @@ func TestRealCLIModelPickerStillParses(t *testing.T) {
 		t.Skip("本机没装 claude")
 	}
 	models, status, code := probeAgentRunOptionsTTY(
-		context.Background(), "claude-code", resolved, nil,
+		context.Background(), "claude-code", resolved, nil, nil,
 	)
 	t.Logf("status=%s code=%s models=%v", status, code, models)
 	if code == "custom_model_only" {
@@ -86,7 +86,7 @@ func TestRealCLIModelListsPerVendor(t *testing.T) {
 			via := "子命令"
 			if len(models) == 0 {
 				var status, code string
-				models, status, code = probeAgentRunOptionsTTY(ctx, tc.vendor, resolved, nil)
+				models, status, code = probeAgentRunOptionsTTY(ctx, tc.vendor, resolved, nil, nil)
 				via = "PTY " + status + " " + code
 			}
 			t.Logf("%-12s via=%-16s models=%v", tc.vendor, via, models)

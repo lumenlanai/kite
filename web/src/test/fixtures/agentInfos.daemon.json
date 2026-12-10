@@ -29,6 +29,7 @@
     "path": "/fixture/bin/claude",
     "version": "2.1.318 (Claude Code)",
     "caps": {
+      "sendNowMode": "terminal_queue",
       "phaseShape": "claude_stream",
       "readOnlyWork": true,
       "dispatchable": true,
@@ -159,6 +160,7 @@
     "path": "/fixture/bin/codex",
     "version": "codex-cli 0.168.0",
     "caps": {
+      "sendNowMode": "join",
       "phaseShape": "codex_events",
       "readOnlyWork": true,
       "dispatchable": true,
@@ -291,6 +293,7 @@
     "path": "/fixture/bin/opencode",
     "version": "2.2.6",
     "caps": {
+      "sendNowMode": "terminal_queue",
       "phaseShape": "no_lead_plan",
       "readOnlyWork": false,
       "perModelEfforts": true,
@@ -381,6 +384,7 @@
     "path": "/fixture/bin/qwen",
     "version": "0.16.2",
     "caps": {
+      "sendNowMode": "none",
       "phaseShape": "generic",
       "readOnlyWork": false,
       "dispatchable": true,
@@ -444,5 +448,100 @@
     "reportChannel": "ready",
     "leadCapable": "yes",
     "installSource": "self"
+  },
+  {
+    "runIdEcho": true,
+    "readiness": true,
+    "terminal": false,
+    "deliveredOn": "response",
+    "conversation": {
+      "vendor": "deepseek-harness",
+      "version": "0.2.1-rc.2",
+      "supported": true
+    },
+    "diagnostic": {
+      "agent": "deepseek",
+      "found": true,
+      "lookup": "known_location",
+      "wrapper": "native",
+      "executable": "yes",
+      "versionStatus": "ok",
+      "version": "0.2.1-rc.2",
+      "authentication": "unknown",
+      "durationMs": 0
+    },
+    "name": "deepseek",
+    "vendor": "deepseek-harness",
+    "installed": true,
+    "path": "/fixture/bin/dsh",
+    "version": "0.2.1-rc.2",
+    "caps": {
+      "sendNowMode": "turn_end",
+      "phaseShape": "generic",
+      "readOnlyWork": true,
+      "dispatchable": true,
+      "resume": false,
+      "joinRunningTurn": false,
+      "status": "quiet",
+      "permissionModes": [
+        "attended",
+        "auto",
+        "default",
+        "fullAccess",
+        "readOnly"
+      ],
+      "unattendedWrite": false,
+      "imageGenerate": false,
+      "secretDelivery": true,
+      "acp": true,
+      "secretModes": [
+        "auto",
+        "fullAccess"
+      ],
+      "resumeKeepsContext": true,
+      "opaqueBackground": false,
+      "nativeSelectionCopy": false,
+      "permissionModeInfo": [
+        {
+          "mode": "attended"
+        },
+        {
+          "mode": "auto",
+          "kind": "workspace_write",
+          "native": "workspace-write"
+        },
+        {
+          "mode": "default"
+        },
+        {
+          "mode": "fullAccess",
+          "kind": "allow_all",
+          "native": "danger-full-access"
+        },
+        {
+          "mode": "readOnly",
+          "kind": "read_only",
+          "native": "read-only"
+        }
+      ],
+      "quota": {
+        "read": "no",
+        "reason": "not_exported"
+      },
+      "sayHi": {
+        "offered": false,
+        "reason": "one_shot"
+      }
+    },
+    "reportChannel": "ready",
+    "leadCapable": "yes",
+    "selfInstall": true,
+    "installState": "absent",
+    "installPlan": {
+      "downloadBytes": 261920857,
+      "diskBytes": 1065395290
+    },
+    "installVersion": "0.2.1-rc.2",
+    "installSource": "managed"
   }
 ]

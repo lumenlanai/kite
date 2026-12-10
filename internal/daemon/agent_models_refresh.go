@@ -517,7 +517,7 @@ func (l *RelayLink) readAgentModels(ctx context.Context, agent, bin string, labe
 		if len(labels) > 0 {
 			names = labels[0]
 		}
-		models, status, code = probeAgentRunOptionsTTYWithLabels(ctx, agent, bin, nil, names)
+		models, status, code = probeAgentRunOptionsTTY(ctx, agent, bin, nil, names)
 		return models, status, code, nil
 	}
 	models, status, code = probe(ctx, agent, bin, nil)

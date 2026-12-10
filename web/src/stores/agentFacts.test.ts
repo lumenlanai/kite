@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, expect, it } from 'vitest'
 import { resetAgentDisplays, setAgentDisplays } from '../util/agentDisplay'
@@ -7,7 +8,7 @@ import { useAgentFactsStore } from './agentFacts'
 import { useFleetStore } from './fleet'
 
 function fixture(): { owner: FleetSnapshot; shared: FleetSnapshot } {
-  return JSON.parse(readFileSync(new URL('../test/fixtures/fleetSnapshot.relay.json', import.meta.url), 'utf8'))
+  return JSON.parse(readFileSync(resolve('src/test/fixtures/fleetSnapshot.relay.json'), 'utf8'))
 }
 
 beforeEach(() => {
