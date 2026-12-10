@@ -34,7 +34,14 @@ func TestCloudflareOriginTools(t *testing.T) {
 		ok := func(body string) (*http.Response, error) {
 			return reply(http.StatusOK, `{"success":true,"result":`+body+`}`)
 		}
-		if setting, found := strings.CutPrefix(req.URL.Path, zone+"/settings/"); found {
+		setting := ""
+		for _, testZone := range []string{zone, "/client/v4/zones/zone-drift", "/client/v4/zones/zone-denied"} {
+			if value, found := strings.CutPrefix(req.URL.Path, testZone+"/settings/"); found {
+				setting = value
+				break
+			}
+		}
+		if setting != "" {
 			switch req.Method {
 			case http.MethodPatch:
 				patches++
@@ -130,10 +137,10 @@ func TestCloudflareOriginTools(t *testing.T) {
 		t.Fatalf("global AOP must PATCH and then GET for each change, got %d writes and %d reads", patches, reads)
 	}
 	drift = true
-	out := confirm(call("set_origin_pull", gin.H{"zoneId": "zone-fixture", "enabled": true}))
+	out := confirm(call("set_origin_pull", gin.H{"zoneId": "zone-drift", "enabled": true}))
 	mcpCheck.Contains(t, out, `"code":"ops_readback_mismatch"`)
 	drift, deny = false, true
-	out = confirm(call("set_origin_pull", gin.H{"zoneId": "zone-fixture", "enabled": true}))
+	out = confirm(call("set_origin_pull", gin.H{"zoneId": "zone-denied", "enabled": true}))
 	mcpCheck.Contains(t, out, `"code":"ops_permission_denied"`)
 	deny = false
 
