@@ -1148,9 +1148,10 @@ func (s *ptySession) observeTerminalMarks(data []byte) {
 	now := time.Now()
 	s.terminalMarks.Feed(data, now)
 	if command := s.terminalMarks.Take(now); command != nil {
-		s.lastCommand.Store(command)
+		last := wire.LastCommand(*command)
+		s.lastCommand.Store(&last)
 		frame, err := wire.NewFrame(wire.TypeSessionLastCommand, wire.SessionLastCommand{
-			SessionID: s.sessionID, LastCommand: *command,
+			SessionID: s.sessionID, LastCommand: last,
 		})
 		if err == nil {
 			s.sup.emit(frame)

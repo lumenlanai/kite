@@ -59,7 +59,7 @@ func TestShellPTYReportsLastCommandWithoutViewers(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		backend := &streamBackend{ch: make(chan []byte), closed: make(chan struct{})}
-		newTermSession = func(p *ProcSupervisor, id string, tty ttySpec, _, workspace string, _, _ []string, cols, rows uint16) (termSession, error) {
+		newTermSession = func(p *ProcSupervisor, id string, tty ttySpec, _ string, _ []string, workspace string, _ []string, cols, rows uint16) (termSession, error) {
 			return newPTYSession(p, id, tty, workspace, backend, cols, rows), nil
 		}
 		frames := make(chan wire.Frame, 64)

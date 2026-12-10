@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/lumenlanai/kite/kit/redact"
-	"github.com/lumenlanai/kite/wire"
 )
 
 const (
@@ -26,6 +25,14 @@ const (
 	oscEscape
 )
 
+// Command is a redacted command observed through shell integration.
+type Command struct {
+	Text     string
+	Running  bool
+	ExitCode *int
+	At       int64
+}
+
 // Tracker owns one PTY's parser and coalesces changes until the next push.
 // The output loop calls its methods serially. Published commands are immutable.
 type Tracker struct {
@@ -33,8 +40,8 @@ type Tracker struct {
 	body     []byte
 	overflow bool
 	pending  string
-	command  *wire.LastCommand
-	sent     *wire.LastCommand
+	command  *Command
+	sent     *Command
 	nextPush time.Time
 }
 
@@ -112,7 +119,7 @@ func (t *Tracker) finish(now time.Time) {
 	case "A":
 		t.pending = ""
 		if t.command == nil {
-			t.command = &wire.LastCommand{}
+			t.command = &Command{}
 		}
 	case "E":
 		if protocol == "633" {
@@ -142,11 +149,11 @@ func (t *Tracker) setCommand(text string, running bool, code *int, now time.Time
 	if t.command != nil {
 		at = max(at, t.command.At+1)
 	}
-	t.command = &wire.LastCommand{Text: text, Running: running, ExitCode: code, At: at}
+	t.command = &Command{Text: text, Running: running, ExitCode: code, At: at}
 }
 
 // Take returns the newest pending change once the push interval allows it.
-func (t *Tracker) Take(now time.Time) *wire.LastCommand {
+func (t *Tracker) Take(now time.Time) *Command {
 	if t.command == t.sent || now.Before(t.nextPush) {
 		return nil
 	}

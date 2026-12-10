@@ -19,6 +19,7 @@ import (
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/wire"
 )
 
 // agent_tasks_end.go —— 陪同行动的结束与留痕（反馈）。

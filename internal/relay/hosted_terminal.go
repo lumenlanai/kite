@@ -440,7 +440,7 @@ func (a *App) hostTerminalOutput(h *hostedSession, data []byte) {
 	h.mu.Unlock()
 	if h.operator == "" {
 		now := time.Now()
-		// h.marks.Feed(data, now) // 回退验真：断开托管 PTY 字节与命令标记解析器。
+		// h.marks.Feed(data, now)
 		a.pushHostedLastCommand(h, now)
 	}
 	encoded := wire.EncodeTermOutputBinary(h.id, seq, data)
@@ -453,7 +453,7 @@ func (a *App) hostTerminalOutput(h *hostedSession, data []byte) {
 }
 
 func (a *App) pushHostedLastCommand(h *hostedSession, now time.Time) {
-	if command := h.marks.Take(now); command != nil && a.sessions.setLastCommand(h.id, "", *command) {
+	if command := h.marks.Take(now); command != nil && a.sessions.setLastCommand(h.id, "", wire.LastCommand(*command)) {
 		a.broadcastFleet()
 	}
 }
@@ -481,13 +481,9 @@ func (a *App) runHostedTerminal(h *hostedSession) {
 			flush, stopFlush = context.WithTimeout(parent, h.output.IdleWindow())
 		}
 	}
-	var commandTimer *time.Timer
-	var commandReady <-chan time.Time
-	defer func() {
-		if commandTimer != nil {
-			commandTimer.Stop()
-		}
-	}()
+	var commandReady <-chan struct{}
+	stopCommand := func() {}
+	defer func() { stopCommand() }()
 	output := h.backend.Output()
 	exit := ext.HostedTerminalExit{Reason: "connection_lost"}
 loop:
@@ -498,16 +494,14 @@ loop:
 		}
 		if commandReady == nil {
 			if delay, pending := h.marks.Pending(time.Now()); pending {
-				if commandTimer == nil {
-					commandTimer = time.NewTimer(delay)
-				} else {
-					commandTimer.Reset(delay)
-				}
-				commandReady = commandTimer.C
+				var deadline context.Context
+				deadline, stopCommand = context.WithTimeout(parent, delay)
+				commandReady = deadline.Done()
 			}
 		}
 		select {
 		case <-commandReady:
+			stopCommand()
 			commandReady = nil
 			a.pushHostedLastCommand(h, time.Now())
 		case data, ok := <-output:
