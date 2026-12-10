@@ -1,0 +1,30 @@
+name: pr-base-guard
+
+# 独立于业务 CI 的路径分类，纯文档 PR 和改指目标的 PR 也触发。
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
+
+permissions: {}
+
+concurrency:
+  group: pr-base-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-base-guard:
+    name: pr-base-guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: 检查 PR 来源分支
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          if [[ "$BASE_REF" == main && "$HEAD_REF" != release/* ]]; then
+            # 里程碑切换时同步更新这里的目标分支提示。
+            printf '%s\n' '::error::main 只接受来自 release/* 的 PR。请在 PR 页面点击 Edit，将 base 改为 release/v0.45.2，然后保存。紧急修复请从 main 切 release/vX.Y.Z（下一个修复版号）再提 PR。'
+            exit 1
+          fi
