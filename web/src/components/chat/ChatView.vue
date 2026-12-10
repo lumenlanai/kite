@@ -125,8 +125,9 @@ const props = defineProps<{
   force?: 'none' | 'available' | 'busy'
   /** 排队里不止一句。 */
   forceAll?: boolean
-  /** 撤回排队（对话级）：与强制送达同挂在排队中的最后一条上。 */
+  /** 普通终端整队撤回，代管队列单条撤回。 */
   queueWithdraw?: 'none' | 'available' | 'busy'
+  queueWithdrawSingle?: boolean
   /** 输入框里有没发的话或附件：未确认气泡的「放回输入框」置灰。 */
   putBackBlocked?: boolean
 }>()
@@ -879,7 +880,7 @@ onBeforeUnmount(() => {
                         :key-fill="keyFill"
                         :force="b.row.entry.id === lastForceBubbleId ? force : 'none'"
                         :force-all="forceAll"
-                        :queue-withdraw="b.row.entry.id === lastQueuedBubbleId ? queueWithdraw : 'none'"
+                        :queue-withdraw="queueWithdrawSingle || b.row.entry.id === lastQueuedBubbleId ? queueWithdraw : 'none'"
                         @force="emit('forceQueued')"
                         @fill-key="(a) => emit('fillKey', a)"
                         :onRetry="rowHandlers(b.key).retry"

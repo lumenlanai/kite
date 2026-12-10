@@ -145,12 +145,21 @@ func (a *App) requeueToStaged(ctx context.Context, s Session, msgs []stagedq.Mes
 	if len(msgs) == 0 {
 		return 0, nil
 	}
-	out, err := a.stagedDo(ctx, s.ID, stagedq.Op{Kind: stagedq.OpReturnQueued, Messages: msgs}, nil)
+	// ReturnQueued never dispatches a new delivery. Avoid reconciling an
+	// unrelated unsent row here while the caller may hold deliveryLanes.
+	out, before, err := a.staged.apply(ctx, s.ID, stagedq.Op{Kind: stagedq.OpReturnQueued, Messages: msgs})
 	if err != nil || !out.OK {
 		// 排队已经撤空，话只剩在这里：落不了列表就如实报错，不假装放回去了。
 		a.log.Warn("relay: 撤回的话没能放回待发送", zap.String("session", s.ID), zap.Int("count", len(msgs)), zap.String("reason", out.Reason), zap.Error(err))
 		return 0, errors.New("withdraw_unconfirmed")
 	}
+	if out.List.Rev != before.Rev {
+		a.pushStaged(s.ID, out.List)
+	}
+	if before.Mode == wire.StagedModeAuto && out.List.Mode == wire.StagedModeHeld {
+		a.noticeStagedHeld(s.ID, stagedq.OpReturnQueued, out.List)
+	}
+	a.armStagedLease(s.ID, out.List)
 	return len(msgs), nil
 }
 

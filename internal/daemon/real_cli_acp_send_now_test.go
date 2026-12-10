@@ -9,10 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"go.uber.org/zap"
+
 	"github.com/lumenlanai/kite/internal/acp"
 	"github.com/lumenlanai/kite/internal/daemon/adapter"
 	"github.com/lumenlanai/kite/wire"
-	"go.uber.org/zap"
 )
 
 func TestRealCLIACPSendNow(t *testing.T) {

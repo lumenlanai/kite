@@ -390,10 +390,6 @@ func (s *acpSession) closeTurnIfDoneLocked() {
 	s.pumpLocked()
 }
 
-// Closure uses the same reducer; a provisional receipt cannot become failed.
-func (s *acpSession) settleLedgerLocked(it *deliveryItem, outcome, reason string) {
-	s.deliveryCoreLocked().settle(it, outcome, reason, false)
-}
 func (s *acpSession) finishItemLocked(it *deliveryItem, outcome, reason string, emit bool) {
 	s.deliveryCoreLocked().finish(it, outcome, reason, emit, false)
 }

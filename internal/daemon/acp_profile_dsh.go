@@ -5,8 +5,9 @@ import (
 	"encoding/json"
 	"path/filepath"
 
-	"github.com/lumenlanai/kite/wire"
 	"golang.org/x/mod/semver"
+
+	"github.com/lumenlanai/kite/wire"
 )
 
 type acpResumeMode uint8

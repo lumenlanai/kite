@@ -37,7 +37,7 @@ func TestDSHHistoryJoinUsers(t *testing.T) {
 			atts = append(atts, item.ID+":"+att.Name)
 		}
 	}
-	if !slices.Equal(order, []string{"第一条", "正在处理", "并入的消息"}) || !slices.Equal(atts, []string{"a:first.txt", "b:second.txt"}) {
+	if !slices.Equal(order, []string{"第一条", "正在处理", "并入的消息"}) || !slices.Equal(atts, []string{"history-joined:a:first.txt", "history-joined:b:second.txt"}) {
 		t.Fatalf("wrong projection: order=%v attachments=%v", order, atts)
 	}
 }

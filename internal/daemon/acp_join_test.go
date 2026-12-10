@@ -3,6 +3,7 @@ package daemon
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"net"
 	"path/filepath"
 	"slices"
@@ -25,14 +26,32 @@ type sendNowRig struct {
 	frames chan acp.Request
 }
 
-func newSendNowRig(t *testing.T, vendor, version string, hooks dshHooks) *sendNowRig {
+type sendNowPeerConn struct {
+	net.Conn
+	afterPermission func()
+}
+
+func (c *sendNowPeerConn) Write(data []byte) (int, error) {
+	n, err := c.Conn.Write(data)
+	var response acp.Response
+	if err == nil && c.afterPermission != nil && json.Unmarshal(data, &response) == nil && string(response.ID) == "700" {
+		c.afterPermission()
+	}
+	return n, err
+}
+
+func newSendNowRig(t *testing.T, vendor, version string, hooks dshHooks, afterPermission ...func()) *sendNowRig {
 	t.Helper()
 	row, _ := rowFor(vendor)
 	root, log, out := t.TempDir(), zap.NewNop(), &dshOut{}
 	client, native := net.Pipe()
 	s := newACPSession(dshOptions{Vendor: vendor, Profile: row.acp, SessionID: "send-now", Workspace: root,
 		Log: log, Emit: out.emit, LedgerDir: filepath.Join(root, "ledger"), RecordsDir: filepath.Join(root, "records"), Hooks: hooks})
-	s.peer = acp.NewPeer(client, client, s.handleRequest, s.handleNotification)
+	var writer net.Conn = client
+	if len(afterPermission) != 0 {
+		writer = &sendNowPeerConn{Conn: client, afterPermission: afterPermission[0]}
+	}
+	s.peer = acp.NewPeer(writer, client, s.handleRequest, s.handleNotification)
 	s.peer.AfterRespond = s.afterACPResponse
 	t.Cleanup(func() {
 		_ = s.ForceKill()
@@ -328,12 +347,29 @@ func TestACPJoinGate(t *testing.T) {
 func TestACPJoinPermission(t *testing.T) {
 	for _, name := range []string{"answer_first", "turn_first", "nonblocking", "during_configuration"} {
 		t.Run(name, func(t *testing.T) {
-			r := newSendNowRig(t, "antigravity", "1.5.27", dshHooks{})
+			releaseResponse := make(chan struct{})
+			startedPrompt := make(chan struct{})
+			var hooks dshHooks
+			var beforeResponseReturn []func()
+			if name == "answer_first" {
+				hooks.beforePromptRead = func(id string) {
+					if id == "B" {
+						close(startedPrompt)
+					}
+				}
+				beforeResponseReturn = append(beforeResponseReturn, func() {
+					select {
+					case <-releaseResponse:
+					case <-t.Context().Done():
+					}
+				})
+			}
+			r := newSendNowRig(t, "antigravity", "1.5.27", hooks, beforeResponseReturn...)
 			a := r.open()
 			if name == "nonblocking" {
-				r.s.mu.Lock()
-				r.s.waits["ask-1"] = &dshWait{id: "ask-1", kind: dshWaitAsk}
-				r.s.mu.Unlock()
+				if err := r.s.OpenAsk("ask-1", "tool-1", "选择输出方式", []dshAskOption{{ID: "plain", Label: "纯文本"}}, false); err != nil {
+					t.Fatal(err)
+				}
 				r.send("B", "G1", "interject", true)
 				b := r.prompt("B")
 				r.finish(a, "end_turn")
@@ -377,12 +413,17 @@ func TestACPJoinPermission(t *testing.T) {
 			if f := r.next(""); string(f.ID) != "700" {
 				t.Fatalf("permission reply not first: %+v", f)
 			}
+			if name == "answer_first" {
+				select {
+				case <-startedPrompt:
+					t.Fatal("began writing before the permission response write returned")
+				case <-time.After(25 * time.Millisecond):
+				}
+				close(releaseResponse)
+			}
 			if name == "during_configuration" {
 				r.quiet()
-				r.s.mu.Lock()
-				r.s.configuring = false
-				r.s.releaseHeldLocked()
-				r.s.mu.Unlock()
+				r.s.finishConfig()
 			}
 			b := r.prompt("B")
 			r.finish(a, "end_turn")
@@ -393,6 +434,36 @@ func TestACPJoinPermission(t *testing.T) {
 }
 
 func TestACPJoinRejected(t *testing.T) {
+	t.Run("yielded_ask_reply", func(t *testing.T) {
+		r := newSendNowRig(t, "antigravity", "1.5.27", dshHooks{})
+		a := r.open()
+		const waitID = "ask-1"
+		if err := r.s.OpenAsk(waitID, "tool-1", "选择输出方式", []dshAskOption{{ID: "plain", Label: "纯文本"}}, false); err != nil {
+			t.Fatal(err)
+		}
+		id, err := wire.ReplyDeliveryID(waitID, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.dispatch(wire.TypeTermDeliver, wire.TermDeliver{SessionID: r.s.id, DeliveryID: id, Generation: "G1", Join: true,
+			WhenBusy: "interject", Source: wire.DeliverSourceAskReply, Text: "请处理消息 " + id})
+		b := r.prompt(id)
+		r.send("C", "G1", "interject", true)
+		r.receipt("C", "waiting/waiting_answer")
+		r.finish(a, "end_turn")
+		c := r.prompt("C")
+		r.finish(b, "end_turn")
+		r.receipt(id, "delivered")
+		eventually(t, "answered card", func() bool {
+			for _, item := range r.s.snapshotDSH(wire.ConvSnapshotRequest{}).Items {
+				if item.Kind == "waiting" && item.State == "answered" {
+					return true
+				}
+			}
+			return false
+		})
+		r.finish(c, "end_turn")
+	})
 	for _, tc := range []struct {
 		name, message, want string
 		code                int
@@ -463,11 +534,20 @@ func TestACPJoinRejected(t *testing.T) {
 }
 
 func TestACPHeldLedger(t *testing.T) {
-	for _, name := range []string{"duplicate", "withdraw", "deadline", "kill", "restore"} {
+	for _, name := range []string{"duplicate", "withdraw", "deadline", "kill", "restore", "capacity"} {
 		t.Run(name, func(t *testing.T) {
 			r := newSendNowRig(t, "antigravity", "1.5.27", dshHooks{})
 			r.open()
 			r.permission()
+			if name == "capacity" {
+				r.s.mu.Lock()
+				for i := len(r.s.led.Entries); i < deliveryLedgerMaxEntries-1; i++ {
+					id := fmt.Sprintf("active-%d", i)
+					cmd := wire.TermDeliver{SessionID: r.s.id, DeliveryID: id, Text: "尚未结案的消息 " + id, Source: "mcp", Generation: "G1"}
+					r.s.led.Entries = append(r.s.led.Entries, newDeliveryEntry(cmd, deliveryHashOf(cmd), r.s.clock.Now()))
+				}
+				r.s.mu.Unlock()
+			}
 			cmd := wire.TermDeliver{SessionID: r.s.id, DeliveryID: "B", Text: "请处理消息 B", Generation: "G1", Join: true, WhenBusy: "interject", Source: "mcp"}
 			if name == "deadline" {
 				deadline := int64(1000)
@@ -476,6 +556,10 @@ func TestACPHeldLedger(t *testing.T) {
 			r.dispatch(wire.TypeTermDeliver, cmd)
 			r.receipt("B", "waiting/waiting_answer")
 			switch name {
+			case "capacity":
+				r.send("C", "G1", "interject", true)
+				r.receipt("C", "failed/ledger_full")
+				r.quiet()
 			case "duplicate":
 				r.dispatch(wire.TypeTermDeliver, cmd)
 				eventually(t, "one duplicate receipt", func() bool { return len(r.receipts("B")) == 2 })

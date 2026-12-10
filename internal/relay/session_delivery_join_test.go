@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1249,8 +1250,30 @@ func TestACPSendNowRelayPath(t *testing.T) {
 				if got := lookup(); got.Generation != "" {
 					t.Fatalf("borrowed generation survived: %+v", got)
 				}
-				if _, ok := a.sessions.Get(s.ID); !ok {
-					t.Fatal("session missing")
+				if err := a.phaseTurnDone(wire.TurnDone{SessionID: s.ID, Generation: gen, Code: "completed"}); err != nil {
+					t.Fatal(err)
+				}
+				deadline := time.After(2 * time.Second)
+			handshake:
+				for {
+					select {
+					case packet := <-dc.send:
+						var next wire.TermDeliver
+						if packet.json.Type == wire.TypeTermDeliver && packet.json.Decode(&next) == nil && next.DeliveryID == daemonDeliveryID(d) {
+							if next.Generation != "" || next.Join {
+								t.Fatalf("first frame after the boundary still borrows the old turn: %+v", next)
+							}
+							break handshake
+						}
+					case <-deadline:
+						t.Fatal("ending the turn did not trigger a new handshake")
+					}
+				}
+				reply("ready", "", "", "")
+				if frames := termDelivers(dc); !slices.ContainsFunc(frames, func(frame wire.TermDeliver) bool {
+					return frame.DeliveryID == daemonDeliveryID(d) && !frame.Join && frame.Generation != "" && frame.Generation != gen
+				}) {
+					t.Fatalf("ready after turn end did not get a fresh generation: %+v", frames)
 				}
 			case "held_head":
 				reply("waiting", "waiting_answer", gen, "")
