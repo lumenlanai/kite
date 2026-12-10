@@ -836,9 +836,16 @@ func (h opsInternalHost) Open(ctx context.Context, in ext.OpsInternalCall) (ext.
 			(tool.Name == "quote_server" || tool.Name == "preview_release_server") && opsRisk(tool) == "read") {
 		return ext.OpsCallOutcome{}, mcpFailure("mcp_tool_unknown", "")
 	}
+	if in.PolicyOnly && (!in.Agent || opsRisk(tool) != "read") {
+		return ext.OpsCallOutcome{}, mcpFailure("mcp_input_invalid", "")
+	}
 	call := newOpsCall(in.Member, in.SessionID, in.ActionID, in.Via, args)
 	call.setTool(svc, tool, args)
 	switch opsGate(svc, tool, in.Via, false, in.Agent) {
+	case opsRun:
+		if in.PolicyOnly {
+			return ext.OpsCallOutcome{Status: "succeeded"}, nil
+		}
 	case opsDeny:
 		a.recordDeniedOpsCall(ctx, call, "ops_not_allowed")
 		return ext.OpsCallOutcome{CallID: call.ID, Status: "denied", Code: "ops_not_allowed"}, mcpFailure("ops_not_allowed", "")

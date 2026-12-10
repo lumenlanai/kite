@@ -198,7 +198,18 @@ func (a *App) setOpsPolicy(ctx context.Context, who mcpCaller, raw json.RawMessa
 	if call.Status != "awaiting_confirmation" || len(ids) == 0 {
 		return opsPolicyResult{}, mcpFailure("ops_call_settled", "")
 	}
-	return opsPolicyResult{Status: "needs_confirmation", DecisionID: ids[0]}, nil
+	decisionID := ids[0]
+	if len(ids) > 1 {
+		var initiatorCard string
+		err := a.opsCalls().db.QueryRowContext(ctx, "SELECT decision_id FROM ops_call_decisions WHERE call_id=? AND approver=?", call.ID, who.member).Scan(&initiatorCard)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return opsPolicyResult{}, err
+		}
+		if initiatorCard != "" {
+			decisionID = initiatorCard
+		}
+	}
+	return opsPolicyResult{Status: "needs_confirmation", DecisionID: decisionID}, nil
 }
 
 func (a *App) saveOpsPolicy(ctx context.Context, svc mcpService, who mcpCaller, policy wire.OpsPolicy, key string) (wire.OpsPolicy, error) {

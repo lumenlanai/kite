@@ -230,6 +230,8 @@ type OpsInternalCall struct {
 	SessionID, ActionID, Reason    string
 	IdempotencyKey                 string
 	Agent                          bool
+	// PolicyOnly rechecks whether an agent can read a previously stored result.
+	PolicyOnly bool
 }
 
 type OpsCallOutcome struct {

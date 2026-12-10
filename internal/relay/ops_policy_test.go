@@ -138,10 +138,14 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		}
 		mcpCheck.Equal(t, int32(1), upstreamCalls.Load(), "only the system quote may reach the vendor")
 	})
-	t.Run("web", func(t *testing.T) {
+	t.Run("U10 browser owner and agent use the same read policy", func(t *testing.T) {
+		agent := frame(t, sessiontools.ListOpsResources, gin.H{"serviceId": service.ServiceID})
+		mcpCheck.Contains(t, string(agent.Data), `"access":"not_allowed"`)
+		mcpCheck.Contains(t, string(agent.Data), `"rows":[]`)
 		resources := web.Request(http.MethodGet, "/v1/ops/connections/"+service.ServiceID+"/resources", nil)
 		mcpCheck.Equal(t, 200, resources.Code, resources.Body.String())
 		mcpCheck.Contains(t, resources.Body.String(), "i-fixture")
+		mcpCheck.NotContains(t, resources.Body.String(), "not_allowed")
 		call := web.Request(http.MethodPost, "/v1/ops/calls", gin.H{"serviceId": service.ServiceID, "tool": "start_server", "arguments": cost.Arguments})
 		mcpCheck.Equal(t, 200, call.Code, call.Body.String())
 		mcpCheck.Contains(t, call.Body.String(), `"status":"needs_confirmation"`)
@@ -227,6 +231,14 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		mcpCheck.Equal(t, 200, allowed.Code, allowed.Body.String())
 		mcpCheck.Contains(t, allowed.Body.String(), `"status":"succeeded"`)
 		mcpCheck.Equal(t, "direct", read().Read)
+		before := upstreamCalls.Load()
+		out, err := app.MCP().Ops().Open(t.Context(), ext.OpsInternalCall{
+			Owner: "user-alice", Member: "user-alice", ServiceID: service.ServiceID,
+			Tool: "quote_server", Via: "internal", Agent: true, PolicyOnly: true,
+		})
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, "succeeded", out.Status)
+		mcpCheck.Equal(t, before, upstreamCalls.Load())
 		mcpCheck.Equal(t, "succeeded", set(deniedPolicy, "Hide resources again")["status"])
 		mcpCheck.Equal(t, "off", read().Read)
 	})
