@@ -1571,7 +1571,7 @@ func (s *SessionStore) Done(sessionID, code string) {
 
 func syntheticSessionEndCode(code string) bool {
 	switch code {
-	case reconcileAbsentCode, "daemon_restart", "ended_no_resume", "machine_offline", "relay_restart", "daemon_replaced":
+	case reconcileAbsentCode, "daemon_restart", "ended_no_resume", "machine_offline", "relay_restart", "daemon_replaced", "run_cancel_unconfirmed":
 		return true
 	default:
 		return false
@@ -1731,8 +1731,7 @@ func (s *SessionStore) ReconcileResumable(machineID string, ids []string, report
 // 调用方重广播 session.started。未结束 / 不存在 → 不动（false）。与 Start 的复活路（daemon 正常回流
 // started）语义一致，此处是丢帧场景的 relay 侧兜底。
 // Reopen starts a new lifecycle for an ended session. legacy is decided by the caller
-// from the target agent's runIdEcho capability at this moment (R1); tests that do not
-// exercise the echo contract pass true.
+// from the target daemon's resume protocol version.
 func (s *SessionStore) Reopen(sessionID string, legacy bool) (Session, bool) {
 	writeLock := s.sessionWriteLock(sessionID)
 	writeLock.Lock()
@@ -1748,6 +1747,7 @@ func (s *SessionStore) Reopen(sessionID string, legacy bool) (Session, bool) {
 	s.mu.RUnlock()
 	applyPhase(&snap, phaseResume)
 	snap.PhaseLegacy = legacy
+	snap.StartRequestID, snap.startRequestIDAt = "", time.Time{}
 	snap.EndedAt = nil
 	snap.Code = ""
 	snap.SuspendedAt = nil
@@ -1770,6 +1770,7 @@ func (s *SessionStore) Reopen(sessionID string, legacy bool) (Session, bool) {
 		current.Code = snap.Code
 		current.RunID, current.PhaseGeneration = snap.RunID, snap.PhaseGeneration
 		current.PhaseLegacy = snap.PhaseLegacy
+		current.StartRequestID, current.startRequestIDAt = snap.StartRequestID, snap.startRequestIDAt
 		current.ResumeFailure = ""
 		current.SuspendedAt = snap.SuspendedAt
 		current.BackgroundShells = 0

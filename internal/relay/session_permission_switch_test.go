@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -61,10 +62,15 @@ func applyResumeFixtureFrame(t *testing.T, a *App, conn *wsConn, seq int64, typ 
 	if !a.acceptReliableTerminalFrame(resumeTestMachine, conn, frame) {
 		t.Fatalf("reliable ingress rejected %s", typ)
 	}
-	a.drainTerminalEventInbox(t.Context(), 10)
+	if typ == wire.TypeSessionStarted {
+		a.drainTerminalEventInbox(t.Context(), 10)
+	}
 	var ack wire.DaemonEventAck
 	if err := receiveResumeFixtureFrame(t, conn, wire.TypeDaemonEventAck).Decode(&ack); err != nil || ack.DeliveryID != id {
 		t.Fatalf("ACK for %s = %+v, %v", id, ack, err)
+	}
+	if typ != wire.TypeSessionStarted {
+		a.drainTerminalEventInbox(t.Context(), 10)
 	}
 	return ack
 }
@@ -82,64 +88,110 @@ func admitResumeFixture(t *testing.T, a *App, conn *wsConn, seq int64, resume wi
 }
 
 func TestPermissionSwitchReliableOrdering(t *testing.T) {
-	for _, name := range []string{"a_wait_for_done_before_revert", "f_old_daemon_error_is_unconfirmed"} {
+	for _, name := range []string{
+		"a_wait_for_done_before_revert",
+		"b_new_daemon_unconfirmed_reverts",
+		"c_old_daemon_unconfirmed_ends",
+		"e_old_daemon_reconnect_is_unconfirmed",
+		"f_old_daemon_error_is_unconfirmed",
+	} {
 		t.Run(name, func(t *testing.T) {
 			a, conn := newReliableResumeFixture(t)
+			conn.runCancelCap = strings.HasPrefix(name, "a_") || strings.HasPrefix(name, "b_")
 			now := time.Now()
 			var advance atomic.Int64
 			a.sessions.now = func() time.Time { return now.Add(time.Duration(advance.Load())) }
 			done := make(chan error, 1)
 			go func() { done <- a.switchSessionPermission(t.Context(), resumeTestOwner, resumeTestSID, "auto") }()
 			receiveResumeFixtureFrame(t, conn, wire.TypeSessionKill)
-			applyResumeFixtureFrame(t, a, conn, 1, wire.TypeSessionDone, wire.SessionDone{SessionID: resumeTestSID, Code: "killed", Resumable: true})
+			original, _ := a.sessions.Get(resumeTestSID)
+			runID := ""
+			if !original.PhaseLegacy {
+				runID = original.RunID
+			}
+			applyResumeFixtureFrame(t, a, conn, 1, wire.TypeSessionDone, wire.SessionDone{SessionID: resumeTestSID, RunID: runID, Code: "killed", Resumable: true})
 			var resume wire.SessionResume
 			if err := receiveResumeFixtureFrame(t, conn, wire.TypeSessionResume).Decode(&resume); err != nil || resume.PermissionMode != "auto" {
 				t.Fatalf("new mode resume = %+v, %v", resume, err)
 			}
 			admitResumeFixture(t, a, conn, 2, resume)
-			if name == "f_old_daemon_error_is_unconfirmed" {
-				a.handleDaemonFrame(resumeTestMachine, mustFrame(t, wire.TypeSessionError, wire.SessionError{SessionID: resumeTestSID, Code: "resume_failed"}))
-				select {
-				case err := <-done:
-					if err == nil || err.Error() != "switch_failed_ended" {
-						t.Fatalf("switch returned %v", err)
-					}
-				case outbound := <-conn.send:
-					if outbound.json.Type == wire.TypeSessionResume {
-						t.Fatal("old daemon was sent a rollback before confirming the prior run ended")
-					}
-					t.Fatalf("unexpected frame while awaiting switch result: %s", outbound.json.Type)
-				case <-time.After(time.Second):
-					t.Fatal("unconfirmed error did not settle the switch without advancing time")
+			if strings.HasPrefix(name, "e_") {
+				if !a.reconcileDaemonSessions(resumeTestMachine, wire.Hello{HasRunningSessions: true, ResumableSessions: []string{resumeTestSID}}, false, 0) {
+					t.Fatal("reconcile failed")
 				}
+				requireSwitchResult(t, done, "switch_failed_ended")
+				requireResumeFixtureState(t, a, wire.PhaseEnded, reconcileAbsentCode, true)
+				applyResumeFixtureFrame(t, a, conn, 3, wire.TypeSessionReady, wire.SessionReady{SessionID: resumeTestSID, RunID: resume.RunID})
+				requireResumeCancelFrame(t, conn, "")
+				if !a.reconcileDaemonSessions(resumeTestMachine, wire.Hello{HasRunningSessions: true, RunningSessions: []string{resumeTestSID}}, false, 0) {
+					t.Fatal("live reconciliation failed")
+				}
+				requireResumeCancelFrame(t, conn, "")
+				requireResumeFixtureState(t, a, wire.PhaseEnded, reconcileAbsentCode, false)
+				assertNoSwitchResume(t, conn)
 				return
 			}
-			advance.Store(int64(90 * time.Second))
-			if scans, ok := any(a).(interface{ expireResumeRuns() }); ok {
-				scans.expireResumeRuns()
+			if strings.HasPrefix(name, "f_") {
+				a.handleDaemonFrame(resumeTestMachine, mustFrame(t, wire.TypeSessionError, wire.SessionError{SessionID: resumeTestSID, Code: "resume_failed"}))
+				requireSwitchResult(t, done, "switch_failed_ended")
+				assertNoSwitchResume(t, conn)
+				return
 			}
-			receiveResumeFixtureFrame(t, conn, wire.TypeSessionKill)
-			for frame, ok := nextRouted(conn); ok; frame, ok = nextRouted(conn) {
-				if frame.Type == wire.TypeSessionResume {
-					t.Fatal("rollback sent before done")
+			advance.Store(int64(resumeReadyBudget))
+			a.expireResumeRuns()
+			cancelRun := ""
+			if conn.runCancelCap {
+				cancelRun = resume.RunID
+			}
+			requireResumeCancelFrame(t, conn, cancelRun)
+			assertNoSwitchResume(t, conn)
+			if strings.HasPrefix(name, "a_") {
+				applyResumeFixtureFrame(t, a, conn, 3, wire.TypeSessionDone, wire.SessionDone{SessionID: resumeTestSID, RunID: resume.RunID, Code: "resume_cancelled", Resumable: true})
+			} else {
+				advance.Store(int64(resumeReadyBudget + runCancelBudget))
+				a.expireResumeRuns()
+				if strings.HasPrefix(name, "c_") {
+					requireSwitchResult(t, done, "switch_failed_ended")
+					assertNoSwitchResume(t, conn)
+					requireResumeFixtureState(t, a, wire.PhaseEnded, "run_cancel_unconfirmed", true)
+					return
 				}
 			}
-			applyResumeFixtureFrame(t, a, conn, 3, wire.TypeSessionDone, wire.SessionDone{SessionID: resumeTestSID, RunID: resume.RunID, Code: "resume_cancelled", Resumable: true})
 			var rollback wire.SessionResume
 			if err := receiveResumeFixtureFrame(t, conn, wire.TypeSessionResume).Decode(&rollback); err != nil || rollback.PermissionMode != "bypassPermissions" || rollback.RunID == resume.RunID {
 				t.Fatalf("rollback resume = %+v, %v", rollback, err)
 			}
 			admitResumeFixture(t, a, conn, 4, rollback)
 			applyResumeFixtureFrame(t, a, conn, 5, wire.TypeSessionReady, wire.SessionReady{SessionID: resumeTestSID, RunID: rollback.RunID})
-			select {
-			case err := <-done:
-				if err == nil || err.Error() != "switch_reverted" {
-					t.Fatalf("switch returned %v", err)
-				}
-			case <-time.After(time.Second):
-				t.Fatal("ready did not settle the rollback")
+			requireSwitchResult(t, done, "switch_reverted")
+			if strings.HasPrefix(name, "b_") {
+				applyResumeFixtureFrame(t, a, conn, 6, wire.TypeSessionDone, wire.SessionDone{
+					SessionID: resumeTestSID, RunID: resume.RunID, Code: "resume_cancelled", Resumable: true,
+				})
+				requireResumeFixtureState(t, a, wire.PhaseReady, "", false)
 			}
 		})
+	}
+}
+
+func requireSwitchResult(t *testing.T, done <-chan error, code string) {
+	t.Helper()
+	select {
+	case err := <-done:
+		if err == nil || err.Error() != code {
+			t.Fatalf("switch result = %v; want %s", err, code)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("switch did not settle as %s", code)
+	}
+}
+
+func assertNoSwitchResume(t *testing.T, conn *wsConn) {
+	t.Helper()
+	for _, frame := range collectDaemonFrames(conn) {
+		if frame.Type == wire.TypeSessionResume {
+			t.Fatal("rollback sent before a permitted terminal result")
+		}
 	}
 }
 
@@ -257,4 +309,137 @@ func TestSecretModeSwitchResumesSession(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPermissionSwitchRecovery(t *testing.T) {
+	t.Run("a_pre_admission_failure", func(t *testing.T) {
+		for _, acp := range []bool{false, true} {
+			name := "older_terminal_daemon"
+			if acp {
+				name = "run_cancel_acp_daemon"
+			}
+			t.Run(name, func(t *testing.T) {
+				a, conn := newReliableResumeFixture(t)
+				conn.runCancelCap = acp
+				carrier := wire.SessionTransport("")
+				if acp {
+					carrier = wire.SessionTransportACP
+				}
+				mustStartLegacySessionFixture(a.sessions, wire.SessionStarted{
+					SessionID: resumeTestSID, MachineID: resumeTestMachine, StartedBy: resumeTestOwner,
+					RequestID: "original-start", Agent: "claude", Vendor: "claude-code",
+					Workspace: "~/work", PermissionMode: "bypassPermissions", Transport: carrier, TUI: !acp,
+				})
+				done := startFixtureSwitch(t, a, conn)
+				applyResumeFixtureFrame(t, a, conn, 1, wire.TypeSessionDone, wire.SessionDone{SessionID: resumeTestSID, Code: "killed", Resumable: true})
+				newMode := receiveResumeFixtureRequest(t, conn)
+				err := wire.SessionError{SessionID: resumeTestSID, Code: "start_failed", RequestID: newMode.RequestID}
+				if acp {
+					err.RunID = newMode.RunID
+				}
+				a.handleDaemonFrame(resumeTestMachine, mustFrame(t, wire.TypeSessionError, err))
+				seq := int64(2)
+				if acp {
+					requireResumeFixtureState(t, a, wire.PhasePreparing, "", false)
+					applyResumeFixtureFrame(t, a, conn, seq, wire.TypeSessionDone, wire.SessionDone{
+						SessionID: resumeTestSID, RunID: newMode.RunID, Code: "start_failed", Resumable: true,
+					})
+					seq++
+				}
+				rollback := receiveResumeFixtureRequest(t, conn)
+				if rollback.PermissionMode != "bypassPermissions" || acp && (rollback.RequestID == "" || rollback.RequestID == newMode.RequestID) {
+					t.Fatalf("rollback = %+v, first resume = %+v", rollback, newMode)
+				}
+				ack := applyResumeFixtureFrame(t, a, conn, seq, wire.TypeSessionStarted, wire.SessionStarted{
+					SessionID: resumeTestSID, RunID: rollback.RunID, RequestID: rollback.RequestID,
+					MachineID: resumeTestMachine, StartedBy: resumeTestOwner, Agent: "claude", Vendor: "claude-code",
+					Workspace: "~/work", Transport: carrier, AwaitReady: true, PermissionMode: string(rollback.PermissionMode),
+				})
+				if !ack.IsAccepted() {
+					t.Fatalf("rollback admission = %+v", ack)
+				}
+				applyResumeFixtureFrame(t, a, conn, seq+1, wire.TypeSessionReady, wire.SessionReady{SessionID: resumeTestSID, RunID: rollback.RunID})
+				requireSwitchResult(t, done, "switch_reverted")
+			})
+		}
+	})
+	t.Run("b_resume_unavailable_preserves_original", func(t *testing.T) {
+		a, conn := newReliableResumeFixture(t)
+		done := make(chan error, 1)
+		go func() { done <- a.switchSessionPermission(t.Context(), resumeTestOwner, resumeTestSID, "auto") }()
+		var kill wire.SessionKill
+		if err := receiveResumeFixtureFrame(t, conn, wire.TypeSessionKill).Decode(&kill); err != nil {
+			t.Fatal(err)
+		}
+		a.handleDaemonFrame(resumeTestMachine, mustFrame(t, wire.TypeSessionKillResult, wire.SessionKillResult{
+			SessionID: resumeTestSID, RequestID: kill.RequestID, Status: wire.SessionKillFailed, Code: "resume_unavailable",
+		}))
+		requireSwitchResult(t, done, "resume_unavailable")
+		requireResumeFixtureState(t, a, wire.PhaseReady, "", false)
+		assertNoSwitchResume(t, conn)
+	})
+	t.Run("c_slow_stop_restores_original_mode", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			a, conn := newReliableResumeFixture(t)
+			done := startFixtureSwitch(t, a, conn)
+			time.Sleep(permissionSwitchStopBudget + time.Second)
+			requireSwitchResult(t, done, "switch_timeout")
+			applyResumeFixtureFrame(t, a, conn, 1, wire.TypeSessionDone, wire.SessionDone{SessionID: resumeTestSID, Code: "killed", Resumable: true})
+			rollback := receiveResumeFixtureRequest(t, conn)
+			if rollback.PermissionMode != "bypassPermissions" {
+				t.Fatalf("rollback mode = %s", rollback.PermissionMode)
+			}
+			admitResumeFixture(t, a, conn, 2, rollback)
+			applyResumeFixtureFrame(t, a, conn, 3, wire.TypeSessionReady, wire.SessionReady{SessionID: resumeTestSID, RunID: rollback.RunID})
+			synctest.Wait()
+			requireResumeFixtureState(t, a, wire.PhaseReady, "", false)
+		})
+	})
+}
+
+func TestPermissionSwitchWithoutReliableACK(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, conn := newReliableResumeFixture(t)
+		conn.eventAckCap = false
+		done := startFixtureSwitch(t, a, conn)
+		a.handleDaemonFrame(resumeTestMachine, mustFrame(t, wire.TypeSessionDone, wire.SessionDone{SessionID: resumeTestSID, Code: "killed", Resumable: true}))
+		_ = receiveResumeFixtureRequest(t, conn)
+		time.Sleep(90*time.Second + time.Second)
+		rollback := receiveResumeFixtureRequest(t, conn)
+		if rollback.PermissionMode != "bypassPermissions" {
+			t.Fatalf("legacy rollback mode = %s", rollback.PermissionMode)
+		}
+		a.handleDaemonFrame(resumeTestMachine, mustFrame(t, wire.TypeSessionStarted, wire.SessionStarted{
+			SessionID: resumeTestSID, RunID: rollback.RunID, Agent: "claude", Vendor: "claude-code",
+			Workspace: "~/work", StartedBy: resumeTestOwner, TUI: true, PermissionMode: string(rollback.PermissionMode),
+		}))
+		requireSwitchResult(t, done, "switch_reverted")
+		for _, frame := range collectDaemonFrames(conn) {
+			if frame.Type == wire.TypeDaemonEventAck {
+				t.Fatal("legacy path retained a reliable ACK")
+			}
+			if frame.Type == wire.TypeSessionKill {
+				if runID, present := rawPayloadHasRunID(t, frame); present || runID != "" {
+					t.Fatalf("legacy path sent run-scoped kill: %s", frame.Payload)
+				}
+			}
+		}
+	})
+}
+
+func startFixtureSwitch(t *testing.T, a *App, conn *wsConn) <-chan error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- a.switchSessionPermission(t.Context(), resumeTestOwner, resumeTestSID, "auto") }()
+	receiveResumeFixtureFrame(t, conn, wire.TypeSessionKill)
+	return done
+}
+
+func receiveResumeFixtureRequest(t *testing.T, conn *wsConn) wire.SessionResume {
+	t.Helper()
+	var cmd wire.SessionResume
+	if err := receiveResumeFixtureFrame(t, conn, wire.TypeSessionResume).Decode(&cmd); err != nil {
+		t.Fatal(err)
+	}
+	return cmd
 }

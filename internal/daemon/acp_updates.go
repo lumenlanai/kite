@@ -1178,7 +1178,7 @@ func (s *acpSession) restoreAsksLocked() {
 }
 
 func (s *acpSession) saveStateLocked() {
-	if s.ledgerDir == "" || s.upgradeStopped {
+	if s.ledgerDir == "" || s.upgradeStopped || s.recordReleased {
 		return
 	}
 	doc := dshStateDoc{Identity: s.identity, RunID: s.runID, NativeID: s.agentID, NativeIDs: s.nativeIDs, Agent: s.agent, Workspace: s.workspace}

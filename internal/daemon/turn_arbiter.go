@@ -671,6 +671,29 @@ func (p *ProcSupervisor) bindArbiterRun(sessionID, vendor, runID, requestID stri
 	return err
 }
 
+func (p *ProcSupervisor) bindArbiterResume(sessionID, vendor, runID string) error {
+	a := p.sessionTurnArbiter(sessionID, vendor)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.loadErr != nil {
+		return a.loadErr
+	}
+	if a.held && a.runID != runID {
+		return errArbiterHeldForUpgrade
+	}
+	if _, retired := a.retiredRuns[runID]; retired {
+		return errors.New("turn boundary belongs to a retired run")
+	}
+	if a.runID != "" && a.runID != runID {
+		a.retiredRuns[a.runID] = struct{}{}
+	}
+	a.openGen, a.openPrompt, a.backgroundLive = "", "", false
+	clear(a.pending)
+	clear(a.pendingKinds)
+	a.runID = runID
+	return nil
+}
+
 // A native blocked proof can invalidate an unpersisted successful completion,
 // as in the existing PTY arbitration. It cannot revoke a concrete failure winner.
 func (a *turnArbiter) abandonPendingCompletion(fact Fact) {

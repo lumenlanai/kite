@@ -144,17 +144,25 @@ func (h *Hub) SendToDaemonCheckedGen(machineID string, f wire.Frame) (uint64, er
 }
 
 func (h *Hub) sendToDaemonCheckedGen(machineID string, f wire.Frame, generation uint64) (uint64, error) {
+	conn, err := h.sendToDaemonCheckedConn(machineID, f, generation)
+	if err != nil {
+		return 0, err
+	}
+	return conn.admissionGen, nil
+}
+
+func (h *Hub) sendToDaemonCheckedConn(machineID string, f wire.Frame, generation uint64) (*wsConn, error) {
 	h.mu.RLock()
 	c, ok := h.daemons[machineID]
 	h.mu.RUnlock()
 	if !ok || generation != 0 && c.admissionGen != generation {
-		return 0, errors.New("machine_offline")
+		return nil, errors.New("machine_offline")
 	}
 	var err error
 	if h.prepareDaemonFrame != nil {
 		f, err = h.prepareDaemonFrame(machineID, f)
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
 	}
 	// Hold only the hub read lock for the nonblocking enqueue. Ingress handlers
@@ -162,9 +170,9 @@ func (h *Hub) sendToDaemonCheckedGen(machineID string, f wire.Frame, generation 
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	if h.daemons[machineID] != c || !c.enqueue(f) {
-		return 0, errors.New("machine_offline")
+		return nil, errors.New("machine_offline")
 	}
-	return c.admissionGen, nil
+	return c, nil
 }
 
 // SendTermInputToDaemon 把一段 PTY 输入并进某机器 daemon 连接的输入槽（鼠标送达修复 B）。

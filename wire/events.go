@@ -1725,6 +1725,7 @@ type ErrorEvent struct {
 // 带 MachineID 让 web 把错误关联回「在哪台机起会话」的发起动作；StderrTail 是子进程
 // stderr 末尾若干行（如 "claude: command not found" / 未登录提示），供真机自诊断。
 type SessionError struct {
+	RunID             string                   `json:"runId,omitempty"`
 	RequestID         string                   `json:"requestId,omitempty"`         // echoes SessionStart.RequestID for startup failures
 	SessionID         string                   `json:"sessionId,omitempty"`         // 起会话失败时可能还没分配 sessionId
 	MachineID         string                   `json:"machineId,omitempty"`         // 关联发起动作（relay 补全/透传）
@@ -2581,6 +2582,7 @@ type SessionStop struct {
 
 // SessionKill —— 终结一个会话进程（interrupt + 杀子进程；不可续）。
 type SessionKill struct {
+	RunID         string         `json:"runId,omitempty"`
 	RequestID     string         `json:"requestId,omitempty"`
 	SessionID     string         `json:"sessionId"`
 	Reason        string         `json:"reason,omitempty"`
@@ -3318,6 +3320,7 @@ const (
 	CapDaemonOutboxEpoch         = "daemon.outbox-epoch.v1"
 	CapSessionContextNotice      = "session.context-notice.v1"
 	CapSessionResumeModeV1       = "session.resume-mode.v1"
+	CapSessionRunCancelV1        = "session.run-cancel.v1"
 	CapSessionUsageSummary       = "session.usage-summary.v1"
 	TypeSessionUsageDelta   Type = "session.usage_delta"
 	TypeSessionUsageSummary Type = "session.usage_summary"

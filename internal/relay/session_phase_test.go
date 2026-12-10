@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/internal/stagedq"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
@@ -504,5 +507,219 @@ func TestPhaseAtOrdersFrameAndSnapshot(t *testing.T) {
 	}
 	if at := frameAt(); at != prev {
 		t.Fatalf("没变化时帧 at=%d 应仍是 %d", at, prev)
+	}
+}
+
+func TestReopenClearsOriginalStartRequest(t *testing.T) {
+	for _, carrier := range []string{"original_start_failure", "container_ready"} {
+		t.Run(carrier, func(t *testing.T) {
+			a, conn := newReliableResumeFixture(t)
+			mustStartLegacySessionFixture(a.sessions, wire.SessionStarted{
+				SessionID: resumeTestSID, MachineID: resumeTestMachine, StartedBy: resumeTestOwner,
+				RequestID: "original-start", Agent: "claude", Vendor: "claude-code", Workspace: "~/work", TUI: true,
+			})
+			_, _, _ = a.sessions.DoneDurable(resumeTestSID, "closed", true)
+			resume := sendResumeFixture(t, a, conn)
+			if s, _ := a.sessions.Get(resumeTestSID); s.StartRequestID != "" || !s.startRequestIDAt.IsZero() {
+				t.Fatalf("original start request on reopened session: %s at %v", s.StartRequestID, s.startRequestIDAt)
+			}
+			if carrier == "original_start_failure" {
+				a.handleDaemonFrame(resumeTestMachine, mustFrame(t, wire.TypeSessionError, wire.SessionError{SessionID: resumeTestSID, Code: "start_failed"}))
+				requireResumeFixtureState(t, a, wire.PhaseEnded, "start_failed", true)
+				return
+			}
+			conn.containerMode = true
+			admitResumeFixture(t, a, conn, 1, resume)
+			applyResumeFixtureFrame(t, a, conn, 2, wire.TypeSessionReady, wire.SessionReady{SessionID: resumeTestSID, RunID: resume.RunID})
+			requireResumeFixtureState(t, a, wire.PhaseReady, "", false)
+		})
+	}
+}
+
+func sendResumeFixture(t *testing.T, a *App, conn *wsConn) wire.SessionResume {
+	t.Helper()
+	if code := a.reopenSessionAs(t.Context(), resumeTestOwner, resumeTestSID, "", ""); code != "" {
+		t.Fatalf("reopen: %s", code)
+	}
+	var request wire.SessionResume
+	if err := receiveResumeFixtureFrame(t, conn, wire.TypeSessionResume).Decode(&request); err != nil {
+		t.Fatal(err)
+	}
+	return request
+}
+
+func requireResumeFixtureState(t *testing.T, a *App, phase wire.SessionPhaseValue, code string, resumable bool) {
+	t.Helper()
+	s, found := a.sessions.Get(resumeTestSID)
+	if !found || s.Phase != phase || s.Code != code || s.Resumable != resumable {
+		t.Fatalf("phase=%s code=%s resumable=%t; want %s %s %t", s.Phase, s.Code, s.Resumable, phase, code, resumable)
+	}
+}
+
+func TestReliableResumeRunBudgets(t *testing.T) {
+	for _, name := range []string{"admission_expiry", "ready_expiry", "cancellation_expiry", "tracking_scope", "restart_replay", "done_clears_failure"} {
+		t.Run(name, func(t *testing.T) {
+			a, conn := newReliableResumeFixture(t)
+			conn.runCancelCap = true
+			var offset atomic.Int64
+			base := time.Now()
+			a.sessions.now = func() time.Time { return base.Add(time.Duration(offset.Load())) }
+			at := func(elapsed time.Duration) {
+				offset.Store(int64(elapsed))
+				a.expireResumeRuns()
+			}
+			if name == "tracking_scope" {
+				testResumeTrackingScope(t, a, conn, at)
+				return
+			}
+			_, _, _ = a.sessions.DoneDurable(resumeTestSID, "closed", true)
+			resume := sendResumeFixture(t, a, conn)
+			if name == "admission_expiry" {
+				at(resumeAdmitBudgetTerm)
+				requireResumeFixtureState(t, a, wire.PhaseEnded, "resume_no_response", true)
+				for _, f := range collectDaemonFrames(conn) {
+					if f.Type == wire.TypeSessionKill {
+						t.Fatal("admission expiry sent a kill")
+					}
+				}
+				ack := applyResumeFixtureFrame(t, a, conn, 1, wire.TypeSessionStarted, wire.SessionStarted{
+					SessionID: resumeTestSID, MachineID: resumeTestMachine, RunID: resume.RunID, AwaitReady: true,
+				})
+				if ack.IsAccepted() || ack.Reason != "run_not_current" {
+					t.Fatalf("late started got %+v", ack)
+				}
+				return
+			}
+			if name == "done_clears_failure" {
+				a.handleDaemonFrame(resumeTestMachine, mustFrame(t, wire.TypeSessionError, wire.SessionError{
+					SessionID: resumeTestSID, RunID: resume.RunID, Code: "agent_not_logged_in",
+				}))
+				requireResumeFixtureState(t, a, wire.PhasePreparing, "", false)
+				applyResumeFixtureFrame(t, a, conn, 1, wire.TypeSessionDone, wire.SessionDone{
+					SessionID: resumeTestSID, RunID: resume.RunID, Code: "agent_not_logged_in", Resumable: true,
+				})
+				requireResumeFixtureState(t, a, wire.PhaseEnded, "agent_not_logged_in", true)
+				if s, _ := a.sessions.Get(resumeTestSID); s.ResumeFailure != "agent_not_logged_in" || a.resumeInflight.active(resumeTestSID) {
+					t.Fatalf("failed run not settled: %+v", s)
+				}
+				next := sendResumeFixture(t, a, conn)
+				applyResumeFixtureFrame(t, a, conn, 2, wire.TypeSessionDone, wire.SessionDone{
+					SessionID: resumeTestSID, RunID: next.RunID, Code: "resume_failed",
+				})
+				requireResumeFixtureState(t, a, wire.PhaseEnded, "resume_failed", false)
+				return
+			}
+			admitResumeFixture(t, a, conn, 1, resume)
+			if name == "restart_replay" {
+				testResumeStartedRestart(t, a, resume)
+				return
+			}
+			at(resumeReadyBudget)
+			requireResumeCancelFrame(t, conn, resume.RunID)
+			requireResumeFixtureState(t, a, wire.PhasePreparing, "", false)
+			if name == "ready_expiry" {
+				applyResumeFixtureFrame(t, a, conn, 2, wire.TypeSessionDone, wire.SessionDone{
+					SessionID: resumeTestSID, RunID: resume.RunID, Code: "resume_cancelled", Resumable: true,
+				})
+				requireResumeFixtureState(t, a, wire.PhaseEnded, "resume_cancelled", true)
+				return
+			}
+			at(resumeReadyBudget + runCancelBudget)
+			requireResumeFixtureState(t, a, wire.PhaseEnded, "run_cancel_unconfirmed", true)
+			applyResumeFixtureFrame(t, a, conn, 2, wire.TypeSessionReady, wire.SessionReady{SessionID: resumeTestSID, RunID: resume.RunID})
+			requireResumeCancelFrame(t, conn, resume.RunID)
+			applyResumeFixtureFrame(t, a, conn, 3, wire.TypeSessionDone, wire.SessionDone{
+				SessionID: resumeTestSID, RunID: resume.RunID, Code: "killed", Resumable: true,
+			})
+			requireResumeFixtureState(t, a, wire.PhaseEnded, "killed", true)
+		})
+	}
+}
+
+func testResumeTrackingScope(t *testing.T, a *App, conn *wsConn, advance func(time.Duration)) {
+	t.Helper()
+	const fresh = "s_25036bfa-0000-4000-8000-000000000010"
+	_, _, err := a.sessions.prepareSession(wire.SessionStart{
+		RequestedSessionID: fresh, MachineID: resumeTestMachine, StartedBy: resumeTestOwner,
+		Agent: "claude", Workspace: "~/work",
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustStartLegacySessionFixture(a.sessions, wire.SessionStarted{
+		SessionID: resumeTestSID, MachineID: resumeTestMachine, StartedBy: resumeTestOwner,
+		Agent: "claude", Vendor: "claude-code", Workspace: "~/work", Transport: wire.SessionTransportACP,
+	})
+	_, _, _ = a.sessions.DoneDurable(resumeTestSID, "closed", true)
+	acp := sendResumeFixture(t, a, conn)
+	advance(10 * time.Minute)
+	requireResumeFixtureState(t, a, wire.PhasePreparing, "", false)
+	if s, _ := a.sessions.Get(fresh); s.Phase != wire.PhasePreparing {
+		t.Fatalf("new start changed phase to %s", s.Phase)
+	}
+	if entry := a.resumeRuns.get(resumeTestSID, acp.RunID); entry.state != resumeRunUnknown {
+		t.Fatal("ordinary ACP resume entered the deadline table")
+	}
+
+	_, _, _ = a.sessions.DoneDurable(resumeTestSID, "closed", true)
+	_, _ = a.sessions.ClearPendingResume(resumeTestSID, "")
+	a.resumeInflight.clear(resumeTestSID)
+	switching := &permissionSwitch{machineID: resumeTestMachine}
+	a.beginPermissionSwitch(resumeTestSID, switching)
+	t.Cleanup(func() { a.endPermissionSwitch(resumeTestSID, switching) })
+	var dispatch resumeDispatch
+	if code := a.reopenSessionAsWithDispatch(t.Context(), resumeTestOwner, resumeTestSID, "permission_switch", "auto", &dispatch); code != "" {
+		t.Fatal(code)
+	}
+	var resume wire.SessionResume
+	if err := receiveResumeFixtureFrame(t, conn, wire.TypeSessionResume).Decode(&resume); err != nil {
+		t.Fatal(err)
+	}
+	advance(10*time.Minute + 100*time.Second)
+	ack := applyResumeFixtureFrame(t, a, conn, 1, wire.TypeSessionStarted, wire.SessionStarted{
+		SessionID: resumeTestSID, MachineID: resumeTestMachine, RunID: resume.RunID, RequestID: resume.RequestID,
+		Agent: "claude", Vendor: "claude-code", StartedBy: resumeTestOwner, Workspace: "~/work",
+		Transport: wire.SessionTransportACP, AwaitReady: true, PermissionMode: "auto",
+	})
+	if !ack.IsAccepted() {
+		t.Fatalf("ACP missed its admission budget: %+v", ack)
+	}
+	advance(10*time.Minute + 189*time.Second)
+	applyResumeFixtureFrame(t, a, conn, 2, wire.TypeSessionReady, wire.SessionReady{SessionID: resumeTestSID, RunID: resume.RunID})
+	requireResumeFixtureState(t, a, wire.PhaseReady, "", false)
+}
+
+func testResumeStartedRestart(t *testing.T, previous *App, resume wire.SessionResume) {
+	t.Helper()
+	a := NewAppWithDeps(&Config{}, zap.NewNop(), AppDeps{TerminalInbox: previous.terminalInbox, Repo: previous.sessions.repo})
+	a.terminalInboxReady = true
+	conn := seedOwnedMachine(a, resumeTestOwner, resumeTestMachine, "")
+	conn.eventAckCap, conn.runCancelCap = true, true
+	if _, found := a.sessions.Get(resumeTestSID); !found {
+		t.Fatal("restarted relay did not hydrate the session")
+	}
+	if !a.reconcileDaemonSessions(resumeTestMachine, wire.Hello{HasRunningSessions: true, ResumableSessions: []string{resumeTestSID}}, false, 0) {
+		t.Fatal("reconnect reconciliation failed")
+	}
+	requireResumeFixtureState(t, a, wire.PhaseEnded, reconcileAbsentCode, true)
+	admitResumeFixture(t, a, conn, 1, resume)
+	applyResumeFixtureFrame(t, a, conn, 2, wire.TypeSessionReady, wire.SessionReady{SessionID: resumeTestSID, RunID: resume.RunID})
+	requireResumeCancelFrame(t, conn, resume.RunID)
+}
+
+func requireResumeCancelFrame(t *testing.T, conn *wsConn, runID string) {
+	t.Helper()
+	var cmd wire.SessionKill
+	if err := receiveResumeFixtureFrame(t, conn, wire.TypeSessionKill).Decode(&cmd); err != nil || cmd.RunID != runID || cmd.SessionID != resumeTestSID {
+		t.Fatalf("kill = %+v, %v; want run %q", cmd, err, runID)
+	}
+}
+
+func TestNewStartDoneResumabilityIsUnchanged(t *testing.T) {
+	a, conn := newReliableResumeFixture(t)
+	s, _ := a.sessions.Get(resumeTestSID)
+	applyResumeFixtureFrame(t, a, conn, 1, wire.TypeSessionDone, wire.SessionDone{SessionID: resumeTestSID, Code: "pty_spawn_failed"})
+	if ended, _ := a.sessions.Get(s.ID); ended.EndedAt == nil || ended.Resumable {
+		t.Fatalf("new start done = %+v", ended)
 	}
 }

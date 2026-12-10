@@ -285,8 +285,9 @@ type RelayLink struct {
 	startBarriers       map[string]chan sessionStartBarrierOutcome
 	startReady          map[string]sessionStartBarrierOutcome
 	startReadyOrder     []string
-	startActive         map[string]string // delivery id -> session id (current-process reservation)
-	startBySession      map[string]string // session id -> delivery id
+	startDeferred       map[string]struct{} // reservations whose successor is owned by resume cleanup
+	startActive         map[string]string   // delivery id -> session id (current-process reservation)
+	startBySession      map[string]string   // session id -> delivery id
 	startApplied        map[string]struct{}
 	startCanceled       map[string]struct{}
 	sessionStartSlots   chan struct{}
@@ -417,13 +418,6 @@ func NewRelayLinkWithProbe(ctx context.Context, cfg *Config, log *zap.Logger, pr
 	l.agents = l.scanAgents(ctx)
 	l.modelsCache = newAgentModelsCache()
 	l.seedModelsFromCache()
-	var outboxErr error
-	l.eventOutbox, outboxErr = l.openEventOutbox()
-	if outboxErr != nil {
-		// Fail closed for terminal outcomes. Keeping a corrupt/unwritable journal untouched is
-		// safer than silently falling back to the lossy queue and claiming reliable delivery.
-		log.Error("打开 daemon 终态事件 outbox 失败；可靠终态将保留在来源侧重试", zap.Error(outboxErr))
-	}
 	// 默认 reauth：交互式设备授权 + relay 入册（401 自愈兜底路）。
 	l.reauth = func(ctx context.Context) (string, string, string, error) {
 		return RunDeviceEnrollment(ctx, l.cfg, l.log)
@@ -434,6 +428,13 @@ func NewRelayLinkWithProbe(ctx context.Context, cfg *Config, log *zap.Logger, pr
 			zap.String("path", a.Path), zap.String("version", a.Version))
 	}
 	l.sup = NewProcSupervisor(ctx, cfg, l.emit, l.fetchBlob, log)
+	var outboxErr error
+	l.eventOutbox, outboxErr = l.openEventOutbox()
+	if outboxErr != nil {
+		// Fail closed for terminal outcomes. Keeping a corrupt/unwritable journal untouched is
+		// safer than silently falling back to the lossy queue and claiming reliable delivery.
+		log.Error("打开 daemon 终态事件 outbox 失败；可靠终态将保留在来源侧重试", zap.Error(outboxErr))
+	}
 	l.sup.permissionStartFailures = permissionStartFailures{cache: l.modelsCache, changed: l.emitModelsReading}
 	l.sup.onACPModelsObserved = l.observeACPSessionModels
 	l.sup.loadSessionApps = l.sessionApps
@@ -443,6 +444,7 @@ func NewRelayLinkWithProbe(ctx context.Context, cfg *Config, log *zap.Logger, pr
 	l.sup.SetBestEffortEmitter(l.emitBestEffort)
 	l.sup.SetSessionStartedBarrier(l.reserveAndAwaitSessionStartedWithTimeout)
 	l.sup.SetSessionStartedResolvers(l.commitSessionStarted, l.cancelSessionStarted)
+	l.sup.finishResumeStartReservation = l.completeUnstartedSession
 	l.installPhaseDrainer()
 	l.wireSessionSettled()
 	l.sup.SetTurnGenerationCapture(l.peekTUITurnGeneration)
@@ -1648,8 +1650,9 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 				// the negative outcome to the waiter before asynchronously fsync-deleting
 				// the journal row. Never pass through markSessionStartReady: that method is
 				// precisely the process-creation gate.
-				l.markSessionStartRejected(ack.DeliveryID, ack.Reason)
-				l.startAckTerminalEventWithBox(box, ack.DeliveryID)
+				if !l.markSessionStartRejected(ack.DeliveryID, ack.Reason) {
+					l.startAckTerminalEventWithBox(box, ack.DeliveryID)
+				}
 				return
 			}
 			// For session.started this ACK is the routability barrier: relay sends it only after
@@ -1737,42 +1740,33 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 	case wire.TypeSessionKill:
 		var cmd wire.SessionKill
 		if f.Decode(&cmd) == nil {
-			result := wire.SessionKillResult{RequestID: cmd.RequestID, SessionID: cmd.SessionID, Status: wire.SessionKillAccepted}
-			if err := l.sup.Kill(cmd); err != nil {
-				result.Status = wire.SessionKillFailed
-				result.Code = "kill_failed"
-				if errors.Is(err, errKillSessionNotFound) {
-					result.Code = wire.SessionKillCodeNotFound
-				}
-				if errors.Is(err, errKillPermissionMode) {
-					result.Code = "permission_mode_unavailable"
-					l.sup.emitSessionErrorForRequest(cmd.RequestID, cmd.SessionID, result.Code, "", "")
-				}
-				result.Message = err.Error()
-			}
-			if rf, err := wire.NewFrame(wire.TypeSessionKillResult, result); err == nil {
-				l.emit(rf)
+			if cmd.PreflightMode != "" {
+				go l.handleSessionKill(cmd)
+			} else {
+				l.handleSessionKill(cmd)
 			}
 		}
 	case wire.TypeSessionResume:
-		// 用户主动重开已终结未删除会话：查本机记录 → vendor 原生 resume 重挂 PTY、沿用原
-		// sessionID，成功走 session.started；否则 emit session.error 三类原因码。异步跑——resume 含起 PTY 子进程，
-		// 别阻塞读循环 dispatch。
 		receivedAt := time.Now()
 		var cmd wire.SessionResume
 		if f.Decode(&cmd) == nil {
-			if l.rejectWorkspaceCommand(cmd.WorkspacePolicy, cmd.SessionID) {
-				if l.sup != nil {
-					l.sup.emitSessionError(cmd.SessionID, "workspace_jail_required", workspaceJailRejectMessage, "")
-				}
+			run, duplicate := l.sup.registerResumeRun(cmd)
+			if duplicate {
 				return
 			}
-			// 恢复从收到这一帧起就是「在起」，在读循环里同步记下：紧跟着到的 term.deliver（恢复后带话）不会抢在
-			// 这个 goroutine 起来之前被判 ended；恢复成功或失败收尾都叫醒该会话的送达队列（C21 R1）。
+			if l.rejectWorkspaceCommand(cmd.WorkspacePolicy, cmd.SessionID) {
+				go func() {
+					defer l.sup.settleResumeRun(run)
+					l.sup.finishResumeRun(run, "workspace_jail_required", true, workspaceJailRejectMessage, nil)
+				}()
+				return
+			}
+			// A delivery immediately behind the resume sees it starting, before the
+			// spawn goroutine gets to its first instruction.
 			settle := l.sup.markStarting(cmd.SessionID)
 			go func() {
 				defer settle()
-				if err := l.sup.resumeSessionAt(cmd, receivedAt); err != nil {
+				if err := l.sup.processResumeRun(cmd, run, receivedAt); err != nil && !run.cancelled.Load() {
 					l.log.Warn("恢复会话失败", zap.String("session", cmd.SessionID), zap.Error(err))
 				}
 			}()
@@ -2841,7 +2835,11 @@ func (l *RelayLink) openEventOutbox() (*eventOutbox, error) {
 		return nil, err
 	}
 	if l.eventOutboxNeedsStartupReconcile {
-		orphaned, reconcileErr := box.ReconcileOrphanStarts(l.canRestoreReservedStart)
+		var resumable []string
+		if l.sup != nil {
+			resumable = l.sup.ResumableSessionIDs()
+		}
+		orphaned, reconcileErr := box.ReconcileOrphanStarts(l.canRestoreReservedStart, resumable)
 		if reconcileErr != nil {
 			return nil, reconcileErr
 		}
@@ -2940,15 +2938,17 @@ func (l *RelayLink) markSessionStartReady(deliveryID string) (resolve bool) {
 	return !active || canceled
 }
 
-func (l *RelayLink) markSessionStartRejected(deliveryID, reason string) {
+func (l *RelayLink) markSessionStartRejected(deliveryID, reason string) bool {
 	if deliveryID == "" {
-		return
+		return false
 	}
 	l.startBarrierMu.Lock()
 	l.publishSessionStartOutcomeLocked(deliveryID, sessionStartBarrierOutcome{
 		accepted: false, reason: strings.TrimSpace(reason),
 	})
+	_, deferred := l.startDeferred[deliveryID]
 	l.startBarrierMu.Unlock()
+	return deferred
 }
 
 func (l *RelayLink) markSessionStartCanceled(deliveryID string) (alreadyApplied bool) {
@@ -2966,6 +2966,7 @@ func (l *RelayLink) clearSessionStartTracking(deliveryID string) {
 	l.startBarrierMu.Lock()
 	sessionID := l.startActive[deliveryID]
 	delete(l.startActive, deliveryID)
+	delete(l.startDeferred, deliveryID)
 	delete(l.startApplied, deliveryID)
 	delete(l.startCanceled, deliveryID)
 	delete(l.startReady, deliveryID)
@@ -3121,6 +3122,31 @@ func (l *RelayLink) compensateUnstartedSession(box *eventOutbox, started wire.Fr
 	}
 }
 
+type startBarrierFailed struct {
+	deliveryID string
+	cause      error
+}
+
+func (e startBarrierFailed) Error() string { return e.cause.Error() }
+func (e startBarrierFailed) Unwrap() error { return e.cause }
+
+func (l *RelayLink) completeUnstartedSession(run *resumeRun, done wire.SessionDone) bool {
+	frame, err := wire.NewFrame(wire.TypeSessionDone, done)
+	if err != nil {
+		return false
+	}
+	backoff := 50 * time.Millisecond
+	for !l.emitCritical(frame) {
+		if l.waitStartOutboxRetry(backoff) != nil {
+			return false
+		}
+		backoff = min(backoff*2, 2*time.Second)
+	}
+	l.markSessionStartCanceled(run.startDeliveryID)
+	l.deleteHeldSessionStart(run.sessionID, run.startDeliveryID)
+	return true
+}
+
 func (l *RelayLink) reserveAndAwaitSessionStartedWithTimeout(ctx context.Context, frame wire.Frame, timeout time.Duration) error {
 	if frame.Type != wire.TypeSessionStarted {
 		return errors.New("session start barrier requires session.started")
@@ -3150,6 +3176,14 @@ func (l *RelayLink) reserveAndAwaitSessionStartedWithTimeout(ctx context.Context
 	}
 	if l.startBySession == nil {
 		l.startBySession = make(map[string]string)
+	}
+	run, _ := ctx.Value(resumeBarrierContextKey{}).(*resumeRun)
+	if run != nil {
+		run.startDeliveryID = stored.DeliveryID
+		if l.startDeferred == nil {
+			l.startDeferred = make(map[string]struct{})
+		}
+		l.startDeferred[stored.DeliveryID] = struct{}{}
 	}
 	l.startActive[stored.DeliveryID] = sessionID
 	l.startBySession[sessionID] = stored.DeliveryID
@@ -3182,6 +3216,12 @@ func (l *RelayLink) reserveAndAwaitSessionStartedWithTimeout(ctx context.Context
 	case <-timeoutC:
 		err = fmt.Errorf("relay did not apply session.started within %s", timeout)
 		l.removeSessionStartBarrier(stored.DeliveryID, ready)
+	}
+	if run != nil {
+		if cause := context.Cause(ctx); cause != nil {
+			err = cause
+		}
+		return startBarrierFailed{deliveryID: stored.DeliveryID, cause: err}
 	}
 	if compensateErr := l.compensateUnstartedSession(box, stored, err); compensateErr != nil {
 		return fmt.Errorf("session.started reserved but barrier failed (%v), compensation failed: %w", err, compensateErr)
@@ -3486,7 +3526,7 @@ func (l *RelayLink) caps() []string {
 		// 密钥交付：本版会话启动帧里的 SecretEligible 是 daemon 按核对记录逐会话判出来的，
 		// relay 可以信它代替厂商白名单 + TUI。旧 daemon 不声明，relay 沿用旧规则。
 		wire.CapSecretEligible,
-		wire.CapSessionResumeModeV1,
+		wire.CapSessionResumeModeV1, wire.CapSessionRunCancelV1,
 	}
 	if l.customAgents.path != "" && l.cfg.AllowShell {
 		caps = append(caps, wire.CapCustomAgentsV1)
@@ -3554,6 +3594,36 @@ func (l *RelayLink) caps() []string {
 	caps = append(caps, l.plugins.helloCaps(daemonext.HelloCapsTail,
 		l.daemonFacts())...)
 	return caps
+}
+
+func (l *RelayLink) handleSessionKill(cmd wire.SessionKill) {
+	var err error
+	if cmd.PreflightMode != "" {
+		ctx, cancel := context.WithTimeout(l.ctx, permissionSwitchPreflightBudget)
+		err = l.sup.PreflightPermissionSwitch(ctx, cmd)
+		cancel()
+	}
+	if err == nil {
+		if cmd.RunID != "" {
+			l.sup.KillRun(cmd)
+		} else {
+			err = l.sup.Kill(cmd)
+		}
+	}
+	result := wire.SessionKillResult{RequestID: cmd.RequestID, SessionID: cmd.SessionID, Status: wire.SessionKillAccepted}
+	if err != nil {
+		result.Status, result.Code, result.Message = wire.SessionKillFailed, "kill_failed", err.Error()
+		switch {
+		case errors.Is(err, errKillSessionNotFound):
+			result.Code = wire.SessionKillCodeNotFound
+		case errors.Is(err, errKillPermissionMode), errors.Is(err, errKillResumeUnavailable):
+			result.Code = err.Error()
+			l.sup.emitSessionErrorForRequest(cmd.RequestID, cmd.SessionID, result.Code, "", "")
+		}
+	}
+	if frame, err := wire.NewFrame(wire.TypeSessionKillResult, result); err == nil {
+		l.emit(frame)
+	}
 }
 
 // dispatchBinary 处理 relay 下行的一条二进制 PTY input 帧：解头取 sessionId + 字节，

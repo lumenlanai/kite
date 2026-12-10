@@ -166,6 +166,7 @@ type wsConn struct {
 	secretDeliveryCap         bool // 本连接双方协商了 secret.delivery.v1：daemon 能安全保管交付值，且本 relay 开着密钥请求（汇流 KY）
 	secretEligibleCap         bool // daemon 按会话上报可交付位（hello.Caps = secret.eligible.v1）
 	sessionResumeModeCap      bool
+	runCancelCap              bool
 	quotaCap                  bool // 本连接 daemon 声明支持 agent.quota（旧 daemon 缺失时 relay 立即诚实降级）
 	sayHiCap                  bool // 本连接 daemon 声明支持 agent.say-hi（旧 daemon 不接收后台外部调用）
 	eventAckCap               bool // 双方协商 daemon.event-ack；仅 durable(MySQL) relay 可置 true

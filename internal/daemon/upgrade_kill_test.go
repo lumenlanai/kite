@@ -3,6 +3,12 @@ package daemon
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
+	"reflect"
+	"runtime"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -60,6 +66,11 @@ func TestResumeKillDuringPreflight(t *testing.T) {
 		case <-time.After(time.Second):
 			t.Fatal("kill did not cancel the in-flight resume context")
 		}
+		requireDaemonResumeDone(t, l, "N", "resume_cancelled", true)
+		requireOnlyResumeDone(t, l, "N")
+	})
+	t.Run("acp_handshake", func(t *testing.T) {
+		testACPResumeDeniedOrCanceled(t, true)
 	})
 }
 
@@ -143,3 +154,345 @@ func (b *recordingPTYBackend) ForceKill() error            { b.forceKillCalled =
 func (b *recordingPTYBackend) Wait() error                 { return nil }
 
 var _ ptyBackend = (*recordingPTYBackend)(nil)
+
+func TestDaemonRunKillAndAdmission(t *testing.T) {
+	t.Run("preflight_leaves_dispatch_available", testResumeKillPreflight)
+	t.Run("cancel_before_registration", testResumeKillAtSpawn)
+	t.Run("stale_run_does_not_close_current_run", testResumeKillMismatch)
+	t.Run("nack", func(t *testing.T) {
+		t.Run("terminal", func(t *testing.T) {
+			l := newResumeTestLink(t)
+			seedTerminalResumeFixture(t, l, resumeDaemonSID)
+			spawned := make(chan struct{}, 1)
+			stubResumeTerminal(t, func(*resumableTermFixture) error {
+				spawned <- struct{}{}
+				return errors.New("NACK must prevent terminal spawn")
+			})
+			dispatchResumeTestFrame(t, l, wire.TypeSessionResume, wire.SessionResume{SessionID: resumeDaemonSID, RunID: "N"})
+			run := daemonResumeInFlight(l, resumeDaemonSID)
+			admitResumeForDaemon(t, l, "N", false)
+			requireDaemonResumeDone(t, l, "N", "start_rejected", true)
+			waitDaemonResumeSettled(t, run)
+			select {
+			case <-spawned:
+				t.Fatal("NACK let the terminal spawn")
+			default:
+			}
+			requireOnlyResumeDone(t, l, "N")
+		})
+		t.Run("acp", func(t *testing.T) { testACPResumeDeniedOrCanceled(t, false) })
+	})
+	t.Run("cancel_removes_only_its_held_start", testCancelHeldResume)
+	t.Run("pre_admission_failure", func(t *testing.T) {
+		l := newResumeTestLink(t)
+		dispatchResumeTestFrame(t, l, wire.TypeSessionResume, wire.SessionResume{SessionID: resumeDaemonSID, RunID: "N"})
+		requireDaemonResumeDone(t, l, "N", "resume_no_record", false)
+		var event wire.SessionError
+		if err := receiveResumeDaemonFrame(t, l, wire.TypeSessionError).Decode(&event); err != nil || event.RunID != "N" || event.Code != "resume_no_record" {
+			t.Fatalf("error = %+v, %v", event, err)
+		}
+	})
+}
+
+func receiveResumeDaemonFrame(t *testing.T, l *RelayLink, typ wire.Type) wire.Frame {
+	t.Helper()
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case frame := <-l.send:
+			if frame.Type == typ {
+				return frame
+			}
+		case <-timer.C:
+			t.Fatalf("daemon did not send %s", typ)
+		}
+	}
+}
+
+func requireOnlyResumeDone(t *testing.T, l *RelayLink, runID string) {
+	t.Helper()
+	count := 0
+	for _, frame := range resumeOutboxFrames(l) {
+		if resumeFrameIsRun(wire.TypeSessionReady, runID)(frame) {
+			t.Fatalf("failed run %s reported ready", runID)
+		}
+		if resumeFrameIsRun(wire.TypeSessionDone, runID)(frame) {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("run %s has %d reliable done frames, want exactly one", runID, count)
+	}
+	for {
+		select {
+		case frame := <-l.send:
+			if frame.Type == wire.TypeSessionError {
+				t.Fatalf("cancellation sent session.error: %s", frame.Payload)
+			}
+		default:
+			return
+		}
+	}
+}
+
+func testResumeKillPreflight(t *testing.T) {
+	const otherID = "s-preflight-neighbor"
+	l := newResumeTestLink(t)
+	original := &resumableTermFixture{fakeKillTermSession: fakeKillTermSession{park: make(chan struct{})}}
+	other := &resumableTermFixture{fakeKillTermSession: fakeKillTermSession{park: make(chan struct{})}, stop: make(chan struct{})}
+	l.sup.mu.Lock()
+	l.sup.sessions[resumeDaemonSID], l.sup.sessions[otherID] = original, other
+	l.sup.sessMeta[resumeDaemonSID] = sessionMeta{lifecycleRunID: "R0", vendor: "claude-code", workspace: l.cfg.Workspace}
+	l.sup.mu.Unlock()
+	cmd := wire.SessionKill{SessionID: resumeDaemonSID, RequestID: "preflight", Reason: "permission_switch", PreflightMode: "auto", RunID: "R0"}
+	dispatchResumeTestFrame(t, l, wire.TypeSessionKill, cmd)
+	var receipt wire.SessionKillResult
+	if err := receiveResumeDaemonFrame(t, l, wire.TypeSessionKillResult).Decode(&receipt); err != nil || receipt.Code != "resume_unavailable" {
+		t.Fatalf("unrecoverable preflight reply = %+v, %v", receipt, err)
+	}
+	select {
+	case <-original.park:
+		t.Fatal("preflight closed the original without a local record")
+	default:
+	}
+	seedTerminalResumeFixture(t, l, resumeDaemonSID)
+	entered := make(chan struct{})
+	gate := make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	defer release()
+	old := preflightPermissionModeFn
+	preflightPermissionModeFn = func(ctx context.Context, _ AgentSpec, _ string, mode wire.PermissionMode, _ ...string) error {
+		if mode == "auto" {
+			close(entered)
+			select {
+			case <-gate:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return nil
+	}
+	t.Cleanup(func() { preflightPermissionModeFn = old })
+	dispatchResumeTestFrame(t, l, wire.TypeSessionKill, cmd)
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("permission preflight did not start")
+	}
+	dispatchResumeTestFrame(t, l, wire.TypeSessionStop, wire.SessionStop{SessionID: otherID})
+	select {
+	case <-other.stop:
+	default:
+		t.Fatal("preflight blocked stop on the other session")
+	}
+	release()
+	if err := receiveResumeDaemonFrame(t, l, wire.TypeSessionKillResult).Decode(&receipt); err != nil || receipt.Status != wire.SessionKillAccepted {
+		t.Fatalf("kill reply = %+v, %v", receipt, err)
+	}
+	select {
+	case <-original.park:
+	default:
+		t.Fatal("preflight passed without closing R0")
+	}
+}
+
+func testResumeKillAtSpawn(t *testing.T) {
+	l := newResumeTestLink(t)
+	seedTerminalResumeFixture(t, l, resumeDaemonSID)
+	entered := make(chan struct{})
+	gate := make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	defer release()
+	stubResumeTerminal(t, func(*resumableTermFixture) error {
+		close(entered)
+		<-gate
+		return nil
+	})
+	dispatchResumeTestFrame(t, l, wire.TypeSessionResume, wire.SessionResume{SessionID: resumeDaemonSID, RunID: "N"})
+	run := daemonResumeInFlight(l, resumeDaemonSID)
+	admitResumeForDaemon(t, l, "N", true)
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("resume did not reach the spawn gate")
+	}
+	dispatchResumeTestFrame(t, l, wire.TypeSessionKill, wire.SessionKill{SessionID: resumeDaemonSID, RunID: "N"})
+	release()
+	requireDaemonResumeDone(t, l, "N", "resume_cancelled", true)
+	waitDaemonResumeSettled(t, run)
+	requireOnlyResumeDone(t, l, "N")
+	l.sup.mu.Lock()
+	defer l.sup.mu.Unlock()
+	if l.sup.sessions[resumeDaemonSID] != nil {
+		t.Fatal("canceled child was registered")
+	}
+}
+
+func testResumeKillMismatch(t *testing.T) {
+	l := newResumeTestLink(t)
+	current := &resumableTermFixture{fakeKillTermSession: fakeKillTermSession{park: make(chan struct{})}}
+	l.sup.mu.Lock()
+	l.sup.sessions[resumeDaemonSID] = current
+	l.sup.sessMeta[resumeDaemonSID] = sessionMeta{lifecycleRunID: "B"}
+	l.sup.mu.Unlock()
+	dispatchResumeTestFrame(t, l, wire.TypeSessionKill, wire.SessionKill{SessionID: resumeDaemonSID, RunID: "A"})
+	var receipt wire.SessionKillResult
+	if err := receiveResumeDaemonFrame(t, l, wire.TypeSessionKillResult).Decode(&receipt); err != nil || receipt.Status != wire.SessionKillAccepted {
+		t.Fatalf("stale kill reply = %+v, %v", receipt, err)
+	}
+	select {
+	case <-current.park:
+		t.Fatal("kill for run A closed run B")
+	default:
+	}
+}
+
+func testCancelHeldResume(t *testing.T) {
+	l := newResumeTestLink(t)
+	seedTerminalResumeFixture(t, l, resumeDaemonSID)
+	dispatchResumeTestFrame(t, l, wire.TypeSessionResume, wire.SessionResume{SessionID: resumeDaemonSID, RunID: "N"})
+	run := daemonResumeInFlight(l, resumeDaemonSID)
+	start := waitResumeOutbox(t, l, resumeFrameIsRun(wire.TypeSessionStarted, "N"))
+	box := l.currentEventOutbox()
+	z, _ := wire.NewFrame(wire.TypeSessionStarted, wire.SessionStarted{SessionID: resumeDaemonSID, RunID: "Z", AwaitReady: true})
+	other, err := box.Enqueue(z)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.startBarrierMu.Lock()
+	l.startBySession[resumeDaemonSID] = other.DeliveryID
+	l.startBarrierMu.Unlock()
+	dispatchResumeTestFrame(t, l, wire.TypeSessionKill, wire.SessionKill{SessionID: resumeDaemonSID, RunID: "N"})
+	requireDaemonResumeDone(t, l, "N", "resume_cancelled", true)
+	waitDaemonResumeSettled(t, run)
+	if box.Has(start.DeliveryID) || !box.Has(other.DeliveryID) {
+		t.Fatal("cancellation did not delete precisely its own held reservation")
+	}
+	requireOnlyResumeDone(t, l, "N")
+}
+
+func testACPResumeDeniedOrCanceled(t *testing.T, cancelHandshake bool) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the managed ACP process fixture requires a POSIX shell")
+	}
+	l := newResumeTestLink(t)
+	dir := l.sup.deliveryDir(resumeDaemonSID)
+	snapshot := dshStateDoc{ClosedAt: time.Now().UTC().Truncate(time.Millisecond), RunID: "previous",
+		Identity: dshIdentity{PermissionMode: "readOnly"}, NativeID: "native-acp",
+		NativeIDs: []string{"native-acp"}, Agent: "deepseek", Workspace: l.cfg.Workspace,
+	}
+	if err := saveDurableJSON(dir, dshStateFile, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DEEPSEEK_API_KEY", "kite-test-fixture")
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	defer writer.Close()
+	original := agentRows["deepseek-harness"]
+	row, profile := original, *original.acp
+	profile.startManaged = func(lifetime, _ context.Context, _ AgentSpec) (*managedCmd, error) {
+		shell := "/bin/sh"
+		args := []string{"-c", `export KITE_ACP_FAKE_ENTRY=main KITE_ACP_FAKE_MODE=dsh_shape; exec "$1"`, "fixture", self}
+		if cancelHandshake {
+			args = []string{"-c", `IFS= read -r frame && printf i >&3; while IFS= read -r frame; do :; done`}
+		}
+		cmd := exec.CommandContext(lifetime, shell, args...)
+		cmd.ExtraFiles = []*os.File{writer}
+		return &managedCmd{Cmd: cmd, ctx: lifetime, launch: managedLaunch{Exe: shell, Source: dshSourceOverride}}, nil
+	}
+	row.acp = &profile
+	agentRows["deepseek-harness"] = row
+	t.Cleanup(func() { agentRows["deepseek-harness"] = original })
+	dispatchResumeTestFrame(t, l, wire.TypeSessionResume, wire.SessionResume{
+		SessionID: resumeDaemonSID, PermissionMode: "auto", RunID: "N", KeySource: wire.AgentKeySourceLocal,
+	})
+	run := daemonResumeInFlight(l, resumeDaemonSID)
+	code := "start_rejected"
+	if cancelHandshake {
+		initialized := make(chan error, 1)
+		go func() {
+			var b [1]byte
+			_, err := reader.Read(b[:])
+			initialized <- err
+		}()
+		select {
+		case err := <-initialized:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("ACP did not enter the initialize handshake")
+		}
+		dispatchResumeTestFrame(t, l, wire.TypeSessionKill, wire.SessionKill{SessionID: resumeDaemonSID})
+		code = "resume_cancelled"
+	} else {
+		admitResumeForDaemon(t, l, "N", false)
+	}
+	requireDaemonResumeDone(t, l, "N", code, true)
+	waitDaemonResumeSettled(t, run)
+	requireOnlyResumeDone(t, l, "N")
+	got, ok, err := l.sup.dshResumeState(resumeDaemonSID)
+	if err != nil || !ok || !acpStateResumable(got) || !reflect.DeepEqual(snapshot, got) {
+		t.Fatalf("restored ACP state = %+v (resumable %v, err %v), want %+v", got, acpStateResumable(got), err, snapshot)
+	}
+	l.sup.mu.Lock()
+	defer l.sup.mu.Unlock()
+	if l.sup.sessions[resumeDaemonSID] != nil {
+		t.Fatal("failed ACP process entered the registry")
+	}
+}
+
+// Host supplement 3, T10e: use the same hello record classification for restart compensation.
+func TestResumeOrphanReconcileUsesHelloResumability(t *testing.T) {
+	l := newResumeTestLink(t)
+	const term = "s-orphan-term"
+	const acp = "s-orphan-acp"
+	const missing = "s-orphan-missing"
+	seedTerminalResumeFixture(t, l, term)
+	dir := l.sup.deliveryDir(acp)
+	if err := saveDurableJSON(dir, dshStateFile, dshStateDoc{
+		ClosedAt: time.Now(), Agent: "deepseek", Workspace: l.cfg.Workspace, NativeID: "native",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveDeliveryLedger(dir, deliveryLedger{SessionID: acp}); err != nil {
+		t.Fatal(err)
+	}
+	for _, sid := range []string{term, acp, missing} {
+		frame, _ := wire.NewFrame(wire.TypeSessionStarted, wire.SessionStarted{SessionID: sid, RunID: sid, AwaitReady: true})
+		if _, err := l.eventOutbox.Enqueue(frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l.eventOutboxNeedsStartupReconcile = true
+	reopened, err := l.openEventOutbox()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Retire(nil)
+	resumable := l.sup.ResumableSessionIDs()
+	checked := 0
+	for _, entry := range reopened.disk.Entries {
+		if entry.Frame.Type != wire.TypeSessionDone {
+			continue
+		}
+		var done wire.SessionDone
+		if err := entry.Frame.Decode(&done); err != nil || done.Resumable != (entry.SessionID != missing) ||
+			done.Resumable != slices.Contains(resumable, entry.SessionID) || done.Code != "daemon_restart_before_start_commit" {
+			t.Fatalf("startup compensation = %+v, hello resumable = %v, err = %v", done, resumable, err)
+		}
+		checked++
+	}
+	if checked != 3 {
+		t.Fatalf("checked %d terminal frames, want three", checked)
+	}
+}

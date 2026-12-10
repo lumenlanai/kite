@@ -949,6 +949,7 @@ export interface ErrorEvent {
  * 与 ErrorEvent 区分：session.error 专指会话压根没起来 / 进程崩了，带 stderrTail / 退出码。
  */
 export interface SessionError {
+  runId?: string
   /** Optional positive integer seconds before retry. */
   retryAfterSeconds?: number
   /** Echoes session.start.requestId for startup failures. */
@@ -2211,6 +2212,7 @@ export interface SessionStop {
 
 /** 终结会话进程（杀子进程，不可续）。 */
 export interface SessionKill {
+  runId?: string
   requestId?: string
   sessionId: string
   reason?: string

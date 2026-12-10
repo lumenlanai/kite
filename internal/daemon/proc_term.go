@@ -196,6 +196,7 @@ func kiteBridgeToolProfile(purpose string) string {
 }
 
 func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta sessionMeta, emitStarted bool, resumeKey string, cols, rows uint16) error {
+	meta.finished = make(chan struct{})
 	row, _ := rowFor(meta.vendor)
 	if row.carrier == carrierACP {
 		return errors.New(wire.DSHUpdateRequired)
@@ -751,6 +752,13 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 	}
 	p.prepareRuntimeOptions(sessionID, meta, resumeKey != "" || meta.autoRestore, true)
 	startedReserved := false
+	rejectStart := func(code, message, stderr string) {
+		if meta.run != nil && meta.run.runID != "" {
+			p.finishResumeRun(meta.run, code, true, message, nil)
+		} else {
+			p.rejectSessionStart(meta.requestID, sessionID, meta.lifecycleRunID, code, message, stderr)
+		}
+	}
 	if emitStarted {
 		frame, frameErr := p.sessionStartedFrame(sessionID, meta, true)
 		if frameErr != nil {
@@ -761,8 +769,17 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 		if meta.autoRestore {
 			timeout = 0 // automatic restart replay waits across relay outages; p.ctx still cancels shutdown
 		}
-		if gateErr := p.reserveAndAwaitSessionStarted(frame, timeout); gateErr != nil {
+		var gateErr error
+		if meta.run != nil {
+			gateErr = p.reserveAndAwaitSessionStartedContext(resumeBarrierContext(meta.run.ctx, meta.run), frame, timeout)
+		} else {
+			gateErr = p.reserveAndAwaitSessionStarted(frame, timeout)
+		}
+		if gateErr != nil {
 			p.cleanupTTYInjection(sessionID, meta)
+			if meta.run != nil && (meta.run.runID != "" || meta.run.cancelled.Load()) {
+				return gateErr
+			}
 			message := "可靠会话启动通道不可用，已拒绝启动终端：" + gateErr.Error()
 			p.log.Error("session.started 无法持久化/建立可路由屏障，拒起 TUI",
 				zap.String("session", sessionID), zap.Error(gateErr))
@@ -779,7 +796,7 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 		p.cleanupTTYInjection(sessionID, meta)
 		message := "首条送达账本不可用，已拒绝启动：" + cause.Error()
 		if startedReserved {
-			p.rejectSessionStart(meta.requestID, sessionID, meta.lifecycleRunID, "initial_ledger_unavailable", message, "")
+			rejectStart("initial_ledger_unavailable", message, "")
 		} else {
 			p.emitSessionErrorForRequest(meta.requestID, sessionID, "initial_ledger_unavailable", message, "")
 		}
@@ -814,7 +831,7 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 			p.log.Warn("起 codex 对话失败", zap.String("session", sessionID), zap.Error(protoErr))
 			message := agenttext.T(agenttext.ZH, "codex.start.failed", agenttext.P{"agent": meta.agent, "error": protoErr.Error()})
 			if startedReserved {
-				p.rejectSessionStart(meta.requestID, sessionID, meta.lifecycleRunID, "pty_spawn_failed", message, "")
+				rejectStart("pty_spawn_failed", message, "")
 			} else {
 				p.emitSessionErrorForRequest(meta.requestID, "", "pty_spawn_failed", message, "")
 			}
@@ -878,7 +895,7 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 		p.log.Warn("起真 TUI 会话失败", zap.String("vendor", meta.vendor), zap.Error(err))
 		message := fmt.Sprintf("启动 %s 真 TUI 失败：%v（确认本机已装 %s 且在 PATH 中）", meta.vendor, err, meta.agent)
 		if startedReserved {
-			p.rejectSessionStart(meta.requestID, sessionID, meta.lifecycleRunID, "pty_spawn_failed", message, "")
+			rejectStart("pty_spawn_failed", message, "")
 		} else {
 			p.emitSessionErrorForRequest(meta.requestID, "", "pty_spawn_failed", message, "")
 		}
@@ -894,11 +911,16 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 	}()
 
 	p.mu.Lock()
+	if meta.run != nil && meta.run.cancelled.Load() {
+		p.mu.Unlock()
+		p.cleanupTTYInjection(sessionID, meta)
+		return context.Cause(meta.run.ctx)
+	}
 	if p.draining.Load() {
 		p.mu.Unlock()
 		p.cleanupTTYInjection(sessionID, meta)
 		if startedReserved {
-			p.rejectSessionStart(meta.requestID, sessionID, meta.lifecycleRunID, "upgrade_draining", errUpgradeDraining.Error(), "")
+			rejectStart("upgrade_draining", errUpgradeDraining.Error(), "")
 		}
 		return errUpgradeDraining
 	}
@@ -943,7 +965,7 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 			p.cleanupTTYInjection(sessionID, meta)
 			message := "持久化会话恢复记录失败，已拒绝启动：" + stateErr.Error()
 			if startedReserved {
-				p.rejectSessionStart(meta.requestID, sessionID, meta.lifecycleRunID, "session_state_persist_failed", message, "")
+				rejectStart("session_state_persist_failed", message, "")
 			} else {
 				p.emitSessionErrorForRequest(meta.requestID, sessionID, "session_state_persist_failed", message, "")
 			}
@@ -1422,96 +1444,112 @@ func validResumePermissionMode(vendor string, mode wire.PermissionMode) bool {
 }
 
 func (p *ProcSupervisor) resumeSessionAt(cmd wire.SessionResume, receivedAt time.Time) error {
+	run, duplicate := p.registerResumeRun(cmd)
+	if duplicate {
+		return nil
+	}
+	return p.processResumeRun(cmd, run, receivedAt)
+}
+
+func (p *ProcSupervisor) processResumeRun(cmd wire.SessionResume, run *resumeRun, receivedAt time.Time) error {
+	defer p.settleResumeRun(run)
+	if !p.waitForSupersededRun(run) {
+		p.abortSessionStart(run, "run_conflict")
+		return errors.New("run_conflict")
+	}
+	if run.cancelled.Load() {
+		p.abortSessionStart(run, "resume_cancelled")
+		return context.Cause(run.ctx)
+	}
 	sid := cmd.SessionID
-	// 「查活 + 置 in-flight 占位」在同一把 p.mu 下原子化——旧 check-then-act（查完释放锁
-	// 再 spawn）在双击窗口内会让两个 `codex resume <同一 uuid>` 并发起跑，后者覆盖 sessions map、前者成孤儿
-	// 泵字节。已在跑 / 同 sid resume 已在途 → 幂等成功，不二次重挂。spawn 失败由 defer 回滚占位（可重试）。
-	p.mu.Lock()
-	if _, alive := p.sessions[sid]; alive {
-		p.mu.Unlock()
-		return nil
+	fail := func(code, message string) {
+		p.finishResumeRun(run, code, true, message, nil)
 	}
-	if p.resumeInflight[sid] {
-		p.mu.Unlock()
-		return nil
-	}
-	p.resumeInflight[sid] = true
-	p.mu.Unlock()
-	defer func() {
-		// spawn 成功时会话已入 p.sessions（spawnPTYSession 持 p.mu 插入），后续重复请求走「已在跑」幂等路；
-		// 失败时回滚占位允许用户重试。两种情况占位都该释放。
-		p.mu.Lock()
-		delete(p.resumeInflight, sid)
-		p.mu.Unlock()
-	}()
 	// DSH 的 ACP 会话：续接信息在账本目录的 dsh-state 里（只有 ACP 承载写它），按原 nativeId 做 session/resume。
 	st, ok, serr := p.dshResumeState(sid)
 	if serr != nil {
-		p.emitSessionErrorForRequest(cmd.RequestID, sid, "resume_state_corrupt", "该会话的续接记录已损坏，无法恢复。", "")
+		fail("resume_state_corrupt", "该会话的续接记录已损坏，无法恢复。")
 		return serr
 	}
 	if ok {
-		return p.resumeACP(cmd, st, receivedAt.Add(runtimeACPBudget))
+		return p.resumeACP(cmd, st, receivedAt.Add(runtimeACPBudget), run)
 	}
 	rec, ok := p.state.get(sid)
 	if !ok || !rec.Ended {
-		p.emitSessionError(sid, "resume_no_record",
-			"该会话的续接记录已不存在（超出可恢复窗口 / 记录已清 / 智能体重装），无法恢复。", "")
+		fail("resume_no_record",
+			"该会话的续接记录已不存在（超出可恢复窗口 / 记录已清 / 智能体重装），无法恢复。")
 		return fmt.Errorf("daemon: resume 记录缺失或非终结态 %s", sid)
+	}
+	if err := run.ctx.Err(); err != nil {
+		p.abortSessionStart(run, "resume_cancelled")
+		return err
 	}
 	if cmd.PermissionMode != "" {
 		if !validResumePermissionMode(rec.Vendor, cmd.PermissionMode) {
-			p.emitSessionErrorForRequest(cmd.RequestID, sid, "permission_mode_invalid", "", "")
+			fail("permission_mode_invalid", "")
 			return errors.New("permission_mode_invalid")
 		}
 		rec.PermissionMode = cmd.PermissionMode
 	}
 	if !ttySpecFor(rec.Vendor).canResume() {
-		p.emitSessionError(sid, "resume_unsupported",
-			fmt.Sprintf("智能体 %s 暂不支持恢复会话（无原生 resume 原语）。", rec.Agent), "")
+		fail("resume_unsupported",
+			fmt.Sprintf("智能体 %s 暂不支持恢复会话（无原生 resume 原语）。", rec.Agent))
 		return fmt.Errorf("daemon: vendor %q 无 resume 原语", rec.Vendor)
 	}
 	if !recordResumable(rec) {
-		p.emitSessionError(sid, "resume_no_context",
-			"该会话上下文未落盘（异常终止 / 未产生可恢复记录），恢复只会得到空白会话——故诚实拒绝，不冒充续接。", "")
+		fail("resume_no_context",
+			"该会话上下文未落盘（异常终止 / 未产生可恢复记录），恢复只会得到空白会话——故诚实拒绝，不冒充续接。")
 		return fmt.Errorf("daemon: 会话 %s 上下文未落盘、不可恢复", sid)
 	}
 	spec := p.cfg.AgentSpecFor(rec.Vendor)
 	if spec.Bin == "" && !isManagedAgentVendor(rec.Vendor) {
-		p.emitSessionError(sid, "resume_unsupported", fmt.Sprintf("智能体 %s 未配置可执行，无法恢复。", rec.Agent), "")
+		fail("resume_unsupported", fmt.Sprintf("智能体 %s 未配置可执行，无法恢复。", rec.Agent))
 		return fmt.Errorf("daemon: vendor %q 无 bin", rec.Vendor)
+	}
+	if err := run.ctx.Err(); err != nil {
+		p.abortSessionStart(run, "resume_cancelled")
+		return err
 	}
 	workspace, err := canonicalWorkspaceForCommand(rec.Workspace, cmd.WorkspacePolicy)
 	if err != nil {
-		p.emitSessionError(sid, "resume_no_context", "会话工作区已不可用（被删除 / 移动），无法恢复。", "")
+		fail("resume_no_context", "会话工作区已不可用（被删除 / 移动），无法恢复。")
 		return fmt.Errorf("daemon: resume workspace 无效 %s: %w", sid, err)
 	}
 	// 登录自检（同 StartAgent 主路红线 G1）：resume 视同起真 TUI，未登录不静默起。
 	if st := probeVendorLogin(rec.Vendor, workspace); !st.loggedIn {
-		p.emitSessionError(sid, "agent_not_logged_in", fmt.Sprintf("该机 %s 未登录，%s", rec.Agent, st.hint), "")
+		fail("agent_not_logged_in", fmt.Sprintf("该机 %s 未登录，%s", rec.Agent, st.hint))
 		return fmt.Errorf("daemon: 该机 %s 未登录", rec.Vendor)
 	}
-	if err := preflightPermissionModeFn(p.ctx, spec, rec.Vendor, rec.PermissionMode, workspace); err != nil {
-		p.emitSessionError(sid, "permission_mode_cli_unsupported",
-			fmt.Sprintf("当前安装的 %s 无法安全恢复权限档 %q：%v", rec.Agent, rec.PermissionMode, err), "")
+	if err := run.ctx.Err(); err != nil {
+		p.abortSessionStart(run, "resume_cancelled")
+		return err
+	}
+	if err := preflightPermissionModeFn(run.ctx, spec, rec.Vendor, rec.PermissionMode, workspace); err != nil {
+		fail("permission_mode_cli_unsupported",
+			fmt.Sprintf("当前安装的 %s 无法安全恢复权限档 %q：%v", rec.Agent, rec.PermissionMode, err))
 		return fmt.Errorf("daemon: resume permission mode preflight: %w", err)
 	}
+	if err := run.ctx.Err(); err != nil {
+		p.abortSessionStart(run, "resume_cancelled")
+		return err
+	}
 	meta := sessionMeta{
-		lifecycleRunID: cmd.RunID,
-		requestID:      cmd.RequestID,
-		appMCP:         cmd.AppMCP, appEnv: cmd.AppEnv, appMCPLoaded: true, appMCPUnavailable: cmd.AppMCPUnavailable,
+		run: run, lifecycleRunID: cmd.RunID,
+		requestID: cmd.RequestID,
+		appMCP:    cmd.AppMCP, appEnv: cmd.AppEnv, appMCPLoaded: true, appMCPUnavailable: cmd.AppMCPUnavailable,
 		agent: rec.Agent, vendor: rec.Vendor, workspace: workspace,
 		cols: rec.Cols, rows: rec.Rows, permissionMode: rec.PermissionMode, effort: rec.Effort, model: rec.Model,
 		actionProjectID: rec.ActionProjectID, actionWorkOrderID: rec.ActionWorkOrderID,
 		actionRole: rec.ActionRole, actionAttempt: rec.ActionAttempt,
 	}
-	if err := p.bindArbiterRun(sid, rec.Vendor, cmd.RunID, cmd.RequestID); err != nil {
+	if err := p.bindArbiterResume(sid, rec.Vendor, cmd.RunID); err != nil {
+		fail("arbiter_unavailable", err.Error())
 		return err
 	}
 	// spawnPTYSession 复用原 sessionID + resumeKey 重挂、emit session.started（既有激活路），并 upsert
 	// 覆盖 Ended 记录为运行态（Ended 自动清）。
 	if err := p.spawnPTYSession(sid, spec, meta, true /*emitStarted*/, rec.ResumeKey, rec.Cols, rec.Rows); err != nil {
-		p.emitSessionError(sid, "resume_failed", fmt.Sprintf("恢复会话失败：%v", err), "")
+		p.finishResumeSpawnFailure(run, err, fmt.Sprintf("恢复会话失败：%v", err))
 		return err
 	}
 	p.log.Info("已恢复会话（用户主动 resume）", zap.String("session", sid),
@@ -1964,6 +2002,7 @@ func (p *ProcSupervisor) finishTermSession(sessionID string, sess adapter.Sessio
 	// goroutine 后取锁必观测到 true）：自更新强制清理在途时**绝不移除持久化**——见下方 state.remove 注。
 	drainingNow := p.draining.Load()
 	if stillMine {
+		p.noteRunFinishingLocked(sessionID, meta)
 		delete(p.sessions, sessionID)
 		delete(p.sessMeta, sessionID)
 		p.forgetRuntimeObservation(sessionID)
@@ -1974,6 +2013,7 @@ func (p *ProcSupervisor) finishTermSession(sessionID string, sess adapter.Sessio
 		delete(p.tuiClosing, sessionID)
 	}
 	p.mu.Unlock()
+	defer p.finishRunCleanup(sessionID, meta)
 	p.noteSessionClosed(stillMine) // 会话真结束 → 触发在途避让升级复检（非 draining 时）
 	// 会话真结束（进程退出 / kill）→ 不再删持久化记录、改标 Ended（保留 ResumeKey/Workspace/
 	// 尺寸），供用户后续点「恢复会话」按原 sessionID 重挂。cleanExit = 进程**真·正常退出**（非 kite kill

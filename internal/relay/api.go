@@ -858,6 +858,15 @@ func (a *App) reopenSession(c *gin.Context) {
 // reopenSessionAs 以 actor 身份恢复一个已结束会话。返回空串 = 已下发恢复；"resuming" = 已有一次在途
 // （幂等、不二次下发、不重复落审计）；其余为稳定拒绝码。auditExtra 追加在审计明细后。
 func (a *App) reopenSessionAs(ctx context.Context, actor, sid, auditExtra string, mode wire.PermissionMode, checkedGeneration ...uint64) string {
+	return a.reopenSessionAsWithDispatch(ctx, actor, sid, auditExtra, mode, nil, checkedGeneration...)
+}
+
+type resumeDispatch struct {
+	runID        string
+	runCancelCap bool
+}
+
+func (a *App) reopenSessionAsWithDispatch(ctx context.Context, actor, sid, auditExtra string, mode wire.PermissionMode, dispatched *resumeDispatch, checkedGeneration ...uint64) string {
 	unlockLifecycle := a.lockSessionLifecycle(sid)
 	defer unlockLifecycle()
 	if !a.sessionAccessibleTo(actor, sid) {
@@ -932,7 +941,7 @@ func (a *App) reopenSessionAs(ctx context.Context, actor, sid, auditExtra string
 		}
 		return "resuming"
 	}
-	prepared, reopened := a.sessions.Reopen(sid, !a.agentEchoesRunID(sess.MachineID, sess.Agent))
+	prepared, reopened := a.sessions.Reopen(sid, !a.resumeEchoesRunID(sess.MachineID))
 	if !reopened {
 		a.resumeInflight.clear(sid)
 		if resumeRequestID != "" {
@@ -963,7 +972,7 @@ func (a *App) reopenSessionAs(ctx context.Context, actor, sid, auditExtra string
 		}
 		return "internal"
 	}
-	gen, err := a.hub.sendToDaemonCheckedGen(sess.MachineID, f, expected)
+	conn, err := a.hub.sendToDaemonCheckedConn(sess.MachineID, f, expected)
 	if err != nil {
 		_, _, _ = a.sessions.DoneDurable(sid, wire.DSRErrorStartFailed, sess.Resumable)
 		_ = a.publishCurrentPhase(sid)
@@ -973,7 +982,13 @@ func (a *App) reopenSessionAs(ctx context.Context, actor, sid, auditExtra string
 		}
 		return sanitizeReasonCode(err.Error())
 	}
-	a.sessions.MarkLifecycleDispatched(sid, prepared.RunID, gen)
+	a.sessions.MarkLifecycleDispatched(sid, prepared.RunID, conn.admissionGen)
+	if dispatched != nil {
+		*dispatched = resumeDispatch{runID: prepared.RunID, runCancelCap: conn.runCancelCap}
+	}
+	if conn.eventAckCap && resumeRunID != "" && (!isACPSession(sess) || auditExtra == "permission_switch") {
+		a.resumeRuns.dispatch(prepared, conn, a.sessions.now())
+	}
 	a.reconcileContinuedTask(ctx, sess)
 	a.broadcastFleet()
 	if auditExtra != "permission_switch" {
