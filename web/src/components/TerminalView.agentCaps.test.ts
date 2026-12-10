@@ -29,7 +29,7 @@ beforeEach(() => {
     keyHandler = h as typeof keyHandler
     return attach.call(this, h)
   })
-  for (const m of ['requestTermSnapshot', 'sendTermResize', 'sendTermInput', 'sendTermWatch'] as const) if (m in kite) vi.spyOn(kite as never, m).mockImplementation(() => true as never)
+  for (const m of ['requestTermSnapshot', 'sendTermResize', 'sendTermInput', 'sendTermWatch'] as const) if (m in kite) vi.spyOn(kite as unknown as Record<string, () => unknown>, m).mockImplementation(() => true)
 })
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers() })
 

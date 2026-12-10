@@ -26,7 +26,8 @@ const catalog = vi.hoisted(() => ({ rows: [] as AgentCatalogItem[] }))
 const runOpts = vi.hoisted(() => ({ models: [] as ModelOption[], efforts: [] as EffortOption[] }))
 vi.mock('../api/agentCatalog', async (orig) => ({ ...(await orig<typeof import('../api/agentCatalog')>()), fetchAgentCatalog: async () => catalog.rows }))
 vi.mock('../api/modelOptions', async (orig) => ({ ...(await orig<typeof import('../api/modelOptions')>()), fetchRunOptions: async () => ({ models: runOpts.models, efforts: runOpts.efforts }) }))
-const readinessCheck = vi.hoisted(() => vi.fn((_machineId: string, _agent: string) => new Promise<null>(() => {}))  // 检查进行中：面板停在「正在检查」)
+// 检查一直在进行中：面板停在「正在检查」。
+const readinessCheck = vi.hoisted(() => vi.fn((_machineId: string, _agent: string) => new Promise<null>(() => {})))
 vi.mock('../api/agentReadiness', async (orig) => ({ ...(await orig<typeof import('../api/agentReadiness')>()), checkAgentReadiness: readinessCheck }))
 vi.mock('../api/memory', async (orig) => ({ ...(await orig<typeof import('../api/memory')>()), fetchMemoryFacts: async () => [] }))
 
