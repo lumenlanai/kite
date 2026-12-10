@@ -1250,6 +1250,11 @@ func TestACPSendNowRelayPath(t *testing.T) {
 				if got := lookup(); got.Generation != "" {
 					t.Fatalf("borrowed generation survived: %+v", got)
 				}
+				a.sendSessionDelivery(ctx, lookup())
+				reply("ready", "", "", "")
+				if frames := termDelivers(dc); len(frames) != 0 {
+					t.Fatalf("retries borrowed another generation before the boundary: %+v", frames)
+				}
 				if err := a.phaseTurnDone(wire.TurnDone{SessionID: s.ID, Generation: gen, Code: "completed"}); err != nil {
 					t.Fatal(err)
 				}

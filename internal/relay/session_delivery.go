@@ -355,6 +355,12 @@ func hookHeld(d sessionDelivery) bool {
 	return hookWaiting(d) && d.Generation != ""
 }
 
+func acpWaitForTurn(d sessionDelivery, s Session) bool {
+	return isACPSession(s) && d.Generation == "" && d.Outcome == wire.DeliverWaiting &&
+		(d.Reason == wire.WaitTurn || d.Reason == wire.WaitTurnNoInterject) &&
+		turnStartBlockedReason(s, false) == turnStartBlockedRunning
+}
+
 func carrierHeld(d sessionDelivery, s Session) bool {
 	return isACPSession(s) && d.State == "inflight" && d.Generation != "" &&
 		d.Outcome == wire.DeliverWaiting && d.Reason == wire.WaitAnswer
@@ -523,14 +529,14 @@ func (a *App) sendSessionDelivery(ctx context.Context, d sessionDelivery) {
 		a.cancelUnwrittenSessionDelivery(ctx, d, s)
 		return
 	}
-	if !a.hub.DaemonSupportsTermDeliver(s.MachineID) {
+	if !a.hub.DaemonSupportsTermDeliver(s.MachineID) || acpWaitForTurn(d, s) {
 		return
 	}
-	if internal && !a.hub.DaemonSupportsTermDeliverNativeQueue(s.MachineID) {
+	if internal && !isACPSession(s) && !a.hub.DaemonSupportsTermDeliverNativeQueue(s.MachineID) {
 		a.holdDeliveryForTurn(ctx, &d, s, "native_queue_daemon_update_required")
 		return
 	}
-	if internal && s.Phase == wire.PhaseTurnRunning && s.PhaseGeneration != "" && !hookWaiting(d) {
+	if internal && !isACPSession(s) && s.Phase == wire.PhaseTurnRunning && s.PhaseGeneration != "" && !hookWaiting(d) {
 		d.Generation = s.PhaseGeneration
 	}
 	deadline := a.deliveryDeadline(d, s)
@@ -953,6 +959,9 @@ func (a *App) applyDeliveryResult(ctx context.Context, s Session, d sessionDeliv
 		}
 	}
 	if res.Outcome == wire.DeliverReady {
+		if acpWaitForTurn(d, s) {
+			return
+		}
 		owner, owned, ownerErr := lookupMachineOwner(a.authn, s.MachineID)
 		if _, code := a.deliverySession(d.Owner, s.ID, true); code != "" || ownerErr != nil || !owned || owner != d.Recipient || d.Reason == "permission_revoked" {
 			a.cancelUnwrittenSessionDelivery(ctx, d, s)
