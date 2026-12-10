@@ -563,6 +563,9 @@
       "name": "kite_set_member_events"
     },
     {
+      "name": "kite_set_ops_policy"
+    },
+    {
       "name": "kite_set_ssh_server_state"
     },
     {

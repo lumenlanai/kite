@@ -311,6 +311,17 @@ func (s mcpStore) updateService(ctx context.Context, v mcpService, patch MCPServ
 	})
 }
 
+func lockOpsPolicyService(ctx context.Context, tx *sql.Tx, svc mcpService) (mcpService, error) {
+	current, err := scanMCPService(tx.QueryRowContext(ctx, "SELECT "+mcpServiceColumns+" FROM mcp_services WHERE id=? FOR UPDATE", svc.ID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return current, mcpFailure("mcp_service_not_found", "")
+	}
+	if err == nil && (current.Scope != svc.Scope || current.ScopeID != svc.ScopeID || current.CatalogID != svc.CatalogID) {
+		err = mcpFailure("ops_preview_stale", "")
+	}
+	return current, err
+}
+
 func updateMCPServicePolicy(ctx context.Context, tx *sql.Tx, id string, policy wire.OpsPolicy) error {
 	result, err := tx.ExecContext(ctx, `UPDATE mcp_services SET read_mode=?,write_mode=?,cost_mode=?,delete_mode=?,unrated_mode=?,
 		updated_at_ms=GREATEST(updated_at_ms+1,?) WHERE id=?`,

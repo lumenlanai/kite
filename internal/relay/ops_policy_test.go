@@ -44,7 +44,7 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		var body string
 		switch req.PostForm.Get("Action") {
 		case "DescribeInstances":
-			body = `{"TotalCount":1,"Instances":{"Instance":[{"InstanceId":"i-fixture","InstanceName":"Fixture","Status":"Stopped","InstanceType":"ecs.e-c1m1.large","ImageId":"ubuntu-fixture","ZoneId":"cn-hangzhou-h"}]}}`
+			body = `{"TotalCount":1,"Instances":{"Instance":[{"InstanceId":"i-fixture","InstanceName":"Fixture","Status":"Running","InstanceType":"ecs.e-c1m1.large","ImageId":"ubuntu-fixture","ZoneId":"cn-hangzhou-h","PublicIpAddress":{"IpAddress":["192.0.2.12"]}}]}}`
 		case "DescribePrice":
 			body = `{"PriceInfo":{"Price":{"TradePrice":1.23,"Currency":"CNY"}}}`
 		default:
@@ -105,8 +105,10 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 			return w.Body.String()
 		}
 		mcpCheck.Contains(t, rpc("kite_call_mcp_tool", cost), `"code":"ops_not_allowed"`)
-		read := rpc("kite_list_ops_resources", gin.H{"serviceId": service.ServiceID})
-		mcpCheck.Contains(t, read, `"access":"not_allowed"`)
+		var read wire.OpsResources
+		mcpCheck.True(t, client.Tool(t, "kite_list_ops_resources", gin.H{"serviceId": service.ServiceID}, &read))
+		mcpCheck.Equal(t, "not_allowed", read.Access)
+		mcpCheck.Equal(t, []wire.OpsResource{}, read.Rows)
 	})
 	t.Run("internal Open", func(t *testing.T) {
 		for _, test := range []struct {
@@ -143,6 +145,43 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		call := web.Request(http.MethodPost, "/v1/ops/calls", gin.H{"serviceId": service.ServiceID, "tool": "start_server", "arguments": cost.Arguments})
 		mcpCheck.Equal(t, 200, call.Code, call.Body.String())
 		mcpCheck.Contains(t, call.Body.String(), `"status":"needs_confirmation"`)
+	})
+	t.Run("terminal projection is outside the overview cache", func(t *testing.T) {
+		app.sshDB, app.sshServersOn = app.mcp.store.db, true
+		read := func() wire.OpsResource {
+			t.Helper()
+			res := web.Request(http.MethodGet, "/v1/ops/overview", nil)
+			mcpCheck.Equal(t, 200, res.Code, res.Body.String())
+			var view wire.OpsOverview
+			mcpCheck.NoError(t, json.Unmarshal(res.Body.Bytes(), &view))
+			mcpCheck.Len(t, view.Connections, 1)
+			mcpCheck.Len(t, view.Connections[0].Resources.Rows, 1)
+			return view.Connections[0].Resources.Rows[0]
+		}
+		initial := read().Terminal
+		mcpCheck.Equal(t, "not_joined", initial.State)
+		mcpCheck.True(t, initial.Joinable)
+		upstreamBefore := upstreamCalls.Load()
+		var want string
+		for i, name := range []string{"old", "new"} {
+			ssh, err := app.createSSHServer(t.Context(), "user-alice", wire.SSHServerCreateRequest{
+				Scope: wire.SSHServerScope{Kind: "personal"}, Name: name, Host: "192.0.2.12", Port: 2200 + i,
+				Username: name, AuthMethod: "key", IdempotencyKey: "link-" + name,
+			})
+			mcpCheck.NoError(t, err)
+			_, err = app.sshDB.ExecContext(t.Context(), "UPDATE ssh_servers SET created_at_ms=? WHERE id=?", i+1, ssh.ServerID)
+			mcpCheck.NoError(t, err)
+			want = ssh.ServerID
+			t.Cleanup(func() {
+				_, err := app.sshDB.ExecContext(context.WithoutCancel(t.Context()), "DELETE FROM ssh_servers WHERE id=?", ssh.ServerID)
+				mcpCheck.NoError(t, err)
+			})
+		}
+		linked := read().Terminal
+		mcpCheck.Equal(t, "needs_fix", linked.State)
+		mcpCheck.Equal(t, want, linked.ServerID)
+		mcpCheck.Equal(t, "new@192.0.2.12:2201", linked.Address)
+		mcpCheck.Equal(t, upstreamBefore, upstreamCalls.Load(), "linker results must not be cached with the resource rows")
 	})
 	t.Run("invalid cost mode", func(t *testing.T) {
 		invalid := gin.H{"read": "off", "write": "off", "cost": "direct", "delete": "off", "unrated": "off"}

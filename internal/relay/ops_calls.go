@@ -778,7 +778,7 @@ func (a *App) executeClaimedOps(ctx context.Context, call opsCall, svc mcpServic
 		return nil, mcpFailure("mcp_tool_unknown", "")
 	}
 	input := ext.OpsInternalCall{Owner: call.Owner, Member: call.Member, ServiceID: svc.ID, Tool: tool.Name,
-		Args: args, Via: call.Via, SessionID: call.SessionID, ActionID: call.ActionID}
+		Args: args, Via: call.Via, SessionID: call.SessionID, ActionID: call.ActionID, Agent: false}
 	prepared, err := hooks.PrepareOpsInternal(ctx, call.ID, input)
 	if err != nil {
 		return nil, opsHookError(opsFailureCode(err))

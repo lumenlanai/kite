@@ -201,17 +201,6 @@ func (a *App) setOpsPolicy(ctx context.Context, who mcpCaller, raw json.RawMessa
 	return opsPolicyResult{Status: "needs_confirmation", DecisionID: ids[0]}, nil
 }
 
-func lockOpsPolicyService(ctx context.Context, tx *sql.Tx, svc mcpService) (mcpService, error) {
-	current, err := scanMCPService(tx.QueryRowContext(ctx, "SELECT "+mcpServiceColumns+" FROM mcp_services WHERE id=? FOR UPDATE", svc.ID))
-	if errors.Is(err, sql.ErrNoRows) {
-		return current, mcpFailure("mcp_service_not_found", "")
-	}
-	if err == nil && (current.Scope != svc.Scope || current.ScopeID != svc.ScopeID || current.CatalogID != svc.CatalogID) {
-		err = mcpFailure("ops_preview_stale", "")
-	}
-	return current, err
-}
-
 func (a *App) saveOpsPolicy(ctx context.Context, svc mcpService, who mcpCaller, policy wire.OpsPolicy, key string) (wire.OpsPolicy, error) {
 	args, _ := json.Marshal(policy)
 	call := a.opsAgentCall(who, svc, mcpCatalogTool{Name: opsPolicyTool, Risk: "write"}, args)
