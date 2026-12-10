@@ -1102,6 +1102,8 @@ func TestDeliveredReceiptSettlesWhateverGeneration(t *testing.T) {
 		app := newTestApp()
 		dc := seedOwnedMachine(app, "alice", "M1", "")
 		dc.termDeliverJoinCap = true
+		app.registry.ApplyReportedAgents("M1", []AgentInfo{{Name: "deepseek", Vendor: "deepseek-harness", Installed: true,
+			Caps: &wire.AgentCaps{ACP: true, SendNowMode: "turn_end"}}}, MachineScope{})
 		if err := app.sessions.Start(wire.SessionStarted{SessionID: "s1", MachineID: "M1", Agent: "deepseek", Vendor: "deepseek-harness", Transport: wire.SessionTransportACP, StartedBy: "alice"}); err != nil {
 			t.Fatal(err)
 		}
@@ -1214,7 +1216,7 @@ func TestACPSendNowRelayPath(t *testing.T) {
 			case "rejected":
 				var err error
 				d, err = a.queueSessionDelivery(ctx, "alice", s.ID, "B", "可重发原文", "web", nil, deliveryOpts{WhenBusy: "interject",
-					Attachments: []wire.DeliverAttachment{{Name: "notice.txt", Path: "/w/notice.txt"}}})
+					Attachments: []wire.DeliverAttachment{{Name: "notice.txt", Path: "/w/.kite-uploads/acp-fixture/notice.txt", Mime: "text/plain", Size: 32}}})
 				if err != nil {
 					t.Fatal(err)
 				}
