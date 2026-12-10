@@ -567,7 +567,7 @@ var agentRows = map[string]agentRow{
 			},
 		},
 		verified: []verifyNote{
-			{capability: "conv-page", source: "TestRealCLIClaudeNewSessionThreeMessages; TestRealCLIClaudeQuestionCardAnswersTwoQuestions", level: verifyReal},
+			{capability: "conv-page", form: wire.ConvFeaturePageV1, source: "TestRealCLIClaudeNewSessionThreeMessages; TestRealCLIClaudeQuestionCardAnswersTwoQuestions", level: verifyReal},
 			{capability: "draft-stash", form: "ctrl+s", source: "TestRealCLIClaudeDeliveryPreservesDraft; TestRealCLIDeliveryTxClaudeCode/long_user_paste_restored_in_full", level: verifyReal},
 		},
 		flagGates: []flagGate{
@@ -719,7 +719,7 @@ var agentRows = map[string]agentRow{
 	"codex": {
 		loginCommand: &wire.AgentLogin{Where: wire.AgentLoginWhereShell, Command: "codex login"},
 		verified: []verifyNote{
-			{capability: "conv-page", source: "TestRealCLICodexNewSessionThreeMessages", level: verifyReal},
+			{capability: "conv-page", form: wire.ConvFeaturePageV1, source: "TestRealCLICodexNewSessionThreeMessages", level: verifyReal},
 		},
 		account: accountSpec{
 			quotaProcessEnv: []string{"CODEX_HOME", "OPENAI_API_KEY", "CODEX_ACCESS_TOKEN"},
@@ -1134,7 +1134,7 @@ var agentRows = map[string]agentRow{
 	"opencode": {
 		loginCommand: &wire.AgentLogin{Where: wire.AgentLoginWhereShell, Command: "opencode auth login"},
 		verified: []verifyNote{
-			{capability: "conv-page", source: "TestRealCLIOpenCodeConversation", level: verifyReal},
+			{capability: "conv-page", form: wire.ConvFeaturePageV1, source: "TestRealCLIOpenCodeConversation", level: verifyReal},
 		},
 		account:         accountSpec{quotaUnsupported: "opencode_account_quota_not_exported", quotaReason: wire.AgentQuotaReasonNoUnifiedQuota},
 		perModelEfforts: true,

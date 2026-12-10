@@ -987,7 +987,7 @@ func agentCapabilitySnapshot(t *testing.T) []string {
 		rows = append(rows, "_zero\t"+key+"\t"+strconv.Itoa(count))
 	}
 	slices.Sort(rows)
-	if missing {
+	if missing || !slices.Equal(rows, snapshot.Read(t, fixture)) {
 		body, err := json.MarshalIndent(rows, "", "  ")
 		if err != nil {
 			t.Fatal(err)

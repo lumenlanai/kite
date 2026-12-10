@@ -26,7 +26,7 @@ it('reads only the current snapshot for the machine and its visible catalog', ()
 
   expect(facts.of(machine.id, agent.name)).toMatchObject({ presence: 'available', online: true, info: { readiness: false } })
   expect(facts.bySession({ machineId: machine.id, agent: agent.name }).info).toEqual(agent)
-  expect(facts.of(machine.id, 'deepseek')).toMatchObject({ presence: 'catalog_only', info: null })
+  expect(facts.of(machine.id, 'kimi')).toMatchObject({ presence: 'catalog_only', info: null })
   expect(facts.of(machine.id, 'unknown-sample')).toMatchObject({ presence: 'unknown', info: null, row: null })
   fleet.applySnapshot(shared)
   expect(facts.of(machine.id, agent.name)).toMatchObject({ presence: 'available', row: null })
@@ -56,4 +56,25 @@ it('prefers snapshot display names and replaces registered names as a table', ()
   setAgentDisplays([])
   expect(facts.displayOf('claude')).toBe('claude')
   expect(facts.displayOf('claude-code')).toBe('claude-code')
+})
+
+it('reads sendNowMode unchanged even when the reported agent identity changes', () => {
+  const { owner } = fixture()
+  const machine = owner.machines.find((m) => m.id === 'fixture-current')!
+  const fleet = useFleetStore()
+  const facts = useAgentFactsStore()
+  fleet.applySnapshot(owner)
+  const cases = { codex: 'join', deepseek: 'turn_end', claude: 'terminal_queue', 'qwen-code': 'none' } as const
+  for (const [agent, mode] of Object.entries(cases)) {
+    expect(facts.cap(facts.of(machine.id, agent), 'sendNowMode')).toBe(mode)
+  }
+  const renamed = structuredClone(owner)
+  const agents = renamed.machines.find((m) => m.id === machine.id)!.agents
+  agents.forEach((agent, index) => { agent.name = agent.vendor = `fixture-agent-${index}` })
+  fleet.applySnapshot(renamed)
+  agents.forEach((agent) => expect(facts.cap(facts.of(machine.id, agent.name), 'sendNowMode')).toBe(agent.caps?.sendNowMode))
+  const unknown = agents.find((agent) => agent.caps)!
+  Reflect.set(unknown.caps!, 'sendNowMode', 'future_mode')
+  fleet.applySnapshot(renamed)
+  expect(facts.cap(facts.of(machine.id, unknown.name), 'sendNowMode')).toBe('future_mode')
 })

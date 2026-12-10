@@ -25,7 +25,7 @@ func TestDirectTerminalPasteRouting(t *testing.T) {
 			result := make(chan error, 1)
 			go func() {
 				raw, _ := json.Marshal(sessionToolArgs{SessionID: sid, BatchID: batch, Text: text, Submit: true})
-				_, err := app.agentToolCall(context.Background(), agentCredential{Owner: owner}, sessiontools.Input, raw)
+				_, err := app.agentToolCall(context.Background(), agentCredential{Owner: owner, Scopes: []string{"sessions.write"}}, sessiontools.Input, raw)
 				result <- err
 			}()
 			select {

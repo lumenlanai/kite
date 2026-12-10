@@ -38,7 +38,7 @@ func TestModelCatalogGenerationAcrossEndpoints(t *testing.T) {
 		mcpCheck.Equal(t, 1, len(fleet.Machines))
 		mcpCheck.True(t, len(fleet.Machines[0].SupportedAgents) > 0)
 		mcpCheck.Equal(t, want, fleet.Machines[0].SupportedAgents[0])
-		out, callErr := app.agentToolCall(t.Context(), agentCredential{Owner: owner}, sessiontools.ListActionOptions, json.RawMessage("{\"machineId\":\""+machine+"\"}"))
+		out, callErr := app.agentToolCall(t.Context(), agentCredential{Owner: owner, Scopes: []string{"machines.read"}}, sessiontools.ListActionOptions, json.RawMessage("{\"machineId\":\""+machine+"\"}"))
 		mcpCheck.NoError(t, callErr)
 		toolRows, _ := json.Marshal(out)
 		mcpCheck.NoError(t, json.Unmarshal(toolRows, &options))

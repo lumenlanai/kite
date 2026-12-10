@@ -717,8 +717,7 @@ func (a *App) dispatchCurrentDaemonMessage(machineID string, conn *wsConn, mt in
 					a.handleRemoteWorkFrom(machineID, conn, f)
 					return
 				}
-				if f.Type == wire.TypeAgentsUpdated {
-					a.handleAgentsUpdatedFrom(machineID, conn, f)
+				if a.handleDaemonConnectionFrame(machineID, conn, f) {
 					return
 				}
 				if f.Type == wire.TypeDaemonRestartOutbox {
@@ -804,6 +803,17 @@ func (a *App) handleDaemonBinary(machineID string, data []byte) {
 		// per-frame 校验保证 owner 撤 grant 后当帧即断流（与 JSON 路 broadcastSessionEvent 一致收口）。
 		allow,
 	)
+}
+
+// handleDaemonConnectionFrame dispatches frames that need capabilities from the sending connection.
+func (a *App) handleDaemonConnectionFrame(machineID string, conn *wsConn, f wire.Frame) bool {
+	switch f.Type {
+	case wire.TypeAgentsUpdated:
+		a.handleAgentsUpdatedFrom(machineID, conn, f)
+		return true
+	default:
+		return false
+	}
 }
 
 // handleAgentsUpdatedFrom runs with the ingress lock for the connection that sent f.

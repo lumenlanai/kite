@@ -23,18 +23,16 @@ func TestAgentCapabilityFixture(t *testing.T) {
 		t.Skip("fixture records Linux CLI discovery")
 	}
 	dir := t.TempDir()
-	for bin, version := range map[string]string{"claude": "2.1.318 (Claude Code)", "codex": "codex-cli 0.168.0", "opencode": "2.2.6", "qwen": "0.16.2"} {
+	for bin, version := range map[string]string{"claude": "2.1.318 (Claude Code)", "codex": "codex-cli 0.168.0", "opencode": "2.2.6", "qwen": "0.16.2", "dsh": "0.2.1-rc.2"} {
 		if err := os.WriteFile(filepath.Join(dir, bin), []byte("#!/bin/sh\nprintf '%s\\n' '"+version+"'\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	t.Setenv("PATH", dir)
+	t.Setenv(dshBinEnv, filepath.Join(dir, "dsh"))
 	t.Setenv("KITE_DAEMON_AGENTS_DIR", filepath.Join(dir, "managed"))
 	rows := ProbeAgents(context.Background(), []string{"claude", "codex", "opencode", "qwen-code", "deepseek"}, probeOneAgent)
 	for i := range rows {
-		if rows[i].Name == "deepseek" && !rows[i].Installed {
-			continue
-		}
 		if !rows[i].Installed || rows[i].Conversation == nil {
 			t.Fatalf("failed to probe fixture agent %s: %+v", rows[i].Name, rows[i])
 		}

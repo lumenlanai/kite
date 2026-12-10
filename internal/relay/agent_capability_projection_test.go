@@ -71,7 +71,7 @@ func TestAgentCapabilityProjectionAcrossFleetAndTools(t *testing.T) {
 			}
 			http := lifecycleRequest(coreLifecycleRouter(app, Identity{Actor: actor, Kind: credentialWeb}), "GET", "/v1/fleet", nil)
 			mcpCheck.Equal(t, web.Agents, decode(http.Body.Bytes()).Agents)
-			identity := agentCredential{Owner: actor}
+			identity := agentCredential{Owner: actor, Scopes: []string{"machines.read"}}
 			machines, err := app.agentToolCall(t.Context(), identity, "kite_list_machines", json.RawMessage("{}"))
 			mcpCheck.NoError(t, err)
 			machineRows, err := json.Marshal(machines)
