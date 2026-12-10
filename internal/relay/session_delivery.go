@@ -200,6 +200,7 @@ func (a *App) logDelivery(step string, d sessionDelivery, fields ...zap.Field) {
 	}, fields...)...)
 }
 func (a *App) broadcastDeliveryResult(d sessionDelivery, res wire.TermDelivered) {
+	res.ReturnedToStaged = d.Via == wire.DeliverViaACPJoinRejected
 	res.Via = "" // delivery route belongs to audit, not the public receipt
 	res.Reason = publicDeliveryReason(res.Reason)
 	res.Sender, res.DeliveryID, res.Origin = d.Owner, d.DeliveryID, d.Origin
@@ -751,6 +752,9 @@ func (a *App) noteSessionDelivered(machineID string, res wire.TermDelivered) {
 				return
 			}
 			d.State, d.Outcome, d.Reason = "failed", wire.DeliverFailed, res.Reason
+			if res.Via == wire.DeliverViaACPJoinRejected {
+				d.Via = res.Via
+			}
 			d.Revision++
 			changed, err := a.deliveries.finishWrittenFailure(ctx, d)
 			if err != nil || !changed {
@@ -1113,6 +1117,9 @@ func (a *App) applyDeliveryResult(ctx context.Context, s Session, d sessionDeliv
 		if !a.requeueCarrierReceipt(ctx, s, d, &res) {
 			return
 		}
+		if res.Via == wire.DeliverViaACPJoinRejected {
+			d.Via = res.Via
+		}
 		d.State = "failed"
 		if d.Reason == "withdraw_requested" && (res.Reason == "canceled" || res.Reason == "cancelled") {
 			res.Reason = "withdrawn"
@@ -1360,7 +1367,8 @@ func (a *App) getSessionMessages(c *gin.Context) {
 	items := make([]sessionDeliveryReceipt, 0, len(rows))
 	for _, d := range a.withSenders(rows) {
 		d.Reason = publicDeliveryReason(d.Reason)
-		items = append(items, sessionDeliveryReceipt{sessionDelivery: d, Receipt: receiptOf(d), QueuedUntil: a.queuedUntilOf(d, s)})
+		items = append(items, sessionDeliveryReceipt{sessionDelivery: d, Receipt: receiptOf(d), QueuedUntil: a.queuedUntilOf(d, s),
+			ReturnedToStaged: d.Via == wire.DeliverViaACPJoinRejected})
 	}
 	c.JSON(200, gin.H{"items": items, "pendingDeliveryCount": count})
 }

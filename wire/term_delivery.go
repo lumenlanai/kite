@@ -201,11 +201,13 @@ type TermDelivered struct {
 	FailedAttachments []AttachmentFailure `json:"failedAttachments,omitempty"`
 	NotSubmitted      bool                `json:"notSubmitted,omitempty"` // 本次事务没写过提交键（Enter / Tab）。
 	Erased            bool                `json:"erased,omitempty"`
-	Attempt           int                 `json:"attempt,omitempty"`
-	Via               string              `json:"via,omitempty"`
-	Generation        string              `json:"generation,omitempty"`
-	AsFile            []string            `json:"asFile,omitempty"` // 想按图片交付、实际降为文件路径行的附件路径
-	Origin            *DeliveryOrigin     `json:"origin,omitempty"`
+	// ReturnedToStaged tells the page the original is already back in staging.
+	ReturnedToStaged bool            `json:"returnedToStaged,omitempty"`
+	Attempt          int             `json:"attempt,omitempty"`
+	Via              string          `json:"via,omitempty"`
+	Generation       string          `json:"generation,omitempty"`
+	AsFile           []string        `json:"asFile,omitempty"` // 想按图片交付、实际降为文件路径行的附件路径
+	Origin           *DeliveryOrigin `json:"origin,omitempty"`
 	// FromName / FromRole：来源会话的标题与角色（host / member / session），relay 补；页面据此说「谁发来的」。
 	FromName string `json:"fromName,omitempty"`
 	FromRole string `json:"fromRole,omitempty"`

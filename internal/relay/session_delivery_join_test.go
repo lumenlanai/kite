@@ -1287,7 +1287,7 @@ func TestACPSendNowRelayPath(t *testing.T) {
 				}
 				got := lookup()
 				list, err := a.staged.snapshot(ctx, s.ID)
-				if err != nil || len(list.Items) != 1 || list.Items[0].Text != "可重发原文" || len(list.Items[0].Attachments) != 1 || got.Reason != "not_sent" || got.Text != "可重发原文" {
+				if err != nil || len(list.Items) != 1 || list.Items[0].Text != "可重发原文" || len(list.Items[0].Attachments) != 1 || got.Reason != "not_sent" || got.Via != "acp_join_rejected" || got.Text != "可重发原文" {
 					t.Fatalf("rejected delivery=%+v staged=%+v err=%v", got, list, err)
 				}
 				if current, _ := a.sessions.Get(s.ID); current.PhaseGeneration != gen || current.Phase != wire.PhaseTurnRunning {

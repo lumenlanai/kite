@@ -3439,6 +3439,7 @@ export interface TermDelivered {
   generation?: string
   notSubmitted?: boolean
   erased?: boolean
+  returnedToStaged?: boolean
   attempt?: number
   via?: 'pty' | 'queue' | 'acp'
   /** relay 广播给网页时填的送达结论：pending / waiting / committed / queued / delivered / not_confirmed / failed。 */

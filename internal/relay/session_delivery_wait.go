@@ -130,9 +130,10 @@ func (a *App) awaitDelivery(ctx context.Context, d sessionDelivery, limit time.D
 // sessionDeliveryReceipt 是 MCP 回给发送方的回执：在送达记录之上加一个一眼能看懂的结论。
 type sessionDeliveryReceipt struct {
 	sessionDelivery
-	Receipt     string               `json:"receipt"`
-	Question    *deliveryQuestionRef `json:"question,omitempty"`
-	QueuedUntil string               `json:"queuedUntil,omitempty"`
+	Receipt          string               `json:"receipt"`
+	Question         *deliveryQuestionRef `json:"question,omitempty"`
+	QueuedUntil      string               `json:"queuedUntil,omitempty"`
+	ReturnedToStaged bool                 `json:"returnedToStaged,omitempty"`
 }
 
 func (a *App) queuedUntilOf(d sessionDelivery, s Session) string {
