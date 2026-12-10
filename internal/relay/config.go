@@ -127,8 +127,6 @@ type Config struct {
 	HostedRunClients           []string
 	ContainerPricePoints       int
 	CloudServersEnabled        bool
-	ROSConsoleURL              string
-	ROSRegion                  string
 	SSHEgressCIDRs             string
 	CloudServerDenyCIDRs       []netip.Prefix
 	SSHServerDenyCIDRs         []netip.Prefix
@@ -561,8 +559,6 @@ func LoadConfig(edition ext.Edition) (*Config, error) {
 		HostedRunClients:           splitCSV(env("KITE_RELAY_HOSTED_RUN_CLIENTS", "")),
 		ContainerPricePoints:       envInt("KITE_RELAY_CONTAINER_PRICE_POINTS", 2),
 		CloudServersEnabled:        envBool("KITE_RELAY_CLOUD_SERVERS", true),
-		ROSConsoleURL:              env("KITE_RELAY_ROS_CONSOLE_URL", ""),
-		ROSRegion:                  env("KITE_RELAY_ROS_REGION", ""),
 		SSHEgressCIDRs:             env("KITE_RELAY_SSH_EGRESS_CIDRS", ""),
 		Inf:                        loadInfConfig(),
 		Env:                        relayEnv,

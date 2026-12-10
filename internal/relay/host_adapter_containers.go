@@ -247,8 +247,7 @@ func (a *App) ServerProvisioningConfig() ext.ServerProvisioningConfig {
 		return ext.ServerProvisioningConfig{}
 	}
 	return ext.ServerProvisioningConfig{
-		Enabled: cfg.CloudServersEnabled, ConsoleURL: cfg.ROSConsoleURL, InstallBaseURL: cfg.InstallBaseURL,
-		Region: cfg.ROSRegion, SSHEgressCIDRs: cfg.SSHEgressCIDRs,
+		Enabled: cfg.CloudServersEnabled, InstallBaseURL: cfg.InstallBaseURL, SSHEgressCIDRs: cfg.SSHEgressCIDRs,
 	}
 }
 

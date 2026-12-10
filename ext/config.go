@@ -41,9 +41,7 @@ type ConnectionRegistry interface {
 
 type ServerProvisioningConfig struct {
 	Enabled        bool
-	ConsoleURL     string
 	InstallBaseURL string
-	Region         string
 	SSHEgressCIDRs string
 }
 
