@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -380,8 +381,8 @@ func testACPResumeDeniedOrCanceled(t *testing.T, cancelHandshake bool) {
 	l := newResumeTestLink(t)
 	dir := l.sup.deliveryDir(resumeDaemonSID)
 	snapshot := dshStateDoc{ClosedAt: time.Now().UTC().Truncate(time.Millisecond), RunID: "previous",
-		Identity: dshIdentity{PermissionMode: "readOnly"}, NativeID: "native-acp",
-		NativeIDs: []string{"native-acp"}, Agent: "deepseek", Workspace: l.cfg.Workspace,
+		Identity: dshIdentity{PermissionMode: "readOnly"}, NativeID: "d375f779",
+		NativeIDs: []string{"d375f779"}, Agent: "deepseek", Workspace: l.cfg.Workspace,
 	}
 	if err := saveDurableJSON(dir, dshStateFile, snapshot); err != nil {
 		t.Fatal(err)
@@ -391,6 +392,7 @@ func testACPResumeDeniedOrCanceled(t *testing.T, cancelHandshake bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	trace := filepath.Join(t.TempDir(), "trace.jsonl")
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -401,7 +403,7 @@ func testACPResumeDeniedOrCanceled(t *testing.T, cancelHandshake bool) {
 	row, profile := original, *original.acp
 	profile.startManaged = func(lifetime, _ context.Context, _ AgentSpec) (*managedCmd, error) {
 		shell := "/bin/sh"
-		args := []string{"-c", `export KITE_ACP_FAKE_ENTRY=main KITE_ACP_FAKE_MODE=dsh_shape; exec "$1"`, "fixture", self}
+		args := []string{"-c", `export KITE_ACP_FAKE_ENTRY=main KITE_ACP_FAKE_MODE=dsh_shape KITE_ACP_FAKE_TRACE="$2"; exec "$1"`, "fixture", self, trace}
 		if cancelHandshake {
 			args = []string{"-c", `IFS= read -r frame && printf i >&3; while IFS= read -r frame; do :; done`}
 		}

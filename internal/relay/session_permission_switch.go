@@ -23,6 +23,13 @@ type permissionSwitch struct {
 // Includes the daemon's 15-second preflight, process termination and delivery margin.
 const permissionSwitchStopBudget = 45 * time.Second
 
+func (a *App) withPermissionSwitchTimeout(ctx context.Context, budget time.Duration) (context.Context, context.CancelFunc) {
+	if a.permissionSwitchTimeout != nil {
+		return a.permissionSwitchTimeout(ctx, budget)
+	}
+	return context.WithTimeout(ctx, budget)
+}
+
 func (a *App) isPermissionSwitching(sid string) bool {
 	return a.permissionSwitchOf(sid) != nil
 }
@@ -94,7 +101,7 @@ func (a *App) switchSessionPermission(ctx context.Context, owner, sid string, mo
 	}
 	// Once the stop has been sent, finish or roll it back even if the browser disconnected.
 	ctx = context.WithoutCancel(ctx)
-	killDeadline, cancelDeadline := context.WithTimeout(ctx, permissionSwitchStopBudget)
+	killDeadline, cancelDeadline := a.withPermissionSwitchTimeout(ctx, permissionSwitchStopBudget)
 	defer cancelDeadline()
 	killCtx, cancelKill := context.WithCancelCause(killDeadline)
 	defer cancelKill(nil)
@@ -159,7 +166,7 @@ func (a *App) switchSessionPermission(ctx context.Context, owner, sid string, mo
 
 func (a *App) resumeOriginalAfterSwitchTimeout(ctx context.Context, owner, sid string, switching *permissionSwitch) {
 	defer a.endPermissionSwitch(sid, switching)
-	wait, cancel := context.WithTimeout(ctx, resumeAdmitBudgetTerm)
+	wait, cancel := a.withPermissionSwitchTimeout(ctx, resumeAdmitBudgetTerm)
 	defer cancel()
 	if _, _, err := a.waitSessionSB(wait, sid, func(current Session, found bool) bool {
 		return found && current.EndedAt != nil
@@ -183,7 +190,7 @@ func (a *App) resumeWithPermissionMode(ctx context.Context, owner, sid string, m
 }
 
 func (a *App) legacyWaitResume(ctx context.Context, sid string, mode wire.PermissionMode, runID string) resumeRunState {
-	attempt, cancel := context.WithTimeout(ctx, 90*time.Second)
+	attempt, cancel := a.withPermissionSwitchTimeout(ctx, 90*time.Second)
 	defer cancel()
 	session, found, err := a.waitSessionSB(attempt, sid, func(current Session, found bool) bool {
 		return found && (current.EndedAt != nil || current.Running && current.Phase != wire.PhasePreparing)

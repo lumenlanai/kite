@@ -1578,6 +1578,7 @@ type resumeRun struct {
 	reason                      atomic.Value
 	terminalSent                atomic.Bool
 	settled                     chan struct{}
+	settleStarting              func()
 	previous                    *resumeRun
 	startDeliveryID             string
 }
@@ -1620,6 +1621,9 @@ func (p *ProcSupervisor) registerResumeRun(cmd wire.SessionResume) (*resumeRun, 
 }
 
 func (p *ProcSupervisor) settleResumeRun(run *resumeRun) {
+	if run.settleStarting != nil {
+		run.settleStarting()
+	}
 	p.mu.Lock()
 	if p.resumeRuns[run.sessionID] == run {
 		delete(p.resumeRuns, run.sessionID)

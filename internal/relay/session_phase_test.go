@@ -24,24 +24,39 @@ const (
 
 func TestReliableResumeDoneFromOlderDaemon(t *testing.T) {
 	a, conn := newReliableResumeFixture(t)
+	now := time.Now()
+	var advance atomic.Int64
+	a.sessions.now = func() time.Time { return now.Add(time.Duration(advance.Load())) }
 	if _, _, err := a.sessions.DoneDurable(resumeTestSID, "killed", true); err != nil {
 		t.Fatal(err)
 	}
-	for i, code := range []string{"pty_spawn_failed", "resume_no_record"} {
-		if failure := a.reopenSessionAs(t.Context(), resumeTestOwner, resumeTestSID, "", ""); failure != "" {
-			t.Fatalf("reopen: %s", failure)
-		}
-		var resume wire.SessionResume
-		if err := receiveResumeFixtureFrame(t, conn, wire.TypeSessionResume).Decode(&resume); err != nil {
-			t.Fatal(err)
-		}
-		applyResumeFixtureFrame(t, a, conn, int64(2*i+1), wire.TypeSessionDone, wire.SessionDone{
-			SessionID: resumeTestSID, RunID: resume.RunID, Code: code,
-		})
-		if session, _ := a.sessions.Get(resumeTestSID); session.EndedAt == nil || session.Resumable != (i == 0) {
-			t.Fatalf("%s: phase=%s resumable=%t", code, session.Phase, session.Resumable)
+	first := sendResumeFixture(t, a, conn)
+	admitResumeFixture(t, a, conn, 1, first)
+	advance.Store(int64(resumeReadyBudget))
+	a.expireResumeRuns()
+	var kill wire.SessionKill
+	if err := receiveResumeFixtureFrame(t, conn, wire.TypeSessionKill).Decode(&kill); err != nil || kill.RunID != "" {
+		t.Fatalf("old daemon cancel = %+v, %v", kill, err)
+	}
+	a.handleDaemonFrame(resumeTestMachine, mustFrame(t, wire.TypeSessionKillResult, wire.SessionKillResult{
+		SessionID: kill.SessionID, RequestID: kill.RequestID, Status: wire.SessionKillFailed, Code: wire.SessionKillCodeNotFound,
+	}))
+	requireResumeFixtureState(t, a, wire.PhasePreparing, "", false)
+	applyResumeFixtureFrame(t, a, conn, 2, wire.TypeSessionDone, wire.SessionDone{
+		SessionID: resumeTestSID, RunID: first.RunID, Code: "pty_spawn_failed",
+	})
+	requireResumeFixtureState(t, a, wire.PhaseEnded, "pty_spawn_failed", true)
+	second := sendResumeFixture(t, a, conn)
+	applyResumeFixtureFrame(t, a, conn, 3, wire.TypeSessionReady, wire.SessionReady{SessionID: resumeTestSID, RunID: first.RunID})
+	for _, frame := range collectDaemonFrames(conn) {
+		if frame.Type == wire.TypeSessionKill {
+			t.Fatal("late ready closed a newer run on the older daemon")
 		}
 	}
+	applyResumeFixtureFrame(t, a, conn, 4, wire.TypeSessionDone, wire.SessionDone{
+		SessionID: resumeTestSID, RunID: second.RunID, Code: "resume_no_record",
+	})
+	requireResumeFixtureState(t, a, wire.PhaseEnded, "resume_no_record", false)
 }
 
 func TestNativeStartDoesNotReplaceRunningRelayTurn(t *testing.T) {

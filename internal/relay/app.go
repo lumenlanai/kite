@@ -597,10 +597,11 @@ type App struct {
 	// resumeInflight —— session.resume 在途标记（见 resume_inflight.go）：reopenSession
 	// 下发时 begin（重复请求幂等去重）；session.started/session.error 回流即 clear；重连对账分支③凭 active
 	// 把「Ended 但 daemon 报活」的刚复活会话走 Reopen 补投而非误杀 kill。总非 nil（NewAppWithDeps 装配）。
-	resumeInflight      *resumeInflightTracker
-	resumeRuns          resumeRunTracker
-	permissionSwitchMu  sync.Mutex
-	permissionSwitching map[string]*permissionSwitch
+	resumeInflight          *resumeInflightTracker
+	resumeRuns              resumeRunTracker
+	permissionSwitchMu      sync.Mutex
+	permissionSwitching     map[string]*permissionSwitch
+	permissionSwitchTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 
 	// ── 通知外发（群机器人 webhook）──
 	// outboundStore —— per-owner 外发渠道配置存储（nil deps → 内存兜底）。总非 nil。

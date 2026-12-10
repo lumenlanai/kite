@@ -21,6 +21,7 @@ func newResumeTestLink(t *testing.T) *RelayLink {
 	l.cfg.TUIResume = true
 	l.cfg.AgentBins = map[string]AgentSpec{"codex": {Bin: "codex"}, "claude-code": {Bin: "claude"}}
 	t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(t.TempDir(), "daemon.env"))
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	t.Setenv("OPENAI_API_KEY", "kite-test-fixture")
 	t.Setenv("ANTHROPIC_API_KEY", "kite-test-fixture")
 	l.sup = NewProcSupervisor(l.ctx, l.cfg, l.emit, nil, l.log)
@@ -28,6 +29,7 @@ func newResumeTestLink(t *testing.T) *RelayLink {
 	l.sup.SetSessionStartedBarrier(l.reserveAndAwaitSessionStartedWithTimeout)
 	l.sup.SetSessionStartedResolvers(l.commitSessionStarted, l.cancelSessionStarted)
 	l.sup.finishResumeStartReservation = l.completeUnstartedSession
+	t.Cleanup(func() { releaseAndWaitTestSessions(t, l.sup, l.sup.CloseAll) })
 	return l
 }
 
@@ -95,9 +97,17 @@ const resumeDaemonSID = "s-resume-fixture"
 
 func seedTerminalResumeFixture(t *testing.T, l *RelayLink, sid string) {
 	t.Helper()
+	const nativeID = "25036bfa-0000-4000-8000-000000000020"
+	project := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects", encodeClaudeCwd(l.cfg.Workspace))
+	if err := os.MkdirAll(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, nativeID+".jsonl"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := l.sup.state.upsertChecked(persistedSession{
 		SessionID: sid, Agent: "claude", Vendor: "claude-code", Workspace: l.cfg.Workspace,
-		ResumeKey: "25036bfa-0000-4000-8000-000000000020", Cols: 80, Rows: 24,
+		ResumeKey: nativeID, Cols: 80, Rows: 24,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +138,14 @@ func waitResumeOutbox(t *testing.T, l *RelayLink, match func(wire.Frame) bool) w
 		select {
 		case <-l.eventWake:
 		case <-timer.C:
-			t.Fatal("expected lifecycle event did not reach the daemon outbox")
+			var details []string
+			for _, frame := range resumeOutboxFrames(l) {
+				switch frame.Type {
+				case wire.TypeSessionStarted, wire.TypeSessionReady, wire.TypeSessionDone:
+					details = append(details, string(frame.Type)+" "+string(frame.Payload))
+				}
+			}
+			t.Fatalf("expected lifecycle event did not reach the daemon outbox: %v", details)
 		}
 	}
 }

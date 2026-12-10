@@ -1443,15 +1443,17 @@ func validResumePermissionMode(vendor string, mode wire.PermissionMode) bool {
 		slices.Contains(wire.PermissionModeUniversal, string(mode))
 }
 
-func (p *ProcSupervisor) resumeSessionAt(cmd wire.SessionResume, receivedAt time.Time) error {
-	run, duplicate := p.registerResumeRun(cmd)
-	if duplicate {
-		return nil
+func (p *ProcSupervisor) resumeSessionAt(cmd wire.SessionResume, receivedAt time.Time, registered ...*resumeRun) error {
+	var run *resumeRun
+	if len(registered) != 0 {
+		run = registered[0]
+	} else {
+		var duplicate bool
+		run, duplicate = p.registerResumeRun(cmd)
+		if duplicate {
+			return nil
+		}
 	}
-	return p.processResumeRun(cmd, run, receivedAt)
-}
-
-func (p *ProcSupervisor) processResumeRun(cmd wire.SessionResume, run *resumeRun, receivedAt time.Time) error {
 	defer p.settleResumeRun(run)
 	if !p.waitForSupersededRun(run) {
 		p.abortSessionStart(run, "run_conflict")

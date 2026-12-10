@@ -1763,10 +1763,9 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 			}
 			// A delivery immediately behind the resume sees it starting, before the
 			// spawn goroutine gets to its first instruction.
-			settle := l.sup.markStarting(cmd.SessionID)
+			run.settleStarting = l.sup.markStarting(cmd.SessionID)
 			go func() {
-				defer settle()
-				if err := l.sup.processResumeRun(cmd, run, receivedAt); err != nil && !run.cancelled.Load() {
+				if err := l.sup.resumeSessionAt(cmd, receivedAt, run); err != nil && !run.cancelled.Load() {
 					l.log.Warn("恢复会话失败", zap.String("session", cmd.SessionID), zap.Error(err))
 				}
 			}()

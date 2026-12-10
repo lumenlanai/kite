@@ -1,13 +1,13 @@
 package relay
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -379,52 +379,88 @@ func TestPermissionSwitchRecovery(t *testing.T) {
 		assertNoSwitchResume(t, conn)
 	})
 	t.Run("c_slow_stop_restores_original_mode", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			a, conn := newReliableResumeFixture(t)
-			done := startFixtureSwitch(t, a, conn)
-			time.Sleep(permissionSwitchStopBudget + time.Second)
-			requireSwitchResult(t, done, "switch_timeout")
-			applyResumeFixtureFrame(t, a, conn, 1, wire.TypeSessionDone, wire.SessionDone{SessionID: resumeTestSID, Code: "killed", Resumable: true})
-			rollback := receiveResumeFixtureRequest(t, conn)
-			if rollback.PermissionMode != "bypassPermissions" {
-				t.Fatalf("rollback mode = %s", rollback.PermissionMode)
-			}
-			admitResumeFixture(t, a, conn, 2, rollback)
-			applyResumeFixtureFrame(t, a, conn, 3, wire.TypeSessionReady, wire.SessionReady{SessionID: resumeTestSID, RunID: rollback.RunID})
-			synctest.Wait()
-			requireResumeFixtureState(t, a, wire.PhaseReady, "", false)
-		})
+		a, conn := newReliableResumeFixture(t)
+		deadlines := fakeSwitchDeadlines(a)
+		done := startFixtureSwitch(t, a, conn)
+		expireSwitchDeadline(t, deadlines, permissionSwitchStopBudget)
+		requireSwitchResult(t, done, "switch_timeout")
+		applyResumeFixtureFrame(t, a, conn, 1, wire.TypeSessionDone, wire.SessionDone{SessionID: resumeTestSID, Code: "killed", Resumable: true})
+		rollback := receiveResumeFixtureRequest(t, conn)
+		if rollback.PermissionMode != "bypassPermissions" {
+			t.Fatalf("rollback mode = %s", rollback.PermissionMode)
+		}
+		admitResumeFixture(t, a, conn, 2, rollback)
+		applyResumeFixtureFrame(t, a, conn, 3, wire.TypeSessionReady, wire.SessionReady{SessionID: resumeTestSID, RunID: rollback.RunID})
+		requireResumeFixtureState(t, a, wire.PhaseReady, "", false)
 	})
 }
 
 func TestPermissionSwitchWithoutReliableACK(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		a, conn := newReliableResumeFixture(t)
-		conn.eventAckCap = false
-		done := startFixtureSwitch(t, a, conn)
-		a.handleDaemonFrame(resumeTestMachine, mustFrame(t, wire.TypeSessionDone, wire.SessionDone{SessionID: resumeTestSID, Code: "killed", Resumable: true}))
-		_ = receiveResumeFixtureRequest(t, conn)
-		time.Sleep(90*time.Second + time.Second)
-		rollback := receiveResumeFixtureRequest(t, conn)
-		if rollback.PermissionMode != "bypassPermissions" {
-			t.Fatalf("legacy rollback mode = %s", rollback.PermissionMode)
+	a, conn := newReliableResumeFixture(t)
+	conn.eventAckCap = false
+	deadlines := fakeSwitchDeadlines(a)
+	done := startFixtureSwitch(t, a, conn)
+	stopDeadline := receiveSwitchDeadline(t, deadlines)
+	if stopDeadline.budget != permissionSwitchStopBudget {
+		t.Fatalf("stop budget = %v", stopDeadline.budget)
+	}
+	a.handleDaemonFrame(resumeTestMachine, mustFrame(t, wire.TypeSessionDone, wire.SessionDone{SessionID: resumeTestSID, Code: "killed", Resumable: true}))
+	_ = receiveResumeFixtureRequest(t, conn)
+	expireSwitchDeadline(t, deadlines, 90*time.Second)
+	rollback := receiveResumeFixtureRequest(t, conn)
+	if rollback.PermissionMode != "bypassPermissions" {
+		t.Fatalf("legacy rollback mode = %s", rollback.PermissionMode)
+	}
+	a.handleDaemonFrame(resumeTestMachine, mustFrame(t, wire.TypeSessionStarted, wire.SessionStarted{
+		SessionID: resumeTestSID, RunID: rollback.RunID, Agent: "claude", Vendor: "claude-code",
+		Workspace: "~/work", StartedBy: resumeTestOwner, TUI: true, PermissionMode: string(rollback.PermissionMode),
+	}))
+	requireSwitchResult(t, done, "switch_reverted")
+	for _, frame := range collectDaemonFrames(conn) {
+		if frame.Type == wire.TypeDaemonEventAck {
+			t.Fatal("legacy path retained a reliable ACK")
 		}
-		a.handleDaemonFrame(resumeTestMachine, mustFrame(t, wire.TypeSessionStarted, wire.SessionStarted{
-			SessionID: resumeTestSID, RunID: rollback.RunID, Agent: "claude", Vendor: "claude-code",
-			Workspace: "~/work", StartedBy: resumeTestOwner, TUI: true, PermissionMode: string(rollback.PermissionMode),
-		}))
-		requireSwitchResult(t, done, "switch_reverted")
-		for _, frame := range collectDaemonFrames(conn) {
-			if frame.Type == wire.TypeDaemonEventAck {
-				t.Fatal("legacy path retained a reliable ACK")
-			}
-			if frame.Type == wire.TypeSessionKill {
-				if runID, present := rawPayloadHasRunID(t, frame); present || runID != "" {
-					t.Fatalf("legacy path sent run-scoped kill: %s", frame.Payload)
-				}
+		if frame.Type == wire.TypeSessionKill {
+			if runID, present := rawPayloadHasRunID(t, frame); present || runID != "" {
+				t.Fatalf("legacy path sent run-scoped kill: %s", frame.Payload)
 			}
 		}
-	})
+	}
+}
+
+type switchFixtureDeadline struct {
+	budget time.Duration
+	expire func()
+}
+
+func fakeSwitchDeadlines(a *App) <-chan switchFixtureDeadline {
+	calls := make(chan switchFixtureDeadline, 8)
+	a.permissionSwitchTimeout = func(parent context.Context, budget time.Duration) (context.Context, context.CancelFunc) {
+		ctx, cancel := context.WithCancelCause(parent)
+		calls <- switchFixtureDeadline{budget: budget, expire: func() { cancel(context.DeadlineExceeded) }}
+		return ctx, func() { cancel(nil) }
+	}
+	return calls
+}
+
+func receiveSwitchDeadline(t *testing.T, calls <-chan switchFixtureDeadline) switchFixtureDeadline {
+	t.Helper()
+	select {
+	case deadline := <-calls:
+		return deadline
+	case <-time.After(time.Second):
+		t.Fatal("switch did not register a deadline")
+		return switchFixtureDeadline{}
+	}
+}
+
+func expireSwitchDeadline(t *testing.T, calls <-chan switchFixtureDeadline, budget time.Duration) {
+	t.Helper()
+	deadline := receiveSwitchDeadline(t, calls)
+	if deadline.budget != budget {
+		t.Fatalf("switch budget = %v, want %v", deadline.budget, budget)
+	}
+	deadline.expire()
 }
 
 func startFixtureSwitch(t *testing.T, a *App, conn *wsConn) <-chan error {

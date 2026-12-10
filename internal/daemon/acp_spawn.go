@@ -796,11 +796,9 @@ func (p *ProcSupervisor) resumeACP(cmd wire.SessionResume, st dshStateDoc, deadl
 			p.finishResumeRun(run, "runtime_marker_failed", true, "", nil)
 			return err
 		}
-		code := "resume_failed"
 		var keyErr *runtimeKeyUnavailable
 		if errors.As(err, &keyErr) {
-			code = keyErr.sessionErrorCode()
-			p.finishResumeRun(run, code, true, "", keyErr.RetryAfterSeconds)
+			p.finishResumeRun(run, keyErr.sessionErrorCode(), true, "", keyErr.RetryAfterSeconds)
 			return err
 		}
 		p.finishResumeSpawnFailure(run, err, agenttext.T(agenttext.ZH, "acp.resume_failed", agenttext.P{"error": err}))
