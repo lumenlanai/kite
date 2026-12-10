@@ -638,8 +638,8 @@ function toggleMore() {
 :deep(.pill.icon-pill:hover) {
   color: var(--ink-2);
 }
-/* 700 上下的窄窗：按钮内边距各收一点，英文文案下右侧一排也放得进一行，不把整页撑出横向滚动条。 */
-@media (max-width: 760px) {
+/* 700 上下的中等宽度（手机档不动）：按钮内边距各收一点，英文文案下右侧一排也放得进一行，不把整页撑出横向滚动条。 */
+@media (min-width: 641px) and (max-width: 760px) {
   .pill,
   :deep(.pill) {
     padding-inline: 7px;

@@ -26,7 +26,7 @@ const watchdog = setTimeout(async () => {
   process.exit(1)
 }, 8 * 60_000)
 
-const SIZES = { desktop: { width: 1440, height: 900 }, narrow: { width: 390, height: 844 } }
+const SIZES = { desktop: { width: 1440, height: 900 }, mid: { width: 700, height: 900 }, narrow: { width: 390, height: 844 } }
 const COMBOS = [['light', 'zh'], ['dark', 'en']]
 const LANGS = { zh: 'zh-CN', en: 'en-US' }
 const T = (id) => `[data-testid="${id}"]`
@@ -148,6 +148,16 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
   const pick = await credRow('', false)
   const picked = await credRow('', true)
   check([none, pick, picked].every((x) => x[1] === 62) && same([none[0], pick[0], picked[0]], ['none', 'pick', 'picked']), `${size}/${theme}/${lang} 凭据一行三态不是等高 62：${JSON.stringify([none, pick, picked])}`)
+}
+
+// 3) 顶栏：中等宽度（700）下，中英文、深浅色，右侧一排不超出视口、整页没有横向滚动。
+for (const [theme, lang] of [['light', 'zh'], ['light', 'en'], ['dark', 'zh'], ['dark', 'en']]) {
+  at(`顶栏 mid/${theme}/${lang}`)
+  await session('mid', theme, lang, '', async (page, tag) => {
+    const edge = await page.evaluate(() => { const el = document.querySelector('.top-right'); return el ? [el.getBoundingClientRect().right, window.innerWidth] : null })
+    check(!!edge && edge[0] <= edge[1] + 0.5, `${tag} 顶栏右侧一排右缘 ${edge?.[0]?.toFixed?.(1)} 超出视口 ${edge?.[1]}`)
+    check((await overflowOf(page)) <= 0, `${tag} 运维页横向溢出 ${await overflowOf(page)}px`)
+  })
 }
 
 clearTimeout(watchdog)
