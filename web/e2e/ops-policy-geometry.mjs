@@ -117,6 +117,11 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
   const credRow = async (query, mark) => {
     let got = []
     await session(size, theme, lang, query, async (page, tag) => {
+      // 云版才有「从凭据保管里选」这一行：示例环境里能力位没问到时按没有，这里显式打开（与线上云版一致）。
+      await page.evaluate(() => {
+        const store = document.querySelector('#app')?.__vue_app__?.config.globalProperties.$pinia?._s.get('webCaps')
+        if (store) store.mcpCredentialVault = true
+      })
       await page.locator(T('ops-add')).click()
       await page.locator(T('ops-cat-option')).first().click()
       const row = page.locator(T('ops-add-cred'))

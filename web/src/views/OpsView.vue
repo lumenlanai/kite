@@ -278,7 +278,7 @@ async function confirmPending(yes: boolean) {
 const policyOpen = ref(false)
 const caps = useWebCapsStore()
 
-// 开发环境的示例页（地址带 opsDemo=1）：按小面板的选择定「守狸 / 直接填写」，并显示小面板。
+// 开发环境的示例页（地址带 opsDemo=1）：按小面板的选择定「凭据保管 / 直接填写」，并显示小面板。
 const DemoBar = import.meta.env.DEV ? defineAsyncComponent(() => import('../components/ops/OpsDemoBar.vue')) : undefined
 const demoOn = ref(false)
 if (import.meta.env.DEV && config.mock) {
