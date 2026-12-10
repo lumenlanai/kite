@@ -127,7 +127,7 @@ const props = defineProps<{
   forceAll?: boolean
   /** 普通终端整队撤回，代管队列单条撤回。 */
   queueWithdraw?: 'none' | 'available' | 'busy'
-  queueWithdrawSingle?: boolean
+  managedQueue?: boolean
   /** 输入框里有没发的话或附件：未确认气泡的「放回输入框」置灰。 */
   putBackBlocked?: boolean
 }>()
@@ -218,8 +218,11 @@ const lastUserId = computed(() => lastEntryId((e) => e.kind === 'user' && e.send
 const runningTurn = computed(() => runningTurnOf(props.entries))
 // 强制送达按钮只挂在排队中的最后一条（画成气泡的那种）上：原生能力一次送出排队里的全部，一个按钮就够。
 const lastQueuedBubbleId = computed(() => lastEntryId((e) => e.kind === 'user' && e.delivery === 'native_queued' && (e.sender.kind === 'user' || e.attachments.length > 0)))
-// 强制送达按钮只挂在「已交出、还没读」的最新一条上（智能体自己排队的，或钩子待取的）：一次打断让两种消息一起送进去，一个按钮就够。
-const lastForceBubbleId = computed(() => lastEntryId((e) => e.kind === 'user' && (e.sender.kind === 'user' || e.attachments.length > 0) && (e.delivery === 'native_queued' || (e.delivery === 'unread' && e.deliveryReason === DELIVER_REASON_WAITING_TOOL))))
+// 代管队列取消当前轮后先送队首。终端自己的队列仍把操作挂在最后一条。
+const forceBubbleId = computed(() => {
+  if (props.managedQueue) return props.entries.find((e) => e.kind === 'user' && e.delivery === 'native_queued')?.id
+  return lastEntryId((e) => e.kind === 'user' && (e.sender.kind === 'user' || e.attachments.length > 0) && (e.delivery === 'native_queued' || (e.delivery === 'unread' && e.deliveryReason === DELIVER_REASON_WAITING_TOOL)))
+})
 const lastModelStopTurn = computed(() => lastEntryId((e) => e.kind === 'turn' && e.endReason === 'model_error'))
 
 // 「正在工作 · 用时」：只看最后一轮是否 running，时间从记录里的开始时间算（刷新页面也不归零）。
@@ -878,9 +881,10 @@ onBeforeUnmount(() => {
                         :entry="b.row.entry"
                         :show-delivered="b.row.entry.id === lastUserId || b.row.entry.id.startsWith('local:')"
                         :key-fill="keyFill"
-                        :force="b.row.entry.id === lastForceBubbleId ? force : 'none'"
+                        :force="b.row.entry.id === forceBubbleId ? force : 'none'"
                         :force-all="forceAll"
-                        :queue-withdraw="queueWithdrawSingle || b.row.entry.id === lastQueuedBubbleId ? queueWithdraw : 'none'"
+                        :managed-queue="managedQueue"
+                        :queue-withdraw="managedQueue || b.row.entry.id === lastQueuedBubbleId ? queueWithdraw : 'none'"
                         @force="emit('forceQueued')"
                         @fill-key="(a) => emit('fillKey', a)"
                         :onRetry="rowHandlers(b.key).retry"

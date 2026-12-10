@@ -547,10 +547,10 @@ const forceView = computed<'none' | 'available' | 'busy'>(() => {
   if (!hasQueuedBubble.value) return 'none'
   return forceState.value !== 'idle' ? 'busy' : 'available'
 })
-const queueWithdrawSingle = computed(() => (stagedList.value?.sendNowMode ?? props.session.runtimeOptions?.sendNowMode) === 'turn_end')
+const managedQueue = computed(() => (stagedList.value?.sendNowMode ?? props.session.runtimeOptions?.sendNowMode) === 'turn_end')
 const withdrawingQueue = ref(false)
 const queueWithdrawView = computed<'none' | 'available' | 'busy'>(() => {
-  if (!hasNativeQueuedBubble.value || (!queueWithdrawSingle.value && !liveQueue.value?.count)) return 'none'
+  if (!hasNativeQueuedBubble.value || (!managedQueue.value && !liveQueue.value?.count)) return 'none'
   return withdrawingQueue.value || forceState.value !== 'idle' ? 'busy' : 'available'
 })
 const QUEUE_WITHDRAW_NOTE: Record<string, 'delQueueWithdrawInputBusy' | 'delQueueWithdrawAsking' | 'delQueueWithdrawOffline' | 'delQueueWithdrawNeedsUpdate'> = {
@@ -1120,8 +1120,8 @@ onBeforeUnmount(() => {
       @force-queued="onForceQueued"
       :idle-compacting-since="idleCompactingSince"
       :force="forceView"
-      :force-all="!queueWithdrawSingle && (liveQueue?.count ?? 0) > 1"
-      :queue-withdraw-single="queueWithdrawSingle"
+      :force-all="!managedQueue && (liveQueue?.count ?? 0) > 1"
+      :managed-queue="managedQueue"
       :queue-withdraw="queueWithdrawView"
       @stop-turn="onStop"
       @withdraw-reply="(e: Waiting) => onReplyAction(e, 'withdraw')"

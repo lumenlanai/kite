@@ -129,6 +129,8 @@ describe('原生排队中的消息', () => {
     const buttons = w.findAll('[data-testid="chat-user-queue-withdraw"]')
     expect(buttons).toHaveLength(2)
     expect(buttons.every((button) => button.text() === '撤回到待发送')).toBe(true)
+    expect(buttons[0]!.attributes('title')).toBe('撤回到待发送')
+    expect(forceBtn().element.closest('[data-testid="chat-user"]')?.textContent).toContain('退回这条')
     await buttons[0]!.trigger('click')
     await flushPromises()
     await vi.advanceTimersByTimeAsync(2000)
