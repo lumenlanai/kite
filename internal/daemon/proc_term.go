@@ -1491,7 +1491,7 @@ func (p *ProcSupervisor) resumeSessionAt(cmd wire.SessionResume, receivedAt time
 		p.emitSessionError(sid, "agent_not_logged_in", fmt.Sprintf("该机 %s 未登录，%s", rec.Agent, st.hint), "")
 		return fmt.Errorf("daemon: 该机 %s 未登录", rec.Vendor)
 	}
-	if err := preflightPermissionMode(p.ctx, spec, rec.Vendor, rec.PermissionMode, workspace); err != nil {
+	if err := preflightPermissionModeFn(p.ctx, spec, rec.Vendor, rec.PermissionMode, workspace); err != nil {
 		p.emitSessionError(sid, "permission_mode_cli_unsupported",
 			fmt.Sprintf("当前安装的 %s 无法安全恢复权限档 %q：%v", rec.Agent, rec.PermissionMode, err), "")
 		return fmt.Errorf("daemon: resume permission mode preflight: %w", err)

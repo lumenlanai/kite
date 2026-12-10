@@ -1,8 +1,37 @@
 package daemon
 
 import (
+	"path/filepath"
 	"testing"
+
+	"github.com/lumenlanai/kite/wire"
 )
+
+func newResumeTestLink(t *testing.T) *RelayLink {
+	t.Helper()
+	l := newDMTestLink(t)
+	l.ctx = t.Context()
+	l.eventAckMode.Store(eventAckModeReliable)
+	l.cfg.Workspace = t.TempDir()
+	l.cfg.TUIResume = true
+	l.cfg.AgentBins = map[string]AgentSpec{"codex": {Bin: "codex"}}
+	t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(t.TempDir(), "daemon.env"))
+	t.Setenv("OPENAI_API_KEY", "kite-test-fixture")
+	l.sup = NewProcSupervisor(l.ctx, l.cfg, l.emit, nil, l.log)
+	l.sup.SetCriticalEmitter(l.emitCritical)
+	l.sup.SetSessionStartedBarrier(l.reserveAndAwaitSessionStartedWithTimeout)
+	l.sup.SetSessionStartedResolvers(l.commitSessionStarted, l.cancelSessionStarted)
+	return l
+}
+
+func dispatchResumeTestFrame(t *testing.T, l *RelayLink, typ wire.Type, payload any) {
+	t.Helper()
+	f, err := wire.NewFrame(typ, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.dispatch(f)
+}
 
 // ============================================================================
 // 验证 daemon 重启后恢复的会话状态，以及传给智能体的续接参数。

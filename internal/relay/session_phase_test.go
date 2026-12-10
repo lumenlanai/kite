@@ -19,6 +19,28 @@ const (
 	nativeTurnTwo = "d:s_25036bfa-0000-4000-8000-000000000001:2"
 )
 
+func TestReliableResumeDoneFromOlderDaemon(t *testing.T) {
+	a, conn := newReliableResumeFixture(t)
+	if _, _, err := a.sessions.DoneDurable(resumeTestSID, "killed", true); err != nil {
+		t.Fatal(err)
+	}
+	for i, code := range []string{"pty_spawn_failed", "resume_no_record"} {
+		if failure := a.reopenSessionAs(t.Context(), resumeTestOwner, resumeTestSID, "", ""); failure != "" {
+			t.Fatalf("reopen: %s", failure)
+		}
+		var resume wire.SessionResume
+		if err := receiveResumeFixtureFrame(t, conn, wire.TypeSessionResume).Decode(&resume); err != nil {
+			t.Fatal(err)
+		}
+		applyResumeFixtureFrame(t, a, conn, int64(2*i+1), wire.TypeSessionDone, wire.SessionDone{
+			SessionID: resumeTestSID, RunID: resume.RunID, Code: code,
+		})
+		if session, _ := a.sessions.Get(resumeTestSID); session.EndedAt == nil || session.Resumable != (i == 0) {
+			t.Fatalf("%s: phase=%s resumable=%t", code, session.Phase, session.Resumable)
+		}
+	}
+}
+
 func TestNativeStartDoesNotReplaceRunningRelayTurn(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

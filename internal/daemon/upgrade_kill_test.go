@@ -1,11 +1,67 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/lumenlanai/kite/wire"
 )
+
+func TestResumeKillDuringPreflight(t *testing.T) {
+	t.Run("terminal", func(t *testing.T) {
+		const sid = "s-preflight-kill"
+		l := newResumeTestLink(t)
+		if err := l.sup.state.upsertChecked(persistedSession{
+			SessionID: sid, Workspace: l.cfg.Workspace, Agent: "codex", Vendor: "codex", ResumeKey: "fixture-native",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		l.sup.state.markEnded(sid, true)
+		entered := make(chan struct{})
+		canceled := make(chan struct{})
+		release := make(chan struct{})
+		settled := make(chan struct{}, 2)
+		previous := preflightPermissionModeFn
+		preflightPermissionModeFn = func(ctx context.Context, _ AgentSpec, _ string, _ wire.PermissionMode, _ ...string) error {
+			close(entered)
+			select {
+			case <-ctx.Done():
+				close(canceled)
+				return ctx.Err()
+			case <-release:
+				return errors.New("release failed regression case")
+			}
+		}
+		l.sup.sessionSettled = func(id string) {
+			if id == sid {
+				settled <- struct{}{}
+			}
+		}
+		t.Cleanup(func() { preflightPermissionModeFn = previous })
+		dispatchResumeTestFrame(t, l, wire.TypeSessionResume, wire.SessionResume{SessionID: sid, RunID: "N"})
+		defer func() {
+			close(release)
+			select {
+			case <-settled:
+			case <-time.After(time.Second):
+				t.Error("resume cleanup did not settle")
+			}
+		}()
+		select {
+		case <-entered:
+		case <-time.After(time.Second):
+			t.Fatal("resume did not reach permission preflight")
+		}
+		dispatchResumeTestFrame(t, l, wire.TypeSessionKill, wire.SessionKill{SessionID: sid})
+		select {
+		case <-canceled:
+		case <-time.After(time.Second):
+			t.Fatal("kill did not cancel the in-flight resume context")
+		}
+	})
+}
 
 // ── 测试桩：会话 ──────────────────────────────────────────────────────────────
 
