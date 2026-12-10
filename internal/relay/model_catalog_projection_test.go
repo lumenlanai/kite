@@ -46,9 +46,8 @@ func TestModelCatalogGenerationAcrossEndpoints(t *testing.T) {
 	}
 	report := func() {
 		t.Helper()
-		if !dispatchDaemonFixtureFrame(t, app, machine, conn, mustFrame(t, wire.TypeAgentsUpdated, wire.AgentsUpdated{Agents: []wire.AgentInfo{info}})) {
-			t.Fatal("current connection update rejected")
-		}
+		update := mustFrame(t, wire.TypeAgentsUpdated, wire.AgentsUpdated{Agents: []wire.AgentInfo{info}})
+		mcpCheck.True(t, dispatchDaemonFixtureFrame(t, app, machine, conn, update))
 	}
 	const sonnet = "claude-sonnet-4-5"
 	info.Models, info.ModelLabels = []string{sonnet}, nil
@@ -89,11 +88,9 @@ func TestModelCatalogGenerationAcrossEndpoints(t *testing.T) {
 	mcpCheck.Contains(t, request("GET", "/v1/fleet").Body.String(), "\"modelLabel\":\"Sonnet 4.5\"")
 
 	const dshMachine, dshModel = "m-readiness-catalog", "deepseek-flash"
-	dsh := seedOwnedMachine(app, owner, dshMachine, "")
-	dsh.dshACPCap = true
-	app.registry.ApplyReportedAgents(dshMachine, []AgentInfo{
-		{Name: "deepseek", Vendor: "deepseek-harness", Installed: true, Readiness: new(true)},
-	}, MachineScope{})
+	seedOwnedMachine(app, owner, dshMachine, "").dshACPCap = true
+	dshInfo := AgentInfo{Name: "deepseek", Vendor: "deepseek-harness", Installed: true, Readiness: new(true)}
+	app.registry.ApplyReportedAgents(dshMachine, []AgentInfo{dshInfo}, MachineScope{})
 	mcpCheck.NoError(t, app.agentReadiness.store.Put(t.Context(), wire.AgentReadiness{
 		Version: 1, CheckID: "rd_model_catalog", MachineID: dshMachine, Agent: "deepseek",
 		CheckedAt: time.Now().UnixMilli(), ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),

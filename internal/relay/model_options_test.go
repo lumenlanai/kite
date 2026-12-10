@@ -3,7 +3,6 @@ package relay
 // KZ2 v3 R5.8 / M1 / I8，C8 / C9：按厂商分组、对话中换模型能力、1.x 原因码、读回模型进快照。
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -239,7 +238,7 @@ func TestModelOptionsReadsCacheOnlyAndStates(t *testing.T) {
 			t.Fatal(err)
 		}
 		if string(want) != string(golden) {
-			t.Errorf("%s differs from HTTP response. MODEL_OPTIONS_FIXTURE %s %s", fixture, state, bytes.ReplaceAll(golden, []byte("\n"), nil))
+			t.Fatalf("%s differs from HTTP response", fixture)
 		}
 	}
 	// Reading with a previous list, and never without daemon evidence (no relay inference).

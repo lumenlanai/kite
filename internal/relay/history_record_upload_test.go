@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -467,20 +468,10 @@ func TestArchiveUploadRedactionAndBackfill(t *testing.T) {
 }
 
 func TestDiscoveredPTYAgentArchivesAfterEnding(t *testing.T) {
-	raw, err := os.ReadFile(daemonCapabilityFixture)
-	var agents []wire.AgentInfo
-	if err != nil || json.Unmarshal(raw, &agents) != nil {
-		t.Fatalf("daemon capability fixture: %v", err)
-	}
-	var qwen wire.AgentInfo
-	for _, info := range agents {
-		if info.Name == "qwen-code" {
-			qwen = info
-		}
-	}
-	if !qwen.Installed {
-		t.Fatal("fixture must contain a discovered Qwen CLI")
-	}
+	agents := loadCapabilityFixture(t)
+	index := slices.IndexFunc(agents, func(info wire.AgentInfo) bool { return info.Name == "qwen-code" })
+	mcpCheck.True(t, index >= 0 && agents[index].Installed, "fixture must contain discovered Qwen")
+	qwen := agents[index]
 	const sid, text = "s-qwen-archive", "终端会话的回放正文"
 	app, token := historyRecordApp(t)
 	mustStartLegacySessionFixture(app.sessions, wire.SessionStarted{

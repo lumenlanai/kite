@@ -59,24 +59,19 @@ func TestFleetCapabilityFixture(t *testing.T) {
 	}
 	app := newTestApp()
 	app.registry.now = func() time.Time { return time.Unix(1760000000, 0).UTC() }
+	app.agentKeys.now = app.registry.now
 	openCapabilityDaemon(t, app, "fixture-current", current, "agent.conv.page.v1", "tty.model.v1")
 	openCapabilityDaemon(t, app, "fixture-legacy", legacy)
-	if err := app.shares.SaveGrant(t.Context(), ShareGrant{
+	mcpCheck.NoError(t, app.shares.SaveGrant(t.Context(), ShareGrant{
 		ID: "fixture-share", MachineID: "fixture-current", SharerAccount: "userA", GranteeAccount: "userB", Status: ShareStatusActive,
 		Scope: MachineScope{Agents: []string{"claude", "codex", "opencode", "qwen-code"}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	snapshots := map[string]json.RawMessage{"owner": fleetFrameOf(t, app, "userA"), "shared": fleetFrameOf(t, app, "userB")}
 	payload, err := json.MarshalIndent(snapshots, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mcpCheck.NoError(t, err)
 	payload = append(payload, '\n')
 	if update := flag.Lookup("update"); update != nil && update.Value.String() == "true" {
-		if err := os.WriteFile(relayCapabilityFixture, payload, 0o644); err != nil {
-			t.Fatal(err)
-		}
+		mcpCheck.NoError(t, os.WriteFile(relayCapabilityFixture, payload, 0o644))
 		return
 	}
 	want, err := os.ReadFile(relayCapabilityFixture)

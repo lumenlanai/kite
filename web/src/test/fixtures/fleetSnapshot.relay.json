@@ -1,0 +1,2769 @@
+{
+  "owner": {
+    "machines": [
+      {
+        "deviceKind": "computer",
+        "id": "fixture-current",
+        "mentionName": "电脑（1）",
+        "mentionable": true,
+        "purposes": [],
+        "dispatchable": true,
+        "online": true,
+        "deliveryNeedsUpdate": true,
+        "agents": [
+          {
+            "terminal": true,
+            "deliveredOn": "record",
+            "conversation": {
+              "vendor": "claude-code",
+              "version": "2.1.318 (Claude Code)",
+              "supported": true,
+              "features": [
+                "conv.page.v1"
+              ]
+            },
+            "caps": {
+              "sendNowMode": "terminal_queue",
+              "phaseShape": "claude_stream",
+              "readOnlyWork": true,
+              "dispatchable": true,
+              "resume": true,
+              "joinRunningTurn": true,
+              "status": "full",
+              "permissionModes": [
+                "acceptEdits",
+                "attended",
+                "auto",
+                "bypassPermissions",
+                "default",
+                "dontAsk",
+                "manual",
+                "plan"
+              ],
+              "autoApproval": "auto",
+              "unattendedWrite": true,
+              "imageGenerate": false,
+              "secretDelivery": true,
+              "acp": false,
+              "secretModes": [
+                "auto",
+                "acceptEdits",
+                "manual",
+                "default",
+                "attended"
+              ],
+              "resumeKeepsContext": false,
+              "opaqueBackground": false,
+              "nativeSelectionCopy": false,
+              "login": {
+                "where": "tui",
+                "command": "/login"
+              },
+              "permissionModeInfo": [
+                {
+                  "mode": "acceptEdits",
+                  "kind": "accept_edits",
+                  "native": "acceptEdits"
+                },
+                {
+                  "mode": "attended",
+                  "kind": "ask",
+                  "native": "manual"
+                },
+                {
+                  "mode": "auto",
+                  "kind": "auto",
+                  "native": "auto"
+                },
+                {
+                  "mode": "bypassPermissions",
+                  "kind": "allow_all",
+                  "native": "bypassPermissions"
+                },
+                {
+                  "mode": "default"
+                },
+                {
+                  "mode": "dontAsk",
+                  "kind": "no_prompt",
+                  "native": "dontAsk"
+                },
+                {
+                  "mode": "manual",
+                  "kind": "ask",
+                  "native": "manual"
+                },
+                {
+                  "mode": "plan",
+                  "kind": "plan",
+                  "native": "plan"
+                }
+              ],
+              "quota": {
+                "read": "yes"
+              },
+              "sayHi": {
+                "offered": false,
+                "reason": "billing_risk"
+              }
+            },
+            "name": "claude",
+            "vendor": "claude-code",
+            "installed": true,
+            "version": "2.1.318 (Claude Code)",
+            "state": "idle",
+            "detail": "空闲"
+          },
+          {
+            "terminal": true,
+            "deliveredOn": "record",
+            "conversation": {
+              "vendor": "codex",
+              "version": "codex-cli 0.168.0",
+              "supported": true,
+              "features": [
+                "conv.page.v1"
+              ]
+            },
+            "caps": {
+              "sendNowMode": "join",
+              "phaseShape": "codex_events",
+              "readOnlyWork": true,
+              "dispatchable": true,
+              "resume": true,
+              "joinRunningTurn": true,
+              "status": "full",
+              "permissionModes": [
+                "attended",
+                "auto",
+                "default",
+                "fullAccess",
+                "manual",
+                "plan",
+                "readOnly",
+                "yolo"
+              ],
+              "autoApproval": "auto",
+              "unattendedWrite": true,
+              "imageGenerate": true,
+              "secretDelivery": true,
+              "acp": false,
+              "secretModes": [
+                "auto",
+                "fullAccess"
+              ],
+              "resumeKeepsContext": true,
+              "opaqueBackground": false,
+              "nativeSelectionCopy": true,
+              "login": {
+                "where": "shell",
+                "command": "codex login"
+              },
+              "permissionModeInfo": [
+                {
+                  "mode": "attended",
+                  "kind": "ask",
+                  "native": "Ask for approval"
+                },
+                {
+                  "mode": "auto",
+                  "kind": "auto",
+                  "native": "Approve for me",
+                  "limits": [
+                    "sandbox_kept"
+                  ]
+                },
+                {
+                  "mode": "default"
+                },
+                {
+                  "mode": "fullAccess",
+                  "kind": "allow_all",
+                  "native": "Full access"
+                },
+                {
+                  "mode": "manual",
+                  "kind": "ask",
+                  "native": "Ask for approval"
+                },
+                {
+                  "mode": "plan",
+                  "kind": "read_only",
+                  "native": "Read-only"
+                },
+                {
+                  "mode": "readOnly",
+                  "kind": "read_only",
+                  "native": "Read-only"
+                },
+                {
+                  "mode": "yolo",
+                  "kind": "allow_all",
+                  "native": "Full access"
+                }
+              ],
+              "quota": {
+                "read": "yes"
+              },
+              "sayHi": {
+                "offered": true
+              }
+            },
+            "name": "codex",
+            "vendor": "codex",
+            "installed": true,
+            "version": "codex-cli 0.168.0",
+            "state": "idle",
+            "detail": "空闲"
+          },
+          {
+            "terminal": true,
+            "deliveredOn": "record",
+            "conversation": {
+              "vendor": "opencode",
+              "version": "2.2.6",
+              "supported": true,
+              "features": [
+                "conv.page.v1"
+              ]
+            },
+            "caps": {
+              "sendNowMode": "terminal_queue",
+              "phaseShape": "no_lead_plan",
+              "readOnlyWork": false,
+              "perModelEfforts": true,
+              "dispatchable": true,
+              "resume": true,
+              "joinRunningTurn": true,
+              "status": "basic",
+              "permissionModes": [
+                "allow",
+                "ask",
+                "attended",
+                "default"
+              ],
+              "autoApproval": "allow_all",
+              "unattendedWrite": true,
+              "imageGenerate": false,
+              "secretDelivery": false,
+              "acp": false,
+              "resumeKeepsContext": false,
+              "opaqueBackground": true,
+              "nativeSelectionCopy": false,
+              "login": {
+                "where": "shell",
+                "command": "opencode auth login"
+              },
+              "permissionModeInfo": [
+                {
+                  "mode": "allow",
+                  "kind": "allow_all"
+                },
+                {
+                  "mode": "ask",
+                  "kind": "ask"
+                },
+                {
+                  "mode": "attended",
+                  "kind": "ask"
+                },
+                {
+                  "mode": "default"
+                }
+              ],
+              "quota": {
+                "read": "no",
+                "reason": "no_unified_quota"
+              },
+              "sayHi": {
+                "offered": true
+              }
+            },
+            "name": "opencode",
+            "vendor": "opencode",
+            "installed": true,
+            "version": "2.2.6",
+            "state": "idle",
+            "detail": "空闲"
+          },
+          {
+            "conversation": {
+              "vendor": "qwen-code",
+              "version": "0.16.2",
+              "supported": false,
+              "reason": "unsupported_kind"
+            },
+            "caps": {
+              "sendNowMode": "none",
+              "phaseShape": "generic",
+              "readOnlyWork": false,
+              "dispatchable": true,
+              "resume": true,
+              "joinRunningTurn": false,
+              "status": "quiet",
+              "permissionModes": [
+                "attended",
+                "auto",
+                "auto-edit",
+                "default",
+                "plan",
+                "yolo"
+              ],
+              "autoApproval": "auto",
+              "unattendedWrite": false,
+              "imageGenerate": false,
+              "secretDelivery": false,
+              "acp": false,
+              "resumeKeepsContext": false,
+              "opaqueBackground": false,
+              "nativeSelectionCopy": false,
+              "permissionModeInfo": [
+                {
+                  "mode": "attended",
+                  "kind": "ask",
+                  "native": "default"
+                },
+                {
+                  "mode": "auto",
+                  "kind": "auto",
+                  "native": "auto"
+                },
+                {
+                  "mode": "auto-edit",
+                  "kind": "accept_edits",
+                  "native": "auto-edit"
+                },
+                {
+                  "mode": "default"
+                },
+                {
+                  "mode": "plan",
+                  "kind": "plan",
+                  "native": "plan"
+                },
+                {
+                  "mode": "yolo",
+                  "kind": "allow_all",
+                  "native": "yolo"
+                }
+              ],
+              "quota": {
+                "read": "no",
+                "reason": "not_exported"
+              },
+              "sayHi": {
+                "offered": false
+              }
+            },
+            "name": "qwen-code",
+            "vendor": "qwen-code",
+            "installed": true,
+            "version": "0.16.2",
+            "state": "idle",
+            "detail": "空闲"
+          }
+        ],
+        "supportedAgents": [
+          {
+            "caps": {
+              "sendNowMode": "terminal_queue",
+              "phaseShape": "claude_stream",
+              "readOnlyWork": true,
+              "dispatchable": true,
+              "resume": true,
+              "joinRunningTurn": true,
+              "status": "full",
+              "permissionModes": [
+                "acceptEdits",
+                "attended",
+                "auto",
+                "bypassPermissions",
+                "default",
+                "dontAsk",
+                "manual",
+                "plan"
+              ],
+              "autoApproval": "auto",
+              "unattendedWrite": true,
+              "imageGenerate": false,
+              "secretDelivery": true,
+              "acp": false,
+              "secretModes": [
+                "auto",
+                "acceptEdits",
+                "manual",
+                "default",
+                "attended"
+              ],
+              "resumeKeepsContext": false,
+              "opaqueBackground": false,
+              "nativeSelectionCopy": false,
+              "login": {
+                "where": "tui",
+                "command": "/login"
+              },
+              "permissionModeInfo": [
+                {
+                  "mode": "acceptEdits",
+                  "kind": "accept_edits",
+                  "native": "acceptEdits"
+                },
+                {
+                  "mode": "attended",
+                  "kind": "ask",
+                  "native": "manual"
+                },
+                {
+                  "mode": "auto",
+                  "kind": "auto",
+                  "native": "auto"
+                },
+                {
+                  "mode": "bypassPermissions",
+                  "kind": "allow_all",
+                  "native": "bypassPermissions"
+                },
+                {
+                  "mode": "default"
+                },
+                {
+                  "mode": "dontAsk",
+                  "kind": "no_prompt",
+                  "native": "dontAsk"
+                },
+                {
+                  "mode": "manual",
+                  "kind": "ask",
+                  "native": "manual"
+                },
+                {
+                  "mode": "plan",
+                  "kind": "plan",
+                  "native": "plan"
+                }
+              ],
+              "quota": {
+                "read": "yes"
+              },
+              "sayHi": {
+                "offered": false,
+                "reason": "billing_risk"
+              }
+            },
+            "oneShot": false,
+            "conversation": {
+              "vendor": "claude-code",
+              "version": "2.1.318 (Claude Code)",
+              "supported": true,
+              "features": [
+                "conv.page.v1"
+              ]
+            },
+            "name": "claude",
+            "vendor": "claude-code",
+            "display": "Claude Code",
+            "installed": true,
+            "version": "2.1.318 (Claude Code)",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "modelsReadState": "never",
+            "selfInstall": true,
+            "installVersion": "2.1.319",
+            "installSource": "self",
+            "detection": "probed"
+          },
+          {
+            "caps": {
+              "sendNowMode": "join",
+              "phaseShape": "codex_events",
+              "readOnlyWork": true,
+              "dispatchable": true,
+              "resume": true,
+              "joinRunningTurn": true,
+              "status": "full",
+              "permissionModes": [
+                "attended",
+                "auto",
+                "default",
+                "fullAccess",
+                "manual",
+                "plan",
+                "readOnly",
+                "yolo"
+              ],
+              "autoApproval": "auto",
+              "unattendedWrite": true,
+              "imageGenerate": true,
+              "secretDelivery": true,
+              "acp": false,
+              "secretModes": [
+                "auto",
+                "fullAccess"
+              ],
+              "resumeKeepsContext": true,
+              "opaqueBackground": false,
+              "nativeSelectionCopy": true,
+              "login": {
+                "where": "shell",
+                "command": "codex login"
+              },
+              "permissionModeInfo": [
+                {
+                  "mode": "attended",
+                  "kind": "ask",
+                  "native": "Ask for approval"
+                },
+                {
+                  "mode": "auto",
+                  "kind": "auto",
+                  "native": "Approve for me",
+                  "limits": [
+                    "sandbox_kept"
+                  ]
+                },
+                {
+                  "mode": "default"
+                },
+                {
+                  "mode": "fullAccess",
+                  "kind": "allow_all",
+                  "native": "Full access"
+                },
+                {
+                  "mode": "manual",
+                  "kind": "ask",
+                  "native": "Ask for approval"
+                },
+                {
+                  "mode": "plan",
+                  "kind": "read_only",
+                  "native": "Read-only"
+                },
+                {
+                  "mode": "readOnly",
+                  "kind": "read_only",
+                  "native": "Read-only"
+                },
+                {
+                  "mode": "yolo",
+                  "kind": "allow_all",
+                  "native": "Full access"
+                }
+              ],
+              "quota": {
+                "read": "yes"
+              },
+              "sayHi": {
+                "offered": true
+              }
+            },
+            "oneShot": false,
+            "conversation": {
+              "vendor": "codex",
+              "version": "codex-cli 0.168.0",
+              "supported": true,
+              "features": [
+                "conv.page.v1"
+              ]
+            },
+            "name": "codex",
+            "vendor": "codex",
+            "display": "Codex",
+            "installed": true,
+            "version": "codex-cli 0.168.0",
+            "efforts": [
+              "none",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "modelsReadState": "never",
+            "selfInstall": true,
+            "installVersion": "0.167.0",
+            "installSource": "self",
+            "detection": "probed"
+          },
+          {
+            "caps": {
+              "sendNowMode": "terminal_queue",
+              "phaseShape": "no_lead_plan",
+              "readOnlyWork": false,
+              "perModelEfforts": true,
+              "dispatchable": true,
+              "resume": true,
+              "joinRunningTurn": true,
+              "status": "basic",
+              "permissionModes": [
+                "allow",
+                "ask",
+                "attended",
+                "default"
+              ],
+              "autoApproval": "allow_all",
+              "unattendedWrite": true,
+              "imageGenerate": false,
+              "secretDelivery": false,
+              "acp": false,
+              "resumeKeepsContext": false,
+              "opaqueBackground": true,
+              "nativeSelectionCopy": false,
+              "login": {
+                "where": "shell",
+                "command": "opencode auth login"
+              },
+              "permissionModeInfo": [
+                {
+                  "mode": "allow",
+                  "kind": "allow_all"
+                },
+                {
+                  "mode": "ask",
+                  "kind": "ask"
+                },
+                {
+                  "mode": "attended",
+                  "kind": "ask"
+                },
+                {
+                  "mode": "default"
+                }
+              ],
+              "quota": {
+                "read": "no",
+                "reason": "no_unified_quota"
+              },
+              "sayHi": {
+                "offered": true
+              }
+            },
+            "oneShot": false,
+            "conversation": {
+              "vendor": "opencode",
+              "version": "2.2.6",
+              "supported": true,
+              "features": [
+                "conv.page.v1"
+              ]
+            },
+            "name": "opencode",
+            "vendor": "opencode",
+            "display": "OpenCode",
+            "installed": true,
+            "version": "2.2.6",
+            "modelsReadState": "never",
+            "selfInstall": true,
+            "installVersion": "2.2.6",
+            "installSource": "self",
+            "detection": "probed"
+          },
+          {
+            "oneShot": false,
+            "name": "copilot",
+            "vendor": "copilot",
+            "display": "GitHub Copilot CLI",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "qoder",
+            "vendor": "qoder",
+            "display": "Qoder",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "trae",
+            "vendor": "trae",
+            "display": "Trae",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "kimi",
+            "vendor": "kimi",
+            "display": "Kimi Code",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "codebuddy",
+            "vendor": "codebuddy",
+            "display": "CodeBuddy Code",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "caps": {
+              "sendNowMode": "turn_end",
+              "phaseShape": "generic",
+              "readOnlyWork": true,
+              "dispatchable": true,
+              "resume": false,
+              "joinRunningTurn": false,
+              "status": "quiet",
+              "permissionModes": [
+                "attended",
+                "auto",
+                "default",
+                "fullAccess",
+                "readOnly"
+              ],
+              "unattendedWrite": false,
+              "imageGenerate": false,
+              "secretDelivery": true,
+              "acp": true,
+              "secretModes": [
+                "auto",
+                "fullAccess"
+              ],
+              "resumeKeepsContext": true,
+              "opaqueBackground": false,
+              "nativeSelectionCopy": false,
+              "permissionModeInfo": [
+                {
+                  "mode": "attended"
+                },
+                {
+                  "mode": "auto",
+                  "kind": "workspace_write",
+                  "native": "workspace-write"
+                },
+                {
+                  "mode": "default"
+                },
+                {
+                  "mode": "fullAccess",
+                  "kind": "allow_all",
+                  "native": "danger-full-access"
+                },
+                {
+                  "mode": "readOnly",
+                  "kind": "read_only",
+                  "native": "read-only"
+                }
+              ],
+              "quota": {
+                "read": "no",
+                "reason": "not_exported"
+              },
+              "sayHi": {
+                "offered": false,
+                "reason": "one_shot"
+              }
+            },
+            "oneShot": true,
+            "keySupport": {
+              "agentKey": {
+                "account": {
+                  "state": "A0",
+                  "code": "vault_storage_unconfigured",
+                  "checkedAt": "2025-10-09T08:53:20Z"
+                },
+                "machines": [
+                  {
+                    "machineId": "fixture-current",
+                    "state": "M1",
+                    "code": "injection_update_required",
+                    "local": "unverified"
+                  },
+                  {
+                    "machineId": "fixture-legacy",
+                    "state": "M1",
+                    "code": "injection_update_required",
+                    "local": "unverified"
+                  }
+                ],
+                "actions": {
+                  "canSetup": false,
+                  "canReplace": false,
+                  "canStop": false,
+                  "canManage": false,
+                  "canRetry": false
+                }
+              },
+              "account": {
+                "state": "ready"
+              },
+              "binding": {
+                "active": false
+              },
+              "actions": {
+                "canSetup": false,
+                "canReplace": false,
+                "canStop": false
+              },
+              "machines": [
+                {
+                  "machineId": "fixture-current",
+                  "inject": "unavailable",
+                  "reason": "daemon_update_required"
+                },
+                {
+                  "machineId": "fixture-legacy",
+                  "inject": "unavailable",
+                  "reason": "daemon_update_required"
+                }
+              ]
+            },
+            "keyResult": {
+              "uiRow": 10,
+              "code": "local_unverified",
+              "actions": []
+            },
+            "conversation": {
+              "vendor": "deepseek-harness",
+              "version": "0.2.1-rc.2",
+              "supported": true
+            },
+            "name": "deepseek",
+            "vendor": "deepseek-harness",
+            "display": "DeepSeek Harness",
+            "installed": true,
+            "version": "0.2.1-rc.2",
+            "ttyOnly": true,
+            "modelsReadState": "never",
+            "selfInstall": true,
+            "installVersion": "0.2.1-rc.2",
+            "installSource": "managed",
+            "detection": "probed"
+          },
+          {
+            "oneShot": false,
+            "name": "agy",
+            "vendor": "antigravity",
+            "display": "Antigravity",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "grok",
+            "vendor": "grok",
+            "display": "Grok",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "kiro",
+            "vendor": "kiro",
+            "display": "Kiro",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "hermes",
+            "vendor": "hermes",
+            "display": "Hermes",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "prime-agent",
+            "vendor": "prime-agent",
+            "display": "Prime Agent",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "mcode",
+            "vendor": "minimax-code",
+            "display": "MiniMax Code",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "command-code",
+            "vendor": "command-code",
+            "display": "Command Code",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "devin",
+            "vendor": "devin",
+            "display": "Devin",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "caps": {
+              "sendNowMode": "none",
+              "phaseShape": "generic",
+              "readOnlyWork": false,
+              "dispatchable": true,
+              "resume": true,
+              "joinRunningTurn": false,
+              "status": "quiet",
+              "permissionModes": [
+                "attended",
+                "auto",
+                "auto-edit",
+                "default",
+                "plan",
+                "yolo"
+              ],
+              "autoApproval": "auto",
+              "unattendedWrite": false,
+              "imageGenerate": false,
+              "secretDelivery": false,
+              "acp": false,
+              "resumeKeepsContext": false,
+              "opaqueBackground": false,
+              "nativeSelectionCopy": false,
+              "permissionModeInfo": [
+                {
+                  "mode": "attended",
+                  "kind": "ask",
+                  "native": "default"
+                },
+                {
+                  "mode": "auto",
+                  "kind": "auto",
+                  "native": "auto"
+                },
+                {
+                  "mode": "auto-edit",
+                  "kind": "accept_edits",
+                  "native": "auto-edit"
+                },
+                {
+                  "mode": "default"
+                },
+                {
+                  "mode": "plan",
+                  "kind": "plan",
+                  "native": "plan"
+                },
+                {
+                  "mode": "yolo",
+                  "kind": "allow_all",
+                  "native": "yolo"
+                }
+              ],
+              "quota": {
+                "read": "no",
+                "reason": "not_exported"
+              },
+              "sayHi": {
+                "offered": false
+              }
+            },
+            "oneShot": false,
+            "conversation": {
+              "vendor": "qwen-code",
+              "version": "0.16.2",
+              "supported": false,
+              "reason": "unsupported_kind"
+            },
+            "name": "qwen-code",
+            "vendor": "qwen-code",
+            "display": "Qwen Code",
+            "installed": true,
+            "version": "0.16.2",
+            "ttyOnly": true,
+            "modelsReadState": "never",
+            "installSource": "self",
+            "detection": "probed"
+          },
+          {
+            "oneShot": false,
+            "name": "openclaude",
+            "vendor": "openclaude",
+            "display": "OpenClaude",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "auggie",
+            "vendor": "auggie",
+            "display": "Auggie",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "amp",
+            "vendor": "amp",
+            "display": "Amp",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "vibe",
+            "vendor": "mistral-vibe",
+            "display": "Mistral Vibe",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "mimo",
+            "vendor": "mimo-code",
+            "display": "MiMo Code",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "pi",
+            "vendor": "pi",
+            "display": "Pi",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "autohand",
+            "vendor": "autohand",
+            "display": "Autohand",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "crush",
+            "vendor": "crush",
+            "display": "Crush",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "cline",
+            "vendor": "cline",
+            "display": "Cline",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "gemini",
+            "vendor": "gemini-cli",
+            "display": "Gemini CLI",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "ante",
+            "vendor": "ante",
+            "display": "Ante",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "openclaw",
+            "vendor": "openclaw",
+            "display": "OpenClaw",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "aider",
+            "vendor": "aider",
+            "display": "Aider",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "goose",
+            "vendor": "goose",
+            "display": "Goose",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "kilo",
+            "vendor": "kilo",
+            "display": "Kilo Code",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "omp",
+            "vendor": "oh-my-pi",
+            "display": "Oh My Pi",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "droid",
+            "vendor": "factory-droid",
+            "display": "Factory Droid",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "rovodev",
+            "vendor": "rovo-dev",
+            "display": "Rovo Dev",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "muse",
+            "vendor": "muse",
+            "display": "Muse Code",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "jcode",
+            "vendor": "jcode",
+            "display": "J-Code",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "freebuff",
+            "vendor": "freebuff",
+            "display": "Freebuff",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          }
+        ],
+        "pending": 0,
+        "workspaceSource": "machine",
+        "owned": true,
+        "connectedAt": "2025-10-09T08:53:20Z",
+        "lastSeen": "2025-10-09T08:53:20Z"
+      },
+      {
+        "deviceKind": "computer",
+        "id": "fixture-legacy",
+        "mentionName": "电脑（2）",
+        "mentionable": true,
+        "purposes": [],
+        "dispatchable": true,
+        "online": true,
+        "deliveryNeedsUpdate": true,
+        "agents": [
+          {
+            "terminal": true,
+            "deliveredOn": "record",
+            "conversation": {
+              "vendor": "claude-code",
+              "version": "2.1.318 (Claude Code)",
+              "supported": true,
+              "features": [
+                "conv.page.v1"
+              ]
+            },
+            "caps": {
+              "sendNowMode": "terminal_queue",
+              "phaseShape": "claude_stream",
+              "readOnlyWork": true,
+              "dispatchable": true,
+              "resume": true,
+              "joinRunningTurn": true,
+              "status": "full",
+              "permissionModes": [
+                "acceptEdits",
+                "attended",
+                "auto",
+                "bypassPermissions",
+                "default",
+                "dontAsk",
+                "manual",
+                "plan"
+              ],
+              "autoApproval": "auto",
+              "unattendedWrite": true,
+              "imageGenerate": false,
+              "secretDelivery": true,
+              "acp": false,
+              "secretModes": [
+                "auto",
+                "acceptEdits",
+                "manual",
+                "default",
+                "attended"
+              ],
+              "resumeKeepsContext": false,
+              "opaqueBackground": false,
+              "nativeSelectionCopy": false,
+              "login": {
+                "where": "tui",
+                "command": "/login"
+              },
+              "permissionModeInfo": [
+                {
+                  "mode": "acceptEdits",
+                  "kind": "accept_edits",
+                  "native": "acceptEdits"
+                },
+                {
+                  "mode": "attended",
+                  "kind": "ask",
+                  "native": "manual"
+                },
+                {
+                  "mode": "auto",
+                  "kind": "auto",
+                  "native": "auto"
+                },
+                {
+                  "mode": "bypassPermissions",
+                  "kind": "allow_all",
+                  "native": "bypassPermissions"
+                },
+                {
+                  "mode": "default"
+                },
+                {
+                  "mode": "dontAsk",
+                  "kind": "no_prompt",
+                  "native": "dontAsk"
+                },
+                {
+                  "mode": "manual",
+                  "kind": "ask",
+                  "native": "manual"
+                },
+                {
+                  "mode": "plan",
+                  "kind": "plan",
+                  "native": "plan"
+                }
+              ],
+              "quota": {
+                "read": "yes"
+              },
+              "sayHi": {
+                "offered": false,
+                "reason": "billing_risk"
+              }
+            },
+            "name": "claude",
+            "vendor": "claude-code",
+            "installed": true,
+            "version": "2.1.318 (Claude Code)",
+            "state": "idle",
+            "detail": "空闲"
+          },
+          {
+            "terminal": true,
+            "deliveredOn": "record",
+            "conversation": {
+              "vendor": "codex",
+              "version": "codex-cli 0.168.0",
+              "supported": true,
+              "features": [
+                "conv.page.v1"
+              ]
+            },
+            "caps": {
+              "sendNowMode": "join",
+              "phaseShape": "codex_events",
+              "readOnlyWork": true,
+              "dispatchable": true,
+              "resume": true,
+              "joinRunningTurn": true,
+              "status": "full",
+              "permissionModes": [
+                "attended",
+                "auto",
+                "default",
+                "fullAccess",
+                "manual",
+                "plan",
+                "readOnly",
+                "yolo"
+              ],
+              "autoApproval": "auto",
+              "unattendedWrite": true,
+              "imageGenerate": true,
+              "secretDelivery": true,
+              "acp": false,
+              "secretModes": [
+                "auto",
+                "fullAccess"
+              ],
+              "resumeKeepsContext": true,
+              "opaqueBackground": false,
+              "nativeSelectionCopy": true,
+              "login": {
+                "where": "shell",
+                "command": "codex login"
+              },
+              "permissionModeInfo": [
+                {
+                  "mode": "attended",
+                  "kind": "ask",
+                  "native": "Ask for approval"
+                },
+                {
+                  "mode": "auto",
+                  "kind": "auto",
+                  "native": "Approve for me",
+                  "limits": [
+                    "sandbox_kept"
+                  ]
+                },
+                {
+                  "mode": "default"
+                },
+                {
+                  "mode": "fullAccess",
+                  "kind": "allow_all",
+                  "native": "Full access"
+                },
+                {
+                  "mode": "manual",
+                  "kind": "ask",
+                  "native": "Ask for approval"
+                },
+                {
+                  "mode": "plan",
+                  "kind": "read_only",
+                  "native": "Read-only"
+                },
+                {
+                  "mode": "readOnly",
+                  "kind": "read_only",
+                  "native": "Read-only"
+                },
+                {
+                  "mode": "yolo",
+                  "kind": "allow_all",
+                  "native": "Full access"
+                }
+              ],
+              "quota": {
+                "read": "yes"
+              },
+              "sayHi": {
+                "offered": true
+              }
+            },
+            "name": "codex",
+            "vendor": "codex",
+            "installed": true,
+            "version": "codex-cli 0.168.0",
+            "state": "idle",
+            "detail": "空闲"
+          },
+          {
+            "terminal": true,
+            "deliveredOn": "record",
+            "conversation": {
+              "vendor": "opencode",
+              "version": "2.2.6",
+              "supported": true,
+              "features": [
+                "conv.page.v1"
+              ]
+            },
+            "caps": {
+              "sendNowMode": "terminal_queue",
+              "phaseShape": "no_lead_plan",
+              "readOnlyWork": false,
+              "perModelEfforts": true,
+              "dispatchable": true,
+              "resume": true,
+              "joinRunningTurn": true,
+              "status": "basic",
+              "permissionModes": [
+                "allow",
+                "ask",
+                "attended",
+                "default"
+              ],
+              "autoApproval": "allow_all",
+              "unattendedWrite": true,
+              "imageGenerate": false,
+              "secretDelivery": false,
+              "acp": false,
+              "resumeKeepsContext": false,
+              "opaqueBackground": true,
+              "nativeSelectionCopy": false,
+              "login": {
+                "where": "shell",
+                "command": "opencode auth login"
+              },
+              "permissionModeInfo": [
+                {
+                  "mode": "allow",
+                  "kind": "allow_all"
+                },
+                {
+                  "mode": "ask",
+                  "kind": "ask"
+                },
+                {
+                  "mode": "attended",
+                  "kind": "ask"
+                },
+                {
+                  "mode": "default"
+                }
+              ],
+              "quota": {
+                "read": "no",
+                "reason": "no_unified_quota"
+              },
+              "sayHi": {
+                "offered": true
+              }
+            },
+            "name": "opencode",
+            "vendor": "opencode",
+            "installed": true,
+            "version": "2.2.6",
+            "state": "idle",
+            "detail": "空闲"
+          },
+          {
+            "conversation": {
+              "vendor": "qwen-code",
+              "version": "0.16.2",
+              "supported": false,
+              "reason": "unsupported_kind"
+            },
+            "caps": {
+              "sendNowMode": "none",
+              "phaseShape": "generic",
+              "readOnlyWork": false,
+              "dispatchable": true,
+              "resume": true,
+              "joinRunningTurn": false,
+              "status": "quiet",
+              "permissionModes": [
+                "attended",
+                "auto",
+                "auto-edit",
+                "default",
+                "plan",
+                "yolo"
+              ],
+              "autoApproval": "auto",
+              "unattendedWrite": false,
+              "imageGenerate": false,
+              "secretDelivery": false,
+              "acp": false,
+              "resumeKeepsContext": false,
+              "opaqueBackground": false,
+              "nativeSelectionCopy": false,
+              "permissionModeInfo": [
+                {
+                  "mode": "attended",
+                  "kind": "ask",
+                  "native": "default"
+                },
+                {
+                  "mode": "auto",
+                  "kind": "auto",
+                  "native": "auto"
+                },
+                {
+                  "mode": "auto-edit",
+                  "kind": "accept_edits",
+                  "native": "auto-edit"
+                },
+                {
+                  "mode": "default"
+                },
+                {
+                  "mode": "plan",
+                  "kind": "plan",
+                  "native": "plan"
+                },
+                {
+                  "mode": "yolo",
+                  "kind": "allow_all",
+                  "native": "yolo"
+                }
+              ],
+              "quota": {
+                "read": "no",
+                "reason": "not_exported"
+              },
+              "sayHi": {
+                "offered": false
+              }
+            },
+            "name": "qwen-code",
+            "vendor": "qwen-code",
+            "installed": true,
+            "version": "0.16.2",
+            "state": "idle",
+            "detail": "空闲"
+          }
+        ],
+        "supportedAgents": [
+          {
+            "caps": {
+              "sendNowMode": "terminal_queue",
+              "phaseShape": "claude_stream",
+              "readOnlyWork": true,
+              "dispatchable": true,
+              "resume": true,
+              "joinRunningTurn": true,
+              "status": "full",
+              "permissionModes": [
+                "acceptEdits",
+                "attended",
+                "auto",
+                "bypassPermissions",
+                "default",
+                "dontAsk",
+                "manual",
+                "plan"
+              ],
+              "autoApproval": "auto",
+              "unattendedWrite": true,
+              "imageGenerate": false,
+              "secretDelivery": true,
+              "acp": false,
+              "secretModes": [
+                "auto",
+                "acceptEdits",
+                "manual",
+                "default",
+                "attended"
+              ],
+              "resumeKeepsContext": false,
+              "opaqueBackground": false,
+              "nativeSelectionCopy": false,
+              "login": {
+                "where": "tui",
+                "command": "/login"
+              },
+              "permissionModeInfo": [
+                {
+                  "mode": "acceptEdits",
+                  "kind": "accept_edits",
+                  "native": "acceptEdits"
+                },
+                {
+                  "mode": "attended",
+                  "kind": "ask",
+                  "native": "manual"
+                },
+                {
+                  "mode": "auto",
+                  "kind": "auto",
+                  "native": "auto"
+                },
+                {
+                  "mode": "bypassPermissions",
+                  "kind": "allow_all",
+                  "native": "bypassPermissions"
+                },
+                {
+                  "mode": "default"
+                },
+                {
+                  "mode": "dontAsk",
+                  "kind": "no_prompt",
+                  "native": "dontAsk"
+                },
+                {
+                  "mode": "manual",
+                  "kind": "ask",
+                  "native": "manual"
+                },
+                {
+                  "mode": "plan",
+                  "kind": "plan",
+                  "native": "plan"
+                }
+              ],
+              "quota": {
+                "read": "yes"
+              },
+              "sayHi": {
+                "offered": false,
+                "reason": "billing_risk"
+              }
+            },
+            "oneShot": false,
+            "conversation": {
+              "vendor": "claude-code",
+              "version": "2.1.318 (Claude Code)",
+              "supported": true,
+              "features": [
+                "conv.page.v1"
+              ]
+            },
+            "name": "claude",
+            "vendor": "claude-code",
+            "display": "Claude Code",
+            "installed": true,
+            "version": "2.1.318 (Claude Code)",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "modelsReadState": "never",
+            "selfInstall": true,
+            "installVersion": "2.1.319",
+            "installSource": "self",
+            "detection": "probed"
+          },
+          {
+            "caps": {
+              "sendNowMode": "join",
+              "phaseShape": "codex_events",
+              "readOnlyWork": true,
+              "dispatchable": true,
+              "resume": true,
+              "joinRunningTurn": true,
+              "status": "full",
+              "permissionModes": [
+                "attended",
+                "auto",
+                "default",
+                "fullAccess",
+                "manual",
+                "plan",
+                "readOnly",
+                "yolo"
+              ],
+              "autoApproval": "auto",
+              "unattendedWrite": true,
+              "imageGenerate": true,
+              "secretDelivery": true,
+              "acp": false,
+              "secretModes": [
+                "auto",
+                "fullAccess"
+              ],
+              "resumeKeepsContext": true,
+              "opaqueBackground": false,
+              "nativeSelectionCopy": true,
+              "login": {
+                "where": "shell",
+                "command": "codex login"
+              },
+              "permissionModeInfo": [
+                {
+                  "mode": "attended",
+                  "kind": "ask",
+                  "native": "Ask for approval"
+                },
+                {
+                  "mode": "auto",
+                  "kind": "auto",
+                  "native": "Approve for me",
+                  "limits": [
+                    "sandbox_kept"
+                  ]
+                },
+                {
+                  "mode": "default"
+                },
+                {
+                  "mode": "fullAccess",
+                  "kind": "allow_all",
+                  "native": "Full access"
+                },
+                {
+                  "mode": "manual",
+                  "kind": "ask",
+                  "native": "Ask for approval"
+                },
+                {
+                  "mode": "plan",
+                  "kind": "read_only",
+                  "native": "Read-only"
+                },
+                {
+                  "mode": "readOnly",
+                  "kind": "read_only",
+                  "native": "Read-only"
+                },
+                {
+                  "mode": "yolo",
+                  "kind": "allow_all",
+                  "native": "Full access"
+                }
+              ],
+              "quota": {
+                "read": "yes"
+              },
+              "sayHi": {
+                "offered": true
+              }
+            },
+            "oneShot": false,
+            "conversation": {
+              "vendor": "codex",
+              "version": "codex-cli 0.168.0",
+              "supported": true,
+              "features": [
+                "conv.page.v1"
+              ]
+            },
+            "name": "codex",
+            "vendor": "codex",
+            "display": "Codex",
+            "installed": true,
+            "version": "codex-cli 0.168.0",
+            "efforts": [
+              "none",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "modelsReadState": "never",
+            "selfInstall": true,
+            "installVersion": "0.167.0",
+            "installSource": "self",
+            "detection": "probed"
+          },
+          {
+            "caps": {
+              "sendNowMode": "terminal_queue",
+              "phaseShape": "no_lead_plan",
+              "readOnlyWork": false,
+              "perModelEfforts": true,
+              "dispatchable": true,
+              "resume": true,
+              "joinRunningTurn": true,
+              "status": "basic",
+              "permissionModes": [
+                "allow",
+                "ask",
+                "attended",
+                "default"
+              ],
+              "autoApproval": "allow_all",
+              "unattendedWrite": true,
+              "imageGenerate": false,
+              "secretDelivery": false,
+              "acp": false,
+              "resumeKeepsContext": false,
+              "opaqueBackground": true,
+              "nativeSelectionCopy": false,
+              "login": {
+                "where": "shell",
+                "command": "opencode auth login"
+              },
+              "permissionModeInfo": [
+                {
+                  "mode": "allow",
+                  "kind": "allow_all"
+                },
+                {
+                  "mode": "ask",
+                  "kind": "ask"
+                },
+                {
+                  "mode": "attended",
+                  "kind": "ask"
+                },
+                {
+                  "mode": "default"
+                }
+              ],
+              "quota": {
+                "read": "no",
+                "reason": "no_unified_quota"
+              },
+              "sayHi": {
+                "offered": true
+              }
+            },
+            "oneShot": false,
+            "conversation": {
+              "vendor": "opencode",
+              "version": "2.2.6",
+              "supported": true,
+              "features": [
+                "conv.page.v1"
+              ]
+            },
+            "name": "opencode",
+            "vendor": "opencode",
+            "display": "OpenCode",
+            "installed": true,
+            "version": "2.2.6",
+            "modelsReadState": "never",
+            "selfInstall": true,
+            "installVersion": "2.2.6",
+            "installSource": "self",
+            "detection": "probed"
+          },
+          {
+            "oneShot": false,
+            "name": "copilot",
+            "vendor": "copilot",
+            "display": "GitHub Copilot CLI",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "qoder",
+            "vendor": "qoder",
+            "display": "Qoder",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "trae",
+            "vendor": "trae",
+            "display": "Trae",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "kimi",
+            "vendor": "kimi",
+            "display": "Kimi Code",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "codebuddy",
+            "vendor": "codebuddy",
+            "display": "CodeBuddy Code",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "caps": {
+              "sendNowMode": "turn_end",
+              "phaseShape": "generic",
+              "readOnlyWork": true,
+              "dispatchable": true,
+              "resume": false,
+              "joinRunningTurn": false,
+              "status": "quiet",
+              "permissionModes": [
+                "attended",
+                "auto",
+                "default",
+                "fullAccess",
+                "readOnly"
+              ],
+              "unattendedWrite": false,
+              "imageGenerate": false,
+              "secretDelivery": true,
+              "acp": true,
+              "secretModes": [
+                "auto",
+                "fullAccess"
+              ],
+              "resumeKeepsContext": true,
+              "opaqueBackground": false,
+              "nativeSelectionCopy": false,
+              "permissionModeInfo": [
+                {
+                  "mode": "attended"
+                },
+                {
+                  "mode": "auto",
+                  "kind": "workspace_write",
+                  "native": "workspace-write"
+                },
+                {
+                  "mode": "default"
+                },
+                {
+                  "mode": "fullAccess",
+                  "kind": "allow_all",
+                  "native": "danger-full-access"
+                },
+                {
+                  "mode": "readOnly",
+                  "kind": "read_only",
+                  "native": "read-only"
+                }
+              ],
+              "quota": {
+                "read": "no",
+                "reason": "not_exported"
+              },
+              "sayHi": {
+                "offered": false,
+                "reason": "one_shot"
+              }
+            },
+            "oneShot": true,
+            "keySupport": {
+              "agentKey": {
+                "account": {
+                  "state": "A0",
+                  "code": "vault_storage_unconfigured",
+                  "checkedAt": "2025-10-09T08:53:20Z"
+                },
+                "machines": [
+                  {
+                    "machineId": "fixture-current",
+                    "state": "M1",
+                    "code": "injection_update_required",
+                    "local": "unverified"
+                  },
+                  {
+                    "machineId": "fixture-legacy",
+                    "state": "M1",
+                    "code": "injection_update_required",
+                    "local": "unverified"
+                  }
+                ],
+                "actions": {
+                  "canSetup": false,
+                  "canReplace": false,
+                  "canStop": false,
+                  "canManage": false,
+                  "canRetry": false
+                }
+              },
+              "account": {
+                "state": "ready"
+              },
+              "binding": {
+                "active": false
+              },
+              "actions": {
+                "canSetup": false,
+                "canReplace": false,
+                "canStop": false
+              },
+              "machines": [
+                {
+                  "machineId": "fixture-current",
+                  "inject": "unavailable",
+                  "reason": "daemon_update_required"
+                },
+                {
+                  "machineId": "fixture-legacy",
+                  "inject": "unavailable",
+                  "reason": "daemon_update_required"
+                }
+              ]
+            },
+            "keyResult": {
+              "uiRow": 10,
+              "code": "local_unverified",
+              "actions": []
+            },
+            "conversation": {
+              "vendor": "deepseek-harness",
+              "version": "0.2.1-rc.2",
+              "supported": true
+            },
+            "name": "deepseek",
+            "vendor": "deepseek-harness",
+            "display": "DeepSeek Harness",
+            "installed": true,
+            "version": "0.2.1-rc.2",
+            "ttyOnly": true,
+            "modelsReadState": "never",
+            "selfInstall": true,
+            "installVersion": "0.2.1-rc.2",
+            "installSource": "managed",
+            "detection": "probed"
+          },
+          {
+            "oneShot": false,
+            "name": "agy",
+            "vendor": "antigravity",
+            "display": "Antigravity",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "grok",
+            "vendor": "grok",
+            "display": "Grok",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "kiro",
+            "vendor": "kiro",
+            "display": "Kiro",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "hermes",
+            "vendor": "hermes",
+            "display": "Hermes",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "prime-agent",
+            "vendor": "prime-agent",
+            "display": "Prime Agent",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "mcode",
+            "vendor": "minimax-code",
+            "display": "MiniMax Code",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "command-code",
+            "vendor": "command-code",
+            "display": "Command Code",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "devin",
+            "vendor": "devin",
+            "display": "Devin",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "caps": {
+              "sendNowMode": "none",
+              "phaseShape": "generic",
+              "readOnlyWork": false,
+              "dispatchable": true,
+              "resume": true,
+              "joinRunningTurn": false,
+              "status": "quiet",
+              "permissionModes": [
+                "attended",
+                "auto",
+                "auto-edit",
+                "default",
+                "plan",
+                "yolo"
+              ],
+              "autoApproval": "auto",
+              "unattendedWrite": false,
+              "imageGenerate": false,
+              "secretDelivery": false,
+              "acp": false,
+              "resumeKeepsContext": false,
+              "opaqueBackground": false,
+              "nativeSelectionCopy": false,
+              "permissionModeInfo": [
+                {
+                  "mode": "attended",
+                  "kind": "ask",
+                  "native": "default"
+                },
+                {
+                  "mode": "auto",
+                  "kind": "auto",
+                  "native": "auto"
+                },
+                {
+                  "mode": "auto-edit",
+                  "kind": "accept_edits",
+                  "native": "auto-edit"
+                },
+                {
+                  "mode": "default"
+                },
+                {
+                  "mode": "plan",
+                  "kind": "plan",
+                  "native": "plan"
+                },
+                {
+                  "mode": "yolo",
+                  "kind": "allow_all",
+                  "native": "yolo"
+                }
+              ],
+              "quota": {
+                "read": "no",
+                "reason": "not_exported"
+              },
+              "sayHi": {
+                "offered": false
+              }
+            },
+            "oneShot": false,
+            "conversation": {
+              "vendor": "qwen-code",
+              "version": "0.16.2",
+              "supported": false,
+              "reason": "unsupported_kind"
+            },
+            "name": "qwen-code",
+            "vendor": "qwen-code",
+            "display": "Qwen Code",
+            "installed": true,
+            "version": "0.16.2",
+            "ttyOnly": true,
+            "modelsReadState": "never",
+            "installSource": "self",
+            "detection": "probed"
+          },
+          {
+            "oneShot": false,
+            "name": "openclaude",
+            "vendor": "openclaude",
+            "display": "OpenClaude",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "auggie",
+            "vendor": "auggie",
+            "display": "Auggie",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "amp",
+            "vendor": "amp",
+            "display": "Amp",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "vibe",
+            "vendor": "mistral-vibe",
+            "display": "Mistral Vibe",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "mimo",
+            "vendor": "mimo-code",
+            "display": "MiMo Code",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "pi",
+            "vendor": "pi",
+            "display": "Pi",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "autohand",
+            "vendor": "autohand",
+            "display": "Autohand",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "crush",
+            "vendor": "crush",
+            "display": "Crush",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "cline",
+            "vendor": "cline",
+            "display": "Cline",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "gemini",
+            "vendor": "gemini-cli",
+            "display": "Gemini CLI",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "ante",
+            "vendor": "ante",
+            "display": "Ante",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "openclaw",
+            "vendor": "openclaw",
+            "display": "OpenClaw",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "aider",
+            "vendor": "aider",
+            "display": "Aider",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "goose",
+            "vendor": "goose",
+            "display": "Goose",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "kilo",
+            "vendor": "kilo",
+            "display": "Kilo Code",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "omp",
+            "vendor": "oh-my-pi",
+            "display": "Oh My Pi",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "droid",
+            "vendor": "factory-droid",
+            "display": "Factory Droid",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "rovodev",
+            "vendor": "rovo-dev",
+            "display": "Rovo Dev",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "muse",
+            "vendor": "muse",
+            "display": "Muse Code",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "jcode",
+            "vendor": "jcode",
+            "display": "J-Code",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          },
+          {
+            "oneShot": false,
+            "name": "freebuff",
+            "vendor": "freebuff",
+            "display": "Freebuff",
+            "installed": false,
+            "ttyOnly": true,
+            "detection": "not_probed"
+          }
+        ],
+        "pending": 0,
+        "workspaceSource": "machine",
+        "owned": true,
+        "connectedAt": "2025-10-09T08:53:20Z",
+        "lastSeen": "2025-10-09T08:53:20Z"
+      }
+    ],
+    "sessions": [],
+    "online": 2,
+    "running": 0,
+    "pending": 0
+  },
+  "shared": {
+    "machines": [
+      {
+        "deviceKind": "computer",
+        "id": "fixture-current",
+        "mentionable": false,
+        "purposes": [],
+        "dispatchable": true,
+        "online": true,
+        "deliveryNeedsUpdate": true,
+        "agents": [
+          {
+            "terminal": true,
+            "deliveredOn": "record",
+            "conversation": {
+              "vendor": "claude-code",
+              "version": "2.1.318 (Claude Code)",
+              "supported": true,
+              "features": [
+                "conv.page.v1"
+              ]
+            },
+            "caps": {
+              "sendNowMode": "terminal_queue",
+              "phaseShape": "claude_stream",
+              "readOnlyWork": true,
+              "dispatchable": true,
+              "resume": true,
+              "joinRunningTurn": true,
+              "status": "full",
+              "permissionModes": [
+                "acceptEdits",
+                "attended",
+                "auto",
+                "bypassPermissions",
+                "default",
+                "dontAsk",
+                "manual",
+                "plan"
+              ],
+              "autoApproval": "auto",
+              "unattendedWrite": true,
+              "imageGenerate": false,
+              "secretDelivery": true,
+              "acp": false,
+              "secretModes": [
+                "auto",
+                "acceptEdits",
+                "manual",
+                "default",
+                "attended"
+              ],
+              "resumeKeepsContext": false,
+              "opaqueBackground": false,
+              "nativeSelectionCopy": false,
+              "login": {
+                "where": "tui",
+                "command": "/login"
+              },
+              "permissionModeInfo": [
+                {
+                  "mode": "acceptEdits",
+                  "kind": "accept_edits",
+                  "native": "acceptEdits"
+                },
+                {
+                  "mode": "attended",
+                  "kind": "ask",
+                  "native": "manual"
+                },
+                {
+                  "mode": "auto",
+                  "kind": "auto",
+                  "native": "auto"
+                },
+                {
+                  "mode": "bypassPermissions",
+                  "kind": "allow_all",
+                  "native": "bypassPermissions"
+                },
+                {
+                  "mode": "default"
+                },
+                {
+                  "mode": "dontAsk",
+                  "kind": "no_prompt",
+                  "native": "dontAsk"
+                },
+                {
+                  "mode": "manual",
+                  "kind": "ask",
+                  "native": "manual"
+                },
+                {
+                  "mode": "plan",
+                  "kind": "plan",
+                  "native": "plan"
+                }
+              ],
+              "quota": {
+                "read": "yes"
+              },
+              "sayHi": {
+                "offered": false,
+                "reason": "billing_risk"
+              }
+            },
+            "name": "claude",
+            "vendor": "claude-code",
+            "installed": true,
+            "version": "2.1.318 (Claude Code)",
+            "state": "idle",
+            "detail": "空闲"
+          },
+          {
+            "terminal": true,
+            "deliveredOn": "record",
+            "conversation": {
+              "vendor": "codex",
+              "version": "codex-cli 0.168.0",
+              "supported": true,
+              "features": [
+                "conv.page.v1"
+              ]
+            },
+            "caps": {
+              "sendNowMode": "join",
+              "phaseShape": "codex_events",
+              "readOnlyWork": true,
+              "dispatchable": true,
+              "resume": true,
+              "joinRunningTurn": true,
+              "status": "full",
+              "permissionModes": [
+                "attended",
+                "auto",
+                "default",
+                "fullAccess",
+                "manual",
+                "plan",
+                "readOnly",
+                "yolo"
+              ],
+              "autoApproval": "auto",
+              "unattendedWrite": true,
+              "imageGenerate": true,
+              "secretDelivery": true,
+              "acp": false,
+              "secretModes": [
+                "auto",
+                "fullAccess"
+              ],
+              "resumeKeepsContext": true,
+              "opaqueBackground": false,
+              "nativeSelectionCopy": true,
+              "login": {
+                "where": "shell",
+                "command": "codex login"
+              },
+              "permissionModeInfo": [
+                {
+                  "mode": "attended",
+                  "kind": "ask",
+                  "native": "Ask for approval"
+                },
+                {
+                  "mode": "auto",
+                  "kind": "auto",
+                  "native": "Approve for me",
+                  "limits": [
+                    "sandbox_kept"
+                  ]
+                },
+                {
+                  "mode": "default"
+                },
+                {
+                  "mode": "fullAccess",
+                  "kind": "allow_all",
+                  "native": "Full access"
+                },
+                {
+                  "mode": "manual",
+                  "kind": "ask",
+                  "native": "Ask for approval"
+                },
+                {
+                  "mode": "plan",
+                  "kind": "read_only",
+                  "native": "Read-only"
+                },
+                {
+                  "mode": "readOnly",
+                  "kind": "read_only",
+                  "native": "Read-only"
+                },
+                {
+                  "mode": "yolo",
+                  "kind": "allow_all",
+                  "native": "Full access"
+                }
+              ],
+              "quota": {
+                "read": "yes"
+              },
+              "sayHi": {
+                "offered": true
+              }
+            },
+            "name": "codex",
+            "vendor": "codex",
+            "installed": true,
+            "version": "codex-cli 0.168.0",
+            "state": "idle",
+            "detail": "空闲"
+          },
+          {
+            "terminal": true,
+            "deliveredOn": "record",
+            "conversation": {
+              "vendor": "opencode",
+              "version": "2.2.6",
+              "supported": true,
+              "features": [
+                "conv.page.v1"
+              ]
+            },
+            "caps": {
+              "sendNowMode": "terminal_queue",
+              "phaseShape": "no_lead_plan",
+              "readOnlyWork": false,
+              "perModelEfforts": true,
+              "dispatchable": true,
+              "resume": true,
+              "joinRunningTurn": true,
+              "status": "basic",
+              "permissionModes": [
+                "allow",
+                "ask",
+                "attended",
+                "default"
+              ],
+              "autoApproval": "allow_all",
+              "unattendedWrite": true,
+              "imageGenerate": false,
+              "secretDelivery": false,
+              "acp": false,
+              "resumeKeepsContext": false,
+              "opaqueBackground": true,
+              "nativeSelectionCopy": false,
+              "login": {
+                "where": "shell",
+                "command": "opencode auth login"
+              },
+              "permissionModeInfo": [
+                {
+                  "mode": "allow",
+                  "kind": "allow_all"
+                },
+                {
+                  "mode": "ask",
+                  "kind": "ask"
+                },
+                {
+                  "mode": "attended",
+                  "kind": "ask"
+                },
+                {
+                  "mode": "default"
+                }
+              ],
+              "quota": {
+                "read": "no",
+                "reason": "no_unified_quota"
+              },
+              "sayHi": {
+                "offered": true
+              }
+            },
+            "name": "opencode",
+            "vendor": "opencode",
+            "installed": true,
+            "version": "2.2.6",
+            "state": "idle",
+            "detail": "空闲"
+          },
+          {
+            "conversation": {
+              "vendor": "qwen-code",
+              "version": "0.16.2",
+              "supported": false,
+              "reason": "unsupported_kind"
+            },
+            "caps": {
+              "sendNowMode": "none",
+              "phaseShape": "generic",
+              "readOnlyWork": false,
+              "dispatchable": true,
+              "resume": true,
+              "joinRunningTurn": false,
+              "status": "quiet",
+              "permissionModes": [
+                "attended",
+                "auto",
+                "auto-edit",
+                "default",
+                "plan",
+                "yolo"
+              ],
+              "autoApproval": "auto",
+              "unattendedWrite": false,
+              "imageGenerate": false,
+              "secretDelivery": false,
+              "acp": false,
+              "resumeKeepsContext": false,
+              "opaqueBackground": false,
+              "nativeSelectionCopy": false,
+              "permissionModeInfo": [
+                {
+                  "mode": "attended",
+                  "kind": "ask",
+                  "native": "default"
+                },
+                {
+                  "mode": "auto",
+                  "kind": "auto",
+                  "native": "auto"
+                },
+                {
+                  "mode": "auto-edit",
+                  "kind": "accept_edits",
+                  "native": "auto-edit"
+                },
+                {
+                  "mode": "default"
+                },
+                {
+                  "mode": "plan",
+                  "kind": "plan",
+                  "native": "plan"
+                },
+                {
+                  "mode": "yolo",
+                  "kind": "allow_all",
+                  "native": "yolo"
+                }
+              ],
+              "quota": {
+                "read": "no",
+                "reason": "not_exported"
+              },
+              "sayHi": {
+                "offered": false
+              }
+            },
+            "name": "qwen-code",
+            "vendor": "qwen-code",
+            "installed": true,
+            "version": "0.16.2",
+            "state": "idle",
+            "detail": "空闲"
+          }
+        ],
+        "pending": 0,
+        "owned": false,
+        "sharedFrom": {
+          "phoneMasked": ""
+        },
+        "connectedAt": "2025-10-09T08:53:20Z",
+        "lastSeen": "2025-10-09T08:53:20Z"
+      }
+    ],
+    "sessions": [],
+    "online": 1,
+    "running": 0,
+    "pending": 0
+  }
+}

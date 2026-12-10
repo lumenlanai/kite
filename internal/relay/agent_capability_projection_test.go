@@ -49,9 +49,7 @@ func TestAgentCapabilityProjectionAcrossFleetAndTools(t *testing.T) {
 	previous := count.calls.Load()
 	app.buildFleetSnapshotFor(owner)
 	mcpCheck.Equal(t, int32(1), count.calls.Load()-previous, "one readiness read per fleet snapshot")
-	type row struct {
-		Agents, SupportedAgents json.RawMessage
-	}
+	type row struct{ Agents, SupportedAgents json.RawMessage }
 	decode := func(body []byte) row {
 		t.Helper()
 		var result struct{ Machines []row }

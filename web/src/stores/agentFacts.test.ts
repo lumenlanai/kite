@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, expect, it } from 'vitest'
 import { resetAgentDisplays, setAgentDisplays } from '../util/agentDisplay'
@@ -8,7 +7,7 @@ import { useAgentFactsStore } from './agentFacts'
 import { useFleetStore } from './fleet'
 
 function fixture(): { owner: FleetSnapshot; shared: FleetSnapshot } {
-  return JSON.parse(readFileSync(resolve('src/test/fixtures/fleetSnapshot.relay.json'), 'utf8'))
+  return JSON.parse(readFileSync('src/test/fixtures/fleetSnapshot.relay.json', 'utf8'))
 }
 
 beforeEach(() => {
@@ -27,7 +26,7 @@ it('reads only the current snapshot for the machine and its visible catalog', ()
 
   expect(facts.of(machine.id, agent.name)).toMatchObject({ presence: 'available', online: true, info: { readiness: false } })
   expect(facts.bySession({ machineId: machine.id, agent: agent.name }).info).toEqual(agent)
-  expect(facts.of(machine.id, 'kimi')).toMatchObject({ presence: 'catalog_only', info: null })
+  expect(facts.of(machine.id, 'deepseek')).toMatchObject({ presence: 'catalog_only', info: null })
   expect(facts.of(machine.id, 'unknown-sample')).toMatchObject({ presence: 'unknown', info: null, row: null })
   fleet.applySnapshot(shared)
   expect(facts.of(machine.id, agent.name)).toMatchObject({ presence: 'available', row: null })
@@ -64,11 +63,11 @@ it('reads sendNowMode unchanged even when the reported agent identity changes', 
   const machine = owner.machines.find((m) => m.id === 'fixture-current')!
   const fleet = useFleetStore()
   const facts = useAgentFactsStore()
+  const dsh = machine.supportedAgents!.find((agent) => agent.name === 'deepseek')!
+  machine.agents.push({ ...dsh, state: 'idle' })
   fleet.applySnapshot(owner)
   const cases = { codex: 'join', deepseek: 'turn_end', claude: 'terminal_queue', 'qwen-code': 'none' } as const
-  for (const [agent, mode] of Object.entries(cases)) {
-    expect(facts.cap(facts.of(machine.id, agent), 'sendNowMode')).toBe(mode)
-  }
+  Object.entries(cases).forEach(([agent, mode]) => expect(facts.cap(facts.of(machine.id, agent), 'sendNowMode')).toBe(mode))
   const renamed = structuredClone(owner)
   const agents = renamed.machines.find((m) => m.id === machine.id)!.agents
   agents.forEach((agent, index) => { agent.name = agent.vendor = `fixture-agent-${index}` })

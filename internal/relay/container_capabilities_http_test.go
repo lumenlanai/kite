@@ -2,17 +2,12 @@ package relay
 
 import (
 	"encoding/json"
-	"net/http/httptest"
 	"testing"
-
-	"github.com/gin-gonic/gin"
 )
 
 func TestFeaturesReportsContainerSessionAgents(t *testing.T) {
-	app, router := newTestApp(), gin.New()
-	router.GET("/v1/features", app.getFeatures)
-	response := httptest.NewRecorder()
-	router.ServeHTTP(response, httptest.NewRequest("GET", "/v1/features", nil))
+	router := coreLifecycleRouter(newTestApp(), Identity{Actor: "userA", Kind: credentialWeb})
+	response := lifecycleRequest(router, "GET", "/v1/features", nil)
 	var features struct{ ContainerAgents []containerAgentCapability }
 	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &features) != nil || len(features.ContainerAgents) != 2 {
 		t.Fatalf("features: %s", response.Body.String())

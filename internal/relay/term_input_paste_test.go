@@ -24,7 +24,7 @@ func TestDirectTerminalPasteRouting(t *testing.T) {
 			collectDaemonFrames(conn)
 			result := make(chan error, 1)
 			go func() {
-				raw, _ := json.Marshal(sessionToolArgs{SessionID: sid, BatchID: batch, Text: text, Submit: true})
+				raw, _ := json.Marshal(sessionToolArgs{SessionID: sid, BatchID: batch, Text: text, Submit: true, Key: "paste-fixture-mcp"})
 				_, err := app.agentToolCall(context.Background(), agentCredential{Owner: owner, Scopes: []string{"sessions.write"}}, sessiontools.Input, raw)
 				result <- err
 			}()
