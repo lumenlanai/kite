@@ -14,10 +14,11 @@ import type { WorkGroup } from '../stores/agentWork'
 import type { Session } from '../wire/view'
 import ChatPane from '../components/chat/ChatPane.vue'
 import TaskConversationList from '../components/agentloop/TaskConversationList.vue'
-import { useAgentWorkStore } from '../stores/agentWork'
+import { actionSection, useAgentWorkStore } from '../stores/agentWork'
 import { markTaskOpened } from '../api/history'
 import type { TaskListItem } from '../api/tasks'
 import ActionCenterView from './ActionCenterView.vue'
+import { mergeByTime } from './actionCenter/listOrder'
 
 // 切到别的对话后，原来那个对话里没发出的话要有提醒：会话卡片与对话行上挂「草稿」小标，当前打开的那一个不挂；
 // 只有空白不算草稿；只有附件也算（只在本浏览器）；别处清掉草稿的帧到了以后小标撤掉。
@@ -193,4 +194,46 @@ describe('深链落点', () => {
     expect(useToasts().items.value.map((x) => x.message)).toContain(t('notify.sessionUnavailable'))
     view.unmount()
   })
+})
+
+it('同机 SSH 终端归并并消除幽灵行', async () => {
+  const fleet = useFleetStore()
+  const work = useAgentWorkStore()
+  const startedAt = new Date(Date.now() - 60_000).toISOString()
+  const endedAt = new Date().toISOString()
+  const terminal = (id: string, action: string, codename?: string) => mk(id, {
+    startedAt, updatedAt: startedAt, machineId: '', serverId: 'building',
+    target: { kind: 'server', name: 'Build server' }, kind: 'ssh',
+    task: { id: action, role: 'main', codename },
+  })
+  fleet.sessions = [
+    terminal('s_shell_first', 'tk_terminal_one'),
+    terminal('s_shell_second', 'tk_terminal_two'),
+    terminal('s_shell_named', 'tk_named', '运维接入'),
+  ]
+  records = [
+    { id: 'tk_terminal_one', title: 's_shell_first', status: 'active', createdAt: startedAt, members: 1, running: 0, waiting: 0 },
+    { id: 'tk_terminal_two', title: 's_shell_second', status: 'active', createdAt: startedAt, members: 1, running: 0, waiting: 0 },
+  ]
+  await work.refreshRecords()
+  expect(work.groups.map((g) => g.name).sort(), 'absorbed terminal record must not create a ghost row').toEqual(['Build server', '运维接入'])
+  const grouped = work.groups.find((g) => g.kind === 'terminal')!
+  const named = work.groups.find((g) => g.codename)!
+  expect(grouped.sessions.map((s) => s.id)).toEqual(['s_shell_first', 's_shell_second'])
+  expect(named.sessions.map((s) => s.id)).toEqual(['s_shell_named'])
+  expect(actionSection(grouped)).toBe('running')
+  fleet.sessions = fleet.sessions.map((s) => ({ ...s, endedAt, running: false }))
+  expect(actionSection(work.groups.find((g) => g.kind === 'terminal')!)).toBe('history')
+  expect(work.groups.find((g) => g.kind === 'terminal')?.latest).toBe(endedAt)
+  records = []
+})
+
+it('按活动时间插入终端卡片时保留既有列表次序', () => {
+  const at = (key: string, hour: number) => ({ key, at: `2026-12-09T${String(hour).padStart(2, '0')}:00:00Z` })
+  const original = [at('priority', 11), at('project', 15), at('chat', 8)]
+  const additions = [at('terminal-old', 7), at('terminal-middle', 9), at('terminal-new', 13)]
+  expect(mergeByTime(original, additions).map((row) => row.key)).toEqual([
+    'terminal-new', 'priority', 'project', 'terminal-middle', 'chat', 'terminal-old',
+  ])
+  expect(original.map((row) => row.key)).toEqual(['priority', 'project', 'chat'])
 })

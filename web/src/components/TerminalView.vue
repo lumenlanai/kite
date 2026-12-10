@@ -43,7 +43,7 @@ import { t } from '../i18n'
 // 远端 PTY 尺寸由主视图/出生尺寸做主；xterm 按 getLastTerminalSize()（=镜像会话 PTY 出生尺寸）固定行列渲染，
 // 缩放交给父容器 CSS transform。治「PiP 小盒子 fit 出极窄列数 → 把远端 TUI 重排挤乱 + 与主视图争抢 resize」。
 // follow（[E 批 E2]）：输出恒跟随滚底（只读观察态防「交还时停在半截、不再跟随」）。
-const props = withDefaults(defineProps<{ sessionId: string | null; active?: boolean; passive?: boolean; follow?: boolean }>(), {
+const props = withDefaults(defineProps<{ sessionId: string | null; active?: boolean; passive?: boolean; follow?: boolean; watchWhenActive?: boolean }>(), {
   active: true,
   passive: false,
   follow: false,
@@ -842,6 +842,7 @@ function clearResyncTimers() {
   }
 }
 function requestResync() {
+  if (props.watchWhenActive && !props.active) return
   const sid = props.sessionId
   if (!sid || resyncInFlight) return
   resyncInFlight = true
@@ -947,7 +948,7 @@ function scheduleActivationRepaint() {
 // （app.go:1829 + TestTermResizeTransientNotBroadcast），故不夺身份、不误降级其他 follower。
 // 「自动接管」是否另做，留待真机反馈裁定，不在本 plan 默认打开。
 function maybeAutoRepaintOnMount() {
-  if (props.passive || !sessionAlive.value) return
+  if (props.passive || (props.watchWhenActive && !props.active) || !sessionAlive.value) return
   const sid = props.sessionId
   if (!sid || !term || repaintTimer) return
   if (inputLocked.value) return
@@ -1345,50 +1346,55 @@ function initTerm() {
   }
   // 下行 PTY 字节（带 seq）→ 状态机（snapshot 未到前入 pending；稳态 seq>baseSeq 经 coalescer 合批写；
   // 晚到快照窗口内兼作尾帧留存）。
-  unsub = session.onTermOutput(sid, (bytes, seq) => {
-    if (reattach) execActions(reattach.output(bytes, seq))
-  })
-  // 重连补屏：快照回包 → 状态机（首个=锚定重放+flush pending；
-  // 晚到=保序+尾帧重放+rebase；ended 最终屏晚到覆盖一次的语义由状态机内 lateUsed 承接）。
-  unsubSnap = session.onTermSnapshot(sid, (bytes, lastSeq, cols, rows) => {
-    // 真快照到达即取消空兜底计时器（旧实现靠幂等挡后续空帧，这里显式取消防漂移）。
-    if (snapTimer) {
-      clearTimeout(snapTimer)
+  resumeTermWatch = () => {
+    if (unsub) return
+    if (props.watchWhenActive) reattach = new TermReattach({ passive: props.passive })
+    unsub = session.onTermOutput(sid, (bytes, seq) => {
+      if (reattach) execActions(reattach.output(bytes, seq))
+    })
+    // 重连补屏：快照回包 → 状态机（首个=锚定重放+flush pending；
+    // 晚到=保序+尾帧重放+rebase；ended 最终屏晚到覆盖一次的语义由状态机内 lateUsed 承接）。
+    unsubSnap = session.onTermSnapshot(sid, (bytes, lastSeq, cols, rows) => {
+      // 真快照到达即取消空兜底计时器（旧实现靠幂等挡后续空帧，这里显式取消防漂移）。
+      if (snapTimer) {
+        clearTimeout(snapTimer)
+        snapTimer = null
+      }
+      // 回包落地即解除 resync 单飞与两只计时器（评审修②：不清节流计时器会让句柄被后续
+      // requestResync 覆盖成孤儿）；状态机若在 snapshot() 内又检出尾链缺口，会再发 resync 动作按节流重拉。
+      resyncInFlight = false
+      clearResyncTimers()
+      if (reattach) execActions(reattach.snapshot(bytes, lastSeq, cols, rows))
+      // 快照直写不经 coalescer（无 flush 回调）：此刻已消费到最新（快照覆盖 +
+      // 尾帧重放），显式回一发 ack 推进 relay 在途账本——拥塞期「丢帧→resync→快照」循环里账本随每轮清账。
+      kite.ackTermConsumed(sid)
+      // 到场认领：挂载后第一份快照 = 人刚打开这个终端（resync 快照走同一回调但不是人到场，
+      // 靠 didMountClaim 只放第一份）。放在自动重绘之前，jiggle 的行列取的是认领后的容器尺寸。
+      if (!didMountClaim) {
+        didMountClaim = true
+        claimOnArrival()
+      }
+      // 切会话自动重绘：首帧快照落地后自动 jiggle 一次，擦掉快照忠实带来的产端残影。
+      //
+      // 挂在**快照回调内**而非 onMounted：残影在 daemon 权威字节流里，切会话拉的快照原样携带它（:77），
+      // 故必须等快照真落地、屏上确有内容再抖——早于快照会与首帧重放竞态（抖的是空屏，等于白抖一次节流额度）。
+      // 只在**挂载后第一次**快照触发：后续 resync（seq 缺口 / 重连 / 尺寸 settle）都会走同一回调，
+      // 那些是高频且非用户显式发起的时刻，正是否决自动化所针对的场景，不可搭车。
+      if (!didMountRepaint) {
+        didMountRepaint = true
+        // 不再首帧快照即单发 jiggle（洪流未平息时会被冲糊），改 arm 静默后重绘。
+        armActivationRepaint()
+      }
+    })
+    kite.requestTermSnapshot(sid)
+    // 失败兜底：snapshot 800ms 未回（旧 daemon 无此能力 / 网络慢）→ 空兜底放行 pending，不卡白屏（G1 降级
+    // 可用）；状态机同时开启尾帧留存，真快照晚到时精确拼接（晚到竞态修复）。
+    snapTimer = setTimeout(() => {
       snapTimer = null
-    }
-    // 回包落地即解除 resync 单飞与两只计时器（评审修②：不清节流计时器会让句柄被后续
-    // requestResync 覆盖成孤儿）；状态机若在 snapshot() 内又检出尾链缺口，会再发 resync 动作按节流重拉。
-    resyncInFlight = false
-    clearResyncTimers()
-    if (reattach) execActions(reattach.snapshot(bytes, lastSeq, cols, rows))
-    // 快照直写不经 coalescer（无 flush 回调）：此刻已消费到最新（快照覆盖 +
-    // 尾帧重放），显式回一发 ack 推进 relay 在途账本——拥塞期「丢帧→resync→快照」循环里账本随每轮清账。
-    kite.ackTermConsumed(sid)
-    // 到场认领：挂载后第一份快照 = 人刚打开这个终端（resync 快照走同一回调但不是人到场，
-    // 靠 didMountClaim 只放第一份）。放在自动重绘之前，jiggle 的行列取的是认领后的容器尺寸。
-    if (!didMountClaim) {
-      didMountClaim = true
-      claimOnArrival()
-    }
-    // 切会话自动重绘：首帧快照落地后自动 jiggle 一次，擦掉快照忠实带来的产端残影。
-    //
-    // 挂在**快照回调内**而非 onMounted：残影在 daemon 权威字节流里，切会话拉的快照原样携带它（:77），
-    // 故必须等快照真落地、屏上确有内容再抖——早于快照会与首帧重放竞态（抖的是空屏，等于白抖一次节流额度）。
-    // 只在**挂载后第一次**快照触发：后续 resync（seq 缺口 / 重连 / 尺寸 settle）都会走同一回调，
-    // 那些是高频且非用户显式发起的时刻，正是否决自动化所针对的场景，不可搭车。
-    if (!didMountRepaint) {
-      didMountRepaint = true
-      // 不再首帧快照即单发 jiggle（洪流未平息时会被冲糊），改 arm 静默后重绘。
-      armActivationRepaint()
-    }
-  })
-  kite.requestTermSnapshot(sid)
-  // 失败兜底：snapshot 800ms 未回（旧 daemon 无此能力 / 网络慢）→ 空兜底放行 pending，不卡白屏（G1 降级
-  // 可用）；状态机同时开启尾帧留存，真快照晚到时精确拼接（晚到竞态修复）。
-  snapTimer = setTimeout(() => {
-    snapTimer = null
-    if (reattach) execActions(reattach.emptyFallback())
-  }, 800)
+      if (reattach) execActions(reattach.emptyFallback())
+    }, 800)
+  }
+  if (!props.watchWhenActive || props.active) resumeTermWatch()
   // 加载遮罩最多显示 1.2 秒，超时无条件 forceReveal。
   // 不能调 scheduleReveal——它会被已排程的 armReveal 等静默循环短路，而 codex 内联渲染连 idle 都
   // 无 180ms 静默（实测 max 间隔 64ms）→ 遮罩永转。绝不把用户永久卡在加载遮罩后（红线 G1 降级诚实可用）。
@@ -1398,8 +1404,21 @@ function initTerm() {
   }, 1200)
 }
 
+let resumeTermWatch: (() => void) | undefined
+function pauseTermWatch() {
+  unsub?.()
+  unsubSnap?.()
+  unsub = null
+  unsubSnap = null
+  if (snapTimer) clearTimeout(snapTimer)
+  snapTimer = null
+  resyncInFlight = false
+  clearResyncTimers()
+}
+
 // teardownTerm 拆终端 + 复位补屏去重态（[#11b]：重建前清干净，让新 term 重新请求并应用 snapshot）。
 function teardownTerm() {
+  resumeTermWatch = undefined
   // 复位贴底意向：重建的 term 从「跟随最新」起步（切会话/换背景图不继承上一实例的上滚状态）。
   stickBottom = true
   lastUserScrollAt = 0
@@ -1569,6 +1588,10 @@ watch(
 watch(
   () => props.active,
   (on) => {
+    if (props.watchWhenActive) {
+      if (on) resumeTermWatch?.()
+      else pauseTermWatch()
+    }
     if (on) {
       if (!isNarrow.value) term?.focus() // 移动端不抢焦点（[真机反馈⑩]），fit 照做
       scheduleFit()

@@ -39,14 +39,19 @@ interface Pending extends StartSpec {
   receipt: StartReceipt
 }
 
-export function useSessionStarter(deps: {
+interface SessionStarterDeps {
   /** 会话起好了（只会调用一次）。requestId 就是随启动带上的首条消息的送达编号。 */
   onStarted: (sessionId: string, spec: StartSpec, requestId: string) => void
   /** 被拒的码说成用户话；返回空串就用默认说法。 */
   failureText: (outcome: SessionError, spec: StartSpec) => string
   /** 团队版：档位的模型对这位成员不可用，会话照常开、改用了默认选择（每次启动只回报一次）。 */
   onTierFallback?: (fallback: TierFallback, spec: StartSpec) => void
-}) {
+  /** Dock launches select their own surface and keep failure wording localized. */
+  trackSelection?: boolean
+  onSent?: (requestId: string) => void
+}
+
+export function createSessionStarter(deps: SessionStarterDeps) {
   const fleet = useFleetStore()
   const opPassword = useOpPasswordStore()
   const phase = ref<StartPhase>('idle')
@@ -54,6 +59,7 @@ export function useSessionStarter(deps: {
   // 「还没回音」（unconfirmed）不再锁住按钮：用户可以去列表看，也可以改一改再点开始（那样旧请求作废）。
   const busy = computed(() => phase.value === 'sending' || phase.value === 'waiting' || phase.value === 'slow')
   let pending: Pending | null = null
+  let disposed = false
 
   function toStartPhase(p: ReceiptPhase): StartPhase {
     return p === 'landing' ? 'idle' : p
@@ -67,7 +73,7 @@ export function useSessionStarter(deps: {
       retriedAfterPIN: false,
       receipt: startReceipt({
         requestId,
-        target: { machineId: spec.machineId, workspace: spec.workspace, shell: spec.shell, agent: spec.agent },
+        target: { machineId: spec.machineId, serverId: spec.serverId, workspace: spec.workspace, shell: spec.shell, agent: spec.agent },
         baselineSessionIds: new Set(fleet.sessions.map((s) => s.id)),
         onPhase: (p) => {
           if (pending?.requestId !== requestId) return
@@ -85,7 +91,7 @@ export function useSessionStarter(deps: {
           error.value = ''
           if (info.lateAfterFailure) toast(t('newTerm.lateSuccess'), 6000)
           rememberWorkspace(attempt.machineId, attempt.workspace)
-          if (!attempt.serverId) fleet.trackSession(attempt.machineId, attempt.shell ? 'shell' : attempt.agent!, sessionId)
+          if (deps.trackSelection !== false && !attempt.serverId) fleet.trackSession(attempt.machineId, attempt.shell ? 'shell' : attempt.agent!, sessionId)
           deps.onStarted(sessionId, attempt, attempt.requestId)
         },
       }),
@@ -96,6 +102,7 @@ export function useSessionStarter(deps: {
   function send(attempt: Pending) {
     phase.value = 'sending'
     error.value = ''
+    deps.onSent?.(attempt.requestId)
     if (attempt.serverId) {
       if (attempt.ssh) kite.openSSH(attempt.serverId, attempt.requestId)
       else kite.openHostShell(attempt.serverId, attempt.requestId)
@@ -170,7 +177,7 @@ export function useSessionStarter(deps: {
 
   // requestId：没等到回音（unconfirmed）后重试沿用原来的键，服务端按它认出同一次提交；不传就生成新键（其他调用方行为不变）。
   async function start(spec: StartSpec, opts?: { requestId?: string }) {
-    if (busy.value) return
+    if (disposed || busy.value) return
     // 再点开始：上一次还没回音 / 已失败的请求作废，之后它的回执不再认。
     pending?.receipt.invalidate()
     if (spec.shell) {
@@ -187,6 +194,7 @@ export function useSessionStarter(deps: {
         return
       }
     }
+    if (disposed) return
     pending = newPending(spec, opts?.requestId)
     send(pending)
   }
@@ -205,14 +213,22 @@ export function useSessionStarter(deps: {
     error.value = ''
   }
 
-  onBeforeUnmount(() => {
+  function dispose() {
+    disposed = true
     pending?.receipt.invalidate()
+    pending = null
     stopSnapshotWatch()
     stopOutcome()
-  })
+  }
 
   /** 这一次提交的键（同时是随启动带上的首条消息的送达编号）；没有在途提交时为 null。 */
   const requestId = () => pending?.requestId ?? null
 
-  return { phase, error, busy, start, fail, reset, requestId }
+  return { phase, error, busy, start, fail, reset, requestId, dispose }
+}
+
+export function useSessionStarter(deps: SessionStarterDeps) {
+  const starter = createSessionStarter(deps)
+  onBeforeUnmount(starter.dispose)
+  return starter
 }

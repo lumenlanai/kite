@@ -305,6 +305,8 @@ export interface Session {
   target?: TerminalTarget
   lastCommand?: LastCommand
   operator?: string
+  startedBy?: string
+  code?: string
   agent: string
   vendor: string
   workspace: string

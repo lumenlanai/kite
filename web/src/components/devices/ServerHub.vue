@@ -9,20 +9,16 @@
 //   · 「共享」入口只在团队版提供了弹框、且本人有管理权的团队 / 组织服务器上出现。
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { serverShareHook } from '@lumenlanai/kite-web/hooks'
+import { sessionCountText, useTerminalDockStore, type DockTarget } from '../../stores/terminalDock'
 import { t } from '../../i18n'
 import { toast } from '../../composables/useToast'
 import { useCursorPager } from '../../composables/useCursorPager'
-import { useLandOnNewSession } from '../../composables/useLandOnNewSession'
-import { useSessionStarter } from '../../composables/useSessionStarter'
 import { listSSHServers, listSSHUsage, removeSSHServer, setSSHServerState, sshErrorText, SSHServerError } from '../../api/sshServers'
-import { sharedStartText } from '../../util/startFailureShared'
 import { humanAgo } from '../../util/format'
-import type { SessionError, SSHHostKeyFacts } from '../../wire/events'
 import type { SSHServerList, SSHServerUsageRecord, SSHServerView } from '../../wire/sshServers'
 import serverMark from '../../assets/team-icons/server.svg'
 import ConfirmDialog from '../ConfirmDialog.vue'
 import PagerFooter from '../PagerFooter.vue'
-import HostKeyDialog from './HostKeyDialog.vue'
 import OpenShellButton from './OpenShellButton.vue'
 import ServerCredentialDialog from './ServerCredentialDialog.vue'
 import ServerEditDialog, { type ServerScopeChoice } from './ServerEditDialog.vue'
@@ -36,7 +32,7 @@ const props = defineProps<{
   hideAdd?: boolean
 }>()
 
-const land = useLandOnNewSession()
+const dock = useTerminalDockStore()
 const share = serverShareHook()
 
 // ── 列表 ──
@@ -116,53 +112,17 @@ const lastUsedText = (id: string) => (id in lastUsed ? (lastUsed[id] ? humanAgo(
 const authText = (s: SSHServerView) => (s.authMethod === 'key' ? t('sshsrv.f.privateKey') : t('sshsrv.f.password'))
 
 // ── 打开终端 ──
-const startingId = ref('')
-const hostKey = ref<{ server: SSHServerView; facts: SSHHostKeyFacts; changed: boolean } | null>(null)
-// thenOpen：这次填凭据是为了打开终端，填完直接接着连。
+// A missing credential is collected before opening the shared terminal dock.
 const credFor = ref<{ server: SSHServerView; thenOpen: boolean } | null>(null)
-let handledByDialog = false
-function failureText(outcome: SessionError): string {
-  const server = servers.value.find((s) => s.serverId === startingId.value)
-  if ((outcome.code === 'ssh_host_key_unverified' || outcome.code === 'ssh_host_key_changed') && outcome.hostKey && server) {
-    handledByDialog = true
-    hostKey.value = { server, facts: outcome.hostKey, changed: outcome.code === 'ssh_host_key_changed' }
-    return ''
-  }
-  if (outcome.code === 'ssh_credential_missing' && server) {
-    handledByDialog = true
+const terminalTarget = (server: SSHServerView): DockTarget => ({ kind: 'ssh', serverId: server.serverId, name: server.name, server })
+function openTerminal(server: SSHServerView) {
+  if (server.state === 'disabled' || !server.access.terminal) return
+  const target = terminalTarget(server)
+  if (!server.credential && !dock.countFor(target)) {
     credFor.value = { server, thenOpen: true }
-    return ''
-  }
-  if (outcome.code === 'ssh_server_disabled') {
-    void pager.refresh()
-    return t('sshsrv.st.disabled')
-  }
-  return sharedStartText(outcome.code) || sshErrorText(outcome.code, outcome.message)
-}
-const starter = useSessionStarter({
-  onStarted: (sessionId) => {
-    startingId.value = ''
-    void land(sessionId)
-  },
-  failureText,
-})
-watch(() => starter.error.value, (message) => {
-  if (!message) return
-  startingId.value = ''
-  if (handledByDialog) {
-    handledByDialog = false
     return
   }
-  toast(message, 6000, 'error')
-})
-function openTerminal(s: SSHServerView) {
-  if (starter.busy.value || s.state === 'disabled' || !s.access.terminal) return
-  if (!s.credential) {
-    credFor.value = { server: s, thenOpen: true }
-    return
-  }
-  startingId.value = s.serverId
-  void starter.start({ machineId: '', serverId: s.serverId, ssh: true, workspace: '', shell: true })
+  dock.openFor(target)
 }
 
 // ── 弹框与动作 ──
@@ -196,11 +156,6 @@ async function onCredSaved() {
   await afterChange()
   const fresh = asked?.thenOpen ? servers.value.find((x) => x.serverId === asked.server.serverId) : undefined
   if (fresh) openTerminal(fresh)
-}
-async function onTrusted(updated: SSHServerView) {
-  hostKey.value = null
-  await afterChange()
-  openTerminal(servers.value.find((x) => x.serverId === updated.serverId) ?? updated)
 }
 async function toggleState(s: SSHServerView) {
   if (busy.value) return
@@ -251,7 +206,7 @@ onBeforeUnmount(() => usage.setScroller(null))
               <span class="dv-ic" data-mark="cloud_server"><i class="wb-ico" :style="markStyle"></i></span>
               <span class="dv-id" :title="s.name"><b>{{ s.name }}</b></span>
               <OpenShellButton
-                v-if="s.access.terminal" :target="{ kind: 'ssh' }" :disabled="s.state === 'disabled' || starter.busy.value" :working="startingId === s.serverId" @open="openTerminal(s)"
+                v-if="s.access.terminal" :target="terminalTarget(s)" :disabled="s.state === 'disabled'" @open="openTerminal(s)"
               />
             </span>
             <span class="dv-id sh-addr" :title="subLine(s)"><small data-testid="ssh-card-addr">{{ subLine(s) }}</small></span>
@@ -285,7 +240,7 @@ onBeforeUnmount(() => usage.setScroller(null))
         <dt>{{ t('sshsrv.f.who') }}</dt><dd>{{ selected.scope.kind === 'personal' ? t('sshsrv.who.none') : scopeText(selected) }}</dd>
       </dl>
       <div class="sh-acts">
-        <button v-if="selected.access.terminal" type="button" class="wb-btn primary" :disabled="selected.state === 'disabled' || starter.busy.value" data-testid="ssh-detail-open" @click="openTerminal(selected)">{{ t('sshsrv.open') }}</button>
+        <button v-if="selected.access.terminal" type="button" class="wb-btn primary" :disabled="selected.state === 'disabled'" data-testid="ssh-detail-open" @click="openTerminal(selected)">{{ dock.countFor(terminalTarget(selected)) ? sessionCountText(dock.countFor(terminalTarget(selected))) : t('sshsrv.open') }}</button>
         <template v-if="selected.access.manage">
           <button type="button" class="wb-btn" aria-haspopup="dialog" data-testid="ssh-detail-edit" @click="editFor = { server: selected }">{{ t('sshsrv.act.edit') }}</button>
           <button type="button" class="wb-btn" aria-haspopup="dialog" data-testid="ssh-detail-cred" @click="credFor = { server: selected, thenOpen: false }">{{ t('sshsrv.act.changeCred') }}</button>
@@ -304,7 +259,6 @@ onBeforeUnmount(() => usage.setScroller(null))
 
     <ServerEditDialog v-if="editFor" :server="editFor.server" :scopes="scopes" @close="editFor = null; void pager.refresh()" @saved="onSaved" />
     <ServerCredentialDialog v-if="credFor" :server="credFor.server" @close="credFor = null" @saved="onCredSaved" @edit="editUsername" />
-    <HostKeyDialog v-if="hostKey" :server="hostKey.server" :facts="hostKey.facts" :changed="hostKey.changed" @close="hostKey = null; void pager.refresh()" @trusted="onTrusted" />
     <ConfirmDialog
       :open="!!removeFor" danger :title="t('sshsrv.delete.title', { name: removeFor?.name ?? '' })" :message="t('sshsrv.delete.body')"
       :confirm-label="t('sshsrv.act.delete')" :busy="busy" @confirm="confirmRemove" @cancel="removeFor = null"
