@@ -1,0 +1,14 @@
+[Unit]
+Description=Kite test environment MySQL
+Requires=docker.service
+After=docker.service
+
+[Service]
+TimeoutStartSec=300
+TimeoutStopSec=60
+ExecStartPre=-/usr/bin/docker rm -f kite-testenv-mysql
+ExecStart=/usr/bin/docker run --rm --name kite-testenv-mysql --memory=1g -p 127.0.0.1:3306:3306 -v /var/lib/kite-testenv/mysql:/var/lib/mysql -v /etc/kite-testenv/mysql:/run/kite-testenv:ro -e MYSQL_DATABASE=kite -e MYSQL_USER=kite -e MYSQL_PASSWORD_FILE=/run/kite-testenv/relay-password -e MYSQL_ROOT_PASSWORD_FILE=/run/kite-testenv/root-password mysql:8.0.13@sha256:102816b1ee7d6f5943c251647275f0d112f4617bb4ab3f7583206404b7834732
+ExecStop=/usr/bin/docker stop -t 45 kite-testenv-mysql
+
+[Install]
+WantedBy=multi-user.target

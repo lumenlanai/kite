@@ -1,0 +1,11 @@
+[Unit]
+Description=Apply Kite agent local-network isolation
+Before=systemd-user-sessions.service user@.service kite-relay.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/kite/current/deployments/testenv/kite-testenv-guard
+
+[Install]
+WantedBy=multi-user.target

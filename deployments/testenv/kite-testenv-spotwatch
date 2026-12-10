@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+state="${KITE_TESTENV_ROOT:-}/var/lib/kite-testenv/state"
+endpoint=http://100.100.100.200/latest
+token=$(curl -fsS --noproxy '*' --max-time 2 -X PUT \
+    -H 'X-aliyun-ecs-metadata-token-ttl-seconds: 30' "$endpoint/api/token") || exit 0
+[[ -n "$token" ]] || exit 0
+tmp=$(mktemp "$state/.reclaim-notice.XXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+code=$(curl -sS --noproxy '*' --max-time 2 -w '%{http_code}' -o "$tmp" \
+    -H "X-aliyun-ecs-metadata-token: $token" "$endpoint/meta-data/instance/spot/termination-time") || exit 0
+case "$code" in
+    200) [[ -s "$tmp" ]] && mv -T "$tmp" "$state/reclaim-notice" ;;
+    404) rm -f "$state/reclaim-notice" ;;
+esac

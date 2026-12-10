@@ -1,0 +1,11 @@
+if ($host != "@DOMAIN@") { return 444; }
+ssl_client_certificate /etc/nginx/kite-testenv/cloudflare-aop-ca.pem;
+include /etc/nginx/kite-testenv/aop.conf;
+
+location ^~ /kite-testenv/ {
+    alias /var/lib/kite-testenv/public/;
+    default_type application/json;
+    types { application/json json; }
+    add_header Cache-Control "no-store" always;
+    try_files $uri =404;
+}
