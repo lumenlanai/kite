@@ -18,6 +18,7 @@ type sshServerRecord struct {
 	ScopeID      string
 	CreatedBy    string
 	CredentialID string
+	CreatedAt    int64
 }
 
 type sshServerSQLReader interface {
@@ -28,7 +29,7 @@ const sshServerColumns = `
 s.id, s.scope_kind, s.scope_id, s.name, s.host, s.port, s.username, s.auth_method,
 COALESCE(s.credential_id,''), s.host_key_state, COALESCE(s.host_key_alg,''), COALESCE(s.host_key_fp,''),
 COALESCE(s.host_key_pending_alg,''), COALESCE(s.host_key_pending_fp,''), s.state, s.created_by,
-s.updated_at_ms, s.version, c.method, c.rev, c.created_at_ms`
+s.created_at_ms, s.updated_at_ms, s.version, c.method, c.rev, c.created_at_ms`
 
 const sshServerTable = ` FROM ssh_servers s LEFT JOIN ssh_credentials c ON c.id=s.credential_id AND c.server_id=s.id`
 
@@ -44,7 +45,7 @@ func scanSSHServer(row sshServerRow) (sshServerRecord, error) {
 		&s.ServerID, &s.Scope.Kind, &s.ScopeID, &s.Name, &s.Host, &s.Port, &s.Username, &s.AuthMethod,
 		&s.CredentialID, &s.HostKey.State, &s.HostKey.Algorithm, &s.HostKey.Fingerprint,
 		&s.HostKey.PendingAlgorithm, &s.HostKey.PendingFingerprint, &s.State, &s.CreatedBy,
-		&s.UpdatedAt, &s.Version, &method, &rev, &created,
+		&s.CreatedAt, &s.UpdatedAt, &s.Version, &method, &rev, &created,
 	)
 	if method.Valid {
 		s.Credential = &wire.SSHCredentialView{Method: method.String, Rev: uint64(rev.Int64), UpdatedAt: created.Int64}

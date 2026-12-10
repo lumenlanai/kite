@@ -1183,5 +1183,10 @@
     "set": "core",
     "name": "0332_ops_calls.sql",
     "sha256": "0259b2c29197be2e30d4c9ab3e73276a6544b928a0c4fbaa60ee1f799d3ce1fc"
+  },
+  {
+    "set": "core",
+    "name": "0333_ops_policy.sql",
+    "sha256": "526c3656f557ab4dc7df01b5375888cd593feda1ba66e60ba48d830cc2af4340"
   }
 ]

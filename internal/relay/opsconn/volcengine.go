@@ -318,7 +318,8 @@ func (v volcengine) resources(ctx context.Context, cred *OpsCredential, in cloud
 		for _, row := range response.Instances {
 			managed := slices.ContainsFunc(row.Tags, func(tag struct{ Key, Value string }) bool { return tag.Key == "kite-call" && tag.Value != "" })
 			view.Rows = append(view.Rows, wire.OpsResource{ID: row.InstanceId, Name: row.InstanceName, Kind: "server", Detail: row.InstanceTypeId,
-				Region: in.Region, State: strings.ToLower(row.Status), KiteManaged: managed, Actions: []string{"start", "stop", "release"}})
+				Region: in.Region, State: strings.ToLower(row.Status), KiteManaged: managed,
+				PublicAddresses: opsPublicAddresses(nil, row.EipAddress.IpAddress), Actions: []string{"start", "stop", "release"}})
 		}
 		return json.Marshal(view)
 	}

@@ -11,6 +11,7 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -256,4 +257,20 @@ func billForecast(current *wire.Money, now time.Time) *wire.Money {
 	}
 	days := time.Date(now.Year(), now.Month()+1, 0, 0, 0, 0, 0, now.Location()).Day()
 	return &wire.Money{Currency: current.Currency, AmountMinor: current.AmountMinor * int64(days) / int64(now.Day())}
+}
+
+// opsPublicAddresses accepts only fields labeled as public addresses by the provider.
+func opsPublicAddresses(public []string, elastic string) []string {
+	var addresses []string
+	for _, value := range append(slices.Clone(public), elastic) {
+		ip, err := netip.ParseAddr(value)
+		ip = ip.Unmap()
+		if err != nil || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.Zone() != "" {
+			continue
+		}
+		if address := ip.String(); !slices.Contains(addresses, address) {
+			addresses = append(addresses, address)
+		}
+	}
+	return addresses
 }

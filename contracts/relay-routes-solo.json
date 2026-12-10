@@ -157,6 +157,7 @@
   "PATCH /v1/mcp/services/:id",
   "PATCH /v1/memory/entries/:id",
   "PATCH /v1/memory/projects/:id",
+  "PATCH /v1/ops/connections/:serviceId/policy",
   "PATCH /v1/rules/:id",
   "PATCH /v1/sessions/:id",
   "PATCH /v1/shares/:id",

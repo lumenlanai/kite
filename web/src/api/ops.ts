@@ -28,6 +28,10 @@ export class OpsApiError extends Error {
 
 const BY_CODE: Record<string, MessageKey> = {
   ops_preview_stale: 'ops.err.previewStale',
+  ops_policy_stale: 'ops.err.policyStale',
+  ops_not_allowed: 'ops.err.notAllowed',
+  ops_policy_invalid: 'ops.err.policyInvalid',
+  ops_policy_forbidden: 'ops.err.policyForbidden',
   ops_call_expired: 'ops.err.expired',
   ops_not_approver: 'ops.err.notApprover',
   ops_pending_limit: 'ops.err.pendingLimit',

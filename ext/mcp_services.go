@@ -200,6 +200,16 @@ type OpsEdition interface {
 	PutSharedCredentialTx(ctx context.Context, tx *sql.Tx, serviceID, actor string, fields map[string][]byte, expiresAtMS *int64) error
 }
 
+// OpsServerLinker fills terminal information for the actor after resources are read.
+type OpsServerLinker interface {
+	LinkServers(ctx context.Context, actor, serviceID string, rows []wire.OpsResource) error
+}
+
+// OpsServerLookup checks visibility and supplies the name for a browser terminal link.
+type OpsServerLookup interface {
+	OpsServerName(ctx context.Context, actor, serverID string) (name string, found bool, err error)
+}
+
 type OpsInternal interface {
 	Open(ctx context.Context, in OpsInternalCall) (OpsCallOutcome, error)
 	Confirm(ctx context.Context, owner, callID, actor, previewHash string) (OpsCallOutcome, error)
@@ -219,6 +229,9 @@ type OpsInternalCall struct {
 	Via                            string
 	SessionID, ActionID, Reason    string
 	IdempotencyKey                 string
+	Agent                          bool
+	// PolicyOnly rechecks whether an agent can read a previously stored result.
+	PolicyOnly bool
 }
 
 type OpsCallOutcome struct {

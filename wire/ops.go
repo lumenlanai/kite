@@ -1,5 +1,7 @@
 package wire
 
+import "encoding/json"
+
 type LocalText struct {
 	ZH string `json:"zh"`
 	EN string `json:"en"`
@@ -41,19 +43,50 @@ type OpsEgress struct {
 	Online      bool   `json:"online"`
 }
 
+type OpsPolicy struct {
+	Read    string `json:"read"`
+	Write   string `json:"write"`
+	Cost    string `json:"cost"`
+	Delete  string `json:"delete"`
+	Unrated string `json:"unrated"`
+}
+
+type OpsPolicyAdjustment struct {
+	Tier      string    `json:"tier"`
+	Requested string    `json:"requested"`
+	Applied   string    `json:"applied"`
+	Message   LocalText `json:"message"`
+}
+
 type OpsConnection struct {
-	ServiceID  string        `json:"serviceId"`
-	CatalogID  string        `json:"catalogId"`
-	Name       string        `json:"name"`
-	Account    string        `json:"account"`
-	Scope      string        `json:"scope"`
-	Health     string        `json:"health"`
-	HealthCode string        `json:"healthCode,omitempty"`
-	ExpiresAt  string        `json:"expiresAt,omitempty"`
-	Egress     *OpsEgress    `json:"egress,omitempty"`
-	Billing    *OpsBilling   `json:"billing,omitempty"`
-	Resources  *OpsResources `json:"resources,omitempty"`
-	WriteMode  string        `json:"writeMode"`
+	PolicyAdjustment *OpsPolicyAdjustment `json:"policyAdjustment,omitempty"`
+	Policy           OpsPolicy            `json:"policy"`
+	PolicyEditable   bool                 `json:"policyEditable"`
+	Access           string               `json:"access,omitempty"`
+	ServiceID        string               `json:"serviceId"`
+	CatalogID        string               `json:"catalogId"`
+	Name             string               `json:"name"`
+	Account          string               `json:"account"`
+	Scope            string               `json:"scope"`
+	Health           string               `json:"health"`
+	HealthCode       string               `json:"healthCode,omitempty"`
+	ExpiresAt        string               `json:"expiresAt,omitempty"`
+	Egress           *OpsEgress           `json:"egress,omitempty"`
+	Billing          *OpsBilling          `json:"billing,omitempty"`
+	Resources        *OpsResources        `json:"resources,omitempty"`
+	WriteMode        string               `json:"writeMode"`
+}
+
+func (c OpsConnection) MarshalJSON() ([]byte, error) {
+	if c.Access == "not_allowed" {
+		return json.Marshal(struct {
+			Name   string    `json:"name"`
+			Policy OpsPolicy `json:"policy"`
+			Access string    `json:"access"`
+		}{c.Name, c.Policy, c.Access})
+	}
+	type connection OpsConnection
+	return json.Marshal(connection(c))
 }
 
 type OpsBillItem struct {
@@ -72,6 +105,9 @@ type OpsBilling struct {
 }
 
 type OpsResources struct {
+	Access    string        `json:"access,omitempty"`
+	Name      string        `json:"name,omitempty"`
+	Policy    *OpsPolicy    `json:"policy,omitempty"`
 	Status    string        `json:"status"`
 	Total     int           `json:"total"`
 	Rows      []OpsResource `json:"rows"`
@@ -79,17 +115,28 @@ type OpsResources struct {
 	FetchedAt string        `json:"fetchedAt"`
 }
 
+type OpsTerminal struct {
+	State    string `json:"state"`
+	ServerID string `json:"serverId,omitempty"`
+	Kind     string `json:"kind,omitempty"`
+	Address  string `json:"address"`
+	Name     string `json:"name,omitempty"`
+	Joinable bool   `json:"joinable"`
+}
+
 type OpsResource struct {
-	ID          string   `json:"id"`
-	Kind        string   `json:"kind"`
-	Name        string   `json:"name"`
-	State       string   `json:"state"`
-	Region      string   `json:"region,omitempty"`
-	Monthly     *Money   `json:"monthly,omitempty"`
-	Detail      string   `json:"detail,omitempty"`
-	DeviceID    string   `json:"deviceId,omitempty"`
-	KiteManaged bool     `json:"kiteManaged,omitempty"`
-	Actions     []string `json:"actions"`
+	Terminal        *OpsTerminal `json:"terminal,omitempty"`
+	PublicAddresses []string     `json:"publicAddresses,omitempty"`
+	ID              string       `json:"id"`
+	Kind            string       `json:"kind"`
+	Name            string       `json:"name"`
+	State           string       `json:"state"`
+	Region          string       `json:"region,omitempty"`
+	Monthly         *Money       `json:"monthly,omitempty"`
+	Detail          string       `json:"detail,omitempty"`
+	DeviceID        string       `json:"deviceId,omitempty"`
+	KiteManaged     bool         `json:"kiteManaged,omitempty"`
+	Actions         []string     `json:"actions"`
 }
 
 type OpsCallView struct {
@@ -123,6 +170,7 @@ type OpsActor struct {
 }
 
 type OpsQuote struct {
+	BandwidthPer    string `json:"bandwidthPer,omitempty"`
 	Unit            Money  `json:"unit"`
 	Per             string `json:"per"`
 	Bandwidth       *Money `json:"bandwidth,omitempty"`

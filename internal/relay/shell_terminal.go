@@ -85,13 +85,30 @@ func (a *App) notifyDeviceShellStart(machine, requestID, sessionID, code string)
 
 func (a *App) openDeviceShell(ctx context.Context, caller agentCredential, raw json.RawMessage) (any, error) {
 	var args struct {
-		Machine string `json:"machine"`
+		Machine  string `json:"machine"`
+		ServerID string `json:"serverId"`
 	}
-	if jsonx.DecodeStrict(raw, &args) != nil || strings.TrimSpace(args.Machine) == "" {
+	if jsonx.DecodeStrict(raw, &args) != nil {
 		return nil, errors.New("invalid_arguments")
 	}
+	ref, serverID := strings.TrimSpace(args.Machine), strings.TrimSpace(args.ServerID)
+	if (ref == "") == (serverID == "") {
+		return nil, errors.New("invalid_arguments")
+	}
+	if serverID != "" {
+		if len(serverID) > 191 || len(caller.Machines) != 0 || caller.MachineMode == machineModeExhausted {
+			return nil, errors.New("not_found")
+		}
+		name, found, err := a.visibleOpsServerName(ctx, caller.Owner, serverID)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			return nil, errors.New("not_found")
+		}
+		return map[string]string{"url": "/ops?terminal=open&server=" + url.QueryEscape(serverID), "serverId": serverID, "name": name}, nil
+	}
 	auditOrigin := workbenchOrigin(ctx, caller.ID)
-	ref := strings.TrimSpace(args.Machine)
 	machine, _ := a.resolveTargetAlias(caller.Owner, ref)
 	if _, ok := a.registry.Get(machine); !ok {
 		machine = ""
