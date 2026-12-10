@@ -60,6 +60,8 @@ func TestFleetCapabilityFixture(t *testing.T) {
 	app := newTestApp()
 	app.registry.now = func() time.Time { return time.Unix(1760000000, 0).UTC() }
 	app.agentKeys.now = app.registry.now
+	// Resolve the owner's key status before either handshake can trigger a background check.
+	mcpCheck.NoError(t, app.agentKeys.Recheck(t.Context(), "userA", true))
 	openCapabilityDaemon(t, app, "fixture-current", current, "agent.conv.page.v1", "tty.model.v1")
 	openCapabilityDaemon(t, app, "fixture-legacy", legacy)
 	mcpCheck.NoError(t, app.shares.SaveGrant(t.Context(), ShareGrant{

@@ -20,7 +20,7 @@ func TestDirectTerminalPasteRouting(t *testing.T) {
 			conn := seedOwnedMachine(app, owner, machine, "")
 			conn.termPasteCap, conn.termInputReceiptCap = true, true
 			seedTUISession(t, app, machine, sid, vendor)
-			app.handleDaemonFrame(machine, mustFrame(t, wire.TypeTermQuestions, wire.TermQuestions{SessionID: sid, BatchID: batch, Count: 1}))
+			app.handleDaemonFrame(machine, mustFrame(t, wire.TypeTermQuestions, wire.TermQuestions{SessionID: sid, BatchID: batch, Count: 1, Mode: "answer"}))
 			collectDaemonFrames(conn)
 			result := make(chan error, 1)
 			go func() {
