@@ -492,17 +492,19 @@ func opsFailureCode(err error) string {
 		return "not_found"
 	case errors.As(err, &upstream):
 		switch upstream.VendorCode {
-		case "server_sold_out", "Zone.NotOnSale", "OperationDenied.NoStock", "InsufficientResource":
+		case "server_sold_out", "Zone.NotOnSale", "OperationDenied.NoStock", "InsufficientResource", "Insufficient.InstanceCapacity":
 			return "server_sold_out"
-		case "InsufficientBalance", "InvalidBalance", "Account.Arrearage":
+		case "InsufficientBalance", "InvalidBalance", "Account.Arrearage", "Insufficient.Balance":
 			return "server_insufficient_balance"
-		case "QuotaExceeded", "QuotaExceeded.Instance", "QuotaExceeded.InstanceType":
+		case "QuotaExceeded", "QuotaExceeded.Instance", "QuotaExceeded.InstanceType", "QuotaExceeded.MaximumEipInterfaceLimit":
 			return "server_quota_exceeded"
+		case "AccessDenied", "InvalidAccessKey", "SignatureDoesNotMatch", "OperationDenied.AccountWeakVerified":
+			return "ops_permission_denied"
 		case "server_release_blocked", "InvalidOperation.DeletionProtection", "ChargeTypeViolation", "OperationDenied.DeletionProtection",
 			"OperationDenied.PrePaid", "InvalidInstance.DeletionProtection", "InvalidInstanceChargeType.NotSupport":
 			return "server_release_blocked"
 		}
-		if upstream.Status == http.StatusForbidden {
+		if upstream.Status == http.StatusForbidden || upstream.Status == http.StatusUnauthorized {
 			return "ops_permission_denied"
 		}
 		return "ops_upstream_rejected"

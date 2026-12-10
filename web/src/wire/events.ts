@@ -4388,7 +4388,13 @@ export interface OpsResource {
   kiteManaged?: boolean
   actions: OpsResourceAction[]
 }
+export interface OpsKindCount {
+  kind: string
+  status: 'ok' | 'not_activated' | 'unreachable'
+  count?: number
+}
 export interface OpsResources {
+  kinds?: OpsKindCount[]
   status: OpsBlockStatus
   total: number
   rows: OpsResource[]
