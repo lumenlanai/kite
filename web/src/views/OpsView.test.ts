@@ -50,6 +50,7 @@ const entry = (id: string, name: string, provides: OpsProvide[]): OpsCatalogEntr
 const money = (amountMinor: number) => ({ amountMinor, currency: 'CNY' })
 const conn = (catalogId: string, name: string, over: Partial<OpsConnection> = {}): OpsConnection => ({
   serviceId: `svc_${catalogId}`, catalogId, name, account: 'acct', scope: 'user', health: 'ok', writeMode: 'direct',
+  policy: { read: 'direct', write: 'direct', cost: 'ask', delete: 'ask', unrated: 'ask' }, policyEditable: true,
   billing: { status: 'ok', balance: money(10000), monthToDate: money(2500), forecast: money(8000), lastMonth: money(7000), items: [], fetchedAt: new Date().toISOString() },
   resources: { status: 'ok', total: 1, rows: [{ id: 'i-1', kind: 'server', name: 'web-1', state: 'stopped', actions: ['start', 'release'] }], fetchedAt: '2026-12-09T00:00:00Z' },
   ...over,

@@ -9,6 +9,7 @@ const (
 	ListOpsCatalog    = "kite_list_ops_catalog"
 	GetOpsCall        = "kite_get_ops_call"
 	ConnectOpsService = "kite_connect_ops_service"
+	SetOpsPolicy      = "kite_set_ops_policy"
 )
 
 func OpsTools() []Tool {
@@ -27,7 +28,19 @@ func OpsTools() []Tool {
 		}
 		return Tool{Name: name, Description: description, InputSchema: schema, Annotations: annotation}
 	}
+	setPolicy := def(SetOpsPolicy, agenttext.T(agenttext.ZH, "tool.set_ops_policy.desc", nil), false,
+		[]string{"serviceId", "reason"}, []string{"serviceId", "policy", "reason"})
+	mode := func(values ...string) map[string]any { return map[string]any{"type": "string", "enum": values} }
+	setPolicy.InputSchema["properties"].(map[string]any)["policy"] = map[string]any{
+		"type": "object", "additionalProperties": false,
+		"required": []string{"read", "write", "cost", "delete", "unrated"},
+		"properties": map[string]any{
+			"read": mode("direct", "off"), "write": mode("direct", "ask", "off"),
+			"cost": mode("ask", "off"), "delete": mode("ask", "off"), "unrated": mode("ask", "off"),
+		},
+	}
 	return []Tool{
+		setPolicy,
 		def(GetOpsOverview, agenttext.T(agenttext.ZH, "tool.get_ops_overview.desc", nil), true, nil, nil),
 		def(ListOpsResources, agenttext.T(agenttext.ZH, "tool.list_ops_resources.desc", nil), true, []string{"serviceId", "kind", "cursor"}, []string{"serviceId"}),
 		def(ListOpsCalls, agenttext.T(agenttext.ZH, "tool.list_ops_calls.desc", nil), true,
@@ -41,7 +54,7 @@ func OpsTools() []Tool {
 
 func IsOps(name string) bool {
 	switch name {
-	case GetOpsOverview, ListOpsResources, ListOpsCalls, ListOpsCatalog, GetOpsCall, ConnectOpsService:
+	case GetOpsOverview, ListOpsResources, ListOpsCalls, ListOpsCatalog, GetOpsCall, ConnectOpsService, SetOpsPolicy:
 		return true
 	}
 	return false

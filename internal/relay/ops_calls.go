@@ -69,24 +69,51 @@ func (a *App) opsToolInternal(service mcpService, tool string) bool {
 	return definition.Internal
 }
 
-func opsGate(svc mcpService, tool mcpCatalogTool, via string, attended bool) bool {
+type opsVerdict uint8
+
+const (
+	opsRun opsVerdict = iota
+	opsAsk
+	opsDeny
+)
+
+func opsPolicyFor(svc mcpService, tool mcpCatalogTool) string {
+	policy := svc.Policy
+	if policy == (wire.OpsPolicy{}) {
+		policy = defaultOpsPolicy()
+	}
 	switch opsRisk(tool) {
 	case "read":
-		return false
+		return policy.Read
 	case "write":
-		if via == "web" {
-			return false
+		if tool.WriteMode != "" && policy.Write != "off" {
+			return tool.WriteMode
 		}
-		mode := tool.WriteMode
-		if mode == "" {
-			mode = svc.WriteMode
-		}
-		if mode == "" {
-			mode = defaultOpsWriteMode
-		}
-		return via == "external" || !attended || mode == "ask"
+		return policy.Write
+	case "cost":
+		return policy.Cost
+	case "delete":
+		return policy.Delete
 	default:
-		return true
+		return policy.Unrated
+	}
+}
+
+func opsGate(svc mcpService, tool mcpCatalogTool, via string, attended, agent bool) opsVerdict {
+	mode := opsPolicyFor(svc, tool)
+	if agent && mode == "off" {
+		return opsDeny
+	}
+	switch opsRisk(tool) {
+	case "read":
+		return opsRun
+	case "write":
+		if via != "web" && (via == "external" || via == "team_member" || !attended || mode == "ask") {
+			return opsAsk
+		}
+		return opsRun
+	default:
+		return opsAsk
 	}
 }
 
@@ -193,6 +220,9 @@ type opsStoredPreview struct {
 }
 
 func (a *App) buildOpsPreview(ctx context.Context, call opsCall, svc mcpService, tool mcpCatalogTool, args json.RawMessage, reason string, active *opsCredentialExecution) (opsStoredPreview, error) {
+	if tool.Name == opsPolicyTool {
+		return opsPolicyPreview(svc, args, reason)
+	}
 	label := tool.Title
 	if label == "" {
 		label = tool.Name
@@ -313,16 +343,19 @@ func (a *App) openOpsCall(ctx context.Context, call opsCall, svc mcpService, too
 		if call.Via == "web" && call.ApproverKind == "self" {
 			return nil
 		}
-		view := a.opsCallView(call, svc)
-		body, err := json.Marshal(view)
-		if err != nil {
-			return err
-		}
 		expires := time.UnixMilli(call.ExpiresAt).UTC()
 		for _, approver := range approvers {
+			body, err := json.Marshal(a.opsCallView(call, svc, approver))
+			if err != nil {
+				return err
+			}
+			question := preview.Summary.ZH
+			if call.Tool == opsPolicyTool && a.accountAgentLocale(approver) == agenttext.EN {
+				question = preview.Summary.EN
+			}
 			options := []string{"confirm", "reject"}
 			card := AgentDecision{ID: opsDecisionPrefix + uuid.NewString(), Owner: approver,
-				Question: preview.Summary.ZH, SessionID: call.SessionID, TaskID: call.ActionID,
+				Question: question, SessionID: call.SessionID, TaskID: call.ActionID,
 				Options: options, Context: string(body), Persistent: true, Status: decisionPending,
 				CreatedAt: time.UnixMilli(call.CreatedAt).UTC(), ExpiresAt: &expires}
 			if err := insertOpsDecision(ctx, tx, card, call.ID); err != nil {
@@ -355,7 +388,7 @@ func insertOpsDecision(ctx context.Context, tx *sql.Tx, d AgentDecision, callID 
 	return err
 }
 
-func (a *App) opsCallView(call opsCall, svc mcpService) wire.OpsCallView {
+func (a *App) opsCallView(call opsCall, svc mcpService, viewer string) wire.OpsCallView {
 	stamp := func(ms int64) string {
 		if ms == 0 {
 			return ""
@@ -368,6 +401,9 @@ func (a *App) opsCallView(call opsCall, svc mcpService) wire.OpsCallView {
 		Risk:      call.Risk, Status: call.Status, Code: call.Code, Kind: "call", SettledBy: call.DecidedBy,
 		Who:       wire.OpsActor{Kind: "me", Name: call.Member, SessionID: call.SessionID, ActionID: call.ActionID},
 		CreatedAt: stamp(call.CreatedAt), DecidedAt: stamp(call.DecidedAt), FinishedAt: stamp(call.FinishedAt), ExpiresAt: stamp(call.ExpiresAt),
+	}
+	if call.Tool == opsPolicyTool {
+		view.ToolLabel = agenttext.T(a.accountAgentLocale(viewer), "ops.policy.label", nil)
 	}
 	if call.SessionID != "" {
 		view.Who.Kind = "agent"
@@ -638,7 +674,13 @@ func (a *App) answerOpsCall(ctx context.Context, callID, actor, previewHash stri
 	if call.ExpiresAt <= mcpNow() {
 		return call, mcpFailure("ops_call_expired", "")
 	}
-	svc, tool, err := a.authorizeOpsTool(ctx, call.Member, call.ServiceID, call.Tool, true)
+	var svc mcpService
+	var tool mcpCatalogTool
+	if call.Tool == opsPolicyTool {
+		svc, err = a.opsPolicyService(ctx, actor, call.ServiceID)
+	} else {
+		svc, tool, err = a.authorizeOpsTool(ctx, call.Member, call.ServiceID, call.Tool, true)
+	}
 	if err != nil {
 		return call, err
 	}
@@ -648,6 +690,9 @@ func (a *App) answerOpsCall(ctx context.Context, callID, actor, previewHash stri
 	}
 	if !slices.Contains(approvers, actor) {
 		return opsCall{}, mcpFailure("ops_not_approver", "")
+	}
+	if call.Tool == opsPolicyTool && !reject {
+		return a.applyPolicyCall(ctx, call, svc, actor, previewHash)
 	}
 	status, answer := "confirmed", "confirm"
 	if reject {
@@ -793,7 +838,11 @@ func (h opsInternalHost) Open(ctx context.Context, in ext.OpsInternalCall) (ext.
 	}
 	call := newOpsCall(in.Member, in.SessionID, in.ActionID, in.Via, args)
 	call.setTool(svc, tool, args)
-	if opsGate(svc, tool, in.Via, false) {
+	switch opsGate(svc, tool, in.Via, false, in.Agent) {
+	case opsDeny:
+		a.recordDeniedOpsCall(ctx, call, "ops_not_allowed")
+		return ext.OpsCallOutcome{CallID: call.ID, Status: "denied", Code: "ops_not_allowed"}, mcpFailure("ops_not_allowed", "")
+	case opsAsk:
 		call, ids, err := a.openOpsCall(ctx, call, svc, tool, args, in.Reason, in.IdempotencyKey)
 		out := opsOutcome(call)
 		out.DecisionIDs = ids

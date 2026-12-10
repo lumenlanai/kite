@@ -31,7 +31,7 @@ type opsCachedConnection struct {
 	connection wire.OpsConnection
 }
 
-func (a *App) opsOverview(ctx context.Context, member, scope string, refresh bool) (wire.OpsOverview, error) {
+func (a *App) opsOverview(ctx context.Context, member, scope string, refresh bool, who *mcpCaller) (wire.OpsOverview, error) {
 	view := wire.OpsOverview{Connections: make([]wire.OpsConnection, 0)}
 	if scope != "" && scope != "user" && scope != "team" && scope != "org" {
 		return view, mcpFailure("mcp_input_invalid", "scope")
@@ -64,10 +64,28 @@ func (a *App) opsOverview(ctx context.Context, member, scope string, refresh boo
 	var group sync.WaitGroup
 	for i, item := range items {
 		group.Go(func() {
+			if a.opsReadDenied(ctx, who, item.svc, "kite_get_ops_overview", nil) {
+				view.Connections[i] = wire.OpsConnection{
+					Name: item.svc.DisplayName, Policy: item.svc.Policy, Access: "not_allowed",
+				}
+				return
+			}
 			view.Connections[i] = a.probeOpsConnection(ctx, member, item.svc, item.binding, item.entry, refresh)
 		})
 	}
 	group.Wait()
+	for i := range view.Connections {
+		conn := &view.Connections[i]
+		if conn.Resources == nil {
+			continue
+		}
+		resources := *conn.Resources
+		resources.Rows = slices.Clone(resources.Rows)
+		if err := a.linkOpsServers(ctx, member, conn.ServiceID, resources.Rows); err != nil {
+			return view, err
+		}
+		conn.Resources = &resources
+	}
 	return view, nil
 }
 
@@ -79,9 +97,11 @@ func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpServ
 	old := cache.rows[key]
 	cache.mu.Unlock()
 	if !refresh && now.Before(old.until) {
-		return old.connection
+		view := old.connection
+		view.PolicyEditable = a.opsPolicyEditable(ctx, member, svc)
+		return view
 	}
-	view := wire.OpsConnection{ServiceID: svc.ID, CatalogID: svc.CatalogID, Name: svc.DisplayName, Scope: string(svc.Scope), WriteMode: svc.WriteMode}
+	view := a.opsConnectionView(ctx, member, svc)
 	if binding.ExpiresAt.Valid {
 		view.ExpiresAt = time.UnixMilli(binding.ExpiresAt.Int64).UTC().Format(time.RFC3339)
 	}
@@ -165,6 +185,35 @@ func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpServ
 	}
 	cache.mu.Unlock()
 	return view
+}
+
+func (a *App) opsPolicyEditable(ctx context.Context, actor string, svc mcpService) bool {
+	_, _, err := a.mcpManageScope(ctx, actor, svc.Scope, svc.ScopeID)
+	return err == nil
+}
+
+func (a *App) opsConnectionView(ctx context.Context, actor string, svc mcpService) wire.OpsConnection {
+	writeMode := svc.Policy.Write
+	if writeMode == "off" {
+		writeMode = "ask"
+	}
+	return wire.OpsConnection{
+		ServiceID: svc.ID, CatalogID: svc.CatalogID, Name: svc.DisplayName, Scope: string(svc.Scope),
+		WriteMode: writeMode, Policy: svc.Policy, PolicyEditable: a.opsPolicyEditable(ctx, actor, svc),
+	}
+}
+
+func (a *App) opsReadDenied(ctx context.Context, who *mcpCaller, svc mcpService, name string, args json.RawMessage) bool {
+	if who == nil {
+		return false
+	}
+	tool := mcpCatalogTool{Name: name, Risk: "read"}
+	call := a.opsAgentCall(*who, svc, tool, args)
+	if opsGate(svc, tool, call.Via, who.attended, true) != opsDeny {
+		return false
+	}
+	a.recordDeniedOpsCall(ctx, call, "ops_not_allowed")
+	return true
 }
 
 func opsAccountName(raw json.RawMessage) string {
@@ -258,17 +307,9 @@ func (a *App) visibleOpsConnection(ctx context.Context, member, id string) (mcpS
 	return mcpService{}, mcpBinding{}, opscatalog.Entry{}, mcpFailure("mcp_service_not_found", "")
 }
 
-func (a *App) opsResources(ctx context.Context, member, id, kind, cursor string) (wire.OpsResources, error) {
+func (a *App) opsResources(ctx context.Context, member, id, kind, cursor string, who *mcpCaller) (wire.OpsResources, error) {
 	var view wire.OpsResources
 	svc, _, entry, err := a.visibleOpsConnection(ctx, member, id)
-	if err != nil {
-		return view, err
-	}
-	name := entry.Standard["resources"]
-	if name == "" {
-		return wire.OpsResources{Status: "unsupported", Rows: []wire.OpsResource{}}, nil
-	}
-	svc, tool, err := a.authorizeOpsTool(ctx, member, svc.ID, name, false)
 	if err != nil {
 		return view, err
 	}
@@ -280,8 +321,27 @@ func (a *App) opsResources(ctx context.Context, member, id, kind, cursor string)
 		args["cursor"] = cursor
 	}
 	raw, _ := json.Marshal(args)
-	call := newOpsCall(member, "", "", "web", raw)
-	call.setTool(svc, tool, raw)
+	if a.opsReadDenied(ctx, who, svc, "kite_list_ops_resources", raw) {
+		return wire.OpsResources{
+			Status: "permission_denied", Rows: []wire.OpsResource{},
+			Name: svc.DisplayName, Policy: &svc.Policy, Access: "not_allowed",
+		}, nil
+	}
+	name := entry.Standard["resources"]
+	if name == "" {
+		return wire.OpsResources{Status: "unsupported", Rows: []wire.OpsResource{}}, nil
+	}
+	svc, tool, err := a.authorizeOpsTool(ctx, member, svc.ID, name, false)
+	if err != nil {
+		return view, err
+	}
+	var call opsCall
+	if who == nil {
+		call = newOpsCall(member, "", "", "web", raw)
+		call.setTool(svc, tool, raw)
+	} else {
+		call = a.opsAgentCall(*who, svc, tool, raw)
+	}
 	call.Status = "running"
 	if err := insertOpsCall(ctx, a.opsCalls().db, call); err != nil {
 		return view, err
@@ -299,7 +359,7 @@ func (a *App) opsResources(ctx context.Context, member, id, kind, cursor string)
 	if json.Unmarshal(result, &wrapped) != nil || json.Unmarshal(wrapped.Structured, &view) != nil {
 		return view, errMCPBadResponse
 	}
-	return view, nil
+	return view, a.linkOpsServers(ctx, member, id, view.Rows)
 }
 
 func (a *App) opsTestConnection(ctx context.Context, member, id string) (wire.OpsConnection, error) {

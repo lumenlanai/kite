@@ -12,9 +12,14 @@ func openDeviceShellTool() Tool {
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"machine": map[string]any{"type": "string", "minLength": 1, "maxLength": 191},
+				"machine":  map[string]any{"type": "string", "minLength": 1, "maxLength": 191},
+				"serverId": map[string]any{"type": "string", "minLength": 1, "maxLength": 191},
 			},
-			"required": []string{"machine"}, "additionalProperties": false,
+			"oneOf": []map[string]any{
+				{"required": []string{"machine"}},
+				{"required": []string{"serverId"}},
+			},
+			"additionalProperties": false,
 		},
 	}
 }

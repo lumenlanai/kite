@@ -66,7 +66,7 @@ func (a *App) handleMCPManagementAction(machine string, request wire.ActionToolR
 		a.finishActionToolRequest(machine, request, nil, actionError("session_identity_denied", ""))
 		return
 	}
-	who := mcpCaller{member: identity.member, attended: identity.attended, en: identity.en, session: request.SessionID}
+	who := mcpCaller{member: identity.member, attended: identity.attended, en: identity.en, session: request.SessionID, via: identity.via}
 	data, err := a.mcpManagementCall(ctx, who, request.Method, request.Arguments)
 	if err != nil {
 		code, next, detail := mcpManagementError(err, request.Method, who.en)
@@ -139,6 +139,10 @@ func mcpManagementError(err error, method string, en bool) (code, next string, d
 	}
 	if code == "mcp_scope_forbidden" && (method == sessiontools.GetMCPLimits || method == sessiontools.PreviewMCPLimitsChange) {
 		next = agenttext.T(locale, "mcp.limits.forbidden.next", nil)
+	}
+	switch code {
+	case "ops_not_allowed", "ops_policy_invalid", "ops_policy_forbidden", "ops_policy_stale":
+		next = agenttext.T(locale, "ops.error."+code, nil)
 	}
 	if code == "mcp_members_too_many" {
 		next = agenttext.T(locale, "mcp.error.mcp_members_too_many", nil)

@@ -4311,6 +4311,13 @@ export type OpsProvide = 'billing' | 'resources' | 'health' | 'activity'
 export type OpsHealth = 'ok' | 'partial' | 'credential_expiring' | 'balance_low' | 'needs_you' | 'auth_failed' | 'unreachable' | 'disabled'
 export type OpsBlockStatus = 'ok' | 'permission_denied' | 'unreachable' | 'unsupported' | 'empty'
 export type OpsWriteMode = 'direct' | 'ask'
+export interface OpsPolicy {
+  read: 'direct' | 'off'
+  write: OpsWriteMode | 'off'
+  cost: 'ask' | 'off'
+  delete: 'ask' | 'off'
+  unrated: 'ask' | 'off'
+}
 export type OpsScope = 'user' | 'team' | 'org'
 
 export interface OpsCredField { key: string; label: LocalText; secret: boolean }
@@ -4340,7 +4347,17 @@ export interface OpsBilling {
   fetchedAt: string
 }
 export type OpsResourceAction = 'start' | 'stop' | 'release' | 'edit' | 'delete' | 'open_device'
+export interface OpsTerminal {
+  state: 'ready' | 'not_joined' | 'joining' | 'needs_fix' | 'stopped'
+  serverId?: string
+  kind?: 'ssh' | 'host'
+  address: string
+  name?: string
+  joinable: boolean
+}
 export interface OpsResource {
+  terminal?: OpsTerminal
+  publicAddresses?: string[]
   id: string
   kind: string
   name: string
@@ -4352,8 +4369,20 @@ export interface OpsResource {
   kiteManaged?: boolean
   actions: OpsResourceAction[]
 }
-export interface OpsResources { status: OpsBlockStatus; total: number; rows: OpsResource[]; next?: string; fetchedAt: string }
+export interface OpsResources {
+  status: OpsBlockStatus
+  total: number
+  rows: OpsResource[]
+  next?: string
+  fetchedAt: string
+  access?: 'not_allowed'
+  name?: string
+  policy?: OpsPolicy
+}
 export interface OpsConnection {
+  policy: OpsPolicy
+  policyEditable: boolean
+  access?: 'not_allowed'
   serviceId: string
   catalogId: string
   name: string
@@ -4371,7 +4400,7 @@ export interface OpsOverview { connections: OpsConnection[] }
 
 export interface OpsActor { kind: 'me' | 'agent' | 'member' | 'kite'; name: string; sessionId?: string; actionId?: string; actionName?: string }
 export interface OpsPreviewItem { kind: string; name: string; detail?: LocalText; note?: LocalText; cost?: Money; costPer?: 'hour' | 'day' | 'month' }
-export interface OpsQuote { unit: Money; per: 'hour' | 'month' | 'once'; bandwidth?: Money; monthlyEstimate?: Money; revalidatedAt?: string }
+export interface OpsQuote { unit: Money; per: 'hour' | 'month' | 'once'; bandwidth?: Money; bandwidthPer?: 'GB'; monthlyEstimate?: Money; revalidatedAt?: string }
 export interface OpsPreview {
   summary: LocalText
   lines: LocalText[]

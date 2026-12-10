@@ -51,7 +51,8 @@ type mcpAuthConfig struct {
 }
 
 type mcpService struct {
-	CatalogID, WriteMode                                                 string
+	CatalogID                                                            string
+	Policy                                                               wire.OpsPolicy
 	EgressMachineID                                                      string
 	EgressHosts                                                          []string
 	ID, ScopeID, Name, DisplayName, Endpoint, AuthKind, State, CreatedBy string
@@ -91,9 +92,7 @@ type mcpSkill struct {
 	CreatedAt, UpdatedAt                                                 int64
 }
 
-const defaultOpsWriteMode = "direct"
-
-const mcpServiceColumns = "id,scope,scope_id,name,display_name,endpoint,auth_kind,auth_json,client_secret_ct,state,catalog_at_ms,catalog_needs_binding,created_by,created_at_ms,updated_at_ms,egress_machine_id,egress_hosts,catalog_id,write_mode"
+const mcpServiceColumns = "id,scope,scope_id,name,display_name,endpoint,auth_kind,auth_json,client_secret_ct,state,catalog_at_ms,catalog_needs_binding,created_by,created_at_ms,updated_at_ms,egress_machine_id,egress_hosts,catalog_id,write_mode,read_mode,cost_mode,delete_mode,unrated_mode"
 const mcpToolColumns = "tool_name,exposed_name,title,description,input_schema,read_only,access,risk,write_mode"
 const mcpBindingColumns = "service_id,member,state,secret_ct,expires_at_ms,revoked_by,revoked_at_ms,created_at_ms,updated_at_ms,credential_ref"
 const mcpSkillColumns = "id,scope,scope_id,name,title,summary,body,tool_refs,state,version,created_by,updated_by,created_at_ms,updated_at_ms"
@@ -102,7 +101,7 @@ func scanMCPService(row interface{ Scan(...any) error }) (mcpService, error) {
 	var s mcpService
 	var auth, hosts []byte
 	var machine, catalog sql.NullString
-	err := row.Scan(&s.ID, &s.Scope, &s.ScopeID, &s.Name, &s.DisplayName, &s.Endpoint, &s.AuthKind, &auth, &s.ClientSecretCT, &s.State, &s.CatalogAt, &s.CatalogNeedsBinding, &s.CreatedBy, &s.CreatedAt, &s.UpdatedAt, &machine, &hosts, &catalog, &s.WriteMode)
+	err := row.Scan(&s.ID, &s.Scope, &s.ScopeID, &s.Name, &s.DisplayName, &s.Endpoint, &s.AuthKind, &auth, &s.ClientSecretCT, &s.State, &s.CatalogAt, &s.CatalogNeedsBinding, &s.CreatedBy, &s.CreatedAt, &s.UpdatedAt, &machine, &hosts, &catalog, &s.Policy.Write, &s.Policy.Read, &s.Policy.Cost, &s.Policy.Delete, &s.Policy.Unrated)
 	if err == nil {
 		err = json.Unmarshal(auth, &s.Auth)
 	}
@@ -225,12 +224,12 @@ func insertMCPService(ctx context.Context, tx *sql.Tx, v mcpService, tools []mcp
 	if err != nil {
 		return err
 	}
-	if v.WriteMode == "" {
-		v.WriteMode = defaultOpsWriteMode
+	if v.Policy == (wire.OpsPolicy{}) {
+		v.Policy = defaultOpsPolicy()
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO mcp_services ("+mcpServiceColumns+") VALUES ("+mcpSQLSlots(19)+")",
+	_, err = tx.ExecContext(ctx, "INSERT INTO mcp_services ("+mcpServiceColumns+") VALUES ("+mcpSQLSlots(23)+")",
 		v.ID, v.Scope, v.ScopeID, v.Name, v.DisplayName, v.Endpoint, v.AuthKind, auth, v.ClientSecretCT, v.State, v.CatalogAt, v.CatalogNeedsBinding, v.CreatedBy, v.CreatedAt, v.UpdatedAt,
-		mcpNullableString(v.EgressMachineID), hosts, mcpNullableString(v.CatalogID), v.WriteMode)
+		mcpNullableString(v.EgressMachineID), hosts, mcpNullableString(v.CatalogID), v.Policy.Write, v.Policy.Read, v.Policy.Cost, v.Policy.Delete, v.Policy.Unrated)
 	if err != nil {
 		return err
 	}
@@ -310,6 +309,13 @@ func (s mcpStore) updateService(ctx context.Context, v mcpService, patch MCPServ
 		}
 		return s.setTools(ctx, tx, v.ID, patch.Tools)
 	})
+}
+
+func updateMCPServicePolicy(ctx context.Context, tx *sql.Tx, id string, policy wire.OpsPolicy) error {
+	result, err := tx.ExecContext(ctx, `UPDATE mcp_services SET read_mode=?,write_mode=?,cost_mode=?,delete_mode=?,unrated_mode=?,
+		updated_at_ms=GREATEST(updated_at_ms+1,?) WHERE id=?`,
+		policy.Read, policy.Write, policy.Cost, policy.Delete, policy.Unrated, mcpNow(), id)
+	return mcpRequireWrite(result, err)
 }
 
 func (s mcpStore) deleteService(ctx context.Context, id string, expected int64) error {
