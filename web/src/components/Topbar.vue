@@ -638,6 +638,17 @@ function toggleMore() {
 :deep(.pill.icon-pill:hover) {
   color: var(--ink-2);
 }
+/* 700 上下的窄窗：按钮内边距各收一点，英文文案下右侧一排也放得进一行，不把整页撑出横向滚动条。 */
+@media (max-width: 760px) {
+  .pill,
+  :deep(.pill) {
+    padding-inline: 7px;
+  }
+  .pill.icon-pill,
+  :deep(.pill.icon-pill) {
+    padding-inline: 5px;
+  }
+}
 /* 等你决定入口：金色小字 + 数字，与铃铛同排；比铃铛醒目，但只占一个 pill。 */
 .waiting-pill {
   display: inline-flex;
