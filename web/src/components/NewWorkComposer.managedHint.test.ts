@@ -205,8 +205,8 @@ describe('新建对话的就绪检查与密钥入口', () => {
   const variant = (name: string, withCaps: boolean) => {
     setAgentDisplays([{ name, vendor: name, display: 'Zz Harness' }])
     const m = fixtureMachine({ os: 'linux' })
-    // 声明了 readiness 的那一行取自 daemon 夹具里的 deepseek-harness；没声明的取 codex 行。
-    m.agents = [{ ...fixtureDaemonRow(withCaps ? 'deepseek-harness' : 'codex'), name, vendor: name }]
+    // 声明了 readiness 的那一行取自 daemon 夹具里的 deepseek；没声明的取 codex 行。
+    m.agents = [{ ...fixtureDaemonRow(withCaps ? 'deepseek' : 'codex'), name, vendor: name }]
     m.supportedAgents = [{ name, vendor: name, display: 'Zz Harness', installed: true, ...(withCaps ? { keySupport } : {}) }] as never
     return m
   }

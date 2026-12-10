@@ -27,7 +27,7 @@ export function fixtureAgent(machine: Machine, name: string): AgentInfo {
   return row
 }
 
-/** daemon 自己上报的某一行智能体（agentInfos.daemon.json，含机群快照里没有的 deepseek-harness 行）。 */
+/** daemon 自己上报的某一行智能体（agentInfos.daemon.json，含机群快照里没有的 deepseek 行）。 */
 export function fixtureDaemonRow(name: string): AgentInfo {
   const row = (daemonAgents as unknown as AgentInfo[]).find((a) => a.name === name)
   if (!row) throw new Error(`daemon fixture has no agent ${name}`)
