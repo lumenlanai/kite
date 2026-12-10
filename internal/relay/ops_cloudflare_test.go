@@ -145,7 +145,9 @@ func TestCloudflareOriginTools(t *testing.T) {
 	deny = false
 
 	mcpCheck.Contains(t, confirm(call("set_ssl_mode", gin.H{"zoneId": "zone-fixture", "mode": "strict"})), `"status":"succeeded"`)
-	mcpCheck.Contains(t, confirm(call("set_always_use_https", gin.H{"zoneId": "zone-fixture", "enabled": true})), `"status":"succeeded"`)
+	redirect := call("set_always_use_https", gin.H{"zoneId": "zone-fixture", "enabled": true})
+	mcpCheck.Equal(t, wire.ActionToolStatusOK, redirect.Status, redirect.Message)
+	mcpCheck.Equal(t, "on", settings["always_use_https"])
 	view := call("get_zone_settings", gin.H{"zoneId": "zone-fixture"})
 	for _, value := range []string{`"ssl":"strict"`, `"always_use_https":"on"`, `"tls_client_auth":"off"`, "pack-fixture"} {
 		mcpCheck.Contains(t, string(view.Data), value)

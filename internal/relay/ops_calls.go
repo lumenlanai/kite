@@ -99,12 +99,16 @@ func opsPolicyFor(svc mcpService, tool mcpCatalogTool) string {
 	}
 }
 
-// Catalog deletions keep their confirmation requirement even when a stored
-// tool row predates the current catalog risk classification.
+// Catalog confirmation rules apply even when a stored tool row predates them.
 func (a *App) opsCurrentToolRisk(svc mcpService, tool mcpCatalogTool) mcpCatalogTool {
 	if entry, found := a.mcp.catalog.Find(svc.CatalogID); found {
-		if definition, listed := entry.Tool(tool.Name); listed && definition.Risk == "delete" {
-			tool.Risk, tool.ReadOnly = "delete", false
+		if definition, listed := entry.Tool(tool.Name); listed {
+			switch {
+			case definition.Risk == "delete":
+				tool.Risk, tool.ReadOnly = "delete", false
+			case definition.Risk == "write" && definition.ConfirmWrite:
+				tool.Risk, tool.ReadOnly, tool.WriteMode = "write", false, "ask"
+			}
 		}
 	}
 	return tool

@@ -381,6 +381,7 @@ type OpsCatalogTool struct {
 	Label        wire.LocalText  `json:"label"`
 	Risk         string          `json:"risk"`
 	PreviewTool  string          `json:"previewTool"`
+	ConfirmWrite bool            `json:"confirmWrite,omitempty"`
 	Internal     bool            `json:"internal"`
 	Reconcilable bool            `json:"reconcilable"`
 	InputSchema  json.RawMessage `json:"inputSchema"`
