@@ -93,7 +93,7 @@ function onFocusOut(it: ToastItem, e: FocusEvent) {
   pointer-events: auto;
   background: var(--paper-2);
   color: var(--ink);
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--line);
   font-size: 12.5px;
   line-height: 1.5;
   padding: 9px 14px;
