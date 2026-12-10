@@ -484,6 +484,16 @@ func (a *App) runHostedTerminal(h *hostedSession) {
 	var commandReady <-chan struct{}
 	stopCommand := func() {}
 	defer func() { stopCommand() }()
+	armCommand := func() {
+		if commandReady != nil {
+			return
+		}
+		if delay, pending := h.marks.Pending(time.Now()); pending {
+			var deadline context.Context
+			deadline, stopCommand = context.WithTimeout(parent, delay)
+			commandReady = deadline.Done()
+		}
+	}
 	output := h.backend.Output()
 	exit := ext.HostedTerminalExit{Reason: "connection_lost"}
 loop:
@@ -492,13 +502,7 @@ loop:
 		if flush != nil {
 			flushReady = flush.Done()
 		}
-		if commandReady == nil {
-			if delay, pending := h.marks.Pending(time.Now()); pending {
-				var deadline context.Context
-				deadline, stopCommand = context.WithTimeout(parent, delay)
-				commandReady = deadline.Done()
-			}
-		}
+		armCommand()
 		select {
 		case <-commandReady:
 			stopCommand()
