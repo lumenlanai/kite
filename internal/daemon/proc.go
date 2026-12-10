@@ -2334,13 +2334,23 @@ func projectAgentCaps(vendor string, info *wire.AgentInfo) {
 		if row.headless != nil && row.headless.phaseShape != "" {
 			phaseShape = row.headless.phaseShape
 		}
+		sendNowMode := wire.SendNowNone
+		switch {
+		case row.carrier == carrierCodexProto:
+			sendNowMode = wire.SendNowJoin
+		case row.tty.joinsRunningTurn:
+			sendNowMode = wire.SendNowTerminalQueue
+		case row.acp != nil:
+			sendNowMode = row.acp.sendNowAt(info.Version)
+		}
 		info.Caps = &wire.AgentCaps{
+			SendNowMode:     sendNowMode,
 			PhaseShape:      phaseShape,
 			ReadOnlyWork:    row.readOnlyWork,
 			PerModelEfforts: row.perModelEfforts || acpModelsHandshake(vendor),
 			Dispatchable:    info.ReportChannel == wire.ReportChannelReady,
 			Resume:          resume,
-			JoinRunningTurn: row.tty.joinsRunningTurn || row.carrier == carrierCodexProto,
+			JoinRunningTurn: sendNowMode == wire.SendNowJoin || sendNowMode == wire.SendNowTerminalQueue,
 			Status:          status,
 			PermissionModes: agentPermissionModes(vendor),
 			AutoApproval:    agentAutoApproval(vendor, info.Version, permissionStartFailures{}, true),

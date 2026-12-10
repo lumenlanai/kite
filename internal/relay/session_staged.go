@@ -214,7 +214,8 @@ func (a *App) stagedView(sid string, l stagedq.List) wire.StagedList {
 	v := wire.StagedList{SessionID: sid, Rev: l.Rev, Mode: l.Mode, Owed: l.Owed, Items: make([]wire.StagedItem, 0, len(l.Items)), Max: wire.StagedMax}
 	if s, ok := a.sessions.Get(sid); ok {
 		v.Busy = turnStartBlockedReason(s, false) == turnStartBlockedRunning
-		v.SendNow = !isACPSession(s)
+		v.SendNowMode = a.sessionSendNowMode(s)
+		v.SendNow = v.SendNowMode != wire.SendNowNone
 	}
 	if l.Undo != nil {
 		v.UndoMerged = l.Undo.Merged

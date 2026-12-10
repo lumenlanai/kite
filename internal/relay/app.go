@@ -2279,6 +2279,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 				a.log.Info("relay: 机器远程重探 agent 完成", zap.String("machine", machineID),
 					zap.Int("agents", len(reported)))
 			}
+			a.pushMachineBusyStaged(machineID)
 		}
 
 	case wire.TypeFsAuthUpdated:
@@ -2737,6 +2738,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 	case wire.TypeTermInputResult:
 		var ev wire.TermInputResult
 		if f.Decode(&ev) == nil {
+			a.noteQueueForceInput(machineID, ev)
 			a.noteWebTermInputResult(machineID, ev)
 		}
 

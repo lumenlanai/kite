@@ -456,6 +456,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	if a.applyHelloSessionStates(machineID, hello.SessionStates) {
 		a.broadcastFleet()
 	}
+	a.pushMachineBusyStaged(machineID)
 
 	a.log.Info("daemon 接入", zap.String("machine", machineID), zap.String("host", hello.Hostname))
 	// 对账做完（上次的会话已收成已结束 / 可恢复）后再看这次更新落到了哪一步；恢复由关停名单驱动。

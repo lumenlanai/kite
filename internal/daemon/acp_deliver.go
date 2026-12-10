@@ -2,10 +2,12 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 
 	"go.uber.org/zap"
 
@@ -26,6 +28,7 @@ func (s *acpSession) logLedgerErr(step string, err error) {
 func (s *acpSession) deliveryCoreLocked() *deliveryCore {
 	return &deliveryCore{
 		id: s.id, mu: &s.mu, clock: s.clock, led: &s.led, fifo: &s.fifo, inflight: &s.inflight,
+		held: &s.held, prompts: &s.turnPrompts, joinReady: s.joinReadyLocked, joinGate: s.joinAllowedLocked, join: s.deliverJoinLocked,
 		save:       func() error { err := s.saveLedgerLocked(); s.logLedgerErr("delivery", err); return err },
 		closed:     func() bool { return s.state == dshClosed },
 		frozen:     func() bool { return s.upgradeFrozen },
@@ -47,7 +50,8 @@ func (s *acpSession) startDeliveryLocked(it *deliveryItem) {
 		s.pumpLocked()
 		return
 	}
-	go s.writePrompt(it)
+	s.turnPrompts = append(s.turnPrompts, it)
+	s.lane.submit(func() { s.writePrompt(it) })
 }
 func (s *acpSession) Deliver(cmd wire.TermDeliver) wire.TermDelivered {
 	s.mu.Lock()
@@ -66,18 +70,143 @@ func (s *acpSession) writePromptBlocks(it *deliveryItem) ([]map[string]any, []st
 	return promptBlocksWith(it.cmd.Text, it.cmd.Attachments, it.plan, os.ReadFile)
 }
 
+func (s *acpSession) joinReadyLocked(cmd wire.TermDeliver) bool {
+	return cmd.WhenBusy == "interject" && s.turn != nil && s.state == dshRunning &&
+		!s.configuring && !s.upgradeHold && !s.upgradeFrozen &&
+		(s.sendNowMode == wire.SendNowJoin || s.sendNowMode == wire.SendNowTurnEnd)
+}
+
+func (s *acpSession) joinAllowedLocked(cmd wire.TermDeliver) bool {
+	return s.joinReadyLocked(cmd) && s.turn.item.cmd.Generation == cmd.Generation
+}
+
+func (s *acpSession) deliverJoinLocked(it *deliveryItem) wire.TermDelivered {
+	if s.sendNowMode == wire.SendNowJoin && s.unconfirmedJoin == nil && len(s.held) == 0 && !s.hasBlockingPermissionLocked() {
+		return s.startJoinLocked(it)
+	}
+	core := s.deliveryCoreLocked()
+	it.stage = deliveryStageHeld
+	it.heldNative = s.sendNowMode == wire.SendNowTurnEnd
+	idx, existed, previous := core.upsert(it, deliveryStageHeld)
+	if err := core.save(); err != nil {
+		core.revert(idx, existed, previous)
+		it.heldNative = false
+		core.finish(it, wire.DeliverFailed, wire.DeliverReasonNotSent, false, false)
+	} else {
+		s.held = append(s.held, it)
+		if it.hasDeadline {
+			core.arm(it, s.clock.Now())
+		}
+	}
+	_, entry := s.led.entry(it.id)
+	return core.reply(entry.report(s.id))
+}
+
+func (s *acpSession) startJoinLocked(it *deliveryItem) wire.TermDelivered {
+	core := s.deliveryCoreLocked()
+	idx, existed, previous := core.upsert(it, deliveryStageWriting)
+	if err := core.save(); err != nil {
+		core.revert(idx, existed, previous)
+		core.finish(it, wire.DeliverFailed, wire.DeliverReasonNotSent, false, false)
+		_, entry := s.led.entry(it.id)
+		return core.reply(entry.report(s.id))
+	}
+	it.stage, it.turnKey = deliveryStageWriting, s.turn.key
+	it.plan = acpAttachmentPlan(it.cmd.Attachments, s.imageReadyLocked(), os.Stat)
+	it.user = dshHistoryFact{Kind: dshHistoryUserJoin, TurnID: it.turnKey, Text: secretText(s.id, it.cmd.Text),
+		At: s.clock.Now().UnixMilli(), ProjectionID: "user:" + it.id, Source: wire.ConvSourceKite,
+		DeliveryID: it.id, Attachments: acpConvAttachments(s.id, it.cmd.Attachments, it.plan)}
+	s.turnPrompts = append(s.turnPrompts, it)
+	s.unconfirmedJoin = it
+	s.lane.submit(func() { s.writePrompt(it) })
+	return wire.TermDelivered{}
+}
+
+func (s *acpSession) releaseHeldLocked() {
+	for len(s.held) > 0 && s.sendNowMode == wire.SendNowJoin && s.unconfirmedJoin == nil && !s.hasBlockingPermissionLocked() {
+		it := s.held[0]
+		if !s.joinAllowedLocked(it.cmd) {
+			return
+		}
+		core := s.deliveryCoreLocked()
+		core.remove(it)
+		if it.hasDeadline && !s.clock.Now().Before(it.deadline) {
+			core.finish(it, wire.DeliverFailed, wire.DeliverReasonTimeout, true, false)
+			continue
+		}
+		s.startJoinLocked(it)
+	}
+}
+
+func (s *acpSession) returnHeldLocked() {
+	for _, it := range s.held {
+		s.finishItemLocked(it, wire.DeliverFailed, wire.DeliverReasonReturnedToStaged, true)
+	}
+	s.held = nil
+}
+
+func (s *acpSession) closeDeliveryPromptsLocked() {
+	s.lane.close()
+	for _, it := range s.turnPrompts {
+		s.finishItemLocked(it, wire.DeliverNotConfirmed, wire.DeliverReasonUncertain, !it.answeredEarly)
+	}
+	if s.inflight != nil && len(s.turnPrompts) == 0 {
+		s.finishItemLocked(s.inflight, wire.DeliverNotConfirmed, wire.DeliverReasonUncertain, !s.inflight.answeredEarly)
+	}
+	s.inflight, s.turnPrompts, s.unconfirmedJoin = nil, nil, nil
+	s.returnHeldLocked()
+}
+
+func (s *acpSession) reconcileJoinEvidenceLocked() {
+	it := s.unconfirmedJoin
+	if it == nil || it.acpPending == nil {
+		return
+	}
+	ownSeq, ownOK := it.acpPending.Received()
+	var predSeq uint64
+	var predOK bool
+	if it.predecessor != nil {
+		predSeq, predOK = it.predecessor.acpPending.Received()
+	}
+	if !ownOK && !(predOK && predSeq > it.acpPending.WriteFrom() && (ownSeq == 0 || predSeq < ownSeq)) {
+		return
+	}
+	u := it.user
+	s.proj.DSHUser(u.ProjectionID, u.Text, u.At, u.DeliveryID, u.Source, u.Sender, u.Attachments)
+	s.recordHistoryLocked(u)
+	s.unconfirmedJoin = nil
+	it.predecessor = nil
+}
+
 func (s *acpSession) writePrompt(it *deliveryItem) {
 	if h := s.hooks.beforePromptRead; h != nil {
 		h(it.id)
 	}
 	blocks, sent := s.writePromptBlocks(it)
 	s.mu.Lock()
+	if s.state == dshClosed {
+		s.mu.Unlock()
+		return
+	}
 	agentID := s.agentID
-	if !slices.Equal(sent, it.plan) && s.state != dshClosed && s.inflight == it && s.turn != nil && s.turn.item == it {
-		user := &s.turn.user
-		user.Attachments = acpConvAttachments(s.id, it.cmd.Attachments, sent)
-		s.proj.DSHUser(user.ProjectionID, user.Text, user.At, user.DeliveryID, user.Source, user.Sender, user.Attachments)
-		s.recordHistoryLocked(dshHistoryFact{Kind: dshHistoryUserAttachments, TurnID: s.turn.key, Attachments: user.Attachments})
+	if it == s.unconfirmedJoin {
+		for i := len(s.turnPrompts) - 1; i >= 0; i-- {
+			prev := s.turnPrompts[i]
+			if prev != it && prev.writeReturned {
+				it.predecessor = prev
+				break
+			}
+		}
+	}
+	if !slices.Equal(sent, it.plan) && s.turn != nil {
+		if it == s.turn.item {
+			user := &s.turn.user
+			user.Attachments = acpConvAttachments(s.id, it.cmd.Attachments, sent)
+			s.proj.DSHUser(user.ProjectionID, user.Text, user.At, user.DeliveryID, user.Source, user.Sender, user.Attachments)
+			s.recordHistoryLocked(dshHistoryFact{Kind: dshHistoryUserAttachments, TurnID: s.turn.key, ProjectionID: user.ProjectionID, Attachments: user.Attachments})
+		} else {
+			it.user.Attachments = acpConvAttachments(s.id, it.cmd.Attachments, sent)
+		}
 		var downgraded []int
 		for i, planned := range it.plan {
 			if planned != sent[i] {
@@ -89,9 +218,8 @@ func (s *acpSession) writePrompt(it *deliveryItem) {
 	}
 	s.mu.Unlock()
 	pd, err := s.peer.Send("session/prompt", map[string]any{"sessionId": agentID, "prompt": blocks})
-	// Send 一返回就在锁内置位：撤回从这一刻起看到的就是「已写出」，不会在 Send 返回与置位之间的缝里回 uncertain。
 	s.mu.Lock()
-	if s.state == dshClosed || s.inflight != it {
+	if s.state == dshClosed {
 		s.mu.Unlock()
 		if pd != nil {
 			pd.Abandon()
@@ -99,37 +227,36 @@ func (s *acpSession) writePrompt(it *deliveryItem) {
 		return
 	}
 	if err != nil {
-		// 整帧写入出了错：可能已经写出了一部分，不能证明没发出。流的完整性也无从确认，所以连对象一起结束
-		// （closeLocked 会把这条判 uncertain，不重发）。
 		s.closeLocked(dshCloseViaWrite, "write_failed", err.Error(), err)
 		s.mu.Unlock()
 		s.killProcess()
 		return
 	}
-	it.writeReturned = true
+	it.writeReturned, it.acpPending = true, pd
 	s.mu.Unlock()
 	if h := s.hooks.afterSend; h != nil {
 		h(it.id)
 	}
 	s.mu.Lock()
-	if s.state == dshClosed || s.inflight != it {
+	if s.state == dshClosed {
 		s.mu.Unlock()
 		pd.Abandon()
 		return
 	}
 	s.deliveryCoreLocked().written(it)
 	s.rec.add(s.clock.Now(), "prompt", map[string]any{"deliveryId": it.id, "turn": it.turnKey})
+	s.reconcileJoinEvidenceLocked()
+	s.releaseHeldLocked()
 	s.mu.Unlock()
 	go s.awaitResponse(it, pd)
 }
 
-// awaitResponse 等本次 prompt 的响应：这是送达唯一的确认证据。
 func (s *acpSession) awaitResponse(it *deliveryItem, pd *acp.Pending) {
 	var result struct {
-		StopReason string `json:"stopReason"`
+		StopReason string           `json:"stopReason"`
+		Usage      map[string]int64 `json:"usage"`
 	}
 	err := pd.Wait(context.Background(), &result)
-	// 响应之前的 session/update 已经按序处理完（读循环顺序处理）；先放行扣住的正文再收尾，持锁时不能碰泵。
 	s.flushOutputPumps()
 	s.mu.Lock()
 	defer func() {
@@ -140,76 +267,123 @@ func (s *acpSession) awaitResponse(it *deliveryItem, pd *acp.Pending) {
 			s.reportShape(c)
 		}
 	}()
-	if s.state == dshClosed || s.inflight != it {
+	if s.state == dshClosed {
 		return
 	}
 	var rpcErr *acp.Error
-	switch {
-	case err == nil:
-		s.completeLocked(it, result.StopReason, nil)
-	case errors.As(err, &rpcErr):
-		if dshSessionInvalid(rpcErr) {
-			s.closeLocked(dshCloseViaStale, "exit_error", agenttext.T(agenttext.ZH, "acp.stale", nil), nil)
+	if err != nil && !errors.As(err, &rpcErr) {
+		if sequence, _ := pd.Received(); sequence != 0 {
+			s.closeLocked(dshCloseViaWrite, "invalid_prompt_response", err.Error(), err)
 			go s.killProcess()
-			return
 		}
-		s.completeLocked(it, "", rpcErr)
-	default:
-		// 对端断开：对象关闭时会把它判 uncertain，这里什么都不做。
+		return
 	}
+	if dshSessionInvalid(rpcErr) {
+		s.closeLocked(dshCloseViaStale, "exit_error", agenttext.T(agenttext.ZH, "acp.stale", nil), nil)
+		go s.killProcess()
+		return
+	}
+	if len(result.Usage) != 0 {
+		fields := make(map[string]any, len(result.Usage))
+		for key, value := range result.Usage {
+			switch key {
+			case "inputTokens", "outputTokens", "cachedReadTokens", "cachedWriteTokens", "thoughtTokens", "totalTokens":
+				fields[key] = max(0, value)
+			}
+		}
+		s.rec.add(s.clock.Now(), "usage", fields)
+	}
+	sequence, _ := pd.Received()
+	s.settlePromptLocked(it, result.StopReason, rpcErr, sequence)
 }
 
-// completeLocked 收一轮：stopReason 来自响应；rpcErr 非空是 JSON-RPC 错误。cancelling 与 turn 两个状态走同一条路——
-// 取消只是让响应带 cancelled 回来，任何响应都放它回 idle。
-func (s *acpSession) completeLocked(it *deliveryItem, stopReason string, rpcErr *acp.Error) {
+func agyNotTaken(rpcErr *acp.Error) bool {
+	return rpcErr != nil && rpcErr.Code == -32603 && strings.HasPrefix(rpcErr.Message, "Can't add this prompt")
+}
+
+func (s *acpSession) settlePromptLocked(it *deliveryItem, stopReason string, rpcErr *acp.Error, sequence uint64) {
+	if s.turn == nil {
+		return
+	}
 	s.flushTextLocked()
-	var turnState, endReason, outcome, reason string
+	s.reconcileJoinEvidenceLocked()
+	outcome, reason := wire.DeliverDelivered, ""
 	switch {
-	case rpcErr != nil:
-		s.noteArbiterRPCFailure(rpcErr)
-		turnState, outcome = wire.ConvTurnDone, wire.DeliverFailed
-		reason = wire.DeliverReasonAgentError
-		code := dshStoreTurnFailure(s.turn, rpcErr)
-		if code == wire.DSRErrorAgentKeyMissing {
+	case rpcErr == nil:
+		if s.turn.lastSuccess == 0 || sequence >= s.turn.lastSuccess {
+			s.turn.lastSuccess, s.turn.stopReason = sequence, stopReason
+		}
+		s.rec.add(s.clock.Now(), "response", map[string]any{"deliveryId": it.id, "stopReason": truncateACPRunes(secretText(s.id, stopReason), 64)})
+	case s.unconfirmedJoin == it && agyNotTaken(rpcErr):
+		outcome, reason = wire.DeliverFailed, wire.DeliverReasonNotSent
+		it.receiptVia = wire.DeliverViaACPJoinRejected
+	default:
+		outcome, reason = wire.DeliverFailed, wire.DeliverReasonAgentError
+		s.turn.promptError = rpcErr
+		if dshStoreTurnFailure(nil, rpcErr) == wire.DSRErrorAgentKeyMissing {
 			reason = wire.DeliverReasonKeyMissing
 			if s.onLocalResult != nil {
 				s.onLocalResult(wire.AgentRuntimeKeyLocalMissing)
 			}
 		}
-		endReason = reason
+	}
+	if rpcErr != nil {
 		s.rec.add(s.clock.Now(), "prompt_error", map[string]any{"deliveryId": it.id, "code": rpcErr.Code, "message": truncateACPRunes(secretText(s.id, rpcErr.Message), 300)})
-	default:
-		outcome = wire.DeliverDelivered
-		switch stopReason {
-		case "cancelled":
-			turnState, endReason = wire.ConvTurnInterrupted, "cancelled"
-		case "end_turn":
-			turnState = wire.ConvTurnDone
-			if s.onLocalResult != nil {
-				s.onLocalResult(wire.AgentRuntimeKeyLocalVerified)
-			}
-		case "max_tokens", "max_turn_requests", "refusal":
-			turnState, endReason = wire.ConvTurnDone, stopReason
-		default:
-			turnState, endReason = wire.ConvTurnDone, "unknown"
-			s.rec.add(s.clock.Now(), "unknown_stop", map[string]any{"stopReason": truncateACPRunes(secretText(s.id, stopReason), 64)})
+	}
+	s.deliveryCoreLocked().finish(it, outcome, reason, true, outcome == wire.DeliverDelivered)
+	if outcome == wire.DeliverDelivered {
+		s.closeDeliveredAskLocked(it)
+	}
+	if s.unconfirmedJoin == it {
+		s.unconfirmedJoin = nil
+	}
+	s.turnPrompts = removeDeliveryItem(s.turnPrompts, it)
+	if len(s.turnPrompts) == 0 {
+		s.closeTurnIfDoneLocked()
+	} else {
+		s.releaseHeldLocked()
+	}
+}
+
+func (s *acpSession) closeTurnIfDoneLocked() {
+	turnState, endReason := wire.ConvTurnDone, ""
+	switch s.turn.stopReason {
+	case "cancelled":
+		turnState, endReason = wire.ConvTurnInterrupted, "cancelled"
+	case "end_turn":
+		if s.onLocalResult != nil {
+			s.onLocalResult(wire.AgentRuntimeKeyLocalVerified)
 		}
-		s.rec.add(s.clock.Now(), "response", map[string]any{"deliveryId": it.id, "stopReason": truncateACPRunes(secretText(s.id, stopReason), 64)})
+	case "max_tokens", "max_turn_requests", "refusal":
+		endReason = s.turn.stopReason
+	default:
+		endReason = "unknown"
+		if s.turn.lastSuccess == 0 && s.turn.promptError != nil {
+			s.noteArbiterRPCFailure(s.turn.promptError)
+			if dshStoreTurnFailure(s.turn, s.turn.promptError) == wire.DSRErrorAgentKeyMissing {
+				endReason = wire.DeliverReasonKeyMissing
+			} else {
+				endReason = wire.DeliverReasonAgentError
+			}
+		}
 	}
 	if s.cancelKill != nil {
 		s.cancelKill.Stop()
 		s.cancelKill = nil
 	}
 	s.cancelWaitsLocked()
-	s.closeTurnLocked(turnState, endReason)
-	s.inflight = nil
-	s.state = dshIdle
-	// J2: a late ACP response is source evidence. Provisional uncertainty
-	// upgrades once and emits delivered; delivered/failed remain absorbing.
-	s.deliveryCoreLocked().finish(it, outcome, reason, true, outcome == wire.DeliverDelivered)
-	if outcome == wire.DeliverDelivered {
-		s.closeDeliveredAskLocked(it)
+	if s.stopRequested {
+		s.returnHeldLocked()
+	} else if len(s.held) != 0 {
+		for _, it := range s.held {
+			it.receiptGen, it.cmd.Generation, it.stage = it.cmd.Generation, "", deliveryStageAccepted
+		}
+		s.fifo = append(s.held, s.fifo...)
+		s.held = nil
 	}
+	s.closeTurnLocked(turnState, endReason)
+	s.inflight, s.state = nil, dshIdle
+	s.stopRequested, s.forcePending = false, false
 	s.pumpLocked()
 }
 
@@ -380,21 +554,51 @@ func (s *acpSession) closeTurnLocked(state, endReason string) {
 // 等 prompt 的响应（任何 stopReason 或 JSON-RPC 错误）回 idle。30 秒仍无响应结束子进程。
 func (s *acpSession) Cancel() error {
 	s.mu.Lock()
-	if s.state != dshRunning {
-		closed := s.state == dshClosed
-		s.mu.Unlock()
-		if closed {
-			return errDSHClosed
-		}
-		return nil
+	defer s.mu.Unlock()
+	if s.state == dshClosed {
+		return errDSHClosed
 	}
+	if s.state == dshRunning || s.state == dshCancelling {
+		s.stopRequested = true
+	}
+	if s.state == dshRunning {
+		s.cancelTurnLocked(false)
+	}
+	return nil
+}
+
+func (s *acpSession) ForceHeld() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sendNowMode != wire.SendNowTurnEnd || s.state != dshRunning || s.turn == nil || len(s.held) == 0 {
+		return false
+	}
+	if received, _ := s.turn.item.acpPending.Received(); received != 0 {
+		return false
+	}
+	s.forcePending = true
+	s.cancelTurnLocked(true)
+	return true
+}
+
+func (s *acpSession) cancelTurnLocked(force bool) {
+	turn, agentID := s.turn, s.agentID
 	s.state = dshCancelling
-	agentID := s.agentID
 	s.cancelWaitsLocked()
 	s.cancelKill = s.clock.AfterFunc(dshCancelKillAfter, s.onCancelKill)
-	s.mu.Unlock()
-	go func() { _ = s.peer.Notify("session/cancel", map[string]string{"sessionId": agentID}) }()
-	return nil
+	s.lane.submit(func() {
+		s.mu.Lock()
+		closed := s.state == dshClosed
+		naturallyEnded := force && s.turn != turn
+		if force && turn != nil {
+			received, _ := turn.item.acpPending.Received()
+			naturallyEnded = naturallyEnded || received != 0
+		}
+		s.mu.Unlock()
+		if !closed && !naturallyEnded {
+			_ = s.peer.Notify("session/cancel", map[string]string{"sessionId": agentID})
+		}
+	})
 }
 
 func (s *acpSession) onCancelKill() {

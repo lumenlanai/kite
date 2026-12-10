@@ -110,7 +110,7 @@ func (a *App) executeStagedTool(ctx context.Context, owner string, s Session, me
 		if d.Reason != "" {
 			res["reason"] = d.Reason
 		}
-		if until := a.queuedUntilOf(d, s.Vendor); until != "" {
+		if until := a.queuedUntilOf(d, s); until != "" {
 			res["queuedUntil"] = until
 		}
 		if status == "written" || status == "queued" {

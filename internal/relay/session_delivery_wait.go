@@ -135,11 +135,11 @@ type sessionDeliveryReceipt struct {
 	QueuedUntil string               `json:"queuedUntil,omitempty"`
 }
 
-func (a *App) queuedUntilOf(d sessionDelivery, vendor string) string {
+func (a *App) queuedUntilOf(d sessionDelivery, s Session) string {
 	if d.State == "failed" || d.State == "canceled" || d.Outcome != wire.DeliverWritten || !wire.IsNativeQueuedReason(d.Reason) {
 		return ""
 	}
-	return a.nativeQueuedUntil(d, vendor)
+	return a.nativeQueuedUntil(s)
 }
 
 // receiptOf 把送达状态翻成给智能体看的结论：

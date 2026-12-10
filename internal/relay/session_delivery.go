@@ -337,13 +337,11 @@ func (a *App) nativeQueueDelivery(d sessionDelivery, vendor string) bool {
 	return a.actionInternalDelivery(d) || d.WhenBusy == "interject"
 }
 
-// nativeQueuedUntil：进了智能体自己排队的这一条什么时候被收下。codex 的排队在这一轮结束后开下一轮；
-// Claude / OpenCode 在下一个工具调用的间隙并进当前一轮。
-func (a *App) nativeQueuedUntil(d sessionDelivery, vendor string) string {
-	if wire.VendorOf(vendor) == "codex" {
-		return "turn_end"
+func (a *App) nativeQueuedUntil(s Session) string {
+	if a.sessionSendNowMode(s) == wire.SendNowTerminalQueue {
+		return "tool"
 	}
-	return "tool"
+	return "turn_end"
 }
 
 // hookWaiting：已交给智能体的钩子收件箱，等下一次工具调用结束或这一轮结束时读到（原因 waiting_tool）。
@@ -354,6 +352,11 @@ func hookWaiting(d sessionDelivery) bool {
 // hookHeld：还在钩子手里、并入当前这一轮（记录里还带着借来的代际）。
 func hookHeld(d sessionDelivery) bool {
 	return hookWaiting(d) && d.Generation != ""
+}
+
+func carrierHeld(d sessionDelivery, s Session) bool {
+	return isACPSession(s) && d.State == "inflight" && d.Generation != "" &&
+		d.Outcome == wire.DeliverWaiting && d.Reason == wire.WaitAnswer
 }
 
 func deliveredFact(s Session, res wire.TermDelivered) bool {
@@ -406,17 +409,19 @@ func (a *App) sendSessionDelivery(ctx context.Context, d sessionDelivery) {
 	if len(rows) == 0 {
 		return
 	}
-	if s, ok := a.sessions.Get(d.SessionID); ok && s.Phase == wire.PhasePreparing {
+	session, hasSession := a.sessions.Get(d.SessionID)
+	if hasSession && session.Phase == wire.PhasePreparing {
 		for i := range rows {
-			a.holdDeliveryForTurn(ctx, &rows[i], s, wire.WaitStart)
+			a.holdDeliveryForTurn(ctx, &rows[i], session, wire.WaitStart)
 		}
 		return
 	}
 	internal := a.actionInternalDelivery(d) && d.WhenBusy == "interject"
 	chosen := 0
 	selfHeld := false
+	held := func(d sessionDelivery) bool { return hookHeld(d) || hasSession && carrierHeld(d, session) }
 	for i := range rows {
-		if rows[i].DeliveryID == d.DeliveryID && rows[i].Owner == d.Owner && hookHeld(rows[i]) {
+		if rows[i].DeliveryID == d.DeliveryID && rows[i].Owner == d.Owner && held(rows[i]) {
 			// 重投的这条本身还在钩子手里：就是它自己，不重新选，也不改写成「等前一条」。
 			chosen, selfHeld = i, true
 			break
@@ -426,10 +431,10 @@ func (a *App) sendSessionDelivery(ctx context.Context, d sessionDelivery) {
 		if selfHeld {
 			break
 		}
-		if hookHeld(rows[i]) {
+		if held(rows[i]) {
 			continue // 已经在钩子手里的行不占位：后面的立即发送照常交给钩子（I7）
 		}
-		if i > 0 && rows[i-1].Generation != "" && !hookHeld(rows[i-1]) {
+		if i > 0 && rows[i-1].Generation != "" && !held(rows[i-1]) {
 			break
 		}
 		if rows[0].Reason != wire.WaitStart && rows[i].WhenBusy == "interject" {
@@ -492,7 +497,7 @@ func (a *App) sendSessionDelivery(ctx context.Context, d sessionDelivery) {
 		if previous.CreatedAt.After(d.CreatedAt) || (previous.CreatedAt.Equal(d.CreatedAt) && previous.DeliveryID >= d.DeliveryID) {
 			continue
 		}
-		if d.WhenBusy == "interject" && (previous.WhenBusy != "interject" || wire.IsNativeQueuedReason(previous.Reason)) {
+		if d.WhenBusy == "interject" && (previous.WhenBusy != "interject" || wire.IsNativeQueuedReason(previous.Reason) || hasCurrent && isACPSession(current)) {
 			continue
 		}
 		waitReason, blockedBy := deliveryWaitBehind(current, hasCurrent, d, previous)
@@ -547,7 +552,7 @@ func (a *App) sendSessionDelivery(ctx context.Context, d sessionDelivery) {
 	if a.deliveries.update(ctx, d) != nil {
 		return
 	}
-	f, err := wire.NewFrame(wire.TypeTermDeliver, wire.TermDeliver{SessionID: d.SessionID, DeliveryID: daemonDeliveryID(d), Text: d.Text, Source: d.Source, QueuePolicy: "wait", Generation: d.Generation, Join: internal && s.Phase == wire.PhaseTurnRunning && d.Generation != "", NativeQueue: !shell && a.nativeQueueDelivery(d, s.Vendor) && a.hub.DaemonSupportsTermDeliverNativeQueue(s.MachineID), Kind: kind, Attachments: d.Attachments, OnQuestion: d.OnQuestion, WhenBusy: d.WhenBusy, Initial: d.Initial, DeadlineInMs: deadline})
+	f, err := wire.NewFrame(wire.TypeTermDeliver, wire.TermDeliver{SessionID: d.SessionID, DeliveryID: daemonDeliveryID(d), Text: d.Text, Source: d.Source, QueuePolicy: "wait", Generation: d.Generation, Join: (internal || d.WhenBusy == "interject") && s.Phase == wire.PhaseTurnRunning && d.Generation != "", NativeQueue: !shell && a.nativeQueueDelivery(d, s.Vendor) && a.hub.DaemonSupportsTermDeliverNativeQueue(s.MachineID), Kind: kind, Attachments: d.Attachments, OnQuestion: d.OnQuestion, WhenBusy: d.WhenBusy, Initial: d.Initial, DeadlineInMs: deadline})
 	if err != nil {
 		return
 	}
@@ -611,7 +616,7 @@ func (a *App) failInterruptedJoins(sessionID string) {
 	}
 	defer unlock()
 	session, found := a.sessions.Get(sessionID)
-	if !found || session.PhaseGeneration == "" {
+	if !found || session.PhaseGeneration == "" || isACPSession(session) {
 		return
 	}
 	rows, err := a.deliveries.list(ctx, "", sessionID, false)
@@ -725,6 +730,9 @@ func (a *App) noteSessionDelivered(machineID string, res wire.TermDelivered) {
 			a.applyModelContinueResult(ctx, s, d, res)
 			return
 		}
+		if !a.requeueCarrierReceipt(ctx, s, d, &res) {
+			return
+		}
 		beforeReceipt, beforeReason, beforeAttempt := receiptOf(d), d.Reason, d.Attempt
 		if res.Outcome == wire.DeliverWritten && d.Reason != "withdraw_requested" &&
 			!(d.Outcome == wire.DeliverWritten && d.Reason == "" && d.Generation == res.Generation && res.Reason == "native_queued") {
@@ -820,7 +828,7 @@ func deliveryGateDecision(s Session, whenBusy string, joinSupported bool) delive
 	case turnStartBlockedRunning:
 		// 忙时的普通发送已经在受理时进了排队条（admitQueuedSend）；还能走到这里的只剩「受理时空着、握手时对方刚开了新一轮」
 		// 这一个竞态窗口。此时写进终端排队（看得见、可撤回），不在服务端扣着（不再有隐藏的 waiting_turn）。
-		if (whenBusy == "interject" || whenBusy == "queue") && joinSupported && s.PhaseGeneration != "" {
+		if (whenBusy == "interject" || whenBusy == "queue" && !isACPSession(s)) && joinSupported && s.PhaseGeneration != "" {
 			return deliveryGateAction{Kind: deliveryGateJoin, Generation: s.PhaseGeneration}
 		}
 		reason := wire.WaitTurn
@@ -980,6 +988,11 @@ func (a *App) applyDeliveryResult(ctx context.Context, s Session, d sessionDeliv
 			if a.nativeQueueDelivery(d, s.Vendor) && a.hub.DaemonSupportsTermDeliverNativeQueue(machineID) {
 				whenBusy, canJoin = "interject", true
 			}
+			if isACPSession(s) {
+				whenBusy = d.WhenBusy
+				mode := a.sessionSendNowMode(s)
+				canJoin = mode == wire.SendNowJoin || mode == wire.SendNowTurnEnd
+			}
 			if shell || heldByHook {
 				// 用户命令不并入忙着的这一轮：排队条里点「立即发送」落「只能排在这一轮之后」（waiting_turn_no_interject）。
 				canJoin = false
@@ -1034,7 +1047,7 @@ func (a *App) applyDeliveryResult(ctx context.Context, s Session, d sessionDeliv
 		if deadline != nil && *deadline <= 0 {
 			return
 		}
-		f, e := wire.NewFrame(wire.TypeTermDeliver, wire.TermDeliver{SessionID: s.ID, DeliveryID: daemonDeliveryID(d), Text: d.Text, Source: d.Source, QueuePolicy: "wait", Generation: d.Generation, NativeQueue: !shell && a.nativeQueueDelivery(d, s.Vendor) && a.hub.DaemonSupportsTermDeliverNativeQueue(machineID), Kind: shellKind(shell), Attachments: d.Attachments, OnQuestion: d.OnQuestion, WhenBusy: d.WhenBusy, Initial: d.Initial, DeadlineInMs: deadline})
+		f, e := wire.NewFrame(wire.TypeTermDeliver, wire.TermDeliver{SessionID: s.ID, DeliveryID: daemonDeliveryID(d), Text: d.Text, Source: d.Source, QueuePolicy: "wait", Generation: d.Generation, Join: d.Generation != "" && s.Phase == wire.PhaseTurnRunning && (a.actionInternalDelivery(d) || d.WhenBusy == "interject"), NativeQueue: !shell && a.nativeQueueDelivery(d, s.Vendor) && a.hub.DaemonSupportsTermDeliverNativeQueue(machineID), Kind: shellKind(shell), Attachments: d.Attachments, OnQuestion: d.OnQuestion, WhenBusy: d.WhenBusy, Initial: d.Initial, DeadlineInMs: deadline})
 		if e == nil {
 			a.hub.SendToDaemon(machineID, f)
 		}
@@ -1073,7 +1086,7 @@ func (a *App) applyDeliveryResult(ctx context.Context, s Session, d sessionDeliv
 			// 本轮结束时重新握手、签发新轮次标记再发，不能拿旧代际写进下一轮。
 			d.Generation = ""
 		}
-		if d.State == "inflight" && d.Outcome == res.Outcome && d.Reason == res.Reason && d.Attempt == res.Attempt {
+		if d.State == "inflight" && d.Outcome == res.Outcome && d.Reason == res.Reason && d.Attempt == res.Attempt && d.Generation == prev.Generation {
 			return
 		}
 		if d.Outcome != res.Outcome || d.Reason != res.Reason {
@@ -1097,6 +1110,9 @@ func (a *App) applyDeliveryResult(ctx context.Context, s Session, d sessionDeliv
 			d.WrittenAt = &now
 		}
 	case wire.DeliverFailed:
+		if !a.requeueCarrierReceipt(ctx, s, d, &res) {
+			return
+		}
 		d.State = "failed"
 		if d.Reason == "withdraw_requested" && (res.Reason == "canceled" || res.Reason == "cancelled") {
 			res.Reason = "withdrawn"
@@ -1313,7 +1329,7 @@ func (a *App) postSessionMessage(c *gin.Context) {
 		return
 	}
 	s, _ := a.sessions.Get(d.SessionID)
-	c.JSON(202, sessionDeliveryReceipt{sessionDelivery: a.withSender(d), Receipt: receiptOf(d), QueuedUntil: a.queuedUntilOf(d, s.Vendor)})
+	c.JSON(202, sessionDeliveryReceipt{sessionDelivery: a.withSender(d), Receipt: receiptOf(d), QueuedUntil: a.queuedUntilOf(d, s)})
 }
 func (a *App) getSessionMessages(c *gin.Context) {
 	actor, sid := webActor(c), c.Param("id")
@@ -1344,7 +1360,7 @@ func (a *App) getSessionMessages(c *gin.Context) {
 	items := make([]sessionDeliveryReceipt, 0, len(rows))
 	for _, d := range a.withSenders(rows) {
 		d.Reason = publicDeliveryReason(d.Reason)
-		items = append(items, sessionDeliveryReceipt{sessionDelivery: d, Receipt: receiptOf(d), QueuedUntil: a.queuedUntilOf(d, s.Vendor)})
+		items = append(items, sessionDeliveryReceipt{sessionDelivery: d, Receipt: receiptOf(d), QueuedUntil: a.queuedUntilOf(d, s)})
 	}
 	c.JSON(200, gin.H{"items": items, "pendingDeliveryCount": count})
 }
@@ -1367,7 +1383,7 @@ func (a *App) cancelSessionMessage(c *gin.Context) {
 		deliveryAPIError(c, errors.New("not_found"))
 		return
 	}
-	if inNativeQueue(d, s) {
+	if a.inNativeQueue(d, s) && a.sessionSendNowMode(s) == wire.SendNowTerminalQueue {
 		// 停在 Claude 排队里：排队里的全部退回待发送（daemon 要按键，不持送达锁等它）。
 		unlock()
 		unlock = func() {}
@@ -1379,7 +1395,9 @@ func (a *App) cancelSessionMessage(c *gin.Context) {
 		c.JSON(200, gin.H{"status": "withdrawn", "returnedToStaged": n})
 		return
 	}
-	writtenWithdraw := d.State == "done" && d.Outcome == wire.DeliverWritten && d.WrittenAt != nil && a.deliveries.timeNow().Sub(*d.WrittenAt) >= writtenWithdrawAfter
+	session, _ := a.sessions.Get(d.SessionID)
+	managedWithdraw := a.inNativeQueue(d, session) && a.sessionSendNowMode(session) == wire.SendNowTurnEnd
+	writtenWithdraw := managedWithdraw || d.State == "done" && d.Outcome == wire.DeliverWritten && d.WrittenAt != nil && a.deliveries.timeNow().Sub(*d.WrittenAt) >= writtenWithdrawAfter
 	if !deliveryPending(d) && !writtenWithdraw {
 		if d.Outcome == wire.DeliverWritten || d.Outcome == wire.DeliverDelivered || d.Outcome == wire.DeliverNotConfirmed {
 			c.JSON(409, gin.H{"error": "withdraw_too_late"})
@@ -2000,7 +2018,7 @@ func (a *App) withdrawSessionDelivery(ctx context.Context, owner, sid, id string
 		unlock()
 		return out, err
 	}
-	if s, ok := a.sessions.Get(sid); ok && inNativeQueue(d, s) {
+	if s, ok := a.sessions.Get(sid); ok && a.inNativeQueue(d, s) && a.sessionSendNowMode(s) == wire.SendNowTerminalQueue {
 		// 停在 Claude 排队里：排队里的全部退回待发送，与网页撤回同一条路。
 		unlock()
 		n, err := a.withdrawNativeQueue(ctx, owner, s)
@@ -2012,7 +2030,9 @@ func (a *App) withdrawSessionDelivery(ctx context.Context, owner, sid, id string
 		}
 		return map[string]any{"status": "withdrawn", "returnedToStaged": n}, nil
 	}
-	writtenWithdraw := d.State == "done" && d.Outcome == wire.DeliverWritten && d.WrittenAt != nil && a.deliveries.timeNow().Sub(*d.WrittenAt) >= writtenWithdrawAfter
+	session, _ := a.sessions.Get(d.SessionID)
+	managedWithdraw := a.inNativeQueue(d, session) && a.sessionSendNowMode(session) == wire.SendNowTurnEnd
+	writtenWithdraw := managedWithdraw || d.State == "done" && d.Outcome == wire.DeliverWritten && d.WrittenAt != nil && a.deliveries.timeNow().Sub(*d.WrittenAt) >= writtenWithdrawAfter
 	if !deliveryPending(d) && !writtenWithdraw {
 		unlock()
 		status := "already_final"

@@ -485,7 +485,24 @@ const (
 	AgentPhaseShapeNoLeadPlan AgentPhaseShape = "no_lead_plan"
 )
 
+const (
+	SendNowJoin          = "join"
+	SendNowTurnEnd       = "turn_end"
+	SendNowTerminalQueue = "terminal_queue"
+	SendNowNone          = "none"
+)
+
+func ValidSendNowMode(mode string) bool {
+	switch mode {
+	case SendNowJoin, SendNowTurnEnd, SendNowTerminalQueue, SendNowNone:
+		return true
+	default:
+		return false
+	}
+}
+
 type AgentCaps struct {
+	SendNowMode     string          `json:"sendNowMode,omitempty"`
 	PhaseShape      AgentPhaseShape `json:"phaseShape,omitempty"`
 	ReadOnlyWork    bool            `json:"readOnlyWork"`
 	PerModelEfforts bool            `json:"perModelEfforts,omitempty"`

@@ -133,23 +133,29 @@ func TestInterjectWhileTurnRunningWritesIntoCurrentTurn(t *testing.T) {
 func TestInterjectIsNotHeldBehindNativeQueuedMessage(t *testing.T) {
 	app := newTestApp()
 	dc, gen := runningTurn(t, app, "s-codex", "codex")
+	app.registry.ApplyReportedAgents("M1", []AgentInfo{
+		{Name: "codex", Vendor: "codex", Installed: true, Caps: &wire.AgentCaps{SendNowMode: "join"}},
+		{Name: "claude-code", Vendor: "claude-code", Installed: true, Caps: &wire.AgentCaps{SendNowMode: "terminal_queue"}},
+	}, MachineScope{})
+	codex := Session{MachineID: "M1", Vendor: "codex"}
+	claude := Session{MachineID: "M1", Vendor: "claude-code"}
 	previous, frames := sendAndReady(t, app, dc, "s-codex", "q1", "queue")
 	if len(frames) != 1 {
 		t.Fatalf("普通消息应下发：%+v", frames)
 	}
 	app.noteSessionDelivered("M1", wire.TermDelivered{SessionID: "s-codex", DeliveryID: daemonDeliveryID(previous), Generation: gen, Outcome: wire.DeliverWritten, Reason: "native_queued"})
 	previous, err := app.deliveries.lookup(context.Background(), "alice", "s-codex", "q1")
-	if err != nil || app.queuedUntilOf(previous, "codex") != "turn_end" || app.queuedUntilOf(previous, "claude-code") != "tool" {
+	if err != nil || app.queuedUntilOf(previous, codex) != "turn_end" || app.queuedUntilOf(previous, claude) != "tool" {
 		t.Fatalf("原生排队送达时间不符：%+v err=%v", previous, err)
 	}
 	interject := previous
 	interject.WhenBusy = "interject"
 	// codex 的「立即发送」进它自己的排队，这一轮结束后单独发出；Claude 在工具调用的间隙并进当前一轮。
-	if app.queuedUntilOf(interject, "codex") != "turn_end" || app.queuedUntilOf(interject, "claude-code") != "tool" {
+	if app.queuedUntilOf(interject, codex) != "turn_end" || app.queuedUntilOf(interject, claude) != "tool" {
 		t.Fatal("立即发送的送达时机不符")
 	}
 	interject.Outcome = wire.DeliverDelivered
-	if app.queuedUntilOf(interject, "codex") != "" {
+	if app.queuedUntilOf(interject, codex) != "" {
 		t.Fatal("已送达消息不能带 queuedUntil")
 	}
 	next, frames := sendAndReady(t, app, dc, "s-codex", "d2", "interject")
@@ -1139,5 +1145,132 @@ func TestMessageBehindWaitingHeadSaysWaitingPrevious(t *testing.T) {
 		if f.DeliveryID == daemonDeliveryID(got) {
 			t.Fatalf("前一条还在等，第二条不该下发：%+v", f)
 		}
+	}
+}
+
+func newSendNowRelay(t *testing.T, mode string) (*App, *wsConn, Session, string) {
+	t.Helper()
+	a := newTestApp()
+	dc := seedOwnedMachine(a, "alice", "M1", "")
+	dc.termDeliverJoinCap, dc.termDeliverNativeQueueCap = true, true
+	vendor := "antigravity"
+	if mode == "turn_end" {
+		vendor = "deepseek-harness"
+	}
+	a.registry.ApplyReportedAgents("M1", []AgentInfo{{Name: vendor, Vendor: vendor, Installed: true,
+		Caps: &wire.AgentCaps{ACP: true, SendNowMode: mode}}}, MachineScope{})
+	mustStartLegacySessionFixture(a.sessions, wire.SessionStarted{SessionID: "send-now", MachineID: "M1", Agent: vendor,
+		Vendor: vendor, Workspace: "/w", StartedBy: "alice", TUI: true, Transport: wire.SessionTransportACP})
+	started, ok := a.prepareTurnStarted("send-now")
+	if !ok {
+		t.Fatal("cannot open the relay turn")
+	}
+	s, _ := a.sessions.Get("send-now")
+	termDelivers(dc)
+	return a, dc, s, started.Generation
+}
+
+func TestACPSendNowRelayPath(t *testing.T) {
+	ctx := context.Background()
+	for _, name := range []string{"insert_now", "replay", "drop_borrowed_generation", "queue", "held_head", "rejected"} {
+		t.Run(name, func(t *testing.T) {
+			a, dc, s, gen := newSendNowRelay(t, "join")
+			var d sessionDelivery
+			var frames []wire.TermDeliver
+			switch name {
+			case "insert_now":
+				stage, err := a.stagedDo(ctx, s.ID, stagedq.Op{Kind: stagedq.OpStage, Message: stagedq.Message{
+					ID: "B", Text: "插一句", Owner: "alice", Source: "web", At: a.staged.nowMs()}}, nil)
+				if err != nil || !stage.OK {
+					t.Fatalf("stage: %+v, %v", stage, err)
+				}
+				rev := stage.List.Rev
+				result, err := a.stagedDo(ctx, s.ID, stagedq.Op{Kind: stagedq.OpInsertNow, ID: "B", Rev: &rev}, nil)
+				if err != nil || !result.OK {
+					t.Fatalf("insert_now: %+v, %v", result, err)
+				}
+				d, err = a.deliveries.lookup(ctx, "alice", s.ID, "B")
+				if err != nil {
+					t.Fatal(err)
+				}
+				termDelivers(dc)
+				a.noteSessionDelivered("M1", wire.TermDelivered{SessionID: s.ID, DeliveryID: daemonDeliveryID(d), Outcome: "ready"})
+				frames = termDelivers(dc)
+			case "queue":
+				var err error
+				d, err = a.queueSessionDelivery(ctx, "alice", s.ID, "B", "普通排队", "mcp", nil, deliveryOpts{WhenBusy: "queue"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				termDelivers(dc)
+				a.noteSessionDelivered("M1", wire.TermDelivered{SessionID: s.ID, DeliveryID: daemonDeliveryID(d), Outcome: "ready"})
+				for _, frame := range termDelivers(dc) {
+					if frame.Join || frame.Generation != "" {
+						t.Fatalf("queue joined running turn: %+v", frame)
+					}
+				}
+				return
+			case "rejected":
+				var err error
+				d, err = a.queueSessionDelivery(ctx, "alice", s.ID, "B", "可重发原文", "web", nil, deliveryOpts{WhenBusy: "interject",
+					Attachments: []wire.DeliverAttachment{{Name: "notice.txt", Path: "/w/notice.txt"}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				termDelivers(dc)
+				a.noteSessionDelivered("M1", wire.TermDelivered{SessionID: s.ID, DeliveryID: daemonDeliveryID(d), Outcome: "ready"})
+				frames = termDelivers(dc)
+			default:
+				d, frames = sendAndReady(t, a, dc, s.ID, "B", "interject")
+			}
+			if len(frames) != 1 || !frames[0].Join || frames[0].Generation != gen {
+				t.Fatalf("expected borrowed Join, got %+v", frames)
+			}
+			reply := func(outcome, reason, generation, via string) {
+				a.noteSessionDelivered("M1", wire.TermDelivered{SessionID: s.ID, DeliveryID: daemonDeliveryID(d), Outcome: outcome,
+					Reason: reason, Generation: generation, Via: via})
+			}
+			lookup := func() sessionDelivery {
+				got, err := a.deliveries.lookup(ctx, "alice", s.ID, d.DeliveryID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return got
+			}
+			switch name {
+			case "replay":
+				a.sendSessionDelivery(ctx, lookup())
+				if frames := termDelivers(dc); len(frames) != 1 || !frames[0].Join || frames[0].Generation != gen {
+					t.Fatalf("replay lost borrowed Join: %+v", frames)
+				}
+			case "drop_borrowed_generation":
+				reply("waiting", "waiting_turn", gen, "")
+				reply("waiting", "waiting_turn", "", "")
+				if got := lookup(); got.Generation != "" {
+					t.Fatalf("borrowed generation survived: %+v", got)
+				}
+				if _, ok := a.sessions.Get(s.ID); !ok {
+					t.Fatal("session missing")
+				}
+			case "held_head":
+				reply("waiting", "waiting_answer", gen, "")
+				_, frames := sendAndReady(t, a, dc, s.ID, "C", "interject")
+				if len(frames) != 1 || !frames[0].Join || frames[0].Generation != gen {
+					t.Fatalf("held head blocked C: %+v", frames)
+				}
+			case "rejected":
+				for range 2 {
+					reply("failed", "not_sent", gen, "acp_join_rejected")
+				}
+				got := lookup()
+				list, err := a.staged.snapshot(ctx, s.ID)
+				if err != nil || len(list.Items) != 1 || list.Items[0].Text != "可重发原文" || len(list.Items[0].Attachments) != 1 || got.Reason != "not_sent" || got.Text != "可重发原文" {
+					t.Fatalf("rejected delivery=%+v staged=%+v err=%v", got, list, err)
+				}
+				if current, _ := a.sessions.Get(s.ID); current.PhaseGeneration != gen || current.Phase != wire.PhaseTurnRunning {
+					t.Fatal("rejected prompt closed borrowed turn")
+				}
+			}
+		})
 	}
 }

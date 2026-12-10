@@ -3,9 +3,10 @@ package wire
 import "time"
 
 const (
-	DeliverViaPTYTurnEnd = "pty_turn_end"
-	CapInitialDelivery   = "term.deliver.initial.v1"
-	CapTermDeliverV2     = "term.deliver.v2" // v2：输入锁事务、附件、waiting/written 结果；v1 的 daemon 不再接发送
+	DeliverViaPTYTurnEnd      = "pty_turn_end"
+	DeliverViaACPJoinRejected = "acp_join_rejected"
+	CapInitialDelivery        = "term.deliver.initial.v1"
+	CapTermDeliverV2          = "term.deliver.v2" // v2：输入锁事务、附件、waiting/written 结果；v1 的 daemon 不再接发送
 	// CapTermDeliverGuardV1 —— daemon 认得 TermDeliver.Guard。没声明这一项的 daemon，relay 一律不自动续接。
 	CapTermDeliverGuardV1 = "term.deliver.guard.v1"
 	// CapTermDeliverJoinV1 —— daemon 认得 TermDeliver.Join：忙时把消息并入当前轮
@@ -113,6 +114,9 @@ const (
 	// DeliverReasonSessionEnded：会话已经结束或不在跑（可以重发，但要先让对话回到进行中）。
 	DeliverReasonSessionEnded = "session_ended"
 	DeliverReasonTimeout      = "timeout"
+	// The prompt was held locally and must be put back at the front of staging.
+	DeliverReasonReturnedToStaged = "returned_to_staged"
+	DeliverReasonNativeQueued     = "native_queued"
 )
 
 // 强制送达之后的结局（只有 Codex）：

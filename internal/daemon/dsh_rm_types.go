@@ -15,6 +15,7 @@ const (
 	dshWaitPermission         = "permission"
 	dshWaitAsk                = "ask"
 	dshHistoryUser            = "user_msg"
+	dshHistoryUserJoin        = "user_join"
 	dshHistoryUserAttachments = "user_attachments"
 	dshHistoryText            = "text_delta"
 	dshHistoryThought         = "thought"

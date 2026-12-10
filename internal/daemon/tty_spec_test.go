@@ -54,10 +54,26 @@ func TestTTYSpecForRegistered(t *testing.T) {
 		if row.tty.mcpInject == mcpInjectJSONFlag && row.tty.reportChannelVerified && !jsonFlagReport {
 			t.Errorf("%s is missing per-process JSON tool verification", vendor)
 		}
+		if row.acp != nil && row.acp.sendNow.mode != "" && !slices.ContainsFunc(row.verified, func(note verifyNote) bool {
+			return note.capability == "send-now" && note.level == verifyReal
+		}) {
+			t.Errorf("%s registers send-now without real verification", vendor)
+		}
 		// D3-4
 		stashVerified := slices.ContainsFunc(row.verified, func(n verifyNote) bool { return n.capability == "draft-stash" && n.level == verifyReal })
 		if row.tty.draftStashKey != "" && (row.carrierFor(agentFeatures{}) != carrierClaudeTx || !stashVerified) {
 			t.Errorf("%s registers a draft stash key without a verified restore path", vendor)
+		}
+	}
+	for _, tc := range []struct{ vendor, version, want string }{
+		{"codex", "", "join"}, {"claude-code", "", "terminal_queue"}, {"kimi", "", "none"},
+		{"antigravity", "1.5.26", "none"}, {"antigravity", "1.5.27", "join"}, {"antigravity", "v1.5.27", "join"},
+		{"antigravity", "agy 1.5.27", "join"}, {"antigravity", "unknown", "none"}, {"deepseek-harness", "0.2.1-rc.2", "turn_end"},
+	} {
+		info := wire.AgentInfo{Version: tc.version}
+		projectAgentCaps(tc.vendor, &info)
+		if info.Caps == nil || info.Caps.SendNowMode != tc.want {
+			t.Errorf("%s %q capabilities %v, want %q", tc.vendor, tc.version, info.Caps, tc.want)
 		}
 	}
 	if ttySpecFor("claude-code").draftStashKey != keyCtrlS {

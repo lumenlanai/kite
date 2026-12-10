@@ -244,6 +244,14 @@ func (p *ProcSupervisor) recordImageConn(sessionID string, conn *bool) {
 	}
 }
 
+func (p *ProcSupervisor) recordSendNowMode(sessionID, mode string) {
+	p.runtimeOptionsMu.Lock()
+	defer p.runtimeOptionsMu.Unlock()
+	if state := p.runtimeOptions[sessionID]; state != nil {
+		state.options.SendNowMode = mode
+	}
+}
+
 func (p *ProcSupervisor) recordConnCommands(sessionID string, commands []wire.ConvCommand) {
 	p.runtimeOptionsMu.Lock()
 	defer p.runtimeOptionsMu.Unlock()

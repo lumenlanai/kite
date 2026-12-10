@@ -1629,6 +1629,13 @@ func (p *ProcSupervisor) WriteTermInput(cmd wire.TermInput, data []byte) {
 	if ps, ok := sess.(*ptySession); ok && cmd.Via != wire.ConvViaAgent && len(data) > 0 {
 		ps.preemptQuestionDrive()
 	}
+	if acp, ok := sess.(*acpSession); ok && cmd.Intent == wire.TermInputIntentForceQueued {
+		result = wire.DeliverReasonForceNotStopped
+		if acp.ForceHeld() {
+			result = "written"
+		}
+		return
+	}
 	ts, ok := sess.(termSession)
 	if !ok {
 		// 会话已结束（或不是真 TUI）：网页本地早已显示「已结束」，无 requestId 的输入静默丢弃；

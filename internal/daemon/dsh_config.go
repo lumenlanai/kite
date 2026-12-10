@@ -175,6 +175,7 @@ func (s *acpSession) configureContext(parent context.Context, model, effort stri
 func (s *acpSession) finishConfig() {
 	s.mu.Lock()
 	s.configuring = false
+	s.releaseHeldLocked()
 	s.noteSelectionEchoLocked()
 	if s.isDSH() && s.modelRawLocked() != s.lastSavedModel {
 		s.saveStateLocked()
