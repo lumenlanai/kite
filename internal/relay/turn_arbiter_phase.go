@@ -2,7 +2,7 @@ package relay
 
 import (
 	"context"
-	"strings"
+	"errors"
 
 	"go.uber.org/zap"
 
@@ -22,7 +22,7 @@ func (l phaseArbiterTurnLifecycle) ApplyTurnStarted(ctx context.Context, sess Se
 		return nil
 	}
 	// 2. 不是 daemon 原生代际：relay 签发过的，历史里早有这条开轮；不是 relay 签发的，永久拒绝。
-	if !strings.HasPrefix(event.Generation, wire.DaemonGenerationPrefix) {
+	if !isDaemonGeneration(event.Generation) {
 		if a.validateTurnGeneration(event.SessionID, event.Generation) && event.Generation != "" {
 			return nil
 		}
@@ -42,6 +42,12 @@ func (l phaseArbiterTurnLifecycle) ApplyTurnStarted(ctx context.Context, sess Se
 	}
 	// 4. 阶段转换。被拒（比如 relay 自己的一轮正在跑）：只计数、记日志，不落历史。
 	_, changed, err := a.sessions.transitionPhase(event.SessionID, phaseTurnStarted, "", event.Generation, nil)
+	if errors.Is(err, errNativeUnderRelayTurn) {
+		phaseRejectedEvents.WithLabelValues("native_under_relay_turn").Inc()
+		a.log.Info("relay: relay 轮正在运行，丢弃重叠的原生开轮",
+			zap.String("session", event.SessionID), zap.String("generation", event.Generation))
+		return nil
+	}
 	if err != nil {
 		phaseRejectedEvents.WithLabelValues("native_turn_rejected").Inc()
 		a.log.Warn("relay: 原生开轮与当前阶段冲突，丢弃",
