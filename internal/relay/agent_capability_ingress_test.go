@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/gorilla/websocket"
 
@@ -46,7 +45,7 @@ func TestConversationPageCapabilityIngress(t *testing.T) {
 	if err := app.registry.Hydrate(); err != nil {
 		t.Fatal(err)
 	}
-	assertPage := func(t *testing.T, online bool, agent string, want bool) {
+	assertPage := func(t *testing.T, point string, online bool, agent string, want bool) {
 		t.Helper()
 		m, ok := app.registry.Get(machine)
 		index := slices.IndexFunc(m.ReportedAgents, func(info AgentInfo) bool { return info.Name == agent })
@@ -55,38 +54,31 @@ func TestConversationPageCapabilityIngress(t *testing.T) {
 		}
 		conversation := m.ReportedAgents[index].Conversation
 		if got := conversation != nil && slices.Contains(conversation.Features, page); got != want {
-			t.Fatalf("%s capability = %v, want %v (conversation=%+v)", agent, got, want, conversation)
+			t.Errorf("%s: %s capability = %v, want %v", point, agent, got, want)
 		}
 	}
-	assertPage(t, false, "claude", false)
-	connect := func(caps ...string) *wsConn {
-		socket := openDaemonWS(t, app, machine)
-		log := startDaemonFrameLog(socket)
-		writeDaemonFrame(t, socket, mustFrame(t, wire.TypeHello, wire.Hello{MachineID: machine, Agents: agents, Caps: caps}))
-		log.wait(t, func(f wire.Frame) bool { return f.Type == wire.TypeHelloAck }, 3*time.Second)
-		conn, _ := app.hub.DaemonConn(machine)
-		return conn
-	}
-	old := connect()
-	assertPage(t, true, "claude", true)
-	assertPage(t, true, "qwen-code", false)
-	assertPage(t, true, "opencode", false)
+	assertPage(t, "hydrated offline", false, "claude", false)
+	old := openCapabilityDaemon(t, app, machine, agents)
+	assertPage(t, "legacy hello", true, "claude", true)
+	assertPage(t, "unverified vendor", true, "qwen-code", false)
+	assertPage(t, "missing conversation", true, "opencode", false)
 	update := mustFrame(t, wire.TypeAgentsUpdated, wire.AgentsUpdated{Agents: agents})
-	if !dispatchDaemonFixtureFrame(t, app, machine, old, update) {
-		t.Fatal("current legacy update was rejected")
-	}
-	assertPage(t, true, "claude", true)
-	newConn := connect("agent.conv.page.v1")
-	assertPage(t, true, "claude", false)
-	assertPage(t, true, "codex", true)
-	if dispatchDaemonFixtureFrame(t, app, machine, old, update) {
-		t.Fatal("retired connection's update was admitted")
-	}
-	assertPage(t, true, "claude", false)
-	if !dispatchDaemonFixtureFrame(t, app, machine, newConn, update) {
-		t.Fatal("current new update was rejected")
-	}
-	assertPage(t, true, "claude", false)
+	mcpCheck.True(t, dispatchDaemonFixtureFrame(t, app, machine, old, update))
+	assertPage(t, "legacy re-probe", true, "claude", true)
+	newConn := openCapabilityDaemon(t, app, machine, agents, wire.CapConvPageV1)
+	assertPage(t, "new hello omits feature", true, "claude", false)
+	assertPage(t, "new hello reports feature", true, "codex", true)
+	mcpCheck.False(t, dispatchDaemonFixtureFrame(t, app, machine, old, update))
+	assertPage(t, "retired connection", true, "claude", false)
+	mcpCheck.True(t, dispatchDaemonFixtureFrame(t, app, machine, newConn, update))
+	assertPage(t, "new re-probe", true, "claude", false)
+	newConn.close()
+	waitFor(t, func() bool {
+		m, ok := app.registry.Get(machine)
+		return ok && !m.Online
+	}, "current connection becomes offline")
+	openCapabilityDaemon(t, app, machine, agents)
+	assertPage(t, "legacy reconnect", true, "claude", true)
 	if converted := agentInfosFromWire(agents, true); !slices.Contains(converted[0].Conversation.Features, page) || legacyFeatures[:2][1] != "" {
 		t.Fatal("legacy projection must clone the features before appending")
 	}
