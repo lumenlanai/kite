@@ -1,6 +1,6 @@
-import { t } from '../i18n'
+import { t, type MessageKey } from '../i18n'
 
-const permissionKinds: Readonly<Record<string, string>> = {
+const permissionKinds: Readonly<Record<string, MessageKey>> = {
   ask: 'agentPerm.kind.ask',
   plan: 'agentPerm.kind.plan',
   read_only: 'agentPerm.kind.read_only',
@@ -11,25 +11,25 @@ const permissionKinds: Readonly<Record<string, string>> = {
   allow_all: 'agentPerm.kind.allow_all',
 }
 
-const permissionLimits: Readonly<Record<string, string>> = {
+const permissionLimits: Readonly<Record<string, MessageKey>> = {
   no_suggested_commands: 'agentPerm.limit.no_suggested_commands',
   sandbox_kept: 'agentPerm.limit.sandbox_kept',
   blocks_dangerous: 'agentPerm.limit.blocks_dangerous',
   builtin_tools_only: 'agentPerm.limit.builtin_tools_only',
 }
 
-const quotaReasons: Readonly<Record<string, string>> = {
+const quotaReasons: Readonly<Record<string, MessageKey>> = {
   local_billing: 'sayHi.quota.local_billing',
   no_unified_quota: 'sayHi.quota.no_unified_quota',
   not_exported: 'sayHi.quota.not_exported',
 }
 
-const sayHiReasons: Readonly<Record<string, string>> = {
+const sayHiReasons: Readonly<Record<string, MessageKey>> = {
   billing_risk: 'sayHi.notOffered.billing_risk',
   one_shot: 'sayHi.notOffered.one_shot',
 }
 
-function codeKey(keys: Readonly<Record<string, string>>, code?: string): string | undefined {
+function codeKey(keys: Readonly<Record<string, MessageKey>>, code?: string): MessageKey | undefined {
   return code !== undefined && Object.prototype.hasOwnProperty.call(keys, code) ? keys[code] : undefined
 }
 
