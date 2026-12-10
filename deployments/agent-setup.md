@@ -1,5 +1,7 @@
 # Deploying Kite: a guide for coding agents
 
+The release also includes `kite-server-linux-amd64.tar.gz`. See the [test environment runbook](testenv/README.md) for setup.
+
 This file is written for a coding agent (Claude Code, Codex, or similar) that a user has asked to deploy Kite for them. Its canonical address is `https://raw.githubusercontent.com/lumenlanai/kite/main/deployments/agent-setup.md`. The same facts, written for people, are in `deployments/nginx/README.md` and in the "Deployment" and "Build and test" sections of `README.en.md`.
 
 ## 1. What you are going to deliver

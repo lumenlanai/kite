@@ -1,0 +1,15 @@
+[Unit]
+Description=Recover an interrupted Kite test installation before starting relay
+Requires=kite-testenv-mysql.service
+After=kite-testenv-mysql.service
+Before=kite-relay.service nginx.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+UMask=0077
+TimeoutStartSec=20min
+ExecStart=/opt/kite/current/deployments/testenv/kite-testenv-recover --boot
+
+[Install]
+WantedBy=multi-user.target

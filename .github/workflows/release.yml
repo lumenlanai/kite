@@ -1,4 +1,4 @@
-name: Release desktop binaries
+name: Release Kite
 
 on:
   push:
@@ -67,7 +67,23 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Build desktop binaries and checksums
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+        with:
+          version: '9.15.0'
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Build the self-hosted web UI
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Build release binaries and checksums
         id: build
         shell: bash
         env:
@@ -95,6 +111,19 @@ jobs:
               -o "$output_dir/kite-launcher-$platform" ./cmd/kite-launcher
           done
 
+          server_dir=$(mktemp -d "$RUNNER_TEMP/kite-server.XXXXXX")
+          GOOS=linux GOARCH=amd64 go build -ldflags "-s -w -X main.relayBuildVersion=$RELEASE_TAG" \
+            -o "$server_dir/kite-relay" ./cmd/kite-relay
+          install -d "$server_dir/deployments/nginx"
+          cp -R web/dist "$server_dir/web"
+          cp deployments/nginx/nginx.conf "$server_dir/deployments/nginx/"
+          git archive HEAD deployments/testenv | tar -x -C "$server_dir"
+          printf '%s\n' "$RELEASE_TAG" > "$server_dir/VERSION"
+          commit_time=$(git show -s --format=%ct HEAD)
+          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$commit_time" \
+            -C "$server_dir" -cf - VERSION deployments kite-relay web |
+            gzip -n > "$output_dir/kite-server-linux-amd64.tar.gz"
+
           (cd "$output_dir" && sha256sum kite-* > SHA256SUMS)
           echo "directory=$output_dir" >> "$GITHUB_OUTPUT"
           echo "sums_sha256=$(sha256sum "$output_dir/SHA256SUMS" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
@@ -118,7 +147,7 @@ jobs:
               release_flags+=(--prerelease)
             fi
             gh release create --draft --verify-tag --title "$RELEASE_TAG" \
-              --notes "Desktop binaries for Linux, macOS, and Windows." \
+              --notes "Desktop binaries and the Linux amd64 self-hosted server." \
               "${release_flags[@]}" -- "$RELEASE_TAG" "${assets[@]}"
           else
             printf '::error::Could not look up the release: %s\n' "$draft"
@@ -154,7 +183,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           test "$(gh release view --json isDraft --jq .isDraft -- "$RELEASE_TAG")" = true
-          gh release download "$RELEASE_TAG" -p 'kite-daemon-*' -p SHA256SUMS -D "$RUNNER_TEMP/dist"
+          gh release download "$RELEASE_TAG" -p 'kite-daemon-*' -p 'kite-server-*' -p SHA256SUMS -D "$RUNNER_TEMP/dist"
 
       - name: Sign
         shell: bash
@@ -163,7 +192,7 @@ jobs:
           SUMS_SHA256: ${{ needs.build.outputs.sums_sha256 }}
         run: |
           set +x
-          "$RUNNER_TEMP/releasesign" sign -dist "$RUNNER_TEMP/dist" -version "$RELEASE_TAG" -sums "$RUNNER_TEMP/dist/SHA256SUMS" -sums-sha256 "$SUMS_SHA256"
+          "$RUNNER_TEMP/releasesign" sign -assets release-v2 -dist "$RUNNER_TEMP/dist" -version "$RELEASE_TAG" -sums "$RUNNER_TEMP/dist/SHA256SUMS" -sums-sha256 "$SUMS_SHA256"
 
       - name: Upload the manifest and signature
         env:
@@ -174,8 +203,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download "$RELEASE_TAG" -p manifest.json -p manifest.json.sig -p 'kite-daemon-*' -D "$RUNNER_TEMP/verify"
-          "$RUNNER_TEMP/releasesign" verify -dist "$RUNNER_TEMP/verify" -version "$RELEASE_TAG"
+          gh release download "$RELEASE_TAG" -p manifest.json -p manifest.json.sig -p 'kite-daemon-*' -p 'kite-server-*' -D "$RUNNER_TEMP/verify"
+          "$RUNNER_TEMP/releasesign" verify -assets release-v2 -dist "$RUNNER_TEMP/verify" -version "$RELEASE_TAG"
 
       - name: Publish verified release
         env:
