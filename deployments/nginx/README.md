@@ -1,5 +1,7 @@
 # 用 nginx 部署网页入口
 
+The release also includes `kite-server-linux-amd64.tar.gz`. See the [test environment runbook](../testenv/README.md) for setup.
+
 网页、relay API 与 WebSocket 共用一个 HTTPS 域名，由 nginx 提供。
 
 1. 在 `web/` 下运行 `pnpm build`，把 `web/dist/` 的内容放到 `/usr/share/nginx/html/`。`index.html` 用构建产物原样，不要改，nginx 会在里面写入运行时配置。
