@@ -9,8 +9,8 @@ interface AgentDisplayEntry {
   display?: string
 }
 
-const names = reactive(new Map<string, string>())
-const catalogNames = reactive(new Map<string, string>())
+const registeredNames = reactive(new Map<string, string>())
+const fleetNames = reactive(new Map<string, string>())
 
 function replaceNames(target: Map<string, string>, agents: Iterable<AgentDisplayEntry>): void {
   target.clear()
@@ -22,19 +22,24 @@ function replaceNames(target: Map<string, string>, agents: Iterable<AgentDisplay
   }
 }
 
-/** 每次机群全量快照替换显示名。 */
+/** 更新独立于机群快照的显示名登记。 */
 export function setAgentDisplays(agents: Iterable<AgentDisplayEntry>): void {
-  replaceNames(names, agents)
+  replaceNames(registeredNames, agents)
+}
+
+/** 每次机群全量快照只替换自己的显示名。 */
+export function setFleetAgentDisplays(agents: Iterable<AgentDisplayEntry>): void {
+  replaceNames(fleetNames, agents)
 }
 
 export function agentDisplayOf(agentId: string, machineDisplay?: string): string | undefined {
-  return catalogNames.get(agentId) ?? (machineDisplay?.trim() || names.get(agentId))
+  return machineDisplay?.trim() || fleetNames.get(agentId) || registeredNames.get(agentId)
 }
 
-/** 测试用：清空登记。 */
+/** 测试用：清空显示名。 */
 export function resetAgentDisplays(): void {
-  names.clear()
-  catalogNames.clear()
+  registeredNames.clear()
+  fleetNames.clear()
 }
 
 /** 容器的智能体编号（能力位里的写法）对应到开会话时用的智能体名：DeepSeek 在电脑上叫 deepseek，其余同名。 */
@@ -64,7 +69,9 @@ const GENERIC_LOOK: AgentLook = { src: '/icons/wb/agent.svg', mono: true, motion
 export function setAgentLooks(agents: Iterable<AgentDisplayEntry & { vendor: string; icon?: string; iconMono?: boolean; iconDark?: boolean; motion?: AgentMotion }>): void {
   const entries = [...agents]
   // /agents/supported 已随外观一起返回显示名。
-  replaceNames(catalogNames, entries)
+  if (!entries.length || entries.some((entry) => entry.name !== undefined)) {
+    setAgentDisplays(entries)
+  }
   for (const a of entries) {
     if (!a.vendor) continue
     looks.set(a.vendor, { icon: a.icon ?? '', mono: !!a.iconMono, dark: !!a.iconDark, motion: a.motion ?? 'hop' })
@@ -98,5 +105,4 @@ export function officialAgentIconOf(vendor: string | undefined): string | undefi
 /** 测试用：清空图标登记。 */
 export function resetAgentLooks(): void {
   looks.clear()
-  catalogNames.clear()
 }
