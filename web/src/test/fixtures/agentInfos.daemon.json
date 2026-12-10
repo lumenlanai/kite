@@ -1,0 +1,448 @@
+[
+  {
+    "accountStatus": "not_logged_in",
+    "runIdEcho": true,
+    "terminal": true,
+    "deliveredOn": "record",
+    "conversation": {
+      "vendor": "claude-code",
+      "version": "2.1.318 (Claude Code)",
+      "supported": true,
+      "features": [
+        "conv.page.v1"
+      ]
+    },
+    "diagnostic": {
+      "agent": "claude",
+      "found": true,
+      "lookup": "path",
+      "wrapper": "native",
+      "executable": "yes",
+      "versionStatus": "ok",
+      "version": "2.1.318",
+      "authentication": "unknown",
+      "durationMs": 0
+    },
+    "name": "claude",
+    "vendor": "claude-code",
+    "installed": true,
+    "path": "/fixture/bin/claude",
+    "version": "2.1.318 (Claude Code)",
+    "caps": {
+      "phaseShape": "claude_stream",
+      "readOnlyWork": true,
+      "dispatchable": true,
+      "resume": true,
+      "joinRunningTurn": true,
+      "status": "full",
+      "permissionModes": [
+        "acceptEdits",
+        "attended",
+        "auto",
+        "bypassPermissions",
+        "default",
+        "dontAsk",
+        "manual",
+        "plan"
+      ],
+      "autoApproval": "auto",
+      "unattendedWrite": true,
+      "imageGenerate": false,
+      "secretDelivery": true,
+      "acp": false,
+      "secretModes": [
+        "auto",
+        "acceptEdits",
+        "manual",
+        "default",
+        "attended"
+      ],
+      "resumeKeepsContext": false,
+      "opaqueBackground": false,
+      "nativeSelectionCopy": false,
+      "login": {
+        "where": "tui",
+        "command": "/login"
+      },
+      "permissionModeInfo": [
+        {
+          "mode": "acceptEdits",
+          "kind": "accept_edits",
+          "native": "acceptEdits"
+        },
+        {
+          "mode": "attended",
+          "kind": "ask",
+          "native": "manual"
+        },
+        {
+          "mode": "auto",
+          "kind": "auto",
+          "native": "auto"
+        },
+        {
+          "mode": "bypassPermissions",
+          "kind": "allow_all",
+          "native": "bypassPermissions"
+        },
+        {
+          "mode": "default"
+        },
+        {
+          "mode": "dontAsk",
+          "kind": "no_prompt",
+          "native": "dontAsk"
+        },
+        {
+          "mode": "manual",
+          "kind": "ask",
+          "native": "manual"
+        },
+        {
+          "mode": "plan",
+          "kind": "plan",
+          "native": "plan"
+        }
+      ],
+      "quota": {
+        "read": "yes"
+      },
+      "sayHi": {
+        "offered": false,
+        "reason": "billing_risk"
+      }
+    },
+    "reportChannel": "ready",
+    "efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "leadCapable": "yes",
+    "selfInstall": true,
+    "installState": "absent",
+    "installPlan": {
+      "downloadBytes": 340226576,
+      "diskBytes": 2041359456
+    },
+    "installVersion": "2.1.319",
+    "installSource": "self"
+  },
+  {
+    "runIdEcho": true,
+    "terminal": true,
+    "deliveredOn": "record",
+    "conversation": {
+      "vendor": "codex",
+      "version": "codex-cli 0.168.0",
+      "supported": true,
+      "features": [
+        "conv.page.v1"
+      ]
+    },
+    "diagnostic": {
+      "agent": "codex",
+      "found": true,
+      "lookup": "path",
+      "wrapper": "native",
+      "executable": "yes",
+      "versionStatus": "ok",
+      "version": "0.168.0",
+      "authentication": "unknown",
+      "durationMs": 0
+    },
+    "name": "codex",
+    "vendor": "codex",
+    "installed": true,
+    "path": "/fixture/bin/codex",
+    "version": "codex-cli 0.168.0",
+    "caps": {
+      "phaseShape": "codex_events",
+      "readOnlyWork": true,
+      "dispatchable": true,
+      "resume": true,
+      "joinRunningTurn": true,
+      "status": "full",
+      "permissionModes": [
+        "attended",
+        "auto",
+        "default",
+        "fullAccess",
+        "manual",
+        "plan",
+        "readOnly",
+        "yolo"
+      ],
+      "autoApproval": "auto",
+      "unattendedWrite": true,
+      "imageGenerate": true,
+      "secretDelivery": true,
+      "acp": false,
+      "secretModes": [
+        "auto",
+        "fullAccess"
+      ],
+      "resumeKeepsContext": true,
+      "opaqueBackground": false,
+      "nativeSelectionCopy": true,
+      "login": {
+        "where": "shell",
+        "command": "codex login"
+      },
+      "permissionModeInfo": [
+        {
+          "mode": "attended",
+          "kind": "ask",
+          "native": "Ask for approval"
+        },
+        {
+          "mode": "auto",
+          "kind": "auto",
+          "native": "Approve for me",
+          "limits": [
+            "sandbox_kept"
+          ]
+        },
+        {
+          "mode": "default"
+        },
+        {
+          "mode": "fullAccess",
+          "kind": "allow_all",
+          "native": "Full access"
+        },
+        {
+          "mode": "manual",
+          "kind": "ask",
+          "native": "Ask for approval"
+        },
+        {
+          "mode": "plan",
+          "kind": "read_only",
+          "native": "Read-only"
+        },
+        {
+          "mode": "readOnly",
+          "kind": "read_only",
+          "native": "Read-only"
+        },
+        {
+          "mode": "yolo",
+          "kind": "allow_all",
+          "native": "Full access"
+        }
+      ],
+      "quota": {
+        "read": "yes"
+      },
+      "sayHi": {
+        "offered": true
+      }
+    },
+    "reportChannel": "ready",
+    "efforts": [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "leadCapable": "yes",
+    "selfInstall": true,
+    "installState": "absent",
+    "installPlan": {
+      "downloadBytes": 200178910,
+      "diskBytes": 1201073460
+    },
+    "installVersion": "0.167.0",
+    "installSource": "self"
+  },
+  {
+    "accountStatus": "detected",
+    "runIdEcho": true,
+    "terminal": true,
+    "deliveredOn": "record",
+    "conversation": {
+      "vendor": "opencode",
+      "version": "2.2.6",
+      "supported": true,
+      "features": [
+        "conv.page.v1"
+      ]
+    },
+    "diagnostic": {
+      "agent": "opencode",
+      "found": true,
+      "lookup": "path",
+      "wrapper": "native",
+      "executable": "yes",
+      "versionStatus": "ok",
+      "version": "2.2.6",
+      "authentication": "unknown",
+      "durationMs": 0
+    },
+    "name": "opencode",
+    "vendor": "opencode",
+    "installed": true,
+    "path": "/fixture/bin/opencode",
+    "version": "2.2.6",
+    "caps": {
+      "phaseShape": "no_lead_plan",
+      "readOnlyWork": false,
+      "perModelEfforts": true,
+      "dispatchable": true,
+      "resume": true,
+      "joinRunningTurn": true,
+      "status": "basic",
+      "permissionModes": [
+        "allow",
+        "ask",
+        "attended",
+        "default"
+      ],
+      "autoApproval": "allow_all",
+      "unattendedWrite": true,
+      "imageGenerate": false,
+      "secretDelivery": false,
+      "acp": false,
+      "resumeKeepsContext": false,
+      "opaqueBackground": true,
+      "nativeSelectionCopy": false,
+      "login": {
+        "where": "shell",
+        "command": "opencode auth login"
+      },
+      "permissionModeInfo": [
+        {
+          "mode": "allow",
+          "kind": "allow_all"
+        },
+        {
+          "mode": "ask",
+          "kind": "ask"
+        },
+        {
+          "mode": "attended",
+          "kind": "ask"
+        },
+        {
+          "mode": "default"
+        }
+      ],
+      "quota": {
+        "read": "no",
+        "reason": "no_unified_quota"
+      },
+      "sayHi": {
+        "offered": true
+      }
+    },
+    "reportChannel": "ready",
+    "leadCapable": "yes",
+    "selfInstall": true,
+    "installState": "absent",
+    "installPlan": {
+      "downloadBytes": 121793402,
+      "diskBytes": 730760412
+    },
+    "installVersion": "2.2.6",
+    "installSource": "self",
+    "features": {
+      "opencode.featureProbe": "ok",
+      "opencode.standalone": "no"
+    }
+  },
+  {
+    "runIdEcho": true,
+    "conversation": {
+      "vendor": "qwen-code",
+      "version": "0.16.2",
+      "supported": false,
+      "reason": "unsupported_kind"
+    },
+    "diagnostic": {
+      "agent": "qwen-code",
+      "found": true,
+      "lookup": "path",
+      "wrapper": "native",
+      "executable": "yes",
+      "versionStatus": "ok",
+      "version": "0.16.2",
+      "authentication": "unknown",
+      "durationMs": 0
+    },
+    "name": "qwen-code",
+    "vendor": "qwen-code",
+    "installed": true,
+    "path": "/fixture/bin/qwen",
+    "version": "0.16.2",
+    "caps": {
+      "phaseShape": "generic",
+      "readOnlyWork": false,
+      "dispatchable": true,
+      "resume": true,
+      "joinRunningTurn": false,
+      "status": "quiet",
+      "permissionModes": [
+        "attended",
+        "auto",
+        "auto-edit",
+        "default",
+        "plan",
+        "yolo"
+      ],
+      "autoApproval": "auto",
+      "unattendedWrite": false,
+      "imageGenerate": false,
+      "secretDelivery": false,
+      "acp": false,
+      "resumeKeepsContext": false,
+      "opaqueBackground": false,
+      "nativeSelectionCopy": false,
+      "permissionModeInfo": [
+        {
+          "mode": "attended",
+          "kind": "ask",
+          "native": "default"
+        },
+        {
+          "mode": "auto",
+          "kind": "auto",
+          "native": "auto"
+        },
+        {
+          "mode": "auto-edit",
+          "kind": "accept_edits",
+          "native": "auto-edit"
+        },
+        {
+          "mode": "default"
+        },
+        {
+          "mode": "plan",
+          "kind": "plan",
+          "native": "plan"
+        },
+        {
+          "mode": "yolo",
+          "kind": "allow_all",
+          "native": "yolo"
+        }
+      ],
+      "quota": {
+        "read": "no",
+        "reason": "not_exported"
+      },
+      "sayHi": {
+        "offered": false
+      }
+    },
+    "reportChannel": "ready",
+    "leadCapable": "yes",
+    "installSource": "self"
+  }
+]

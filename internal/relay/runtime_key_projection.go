@@ -23,7 +23,7 @@ func (a *App) enrichAgentKeyMachine(owner string, m *Machine) {
 			view.KeySupport = nil
 			view.KeyResult = &agentKeyResult{Code: "none_needed", Actions: []string{}}
 		} else {
-			if a.agentKeys == nil || owner == "" {
+			if a.agentKeys == nil || owner == "" || view.Detection == AgentDetectionNotProbed {
 				continue
 			}
 			support, err := a.agentKeySupport(context.Background(), owner)

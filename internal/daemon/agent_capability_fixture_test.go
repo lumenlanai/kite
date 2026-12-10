@@ -30,8 +30,11 @@ func TestAgentCapabilityFixture(t *testing.T) {
 	}
 	t.Setenv("PATH", dir)
 	t.Setenv("KITE_DAEMON_AGENTS_DIR", filepath.Join(dir, "managed"))
-	rows := ProbeAgents(context.Background(), []string{"claude", "codex", "opencode", "qwen-code"}, probeOneAgent)
+	rows := ProbeAgents(context.Background(), []string{"claude", "codex", "opencode", "qwen-code", "deepseek"}, probeOneAgent)
 	for i := range rows {
+		if rows[i].Name == "deepseek" && !rows[i].Installed {
+			continue
+		}
 		if !rows[i].Installed || rows[i].Conversation == nil {
 			t.Fatalf("failed to probe fixture agent %s: %+v", rows[i].Name, rows[i])
 		}

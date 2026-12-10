@@ -465,3 +465,45 @@ func TestArchiveUploadRedactionAndBackfill(t *testing.T) {
 		})
 	}
 }
+
+func TestDiscoveredPTYAgentArchivesAfterEnding(t *testing.T) {
+	raw, err := os.ReadFile(daemonCapabilityFixture)
+	var agents []wire.AgentInfo
+	if err != nil || json.Unmarshal(raw, &agents) != nil {
+		t.Fatalf("daemon capability fixture: %v", err)
+	}
+	var qwen wire.AgentInfo
+	for _, info := range agents {
+		if info.Name == "qwen-code" {
+			qwen = info
+		}
+	}
+	if !qwen.Installed {
+		t.Fatal("fixture must contain a discovered Qwen CLI")
+	}
+	const sid, text = "s-qwen-archive", "终端会话的回放正文"
+	app, token := historyRecordApp(t)
+	mustStartLegacySessionFixture(app.sessions, wire.SessionStarted{
+		SessionID: sid, MachineID: "m-record", Agent: qwen.Name, Vendor: qwen.Vendor, TUI: true, StartedBy: "u-record",
+	})
+	app.handleDaemonFrame("m-record", mustFrame(t, wire.TypeSessionDone, wire.SessionDone{SessionID: sid}))
+	var body bytes.Buffer
+	zip := gzip.NewWriter(&body)
+	_, _ = zip.Write([]byte(text))
+	if err := zip.Close(); err != nil {
+		t.Fatal(err)
+	}
+	router := gin.New()
+	router.POST("/v1/sessions/archive", app.postSessionArchive)
+	request := httptest.NewRequest(http.MethodPost, "/v1/sessions/archive?sessionId="+sid, &body)
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("X-Kite-Archive-Vendor", qwen.Vendor)
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	row, found, err := app.archiveRepo.(archiveRecordStore).LatestArchiveBySession(t.Context(), sid)
+	stored, readErr := app.archiveStore.Get(t.Context(), row.KeyJSONL)
+	if session, _ := app.sessions.Get(sid); session.EndedAt == nil || !found || err != nil || readErr != nil || response.Code != http.StatusOK ||
+		!bytes.Contains(stored, []byte(text)) || !bytes.Contains(stored, []byte(`"assistant"`)) {
+		t.Fatalf("missing replayable archive: end=%v upload=%s archive=%v / %v body=%q", session.EndedAt, response.Body.String(), err, readErr, stored)
+	}
+}
