@@ -3,13 +3,188 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/lumenlanai/kite/internal/stagedq"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
+
+const (
+	nativeTurnSID = "s_25036bfa-0000-4000-8000-000000000001"
+	nativeTurnOne = "d:s_25036bfa-0000-4000-8000-000000000001:1"
+	nativeTurnTwo = "d:s_25036bfa-0000-4000-8000-000000000001:2"
+)
+
+func TestNativeStartDoesNotReplaceRunningRelayTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		legacy bool
+	}{
+		{name: "legacy", legacy: true},
+		// 带 runId 的会话已有重叠轮次拒绝规则。撤掉旧式会话的修复，这一行仍通过。
+		{name: "with_run_id"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, generation, runID := openRelayTurnForNativeStart(t, tc.legacy)
+			applyNativeTurnTestFrame(t, a, 4, "native-start-1", "turn.started", wire.TurnStarted{
+				SessionID: nativeTurnSID, RunID: runID, Generation: nativeTurnOne,
+			})
+			if s, _ := a.sessions.Get(nativeTurnSID); s.Phase != "turn_running" || s.PhaseGeneration != generation {
+				t.Errorf("late native start changed the running relay turn: phase=%q generation=%q, want turn_running/%s", s.Phase, s.PhaseGeneration, generation)
+			}
+			if _, found, err := a.sessions.repo.LoadEventByGeneration(nativeTurnSID, "turn.started", nativeTurnOne); err != nil || found {
+				t.Errorf("late native start history: found=%v err=%v, want no event", found, err)
+			}
+			applyNativeTurnTestFrame(t, a, 5, "relay-done", "turn.done", wire.TurnDone{
+				SessionID: nativeTurnSID, RunID: runID, Generation: generation, Code: "completed", Message: "这一轮已完成，后台命令还在运行。",
+				Background: []wire.BackgroundTask{{Type: "shell", Status: "running"}},
+			})
+			if s, _ := a.sessions.Get(nativeTurnSID); s.Phase != "ready" {
+				t.Errorf("after relay turn.done: phase=%q, want ready", s.Phase)
+			}
+			if staged := admitNativeTurnTestWebMessage(t, a, "next-web"); staged {
+				t.Error("web message after the relay turn ended entered the staged queue")
+			}
+			if list := nativeTurnTestStagedList(t, a); !slices.Equal(list.Turns, []string{"turn:" + generation}) {
+				t.Errorf("staged queue turn ends=%v, want exactly the relay turn", list.Turns)
+			}
+		})
+	}
+}
+
+func TestNativeCompletionWaitsForRelayTurnBeforeReleasingQueue(t *testing.T) {
+	a, generation, _ := openRelayTurnForNativeStart(t, true)
+	applyNativeTurnTestFrame(t, a, 4, "native-start-1", "turn.started", wire.TurnStarted{
+		SessionID: nativeTurnSID, Generation: nativeTurnOne,
+	})
+	for _, id := range []string{"first-web", "second-web"} {
+		if !admitNativeTurnTestWebMessage(t, a, id) {
+			t.Fatalf("web message %q did not enter the staged queue during the running turn", id)
+		}
+	}
+	applyNativeTurnTestFrame(t, a, 5, "native-done-1", "turn.done", wire.TurnDone{
+		SessionID: nativeTurnSID, Generation: nativeTurnOne, Code: "completed", Message: "原生轮已完成。",
+	})
+	if s, _ := a.sessions.Get(nativeTurnSID); s.Phase != "turn_running" || s.PhaseGeneration != generation {
+		t.Errorf("after native turn.done: phase=%q generation=%q, want turn_running/%s", s.Phase, s.PhaseGeneration, generation)
+	}
+	if list := nativeTurnTestStagedList(t, a); len(list.Items) != 2 || len(list.Turns) != 0 || len(list.Sent) != 0 {
+		t.Errorf("native turn.done changed the staged queue: %+v", list)
+	}
+	applyNativeTurnTestFrame(t, a, 6, "relay-done", "turn.done", wire.TurnDone{
+		SessionID: nativeTurnSID, Generation: generation, Code: "completed", Message: "Relay 轮已完成。",
+		Background: []wire.BackgroundTask{{Type: "shell", Status: "running"}},
+	})
+	if s, _ := a.sessions.Get(nativeTurnSID); s.Phase != "ready" {
+		t.Errorf("after relay turn.done: phase=%q, want ready", s.Phase)
+	}
+	if list := nativeTurnTestStagedList(t, a); !slices.Equal(list.Turns, []string{"turn:" + generation}) ||
+		!slices.Equal(list.Sent, []string{"first-web"}) || len(list.Items) != 1 || list.Items[0].ID != "second-web" {
+		t.Errorf("relay turn.done must release only the first queued message: %+v", list)
+	}
+	if _, err := a.deliveries.lookup(context.Background(), "alice", nativeTurnSID, "first-web"); err != nil {
+		t.Errorf("released head did not reach delivery: %v", err)
+	}
+}
+
+// 变异检验：如果把拒绝条件放宽为「在跑就拒绝所有原生开轮」，第二个原生代际就不能顶替第一个。
+func TestNativeStartStillReplacesOlderNativeTurn(t *testing.T) {
+	a := newTestApp()
+	seedOwnedMachine(a, "alice", "M1", "")
+	seedTUISession(t, a, "M1", nativeTurnSID, "claude-code")
+	applyNativeTurnTestFrame(t, a, 4, "native-start-1", "turn.started", wire.TurnStarted{
+		SessionID: nativeTurnSID, Generation: nativeTurnOne,
+	})
+	if s, _ := a.sessions.Get(nativeTurnSID); s.Phase != "turn_running" || s.PhaseGeneration != nativeTurnOne {
+		t.Fatalf("first native start: phase=%q generation=%q, want turn_running/%s", s.Phase, s.PhaseGeneration, nativeTurnOne)
+	}
+	applyNativeTurnTestFrame(t, a, 5, "native-start-2", "turn.started", wire.TurnStarted{
+		SessionID: nativeTurnSID, Generation: nativeTurnTwo,
+	})
+	if s, _ := a.sessions.Get(nativeTurnSID); s.Phase != "turn_running" || s.PhaseGeneration != nativeTurnTwo {
+		t.Errorf("second native start: phase=%q generation=%q, want turn_running/%s", s.Phase, s.PhaseGeneration, nativeTurnTwo)
+	}
+	applyNativeTurnTestFrame(t, a, 6, "native-done-2", "turn.done", wire.TurnDone{
+		SessionID: nativeTurnSID, Generation: nativeTurnTwo, Code: "completed", Message: "第二个原生轮已完成。",
+		Background: []wire.BackgroundTask{{Type: "shell", Status: "running"}},
+	})
+	if s, _ := a.sessions.Get(nativeTurnSID); s.Phase != "ready" {
+		t.Errorf("after second native turn.done: phase=%q, want ready", s.Phase)
+	}
+}
+
+func openRelayTurnForNativeStart(t *testing.T, legacy bool) (*App, string, string) {
+	t.Helper()
+	a := newTestApp()
+	dc := seedOwnedMachine(a, "alice", "M1", "")
+	var runID string
+	if legacy {
+		seedTUISession(t, a, "M1", nativeTurnSID, "claude-code")
+	} else {
+		prepared, _, err := a.sessions.prepareSession(wire.SessionStart{
+			RequestedSessionID: nativeTurnSID, MachineID: "M1", Agent: "claude", Workspace: "~/work", StartedBy: "alice",
+		}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runID = prepared.RunID
+		if err := a.sessions.Start(wire.SessionStarted{
+			SessionID: nativeTurnSID, MachineID: "M1", Agent: "claude", Vendor: "claude-code", Workspace: "~/work", TUI: true, StartedBy: "alice", RunID: runID,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s, _ := a.sessions.Get(nativeTurnSID); s.Phase != "ready" || s.PhaseLegacy != legacy || (!legacy && (runID == "" || s.RunID != runID)) {
+		t.Fatalf("session fixture not ready for legacy=%v: %+v", legacy, s)
+	}
+	d, frames := sendAndReady(t, a, dc, nativeTurnSID, "first-delivery", "queue")
+	if len(frames) != 1 || frames[0].SessionID != nativeTurnSID || frames[0].Generation == "" || strings.HasPrefix(frames[0].Generation, "d:") {
+		t.Fatalf("want a term.deliver with a relay generation, got %+v", frames)
+	}
+	generation := frames[0].Generation
+	if s, _ := a.sessions.Get(nativeTurnSID); s.Phase != "turn_running" || s.PhaseGeneration != generation {
+		t.Fatalf("the term.deliver generation did not open the relay turn: phase=%q generation=%q", s.Phase, s.PhaseGeneration)
+	}
+	a.noteSessionDelivered("M1", wire.TermDelivered{
+		SessionID: nativeTurnSID, DeliveryID: daemonDeliveryID(d), Generation: generation, Outcome: "delivered",
+	})
+	return a, generation, runID
+}
+
+func applyNativeTurnTestFrame(t *testing.T, a *App, seq int64, id string, typ wire.Type, payload any) {
+	t.Helper()
+	f := mustFrame(t, typ, payload)
+	f.MachineID, f.DeliveryID, f.SessionSeq = "M1", id, seq
+	if err := a.applyTerminalInboxEvent(context.Background(), TerminalInboxEvent{
+		MachineID: "M1", SessionID: nativeTurnSID, SessionSeq: seq, DeliveryID: id, Type: typ, Frame: f, ReceivedAt: time.Now(),
+	}); err != nil {
+		t.Fatalf("apply %s at sessionSeq %d: %v", typ, seq, err)
+	}
+}
+
+func admitNativeTurnTestWebMessage(t *testing.T, a *App, id string) bool {
+	t.Helper()
+	out, staged, err := a.admitQueuedSend(context.Background(), nativeTurnSID, nil, stagedq.Message{
+		ID: id, Text: "网页消息", Owner: "alice", Source: "web", At: time.Now().UnixMilli(),
+	}, nil)
+	if err != nil || !out.OK {
+		t.Fatalf("admit web message %q: ok=%v err=%v", id, out.OK, err)
+	}
+	return staged
+}
+
+func nativeTurnTestStagedList(t *testing.T, a *App) stagedq.List {
+	t.Helper()
+	out, _, err := a.staged.apply(context.Background(), nativeTurnSID, stagedq.Op{Kind: stagedq.OpExpire})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out.List
+}
 
 func TestLateFrameCannotChangeResumedLifecycle(t *testing.T) {
 	{
