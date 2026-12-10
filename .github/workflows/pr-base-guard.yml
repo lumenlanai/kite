@@ -24,7 +24,6 @@ jobs:
           HEAD_REF: ${{ github.head_ref }}
         run: |
           if [[ "$BASE_REF" == main && "$HEAD_REF" != release/* ]]; then
-            # 里程碑切换时同步更新这里的目标分支提示。
-            printf '%s\n' '::error::main 只接受来自 release/* 的 PR。请在 PR 页面点击 Edit，将 base 改为 release/v0.45.2，然后保存。紧急修复请从 main 切 release/vX.Y.Z（下一个修复版号）再提 PR。'
+            printf '%s\n' '::error::main 只接受来自 release/* 的 PR。请在 PR 页面点 Edit，把 base 改成本次里程碑的 release/vX.Y.Z 分支后保存。紧急修复也一样：从 main 切出下一个修复版的 release/vX.Y.Z，再从它提 PR。'
             exit 1
           fi
