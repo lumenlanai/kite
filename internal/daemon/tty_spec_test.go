@@ -754,26 +754,26 @@ func TestTTYSpecPermissionModes(t *testing.T) {
 		form   acpPermissionForm
 	}{
 		{"antigravity", "attended", acpPermissionForm{setMode: "default"}},
-		{"antigravity", "auto", acpPermissionForm{setMode: "auto", reach: permissionGuarded}},
-		{"antigravity", "plan", acpPermissionForm{setMode: "plan"}},
-		{"antigravity", "accept-edits", acpPermissionForm{setMode: "accept-edits", reach: permissionEdits}},
-		{"antigravity", "bypassPermissions", acpPermissionForm{args: []string{"--dangerously-skip-permissions"}, argsBefore: "acp", reach: permissionAll}},
+		{"antigravity", "auto", acpPermissionForm{kind: wire.PermissionKindAuto, native: "auto", setMode: "auto", reach: permissionGuarded}},
+		{"antigravity", "plan", acpPermissionForm{kind: wire.PermissionKindPlan, native: "plan", setMode: "plan"}},
+		{"antigravity", "accept-edits", acpPermissionForm{kind: wire.PermissionKindAcceptEdits, native: "accept-edits", setMode: "accept-edits", reach: permissionEdits}},
+		{"antigravity", "bypassPermissions", acpPermissionForm{kind: wire.PermissionKindAllowAll, args: []string{"--dangerously-skip-permissions"}, argsBefore: "acp", reach: permissionAll}},
 		{"grok", "attended", acpPermissionForm{}},
-		{"grok", "auto", acpPermissionForm{sessionMeta: map[string]any{"autoMode": true}, reach: permissionGuarded}},
-		{"grok", "yolo", acpPermissionForm{sessionMeta: map[string]any{"yoloMode": true}, reach: permissionAll}},
+		{"grok", "auto", acpPermissionForm{kind: wire.PermissionKindAuto, sessionMeta: map[string]any{"autoMode": true}, reach: permissionGuarded}},
+		{"grok", "yolo", acpPermissionForm{kind: wire.PermissionKindAllowAll, sessionMeta: map[string]any{"yoloMode": true}, reach: permissionAll}},
 		{"kiro", "attended", acpPermissionForm{}},
-		{"kiro", "approve-for-me", acpPermissionForm{sessionMeta: map[string]any{"kiro": map[string]any{"policyPreset": []string{"approve-for-me"}}}, reach: permissionGuarded}},
-		{"kiro", "allow-all", acpPermissionForm{sessionMeta: map[string]any{"kiro": map[string]any{"policyPreset": []string{"allow-all"}}}, reach: permissionAll}},
+		{"kiro", "approve-for-me", acpPermissionForm{kind: wire.PermissionKindAuto, native: "Approve for me", sessionMeta: map[string]any{"kiro": map[string]any{"policyPreset": []string{"approve-for-me"}}}, reach: permissionGuarded}},
+		{"kiro", "allow-all", acpPermissionForm{kind: wire.PermissionKindAllowAll, sessionMeta: map[string]any{"kiro": map[string]any{"policyPreset": []string{"allow-all"}}}, reach: permissionAll}},
 		{"hermes", "attended", acpPermissionForm{setMode: "default"}},
-		{"hermes", "accept_edits", acpPermissionForm{setMode: "accept_edits", reach: permissionEdits}},
-		{"hermes", "yolo", acpPermissionForm{env: []string{"HERMES_YOLO_MODE=1"}, reach: permissionAll}},
+		{"hermes", "accept_edits", acpPermissionForm{kind: wire.PermissionKindAcceptEdits, native: "accept_edits", setMode: "accept_edits", reach: permissionEdits}},
+		{"hermes", "yolo", acpPermissionForm{kind: wire.PermissionKindAllowAll, env: []string{"HERMES_YOLO_MODE=1"}, reach: permissionAll}},
 		{"minimax-code", "attended", acpPermissionForm{setMode: "default"}},
-		{"minimax-code", "plan", acpPermissionForm{setMode: "plan"}},
-		{"minimax-code", "auto", acpPermissionForm{configValue: "auto", reach: permissionGuarded}},
-		{"minimax-code", "bypassPermissions", acpPermissionForm{configValue: "bypassPermissions", reach: permissionAll}},
+		{"minimax-code", "plan", acpPermissionForm{kind: wire.PermissionKindPlan, native: "plan", setMode: "plan"}},
+		{"minimax-code", "auto", acpPermissionForm{kind: wire.PermissionKindAuto, native: "auto", configValue: "auto", reach: permissionGuarded}},
+		{"minimax-code", "bypassPermissions", acpPermissionForm{kind: wire.PermissionKindAllowAll, native: "bypassPermissions", configValue: "bypassPermissions", reach: permissionAll}},
 		{"command-code", "attended", acpPermissionForm{setMode: "default"}},
-		{"command-code", "bypass", acpPermissionForm{setMode: "bypass", reach: permissionAll}},
-		{"command-code", "auto-accept", acpPermissionForm{setMode: "auto-accept", reach: permissionEdits}},
+		{"command-code", "bypass", acpPermissionForm{kind: wire.PermissionKindAllowAll, native: "bypass", setMode: "bypass", reach: permissionAll}},
+		{"command-code", "auto-accept", acpPermissionForm{kind: wire.PermissionKindAcceptEdits, native: "auto-accept", setMode: "auto-accept", reach: permissionEdits}},
 	} {
 		if actual, ok := agentRows[expected.vendor].acp.permissions[expected.mode]; !ok || !reflect.DeepEqual(actual, expected.form) {
 			t.Errorf("%s ACP permission %s = %+v, want %+v", expected.vendor, expected.mode, actual, expected.form)
@@ -940,7 +940,8 @@ func agentCapabilitySnapshot(t *testing.T) []string {
 			"imageSuffix": headlessImagePromptSuffix(v, []string{"image.png"}), "imageArgs": imageArgs,
 			"imageOK": imageOK, "imageRPC": headlessImageArgs(v), "modelStop": stop.Code, "unavailable": record.Code,
 			"archivable": isArchivableFileVendor(v), "subtaskLimits": (&childProcess{vendor: v}).limits(),
-			"flatEfforts": len(applyFlatEfforts([]wire.AgentInfo{info}, map[string][]string{v: {"low"}})[0].Efforts) > 0,
+			"flatEfforts":        len(applyFlatEfforts([]wire.AgentInfo{info}, map[string][]string{v: {"low"}})[0].Efforts) > 0,
+			"projectedAgentCaps": info.Caps,
 		} {
 			add(v, key, value)
 		}

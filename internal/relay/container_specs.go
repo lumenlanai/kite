@@ -8,15 +8,20 @@ import (
 type agentContainerSpec = containerspec.Spec
 
 type containerAgentCapability struct {
-	Agent     string   `json:"agent"`
-	Channels  []string `json:"channels"`
-	HostedRun bool     `json:"hostedRun"`
+	Agent                 string   `json:"agent"`
+	Channels              []string `json:"channels"`
+	HostedRun             bool     `json:"hostedRun"`
+	SessionAgent          string   `json:"sessionAgent"`
+	PersistsAgentAccounts bool     `json:"persistsAgentAccounts,omitempty"`
 }
 
 func containerAgentsCapability() []containerAgentCapability {
 	result := make([]containerAgentCapability, 0, len(containerspec.Specs))
 	for _, spec := range containerspec.Specs {
-		result = append(result, containerAgentCapability{Agent: spec.Agent, Channels: append([]string(nil), spec.Channels...), HostedRun: spec.HostedRun})
+		result = append(result, containerAgentCapability{
+			Agent: spec.Agent, SessionAgent: spec.SessionAgent, Channels: append([]string(nil), spec.Channels...),
+			HostedRun: spec.HostedRun, PersistsAgentAccounts: spec.PersistsAgentAccounts,
+		})
 	}
 	return result
 }

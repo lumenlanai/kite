@@ -150,7 +150,7 @@ func ActionCreateToolForMethod(method string) string {
 func ActionCreateTools() []Tool {
 	str := func(max int) map[string]any { return map[string]any{"type": "string", "maxLength": max} }
 	effort := map[string]any{"type": "string", "maxLength": 40,
-		"description": "思考深度。只能填 list_action_options 里这台机器上这一家列出的值（OpenCode、DeepSeek 看 effortOptions[].modelEfforts 里所选模型那一组；DeepSeek 所选模型不在表里或没选模型时用 companion 那一份）；不填或空串 = 智能体默认。带深度不带模型会被拒绝（effort_requires_model）。"}
+		"description": agenttext.T(agenttext.ZH, "tool.model_options.effort_input", nil)}
 	grantSpec := map[string]any{
 		"type": "object",
 		"properties": map[string]any{
@@ -173,9 +173,9 @@ func ActionCreateTools() []Tool {
 			Annotations: ReadOnly(),
 			Description: agenttext.T(agenttext.ZH, "tool.model_options.reading", nil) + "会话（工具里叫 action）：新建会话前先读这一份：capabilities 说明服务端支持哪些选项；" +
 				"effortOptions 列出每台机器上每个智能体能选的思考深度，companion 是陪同主持的对话可选的；" +
-				"OpenCode 2.x 与 DeepSeek 的深度按模型给，看同一行 effortOptions[].modelEfforts（model → 档位；DeepSeek 不选模型时用 companion 那一份）：先选模型再选深度，模型没有档位时不要渲染/填写深度；选了深度却没给模型会被拒绝（effort_requires_model）。" +
+				agenttext.T(agenttext.ZH, "tool.model_options.effort_by_model", nil) +
 				"列表为空就只能用智能体默认，不要自己编一个档位。" +
-				"defaultModel/defaultEffort 只在这台机器明确读到具体默认值时提供；缺失不能取列表第一项补造。modelOptions 列出每台机器上每个智能体起对话（start_session / start_companion）能选的模型，原名原样使用；" +
+				agenttext.T(agenttext.ZH, "tool.model_options.defaults_and_labels", nil) +
 				agenttext.T(agenttext.ZH, "tool.model_options.read_state", nil) +
 				"机器候选默认只列能派活的电脑（没有任何「不派活」用途的）；带「不派活」用途的电脑起不了新对话，默认不出现。每一行的 purposes 写明这台电脑的用途（可多个），dispatchable 写明现在能不能派活；" +
 				"purpose 参数可换口径：写 all 全列，或写一个到多个用途名 / 用途 id，只看带其中任一用途的电脑，写 none 只看没有任何用途的电脑（点名 machineId 时不筛）。没有用途的电脑照常可用，可建议用户去给它设个用途。只读。",
@@ -189,7 +189,7 @@ func ActionCreateTools() []Tool {
 				"list_action_options 的 modelOptions 里这一行 readState=failed（读过没读成）或 never（没读过），且用户要选模型时用它；" +
 				"machineId、agent 都取自 modelOptions 那一行（只对 supported 的智能体有效）。" +
 				"这会在那台机器上起一个真的智能体进程去读选择界面，约十几秒，不发任何提示、不消耗额度，所以有频率限制：同一台机器同一个智能体 5 分钟内最多 3 次，超了得到 rate_limited，别循环重试。" +
-				"返回 readState（ok=读到了，failed=没读成）与 reason（失败成因码，如 needs_login 没登录、custom_model_only 用户给它配了自定义模型、probe_timeout 这次超时），读到时带 models（原名原样使用）；OpenCode 2.x、DeepSeek 另带 modelEfforts（模型 → 档位，空数组 = 这个模型不能调深度）。" +
+				agenttext.T(agenttext.ZH, "tool.model_options.refresh_result", nil) +
 				"没读成就如实告诉用户这台电脑上暂时读不到可选模型，只能用智能体默认，不要自己编模型名；needs_login 让用户先到那台机器上登录一次。" +
 				"机器离线得到 machine_offline，同一家正在读得到 prober_busy，等一会儿再试。",
 			InputSchema: obj(map[string]any{"machineId": str(160), "agent": str(64)}, "machineId", "agent"),
@@ -198,7 +198,7 @@ func ActionCreateTools() []Tool {
 			Name:        StartCompanion,
 			Annotations: Mutating(),
 			Description: "会话（工具里叫 action）：新建一条陪同会话：在选定机器与目录起一段主持的对话，goal 是它收到的第一句；以后它派出的成员都归在这个会话里。" +
-				"effort 可选（claude/codex 用 list_action_options 里 companion 列出的值；OpenCode 2.x、DeepSeek 看所选模型的 modelEfforts 那一组；不填 = 智能体默认；带深度不带模型会被拒绝 effort_requires_model）；" +
+				agenttext.T(agenttext.ZH, "tool.model_options.companion_effort", nil) +
 				"model 可选（只能用 list_action_options 的 modelOptions 里这台机器、这个智能体列出的值，不填 = 智能体默认）。" +
 				"tier 可选：按账号「派活分档」（get_dispatch_policy）按用户分档表里的 key 或名称点名；找不到回 tier_not_found，agent / model / effort 没写的按这一档补；不带 tier 时用账号默认档位，都没设置就是智能体默认。" +
 				"显式写的 agent / model / effort 永远优先；预览的 effective 如实回显生效的 agent / model / effort 与 source（explicit = 自己写的，tier = 来自你点名的分档，default = 账号默认档位或智能体默认），把 source 告诉用户；" +

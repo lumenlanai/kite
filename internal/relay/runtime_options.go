@@ -95,6 +95,16 @@ func applySessionModelView(s Session) Session {
 		o := *s.RuntimeOptions
 		o.ModelState, o.EffortState = v.ModelState, v.EffortState
 		o.ModelReason, o.EffortReason = v.ModelReason, v.EffortReason
+		var labels map[string]string
+		if o.Choices != nil {
+			for _, choice := range o.Choices.Models {
+				if choice.Value == o.Model && choice.Label != "" {
+					labels = map[string]string{choice.Value: choice.Label}
+					break
+				}
+			}
+		}
+		o.ModelLabel = wire.ModelLabelOf(s.Agent, o.Model, labels)
 		s.RuntimeOptions = &o
 	}
 	return s

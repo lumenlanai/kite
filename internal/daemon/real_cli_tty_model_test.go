@@ -45,7 +45,7 @@ func TestRealCLIInteractiveModelReachesTheCLI(t *testing.T) {
 		if !ok {
 			return ""
 		}
-		models, _, _ := probeAgentRunOptionsTTY(context.Background(), "codex", resolved, nil)
+		models, _, _ := probeAgentRunOptionsTTY(context.Background(), "codex", resolved, nil, nil)
 		current := strings.ToLower(os.Getenv("KITE_REAL_CLI_CODEX_DEFAULT"))
 		for _, m := range models {
 			if wire.ModelValueValid(m) && strings.ToLower(m) != current {

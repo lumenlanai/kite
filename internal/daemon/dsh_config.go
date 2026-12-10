@@ -281,9 +281,9 @@ func (s *acpSession) submitInitial(text, class string) (string, error) {
 
 var dshPermissionModes = map[string]permissionMode{
 	"default": {}, "attended": {},
-	"readOnly":   {env: []string{"DSH_PERMISSION_MODE=read-only"}},
-	"auto":       {env: []string{"DSH_PERMISSION_MODE=workspace-write"}},
-	"fullAccess": {env: []string{"DSH_PERMISSION_MODE=danger-full-access"}},
+	"readOnly":   {env: []string{"DSH_PERMISSION_MODE=read-only"}, kind: wire.PermissionKindReadOnly, native: "read-only"},
+	"auto":       {env: []string{"DSH_PERMISSION_MODE=workspace-write"}, kind: wire.PermissionKindWorkspaceWrite, native: "workspace-write"},
+	"fullAccess": {env: []string{"DSH_PERMISSION_MODE=danger-full-access"}, kind: wire.PermissionKindAllowAll, native: "danger-full-access"},
 }
 
 // Only permission mapping is shared with the common preflight. DSH has no ttySpec launcher.

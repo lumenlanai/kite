@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -171,6 +172,8 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	conn.termDeliverShellCap = wire.HasCap(hello.Caps, wire.CapTermDeliverShellV1)
 	conn.initialDeliveryCap = wire.HasCap(hello.Caps, wire.CapInitialDelivery)
 	conn.termSubmitCap = wire.HasCap(hello.Caps, wire.CapTermSubmitV1)
+	conn.convPageSelfCap = wire.HasCap(hello.Caps, wire.CapConvPageV1)
+	conn.termPasteCap = wire.HasCap(hello.Caps, wire.CapTermInputPasteV1)
 	conn.termInputReceiptCap = wire.HasCap(hello.Caps, wire.CapTermInputReceiptV1)
 	conn.termMenuResultCap = wire.HasCap(hello.Caps, wire.CapTermMenuResultV1)
 	conn.convAnswerCap = wire.HasCap(hello.Caps, wire.CapConvAnswerV1)
@@ -246,7 +249,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	// 幽灵嫌疑判定：顶掉活连接（真重启旧 socket 必已断，新旧并存=嫌疑）‖ 闪断
 	// 窄窗内连入（真 daemon 断开数秒内幽灵抢入， 收口③）。命中则下方 reconcile 对「未上报的在跑
 	// 会话」降级挂起而非判死。OfflineSince 须在下方 registry.Connect **之前**读取（Connect 重连即清零）。
-	reported := agentInfosFromHello(hello)
+	reported := agentInfosFromHello(hello, conn)
 	// The first Verify precedes the upgrade. Serialize the final authority
 	// check and hub publication with all machine identity changes.
 	a.identityMu.Lock()
@@ -714,6 +717,9 @@ func (a *App) dispatchCurrentDaemonMessage(machineID string, conn *wsConn, mt in
 					a.handleRemoteWorkFrom(machineID, conn, f)
 					return
 				}
+				if a.handleDaemonConnectionFrame(machineID, conn, f) {
+					return
+				}
 				if f.Type == wire.TypeDaemonRestartOutbox {
 					a.handleRestartOutboxFrom(machineID, conn, f)
 					return
@@ -799,6 +805,39 @@ func (a *App) handleDaemonBinary(machineID string, data []byte) {
 	)
 }
 
+// handleDaemonConnectionFrame dispatches frames that need capabilities from the sending connection.
+func (a *App) handleDaemonConnectionFrame(machineID string, conn *wsConn, f wire.Frame) bool {
+	switch f.Type {
+	case wire.TypeAgentsUpdated:
+		a.handleAgentsUpdatedFrom(machineID, conn, f)
+		return true
+	default:
+		return false
+	}
+}
+
+// handleAgentsUpdatedFrom runs with the ingress lock for the connection that sent f.
+func (a *App) handleAgentsUpdatedFrom(machineID string, conn *wsConn, f wire.Frame) {
+	var update wire.AgentsUpdated
+	if f.Decode(&update) != nil {
+		return
+	}
+	reported := agentInfosFromWire(update.Agents, !conn.convPageSelfCap)
+	go a.observeAgentFacts(machineID, update.Agents)
+	scope, _, err := lookupMachineScope(a.authn, machineID)
+	if err != nil {
+		a.log.Warn("relay: 机器重探结果暂不应用——scope 校验不可用", zap.String("machine", machineID), zap.Error(err))
+		return
+	}
+	a.readModelsAfterInstall(machineID, reported)
+	a.noteAgentInstallReport(machineID, reported)
+	if a.registry.ApplyReportedAgents(machineID, reported, scope, update.CustomAgentsRev) {
+		a.broadcastFleet()
+		a.log.Info("relay: 机器远程重探 agent 完成", zap.String("machine", machineID), zap.Int("agents", len(reported)))
+	}
+	a.pushMachineBusyStaged(machineID)
+}
+
 // agentInfosFromHello 把 hello 自报的 agent **能力探测**结果转成注册表 AgentInfo。
 //
 // hello.Agents 从静态字符串列表升级为富结构（{name,vendor,installed,path,version}）。
@@ -808,18 +847,26 @@ func (a *App) handleDaemonBinary(machineID string, data []byte) {
 // 注意：这里**不再做 scope 过滤**——返回完整能力集（reported），由 registry 落库 + 按当前 scope
 // 实时过滤可见 agents。把「本机已装」与「token scope」两件事分开，让 scope 改动
 // （10a · PATCH agents）能就地重算、不必等 daemon 重连。
-func agentInfosFromHello(h wire.Hello) []AgentInfo {
-	return agentInfosFromWire(h.Agents)
+func agentInfosFromHello(h wire.Hello, conn *wsConn) []AgentInfo {
+	return agentInfosFromWire(h.Agents, !conn.convPageSelfCap)
 }
 
 // agentInfosFromWire 把 wire 能力集转 relay 内部 AgentInfo。
 // 抽出供 hello 与远程重探上报（agents-updated）共用，保证两路口径一致。
-func agentInfosFromWire(agents []wire.AgentInfo) []AgentInfo {
+func agentInfosFromWire(agents []wire.AgentInfo, legacy bool) []AgentInfo {
 	var out []AgentInfo
 	for _, a := range agents {
 		vendor := a.Vendor
 		if vendor == "" {
 			vendor = wire.VendorOf(a.Name)
+		}
+		conversation := a.Conversation
+		// Remove this fallback when every supported daemon reports CapConvPageV1.
+		if spec, _ := wire.VendorSpecByName(a.Name); legacy && conversation != nil && spec.ConvPageVerified &&
+			!slices.Contains(conversation.Features, wire.ConvFeaturePageV1) {
+			copy := *conversation
+			copy.Features = append(slices.Clone(conversation.Features), wire.ConvFeaturePageV1)
+			conversation = &copy
 		}
 		out = append(out, AgentInfo{
 			RunIDEcho:     a.RunIDEcho,
@@ -830,7 +877,7 @@ func agentInfosFromWire(agents []wire.AgentInfo) []AgentInfo {
 			Vendor:        vendor,
 			Installed:     a.Installed,
 			Version:       a.Version,
-			Conversation:  a.Conversation,
+			Conversation:  conversation,
 			Caps:          a.Caps,
 			Sandbox:       a.Sandbox,
 			Tier:          a.Tier,
@@ -844,6 +891,7 @@ func agentInfosFromWire(agents []wire.AgentInfo) []AgentInfo {
 			Models:           append([]string(nil), a.Models...),
 			Efforts:          append([]string(nil), a.Efforts...),
 			ModelEfforts:     copyModelEfforts(a.ModelEfforts),
+			ModelLabels:      maps.Clone(a.ModelLabels),
 			Features:         copyFeatureMap(a.Features),
 			AccountStatus:    a.AccountStatus,
 			DefaultModel:     safeDefaultModel(a.DefaultModel),

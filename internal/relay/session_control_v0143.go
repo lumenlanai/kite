@@ -377,12 +377,22 @@ func sessionScreenText(vendor string, data []byte) (text, hint string) {
 
 // ── 输入：与网页「填入 / 发送」同一字节规则（apps/kite-web/src/util/termDraft.ts） ──
 
-// sessionInputBracketedVendors 与网页 vendorSupportsBracketedPaste 同一份名单：多行按粘贴整段插入，
+// 最低支持版本已上报 CapTermInputPasteV1 后删除此兼容路径。
+// sessionInputBracketedVendors 与旧网页 vendorSupportsBracketedPaste 同一份名单：多行按粘贴整段插入，
 // 不让 TUI 把 \n 当回车逐行提交。名单外的家回退裸文本；空厂商按支持处理（与网页一致）。
 var sessionInputBracketedVendors = map[string]bool{"claude-code": true, "codex": true, "opencode": true, "kimi": true, "shell": true}
 
 func sessionInputSupportsBracketedPaste(vendor string) bool {
 	return vendor == "" || sessionInputBracketedVendors[vendor]
+}
+
+func legacyTerminalPaste(session Session, text string) string {
+	if text != "" &&
+		(strings.Contains(text, "\n") || session.Vendor == "codex" || session.Vendor == "claude-code") &&
+		session.Transport != wire.SessionTransportACP && sessionInputSupportsBracketedPaste(session.Vendor) {
+		return "\x1b[200~" + text + "\x1b[201~"
+	}
+	return text
 }
 
 // sessionInputEnterSettle 只给不带新送达路径的旧版 daemon。
@@ -537,14 +547,22 @@ func (a *App) sendSessionToolInput(ctx context.Context, owner string, s Session,
 		}
 		return nil
 	}
+	submittedWithPaste := false
 	if p.Text != "" {
-		data := p.Text
-		// Codex 单行同样明确粘贴：接收端积压可抹掉发送端正文与回车之间的停顿。
-		// Claude Code 同理（追加-3）：不套粘贴标记时它一次读到「正文 + \r」，会把 \r 当成换行。
-		if (strings.Contains(data, "\n") || s.Vendor == "codex" || s.Vendor == "claude-code") && sessionInputSupportsBracketedPaste(s.Vendor) {
-			data = "\x1b[200~" + data + "\x1b[201~"
-		}
-		if err := send(data); err != nil {
+		if len(keyBytes) == 0 && a.hub.DaemonSupportsTermPaste(s.MachineID) {
+			command := wire.TermInput{
+				SessionID: s.ID, DataB64: base64.StdEncoding.EncodeToString([]byte(p.Text)),
+				Paste: true, Submit: p.Submit, Via: inputVia, WaitID: inputWaitID,
+			}
+			err := a.toolTermInput(ctx, owner, s.MachineID, command, func() {
+				lock.Unlock()
+				locked = false
+			})
+			if err != nil {
+				return nil, err
+			}
+			submittedWithPaste = p.Submit
+		} else if err := send(legacyTerminalPaste(s, p.Text)); err != nil {
 			return nil, err
 		}
 		sentSomething = true
@@ -555,7 +573,7 @@ func (a *App) sendSessionToolInput(ctx context.Context, owner string, s Session,
 		}
 		sentSomething = true
 	}
-	if p.Submit {
+	if p.Submit && !submittedWithPaste {
 		if sentSomething {
 			sessionInputSleep(sessionInputEnterSettle(s.Vendor))
 		}

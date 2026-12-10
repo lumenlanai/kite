@@ -11,7 +11,7 @@ import (
 var writeSnapshot = relaytest.WriteSnapshot
 
 func TestFrameHandlerSnapshot(t *testing.T) {
-	entries := map[string]string{"handleDaemonFrame": "daemon_up", "handleWebCommandCtx": "web_down", "handleAdminWebFrame": "web_down"}
+	entries := map[string]string{"handleDaemonFrame": "daemon_up", "handleDaemonConnectionFrame": "daemon_up", "handleWebCommandCtx": "web_down", "handleAdminWebFrame": "web_down"}
 	writeSnapshot(t, "../../contracts/relay-core-frame-handlers.json", "UPDATE_FRAME_HANDLERS", relaytest.SnapshotFrameRows(t, ".", entries, nil))
 }
 
