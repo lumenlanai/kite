@@ -166,3 +166,25 @@ func TestArchiveLocate(t *testing.T) {
 		})
 	}
 }
+
+func TestEndedTaskListIncludesComputerTerminalOutsideFleetWindow(t *testing.T) {
+	a := newTestApp()
+	const actor, machine, sid = "terminal-owner", "computer-1", "term-1"
+	seedOwnedMachine(a, actor, machine, "")
+	a.handleDaemonFrame(machine, mustFrame(t, wire.TypeSessionStarted, wire.SessionStarted{
+		SessionID: sid, MachineID: machine, Agent: "shell", Vendor: "shell",
+		Kind: "shell", StartedBy: actor, Workspace: "/home/u/work", TUI: true,
+	}))
+	if s, ok := a.sessions.Get(sid); !ok || s.TaskID == "" {
+		t.Fatalf("computer terminal failed to acquire a light action: %+v", s)
+	}
+	a.handleDaemonFrame(machine, mustFrame(t, wire.TypeSessionDone, wire.SessionDone{SessionID: sid, Code: "exited"}))
+
+	if snapshot := a.buildFleetSnapshotForKeeping(actor, 0); len(snapshot.Sessions) != 0 {
+		t.Fatalf("fleet history window is not empty: %+v", snapshot.Sessions)
+	}
+	page := historyWebPage(t, historyTestRouter(a, actor), "", 20)
+	if len(page.Items) != 1 || page.Items[0].Kind != "shell" || page.Items[0].MachineID != "computer-1" || page.Items[0].ServerID != "" {
+		t.Fatalf("ended action omitted the computer terminal identity: %+v", page.Items)
+	}
+}

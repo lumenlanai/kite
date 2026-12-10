@@ -3222,6 +3222,12 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 			a.reportSessionPersistenceFailure(machineID, ev.SessionID, err)
 		}
 
+	case wire.TypeSessionLastCommand:
+		var ev wire.SessionLastCommand
+		if f.Decode(&ev) == nil && a.sessions.applyDaemonLastCommand(machineID, ev.SessionID, ev.LastCommand) {
+			a.broadcastFleet()
+		}
+
 	case wire.TypeSessionUsage, wire.TypeSessionContext, wire.TypeSessionRuntimeOptions,
 		wire.TypeSessionEffortState, wire.TypeSessionMCPState, wire.TypeSessionSyncState:
 		a.handleSessionTelemetry(machineID, f)
@@ -4083,6 +4089,9 @@ func (a *App) applyHelloSessionStates(machineID string, states []wire.SessionLiv
 		sess, ok := a.sessions.Get(state.SessionID)
 		if !ok || sess.MachineID != machineID {
 			continue
+		}
+		if state.LastCommand != nil && a.sessions.applyDaemonLastCommand(machineID, state.SessionID, *state.LastCommand) {
+			changed = true
 		}
 		if a.sessions.SetSyncState(state.SessionID, state.SyncState, state.SyncObservedAtMs) {
 			changed = true

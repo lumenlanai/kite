@@ -173,7 +173,9 @@ type taskRecordView struct {
 // taskListItem 是行动列表里的一条陪同行动（紧凑：MCP 客户端单次结果有上限）。
 type taskListItem struct {
 	ID        string     `json:"id"`
-	Kind      string     `json:"kind"`
+	Kind      string     `json:"kind,omitempty"`
+	ServerID  string     `json:"serverId,omitempty"`
+	MachineID string     `json:"machineId,omitempty"`
 	Title     string     `json:"title"`
 	Status    string     `json:"status"`
 	CreatedAt time.Time  `json:"createdAt"`
@@ -508,11 +510,11 @@ func (a *App) listTaskItems(ctx context.Context, owner, include string, limit in
 	if err != nil {
 		return nil, err
 	}
-	return a.taskItemsOf(ctx, owner, tasks)
+	return a.taskItemsOf(ctx, owner, tasks, false)
 }
 
 // taskItemsOf 把一批行动补成列表行（成员数 / 在跑 / 等你 / 启动中）。只为传进来的这批行动付查询费用。
-func (a *App) taskItemsOf(ctx context.Context, owner string, tasks []AgentTask) ([]taskListItem, error) {
+func (a *App) taskItemsOf(ctx context.Context, owner string, tasks []AgentTask, terminalHistory bool) ([]taskListItem, error) {
 	var err error
 	// 会话快照只取一次：逐条行动各扫一遍全部会话，是行动越多越慢的那种写法。
 	live := map[string][]Session{}
@@ -555,6 +557,15 @@ func (a *App) taskItemsOf(ctx context.Context, owner string, tasks []AgentTask) 
 		}
 		item.Status, item.EndedAt, item.EndReason = taskStatusOf(t, members)
 		item.Members = len(members)
+		if terminalHistory && t.EndedAt != nil && !t.hasCodename() && t.MainSessionID != "" {
+			// The fleet's web window clips ended sessions, but their session
+			// rows are still resident. The main session provides the grouping key.
+			if s, ok := a.sessions.Get(t.MainSessionID); ok &&
+				s.TaskID == t.ID && s.EndedAt != nil && wire.IsTerminalKind(s.Kind) &&
+				s.Operator == "" && a.webSessionVisible(owner, s.ID) {
+				item.Kind, item.ServerID, item.MachineID = s.Kind, s.ServerID, s.MachineID
+			}
+		}
 		// 「在跑」只数成员（不含主对话和交接前的前主对话），与「最多同时几路」的判定、页头徽标、成员列表是同一个口径；
 		// 「启动中」是已占位、会话还没在跑的成员（见 action_reservations.go）。
 		for _, m := range members {

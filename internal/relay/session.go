@@ -16,6 +16,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/kit/redact"
+	"github.com/lumenlanai/kite/kit/termmark"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -36,6 +37,7 @@ type Session struct {
 	MachineID        string                 `json:"machineId"`
 	ServerID         string                 `json:"serverId,omitempty"`
 	Target           *wire.TerminalTarget   `json:"target,omitempty"`
+	LastCommand      *wire.LastCommand      `json:"lastCommand,omitempty"` // live terminal metadata; never persisted
 	Operator         string                 `json:"operator,omitempty"`
 	Phase            wire.SessionPhaseValue `json:"phase"`
 	RunID            string                 `json:"runId,omitempty"`
@@ -344,6 +346,7 @@ func NewMemSessionRepo() *memSessionRepo {
 }
 
 func (r *memSessionRepo) SaveSession(s Session) error {
+	s.LastCommand = nil
 	normalizeSessionPhase(&s)
 	s.PhaseFailure = safePhaseFailure(s.PhaseFailure)
 	r.mu.Lock()
@@ -1361,6 +1364,7 @@ func (s *SessionStore) start(ev wire.SessionStarted, locale string, terminalFact
 		}
 		if startReason != "resumed" {
 			sess.SyncState, sess.syncObservedAtMs = prev.SyncState, prev.syncObservedAtMs
+			sess.LastCommand = prev.LastCommand
 		}
 		// 同一次启动的可靠重试可能晚于插件回执：不要把已确认/已拒绝的深度状态打回 requested。
 		if prev.EffortState == "confirmed" || prev.EffortState == "rejected" {
@@ -1654,6 +1658,7 @@ func (s *SessionStore) doneDurableLocked(sessionID, code string, resumable bool)
 		current.RunID, current.PhaseGeneration = snap.RunID, snap.PhaseGeneration
 		current.PhaseWaitStartedAt, current.PhaseWaitNotifiedAt = snap.PhaseWaitStartedAt, snap.PhaseWaitNotifiedAt
 		current.EndedAt = snap.EndedAt
+		current.LastCommand = nil
 		if current.EndedAt != nil && current.SubtaskSummary != nil {
 			summary := *current.SubtaskSummary
 			summary.Stopped += summary.Running
@@ -1842,6 +1847,31 @@ func (s *SessionStore) DoneIfSuspendedDurable(sessionID, code string) (bool, err
 	s.mu.Unlock()
 	s.trackRunTransition(sessionID, code, sessionRunStateEnded)
 	return true, nil
+}
+
+func (s *SessionStore) setLastCommand(sessionID, machineID string, command wire.LastCommand) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess := s.sessions[sessionID]
+	if sess == nil || sess.MachineID != machineID || sess.EndedAt != nil ||
+		!wire.IsTerminalKind(sess.Kind) || sess.Operator != "" {
+		return false
+	}
+	if sess.LastCommand != nil && command.At <= sess.LastCommand.At {
+		return false
+	}
+	sess.LastCommand = &command
+	return true
+}
+
+func (s *SessionStore) applyDaemonLastCommand(machineID, sessionID string, command wire.LastCommand) bool {
+	if machineID == "" || command.At < 0 || len(command.Text) > 800 ||
+		(command.At == 0 && (command.Text != "" || command.Running || command.ExitCode != nil)) ||
+		(command.At > 0 && command.Text == "") {
+		return false
+	}
+	command.Text = termmark.SafeText(command.Text)
+	return s.setLastCommand(sessionID, machineID, command)
 }
 
 func (s *SessionStore) SetSyncState(id, state string, atMs int64) bool {
@@ -2050,6 +2080,7 @@ func (s *SessionStore) cleanSnapshot(sessionID, raw string) string {
 // 原样写回库里（这些路径本来只想改标题 / 状态，却会把整行 term_snapshot 一起 upsert）。
 // 洗过的值同时写回内存，同一份快照不会每存一次洗一次。解不开的（无法证明干净也读不出来）原样保留。
 func (s *SessionStore) saveSession(snap Session) error {
+	snap.LastCommand = nil
 	snap.taskEndDeferred = s.HasPendingTaskDispatch(snap.TaskID) || reconcileAbsentRecoverable(snap, s.now())
 	if s.lightActions != nil && s.lightActions.invalidate != nil {
 		s.lightActions.invalidate(snap.TaskID)
@@ -2072,8 +2103,9 @@ func redactSnapshotB64(dataB64 string) string {
 	if err != nil {
 		return ""
 	}
+	raw, stripped := termmark.StripCommandLines(raw)
 	clean, dirty := redact.TerminalDirty(raw)
-	if !dirty {
+	if !dirty && !stripped {
 		return dataB64
 	}
 	return base64.StdEncoding.EncodeToString(clean)

@@ -1,0 +1,4 @@
+{
+  "target": {"kind":"server","name":"Example SSH","user":"operator","address":"example.test:22"},
+  "update": {"sessionId":"s1","lastCommand":{"text":"pwd","running":false,"exitCode":0,"at":1777636801050}}
+}

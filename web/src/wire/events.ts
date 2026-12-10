@@ -100,6 +100,7 @@ export type WireType =
   | 'session.error'
   // daemon 判定 Codex 对话与终端「对得上 / 分不清」的变化（只给 relay，随会话快照下发给网页）
   | 'session.sync_state'
+  | 'session.last_command'
   // turn 进行中增量用量：富 live status 的实时 ↓token。daemon→relay→web
   | 'usage.delta'
   // agent 结构化任务清单更新：TodoWrite 透出的 todos 数组。daemon→relay→web
@@ -974,6 +975,21 @@ export interface TerminalTarget {
   kind: 'device' | 'server' | 'host'
   name: string
   user?: string
+  address?: string
+}
+
+/** Redacted shell metadata. at is Unix milliseconds. Empty text and at=0 indicate a prompt before any known command. */
+export interface LastCommand {
+  text: string
+  running: boolean
+  exitCode?: number
+  at: number
+}
+
+/** session.last_command travels from daemon to relay. Web reads it in the session snapshot. */
+export interface SessionLastCommand {
+  sessionId: string
+  lastCommand: LastCommand
 }
 
 // 工作区目录浏览器。
@@ -3652,6 +3668,7 @@ export interface SessionSyncState {
 
 export interface SessionLiveState {
   sessionId: string
+  lastCommand?: LastCommand
   syncState?: SyncState
   syncObservedAtMs?: number
   effortState?: string

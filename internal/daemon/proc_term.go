@@ -20,6 +20,7 @@ import (
 	"github.com/lumenlanai/kite/internal/daemon/adapter"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/redact"
+	"github.com/lumenlanai/kite/kit/termmark"
 	"github.com/lumenlanai/kite/lib/release"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -865,6 +866,9 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 					return spawnPTYBackend(p, sessionID, tty, spec.Bin, retryArgv, ps.workspace, termEnv, retryCols, retryRows, true)
 				}})
 		}
+		if meta.kind == wire.SessionKindShell {
+			ps.terminalMarks = &termmark.Tracker{}
+		}
 		ps.resumed = resuming
 		ps.hookInterject = interjectEnabled && completionInj.eventToken != ""
 		ps.lifecycleRunID = meta.lifecycleRunID
@@ -1136,6 +1140,24 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 
 // cleanupTTYInjection 清理只由当前 spawn 创建的临时资产。路径均来自 os.CreateTemp/MkdirTemp 的精确返回值；
 // 不接用户输入、不展开 glob。重复调用幂等（spawn 失败 / draining / 正常收尾共用）。
+// observeTerminalMarks runs on the PTY output loop, outside the viewer gate.
+func (s *ptySession) observeTerminalMarks(data []byte) {
+	if s.terminalMarks == nil {
+		return
+	}
+	now := time.Now()
+	s.terminalMarks.Feed(data, now)
+	if command := s.terminalMarks.Take(now); command != nil {
+		s.lastCommand.Store(command)
+		frame, err := wire.NewFrame(wire.TypeSessionLastCommand, wire.SessionLastCommand{
+			SessionID: s.sessionID, LastCommand: *command,
+		})
+		if err == nil {
+			s.sup.emit(frame)
+		}
+	}
+}
+
 func (p *ProcSupervisor) cleanupTTYInjection(sessionID string, meta sessionMeta) {
 	// Stop and join before unlinking any private source. Removal events must never rearm a watch
 	// during teardown, including when cleanup wins the race with watcher goroutine scheduling.

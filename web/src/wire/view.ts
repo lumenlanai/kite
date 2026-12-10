@@ -25,6 +25,7 @@ import type {
   SessionPurpose,
   SessionPhaseValue,
   SessionTransport,
+  LastCommand,
   TerminalTarget,
   TurnFailure,
   RuntimeOptions,
@@ -302,6 +303,7 @@ export interface Session {
   machineId: string
   serverId?: string
   target?: TerminalTarget
+  lastCommand?: LastCommand
   operator?: string
   agent: string
   vendor: string

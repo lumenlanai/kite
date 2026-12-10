@@ -23,6 +23,7 @@ import (
 
 	"github.com/lumenlanai/kite/internal/convproj"
 	"github.com/lumenlanai/kite/kit/redact"
+	"github.com/lumenlanai/kite/kit/termmark"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -70,6 +71,9 @@ func (s *ptySession) foregroundBusy() (bool, bool) {
 }
 
 type ptySession struct {
+	terminalMarks *termmark.Tracker                // set before Run; only the PTY output loop uses it
+	lastCommand   atomic.Pointer[wire.LastCommand] // last published state for daemon hello
+
 	restartMu           sync.Mutex
 	replacement         atomic.Pointer[ptyBackendRef]
 	launchAttempt       atomic.Pointer[ptyLaunchAttempt]
@@ -495,6 +499,7 @@ func (s *ptySession) runPTYOutput(be ptyBackend, endStep func(string)) {
 			pending = nil
 		}
 		data = data.Join(s.out.Idle(time.Now(), exit))
+		s.observeTerminalMarks(data.Bytes())
 		if data.Len() > 0 {
 			if programStatusEnabled {
 				statusScanner.feed(data.Bytes(), s.observeProgramStatus)
@@ -546,6 +551,7 @@ func (s *ptySession) runPTYOutput(be ptyBackend, endStep func(string)) {
 	}
 	flush() // 收尾残余
 	if tail := s.out.Close(secretExitPTY); tail.Len() > 0 {
+		s.observeTerminalMarks(tail.Bytes())
 		s.emitOutput(tail) // 进程已退出：扣住的尾巴（已遮好）无条件放行
 	}
 
@@ -1141,6 +1147,7 @@ func (s *ptySession) emitFinalSnapshot() {
 	if len(data) == 0 {
 		return
 	}
+	data, _ = termmark.StripCommandLines(data)
 	// 终屏快照会被 relay 落库、被云鸢的读屏工具读到：已知形态的密钥在出 daemon 之前就脱敏（牵线 KR-SNAP）。
 	if f, err := wire.NewFrame(wire.TypeTermSnapshotPersist, wire.TermSnapshotPersist{
 		SessionID: s.sessionID,
