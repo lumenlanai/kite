@@ -242,7 +242,7 @@ export const containersEn = {
   'nwc.ctrStarting': 'Starting',
   'nwc.ctrStart': 'Start it and begin',
   'nwc.ctrNeedKey': 'Save a DeepSeek key in the Key Vault app first',
-  'nwc.ctrAgentUnavailable': 'This cloud computer can’t start a chat right now. Please try again later.',
+  'nwc.ctrAgentUnavailable': 'This cloud computer can’t start a conversation right now. Please try again later.',
 
   'container_busy': 'You already have a container in use ({name}). End it before starting another.',
   'container_key_missing': "There's no usable DeepSeek key in the Key Vault app. Save one, then start.",
