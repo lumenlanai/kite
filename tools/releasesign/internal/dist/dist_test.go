@@ -1,4 +1,4 @@
-package release
+package dist
 
 import (
 	"crypto/ed25519"
@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/lumenlanai/kite/lib/release"
 )
 
 func TestVerifySignedDistribution(t *testing.T) {
@@ -46,7 +48,7 @@ func TestVerifySignedDistribution(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			manifest := Manifest{Version: tag, MinVersion: tag, Artifacts: map[string]string{}}
+			manifest := release.Manifest{Version: tag, MinVersion: tag, Artifacts: map[string]string{}}
 			for _, name := range []string{
 				"kite-daemon-linux-amd64", "kite-daemon-linux-arm64",
 				"kite-daemon-darwin-amd64", "kite-daemon-darwin-arm64",
@@ -101,7 +103,7 @@ func TestVerifySignedDistribution(t *testing.T) {
 			if err := VerifyDist(dir, tag, pub, set); (err == nil) != test.distOK {
 				t.Errorf("VerifyDist passed=%v, want %v: %v", err == nil, test.distOK, err)
 			}
-			if err := VerifyAsset(dir, tag, pub, server); (err == nil) != test.assetOK {
+			if err := release.VerifyAsset(dir, tag, pub, server); (err == nil) != test.assetOK {
 				t.Errorf("VerifyAsset passed=%v, want %v: %v", err == nil, test.assetOK, err)
 			}
 		})
