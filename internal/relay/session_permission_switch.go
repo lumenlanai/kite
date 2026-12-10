@@ -122,7 +122,7 @@ func (a *App) switchSessionPermission(ctx context.Context, owner, sid string, mo
 	command := wire.SessionKill{
 		RequestID: switching.killID, SessionID: sid, Reason: "permission_switch", PreflightMode: mode,
 	}
-	if conn.runCancelCap && !session.PhaseLegacy {
+	if conn.eventAckCap && conn.runCancelCap && !session.PhaseLegacy {
 		command.RunID = session.RunID
 	}
 	frame, err := wire.NewFrame(wire.TypeSessionKill, command)

@@ -420,14 +420,30 @@ func TestPermissionSwitchRecovery(t *testing.T) {
 
 func TestPermissionSwitchWithoutReliableACK(t *testing.T) {
 	a, conn := newReliableResumeFixture(t)
-	conn.eventAckCap = false
+	conn.eventAckCap, conn.runCancelCap = false, true
+	_, _, _ = a.sessions.DoneDurable(resumeTestSID, "closed", true)
+	original, opened := a.sessions.Reopen(resumeTestSID, false)
+	if !opened {
+		t.Fatal("could not prepare the original scoped run")
+	}
+	mustStartLegacySessionFixture(a.sessions, wire.SessionStarted{
+		SessionID: resumeTestSID, MachineID: resumeTestMachine, StartedBy: resumeTestOwner, RunID: original.RunID,
+		Agent: "claude", Vendor: "claude-code", Workspace: "~/work", TUI: true, PermissionMode: "bypassPermissions",
+	})
 	deadlines := fakeSwitchDeadlines(a)
-	done := startFixtureSwitch(t, a, conn)
+	done := make(chan error, 1)
+	go func() { done <- a.switchSessionPermission(t.Context(), resumeTestOwner, resumeTestSID, "auto") }()
+	var kill wire.SessionKill
+	if err := receiveResumeFixtureFrame(t, conn, wire.TypeSessionKill).Decode(&kill); err != nil || kill.RunID != "" {
+		t.Fatalf("non-ACK mode switch kill = %+v, %v", kill, err)
+	}
 	stopDeadline := receiveSwitchDeadline(t, deadlines)
 	if stopDeadline.budget != 45*time.Second {
 		t.Fatalf("stop budget = %v", stopDeadline.budget)
 	}
-	a.handleDaemonFrame(resumeTestMachine, mustFrame(t, wire.TypeSessionDone, wire.SessionDone{SessionID: resumeTestSID, Code: "killed", Resumable: true}))
+	a.handleDaemonFrame(resumeTestMachine, mustFrame(t, wire.TypeSessionDone, wire.SessionDone{
+		SessionID: resumeTestSID, RunID: original.RunID, Code: "killed", Resumable: true,
+	}))
 	_ = receiveResumeFixtureRequest(t, conn)
 	expireSwitchDeadline(t, deadlines, 90*time.Second)
 	rollback := receiveResumeFixtureRequest(t, conn)
