@@ -1,16 +1,11 @@
+import { CONV_FEATURE_PAGE_V1 } from '../wire/events'
 import type { Machine, Session } from '../wire/view'
 import { installView } from './agentInstall'
 
 // 只有能提供对话记录的会话才挂载对话页。其它会话展示终端说明，避免发送无效的对话请求。
 // 事实全部来自机群快照，不读事件流里可能残留的旧状态。
-// 判据只写这一处，与 relay 的 dshACPSession 同口径；CompanionTaskPanel 与测试都经这里，不各写各的。
-
-/** 对话页核实过的智能体（其余在极客模式里用）。 */
-const CHAT_VERIFIED_AGENTS: readonly string[] = ['claude', 'codex', 'opencode']
-
-function chatVerifiedAgent(agent: string): boolean {
-  return CHAT_VERIFIED_AGENTS.includes(agent)
-}
+// 判据只写这一处：对话页核实过的智能体由 daemon 在对话能力里声明（conv.page.v1），没有终端的智能体与 relay 按承载判断同口径；
+// CompanionTaskPanel 与测试都经这里，不各写各的。
 
 /**
  * 这个会话的智能体在这台电脑上没有终端（只有对话页可看）：看 daemon 上报的能力 terminal，不看厂商名。
@@ -29,8 +24,9 @@ export function noTerminalSession(
 /**
  * 这个会话该不该挂对话页（不含「轻松 / 极客」这层，那由调用方按使用方式再判）：
  * - 会话在运行，这台机器上这个智能体带有 daemon 上报的对话能力（旧版 daemon 没有这个字段）；
- * - 并且 vendor 在已核实名单（claude、codex，另要求机器在线），或这个智能体没有终端（电脑离线也挂，
+ * - 并且这个智能体的对话能力里带 conv.page.v1（对话页已核实，另要求机器在线），或这个智能体没有终端（电脑离线也挂，
  *   由对话页自己按码说「电脑不在线」，不掉回没有输入框的终端舞台）。
+ *   旧版 daemon 不报这一位，由 relay 入库时按登记表补上，网页只认字段。
  * `supported:false` 是 daemon 的真实回答，照常挂载，由对话页自己说明。
  */
 export function chatMountable(
@@ -38,9 +34,10 @@ export function chatMountable(
   machine: Pick<Machine, 'online' | 'agents'> | null | undefined,
 ): boolean {
   if (!session?.running || !machine) return false
-  if (!machine.agents.find((a) => a.name === session.agent)?.conversation) return false
+  const conversation = machine.agents.find((a) => a.name === session.agent)?.conversation
+  if (!conversation) return false
   if (noTerminalSession(session, machine)) return true
-  return machine.online && chatVerifiedAgent(session.agent)
+  return machine.online && conversation.features?.includes(CONV_FEATURE_PAGE_V1) === true
 }
 
 /**

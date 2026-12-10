@@ -39,7 +39,7 @@ it('没有版本给填写框时用云鸢自带的输入框：每次保存恰好�
 
   const store = useAgentKeyStore()
   mount(AgentKeyHost, { attachTo: document.body })
-  store.handle('replace', { machineId: '', support: SUPPORT })
+  store.handle('replace', { agent: 'deepseek', machineId: '', support: SUPPORT })
   await flushPromises()
   const form = () => document.querySelector<HTMLFormElement>('[data-testid="agent-key-fill-form"]')!
   const input = () => document.querySelector<HTMLInputElement>('[data-testid="agent-key-fill-input"]')!
@@ -64,7 +64,7 @@ it('没有版本给填写框时用云鸢自带的输入框：每次保存恰好�
   // 对话页打开的框（带「已保存」回调）：钥匙刚在别处换过（409）只说已变更、读回，不回调；下一次真写进去才回调，恰好一次。
   const onSaved = vi.fn()
   for (const changed of [true, false]) {
-    store.handle('replace', { machineId: '', support: SUPPORT, onSaved })
+    store.handle('replace', { agent: 'deepseek', machineId: '', support: SUPPORT, onSaved })
     await flushPromises()
     await save()
     expect([store.dialog, onSaved.mock.calls.length, changed ? lastToast() : null]).toEqual([null, changed ? 0 : 1, changed ? ['error', '密钥已变更，请查看当前状态'] : null])

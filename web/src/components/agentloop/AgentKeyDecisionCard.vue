@@ -33,6 +33,7 @@ const Fill = surfaceComponent(SURFACE.agentKeyFill, AgentKeyFill)
 
 <template>
   <AgentKeyCard
+    :agent="ak.agent"
     :kind="kind"
     :intent="ak.intent"
     :state="state"
@@ -46,10 +47,10 @@ const Fill = surfaceComponent(SURFACE.agentKeyFill, AgentKeyFill)
     @ack="decisions.acknowledge(d.id)"
   >
     <template #frame>
-      <component :is="Fill" embedded :replace="ak.intent === 'replace'" :decision-id="d.id" @done="decisions.confirmAgentKeyFill(d.id)" />
+      <component :is="Fill" embedded :agent="ak.agent" :replace="ak.intent === 'replace'" :decision-id="d.id" @done="decisions.confirmAgentKeyFill(d.id)" />
     </template>
     <template v-if="stopFailed" #notice>
-      <AgentKeyStopNote failed />
+      <AgentKeyStopNote :agent="ak.agent" failed />
     </template>
   </AgentKeyCard>
 </template>

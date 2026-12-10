@@ -14,5 +14,5 @@ const Fill = surfaceComponent(SURFACE.agentKeyFill, AgentKeyFill)
 </script>
 
 <template>
-  <component :is="Fill" v-if="dialog" :replace="dialog.intent === 'replace'" :expected="dialog.expected" :silent="dialog.silent" @close="store.closeDialog()" @done="store.onDialogDone($event)" />
+  <component :is="Fill" v-if="dialog" :agent="dialog.agent" :replace="dialog.intent === 'replace'" :expected="dialog.expected" :silent="dialog.silent" @close="store.closeDialog()" @done="store.onDialogDone($event)" />
 </template>

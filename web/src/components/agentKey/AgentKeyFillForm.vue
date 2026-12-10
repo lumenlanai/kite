@@ -13,6 +13,7 @@ import { useAgentKeyWords } from '../../composables/useAgentKeyWords'
 import type { AgentKeyVersion } from '../../wire/events'
 
 const props = defineProps<{
+  agent: string
   intent: 'setup' | 'replace'
   decisionId?: string
   expected?: AgentKeyVersion | null
@@ -23,7 +24,7 @@ const props = defineProps<{
 // done(saved)：saved=true 这次写成功了；false 只是要调用方读回现状（钥匙变了 / 卡不在了），不能当成已保存。
 const emit = defineEmits<{ done: [saved: boolean]; cancel: []; busy: [boolean] }>()
 
-const words = useAgentKeyWords()
+const words = useAgentKeyWords(() => props.agent)
 const value = ref('')
 const busy = ref(false)
 const invalid = ref(false)

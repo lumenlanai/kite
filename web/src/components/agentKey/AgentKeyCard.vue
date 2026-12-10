@@ -11,6 +11,8 @@ export type AgentKeyCardState = 'pending' | 'completed' | 'declined' | 'expired'
 
 const props = withDefaults(
   defineProps<{
+    /** 这张卡对着哪一家智能体（卡上的名字取它的显示名）。 */
+    agent: string
     kind: 'fill' | 'stop'
     /** 填写卡的意图：第一次填写，还是更换。 */
     intent?: 'setup' | 'replace'
@@ -27,7 +29,7 @@ const props = withDefaults(
 )
 const emit = defineEmits<{ stop: []; keep: []; decline: []; ack: [] }>()
 
-const words = useAgentKeyWords()
+const words = useAgentKeyWords(() => props.agent)
 const who = computed(() => props.asker || words.value.card.someone)
 const question = computed(() => {
   const c = words.value.card

@@ -102,7 +102,7 @@ watch(
 async function onGitInject(text: string) {
   const s = current.value
   if (!s || !gitCanInject.value) return
-  await deliverTextThenEnter((d) => kite.sendTermInput(s.id, d), text, s.vendor, false, undefined, s.transport)
+  await deliverTextThenEnter((d, opts) => kite.sendTermInput(s.id, d, opts), text, false)
 }
 function injectTextForExec(payload: { op: GitExecOp; branch?: string }): string {
   switch (payload.op) {

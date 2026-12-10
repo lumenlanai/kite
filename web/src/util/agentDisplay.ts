@@ -42,9 +42,6 @@ export function resetAgentDisplays(): void {
   fleetNames.clear()
 }
 
-/** 容器的智能体编号（能力位里的写法）对应到开会话时用的智能体名：DeepSeek 在电脑上叫 deepseek，其余同名。 */
-export const containerSessionAgent = (agentId: string): string => (agentId === 'deepseek-harness' ? 'deepseek' : agentId)
-
 // ── 智能体标识（会话行首的 logo 与动作）：全部来自 /agents/supported 的登记表，组件里不按厂商名分支。──
 // 登记表是响应式的：接口晚到、切主题，用到它的界面跟着更新。
 

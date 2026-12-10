@@ -41,6 +41,8 @@ const props = defineProps<{
   blocked?: '' | DshBlock
   /** DeepSeek 在这台电脑上的密钥状态（projectKey 的结果）：不是「已就绪」也不是「离线」时，在小卡里说一句并给入口，清单非空也一样；不传就不画。 */
   keyView?: KeyView | null
+  /** keyView 对着的智能体编号（密钥小卡里的名字取它的显示名）；传了 keyView 就要传它。 */
+  keyAgent?: string
   /** 刚点过「停止使用」：'ok' 已停止 / 'failed' 暂时没能停止，请稍后再试。 */
   keyStopped?: '' | 'ok' | 'failed'
   /** 没生效的设置（已整理成句）：常驻在小卡末尾，没有就不出现。 */
@@ -65,8 +67,8 @@ function onCommit(value: string) {
       <div v-if="blocked" class="smp-blocked" data-testid="switch-pop-blocked" :data-code="blocked">
         <!-- 有密钥状态就用同一套说法与按钮；没有才回到下面原来的一句话。 -->
         <div v-if="keyShown" class="smp-key smp-key-blocked" data-testid="switch-pop-key">
-          <AgentKeyStopNote v-if="keyStopped" :failed="keyStopped === 'failed'" />
-          <AgentKeyNote :view="keyView!" variant="pop" @action="(k) => emit('keyAction', k)" />
+          <AgentKeyStopNote v-if="keyStopped" :agent="keyAgent ?? ''" :failed="keyStopped === 'failed'" />
+          <AgentKeyNote :agent="keyAgent ?? ''" :view="keyView!" variant="pop" @action="(k) => emit('keyAction', k)" />
         </div>
         <template v-else>
         <p class="smp-note">{{ blocked === 'dsh_key_missing' ? words.blockedKey : words.blockedUpdate }}</p>
@@ -83,8 +85,8 @@ function onCommit(value: string) {
         <ModelPickList :model="model" :models="models" :groups="groups" :labels="labels" mark="tag" :disabled="switching" row-testid="switch-pop-model" @pick="(m) => (model === m ? emit('close') : emit('model', m))" />
       </div>
       <div v-if="keyShown" class="smp-key" data-testid="switch-pop-key">
-        <AgentKeyStopNote v-if="keyStopped" :failed="keyStopped === 'failed'" />
-        <AgentKeyNote :view="keyView!" variant="pop" @action="(k) => emit('keyAction', k)" />
+        <AgentKeyStopNote v-if="keyStopped" :agent="keyAgent ?? ''" :failed="keyStopped === 'failed'" />
+        <AgentKeyNote :agent="keyAgent ?? ''" :view="keyView!" variant="pop" @action="(k) => emit('keyAction', k)" />
       </div>
       <div v-if="!optionsState || optionsState === 'loading' || optionsState === 'ready' || efforts.length > 0" class="smp-effort">
         <EffortSlider

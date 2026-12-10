@@ -1046,7 +1046,7 @@ export const useDecisionsStore = defineStore('decisions', () => {
         return
       }
       if (err.code === 'conflict' || err.code === 'not_found') settleAgentKey(id, 'superseded')
-      else toastError(currentAgentKeyWords().err[err.code === 'unauthorized' ? 'unauthorized' : 'fallback'])
+      else toastError(currentAgentKeyWords(ak.agent).err[err.code === 'unauthorized' ? 'unauthorized' : 'fallback'])
     }
   }
 
@@ -1060,7 +1060,7 @@ export const useDecisionsStore = defineStore('decisions', () => {
       settleAgentKey(id, 'declined')
     } catch (e) {
       if (e instanceof DecisionApiError && e.code === 'decision_not_pending') void load()
-      else toastError(currentAgentKeyWords().err.fallback)
+      else toastError(currentAgentKeyWords(d.agentKey.agent).err.fallback)
     } finally {
       clearAgentKeyActing(id)
     }

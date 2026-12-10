@@ -16,7 +16,7 @@ import { refreshAgentRunOptions } from '../api/agentRunOptions'
 import { ecoProductUrl } from '../api/config'
 import { toast } from '../composables/useToast'
 import { SURFACE, surfaceVisible } from '@lumenlanai/kite-web/surface'
-import { useAgentKeyWords } from '../composables/useAgentKeyWords'
+import { currentAgentKeyWords } from '../composables/useAgentKeyWords'
 import type { AgentKeySupport, AgentKeyVersion, KeySupport, MachineKeyActionName } from '../wire/events'
 
 // 自动「重新读取可选模型」：同一台电脑 5 分钟内最多 3 次，与服务端的频率限制同口径；被限流就算了，不重试。
@@ -32,12 +32,15 @@ function keyVersionOf(agentKey: AgentKeySupport | undefined | null): string {
 export const useAgentKeyStore = defineStore('agentKey', () => {
   // expected：打开时这台电脑看到的那把钥匙（授权编号 + 保险箱版本）；核心自带的填写框提交时带上，钥匙在这期间变了服务端就回冲突。
   // silent：打开的地方保存后自己会说（例如对话里带「重发」的那条提示），填写框就不再说一遍。
-  const dialog = ref<{ intent: 'setup' | 'replace'; expected: AgentKeyVersion | null; silent: boolean } | null>(null)
+  const dialog = ref<{ agent: string; intent: 'setup' | 'replace'; expected: AgentKeyVersion | null; silent: boolean } | null>(null)
   /** 最近一次停止使用的结果与它针对的授权：成功提示随事实撤回（授权已经不是它了才说「已停止」）。 */
   const stopNote = ref<'' | 'ok' | 'failed'>('')
   const stopping = ref(false)
   const stoppedBinding = ref('')
   let openedMachine = ''
+  let openedAgent = ''
+  // 最近一次操作针对的智能体：只用来选文案里的名字。
+  let lastAgent = ''
   // 打开填写框的那一处想在保存成功后做的事（比如「再发一次刚才那条」）；只在这一次保存里有效。
   let onSaved: (() => void) | null = null
   // 已经替「这台电脑 × 这一把钥匙」发过读取的记号，以及每台电脑最近的发送时刻（频率闸）。
@@ -45,7 +48,7 @@ export const useAgentKeyStore = defineStore('agentKey', () => {
   const readAt = new Map<string, number[]>()
   let refreshing: Promise<KeySupport | null> | null = null
 
-  const words = useAgentKeyWords()
+  const words = () => currentAgentKeyWords(lastAgent)
 
   /**
    * 请 relay 现问一次密钥保管应用（窗口重新获得焦点 / 打开机器设置 / 打开新建 / 填写完成时各一次）。
@@ -79,10 +82,12 @@ export const useAgentKeyStore = defineStore('agentKey', () => {
   }
 
   // ── 填写 / 更换：打开填写框（版本在插槽 agentKey.fill 给的，或核心自带的输入框）──
-  function openDialog(intent: 'setup' | 'replace', machineId = '', saved: (() => void) | null = null, expected: AgentKeyVersion | null = null) {
+  function openDialog(agent: string, intent: 'setup' | 'replace', machineId = '', saved: (() => void) | null = null, expected: AgentKeyVersion | null = null) {
     openedMachine = machineId
+    openedAgent = agent
+    lastAgent = agent
     onSaved = saved
-    dialog.value = { intent, expected, silent: !!saved }
+    dialog.value = { agent, intent, expected, silent: !!saved }
   }
   function closeDialog() {
     dialog.value = null
@@ -92,20 +97,21 @@ export const useAgentKeyStore = defineStore('agentKey', () => {
   async function onDialogDone(written?: boolean) {
     dialog.value = null
     const machineId = openedMachine
+    const agent = openedAgent
     const saved = onSaved
     onSaved = null
     const support = await refreshSupport()
     // 只有这次确实写进去了才回调（对话页据此说「已保存」并给「再发一次」）；冲突 / 卡不在只读回，不报成功。
     if (written !== false) saved?.()
     // 密钥刚填好 / 换好：只替打开填写框的这台电脑读一次可选模型，电脑才会去取这把密钥；其它电脑不动。
-    if (machineId) readModelsOnce(machineId, support?.agentKey)
+    if (machineId && agent) readModelsOnce(machineId, agent, support?.agentKey)
   }
 
   /**
-   * 替这台电脑的 DeepSeek 发一次「重新读取可选模型」（与机器设置里的同一个请求）。
+   * 替这台电脑的这一家智能体发一次「重新读取可选模型」（与机器设置里的同一个请求）。
    * 同一台电脑、同一把钥匙（授权编号 + 保险箱版本）只发一次；钥匙不可用就不发；频率超限或请求失败都不重试。
    */
-  function readModelsOnce(machineId: string, agentKey: AgentKeySupport | null | undefined): boolean {
+  function readModelsOnce(machineId: string, agent: string, agentKey: AgentKeySupport | null | undefined): boolean {
     if (agentKey?.account.state !== 'A1') return false
     const version = keyVersionOf(agentKey)
     if (!version) return false
@@ -116,12 +122,13 @@ export const useAgentKeyStore = defineStore('agentKey', () => {
     if (recent.length >= READ_BURST) return false
     readAt.set(machineId, [...recent, now])
     readSent.add(mark)
-    void refreshAgentRunOptions(machineId, 'deepseek').catch(() => undefined)
+    void refreshAgentRunOptions(machineId, agent).catch(() => undefined)
     return true
   }
 
   // ── 停止使用：点一下就生效，只发一次请求，如实报告结果 ──
-  async function stop(support: KeySupport | undefined | null) {
+  async function stop(agent: string, support: KeySupport | undefined | null) {
+    lastAgent = agent
     const caps = support?.agentKey?.actions
     // 停的是这一条授权（编号），不是「当前那一条」。最近一次确知有授权但没有编号时，退回旧形状里的编号。
     const bindingId = support?.agentKey?.account.keyVersion?.bindingId ?? support?.binding.bindingId
@@ -146,7 +153,7 @@ export const useAgentKeyStore = defineStore('agentKey', () => {
     }
   }
   function errorText(code: string): string {
-    const e = words.value.err
+    const e = words().err
     if (code === 'unauthorized') return e.unauthorized
     if (code === 'conflict') return e.busy
     if (code === 'not_found') return e.gone
@@ -155,25 +162,27 @@ export const useAgentKeyStore = defineStore('agentKey', () => {
 
   // ── 三处入口共用的动作分派 ──
   // update（去更新云鸢）由各处自己接，那是它们已有的流程；其余在这里统一处理。
-  function handle(action: MachineKeyActionName, ctx: { machineId: string; support: KeySupport | undefined | null; onSaved?: () => void }) {
+  // ctx.agent：这一行的智能体编号，由调用方从有 keySupport 的那一行传入。
+  function handle(action: MachineKeyActionName, ctx: { agent: string; machineId: string; support: KeySupport | undefined | null; onSaved?: () => void }) {
+    lastAgent = ctx.agent
     switch (action) {
       case 'setup':
-        return openDialog('setup', ctx.machineId, ctx.onSaved, ctx.support?.agentKey?.account.keyVersion ?? null)
+        return openDialog(ctx.agent, 'setup', ctx.machineId, ctx.onSaved, ctx.support?.agentKey?.account.keyVersion ?? null)
       case 'replace':
-        return openDialog('replace', ctx.machineId, ctx.onSaved, ctx.support?.agentKey?.account.keyVersion ?? null)
+        return openDialog(ctx.agent, 'replace', ctx.machineId, ctx.onSaved, ctx.support?.agentKey?.account.keyVersion ?? null)
       case 'stop':
-        return void stop(ctx.support)
+        return void stop(ctx.agent, ctx.support)
       case 'retry':
         return void refreshSupport()
       case 'refresh_models':
-        return void refreshAgentRunOptions(ctx.machineId, 'deepseek').catch(() => undefined)
+        return void refreshAgentRunOptions(ctx.machineId, ctx.agent).catch(() => undefined)
       case 'manage_keytail': {
         const url = ecoProductUrl('keytail')
         if (url) window.open(url, '_blank', 'noopener,noreferrer')
         return
       }
       case 'login':
-        return void toast(words.value.loginHint)
+        return void toast(words().loginHint)
       default:
         return
     }
@@ -185,6 +194,8 @@ export const useAgentKeyStore = defineStore('agentKey', () => {
     stopping.value = false
     stoppedBinding.value = ''
     openedMachine = ''
+    openedAgent = ''
+    lastAgent = ''
     onSaved = null
     refreshing = null
     readSent.clear()

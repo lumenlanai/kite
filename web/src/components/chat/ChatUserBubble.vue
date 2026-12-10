@@ -201,7 +201,7 @@ const resendNeedsKey = computed(() => keyMissing.value && !props.keyFill?.bound)
 function onFillKey() {
   if (fillAction.value) emit('fillKey', fillAction.value)
 }
-const keyWords = useAgentKeyWords()
+const keyWords = useAgentKeyWords(() => props.keyFill?.agent ?? '')
 const keyActionText = computed(() => (fillAction.value === 'replace' ? keyWords.value.act.replace : keyWords.value.act.setup))
 const keyBlockedText = computed(() => (keyMissing.value && props.keyFill?.blocked ? keyWords.value.rows.savedKeyUnavailable : ''))
 </script>

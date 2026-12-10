@@ -10,12 +10,13 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import ColdStartHint from './session/ColdStartHint.vue'
 import { SURFACE, settingsTabVisible, surfaceComponent, surfaceCopy } from '@lumenlanai/kite-web/surface'
-import { locale, t, type MessageKey } from '../i18n'
-import { agentKeyWords } from '../i18n/agentKey'
+import { t, type MessageKey } from '../i18n'
 import { containerApprovalHook, type ContainerConfirmation } from '@lumenlanai/kite-web/hooks'
 import { containerErrorText } from '../api/containers'
 import { useContainersStore } from '../stores/containers'
-import { containerSessionAgent } from '../util/agentDisplay'
+import { useAgentFactsStore } from '../stores/agentFacts'
+import { useAgentKeyWords } from '../composables/useAgentKeyWords'
+import { useModelLabels } from '../composables/useModelLabels'
 import { useWebCapsStore } from '../stores/webCaps'
 import { orderMachineAgents, useFleetStore } from '../stores/fleet'
 import { startFailureHook, useUsageGate } from '@lumenlanai/kite-web/hooks'
@@ -114,6 +115,8 @@ const ctrCaps = useWebCapsStore()
 const ctrStore = useContainersStore()
 const ctrOf = (m: Machine | null | undefined) => (ctrCaps.containerPower && m?.containerId ? ctrStore.get(m.containerId) : undefined)
 const cloudWake = (m: Machine | null | undefined) => ['stopped', 'start_failed', 'starting'].includes(ctrOf(m)?.state ?? '')
+// 在这类云电脑里开会话用哪一家：按云电脑自己的智能体在能力表里找那一行，取它的 sessionAgent；表里没有就是没有（不开会话）。
+const ctrSessionAgentOf = (ctrAgent: string | undefined): string => (ctrAgent ? ctrCaps.containerAgents.find((cap) => cap.agent === ctrAgent)?.sessionAgent ?? '' : '')
 const cloudSub = (m: Machine): string => (ctrOf(m)?.state === 'starting' ? t('nwc.ctrStarting') : t('nwc.ctrOff'))
 const machineName = (m: Machine) => m.displayName || m.hostname || m.id
 
@@ -142,6 +145,11 @@ const currentMachine = computed(() => machines.value.find((m) => m.id === machin
 const curCtr = computed(() => ctrOf(currentMachine.value))
 // 当前选的是一台关着（或正在开机）的云电脑：能点开始，开始时由云鸢先把它开起来。
 const curCloudOff = computed(() => !isShell.value && cloudWake(currentMachine.value))
+// 这类云电脑没有可用的会话智能体（能力表里找不到）：不开会话，弹一句浮层，不占位。
+const ctrAgentMissing = computed(() => curCloudOff.value && !!curCtr.value?.agent && !ctrSessionAgentOf(curCtr.value.agent))
+watch(ctrAgentMissing, (missing) => {
+  if (missing) toast(t('nwc.ctrAgentUnavailable'), 6000, 'info')
+}, { immediate: true })
 const isWindowsMachine = computed(() => normalizeOS(currentMachine.value?.os) === 'windows')
 const allowedPrefixes = computed(() => currentMachine.value?.workspaces ?? [])
 const sharedDirectorySelection = computed(() => currentMachine.value?.owned === false && allowedPrefixes.value.length > 0)
@@ -161,7 +169,8 @@ function agentInstallFailed(name: string): boolean {
 const agentItems = computed(() => {
   const listed = currentMachine.value ? orderMachineAgents(currentMachine.value) : []
   // 关着的云电脑没有上报的智能体：按这台云电脑自己的那一个列。
-  const rows = !listed.length && curCloudOff.value && curCtr.value?.agent ? [{ name: containerSessionAgent(curCtr.value.agent), vendor: curCtr.value.agent, installed: true }] : listed
+  const ctrAgentName = ctrSessionAgentOf(curCtr.value?.agent)
+  const rows = !listed.length && curCloudOff.value && ctrAgentName ? [{ name: ctrAgentName, vendor: curCtr.value!.agent, installed: true }] : listed
   return rows.map((a) => ({
     name: a.name,
     // 自己添加的智能体显示用户起的名字，不显示内部编号。
@@ -190,7 +199,7 @@ function resetForMachine(m: Machine | null, keepAgent = '') {
   const wanted = keepAgent && installed.some((a) => a.name === keepAgent) ? keepAgent : ''
   const def = m?.defaultAgent && installed.some((a) => a.name === m.defaultAgent) ? m.defaultAgent : ''
   // 关着的云电脑没有上报的智能体：就用这台云电脑自己的那一个。
-  const own = !ordered.length && ctrAgent && cloudWake(m) ? containerSessionAgent(ctrAgent) : ''
+  const own = !ordered.length && cloudWake(m) ? ctrSessionAgentOf(ctrAgent) : ''
   agent.value = wanted || def || installed[0]?.name || ordered[0]?.name || own
   guideVendor.value = null
   // 目录：优先该机上一次成功创建所用目录（浏览器本地、按机隔离），再回落机器上报默认 / 允许范围的第一个前缀。
@@ -291,20 +300,27 @@ const model = ref('')
 const effort = ref('')
 // DeepSeek 的模型与深度只认就绪检查给的清单（整份替换，不和别处读到的合并），显示名也用它给的 label。
 const readinessStore = useAgentReadinessStore()
-const isDeepseek = computed(() => !isShell.value && agent.value === 'deepseek')
+const agentFacts = useAgentFactsStore()
+const facts = computed(() => agentFacts.of(machineId.value, agent.value))
+// 这一家在这台电脑上有就绪检查（后台上报 readiness）：只认能力，不认名字。
+const readinessCapable = computed(() => !isShell.value && facts.value.info?.readiness === true)
 // 关着的云电脑没有在线的电脑端可查就绪：开机时 relay 会把关，这里不查也不拦。
-const readiness = computed(() => (isDeepseek.value && !curCloudOff.value ? readinessStore.of(machineId.value, 'deepseek') : null))
-const readinessChecking = computed(() => isDeepseek.value && !curCloudOff.value && readinessStore.isChecking(machineId.value, 'deepseek'))
+const readiness = computed(() => (readinessCapable.value && !curCloudOff.value ? readinessStore.of(machineId.value, agent.value) : null))
+const readinessChecking = computed(() => readinessCapable.value && !curCloudOff.value && readinessStore.isChecking(machineId.value, agent.value))
 const readinessGate = computed(() => readinessView(readiness.value))
 const catalog = computed(() => readiness.value?.catalog ?? null)
 // 就绪面板已经在说缺什么（有失败项）时，原来的密钥提示行不再重复说；其余情况（含结果说就绪而密钥状态说开不了）原来的行与门照旧，取更严的那个。
 const panelSpeaks = computed(() => readinessGate.value.gaps.some((g) => g.state === 'failed'))
 const modelRows = computed<ModelOption[]>(() => {
   const c = catalog.value
-  if (!isDeepseek.value || !c) return modelOptions.value
-  return [...modelOptions.value.filter((o) => !(o.machineId === machineId.value && o.agent === 'deepseek')), catalogToModelOption(machineId.value, 'deepseek', c, modelOptionFor(modelOptions.value, machineId.value, 'deepseek')?.modelGroups)]
+  if (!readinessCapable.value || !c) return modelOptions.value
+  return [...modelOptions.value.filter((o) => !(o.machineId === machineId.value && o.agent === agent.value)), catalogToModelOption(machineId.value, agent.value, c, modelOptionFor(modelOptions.value, machineId.value, agent.value)?.modelGroups)]
 })
-const modelLabels = computed<Record<string, string>>(() => Object.fromEntries((catalog.value?.models ?? []).map((m) => [m.id, m.label])))
+const modelLabelsStore = useModelLabels()
+const modelLabels = computed<Record<string, string>>(() => ({
+  ...modelLabelsStore.labelsFor(machineId.value, agent.value),
+  ...Object.fromEntries((catalog.value?.models ?? []).map((m) => [m.id, m.label])),
+}))
 const modelRow = computed(() => {
   const row = isShell.value ? null : modelOptionFor(modelRows.value, machineId.value, agent.value)
   return row && row.supported ? row : null
@@ -361,8 +377,8 @@ watch(model, () => { if (!dropping) droppedRaw.value.model = '' })
 watch(effort, () => { if (!dropping) droppedRaw.value.effort = '' })
 // DeepSeek：目录读回来后预选它给的默认深度（DSH 真机为 high），不让滑块停在「默认」。
 // 只在深度还空着时补；用户之后自己拖回「默认」不会被改回（目录、模型与档位清单没变就不会再触发）。
-watch([catalog, model, isDeepseek, () => effortChoices.value.join('\n')], () => {
-  if (!isDeepseek.value || effort.value || dropping) return
+watch([catalog, model, readinessCapable, () => effortChoices.value.join('\n')], () => {
+  if (!readinessCapable.value || effort.value || dropping) return
   const preset = catalogDefaultEffort(catalog.value, model.value)
   if (preset && effortChoices.value.includes(preset)) effort.value = preset
 }, { immediate: true })
@@ -378,22 +394,24 @@ const dropNote = computed(() => {
   return ''
 })
 // DeepSeek 此刻用不了模型选择（没配密钥 / 这台电脑上的云鸢要更新）：说一句原因，口径同机器设置里那一行。
-const dshBlock = computed(() => (isShell.value || agent.value !== 'deepseek' || panelSpeaks.value ? null : dshBlockOf(modelOptionFor(modelOptions.value, machineId.value, agent.value))))
+const dshBlock = computed(() => (isShell.value || !readinessCapable.value || panelSpeaks.value ? null : dshBlockOf(modelOptionFor(modelOptions.value, machineId.value, agent.value))))
 const dshBlockNote = computed(() => (dshBlock.value === 'dsh_key_missing' ? t('fleet.scope.status.keyMissing') : dshBlock.value === 'dsh_update_required' ? t('fleet.scope.status.updateRequired') : ''))
 // DeepSeek 的密钥状态（relay 下发的 agentKey）：这台电脑现在开不了 DeepSeek 时，在发送区上方说原因并给对应入口，同时拦住「开始」；
 // 开得了就什么都不说。relay 没给这一行（旧快照）就既不说也不拦，起不起得来由 relay 在启动时把关。
 const agentKeyStore = useAgentKeyStore()
 const keyRow = computed(() => {
-  if (isShell.value || agent.value !== 'deepseek' || curCloudOff.value) return null
-  return fleet.activeMachines.find((m) => m.id === machineId.value)?.supportedAgents?.find((a) => a.name === 'deepseek') ?? null
+  if (isShell.value || curCloudOff.value) return null
+  const row = facts.value.row
+  return row?.keySupport ? row : null
 })
+const keyWords = useAgentKeyWords(() => agent.value)
 const keyView = useAgentKeyView(() => keyRow.value, () => machineId.value)
 const keyLineShown = computed(() => !!keyView.view.value && lineKeyShown(keyView.view.value))
 const keyGateOk = computed(() => (!keyView.view.value || keyView.view.value.canStart) && !cloudKeyMissing.value)
 // 关着的自带密钥云电脑：电脑离线说不出密钥状态，直接看账号里有没有可用的 DeepSeek 密钥；没有就先填，开始禁用。
-const cloudKeyRow = computed(() => (curCloudOff.value && curCtr.value?.channel === 'byok' && agent.value === 'deepseek' ? fleet.machines.find((m) => m.id === machineId.value)?.supportedAgents?.find((a) => a.name === 'deepseek') ?? null : null))
+const cloudKeyRow = computed(() => (curCloudOff.value && curCtr.value?.channel === 'byok' && facts.value.row?.keySupport ? facts.value.row : null))
 const cloudKeyMissing = computed(() => ['A0', 'A2'].includes(cloudKeyRow.value?.keySupport?.agentKey?.account.state ?? ''))
-const onCloudKey = () => agentKeyStore.handle('setup', { machineId: machineId.value, support: cloudKeyRow.value?.keySupport })
+const onCloudKey = () => agentKeyStore.handle('setup', { agent: agent.value, machineId: machineId.value, support: cloudKeyRow.value?.keySupport })
 
 // 首次用这种开法要先确认费用：报价卡内嵌在发起处，确认后才能开始。
 const containerApproval = containerApprovalHook()
@@ -434,25 +452,25 @@ function onKeyAction(kind: MachineKeyActionName) {
     emit('updateMachine', machineId.value)
     return
   }
-  agentKeyStore.handle(kind, { machineId: machineId.value, support: keyRow.value?.keySupport })
+  agentKeyStore.handle(kind, { agent: agent.value, machineId: machineId.value, support: keyRow.value?.keySupport })
 }
 // 选中 DeepSeek（或换了电脑）时读一次就绪检查；结果没过期就不再问，不轮询。
-watch([machineId, isDeepseek], ([mid, ds]) => {
-  if (ds && mid && !curCloudOff.value) void readinessStore.ensure(mid, 'deepseek')
+watch([machineId, agent, readinessCapable], ([mid, name, capable]) => {
+  if (capable && mid && name && !curCloudOff.value) void readinessStore.ensure(mid, name)
 }, { immediate: true })
-const recheckReadiness = () => (machineId.value ? readinessStore.check(machineId.value, 'deepseek') : Promise.resolve(null))
+const recheckReadiness = () => (machineId.value && agent.value ? readinessStore.check(machineId.value, agent.value) : Promise.resolve(null))
 async function onReadinessAction(a: DsrAction) {
   const mid = machineId.value
   if (a === 'topup') window.open(DEEPSEEK_TOPUP_URL, '_blank', 'noopener,noreferrer')
   else if (a === 'update_machine') emit('updateMachine', mid)
   else if (a === 'fill_key' || a === 'replace_key') {
     // 填写 / 更换完成后重查，面板才会翻成就绪；中途取消也只是多查一次。
-    await Promise.resolve(agentKeyStore.handle(a === 'fill_key' ? 'setup' : 'replace', { machineId: mid, support: keyRow.value?.keySupport })).catch(() => undefined)
+    await Promise.resolve(agentKeyStore.handle(a === 'fill_key' ? 'setup' : 'replace', { agent: agent.value, machineId: mid, support: keyRow.value?.keySupport })).catch(() => undefined)
     await recheckReadiness()
   } else if (a === 'manage_keytail') {
-    await Promise.resolve(agentKeyStore.handle('manage_keytail', { machineId: mid, support: keyRow.value?.keySupport })).catch(() => undefined)
+    await Promise.resolve(agentKeyStore.handle('manage_keytail', { agent: agent.value, machineId: mid, support: keyRow.value?.keySupport })).catch(() => undefined)
   } else if (a === 'install_runtime') {
-    await requestAgentInstall(mid, 'deepseek').catch(() => undefined)
+    await requestAgentInstall(mid, agent.value).catch(() => undefined)
     await recheckReadiness()
   } else if (a === 'assign_key') await Promise.resolve(surfaceCopy(SURFACE.dsrCopy, 'key_not_assigned')?.target?.()).then((to) => (to ? router.push(to) : undefined)).catch(() => undefined)
   else if (a === 'recheck') await recheckReadiness()
@@ -1009,7 +1027,7 @@ const managedHint = computed(() => {
   const m = currentMachine.value
   if (isShell.value || !m || !agent.value || uiMode.mode !== 'easy') return false
   const vendor = m.supportedAgents?.find((x) => x.name === agent.value)?.vendor ?? agent.value
-  return vendor === 'opencode' && openCodeNeedsManaged(m, agent.value, installableHere('opencode', m.os))
+  return openCodeNeedsManaged(m, agent.value, installableHere(vendor, m.os))
 })
 function openTools(id: string) {
   void router.push(installSectionLocation(id))
@@ -1158,7 +1176,7 @@ watch(() => props.prefill, (v) => {
 <template>
   <section class="nwc" data-testid="new-work">
     <h1 class="nwc-title">{{ t('nwc.title') }}</h1>
-    <ReadinessPanel v-if="isDeepseek" :readiness="readiness" :checking="readinessChecking" :model="model" :has-images="hasImages" @action="onReadinessAction" />
+    <ReadinessPanel v-if="readinessCapable" :readiness="readiness" :checking="readinessChecking" :model="model" :has-images="hasImages" @action="onReadinessAction" />
 
     <div ref="boxEl" class="nwc-box" :class="{ drag: attachments.dragging.value }" @dragenter="canAttach && attachments.onDragEnter($event)" @dragover.prevent @dragleave="attachments.onDragLeave" @drop="canAttach ? attachments.onDrop($event) : $event.preventDefault()">
       <div v-if="attachments.dragging.value" class="nwc-drop" aria-hidden="true">{{ t('att.dropHint') }}</div>
@@ -1344,8 +1362,8 @@ watch(() => props.prefill, (v) => {
     </div>
 
     <div v-if="managedHint && currentMachine" class="nwc-guide" data-testid="nwc-managed-hint">
-      <p class="nwc-guide-t"><template v-for="(s, i) in keepPhrases(t('nwc.openCodeManaged'))" :key="i"><span v-if="s.keep" class="nwc-keep">{{ s.text }}</span><template v-else>{{ s.text }}</template></template></p>
-      <button type="button" class="nwc-link" data-testid="nwc-managed-go" @click="openTools(currentMachine.id)">{{ t('nwc.openCodeManagedGo') }}</button>
+      <p class="nwc-guide-t"><template v-for="(s, i) in keepPhrases(t('nwc.managedVersion', { agent: facts.display }))" :key="i"><span v-if="s.keep" class="nwc-keep">{{ s.text }}</span><template v-else>{{ s.text }}</template></template></p>
+      <button type="button" class="nwc-link" data-testid="nwc-managed-go" @click="openTools(currentMachine.id)">{{ t('nwc.managedVersionGo') }}</button>
     </div>
 
     <component :is="surfaceComponent(SURFACE.noMachine, ColdStartHint)" v-if="!hasOnline" data-testid="nwc-no-machine" />
@@ -1358,10 +1376,10 @@ watch(() => props.prefill, (v) => {
     <component :is="containerApproval.card" v-if="containerApproval && ctrQuote" class="nwc-ctr-quote" v-bind="ctrQuote.props" :busy="ctrQuoteBusy" @confirm="confirmCtrQuote" />
     <p v-if="ctrQuoteErr" class="nwc-note bad" role="alert" data-testid="nwc-ctr-quote-err">{{ ctrQuoteErr }}</p>
     <p v-if="ctrPriceLine" class="nwc-note" data-testid="nwc-ctr-price">{{ ctrPriceLine }}</p>
-    <div v-if="cloudKeyMissing" class="nwc-note nwc-keyline" data-testid="nwc-ctr-key">{{ t('nwc.ctrNeedKey') }}<button type="button" class="nwc-link" data-testid="nwc-ctr-key-go" @click="onCloudKey">{{ agentKeyWords(locale, 'DeepSeek').act.setup }}</button></div>
+    <div v-if="cloudKeyMissing" class="nwc-note nwc-keyline" data-testid="nwc-ctr-key">{{ t('nwc.ctrNeedKey') }}<button type="button" class="nwc-link" data-testid="nwc-ctr-key-go" @click="onCloudKey">{{ keyWords.act.setup }}</button></div>
     <div v-if="keyView.view.value && keyLineShown && !panelSpeaks" class="nwc-note nwc-keyline" data-testid="nwc-agent-key">
-      <AgentKeyStopNote v-if="keyView.stopped.value" :failed="keyView.stopped.value === 'failed'" />
-      <AgentKeyNote :view="keyView.view.value" variant="line" @action="onKeyAction" />
+      <AgentKeyStopNote v-if="keyView.stopped.value" :agent="agent" :failed="keyView.stopped.value === 'failed'" />
+      <AgentKeyNote :agent="agent" :view="keyView.view.value" variant="line" @action="onKeyAction" />
     </div>
     <p v-else-if="!keyView.view.value && dshBlockNote && !panelSpeaks" class="nwc-note" data-testid="nwc-dsh-blocked" :data-code="dshBlock">{{ dshBlockNote }}</p>
     <p v-if="dropNote" class="nwc-note" data-testid="nwc-drop-note">{{ dropNote }}</p>

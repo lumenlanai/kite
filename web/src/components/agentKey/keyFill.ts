@@ -4,13 +4,13 @@
 import type { KeyFill } from '../chat/chatTypes'
 import type { AgentKeySupport } from '../../wire/events'
 
-/** 传 relay 下发的 agentKey（deepseek 那一行的 keySupport.agentKey）；不再叠任何过渡显示。 */
-export function keyFillOf(agentKey: AgentKeySupport | undefined | null): KeyFill {
-  if (!agentKey) return { action: null, blocked: false, bound: false }
+/** 传 relay 下发的 agentKey（当前智能体那一行的 keySupport.agentKey）与这一行的智能体编号；不再叠任何过渡显示。 */
+export function keyFillOf(agentKey: AgentKeySupport | undefined | null, agent: string): KeyFill {
+  if (!agentKey) return { agent, action: null, blocked: false, bound: false }
   const caps = agentKey.actions
   const action = caps.canSetup ? 'setup' : caps.canReplace ? 'replace' : null
   const state = agentKey.account.state
   // 已有保存的密钥（可用 / 需要处理），或暂时查不到但最近一次确知有（还能停止使用）。
   const bound = state === 'A1' || state === 'A2' || (state === 'A3' && caps.canStop)
-  return { action, blocked: !action, bound }
+  return { agent, action, blocked: !action, bound }
 }

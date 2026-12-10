@@ -2665,9 +2665,6 @@ const zh = {
   'session.killState.unconfirmed': '结果未确认',
   'session.killState.failed': '关闭失败，重试',
   'session.unviewable': '这个会话不能在网页上显示，请在那台电脑上查看',
-  // opencode 背景图不透出诚实告知。
-  'term.opencodeBg.notice':
-    'opencode 会绘制自己的主题背景，终端背景图不会透出到它的对话内。如需透出，请在 opencode 侧改用透明主题（/theme 选 system，或用 background 为 none 的主题）。',
   // 多端尺寸跟随 + 手动重绘。
   // 回到一句状态陈述。上一轮之所以要在这里解释「接管后可滚动和输入」，是因为 follower 态
   // 滚不动、用户得先找到接管按钮；现在滚动本身就会接管，这句解释连同那套视觉强化一起没有必要了。
@@ -2687,7 +2684,6 @@ const zh = {
   'term.tips.fileRef.desc': '各家 CLI 的文件 @ 引用语法可直接输入，kite 原样透传给智能体。',
   'session.suspendedFlag': '离线 · 重连中',
   'session.suspended': '客户机离线，正在自动重连 · 请勿重开；重连后会自动续接，若原进程已结束将显示恢复入口或原因',
-  'session.suspendedClaudeNote': '（Claude 终端恢复后，离线前的历史可能未续接）',
   // 右栏 tab + 收起。
   'aside.tab.session': '对话',
   'aside.tab.files': '文件',
@@ -2709,8 +2705,8 @@ const zh = {
   'model.pick.count': '{n} 个模型',
   'model.pick.count.one': '{n} 个模型',
   'model.pick.current': '当前',
-  'nwc.openCodeManaged': '这台电脑上的 OpenCode 版本较旧，用不了对话模式，开出来的对话要在极客模式里用。在设备页的「编码工具」里升级后，就能用对话模式。',
-  'nwc.openCodeManagedGo': '去设备页 ↗',
+  'nwc.managedVersion': '这台电脑上的 {agent} 版本较旧，用不了对话模式，开出来的对话要在极客模式里用。在设备页的「编码工具」里升级后，就能用对话模式。',
+  'nwc.managedVersionGo': '去设备页 ↗',
   'machineFiles.pickRoot': '选择一个文件夹开始浏览。',
   'machineFiles.offline': '这台电脑当前离线——文件操作需要它在线，请先让它上线。',
   'machineFiles.notFound': '机器不存在，或你无权访问它的文件。',
@@ -7215,8 +7211,6 @@ const en: Record<keyof typeof zh, string> = {
   'session.killState.unconfirmed': 'Result unconfirmed',
   'session.killState.failed': 'Close failed — retry',
   'session.unviewable': "This session can't be shown on the web. Check it on that computer.",
-  'term.opencodeBg.notice':
-    'opencode paints its own theme background, so the terminal background image won’t show through inside its conversation. To let it show, switch opencode to a transparent theme (/theme → system, or a theme whose background is none).',
   'term.follow.hint': 'Following remote size {cols}×{rows}',
   'term.interrupt.confirm': 'Press Ctrl+C again to interrupt what is running here. To copy, press Ctrl+Shift+C, or hold Shift while dragging to select.',
   'term.follow.claim': 'Take over',
@@ -7232,7 +7226,6 @@ const en: Record<keyof typeof zh, string> = {
   'term.tips.fileRef.desc': 'Type each CLI’s native file @-reference syntax directly; kite passes it through to the agent verbatim.',
   'session.suspendedFlag': 'Offline · reconnecting',
   'session.suspended': 'Machine offline; reconnecting automatically · do not reopen. After reconnect, Kite will continue the conversation or show recovery options',
-  'session.suspendedClaudeNote': '(After the Claude terminal reconnects, history before the disconnect may not be restored.)',
   // Right sidebar tabs and collapse control.
   'aside.tab.session': 'Conversation',
   'aside.tab.files': 'Files',
@@ -7253,8 +7246,8 @@ const en: Record<keyof typeof zh, string> = {
   'model.pick.count': '{n} models',
   'model.pick.count.one': '{n} model',
   'model.pick.current': 'Current',
-  'nwc.openCodeManaged': "OpenCode on this computer is too old for Chat mode, so this chat will open in Terminal mode. Update it in Coding tools on the Devices page to use Chat mode.",
-  'nwc.openCodeManagedGo': 'Go to Devices ↗',
+  'nwc.managedVersion': "{agent} on this computer is too old for Chat mode, so this chat will open in Terminal mode. Update it in Coding tools on the Devices page to use Chat mode.",
+  'nwc.managedVersionGo': 'Go to Devices ↗',
   'machineFiles.pickRoot': 'Choose a folder to start browsing.',
   'machineFiles.offline': 'Machine is offline — file operations need Kite online on it. Bring it online first.',
   'machineFiles.notFound': 'Machine not found, or you don’t have access to its files.',
