@@ -316,8 +316,8 @@ func (a aliyun) ingressProfile(ctx context.Context, cred *OpsCredential, in aliA
 			wire.OpsPreview
 			HashFields []any `json:"hashFields"`
 		}{
-			OpsPreview: wire.OpsPreview{Summary: wire.LocalText{ZH: "更新网站来源地址", EN: "Update website source addresses"},
-				Lines: []wire.LocalText{{ZH: "按 Cloudflare 公布的地址更新 HTTPS 规则。现有 SSH 规则保留。", EN: "Update HTTPS rules from Cloudflare’s published ranges. Existing SSH rules are retained."}}},
+			OpsPreview: wire.OpsPreview{Summary: opsLocalized("ops.ingress.sync", nil),
+				Lines: []wire.LocalText{opsLocalized("ops.ingress.sync_detail", nil)}},
 			HashFields: []any{ref[0], rules, live.SHA256},
 		})
 	}

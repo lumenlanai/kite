@@ -115,6 +115,7 @@ func (a aliyun) cloudflareRanges(ctx context.Context) (*ext.OpsCloudflareRanges,
 		Success bool
 		Result  struct {
 			IPv4 []string `json:"ipv4_cidrs"`
+			ETag string   `json:"etag"`
 		}
 	}
 	if json.NewDecoder(io.LimitReader(resp.Body, responseLimit)).Decode(&envelope) != nil || !envelope.Success {
@@ -126,7 +127,11 @@ func (a aliyun) cloudflareRanges(ctx context.Context) (*ext.OpsCloudflareRanges,
 	}
 	raw, _ := json.Marshal(cidrs)
 	digest := sha256.Sum256(raw)
-	return &ext.OpsCloudflareRanges{IPv4: cidrs, ETag: resp.Header.Get("ETag"), SHA256: hex.EncodeToString(digest[:])}, nil
+	etag := envelope.Result.ETag
+	if etag == "" {
+		etag = resp.Header.Get("ETag")
+	}
+	return &ext.OpsCloudflareRanges{IPv4: cidrs, ETag: etag, SHA256: hex.EncodeToString(digest[:])}, nil
 }
 
 func (a aliyun) chooseSpotZone(ctx context.Context, cred *OpsCredential, spec ext.OpsServerSpec) (string, *float64, error) {
@@ -322,43 +327,44 @@ func (a aliyun) detailedPrices(ctx context.Context, cred *OpsCredential, spec ex
 	return prices, actual.TradePrice, nil
 }
 
+func opsLocalized(key string, params agenttext.P) wire.LocalText {
+	return wire.LocalText{ZH: agenttext.T(agenttext.ZH, key, params), EN: agenttext.T(agenttext.EN, key, params)}
+}
+
 func aliQuoteLines(quote ext.OpsServerQuote, start bool) []wire.LocalText {
 	p := quote.Prices
-	lines := make([]wire.LocalText, 0, 10)
-	add := func(zh, en string, amount json.Number, unit string) {
+	lines := make([]wire.LocalText, 0, 12)
+	add := func(key string, amount json.Number) {
 		if n := positivePrice(amount); n != nil {
-			value := p.Currency + " " + n.FloatString(4) + unit
-			lines = append(lines, wire.LocalText{ZH: zh + " " + value, EN: en + " " + value})
+			lines = append(lines, opsLocalized(key, agenttext.P{"price": p.Currency + " " + n.FloatString(4)}))
 		}
 	}
-	computeZH, computeEN := "计算", "Compute"
-	diskZH, diskEN := "系统盘", "System disk"
+	compute, disk := "ops.price.compute", "ops.price.disk"
 	if start {
-		computeZH, computeEN = "开机后新增运行费", "Additional compute when running"
-		diskZH, diskEN = "已经在收的盘费", "System disk already billed"
+		compute, disk = "ops.price.start_compute", "ops.price.running_disk"
 	}
-	add(computeZH, computeEN, p.ComputePerHour, "/h")
-	add(diskZH, diskEN, p.DiskPerHour, "/h")
-	add("公网 IP 绑定时保有费", "Public IP retention while attached", p.EIPBoundPerHour, "/h")
-	add("公网 IP 未绑定时保有费", "Public IP retention while detached", p.EIPIdlePerHour, "/h")
-	add("公网流量", "Public traffic", p.EIPTrafficPerGB, "/GB")
-	add("按量对照价", "On-demand comparison", p.OnDemandPerHour, "/h")
+	add(compute, p.ComputePerHour)
+	add(disk, p.DiskPerHour)
+	add("ops.price.eip_bound", p.EIPBoundPerHour)
+	add("ops.price.eip_idle", p.EIPIdlePerHour)
+	add("ops.price.traffic", p.EIPTrafficPerGB)
+	add("ops.price.on_demand", p.OnDemandPerHour)
+	if p.EIPIdlePerHour != "" {
+		lines = append(lines, opsLocalized("ops.price.eip_stopped", nil))
+	}
 	if quote.Spec.Spot != nil {
-		add("本次确认的抢占计算价格上限", "Spot compute ceiling for this approval", quote.PriceCeiling, "/h")
-		lines = append(lines, wire.LocalText{
-			ZH: "抢占式实例可能被回收。节省停机时会保留数据，停机期间仍收盘费，公网 IP 保有费见上方。",
-			EN: "Spot capacity may be interrupted. Economical stop retains data. Disk charges continue when stopped. Public IP retention charges are listed above.",
-		})
+		add("ops.price.spot_ceiling", quote.PriceCeiling)
+		notice := "ops.price.spot_stop"
+		if quote.Spec.Spot.Interruption == "Terminate" {
+			notice = "ops.price.spot_terminate"
+		}
+		lines = append(lines, opsLocalized(notice, nil))
 		if p.InterruptionRate != nil {
-			rate := fmt.Sprintf("%.2f%%", *p.InterruptionRate)
-			lines = append(lines, wire.LocalText{ZH: "所选可用区历史回收率 " + rate, EN: "Historical interruption rate in this zone " + rate})
+			lines = append(lines, opsLocalized("ops.price.spot_rate", agenttext.P{"rate": fmt.Sprintf("%.2f%%", *p.InterruptionRate)}))
 		}
 	}
 	if quote.Spec.Ingress == aliWebsite && !start {
-		lines = append(lines, wire.LocalText{
-			ZH: "重建后须重新设置管理员密码并接入电脑。旧机的对话、日志和密钥不会迁入，旧盘可保留到另行确认释放。",
-			EN: "A replacement needs a new administrator password and device enrollment. Local conversations, logs and keys do not migrate. The old disk can be retained until release is approved.",
-		})
+		lines = append(lines, opsLocalized("ops.price.rebuild", nil))
 	}
 	return lines
 }
@@ -441,6 +447,10 @@ func (a aliyun) enhancedQuote(ctx context.Context, cred *OpsCredential, in aliAr
 	if start {
 		label = "ops.preview.start_server"
 	}
+	unit := moneyMinor(total, 1, prices.Currency)
+	if unit == nil {
+		return nil, errBadReply
+	}
 	view := struct {
 		wire.OpsPreview
 		HashFields  []any              `json:"hashFields"`
@@ -450,7 +460,7 @@ func (a aliyun) enhancedQuote(ctx context.Context, cred *OpsCredential, in aliAr
 		OpsPreview: wire.OpsPreview{
 			Summary: wire.LocalText{ZH: agenttext.T(agenttext.ZH, label, nil), EN: agenttext.T(agenttext.EN, label, nil)},
 			Lines:   aliQuoteLines(quote, start),
-			Quote:   &wire.OpsQuote{Unit: *moneyMinor(total, 1, prices.Currency), Per: "hour", MonthlyEstimate: moneyMinor(total, 730, prices.Currency)},
+			Quote:   &wire.OpsQuote{Unit: *unit, Per: "hour", MonthlyEstimate: moneyMinor(total, 730, prices.Currency)},
 		},
 		HashFields: []any{spec, quote.PriceCeiling}, Spec: spec, ServerQuote: quote,
 	}

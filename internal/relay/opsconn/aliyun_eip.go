@@ -132,7 +132,7 @@ func (a aliyun) associateEIP(ctx context.Context, cred *OpsCredential, in aliArg
 	}
 	if tool == "preview_associate_eip" {
 		return json.Marshal(cloudQuote{OpsPreview: wire.OpsPreview{
-			Summary: wire.LocalText{ZH: "绑定固定公网 IP", EN: "Attach fixed public IP"},
+			Summary: opsLocalized("ops.eip.attach", nil),
 			Lines:   []wire.LocalText{{ZH: eip.IpAddress + " → " + target.InstanceName, EN: eip.IpAddress + " → " + target.InstanceName}},
 		}, HashFields: []any{eip.AllocationId, eip.IpAddress, eip.InstanceId, target.InstanceID, target.EipAddress.AllocationId}})
 	}

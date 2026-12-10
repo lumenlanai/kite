@@ -20,8 +20,8 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	app, router, _ := setupMCP(t, vault)
 	web := relaytestHTTP(router, "alice")
 	price := "0.021258"
-	var acquired, attached, released, bound, detached bool
-	var runCount, groupReads int
+	var acquired, attached, released, bound, detached, failAllocation bool
+	var runCount, dryCount, groupReads int
 	var run url.Values
 	releaseActions := []string{}
 	app.mcp.upstream.outbound.client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
@@ -104,6 +104,10 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 			groupReads++
 			return response(`{"InnerAccessPolicy":"Drop","Permissions":{"Permission":[{"Direction":"ingress","IpProtocol":"TCP","PortRange":"443/443","Policy":"Accept","SourceCidrIp":"173.245.48.0/20"}]}}`)
 		case "RunInstances":
+			if args.Get("DryRun") == "true" {
+				dryCount++
+				return &http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader(`{"Code":"DryRunOperation","Message":"Request validation has been passed with DryRun flag set."}`))}, nil
+			}
 			runCount++
 			run = args
 			return response(`{"InstanceIdSets":{"InstanceIdSet":["i-fixture"]}}`)
@@ -126,6 +130,9 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 			}
 			return response(fmt.Sprintf(`{"TotalCount":1,"EipAddresses":{"EipAddress":[{"AllocationId":"eip-fixture","IpAddress":"203.0.113.5","Status":%q,"InstanceId":%q,"InstanceType":"EcsInstance","Bandwidth":"20","ISP":"BGP","InternetChargeType":"PayByTraffic","ChargeType":"PostPaid"}]}}`, status, instance))
 		case "AllocateEipAddress":
+			if failAllocation {
+				return &http.Response{StatusCode: http.StatusBadGateway, Body: io.NopCloser(strings.NewReader(`{"Code":"InternalError"}`))}, nil
+			}
 			acquired = args.Get("Bandwidth") == "20" && args.Get("InternetChargeType") == "PayByTraffic" &&
 				args.Get("ISP") == "BGP" && args.Get("Tag.1.Value") == run.Get("ClientToken")
 			if !acquired {
@@ -203,6 +210,7 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	price = "0.024"
 	mcpCheck.Contains(t, confirm(approval), `"status":"succeeded"`)
 	mcpCheck.Equal(t, 1, groupReads)
+	mcpCheck.Equal(t, 1, dryCount)
 	mcpCheck.Equal(t, 1, runCount)
 	mcpCheck.True(t, acquired && attached)
 	mcpCheck.Equal(t, approval.CallID, run.Get("ClientToken"))
@@ -225,7 +233,7 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	// The real reconciliation entry must refuse to treat an ECS without its quoted EIP as settled.
 	_, err = app.opsCalls().db.ExecContext(t.Context(), "UPDATE ops_calls SET status='unknown',finished_at_ms=? WHERE id=?", time.Now().UnixMilli(), approval.CallID)
 	mcpCheck.NoError(t, err)
-	released = false
+	released, failAllocation = false, true
 	app.reconcileOpsCalls(t.Context(), time.Now())
 	record, err = app.opsCalls().get(t.Context(), approval.CallID)
 	mcpCheck.NoError(t, err)

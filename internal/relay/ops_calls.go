@@ -1065,6 +1065,7 @@ func (a *App) reconcileOpsCalls(ctx context.Context, now time.Time) {
 			if preview.Reconcile != nil {
 				callCtx = opsconn.WithReconcileTarget(callCtx, *preview.Reconcile)
 			}
+			callCtx = opsconn.WithAliyunQuote(callCtx, preview.ServerQuote)
 			outcome, err := connector.Reconcile(callCtx, cred.Ops, call.Tool, call.ID)
 			if err != nil || outcome.Status != "succeeded" && outcome.Status != "failed" {
 				return

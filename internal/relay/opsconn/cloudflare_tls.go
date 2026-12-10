@@ -59,7 +59,7 @@ func (c cloudflare) tls(ctx context.Context, cred *OpsCredential, tool string, a
 			}
 			names := strings.Join(cert.Hostnames, ", ")
 			return json.Marshal(wire.OpsPreview{
-				Summary: wire.LocalText{ZH: "吊销源站证书", EN: "Revoke origin certificate"},
+				Summary: opsLocalized("ops.certificate.revoke", nil),
 				Lines:   []wire.LocalText{{ZH: names, EN: names}},
 				Deletes: []wire.OpsPreviewItem{{Kind: "certificate", Name: cert.ID}},
 			})

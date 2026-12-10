@@ -17,7 +17,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -211,18 +210,29 @@ func (a aliyun) Reconcile(ctx context.Context, cred *OpsCredential, tool, callID
 		if len(found.Instances.Instance) == 1 {
 			id := found.Instances.Instance[0].InstanceID
 			if target.NeedsEIP {
-				addresses, err := a.eips(ctx, cred, region, url.Values{"Tag.1.Key": {"kite-call"}, "Tag.1.Value": {callID}})
+				spec := aliyunQuoteFrom(ctx)
+				if spec == nil || found.Instances.Instance[0].Status != "Running" {
+					return Outcome{Status: "unknown"}, nil
+				}
+				address, err := a.allocateEIP(ctx, cred, spec.Spec, callID)
 				if err != nil {
 					return Outcome{Status: "unknown"}, err
 				}
-				if len(addresses) != 1 || addresses[0].InstanceId != id || addresses[0].Status != "InUse" || addresses[0].IpAddress == "" {
+				if address.InstanceId == "" && address.Status == "Available" {
+					address, err = a.bindEIP(ctx, cred, region, address.AllocationId, id, callID)
+					if err != nil {
+						return Outcome{Status: "unknown"}, err
+					}
+				}
+				if address.InstanceId != id || address.Status != "InUse" || address.IpAddress == "" {
 					return Outcome{Status: "unknown"}, nil
 				}
-				receipt := eipReceipt(addresses[0])
+				receipt := eipReceipt(address)
 				receipt["region"] = region
 				result, _ := json.Marshal(receipt)
 				return Outcome{Status: "succeeded", Result: result}, nil
 			}
+
 			result, _ := json.Marshal(cloudCreated{InstanceID: id, Region: region})
 			return Outcome{Status: "succeeded", Result: result}, nil
 		}
@@ -563,7 +573,7 @@ func (a aliyun) releasePreview(ctx context.Context, cred *OpsCredential, in aliA
 			deletes, view.Deletes = append(deletes, view.ReleaseEIPID), append(view.Deletes, item)
 		} else {
 			billed, view.KeepsBilled = append(billed, instance.EipAddress.AllocationId), append(view.KeepsBilled, item)
-			view.Lines = append(view.Lines, wire.LocalText{ZH: "公网 IP 未绑定期间按 ¥0.03/时收保有费。", EN: "An unattached public IP incurs a ¥0.03 hourly retention charge."})
+			view.Lines = append(view.Lines, opsLocalized("ops.release.eip_kept", nil))
 		}
 	}
 	for _, id := range instance.SecurityGroupIds.SecurityGroupId {
@@ -762,6 +772,19 @@ func (a aliyun) create(ctx context.Context, cred *OpsCredential, in aliArgs, cal
 			params.Set("HttpTokens", spec.MetadataTokens)
 		}
 		aliTags(params, spec.Tags, 2)
+		dryRun := make(url.Values, len(params)+1)
+		for key, values := range params {
+			dryRun[key] = values
+		}
+		dryRun.Set("DryRun", "true")
+		dryRun.Set("ClientToken", callID+"-dry")
+		if err := a.rpc(ctx, cred, "ecs", spec.Region, "RunInstances", dryRun, nil); err != nil {
+			var upstream *UpstreamError
+			if !errors.As(err, &upstream) || upstream.VendorCode != "DryRunOperation" {
+				a.cleanupNetwork(ctx, cred, spec.Region, network)
+				return nil, err
+			}
+		}
 	}
 	err = a.rpc(ctx, cred, "ecs", spec.Region, "RunInstances", params, &response)
 	if err != nil {
