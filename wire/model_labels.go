@@ -5,8 +5,8 @@ import (
 	"strings"
 )
 
-var modelContextSuffix = regexp.MustCompile("(?i)\\[(\\d+[km])\\]$")
-var claudeModelPattern = regexp.MustCompile("(?i)^(?:claude-)?(opus|sonnet|haiku|fable)(?:-(\\d+)(?:[-.](\\d+))?)?(?:-\\d{8})?$")
+var modelContextSuffix = regexp.MustCompile(`(?i)\[(\d+[km])\]$`)
+var claudeModelPattern = regexp.MustCompile(`(?i)^(?:claude-)?(opus|sonnet|haiku|fable)(?:-(\d+)(?:[-.](\d+))?)?(?:-\d{8})?$`)
 
 // ModelLabelOf returns the name for a concrete model value, using the reported catalog first.
 func ModelLabelOf(vendor, model string, catalogLabels map[string]string) string {

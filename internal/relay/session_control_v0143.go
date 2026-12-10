@@ -377,7 +377,7 @@ func sessionScreenText(vendor string, data []byte) (text, hint string) {
 
 // ── 输入：与网页「填入 / 发送」同一字节规则（apps/kite-web/src/util/termDraft.ts） ──
 
-// 最低支持的 daemon 版本到 v0.46.0 后删除此兼容路径。
+// 最低支持版本已上报 CapTermInputPasteV1 后删除此兼容路径。
 // sessionInputBracketedVendors 与旧网页 vendorSupportsBracketedPaste 同一份名单：多行按粘贴整段插入，
 // 不让 TUI 把 \n 当回车逐行提交。名单外的家回退裸文本；空厂商按支持处理（与网页一致）。
 var sessionInputBracketedVendors = map[string]bool{"claude-code": true, "codex": true, "opencode": true, "kimi": true, "shell": true}

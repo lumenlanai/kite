@@ -466,17 +466,6 @@ func (a *App) readinessModels(ctx context.Context, machine, agent string) []stri
 	return models
 }
 
-func (a *App) readinessDefaultModel(ctx context.Context, machine, agent, reported string) string {
-	if !isDSHVendor(agent) {
-		return safeDefaultModel(reported)
-	}
-	result, err := a.latestAgentReadiness(ctx, machine, agent)
-	if err != nil || result.Catalog == nil {
-		return ""
-	}
-	return result.Catalog.Default.Model
-}
-
 func (a *App) readinessDefaultEffort(ctx context.Context, machine, agent, reported string) string {
 	if !isDSHVendor(agent) {
 		return safeDefaultEffort(reported)
@@ -486,22 +475,6 @@ func (a *App) readinessDefaultEffort(ctx context.Context, machine, agent, report
 		return ""
 	}
 	return result.Catalog.Default.Effort
-}
-
-func (a *App) readinessModelReadState(ctx context.Context, machine, agent string) (string, string) {
-	result, err := a.latestAgentReadiness(ctx, machine, agent)
-	if err != nil {
-		return modelsReadFailed, wire.DSRErrorCheckUnavailable
-	}
-	for _, item := range result.Items {
-		if item.ID == wire.ReadinessCatalogItem {
-			if item.State == wire.ReadinessOK && result.Catalog != nil {
-				return modelsReadOK, ""
-			}
-			return modelsReadFailed, item.Code
-		}
-	}
-	return modelsReadFailed, wire.DSRErrorCatalogUnavailable
 }
 
 func (a *App) refreshReadinessRunOptions(ctx context.Context, machine, agent, actor string) (wire.AgentRunOptionsResponse, string, int) {

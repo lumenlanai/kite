@@ -851,7 +851,7 @@ func agentInfosFromWire(agents []wire.AgentInfo, legacy bool) []AgentInfo {
 			vendor = wire.VendorOf(a.Name)
 		}
 		conversation := a.Conversation
-		// Remove this legacy fallback once the minimum supported daemon is v0.46.0.
+		// Remove this fallback when every supported daemon reports CapConvPageV1.
 		if spec, _ := wire.VendorSpecByName(a.Name); legacy && conversation != nil && spec.ConvPageVerified &&
 			!slices.Contains(conversation.Features, wire.ConvFeaturePageV1) {
 			copy := *conversation

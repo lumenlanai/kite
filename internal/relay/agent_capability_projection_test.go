@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gin-gonic/gin"
-
 	"github.com/lumenlanai/kite/ext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
@@ -45,7 +43,6 @@ func TestAgentCapabilityProjectionAcrossFleetAndTools(t *testing.T) {
 	agents[0].Readiness = &ready
 	agents[0].ModelLabels = map[string]string{"catalog-only-value": "Display name"}
 	app := newTestApp()
-	useTestWebAuthn(app, stubWebAuthn{})
 	count := &capabilityReadinessReads{AgentReadinessStore: app.agentReadiness.store}
 	app.agentReadiness.store = count
 	if err := count.Put(t.Context(), wire.AgentReadiness{
@@ -66,8 +63,6 @@ func TestAgentCapabilityProjectionAcrossFleetAndTools(t *testing.T) {
 	if got := count.calls.Load() - previous; got != 1 {
 		t.Fatalf("readiness reads for one fleet snapshot = %d, want 1", got)
 	}
-	router := gin.New()
-	app.RegisterRoutes(router)
 	type row struct {
 		Agents          json.RawMessage
 		SupportedAgents []json.RawMessage
@@ -85,8 +80,7 @@ func TestAgentCapabilityProjectionAcrossFleetAndTools(t *testing.T) {
 			web := decode(fleetFrameOf(t, app, actor))
 			response := httptest.NewRecorder()
 			request := httptest.NewRequest("GET", "/v1/fleet", nil)
-			request.Header.Set("Authorization", "Bearer "+actor)
-			router.ServeHTTP(response, request)
+			coreLifecycleRouter(app, Identity{Actor: actor, Kind: credentialWeb}).ServeHTTP(response, request)
 			http := decode(response.Body.Bytes())
 			if !bytes.Equal(web.Agents, http.Agents) || !bytes.Contains(web.Agents, []byte("\"readiness\":false")) ||
 				bytes.Contains(web.Agents, []byte("\"modelLabels\"")) || actor == viewer && len(web.SupportedAgents) > 0 {

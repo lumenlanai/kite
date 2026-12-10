@@ -1712,7 +1712,7 @@ func (p *ProcSupervisor) writeTermPasteAndSubmit(cmd wire.TermInput, ps *ptySess
 			return err
 		}
 		ps.noteQuestionInputSource(cmd, data)
-		time.Sleep(ps.tty.enterSettle())
+		time.Sleep(ps.tty.enterSettle()) // poll-ok: PTY write completed, allow the CLI paste window to close
 		if beforeSubmit != nil {
 			beforeSubmit()
 		}

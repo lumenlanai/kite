@@ -29,7 +29,7 @@ type VendorSpec struct {
 	OneShotTask bool
 	HostedRun   bool // supports a hosted workspace run
 	// ConvPageVerified is only for legacy relay ingress. Remove it when the minimum
-	// supported daemon version is v0.46.0, which reports CapConvPageV1.
+	// supported daemon always reports CapConvPageV1.
 	ConvPageVerified bool
 	ModelLabel       func(string) string
 	// 以下四项只管网页行首的智能体标识（会话列表里的 logo 与动作），不影响会话能力。

@@ -8,22 +8,22 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/stretchr/testify/require"
 
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
 
 func TestModelCatalogGenerationAcrossEndpoints(t *testing.T) {
-	check := require.New(t)
-	const owner, machine, agent = "alice", "m-catalog", "claude"
+	const owner, machine, agent = "user-alice", "m-catalog", "claude"
 	raw, err := os.ReadFile(daemonCapabilityFixture)
-	check.NoError(err)
+	mcpCheck.NoError(t, err)
 	var rows []wire.AgentInfo
-	check.NoError(json.Unmarshal(raw, &rows))
-	check.NotEmpty(rows)
+	mcpCheck.NoError(t, json.Unmarshal(raw, &rows))
+	if len(rows) == 0 {
+		t.Fatal("daemon capability fixture has no agents")
+	}
 	info := rows[0]
-	check.Equal(agent, info.Name)
+	mcpCheck.Equal(t, agent, info.Name)
 	app := newTestApp()
 	useTestWebAuthn(app, stubWebAuthn{})
 	conn := seedOwnedMachine(app, owner, machine, "")
@@ -33,7 +33,7 @@ func TestModelCatalogGenerationAcrossEndpoints(t *testing.T) {
 	request := func(method, path string) *httptest.ResponseRecorder {
 		recorder := httptest.NewRecorder()
 		req := httptest.NewRequest(method, path, nil)
-		req.Header.Set("Authorization", "Bearer "+owner)
+		req.Header.Set("Authorization", "Bearer alice")
 		router.ServeHTTP(recorder, req)
 		return recorder
 	}
@@ -44,22 +44,24 @@ func TestModelCatalogGenerationAcrossEndpoints(t *testing.T) {
 	checkCatalog := func(want catalog) {
 		t.Helper()
 		var options struct{ ModelOptions []catalog }
-		check.NoError(json.Unmarshal(request("GET", "/v1/model-options").Body.Bytes(), &options))
-		check.Equal([]catalog{want}, options.ModelOptions)
+		mcpCheck.NoError(t, json.Unmarshal(request("GET", "/v1/model-options").Body.Bytes(), &options))
+		mcpCheck.Equal(t, []catalog{want}, options.ModelOptions)
 		var fleet struct {
 			Machines []struct{ SupportedAgents []catalog }
 		}
-		check.NoError(json.Unmarshal(request("GET", "/v1/fleet").Body.Bytes(), &fleet))
-		check.Equal(want, fleet.Machines[0].SupportedAgents[0])
+		mcpCheck.NoError(t, json.Unmarshal(request("GET", "/v1/fleet").Body.Bytes(), &fleet))
+		mcpCheck.Equal(t, want, fleet.Machines[0].SupportedAgents[0])
 		out, callErr := app.agentToolCall(t.Context(), agentCredential{Owner: owner}, sessiontools.ListActionOptions, json.RawMessage("{\"machineId\":\""+machine+"\"}"))
-		check.NoError(callErr)
+		mcpCheck.NoError(t, callErr)
 		toolRows, _ := json.Marshal(out)
-		check.NoError(json.Unmarshal(toolRows, &options))
-		check.Equal([]catalog{want}, options.ModelOptions)
+		mcpCheck.NoError(t, json.Unmarshal(toolRows, &options))
+		mcpCheck.Equal(t, []catalog{want}, options.ModelOptions)
 	}
 	report := func() {
 		t.Helper()
-		check.True(dispatchDaemonFixtureFrame(t, app, machine, conn, mustFrame(t, wire.TypeAgentsUpdated, wire.AgentsUpdated{Agents: []wire.AgentInfo{info}})))
+		if !dispatchDaemonFixtureFrame(t, app, machine, conn, mustFrame(t, wire.TypeAgentsUpdated, wire.AgentsUpdated{Agents: []wire.AgentInfo{info}})) {
+			t.Fatal("current connection update rejected")
+		}
 	}
 	info.Models, info.ModelLabels = []string{"claude-sonnet-4-5"}, nil
 	report()
@@ -75,8 +77,8 @@ func TestModelCatalogGenerationAcrossEndpoints(t *testing.T) {
 	select {
 	case msg := <-conn.send:
 		var input wire.AgentRunOptionsRequest
-		check.Equal(wire.TypeAgentRunOptionsRequest, msg.json.Type)
-		check.NoError(msg.json.Decode(&input))
+		mcpCheck.Equal(t, wire.TypeAgentRunOptionsRequest, msg.json.Type)
+		mcpCheck.NoError(t, msg.json.Decode(&input))
 		dispatchDaemonFixtureFrame(t, app, machine, conn, mustFrame(t, wire.TypeAgentRunOptionsResponse, wire.AgentRunOptionsResponse{
 			ReqID: input.ReqID, Agent: agent, Status: wire.AgentRunOptionsOK, Models: info.Models, ModelLabels: info.ModelLabels,
 		}))
@@ -86,8 +88,8 @@ func TestModelCatalogGenerationAcrossEndpoints(t *testing.T) {
 	select {
 	case response := <-reply:
 		var got catalog
-		check.NoError(json.Unmarshal(response.Body.Bytes(), &got))
-		check.Equal(want, got)
+		mcpCheck.NoError(t, json.Unmarshal(response.Body.Bytes(), &got))
+		mcpCheck.Equal(t, want, got)
 	case <-time.After(time.Second):
 		t.Fatal("run-options reply did not reach its caller")
 	}
@@ -95,7 +97,7 @@ func TestModelCatalogGenerationAcrossEndpoints(t *testing.T) {
 		SessionID: "s-historical-model", MachineID: machine, Agent: agent, Vendor: "claude-code", StartedBy: owner,
 		RuntimeOptions: &wire.RuntimeOptions{Model: "claude-sonnet-4-5-20250929", Source: "startup", At: time.Now()},
 	})
-	check.Contains(request("GET", "/v1/fleet").Body.String(), "\"modelLabel\":\"Sonnet 4.5\"")
+	mcpCheck.Contains(t, request("GET", "/v1/fleet").Body.String(), "\"modelLabel\":\"Sonnet 4.5\"")
 
 	const dshMachine, dshModel = "m-readiness-catalog", "deepseek-flash"
 	dsh := seedOwnedMachine(app, owner, dshMachine, "")
@@ -103,11 +105,11 @@ func TestModelCatalogGenerationAcrossEndpoints(t *testing.T) {
 	app.registry.ApplyReportedAgents(dshMachine, []AgentInfo{
 		{Name: "deepseek", Vendor: "deepseek-harness", Installed: true, Readiness: new(true)},
 	}, MachineScope{})
-	check.NoError(app.agentReadiness.store.Put(t.Context(), wire.AgentReadiness{
+	mcpCheck.NoError(t, app.agentReadiness.store.Put(t.Context(), wire.AgentReadiness{
 		Version: 1, CheckID: "rd_model_catalog", MachineID: dshMachine, Agent: "deepseek",
 		CheckedAt: time.Now().UnixMilli(), ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
 		Items:   []wire.ReadinessItem{{ID: wire.ReadinessCatalogItem, State: wire.ReadinessOK}},
 		Catalog: &wire.ReadinessCatalog{Models: []wire.ReadinessModel{{ID: dshModel, Label: "Readiness label"}}},
 	}))
-	check.Contains(request("GET", "/v1/model-options").Body.String(), "\"deepseek-flash\":\"Readiness label\"")
+	mcpCheck.Contains(t, request("GET", "/v1/model-options").Body.String(), "\"deepseek-flash\":\"Readiness label\"")
 }
