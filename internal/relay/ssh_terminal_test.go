@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -293,7 +294,8 @@ func TestPersonalSSHTerminalPasswordAndKey(t *testing.T) {
 				var started wire.SessionStarted
 				sshFixtureFrame(t, web, wire.TypeSessionStarted, &started)
 				if started.SessionID == "" || started.SessionID == previous || started.Target == nil ||
-					started.Target.Name != server.Name || started.Target.User != "operator" || started.ServerID != server.ServerID {
+					started.Target.Name != server.Name || started.Target.User != "operator" ||
+					started.Target.Address != "fixture.test:22" || started.ServerID != server.ServerID {
 					t.Fatalf("unexpected terminal: %+v", started)
 				}
 				previous = started.SessionID
@@ -340,4 +342,117 @@ func TestPersonalSSHTerminalPasswordAndKey(t *testing.T) {
 			}
 		})
 	}
+}
+
+type markedHostedTerminal struct {
+	ext.RelayPlugin
+	output chan []byte
+	done   chan ext.HostedTerminalExit
+}
+
+func (b *markedHostedTerminal) Claims(id string) bool { return id == "team-host-1" }
+func (b *markedHostedTerminal) Authorize(context.Context, string, string, bool) *ext.Denial {
+	return nil
+}
+func (b *markedHostedTerminal) Open(context.Context, ext.HostedTerminalRequest) (ext.HostedTerminal, *ext.Denial) {
+	return b, nil
+}
+func (b *markedHostedTerminal) Output() <-chan []byte               { return b.output }
+func (b *markedHostedTerminal) Done() <-chan ext.HostedTerminalExit { return b.done }
+func (b *markedHostedTerminal) Write([]byte) error                  { return nil }
+func (b *markedHostedTerminal) Resize(int, int) error               { return nil }
+func (b *markedHostedTerminal) Close() error                        { return nil }
+func (b *markedHostedTerminal) Target() wire.TerminalTarget {
+	return wire.TerminalTarget{Kind: "host", Name: "Team host", Address: "team.test:2222"}
+}
+
+func TestHostedTerminalPushesLastCommandWithoutWatchingOutput(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newTestApp()
+		a.fleetCoalescer = nil // Observe each requested fleet update without its unrelated global batching.
+		backend := &markedHostedTerminal{output: make(chan []byte), done: make(chan ext.HostedTerminalExit, 1)}
+		a.plugins = []ext.RelayPlugin{backend}
+		const actor = "terminal-owner"
+		web := fakeWebConn(actor, false)
+		web.userWeb = true
+		web.setTermWatch(nil)
+		a.hub.addWeb(web)
+		foreign := fakeWebConn("another-user", false)
+		foreign.userWeb = true
+		a.hub.addWeb(foreign)
+
+		a.handleWebCommandCtx(actor, "", "", web, mustFrame(t, wire.TypeSessionStart,
+			wire.SessionStart{ServerID: "team-host-1", Kind: wire.SessionKindShell, RequestID: "open-terminal"}))
+		var started wire.SessionStarted
+		sshFixtureFrame(t, web, wire.TypeSessionStarted, &started)
+		defer a.closeHostedSessionAs(actor, started.SessionID)
+		sshFixtureFrame(t, web, wire.TypeFleetSnapshot, nil)
+
+		drain := func(c *wsConn) []Session {
+			t.Helper()
+			var updates []Session
+			for len(c.send) != 0 {
+				msg := <-c.send
+				if msg.json.Type != wire.TypeFleetSnapshot {
+					t.Fatalf("unexpected frame without watching PTY output: %s", msg.json.Type)
+				}
+				var fleet fleetSnapshot
+				if err := msg.json.Decode(&fleet); err != nil {
+					t.Fatal(err)
+				}
+				updates = append(updates, fleet.Sessions...)
+			}
+			return updates
+		}
+
+		backend.output <- []byte("\x1b]633;E;curl -H 'Authorization: Bearer xxx';nonce\x1b")
+		synctest.Wait()
+		if got := drain(web); len(got) != 0 {
+			t.Fatalf("incomplete marker updated the fleet: %+v", got)
+		}
+		backend.output <- []byte("\\\x1b]133;C\a")
+		synctest.Wait()
+		first := drain(web)
+		if len(first) != 1 || first[0].ID != started.SessionID || first[0].LastCommand == nil ||
+			first[0].LastCommand.Text != "curl -H 'Authorization: Bearer [REDACTED:bearer]'" || !first[0].LastCommand.Running {
+			t.Fatalf("running command fleet updates: %+v", first)
+		}
+
+		backend.output <- []byte("\x1b]133;D;5\a\x1b]633;E;pwd;nonce\a\x1b]133;C\a\x1b]133;D;0\a")
+		synctest.Wait()
+		if got := drain(web); len(got) != 0 {
+			t.Fatalf("fleet received extra command updates inside the same second: %+v", got)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		final := drain(web)
+		if len(final) != 1 || final[0].ID != started.SessionID || final[0].LastCommand == nil ||
+			final[0].LastCommand.Text != "pwd" || final[0].LastCommand.Running ||
+			final[0].LastCommand.ExitCode == nil || *final[0].LastCommand.ExitCode != 0 {
+			t.Fatalf("completed command updates after quiet PTY: %+v", final)
+		}
+		if got := drain(foreign); len(got) != 0 {
+			t.Fatalf("foreign fleet exposed the hosted terminal: %+v", got)
+		}
+
+		a.handleWebCommandCtx(actor, "", "", web, mustFrame(t, wire.TypeSessionKill, wire.SessionKill{SessionID: started.SessionID}))
+		sshFixtureFrame(t, web, wire.TypeSessionDone, nil)
+		var ended fleetSnapshot
+		sshFixtureFrame(t, web, wire.TypeFleetSnapshot, &ended)
+		if len(ended.Sessions) != 1 || ended.Sessions[0].EndedAt == nil || ended.Sessions[0].LastCommand != nil {
+			t.Fatalf("ended fleet retained command state: %+v", ended.Sessions)
+		}
+		if got := a.buildFleetSnapshotForKeeping(actor, 0); len(got.Sessions) != 0 {
+			t.Fatalf("ended terminal remained in a fleet with no history window: %+v", got.Sessions)
+		}
+		page := historyWebPage(t, historyTestRouter(a, actor), "", 20)
+		if len(page.Items) != 1 || page.Items[0].Kind != "shell" || page.Items[0].ServerID != "team-host-1" || page.Items[0].MachineID != "" {
+			t.Fatalf("terminal history without a fleet entry: %+v", page.Items)
+		}
+		stored, _, _ := a.sessions.TermSnapshotOf(started.SessionID)
+		data, err := base64.StdEncoding.DecodeString(stored)
+		if err != nil || !bytes.Contains(data, []byte("\x1b]133;D;0\a")) || bytes.Contains(data, []byte("\x1b]633;E;")) {
+			t.Fatalf("stored terminal stream did not drop OSC command text: %q (%v)", data, err)
+		}
+	})
 }

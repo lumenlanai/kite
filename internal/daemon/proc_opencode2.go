@@ -183,6 +183,9 @@ func (p *ProcSupervisor) liveSessionStates() []wire.SessionLiveState {
 			ToolsAttached:    sessionToolsAttached(meta),
 			MCPState:         cloneMCPState(meta.mcpState),
 		}
+		if ps, ok := p.sessions[id].(*ptySession); ok && !ps.runtimeEnded() {
+			state.LastCommand = ps.lastCommand.Load()
+		}
 		for _, shape := range meta.convShapes {
 			state.ConvShapes = append(state.ConvShapes, shape)
 		}
@@ -193,7 +196,7 @@ func (p *ProcSupervisor) liveSessionStates() []wire.SessionLiveState {
 			}
 			return a.RecordType < b.RecordType
 		})
-		if state.SyncState == "" && state.EffortState == "" && state.ToolsAttached == nil && len(state.MCPState) == 0 && len(state.ConvShapes) == 0 {
+		if state.SyncState == "" && state.EffortState == "" && state.ToolsAttached == nil && len(state.MCPState) == 0 && len(state.ConvShapes) == 0 && state.LastCommand == nil {
 			continue
 		}
 		out = append(out, state)

@@ -1,7 +1,9 @@
 package wire
 
 import (
+	"encoding/json"
 	"os"
+	"reflect"
 	"slices"
 	"testing"
 )
@@ -63,5 +65,32 @@ func TestVendorLooksResolve(t *testing.T) {
 				t.Errorf("%s：登记的图标文件缺失：%v", s.Vendor, err)
 			}
 		}
+	}
+}
+
+func TestTerminalSessionSharedFixture(t *testing.T) {
+	data, err := os.ReadFile("testdata/terminal_session.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want map[string]any
+	if err := json.Unmarshal(data, &want); err != nil {
+		t.Fatal(err)
+	}
+	zero := 0
+	payload := struct {
+		Target TerminalTarget     `json:"target"`
+		Update SessionLastCommand `json:"update"`
+	}{
+		Target: TerminalTarget{Kind: "server", Name: "Example SSH", User: "operator", Address: "example.test:22"},
+		Update: SessionLastCommand{SessionID: "s1", LastCommand: LastCommand{Text: "pwd", Running: false, ExitCode: &zero, At: 1777636801050}},
+	}
+	frame, err := NewFrame("session.last_command", payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := frame.Decode(&got); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("wire payload = %s, want %s (%v)", frame.Payload, data, err)
 	}
 }

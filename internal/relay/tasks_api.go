@@ -259,7 +259,7 @@ func (a *App) taskListPage(ctx context.Context, owner string, q AgentTaskPageQue
 			a.log.Warn("relay: 没结束的行动超过单次上限，列表已截断（只给最近建立的这些）", zap.Int("limit", limit))
 		}
 	}
-	items, err := a.taskItemsOf(ctx, owner, tasks)
+	items, err := a.taskItemsOf(ctx, owner, tasks, q.Ended && q.Kind == "all")
 	if err != nil {
 		return page, err
 	}

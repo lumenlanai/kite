@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"net"
+	"strconv"
 	"sync"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/secretguard"
+	"github.com/lumenlanai/kite/kit/termmark"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -38,6 +41,7 @@ type hostedSession struct {
 	provider                ext.HostedTerminalProvider
 	ssh                     *sshOpenConnection
 	output                  *secretguard.Stream
+	marks                   termmark.Tracker // owned by the backend output loop
 
 	mu           sync.Mutex
 	requestClose chan string
@@ -336,7 +340,11 @@ func (a *App) startHostedTerminal(ctx context.Context, actor, srcIP, ua string, 
 		h.output = secretguard.NewSessionStream(client.guard, h.id)
 		openCtx, cancelOpen := context.WithTimeout(ctx, sshHandshakeTimeout)
 		boundOpen := context.AfterFunc(openCtx, func() { _ = client.client.Close() })
-		backend, err := newSSHPTY(client, wire.TerminalTarget{Kind: "server", Name: server.Name, User: server.Username}, h.cols, h.rows)
+		target := wire.TerminalTarget{
+			Kind: "server", Name: server.Name, User: server.Username,
+			Address: net.JoinHostPort(server.Host, strconv.Itoa(server.Port)),
+		}
+		backend, err := newSSHPTY(client, target, h.cols, h.rows)
 		boundOpen()
 		cancelOpen()
 		if backend != nil {
@@ -430,6 +438,11 @@ func (a *App) hostTerminalOutput(h *hostedSession, data []byte) {
 	h.seq++
 	seq := h.seq
 	h.mu.Unlock()
+	if h.operator == "" {
+		now := time.Now()
+		h.marks.Feed(data, now)
+		a.pushHostedLastCommand(h, now)
+	}
 	encoded := wire.EncodeTermOutputBinary(h.id, seq, data)
 	a.hub.broadcastPTYOutputTo(h.id, seq, encoded, func() (wire.Frame, bool) {
 		frame, err := wire.NewFrame(wire.TypeTermOutput, wire.TermOutput{
@@ -437,6 +450,12 @@ func (a *App) hostTerminalOutput(h *hostedSession, data []byte) {
 		})
 		return frame, err == nil
 	}, func(c *wsConn) bool { return c.IsUserWeb() && c.Actor() == h.actor })
+}
+
+func (a *App) pushHostedLastCommand(h *hostedSession, now time.Time) {
+	if command := h.marks.Take(now); command != nil && a.sessions.setLastCommand(h.id, "", wire.LastCommand(*command)) {
+		a.broadcastFleet()
+	}
 }
 
 func (a *App) runHostedTerminal(h *hostedSession) {
@@ -462,6 +481,19 @@ func (a *App) runHostedTerminal(h *hostedSession) {
 			flush, stopFlush = context.WithTimeout(parent, h.output.IdleWindow())
 		}
 	}
+	var commandReady <-chan struct{}
+	stopCommand := func() {}
+	defer func() { stopCommand() }()
+	armCommand := func() {
+		if commandReady != nil {
+			return
+		}
+		if delay, pending := h.marks.Pending(time.Now()); pending {
+			var deadline context.Context
+			deadline, stopCommand = context.WithTimeout(parent, delay)
+			commandReady = deadline.Done()
+		}
+	}
 	output := h.backend.Output()
 	exit := ext.HostedTerminalExit{Reason: "connection_lost"}
 loop:
@@ -470,7 +502,12 @@ loop:
 		if flush != nil {
 			flushReady = flush.Done()
 		}
+		armCommand()
 		select {
+		case <-commandReady:
+			stopCommand()
+			commandReady = nil
+			a.pushHostedLastCommand(h, time.Now())
 		case data, ok := <-output:
 			if !ok {
 				output = nil
