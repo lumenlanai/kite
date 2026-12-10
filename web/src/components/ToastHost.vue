@@ -63,8 +63,13 @@ function onFocusOut(it: ToastItem, e: FocusEvent) {
         @focusin="pauseToast(it.id)"
         @focusout="onFocusOut(it, $event)"
       >
-        <PhraseText :text="it.message" />
-        <button v-if="it.action" type="button" class="toast-action" data-testid="toast-action" @click="act(it)">{{ it.action.label }}</button>
+        <div class="toast-line">
+          <img v-if="it.kind === 'error'" class="toast-ico" src="../assets/icons/toast-error.svg" alt="" aria-hidden="true" />
+          <span class="toast-msg"><PhraseText :text="it.message" /></span>
+        </div>
+        <div v-if="it.action" class="toast-actions">
+          <button type="button" class="toast-action" data-testid="toast-action" @click="act(it)">{{ it.action.label }}</button>
+        </div>
       </div>
     </TransitionGroup>
   </div>
@@ -95,25 +100,52 @@ function onFocusOut(it: ToastItem, e: FocusEvent) {
   border-radius: 9px;
   box-shadow: 0 12px 32px -12px rgba(var(--shadow-rgb), 0.55);
   max-width: 100%;
-  text-align: center;
+  text-align: start;
+}
+.toast-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.toast-ico {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+}
+.toast-msg {
+  min-width: 0;
+  text-wrap: pretty;
+  line-break: strict;
+}
+.toast-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
 }
 .toast-action {
-  margin-left: 10px;
-  padding: 6px 8px;
-  margin-block: -6px;
-  border: none;
-  background: none;
+  padding: 4px 12px;
+  min-height: 28px;
+  border: 1px solid var(--ink-faint);
+  border-radius: 7px;
+  background: transparent;
   font: inherit;
-  color: var(--azure-ink);
-  text-decoration: underline;
-  text-underline-offset: 3px;
+  font-weight: 600;
+  color: var(--ink);
   cursor: pointer;
 }
-.toast.success {
-  background: var(--paper-2);
+.toast-action:hover {
+  background: var(--line-2);
+}
+.toast-action:focus-visible {
+  outline: 2px solid var(--azure-ink);
+  outline-offset: 2px;
 }
 .toast.error {
-  background: var(--verm-ink, #8f3029);
+  padding-left: 16px;
+  box-shadow:
+    inset 3px 0 0 var(--verm-ink),
+    0 12px 32px -12px rgba(var(--shadow-rgb), 0.55);
 }
 .toast-enter-active,
 .toast-leave-active {
