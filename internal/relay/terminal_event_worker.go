@@ -705,13 +705,23 @@ func (a *App) applyReliableSessionStarted(ctx context.Context, inbox TerminalInb
 	}
 	unlockMachine := a.lockMachineLifecycle(inbox.MachineID)
 	unlockLifecycle := a.lockSessionLifecycle(event.SessionID)
+	runID := phaseFrameRunID(inbox.Frame)
+	resume := a.resumeRuns.get(event.SessionID, runID).state != resumeRunUnknown
 	defer func() {
 		unlockLifecycle()
 		unlockMachine()
-		a.upgradeScheduler.completeStart(inbox.MachineID)
+		if !resume {
+			a.upgradeScheduler.completeStart(inbox.MachineID)
+		}
 		a.maybeDispatchDeferredUpgrade(inbox.MachineID)
 	}()
-	if !a.admitSessionStartedLocked(inbox.MachineID, event, phaseFrameRunID(inbox.Frame)) {
+	switch a.admitSessionStartedLocked(inbox.MachineID, event, runID) {
+	case startedNACK:
+		return terminalInboxPermanentAck("run_not_current")
+	case startedKillThenACK:
+		a.killDaemonSession(inbox.MachineID, event.SessionID)
+		return nil
+	case startedACKDrop:
 		return nil
 	}
 	if err := a.validateTerminalSessionStartAdmissionLocked(ctx, inbox.MachineID, event, true); err != nil {
@@ -804,6 +814,11 @@ func (a *App) applyReliableSessionStarted(ctx context.Context, inbox TerminalInb
 	}
 	transitioned := !existed || !before.Running || before.Phase == wire.PhasePreparing || before.EndedAt != nil || before.SuspendedAt != nil
 	a.resumeInflight.clear(event.SessionID)
+	if event.AwaitReady {
+		a.resumeRuns.advance(event.SessionID, runID, resumeRunAdmitted, a.sessions.now().Add(resumeReadyBudget))
+	} else {
+		a.resumeRuns.advance(event.SessionID, runID, resumeRunEstablished, time.Time{})
+	}
 	if transitioned {
 		a.sessionObserver().EmitOps(opsEventSessionStart, map[string]any{
 			"session_id": event.SessionID, "machine_id": inbox.MachineID,
@@ -1056,12 +1071,16 @@ func (a *App) applyReliableSessionDone(ctx context.Context, inbox TerminalInboxE
 	}
 	unlockMachine := a.lockMachineLifecycle(inbox.MachineID)
 	unlockLifecycle := a.lockSessionLifecycle(event.SessionID)
+	failStarting := false
 	defer func() {
 		unlockLifecycle()
 		if retErr == nil {
 			a.maybeDispatchDeferredUpgradeLocked(inbox.MachineID)
 		}
 		unlockMachine()
+		if failStarting {
+			a.failStartingDeliveries(event.SessionID, "resume_not_started")
+		}
 	}()
 	sess, ok := a.daemonSessionForEvent(inbox.MachineID, event.SessionID, wire.TypeSessionDone)
 	if !ok {
@@ -1108,7 +1127,21 @@ func (a *App) applyReliableSessionDone(ctx context.Context, inbox TerminalInboxE
 	if err != nil {
 		return fmt.Errorf("persist session.done history: %w", err)
 	}
-	transitioned, refined, err := a.sessions.DoneDurable(event.SessionID, event.Code, event.Resumable)
+	entry := a.resumeRuns.get(event.SessionID, event.RunID)
+	resume := entry.state != resumeRunUnknown && entry.state != resumeRunEstablished
+	runCancelCap := entry.runCancelCap
+	if conn, connected := a.hub.DaemonConn(inbox.MachineID); connected {
+		runCancelCap = conn.runCancelCap
+	}
+	resumable := event.Resumable
+	if resume && !runCancelCap {
+		switch event.Code {
+		case "resume_no_record", "resume_no_context", "resume_unsupported", "resume_state_corrupt":
+		default:
+			resumable = true
+		}
+	}
+	transitioned, refined, err := a.sessions.DoneDurable(event.SessionID, event.Code, resumable)
 	if err != nil {
 		return fmt.Errorf("persist session.done state: %w", err)
 	}
@@ -1116,6 +1149,10 @@ func (a *App) applyReliableSessionDone(ctx context.Context, inbox TerminalInboxE
 	if !exists || ended.EndedAt == nil {
 		return errors.New("session.done state missing after durable transition")
 	}
+	if resume && sess.Phase == wire.PhasePreparing {
+		failStarting = a.closeFailedResumeLocked(inbox.MachineID, event.SessionID, "", event.Code, true)
+	}
+	a.resumeRuns.advance(event.SessionID, event.RunID, resumeRunTerminal, time.Time{})
 	if a.isPermissionSwitching(ended.ID) {
 		a.settleLegacyInitial(ended.ID, true)
 		a.sessionQuestions.Delete(ended.ID)

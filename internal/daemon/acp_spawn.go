@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -57,6 +58,7 @@ func (p *ProcSupervisor) acpSessionFor(sessionID string) *acpSession {
 // 并把 meta.requestID（relay 的 SessionResume.RequestID）回显在 SessionStarted 上。
 // 起 TUI 的红线照旧：不注入 API key、不覆盖 HOME。
 func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta sessionMeta, resume, emitStarted bool) error {
+	meta.finished = make(chan struct{})
 	row, _ := rowFor(meta.vendor)
 	profile := row.acp
 	if profile == nil {
@@ -78,7 +80,11 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	if deadline.IsZero() {
 		deadline = time.Now().Add(runtimeACPBudget)
 	}
-	startCtx, cancelStart := context.WithDeadline(p.ctx, deadline)
+	parent := p.ctx
+	if meta.run != nil {
+		parent = meta.run.ctx
+	}
+	startCtx, cancelStart := context.WithDeadline(parent, deadline)
 	defer cancelStart()
 	var managed *managedCmd
 	var cmd *exec.Cmd
@@ -314,6 +320,27 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	})
 	s.turnArbiter = p.sessionTurnArbiter(sessionID, meta.vendor)
 	s.lifecycleRunID = meta.lifecycleRunID
+	deferredTerminal := meta.run != nil && meta.run.runID != ""
+	if deferredTerminal {
+		s.terminalOwner.Store(acpTerminalDeferred)
+	}
+	registered := false
+	defer func() {
+		if registered || meta.resumeSnapshot == nil {
+			return
+		}
+		if s.cmd != nil && s.cmd.Process != nil {
+			_ = s.Close()
+		} else {
+			s.closeOutWith(nil)
+		}
+		s.mu.Lock()
+		s.recordReleased = true
+		s.mu.Unlock()
+		if err := p.restoreACPResumeRecord(sessionID, *meta.resumeSnapshot); err != nil {
+			p.log.Error("ACP 续接失败后未能写回原始记录", zap.String("session", sessionID), zap.Error(err))
+		}
+	}()
 	if managed != nil {
 		s.runtimeVersion = managed.launch.RuntimeVersion
 	}
@@ -547,22 +574,40 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 			s.Close()
 			return ferr
 		}
-		if gerr := p.reserveAndAwaitSessionStartedContext(startCtx, frame, min(sessionStartBarrierTimeout, time.Until(startDeadline(startCtx)))); gerr != nil {
-			s.Close()
+		if gerr := p.reserveAndAwaitSessionStartedContext(resumeBarrierContext(startCtx, meta.run), frame, min(sessionStartBarrierTimeout, time.Until(startDeadline(startCtx)))); gerr != nil {
+			if meta.resumeSnapshot == nil {
+				_ = s.Close()
+			}
 			return fmt.Errorf("durable session.started: %w", gerr)
 		}
 	}
 	p.mu.Lock()
+	if meta.run != nil && meta.run.cancelled.Load() {
+		p.mu.Unlock()
+		_ = s.ForceKill()
+		return context.Cause(meta.run.ctx)
+	}
 	if p.draining.Load() {
 		p.mu.Unlock()
+		_ = s.ForceKill()
 		if emitStarted {
+			if deferredTerminal {
+				return resumeSpawnError{code: "upgrade_draining", cause: errUpgradeDraining}
+			}
 			p.rejectSessionStart(meta.requestID, sessionID, meta.lifecycleRunID, "upgrade_draining", errUpgradeDraining.Error(), "")
 		}
-		_ = s.ForceKill()
 		return errUpgradeDraining
+	}
+	if deferredTerminal && !s.terminalOwner.CompareAndSwap(acpTerminalDeferred, acpTerminalNone) {
+		p.mu.Unlock()
+		s.mu.Lock()
+		message := s.deferredCloseMessage
+		s.mu.Unlock()
+		return fmt.Errorf("%w: %s", errDSHClosed, message)
 	}
 	meta.transport = wire.SessionTransportACP
 	p.registerSessionLocked(sessionID, s, meta)
+	registered = true
 	commons.keep()
 	p.mu.Unlock()
 	s.mu.Lock()
@@ -604,11 +649,13 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		p.mu.Lock()
 		removed := p.sessions[sessionID] == s
 		if removed {
+			p.noteRunFinishingLocked(sessionID, meta)
 			delete(p.sessions, sessionID)
 			delete(p.sessMeta, sessionID)
 			delete(p.sessActivity, sessionID)
 		}
 		p.mu.Unlock()
+		defer p.finishRunCleanup(sessionID, meta)
 		if removed {
 			p.deltas.forget(sessionID)
 			s.mu.Lock()
@@ -716,11 +763,12 @@ func acpStateResumable(st dshStateDoc) bool {
 
 // resumeACP 用 relay 的 SessionResume 续接一个 ACP 会话：新建对象、新 runId，SessionStarted.RequestID 回显
 // relay 带来的值；旧对象留下的未决送达判 uncertain、不重发。
-func (p *ProcSupervisor) resumeACP(cmd wire.SessionResume, st dshStateDoc, deadline time.Time) error {
+func (p *ProcSupervisor) resumeACP(cmd wire.SessionResume, st dshStateDoc, deadline time.Time, run *resumeRun) error {
+	snapshot := st
 	vendor := st.vendorOrLegacy()
 	if cmd.PermissionMode != "" {
 		if !validResumePermissionMode(vendor, cmd.PermissionMode) {
-			p.emitSessionErrorForRequest(cmd.RequestID, cmd.SessionID, "permission_mode_invalid", "", "")
+			p.finishResumeRun(run, "permission_mode_invalid", true, "", nil)
 			return errors.New("permission_mode_invalid")
 		}
 		st.Identity.PermissionMode = cmd.PermissionMode
@@ -728,7 +776,7 @@ func (p *ProcSupervisor) resumeACP(cmd wire.SessionResume, st dshStateDoc, deadl
 	spec := p.cfg.AgentSpecFor(vendor)
 	workspace, err := canonicalWorkspaceForCommand(st.Workspace, cmd.WorkspacePolicy)
 	if err != nil {
-		p.emitSessionErrorForRequest(cmd.RequestID, cmd.SessionID, "resume_no_context", agenttext.T(agenttext.ZH, "acp.resume_workspace_missing", nil), "")
+		p.finishResumeRun(run, "resume_no_context", true, agenttext.T(agenttext.ZH, "acp.resume_workspace_missing", nil), nil)
 		return fmt.Errorf("%s %s: %w", agenttext.T(agenttext.ZH, "acp.resume_workspace_invalid", nil), cmd.SessionID, err)
 	}
 	resumed := true
@@ -738,26 +786,39 @@ func (p *ProcSupervisor) resumeACP(cmd wire.SessionResume, st dshStateDoc, deadl
 		// Compatibility with pre-upgrade state files. Remove in the next release.
 		launchModel = st.Model
 	}
-	meta := sessionMeta{lifecycleRunID: cmd.RunID, appMCP: cmd.AppMCP, appEnv: cmd.AppEnv, appMCPLoaded: true, appMCPUnavailable: cmd.AppMCPUnavailable, keyPlan: runtimePlan(cmd.KeySource, cmd.KeyVersion), startDeadline: deadline, actionProjectID: st.Identity.ProjectID, actionWorkOrderID: st.Identity.WorkOrderID, actionRole: st.Identity.Role, actionAttempt: st.Identity.Attempt, permissionMode: st.Identity.PermissionMode, agent: st.Agent, vendor: vendor, workspace: workspace, launchModel: launchModel, requestID: cmd.RequestID, transport: wire.SessionTransportACP, resumed: &resumed}
-	if err := p.bindArbiterRun(cmd.SessionID, vendor, cmd.RunID, cmd.RequestID); err != nil {
+	meta := sessionMeta{run: run, resumeSnapshot: &snapshot, lifecycleRunID: cmd.RunID, appMCP: cmd.AppMCP, appEnv: cmd.AppEnv, appMCPLoaded: true, appMCPUnavailable: cmd.AppMCPUnavailable, keyPlan: runtimePlan(cmd.KeySource, cmd.KeyVersion), startDeadline: deadline, actionProjectID: st.Identity.ProjectID, actionWorkOrderID: st.Identity.WorkOrderID, actionRole: st.Identity.Role, actionAttempt: st.Identity.Attempt, permissionMode: st.Identity.PermissionMode, agent: st.Agent, vendor: vendor, workspace: workspace, launchModel: launchModel, requestID: cmd.RequestID, transport: wire.SessionTransportACP, resumed: &resumed}
+	if err := p.bindArbiterResume(cmd.SessionID, vendor, cmd.RunID); err != nil {
+		p.finishResumeRun(run, "arbiter_unavailable", true, err.Error(), nil)
 		return err
 	}
 	if err := p.spawnACPSession(cmd.SessionID, spec, meta, true, true); err != nil {
 		if errors.Is(err, errRuntimeMarkerFailed) {
-			p.emitSessionErrorForRequest(cmd.RequestID, cmd.SessionID, "runtime_marker_failed", "", "")
+			p.finishResumeRun(run, "runtime_marker_failed", true, "", nil)
 			return err
 		}
-		code := "resume_failed"
 		var keyErr *runtimeKeyUnavailable
 		if errors.As(err, &keyErr) {
-			code = keyErr.sessionErrorCode()
-			p.emitSessionErrorForRequest(cmd.RequestID, cmd.SessionID, code, "", "", keyErr.RetryAfterSeconds)
+			p.finishResumeRun(run, keyErr.sessionErrorCode(), true, "", keyErr.RetryAfterSeconds)
 			return err
 		}
-		p.emitSessionErrorForRequest(cmd.RequestID, cmd.SessionID, code, agenttext.T(agenttext.ZH, "acp.resume_failed", agenttext.P{"error": err}), "")
+		p.finishResumeSpawnFailure(run, err, agenttext.T(agenttext.ZH, "acp.resume_failed", agenttext.P{"error": err}))
 		return err
 	}
 	return nil
+}
+
+func (p *ProcSupervisor) restoreACPResumeRecord(sid string, snapshot dshStateDoc) error {
+	dir := filepath.Join(filepath.Dir(p.state.path), "session-deliveries", deliveryDigest(sid))
+	current, err := loadDSHState(dir)
+	if err == nil {
+		snapshot.NativeIDs = slices.Clone(snapshot.NativeIDs)
+		for _, id := range current.NativeIDs {
+			if !slices.Contains(snapshot.NativeIDs, id) {
+				snapshot.NativeIDs = append(snapshot.NativeIDs, id)
+			}
+		}
+	}
+	return saveDurableJSON(dir, dshStateFile, snapshot)
 }
 
 func dshTeamStartModel(team daemonext.DSHSelection, selected string, resume bool) string {

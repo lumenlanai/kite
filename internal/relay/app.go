@@ -597,9 +597,11 @@ type App struct {
 	// resumeInflight —— session.resume 在途标记（见 resume_inflight.go）：reopenSession
 	// 下发时 begin（重复请求幂等去重）；session.started/session.error 回流即 clear；重连对账分支③凭 active
 	// 把「Ended 但 daemon 报活」的刚复活会话走 Reopen 补投而非误杀 kill。总非 nil（NewAppWithDeps 装配）。
-	resumeInflight      *resumeInflightTracker
-	permissionSwitchMu  sync.Mutex
-	permissionSwitching map[string]*permissionSwitch
+	resumeInflight          *resumeInflightTracker
+	resumeRuns              resumeRunTracker
+	permissionSwitchMu      sync.Mutex
+	permissionSwitching     map[string]*permissionSwitch
+	permissionSwitchTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 
 	// ── 通知外发（群机器人 webhook）──
 	// outboundStore —— per-owner 外发渠道配置存储（nil deps → 内存兜底）。总非 nil。
@@ -2351,7 +2353,18 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 				a.broadcastFleet()
 			}
 		}()
-		if !a.admitSessionStartedLocked(machineID, ev, phaseFrameRunID(f)) {
+		runID := phaseFrameRunID(f)
+		switch a.admitSessionStartedLocked(machineID, ev, runID) {
+		case startedKillThenACK:
+			a.killDaemonSession(machineID, ev.SessionID)
+			return
+		case startedNACK:
+			if s, ok := a.sessions.Get(ev.SessionID); ok && a.endedLeftoverStarted(machineID, s) &&
+				a.phaseFrameVerdict(machineID, ev.SessionID, runID, wire.TypeSessionStarted) == "ended" {
+				a.killDaemonSession(machineID, ev.SessionID)
+			}
+			return
+		case startedACKDrop:
 			return
 		}
 		// 已结束的 ACP 的 DSH 只认 relay 自己发出的那一次续接（RequestID 匹配、没用过、没过期）。
@@ -3263,6 +3276,39 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 				return
 			}
 		}
+
+		if ev.SessionID != "" {
+			unlock := a.lockSessionLifecycle(ev.SessionID)
+			current, found := a.sessions.Get(ev.SessionID)
+			if ev.RunID != "" && (!found || current.RunID != ev.RunID || current.MachineID != machineID) {
+				unlock()
+				a.log.Debug("忽略非当前运行的 session.error", zap.String("session", ev.SessionID), zap.String("run", ev.RunID))
+				return
+			}
+			entry := a.resumeRuns.get(ev.SessionID, current.RunID)
+			runCancelCap := entry.runCancelCap
+			if conn, connected := a.hub.DaemonConn(machineID); connected {
+				runCancelCap = conn.runCancelCap
+			}
+			if entry.state != resumeRunUnknown && runCancelCap {
+				show := current.Phase == wire.PhasePreparing && current.EndedAt == nil
+				if show {
+					a.sessions.SetResumeFailure(ev.SessionID, ev.Code)
+				}
+				unlock()
+				if show {
+					ev.MachineID = machineID
+					if frame, err := wire.NewFrame(wire.TypeSessionError, ev); err == nil {
+						frame.MachineID = machineID
+						frame.Seq = a.sessions.Append(ev.SessionID, frame)
+						a.broadcastSessionEvent(ev.SessionID, frame)
+					}
+					a.broadcastFleet()
+				}
+				return
+			}
+			unlock()
+		}
 		ev.MachineID = machineID
 		if ev.SessionID != "" && sessionErrorIsNotice(ev.Code) {
 			// 应用工具降级只是提示：对话照常在跑。daemon 在 session.ready 之后紧跟着发它，而 ready 走持久化收件箱、
@@ -3275,7 +3321,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 			}
 			return
 		}
-		if current, found := a.sessions.Get(ev.SessionID); found && current.Phase == wire.PhasePreparing {
+		if current, found := a.sessions.Get(ev.SessionID); ev.RunID == "" && found && current.Phase == wire.PhasePreparing {
 			a.sessions.SetResumeFailure(ev.SessionID, ev.Code)
 		}
 		if ev.RequestID != "" {
@@ -3308,25 +3354,14 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 			// 结束态、在途标记与 pending 续接号在同一把 lifecycle 锁内一起收口：等结束态醒来的换档编排
 			// 接着调 reopenSessionAs 时要先拿这把锁，不会看到「已结束但仍在续接」的半截状态。
 			unlockLifecycle := a.lockSessionLifecycle(ev.SessionID)
-			wasPreparing := false
-			if session, found := a.sessions.Get(ev.SessionID); found && session.Phase == wire.PhasePreparing {
-				wasPreparing = true
-				a.sessions.SetResumeFailure(ev.SessionID, ev.Code)
-				a.finishUpgradeActionResume(ev.SessionID, "failed", ev.Code)
-			}
-			if err := a.failPreparingResume(machineID, ev.SessionID, ev.RequestID); err != nil {
+			current, found := a.sessions.Get(ev.SessionID)
+			if found && (current.MachineID != machineID || ev.RunID != "" && current.RunID != ev.RunID) {
 				unlockLifecycle()
-				a.log.Warn("relay: 保存续接失败状态失败", zap.String("session", ev.SessionID), zap.Error(err))
 				return
 			}
-			// 等着启动的消息只在这个对话确实没起来时才判失败：没收口成结束的错误（新建对话的非致命错误）
-			// 之后仍会有 session.ready，首条要留到那时发出。换档中的失败尝试不算：排队条保持原样。
-			session, found := a.sessions.Get(ev.SessionID)
-			failStarting := wasPreparing && found && session.Phase != wire.PhasePreparing && session.EndedAt != nil && !a.isPermissionSwitching(ev.SessionID)
-			a.resumeInflight.clear(ev.SessionID)
-			// daemon 明说这次续接没成：pending 不必再等 10 分钟。
-			if _, err := a.sessions.ClearPendingResume(ev.SessionID, ""); err != nil {
-				a.log.Warn("relay: 续接失败后清 pending 失败", zap.String("session", ev.SessionID), zap.Error(err))
+			failStarting := a.closeFailedResumeLocked(machineID, ev.SessionID, ev.RequestID, ev.Code, false)
+			if ended, ok := a.sessions.Get(ev.SessionID); ok && ended.EndedAt != nil {
+				a.resumeRuns.closeWithoutDone(ended.ID, ended.RunID)
 			}
 			unlockLifecycle()
 			if failStarting {
@@ -3371,6 +3406,11 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		}
 		if result.Status == wire.SessionKillFailed &&
 			a.notePermissionSwitchKillFailure(machineID, result.SessionID, result.RequestID, result.Code) {
+			return
+		}
+		if strings.HasPrefix(result.RequestID, resumeCancelRequestPrefix) {
+			// A legacy daemon may return not-found before the admitted child is
+			// registered. Only a reliable done can confirm this run ended.
 			return
 		}
 		// 对账发出的取消（占位到期后问 daemon 这个派发号的下落）：不论它说有（accepted）还是没有（failed），都围栏占位。
@@ -4160,6 +4200,7 @@ func (a *App) reconcileDaemonSessionReportLocked(machineID string, hello wire.He
 			unlockLifecycle()
 			continue
 		}
+		a.noteResumeReconciled(sid)
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		finalizeErr := a.finalizeAndConvergeEndedSessionLocked(ctx, sid, code, message, notifySessionOwner)
 		cancel()
@@ -4210,6 +4251,7 @@ func (a *App) reconcileDaemonSessionReportLocked(machineID string, hello wire.He
 			unlockLifecycle()
 			continue
 		}
+		a.noteResumeReconciled(sid)
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		finalizeErr := a.finalizeAndConvergeEndedSessionLocked(ctx, sid, reconcileAbsentCode,
 			"接入程序重启，未续上的会话已结束", notifySessionOwner)
@@ -4261,6 +4303,7 @@ func (a *App) reconcileDaemonSessionReportLocked(machineID string, hello wire.He
 				unlockLifecycle()
 				continue
 			}
+			a.noteResumeReconciled(sid)
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			finalizeErr := a.finalizeAndConvergeEndedSessionLocked(ctx, sid, reconcileAbsentCode,
 				"接入程序重启，未续上的会话已结束", notifySessionOwner)
@@ -4290,8 +4333,13 @@ func (a *App) reconcileDaemonSessionReportLocked(machineID string, hello wire.He
 	for _, sid := range a.sessions.EndedReportedAlive(machineID, hello.RunningSessions) {
 		unlockLifecycle := a.lockSessionLifecycle(sid)
 		old, exists := a.sessions.Get(sid)
+		if exists && a.resumeRuns.get(sid, old.RunID).state == resumeRunUnconfirmed {
+			a.killDaemonRun(machineID, sid, old.RunID)
+			unlockLifecycle()
+			continue
+		}
 		if exists && reconcileAbsentRecoverable(old, a.sessions.now()) {
-			if sess, ok := a.sessions.Reopen(sid, !a.agentEchoesRunID(machineID, old.Agent)); ok {
+			if sess, ok := a.sessions.Reopen(sid, !a.resumeEchoesRunID(machineID)); ok {
 				a.streamToWeb(sid, wire.TypeSessionStarted, wire.SessionStarted{
 					SessionID: sid, MachineID: machineID, Agent: sess.Agent, Vendor: sess.Vendor,
 					Workspace: sess.Workspace, Effort: sess.Effort, TUI: sess.TUI, Kind: sess.Kind, Transport: sess.Transport,
@@ -4321,7 +4369,7 @@ func (a *App) reconcileDaemonSessionReportLocked(machineID string, hello wire.He
 					continue
 				}
 			}
-			if sess, ok := a.sessions.Reopen(sid, !a.agentEchoesRunID(machineID, old.Agent)); ok {
+			if sess, ok := a.sessions.Reopen(sid, !a.resumeEchoesRunID(machineID)); ok {
 				a.resumeInflight.clear(sid)
 				_, _ = a.sessions.ClearPendingResume(sid, "")
 				a.streamToWeb(sid, wire.TypeSessionStarted, wire.SessionStarted{
@@ -4376,6 +4424,39 @@ func (a *App) killDaemonSession(machineID, sessionID string) {
 		return
 	}
 	a.routeToDaemon(machineID, kf)
+}
+
+const resumeCancelRequestPrefix = "resume-cancel:"
+
+func (a *App) killDaemonRun(machineID, sid, runID string) {
+	conn, connected := a.hub.DaemonConn(machineID)
+	if !connected || runID == "" {
+		return
+	}
+	cmd := wire.SessionKill{SessionID: sid, RunID: runID, RequestID: resumeCancelRequestPrefix + runID}
+	if !conn.runCancelCap {
+		s, found := a.sessions.Get(sid)
+		if !found || s.MachineID != machineID || s.RunID != runID {
+			a.log.Debug("旧接入程序的迟到运行无法按运行关闭", zap.String("session", sid), zap.String("run", runID))
+			return
+		}
+		cmd.RunID = ""
+	}
+	if frame, err := wire.NewFrame(wire.TypeSessionKill, cmd); err == nil {
+		a.hub.sendToDaemonConn(conn, frame)
+	}
+}
+
+func (a *App) noteResumeReconciled(sid string) {
+	s, found := a.sessions.Get(sid)
+	if !found || a.resumeRuns.get(sid, s.RunID).state == resumeRunUnknown {
+		return
+	}
+	a.resumeInflight.clear(sid)
+	if _, err := a.sessions.ClearPendingResume(sid, s.PendingResumeRequestID); err != nil {
+		a.log.Warn("relay: 对账收口续接号失败", zap.String("session", sid), zap.Error(err))
+	}
+	a.resumeRuns.closeWithoutDone(sid, s.RunID)
 }
 
 // ensureShellCloseAudit replays the stable actor/time/detail captured in the durable

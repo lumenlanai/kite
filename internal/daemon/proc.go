@@ -328,11 +328,11 @@ type ProcSupervisor struct {
 	// 否则 clearRunning 与 markEnded 竞态，被杀会话的持久记录「随机消失或随机保留」。
 	sessWG sync.WaitGroup
 
-	mu       sync.Mutex
-	sessions map[string]adapter.Session
-	// resumeInflight 记「resume 在途」的 sessionID 占位：ResumeSession 在 p.mu 下
-	// 原子「查活 + 占位」，防双击窗口并发对同一 uuid 起两把 PTY。spawn 收尾（成败皆）删除。p.mu 护。
-	resumeInflight map[string]bool
+	mu                           sync.Mutex
+	sessions                     map[string]adapter.Session
+	resumeRuns                   map[string]*resumeRun // guarded by mu, one pending run per session
+	finishingRuns                map[string]sessionMeta
+	finishResumeStartReservation func(*resumeRun, wire.SessionDone) bool
 	// sessMeta 记每个存活会话的起始参数：9C 重启式切 effort 时
 	// 用同一套参数（换 effort + 带 --resume）重起子进程，保持 daemon 会话 id 不变。
 	sessMeta map[string]sessionMeta
@@ -394,6 +394,9 @@ type ProcSupervisor struct {
 
 // sessionMeta 是重起一个会话子进程所需的参数快照（9C 切 effort 用）。
 type sessionMeta struct {
+	run              *resumeRun
+	finished         chan struct{}
+	resumeSnapshot   *dshStateDoc
 	convShapes       map[string]wire.ConvShape // guarded by ProcSupervisor.mu
 	syncState        string
 	syncObservedAtMs int64
@@ -541,7 +544,8 @@ func NewProcSupervisor(ctx context.Context, cfg *Config, emit adapter.Emit, fetc
 		sessions:                make(map[string]adapter.Session),
 		sessMeta:                make(map[string]sessionMeta),
 		sessActivity:            make(map[string]*atomic.Int64),
-		resumeInflight:          make(map[string]bool),
+		resumeRuns:              make(map[string]*resumeRun),
+		finishingRuns:           make(map[string]sessionMeta),
 		turnDoneSeen:            make(map[string]*tuiCompletionDedupe),
 		tuiBlocked:              make(map[string]tuiBlockedState),
 		tuiOutcomeLatches:       make(map[string]*tuiOutcomeLatch),
@@ -1554,39 +1558,293 @@ func (p *ProcSupervisor) Stop(cmd wire.SessionStop) error {
 var errKillSessionNotFound = errors.New("session not found")
 var errKillPermissionMode = errors.New("permission_mode_unavailable")
 
-// Kill 终结某会话进程（杀子进程，不可续）；从登记表移除。
+const (
+	// The relay budgets 45 seconds for preflight, shutdown and delivery.
+	permissionSwitchPreflightBudget = 15 * time.Second
+	supersedeWaitBudget             = 20 * time.Second
+)
+
+var errKillResumeUnavailable = errors.New("resume_unavailable")
+
+type resumeAbortCause struct{ code string }
+
+func (e resumeAbortCause) Error() string { return e.code }
+
+type resumeRun struct {
+	sessionID, runID, requestID string
+	ctx                         context.Context
+	cancel                      context.CancelCauseFunc
+	cancelled                   atomic.Bool
+	reason                      atomic.Value
+	terminalSent                atomic.Bool
+	settled                     chan struct{}
+	settleStarting              func()
+	previous                    *resumeRun
+	startDeliveryID             string
+}
+
+type resumeBarrierContextKey struct{}
+
+func (run *resumeRun) abort(code string) {
+	if !run.cancelled.Load() {
+		run.reason.Store(code)
+		run.cancelled.Store(true)
+		run.cancel(resumeAbortCause{code: code})
+	}
+}
+
+func (p *ProcSupervisor) registerResumeRun(cmd wire.SessionResume) (*resumeRun, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	sid := cmd.SessionID
+	previous := p.resumeRuns[sid]
+	running := p.sessions[sid] != nil
+	if previous != nil && (cmd.RunID == "" || previous.runID == cmd.RunID) ||
+		running && (cmd.RunID == "" || p.sessMeta[sid].lifecycleRunID == cmd.RunID) {
+		return nil, true
+	}
+	parent := p.ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithCancelCause(parent)
+	run := &resumeRun{sessionID: sid, runID: cmd.RunID, requestID: cmd.RequestID,
+		ctx: ctx, cancel: cancel, settled: make(chan struct{}), previous: previous}
+	if previous != nil {
+		previous.abort("run_superseded")
+	}
+	if p.resumeRuns == nil {
+		p.resumeRuns = make(map[string]*resumeRun)
+	}
+	p.resumeRuns[sid] = run
+	return run, false
+}
+
+func (p *ProcSupervisor) settleResumeRun(run *resumeRun) {
+	if run.settleStarting != nil {
+		run.settleStarting()
+	}
+	p.mu.Lock()
+	if p.resumeRuns[run.sessionID] == run {
+		delete(p.resumeRuns, run.sessionID)
+	}
+	close(run.settled)
+	p.mu.Unlock()
+	run.cancel(nil)
+}
+
+func (p *ProcSupervisor) waitForSupersededRun(run *resumeRun) bool {
+	timer := time.NewTimer(supersedeWaitBudget)
+	defer timer.Stop()
+	wait := func(settled <-chan struct{}) bool {
+		if settled == nil {
+			return true
+		}
+		select {
+		case <-settled:
+			return true
+		case <-timer.C:
+			return false
+		}
+	}
+	for previous := run.previous; previous != nil; previous = previous.previous {
+		if !wait(previous.settled) {
+			return false
+		}
+	}
+	if run.cancelled.Load() {
+		return true
+	}
+	p.mu.Lock()
+	sess, meta := p.sessions[run.sessionID], p.sessMeta[run.sessionID]
+	finishing := p.finishingRuns[run.sessionID]
+	p.mu.Unlock()
+	if sess != nil {
+		if meta.finished == nil {
+			return false
+		}
+		_ = p.killSession(run.sessionID, sess)
+		if !wait(meta.finished) {
+			return false
+		}
+	}
+	return wait(finishing.finished)
+}
+
+func (p *ProcSupervisor) noteRunFinishingLocked(sid string, meta sessionMeta) {
+	if meta.finished != nil {
+		if p.finishingRuns == nil {
+			p.finishingRuns = make(map[string]sessionMeta)
+		}
+		p.finishingRuns[sid] = meta
+	}
+}
+
+func (p *ProcSupervisor) finishRunCleanup(sid string, meta sessionMeta) {
+	if meta.finished == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.finishingRuns[sid].finished == meta.finished {
+		delete(p.finishingRuns, sid)
+	}
+	close(meta.finished)
+}
+
+func (p *ProcSupervisor) abortSessionStart(run *resumeRun, code string) {
+	p.finishResumeRun(run, code, false, "", nil)
+}
+
+type resumeSpawnError struct {
+	code  string
+	cause error
+}
+
+func (e resumeSpawnError) Error() string { return e.cause.Error() }
+func (e resumeSpawnError) Unwrap() error { return e.cause }
+
+func (p *ProcSupervisor) finishResumeSpawnFailure(run *resumeRun, err error, message string) {
+	var rejected sessionStartRejectedError
+	var barrier startBarrierFailed
+	var spawn resumeSpawnError
+	switch {
+	case run.cancelled.Load():
+		p.abortSessionStart(run, "resume_cancelled")
+	case errors.As(err, &rejected):
+		p.abortSessionStart(run, "start_rejected")
+	case errors.As(err, &barrier):
+		run.startDeliveryID = barrier.deliveryID
+		p.finishResumeRun(run, "start_barrier_cancelled", true, message, nil)
+	case errors.As(err, &spawn):
+		p.finishResumeRun(run, spawn.code, true, message, nil)
+	default:
+		p.finishResumeRun(run, "resume_failed", true, message, nil)
+	}
+}
+
+func (p *ProcSupervisor) finishResumeRun(run *resumeRun, code string, withError bool, message string, retryAfter *int) {
+	if !run.terminalSent.CompareAndSwap(false, true) {
+		return
+	}
+	if run.cancelled.Load() {
+		code, withError = run.reason.Load().(string), false
+	}
+	if run.runID == "" {
+		if withError {
+			p.emitSessionErrorForRequest(run.requestID, run.sessionID, code, message, "", retryAfter)
+		}
+		return
+	}
+	done := wire.SessionDone{SessionID: run.sessionID, RunID: run.runID, Code: code, Message: message}
+	if record, ok, _ := p.dshResumeState(run.sessionID); ok {
+		done.Resumable = acpStateResumable(record)
+	} else if record, ok := p.state.get(run.sessionID); ok {
+		done.Resumable = record.Ended && recordResumable(record)
+	}
+	if run.startDeliveryID != "" && p.finishResumeStartReservation != nil {
+		p.finishResumeStartReservation(run, done)
+	} else if frame, err := wire.NewFrame(wire.TypeSessionDone, done); err == nil {
+		p.emit(frame) // RelayLink persists terminal frames and retries transient outbox failures.
+	}
+	if withError {
+		if frame, err := wire.NewFrame(wire.TypeSessionError, wire.SessionError{
+			RunID: run.runID, SessionID: run.sessionID, RequestID: run.requestID,
+			Code: code, Message: message, RetryAfterSeconds: retryAfter,
+		}); err == nil {
+			p.emit(frame)
+		}
+	}
+}
+
+func resumeBarrierContext(ctx context.Context, run *resumeRun) context.Context {
+	if run == nil || run.runID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, resumeBarrierContextKey{}, run)
+}
+
+func (p *ProcSupervisor) PreflightPermissionSwitch(ctx context.Context, cmd wire.SessionKill) error {
+	p.mu.Lock()
+	sess, meta := p.sessions[cmd.SessionID], p.sessMeta[cmd.SessionID]
+	p.mu.Unlock()
+	if sess == nil || cmd.RunID != "" && meta.lifecycleRunID != cmd.RunID {
+		return errKillSessionNotFound
+	}
+	if cmd.Reason != "permission_switch" || !validResumePermissionMode(meta.vendor, cmd.PreflightMode) {
+		return errKillPermissionMode
+	}
+	if _, acp := sess.(*acpSession); acp {
+		if _, ok, err := p.dshResumeState(cmd.SessionID); err != nil || !ok {
+			return errKillResumeUnavailable
+		}
+	} else {
+		record, ok := p.state.get(cmd.SessionID)
+		if !ok || !recordResumable(record) || !probeVendorLogin(meta.vendor, meta.workspace).loggedIn {
+			return errKillResumeUnavailable
+		}
+	}
+	spec := p.cfg.AgentSpecFor(meta.vendor)
+	for _, mode := range []wire.PermissionMode{cmd.PreflightMode, meta.permissionMode} {
+		if ctx.Err() != nil || preflightPermissionModeFn(ctx, spec, meta.vendor, mode, meta.workspace) != nil {
+			return errKillPermissionMode
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.sessions[cmd.SessionID] != sess {
+		return errKillSessionNotFound
+	}
+	return nil
+}
+
+// Kill handles a user close without a run ID and also cancels pending resumes.
 func (p *ProcSupervisor) Kill(cmd wire.SessionKill) error {
 	p.mu.Lock()
 	sess := p.sessions[cmd.SessionID]
-	meta := p.sessMeta[cmd.SessionID]
+	run := p.resumeRuns[cmd.SessionID]
+	if run != nil {
+		run.abort("resume_cancelled")
+	}
 	p.mu.Unlock()
 	if sess == nil {
+		if run != nil {
+			return nil
+		}
 		return fmt.Errorf("session %s: %w", cmd.SessionID, errKillSessionNotFound)
 	}
-	if cmd.PreflightMode != "" {
-		if cmd.Reason != "permission_switch" ||
-			!validResumePermissionMode(meta.vendor, cmd.PreflightMode) ||
-			preflightPermissionMode(p.ctx, p.cfg.AgentSpecFor(meta.vendor), meta.vendor, cmd.PreflightMode, meta.workspace) != nil {
-			return errKillPermissionMode
-		}
-		p.mu.Lock()
-		current := p.sessions[cmd.SessionID] == sess
-		p.mu.Unlock()
-		if !current {
-			return errKillSessionNotFound
+	return p.killSession(cmd.SessionID, sess)
+}
+
+func (p *ProcSupervisor) KillRun(cmd wire.SessionKill) {
+	p.mu.Lock()
+	sess := p.sessions[cmd.SessionID]
+	if p.sessMeta[cmd.SessionID].lifecycleRunID != cmd.RunID {
+		sess = nil
+	}
+	if run := p.resumeRuns[cmd.SessionID]; sess == nil && run != nil && run.runID == cmd.RunID {
+		run.abort("resume_cancelled")
+	}
+	p.mu.Unlock()
+	if sess != nil {
+		if err := p.killSession(cmd.SessionID, sess); err != nil {
+			p.log.Warn("关闭指定运行失败", zap.String("session", cmd.SessionID), zap.String("run", cmd.RunID), zap.Error(err))
 		}
 	}
+}
+
+func (p *ProcSupervisor) killSession(sessionID string, sess adapter.Session) error {
 	// 用户的关闭意图先落本机记录：收尾 goroutine 可能卡在退出链路上迟迟不标结束，
 	// 之后任何一次重启都不该把这条已关闭的对话重新拉起（shell 无恢复语义，仍由收尾删记录）。
 	if p.state != nil {
-		if rec, ok := p.state.get(cmd.SessionID); ok && wire.VendorOf(rec.Vendor) != "shell" {
-			p.state.markEnded(cmd.SessionID, false)
+		if rec, ok := p.state.get(sessionID); ok && wire.VendorOf(rec.Vendor) != "shell" {
+			p.state.markEnded(sessionID, false)
 		}
 	}
 	// Close 关 transport → Run 读循环结束 → goroutine 自行从 map 删除并 emit session.done。
 	err := sess.Close()
 	// 收不完就强杀，再收不完就弃置 Run。阈值在这里取一次快照：看门 goroutine 运行中不读可改写的包级变量。
-	go p.watchKill(cmd.SessionID, sess, killWatchTimings{force: killForceAfter, abandon: killAbandonAfter, poll: killWatchPoll})
+	go p.watchKill(sessionID, sess, killWatchTimings{force: killForceAfter, abandon: killAbandonAfter, poll: killWatchPoll})
 	return err
 }
 

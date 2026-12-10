@@ -202,6 +202,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	conn.secretDeliveryCap = a.secretDeliveryAvailable && wire.HasCap(hello.Caps, wire.CapSecretDelivery)
 	conn.secretEligibleCap = wire.HasCap(hello.Caps, wire.CapSecretEligible)
 	conn.sessionResumeModeCap = wire.HasCap(hello.Caps, wire.CapSessionResumeModeV1)
+	conn.runCancelCap = wire.HasCap(hello.Caps, wire.CapSessionRunCancelV1)
 	conn.secretFieldsCap = conn.secretDeliveryCap && wire.HasCap(hello.Caps, wire.CapSecretFields)
 	conn.secretValueFormatCap = conn.secretDeliveryCap && wire.HasCap(hello.Caps, wire.CapSecretValueFormat)
 	// 智能体额度能力：旧 daemon 不声明则 relay 不下发未知帧，直接回

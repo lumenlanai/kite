@@ -31,6 +31,12 @@ func (a *App) applySessionReadyFact(machineID string, ev wire.SessionReady) erro
 	if !ok {
 		return fmt.Errorf("session.ready awaiting registration: %s", ev.SessionID)
 	}
+	if conn, connected := a.hub.DaemonConn(machineID); connected && conn.eventAckCap && ev.RunID != "" && s.MachineID == machineID {
+		if s.EndedAt != nil || s.RunID != ev.RunID || a.resumeRuns.get(s.ID, ev.RunID).state == resumeRunCanceling {
+			a.killDaemonRun(machineID, s.ID, ev.RunID)
+			return nil
+		}
+	}
 	if !a.phaseFrameAllowed(machineID, ev.SessionID, ev.RunID, wire.TypeSessionReady) {
 		return nil
 	}
@@ -39,6 +45,7 @@ func (a *App) applySessionReadyFact(machineID string, ev wire.SessionReady) erro
 			return err
 		}
 	}
+	a.resumeRuns.advance(s.ID, ev.RunID, resumeRunEstablished, time.Time{})
 	a.noteSessionStartSuccess(machineID, ev.SessionID, ev.RequestID)
 	a.finishPhaseStart(machineID, ev.RequestID, ev.SessionID)
 	a.initialSessionStarted(machineID, ev.SessionID)

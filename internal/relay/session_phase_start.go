@@ -41,6 +41,13 @@ func (a *App) agentEchoesRunID(machineID, agent string) bool {
 // 。恢复会话那一路在 上回带正确，所以只有新建按版本降级。
 const startRunIDEchoDaemon = "0.26.15"
 
+const resumeRunIDEchoDaemon = "0.26.14"
+
+func (a *App) resumeEchoesRunID(machineID string) bool {
+	machine, ok := a.registry.Get(machineID)
+	return ok && versionAtLeast(machine.DaemonVersion, resumeRunIDEchoDaemon)
+}
+
 // startEchoesRunID：新建会话是否走带 runId 的生命周期。低于 startRunIDEchoDaemon 的 daemon 一律走 legacy，
 // 与它的声明无关；读不出版本同样按 legacy（legacy 是所有旧 daemon 都走得通的那条路）。
 func (a *App) startEchoesRunID(machineID, agent string) bool {
@@ -179,14 +186,18 @@ func (a *App) failPhaseStart(machineID, requestID string, reasons ...string) {
 
 // Bind failure to the current preparing request. ACP keeps its durable request ID;
 // PTY may use an empty ID, which must still settle an authenticated startup failure.
-func (a *App) failPreparingResume(machineID, sessionID, requestID string) error {
+func (a *App) failPreparingResume(machineID, sessionID, requestID string, endCode ...string) error {
 	lock := a.sessions.sessionWriteLock(sessionID)
 	lock.Lock()
 	s, ok := a.sessions.Get(sessionID)
 	changed := false
 	var err error
 	if ok && s.MachineID == machineID && s.Phase == wire.PhasePreparing && ((s.PendingResumeRequestID != "" && s.PendingResumeRequestID == requestID) || (s.PendingResumeRequestID == "" && requestID == "" && s.StartRequestID == "")) {
-		changed, _, err = a.sessions.doneDurableLocked(sessionID, wire.DSRErrorStartFailed, true)
+		code := wire.DSRErrorStartFailed
+		if len(endCode) != 0 {
+			code = endCode[0]
+		}
+		changed, _, err = a.sessions.doneDurableLocked(sessionID, code, true)
 	}
 	lock.Unlock()
 	if err != nil {
@@ -199,4 +210,29 @@ func (a *App) failPreparingResume(machineID, sessionID, requestID string) error 
 		a.broadcastFleet()
 	}
 	return nil
+}
+
+func (a *App) closeFailedResumeLocked(machineID, sid, requestID, code string, phaseEnded bool) bool {
+	previous, found := a.sessions.Get(sid)
+	wasPreparing := found && (phaseEnded || previous.Phase == wire.PhasePreparing)
+	if wasPreparing {
+		a.sessions.SetResumeFailure(sid, code)
+		a.finishUpgradeActionResume(sid, "failed", code)
+	}
+	if !phaseEnded {
+		var endCode []string
+		if code == "resume_no_response" {
+			endCode = append(endCode, code)
+		}
+		if err := a.failPreparingResume(machineID, sid, requestID, endCode...); err != nil {
+			a.log.Warn("relay: 保存续接失败状态失败", zap.String("session", sid), zap.Error(err))
+			return false
+		}
+	}
+	a.resumeInflight.clear(sid)
+	if _, err := a.sessions.ClearPendingResume(sid, ""); err != nil {
+		a.log.Warn("relay: 续接失败后清 pending 失败", zap.String("session", sid), zap.Error(err))
+	}
+	current, found := a.sessions.Get(sid)
+	return wasPreparing && found && current.EndedAt != nil && !a.isPermissionSwitching(sid)
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/wire"
@@ -139,6 +140,33 @@ func TestPhaseStartLegacyFollowsRunIDEcho(t *testing.T) {
 				return
 			}
 			t.Fatal("no session start frame")
+		})
+	}
+}
+
+// T3 checks the resume and reconcile entry points with and without protocol support.
+func TestResumeRunIDEchoUsesDaemonVersion(t *testing.T) {
+	for _, version := range []string{"0.26.14", "0.26.13"} {
+		t.Run(version, func(t *testing.T) {
+			a, conn := newReliableResumeFixture(t)
+			a.registry.SetDaemonVersion(resumeTestMachine, version, "")
+			a.registry.ApplyReportedAgents(resumeTestMachine, []AgentInfo{{Name: "claude", Installed: true}}, MachineScope{})
+			_, _, _ = a.sessions.DoneDurable(resumeTestSID, "closed", true)
+			request := sendResumeFixture(t, a, conn)
+			modern := version == "0.26.14"
+			if (request.RunID != "") != modern {
+				t.Fatalf("resume runId = %q", request.RunID)
+			}
+			if _, _, err := a.sessions.DoneDurable(resumeTestSID, reconcileAbsentCode, true); err != nil {
+				t.Fatal(err)
+			}
+			a.resumeRuns.advance(resumeTestSID, request.RunID, resumeRunTerminal, time.Time{})
+			if !a.reconcileDaemonSessions(resumeTestMachine, wire.Hello{HasRunningSessions: true, RunningSessions: []string{resumeTestSID}}, false, 0) {
+				t.Fatal("reconciliation failed")
+			}
+			if current, _ := a.sessions.Get(resumeTestSID); current.PhaseLegacy == modern || current.RunID == "" || current.EndedAt != nil {
+				t.Fatalf("reconciled lifecycle = %+v", current)
+			}
 		})
 	}
 }

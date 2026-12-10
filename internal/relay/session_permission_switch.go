@@ -20,6 +20,16 @@ type permissionSwitch struct {
 	killError context.CancelCauseFunc
 }
 
+// Includes the daemon's 15-second preflight, process termination and delivery margin.
+const permissionSwitchStopBudget = 45 * time.Second
+
+func (a *App) withPermissionSwitchTimeout(ctx context.Context, budget time.Duration) (context.Context, context.CancelFunc) {
+	if a.permissionSwitchTimeout != nil {
+		return a.permissionSwitchTimeout(ctx, budget)
+	}
+	return context.WithTimeout(ctx, budget)
+}
+
 func (a *App) isPermissionSwitching(sid string) bool {
 	return a.permissionSwitchOf(sid) != nil
 }
@@ -60,13 +70,21 @@ func (a *App) notePermissionSwitchKillFailure(machine, sid, request, code string
 	return true
 }
 
-func (a *App) switchSessionPermission(ctx context.Context, owner, sid string, mode wire.PermissionMode) error {
+func (a *App) switchSessionPermission(ctx context.Context, owner, sid string, mode wire.PermissionMode) (switchErr error) {
 	unlock := a.lockSessionLifecycle(sid)
 	session, found := a.sessions.Get(sid)
 	if !found || session.StartedBy != owner || !session.Running || session.EndedAt != nil || !a.sessionAccessibleTo(owner, sid) {
 		unlock()
 		return errors.New("session_not_found")
 	}
+	defer func() {
+		result := "ok"
+		if switchErr != nil {
+			result = sanitizeReasonCode(switchErr.Error())
+		}
+		a.audit.Log(AuditEntry{Kind: AuditSessionResume, MachineID: session.MachineID, SessionID: sid,
+			Actor: owner, Result: result, Detail: "permission_switch mode=" + string(mode)})
+	}()
 	conn, online := a.hub.DaemonConn(session.MachineID)
 	if !online {
 		unlock()
@@ -83,7 +101,7 @@ func (a *App) switchSessionPermission(ctx context.Context, owner, sid string, mo
 	}
 	// Once the stop has been sent, finish or roll it back even if the browser disconnected.
 	ctx = context.WithoutCancel(ctx)
-	killDeadline, cancelDeadline := context.WithTimeout(ctx, 30*time.Second)
+	killDeadline, cancelDeadline := a.withPermissionSwitchTimeout(ctx, permissionSwitchStopBudget)
 	defer cancelDeadline()
 	killCtx, cancelKill := context.WithCancelCause(killDeadline)
 	defer cancelKill(nil)
@@ -95,10 +113,19 @@ func (a *App) switchSessionPermission(ctx context.Context, owner, sid string, mo
 		unlock()
 		return errors.New("switch_in_progress")
 	}
-	defer a.endPermissionSwitch(sid, switching)
-	frame, err := wire.NewFrame(wire.TypeSessionKill, wire.SessionKill{
+	backgroundRollback := false
+	defer func() {
+		if !backgroundRollback {
+			a.endPermissionSwitch(sid, switching)
+		}
+	}()
+	command := wire.SessionKill{
 		RequestID: switching.killID, SessionID: sid, Reason: "permission_switch", PreflightMode: mode,
-	})
+	}
+	if conn.eventAckCap && conn.runCancelCap && !session.PhaseLegacy {
+		command.RunID = session.RunID
+	}
+	frame, err := wire.NewFrame(wire.TypeSessionKill, command)
 	sent := err == nil && a.hub.sendToDaemonConn(conn, frame)
 	unlock()
 	if !sent {
@@ -108,13 +135,16 @@ func (a *App) switchSessionPermission(ctx context.Context, owner, sid string, mo
 		return found && current.EndedAt != nil
 	})
 	if err != nil {
-		a.replaySuppressedEndEffects(ctx, sid, switching)
 		if cause := context.Cause(killCtx); cause != nil && !errors.Is(cause, context.DeadlineExceeded) {
+			a.replaySuppressedEndEffects(ctx, sid, switching)
 			return cause
 		}
+		backgroundRollback = true
+		go a.resumeOriginalAfterSwitchTimeout(ctx, owner, sid, switching)
 		return errors.New("switch_timeout")
 	}
-	if a.resumeWithPermissionMode(ctx, owner, sid, mode) {
+	state, runCancelCap := a.resumeWithPermissionMode(ctx, owner, sid, mode)
+	if state == resumeRunEstablished {
 		name, _ := ctx.Value(ext.PermissionSwitchSecretNameKey{}).(string)
 		loc := agenttext.Normalize(session.AgentLocale)
 		text := agenttext.T(loc, "secret.notice.mode_switched", agenttext.P{"mode": mode, "name": name})
@@ -125,19 +155,43 @@ func (a *App) switchSessionPermission(ctx context.Context, owner, sid string, mo
 		}
 		return nil
 	}
-	if a.resumeWithPermissionMode(ctx, owner, sid, switching.original) {
-		return errors.New("switch_reverted")
+	if state != resumeRunUnconfirmed || runCancelCap {
+		if restored, _ := a.resumeWithPermissionMode(ctx, owner, sid, switching.original); restored == resumeRunEstablished {
+			return errors.New("switch_reverted")
+		}
 	}
 	a.replaySuppressedEndEffects(ctx, sid, switching)
 	return errors.New("switch_failed_ended")
 }
 
-func (a *App) resumeWithPermissionMode(ctx context.Context, owner, sid string, mode wire.PermissionMode) bool {
-	attempt, cancel := context.WithTimeout(ctx, 90*time.Second)
+func (a *App) resumeOriginalAfterSwitchTimeout(ctx context.Context, owner, sid string, switching *permissionSwitch) {
+	defer a.endPermissionSwitch(sid, switching)
+	wait, cancel := a.withPermissionSwitchTimeout(ctx, resumeAdmitBudgetTerm)
 	defer cancel()
-	if code := a.reopenSessionAs(attempt, owner, sid, "permission_switch", mode); code != "" {
-		return false
+	if _, _, err := a.waitSessionSB(wait, sid, func(current Session, found bool) bool {
+		return found && current.EndedAt != nil
+	}); err != nil {
+		return
 	}
+	if state, _ := a.resumeWithPermissionMode(ctx, owner, sid, switching.original); state != resumeRunEstablished {
+		a.replaySuppressedEndEffects(ctx, sid, switching)
+	}
+}
+
+func (a *App) resumeWithPermissionMode(ctx context.Context, owner, sid string, mode wire.PermissionMode) (resumeRunState, bool) {
+	var dispatch resumeDispatch
+	if code := a.reopenSessionAsWithDispatch(ctx, owner, sid, "permission_switch", mode, &dispatch); code != "" {
+		return resumeRunTerminal, false
+	}
+	if state := a.resumeRuns.await(ctx, sid, dispatch.runID); state != resumeRunUnknown {
+		return state, dispatch.runCancelCap
+	}
+	return a.legacyWaitResume(ctx, sid, mode, dispatch.runID), dispatch.runCancelCap
+}
+
+func (a *App) legacyWaitResume(ctx context.Context, sid string, mode wire.PermissionMode, runID string) resumeRunState {
+	attempt, cancel := a.withPermissionSwitchTimeout(ctx, 90*time.Second)
+	defer cancel()
 	session, found, err := a.waitSessionSB(attempt, sid, func(current Session, found bool) bool {
 		return found && (current.EndedAt != nil || current.Running && current.Phase != wire.PhasePreparing)
 	})
@@ -145,14 +199,22 @@ func (a *App) resumeWithPermissionMode(ctx context.Context, owner, sid string, m
 		unlock := a.lockSessionLifecycle(sid)
 		defer unlock()
 		sess, found := a.sessions.Get(sid)
-		if found && sess.Phase == wire.PhasePreparing {
+		if found && sess.RunID == runID && sess.Phase == wire.PhasePreparing {
 			_ = a.failPreparingResume(sess.MachineID, sid, sess.PendingResumeRequestID)
 			a.resumeInflight.clear(sid)
 			_, _ = a.sessions.ClearPendingResume(sid, "")
+			if ended, ok := a.sessions.Get(sid); ok && ended.EndedAt != nil {
+				if state := a.resumeRuns.closeWithoutDone(sid, runID); state != resumeRunUnknown {
+					return state
+				}
+			}
 		}
-		return false
+		return resumeRunTerminal
 	}
-	return found && session.EndedAt == nil && session.PermissionMode == string(mode)
+	if found && session.RunID == runID && session.EndedAt == nil && session.PermissionMode == string(mode) {
+		return resumeRunEstablished
+	}
+	return resumeRunTerminal
 }
 
 func (a *App) replaySuppressedEndEffects(ctx context.Context, sid string, switching *permissionSwitch) {
