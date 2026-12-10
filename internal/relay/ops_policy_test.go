@@ -195,6 +195,30 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		_, err := app.opsCalls().db.ExecContext(t.Context(), "UPDATE mcp_services SET cost_mode='direct' WHERE id=?", service.ServiceID)
 		mcpCheck.True(t, err != nil, "the MySQL enum must reject direct for cost")
 	})
+	t.Run("irreversible operations always ask", func(t *testing.T) {
+		policy := gin.H{"read": "off", "write": "direct", "cost": "off", "delete": "direct", "unrated": "off"}
+		written := web.Request(http.MethodPatch, path, gin.H{"policy": policy, "idempotencyKey": "delete-cap"})
+		mcpCheck.Equal(t, 200, written.Code, written.Body.String())
+		var connection wire.OpsConnection
+		mcpCheck.NoError(t, json.Unmarshal(written.Body.Bytes(), &connection))
+		mcpCheck.Equal(t, "ask", connection.Policy.Delete)
+		mcpCheck.True(t, connection.PolicyAdjustment != nil)
+		mcpCheck.Equal(t, "direct", connection.PolicyAdjustment.Requested)
+		mcpCheck.Equal(t, "ask", connection.PolicyAdjustment.Applied)
+		mcpCheck.Contains(t, connection.PolicyAdjustment.Message.ZH, "必须逐次确认")
+		fromAgent := frame(t, "kite_set_ops_policy", gin.H{"serviceId": service.ServiceID, "policy": policy, "reason": "Change permissions"})
+		mcpCheck.Equal(t, wire.ActionToolStatusOK, fromAgent.Status, fromAgent.Message)
+		mcpCheck.Contains(t, string(fromAgent.Data), `"policyAdjustment":`)
+		// Earlier catalogs could leave a direct write classification on a stored tool.
+		_, err := app.opsCalls().db.ExecContext(t.Context(), `UPDATE mcp_service_tools
+			SET risk='write',write_mode='direct' WHERE service_id=? AND tool_name='release_server'`, service.ServiceID)
+		mcpCheck.NoError(t, err)
+		release := frame(t, wire.MethodMCPServicesCall, wire.MCPServicesCall{
+			Name: "aliyun__release_server", Arguments: json.RawMessage(`{"region":"cn-hangzhou","instanceId":"i-fixture"}`),
+		})
+		mcpCheck.Equal(t, wire.ActionToolStatusOK, release.Status, release.Message)
+		mcpCheck.Contains(t, string(release.Data), `"status":"needs_confirmation"`)
+	})
 	t.Run("agent changes are atomic", func(t *testing.T) {
 		set := func(policy gin.H, reason string) map[string]any {
 			got := frame(t, "kite_set_ops_policy", gin.H{"serviceId": service.ServiceID, "policy": policy, "reason": reason})

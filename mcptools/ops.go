@@ -36,7 +36,7 @@ func OpsTools() []Tool {
 		"required": []string{"read", "write", "cost", "delete", "unrated"},
 		"properties": map[string]any{
 			"read": mode("direct", "off"), "write": mode("direct", "ask", "off"),
-			"cost": mode("ask", "off"), "delete": mode("ask", "off"), "unrated": mode("ask", "off"),
+			"cost": mode("ask", "off"), "delete": mode("ask", "off", "direct"), "unrated": mode("ask", "off"),
 		},
 	}
 	return []Tool{

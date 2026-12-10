@@ -21,6 +21,25 @@ func defaultOpsPolicy() wire.OpsPolicy {
 	return wire.OpsPolicy{Read: "direct", Write: "direct", Cost: "ask", Delete: "ask", Unrated: "ask"}
 }
 
+func opsDeleteMode(mode string) string {
+	if mode == "direct" {
+		return "ask"
+	}
+	return mode
+}
+
+func opsPolicyInput(policy wire.OpsPolicy) (wire.OpsPolicy, *wire.OpsPolicyAdjustment, error) {
+	var adjustment *wire.OpsPolicyAdjustment
+	if mode := opsDeleteMode(policy.Delete); mode != policy.Delete {
+		adjustment = &wire.OpsPolicyAdjustment{
+			Tier: "delete", Requested: policy.Delete, Applied: mode,
+			Message: opsPolicyText("ops.policy.delete_confirmation_required", nil),
+		}
+		policy.Delete = mode
+	}
+	return policy, adjustment, opsPolicyValidate(policy)
+}
+
 func opsPolicyValidate(p wire.OpsPolicy) error {
 	askOrOff := func(mode string) bool { return mode == "ask" || mode == "off" }
 	if (p.Read != "direct" && p.Read != "off") ||
@@ -128,7 +147,8 @@ func (a *App) patchOpsPolicy(c *gin.Context) {
 		writeOpsReply(c, nil, mcpFailure("mcp_input_invalid", ""))
 		return
 	}
-	if err := opsPolicyValidate(input.Policy); err != nil {
+	requested, adjustment, err := opsPolicyInput(input.Policy)
+	if err != nil {
 		writeOpsReply(c, nil, err)
 		return
 	}
@@ -138,9 +158,11 @@ func (a *App) patchOpsPolicy(c *gin.Context) {
 		writeOpsReply(c, nil, err)
 		return
 	}
-	policy, err := a.saveOpsPolicy(ctx, svc, mcpCaller{member: actor, via: "web"}, input.Policy, input.IdempotencyKey)
+	policy, err := a.saveOpsPolicy(ctx, svc, mcpCaller{member: actor, via: "web"}, requested, input.IdempotencyKey)
 	svc.Policy = policy
-	writeOpsReply(c, a.opsConnectionView(ctx, actor, svc), err)
+	view := a.opsConnectionView(ctx, actor, svc)
+	view.PolicyAdjustment = adjustment
+	writeOpsReply(c, view, err)
 }
 
 func (a *App) opsAgentCall(who mcpCaller, svc mcpService, tool mcpCatalogTool, raw json.RawMessage) opsCall {
@@ -161,9 +183,10 @@ func (a *App) opsAgentCall(who mcpCaller, svc mcpService, tool mcpCatalogTool, r
 }
 
 type opsPolicyResult struct {
-	Status     string          `json:"status"`
-	Policy     *wire.OpsPolicy `json:"policy,omitempty"`
-	DecisionID string          `json:"decisionId,omitempty"`
+	PolicyAdjustment *wire.OpsPolicyAdjustment `json:"policyAdjustment,omitempty"`
+	Status           string                    `json:"status"`
+	Policy           *wire.OpsPolicy           `json:"policy,omitempty"`
+	DecisionID       string                    `json:"decisionId,omitempty"`
 }
 
 func (a *App) setOpsPolicy(ctx context.Context, who mcpCaller, raw json.RawMessage) (opsPolicyResult, error) {
@@ -176,17 +199,18 @@ func (a *App) setOpsPolicy(ctx context.Context, who mcpCaller, raw json.RawMessa
 		strings.TrimSpace(input.Reason) == "" || len(input.Reason) > 2000 {
 		return opsPolicyResult{}, mcpFailure("mcp_input_invalid", "")
 	}
-	if err := opsPolicyValidate(input.Policy); err != nil {
+	requested, adjustment, err := opsPolicyInput(input.Policy)
+	if err != nil {
 		return opsPolicyResult{}, err
 	}
 	svc, err := a.opsPolicyService(ctx, who.member, input.ServiceID)
 	if err != nil {
 		return opsPolicyResult{}, err
 	}
-	change := opsPolicyChange{Before: svc.Policy, After: input.Policy}
+	change := opsPolicyChange{Before: svc.Policy, After: requested}
 	if !change.loosens() {
-		policy, err := a.saveOpsPolicy(ctx, svc, who, input.Policy, "")
-		return opsPolicyResult{Status: "succeeded", Policy: &policy}, err
+		policy, err := a.saveOpsPolicy(ctx, svc, who, requested, "")
+		return opsPolicyResult{Status: "succeeded", Policy: &policy, PolicyAdjustment: adjustment}, err
 	}
 	args, _ := json.Marshal(change)
 	tool := mcpCatalogTool{Name: opsPolicyTool, Risk: "write"}
@@ -208,7 +232,7 @@ func (a *App) setOpsPolicy(ctx context.Context, who mcpCaller, raw json.RawMessa
 			decisionID = initiatorCard
 		}
 	}
-	return opsPolicyResult{Status: "needs_confirmation", DecisionID: decisionID}, nil
+	return opsPolicyResult{Status: "needs_confirmation", DecisionID: decisionID, PolicyAdjustment: adjustment}, nil
 }
 
 func (a *App) saveOpsPolicy(ctx context.Context, svc mcpService, who mcpCaller, policy wire.OpsPolicy, key string) (wire.OpsPolicy, error) {

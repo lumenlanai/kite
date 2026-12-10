@@ -93,10 +93,21 @@ func opsPolicyFor(svc mcpService, tool mcpCatalogTool) string {
 	case "cost":
 		return policy.Cost
 	case "delete":
-		return policy.Delete
+		return opsDeleteMode(policy.Delete)
 	default:
 		return policy.Unrated
 	}
+}
+
+// Catalog deletions keep their confirmation requirement even when a stored
+// tool row predates the current catalog risk classification.
+func (a *App) opsCurrentToolRisk(svc mcpService, tool mcpCatalogTool) mcpCatalogTool {
+	if entry, found := a.mcp.catalog.Find(svc.CatalogID); found {
+		if definition, listed := entry.Tool(tool.Name); listed && definition.Risk == "delete" {
+			tool.Risk, tool.ReadOnly = "delete", false
+		}
+	}
+	return tool
 }
 
 func opsGate(svc mcpService, tool mcpCatalogTool, via string, attended, agent bool) opsVerdict {
@@ -565,7 +576,7 @@ func (a *App) authorizeOpsTool(ctx context.Context, member, serviceID, name stri
 	}
 	for _, candidate := range tools {
 		if candidate.Name == name || candidate.ExposedName == name {
-			tool = candidate
+			tool = a.opsCurrentToolRisk(service, candidate)
 			break
 		}
 	}

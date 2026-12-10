@@ -4379,8 +4379,15 @@ export interface OpsResources {
   name?: string
   policy?: OpsPolicy
 }
+export interface OpsPolicyAdjustment {
+  tier: 'delete'
+  requested: 'direct'
+  applied: 'ask'
+  message: LocalText
+}
 export interface OpsConnection {
   policy: OpsPolicy
+  policyAdjustment?: OpsPolicyAdjustment
   policyEditable: boolean
   access?: 'not_allowed'
   serviceId: string

@@ -128,6 +128,7 @@ func (a *App) mcpServicesList(ctx context.Context, identity mcpSessionIdentity) 
 			return list, err
 		}
 		for _, tool := range tools {
+			tool = a.opsCurrentToolRisk(s, tool)
 			if tool.Access == "blocked" || (!a.opsEnabled() && !identity.attended && !tool.ReadOnly) {
 				continue
 			}
@@ -242,6 +243,7 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 		return reject(mcpFailureCode(err))
 	}
 	if ops {
+		tool = a.opsCurrentToolRisk(service, tool)
 		call.setTool(service, tool, input.Arguments)
 		if service.Scope != "user" && call.Via == "session" {
 			call.Via = "team_member"

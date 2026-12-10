@@ -197,7 +197,8 @@ func (a *App) createOpsConnection(ctx context.Context, actor string, input opsCo
 		}
 		policy.Write = input.WriteMode
 	}
-	if err := opsPolicyValidate(policy); err != nil {
+	policy, adjustment, err := opsPolicyInput(policy)
+	if err != nil {
 		return nil, err
 	}
 	if input.IdempotencyKey == "" || len(input.IdempotencyKey) > 128 {
@@ -307,6 +308,12 @@ func (a *App) createOpsConnection(ctx context.Context, actor string, input opsCo
 		a.notifyMCPChanged(ctx, nil)
 	}
 	result := gin.H{"serviceId": id}
+	if adjustment != nil {
+		result["policy"] = svc.Policy
+		if svc.Policy.Delete == adjustment.Applied {
+			result["policyAdjustment"] = adjustment
+		}
+	}
 	if svc.Auth.ServerKey != nil {
 		result["serverTargetId"] = svc.Auth.ServerKey.TargetID
 	}

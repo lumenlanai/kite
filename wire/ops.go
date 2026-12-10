@@ -51,22 +51,30 @@ type OpsPolicy struct {
 	Unrated string `json:"unrated"`
 }
 
+type OpsPolicyAdjustment struct {
+	Tier      string    `json:"tier"`
+	Requested string    `json:"requested"`
+	Applied   string    `json:"applied"`
+	Message   LocalText `json:"message"`
+}
+
 type OpsConnection struct {
-	Policy         OpsPolicy     `json:"policy"`
-	PolicyEditable bool          `json:"policyEditable"`
-	Access         string        `json:"access,omitempty"`
-	ServiceID      string        `json:"serviceId"`
-	CatalogID      string        `json:"catalogId"`
-	Name           string        `json:"name"`
-	Account        string        `json:"account"`
-	Scope          string        `json:"scope"`
-	Health         string        `json:"health"`
-	HealthCode     string        `json:"healthCode,omitempty"`
-	ExpiresAt      string        `json:"expiresAt,omitempty"`
-	Egress         *OpsEgress    `json:"egress,omitempty"`
-	Billing        *OpsBilling   `json:"billing,omitempty"`
-	Resources      *OpsResources `json:"resources,omitempty"`
-	WriteMode      string        `json:"writeMode"`
+	PolicyAdjustment *OpsPolicyAdjustment `json:"policyAdjustment,omitempty"`
+	Policy           OpsPolicy            `json:"policy"`
+	PolicyEditable   bool                 `json:"policyEditable"`
+	Access           string               `json:"access,omitempty"`
+	ServiceID        string               `json:"serviceId"`
+	CatalogID        string               `json:"catalogId"`
+	Name             string               `json:"name"`
+	Account          string               `json:"account"`
+	Scope            string               `json:"scope"`
+	Health           string               `json:"health"`
+	HealthCode       string               `json:"healthCode,omitempty"`
+	ExpiresAt        string               `json:"expiresAt,omitempty"`
+	Egress           *OpsEgress           `json:"egress,omitempty"`
+	Billing          *OpsBilling          `json:"billing,omitempty"`
+	Resources        *OpsResources        `json:"resources,omitempty"`
+	WriteMode        string               `json:"writeMode"`
 }
 
 func (c OpsConnection) MarshalJSON() ([]byte, error) {
