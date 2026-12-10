@@ -492,6 +492,7 @@ export interface RuntimeOptions {
   imageInput?: boolean
   /** ACP 会话此刻能否把图片送给当前模型；缺省表示 PTY 或旧 daemon。DSH 需要仍在用握手时的模型。 */
   imageConn?: boolean
+  sendNowMode?: SendNowMode
   /** 这条连接可执行的对话命令，与 ConvSupport.commands 同源。 */
   commands?: ConvCommand[]
   /** 交给智能体的审批档位键；default = 智能体自己的默认档。只在新起会话的首个快照写，之后沿用。 */
@@ -3146,6 +3147,8 @@ export interface StagedItem {
   editing?: boolean
   leaseUntil?: number
 }
+export type SendNowMode = 'join' | 'turn_end' | 'terminal_queue' | 'none'
+
 export interface StagedList {
   sessionId: string
   rev: number
@@ -3158,6 +3161,7 @@ export interface StagedList {
   busy: boolean
   /** 这家能在一轮中途收下消息（Claude Code / Codex 终端为 true；DeepSeek 为 false）。 */
   sendNow: boolean
+  sendNowMode?: SendNowMode
 }
 /** daemon → relay only（审计线索）；fatal=这个会话已降级成只能看终端。 */
 export interface ConvShape {
@@ -3440,6 +3444,7 @@ export interface TermDelivered {
   generation?: string
   notSubmitted?: boolean
   erased?: boolean
+  returnedToStaged?: boolean
   attempt?: number
   via?: 'pty' | 'queue' | 'acp'
   /** relay 广播给网页时填的送达结论：pending / waiting / committed / queued / delivered / not_confirmed / failed。 */
@@ -3767,6 +3772,7 @@ export interface AgentCaps {
   dispatchable: boolean
   resume: boolean
   joinRunningTurn: boolean
+  sendNowMode?: SendNowMode
   status: 'full' | 'basic' | 'quiet'
   permissionModes: string[] | null
   unattendedWrite: boolean

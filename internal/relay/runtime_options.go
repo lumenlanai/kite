@@ -233,6 +233,28 @@ func (s *SessionStore) SetRuntimeOptions(sessionID string, options wire.RuntimeO
 		return false, nil
 	}
 	// 图片能力帧只带 ImageInput：并进已有快照，不动模型、深度、来源与时间；还没有快照就丢（启动帧会带上它）。
+	if options.Source == wire.RuntimeSourceSendNow {
+		if !wire.ValidSendNowMode(options.SendNowMode) || !isACPSession(snap) {
+			return false, nil
+		}
+		next := wire.CopyRuntimeOptionsForAgent(snap.RuntimeOptions, snap.Agent)
+		if next == nil {
+			next = receivedRuntimeOptions(&wire.RuntimeOptions{Source: wire.RuntimeSourceUnknown, SendNowMode: options.SendNowMode, At: s.now()}, s.now(), snap.Agent)
+		} else if next.SendNowMode == options.SendNowMode {
+			return false, nil
+		}
+		next.SendNowMode = options.SendNowMode
+		snap.RuntimeOptions = next
+		if err := s.persistRuntimeOptions(snap); err != nil {
+			return false, err
+		}
+		s.mu.Lock()
+		if current := s.sessions[sessionID]; current != nil {
+			current.RuntimeOptions = next
+		}
+		s.mu.Unlock()
+		return true, nil
+	}
 	if options.Source == "image_capability" {
 		if snap.RuntimeOptions == nil || sameBoolPtr(snap.RuntimeOptions.ImageInput, options.ImageInput) {
 			return false, nil
@@ -282,6 +304,9 @@ func (s *SessionStore) SetRuntimeOptions(sessionID string, options wire.RuntimeO
 	if next.ImageConn == nil && snap.RuntimeOptions != nil {
 		next.ImageConn = copyBoolPtr(snap.RuntimeOptions.ImageConn)
 	}
+	if next.SendNowMode == "" && snap.RuntimeOptions != nil {
+		next.SendNowMode = snap.RuntimeOptions.SendNowMode
+	}
 	if next.Commands == nil && snap.RuntimeOptions != nil {
 		next.Commands = snap.RuntimeOptions.Commands
 	}
@@ -292,7 +317,7 @@ func (s *SessionStore) SetRuntimeOptions(sessionID string, options wire.RuntimeO
 	}
 	next = wire.CopyRuntimeOptionsForAgent(next, snap.Agent)
 	next.ClearEffort = false // 一次性指令，用完不进快照、不进库
-	if snap.RuntimeOptions != nil && snap.RuntimeOptions.Model == next.Model && snap.RuntimeOptions.Effort == next.Effort && snap.RuntimeOptions.Source == next.Source && snap.RuntimeOptions.ModelUnknown == next.ModelUnknown && snap.RuntimeOptions.EffortUnknown == next.EffortUnknown && snap.RuntimeOptions.Permission == next.Permission && snap.RuntimeOptions.PermissionSource == next.PermissionSource && sameBoolPtr(snap.RuntimeOptions.ImageInput, next.ImageInput) && sameBoolPtr(snap.RuntimeOptions.ImageConn, next.ImageConn) && slices.Equal(snap.RuntimeOptions.Commands, next.Commands) && sameRuntimeChoices(snap.RuntimeOptions.Choices, next.Choices) {
+	if snap.RuntimeOptions != nil && snap.RuntimeOptions.Model == next.Model && snap.RuntimeOptions.Effort == next.Effort && snap.RuntimeOptions.Source == next.Source && snap.RuntimeOptions.ModelUnknown == next.ModelUnknown && snap.RuntimeOptions.EffortUnknown == next.EffortUnknown && snap.RuntimeOptions.Permission == next.Permission && snap.RuntimeOptions.PermissionSource == next.PermissionSource && sameBoolPtr(snap.RuntimeOptions.ImageInput, next.ImageInput) && sameBoolPtr(snap.RuntimeOptions.ImageConn, next.ImageConn) && snap.RuntimeOptions.SendNowMode == next.SendNowMode && slices.Equal(snap.RuntimeOptions.Commands, next.Commands) && sameRuntimeChoices(snap.RuntimeOptions.Choices, next.Choices) {
 		return false, nil // A replay or a confirmation without a value change is not a new snapshot.
 	}
 	snap.RuntimeOptions = next
@@ -317,7 +342,8 @@ func (a *App) handleRuntimeOptions(machineID string, f wire.Frame) {
 	if f.Decode(&event) != nil {
 		return
 	}
-	if _, ok := a.daemonSessionForLateFrame(machineID, event.SessionID, f.Type); !ok {
+	before, ok := a.daemonSessionForLateFrame(machineID, event.SessionID, f.Type)
+	if !ok {
 		return
 	}
 	changed, err := a.sessions.SetRuntimeOptions(event.SessionID, event.Options)
@@ -326,6 +352,9 @@ func (a *App) handleRuntimeOptions(machineID string, f wire.Frame) {
 		return
 	}
 	if sess, ok := a.sessions.Get(event.SessionID); ok {
+		if changed && a.sessionSendNowMode(before) != a.sessionSendNowMode(sess) {
+			a.pushBusyStaged(sess)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		if err := a.recordActionCarrier(ctx, sess, "runtime_options", digest.JSON(event), event.Options.At); err != nil {
 			a.noteActionTelemetryFailure(err)

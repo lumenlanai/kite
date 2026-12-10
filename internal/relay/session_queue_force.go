@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 
 	"github.com/lumenlanai/kite/lib/agents"
 	"github.com/lumenlanai/kite/wire"
@@ -127,12 +128,22 @@ func (a *App) sendQueueForceInput(ctx context.Context, actor string, s Session) 
 	if a.hub == nil || !a.hub.DaemonOnline(s.MachineID) {
 		return res, errors.New("machine_offline")
 	}
+	mode := a.sessionSendNowMode(s)
+	if isACPSession(s) && mode != wire.SendNowTurnEnd {
+		return res, errors.New("nothing_queued")
+	}
 	queued, err := a.nativeQueuedCount(ctx, s.ID)
 	if err != nil {
 		return res, errDeliveryUnavailable
 	}
-	if queued == 0 || isACPSession(s) {
+	if queued == 0 {
 		return res, errors.New("nothing_queued")
+	}
+	if mode == wire.SendNowTurnEnd {
+		if err := a.forceManagedQueue(ctx, actor, s); err != nil {
+			return res, err
+		}
+		return queueForceResult{Status: "sent", Queued: queued, Resubmit: true}, nil
 	}
 	vendor := wire.VendorOf(s.Vendor)
 	if _, known := wire.VendorSpecByName(vendor); !known {
@@ -179,6 +190,32 @@ func (a *App) sendQueueForceInput(ctx context.Context, actor string, s Session) 
 		}
 	}
 	return queueForceResult{Status: "sent", Queued: queued, Resubmit: codexResubmit}, nil
+}
+
+func (a *App) forceManagedQueue(ctx context.Context, actor string, s Session) error {
+	id := uuid.NewString()
+	wait := &webTermInputWait{sessionID: s.ID, machineID: s.MachineID, result: make(chan wire.TermInputResult, 1)}
+	a.termInputWaits.Store(id, wait)
+	defer a.termInputWaits.Delete(id)
+	a.markQueueForce(s.ID)
+	if code := a.relayTermInput(actor, nil, wire.TermInput{SessionID: s.ID, Intent: wire.TermInputIntentForceQueued, RequestID: id}); code != "" {
+		a.takeQueueForceMark(s.ID)
+		return errors.New(code)
+	}
+	timer := time.NewTimer(wire.DeliverReceiptWait)
+	defer timer.Stop()
+	select {
+	case res := <-wait.result:
+		if res.Result != "written" {
+			a.takeQueueForceMark(s.ID)
+			return errors.New(res.Reason)
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return errDeliveryUnavailable
+	}
 }
 
 // markQueueForce 记下「这个对话随后的那次 cancelled 结束由强制送达发起」。
@@ -236,7 +273,7 @@ func (a *App) postSessionQueueForce(c *gin.Context) {
 			status = http.StatusForbidden
 		case "invalid_input":
 			status = http.StatusBadRequest
-		case "nothing_queued", "unsupported_session", "session_unavailable", claudeQueueForceUpgrade:
+		case "nothing_queued", "unsupported_session", "session_unavailable", wire.DeliverReasonForceNotStopped, claudeQueueForceUpgrade:
 			status = http.StatusConflict
 		}
 		code := err.Error()

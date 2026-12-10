@@ -379,6 +379,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	identityHandedToProcess = true
 	providerKeyHanded = true
 	s.peer = acp.NewPeer(in, out, s.handleRequest, s.handleNotification)
+	s.peer.AfterRespond = s.afterACPResponse
 	peerDone := make(chan struct{})
 	go func() {
 		waitErr := wait()
@@ -556,6 +557,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	// 连接收不了图片要随 session.started 交出去：网页据此在发送前说「这个对话发不了图片」，
 	// 提前校验图片能力，避免用户发送图片后整条消息被拒。
 	p.recordImageConn(sessionID, s.imageConn())
+	p.recordSendNowMode(sessionID, s.sendNowMode)
 	p.recordConnCommands(sessionID, s.commands())
 	s.mu.Lock()
 	if !resume {

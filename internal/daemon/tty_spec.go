@@ -513,7 +513,7 @@ var kiteAutoAllowedTools = func() []string {
 // Codex 不在这里：它的插话走官方接口（turn/steer），见 codex_proto_deliver.go。
 // OpenCode 2.x：忙时回车默认是 steer，进它自己的收件箱、在下一个步骤边界收下，不打断当前一轮
 // （OpenCode 2.2.6 在 Windows ConPTY 上以 session.inbox.enqueued 的 delivery=steer 回执确认）。
-// 新增一家就改这一处，relay 只按 daemon 的 hello 能力决定发不发 Join。
+// 新增一家就在能力登记里补上实测记录。界面按钮按 daemon 上报的 sendNowMode 渲染。
 func ttyJoinsRunningTurn(vendor string) bool {
 	return ttySpecFor(vendor).joinsRunningTurn
 }

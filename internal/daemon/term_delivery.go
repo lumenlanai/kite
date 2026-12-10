@@ -20,12 +20,6 @@ import (
 func (p *ProcSupervisor) deliverOnce(cmd wire.TermDeliver, admitted ...func()) (res wire.TermDelivered) {
 	// DSH 的 ACP 对象自带 FIFO 与账本，送达交给它（回报由对象自己上行）；对象还没写出时这里只给「在等」。
 	if ds := p.acpSessionFor(cmd.SessionID); ds != nil {
-		// ACP 承载一轮只吃一条 prompt，FIFO 排队、不能插话：并入请求如实回等待原因。
-		if cmd.Join {
-			res.SessionID, res.DeliveryID = cmd.SessionID, cmd.DeliveryID
-			res.Outcome, res.Reason = wire.DeliverWaiting, wire.WaitTurnNoInterject
-			return res
-		}
 		res = ds.Deliver(cmd)
 		if res.Outcome == "" {
 			res.Outcome, res.Reason = wire.DeliverWaiting, wire.WaitTurn

@@ -18,6 +18,7 @@ type webTermInputWait struct {
 	machineID     string
 	boundary      turnStartBoundary
 	timer         *time.Timer
+	result        chan wire.TermInputResult // synchronous control requests, without a browser origin
 }
 
 func (a *App) routeWebTermInput(actor string, origin *wsConn, cmd wire.TermInput) string {
@@ -85,6 +86,13 @@ func (a *App) noteWebTermInputResult(machineID string, ev wire.TermInputResult) 
 	}
 	p := value.(*webTermInputWait)
 	if p.machineID != machineID || p.sessionID != ev.SessionID {
+		return
+	}
+	if p.result != nil {
+		select {
+		case p.result <- ev:
+		default:
+		}
 		return
 	}
 	a.finishWebTermInput(ev.RequestID, ev.Result, ev.Reason)

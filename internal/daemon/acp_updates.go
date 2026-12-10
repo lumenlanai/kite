@@ -716,6 +716,16 @@ func (s *acpSession) handleRequest(ctx context.Context, req acp.Request) (any, *
 		s.noteIgnored(s.acpDiagKey("request", req.Method))
 		return nil, &acp.Error{Code: -32601, Message: "method not implemented by Kite ACP client"}
 	}
+	// Pair every permission response, including automatic answers and validation
+	// errors, with AfterRespond. Manual answers increment before waking the waiter.
+	counted := false
+	defer func() {
+		if !counted {
+			s.mu.Lock()
+			s.permRespPending++
+			s.mu.Unlock()
+		}
+	}()
 	var p struct {
 		SessionID string                `json:"sessionId"`
 		Options   []acpPermissionOption `json:"options"`
@@ -822,6 +832,7 @@ func (s *acpSession) handleRequest(ctx context.Context, req acp.Request) (any, *
 	s.outFrame(wire.TypePermissionReq, permission)
 	select {
 	case out := <-w.result:
+		counted = true
 		return out, nil
 	case <-ctx.Done():
 		return dshCancelledOutcome, nil
@@ -879,6 +890,30 @@ func (s *acpSession) closeWaitLocked(w *dshWait, state string) {
 	}
 }
 
+func (s *acpSession) hasBlockingPermissionLocked() bool {
+	if s.permRespPending > 0 {
+		return true
+	}
+	for _, w := range s.waits {
+		if w.kind == dshWaitPermission && !w.taken {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *acpSession) afterACPResponse(method string) {
+	if method != "session/request_permission" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.permRespPending > 0 {
+		s.permRespPending--
+	}
+	s.releaseHeldLocked()
+}
+
 // cancelWaitsLocked：这一轮结束或被取消，所有还开着的批准以 cancelled 应答（ACP 要求，不等用户点）；
 // 非阻塞提问卡跨轮保留，不动。
 func (s *acpSession) cancelWaitsLocked() {
@@ -887,6 +922,7 @@ func (s *acpSession) cancelWaitsLocked() {
 			continue
 		}
 		w.taken = true
+		s.permRespPending++
 		w.result <- dshCancelledOutcome
 		s.closeWaitLocked(w, wire.ConvWaitWithdrawn)
 	}
@@ -920,6 +956,9 @@ func (s *acpSession) answerLocked(waitID string, choose func(w *dshWait) (map[st
 	}
 	w.taken = true
 	if w.result != nil {
+		if w.kind == dshWaitPermission {
+			s.permRespPending++
+		}
 		w.result <- outcome
 	}
 	s.closeWaitLocked(w, wire.ConvWaitAnswered)

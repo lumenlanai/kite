@@ -311,11 +311,14 @@ func carrierFor(vendor string) carrierKind {
 	return carrierPTY
 }
 
-func newACPAgentRow(profile acpProfile, reference string, report verifyNote) agentRow {
-	profile.reportChannelVerified = report.level == verifyReal || report.level == verifyViaRepresentative
-	notes := []verifyNote{
+func newACPAgentRow(profile acpProfile, reference string, verified ...verifyNote) agentRow {
+	notes := append([]verifyNote{
 		{capability: "transport", form: "acp-stdio", source: reference, level: verifyDocumented},
-		report,
+	}, verified...)
+	for _, note := range verified {
+		if note.capability == "report" && (note.level == verifyReal || note.level == verifyViaRepresentative) {
+			profile.reportChannelVerified = true
+		}
 	}
 	return agentRow{acp: &profile, carrier: carrierACP, tty: defaultTTYSpec(), ttyOnly: true,
 		nativeDelivery: wire.DeliveredOnResponse, verified: notes,
@@ -349,6 +352,7 @@ var agentRows = map[string]agentRow{
 	// 真机门：default、auto、bypassPermissions 在 Linux 上均取到值，上行无明文。
 	"antigravity": withAntigravityFiles(withSecretDelivery(newACPAgentRow(acpProfile{
 		argv: []string{"acp"}, minVersion: "1.5.16", resume: acpResumeSession | acpLoadSession,
+		sendNow: sendNowRule{mode: wire.SendNowJoin, minVersion: "1.5.27"},
 		keyEnv:  "GEMINI_API_KEY",
 		factory: []wire.PermissionMode{"auto", "bypassPermissions"},
 		ownMCPCall: func(raw json.RawMessage) (server, tool string, ok bool) {
@@ -369,7 +373,8 @@ var agentRows = map[string]agentRow{
 			"bypassPermissions":         {args: []string{"--dangerously-skip-permissions"}, argsBefore: "acp", reach: permissionAll},
 		},
 	}, "https://antigravity.google/docs/ide/extensions/acp/",
-		verifyNote{capability: "report", form: "acp-session-mcp", source: "TestRealCLI_DSH_MCP/antigravity (1.5.23)", level: verifyReal}),
+		verifyNote{capability: "report", form: "acp-session-mcp", source: "TestRealCLI_DSH_MCP/antigravity (1.5.23)", level: verifyReal},
+		verifyNote{capability: "send-now", form: "acp-stdio", source: "TestRealCLIACPSendNow/antigravity", level: verifyReal}),
 		secretCheckRecord{os: "linux", permissionModes: []string{"default", "auto", "bypassPermissions"}, evidence: "TestRealCLISecretDeliveryAgents/antigravity", level: verifyReal})),
 	// 真机门：Grok 1.0.104 的 default 和 auto 在 Linux 上均取到值，上行无明文。
 	"grok": withSecretDelivery(newACPAgentRow(acpProfile{
@@ -1251,6 +1256,7 @@ var agentRows = map[string]agentRow{
 		acpUpgradeNotice:    true,
 		startBudget:         runtimeACPBudget,
 		acp:                 &acpProfileDSH,
+		verified:            []verifyNote{{capability: "send-now", form: "acp-stdio", source: "TestRealCLIACPSendNow/deepseek-harness", level: verifyReal}},
 		readOnlyWork:        true,
 		acpPermissions:      dshPermissionModes,
 		nativeDelivery:      wire.DeliveredOnResponse,

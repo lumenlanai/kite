@@ -112,6 +112,35 @@ describe('原生排队中的消息', () => {
     expect(w.text()).toContain('让智能体马上处理这条消息')
   })
 
+  it('代管队列没有终端计数时也能单条撤回', async () => {
+    seed()
+    const first = queued('managed-a', '退回这条', 5000, { queuedUntil: 'turn_end' })
+    const second = queued('managed-b', '保留这条', 3000, { queuedUntil: 'turn_end' })
+    listMessages.mockResolvedValue({ items: [first, second], pendingDeliveryCount: 0 })
+    cancelMessage.mockImplementation(async () => {
+      listMessages.mockResolvedValue({ items: [
+        { ...first, state: 'failed', outcome: 'failed', reason: 'withdrawn' }, second,
+      ], pendingDeliveryCount: 0 })
+      return {}
+    })
+    useStagedStore().apply({ sessionId: 's1', rev: 1, mode: 'auto', max: 10, busy: true,
+      sendNow: true, sendNowMode: 'turn_end', items: [] })
+    await mountPane({ ...session, agent: 'deepseek-harness', vendor: 'deepseek-harness' })
+    const buttons = w.findAll('[data-testid="chat-user-queue-withdraw"]')
+    expect(buttons).toHaveLength(2)
+    expect(buttons.every((button) => button.text() === '撤回到待发送')).toBe(true)
+    expect(buttons[0]!.attributes('title')).toBe('撤回到待发送')
+    expect(forceBtn().element.closest('[data-testid="chat-user"]')?.textContent).toContain('退回这条')
+    await buttons[0]!.trigger('click')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(2000)
+    await flushPromises()
+    expect(cancelMessage.mock.calls).toEqual([['s1', 'managed-a']])
+    expect(w.text()).not.toContain('退回这条')
+    expect(w.text()).toContain('保留这条')
+    expect((w.get('[data-testid="chat-composer-input"]').element as HTMLTextAreaElement).value).toBe('')
+  })
+
   it('撤回把排队里的全部退回待发送，不放回输入框；没成时如实说仍在排队', async () => {
     seed({ count: 2 })
     listMessages.mockResolvedValue({ items: [queued('d1', '先别跑测试', 5000), queued('d2', '看一下日志', 3000)], pendingDeliveryCount: 0 })

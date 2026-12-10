@@ -192,7 +192,15 @@ type acpSession struct {
 	lastPlanSig       string
 	led               deliveryLedger
 	fifo              []*deliveryItem
-	inflight          *deliveryItem // 正在写或等响应的那一条
+	inflight          *deliveryItem // FIFO slot; turnPrompts owns the active ACP requests
+	sendNowMode       string
+	turnPrompts       []*deliveryItem
+	held              []*deliveryItem
+	unconfirmedJoin   *deliveryItem
+	permRespPending   int
+	stopRequested     bool
+	forcePending      bool
+	lane              writeLane
 	turnSeq           int
 	resumed           bool
 	resumeMethod      string
@@ -246,6 +254,9 @@ type acpSession struct {
 }
 
 type dshTurn struct {
+	lastSuccess  uint64
+	stopReason   string
+	promptError  *acp.Error
 	rpcFailure   *wire.TurnFailure // J13 original RPC envelope, retained only for unknown-error handoff
 	runID        string            // captured at open; a late callback cannot borrow the next run
 	key          string
@@ -434,9 +445,7 @@ func (s *acpSession) ForceKill() error {
 		if s.text.timer != nil {
 			s.text.timer.Stop()
 		}
-		if s.inflight != nil && s.inflight.timer != nil {
-			s.inflight.timer.Stop()
-		}
+		s.closeDeliveryPromptsLocked()
 		for _, it := range s.fifo {
 			if it.timer != nil {
 				it.timer.Stop()
@@ -628,6 +637,7 @@ func (s *acpSession) handshake(parent context.Context, resumeID string) error {
 		return errDSHClosed
 	}
 	s.agentID = created.SessionID
+	s.sendNowMode = s.profile.sendNowAt(initialized.AgentInfo.Version)
 	s.rememberNativeIDLocked(s.agentID)
 	s.resumed = resumeID != ""
 	s.resumeMethod = resumeMethod
@@ -636,6 +646,9 @@ func (s *acpSession) handshake(parent context.Context, resumeID string) error {
 	s.imageModel = s.modelRawLocked()
 	s.state = dshIdle
 	s.handshakeAt = s.clock.Now()
+	s.outFrame(wire.TypeSessionRuntimeOptions, wire.SessionRuntimeOptions{
+		SessionID: s.id, Options: wire.RuntimeOptions{Source: wire.RuntimeSourceSendNow, At: s.handshakeAt, SendNowMode: s.sendNowMode},
+	})
 	s.proj.SetCommands(s.commandsLocked())
 	s.rec.add(s.clock.Now(), "session", map[string]any{"runId": s.runID, "nativeId": s.agentID, "resumed": resumeID != ""})
 	s.saveStateLocked()
@@ -794,14 +807,7 @@ func (s *acpSession) closeLocked(via, code, message string, cause error) {
 	}
 	now := s.clock.Now()
 	// 送达：可能已经写出的一律 uncertain（不重发）；没写出的 relay 送达能证明没发出；REPL 本地的留在账本里，续接后接着发。
-	if it := s.inflight; it != nil {
-		if !it.answeredEarly {
-			s.finishItemLocked(it, wire.DeliverNotConfirmed, wire.DeliverReasonUncertain, true)
-		} else {
-			s.settleLedgerLocked(it, wire.DeliverNotConfirmed, wire.DeliverReasonUncertain)
-		}
-		s.inflight = nil
-	}
+	s.closeDeliveryPromptsLocked()
 	for _, it := range s.fifo {
 		if it.timer != nil {
 			it.timer.Stop()

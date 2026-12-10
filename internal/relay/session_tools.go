@@ -323,7 +323,7 @@ func (a *App) sessionToolRead(ctx context.Context, owner, method string, raw jso
 			return nil, err
 		}
 		for i := range recent {
-			recent[i].QueuedUntil = a.queuedUntilOf(recent[i].queuedDelivery, s.Vendor)
+			recent[i].QueuedUntil = a.queuedUntilOf(recent[i].queuedDelivery, s)
 		}
 		out["recentDeliveries"] = recent
 		if modelStop, err := a.modelStopView(ctx, s); err != nil {
@@ -761,7 +761,7 @@ func (a *App) executeSessionToolWrite(ctx context.Context, owner, method string,
 				return d, err
 			}
 			d = a.awaitDeliveryReceipt(ctx, d)
-			return a.withQuestionRef(sessionDeliveryReceipt{sessionDelivery: d, Receipt: receiptOf(d), QueuedUntil: a.queuedUntilOf(d, s.Vendor)}), nil
+			return a.withQuestionRef(sessionDeliveryReceipt{sessionDelivery: d, Receipt: receiptOf(d), QueuedUntil: a.queuedUntilOf(d, s)}), nil
 		}
 		if strings.TrimSpace(p.Text) == "" || strings.ContainsAny(p.Text, "\x00\x1b") {
 			return nil, fmt.Errorf("invalid_text")

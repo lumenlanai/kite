@@ -547,10 +547,10 @@ const forceView = computed<'none' | 'available' | 'busy'>(() => {
   if (!hasQueuedBubble.value) return 'none'
   return forceState.value !== 'idle' ? 'busy' : 'available'
 })
-// 撤回排队：排队里的全部退回待发送。正在撤回或正在强制送达时两个按钮都置灰，免得一先一后打架。
+const managedQueue = computed(() => (stagedList.value?.sendNowMode ?? props.session.runtimeOptions?.sendNowMode) === 'turn_end')
 const withdrawingQueue = ref(false)
 const queueWithdrawView = computed<'none' | 'available' | 'busy'>(() => {
-  if (!hasNativeQueuedBubble.value || !(liveQueue.value?.count ?? 0)) return 'none'
+  if (!hasNativeQueuedBubble.value || (!managedQueue.value && !liveQueue.value?.count)) return 'none'
   return withdrawingQueue.value || forceState.value !== 'idle' ? 'busy' : 'available'
 })
 const QUEUE_WITHDRAW_NOTE: Record<string, 'delQueueWithdrawInputBusy' | 'delQueueWithdrawAsking' | 'delQueueWithdrawOffline' | 'delQueueWithdrawNeedsUpdate'> = {
@@ -1120,7 +1120,8 @@ onBeforeUnmount(() => {
       @force-queued="onForceQueued"
       :idle-compacting-since="idleCompactingSince"
       :force="forceView"
-      :force-all="(liveQueue?.count ?? 0) > 1"
+      :force-all="!managedQueue && (liveQueue?.count ?? 0) > 1"
+      :managed-queue="managedQueue"
       :queue-withdraw="queueWithdrawView"
       @stop-turn="onStop"
       @withdraw-reply="(e: Waiting) => onReplyAction(e, 'withdraw')"

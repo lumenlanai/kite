@@ -484,7 +484,7 @@ func (a *App) sendSessionToolInput(ctx context.Context, owner string, s Session,
 			return d, err
 		}
 		d = a.awaitDeliveryReceipt(ctx, d)
-		return a.withQuestionRef(sessionDeliveryReceipt{sessionDelivery: d, Receipt: receiptOf(d), QueuedUntil: a.queuedUntilOf(d, s.Vendor)}), nil
+		return a.withQuestionRef(sessionDeliveryReceipt{sessionDelivery: d, Receipt: receiptOf(d), QueuedUntil: a.queuedUntilOf(d, s)}), nil
 	}
 	// Prevalidate the whole operation. Only validation + the first enqueue is
 	// serialized with question updates, never the enter-settle pause. Once
