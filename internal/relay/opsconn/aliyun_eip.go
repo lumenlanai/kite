@@ -11,6 +11,7 @@ import (
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/kit/agenttext"
+	"github.com/lumenlanai/kite/relay/schedule"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -44,20 +45,15 @@ func (a aliyun) eip(ctx context.Context, cred *OpsCredential, region, id string)
 	return rows[0], nil
 }
 
-func aliWait(ctx context.Context, probe func() (bool, error)) error {
-	for {
-		done, err := probe()
+func aliWait(ctx context.Context, probe func(context.Context) (bool, error)) error {
+	policy := schedule.RetryPolicy{Budget: 60 * time.Second, InitialInterval: time.Second}
+	return schedule.Retry(ctx, "ops.aliyun.transition", policy, func(attempt context.Context) (bool, error) {
+		done, err := probe(attempt)
 		if done || err != nil {
-			return err
+			return false, err
 		}
-		timer := time.NewTimer(time.Second)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
-	}
+		return true, context.DeadlineExceeded
+	})
 }
 
 func (a aliyun) allocateEIP(ctx context.Context, cred *OpsCredential, spec ext.OpsServerSpec, callID string) (aliEIP, error) {
@@ -86,8 +82,8 @@ func (a aliyun) allocateEIP(ctx context.Context, cred *OpsCredential, spec ext.O
 
 func (a aliyun) waitEIP(ctx context.Context, cred *OpsCredential, region, id, instance, status string) (aliEIP, error) {
 	var result aliEIP
-	err := aliWait(ctx, func() (bool, error) {
-		row, err := a.eip(ctx, cred, region, id)
+	err := aliWait(ctx, func(attempt context.Context) (bool, error) {
+		row, err := a.eip(attempt, cred, region, id)
 		if errors.Is(err, ErrInstanceMissing) {
 			return false, nil
 		}

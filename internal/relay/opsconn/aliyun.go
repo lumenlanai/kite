@@ -807,8 +807,8 @@ func (a aliyun) create(ctx context.Context, cred *OpsCredential, in aliArgs, cal
 		if err != nil {
 			return nil, aliPartialCreate(err)
 		}
-		if err := aliWait(ctx, func() (bool, error) {
-			instance, err := a.instance(ctx, cred, cloudArgs{Region: spec.Region, InstanceID: id})
+		if err := aliWait(ctx, func(attempt context.Context) (bool, error) {
+			instance, err := a.instance(attempt, cred, cloudArgs{Region: spec.Region, InstanceID: id})
 			if errors.Is(err, ErrInstanceMissing) {
 				return false, nil
 			}

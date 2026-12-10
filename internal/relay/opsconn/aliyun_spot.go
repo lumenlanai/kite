@@ -483,6 +483,11 @@ func (a aliyun) enhancedQuote(ctx context.Context, cred *OpsCredential, in aliAr
 	if start {
 		label = "ops.preview.start_server"
 	}
+	estimate := moneyMinor(total, 730, prices.Currency)
+	if start {
+		total = prices.ComputePerHour
+		estimate = nil
+	}
 	unit := moneyMinor(total, 1, prices.Currency)
 	if unit == nil {
 		return nil, errBadReply
@@ -496,7 +501,7 @@ func (a aliyun) enhancedQuote(ctx context.Context, cred *OpsCredential, in aliAr
 		OpsPreview: wire.OpsPreview{
 			Summary: wire.LocalText{ZH: agenttext.T(agenttext.ZH, label, nil), EN: agenttext.T(agenttext.EN, label, nil)},
 			Lines:   aliQuoteLines(quote, start),
-			Quote:   &wire.OpsQuote{Unit: *unit, Per: "hour", MonthlyEstimate: moneyMinor(total, 730, prices.Currency)},
+			Quote:   &wire.OpsQuote{Unit: *unit, Per: "hour", MonthlyEstimate: estimate},
 		},
 		HashFields: []any{spec, quote.PriceCeiling}, Spec: spec, ServerQuote: quote,
 	}
