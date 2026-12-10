@@ -216,7 +216,7 @@ describe('新建对话的就绪检查与密钥入口', () => {
     const on = await mountComposer(variant('zz-agent', true), 'easy', createPinia(), 'zz-agent')
     expect(readinessCheck.mock.calls).toEqual([['m1', 'zz-agent']])
     expect(on.get('[data-testid="nwc-readiness"]').attributes('data-state')).toBe('checking')
-    expect(on.get('[data-testid="nwc-agent-key"]').text()).toContain('Zz Harness')
+    expect(on.get('[data-testid="nwc-agent-key"]').text()).toContain('还没有保存 Zz 密钥') // 显示名取后台给的「Zz Harness」，密钥文案去掉 Harness 后缀
     on.unmount()
 
     readinessCheck.mockClear()
