@@ -87,8 +87,10 @@ async function verify(width, height, theme, lang) {
     check(firstActive === 'retained', 'screen did not mount before collapse')
     await page.locator(id('term-dock-hide')).click()
     check((await button.innerText()).trim() === copy.two, 'two-session label')
-    check(same(buttonBefore, await rects(page, id('ops-terminal'))), 'button changes geometry when count replaces label')
-    check(same(before, await rects(page, resourceRow)), 'resource cells shift after collapse')
+    const buttonAfter = await rects(page, id('ops-terminal'))
+    const after = await rects(page, resourceRow)
+    check(same(buttonBefore, buttonAfter), `button geometry ${JSON.stringify(buttonBefore)} → ${JSON.stringify(buttonAfter)}`)
+    check(same(before, after), `resource cells after collapse ${JSON.stringify(before)} → ${JSON.stringify(after)}`)
     await button.click()
     await page.locator(`${id('term-dock')}[data-state="open"]`).waitFor()
     check(await page.locator(id('term-dock-tab')).count() === 2, 'reopen creates a duplicate tab')
@@ -136,7 +138,7 @@ async function verify(width, height, theme, lang) {
         target: { kind: 'server', name: ended ? 'Archive server' : 'Build server', address: '192.0.2.55' },
         kind: 'ssh', agent: 'shell', vendor: 'shell', workspace: '', tui: true, running: !ended,
         startedAt: time(minutes), updatedAt: time(minutes), endedAt: ended ? time(1) : undefined,
-        lastCommand: { text: ended ? 'pwd' : 'tail -f app.log', running: !ended, at: time(1) },
+        lastCommand: { text: ended ? 'pwd' : 'tail -f app.log', running: !ended, at: Date.parse(time(1)) },
         task: { id: `tk-geometry-${index}`, role: 'main', title: `term-geometry-${index}` },
       })
       fleet.sessions = [

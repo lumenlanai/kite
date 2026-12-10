@@ -646,6 +646,9 @@ const title = computed(() => t(OPS_NAV_KEY))
 .ops-cat { display: flex; flex-direction: column; gap: 4px; text-align: left; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper-2); font: inherit; cursor: pointer; color: var(--ink); }
 .ops-cat:hover { border-color: var(--azure-soft); background: var(--azure-wash); }
 .ops-cat span { font-size: 12px; color: var(--ink-faint); }
+@media (681px <= width <= 760px) {
+  .ops-body { grid-template-columns: 156px minmax(0, 1fr); }
+}
 @media (max-width: 680px) {
   .ops { padding: 12px 16px; }
   .ops-body { grid-template-columns: 1fr; }

@@ -216,8 +216,8 @@ function groupWork(
     group.total++
     if (terminalOpen(s)) group.active++
     const commandAt = s.lastCommand?.at
-    const commandTime = typeof commandAt === 'number' && Number.isFinite(commandAt) && Math.abs(commandAt) <= 8.64e15
-      ? new Date(commandAt).toISOString() : typeof commandAt === 'string' ? commandAt : undefined
+    const commandTime = commandAt && Number.isFinite(commandAt) && commandAt > 0 && commandAt <= 8.64e15
+      ? new Date(commandAt).toISOString() : undefined
     group.latest = latestOf(latestOf(group.latest, { createdAt: s.startedAt, endedAt: s.endedAt }), { createdAt: commandTime })
     placed.add(s.id)
     if (task) absorbedTasks.add(task.id)
