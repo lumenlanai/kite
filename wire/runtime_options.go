@@ -12,10 +12,11 @@ import (
 // RuntimeOptions is the session's concrete snapshot, never an alias or current machine setting.
 // Only whitelisted values, the trigger and its time cross this boundary.
 type RuntimeOptions struct {
-	Model  string    `json:"model,omitempty"`
-	Effort string    `json:"effort,omitempty"`
-	Source string    `json:"source"` // startup, startup_correction, user_switch, opencode_readback, image_capability, observed or unknown
-	At     time.Time `json:"at"`
+	Model      string    `json:"model,omitempty"`
+	ModelLabel string    `json:"modelLabel,omitempty"`
+	Effort     string    `json:"effort,omitempty"`
+	Source     string    `json:"source"` // startup, startup_correction, user_switch, opencode_readback, image_capability, observed or unknown
+	At         time.Time `json:"at"`
 	// Origin 是这个会话创建时的来由：explicit / tier / agent_default。它不随之后切换改写；读方据此说
 	// 「当时是显式指定的」还是「智能体默认」，不拿账号默认反推。
 	Origin string `json:"origin,omitempty"`

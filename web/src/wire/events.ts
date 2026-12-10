@@ -466,6 +466,7 @@ export interface SessionStarted {
 export type ModelUnknownReason = 'evidence_pending' | 'evidence_unavailable' | 'managed_settings' | 'alias_unresolved' | 'alias_pending' | 'env_override'
 export interface RuntimeOptions {
  model?: string
+ modelLabel?: string
  effort?: string
   source: 'startup' | 'startup_correction' | 'user_switch' | 'opencode_readback' | 'image_capability' | 'observed' | 'unknown'
  at: string
@@ -568,6 +569,8 @@ export interface TermInput {
   requestId?: string
   sessionId: string
   dataB64: string
+  paste?: boolean
+  submit?: boolean
   /** 智能体经工具对提问卡逐键作答时由 relay 填（网页不会设）。 */
   via?: string
   /** 同上：卡编号。 */
@@ -2757,6 +2760,8 @@ export interface ConvSupport {
   slashCommands?: string[]
   commands?: ConvCommand[]
 }
+export const CONV_FEATURE_PAGE_V1 = 'conv.page.v1' as const
+
 /** 支持按序号取一窗（aroundSeq）与导航索引（index / indexOnly / indexSinceSeq）。与 Go wire.ConvFeatureNavV1 同值。 */
 export const CONV_FEATURE_NAV_V1 = 'conv.nav.v1'
 /** 这个对话能在对话模式里直接运行命令（输入框以 ! 开头）。与 Go wire.ConvFeatureShellV1 同值。 */
@@ -3636,7 +3641,7 @@ export interface AgentKeyDecision {
   id: string
   kind: 'agent_key.fill' | 'agent_key.stop'
   status: AgentKeyDecisionStatus
-  agent: 'deepseek'
+  agent: string
   /** 只有填写卡有。 */
   intent?: 'setup' | 'replace'
   target: AgentKeyDecisionTarget
@@ -3726,7 +3731,36 @@ export interface UpdateDownload {
   bytes: number
 }
 
+export interface AgentLogin {
+  where: 'tui' | 'shell'
+  command: string
+}
+
+export interface PermissionModeInfo {
+  mode: string
+  kind?: string
+  native?: string
+  limits?: string[]
+}
+
+export interface AgentQuotaCap {
+  read: 'yes' | 'no'
+  reason?: string
+}
+
+export interface AgentSayHiCap {
+  offered: boolean
+  reason?: string
+}
+
 export interface AgentCaps {
+  resumeKeepsContext?: boolean
+  opaqueBackground?: boolean
+  nativeSelectionCopy?: boolean
+  login?: AgentLogin
+  permissionModeInfo?: PermissionModeInfo[]
+  quota?: AgentQuotaCap
+  sayHi?: AgentSayHiCap
   phaseShape?: string
   readOnlyWork?: boolean
   perModelEfforts?: boolean
@@ -3782,6 +3816,7 @@ export interface AgentInfo {
   models?: string[]
   efforts?: string[]
   modelEfforts?: Record<string, string[]>
+  modelLabels?: Record<string, string>
   defaultModel?: string
   defaultEffort?: string
   leadCapable?: string
@@ -4264,6 +4299,8 @@ export interface ContainerPrice {
 
 export interface ContainerAgentCapability {
   agent: string
+  sessionAgent?: string
+  persistsAgentAccounts?: boolean
   channels: string[]
   hostedRun: boolean
 }

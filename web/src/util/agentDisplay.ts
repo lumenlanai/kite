@@ -1,28 +1,40 @@
-// 智能体的显示名：来自 relay 机群快照里 supportedAgents[].display，是界面上叫这家智能体的唯一来源。
-// 机群快照一进来就登记在这里，需要智能体名的文案（比如密钥界面）直接读，不必每处都拿着机群仓库。
-// 这里不放任何一家的名字：没收到快照之前取不到，读的一方自己兜底。
 import { reactive } from 'vue'
 import { getActivePinia } from 'pinia'
 import { useThemeStore } from '../stores/theme'
 import type { AgentMotion } from '../api/supportedAgents'
 
-const names = reactive(new Map<string, string>())
+interface AgentDisplayEntry {
+  name?: string
+  vendor?: string
+  display?: string
+}
 
-/** 登记显示名；显示名为空的不登记，已有的不会被空值抹掉。 */
-export function setAgentDisplays(agents: Iterable<{ name: string; display?: string }>): void {
-  for (const a of agents) {
-    const d = a.display?.trim()
-    if (a.name && d) names.set(a.name, d)
+const names = reactive(new Map<string, string>())
+const catalogNames = reactive(new Map<string, string>())
+
+function replaceNames(target: Map<string, string>, agents: Iterable<AgentDisplayEntry>): void {
+  target.clear()
+  for (const agent of agents) {
+    const display = agent.display?.trim()
+    if (!display) continue
+    if (agent.name) target.set(agent.name, display)
+    if (agent.vendor) target.set(agent.vendor, display)
   }
 }
 
-export function agentDisplayOf(agentId: string): string | undefined {
-  return names.get(agentId)
+/** 每次机群全量快照替换显示名。 */
+export function setAgentDisplays(agents: Iterable<AgentDisplayEntry>): void {
+  replaceNames(names, agents)
+}
+
+export function agentDisplayOf(agentId: string, machineDisplay?: string): string | undefined {
+  return catalogNames.get(agentId) ?? (machineDisplay?.trim() || names.get(agentId))
 }
 
 /** 测试用：清空登记。 */
 export function resetAgentDisplays(): void {
   names.clear()
+  catalogNames.clear()
 }
 
 /** 容器的智能体编号（能力位里的写法）对应到开会话时用的智能体名：DeepSeek 在电脑上叫 deepseek，其余同名。 */
@@ -49,8 +61,11 @@ const looks = reactive(new Map<string, AgentLookEntry>())
 const GENERIC_LOOK: AgentLook = { src: '/icons/wb/agent.svg', mono: true, motion: 'hop' }
 
 /** 按 vendor 登记图标与动作；没有图标的不登记（读的一方用通用图标），动作缺省 = hop。 */
-export function setAgentLooks(agents: Iterable<{ vendor: string; icon?: string; iconMono?: boolean; iconDark?: boolean; motion?: AgentMotion }>): void {
-  for (const a of agents) {
+export function setAgentLooks(agents: Iterable<AgentDisplayEntry & { vendor: string; icon?: string; iconMono?: boolean; iconDark?: boolean; motion?: AgentMotion }>): void {
+  const entries = [...agents]
+  // /agents/supported 已随外观一起返回显示名。
+  replaceNames(catalogNames, entries)
+  for (const a of entries) {
     if (!a.vendor) continue
     looks.set(a.vendor, { icon: a.icon ?? '', mono: !!a.iconMono, dark: !!a.iconDark, motion: a.motion ?? 'hop' })
   }
@@ -83,4 +98,5 @@ export function officialAgentIconOf(vendor: string | undefined): string | undefi
 /** 测试用：清空图标登记。 */
 export function resetAgentLooks(): void {
   looks.clear()
+  catalogNames.clear()
 }
