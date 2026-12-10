@@ -200,8 +200,7 @@ func (a *App) setOpsPolicy(ctx context.Context, who mcpCaller, raw json.RawMessa
 	}
 	decisionID := ids[0]
 	if len(ids) > 1 {
-		var initiatorCard string
-		err := a.opsCalls().db.QueryRowContext(ctx, "SELECT decision_id FROM ops_call_decisions WHERE call_id=? AND approver=?", call.ID, who.member).Scan(&initiatorCard)
+		initiatorCard, err := a.opsCalls().decisionFor(ctx, call.ID, who.member)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return opsPolicyResult{}, err
 		}

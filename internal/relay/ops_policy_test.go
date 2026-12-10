@@ -184,7 +184,7 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		linked := read().Terminal
 		mcpCheck.Equal(t, "needs_fix", linked.State)
 		mcpCheck.Equal(t, want, linked.ServerID)
-		mcpCheck.Equal(t, "new@192.0.2.12:2201", linked.Address)
+		mcpCheck.Equal(t, "192.0.2.12", linked.Address)
 		mcpCheck.Equal(t, upstreamBefore, upstreamCalls.Load(), "linker results must not be cached with the resource rows")
 	})
 	t.Run("invalid cost mode", func(t *testing.T) {

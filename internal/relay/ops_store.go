@@ -131,6 +131,12 @@ func opsDecisionIDs(ctx context.Context, q interface {
 	})
 }
 
+func (s opsCallStore) decisionFor(ctx context.Context, callID, actor string) (string, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, "SELECT decision_id FROM ops_call_decisions WHERE call_id=? AND approver=?", callID, actor).Scan(&id)
+	return id, err
+}
+
 func (s opsCallStore) approver(ctx context.Context, callID, actor string) (bool, error) {
 	var found bool
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ops_call_decisions WHERE call_id=? AND approver=?)`, callID, actor).Scan(&found)

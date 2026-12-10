@@ -46,15 +46,15 @@ func (l defaultOpsServerLinker) LinkServers(ctx context.Context, actor, _ string
 			if !ext.OpsServerMatchesAddress(server.Host, row.PublicAddresses) {
 				continue
 			}
-			state := "needs_fix"
+			state, address := "needs_fix", row.Terminal.Address
 			if server.State == "active" && server.Access.Terminal && server.Credential != nil && server.HostKey.State == "trusted" &&
 				server.HostKey.Fingerprint != "" && server.HostKey.PendingFingerprint == "" {
-				state = "ready"
+				state, address = "ready", ext.OpsSSHAddress(server.Username, server.Host, server.Port)
 			}
 			match := ext.OpsServerMatch{
 				CreatedAtMS: server.CreatedAt,
 				Terminal: wire.OpsTerminal{State: state, ServerID: server.ServerID, Kind: "ssh",
-					Address: ext.OpsSSHAddress(server.Username, server.Host, server.Port)},
+					Address: address},
 			}
 			if match.PreferredTo(chosen) {
 				chosen = match
