@@ -18,6 +18,7 @@ import type { AgentCatalogItem } from '../api/agentCatalog'
 import type { EffortOption, ModelOption } from '../api/modelOptions'
 import type { Machine } from '../wire/view'
 import { fixtureAgent, fixtureMachine } from '../test/fleetFixture'
+import { resetAgentDisplays, setAgentDisplays } from '../util/agentDisplay'
 import { useContainersStore } from '../stores/containers'
 import { dismissToast, useToasts } from '../composables/useToast'
 
@@ -68,6 +69,7 @@ beforeEach(() => {
   catalog.rows = [{ vendor: 'opencode', display: 'OpenCode', platforms: ALL, lockedVersion: '2.2.6', kind: 'archive', source: 'mirror' }]
 })
 afterEach(() => {
+  resetAgentDisplays()
   config.mock = wasMock
   vi.unstubAllGlobals()
   document.body.innerHTML = ''
@@ -152,10 +154,10 @@ describe('新建对话里的 OpenCode 1.x 提示', () => {
     const unknown = await mountAgent('jcode', { permissionModes: null })
     expect(unknown.find('[data-testid="nwc-chip-approval-static"]').exists()).toBe(false)
     expect(unknown.find('[data-testid="nwc-chip-approval"]').exists()).toBe(false)
-    const allowAll = await mountAgent('agy', { permissionModes: ['default', 'auto', 'bypassPermissions'], autoApproval: 'allow_all' })
+    const allowAll = await mountAgent('agy', { permissionModes: ['default', 'auto', 'bypassPermissions'], autoApproval: 'allow_all', permissionModeInfo: [{ mode: 'auto', kind: 'auto' }, { mode: 'bypassPermissions', kind: 'allow_all' }] })
     expect(allowAll.find('[data-testid="nwc-chip-approval-static"]').exists()).toBe(false)
     await allowAll.get('[data-testid="nwc-chip-approval"]').trigger('click')
-    expect(Array.from(document.body.querySelectorAll('.nwc-opt')).map((el) => el.textContent?.trim())).toEqual(['默认（全部放行）', '自动', '全部放行'])
+    expect(Array.from(document.body.querySelectorAll('.nwc-opt')).map((el) => el.textContent?.trim())).toEqual(['默认（全部放行）', '自动判断', '全部放行'])
 
     // 按模型取深度的家（caps.perModelEfforts）新开对话也能选，可选值随所选模型变；原选的档新模型没有就落到不高于它的最高一档。
     const perModel = { neon: ['low', 'medium', 'high', 'xhigh'], carbon: ['low', 'medium', 'high'] }
@@ -201,6 +203,7 @@ describe('新建对话的就绪检查与密钥入口', () => {
   }
   // 电脑的智能体行来自 daemon 投影夹具；叫什么、带不带 readiness / keySupport 由变体决定。
   const variant = (name: string, withCaps: boolean) => {
+    setAgentDisplays([{ name, vendor: name, display: 'Zz Harness' }])
     const m = fixtureMachine({ os: 'linux' })
     const row = fixtureAgent(m, 'codex')
     Object.assign(row, { name, vendor: name, ...(withCaps ? { readiness: true } : {}) })
