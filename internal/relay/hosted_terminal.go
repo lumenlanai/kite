@@ -440,7 +440,7 @@ func (a *App) hostTerminalOutput(h *hostedSession, data []byte) {
 	h.mu.Unlock()
 	if h.operator == "" {
 		now := time.Now()
-		// h.marks.Feed(data, now)
+		h.marks.Feed(data, now)
 		a.pushHostedLastCommand(h, now)
 	}
 	encoded := wire.EncodeTermOutputBinary(h.id, seq, data)
