@@ -216,6 +216,16 @@ function pickServers() {
   view.value = 'servers'
 }
 
+const focusedServerId = computed(() => typeof route.query.server === 'string' ? route.query.server : '')
+watch([serversOn, focusedServerId], ([available, id]) => {
+  if (available && id) pickServers()
+}, { immediate: true })
+function clearServerIntent(id: string) {
+  if (focusedServerId.value !== id) return
+  const { server: _server, ...query } = route.query
+  void router.replace({ path: route.path, query })
+}
+
 // ── 选中与深链 ──
 const selKey = ref('')
 const visible = computed(() => [...shownPcs.value, ...(replacedOpen.value ? shownReplaced.value : [])].map((p) => p.id))
@@ -397,7 +407,8 @@ const noDevices = computed(() => synced.value && !pcs.value.length && !replacedP
         </span>
       </header>
       <div class="wb-main-body" :class="{ 'dv-srv-body': view === 'servers' }">
-        <ServerHub v-if="view === 'servers'" ref="serverHub" hide-add :initial="serversProbe ?? undefined" />
+        <ServerHub v-if="view === 'servers'" ref="serverHub" hide-add :initial="serversProbe ?? undefined"
+          :focus-id="focusedServerId" @focused="clearServerIntent" />
         <template v-else>
         <!-- 还没有电脑：教你装接入程序、等它连进来。 -->
         <DeviceActivate v-if="noDevices" @guide="onboardOpen = true" />

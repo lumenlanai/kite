@@ -32,6 +32,7 @@ function normalizeWorkspace(p: string): string {
 
 export interface ReceiptTarget {
   machineId: string
+  serverId?: string
   workspace: string
   shell?: boolean
   agent?: string
@@ -98,6 +99,7 @@ export function startReceipt(opts: ReceiptOptions): StartReceipt {
 
   function legacyMatch(s: Session): boolean {
     const t = opts.target
+    if (t.serverId) return s.serverId === t.serverId && (s.kind === 'ssh' || s.kind === 'shell')
     if (s.machineId !== t.machineId || normalizeWorkspace(s.workspace) !== normalizeWorkspace(t.workspace)) return false
     if (t.shell) return s.kind === 'shell' || s.agent === 'shell'
     return s.kind !== 'shell' && s.agent === t.agent

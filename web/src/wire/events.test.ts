@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { USAGE_SOURCE_DSH_PROJCACHE, USAGE_SOURCE_DSH_SEGMENT, decisionAllowed, decisionRemember, frame } from './events'
-import type { ConvItem, SessionResume, TermDeliver, ToolResult, UsageSegment } from './events'
+import type { ConvItem, SessionLastCommand, SessionResume, TermDeliver, TerminalTarget, ToolResult, UsageSegment } from './events'
+import type { Session } from './view'
 
 describe('decision semantics', () => {
   it('allowed', () => {
@@ -108,5 +109,20 @@ describe('ConvSubtask shared Go/TS fixture', () => {
     ]
     expect(items).toEqual(fixture.items)
     expect(fixture.summary).toEqual({ sessionId: 's1', running: 1, done: 1, failed: 1, stopped: 1, longestRunningSince: 1000 })
+  })
+})
+
+describe('Terminal session shared Go/TS fixture', () => {
+  it('carries the address and command from update to session view', async () => {
+    const expected = (await import('../../../wire/testdata/terminal_session.json')).default
+    const target = {
+      kind: 'server', name: 'Example SSH', user: 'operator', address: 'example.test:22',
+    } satisfies Required<TerminalTarget>
+    const update = {
+      sessionId: 's1', lastCommand: { text: 'pwd', running: false, exitCode: 0, at: 1777636801050 },
+    } satisfies SessionLastCommand
+    const session: Pick<Session, 'target' | 'lastCommand'> = { target, lastCommand: update.lastCommand }
+    expect(frame('session.last_command', update).payload).toEqual(expected.update)
+    expect(session).toEqual({ target: expected.target, lastCommand: expected.update.lastCommand })
   })
 })

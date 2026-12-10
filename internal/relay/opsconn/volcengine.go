@@ -39,10 +39,10 @@ func (v volcengine) Call(ctx context.Context, cred *OpsCredential, tool string, 
 	if err := decodeArgs(args, &input); err != nil {
 		return nil, err
 	}
-	if input.Region == "" {
+	if input.Region == "" && tool != "list_resources" {
 		input.Region = "cn-beijing"
 	}
-	if !validRegion(input.Region) || input.DeleteDisks != nil {
+	if input.Region != "" && !validRegion(input.Region) || input.DeleteDisks != nil {
 		return nil, ErrInput
 	}
 	switch tool {
@@ -83,7 +83,7 @@ func (v volcengine) Call(ctx context.Context, cred *OpsCredential, tool string, 
 			action = "DeleteInstance"
 			params.Set("ClientToken", callID)
 		}
-		return v.rpcRaw(ctx, cred, "ecs", input.Region, action, params)
+		return v.rpcRaw(ctx, cred, "ecs", input.Region, action, params, nil)
 	default:
 		return nil, ErrUnknownTool
 	}
@@ -137,7 +137,11 @@ func (v volcengine) Reconcile(ctx context.Context, cred *OpsCredential, tool, ca
 }
 
 func (v volcengine) rpc(ctx context.Context, cred *OpsCredential, product, region, action string, params url.Values, dest any) error {
-	raw, err := v.rpcRaw(ctx, cred, product, region, action, params)
+	return v.rpcDecode(ctx, cred, product, region, action, params, nil, dest)
+}
+
+func (v volcengine) rpcDecode(ctx context.Context, cred *OpsCredential, product, region, action string, params url.Values, body, dest any) error {
+	raw, err := v.rpcRaw(ctx, cred, product, region, action, params, body)
 	if err != nil {
 		return err
 	}
@@ -147,26 +151,48 @@ func (v volcengine) rpc(ctx context.Context, cred *OpsCredential, product, regio
 	return nil
 }
 
-func (v volcengine) rpcRaw(ctx context.Context, cred *OpsCredential, product, region, action string, params url.Values) (json.RawMessage, error) {
+func (v volcengine) rpcRaw(ctx context.Context, cred *OpsCredential, product, region, action string, params url.Values, body any) (json.RawMessage, error) {
 	host, version := "open.volcengineapi.com", "2020-04-01"
+	method := http.MethodPost
 	switch product {
 	case "billing":
 		host, version = "billing.volcengineapi.com", "2022-01-01"
-	case "vpc":
-		version = "2020-04-01"
-	case "ebs":
-		version = "2020-04-01"
+	case "iam":
+		host, version, method = "iam.volcengineapi.com", "2021-08-01", http.MethodGet
+	case "storage_ebs":
+		method = http.MethodGet
 	case "ecs":
+		if region == "ap-southeast-3" && action == "DescribeInstances" {
+			host, method = "ecs.ap-southeast-3.volcengineapi.com", http.MethodGet
+		}
+	case "vpc":
 	default:
 		return nil, ErrUnknownTool
 	}
-	query := url.Values{"Action": {action}, "Version": {version}}.Encode()
-	data := params.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+host+"/?"+query, strings.NewReader(data))
+	query := url.Values{"Action": {action}, "Version": {version}}
+	data, contentType := "", ""
+	switch {
+	case body != nil:
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return nil, ErrInput
+		}
+		method, data, contentType = http.MethodPost, string(encoded), "application/json"
+	case method == http.MethodGet:
+		for key, values := range params {
+			query[key] = values
+		}
+	default:
+		data, contentType = params.Encode(), "application/x-www-form-urlencoded"
+	}
+	encodedQuery := strings.ReplaceAll(query.Encode(), "+", "%20")
+	req, err := http.NewRequestWithContext(ctx, method, "https://"+host+"/?"+encodedQuery, strings.NewReader(data))
 	if err != nil {
 		return nil, ErrInput
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
 	signV4(req, cred, product, region, data, time.Now().UTC())
 	status, raw, err := v.request(req, cred)
 	if err != nil {
@@ -218,24 +244,21 @@ func signV4(req *http.Request, cred *OpsCredential, product, region, body string
 
 func (v volcengine) billing(ctx context.Context, cred *OpsCredential, includeBills bool) (json.RawMessage, error) {
 	var balance struct {
-		AvailableBalance, AvailableAmount json.Number
-		Currency                          string
+		AvailableBalance json.Number
+		Currency         string
 	}
-	if err := v.rpc(ctx, cred, "billing", "cn-north-1", "QueryBalanceAcct", nil, &balance); err != nil {
+	if err := v.rpcDecode(ctx, cred, "billing", "cn-north-1", "QueryBalanceAcct", nil, struct{}{}, &balance); err != nil {
 		return nil, err
 	}
-	if balance.Currency == "" {
-		balance.Currency = "CNY"
+	amount := moneyMinor(balance.AvailableBalance, 1, balance.Currency)
+	if balance.Currency != "CNY" || amount == nil {
+		return nil, errBadReply
 	}
 	if !includeBills {
 		return json.Marshal(map[string]string{"account": "Volcano Engine", "currency": balance.Currency})
 	}
-	amount := balance.AvailableBalance
-	if amount == "" {
-		amount = balance.AvailableAmount
-	}
 	now := time.Now().UTC()
-	view := wire.OpsBilling{Status: "ok", Balance: moneyMinor(amount, 1, balance.Currency), FetchedAt: now.Format(time.RFC3339)}
+	view := wire.OpsBilling{Status: "ok", Balance: amount, FetchedAt: now.Format(time.RFC3339)}
 	for _, month := range []struct {
 		date   time.Time
 		output **wire.Money
@@ -260,15 +283,21 @@ func (v volcengine) billMonth(ctx context.Context, cred *OpsCredential, period, 
 	var items []wire.OpsBillItem
 	for offset := 0; offset < 10000; {
 		var response struct {
-			Total int
+			Total *int
 			List  []struct {
 				ProductZh, Currency string
 				PayableAmount       json.Number
 			}
 		}
-		params := url.Values{"BillPeriod": {period}, "Offset": {strconv.Itoa(offset)}, "Limit": {"100"}}
-		if err := v.rpc(ctx, cred, "billing", "cn-north-1", "ListBillOverviewByProd", params, &response); err != nil {
+		body := struct {
+			BillPeriod    string
+			Offset, Limit int
+		}{period, offset, 100}
+		if err := v.rpcDecode(ctx, cred, "billing", "cn-north-1", "ListBillOverviewByProd", nil, body, &response); err != nil {
 			return nil, nil, err
+		}
+		if response.Total == nil || *response.Total < offset+len(response.List) {
+			return nil, nil, errBadReply
 		}
 		for _, row := range response.List {
 			if row.Currency != currency {
@@ -282,8 +311,11 @@ func (v volcengine) billMonth(ctx context.Context, cred *OpsCredential, period, 
 			items = append(items, wire.OpsBillItem{Label: row.ProductZh, Amount: *amount})
 		}
 		offset += len(response.List)
-		if len(response.List) == 0 || offset >= response.Total {
+		if offset == *response.Total {
 			return total, items, nil
+		}
+		if len(response.List) == 0 {
+			return nil, nil, errBadReply
 		}
 	}
 	return nil, nil, errBadReply
@@ -303,32 +335,13 @@ func (v volcengine) instance(ctx context.Context, cred *OpsCredential, in cloudA
 	return response.Instances[0], nil
 }
 
-func (v volcengine) resources(ctx context.Context, cred *OpsCredential, in cloudArgs) (json.RawMessage, error) {
+func (v volcengine) legacyNetworkResources(ctx context.Context, cred *OpsCredential, in cloudArgs) (json.RawMessage, error) {
 	view := wire.OpsResources{Status: "ok", Rows: []wire.OpsResource{}, FetchedAt: time.Now().UTC().Format(time.RFC3339)}
-	if in.Kind == "" || in.Kind == "server" {
-		var response volcInstances
-		params := url.Values{"MaxResults": {"50"}}
-		if in.Cursor != "" {
-			params.Set("NextToken", in.Cursor)
-		}
-		if err := v.rpc(ctx, cred, "ecs", in.Region, "DescribeInstances", params, &response); err != nil {
-			return nil, err
-		}
-		view.Total, view.Next = response.TotalCount, response.NextToken
-		for _, row := range response.Instances {
-			managed := slices.ContainsFunc(row.Tags, func(tag struct{ Key, Value string }) bool { return tag.Key == "kite-call" && tag.Value != "" })
-			view.Rows = append(view.Rows, wire.OpsResource{ID: row.InstanceId, Name: row.InstanceName, Kind: "server", Detail: row.InstanceTypeId,
-				Region: in.Region, State: strings.ToLower(row.Status), KiteManaged: managed,
-				PublicAddresses: opsPublicAddresses(nil, row.EipAddress.IpAddress), Actions: []string{"start", "stop", "release"}})
-		}
-		return json.Marshal(view)
+	if in.Region == "" {
+		in.Region = "cn-beijing"
 	}
 	var product, action, list, id, name string
 	switch in.Kind {
-	case "disk":
-		product, action, list, id, name = "ebs", "DescribeVolumes", "Volumes", "VolumeId", "VolumeName"
-	case "snapshot":
-		product, action, list, id, name = "ebs", "DescribeSnapshots", "Snapshots", "SnapshotId", "SnapshotName"
 	case "ip":
 		product, action, list, id, name = "vpc", "DescribeEipAddresses", "EipAddresses", "AllocationId", "IpAddress"
 	case "security_group":
@@ -370,7 +383,7 @@ func (v volcengine) releasePreview(ctx context.Context, cred *OpsCredential, in 
 			DeleteWithInstance         bool
 		}
 	}
-	if err := v.rpc(ctx, cred, "ebs", in.Region, "DescribeVolumes", url.Values{"InstanceId": {in.InstanceID}, "PageSize": {"100"}}, &response); err != nil {
+	if err := v.rpc(ctx, cred, "storage_ebs", in.Region, "DescribeVolumes", url.Values{"InstanceId": {in.InstanceID}, "PageSize": {"100"}}, &response); err != nil {
 		return nil, err
 	}
 	view := cloudQuote{OpsPreview: wire.OpsPreview{Summary: wire.LocalText{ZH: agenttext.T(agenttext.ZH, "ops.preview.release_server", nil), EN: agenttext.T(agenttext.EN, "ops.preview.release_server", nil)},
@@ -393,7 +406,7 @@ func (v volcengine) releasePreview(ctx context.Context, cred *OpsCredential, in 
 		var snapshots struct {
 			Snapshots []struct{ SnapshotId, SnapshotName string }
 		}
-		if err := v.rpc(ctx, cred, "ebs", in.Region, "DescribeSnapshots", url.Values{"VolumeId": {volume.VolumeId}, "PageSize": {"100"}}, &snapshots); err != nil {
+		if err := v.rpc(ctx, cred, "storage_ebs", in.Region, "DescribeSnapshots", url.Values{"VolumeId": {volume.VolumeId}, "PageSize": {"100"}}, &snapshots); err != nil {
 			return nil, err
 		}
 		for _, snapshot := range snapshots.Snapshots {
@@ -436,7 +449,7 @@ func (v volcengine) releasePreview(ctx context.Context, cred *OpsCredential, in 
 func (v volcengine) networkList(ctx context.Context, cred *OpsCredential, region string) (json.RawMessage, error) {
 	result := make(map[string]json.RawMessage)
 	for _, request := range []struct{ key, action string }{{"vpcs", "DescribeVpcs"}, {"subnets", "DescribeSubnets"}, {"securityGroups", "DescribeSecurityGroups"}} {
-		value, err := v.rpcRaw(ctx, cred, "vpc", region, request.action, url.Values{"PageSize": {"50"}})
+		value, err := v.rpcRaw(ctx, cred, "vpc", region, request.action, url.Values{"PageSize": {"50"}}, nil)
 		if err != nil {
 			return nil, err
 		}

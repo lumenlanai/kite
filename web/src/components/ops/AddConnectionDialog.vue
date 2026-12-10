@@ -303,7 +303,7 @@ const name = computed(() => lt(entry.value?.name))
 </template>
 
 <style scoped>
-.acd-mask { position: fixed; inset: 0; z-index: var(--z-confirm); display: grid; place-items: center; padding: 20px 16px; background: rgba(var(--mask-rgb), .4); }
+.acd-mask { position: fixed; inset: 0; z-index: var(--z-dialog); display: grid; place-items: center; padding: 20px 16px; background: rgba(var(--mask-rgb), .4); }
 .acd-mask.top { z-index: var(--z-sheet); }
 .acd { width: min(720px, 100%); height: min(620px, calc(100dvh - 40px)); display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 14px; background: var(--paper-2); color: var(--ink); box-shadow: 0 18px 40px -22px rgba(0, 0, 0, .45); }
 .acd.kt { width: min(520px, 100%); height: auto; max-height: calc(100dvh - 40px); }

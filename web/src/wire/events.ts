@@ -100,6 +100,7 @@ export type WireType =
   | 'session.error'
   // daemon 判定 Codex 对话与终端「对得上 / 分不清」的变化（只给 relay，随会话快照下发给网页）
   | 'session.sync_state'
+  | 'session.last_command'
   // turn 进行中增量用量：富 live status 的实时 ↓token。daemon→relay→web
   | 'usage.delta'
   // agent 结构化任务清单更新：TodoWrite 透出的 todos 数组。daemon→relay→web
@@ -949,6 +950,7 @@ export interface ErrorEvent {
  * 与 ErrorEvent 区分：session.error 专指会话压根没起来 / 进程崩了，带 stderrTail / 退出码。
  */
 export interface SessionError {
+  runId?: string
   /** Optional positive integer seconds before retry. */
   retryAfterSeconds?: number
   /** Echoes session.start.requestId for startup failures. */
@@ -973,6 +975,21 @@ export interface TerminalTarget {
   kind: 'device' | 'server' | 'host'
   name: string
   user?: string
+  address?: string
+}
+
+/** Redacted shell metadata. at is Unix milliseconds. Empty text and at=0 indicate a prompt before any known command. */
+export interface LastCommand {
+  text: string
+  running: boolean
+  exitCode?: number
+  at: number
+}
+
+/** session.last_command travels from daemon to relay. Web reads it in the session snapshot. */
+export interface SessionLastCommand {
+  sessionId: string
+  lastCommand: LastCommand
 }
 
 // 工作区目录浏览器。
@@ -2211,6 +2228,7 @@ export interface SessionStop {
 
 /** 终结会话进程（杀子进程，不可续）。 */
 export interface SessionKill {
+  runId?: string
   requestId?: string
   sessionId: string
   reason?: string
@@ -3650,6 +3668,7 @@ export interface SessionSyncState {
 
 export interface SessionLiveState {
   sessionId: string
+  lastCommand?: LastCommand
   syncState?: SyncState
   syncObservedAtMs?: number
   effortState?: string
@@ -4369,7 +4388,13 @@ export interface OpsResource {
   kiteManaged?: boolean
   actions: OpsResourceAction[]
 }
+export interface OpsKindCount {
+  kind: string
+  status: 'ok' | 'not_activated' | 'unreachable'
+  count?: number
+}
 export interface OpsResources {
+  kinds?: OpsKindCount[]
   status: OpsBlockStatus
   total: number
   rows: OpsResource[]

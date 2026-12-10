@@ -270,34 +270,48 @@ func (a *App) phaseFrameVerdict(machineID, sessionID, runID string, typ wire.Typ
 	return reason
 }
 
+type sessionStartedAdmission uint8
+
+const (
+	startedAdmit sessionStartedAdmission = iota
+	startedACKDrop
+	startedNACK
+	startedKillThenACK
+)
+
 // admitSessionStartedLocked runs with both the machine and session lifecycle locks held.
-func (a *App) admitSessionStartedLocked(machineID string, ev wire.SessionStarted, runID string) bool {
+func (a *App) admitSessionStartedLocked(machineID string, ev wire.SessionStarted, runID string) sessionStartedAdmission {
 	s, found := a.sessions.Get(ev.SessionID)
 	if !found {
 		archived, ok, err := a.sessions.GetArchived(context.Background(), ev.SessionID)
 		if err != nil {
 			a.log.Warn("relay: 无法核对重挂的对话是否已归档", zap.String("session", ev.SessionID), zap.Error(err))
-			return false
+			return startedACKDrop
 		}
 		if ok {
 			if archived.MachineID == machineID {
 				a.log.Warn("relay: 已归档的对话又报了 session.started，下发 kill", zap.String("session", ev.SessionID), zap.String("machine", machineID))
-				a.killDaemonSession(machineID, ev.SessionID)
+				return startedKillThenACK
 			}
-			return false
+			return startedACKDrop
 		}
 	}
 	reason := a.phaseFrameVerdict(machineID, ev.SessionID, runID, wire.TypeSessionStarted)
+	if runID != "" && ev.AwaitReady && (reason == "ended" || reason == "run_mismatch") {
+		return startedNACK
+	}
 	if reason != "" && reason != "ended" {
-		return false
+		return startedACKDrop
 	}
 	if found && a.endedLeftoverStarted(machineID, s) {
 		a.log.Warn("relay: 已结束且没有在途继续的会话又报了 session.started，下发 kill 清掉本机残留",
 			zap.String("machine", machineID), zap.String("session", ev.SessionID), zap.String("run", runID))
-		a.killDaemonSession(machineID, ev.SessionID)
-		return false
+		return startedKillThenACK
 	}
-	return reason == ""
+	if reason == "" {
+		return startedAdmit
+	}
+	return startedACKDrop
 }
 
 func (a *App) endedLeftoverStarted(machineID string, s Session) bool {

@@ -198,6 +198,9 @@ func (a *App) buildSAJobs() []schedule.Job {
 		}
 		return false, nil
 	}, saDrain(a.expirePendingResumes))
+	add("session.resume.run.expiry", time.Second, func(context.Context) (bool, error) {
+		return a.resumeRunExpiryReady(), nil
+	}, saWorked(func(context.Context) { a.expireResumeRuns() }))
 	if a.notifyForwardJobs != nil {
 		jobs = append(jobs, a.notifyForwardJobs()...)
 	}

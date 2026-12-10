@@ -1,0 +1,83 @@
+{
+  "balance": {
+    "ResponseMetadata": {
+      "Service": "billing",
+      "Region": "cn-north-1",
+      "Action": "QueryBalanceAcct"
+    },
+    "Result": {
+      "Currency": "CNY",
+      "AvailableBalance": "77.01"
+    }
+  },
+  "emptyBill": {
+    "ResponseMetadata": {
+      "Service": "billing",
+      "Region": "cn-north-1",
+      "Action": "ListBillOverviewByProd"
+    },
+    "Result": {
+      "Total": 0,
+      "List": []
+    }
+  },
+  "bill": {
+    "ResponseMetadata": {
+      "Service": "billing",
+      "Region": "cn-north-1",
+      "Action": "ListBillOverviewByProd"
+    },
+    "Result": {
+      "Total": 1,
+      "List": [
+        {
+          "Product": "CloudKMS",
+          "ProductZh": "密钥管理系统",
+          "Currency": "CNY",
+          "PayableAmount": "6.67"
+        }
+      ]
+    }
+  },
+  "disk": {
+    "ResponseMetadata": {
+      "Service": "storage_ebs",
+      "Region": "cn-beijing",
+      "Action": "DescribeVolumes"
+    },
+    "Result": {
+      "TotalCount": 0,
+      "PageNumber": 1,
+      "PageSize": 50,
+      "Volumes": []
+    }
+  },
+  "snapshotNotActivated": {
+    "ResponseMetadata": {
+      "Service": "storage_ebs",
+      "Region": "cn-beijing",
+      "Action": "DescribeSnapshots",
+      "Error": {
+        "Code": "SnapshotServiceNonactivated",
+        "Message": "Snapshot service is nonactivated, need activate snapshot service from user console."
+      }
+    }
+  },
+  "diskHTTP200Error": {
+    "ResponseMetadata": {
+      "Service": "ebs",
+      "Region": "cn-beijing",
+      "Action": "DescribeVolumes",
+      "Error": {
+        "Code": "InvalidActionOrVersion",
+        "Message": "Could not find operation DescribeVolumes for version 2020-04-01"
+      }
+    },
+    "Result": {
+      "TotalCount": 0,
+      "PageNumber": 1,
+      "PageSize": 50,
+      "Volumes": []
+    }
+  }
+}

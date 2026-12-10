@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -766,9 +767,34 @@ func modelsBinaryStamp(bin string) string {
 	return fmt.Sprintf("%d:%d:%d", info.Size(), info.ModTime().UnixNano(), inode)
 }
 
+func mergeProbedFacts(dst *wire.AgentInfo, fresh wire.AgentInfo) {
+	dst.Path, dst.Version, dst.Installed = fresh.Path, fresh.Version, fresh.Installed
+	dst.Diagnostic, dst.Conversation = fresh.Diagnostic, fresh.Conversation
+	dst.Models, dst.Efforts, dst.ModelEfforts = fresh.Models, fresh.Efforts, fresh.ModelEfforts
+	dst.DefaultModel, dst.DefaultEffort = fresh.DefaultModel, fresh.DefaultEffort
+	dst.ReportChannel, dst.LeadCapable, dst.AccountStatus = fresh.ReportChannel, fresh.LeadCapable, fresh.AccountStatus
+	dst.Caps, dst.RunIDEcho = fresh.Caps, fresh.RunIDEcho
+	dst.Terminal, dst.Readiness, dst.DeliveredOn = fresh.Terminal, fresh.Readiness, fresh.DeliveredOn
+	features := maps.Clone(dst.Features)
+	for _, key := range [...]string{agentFeatureOpencodeStandalone, agentFeatureOpencodeProbe} {
+		if value, ok := fresh.Features[key]; ok {
+			if features == nil {
+				features = make(map[string]string)
+			}
+			features[key] = value
+		} else {
+			delete(features, key)
+		}
+	}
+	dst.Features = features
+}
+
 func (l *RelayLink) refreshModelsBinaryVersions(ctx context.Context, agents []wire.AgentInfo) []wire.AgentInfo {
+	updatedAgents := false
 	for i, info := range agents {
-		if !info.Installed || !autoReadsModels(wire.VendorOf(info.Name)) {
+		vendor := wire.VendorOf(info.Name)
+		row, _ := rowFor(vendor)
+		if !info.Installed || !row.models.autoRead && row.carrierSelect == nil {
 			continue
 		}
 		stamp := modelsBinaryStamp(info.Path)
@@ -788,7 +814,8 @@ func (l *RelayLink) refreshModelsBinaryVersions(ctx context.Context, agents []wi
 		if !fresh.Installed {
 			continue
 		}
-		agents[i] = fresh
+		fresh = markDSRAgentCapabilities(markReadinessCapability([]wire.AgentInfo{fresh}))[0]
+		mergeProbedFacts(&agents[i], fresh)
 		l.modelsCache.mu.Lock()
 		rec = l.modelsCache.data.Agents[info.Name]
 		if acpModelsHandshake(wire.VendorOf(info.Name)) && rec.BinStamp != "" {
@@ -801,13 +828,17 @@ func (l *RelayLink) refreshModelsBinaryVersions(ctx context.Context, agents []wi
 		for j := range l.agents {
 			if l.agents[j].Name == info.Name {
 				updated := append([]wire.AgentInfo(nil), l.agents...)
-				updated[j] = agents[i]
+				mergeProbedFacts(&updated[j], fresh)
 				l.agents = l.overlayModels(updated)
+				updatedAgents = true
 				break
 			}
 		}
 		l.mu.Unlock()
 		l.modelsCache.flush()
+	}
+	if updatedAgents {
+		l.emitReadModels(l.currentAgents())
 	}
 	return agents
 }

@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia'
 import { computed, reactive, ref, watch } from 'vue'
 import { useFleetStore } from './fleet'
+import { useAuthStore } from './auth'
+import { ownTerminal, terminalOpen } from './terminalDock'
 import { useSessionStore } from './session'
 import { phaseOf } from './sessionPhase'
 import { sessionTreeLabel } from '../util/format'
@@ -112,7 +114,8 @@ export function contextLevel(ratio: number | null | undefined): 'ok' | 'low' | '
 export interface WorkGroup {
   key: string
   /** task：有主对话的任务；agent：外部智能体派出的一组（没有主对话）。 */
-  kind: 'task' | 'agent'
+  kind: 'task' | 'agent' | 'terminal'
+  terminalArchives?: TaskListItem[]
   name: string
   /** relay 的任务号（老 relay 推出来的组没有，不能交接）。 */
   taskId?: string
@@ -174,8 +177,17 @@ function latestOf(live: string, r: { createdAt?: string; endedAt?: string }): st
   return best
 }
 
+const terminalGroupKey = ({ serverId, machineId }: { serverId?: string; machineId?: string }) =>
+  serverId ? `term:srv:${serverId}` : machineId ? `term:pc:${machineId}` : ''
+const isTerminalRecord = (r: TaskListItem) => r.kind === 'ssh' || r.kind === 'shell'
+
 // groupWork：纯函数，便于单测。fallbackTask / fallbackAgent 是查不到名字时的兜底。
-function groupWork(sessions: Session[], fallbackTask: string, fallbackAgent: string): WorkGroup[] {
+function groupWork(
+  sessions: Session[], fallbackTask: string, fallbackAgent: string,
+  canGroupTerminal: (session: Session) => boolean,
+  terminalName: (session: Session) => string,
+  records: TaskListItem[] = [],
+): { groups: WorkGroup[]; absorbedTasks: Set<string> } {
   const byId = new Map(sessions.map((s) => [s.id, s]))
   const by = new Map<string, WorkGroup>()
   const placed = new Set<string>()
@@ -187,10 +199,45 @@ function groupWork(sessions: Session[], fallbackTask: string, fallbackAgent: str
     }
     return g
   }
+  // ⓪ 终端按机器归并。代号行动的成员仍留在原行动里。
+  const namedTasks = new Set(records.filter((r) => r.codename?.trim()).map((r) => r.id))
+  for (const s of sessions) {
+    const task = taskOf(s)
+    if (task?.codename?.trim()) namedTasks.add(task.id)
+  }
+  const absorbedTasks = new Set<string>()
+  for (const s of byId.values()) {
+    const task = taskOf(s)
+    if (!canGroupTerminal(s) || s.action?.kind === 'codename' || (task && namedTasks.has(task.id))) continue
+    const key = terminalGroupKey(s)
+    if (!key) continue
+    const group = ensure(key, () => newGroup(key, 'terminal', terminalName(s)))
+    group.sessions.push(s)
+    group.total++
+    if (terminalOpen(s)) group.active++
+    const commandAt = s.lastCommand?.at
+    const commandTime = commandAt && Number.isFinite(commandAt) && commandAt > 0 && commandAt <= 8.64e15
+      ? new Date(commandAt).toISOString() : undefined
+    group.latest = latestOf(latestOf(group.latest, { createdAt: s.startedAt, endedAt: s.endedAt }), { createdAt: commandTime })
+    placed.add(s.id)
+    if (task) absorbedTasks.add(task.id)
+  }
+  for (const r of records) {
+    if (r.status !== 'ended' || r.codename || !isTerminalRecord(r) || absorbedTasks.has(r.id)) continue
+    const key = terminalGroupKey(r)
+    if (!key) continue
+    const group = ensure(key, () => newGroup(key, 'terminal', terminalName({
+      id: '', machineId: r.machineId ?? '', serverId: r.serverId, kind: r.kind === 'ssh' ? 'ssh' : 'shell',
+      agent: '', vendor: '', workspace: '', running: false, startedAt: r.createdAt, updatedAt: r.endedAt ?? r.createdAt,
+    })))
+    ;(group.terminalArchives ??= []).push(r)
+    group.total++
+    group.latest = latestOf(group.latest, r)
+  }
   // ① relay 给了任务归属的。
   for (const s of sessions) {
     const task = taskOf(s)
-    if (!task) continue
+    if (!task || placed.has(s.id)) continue
     const g = ensure(`task:${task.id}`, () => newGroup(`task:${task.id}`, 'task', task.codename?.trim() || task.title?.trim() || '', task.id))
     if (task.codename?.trim()) {
       g.codename = task.codename.trim()
@@ -235,12 +282,13 @@ function groupWork(sessions: Session[], fallbackTask: string, fallbackAgent: str
     g.runningMembers = g.members.filter((m) => m.running).length
   }
   // 有人等你的组在前，其次有活在做的，再按最近动静。
-  return groups.sort((a, b) => {
+  groups.sort((a, b) => {
     if (!!a.waiting !== !!b.waiting) return a.waiting ? -1 : 1
     if (!!a.working !== !!b.working) return a.working ? -1 : 1
     if (a.latest !== b.latest) return a.latest < b.latest ? 1 : -1
     return a.key < b.key ? -1 : a.key > b.key ? 1 : 0
   })
+  return { groups, absorbedTasks }
 }
 
 // 一组「还在动」：有在跑（或挂起待恢复）的对话。手动结束过的行动、以及里面的对话都已结束的行动，
@@ -282,11 +330,6 @@ export function groupEndable(g: WorkGroup): boolean {
   if (!g.taskId || !groupAlive(g) || groupHasNoSession(g)) return false
   const m = g.main ?? g.sessions[0]
   return !(m && isForeignSession(m))
-}
-
-/** 终端类：整条行动里都是 shell 终端会话（列表里照常显示，小字标「终端」）。 */
-export function isTerminalGroup(g: WorkGroup): boolean {
-  return g.sessions.length > 0 && g.sessions.every((s) => s.kind === 'shell')
 }
 
 /** 远程智能体凭据起的行动：返回来源（凭据键 + 显示名）；不是凭据起的返回 null。 */
@@ -332,6 +375,7 @@ function writeExpanded(v: Record<string, boolean>) {
  */
 export type ActionSection = 'running' | 'unhosted' | 'draft' | 'history'
 export function actionSection(g: WorkGroup): ActionSection {
+  if (g.kind === 'terminal') return g.active > 0 ? 'running' : 'history'
   if (g.codename) {
     if (g.recordStatus === 'draft') return 'draft'
     if (g.recordStatus === 'unhosted') return 'unhosted'
@@ -352,6 +396,7 @@ function startingOf(r: TaskListItem, liveIds: Set<string>): number {
 
 export const useAgentWorkStore = defineStore('agentWork', () => {
   const fleet = useFleetStore()
+  const auth = useAuthStore()
 
   const dispatched = computed(() => fleet.sessions.filter(isDispatchedSession))
 
@@ -464,9 +509,17 @@ export const useAgentWorkStore = defineStore('agentWork', () => {
     // 只有「已经在跑」的实时会话才说明占位转成了成员；恢复（resume）沿用旧会话号，旧的已结束会话还在列表里，
     // 这时占位仍是真实的「启动中」，不能因为会话号存在就当成重复去掉。
     const liveIds = new Set(fleet.sessions.filter((x) => x.running).map((x) => x.id))
-    const list = groupWork(fleet.sessions, t('tasks.fallbackName'), t('tasks.fallbackAgent'))
+    const machines = new Map(fleet.machines.map((machine) => [machine.id, machine]))
+    const { groups: list, absorbedTasks } = groupWork(
+      fleet.sessions, t('tasks.fallbackName'), t('tasks.fallbackAgent'),
+      (s) => ownTerminal(s, auth.user?.id ?? '', machines.get(s.machineId)?.owned),
+      (s) => s.target?.name || machines.get(s.machineId)?.displayName || machines.get(s.machineId)?.hostname ||
+        t(s.serverId ? (s.kind === 'ssh' ? 'terminal.kind.ssh' : 'terminal.kind.host') : 'terminal.kind.device'),
+      records.value,
+    )
     for (const r of records.value) {
       let g = list.find((item) => item.taskId === r.id)
+      if (!g && (absorbedTasks.has(r.id) || (isTerminalRecord(r) && !r.codename))) continue
       if (!g) { g = newGroup(`task:${r.id}`, 'task', r.title || t('tasks.fallbackName'), r.id); list.push(g) }
       g.recordStatus = r.status
       const opened = localOpened[r.id]

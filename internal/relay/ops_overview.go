@@ -160,7 +160,7 @@ func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpServ
 					resources.Status = "unreachable"
 				}
 			}
-			if resources.Status == "unreachable" && old.connection.Resources != nil {
+			if resources.Status == "unreachable" && len(resources.Kinds) == 0 && old.connection.Resources != nil {
 				resources = *old.connection.Resources
 				resources.Status = "unreachable"
 			}
@@ -251,13 +251,16 @@ func deriveHealth(svc mcpService, binding mcpBinding, view wire.OpsConnection, p
 	}
 	code := opsFailureCode(probeErr)
 	var upstream *opsconn.UpstreamError
-	if binding.State == "expired" || code == "mcp_binding_expired" || code == "mcp_credential_gone" ||
+	if binding.State == "expired" || code == "mcp_binding_expired" || code == "mcp_credential_gone" || code == "ops_permission_denied" ||
 		errors.As(probeErr, &upstream) && (upstream.Status == http.StatusUnauthorized || upstream.Status == http.StatusForbidden) ||
 		mcpUpstreamStatus(probeErr, http.StatusUnauthorized) || mcpUpstreamStatus(probeErr, http.StatusForbidden) {
 		return "auth_failed", code
 	}
 	if code == "ops_needs_you" || code == "ops_needs_presence" {
 		return "needs_you", code
+	}
+	if svc.CatalogID == "volcengine" && view.Billing != nil && view.Billing.Status == "unreachable" {
+		return "partial", ""
 	}
 	if probeErr != nil || view.Egress != nil && !view.Egress.Online {
 		return "unreachable", code
@@ -272,6 +275,9 @@ func deriveHealth(svc mcpService, binding mcpBinding, view wire.OpsConnection, p
 	if view.Billing != nil && view.Billing.Status == "permission_denied" ||
 		view.Resources != nil && view.Resources.Status == "permission_denied" {
 		return "partial", "ops_permission_denied"
+	}
+	if view.Resources != nil && len(view.Resources.Kinds) != 0 && view.Resources.Status == "unreachable" {
+		return "partial", ""
 	}
 	return "ok", ""
 }

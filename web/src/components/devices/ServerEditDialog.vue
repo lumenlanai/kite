@@ -16,12 +16,12 @@ export interface ServerScopeChoice {
   label: string
 }
 
-const props = defineProps<{ server?: SSHServerView; scopes?: ServerScopeChoice[] }>()
+const props = defineProps<{ server?: SSHServerView; scopes?: ServerScopeChoice[]; prefill?: { name: string; host: string } }>()
 const emit = defineEmits<{ close: []; saved: [server: SSHServerView, created: boolean] }>()
 
 const editing = !!props.server
-const name = ref(props.server?.name ?? '')
-const host = ref(props.server?.host ?? '')
+const name = ref(props.server?.name ?? props.prefill?.name ?? '')
+const host = ref(props.server?.host ?? props.prefill?.host ?? '')
 const port = ref(String(props.server?.port ?? 22))
 const username = ref(props.server?.username ?? '')
 const authMethod = ref<'password' | 'key'>(props.server?.authMethod ?? 'password')

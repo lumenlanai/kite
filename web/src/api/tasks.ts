@@ -221,6 +221,7 @@ export interface TaskMemberView {
 export interface TaskListItem {
   id: string; title: string; status: 'active' | 'ended' | 'draft' | 'unhosted'; createdAt: string
   endedAt?: string; members: number
+  kind?: 'companion' | 'shell' | 'ssh'; serverId?: string; machineId?: string
   /** 历史分组的排序时间（毫秒）：结束时 = 结束时间，之后每打开一次记成当时。只影响历史里的顺序，行上显示的仍是结束时间。 */
   historyAt?: number
   /** 成员在跑数（不含主对话）、正在启动 / 恢复的成员数（会话还没在跑）、等你的成员数；与「最多同时几路」同一口径。 */

@@ -107,6 +107,7 @@ func frameSource(kind wire.Type) string {
 		wire.TypeSessionFileDiffResponse,
 		wire.TypeSessionFileEvent,
 		wire.TypeSessionFilesPurge,
+		wire.TypeSessionLastCommand,
 		wire.TypeSessionKill,
 		wire.TypeSessionKillResult,
 		wire.TypeSessionMCPState,

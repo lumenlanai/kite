@@ -6,6 +6,7 @@ import type { WorkGroup } from '../../stores/agentWork'
 
 // sortAt：历史分组按「最近打开」排（没有就按 at）；卡片上显示的仍是 at（结束时间）。
 export type ListRow =
+  | { kind: 'term'; key: string; at: string; sortAt?: string; group: WorkGroup }
   | { kind: 'task'; key: string; at: string; sortAt?: string; task: WorkGroup }
   | { kind: 'workflow'; key: string; at: string; sortAt?: string; run: WorkflowRunSummary }
   | { kind: 'project'; key: string; at: string; sortAt?: string; project: ActionProject }
@@ -26,4 +27,18 @@ export function compareNewestFirst(a: { at: string; sortAt?: string; key: string
   const y = instant(b.sortAt ?? b.at)
   if (x !== y) return x < y ? 1 : -1
   return a.key < b.key ? -1 : a.key > b.key ? 1 : 0
+}
+
+export const termRow = (group: WorkGroup): ListRow => ({ kind: 'term', key: group.key, at: group.latest, group })
+
+/** Insert by time while preserving the existing list's order, including priority rows. */
+export function mergeByTime<T extends { at: string; key: string }>(rows: T[], additions: T[]): T[] {
+  const sorted = [...additions].sort(compareNewestFirst)
+  const merged: T[] = []
+  let next = 0
+  for (const row of rows) {
+    while (next < sorted.length && instant(sorted[next]!.at) > instant(row.at)) merged.push(sorted[next++]!)
+    merged.push(row)
+  }
+  return merged.concat(sorted.slice(next))
 }

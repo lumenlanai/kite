@@ -15,6 +15,10 @@
 // 🟡 外壳换成**左栏列表 + 右栏主区**：
 // 新建不再是弹窗，而是右栏的未选中态；左栏只分「当前 / 历史」两组，等你回复靠一个点区分并置顶；
 // 终止入口位于操作行，时间线和详细信息分别由现有组件呈现。
+import { getTaskRecord } from '../api/tasks'
+import TerminalCard from '../components/agentloop/TerminalCard.vue'
+import TerminalPane from '../components/agentloop/TerminalPane.vue'
+import { terminalOpen } from '../stores/terminalDock'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
@@ -41,7 +45,7 @@ import ActionCodenamePage from '../components/agentloop/ActionCodenamePage.vue'
 import LightActionPage from '../components/agentloop/LightActionPage.vue'
 import ZeroSessionPanel from '../components/agentloop/ZeroSessionPanel.vue'
 import { launchedByText } from '../util/launchSource'
-import { groupAlive, groupHasNoSession, groupLaunchClient, groupSource, isTerminalGroup, actionSection, compareAgentWork, type WorkGroup } from '../stores/agentWork'
+import { groupAlive, groupHasNoSession, groupLaunchClient, groupSource, actionSection, compareAgentWork, type WorkGroup } from '../stores/agentWork'
 import { toast } from '../composables/useToast'
 import {
   WORKFLOW_TERMINAL,
@@ -64,7 +68,7 @@ import { runningCallProgress, runningCallSteps } from './actionCenter/leadCallTe
 import { payloadSizeLabel, reportSummaryCap } from './actionCenter/machinePayload'
 import { flowNodeLabel, stepMark } from './actionCenter/stepText'
 import { dateTime, fullTime, listTime } from './actionCenter/timeText'
-import { compareNewestFirst, projectRow, taskRow, workflowRow, type ListRow } from './actionCenter/listOrder'
+import { compareNewestFirst, mergeByTime, projectRow, taskRow, termRow, workflowRow, type ListRow } from './actionCenter/listOrder'
 import { askGaveUpBody } from './actionCenter/waitText'
 import { useActionTimeline } from './actionCenter/useActionTimeline'
 import { shouldReloadOnProgress } from './actionCenter/progressSignal'
@@ -222,6 +226,7 @@ function glueDots(text: string): string {
   return text.split(' · ').join('\u00a0· ')
 }
 function taskPasses(g: WorkGroup): boolean {
+  if (g.kind === 'terminal') return !machineFilter.value && !activeSource.value
   // 正打开着的那一条（深链、「打开会话」落点）不能被筛选藏起来，否则选中了却在列表里看不见。
   if (g.key === selectedTaskKey.value) return true
   if (machineFilter.value && !g.sessions.some((s) => s.machineId === machineFilter.value)) return false
@@ -250,8 +255,7 @@ const activeSource = computed(() => (sourceVisible.value && sourceOptions.value.
 function taskSubtitle(g: WorkGroup): string {
   const m = g.main ?? g.sessions[0]
   if (!m) return ''
-  // 纯终端会话没有智能体：第二段写「终端」，不露内部的 shell 标识。
-  return [fleet.machineLabel(m.machineId), isTerminalGroup(g) ? t('nwc.terminalChip') : m.agent].filter(Boolean).join(' · ')
+  return [fleet.machineLabel(m.machineId), m.agent].filter(Boolean).join(' · ')
 }
 function taskSourceName(g: WorkGroup): string {
   return groupSource(g)?.name ?? ''
@@ -308,8 +312,9 @@ const listModel = computed(() => {
   // 一个分组里行动、工作流行动、行动项目是同一列：进行中等分组保持「行动 → 工作流 → 项目」的次序；
   // 历史按卡片上显示的时间从新到旧混排（三类各排一段会出现 09:30、08:54、09:31 这样的乱序），时间相同按编号。
   const rowsOf = (tasks: WorkGroup[], workflows: WorkflowRunSummary[], items: ActionProject[], newestFirst: boolean): ListRow[] => {
-    const rows = [...tasks.map(taskRow), ...workflows.map(workflowRow), ...items.map(projectRow)]
-    return newestFirst ? rows.sort(compareNewestFirst) : rows
+    const rows = [...tasks.filter((g) => g.kind !== 'terminal').map(taskRow), ...workflows.map(workflowRow), ...items.map(projectRow)]
+    const terminals = tasks.filter((g) => g.kind === 'terminal').map(termRow)
+    return newestFirst ? [...rows, ...terminals].sort(compareNewestFirst) : mergeByTime(rows, terminals)
   }
   const groups = [
     { key: 'current', label: t('actionCenter.groupCurrent'), items: sideVisible ? waitingFirst : [], workflows: sideVisible ? wfWaitingFirst : [], tasks: taskCurrent, newestFirst: false },
@@ -326,9 +331,9 @@ const olderHidden = computed(() => listModel.value.olderHidden)
 
 // ── 历史分组按需加载 ──
 // 左栏只取最新一批；更早的行动（已结束的行动记录、早期的行动项目）在历史分组滚到底时再取，两路合成一个页脚。
-const historyMore = computed(() => agentWork.hasMoreEnded || !!projectsNext.value || !!workflowPager.next.value)
-const historyLoading = computed(() => agentWork.endedPaging === 'loading' || projectsPaging.value === 'loading' || workflowPager.paging.value === 'loading')
-const historyFailed = computed(() => !historyLoading.value && (agentWork.endedPaging === 'error' || projectsPaging.value === 'error' || workflowPager.paging.value === 'error'))
+const historyMore = computed(() => agentWork.hasMoreEnded || fleet.hasMoreEnded || !!projectsNext.value || !!workflowPager.next.value)
+const historyLoading = computed(() => agentWork.endedPaging === 'loading' || fleet.endedPaging === 'loading' || projectsPaging.value === 'loading' || workflowPager.paging.value === 'loading')
+const historyFailed = computed(() => !historyLoading.value && (agentWork.endedPaging === 'error' || fleet.endedPaging === 'error' || projectsPaging.value === 'error' || workflowPager.paging.value === 'error'))
 const historyCount = computed(() => {
   const g = projectGroups.value.find((x) => x.key === 'history')
   return g ? g.items.length + g.workflows.length + g.tasks.length : 0
@@ -337,7 +342,7 @@ const historyEverPaged = ref(false)
 async function loadMoreHistory() {
   if (historyLoading.value || !historyMore.value) return
   historyEverPaged.value = true
-  await Promise.all([agentWork.loadMoreEnded(), loadMoreProjects(), workflowPager.loadMore()])
+  await Promise.all([agentWork.loadMoreEnded(), fleet.loadMoreEnded(), loadMoreProjects(), workflowPager.loadMore()])
 }
 const historySentinel = ref<HTMLElement | null>(null)
 let historyIO: IntersectionObserver | null = null
@@ -475,9 +480,15 @@ async function openHit(hit: HistorySearchItem) {
 }
 // 选中一条陪同行动：默认看它的主对话（没有主对话就看最要紧的那个任务对话）。
 function defaultTaskSession(g: WorkGroup): string {
+  if (g.kind === 'terminal') {
+    return [...g.sessions].sort((a, b) => Number(terminalOpen(b)) - Number(terminalOpen(a)) ||
+      Date.parse(b.endedAt ?? b.startedAt) - Date.parse(a.endedAt ?? a.startedAt))[0]?.id ?? ''
+  }
   return g.main?.id ?? [...g.members].sort(compareAgentWork)[0]?.id ?? g.former[0]?.id ?? ''
 }
+let terminalArchiveRequest = 0
 function selectTask(key: string, sessionId = '') {
+  terminalArchiveRequest++
   const g = agentWork.groups.find((x) => x.key === key)
   if (!g) return
   leaveRecordPage()
@@ -492,12 +503,34 @@ function selectTask(key: string, sessionId = '') {
   // 打开的是一条历史会话（已结束）：排到历史最前，并记下「最近打开」；行上显示的时间仍是结束时间。
   if (g.taskId && !groupAlive(g) && !groupHasNoSession(g)) agentWork.markOpened(g.taskId)
 }
+async function openTerminalArchive(group: WorkGroup, taskId: string) {
+  selectTask(group.key)
+  const request = terminalArchiveRequest
+  try {
+    const record = await getTaskRecord(taskId)
+    if (request !== terminalArchiveRequest || selectedTaskKey.value !== group.key) return
+    const sid = record.mainSessionId || record.members?.find((member) => member.role === 'main')?.sessionId
+    if (sid) {
+      await fleet.resolveSession(sid)
+      if (request !== terminalArchiveRequest || selectedTaskKey.value !== group.key) return
+      const resolved = agentWork.groupOf(sid)
+      if (resolved?.kind === 'terminal') { selectTask(resolved.key, sid); return }
+    }
+  } catch {
+    // The archived terminal may have been removed since the list was loaded.
+  }
+  if (request === terminalArchiveRequest && selectedTaskKey.value === group.key) toast(t('notify.sessionUnavailable'))
+}
+
 // 会话卡片上的「草稿」小标：这个会话里有一个还在的对话、输入框里留着没发出的话，而且它不是现在打开的那一个。
 function taskHasDraft(task: WorkGroup): boolean {
   const open = task.key === selectedTaskKey.value ? selectedTaskSession.value : ''
   return hasOtherDraft(task.sessions, open, sessionDrafts.has)
 }
 const selectedGroup = computed(() => agentWork.groups.find((x) => x.key === selectedTaskKey.value))
+const termSel = computed(() => selectedGroup.value?.kind === 'terminal'
+  ? selectedGroup.value.sessions.find((session) => session.id === selectedTaskSession.value) : undefined)
+
 // 启动 / 继续 / 换主持成功：主持的会话随机群快照到达后，选中它（快照晚到也接得住）。
 function onCodenameStarted(key: string, sessionId: string) {
   void agentWork.refreshRecords()
@@ -745,6 +778,7 @@ watch(
 // /actions?session=<id>（通知、手机应用深链、旧会话地址的落点）：落到会话所属行动的「对话」，并选中这个会话。
 // 很久以前结束的会话不在已加载的列表里，按编号补取；取不到才说打不开。落定后地址栏换成 ?task=…&session=…。
 let landedSession = ''
+let terminalSessionLink = ''
 // 正在看的对话：给「一轮已完成」的提示判断用；离开行动页清空。
 watch(selectedTaskSession, (sid) => setViewingSession(sid), { immediate: true })
 onBeforeUnmount(() => setViewingSession(''))
@@ -813,12 +847,23 @@ watch(
       typeof route.query.session === 'string' ? route.query.session : ''}`
     if (route.query.task && current !== appliedTaskLink) return
     if (!key) {
-      if (!route.query.task) return
+      if (!route.query.task && !(terminalSessionLink && route.query.session === terminalSessionLink)) return
+      terminalSessionLink = ''
       const { task: _task, session: _session, ...rest } = route.query
       appliedTaskLink = ''
       void router.replace({ path: '/actions', query: rest })
       return
     }
+    if (selectedGroup.value?.kind === 'terminal') {
+      terminalSessionLink = sid
+      const query = withMachine(sid ? { session: sid } : { task: key })
+      if (!sid || route.query.task || route.query.session !== sid) {
+        landedSession = sid
+        void router.replace({ path: '/actions', query })
+      }
+      return
+    }
+    terminalSessionLink = ''
     const link = `${key}\n${sid}`
     if (link === current) return
     appliedTaskLink = link
@@ -938,7 +983,9 @@ function toggleDrawer(key: string) {
                  代号行动用代号，整行是一张略微浮起的卡片（浅一级底色、细边框，没有左侧竖线），时间挪到第一行末尾，第二行末尾叠起的小圆点加「n 路」
                  表示成员数，不再挂「代号」文字标（用户 v4 定 A 方案）。凭据起的写「由 X 派出」。选中的那一条在这里展开它的对话树。 -->
             <template v-for="row in group.rows" :key="row.key">
-              <template v-if="row.kind === 'task'">
+              <TerminalCard v-if="row.kind === 'term'" :group="row.group" :selected="termSel?.id"
+                @pick="(sid) => selectTask(row.group.key, sid)" @archive="(id) => openTerminalArchive(row.group, id)" />
+              <template v-else-if="row.kind === 'task'">
                 <div
                   v-for="task in [row.task]"
                   :key="task.key"
@@ -1128,6 +1175,9 @@ function toggleDrawer(key: string) {
       <section class="ac-main">
       <!-- ① 没选中 → 新建行动：一屏只做一件事 -->
       <HistoryRecordOnly v-if="recordArchiveId" :key="recordArchiveId" :archive-id="recordArchiveId" @deleted="startNewAction" />
+
+      <TerminalPane v-else-if="termSel && selectedGroup" :session="termSel" :name="selectedGroup.name" @removed="startNewAction" />
+      <p v-else-if="selectedGroup?.kind === 'terminal'" class="ac-terminal-empty">{{ t('terminal.empty') }}</p>
 
       <div v-else-if="composeOpen" class="ac-compose-host" data-testid="ac-compose">
         <NewWorkComposer
@@ -2387,6 +2437,7 @@ function toggleDrawer(key: string) {
 /* 行 = 可点的整块 + 一个终止按钮。终止不参与行的点击区，否则一不小心就停掉一场行动。 */
 .ac-item-row { position: relative; display: flex; align-items: stretch; margin-bottom: 4px; }
 .ac-task-row { flex-direction: column; }
+.ac-terminal-empty { margin: auto; padding: 16px; color: var(--ink-2); }
 .ac-task-row :deep(.tt-rows) { margin: 2px 0 4px 10px; }
 .ac-item {
   display: block;
@@ -3827,7 +3878,7 @@ button.ac-axis-node:focus-visible { outline: 2px solid var(--azure-ghost); outli
   /* 「显示更早的行动」也是横条里的一格：不给宽度它会被挤成窄窄一列、把整条横条撑高。 */
   .ac-hist-older { flex: 0 0 auto; min-width: 168px; align-self: flex-start; }
   .ac-group { display: none; }
-  .ac-item-row { flex: 0 0 auto; width: auto; min-width: 150px; margin: 0; }
+  .ac-item-row { flex: 0 0 216px; width: 216px; min-width: 0; margin: 0; }
   /* 窄屏没有 hover：终止一律常驻，否则这一格根本停不掉行动。 */
   .ac-item-stop { opacity: 1; }
   .ac-item-row.stoppable .ac-item-name { padding-right: 64px; }

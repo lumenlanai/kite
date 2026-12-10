@@ -8,6 +8,8 @@ import (
 	"errors"
 	"sort"
 	"time"
+
+	"github.com/lumenlanai/kite/wire"
 )
 
 // This view is shared by web snapshots, session pages and both MCP transports.
@@ -30,6 +32,11 @@ func lightActionKind(t AgentTask) string {
 // machine owner remains unresolved. Never assign a synthetic account.
 func sessionActionOwner(s Session, machineOwner func(string) (string, bool, error), visible func(string, string) (bool, error)) (string, error) {
 	if owner := archiveAccountFor("", s); owner != "" {
+		if s.MachineID == "" && s.ServerID != "" && s.Operator == "" && wire.IsTerminalKind(s.Kind) {
+			// Hosted terminal admission has already bound StartedBy to the
+			// authorized opener. Hosted terminals have no machine to check.
+			return owner, nil
+		}
 		allowed, err := visible(owner, s.MachineID)
 		if err != nil || !allowed {
 			return "", err // An unauthorized claimed starter never falls back to the machine owner.

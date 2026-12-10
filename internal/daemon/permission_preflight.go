@@ -18,6 +18,8 @@ import (
 
 var permissionPreflightCache sync.Map
 
+var preflightPermissionModeFn = preflightPermissionMode
+
 // preflightPermissionMode asks the installed CLI parser to accept the exact enhanced permission
 // shape before a durable session.started is emitted. Native/default modes need no probe. Success is
 // cached for this daemon process except strict profiles, which resolve their actual runtime

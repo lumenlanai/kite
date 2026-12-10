@@ -64,7 +64,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 </template>
 
 <style scoped>
-.opd-mask { position: fixed; inset: 0; z-index: var(--z-confirm); display: grid; place-items: center; padding: 20px 16px; background: rgba(var(--mask-rgb), .4); }
+.opd-mask { position: fixed; inset: 0; z-index: var(--z-dialog); display: grid; place-items: center; padding: 20px 16px; background: rgba(var(--mask-rgb), .4); }
 .opd { width: min(640px, 100%); max-height: calc(100dvh - 40px); display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 14px; background: var(--paper-2); color: var(--ink); box-shadow: 0 18px 40px -22px rgba(0, 0, 0, .45); }
 .opd-h { display: flex; align-items: flex-start; gap: 8px; padding: 16px 20px 12px; border-bottom: 1px solid var(--line); }
 .opd-t { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }

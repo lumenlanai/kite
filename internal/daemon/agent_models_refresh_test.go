@@ -325,3 +325,39 @@ func TestACPModelsHandshakeRead(t *testing.T) {
 		})
 	}
 }
+
+// T1: a binary reprobe replaces the facts it owns and keeps independently published fields.
+func TestBinaryReprobePreservesAgentFactsOutsideProbe(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "opencode")
+	if err := os.WriteFile(path, []byte("replaced binary"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := wire.AgentInfo{
+		Name: "opencode", Vendor: "opencode", Installed: true, Path: path, Version: "1.8",
+		Install: wire.AgentInstalling, InstallSource: wire.AgentInstallSourceManaged,
+		Tier: "fixture", Status: "fixture-status",
+		Features: map[string]string{"plugin.capability": "yes", agentFeatureOpencodeProbe: "old"},
+	}
+	discovered := wire.AgentInfo{
+		Name: "opencode", Vendor: "opencode", Installed: true, Path: path, Version: "2.0",
+		Features: map[string]string{agentFeatureOpencodeProbe: "new", agentFeatureOpencodeStandalone: "yes"},
+	}
+	link := RelayLink{
+		agents: []wire.AgentInfo{before},
+		modelsCache: &agentModelsCache{data: agentModelsFile{Agents: map[string]agentModelsRecord{
+			"opencode": {BinStamp: "old stamp"},
+		}}},
+		modelsVersionProbe: func(context.Context, string, []string) wire.AgentInfo { return discovered },
+	}
+	fresh := link.refreshModelsBinaryVersions(t.Context(), []wire.AgentInfo{before})[0]
+	want := before
+	projectAgentCaps("opencode", &discovered)
+	discovered = markDSRAgentCapabilities(markReadinessCapability([]wire.AgentInfo{discovered}))[0]
+	want.Version = discovered.Version
+	want.Features = map[string]string{"plugin.capability": "yes", agentFeatureOpencodeProbe: "new", agentFeatureOpencodeStandalone: "yes"}
+	want.Caps = discovered.Caps
+	want.RunIDEcho, want.Terminal, want.Readiness, want.DeliveredOn = discovered.RunIDEcho, discovered.Terminal, discovered.Readiness, discovered.DeliveredOn
+	if !reflect.DeepEqual(fresh, want) || !reflect.DeepEqual(link.agents[0], want) {
+		t.Fatalf("reprobe facts = %+v; stored = %+v; want %+v", fresh, link.agents[0], want)
+	}
+}

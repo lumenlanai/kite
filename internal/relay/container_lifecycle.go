@@ -370,7 +370,9 @@ func (a *App) onContainerConversationReady(ctx context.Context, machine string, 
 		return
 	}
 	session, ok := a.sessions.Get(event.SessionID)
-	if !ok || !session.Running || session.MachineID != machine || session.Phase == wire.PhasePreparing || event.RunID != "" && session.RunID != event.RunID || event.RequestID != "" && event.RequestID != session.StartRequestID {
+	if !ok || !session.Running || session.MachineID != machine || session.Phase == wire.PhasePreparing ||
+		event.RunID != "" && session.RunID != event.RunID ||
+		event.RequestID != "" && event.RequestID != session.StartRequestID && event.RequestID != session.PendingResumeRequestID {
 		return
 	}
 	a.onContainerConversationStarted(ctx, machine, wire.SessionStarted{SessionID: session.ID, RequestID: session.StartRequestID, RunID: session.RunID, Agent: session.Agent, Workspace: session.Workspace})

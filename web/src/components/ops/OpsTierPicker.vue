@@ -30,7 +30,7 @@ function pick(r: OpsRisk, m: Mode) {
   <div class="otp" data-testid="ops-tiers" :class="{ ro: readonly }">
     <div v-for="r in rows" :key="r" class="otp-row" :data-r="r">
       <div class="otp-l">
-        <span class="otp-risk" :data-r="r">{{ t(RISK_KEY[r] as MessageKey) }}</span>
+        <span class="risk-pill" :data-r="r">{{ t(RISK_KEY[r] as MessageKey) }}</span>
         <small>{{ sub(r) }}</small>
       </div>
       <div class="otp-seg" role="radiogroup" :aria-label="t(RISK_KEY[r] as MessageKey)" :data-testid="`ops-tier-${r}`">
@@ -49,15 +49,11 @@ function pick(r: OpsRisk, m: Mode) {
 .otp-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 48px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
 .otp-l { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .otp-l small { font-size: 12px; color: var(--ink-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.otp-risk { align-self: flex-start; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--paper-3); color: var(--ink-2); }
-.otp-risk[data-r='write'] { background: var(--azure-wash); color: var(--azure-ink); }
-.otp-risk[data-r='cost'] { background: var(--gold-wash); color: var(--gold-ink); }
-.otp-risk[data-r='delete'] { background: var(--verm-wash); color: var(--verm-ink); }
 .otp-seg { display: inline-flex; padding: 2px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper-2); }
 .otp-opt { height: 28px; padding: 0 11px; border: 0; border-radius: 7px; background: none; color: var(--ink-2); font: inherit; font-size: 12.5px; white-space: nowrap; cursor: pointer; }
 .otp-opt:hover:not(:disabled):not(.on) { color: var(--ink); }
 .otp-opt.on { background: var(--paper); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, .12); }
-.otp-opt.on[data-m='off'] { color: var(--vermilion); }
+.otp-opt.on[data-m='off'] { color: var(--risk-delete-fg); }
 .otp.ro .otp-opt { cursor: default; }
 .otp.ro .otp-opt:not(.on) { opacity: .45; }
 .otp-foot { margin: 4px 2px 0; font-size: 12px; line-height: 1.6; color: var(--ink-faint); }

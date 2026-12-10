@@ -86,6 +86,7 @@
   "daemon_up session.file.event",
   "daemon_up session.files.purge",
   "daemon_up session.kill.result",
+  "daemon_up session.last_command",
   "daemon_up session.mcp_state",
   "daemon_up session.model_signal",
   "daemon_up session.quiet",

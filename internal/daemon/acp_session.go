@@ -112,7 +112,16 @@ type dshOptions struct {
 	MachineID    string
 }
 
+const (
+	acpTerminalNone int32 = iota
+	acpTerminalDeferred
+	acpTerminalClosedDeferred
+)
+
 type acpSession struct {
+	terminalOwner          atomic.Int32
+	deferredCloseMessage   string // guarded by mu
+	recordReleased         bool   // guarded by mu
 	vendor                 string
 	profile                *acpProfile
 	authKeyPresent         bool
@@ -773,6 +782,10 @@ func (s *acpSession) closeLocked(via, code, message string, cause error) {
 	// 只有真正生效的那次记诊断（上面放锁冲刷时可能有并发的关闭在等）。
 	s.logCloseLocked(via, code, message, cause)
 
+	deferred := s.terminalOwner.CompareAndSwap(acpTerminalDeferred, acpTerminalClosedDeferred)
+	if deferred {
+		s.deferredCloseMessage = message
+	}
 	s.state = dshClosed
 	s.closeCode = code
 	s.clearToolOutcomesLocked()
@@ -809,12 +822,19 @@ func (s *acpSession) closeLocked(via, code, message string, cause error) {
 		s.text.timer.Stop()
 	}
 	s.rec.add(now, "closed", map[string]any{"code": code})
-	s.saveStateLocked()
 	// The relay only offers manual resume when the persisted ACP identity is usable.
 	// A failed state write must not claim that the conversation can be resumed.
-	resumeState, resumeErr := loadDSHState(s.ledgerDir)
-	resumable := resumeErr == nil && !resumeState.ClosedAt.IsZero() && s.agentID != "" && resumeState.NativeID == s.agentID && resumeState.Workspace != "" && resumeState.RunID == s.runID
-	resumable = resumable && (s.profile.startManaged != nil || s.resumeMethod != "")
+	var resumable bool
+	var resumeWorkspace string
+	if !deferred {
+		s.saveStateLocked()
+		resumeState, resumeErr := loadDSHState(s.ledgerDir)
+		if resumeErr == nil {
+			resumeWorkspace = resumeState.Workspace
+		}
+		resumable = resumeErr == nil && !resumeState.ClosedAt.IsZero() && s.agentID != "" && resumeState.NativeID == s.agentID && resumeState.Workspace != "" && resumeState.RunID == s.runID
+		resumable = resumable && (s.profile.startManaged != nil || s.resumeMethod != "")
+	}
 	s.closeResumable = resumable
 	// 投影：开着的一轮记 ended。这一步的帧还在门里，要在门关上之前发。
 	s.turn = nil
@@ -825,14 +845,10 @@ func (s *acpSession) closeLocked(via, code, message string, cause error) {
 	// ACP 会话不归档，但同样要交一份结构化记录：定格投影、gzip，归档之外单独上行。
 	// 收尾已经由 DSHProcessExited 做过，这里不再按 PTY 的方式收一遍（finalize=false）。
 	if s.recordUpload != nil {
-		workspace := ""
-		if resumeErr == nil {
-			workspace = resumeState.Workspace
-		}
 		if gz := buildRecordPayload(proj, convproj.RecordOptions{
 			MachineID: s.machineID,
 			Vendor:    acpProjectionVendor,
-			Workspace: workspace,
+			Workspace: resumeWorkspace,
 			EndedAt:   now.UnixMilli(),
 			Complete:  true,
 		}, false); len(gz) > 0 {
@@ -850,6 +866,8 @@ func (s *acpSession) closeLocked(via, code, message string, cause error) {
 	done, err := wire.NewFrame(wire.TypeSessionDone, wire.SessionDone{SessionID: s.id, RunID: s.lifecycleRunID, Code: code, Message: message, Resumable: resumable})
 	upgradeDone, upgradeCommitted := err == nil && code == wire.DSRErrorDaemonUpgrading, false
 	switch {
+	case deferred:
+		s.closeOutWith(nil)
 	case upgradeDone:
 		// 升级排空的结束事实必须先可靠落盘；没落盘成功的由 PublishDone 重发同一帧。
 		upgradeCommitted = s.emitTerminal(done)

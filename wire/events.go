@@ -203,6 +203,8 @@ const (
 	// 带 stderrTail 和退出码，供 web 在新建会话面板及会话区显示错误。
 	TypeSessionError     Type = "session.error"
 	TypeSessionSyncState Type = "session.sync_state"
+	// TypeSessionLastCommand is transient daemon-to-relay shell metadata.
+	TypeSessionLastCommand Type = "session.last_command"
 
 	// ── 交互式终端镜像：智能体在 PTY 运行，裸字节双向转发到网页终端 ──
 	// 复用现有 Frame 信封与按 sessionId 路由（owner 守门 / scope / 直播均复用），不另起二进制通道。
@@ -678,7 +680,8 @@ type SessionLiveState struct {
 	ToolsAttached    *bool             `json:"toolsAttached,omitempty"`
 	MCPState         map[string]string `json:"mcpState,omitempty"`
 	// 这个会话已上报的对话诊断（未认出的类型与次数）；relay 重启后靠 hello 收回。
-	ConvShapes []ConvShape `json:"convShapes,omitempty"`
+	ConvShapes  []ConvShape  `json:"convShapes,omitempty"`
+	LastCommand *LastCommand `json:"lastCommand,omitempty"`
 }
 
 const (
@@ -1098,9 +1101,24 @@ func IsTerminalKind(kind string) bool {
 
 // TerminalTarget captures the display identity of a terminal when it opens.
 type TerminalTarget struct {
-	Kind string `json:"kind"`
-	Name string `json:"name"`
-	User string `json:"user,omitempty"`
+	Kind    string `json:"kind"`
+	Name    string `json:"name"`
+	User    string `json:"user,omitempty"`
+	Address string `json:"address,omitempty"`
+}
+
+// LastCommand holds redacted shell metadata. At is Unix milliseconds. Empty
+// text and at=0 indicate that a prompt was seen before any known command.
+type LastCommand struct {
+	Text     string `json:"text"`
+	Running  bool   `json:"running"`
+	ExitCode *int   `json:"exitCode,omitempty"`
+	At       int64  `json:"at"`
+}
+
+type SessionLastCommand struct {
+	SessionID   string      `json:"sessionId"`
+	LastCommand LastCommand `json:"lastCommand"`
 }
 
 // ShellProfile 是 shell 会话的窄白名单启动形态。空值保持各平台既有登录 shell；Windows 可由
@@ -1725,6 +1743,7 @@ type ErrorEvent struct {
 // 带 MachineID 让 web 把错误关联回「在哪台机起会话」的发起动作；StderrTail 是子进程
 // stderr 末尾若干行（如 "claude: command not found" / 未登录提示），供真机自诊断。
 type SessionError struct {
+	RunID             string                   `json:"runId,omitempty"`
 	RequestID         string                   `json:"requestId,omitempty"`         // echoes SessionStart.RequestID for startup failures
 	SessionID         string                   `json:"sessionId,omitempty"`         // 起会话失败时可能还没分配 sessionId
 	MachineID         string                   `json:"machineId,omitempty"`         // 关联发起动作（relay 补全/透传）
@@ -2581,6 +2600,7 @@ type SessionStop struct {
 
 // SessionKill —— 终结一个会话进程（interrupt + 杀子进程；不可续）。
 type SessionKill struct {
+	RunID         string         `json:"runId,omitempty"`
 	RequestID     string         `json:"requestId,omitempty"`
 	SessionID     string         `json:"sessionId"`
 	Reason        string         `json:"reason,omitempty"`
@@ -3318,6 +3338,7 @@ const (
 	CapDaemonOutboxEpoch         = "daemon.outbox-epoch.v1"
 	CapSessionContextNotice      = "session.context-notice.v1"
 	CapSessionResumeModeV1       = "session.resume-mode.v1"
+	CapSessionRunCancelV1        = "session.run-cancel.v1"
 	CapSessionUsageSummary       = "session.usage-summary.v1"
 	TypeSessionUsageDelta   Type = "session.usage_delta"
 	TypeSessionUsageSummary Type = "session.usage_summary"

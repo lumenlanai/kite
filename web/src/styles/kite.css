@@ -525,3 +525,19 @@ select option{background:var(--paper-2);color:var(--ink)}
   --dk-server-ink:#A3B6C8; --dk-server-wash:#222C37;
   --dk-ctr-ink:#9CA4E2; --dk-ctr-wash:#23263D;
 }
+
+/* One risk label across policy, connection, decision and activity surfaces. */
+:root {
+  --risk-write-fg: #275c8e;
+  --risk-cost-fg: #6c511e;
+  --risk-delete-fg: #8f463d;
+}
+:root[data-theme="dark"] {
+  --risk-write-fg: var(--azure-ink);
+  --risk-cost-fg: var(--gold-ink);
+  --risk-delete-fg: var(--verm-ink);
+}
+.risk-pill { display: inline-flex; align-items: center; box-sizing: border-box; min-height: 20px; padding: 1px 7px; border-radius: 9px; font-size: 11px; font-weight: 600; line-height: 18px; white-space: nowrap; background: var(--paper-3); color: var(--ink-2); }
+.risk-pill[data-r='write'] { background: var(--azure-wash); color: var(--risk-write-fg); }
+.risk-pill[data-r='cost'] { background: var(--gold-wash); color: var(--risk-cost-fg); }
+.risk-pill[data-r='delete'] { background: var(--verm-wash); color: var(--risk-delete-fg); }

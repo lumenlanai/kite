@@ -2,7 +2,7 @@
 // 运维页：左栏是已连接的服务，右侧是选中那家的费用 / 资源 / 操作记录；「全部」看各家合计与全部操作记录。
 // 区块只按连接器目录声明的 provides 出现（前端没有任何按厂商分支）。整页高度固定，只有表格体滚动（往下滚到底再取下一页）；
 // 提示一律浮层，不往文档流里插条幅。
-import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { locale, t, type MessageKey } from '../i18n'
 import { toast, toastError } from '../composables/useToast'
@@ -12,7 +12,7 @@ import { useWebCapsStore } from '../stores/webCaps'
 import { OpsApiError, opsApi, opsErrorText } from '../api/ops'
 import { useDecisionsStore } from '../stores/decisions'
 import { HEALTH_KEY, RISK_KEY, lt, opsList, opsMoney, opsTime, vaultParams } from '../util/opsFormat'
-import type { OpsBilling, OpsCallView, OpsCatalogEntry, OpsConnection, OpsProvide, OpsResource, OpsResourceAction } from '../wire/events'
+import type { OpsBilling, OpsCallView, OpsCatalogEntry, OpsConnection, OpsKindCount, OpsProvide, OpsResources, OpsResource, OpsResourceAction } from '../wire/events'
 import { OPS_NAV_KEY } from '../components/ops/opsEntry'
 import type { ScopeOption } from '../components/mcp/McpServiceDialog.vue'
 import AddConnectionDialog from '../components/ops/AddConnectionDialog.vue'
@@ -22,11 +22,18 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import KSelect, { type KOption } from '../components/ui/KSelect.vue'
 import LoadFailed from '../components/ui/LoadFailed.vue'
 
+import { sessionCountText, useTerminalDockStore, type DockTarget } from '../stores/terminalDock'
+import AnchoredPopover from '../components/AnchoredPopover.vue'
+import ServerEditDialog from '../components/devices/ServerEditDialog.vue'
+import ServerCredentialDialog from '../components/devices/ServerCredentialDialog.vue'
+import type { SSHServerView } from '../wire/sshServers'
+
 const props = defineProps<{ scopeOptions?: ScopeOption[] }>()
 
 const router = useRouter()
 const route = useRoute()
 const decisions = useDecisionsStore()
+const dock = useTerminalDockStore()
 
 const conns = ref<OpsConnection[]>([])
 const catalog = ref<OpsCatalogEntry[]>([])
@@ -68,6 +75,8 @@ const memberFilter = ref('')
 const resRows = ref<OpsResource[]>([])
 const resNext = ref('')
 const resTotal = ref(0)
+const resKinds = ref<OpsKindCount[]>([])
+const resStatus = ref<OpsResources['status']>()
 const kindsSeen = ref<string[]>([])
 const calls = ref<OpsCallView[]>([])
 const callsNext = ref('')
@@ -77,11 +86,20 @@ const isTeam = computed(() => shown.value.some((c) => c.scope !== 'user'))
 const members = computed(() => [...new Set(calls.value.filter((a) => a.who.kind === 'member').map((a) => a.who.name))])
 const kindLabel = (k: string) => (['server', 'disk', 'snapshot', 'ip', 'security_group', 'domain', 'dns_record', 'mail_domain', 'runner'].includes(k) ? t(`ops.kind.${k}` as MessageKey) : k)
 
+const resourceTotal = (resources: OpsResources | undefined) => resources?.kinds?.some((kind) => kind.status === 'unreachable') ? '—' : resources?.total ?? 0
+const resourceCounts = computed(() => resKinds.value.map((item) => {
+  if (item.status === 'not_activated') return t('ops.res.snapshotNotActivated')
+  const kind = kindLabel(item.kind)
+  return item.status === 'unreachable' ? t('ops.res.kindUnavailable', { kind }) : t('ops.res.kindCount', { kind, n: item.count ?? 0 })
+}).join(' · '))
+
 function seedResources(c: OpsConnection | undefined) {
   resRows.value = c?.resources?.rows ?? []
   resNext.value = c?.resources?.next ?? ''
   resTotal.value = c?.resources?.total ?? 0
-  kindsSeen.value = [...new Set(resRows.value.map((r) => r.kind))]
+  resKinds.value = c?.resources?.kinds ?? []
+  resStatus.value = c?.resources?.status
+  kindsSeen.value = [...new Set([...resRows.value.map((r) => r.kind), ...resKinds.value.filter((k) => (k.count ?? 0) > 0).map((k) => k.kind)])]
 }
 async function loadCalls(reset: boolean) {
   const q = { serviceId: sel.value === 'all' ? undefined : sel.value, member: memberFilter.value || undefined, cursor: reset ? undefined : callsNext.value || undefined }
@@ -96,6 +114,8 @@ async function loadResources(reset: boolean) {
   resRows.value = reset ? page.rows : [...resRows.value, ...page.rows]
   resNext.value = page.next ?? ''
   resTotal.value = page.total
+  if (reset) resKinds.value = page.kinds ?? []
+  resStatus.value = page.status
 }
 async function refreshTable(reset = true) {
   tableFailed.value = false
@@ -220,6 +240,75 @@ function onConnected() {
   fromCard.value = ''
 }
 
+function terminalTarget(row: OpsResource): DockTarget | undefined {
+  const terminal = row.terminal
+  if (!terminal?.serverId) return
+  return { kind: terminal.kind ?? 'ssh', serverId: terminal.serverId, name: terminal.name || row.name }
+}
+const terminalCount = (row: OpsResource) => {
+  const target = terminalTarget(row)
+  return target ? dock.countFor(target) : 0
+}
+const joinRow = ref<OpsResource>()
+const joinCredentials = ref<SSHServerView>()
+const joinEditing = ref<SSHServerView>()
+function joined(server: SSHServerView) {
+  joinEditing.value = undefined
+  joinRow.value = undefined
+  if (!server.credential) joinCredentials.value = server
+  else void load(true)
+}
+function openTerminal(row: OpsResource) {
+  const target = terminalTarget(row)
+  if (row.terminal?.state === 'ready' && target) dock.openFor(target)
+  else if (row.terminal?.state === 'not_joined' && row.terminal.joinable) joinRow.value = row
+}
+const terminalAnchors = new Map<string, HTMLElement>()
+function setTerminalAnchor(id: string, el: unknown) {
+  if (el instanceof HTMLElement) terminalAnchors.set(id, el)
+  else terminalAnchors.delete(id)
+}
+const linkTip = ref<{ row: OpsResource; message: string }>()
+let linkTipTimer: ReturnType<typeof setTimeout> | undefined
+function linkUnavailable(row: OpsResource | undefined) {
+  if (!row || !terminalAnchors.has(row.id)) { toast(t('terminal.linkFailed')); return }
+  const terminal = row.terminal
+  const reasons: Record<string, MessageKey> = {
+    not_joined: terminal?.joinable ? 'terminal.notJoined.joinable' : 'terminal.notJoined',
+    joining: 'terminal.joining',
+    needs_fix: terminal?.kind === 'host' ? 'terminal.noHostAccess' : 'terminal.needsFix',
+    stopped: 'terminal.stopped',
+  }
+  linkTip.value = { row, message: t(reasons[terminal?.state ?? ''] ?? 'terminal.linkFailed') }
+  clearTimeout(linkTipTimer)
+  linkTipTimer = setTimeout(() => { linkTip.value = undefined }, 4000)
+}
+onBeforeUnmount(() => clearTimeout(linkTipTimer))
+let handledLink = ''
+watch(
+  () => [route.query.terminal, route.query.server, phase.value] as const,
+  async ([intent, serverId, readiness]) => {
+    if (intent !== 'open') { handledLink = ''; return }
+    if (readiness === 'loading' || typeof serverId !== 'string' || serverId === handledLink) return
+    handledLink = serverId
+    let row = resRows.value.find((item) => item.terminal?.serverId === serverId)
+    if (!row) {
+      const connection = shown.value.find((item) => item.resources?.rows?.some((resource) => resource.terminal?.serverId === serverId))
+      if (connection) {
+        choose(connection.serviceId)
+        await nextTick()
+        row = resRows.value.find((item) => item.terminal?.serverId === serverId)
+          ?? connection.resources?.rows?.find((resource) => resource.terminal?.serverId === serverId)
+      }
+    }
+    if (route.query.server !== serverId || route.query.terminal !== 'open') return
+    if (row?.terminal?.state === 'ready' && terminalTarget(row)) openTerminal(row)
+    else linkUnavailable(row)
+    void router.replace({ query: { ...route.query, terminal: undefined, server: undefined } })
+  },
+  { immediate: true, flush: 'post' },
+)
+
 // ── 行上的动作 ──
 const releaseRow = ref<OpsResource | null>(null)
 const pending = ref<{ call: OpsCallView; busy: boolean } | null>(null)
@@ -237,7 +326,7 @@ async function act(r: OpsResource, a: OpsResourceAction) {
     return
   }
   try {
-    const got = await opsApi.callTool({ serviceId: c.serviceId, tool: toolFor(a, r.kind), arguments: { id: r.id, kind: r.kind }, idempotencyKey: newKey() })
+    const got = await opsApi.callTool({ serviceId: c.serviceId, tool: toolFor(a, r.kind), arguments: c.catalogId === 'volcengine' ? { instanceId: r.id, region: r.region } : { id: r.id, kind: r.kind }, idempotencyKey: newKey() })
     if (got.status === 'needs_confirmation') pending.value = { call: got.call, busy: false }
     else {
       toast(t('ops.act.sent', { act: t(actionKey(a)), name: r.name }))
@@ -349,8 +438,8 @@ const title = computed(() => t(OPS_NAV_KEY))
             <div v-for="c in shown" :key="c.serviceId" class="ops-tile" role="button" tabindex="0" data-testid="ops-tile" @click="choose(c.serviceId)" @keydown.enter="choose(c.serviceId)">
               <div class="ops-tile-h"><b>{{ c.name }}</b><span class="ops-cap" :data-h="c.health">{{ healthName(c) }}</span></div>
               <div v-if="c.billing?.status === 'ok'" class="ops-tile-v">{{ t('ops.rail.monthly', { amount: opsMoney(c.billing.monthToDate) }) }}<small>{{ t('ops.tile.balance', { amount: opsMoney(c.billing.balance) }) }}</small></div>
-              <div v-else-if="provides(c, 'billing')" class="ops-tile-v dim">{{ c.billing?.status === 'permission_denied' ? t('ops.tile.costDenied') : t('ops.tile.costDown') }}<small v-if="provides(c, 'resources')">{{ t('ops.tile.resources', { n: c.resources?.total ?? 0 }) }}</small></div>
-              <div v-else-if="provides(c, 'resources')" class="ops-tile-v dim">{{ t('ops.tile.resources', { n: c.resources?.total ?? 0 }) }}</div>
+              <div v-else-if="provides(c, 'billing')" class="ops-tile-v dim">{{ c.billing?.status === 'permission_denied' ? t('ops.tile.costDenied') : t('ops.tile.costDown') }}<small v-if="provides(c, 'resources')">{{ t('ops.tile.resources', { n: resourceTotal(c.resources) }) }}</small></div>
+              <div v-else-if="provides(c, 'resources')" class="ops-tile-v dim">{{ t('ops.tile.resources', { n: resourceTotal(c.resources) }) }}</div>
               <div v-else class="ops-tile-v dim">{{ c.account }}</div>
               <p class="ops-tile-note">{{ c.health === 'partial' ? t('ops.tile.partialNote') : '' }}</p>
             </div>
@@ -397,7 +486,7 @@ const title = computed(() => t(OPS_NAV_KEY))
           </div>
 
           <div class="ops-tabs">
-            <button v-if="provides(cur, 'resources')" type="button" class="ops-tab" :class="{ on: tab === 'resources' }" data-testid="ops-tab-resources" @click="pickTab('resources')">{{ t('ops.tab.resources') }} <small>{{ cur.resources?.total ?? 0 }}</small></button>
+            <button v-if="provides(cur, 'resources')" type="button" class="ops-tab" :class="{ on: tab === 'resources' }" data-testid="ops-tab-resources" @click="pickTab('resources')">{{ t('ops.tab.resources') }} <small>{{ resourceTotal(cur.resources) }}</small></button>
             <button type="button" class="ops-tab" :class="{ on: tab === 'activity' }" data-testid="ops-tab-activity" @click="pickTab('activity')">{{ t('ops.tab.activity') }}</button>
             <span v-if="tab === 'resources' && kindsSeen.length > 1" class="ops-kinds">
               <button type="button" :class="{ on: !kindFilter }" @click="pickKind('')">{{ t('ops.filter.all') }}</button>
@@ -411,16 +500,26 @@ const title = computed(() => t(OPS_NAV_KEY))
         <div class="ops-table" data-testid="ops-table">
           <LoadFailed v-if="tableFailed" :message="t('ops.table.failed')" :retry-label="t('ops.retry')" @retry="refreshTable()" />
           <template v-else-if="showResources && cur">
-            <div v-if="cur.resources?.status && cur.resources.status !== 'ok' && cur.resources.status !== 'empty'" class="ops-tstate" data-testid="ops-res-unavailable">{{ t('ops.res.unavailable') }} <button type="button" class="ops-link" @click="load(true)">{{ t('ops.res.reload') }}</button></div>
-            <div v-else-if="!resRows.length" class="ops-tstate" data-testid="ops-res-empty">{{ t('ops.res.empty') }}</div>
+            <div v-if="!resKinds.length && resStatus && resStatus !== 'ok' && resStatus !== 'empty'" class="ops-tstate" data-testid="ops-res-unavailable">{{ t('ops.res.unavailable') }} <button type="button" class="ops-link" @click="load(true)">{{ t('ops.res.reload') }}</button></div>
+            <div v-else-if="!resRows.length" class="ops-tstate" data-testid="ops-res-empty">
+              <div>{{ t(resStatus === 'unreachable' ? 'ops.res.unavailable' : 'ops.res.empty') }} <button v-if="resStatus === 'unreachable'" type="button" class="ops-link" @click="refreshTable()">{{ t('ops.res.reload') }}</button></div>
+              <div v-if="resourceCounts">{{ resourceCounts }}</div>
+            </div>
             <div v-else class="ops-scroll" data-testid="ops-scroll" @scroll.passive="onScroll"><table>
               <thead><tr><th>{{ t('ops.col.name') }}</th><th>{{ t('ops.col.type') }}</th><th>{{ t('ops.col.status') }}</th><th>{{ t('ops.col.region') }}</th><th>{{ t('ops.col.detail') }}</th><th class="r">{{ t('ops.col.actions') }}</th></tr></thead>
               <tbody>
-                <tr v-for="r in resRows" :key="r.id" data-testid="ops-res-row">
+                <tr v-for="r in resRows" :key="`${r.kind}/${r.region ?? ''}/${r.id}`" data-testid="ops-res-row">
                   <td class="nm">{{ r.name }}</td><td>{{ kindLabel(r.kind) }}</td>
                   <td><span class="ops-dot" :data-s="r.state"></span>{{ stateLabel(r.state) }}</td>
                   <td>{{ r.region ?? '—' }}</td><td class="dim">{{ r.detail }}</td>
-                  <td class="r"><button v-for="a in rowActions(r)" :key="a" type="button" class="ops-act" :class="{ danger: a === 'release' || a === 'delete' }" :data-act="a" @click="act(r, a)">{{ t(actionKey(a)) }}</button></td>
+                  <td class="r ops-resource-actions" :ref="(el) => setTerminalAnchor(r.id, el)">
+                    <button v-if="(r.terminal?.state === 'ready' && r.terminal.serverId) || (r.terminal?.state === 'not_joined' && r.terminal.joinable)"
+                      type="button" class="ops-act ops-terminal" data-testid="ops-terminal" @click="openTerminal(r)">
+                      <i v-if="terminalCount(r)" class="ops-terminal-dot" aria-hidden="true"></i>
+                      <i v-else-if="r.terminal.state === 'ready'" class="wb-ico ops-terminal-icon" style="--src: url(/icons/wb/terminal.svg)" aria-hidden="true"></i>
+                      {{ r.terminal.state === 'ready' ? (terminalCount(r) ? sessionCountText(terminalCount(r)) : t('terminal.label')) : t('terminal.join') }}
+                    </button>
+                    <button v-for="a in rowActions(r)" :key="a" type="button" class="ops-act" :class="{ danger: a === 'release' || a === 'delete' }" :data-act="a" @click="act(r, a)">{{ t(actionKey(a)) }}</button></td>
                 </tr>
               </tbody>
             </table></div>
@@ -432,7 +531,7 @@ const title = computed(() => t(OPS_NAV_KEY))
               <tbody>
                 <tr v-for="a in calls" :key="a.callId" data-testid="ops-act-row">
                   <td class="dim nowrap">{{ opsTime(a.createdAt) }}</td><td class="nowrap">{{ actorName(a) }}</td><td class="dim">{{ whereText(a) }}</td>
-                  <td>{{ a.toolLabel }}</td><td><span class="ops-risk" :data-r="a.risk">{{ t(RISK_KEY[a.risk]) }}</span></td>
+                  <td>{{ a.toolLabel }}</td><td><span class="risk-pill" :data-r="a.risk">{{ t(RISK_KEY[a.risk]) }}</span></td>
                   <td :class="{ dim: a.status === 'succeeded' }">{{ t(resultKey(a.status)) }}</td>
                 </tr>
               </tbody>
@@ -444,6 +543,16 @@ const title = computed(() => t(OPS_NAV_KEY))
     </div>
 
     <component :is="DemoBar" v-if="demoOn && DemoBar" />
+    <AnchoredPopover :open="!!linkTip" :anchor="linkTip ? terminalAnchors.get(linkTip.row.id) ?? null : null"
+      placement="bottom-end" role="tooltip" :width="270" :restore-focus="false" initial-focus="none" :label="t('terminal.label')"
+      testid="ops-terminal-tip" @close="linkTip = undefined">
+      <p class="ops-terminal-tip">{{ linkTip?.message }}</p>
+    </AnchoredPopover>
+    <ServerEditDialog v-if="joinRow || joinEditing" :server="joinEditing"
+      :prefill="joinRow ? { name: joinRow.name, host: joinRow.terminal?.address ?? '' } : undefined"
+      @saved="joined" @close="joinRow = undefined; joinEditing = undefined" />
+    <ServerCredentialDialog v-if="joinCredentials" :server="joinCredentials" @close="joinCredentials = undefined"
+      @saved="joinCredentials = undefined; void load(true)" @edit="joinEditing = joinCredentials; joinCredentials = undefined" />
     <AddConnectionDialog v-if="addOpen" :preset="addPreset" :catalog="catalog" :scope-options="props.scopeOptions" @close="addOpen = false" @connected="onConnected" />
     <OpsPolicyDialog
       v-if="policyOpen && cur && entryOf(cur)"
@@ -538,12 +647,13 @@ const title = computed(() => t(OPS_NAV_KEY))
 .ops-dot[data-s='stopped'], .ops-dot[data-s='unknown'] { background: var(--line-2); }
 .ops-dot[data-s='pending'], .ops-dot[data-s='warning'] { background: var(--gold); }
 .ops-act { border: 1px solid var(--line); background: var(--paper-2); border-radius: 6px; font: inherit; font-size: 12px; padding: 2px 9px; margin-left: 4px; cursor: pointer; color: var(--ink-2); }
+.ops-terminal { display: inline-flex; align-items: center; justify-content: center; gap: 5px; box-sizing: border-box; width: 96px; height: 25px; padding: 0 4px; vertical-align: middle; white-space: nowrap; }
+.ops-resource-actions .ops-act { vertical-align: middle; }
+.ops-terminal-icon { width: 12px; height: 12px; }
+.ops-terminal-dot { width: 6px; height: 6px; background: var(--teal-ink); border-radius: 50%; flex: none; }
+.ops-terminal-tip { margin: 0; padding: 10px; color: var(--ink-2); font-size: 12px; }
 .ops-act:hover { border-color: var(--azure-soft); color: var(--azure-ink); }
 .ops-act.danger:hover { border-color: var(--vermilion); color: var(--vermilion); }
-.ops-risk { font-size: 11px; padding: 1px 7px; border-radius: 9px; background: var(--paper-3); color: var(--ink-2); white-space: nowrap; }
-.ops-risk[data-r='write'] { background: var(--azure-wash); color: var(--azure-ink); }
-.ops-risk[data-r='cost'] { background: var(--gold-wash); color: var(--gold-ink); }
-.ops-risk[data-r='delete'] { background: var(--verm-wash); color: var(--verm-ink); }
 .ops-pager { display: flex; align-items: center; padding: 6px 12px; border-top: 1px solid var(--line); font-size: 12px; color: var(--ink-faint); background: var(--paper-2); }
 .ops-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 8px; }
 .ops-empty h2 { margin: 0; font-size: 18px; }
@@ -552,6 +662,9 @@ const title = computed(() => t(OPS_NAV_KEY))
 .ops-cat { display: flex; flex-direction: column; gap: 4px; text-align: left; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper-2); font: inherit; cursor: pointer; color: var(--ink); }
 .ops-cat:hover { border-color: var(--azure-soft); background: var(--azure-wash); }
 .ops-cat span { font-size: 12px; color: var(--ink-faint); }
+@media (681px <= width <= 760px) {
+  .ops-body { grid-template-columns: 156px minmax(0, 1fr); }
+}
 @media (max-width: 680px) {
   .ops { padding: 12px 16px; }
   .ops-body { grid-template-columns: 1fr; }

@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -882,7 +883,7 @@ func (o *eventOutbox) Retire(reason error) {
 // window. Otherwise append a same-session done successor so replay cannot revive Running without a
 // local child. StartCommitted remains useful evidence for diagnostics, but restore state is the
 // authoritative crash-recovery commit record because it is persisted first.
-func (o *eventOutbox) ReconcileOrphanStarts(canRestore func(string) bool) ([]string, error) {
+func (o *eventOutbox) ReconcileOrphanStarts(canRestore func(string) bool, resumable []string) ([]string, error) {
 	o.mu.Lock()
 	latestStarted := make(map[string]int64)
 	startedRun := make(map[string]string)
@@ -917,6 +918,7 @@ func (o *eventOutbox) ReconcileOrphanStarts(canRestore func(string) bool) ([]str
 			RunID:     startedRun[sessionID],
 			Code:      "daemon_restart_before_start_commit",
 			Message:   "daemon restarted before the local session process was durably committed",
+			Resumable: slices.Contains(resumable, sessionID),
 		})
 		if err != nil {
 			return nil, err

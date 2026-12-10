@@ -482,7 +482,7 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 			reported = to + "-rc1"
 		}
 		sendHealthyFrame(t, conn, reported)
-		expectResumed(t, frames, ids)
+		resumed := expectResumed(t, frames, ids)
 		for _, id := range ids {
 			noticeID := "upgrade-notice:" + id + ":" + strconv.FormatInt(decidedAt.UnixMilli(), 10)
 			for deadline := time.Now().Add(time.Second); ; time.Sleep(10 * time.Millisecond) {
@@ -497,9 +497,9 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 					t.Fatalf("%s: notice must be queued before session.started: %+v (lookup: %v)", id, queued, err)
 				}
 			}
-			started := wire.SessionStarted{SessionID: id, MachineID: machine, Agent: "claude", Vendor: "claude-code", TUI: true, StartedBy: "userA", AwaitReady: true}
+			started := wire.SessionStarted{SessionID: id, RunID: resumed[id].RunID, MachineID: machine, Agent: "claude", Vendor: "claude-code", TUI: true, StartedBy: "userA", AwaitReady: true}
 			writeDaemonFrame(t, conn, mustFrame(t, wire.TypeSessionStarted, started))
-			writeDaemonFrame(t, conn, mustFrame(t, wire.TypeSessionReady, wire.SessionReady{SessionID: id}))
+			writeDaemonFrame(t, conn, mustFrame(t, wire.TypeSessionReady, wire.SessionReady{SessionID: id, RunID: resumed[id].RunID}))
 		}
 		for _, id := range ids {
 			notice := expectNotice(t, frames, id, from)
@@ -612,11 +612,11 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 		sendHealthyFrame(t, conn, to)
 		sendHealthyFrame(t, conn, to)
 		got := expectResumed(t, frames, ids)
-		sendSessionStarted(t, conn, ids...)
+		sendSessionStarted(t, conn, got, ids...)
 		time.Sleep(300 * time.Millisecond)
 		for _, id := range ids {
-			if rec := mustResumeRecord(t, a, id); rec.Result != "ok" || got[id] != 1 {
-				t.Fatalf("%s resumed %d times / result=%s", id, got[id], rec.Result)
+			if rec := mustResumeRecord(t, a, id); rec.Result != "ok" {
+				t.Fatalf("%s resume result=%s", id, rec.Result)
 			}
 		}
 		rows, err := a.deliveries.list(context.Background(), "userA", "sLead", false)
@@ -725,17 +725,18 @@ func sendHealthyFrame(t *testing.T, conn *websocket.Conn, version string) {
 	frame, _ := wire.NewFrame(wire.TypeDaemonUpgradeStatus, wire.DaemonUpgradeStatus{Event: wire.UpgradeEventHealthy, TargetVersion: version})
 	writeDaemonFrame(t, conn, frame)
 }
-func sendSessionStarted(t *testing.T, conn *websocket.Conn, ids ...string) {
+func sendSessionStarted(t *testing.T, conn *websocket.Conn, resumed map[string]wire.SessionResume, ids ...string) {
+	t.Helper()
 	for _, id := range ids {
-		frame, _ := wire.NewFrame(wire.TypeSessionStarted, wire.SessionStarted{SessionID: id, MachineID: "m1", Agent: "claude", Vendor: "claude-code", TUI: true, StartedBy: "userA"})
+		frame, _ := wire.NewFrame(wire.TypeSessionStarted, wire.SessionStarted{SessionID: id, RunID: resumed[id].RunID, MachineID: "m1", Agent: "claude", Vendor: "claude-code", TUI: true, StartedBy: "userA"})
 		writeDaemonFrame(t, conn, frame)
 	}
 }
 
 // expectResumed 读完每个会话的一次 session.resume。
-func expectResumed(t *testing.T, frames *daemonFrameLog, ids []string) map[string]int {
+func expectResumed(t *testing.T, frames *daemonFrameLog, ids []string) map[string]wire.SessionResume {
 	t.Helper()
-	got := map[string]int{}
+	got := map[string]wire.SessionResume{}
 	for len(got) < len(ids) {
 		frame := frames.wait(t, func(f wire.Frame) bool {
 			var resume wire.SessionResume
@@ -745,7 +746,10 @@ func expectResumed(t *testing.T, frames *daemonFrameLog, ids []string) map[strin
 		if err := frame.Decode(&resume); err != nil {
 			t.Fatal(err)
 		}
-		got[resume.SessionID]++
+		if _, duplicate := got[resume.SessionID]; duplicate {
+			t.Fatalf("%s received two resume frames", resume.SessionID)
+		}
+		got[resume.SessionID] = resume
 	}
 	return got
 }

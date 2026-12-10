@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -168,7 +169,7 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 	begin := time.Now()
 	ctx, cancel := context.WithTimeout(withMCPEgressActor(ctx, identity.member, "catalog"), 60*time.Second)
 	defer cancel()
-	var responseBytes int
+	var responseBytes atomic.Int64
 	ctx = context.WithValue(ctx, mcpCallBytesKey{}, &responseBytes)
 	var service mcpService
 	var tool mcpCatalogTool
@@ -189,7 +190,7 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 		if ops && denied != nil && call.Status == "" {
 			a.recordDeniedOpsCall(ctx, call, denied.Code)
 		}
-		a.mcpAuditCall(identity.member, machine, session, service, tool, denied, len(args), responseBytes, time.Since(begin), call)
+		a.mcpAuditCall(identity.member, machine, session, service, tool, denied, len(args), int(responseBytes.Load()), time.Since(begin), call)
 	}()
 	reject := func(code string) (json.RawMessage, *wire.MCPServicesDenied) {
 		return nil, a.mcpDenial(code, service, tool, identity.en)
