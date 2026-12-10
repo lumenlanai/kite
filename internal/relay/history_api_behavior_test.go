@@ -169,6 +169,7 @@ func TestArchiveLocate(t *testing.T) {
 
 func TestEndedTaskListIncludesComputerTerminalOutsideFleetWindow(t *testing.T) {
 	a := newTestApp()
+	a.fleetCoalescer = nil
 	const actor, machine, sid = "terminal-owner", "computer-1", "term-1"
 	seedOwnedMachine(a, actor, machine, "")
 	a.handleDaemonFrame(machine, mustFrame(t, wire.TypeSessionStarted, wire.SessionStarted{
@@ -178,6 +179,23 @@ func TestEndedTaskListIncludesComputerTerminalOutsideFleetWindow(t *testing.T) {
 	if s, ok := a.sessions.Get(sid); !ok || s.TaskID == "" {
 		t.Fatalf("computer terminal failed to acquire a light action: %+v", s)
 	}
+	web := fakeWebConn(actor, false)
+	a.hub.addWeb(web)
+	command := mustFrame(t, "session.last_command", wire.SessionLastCommand{
+		SessionID: sid, LastCommand: wire.LastCommand{Text: "pwd", Running: true, At: 1777636801050},
+	})
+	a.handleDaemonFrame("other-machine", command)
+	if len(web.send) != 0 {
+		t.Fatal("another machine published a terminal command")
+	}
+	a.handleDaemonFrame(machine, command)
+	var live fleetSnapshot
+	sshFixtureFrame(t, web, wire.TypeFleetSnapshot, &live)
+	if len(live.Sessions) != 1 || live.Sessions[0].LastCommand == nil ||
+		live.Sessions[0].LastCommand.Text != "pwd" || !live.Sessions[0].LastCommand.Running {
+		t.Fatalf("daemon command missing from the owner's fleet: %+v", live.Sessions)
+	}
+
 	a.handleDaemonFrame(machine, mustFrame(t, wire.TypeSessionDone, wire.SessionDone{SessionID: sid, Code: "exited"}))
 
 	if snapshot := a.buildFleetSnapshotForKeeping(actor, 0); len(snapshot.Sessions) != 0 {

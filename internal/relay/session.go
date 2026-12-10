@@ -1850,6 +1850,9 @@ func (s *SessionStore) DoneIfSuspendedDurable(sessionID, code string) (bool, err
 }
 
 func (s *SessionStore) setLastCommand(sessionID, machineID string, command wire.LastCommand) bool {
+	lock := s.sessionWriteLock(sessionID)
+	lock.Lock()
+	defer lock.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sess := s.sessions[sessionID]
