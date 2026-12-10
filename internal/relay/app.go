@@ -2738,7 +2738,6 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 	case wire.TypeTermInputResult:
 		var ev wire.TermInputResult
 		if f.Decode(&ev) == nil {
-			a.noteQueueForceInput(machineID, ev)
 			a.noteWebTermInputResult(machineID, ev)
 		}
 

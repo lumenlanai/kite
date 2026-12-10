@@ -28,13 +28,17 @@ type sendNowRig struct {
 func newSendNowRig(t *testing.T, vendor, version string, hooks dshHooks) *sendNowRig {
 	t.Helper()
 	row, _ := rowFor(vendor)
-	client, native := net.Pipe()
-	t.Cleanup(func() { _ = native.Close(); _ = client.Close() })
 	root, log, out := t.TempDir(), zap.NewNop(), &dshOut{}
+	client, native := net.Pipe()
 	s := newACPSession(dshOptions{Vendor: vendor, Profile: row.acp, SessionID: "send-now", Workspace: root,
 		Log: log, Emit: out.emit, LedgerDir: filepath.Join(root, "ledger"), RecordsDir: filepath.Join(root, "records"), Hooks: hooks})
 	s.peer = acp.NewPeer(client, client, s.handleRequest, s.handleNotification)
 	s.peer.AfterRespond = s.afterACPResponse
+	t.Cleanup(func() {
+		_ = s.ForceKill()
+		_ = native.Close()
+		_ = client.Close()
+	})
 	sup := &ProcSupervisor{sessions: map[string]adapter.Session{s.id: s}, log: log, emit: out.emit}
 	r := &sendNowRig{t: t, s: s, link: &RelayLink{sup: sup, log: log}, out: out, native: native, frames: make(chan acp.Request, 32)}
 	go func() { _ = s.peer.Serve(t.Context()) }()
@@ -172,13 +176,13 @@ func (r *sendNowRig) users() []string {
 }
 
 func TestACPJoinRunningTurn(t *testing.T) {
-	for _, name := range []string{"one", "two", "natural_during_write", "already_closed"} {
+	for _, name := range []string{"one", "two", "first_write_delayed", "natural_during_write", "already_closed"} {
 		t.Run(name, func(t *testing.T) {
 			var hooks dshHooks
 			started, release := make(chan struct{}), make(chan struct{})
-			if name == "natural_during_write" {
+			if name == "natural_during_write" || name == "first_write_delayed" {
 				hooks.beforePromptRead = func(id string) {
-					if id == "B" {
+					if (id == "A" && name == "first_write_delayed") || (id == "B" && name == "natural_during_write") {
 						close(started)
 						select {
 						case <-release:
@@ -188,6 +192,29 @@ func TestACPJoinRunningTurn(t *testing.T) {
 				}
 			}
 			r := newSendNowRig(t, "antigravity", "1.5.27", hooks)
+			if name == "first_write_delayed" {
+				r.send("A", "G1", "queue", false)
+				select {
+				case <-started:
+				case <-time.After(3 * time.Second):
+					t.Fatal("A did not reach write lane")
+				}
+				r.send("B", "G1", "interject", true)
+				admitted := make(chan struct{})
+				r.link.sup.promptOrder.submit(r.s.id, true, func() { close(admitted) })
+				select {
+				case <-admitted:
+				case <-time.After(3 * time.Second):
+					t.Fatal("B was not admitted")
+				}
+				r.quiet()
+				close(release)
+				a, b := r.prompt("A"), r.prompt("B")
+				r.finish(a, "end_turn")
+				r.finish(b, "end_turn")
+				r.receipt("B", "delivered")
+				return
+			}
 			a := r.open()
 			if name == "already_closed" {
 				r.finish(a, "end_turn")
@@ -371,6 +398,7 @@ func TestACPJoinRejected(t *testing.T) {
 		code                int
 	}{
 		{"exact", "Can't add this prompt to session: waiting on permission", "failed/not_sent", -32603},
+		{"read_order", "Can't add this prompt to session: waiting on permission", "failed/not_sent", -32603},
 		{"changed", "Internal error", "failed/agent_error", -32603},
 		{"invalid_params", "Invalid params: prompt in flight", "failed/agent_error", -32602},
 		{"predecessor_error", "Internal error", "failed/agent_error", -32603},
@@ -403,12 +431,26 @@ func TestACPJoinRejected(t *testing.T) {
 				want = append(want, "请处理消息 B")
 				a = b
 			}
-			r.fail(rejected, tc.code, tc.message)
-			r.receipt(id, tc.want)
-			if got := r.users(); !slices.Equal(got, want) || len(r.out.turnStates()) != 1 {
-				t.Fatalf("rejected prompt in projection: %v, turns=%v", got, r.out.turnStates())
+			if tc.name == "read_order" {
+				r.receipt("B", "written")
+				func() {
+					r.s.mu.Lock()
+					defer r.s.mu.Unlock()
+					r.fail(rejected, tc.code, tc.message)
+					r.finish(a, "end_turn")
+				}()
+				r.receipt(id, tc.want)
+			} else {
+				r.fail(rejected, tc.code, tc.message)
+				r.receipt(id, tc.want)
+				if len(r.out.turnStates()) != 1 {
+					t.Fatalf("rejected join closed a pending turn: %v", r.out.turnStates())
+				}
+				r.finish(a, "end_turn")
 			}
-			r.finish(a, "end_turn")
+			if got := r.users(); !slices.Equal(got, want) {
+				t.Fatalf("rejected prompt in projection: %v", got)
+			}
 			eventually(t, "turn closed", func() bool { return len(r.out.turnStates()) == 2 })
 			_, history, _, _ := r.s.rec.replayHistory()
 			for _, event := range history {
@@ -512,9 +554,22 @@ func TestACPJoinStop(t *testing.T) {
 				b = r.prompt("B")
 			}
 			if name == "held" {
-				r.next("")
+				var cancel, permissionReply bool
+				for range 2 {
+					select {
+					case frame := <-r.frames:
+						cancel = cancel || frame.Method == "session/cancel"
+						permissionReply = permissionReply || frame.Method == "" && string(frame.ID) == "700"
+					case <-time.After(3 * time.Second):
+						t.Fatal("missing cancel or permission response")
+					}
+				}
+				if !cancel || !permissionReply {
+					t.Fatal("missing cancel or permission response")
+				}
+			} else {
+				r.next("session/cancel")
 			}
-			r.next("session/cancel")
 			r.finish(a, "cancelled")
 			if name == "held" {
 				r.receipt("B", "failed/returned_to_staged")

@@ -24,6 +24,12 @@ func TestTurnEndForceAndRequeue(t *testing.T) {
 				if _, err := a.sendQueueForceInput(ctx, "alice", s); err == nil || err.Error() != "nothing_queued" {
 					t.Fatalf("force in join: %v", err)
 				}
+				a.noteSessionDelivered("M1", wire.TermDelivered{SessionID: s.ID, DeliveryID: daemonDeliveryID(d), Generation: gen, Outcome: "written"})
+				a.failInterruptedJoins(s.ID)
+				got, err := a.deliveries.lookup(ctx, "alice", s.ID, "B")
+				if err != nil || got.Outcome != "written" || got.State != "done" {
+					t.Fatalf("relay rewrote an ACP join: %+v, %v", got, err)
+				}
 				return
 			}
 			a.noteSessionDelivered("M1", wire.TermDelivered{SessionID: s.ID, DeliveryID: daemonDeliveryID(d), Generation: gen, Outcome: "written", Reason: "native_queued"})
@@ -39,7 +45,7 @@ func TestTurnEndForceAndRequeue(t *testing.T) {
 				if message.json.Type != wire.TypeTermInput || message.json.Decode(&input) != nil || input.Intent != "force_queued" || input.SessionID != s.ID || input.RequestID == "" {
 					t.Fatalf("force frame: %+v", message.json)
 				}
-				a.noteQueueForceInput("M1", wire.TermInputResult{SessionID: s.ID, RequestID: input.RequestID, Result: "written"})
+				a.noteWebTermInputResult("M1", wire.TermInputResult{SessionID: s.ID, RequestID: input.RequestID, Result: "written"})
 			case err := <-forced:
 				t.Fatalf("force finished without a frame: %v", err)
 			case <-time.After(2 * time.Second):

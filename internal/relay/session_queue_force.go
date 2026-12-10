@@ -56,7 +56,6 @@ type queueForceState struct {
 	entries map[queueForceKey]queueForceEntry
 	markMu  sync.Mutex
 	marks   map[string]time.Time // 会话 → 标记到期时刻
-	waits   sync.Map
 }
 
 // queueForceResult 是网页与 MCP 共用的回执。
@@ -193,16 +192,11 @@ func (a *App) sendQueueForceInput(ctx context.Context, actor string, s Session) 
 	return queueForceResult{Status: "sent", Queued: queued, Resubmit: codexResubmit}, nil
 }
 
-type queueForceWait struct {
-	sessionID, machineID string
-	result               chan wire.TermInputResult
-}
-
 func (a *App) forceManagedQueue(ctx context.Context, actor string, s Session) error {
 	id := uuid.NewString()
-	wait := queueForceWait{sessionID: s.ID, machineID: s.MachineID, result: make(chan wire.TermInputResult, 1)}
-	a.queueForce.waits.Store(id, wait)
-	defer a.queueForce.waits.Delete(id)
+	wait := &webTermInputWait{sessionID: s.ID, machineID: s.MachineID, result: make(chan wire.TermInputResult, 1)}
+	a.termInputWaits.Store(id, wait)
+	defer a.termInputWaits.Delete(id)
 	a.markQueueForce(s.ID)
 	if code := a.relayTermInput(actor, nil, wire.TermInput{SessionID: s.ID, Intent: wire.TermInputIntentForceQueued, RequestID: id}); code != "" {
 		a.takeQueueForceMark(s.ID)
@@ -221,18 +215,6 @@ func (a *App) forceManagedQueue(ctx context.Context, actor string, s Session) er
 		return ctx.Err()
 	case <-timer.C:
 		return errDeliveryUnavailable
-	}
-}
-
-func (a *App) noteQueueForceInput(machineID string, res wire.TermInputResult) {
-	if value, ok := a.queueForce.waits.Load(res.RequestID); ok {
-		wait := value.(queueForceWait)
-		if wait.machineID == machineID && wait.sessionID == res.SessionID {
-			select {
-			case wait.result <- res:
-			default:
-			}
-		}
 	}
 }
 
@@ -291,7 +273,7 @@ func (a *App) postSessionQueueForce(c *gin.Context) {
 			status = http.StatusForbidden
 		case "invalid_input":
 			status = http.StatusBadRequest
-		case "nothing_queued", "unsupported_session", "session_unavailable", claudeQueueForceUpgrade:
+		case "nothing_queued", "unsupported_session", "session_unavailable", wire.DeliverReasonForceNotStopped, claudeQueueForceUpgrade:
 			status = http.StatusConflict
 		}
 		code := err.Error()

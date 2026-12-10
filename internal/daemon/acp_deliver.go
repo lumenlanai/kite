@@ -139,8 +139,9 @@ func (s *acpSession) releaseHeldLocked() {
 }
 
 func (s *acpSession) returnHeldLocked() {
-	for _, it := range s.held {
-		s.finishItemLocked(it, wire.DeliverFailed, wire.DeliverReasonReturnedToStaged, true)
+	// Relay puts each returned item on the staging head.
+	for i := len(s.held) - 1; i >= 0; i-- {
+		s.finishItemLocked(s.held[i], wire.DeliverFailed, wire.DeliverReasonReturnedToStaged, true)
 	}
 	s.held = nil
 }
@@ -253,8 +254,8 @@ func (s *acpSession) writePrompt(it *deliveryItem) {
 
 func (s *acpSession) awaitResponse(it *deliveryItem, pd *acp.Pending) {
 	var result struct {
-		StopReason string           `json:"stopReason"`
-		Usage      map[string]int64 `json:"usage"`
+		StopReason string          `json:"stopReason"`
+		Usage      json.RawMessage `json:"usage"`
 	}
 	err := pd.Wait(context.Background(), &result)
 	s.flushOutputPumps()
@@ -284,8 +285,10 @@ func (s *acpSession) awaitResponse(it *deliveryItem, pd *acp.Pending) {
 		return
 	}
 	if len(result.Usage) != 0 {
-		fields := make(map[string]any, len(result.Usage))
-		for key, value := range result.Usage {
+		var usage map[string]int64
+		_ = json.Unmarshal(result.Usage, &usage)
+		fields := make(map[string]any, len(usage))
+		for key, value := range usage {
 			switch key {
 			case "inputTokens", "outputTokens", "cachedReadTokens", "cachedWriteTokens", "thoughtTokens", "totalTokens":
 				fields[key] = max(0, value)
