@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -16,6 +17,8 @@ import (
 )
 
 var phaseFrameRegistry = wire.DSRFrames()
+
+var errNativeUnderRelayTurn = errors.New("relay turn already running")
 
 var phaseErrorCodes = func() map[string]struct{} {
 	out := make(map[string]struct{})
@@ -342,6 +345,10 @@ func (s *SessionStore) prepareSession(start wire.SessionStart, legacy bool) (Ses
 	return snap, true, nil
 }
 
+func isDaemonGeneration(generation string) bool {
+	return strings.HasPrefix(generation, wire.DaemonGenerationPrefix)
+}
+
 // transitionPhase serializes lifecycle changes with other durable writes for
 // the same session. A failed repository write never publishes a new phase.
 func (s *SessionStore) transitionPhase(sessionID string, event phaseEvent, code, generation string, failure *wire.TurnFailure) (Session, bool, error) {
@@ -356,16 +363,18 @@ func (s *SessionStore) transitionPhase(sessionID string, event phaseEvent, code,
 	}
 	snap := *current
 	s.mu.RUnlock()
-	// 一轮进行中又来一个不同代际的 turn.started（契约状态表 turn_running × E5）：
-	//   - 同代际重复：忽略（下面 phase 不变即返回）；
-	//   - legacy 模式（终端类会话，不回显 runId）：新代际顶替当前轮，旧代际迟到的 turn.done 由
-	//     phaseTurnMatches 的代际校验挡掉（I1）。这是 PH 之前就有的行为——终端里用户可以在一轮没结束时再按回车；
-	//   - 原生模式（回显 runId）：轮次由 daemon 仲裁者串行，不该出现重叠，拒绝并计 overlapping_turn。
+	// 一轮进行中又来 turn.started：同代际重复不迁移阶段；带 runId 的会话拒绝不同代际。
+	// legacy 下，原生开轮不顶替带代际的 relay 轮；其余不同代际仍可顶替，例如用户在终端再次回车。
 	supersede := false
 	if event == phaseTurnStarted && snap.Phase == wire.PhaseTurnRunning && snap.PhaseGeneration != generation {
 		if !snap.PhaseLegacy {
 			phaseRejectedEvents.WithLabelValues("overlapping_turn").Inc()
 			return snap, false, fmt.Errorf("turn already running")
+		}
+		// daemon 收到 relay 代际后会把在开的原生轮并入，以 relay 代际报结束。
+		// 若送达未写入，relay 自己结束所签发的轮。
+		if snap.PhaseGeneration != "" && isDaemonGeneration(generation) && !isDaemonGeneration(snap.PhaseGeneration) {
+			return snap, false, errNativeUnderRelayTurn
 		}
 		supersede = true
 	}
