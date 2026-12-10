@@ -168,15 +168,15 @@ func commandsFor(plugins []ext.RelayPlugin) []ext.RelaySubcommand {
 }
 
 func startupCommands() []ext.RelaySubcommand {
+	commands := []ext.RelaySubcommand{releaseCommand}
 	if strings.TrimSpace(os.Getenv("KITE_RELAY_EDITION")) == "" && len(offlineCompositions) > 0 {
 		// The shared binary is also the offline tool in existing installation and packaging scripts.
-		var commands []ext.RelaySubcommand
 		for _, compose := range offlineCompositions {
 			commands = append(commands, commandsFor(compose())...)
 		}
 		return commands
 	}
-	return commandsFor(relayPluginsFor(relayEdition().Name))
+	return append(commands, commandsFor(relayPluginsFor(relayEdition().Name))...)
 }
 
 func installedArchiveOpener(plugins []ext.RelayPlugin) ext.ArchiveOpener {

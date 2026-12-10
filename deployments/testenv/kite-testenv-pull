@@ -1,0 +1,687 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+export LC_ALL=C
+root=${KITE_TESTENV_ROOT:-}
+etc="$root/etc/kite-testenv"
+nginx="$root/etc/nginx"
+opt="$root/opt/kite"
+web="$root/srv/kite/web"
+data="$root/var/lib/kite-testenv"
+state="$data/state"
+private="$data/private"
+staging="$data/staging"
+backup="$data/backup"
+receipts="$private/receipts"
+asset=kite-server-linux-amd64.tar.gz
+release_api=https://api.github.com/repos/lumenlanai/kite/releases
+release_base=https://github.com/lumenlanai/kite/releases/download
+systemctl=${SYSTEMCTL:-systemctl}
+nginx_cmd=${NGINX:-nginx}
+docker=${DOCKER:-docker}
+curl_cmd=${CURL:-curl}
+curl_resolve=${CURL_RESOLVE:-$curl_cmd}
+proc=${KITE_TESTENV_PROC:-/proc}
+health_seconds=${KITE_TESTENV_HEALTH_SECONDS:-330}
+daemon_seconds=${KITE_TESTENV_DAEMON_SECONDS:-240}
+sleep_seconds=${KITE_TESTENV_POLL_SECONDS:-2}
+domain=${KITE_TESTENV_DOMAIN:-$(<"$etc/domain")}
+[[ "$domain" =~ ^[a-z0-9]+([.-][a-z0-9]+)+$ ]]
+self=$(dirname -- "${BASH_SOURCE[0]}")
+mkdir -p "$state/tags" "$receipts"
+exec 9>"$state/pull.lock"
+flock -n 9 || exit 0
+
+tag= prev= id= phase= started= stopped= offset=0 migrated=false daemon_ahead=false
+skipped='[]' health='{"process":false,"ready":false,"web":false,"public":false}'
+manifest_sha= asset_sha= daemon_release=not_ready
+boot=false
+
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+stable_tag() { [[ "$1" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; }
+
+atomic_write() {
+    local destination="$1" temporary
+    local mode=${2:-0600}
+    temporary=$(mktemp "${destination}.new.XXXXXX") || return
+    if cat > "$temporary" && chmod "$mode" "$temporary" && sync -f "$temporary" &&
+        mv -Tf -- "$temporary" "$destination" && sync -f "$(dirname -- "$destination")"; then
+        return 0
+    fi
+    rm -f -- "$temporary"
+    return 1
+}
+
+atomic_link() {
+    local destination="$1" link="$1.new"
+    rm -f -- "$link" && ln -s -- "$2" "$link" &&
+        mv -Tf -- "$link" "$destination" && sync -f "$(dirname -- "$destination")"
+}
+
+save_phase() {
+    phase="$1"
+    jq -cn --arg id "$id" --arg tag "$tag" --arg prev "$prev" --arg phase "$phase" \
+        --arg started "$started" --arg stopped "$stopped" --argjson migrated "$migrated" \
+        --argjson skipped "$skipped" --argjson offset "$offset" --argjson ahead "$daemon_ahead" \
+        --arg manifest "$manifest_sha" --arg asset "$asset_sha" \
+        '{attemptId:$id,tag:$tag,prevTag:$prev,phase:$phase,startedAt:$started,stoppedAt:$stopped,
+          migratedMayHaveRun:$migrated,skippedTags:$skipped,logOffset:$offset,daemonAhead:$ahead,
+          manifestSha256:$manifest,assetSha256:$asset}' | atomic_write "$state/txn.json" || return
+    if [[ -d "$staging/$id" ]]; then
+        jq -cn --arg phase "$phase" --arg at "$(now)" '{phase:$phase,at:$at}' >> "$staging/$id/phases.jsonl"
+    fi
+}
+
+load_transaction() {
+    local tx="$state/txn.json"
+    id=$(jq -er '.attemptId' "$tx")
+    tag=$(jq -er '.tag' "$tx")
+    prev=$(jq -er '.prevTag' "$tx")
+    phase=$(jq -er '.phase' "$tx")
+    started=$(jq -er '.startedAt' "$tx")
+    stopped=$(jq -er '.stoppedAt' "$tx")
+    migrated=$(jq -c '.migratedMayHaveRun' "$tx")
+    skipped=$(jq -c '.skippedTags' "$tx")
+    offset=$(jq -r '.logOffset' "$tx")
+    daemon_ahead=$(jq -r '.daemonAhead' "$tx")
+    manifest_sha=$(jq -r '.manifestSha256' "$tx")
+    asset_sha=$(jq -r '.assetSha256' "$tx")
+    [[ "$id" =~ ^a-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}$ ]] && stable_tag "$tag" && stable_tag "$prev"
+}
+
+heartbeat() {
+    jq -cn --arg at "$(now)" --arg reason "$1" '{at:$at,reasonCode:$reason}' |
+        atomic_write "$state/heartbeat.json"
+}
+
+log_result() {
+    local command="$1" code=0
+    shift
+    "$@" || code=$?
+    if [[ -n "$id" && -d "$staging/$id" ]]; then
+        jq -cn --arg command "$command" --argjson code "$code" '{command:$command,code:$code}' >> "$staging/$id/codes.jsonl"
+    fi
+    return "$code"
+}
+
+private_instance() {
+    if [[ -n "$root" ]]; then
+        printf '{"instanceId":"","zone":""}'
+        return
+    fi
+    local token instance= zone= path=http://100.100.100.200/latest
+    token=$("$curl_cmd" -fsS --noproxy '*' --max-time 2 -X PUT \
+        -H 'X-aliyun-ecs-metadata-token-ttl-seconds: 30' "$path/api/token" 2>/dev/null) || token=
+    if [[ -n "$token" ]]; then
+        instance=$("$curl_cmd" -fsS --noproxy '*' --max-time 2 \
+            -H "X-aliyun-ecs-metadata-token: $token" "$path/meta-data/instance-id" 2>/dev/null) || instance=
+        zone=$("$curl_cmd" -fsS --noproxy '*' --max-time 2 \
+            -H "X-aliyun-ecs-metadata-token: $token" "$path/meta-data/zone-id" 2>/dev/null) || zone=
+    fi
+    jq -cn --arg instance "$instance" --arg zone "$zone" '{instanceId:$instance,zone:$zone}'
+}
+
+prune_files() {
+    local dir="$1" pattern="$2" max="$3" file count=0
+    while IFS= read -r file; do
+        ((++count <= max)) || rm -f -- "$file"
+    done < <(find "$dir" -maxdepth 1 -type f -name "$pattern" -printf '%T@ %p\n' |
+        sort -rn | cut -d ' ' -f2-)
+}
+
+prune_versions() {
+    local keep="$1" name count=2
+    while IFS= read -r name; do
+        stable_tag "$name" || continue
+        [[ "$name" != "$keep" && "$name" != "$prev" ]] || continue
+        ((++count <= 3)) || rm -rf -- "$opt/releases/$name" "$web/releases/$name" "$nginx/kite-testenv/releases/$name"
+    done < <(find "$opt/releases" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' |
+        sort -rn | cut -d ' ' -f2-)
+}
+
+finish() {
+    local result="$1" reason="$2" severity=info record status="$state/tags/$tag.json"
+    local finished filename phases='[]' codes='[]' instance count=0 last= blocked=false
+    case "$result" in
+        verify_failed) severity=security ;;
+        broken|rolled_back|backup_failed|stop_failed|stage_failed|download_failed) severity=warn ;;
+    esac
+    # The receipt commits the outcome. A recovery after either rename reuses it.
+    record=$(find "$receipts" -maxdepth 1 -name "*-$id.json" -print -quit)
+    if [[ -z "$record" ]]; then
+        finished=$(now)
+        filename="${finished//:/-}-$id.json"
+        if [[ -f "$staging/$id/phases.jsonl" ]]; then phases=$(jq -cs . "$staging/$id/phases.jsonl"); fi
+        if [[ -f "$staging/$id/codes.jsonl" ]]; then codes=$(jq -cs . "$staging/$id/codes.jsonl"); fi
+        instance=$(private_instance)
+        record="$receipts/$filename"
+        jq -cn --arg id "$id" --arg tag "$tag" --arg prev "$prev" --arg result "$result" \
+            --arg reason "$reason" --arg severity "$severity" --arg at "$finished" --argjson health "$health" \
+            --arg daemon "$daemon_release" --argjson ahead "$daemon_ahead" --argjson skipped "$skipped" \
+            --arg manifest "$manifest_sha" --arg asset "$asset_sha" --argjson offset "$offset" \
+            --argjson phases "$phases" --argjson codes "$codes" --argjson instance "$instance" \
+            '$instance + {schema:2,attemptId:$id,tag:$tag,previousTag:$prev,result:$result,
+              reasonCode:$reason,severity:$severity,finishedAt:$at,health:$health,daemonRelease:$daemon,
+              daemonAhead:$ahead,skippedTags:$skipped,manifestSha256:$manifest,assetSha256:$asset,
+              logOffset:$offset,phases:$phases,exitCodes:$codes}' | atomic_write "$record"
+    fi
+    result=$(jq -er .result "$record")
+    if [[ -f "$status" ]]; then
+        read -r count last blocked < <(jq -r '[.attempts,.lastAttempt,.blocked]|@tsv' "$status")
+    fi
+    if [[ "$last" != "$id" && "$result" != installed && "$result" != exhausted ]]; then
+        count=$((count + 1))
+        [[ "$result" != verify_failed ]] || blocked=true
+        jq -cn --argjson count "$count" --arg id "$id" --argjson blocked "$blocked" \
+            '{attempts:$count,lastAttempt:$id,blocked:$blocked}' | atomic_write "$status"
+    fi
+    if [[ "$result" == broken ]]; then printf '%s\n' "$id" | atomic_write "$state/broken"; fi
+    if [[ "$result" == installed ]]; then
+        rm -f -- "$state/first-install"
+        printf '%s\n' "$tag" | atomic_write "$state/installed"
+        touch "$state/tags/$tag.installed"
+        prune_versions "$tag"
+    fi
+    rm -f -- "$state/txn.json"
+    sync -f "$state"
+    rm -rf -- "$staging/$id"
+    prune_files "$receipts" '*.json' 100
+    "$self/kite-testenv-publish" || heartbeat publish_failed
+}
+
+begin() {
+    started=$(now)
+    id="a-$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 6)"
+    mkdir -p -- "$staging/$id"
+    save_phase S1
+}
+
+download_files() {
+    local destination="$1" name size
+    for name in manifest.json manifest.json.sig "$asset"; do
+        case "$name" in
+            manifest.json) size=1048576 ;;
+            manifest.json.sig) size=65536 ;;
+            *) size=268435456 ;;
+        esac
+        "$curl_cmd" --silent --show-error --fail --location --proto '=https' --proto-redir '=https' \
+            --max-time 180 --max-filesize "$size" -o "$destination/$name" "$release_base/$tag/$name" ||
+            return 1
+        [[ "$(stat -c %s -- "$destination/$name")" -le "$size" ]] || return 1
+    done
+}
+
+# APT's nginx.conf is independent of the deployed configuration when checking a candidate.
+test_nginx() {
+    local candidate="$1" config="$2"
+    {
+        printf 'error_log stderr;\npid "%s";\nevents {}\nhttp {\n' "$config.pid"
+        printf 'include "%s/mime.types";\n' "$nginx"
+        printf 'include "%s/conf.d/00-kite-testenv.conf";\ninclude "%s";\n}\n' "$nginx" "$candidate"
+    } > "$config" && "$nginx_cmd" -t -c "$config"
+}
+
+render_nginx() {
+    local source="$1" output="$2"
+    awk -v domain="$domain" -v root="$root" '
+        /^[[:space:]]*server_name _;[[:space:]]*$/ {
+            names++;
+            print "    server_name " domain ";";
+            print "    include " root "/etc/nginx/kite-testenv/server-extra.conf;";
+            next
+        }
+        /^[[:space:]]*root \/usr\/share\/nginx\/html;[[:space:]]*$/ {
+            roots++;
+            print "    root " root "/srv/kite/web/current;";
+            next
+        }
+        { print }
+        END { if (names != 1 || roots != 1) exit 1 }
+    ' "$source" > "$output" || return 1
+    cat >> "$output" <<LOCAL
+server {
+    listen 127.0.0.1:8788;
+    server_name $domain;
+    if (\$host != "$domain") { return 444; }
+    root $web/current;
+    location = / { try_files /index.html =404; }
+    location /assets/ { try_files \$uri =404; }
+    location = /solo-auth/status {
+        limit_except GET { deny all; }
+        proxy_pass http://kite_solo_relay;
+    }
+    location ^~ /kite-testenv/ {
+        alias $data/public/;
+        default_type application/json;
+        types { application/json json; }
+        add_header Cache-Control "no-store" always;
+        try_files \$uri =404;
+    }
+    location / { return 404; }
+}
+LOCAL
+}
+
+clear_stage() {
+    rm -rf -- "$opt/releases/$tag.new" "$web/releases/$tag.new" "$nginx/kite-testenv/releases/$tag.new"
+}
+
+stage_version() {
+    local source="$1" package="$opt/releases/$tag.new" files="$web/releases/$tag.new"
+    local site="$nginx/kite-testenv/releases/$tag.new"
+    clear_stage || return
+    install -d -m 0755 "$opt" "$opt/releases" "$web" "$web/releases" || return
+    mkdir -p -- "$package" "$files" "$site" "$nginx/conf.d" || return
+    tar -xzf "$source/$asset" --no-same-owner --no-same-permissions -C "$package" || return
+    [[ -f "$package/kite-relay" && ! -L "$package/kite-relay" && -x "$package/kite-relay" &&
+        -f "$package/VERSION" && $(<"$package/VERSION") == "$tag" && -f "$package/web/index.html" ]] || return 1
+    chmod 0755 "$package" "$package/kite-relay" || return
+    cp -a "$package/web/." "$files/" || return
+    chmod 0755 "$files" && chmod -R a+rX "$files" || return
+    mkdir "$package/distribution" || return
+    cp -- "$source"/{manifest.json,manifest.json.sig} "$source/$asset" "$package/distribution/" || return
+    if ! render_nginx "$package/deployments/nginx/nginx.conf" "$site/kite.conf" ||
+        ! test_nginx "$site/kite.conf" "$site/nginx-test.conf"; then
+        return 2
+    fi
+    rm -f -- "$site/nginx-test.conf"
+    rm -rf -- "$opt/releases/$tag" "$web/releases/$tag" "$nginx/kite-testenv/releases/$tag" || return
+    mv -T -- "$package" "$opt/releases/$tag" && mv -T -- "$files" "$web/releases/$tag" &&
+        mv -T -- "$site" "$nginx/kite-testenv/releases/$tag" && sync -f "$opt" && sync -f "$web" && sync -f "$nginx"
+}
+
+set_version() {
+    local version="$1"
+    printf 'KITE_RELAY_DAEMON_VERSION=%s\n' "$version" | atomic_write "$etc/daemon-version.env"
+}
+
+set_links() {
+    local version="$1" journal=${2:-false}
+    atomic_link "$opt/current" "$opt/releases/$version" || return
+    if "$journal"; then save_phase S4-relay || return; fi
+    atomic_link "$web/current" "$web/releases/$version" || return
+    if "$journal"; then save_phase S4-web || return; fi
+    atomic_link "$nginx/conf.d/kite.conf" "$nginx/kite-testenv/releases/$version/kite.conf" || return
+    if "$journal"; then save_phase S4-nginx; fi
+}
+
+mysql() {
+    "$docker" exec -i kite-testenv-mysql mysql --defaults-extra-file=/run/kite-testenv/client.cnf "$@"
+}
+
+ready_mysql() {
+    local deadline=$((SECONDS + health_seconds))
+    while :; do
+        if mysql -Nse 'SELECT 1;' >/dev/null 2>&1; then return 0; fi
+        ((SECONDS < deadline)) || return 1
+        sleep "$sleep_seconds"
+    done
+}
+
+db_recreate() {
+    case "$1" in kite|kite_restorecheck) ;; *) return 1 ;; esac
+    mysql -e "DROP DATABASE IF EXISTS $1; CREATE DATABASE $1 CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;"
+}
+
+table_count() {
+    mysql -Nse "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$1' AND table_type='BASE TABLE';"
+}
+
+create_backup() {
+    local temp="$backup/.tmp-$id.sql.gz" before after
+    reason=dump_failed
+    if ! "$docker" exec kite-testenv-mysql mysqldump --defaults-extra-file=/run/kite-testenv/client.cnf \
+        --single-transaction --routines --triggers --hex-blob --set-gtid-purged=OFF --no-tablespaces kite |
+        gzip -n > "$temp"; then return 1; fi
+    gzip -t "$temp" || return 1
+    reason=restore_check_failed
+    if ! before=$(table_count kite) || ! db_recreate kite_restorecheck; then return 1; fi
+    if gzip -dc "$temp" | mysql kite_restorecheck &&
+        after=$(table_count kite_restorecheck) && [[ "$before" =~ ^[0-9]+$ && "$before" == "$after" ]]; then
+        mysql -e 'DROP DATABASE kite_restorecheck;' || return 1
+    else
+        mysql -e 'DROP DATABASE IF EXISTS kite_restorecheck;' || true
+        return 1
+    fi
+    sync -f "$temp" && mv -Tf -- "$temp" "$backup/$prev-$id.sql.gz" && sync -f "$backup" || return
+    prune_files "$backup" 'v*-a-*.sql.gz' 3
+}
+
+local_get() {
+    "$curl_resolve" -fsS --noproxy '*' --max-time 8 --resolve "$domain:8788:127.0.0.1" "http://$domain:8788$1"
+}
+initialized() {
+    local_get /solo-auth/status | jq -e '.initialized == true' >/dev/null
+}
+
+health_once() {
+    local version="$1" mode="$2" pid html ref process=false ready=false page=false public=false
+    pid=$("$systemctl" show -p MainPID --value kite-relay.service) || pid=
+    if [[ "$pid" =~ ^[1-9][0-9]*$ && "$(readlink -- "$proc/$pid/exe")" == "$opt/releases/$version/kite-relay" ]]; then
+        process=true
+    fi
+    if "$curl_cmd" -fsS --noproxy '*' --max-time 8 http://127.0.0.1:8789/readyz >/dev/null; then ready=true; fi
+    if [[ "$mode" == full ]]; then
+        ref='/assets/[a-zA-Z0-9._/-]+'
+        if html=$(local_get /) && [[ "$html" =~ $ref ]] &&
+            local_get "${BASH_REMATCH[0]}" >/dev/null; then page=true; fi
+    else
+        page=true
+    fi
+    if "$curl_cmd" -fsS --noproxy '*' --max-time 8 "https://$domain/solo-auth/status" |
+        jq -e '.initialized == true' >/dev/null; then public=true; fi
+    health="{\"process\":$process,\"ready\":$ready,\"web\":$page,\"public\":$public}"
+    "$process" && "$ready" && "$page" && "$public"
+}
+
+wait_health() {
+    local deadline=$((SECONDS + health_seconds))
+    while :; do
+        health_once "$@" && return 0
+        ((SECONDS < deadline)) || return 1
+        sleep "$sleep_seconds"
+    done
+}
+
+wait_daemon() {
+    local deadline=$((SECONDS + daemon_seconds)) size
+    while :; do
+        size=$(stat -c %s -- "$private/relay.log") || return 1
+        if ((size >= offset)) && tail -c "+$((offset + 1))" -- "$private/relay.log" |
+            awk -v message="电脑端自动更新已就绪：已核对 $tag 的更新包。" 'index($0, message) { found=1 } END { exit !found }'; then
+            return 0
+        fi
+        ((SECONDS < deadline)) || return 1
+        sleep "$sleep_seconds"
+    done
+}
+
+mark_broken() {
+    printf '%s\n' "$id" | atomic_write "$state/broken"
+    finish broken "${1:-rollback_failed}"
+}
+
+restore_database() {
+    local dump="$backup/$prev-$id.sql.gz"
+    [[ -f "$dump" ]] && gzip -t "$dump" && ready_mysql && db_recreate kite &&
+        gzip -dc "$dump" | mysql kite
+}
+
+restore_previous() {
+    local verify="$opt/releases/$tag/kite-relay" floor
+    floor=$(<"$state/floor")
+    # Keep the verifier used at the start of rollback across a power loss during relinking.
+    "$verify" release admit -tag "$prev" -floor "$floor" -pin &&
+        "$verify" release verify -dist "$opt/releases/$prev/distribution" -tag "$prev" -asset "$asset" &&
+        set_links "$prev" && set_version "$prev" || return 1
+    if "$migrated"; then restore_database || return 1; fi
+}
+
+rollback() {
+    save_phase S7
+    if ! log_result rollback_stop "$systemctl" stop kite-relay.service || ! restore_previous; then
+        mark_broken
+        return
+    fi
+    if ! log_result rollback_start "$systemctl" start kite-relay.service ||
+        ! log_result rollback_reload "$nginx_cmd" -s reload || ! wait_health "$prev" full; then
+        "$systemctl" stop kite-relay.service || true
+        mark_broken
+        return
+    fi
+    finish rolled_back "${1:-health_timeout}"
+}
+
+release_daemon() {
+    if [[ "$phase" != S6 && "$phase" != boot-S6 ]]; then
+        # Read only metadata before restart. The log scanner runs after initialized=true.
+        offset=$(stat -c %s -- "$private/relay.log") || offset=0
+        daemon_ahead=true
+        save_phase S6
+    fi
+    if ! set_version "$tag"; then rollback stage_failed; return; fi
+    if ! "$boot" && ! log_result daemon_restart "$systemctl" restart kite-relay.service; then
+        rollback health_timeout
+        return
+    fi
+    if ! wait_health "$tag" relay; then rollback health_timeout; return; fi
+    if wait_daemon; then daemon_release=ready; fi
+    daemon_ahead=false
+    if [[ "$("$opt/current/kite-relay" release compare "$tag" "$prev")" == -1 ]]; then daemon_ahead=true; fi
+    finish installed none
+}
+
+recover() {
+    [[ -f "$state/txn.json" ]] || return 0
+    load_transaction
+    if [[ -n "$(find "$receipts" -maxdepth 1 -name "*-$id.json" -print -quit)" ]]; then
+        finish interrupted interrupted
+        return
+    fi
+    if "$boot"; then
+        # systemd orders this step before relay. Complete on-disk recovery here and
+        # queue the pull service for health checks after relay comes up.
+        case "$phase" in
+            S1|S2|S3|S4*) ;;
+            S5|S7)
+                save_phase S7
+                restore_previous || { mark_broken; return; }
+                save_phase boot-restored ;;
+            S6|boot-S6)
+                set_version "$tag" || { mark_broken; return; }
+                save_phase boot-S6 ;;
+            boot-restored) ;;
+            *) return 1 ;;
+        esac
+    fi
+    case "$phase" in
+        S1)
+            clear_stage
+            finish interrupted interrupted ;;
+        S2|S3)
+            rm -f -- "$backup/.tmp-$id.sql.gz"
+            if [[ "$phase" == S3 ]] && ready_mysql; then mysql -e 'DROP DATABASE IF EXISTS kite_restorecheck;' || true; fi
+            if ! "$boot" && ! log_result recover_start "$systemctl" start kite-relay.service; then mark_broken; else finish interrupted interrupted; fi ;;
+        S4*)
+            if ! set_links "$prev" || ! set_version "$prev"; then mark_broken; return; fi
+            if ! "$boot" &&
+                { ! log_result recover_start "$systemctl" start kite-relay.service ||
+                  ! log_result recover_reload "$nginx_cmd" -s reload; }; then mark_broken; else finish interrupted interrupted; fi ;;
+        S5|S7) rollback ;;
+        S6) release_daemon ;;
+        boot-restored|boot-S6)
+            if "$boot"; then
+                "$systemctl" --no-block start kite-testenv-pull.service
+            elif [[ "$phase" == boot-restored ]]; then
+                if log_result rollback_reload "$nginx_cmd" -s reload && wait_health "$prev" full; then
+                    finish rolled_back health_timeout
+                else
+                    "$systemctl" stop kite-relay.service || true
+                    mark_broken
+                fi
+            else
+                boot=true
+                release_daemon
+            fi ;;
+        *) return 1 ;;
+    esac
+}
+
+abort_before_switch() {
+    local result="$1" reason="$2"
+    clear_stage
+    rm -f -- "$backup/.tmp-$id.sql.gz"
+    if [[ "$phase" == S2 || "$phase" == S3 ]]; then
+        if ! log_result recover_start "$systemctl" start kite-relay.service; then
+            mark_broken
+            return
+        fi
+    fi
+    finish "$result" "$reason"
+}
+
+reclaim_pending() {
+    if [[ -s "$state/reclaim-notice" ]]; then
+        abort_before_switch interrupted reclaim_notice
+        return 0
+    fi
+    return 1
+}
+
+api_get() {
+    local endpoint="$1" key="$2" path="$state/github-$2.json" code etag line
+    local -a flags=()
+    if [[ -f "$state/github-$key.etag" && -f "$path" ]]; then
+        etag=$(<"$state/github-$key.etag")
+        [[ -z "$etag" ]] || flags=(-H "If-None-Match: $etag")
+    fi
+    code=$("$curl_cmd" -sS --proto '=https' --max-time 15 --max-filesize 2097152 \
+        -H 'Accept: application/vnd.github+json' "${flags[@]}" -D "$path.headers" \
+        -o "$path.new" -w '%{http_code}' "$release_api$endpoint") || return 1
+    case "$code" in
+        304) [[ -s "$path" ]] ;;
+        200)
+            jq -e 'type == "object" or type == "array"' "$path.new" >/dev/null || return 1
+            mv -Tf -- "$path.new" "$path" || return
+            etag=
+            while IFS= read -r line; do
+                if [[ "$line" =~ ^[Ee][Tt][Aa][Gg]:[[:blank:]]*(.*) ]]; then
+                    etag=${BASH_REMATCH[1]%$'\r'}
+                fi
+            done < "$path.headers"
+            printf '%s\n' "$etag" | atomic_write "$state/github-$key.etag" ;;
+        *) return 1 ;;
+    esac
+}
+
+record_skipped() {
+    local line compare
+    if [[ "$("$opt/current/kite-relay" release compare "$tag" "$prev")" != 1 ]] ||
+        ! api_get '?per_page=30' list; then return 0; fi
+    while IFS= read -r line; do
+        "$opt/current/kite-relay" release stable "$line" || continue
+        [[ ! -f "$state/tags/$line.installed" ]] || continue
+        compare=$("$opt/current/kite-relay" release compare "$line" "$prev") || continue
+        [[ "$compare" == 1 && "$("$opt/current/kite-relay" release compare "$line" "$tag")" == -1 ]] || continue
+        skipped=$(jq -c --arg tag "$line" '. + [$tag] | unique' <<< "$skipped")
+    done < <(jq -r '.[] | select(.draft == false and .prerelease == false) | .tag_name | strings' "$state/github-list.json")
+}
+
+run_pull() {
+    local floor endpoint=/latest key=latest pin="" verifier="$opt/current/kite-relay" rc reason
+    local cache previous_result attempts=0 blocked=false
+    local -a pin_arg=()
+    "$self/kite-testenv-publish" || heartbeat publish_failed
+    if [[ -f "$state/txn.json" ]]; then recover; return; fi
+    if [[ -f "$state/broken" ]]; then heartbeat broken; return; fi
+    if [[ -s "$state/reclaim-notice" ]]; then heartbeat reclaim_notice; return; fi
+    if ! initialized; then heartbeat waiting_setup; return; fi
+    prev=$(<"$opt/current/VERSION")
+    stable_tag "$prev"
+    if [[ -f "$state/first-install" ]]; then
+        tag="$prev"
+        if health_once "$tag" full; then
+            begin
+            manifest_sha=$(sha256sum -- "$opt/releases/$tag/distribution/manifest.json")
+            manifest_sha=${manifest_sha%% *}
+            asset_sha=$(sha256sum -- "$opt/releases/$tag/distribution/$asset")
+            asset_sha=${asset_sha%% *}
+            finish installed none
+        fi
+        return
+    fi
+    floor=$(<"$state/floor")
+    if [[ -s "$etc/pin" ]]; then
+        pin=$(<"$etc/pin")
+        if ! "$verifier" release stable "$pin"; then heartbeat not_stable; return; fi
+        endpoint="/tags/$pin"
+        key="pin-$pin"
+        pin_arg=(-pin)
+    fi
+    if ! api_get "$endpoint" "$key"; then heartbeat download_failed; return; fi
+    tag=$(jq -er 'select(.draft == false and .prerelease == false) | .tag_name | strings' "$state/github-$key.json") ||
+        { heartbeat not_stable; return; }
+    if ! stable_tag "$tag" || [[ -n "$pin" && "$pin" != "$tag" ]] ||
+        ! "$verifier" release stable "$tag"; then heartbeat not_stable; return; fi
+    if ! "$verifier" release admit -tag "$tag" -current "$prev" -floor "$floor" "${pin_arg[@]}"; then
+        heartbeat not_admitted
+        return
+    fi
+    if [[ "$tag" == "$prev" ]]; then heartbeat no_update; return; fi
+    if [[ -f "$state/tags/$tag.json" ]]; then
+        read -r attempts blocked < <(jq -r '[.attempts,.blocked]|@tsv' "$state/tags/$tag.json")
+    fi
+    if ((attempts >= 2)) || "$blocked"; then
+        previous_result=$(jq -r '[.tag,.result] | join(" ")' "$data/public/latest.json" 2>/dev/null) || previous_result=
+        if [[ "$previous_result" != "$tag exhausted" ]]; then begin; finish exhausted attempts_exhausted; fi
+        return
+    fi
+    begin
+    cache="$opt/releases/$tag/distribution"
+    if [[ -z "$pin" || ! -d "$cache" ]]; then
+        if ! jq -e --arg asset "$asset" '[.assets[]?.name] as $names |
+            ["manifest.json","manifest.json.sig",$asset] | all(. as $name | $names | index($name) != null)' \
+            "$state/github-$key.json" >/dev/null; then
+            finish download_failed asset_missing
+            return
+        fi
+        if ! log_result download download_files "$staging/$id"; then finish download_failed download_failed; return; fi
+    else
+        cp -- "$cache"/{manifest.json,manifest.json.sig} "$cache/$asset" "$staging/$id/"
+    fi
+    if ! log_result verify "$verifier" release verify -dist "$staging/$id" -tag "$tag" -asset "$asset"; then
+        finish verify_failed verify_failed
+        return
+    fi
+    manifest_sha=$(sha256sum -- "$staging/$id/manifest.json")
+    manifest_sha=${manifest_sha%% *}
+    asset_sha=$(sha256sum -- "$staging/$id/$asset")
+    asset_sha=${asset_sha%% *}
+    record_skipped
+    save_phase S1
+    if reclaim_pending; then return; fi
+    rc=0
+    log_result stage stage_version "$staging/$id" || rc=$?
+    if ((rc != 0)); then
+        reason=stage_failed
+        if ((rc == 2)); then reason=nginx_test_failed; fi
+        abort_before_switch stage_failed "$reason"
+        return
+    fi
+    if reclaim_pending; then return; fi
+    save_phase S2
+    if ! log_result stop "$systemctl" stop kite-relay.service; then abort_before_switch stop_failed stop_failed; return; fi
+    stopped=$(now)
+    if reclaim_pending; then return; fi
+    save_phase S3
+    if ! log_result backup create_backup; then abort_before_switch backup_failed "$reason"; return; fi
+    if reclaim_pending; then return; fi
+    save_phase S4
+    if ! set_links "$tag" true; then recover; return; fi
+    migrated=true
+    save_phase S5
+    if ! log_result start "$systemctl" start kite-relay.service ||
+        ! log_result reload "$nginx_cmd" -s reload || ! wait_health "$tag" full; then
+        rollback health_timeout
+        return
+    fi
+    release_daemon
+}
+
+case "${1:-}" in
+    --initial-install)
+        tag="$2"
+        stable_tag "$tag"
+        stage_version "$3"
+        set_links "$tag"
+        set_version "$tag"
+        touch "$state/tags/$tag.installed"
+        printf '%s\n' "$tag" | atomic_write "$state/first-install"
+        printf '%s\n' "$tag" | atomic_write "$state/installed" ;;
+    --recover)
+        if [[ "${2:-}" == --boot ]]; then boot=true; fi
+        "$self/kite-testenv-publish" || heartbeat publish_failed
+        recover ;;
+    '') run_pull ;;
+    *) exit 2 ;;
+esac

@@ -1,0 +1,22 @@
+[Unit]
+Description=Kite self-hosted test relay
+Requires=kite-testenv-mysql.service kite-testenv-guard.service kite-testenv-recover.service
+After=kite-testenv-mysql.service kite-testenv-guard.service kite-testenv-recover.service
+ConditionPathExists=!/var/lib/kite-testenv/state/broken
+
+[Service]
+Type=simple
+User=kite-relay
+Group=kite-relay
+StateDirectory=kite-relay
+StateDirectoryMode=0700
+EnvironmentFile=/etc/kite-testenv/relay.env
+EnvironmentFile=/etc/kite-testenv/daemon-version.env
+ExecStart=/opt/kite/current/kite-relay
+StandardError=append:/var/lib/kite-testenv/private/relay.log
+StandardOutput=journal
+TimeoutStartSec=300
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target
