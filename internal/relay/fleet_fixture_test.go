@@ -40,12 +40,18 @@ func fleetFrameOf(t *testing.T, app *App, actor string) json.RawMessage {
 	return nil
 }
 
-func TestFleetCapabilityFixture(t *testing.T) {
+func loadCapabilityFixture(t *testing.T) []wire.AgentInfo {
+	t.Helper()
 	raw, err := os.ReadFile(daemonCapabilityFixture)
-	var current, legacy []wire.AgentInfo
-	if err != nil || json.Unmarshal(raw, &current) != nil || json.Unmarshal(raw, &legacy) != nil {
-		t.Fatalf("daemon capability fixture: %v", err)
-	}
+	mcpCheck.NoError(t, err)
+	var agents []wire.AgentInfo
+	mcpCheck.NoError(t, json.Unmarshal(raw, &agents))
+	mcpCheck.True(t, len(agents) > 0)
+	return agents
+}
+
+func TestFleetCapabilityFixture(t *testing.T) {
+	current, legacy := loadCapabilityFixture(t), loadCapabilityFixture(t)
 	for i := range legacy {
 		if legacy[i].Conversation != nil {
 			legacy[i].Conversation.Features = nil

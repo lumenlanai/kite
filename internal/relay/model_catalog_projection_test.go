@@ -3,11 +3,8 @@ package relay
 import (
 	"encoding/json"
 	"net/http/httptest"
-	"os"
 	"testing"
 	"time"
-
-	"github.com/gin-gonic/gin"
 
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
@@ -15,31 +12,19 @@ import (
 
 func TestModelCatalogGenerationAcrossEndpoints(t *testing.T) {
 	const owner, machine, agent = "user-alice", "m-catalog", "claude"
-	raw, err := os.ReadFile(daemonCapabilityFixture)
-	mcpCheck.NoError(t, err)
-	var rows []wire.AgentInfo
-	mcpCheck.NoError(t, json.Unmarshal(raw, &rows))
-	if len(rows) == 0 {
-		t.Fatal("daemon capability fixture has no agents")
-	}
-	info := rows[0]
+	info := loadCapabilityFixture(t)[0]
 	mcpCheck.Equal(t, agent, info.Name)
 	app := newTestApp()
-	useTestWebAuthn(app, stubWebAuthn{})
 	conn := seedOwnedMachine(app, owner, machine, "")
 	conn.ttyModelCap = true
-	router := gin.New()
-	app.RegisterRoutes(router)
+	router := coreLifecycleRouter(app, Identity{Actor: owner, Kind: credentialWeb})
 	request := func(method, path string) *httptest.ResponseRecorder {
-		recorder := httptest.NewRecorder()
-		req := httptest.NewRequest(method, path, nil)
-		req.Header.Set("Authorization", "Bearer alice")
-		router.ServeHTTP(recorder, req)
-		return recorder
+		return lifecycleRequest(router, method, path, nil)
 	}
 	type catalog struct {
-		Models      []string
-		ModelLabels map[string]string
+		Models       []string
+		ModelLabels  map[string]string
+		ModelEfforts map[string][]string
 	}
 	checkCatalog := func(want catalog) {
 		t.Helper()
@@ -50,6 +35,8 @@ func TestModelCatalogGenerationAcrossEndpoints(t *testing.T) {
 			Machines []struct{ SupportedAgents []catalog }
 		}
 		mcpCheck.NoError(t, json.Unmarshal(request("GET", "/v1/fleet").Body.Bytes(), &fleet))
+		mcpCheck.Equal(t, 1, len(fleet.Machines))
+		mcpCheck.True(t, len(fleet.Machines[0].SupportedAgents) > 0)
 		mcpCheck.Equal(t, want, fleet.Machines[0].SupportedAgents[0])
 		out, callErr := app.agentToolCall(t.Context(), agentCredential{Owner: owner}, sessiontools.ListActionOptions, json.RawMessage("{\"machineId\":\""+machine+"\"}"))
 		mcpCheck.NoError(t, callErr)
@@ -63,12 +50,14 @@ func TestModelCatalogGenerationAcrossEndpoints(t *testing.T) {
 			t.Fatal("current connection update rejected")
 		}
 	}
-	info.Models, info.ModelLabels = []string{"claude-sonnet-4-5"}, nil
+	const sonnet = "claude-sonnet-4-5"
+	info.Models, info.ModelLabels = []string{sonnet}, nil
+	info.ModelEfforts = map[string][]string{sonnet: {"low", "high"}}
 	report()
-	checkCatalog(catalog{[]string{"claude-sonnet-4-5"}, map[string]string{"claude-sonnet-4-5": "Sonnet 4.5"}})
+	checkCatalog(catalog{Models: info.Models, ModelLabels: map[string]string{sonnet: "Sonnet 4.5"}, ModelEfforts: info.ModelEfforts})
 	info.Models, info.ModelLabels = []string{"claude-opus-5-5"}, map[string]string{"claude-opus-5-5": "CLI Opus", "claude-sonnet-4-5": "Old name"}
 	report()
-	want := catalog{[]string{"claude-opus-5-5"}, map[string]string{"claude-opus-5-5": "CLI Opus"}}
+	want := catalog{Models: info.Models, ModelLabels: map[string]string{"claude-opus-5-5": "CLI Opus"}}
 	checkCatalog(want)
 
 	collectDaemonFrames(conn)

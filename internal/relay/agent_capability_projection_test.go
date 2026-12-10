@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"net/http/httptest"
-	"os"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -28,98 +26,69 @@ func (r *capabilityReadinessReads) Get(ctx context.Context, machine, agent strin
 
 func TestAgentCapabilityProjectionAcrossFleetAndTools(t *testing.T) {
 	const machine, owner, viewer = "m-capability-projection", "userA", "userB"
-	raw, err := os.ReadFile(daemonCapabilityFixture)
-	var agents []wire.AgentInfo
-	if err != nil || json.Unmarshal(raw, &agents) != nil || len(agents) == 0 {
-		t.Fatalf("daemon capability fixture: %v", err)
-	}
+	agents := loadCapabilityFixture(t)
 	for i := range agents {
 		if agents[i].Name == "deepseek" {
-			agents[i].Installed = true
-			agents[i].Readiness = new(true)
+			agents[i].Installed, agents[i].Readiness = true, new(true)
 		}
 	}
-	ready := false
-	agents[0].Readiness = &ready
+	agents[0].Readiness = new(false)
 	agents[0].ModelLabels = map[string]string{"catalog-only-value": "Display name"}
 	app := newTestApp()
 	count := &capabilityReadinessReads{AgentReadinessStore: app.agentReadiness.store}
 	app.agentReadiness.store = count
-	if err := count.Put(t.Context(), wire.AgentReadiness{
+	mcpCheck.NoError(t, count.Put(t.Context(), wire.AgentReadiness{
 		Version: 1, CheckID: "rd_projection", MachineID: machine, Agent: "deepseek",
 		CheckedAt: time.Now().UnixMilli(), ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	conn := openCapabilityDaemon(t, app, machine, agents, "agent.conv.page.v1", "agent.readiness.v1")
-	if err := app.shares.SaveGrant(t.Context(), ShareGrant{
+	}))
+	conn := openCapabilityDaemon(t, app, machine, agents, wire.CapConvPageV1)
+	mcpCheck.NoError(t, app.shares.SaveGrant(t.Context(), ShareGrant{
 		ID: "capability-share", MachineID: machine, SharerAccount: owner, GranteeAccount: viewer, Status: ShareStatusActive,
 		Scope: MachineScope{Agents: []string{"claude", "codex", "opencode", "qwen-code"}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	previous := count.calls.Load()
 	app.buildFleetSnapshotFor(owner)
-	if got := count.calls.Load() - previous; got != 1 {
-		t.Fatalf("readiness reads for one fleet snapshot = %d, want 1", got)
-	}
+	mcpCheck.Equal(t, int32(1), count.calls.Load()-previous, "one readiness read per fleet snapshot")
 	type row struct {
-		Agents          json.RawMessage
-		SupportedAgents []json.RawMessage
+		Agents, SupportedAgents json.RawMessage
 	}
 	decode := func(body []byte) row {
 		t.Helper()
 		var result struct{ Machines []row }
-		if json.Unmarshal(body, &result) != nil || len(result.Machines) != 1 {
-			t.Fatalf("fleet payload: %s", body)
-		}
+		mcpCheck.NoError(t, json.Unmarshal(body, &result))
+		mcpCheck.Equal(t, 1, len(result.Machines))
 		return result.Machines[0]
 	}
 	for _, actor := range []string{owner, viewer} {
 		t.Run(actor, func(t *testing.T) {
 			web := decode(fleetFrameOf(t, app, actor))
-			response := httptest.NewRecorder()
-			request := httptest.NewRequest("GET", "/v1/fleet", nil)
-			coreLifecycleRouter(app, Identity{Actor: actor, Kind: credentialWeb}).ServeHTTP(response, request)
-			http := decode(response.Body.Bytes())
-			if !bytes.Equal(web.Agents, http.Agents) || !bytes.Contains(web.Agents, []byte("\"readiness\":false")) ||
-				bytes.Contains(web.Agents, []byte("\"modelLabels\"")) || actor == viewer && len(web.SupportedAgents) > 0 {
-				t.Fatalf("fleet facts differ or expose a private catalog: %s / %s", web.Agents, http.Agents)
+			mcpCheck.Contains(t, string(web.Agents), `"readiness":false`)
+			mcpCheck.False(t, bytes.Contains(web.Agents, []byte(`"modelLabels"`)))
+			if actor == viewer {
+				mcpCheck.True(t, len(web.SupportedAgents) == 0 || string(web.SupportedAgents) == "[]")
+			} else {
+				mcpCheck.Contains(t, string(web.SupportedAgents), `"keySupport"`)
 			}
-			if actor == owner && !slices.ContainsFunc(web.SupportedAgents, func(row json.RawMessage) bool {
-				return bytes.Contains(row, []byte("\"keySupport\""))
-			}) {
-				t.Fatal("owner catalog is missing the key-support row")
-			}
+			http := lifecycleRequest(coreLifecycleRouter(app, Identity{Actor: actor, Kind: credentialWeb}), "GET", "/v1/fleet", nil)
+			mcpCheck.Equal(t, web.Agents, decode(http.Body.Bytes()).Agents)
 			identity := agentCredential{Owner: actor}
 			machines, err := app.agentToolCall(t.Context(), identity, "kite_list_machines", json.RawMessage("{}"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			machineRows, _ := json.Marshal(machines)
-			if got := decode(append(append([]byte("{\"machines\":"), machineRows...), '}')); !bytes.Equal(web.Agents, got.Agents) {
-				t.Fatalf("machine listing agents differ from fleet: %s / %s", web.Agents, got.Agents)
-			}
-			options, err := app.agentToolCall(t.Context(), identity, sessiontools.ListActionOptions, json.RawMessage("{\"machineId\":\""+machine+"\"}"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			data, _ := json.Marshal(options.(map[string]any)["agents"].(map[string][]AgentInfo)[machine])
-			if !bytes.Equal(web.Agents, data) {
-				t.Fatalf("action options agents differ from fleet: %s / %s", web.Agents, data)
-			}
+			mcpCheck.NoError(t, err)
+			machineRows, err := json.Marshal(machines)
+			mcpCheck.NoError(t, err)
+			mcpCheck.Equal(t, web.Agents, decode(machineRows).Agents)
+			options, err := app.agentToolCall(t.Context(), identity, sessiontools.ListActionOptions, json.RawMessage(`{"machineId":"`+machine+`"}`))
+			mcpCheck.NoError(t, err)
+			data, err := json.Marshal(options.(map[string]any)["agents"].(map[string][]AgentInfo)[machine])
+			mcpCheck.NoError(t, err)
+			mcpCheck.Equal(t, web.Agents, json.RawMessage(data))
 		})
 	}
 	agents[0].Readiness = nil
 	agents = slices.DeleteFunc(agents, func(info wire.AgentInfo) bool { return info.Name == "deepseek" })
 	update := mustFrame(t, wire.TypeAgentsUpdated, wire.AgentsUpdated{Agents: agents})
-	if !dispatchDaemonFixtureFrame(t, app, machine, conn, update) {
-		t.Fatal("current connection update rejected")
-	}
+	mcpCheck.True(t, dispatchDaemonFixtureFrame(t, app, machine, conn, update))
 	next := decode(fleetFrameOf(t, app, owner))
-	if bytes.Contains(next.Agents, []byte("\"readiness\"")) || slices.ContainsFunc(next.SupportedAgents, func(row json.RawMessage) bool {
-		return bytes.Contains(row, []byte("\"keySupport\""))
-	}) {
-		t.Fatal("withdrawn readiness or key support was retained")
-	}
+	mcpCheck.False(t, bytes.Contains(next.Agents, []byte(`"readiness"`)))
+	mcpCheck.False(t, bytes.Contains(next.SupportedAgents, []byte(`"keySupport"`)))
 }
