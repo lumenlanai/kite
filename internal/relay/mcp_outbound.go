@@ -221,7 +221,7 @@ func (o *mcpOutbound) do(egress mcpEgress, req *http.Request) (_ *http.Response,
 		resp.Body = mcpMachineResponse{ReadCloser: resp.Body}
 	}
 	if egress.use == "call" {
-		if count, _ := req.Context().Value(mcpCallBytesKey{}).(*int); count != nil {
+		if count, _ := req.Context().Value(mcpCallBytesKey{}).(*atomic.Int64); count != nil {
 			resp.Body = mcpCountedResponse{ReadCloser: resp.Body, count: count}
 		}
 	}
@@ -232,12 +232,12 @@ type mcpCallBytesKey struct{}
 
 type mcpCountedResponse struct {
 	io.ReadCloser
-	count *int
+	count *atomic.Int64
 }
 
 func (b mcpCountedResponse) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	*b.count += n
+	b.count.Add(int64(n))
 	return n, err
 }
 
