@@ -17,7 +17,7 @@ import { useUiModeStore } from '../stores/uiMode'
 import type { AgentCatalogItem } from '../api/agentCatalog'
 import type { EffortOption, ModelOption } from '../api/modelOptions'
 import type { Machine } from '../wire/view'
-import { fixtureAgent, fixtureMachine } from '../test/fleetFixture'
+import { fixtureDaemonRow, fixtureMachine } from '../test/fleetFixture'
 import { resetAgentDisplays, setAgentDisplays } from '../util/agentDisplay'
 import { useContainersStore } from '../stores/containers'
 import { dismissToast, useToasts } from '../composables/useToast'
@@ -205,8 +205,8 @@ describe('新建对话的就绪检查与密钥入口', () => {
   const variant = (name: string, withCaps: boolean) => {
     setAgentDisplays([{ name, vendor: name, display: 'Zz Harness' }])
     const m = fixtureMachine({ os: 'linux' })
-    const row = fixtureAgent(m, 'codex')
-    Object.assign(row, { name, vendor: name, ...(withCaps ? { readiness: true } : {}) })
+    // 声明了 readiness 的那一行取自 daemon 夹具里的 deepseek-harness；没声明的取 codex 行。
+    m.agents = [{ ...fixtureDaemonRow(withCaps ? 'deepseek-harness' : 'codex'), name, vendor: name }]
     m.supportedAgents = [{ name, vendor: name, display: 'Zz Harness', installed: true, ...(withCaps ? { keySupport } : {}) }] as never
     return m
   }
