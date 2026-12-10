@@ -28,7 +28,7 @@ type mcpRuntime struct {
 }
 
 func (a *App) initMCP() {
-	outbound := newMCPOutbound(a.cfg.mcpOutboundPolicy)
+	outbound := newMCPOutbound(a.cfg.mcpOutboundPolicy, a.cfg.mcpPrivateElsewhere)
 	outbound.app = a
 	catalog, err := opscatalog.Load()
 	if err == nil {

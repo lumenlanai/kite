@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"database/sql"
@@ -73,10 +74,14 @@ func registerMCPRoutes(web *gin.RouterGroup, h mcpRouteHandlers) {
 }
 
 type mcpError struct {
-	machineState, machineName string
-	code, field               string
-	conflict                  wire.MCPSource
-	limit                     int
+	cert                              *MCPCertProblem
+	suggestedAuthKind, chosenAuthKind string
+	allowedScopes                     []string
+	scope                             wire.MCPSource
+	machineState, machineName         string
+	code, field                       string
+	conflict                          wire.MCPSource
+	limit                             int
 }
 
 func (e mcpError) Error() string { return e.code }
@@ -84,16 +89,32 @@ func (e mcpError) Error() string { return e.code }
 func mcpFailure(code, field string) error { return mcpError{code: code, field: field} }
 
 func mcpInspectFailure(err error) error {
+	if cert := mcpCertProblem(err); cert != nil {
+		return mcpError{code: "mcp_endpoint_cert_untrusted", field: "endpoint", cert: cert}
+	}
+	var privateScope *mcpPrivateScopeError
+	if errors.As(err, &privateScope) {
+		return mcpError{code: "mcp_endpoint_private_scope", field: "scope", allowedScopes: privateScope.allowed}
+	}
 	var known mcpError
 	if errors.As(err, &known) {
-		if known.code == "mcp_upstream_cert_untrusted" {
-			return mcpFailure("mcp_endpoint_cert_untrusted", "endpoint")
+		switch known.code {
+		case "mcp_upstream_cert_untrusted":
+			known.code, known.field = "mcp_endpoint_cert_untrusted", "endpoint"
+			return known
+		case "mcp_upstream_unreachable", "mcp_upstream_timeout":
+			return mcpFailure("mcp_endpoint_unreachable", "endpoint")
+		default:
+			return err
 		}
-		return err
 	}
 	var extra *mcpExtraHostError
 	if errors.As(err, &extra) {
 		return err
+	}
+	var upstream *mcpUpstreamError
+	if errors.As(err, &upstream) && (upstream.status == http.StatusTooManyRequests || upstream.status >= 500) {
+		return mcpFailure("mcp_endpoint_unreachable", "endpoint")
 	}
 	switch mcpNetworkCode(err) {
 	case "mcp_upstream_denied":
@@ -133,17 +154,90 @@ func mcpWebStatus(code string) int {
 	}
 }
 
-func mcpErrorMessage(code string, en bool) string {
+func mcpErrorMessage(code string, en bool, e mcpError) string {
+	return mcpCheckMessage(code, en, e, false)
+}
+
+func mcpCheckMessage(code string, en bool, e mcpError, agent bool) string {
+	locale := agenttext.ZH
+	if en {
+		locale = agenttext.EN
+	}
+	key := "mcp.error." + code
+	var params agenttext.P
 	switch code {
-	case "mcp_endpoint_denied", "mcp_endpoint_unreachable", "mcp_endpoint_not_mcp", "mcp_name_taken", "mcp_binding_invalid", "mcp_oauth_flow_expired", "mcp_oauth_flow_mismatch":
-		locale := agenttext.ZH
-		if en {
-			locale = agenttext.EN
+	case "mcp_endpoint_denied", "mcp_endpoint_unreachable", "mcp_name_taken", "mcp_binding_invalid", "mcp_oauth_flow_expired", "mcp_oauth_flow_mismatch", "mcp_auth_url_invalid", "mcp_trust_cert_private_key":
+	case "mcp_input_invalid":
+		if e.field != "auth.trustCerts" {
+			return ""
 		}
-		return agenttext.T(locale, "mcp.error."+code, nil)
+		key += ".trust"
+	case "mcp_endpoint_not_mcp":
+		if agent {
+			key += ".next"
+		}
+	case "mcp_auth_kind_required":
+		if e.scope == "user" {
+			key += ".mine"
+		}
+	case "mcp_auth_kind_unsupported":
+		params = agenttext.P{"chosen": e.chosenAuthKind, "suggested": e.suggestedAuthKind}
+		if agent {
+			key += ".next"
+		} else {
+			params["chosen"] = agenttext.T(locale, "mcp.error.auth."+e.chosenAuthKind, nil)
+			params["suggested"] = agenttext.T(locale, "mcp.error.auth."+e.suggestedAuthKind, nil)
+		}
+	case "mcp_endpoint_private_scope":
+		if len(e.allowedScopes) == 0 {
+			break
+		}
+		if agent {
+			key += ".next"
+			params = agenttext.P{"first": e.allowedScopes[0]}
+		}
+		layers := make([]string, 0, len(e.allowedScopes))
+		for _, scope := range e.allowedScopes {
+			layers = append(layers, agenttext.T(locale, "mcp.error.scope."+scope, nil))
+		}
+		delimiter := "、"
+		if en {
+			delimiter = ", "
+		}
+		if params == nil {
+			key += ".layers"
+			params = agenttext.P{}
+		}
+		params["layers"] = strings.Join(layers, delimiter)
+	case "mcp_endpoint_cert_untrusted":
+		if e.cert == nil {
+			break
+		}
+		key += "." + e.cert.Problem
+		switch e.cert.Problem {
+		case "name_mismatch":
+			if len(e.cert.Names) == 0 {
+				key = "mcp.error." + code + ".name_missing"
+			} else {
+				params = agenttext.P{"names": strings.Join(e.cert.Names, ", ")}
+			}
+		case "expired":
+			params = agenttext.P{"date": time.UnixMilli(e.cert.NotAfter).UTC().Format("2006-01-02") + " (UTC)"}
+		case "self_signed", "issuer_unknown":
+			if agent {
+				key += ".next"
+			}
+		}
 	default:
 		return ""
 	}
+	return agenttext.T(locale, key, params)
+}
+
+func (e mcpError) response(message string) MCPErrorResponse {
+	return MCPErrorResponse{Code: e.code, Field: e.field, ConflictScope: e.conflict, Limit: e.limit,
+		MachineState: e.machineState, Message: message, Cert: e.cert, SuggestedAuthKind: e.suggestedAuthKind,
+		ChosenAuthKind: e.chosenAuthKind, AllowedScopes: e.allowedScopes}
 }
 
 func writeMCPError(c *gin.Context, err error) {
@@ -157,7 +251,7 @@ func writeMCPError(c *gin.Context, err error) {
 		}
 	}
 	en := strings.HasPrefix(strings.ToLower(c.GetHeader("Accept-Language")), "en")
-	c.JSON(mcpWebStatus(e.code), MCPErrorResponse{Code: e.code, Field: e.field, ConflictScope: e.conflict, Limit: e.limit, MachineState: e.machineState, Message: mcpErrorMessage(e.code, en)})
+	c.JSON(mcpWebStatus(e.code), e.response(mcpErrorMessage(e.code, en, e)))
 }
 
 func (a *App) mcpWebActor(c *gin.Context, write bool) (string, bool) {
@@ -457,6 +551,14 @@ func validateMCPService(in MCPServiceInput) error {
 	if err != nil || len(in.Endpoint) > 4096 || !mcpHTTPURL(u) {
 		return mcpFailure("mcp_input_invalid", "endpoint")
 	}
+	if in.Auth.TrustCerts != "" {
+		if _, err := parseMCPTrustCerts(in.Auth.TrustCerts); err != nil {
+			return err
+		}
+		if u.Scheme != "https" || in.EgressMachineID != nil && *in.EgressMachineID != "" {
+			return mcpFailure("mcp_input_invalid", "auth.trustCerts")
+		}
+	}
 	for key := range u.Query() {
 		if mcpSecretKey(key) {
 			return mcpFailure("mcp_input_invalid", "endpoint")
@@ -536,7 +638,7 @@ func (a *App) inspectMCPService(ctx context.Context, in MCPServiceInput, service
 		ID: serviceID, Scope: in.Scope, ScopeID: in.ScopeID, Name: in.Name, DisplayName: in.DisplayName,
 		Endpoint: in.Endpoint, AuthKind: in.Auth.Kind, State: "enabled",
 		Auth: mcpAuthConfig{TokenHeader: in.Auth.TokenHeader, TokenPrefix: in.Auth.TokenPrefix, ClientID: in.Auth.OAuthClientID,
-			RegistrationHash: mcpRegistrationHash(in), ConfiguredClientID: in.Auth.OAuthClientID},
+			RegistrationHash: mcpRegistrationHash(in), ConfiguredClientID: in.Auth.OAuthClientID, TrustCerts: in.Auth.TrustCerts},
 	}
 	if in.EgressMachineID != nil {
 		s.EgressMachineID = *in.EgressMachineID
@@ -561,22 +663,30 @@ func (a *App) inspectMCPService(ctx context.Context, in MCPServiceInput, service
 			return s, nil, err
 		}
 	}
-	_, probe := a.mcp.upstream.initialize(ctx, s, mcpCredential{})
-	challenge := resourceMetadataURL(probe)
-	if s.AuthKind == "auto" {
-		switch {
-		case probe == nil:
-			s.AuthKind = "none"
-		case mcpUpstreamStatus(probe, http.StatusUnauthorized) && challenge != "":
-			s.AuthKind = "oauth"
-		case mcpUpstreamStatus(probe, http.StatusUnauthorized):
-			s.AuthKind = "token"
-		default:
-			return s, nil, mcpInspectFailure(probe)
+	facts := a.mcp.upstream.initializeFacts(ctx, s, mcpCredential{})
+	challenge, loginRequired := mcpLoginChallenge(facts.initializeErr)
+	if facts.initializeErr != nil && !loginRequired {
+		if mcpUpstreamStatus(facts.initializeErr, http.StatusForbidden) {
+			return s, nil, mcpFailure("mcp_endpoint_unreachable", "endpoint")
+		}
+		return s, nil, mcpInspectFailure(facts.initializeErr)
+	}
+	if facts.notificationErr != nil {
+		if mcpUpstreamStatus(facts.notificationErr, http.StatusUnauthorized) {
+			challenge, loginRequired = resourceMetadataURL(facts.notificationErr), true
+		} else {
+			var upstream *mcpUpstreamError
+			if errors.As(facts.notificationErr, &upstream) {
+				return s, nil, mcpFailure("mcp_endpoint_not_mcp", "endpoint")
+			}
+			return s, nil, mcpInspectFailure(facts.notificationErr)
 		}
 	}
-	if probe != nil && !mcpUpstreamStatus(probe, http.StatusUnauthorized) {
-		return s, nil, mcpInspectFailure(probe)
+	if s.AuthKind == "auto" {
+		if !loginRequired {
+			return s, nil, mcpError{code: "mcp_auth_kind_required", field: "auth.kind", scope: s.Scope}
+		}
+		s.AuthKind = mcpSuggestedAuth(challenge)
 	}
 	if s.AuthKind != "oauth" && in.Auth.OAuthClientSecret != "" {
 		return s, nil, mcpFailure("mcp_input_invalid", "auth.oauthClientSecret")
@@ -593,16 +703,23 @@ func (a *App) inspectMCPService(ctx context.Context, in MCPServiceInput, service
 			return s, nil, mcpFailure("mcp_input_invalid", "auth.oauthClientId")
 		}
 	}
-	if probe != nil {
+	var tools []mcpCatalogTool
+	if !loginRequired {
+		var err error
+		tools, err = a.mcp.upstream.listToolsInSession(ctx, s, facts.session, mcpCredential{}, true)
+		if err != nil {
+			challenge, loginRequired = mcpLoginChallenge(err)
+			if !loginRequired {
+				return s, nil, mcpInspectFailure(err)
+			}
+		}
+	}
+	if loginRequired {
 		if s.AuthKind == "none" {
-			return s, nil, mcpInspectFailure(probe)
+			return s, nil, mcpAuthUnsupported(s.AuthKind, mcpSuggestedAuth(challenge))
 		}
 		s.CatalogNeedsBinding = true
 		return s, []mcpCatalogTool{}, nil
-	}
-	tools, err := a.mcp.upstream.listTools(ctx, s, "", 0, mcpCredential{}, true)
-	if err != nil {
-		return s, nil, mcpInspectFailure(err)
 	}
 	s.CatalogAt = mcpNow()
 	if in.Confirm {
@@ -619,6 +736,28 @@ func (a *App) inspectMCPService(ctx context.Context, in MCPServiceInput, service
 		return s, nil, err
 	}
 	return s, tools, nil
+}
+
+func mcpLoginChallenge(err error) (challenge string, required bool) {
+	var upstream *mcpUpstreamError
+	if !errors.As(err, &upstream) {
+		return "", false
+	}
+	if upstream.status == http.StatusUnauthorized || upstream.status == http.StatusForbidden && strings.TrimSpace(upstream.challenge) != "" {
+		return resourceMetadataURL(err), true
+	}
+	return "", false
+}
+
+func mcpSuggestedAuth(challenge string) string {
+	if challenge != "" {
+		return "oauth"
+	}
+	return "token"
+}
+
+func mcpAuthUnsupported(chosen, suggested string) error {
+	return mcpError{code: "mcp_auth_kind_unsupported", field: "auth.kind", chosenAuthKind: chosen, suggestedAuthKind: suggested}
 }
 
 func (a *App) inspectMCPServiceStaged(ctx context.Context, in MCPServiceInput, id string) (mcpService, []mcpCatalogTool, error) {
@@ -686,8 +825,12 @@ func (a *App) registerMCPService(ctx context.Context, actor string, in MCPServic
 	}
 	defer release()
 	found, exists, err := a.mcpRegistrationConflict(ctx, actor, in)
-	if err != nil || exists {
+	if err != nil {
 		return found, check, err
+	}
+	if exists {
+		tools, err := a.mcp.store.listTools(ctx, found.ID)
+		return found, mcpRegistrationCheck(found, tools, true), err
 	}
 	ctx = withMCPEgressActor(ctx, actor, "check")
 	serviceID := "mcp_" + uuid.NewString()
@@ -707,17 +850,7 @@ func (a *App) registerMCPService(ctx context.Context, actor string, in MCPServic
 		}
 	}
 	s.Auth.RegistrationHash = mcpRegistrationHash(in)
-	check = MCPServiceCheck{AuthKind: s.AuthKind, Tools: make([]MCPToolInput, 0, len(tools)), ExtraHosts: s.Auth.EgressPendingHosts}
-	for _, tool := range tools {
-		check.Tools = append(check.Tools, MCPToolInput{Name: tool.Name, Access: tool.Access, ReadOnly: tool.ReadOnly})
-	}
-	if len(check.ExtraHosts) != 0 {
-		check.Setup = "egress_hosts_required"
-	} else if mcpClientSecretRequired(s) && s.Auth.RegistrationURL == "" {
-		check.Setup = "client_secret_required"
-	} else if s.CatalogNeedsBinding {
-		check.Setup = "catalog_needs_binding"
-	}
+	check = mcpRegistrationCheck(s, tools, false)
 	if !in.Confirm {
 		return mcpService{}, check, nil
 	}
@@ -753,14 +886,40 @@ func (a *App) registerMCPService(ctx context.Context, actor string, in MCPServic
 	s.CreatedBy, s.CreatedAt, s.UpdatedAt = actor, now, now
 	if err := a.mcp.store.createService(ctx, s, tools); err != nil {
 		if mcpDuplicate(err) {
-			existing, _, conflict := a.mcpRegistrationConflict(ctx, actor, in)
-			return existing, check, conflict
+			existing, exists, conflict := a.mcpRegistrationConflict(ctx, actor, in)
+			if conflict != nil || !exists {
+				return existing, check, conflict
+			}
+			stored, err := a.mcp.store.listTools(ctx, existing.ID)
+			return existing, mcpRegistrationCheck(existing, stored, true), err
 		}
 		return s, check, err
 	}
 	a.mcpAuditMutation("mcp.service.create", actor, s.ID)
 	a.notifyMCPChanged(ctx, mcpChangedMembers(s.Scope, s.ScopeID))
 	return s, check, nil
+}
+
+func mcpRegistrationCheck(s mcpService, tools []mcpCatalogTool, stored bool) MCPServiceCheck {
+	check := MCPServiceCheck{AuthKind: s.AuthKind, Tools: make([]MCPToolInput, 0, len(tools)), ExtraHosts: s.Auth.EgressPendingHosts}
+	for _, tool := range tools {
+		check.Tools = append(check.Tools, MCPToolInput{Name: tool.Name, Access: tool.Access, ReadOnly: tool.ReadOnly})
+	}
+	switch {
+	case len(check.ExtraHosts) != 0:
+		check.Setup = "egress_hosts_required"
+		return check
+	case mcpClientSecretRequired(s) && (stored || s.Auth.RegistrationURL == ""):
+		check.Setup = "client_secret_required"
+		return check
+	case s.CatalogNeedsBinding:
+		check.Setup = "catalog_needs_binding"
+	}
+	check.Outcome = "member_binding"
+	if s.AuthKind == "none" {
+		check.Outcome = "ready"
+	}
+	return check
 }
 
 func (a *App) postMCPService(c *gin.Context) {
@@ -809,9 +968,12 @@ func (a *App) patchMCPService(c *gin.Context) {
 	var in MCPServicePatch
 	if err := decodeStrictJSONBody(c, 64<<10, &in); err != nil {
 		field := ""
-		for _, name := range []string{"endpoint", "auth", "authKind"} {
+		for _, name := range []string{"endpoint", "auth", "authKind", "trustCerts"} {
 			if strings.Contains(err.Error(), `"`+name+`"`) {
 				field = name
+				if name == "trustCerts" {
+					field = "auth.trustCerts"
+				}
 				break
 			}
 		}
@@ -853,7 +1015,39 @@ func (a *App) changeMCPService(ctx context.Context, actor, id string, p MCPServi
 		if s.Scope != "user" {
 			return s, mcpFailure("mcp_input_invalid", "egressMachineId")
 		}
+		movedOrHosts := p.EgressMachineID != nil && *p.EgressMachineID != s.EgressMachineID || len(p.EgressHosts) != 0
+		if movedOrHosts && p.TrustCerts != nil && *p.TrustCerts != "" &&
+			(s.EgressMachineID != "" || *p.TrustCerts != s.Auth.TrustCerts) {
+			if _, err := parseMCPTrustCerts(*p.TrustCerts); err != nil {
+				return s, err
+			}
+			return s, mcpFailure("mcp_input_invalid", "auth.trustCerts")
+		}
 		return a.changeMCPEgress(ctx, actor, s, p)
+	}
+	if p.TrustCerts != nil && *p.TrustCerts != s.Auth.TrustCerts {
+		if _, err := parseMCPTrustCerts(*p.TrustCerts); err != nil {
+			return s, err
+		}
+		u, err := url.Parse(s.Endpoint)
+		if err != nil || u.Scheme != "https" || s.EgressMachineID != "" {
+			return s, mcpFailure("mcp_input_invalid", "auth.trustCerts")
+		}
+		next := s
+		next.Auth.TrustCerts = *p.TrustCerts
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, next.Endpoint, bytes.NewBufferString(
+			`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"`+mcpProtocolVersion+`","capabilities":{},"clientInfo":{"name":"kite","version":"1"}}}`))
+		if err != nil {
+			return s, mcpFailure("mcp_input_invalid", "auth.trustCerts")
+		}
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Accept", "application/json, text/event-stream")
+		response, err := a.mcp.upstream.outbound.do(next.outboundFor(actor, "check"), request)
+		if err != nil {
+			return s, mcpInspectFailure(err)
+		}
+		_ = response.Body.Close()
+		s.Auth.TrustCerts = next.Auth.TrustCerts
 	}
 	if p.OAuthClientSecret != nil {
 		if s.AuthKind != "oauth" || *p.OAuthClientSecret == "" || len(*p.OAuthClientSecret) > 16<<10 {
@@ -915,6 +1109,7 @@ func (a *App) changeMCPEgress(ctx context.Context, actor string, old mcpService,
 		return old, err
 	}
 	next.UpdatedAt = old.UpdatedAt
+	next.Auth.TrustCerts = ""
 	next.Auth.RegistrationHash = old.Auth.RegistrationHash
 	if !moved && patch.OAuthClientSecret == nil {
 		next.ClientSecretCT = old.ClientSecretCT

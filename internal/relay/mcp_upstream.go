@@ -83,7 +83,21 @@ func mcpUpstreamStatus(err error, status int) bool {
 	return errors.As(err, &upstream) && upstream.status == status
 }
 
+type mcpInitFacts struct {
+	session         mcpUpstreamSession
+	initializeErr   error
+	notificationErr error
+}
+
 func (u *mcpUpstream) initialize(ctx context.Context, s mcpService, credential mcpCredential) (mcpUpstreamSession, error) {
+	facts := u.initializeFacts(ctx, s, credential)
+	if facts.initializeErr != nil {
+		return facts.session, facts.initializeErr
+	}
+	return facts.session, facts.notificationErr
+}
+
+func (u *mcpUpstream) initializeFacts(ctx context.Context, s mcpService, credential mcpCredential) mcpInitFacts {
 	var session mcpUpstreamSession
 	raw, headers, _, err := u.rpc(ctx, s, credential, session, "initialize", map[string]any{
 		"protocolVersion": mcpProtocolVersion,
@@ -91,26 +105,26 @@ func (u *mcpUpstream) initialize(ctx context.Context, s mcpService, credential m
 		"clientInfo":      map[string]string{"name": "kite", "version": "1"},
 	}, false)
 	if err != nil {
-		return session, err
+		return mcpInitFacts{initializeErr: err}
 	}
 	var init struct {
 		ProtocolVersion string                     `json:"protocolVersion"`
 		Capabilities    map[string]json.RawMessage `json:"capabilities"`
 	}
 	if json.Unmarshal(raw, &init) != nil || init.Capabilities == nil {
-		return session, errMCPBadResponse
+		return mcpInitFacts{initializeErr: errMCPBadResponse}
 	}
 	switch init.ProtocolVersion {
 	case "2025-11-25", "2025-06-18", "2025-03-26":
 	default:
-		return session, errMCPBadResponse
+		return mcpInitFacts{initializeErr: errMCPBadResponse}
 	}
 	session.id, session.version = headers.Get("Mcp-Session-Id"), init.ProtocolVersion
 	if len(session.id) > 1024 || strings.ContainsFunc(session.id, func(r rune) bool { return r < 0x21 || r > 0x7e }) {
-		return mcpUpstreamSession{}, errMCPBadResponse
+		return mcpInitFacts{initializeErr: errMCPBadResponse}
 	}
 	_, _, _, err = u.rpc(ctx, s, credential, session, "notifications/initialized", nil, false)
-	return session, err
+	return mcpInitFacts{session: session, notificationErr: err}
 }
 
 func (u *mcpUpstream) rpc(ctx context.Context, s mcpService, credential mcpCredential, session mcpUpstreamSession,
@@ -156,7 +170,7 @@ func (u *mcpUpstream) rpc(ctx context.Context, s mcpService, credential mcpCrede
 	member, use := mcpEgressContext(ctx)
 	if method == "tools/call" {
 		use = "call"
-	} else if use == "" || method == "tools/list" {
+	} else if use == "" || method == "tools/list" && use != "check" {
 		use = "catalog"
 	}
 	resp, err := u.outbound.do(s.outboundFor(member, use), req)
@@ -165,7 +179,7 @@ func (u *mcpUpstream) rpc(ctx context.Context, s mcpService, credential mcpCrede
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, nil, false, &mcpUpstreamError{status: resp.StatusCode, challenge: resp.Header.Get("WWW-Authenticate")}
+		return nil, nil, false, &mcpUpstreamError{status: resp.StatusCode, challenge: strings.Join(resp.Header.Values("WWW-Authenticate"), ", ")}
 	}
 	if notification {
 		return nil, resp.Header, false, nil
@@ -414,64 +428,70 @@ func (u *mcpUpstream) withSession(ctx context.Context, s mcpService, member stri
 }
 
 func (u *mcpUpstream) listTools(ctx context.Context, s mcpService, member string, binding int64, credential mcpCredential, initial bool) ([]mcpCatalogTool, error) {
-	tools := make([]mcpCatalogTool, 0)
+	var tools []mcpCatalogTool
 	err := u.withSession(ctx, s, member, binding, credential, true, func(session mcpUpstreamSession) error {
-		tools = tools[:0]
-		cursor := ""
-		seen := make(map[string]bool)
-		for page := 0; page < mcpCatalogLimit; page++ {
-			params := map[string]string{}
-			if cursor != "" {
-				params["cursor"] = cursor
-			}
-			raw, _, _, err := u.rpc(ctx, s, credential, session, "tools/list", params, false)
-			if err != nil {
-				return err
-			}
-			var list struct {
-				Tools []struct {
-					Name, Title, Description string
-					InputSchema              json.RawMessage
-					Annotations              struct{ ReadOnlyHint bool }
-				}
-				NextCursor string
-			}
-			if json.Unmarshal(raw, &list) != nil || list.Tools == nil {
-				return errMCPBadResponse
-			}
-			for _, tool := range list.Tools {
-				if tool.Name == "" || len(tool.Name) > 512 || seen[tool.Name] ||
-					!json.Valid(tool.InputSchema) || len(tool.InputSchema) > mcpToolSchemaLimit || tool.InputSchema[0] != '{' {
-					continue
-				}
-				seen[tool.Name] = true
-				readOnly := initial && tool.Annotations.ReadOnlyHint
-				access := "grant"
-				if readOnly || s.Scope == "user" {
-					access = "open"
-				}
-				tools = append(tools, mcpCatalogTool{
-					Name: tool.Name, Title: mcpTrimRunes(tool.Title, mcpToolTitleRunes), Description: mcpTrimRunes(tool.Description, mcpToolDescRunes),
-					InputSchema: tool.InputSchema, ReadOnly: readOnly, Access: access,
-				})
-				if len(tools) == mcpCatalogLimit {
-					return nil
-				}
-			}
-			if list.NextCursor == "" {
-				return nil
-			}
-			if list.NextCursor == cursor {
-				return errMCPBadResponse
-			}
-			cursor = list.NextCursor
-		}
-		return errMCPBadResponse
+		var err error
+		tools, err = u.listToolsInSession(ctx, s, session, credential, initial)
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	return tools, assignExposedNames(s.Name, tools, nil)
+	return tools, nil
+}
+
+func (u *mcpUpstream) listToolsInSession(ctx context.Context, s mcpService, session mcpUpstreamSession, credential mcpCredential, initial bool) ([]mcpCatalogTool, error) {
+	tools := make([]mcpCatalogTool, 0)
+	cursor := ""
+	seen := make(map[string]bool)
+	for page := 0; page < mcpCatalogLimit; page++ {
+		params := map[string]string{}
+		if cursor != "" {
+			params["cursor"] = cursor
+		}
+		raw, _, _, err := u.rpc(ctx, s, credential, session, "tools/list", params, false)
+		if err != nil {
+			return nil, err
+		}
+		var list struct {
+			Tools []struct {
+				Name, Title, Description string
+				InputSchema              json.RawMessage
+				Annotations              struct{ ReadOnlyHint bool }
+			}
+			NextCursor string
+		}
+		if json.Unmarshal(raw, &list) != nil || list.Tools == nil {
+			return nil, errMCPBadResponse
+		}
+		for _, tool := range list.Tools {
+			if tool.Name == "" || len(tool.Name) > 512 || seen[tool.Name] ||
+				!json.Valid(tool.InputSchema) || len(tool.InputSchema) > mcpToolSchemaLimit || tool.InputSchema[0] != '{' {
+				continue
+			}
+			seen[tool.Name] = true
+			readOnly := initial && tool.Annotations.ReadOnlyHint
+			access := "grant"
+			if readOnly || s.Scope == "user" {
+				access = "open"
+			}
+			tools = append(tools, mcpCatalogTool{
+				Name: tool.Name, Title: mcpTrimRunes(tool.Title, mcpToolTitleRunes), Description: mcpTrimRunes(tool.Description, mcpToolDescRunes),
+				InputSchema: tool.InputSchema, ReadOnly: readOnly, Access: access,
+			})
+			if len(tools) == mcpCatalogLimit {
+				return tools, assignExposedNames(s.Name, tools, nil)
+			}
+		}
+		if list.NextCursor == "" {
+			return tools, assignExposedNames(s.Name, tools, nil)
+		}
+		if list.NextCursor == cursor {
+			return nil, errMCPBadResponse
+		}
+		cursor = list.NextCursor
+	}
+	return nil, errMCPBadResponse
 }
 
 func assignExposedNames(service string, tools []mcpCatalogTool, prior map[string]mcpCatalogTool) error {
@@ -624,6 +644,13 @@ func mcpNetworkCode(err error) string {
 	var extra *mcpExtraHostError
 	if errors.As(err, &extra) {
 		return "mcp_machine_egress_denied"
+	}
+	var privateScope *mcpPrivateScopeError
+	if errors.As(err, &privateScope) {
+		return "mcp_upstream_denied"
+	}
+	if mcpCertProblem(err) != nil {
+		return "mcp_upstream_cert_untrusted"
 	}
 	switch {
 	case errors.Is(err, errMCPUpstreamDenied):

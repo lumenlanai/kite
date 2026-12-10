@@ -17,6 +17,7 @@ import (
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/lib/configenv"
 	"github.com/lumenlanai/kite/lib/containerprovider"
+	"github.com/lumenlanai/kite/lib/dialpolicy"
 	"github.com/lumenlanai/kite/lib/release"
 )
 
@@ -1038,4 +1039,27 @@ func applyDBPasswordFile(dsn, path string) (string, error) {
 	}
 	config.Passwd = password
 	return config.FormatDSN(), nil
+}
+
+func (cfg *Config) mcpPrivateScopes() []string {
+	scopes := []string{}
+	for _, scope := range []string{"org", "team", "user"} {
+		if cfg.mcpPrivateUpstreams[scope] {
+			scopes = append(scopes, scope)
+		}
+	}
+	return scopes
+}
+
+func (cfg *Config) mcpPrivateElsewhere(scope string, ip netip.Addr) []string {
+	if dialpolicy.AllowedUpstream(ip, false, nil) {
+		return nil
+	}
+	var allowed []string
+	for _, other := range cfg.mcpPrivateScopes() {
+		if other != scope && cfg.mcpOutboundPolicy(other)(ip) {
+			allowed = append(allowed, other)
+		}
+	}
+	return allowed
 }

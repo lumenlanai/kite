@@ -47,6 +47,22 @@ func MCPServiceTools() []Tool {
 		"maxUserServices": integer(1000), "bindingCallsPerMin": integer(100000),
 		"userCallsPerMin": integer(100000), "userCallsPerDay": integer(10000000),
 	}}
+	service := map[string]any{
+		"type": "object", "additionalProperties": false,
+		"properties": map[string]any{
+			"name": str(), "displayName": str(), "endpoint": str(), "egressMachineId": str(),
+			"egressHosts": map[string]any{"type": "array", "items": str()},
+			"scopeId":     scopeID(), "state": choices("enabled", "disabled"),
+			"tools": map[string]any{"type": "array", "items": object()},
+			"auth": map[string]any{
+				"type": "object", "additionalProperties": false,
+				"properties": map[string]any{
+					"kind": choices("none", "token", "oauth", "auto"), "tokenHeader": str(),
+					"tokenPrefix": str(), "oauthClientId": str(), "trustCerts": str(),
+				},
+			},
+		},
+	}
 	return append([]Tool{
 		def(GetMCPLimits, agenttext.T(agenttext.ZH, "mcp.limits.tool.get", nil), true, map[string]any{}),
 		def(PreviewMCPLimitsChange, agenttext.T(agenttext.ZH, "mcp.limits.tool.preview", nil), false, map[string]any{
@@ -64,7 +80,7 @@ func MCPServiceTools() []Tool {
 			map[string]any{"serviceId": str()}, "serviceId"),
 		def(PreviewMCPServiceChange, agenttext.T(agenttext.ZH, "mcp.service.tool.preview", nil), false,
 			map[string]any{"op": choices("create", "update", "enable", "disable", "delete", "refresh", "disconnect", "set_egress"),
-				"scope": scope(), "serviceId": str(), "egressMachineId": str(), "service": object(), "tools": map[string]any{"type": "array", "items": object()}, "change": mcpScopeChangeSchema()}, "op", "scope"),
+				"scope": scope(), "serviceId": str(), "egressMachineId": str(), "service": service, "tools": map[string]any{"type": "array", "items": object()}, "change": mcpScopeChangeSchema()}, "op", "scope"),
 		def(GetMCPServiceChange, agenttext.T(agenttext.ZH, "mcp.service.tool.get_change", nil), true, map[string]any{"decisionId": str()}, "decisionId"),
 		def(PreviewSkillChange, agenttext.T(agenttext.ZH, "mcp.skill.tool.preview", nil), false,
 			map[string]any{"op": choices("create", "update", "enable", "disable", "delete"), "scope": scope(), "skillId": str(),

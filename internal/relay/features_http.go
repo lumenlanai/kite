@@ -25,6 +25,7 @@ func (a *App) getFeatures(c *gin.Context) {
 		"platformModelFiling": a.modelFiling,
 		"containerAgents":     containerAgentsCapability(),
 		"debugPages":          a.tunnelEdge.enabled(),
+		"mcpPrivateScopes":    a.cfg.mcpPrivateScopes(),
 		"mcpServices":         a.mcpEnabled(),
 		"mcpMachineEgress":    a.mcpMachineEgressEnabled(),
 		"mcpCredentialVault":  a.mcpEnabled() && a.mcpCredentialVault() != nil,
