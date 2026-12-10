@@ -1,7 +1,7 @@
 // 模型与思考深度在界面上的叫法。
-//   agentModelLabel  —— 「模型 · 深度」一句话：Claude 显示产品名（Opus 5.5），GPT 型号原样（gpt-6.1-sol），深度用档位名（低 / 中 / 高 / 超高 / 最高）。
-//   modelDisplayName —— 只取模型那一半（会话回报的取值：claude-sonnet-5-5 / sonnet / opus[1m] / gpt-6.1-sol / deepseek/deepseek-v4.1 /
-//                       DeepSeek 的 ["deepseek-official","deepseek-flash"]）。手头有这台电脑的模型清单时，调用方把「取值 → 清单里的名字」传进来优先用。
+//   agentModelLabel  —— 「模型 · 深度」一句话：模型取后台给的名字（没有就原样），深度用档位名（低 / 中 / 高 / 超高 / 最高）。
+//   modelDisplayName —— 只取模型那一半（会话回报的取值）。显示名只来自后台给的「取值 → 名字」（labels）；没有就原样显示取值，
+//                       只收掉服务商前缀（deepseek/deepseek-v4.1、DeepSeek 的 ["服务商","模型"]）和 [1m] 这类上下文写法，不按型号猜名字。
 //   effortLevelName  —— 深度取值的档位名（none 不思考、minimal 极低、low 低、medium 中、high 高、xhigh 超高、max 最高）；
 //                       滑块与「模型 · 深度」标签共用这一份，界面上不显示 xhigh 这类原值，表外取值才显示原名。
 // 口径变更：10-22 的 #1650 曾按「一律用智能体自己的叫法」把深度改回原样（high / xhigh）并删掉 effortDisplay；
@@ -11,8 +11,6 @@
 
 import { t, type MessageKey } from '../i18n'
 import { effortTierKey, effortTierRank } from '../wire/effortTiers'
-
-const CLAUDE_FAMILY: Record<string, string> = { opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku', fable: 'Fable' }
 
 /** DeepSeek（DSH）的取值是 JSON 数组字符串 ["<服务商>","<模型>"]：恰好两段非空字符串才认，返回 [服务商, 模型]；认不了返回 null。 */
 function parsePair(raw: string): [string, string] | null {
@@ -32,7 +30,7 @@ function pairModel(raw: string): string {
 }
 
 /**
- * labels：取值 → 这台电脑模型清单里的名字（例如 DeepSeek-V4.1-Flash）；命中就直接用，没有清单或没命中走下面的通用写法。
+ * labels：取值 → 后台给的名字（例如 Opus 5.5、DeepSeek-V4.1-Flash）；命中就直接用，没有清单或没命中就原样显示取值（只收服务商前缀与上下文后缀）。
  */
 export function modelDisplayName(raw: string | null | undefined, labels?: Readonly<Record<string, string>> | null): string {
   let m = (raw ?? '').trim()
@@ -47,16 +45,6 @@ export function modelDisplayName(raw: string | null | undefined, labels?: Readon
     suffix = ` ${ctx[1]!.toUpperCase()}`
     m = m.slice(0, ctx.index)
   }
-  const lower = m.toLowerCase()
-  // claude-opus-5-5 / claude-sonnet-5-5-20261001 / claude-opus-4.8
-  const claude = /^(?:claude-)?(opus|sonnet|haiku|fable)(?:-(\d+)(?:[-.](\d+))?)?(?:-\d{8})?$/.exec(lower)
-  if (claude) {
-    const [, fam, major, minor] = claude
-    const ver = major ? ` ${major}${minor ? `.${minor}` : ''}` : ''
-    return `${CLAUDE_FAMILY[fam!]}${ver}${suffix}`
-  }
-  // Codex 自己就叫 gpt-6.1-sol 这样的写法，原样显示。
-  if (/^gpt-/.test(lower)) return `${m}${suffix}`
   // 带服务商前缀的（opencode：deepseek/deepseek-v4.1）只留模型那一段。
   const slash = m.lastIndexOf('/')
   return `${slash >= 0 ? m.slice(slash + 1) : m}${suffix}`

@@ -1099,6 +1099,7 @@ onBeforeUnmount(() => {
       :images="images"
       :videos="videos"
       :model-stop="session.modelStop"
+      :login="agentFacts.cap(agentFacts.bySession(session), 'login')"
       :record="isRecord"
       :phase="isRecord ? undefined : phase?.phase"
       :background-shells="isRecord ? 0 : phaseStore.shellsOf(sid, props.session.backgroundShells)"

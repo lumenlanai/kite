@@ -51,7 +51,7 @@ const approvalText = computed(() => {
   const s = props.session
   if (!s) return ''
   const caps = fleet.machines.find((m) => m.id === s.machineId)?.agents?.find((a) => a.name === s.agent)?.caps
-  return sessionPermissionLabel(s.agent, s.runtimeOptions?.permission, caps)
+  return sessionPermissionLabel(s.runtimeOptions?.permission, caps)
 })
 const filesMachineId = computed(() => props.session?.machineId ?? props.machineId ?? '')
 const { running, isTUI } = useSessionLifecycle(current)

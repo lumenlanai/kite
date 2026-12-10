@@ -3,6 +3,7 @@
 import { interpolate, type Locale } from './.'
 import type { ModelStopView } from '../wire/view'
 import { modelStopMessages } from './modelStopCopy'
+import { agentDisplayOf } from '../util/agentDisplay'
 
 export { modelStopMessages }
 
@@ -27,6 +28,9 @@ export function modelStopTime(iso: string | undefined, lang: Locale, now = new D
  return new Intl.DateTimeFormat(tag, { ...date, ...time }).format(at)
 }
 
+/** 后台说这一家怎么登录（能力位 login）。 */
+export interface ModelStopLogin { where?: string; command?: string }
+
 export interface ModelStopText {
  /** 原因行：永远有；多句之间用换行符（界面按换行显示）。 */
  reason: string
@@ -45,14 +49,22 @@ const statusMessages = {
 const resumeMs = (stop: ModelStopView): number => (stop.resumeAt ? Date.parse(stop.resumeAt) : NaN)
 
 /** 登录、额度这两类按 code / limit / resumeAt / recoveredAt 出句；别的 code 返回 null 走查表。 */
-function describeLoginOrQuota(stop: ModelStopView, lang: Locale, now: Date): ModelStopText | null {
+/** 到终端登录该怎么做：只按后台给这一家的登录方式说；没给就只说「按提示登录」。 */
+function loginHint(lang: Locale, login?: ModelStopLogin | null): string {
+ const w = modelStopMessages[lang]
+ const command = login?.command?.trim()
+ if (command && login?.where === 'tui') return interpolate(w.loginHintTui, { command })
+ if (command && login?.where === 'shell') return interpolate(w.loginHintShell, { command })
+ return w.loginHintGeneric
+}
+
+function describeLoginOrQuota(stop: ModelStopView, lang: Locale, now: Date, login?: ModelStopLogin | null): ModelStopText | null {
  const w = modelStopMessages[lang]
  if (stop.class !== 'general') return null
  if (stop.code === 'login') {
   if (stop.recoveredAt) return { reason: w.loginOk, note: '' }
-  const codex = stop.vendor === 'codex'
-  const agent = codex ? 'Codex' : 'Claude Code'
-  return { reason: `${interpolate(w.login, { agent })}\n${codex ? w.loginHintCodex : w.loginHintClaude}`, note: '', action: 'terminal' }
+  const agent = agentDisplayOf(stop.vendor) ?? stop.vendor
+  return { reason: `${interpolate(w.login, { agent })}\n${loginHint(lang, login)}`, note: '', action: 'terminal' }
  }
  if (stop.code !== 'quota') return null
  if (stop.limit === 'rate') return { reason: w.quotaRate, note: '' }
@@ -81,10 +93,10 @@ export function describeModelStopStatus(stop: ModelStopView, lang: Locale, now =
 }
 
 /** stop 为空（读不到这一轮的原因）按「未识别」说。Claude Code 与「按类别不续」不解释为什么不续，只说原因。 */
-export function describeModelStop(stop: ModelStopView | null | undefined, lang: Locale, now = new Date()): ModelStopText {
+export function describeModelStop(stop: ModelStopView | null | undefined, lang: Locale, now = new Date(), login?: ModelStopLogin | null): ModelStopText {
  const w = modelStopMessages[lang]
  if (!stop) return { reason: w.unknown, note: '' }
- const special = describeLoginOrQuota(stop, lang, now)
+ const special = describeLoginOrQuota(stop, lang, now, login)
  if (special) return special
  const key = REASONS[`${stop.class}.${stop.code}`] ?? 'unknown'
  const ac = stop.autoContinue

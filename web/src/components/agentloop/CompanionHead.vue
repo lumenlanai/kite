@@ -65,7 +65,7 @@ const modelLabels = computed(() => ({ ...labelsFor(props.session.machineId, prop
 const snap = computed(() => snapshotText(props.session, modelLabels.value))
 const modelRaw = computed(() => props.session.runtimeOptions?.model?.trim() || '')
 const effortRaw = computed(() => props.session.runtimeOptions?.effort?.trim() || '')
-const modelText = computed(() => modelDisplayName(modelRaw.value, modelLabels.value))
+const modelText = computed(() => props.session.runtimeOptions?.modelLabel?.trim() || modelDisplayName(modelRaw.value, modelLabels.value))
 const effortText = computed(() => effortLevelName(effortRaw.value))
 // 页头写成「Opus 5.5 · 超高」：模型用产品名，深度用统一的档位名；原样取值只放进悬停提示。
 const optionsText = computed(() => (isShell.value ? '' : snap.value.label))

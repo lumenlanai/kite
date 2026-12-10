@@ -4,7 +4,7 @@ import { t, type MessageKey } from '../i18n'
 import { agentKeyDisplay } from '../i18n/agentKey'
 import { agentDisplayOf } from './agentDisplay'
 import { permissionModeLabel } from './agentPermissions'
-import type { DecisionMachineQuota, DecisionSecretMode } from '../wire/events'
+import type { AgentCaps, DecisionMachineQuota, DecisionSecretMode } from '../wire/events'
 import type { Machine } from '../wire/view'
 
 /** 名额卡副行里的原因：到期、名额满，以及团队版授权还没生效（上限为 0）。 */
@@ -34,8 +34,13 @@ export function secretModeAgentDisplay(name: string): string {
   return shown ? agentKeyDisplay(shown, id) : t('sm.agent.fallback')
 }
 
-export function secretModeLabel(agentName: string, mode: string): string {
-  return permissionModeLabel(agentName, mode)
+/** 卡上的智能体在那台电脑上报的能力（档位的叫法从这里来）；电脑或智能体已不在就是没有。 */
+export function secretModeCaps(card: Pick<DecisionSecretMode, 'agent' | 'machineId'>, machines: readonly Machine[]): AgentCaps | undefined {
+  return machines.find((m) => m.id === card.machineId)?.agents?.find((a) => a.vendor === card.agent)?.caps
+}
+
+export function secretModeLabel(caps: AgentCaps | undefined, mode: string): string {
+  return permissionModeLabel(caps, mode)
 }
 
 /** 换档失败的浮层：按上一次失败码选句，认不得的码走兜底。 */

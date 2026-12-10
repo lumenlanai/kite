@@ -12,12 +12,19 @@ import ModelStopLine from '../modelstop/ModelStopLine.vue'
 import MemberEventsSettingsDialog from './MemberEventsSettingsDialog.vue'
 import SessionLaneTag from './SessionLaneTag.vue'
 import { useFleetStore } from '../../stores/fleet'
+import { useAgentFactsStore } from '../../stores/agentFacts'
 
 // 往回看多少条动态里找「模型报错停下」；最多列几条。
 const STOPS_SCAN = 40
 const STOPS_SHOWN = 3
 const props = defineProps<{ taskId: string; writable: boolean }>()
 const fleet = useFleetStore()
+const agentFacts = useAgentFactsStore()
+// 这条停下所在会话那一家的登录方式（后台给的）；会话已不在机群里就没有。
+const loginOf = (sessionId: string) => {
+  const s = fleet.sessions.find((x) => x.id === sessionId)
+  return s ? agentFacts.cap(agentFacts.bySession(s), 'login') : undefined
+}
 const words = computed(() => memberEventsMessages[locale.value])
 const prefs = ref<MemberPrefs>()
 const stops = ref<MemberEvent[]>([])
@@ -73,7 +80,7 @@ function onSaved(value: MemberPrefs) {
       <ul class="mar-list">
         <li v-for="e in stops" :key="e.cursor" class="wb-card mar-stop" data-testid="aov-member-stop">
           <p class="mar-who"><span class="mar-label"><SessionLaneTag :session="fleet.sessions.find((s) => s.id === e.sessionId)" /><span class="mar-name" data-testid="aov-member-stop-name">{{ e.detail?.title || words.unknown }}</span></span><span class="mar-when">{{ stopWhen(e) }}</span></p>
-          <ModelStopLine :stop="modelStopOfEvent(e)" :can-terminal="false" />
+          <ModelStopLine :stop="modelStopOfEvent(e)" :login="loginOf(e.sessionId)" :can-terminal="false" />
         </li>
       </ul>
     </section>
