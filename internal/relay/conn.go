@@ -127,6 +127,8 @@ type wsConn struct {
 	termDeliverCommandCap     bool
 	termDeliverShellCap       bool // daemon 认得 TermDeliver.Kind=shell（用户在对话里运行的命令，wire.CapTermDeliverShellV1）
 	initialDeliveryCap        bool
+	convPageSelfCap           bool
+	termPasteCap              bool
 	termInputReceiptCap       bool // daemon 会回 term.input.result（hello.Caps = term.input-result.v1）；旧 daemon 不回，relay 不能等
 	convAnswerForwardCap      bool // daemon drives without holding input and releases at ten seconds
 	convSubtaskCap            bool

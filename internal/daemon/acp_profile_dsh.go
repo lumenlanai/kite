@@ -56,6 +56,9 @@ type acpProfile struct {
 }
 
 type acpPermissionForm struct {
+	kind        string
+	native      string
+	limits      []string
 	setMode     string
 	configValue string
 	args        []string

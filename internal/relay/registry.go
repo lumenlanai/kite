@@ -39,7 +39,7 @@ type AgentInfo struct {
 	// Terminal / DeliveredOn are reported capability facts, passed through to the console as-is.
 	Terminal     *bool                      `json:"terminal,omitempty"`
 	DeliveredOn  wire.DeliveredOn           `json:"deliveredOn,omitempty"`
-	Readiness    *bool                      `json:"-"`
+	Readiness    *bool                      `json:"readiness,omitempty"`
 	RuntimeKey   *wire.AgentRuntimeKeyFacts `json:"-"`
 	Conversation *wire.ConvSupport          `json:"conversation,omitempty"`
 	Caps         *wire.AgentCaps            `json:"caps,omitempty"`
@@ -61,6 +61,7 @@ type AgentInfo struct {
 	Efforts []string `json:"-"`
 	// ModelEfforts 是按模型给的思考深度（opencode 2.x，C49）；空 = 这一家不按模型给。
 	ModelEfforts map[string][]string `json:"-"`
+	ModelLabels  map[string]string   `json:"-"`
 	// Features 是按二进制的事实（目前只有 opencode.standalone / opencode.featureProbe）。
 	Features      map[string]string `json:"-"`
 	DefaultModel  string            `json:"defaultModel,omitempty"`
@@ -109,14 +110,17 @@ type SupportedAgentView struct {
 	TTYOnly       bool               `json:"ttyOnly,omitempty"` // 仅真 TUI（Windows 无 ConPTY 时会诚实回退失败，web 可提示）
 	// Models / Efforts 是这台机器上这个 CLI 自己说的可选值（都可空 = 给不出清单）。
 	// 束策略界面据此渲染下拉；空时如实说「请填它认的标识」，绝不编一个清单出来。
-	Models  []string `json:"models,omitempty"`
-	Efforts []string `json:"efforts,omitempty"`
+	Models       []string            `json:"models,omitempty"`
+	Efforts      []string            `json:"efforts,omitempty"`
+	ModelEfforts map[string][]string `json:"modelEfforts,omitempty"`
+	ModelLabels  map[string]string   `json:"modelLabels,omitempty"`
 	// ModelsReadState / ModelsReadReason：清单为空时「是没读过，还是读了没读成」（见 modelsReadState）。
 	// Runtime DeepSeek also requires a probe from the currently expected source.
-	ModelsReadState  string `json:"modelsReadState,omitempty"`
-	ModelsReadReason string `json:"modelsReadReason,omitempty"`
-	ModelsReadAt     string `json:"modelsReadAt,omitempty"`
-	ModelsReading    bool   `json:"modelsReading,omitempty"`
+	modelCatalogProjected bool
+	ModelsReadState       string `json:"modelsReadState,omitempty"`
+	ModelsReadReason      string `json:"modelsReadReason,omitempty"`
+	ModelsReadAt          string `json:"modelsReadAt,omitempty"`
+	ModelsReading         bool   `json:"modelsReading,omitempty"`
 	// SelfInstall：这一家由云鸢替用户安装（界面给「安装」按钮，不给安装命令）。目前只有 DeepSeek。
 	// Install：请求空窗 wire.AgentInstallRequested，或 daemon 安装进度（wire.AgentInstalling / wire.AgentInstallFailed）。
 	// InstallReason：安装失败的原因码（wire.AgentInstallReason*），界面按码查文案。
@@ -167,6 +171,14 @@ func agentsOnly(agents []string) []string {
 		out = append(out, a)
 	}
 	return out
+}
+
+func (v *SupportedAgentView) applyModelCatalog(catalog modelCatalog) {
+	v.modelCatalogProjected = true
+	v.Models, v.Efforts = catalog.models, catalog.efforts
+	v.ModelEfforts, v.ModelLabels = catalog.modelEfforts, catalog.modelLabels
+	v.DefaultModel, v.DefaultEffort = catalog.defaultModel, catalog.defaultEffort
+	v.ModelsReadState, v.ModelsReadReason = catalog.readState, catalog.reason
 }
 
 // buildSupportedAgents 把 kite 支持全集(S)与本机已装探测(I)合并成弹窗视图。

@@ -241,9 +241,17 @@ func (a *App) autoReadRunOptions(machineID, agent string) {
 // Both the web snapshot and MCP settings use this projection.
 func (a *App) buildSupportedAgents(machineID string, reported []AgentInfo, runtimeV1 ...bool) []SupportedAgentView {
 	agents := buildSupportedAgents(reported, runtimeV1...)
+	infoByName := make(map[string]AgentInfo, len(reported))
+	for _, info := range reported {
+		infoByName[info.Name] = info
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
 	for i := range agents {
 		ag := &agents[i]
-		a.applyReadinessAgentView(machineID, ag)
+		if info, ok := infoByName[ag.Name]; ok {
+			ag.applyModelCatalog(a.modelCatalogOf(ctx, machineID, info))
+		}
 		oneShot := a.vendorOneShotOn(machineID, ag.Vendor)
 		ag.OneShot = &oneShot
 		if ag.SelfInstall && installableVendor(ag.Vendor) && a.agentInstallInflight(machineID, ag.Vendor) {

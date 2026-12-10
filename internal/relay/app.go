@@ -1708,7 +1708,7 @@ func (a *App) buildFleetSnapshotFromKeeping(machines []Machine, sessions []Sessi
 		// 否则 idle（能力清单缺省）。未装项保持 idle 但 Detail 标「未安装」，web 据 installed 置灰。
 		for j := range m.Agents {
 			ag := &m.Agents[j]
-			a.applyReadinessFleetAgent(m.ID, ag)
+			applyReadinessFleetAgent(ag, m.SupportedAgents)
 			switch {
 			case !ag.Installed:
 				ag.State = AgentIdle
@@ -1737,6 +1737,24 @@ func (a *App) buildFleetSnapshotFromKeeping(machines []Machine, sessions []Sessi
 		sessions, endedTotal, endedNext = trimmed, &n, next
 	}
 	a.decorateSessionsForWeb(sessions)
+	catalogs := make(map[string]map[string]string)
+	for _, machine := range machines {
+		for _, row := range machine.SupportedAgents {
+			if len(row.ModelLabels) > 0 {
+				catalogs[agentRunOptionsKey(machine.ID, row.Name)] = row.ModelLabels
+			}
+		}
+	}
+	for i := range sessions {
+		session := &sessions[i]
+		if session.RuntimeOptions == nil {
+			continue
+		}
+		labels := catalogs[agentRunOptionsKey(session.MachineID, session.Agent)]
+		if label := labels[session.RuntimeOptions.Model]; label != "" {
+			session.RuntimeOptions.ModelLabel = label
+		}
+	}
 
 	return fleetSnapshot{
 		Machines: machines,
@@ -2259,29 +2277,6 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 				a.audit.Log(AuditEntry{Kind: AuditAgentsInstall, MachineID: machineID, Actor: "daemon", Target: result.Agent, Result: outcome, Detail: string(detail)})
 			}
 		}
-	case wire.TypeAgentsUpdated:
-		// 远程重探结果上报：daemon 运行中重跑 probeAgents 后把新完整能力集
-		// 报上来。按该机 token scope 重过滤可见 agents（与 hello 同口径）+ 刷新机群视图，无需 daemon 重连。
-		var au wire.AgentsUpdated
-		if f.Decode(&au) == nil {
-			reported := agentInfosFromWire(au.Agents)
-			go a.observeAgentFacts(machineID, au.Agents)
-			scope, _, scopeErr := lookupMachineScope(a.authn, machineID)
-			if scopeErr != nil {
-				a.log.Warn("relay: 机器重探结果暂不应用——scope 校验不可用",
-					zap.String("machine", machineID), zap.Error(scopeErr))
-				return
-			}
-			a.readModelsAfterInstall(machineID, reported)
-			a.noteAgentInstallReport(machineID, reported)
-			if a.registry.ApplyReportedAgents(machineID, reported, scope, au.CustomAgentsRev) {
-				a.broadcastFleet()
-				a.log.Info("relay: 机器远程重探 agent 完成", zap.String("machine", machineID),
-					zap.Int("agents", len(reported)))
-			}
-			a.pushMachineBusyStaged(machineID)
-		}
-
 	case wire.TypeFsAuthUpdated:
 		// 受保护目录授权状态变化（macOS TCC 预检）：daemon 预检发现待办 / 用户点了
 		// 授权后收敛（含清空）→ 落机器态 + 刷机群视图，web 新开终端/选目录面的授权待办随之出现/消失。
@@ -6025,14 +6020,36 @@ func (a *App) relayTermInput(actor string, origin *wsConn, cmd wire.TermInput) (
 	if origin != nil {
 		cmd.Via, cmd.WaitID = "", "" // 作答来源只由 relay 的工具通道填，网页自报的不认
 		cmd.Intent = ""              // 强制送达的意图只由 relay 填
-	}
-	f, cleanErr := wire.NewFrame(wire.TypeTermInput, cmd)
-	if cleanErr != nil {
-		return "invalid_input"
+		cmd.Submit = false           // 网页 term.input 只允许填入或按键。
 	}
 	machineID, code := a.guardTermInput(actor, cmd.SessionID)
 	if code != "" {
 		return code
+	}
+	startsTurn := cmd.Paste && cmd.Submit || !cmd.Paste && termInputStartsTurnB64(cmd.DataB64)
+	var pasteConn *wsConn
+	if cmd.Paste {
+		conn, ok := a.hub.DaemonConn(machineID)
+		if !ok {
+			return "machine_offline"
+		}
+		pasteConn = conn
+		if !conn.termPasteCap {
+			if origin == nil {
+				return "machine_offline" // The tool's negotiated connection was replaced.
+			}
+			data, err := base64.StdEncoding.DecodeString(cmd.DataB64)
+			if err != nil {
+				return "invalid_input"
+			}
+			session, _ := a.sessions.Get(cmd.SessionID)
+			cmd.DataB64 = base64.StdEncoding.EncodeToString([]byte(legacyTerminalPaste(session, string(data))))
+			cmd.Paste = false
+		}
+	}
+	f, cleanErr := wire.NewFrame(wire.TypeTermInput, cmd)
+	if cleanErr != nil {
+		return "invalid_input"
 	}
 	// 鉴权、执行态与只读镜像检查都过了：这是用户真的在输入（终端自己发的自动应答不算）。
 	if payload, decErr := base64.StdEncoding.DecodeString(cmd.DataB64); decErr == nil {
@@ -6040,7 +6057,7 @@ func (a *App) relayTermInput(actor string, origin *wsConn, cmd wire.TermInput) (
 	} else {
 		a.noteUserTouchedSession(cmd.SessionID)
 	}
-	if termInputStartsTurnB64(cmd.DataB64) && a.hub.DaemonOnline(machineID) && !a.termEnterJoinsRunningTurn(cmd.SessionID) {
+	if startsTurn && a.hub.DaemonOnline(machineID) && !a.termEnterJoinsRunningTurn(cmd.SessionID) {
 		boundary, blocked, started := a.prepareUserTurnStartedReason(cmd.SessionID)
 		if !started {
 			code := turnStartErrorCode(blocked)
@@ -6056,7 +6073,7 @@ func (a *App) relayTermInput(actor string, origin *wsConn, cmd wire.TermInput) (
 			return "input_encode_failed"
 		}
 		inputFrame.MachineID = machineID
-		switch res := a.hub.SendInputJSONToDaemon(machineID, inputFrame); res {
+		switch res := a.hub.sendInputJSONToConnection(machineID, inputFrame, pasteConn); res {
 		case inputQueued:
 		case inputFull:
 			// 队列满被拒：本轮没提交，和「机器不在线」分开报，让用户知道是输入太快而不是连接断了。
@@ -6068,6 +6085,10 @@ func (a *App) relayTermInput(actor string, origin *wsConn, cmd wire.TermInput) (
 			return res.code()
 		}
 		return ""
+	}
+	if pasteConn != nil {
+		f.MachineID = machineID
+		return a.hub.sendInputJSONToConnection(machineID, f, pasteConn).code()
 	}
 	return a.routeInputToDaemon(machineID, f).code()
 }

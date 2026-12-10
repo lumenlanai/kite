@@ -940,7 +940,8 @@ func agentCapabilitySnapshot(t *testing.T) []string {
 			"imageSuffix": headlessImagePromptSuffix(v, []string{"image.png"}), "imageArgs": imageArgs,
 			"imageOK": imageOK, "imageRPC": headlessImageArgs(v), "modelStop": stop.Code, "unavailable": record.Code,
 			"archivable": isArchivableFileVendor(v), "subtaskLimits": (&childProcess{vendor: v}).limits(),
-			"flatEfforts": len(applyFlatEfforts([]wire.AgentInfo{info}, map[string][]string{v: {"low"}})[0].Efforts) > 0,
+			"flatEfforts":        len(applyFlatEfforts([]wire.AgentInfo{info}, map[string][]string{v: {"low"}})[0].Efforts) > 0,
+			"projectedAgentCaps": info.Caps,
 		} {
 			add(v, key, value)
 		}
@@ -986,7 +987,7 @@ func agentCapabilitySnapshot(t *testing.T) []string {
 		rows = append(rows, "_zero\t"+key+"\t"+strconv.Itoa(count))
 	}
 	slices.Sort(rows)
-	if missing {
+	if missing || !slices.Equal(rows, snapshot.Read(t, fixture)) {
 		body, err := json.MarshalIndent(rows, "", "  ")
 		if err != nil {
 			t.Fatal(err)

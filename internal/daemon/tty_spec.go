@@ -152,6 +152,8 @@ type ttySpec struct {
 	// RestoreTUISessions 只自动重挂能够恢复上下文的 CLI，其他会话标为结束。
 	// canResume 仅标记是否配置重挂参数，供主动恢复的路径使用。
 	resumeRestoresContext bool
+	opaqueBackground      bool
+	nativeSelectionCopy   bool
 
 	// menuDetect 只读取 ring 尾部的 PTY 字节，以识别 CLI 的结构化选项菜单。
 	// 仅 claude-code 登记（菜单最规整）；codex/opencode/shell 留 nil → 无探测、回落 M1 虚拟键条。
@@ -233,6 +235,9 @@ type ttySpec struct {
 // OPENCODE_CONFIG_CONTENT 内联 JSON，与该 key 的既有 MCP/completion 注入深合并不互盖）。
 // 两者皆空 = 原生默认——"default" 档显式注册成空形态，让 daemon 把它当已知档位（不 warn）。
 type permissionMode struct {
+	kind               string
+	native             string
+	limits             []string
 	args               []string
 	env                []string
 	strictProjectTrust bool

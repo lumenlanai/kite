@@ -69,9 +69,9 @@ func TestInstallAgentWebAndMCPShareState(t *testing.T) {
 		for _, c := range changes {
 			facts[c.Name] = c
 		}
-		a.handleDaemonFrame("m1", mustFrame(t, wire.TypeAgentsUpdated, wire.AgentsUpdated{Agents: current()}))
+		dispatchDaemonFixtureFrame(t, a, "m1", dc, mustFrame(t, wire.TypeAgentsUpdated, wire.AgentsUpdated{Agents: current()}))
 	}
-	a.registry.ApplyReportedAgents("m1", agentInfosFromWire(current()), MachineScope{})
+	a.registry.ApplyReportedAgents("m1", agentInfosFromWire(current(), false), MachineScope{})
 	installFrames := func() []wire.InstallAgent {
 		var out []wire.InstallAgent
 		for {

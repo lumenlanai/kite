@@ -62,6 +62,7 @@ type agentModelsRecord struct {
 	Models    []string  `json:"models,omitempty"` // 最近一次读成功的清单（失败不抹掉）
 	// Efforts / ModelEfforts：和清单一起读到的思考深度（默认模型的扁平档位 / 每个模型各自的档位），随清单一起落盘与替换。
 	Efforts            []string                          `json:"efforts,omitempty"`
+	ModelLabels        map[string]string                 `json:"modelLabels,omitempty"`
 	ModelEfforts       map[string][]string               `json:"modelEfforts,omitempty"`
 	Fails              int                               `json:"fails,omitempty"`  // 连续读失败的次数；读成功清零
 	Status             string                            `json:"status,omitempty"` // 最近一次读取的结局（wire.AgentRunOptions*）
@@ -243,7 +244,7 @@ func (c *agentModelsCache) models() map[string][]string {
 // record 记一次读取。成功且有清单：覆盖清单、失败计数清零；否则**不抹掉上次读到的清单**，失败计数加一。
 // manual=true 是用户手动点的读取：只更新结局，不动退避的起点与计数（他马上还会再点，不该被间隔挡住，
 // 也不该因为他多点了几次就把自动重试推得更远）。
-func (c *agentModelsCache) record(agent string, models []string, status, code, cliVer string, manual bool, now time.Time) {
+func (c *agentModelsCache) record(agent string, models []string, status, code, cliVer string, manual bool, now time.Time, labels ...map[string]string) {
 	c.mu.Lock()
 	rec := c.data.Agents[agent]
 	if status == wire.AgentRunOptionsOK && len(models) == 0 {
@@ -252,6 +253,17 @@ func (c *agentModelsCache) record(agent string, models []string, status, code, c
 	good := status == wire.AgentRunOptionsOK && len(models) > 0
 	if good {
 		rec.Models = append([]string(nil), models...)
+		rec.ModelLabels = nil
+		if len(labels) > 0 {
+			for _, model := range models {
+				if label := labels[0][model]; label != "" {
+					if rec.ModelLabels == nil {
+						rec.ModelLabels = make(map[string]string)
+					}
+					rec.ModelLabels[model] = label
+				}
+			}
+		}
 		rec.Efforts, rec.ModelEfforts = nil, nil // 深度跟着清单走：新清单的深度由紧接着的 setEfforts 写入
 		rec.Fails = 0
 	}
@@ -335,6 +347,16 @@ func (l *RelayLink) seedModelsFromCache() {
 	l.agents = l.overlayModels(l.agents)
 }
 
+func (c *agentModelsCache) modelLabels(agent string, models []string) (map[string]string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	rec, ok := c.data.Agents[agent]
+	if !ok || !slices.Equal(rec.Models, models) {
+		return nil, false
+	}
+	return maps.Clone(rec.ModelLabels), true
+}
+
 // overlayModels 把「起 PTY 问出来的」清单与最近一次读取的结局盖到能力集上，返回新的一份。调用方持 l.mu。
 func (l *RelayLink) overlayModels(agents []wire.AgentInfo) []wire.AgentInfo {
 	agents = applyTTYModels(agents, l.ttyModels)
@@ -347,6 +369,9 @@ func (l *RelayLink) overlayModels(agents []wire.AgentInfo) []wire.AgentInfo {
 	for i := range agents {
 		if agents[i].Custom != nil {
 			continue
+		}
+		if labels, ok := l.modelsCache.modelLabels(agents[i].Name, agents[i].Models); ok {
+			agents[i].ModelLabels = labels
 		}
 		vendor := wire.VendorOf(agents[i].Name)
 		sandbox := l.sandboxStates[agents[i].Name]
@@ -435,7 +460,7 @@ func applyModelsRead(agents []wire.AgentInfo, states map[string]wire.ModelsRead)
 }
 
 // readAgentModels 读一次这个智能体的可选模型：有「列模型」子命令的先走它，没有再起 PTY 问（十几秒）。
-func (l *RelayLink) readAgentModels(ctx context.Context, agent, bin string) (models []string, status, code string, modelEfforts map[string][]string) {
+func (l *RelayLink) readAgentModels(ctx context.Context, agent, bin string, labels ...*map[string]string) (models []string, status, code string, modelEfforts map[string][]string) {
 	vendor := wire.VendorOf(agent)
 	if acpModelsHandshake(vendor) {
 		if l.modelsCache == nil || l.modelsCache.path == "" {
@@ -463,6 +488,9 @@ func (l *RelayLink) readAgentModels(ctx context.Context, agent, bin string) (mod
 				l.log.Warn("ACP 探测会话状态落盘失败", zap.String("agent", agent))
 			}
 		}, failures)
+		if len(labels) > 0 && labels[0] != nil {
+			*labels[0] = result.modelLabels
+		}
 		return result.models, result.status, result.code, result.modelEfforts
 	}
 	if catalogFor := modelCatalog(vendor); catalogFor != nil {
@@ -485,7 +513,12 @@ func (l *RelayLink) readAgentModels(ctx context.Context, agent, bin string) (mod
 	}
 	probe := l.ttyProbe
 	if probe == nil {
-		probe = probeAgentRunOptionsTTY
+		var names *map[string]string
+		if len(labels) > 0 {
+			names = labels[0]
+		}
+		models, status, code = probeAgentRunOptionsTTYWithLabels(ctx, agent, bin, nil, names)
+		return models, status, code, nil
 	}
 	models, status, code = probe(ctx, agent, bin, nil)
 	return models, status, code, nil
@@ -494,19 +527,19 @@ func (l *RelayLink) readAgentModels(ctx context.Context, agent, bin string) (mod
 // storeReadModels 记下一次读取的结局，并把它盖进覆盖层、补一次 agents-updated、落盘。
 // 失败也要补发：relay 与网页靠它知道「读了、没读成、为什么」，不能只在成功时才吭声。
 // manual=true 是用户手动点的读取（见 agentModelsCache.record）。
-func (l *RelayLink) storeReadModels(agent, cliVer string, models []string, status, code string, manual bool, now time.Time, efforts []string, modelEfforts map[string][]string) {
+func (l *RelayLink) storeReadModels(agent, cliVer string, models []string, status, code string, manual bool, now time.Time, efforts []string, modelEfforts map[string][]string, labels ...map[string]string) {
 	l.mu.Lock()
 	delete(l.runOptionsProbing, agent)
 	delete(l.modelsQueued, agent)
-	agents := l.storeReadModelsLocked(agent, cliVer, models, status, code, manual, now, efforts, modelEfforts)
+	agents := l.storeReadModelsLocked(agent, cliVer, models, status, code, manual, now, efforts, modelEfforts, labels...)
 	l.mu.Unlock()
 	l.emitReadModels(agents)
 	l.startSandboxProbe(agent)
 }
 
-func (l *RelayLink) storeReadModelsLocked(agent, cliVer string, models []string, status, code string, manual bool, now time.Time, efforts []string, modelEfforts map[string][]string) []wire.AgentInfo {
+func (l *RelayLink) storeReadModelsLocked(agent, cliVer string, models []string, status, code string, manual bool, now time.Time, efforts []string, modelEfforts map[string][]string, labels ...map[string]string) []wire.AgentInfo {
 	if l.modelsCache != nil {
-		l.modelsCache.record(agent, models, status, code, cliVer, manual, now)
+		l.modelsCache.record(agent, models, status, code, cliVer, manual, now, labels...)
 		if status == wire.AgentRunOptionsOK && len(models) > 0 && (len(efforts) > 0 || len(modelEfforts) > 0) {
 			l.modelsCache.setEfforts(agent, models, efforts, modelEfforts)
 		}
@@ -635,11 +668,12 @@ func (l *RelayLink) RefreshModelsIfDue(ctx context.Context, now time.Time) {
 			continue
 		}
 		readCtx, cancel := context.WithTimeout(ctx, agentModelsReadTimeout(vendor))
-		models, status, code, modelEfforts := l.readAgentModels(readCtx, info.Name, info.Path)
+		var labels map[string]string
+		models, status, code, modelEfforts := l.readAgentModels(readCtx, info.Name, info.Path, &labels)
 		cancel()
 		l.log.Info("自动读取可选模型", zap.String("agent", info.Name), zap.String("status", status),
 			zap.String("code", code), zap.Int("models", len(models)))
-		l.storeReadModels(info.Name, info.Version, models, status, code, false, now, nil, modelEfforts)
+		l.storeReadModels(info.Name, info.Version, models, status, code, false, now, nil, modelEfforts, labels)
 	}
 }
 
@@ -771,6 +805,7 @@ func mergeProbedFacts(dst *wire.AgentInfo, fresh wire.AgentInfo) {
 	dst.Path, dst.Version, dst.Installed = fresh.Path, fresh.Version, fresh.Installed
 	dst.Diagnostic, dst.Conversation = fresh.Diagnostic, fresh.Conversation
 	dst.Models, dst.Efforts, dst.ModelEfforts = fresh.Models, fresh.Efforts, fresh.ModelEfforts
+	dst.ModelLabels = fresh.ModelLabels
 	dst.DefaultModel, dst.DefaultEffort = fresh.DefaultModel, fresh.DefaultEffort
 	dst.ReportChannel, dst.LeadCapable, dst.AccountStatus = fresh.ReportChannel, fresh.LeadCapable, fresh.AccountStatus
 	dst.Caps, dst.RunIDEcho = fresh.Caps, fresh.RunIDEcho

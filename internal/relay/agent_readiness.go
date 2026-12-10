@@ -39,18 +39,21 @@ func sanitizeDSHReportedOptions(info *AgentInfo) {
 	if info == nil || !isDSHVendor(info.Name) && !isDSHVendor(info.Vendor) {
 		return
 	}
-	info.Models, info.Efforts, info.ModelEfforts = nil, nil, nil
+	info.Models, info.Efforts, info.ModelEfforts, info.ModelLabels = nil, nil, nil, nil
 	info.DefaultModel, info.DefaultEffort, info.ModelsRead = "", "", nil
 }
 
-func (a *App) applyReadinessFleetAgent(machine string, info *AgentInfo) {
+func applyReadinessFleetAgent(info *AgentInfo, supported []SupportedAgentView) {
 	if info == nil || !isDSHVendor(info.Name) && !isDSHVendor(info.Vendor) {
 		return
 	}
 	sanitizeDSHReportedOptions(info)
-	view := SupportedAgentView{Name: info.Name, Vendor: info.Vendor, Installed: info.Installed}
-	a.applyReadinessAgentView(machine, &view)
-	info.DefaultModel, info.DefaultEffort = view.DefaultModel, view.DefaultEffort
+	for _, view := range supported {
+		if view.Name == info.Name || view.Vendor == info.Vendor {
+			info.DefaultModel, info.DefaultEffort = view.DefaultModel, view.DefaultEffort
+			return
+		}
+	}
 }
 
 func (a *App) applyReadinessResourceTargets(targets []ActionResourceTargetSnapshot) {
@@ -64,55 +67,62 @@ func (a *App) applyReadinessResourceTargets(targets []ActionResourceTargetSnapsh
 	}
 }
 
-// Fleet projection is cache-only: listing computers must not start probes.
 func (a *App) applyReadinessAgentView(machine string, view *SupportedAgentView) {
 	if view == nil || !isDSHVendor(view.Name) && !isDSHVendor(view.Vendor) {
 		return
 	}
-	view.Models, view.Efforts = nil, nil
-	view.DefaultModel, view.DefaultEffort = "", ""
-	view.ModelsReadState, view.ModelsReadReason = modelsReadNever, ""
-	if a.agentReadiness == nil || !view.Installed {
-		return
-	}
-	if a.hub != nil && a.hub.DaemonOnline(machine) && !a.readinessSupported(machine, "deepseek") {
-		view.ModelsReadState, view.ModelsReadReason = modelsReadFailed, wire.DSRErrorClientOutdated
-		return
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	c := a.agentReadiness
-	c.mu.Lock()
-	dirty := c.dirty[agentRunOptionsKey(machine, "deepseek")]
-	result, found, err := c.store.Get(ctx, machine, "deepseek")
-	c.mu.Unlock()
-	if err != nil || dirty || found && result.ExpiresAt <= time.Now().UnixMilli() {
-		view.ModelsReadState, view.ModelsReadReason = modelsReadFailed, wire.DSRErrorCheckUnavailable
-		return
+	catalog := a.modelCatalogOf(ctx, machine, AgentInfo{Name: view.Name, Vendor: view.Vendor, Installed: view.Installed})
+	view.applyModelCatalog(catalog)
+}
+
+// Fleet projection is cache-only: listing computers must not start probes.
+func (a *App) readinessModelCatalog(ctx context.Context, machine string, installed bool) modelCatalog {
+	if a.agentReadiness == nil || !installed {
+		return modelCatalog{readState: modelsReadNever, models: []string{}}
 	}
-	if !found {
-		return
+	if a.hub != nil && a.hub.DaemonOnline(machine) && !a.readinessSupported(machine, "deepseek") {
+		return modelCatalog{readState: modelsReadFailed, reason: wire.DSRErrorClientOutdated, models: []string{}}
 	}
-	view.ModelsReadState, view.ModelsReadReason = modelsReadFailed, wire.DSRErrorCatalogUnavailable
+	result, err := a.latestAgentReadiness(withReadinessCacheOnly(ctx), machine, "deepseek")
+	if err != nil {
+		return modelCatalog{readState: modelsReadNever, models: []string{}}
+	}
+	return modelCatalogFromReadiness(result)
+}
+
+func modelCatalogFromReadiness(result wire.AgentReadiness) modelCatalog {
+	catalog := modelCatalog{readState: modelsReadFailed, reason: wire.DSRErrorCatalogUnavailable, models: []string{}}
 	for _, item := range result.Items {
-		if item.ID == wire.ReadinessCatalogItem {
-			view.ModelsReadReason = item.Code
-			if item.State == wire.ReadinessOK && result.Catalog != nil {
-				view.ModelsReadState, view.ModelsReadReason = modelsReadOK, ""
-			}
-			break
+		if item.ID != wire.ReadinessCatalogItem {
+			continue
 		}
+		if item.Code != "" {
+			catalog.reason = item.Code
+		}
+		if item.State == wire.ReadinessOK && result.Catalog != nil {
+			catalog.readState, catalog.reason = modelsReadOK, ""
+		}
+		break
 	}
-	if view.ModelsReadState != modelsReadOK {
-		return
+	if result.Catalog == nil {
+		return catalog
 	}
-	view.DefaultModel, view.DefaultEffort = result.Catalog.Default.Model, result.Catalog.Default.Effort
+	catalog.defaultModel, catalog.defaultEffort = result.Catalog.Default.Model, result.Catalog.Default.Effort
+	catalog.modelEfforts = make(map[string][]string, len(result.Catalog.Models))
+	catalog.modelLabels = make(map[string]string, len(result.Catalog.Models))
 	for _, model := range result.Catalog.Models {
-		view.Models = append(view.Models, model.ID)
-		if model.ID == result.Catalog.Default.Model {
-			view.Efforts = append([]string{}, model.Efforts...)
+		catalog.models = append(catalog.models, model.ID)
+		catalog.modelEfforts[model.ID] = append([]string{}, model.Efforts...)
+		if model.Label != "" {
+			catalog.modelLabels[model.ID] = model.Label
+		}
+		if model.ID == catalog.defaultModel {
+			catalog.efforts = append([]string{}, model.Efforts...)
 		}
 	}
+	return catalog
 }
 
 func newReadinessCoordinator(deps AppDeps) *readinessCoordinator {
@@ -504,18 +514,12 @@ func (a *App) refreshReadinessRunOptions(ctx context.Context, machine, agent, ac
 		return wire.AgentRunOptionsResponse{}, wire.DSRErrorCheckUnavailable, http.StatusBadGateway
 	}
 	a.audit.Log(AuditEntry{Kind: AuditAgentsRescan, MachineID: machine, Actor: actor})
-	response := wire.AgentRunOptionsResponse{Agent: agent, Status: wire.AgentRunOptionsUnavailable, Code: wire.DSRErrorCatalogUnavailable}
-	if result.Catalog == nil {
-		return response, "", 0
-	}
-	response.Status, response.Code = wire.AgentRunOptionsOK, ""
-	response.ModelEfforts = make(map[string][]string, len(result.Catalog.Models))
-	for _, model := range result.Catalog.Models {
-		response.Models = append(response.Models, model.ID)
-		response.ModelEfforts[model.ID] = append([]string{}, model.Efforts...)
-		if model.ID == result.Catalog.Default.Model {
-			response.Efforts = append([]string{}, model.Efforts...)
-		}
+	catalog := modelCatalogFromReadiness(result)
+	response := wire.AgentRunOptionsResponse{Agent: agent, Status: wire.AgentRunOptionsUnavailable, Code: catalog.reason}
+	if catalog.readState == modelsReadOK {
+		response.Status, response.Code = wire.AgentRunOptionsOK, ""
+		response.Models, response.Efforts, response.ModelEfforts, response.ModelLabels =
+			catalog.models, catalog.efforts, catalog.modelEfforts, catalog.modelLabels
 	}
 	return response, "", 0
 }

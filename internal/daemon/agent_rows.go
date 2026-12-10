@@ -182,6 +182,7 @@ type agentRow struct {
 	models           modelsSpec
 	userConfig       *userConfigForm
 	account          accountSpec
+	loginCommand     *wire.AgentLogin
 	stops            modelStopSpec
 	processOrigin    func(env []string, origin string) []string
 	archive          *nativeArchive
@@ -248,6 +249,8 @@ type accountSpec struct {
 	probe            func(context.Context, AgentSpec) agentAccountResult
 	quota            agentQuotaProvider
 	quotaUnsupported string
+	quotaReason      string
+	sayHiReason      string
 	quotaReadPolicy  quotaReadPolicy
 	quotaProcessEnv  []string
 	quotaTTYEnv      []string
@@ -367,10 +370,10 @@ var agentRows = map[string]agentRow{
 		},
 		permissions: map[wire.PermissionMode]acpPermissionForm{
 			wire.PermissionModeAttended: {setMode: "default"},
-			"accept-edits":              {setMode: "accept-edits", reach: permissionEdits},
-			"plan":                      {setMode: "plan"},
-			"auto":                      {setMode: "auto", reach: permissionGuarded},
-			"bypassPermissions":         {args: []string{"--dangerously-skip-permissions"}, argsBefore: "acp", reach: permissionAll},
+			"accept-edits":              {kind: wire.PermissionKindAcceptEdits, native: "accept-edits", setMode: "accept-edits", reach: permissionEdits},
+			"plan":                      {kind: wire.PermissionKindPlan, native: "plan", setMode: "plan"},
+			"auto":                      {kind: wire.PermissionKindAuto, native: "auto", setMode: "auto", reach: permissionGuarded},
+			"bypassPermissions":         {kind: wire.PermissionKindAllowAll, args: []string{"--dangerously-skip-permissions"}, argsBefore: "acp", reach: permissionAll},
 		},
 	}, "https://antigravity.google/docs/ide/extensions/acp/",
 		verifyNote{capability: "report", form: "acp-session-mcp", source: "TestRealCLI_DSH_MCP/antigravity (1.5.23)", level: verifyReal},
@@ -382,8 +385,8 @@ var agentRows = map[string]agentRow{
 		factory: []wire.PermissionMode{"auto"},
 		permissions: map[wire.PermissionMode]acpPermissionForm{
 			wire.PermissionModeAttended: {},
-			"auto":                      {sessionMeta: map[string]any{"autoMode": true}, reach: permissionGuarded},
-			"yolo":                      {sessionMeta: map[string]any{"yoloMode": true}, reach: permissionAll},
+			"auto":                      {kind: wire.PermissionKindAuto, sessionMeta: map[string]any{"autoMode": true}, reach: permissionGuarded},
+			"yolo":                      {kind: wire.PermissionKindAllowAll, sessionMeta: map[string]any{"yoloMode": true}, reach: permissionAll},
 		},
 	}, "https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/15-agent-mode.md", acpReportViaHermes),
 		secretCheckRecord{os: "linux", permissionModes: []string{"default", "auto"}, evidence: "TestRealCLISecretDeliveryAgents/grok", level: verifyReal}),
@@ -391,8 +394,8 @@ var agentRows = map[string]agentRow{
 		argv: []string{"acp"}, minVersion: "1.25.0", resume: acpLoadSession, keyEnv: "KIRO_API_KEY",
 		permissions: map[wire.PermissionMode]acpPermissionForm{
 			wire.PermissionModeAttended: {},
-			"approve-for-me":            {sessionMeta: map[string]any{"kiro": map[string]any{"policyPreset": []string{"approve-for-me"}}}, reach: permissionGuarded},
-			"allow-all":                 {sessionMeta: map[string]any{"kiro": map[string]any{"policyPreset": []string{"allow-all"}}}, reach: permissionAll},
+			"approve-for-me":            {kind: wire.PermissionKindAuto, native: "Approve for me", sessionMeta: map[string]any{"kiro": map[string]any{"policyPreset": []string{"approve-for-me"}}}, reach: permissionGuarded},
+			"allow-all":                 {kind: wire.PermissionKindAllowAll, sessionMeta: map[string]any{"kiro": map[string]any{"policyPreset": []string{"allow-all"}}}, reach: permissionAll},
 		},
 	}, "https://kiro.dev/docs/cli/acp/", acpReportViaHermes),
 	"hermes": newACPAgentRow(acpProfile{
@@ -400,8 +403,8 @@ var agentRows = map[string]agentRow{
 		argv: []string{"acp"}, resume: acpLoadSession, keyEnv: "DEEPSEEK_API_KEY",
 		permissions: map[wire.PermissionMode]acpPermissionForm{
 			wire.PermissionModeAttended: {setMode: "default"},
-			"accept_edits":              {setMode: "accept_edits", reach: permissionEdits},
-			"yolo":                      {env: []string{"HERMES_YOLO_MODE=1"}, reach: permissionAll},
+			"accept_edits":              {kind: wire.PermissionKindAcceptEdits, native: "accept_edits", setMode: "accept_edits", reach: permissionEdits},
+			"yolo":                      {kind: wire.PermissionKindAllowAll, env: []string{"HERMES_YOLO_MODE=1"}, reach: permissionAll},
 		},
 	}, "https://hermes-agent.nousresearch.com/docs/user-guide/features/acp",
 		verifyNote{capability: "report", form: "acp-session-mcp", source: "TestRealCLI_DSH_MCP/hermes (0.19.0)", level: verifyReal}),
@@ -414,9 +417,9 @@ var agentRows = map[string]agentRow{
 		factory:            []wire.PermissionMode{"auto"},
 		permissions: map[wire.PermissionMode]acpPermissionForm{
 			wire.PermissionModeAttended: {setMode: "default"},
-			"plan":                      {setMode: "plan"},
-			"auto":                      {configValue: "auto", reach: permissionGuarded},
-			"bypassPermissions":         {configValue: "bypassPermissions", reach: permissionAll},
+			"plan":                      {kind: wire.PermissionKindPlan, native: "plan", setMode: "plan"},
+			"auto":                      {kind: wire.PermissionKindAuto, native: "auto", configValue: "auto", reach: permissionGuarded},
+			"bypassPermissions":         {kind: wire.PermissionKindAllowAll, native: "bypassPermissions", configValue: "bypassPermissions", reach: permissionAll},
 		},
 	}, "https://github.com/agentclientprotocol/registry/tree/main/minimax-code", acpReportViaHermes),
 	"command-code": newACPAgentRow(acpProfile{
@@ -424,8 +427,8 @@ var agentRows = map[string]agentRow{
 		factory: []wire.PermissionMode{"bypass", "auto-accept"},
 		permissions: map[wire.PermissionMode]acpPermissionForm{
 			wire.PermissionModeAttended: {setMode: "default"},
-			"bypass":                    {setMode: "bypass", reach: permissionAll},
-			"auto-accept":               {setMode: "auto-accept", reach: permissionEdits},
+			"bypass":                    {kind: wire.PermissionKindAllowAll, native: "bypass", setMode: "bypass", reach: permissionAll},
+			"auto-accept":               {kind: wire.PermissionKindAcceptEdits, native: "auto-accept", setMode: "auto-accept", reach: permissionEdits},
 		},
 	}, "https://commandcode.ai/docs/acp", acpReportViaHermes),
 	"devin": newACPAgentRow(acpProfile{
@@ -454,11 +457,11 @@ var agentRows = map[string]agentRow{
 			},
 			permissionModes: map[string]permissionMode{
 				"default":   {},
-				"attended":  {args: []string{"--approval-mode", "default"}},
-				"plan":      {args: []string{"--approval-mode", "plan"}},
-				"auto-edit": {args: []string{"--approval-mode", "auto-edit"}, reach: permissionEdits},
-				"auto":      {args: []string{"--approval-mode", "auto"}, reach: permissionGuarded, minVersion: "0.16.0"},
-				"yolo":      {args: []string{"--approval-mode", "yolo"}, reach: permissionAll},
+				"attended":  {kind: wire.PermissionKindAsk, native: "default", args: []string{"--approval-mode", "default"}},
+				"plan":      {kind: wire.PermissionKindPlan, native: "plan", args: []string{"--approval-mode", "plan"}},
+				"auto-edit": {kind: wire.PermissionKindAcceptEdits, native: "auto-edit", args: []string{"--approval-mode", "auto-edit"}, reach: permissionEdits},
+				"auto":      {kind: wire.PermissionKindAuto, native: "auto", args: []string{"--approval-mode", "auto"}, reach: permissionGuarded, minVersion: "0.16.0"},
+				"yolo":      {kind: wire.PermissionKindAllowAll, native: "yolo", args: []string{"--approval-mode", "yolo"}, reach: permissionAll},
 			},
 		},
 		headless: &headlessSpec{
@@ -488,12 +491,12 @@ var agentRows = map[string]agentRow{
 			toolsReadyGate:         true,
 			reportChannelVerified:  true,
 			permissionModes: map[string]permissionMode{
-				"auto":              {args: []string{"--permission-mode", "auto"}, reach: permissionGuarded},
-				"bypassPermissions": {args: []string{"--permission-mode", "bypassPermissions"}, reach: permissionAll},
+				"auto":              {kind: wire.PermissionKindAuto, native: "auto", args: []string{"--permission-mode", "auto"}, reach: permissionGuarded},
+				"bypassPermissions": {kind: wire.PermissionKindAllowAll, native: "bypassPermissions", args: []string{"--permission-mode", "bypassPermissions"}, reach: permissionAll},
 				"default":           {},
-				"attended":          {args: []string{"--permission-mode", "default"}},
-				"plan":              {args: []string{"--permission-mode", "plan"}},
-				"acceptEdits":       {args: []string{"--permission-mode", "acceptEdits"}, reach: permissionEdits},
+				"attended":          {kind: wire.PermissionKindAsk, native: "default", args: []string{"--permission-mode", "default"}},
+				"plan":              {kind: wire.PermissionKindPlan, native: "plan", args: []string{"--permission-mode", "plan"}},
+				"acceptEdits":       {kind: wire.PermissionKindAcceptEdits, native: "acceptEdits", args: []string{"--permission-mode", "acceptEdits"}, reach: permissionEdits},
 			},
 		},
 		headless: &headlessSpec{
@@ -550,7 +553,9 @@ var agentRows = map[string]agentRow{
 	// resumeRestoresContext 为 false，daemon 在重启时不自动重挂这类会话。
 	// 用户主动恢复正常退出的会话时，另由 recordResumable 判断。
 	"claude-code": {
+		loginCommand: &wire.AgentLogin{Where: wire.AgentLoginWhereTUI, Command: "/login"},
 		account: accountSpec{
+			sayHiReason:     wire.AgentSayHiReasonBillingRisk,
 			quotaTTYEnv:     []string{"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN"},
 			quotaTTYAliases: []string{"claude code"},
 		},
@@ -562,6 +567,7 @@ var agentRows = map[string]agentRow{
 			},
 		},
 		verified: []verifyNote{
+			{capability: "conv-page", source: "TestRealCLIClaudeNewSessionThreeMessages; TestRealCLIClaudeQuestionCardAnswersTwoQuestions", level: verifyReal},
 			{capability: "draft-stash", form: "ctrl+s", source: "TestRealCLIClaudeDeliveryPreservesDraft; TestRealCLIDeliveryTxClaudeCode/long_user_paste_restored_in_full", level: verifyReal},
 		},
 		flagGates: []flagGate{
@@ -633,14 +639,14 @@ var agentRows = map[string]agentRow{
 			// "default" parser value is no longer accepted); auto remains opt-in only.
 			permissionModes: map[string]permissionMode{
 				"default":     {},
-				"attended":    {args: []string{"--permission-mode", "manual"}},
-				"manual":      {args: []string{"--permission-mode", "manual"}},
-				"auto":        {args: []string{"--permission-mode", "auto"}, reach: permissionGuarded},
-				"acceptEdits": {args: []string{"--permission-mode", "acceptEdits"}, reach: permissionEdits},
-				"plan":        {args: []string{"--permission-mode", "plan"}},
+				"attended":    {kind: wire.PermissionKindAsk, native: "manual", args: []string{"--permission-mode", "manual"}},
+				"manual":      {kind: wire.PermissionKindAsk, native: "manual", args: []string{"--permission-mode", "manual"}},
+				"auto":        {kind: wire.PermissionKindAuto, native: "auto", args: []string{"--permission-mode", "auto"}, reach: permissionGuarded},
+				"acceptEdits": {kind: wire.PermissionKindAcceptEdits, native: "acceptEdits", args: []string{"--permission-mode", "acceptEdits"}, reach: permissionEdits},
+				"plan":        {kind: wire.PermissionKindPlan, native: "plan", args: []string{"--permission-mode", "plan"}},
 				// dontAsk 只放行预先批准的工具，官方不把它排进 TUI 的档位切换循环，只能显式指定。
-				"dontAsk":           {args: []string{"--permission-mode", "dontAsk"}},
-				"bypassPermissions": {args: []string{"--permission-mode", "bypassPermissions"}},
+				"dontAsk":           {kind: wire.PermissionKindNoPrompt, native: "dontAsk", args: []string{"--permission-mode", "dontAsk"}},
+				"bypassPermissions": {kind: wire.PermissionKindAllowAll, native: "bypassPermissions", args: []string{"--permission-mode", "bypassPermissions"}},
 			},
 		},
 		headless: &headlessSpec{
@@ -711,6 +717,10 @@ var agentRows = map[string]agentRow{
 	// 启动不可指定 id（uuid 由 codex 分配在落盘文件名），故无 dictatedIDArgs；Kite 注入进程唯一
 	// originator，再从 session_meta 精确回填 resumeKey。
 	"codex": {
+		loginCommand: &wire.AgentLogin{Where: wire.AgentLoginWhereShell, Command: "codex login"},
+		verified: []verifyNote{
+			{capability: "conv-page", source: "TestRealCLICodexNewSessionThreeMessages", level: verifyReal},
+		},
 		account: accountSpec{
 			quotaProcessEnv: []string{"CODEX_HOME", "OPENAI_API_KEY", "CODEX_ACCESS_TOKEN"},
 		},
@@ -746,6 +756,7 @@ var agentRows = map[string]agentRow{
 			convSignalSources:      []string{codexAppServerSource},
 			composerReady:          composerReady{glyphs: []string{"›"}, startupMarkers: []string{"waiting for startup"}},
 			remoteClipboard:        true,
+			nativeSelectionCopy:    true,
 			interruptBytes:         []byte{0x1b}, fileRef: fileRefBare,
 			resumeArgs: []string{"resume", "{key}"},
 			// Codex 实时保存会话，daemon 重启后可以用 codex resume <uuid> 恢复上下文。
@@ -763,14 +774,14 @@ var agentRows = map[string]agentRow{
 			// flag 置于 `codex` 与 `codex resume` 两路之前都接受；default=无参数，由出厂链挑 auto。
 			permissionModes: map[string]permissionMode{
 				"default":  {},
-				"attended": {args: []string{"-a", "on-request", "-s", "workspace-write", "-c", "approvals_reviewer='user'", "-c", "apps._default.approvals_reviewer='user'"}},
-				"manual":   {args: []string{"-a", "on-request", "-s", "workspace-write", "-c", "approvals_reviewer='user'", "-c", "apps._default.approvals_reviewer='user'"}},
-				"auto":     {args: []string{"-a", "on-request", "-s", "workspace-write", "-c", "approvals_reviewer='auto_review'", "-c", "apps._default.approvals_reviewer='auto_review'"}, reach: permissionGuarded},
-				"plan":     {strictProjectTrust: true, args: []string{"-s", "read-only", "-c", "approvals_reviewer='user'", "-c", "apps._default.approvals_reviewer='user'"}},
-				"yolo":     {args: []string{"-a", "never", "-s", "danger-full-access"}},
+				"attended": {kind: wire.PermissionKindAsk, native: "Ask for approval", args: []string{"-a", "on-request", "-s", "workspace-write", "-c", "approvals_reviewer='user'", "-c", "apps._default.approvals_reviewer='user'"}},
+				"manual":   {kind: wire.PermissionKindAsk, native: "Ask for approval", args: []string{"-a", "on-request", "-s", "workspace-write", "-c", "approvals_reviewer='user'", "-c", "apps._default.approvals_reviewer='user'"}},
+				"auto":     {kind: wire.PermissionKindAuto, native: "Approve for me", limits: []string{wire.PermissionLimitSandboxKept}, args: []string{"-a", "on-request", "-s", "workspace-write", "-c", "approvals_reviewer='auto_review'", "-c", "apps._default.approvals_reviewer='auto_review'"}, reach: permissionGuarded},
+				"plan":     {kind: wire.PermissionKindReadOnly, native: "Read-only", strictProjectTrust: true, args: []string{"-s", "read-only", "-c", "approvals_reviewer='user'", "-c", "apps._default.approvals_reviewer='user'"}},
+				"yolo":     {kind: wire.PermissionKindAllowAll, native: "Full access", args: []string{"-a", "never", "-s", "danger-full-access"}},
 				// 兼容 Kite 旧档名 plan/yolo；UI 只展示官方当前名称。
-				"readOnly":   {strictProjectTrust: true, args: []string{"-s", "read-only", "-c", "approvals_reviewer='user'", "-c", "apps._default.approvals_reviewer='user'"}},
-				"fullAccess": {args: []string{"-a", "never", "-s", "danger-full-access"}},
+				"readOnly":   {kind: wire.PermissionKindReadOnly, native: "Read-only", strictProjectTrust: true, args: []string{"-s", "read-only", "-c", "approvals_reviewer='user'", "-c", "apps._default.approvals_reviewer='user'"}},
+				"fullAccess": {kind: wire.PermissionKindAllowAll, native: "Full access", args: []string{"-a", "never", "-s", "danger-full-access"}},
 			},
 		},
 		headless: &headlessSpec{
@@ -873,12 +884,12 @@ var agentRows = map[string]agentRow{
 			mcpInject: mcpInjectClaudeConfigFile,
 			permissionModes: map[string]permissionMode{
 				"default":           {},
-				"attended":          {args: []string{"--permission-mode", "default"}},
-				"acceptEdits":       {args: []string{"--permission-mode", "acceptEdits"}, reach: permissionEdits},
-				"auto":              {args: []string{"--permission-mode", "auto"}, reach: permissionGuarded},
-				"dontAsk":           {args: []string{"--permission-mode", "dontAsk"}},
-				"plan":              {args: []string{"--permission-mode", "plan"}},
-				"bypassPermissions": {args: []string{"--permission-mode", "bypassPermissions"}},
+				"attended":          {kind: wire.PermissionKindAsk, native: "default", args: []string{"--permission-mode", "default"}},
+				"acceptEdits":       {kind: wire.PermissionKindAcceptEdits, native: "acceptEdits", args: []string{"--permission-mode", "acceptEdits"}, reach: permissionEdits},
+				"auto":              {kind: wire.PermissionKindAuto, native: "auto", args: []string{"--permission-mode", "auto"}, reach: permissionGuarded},
+				"dontAsk":           {kind: wire.PermissionKindNoPrompt, native: "dontAsk", args: []string{"--permission-mode", "dontAsk"}},
+				"plan":              {kind: wire.PermissionKindPlan, native: "plan", args: []string{"--permission-mode", "plan"}},
+				"bypassPermissions": {kind: wire.PermissionKindAllowAll, native: "bypassPermissions", args: []string{"--permission-mode", "bypassPermissions"}},
 			},
 		},
 		headless: &headlessSpec{
@@ -915,7 +926,7 @@ var agentRows = map[string]agentRow{
 	// 当前公开资料尚未给出不污染用户全局的临时 MCP、恢复 ID 与权限档契约，故只登记最小安全 TUI：
 	// 单 Esc、裸路径、无伪恢复、无临时 MCP；登录/订阅沿用用户自己的 TRAE CLI 状态。
 	"trae": {
-		account:      accountSpec{quotaUnsupported: "trae_account_quota_not_exported"},
+		account:      accountSpec{quotaUnsupported: "trae_account_quota_not_exported", quotaReason: wire.AgentQuotaReasonNoUnifiedQuota},
 		readOnlyWork: true,
 		carrier:      carrierPTY,
 		ttyOnly:      true,
@@ -974,11 +985,11 @@ var agentRows = map[string]agentRow{
 			permissionModes: map[string]permissionMode{
 				"default":         {},
 				"attended":        {},
-				"allow-all-tools": {args: []string{"--allow-all-tools"}, reach: permissionGuarded},
-				"allow-all":       {args: []string{"--allow-all"}},
+				"allow-all-tools": {native: "--allow-all-tools", args: []string{"--allow-all-tools"}, reach: permissionGuarded},
+				"allow-all":       {kind: wire.PermissionKindAllowAll, native: "--allow-all", args: []string{"--allow-all"}},
 				// autopilot = 官方「自主跑完多步」模式。官方同时明确：不给工具权限时它会自动拒绝需批准的
 				// 工具、多半干不完活，故这一档连同 --allow-all-tools 一起给（不含 paths/urls 全放行）。
-				"autopilot": {args: []string{"--autopilot", "--allow-all-tools"}, reach: permissionGuarded},
+				"autopilot": {native: "--autopilot", args: []string{"--autopilot", "--allow-all-tools"}, reach: permissionGuarded},
 			},
 		},
 		headless: &headlessSpec{
@@ -1045,10 +1056,10 @@ var agentRows = map[string]agentRow{
 			permissionModes: map[string]permissionMode{
 				"default":            {},
 				"attended":           {},
-				"accept_edits":       {args: []string{"--permission-mode", "accept_edits"}, reach: permissionEdits},
-				"auto":               {args: []string{"--permission-mode", "auto"}, reach: permissionGuarded},
-				"dont_ask":           {args: []string{"--permission-mode", "dont_ask"}},
-				"bypass_permissions": {args: []string{"--permission-mode", "bypass_permissions"}},
+				"accept_edits":       {kind: wire.PermissionKindAcceptEdits, native: "accept_edits", args: []string{"--permission-mode", "accept_edits"}, reach: permissionEdits},
+				"auto":               {kind: wire.PermissionKindAuto, native: "auto", args: []string{"--permission-mode", "auto"}, reach: permissionGuarded},
+				"dont_ask":           {kind: wire.PermissionKindNoPrompt, native: "dont_ask", args: []string{"--permission-mode", "dont_ask"}},
+				"bypass_permissions": {kind: wire.PermissionKindAllowAll, native: "bypass_permissions", args: []string{"--permission-mode", "bypass_permissions"}},
 			},
 		},
 		headless: &headlessSpec{
@@ -1092,9 +1103,9 @@ var agentRows = map[string]agentRow{
 			permissionModes: map[string]permissionMode{
 				"default":  {},
 				"attended": {},
-				"yolo":     {args: []string{"--yolo"}, reach: permissionAll},
-				"auto":     {args: []string{"--auto"}},
-				"plan":     {args: []string{"--plan"}},
+				"yolo":     {kind: wire.PermissionKindAllowAll, native: "YOLO", args: []string{"--yolo"}, reach: permissionAll},
+				"auto":     {kind: wire.PermissionKindAuto, args: []string{"--auto"}},
+				"plan":     {kind: wire.PermissionKindPlan, args: []string{"--plan"}},
 			},
 		},
 		headless: &headlessSpec{
@@ -1121,7 +1132,11 @@ var agentRows = map[string]agentRow{
 	// 续接（块 B）：`opencode --session <id>` 重挂（落盘 ~/.local/share/opencode）；id 由 opencode 自分配，
 	// resumeKey 靠落盘后回扫（当前未实现回扫，opencode 续接 plumbing 备而暂不闭环，见 proc_resume.go）。
 	"opencode": {
-		account:         accountSpec{quotaUnsupported: "opencode_account_quota_not_exported"},
+		loginCommand: &wire.AgentLogin{Where: wire.AgentLoginWhereShell, Command: "opencode auth login"},
+		verified: []verifyNote{
+			{capability: "conv-page", source: "TestRealCLIOpenCodeConversation", level: verifyReal},
+		},
+		account:         accountSpec{quotaUnsupported: "opencode_account_quota_not_exported", quotaReason: wire.AgentQuotaReasonNoUnifiedQuota},
 		perModelEfforts: true,
 		nativeDelivery:  wire.DeliveredOnRecord,
 		carrierSelect: func(features agentFeatures) carrierKind {
@@ -1136,6 +1151,7 @@ var agentRows = map[string]agentRow{
 		},
 		tty: ttySpec{
 			login:                  agentLoginSpec{hint: loginHintOpenCode, reportStatus: true},
+			opaqueBackground:       true,
 			factoryPermissionChain: []string{"allow"},
 			reportChannelVerified:  true,
 			modelForm:              openCodeTTYModel,
@@ -1159,9 +1175,9 @@ var agentRows = map[string]agentRow{
 			// （mergeTUIInjectEnv 对该 key 深合并，不与 MCP/completion 注入互盖）。default=无注入。
 			permissionModes: map[string]permissionMode{
 				"default":  {},
-				"attended": {env: []string{"OPENCODE_CONFIG_CONTENT=" + opencodePermissionAskJSON}},
-				"ask":      {env: []string{"OPENCODE_CONFIG_CONTENT=" + opencodePermissionAskJSON}},
-				"allow":    {env: []string{"OPENCODE_CONFIG_CONTENT=" + opencodePermissionAllowJSON}, reach: permissionAll},
+				"attended": {kind: wire.PermissionKindAsk, env: []string{"OPENCODE_CONFIG_CONTENT=" + opencodePermissionAskJSON}},
+				"ask":      {kind: wire.PermissionKindAsk, env: []string{"OPENCODE_CONFIG_CONTENT=" + opencodePermissionAskJSON}},
+				"allow":    {kind: wire.PermissionKindAllowAll, env: []string{"OPENCODE_CONFIG_CONTENT=" + opencodePermissionAllowJSON}, reach: permissionAll},
 			},
 		},
 		headless: &headlessSpec{
@@ -1294,8 +1310,8 @@ var agentRows = map[string]agentRow{
 		tty: ttySpec{
 			factoryPermissionChain: []string{"smart-approve"},
 			permissionModes: map[string]permissionMode{
-				"smart-approve": {args: []string{"--approval-policy", "smart-approve"}, minVersion: "2.25.1", reach: permissionGuarded},
-				"auto-approve":  {args: []string{"--approval-policy", "auto-approve"}, reach: permissionAll},
+				"smart-approve": {kind: wire.PermissionKindAuto, native: "smart-approve", args: []string{"--approval-policy", "smart-approve"}, minVersion: "2.25.1", reach: permissionGuarded},
+				"auto-approve":  {kind: wire.PermissionKindAllowAll, native: "auto-approve", args: []string{"--approval-policy", "auto-approve"}, reach: permissionAll},
 				"default":       {},
 			},
 			composerReady: composerReady{
@@ -1329,7 +1345,7 @@ var agentRows = map[string]agentRow{
 		},
 		tty: ttySpec{
 			permissionModes: map[string]permissionMode{
-				"allow":    {env: []string{`MIMOCODE_PERMISSION={"*":"allow","external_directory":"ask"}`}, reach: permissionAll},
+				"allow":    {kind: wire.PermissionKindAllowAll, env: []string{`MIMOCODE_PERMISSION={"*":"allow","external_directory":"ask"}`}, reach: permissionAll},
 				"attended": {},
 				"default":  {},
 			},
@@ -1390,7 +1406,7 @@ var agentRows = map[string]agentRow{
 			interruptBytes:         []byte{0x1b},
 			fileRef:                fileRefAt,
 			permissionModes: map[string]permissionMode{
-				"unrestricted": {args: []string{"--unrestricted"}, reach: permissionAll},
+				"unrestricted": {kind: wire.PermissionKindAllowAll, args: []string{"--unrestricted"}, reach: permissionAll},
 				"default":      {},
 				"restricted":   {args: []string{"--restricted"}},
 			},
@@ -1406,7 +1422,7 @@ var agentRows = map[string]agentRow{
 			factoryPermissionChain: []string{"yolo"},
 			permissionModes: map[string]permissionMode{
 				"attended": {},
-				"yolo":     {args: []string{"--yolo"}, minVersion: "0.100.0", reach: permissionAll},
+				"yolo":     {kind: wire.PermissionKindAllowAll, native: "--yolo", limits: []string{wire.PermissionLimitBlocksDangerous}, args: []string{"--yolo"}, minVersion: "0.100.0", reach: permissionAll},
 				"default":  {},
 			},
 			composerReady: composerReady{
@@ -1432,9 +1448,9 @@ var agentRows = map[string]agentRow{
 		},
 		tty: ttySpec{
 			factoryPermissionChain: []string{"yolo", "auto_edit"}, permissionModes: map[string]permissionMode{
-				"attended":  {args: []string{"--approval-mode", "default"}},
-				"auto_edit": {args: []string{"--approval-mode", "auto_edit"}, reach: permissionEdits},
-				"yolo":      {args: []string{"--approval-mode", "yolo"}, reach: permissionAll},
+				"attended":  {kind: wire.PermissionKindAsk, native: "default", args: []string{"--approval-mode", "default"}},
+				"auto_edit": {kind: wire.PermissionKindAcceptEdits, native: "auto_edit", args: []string{"--approval-mode", "auto_edit"}, reach: permissionEdits},
+				"yolo":      {kind: wire.PermissionKindAllowAll, native: "yolo", args: []string{"--approval-mode", "yolo"}, reach: permissionAll},
 				"default":   {},
 			},
 			fileRef: fileRefAt},
@@ -1450,9 +1466,9 @@ var agentRows = map[string]agentRow{
 			fileRef:                fileRefBare,
 			resumeArgs:             []string{"-r", "{key}"},
 			permissionModes: map[string]permissionMode{
-				"attended": {args: []string{"--permission-mode", "strict"}},
-				"auto":     {args: []string{"--permission-mode", "auto"}, reach: permissionGuarded},
-				"yolo":     {args: []string{"--yolo"}, reach: permissionAll},
+				"attended": {kind: wire.PermissionKindAsk, native: "strict", args: []string{"--permission-mode", "strict"}},
+				"auto":     {kind: wire.PermissionKindAuto, native: "auto", args: []string{"--permission-mode", "auto"}, reach: permissionGuarded},
+				"yolo":     {kind: wire.PermissionKindAllowAll, args: []string{"--yolo"}, reach: permissionAll},
 				"default":  {},
 				"strict":   {args: []string{"--permission-mode", "strict"}},
 			},
@@ -1492,7 +1508,7 @@ var agentRows = map[string]agentRow{
 			permissionModes: map[string]permissionMode{
 				"attended": {},
 				"default":  {},
-				"yolo":     {args: []string{"--yes-always"}, minVersion: "0.59.0", reach: permissionAll},
+				"yolo":     {kind: wire.PermissionKindAllowAll, native: "--yes-always", limits: []string{wire.PermissionLimitNoSuggestedCommands}, args: []string{"--yes-always"}, minVersion: "0.59.0", reach: permissionAll},
 			},
 		},
 	},
@@ -1510,9 +1526,9 @@ var agentRows = map[string]agentRow{
 			sessionArgsAfterBase: true,
 			fileRef:              fileRefBare,
 			permissionModes: map[string]permissionMode{
-				"attended":      {env: []string{"GOOSE_MODE=approve"}},
-				"smart_approve": {env: []string{"GOOSE_MODE=smart_approve"}},
-				"auto":          {env: []string{"GOOSE_MODE=auto"}, reach: permissionAll},
+				"attended":      {kind: wire.PermissionKindAsk, env: []string{"GOOSE_MODE=approve"}},
+				"smart_approve": {kind: wire.PermissionKindAuto, env: []string{"GOOSE_MODE=smart_approve"}},
+				"auto":          {kind: wire.PermissionKindAllowAll, env: []string{"GOOSE_MODE=auto"}, reach: permissionAll},
 				"default":       {},
 			},
 			composerReady: composerReady{
@@ -1530,7 +1546,7 @@ var agentRows = map[string]agentRow{
 		tty: ttySpec{
 			factoryPermissionChain: []string{"auto"}, permissionModes: map[string]permissionMode{
 				"attended": {},
-				"auto":     {args: []string{"--auto"}, reach: permissionAll},
+				"auto":     {kind: wire.PermissionKindAllowAll, args: []string{"--auto"}, reach: permissionAll},
 				"default":  {},
 			}},
 	},
@@ -1543,7 +1559,7 @@ var agentRows = map[string]agentRow{
 			{capability: "transport", form: "native-terminal", source: "https://omp.sh/docs/headless", level: verifyDocumented},
 		},
 		tty: ttySpec{permissionModes: map[string]permissionMode{
-			"attended": {args: []string{"--approval-mode", "always-ask"}},
+			"attended": {kind: wire.PermissionKindAsk, native: "always-ask", args: []string{"--approval-mode", "always-ask"}},
 			"default":  {},
 		}},
 	},
@@ -1565,7 +1581,7 @@ var agentRows = map[string]agentRow{
 			factoryPermissionChain:  []string{"yolo"},
 			permissionArgsAfterBase: true, permissionModes: map[string]permissionMode{
 				"attended": {},
-				"yolo":     {args: []string{"--yolo"}, reach: permissionGuarded},
+				"yolo":     {kind: wire.PermissionKindAllowAll, native: "--yolo", limits: []string{wire.PermissionLimitBuiltinToolsOnly}, args: []string{"--yolo"}, reach: permissionGuarded},
 				"default":  {},
 			},
 			baseArgs: []string{"rovodev", "run"}},
@@ -1579,7 +1595,7 @@ var agentRows = map[string]agentRow{
 			{capability: "transport", form: "native-terminal", source: "https://www.musemuse.dev/docs/muse-code/configuration", level: verifyDocumented},
 		},
 		tty: ttySpec{permissionModes: map[string]permissionMode{
-			"never":   {args: []string{"--approval-mode", "never"}, reach: permissionAll},
+			"never":   {kind: wire.PermissionKindNoPrompt, native: "never", limits: []string{wire.PermissionLimitSandboxKept}, args: []string{"--approval-mode", "never"}, reach: permissionAll},
 			"default": {},
 		}},
 	},
@@ -1613,12 +1629,13 @@ func init() {
 	claude.models.defaults = readClaudeAgentDefaults
 	claude.userConfig = &userConfigForm{dir: claudeConfigDir, like: claudeConfigLike}
 	claude.models.tty = &runOptionsTTYContract{
-		vendor:       "Claude Code",
-		readyMarkers: []string{"claude code"},
-		prepare:      prepareClaudeQuotaPTY, // 与额度探针同一套隔离参数（--safe-mode 等）
-		command:      "/model",
-		parse:        parseClaudeModelPicker,
-		explainEmpty: explainClaudeEmptyPicker,
+		vendor:          "Claude Code",
+		readyMarkers:    []string{"claude code"},
+		prepare:         prepareClaudeQuotaPTY, // 与额度探针同一套隔离参数（--safe-mode 等）
+		command:         "/model",
+		parse:           parseClaudeModelPicker,
+		parseWithLabels: parseClaudeModelPickerWithLabels,
+		explainEmpty:    explainClaudeEmptyPicker,
 	}
 	claude.account.probe = probeClaudeAccountForRow
 	claude.account.quota = agentQuotaProviderFunc(func(ctx context.Context, spec AgentSpec) quotaProbeResult {
