@@ -186,6 +186,30 @@ func catalogTools(entry opscatalog.Entry, svc mcpService) ([]mcpCatalogTool, err
 	return tools, assignExposedNames(svc.Name, tools, nil)
 }
 
+// Keep existing connections on the shipped schema while retaining access overrides.
+func (a *App) currentOpsBuiltinTools(svc mcpService, rows []mcpCatalogTool) ([]mcpCatalogTool, error) {
+	entry, ok := a.mcp.catalog.Find(svc.CatalogID)
+	if !ok || entry.Endpoint != svc.Endpoint {
+		return rows, nil
+	}
+	current, err := catalogTools(entry, svc)
+	if err != nil {
+		return nil, err
+	}
+	prior := make(map[string]mcpCatalogTool, len(rows))
+	for _, row := range rows {
+		prior[row.Name] = row
+	}
+	for i := range current {
+		row := &current[i]
+		if old, ok := prior[row.Name]; ok {
+			row.Access, row.WriteMode, row.ReadOnly, row.Risk = old.Access, old.WriteMode, old.ReadOnly, old.Risk
+		}
+	}
+	err = assignExposedNames(svc.Name, current, prior)
+	return current, err
+}
+
 func (a *App) createOpsConnection(ctx context.Context, actor string, input opsConnectionInput) (gin.H, error) {
 	entry, ok := a.mcp.catalog.Find(input.CatalogID)
 	if !ok {

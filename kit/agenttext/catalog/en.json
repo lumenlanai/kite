@@ -120,6 +120,7 @@
   "ops.confirm.sent_prior_unknown": "Sent for your decision. Check the provider for the previous operation's outcome.",
   "ops.release.eip_kept": "An unattached public IP incurs a ¥0.03 hourly retention charge.",
   "ops.eip.attach": "Attach fixed public IP",
+  "ops.eip.replaced": "The destination server’s current public IP {ip} will be detached and kept. Retention charges may apply.",
   "ops.ingress.sync": "Update website source addresses",
   "ops.ingress.sync_detail": "Update HTTPS rules from Cloudflare’s published ranges. Existing SSH rules are retained.",
   "ops.certificate.revoke": "Revoke origin certificate",

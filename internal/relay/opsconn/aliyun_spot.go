@@ -1,6 +1,7 @@
 package opsconn
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -45,6 +46,30 @@ func WithAliyunQuote(ctx context.Context, quote *ext.OpsServerQuote) context.Con
 func aliyunQuoteFrom(ctx context.Context) *ext.OpsServerQuote {
 	quote, _ := ctx.Value(aliQuoteKey{}).(*ext.OpsServerQuote)
 	return quote
+}
+
+type aliEffectKey struct{}
+
+func WithAliyunEffect(ctx context.Context, fields json.RawMessage) context.Context {
+	if len(fields) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, aliEffectKey{}, fields)
+}
+
+func checkAliyunEffect(ctx context.Context, fields []any) error {
+	expected, _ := ctx.Value(aliEffectKey{}).(json.RawMessage)
+	if len(expected) == 0 {
+		return nil
+	}
+	actual, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(expected, actual) {
+		return ErrAliyunPreviewStale
+	}
+	return nil
 }
 
 func (in aliArgs) enhanced() bool {
@@ -378,8 +403,19 @@ func (a aliyun) enhancedQuote(ctx context.Context, cred *OpsCredential, in aliAr
 	if spec.InstanceType == "" || spec.DiskGiB <= 0 || !validRegion(spec.Region) {
 		return nil, ErrInput
 	}
-	if spec.BandwidthMbps == 0 && !start {
-		spec.BandwidthMbps = 5
+	if !start {
+		if spec.BandwidthMbps == 0 {
+			spec.BandwidthMbps = 5
+		}
+		if spec.SystemDiskCategory == "" {
+			spec.SystemDiskCategory = "cloud_efficiency"
+		}
+		if spec.PublicIP == "" {
+			spec.PublicIP = "ephemeral"
+		}
+		if spec.Ingress == aliWebsite && spec.MetadataTokens == "" {
+			spec.MetadataTokens = "required"
+		}
 	}
 	if spec.Image == "" {
 		var images struct {

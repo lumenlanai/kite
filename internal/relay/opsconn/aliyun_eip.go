@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -126,18 +127,38 @@ func (a aliyun) associateEIP(ctx context.Context, cred *OpsCredential, in aliArg
 		return nil, err
 	}
 	if eip.InstanceId != "" && eip.InstanceType != "EcsInstance" || target.Status != "Running" ||
-		target.EipAddress.AllocationId != "" && target.EipAddress.AllocationId != in.EIPID ||
 		len(target.PublicIpAddress.IpAddress) != 0 || eip.Status != "Available" && eip.Status != "InUse" {
 		return nil, ErrInput
 	}
+	var replaced aliEIP
+	if id := target.EipAddress.AllocationId; id != "" && id != in.EIPID {
+		replaced, err = a.eip(ctx, cred, in.Region, id)
+		if err != nil {
+			return nil, err
+		}
+		if replaced.InstanceId != in.InstanceID || replaced.InstanceType != "EcsInstance" || replaced.Status != "InUse" {
+			return nil, ErrAliyunPreviewStale
+		}
+	}
+	fields := []any{eip.AllocationId, eip.IpAddress, eip.InstanceId, target.InstanceID, replaced.AllocationId, replaced.IpAddress}
 	if tool == "preview_associate_eip" {
-		return json.Marshal(cloudQuote{OpsPreview: wire.OpsPreview{
-			Summary: opsLocalized("ops.eip.attach", nil),
-			Lines:   []wire.LocalText{{ZH: eip.IpAddress + " → " + target.InstanceName, EN: eip.IpAddress + " → " + target.InstanceName}},
-		}, HashFields: []any{eip.AllocationId, eip.IpAddress, eip.InstanceId, target.InstanceID, target.EipAddress.AllocationId}})
+		lines := []wire.LocalText{{ZH: eip.IpAddress + " → " + target.InstanceName, EN: eip.IpAddress + " → " + target.InstanceName}}
+		if replaced.AllocationId != "" {
+			lines = append(lines, opsLocalized("ops.eip.replaced", agenttext.P{"ip": replaced.IpAddress}))
+		}
+		return json.Marshal(cloudQuote{OpsPreview: wire.OpsPreview{Summary: opsLocalized("ops.eip.attach", nil), Lines: lines},
+			HashFields: fields})
+	}
+	if err := checkAliyunEffect(ctx, fields); err != nil {
+		return nil, err
 	}
 	if eip.InstanceId == in.InstanceID {
 		return json.Marshal(eipReceipt(eip))
+	}
+	if replaced.AllocationId != "" {
+		if err := a.detachEIP(ctx, cred, in.Region, replaced.AllocationId, in.InstanceID, callID+"-old"); err != nil {
+			return nil, err
+		}
 	}
 	if eip.InstanceId != "" {
 		if err := a.detachEIP(ctx, cred, in.Region, in.EIPID, eip.InstanceId, callID); err != nil {

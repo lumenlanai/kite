@@ -131,7 +131,7 @@ func TestCloudflareOriginTools(t *testing.T) {
 	}
 	drift = true
 	out := confirm(call("set_origin_pull", gin.H{"zoneId": "zone-fixture", "enabled": true}))
-	mcpCheck.Contains(t, out, `"status":"failed"`)
+	mcpCheck.Contains(t, out, `"code":"ops_readback_mismatch"`)
 	drift, deny = false, true
 	out = confirm(call("set_origin_pull", gin.H{"zoneId": "zone-fixture", "enabled": true}))
 	mcpCheck.Contains(t, out, `"code":"ops_permission_denied"`)

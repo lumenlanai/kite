@@ -120,6 +120,7 @@
   "ops.confirm.sent_prior_unknown": "已发到「等你决定」。上一笔结局未知，请先到对方页面核对。",
   "ops.release.eip_kept": "公网 IP 未绑定期间按 ¥0.03/时收保有费。",
   "ops.eip.attach": "绑定固定公网 IP",
+  "ops.eip.replaced": "目标服务器当前的公网 IP {ip} 会解绑并保留，解绑后仍可能收保有费。",
   "ops.ingress.sync": "更新网站来源地址",
   "ops.ingress.sync_detail": "按 Cloudflare 公布的地址更新 HTTPS 规则。现有 SSH 规则保留。",
   "ops.certificate.revoke": "吊销源站证书",

@@ -159,7 +159,7 @@ func (c cloudflare) setAndReadBack(ctx context.Context, cred *OpsCredential, zon
 		return nil, err
 	}
 	if setting.Value != value {
-		return nil, errBadReply
+		return nil, &UpstreamError{Status: http.StatusConflict, VendorCode: "ops_readback_mismatch"}
 	}
 	return json.Marshal(setting)
 }

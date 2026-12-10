@@ -311,6 +311,7 @@ func (a aliyun) ingressProfile(ctx context.Context, cred *OpsCredential, in aliA
 	}
 	result := map[string]any{"instanceId": in.InstanceID, "securityGroupId": ref[0], "source": live,
 		"securityGroupMatches": slices.Equal(https, live.IPv4), "nginxRealIP": realIPState}
+	fields := []any{ref[0], rules, live.SHA256}
 	if tool == "preview_sync_ingress_profile" {
 		return json.Marshal(struct {
 			wire.OpsPreview
@@ -318,10 +319,13 @@ func (a aliyun) ingressProfile(ctx context.Context, cred *OpsCredential, in aliA
 		}{
 			OpsPreview: wire.OpsPreview{Summary: opsLocalized("ops.ingress.sync", nil),
 				Lines: []wire.LocalText{opsLocalized("ops.ingress.sync_detail", nil)}},
-			HashFields: []any{ref[0], rules, live.SHA256},
+			HashFields: fields,
 		})
 	}
 	if tool == "sync_ingress_profile" {
+		if err := checkAliyunEffect(ctx, fields); err != nil {
+			return nil, err
+		}
 		if err := a.syncWebsiteHTTPS(ctx, cred, in.Region, ref[0], https, live.IPv4); err != nil {
 			return nil, err
 		}

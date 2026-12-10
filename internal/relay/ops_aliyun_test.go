@@ -20,7 +20,7 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	app, router, _ := setupMCP(t, vault)
 	web := relaytestHTTP(router, "alice")
 	price := "0.021258"
-	var acquired, attached, released, bound, detached, failAllocation bool
+	var acquired, attached, released, bound, detached, failAllocation, missingBilling bool
 	var runCount, dryCount, groupReads int
 	var run url.Values
 	releaseActions := []string{}
@@ -38,6 +38,19 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 			return nil, err
 		}
 		args := req.PostForm
+		if args.Get("RegionId") == "cn-hangzhou" {
+			switch args.Get("Action") {
+			case "DescribeVSwitches":
+				if args.Get("IsDefault") != "true" || args.Get("ZoneId") != "cn-hangzhou-h" {
+					return nil, fmt.Errorf("generic profile no longer looks up the default subnet")
+				}
+				return response(`{"VSwitches":{"VSwitch":[{"VSwitchId":"vsw-legacy","VpcId":"vpc-legacy","ZoneId":"cn-hangzhou-h"}]}}`)
+			case "DescribeSecurityGroups":
+				return response(`{"SecurityGroups":{"SecurityGroup":[{"SecurityGroupId":"sg-legacy","SecurityGroupName":"kite-servers","Tags":{"Tag":[{"TagKey":"kite-managed","TagValue":"1"},{"TagKey":"kite-call","TagValue":"oc_fixture"}]}}]}}`)
+			case "DescribeSecurityGroupAttribute":
+				return response(`{"InnerAccessPolicy":"Accept","Permissions":{"Permission":[{"Direction":"ingress","IpProtocol":"TCP","PortRange":"22/22","Policy":"Accept","SourceCidrIp":"203.0.113.10/32"}]}}`)
+			}
+		}
 		switch args.Get("Action") {
 		case "QueryAccountBalance":
 			return response(`{"Success":true,"Data":{"AvailableAmount":"200.00","Currency":"CNY"}}`)
@@ -112,6 +125,9 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 			run = args
 			return response(`{"InstanceIdSets":{"InstanceIdSet":["i-fixture"]}}`)
 		case "DescribeInstances":
+			if missingBilling {
+				return response(`{"TotalCount":1,"Instances":{"Instance":[{"InstanceId":"i-fixture","InstanceType":"ecs.e-c1m2.large","ImageId":"ubuntu-fixture","ZoneId":"us-west-1b","InstanceChargeType":"PostPaid","SpotStrategy":"SpotAsPriceGo","InternetMaxBandwidthOut":0,"SpotDuration":0}]}}`)
+			}
 			if released {
 				return response(`{"TotalCount":0,"Instances":{"Instance":[]}}`)
 			}
@@ -226,6 +242,10 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	mcpCheck.Contains(t, string(record.Result), `"eipId":"eip-fixture"`)
 	_, start, _ := tool("preview_start_server", "", `{"region":"us-west-1","instanceId":"i-fixture"}`)
 	mcpCheck.Contains(t, start, "0.0240")
+	missingBilling = true
+	_, unpriced, _ := tool("preview_start_server", "", `{"region":"us-west-1","instanceId":"i-fixture"}`)
+	mcpCheck.Contains(t, unpriced, "server_billing_unknown")
+	missingBilling = false
 
 	_, _, release := tool("release_server", "release", `{"region":"us-west-1","instanceId":"i-fixture","deleteDisks":true,"releaseEip":true}`)
 	mcpCheck.Contains(t, confirm(release), `"status":"succeeded"`)
@@ -238,4 +258,21 @@ func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
 	record, err = app.opsCalls().get(t.Context(), approval.CallID)
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, "unknown", record.Status)
+
+	_, _, generic := tool("create_server", "generic", `{"region":"cn-hangzhou","zone":"cn-hangzhou-h","instanceType":"ecs.e-c1m1.large","image":"ubuntu-fixture","name":"generic","diskGiB":40,"bandwidthMbps":5,"ingress":"ssh-relay","sshCidrs":["203.0.113.10/32"]}`)
+	mcpCheck.Contains(t, confirm(generic), `"status":"succeeded"`)
+	mcpCheck.Equal(t, 2, runCount)
+	mcpCheck.Equal(t, 1, dryCount)
+	wantLegacy := url.Values{
+		"Action": {"RunInstances"}, "Version": {"2014-05-26"}, "RegionId": {"cn-hangzhou"}, "Format": {"JSON"},
+		"InstanceType": {"ecs.e-c1m1.large"}, "ImageId": {"ubuntu-fixture"}, "InstanceName": {"generic"}, "ZoneId": {"cn-hangzhou-h"},
+		"SystemDisk.Size": {"40"}, "InstanceChargeType": {"PostPaid"}, "Amount": {"1"}, "MinAmount": {"1"},
+		"InternetChargeType": {"PayByTraffic"}, "InternetMaxBandwidthOut": {"5"}, "VSwitchId": {"vsw-legacy"}, "SecurityGroupId": {"sg-legacy"},
+		"ClientToken": {generic.CallID}, "Tag.1.Key": {"kite-call"}, "Tag.1.Value": {generic.CallID}, "UserData": {""},
+	}
+	for _, auth := range []string{"AccessKeyId", "Signature", "SignatureNonce", "SignatureMethod", "SignatureVersion", "Timestamp"} {
+		run.Del(auth)
+	}
+	mcpCheck.Equal(t, wantLegacy, run)
+
 }

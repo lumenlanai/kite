@@ -231,6 +231,7 @@ type opsStoredPreview struct {
 	Reconcile    *opsconn.ReconcileTarget `json:"reconcile,omitempty"`
 	ServerQuote  *ext.OpsServerQuote      `json:"serverQuote,omitempty"`
 	QuoteRef     string                   `json:"quoteRef,omitempty"`
+	VendorFields json.RawMessage          `json:"vendorFields,omitempty"`
 	PriorUnknown bool                     `json:"priorUnknown,omitempty"`
 }
 
@@ -296,6 +297,9 @@ func (a *App) buildOpsPreview(ctx context.Context, call opsCall, svc mcpService,
 		connector := opsconn.For(entry, nil)
 		if connector != nil {
 			fields = connector.HashFields(tool.Name, raw)
+			if svc.CatalogID == "aliyun" && (tool.Name == "associate_eip" || tool.Name == "sync_ingress_profile") {
+				preview.VendorFields = fields
+			}
 		}
 	}
 	if preview.ServerQuote != nil {
@@ -521,8 +525,8 @@ func opsFailureCode(err error) string {
 			return "server_quota_exceeded"
 		case "AccessDenied", "InvalidAccessKey", "SignatureDoesNotMatch", "OperationDenied.AccountWeakVerified":
 			return "ops_permission_denied"
-		case "server_billing_unknown":
-			return "server_billing_unknown"
+		case "server_billing_unknown", "ops_readback_mismatch":
+			return upstream.VendorCode
 		case "server_release_blocked", "InvalidOperation.DeletionProtection", "ChargeTypeViolation", "OperationDenied.DeletionProtection",
 			"OperationDenied.PrePaid", "InvalidInstance.DeletionProtection", "InvalidInstanceChargeType.NotSupport":
 			return "server_release_blocked"
@@ -798,6 +802,7 @@ func (a *App) answerOpsCall(ctx context.Context, callID, actor, previewHash stri
 	if oldPreview.Reconcile != nil {
 		opCtx = opsconn.WithReconcileTarget(opCtx, *oldPreview.Reconcile)
 	}
+	opCtx = opsconn.WithAliyunEffect(opCtx, oldPreview.VendorFields)
 	if preview.ServerQuote != nil {
 		opCtx = opsconn.WithAliyunQuote(opCtx, preview.ServerQuote)
 		if tool.Name == "start_server" {
