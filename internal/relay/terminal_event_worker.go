@@ -1129,8 +1129,12 @@ func (a *App) applyReliableSessionDone(ctx context.Context, inbox TerminalInboxE
 	}
 	entry := a.resumeRuns.get(event.SessionID, event.RunID)
 	resume := entry.state != resumeRunUnknown && entry.state != resumeRunEstablished
+	runCancelCap := entry.runCancelCap
+	if conn, connected := a.hub.DaemonConn(inbox.MachineID); connected {
+		runCancelCap = conn.runCancelCap
+	}
 	resumable := event.Resumable
-	if resume && !entry.runCancelCap {
+	if resume && !runCancelCap {
 		switch event.Code {
 		case "resume_no_record", "resume_no_context", "resume_unsupported", "resume_state_corrupt":
 		default:

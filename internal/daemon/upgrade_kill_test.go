@@ -192,6 +192,7 @@ func TestDaemonRunKillAndAdmission(t *testing.T) {
 		if err := receiveResumeDaemonFrame(t, l, wire.TypeSessionError).Decode(&event); err != nil || event.RunID != "N" || event.Code != "resume_no_record" {
 			t.Fatalf("error = %+v, %v", event, err)
 		}
+		testResumeOrphanReconcileUsesHelloResumability(t, l)
 	})
 }
 
@@ -454,8 +455,8 @@ func testACPResumeDeniedOrCanceled(t *testing.T, cancelHandshake bool) {
 }
 
 // Host supplement 3, T10e: use the same hello record classification for restart compensation.
-func TestResumeOrphanReconcileUsesHelloResumability(t *testing.T) {
-	l := newResumeTestLink(t)
+func testResumeOrphanReconcileUsesHelloResumability(t *testing.T, l *RelayLink) {
+	t.Helper()
 	const term = "s-orphan-term"
 	const acp = "s-orphan-acp"
 	const missing = "s-orphan-missing"
@@ -484,7 +485,7 @@ func TestResumeOrphanReconcileUsesHelloResumability(t *testing.T) {
 	resumable := l.sup.ResumableSessionIDs()
 	checked := 0
 	for _, entry := range reopened.disk.Entries {
-		if entry.Frame.Type != wire.TypeSessionDone {
+		if entry.Frame.Type != wire.TypeSessionDone || entry.SessionID == resumeDaemonSID {
 			continue
 		}
 		var done wire.SessionDone

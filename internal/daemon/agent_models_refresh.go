@@ -790,10 +790,11 @@ func mergeProbedFacts(dst *wire.AgentInfo, fresh wire.AgentInfo) {
 }
 
 func (l *RelayLink) refreshModelsBinaryVersions(ctx context.Context, agents []wire.AgentInfo) []wire.AgentInfo {
-	var updatedAgents []wire.AgentInfo
+	updatedAgents := false
 	for i, info := range agents {
 		vendor := wire.VendorOf(info.Name)
-		if !info.Installed || !autoReadsModels(vendor) && vendor != "opencode" {
+		row, _ := rowFor(vendor)
+		if !info.Installed || !row.models.autoRead && row.carrierSelect == nil {
 			continue
 		}
 		stamp := modelsBinaryStamp(info.Path)
@@ -829,15 +830,15 @@ func (l *RelayLink) refreshModelsBinaryVersions(ctx context.Context, agents []wi
 				updated := append([]wire.AgentInfo(nil), l.agents...)
 				mergeProbedFacts(&updated[j], fresh)
 				l.agents = l.overlayModels(updated)
-				updatedAgents = l.agents
+				updatedAgents = true
 				break
 			}
 		}
 		l.mu.Unlock()
 		l.modelsCache.flush()
 	}
-	if updatedAgents != nil {
-		l.emitReadModels(updatedAgents)
+	if updatedAgents {
+		l.emitReadModels(l.currentAgents())
 	}
 	return agents
 }

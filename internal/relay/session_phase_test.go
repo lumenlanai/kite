@@ -32,7 +32,7 @@ func TestReliableResumeDoneFromOlderDaemon(t *testing.T) {
 	}
 	first := sendResumeFixture(t, a, conn)
 	admitResumeFixture(t, a, conn, 1, first)
-	advance.Store(int64(resumeReadyBudget))
+	advance.Store(int64(90 * time.Second))
 	a.expireResumeRuns()
 	var kill wire.SessionKill
 	if err := receiveResumeFixtureFrame(t, conn, wire.TypeSessionKill).Decode(&kill); err != nil || kill.RunID != "" {
@@ -590,7 +590,7 @@ func TestReliableResumeRunBudgets(t *testing.T) {
 			_, _, _ = a.sessions.DoneDurable(resumeTestSID, "closed", true)
 			resume := sendResumeFixture(t, a, conn)
 			if name == "admission_expiry" {
-				at(resumeAdmitBudgetTerm)
+				at(60 * time.Second)
 				requireResumeFixtureState(t, a, wire.PhaseEnded, "resume_no_response", true)
 				for _, f := range collectDaemonFrames(conn) {
 					if f.Type == wire.TypeSessionKill {
@@ -629,7 +629,7 @@ func TestReliableResumeRunBudgets(t *testing.T) {
 				testResumeStartedRestart(t, a, resume)
 				return
 			}
-			at(resumeReadyBudget)
+			at(90 * time.Second)
 			requireResumeCancelFrame(t, conn, resume.RunID)
 			requireResumeFixtureState(t, a, wire.PhasePreparing, "", false)
 			if name == "ready_expiry" {
@@ -639,7 +639,7 @@ func TestReliableResumeRunBudgets(t *testing.T) {
 				requireResumeFixtureState(t, a, wire.PhaseEnded, "resume_cancelled", true)
 				return
 			}
-			at(resumeReadyBudget + runCancelBudget)
+			at(120 * time.Second)
 			requireResumeFixtureState(t, a, wire.PhaseEnded, "run_cancel_unconfirmed", true)
 			applyResumeFixtureFrame(t, a, conn, 2, wire.TypeSessionReady, wire.SessionReady{SessionID: resumeTestSID, RunID: resume.RunID})
 			requireResumeCancelFrame(t, conn, resume.RunID)
@@ -708,6 +708,9 @@ func testResumeStartedRestart(t *testing.T, previous *App, resume wire.SessionRe
 	t.Helper()
 	a := NewAppWithDeps(&Config{}, zap.NewNop(), AppDeps{TerminalInbox: previous.terminalInbox, Repo: previous.sessions.repo})
 	a.terminalInboxReady = true
+	if err := a.sessions.Hydrate(); err != nil {
+		t.Fatal(err)
+	}
 	conn := seedOwnedMachine(a, resumeTestOwner, resumeTestMachine, "")
 	conn.eventAckCap, conn.runCancelCap = true, true
 	if _, found := a.sessions.Get(resumeTestSID); !found {

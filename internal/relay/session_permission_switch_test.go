@@ -129,6 +129,7 @@ func TestPermissionSwitchReliableOrdering(t *testing.T) {
 				requireResumeCancelFrame(t, conn, "")
 				requireResumeFixtureState(t, a, wire.PhaseEnded, reconcileAbsentCode, false)
 				assertNoSwitchResume(t, conn)
+				testResumeRestartCompensation(t)
 				return
 			}
 			if strings.HasPrefix(name, "f_") {
@@ -137,7 +138,7 @@ func TestPermissionSwitchReliableOrdering(t *testing.T) {
 				assertNoSwitchResume(t, conn)
 				return
 			}
-			advance.Store(int64(resumeReadyBudget))
+			advance.Store(int64(90 * time.Second))
 			a.expireResumeRuns()
 			cancelRun := ""
 			if conn.runCancelCap {
@@ -148,7 +149,7 @@ func TestPermissionSwitchReliableOrdering(t *testing.T) {
 			if strings.HasPrefix(name, "a_") {
 				applyResumeFixtureFrame(t, a, conn, 3, wire.TypeSessionDone, wire.SessionDone{SessionID: resumeTestSID, RunID: resume.RunID, Code: "resume_cancelled", Resumable: true})
 			} else {
-				advance.Store(int64(resumeReadyBudget + runCancelBudget))
+				advance.Store(int64(120 * time.Second))
 				a.expireResumeRuns()
 				if strings.HasPrefix(name, "c_") {
 					requireSwitchResult(t, done, "switch_failed_ended")
@@ -171,6 +172,28 @@ func TestPermissionSwitchReliableOrdering(t *testing.T) {
 				requireResumeFixtureState(t, a, wire.PhaseReady, "", false)
 			}
 		})
+	}
+}
+
+func testResumeRestartCompensation(t *testing.T) {
+	t.Helper()
+	for _, resumable := range []bool{true, false} {
+		a, conn := newReliableResumeFixture(t)
+		conn.runCancelCap = true
+		_, _, _ = a.sessions.DoneDurable(resumeTestSID, "closed", true)
+		resume := sendResumeFixture(t, a, conn)
+		admitResumeFixture(t, a, conn, 1, resume)
+		hello := wire.Hello{HasRunningSessions: true}
+		if resumable {
+			hello.ResumableSessions = []string{resumeTestSID}
+		}
+		if !a.reconcileDaemonSessions(resumeTestMachine, hello, false, 0) {
+			t.Fatal("daemon restart reconciliation failed")
+		}
+		applyResumeFixtureFrame(t, a, conn, 2, wire.TypeSessionDone, wire.SessionDone{
+			SessionID: resumeTestSID, RunID: resume.RunID, Code: "daemon_restart_before_start_commit", Resumable: resumable,
+		})
+		requireResumeFixtureState(t, a, wire.PhaseEnded, "daemon_restart_before_start_commit", resumable)
 	}
 }
 
@@ -382,7 +405,7 @@ func TestPermissionSwitchRecovery(t *testing.T) {
 		a, conn := newReliableResumeFixture(t)
 		deadlines := fakeSwitchDeadlines(a)
 		done := startFixtureSwitch(t, a, conn)
-		expireSwitchDeadline(t, deadlines, permissionSwitchStopBudget)
+		expireSwitchDeadline(t, deadlines, 45*time.Second)
 		requireSwitchResult(t, done, "switch_timeout")
 		applyResumeFixtureFrame(t, a, conn, 1, wire.TypeSessionDone, wire.SessionDone{SessionID: resumeTestSID, Code: "killed", Resumable: true})
 		rollback := receiveResumeFixtureRequest(t, conn)
@@ -401,7 +424,7 @@ func TestPermissionSwitchWithoutReliableACK(t *testing.T) {
 	deadlines := fakeSwitchDeadlines(a)
 	done := startFixtureSwitch(t, a, conn)
 	stopDeadline := receiveSwitchDeadline(t, deadlines)
-	if stopDeadline.budget != permissionSwitchStopBudget {
+	if stopDeadline.budget != 45*time.Second {
 		t.Fatalf("stop budget = %v", stopDeadline.budget)
 	}
 	a.handleDaemonFrame(resumeTestMachine, mustFrame(t, wire.TypeSessionDone, wire.SessionDone{SessionID: resumeTestSID, Code: "killed", Resumable: true}))

@@ -3286,7 +3286,11 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 				return
 			}
 			entry := a.resumeRuns.get(ev.SessionID, current.RunID)
-			if entry.state != resumeRunUnknown && entry.runCancelCap {
+			runCancelCap := entry.runCancelCap
+			if conn, connected := a.hub.DaemonConn(machineID); connected {
+				runCancelCap = conn.runCancelCap
+			}
+			if entry.state != resumeRunUnknown && runCancelCap {
 				show := current.Phase == wire.PhasePreparing && current.EndedAt == nil
 				if show {
 					a.sessions.SetResumeFailure(ev.SessionID, ev.Code)
@@ -3317,7 +3321,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 			}
 			return
 		}
-		if current, found := a.sessions.Get(ev.SessionID); found && current.Phase == wire.PhasePreparing {
+		if current, found := a.sessions.Get(ev.SessionID); ev.RunID == "" && found && current.Phase == wire.PhasePreparing {
 			a.sessions.SetResumeFailure(ev.SessionID, ev.Code)
 		}
 		if ev.RequestID != "" {
