@@ -66,6 +66,7 @@ async function verify(width, height, theme, lang) {
     await page.locator(`${id('ops-rail-item')}[data-service="svc_geometry"]`).click()
     const button = page.locator(id('ops-terminal'))
     await button.waitFor()
+    await button.scrollIntoViewIfNeeded()
     const resourceRow = `${id('ops-res-row')}:first-child td`
     const before = await rects(page, resourceRow)
     check((await button.innerText()).trim() === copy.terminal, 'zero-session label')
@@ -170,6 +171,11 @@ async function verify(width, height, theme, lang) {
     })
     check(groups.cards['Build server'] === copy.current && groups.cards['Action 1'] === copy.current, 'terminal and action are not mixed in the current group')
     check(groups.cards['Archive server'] === copy.history, 'ended terminal is not in history')
+    if (width <= 760) {
+      const card = await page.locator(id('ac-term-card')).first().evaluate((el) => el.offsetWidth)
+      const action = await page.locator('.ac-task-row').first().evaluate((el) => el.offsetWidth)
+      check(card === 216 && action === 216, `narrow cards: terminal ${card}px, action ${action}px`)
+    }
     check(groups.overflow && groups.nested.length === 0, `sidebar scroll container or nested scroll is incorrect: ${groups.nested.join(', ')}`)
     await page.screenshot({ path: path.join(out, `actions-${tag}.png`) })
   } catch (err) {

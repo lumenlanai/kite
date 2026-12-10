@@ -7,7 +7,7 @@ import { terminalColor, terminalOpen, useTerminalDockStore } from '../../stores/
 import { listTime } from '../../views/actionCenter/timeText'
 
 const props = defineProps<{ group: WorkGroup; selected?: string }>()
-const emit = defineEmits<{ pick: [sid: string] }>()
+const emit = defineEmits<{ pick: [sid: string]; archive: [taskId: string] }>()
 const dock = useTerminalDockStore()
 const sessions = useSessionStore()
 const showEnded = ref(false)
@@ -36,7 +36,14 @@ const kind = computed(() => {
   return session ? dock.sessionTarget(session).kind : archive?.serverId ? (archive.kind === 'ssh' ? 'ssh' : 'host') : 'device'
 })
 function pickHead() {
-  emit('pick', (open.value[open.value.length - 1] ?? ended.value[0])?.session.id ?? '')
+  const live = open.value[open.value.length - 1]
+  const recent = ended.value[0]?.session
+  const archive = [...(props.group.terminalArchives ?? [])].sort((a, b) =>
+    Date.parse(b.endedAt ?? b.createdAt) - Date.parse(a.endedAt ?? a.createdAt))[0]
+  if (live) emit('pick', live.session.id)
+  else if (archive && (!recent || Date.parse(archive.endedAt ?? archive.createdAt) > Date.parse(recent.endedAt ?? recent.startedAt))) {
+    emit('archive', archive.id)
+  } else if (recent) emit('pick', recent.id)
 }
 </script>
 
@@ -76,11 +83,11 @@ function pickHead() {
           <span class="ts-line" :data-k="entry.kind" :title="entry.title">{{ entry.text }}</span>
           <small class="ts-tag">{{ t('terminal.status.ended') }}</small>
         </button>
-        <div v-for="(record, index) in group.terminalArchives" :key="record.id" class="ts-kid dead">
+        <button v-for="(record, index) in group.terminalArchives" :key="record.id" type="button" class="ts-kid dead" @click="emit('archive', record.id)">
           <i class="ts-c dead" style="--tc: var(--ink-faint)"></i>
           <span class="ts-line">{{ t('terminal.number', { n: entries.length + index + 1 }) }}</span>
           <small class="ts-tag">{{ t('terminal.status.ended') }}</small>
-        </div>
+        </button>
       </template>
     </div>
   </div>

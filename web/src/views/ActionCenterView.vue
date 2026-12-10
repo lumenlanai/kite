@@ -15,6 +15,7 @@
 // 🟡 外壳换成**左栏列表 + 右栏主区**：
 // 新建不再是弹窗，而是右栏的未选中态；左栏只分「当前 / 历史」两组，等你回复靠一个点区分并置顶；
 // 终止入口位于操作行，时间线和详细信息分别由现有组件呈现。
+import { getTaskRecord } from '../api/tasks'
 import TerminalCard from '../components/agentloop/TerminalCard.vue'
 import TerminalPane from '../components/agentloop/TerminalPane.vue'
 import { terminalOpen } from '../stores/terminalDock'
@@ -485,7 +486,9 @@ function defaultTaskSession(g: WorkGroup): string {
   }
   return g.main?.id ?? [...g.members].sort(compareAgentWork)[0]?.id ?? g.former[0]?.id ?? ''
 }
+let terminalArchiveRequest = 0
 function selectTask(key: string, sessionId = '') {
+  terminalArchiveRequest++
   const g = agentWork.groups.find((x) => x.key === key)
   if (!g) return
   leaveRecordPage()
@@ -500,6 +503,25 @@ function selectTask(key: string, sessionId = '') {
   // 打开的是一条历史会话（已结束）：排到历史最前，并记下「最近打开」；行上显示的时间仍是结束时间。
   if (g.taskId && !groupAlive(g) && !groupHasNoSession(g)) agentWork.markOpened(g.taskId)
 }
+async function openTerminalArchive(group: WorkGroup, taskId: string) {
+  selectTask(group.key)
+  const request = terminalArchiveRequest
+  try {
+    const record = await getTaskRecord(taskId)
+    if (request !== terminalArchiveRequest || selectedTaskKey.value !== group.key) return
+    const sid = record.mainSessionId || record.members?.find((member) => member.role === 'main')?.sessionId
+    if (sid) {
+      await fleet.resolveSession(sid)
+      if (request !== terminalArchiveRequest || selectedTaskKey.value !== group.key) return
+      const resolved = agentWork.groupOf(sid)
+      if (resolved?.kind === 'terminal') { selectTask(resolved.key, sid); return }
+    }
+  } catch {
+    // The archived terminal may have been removed since the list was loaded.
+  }
+  if (request === terminalArchiveRequest && selectedTaskKey.value === group.key) toast(t('notify.sessionUnavailable'))
+}
+
 // 会话卡片上的「草稿」小标：这个会话里有一个还在的对话、输入框里留着没发出的话，而且它不是现在打开的那一个。
 function taskHasDraft(task: WorkGroup): boolean {
   const open = task.key === selectedTaskKey.value ? selectedTaskSession.value : ''
@@ -756,6 +778,7 @@ watch(
 // /actions?session=<id>（通知、手机应用深链、旧会话地址的落点）：落到会话所属行动的「对话」，并选中这个会话。
 // 很久以前结束的会话不在已加载的列表里，按编号补取；取不到才说打不开。落定后地址栏换成 ?task=…&session=…。
 let landedSession = ''
+let terminalSessionLink = ''
 // 正在看的对话：给「一轮已完成」的提示判断用；离开行动页清空。
 watch(selectedTaskSession, (sid) => setViewingSession(sid), { immediate: true })
 onBeforeUnmount(() => setViewingSession(''))
@@ -824,13 +847,15 @@ watch(
       typeof route.query.session === 'string' ? route.query.session : ''}`
     if (route.query.task && current !== appliedTaskLink) return
     if (!key) {
-      if (!route.query.task && !(landedSession && route.query.session === landedSession)) return
+      if (!route.query.task && !(terminalSessionLink && route.query.session === terminalSessionLink)) return
+      terminalSessionLink = ''
       const { task: _task, session: _session, ...rest } = route.query
       appliedTaskLink = ''
       void router.replace({ path: '/actions', query: rest })
       return
     }
     if (selectedGroup.value?.kind === 'terminal') {
+      terminalSessionLink = sid
       const query = withMachine(sid ? { session: sid } : { task: key })
       if (!sid || route.query.task || route.query.session !== sid) {
         landedSession = sid
@@ -838,6 +863,7 @@ watch(
       }
       return
     }
+    terminalSessionLink = ''
     const link = `${key}\n${sid}`
     if (link === current) return
     appliedTaskLink = link
@@ -958,7 +984,7 @@ function toggleDrawer(key: string) {
                  表示成员数，不再挂「代号」文字标（用户 v4 定 A 方案）。凭据起的写「由 X 派出」。选中的那一条在这里展开它的对话树。 -->
             <template v-for="row in group.rows" :key="row.key">
               <TerminalCard v-if="row.kind === 'term'" :group="row.group" :selected="termSel?.id"
-                @pick="(sid) => selectTask(row.group.key, sid)" />
+                @pick="(sid) => selectTask(row.group.key, sid)" @archive="(id) => openTerminalArchive(row.group, id)" />
               <template v-else-if="row.kind === 'task'">
                 <div
                   v-for="task in [row.task]"
@@ -3852,7 +3878,7 @@ button.ac-axis-node:focus-visible { outline: 2px solid var(--azure-ghost); outli
   /* 「显示更早的行动」也是横条里的一格：不给宽度它会被挤成窄窄一列、把整条横条撑高。 */
   .ac-hist-older { flex: 0 0 auto; min-width: 168px; align-self: flex-start; }
   .ac-group { display: none; }
-  .ac-item-row { flex: 0 0 auto; width: auto; min-width: 150px; margin: 0; }
+  .ac-item-row { flex: 0 0 216px; width: 216px; min-width: 0; margin: 0; }
   /* 窄屏没有 hover：终止一律常驻，否则这一格根本停不掉行动。 */
   .ac-item-stop { opacity: 1; }
   .ac-item-row.stoppable .ac-item-name { padding-right: 64px; }

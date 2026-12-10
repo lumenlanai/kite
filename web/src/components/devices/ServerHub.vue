@@ -30,7 +30,9 @@ const props = defineProps<{
   scopes?: ServerScopeChoice[]
   /** 宿主页头已有「添加服务器」入口（调用 add）：不在列表上方再放一个。 */
   hideAdd?: boolean
+  focusId?: string
 }>()
+const emit = defineEmits<{ focused: [id: string] }>()
 
 const dock = useTerminalDockStore()
 const share = serverShareHook()
@@ -71,6 +73,16 @@ function pick(s: SSHServerView) {
   selectedId.value = s.serverId
   detailOpen.value = true
 }
+watch([() => props.focusId, servers, pager.loading, pager.done, pager.failed], ([id, list, loading, done, failed]) => {
+  if (!id) return
+  const match = list.find((server) => server.serverId === id)
+  if (match) {
+    pick(match)
+    emit('focused', id)
+  } else if (!loading && !done && !failed) {
+    void pager.loadMore()
+  }
+}, { flush: 'post' })
 watch(servers, (list) => {
   if (selectedId.value && !list.some((s) => s.serverId === selectedId.value)) {
     selectedId.value = ''
