@@ -101,7 +101,7 @@ function released() {
 
 <template>
   <article class="dc" data-testid="decision-card" data-kind="ops_call" :data-variant="variant">
-    <div class="dc-meta"><span class="dc-asker">{{ asker }}</span><span class="oc-tag" :data-r="tag[0]">{{ tag[1] }}</span></div>
+    <div class="dc-meta"><span class="dc-asker">{{ asker }}</span><span class="risk-pill" :data-r="tag[0]">{{ tag[1] }}</span></div>
     <p class="dc-question">{{ title }}</p>
     <div class="oc-body">
       <template v-if="variant === 'connect'">
@@ -154,9 +154,6 @@ function released() {
 .dc-asker { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ask-accent); font-weight: 600; }
 .dc-asker::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--ask-dot); vertical-align: 1px; }
 .dc-question { flex: none; margin: 0; font-size: 15px; font-weight: 600; line-height: 1.55; color: var(--ink); }
-.oc-tag { flex: none; white-space: nowrap; font-size: 11px; padding: 1px 8px; border-radius: 9px; background: var(--gold-wash); color: var(--gold-ink); }
-.oc-tag[data-r='write'], .oc-tag[data-r='unrated'] { background: var(--azure-wash); color: var(--azure-ink); }
-.oc-tag[data-r='delete'] { background: var(--verm-wash); color: var(--verm-ink); }
 .oc-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
 .oc-price { display: flex; align-items: baseline; gap: 4px; font-size: 13px; color: var(--ink-2); }
 .oc-price b { font-size: 22px; color: var(--ink); }

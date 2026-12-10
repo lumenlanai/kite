@@ -126,7 +126,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 </template>
 
 <style scoped>
-.srd-mask { position: fixed; inset: 0; z-index: var(--z-confirm); display: grid; place-items: center; padding: 20px 16px; background: rgba(var(--mask-rgb), .4); }
+.srd-mask { position: fixed; inset: 0; z-index: var(--z-dialog); display: grid; place-items: center; padding: 20px 16px; background: rgba(var(--mask-rgb), .4); }
 .srd { width: min(600px, 100%); height: min(560px, calc(100dvh - 40px)); display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 14px; background: var(--paper-2); color: var(--ink); box-shadow: 0 18px 40px -22px rgba(0, 0, 0, .45); }
 .srd-h { display: flex; align-items: center; padding: 16px 20px 12px; border-bottom: 1px solid var(--line); }
 .srd-h h2 { flex: 1; margin: 0; font-size: 17px; }

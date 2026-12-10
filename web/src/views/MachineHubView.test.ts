@@ -14,7 +14,9 @@ import type { Machine, Session } from '../wire/view'
 import type { SessionStarted } from '../wire/events'
 import OpenShellButton from '../components/devices/OpenShellButton.vue'
 import { getOpPwStatus } from '../api/opPassword'
-import { dismissToast, useToasts } from '../composables/useToast'
+import { useTerminalDockStore } from '../stores/terminalDock'
+import { useSessionStore } from '../stores/session'
+import TerminalDock from '../components/TerminalDock.vue'
 
 vi.mock('../api/opPassword', async (orig) => ({ ...(await orig<typeof import('../api/opPassword')>()), getOpPwStatus: vi.fn(async () => ({ hasPin: false, required: false })) }))
 vi.mock('../api/machinePurposes', async (orig) => ({ ...(await orig<typeof import('../api/machinePurposes')>()), listPurposes: async () => [] }))
@@ -50,7 +52,6 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.mocked(getOpPwStatus).mockResolvedValue({ hasPin: false, required: false })
-  for (const item of [...useToasts().items.value]) dismissToast(item.id)
   document.body.innerHTML = ''
 })
 
@@ -103,12 +104,14 @@ it('设备卡片打开终端三态', async () => {
   await shellBtn('ok').trigger('click')
   expect(starts()).toHaveLength(1)
   expect(starts()[0]).toMatchObject({ kind: 'shell', machineId: 'ok', requestId: expect.any(String) })
-  expect(shellBtn('ok').attributes('aria-busy')).toBe('true')
+  expect(useTerminalDockStore(pinia).activeTab?.phase).toBe('connecting')
 
-  // 进入后：落到这个会话，标题是设备名。
-  fleet.sessions = [{ id: 's1', machineId: 'ok', agent: 'shell', kind: 'shell', target: { kind: 'device', name: 'ok' }, action: { id: 'a1' } } as unknown as Session]
+  // 回执到达后设备页保持原位，弹框选中这个会话。
+  fleet.sessions = [{ id: 's1', machineId: 'ok', agent: 'shell', kind: 'shell', running: true, startedAt: new Date().toISOString(), target: { kind: 'device', name: 'ok' }, action: { id: 'a1' } } as unknown as Session]
   listeners.forEach((l) => l({ requestId: starts()[0]!.requestId, sessionId: 's1', machineId: 'ok' } as SessionStarted))
-  await vi.waitFor(() => expect(router.currentRoute.value.query.session).toBe('s1'))
+  await vi.waitFor(() => expect(useTerminalDockStore(pinia).activeTab?.sid).toBe('s1'))
+  expect(router.currentRoute.value.path).toBe('/devices')
+  expect(shellBtn('ok').text()).toContain('1')
   expect(lineOfSession(fleet.sessions[0]!).name).toBe('ok')
 
   // 团队主机目标：不带机器编号，带资产编号；不可用的原因由调用方传入，组件只呈现。
@@ -121,16 +124,18 @@ it('设备卡片打开终端三态', async () => {
   await host.get('button').trigger('click')
   await flushPromises()
   expect(starts()[1]).toMatchObject({ kind: 'shell', serverId: 'asset_1', machineId: '' })
+  host.unmount()
+  w.unmount()
 })
 
-it('同一个失败连续触发只出一条提示，不叠加', async () => {
+it('操作密码状态读不到时，失败留在各自的终端标签中', async () => {
   const pinia = createPinia()
   Object.assign(kite, { pinia })
   const fleet = useFleetStore(pinia)
   fleet.machines = [pc('a'), pc('b')]
   const router = createRouter({ history: createMemoryHistory(), routes: ['/devices', '/actions'].map((path) => ({ path, component: { render: () => null } })) })
   await router.push('/devices')
-  // 示例数据下状态接口 500：两次点「打开终端」落在同一个失败上，只应有一条提示，且提示里不出现状态码。
+  // 两次打开的失败各留在原位，设备卡片上的按钮仍可用。
   vi.mocked(getOpPwStatus).mockRejectedValue(new Error(t('err.opPassword.status')))
   for (const id of ['a', 'b']) {
     const w = mount(OpenShellButton, { props: { target: { kind: 'device', machineId: id } }, global: { plugins: [pinia, router] }, attachTo: document.body })
@@ -138,7 +143,68 @@ it('同一个失败连续触发只出一条提示，不叠加', async () => {
     await flushPromises()
     w.unmount()
   }
-  const messages = useToasts().items.value.map((x) => x.message)
-  expect(messages).toEqual([t('err.opPassword.status')])
-  expect(messages[0]).not.toMatch(/HTTP|500/)
+  const tabs = useTerminalDockStore(pinia).tabs
+  expect(tabs.map((tab) => tab.phase)).toEqual(['local', 'local'])
+  expect(tabs.map((tab) => tab.error)).toEqual([t('err.opPassword.status'), t('err.opPassword.status')])
+})
+
+it('收起再打开保留同一标签和画面，结束一个或一批以回执收尾', async () => {
+  const pinia = createPinia()
+  const fleet = useFleetStore(pinia)
+  const sessions = useSessionStore(pinia)
+  const dock = useTerminalDockStore(pinia)
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/devices', component: { render: () => null } }] })
+  await router.push('/devices')
+  const w = mount(TerminalDock, {
+    global: {
+      plugins: [pinia, router],
+      stubs: { TerminalView: { template: '<pre data-terminal-screen>saved screen</pre>' } },
+    },
+    attachTo: document.body,
+  })
+  const live = (id: string, serverId: string): Session => ({
+    id, machineId: '', serverId, kind: 'ssh', agent: '', vendor: '', workspace: '',
+    target: { kind: 'server', name: serverId }, running: true,
+    startedAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+  })
+  fleet.sessions = [live('first-session', 'first-server'), live('second-session', 'second-server')]
+  await flushPromises()
+  const target = { kind: 'ssh' as const, serverId: 'first-server' }
+  dock.openFor(target)
+  await flushPromises()
+  const tab = dock.activeTab!
+  const pane = () => document.querySelector(`#terminal-panel-${tab.id} [data-terminal-screen]`)
+  const screen = pane()
+  expect(screen?.textContent).toBe('saved screen')
+  dock.collapse()
+  expect(dock.open).toBe(false)
+  dock.openFor(target)
+  await flushPromises()
+  expect(dock.activeTab).toBe(tab)
+  expect(dock.tabs).toHaveLength(2)
+  expect(pane()).toBe(screen)
+
+  vi.spyOn(kite, 'killSession').mockImplementation((id) => {
+    const request = `kill-${id}`
+    sessions.beginKill(id, request)
+    return request
+  })
+  const one = dock.endTab(tab)
+  expect(dock.tabs).toHaveLength(2)
+  sessions.completeKill('first-session')
+  await one
+  expect(dock.tabs.map((tab) => tab.sid)).toEqual(['second-session'])
+
+  const rest = dock.endAll(dock.tabs.map((tab) => tab.id))
+  sessions.applyKillResult({ requestId: 'kill-second-session', sessionId: 'second-session', status: 'failed' })
+  await rest
+  expect(dock.tabs.map((tab) => tab.sid)).toEqual(['second-session'])
+  expect(dock.endFailures).toBe(1)
+  const retry = dock.endAll()
+  sessions.completeKill('second-session')
+  await retry
+  expect(dock.tabs).toHaveLength(0)
+  expect(dock.open).toBe(false)
+  dock.reset()
+  w.unmount()
 })

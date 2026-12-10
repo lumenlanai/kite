@@ -2,6 +2,7 @@ import { humanizeError, sessionErrorText } from '../api/errors'
 import { defineStore } from 'pinia'
 import { t } from '../i18n'
 import { reactive, ref } from 'vue'
+import { useFleetStore } from './fleet'
 import { useOpPasswordStore } from './opPassword'
 import { useUsageGate } from '@lumenlanai/kite-web/hooks'
 import { useGitStatusStore } from './gitStatus'
@@ -422,6 +423,9 @@ export const useSessionStore = defineStore('session', () => {
     delete currentMenus[sid]
     delete legacyDetached[sid]
     delete ptySizes[sid]
+    delete terminalDirectory[sid]
+    directoryTails.delete(sid)
+    osc7Directories.delete(sid)
     delete sizeOwned[sid]
     sessionFiles.delete(sid)
     appliedLiveSeqs.delete(sid)
@@ -708,6 +712,49 @@ export const useSessionStore = defineStore('session', () => {
     }
   }
 
+  const terminalDirectory = reactive<Record<string, { name: string; path: string } | undefined>>({})
+  const directoryTails = new Map<string, Uint8Array>()
+  const osc7Directories = new Set<string>()
+  const directoryDecoder = new TextDecoder()
+
+  function readTerminalDirectory(sid: string, bytes: Uint8Array, snapshot = false) {
+    const previous = snapshot ? undefined : directoryTails.get(sid)
+    if (!previous && !bytes.includes(27)) return
+    const current = useFleetStore().sessions.find((item) => item.id === sid)
+    if (current && current.kind !== 'shell' && current.kind !== 'ssh') return
+    const data = previous ? new Uint8Array(previous.length + bytes.length) : bytes
+    if (previous) { data.set(previous); data.set(bytes, previous.length) }
+    let start = -1
+    for (let i = 0; i < data.length; i++) {
+      if (data[i] === 27 && data[i + 1] === 93) { start = i++; continue }
+      if (start < 0 || (data[i] !== 7 && !(data[i] === 27 && data[i + 1] === 92))) continue
+      const value = directoryDecoder.decode(data.subarray(start + 2, i))
+      const osc7 = value.startsWith('7;')
+      let path = ''
+      if (osc7) {
+        const url = value.slice(2).match(/^file:\/\/[^/]*(\/.*)$/)
+        if (url) {
+          try { path = decodeURIComponent(url[1]!) } catch { /* Skip invalid escapes. */ }
+        }
+      } else if (!osc7Directories.has(sid)) {
+        path = value.match(/^[02];[^@;]+@[^:;]+:\s*(.+)$/)?.[1] ?? ''
+      }
+      if (path && !/[\x00-\x1f\x7f]/.test(path) && /^(?:[~\/\\]|[A-Za-z]:[\/\\])/.test(path)) {
+        if (osc7) osc7Directories.add(sid)
+        const stripped = path.replace(/[\/\\]+$/, '')
+        const pieces = stripped.split(/[\/\\]/)
+        const name = pieces[pieces.length - 1] || '/'
+        if (terminalDirectory[sid]?.path !== path) terminalDirectory[sid] = { path, name }
+      }
+      start = -1
+      if (data[i] === 27) i++
+    }
+    if (snapshot) return
+    if (start < 0 && data[data.length - 1] === 27) start = data.length - 1
+    if (start >= 0 && data.length - start <= 512) directoryTails.set(sid, data.slice(start))
+    else directoryTails.delete(sid)
+  }
+
   // applyTermOutputBytes 把一段 PTY 字节（带 seq）推给订阅本会话终端的 TerminalView。
   // 两条 transport 共用此口：base64 over JSON（applyEvent 的 term.output 解 base64）与二进制子流
   // （ws.ts dispatchBinary 解二进制帧）都汇到这里——无订阅者（未点开该终端）时丢弃（实时流）。
@@ -719,6 +766,7 @@ export const useSessionStore = defineStore('session', () => {
     // git 卡刷新信号：真 TUI 主路没有 turn.done——「输出归于安静」即一段工作
     // 告一段落。热路径只重置一只定时器（store 内 debounce），零 reactivity 开销。
     if (bytes.length) useGitStatusStore().noteActivity(sid)
+    if (bytes.length) readTerminalDirectory(sid, bytes)
     const subs = termSubs.get(sid)
     if (subs && subs.size && bytes.length) {
       for (const cb of subs) cb(bytes, seq)
@@ -906,9 +954,10 @@ export const useSessionStore = defineStore('session', () => {
         // 快照锚定行列 = PTY 权威尺寸的本地来源：汇入 ptySizes 供 follower 钉行列。
         if ((sn.cols ?? 0) > 0 && (sn.rows ?? 0) > 0) notePtySize(sid, sn.cols!, sn.rows!)
         const subs = termSnapSubs.get(sid)
-        if (subs && subs.size) {
+        if (sn.dataB64 || subs?.size) {
           const bytes = sn.dataB64 ? b64ToBytes(sn.dataB64) : new Uint8Array(0)
-          for (const cb of subs) cb(bytes, sn.lastSeq ?? 0, sn.cols ?? 0, sn.rows ?? 0)
+          if (bytes.length) readTerminalDirectory(sid, bytes, true)
+          for (const cb of subs ?? []) cb(bytes, sn.lastSeq ?? 0, sn.cols ?? 0, sn.rows ?? 0)
         }
         break
       }
@@ -1304,6 +1353,7 @@ export const useSessionStore = defineStore('session', () => {
     ownsTermSize,
     clearMenu,
     applyTermOutputBytes,
+    terminalDirectory,
     sawAnyTermOutput,
     needsHistory,
     historyCursorOf,

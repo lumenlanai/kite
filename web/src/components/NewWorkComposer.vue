@@ -5,6 +5,7 @@
 //   · 不起代号 → 在选定的电脑和目录开一个会话（有人在看的终端会话）；选「终端」→ 开一个没有智能体的终端。
 //   · 起代号 → 开一条有代号的行动，输入框里写的就是它的目标，主对话开工后收到的第一句。
 // 起好之后由上层落到新会话 / 新行动；「重开领队」把原来的目标放进输入框（prefill）。
+import { useTerminalDockStore } from '../stores/terminalDock'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import ColdStartHint from './session/ColdStartHint.vue'
@@ -427,7 +428,7 @@ async function confirmCtrQuote() {
   }
 }
 const ctrPriceLine = computed(() => (curCloudOff.value && !ctrQuote.value && containerApproval ? containerApproval.hint() : ''))
-const sendLabel = computed(() => (starter.busy.value ? t('newTerm.opening') : curCloudOff.value ? t('nwc.ctrStart') : isShell.value && !textTrim.value ? t('nwc.start') : t('nwc.send')))
+const sendLabel = computed(() => (starter.busy.value || inlineTerminal.value?.phase === 'connecting' ? t('newTerm.opening') : curCloudOff.value ? t('nwc.ctrStart') : isShell.value && !textTrim.value ? t('nwc.start') : t('nwc.send')))
 function onKeyAction(kind: MachineKeyActionName) {
   if (kind === 'update') {
     emit('updateMachine', machineId.value)
@@ -695,6 +696,14 @@ function startFailureText(outcome: SessionError, spec: StartSpec): string {
 const pendingText = ref('')
 // 一次「提交」一个键（= requestId = 首条消息的送达编号）：没等到回音时重试沿用原键，内容改了、已经明确失败或已落地才换新键。
 let submitKey: string | null = null
+const terminalDock = useTerminalDockStore()
+let composerMounted = true
+onBeforeUnmount(() => { composerMounted = false })
+const terminalLaunch = ref<string>()
+const inlineTerminal = computed(() => terminalDock.tabs.find((tab) => tab.id === terminalLaunch.value))
+watch(() => inlineTerminal.value?.error, (error) => {
+  if (error) note.value = error
+})
 const starter = useSessionStarter({
   onStarted: (sessionId, spec, requestId) => finishSession(sessionId, spec, requestId),
   failureText: startFailureText,
@@ -853,6 +862,22 @@ async function start() {
     await startAction()
     return
   }
+  if (isShell.value) {
+    if (inlineTerminal.value && !inlineTerminal.value.sid) terminalDock.removeTab(inlineTerminal.value)
+    terminalLaunch.value = terminalDock.startNew({
+      kind: 'device', machineId: machineId.value, workspace: wsTrim.value,
+      // The implicit Windows default also works on daemons that predate explicit profiles.
+      shellProfile: isWindowsMachine.value && shellProfile.value === 'powershell' ? 'powershell' : undefined,
+    }, {
+      show: 'inline',
+      onStarted: (sid) => {
+        if (!composerMounted) return
+        writeLast()
+        emit('started', sid)
+      },
+    })
+    return
+  }
   // 首条消息：每处提到换成占位交给服务端展开（与对话页同一种写法）。
   pendingText.value = mentionOn.value ? toWireText(text.value, mentions.value).trim() : textTrim.value
   let staged: string[] = []
@@ -869,28 +894,20 @@ async function start() {
       delivering.value = false
     }
   }
-  const spec: StartSpec = isShell.value
-    ? {
-        machineId: machineId.value,
-        workspace: wsTrim.value,
-        shell: true,
-        // CMD 是 Windows 既有默认，省略可兼容旧 daemon；只有显式选 PowerShell 才下发，旧 daemon 上由服务端如实拒绝，绝不静默开成 CMD。
-        shellProfile: isWindowsMachine.value && shellProfile.value === 'powershell' ? 'powershell' : undefined,
-      }
-    : {
-        machineId: machineId.value,
-        workspace: wsTrim.value,
-        agent: agent.value,
-        permissionMode: permissionModeToSend(),
-        model: modelChoices.value.includes(model.value) ? model.value : undefined,
-        effort: effortChoices.value.includes(effort.value) ? effort.value : undefined,
-        initialPrompt: selectedOneShot.value ? textTrim.value : pendingText.value,
-        attachments: staged,
-      }
+  const spec: StartSpec = {
+    machineId: machineId.value,
+    workspace: wsTrim.value,
+    agent: agent.value,
+    permissionMode: permissionModeToSend(),
+    model: modelChoices.value.includes(model.value) ? model.value : undefined,
+    effort: effortChoices.value.includes(effort.value) ? effort.value : undefined,
+    initialPrompt: selectedOneShot.value ? textTrim.value : pendingText.value,
+    attachments: staged,
+  }
   // 只有「没等到回音」（unconfirmed）时沿用原键；已有明确失败回执、或第一次提交，都生成新键。
-  const reuse = !isShell.value && starter.phase.value === 'unconfirmed' ? submitKey : null
+  const reuse = starter.phase.value === 'unconfirmed' ? submitKey : null
   await starter.start(spec, reuse ? { requestId: reuse } : undefined)
-  submitKey = isShell.value ? null : starter.requestId()
+  submitKey = starter.requestId()
 }
 
 // 核对期间（清单还没读回、代号还在查重）点开始：先排队，核对一回来自动接着提交，不让这一下白点。
@@ -902,7 +919,7 @@ const queue = useQueuedSubmit({
     note.value = codenameBlocked.value ? codenameNote.value : t('newSession.notReady')
   },
 })
-const busy = computed(() => starter.busy.value || actionBusy.value || delivering.value)
+const busy = computed(() => starter.busy.value || inlineTerminal.value?.phase === 'connecting' || actionBusy.value || delivering.value)
 const sendDisabled = computed(() => busy.value || queue.queued.value || !(formOk.value && !codenameBlocked.value))
 function onSend() {
   if (busy.value) return

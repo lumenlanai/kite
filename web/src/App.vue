@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import TerminalDock from './components/TerminalDock.vue'
+import { useTerminalDockStore } from './stores/terminalDock'
 import { computed, defineAsyncComponent, onMounted, onUnmounted, watch } from 'vue'
 import { getActivePinia } from 'pinia'
 import { useRoute, useRouter } from 'vue-router'
@@ -45,6 +47,7 @@ const { narrow } = useViewport()
 
 const route = useRoute()
 const router = useRouter()
+const terminalDock = useTerminalDockStore()
 const auth = useAuthStore()
 // 开发预览（mock）：带 ?opsEligible=1|0|404 时给一个演示用户，顶栏才有头像菜单可点（生产包里整段摇树）。
 // 要在各 store 挂监听之前设好，否则「换账号清空」会把启动检查的结果清掉。
@@ -279,6 +282,7 @@ watch(
   (actorId, previousActorId) => {
     if (actorId !== previousActorId) {
       agentQuota.reset()
+      terminalDock.reset(actorId)
     }
   },
 )
@@ -302,6 +306,7 @@ runPluginSetups({ uiModeActive })
 </script>
 
 <template>
+  <TerminalDock />
   <!-- 启动骨架：bootstrap 未判定完（真模式）时渲 KITE 骨架，不让整页空白卡死 -->
   <div v-if="showSkeleton" class="boot-skel" role="status" aria-busy="true">
     <div class="boot-mark">KITE</div>

@@ -2,7 +2,7 @@
 // 运维页：左栏是已连接的服务，右侧是选中那家的费用 / 资源 / 操作记录；「全部」看各家合计与全部操作记录。
 // 区块只按连接器目录声明的 provides 出现（前端没有任何按厂商分支）。整页高度固定，只有表格体滚动（往下滚到底再取下一页）；
 // 提示一律浮层，不往文档流里插条幅。
-import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { locale, t, type MessageKey } from '../i18n'
 import { toast, toastError } from '../composables/useToast'
@@ -22,11 +22,18 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import KSelect, { type KOption } from '../components/ui/KSelect.vue'
 import LoadFailed from '../components/ui/LoadFailed.vue'
 
+import { sessionCountText, useTerminalDockStore, type DockTarget } from '../stores/terminalDock'
+import AnchoredPopover from '../components/AnchoredPopover.vue'
+import ServerEditDialog from '../components/devices/ServerEditDialog.vue'
+import ServerCredentialDialog from '../components/devices/ServerCredentialDialog.vue'
+import type { SSHServerView } from '../wire/sshServers'
+
 const props = defineProps<{ scopeOptions?: ScopeOption[] }>()
 
 const router = useRouter()
 const route = useRoute()
 const decisions = useDecisionsStore()
+const dock = useTerminalDockStore()
 
 const conns = ref<OpsConnection[]>([])
 const catalog = ref<OpsCatalogEntry[]>([])
@@ -219,6 +226,75 @@ function onConnected() {
   toast(t('ops.add.toast.askerTold'))
   fromCard.value = ''
 }
+
+function terminalTarget(row: OpsResource): DockTarget | undefined {
+  const terminal = row.terminal
+  if (!terminal?.serverId) return
+  return { kind: terminal.kind ?? 'ssh', serverId: terminal.serverId, name: terminal.name || row.name }
+}
+const terminalCount = (row: OpsResource) => {
+  const target = terminalTarget(row)
+  return target ? dock.countFor(target) : 0
+}
+const joinRow = ref<OpsResource>()
+const joinCredentials = ref<SSHServerView>()
+const joinEditing = ref<SSHServerView>()
+function joined(server: SSHServerView) {
+  joinEditing.value = undefined
+  joinRow.value = undefined
+  if (!server.credential) joinCredentials.value = server
+  else void load(true)
+}
+function openTerminal(row: OpsResource) {
+  const target = terminalTarget(row)
+  if (row.terminal?.state === 'ready' && target) dock.openFor(target)
+  else if (row.terminal?.state === 'not_joined' && row.terminal.joinable) joinRow.value = row
+}
+const terminalAnchors = new Map<string, HTMLElement>()
+function setTerminalAnchor(id: string, el: unknown) {
+  if (el instanceof HTMLElement) terminalAnchors.set(id, el)
+  else terminalAnchors.delete(id)
+}
+const linkTip = ref<{ row: OpsResource; message: string }>()
+let linkTipTimer: ReturnType<typeof setTimeout> | undefined
+function linkUnavailable(row: OpsResource | undefined) {
+  if (!row || !terminalAnchors.has(row.id)) { toast(t('terminal.linkFailed')); return }
+  const terminal = row.terminal
+  const reasons: Record<string, MessageKey> = {
+    not_joined: terminal?.joinable ? 'terminal.notJoined.joinable' : 'terminal.notJoined',
+    joining: 'terminal.joining',
+    needs_fix: terminal?.kind === 'host' ? 'terminal.noHostAccess' : 'terminal.needsFix',
+    stopped: 'terminal.stopped',
+  }
+  linkTip.value = { row, message: t(reasons[terminal?.state ?? ''] ?? 'terminal.linkFailed') }
+  clearTimeout(linkTipTimer)
+  linkTipTimer = setTimeout(() => { linkTip.value = undefined }, 4000)
+}
+onBeforeUnmount(() => clearTimeout(linkTipTimer))
+let handledLink = ''
+watch(
+  () => [route.query.terminal, route.query.server, phase.value] as const,
+  async ([intent, serverId, readiness]) => {
+    if (intent !== 'open') { handledLink = ''; return }
+    if (readiness === 'loading' || typeof serverId !== 'string' || serverId === handledLink) return
+    handledLink = serverId
+    let row = resRows.value.find((item) => item.terminal?.serverId === serverId)
+    if (!row) {
+      const connection = shown.value.find((item) => item.resources?.rows?.some((resource) => resource.terminal?.serverId === serverId))
+      if (connection) {
+        choose(connection.serviceId)
+        await nextTick()
+        row = resRows.value.find((item) => item.terminal?.serverId === serverId)
+          ?? connection.resources?.rows?.find((resource) => resource.terminal?.serverId === serverId)
+      }
+    }
+    if (route.query.server !== serverId || route.query.terminal !== 'open') return
+    if (row?.terminal?.state === 'ready' && terminalTarget(row)) openTerminal(row)
+    else linkUnavailable(row)
+    void router.replace({ query: { ...route.query, terminal: undefined, server: undefined } })
+  },
+  { immediate: true, flush: 'post' },
+)
 
 // ── 行上的动作 ──
 const releaseRow = ref<OpsResource | null>(null)
@@ -420,7 +496,14 @@ const title = computed(() => t(OPS_NAV_KEY))
                   <td class="nm">{{ r.name }}</td><td>{{ kindLabel(r.kind) }}</td>
                   <td><span class="ops-dot" :data-s="r.state"></span>{{ stateLabel(r.state) }}</td>
                   <td>{{ r.region ?? '—' }}</td><td class="dim">{{ r.detail }}</td>
-                  <td class="r"><button v-for="a in rowActions(r)" :key="a" type="button" class="ops-act" :class="{ danger: a === 'release' || a === 'delete' }" :data-act="a" @click="act(r, a)">{{ t(actionKey(a)) }}</button></td>
+                  <td class="r ops-resource-actions" :ref="(el) => setTerminalAnchor(r.id, el)">
+                    <button v-if="(r.terminal?.state === 'ready' && r.terminal.serverId) || (r.terminal?.state === 'not_joined' && r.terminal.joinable)"
+                      type="button" class="ops-act ops-terminal" data-testid="ops-terminal" @click="openTerminal(r)">
+                      <i v-if="terminalCount(r)" class="ops-terminal-dot" aria-hidden="true"></i>
+                      <i v-else-if="r.terminal.state === 'ready'" class="wb-ico ops-terminal-icon" style="--src: url(/icons/wb/terminal.svg)" aria-hidden="true"></i>
+                      {{ r.terminal.state === 'ready' ? (terminalCount(r) ? sessionCountText(terminalCount(r)) : t('terminal.label')) : t('terminal.join') }}
+                    </button>
+                    <button v-for="a in rowActions(r)" :key="a" type="button" class="ops-act" :class="{ danger: a === 'release' || a === 'delete' }" :data-act="a" @click="act(r, a)">{{ t(actionKey(a)) }}</button></td>
                 </tr>
               </tbody>
             </table></div>
@@ -432,7 +515,7 @@ const title = computed(() => t(OPS_NAV_KEY))
               <tbody>
                 <tr v-for="a in calls" :key="a.callId" data-testid="ops-act-row">
                   <td class="dim nowrap">{{ opsTime(a.createdAt) }}</td><td class="nowrap">{{ actorName(a) }}</td><td class="dim">{{ whereText(a) }}</td>
-                  <td>{{ a.toolLabel }}</td><td><span class="ops-risk" :data-r="a.risk">{{ t(RISK_KEY[a.risk]) }}</span></td>
+                  <td>{{ a.toolLabel }}</td><td><span class="risk-pill" :data-r="a.risk">{{ t(RISK_KEY[a.risk]) }}</span></td>
                   <td :class="{ dim: a.status === 'succeeded' }">{{ t(resultKey(a.status)) }}</td>
                 </tr>
               </tbody>
@@ -444,6 +527,16 @@ const title = computed(() => t(OPS_NAV_KEY))
     </div>
 
     <component :is="DemoBar" v-if="demoOn && DemoBar" />
+    <AnchoredPopover :open="!!linkTip" :anchor="linkTip ? terminalAnchors.get(linkTip.row.id) ?? null : null"
+      placement="bottom-end" role="tooltip" :width="270" :restore-focus="false" initial-focus="none" :label="t('terminal.label')"
+      testid="ops-terminal-tip" @close="linkTip = undefined">
+      <p class="ops-terminal-tip">{{ linkTip?.message }}</p>
+    </AnchoredPopover>
+    <ServerEditDialog v-if="joinRow || joinEditing" :server="joinEditing"
+      :prefill="joinRow ? { name: joinRow.name, host: joinRow.terminal?.address ?? '' } : undefined"
+      @saved="joined" @close="joinRow = undefined; joinEditing = undefined" />
+    <ServerCredentialDialog v-if="joinCredentials" :server="joinCredentials" @close="joinCredentials = undefined"
+      @saved="joinCredentials = undefined; void load(true)" @edit="joinEditing = joinCredentials; joinCredentials = undefined" />
     <AddConnectionDialog v-if="addOpen" :preset="addPreset" :catalog="catalog" :scope-options="props.scopeOptions" @close="addOpen = false" @connected="onConnected" />
     <OpsPolicyDialog
       v-if="policyOpen && cur && entryOf(cur)"
@@ -538,12 +631,13 @@ const title = computed(() => t(OPS_NAV_KEY))
 .ops-dot[data-s='stopped'], .ops-dot[data-s='unknown'] { background: var(--line-2); }
 .ops-dot[data-s='pending'], .ops-dot[data-s='warning'] { background: var(--gold); }
 .ops-act { border: 1px solid var(--line); background: var(--paper-2); border-radius: 6px; font: inherit; font-size: 12px; padding: 2px 9px; margin-left: 4px; cursor: pointer; color: var(--ink-2); }
+.ops-terminal { display: inline-flex; align-items: center; justify-content: center; gap: 5px; box-sizing: border-box; width: 96px; height: 25px; padding: 0 4px; vertical-align: middle; white-space: nowrap; }
+.ops-resource-actions .ops-act { vertical-align: middle; }
+.ops-terminal-icon { width: 12px; height: 12px; }
+.ops-terminal-dot { width: 6px; height: 6px; background: var(--teal-ink); border-radius: 50%; flex: none; }
+.ops-terminal-tip { margin: 0; padding: 10px; color: var(--ink-2); font-size: 12px; }
 .ops-act:hover { border-color: var(--azure-soft); color: var(--azure-ink); }
 .ops-act.danger:hover { border-color: var(--vermilion); color: var(--vermilion); }
-.ops-risk { font-size: 11px; padding: 1px 7px; border-radius: 9px; background: var(--paper-3); color: var(--ink-2); white-space: nowrap; }
-.ops-risk[data-r='write'] { background: var(--azure-wash); color: var(--azure-ink); }
-.ops-risk[data-r='cost'] { background: var(--gold-wash); color: var(--gold-ink); }
-.ops-risk[data-r='delete'] { background: var(--verm-wash); color: var(--verm-ink); }
 .ops-pager { display: flex; align-items: center; padding: 6px 12px; border-top: 1px solid var(--line); font-size: 12px; color: var(--ink-faint); background: var(--paper-2); }
 .ops-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 8px; }
 .ops-empty h2 { margin: 0; font-size: 18px; }
@@ -552,6 +646,9 @@ const title = computed(() => t(OPS_NAV_KEY))
 .ops-cat { display: flex; flex-direction: column; gap: 4px; text-align: left; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper-2); font: inherit; cursor: pointer; color: var(--ink); }
 .ops-cat:hover { border-color: var(--azure-soft); background: var(--azure-wash); }
 .ops-cat span { font-size: 12px; color: var(--ink-faint); }
+@media (681px <= width <= 760px) {
+  .ops-body { grid-template-columns: 156px minmax(0, 1fr); }
+}
 @media (max-width: 680px) {
   .ops { padding: 12px 16px; }
   .ops-body { grid-template-columns: 1fr; }

@@ -14,7 +14,7 @@ import ActionRenameDialog from './ActionRenameDialog.vue'
 import EndActionDialog from './EndActionDialog.vue'
 import PlainSessionEnd from './PlainSessionEnd.vue'
 import { pageHeadNoticeKey } from './pageHeadNotice'
-import { useAgentWorkStore, agentWorkStatus, groupAlive, groupHasNoSession, groupEndable, isPlainSession, isTerminalGroup, type WorkGroup } from '../../stores/agentWork'
+import { useAgentWorkStore, agentWorkStatus, groupAlive, groupHasNoSession, groupEndable, isPlainSession, type WorkGroup } from '../../stores/agentWork'
 import { canUpgrade } from '../../util/sessionCodename'
 import { t, type MessageKey } from '../../i18n'
 
@@ -51,7 +51,7 @@ const stateText = computed(() => (noSession.value ? t('actionNav.list.noSession'
 // 不是当前账号发起的不给（判断在 canUpgrade 里，与会话侧栏共用）。
 const upgradable = computed(() => {
   const g = props.group
-  if (!g.taskId || g.codename || isTerminalGroup(g)) return false
+  if (!g.taskId || g.codename || g.kind === 'terminal') return false
   const m = mainSession.value
   return !m || canUpgrade(m)
 })
