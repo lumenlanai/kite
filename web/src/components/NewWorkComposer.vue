@@ -301,9 +301,9 @@ const effort = ref('')
 // DeepSeek 的模型与深度只认就绪检查给的清单（整份替换，不和别处读到的合并），显示名也用它给的 label。
 const readinessStore = useAgentReadinessStore()
 const agentFacts = useAgentFactsStore()
-const facts = computed(() => agentFacts.of(machineId.value, agent.value))
+const curAgent = computed(() => agentFacts.of(machineId.value, agent.value))
 // 这一家在这台电脑上有就绪检查（后台上报 readiness）：只认能力，不认名字。
-const readinessCapable = computed(() => !isShell.value && facts.value.info?.readiness === true)
+const readinessCapable = computed(() => !isShell.value && curAgent.value.info?.readiness === true)
 // 关着的云电脑没有在线的电脑端可查就绪：开机时 relay 会把关，这里不查也不拦。
 const readiness = computed(() => (readinessCapable.value && !curCloudOff.value ? readinessStore.of(machineId.value, agent.value) : null))
 const readinessChecking = computed(() => readinessCapable.value && !curCloudOff.value && readinessStore.isChecking(machineId.value, agent.value))
@@ -401,7 +401,7 @@ const dshBlockNote = computed(() => (dshBlock.value === 'dsh_key_missing' ? t('f
 const agentKeyStore = useAgentKeyStore()
 const keyRow = computed(() => {
   if (isShell.value || curCloudOff.value) return null
-  const row = facts.value.row
+  const row = curAgent.value.row
   return row?.keySupport ? row : null
 })
 const keyWords = useAgentKeyWords(() => agent.value)
@@ -409,7 +409,7 @@ const keyView = useAgentKeyView(() => keyRow.value, () => machineId.value)
 const keyLineShown = computed(() => !!keyView.view.value && lineKeyShown(keyView.view.value))
 const keyGateOk = computed(() => (!keyView.view.value || keyView.view.value.canStart) && !cloudKeyMissing.value)
 // 关着的自带密钥云电脑：电脑离线说不出密钥状态，直接看账号里有没有可用的 DeepSeek 密钥；没有就先填，开始禁用。
-const cloudKeyRow = computed(() => (curCloudOff.value && curCtr.value?.channel === 'byok' && facts.value.row?.keySupport ? facts.value.row : null))
+const cloudKeyRow = computed(() => (curCloudOff.value && curCtr.value?.channel === 'byok' && curAgent.value.row?.keySupport ? curAgent.value.row : null))
 const cloudKeyMissing = computed(() => ['A0', 'A2'].includes(cloudKeyRow.value?.keySupport?.agentKey?.account.state ?? ''))
 const onCloudKey = () => agentKeyStore.handle('setup', { agent: agent.value, machineId: machineId.value, support: cloudKeyRow.value?.keySupport })
 
@@ -1362,7 +1362,7 @@ watch(() => props.prefill, (v) => {
     </div>
 
     <div v-if="managedHint && currentMachine" class="nwc-guide" data-testid="nwc-managed-hint">
-      <p class="nwc-guide-t"><template v-for="(s, i) in keepPhrases(t('nwc.managedVersion', { agent: facts.display }))" :key="i"><span v-if="s.keep" class="nwc-keep">{{ s.text }}</span><template v-else>{{ s.text }}</template></template></p>
+      <p class="nwc-guide-t"><template v-for="(s, i) in keepPhrases(t('nwc.managedVersion', { agent: curAgent.display }))" :key="i"><span v-if="s.keep" class="nwc-keep">{{ s.text }}</span><template v-else>{{ s.text }}</template></template></p>
       <button type="button" class="nwc-link" data-testid="nwc-managed-go" @click="openTools(currentMachine.id)">{{ t('nwc.managedVersionGo') }}</button>
     </div>
 

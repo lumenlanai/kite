@@ -11,7 +11,6 @@ export const containersZh = {
   'ctr.agent.cap.byok': '可以用自己的密钥',
   'ctr.agent.cap.hostedRun': '创作用的就是它',
   'ctr.agent.cap.persist': '文件和对话记录帮你存着',
-  'ctr.agent.persistsAccounts': '你在 {agent} 里自己添加的其它账号，也会随文件一起保存。',
   'ctr.agent.cta': '选 {agent}',
 
   // 第二步：怎么使用模型
@@ -163,7 +162,6 @@ export const containersEn = {
   'ctr.agent.cap.byok': 'You can use your own key',
   'ctr.agent.cap.hostedRun': 'Powers Creation',
   'ctr.agent.cap.persist': 'Files and conversation history are kept',
-  'ctr.agent.persistsAccounts': 'Other accounts you add inside {agent} are kept with your files too.',
   'ctr.agent.cta': 'Choose {agent}',
 
   'ctr.channel.title': 'How to use the model',

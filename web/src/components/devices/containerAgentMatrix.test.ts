@@ -12,7 +12,7 @@ it('C19 容器卡：只给声明了会话智能体的画卡，名字取登记的
   expect(rest).toEqual([])
   expect(card!.name).toBe('Zz Harness')
   expect(card!.cta).toBe('选 Zz Harness')
-  expect(card!.rows.find((r) => r.key === 'persist')!.note).toBe('你在 Zz Harness 里自己添加的其它账号，也会随文件一起保存。')
+  expect(card!.rows.find((r) => r.key === 'persist')!.note).toBe('这台云电脑会保留 Zz Harness 的登录信息。')
   const [plain] = containerAgentOptions({ agents: [{ ...caps[0]!, persistsAgentAccounts: undefined }] })
   expect(plain!.rows.find((r) => r.key === 'persist')!.note).toBeUndefined()
 })
