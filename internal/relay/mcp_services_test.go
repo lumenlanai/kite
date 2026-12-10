@@ -28,6 +28,8 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/internal/relay/opscatalog"
+	"github.com/lumenlanai/kite/internal/relay/opsconn"
 	"github.com/lumenlanai/kite/internal/tunnel"
 	"github.com/lumenlanai/kite/kit/digest"
 	"github.com/lumenlanai/kite/kit/ids"
@@ -408,10 +410,21 @@ func TestPersonalMCPBindAndCall(t *testing.T) {
 				}
 			case "ecs.cn-hangzhou.aliyuncs.com":
 				body = `{"TotalCount":1,"Instances":{"Instance":[{"InstanceId":"i-addr","Status":"Running","PublicIpAddress":{"IpAddress":["192.0.2.4"]},"EipAddress":{"IpAddress":"198.51.100.7"},"VpcAttributes":{"PrivateIpAddress":{"IpAddress":["10.3.0.4"]}}}]}}`
-			case "open.volcengineapi.com":
-				body = `{"Result":{"TotalCount":1,"Instances":[{"InstanceId":"i-addr","Status":"Running","EipAddress":{"IpAddress":"203.0.113.8"},"NetworkInterfaces":[{"PrimaryIpAddress":"10.3.0.4"}]}]}}`
+			case "iam.volcengineapi.com":
+				body = `{"Result":{"Total":1,"Projects":[{"ProjectName":"default"}]}}`
+			case "open.volcengineapi.com", "ecs.ap-southeast-3.volcengineapi.com":
+				switch req.URL.Query().Get("Action") {
+				case "DescribeInstances":
+					body = `{"Result":{"Instances":[{"InstanceId":"i-addr","Status":"Running","EipAddress":{"IpAddress":"203.0.113.8"},"NetworkInterfaces":[{"PrimaryIpAddress":"10.3.0.4"}]}]}}`
+				case "DescribeVolumes", "DescribeSnapshots":
+					body = `{"Result":{"TotalCount":0}}`
+				}
 			case "billing.volcengineapi.com":
-				body = `{"ResponseMetadata":{"Action":"QueryBalanceAcct"},"Result":{"AvailableBalance":"77.01","Currency":"CNY"}}`
+				if req.URL.Query().Get("Action") == "QueryBalanceAcct" {
+					body = `{"ResponseMetadata":{"Action":"QueryBalanceAcct"},"Result":{"AvailableBalance":"77.01","Currency":"CNY"}}`
+				} else {
+					body = `{"Result":{"Total":0,"List":[]}}`
+				}
 			case "api.postmarkapp.com":
 				if req.URL.Path != "/domains" {
 					return nil, errors.New("unexpected Postmark resource")
@@ -2057,5 +2070,187 @@ func TestMCPManagementDeclarationsMatchServer(t *testing.T) {
 			}
 			mcpCheck.Equal(t, fields, got, tool.Name)
 		}
+	}
+}
+
+func TestVolcengineReads(t *testing.T) {
+	data, err := os.ReadFile("testdata/ops-volcengine.json")
+	mcpCheck.NoError(t, err)
+	var fixtures map[string]json.RawMessage
+	mcpCheck.NoError(t, json.Unmarshal(data, &fixtures))
+	entry := opscatalog.Entry{
+		ID: "volcengine", Hosts: []string{"open.volcengineapi.com", "billing.volcengineapi.com", "iam.volcengineapi.com", "ecs.ap-southeast-3.volcengineapi.com"},
+		Regions: []string{"cn-beijing", "cn-shanghai", "cn-guangzhou", "cn-hongkong", "ap-southeast-1", "ap-southeast-3"},
+	}
+	cred, err := ext.NewOpsCredential(map[string][]byte{"access_key_id": []byte("fixture-ak"), "access_key_secret": []byte("fixture-sk")})
+	mcpCheck.NoError(t, err)
+	defer cred.Close()
+	const zeroInstances = `{"Result":{"Instances":[],"NextToken":""}}`
+
+	for _, tc := range []struct {
+		name, badRegion, tool string
+		withRows, missingECS  bool
+	}{
+		{name: "billing JSON including zero month", tool: "get_billing"},
+		{name: "two projects in all six regions", tool: "list_resources"},
+		{name: "cloud disk uses TotalCount and ECS counts all pages", tool: "list_resources", withRows: true},
+		{name: "HTTP 200 metadata error makes one kind unreachable", tool: "list_resources", badRegion: "cn-shanghai"},
+		{name: "missing ECS result makes servers unreachable", tool: "list_resources", missingECS: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			requests := map[string]int{}
+			connector := opsconn.For(entry, func(req *http.Request) (*http.Response, error) {
+				query := req.URL.Query()
+				auth := req.Header.Get("Authorization")
+				action := query.Get("Action")
+				status, body := http.StatusOK, ""
+				switch action {
+				case "QueryBalanceAcct", "ListBillOverviewByProd":
+					if req.Method != http.MethodPost || req.Header.Get("Content-Type") != "application/json" ||
+						req.URL.Host != "billing.volcengineapi.com" || query.Get("Version") != "2022-01-01" || !strings.Contains(auth, "/cn-north-1/billing/request") {
+						return nil, errors.New("wrong billing transport")
+					}
+					raw, err := io.ReadAll(req.Body)
+					if err != nil {
+						return nil, err
+					}
+					if action == "QueryBalanceAcct" {
+						if string(raw) != `{}` {
+							return nil, errors.New("unexpected balance request")
+						}
+						body = string(fixtures["balance"])
+						break
+					}
+					var bill struct {
+						BillPeriod    string
+						Offset, Limit int
+					}
+					if json.Unmarshal(raw, &bill) != nil || bill.Offset != 0 || bill.Limit != 100 || query.Has("BillPeriod") {
+						return nil, errors.New("invalid bill JSON parameters")
+					}
+					now := time.Now().UTC()
+					switch bill.BillPeriod {
+					case now.Format("2006-01"):
+						body = string(fixtures["emptyBill"])
+					case time.Date(now.Year(), now.Month()-1, 1, 0, 0, 0, 0, time.UTC).Format("2006-01"):
+						body = string(fixtures["bill"])
+					default:
+						return nil, errors.New("incorrect billing period")
+					}
+				case "ListProjects":
+					if req.Method != http.MethodGet || req.URL.Host != "iam.volcengineapi.com" || query.Get("Version") != "2021-08-01" || !strings.Contains(auth, "/cn-north-1/iam/request") {
+						return nil, errors.New("wrong IAM transport")
+					}
+					switch query.Get("Offset") {
+					case "0":
+						body = `{"Result":{"Total":2,"Projects":[{"ProjectName":"lumenlan"}]}}`
+					case "1":
+						body = `{"Result":{"Total":2,"Projects":[{"ProjectName":"default"}]}}`
+					}
+				case "DescribeInstances", "DescribeVolumes", "DescribeSnapshots":
+					scope := strings.Split(strings.SplitN(auth, ",", 2)[0], "/")
+					if len(scope) != 5 || !slices.Contains(entry.Regions, scope[2]) {
+						return nil, errors.New("wrong resource signing region")
+					}
+					region, service := scope[2], scope[3]
+					params := query
+					if action == "DescribeInstances" {
+						if region == "ap-southeast-3" {
+							if req.Method != http.MethodGet || req.URL.Host != "ecs.ap-southeast-3.volcengineapi.com" {
+								return nil, errors.New("wrong Jakarta ECS endpoint")
+							}
+						} else {
+							if req.Method != http.MethodPost || req.URL.Host != "open.volcengineapi.com" || req.ParseForm() != nil {
+								return nil, errors.New("wrong ECS form transport")
+							}
+							params = req.PostForm
+						}
+						if service != "ecs" || params.Get("MaxResults") != "50" {
+							return nil, errors.New("wrong ECS signing service or request size")
+						}
+						body = zeroInstances
+						if tc.missingECS && region == "cn-shanghai" {
+							body = `{"Result":{}}`
+						}
+						if tc.withRows && region == "cn-beijing" && params.Get("ProjectName") == "default" {
+							if params.Get("NextToken") == "" {
+								body = `{"Result":{"Instances":[{"InstanceId":"i-1"}],"NextToken":"page-two"}}`
+							} else {
+								body = `{"Result":{"Instances":[{"InstanceId":"i-2"}],"NextToken":""}}`
+							}
+						}
+					} else {
+						if req.Method != http.MethodGet || service != "storage_ebs" || req.URL.Host != "open.volcengineapi.com" ||
+							query.Get("PageNumber") != "1" || query.Get("PageSize") != "50" {
+							return nil, errors.New("wrong cloud storage GET transport")
+						}
+						body = string(fixtures["disk"])
+						switch {
+						case action == "DescribeSnapshots" && region == "cn-beijing":
+							status, body = http.StatusBadRequest, string(fixtures["snapshotNotActivated"])
+						case action == "DescribeVolumes" && region == tc.badRegion:
+							body = string(fixtures["diskHTTP200Error"])
+						case action == "DescribeVolumes" && tc.withRows && region == "cn-beijing" && params.Get("ProjectName") == "default":
+							body = `{"Result":{"TotalCount":5,"Volumes":[{"VolumeId":"vol-fixture"}]}}`
+						}
+					}
+					project := params.Get("ProjectName")
+					if project != "default" && project != "lumenlan" {
+						return nil, errors.New("missing resource project")
+					}
+					mu.Lock()
+					requests[action+"/"+region+"/"+project]++
+					mu.Unlock()
+				}
+				if body == "" {
+					return nil, errors.New("no matching fixture")
+				}
+				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			raw, err := connector.Call(t.Context(), cred, tc.tool, nil, "")
+			mcpCheck.NoError(t, err)
+			if tc.tool == "get_billing" {
+				mcpCheck.Contains(t, string(raw), `"balance":{"amountMinor":7701,"currency":"CNY"}`)
+				mcpCheck.Contains(t, string(raw), `"monthToDate":{"amountMinor":0,"currency":"CNY"}`)
+				mcpCheck.Contains(t, string(raw), `"lastMonth":{"amountMinor":667,"currency":"CNY"}`)
+				return
+			}
+			var got wire.OpsResources
+			mcpCheck.NoError(t, json.Unmarshal(raw, &got))
+			mcpCheck.Equal(t, 36, len(requests))
+			mcpCheck.Equal(t, 3, len(got.Kinds))
+			switch {
+			case tc.badRegion != "":
+				mcpCheck.Equal(t, "unreachable", got.Kinds[1].Status)
+				if got.Kinds[1].Count != nil {
+					t.Fatalf("unreachable disks have a count: %s", raw)
+				}
+			case tc.missingECS:
+				mcpCheck.Equal(t, "unreachable", got.Kinds[0].Status)
+				if got.Kinds[0].Count != nil {
+					t.Fatalf("unreachable servers have a count: %s", raw)
+				}
+			case tc.withRows:
+				mcpCheck.Contains(t, string(raw), `"kind":"server","status":"ok","count":2`)
+				mcpCheck.Contains(t, string(raw), `"kind":"disk","status":"ok","count":5`)
+				mcpCheck.Equal(t, 7, got.Total)
+				mcpCheck.Equal(t, 2, requests["DescribeInstances/cn-beijing/default"])
+				next, _ := json.Marshal(map[string]string{"cursor": got.Next})
+				more, err := connector.Call(t.Context(), cred, tc.tool, next, "")
+				mcpCheck.NoError(t, err)
+				mcpCheck.Contains(t, string(more), `"id":"i-2"`)
+				mcpCheck.Contains(t, string(more), `"id":"vol-fixture"`)
+				mcpCheck.NotContains(t, string(more), `"id":"i-1"`)
+			default:
+				mcpCheck.Equal(t, 0, got.Total)
+				mcpCheck.Contains(t, string(raw), `"kind":"server","status":"ok","count":0`)
+				mcpCheck.Contains(t, string(raw), `"kind":"disk","status":"ok","count":0`)
+			}
+			mcpCheck.Equal(t, "not_activated", got.Kinds[2].Status)
+			if got.Kinds[2].Count != nil {
+				t.Fatalf("inactive snapshot has a count: %s", raw)
+			}
+		})
 	}
 }

@@ -12,7 +12,7 @@ import { useWebCapsStore } from '../stores/webCaps'
 import { OpsApiError, opsApi, opsErrorText } from '../api/ops'
 import { useDecisionsStore } from '../stores/decisions'
 import { HEALTH_KEY, RISK_KEY, lt, opsList, opsMoney, opsTime, vaultParams } from '../util/opsFormat'
-import type { OpsBilling, OpsCallView, OpsCatalogEntry, OpsConnection, OpsProvide, OpsResource, OpsResourceAction } from '../wire/events'
+import type { OpsBilling, OpsCallView, OpsCatalogEntry, OpsConnection, OpsKindCount, OpsProvide, OpsResources, OpsResource, OpsResourceAction } from '../wire/events'
 import { OPS_NAV_KEY } from '../components/ops/opsEntry'
 import type { ScopeOption } from '../components/mcp/McpServiceDialog.vue'
 import AddConnectionDialog from '../components/ops/AddConnectionDialog.vue'
@@ -75,6 +75,8 @@ const memberFilter = ref('')
 const resRows = ref<OpsResource[]>([])
 const resNext = ref('')
 const resTotal = ref(0)
+const resKinds = ref<OpsKindCount[]>([])
+const resStatus = ref<OpsResources['status']>()
 const kindsSeen = ref<string[]>([])
 const calls = ref<OpsCallView[]>([])
 const callsNext = ref('')
@@ -84,11 +86,20 @@ const isTeam = computed(() => shown.value.some((c) => c.scope !== 'user'))
 const members = computed(() => [...new Set(calls.value.filter((a) => a.who.kind === 'member').map((a) => a.who.name))])
 const kindLabel = (k: string) => (['server', 'disk', 'snapshot', 'ip', 'security_group', 'domain', 'dns_record', 'mail_domain', 'runner'].includes(k) ? t(`ops.kind.${k}` as MessageKey) : k)
 
+const resourceTotal = (resources: OpsResources | undefined) => resources?.kinds?.some((kind) => kind.status === 'unreachable') ? '—' : resources?.total ?? 0
+const resourceCounts = computed(() => resKinds.value.map((item) => {
+  if (item.status === 'not_activated') return t('ops.res.snapshotNotActivated')
+  const kind = kindLabel(item.kind)
+  return item.status === 'unreachable' ? t('ops.res.kindUnavailable', { kind }) : t('ops.res.kindCount', { kind, n: item.count ?? 0 })
+}).join(' · '))
+
 function seedResources(c: OpsConnection | undefined) {
   resRows.value = c?.resources?.rows ?? []
   resNext.value = c?.resources?.next ?? ''
   resTotal.value = c?.resources?.total ?? 0
-  kindsSeen.value = [...new Set(resRows.value.map((r) => r.kind))]
+  resKinds.value = c?.resources?.kinds ?? []
+  resStatus.value = c?.resources?.status
+  kindsSeen.value = [...new Set([...resRows.value.map((r) => r.kind), ...resKinds.value.filter((k) => (k.count ?? 0) > 0).map((k) => k.kind)])]
 }
 async function loadCalls(reset: boolean) {
   const q = { serviceId: sel.value === 'all' ? undefined : sel.value, member: memberFilter.value || undefined, cursor: reset ? undefined : callsNext.value || undefined }
@@ -103,6 +114,8 @@ async function loadResources(reset: boolean) {
   resRows.value = reset ? page.rows : [...resRows.value, ...page.rows]
   resNext.value = page.next ?? ''
   resTotal.value = page.total
+  if (reset) resKinds.value = page.kinds ?? []
+  resStatus.value = page.status
 }
 async function refreshTable(reset = true) {
   tableFailed.value = false
@@ -313,7 +326,7 @@ async function act(r: OpsResource, a: OpsResourceAction) {
     return
   }
   try {
-    const got = await opsApi.callTool({ serviceId: c.serviceId, tool: toolFor(a, r.kind), arguments: { id: r.id, kind: r.kind }, idempotencyKey: newKey() })
+    const got = await opsApi.callTool({ serviceId: c.serviceId, tool: toolFor(a, r.kind), arguments: c.catalogId === 'volcengine' ? { instanceId: r.id, region: r.region } : { id: r.id, kind: r.kind }, idempotencyKey: newKey() })
     if (got.status === 'needs_confirmation') pending.value = { call: got.call, busy: false }
     else {
       toast(t('ops.act.sent', { act: t(actionKey(a)), name: r.name }))
@@ -425,8 +438,8 @@ const title = computed(() => t(OPS_NAV_KEY))
             <div v-for="c in shown" :key="c.serviceId" class="ops-tile" role="button" tabindex="0" data-testid="ops-tile" @click="choose(c.serviceId)" @keydown.enter="choose(c.serviceId)">
               <div class="ops-tile-h"><b>{{ c.name }}</b><span class="ops-cap" :data-h="c.health">{{ healthName(c) }}</span></div>
               <div v-if="c.billing?.status === 'ok'" class="ops-tile-v">{{ t('ops.rail.monthly', { amount: opsMoney(c.billing.monthToDate) }) }}<small>{{ t('ops.tile.balance', { amount: opsMoney(c.billing.balance) }) }}</small></div>
-              <div v-else-if="provides(c, 'billing')" class="ops-tile-v dim">{{ c.billing?.status === 'permission_denied' ? t('ops.tile.costDenied') : t('ops.tile.costDown') }}<small v-if="provides(c, 'resources')">{{ t('ops.tile.resources', { n: c.resources?.total ?? 0 }) }}</small></div>
-              <div v-else-if="provides(c, 'resources')" class="ops-tile-v dim">{{ t('ops.tile.resources', { n: c.resources?.total ?? 0 }) }}</div>
+              <div v-else-if="provides(c, 'billing')" class="ops-tile-v dim">{{ c.billing?.status === 'permission_denied' ? t('ops.tile.costDenied') : t('ops.tile.costDown') }}<small v-if="provides(c, 'resources')">{{ t('ops.tile.resources', { n: resourceTotal(c.resources) }) }}</small></div>
+              <div v-else-if="provides(c, 'resources')" class="ops-tile-v dim">{{ t('ops.tile.resources', { n: resourceTotal(c.resources) }) }}</div>
               <div v-else class="ops-tile-v dim">{{ c.account }}</div>
               <p class="ops-tile-note">{{ c.health === 'partial' ? t('ops.tile.partialNote') : '' }}</p>
             </div>
@@ -473,7 +486,7 @@ const title = computed(() => t(OPS_NAV_KEY))
           </div>
 
           <div class="ops-tabs">
-            <button v-if="provides(cur, 'resources')" type="button" class="ops-tab" :class="{ on: tab === 'resources' }" data-testid="ops-tab-resources" @click="pickTab('resources')">{{ t('ops.tab.resources') }} <small>{{ cur.resources?.total ?? 0 }}</small></button>
+            <button v-if="provides(cur, 'resources')" type="button" class="ops-tab" :class="{ on: tab === 'resources' }" data-testid="ops-tab-resources" @click="pickTab('resources')">{{ t('ops.tab.resources') }} <small>{{ resourceTotal(cur.resources) }}</small></button>
             <button type="button" class="ops-tab" :class="{ on: tab === 'activity' }" data-testid="ops-tab-activity" @click="pickTab('activity')">{{ t('ops.tab.activity') }}</button>
             <span v-if="tab === 'resources' && kindsSeen.length > 1" class="ops-kinds">
               <button type="button" :class="{ on: !kindFilter }" @click="pickKind('')">{{ t('ops.filter.all') }}</button>
@@ -487,12 +500,15 @@ const title = computed(() => t(OPS_NAV_KEY))
         <div class="ops-table" data-testid="ops-table">
           <LoadFailed v-if="tableFailed" :message="t('ops.table.failed')" :retry-label="t('ops.retry')" @retry="refreshTable()" />
           <template v-else-if="showResources && cur">
-            <div v-if="cur.resources?.status && cur.resources.status !== 'ok' && cur.resources.status !== 'empty'" class="ops-tstate" data-testid="ops-res-unavailable">{{ t('ops.res.unavailable') }} <button type="button" class="ops-link" @click="load(true)">{{ t('ops.res.reload') }}</button></div>
-            <div v-else-if="!resRows.length" class="ops-tstate" data-testid="ops-res-empty">{{ t('ops.res.empty') }}</div>
+            <div v-if="!resKinds.length && resStatus && resStatus !== 'ok' && resStatus !== 'empty'" class="ops-tstate" data-testid="ops-res-unavailable">{{ t('ops.res.unavailable') }} <button type="button" class="ops-link" @click="load(true)">{{ t('ops.res.reload') }}</button></div>
+            <div v-else-if="!resRows.length" class="ops-tstate" data-testid="ops-res-empty">
+              <div>{{ t(resStatus === 'unreachable' ? 'ops.res.unavailable' : 'ops.res.empty') }} <button v-if="resStatus === 'unreachable'" type="button" class="ops-link" @click="refreshTable()">{{ t('ops.res.reload') }}</button></div>
+              <div v-if="resourceCounts">{{ resourceCounts }}</div>
+            </div>
             <div v-else class="ops-scroll" data-testid="ops-scroll" @scroll.passive="onScroll"><table>
               <thead><tr><th>{{ t('ops.col.name') }}</th><th>{{ t('ops.col.type') }}</th><th>{{ t('ops.col.status') }}</th><th>{{ t('ops.col.region') }}</th><th>{{ t('ops.col.detail') }}</th><th class="r">{{ t('ops.col.actions') }}</th></tr></thead>
               <tbody>
-                <tr v-for="r in resRows" :key="r.id" data-testid="ops-res-row">
+                <tr v-for="r in resRows" :key="`${r.kind}/${r.region ?? ''}/${r.id}`" data-testid="ops-res-row">
                   <td class="nm">{{ r.name }}</td><td>{{ kindLabel(r.kind) }}</td>
                   <td><span class="ops-dot" :data-s="r.state"></span>{{ stateLabel(r.state) }}</td>
                   <td>{{ r.region ?? '—' }}</td><td class="dim">{{ r.detail }}</td>

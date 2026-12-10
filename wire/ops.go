@@ -104,15 +104,22 @@ type OpsBilling struct {
 	FetchedAt   string        `json:"fetchedAt"`
 }
 
+type OpsKindCount struct {
+	Kind   string `json:"kind"`
+	Status string `json:"status"`
+	Count  *int   `json:"count,omitempty"`
+}
+
 type OpsResources struct {
-	Access    string        `json:"access,omitempty"`
-	Name      string        `json:"name,omitempty"`
-	Policy    *OpsPolicy    `json:"policy,omitempty"`
-	Status    string        `json:"status"`
-	Total     int           `json:"total"`
-	Rows      []OpsResource `json:"rows"`
-	Next      string        `json:"next,omitempty"`
-	FetchedAt string        `json:"fetchedAt"`
+	Kinds     []OpsKindCount `json:"kinds,omitempty"`
+	Access    string         `json:"access,omitempty"`
+	Name      string         `json:"name,omitempty"`
+	Policy    *OpsPolicy     `json:"policy,omitempty"`
+	Status    string         `json:"status"`
+	Total     int            `json:"total"`
+	Rows      []OpsResource  `json:"rows"`
+	Next      string         `json:"next,omitempty"`
+	FetchedAt string         `json:"fetchedAt"`
 }
 
 type OpsTerminal struct {
