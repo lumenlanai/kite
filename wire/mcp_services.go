@@ -76,6 +76,7 @@ type MCPChangePreview struct {
 	DisplayName       string             `json:"displayName"`
 	Endpoint          string             `json:"endpoint,omitempty"` // 登记、撤回时给完整地址
 	AuthKind          string             `json:"authKind,omitempty"`
+	Outcome           string             `json:"outcome,omitempty"`
 	Tools             []MCPChangeTool    `json:"tools,omitempty"`
 	Audience          []string           `json:"audience,omitempty"` // 团队显示名；"*" = 全组织
 	Member            string             `json:"member,omitempty"`   // 成员显示名
@@ -129,8 +130,9 @@ type MCPChangeDeletes struct {
 	Grants   int `json:"grants"`
 }
 type MCPChangeResult struct {
-	Status string `json:"status"`
-	Code   string `json:"code,omitempty"`
+	Status    string `json:"status"`
+	Code      string `json:"code,omitempty"`
+	ServiceID string `json:"serviceId,omitempty"`
 }
 type SkillChangePreview struct {
 	Op         string   `json:"op"`

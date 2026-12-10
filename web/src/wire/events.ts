@@ -1563,6 +1563,7 @@ export interface MCPChangeDeletes {
 export interface MCPChangeResult {
   status: 'applied' | 'rejected' | 'failed'
   code?: string
+  serviceId?: string
 }
 
 export interface MCPLimitValues {
@@ -1598,6 +1599,7 @@ export interface MCPChangePreview {
   displayName: string
   endpoint?: string
   authKind?: string
+  outcome?: 'ready' | 'member_binding'
   tools?: MCPChangeTool[]
   audience?: string[]
   member?: string
