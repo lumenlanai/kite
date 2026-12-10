@@ -675,9 +675,9 @@ case "${1:-}" in
         stage_version "$3"
         set_links "$tag"
         set_version "$tag"
-        printf '%s\n' "$tag" | atomic_write "$state/installed"
         touch "$state/tags/$tag.installed"
-        printf '%s\n' "$tag" | atomic_write "$state/first-install" ;;
+        printf '%s\n' "$tag" | atomic_write "$state/first-install"
+        printf '%s\n' "$tag" | atomic_write "$state/installed" ;;
     --recover)
         if [[ "${2:-}" == --boot ]]; then boot=true; fi
         "$self/kite-testenv-publish" || heartbeat publish_failed

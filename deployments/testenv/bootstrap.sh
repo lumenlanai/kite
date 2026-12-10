@@ -177,6 +177,13 @@ sshd -T | awk '$1=="passwordauthentication" && $2=="no" {ok=1} END {exit !ok}'
 systemctl reload ssh.service
 
 install -m 0644 systemd/*.service systemd/*.timer /etc/systemd/system/
+agent_unit="/etc/systemd/system/user@$(id -u kite-agent).service.d"
+install -d -m 0755 "$agent_unit"
+cat > "$agent_unit/kite-testenv-guard.conf" <<'UNIT'
+[Unit]
+Requires=kite-testenv-guard.service
+After=kite-testenv-guard.service
+UNIT
 systemctl daemon-reload
 systemctl enable kite-testenv-mysql.service kite-testenv-guard.service kite-testenv-recover.service kite-relay.service
 systemctl start kite-testenv-mysql.service
@@ -192,7 +199,7 @@ if [[ ! -e "$data/state/floor" ]]; then
     printf '%s\n' "$floor" > "$data/state/floor.new"
     mv -T "$data/state/floor.new" "$data/state/floor"
 fi
-if [[ ! -L /opt/kite/current ]]; then
+if [[ ! -s "$data/state/installed" ]]; then
     "$work/release/deployments/testenv/kite-testenv-pull" --initial-install "$tag" "$work"
 fi
 

@@ -132,6 +132,7 @@ func newHostFixture(t *testing.T) hostFixture {
 		apiRelease("v2.8.1", false, true, false), apiRelease(oldVersion, false, false, false),
 	})
 	for _, version := range []string{oldVersion, newVersion} {
+		writeJSON(t, f.upstream+"/tag-"+version, apiRelease(version, false, false, false))
 		bundle := serverBundle(t, version)
 		f.distribution(t, version, version, bundle, nil)
 	}
@@ -378,18 +379,42 @@ func TestPullReleaseAndRollback(t *testing.T) {
 }
 
 func TestRecoverInterruptedRelease(t *testing.T) {
-	for _, test := range []struct{ phase, result, version, fault string }{
-		{"S1", "interrupted", oldVersion, ""}, {"S2", "interrupted", oldVersion, ""}, {"S3", "interrupted", oldVersion, ""},
-		{"S4-relay", "interrupted", oldVersion, ""}, {"S4-web", "interrupted", oldVersion, ""},
-		{"S4-nginx", "interrupted", oldVersion, ""}, {"S5", "rolled_back", oldVersion, ""},
-		{"S6", "installed", newVersion, ""}, {"S7", "rolled_back", oldVersion, "health"},
+	for _, test := range []struct {
+		name, phase, result, version, fault string
+		boot                                bool
+	}{
+		{"stage", "S1", "interrupted", oldVersion, "", false},
+		{"stop", "S2", "interrupted", oldVersion, "", false},
+		{"backup", "S3", "interrupted", oldVersion, "", false},
+		{"relay-link", "S4-relay", "interrupted", oldVersion, "", false},
+		{"web-link", "S4-web", "interrupted", oldVersion, "", false},
+		{"nginx-link", "S4-nginx", "interrupted", oldVersion, "", false},
+		{"health", "S5", "rolled_back", oldVersion, "", false},
+		{"daemon-release", "S6", "installed", newVersion, "", false},
+		{"rollback", "S7", "rolled_back", oldVersion, "health", false},
+		{"boot-restore", "S5", "rolled_back", oldVersion, "", true},
+		{"boot-advance", "S6", "installed", newVersion, "", true},
 	} {
-		t.Run(test.phase, func(t *testing.T) {
+		t.Run(test.name, func(t *testing.T) {
 			f := newHostFixture(t)
 			f.baseline(t)
 			env := []string{"TEST_INTERRUPT=" + test.phase, "TEST_FAULT=" + test.fault}
 			f.invokeInterrupted(t, env)
-			f.invoke(t, "kite-testenv-recover", nil)
+			if test.boot {
+				f.invoke(t, "kite-testenv-recover", nil, "--boot")
+				f.checkVersion(t, test.version)
+				if !strings.Contains(string(readFixture(t, f.root+"/events")), "systemctl --no-block start kite-testenv-pull.service") {
+					t.Fatal("boot did not schedule health checks after relay startup")
+				}
+				start := exec.CommandContext(t.Context(), f.bin+"/systemctl", "start", "kite-relay.service")
+				start.Env = append(os.Environ(), "TEST_ROOT="+f.root)
+				if out, err := start.CombinedOutput(); err != nil {
+					t.Fatalf("boot relay: %v %s", err, out)
+				}
+				f.invoke(t, "kite-testenv-pull", nil)
+			} else {
+				f.invoke(t, "kite-testenv-recover", nil)
+			}
 			f.checkVersion(t, test.version)
 			receipt := f.latest(t)
 			if receipt["result"] != test.result {
@@ -402,6 +427,28 @@ func TestRecoverInterruptedRelease(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPinnedReleaseUsesVerifiedRetainedDistribution(t *testing.T) {
+	f := newHostFixture(t)
+	f.baseline(t)
+	f.invoke(t, "kite-testenv-pull", nil)
+	writeFixture(t, f.config+"/pin", []byte(oldVersion+"\n"), 0644)
+	writeFixture(t, f.root+"/events", nil, 0600)
+	f.invoke(t, "kite-testenv-pull", nil)
+	f.checkVersion(t, oldVersion)
+	events := string(readFixture(t, f.root+"/events"))
+	if strings.Contains(events, "/releases/download/") ||
+		!strings.Contains(events, "relay release verify") ||
+		!strings.Contains(events, "/releases/tags/"+oldVersion) ||
+		f.latest(t)["daemonAhead"] != true {
+		t.Fatalf("pinned release bypassed retained verification: %s", events)
+	}
+	if err := os.Remove(f.config + "/pin"); err != nil {
+		t.Fatal(err)
+	}
+	f.invoke(t, "kite-testenv-pull", nil)
+	f.checkVersion(t, newVersion)
 }
 
 func (f hostFixture) invokeInterrupted(t *testing.T, env []string) {
@@ -476,7 +523,7 @@ printf 'curl %s\n' "$endpoint" >> "$TEST_ROOT/events"
 base="$TEST_ROOT/github"
 case "$endpoint" in
     */releases/latest) cat "$base/latest" > "$output" ;;
-    */releases/tags/*) cat "$base/latest" > "$output" ;;
+    */releases/tags/*) cat "$base/tag-${endpoint##*/}" > "$output" ;;
     *'releases?per_page=30') cat "$base/list" > "$output" ;;
     */releases/download/*) cat "$base/${endpoint#*/download/}" > "$output" ;;
     */readyz)

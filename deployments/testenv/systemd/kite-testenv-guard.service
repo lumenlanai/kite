@@ -1,6 +1,6 @@
 [Unit]
 Description=Apply Kite agent local-network isolation
-Before=systemd-user-sessions.service user@.service kite-relay.service
+Before=systemd-user-sessions.service kite-relay.service
 
 [Service]
 Type=oneshot
