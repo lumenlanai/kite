@@ -1,0 +1,233 @@
+package relay
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/lumenlanai/kite/wire"
+)
+
+func TestAliyunCreateUsesApprovedQuote(t *testing.T) {
+	vault := &mcpTestCredentialVault{RelayPlugin: frameTestPlugin{name: "aliyun-quote-fixture"}}
+	app, router, _ := setupMCP(t, vault)
+	web := relaytestHTTP(router, "alice")
+	price := "0.021258"
+	var acquired, attached, released, bound, detached bool
+	var runCount, groupReads int
+	var run url.Values
+	releaseActions := []string{}
+	app.mcp.upstream.outbound.client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+		response := func(body string) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		}
+		if req.URL.Hostname() == "api.cloudflare.com" {
+			if req.Method != "GET" || req.URL.Path != "/client/v4/ips" || req.Header.Get("Authorization") != "" {
+				return nil, fmt.Errorf("unexpected Cloudflare network source request")
+			}
+			return response(`{"success":true,"result":{"ipv4_cidrs":["173.245.48.0/20"],"ipv6_cidrs":["2400:cb00::/32"],"etag":"fixture"}}`)
+		}
+		if err := req.ParseForm(); err != nil {
+			return nil, err
+		}
+		args := req.PostForm
+		switch args.Get("Action") {
+		case "QueryAccountBalance":
+			return response(`{"Success":true,"Data":{"AvailableAmount":"200.00","Currency":"CNY"}}`)
+		case "DescribeAvailableResource":
+			if args.Get("SpotStrategy") != "SpotAsPriceGo" || args.Get("SpotDuration") != "0" {
+				return nil, fmt.Errorf("spot inventory request lost strategy or duration")
+			}
+			return response(`{"AvailableZones":{"AvailableZone":[
+				{"ZoneId":"us-west-1a","StatusCategory":"WithoutStock"},
+				{"ZoneId":"us-west-1b","StatusCategory":"WithStock","AvailableResources":{"AvailableResource":[{"Type":"InstanceType","SupportedResources":{"SupportedResource":[{"Value":"ecs.e-c1m2.large","StatusCategory":"WithStock"}]}}]}}
+			]}}`)
+		case "DescribeSpotAdvice":
+			return response(`{"AvailableSpotZones":{"AvailableSpotZone":[
+				{"ZoneId":"us-west-1a","AvailableSpotResources":{"AvailableSpotResource":[{"InstanceType":"ecs.e-c1m2.large","InterruptionRate":0.1}]}},
+				{"ZoneId":"us-west-1b","AvailableSpotResources":{"AvailableSpotResource":[{"InstanceType":"ecs.e-c1m2.large","InterruptionRate":2.06}]}}
+			]}}`)
+		case "DescribePrice":
+			compute := price
+			if args.Get("SpotStrategy") == "" {
+				compute = "0.2362"
+			}
+			return response(fmt.Sprintf(`{"PriceInfo":{"Price":{"TradePrice":0.05278,"Currency":"CNY","DetailInfos":{"DetailInfo":[{"Resource":"instanceType","TradePrice":%s},{"Resource":"systemDisk","TradePrice":0.02916}]}}}}`, compute))
+		case "GetPayAsYouGoPrice":
+			module, cost := args.Get("ModuleList.1.ModuleCode"), "0.5"
+			if module == "InstanceRent" {
+				cost = "0.03"
+				if strings.Contains(args.Get("ModuleList.1.Config"), "BindedECS:BINDED") {
+					cost = "0"
+				}
+			}
+			return response(fmt.Sprintf(`{"Data":{"Currency":"CNY","ModuleDetails":{"ModuleDetail":[{"ModuleCode":%q,"UnitPrice":0,"CostAfterDiscount":%s}]}},"Code":"Success","Success":true}`, module, cost))
+		case "DescribeVpcs":
+			return response(`{"TotalCount":0,"Vpcs":{"Vpc":[]}}`)
+		case "CreateVpc":
+			if args.Get("Tag.2.Value") != "cloudflare-https" || args.Get("Tag.3.Key") != "kite-call" {
+				return nil, fmt.Errorf("VPC missing ownership or call tags")
+			}
+			return response(`{"VpcId":"vpc-website"}`)
+		case "DescribeVSwitches":
+			return response(`{"TotalCount":0,"VSwitches":{"VSwitch":[]}}`)
+		case "CreateVSwitch":
+			if args.Get("VpcId") != "vpc-website" || args.Get("ZoneId") != "us-west-1b" || args.Get("Tag.3.Key") != "kite-call" {
+				return nil, fmt.Errorf("unexpected website subnet")
+			}
+			return response(`{"VSwitchId":"vsw-website"}`)
+		case "DescribeSecurityGroups":
+			return response(`{"SecurityGroups":{"SecurityGroup":[]}}`)
+		case "CreateSecurityGroup":
+			if args.Get("VpcId") != "vpc-website" || args.Get("SecurityGroupName") != "kite-servers-cf-https" || args.Get("Tag.3.Key") != "kite-call" {
+				return nil, fmt.Errorf("unexpected website security group")
+			}
+			return response(`{"SecurityGroupId":"sg-website"}`)
+		case "ModifySecurityGroupPolicy":
+			if args.Get("InnerAccessPolicy") != "Drop" {
+				return nil, fmt.Errorf("no internal isolation")
+			}
+			return response(`{"RequestId":"fixture"}`)
+		case "AuthorizeSecurityGroup":
+			if args.Get("Permissions.1.PortRange") != "443/443" || args.Get("Permissions.1.SourceCidrIp") != "173.245.48.0/20" {
+				return nil, fmt.Errorf("unexpected website ingress")
+			}
+			return response(`{"RequestId":"fixture"}`)
+		case "DescribeSecurityGroupAttribute":
+			groupReads++
+			return response(`{"InnerAccessPolicy":"Drop","Permissions":{"Permission":[{"Direction":"ingress","IpProtocol":"TCP","PortRange":"443/443","Policy":"Accept","SourceCidrIp":"173.245.48.0/20"}]}}`)
+		case "RunInstances":
+			runCount++
+			run = args
+			return response(`{"InstanceIdSets":{"InstanceIdSet":["i-fixture"]}}`)
+		case "DescribeInstances":
+			if released {
+				return response(`{"TotalCount":0,"Instances":{"Instance":[]}}`)
+			}
+			eip := "{}"
+			if bound {
+				eip = `{"AllocationId":"eip-fixture","IpAddress":"203.0.113.5"}`
+			}
+			return response(fmt.Sprintf(`{"TotalCount":1,"Instances":{"Instance":[{"InstanceId":"i-fixture","InstanceName":"fixture","Status":"Running","InstanceType":"ecs.e-c1m2.large","ImageId":"ubuntu-fixture","ZoneId":"us-west-1b","InstanceChargeType":"PostPaid","SpotStrategy":"SpotAsPriceGo","SpotDuration":0,"SpotInterruptionBehavior":"Stop","InternetMaxBandwidthOut":0,"EipAddress":%s,"SecurityGroupIds":{"SecurityGroupId":["sg-website"]}}]}}`, eip))
+		case "DescribeEipAddresses":
+			if !acquired {
+				return response(`{"TotalCount":0,"EipAddresses":{"EipAddress":[]}}`)
+			}
+			instance, status := "", "Available"
+			if bound {
+				instance, status = "i-fixture", "InUse"
+			}
+			return response(fmt.Sprintf(`{"TotalCount":1,"EipAddresses":{"EipAddress":[{"AllocationId":"eip-fixture","IpAddress":"203.0.113.5","Status":%q,"InstanceId":%q,"InstanceType":"EcsInstance","Bandwidth":"20","ISP":"BGP","InternetChargeType":"PayByTraffic","ChargeType":"PostPaid"}]}}`, status, instance))
+		case "AllocateEipAddress":
+			acquired = args.Get("Bandwidth") == "20" && args.Get("InternetChargeType") == "PayByTraffic" &&
+				args.Get("ISP") == "BGP" && args.Get("Tag.1.Value") == run.Get("ClientToken")
+			if !acquired {
+				return nil, fmt.Errorf("EIP allocation does not match approved spec")
+			}
+			return response(`{"AllocationId":"eip-fixture","EipAddress":"203.0.113.5"}`)
+		case "AssociateEipAddress":
+			attached = args.Get("AllocationId") == "eip-fixture" && args.Get("InstanceId") == "i-fixture"
+			bound = attached
+			return response(`{"RequestId":"fixture"}`)
+		case "DescribeDisks":
+			return response(`{"Disks":{"Disk":[{"DiskId":"d-fixture","DiskName":"system","Type":"system","Size":40,"Category":"cloud_essd_entry","DiskChargeType":"PostPaid","DeleteWithInstance":true}]}}`)
+		case "DescribeSnapshots":
+			return response(`{"Snapshots":{"Snapshot":[]}}`)
+		case "UnassociateEipAddress":
+			detached, bound = true, false
+			releaseActions = append(releaseActions, "unbind")
+			return response(`{"RequestId":"fixture"}`)
+		case "ReleaseEipAddress":
+			if !detached {
+				return nil, fmt.Errorf("EIP released while bound")
+			}
+			acquired = false
+			releaseActions = append(releaseActions, "release IP")
+			return response(`{"RequestId":"fixture"}`)
+		case "DeleteInstances":
+			released = true
+			releaseActions = append(releaseActions, "release ECS")
+			return response(`{"RequestId":"fixture"}`)
+		}
+		return nil, fmt.Errorf("unexpected Alibaba Cloud action %q", args.Get("Action"))
+	})
+
+	added := web.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: "aliyun", Scope: "user",
+		Fields: map[string]string{"access_key_id": "fixture-id", "access_key_secret": "fake"}, IdempotencyKey: "aliyun-quote"})
+	var service struct{ ServiceID string }
+	if added.Code != http.StatusOK || json.Unmarshal(added.Body.Bytes(), &service) != nil || service.ServiceID == "" {
+		t.Fatalf("add Alibaba Cloud fixture: %d %s", added.Code, added.Body)
+	}
+	tool := func(name, key, arguments string) (int, string, wire.OpsCallView) {
+		t.Helper()
+		response := web.Request(http.MethodPost, "/v1/ops/calls", gin.H{
+			"serviceId": service.ServiceID, "tool": name, "idempotencyKey": key, "arguments": json.RawMessage(arguments),
+		})
+		var result struct{ Call wire.OpsCallView }
+		_ = json.Unmarshal(response.Body.Bytes(), &result)
+		return response.Code, response.Body.String(), result.Call
+	}
+	confirm := func(call wire.OpsCallView) string {
+		t.Helper()
+		if call.Preview == nil || call.CallID == "" {
+			t.Fatal("missing approval")
+		}
+		return web.Request(http.MethodPost, "/v1/ops/calls/"+call.CallID+"/confirm",
+			gin.H{"previewHash": call.Preview.PreviewHash}).Body.String()
+	}
+	const args = `{"region":"us-west-1","instanceType":"ecs.e-c1m2.large","image":"ubuntu-fixture","diskGiB":40,"bandwidthMbps":20,"spot":{"strategy":"SpotAsPriceGo","durationHours":0,"interruption":"Stop"},"systemDiskCategory":"cloud_essd_entry","publicIp":"eip","ingress":"cloudflare-https","metadataTokens":"required","tags":{"lumenlan":"core-env"}}`
+	_, bad, _ := tool("quote_server", "", strings.Replace(args, "lumenlan", "kite-call", 1))
+	mcpCheck.Contains(t, bad, "mcp_input_invalid")
+	_, opened, stale := tool("create_server", "stale", args)
+	if stale.Preview == nil {
+		t.Fatalf("price preview: %s", opened)
+	}
+	mcpCheck.Contains(t, opened, "0.0213")
+	price = "0.032"
+	mcpCheck.Contains(t, confirm(stale), "ops_preview_stale")
+	mcpCheck.Equal(t, 0, runCount)
+
+	price = "0.021258"
+	_, _, approval := tool("create_server", "within-band", args)
+	changed, err := app.sealMCP("ops-call-args|"+approval.CallID, `{"region":"cn-hangzhou","instanceType":"changed","bandwidthMbps":1}`)
+	mcpCheck.NoError(t, err)
+	_, err = app.opsCalls().db.ExecContext(t.Context(), "UPDATE ops_calls SET args_ct=? WHERE id=?", changed, approval.CallID)
+	mcpCheck.NoError(t, err)
+	price = "0.024"
+	mcpCheck.Contains(t, confirm(approval), `"status":"succeeded"`)
+	mcpCheck.Equal(t, 1, groupReads)
+	mcpCheck.Equal(t, 1, runCount)
+	mcpCheck.True(t, acquired && attached)
+	mcpCheck.Equal(t, approval.CallID, run.Get("ClientToken"))
+	want := map[string]string{"RegionId": "us-west-1", "ZoneId": "us-west-1b", "InstanceType": "ecs.e-c1m2.large", "SpotStrategy": "SpotAsPriceGo",
+		"SpotDuration": "0", "SpotInterruptionBehavior": "Stop", "SystemDisk.Category": "cloud_essd_entry", "InternetMaxBandwidthOut": "0",
+		"HttpTokens": "required", "VSwitchId": "vsw-website", "SecurityGroupId": "sg-website", "Tag.2.Key": "lumenlan", "Tag.2.Value": "core-env"}
+	for field, value := range want {
+		mcpCheck.Equal(t, value, run.Get(field), field)
+	}
+	record, err := app.opsCalls().get(t.Context(), approval.CallID)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Contains(t, string(record.Result), `"computePerHour":0.024`)
+	mcpCheck.Contains(t, string(record.Result), `"eipId":"eip-fixture"`)
+	_, start, _ := tool("preview_start_server", "", `{"region":"us-west-1","instanceId":"i-fixture"}`)
+	mcpCheck.Contains(t, start, "0.0240")
+
+	_, _, release := tool("release_server", "release", `{"region":"us-west-1","instanceId":"i-fixture","deleteDisks":true,"releaseEip":true}`)
+	mcpCheck.Contains(t, confirm(release), `"status":"succeeded"`)
+	mcpCheck.Equal(t, []string{"unbind", "release IP", "release ECS"}, releaseActions)
+	// The real reconciliation entry must refuse to treat an ECS without its quoted EIP as settled.
+	_, err = app.opsCalls().db.ExecContext(t.Context(), "UPDATE ops_calls SET status='unknown',finished_at_ms=? WHERE id=?", time.Now().UnixMilli(), approval.CallID)
+	mcpCheck.NoError(t, err)
+	released = false
+	app.reconcileOpsCalls(t.Context(), time.Now())
+	record, err = app.opsCalls().get(t.Context(), approval.CallID)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "unknown", record.Status)
+}

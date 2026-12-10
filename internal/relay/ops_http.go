@@ -168,11 +168,18 @@ func (a *App) postOpsConnection(c *gin.Context) {
 	writeOpsReply(c, result, err)
 }
 
+func opsCatalogDescription(tool opscatalog.Tool) string {
+	if tool.Description.ZH != "" {
+		return tool.Description.ZH
+	}
+	return tool.Label.ZH
+}
+
 func catalogTools(entry opscatalog.Entry, svc mcpService) ([]mcpCatalogTool, error) {
 	tools := make([]mcpCatalogTool, 0, len(entry.Tools))
 	for _, definition := range entry.Tools {
 		tools = append(tools, mcpCatalogTool{
-			Name: definition.Name, Title: definition.Label.ZH, Description: definition.Label.ZH, InputSchema: definition.InputSchema,
+			Name: definition.Name, Title: definition.Label.ZH, Description: opsCatalogDescription(definition), InputSchema: definition.InputSchema,
 			Risk: definition.Risk, ReadOnly: definition.Risk == "read", Access: "open",
 		})
 	}
@@ -334,7 +341,7 @@ func (a *App) refreshOpsOfficialCatalog(ctx context.Context, svc mcpService, act
 	known, _ := a.mcp.catalog.Find(svc.CatalogID)
 	for _, extra := range known.Tools {
 		if !slices.ContainsFunc(tools, func(t mcpCatalogTool) bool { return t.Name == extra.Name }) {
-			tools = append(tools, mcpCatalogTool{Name: extra.Name, Title: extra.Label.ZH, Description: extra.Label.ZH,
+			tools = append(tools, mcpCatalogTool{Name: extra.Name, Title: extra.Label.ZH, Description: opsCatalogDescription(extra),
 				InputSchema: extra.InputSchema, ReadOnly: extra.Risk == "read", Risk: extra.Risk, Access: "open"})
 		}
 	}

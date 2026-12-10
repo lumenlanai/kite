@@ -44,9 +44,13 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		var body string
 		switch req.PostForm.Get("Action") {
 		case "DescribeInstances":
-			body = `{"TotalCount":1,"Instances":{"Instance":[{"InstanceId":"i-fixture","InstanceName":"Fixture","Status":"Running","InstanceType":"ecs.e-c1m1.large","ImageId":"ubuntu-fixture","ZoneId":"cn-hangzhou-h","PublicIpAddress":{"IpAddress":["192.0.2.12"]}}]}}`
+			body = `{"TotalCount":1,"Instances":{"Instance":[{"InstanceId":"i-fixture","InstanceName":"Fixture","Status":"Running","InstanceType":"ecs.e-c1m1.large","ImageId":"ubuntu-fixture","ZoneId":"cn-hangzhou-h","SpotStrategy":"NoSpot","InstanceChargeType":"PostPaid","InternetMaxBandwidthOut":5,"PublicIpAddress":{"IpAddress":["192.0.2.12"]}}]}}`
+		case "DescribeDisks":
+			body = `{"Disks":{"Disk":[{"DiskId":"d-fixture","Type":"system","Size":40,"Category":"cloud_essd_entry","DiskChargeType":"PostPaid"}]}}`
+		case "DescribeEipAddresses":
+			body = `{"TotalCount":0,"EipAddresses":{"EipAddress":[]}}`
 		case "DescribePrice":
-			body = `{"PriceInfo":{"Price":{"TradePrice":1.23,"Currency":"CNY"}}}`
+			body = `{"PriceInfo":{"Price":{"TradePrice":1.23,"Currency":"CNY","DetailInfos":{"DetailInfo":[{"Resource":"instanceType","TradePrice":1.20},{"Resource":"systemDisk","TradePrice":0.03}]}}}}`
 		default:
 			body = `{"Success":true,"Data":{"AvailableAmount":"200.00","Currency":"CNY"}}`
 		}

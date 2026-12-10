@@ -195,6 +195,8 @@ type ReconcileTarget struct {
 	Region       string   `json:"region"`
 	InstanceID   string   `json:"instanceId"`
 	DeleteGroups []string `json:"deleteGroups,omitempty"`
+	ReleaseEIPID string   `json:"releaseEipId,omitempty"`
+	NeedsEIP     bool     `json:"needsEip,omitempty"`
 }
 
 func WithReconcileTarget(ctx context.Context, target ReconcileTarget) context.Context {
