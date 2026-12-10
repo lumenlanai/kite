@@ -5,6 +5,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { t } from '../../i18n'
 import { toast, toastError } from '../../composables/useToast'
 import { opsApi, opsErrorText } from '../../api/ops'
+import { lt } from '../../util/opsFormat'
 import type { OpsConnection, OpsPolicy, OpsToolView } from '../../wire/events'
 import { OPS_DEFAULT_POLICY } from './opsEntry'
 import OpsTierPicker from './OpsTierPicker.vue'
@@ -22,6 +23,8 @@ async function save() {
   try {
     const conn = await opsApi.setPolicy(props.serviceId, policy.value)
     toast(t('ops.policy.saved', { name: props.name }))
+    // 服务端把某一档夹回「需确认」时附了说明：再用一条浮层告诉用户，不占页面位置。
+    if (conn.policyAdjustment) toast(lt(conn.policyAdjustment.message))
     emit('saved', conn)
     emit('close')
   } catch (e) {

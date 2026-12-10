@@ -50,9 +50,6 @@ const BY_CODE: Record<string, MessageKey> = {
   server_quota_exceeded: 'ops.err.quotaExceeded',
   server_release_blocked: 'ops.err.releaseBlocked',
   server_release_unknown: 'ops.err.releaseUnknown',
-  ops_not_allowed: 'ops.err.notAllowed',
-  ops_policy_invalid: 'ops.err.policyInvalid',
-  ops_policy_forbidden: 'ops.err.policyForbidden',
 }
 
 /** 错误码 → 用户语言的一句话；认不得的码、非本模块的错误一律走兜底。 */
