@@ -2,12 +2,13 @@
 // 运维页：左栏是已连接的服务，右侧是选中那家的费用 / 资源 / 操作记录；「全部」看各家合计与全部操作记录。
 // 区块只按连接器目录声明的 provides 出现（前端没有任何按厂商分支）。整页高度固定，只有表格体滚动（往下滚到底再取下一页）；
 // 提示一律浮层，不往文档流里插条幅。
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { locale, t, type MessageKey } from '../i18n'
 import { toast, toastError } from '../composables/useToast'
 import { newKey } from '../util/idempotencyKey'
-import { ecoProductUrl } from '../api/config'
+import { config, ecoProductUrl } from '../api/config'
+import { useWebCapsStore } from '../stores/webCaps'
 import { OpsApiError, opsApi, opsErrorText } from '../api/ops'
 import { useDecisionsStore } from '../stores/decisions'
 import { HEALTH_KEY, RISK_KEY, lt, opsList, opsMoney, opsTime, vaultParams } from '../util/opsFormat'
@@ -15,6 +16,7 @@ import type { OpsBilling, OpsCallView, OpsCatalogEntry, OpsConnection, OpsProvid
 import { OPS_NAV_KEY } from '../components/ops/opsEntry'
 import type { ScopeOption } from '../components/mcp/McpServiceDialog.vue'
 import AddConnectionDialog from '../components/ops/AddConnectionDialog.vue'
+import OpsPolicyDialog from '../components/ops/OpsPolicyDialog.vue'
 import ServerReleaseDialog from '../components/ops/ServerReleaseDialog.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import KSelect, { type KOption } from '../components/ui/KSelect.vue'
@@ -249,7 +251,7 @@ async function act(r: OpsResource, a: OpsResourceAction) {
 const pendingLines = computed(() => {
   const pv = pending.value?.call.preview
   const q = pv?.quote
-  const price = q ? [`${opsMoney(q.unit)}${t(`ops.per.${q.per}` as MessageKey)}${q.monthlyEstimate ? ` · ${t('decision.ops.monthly', { amount: opsMoney(q.monthlyEstimate) })}` : ''}`] : []
+  const price = q ? [`${opsMoney(q.unit)}${t(`ops.per.${q.per}` as MessageKey)}${q.monthlyEstimate ? ` · ${t('decision.ops.monthly', { amount: opsMoney(q.monthlyEstimate) })}` : ''}`, ...(q.bandwidth && q.bandwidthPer === 'GB' ? [t('ops.quote.traffic', { price: opsMoney(q.bandwidth) })] : [])] : []
   return [...price, ...(pv?.lines ?? []).map(lt)]
 })
 async function confirmPending(yes: boolean) {
@@ -272,6 +274,24 @@ async function confirmPending(yes: boolean) {
     toastError(e instanceof OpsApiError && e.code === 'ops_preview_stale' ? t('ops.err.previewStale') : opsErrorText(e))
   }
 }
+// ── 权限：连好之后改「允许智能体做什么」 ──
+const policyOpen = ref(false)
+const caps = useWebCapsStore()
+
+// 开发环境的示例页（地址带 opsDemo=1）：按小面板的选择定「凭据保管 / 直接填写」，并显示小面板。
+const DemoBar = import.meta.env.DEV ? defineAsyncComponent(() => import('../components/ops/OpsDemoBar.vue')) : undefined
+const demoOn = ref(false)
+if (import.meta.env.DEV && config.mock) {
+  void import('../api/opsMock').then((m) => {
+    if (!m.opsDemoOn()) return
+    const personal = m.demoMode() === 'personal'
+    caps.ops = true
+    caps.mcpCredentialVault = !personal
+    caps.mcpMachineEgress = personal
+    demoOn.value = true
+  })
+}
+
 const memberOptions = computed<KOption[]>(() => [{ value: '', label: t('ops.filter.all') }, ...members.value.map((m) => ({ value: m, label: m }))])
 const title = computed(() => t(OPS_NAV_KEY))
 </script>
@@ -349,6 +369,7 @@ const title = computed(() => t(OPS_NAV_KEY))
               <span v-else class="ops-acct ops-health" :data-h="cur.health" data-testid="ops-health-line">{{ healthLine.msg }} <button v-if="healthLine.action" type="button" class="ops-link" @click="healthLine.run()">{{ healthLine.action }}</button></span>
             </div>
             <span class="ops-cap big" :data-h="cur.health" data-testid="ops-health-cap">{{ healthName(cur) }}</span>
+            <button v-if="entryOf(cur)" type="button" class="ops-btn sm" data-testid="ops-policy-open" @click="policyOpen = true">{{ t('ops.policy.open') }}</button>
             <button type="button" class="ops-btn sm" data-testid="ops-settings" @click="openSettings(cur.serviceId)">{{ t('ops.settings') }}</button>
           </div>
 
@@ -422,7 +443,13 @@ const title = computed(() => t(OPS_NAV_KEY))
       </main>
     </div>
 
+    <component :is="DemoBar" v-if="demoOn && DemoBar" />
     <AddConnectionDialog v-if="addOpen" :preset="addPreset" :catalog="catalog" :scope-options="props.scopeOptions" @close="addOpen = false" @connected="onConnected" />
+    <OpsPolicyDialog
+      v-if="policyOpen && cur && entryOf(cur)"
+      :service-id="cur.serviceId" :name="cur.name" :tools="entryOf(cur)?.tools ?? []" :policy="cur.policy" :editable="cur.policyEditable !== false"
+      @saved="load(true)" @close="policyOpen = false"
+    />
     <ServerReleaseDialog v-if="releaseRow?.deviceId" :server-id="releaseRow.deviceId" :name="releaseRow.name" @close="releaseRow = null" @released="load(true)" />
     <ConfirmDialog
       :open="!!pending"
@@ -506,7 +533,7 @@ const title = computed(() => t(OPS_NAV_KEY))
 .ops-table .nm { font-weight: 550; }
 .dim { color: var(--ink-faint); }
 .nowrap { white-space: nowrap; }
-.ops-tstate { flex: 1; display: grid; place-items: center; align-content: center; gap: 6px; color: var(--ink-faint); font-size: 13px; }
+.ops-tstate { flex: 0 0 auto; display: grid; place-items: center; align-content: start; gap: 6px; padding: 28px 12px; color: var(--ink-faint); font-size: 13px; }
 .ops-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; background: var(--teal); vertical-align: 1px; }
 .ops-dot[data-s='stopped'], .ops-dot[data-s='unknown'] { background: var(--line-2); }
 .ops-dot[data-s='pending'], .ops-dot[data-s='warning'] { background: var(--gold); }

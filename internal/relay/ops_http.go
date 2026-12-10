@@ -28,6 +28,7 @@ func (a *App) registerOpsRoutes(web *gin.RouterGroup) {
 	web.GET("/ops/catalog", a.getOpsCatalog)
 	web.GET("/ops/overview", a.getOpsOverview)
 	web.GET("/ops/connections/:serviceId/resources", a.getOpsResources)
+	web.PATCH("/ops/connections/:serviceId/policy", a.patchOpsPolicy)
 	web.GET("/ops/calls", a.getOpsCalls)
 	web.POST("/ops/connections", a.postOpsConnection)
 	web.POST("/ops/connections/:serviceId/test", a.testOpsConnection)
@@ -60,7 +61,7 @@ func (a *App) getOpsOverview(c *gin.Context) {
 	if !ok {
 		return
 	}
-	value, err := a.opsOverview(c.Request.Context(), actor, c.Query("scope"), c.Query("refresh") == "1")
+	value, err := a.opsOverview(c.Request.Context(), actor, c.Query("scope"), c.Query("refresh") == "1", nil)
 	writeOpsReply(c, value, err)
 }
 
@@ -69,7 +70,7 @@ func (a *App) getOpsResources(c *gin.Context) {
 	if !ok {
 		return
 	}
-	view, err := a.opsResources(c.Request.Context(), actor, c.Param("serviceId"), c.Query("kind"), c.Query("cursor"))
+	view, err := a.opsResources(c.Request.Context(), actor, c.Param("serviceId"), c.Query("kind"), c.Query("cursor"), nil)
 	writeOpsReply(c, view, err)
 }
 
@@ -124,7 +125,7 @@ func (a *App) listOpsCalls(ctx context.Context, actor string, filters opsFilters
 			svc, _ = a.mcp.store.getService(ctx, call.ServiceID)
 			services[call.ServiceID] = svc
 		}
-		page.Calls = append(page.Calls, a.opsCallView(call, svc))
+		page.Calls = append(page.Calls, a.opsCallView(call, svc, actor))
 	}
 	return page, nil
 }
@@ -148,6 +149,7 @@ type opsConnectionInput struct {
 	ScopeID        string            `json:"scopeId"`
 	Fields         map[string]string `json:"fields"`
 	WriteMode      string            `json:"writeMode"`
+	Policy         *wire.OpsPolicy   `json:"policy"`
 	EgressMachine  string            `json:"egressMachineId"`
 	IdempotencyKey string            `json:"idempotencyKey"`
 }
@@ -186,13 +188,25 @@ func (a *App) createOpsConnection(ctx context.Context, actor string, input opsCo
 	if err != nil {
 		return nil, err
 	}
-	if input.WriteMode != "" && input.WriteMode != "direct" && input.WriteMode != "ask" ||
-		input.IdempotencyKey == "" || len(input.IdempotencyKey) > 128 {
+	policy := defaultOpsPolicy()
+	if input.Policy != nil {
+		policy = *input.Policy
+	} else if input.WriteMode != "" {
+		if input.WriteMode != "direct" && input.WriteMode != "ask" {
+			return nil, mcpFailure("mcp_input_invalid", "writeMode")
+		}
+		policy.Write = input.WriteMode
+	}
+	policy, adjustment, err := opsPolicyInput(policy)
+	if err != nil {
+		return nil, err
+	}
+	if input.IdempotencyKey == "" || len(input.IdempotencyKey) > 128 {
 		return nil, mcpFailure("mcp_input_invalid", "")
 	}
 	id := "mcp_" + uuid.NewSHA1(uuid.NameSpaceURL, []byte(opsDigest([]byte(actor), []byte(input.IdempotencyKey)))).String()
 	svc := mcpService{ID: id, Scope: scope, ScopeID: scopeID, CatalogID: entry.ID, Name: entry.ID, DisplayName: entry.Name.ZH, Endpoint: entry.Endpoint,
-		State: "enabled", CreatedBy: actor, AuthKind: "token", WriteMode: input.WriteMode, EgressMachineID: input.EgressMachine, CreatedAt: mcpNow(), UpdatedAt: mcpNow()}
+		State: "enabled", CreatedBy: actor, AuthKind: "token", Policy: policy, EgressMachineID: input.EgressMachine, CreatedAt: mcpNow(), UpdatedAt: mcpNow()}
 	if entry.Auth.Header != nil {
 		svc.Auth.TokenHeader, svc.Auth.TokenPrefix = entry.Auth.Header.Name, entry.Auth.Header.Prefix
 	}
@@ -294,6 +308,12 @@ func (a *App) createOpsConnection(ctx context.Context, actor string, input opsCo
 		a.notifyMCPChanged(ctx, nil)
 	}
 	result := gin.H{"serviceId": id}
+	if adjustment != nil {
+		result["policy"] = svc.Policy
+		if svc.Policy.Delete == adjustment.Applied {
+			result["policyAdjustment"] = adjustment
+		}
+	}
 	if svc.Auth.ServerKey != nil {
 		result["serverTargetId"] = svc.Auth.ServerKey.TargetID
 	}
@@ -501,12 +521,12 @@ func (a *App) postOpsCall(c *gin.Context) {
 		writeOpsReply(c, nil, err)
 		return
 	}
-	if opsGate(svc, tool, "web", true) {
+	if opsGate(svc, tool, "web", true, false) == opsAsk {
 		call, _, err = a.openOpsCall(ctx, call, svc, tool, args, "", input.IdempotencyKey)
 		if err != nil {
 			a.recordDeniedOpsCall(ctx, call, opsFailureCode(err))
 		}
-		writeOpsReply(c, gin.H{"status": "needs_confirmation", "call": a.opsCallView(call, svc)}, err)
+		writeOpsReply(c, gin.H{"status": "needs_confirmation", "call": a.opsCallView(call, svc, actor)}, err)
 		return
 	}
 	call.Status = "running"
@@ -519,7 +539,7 @@ func (a *App) postOpsCall(c *gin.Context) {
 	if err == nil {
 		err = executionErr
 	}
-	writeOpsReply(c, gin.H{"status": "done", "call": a.opsCallView(call, svc), "result": result}, err)
+	writeOpsReply(c, gin.H{"status": "done", "call": a.opsCallView(call, svc, actor), "result": result}, err)
 }
 
 func (a *App) postOpsAnswer(c *gin.Context, reject bool) {
@@ -540,7 +560,7 @@ func (a *App) postOpsAnswer(c *gin.Context, reject bool) {
 		err = mcpFailure(call.Code, "")
 	}
 	svc, _ := a.mcp.store.getService(ctx, call.ServiceID)
-	writeOpsReply(c, gin.H{"call": a.opsCallView(call, svc), "result": call.Result}, err)
+	writeOpsReply(c, gin.H{"call": a.opsCallView(call, svc, actor), "result": call.Result}, err)
 }
 
 func writeOpsReply(c *gin.Context, value any, err error) {
@@ -553,10 +573,12 @@ func writeOpsReply(c *gin.Context, value any, err error) {
 	switch code {
 	case "mcp_tool_unknown", "mcp_service_not_found", "ops_catalog_unknown":
 		status = http.StatusNotFound
-	case "ops_not_approver", "ops_permission_denied":
+	case "ops_not_approver", "ops_permission_denied", "ops_policy_forbidden", "ops_not_allowed":
 		status = http.StatusForbidden
-	case "ops_call_settled", "ops_call_expired", "ops_preview_stale", "ops_needs_you", "ops_needs_presence", "mcp_credential_gone":
+	case "ops_call_settled", "ops_call_expired", "ops_preview_stale", "ops_policy_stale", "ops_needs_you", "ops_needs_presence", "mcp_credential_gone":
 		status = http.StatusConflict
+	case "ops_policy_invalid":
+		status = http.StatusBadRequest
 	case "ops_pending_limit":
 		status = http.StatusTooManyRequests
 	}
@@ -593,14 +615,16 @@ func (a *App) answerOpsDecision(c *gin.Context) {
 	}
 	call, err := a.answerOpsCall(ctx, id, actor, hash, input.Answer == "reject")
 	svc, _ := a.mcp.store.getService(ctx, call.ServiceID)
-	writeOpsReply(c, a.opsCallView(call, svc), err)
+	writeOpsReply(c, a.opsCallView(call, svc, actor), err)
 }
 
 func (a *App) callOpsTool(ctx context.Context, who mcpCaller, method string, raw json.RawMessage) (any, error) {
 	bad := mcpFailure("mcp_input_invalid", "")
 	switch method {
 	case sessiontools.GetOpsOverview:
-		return a.opsOverview(ctx, who.member, "", false)
+		return a.opsOverview(ctx, who.member, "", false, &who)
+	case sessiontools.SetOpsPolicy:
+		return a.setOpsPolicy(ctx, who, raw)
 	case sessiontools.ListOpsCatalog:
 		return gin.H{"entries": a.opsViews()}, nil
 	case sessiontools.ListOpsResources:
@@ -612,7 +636,7 @@ func (a *App) callOpsTool(ctx context.Context, who mcpCaller, method string, raw
 		if decodeActionArguments(raw, &input) != nil || input.ServiceID == "" {
 			return nil, bad
 		}
-		return a.opsResources(ctx, who.member, input.ServiceID, input.Kind, input.Cursor)
+		return a.opsResources(ctx, who.member, input.ServiceID, input.Kind, input.Cursor, &who)
 	case sessiontools.ListOpsCalls:
 		var input opsFilters
 		if decodeActionArguments(raw, &input) != nil {
@@ -641,7 +665,7 @@ func (a *App) callOpsTool(ctx context.Context, who mcpCaller, method string, raw
 			return nil, mcpFailure("mcp_tool_unknown", "")
 		}
 		svc, _ := a.mcp.store.getService(ctx, call.ServiceID)
-		return gin.H{"call": a.opsCallView(call, svc), "result": call.Result}, nil
+		return gin.H{"call": a.opsCallView(call, svc, who.member), "result": call.Result}, nil
 	case sessiontools.ConnectOpsService:
 		var input struct {
 			CatalogID string         `json:"catalogId"`

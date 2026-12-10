@@ -78,7 +78,8 @@ func opsTimestamp(ms int64) sql.NullInt64 { return sql.NullInt64{Int64: ms, Vali
 func opsEquivalentCall(ctx context.Context, tx *sql.Tx, call opsCall) (opsCall, error) {
 	return scanOpsCall(tx.QueryRowContext(ctx, "SELECT "+opsCallColumns+` FROM ops_calls
 		WHERE service_id=? AND member=? AND tool=? AND args_sha=? AND idem_key IS NOT NULL
-		AND (idem_key=? OR (created_at_ms>=? AND status NOT IN ('stale','expired','unknown')))
+		AND (idem_key=? OR (created_at_ms>=? AND status NOT IN ('stale','expired','unknown')
+			AND (tool<>'kite.set_policy' OR status='awaiting_confirmation')))
 		ORDER BY (idem_key=?) DESC, created_at_ms DESC, id DESC LIMIT 1`,
 		call.ServiceID, call.Member, call.Tool, call.ArgsSHA, call.IdemKey,
 		call.CreatedAt-opsApprovalTTL.Milliseconds(), call.IdemKey))
@@ -106,7 +107,11 @@ func (s opsCallStore) claim(ctx context.Context, tx *sql.Tx, call opsCall, actor
 }
 
 func (s opsCallStore) receipt(ctx context.Context, call opsCall, from string) error {
-	result, err := s.db.ExecContext(ctx, `UPDATE ops_calls SET status=?,code=?,result_json=?,args_ct=NULL,finished_at_ms=?
+	return settleOpsCall(ctx, s.db, call, from)
+}
+
+func settleOpsCall(ctx context.Context, writer mcpSQLWriter, call opsCall, from string) error {
+	result, err := writer.ExecContext(ctx, `UPDATE ops_calls SET status=?,code=?,result_json=?,args_ct=NULL,finished_at_ms=?
 		WHERE id=? AND status=?`, call.Status, mcpNullableString(call.Code), []byte(call.Result), call.FinishedAt, call.ID, from)
 	return mcpRequireWrite(result, err)
 }
@@ -124,6 +129,12 @@ func opsDecisionIDs(ctx context.Context, q interface {
 		err := row.Scan(&id)
 		return id, err
 	})
+}
+
+func (s opsCallStore) decisionFor(ctx context.Context, callID, actor string) (string, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, "SELECT decision_id FROM ops_call_decisions WHERE call_id=? AND approver=?", callID, actor).Scan(&id)
+	return id, err
 }
 
 func (s opsCallStore) approver(ctx context.Context, callID, actor string) (bool, error) {

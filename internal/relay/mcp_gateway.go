@@ -128,7 +128,11 @@ func (a *App) mcpServicesList(ctx context.Context, identity mcpSessionIdentity) 
 			return list, err
 		}
 		for _, tool := range tools {
+			tool = a.opsCurrentToolRisk(s, tool)
 			if tool.Access == "blocked" || (!a.opsEnabled() && !identity.attended && !tool.ReadOnly) {
+				continue
+			}
+			if a.opsEnabled() && opsPolicyFor(s, tool) == "off" {
 				continue
 			}
 			mine := e.toolState(s, tool, access)
@@ -239,6 +243,7 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 		return reject(mcpFailureCode(err))
 	}
 	if ops {
+		tool = a.opsCurrentToolRisk(service, tool)
 		call.setTool(service, tool, input.Arguments)
 		if service.Scope != "user" && call.Via == "session" {
 			call.Via = "team_member"
@@ -307,7 +312,11 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 		}
 		input.Arguments = normalized
 		call.setTool(service, tool, normalized)
-		confirm := opsGate(service, tool, call.Via, identity.attended)
+		verdict := opsGate(service, tool, call.Via, identity.attended, true)
+		if verdict == opsDeny {
+			return reject("ops_not_allowed")
+		}
+		confirm := verdict == opsAsk
 		if !confirm && call.Risk != "read" {
 			confirm, err = a.opsCalls().priorUnknown(ctx, call)
 			if err != nil {
@@ -405,6 +414,8 @@ func (a *App) mcpDenial(code string, s mcpService, t mcpCatalogTool, en bool) *w
 		d.Next = agenttext.T(locale, "mcp.grant.next", nil)
 	case "mcp_attended_required":
 		d.Next = agenttext.T(locale, "mcp.attended.next", nil)
+	case "ops_not_allowed":
+		d.Next = agenttext.T(locale, "ops.error.ops_not_allowed", nil)
 	}
 	return d
 }

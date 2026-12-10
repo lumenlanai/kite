@@ -406,6 +406,10 @@ func TestPersonalMCPBindAndCall(t *testing.T) {
 				} else {
 					body = `{"Success":true,"Data":{"PretaxAmount":172.98,"Currency":"CNY","Items":{"Item":[{"ProductName":"ECS","PretaxAmount":172.98}]}}}`
 				}
+			case "ecs.cn-hangzhou.aliyuncs.com":
+				body = `{"TotalCount":1,"Instances":{"Instance":[{"InstanceId":"i-addr","Status":"Running","PublicIpAddress":{"IpAddress":["192.0.2.4"]},"EipAddress":{"IpAddress":"198.51.100.7"},"VpcAttributes":{"PrivateIpAddress":{"IpAddress":["10.3.0.4"]}}}]}}`
+			case "open.volcengineapi.com":
+				body = `{"Result":{"TotalCount":1,"Instances":[{"InstanceId":"i-addr","Status":"Running","EipAddress":{"IpAddress":"203.0.113.8"},"NetworkInterfaces":[{"PrimaryIpAddress":"10.3.0.4"}]}]}}`
 			case "billing.volcengineapi.com":
 				body = `{"ResponseMetadata":{"Action":"QueryBalanceAcct"},"Result":{"AvailableBalance":"77.01","Currency":"CNY"}}`
 			case "api.postmarkapp.com":
@@ -463,6 +467,14 @@ func TestPersonalMCPBindAndCall(t *testing.T) {
 			mcpCheck.Equal(t, wire.ActionToolStatusOK, called.Status, called.Message)
 			mcpCheck.Contains(t, string(called.Data), item.want)
 			assertRedacted(string(called.Data))
+			want := map[string]string{"aliyun": `"publicAddresses":["192.0.2.4","198.51.100.7"]`, "volcengine": `"publicAddresses":["203.0.113.8"]`}[item.vendor]
+			if want != "" {
+				addresses := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall,
+					wire.MCPServicesCall{Name: item.vendor + "__list_resources"})
+				mcpCheck.Equal(t, wire.ActionToolStatusOK, addresses.Status, addresses.Message)
+				mcpCheck.Contains(t, string(addresses.Data), want)
+				mcpCheck.NotContains(t, string(addresses.Data), "10.3.0.4")
+			}
 		}
 		for _, runnerArgs := range []string{`{}`, `{"org":"fixture"}`, `{"owner":"fixture","repo":"example"}`} {
 			called := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall,
@@ -1085,6 +1097,30 @@ func TestMCPChangesNeedUserDecision(t *testing.T) {
 	catalog.mu.Lock()
 	mcpCheck.Equal(t, 0, catalog.callAttempts, "stale approval must not call the upstream")
 	catalog.mu.Unlock()
+
+	app.sshDB, app.sshServersOn = app.mcp.store.db, true
+	server, err := app.createSSHServer(t.Context(), "user-alice", wire.SSHServerCreateRequest{
+		Scope: wire.SSHServerScope{Kind: "personal"}, Name: "Ops terminal fixture", Host: "192.0.2.4",
+		Port: 22, Username: "fixture", AuthMethod: "key", IdempotencyKey: "ops-terminal-fixture",
+	})
+	mcpCheck.NoError(t, err)
+	sshDB := app.sshDB
+	t.Cleanup(func() {
+		_, err := sshDB.ExecContext(context.WithoutCancel(t.Context()), "DELETE FROM ssh_servers WHERE id=?", server.ServerID)
+		mcpCheck.NoError(t, err)
+	})
+	before := len(app.hostedSessions("user-alice", server.ServerID))
+	var shellLink struct{ URL, ServerID, Name string }
+	mcpCheck.True(t, client.Tool(t, "kite_open_device_shell", gin.H{"serverId": server.ServerID}, &shellLink))
+	mcpCheck.Equal(t, "/ops?terminal=open&server="+server.ServerID, shellLink.URL)
+	mcpCheck.Equal(t, server.ServerID, shellLink.ServerID)
+	mcpCheck.Equal(t, "Ops terminal fixture", shellLink.Name)
+	mcpCheck.Equal(t, before, len(app.hostedSessions("user-alice", server.ServerID)))
+	both := httpError(client, "kite_open_device_shell", gin.H{"serverId": server.ServerID, "machine": "m-mcp-fixture"})
+	encoded, err := json.Marshal(both)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Contains(t, string(encoded), "invalid_arguments")
+	mcpCheck.False(t, relaytestHTTP(r, "bob").Tool(t, "kite_open_device_shell", gin.H{"serverId": server.ServerID}, nil))
 
 	// 指定成员：解码处校验、预览字段原样带出、名单变了走「预览已过期」。
 	policy := &mcpTestPolicy{RelayPlugin: frameTestPlugin{name: "mcp-policy-members"},

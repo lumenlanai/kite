@@ -1,0 +1,295 @@
+package relay
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/lumenlanai/kite/ext"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/wire"
+)
+
+type opsPolicyTestTeam struct{ opsTestApprovers }
+
+func (opsPolicyTestTeam) HasSharedCredential(context.Context, string) (bool, error) {
+	return true, nil
+}
+
+func (opsPolicyTestTeam) SharedCredential(context.Context, string) (*ext.OpsCredential, error) {
+	return ext.NewOpsCredential(map[string][]byte{
+		"access_key_id": []byte("ops-team-fixture"), "access_key_secret": []byte("ops-team-fixture-secret"),
+	})
+}
+
+func TestOpsPolicyGatesAgents(t *testing.T) {
+	org := &mcpTestPolicy{RelayPlugin: frameTestPlugin{name: "ops-policy-team"}, scopes: map[string]ext.MCPScope{
+		"user-admin": {Active: true}, "user-alice": {Active: true},
+	}}
+	app, router, daemon := setupMCP(t, opsPolicyTestTeam{opsTestApprovers{mcpTestPolicy: org, approvers: []string{"user-admin"}}})
+	web := relaytestHTTP(router, "alice")
+	const session = "s-mcp-fixture"
+	var upstreamCalls atomic.Int32
+	app.mcp.upstream.outbound.client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+		upstreamCalls.Add(1)
+		if err := req.ParseForm(); err != nil {
+			return nil, err
+		}
+		var body string
+		switch req.PostForm.Get("Action") {
+		case "DescribeInstances":
+			body = `{"TotalCount":1,"Instances":{"Instance":[{"InstanceId":"i-fixture","InstanceName":"Fixture","Status":"Running","InstanceType":"ecs.e-c1m1.large","ImageId":"ubuntu-fixture","ZoneId":"cn-hangzhou-h","PublicIpAddress":{"IpAddress":["192.0.2.12"]}}]}}`
+		case "DescribePrice":
+			body = `{"PriceInfo":{"Price":{"TradePrice":1.23,"Currency":"CNY"}}}`
+		default:
+			body = `{"Success":true,"Data":{"AvailableAmount":"200.00","Currency":"CNY"}}`
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	added := web.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: "aliyun", Scope: "user",
+		Fields: map[string]string{"access_key_id": "ops-policy-fixture", "access_key_secret": "policy-fixture-secret"}, IdempotencyKey: "ops-policy"})
+	mcpCheck.Equal(t, 200, added.Code, added.Body.String())
+	var service struct{ ServiceID string }
+	mcpCheck.NoError(t, json.Unmarshal(added.Body.Bytes(), &service))
+	mcpCheck.NotEmpty(t, service.ServiceID)
+	path := "/v1/ops/connections/" + service.ServiceID + "/policy"
+	deniedPolicy := gin.H{"read": "off", "write": "off", "cost": "off", "delete": "off", "unrated": "off"}
+	saved := web.Request(http.MethodPatch, path, gin.H{"policy": deniedPolicy, "idempotencyKey": "deny-agents"})
+	if saved.Code != 200 {
+		t.Errorf("policy update: want 200, got %d: %s", saved.Code, saved.Body.String())
+	}
+	frame := func(t *testing.T, name string, args any) wire.ActionToolResponse {
+		t.Helper()
+		return mcpTestCall(t, app, daemon, session, name, args)
+	}
+	cost := wire.MCPServicesCall{Name: "aliyun__start_server", Arguments: json.RawMessage(`{"region":"cn-hangzhou","instanceId":"i-fixture"}`)}
+	t.Run("session cost", func(t *testing.T) {
+		got := frame(t, wire.MethodMCPServicesCall, cost)
+		mcpCheck.Equal(t, "ops_not_allowed", got.ErrorCode, got.Message)
+		list := frame(t, wire.MethodMCPServicesList, nil)
+		mcpCheck.NotContains(t, string(list.Data), "aliyun__start_server")
+	})
+	t.Run("other agent tiers", func(t *testing.T) {
+		_, err := app.opsCalls().db.ExecContext(t.Context(), "UPDATE mcp_service_tools SET risk=NULL WHERE service_id=? AND tool_name='ensure_network'", service.ServiceID)
+		mcpCheck.NoError(t, err)
+		for _, name := range []string{"aliyun__get_account", "aliyun__stop_server", "aliyun__release_server", "aliyun__ensure_network"} {
+			got := frame(t, wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: name})
+			mcpCheck.Equal(t, "ops_not_allowed", got.ErrorCode, name)
+		}
+	})
+	t.Run("overview", func(t *testing.T) {
+		got := frame(t, sessiontools.GetOpsOverview, gin.H{})
+		mcpCheck.Contains(t, string(got.Data), `"access":"not_allowed"`)
+		mcpCheck.NotContains(t, string(got.Data), `"billing":`)
+		mcpCheck.NotContains(t, string(got.Data), `"resources":`)
+	})
+	t.Run("resources", func(t *testing.T) {
+		got := frame(t, sessiontools.ListOpsResources, gin.H{"serviceId": service.ServiceID})
+		mcpCheck.Contains(t, string(got.Data), `"access":"not_allowed"`)
+		mcpCheck.Contains(t, string(got.Data), `"rows":[]`)
+		mcpCheck.NotContains(t, string(got.Data), "i-fixture")
+	})
+	t.Run("external MCP", func(t *testing.T) {
+		token := web.AgentBearer(t, "Ops reader", "machines.read")
+		client := relaytestHTTP(router, token)
+		rpc := func(name string, args any) string {
+			w := client.Request(http.MethodPost, "/v1/mcp", gin.H{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+				"params": gin.H{"name": name, "arguments": args}})
+			mcpCheck.Equal(t, 200, w.Code, w.Body.String())
+			return w.Body.String()
+		}
+		mcpCheck.Contains(t, rpc("kite_call_mcp_tool", cost), `"code":"ops_not_allowed"`)
+		var read wire.OpsResources
+		mcpCheck.True(t, client.Tool(t, "kite_list_ops_resources", gin.H{"serviceId": service.ServiceID}, &read))
+		mcpCheck.Equal(t, "not_allowed", read.Access)
+		mcpCheck.Equal(t, []wire.OpsResource{}, read.Rows)
+	})
+	t.Run("internal Open", func(t *testing.T) {
+		for _, test := range []struct {
+			agent        bool
+			status, code string
+		}{{true, "denied", "ops_not_allowed"}, {false, "succeeded", ""}} {
+			out, err := app.MCP().Ops().Open(t.Context(), ext.OpsInternalCall{
+				Owner: "user-alice", Member: "user-alice", ServiceID: service.ServiceID, Tool: "quote_server",
+				Args: json.RawMessage(`{"region":"cn-hangzhou","instanceType":"ecs.e-c1m1.large","zone":"cn-hangzhou-h","image":"ubuntu-fixture"}`),
+				Via:  "internal", Agent: test.agent,
+			})
+			mcpCheck.Equal(t, test.status, out.Status, err)
+			mcpCheck.Equal(t, test.code, out.Code)
+		}
+	})
+	t.Run("read denial records the caller", func(t *testing.T) {
+		for _, want := range []struct{ tool, via string }{
+			{"kite_get_ops_overview", "session"}, {"kite_list_ops_resources", "session"},
+			{"kite_list_ops_resources", "external"}, {"start_server", "session"}, {"start_server", "external"},
+		} {
+			var count int
+			err := app.opsCalls().db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM ops_calls
+				WHERE service_id=? AND tool=? AND via=? AND status='denied' AND code='ops_not_allowed'`,
+				service.ServiceID, want.tool, want.via).Scan(&count)
+			mcpCheck.NoError(t, err)
+			mcpCheck.Equal(t, 1, count, want)
+		}
+		mcpCheck.Equal(t, int32(1), upstreamCalls.Load(), "only the system quote may reach the vendor")
+	})
+	t.Run("U10 browser owner and agent use the same read policy", func(t *testing.T) {
+		agent := frame(t, sessiontools.ListOpsResources, gin.H{"serviceId": service.ServiceID})
+		mcpCheck.Contains(t, string(agent.Data), `"access":"not_allowed"`)
+		mcpCheck.Contains(t, string(agent.Data), `"rows":[]`)
+		resources := web.Request(http.MethodGet, "/v1/ops/connections/"+service.ServiceID+"/resources", nil)
+		mcpCheck.Equal(t, 200, resources.Code, resources.Body.String())
+		mcpCheck.Contains(t, resources.Body.String(), "i-fixture")
+		mcpCheck.NotContains(t, resources.Body.String(), "not_allowed")
+		call := web.Request(http.MethodPost, "/v1/ops/calls", gin.H{"serviceId": service.ServiceID, "tool": "start_server", "arguments": cost.Arguments})
+		mcpCheck.Equal(t, 200, call.Code, call.Body.String())
+		mcpCheck.Contains(t, call.Body.String(), `"status":"needs_confirmation"`)
+	})
+	t.Run("terminal projection is outside the overview cache", func(t *testing.T) {
+		app.sshDB, app.sshServersOn = app.mcp.store.db, true
+		read := func() wire.OpsResource {
+			t.Helper()
+			res := web.Request(http.MethodGet, "/v1/ops/overview", nil)
+			mcpCheck.Equal(t, 200, res.Code, res.Body.String())
+			var view wire.OpsOverview
+			mcpCheck.NoError(t, json.Unmarshal(res.Body.Bytes(), &view))
+			mcpCheck.Len(t, view.Connections, 1)
+			mcpCheck.Len(t, view.Connections[0].Resources.Rows, 1)
+			return view.Connections[0].Resources.Rows[0]
+		}
+		initial := read().Terminal
+		mcpCheck.Equal(t, "not_joined", initial.State)
+		mcpCheck.True(t, initial.Joinable)
+		upstreamBefore := upstreamCalls.Load()
+		var want string
+		for i, name := range []string{"old", "new"} {
+			ssh, err := app.createSSHServer(t.Context(), "user-alice", wire.SSHServerCreateRequest{
+				Scope: wire.SSHServerScope{Kind: "personal"}, Name: name, Host: "192.0.2.12", Port: 2200 + i,
+				Username: name, AuthMethod: "key", IdempotencyKey: "link-" + name,
+			})
+			mcpCheck.NoError(t, err)
+			_, err = app.sshDB.ExecContext(t.Context(), "UPDATE ssh_servers SET created_at_ms=? WHERE id=?", i+1, ssh.ServerID)
+			mcpCheck.NoError(t, err)
+			want = ssh.ServerID
+			t.Cleanup(func() {
+				_, err := app.sshDB.ExecContext(context.WithoutCancel(t.Context()), "DELETE FROM ssh_servers WHERE id=?", ssh.ServerID)
+				mcpCheck.NoError(t, err)
+			})
+		}
+		linked := read().Terminal
+		mcpCheck.Equal(t, "needs_fix", linked.State)
+		mcpCheck.Equal(t, want, linked.ServerID)
+		mcpCheck.Equal(t, "192.0.2.12", linked.Address)
+		mcpCheck.Equal(t, upstreamBefore, upstreamCalls.Load(), "linker results must not be cached with the resource rows")
+	})
+	t.Run("invalid cost mode", func(t *testing.T) {
+		invalid := gin.H{"read": "off", "write": "off", "cost": "direct", "delete": "off", "unrated": "off"}
+		got := web.Request(http.MethodPatch, path, gin.H{"policy": invalid, "idempotencyKey": "invalid-mode"})
+		mcpCheck.Equal(t, 400, got.Code, got.Body.String())
+		mcpCheck.Contains(t, got.Body.String(), "ops_policy_invalid")
+		_, err := app.opsCalls().db.ExecContext(t.Context(), "UPDATE mcp_services SET cost_mode='direct' WHERE id=?", service.ServiceID)
+		mcpCheck.True(t, err != nil, "the MySQL enum must reject direct for cost")
+	})
+	t.Run("irreversible operations always ask", func(t *testing.T) {
+		policy := gin.H{"read": "off", "write": "direct", "cost": "off", "delete": "direct", "unrated": "off"}
+		written := web.Request(http.MethodPatch, path, gin.H{"policy": policy, "idempotencyKey": "delete-cap"})
+		mcpCheck.Equal(t, 200, written.Code, written.Body.String())
+		var connection wire.OpsConnection
+		mcpCheck.NoError(t, json.Unmarshal(written.Body.Bytes(), &connection))
+		mcpCheck.Equal(t, "ask", connection.Policy.Delete)
+		mcpCheck.True(t, connection.PolicyAdjustment != nil)
+		mcpCheck.Equal(t, "direct", connection.PolicyAdjustment.Requested)
+		mcpCheck.Equal(t, "ask", connection.PolicyAdjustment.Applied)
+		mcpCheck.Contains(t, connection.PolicyAdjustment.Message.ZH, "必须逐次确认")
+		fromAgent := frame(t, "kite_set_ops_policy", gin.H{"serviceId": service.ServiceID, "policy": policy, "reason": "Change permissions"})
+		mcpCheck.Equal(t, wire.ActionToolStatusOK, fromAgent.Status, fromAgent.Message)
+		mcpCheck.Contains(t, string(fromAgent.Data), `"policyAdjustment":`)
+		// Earlier catalogs could leave a direct write classification on a stored tool.
+		_, err := app.opsCalls().db.ExecContext(t.Context(), `UPDATE mcp_service_tools
+			SET risk='write',write_mode='direct' WHERE service_id=? AND tool_name='release_server'`, service.ServiceID)
+		mcpCheck.NoError(t, err)
+		release := frame(t, wire.MethodMCPServicesCall, wire.MCPServicesCall{
+			Name: "aliyun__release_server", Arguments: json.RawMessage(`{"region":"cn-hangzhou","instanceId":"i-fixture"}`),
+		})
+		mcpCheck.Equal(t, wire.ActionToolStatusOK, release.Status, release.Message)
+		mcpCheck.Contains(t, string(release.Data), `"status":"needs_confirmation"`)
+	})
+	t.Run("agent changes are atomic", func(t *testing.T) {
+		set := func(policy gin.H, reason string) map[string]any {
+			got := frame(t, "kite_set_ops_policy", gin.H{"serviceId": service.ServiceID, "policy": policy, "reason": reason})
+			mcpCheck.Equal(t, wire.ActionToolStatusOK, got.Status, got.Message)
+			var value map[string]any
+			mcpCheck.NoError(t, json.Unmarshal(got.Data, &value))
+			return value
+		}
+		read := func() wire.OpsPolicy {
+			current, err := app.mcp.store.getService(t.Context(), service.ServiceID)
+			mcpCheck.NoError(t, err)
+			return current.Policy
+		}
+		patch := func(policy gin.H, key string) {
+			got := web.Request(http.MethodPatch, path, gin.H{"policy": policy, "idempotencyKey": key})
+			mcpCheck.Equal(t, 200, got.Code, got.Body.String())
+		}
+		initial := gin.H{"read": "off", "write": "off", "cost": "off", "delete": "ask", "unrated": "off"}
+		target := gin.H{"read": "direct", "write": "off", "cost": "off", "delete": "off", "unrated": "off"}
+		patch(initial, "set-initial")
+		request := set(target, "Show resources and forbid deletion")
+		mcpCheck.Equal(t, "needs_confirmation", request["status"])
+		mcpCheck.Equal(t, "off", read().Read)
+		mcpCheck.Equal(t, "ask", read().Delete)
+		id, ok := request["decisionId"].(string)
+		mcpCheck.True(t, ok && strings.HasPrefix(id, "mx_"))
+		patch(deniedPolicy, "change-during-approval")
+		stale := web.Request(http.MethodPost, "/v1/decisions/"+id+"/answer", gin.H{"answer": "confirm"})
+		mcpCheck.Equal(t, 409, stale.Code, stale.Body.String())
+		mcpCheck.Contains(t, stale.Body.String(), "ops_policy_stale")
+		mcpCheck.Equal(t, "off", read().Read)
+		request = set(target, "Show resources after permissions changed")
+		allowed := web.Request(http.MethodPost, "/v1/decisions/"+request["decisionId"].(string)+"/answer", gin.H{"answer": "confirm"})
+		mcpCheck.Equal(t, 200, allowed.Code, allowed.Body.String())
+		mcpCheck.Contains(t, allowed.Body.String(), `"status":"succeeded"`)
+		mcpCheck.Equal(t, "direct", read().Read)
+		before := upstreamCalls.Load()
+		out, err := app.MCP().Ops().Open(t.Context(), ext.OpsInternalCall{
+			Owner: "user-alice", Member: "user-alice", ServiceID: service.ServiceID,
+			Tool: "quote_server", Via: "internal", Agent: true, PolicyOnly: true,
+		})
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, "succeeded", out.Status)
+		mcpCheck.Equal(t, before, upstreamCalls.Load())
+		mcpCheck.Equal(t, "succeeded", set(deniedPolicy, "Hide resources again")["status"])
+		mcpCheck.Equal(t, "off", read().Read)
+	})
+	t.Run("member session and member web", func(t *testing.T) {
+		admin := relaytestHTTP(router, "admin")
+		input := gin.H{"catalogId": "aliyun", "scope": "org", "policy": deniedPolicy, "idempotencyKey": "ops-org-policy",
+			"fields": gin.H{"access_key_id": "ops-team-fixture", "access_key_secret": "ops-team-fixture-secret"}}
+		added := admin.Request(http.MethodPost, "/v1/ops/connections", input)
+		mcpCheck.Equal(t, 200, added.Code, added.Body.String())
+		var shared struct{ ServiceID string }
+		mcpCheck.NoError(t, json.Unmarshal(added.Body.Bytes(), &shared))
+		org.scopes["user-bob"] = ext.MCPScope{Active: true, TeamID: "A", Services: []string{shared.ServiceID}}
+		origin := seedOwnedMachine(app, "user-bob", "m-ops-member", "")
+		const memberSession = "s-ops-member"
+		mcpCheck.NoError(t, app.sessions.Start(wire.SessionStarted{SessionID: memberSession, MachineID: "m-ops-member", Agent: "codex", StartedBy: "user-bob", TUI: true}))
+		denied := mcpTestCall(t, app, origin, memberSession, wire.MethodMCPServicesCall, cost)
+		mcpCheck.Equal(t, "ops_not_allowed", denied.ErrorCode)
+		member := relaytestHTTP(router, "bob")
+		website := member.Request(http.MethodPost, "/v1/ops/calls", gin.H{"serviceId": shared.ServiceID, "tool": "start_server", "arguments": cost.Arguments})
+		mcpCheck.Equal(t, 200, website.Code, website.Body.String())
+		mcpCheck.Contains(t, website.Body.String(), `"status":"needs_confirmation"`)
+		patch := member.Request(http.MethodPatch, "/v1/ops/connections/"+shared.ServiceID+"/policy",
+			gin.H{"policy": deniedPolicy, "idempotencyKey": "member-patch"})
+		mcpCheck.Equal(t, 403, patch.Code, patch.Body.String())
+		mcpCheck.Contains(t, patch.Body.String(), "ops_policy_forbidden")
+		agentPatch := mcpTestCall(t, app, origin, memberSession, sessiontools.SetOpsPolicy,
+			gin.H{"serviceId": shared.ServiceID, "policy": deniedPolicy, "reason": "Member request"})
+		mcpCheck.Equal(t, "ops_policy_forbidden", agentPatch.ErrorCode)
+	})
+}

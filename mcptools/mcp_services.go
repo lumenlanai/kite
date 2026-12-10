@@ -127,5 +127,5 @@ func IsMCPServiceRead(name string) bool {
 }
 
 func IsMCPServicePreview(name string) bool {
-	return name == PreviewMCPServiceChange || name == PreviewSkillChange || name == PreviewMCPLimitsChange || name == ConnectOpsService
+	return name == PreviewMCPServiceChange || name == PreviewSkillChange || name == PreviewMCPLimitsChange || name == ConnectOpsService || name == SetOpsPolicy
 }

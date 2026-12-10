@@ -115,6 +115,7 @@ function released() {
         <div v-if="preview?.quote" class="oc-price">
           <b>{{ opsMoney(preview.quote.unit) }}</b><span>{{ t(`ops.per.${preview.quote.per}`) }}</span>
           <small v-if="preview.quote.monthlyEstimate">{{ t('decision.ops.monthly', { amount: opsMoney(preview.quote.monthlyEstimate) }) }}</small>
+          <small v-if="preview.quote.bandwidth && preview.quote.bandwidthPer === 'GB'" data-testid="ops-quote-traffic">{{ t('ops.quote.traffic', { price: opsMoney(preview.quote.bandwidth) }) }}</small>
         </div>
         <ul v-if="lines.length || preview?.deletes?.length || preview?.keepsBilled?.length">
           <li v-for="(l, i) in lines" :key="`l${i}`">{{ l }}</li>

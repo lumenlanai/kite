@@ -417,7 +417,8 @@ func (a aliyun) resources(ctx context.Context, cred *OpsCredential, input cloudA
 			})
 			view.Rows = append(view.Rows, wire.OpsResource{ID: instance.InstanceID, Kind: "server", Name: instance.InstanceName,
 				Region: input.Region, State: strings.ToLower(instance.Status), Detail: instance.InstanceType, KiteManaged: managed,
-				Actions: []string{"start", "stop", "release"}})
+				PublicAddresses: opsPublicAddresses(instance.PublicIpAddress.IpAddress, instance.EipAddress.IpAddress),
+				Actions:         []string{"start", "stop", "release"}})
 		}
 	} else {
 		var action, collection, item, idField, name, product string

@@ -9,14 +9,17 @@ import type { OpsCatalogEntry, OpsConnection, OpsHealth, OpsProvide } from '../w
 // 判据 C8（运维页只按目录出区块）：把另一家换进来（换 id、换名字、provides 相同），页面节点结构逐个一致；
 // 没声明费用 / 资源的服务不出对应区块。费用读不到时原位说明、四格与区块高度结构不变。
 // 判据 C9（网页部分）：行上的开机先弹带报价的确认，同意只确认一次，结果走浮层、表格行数不变。
+// 判据 C12（网页部分）：从运维页打开连接弹框，产生费用一档没有「直接执行」，提交体带 policy。
 const h = vi.hoisted(() => ({
   catalog: [] as OpsCatalogEntry[],
   conns: [] as OpsConnection[],
   push: vi.fn(),
+  replace: vi.fn(),
+  query: {} as Record<string, string>,
 }))
 vi.mock('vue-router', () => ({
-  useRouter: () => ({ push: h.push, replace: vi.fn() }),
-  useRoute: () => ({ path: '/ops', query: {} }),
+  useRouter: () => ({ push: h.push, replace: h.replace }),
+  useRoute: () => ({ path: '/ops', get query() { return h.query } }),
 }))
 vi.mock('../api/ops', async (orig) => {
   const real = await orig<typeof import('../api/ops')>()
@@ -37,6 +40,8 @@ vi.mock('../api/ops', async (orig) => {
       })),
       confirm: vi.fn(async () => ({})),
       reject: vi.fn(async () => ({})),
+      connect: vi.fn(async () => h.conns[0] ?? { serviceId: 'svc_new', catalogId: 'a', name: 'Cloud A', account: 'acct', scope: 'user', health: 'ok', writeMode: 'direct' }),
+      test: vi.fn(async () => ({ serviceId: 'svc_new', catalogId: 'a', name: 'Cloud A', account: 'acct', scope: 'user', health: 'ok', writeMode: 'direct' })),
     },
   }
 })
@@ -50,6 +55,7 @@ const entry = (id: string, name: string, provides: OpsProvide[]): OpsCatalogEntr
 const money = (amountMinor: number) => ({ amountMinor, currency: 'CNY' })
 const conn = (catalogId: string, name: string, over: Partial<OpsConnection> = {}): OpsConnection => ({
   serviceId: `svc_${catalogId}`, catalogId, name, account: 'acct', scope: 'user', health: 'ok', writeMode: 'direct',
+  policy: { read: 'direct', write: 'direct', cost: 'ask', delete: 'ask', unrated: 'ask' }, policyEditable: true,
   billing: { status: 'ok', balance: money(10000), monthToDate: money(2500), forecast: money(8000), lastMonth: money(7000), items: [], fetchedAt: new Date().toISOString() },
   resources: { status: 'ok', total: 1, rows: [{ id: 'i-1', kind: 'server', name: 'web-1', state: 'stopped', actions: ['start', 'release'] }], fetchedAt: '2026-12-09T00:00:00Z' },
   ...over,
@@ -60,8 +66,8 @@ function skeleton(el: Element): string {
   const kids = [...el.children].map(skeleton).join('')
   return `<${el.tagName}${el.getAttribute('data-testid') ? `#${el.getAttribute('data-testid')}` : ''}.${el.className}>${kids}</>`
 }
-const mountPage = async () => {
-  const w = mount(OpsView, { global: { plugins: [createPinia()] }, attachTo: document.body })
+const mountPage = async (pinia = createPinia()) => {
+  const w = mount(OpsView, { global: { plugins: [pinia] }, attachTo: document.body })
   await flushPromises()
   return w
 }
@@ -72,10 +78,17 @@ const pickService = async (w: VueWrapper, id: string) => {
 const toasts = () => useToasts().items.value.map((x) => x.message)
 
 beforeEach(() => {
+  h.query = {}
+  h.replace.mockClear()
+  h.push.mockClear()
+  sessionStorage.clear()
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   setActivePinia(createPinia())
   for (const x of useToasts().items.value) dismissToast(x.id)
 })
 afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   locale.value = 'zh'
   document.body.innerHTML = ''
 })
@@ -152,5 +165,30 @@ it('行上开机先弹带报价的确认：同意只确认一次，结果走浮�
   expect(toasts()).toEqual(['已确认，结果会出现在操作记录里'])
   expect([rows(), w.findAll('[data-testid="ops-res-row"] button').map((b) => b.text())]).toEqual(before) // 浮层前后：行与按钮不变
   expect(w.text()).not.toContain('已确认')
+  w.unmount()
+})
+
+it('从运维页「添加服务」打开连接弹框：产生费用一档没有「直接执行」，改了写入档后提交体带 policy', async () => {
+  const risk = (name: string, r: 'read' | 'write' | 'cost' | 'delete') => ({ name, label: { zh: name, en: name }, risk: r })
+  const cat = { ...entry('a', 'Cloud A', ['billing', 'resources', 'activity']), fields: [{ key: 'token', label: { zh: '令牌', en: 'Token' }, secret: true }], tools: [risk('get', 'read'), risk('stop', 'write'), risk('create', 'cost'), risk('drop', 'delete')] }
+  h.catalog = [cat]
+  h.conns = []
+  const w = await mountPage()
+  await w.get('[data-testid="ops-add"]').trigger('click')
+  await flushPromises()
+  ;(document.querySelector('[data-testid="ops-cat-option"]') as HTMLElement).click()
+  await flushPromises()
+  const labels = (tier: string) => [...document.querySelectorAll(`[data-testid="ops-tier-${tier}"] button`)].map((b) => b.textContent)
+  expect(labels('write')).toEqual(['直接执行', '先问我', '不允许'])
+  expect(labels('cost')).toEqual(['先报价再问我', '不允许'])
+  expect(labels('delete')).toEqual(['先列清单再问我', '不允许'])
+  const token = document.querySelector('[data-testid="ops-add-field-token"]') as HTMLInputElement
+  token.value = 'secret'
+  token.dispatchEvent(new Event('input'))
+  ;(document.querySelector('[data-testid="ops-tier-write"] [data-m="ask"]') as HTMLElement).click()
+  await flushPromises()
+  ;(document.querySelector('[data-testid="ops-add-connect"]') as HTMLElement).click()
+  await flushPromises()
+  expect(opsApi.connect).toHaveBeenCalledWith(expect.objectContaining({ catalogId: 'a', fields: { token: 'secret' }, writeMode: 'ask', policy: { read: 'direct', write: 'ask', cost: 'ask', delete: 'ask', unrated: 'ask' } }))
   w.unmount()
 })

@@ -11,6 +11,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/wire"
 )
 
 type hostMCP struct{ a *App }
@@ -176,4 +177,9 @@ func (absentHooks) PreviewMCPScopeChange(context.Context, string, ext.MCPScopeCh
 
 func (absentHooks) ApplyMCPScopeChange(context.Context, string, ext.MCPScopeChange) error {
 	return errors.New("mcp_scope_forbidden")
+}
+
+// LinkServers exposes the core SSH matcher to an edition that also has its own servers.
+func (h hostMCP) LinkServers(ctx context.Context, actor, serviceID string, rows []wire.OpsResource) error {
+	return (defaultOpsServerLinker{h.a}).LinkServers(ctx, actor, serviceID, rows)
 }
