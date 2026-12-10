@@ -168,15 +168,46 @@ func (a *App) postOpsConnection(c *gin.Context) {
 	writeOpsReply(c, result, err)
 }
 
+func opsCatalogDescription(tool opscatalog.Tool) string {
+	if tool.Description.ZH != "" {
+		return tool.Description.ZH
+	}
+	return tool.Label.ZH
+}
+
 func catalogTools(entry opscatalog.Entry, svc mcpService) ([]mcpCatalogTool, error) {
 	tools := make([]mcpCatalogTool, 0, len(entry.Tools))
 	for _, definition := range entry.Tools {
 		tools = append(tools, mcpCatalogTool{
-			Name: definition.Name, Title: definition.Label.ZH, Description: definition.Label.ZH, InputSchema: definition.InputSchema,
+			Name: definition.Name, Title: definition.Label.ZH, Description: opsCatalogDescription(definition), InputSchema: definition.InputSchema,
 			Risk: definition.Risk, ReadOnly: definition.Risk == "read", Access: "open",
 		})
 	}
 	return tools, assignExposedNames(svc.Name, tools, nil)
+}
+
+// Keep existing connections on the shipped schema while retaining access overrides.
+func (a *App) currentOpsBuiltinTools(svc mcpService, rows []mcpCatalogTool) ([]mcpCatalogTool, error) {
+	entry, ok := a.mcp.catalog.Find(svc.CatalogID)
+	if !ok || entry.Endpoint != svc.Endpoint {
+		return rows, nil
+	}
+	current, err := catalogTools(entry, svc)
+	if err != nil {
+		return nil, err
+	}
+	prior := make(map[string]mcpCatalogTool, len(rows))
+	for _, row := range rows {
+		prior[row.Name] = row
+	}
+	for i := range current {
+		row := &current[i]
+		if old, ok := prior[row.Name]; ok {
+			row.Access, row.WriteMode, row.ReadOnly, row.Risk = old.Access, old.WriteMode, old.ReadOnly, old.Risk
+		}
+	}
+	err = assignExposedNames(svc.Name, current, prior)
+	return current, err
 }
 
 func (a *App) createOpsConnection(ctx context.Context, actor string, input opsConnectionInput) (gin.H, error) {
@@ -334,7 +365,7 @@ func (a *App) refreshOpsOfficialCatalog(ctx context.Context, svc mcpService, act
 	known, _ := a.mcp.catalog.Find(svc.CatalogID)
 	for _, extra := range known.Tools {
 		if !slices.ContainsFunc(tools, func(t mcpCatalogTool) bool { return t.Name == extra.Name }) {
-			tools = append(tools, mcpCatalogTool{Name: extra.Name, Title: extra.Label.ZH, Description: extra.Label.ZH,
+			tools = append(tools, mcpCatalogTool{Name: extra.Name, Title: extra.Label.ZH, Description: opsCatalogDescription(extra),
 				InputSchema: extra.InputSchema, ReadOnly: extra.Risk == "read", Risk: extra.Risk, Access: "open"})
 		}
 	}

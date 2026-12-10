@@ -13,6 +13,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/lumenlanai/kite/internal/acp"
+
 	"github.com/lumenlanai/kite/kit/durablefile"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
@@ -22,6 +24,7 @@ import (
 // transports supply the write operation and evidence of receipt, never a second ledger.
 const (
 	deliveryStageAccepted       = "fifo" // durable spelling retained for existing ledgers
+	deliveryStageHeld           = "held"
 	deliveryStageWriting        = "writing"
 	deliveryStageWritten        = "written"
 	deliveryStageResponded      = "responded"
@@ -272,10 +275,12 @@ func (l *deliveryLedger) ledgerRoom(now time.Time, extra int) (ok, changed bool)
 
 // report 是账本条目此刻对 relay 的回报：终态原样回；没有终态的按阶段回。
 func (e deliveryEntry) report(sessionID string) wire.TermDelivered {
-	res := wire.TermDelivered{SessionID: sessionID, DeliveryID: e.ID, Generation: e.Generation}
+	res := wire.TermDelivered{SessionID: sessionID, DeliveryID: e.ID, Generation: e.Generation, Via: e.Via}
 	switch {
 	case e.Outcome != "":
 		res.Outcome, res.Reason = e.Outcome, e.Reason
+	case e.Stage == deliveryStageHeld:
+		res.Outcome, res.Reason = wire.DeliverWaiting, wire.WaitAnswer
 	case e.Stage == deliveryStageWritten:
 		res.Outcome = wire.DeliverWritten
 	default:
@@ -304,6 +309,19 @@ type deliveryItem struct {
 	// answeredEarly records a provisional receipt during an in-progress write.
 	answeredEarly bool
 	turnKey       string
+	receiptGen    string
+	heldNative    bool
+	acpPending    *acp.Pending
+	predecessor   *deliveryItem
+	user          dshHistoryFact
+	receiptVia    string
+}
+
+func (it *deliveryItem) receiptGeneration() string {
+	if it.receiptGen != "" {
+		return it.receiptGen
+	}
+	return it.cmd.Generation
 }
 
 // advanceDelivery is the single receipt reducer (J2). Only source evidence can
@@ -348,6 +366,11 @@ type deliveryCore struct {
 	led        *deliveryLedger
 	fifo       *[]*deliveryItem
 	inflight   **deliveryItem
+	held       *[]*deliveryItem
+	prompts    *[]*deliveryItem
+	joinReady  func(wire.TermDeliver) bool
+	joinGate   func(wire.TermDeliver) bool
+	join       func(*deliveryItem) wire.TermDelivered
 	save       func() error
 	closed     func() bool
 	frozen     func() bool // R3: an upgrade drain froze writes; new inputs end as daemon_upgrading
@@ -359,20 +382,45 @@ type deliveryCore struct {
 	filter     func(string) string
 }
 
-func (c *deliveryCore) find(id string) *deliveryItem {
-	for _, it := range *c.fifo {
+func findDeliveryItem(items []*deliveryItem, id string) *deliveryItem {
+	for _, it := range items {
 		if it.id == id {
 			return it
 		}
 	}
 	return nil
 }
-func (c *deliveryCore) remove(it *deliveryItem) {
-	for i, f := range *c.fifo {
-		if f == it {
-			*c.fifo = append((*c.fifo)[:i], (*c.fifo)[i+1:]...)
-			break
+
+func (c *deliveryCore) find(id string) *deliveryItem {
+	if it := findDeliveryItem(*c.fifo, id); it != nil {
+		return it
+	}
+	if c.held != nil {
+		if it := findDeliveryItem(*c.held, id); it != nil {
+			return it
 		}
+	}
+	if c.prompts != nil {
+		return findDeliveryItem(*c.prompts, id)
+	}
+	return nil
+}
+
+func removeDeliveryItem(items []*deliveryItem, item *deliveryItem) []*deliveryItem {
+	for i, it := range items {
+		if it == item {
+			copy(items[i:], items[i+1:])
+			items[len(items)-1] = nil
+			return items[:len(items)-1]
+		}
+	}
+	return items
+}
+
+func (c *deliveryCore) remove(it *deliveryItem) {
+	*c.fifo = removeDeliveryItem(*c.fifo, it)
+	if c.held != nil {
+		*c.held = removeDeliveryItem(*c.held, it)
 	}
 	if it.timer != nil {
 		it.timer.Stop()
@@ -390,8 +438,14 @@ func (c *deliveryCore) upsert(it *deliveryItem, stage string) (idx int, existed 
 	if it.repl {
 		text = c.filter(it.cmd.Text)
 	}
-	e := deliveryEntry{ID: it.id, Generation: it.cmd.Generation, Hash: it.hash, Text: text, Stage: stage,
+	e := deliveryEntry{ID: it.id, Generation: it.receiptGeneration(), Hash: it.hash, Text: text, Stage: stage,
 		Source: it.source(), AcceptedAt: it.acceptedAt, Attachments: it.cmd.Attachments, Sender: it.sender}
+	if stage == deliveryStageHeld {
+		e.Text, e.Attachments, e.Sender = "", nil, nil
+	}
+	if it.heldNative {
+		e.Outcome, e.Reason = wire.DeliverWritten, wire.DeliverReasonNativeQueued
+	}
 	if it.hasDeadline {
 		e.Deadline = it.deadline
 	}
@@ -412,10 +466,19 @@ func (c *deliveryCore) revert(idx int, existed bool, old deliveryEntry) {
 }
 func (c *deliveryCore) reserved() int {
 	n := 0
-	for _, it := range *c.fifo {
-		if _, e := c.led.entry(it.id); e == nil {
-			n++
+	count := func(items []*deliveryItem) {
+		for _, it := range items {
+			if _, e := c.led.entry(it.id); e == nil {
+				n++
+			}
 		}
+	}
+	count(*c.fifo)
+	if c.held != nil {
+		count(*c.held)
+	}
+	if c.prompts != nil {
+		count(*c.prompts)
 	}
 	return n
 }
@@ -460,9 +523,14 @@ func (c *deliveryCore) accept(cmd wire.TermDeliver) wire.TermDelivered {
 		}
 		c.merge(it, cmd, now)
 		if _, e := c.led.entry(it.id); e != nil {
-			return e.report(c.id)
+			return c.reply(e.report(c.id))
 		}
-		res.Generation, res.Outcome, res.Reason = it.cmd.Generation, wire.DeliverWaiting, c.waitReason()
+		res.Generation, res.Outcome, res.Reason = it.receiptGeneration(), wire.DeliverWaiting, c.waitReason()
+		return c.reply(res)
+	}
+	joining := c.join != nil && cmd.Join && cmd.Generation != ""
+	if joining && !c.joinGate(cmd) {
+		res.Generation, res.Outcome, res.Reason = "", wire.DeliverWaiting, wire.WaitTurn
 		return c.reply(res)
 	}
 	if c.frozen != nil && c.frozen() {
@@ -475,7 +543,7 @@ func (c *deliveryCore) accept(cmd wire.TermDeliver) wire.TermDelivered {
 	if expired {
 		return fail("timeout")
 	}
-	if cmd.Generation == "" && c.available() && len(*c.fifo) == 0 && *c.inflight == nil {
+	if cmd.Generation == "" && (c.joinReady != nil && c.joinReady(cmd) || c.available() && len(*c.fifo) == 0 && *c.inflight == nil) {
 		res.Outcome = wire.DeliverReady
 		return c.reply(res)
 	}
@@ -489,12 +557,17 @@ func (c *deliveryCore) accept(cmd wire.TermDeliver) wire.TermDelivered {
 	it := &deliveryItem{id: cmd.DeliveryID, cmd: cmd, hash: hash, acceptedAt: now, stage: deliveryStageAccepted, attachments: cmd.Attachments}
 	if has {
 		it.deadline, it.hasDeadline = deadline, true
+	}
+	if joining {
+		return c.join(it)
+	}
+	if has {
 		c.arm(it, now)
 	}
 	*c.fifo = append(*c.fifo, it)
 	c.view(it, "fifo", "")
 	c.pump()
-	if c.find(it.id) == it {
+	if it.stage == deliveryStageAccepted && c.find(it.id) == it {
 		res.Outcome, res.Reason = wire.DeliverWaiting, c.waitReason()
 		return c.reply(res)
 	}
@@ -504,11 +577,11 @@ func (c *deliveryCore) accept(cmd wire.TermDeliver) wire.TermDelivered {
 	return res
 }
 func (c *deliveryCore) merge(it *deliveryItem, cmd wire.TermDeliver, now time.Time) {
-	if it.stage != deliveryStageAccepted {
+	if it.stage != deliveryStageAccepted || cmd.Join {
 		return
 	}
 	// A generation may be supplied once; replay cannot change the identity of an accepted input.
-	if it.cmd.Generation == "" {
+	if it.cmd.Generation == "" && it.receiptGen == "" {
 		it.cmd.Generation = cmd.Generation
 	}
 	if it.cmd.Generation == "" {
@@ -532,7 +605,7 @@ func (c *deliveryCore) arm(it *deliveryItem, now time.Time) {
 	it.timer = c.clock.AfterFunc(max(it.deadline.Sub(now), 0), func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if it.stage != deliveryStageAccepted || c.find(it.id) != it {
+		if (it.stage != deliveryStageAccepted && it.stage != deliveryStageHeld) || c.find(it.id) != it {
 			return
 		}
 		c.remove(it)
@@ -548,7 +621,7 @@ func (c *deliveryCore) pump() {
 			c.finish(it, wire.DeliverFailed, "timeout", true, false)
 			continue
 		}
-		if !it.repl && it.cmd.Generation == "" {
+		if !it.repl && it.cmd.Generation == "" && it.receiptGen == "" {
 			if !it.readyAsked {
 				it.readyAsked = true
 				c.emit(wire.TermDelivered{SessionID: c.id, DeliveryID: it.id, Outcome: wire.DeliverReady})
@@ -573,6 +646,11 @@ func (c *deliveryCore) pump() {
 func (c *deliveryCore) written(it *deliveryItem) {
 	it.stage = deliveryStageWritten
 	_, e := c.led.entry(it.id)
+	if e != nil && it.heldNative {
+		e.Stage = deliveryStageWritten
+		_ = c.save()
+		return
+	}
 	if e == nil || e.Stage == deliveryStageWritten && e.Outcome == "" || !advanceDelivery(e, wire.DeliverWritten, "", c.clock.Now(), false) {
 		return
 	}
@@ -602,10 +680,15 @@ func (l *deliveryLedger) advance(id, outcome, reason string, now time.Time, conf
 }
 func (c *deliveryCore) settle(it *deliveryItem, outcome, reason string, confirmed bool) bool {
 	if _, e := c.led.entry(it.id); e == nil && c.led.tombstone(it.id) == nil {
-		c.led.Entries = append(c.led.Entries, deliveryEntry{ID: it.id, Generation: it.cmd.Generation, Hash: it.hash, Source: it.source(), AcceptedAt: it.acceptedAt, Stage: it.stage})
+		c.led.Entries = append(c.led.Entries, deliveryEntry{ID: it.id, Generation: it.receiptGeneration(), Hash: it.hash, Source: it.source(), AcceptedAt: it.acceptedAt, Stage: it.stage})
 	}
 	if !c.led.advance(it.id, outcome, reason, c.clock.Now(), confirmed) {
 		return false
+	}
+	if it.receiptVia != "" {
+		if _, entry := c.led.entry(it.id); entry != nil {
+			entry.Via = it.receiptVia
+		}
 	}
 	_ = c.save()
 	return true
@@ -619,7 +702,7 @@ func (c *deliveryCore) finish(it *deliveryItem, outcome, reason string, emit, co
 		return false
 	}
 	if emit {
-		c.emit(wire.TermDelivered{SessionID: c.id, DeliveryID: it.id, Generation: it.cmd.Generation, Outcome: outcome, Reason: reason})
+		c.emit(wire.TermDelivered{SessionID: c.id, DeliveryID: it.id, Generation: it.receiptGeneration(), Outcome: outcome, Reason: reason, Via: it.receiptVia})
 	}
 	c.view(it, deliveryViewState(outcome, reason), reason)
 	return true
@@ -633,25 +716,32 @@ func (c *deliveryCore) cancel(cmd wire.TermDeliveryCancel) wire.TermDelivered {
 	if _, e := c.led.entry(cmd.DeliveryID); e != nil && (e.Outcome == wire.DeliverDelivered || e.Outcome == wire.DeliverFailed || e.Outcome == wire.DeliverNotConfirmed) {
 		return c.reply(e.report(c.id))
 	}
-	if it := c.find(cmd.DeliveryID); it != nil {
+	it := c.find(cmd.DeliveryID)
+	if it != nil && (it.stage == deliveryStageAccepted || it.stage == deliveryStageHeld) {
 		c.remove(it)
 		reason := "canceled"
 		if it.hasDeadline && !c.clock.Now().Before(it.deadline) {
 			reason = "timeout"
 		}
 		c.finish(it, wire.DeliverFailed, reason, false, false)
-		res.Outcome, res.Reason, res.Generation = wire.DeliverFailed, reason, it.cmd.Generation
+		res.Outcome, res.Reason, res.Generation = wire.DeliverFailed, reason, it.receiptGeneration()
 		c.pump()
 		return c.reply(res)
 	}
-	if it := *c.inflight; it != nil && it.id == cmd.DeliveryID {
+	if active := *c.inflight; active != nil && active.id == cmd.DeliveryID {
+		it = active
+	}
+	if it != nil {
 		if it.writeReturned {
-			res.Outcome, res.Generation = wire.DeliverWritten, it.cmd.Generation
+			if it.heldNative {
+				res.Reason = wire.DeliverReasonNativeQueued
+			}
+			res.Outcome, res.Generation = wire.DeliverWritten, it.receiptGeneration()
 			return c.reply(res)
 		}
 		it.answeredEarly = true
 		c.settle(it, wire.DeliverNotConfirmed, wire.DeliverReasonUncertain, false)
-		res.Outcome, res.Reason, res.Generation = wire.DeliverNotConfirmed, wire.DeliverReasonUncertain, it.cmd.Generation
+		res.Outcome, res.Reason, res.Generation = wire.DeliverNotConfirmed, wire.DeliverReasonUncertain, it.receiptGeneration()
 		return c.reply(res)
 	}
 	if _, e := c.led.entry(cmd.DeliveryID); e != nil {
@@ -707,6 +797,9 @@ func (c *deliveryCore) restore() (recovered []wire.TermDelivered) {
 			continue
 		}
 		switch e.Stage {
+		case deliveryStageHeld:
+			advanceDelivery(e, wire.DeliverFailed, wire.DeliverReasonReturnedToStaged, c.clock.Now(), false)
+			recovered = append(recovered, e.report(c.id))
 		case deliveryStageWriting, deliveryStageWritten:
 			advanceDelivery(e, wire.DeliverNotConfirmed, wire.DeliverReasonUncertain, c.clock.Now(), false)
 			if e.Source != "repl" {

@@ -80,3 +80,9 @@ func (a *App) handleAgentRunOptionsResponse(machineID string, frame wire.Frame) 
 	}
 	a.agentRunOptionReqs.deliver(machineID, response)
 }
+
+// labelAgentRunOptions uses the same catalog label rules as the read projections.
+func labelAgentRunOptions(agent string, response wire.AgentRunOptionsResponse) wire.AgentRunOptionsResponse {
+	response.ModelLabels = labelsForModelCatalog(agent, response.Models, "", response.ModelLabels)
+	return response
+}

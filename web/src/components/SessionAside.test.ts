@@ -6,7 +6,8 @@ import { kite } from '../api/ws'
 import { locale } from '../i18n'
 import { useFleetStore } from '../stores/fleet'
 import { useAsideState } from '../composables/useAsideState'
-import type { Machine, Session } from '../wire/view'
+import { fixtureAgent, fixtureMachine } from '../test/fleetFixture'
+import type { AgentInfo, Machine, Session } from '../wire/view'
 import SessionAside from './SessionAside.vue'
 
 // 对话页右栏的「对话」页签：任何对话里页签下面都直接是原有各节（Git 状态等），
@@ -64,7 +65,7 @@ describe('对话页右栏', () => {
     // 「审批方式」一行：起会话时定下的实际档。具体档显示该档的叫法；default 看这个智能体本来的默认；旧对话（没报档）不渲染。
     const agent = (name: string, caps: object) => ({ name, vendor: name, installed: true, state: 'idle', caps })
     useFleetStore().machines = [{ id: 'm1', online: true, owned: true, pending: 0, agents: [
-      agent('agy', { autoApproval: 'allow_all' }), agent('claude', { autoApproval: 'ask' }), agent('goose', { autoApproval: 'native', nativeNoPrompt: true }),
+      agent('agy', { autoApproval: 'allow_all', permissionModeInfo: [{ mode: 'bypassPermissions', kind: 'allow_all' }] }), agent('claude', { autoApproval: 'ask' }), agent('goose', { autoApproval: 'native', nativeNoPrompt: true }),
     ] }] as unknown as Machine[]
     const approval = async (name: string, permission?: string) => {
       const session = { ...base, agent: name, vendor: name, runtimeOptions: permission ? { permission, source: 'startup', at: '' } : undefined } as unknown as Session
@@ -79,6 +80,17 @@ describe('对话页右栏', () => {
     expect(await approval('claude', 'default')).toBe('审批方式：逐条确认')
     expect(await approval('goose', 'default')).toBe('审批方式：智能体自己的默认（不逐条询问）')
     expect(await approval('agy')).toBe('')
+
+    // 档位的叫法只来自后台给的说明（permissionModeInfo）：夹具里 claude 的 acceptEdits 是「自动接受改动」类；说明没了就显示档位原名。
+    const claudeWith = (change: (caps: NonNullable<AgentInfo['caps']>) => void) => {
+      const machine = fixtureMachine()
+      change(fixtureAgent(machine, 'claude').caps!)
+      useFleetStore().machines = [machine]
+    }
+    claudeWith(() => {})
+    expect(await approval('claude', 'acceptEdits')).toBe('审批方式：自动接受改动')
+    claudeWith((caps) => { delete caps.permissionModeInfo })
+    expect(await approval('claude', 'acceptEdits')).toBe('审批方式：acceptEdits')
     locale.value = 'en'
     expect(await approval('claude', 'default')).toBe('Approval：Asks each step')
     locale.value = 'zh'

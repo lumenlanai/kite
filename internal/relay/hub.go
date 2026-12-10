@@ -192,10 +192,15 @@ func (h *Hub) SendTermInputToDaemon(machineID, sessionID string, data []byte, or
 // SendInputJSONToDaemon 把一条承载用户输入的 JSON 帧（带 requestId 的 term.input、带代际的回车）发给某机器。
 // 队列用到 cap-8 时拒收（inputFull），给控制帧留格子，不因用户输入断连。
 func (h *Hub) SendInputJSONToDaemon(machineID string, f wire.Frame) inputResult {
+	return h.sendInputJSONToConnection(machineID, f, nil)
+}
+
+// A paste frame is encoded for the capabilities of the connection that receives it.
+func (h *Hub) sendInputJSONToConnection(machineID string, f wire.Frame, expected *wsConn) inputResult {
 	h.mu.RLock()
+	defer h.mu.RUnlock()
 	c, ok := h.daemons[machineID]
-	h.mu.RUnlock()
-	if !ok {
+	if !ok || expected != nil && c != expected {
 		return inputOffline
 	}
 	return c.enqueueInputJSON(f)
@@ -758,6 +763,14 @@ func (h *Hub) DaemonSupportsOpenCodeSwitch(machineID string) bool {
 	defer h.mu.RUnlock()
 	c, ok := h.daemons[machineID]
 	return ok && c.opencodeSwitchCap
+}
+
+// DaemonSupportsTermPaste reports whether the current connection accepts paste intent.
+func (h *Hub) DaemonSupportsTermPaste(machineID string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	c, ok := h.daemons[machineID]
+	return ok && c.termPasteCap
 }
 
 // DaemonSupportsTermInputReceipt：这台机器的 daemon 会对带 requestId 的 term.input 回 term.input.result。

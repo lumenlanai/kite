@@ -3,8 +3,8 @@
 // 要恢复，走「填写密钥」→ 框里默认的「继续使用……」，值还在，不用重新粘贴。
 import { useAgentKeyWords } from '../../composables/useAgentKeyWords'
 
-defineProps<{ failed?: boolean }>()
-const words = useAgentKeyWords()
+const props = defineProps<{ agent: string; failed?: boolean }>()
+const words = useAgentKeyWords(() => props.agent)
 </script>
 
 <template>

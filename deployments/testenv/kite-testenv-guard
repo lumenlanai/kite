@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+uid=$(id -u kite-agent)
+block() {
+    local table="$1"
+    shift
+    if ! "$table" -w -C OUTPUT -m owner --uid-owner "$uid" "$@" -j REJECT; then
+        "$table" -w -I OUTPUT 1 -m owner --uid-owner "$uid" "$@" -j REJECT
+    fi
+}
+
+block iptables -d 100.100.100.200/32
+block iptables -d 127.0.0.0/8 -p tcp --dport 8789
+block iptables -d 127.0.0.0/8 -p tcp --dport 3306
+block iptables -p tcp -m conntrack --ctorigdst 127.0.0.0/8 --ctorigdstport 3306
+block iptables -o docker0 -p tcp --dport 3306

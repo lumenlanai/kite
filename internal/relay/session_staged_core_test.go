@@ -15,6 +15,7 @@ import (
 	"github.com/gorilla/websocket"
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/internal/stagedq"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -192,10 +193,78 @@ func TestStagedListCorePath(t *testing.T) {
 			t.Fatalf("opening delivery did not cancel its turn: done=%v err=%v", done, err)
 		}
 	})
-	e := newStagedCoreEnv(t)
-	if l := e.list(); !l.Busy || !l.SendNow {
-		t.Fatalf("会话阶段在跑：列表应说忙、能在一轮中途收消息，got busy=%v sendNow=%v", l.Busy, l.SendNow)
+	for _, tc := range []struct {
+		name, agent, vendor, reported, observed, want string
+		acp, joined, caps, legacyJoin, nilHub         bool
+	}{
+		{"process_wins", "antigravity", "antigravity", "join", "none", "none", true, true, true, false, false},
+		{"acp_without_join", "antigravity", "antigravity", "join", "", "none", true, false, true, false, false},
+		{"acp_nil_hub", "antigravity", "antigravity", "join", "join", "none", true, true, true, false, true},
+		{"old_acp_caps", "antigravity", "antigravity", "", "", "none", true, true, true, true, false},
+		{"old_acp_no_caps", "antigravity", "antigravity", "", "", "none", true, true, false, false, false},
+		{"old_pty_caps", "claude-code", "claude-code", "", "", "terminal_queue", false, true, true, true, false},
+		{"old_pty_no_caps", "claude-code", "claude-code", "", "", "terminal_queue", false, true, false, false, false},
+		{"kimi", "", "kimi", "", "", "none", false, true, true, false, false},
+		{"vendor_fallback", "", "codex", "join", "", "join", false, true, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := newTestApp()
+			dc := seedOwnedMachine(app, "alice", "M1", "")
+			dc.termDeliverJoinCap = tc.joined
+			info := AgentInfo{Vendor: tc.vendor, Name: tc.vendor, Installed: true}
+			if tc.caps {
+				info.Caps = &wire.AgentCaps{SendNowMode: tc.reported, JoinRunningTurn: tc.legacyJoin, ACP: tc.acp}
+			}
+			app.registry.ApplyReportedAgents("M1", []AgentInfo{info}, MachineScope{})
+			event := wire.SessionStarted{SessionID: "cap", MachineID: "M1", Agent: tc.agent, Vendor: tc.vendor, Workspace: "/w", TUI: true, StartedBy: "alice"}
+			if tc.acp {
+				event.Transport = wire.SessionTransportACP
+			}
+			mustStartLegacySessionFixture(app.sessions, event)
+			if _, ok := app.prepareTurnStarted("cap"); !ok {
+				t.Fatal("session not running")
+			}
+			if tc.observed != "" {
+				_, err := app.sessions.SetRuntimeOptions("cap", wire.RuntimeOptions{Source: wire.RuntimeSourceSendNow, At: time.Now(), SendNowMode: tc.observed})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.nilHub {
+				app.hub = nil
+			}
+			view := app.stagedView("cap", stagedq.Empty())
+			if !view.Busy || view.SendNowMode != tc.want || view.SendNow != (tc.want != "none") {
+				t.Fatalf("wrong staged capability: %+v", view)
+			}
+		})
 	}
+	t.Run("capability_change_repushes_same_revision", func(t *testing.T) {
+		app, dc, s, _ := newSendNowRelay(t, "join")
+		out, err := app.stagedDo(context.Background(), s.ID, stagedq.Op{Kind: stagedq.OpStage, Message: stagedq.Message{
+			ID: "q", Text: "暂存消息", At: app.staged.nowMs(), Owner: "alice", Source: "web"}}, nil)
+		if err != nil || !out.OK {
+			t.Fatalf("stage: %+v %v", out, err)
+		}
+		web := fakeDaemonConn()
+		web.actor = "alice"
+		app.hub.addWeb(web)
+		update := mustFrame(t, wire.TypeSessionRuntimeOptions, wire.SessionRuntimeOptions{SessionID: s.ID, Options: wire.RuntimeOptions{
+			Source: wire.RuntimeSourceSendNow, At: time.Now(), SendNowMode: wire.SendNowNone}})
+		raw, err := json.Marshal(update)
+		if err != nil {
+			t.Fatal(err)
+		}
+		app.dispatchCurrentDaemonMessage("M1", dc, websocket.TextMessage, raw)
+		for _, frame := range collectDaemonFrames(web) {
+			var list wire.StagedList
+			if frame.Type == wire.TypeSessionStaged && frame.Decode(&list) == nil && list.Rev == out.List.Rev && !list.SendNow && list.SendNowMode == "none" {
+				return
+			}
+		}
+		t.Fatal("capability change did not repush the busy list")
+	})
+	e := newStagedCoreEnv(t)
 
 	// 一轮在跑：两条都进列表，不送。
 	for _, m := range []struct{ id, text string }{{"m1", "先看测试"}, {"m2", "再看文档"}} {

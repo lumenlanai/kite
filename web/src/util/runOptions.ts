@@ -3,7 +3,7 @@ import { effortLevelName, modelDisplayName } from './modelLabel'
 
 /** Only creation selectors mark defaults. Empty still submits no override to the CLI. */
 export function creationModelDefault(value: string | null | undefined, labels?: Readonly<Record<string, string>> | null): string {
-  if (['default', 'auto', 'inherit', 'opus', 'sonnet', 'haiku', 'fable', 'opusplan'].includes((value ?? '').trim().toLowerCase().replace(/\[1m\]$/, ''))) return t('runOptions.inherit')
+  if (['default', 'auto', 'inherit'].includes((value ?? '').trim().toLowerCase())) return t('runOptions.inherit')
   return value?.trim() ? t('runOptions.defaultChoice', { value: modelDisplayName(value, labels) }) : t('runOptions.inherit')
 }
 

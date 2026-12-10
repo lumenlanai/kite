@@ -36,10 +36,11 @@ type Request struct {
 }
 
 type Response struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id"`
-	Result  json.RawMessage `json:"result,omitempty"`
-	Error   *Error          `json:"error,omitempty"`
+	Sequence uint64          `json:"-"`
+	JSONRPC  string          `json:"jsonrpc"`
+	ID       json.RawMessage `json:"id"`
+	Result   json.RawMessage `json:"result,omitempty"`
+	Error    *Error          `json:"error,omitempty"`
 }
 
 type RequestHandler func(context.Context, Request) (any, *Error)
@@ -53,13 +54,18 @@ type Peer struct {
 
 	writeMu sync.Mutex
 	nextID  atomic.Int64
+	readSeq atomic.Uint64
 	mu      sync.Mutex
-	pending map[string]chan Response
+	pending map[string]*Pending
 	closed  chan struct{}
 	close   sync.Once
 
 	onRequest      RequestHandler
 	onNotification NotificationHandler
+
+	// AfterRespond runs only after a response has been successfully written.
+	// Set it before starting Serve.
+	AfterRespond func(method string)
 
 	// recent 记对端最近几帧的方法名（不含内容），供对端异常退出时的诊断日志用。
 	recentMu sync.Mutex
@@ -88,7 +94,7 @@ func (p *Peer) RecentMethods() []string {
 
 func NewPeer(in io.WriteCloser, out io.Reader, onRequest RequestHandler, onNotification NotificationHandler) *Peer {
 	return &Peer{
-		in: in, out: out, pending: make(map[string]chan Response), closed: make(chan struct{}),
+		in: in, out: out, pending: make(map[string]*Pending), closed: make(chan struct{}),
 		onRequest: onRequest, onNotification: onNotification,
 	}
 }
@@ -117,6 +123,7 @@ func (p *Peer) Serve(ctx context.Context) error {
 		} else {
 			p.noteFrame("response")
 		}
+		sequence := p.readSeq.Add(1)
 		switch {
 		case head.Method != "" && len(head.ID) > 0:
 			var req Request
@@ -134,6 +141,7 @@ func (p *Peer) Serve(ctx context.Context) error {
 		default:
 			var resp Response
 			if json.Unmarshal(line, &resp) == nil {
+				resp.Sequence = sequence
 				p.deliver(resp)
 			}
 		}
@@ -159,36 +167,50 @@ func (p *Peer) handleRequest(ctx context.Context, req Request) {
 	} else {
 		resp["result"] = result
 	}
-	_ = p.write(resp)
+	if p.write(resp) == nil && p.AfterRespond != nil {
+		p.AfterRespond(req.Method)
+	}
 }
 
 func (p *Peer) deliver(resp Response) {
 	key := idKey(resp.ID)
 	p.mu.Lock()
-	ch := p.pending[key]
+	pending := p.pending[key]
 	p.mu.Unlock()
-	if ch != nil {
-		select {
-		case ch <- resp:
-		default:
-		}
+	if pending != nil && pending.received.CompareAndSwap(nil, &resp) {
+		pending.ch <- resp
 	}
 }
 
 // Pending 是一次已经发出的请求，等它的响应。
 type Pending struct {
-	p      *Peer
-	key    string
-	method string
-	ch     chan Response
+	p         *Peer
+	key       string
+	method    string
+	ch        chan Response
+	received  atomic.Pointer[Response]
+	writeFrom uint64
 }
+
+// Received reports the response's sequence and success even after Wait consumes it.
+func (pd *Pending) Received() (sequence uint64, success bool) {
+	if pd != nil {
+		if response := pd.received.Load(); response != nil {
+			return response.Sequence, response.Error == nil
+		}
+	}
+	return 0, false
+}
+
+// WriteFrom is the last frame already read when this request started writing.
+func (pd *Pending) WriteFrom() uint64 { return pd.writeFrom }
 
 // Send 写出一个请求但不等响应。返回错误只说明「写这一步」失败：整帧写入可能已经有部分字节到了对端，
 // 调用方不能据此认定对端没收到（需要重发的地方必须自己判断）。写完之后用 Wait 等响应，或 Abandon 放弃。
 func (p *Peer) Send(method string, params any) (*Pending, error) {
 	id := p.nextID.Add(1)
 	key := strconv.FormatInt(id, 10)
-	ch := make(chan Response, 1)
+	pd := &Pending{p: p, key: key, method: method, ch: make(chan Response, 1)}
 	p.mu.Lock()
 	select {
 	case <-p.closed:
@@ -196,10 +218,9 @@ func (p *Peer) Send(method string, params any) (*Pending, error) {
 		return nil, ErrClosed
 	default:
 	}
-	p.pending[key] = ch
+	p.pending[key] = pd
 	p.mu.Unlock()
-	pd := &Pending{p: p, key: key, method: method, ch: ch}
-	if err := p.write(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
+	if err := p.writeFrom(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}, &pd.writeFrom); err != nil {
 		pd.Abandon()
 		return nil, err
 	}
@@ -267,6 +288,10 @@ func (p *Peer) Close() error {
 func (p *Peer) Done() <-chan struct{} { return p.closed }
 
 func (p *Peer) write(v any) error {
+	return p.writeFrom(v, nil)
+}
+
+func (p *Peer) writeFrom(v any, after *uint64) error {
 	data, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -277,6 +302,9 @@ func (p *Peer) write(v any) error {
 	case <-p.closed:
 		return ErrClosed
 	default:
+	}
+	if after != nil {
+		*after = p.readSeq.Load()
 	}
 	_, err = p.in.Write(append(data, '\n'))
 	return err

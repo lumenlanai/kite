@@ -33,6 +33,7 @@ type acpProbeState struct {
 type acpModelsRead struct {
 	models       []string
 	modelEfforts map[string][]string
+	modelLabels  map[string]string
 	status, code string
 }
 
@@ -40,6 +41,28 @@ func acpModelValues(options []dshConfigOption) []string {
 	models := dshConfigValues(normalizeDSHOptions(options), dshOptModel)
 	models = slices.DeleteFunc(models, func(model string) bool { return !wire.ModelValueValid(model) })
 	return runtimeSafeCatalogValues(models)
+}
+
+func acpModelLabels(options []dshConfigOption, models []string) map[string]string {
+	labels := make(map[string]string)
+	var collect func([]dshConfigChoice)
+	collect = func(choices []dshConfigChoice) {
+		for _, choice := range choices {
+			if len(choice.Options) != 0 {
+				collect(choice.Options)
+			} else if slices.Contains(models, choice.Value) && labels[choice.Value] == "" {
+				if name := sanitizeACPText(choice.Name, 128); name != "" {
+					labels[choice.Value] = name
+				}
+			}
+		}
+	}
+	for _, option := range normalizeDSHOptions(options) {
+		if option.ID == dshOptModel {
+			collect(option.Options)
+		}
+	}
+	return labels
 }
 
 func readACPModelEfforts(ctx context.Context, peer dshConfigCaller, sessionID string, options []dshConfigOption, models []string) (map[string][]string, bool) {
@@ -349,7 +372,7 @@ func probeACPModels(ctx context.Context, vendor string, spec AgentSpec, st acpPr
 		if !restored {
 			st.session = ""
 		}
-		return acpModelsRead{models: models, modelEfforts: efforts, status: wire.AgentRunOptionsOK}
+		return acpModelsRead{models: models, modelEfforts: efforts, modelLabels: acpModelLabels(options, models), status: wire.AgentRunOptionsOK}
 	}
 	if models := acpModelValues(result.ConfigOptions); len(models) > 0 {
 		return read(models, result.ConfigOptions)

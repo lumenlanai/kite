@@ -29,6 +29,12 @@
       "agent": "claude",
       "cliVersion": "2.1.322 (Claude Code)",
       "machineId": "PC-model-options",
+      "modelLabels": {
+        "fable": "Fable",
+        "haiku": "Haiku",
+        "opus[1m]": "Opus 1M",
+        "sonnet": "Sonnet"
+      },
       "models": [
         "opus[1m]",
         "fable",

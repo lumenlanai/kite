@@ -24,5 +24,6 @@
   "G-OS1": "enforce",
   "G-W1": "enforce",
   "G-OS3": "enforce",
-  "G-AR1": "enforce"
+  "G-AR1": "enforce",
+  "G-AR2": "enforce"
 }

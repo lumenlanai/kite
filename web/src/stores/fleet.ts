@@ -13,7 +13,7 @@ function compareSessions(
 }
 import { computed, ref, watch } from 'vue'
 import type { FleetSnapshot, Machine, Session } from '../wire/view'
-import { setAgentDisplays } from '../util/agentDisplay'
+import { setFleetAgentDisplays } from '../util/agentDisplay'
 import { getSessionsByIds, listSessionsPage } from '../api/sessionList'
 
 /** 查过确实没有（不存在或无权看）的会话编号，这段时间内不再重复去问。 */
@@ -57,7 +57,7 @@ function partitionMachines(list: Machine[]): { kept: Machine[]; replaced: Machin
 export const useFleetStore = defineStore('fleet', () => {
   const machines = ref<Machine[]>([])
   // 快照里每台电脑带来的智能体显示名登记出去（密钥界面等处按名叫这家智能体）；同步登记，直接改 machines 也算。
-  watch(machines, (ms) => setAgentDisplays(ms.flatMap((m) => m.supportedAgents ?? [])), { immediate: true, flush: 'sync' })
+  watch(machines, (ms) => setFleetAgentDisplays(ms.flatMap((m) => m.supportedAgents ?? [])), { immediate: true, flush: 'sync' })
   const sessions = ref<Session[]>([])
   const online = ref(0)
   const running = ref(0)

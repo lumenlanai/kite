@@ -2168,8 +2168,7 @@ func probeOneAgent(ctx context.Context, vendor string, bins []string) wire.Agent
 		}
 		info.Models, info.Efforts = probeAgentRunOptions(ctx, vendor, "")
 		info.DefaultModel, info.DefaultEffort = readAgentDefaults(vendor)
-		support := convproj.VendorSupport(wire.VendorOf(vendor), info.Version)
-		info.Conversation = &support
+		info.Conversation = probeConversationSupport(vendor, info.Version)
 		return info
 	}
 	return probeAgentOnPath(ctx, info, vendor, bins)
@@ -2235,11 +2234,22 @@ func probeAgentOnPath(ctx context.Context, info wire.AgentInfo, vendor string, b
 			probe(ctx, resolved, &info)
 		}
 		info.DefaultModel, info.DefaultEffort = readAgentDefaults(vendor)
-		support := convproj.VendorSupport(wire.VendorOf(vendor), info.Version)
-		info.Conversation = &support
+		info.Conversation = probeConversationSupport(vendor, info.Version)
 		return info
 	}
 	return info
+}
+
+func probeConversationSupport(vendor, version string) *wire.ConvSupport {
+	support := convproj.VendorSupport(wire.VendorOf(vendor), version)
+	row, _ := rowFor(vendor)
+	for _, note := range row.verified {
+		if note.capability == "conv-page" && note.level == verifyReal {
+			support.Features = append(support.Features, wire.ConvFeaturePageV1)
+			break
+		}
+	}
+	return &support
 }
 
 // agentProbeFunc 是能力探针签名。生产始终使用 ProbeAgents；RelayLink 保留不可导出的注入点，
@@ -2317,6 +2327,41 @@ func ProbeAgents(ctx context.Context, allow []string, discover agentDiscoveryFun
 	return markDSRAgentCapabilities(markReadinessCapability(out))
 }
 
+func agentPermissionModeInfo(vendor string, row agentRow, modes []string) []wire.PermissionModeInfo {
+	result := make([]wire.PermissionModeInfo, 0, len(modes))
+	if row.acp != nil && row.acp.startManaged == nil {
+		for _, mode := range modes {
+			form := row.acp.permissions[wire.PermissionMode(mode)]
+			result = append(result, wire.PermissionModeInfo{
+				Mode: mode, Kind: form.kind, Native: form.native, Limits: slices.Clone(form.limits),
+			})
+		}
+		return result
+	}
+	spec := permissionSpecFor(vendor)
+	for _, mode := range modes {
+		form := spec.permissionModes[mode]
+		result = append(result, wire.PermissionModeInfo{
+			Mode: mode, Kind: form.kind, Native: form.native, Limits: slices.Clone(form.limits),
+		})
+	}
+	return result
+}
+
+func projectAccountCaps(vendor string, account accountSpec) (*wire.AgentQuotaCap, *wire.AgentSayHiCap) {
+	quota := &wire.AgentQuotaCap{Read: wire.AgentQuotaReadNo, Reason: account.quotaReason}
+	if account.quota != nil {
+		quota.Read, quota.Reason = wire.AgentQuotaReadYes, ""
+	} else if quota.Reason == "" {
+		quota.Reason = wire.AgentQuotaReasonNotExported
+	}
+	hi := &wire.AgentSayHiCap{Offered: account.sayHi != nil, Reason: account.sayHiReason}
+	if !hi.Offered && wire.OneShotTaskVendor(vendor) {
+		hi.Reason = wire.AgentSayHiReasonOneShot
+	}
+	return quota, hi
+}
+
 func projectAgentCaps(vendor string, info *wire.AgentInfo) {
 	if row, ok := rowFor(vendor); ok {
 		status := "quiet"
@@ -2334,22 +2379,50 @@ func projectAgentCaps(vendor string, info *wire.AgentInfo) {
 		if row.headless != nil && row.headless.phaseShape != "" {
 			phaseShape = row.headless.phaseShape
 		}
+		sendNowMode := wire.SendNowNone
+		switch {
+		case row.carrier == carrierCodexProto:
+			sendNowMode = wire.SendNowJoin
+		case row.tty.joinsRunningTurn:
+			sendNowMode = wire.SendNowTerminalQueue
+		case row.acp != nil:
+			sendNowMode = row.acp.sendNowAt(info.Version)
+		}
+		opaqueBackground, nativeSelectionCopy := row.tty.opaqueBackground, row.tty.nativeSelectionCopy
+		var resumeKeepsContext *bool
+		if row.acp != nil && row.acp.resume != acpResumeNone {
+			keeps := true
+			resumeKeepsContext = &keeps
+		} else if row.tty.canResume() {
+			keeps := row.tty.resumeRestoresContext
+			resumeKeepsContext = &keeps
+		}
+		modes := agentPermissionModes(vendor)
+		quota, sayHi := projectAccountCaps(vendor, row.account)
 		info.Caps = &wire.AgentCaps{
-			PhaseShape:      phaseShape,
-			ReadOnlyWork:    row.readOnlyWork,
-			PerModelEfforts: row.perModelEfforts || acpModelsHandshake(vendor),
-			Dispatchable:    info.ReportChannel == wire.ReportChannelReady,
-			Resume:          resume,
-			JoinRunningTurn: row.tty.joinsRunningTurn || row.carrier == carrierCodexProto,
-			Status:          status,
-			PermissionModes: agentPermissionModes(vendor),
-			AutoApproval:    agentAutoApproval(vendor, info.Version, permissionStartFailures{}, true),
-			NativeNoPrompt:  row.nativeApproval == nativeApprovalNoPrompt,
-			UnattendedWrite: row.headless != nil && row.headless.unattendedWrite,
-			ImageGenerate:   row.imageGenerate,
-			SecretDelivery:  row.secretDeliveryOpen(runtime.GOOS),
-			SecretModes:     row.secretModesFor(vendor, runtime.GOOS, secretDeliveryVersion(vendor, opencodeFeatures{Version: firstLine(info.Version)})),
-			ACP:             row.acp != nil,
+			SendNowMode:         sendNowMode,
+			ResumeKeepsContext:  resumeKeepsContext,
+			OpaqueBackground:    &opaqueBackground,
+			NativeSelectionCopy: &nativeSelectionCopy,
+			Login:               row.loginCommand,
+			PermissionModeInfo:  agentPermissionModeInfo(vendor, row, modes),
+			Quota:               quota,
+			SayHi:               sayHi,
+			PhaseShape:          phaseShape,
+			ReadOnlyWork:        row.readOnlyWork,
+			PerModelEfforts:     row.perModelEfforts || acpModelsHandshake(vendor),
+			Dispatchable:        info.ReportChannel == wire.ReportChannelReady,
+			Resume:              resume,
+			JoinRunningTurn:     sendNowMode == wire.SendNowJoin || sendNowMode == wire.SendNowTerminalQueue,
+			Status:              status,
+			PermissionModes:     modes,
+			AutoApproval:        agentAutoApproval(vendor, info.Version, permissionStartFailures{}, true),
+			NativeNoPrompt:      row.nativeApproval == nativeApprovalNoPrompt,
+			UnattendedWrite:     row.headless != nil && row.headless.unattendedWrite,
+			ImageGenerate:       row.imageGenerate,
+			SecretDelivery:      row.secretDeliveryOpen(runtime.GOOS),
+			SecretModes:         row.secretModesFor(vendor, runtime.GOOS, secretDeliveryVersion(vendor, opencodeFeatures{Version: firstLine(info.Version)})),
+			ACP:                 row.acp != nil,
 		}
 	}
 }

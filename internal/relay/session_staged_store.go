@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"slices"
 	"sync"
 	"time"
@@ -42,6 +43,31 @@ func newStagedStore(db *sql.DB) *stagedStore {
 }
 
 func (s *stagedStore) nowMs() int64 { return s.now().UnixMilli() }
+
+// snapshot reads one consistent list without reconciling or changing it.
+func (s *stagedStore) snapshot(ctx context.Context, sid string) (stagedq.List, error) {
+	if s.db == nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if state := s.mem[sid]; state != nil {
+			return state.list, nil
+		}
+		return stagedq.Empty(), nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return stagedq.List{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	state, _, err := loadStaged(ctx, tx, sid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return stagedq.Empty(), nil
+	}
+	if err != nil {
+		return stagedq.List{}, err
+	}
+	return state.list, tx.Commit()
+}
 
 // apply 在一个会话的列表上做一件事。返回结果、做之前的列表（调用方据此判断要不要推给页面、是不是刚停住）。
 func (s *stagedStore) apply(ctx context.Context, sid string, op stagedq.Op) (stagedq.Outcome, stagedq.List, error) {

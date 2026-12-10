@@ -1,0 +1,7 @@
+[Unit]
+Description=Check Aliyun spot termination notice
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/opt/kite/current/deployments/testenv/kite-testenv-spotwatch

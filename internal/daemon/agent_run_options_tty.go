@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -87,8 +88,9 @@ type runOptionsTTYContract struct {
 	// 🔴 回车单独发、且要隔一小会儿（runOptionsTTYCommitDelay）。一次性把 "/model\r" 拍进去，
 	// copilot 与 codebuddy 会停在斜杠命令的补全菜单上，那一屏永远不来——2026-08-21 真机实撞：
 	// fixture 全绿、真机两家 picker_unrecognized。claude / codex 两种发法都行，统一成分两步。
-	command string
-	parse   func(screen string) []string
+	command         string
+	parse           func(screen string) []string
+	parseWithLabels func(screen string) ([]string, map[string]string)
 	// explainEmpty 在选择器已打开却解析不出任何取值时，给出比 picker_unrecognized 更准的成因码（空串 = 说不出）。
 	//
 	// 🔴 「这一屏认不出来」与「这一屏本来就没有可选清单」是两回事：前者是我们该补解析，
@@ -146,9 +148,7 @@ func (c runOptionsTTYContract) trustKeys() string {
 
 // probeAgentRunOptionsTTY 起一次隔离 PTY，问这一家要它的模型清单。
 func probeAgentRunOptionsTTY(
-	ctx context.Context,
-	vendor, bin string,
-	open quotaPTYFactory,
+	ctx context.Context, vendor, bin string, open quotaPTYFactory, labels *map[string]string,
 ) (models []string, status, code string) {
 	contract, known := ttyContractFor(wire.VendorOf(vendor))
 	if !known {
@@ -438,7 +438,20 @@ func probeAgentRunOptionsTTY(
 				leave()
 				return nil, wire.AgentRunOptionsUnavailable, "needs_login"
 			}
-			if parsed := contract.parse(screen); len(parsed) > 0 {
+			var parsed []string
+			if labels != nil && contract.parseWithLabels != nil {
+				var names map[string]string
+				parsed, names = contract.parseWithLabels(screen)
+				if len(names) > 0 {
+					if *labels == nil {
+						*labels = make(map[string]string)
+					}
+					maps.Copy(*labels, names)
+				}
+			} else {
+				parsed = contract.parse(screen)
+			}
+			if len(parsed) > 0 {
 				// 🔴 并集累积，不是覆盖：这一屏可能只显示得下一部分（qoder 的列表就带滚动条），
 				// 而 TUI 重绘时屏幕内容会变。覆盖会让先看到的那几项在下一帧丢掉。
 				grew := false
@@ -538,11 +551,17 @@ func explainClaudeEmptyPicker(screen string) string {
 
 // parseClaudeModelPicker 把 claude 的 `/model` 选择器屏幕解析成一串**可以直接进 argv** 的取值。
 func parseClaudeModelPicker(screen string) []string {
+	models, _ := parseClaudeModelPickerWithLabels(screen)
+	return models
+}
+
+func parseClaudeModelPickerWithLabels(screen string) ([]string, map[string]string) {
 	if !strings.Contains(strings.ToLower(screen), "select model") {
-		return nil
+		return nil, nil
 	}
 	seen := make(map[string]struct{}, 8)
 	out := make([]string, 0, 8)
+	labels := make(map[string]string)
 	for _, match := range claudeModelPickerLine.FindAllStringSubmatch(screen, -1) {
 		display := strings.TrimSpace(match[1])
 		// 当前选中项前面会多一个 "(selected)" 标记，它不是名字的一部分。
@@ -556,8 +575,11 @@ func parseClaudeModelPicker(screen string) []string {
 		}
 		seen[value] = struct{}{}
 		out = append(out, value)
+		if name := sanitizeACPText(display, 128); name != "" {
+			labels[value] = name
+		}
 	}
-	return out
+	return out, labels
 }
 
 // ── codex ────────────────────────────────────────────────────────────────────

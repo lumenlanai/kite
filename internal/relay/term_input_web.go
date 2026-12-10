@@ -1,6 +1,8 @@
 package relay
 
 import (
+	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -18,6 +20,7 @@ type webTermInputWait struct {
 	machineID     string
 	boundary      turnStartBoundary
 	timer         *time.Timer
+	result        chan wire.TermInputResult // synchronous control requests, without a browser origin
 }
 
 func (a *App) routeWebTermInput(actor string, origin *wsConn, cmd wire.TermInput) string {
@@ -62,6 +65,33 @@ func (a *App) routeWebTermInput(actor string, origin *wsConn, cmd wire.TermInput
 	return code
 }
 
+// toolTermInput uses the same machine- and session-bound receipt as web paste.
+func (a *App) toolTermInput(ctx context.Context, actor, machine string, cmd wire.TermInput, afterEnqueue func()) error {
+	cmd.RequestID = uuid.NewString()
+	pending := &webTermInputWait{sessionID: cmd.SessionID, machineID: machine, result: make(chan wire.TermInputResult, 1)}
+	a.termInputWaits.Store(cmd.RequestID, pending)
+	defer a.termInputWaits.Delete(cmd.RequestID)
+	code := a.relayTermInput(actor, nil, cmd)
+	afterEnqueue()
+	if code != "" {
+		return errors.New(code)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	select {
+	case receipt := <-pending.result:
+		if receipt.Result == "written" {
+			return nil
+		}
+		if receipt.Reason == "" {
+			return errors.New("write_failed")
+		}
+		return errors.New(receipt.Reason)
+	case <-ctx.Done():
+		return &sessionInputPartialError{cause: errors.New("no_reply")}
+	}
+}
+
 func (a *App) bindWebTermInputBoundary(request string, boundary turnStartBoundary) {
 	if value, ok := a.termInputWaits.Load(request); ok {
 		p := value.(*webTermInputWait)
@@ -87,6 +117,13 @@ func (a *App) noteWebTermInputResult(machineID string, ev wire.TermInputResult) 
 	if p.machineID != machineID || p.sessionID != ev.SessionID {
 		return
 	}
+	if p.result != nil {
+		select {
+		case p.result <- ev:
+		default:
+		}
+		return
+	}
 	a.finishWebTermInput(ev.RequestID, ev.Result, ev.Reason)
 }
 
@@ -97,13 +134,19 @@ func (a *App) finishWebTermInput(request, result, reason string) {
 	}
 	p := value.(*webTermInputWait)
 	p.mu.Lock()
-	p.timer.Stop()
+	if p.timer != nil {
+		p.timer.Stop()
+	}
 	boundary := p.boundary
 	p.mu.Unlock()
-	p.origin.inputTracePending.Add(-1)
 	if result == "failed" && boundary.Generation != "" {
 		a.cancelTurnStarted(boundary)
 	}
+	if p.result != nil {
+		p.result <- wire.TermInputResult{SessionID: p.sessionID, RequestID: request, Result: result, Reason: reason}
+		return
+	}
+	p.origin.inputTracePending.Add(-1)
 	a.replyWebTermInput(p.origin, wire.TermInputResult{SessionID: p.sessionID, RequestID: p.clientRequest, Result: result, Reason: reason})
 }
 

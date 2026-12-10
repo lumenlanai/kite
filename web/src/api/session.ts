@@ -96,6 +96,7 @@ export interface SessionDelivery {
   receipt?: 'pending' | 'waiting' | 'committed' | 'queued' | 'delivered' | 'not_confirmed' | 'failed'
   /** 已进智能体自己的排队时：tool = 下一次工具调用或这一轮结束时送达；turn_end = 这一轮结束后送达。relay 读时现算。 */
   queuedUntil?: 'tool' | 'turn_end'
+  returnedToStaged?: boolean
   origin?: DeliveryOrigin
   draftRev?: number
   attempts: number

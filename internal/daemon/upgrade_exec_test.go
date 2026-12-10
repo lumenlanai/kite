@@ -69,7 +69,7 @@ type fakeRelease struct {
 	signWith ed25519.PrivateKey // 实际签名用的钥（默认 = signKey；错签测试时换成别的）
 }
 
-func newFakeRelease(t *testing.T, version, minVersion string, tamperBinary bool, manifestVersionOverride string) *fakeRelease {
+func newFakeRelease(t *testing.T, version, minVersion string, tamperBinary bool, manifestVersionOverride string, extraAssets ...string) *fakeRelease {
 	t.Helper()
 	signKey := devSigningKey(t)
 	fr := &fakeRelease{signKey: signKey, signWith: signKey}
@@ -91,6 +91,11 @@ func newFakeRelease(t *testing.T, version, minVersion string, tamperBinary bool,
 		Version:    mv,
 		MinVersion: minVersion,
 		Artifacts:  map[string]string{asset: sumHex},
+	}
+	for _, name := range extraAssets {
+		if name != asset {
+			m.Artifacts[name] = fmt.Sprintf("%x", sha256.Sum256([]byte(name)))
+		}
 	}
 	raw, err := m.MarshalCanonical()
 	if err != nil {
@@ -153,7 +158,10 @@ func hasEvent(events []string, want string) bool {
 }
 
 func TestUpgradeHappyPath(t *testing.T) {
-	fr := newFakeRelease(t, "v0.1.0-rc2", "v0.1.0-rc1", false, "")
+	fr := newFakeRelease(t, "v0.1.0-rc2", "v0.1.0-rc1", false, "",
+		"kite-daemon-linux-amd64", "kite-daemon-linux-arm64", "kite-daemon-darwin-amd64",
+		"kite-daemon-darwin-arm64", "kite-daemon-windows-amd64.exe", "kite-daemon-windows-arm64.exe",
+		"kite-server-linux-amd64.tar.gz")
 	ex, installPath, exited, events := newExec(t, fr, "v0.1.0-rc1")
 	ex.run(wire.DaemonUpgrade{TargetVersion: "v0.1.0-rc2"})
 

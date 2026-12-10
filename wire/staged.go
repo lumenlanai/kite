@@ -57,10 +57,11 @@ type StagedItem struct {
 type StagedList struct {
 	SessionID string `json:"sessionId"`
 	// Rev 是列表版本，每个改动都要带；对不上就拒（stale）。
-	Rev     uint64 `json:"rev"`
-	Mode    string `json:"mode"`
-	Busy    bool   `json:"busy"`
-	SendNow bool   `json:"sendNow"`
+	Rev         uint64 `json:"rev"`
+	Mode        string `json:"mode"`
+	Busy        bool   `json:"busy"`
+	SendNow     bool   `json:"sendNow"`
+	SendNowMode string `json:"sendNowMode,omitempty"`
 	// Owed 为真：轮结束时队首在编辑，欠着一次送出，保存或取消编辑后补送。
 	Owed  bool         `json:"owed,omitempty"`
 	Items []StagedItem `json:"items"`

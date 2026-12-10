@@ -2,6 +2,7 @@ import type { ModelOption } from '../api/modelOptions'
 import { interpolate, locale, t } from '../i18n'
 import { chatSwitchMessages } from '../i18n/chatSwitch'
 import { modelReadNoticeKey } from '../api/modelOptions'
+import { agentDisplayOf } from './agentDisplay'
 
 export type RunOptionsState = 'loading' | 'updating' | 'ready' | 'failed' | 'none'
 export function runOptionsState(state: 'idle' | 'loading' | 'ready' | 'error', row: ModelOption | null, refreshing = false, error?: string): RunOptionsState {
@@ -16,6 +17,6 @@ export function runOptionsState(state: 'idle' | 'loading' | 'ready' | 'error', r
 export function runOptionsFailText(reason?: string, agent = ''): string {
   const words = chatSwitchMessages[locale.value]
   if (!reason) return words.optionsFailed
-  if (reason === 'catalog_stale') return interpolate(words.optionsCatalogStale, { agent: agent === 'codex' ? 'Codex' : agent })
+  if (reason === 'catalog_stale') return interpolate(words.optionsCatalogStale, { agent: agentDisplayOf(agent) ?? agent })
   return t(modelReadNoticeKey(reason), { agent })
 }

@@ -59,7 +59,7 @@ function headline(f: Facts): string {
   if (where) return where
   const goal = f.goal?.trim().split('\n')[0]?.trim()
   if (goal) return goal
-  const title = f.title?.trim() ? stripAgentTitlePrefix(f.title.trim()) : ''
+  const title = f.title?.trim() ? stripAgentTitlePrefix(f.title.trim(), f.agent) : ''
   const dir = (f.workspace ?? '').replace(/[/\\]+$/, '').split(/[/\\]/).pop() ?? ''
   if (title && title !== dir && title !== f.agent) return title
   if (f.purpose === SESSION_PURPOSE_MEMORY_GOVERN) return t('msl.memory')

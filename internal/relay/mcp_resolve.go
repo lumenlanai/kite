@@ -166,6 +166,15 @@ func (e *mcpEffective) tools(ctx context.Context, id string) ([]mcpCatalogTool, 
 	}
 	rows, err := e.app.mcp.store.listTools(ctx, id)
 	if err == nil {
+		for _, svc := range e.services {
+			if svc.ID == id && (svc.CatalogID == "aliyun" || svc.CatalogID == "cloudflare") {
+				rows, err = e.app.currentOpsBuiltinTools(svc, rows)
+				if err != nil {
+					return nil, err
+				}
+				break
+			}
+		}
 		e.toolRows[id] = rows
 	}
 	return rows, err

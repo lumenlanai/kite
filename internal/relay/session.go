@@ -1446,6 +1446,10 @@ func (s *SessionStore) start(ev wire.SessionStarted, locale string, terminalFact
 		next := *sess.RuntimeOptions
 		next.Permission, next.PermissionSource = prev.RuntimeOptions.Permission, prev.RuntimeOptions.PermissionSource
 		next.ImageConn = copyBoolPtr(imageConn)
+		next.SendNowMode = prev.RuntimeOptions.SendNowMode
+		if ev.RuntimeOptions != nil && wire.ValidSendNowMode(ev.RuntimeOptions.SendNowMode) {
+			next.SendNowMode = ev.RuntimeOptions.SendNowMode
+		}
 		next.Commands = nil
 		next.Choices = prev.RuntimeOptions.Choices
 		if ev.RuntimeOptions != nil {

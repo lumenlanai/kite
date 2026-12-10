@@ -49,7 +49,7 @@ func TestRealCLIModelAndEffortArgsAreAccepted(t *testing.T) {
 				models := probeAgentModelsByCommand(context.Background(), tc.vendor, resolved)
 				if len(models) == 0 {
 					var status, code string
-					models, status, code = probeAgentRunOptionsTTY(context.Background(), tc.vendor, resolved, nil)
+					models, status, code = probeAgentRunOptionsTTY(context.Background(), tc.vendor, resolved, nil, nil)
 					if len(models) == 0 {
 						t.Fatalf("cannot select a real Codex model: status=%s code=%s", status, code)
 					}

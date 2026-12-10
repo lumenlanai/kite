@@ -5,7 +5,7 @@
 // 页头（谁、在哪台电脑、为了什么）与右栏由对话页自己放，这里不重复。
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { useFleetStore } from '../stores/fleet'
+import { useAgentFactsStore } from '../stores/agentFacts'
 import { useSessionStore } from '../stores/session'
 import { useAttachStore } from '../stores/attach'
 import { useUsageGate } from '@lumenlanai/kite-web/hooks'
@@ -36,7 +36,6 @@ import { startFailureOf } from './agentKey/agentKeyRows'
 // chatSwitch：这个会话此刻答得上对话流（chatMountable），极客模式的页头才给「换成对话模式」。
 const props = defineProps<{ session: Session; barTarget?: HTMLElement | null; chatSwitch?: boolean }>()
 
-const fleet = useFleetStore()
 const sessionStore = useSessionStore()
 const attachStore = useAttachStore()
 const ent = useUsageGate()
@@ -46,7 +45,8 @@ const { globalError, errorCode, errorRetryAfterSeconds } = storeToRefs(sessionSt
 
 const current = computed(() => props.session)
 const sid = computed(() => current.value.id)
-const { running, suspended, isTUI, suspendClaudeNote } = useSessionLifecycle(current)
+const { running, suspended, isTUI, resumeContextNote } = useSessionLifecycle(current)
+const agentFacts = useAgentFactsStore()
 // 起会话时没生效的设置（权限设置、思考深度等）：终端对话也在角落弹一次浮层，与对话模式同一处实现。
 useUnappliedToast(() => sid.value)
 
@@ -65,10 +65,10 @@ watch(
 // DeepSeek 起会话缺密钥：下一步和对话页的回合提示同一套判据（keyFillOf，读这台电脑 deepseek 那一行的能力）——
 // 没有绑定：能填就给「填写密钥」；已有绑定（只是这次取不到）：等重试，能更换就给「更换」；
 // 云鸢里填不了：只说去这台电脑上的 DeepSeek 设置里；没拿到能力信息：什么按钮都不给。
-const keyWords = useAgentKeyWords()
+const keyWords = useAgentKeyWords(() => current.value.agent)
 const showKeyCta = computed(() => errorCode.value === 'dsh_key_unavailable')
-const keyRow = computed(() => fleet.activeMachines.find((m) => m.id === current.value.machineId)?.supportedAgents?.find((a) => a.name === 'deepseek') ?? null)
-const keyFill = computed(() => keyFillOf(keyRow.value?.keySupport?.agentKey))
+const keyRow = computed(() => agentFacts.bySession(current.value).row)
+const keyFill = computed(() => keyFillOf(keyRow.value?.keySupport?.agentKey, current.value.agent))
 const keyBanner = computed(() => {
   const w = keyWords.value.sessionStart
   const f = keyFill.value
@@ -84,7 +84,7 @@ const startFailure = computed(() => {
 })
 function onKeyCta() {
   const action = keyFill.value.action
-  if (action) agentKeyStore.handle(action, { machineId: current.value.machineId, support: keyRow.value?.keySupport })
+  if (action) agentKeyStore.handle(action, { agent: current.value.agent, machineId: current.value.machineId, support: keyRow.value?.keySupport })
 }
 function onRecoveryAction() {
   sessionStore.dismissError()
@@ -178,15 +178,15 @@ function stopCurrent() {
   kite.sendStop(sid.value)
 }
 // 删除 / 归档已结束会话：claude 系呈现「归档」，其余呈现「移除」。弹窗文案在打开时冻结，避免在途时按钮闪色。
-const delCopy = computed(() => sessionDeleteCopy(current.value.vendor, current.value.transport))
+const delCopy = computed(() => sessionDeleteCopy(current.value))
 const confirmDelete = ref(false)
 const deleteErr = ref('')
 const deleting = ref(false)
-const frozenDelCopy = ref(sessionDeleteCopy(undefined))
+const frozenDelCopy = ref(sessionDeleteCopy(null))
 let deleteTarget: Session | null = null
 function askDelete() {
   deleteTarget = current.value
-  frozenDelCopy.value = sessionDeleteCopy(deleteTarget.vendor, deleteTarget.transport)
+  frozenDelCopy.value = sessionDeleteCopy(deleteTarget)
   deleteErr.value = ''
   confirmDelete.value = true
 }
@@ -254,7 +254,7 @@ defineExpose({ refit: () => singleTerm.value?.refit?.() })
       <div v-if="suspended" class="suspend-banner" data-testid="session-suspend-banner">
         <span class="spin"></span>
         <span>{{ current.task?.tidy === 'offline' ? t('tasks.end.waitingOnline') : t('session.suspended') }}</span>
-        <span v-if="suspendClaudeNote" class="note">{{ t('session.suspendedClaudeNote') }}</span>
+        <span v-if="resumeContextNote" class="note">{{ t('session.resumeContextNote', { agent: agentFacts.bySession(current).display }) }}</span>
       </div>
       <div v-if="mirrorAttach" class="mirror-bar" data-testid="mirror-bar">
         <span class="mb-dot"></span>

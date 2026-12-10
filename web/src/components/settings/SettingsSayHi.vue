@@ -10,10 +10,7 @@ import { settingsFootSlot } from './footActions'
 import {
   fetchAgentSayHi,
   isSayHiAgent,
-  isSayHiDecommissioned,
-  sayHiNotOfferedKey,
   putAgentSayHi,
-  sayHiAgentCapability,
   type AgentSayHiConfig,
   type AgentSayHiLastRun,
   type AgentSayHiWindow,
@@ -26,12 +23,15 @@ import {
   type SupportedAgentSummary,
 } from '../../api/supportedAgents'
 import type { Machine } from '../../wire/view'
-import { t, type MessageKey } from '../../i18n'
+import { t } from '../../i18n'
+import { useAgentFactsStore } from '../../stores/agentFacts'
+import { quotaReasonText, sayHiReasonText } from '../../util/agentCodeText'
 import { formatDateTime } from '../../util/datetime'
 
 const emit = defineEmits<{ summary: [value: number | 'error' | null] }>()
 const fleet = useFleetStore()
 const settingsUi = useSettingsUiStore()
+const agentFacts = useAgentFactsStore()
 
 // 保存按钮落在设置弹窗底部动作栏（与「关闭」同一行）。teleport 出去的节点不随本 tab 的 v-show 隐藏，
 // 故显式只在本 tab 活动时渲染；没有动作栏（单独挂载本组件）时就地渲染。
@@ -49,11 +49,11 @@ interface SayHiRow {
   installed: boolean
   enabled: boolean
   schedulable: boolean
-  // offered=false 表示这台机器上装了该 CLI，但云鸢不为它提供自动问候。行照常列出并说明原因，
-  // 而不是从列表里悄悄抹掉——用户看不到条目只会以为是漏检测或坏了。
-  offered: boolean
-  // 不提供时的原因文案键：每家不提供的缘由不同，不能共用一句。
-  notOfferedKey: MessageKey | null
+  // 这一家在这台电脑上提供不提供自动问候，只看这台电脑上报的能力：
+  //   yes 提供；no 明确不提供（行照常列出并说明原因，不悄悄抹掉）；unknown 这台电脑没有说（版本较旧或还没读到），先不让新开。
+  offer: 'yes' | 'no' | 'unknown'
+  // no / unknown 时这一行要说的话。
+  offerNote: string
   nextRunAt: string
 }
 
@@ -129,6 +129,25 @@ const agentCatalog = computed(() => {
 const catalogByName = computed(() => new Map(agentCatalog.value.map((agent) => [agent.name, agent])))
 const agentOrder = computed(() => new Map(agentCatalog.value.map((agent, index) => [agent.name, index])))
 
+function offerOf(machineId: string, agent: SayHiAgent): Pick<SayHiRow, 'offer' | 'offerNote'> {
+  const cap = agentFacts.of(machineId, agent).info?.caps?.sayHi
+  if (cap?.offered === true) return { offer: 'yes', offerNote: '' }
+  if (cap?.offered === false) return { offer: 'no', offerNote: sayHiReasonText(cap.reason) }
+  return { offer: 'unknown', offerNote: t('sayHi.offerUnknown') }
+}
+
+// 额度读取说明：取任意一台本人电脑上这一家上报的额度能力；谁也没报就说暂无。
+function quotaText(agent: string): string {
+  for (const machine of ownedMachines.value) {
+    const cap = agentFacts.of(machine.id, agent).info?.caps?.quota
+    if (cap) return quotaReasonText(cap.read, cap.reason)
+  }
+  return quotaReasonText()
+}
+function quotaReadable(agent: string): boolean {
+  return ownedMachines.value.some((machine) => agentFacts.of(machine.id, agent).info?.caps?.quota?.read === 'yes')
+}
+
 const rows = computed<SayHiRow[]>(() => {
   const byMachine = new Map(ownedMachines.value.map((machine) => [machine.id, machine]))
   const keys = new Set<string>()
@@ -161,8 +180,7 @@ const rows = computed<SayHiRow[]>(() => {
         installed,
         enabled: draft.value.get(key) ?? false,
         schedulable: window !== undefined,
-        offered: !isSayHiDecommissioned(parsed.agent),
-        notOfferedKey: sayHiNotOfferedKey(parsed.agent),
+        ...offerOf(parsed.machineId, parsed.agent),
         nextRunAt: window?.nextRunAt ?? '',
       }
     })
@@ -292,7 +310,7 @@ function touch() {
 
 function toggle(row: SayHiRow) {
   // 已卸载、不提供、或缺少可信 provider reset 周期的开关只允许从开→关（存量策略仍要关得掉）。
-  if ((!row.installed || !row.schedulable || !row.offered) && !row.enabled) return
+  if ((!row.installed || !row.schedulable || row.offer !== 'yes') && !row.enabled) return
   const next = new Map(draft.value)
   next.set(row.key, !row.enabled)
   draft.value = next
@@ -391,11 +409,12 @@ onMounted(() => void load())
                 <span class="sh-agent-name">{{ row.display }}</span>
                 <span v-if="!row.installed" class="sh-uninstalled">{{ t('sayHi.uninstalled') }}</span>
                 <span
-                  v-else-if="!row.offered"
+                  v-else-if="row.offer !== 'yes'"
                   class="sh-not-offered"
+                  :data-offer="row.offer"
                   :data-testid="`say-hi-not-offered-${row.machineId}-${row.agent}`"
                 >
-                  {{ t(row.notOfferedKey ?? 'sayHi.notOffered') }}
+                  {{ row.offerNote }}
                 </span>
                 <span
                   v-else-if="row.nextRunAt"
@@ -410,7 +429,7 @@ onMounted(() => void load())
                 <input
                   type="checkbox"
                   :checked="row.enabled"
-                  :disabled="saving || ((!row.installed || !row.schedulable || !row.offered) && !row.enabled)"
+                  :disabled="saving || ((!row.installed || !row.schedulable || row.offer !== 'yes') && !row.enabled)"
                   :aria-label="`${row.machineLabel} ${row.display}`"
                   @change="toggle(row)"
                 />
@@ -419,7 +438,7 @@ onMounted(() => void load())
             </label>
           </section>
         </div>
-        <div v-else class="sh-empty" data-testid="say-hi-empty">{{ t('sayHi.empty') }}</div>
+        <div v-else class="sh-empty" data-testid="say-hi-empty">{{ ownedMachines.length ? t('sayHi.empty') : t('sayHi.noMachines') }}</div>
       </section>
 
       <section class="sh-card">
@@ -433,8 +452,8 @@ onMounted(() => void load())
             :data-testid="`say-hi-quota-${agent.name}`"
           >
             <span>{{ agent.display }}</span>
-            <span :class="sayHiAgentCapability(agent.name).quota === 'unsupported' ? 'unsupported' : 'supported'">
-              {{ t(sayHiAgentCapability(agent.name).quotaKey) }}
+            <span :class="quotaReadable(agent.name) ? 'supported' : 'unsupported'">
+              {{ quotaText(agent.name) }}
             </span>
           </div>
         </div>

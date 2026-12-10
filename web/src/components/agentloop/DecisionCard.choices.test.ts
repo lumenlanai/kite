@@ -84,7 +84,11 @@ describe('决策卡选项按码', () => {
     // 开成员的卡：智能体写显示名、不露标识；取不到显示名写「智能体」；开容器时目标是「容器：<名称>」。
     const q = (d: DecisionView) => mount(DecisionCard, { props: { decision: d } }).get('[data-testid="decision-approval-question"]').text()
     expect(q(CLOSED[0].d)).toBe('"Login" wants to start a member on "PC-B". Start it?')
-    setAgentDisplays([{ name: 'codex', display: 'Codex' }])
+    // 目录每次整表替换，后面的容器卡也从这一份查显示名。
+    setAgentDisplays([
+      { name: 'codex', vendor: 'codex', display: 'Codex' },
+      { name: 'deepseek', vendor: 'deepseek-harness', display: 'DeepSeek Harness' },
+    ])
     expect(q(CLOSED[0].d)).toBe('"Login" wants to start a Codex member on "PC-B". Start it?')
     locale.value = 'zh'
     expect(q(card({ id: 'ap_2', approval: { kind: 'start_member', actionId: 't1', actionTitle: '登录', containerName: 'DSH 1', agent: 'deepseek', running: 0, max: 2 } }))).toBe('「登录」想在「容器：DSH 1」上开一个 DeepSeek 成员，要开吗？')

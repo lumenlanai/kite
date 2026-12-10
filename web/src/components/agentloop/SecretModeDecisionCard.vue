@@ -7,7 +7,7 @@ import { computed } from 'vue'
 import { useDecisionsStore } from '../../stores/decisions'
 import { useFleetStore } from '../../stores/fleet'
 import { agoText } from '../../util/agoText'
-import { secretModeAgentDisplay, secretModeAgentName, secretModeLabel } from '../../util/limitDecision'
+import { secretModeAgentDisplay, secretModeAgentName, secretModeCaps, secretModeLabel } from '../../util/limitDecision'
 import { vFullText } from '../../directives/fullText'
 import { t, type MessageKey } from '../../i18n'
 import type { DecisionView } from '../../wire/events'
@@ -22,6 +22,7 @@ const busy = computed(() => decisions.isBusy(d.value.id))
 const asked = computed(() => agoText(d.value.createdAt))
 const agentName = computed(() => secretModeAgentName(c.value, fleet.machines))
 const agent = computed(() => secretModeAgentDisplay(agentName.value))
+const caps = computed(() => secretModeCaps(c.value, fleet.machines))
 const title = computed(() => t('sm.title', { session: c.value.sessionTitle?.trim() || t('sm.session.fallback') }))
 const wants = computed(() => (c.value.purpose?.trim() ? t('sm.wants', { name: c.value.name, purpose: c.value.purpose.trim() }) : t('sm.wantsName', { name: c.value.name })))
 // 原因句：认得的原因才写（agent 与 os 同一句）；认不得的不写，不露码。
@@ -35,7 +36,7 @@ const modes = computed(() => {
   if (!c.value.resumable) return []
   const listed = (d.value.options ?? []).filter((o) => o.startsWith('secret_mode.switch:')).map((o) => o.slice('secret_mode.switch:'.length))
   const rec = c.value.recommended
-  return listed.slice().sort((a, b) => (a === rec ? -1 : b === rec ? 1 : 0)).map((mode) => ({ mode, label: secretModeLabel(agentName.value, mode) }))
+  return listed.slice().sort((a, b) => (a === rec ? -1 : b === rec ? 1 : 0)).map((mode) => ({ mode, label: secretModeLabel(caps.value, mode) }))
 })
 
 function pick(mode: string) {

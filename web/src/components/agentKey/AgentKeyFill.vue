@@ -9,10 +9,10 @@ import { useAgentKeyWords } from '../../composables/useAgentKeyWords'
 import type { AgentKeyVersion } from '../../wire/events'
 import AgentKeyFillForm from './AgentKeyFillForm.vue'
 
-const props = defineProps<{ embedded?: boolean; replace?: boolean; decisionId?: string; expected?: AgentKeyVersion | null; silent?: boolean }>()
+const props = defineProps<{ agent: string; embedded?: boolean; replace?: boolean; decisionId?: string; expected?: AgentKeyVersion | null; silent?: boolean }>()
 const emit = defineEmits<{ done: [saved: boolean]; close: [] }>()
 
-const words = useAgentKeyWords()
+const words = useAgentKeyWords(() => props.agent)
 const intent = computed(() => (props.replace ? 'replace' : 'setup'))
 const title = computed(() => (props.replace ? words.value.dialogReplace : words.value.dialogSetup))
 
@@ -51,7 +51,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <AgentKeyFillForm v-if="embedded" embedded :intent="intent" :decision-id="decisionId" :expected="expected" @done="emit('done', $event)" />
+  <AgentKeyFillForm v-if="embedded" embedded :agent="agent" :intent="intent" :decision-id="decisionId" :expected="expected" @done="emit('done', $event)" />
   <Teleport v-else to="body">
     <dialog
       ref="dialog"
@@ -69,7 +69,7 @@ onBeforeUnmount(() => {
             <i class="wb-ico" style="--src: url(/icons/wb/close.svg)" aria-hidden="true"></i>
           </button>
         </header>
-        <AgentKeyFillForm ref="form" :intent="intent" :decision-id="decisionId" :expected="expected" :silent="silent" @busy="busy = $event" @cancel="close" @done="emit('done', $event)" />
+        <AgentKeyFillForm ref="form" :agent="agent" :intent="intent" :decision-id="decisionId" :expected="expected" :silent="silent" @busy="busy = $event" @cancel="close" @done="emit('done', $event)" />
       </div>
     </dialog>
   </Teleport>
