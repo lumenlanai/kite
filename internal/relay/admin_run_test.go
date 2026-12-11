@@ -243,6 +243,8 @@ func TestAdminRunCardAndMCP(t *testing.T) {
 		}}
 		f.a.agentKeys.kt = vault
 		f.a.opPassword.required = true
+		const controlSession = "s-admin-input" // C3-3 对照投递挂在同一机主的真实会话下
+		mustStartLegacySessionFixture(f.a.sessions, wire.SessionStarted{SessionID: controlSession, MachineID: adminFixtureMachine, Agent: "claude", Vendor: "claude-code", Workspace: "~/work"})
 		nSessions := len(f.a.sessions.List())
 		id := f.create("input")
 		f.prepared(id, false)
@@ -390,7 +392,7 @@ func TestAdminRunCardAndMCP(t *testing.T) {
 		}
 		// C3-3 正向自检：对照记录必须检索得到，证明检索器看得到投递存储。
 		control := fmt.Sprintf("test-admin-control-sentinel-%x", suffix)
-		if _, err := f.a.deliveries.create(t.Context(), sessionDelivery{Owner: adminFixtureOwner, SessionID: id, DeliveryID: "admin-control", Source: "mcp", Text: control}); err != nil {
+		if _, err := f.a.deliveries.create(t.Context(), sessionDelivery{Owner: adminFixtureOwner, SessionID: controlSession, DeliveryID: "admin-control", Source: "mcp", Text: control}); err != nil {
 			t.Fatalf("control delivery: %v", err)
 		}
 		if len(storeHits(control, base64.StdEncoding.EncodeToString([]byte(control)))) == 0 {
