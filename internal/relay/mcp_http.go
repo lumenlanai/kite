@@ -28,7 +28,6 @@ type mcpRouteHandlers interface {
 	getMCPLimits(*gin.Context)
 	putMCPLimits(*gin.Context)
 	getMCPEgressMachines(*gin.Context)
-	getMCPCredentials(*gin.Context)
 	listMCPServices(*gin.Context)
 	postMCPService(*gin.Context)
 	patchMCPService(*gin.Context)
@@ -55,7 +54,6 @@ func registerMCPRoutes(web *gin.RouterGroup, h mcpRouteHandlers) {
 	web.GET("/mcp/limits", h.getMCPLimits)
 	web.PUT("/mcp/limits", h.putMCPLimits)
 	web.GET("/mcp/egress-machines", h.getMCPEgressMachines)
-	web.GET("/mcp/credentials", h.getMCPCredentials)
 	web.GET("/mcp/services", h.listMCPServices)
 	web.POST("/mcp/services", h.postMCPService)
 	web.PATCH("/mcp/services/:id", h.patchMCPService)
@@ -415,26 +413,6 @@ func (a *App) getMCPEgressMachines(c *gin.Context) {
 		}
 	}
 	c.JSON(http.StatusOK, gin.H{"machines": machines})
-}
-
-func (a *App) getMCPCredentials(c *gin.Context) {
-	actor, ok := a.mcpWebActor(c, false)
-	if !ok {
-		return
-	}
-	vault := a.mcpCredentialVault()
-	if vault == nil {
-		writeMCPError(c, mcpFailure("mcp_feature_off", ""))
-		return
-	}
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
-	defer cancel()
-	choices, err := vault.ListMCPCredentials(ctx, actor)
-	if err != nil {
-		writeMCPError(c, mcpFailure("mcp_vault_unreachable", ""))
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"credentials": append([]ext.MCPCredentialChoice{}, choices...)})
 }
 
 func (a *App) mcpEffectiveView(ctx context.Context, actor string) (MCPEffectiveView, error) {

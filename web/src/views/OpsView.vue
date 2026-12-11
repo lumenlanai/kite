@@ -12,7 +12,7 @@ import { useWebCapsStore } from '../stores/webCaps'
 import { OpsApiError, opsApi, opsErrorText } from '../api/ops'
 import type { OpsCredentialRef } from '../api/mcpServices'
 import { useDecisionsStore } from '../stores/decisions'
-import { HEALTH_KEY, RISK_KEY, lt, opsList, opsMoney, opsTime, vaultParams } from '../util/opsFormat'
+import { HEALTH_KEY, RISK_KEY, lt, opsConnectionIssue, opsList, opsMoney, opsTime, vaultParams } from '../util/opsFormat'
 import type { OpsBilling, OpsCallView, OpsCatalogEntry, OpsConnection, OpsKindCount, OpsProvide, OpsResources, OpsResource, OpsResourceAction } from '../wire/events'
 import { OPS_NAV_KEY } from '../components/ops/opsEntry'
 import type { ScopeOption } from '../components/mcp/McpServiceDialog.vue'
@@ -185,8 +185,8 @@ const updated = (iso: string) => {
 const days = (iso?: string) => (iso ? Math.max(0, Math.ceil((Date.parse(iso) - Date.now()) / 86400000)) : 0)
 
 // ── 设置 / 去处理：都落到设置 · MCP 服务（那一项服务）或保管应用 ──
-function openSettings(serviceId?: string) {
-  void router.push({ path: route.path, query: { ...route.query, settings: 'agents', ...(serviceId ? { mcp: serviceId } : {}) } })
+function openSettings(serviceId?: string, focus?: 'egress') {
+  void router.push({ path: route.path, query: { ...route.query, settings: 'agents', ...(serviceId ? { mcp: serviceId } : {}), mcpFocus: focus } })
 }
 function openVault() {
   window.open(ecoProductUrl('keytail'), '_blank', 'noopener')
@@ -200,17 +200,16 @@ const healthLine = computed(() => {
     partial: [t('ops.line.partial'), t('ops.line.changeCredential'), () => openSettings(c.serviceId)],
     credential_expiring: [t('ops.line.expiring', { n: dayN }), t('ops.line.updateCredential'), () => openSettings(c.serviceId)],
     balance_low: [t('ops.line.lowBalance', { amount: opsMoney(c.billing?.balance) }), '', () => {}],
-    auth_failed: [t('ops.line.authFailed'), t('ops.line.changeCredential'), () => openSettings(c.serviceId)],
-    needs_you: [t('ops.line.needsYou', vaultParams()), t('ops.line.goConfirm'), openVault],
+    auth_failed: [t('ops.line.authFailed'), t('ops.line.changeCredential'), () => changeCredential(c)],
+    needs_binding: [t('ops.line.needsBinding', { name }), t('ops.line.chooseCredential'), () => openAdd(c.catalogId)],
+    credentialUnusable: [t('ops.line.credentialUnusable', { name, ...vaultParams() }), t('ops.add.changeCredential'), () => changeCredential(c)],
+    needsYou: [t('ops.line.needsYou', vaultParams()), t('ops.line.goConfirm'), openVault],
     disabled: [t('ops.line.disabled'), t('ops.line.enable'), () => openSettings(c.serviceId)],
-    unreachable:
-      c.healthCode === 'egress_offline'
-        ? [t('ops.line.egressOffline', { name, machine: c.egress?.machineName ?? '' }), t('ops.line.useAnother'), () => openSettings(c.serviceId)]
-        : c.healthCode === 'vault_unreachable' || c.healthCode === 'mcp_vault_unreachable'
-          ? [t('ops.line.vaultUnreachable', { name, ...vaultParams() }), t('ops.line.retry'), () => void load(true)]
-          : [t('ops.line.noResponse', { name }), t('ops.line.retry'), () => void load(true)],
+    egressOffline: [t('ops.line.egressOffline', { name, machine: c.egress?.machineName ?? '' }), t('ops.line.useAnother'), () => openSettings(c.serviceId, 'egress')],
+    vaultUnreachable: [t('ops.line.vaultUnreachable', { name, ...vaultParams() }), t('ops.line.retry'), () => void load(true)],
+    noResponse: [t('ops.line.noResponse', { name }), t('ops.line.retry'), () => void load(true)],
   }
-  const [msg, action, run] = text[c.health] ?? ['', '', () => {}]
+  const [msg, action, run] = text[opsConnectionIssue(c.health, c.healthCode)] ?? ['', '', () => {}]
   return { msg, action, run }
 })
 const accountLine = (c: OpsConnection) => [c.account, c.scope === 'user' ? t('ops.scope.user') : t('ops.scope.team'), c.egress ? t('ops.via', { name: c.egress.machineName }) : t('ops.viaKite')].filter(Boolean).join(' · ')
@@ -219,10 +218,16 @@ const accountLine = (c: OpsConnection) => [c.account, c.scope === 'user' ? t('op
 const addOpen = ref(false)
 const addPreset = ref('')
 const addCredential = ref<OpsCredentialRef | undefined>()
-function openAdd(id = '', credential?: OpsCredentialRef) {
+const addReplacement = ref<OpsConnection>()
+function openAdd(id = '', credential?: OpsCredentialRef, replacement?: OpsConnection) {
   addPreset.value = id
   addCredential.value = credential
+  addReplacement.value = replacement
   addOpen.value = true
+}
+function changeCredential(c: OpsConnection) {
+  if (c.scope === 'user') openAdd(c.catalogId, undefined, c)
+  else openSettings(c.serviceId)
 }
 // 从「等你决定」里的「去连接」卡过来（?connect=<目录号>&card=<卡号>）：直接打开已选好这家的添加服务弹框，卡上带了智能体建议的凭据就一并预选；
 // 连接成功后那张卡由服务端结清。地址里只有卡号，凭据从卡的内容里取（store 里没有这张卡时不预选）。
@@ -236,10 +241,14 @@ watch(() => route.query.connect, (id) => {
   delete q.card
   void router.replace({ path: route.path, query: q })
 }, { immediate: true })
-function onConnected() {
+function onConnected(catalogId: string) {
   void load(true)
-  if (!fromCard.value) return
+  if (!catalogId || !fromCard.value) return
   toast(t('ops.add.toast.askerTold'))
+  fromCard.value = ''
+}
+function closeAdd() {
+  addOpen.value = false
   fromCard.value = ''
 }
 
@@ -556,7 +565,7 @@ const title = computed(() => t(OPS_NAV_KEY))
       @saved="joined" @close="joinRow = undefined; joinEditing = undefined" />
     <ServerCredentialDialog v-if="joinCredentials" :server="joinCredentials" @close="joinCredentials = undefined"
       @saved="joinCredentials = undefined; void load(true)" @edit="joinEditing = joinCredentials; joinCredentials = undefined" />
-    <AddConnectionDialog v-if="addOpen" :preset="addPreset" :preset-credential="addCredential" :catalog="catalog" :scope-options="props.scopeOptions" @close="addOpen = false" @connected="onConnected" />
+    <AddConnectionDialog v-if="addOpen" :preset="addPreset" :preset-credential="addCredential" :replacement="addReplacement" :catalog="catalog" :scope-options="props.scopeOptions" @close="closeAdd" @connected="onConnected" @refresh="load(true)" @settings="openSettings" />
     <OpsPolicyDialog
       v-if="policyOpen && cur && entryOf(cur)"
       :service-id="cur.serviceId" :name="cur.name" :tools="entryOf(cur)?.tools ?? []" :policy="cur.policy" :editable="cur.policyEditable !== false"

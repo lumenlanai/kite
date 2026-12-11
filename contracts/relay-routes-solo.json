@@ -101,7 +101,6 @@
   "GET /v1/machines/:id/unfinished",
   "GET /v1/machines/:id/update/preview",
   "GET /v1/machines/:id/update/status",
-  "GET /v1/mcp/credentials",
   "GET /v1/mcp/effective",
   "GET /v1/mcp/egress-machines",
   "GET /v1/mcp/limits",

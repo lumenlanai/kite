@@ -95,14 +95,7 @@ type SkillRecord struct {
 	State   string
 }
 
-type MCPCredentialChoice struct {
-	Ref       string `json:"ref"`
-	Title     string `json:"title"`
-	UpdatedAt int64  `json:"updatedAt"`
-}
-
 type MCPCredentialVault interface {
-	ListMCPCredentials(ctx context.Context, member string) ([]MCPCredentialChoice, error)
 	// UseMCPCredential verifies ownership. Missing, withdrawn or foreign
 	// references return ErrMCPCredentialGone.
 	UseMCPCredential(ctx context.Context, member, ref, serviceID string) ([]byte, error)
@@ -360,6 +353,8 @@ type OpsCredentialSpec struct {
 type OpsNeedsYou struct{ Reason string }
 
 func (OpsNeedsYou) Error() string { return "ops_needs_you" }
+
+var ErrOpsCredentialUnusable = errors.New("ops_credential_unusable")
 
 type opsContextKey struct{}
 

@@ -190,15 +190,14 @@ for (const [name, vp] of [['宽', WIDE], ['窄', NARROW]]) {
     await page.click('[data-testid="mcp-row-svc_unbound"] [data-testid="mcp-primary"]')
     await page.waitForSelector('[data-testid="mcp-bind-dialog"]')
     await settle(page)
-    // —— V6 绑定弹框切分段高度不变 ——
-    const h1 = (await rects(page, '[data-testid="mcp-bind-dialog"]'))[0].h
+    // 令牌被拒时，提示使用输入框下的说明位。
+    const bindParts = '.mbd, .mbd-head, .mbd-body, .mbd-field, .mbd-acts'
+    const beforeReject = await rects(page, bindParts)
     await wrapCheck(page, '[data-testid="mcp-bind-dialog"]', `${tag} 绑定弹框（粘贴令牌）`)
-    await page.click('[data-testid="mcp-bind-mode-vault"]')
-    await page.waitForSelector('[data-testid="mcp-bind-creds"], [data-testid="mcp-bind-vault-empty"]')
-    await settle(page)
-    const h2 = (await rects(page, '[data-testid="mcp-bind-dialog"]'))[0].h
-    check(close(h1, h2, 0.5), `${tag} V6 绑定弹框切分段后高度 ${h1} → ${h2}`)
-    await wrapCheck(page, '[data-testid="mcp-bind-dialog"]', `${tag} 绑定弹框（从保险箱选择）`)
+    await page.fill('[data-testid="mcp-bind-token"]', 'bad')
+    await page.click('[data-testid="mcp-bind-save"]')
+    await page.waitForFunction(() => !!document.querySelector('[data-testid="mcp-bind-error"]')?.textContent?.trim())
+    check(sameRects(beforeReject, await rects(page, bindParts)), `${tag} V6 令牌拒绝提示出现后弹框区块发生移动`)
     await page.screenshot({ path: path.join(out, `${vp === WIDE ? 'wide' : 'narrow'}-bind.png`) })
     await page.keyboard.press('Escape')
 

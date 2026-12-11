@@ -1,6 +1,7 @@
 // 运维「添加服务」凭据一行与选择框的几何门（真浏览器）：
 //   凭据一行在各状态下恒为 62px；读取失败 / 保管应用没响应的提示是浮层，提示出现与消失前后弹框各区块位置和高度不变；
 //   嵌入框打不开时，退路替换的是框所在区域，高度不变；选择那一步弹框内只有一个滚动容器；底部按钮完整可见、能用键盘聚焦；
+//   试连前后弹框各区块矩形不变，三类说明在原有结果区内出现。
 //   凭据一行的说明中英文末行不只剩一个字。1280×720、390×844、844×390 三种视口，浅色中文与深色英文各一。
 // 页面是 dev server 的 mock 环境（/ops?mock=1；运维接口——目录、概览、记录、建待绑定连接与删除——和密钥保管应用的嵌入页由本脚本拦截供数）。
 // 用法：pnpm dev --host 127.0.0.1 --port 5763 --strictPort & ，再
@@ -65,7 +66,7 @@ async function session(size, theme, lang, query, frameMode, body) {
   await page.route('**/ops/overview**', (r) => r.fulfill(json({ connections: [] })))
   await page.route('**/ops/calls**', (r) => r.fulfill(json({ calls: [] })))
   // 点「选择 / 新建」时弹框先建一条待绑定的连接（POST /ops/connections），关框时删掉它（DELETE /ops/connections/:id）。
-  await page.route((u) => /\/ops\/connections(\/[^/:]+)?$/.test(u.pathname), (r) => {
+  await page.route((u) => /\/ops\/connections(\/[^/:]+(?::activate)?)?$/.test(u.pathname), (r) => {
     const m = r.request().method()
     if (m === 'POST') return r.fulfill(json({ serviceId: 'svc_gate_pending' }))
     if (m === 'DELETE') return r.fulfill({ status: 204, body: '' })
@@ -181,6 +182,42 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
     check(btns.length === 2 && btns.every((b) => b[1] + b[3] <= vp.height + 0.5), `${tag} 退路的按钮没有完整可见：${JSON.stringify(btns)}`)
     await page.screenshot({ path: path.join(out, `fallback-${size}-${theme}-${lang}.png`) })
   })
+
+  // 三帧：保管应用取不出凭据、本人确认、指定出站电脑离线。真实弹框只替换同一处的结果。
+  const issues = [
+    { health: 'needs_you', healthCode: 'credential_unusable', frame: 'credentialUnusable' },
+    { health: 'needs_you', healthCode: 'approval', frame: 'needsYou' },
+    { health: 'unreachable', healthCode: 'egress_offline', frame: 'egressOffline', egress: { machineId: 'm_lab', machineName: 'Office workstation', online: false } },
+  ]
+  for (const { frame, ...result } of issues) {
+    at(`试连结果 ${size}/${theme}/${lang}/${frame}`)
+    await session(size, theme, lang, '', 'ok', async (page, tag) => {
+      let releaseResponse
+      const responseReady = new Promise((resolve) => { releaseResponse = resolve })
+      await page.route('**/ops/connections/svc_gate_pending/test', async (route) => {
+        await responseReady
+        await route.fulfill({ json: {
+          serviceId: 'svc_gate_pending', catalogId: 'cloud_a', name: 'Cloud A', account: '', scope: 'user', writeMode: 'ask', policyEditable: true,
+          policy: { read: 'direct', write: 'ask', cost: 'ask', delete: 'ask', unrated: 'ask' }, ...result,
+        } })
+      })
+      await page.locator(T('ops-add-vault')).click()
+      await page.frameLocator('iframe').locator('#allow').click()
+      await page.locator(T('ops-add-connect')).click()
+      const dialog = page.locator(T('ops-add-test'))
+      await dialog.and(page.locator('[data-state="testing"]')).waitFor({ timeout: 10_000 })
+      const blocks = () => rects(page, `${T('ops-add-dialog')} .acd, .acd-h, .acd-body, .acd-test, .acd-f`)
+      let before
+      try {
+        before = await blocks()
+      } finally {
+        releaseResponse()
+      }
+      await dialog.and(page.locator(`[data-state="${frame}"]`)).waitFor({ timeout: 10_000 })
+      check(same(before, await blocks()), `${tag} ${frame} 提示出现前后弹框区块位置或尺寸变了`)
+      await page.screenshot({ path: path.join(out, `test-${frame}-${size}-${theme}-${lang}.png`) })
+    })
+  }
 }
 
 clearTimeout(watchdog)

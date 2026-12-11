@@ -22,9 +22,18 @@ export const HEALTH_KEY: Record<OpsHealth, MessageKey> = {
   credential_expiring: 'ops.health.credential_expiring',
   balance_low: 'ops.health.balance_low',
   needs_you: 'ops.health.needs_you',
+  needs_binding: 'ops.health.needs_binding',
   auth_failed: 'ops.health.auth_failed',
   unreachable: 'ops.health.unreachable',
   disabled: 'ops.health.disabled',
+}
+
+export function opsConnectionIssue(health: OpsHealth, code?: string) {
+  if (health === 'needs_you') return code === 'credential_unusable' ? 'credentialUnusable' : 'needsYou'
+  if (health !== 'unreachable') return health
+  if (code === 'egress_offline') return 'egressOffline'
+  if (code === 'mcp_vault_unreachable' || code === 'vault_unreachable') return 'vaultUnreachable'
+  return 'noResponse'
 }
 export const RISK_KEY: Record<OpsRisk, MessageKey> = {
   read: 'ops.risk.read',

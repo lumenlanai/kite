@@ -513,6 +513,8 @@ func opsFailureCode(err error) string {
 		return ""
 	case errors.As(err, &needsYou):
 		return "ops_needs_you"
+	case errors.Is(err, ext.ErrOpsCredentialUnusable):
+		return "ops_credential_unusable"
 	case errors.Is(err, ext.ErrMCPCredentialGone):
 		return "mcp_credential_gone"
 	case errors.Is(err, opsconn.ErrInput), errors.Is(err, opsconn.ErrUnknownTool):
@@ -998,8 +1000,8 @@ func (a *App) sweepOpsCalls(ctx context.Context, startup time.Time) {
 	cutoff := now.Add(-opsRetention).UnixMilli()
 	_ = a.mcp.store.deleteOpsCalls(ctx, "SELECT id FROM ops_calls WHERE created_at_ms<? LIMIT 1000", cutoff)
 	stale, err := a.mcp.store.db.QueryContext(ctx, "SELECT "+mcpServiceColumns+` FROM mcp_services
-		WHERE catalog_id IS NOT NULL AND scope='user' AND created_at_ms<? AND EXISTS
-		(SELECT 1 FROM mcp_bindings WHERE service_id=mcp_services.id AND member=mcp_services.scope_id AND state='pending')
+		WHERE catalog_id IS NOT NULL AND scope='user' AND created_at_ms<? AND NOT EXISTS
+		(SELECT 1 FROM mcp_bindings WHERE service_id=mcp_services.id AND member=mcp_services.scope_id AND state IN ('authorized','expired','revoked'))
 		LIMIT 50`, now.Add(-time.Hour).UnixMilli())
 	services, err := mcpRows(stale, err, scanMCPService)
 	if err == nil {

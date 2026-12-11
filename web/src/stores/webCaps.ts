@@ -60,7 +60,7 @@ export const useWebCapsStore = defineStore('webCaps', () => {
   const containerAgents = ref<ContainerAgentCapability[]>([])
   // 云电脑开机 / 重启 / 改名：relay 说有才有；没说就退回只有「开始对话 / 停止」的现状。
   const containerPower = ref(false)
-  // MCP 服务：能不能选「从哪里访问」的电脑、绑定时能不能从保险箱选凭据。没问到就当没有，入口不出现。
+  // MCP 服务可否选出站电脑，以及运维接入可否选用保管应用里的凭据。
   const mcpMachineEgress = ref(false)
   const mcpCredentialVault = ref(false)
   // 部署允许登记内网地址 MCP 服务的层级（org / team / user，按这个顺序）；空 = 内网地址一律不允许。
