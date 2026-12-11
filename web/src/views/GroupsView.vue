@@ -55,7 +55,7 @@ function listState(x: GroupSummary): { text: string; cls: string } {
   const s = x.topic?.state
   if (s === 'discussing') return { text: g('groups.list.discussing'), cls: 'live' }
   if (s === 'paused') return { text: g('groups.list.paused'), cls: 'paused' }
-  if (s === 'ending') return { text: g('groups.state.ending'), cls: 'live' }
+  if (s === 'ending') return { text: g('groups.state.ending'), cls: 'ending' }
   if (s === 'ended') return { text: g('groups.list.ended'), cls: 'ended' }
   return { text: g('groups.list.idle'), cls: 'idle' }
 }
@@ -108,9 +108,12 @@ const composerHint = computed(() => {
 const overLimit = computed(() => draft.value.length > (group.value?.maxChars ?? 200))
 const placeholder = computed(() => {
   if (topicState.value === 'paused') return g('groups.composer.placeholderPaused')
+  if (topicState.value === 'ending') return g('groups.composer.placeholderEnding')
   if (topicState.value === 'ended') return g('groups.composer.placeholderEnded')
   return g('groups.composer.placeholder')
 })
+// 正在写纪要与话题已结束都不能发言：成员不再收这个话题的消息。
+const closed = computed(() => topicState.value === 'ending' || topicState.value === 'ended')
 const atOpen = ref(false)
 function insertAt(m: GroupMember) {
   draft.value = `${draft.value.replace(/@$/, '')}@${m.name} `
@@ -121,7 +124,7 @@ function onDraftInput() {
 }
 function send() {
   const grp = group.value
-  if (!grp || !draft.value.trim() || topicState.value === 'ended') return
+  if (!grp || !draft.value.trim() || closed.value) return
   const ids = mentioned.value.map((m) => m.memberId)
   grp.messages.push({ seq: grp.messages.length + 1, kind: 'say', from: 'owner', text: draft.value.trim(), mentions: ids, toAll: !ids.length, at: now() })
   if (topicState.value === 'discussing') {
@@ -172,6 +175,22 @@ function makeModerator(m: GroupMember) {
 
 // ── 弹框 ──
 const createOpen = ref(false)
+const topicOpen = ref(false)
+const topicForm = ref({ title: '', maxRounds: 5, budget: 5 })
+function openTopic() {
+  topicForm.value = { title: '', maxRounds: 5, budget: 5 }
+  topicOpen.value = true
+}
+function submitTopic() {
+  const grp = group.value
+  topicOpen.value = false
+  if (!grp?.topic) return
+  grp.topic = { ...grp.topic, title: topicForm.value.title || grp.topic.title, state: 'discussing', pauseReason: '', round: 1, maxRounds: topicForm.value.maxRounds, budgetUsd: topicForm.value.budget, usedUsd: 0, usageComplete: true }
+  for (const m of grp.members) m.state = 'thinking'
+  grp.messages.push({ seq: grp.messages.length + 1, kind: 'system', from: 'owner', text: 'topicStart', at: now() })
+  toastSuccess(g('groups.topic.done', { n: grp.members.length }))
+  void scrollToEnd()
+}
 const pickOpen = ref(false)
 const endOpen = ref(false)
 const minutesOpen = ref(false)
@@ -221,7 +240,7 @@ function confirmEnd() {
   const name = memberOf(writer.value)?.name ?? ''
   toast(g('groups.end.writing', { name }))
   window.setTimeout(() => {
-    if (!grp.topic) return
+    if (!grp.topic || grp.topic.state !== 'ending') return
     grp.topic.state = 'ended'
     grp.files.unshift({ path: `纪要/${grp.topic.title}.md`, version: 1, by: name, at: now() })
     toastSuccess(g('groups.end.done'))
@@ -247,8 +266,13 @@ const searchQ = ref('')
 const searchMember = ref('')
 const searchHits = computed(() => (group.value?.messages ?? []).filter((m) => m.kind === 'say' && (!searchQ.value || m.text.includes(searchQ.value)) && (!searchMember.value || m.from === searchMember.value)))
 
-function memberStateText(m: GroupMember): string {
-  return g(`groups.member.${m.state}`)
+// 成员胶囊跟着话题走：写纪要时只有执笔的那位显示「在写纪要」，其余不显示；话题结束后都不显示。
+function memberPill(m: GroupMember): { text: string; cls: string } | null {
+  const st = topicState.value
+  if (st === 'ending') return m.memberId === writer.value ? { text: g('groups.member.writingMinutes'), cls: 'thinking' } : null
+  if (st === 'ended') return null
+  if (st === 'paused') return { text: g('groups.member.paused'), cls: 'paused' }
+  return { text: g(`groups.member.${m.state}`), cls: m.state }
 }
 const usagePct = computed(() => {
   const tp = group.value?.topic
@@ -322,7 +346,7 @@ const usagePct = computed(() => {
             </button>
           </template>
           <button v-else-if="topicState === 'ended'" type="button" class="btn" @click="minutesOpen = true">{{ g('groups.aside.minutes') }}</button>
-          <button v-if="topicState === 'ended'" type="button" class="btn primary" @click="openCreate">{{ g('groups.head.newTopic') }}</button>
+          <button v-if="topicState === 'ended'" type="button" class="btn primary" @click="openTopic">{{ g('groups.head.newTopic') }}</button>
         </div>
       </header>
 
@@ -348,7 +372,7 @@ const usagePct = computed(() => {
         </template>
       </div>
 
-      <div class="gv-compose" :class="{ off: topicState === 'ended' }">
+      <div class="gv-compose" :class="{ off: closed }">
         <div v-if="atOpen" class="atpop">
           <button v-for="m in group.members" :key="m.memberId" type="button" @click="insertAt(m)">
             <span class="av" :style="{ background: m.color }" />{{ m.name }}<span class="where">{{ m.machine }}</span>
@@ -358,16 +382,16 @@ const usagePct = computed(() => {
           v-model="draft"
           rows="2"
           :placeholder="placeholder"
-          :disabled="topicState === 'ended'"
+          :disabled="closed"
           @input="onDraftInput"
           @keydown.enter.exact.prevent="send"
         />
         <div class="cbar">
-          <button type="button" class="btn icon" :disabled="topicState === 'ended'" @click="atOpen = !atOpen">
+          <button type="button" class="btn icon" :disabled="closed" @click="atOpen = !atOpen">
             <span class="ic" style="--ic: url(/icons/groups/at.svg)" />
           </button>
           <span class="chint" :class="{ warn: overLimit }">{{ overLimit ? g('groups.composer.limit', { n: draft.length, max: group.maxChars }) : composerHint }}</span>
-          <button type="button" class="btn primary" :disabled="!draft.trim() || topicState === 'ended'" @click="send">{{ g('groups.composer.send') }}</button>
+          <button type="button" class="btn primary" :disabled="!draft.trim() || closed" @click="send">{{ g('groups.composer.send') }}</button>
         </div>
       </div>
     </section>
@@ -388,10 +412,10 @@ const usagePct = computed(() => {
           <span class="av" :style="{ background: m.color }" />
           <span class="mcol">
             <span class="mn">{{ m.name }}</span>
-            <span class="where" :class="{ off: m.offline }">{{ m.machine }} · {{ m.offline ? g('groups.member.offline') : m.agent }}</span>
+            <span class="where" :class="{ off: m.offline && !closed }">{{ m.machine }} · {{ m.offline && !closed ? g('groups.member.offline') : m.agent }}</span>
           </span>
           <span v-if="moderator === m.memberId" class="ms host">{{ g('groups.member.moderator') }}</span>
-          <span class="ms" :class="m.state">{{ memberStateText(m) }}</span>
+          <span v-if="memberPill(m)" class="ms" :class="memberPill(m)?.cls">{{ memberPill(m)?.text }}</span>
           <button type="button" class="more" @click="menuFor = menuFor === m.memberId ? '' : m.memberId">⋯</button>
           <div v-if="menuFor === m.memberId" class="mmenu">
             <button type="button" :disabled="topicState !== 'discussing'" @click="nominate(m)">{{ g('groups.member.nominate') }}</button>
@@ -471,6 +495,19 @@ const usagePct = computed(() => {
       <template #actions>
         <button type="button" class="btn" @click="createOpen = false">{{ g('groups.create.cancel') }}</button>
         <button type="button" class="btn primary" :disabled="form.picked.length < 2" @click="submitCreate">{{ g('groups.create.submit') }}</button>
+      </template>
+    </GroupModal>
+
+    <!-- 开新话题 -->
+    <GroupModal :open="topicOpen" :title="g('groups.topic.title')" @close="topicOpen = false">
+      <label class="f"><span>{{ g('groups.topic.name') }}</span><input v-model="topicForm.title" :placeholder="g('groups.create.topicPh')" /></label>
+      <div class="rules col">
+        <label>{{ g('groups.create.maxRounds') }} <input v-model.number="topicForm.maxRounds" type="number" min="1" max="50" /> {{ g('groups.create.maxRoundsUnit') }}</label>
+        <label>{{ g('groups.create.budget') }} $ <input v-model.number="topicForm.budget" type="number" min="0" step="0.5" /></label>
+      </div>
+      <template #actions>
+        <button type="button" class="btn" @click="topicOpen = false">{{ g('groups.create.cancel') }}</button>
+        <button type="button" class="btn primary" :disabled="!topicForm.title.trim()" @click="submitTopic">{{ g('groups.topic.submit') }}</button>
       </template>
     </GroupModal>
 
@@ -596,7 +633,8 @@ const usagePct = computed(() => {
 .r2 { justify-content: space-between; font-size: 12px; }
 .r3 { font-size: 12px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ink-faint); flex: none; }
-.dot.live { background: var(--teal); } .dot.paused { background: var(--gold); }
+.dot.live { background: var(--teal); } .dot.paused { background: var(--gold); } .dot.ending { background: var(--azure); }
+.st.ending { color: var(--azure-ink); }
 .st.live { color: var(--teal-ink); } .st.paused { color: var(--gold-ink); } .st.ended, .st.idle { color: var(--ink-faint); }
 .avs { display: inline-flex; align-items: center; gap: 2px; color: var(--ink-faint); }
 .av { display: inline-block; width: 10px; height: 10px; border-radius: 50%; flex: none; }
