@@ -6,7 +6,7 @@ export const chatStagedMessages = {
     head: '这一轮结束后逐条送出 · {n} 条',
     queued: '排队中（{n}）',
     headBusy: '这一轮结束后按顺序发送',
-    headUpdate: '等这台电脑更新完再按顺序发送，最晚 {t} · {n} 条',
+    headUpdate: '等这台电脑更新完再按顺序发送，最晚 {t} · {n}\u00a0条',
     headHeld: '已停止，这些不会自动送出 · {n} 条',
     headEnded: '对话已结束，这些没送出去 · {n} 条',
     resume: '恢复逐条送出',

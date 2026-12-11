@@ -74,7 +74,7 @@ const noSendNow = computed(() => mode.value === 'auto' && turnBusy.value && !pro
 const title = computed(() => {
   if (mode.value === 'auto' && props.list.waitFor === 'update' && props.list.updateUntil) {
     const t = formatDateTime(props.list.updateUntil, { year: undefined, month: undefined, day: undefined })
-    return interpolate(words.value.headUpdate, { t, n: items.value.length }).replace(/(\d+) 条$/, '$1\u00a0条')
+    return interpolate(words.value.headUpdate, { t, n: items.value.length })
   }
   if (mode.value === 'auto' && turnBusy.value) return `${interpolate(words.value.queued, { n: items.value.length })} · ${words.value.headBusy}`
   const k = mode.value === 'held' ? 'headHeld' : mode.value === 'ended' ? 'headEnded' : 'head'
