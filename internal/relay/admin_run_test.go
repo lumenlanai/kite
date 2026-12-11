@@ -301,12 +301,9 @@ func TestAdminRunCardAndMCP(t *testing.T) {
 		f.noDown()
 		r := f.view(id, wire.AdminRunAwaitingPassword)
 		checkEvidence := func(label string, value any) {
-			data, err := json.Marshal(value)
-			if err != nil {
+			if data, err := json.Marshal(value); err != nil {
 				t.Errorf("encode %s: %v", label, err)
-				return
-			}
-			if bytes.Contains(data, []byte(sentinel)) || bytes.Contains(data, []byte(encoded)) {
+			} else if bytes.Contains(data, []byte(sentinel)) || bytes.Contains(data, []byte(encoded)) {
 				t.Errorf("administrator input appeared in %s", label)
 			}
 		}
@@ -437,23 +434,26 @@ func TestAdminRunCardAndMCP(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s arguments: %v", name, err)
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 			defer cancel()
 			finished := make(chan any, 1)
 			go func() {
 				defer func() { finished <- recover() }()
 				_, _ = f.a.agentToolCall(ctx, c, name, raw)
 			}()
-			// C3-5 panic 或超时都中止遍历。
+			// C3-5 确认调用返回后再查帧；等假 daemon 超时的调用必须响应取消。
+			var failure any
 			select {
-			case failure := <-finished:
-				if failure != nil {
-					t.Fatalf("%s panicked: %v", name, failure)
-				}
+			case failure = <-finished:
 			case <-ctx.Done():
+				select {
+				case failure = <-finished:
+				case <-time.After(2 * time.Second):
+					t.Fatalf("%s 不响应取消", name)
+				}
 			}
-			if ctx.Err() != nil {
-				t.Fatalf("%s blocked for 2 seconds", name)
+			if failure != nil {
+				t.Fatalf("%s panicked: %v", name, failure)
 			}
 			for _, frame := range collectDaemonFrames(f.daemon) {
 				switch frame.Type {
