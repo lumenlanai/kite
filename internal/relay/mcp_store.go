@@ -35,6 +35,7 @@ var errBindingStateChanged = errors.New("mcp binding state changed")
 type mcpStore struct{ db *sql.DB }
 
 type mcpAuthConfig struct {
+	TrustCerts         string            `json:"trustCerts,omitempty"`
 	ServerKey          *ext.OpsServerKey `json:"serverKey,omitempty"`
 	TokenHeader        string            `json:"tokenHeader,omitempty"`
 	TokenPrefix        string            `json:"tokenPrefix,omitempty"`
@@ -302,7 +303,7 @@ func (s mcpStore) updateService(ctx context.Context, v mcpService, patch MCPServ
 	return s.transaction(ctx, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `UPDATE mcp_services SET display_name=COALESCE(?,display_name),state=COALESCE(?,state),
 			client_secret_ct=IF(?, ?, client_secret_ct),auth_json=IF(?, ?, auth_json),updated_at_ms=GREATEST(updated_at_ms+1,?) WHERE id=? AND updated_at_ms=?`,
-			patch.DisplayName, patch.State, patch.OAuthClientSecret != nil, v.ClientSecretCT, patch.OAuthClientSecret != nil, auth,
+			patch.DisplayName, patch.State, patch.OAuthClientSecret != nil, v.ClientSecretCT, patch.OAuthClientSecret != nil || patch.TrustCerts != nil, auth,
 			time.Now().UnixMilli(), v.ID, v.UpdatedAt)
 		if err := mcpRequireWrite(result, err); err != nil {
 			return err

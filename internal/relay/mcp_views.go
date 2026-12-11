@@ -14,6 +14,7 @@ type MCPAuthInput struct {
 	TokenPrefix       string `json:"tokenPrefix,omitempty"`
 	OAuthClientID     string `json:"oauthClientId,omitempty"`
 	OAuthClientSecret string `json:"oauthClientSecret,omitempty"`
+	TrustCerts        string `json:"trustCerts,omitempty"`
 }
 
 type MCPServiceInput struct {
@@ -36,6 +37,7 @@ type MCPServicePatch struct {
 	State             *string        `json:"state,omitempty"`
 	Tools             []MCPToolInput `json:"tools,omitempty"`
 	OAuthClientSecret *string        `json:"oauthClientSecret,omitempty"`
+	TrustCerts        *string        `json:"trustCerts,omitempty"`
 }
 
 type MCPServiceToolView struct {
@@ -63,6 +65,7 @@ type MCPServiceView struct {
 	RevokedAt   int64                 `json:"revokedAt,omitempty"`
 	Manageable  bool                  `json:"manageable"`
 	Endpoint    string                `json:"endpoint,omitempty"`
+	TrustCerts  string                `json:"trustCerts,omitempty"`
 	CatalogAt   int64                 `json:"catalogAt,omitempty"`
 	Setup       string                `json:"setup,omitempty"`
 	Tools       []MCPServiceToolView  `json:"tools"`
@@ -83,6 +86,7 @@ type mcpEgressMachineView struct {
 }
 
 type MCPServiceCheck struct {
+	Outcome    string         `json:"outcome,omitempty"`
 	ExtraHosts []string       `json:"extraHosts,omitempty"`
 	AuthKind   string         `json:"authKind"`
 	Tools      []MCPToolInput `json:"tools"`
@@ -192,11 +196,23 @@ type MCPEffectiveView struct {
 	Skills           []SkillView            `json:"skills"`
 }
 
+type MCPCertProblem struct {
+	Problem     string   `json:"problem"`
+	Subject     string   `json:"subject"`
+	Fingerprint string   `json:"fingerprint"`
+	NotAfter    int64    `json:"notAfter"`
+	Names       []string `json:"names"`
+}
+
 type MCPErrorResponse struct {
-	MachineState  string         `json:"machineState,omitempty"`
-	Code          string         `json:"code"`
-	Field         string         `json:"field,omitempty"`
-	Message       string         `json:"message"`
-	Limit         int            `json:"limit,omitempty"`
-	ConflictScope wire.MCPSource `json:"conflictScope,omitempty"`
+	Cert              *MCPCertProblem `json:"cert,omitempty"`
+	SuggestedAuthKind string          `json:"suggestedAuthKind,omitempty"`
+	ChosenAuthKind    string          `json:"chosenAuthKind,omitempty"`
+	AllowedScopes     []string        `json:"allowedScopes,omitempty"`
+	MachineState      string          `json:"machineState,omitempty"`
+	Code              string          `json:"code"`
+	Field             string          `json:"field,omitempty"`
+	Message           string          `json:"message"`
+	Limit             int             `json:"limit,omitempty"`
+	ConflictScope     wire.MCPSource  `json:"conflictScope,omitempty"`
 }

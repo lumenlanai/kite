@@ -2,11 +2,13 @@
 // 「登记服务」/「编辑服务」弹框。登记分两步：先填写并「检查」（读到登录方式与工具），再过目工具设置后「保存」。
 // 编辑是同一个弹框：服务地址与登录方式登记后不能改（只读，下面写明原因），可改显示名、工具设置，OAuth 服务可补填客户端密钥。
 // 错误贴在对应字段下面预留好的说明位里（出现前后弹框高度不变）并保留输入；成功关弹框，由顶部浮层告知。
+// 检查没过时按情形说明：不是 MCP 服务 / 连不上 / 证书不被信任（可在「高级」粘贴服务证书）/ 登录方式不符（一键改成建议的）/ 内网地址登记层级不对（指出该换到哪一层）。
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { locale, t } from '../../i18n'
 import { toast, toastError } from '../../composables/useToast'
-import { McpApiError, mcpApi, mcpErrorText } from '../../api/mcpServicesApi'
-import type { MCPAuthKind, MCPEgressMachine, MCPServiceInput, MCPServiceView, MCPToolAccess, MCPToolInput } from '../../api/mcpServices'
+import { McpApiError, mcpApi, mcpErrorText, mcpLayersText } from '../../api/mcpServicesApi'
+import type { MCPAuthKind, MCPCertProblem, MCPEgressMachine, MCPServiceCheck, MCPServiceInput, MCPServiceView, MCPToolAccess, MCPToolInput } from '../../api/mcpServices'
+import { formatDate } from '../../util/datetime'
 import type { SettingsFocus } from './mcpLabels'
 import type { MCPSource } from '../../wire/events'
 import { useWebCapsStore } from '../../stores/webCaps'
@@ -37,7 +39,12 @@ const step = ref<1 | 2>(1)
 const busy = ref(false)
 const advanced = ref(false)
 const owner = ref(0)
-const form = reactive({ name: '', displayName: '', endpoint: '', kind: 'auto' as 'auto' | MCPAuthKind, tokenHeader: '', clientId: '', clientSecret: '' })
+const form = reactive({ name: '', displayName: '', endpoint: '', kind: 'auto' as 'auto' | MCPAuthKind, tokenHeader: '', clientId: '', clientSecret: '', trustCerts: '' })
+// 检查通过后的去向与待补设置；登录方式不符时服务端建议的方式；证书不被信任时服务出示的那张证书。
+const checked = ref<Pick<MCPServiceCheck, 'outcome' | 'setup'>>({})
+const authSuggest = ref<MCPAuthKind | ''>('')
+const seenCert = ref<MCPCertProblem | null>(null)
+const trustInput = ref<HTMLTextAreaElement | null>(null)
 const tools = ref<MCPToolInput[]>([])
 const detected = ref<MCPAuthKind>('token')
 const err = reactive<Record<string, string>>({})
@@ -97,6 +104,28 @@ const egressChanged = computed(() => edit.value && egressId.value !== (bound.val
 /** 本次保存后会加入目的集合的其他主机：登记检查发现的，或编辑时待本人确认的。 */
 const hostsToReview = computed(() => (edit.value ? (egressChanged.value ? [] : (props.service!.egress?.pendingHosts ?? [])) : extraHosts.value))
 const ownerOptions = computed<KOption[]>(() => (props.scopeOptions ?? []).map((o, i) => ({ value: String(i), label: o.label })))
+/** 服务证书只对 https 且直连的地址有意义（经电脑访问不收证书）。 */
+const httpsDirect = computed(() => /^https:\/\//i.test(form.endpoint.trim()) && !egressId.value)
+const advancedUseful = computed(() => form.kind !== 'none' || httpsDirect.value)
+/** 地址说明位：选了电脑照旧；直连且部署允许内网地址时，写明从哪里检查、哪些层能登记。 */
+const endpointHint = computed(() => {
+  const scopes = caps.mcpPrivateScopes
+  if (egressId.value || !scopes.length) return t('mcp.dlg.endpointHint')
+  return scopes.length >= 3 ? t('mcp.dlg.endpointHintRemote') : t('mcp.dlg.endpointHintPrivate', { layers: mcpLayersText(scopes) })
+})
+const trustNote = computed(() => {
+  const c = seenCert.value
+  if (err.trust) return err.trust
+  if (!c || edit.value) return t(edit.value ? 'mcp.dlg.trust.change' : 'mcp.dlg.trust.hint')
+  const subject = c.subject.length > 48 ? `${c.subject.slice(0, 48)}…` : c.subject
+  return t('mcp.dlg.trust.seen', { subject, fp: `${c.fingerprint.split(':').slice(0, 8).join(':')}…`, date: formatDate(c.notAfter) })
+})
+/** 说明里的占位参数需要弹框的上下文：本人能选的归属里第一个允许登记内网地址的层。 */
+function errText(e: unknown): string {
+  const allowed = e instanceof McpApiError && e.allowedScopes.length ? e.allowedScopes : caps.mcpPrivateScopes
+  const firstOwner = allowed.map((sc) => props.scopeOptions?.find((o) => o.scope === sc)?.label).find(Boolean)
+  return mcpErrorText(e, { scopeFallback: caps.mcpPrivateScopes, firstOwner, personal: personal.value })
+}
 const authOptions = computed<KOption[]>(() => (['auto', 'none', 'token', 'oauth'] as const).map((k) => ({ value: k, label: t(`mcp.dlg.auth.${k}` as 'mcp.dlg.auth.none') })))
 
 onMounted(async () => {
@@ -106,6 +135,7 @@ onMounted(async () => {
     form.displayName = s.displayName
     form.endpoint = s.endpoint ?? ''
     tools.value = s.tools.map((x) => ({ name: x.name, access: x.access, readOnly: x.readOnly }))
+    form.trustCerts = s.trustCerts ?? ''
     egressId.value = s.egress?.machineId ?? ''
   }
   if (showEgress.value) void mcpApi.egressMachines().then((m) => { machines.value = m }).catch(() => undefined)
@@ -125,23 +155,45 @@ const secretNote = computed(() => err.secret || (props.focus === 'secret' && !fo
 
 function clearErr() {
   for (const k of Object.keys(err)) delete err[k]
+  authSuggest.value = ''
+  seenCert.value = null
 }
 /** 服务端指出的字段优先；没指出就按错误码归到最相关的字段；都不是字段问题的走浮层。 */
 function fail(e: unknown) {
   const code = e instanceof McpApiError ? e.code : ''
   const field = e instanceof McpApiError ? e.field : ''
-  const target = field.startsWith('auth')
-    ? 'auth'
-    : code.startsWith('mcp_machine_') && code !== 'mcp_machine_shared_plaintext'
-      ? 'egress'
-      : field === 'egressMachineId'
-        ? 'egress'
-        : field || (code.startsWith('mcp_endpoint_') ? 'endpoint' : code === 'mcp_name_taken' ? 'name' : '')
-  const known = ['name', 'displayName', 'endpoint', 'auth', 'secret', 'egress']
-  if (known.includes(target)) {
-    err[target] = mcpErrorText(e)
-    if (!edit.value) step.value = 1
-  } else toastError(mcpErrorText(e))
+  const target = field === 'scope'
+    ? (showOwner.value ? 'owner' : 'endpoint')
+    : field.startsWith('auth.trustCerts') || field === 'trustCerts'
+      ? 'trust'
+      : field.startsWith('auth')
+        ? 'auth'
+        : code.startsWith('mcp_machine_') && code !== 'mcp_machine_shared_plaintext'
+          ? 'egress'
+          : field === 'egressMachineId'
+            ? 'egress'
+            : field || (code.startsWith('mcp_endpoint_') ? 'endpoint' : code === 'mcp_name_taken' ? 'name' : '')
+  const known = ['name', 'displayName', 'endpoint', 'auth', 'secret', 'egress', 'owner', 'trust']
+  if (!known.includes(target)) return toastError(errText(e))
+  // 经电脑访问时没有证书框可粘贴：不引导去「高级」，只说证书不被信任。
+  err[target] = code === 'mcp_endpoint_cert_untrusted' && !httpsDirect.value ? t('mcp.err.cert.unknown') : errText(e)
+  if (!edit.value) step.value = 1
+  if (e instanceof McpApiError) {
+    const k = e.suggestedAuthKind
+    if (e.code === 'mcp_auth_kind_unsupported' && (k === 'none' || k === 'token' || k === 'oauth')) authSuggest.value = k
+    // 带证书的失败：展开「高级」、聚焦证书框，并写明服务出示的证书；没带证书（旧版服务端）只在地址说明位说一句。
+    if (e.code === 'mcp_endpoint_cert_untrusted' && e.cert && httpsDirect.value && !edit.value) {
+      seenCert.value = e.cert
+      advanced.value = true
+      void nextTick(() => trustInput.value?.focus({ preventScroll: true }))
+    }
+  }
+}
+function switchAuth() {
+  if (!authSuggest.value) return
+  form.kind = authSuggest.value
+  delete err.auth
+  authSuggest.value = ''
 }
 
 function input(confirm: boolean): MCPServiceInput {
@@ -149,6 +201,7 @@ function input(confirm: boolean): MCPServiceInput {
   if (form.tokenHeader.trim()) auth.tokenHeader = form.tokenHeader.trim()
   if (form.clientId.trim()) auth.oauthClientId = form.clientId.trim()
   if (form.clientSecret) auth.oauthClientSecret = form.clientSecret
+  if (httpsDirect.value && form.trustCerts.trim()) auth.trustCerts = form.trustCerts.trim()
   return {
     scope: ownerOpt.value.scope,
     ...(ownerOpt.value.scopeId ? { scopeId: ownerOpt.value.scopeId } : {}),
@@ -161,6 +214,12 @@ function input(confirm: boolean): MCPServiceInput {
   }
 }
 
+/** 第二步顶部的引导：每位成员要先绑定自己的账号 / 组织层的服务检查通过后去设发布范围。有待补的设置时不给去向，沿用「还会访问…」那一段。 */
+const outcomeText = computed(() => {
+  const o = checked.value.outcome
+  if (o === 'member_binding') return t('mcp.dlg.outcome.binding')
+  return o === 'ready' && ownerOpt.value.scope === 'org' ? t('mcp.dlg.outcome.readyOrg') : ''
+})
 const canCheck = computed(() => !!form.name.trim() && !!form.displayName.trim() && !!form.endpoint.trim())
 
 async function check() {
@@ -172,6 +231,7 @@ async function check() {
   try {
     const { check: c } = await mcpApi.check(input(false))
     detected.value = c.authKind
+    checked.value = { outcome: c.outcome, setup: c.setup }
     extraHosts.value = c.extraHosts ?? []
     tools.value = c.tools.map((x) => ({ ...x, access: personal.value && x.access === 'grant' ? 'open' : x.access }))
     step.value = 2
@@ -196,6 +256,8 @@ async function save(confirmed = false) {
         ...(form.displayName.trim() !== s.displayName ? { displayName: form.displayName.trim() } : {}),
         tools: tools.value,
         ...(form.clientSecret ? { oauthClientSecret: form.clientSecret } : {}),
+        // 证书只在改了才发送（空串 = 清除）；改显示名、工具不带证书，也不会触发检查。
+        ...(httpsDirect.value && form.trustCerts.trim() !== (s.trustCerts ?? '').trim() ? { trustCerts: form.trustCerts.trim() } : {}),
         ...(egressChanged.value ? { egressMachineId: egressId.value } : {}),
         ...(s.setup === 'egress_hosts_required' && egressId.value && hostsToReview.value.length ? { egressHosts: hostsToReview.value } : {}),
       })
@@ -220,7 +282,7 @@ function onSubmit() {
 
 <template>
   <div class="msd-mask" data-testid="mcp-service-mask" @click.self="emit('close')" @keydown.esc="emit('close')">
-    <form class="msd" role="dialog" aria-modal="true" aria-labelledby="msd-title" :aria-busy="busy" data-testid="mcp-service-dialog" @submit.prevent="onSubmit">
+    <form class="msd" :style="{ '--nl': locale === 'zh' ? 2 : 3 }" role="dialog" aria-modal="true" aria-labelledby="msd-title" :aria-busy="busy" data-testid="mcp-service-dialog" @submit.prevent="onSubmit">
       <header class="msd-head">
         <h2 id="msd-title">{{ edit ? t('mcp.dlg.editTitleOf', { name: service!.displayName }) : t('mcp.dlg.addTitle') }}</h2>
         <button type="button" class="msd-x" :aria-label="t('mcp.dlg.close')" :disabled="busy" data-testid="mcp-service-close" @click="emit('close')">✕</button>
@@ -242,7 +304,7 @@ function onSubmit() {
           <div v-if="showOwner" class="msd-field">
             <span class="msd-label">{{ t('mcp.dlg.owner') }}</span>
             <KSelect :model-value="String(owner)" :options="ownerOptions" :label="t('mcp.dlg.owner')" testid="mcp-field-owner" @update:model-value="owner = Number($event)" />
-            <span class="msd-note" />
+            <span class="msd-note msd-note-fix" :class="{ 'msd-bad': err.owner }" role="alert" data-testid="mcp-err-owner"><PhraseText :text="err.owner ?? ''" /></span>
           </div>
           <label class="msd-field">
             <span class="msd-label">{{ t('mcp.dlg.displayName') }}</span>
@@ -253,7 +315,7 @@ function onSubmit() {
           <label v-if="!edit" class="msd-field">
             <span class="msd-label">{{ t('mcp.dlg.endpoint') }}</span>
             <input v-model="form.endpoint" class="msd-input msd-mono" type="text" :readonly="busy" spellcheck="false" autocomplete="off" placeholder="https://" data-testid="mcp-field-endpoint" @blur="suggestName" />
-            <span class="msd-note" :class="{ 'msd-bad': err.endpoint }" role="alert" data-testid="mcp-err-endpoint">{{ err.endpoint || t('mcp.dlg.endpointHint') }}</span>
+            <span class="msd-note msd-note-fix" :class="{ 'msd-bad': err.endpoint }" role="alert" data-testid="mcp-err-endpoint"><PhraseText :text="err.endpoint || endpointHint" /></span>
           </label>
           <label v-if="!edit" class="msd-field">
             <span class="msd-label">{{ t('mcp.dlg.name') }}</span>
@@ -271,15 +333,16 @@ function onSubmit() {
           <div v-if="!edit" class="msd-field">
             <span class="msd-label">{{ t('mcp.dlg.auth') }}</span>
             <KSelect :model-value="form.kind" :options="authOptions" :disabled="busy" :label="t('mcp.dlg.auth')" testid="mcp-field-auth" @update:model-value="form.kind = $event as typeof form.kind" />
-            <span class="msd-note" :class="{ 'msd-bad': err.auth }" role="alert" data-testid="mcp-err-auth">{{ err.auth || '' }}</span>
+            <!-- 登录方式不符时第二行放一个「改成…」：说明位固定两行高，有没有按钮下面的行都不动。 -->
+            <span class="msd-note msd-note-fix" :class="{ 'msd-bad': err.auth }" role="alert" data-testid="mcp-err-auth"><PhraseText :text="err.auth || ''" /><button v-if="err.auth && authSuggest" type="button" class="msd-link" :disabled="busy" data-testid="mcp-auth-switch" @click="switchAuth">{{ t('mcp.dlg.auth.switchTo', { kind: t(`mcp.dlg.auth.${authSuggest}` as 'mcp.dlg.auth.none') }) }}</button></span>
           </div>
-          <details v-if="!edit && form.kind !== 'none'" class="msd-adv" :open="advanced" @toggle="advanced = ($event.target as HTMLDetailsElement).open">
+          <details v-if="!edit && advancedUseful" class="msd-adv" :open="advanced" @toggle="advanced = ($event.target as HTMLDetailsElement).open">
             <summary>{{ t('mcp.dlg.advanced') }}</summary>
-            <label v-if="form.kind !== 'oauth'" class="msd-field">
+            <label v-if="form.kind === 'auto' || form.kind === 'token'" class="msd-field">
               <span class="msd-label">{{ t('mcp.dlg.tokenHeader') }}</span>
               <input v-model="form.tokenHeader" class="msd-input msd-mono" type="text" spellcheck="false" autocomplete="off" data-testid="mcp-field-header" />
             </label>
-            <template v-if="form.kind !== 'token'">
+            <template v-if="form.kind === 'auto' || form.kind === 'oauth'">
               <label class="msd-field">
                 <span class="msd-label">{{ t('mcp.dlg.clientId') }}</span>
                 <input v-model="form.clientId" class="msd-input msd-mono" type="text" spellcheck="false" autocomplete="off" data-testid="mcp-field-client-id" />
@@ -289,7 +352,18 @@ function onSubmit() {
                 <input v-model="form.clientSecret" class="msd-input msd-mono" type="password" autocomplete="new-password" data-testid="mcp-field-client-secret" />
               </label>
             </template>
+            <label v-if="httpsDirect" class="msd-field">
+              <span class="msd-label">{{ t('mcp.dlg.trust') }}</span>
+              <textarea ref="trustInput" v-model="form.trustCerts" class="msd-input msd-mono msd-ta" rows="4" :readonly="busy" spellcheck="false" autocomplete="off" placeholder="-----BEGIN CERTIFICATE-----" data-testid="mcp-field-trust"></textarea>
+              <span class="msd-note msd-note-fix" :class="{ 'msd-bad': err.trust }" :title="seenCert?.fingerprint" role="alert" data-testid="mcp-err-trust"><PhraseText :text="trustNote" /></span>
+            </label>
           </details>
+          <!-- 编辑：https 直连的服务可以更换证书（服务换了证书后在这里粘贴新的）；不改就不发送。 -->
+          <label v-if="edit && httpsDirect" class="msd-field">
+            <span class="msd-label">{{ t('mcp.dlg.trust') }}</span>
+            <textarea ref="trustInput" v-model="form.trustCerts" class="msd-input msd-mono msd-ta" rows="4" :readonly="busy" spellcheck="false" autocomplete="off" placeholder="-----BEGIN CERTIFICATE-----" data-testid="mcp-field-trust"></textarea>
+            <span class="msd-note msd-note-fix" :class="{ 'msd-bad': err.trust }" role="alert" data-testid="mcp-err-trust"><PhraseText :text="trustNote" /></span>
+          </label>
           <label v-if="edit && authKindNow === 'oauth'" class="msd-field">
             <span class="msd-label">{{ t('mcp.dlg.clientSecret') }}</span>
             <input ref="secretInput" v-model="form.clientSecret" class="msd-input msd-mono" type="password" autocomplete="new-password" data-testid="mcp-field-client-secret" />
@@ -298,6 +372,7 @@ function onSubmit() {
         </template>
 
         <section v-if="step === 2 || edit" class="msd-tools" data-testid="mcp-tools-review">
+          <p v-if="outcomeText" class="msd-extra" data-testid="mcp-outcome"><PhraseText :text="outcomeText" /></p>
           <p v-if="hostsToReview.length" ref="extraEl" class="msd-extra" tabindex="-1" data-testid="mcp-egress-extra"><PhraseText :text="t('mcp.dlg.egress.extra', { hosts: hostsToReview.join(locale === 'zh' ? '、' : ', ') })" /></p>
           <h3 class="msd-label">{{ t('mcp.dlg.reviewTools') }}</h3>
           <p class="msd-tlead"><PhraseText :text="t(personal ? 'mcp.dlg.toolsLeadMine' : 'mcp.dlg.toolsLead')" /></p>
@@ -364,6 +439,11 @@ function onSubmit() {
 /* 说明位：一行高，平时灰字说明，出错时同一位置换成红字；「从哪里访问」留两行（第二行给「地址不加密」）。 */
 .msd-note { display: block; min-height: 18px; font-size: 12px; line-height: 18px; color: var(--ink-faint); overflow-wrap: anywhere; text-wrap: pretty; line-break: strict; }
 .msd-note2 { min-height: 36px; }
+/* 新增的说明位：固定两行高（英文三行），窄屏再多留一行；有没有错误、错误多长，字段之间的位置都不变。 */
+.msd-note-fix { min-height: calc(var(--nl, 2) * 18px); }
+.msd-link { display: block; padding: 0; font: inherit; color: var(--azure); text-align: left; background: none; border: 0; cursor: pointer; }
+.msd-link:hover:not(:disabled) { text-decoration: underline; }
+.msd-ta { min-height: 84px; resize: none; line-height: 1.5; }
 .msd-bad { color: var(--vermilion); }
 .msd-warn { display: block; color: var(--gold-ink); }
 .msd-fixed { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; margin: 0 0 14px; padding: 10px 12px; font-size: 12.5px; line-height: 18px; background: var(--paper); border: 1px solid var(--line-2); border-radius: 9px; }
@@ -374,6 +454,7 @@ function onSubmit() {
 @media (max-width: 640px) {
   .msd-mask { align-items: flex-end; padding: 0; }
   .msd { width: 100vw; height: min(640px, 92dvh); border-radius: 16px 16px 0 0; padding: 18px 16px calc(16px + env(safe-area-inset-bottom, 0px)); }
+  .msd-note-fix { min-height: calc((var(--nl, 2) + 1) * 18px); }
   .msd-tool { grid-template-columns: minmax(0, 1fr) auto; }
   .msd-ro { grid-column: 1 / -1; }
 }

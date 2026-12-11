@@ -241,6 +241,29 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 	}
 	service, tool, err = e.lookupExposed(ctx, input.Name)
 	if err != nil {
+		name, suffix, hasPrefix := strings.Cut(input.Name, "__")
+		if hasPrefix && suffix != "" && mcpFailureCode(err) == "mcp_tool_not_found" {
+			for _, candidate := range e.services {
+				if candidate.Name != name || e.serviceWinners[name] != candidate.Scope || !candidate.CatalogNeedsBinding {
+					continue
+				}
+				catalog, catalogErr := e.tools(ctx, candidate.ID)
+				if catalogErr != nil {
+					return reject(mcpFailureCode(catalogErr))
+				}
+				if len(catalog) != 0 {
+					continue
+				}
+				access, _, accessErr := e.serviceAccess(ctx, candidate)
+				if accessErr != nil {
+					return reject(mcpFailureCode(accessErr))
+				}
+				if access == "unbound" {
+					service, tool.ExposedName = candidate, input.Name
+					return reject("mcp_binding_required")
+				}
+			}
+		}
 		return reject(mcpFailureCode(err))
 	}
 	if ops {

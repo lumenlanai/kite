@@ -28,6 +28,8 @@ export interface MCPServiceInput {
     tokenPrefix?: string
     oauthClientId?: string
     oauthClientSecret?: string
+    /** 服务用内部证书时粘贴的证书原文（只对这个服务的地址生效）。 */
+    trustCerts?: string
   }
   confirm?: boolean
   tools?: MCPToolInput[]
@@ -42,6 +44,8 @@ export interface MCPServicePatch {
   state?: MCPEntryState
   tools?: MCPToolInput[]
   oauthClientSecret?: string
+  /** 空串 = 清除；只在和原值不同时才发送。 */
+  trustCerts?: string
   /** `''` = 改回经云鸢访问。 */
   egressMachineId?: string
   egressHosts?: string[]
@@ -74,6 +78,8 @@ export interface MCPServiceView extends MCPBindingView {
   catalogId?: string
   endpoint?: string
   catalogAt?: number
+  /** 服务证书原文；只回给可管理者，https 直连的服务才可能有。 */
+  trustCerts?: string
   setup?: MCPServiceSetup
   /** 仅绑定了电脑时出现（个人层条目，只有本人看得到）。 */
   egress?: { machineId: string; machineName: string; state: MCPEgressState; hosts: string[]; pendingHosts?: string[] }
@@ -84,6 +90,8 @@ export interface MCPServiceCheck {
   authKind: MCPAuthKind
   tools: MCPToolInput[]
   setup?: MCPServiceSetup
+  /** 检查通过后的去向：ready 可直接使用；member_binding 要每位成员先绑定自己的账号。有待完成的设置时不给。 */
+  outcome?: 'ready' | 'member_binding'
   /** 经电脑出站时，检查发现还要访问的其他主机（host:port）。 */
   extraHosts?: string[]
 }
@@ -202,9 +210,24 @@ export type MCPChangeView = MCPChangePreview & {
   extraHosts?: string[]
 }
 
+/** 服务出示、但不被信任的证书（叶证书）。fingerprint 是 DER 的 SHA-256，形如 "AB:CD:…"；notAfter 是毫秒。 */
+export interface MCPCertProblem {
+  problem: 'self_signed' | 'issuer_unknown' | 'name_mismatch' | 'expired'
+  subject: string
+  fingerprint: string
+  notAfter: number
+  names?: string[]
+}
+
 export interface MCPErrorResponse {
   code: string
   field?: string
   message: string
   conflictScope?: MCPSource
+  cert?: MCPCertProblem
+  /** 登录方式不符时：服务实际支持的方式 / 实际检查的方式。 */
+  suggestedAuthKind?: string
+  chosenAuthKind?: string
+  /** 私网地址只能登记的层级（org / team / user，有序）。 */
+  allowedScopes?: string[]
 }

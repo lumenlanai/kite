@@ -51,14 +51,14 @@ func (a *App) discoverOAuth(ctx context.Context, s *mcpService, challenge string
 		ScopesSupported      []string `json:"scopes_supported"`
 	}
 	if err := a.mcpOAuthRequest(ctx, *s, http.MethodGet, challenge, "", nil, &resource); err != nil {
-		return mcpInspectFailure(err)
+		return mcpOAuthCheckFailure(err)
 	}
 	if resource.Resource != s.Endpoint || len(resource.AuthorizationServers) == 0 {
-		return mcpFailure("mcp_endpoint_not_mcp", "endpoint")
+		return mcpAuthUnsupported("oauth", "token")
 	}
 	issuer, err := url.Parse(resource.AuthorizationServers[0])
 	if err != nil || !mcpHTTPURL(issuer) || issuer.RawQuery != "" {
-		return mcpFailure("mcp_endpoint_not_mcp", "endpoint")
+		return mcpAuthUnsupported("oauth", "token")
 	}
 	var metadata struct {
 		Issuer                string   `json:"issuer"`
@@ -74,14 +74,14 @@ func (a *App) discoverOAuth(ctx context.Context, s *mcpService, challenge string
 		err = a.mcpOAuthRequest(ctx, *s, http.MethodGet, oidc, "", nil, &metadata)
 	}
 	if err != nil {
-		return mcpInspectFailure(err)
+		return mcpOAuthCheckFailure(err)
 	}
 	if metadata.Issuer != issuer.String() || !slices.Contains(metadata.CodeChallengeMethods, "S256") {
-		return mcpFailure("mcp_endpoint_not_mcp", "endpoint")
+		return mcpAuthUnsupported("oauth", "token")
 	}
 	auth, err := url.Parse(metadata.AuthorizationEndpoint)
 	if err != nil || !mcpHTTPURL(auth) {
-		return mcpFailure("mcp_auth_url_invalid", "")
+		return mcpAuthUnsupported("oauth", "token")
 	}
 	for _, endpoint := range []string{metadata.TokenEndpoint, metadata.RegistrationEndpoint} {
 		if endpoint == "" && metadata.TokenEndpoint != "" {
@@ -89,7 +89,7 @@ func (a *App) discoverOAuth(ctx context.Context, s *mcpService, challenge string
 		}
 		parsed, err := url.Parse(endpoint)
 		if err != nil || !mcpHTTPURL(parsed) {
-			return mcpFailure("mcp_endpoint_not_mcp", "endpoint")
+			return mcpAuthUnsupported("oauth", "token")
 		}
 		if s.EgressMachineID != "" {
 			if err := s.outboundFor("", "oauth").verifyDestination(parsed); err != nil {
@@ -108,7 +108,7 @@ func (a *App) discoverOAuth(ctx context.Context, s *mcpService, challenge string
 	case slices.Contains(metadata.TokenAuthMethods, "client_secret_post"):
 		s.Auth.ClientAuthMethod = "client_secret_post"
 	case len(metadata.TokenAuthMethods) > 0:
-		return mcpFailure("mcp_input_invalid", "auth.kind")
+		return mcpAuthUnsupported("oauth", "token")
 	}
 	return nil
 }
@@ -136,13 +136,16 @@ func (a *App) registerOAuthClient(ctx context.Context, s *mcpService) error {
 		Method string `json:"token_endpoint_auth_method"`
 	}
 	if err := a.mcpOAuthRequest(ctx, *s, http.MethodPost, s.Auth.RegistrationURL, "application/json", payload, &client); err != nil {
-		return mcpInspectFailure(err)
+		if mcpUpstreamStatus(err, http.StatusTooManyRequests) {
+			return mcpAuthUnsupported("oauth", "token")
+		}
+		return mcpOAuthCheckFailure(err)
 	}
 	if client.ID == "" {
-		return mcpFailure("mcp_endpoint_not_mcp", "endpoint")
+		return mcpAuthUnsupported("oauth", "token")
 	}
 	if client.Method != "" && client.Method != s.Auth.ClientAuthMethod {
-		return mcpFailure("mcp_endpoint_not_mcp", "endpoint")
+		return mcpAuthUnsupported("oauth", "token")
 	}
 	if client.Secret != "" {
 		s.ClientSecretCT, err = a.sealMCP("mcp|"+s.ID+"|client", client.Secret)
@@ -152,6 +155,18 @@ func (a *App) registerOAuthClient(ctx context.Context, s *mcpService) error {
 	}
 	s.Auth.ClientID = client.ID
 	return nil
+}
+
+func mcpOAuthCheckFailure(err error) error {
+	var upstream *mcpUpstreamError
+	if errors.As(err, &upstream) {
+		if upstream.status != http.StatusTooManyRequests && upstream.status < 500 {
+			return mcpAuthUnsupported("oauth", "token")
+		}
+	} else if errors.Is(err, errMCPBadResponse) {
+		return mcpAuthUnsupported("oauth", "token")
+	}
+	return mcpInspectFailure(err)
 }
 
 func (a *App) mcpCallbackURL() string {
