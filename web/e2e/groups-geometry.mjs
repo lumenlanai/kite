@@ -101,12 +101,17 @@ for (const theme of ['light', 'dark']) {
     const pillsText = await page.getByTestId('group-member').evaluateAll((rs) => rs.map((r) => r.querySelector('[data-testid="group-member-pill"]')?.textContent?.trim() ?? ''))
     check(JSON.stringify(pillsText) === JSON.stringify(['在想', '排队中', '已读', '入群中', '没开起来']), `${theme}: 成员状态胶囊不对 ${JSON.stringify(pillsText)}`)
     const side = await page.evaluate(() => {
-      const f = document.querySelector('.gp-flow').getBoundingClientRect()
+      const flow = document.querySelector('.gp-flow')
+      const f = flow.getBoundingClientRect()
+      const c = document.querySelector('.gp-compose').getBoundingClientRect()
       const mine = document.querySelector('[data-testid="group-msg-mine"] .mine-bubble').getBoundingClientRect()
       const other = document.querySelector('[data-testid="group-msg"] .tx').getBoundingClientRect()
-      return { mineRight: f.right - mine.right, mineLeft: mine.left - f.left, otherLeft: other.left - f.left }
+      // 消息区正文的左缘与输入区的左缘同在对话页那一栏里。
+      const contentLeft = f.left + parseFloat(getComputedStyle(flow).paddingLeft)
+      return { mineRight: c.right - mine.right, mineLeft: mine.left - f.left, otherLeft: other.left - f.left, aligned: Math.abs(contentLeft - c.left) }
     })
     check(side.mineRight < 40 && side.mineLeft > side.otherLeft + 100, `${theme}: 你的发言没有靠右 ${JSON.stringify(side)}`)
+    check(side.aligned <= 1, `${theme}: 消息区与输入区没有对齐在同一栏 ${JSON.stringify(side)}`)
     await page.screenshot({ path: path.join(out, `${theme}-pane.png`) })
 
     // 提示不占位：发送被拒 → 浮层提示出现 → 消失，前后版面一致，页内没有多出节点。

@@ -52,6 +52,7 @@ import ChatStatusKite from './ChatStatusKite.vue'
 import ChatWorkingLine from './ChatWorkingLine.vue'
 import { chatClockKey } from './chatClock'
 import { chatModelLabelsKey } from './chatModelLabels'
+import { chatColumn, type ChatColumn } from '../../util/chatLayout'
 import { chatRows, formatDuration, integrationSources, stableRows, type ActionEntry, type ChatEntry, type ChatRow, type KeyFill, type WorkdirChanges, type WorkdirFile } from './chatTypes'
 
 const props = defineProps<{
@@ -318,23 +319,17 @@ const stateText = computed(() => {
 const root = ref<HTMLElement | null>(null)
 const scroller = ref<HTMLElement | null>(null)
 const column = ref<HTMLElement | null>(null)
-const COL_MAX = 860
-const SIDE = 48
-const FULL_BELOW = 780
-const layout = ref<{ mode: 'full' | 'center'; x: number; col: number }>({ mode: 'full', x: 0, col: 0 })
+// 宽度与留白只在 util/chatLayout.ts 里定，群聊页共用同一份。
+const layout = ref<ChatColumn>(chatColumn(0))
 let ro: ResizeObserver | null = null
 let colRo: ResizeObserver | null = null
 function measure() {
-  const w = root.value?.clientWidth ?? 0
-  if (w < FULL_BELOW) layout.value = { mode: 'full', x: 0, col: w }
-  else {
-    const col = Math.min(COL_MAX, w - SIDE * 2)
-    layout.value = { mode: 'center', x: Math.round((w - col) / 2), col }
-  }
+  layout.value = chatColumn(root.value?.clientWidth ?? 0)
 }
 const frame = computed(() => ({
   '--chv-x': `${layout.value.x}px`,
   '--chv-col': layout.value.mode === 'full' ? '100%' : `${layout.value.col}px`,
+  '--chv-pad': `${layout.value.pad}px`,
 }))
 
 // 变更小条：有改动才挂。来源是用到的集成；「对话里编辑的」是记录里编辑 / 新建工具成功写过的路径（记录被截断、
@@ -1015,8 +1010,7 @@ onBeforeUnmount(() => {
 .chv-top + .chv-body > .chv-scroll .chv-col { padding-top: 12px; }
 /* 消息滚到小条底下时，上沿渐隐，不留一行被硬切开的半截字。 */
 .chv-top + .chv-body > .chv-scroll { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 12px); mask-image: linear-gradient(to bottom, transparent 0, #000 12px); }
-.chv-col { box-sizing: border-box; width: var(--chv-col); margin-left: var(--chv-x); padding: 0 20px; }
-.chv.lay-full .chv-col { padding: 0 16px; }
+.chv-col { box-sizing: border-box; width: var(--chv-col); margin-left: var(--chv-x); padding: 0 var(--chv-pad); }
 .chv-scroll .chv-col { display: flex; flex-direction: column; gap: 6px; width: auto; padding-top: 20px; padding-bottom: 24px; }
 /* 行的容器与每一行：行间距与原来的栏内间距一致；没挂上的连续行合成一个占位块。 */
 .chv-rows, .chv-row { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
