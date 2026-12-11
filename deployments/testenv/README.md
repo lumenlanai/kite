@@ -59,7 +59,7 @@
 - 固定回源材料（UTC 2026-12-10，SHA-256 对应文件原样字节）：
   - `cloudflare-ips.json` · `f3d0a35768afd4a9a8307aa1033d50b9fa011b73836c9235c170aa31acac5efd`。[Cloudflare IP API](https://api.cloudflare.com/client/v4/ips)
   - `cloudflare-aop-ca.pem` · `c14fed0ce5210db0719fea11d1f10b33750dc17d609aeaf47c75e9eff0d7b843`。[Cloudflare 全局 AOP 公共 CA](https://developers.cloudflare.com/ssl/static/authenticated_origin_pull_ca.pem)
-  - MySQL 镜像 · `mysql:8.0.13@sha256:102816b1ee7d6f5943c251647275f0d112f4617bb4ab3f7583206404b7834732`。[MySQL 官方镜像标签](https://hub.docker.com/_/mysql/tags?name=8.0.13)
+  - MySQL 镜像 · `mysql:8.0.13@sha256:a89f2e9c8fab518db0cb0a5ef7dbadcd219b13545e3b7381ae75b4a4f2763e18`。[MySQL 官方镜像标签](https://hub.docker.com/_/mysql/tags?name=8.0.13)
 
 ## 回执
 
