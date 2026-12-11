@@ -1177,16 +1177,16 @@
   {
     "set": "core",
     "name": "0331_ops_mcp_catalog.sql",
-    "sha256": "41b63d8eb0ae88e710a1ba413094670573848bf27faf77a2a77257e454e7f188"
+    "sha256": "bc6e73ba5c5e72dff43dfbdc6c3d1864763eb715d28c2a5163940408731ed507"
   },
   {
     "set": "core",
     "name": "0332_ops_calls.sql",
-    "sha256": "0259b2c29197be2e30d4c9ab3e73276a6544b928a0c4fbaa60ee1f799d3ce1fc"
+    "sha256": "0bca344bbcd180083ef855f96dfd6d07816426011198e78a2444b533434fc3ad"
   },
   {
     "set": "core",
     "name": "0333_ops_policy.sql",
-    "sha256": "526c3656f557ab4dc7df01b5375888cd593feda1ba66e60ba48d830cc2af4340"
+    "sha256": "908340d92eccbd1becb2ee4f8bbf7df44bc5280e7f200484779078cd74e41ec9"
   }
 ]
