@@ -99,9 +99,13 @@ func (a *App) groupSettle(tx *groupTransaction, ask groupAsk, status, failure st
 		ask.Usage = "none"
 		if ask.OpenCost != nil && !member.Cost.At.IsZero() {
 			ask.Usage = "statusline"
-			ask.Used = member.Cost.Micros
-			if ask.OpenNative == member.Cost.NativeID {
-				ask.Used = max(0, ask.Used-*ask.OpenCost)
+			openNative, _, _ := strings.Cut(ask.OpenNative, ".")
+			lastNative, _, _ := strings.Cut(member.Cost.NativeID, ".")
+			switch {
+			case ask.OpenNative == member.Cost.NativeID:
+				ask.Used = max(0, member.Cost.Micros-*ask.OpenCost)
+			case openNative != lastNative:
+				ask.Used = member.Cost.Micros
 			}
 			g.Topic.Used += ask.Used
 		}

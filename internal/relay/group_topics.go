@@ -90,9 +90,7 @@ func (a *App) groupControl(ctx context.Context, who groupCaller, id string, in g
 				return errGroupMemberRequired
 			}
 			groupSystem(tx, "nominate", map[string]string{"memberId": member.ID})
-			if _, err := a.groupScheduleAfterMessage(tx, g.Messages[len(g.Messages)-1], []groupMember{member}, "nominate"); err != nil {
-				return err
-			}
+			a.groupScheduleAfterMessage(tx, g.Messages[len(g.Messages)-1], []groupMember{member}, "nominate")
 		default:
 			return errInvalidArguments
 		}
