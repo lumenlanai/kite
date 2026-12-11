@@ -1,16 +1,56 @@
 package relay
 
 import (
+	"context"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/wire"
 )
+
+// groupPlanDouble stands in for a plugin that keeps project plans elsewhere.
+type groupPlanDouble struct {
+	mu    sync.Mutex
+	saved []ext.PlanWrite
+}
+
+func (*groupPlanDouble) Name() string                          { return "group-plan-double" }
+func (*groupPlanDouble) Configure(func(string) string) error   { return nil }
+func (*groupPlanDouble) Migrations() (string, fs.FS)           { return "", nil }
+func (*groupPlanDouble) Start(context.Context, ext.Host) error { return nil }
+func (p *groupPlanDouble) ProjectPlans() ext.ProjectPlans      { return p }
+
+func (p *groupPlanDouble) SavePlan(_ context.Context, _ string, in ext.PlanWrite) (ext.PlanReceipt, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.saved = append(p.saved, in)
+	return ext.PlanReceipt{PlanID: in.PlanID, Version: 7, Created: true}, nil
+}
+
+func (p *groupPlanDouble) ListPlans(context.Context, string, string, string, int) ([]ext.PlanSummary, string, error) {
+	return nil, "", nil
+}
+
+func (p *groupPlanDouble) ReadPlan(_ context.Context, _, id string, version int) (ext.PlanDoc, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, in := range p.saved {
+		if in.PlanID == id {
+			return ext.PlanDoc{PlanSummary: ext.PlanSummary{PlanID: id, Project: in.Project, Title: in.Title, Version: version}, Markdown: in.Markdown}, nil
+		}
+	}
+	return ext.PlanDoc{}, ext.ErrPlanNotFound
+}
+
+func (*groupPlanDouble) Projects(context.Context, string) ([]string, error) { return nil, nil }
 
 func TestEndTopicMinutesToDraftAndPlan(t *testing.T) {
 	for _, backend := range []string{"local", "s3"} {
@@ -54,6 +94,10 @@ func TestEndTopicMinutesToDraftAndPlan(t *testing.T) {
 			if draft.ActionID == "" || draft != replay {
 				t.Fatalf("draft = %+v, replay = %+v", draft, replay)
 			}
+			goal := api.request(groupTestOwner, http.MethodGet, "/v1/tasks/"+draft.ActionID+"/docs/download?"+url.Values{"path": {"目标.md"}, "version": {"1"}}.Encode(), nil)
+			if goal.Code != http.StatusOK || !strings.Contains(goal.Body.String(), markdown) {
+				t.Fatalf("draft goal does not carry the minutes: %d %s", goal.Code, goal.Body)
+			}
 			planPath := path + "/topics/" + topicID + "/plan"
 			var p1, p2 struct {
 				PlanID  string
@@ -77,6 +121,32 @@ func TestEndTopicMinutesToDraftAndPlan(t *testing.T) {
 			api.toolOK("kite_list_project_plans", map[string]any{"project": "群组功能"}, &plans)
 			if len(plans.Plans) != 1 || plans.Plans[0].PlanID != p1.PlanID {
 				t.Fatalf("project plan list = %+v", plans.Plans)
+			}
+
+			// With a plugin providing project plans, the same conversion goes to it.
+			double := &groupPlanDouble{}
+			pluginApp := NewAppWithDeps(&Config{}, zap.NewNop(), AppDeps{ObjectStore: store, Plugins: []ext.RelayPlugin{double}})
+			seedOwnedMachine(pluginApp, groupTestOwner, machine, "")
+			seedTUISession(t, pluginApp, machine, "group-minutes-a", "claude-code")
+			seedTUISession(t, pluginApp, machine, "group-minutes-b", "claude-code")
+			pluginAPI := groupHTTPFor(t, pluginApp)
+			pluginGroup := pluginAPI.create("group-minutes-a", "group-minutes-b")
+			pluginPath := "/v1/groups/" + pluginGroup.GroupID
+			pluginAPI.json(http.MethodPost, pluginPath+"/topic/end", map[string]any{"writer": "owner"}, nil)
+			pluginAPI.json(http.MethodPost, pluginPath+"/topic/minutes", map[string]any{"topicId": pluginGroup.Topic.TopicID, "markdown": markdown}, nil)
+			var viaPlugin struct {
+				PlanID  string
+				Version int
+			}
+			pluginAPI.json(http.MethodPost, pluginPath+"/topics/"+pluginGroup.Topic.TopicID+"/plan", map[string]string{"project": "群组功能", "title": "群纪要预案"}, &viaPlugin)
+			var pluginPlan wire.PlanDocView
+			pluginAPI.json(http.MethodGet, "/v1/plans/"+viaPlugin.PlanID, nil, &pluginPlan)
+			double.mu.Lock()
+			saved := append([]ext.PlanWrite(nil), double.saved...)
+			double.mu.Unlock()
+			if len(saved) != 1 || saved[0].Markdown != markdown || saved[0].Project != "群组功能" || saved[0].SourceKind != "group_topic" ||
+				viaPlugin.Version != 7 || viaPlugin.PlanID != saved[0].PlanID || pluginPlan.Markdown != markdown {
+				t.Fatalf("plugin plans received %+v, receipt %+v, read %+v", saved, viaPlugin, pluginPlan)
 			}
 			for _, example := range []struct{ title, body, want string }{
 				{"结论回退", "## 说明\n忽略\n## 结论\n- 保留结论\n## 待定\n忽略", "保留结论"},

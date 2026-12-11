@@ -230,6 +230,59 @@ func TestGroupMessageReachesIdleNowBusyAtTurnEnd(t *testing.T) {
 		t.Fatalf("reconciliation stored %d copies of the group reply", replies)
 	}
 
+	// A member added without a conversation gets one started for it, then
+	// receives its join package through the ordinary delivery path.
+	const newRole = "扮演挑刺的投资人，只认数据"
+	var joining wire.GroupView
+	api.json(http.MethodPost, "/v1/groups/"+group.GroupID+"/members", map[string]any{
+		"add": map[string]any{"new": []map[string]any{{"machineId": "group-idle", "agent": "claude", "workspace": "~/work", "role": newRole}}},
+	}, &joining)
+	var start wire.SessionStart
+	if err := groupAwaitFrame(t, idle, wire.TypeSessionStart).Decode(&start); err != nil {
+		t.Fatal(err)
+	}
+	newMemberID := ""
+	for _, member := range groupWaitView(t, api, "/v1/groups/"+group.GroupID, func(view wire.GroupView) bool {
+		return len(view.Members) == 4
+	}).Members {
+		if member.SessionID == "" {
+			newMemberID = member.MemberID
+			if member.JoinState != "starting" {
+				t.Fatalf("member without a conversation = %+v", member)
+			}
+		}
+	}
+	if newMemberID == "" || start.RequestedSessionID == "" {
+		t.Fatalf("new member missing from %+v (start %+v)", joining.Members, start)
+	}
+	groupDaemonFrame(t, app, idle, "group-idle", wire.TypeSessionStarted, wire.SessionStarted{
+		SessionID: start.RequestedSessionID, RequestID: start.RequestID, RunID: start.RunID, MachineID: "group-idle",
+		Agent: start.Agent, Vendor: "claude-code", Workspace: start.Workspace, StartedBy: groupTestOwner, TUI: true, AwaitReady: true,
+	})
+	groupDaemonFrame(t, app, idle, "group-idle", wire.TypeSessionReady, wire.SessionReady{
+		SessionID: start.RequestedSessionID, RequestID: start.RequestID, RunID: start.RunID,
+	})
+	joined := groupWaitView(t, api, "/v1/groups/"+group.GroupID, func(view wire.GroupView) bool {
+		for _, member := range view.Members {
+			if member.MemberID == newMemberID {
+				return member.JoinState == "" && member.SessionID == start.RequestedSessionID
+			}
+		}
+		return false
+	})
+	var joinDelivery wire.TermDeliver
+	if err := groupAwaitFrame(t, idle, wire.TypeTermDeliver).Decode(&joinDelivery); err != nil {
+		t.Fatal(err)
+	}
+	if joinDelivery.SessionID != start.RequestedSessionID || joinDelivery.Source != "group" || joinDelivery.WhenBusy != "queue" ||
+		!strings.Contains(joinDelivery.Text, "验证群组投递") || !strings.Contains(joinDelivery.Text, newRole) {
+		t.Fatalf("join package for the started member = %+v", joinDelivery)
+	}
+	expectReceipt(idle, "group-idle", joinDelivery)
+	if staged, err := app.staged.snapshot(t.Context(), start.RequestedSessionID); err != nil || len(staged.Items) != 0 {
+		t.Fatalf("join package went through the staged queue: %+v (%v), group %+v", staged, err, joined.Members)
+	}
+
 	var current wire.GroupView
 	api.json(http.MethodGet, "/v1/groups/"+group.GroupID, nil, &current)
 	for _, member := range current.Members {

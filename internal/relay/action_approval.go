@@ -175,6 +175,9 @@ func (a *App) approvalNote(loc agenttext.Locale, d AgentDecision) noticeText {
 		return noticeText{Body: agenttext.T(loc, "answer.approval.started_named", agenttext.P{"title": title}), Refs: []wire.NoticeRef{ref}}
 	case "applied":
 		if ap.Kind == approvalGroupAddMember {
+			if ap.Payload.Group != nil && ap.Payload.Group.GroupID == "" {
+				return noticeText{Body: agenttext.T(loc, "group.approval.created", nil)}
+			}
 			return noticeText{Body: agenttext.T(loc, "group.approval.applied", nil)}
 		}
 		if ap.Kind == approvalDefaultsWiden {

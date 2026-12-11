@@ -213,6 +213,32 @@ func TestGroupControlRoundsBudgetPause(t *testing.T) {
 				if one.SessionID == two.SessionID || !strings.Contains(one.Text, "超出轮数的一问") || !strings.Contains(two.Text, "超出轮数的一问") {
 					t.Fatalf("owed asks after resume: %+v, %+v", one, two)
 				}
+				groupFinishDelivery(t, app, dc, machine, one, "跳过")
+				groupFinishDelivery(t, app, dc, machine, two, "跳过")
+				groupWaitView(t, api, path, func(g wire.GroupView) bool {
+					return g.Members[0].State == "skipped" && g.Members[1].State == "skipped"
+				})
+				// An ask committed but not yet handed to delivery when the owner pauses.
+				var pending groupAsk
+				if _, err := app.groupMutate(t.Context(), groupTestOwner, group.GroupID, func(tx *groupTransaction) error {
+					pending = app.groupNewAsk(tx.state, tx.state.Members[target], "mention", tx.state.NextSeq-1)
+					tx.state.touch()
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				api.json(http.MethodPost, path+"/control", map[string]any{"op": "pause"}, nil)
+				app.groupDispatchAsk(t.Context(), groupTestOwner, group.GroupID, pending)
+				app.groupReconcile(t.Context())
+				state, err := app.groups.store.get(t.Context(), groupTestOwner, group.GroupID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var staged wire.StagedList
+				api.json(http.MethodGet, "/v1/sessions/group-usage-a/staged", nil, &staged)
+				if ask := state.Asks[target]; ask.ID != pending.ID || ask.State != "withdrawn" || len(termDelivers(dc)) != 0 || len(staged.Items) != 0 {
+					t.Fatalf("pause left the created ask deliverable: %+v, staged %+v", ask, staged.Items)
+				}
 				return
 			}
 			paused := groupWaitView(t, api, path, func(g wire.GroupView) bool { return g.Topic.State == "paused" })
@@ -232,6 +258,32 @@ func TestGroupControlRoundsBudgetPause(t *testing.T) {
 			if int64(math.Round(current.Topic.UsedUsd*1e6)) != 216572 {
 				t.Fatalf("final usage = %+v", current.Topic)
 			}
+			// The member's native conversation changes mid-ask: the new conversation
+			// counts from zero, so its whole reading lands on the same topic.
+			api.json(http.MethodPost, path+"/control", map[string]any{"op": "resume", "budgetUsd": 1.0}, nil)
+			api.json(http.MethodPost, path+"/control", map[string]any{"op": "nominate", "memberId": target}, nil)
+			switched := groupReadDelivery(t, dc)
+			if switched.SessionID != "group-usage-a" {
+				t.Fatalf("nominate after resume delivered to %s", switched.SessionID)
+			}
+			renewed := fixtures[0]
+			renewed.NativeSessionID += "-renewed"
+			renewed.FirstAt, renewed.At, renewed.LastAt = final.At.Add(time.Minute), final.At.Add(time.Minute), final.At.Add(time.Minute)
+			dispatch("group-usage-a", renewed)
+			reading := time.NewTimer(5 * time.Second)
+			defer reading.Stop()
+			for app.groupLatestCost("group-usage-a", groupCost{}).Micros != 283428 {
+				select {
+				case <-time.After(10 * time.Millisecond):
+				case <-reading.C:
+					t.Fatal("reading from the new native conversation did not reach the group")
+				}
+			}
+			groupFinishDelivery(t, app, dc, machine, switched, "跳过")
+			// 216572 already counted, plus the new conversation's first reading 0.2834284 USD.
+			groupWaitView(t, api, path, func(g wire.GroupView) bool {
+				return int64(math.Round(g.Topic.UsedUsd*1e6)) == 500000 && g.Topic.State == "discussing"
+			})
 			api.json(http.MethodPost, path+"/members", map[string]any{"add": map[string]any{"pick": []string{"group-usage-c"}}}, nil)
 			groupWaitView(t, api, path, func(g wire.GroupView) bool { return g.Topic.UsageMode == "partial" })
 		})
