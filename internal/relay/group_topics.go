@@ -293,7 +293,11 @@ func groupMinutesSummary(markdown string) []string {
 				body = append(body, text)
 			}
 		}
-		summary = []string{strings.Join(body, " ")}
+		runes := []rune(strings.Join(body, " "))
+		if len(runes) == 0 {
+			return []string{}
+		}
+		return []string{string(runes[:min(150, len(runes))])}
 	}
 	out := make([]string, 0, 5)
 	remaining := 150

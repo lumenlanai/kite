@@ -123,6 +123,20 @@ func TestMCPToolRegistrySnapshot(t *testing.T) {
 			}
 		}
 	}
+	ack, err := wire.NewFrame(wire.TypeHelloAck, wire.HelloAck{OK: true, Caps: []string{wire.CapGroupsV1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	link.dispatch(ack)
+	registered := make(map[string]bool)
+	for _, tool := range server.toolsListResult(t.Context())["tools"].([]mcpTool) {
+		registered[tool.Name] = true
+	}
+	for _, tool := range append(sessiontools.GroupTools(), sessiontools.PlanTools()...) {
+		if !registered[tool.Name] {
+			t.Errorf("groups capability did not register %s", tool.Name)
+		}
+	}
 	t.Run("review_shots_contract", func(t *testing.T) {
 		until := time.Now().Add(time.Hour)
 		d := &mockDelegate{askRes: wire.DebugTunnelRequestResult{Status: wire.DebugAskStored, Outcome: wire.DebugAskOutcomeCreated, DecisionID: "vw_shots", DecisionExpiresAt: &until, Delivery: wire.DebugAskDeliveryStored, Shots: &wire.ReviewShotsAccepted{State: "awaiting_open", Items: 1, Planned: 2}}}

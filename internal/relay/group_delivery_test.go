@@ -123,6 +123,7 @@ func TestGroupMessageReachesIdleNowBusyAtTurnEnd(t *testing.T) {
 
 	api := groupHTTPFor(t, app)
 	web := fakeDaemonConn()
+	web.send = make(chan outMsg, sendBufferSize)
 	web.actor, web.userWeb, web.groupsCap = groupTestOwner, true, true
 	app.hub.addWeb(web)
 	defer app.hub.removeWeb(web)
@@ -157,7 +158,7 @@ func TestGroupMessageReachesIdleNowBusyAtTurnEnd(t *testing.T) {
 		}
 		return delivery
 	}
-	expectReceipt := func(daemon *wsConn, machineID string, delivery wire.TermDeliver) {
+	expectReceipt := func(daemon *wsConn, machineID string, delivery wire.TermDeliver) wire.TermDeliver {
 		t.Helper()
 		delivery = groupReadyDelivery(t, app, daemon, machineID, delivery)
 		groupDaemonFrame(t, app, daemon, machineID, wire.TypeTermDelivered, wire.TermDelivered{
@@ -177,10 +178,10 @@ func TestGroupMessageReachesIdleNowBusyAtTurnEnd(t *testing.T) {
 				!strings.HasPrefix(receipt.DeliveryID, "group:") {
 				t.Fatalf("unexpected group receipt: %+v", receipt)
 			}
-			return
+			return delivery
 		}
 	}
-	expectReceipt(idle, "group-idle", readDelivery(idle, "group-idle-session"))
+	idleDelivery := expectReceipt(idle, "group-idle", readDelivery(idle, "group-idle-session"))
 	if deliveries := termDelivers(busy); len(deliveries) != 0 {
 		t.Fatalf("busy member received a delivery before turn completion: %+v", deliveries)
 	}
@@ -195,7 +196,40 @@ func TestGroupMessageReachesIdleNowBusyAtTurnEnd(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	expectReceipt(busy, "m-q", readDelivery(busy, "s-q"))
+	busyDelivery := expectReceipt(busy, "m-q", readDelivery(busy, "s-q"))
+	before, err := app.groups.store.get(t.Context(), groupTestOwner, group.GroupID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idleMember := groupMemberBySession(before, idleDelivery.SessionID)
+	app.noteSessionDelivered("group-idle", wire.TermDelivered{
+		SessionID: idleDelivery.SessionID, DeliveryID: idleDelivery.DeliveryID,
+		Generation: idleDelivery.Generation, Outcome: wire.DeliverFailed, Reason: "submit_not_taken",
+	})
+	const reconciledReply = "轮末群答复由对账认领"
+	groupFinishDelivery(t, app, busy, "m-q", busyDelivery, reconciledReply)
+	for range 2 {
+		app.groupReconcile(t.Context())
+	}
+	after, err := app.groups.store.get(t.Context(), groupTestOwner, group.GroupID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ask := after.Asks[idleMember.ID]; ask.State != "failed" || after.Members[idleMember.ID].Cursor != idleMember.Cursor {
+		t.Fatalf("failed delivery did not retain its cursor: %+v", ask)
+	}
+	var history struct{ Messages []wire.GroupMessageView }
+	api.json(http.MethodGet, "/v1/groups/"+group.GroupID+"/messages", nil, &history)
+	replies := 0
+	for _, message := range history.Messages {
+		if message.Text == reconciledReply {
+			replies++
+		}
+	}
+	if replies != 1 {
+		t.Fatalf("reconciliation stored %d copies of the group reply", replies)
+	}
+
 	var current wire.GroupView
 	api.json(http.MethodGet, "/v1/groups/"+group.GroupID, nil, &current)
 	for _, member := range current.Members {

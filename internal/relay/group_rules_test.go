@@ -184,10 +184,34 @@ func TestGroupControlRoundsBudgetPause(t *testing.T) {
 			}
 			groupFinishDelivery(t, app, dc, machine, ask, "跳过")
 			if !tc.enabled {
-				var current wire.GroupView
-				api.json(http.MethodGet, path, nil, &current)
-				if current.Topic.UsedUsd != 0 || current.Topic.UsageMode != "rounds_only" {
+				current := groupWaitView(t, api, path, func(g wire.GroupView) bool {
+					for _, member := range g.Members {
+						if member.MemberID == target {
+							return member.State == "skipped"
+						}
+					}
+					return false
+				})
+				if current.Topic.UsedUsd != 0 || current.Topic.UsageMode != "rounds_only" || current.Topic.Round != 2 {
 					t.Fatalf("disabled usage result = %+v", current.Topic)
+				}
+				api.json(http.MethodPost, path+"/control", map[string]any{"op": "set_rules", "maxRounds": 2}, nil)
+				api.json(http.MethodPost, path+"/messages", map[string]any{"text": "超出轮数的一问", "toAll": true}, nil)
+				api.json(http.MethodGet, path, nil, &current)
+				if current.Topic.State != "paused" || current.Topic.PauseReason != "rounds" || len(termDelivers(dc)) != 0 {
+					t.Fatalf("round limit did not pause sending: %+v", current.Topic)
+				}
+				resp := api.request(groupTestOwner, http.MethodPost, path+"/control", map[string]any{"op": "resume"})
+				if resp.Code != http.StatusConflict || !strings.Contains(resp.Body.String(), "topic_limit_reached") {
+					t.Fatalf("resume without raising limit returned %d: %s", resp.Code, resp.Body)
+				}
+				api.json(http.MethodPost, path+"/control", map[string]any{"op": "resume", "maxRounds": 3}, &current)
+				if current.Topic.State != "discussing" {
+					t.Fatalf("group did not resume after raising its limit: %+v", current.Topic)
+				}
+				one, two := groupReadDelivery(t, dc), groupReadDelivery(t, dc)
+				if one.SessionID == two.SessionID || !strings.Contains(one.Text, "超出轮数的一问") || !strings.Contains(two.Text, "超出轮数的一问") {
+					t.Fatalf("owed asks after resume: %+v, %+v", one, two)
 				}
 				return
 			}
@@ -237,6 +261,43 @@ func TestGroupMentionBroadcastAndLengthLimit(t *testing.T) {
 		return len(g.Members) == 2 && g.Members[0].State == "skipped" && g.Members[1].State == "skipped"
 	})
 	target := group.Members[0]
+	var skips struct{ Messages []wire.GroupMessageView }
+	api.toolOK("kite_group_read_messages", map[string]any{"groupId": group.GroupID}, &skips)
+	skipCount := 0
+	for _, message := range skips.Messages {
+		if message.Kind == "skip" {
+			skipCount++
+		}
+	}
+	if skipCount != 2 {
+		t.Fatalf("member completions wrote %d skip messages", skipCount)
+	}
+	if result := mcpTestCall(t, app, dc, target.SessionID, "kite_group_say", map[string]any{
+		"groupId": group.GroupID, "text": "没有点名的成员说明", "idempotencyKey": "no-mention",
+	}); result.Status != wire.ActionToolStatusOK || len(termDelivers(dc)) != 0 {
+		t.Fatalf("unsolicited member message requested a delivery: %+v", result)
+	}
+	api.json(http.MethodPost, path+"/control", map[string]any{"op": "set_rules", "maxRounds": 10}, nil)
+	api.toolOK("kite_group_say", map[string]any{
+		"groupId": group.GroupID, "text": "请全群答复", "toAll": true,
+	}, nil)
+	wholeA, wholeB := groupReadDelivery(t, dc), groupReadDelivery(t, dc)
+	if wholeA.SessionID == wholeB.SessionID {
+		t.Fatalf("broadcast reached the same member twice: %+v, %+v", wholeA, wholeB)
+	}
+	for _, delivery := range []wire.TermDeliver{wholeA, wholeB} {
+		hint := "请短答"
+		if delivery.SessionID == "group-rules-b" {
+			hint = "Reply briefly"
+		}
+		if !strings.Contains(delivery.Text, "请全群答复") || !strings.Contains(delivery.Text, hint) {
+			t.Fatalf("broadcast is missing the message or short-answer prompt: %+v", delivery)
+		}
+		groupFinishDelivery(t, app, dc, machine, delivery, "跳过")
+	}
+	groupWaitView(t, api, path, func(g wire.GroupView) bool {
+		return len(g.Members) == 2 && g.Members[0].State == "skipped" && g.Members[1].State == "skipped"
+	})
 	var sent struct {
 		Asked []string
 	}
@@ -272,6 +333,51 @@ func TestGroupMentionBroadcastAndLengthLimit(t *testing.T) {
 	}
 	if got := termDelivers(dc); len(got) != 0 {
 		t.Fatalf("mention delivered to unasked member: %+v", got)
+	}
+	for _, example := range []struct {
+		name, text, wantState, wantText string
+		failure                         *wire.TurnFailure
+	}{
+		{"failure", "跳过", "failed", "", &wire.TurnFailure{Detail: "example failure"}},
+		{"control-characters", "可见\r正文\x1b", "read", "可见正文", nil},
+		{"secret-form", "-----BEGIN RSA PRIVATE KEY-----", "failed", "", nil},
+	} {
+		api.toolOK("kite_group_say", map[string]any{
+			"groupId": group.GroupID, "text": "请判断 " + example.name, "mentions": []string{target.MemberID},
+		}, nil)
+		delivery := groupReadyDelivery(t, app, dc, machine, groupReadDelivery(t, dc))
+		app.noteSessionDelivered(machine, wire.TermDelivered{
+			SessionID: delivery.SessionID, DeliveryID: delivery.DeliveryID,
+			Generation: delivery.Generation, Outcome: wire.DeliverDelivered,
+		})
+		before := groupWaitView(t, api, path, func(g wire.GroupView) bool {
+			for _, member := range g.Members {
+				if member.MemberID == target.MemberID {
+					return member.State == "thinking"
+				}
+			}
+			return false
+		})
+		groupDaemonFrame(t, app, dc, machine, wire.TypeTurnDone, wire.TurnDone{
+			SessionID: delivery.SessionID, Generation: delivery.Generation, Code: "success", Message: example.text, Failure: example.failure,
+		})
+		groupWaitView(t, api, path, func(g wire.GroupView) bool {
+			for _, member := range g.Members {
+				if member.MemberID == target.MemberID {
+					return member.State == example.wantState
+				}
+			}
+			return false
+		})
+		var newMessages struct{ Messages []wire.GroupMessageView }
+		api.toolOK("kite_group_read_messages", map[string]any{
+			"groupId": group.GroupID, "fromSeq": before.NextSeq, "memberId": target.MemberID,
+		}, &newMessages)
+		posted := newMessages.Messages
+		if example.wantText == "" && len(posted) != 0 ||
+			example.wantText != "" && (len(posted) != 1 || posted[0].Text != example.wantText) {
+			t.Fatalf("%s produced group replies %+v", example.name, posted)
+		}
 	}
 	port := groupHumanPort{app: app}
 	principal := ext.GroupPrincipal{PrincipalID: "outside-1", DisplayName: "访客", Via: "test"}

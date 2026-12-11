@@ -108,7 +108,8 @@ func TestGroupFilesAppendOnlyAndSearch(t *testing.T) {
 					daemon := seedOwnedMachine(app, groupTestOwner, "group-files-machine", "")
 					seedTUISession(t, app, "group-files-machine", "group-files-a", "claude-code")
 					seedTUISession(t, app, "group-files-machine", "group-files-b", "codex")
-					seedTUISession(t, app, "group-files-machine", "group-files-outsider", "claude-code")
+					outsiderSession := "group-files-outsider-" + repository + "-" + backend
+					seedTUISession(t, app, "group-files-machine", outsiderSession, "claude-code")
 					api := groupHTTPFor(t, app)
 					group := api.create("group-files-a", "group-files-b")
 					memberIDs := map[string]string{}
@@ -131,6 +132,21 @@ func TestGroupFilesAppendOnlyAndSearch(t *testing.T) {
 					}, &search)
 					if len(search.Messages) != 1 || search.Messages[0].AuthorMemberID != memberIDs["group-files-b"] {
 						t.Fatalf("filtered search = %+v", search.Messages)
+					}
+					var page struct {
+						Messages   []wire.GroupMessageView
+						NextBefore uint64
+					}
+					api.toolOK("kite_group_read_messages", map[string]any{"groupId": group.GroupID, "query": "留存", "limit": 1}, &page)
+					if len(page.Messages) != 1 || page.NextBefore != page.Messages[0].Seq {
+						t.Fatalf("first search page = %+v", page)
+					}
+					newest := page.Messages[0].Seq
+					api.toolOK("kite_group_read_messages", map[string]any{
+						"groupId": group.GroupID, "query": "留存", "limit": 1, "beforeSeq": page.NextBefore,
+					}, &page)
+					if len(page.Messages) != 1 || page.Messages[0].Seq >= newest || page.NextBefore != 0 {
+						t.Fatalf("second search page = %+v", page)
 					}
 
 					const path = "证据.md"
@@ -167,6 +183,8 @@ func TestGroupFilesAppendOnlyAndSearch(t *testing.T) {
 						}
 					}
 					api.toolError(groupTestOwner, "kite_group_put_file", put("冲突", "file-stale", 1), "conflict")
+					api.toolError(groupTestOwner, "kite_group_put_file",
+						put("-----BEGIN RSA PRIVATE KEY-----\nCANARY\n-----END RSA PRIVATE KEY-----", "file-secret-form", 2), "secret_like_content")
 					api.toolError("different-owner", "kite_group_read_file", read(1), "group_not_found")
 					api.toolError("different-owner", "kite_group_read_messages", map[string]any{"groupId": group.GroupID}, "group_not_found")
 					contentURL := "/v1/groups/" + group.GroupID + "/files/content?" + url.Values{"path": {path}, "version": {"1"}}.Encode()
@@ -176,10 +194,10 @@ func TestGroupFilesAppendOnlyAndSearch(t *testing.T) {
 						t.Fatalf("read content returned %d: %s", response.Code, response.Body)
 					}
 					outsider := seedManagementCredential(t, app, agentCredential{
-						ID: "session:group-files-outsider", Owner: groupTestOwner, Scopes: []string{"machines.read"}, Source: "session",
+						ID: "session:" + outsiderSession, Owner: groupTestOwner, Scopes: []string{"machines.read"}, Source: "session",
 					})
 					scoped := seedManagementCredential(t, app, agentCredential{
-						ID: "ac_group_scope", Owner: groupTestOwner, Scopes: []string{"machines.read"}, Machines: []string{"group-files-machine"},
+						ID: "ac_group_scope_" + repository + "_" + backend, Owner: groupTestOwner, Scopes: []string{"machines.read"}, Machines: []string{"group-files-machine"},
 					})
 					for _, request := range []struct {
 						actor, code string
