@@ -12,7 +12,7 @@ function compareSessions(
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
 }
 import { computed, ref, watch } from 'vue'
-import type { FleetSnapshot, Machine, Session } from '../wire/view'
+import type { FleetAgents, FleetDelta, FleetMachineAgents, FleetSnapshot, Machine, Session } from '../wire/view'
 import { setFleetAgentDisplays } from '../util/agentDisplay'
 import { getSessionsByIds, listSessionsPage } from '../api/sessionList'
 
@@ -56,6 +56,9 @@ function partitionMachines(list: Machine[]): { kept: Machine[]; replaced: Machin
 // 选择粒度下沉到 selectedSessionId（一个 agent 可并发多会话，不能只到 (machine,agent)）。
 export const useFleetStore = defineStore('fleet', () => {
   const machines = ref<Machine[]>([])
+  const agentCache = new Map<string, FleetMachineAgents>()
+  let baseMachines: Machine[] = []
+  let warnedMissingAgentCache = false
   // 快照里每台电脑带来的智能体显示名登记出去（密钥界面等处按名叫这家智能体）；同步登记，直接改 machines 也算。
   watch(machines, (ms) => setFleetAgentDisplays(ms.flatMap((m) => m.supportedAgents ?? [])), { immediate: true, flush: 'sync' })
   const sessions = ref<Session[]>([])
@@ -112,7 +115,7 @@ export const useFleetStore = defineStore('fleet', () => {
     return onlineFirst(base)
   })
 
-  // 每收到一份机群快照加一：不看内容的「有动静」信号（relay 每次写行动档案也会推一份快照）。
+  // 每收到一帧机群更新加一：不看内容的「有动静」信号（relay 每次写行动档案也会通知）。
   const snapshotSeq = ref(0)
 
   // ── 已结束会话按页取 ──
@@ -127,6 +130,65 @@ export const useFleetStore = defineStore('fleet', () => {
   /** 翻到过底：给列表末尾一句「没有更早的会话了」用——一页都没翻过时不说。 */
   const endedExhausted = computed(() => pagingStarted.value && endedNext.value === '')
 
+  function resetAgentCache() {
+    agentCache.clear()
+    // Wait for this connection's base snapshot before changing the displayed machines.
+    baseMachines = []
+  }
+
+  function hydrate(machine: Machine): Machine {
+    const cached = agentCache.get(machine.id)
+    if (!cached) {
+      if (!warnedMissingAgentCache) {
+        warnedMissingAgentCache = true
+        console.warn('Missing fleet agent cache for machine', machine.id)
+      }
+      return machine
+    }
+    const seen = new Set<string>()
+    const agents = machine.agents.map((agent) => {
+      if (seen.has(agent.name)) return agent
+      seen.add(agent.name)
+      const fields = cached.agentCaps[agent.name]
+      if (!fields) return agent
+      const hydrated = { ...agent }
+      if (hydrated.caps === undefined && fields.caps !== undefined) hydrated.caps = fields.caps
+      if (hydrated.conversation === undefined && fields.conversation !== undefined) hydrated.conversation = fields.conversation
+      if (hydrated.sandbox === undefined && fields.sandbox !== undefined) hydrated.sandbox = fields.sandbox
+      return hydrated
+    })
+    const hydrated = { ...machine, agents }
+    if (cached.supportedAgents === null) delete hydrated.supportedAgents
+    else hydrated.supportedAgents = cached.supportedAgents
+    return hydrated
+  }
+
+  function applyAgents(frame: FleetAgents) {
+    for (const entry of frame.machines) agentCache.set(entry.id, entry)
+    if (baseMachines.length) machines.value = baseMachines.map(hydrate)
+    snapshotSeq.value++
+  }
+
+  function applyDelta(frame: FleetDelta) {
+    const patches = new Map(frame.machines.map((entry) => [entry.id, entry]))
+    baseMachines = baseMachines.map((machine) => {
+      const patch = patches.get(machine.id)
+      if (!patch) return machine
+      const next = { ...machine }
+      if (patch.lastSeen === null) delete next.lastSeen
+      else next.lastSeen = patch.lastSeen
+      if (patch.metrics === null) delete next.metrics
+      else next.metrics = patch.metrics
+      return next
+    })
+    machines.value = baseMachines.map(hydrate)
+    snapshotSeq.value++
+  }
+
+  function markSame() {
+    snapshotSeq.value++
+  }
+
   function applySnapshot(s: FleetSnapshot) {
     synced.value = true
     snapshotSeq.value++
@@ -135,7 +197,18 @@ export const useFleetStore = defineStore('fleet', () => {
     // 一台机 agents 为 null 就在 dispatch 内抛错、整帧快照 apply 失败 → 白屏（「新增主机后样式全崩」根因，
     // 在唯一权威摄入口兜底，下游各读点（vendorOptions / filteredMachines / FleetView agentCount /
     // MachineTree）无需再逐处防护。relay 侧亦已修不再下发 null（cloneMachine），此处为契约兜底、双保险。
-    machines.value = (s.machines ?? []).map((m) => (m.agents ? m : { ...m, agents: [] }))
+    const incomingMachines = (s.machines ?? []).map((m) => (m.agents ? m : { ...m, agents: [] }))
+    if (s.agentsSplit === true) {
+      baseMachines = incomingMachines
+      const visible = new Set(baseMachines.map((machine) => machine.id))
+      for (const id of agentCache.keys()) {
+        if (!visible.has(id)) agentCache.delete(id)
+      }
+      machines.value = baseMachines.map(hydrate)
+    } else {
+      resetAgentCache()
+      machines.value = incomingMachines
+    }
     const incoming = s.sessions ?? []
     if (typeof s.endedTotal === 'number') {
       // 瘦身快照：已经加载过的已结束会话（翻页取来的、按编号补取的、刚被新结束的会话挤出窗口的）继续留着，
@@ -392,6 +465,10 @@ export const useFleetStore = defineStore('fleet', () => {
     replacedMachines,
     filteredMachines,
     applySnapshot,
+    applyAgents,
+    applyDelta,
+    markSame,
+    resetAgentCache,
     snapshotSeq,
     endedTotal,
     endedPaging,

@@ -146,6 +146,7 @@ type Config struct {
 	// 输出高度可压（满屏空格 + 重复转义序列），压缩率常 80-90%，BestSpeed 级别 CPU 开销小——直接砍 relay→web
 	// 出向流量（阿里云计费大头）。协商成才生效（浏览器原生支持；daemon 侧拨号器同开）。env 逃生口可关。
 	WSCompression bool
+	FleetDelta    bool // 允许网页协商拆分机群快照，默认开启。
 
 	// TermInflightMax 是终端镜像端到端流控的 per-(conn,session) 在途字节上限。
 	// web 声明 termAck=1 且某会话已回首个 term.ack 后，该会话「已发未 ack」超此即跳过入队（丢新帧→
@@ -591,6 +592,7 @@ func LoadConfig(edition ext.Edition) (*Config, error) {
 		ReleaseMaintenance:         envBool("KITE_RELAY_RELEASE_MAINTENANCE", false),
 
 		WSCompression:   envBool("KITE_RELAY_WS_COMPRESSION", true),
+		FleetDelta:      envBool("KITE_RELAY_FLEET_DELTA", true),
 		TermInflightMax: envInt("KITE_RELAY_TERM_INFLIGHT_MAX", 48*1024),
 
 		DaemonUpgradeHaltThreshold: envInt("KITE_RELAY_DAEMON_UPGRADE_HALT_THRESHOLD", 2),
