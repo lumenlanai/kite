@@ -29,7 +29,7 @@ type Progress struct {
 // Options is shared by daemon and U6. Source is a single HTTPS base; redirects
 // must stay HTTPS on that host. DownloadDir contains <sha256>.part and .meta.
 // Proxy follows daemon proxy policy; Now supports deterministic budget tests.
-// N2 enforces connect/TLS 15s, headers 30s, idle 60s and total install 4h.
+// 每个节点拨号 10 s、一次连接最多试 4 个节点；TLS 15 s、响应头 30 s、无字节 60 s、总 4 h。
 type Options struct {
 	Source      string
 	DownloadDir string
@@ -49,6 +49,7 @@ type Options struct {
 // response resets any partial prefix. A digest mismatch deletes the partial and
 // retries once from zero. Retry accounting is keyed by SHA256 in updatedownload.
 // Reset is the explicit user-retry path; NextRetry never overrides daily limits.
+// 拿到响应前的失败（拨号、TLS、等响应头超时、5xx）在同一次 Download 内换节点重试，最多 4 次。
 type Client interface {
 	Download(context.Context, Artifact) (string, error)
 	Reset(sha256 string) error
