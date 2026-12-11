@@ -422,6 +422,28 @@ func (s *groupStore) activeSessions(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
+func (s *groupStore) startingGroups(ctx context.Context) ([]groupRow, error) {
+	if s.mysql != nil {
+		return groupSQLRows(s.mysql, ctx, func(r rowScanner) (groupRow, error) {
+			var row groupRow
+			err := r.Scan(&row.Owner, &row.ID)
+			return row, err
+		}, "SELECT DISTINCT owner, group_id FROM kite_group_members WHERE join_state='starting' AND left_at IS NULL")
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []groupRow
+	for _, g := range s.groups {
+		for _, m := range g.Members {
+			if m.JoinState == "starting" && m.LeftAt == nil {
+				out = append(out, groupRow{Owner: g.Owner, ID: g.ID})
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
 func (g *groupState) touch() {
 	g.Rev++
 	g.UpdatedAt = time.Now().UTC()

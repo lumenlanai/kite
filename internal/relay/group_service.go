@@ -30,6 +30,7 @@ type groupService struct {
 	membersMu     sync.RWMutex
 	sessions      map[string]bool
 	costs         map[string]groupCost
+	joinSeen      map[string]time.Time
 	waitMu        sync.Mutex
 	changed       chan struct{}
 	previewMu     sync.Mutex
@@ -44,6 +45,7 @@ func newGroupService(pg *MySQLStore, plugins []ext.RelayPlugin) *groupService {
 	g := &groupService{
 		store: newGroupStore(pg), access: builtinGroupAccess{}, work: make(chan groupWork, 256),
 		sessions: make(map[string]bool), costs: make(map[string]groupCost), changed: make(chan struct{}),
+		joinSeen: make(map[string]time.Time),
 	}
 	for _, plugin := range plugins {
 		if p, ok := plugin.(ext.GroupAccessProvider); ok {
