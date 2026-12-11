@@ -11,6 +11,8 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
+const convSnapshotFlightTTL = 20 * time.Second
+
 func (c *wsConn) setConvWatch(ids []string) {
 	c.watchMu.Lock()
 	defer c.watchMu.Unlock()
@@ -207,7 +209,7 @@ func (a *App) requestConversationSnapshot(machine string, c convWaiter, cmd wire
 		a.denyConversationSnapshot(machine, c, cmd, convDenialGlobalInflightLimit)
 		return
 	}
-	flight = &convSnapshotFlight{id: uuid.NewString(), session: cmd.SessionID, owner: c.waiterActor(), until: now.Add(5 * time.Second), waiters: map[convWaiter]string{c: cmd.RequestID}}
+	flight = &convSnapshotFlight{id: uuid.NewString(), session: cmd.SessionID, owner: c.waiterActor(), until: now.Add(convSnapshotFlightTTL), waiters: map[convWaiter]string{c: cmd.RequestID}}
 	r.pending[key] = flight
 	r.mu.Unlock()
 	cmd.RequestID = flight.id

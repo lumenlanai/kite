@@ -163,6 +163,51 @@ func TestReadConversationWindowsReachDaemon(t *testing.T) {
 		}
 		cancel()
 	}
+
+	a := newTestApp()
+	const actor, machine, session = "u-window-nav", "m-window-nav", "s-window-nav"
+	dc := seedOwnedMachine(a, actor, machine, session)
+	for _, tc := range []struct {
+		age       time.Duration
+		wantReply bool
+	}{{6 * time.Second, true}, {21 * time.Second, false}} {
+		t.Run(tc.age.String(), func(t *testing.T) {
+			waiter := newMCPConvWaiter(actor)
+			request := wire.ConvSnapshotRequest{SessionID: session, RequestID: "client", Limit: 60}
+			a.requestConversationSnapshot(machine, waiter, request)
+			var sent wire.ConvSnapshotRequest
+			select {
+			case msg := <-dc.send:
+				if msg.json.Type != wire.TypeConvSnapshotRequest || msg.json.Decode(&sent) != nil {
+					t.Fatalf("missing daemon request: %+v", msg.json)
+				}
+			default:
+				t.Fatal("missing daemon request")
+			}
+			a.convRequests.mu.Lock()
+			flight := a.convRequests.pending[convFlightKey(request)]
+			if flight != nil {
+				flight.until = flight.until.Add(-tc.age)
+			}
+			a.convRequests.mu.Unlock()
+			if flight == nil {
+				t.Fatal("missing snapshot flight")
+			}
+			response := wire.ConvSnapshot{SessionID: session, RequestID: sent.RequestID}
+			a.replyConversationSnapshot(session, sent.RequestID, mustFrame(t, wire.TypeConvSnapshot, response))
+			select {
+			case frame := <-waiter.ch:
+				var snapshot wire.ConvSnapshot
+				if !tc.wantReply || frame.Type != wire.TypeConvSnapshot || frame.Decode(&snapshot) != nil || snapshot.RequestID != request.RequestID {
+					t.Fatalf("unexpected snapshot reply: %+v", frame)
+				}
+			default:
+				if tc.wantReply {
+					t.Fatal("late snapshot was dropped before flight expiry")
+				}
+			}
+		})
+	}
 }
 
 func TestConversationOutline(t *testing.T) {

@@ -311,7 +311,7 @@ func (p *Projection) Snapshot(req wire.ConvSnapshotRequest) wire.ConvSnapshot {
 	}
 	if req.Index || req.IndexOnly {
 		if p.navMemo == nil || p.navMemo.rev != p.st.rev || p.navMemo.epoch != p.st.epoch {
-			p.navMemo = &navMemo{rev: p.st.rev, epoch: p.st.epoch, index: navAll(p.st.order)}
+			p.navMemo = &navMemo{rev: p.st.rev, epoch: p.st.epoch, index: navAllCached(p.st.order, p.st.nav)}
 		}
 		index := navPage(p.navMemo.index, req.IndexSinceSeq)
 		snap.Index = &index

@@ -49,18 +49,49 @@ func NavHead(text string) (string, bool) {
 	return "", false
 }
 
-func navAll(order []*wire.ConvItem) wire.ConvIndex {
+type navCached struct {
+	weight int64
+	entry  bool
+	head   string
+	cut    bool
+	atts   int
+	att    string
+}
+
+func navIsEntry(it *wire.ConvItem) bool {
+	return it.Kind == wire.ConvKindUser && ((it.Sender != nil && it.Sender.Kind == wire.ConvSenderUser) || (it.Sender == nil && it.Source == wire.ConvSourceTerminal))
+}
+
+func cacheNav(it *wire.ConvItem) navCached {
+	c := navCached{weight: NavWeight(it), entry: navIsEntry(it)}
+	if c.entry {
+		c.head, c.cut = NavHead(it.Text)
+		c.atts = len(it.Attachments)
+		if c.atts > 0 {
+			c.att = it.Attachments[0].Name
+		}
+	}
+	return c
+}
+
+func appendNavItem(out *wire.ConvIndex, it *wire.ConvItem, c navCached) {
+	if c.entry {
+		out.Entries = append(out.Entries, wire.ConvIndexEntry{
+			Seq: it.Seq, ID: it.ID, At: it.At, Off: out.Total, Head: c.head, Cut: c.cut, Atts: c.atts, Att: c.att,
+		})
+	}
+	out.Total += c.weight
+}
+
+func navAllCached(order []*wire.ConvItem, nav map[string]navCached) wire.ConvIndex {
 	out := wire.ConvIndex{Entries: []wire.ConvIndexEntry{}}
 	for _, it := range order {
-		if it.Kind == wire.ConvKindUser && ((it.Sender != nil && it.Sender.Kind == wire.ConvSenderUser) || (it.Sender == nil && it.Source == wire.ConvSourceTerminal)) {
-			head, cut := NavHead(it.Text)
-			e := wire.ConvIndexEntry{Seq: it.Seq, ID: it.ID, At: it.At, Off: out.Total, Head: head, Cut: cut, Atts: len(it.Attachments)}
-			if len(it.Attachments) > 0 {
-				e.Att = it.Attachments[0].Name
-			}
-			out.Entries = append(out.Entries, e)
+		c, ok := nav[it.ID]
+		if !ok {
+			c = cacheNav(it)
+			nav[it.ID] = c
 		}
-		out.Total += NavWeight(it)
+		appendNavItem(&out, it, c)
 	}
 	return out
 }
@@ -84,5 +115,10 @@ func navPage(all wire.ConvIndex, since int64) wire.ConvIndex {
 }
 
 func BuildNavIndex(order []*wire.ConvItem, sinceSeq int64) wire.ConvIndex {
-	return navPage(navAll(order), sinceSeq)
+	// External callers may supply items without unique IDs. Compute metadata per item.
+	out := wire.ConvIndex{Entries: []wire.ConvIndexEntry{}}
+	for _, it := range order {
+		appendNavItem(&out, it, cacheNav(it))
+	}
+	return navPage(out, sinceSeq)
 }

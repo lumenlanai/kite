@@ -743,6 +743,16 @@ func (a *App) dispatchCurrentDaemonMessage(machineID string, conn *wsConn, mt in
 					f.SessionSeq = 0
 				}
 				a.noteInboxContext(machineID, f)
+				switch f.Type {
+				case wire.TypeConvEvent, wire.TypeConvSnapshot, wire.TypeSessionWaits, wire.TypeTermQuestions:
+					var env struct {
+						SessionID string `json:"sessionId"`
+					}
+					if f.Decode(&env) == nil {
+						a.enqueueConvIngress(machineID, env.SessionID, f)
+					}
+					return
+				}
 				a.handleDaemonFrame(machineID, f)
 			}
 		}
