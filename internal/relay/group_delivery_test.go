@@ -359,17 +359,18 @@ func TestGroupJoinFailureSettlesAndCanBeRemoved(t *testing.T) {
 		}
 		return wire.GroupMemberView{}
 	}
-	var view wire.GroupView
 	for _, want := range []struct{ state, reason string }{{"starting", ""}, {"failed", "start_timeout"}} {
 		app.groupReconcile(t.Context())
+		var view wire.GroupView
 		api.json(http.MethodGet, path, nil, &view)
 		if member := memberInView(view, stalledID); member.JoinState != want.state || member.JoinFailCode != want.reason {
 			t.Fatalf("reconciliation: got %+v, want %s/%s", member, want.state, want.reason)
 		}
 	}
 
-	api.json(http.MethodPost, path+"/members", groupUpdateMembersInput{Retry: []string{stalledID}}, &view)
-	if member := memberInView(view, stalledID); member.JoinState != "starting" || member.JoinFailCode != "" {
+	var retried wire.GroupView
+	api.json(http.MethodPost, path+"/members", groupUpdateMembersInput{Retry: []string{stalledID}}, &retried)
+	if member := memberInView(retried, stalledID); member.JoinState != "starting" || member.JoinFailCode != "" {
 		t.Fatalf("retry response: %+v", member)
 	}
 	groupWaitView(t, api, path, func(view wire.GroupView) bool {
@@ -381,9 +382,10 @@ func TestGroupJoinFailureSettlesAndCanBeRemoved(t *testing.T) {
 		t.Fatalf("retry attempt = %d, want 2 (store error: %v)", state.Members[stalledID].JoinAttempt, err)
 	}
 	api.json(http.MethodPost, path+"/members", groupUpdateMembersInput{Remove: []string{offlineID, stalledID}}, nil)
-	api.json(http.MethodGet, path, nil, &view)
-	if len(view.Members) != len(group.Members) || memberInView(view, offlineID).MemberID != "" || memberInView(view, stalledID).MemberID != "" {
-		t.Fatalf("members after removal: %+v", view.Members)
+	var removed wire.GroupView
+	api.json(http.MethodGet, path, nil, &removed)
+	if len(removed.Members) != len(group.Members) || memberInView(removed, offlineID).MemberID != "" || memberInView(removed, stalledID).MemberID != "" {
+		t.Fatalf("members after removal: %+v", removed.Members)
 	}
 	var history struct{ Messages []wire.GroupMessageView }
 	api.json(http.MethodGet, path+"/messages", nil, &history)
