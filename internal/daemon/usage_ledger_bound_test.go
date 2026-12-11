@@ -97,3 +97,70 @@ func TestWithdrawnUsageCapabilityDoesNotBlockSessionDone(t *testing.T) {
 		t.Fatalf("withdrawn summary record: rejected=%v report=%+v", record.Rejected, record.Report)
 	}
 }
+
+func TestACPTurnUsageEntersLedger(t *testing.T) {
+	link := newDMTestLink(t)
+	link.dmUsage.summaryCap.Store(true)
+	rig := newSendNowRig(t, "deepseek-harness", "0.0.1", dshHooks{})
+	rig.link.sup.emitCritical = link.emitCritical
+	rig.s.mu.Lock()
+	rig.s.turnArbiter = rig.link.sup.sessionTurnArbiter(rig.s.id, rig.s.vendor)
+	rig.s.mu.Unlock()
+	rig.s.outMu.Lock()
+	rig.s.rawEmit = func(frame wire.Frame) {
+		if frame.Type == wire.TypeSessionDone {
+			_ = link.emitCritical(frame)
+		}
+		rig.out.emit(frame)
+	}
+	rig.s.outMu.Unlock()
+
+	request := rig.open()
+	rig.fromAgent(map[string]any{"id": request.ID, "result": map[string]any{
+		"stopReason": "end_turn", "usage": map[string]int{
+			"inputTokens": 20000, "outputTokens": 2090, "cachedReadTokens": 1500,
+			"cachedWriteTokens": 500, "totalTokens": 24090,
+		},
+	}})
+	box := link.currentEventOutbox()
+	eventually(t, "ACP turn.done in the durable outbox", func() bool {
+		box.mu.Lock()
+		defer box.mu.Unlock()
+		for _, entry := range box.disk.Entries {
+			if entry.Frame.Type == wire.TypeTurnDone {
+				return true
+			}
+		}
+		return false
+	})
+	if err := rig.s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	box.mu.Lock()
+	entries := append([]eventOutboxEntry(nil), box.disk.Entries...)
+	box.mu.Unlock()
+	if len(entries) < 3 {
+		t.Fatalf("expected turn.done, final summary and session.done in journal, got %d entries", len(entries))
+	}
+	turn := entries[len(entries)-3].Frame
+	summary := entries[len(entries)-2].Frame
+	done := entries[len(entries)-1].Frame
+	if turn.Type != wire.TypeTurnDone || summary.Type != wire.TypeSessionUsageSummary ||
+		done.Type != wire.TypeSessionDone || summary.SessionSeq+1 != done.SessionSeq {
+		t.Fatalf("last events in journal: %s, %s, %s", turn.Type, summary.Type, done.Type)
+	}
+	var completed wire.TurnDone
+	wantUsage := wire.Usage{InputTokens: 20000, OutputTokens: 2090, CacheReadTokens: 1500, CacheCreationTokens: 500}
+	if err := turn.Decode(&completed); err != nil || completed.Usage == nil || *completed.Usage != wantUsage {
+		t.Fatalf("ACP turn.done usage: %+v, %v", completed.Usage, err)
+	}
+	var report wire.SessionUsageReport
+	if err := summary.Decode(&report); err != nil {
+		t.Fatal(err)
+	}
+	wantTokens := wire.UsageTokens{Input: 20000, Output: 2090, CacheRead: 1500, CacheWrite: 500}
+	if report.Source != "daemon.turn" || report.SessionID != rig.s.id || report.NativeSessionID != rig.s.id ||
+		!report.Final || report.Messages != 1 || report.Tokens != wantTokens {
+		t.Fatalf("final report lost ACP turn usage: %+v", report)
+	}
+}
