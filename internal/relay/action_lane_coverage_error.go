@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/lumenlanai/kite/kit/agenttext"
@@ -94,19 +95,63 @@ func (a *App) laneCoverageReceipt(ctx context.Context, t AgentTask, lane, code s
 		}
 	}
 	e.Examples = map[string]LaneCover{}
+	support := func() {
+		if keys := e.Candidates.Lanes; len(keys) > 0 {
+			e.Examples["support"] = LaneCover{Kind: "support", LaneKey: keys[0], Reason: agenttext.T(agenttext.ZH, "lane.coverage.support_example", agenttext.P{"laneKey": keys[0]})}
+		}
+	}
+	local := func() {
+		if cs := e.Candidates.LocalCriteria; len(cs) > 0 {
+			e.Examples["local_criterion"] = LaneCover{Kind: "local_criterion", Code: cs[0]["id"]}
+		}
+	}
+	robin := func(p laneCoverageProblem) {
+		if r, ok := laneCoverageRobinExample(t, b, p); ok {
+			e.Examples["robin_criterion"] = LaneCover{Kind: "robin_criterion", ProjectID: r.ProjectID, MilestoneID: r.MilestoneID, Code: r.Code, EvidenceStage: "merge"}
+		}
+	}
 	for _, p := range problems {
-		switch p.Kind {
-		case "support":
-			if keys := e.Candidates.Lanes; len(keys) > 0 {
-				e.Examples[p.Kind] = LaneCover{Kind: p.Kind, LaneKey: keys[0], Reason: agenttext.T(agenttext.ZH, "lane.coverage.support_example", agenttext.P{"laneKey": keys[0]})}
-			}
-		case "local_criterion":
-			if cs := e.Candidates.LocalCriteria; len(cs) > 0 {
-				e.Examples[p.Kind] = LaneCover{Kind: p.Kind, Code: cs[0]["id"]}
-			}
+		switch {
+		case p.Kind == "support":
+			support()
+		case p.Kind == "local_criterion":
+			local()
+		case p.Kind == "robin_criterion", p.Kind == "robin_plan_item":
+			// Plan items have no reliable example source; a registered criterion is the usable alternative.
+			robin(p)
+		case p.Issue == "coverage_missing", p.Issue == "kind_unknown":
+			robin(p)
+			local()
+			support()
 		}
 	}
 	return e
+}
+
+// laneCoverageRobinExample picks a criterion ref registered on the action whose
+// project and milestone are in the current binding, preferring the problem's milestone.
+func laneCoverageRobinExample(t AgentTask, b ActionBinding, p laneCoverageProblem) (ActionCriterionRef, bool) {
+	g, err := governanceOf(t)
+	if err != nil {
+		return ActionCriterionRef{}, false
+	}
+	var first *ActionCriterionRef
+	for i, r := range g.CriterionRefs {
+		project, bound := b.project(r.ProjectID)
+		if !bound || project.RobinProjectID != r.ProjectID || !slices.Contains(project.MilestoneIDs, r.MilestoneID) || r.Code == "" {
+			continue
+		}
+		if p.ProjectID != "" && p.MilestoneID != "" && r.ProjectID == p.ProjectID && r.MilestoneID == p.MilestoneID {
+			return r, true
+		}
+		if first == nil {
+			first = &g.CriterionRefs[i]
+		}
+	}
+	if first == nil {
+		return ActionCriterionRef{}, false
+	}
+	return *first, true
 }
 
 func laneCoverageBindExample(t AgentTask, b ActionBinding, missing []ActionCriterionRef) map[string]any {
