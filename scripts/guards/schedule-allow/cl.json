@@ -14,6 +14,11 @@
       "key": "internal/relay/upgrade_shutdown.go::App.startUpgradeResumeNotice::time.NewTimer",
       "category": "request-timeout",
       "reason": "等恢复的会话就绪后再投升级说明：一次性的有界等待（最多 90 秒，每个会话至多一次），不是常驻轮询，也不产生周期性工作。"
+    },
+    {
+      "key": "internal/relay/conv_ingress.go::App.runConvLane::Reset",
+      "category": "stream-consumer",
+      "reason": "每会话对话帧通道的处理者：取帧后重置 30 秒空闲期限，空闲到期即回收通道并退出；随通道存在，不轮询、不读数据库。"
     }
   ]
 }

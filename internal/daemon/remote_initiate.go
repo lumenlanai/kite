@@ -412,7 +412,7 @@ func (l *RelayLink) awaitRemoteResponse(ctx context.Context, reqID string, f wir
 	case rf := <-ch:
 		return rf, nil
 	case <-waitCtx.Done():
-		l.log.Warn("跨机请求等待响应超时 / 取消", zap.String("reqId", reqID), zap.Error(waitCtx.Err()))
+		l.log.Warn("跨机请求等待响应超时 / 取消", zap.String("reqId", reqID), zap.String("type", string(f.Type)), zap.Error(waitCtx.Err()))
 		return wire.Frame{}, waitCtx.Err()
 	case <-l.ctx.Done():
 		return wire.Frame{}, l.ctx.Err()

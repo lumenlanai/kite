@@ -86,6 +86,7 @@ func (a *App) handleWebConnect(c *gin.Context) {
 	conn.agentRuntimeView = webWantsAgentRuntime(c)
 	// 网页传入 sessionPaging=1 时接收精简快照。未传入的客户端（如旧网页和手机应用）接收完整会话列表。
 	conn.sessionPaging = webWantsSessionPaging(c)
+	conn.fleetDelta = a.cfg.FleetDelta && webWantsFleetDelta(c)
 	// 端到端流控声明：web 带 termAck=1 即启用在途封顶能力（该会话收到首个 term.ack
 	// 才真正封顶）；未带 / 上限配 ≤0 → 全量转发（旧 web 零回归）。
 	if webWantsTermAck(c) {
@@ -290,6 +291,11 @@ func webWantsCap(c *gin.Context, name string) bool {
 // webWantsSessionPaging 报告 web 连接是否声明会话分页能力：query sessionPaging=1/true。
 func webWantsSessionPaging(c *gin.Context) bool {
 	v := strings.TrimSpace(c.Query("sessionPaging"))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+func webWantsFleetDelta(c *gin.Context) bool {
+	v := strings.TrimSpace(c.Query("fleetDelta"))
 	return v == "1" || strings.EqualFold(v, "true")
 }
 
