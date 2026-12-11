@@ -2800,6 +2800,9 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		if a.dshEndedGateDrops(machineID, ev.SessionID, wire.TypeSessionBlocked) {
 			return
 		}
+		if ev.Source == "turn-ended" && ev.Blocked {
+			return // Stop can only clear a wait.
+		}
 		a.observePromptEpisode(ev.SessionID, ev.Blocked)
 		if changed, becameBlocked := a.sessions.SetBlockedTransition(ev.SessionID, ev.Blocked, ev.Tool); changed {
 			_ = a.publishCurrentPhase(ev.SessionID)
@@ -4730,7 +4733,7 @@ func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wir
 			return
 		}
 		mentionText := ""
-		if !isShell && hasMentionToken(cmd.InitialPrompt) {
+		if !isShell && wire.HasMentionToken(cmd.InitialPrompt) {
 			if a.checkMentionTokens(actor, cmd.InitialPrompt) != nil {
 				denyStart(cmd.MachineID, "invalid_input", "", cmd.RequestID)
 				return

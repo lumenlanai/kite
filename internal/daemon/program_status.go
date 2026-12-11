@@ -351,7 +351,7 @@ func (s *ptySession) observeProgramStatus(report programStatusReport) {
 	transition := s.programStatus.apply(spec, report, false, hooks.stop != "", hookBlock, now)
 	source, vendor := programStatusSource, s.convVendor
 	if transition&statusUnblock != 0 {
-		s.sup.setTUIBlocked(s.sessionID, vendor, false, "", source, "")
+		s.sup.setTUIBlocked(s.sessionID, vendor, false, "", source, "", 0)
 	}
 	if transition&statusOpen != 0 {
 		pending := ""
@@ -370,7 +370,7 @@ func (s *ptySession) observeProgramStatus(report programStatusReport) {
 		case "question":
 			tool = "request_user_input"
 		}
-		s.sup.setTUIBlocked(s.sessionID, vendor, true, tool, source, message)
+		s.sup.setTUIBlocked(s.sessionID, vendor, true, tool, source, message, 0)
 	}
 	if transition&(statusClose|statusFail) != 0 {
 		code := "completed"

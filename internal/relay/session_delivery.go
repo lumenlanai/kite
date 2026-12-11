@@ -136,7 +136,7 @@ func (a *App) queueSessionDelivery(ctx context.Context, actor, sid, id, text, so
 	}
 	// 展开占位：智能体收到的是名字，不是占位也不是编号；用户输入的原文（含占位）另存 MentionText，给气泡画高亮用。
 	mentionText := ""
-	if opts.ExpandMentions && hasMentionToken(text) {
+	if opts.ExpandMentions && wire.HasMentionToken(text) {
 		if a.checkMentionTokens(actor, text) != nil {
 			return sessionDelivery{}, errors.New("invalid_input")
 		}

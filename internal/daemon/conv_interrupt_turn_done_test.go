@@ -266,6 +266,114 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 	}
 }
 
+// KD-1: a native Stop after a self-dismissed permission prompt closes the turn.
+func TestClaudeStopAfterSelfDismissedPermissionEndsTurn(t *testing.T) {
+	const sid, vendor = "s-self-dismissed", "claude-code"
+	newRig := func(t *testing.T) (*ProcSupervisor, *ptySession, <-chan wire.Frame) {
+		t.Helper()
+		t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(t.TempDir(), "daemon.json"))
+		frames := make(chan wire.Frame, 16)
+		emit := func(f wire.Frame) {
+			if f.Type == wire.TypeSessionBlocked || f.Type == wire.TypeTurnDone {
+				frames <- f
+			}
+		}
+		sup := NewProcSupervisor(t.Context(), &Config{}, emit, nil, zap.NewNop())
+		sup.SetCriticalEmitter(func(f wire.Frame) bool { emit(f); return true })
+		ps := &ptySession{sessionID: sid, sup: sup}
+		ps.configureConv(vendor)
+		sup.sessions[sid], sup.sessMeta[sid] = ps, sessionMeta{vendor: vendor}
+		if err := sup.bindArbiterRun(sid, vendor, "run-self-dismissed", ""); err != nil {
+			t.Fatal(err)
+		}
+		return sup, ps, frames
+	}
+	permission := tallPanelBytes(t, "claude-hook-permissionrequest-bash.json")
+	notification := tallPanelBytes(t, "claude-hook-notification-permission-prompt.json")
+	sendBlocked := func(t *testing.T, sup *ProcSupervisor, payload []byte, at int64) {
+		t.Helper()
+		record, ok := normalizeVendorWaitOutcome(vendor, "blocked", payload)
+		record.ObservedAtMs = at
+		if !ok || !sup.reportTUIOutcome(sid, vendor, record) {
+			t.Fatal("permission hook rejected")
+		}
+	}
+	stop := func(t *testing.T, sup *ProcSupervisor, message string, at int64) {
+		t.Helper()
+		payload := []byte(fmt.Sprintf(`{"hook_event_name":"Stop","session_id":"native-self-dismissed","last_assistant_message":%q}`, message))
+		record, ok := normalizeVendorOutcome(vendor, "completed", payload)
+		record.ObservedAtMs = at
+		if !ok || !sup.reportTUIOutcome(sid, vendor, record) {
+			t.Fatal("Stop hook rejected")
+		}
+	}
+	wait := func(t *testing.T, frames <-chan wire.Frame, want wire.Type) wire.Frame {
+		t.Helper()
+		select {
+		case f := <-frames:
+			if f.Type != want {
+				t.Fatalf("received %s before %s: %s", f.Type, want, f.Payload)
+			}
+			return f
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no %s emitted", want)
+			return wire.Frame{}
+		}
+	}
+	assertBlocked := func(t *testing.T, frames <-chan wire.Frame, blocked bool, tool, source string) {
+		t.Helper()
+		f := wait(t, frames, wire.TypeSessionBlocked)
+		var got wire.SessionBlocked
+		if err := f.Decode(&got); err != nil || got.SessionID != sid || got.Blocked != blocked || got.Tool != tool || got.Source != source {
+			t.Fatalf("unexpected waiting transition: %s (%v)", f.Payload, err)
+		}
+	}
+	assertDone := func(t *testing.T, frames <-chan wire.Frame, message string) string {
+		t.Helper()
+		f := wait(t, frames, wire.TypeTurnDone)
+		var got wire.TurnDone
+		if err := f.Decode(&got); err != nil || got.SessionID != sid || got.Code != "completed" || got.Message != message || got.Generation == "" {
+			t.Fatalf("unexpected turn.done: %s (%v)", f.Payload, err)
+		}
+		return got.Generation
+	}
+
+	sup, ps, frames := newRig(t)
+	at := time.Now().UnixMilli()
+	sendBlocked(t, sup, permission, at)
+	assertBlocked(t, frames, true, "Bash", "vendor-hook")
+	sendBlocked(t, sup, notification, at+1)
+	assertBlocked(t, frames, true, "", "vendor-hook")
+	if ps.convSignal.Load() == nil {
+		t.Fatal("permission hook did not reach the conversation projection")
+	}
+	stop(t, sup, "Permission closed", at+2)
+	assertBlocked(t, frames, false, "", "turn-ended")
+	if ps.convSignal.Load() != nil {
+		t.Fatal("permission proof remained after Stop")
+	}
+	first := assertDone(t, frames, "Permission closed")
+	stop(t, sup, "Next turn completed", at+3)
+	if next := assertDone(t, frames, "Next turn completed"); next == first {
+		t.Fatalf("a distinct Stop reused generation %q", next)
+	}
+
+	t.Run("wait registered after Stop wins arbitration", func(t *testing.T) {
+		sup, _, frames := newRig(t)
+		stop(t, sup, "Stop observed first", at)
+		sendBlocked(t, sup, permission, at+1)
+		assertBlocked(t, frames, true, "Bash", "vendor-hook")
+		if !sup.awaitPendingTUIOutcomes(sid) {
+			t.Fatal("Stop arbitration did not settle")
+		}
+		select {
+		case frame := <-frames:
+			t.Fatalf("wait must suppress Stop, got %s: %s", frame.Type, frame.Payload)
+		default:
+		}
+	})
+}
+
 // 防：用户在终端里按 Esc 打断 Claude Code，它不触发 Stop 钩子，relay 一直以为这一轮还在跑，
 // 之后终端回车提示「暂时无法安全提交本轮」、网页发送一直停在「正在送达」（2026-11-04 生产实撞）。
 // 记录里那条「[Request interrupted by user]」就是这一轮结束的原生证据：要收束成 cancelled 的 turn.done，

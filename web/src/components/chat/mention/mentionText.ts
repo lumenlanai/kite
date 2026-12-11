@@ -171,7 +171,7 @@ export function toWireText(text: string, refs: MentionRef[]): string {
   return out + text.slice(pos)
 }
 
-// 与服务端同形（名字不能为空，也不含 { } |）。
+// 与 wire/mention.go 同形（名字不能为空，也不含 { } |）。
 const WIRE_TOKEN = /\{\{kite:machine:([A-Za-z0-9_-]+)\|([^{}|]+)\}\}/g
 
 /** 正文里有没有占位。 */

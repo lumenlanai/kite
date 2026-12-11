@@ -1,0 +1,10 @@
+{
+  "session_id": "e04b3f51-4a74-c1c4-74e5-e47239bed9d1",
+  "transcript_path": "/work/demo/.claude/projects/-home-demo-sandbox/e04b3f51-4a74-c1c4-74e5-e47239bed9d1.jsonl",
+  "cwd": "/work/demo/sandbox",
+  "prompt_id": "8f60e909-3a1d-41e7-ac05-c5b77adbdab4",
+  "permission_mode": "auto",
+  "hook_event_name": "PermissionRequest",
+  "tool_name": "Bash",
+  "tool_input": { "command": "pwd" }
+}

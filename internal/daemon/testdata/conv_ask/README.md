@@ -4,3 +4,5 @@
 - Processing: The cuts retain the panel and navigation frames with original question and option shapes. Local account and project details were replaced.
 - Used by: The question renderer and screen-reading tests cover multi-question review, wrapped footers, side-by-side previews, and wrapped option labels.
 - Re-recording: Record the review panel in both wide and narrow terminals. Step through questions, options, and submission with the native keys and save each rendered state.
+- `claude-hook-permissionrequest-bash.json` 由录制样本改写，将 `AskUserQuestion` 的工具名和输入改成 `Bash` 与示例命令。
+- `claude-hook-notification-permission-prompt.json` 由录制样本改写，沿用会话编号，按 `Notification` 的 `permission_prompt` 字段构造配套通知。
