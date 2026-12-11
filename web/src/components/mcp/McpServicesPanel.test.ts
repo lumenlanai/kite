@@ -13,7 +13,8 @@ import type { DecisionView } from '../../wire/events'
 // MCS-UX（区块改版）：三类分组与分页、搜索筛选、深链、管理员行、修改设置按原因聚焦、名称建议、三张待决卡。
 const h = vi.hoisted(() => ({
   rows: [] as MCPServiceView[], effectiveError: '', bindingSeen: 0, bindStartUrl: 'https://auth.example.test/authorize?demo=1',
-  caps: { mcpMachineEgress: false, mcpCredentialVault: false, load: async () => undefined } as Record<string, unknown>,
+  caps: { mcpMachineEgress: false, mcpCredentialVault: false, mcpPrivateScopes: [] as string[], load: async () => undefined } as Record<string, unknown>,
+  checkErr: null as Error | null,
   creds: [] as { ref: string; title: string; updatedAt: number }[], admin: false, svcLimit: null as { used: number; max: number } | null, stale: false, limits: {} as MCPLimitsView, user: null as { id: string } | null,
 }))
 vi.mock('../../stores/webCaps', async () => {
@@ -54,8 +55,9 @@ vi.mock('../../api/mcpServicesApi', async (orig) => {
       bindStart: vi.fn(async () => ({ kind: 'oauth', authorizeUrl: h.bindStartUrl })),
       binding: vi.fn(async () => ({ access: ++h.bindingSeen > 1 ? 'authorized' : 'pending' })),
       check: vi.fn(async (input: { endpoint: string; egressMachineId?: string }) => {
+        if (h.checkErr) throw h.checkErr
         if (input.endpoint.includes('deny')) throw new real.McpApiError('mcp_endpoint_denied', 422, 'endpoint')
-        return { check: { authKind: 'token', tools: [{ name: 'report.read', access: 'grant', readOnly: false }], ...(input.egressMachineId ? { extraHosts: ['auth.corp.test:443'] } : {}) } }
+        return { check: { authKind: 'token', outcome: 'member_binding', tools: [{ name: 'report.read', access: 'grant', readOnly: false }], ...(input.egressMachineId ? { extraHosts: ['auth.corp.test:443'] } : {}) } }
       }),
       add: vi.fn(async () => ({})),
       refresh: vi.fn(async () => ({})),
@@ -63,7 +65,7 @@ vi.mock('../../api/mcpServicesApi', async (orig) => {
   }
 })
 
-import { mcpApi } from '../../api/mcpServicesApi'
+import { McpApiError, mcpApi } from '../../api/mcpServicesApi'
 import McpServicesPanel from './McpServicesPanel.vue'
 import McpChangeCard from './McpChangeCard.vue'
 
@@ -77,6 +79,7 @@ const mountPanel = async (props: Record<string, unknown> = {}, attach = false) =
 }
 const rowOf = (w: VueWrapper, id: string) => w.get(`[data-testid="mcp-row-${id}"]`)
 const scrolled: Element[] = [] // jsdom 没有 scrollIntoView：记下是谁被滚到可视区
+const PEM = '-----BEGIN CERTIFICATE-----\nBBB\n-----END CERTIFICATE-----'
 const toasts = () => useToasts().items.value.map((x) => x.message)
 
 const LIMITS: MCPLimitsView = {
@@ -265,8 +268,10 @@ it('登记服务：先检查再过目工具后保存；地址不被允许时说�
     return name
   }
   expect([await suggest('https://mcp.notion.com/mcp'), await suggest('https://api.github.com/mcp'), await suggest('https://kite.lumenlan.com/mcp'), await suggest('http://10.0.0.5/mcp')]).toEqual(['notion', 'github', '', ''])
+  h.caps.mcpPrivateScopes = ['org']
   await w.get('[data-testid="mcp-add"]').trigger('click')
   expect(w.get('[data-testid="mcp-steps"] li.on').text()).toBe('填写服务')
+  expect(w.get('[data-testid="mcp-err-endpoint"]').text()).toBe('检查和调用都从部署本机发出，请填部署本机能访问到的地址；内网地址只能在组织登记') // 部署允许内网地址时，地址说明写明从哪里检查、哪些层可登记
   await w.get('[data-testid="mcp-field-name"]').setValue('crm')
   await w.get('[data-testid="mcp-field-display"]').setValue('客户资料库')
   await w.get('[data-testid="mcp-field-endpoint"]').setValue('https://deny.example.test/mcp')
@@ -275,16 +280,60 @@ it('登记服务：先检查再过目工具后保存；地址不被允许时说�
   expect(w.get('[data-testid="mcp-err-endpoint"]').text()).toBe('这个地址不在允许访问的范围内。')
   expect((w.get('[data-testid="mcp-field-endpoint"]').element as HTMLInputElement).value).toBe('https://deny.example.test/mcp')
 
+  // 检查没过的各种情形：说明写在对应字段下面的固定说明位里，输入保留；证书不被信任时展开「高级」并写明服务出示的证书；登录方式不符给一键改成建议的方式
+  const note = (id: string) => w.get(`[data-testid="mcp-err-${id}"]`)
+  const tryCheck = async (e: Error | null) => { h.checkErr = e; await w.get('[data-testid="mcp-service-dialog"]').trigger('submit'); await flushPromises() }
+  await tryCheck(new McpApiError('mcp_endpoint_not_mcp', 422, 'endpoint'))
+  expect(note('endpoint').text()).toContain('应答不是 MCP 服务')
+  await tryCheck(new McpApiError('mcp_endpoint_unreachable', 422, 'endpoint'))
+  expect(note('endpoint').text()).toContain('连不上这个地址')
+  const cert = { problem: 'self_signed' as const, subject: 'CN=fixture-mcp', fingerprint: Array.from({ length: 32 }, (_, i) => (i + 10).toString(16).padStart(2, '0').toUpperCase()).join(':'), notAfter: Date.parse('2030-01-02T00:00:00Z') }
+  await tryCheck(new McpApiError('mcp_endpoint_cert_untrusted', 422, 'endpoint', undefined, '', 0, { cert }))
+  expect(note('endpoint').text()).toContain('证书是服务自己签发的')
+  expect([w.get('details.msd-adv').attributes('open') !== undefined, note('trust').text(), note('trust').attributes('title')]).toEqual([true, expect.stringMatching(/^服务出示的证书：CN=fixture-mcp，指纹 0A:0B:0C:0D:0E:0F:10:11…，/), cert.fingerprint])
+  await tryCheck(new McpApiError('mcp_endpoint_cert_untrusted', 422, 'endpoint')) // 没带证书详情：只在地址说明位说一句
+  expect([note('endpoint').text(), note('trust').text()]).toEqual(['这个地址的证书不被信任。', expect.stringContaining('以 -----BEGIN CERTIFICATE----- 开头')])
+  await tryCheck(new McpApiError('mcp_auth_kind_unsupported', 422, 'auth.kind', undefined, '', 0, { chosenAuthKind: 'oauth', suggestedAuthKind: 'token' }))
+  expect(note('auth').text()).toContain('这个服务能连上，但不支持「网页登录授权」。请改成「访问令牌」再检查。')
+  await w.get('[data-testid="mcp-auth-switch"]').trigger('click')
+  expect(w.get('[data-testid="mcp-field-auth"]').text()).toContain('访问令牌')
+  expect(note('auth').text()).toBe('')
+  await tryCheck(new McpApiError('mcp_auth_kind_required', 422, 'auth.kind'))
+  expect(note('auth').text()).toContain('需要你来定。请选「无需登录」或「访问令牌」。')
+  await tryCheck(new McpApiError('mcp_endpoint_private_scope', 422, 'scope', undefined, '', 0, { allowedScopes: ['org'] })) // 只有一个归属可选：写在地址说明位
+  expect(note('endpoint').text()).toBe('这是部署内网里的地址，需要由部署管理员在组织登记，再发布给你。')
+  await tryCheck(new McpApiError('mcp_input_invalid', 400, 'auth.trustCerts'))
+  expect(note('trust').text()).toBe('这里只能粘贴证书，最多 8 张，只用于 https 地址。')
+  const pem = '-----BEGIN CERTIFICATE-----\nAAA\n-----END CERTIFICATE-----'
+  await w.get('[data-testid="mcp-field-trust"]').setValue(pem)
+  await tryCheck(null)
+  expect(mcpApi.check).toHaveBeenLastCalledWith(expect.objectContaining({ auth: expect.objectContaining({ trustCerts: pem }) }))
+  await w.get('[data-testid="mcp-field-trust"]').setValue('')
+
   await w.get('[data-testid="mcp-field-endpoint"]').setValue('https://crm.example.test/mcp')
   await w.get('[data-testid="mcp-service-dialog"]').trigger('submit')
   await flushPromises()
   expect(w.get('[data-testid="mcp-tools-review"]').text()).toContain('report.read')
   expect(w.get('[data-testid="mcp-steps"] li.on').text()).toBe('确认工具')
+  expect(w.get('[data-testid="mcp-outcome"]').text()).toBe('保存后，每位成员要先在「设置 → MCP 服务」绑定自己的账号，再以本人身份使用。')
   await w.get('[data-testid="mcp-service-dialog"]').trigger('submit')
   await flushPromises()
   expect(mcpApi.add).toHaveBeenCalledWith(expect.objectContaining({ scope: 'user', name: 'crm', endpoint: 'https://crm.example.test/mcp', auth: { kind: 'token' }, confirm: true, tools: [{ name: 'report.read', access: 'open', readOnly: false }] }))
   expect(w.find('[data-testid="mcp-service-dialog"]').exists()).toBe(false)
   expect(toasts()).toEqual(['已登记 客户资料库'])
+
+  // 归属可选时（团队版）：内网地址不能登记在当前归属 → 说明写在归属下面并指出该改成哪一层，地址说明位不动
+  const o = await mountPanel({ scopeOptions: [{ scope: 'user', label: '个人' }, { scope: 'org', label: '组织' }] })
+  await o.get('[data-testid="mcp-add"]').trigger('click')
+  await o.get('[data-testid="mcp-field-name"]').setValue('crm')
+  await o.get('[data-testid="mcp-field-display"]').setValue('客户资料库')
+  await o.get('[data-testid="mcp-field-endpoint"]').setValue('https://crm.corp.test/mcp')
+  h.checkErr = new McpApiError('mcp_endpoint_private_scope', 422, 'scope', undefined, '', 0, { allowedScopes: ['org'] })
+  await o.get('[data-testid="mcp-service-dialog"]').trigger('submit')
+  await flushPromises()
+  expect([o.get('[data-testid="mcp-err-owner"]').text(), o.get('[data-testid="mcp-err-endpoint"]').text()]).toEqual(['这是部署内网里的地址，只能在组织登记。请把归属改成「组织」，保存后再发布给需要的团队。', expect.stringContaining('内网地址只能在组织登记')])
+  h.checkErr = null
+  o.unmount()
 
   // 从哪里访问：部署关着就没有这个字段；开着时默认云鸢，离线电脑可见但不可选；http 地址选电脑多一句（说明位始终在）；检查发现的其他主机列在过目工具上方，保存时带上
   await w.get('[data-testid="mcp-add"]').trigger('click')
@@ -314,7 +363,7 @@ it('登记服务：先检查再过目工具后保存；地址不被允许时说�
   expect(mcpApi.add).toHaveBeenLastCalledWith(expect.objectContaining({ egressMachineId: 'm1', egressHosts: ['auth.corp.test:443'] }))
 
   // 编辑：待确认的主机列出来，保存即加入；改选电脑或改回云鸢先确认「绑定会解除」
-  h.rows = [svc('r', 'unbound', { setup: 'egress_hosts_required', egress: { machineId: 'm1', machineName: 'Office PC', state: 'online', hosts: [], pendingHosts: ['auth.corp.test:443'] } })]
+  h.rows = [svc('r', 'unbound', { setup: 'egress_hosts_required', endpoint: 'https://r.corp.test/mcp', trustCerts: PEM, egress: { machineId: 'm1', machineName: 'Office PC', state: 'online', hosts: [], pendingHosts: ['auth.corp.test:443'] } })]
   const ed = await mountPanel({}, true)
   expect(ed.get('[data-testid="mcp-primary"]').text()).toBe('修改设置')
   await ed.get('[data-testid="mcp-primary"]').trigger('click')
@@ -330,6 +379,8 @@ it('登记服务：先检查再过目工具后保存；地址不被允许时说�
   await ed.get('[data-testid="mcp-field-egress"]').trigger('click')
   await flushPromises()
   opt('empty').click()
+  await nextTick()
+  expect((ed.get('[data-testid="mcp-field-trust"]').element as HTMLTextAreaElement).value).toBe(PEM) // 改回云鸢后证书框出现；不改证书，下面的保存请求里没有 trustCerts
   await ed.get('[data-testid="mcp-service-dialog"]').trigger('submit')
   await flushPromises()
   expect(document.body.querySelector('.cd-message')?.textContent).toBe('改为经云鸢访问？你在这个服务上的绑定会解除，保存后请重新绑定账号。')

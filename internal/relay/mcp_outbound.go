@@ -35,23 +35,85 @@ type mcpOutbound struct {
 	machineClients map[string]*http.Client
 }
 
-type mcpOutboundScope struct{}
+type mcpPrivateScopeError struct{ allowed []string }
 
-type mcpScopeTransport map[string]*http.Transport
+func (*mcpPrivateScopeError) Error() string { return "mcp_endpoint_private_scope" }
 
-func (t mcpScopeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	scope, _ := req.Context().Value(mcpOutboundScope{}).(string)
-	transport := t[scope]
-	if transport == nil {
+type mcpOutboundRouteKey struct{}
+
+type mcpOutboundRoute struct {
+	scope, origin, trustKey string
+	certs                   []*x509.Certificate
+	oneShot                 bool
+}
+
+type mcpTrustedTransport struct {
+	scope, origin, trustKey string
+	transport               *http.Transport
+}
+
+type mcpScopeTransport struct {
+	base   map[string]*http.Transport
+	mu     sync.Mutex
+	recent []mcpTrustedTransport
+}
+
+func (t *mcpScopeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	route, _ := req.Context().Value(mcpOutboundRouteKey{}).(mcpOutboundRoute)
+	base := t.base[route.scope]
+	if base == nil {
 		return nil, errMCPUpstreamDenied
+	}
+	if len(route.certs) == 0 || route.origin != mcpOrigin(req.URL) {
+		return base.RoundTrip(req)
+	}
+	transport, err := t.serviceTransport(base, route)
+	if err != nil {
+		return nil, err
+	}
+	if route.oneShot {
+		defer transport.CloseIdleConnections()
 	}
 	return transport.RoundTrip(req)
 }
 
-func newMCPOutbound(policy func(scope string) func(netip.Addr) bool) *mcpOutbound {
+func (t *mcpScopeTransport) serviceTransport(base *http.Transport, route mcpOutboundRoute) (*http.Transport, error) {
+	if !route.oneShot {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		for i, entry := range t.recent {
+			if entry.scope == route.scope && entry.origin == route.origin && entry.trustKey == route.trustKey {
+				copy(t.recent[1:i+1], t.recent[:i])
+				t.recent[0] = entry
+				return entry.transport, nil
+			}
+		}
+	}
+	pool, err := mcpTrustPool(route.certs)
+	if err != nil {
+		return nil, err
+	}
+	transport := base.Clone()
+	transport.TLSClientConfig = &tls.Config{RootCAs: pool}
+	if route.oneShot {
+		transport.DisableKeepAlives = true
+		return transport, nil
+	}
+	const limit = 64
+	if len(t.recent) == limit {
+		t.recent[limit-1].transport.CloseIdleConnections()
+		t.recent = t.recent[:limit-1]
+	}
+	t.recent = append(t.recent, mcpTrustedTransport{})
+	copy(t.recent[1:], t.recent)
+	t.recent[0] = mcpTrustedTransport{route.scope, route.origin, route.trustKey, transport}
+	return transport, nil
+}
+
+func newMCPOutbound(policy func(string) func(netip.Addr) bool, elsewhere func(string, netip.Addr) []string) *mcpOutbound {
 	// Each policy has its own connection pool. A request must never reuse a
 	// connection established under a different scope's policy.
-	transports := make(mcpScopeTransport)
+	transports := &mcpScopeTransport{base: make(map[string]*http.Transport)}
 	for _, scope := range []string{"org", "team", "user"} {
 		allowed := policy(scope)
 		dial := &net.Dialer{
@@ -62,13 +124,22 @@ func newMCPOutbound(policy func(scope string) func(netip.Addr) bool) *mcpOutboun
 					return errMCPUpstreamDenied
 				}
 				ip, err := netip.ParseAddr(host)
-				if err != nil || !allowed(ip.WithZone("").Unmap()) {
+				if err != nil {
+					return errMCPUpstreamDenied
+				}
+				ip = ip.WithZone("").Unmap()
+				if !allowed(ip) {
+					if elsewhere != nil {
+						if scopes := elsewhere(scope, ip); len(scopes) != 0 {
+							return &mcpPrivateScopeError{allowed: scopes}
+						}
+					}
 					return errMCPUpstreamDenied
 				}
 				return nil
 			},
 		}
-		transports[scope] = &http.Transport{
+		transports.base[scope] = &http.Transport{
 			Proxy:                  nil,
 			DialContext:            dial.DialContext,
 			ForceAttemptHTTP2:      true,
@@ -140,6 +211,14 @@ func mcpDestination(u *url.URL) (string, error) {
 	return net.JoinHostPort(host, strconv.FormatUint(p, 10)), nil
 }
 
+func mcpOrigin(u *url.URL) string {
+	destination, err := mcpDestination(u)
+	if err != nil {
+		return ""
+	}
+	return u.Scheme + "://" + destination
+}
+
 func (e mcpEgress) verifyDestination(u *url.URL) error {
 	destination, err := mcpDestination(u)
 	if err != nil {
@@ -204,13 +283,29 @@ func (o *mcpOutbound) do(egress mcpEgress, req *http.Request) (_ *http.Response,
 		// A bound MCP POST can carry a state-changing operation. Keep the
 		// transport from rewinding its body on a reused connection.
 		req.GetBody = nil
+	} else {
+		_, contextUse := mcpEgressContext(req.Context())
+		route := mcpOutboundRoute{scope: egress.Scope, oneShot: egress.use == "check" || contextUse == "check"}
+		if egress.service.Auth.TrustCerts != "" {
+			endpoint, err := url.Parse(egress.service.Endpoint)
+			if err == nil && endpoint.Scheme == "https" {
+				route.origin = mcpOrigin(endpoint)
+			}
+			if route.origin != "" && route.origin == mcpOrigin(req.URL) {
+				route.certs, err = parseMCPTrustCerts(egress.service.Auth.TrustCerts)
+				if err != nil {
+					return nil, err
+				}
+				route.trustKey = mcpTrustKey(route.certs)
+			}
+		}
+		req = req.WithContext(context.WithValue(req.Context(), mcpOutboundRouteKey{}, route))
 	}
-	req = req.WithContext(context.WithValue(req.Context(), mcpOutboundScope{}, egress.Scope))
 	resp, err := client.Do(req)
 	if err != nil {
 		if egress.MachineID != "" {
 			code, state := egressErrorCode(err, sent.Load())
-			return nil, mcpError{code: code, machineState: state}
+			return nil, mcpError{code: code, machineState: state, cert: mcpCertProblem(err)}
 		}
 		return nil, err
 	}
@@ -316,9 +411,7 @@ func egressErrorCode(err error, wroteHeaders bool) (code, state string) {
 	if wroteHeaders {
 		return "mcp_machine_interrupted", ""
 	}
-	var trust *tls.CertificateVerificationError
-	var authority x509.UnknownAuthorityError
-	if errors.As(err, &trust) || errors.As(err, &authority) {
+	if mcpCertProblem(err) != nil {
 		return "mcp_upstream_cert_untrusted", ""
 	}
 	if errors.Is(err, errTunnelGone) {

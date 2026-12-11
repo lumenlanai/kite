@@ -60,6 +60,13 @@ const deletesText = computed(() => {
   return tn('mcpc.deletes.bindings', x.bindings) + (x.grants > 0 ? (locale.value === 'zh' ? '，' : ', ') + tn('mcpc.deletes.grants', x.grants) : '')
 })
 const authText = computed(() => (c.value.authKind ? t(`mcp.dlg.auth.${c.value.authKind}` as 'mcp.dlg.auth.none') : ''))
+// 登记预览检查通过后的去向（经电脑访问的预览是确认后才检查，不显示）：每位成员要先绑定自己的账号 / 组织层的服务去设发布范围。
+const outcomeText = computed(() => {
+  const x = c.value
+  if (x.op !== 'create' || x.checkAfterConfirm || !x.outcome) return ''
+  if (x.outcome === 'member_binding') return t('mcp.dlg.outcome.binding')
+  return x.scope === 'org' ? t('mcp.dlg.outcome.readyOrg') : ''
+})
 const accessText = (a: string) => (['open', 'grant', 'blocked'].includes(a) ? t(`mcp.dlg.access.${a}` as 'mcp.dlg.access.open') : a)
 const changed = (x: MCPChangeTool) => !!x.before && (x.before.access !== x.access || x.before.readOnly !== x.readOnly)
 const was = (x: MCPChangeTool) => t('mcpc.f.was', { was: `${accessText(x.before!.access)}${x.before!.readOnly ? ` · ${t('mcp.readonly')}` : ''}` })
@@ -103,6 +110,7 @@ const was = (x: MCPChangeTool) => t('mcpc.f.was', { was: `${accessText(x.before!
         </li>
       </ul>
     </section>
+    <p v-if="outcomeText" class="mcd-note" data-testid="mcd-outcome"><PhraseText :text="outcomeText" /></p>
     <!-- 需要你留意的几件事收在一处、放在最后，确认前最后一眼看到。 -->
     <ul v-if="c.op === 'set_egress' || c.extraHosts?.length || c.egress?.plain || c.shadows?.length || c.shadowMembers?.length || (c.deletes && c.op !== 'set_egress')" class="mcd-attn" data-testid="mcd-attn">
       <li v-if="c.op === 'set_egress'" data-testid="mcd-unbind"><PhraseText :text="t('mcpc.f.egressUnbind')" /></li>

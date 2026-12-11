@@ -11,10 +11,12 @@
 // relay 只回码不回文案：这里只往外抛 McpApiError(code, field)，给人看的话由 mcpErrorText 按码查，认不得的码走兜底。
 import { config } from './config'
 import { accessToken } from '@lumenlanai/kite-web/auth'
-import { t, type MessageKey } from '../i18n'
+import { locale, t, type MessageKey } from '../i18n'
+import { formatDate } from '../util/datetime'
 import type {
   MCPBindingStart,
   MCPBindingView,
+  MCPCertProblem,
   MCPCredentialChoice,
   MCPEffectiveView,
   MCPEgressMachine,
@@ -32,7 +34,19 @@ import type {
 } from './mcpServices'
 import type { MCPSource } from '../wire/events'
 
+/** 检查失败时服务端附带的诊断字段（与 MCPErrorResponse 同名同义）。 */
+interface McpErrorDetail {
+  cert?: MCPCertProblem
+  suggestedAuthKind?: string
+  chosenAuthKind?: string
+  allowedScopes?: string[]
+}
+
 export class McpApiError extends Error {
+  cert?: MCPCertProblem
+  suggestedAuthKind = ''
+  chosenAuthKind = ''
+  allowedScopes: string[] = []
   constructor(
     public code: string,
     public status = 0,
@@ -40,9 +54,14 @@ export class McpApiError extends Error {
     public conflictScope?: MCPSource,
     public machineState = '',
     public limit = 0,
+    detail: McpErrorDetail = {},
   ) {
     super(code)
     this.name = 'McpApiError'
+    this.cert = detail.cert
+    this.suggestedAuthKind = detail.suggestedAuthKind ?? ''
+    this.chosenAuthKind = detail.chosenAuthKind ?? ''
+    this.allowedScopes = detail.allowedScopes ?? []
   }
 }
 
@@ -67,17 +86,51 @@ const BY_CODE: Record<string, MessageKey> = {
   mcp_machine_egress_denied: 'mcp.err.machine_egress_denied',
   mcp_machine_not_owned: 'mcp.err.machine_not_owned',
   mcp_machine_shared_plaintext: 'mcp.err.machine_shared',
-  mcp_endpoint_cert_untrusted: 'mcp.err.cert_untrusted',
+  mcp_endpoint_cert_untrusted: 'mcp.err.cert.unknown',
+  mcp_auth_kind_unsupported: 'mcp.err.auth_unsupported',
+  mcp_auth_kind_required: 'mcp.err.auth_required',
+  mcp_trust_cert_private_key: 'mcp.err.trust_key',
   mcp_credential_not_found: 'mcp.err.credential_not_found',
   mcp_limits_stale: 'mcp.limits.stale',
 }
 
-/** 错误码 → 用户语言的一句话；认不得的码、非本模块的错误一律走兜底。 */
-export function mcpErrorText(e: unknown): string {
-  if (e instanceof McpApiError && e.code === 'mcp_machine_unavailable' && e.machineState === 'egress_off') return t('mcp.err.machine_egress_off')
-  if (e instanceof McpApiError && e.code === 'mcp_service_limit') return t('mcp.limit.reached', { max: e.limit })
-  const key = e instanceof McpApiError ? BY_CODE[e.code] : undefined
-  return t(key ?? 'mcp.err.generic')
+/** 这几个层名要和部署的层级一一对应（org / team / user）；认不得的层名原样不显示。 */
+const layerName = (k: string) => (k === 'org' || k === 'team' || k === 'user' ? t(`mcp.layer.${k}` as 'mcp.layer.org') : '')
+const joinNames = (xs: string[]) => xs.join(locale.value === 'zh' ? '、' : ', ')
+export const mcpLayersText = (scopes: readonly string[]) => joinNames(scopes.map(layerName).filter(Boolean))
+const authName = (k: string) => (k === 'none' || k === 'token' || k === 'oauth' ? t(`mcp.dlg.auth.${k}` as 'mcp.dlg.auth.none') : k)
+
+/** 说明文案需要、但错误本身给不出的上下文（来自登记弹框）。 */
+interface McpErrorContext {
+  /** 服务端没给 allowedScopes 时的回退（部署允许登记内网服务的层级）。 */
+  scopeFallback?: readonly string[]
+  /** 本人归属选项里、排在最前的允许层的名字；没有就是 undefined（改成请管理员登记的句式）。 */
+  firstOwner?: string
+  /** 登记在个人层：登录方式的提示不说「每位成员」。 */
+  personal?: boolean
+}
+
+/** 错误码（加诊断字段）→ 用户语言的一句话；认不得的码、非本模块的错误一律走兜底。 */
+export function mcpErrorText(e: unknown, ctx: McpErrorContext = {}): string {
+  if (!(e instanceof McpApiError)) return t('mcp.err.generic')
+  if (e.code === 'mcp_machine_unavailable' && e.machineState === 'egress_off') return t('mcp.err.machine_egress_off')
+  if (e.code === 'mcp_service_limit') return t('mcp.limit.reached', { max: e.limit })
+  if (e.code === 'mcp_endpoint_cert_untrusted' && e.cert) {
+    const c = e.cert
+    if (c.problem === 'name_mismatch') return c.names?.length ? t('mcp.err.cert.name_mismatch', { names: joinNames(c.names) }) : t('mcp.err.cert.name_missing')
+    if (c.problem === 'expired') return t('mcp.err.cert.expired', { date: formatDate(c.notAfter) })
+    return t(c.problem === 'self_signed' ? 'mcp.err.cert.self_signed' : 'mcp.err.cert.issuer_unknown')
+  }
+  if (e.code === 'mcp_endpoint_private_scope') {
+    const scopes = e.allowedScopes.length ? e.allowedScopes : [...(ctx.scopeFallback ?? [])]
+    const layers = mcpLayersText(scopes)
+    if (!layers) return t('mcp.err.private_scope_plain')
+    return ctx.firstOwner ? t('mcp.err.private_scope', { layers, first: ctx.firstOwner }) : t('mcp.err.private_scope_ask', { layers })
+  }
+  if (e.code === 'mcp_auth_kind_unsupported' && e.suggestedAuthKind) return t('mcp.err.auth_unsupported', { chosen: authName(e.chosenAuthKind), suggested: authName(e.suggestedAuthKind) })
+  if (e.code === 'mcp_auth_kind_required') return t(ctx.personal ? 'mcp.err.auth_required_mine' : 'mcp.err.auth_required')
+  if (e.code === 'mcp_input_invalid' && e.field.startsWith('auth.trustCerts')) return t('mcp.err.trust_invalid')
+  return t(BY_CODE[e.code] ?? 'mcp.err.generic')
 }
 
 /** 功能被部署关闭：两块面板整体不出现。 */
@@ -100,8 +153,14 @@ async function call<T>(method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', path
   }
   if (!resp.ok) {
     const data = (await resp.json().catch(() => ({}))) as Partial<MCPErrorResponse> & { error?: unknown; machineState?: unknown; limit?: unknown }
+    const strs = (x: unknown) => (Array.isArray(x) ? x.filter((v): v is string => typeof v === 'string') : [])
     const code = typeof data.code === 'string' ? data.code : typeof data.error === 'string' ? data.error : ''
-    throw new McpApiError(code || `http_${resp.status}`, resp.status, typeof data.field === 'string' ? data.field : '', data.conflictScope, typeof data.machineState === 'string' ? data.machineState : '', typeof data.limit === 'number' ? data.limit : 0)
+    throw new McpApiError(code || `http_${resp.status}`, resp.status, typeof data.field === 'string' ? data.field : '', data.conflictScope, typeof data.machineState === 'string' ? data.machineState : '', typeof data.limit === 'number' ? data.limit : 0, {
+      ...(data.cert && typeof data.cert === 'object' ? { cert: data.cert } : {}),
+      suggestedAuthKind: typeof data.suggestedAuthKind === 'string' ? data.suggestedAuthKind : '',
+      chosenAuthKind: typeof data.chosenAuthKind === 'string' ? data.chosenAuthKind : '',
+      allowedScopes: strs(data.allowedScopes),
+    })
   }
   if (resp.status === 204) return undefined as T
   return (await resp.json().catch(() => ({}))) as T

@@ -216,9 +216,42 @@ for (const [name, vp] of [['宽', WIDE], ['窄', NARROW]]) {
     const l2 = await rects(page, '[data-testid="mcp-limits-dialog"], [data-testid="mcp-limits-dialog"] [data-testid^="mcp-limits-row-"]')
     check(sameRects(l1, l2), `${tag} V6 调用上限弹框「上次修改」出现前后位置或尺寸变了`)
     await page.screenshot({ path: path.join(out, `${vp === WIDE ? 'wide' : 'narrow'}-limits.png`) })
+
+    at(`${tag} V15 登记弹框`)
+    // —— V15 登记弹框检查没过的各种情形（亮 / 暗）：检查前后，弹框总高度、地址 / 登录方式 / 证书三个说明位的位置与高度、弹框外各行都不变；说明不出现孤字与跨行词 ——
+    const NOTES = '[data-testid="mcp-service-dialog"], [data-testid="mcp-err-endpoint"], [data-testid="mcp-err-auth"], [data-testid="mcp-err-trust"]'
+    for (const scheme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme: scheme })
+      await open(page, urlOf(vp))
+      for (const [label, host, kind] of [['① 不是 MCP', 'plain'], ['② 连不上', 'down'], ['③ 自签证书', 'cert-self'], ['③ 名字对不上', 'cert-name'], ['③ 已过期', 'cert-expired'], ['④ 登录方式不符（带按钮）', 'authx', 'oauth'], ['④ 要明确选', 'pub'], ['内网地址层级', 'internal']]) {
+        stage = `${tag} V15 ${scheme} ${label}`
+        await page.click('[data-testid="mcp-add"]')
+        await page.waitForSelector('[data-testid="mcp-service-dialog"]')
+        await page.fill('[data-testid="mcp-field-display"]', '检查示例')
+        await page.fill('[data-testid="mcp-field-endpoint"]', `https://${host}.example.test/mcp`)
+        await page.fill('[data-testid="mcp-field-name"]', 'gatecheck')
+        if (kind) { await page.click('[data-testid="mcp-field-auth"]'); await page.click(`[data-testid="mcp-field-auth-opt-${kind}"]`) }
+        await page.click('details.msd-adv summary') // 先展开「高级」：证书说明位出错前后都在
+        await settle(page)
+        const [n0, o0] = [await rects(page, NOTES), await rects(page, BLOCK_ITEMS)]
+        await page.click('[data-testid="mcp-check"]')
+        await page.waitForFunction(() => document.querySelector('[data-testid="mcp-err-endpoint"].msd-bad, [data-testid="mcp-err-auth"].msd-bad'), null, { timeout: 5000 })
+        await settle(page)
+        const [n1, o1] = [await rects(page, NOTES), await rects(page, BLOCK_ITEMS)]
+        check(n0.length === 4 && sameRects(n0, n1), `${tag} V15 ${scheme} ${label}：检查前后弹框或说明位的位置尺寸变了 ${JSON.stringify(n0.map((r) => [r.id, r.t, r.h]))} → ${JSON.stringify(n1.map((r) => [r.id, r.t, r.h]))}`)
+        check(sameRects(o0, o1), `${tag} V15 ${scheme} ${label}：弹框外区块内 ${o0.length} 项里有位置或尺寸变了`)
+        const seen = await page.evaluate(() => [document.activeElement?.getAttribute('data-testid'), document.querySelector('[data-testid="mcp-err-trust"]')?.textContent.startsWith('服务出示的证书'), !!document.querySelector('[data-testid="mcp-auth-switch"]')])
+        if (host === 'cert-self') check(seen[0] === 'mcp-field-trust' && seen[1], `${tag} V15 ${scheme} ${label}：焦点没落到证书框或没写明服务出示的证书 ${JSON.stringify(seen)}`)
+        if (host === 'authx') check(seen[2], `${tag} V15 ${scheme} ${label}：没有「改成…」按钮`)
+        await wrapCheck(page, '[data-testid="mcp-service-dialog"]', `${tag} V15 ${scheme} ${label}`)
+        if (host === 'cert-self' || host === 'authx') await page.screenshot({ path: path.join(out, `reg-${host}-${scheme}-${vp === WIDE ? 'wide' : 'narrow'}.png`) })
+        await page.click('[data-testid="mcp-cancel"]')
+      }
+    }
     await page.close()
   } catch (e) {
-    failures.push(`${tag} 脚本异常（${stage}）：${String(e.message).split('\n')[0]}`)
+    // CI 不留截图：带上 Playwright 的等待日志（卡在哪个元素、被谁挡住），不用重跑就能定位。
+    failures.push(`${tag} 脚本异常（${stage}）：${String(e.message).split('\n').slice(0, 14).map((l) => l.trim()).filter(Boolean).join(' ⏎ ')}`)
     await page.screenshot({ path: path.join(out, `error-${vp.width}-${checks}.png`) }).catch(() => undefined)
     await page.close().catch(() => undefined)
   }

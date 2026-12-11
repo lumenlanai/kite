@@ -3,12 +3,21 @@ package relay
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -227,7 +236,7 @@ func setupMCP(t *testing.T, plugins ...ext.RelayPlugin) (*App, *gin.Engine, *wsC
 	useTestWebAuthn(app, stubWebAuthn{})
 	app.mcp.upstream.outbound = newMCPOutbound(func(string) func(netip.Addr) bool {
 		return func(ip netip.Addr) bool { return ip.IsLoopback() }
-	})
+	}, nil)
 	app.mcp.upstream.outbound.app = app
 	router := gin.New()
 	app.RegisterRoutes(router)
@@ -332,13 +341,35 @@ func TestPersonalMCPBindAndCall(t *testing.T) {
 	stopped := client.Request("PATCH", "/v1/skills/"+detail.ID, gin.H{"state": "disabled"})
 	mcpCheck.Equal(t, 200, stopped.Code, stopped.Body.String())
 	mcpCheck.NotContains(t, string(mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesList, nil).Data), detail.Name)
-	deniedClient := newMCPOutbound(app.cfg.mcpOutboundPolicy)
+	deniedClient := newMCPOutbound(app.cfg.mcpOutboundPolicy, app.cfg.mcpPrivateElsewhere)
 	allowedClient := app.mcp.upstream.outbound
 	app.mcp.upstream.outbound = deniedClient
 	for _, endpoint := range []string{upstream.URL, "http://169.254.169.254/", "http://100.100.100.200/", "http://[fd00:ec2::254]/"} {
 		denied := client.Request("POST", "/v1/mcp/services", MCPServiceInput{Scope: "user", Name: "denied", DisplayName: "Denied", Endpoint: endpoint, Auth: MCPAuthInput{Kind: "none"}})
 		mcpCheck.Equal(t, 422, denied.Code, denied.Body.String())
 		mcpCheck.Contains(t, denied.Body.String(), "mcp_endpoint_denied")
+	}
+	app.cfg.mcpPrivateUpstreams = map[string]bool{"org": true}
+	for _, tc := range []struct {
+		endpoint, code, field string
+		allowed               []string
+		allowlist             []netip.Prefix
+	}{
+		{"http://10.0.0.1/", "mcp_endpoint_private_scope", "scope", []string{"org"}, nil},
+		{"http://10.0.0.1/", "mcp_endpoint_denied", "endpoint", nil, []netip.Prefix{netip.MustParsePrefix("10.1.0.0/16")}},
+		{"http://10.0.0.1/", "mcp_endpoint_denied", "endpoint", nil, nil},
+	} {
+		app.cfg.mcpPrivateAllowlist = tc.allowlist
+		if tc.allowed == nil && tc.allowlist == nil {
+			app.cfg.mcpPrivateUpstreams = nil
+		}
+		denied := client.Request("POST", "/v1/mcp/services", MCPServiceInput{Scope: "user", Name: "denied", DisplayName: "Denied", Endpoint: tc.endpoint, Auth: MCPAuthInput{Kind: "none"}})
+		mcpCheck.Equal(t, 422, denied.Code, denied.Body.String())
+		var problem MCPErrorResponse
+		mcpCheck.NoError(t, json.Unmarshal(denied.Body.Bytes(), &problem))
+		mcpCheck.Equal(t, tc.code, problem.Code)
+		mcpCheck.Equal(t, tc.field, problem.Field)
+		mcpCheck.Equal(t, tc.allowed, problem.AllowedScopes)
 	}
 	app.mcp.upstream.outbound = allowedClient
 	var victim atomic.Int32
@@ -524,6 +555,416 @@ func TestPersonalMCPBindAndCall(t *testing.T) {
 		}
 		mcpCheck.NoError(t, rows.Err())
 	})
+}
+
+func TestMCPRegistrationCheckOutcomes(t *testing.T) {
+	app, router, daemon := setupMCP(t)
+	alice := relaytestHTTP(router, "alice")
+	const path, session = "/v1/mcp/services", "s-mcp-fixture"
+
+	catalog := &mcpTestCatalog{publicCatalog: true}
+	mcpHandler := func(overrides map[string]int, tokenHeader string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			var req struct{ Method string }
+			if json.Unmarshal(raw, &req) != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if status := overrides[req.Method]; status != 0 {
+				w.WriteHeader(status)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+			catalog.mu.Lock()
+			defer catalog.mu.Unlock()
+			catalog.rpc(w, r, tokenHeader)
+		}
+	}
+	httpFixture := func(handler http.HandlerFunc) string {
+		srv := httptest.NewServer(handler)
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+	public := httpFixture(mcpHandler(nil, ""))
+	token := httpFixture(mcpHandler(nil, "X-Fixture-Token"))
+	notMCP := httpFixture(func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
+	html := httpFixture(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<html>fixture</html>")
+	})
+	offline := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(offline.Close)
+	catalog503 := httpFixture(mcpHandler(map[string]int{"tools/list": 503}, ""))
+	initialize401 := httpFixture(mcpHandler(map[string]int{"initialize": 401}, ""))
+	list401 := httpFixture(mcpHandler(map[string]int{"tools/list": 401}, ""))
+	notification503 := httpFixture(mcpHandler(map[string]int{"notifications/initialized": 503}, ""))
+
+	type testCert struct {
+		tls  tls.Certificate
+		cert *x509.Certificate
+		pem  string
+	}
+	var serial int64
+	certificate := func(subject string, ca, match bool, parent *testCert) testCert {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		mcpCheck.NoError(t, err)
+		serial++
+		now := time.Now()
+		template := &x509.Certificate{
+			SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: subject},
+			NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
+			KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+			BasicConstraintsValid: true, IsCA: ca, DNSNames: []string{"other.invalid"},
+			ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		}
+		if ca {
+			template.KeyUsage |= x509.KeyUsageCertSign
+		}
+		if match {
+			template.DNSNames, template.IPAddresses = []string{"fixture-mcp"}, []net.IP{net.IPv4(127, 0, 0, 1)}
+		}
+		issuer, signer := template, key
+		if parent != nil {
+			issuer, signer = parent.cert, parent.tls.PrivateKey.(*ecdsa.PrivateKey)
+		}
+		der, err := x509.CreateCertificate(rand.Reader, template, issuer, &key.PublicKey, signer)
+		mcpCheck.NoError(t, err)
+		leaf, err := x509.ParseCertificate(der)
+		mcpCheck.NoError(t, err)
+		return testCert{
+			tls:  tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf},
+			cert: leaf, pem: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})),
+		}
+	}
+	tlsFixture := func(cert testCert, handler http.HandlerFunc) (string, *atomic.Pointer[tls.Certificate]) {
+		var current atomic.Pointer[tls.Certificate]
+		current.Store(&cert.tls)
+		srv := httptest.NewUnstartedServer(handler)
+		srv.TLS = &tls.Config{
+			Certificates: []tls.Certificate{cert.tls},
+			GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+				return &tls.Config{Certificates: []tls.Certificate{*current.Load()}}, nil
+			},
+		}
+		srv.StartTLS()
+		t.Cleanup(srv.Close)
+		return srv.URL, &current
+	}
+	leaf := certificate("fixture-mcp", false, true, nil)
+	replacement := certificate("fixture-replacement", false, true, nil)
+	var rotationNeedsLogin atomic.Bool
+	var rotationProbeStatus atomic.Int32
+	rotating, rotation := tlsFixture(leaf, func(w http.ResponseWriter, r *http.Request) {
+		if rotationNeedsLogin.Load() {
+			rotationProbeStatus.Store(401)
+			w.WriteHeader(401)
+			return
+		}
+		mcpHandler(nil, "")(w, r)
+	})
+	otherOrigin, _ := tlsFixture(leaf, http.NotFound)
+	crossOrigin, _ := tlsFixture(leaf, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+otherOrigin+`/.well-known/oauth-protected-resource/mcp"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	wrongName := certificate("wrong-name", false, false, nil)
+	wrongHost, _ := tlsFixture(wrongName, mcpHandler(nil, ""))
+	root := certificate("fixture-root", true, false, nil)
+	intermediate := certificate("fixture-intermediate", true, false, &root)
+	signed := certificate("fixture-signed", false, true, &intermediate)
+	incompleteChain, _ := tlsFixture(signed, mcpHandler(nil, ""))
+
+	const wellKnown = "/.well-known/oauth-protected-resource/mcp"
+	const issuerPath = "/.well-known/oauth-authorization-server"
+	var observations struct {
+		sync.Mutex
+		methods []string
+	}
+	oauthFixture := func(metadata string, record bool) string {
+		return httpFixture(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				if record {
+					observations.Lock()
+					observations.methods = append(observations.methods, r.URL.Path)
+					observations.Unlock()
+				}
+				issuer := "http://" + r.Host
+				switch r.URL.Path {
+				case wellKnown:
+					switch metadata {
+					case "missing":
+						http.NotFound(w, r)
+					case "html":
+						w.Header().Set("Content-Type", "text/html")
+						_, _ = io.WriteString(w, "<html>not metadata</html>")
+					case "valid":
+						mcpTestJSON(w, gin.H{"resource": issuer + "/mcp", "authorization_servers": []string{issuer}})
+					}
+				case issuerPath:
+					mcpTestJSON(w, gin.H{"issuer": issuer, "authorization_endpoint": issuer + "/login",
+						"token_endpoint": issuer + "/token", "code_challenge_methods_supported": []string{"S256"},
+						"token_endpoint_auth_methods_supported": []string{"client_secret_basic"}})
+				default:
+					http.NotFound(w, r)
+				}
+				return
+			}
+			if record {
+				raw, _ := io.ReadAll(r.Body)
+				var request struct{ Method string }
+				_ = json.Unmarshal(raw, &request)
+				observations.Lock()
+				observations.methods = append(observations.methods, request.Method)
+				observations.Unlock()
+				r.Body = io.NopCloser(bytes.NewReader(raw))
+			}
+			mcpHandler(nil, "")(w, r)
+		}) + "/mcp"
+	}
+	missingMetadata := oauthFixture("missing", true)
+	htmlMetadata := oauthFixture("html", false)
+	secretRequired := oauthFixture("valid", false)
+	fingerprint := func(cert *x509.Certificate) string {
+		digest := sha256.Sum256(cert.Raw)
+		var octets []string
+		for _, b := range digest {
+			octets = append(octets, fmt.Sprintf("%02X", b))
+		}
+		return strings.Join(octets, ":")
+	}
+
+	var rotationID, tokenID string
+	var originalToken MCPServiceInput
+	for _, tc := range []struct {
+		name, endpoint, auth, trust    string
+		code, field, chosen, suggested string
+		problem, fingerprint           string
+		outcome, setup                 string
+		confirm                        bool
+	}{
+		{name: "not-found", endpoint: notMCP, auth: "token", code: "mcp_endpoint_not_mcp", field: "endpoint"},
+		{name: "html", endpoint: html, auth: "token", code: "mcp_endpoint_not_mcp", field: "endpoint"},
+		{name: "offline", endpoint: offline.URL, auth: "none", code: "mcp_endpoint_unreachable", field: "endpoint"},
+		{name: "catalog-busy", endpoint: catalog503, auth: "none", code: "mcp_endpoint_unreachable", field: "endpoint"},
+		{name: "self-signed", endpoint: rotating, auth: "none", code: "mcp_endpoint_cert_untrusted", field: "endpoint", problem: "self_signed", fingerprint: fingerprint(leaf.cert)},
+		{name: "trusted-leaf", endpoint: rotating, auth: "none", trust: leaf.pem, outcome: "ready", confirm: true},
+		{name: "other-origin", endpoint: crossOrigin, auth: "oauth", trust: leaf.pem, code: "mcp_endpoint_cert_untrusted", field: "endpoint", problem: "self_signed", fingerprint: fingerprint(leaf.cert)},
+		{name: "wrong-name", endpoint: wrongHost, auth: "none", trust: wrongName.pem, code: "mcp_endpoint_cert_untrusted", field: "endpoint", problem: "name_mismatch"},
+		{name: "missing-chain", endpoint: incompleteChain, auth: "none", code: "mcp_endpoint_cert_untrusted", field: "endpoint", problem: "issuer_unknown"},
+		{name: "private-key", endpoint: rotating, auth: "none", trust: leaf.pem + "-----BEGIN PRIVATE KEY-----\nAA==\n-----END PRIVATE KEY-----\n",
+			code: "mcp_trust_cert_private_key", field: "auth.trustCerts", confirm: true},
+		{name: "rotate-leaf", endpoint: rotating, auth: "none", trust: replacement.pem, outcome: "ready"},
+		{name: "oauth-missing", endpoint: missingMetadata, auth: "oauth", code: "mcp_auth_kind_unsupported", field: "auth.kind", chosen: "oauth", suggested: "token"},
+		{name: "oauth-html", endpoint: htmlMetadata, auth: "oauth", code: "mcp_auth_kind_unsupported", field: "auth.kind", chosen: "oauth", suggested: "token"},
+		{name: "choose-auth", endpoint: missingMetadata, auth: "auto", code: "mcp_auth_kind_required", field: "auth.kind", confirm: true},
+		{name: "initialize-auth", endpoint: initialize401, auth: "none", code: "mcp_auth_kind_unsupported", field: "auth.kind", chosen: "none", suggested: "token"},
+		{name: "catalog-auth", endpoint: list401, auth: "none", code: "mcp_auth_kind_unsupported", field: "auth.kind", chosen: "none", suggested: "token"},
+		{name: "member-binding", endpoint: token, auth: "token", outcome: "member_binding", confirm: true},
+		{name: "ready", endpoint: public, auth: "none", outcome: "ready"},
+		{name: "repeat", endpoint: token, auth: "token", outcome: "member_binding", confirm: true},
+		{name: "client-secret", endpoint: secretRequired, auth: "oauth", setup: "client_secret_required"},
+		{name: "notice-busy", endpoint: notification503, auth: "none", code: "mcp_endpoint_not_mcp", field: "endpoint"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := MCPServiceInput{Scope: "user", Name: tc.name, DisplayName: tc.name, Endpoint: tc.endpoint,
+				Auth: MCPAuthInput{Kind: tc.auth, TrustCerts: tc.trust}}
+			if tc.auth == "token" {
+				in.Auth.TokenHeader = "X-Fixture-Token"
+			}
+			switch tc.name {
+			case "offline":
+				offline.Close()
+			case "client-secret":
+				in.Auth.OAuthClientID = "fixture-client"
+			}
+			callRead := func(name string) {
+				t.Helper()
+				reply := mcpTestCall(t, app, daemon, session, wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: name + "__report_read"})
+				mcpCheck.Equal(t, wire.ActionToolStatusOK, reply.Status, string(reply.Detail))
+				mcpCheck.Contains(t, string(reply.Data), "report ")
+			}
+			if tc.name == "rotate-leaf" {
+				mcpCheck.NotEmpty(t, rotationID)
+				rotation.Store(&replacement.tls)
+				rotationNeedsLogin.Store(true)
+				updated := alice.Request("PATCH", path+"/"+rotationID, MCPServicePatch{TrustCerts: &tc.trust})
+				mcpCheck.Equal(t, 200, updated.Code, updated.Body.String())
+				mcpCheck.Equal(t, int32(401), rotationProbeStatus.Load())
+				rotationNeedsLogin.Store(false)
+				list := alice.Request("GET", path+"?scope=user", nil)
+				mcpCheck.Equal(t, 200, list.Code, list.Body.String())
+				var services []MCPServiceView
+				mcpCheck.NoError(t, json.Unmarshal(list.Body.Bytes(), &services))
+				mcpCheck.True(t, slices.ContainsFunc(services, func(s MCPServiceView) bool {
+					return s.ID == rotationID && s.TrustCerts == replacement.pem
+				}))
+				callRead("trusted-leaf")
+				return
+			}
+			if tc.name == "repeat" {
+				mcpCheck.NotEmpty(t, tokenID)
+				in = originalToken
+				in.Confirm = false
+			}
+			if tc.code != "" {
+				in.Confirm = tc.confirm
+				resp := alice.Request("POST", path, in)
+				wantStatus := http.StatusUnprocessableEntity
+				if tc.name == "private-key" {
+					wantStatus = http.StatusBadRequest
+				}
+				mcpCheck.Equal(t, wantStatus, resp.Code, resp.Body.String())
+				var problem MCPErrorResponse
+				mcpCheck.NoError(t, json.Unmarshal(resp.Body.Bytes(), &problem))
+				mcpCheck.Equal(t, tc.code, problem.Code)
+				mcpCheck.Equal(t, tc.field, problem.Field)
+				mcpCheck.Equal(t, tc.chosen, problem.ChosenAuthKind)
+				mcpCheck.Equal(t, tc.suggested, problem.SuggestedAuthKind)
+				if tc.problem != "" {
+					if problem.Cert == nil {
+						t.Fatal("certificate diagnostic missing")
+					}
+					mcpCheck.Equal(t, tc.problem, problem.Cert.Problem)
+					if tc.fingerprint != "" {
+						mcpCheck.Equal(t, tc.fingerprint, problem.Cert.Fingerprint)
+					}
+				}
+				switch tc.name {
+				case "html", "oauth-missing":
+					args := gin.H{"op": "create", "scope": "user", "service": gin.H{
+						"name": in.Name, "displayName": in.DisplayName, "endpoint": in.Endpoint, "auth": in.Auth,
+					}}
+					if tc.name == "oauth-missing" {
+						observations.Lock()
+						methods := slices.Clone(observations.methods)
+						observations.Unlock()
+						mcpCheck.Equal(t, []string{"initialize", "notifications/initialized", wellKnown}, methods)
+					}
+					frame := mcpTestCall(t, app, daemon, session, sessiontools.PreviewMCPServiceChange, args)
+					mcpCheck.Equal(t, problem.Code, frame.ErrorCode)
+					var tool MCPErrorResponse
+					mcpCheck.NoError(t, json.Unmarshal(frame.Detail, &tool))
+					mcpCheck.Equal(t, frame.Message, tool.Message)
+					if tc.name == "html" {
+						mcpCheck.Contains(t, tool.Message, "本机命令方式")
+					}
+					rpc := alice.Request("POST", "/v1/mcp", gin.H{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+						"params": gin.H{"name": sessiontools.PreviewMCPServiceChange, "arguments": args}})
+					mcpCheck.Equal(t, 200, rpc.Code, rpc.Body.String())
+					var envelope struct {
+						Result struct {
+							IsError           bool
+							StructuredContent MCPErrorResponse
+						}
+					}
+					mcpCheck.NoError(t, json.Unmarshal(rpc.Body.Bytes(), &envelope))
+					mcpCheck.True(t, envelope.Result.IsError)
+					mcpCheck.Equal(t, tool, envelope.Result.StructuredContent)
+					problem.Message = tool.Message
+					mcpCheck.Equal(t, problem, tool)
+				case "catalog-auth":
+					in.Auth.Kind = "token"
+					protected := alice.Request("POST", path, in)
+					mcpCheck.Equal(t, 200, protected.Code, protected.Body.String())
+					var check MCPServiceCheckResponse
+					mcpCheck.NoError(t, json.Unmarshal(protected.Body.Bytes(), &check))
+					mcpCheck.Equal(t, "catalog_needs_binding", check.Check.Setup)
+					mcpCheck.Equal(t, "member_binding", check.Check.Outcome)
+					mcpCheck.Len(t, check.Check.Tools, 0)
+					in.Confirm = true
+					confirmed := alice.Request("POST", path, in)
+					mcpCheck.Equal(t, 200, confirmed.Code, confirmed.Body.String())
+					var service MCPServiceView
+					mcpCheck.NoError(t, json.Unmarshal(confirmed.Body.Bytes(), &service))
+					mcpCheck.NotEmpty(t, service.ID)
+					call := mcpTestCall(t, app, daemon, session, wire.MethodMCPServicesCall,
+						wire.MCPServicesCall{Name: in.Name + "__report_read"})
+					mcpCheck.Equal(t, "mcp_binding_required", call.ErrorCode)
+					mcpCheck.Contains(t, string(call.Detail), "/settings/agents?mcp="+service.ID)
+				case "missing-chain":
+					in.Confirm, in.Auth.TrustCerts = false, intermediate.pem
+					trusted := alice.Request("POST", path, in)
+					mcpCheck.Equal(t, 200, trusted.Code, trusted.Body.String())
+				case "private-key", "choose-auth":
+					mcpCheck.NotContains(t, resp.Body.String(), "PRIVATE KEY-----")
+					found, err := app.mcp.store.listServices(t.Context(), "user", "user-alice", nil, "")
+					mcpCheck.NoError(t, err)
+					mcpCheck.False(t, slices.ContainsFunc(found, func(s mcpService) bool { return s.Name == in.Name }))
+				}
+				return
+			}
+			result := alice.Request("POST", path, in)
+			mcpCheck.Equal(t, 200, result.Code, result.Body.String())
+			var view MCPServiceCheckResponse
+			mcpCheck.NoError(t, json.Unmarshal(result.Body.Bytes(), &view))
+			mcpCheck.Equal(t, tc.outcome, view.Check.Outcome)
+			mcpCheck.Equal(t, tc.setup, view.Check.Setup)
+			if !tc.confirm {
+				return
+			}
+			in.Confirm, in.Tools = true, view.Check.Tools
+			if tc.name == "repeat" {
+				in = originalToken
+			}
+			confirmed := alice.Request("POST", path, in)
+			mcpCheck.Equal(t, 200, confirmed.Code, confirmed.Body.String())
+			var saved MCPServiceView
+			mcpCheck.NoError(t, json.Unmarshal(confirmed.Body.Bytes(), &saved))
+			mcpCheck.NotEmpty(t, saved.ID)
+			switch tc.name {
+			case "trusted-leaf":
+				rotationID = saved.ID
+				mcpCheck.Equal(t, leaf.pem, saved.TrustCerts)
+				stored, err := app.mcp.store.getService(t.Context(), saved.ID)
+				mcpCheck.NoError(t, err)
+				mcpCheck.Equal(t, leaf.pem, stored.Auth.TrustCerts)
+				callRead(saved.Name)
+			case "member-binding":
+				tokenID, originalToken = saved.ID, in
+				bound := alice.Request("POST", path+"/"+saved.ID+"/binding/token", MCPBindingTokenInput{Token: "alice-fixture"})
+				mcpCheck.Equal(t, 200, bound.Code, bound.Body.String())
+				callRead(saved.Name)
+				catalog.mu.Lock()
+				last := slices.Clone(catalog.headers)
+				catalog.mu.Unlock()
+				mcpCheck.True(t, len(last) != 0)
+				mcpCheck.Equal(t, "alice-fixture", last[len(last)-1])
+			case "repeat":
+				mcpCheck.Equal(t, tokenID, saved.ID)
+				args := gin.H{"op": "create", "scope": "user", "tools": in.Tools, "service": gin.H{
+					"name": in.Name, "displayName": in.DisplayName, "endpoint": in.Endpoint, "auth": in.Auth,
+				}}
+				frame := mcpTestCall(t, app, daemon, session, sessiontools.PreviewMCPServiceChange, args)
+				mcpCheck.Equal(t, wire.ActionToolStatusOK, frame.Status, frame.Message)
+				var opened struct {
+					DecisionID string
+					Preview    wire.MCPChangePreview
+				}
+				mcpCheck.NoError(t, json.Unmarshal(frame.Data, &opened))
+				mcpCheck.NotEmpty(t, opened.DecisionID)
+				mcpCheck.Equal(t, "member_binding", opened.Preview.Outcome)
+				mcpCheck.True(t, opened.Preview.Result == nil)
+				for range 2 {
+					answer := alice.Request("POST", "/v1/decisions/"+opened.DecisionID+"/answer", gin.H{"answer": "confirm"})
+					mcpCheck.Equal(t, 200, answer.Code, answer.Body.String())
+					mcpCheck.Contains(t, answer.Body.String(), `"status":"applied"`)
+				}
+				read := mcpTestCall(t, app, daemon, session, sessiontools.GetMCPServiceChange, gin.H{"decisionId": opened.DecisionID})
+				mcpCheck.Equal(t, wire.ActionToolStatusOK, read.Status, read.Message)
+				opened.Preview = wire.MCPChangePreview{}
+				mcpCheck.NoError(t, json.Unmarshal(read.Data, &opened))
+				if opened.Preview.Result == nil {
+					t.Fatal("confirmed create has no receipt")
+				}
+				mcpCheck.Equal(t, tokenID, opened.Preview.Result.ServiceID)
+			}
+		})
+	}
 }
 
 type mcpTestPolicy struct {
@@ -1289,7 +1730,7 @@ func TestMCPServiceMachineEgress(t *testing.T) {
 	fixture := &mcpTestCatalog{publicCatalog: true}
 	upstream := httptest.NewServer(http.HandlerFunc(fixture.serve))
 	t.Cleanup(upstream.Close)
-	transport := app.mcp.upstream.outbound.client.Transport.(mcpScopeTransport)["user"]
+	transport := app.mcp.upstream.outbound.client.Transport.(*mcpScopeTransport).base["user"]
 	dial := transport.DialContext
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		direct.Add(1)
@@ -1678,7 +2119,7 @@ func TestMCPTenantLimits(t *testing.T) {
 	useTestWebAuthn(second, stubWebAuthn{})
 	second.mcp.upstream.outbound = newMCPOutbound(func(string) func(netip.Addr) bool {
 		return netip.Addr.IsLoopback
-	})
+	}, nil)
 	second.mcp.resources = func() hostResources {
 		return hostResources{MilliCores: 500, MemMiB: 1024, MemKnown: true, CPUFrom: "quota"}
 	}

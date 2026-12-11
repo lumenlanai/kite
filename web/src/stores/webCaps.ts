@@ -30,6 +30,7 @@ export interface WebCapsPatch {
   containerPower?: boolean
   mcpMachineEgress?: boolean
   mcpCredentialVault?: boolean
+  mcpPrivateScopes?: string[]
   ops?: boolean
   voice?: boolean
   notificationCenter?: boolean
@@ -45,6 +46,8 @@ function validAgents(a: unknown): ContainerAgentCapability[] {
   return a.filter((x): x is ContainerAgentCapability => !!x && typeof x.agent === 'string' && Array.isArray(x.channels) && typeof x.hostedRun === 'boolean')
 }
 
+const scopeList = (a: unknown): string[] => (Array.isArray(a) ? a.filter((x): x is string => x === 'org' || x === 'team' || x === 'user') : [])
+
 export const useWebCapsStore = defineStore('webCaps', () => {
   const cloudServers = ref(false)
   let settled = false
@@ -58,6 +61,8 @@ export const useWebCapsStore = defineStore('webCaps', () => {
   // MCP 服务：能不能选「从哪里访问」的电脑、绑定时能不能从保险箱选凭据。没问到就当没有，入口不出现。
   const mcpMachineEgress = ref(false)
   const mcpCredentialVault = ref(false)
+  // 部署允许登记内网地址 MCP 服务的层级（org / team / user，按这个顺序）；空 = 内网地址一律不允许。
+  const mcpPrivateScopes = ref<string[]>([])
   // 运维（费用 / 资源 / 操作记录与智能体运维）：relay 说有才出「运维」入口；没问到或请求失败按「没有」。
   const ops = ref(false)
   // 语音、通知中心、团队版安装包：这个部署没提供就不出入口。缺省都按「有」（保持现状）：relay 明说 false 才藏，
@@ -77,6 +82,7 @@ export const useWebCapsStore = defineStore('webCaps', () => {
     if (typeof p.containerPower === 'boolean') containerPower.value = p.containerPower
     if (typeof p.mcpMachineEgress === 'boolean') mcpMachineEgress.value = p.mcpMachineEgress
     if (typeof p.mcpCredentialVault === 'boolean') mcpCredentialVault.value = p.mcpCredentialVault
+    if (Array.isArray(p.mcpPrivateScopes)) mcpPrivateScopes.value = scopeList(p.mcpPrivateScopes)
     if (typeof p.ops === 'boolean') ops.value = p.ops
     if (typeof p.voice === 'boolean') voice.value = p.voice
     if (typeof p.notificationCenter === 'boolean') notificationCenter.value = p.notificationCenter
@@ -93,6 +99,8 @@ export const useWebCapsStore = defineStore('webCaps', () => {
       const off = new URLSearchParams(location.search).get('mcpCaps') === 'off'
       mcpMachineEgress.value = !off
       mcpCredentialVault.value = !off
+      // ?mcpScopes=org,team,user 看放宽后的样子；默认只允许组织层（团队版的默认值）；?mcpCaps=off 一层都不允许。
+      mcpPrivateScopes.value = off ? [] : scopeList((new URLSearchParams(location.search).get('mcpScopes') ?? 'org').split(','))
       ops.value = true // 开发示例环境里运维页与入口一直开着（接口由视觉门脚本拦截供数）
       if (settled) return
       const { mockContainerFeatureScenarios } = await import('../api/containersMock')
@@ -105,7 +113,7 @@ export const useWebCapsStore = defineStore('webCaps', () => {
       const token = await accessToken()
       const resp = await fetch(`${config.apiBase}/features`, { headers: { Authorization: `Bearer ${token}` } })
       if (!resp.ok) throw new Error('features')
-      const data = (await resp.json()) as Partial<ContainerFeatures> & { mcpMachineEgress?: boolean; mcpCredentialVault?: boolean; ops?: boolean; voice?: boolean; notificationCenter?: boolean; teamBundle?: boolean }
+      const data = (await resp.json()) as Partial<ContainerFeatures> & { mcpMachineEgress?: boolean; mcpCredentialVault?: boolean; mcpPrivateScopes?: unknown; ops?: boolean; voice?: boolean; notificationCenter?: boolean; teamBundle?: boolean }
       cloudServers.value = data.cloudServers === true
       dshContainers.value = data.dshContainers === true
       containerPlatform.value = data.containerPlatform === true
@@ -116,6 +124,7 @@ export const useWebCapsStore = defineStore('webCaps', () => {
       containerPower.value = data.containerPower === true
       mcpMachineEgress.value = data.mcpMachineEgress === true
       mcpCredentialVault.value = data.mcpCredentialVault === true
+      mcpPrivateScopes.value = scopeList(data.mcpPrivateScopes)
       ops.value = data.ops === true
       if (typeof data.voice === 'boolean') voice.value = data.voice
       if (typeof data.notificationCenter === 'boolean') notificationCenter.value = data.notificationCenter
@@ -127,9 +136,10 @@ export const useWebCapsStore = defineStore('webCaps', () => {
       containerPower.value = false
       mcpMachineEgress.value = false
       mcpCredentialVault.value = false
+      mcpPrivateScopes.value = []
       ops.value = false
     }
   }
 
-  return { cloudServers, dshContainers, containerPlatform, platformModelFiling, containerPrice, containerAgents, containerPower, mcpMachineEgress, mcpCredentialVault, ops, voice, notificationCenter, teamBundle, apply, load }
+  return { cloudServers, dshContainers, containerPlatform, platformModelFiling, containerPrice, containerAgents, containerPower, mcpMachineEgress, mcpCredentialVault, mcpPrivateScopes, ops, voice, notificationCenter, teamBundle, apply, load }
 })

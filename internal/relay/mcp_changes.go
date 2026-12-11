@@ -149,8 +149,11 @@ func mcpManagementError(err error, method string, en bool) (code, next string, d
 	}
 	var problem mcpError
 	errors.As(err, &problem)
-	return code, next, MCPErrorResponse{Code: code, Field: problem.field, Message: next,
-		Limit: problem.limit, MachineState: problem.machineState, ConflictScope: problem.conflict}
+	problem.code = code
+	if message := mcpCheckMessage(code, en, problem, true); message != "" {
+		next = message
+	}
+	return code, next, problem.response(next)
 }
 
 func isMCPChangeRef(id string) bool {
@@ -310,6 +313,10 @@ func (a *App) openMCPChange(ctx context.Context, who mcpCaller, prefix, question
 
 type mcpDecisionIDContextKey struct{}
 
+type mcpCreatedServiceKey struct{}
+
+type mcpCreatedService struct{ id string }
+
 type mcpChangeApply func(context.Context) error
 
 func (a *App) prepareMCPChange(ctx context.Context, actor, prefix string, raw json.RawMessage, confirming bool) (mcpFrozenChange, mcpChangeApply, error) {
@@ -410,6 +417,13 @@ func (a *App) previewMCPChange(ctx context.Context, actor string, r mcpServiceCh
 		if r.Tools != nil {
 			in.Tools = r.Tools
 		}
+		apply := func(ctx context.Context) error {
+			service, _, err := a.registerMCPService(ctx, actor, in)
+			if holder, _ := ctx.Value(mcpCreatedServiceKey{}).(*mcpCreatedService); err == nil && holder != nil {
+				holder.id = service.ID
+			}
+			return err
+		}
 		if in.EgressMachineID != nil && *in.EgressMachineID != "" {
 			if err := validateMCPService(in); err != nil {
 				return p, 0, nil, err
@@ -429,21 +443,22 @@ func (a *App) previewMCPChange(ctx context.Context, actor string, r mcpServiceCh
 				Plain: strings.HasPrefix(in.Endpoint, "http://")}
 			p.CheckAfterConfirm = true
 			in.Confirm = true
-			return p, 0, func(ctx context.Context) error {
-				_, _, err := a.registerMCPService(ctx, actor, in)
-				return err
-			}, nil
+			return p, 0, apply, nil
 		}
-		_, check, err := a.registerMCPService(ctx, actor, in)
+		existing, check, err := a.registerMCPService(ctx, actor, in)
 		if err != nil {
 			return p, 0, nil, err
 		}
 		p.Name, p.DisplayName, p.Endpoint, p.AuthKind = in.Name, in.DisplayName, in.Endpoint, check.AuthKind
+		p.Outcome = check.Outcome
 		for _, tool := range check.Tools {
 			p.Tools = append(p.Tools, wire.MCPChangeTool{Name: tool.Name, Access: tool.Access, ReadOnly: tool.ReadOnly})
 		}
-		in.Confirm, in.Tools = true, check.Tools
-		return p, 0, func(ctx context.Context) error { _, _, err := a.registerMCPService(ctx, actor, in); return err }, nil
+		in.Confirm = true
+		if existing.ID == "" {
+			in.Tools = check.Tools
+		}
+		return p, 0, apply, nil
 	}
 	var service mcpService
 	var err error
@@ -511,6 +526,9 @@ func (a *App) previewMCPChange(ctx context.Context, actor string, r mcpServiceCh
 		var patch MCPServicePatch
 		if len(r.Service) > 0 && decodeActionArguments(r.Service, &patch) != nil {
 			return p, 0, nil, mcpFailure("mcp_input_invalid", "service")
+		}
+		if patch.TrustCerts != nil {
+			return p, 0, nil, mcpFailure("mcp_input_invalid", "auth.trustCerts")
 		}
 		if patch.EgressMachineID != nil || len(patch.EgressHosts) != 0 {
 			return p, 0, nil, mcpFailure("mcp_input_invalid", "op")
@@ -696,8 +714,13 @@ func (a *App) answerMCPChange(c *gin.Context, prefix string) {
 		return
 	}
 	if run != nil {
-		if err := run(context.WithValue(ctx, mcpDecisionIDContextKey{}, id)); err != nil {
+		var created mcpCreatedService
+		applyCtx := context.WithValue(ctx, mcpDecisionIDContextKey{}, id)
+		applyCtx = context.WithValue(applyCtx, mcpCreatedServiceKey{}, &created)
+		if err := run(applyCtx); err != nil {
 			result = wire.MCPChangeResult{Status: "failed", Code: mcpFailureCode(err)}
+		} else {
+			result.ServiceID = created.id
 		}
 		reply, _ = json.Marshal(result)
 		saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

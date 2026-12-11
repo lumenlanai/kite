@@ -339,7 +339,7 @@ func (e *mcpEffective) serviceView(ctx context.Context, s mcpService, manage boo
 		v.ShadowedBy = e.serviceWinners[s.Name]
 	}
 	if manage {
-		v.Endpoint = s.Endpoint
+		v.Endpoint, v.TrustCerts = s.Endpoint, s.Auth.TrustCerts
 	}
 	if s.EgressMachineID != "" {
 		state, name, err := e.app.machineEgressState(s)
