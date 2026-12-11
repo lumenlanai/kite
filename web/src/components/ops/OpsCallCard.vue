@@ -78,7 +78,7 @@ async function answer(yes: boolean) {
     else toastError(opsErrorText(e))
   }
 }
-// 「去连接」：把人带到运维页、打开已选好这家的添加服务弹框；卡本身不放表单。连接成功后运维页会把这张卡结清。
+// 「去连接」：把人带到运维页、打开已选好这家的添加服务弹框；卡本身不放表单。地址里只带卡号（建议的凭据由运维页从卡的内容里取）。连接成功后服务端把这张卡结清。
 function goConnect() {
   routeDialogs.close()
   void router.push({ path: OPS_PATH, query: { connect: c.value.catalogId ?? '', card: props.decision.id } })
@@ -106,6 +106,7 @@ function released() {
     <div class="oc-body">
       <template v-if="variant === 'connect'">
         <p class="oc-txt">{{ t('decision.ops.connect.body', { name: c.serviceName }) }}</p>
+        <p v-if="c.credential" class="oc-why" data-testid="ops-call-suggest">{{ t(c.credential.fit === 'untagged' ? 'decision.ops.connect.suggestUntagged' : 'decision.ops.connect.suggest', { name: c.credential.name }) }}</p>
       </template>
       <template v-else-if="variant === 'checkin_failed'">
         <ul><li v-for="(l, i) in lines" :key="i" :class="{ keep: i === 0 }">{{ l }}</li></ul>

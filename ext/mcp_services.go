@@ -110,6 +110,49 @@ type MCPCredentialVault interface {
 
 var ErrMCPCredentialGone = errors.New("mcp_credential_gone")
 
+// OpsCredentialChooser 是运维接入「先选已有凭据」的读取面：按服务列出密钥保管应用里已有凭据的编号、名称和适用程度，
+// 不带任何值。它与 MCPCredentialVault 各管各的：通用 MCP 入口不动，运维另开这一条。
+// 没有安装它（个人版等）时，调用方一律按「不支持」处理。
+type OpsCredentialChooser interface {
+	ListOpsCredentials(ctx context.Context, member string, q OpsCredentialQuery) (OpsCredentialPage, error)
+}
+
+// OpsCredentialQuery 三种请求模式：计数（Limit=0，无 ID、无 Cursor）、计数加单条（Limit=0，带 ID）、分页（Limit 1–50，Cursor 可选）。
+type OpsCredentialQuery struct {
+	Service string // 运维目录标识（catalog id）
+	ID      string
+	Cursor  string
+	Limit   int
+}
+
+type OpsCredentialPage struct {
+	Counts OpsCredentialCounts
+	Items  []OpsCredentialChoice
+	// Item 只在「计数加单条」时有意义：HasItem 为真且 Item 为 nil 表示查不到（别人的、个人空间的、不适用的、已删除的统一一个结果）。
+	Item       *OpsCredentialChoice
+	HasItem    bool
+	NextCursor string
+}
+
+type OpsCredentialCounts struct {
+	Matched  int `json:"matched"`
+	Untagged int `json:"untagged"`
+}
+
+// OpsCredentialChoice 只有编号、名称和适用程度（matched 已标为该平台 / untagged 没写平台）。
+type OpsCredentialChoice struct {
+	Ref  string `json:"id"`
+	Name string `json:"name"`
+	Fit  string `json:"fit"`
+}
+
+var (
+	// ErrOpsVaultNotConnected：云鸢还没连上密钥保管应用。
+	ErrOpsVaultNotConnected = errors.New("ops_vault_not_connected")
+	// ErrOpsCredentialsUnsupported：当前版本、或对端不支持按服务列出凭据。
+	ErrOpsCredentialsUnsupported = errors.New("ops_credentials_unsupported")
+)
+
 var ErrOpsNeedsPresence = errors.New("ops_needs_presence")
 
 // OpsCredential owns the decoded fields for one upstream invocation.
