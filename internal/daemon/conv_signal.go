@@ -71,8 +71,8 @@ func trustedConvSignalSource(vendor, source string) bool {
 }
 
 func (s *ptySession) acceptConvSignal(vendor string, blocked bool, tool, source string, proofs []*convSignal) {
-	trustedSource := trustedConvSignalSource(vendor, source)
-	if !trustedSource {
+	turnEnded := !blocked && carrierFor(vendor) == carrierClaudeTx && source == "turn-ended"
+	if !turnEnded && !trustedConvSignalSource(vendor, source) {
 		return
 	}
 	if !blocked {

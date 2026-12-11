@@ -78,7 +78,7 @@ func (l *RelayLink) blockedProbeLoop(ctx context.Context) {
 			// Route the sampled fallback through the same per-session outcome latch as native hooks.
 			// Otherwise a menu that appears in turn.done's final-check -> outbox-fsync gap can be
 			// emitted later as a contradictory waiting terminal state.
-			if l.sup.setTUIBlocked(st.SessionID, l.sup.sessionVendor(st.SessionID), st.Blocked, st.Tool, st.Source, "") {
+			if l.sup.setTUIBlocked(st.SessionID, l.sup.sessionVendor(st.SessionID), st.Blocked, st.Tool, st.Source, "", 0) {
 				l.log.Debug("会话阻塞态翻转上报", zap.String("session", st.SessionID),
 					zap.Bool("blocked", st.Blocked), zap.String("tool", st.Tool))
 			}

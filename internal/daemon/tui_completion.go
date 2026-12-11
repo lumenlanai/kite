@@ -196,6 +196,7 @@ type tuiCompletionDedupe struct {
 type tuiBlockedState struct {
 	tool    string
 	source  string
+	atMs    int64
 	outcome tuiOutcomeToken
 	// detail 是等待内容的简短摘要（菜单 prompt / hook message），仅随帧透出，不参与去重判定。
 	detail string
@@ -1044,7 +1045,7 @@ func normalizeVendorOutcome(vendor, signal string, payload []byte) (tuiCompletio
 		}
 		// Stop payload 没有 per-turn id；同一原始 payload 只在短窗去重，避免两轮恰好同文案被永久吞掉。
 		digest := sha256.Sum256(bytes.TrimSpace(payload))
-		return tuiCompletionRecord{Outcome: "completed", PromptID: event.PromptID, EventID: vendor + ":" + hex.EncodeToString(digest[:]), Code: "completed",
+		return tuiCompletionRecord{Outcome: "completed", PromptID: event.PromptID, EventID: vendor + ":" + hex.EncodeToString(digest[:]), Code: "completed", Source: "vendor-hook",
 			Message: tuiSummaryText(event.LastAssistantMessage, tuiSummaryMaxRunes), Background: background}, true
 	case shapeCopilot:
 		var event struct {
@@ -1367,7 +1368,7 @@ func (p *ProcSupervisor) watchTUICompletion(sessionID string, sess termSession, 
 				} else if probe, ok := sess.(awaitInputProbe); ok {
 					blocked = probe.awaitingInput()
 				}
-				p.setTUIBlocked(sessionID, state.vendor, blocked, "approval_or_question", "kimi-menu", detail)
+				p.setTUIBlocked(sessionID, state.vendor, blocked, "approval_or_question", "kimi-menu", detail, 0)
 			}
 			continue
 		case <-state.wake:
@@ -1624,9 +1625,9 @@ func (p *ProcSupervisor) reportTUIOutcome(sessionID, vendor string, record tuiCo
 			proof.ask = record.Ask
 			record.ConvSignal = &proof
 		}
-		return p.setTUIBlocked(sessionID, vendor, true, record.Tool, record.Source, record.Message, record.ConvSignal)
+		return p.setTUIBlocked(sessionID, vendor, true, record.Tool, record.Source, record.Message, record.ObservedAtMs, record.ConvSignal)
 	case "active":
-		return p.setTUIBlocked(sessionID, vendor, false, "", record.Source, "")
+		return p.setTUIBlocked(sessionID, vendor, false, "", record.Source, "", 0)
 	case "login-ok":
 		if observed == nil || carrierExact(observed.convVendor) != carrierClaudeTx || carrierFor(vendor) != carrierClaudeTx || record.ObservedAtMs <= 0 {
 			return false
@@ -1687,7 +1688,7 @@ func (p *ProcSupervisor) tuiOutcomeTokenLocked(sessionID string, latch *tuiOutco
 	return tuiOutcomeToken{generation: generation, epoch: latch.epoch}
 }
 
-func (p *ProcSupervisor) setTUIBlocked(sessionID, vendor string, blocked bool, tool, source, detail string, proofs ...*convSignal) bool {
+func (p *ProcSupervisor) setTUIBlocked(sessionID, vendor string, blocked bool, tool, source, detail string, atMs int64, proofs ...*convSignal) bool {
 	vendor = wire.VendorOf(vendor)
 	if blocked {
 		tool = tuiToolName(tool)
@@ -1746,6 +1747,10 @@ func (p *ProcSupervisor) setTUIBlocked(sessionID, vendor string, blocked bool, t
 			}
 		}
 		if had && prev.outcome == token && prev.tool == tool && prev.source == source {
+			if atMs > prev.atMs {
+				prev.atMs = atMs
+				p.tuiBlocked[sessionID] = prev
+			}
 			p.mu.Unlock()
 			if ps, ok := sess.(*ptySession); ok && len(proofs) > 0 && proofs[0] != nil {
 				ps.acceptConvSignal(vendor, blocked, tool, source, proofs)
@@ -1756,18 +1761,13 @@ func (p *ProcSupervisor) setTUIBlocked(sessionID, vendor string, blocked bool, t
 			p.tuiBlocked = make(map[string]tuiBlockedState)
 		}
 		latch.claimLocked(token, tuiOutcomeBlocked)
-		p.tuiBlocked[sessionID] = tuiBlockedState{tool: tool, source: source, outcome: token, detail: tuiSummaryText(detail, tuiSummaryMaxRunes)}
+		p.tuiBlocked[sessionID] = tuiBlockedState{tool: tool, source: source, atMs: atMs, outcome: token, detail: tuiSummaryText(detail, tuiSummaryMaxRunes)}
 	} else {
 		if !had {
 			p.mu.Unlock()
 			return false
 		}
-		delete(p.tuiBlocked, sessionID)
-		// A native blocked→active transition starts a fresh interaction phase even when the wire
-		// generation is unchanged (for example a CLI menu selection). The old blocked claim stays
-		// immutable, so a completion observed before the answer cannot wake up afterwards.
-		latch.epoch++
-		latch.generation = ""
+		p.clearTUIBlockedLocked(sessionID, latch)
 	}
 	p.mu.Unlock()
 	if ps, ok := sess.(*ptySession); ok && trustedConvSignalSource(vendor, source) {
@@ -1784,6 +1784,13 @@ func (p *ProcSupervisor) setTUIBlocked(sessionID, vendor string, blocked bool, t
 	p.log.Info("真 TUI 等待用户事件已归一化", zap.String("session", sessionID), zap.String("vendor", vendor),
 		zap.Bool("blocked", blocked), zap.String("tool", tool), zap.String("source", source))
 	return true
+}
+
+func (p *ProcSupervisor) clearTUIBlockedLocked(sessionID string, latch *tuiOutcomeLatch) {
+	delete(p.tuiBlocked, sessionID)
+	// A new epoch keeps the older blocked claim intact so earlier completions stay dismissed.
+	latch.epoch++
+	latch.generation = ""
 }
 
 // withTUIInputEpoch linearizes the actual input write with the local interaction epoch. Taking the
@@ -2167,15 +2174,6 @@ func (p *ProcSupervisor) reportTUITurnDone(sessionID, vendor string, record tuiC
 		p.finishTUICompletion(sessionID, record, true) // Advance the StopFailure file cursor.
 		return false
 	}
-	// Claude Code 的后台命令或子代理完成时，可能在没有新输入的情况下开启新一轮。
-	// 那一轮的标识与上一轮相同，原先会被当成「同一轮的重复完成」丢掉——派发者就永远收不到它真正停下。
-	// Claude Code 每轮只发一次 Stop；同一标识已完成后又来一条不同的 Stop，就是新的一轮：开新纪元照常上报。
-	if carrierFor(vendor) == carrierClaudeTx && latch.epoch == token.epoch && latch.claims[token] == tuiOutcomeCompleted &&
-		latch.lastCompleted != "" && latch.lastCompleted != record.EventID {
-		latch.epoch++
-		latch.generation = ""
-		token = tuiOutcomeToken{epoch: latch.epoch}
-	}
 	d := p.turnDoneSeen[sessionID]
 	if d == nil {
 		d = &tuiCompletionDedupe{stableSeen: make(map[string]struct{}), pending: make(map[string]struct{})}
@@ -2205,9 +2203,40 @@ func (p *ProcSupervisor) reportTUITurnDone(sessionID, vendor string, record tuiC
 			return false
 		}
 	}
+	// A Claude Stop observed after a vendor hook wait proves that wait has closed.
+	blockedState, wasBlocked := p.tuiBlocked[sessionID]
+	clearBlocked := carrierFor(vendor) == carrierClaudeTx && latch.epoch == token.epoch &&
+		latch.claims[token] == tuiOutcomeBlocked && wasBlocked && blockedState.outcome == token &&
+		blockedState.source == "vendor-hook" && record.Source == "vendor-hook" &&
+		blockedState.atMs > 0 && record.ObservedAtMs > blockedState.atMs
+	if clearBlocked {
+		p.clearTUIBlockedLocked(sessionID, latch)
+		token = tuiOutcomeToken{epoch: latch.epoch}
+	}
+	// Claude Code 的后台命令或子代理完成时，可能在没有新输入的情况下开启新一轮。
+	// 那一轮的标识与上一轮相同，原先会被当成「同一轮的重复完成」丢掉——派发者就永远收不到它真正停下。
+	// Claude Code 每轮只发一次 Stop；同一标识已完成后又来一条不同的 Stop，就是新的一轮：开新纪元照常上报。
+	if carrierFor(vendor) == carrierClaudeTx && latch.epoch == token.epoch && latch.claims[token] == tuiOutcomeCompleted &&
+		latch.lastCompleted != "" && latch.lastCompleted != record.EventID {
+		latch.epoch++
+		latch.generation = ""
+		token = tuiOutcomeToken{epoch: latch.epoch}
+	}
 	d.pending[key] = struct{}{}
 	latch.pinLocked(token)
 	p.mu.Unlock()
+	if clearBlocked {
+		f, err := wire.NewFrame(wire.TypeSessionBlocked, wire.SessionBlocked{
+			SessionID: sessionID, Blocked: false, Source: "turn-ended",
+		})
+		if err == nil {
+			p.emit(f)
+		}
+		// Hold the latch through emission and projection so a newer wait can't be cleared by this Stop.
+		if ps, ok := sess.(*ptySession); ok {
+			ps.acceptConvSignal(vendor, false, "", "turn-ended", nil)
+		}
+	}
 	latch.mu.Unlock()
 
 	// 原生完成信号先登记去重，再经过短仲裁窗。窗口内/届时若进入等待用户态，blocked 胜出；
