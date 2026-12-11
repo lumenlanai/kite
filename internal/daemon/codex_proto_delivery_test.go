@@ -3,7 +3,9 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -509,6 +511,64 @@ func TestCodexBelowMinVersionAsksForUpgrade(t *testing.T) {
 	if lines := strings.Fields(strings.TrimSpace(string(raw))); len(lines) != 1 || lines[0] != "--version" {
 		t.Fatalf("只该读一次版本，不该起别的进程：%q", raw)
 	}
+	t.Run("J5_UnknownCLIStartsAppServer", func(t *testing.T) {
+		dir := t.TempDir()
+		argvLog, bin := filepath.Join(dir, "argv.log"), filepath.Join(dir, "codex")
+		script := "#!/bin/sh\necho \"$@\" >> '" + argvLog + "'\nif [ \"$1\" = \"--version\" ]; then exit 1; fi\nexit 0\n"
+		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		meta := sessionMeta{vendor: "codex", agent: "codex", workspace: ws, requestID: "req-unknown-version"}
+		if err := sup.spawnPTYSession("s-unknown-codex", AgentSpec{Bin: bin}, meta, false, "", 100, 30); err == nil {
+			t.Fatal("app-server 退出后起会话应失败")
+		}
+		found := false
+		for len(frames) > 0 {
+			f := <-frames
+			var got wire.SessionError
+			if f.Type == wire.TypeSessionError && f.Decode(&got) == nil {
+				if got.Code != "pty_spawn_failed" || got.RequestID != meta.requestID {
+					t.Fatalf("版本读不出时应报进程启动失败：%+v", got)
+				}
+				found = true
+			}
+		}
+		raw, err := os.ReadFile(argvLog)
+		if !found || err != nil || !strings.Contains(string(raw), "\napp-server ") {
+			t.Fatalf("应尝试起 app-server 并报告启动失败：错误已发=%v argv=%q 读错=%v", found, raw, err)
+		}
+	})
+	t.Run("J6_ReadHandshakeVersion", func(t *testing.T) {
+		for _, version := range codexReplayVersions() {
+			r := newCodexProtoRig(t, version)
+			if got := r.cs.serverVersion(); got != version {
+				t.Fatalf("握手版本=%q，应为 %q", got, version)
+			}
+			r.cleanup()
+		}
+	})
+	t.Run("J7_OldHandshakeBlocksThreadStart", func(t *testing.T) {
+		srv := newCodexReplayServer(t, "0.161.0")
+		srv.mu.Lock()
+		srv.frames["initialize.result"] = bytes.Replace(srv.frames["initialize.result"], []byte("/0.161.0 "), []byte("/0.160.1 "), 1)
+		srv.mu.Unlock()
+		cs := newCodexProtoSession(nil, "s-old-handshake", codexAppServerLaunch{Sock: srv.sock, VersionUnverified: true}, codexThreadParams{Cwd: ws}, false)
+		t.Cleanup(cs.close)
+		cs.spawn = func(ctx context.Context) (*codexAppServerProc, error) {
+			proc := &codexAppServerProc{exited: make(chan struct{})}
+			t.Cleanup(proc.kill)
+			return proc, connectCodexAppServer(ctx, proc, srv.sock, cs.onNotify, cs.onRequest)
+		}
+		startCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		_, err := cs.start(startCtx, "", "ws")
+		if !errors.Is(err, errCodexUpgradeRequired) || !strings.Contains(err.Error(), "0.160.1") {
+			t.Fatalf("应按握手版本报升级：%v", err)
+		}
+		if n := len(srv.callsOf("thread/start")); n != 0 {
+			t.Fatalf("握手版本过低时不应建线程，收到 %d 次 thread/start", n)
+		}
+	})
 }
 
 // 终端里打字开的一轮（turn/started 没有对应的云鸢送达）按协议开成原生一轮，turn/completed 收轮，结局归一为 completed；

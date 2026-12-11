@@ -274,20 +274,19 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 			meta.ocStandalone = f.usesStandalone()
 		}
 	}
-	// codex 对话走官方接口（codex_appserver.go）：先确认这台电脑上的 codex 能挂 --remote 终端。
-	// 低于最低版本就直接报升级，不起进程、不静默沿用读屏路径（规格 YN）。
+	// codex 对话走官方接口，只有确认版本低于 --remote 的要求才报升级（规格 YN）。
 	codexProto := row.carrier == carrierCodexProto && meta.kind != wire.SessionKindShell
 	claudeCarrier := row.carrier == carrierClaudeTx
 	meta.codexOrigin = ""
+	var versionUnverified bool
 	if codexProto {
-		version, verr := codexCLIVersion(p.ctx, spec.Bin, ptyPrefix, meta.workspace)
-		if verr != nil || !codexVersionSupportsAppServer(version) {
-			if version == "" {
-				version = "unknown"
-			}
-			p.log.Warn("codex 版本过低或读不出，拒起对话", zap.String("session", sessionID), zap.String("version", version), zap.Error(verr))
-			p.emitSessionErrorForRequest(meta.requestID, sessionID, wire.SessionErrCodexUpgradeRequired,
-				fmt.Sprintf("codex %s < %s", version, codexAppServerMinVersion), "")
+		started := time.Now()
+		if version, verr := codexCLIVersion(p.ctx, spec.Bin, ptyPrefix, meta.workspace); verr != nil {
+			versionUnverified = true
+			p.log.Warn("codex 版本读不出，改由握手判定", zap.String("session", sessionID), zap.Error(verr), zap.Duration("elapsed", time.Since(started)))
+		} else if !codexVersionSupportsAppServer(version) {
+			p.log.Warn("codex 版本过低，拒起对话", zap.String("session", sessionID), zap.String("version", version))
+			p.emitSessionErrorForRequest(meta.requestID, sessionID, wire.SessionErrCodexUpgradeRequired, (&codexUpgradeError{Version: version}).Error(), "")
 			return errCodexUpgradeRequired
 		}
 	}
@@ -826,15 +825,19 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 	termArgs, termEnv := append(append([]string(nil), ptyPrefix...), args...), injectEnv
 	var codexLaunch codexProtoLaunch
 	if codexProto {
-		launched, protoErr := p.startCodexProto(sessionID, spec.Bin, ptyPrefix, args, meta.workspace, strictReadOnly, resumeKey, injectEnv, meta.actionRole == "")
+		launched, protoErr := p.startCodexProto(sessionID, spec.Bin, ptyPrefix, args, meta.workspace, strictReadOnly, resumeKey, injectEnv, meta.actionRole == "", versionUnverified)
 		if protoErr != nil {
 			p.cleanupTTYInjection(sessionID, meta)
 			p.log.Warn("起 codex 对话失败", zap.String("session", sessionID), zap.Error(protoErr))
-			message := agenttext.T(agenttext.ZH, "codex.start.failed", agenttext.P{"agent": meta.agent, "error": protoErr.Error()})
+			code, message := "pty_spawn_failed", agenttext.T(agenttext.ZH, "codex.start.failed", agenttext.P{"agent": meta.agent, "error": protoErr.Error()})
+			var upgradeErr *codexUpgradeError
+			if errors.As(protoErr, &upgradeErr) {
+				code, message, protoErr = wire.SessionErrCodexUpgradeRequired, upgradeErr.Error(), errCodexUpgradeRequired
+			}
 			if startedReserved {
-				rejectStart("pty_spawn_failed", message, "")
+				rejectStart(code, message, "")
 			} else {
-				p.emitSessionErrorForRequest(meta.requestID, "", "pty_spawn_failed", message, "")
+				p.emitSessionErrorForRequest(meta.requestID, "", code, message, "")
 			}
 			return protoErr
 		}

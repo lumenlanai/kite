@@ -168,6 +168,7 @@ func codexLiveEnv(t *testing.T, stub *codexLiveStub) string {
 		`check_for_update_on_startup = false`,
 		`approval_policy = "on-request"`,
 		`sandbox_mode = "workspace-write"`,
+		fmt.Sprintf(`log_dir = '%s'`, filepath.Join(codexHome, "log")),
 		`[analytics]`, `enabled = false`,
 		`[features]`, `plugins = false`, `remote_plugin = false`, `in_app_updates = false`, `api_key_model_discovery = false`,
 		`[model_providers.kitestub]`,
@@ -182,8 +183,10 @@ func codexLiveEnv(t *testing.T, stub *codexLiveStub) string {
 	}
 	for k, v := range map[string]string{
 		"HOME": home, "USERPROFILE": home, "CODEX_HOME": codexHome,
-		"KITE_CODEX_LIVE_STUB_KEY": "kite-live-not-a-secret",
-		"HTTPS_PROXY":              "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9", "ALL_PROXY": "http://127.0.0.1:9",
+		"CODEX_TUI_RECORD_SESSION":   "1",
+		"CODEX_TUI_SESSION_LOG_PATH": filepath.Join(root, "tui-session.jsonl"),
+		"KITE_CODEX_LIVE_STUB_KEY":   "kite-live-not-a-secret",
+		"HTTPS_PROXY":                "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9", "ALL_PROXY": "http://127.0.0.1:9",
 		"NO_PROXY": "127.0.0.1,localhost",
 	} {
 		t.Setenv(k, v)
@@ -257,15 +260,12 @@ func codexLiveViewer(ps *ptySession) {
 	})
 }
 
-// codexLiveEmptyComposer 是固定版本 codex（0.167.0）空输入框里的占位提示。
-const codexLiveEmptyComposer = "Ask Codex to do anything"
-
 func codexLiveScreen(ps *ptySession) string {
 	b, _, _, _ := ps.Snapshot()
 	return string(stripCSIAndCR(b))
 }
 
-func codexLiveWaitScreen(t *testing.T, ps *ptySession, what string, ok func(string) bool) {
+func codexLiveWaitScreen(t *testing.T, ps *ptySession, what string, ok func(string) bool, diagnostics ...func() string) {
 	t.Helper()
 	deadline := time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
@@ -274,7 +274,60 @@ func codexLiveWaitScreen(t *testing.T, ps *ptySession, what string, ok func(stri
 		}
 		time.Sleep(200 * time.Millisecond) // poll-ok: 等真实终端画面，没有可订阅的事件
 	}
-	t.Fatalf("等不到：%s\n%s", what, codexLiveScreen(ps))
+	screen := codexLiveScreen(ps)
+	for _, diag := range diagnostics {
+		screen += "\n" + diag()
+	}
+	t.Fatalf("等不到：%s\n%s", what, screen)
+}
+
+func codexLiveForeignTurn(t *testing.T, cs *codexProtoSession, text string) time.Time {
+	t.Helper()
+	cs.mu.Lock()
+	sock, threadID := cs.launch.Sock, cs.threadID
+	cs.mu.Unlock()
+	if threadID == "" {
+		t.Fatal("第二客户端开轮缺少线程编号")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), codexAppServerCallTimeout)
+	defer cancel()
+	conn, err := dialCodexAppServer(ctx, sock)
+	if err != nil {
+		t.Fatalf("第二客户端连接 app-server 失败：%v", err)
+	}
+	rpc := newCodexRPC(conn, func(string, json.RawMessage) {}, func(string, json.RawMessage, json.RawMessage) {})
+	go rpc.serve()
+	t.Cleanup(func() { rpc.shutdown(nil) })
+	initParams := map[string]any{
+		"clientInfo":   map[string]any{"name": "kite-live-foreign", "title": "Kite live test", "version": "0"},
+		"capabilities": map[string]any{"experimentalApi": true},
+	}
+	if err := rpc.call(ctx, "initialize", initParams, nil); err != nil {
+		t.Fatalf("第二客户端 initialize 失败：%v", err)
+	}
+	if err := rpc.notify("initialized", nil); err != nil {
+		t.Fatalf("第二客户端 initialized 失败：%v", err)
+	}
+	input := []map[string]any{{"type": "text", "text": text, "text_elements": []any{}}}
+	before := time.Now()
+	if err := rpc.call(ctx, "turn/start", map[string]any{"threadId": threadID, "input": input}, nil); err != nil {
+		t.Fatalf("第二客户端 turn/start 失败：%v", err)
+	}
+	return before
+}
+
+func codexLiveTUIDiag() string {
+	log, logErr := os.ReadFile(filepath.Join(os.Getenv("CODEX_HOME"), "log", "codex-tui.log"))
+	session, sessionErr := os.ReadFile(os.Getenv("CODEX_TUI_SESSION_LOG_PATH"))
+	var fromTUI []string
+	for _, line := range strings.Split(string(session), "\n") {
+		if strings.Contains(line, `"dir":"from_tui"`) {
+			fromTUI = append(fromTUI, line)
+		}
+	}
+	lines := strings.Split(strings.TrimSuffix(string(log), "\n"), "\n")
+	return fmt.Sprintf("codex-tui.log（读错误：%v）：\n%s\ntui-session.jsonl from_tui（读错误：%v）：\n%s",
+		logErr, strings.Join(lines[max(0, len(lines)-40):], "\n"), sessionErr, strings.Join(fromTUI, "\n"))
 }
 
 func codexLiveWaitIdle(t *testing.T, cs *codexProtoSession, what string) {
@@ -352,8 +405,9 @@ func TestCodexAppServerLiveNewFolderIsTrusted(t *testing.T) {
 	}
 }
 
-// T14：极客模式与对话模式是同一条线程——终端里打的字由协议看到（codex 自己开的一轮），
-// 协议送的消息终端画面上也看得到。
+// T14：终端与协议是同一条线程。同一 app-server 上别的客户端（终端 --remote 走的就是这条通道）
+// 开的一轮，协议当原生开轮看到，终端画面也看得到；协议送的消息终端画面上也看得到。
+// Codex 未对外提供键盘就绪信号，终端键盘输入由真机验收覆盖。
 func TestCodexAppServerLiveTerminalSharesThread(t *testing.T) {
 	bin := requireCodexLive(t)
 	stub := newCodexLiveStub(t)
@@ -361,46 +415,18 @@ func TestCodexAppServerLiveTerminalSharesThread(t *testing.T) {
 	sup, _ := hardeningSup(t)
 	ps, cs := codexLiveSession(t, sup, "s-live-share", bin, ws, "")
 	codexLiveWaitIdle(t, cs, "新对话空闲")
-	before := time.Now()
-	// 人是看到输入框才打字的：先等终端画面出现空输入框，再按网页终端粘贴的样子送（括号粘贴，一次到位）。
-	// 协议侧空闲时终端未必已开始收键盘输入（--remote 终端还在接线程），字没进输入框、输入框仍空着就再粘一次。
-	codexLiveWaitScreen(t, ps, "终端出现空输入框", func(screen string) bool { return strings.Contains(screen, codexLiveEmptyComposer) })
-	pasted := false
-	for i := 0; i < 5 && !pasted; i++ {
-		if !strings.Contains(codexLiveScreen(ps), codexLiveEmptyComposer) {
-			break // 输入框里已经有字了：不再追加，交给下面的断言
-		}
-		if err := ps.WriteInput([]byte("\x1b[200~KITE-LIVE typed in terminal\x1b[201~")); err != nil {
-			t.Fatal(err)
-		}
-		deadline := time.Now().Add(3 * time.Second)
-		for !pasted && time.Now().Before(deadline) {
-			pasted = strings.Contains(codexLiveScreen(ps), "KITE-LIVE typed in terminal")
-			time.Sleep(100 * time.Millisecond) // poll-ok: 等真实终端画面
-		}
+	const text = "KITE-LIVE opened by another client"
+	before := codexLiveForeignTurn(t, cs, text)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if !cs.waitFor(ctx, func() bool { return cs.lastNativeAt.After(before) }) {
+		t.Fatalf("协议没把别的客户端开的那一轮当原生开轮（模型桩收到：%v）：\n%s\n%s", stub.got(text), codexLiveScreen(ps), codexLiveTUIDiag())
 	}
-	codexLiveWaitScreen(t, ps, "终端输入框里出现刚粘贴的字", func(screen string) bool { return strings.Contains(screen, "KITE-LIVE typed in terminal") })
-	// 回车可能落在粘贴探测窗里被当成换行：几秒内没开轮就再按一次（已提交时输入框是空的，多按一次不会多开一轮）。
-	started := func(wait time.Duration) bool {
-		ctx, cancel := context.WithTimeout(context.Background(), wait)
-		defer cancel()
-		return cs.waitFor(ctx, func() bool { return cs.lastNativeAt.After(before) })
+	codexLiveWaitIdle(t, cs, "别的客户端开的那一轮结束")
+	if !stub.got(text) {
+		t.Fatal("别的客户端开的那一轮没送到模型")
 	}
-	opened := false
-	for i := 0; i < 3 && !opened; i++ {
-		time.Sleep(500 * time.Millisecond) // poll-ok: 粘贴与回车分两拍
-		if err := ps.WriteInput([]byte("\r")); err != nil {
-			t.Fatal(err)
-		}
-		opened = started(5 * time.Second)
-	}
-	if !opened {
-		t.Fatalf("协议没看到终端里开的那一轮（模型桩收到：%v）：\n%s", stub.got("KITE-LIVE typed in terminal"), codexLiveScreen(ps))
-	}
-	codexLiveWaitIdle(t, cs, "终端里开的那一轮结束")
-	if !stub.got("KITE-LIVE typed in terminal") {
-		t.Fatal("终端里打的字没送到模型")
-	}
+	codexLiveWaitScreen(t, ps, "终端画面出现别的客户端开的那一轮", func(screen string) bool { return strings.Contains(screen, text) }, codexLiveTUIDiag)
 	codexLiveSend(t, sup, "s-live-share", "dlv-live-share", "KITE-LIVE sent over protocol")
 	codexLiveWaitScreen(t, ps, "终端画面出现协议送的那条", func(screen string) bool { return strings.Contains(screen, "KITE-LIVE sent over protocol") })
 	codexLiveWaitIdle(t, cs, "这一轮结束")
