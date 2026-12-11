@@ -216,7 +216,7 @@ func TestAdminRunCardAndMCP(t *testing.T) {
 			store, done := openTestMySQL(t, requireMySQLDSN(t))
 			t.Cleanup(done)
 			pg = store
-			deps = append(deps, AppDeps{DB: pg, Audit: NewMysqlAudit(pg)})
+			deps = append(deps, AppDeps{DB: pg, Audit: NewMysqlAudit(pg), Repo: NewMysqlSessionRepo(pg)})
 		}
 		f := newAdminRelayFixture(t, deps...)
 		var vaultMu sync.Mutex
