@@ -450,6 +450,7 @@ func (a *App) activateOpsConnection(c *gin.Context) {
 			}
 		}
 		a.notifyMCPChanged(ctx, []string{actor})
+		a.settleOpsConnectCards(ctx, actor, svc.CatalogID)
 	}
 	writeOpsReply(c, gin.H{"serviceId": id}, err)
 }
@@ -733,19 +734,12 @@ func (a *App) requestOpsConnection(ctx context.Context, who mcpCaller, catalogID
 	}
 	now := time.Now().UTC()
 	expires := now.Add(opsApprovalTTL)
-	id := opsDecisionPrefix + uuid.NewString()
-	view := wire.OpsCallView{CallID: id, Kind: "connect", CatalogID: entry.ID, ServiceName: entry.Name.ZH, Tool: sessiontools.ConnectOpsService,
+	view := wire.OpsCallView{Kind: "connect", CatalogID: entry.ID, ServiceName: entry.Name.ZH, Tool: sessiontools.ConnectOpsService,
 		ToolLabel: entry.Name.ZH, Risk: "write", Status: "awaiting_confirmation",
 		Who:       wire.OpsActor{Kind: "agent", SessionID: who.session, Name: who.askerName},
 		Preview:   &wire.OpsPreview{Summary: entry.Name, Reason: reason, Lines: []wire.LocalText{}},
 		CreatedAt: now.Format(time.RFC3339Nano), ExpiresAt: expires.Format(time.RFC3339Nano)}
-	body, err := json.Marshal(view)
-	if err != nil {
-		return nil, err
-	}
-	card, added, err := a.decisions.CreateDecision(ctx, AgentDecision{ID: id, Owner: who.member, SessionID: who.session,
-		AskerCredential: who.asker, AskerName: who.askerName, Question: entry.Name.ZH, Context: string(body),
-		Persistent: true, CreatedAt: now, ExpiresAt: &expires})
+	card, added, err := a.openOpsConnectCard(ctx, who, view, scope, "", entry.Name.ZH, expires)
 	if err != nil {
 		return nil, err
 	}
