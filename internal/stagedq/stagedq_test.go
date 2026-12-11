@@ -115,6 +115,25 @@ func TestStagedOrderAndOnePerTurn(t *testing.T) {
 				t.Fatalf("送了 %v，剩 %v", got, ids(l))
 			}
 		}},
+		{"更新接回恢复自动模式，队首编辑完补送一次", func(t *testing.T) {
+			list := three(t)
+			list.UpdateHold = "window"
+			ended := ok(t, SessionEnded(list))
+			resumed := ok(t, UpgradeResumed(ended))
+			if ended.EndedFrom != wire.StagedModeAuto || resumed.Mode != wire.StagedModeAuto || resumed.EndedFrom != "" {
+				t.Fatalf("upgrade modes: ended=%+v resumed=%+v", ended, resumed)
+			}
+			editing := ok(t, StartEdit(resumed, resumed.Rev, "m1", 1))
+			kicked := Kick(editing, "window:one")
+			pending := ok(t, kicked)
+			if kicked.Send != nil || !pending.Owed || !Kick(pending, "window:one").Unchanged {
+				t.Fatalf("kick must save one release while editing: %+v", kicked)
+			}
+			saved := SaveEdit(pending, pending.Rev, "m1", "edited", nil)
+			if sent(saved) != "m1" || !Kick(saved.List, "window:one").Unchanged {
+				t.Fatalf("the same kick must not deliver a second head: %+v", saved)
+			}
+		}},
 		{"同一条暂存两次（重试）只留一份", func(t *testing.T) {
 			l := three(t)
 			wantIDs(t, ok(t, Stage(l, l.Rev, msg("m2", "二", 9))), "m1", "m2", "m3")

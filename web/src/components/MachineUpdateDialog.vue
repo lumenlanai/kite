@@ -11,6 +11,7 @@ import {
   type MachineUpdateMode, type MachineUpdateOutcome, type MachineUpdatePreview, type MachineUpdateSessionRow,
 } from '../api/machineUpdate'
 import { t, tn, type MessageKey } from '../i18n'
+import { formatDateTime } from '../util/datetime'
 import { pushLayer } from '../util/layerStack'
 import { machineUpdateNote, updateAfterText, updateWaitedText } from '../util/machineUpgrade'
 import type { Machine } from '../wire/view'
@@ -22,6 +23,7 @@ const route = useRoute()
 // 能选的安装时机：有对话在忙 → 空闲时 / 立即；只剩空闲对话 → 直接安装；已排队 → 取消排队。
 const modes = computed<MachineUpdateMode[]>(() => {
   switch (props.machine.updateState) {
+    case 'window': return ['now', 'skip']
     case 'busy': return ['when_idle', 'now']
     case 'scheduled': return ['cancel']
     default: return ['now']
@@ -47,10 +49,18 @@ const waited = computed(() => updateWaitedText(plan.value?.waitingSince ?? props
 const watchingHere = computed(() => !!plan.value?.yourConversationInterrupted || (typeof route.query.session === 'string' && rows.value.some((r) => r.sessionId === route.query.session)))
 
 const title = computed(() => {
+  if (mode.value === 'skip') return t('dev.update.dlg.titleSkip', { v: target.value })
   const key: MessageKey = mode.value === 'cancel' ? 'dev.update.dlg.titleCancel' : mode.value === 'when_idle' ? 'dev.update.dlg.titleWhenIdle' : 'dev.update.dlg.titleNow'
   return t(key, { v: target.value })
 })
-const body = computed(() => t(mode.value === 'cancel' ? 'dev.update.dlg.bodyCancel' : mode.value === 'when_idle' ? 'dev.update.dlg.bodyWhenIdle' : 'dev.update.dlg.bodyNow'))
+const body = computed(() => {
+  if (mode.value === 'skip') return t('dev.update.dlg.bodySkip')
+  if (mode.value === 'now' && plan.value?.state === 'window') {
+    const deadline = plan.value.windowUntil ?? props.machine.updateWindowUntil
+    return t('dev.update.window', { v: target.value, t: formatDateTime(deadline, { year: undefined, month: undefined, day: undefined }) })
+  }
+  return t(mode.value === 'cancel' ? 'dev.update.dlg.bodyCancel' : mode.value === 'when_idle' ? 'dev.update.dlg.bodyWhenIdle' : 'dev.update.dlg.bodyNow')
+})
 // 自动更新已暂停：正文首行说明「只更新这一台」，并把对话情况换成不提「会自动更新」的那句。
 const held = computed(() => !!props.machine.updateHeld && mode.value !== 'cancel')
 const heldLine = computed(() => {
@@ -62,11 +72,14 @@ const heldLine = computed(() => {
 })
 const confirmLabel = computed(() => {
   if (busy.value) return t('dev.update.dlg.confirming')
+  if (mode.value === 'skip') return t('dev.update.act.skip')
   if (mode.value === 'cancel') return t('dev.update.act.cancel')
   if (mode.value === 'when_idle') return t('dev.update.act.whenIdle')
-  return props.machine.updateState === 'busy' ? t('dev.update.act.now') : t('dev.update.act.install')
+  return ['busy', 'window'].includes(props.machine.updateState ?? '') ? t('dev.update.act.now') : t('dev.update.act.install')
 })
-const modeLabel = (m: MachineUpdateMode) => t(m === 'when_idle' ? 'dev.update.act.whenIdle' : m === 'now' ? 'dev.update.act.now' : 'dev.update.act.cancel')
+const modeLabels: Record<MachineUpdateMode, MessageKey> = {
+  now: 'dev.update.act.now', when_idle: 'dev.update.act.whenIdle', cancel: 'dev.update.act.cancel', skip: 'dev.update.act.skip',
+}
 const danger = computed(() => mode.value === 'now' && anyWorking.value)
 const canConfirm = computed(() => phase.value === 'ready' && !!plan.value?.confirmationToken && !busy.value && !settled.value)
 
@@ -87,6 +100,12 @@ async function load() {
     void nextTick(() => root.value?.querySelector<HTMLElement>('[data-autofocus]')?.focus())
   } catch (e) {
     if (mine !== generation) return
+    if (mode.value === 'skip' && e instanceof MachineUpdateError && e.code === 'preview_stale') {
+      mode.value = 'now'
+      stale.value = true
+      await load()
+      return
+    }
     error.value = e instanceof MachineUpdateError ? e.message : t('dev.update.err.generic')
     phase.value = 'failed'
   }
@@ -113,7 +132,7 @@ async function confirm() {
       return
     }
     const done: Record<Exclude<MachineUpdateOutcome['kind'], 'stale'>, MessageKey> = {
-      started: 'dev.update.done.now', scheduled: 'dev.update.done.whenIdle', cancelled: 'dev.update.done.cancelled', unknown: 'dev.update.done.unknown', current: 'dev.update.done.current',
+      started: 'dev.update.done.now', scheduled: 'dev.update.done.whenIdle', cancelled: 'dev.update.done.cancelled', skipped: 'dev.update.done.skipped', unknown: 'dev.update.done.unknown', current: 'dev.update.done.current',
     }
     settled.value = true
     emit('done', t(done[out.kind]))
@@ -160,17 +179,17 @@ onBeforeUnmount(() => {
             <p v-if="held" class="mud-text" data-testid="update-held-note">{{ t('dev.update.held.note') }}</p>
             <p v-if="held && heldLine" class="mud-text" data-testid="update-held-line">{{ heldLine }}</p>
             <p class="mud-text">{{ body }}</p>
-            <p v-if="waited && mode !== 'cancel'" class="mud-faint" data-testid="update-waited">{{ t('dev.update.waited', { d: waited }) }}</p>
+            <p v-if="waited && mode !== 'cancel' && mode !== 'skip'" class="mud-faint" data-testid="update-waited">{{ t('dev.update.waited', { d: waited }) }}</p>
 
             <fieldset v-if="modes.length > 1" class="mud-modes">
               <legend class="mud-legend">{{ t('dev.update.dlg.modeLabel') }}</legend>
               <label v-for="m in modes" :key="m" class="mud-mode" :class="{ on: mode === m }">
                 <input type="radio" name="update-mode" :value="m" :checked="mode === m" :disabled="busy" :data-testid="`update-mode-${m}`" @change="pick(m)" />
-                <span>{{ modeLabel(m) }}</span>
+                <span>{{ t(modeLabels[m]) }}</span>
               </label>
             </fieldset>
 
-            <template v-if="mode !== 'cancel'">
+            <template v-if="mode !== 'cancel' && mode !== 'skip'">
               <p v-if="!rows.length" class="mud-text" data-testid="update-no-sessions">{{ t('dev.update.dlg.noSessions') }}</p>
               <template v-else>
                 <h3 class="mud-h">{{ t('dev.update.dlg.sessions') }}<b>{{ rows.length }}</b></h3>

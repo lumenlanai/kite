@@ -21,6 +21,8 @@ func TestUpdatePolicyInvariants(t *testing.T) {
 		{"install", "invariant 3", func(p *Timing) { p.InstallTimeout = p.MaxSpread + p.DownloadTimeout + p.ForcedGrace }},
 		{"resume", "invariant 4", func(p *Timing) { p.ResumeTTL = 20 * time.Minute }},
 		{"window", "invariant 5", func(p *Timing) { p.ScheduleWindow = 24 * time.Hour }},
+		{"window cooldown", "invariant 8a", func(p *Timing) { p.WindowCooldown = p.WindowLength }},
+		{"window install deadline", "invariant 8b", func(p *Timing) { p.WindowLength = p.InstallTimeout - UpgradeShutdownForceGrace }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -1,0 +1,148 @@
+package relay
+
+import (
+	"context"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+type updateWindow struct {
+	id, target           string
+	until, cooldownUntil time.Time
+	handedOff            bool
+}
+
+type updateWindowClose string
+
+const (
+	updateWindowExpired    updateWindowClose = "expired"
+	updateWindowSkipped    updateWindowClose = "skipped"
+	updateWindowTargetGone updateWindowClose = "target_gone"
+	updateWindowHandedOff  updateWindowClose = "handed_off"
+)
+
+func (s *daemonUpgradeScheduler) activeUpdateWindow(machineID string) updateWindow {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if state := s.machines[machineID]; state != nil && !state.window.handedOff {
+		return state.window
+	}
+	return updateWindow{}
+}
+
+// This timer is separate from composing and upgrade backoff retries, which can
+// be rescheduled independently while the window is open.
+func (a *App) scheduleUpdateWindowRetryLocked(machineID string, delay time.Duration) {
+	s := a.upgradeScheduler
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := s.stateLocked(machineID)
+	if state.windowRetry != nil {
+		state.windowRetry.Stop()
+	}
+	// poll-ok: activity changes drive dispatch; open, expiry and cooldown have one-shot deadlines.
+	state.windowRetry = time.AfterFunc(delay, func() { a.maybeDispatchDeferredUpgrade(machineID) })
+}
+
+func (a *App) maybeOpenUpdateWindowLocked(machineID, target string, now time.Time) {
+	if a.upgradeScheduler.isDraining(machineID) {
+		return
+	}
+	since, ok := a.upgradeWaiting.sinceOf(machineID, target)
+	if !ok {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		var err error
+		since, ok, err = a.upgradeWaiting.observe(ctx, machineID, true, false, now)
+		cancel()
+		if err != nil || !ok {
+			return
+		}
+	}
+	s := a.upgradeScheduler
+	s.mu.Lock()
+	state := s.stateLocked(machineID)
+	if state.window.id != "" && !state.window.handedOff {
+		s.mu.Unlock()
+		return
+	}
+	openAt := since.Add(fleetUpdatePolicy.WindowAfter)
+	if state.window.cooldownUntil.After(openAt) {
+		openAt = state.window.cooldownUntil
+	}
+	if now.Before(openAt) {
+		s.mu.Unlock()
+		a.scheduleUpdateWindowRetryLocked(machineID, openAt.Sub(now))
+		return
+	}
+	state.window = updateWindow{id: uuid.NewString(), target: target, until: now.Add(fleetUpdatePolicy.WindowLength)}
+	s.mu.Unlock()
+	a.scheduleUpdateWindowRetryLocked(machineID, fleetUpdatePolicy.WindowLength)
+	a.refreshMachineUpdateSnapshot(machineID, now)
+	a.broadcastFleet()
+}
+
+func (a *App) closeUpdateWindowLocked(machineID string, reason updateWindowClose, now time.Time) {
+	s := a.upgradeScheduler
+	s.mu.Lock()
+	state := s.machines[machineID]
+	if state == nil {
+		s.mu.Unlock()
+		return
+	}
+	window := state.window
+	if window.id == "" || window.handedOff {
+		if reason == updateWindowTargetGone && state.windowRetry != nil {
+			state.windowRetry.Stop()
+			state.windowRetry = nil
+		}
+		s.mu.Unlock()
+		return
+	}
+	if state.windowRetry != nil {
+		state.windowRetry.Stop()
+		state.windowRetry = nil
+	}
+	switch reason {
+	case updateWindowHandedOff:
+		state.window.handedOff = true
+	case updateWindowExpired, updateWindowSkipped:
+		state.window = updateWindow{cooldownUntil: now.Add(fleetUpdatePolicy.WindowCooldown)}
+	default:
+		state.window = updateWindow{}
+	}
+	s.mu.Unlock()
+
+	if reason != updateWindowHandedOff {
+		for _, sid := range a.sessions.RunningByMachine(machineID) {
+			session, ok := a.sessions.Get(sid)
+			if !ok {
+				continue
+			}
+			if kind, _ := a.shutdownKindOf(session); kind != "" {
+				a.stagedKick(sid, "window:"+window.id, true)
+			}
+		}
+	}
+	if reason == updateWindowExpired || reason == updateWindowSkipped {
+		a.scheduleUpdateWindowRetryLocked(machineID, fleetUpdatePolicy.WindowCooldown)
+	}
+	a.refreshMachineUpdateSnapshot(machineID, now)
+	a.broadcastFleet()
+}
+
+// updateWindowHolds returns the window gating ordinary sends to this idle
+// session. Delivery, including explicit interjection, uses its own gate.
+func (a *App) updateWindowHolds(session Session) updateWindow {
+	if turnStartBlockedReason(session, false) != turnStartOK {
+		return updateWindow{}
+	}
+	window := a.upgradeScheduler.activeUpdateWindow(session.MachineID)
+	if window.id == "" {
+		return updateWindow{}
+	}
+	if kind, _ := a.shutdownKindOf(session); kind == "" {
+		return updateWindow{}
+	}
+	return window
+}
