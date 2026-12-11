@@ -23,22 +23,25 @@ type GroupEvent struct {
 }
 
 type GroupView struct {
-	GroupID           string            `json:"groupId"`
-	Name              string            `json:"name"`
-	Purpose           string            `json:"purpose"`
-	MaxChars          int               `json:"maxChars"`
-	ModeratorMemberID string            `json:"moderatorMemberId,omitempty"`
-	Members           []GroupMemberView `json:"members"`
-	Topic             *GroupTopicView   `json:"topic,omitempty"`
-	NextSeq           uint64            `json:"nextSeq"`
-	Rev               uint64            `json:"rev"`
-	CreatedAt         time.Time         `json:"createdAt"`
-	Unread            uint64            `json:"unread,omitempty"`
-	LatestAt          time.Time         `json:"latestAt"`
+	GroupID           string                  `json:"groupId"`
+	Name              string                  `json:"name"`
+	Purpose           string                  `json:"purpose"`
+	MaxChars          int                     `json:"maxChars"`
+	ModeratorMemberID string                  `json:"moderatorMemberId,omitempty"`
+	Members           []GroupMemberView       `json:"members"`
+	Topic             *GroupTopicView         `json:"topic,omitempty"`
+	NextSeq           uint64                  `json:"nextSeq"`
+	Rev               uint64                  `json:"rev"`
+	CreatedAt         time.Time               `json:"createdAt"`
+	Unread            uint64                  `json:"unread,omitempty"`
+	LatestAt          time.Time               `json:"latestAt"`
+	LatestMinutes     *GroupLatestMinutesView `json:"latestMinutes,omitempty"`
 }
 
 type GroupMemberView struct {
 	MemberID       string     `json:"memberId"`
+	Kind           string     `json:"kind"`
+	DisplayName    string     `json:"displayName,omitempty"`
 	SessionID      string     `json:"sessionId,omitempty"`
 	MachineID      string     `json:"machineId"`
 	Name           string     `json:"name"`
@@ -89,7 +92,20 @@ type GroupMessageView struct {
 	Mentions       []string          `json:"mentions,omitempty"`
 	ToAll          bool              `json:"toAll"`
 	Meta           map[string]string `json:"meta,omitempty"`
+	Minutes        *GroupMinutesView `json:"minutes,omitempty"`
 	At             time.Time         `json:"at"`
+}
+
+type GroupMinutesView struct {
+	Path    string   `json:"path"`
+	Version int      `json:"version"`
+	Summary []string `json:"summary"`
+}
+
+type GroupLatestMinutesView struct {
+	GroupMinutesView
+	TopicID string `json:"topicId"`
+	Title   string `json:"title"`
 }
 
 type GroupFileView struct {

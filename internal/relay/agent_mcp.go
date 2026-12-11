@@ -26,6 +26,12 @@ func teamMemoryReadTool(name string) bool {
 }
 
 func (catalog relayToolCatalog) scope(name string) string {
+	if groupMethod(name) != "" {
+		if sessiontools.GroupToolReadOnly(name) {
+			return "machines.read"
+		}
+		return "sessions.write"
+	}
 	name = sessiontools.Canonical(name)
 	if sessiontools.IsMCPManagementSurface(name) {
 		if sessiontools.IsMCPServicePreview(name) {
@@ -168,6 +174,9 @@ func (a *App) agentToolPermitted(c agentCredential, name string) bool {
 
 // agentToolPermittedWith 是列工具与调用共用的判断；releaseOffered 由调用方先算好（列清单时只问一次）。
 func (a *App) agentToolPermittedWith(c agentCredential, name string, releaseOffered bool, access func(string) bool) bool {
+	if groupMethod(name) != "" && (len(c.Machines) != 0 || c.MachineMode == machineModeExhausted) {
+		return false
+	}
 	if a.teamPolicy().TeamToolHidden(name) || a.pluginToolUnavailable(name) {
 		return false
 	}
@@ -314,6 +323,11 @@ func (catalog relayToolCatalog) agentTools(c agentCredential, extraKinds ...stri
 			out = append(out, tool)
 		}
 	}
+	for _, tool := range append(sessiontools.GroupTools(), sessiontools.PlanTools()...) {
+		if len(c.Machines) == 0 && c.MachineMode != machineModeExhausted && catalog.allowed(c, tool.Name) {
+			out = append(out, tool)
+		}
+	}
 
 	for _, tool := range append(sessiontools.MachineEnrollTools(), sessiontools.CustomAgentTools()...) {
 		if catalog.allowed(c, tool.Name) {
@@ -385,6 +399,9 @@ func (a *App) agentToolCall(ctx context.Context, c agentCredential, name string,
 		return nil, beforeToolEffect(errors.New("scope_denied"))
 	}
 	ctx = withSessionToolAgent(ctx, c)
+	if method := groupMethod(name); method != "" {
+		return a.agentGroupTool(ctx, c, method, raw)
+	}
 	if name == sessiontools.OpenDeviceShell {
 		return a.openDeviceShell(ctx, c, raw)
 	}

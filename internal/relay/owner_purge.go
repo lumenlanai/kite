@@ -284,6 +284,9 @@ func (a *App) MachineSessionIDs(ids []string) []string {
 }
 
 func (a *App) PurgeResidentOwner(ctx context.Context, owner string, machines []string) error {
+	if err := a.purgeGroupOwner(ctx, owner); err != nil {
+		return err
+	}
 	if a.cache == nil {
 		return nil
 	}

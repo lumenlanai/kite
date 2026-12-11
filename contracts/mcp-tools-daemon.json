@@ -143,6 +143,9 @@
       "name": "kite_get_notice_refs"
     },
     {
+      "name": "kite_get_object_storage"
+    },
+    {
       "name": "kite_get_ops_call"
     },
     {
@@ -192,6 +195,57 @@
     },
     {
       "name": "kite_grant_action_dispatch"
+    },
+    {
+      "name": "kite_group_control"
+    },
+    {
+      "name": "kite_group_create"
+    },
+    {
+      "name": "kite_group_end_topic"
+    },
+    {
+      "name": "kite_group_get"
+    },
+    {
+      "name": "kite_group_list"
+    },
+    {
+      "name": "kite_group_list_files"
+    },
+    {
+      "name": "kite_group_pass"
+    },
+    {
+      "name": "kite_group_put_file"
+    },
+    {
+      "name": "kite_group_read_file"
+    },
+    {
+      "name": "kite_group_read_messages"
+    },
+    {
+      "name": "kite_group_say"
+    },
+    {
+      "name": "kite_group_start_topic"
+    },
+    {
+      "name": "kite_group_submit_minutes"
+    },
+    {
+      "name": "kite_group_to_action_draft"
+    },
+    {
+      "name": "kite_group_to_project_plan"
+    },
+    {
+      "name": "kite_group_update_members"
+    },
+    {
+      "name": "kite_group_wait"
     },
     {
       "name": "kite_handoff_task"
@@ -270,6 +324,9 @@
     },
     {
       "name": "kite_list_ops_resources"
+    },
+    {
+      "name": "kite_list_project_plans"
     },
     {
       "name": "kite_list_projects"
@@ -375,6 +432,9 @@
     },
     {
       "name": "kite_read_inbox"
+    },
+    {
+      "name": "kite_read_project_plan"
     },
     {
       "name": "kite_read_remote_file"
@@ -525,6 +585,9 @@
     },
     {
       "name": "kite_run_ssh_command"
+    },
+    {
+      "name": "kite_save_project_plan"
     },
     {
       "name": "kite_search_archives"

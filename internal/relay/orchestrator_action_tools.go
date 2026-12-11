@@ -201,6 +201,17 @@ func (a *App) handleActionToolRequest(originMachine string, frame wire.Frame) {
 	if request.Method == sessiontools.MethodWaitEvents {
 		toolTimeout = sessiontools.WaitEventsLocalMax + 5*time.Second
 	}
+	if request.Method == sessiontools.GroupWait {
+		var input struct {
+			TimeoutSec int `json:"timeoutSec"`
+		}
+		_ = json.Unmarshal(request.Arguments, &input)
+		wait := time.Duration(input.TimeoutSec) * time.Second
+		if wait <= 0 || wait > sessiontools.WaitEventsRemoteMax {
+			wait = sessiontools.WaitEventsRemoteMax
+		}
+		toolTimeout = wait + 5*time.Second
+	}
 	if request.Method == sessiontools.MethodGetSecretRequest {
 		toolTimeout = secretMCPWaitMax + 10*time.Second
 	}
@@ -282,7 +293,7 @@ func (a *App) handleActionToolRequest(originMachine string, frame wire.Frame) {
 	// 有人在看的会话里的智能体经本地 MCP 起、读、介入会话（经用户确认开放）：与远程智能体凭据同一条路
 	// （agentToolCall：同一套预览→确认、守门与审计），身份是「这个会话里的智能体」。领队 / 执行体（行动角色）
 	// 与无人值守的一次性调用一律拿不到——那会让无人值守的链路绕过 relay 的派发闸自起会话。
-	if sessiontools.IsWrite(request.Method) || sessiontools.IsSSHServerTool(request.Method) {
+	if sessiontools.IsWrite(request.Method) || sessiontools.IsSSHServerTool(request.Method) || groupMethod(request.Method) != "" {
 		owner, err := a.actionTrackingOwnerFor(originMachine, request.SessionID)
 		if err != nil {
 			finish(nil, actionError("session_identity_denied", "只有所有者的普通对话可以操作对话"))

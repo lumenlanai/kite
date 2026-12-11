@@ -1,6 +1,16 @@
 {
   "items": [
     {
+      "lane": "gr",
+      "name": "runGroupReconcile",
+      "phase": "main.runGroupReconcile"
+    },
+    {
+      "lane": "gr",
+      "name": "runGroupWorker",
+      "phase": "main.runGroupWorker"
+    },
+    {
       "lane": "sa",
       "name": "lifecycle.worker",
       "phase": "lifecycle.lifecycle.worker"

@@ -38,7 +38,9 @@ func (hostRuntime) Version() string { return buildVersion }
 func (h hostRuntime) Logger() *zap.Logger         { return h.a.log }
 func (h hostRuntime) Background() context.Context { return h.a.backgroundParent() }
 func (h hostRuntime) Env() ext.CoreEnv {
-	return coreEnv(h.a.cfg)
+	env := coreEnv(h.a.cfg)
+	env.GroupHumans = groupHumanPort{app: h.a}
+	return env
 }
 
 func coreEnv(cfg *Config) ext.CoreEnv {

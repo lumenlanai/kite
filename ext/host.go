@@ -125,6 +125,7 @@ type Ca2PurposeBinding interface {
 
 // CoreEnv 是核心规范化过的配置事实。S6 起字段只增不减。
 type CoreEnv struct {
+	GroupHumans            GroupHumanPort
 	Edition                string
 	Prod                   bool
 	WebAppBaseURL          string

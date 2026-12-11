@@ -895,5 +895,8 @@
   "resume.paged.heading": "接手第一步",
   "resume.paged.handoff": "先核对上面各个成员的对话此刻的状态（list_sessions），再挂上 wait_events 等成员的动静，然后处理「等用户」的待办，并按各个成员进展及时更新「达成条件」的状态与进度；需要用户拍板时用 request_review，并把待决项编号记到那条待办上。需要细节时读档案文件，不读本地路径；文件目录被裁剪时用 list_action_files 分页，证据链接按其固定版本读取。每做一个裁定、派出、审查、合入，都记一条运行记录。",
   "resume.paged.after_param": "分节续读游标，和 section 一起使用，取上页 next.arguments.after。",
-  "action.todos.details": "返回编号、版本、种类（do 网页上能办 / external 要到别处做 / decide 等你决定里的事）、关联入口、状态、谁标的完成，以及用户给每条的回复（含是否已送到主持）。"
+  "action.todos.details": "返回编号、版本、种类（do 网页上能办 / external 要到别处做 / decide 等你决定里的事）、关联入口、状态、谁标的完成，以及用户给每条的回复（含是否已送到主持）。",
+  "group.approval.question": "允许为群聊「{name}」添加成员吗？",
+  "group.approval.detail": "同意后云鸢会按申请把对话加入群聊。新开的对话会使用并发名额。",
+  "group.approval.applied": "已执行群聊成员申请。"
 }

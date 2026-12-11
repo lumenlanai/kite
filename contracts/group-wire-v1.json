@@ -26,7 +26,8 @@
         "rev": {"type": "number", "optional": false},
         "createdAt": {"type": "string", "optional": false},
         "unread": {"type": "number", "optional": true},
-        "latestAt": {"type": "string", "optional": false}
+        "latestAt": {"type": "string", "optional": false},
+        "latestMinutes": {"type": "GroupLatestMinutesView", "optional": true}
       }
     },
     "GroupMemberView": {
@@ -49,7 +50,9 @@
         "joinState": {"type": "string", "optional": false},
         "joinFailCode": {"type": "string", "optional": true},
         "model": {"type": "string", "optional": true},
-        "effort": {"type": "string", "optional": true}
+        "effort": {"type": "string", "optional": true},
+        "kind": {"type": "string", "optional": false},
+        "displayName": {"type": "string", "optional": true}
       }
     },
     "GroupTopicView": {
@@ -84,7 +87,8 @@
         "mentions": {"type": "string[]", "optional": true},
         "toAll": {"type": "boolean", "optional": false},
         "meta": {"type": "Record<string, string>", "optional": true},
-        "at": {"type": "string", "optional": false}
+        "at": {"type": "string", "optional": false},
+        "minutes": {"type": "GroupMinutesView", "optional": true}
       }
     },
     "GroupFileView": {
@@ -126,6 +130,22 @@
         "from": {"type": "PlanSourceView", "optional": false},
         "savedAt": {"type": "string", "optional": false},
         "markdown": {"type": "string", "optional": false}
+      }
+    },
+    "GroupMinutesView": {
+      "fields": {
+        "path": {"type": "string", "optional": false},
+        "version": {"type": "number", "optional": false},
+        "summary": {"type": "string[]", "optional": false}
+      }
+    },
+    "GroupLatestMinutesView": {
+      "fields": {
+        "path": {"type": "string", "optional": false},
+        "version": {"type": "number", "optional": false},
+        "summary": {"type": "string[]", "optional": false},
+        "topicId": {"type": "string", "optional": false},
+        "title": {"type": "string", "optional": false}
       }
     }
   }

@@ -39,6 +39,9 @@ func currentMCPToolRegistry() mcpToolRegistry {
 	for _, tool := range append(server.tools(), atMCPTools()...) {
 		add(tool.Name)
 	}
+	for _, tool := range append(sessiontools.GroupTools(), sessiontools.PlanTools()...) {
+		add(tool.Name)
+	}
 	// Profiles also register host probes that do not belong to the default
 	// attended surface. The inventory is the union of all actual profiles.
 	for _, tools := range [][]mcpTool{server.leadProfileTools(), server.workerProfileTools()} {
