@@ -359,6 +359,9 @@ const (
 	TypeContainerRunStarted         Type = "container.run.started"
 	TypeServerState                 Type = "server.state"
 	TypeFleetSnapshot               Type = "fleet.snapshot"    // 全量机群 + 会话 + 长空状态统计
+	TypeFleetDelta                  Type = "fleet.delta"       // 变化电脑的心跳字段
+	TypeFleetAgents                 Type = "fleet.agents"      // 变化电脑的智能体静态字段
+	TypeFleetSame                   Type = "fleet.same"        // 机群视图未变，保留刷新信号
 	TypeApprovalSnapshot            Type = "approval.snapshot" // 审批 Inbox 快照（pending + resolved + count）
 
 	// 跨机委派由 relay 校验授权，并将一台机器发出的请求路由到目标机器。

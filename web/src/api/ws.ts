@@ -33,7 +33,7 @@ import { SESSION_KIND_SHELL, SESSION_KIND_SSH } from '../wire/events'
 import { decodeTermOutputBinary, encodeTermInputBinary } from '../wire/binary'
 import { TermAckThrottle } from '../util/termAckThrottle'
 import { isDeviceReply, isInputNoticeCode, isMouseReport, mouseReportKind } from '../util/termReports'
-import type { FleetSnapshot } from '../wire/view'
+import type { FleetAgents, FleetDelta, FleetSnapshot } from '../wire/view'
 import { config } from './config'
 import { mockRunOptionRejection } from './validationFlags'
 import { mockLightAction } from './mockLightAction'
@@ -395,6 +395,7 @@ export class KiteSocket {
       if (config.termBinary) u.searchParams.set('termBinary', '1')
       // 会话分页声明：relay 据此只推没结束的会话 + 最近几条已结束的（较早的按页取），并用 session.removed 通知删除。
       u.searchParams.set('sessionPaging', '1')
+      u.searchParams.set('fleetDelta', '1')
       // 端到端流控声明：本端会对已消费（真正写入 xterm）的终端字节回 term.ack，
       // relay 据此做在途封顶——弱链路下不再让陈旧帧在内核缓冲堆成秒级（回显卡死 + 10s 写超时杀连接根因）。
       u.searchParams.set('termAck', '1')
@@ -426,6 +427,7 @@ export class KiteSocket {
     sock.onopen = () => {
       if (!live()) return
       this.retry = 0
+      this.fleet.resetAgentCache()
       // 连上 → 标连接面为在线（Topbar 收起断连指示、机群解除 stale 降级）。
       this.conn.markConnected()
       // watch 集全量上报：新连接在 relay 侧无 watch 态（默认全量转发），有终端在看
@@ -592,6 +594,21 @@ export class KiteSocket {
           this.session.reconcileFleetSessions(this.fleet.sessions)
           this.session.reconcileKillSessions(this.fleet.sessions)
         }
+        break
+      case 'fleet.delta':
+        this.fleet.applyDelta(f.payload as FleetDelta)
+        this.session.reconcileFleetSessions(this.fleet.sessions)
+        this.session.reconcileKillSessions(this.fleet.sessions)
+        break
+      case 'fleet.agents':
+        this.fleet.applyAgents(f.payload as FleetAgents)
+        this.session.reconcileFleetSessions(this.fleet.sessions)
+        this.session.reconcileKillSessions(this.fleet.sessions)
+        break
+      case 'fleet.same':
+        this.fleet.markSame()
+        this.session.reconcileFleetSessions(this.fleet.sessions)
+        this.session.reconcileKillSessions(this.fleet.sessions)
         break
       case 'container.state':
         this.containers.apply(f.payload as ContainerState)
