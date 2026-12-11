@@ -15,7 +15,7 @@ import type { ConvCompacting, ConvDelta, ConvIndex, ConvItem, ConvLive, ConvReco
 //     （= detached，缓存不含尾部）。超上限时从离视口远的那一端整块卸下。取快照走每会话一条请求队列：同一时刻只有一个在途，
 //     相邻两次间隔 ≥ REQUEST_GAP_MS，按 latest > jump > 视口那一侧 > 另一侧 > index 的优先级出队。
 const REQUEST_GAP_MS = 1100 // relay 侧每连接每会话 1 秒 1 次，间隔略放宽
-const REQUEST_TIMEOUT_MS = 15000
+export const REQUEST_TIMEOUT_MS = 15000
 export const FIRST_PAINT_LIMIT = 60
 // 限流 / 忙这类瞬时拒绝最多重发几次；服务端没回音不重发（答不了的情形服务端都会回否定码）。
 const REQUEST_RETRIES = 3

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
-import { CACHE_MAX_ITEMS, EVICT_CHUNK, KEEP_AROUND, useConvStore, type ConvTransport, type SnapshotWindow } from './conv'
+import { CACHE_MAX_ITEMS, EVICT_CHUNK, KEEP_AROUND, REQUEST_TIMEOUT_MS, useConvStore, type ConvTransport, type SnapshotWindow } from './conv'
 import { setConvCacheAccount, setConvCacheBackendForTest, type CachedConv, type ConvCacheBackend } from '../util/convCache'
 import { CONV_FEATURE_NAV_V1, type ConvDelta, type ConvIndex, type ConvItem, type ConvSnapshot, type ConvSupport } from '../wire/events'
 
@@ -116,7 +116,7 @@ describe('F-S2 跳转', () => {
     const t = setup()
     await opened(t, range(500, 700), { olderSeq: 500 })
     t.conv.jumpTo('s1', 'live', 100)
-    await vi.advanceTimersByTimeAsync(1200 + 6100)
+    await vi.advanceTimersByTimeAsync(1200 + REQUEST_TIMEOUT_MS + 100)
     expect(t.e().jump).toEqual({ seq: 100, state: 'failed' })
   })
 })
@@ -214,10 +214,15 @@ describe('F-S4 卸载', () => {
     await vi.advanceTimersByTimeAsync(2100)
     const written = t.map.get('u1:s1:live') as CachedConv
     expect(written.items[written.items.length - 1]!.seq).toBe(2000)
+    // 首屏之后另取的索引先回包，翻页请求才轮得到。
+    const indexRequest = t.last()
+    expect(indexRequest.window).toEqual({ indexOnly: true })
+    t.reply(indexRequest, { index: index() })
     // 往上翻到顶附近：视口在 601..640，补进来 600 条后超上限，离视口远的是底部。
     t.conv.setViewport('s1', 'live', { lo: 601, hi: 640, guardLo: 601, guardHi: 800 })
     t.conv.loadOlder('s1')
     await vi.advanceTimersByTimeAsync(1200)
+    expect(t.last().window).toMatchObject({ beforeSeq: 601 })
     t.reply(t.last(), { items: range(1, 600), olderSeq: 0 })
     const e = t.e()
     expect(e.items).toHaveLength(1400)
