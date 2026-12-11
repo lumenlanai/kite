@@ -129,6 +129,10 @@ install -m 0600 /var/lib/kite-relay/keys/mysql-password "$config/mysql/relay-pas
     cat "$config/mysql/root-password"
 } > "$config/mysql/client.cnf.new"
 mv -T "$config/mysql/client.cnf.new" "$config/mysql/client.cnf"
+# 999 is the uid of the mysql user inside the mysql:8.0.13 image; its entrypoint
+# drops to that user before reading MYSQL_*_PASSWORD_FILE.
+mysql_uid=999
+chown "$mysql_uid:$mysql_uid" "$config/mysql" "$config/mysql/root-password" "$config/mysql/relay-password"
 
 cat > "$config/relay.env.new" <<ENV
 KITE_RELAY_EDITION=solo
