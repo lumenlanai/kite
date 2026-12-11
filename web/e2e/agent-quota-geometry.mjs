@@ -21,6 +21,8 @@ const STATES = [
   { name: 'balanceOut', text: '余额已用完', resp: () => ({ buckets: null, balances: [{ currency: 'CNY', amount: '0.00', exhausted: true }] }) },
   { name: 'unsupported', text: '无额度信息', resp: () => ({ status: 'unsupported', errorCode: 'agent_quota_not_exported', buckets: null, fetchedAtMs: null }) },
   { name: 'manual', text: '点刷新查看额度', resp: () => ({ status: 'unavailable', errorCode: 'refresh_on_request', buckets: null, fetchedAtMs: null }) },
+  // Grok 没用 grok.com 账号登录：芯片写字「额度无法获取」，不留空白。
+  { name: 'grokLogin', text: '额度无法获取', resp: () => ({ status: 'not_logged_in', errorCode: 'grok_login_required', buckets: null, fetchedAtMs: null }) },
 ]
 
 // 量「其它元素」：芯片所在行的其它子元素（上下位置与高度；芯片宽度变了，左右可以跟着让）、对话列表、输入框（整块位置与大小）。
@@ -118,6 +120,51 @@ for (const st of SHELL_STATES) {
     failures.push(`终端段 ${st.name}: ${error.message}`)
   } finally {
     await page.close()
+  }
+}
+// 「编码工具」安装进度：同一台电脑（PC-A）的 OpenCode 一行在 还没有数字 / 有总量 / 只知道已下载量 / 下载完成 四种进度下，
+// 每一行的位置与高度完全相同（进度只在那一行原位置以文字显示），且那一行始终单行。
+const INSTALL_STATES = [
+  { name: 'noSize', mockFleet: 'installNoSize', text: '正在安装…' },
+  { name: 'total', mockFleet: 'install', text: '正在安装… 已下载 42 MB / 98 MB（42%）' },
+  { name: 'doneOnly', mockFleet: 'installDoneOnly', text: '正在安装… 已下载 5 MB' },
+  { name: 'complete', mockFleet: 'installComplete', text: '正在安装… 下载已完成' },
+]
+for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+  const label = `${viewport.width}x${viewport.height}`
+  let installBase = null
+  for (const st of INSTALL_STATES) {
+    const page = await browser.newPage({ viewport, locale: 'zh-CN' })
+    try {
+      const url = new URL('/devices', origin)
+      url.search = new URLSearchParams({ mock: '1', mockFleet: st.mockFleet })
+      await page.goto(url.href)
+      await page.getByTestId('dev-pc').filter({ has: page.locator('.dv-id b', { hasText: /^PC-A$/ }) }).click({ timeout: 30000 })
+      await page.getByTestId('agent-tools-more').click({ timeout: 30000 })
+      const line = page.locator('[data-testid="agent-tools-dialog"] [data-testid="ail-state-opencode"]')
+      await line.waitFor({ timeout: 10000 })
+      await page.evaluate(() => document.fonts.ready)
+      const got = await page.evaluate(() => {
+        const dialog = document.querySelector('[data-testid="agent-tools-dialog"]')
+        const rect = (e) => { const b = e.getBoundingClientRect(); return { t: +b.top.toFixed(1), h: +b.height.toFixed(1) } }
+        return {
+          rows: [...dialog.querySelectorAll('.ail-row')].map(rect),
+          line: rect(dialog.querySelector('[data-testid="ail-state-opencode"]')),
+          text: dialog.querySelector('[data-testid="ail-state-opencode"]').textContent.replace(/\s+/g, ' ').trim(),
+          bars: dialog.querySelectorAll('.ail-bar').length,
+        }
+      })
+      await page.screenshot({ path: path.join(out, `${label}-install-${st.name}.png`) })
+      check(got.text === st.text, `${label} 安装进度 ${st.name}: 文字不对：${got.text}`)
+      check(got.line.h <= 21, `${label} 安装进度 ${st.name}: 状态行不是单行（高 ${got.line.h}）`)
+      check(got.bars === 0, `${label} 安装进度 ${st.name}: 页面里还有进度条元素`)
+      installBase ??= got.rows
+      check(JSON.stringify(got.rows) === JSON.stringify(installBase), `${label} 安装进度 ${st.name}: 各行位置或高度变了 ${JSON.stringify([installBase, got.rows])}`)
+    } catch (error) {
+      failures.push(`${label} 安装进度 ${st.name}: ${error.message}`)
+    } finally {
+      await page.close()
+    }
   }
 }
 await browser.close()

@@ -88,7 +88,10 @@ const timeText = (ms: number) => new Date(ms).toLocaleTimeString(locale.value ==
 function statusText(v: InstallView): string {
   switch (v.state) {
     case 'installing':
-      return v.progress ? t('install.state.installing', { done: v.progress.done, total: v.progress.total }) : t('install.state.installingNoSize')
+      if (!v.progress) return t('install.state.installingNoSize')
+      if (v.progress.complete) return t('install.state.installingComplete')
+      if (v.progress.pct === null) return t('install.state.installingDoneOnly', { done: v.progress.done })
+      return t('install.state.installing', { done: v.progress.done, total: v.progress.total, pct: v.progress.pct })
     case 'installed':
       return v.selfInstalled ? (v.version ? t('install.state.selfInstalled', { version: v.version }) : t('install.state.selfInstalledNoVersion')) : t('install.state.installed', { version: v.version })
     case 'updateAvailable':
@@ -98,10 +101,6 @@ function statusText(v: InstallView): string {
     default:
       return t('install.state.notInstalled')
   }
-}
-const progressPct = (v: InstallView, r: Row) => {
-  const p = r.agent.installProgress
-  return v.progress && p && p.totalBytes > 0 ? Math.min(100, Math.round((p.doneBytes / p.totalBytes) * 100)) : 0
 }
 // 升级时正在进行的对话不受影响：有可升级或正在升级的一家时在底下说一句。
 const showKept = computed(() => views.value.some(({ view }) => view.state === 'updateAvailable' || (view.state === 'installing' && view.version !== '')))
@@ -132,11 +131,10 @@ const showKept = computed(() => views.value.some(({ view }) => view.state === 'u
               @click="managedFor = row"
             >{{ t('install.action.useManaged') }}</button>
           </span>
-          <span class="ail-st" :class="{ bad: view.state === 'failed' }" role="status" :data-testid="`ail-state-${row.key}`">
+          <span class="ail-st" :class="{ bad: view.state === 'failed' }" role="status" :title="view.state === 'installing' ? statusText(view) : undefined" :data-testid="`ail-state-${row.key}`">
             <i v-if="view.state === 'installing'" class="ail-spin" aria-hidden="true"></i>
             <span class="ail-txt"><template v-for="[head, tail] in [splitTail(statusText(view))]" :key="head + tail">{{ head }}<span class="nw">{{ tail }}</span></template></span>
           </span>
-          <span v-if="view.state === 'installing' && view.progress" class="ail-bar" aria-hidden="true"><b :style="{ width: progressPct(view, row) + '%' }"></b></span>
           <span v-if="view.state === 'failed' && view.retryAt" class="ail-sub" :data-testid="`ail-retry-${row.key}`">{{ t('install.retryAt', { time: timeText(view.retryAt) }) }}</span>
           <span v-if="notes[row.key]" class="ail-sub bad" role="status" :data-testid="`ail-note-${row.key}`">{{ notes[row.key] }}</span>
           <div v-if="hasKeyRow(row)" class="ail-key" :data-testid="`ail-key-${row.key}`">
@@ -173,13 +171,13 @@ const showKept = computed(() => views.value.some(({ view }) => view.state === 'u
 .ail-name { grid-column: 1; min-width: 0; font-size: 13.5px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ail-acts { grid-column: 2; grid-row: 1; display: flex; justify-content: flex-end; min-width: 0; }
 .ail-acts .wb-btn { white-space: normal; text-align: center; max-width: 100%; line-height: 1.35; padding: 5px 11px; }
-.ail-st { grid-column: 1 / -1; display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: 12.5px; line-height: 1.6; color: var(--ink-2); text-wrap: pretty; overflow-wrap: anywhere; }
+.ail-st { grid-column: 1 / -1; display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: 12.5px; line-height: 1.6; color: var(--ink-2); text-wrap: pretty; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+/* 安装中这一行始终单行：进度数字变化、出现，都不改变这一行与其它行的位置和高度；放不下时末尾省略，悬停看全文。 */
+.ail-row[data-state="installing"] .ail-txt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ail-st.bad { color: var(--warn-ink, #b7791f); }
 .ail-sub { grid-column: 1 / -1; font-size: 12px; line-height: 1.6; color: var(--ink-faint); text-wrap: pretty; overflow-wrap: anywhere; }
 .ail-sub.bad { color: var(--warn-ink, #b7791f); }
 .ail-key { grid-column: 1 / -1; min-width: 0; font-size: 12.5px; line-height: 1.6; }
-.ail-bar { grid-column: 1 / -1; display: block; height: 4px; border-radius: 2px; background: var(--paper-3); overflow: hidden; }
-.ail-bar b { display: block; height: 100%; background: var(--azure); border-radius: 2px; transition: width .3s; }
 .ail-kept { margin: 8px 0 0; font-size: 12px; line-height: 1.6; color: var(--ink-faint); text-wrap: pretty; overflow-wrap: anywhere; }
 .ail-txt { min-width: 0; }
 .nw { white-space: nowrap; }
@@ -191,7 +189,7 @@ const showKept = computed(() => views.value.some(({ view }) => view.state === 'u
   .ail-row { grid-template-columns: 9.5rem minmax(0, 1fr) auto; }
   .ail-acts { grid-column: 3; }
   .ail-st { grid-column: 2; grid-row: 1; }
-  .ail-sub, .ail-bar { grid-column: 2 / 3; }
+  .ail-sub { grid-column: 2 / 3; }
   .ail-key { grid-column: 2 / -1; }
 }
 </style>
