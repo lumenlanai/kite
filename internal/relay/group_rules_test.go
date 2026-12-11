@@ -239,6 +239,106 @@ func TestGroupControlRoundsBudgetPause(t *testing.T) {
 }
 
 func TestGroupMentionBroadcastAndLengthLimit(t *testing.T) {
+	t.Run("claims_only_the_turn_opened_by_its_delivery", func(t *testing.T) {
+		app := newTestApp()
+		go app.runGroupWorker(t.Context())
+		const machine, shared = "group-claim", "group-claim-shared"
+		dc := seedOwnedMachine(app, groupTestOwner, machine, "")
+		for _, sid := range []string{shared, "group-claim-a", "group-claim-b"} {
+			seedTUISession(t, app, machine, sid, "claude-code")
+		}
+		api := groupHTTPFor(t, app)
+		first := api.create(shared, "group-claim-a")
+		fromFirst, other := groupReadDelivery(t, dc), groupReadDelivery(t, dc)
+		if other.SessionID == shared {
+			fromFirst = other
+		}
+		if fromFirst.SessionID != shared {
+			t.Fatalf("first group did not send its shared member an ask: %+v", fromFirst)
+		}
+		state, err := app.groups.store.get(t.Context(), groupTestOwner, first.GroupID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		member := groupMemberBySession(state, shared)
+		ask := state.Asks[member.ID]
+		hash := sha256.Sum256([]byte(groupTestOwner + "\x00" + shared + "\x00group:" + ask.ID))
+		want := fmt.Sprintf("delivery:%x", hash)
+		if ask.ID == "" || fromFirst.DeliveryID != want {
+			t.Fatalf("daemon delivery ID = %s, want %s", fromFirst.DeliveryID, want)
+		}
+		fromFirst = groupReadyDelivery(t, app, dc, machine, fromFirst)
+		opened, ok := app.sessions.TurnStartedBy(shared, fromFirst.Generation)
+		if !ok || opened != want {
+			t.Fatalf("turn start = %q, want %q", opened, want)
+		}
+		app.noteSessionDelivered(machine, wire.TermDelivered{
+			SessionID: shared, DeliveryID: fromFirst.DeliveryID,
+			Generation: fromFirst.Generation, Outcome: wire.DeliverDelivered,
+		})
+
+		second := api.create(shared, "group-claim-b")
+		secondSibling := groupReadDelivery(t, dc)
+		if secondSibling.SessionID != "group-claim-b" {
+			t.Fatalf("second group jumped the first group ask: %+v", secondSibling)
+		}
+		const ownedReply = "这条答复只属于甲群"
+		groupFinishDelivery(t, app, dc, machine, fromFirst, ownedReply)
+		fromSecond := groupReadDelivery(t, dc)
+		if fromSecond.SessionID != shared {
+			t.Fatalf("unexpected second group delivery: %+v", fromSecond)
+		}
+
+		groupWaitView(t, api, "/v1/groups/"+first.GroupID, func(g wire.GroupView) bool {
+			for _, member := range g.Members {
+				if member.SessionID == shared {
+					return member.State == "read"
+				}
+			}
+			return false
+		})
+		history := func(groupID string) []wire.GroupMessageView {
+			var page struct{ Messages []wire.GroupMessageView }
+			api.toolOK("kite_group_read_messages", map[string]any{"groupId": groupID}, &page)
+			return page.Messages
+		}
+		ownedReplies := 0
+		for _, message := range history(first.GroupID) {
+			if message.Text == ownedReply {
+				ownedReplies++
+			}
+		}
+		if ownedReplies != 1 {
+			t.Fatalf("group owning the turn received %d copies of its reply", ownedReplies)
+		}
+
+		fromSecond = groupReadyDelivery(t, app, dc, machine, fromSecond)
+		app.noteSessionDelivered(machine, wire.TermDelivered{
+			SessionID: shared, DeliveryID: fromSecond.DeliveryID, Generation: fromSecond.Generation, Outcome: wire.DeliverDelivered,
+		})
+		const legacyReply = "无代际答复"
+		groupDaemonFrame(t, app, dc, machine, wire.TypeTurnDone, wire.TurnDone{
+			SessionID: shared, Code: "success", Message: legacyReply,
+		})
+		for _, message := range history(second.GroupID) {
+			if message.Text == ownedReply || message.Text == legacyReply {
+				t.Fatalf("second group attributed an unowned turn: %+v", message)
+			}
+		}
+		const explicitReply = "乙群使用工具作答"
+		response := mcpTestCall(t, app, dc, shared, "kite_group_say", map[string]any{
+			"groupId": second.GroupID, "text": explicitReply, "idempotencyKey": "manual-answer",
+		})
+		if response.Status != wire.ActionToolStatusOK {
+			t.Fatalf("manual second group answer: %+v", response)
+		}
+		for _, message := range history(second.GroupID) {
+			if message.Text == explicitReply {
+				return
+			}
+		}
+		t.Fatal("second group did not store its explicit reply")
+	})
 	app := newTestApp()
 	store, _ := groupFileTestStore(t, "local")
 	app.groupObjects = newObjectStorage(store, "")
@@ -412,67 +512,7 @@ func TestGroupMentionBroadcastAndLengthLimit(t *testing.T) {
 		}
 		return true
 	})
-	api.toolOK("kite_group_say", map[string]any{
-		"groupId": group.GroupID, "text": "甲群指定问题", "mentions": []string{target.MemberID},
-	}, nil)
-	fromFirstGroup := groupReadDelivery(t, dc)
-	state, err := app.groups.store.get(t.Context(), groupTestOwner, group.GroupID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	createdAsk := state.Asks[target.MemberID]
-	hash := sha256.Sum256([]byte(groupTestOwner + "\x00" + target.SessionID + "\x00group:" + createdAsk.ID))
-	if want := fmt.Sprintf("delivery:%x", hash); fromFirstGroup.DeliveryID != want {
-		t.Fatalf("daemon delivery ID = %s, want %s", fromFirstGroup.DeliveryID, want)
-	}
-	fromFirstGroup = groupReadyDelivery(t, app, dc, machine, fromFirstGroup)
-	opened, ok := app.sessions.TurnStartedBy(target.SessionID, fromFirstGroup.Generation)
-	if want := fmt.Sprintf("delivery:%x", hash); !ok || opened != want {
-		t.Fatalf("turn start = %q, want %q", opened, want)
-	}
-	app.noteSessionDelivered(machine, wire.TermDelivered{
-		SessionID: fromFirstGroup.SessionID, DeliveryID: fromFirstGroup.DeliveryID,
-		Generation: fromFirstGroup.Generation, Outcome: wire.DeliverDelivered,
-	})
-	var secondGroup wire.GroupView
-	api.json(http.MethodPost, "/v1/groups", map[string]any{
-		"name": "另一个群", "topic": "乙群话题", "members": map[string]any{"pick": []string{"group-rules-a", "group-rules-b"}},
-		"idempotencyKey": "second-group",
-	}, &secondGroup)
-	other := groupReadDelivery(t, dc)
-	if other.SessionID == target.SessionID {
-		t.Fatalf("second group jumped the first group ask: %+v", other)
-	}
-	groupFinishDelivery(t, app, dc, machine, other, "跳过")
-	groupFinishDelivery(t, app, dc, machine, fromFirstGroup, "这条答复只属于甲群")
-	fromSecondGroup := groupReadDelivery(t, dc)
-	if fromSecondGroup.SessionID != target.SessionID {
-		t.Fatalf("unexpected second group delivery: %+v", fromSecondGroup)
-	}
-	groupWaitView(t, api, path, func(g wire.GroupView) bool {
-		for _, member := range g.Members {
-			if member.MemberID == target.MemberID {
-				return member.State == "read"
-			}
-		}
-		return false
-	})
-	groupDaemonFrame(t, app, dc, machine, wire.TypeTurnDone, wire.TurnDone{
-		SessionID: target.SessionID, Code: "success", Message: "无代际答复",
-	})
-	var otherHistory struct{ Messages []wire.GroupMessageView }
-	api.toolOK("kite_group_read_messages", map[string]any{"groupId": secondGroup.GroupID}, &otherHistory)
-	for _, message := range otherHistory.Messages {
-		if strings.Contains(message.Text, "只属于甲群") || message.Text == "无代际答复" {
-			t.Fatalf("second group attributed an unowned turn: %+v", message)
-		}
-	}
-	response := mcpTestCall(t, app, dc, target.SessionID, "kite_group_say", map[string]any{
-		"groupId": secondGroup.GroupID, "text": "乙群使用工具作答", "idempotencyKey": "manual-answer",
-	})
-	if response.Status != wire.ActionToolStatusOK {
-		t.Fatalf("manual second group answer: %+v", response)
-	}
+
 }
 
 type groupTestExternalAccess struct{}
