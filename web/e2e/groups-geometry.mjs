@@ -28,7 +28,7 @@ const GROUP = {
 }
 const msg = (seq, kind, authorKind, text, extra = {}) => ({ seq, topicId: 't1', kind, authorKind, text, truncated: false, toAll: authorKind === 'owner', at: NOW, ...extra })
 const MESSAGES = [
-  msg(1, 'system', 'system', '', { meta: { code: 'topic_start', title: '要不要换队列' } }),
+  msg(1, 'system', 'system', 'topic_start', { meta: { title: '要不要换队列' } }),
   msg(2, 'say', 'owner', '先说说各自倾向，不 @ 人就是问全群'),
   msg(3, 'say', 'member', '我倾向换，理由是积压时更好扩', { authorMemberId: 'a' }),
   msg(4, 'minutes', 'system', '', { authorMemberId: 'a', minutes: { path: MINUTES.path, version: MINUTES.version, summary: MINUTES.summary } }),
@@ -125,7 +125,8 @@ for (const theme of ['light', 'dark']) {
       const openGroup = async () => {
         await page.goto(`${origin}/actions?mock=1`, { waitUntil: 'load' })
         await page.getByTestId('ac-group-card').first().waitFor({ timeout: 40_000 })
-        await page.getByTestId('ac-group-card').first().dispatchEvent('click')
+        const card = page.getByTestId('ac-group-card').first()
+        await card.click({ timeout: 5000 }).catch(() => card.dispatchEvent('click'))
         await page.getByTestId('group-pane').waitFor({ timeout: 20_000 })
         await page.getByTestId('group-flow-col').waitFor({ timeout: 10_000 })
         await page.waitForTimeout(500)

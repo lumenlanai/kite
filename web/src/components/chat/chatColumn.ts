@@ -30,9 +30,12 @@ export function useChatColumn(root: Ref<HTMLElement | null>) {
   function measure() {
     layout.value = chatColumnOf(root.value?.clientWidth ?? 0)
   }
+  let attached: HTMLElement | null = null
   function attach(el: HTMLElement | null) {
+    if (el === attached) return
     ro?.disconnect()
     ro = null
+    attached = el
     if (!el) return
     measure()
     if (typeof ResizeObserver !== 'undefined') {
