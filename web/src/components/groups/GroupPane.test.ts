@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import { reloadAsideState } from '../../composables/useAsideState'
 import { locale } from '../../i18n'
 import { useGroupsStore } from '../../stores/groups'
 import type { GroupMemberView, GroupMessageView, GroupTopicView, GroupView } from '../../wire/events'
@@ -64,6 +65,8 @@ describe('群聊页（成员状态、头像细圈、纪要卡与全文预览、�
   beforeEach(() => {
     locale.value = 'zh'
     setActivePinia(createPinia())
+    localStorage.setItem('kite.conv.asideCollapsed', '0')
+    reloadAsideState()
   })
   afterEach(() => { document.body.innerHTML = '' })
 
@@ -123,6 +126,17 @@ describe('群聊页（成员状态、头像细圈、纪要卡与全文预览、�
     expect(h.loadAgents).toHaveBeenCalledTimes(1)
     expect(avatars.find('[data-testid="group-member"] img.lg').attributes('src')).toBe('/icons/agents/claude-code.svg')
     expect(avatars.findAll('[data-testid="group-member"]')[1]!.find('i.lg').attributes('style')).toContain('/icons/wb/agent.svg')
+
+    // 右栏与对话页同一份收起记忆：收起后只剩展开钮，记忆写进同一个键；展开后成员栏回来。
+    const aside = await pane(view([member({ memberId: 'a' })], topic()))
+    expect(aside.find('[data-testid="group-aside"]').attributes('data-collapsed')).toBe('0')
+    await aside.find('[data-testid="group-aside-collapse"]').trigger('click')
+    expect(aside.find('[data-testid="group-aside"]').attributes('data-collapsed')).toBe('1')
+    expect(aside.find('[data-testid="group-member"]').exists()).toBe(false)
+    expect(localStorage.getItem('kite.conv.asideCollapsed')).toBe('1')
+    await aside.find('[data-testid="group-aside-expand"]').trigger('click')
+    expect(aside.find('[data-testid="group-member"]').exists()).toBe(true)
+    aside.unmount()
     avatars.unmount()
 
     // 头像细圈取值只有在想 / 入群中 = run、没开起来 = bad；外部成员不画；左栏群卡片没有任何状态边框，话题结束后第三行是纪要摘要。

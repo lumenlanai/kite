@@ -66,7 +66,7 @@ const NEW_ELEMENTS = ['.gc-name b', '.gc-state', '.gc-last', '.gc-time', '.gp-he
 
 for (const theme of ['light', 'dark']) {
   const ctx = await browser.newContext({ viewport: { width: 1366, height: 860 }, locale: 'zh-CN', colorScheme: theme })
-  await ctx.addInitScript(([t]) => { try { localStorage.setItem('kite.theme', t); localStorage.setItem('kite.lang', 'zh') } catch { /* 无存储时按浏览器设置 */ } }, [theme])
+  await ctx.addInitScript(([t]) => { try { localStorage.setItem('kite.theme', t); localStorage.setItem('kite.lang', 'zh'); localStorage.setItem('kite.conv.asideCollapsed', '0') } catch { /* 无存储时按浏览器设置 */ } }, [theme])
   const page = await ctx.newPage()
   let sendFails = true
   let ended = false
@@ -113,6 +113,48 @@ for (const theme of ['light', 'dark']) {
     check(side.mineRight < 40 && side.mineLeft > side.otherLeft + 100, `${theme}: 你的发言没有靠右 ${JSON.stringify(side)}`)
     check(side.aligned <= 1, `${theme}: 消息区与输入区没有对齐在同一栏 ${JSON.stringify(side)}`)
     await page.screenshot({ path: path.join(out, `${theme}-pane.png`) })
+
+    // 与对话页的左右边界一致：1440 与 390 两种宽度下，群聊页的页头、消息区、输入区排在对话页同一栏里（栏宽、栏距、栏内留白）。
+    // 期望值按对话页的规则独立算：不到 780 占满、留白 16；否则栏宽 = min(860, 宽 − 96)、居中、留白 20。
+    if (theme === 'light') {
+      const want = (w) => (w < 780 ? { left: 0, right: 0, pad: 16 } : (() => { const col = Math.min(860, w - 96); const left = Math.round((w - col) / 2); return { left, right: w - left - col, pad: 20 } })())
+      const edges = ([mainSel, colSel, boxSel]) => {
+        const m = document.querySelector(mainSel)
+        const mr = m.getBoundingClientRect()
+        const c = document.querySelector(colSel)
+        const cr = c.getBoundingClientRect()
+        const b = document.querySelector(boxSel).getBoundingClientRect()
+        return { w: m.clientWidth, left: cr.left - mr.left, right: mr.right - cr.right, pad: parseFloat(getComputedStyle(c).paddingLeft), boxLeft: b.left - mr.left, boxRight: mr.right - b.right }
+      }
+      for (const vp of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+        const tag = `${vp.width}`
+        await page.setViewportSize(vp)
+        await page.waitForTimeout(500)
+        const gp = await page.evaluate(edges, ['.gp-main', '.gp-head', '.gp-compose'])
+        const w = want(gp.w)
+        check(Math.abs(gp.left - w.left) <= 1 && Math.abs(gp.right - w.right) <= 1 && gp.pad === w.pad, `${tag}: 群聊页的栏与对话页的规则不一致 ${JSON.stringify({ gp, w })}`)
+        check(Math.abs(gp.boxLeft - (w.left + w.pad)) <= 1 && Math.abs(gp.boxRight - (w.right + w.pad)) <= 1, `${tag}: 输入区没有排进对话栏 ${JSON.stringify({ gp, w })}`)
+        const cp = await ctx.newPage()
+        await cp.setViewportSize(vp)
+        await cp.goto(`${origin}/actions?${new URLSearchParams({ mock: '1', task: 'task:t_login', session: 's_lead', chatDemo: 'dsh-layout' })}`)
+        const composer = cp.getByTestId('chat-composer')
+        const easy = cp.getByTestId('uimode-pick-easy')
+        const toChat = cp.getByTestId('stage-to-chat')
+        const more = cp.getByTestId('stage-more')
+        await composer.or(easy).or(toChat).or(more).first().waitFor({ timeout: 30_000 })
+        if (await easy.isVisible()) await easy.click()
+        if (!(await composer.isVisible()) && (await more.isVisible())) await more.click()
+        if (await toChat.isVisible()) await toChat.click()
+        await composer.waitFor({ timeout: 30_000 })
+        await cp.waitForTimeout(500)
+        const chat = await cp.evaluate(edges, ['.chv', '.chv-foot .chv-col', '[data-testid="chat-composer"]'])
+        const cw = want(chat.w)
+        check(Math.abs(chat.left - cw.left) <= 1 && Math.abs(chat.right - cw.right) <= 1 && chat.pad === cw.pad, `${tag}: 对话页的栏与规则不一致 ${JSON.stringify({ chat, cw })}`)
+        await cp.close()
+      }
+      await page.setViewportSize({ width: 1366, height: 860 })
+      await page.waitForTimeout(300)
+    }
 
     // 提示不占位：发送被拒 → 浮层提示出现 → 消失，前后版面一致，页内没有多出节点。
     const before = JSON.stringify(await page.evaluate(measure))
@@ -165,8 +207,10 @@ for (const theme of ['light', 'dark']) {
     const mc = await page.evaluate(() => {
       const f = document.querySelector('.gp-flow')
       const c = document.querySelector('[data-testid="group-minutes-card"]').getBoundingClientRect()
-      const l = f.getBoundingClientRect().left + f.clientLeft
-      return { left: c.left - l, right: l + f.clientWidth - c.right, width: c.width }
+      const st = getComputedStyle(f)
+      const l = f.getBoundingClientRect().left + f.clientLeft + parseFloat(st.paddingLeft)
+      const r = f.getBoundingClientRect().left + f.clientLeft + f.clientWidth - parseFloat(st.paddingRight)
+      return { left: c.left - l, right: r - c.right, width: c.width }
     })
     check(Math.abs(mc.left - mc.right) <= 2 && mc.width <= 521, `${theme}: 纪要卡没有居中或太宽 ${JSON.stringify(mc)}`)
 

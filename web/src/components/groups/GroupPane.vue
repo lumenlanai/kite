@@ -7,9 +7,10 @@ import './groupsTone.css'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { downloadGroupFile, type GroupFileRef } from '../../api/groupFiles'
-import { chatColumn } from '../../util/chatLayout'
+import { chatColumn } from '../../util/chatColumn'
 import { groupErrorText, groupsApi, plansApi } from '../../api/groups'
-import { locale } from '../../i18n'
+import { useAsideState } from '../../composables/useAsideState'
+import { locale, t } from '../../i18n'
 import { chatMessages } from '../../i18n/chat'
 import { chatStagedMessages } from '../../i18n/chatStaged'
 import { useDeliveriesStore } from '../../stores/deliveries'
@@ -19,6 +20,7 @@ import { useStagedStore } from '../../stores/staged'
 import { listTime } from '../../views/actionCenter/timeText'
 import type { GroupFileView, GroupMemberView, GroupMessageView } from '../../wire/events'
 import AnchoredPopover from '../AnchoredPopover.vue'
+import ChevronIcon from '../icons/ChevronIcon.vue'
 import FilePreviewModal from '../FilePreviewModal.vue'
 import KSelect, { type KOption } from '../ui/KSelect.vue'
 import GroupAvatar from './GroupAvatar.vue'
@@ -63,7 +65,10 @@ watch(
 )
 onBeforeUnmount(() => groups.close(props.groupId))
 
-// ── 版式：宽度与左右留白与对话页同一份（util/chatLayout.ts），头部、消息区、输入区同在这一栏里 ──
+// 右栏收起与否与对话页同一份记忆（useAsideState），在哪边收起，另一边跟着收。
+const { asideCollapsed, toggleAsideCollapsed } = useAsideState()
+
+// ── 版式：宽度与左右留白与对话页同一份（util/chatColumn.ts），头部、消息区、输入区同在这一栏里 ──
 const main = ref<HTMLElement | null>(null)
 const frame = ref<Record<string, string>>({})
 let mainRo: ResizeObserver | null = null
@@ -71,7 +76,7 @@ function measureMain() {
   const w = main.value?.clientWidth ?? 0
   if (!w) return
   const c = chatColumn(w)
-  frame.value = { '--gp-x': `${c.x}px`, '--gp-col': `${c.col}px`, '--gp-pad': `${c.pad}px` }
+  frame.value = { '--cf-x': `${c.x}px`, '--cf-col': `${c.col}px`, '--cf-pad': `${c.pad}px` }
 }
 // 整群要等接口读回来才出现，所以等这一栏挂上之后再量、再盯尺寸变化。
 watch(main, (el) => {
@@ -436,9 +441,9 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
 </script>
 
 <template>
-  <div v-if="group" class="gp" data-testid="group-pane">
+  <div v-if="group" class="gp cf-body" data-testid="group-pane">
     <section ref="main" class="gp-main" :style="frame">
-      <header class="gp-head">
+      <header class="gp-head cf-col">
         <div class="hl">
           <div class="title"><i class="wb-ico" style="--src: url(/icons/wb/group.svg)" aria-hidden="true"></i>{{ group.name }}</div>
           <div class="sub">
@@ -524,7 +529,12 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
       </div>
     </section>
 
-    <aside class="gp-aside">
+    <aside class="gp-aside cf-aside" :class="{ collapsed: asideCollapsed }" data-testid="group-aside" :data-collapsed="asideCollapsed ? '1' : '0'">
+      <button v-if="asideCollapsed" type="button" class="gp-aside-btn" data-testid="group-aside-expand" :title="t('aside.expand')" :aria-label="t('aside.expand')" @click="toggleAsideCollapsed"><ChevronIcon :size="15" dir="left" /></button>
+      <template v-else>
+      <div class="gp-aside-top">
+        <button type="button" class="gp-aside-btn" data-testid="group-aside-collapse" :title="t('aside.collapse')" :aria-label="t('aside.collapse')" @click="toggleAsideCollapsed"><ChevronIcon :size="16" dir="right" /></button>
+      </div>
       <section>
         <div class="sh">
           <span>{{ g('groups.aside.members') }}</span>
@@ -581,6 +591,7 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
           <span class="fn">{{ p.title }}</span><span class="fv">{{ listTime(p.at) }}</span>
         </button>
       </section>
+      </template>
     </aside>
 
     <AnchoredPopover :open="!!menuMember" :anchor="menuAnchor" placement="bottom-end" :gap="4" role="menu" :label="menuMember?.name" testid="group-member-menu" @close="menuFor = ''">
@@ -697,11 +708,17 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
 
 <style scoped>
 /* 与「会话」页主区同一套骨架：左边内容直接放在页面底色上，右边详情是一块卡片（同 .ac-details-panel）。 */
-.gp { display: grid; grid-template-columns: minmax(0, 1fr) minmax(272px, 316px); gap: 12px; flex: 1 1 auto; min-width: 0; min-height: 0; color: var(--ink); }
-.gp-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.gp-aside { min-width: 0; min-height: 0; overflow-y: auto; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper-2); display: flex; flex-direction: column; gap: 16px; }
-/* 头部、消息区、输入区同在对话页那一栏里：宽度与左右留白来自 util/chatLayout.ts（--gp-x / --gp-col / --gp-pad）。 */
-.gp-head { box-sizing: border-box; width: var(--gp-col, 100%); margin-left: var(--gp-x, 0px); display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px var(--gp-pad, 16px) 10px; border-bottom: 1px solid var(--line); }
+/* 外框、右栏宽度与对话页同一份（styles/convFrame.css 的 .cf-body / .cf-aside）；右栏的外观与对话页右栏一致。 */
+.gp { min-width: 0; color: var(--ink); }
+.gp-main { flex: 1 1 0; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.gp-aside { display: flex; flex-direction: column; gap: 16px; min-width: 0; padding: 12px 14px; overflow-y: auto; box-sizing: border-box; background: var(--paper-2); border-left: 1px solid var(--line); }
+.gp-aside.collapsed { padding: 10px 4px; align-items: center; gap: 8px; overflow: hidden; }
+.gp-aside-top { display: flex; justify-content: flex-end; flex: none; margin: -4px 0 -8px; }
+.gp-aside-btn { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border: none; background: transparent; color: var(--ink-faint); border-radius: 8px; cursor: pointer; }
+.gp-aside-btn:hover { color: var(--azure); background: var(--paper-3); }
+.gp-aside-btn:focus-visible { outline: 2px solid var(--azure-soft); outline-offset: 1px; }
+/* 头部、消息区、输入区同在对话页那一栏里：宽度与左右留白来自 util/chatColumn.ts（--cf-x / --cf-col / --cf-pad，.cf-col 铺宽）。 */
+.gp-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 4px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
 .hl { min-width: 0; }
 .title { display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 600; }
 .title .wb-ico { width: 16px; height: 16px; color: var(--ink-2); }
@@ -720,7 +737,7 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
 .btn .wb-ico { width: 15px; height: 15px; }
 .ic { display: inline-block; width: 15px; height: 15px; background: currentColor; -webkit-mask: var(--ic) center / contain no-repeat; mask: var(--ic) center / contain no-repeat; flex: none; }
 
-.gp-flow { flex: 1; min-height: 0; overflow: auto; padding: 16px calc(var(--gp-x, 0px) + var(--gp-pad, 16px)); display: flex; flex-direction: column; gap: 14px; }
+.gp-flow { box-sizing: border-box; width: calc(var(--cf-x, 0px) + var(--cf-col, 100%)); max-width: 100%; flex: 1; min-height: 0; overflow: auto; padding: 16px var(--cf-pad, 16px) 16px calc(var(--cf-x, 0px) + var(--cf-pad, 16px)); display: flex; flex-direction: column; gap: 14px; }
 .older { align-self: center; flex: none; padding: 3px 12px; border: 1px solid var(--line-2); border-radius: 999px; background: var(--paper-2); color: var(--ink-2); font: inherit; font-size: 12px; cursor: pointer; }
 .older:hover { background: var(--paper-3); }
 .sysline { align-self: center; max-width: 80%; font-size: 12px; color: var(--ink-2); padding: 2px 10px; border-radius: 999px; background: var(--paper-3); text-align: center; text-wrap: balance; }
@@ -748,7 +765,7 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
 .mention { color: var(--gt-accent); background: var(--azure-wash); border-radius: 4px; box-shadow: 0 0 0 1px var(--azure-wash); }
 .tag { font-size: 11px; color: var(--gt-accent); background: var(--azure-wash); padding: 0 6px; border-radius: 6px; }
 
-.gp-compose { position: relative; box-sizing: border-box; width: calc(var(--gp-col, 100%) - 2 * var(--gp-pad, 16px)); margin: 0 0 2px calc(var(--gp-x, 0px) + var(--gp-pad, 16px)); border: 1px solid var(--line-2); border-radius: 12px; background: var(--paper-2); }
+.gp-compose { position: relative; box-sizing: border-box; width: calc(var(--cf-col, 100%) - 2 * var(--cf-pad, 16px)); margin: 0 0 2px calc(var(--cf-x, 0px) + var(--cf-pad, 16px)); border: 1px solid var(--line-2); border-radius: 12px; background: var(--paper-2); }
 .gp-compose textarea { width: 100%; border: 0; background: none; color: var(--ink); resize: none; padding: 10px 12px; box-sizing: border-box; font: inherit; outline: none; }
 .gp-compose textarea::placeholder { color: var(--ink-faint); }
 .cbar { display: flex; align-items: center; gap: 8px; padding: 0 8px 8px; }
@@ -808,9 +825,4 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
 .srow input { flex: 1; }
 .hits { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; overflow: auto; }
 .hit { font-size: 13px; line-height: 1.6; padding: 6px 8px; border-radius: 8px; background: var(--paper-2); }
-
-@media (max-width: 1100px) {
-  .gp { grid-template-columns: minmax(0, 1fr); }
-  .gp-aside { display: none; }
-}
 </style>
