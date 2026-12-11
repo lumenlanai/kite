@@ -5,7 +5,7 @@
 // 凭据一行先显示保管应用里有几份可直接用的（只有数量，不带值），也显示智能体建议的那一份；个人版 / 团队版直接填字段、由云鸢封存。
 // 试连结果在固定高度的结果位里替换，弹框尺寸不变；结果另走浮层。
 // 「允许智能体做什么」用 OpsTierPicker（与运维页的「权限」同一个选择组件）；凭据一行的各种状态等高（62px），其下各节位置不动。
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { t, tn, type MessageKey } from '../../i18n'
 import { toast, toastError } from '../../composables/useToast'
 import { McpApiError, mcpApi } from '../../api/mcpServicesApi'
@@ -170,6 +170,14 @@ function onWindowFocus() {
   if (countsState.value === 'failed' || (countsState.value === 'ok' && !suggest.value && counts.value.matched + counts.value.untagged === 0)) void loadCounts()
 }
 
+// 从连接卡进来时页面可能还没读到服务目录：目录到了再补上预选的那项服务，并读一次凭据数量。
+watch(() => props.catalog, (cat) => {
+  if (entry.value || !props.preset) return
+  const e = cat.find((x) => x.id === props.preset)
+  if (!e) return
+  entry.value = e
+  void loadCounts()
+})
 onMounted(() => {
   window.addEventListener('keydown', onKey)
   window.addEventListener('focus', onWindowFocus)
@@ -505,5 +513,12 @@ const name = computed(() => lt(entry.value?.name))
 @media (max-width: 680px) {
   .acd-mask { padding: 0; place-items: end stretch; }
   .acd { width: 100%; height: 92dvh; border-radius: 18px 18px 0 0; }
+}
+/* 横屏手机等矮视口：保管应用那一层弹框收紧外沿、标题和内边距，框里的底部按钮完整露出。 */
+@media (max-height: 440px) {
+  .acd-mask.top { padding-top: 8px; padding-bottom: 8px; }
+  .acd.kt { max-height: calc(100dvh - 16px); }
+  .acd.kt .acd-h { padding: 8px 16px 6px; }
+  .acd.kt .acd-body { padding: 8px 16px; }
 }
 </style>

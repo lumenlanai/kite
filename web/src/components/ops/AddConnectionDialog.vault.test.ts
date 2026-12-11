@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { createPinia, setActivePinia } from 'pinia'
+import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import { dismissToast, useToasts } from '../../composables/useToast'
 import { useWebCapsStore } from '../../stores/webCaps'
 import type { OpsCatalogEntry, OpsConnection } from '../../wire/events'
@@ -39,7 +39,7 @@ const counts = (matched: number, untagged: number) => ({ matched, untagged })
 const countsMock = vi.mocked(mcpApi.opsCredentialCounts)
 
 const mountDialog = async (props: Record<string, unknown>) => {
-  const w = mount(AddConnectionDialog, { props: { catalog: [cloudflare, aliyun], ...props }, global: { plugins: [createPinia()] }, attachTo: document.body })
+  const w = mount(AddConnectionDialog, { props: { catalog: [cloudflare, aliyun], ...props }, global: { plugins: [pinia] }, attachTo: document.body })
   await flushPromises()
   return w
 }
@@ -61,8 +61,11 @@ const frameMsg = async (data: Record<string, unknown>) => {
 }
 const bound = (credentialId = 'c_prod') => frameMsg({ type: 'result', outcome: 'bound', bindingId: BINDING, credentialId })
 
+// 组件与用例共用同一个 pinia：用例里打开的「保管应用」能力要被组件读到。
+let pinia: Pinia
 beforeEach(() => {
-  setActivePinia(createPinia())
+  pinia = createPinia()
+  setActivePinia(pinia)
   useWebCapsStore().mcpCredentialVault = true
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.mocked(opsApi.begin).mockReset().mockResolvedValue({ serviceId: 'svc_pending', serverTargetId: 'srv_1' })
