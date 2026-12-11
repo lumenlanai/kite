@@ -170,7 +170,7 @@ func (u *mcpUpstream) rpc(ctx context.Context, s mcpService, credential mcpCrede
 	member, use := mcpEgressContext(ctx)
 	if method == "tools/call" {
 		use = "call"
-	} else if use == "" || method == "tools/list" && use != "check" {
+	} else if use == "" || method == "tools/list" {
 		use = "catalog"
 	}
 	resp, err := u.outbound.do(s.outboundFor(member, use), req)
