@@ -5,6 +5,7 @@ import { config } from './config'
 import { PAGE_ID } from './pageIdentity'
 import { accessToken } from '@lumenlanai/kite-web/auth'
 import type { SessionDelivery } from './session'
+import { STAGED_REJECT_REASONS } from '../wire/events'
 import type { StagedAttachment, StagedItem, StagedList, StagedRejectReason } from '../wire/events'
 
 export type StagedFailure = StagedRejectReason | 'unavailable' | 'invalid'
@@ -28,8 +29,6 @@ export interface StagedWrite {
 
 const useMock = () => import.meta.env.DEV && (config.mock || config.mockDelivery)
 
-const REJECTS: readonly string[] = ['stale', 'full', 'sent', 'void', 'missing', 'editing', 'too_few', 'empty', 'not_held', 'ended']
-
 function newRequestId(): string {
   return globalThis.crypto?.randomUUID?.() ?? `rq_${Date.now()}_${Math.round(Math.random() * 1e9)}`
 }
@@ -50,7 +49,10 @@ async function call(method: string, sid: string, suffix: string, rev: number | u
     return { ok: false, reason: 'unavailable' }
   }
   const out = (await resp.json().catch(() => ({}))) as { error?: string; result?: string; list?: StagedList; delivery?: SessionDelivery; preview?: StagedItem; sent?: string } & Partial<StagedList>
-  if (resp.status === 409) return { ok: false, reason: REJECTS.includes(out.error ?? '') ? (out.error as StagedRejectReason) : 'unavailable', list: out.list }
+  if (resp.status === 409) {
+    const reason = STAGED_REJECT_REASONS.find((code) => code === out.error) ?? 'unavailable'
+    return { ok: false, reason, list: out.list }
+  }
   if (resp.status === 400) return { ok: false, reason: 'invalid' }
   if (!resp.ok) return { ok: false, reason: 'unavailable' }
   if (method === 'GET') return { ok: true, result: 'ok', list: out as StagedList }

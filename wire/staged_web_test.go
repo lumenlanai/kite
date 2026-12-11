@@ -39,17 +39,29 @@ func TestStagedMaxMatchesWebEvents(t *testing.T) {
 	}
 }
 
-// 被拒原因码与模式在网页的联合类型里一个不少。
+// 网页的拒绝码表和模式覆盖 wire 协议中的值。
 func TestStagedCodesMatchWebEvents(t *testing.T) {
 	raw, err := os.ReadFile("../web/src/wire/events.ts")
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := string(raw)
-	for _, code := range []string{StagedStale, StagedFull, StagedSent, StagedVoid, StagedMissing, StagedEditing, StagedTooFew, StagedEmpty, StagedNotHeld, StagedEnded,
-		StagedModeAuto, StagedModeHeld, StagedModeEnded} {
-		if !regexp.MustCompile(`'` + code + `'`).MatchString(src) {
-			t.Errorf("events.ts 缺少暂存码 %q", code)
+	reasons := regexp.MustCompile(`export const STAGED_REJECT_REASONS = \[([^\]]*)\]`).FindSubmatch(raw)
+	if reasons == nil {
+		t.Fatal("events.ts 缺少 STAGED_REJECT_REASONS")
+	}
+	for _, code := range []string{StagedStale, StagedFull, StagedSent, StagedVoid, StagedMissing, StagedEditing, StagedMixedMentions,
+		StagedTooFew, StagedEmpty, StagedNotHeld, StagedEnded} {
+		if !regexp.MustCompile(`'` + code + `'`).Match(reasons[1]) {
+			t.Errorf("STAGED_REJECT_REASONS 缺少 %q", code)
+		}
+	}
+	modes := regexp.MustCompile(`export type StagedMode = ([^\n]+)`).FindSubmatch(raw)
+	if modes == nil {
+		t.Fatal("events.ts 缺少 StagedMode")
+	}
+	for _, mode := range []string{StagedModeAuto, StagedModeHeld, StagedModeEnded} {
+		if !regexp.MustCompile(`'` + mode + `'`).Match(modes[1]) {
+			t.Errorf("StagedMode 缺少 %q", mode)
 		}
 	}
 }
