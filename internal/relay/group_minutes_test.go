@@ -94,10 +94,9 @@ func TestEndTopicMinutesToDraftAndPlan(t *testing.T) {
 			if draft.ActionID == "" || draft != replay {
 				t.Fatalf("draft = %+v, replay = %+v", draft, replay)
 			}
-			var goal struct{ Text string }
-			api.toolOK("kite_read_action_doc", map[string]any{"actionId": draft.ActionID, "path": "目标.md"}, &goal)
-			if !strings.Contains(goal.Text, markdown) {
-				t.Fatalf("draft goal does not carry the minutes: %q", goal.Text)
+			goal := api.request(groupTestOwner, http.MethodGet, "/v1/tasks/"+draft.ActionID+"/docs/download?"+url.Values{"path": {"目标.md"}}.Encode(), nil)
+			if goal.Code != http.StatusOK || !strings.Contains(goal.Body.String(), markdown) {
+				t.Fatalf("draft goal does not carry the minutes: %d %s", goal.Code, goal.Body)
 			}
 			planPath := path + "/topics/" + topicID + "/plan"
 			var p1, p2 struct {
