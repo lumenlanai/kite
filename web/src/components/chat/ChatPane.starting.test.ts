@@ -8,6 +8,7 @@ import { convKey, useConvStore } from '../../stores/conv'
 import { useDeliveriesStore } from '../../stores/deliveries'
 import { useStagedStore } from '../../stores/staged'
 import { useSessionPhaseStore } from '../../stores/sessionPhase'
+import { useSessionStore } from '../../stores/session'
 import type { DeliveryRecord } from '../../util/deliveryModel'
 import type { ConvItem, ConvSnapshot, SessionPhaseValue } from '../../wire/events'
 import newEmptySnapshot from './__fixtures__/codex-new-empty-snapshot.json'
@@ -202,6 +203,13 @@ describe('启动中的对话页', () => {
     await nextTick()
     expect(w.find('[data-testid="chat-starting"]').text()).toBe('正在启动，消息会在启动完成后自动发出')
     expect(w.findComponent(ChatComposer).attributes('data-blocked')).toBe('')
+    // C6：换模式期间同一行只换文字，位置与高度不变。
+    const line = () => w.get('[data-testid="chat-preparing"]')
+    const box = JSON.stringify(line().element.getBoundingClientRect())
+    useSessionStore().applyPermissionSwitch({ sessionId: 's1', switchId: 'k1', mode: 'auto', from: 'default', state: 'switching', at: 1 })
+    await nextTick()
+    expect(line().text()).toMatch(/^正在换成「.+」模式…$/)
+    expect(JSON.stringify(line().element.getBoundingClientRect())).toBe(box)
     setPhase('ready')
     await nextTick()
     expect(w.find('[data-testid="chat-starting"]').exists()).toBe(false)

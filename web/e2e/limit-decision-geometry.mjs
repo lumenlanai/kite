@@ -1,6 +1,7 @@
 // 名额卡与换档卡几何门：真浏览器里，在「等你决定」里再推进来一张名额卡与一张换档卡，
 // ① 其它卡（牌堆顶的卡、后面的卡、整个弹框）的位置与高度前后不变；
-// ② 两张新卡本身没有横向溢出、文字行没有末行孤字。
+// ② 两张新卡本身没有横向溢出、文字行没有末行孤字；
+// ③ 换档卡点了模式后卡离开，受理浮层不在文档流里，弹框与牌堆其余盒子不变。
 // 1440 / 390 两种宽度 × 浅 / 深 × 中 / 英。在 dev mock 页上运行：BASE_URL、PLAYWRIGHT_CORE_MODULE、CHROME_BIN、GATE_OUT。
 // 有断言失败时退出码为 1；测量结果写进 GATE_OUT/assertions.json，截图同目录。
 import { mkdir, writeFile } from 'node:fs/promises'
@@ -130,7 +131,22 @@ try {
         cards[kind] = { overflow, lines }
         await page.screenshot({ path: path.join(out, `${label}-${kind}.png`) })
       }
-      results.push({ label, before, after, cards })
+      // 换档卡点了模式：卡离开、浮层说「正在换」；弹框与牌堆的盒子不变，浮层不在文档流里。
+      const picked = { before: await measure(page) }
+      await page.locator('[data-testid="waiting-deck-top"] [data-testid="smc-switch"]').first().click()
+      await page.getByTestId('toast').first().waitFor({ timeout: 5000 }).catch(() => {})
+      await page.waitForTimeout(1200)
+      picked.after = await measure(page)
+      picked.toast = await page.evaluate(() => {
+        const host = document.querySelector('[data-testid="toast"]')?.closest('.toast-host')
+        return { text: document.querySelector('[data-testid="toast"]')?.textContent?.trim() ?? '', position: host ? getComputedStyle(host).position : '' }
+      })
+      check(same(picked.before.dialog, picked.after.dialog), `${label}: 答换档卡后弹框位置或大小变了 ${JSON.stringify([picked.before.dialog, picked.after.dialog])}`)
+      check(same(picked.before.top, picked.after.top), `${label}: 答换档卡后牌堆顶位置或大小变了 ${JSON.stringify([picked.before.top, picked.after.top])}`)
+      check(same(picked.after.backs, picked.before.backs.slice(0, picked.after.backs.length)), `${label}: 答换档卡后后面的卡位置或大小变了 ${JSON.stringify([picked.before.backs, picked.after.backs])}`)
+      check(/Fix deploy/.test(picked.toast.text) && ['fixed', 'absolute'].includes(picked.toast.position), `${label}: 受理浮层不对 ${JSON.stringify(picked.toast)}`)
+      check(!(await page.locator('[data-kind="secret_mode"][data-testid="decision-card"]').count()), `${label}: 换档卡点了模式后还在牌堆里`)
+      results.push({ label, before, after, cards, picked })
     } finally {
       await ctx.close()
     }

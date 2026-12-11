@@ -88,6 +88,8 @@ export type WireType =
   // 插件读回注入的 MCP server / 云鸢工具面是否接上；旧 relay 忽略。
   | 'session.mcp_state'
   | 'session.kill.result'
+  // 换模式的进度与结论（只发给对话主人的网页，不进对话历史）。
+  | 'session.permission_switch'
   | 'turn.delta'
   | 'tool.call'
   | 'tool.result'
@@ -1475,7 +1477,7 @@ interface DecisionSecretModeOption {
 
 /**
  * 换档卡（kind=secret_mode）的内容。reason 取值 permission_mode / agent / os / agent_version（认不得的值只不写原因句）；
- * resumable 为 false 或 modes 为空时卡上只有「知道了」；lastError 是上一次换档失败的码。
+ * resumable 为 false 或 modes 为空时卡上只有「知道了」；lastError 是受理前被拒的码。
  */
 export interface DecisionSecretMode {
   sessionId: string
@@ -2239,6 +2241,17 @@ export interface SessionKill {
   sessionId: string
   reason?: string
   preflightMode?: string
+}
+
+/** 一次换模式的进度或结论：先一帧 switching，再有且只有一帧 switched 或 failed（failed 带 code）。switchId 是这次切换的编号。 */
+export interface SessionPermissionSwitch {
+  sessionId: string
+  switchId: string
+  mode: string
+  from: string
+  state: 'switching' | 'switched' | 'failed'
+  code?: string
+  at: number
 }
 
 export interface SessionKillResult {

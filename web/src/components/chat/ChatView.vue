@@ -8,7 +8,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref,
 import ImageViewer, { type ViewerImage } from '../ImageViewer.vue'
 import MarkdownRenderer from '../MarkdownRenderer.vue'
 import { anchorOf, type DialogAnchor } from '../../lib/dialogMotion'
-import { interpolate, locale } from '../../i18n'
+import { interpolate, locale, t } from '../../i18n'
 import { keepPhrases } from '../../util/keepPhrases'
 import { chatMessages } from '../../i18n/chat'
 import { convMessages } from '../../i18n/conv'
@@ -105,6 +105,8 @@ const props = defineProps<{
   login?: ModelStopLogin | null
   /** 对话阶段（relay 的状态机）；准备中时对话区说一句「正在准备」。缺省 = 旧服务端没给。 */
   phase?: SessionPhaseValue
+  /** 正在换成的模式（已取好叫法）；有值时末尾状态行说「正在换成…」。 */
+  switchingMode?: string
   /** 这一轮答完后终端里还在跑的后台任务数（Claude Code 对话）；只在 phase=ready 且大于 0 时让最近一轮的结尾行说出来，不改任何发送 / 排队判断。 */
   backgroundShells?: number
   /** 历史记录视图：对话已结束，不画输入框上方的子任务条。 */
@@ -937,7 +939,7 @@ onBeforeUnmount(() => {
                       </template>
                       <p v-else-if="b.row.entry.kind === 'note'" class="chv-note">{{ noteText(b.row.entry.noteKind) }}</p>
                       <p v-else-if="b.row.entry.kind === 'switched'" class="chv-note chv-switched" role="separator" data-testid="chat-switched">
-                        <span>{{ switchedText(b.row.entry.model, b.row.entry.effort) }}</span>
+                        <span>{{ b.row.entry.permissionMode ? t('sm.conv.switched', { mode: b.row.entry.permissionMode }) : switchedText(b.row.entry.model, b.row.entry.effort) }}</span>
                       </p>
                     </template>
                   </div>
@@ -952,6 +954,7 @@ onBeforeUnmount(() => {
                   :started-at="runningTurn?.startedAt"
                   :compacting-since="compactingSince"
                   :wait-text="waitText"
+                  :switching-mode="switchingMode"
                   :data-testid="lineKite === 'preparing' ? 'chat-preparing' : 'chat-working'"
                   :data-waiting="openWaiting ? true : undefined"
                   :data-compacting="compacting ? true : undefined"

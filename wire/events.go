@@ -2684,6 +2684,27 @@ type SessionKillResult struct {
 	Message   string `json:"message,omitempty"`
 }
 
+// TypeSessionPermissionSwitch —— 换模式的进度与结论（relay→对话主人的网页，不进对话历史）。
+const TypeSessionPermissionSwitch Type = "session.permission_switch"
+
+// SessionPermissionSwitch 是一次换模式的进度或结论。SwitchID 即这次切换的停止请求编号；
+// 每次受理的切换先有一帧 switching，再有且只有一帧 switched 或 failed（failed 时 Code 必填）。
+type SessionPermissionSwitch struct {
+	SessionID string         `json:"sessionId"`
+	SwitchID  string         `json:"switchId"`
+	Mode      PermissionMode `json:"mode"`
+	From      PermissionMode `json:"from"`
+	State     string         `json:"state"`
+	Code      string         `json:"code,omitempty"`
+	At        int64          `json:"at"`
+}
+
+const (
+	PermissionSwitchSwitching = "switching"
+	PermissionSwitchSwitched  = "switched"
+	PermissionSwitchFailed    = "failed"
+)
+
 // SessionHistoryRequest 请求一页会话历史。
 // SinceSeq=0 取最早一段；relay 从持久层 LoadEvents(sessionId, sinceSeq, limit) 回灌。
 // Limit<=0 时 relay 用内置默认上限。

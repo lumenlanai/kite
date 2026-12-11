@@ -191,6 +191,10 @@ type RowScanner = interface {
 // Sessions 是会话侧服务。
 type Sessions interface {
 	SessionReader
+	// SwitchPermission 受理一次换模式即返回：nil 表示槽位已占、停止指令已送到 daemon 连接，
+	// 不表示已切换成功。结论由 relay 在后台得出，经 session.permission_switch 帧与对话状态体现；
+	// 同步返回的错误只有受理前的拒绝：session_not_found / machine_offline / resume_unsupported /
+	// mode_not_receivable / switch_in_progress。
 	SwitchPermission(ctx context.Context, owner, sessionID string, mode wire.PermissionMode) error
 	DecisionKinds() []string
 	MachineOf(sessionID string) (string, bool)

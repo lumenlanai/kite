@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // 一个对话当前的权限模式不能接收存好的密钥时的那张卡（kind=secret_mode）。
 // 卡上说清是哪个对话、要哪条密钥、为什么不行，再给可换的模式（推荐的在前）与「先不用」；换模式会停掉对话正在做的这一步再继续。
-// 没有可换的模式、或这个对话不能续接时只有「知道了」。点了模式后按钮区原位换成「正在切换…」，卡的大小不变；
-// 成功卡离开、浮层说一句；失败卡留着，浮层按失败原因说一句。密钥本身不经这张卡。
+// 没有可换的模式、或这个对话不能续接时只有「知道了」。这张卡只收决定：点了模式即离开，
+// 切换的进度与结论在对话里和浮层上说，不回到卡上；受理前就被拒时卡放回原位。密钥本身不经这张卡。
 import { computed } from 'vue'
 import { useDecisionsStore } from '../../stores/decisions'
 import { useFleetStore } from '../../stores/fleet'
@@ -63,7 +63,7 @@ function dismiss() {
     </p>
     <p v-if="!modes.length" class="smc-line" data-testid="smc-newconv">{{ t('sm.newConv') }}</p>
     <div class="smc-foot">
-      <div class="smc-btns" :class="{ 'smc-hidden': busy }">
+      <div class="smc-btns">
         <template v-if="modes.length">
           <button
             v-for="(m, i) in modes"
@@ -80,7 +80,6 @@ function dismiss() {
         </template>
         <button v-else type="button" class="dc-opt dc-yes" :disabled="busy" data-testid="smc-ok" @click="dismiss">{{ t('sm.ok') }}</button>
       </div>
-      <span v-if="busy" class="smc-busy" role="status" data-testid="smc-busy">{{ t('sm.switching') }}</span>
     </div>
   </article>
 </template>
@@ -94,11 +93,8 @@ function dismiss() {
 .dc-ago { flex: none; }
 .dc-question { flex: none; margin: 0; font-size: 15px; font-weight: 600; line-height: 1.55; color: var(--ink); overflow-wrap: anywhere; text-wrap: pretty; line-break: strict; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
 .smc-line { flex: none; margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--ink-2); text-wrap: pretty; line-break: strict; overflow-wrap: anywhere; }
-.smc-foot { position: relative; flex: none; margin-top: auto; }
+.smc-foot { flex: none; margin-top: auto; }
 .smc-btns { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-/* 切换中：按钮留在原位只是看不见，「正在切换…」盖在同一块区域上，卡的大小前后不变。 */
-.smc-hidden { visibility: hidden; }
-.smc-busy { position: absolute; inset: 0; display: flex; align-items: center; justify-content: flex-end; font-size: 12.5px; color: var(--ink-2); }
 .dc-opt { font: inherit; font-size: 12.5px; line-height: 1.4; color: var(--azure-strong); background: var(--azure-wash); border: 1px solid color-mix(in srgb, var(--azure) 30%, transparent); border-radius: 6px; padding: 7px 14px; cursor: pointer; white-space: nowrap; }
 .dc-opt:hover:not(:disabled) { background: color-mix(in srgb, var(--azure) 16%, var(--azure-wash)); }
 .dc-yes { color: var(--on-accent); background: var(--azure); border-color: var(--azure); font-weight: 600; }

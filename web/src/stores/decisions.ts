@@ -9,7 +9,7 @@ import { accessDecisionMessages, type AccessMessageKey } from '../i18n/accessDec
 import { approvalFailed } from '../util/approvalOutcome'
 import { locale, t, type MessageKey } from '../i18n'
 import { currentAgentKeyWords } from '../composables/useAgentKeyWords'
-import type { AgentKeyDecisionStatus, DecisionView } from '../wire/events'
+import type { AgentKeyDecisionStatus, DecisionSecretMode, DecisionView, SessionPermissionSwitch } from '../wire/events'
 import { askOfRecord, mergeViewRecord, viewRecordOf, type ViewRecord } from '../util/viewRecords'
 import { answerAccess as apiAnswerAccess, getAccessDecision, type AccessAnswer } from '../api/accessDecisions'
 import type { Cleanup } from '../api/storageTypes'
@@ -85,6 +85,19 @@ export interface FreshItem {
 }
 /** 别处正在打开同一页时的重试：每次等 waitMs，最多再试 max 次（单测里改小）。 */
 export const openRetry = { waitMs: 2500, max: 2 }
+const SECRET_MODE_SWITCH = 'secret_mode.switch:'
+// 换档受理前就被拒的码：卡放回原位。受理后的结论只经 session.permission_switch 帧到达。
+const SWITCH_REJECTIONS = new Set(['session_not_found', 'machine_offline', 'resume_unsupported', 'mode_not_receivable', 'switch_in_progress'])
+// 受理后等结论帧的时限：过了就不再弹（不猜结论），对话自身的状态仍然准确。
+const SWITCH_RESULT_WAIT_MS = 5 * 60 * 1000
+interface PendingSwitch {
+  sessionId: string
+  session: string
+  mode: string
+  agent: string
+  switchId?: string
+}
+
 const SURFACED_KEY = 'kite.inbox.surfaced'
 const SURFACED_MAX = 200
 const CATCH_UP_MAX_AGE_MS = 24 * 60 * 60 * 1000
@@ -541,14 +554,33 @@ export const useDecisionsStore = defineStore('decisions', () => {
     return !!inflight.value[id]
   }
 
+  // 本页发起、还在等结论的换档（按对话记）：结论帧只在这里有记录时弹浮层，别的标签页只更新状态位。
+  const pendingSwitches = new Map<string, PendingSwitch>()
+  function secretModeSwitchOf(card: DecisionSecretMode, mode: string): PendingSwitch {
+    const machines = useFleetStore().machines
+    return { sessionId: card.sessionId, session: card.sessionTitle?.trim() || t('sm.session.fallback'), mode: secretModeLabel(secretModeCaps(card, machines), mode), agent: secretModeAgentName(card, machines) }
+  }
+  function notePermissionSwitchResult(f: SessionPermissionSwitch) {
+    const pending = pendingSwitches.get(f.sessionId)
+    if (!pending || (pending.switchId && pending.switchId !== f.switchId)) return
+    if (f.state === 'switching') {
+      pending.switchId = f.switchId
+      return
+    }
+    pendingSwitches.delete(f.sessionId)
+    if (f.state === 'switched') toastSuccess(t('sm.switched', { session: pending.session, mode: pending.mode }))
+    else toastError(secretModeFailText(f.code ?? '', pending.agent, pending.session))
+  }
+
   async function answer(id: string, raw: string): Promise<boolean> {
     const text = (raw ?? '').trim()
     const d = items.value.find((x) => x.id === id)
     if (!d || d.status !== 'pending' || !text || inflight.value[id]) return false
     // 加大卡同理：答完在原位说「已加大 / 你选了先清理」，点「知道了」才收起。
-    // 换档卡也不先拿掉：切换要等对话续接完，期间卡原位显示「正在切换…」，成功才离开、失败留着。
-    const isSecretMode = d.kind === 'secret_mode'
-    const keepInPlace = d.kind === 'criteria_change' || d.kind === 'dossier_expand' || isSecretMode
+    const keepInPlace = d.kind === 'criteria_change' || d.kind === 'dossier_expand'
+    // 换档卡只收决定：受理即离开，结论由 session.permission_switch 帧到达时在发起的这一页弹浮层。
+    const switching = d.secretMode && text.startsWith(SECRET_MODE_SWITCH) ? secretModeSwitchOf(d.secretMode, text.slice(SECRET_MODE_SWITCH.length)) : null
+    if (switching) pendingSwitches.set(switching.sessionId, switching)
     inflight.value = { ...inflight.value, [id]: 'answer' }
     // 申请卡不先拿掉：答完在原位翻成结局（已生效 / 没同意 / 条件已变）；其余提问照旧乐观拿掉。
     if (!keepInPlace) remove(id)
@@ -558,10 +590,11 @@ export const useDecisionsStore = defineStore('decisions', () => {
       closed.add(id)
       noteActionAskSettled(d)
       if (res && approvalFailed(res) && !ackedFailures.has(id)) put(res)
-      if (isSecretMode) {
-        remove(id)
-        const card = d.secretMode
-        if (card) toastSuccess(t('sm.switched', { mode: secretModeLabel(secretModeCaps(card, useFleetStore().machines), text.slice('secret_mode.switch:'.length)) }))
+      if (switching) {
+        toastSuccess(t('sm.accepted', { session: switching.session, mode: switching.mode }))
+        setTimeout(() => {
+          if (pendingSwitches.get(switching.sessionId) === switching) pendingSwitches.delete(switching.sessionId)
+        }, SWITCH_RESULT_WAIT_MS)
       } else if (keepInPlace) {
         if (res && res.status !== 'pending') put(res)
         else remove(id)
@@ -578,11 +611,11 @@ export const useDecisionsStore = defineStore('decisions', () => {
         }
         return false
       }
-      if (isSecretMode && e instanceof DecisionApiError && e.code !== 'decision_not_pending') {
-        // 换档没成：卡还在原位（服务端会把失败原因写进卡里随帧到达），浮层按失败原因说一句。
-        toastError(secretModeFailText(e.code, d.secretMode ? secretModeAgentName(d.secretMode, useFleetStore().machines) : ''))
-        // 答复在路上时到的「失败原因」帧会被挡掉，这里补拉一次，卡上带最新的原因。
-        void load()
+      if (switching) pendingSwitches.delete(switching.sessionId)
+      if (switching && e instanceof DecisionApiError && SWITCH_REJECTIONS.has(e.code)) {
+        // 受理前就被拒：卡放回原位可以再选，浮层说原因。
+        if (!closed.has(id)) put(d)
+        toastError(secretModeFailText(e.code, switching.agent, switching.session))
         return false
       }
       if (e instanceof DecisionApiError && e.code === 'decision_not_pending') {
@@ -1338,6 +1371,7 @@ export const useDecisionsStore = defineStore('decisions', () => {
     planActing.value = {}
     planNotes.value = {}
     itemTouched.clear()
+    pendingSwitches.clear()
     undelivered.value = []
     for (const timer of settleTimers.values()) clearTimeout(timer)
     settleTimers.clear()
@@ -1353,6 +1387,6 @@ export const useDecisionsStore = defineStore('decisions', () => {
     mcpNotes, mcpActing, answerMcpChange,
     planActing, planNotes, quoteShortfall, answerAcceptancePlan, answerCreateConfirm, answerMediaQuote, unavailableSources,
     storageNotes, storageActing, answerStorageCleanup, storageRechecking, storageRecheckErrors, recheckStorageCleanup,
-    refreshActionAsks, refreshWorkflowDecisions, answerWorkflow, undelivered, actionAskSettled,
+    refreshActionAsks, refreshWorkflowDecisions, answerWorkflow, undelivered, actionAskSettled, notePermissionSwitchResult,
   }
 })

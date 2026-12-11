@@ -6,12 +6,13 @@ import { useFleetStore } from './fleet'
 import { useOpPasswordStore } from './opPassword'
 import { useUsageGate } from '@lumenlanai/kite-web/hooks'
 import { useGitStatusStore } from './gitStatus'
-import type { Frame, SessionKillResult } from '../wire/events'
+import type { Frame, SessionKillResult, SessionPermissionSwitch } from '../wire/events'
 import type { Session } from '../wire/view'
 import { hasVisibleInput, parseInputRecord } from '../util/termInputRecord'
 import { isInputNoticeCode } from '../util/termReports'
 import { useSessionPhaseStore } from './sessionPhase'
 import { useConvStore } from './conv'
+import { useDecisionsStore } from './decisions'
 import { mergeUnapplied, type Unapplied } from '../util/unapplied'
 
 // 计费 / 配额类 session.error code：到期锁新建/锁输入、机器降量受限、并发/流量软限。
@@ -224,6 +225,20 @@ export const useSessionStore = defineStore('session', () => {
   // session.suspended 置 true（同时 running=false）；session.started（复活）/ session.done（真结束）清 false。
   const suspended = reactive<Record<string, boolean>>({})
   const killStates = reactive<Record<string, SessionKillState | undefined>>({})
+
+  // 换模式：帧到达后的切换中状态（null = 已有结论，盖过快照里可能还没更新的那份），以及本页看到的成功记录（对话里的分隔行）。
+  const permissionSwitches = reactive<Record<string, SessionPermissionSwitch | null>>({})
+  const modeSwitched = reactive<Record<string, SessionPermissionSwitch[]>>({})
+  function applyPermissionSwitch(f: SessionPermissionSwitch) {
+    permissionSwitches[f.sessionId] = f.state === 'switching' ? f : null
+    if (f.state === 'switched') modeSwitched[f.sessionId] = [...(modeSwitched[f.sessionId] ?? []), f]
+    useDecisionsStore().notePermissionSwitchResult(f)
+  }
+  /** 对话现在是否正在换模式：以帧为准，本页还没收到帧时看快照。 */
+  function permissionSwitchOf(session: Pick<Session, 'id' | 'permissionSwitch'>): SessionPermissionSwitch | undefined {
+    const live = permissionSwitches[session.id]
+    return live === undefined ? session.permissionSwitch : (live ?? undefined)
+  }
   const killTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
   function clearKillTimer(sessionId: string) {
@@ -410,6 +425,8 @@ export const useSessionStore = defineStore('session', () => {
     nativeInputJournal.delete(sid)
     delete nativeInputRecovery[sid]
     if (!sid) return
+    delete permissionSwitches[sid]
+    delete modeSwitched[sid]
     // A physical deletion owns the whole browser-side session projection, not
     // only the sidebar. Clear every retained value that could make a late
     // history/live frame look like a still-existing session.
@@ -1320,6 +1337,9 @@ export const useSessionStore = defineStore('session', () => {
     applyEvent,
     beginKill,
     applyKillResult,
+    applyPermissionSwitch,
+    permissionSwitchOf,
+    modeSwitched,
     completeKill,
     failKill,
     reconcileKillSessions,
