@@ -7,7 +7,7 @@ import './groupsTone.css'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { downloadGroupFile, type GroupFileRef } from '../../api/groupFiles'
-import { chatColumn } from '../../util/chatColumn'
+import { useChatColumn } from '../chat/chatColumn'
 import { groupErrorText, groupsApi, plansApi } from '../../api/groups'
 import { useAsideState } from '../../composables/useAsideState'
 import { locale, t } from '../../i18n'
@@ -67,29 +67,23 @@ onBeforeUnmount(() => groups.close(props.groupId))
 
 // 右栏收起与否与对话页同一份记忆（useAsideState），在哪边收起，另一边跟着收。
 const { asideCollapsed, toggleAsideCollapsed } = useAsideState()
-
-// ── 版式：宽度与左右留白与对话页同一份（util/chatColumn.ts），头部、消息区、输入区同在这一栏里 ──
-const main = ref<HTMLElement | null>(null)
-const frame = ref<Record<string, string>>({})
-let mainRo: ResizeObserver | null = null
-function measureMain() {
-  const w = main.value?.clientWidth ?? 0
-  if (!w) return
-  const c = chatColumn(w)
-  frame.value = { '--cf-x': `${c.x}px`, '--cf-col': `${c.col}px`, '--cf-pad': `${c.pad}px` }
+const railSections = computed(() => [
+  { key: 'members', icon: '/icons/wb/group.svg', label: g('groups.aside.members') },
+  { key: 'topic', icon: '/icons/groups/flag.svg', label: g('groups.aside.topic') },
+  { key: 'files', icon: '/icons/groups/file.svg', label: g('groups.aside.files') },
+])
+const asideEl = ref<HTMLElement | null>(null)
+// 点 rail 上的图标：展开右栏，并滚到对应的那一节。
+async function openAsideAt(key: string) {
+  if (asideCollapsed.value) toggleAsideCollapsed()
+  await nextTick()
+  asideEl.value?.querySelector(`[data-sec="${key}"]`)?.scrollIntoView?.({ block: 'start' })
 }
-// 整群要等接口读回来才出现，所以等这一栏挂上之后再量、再盯尺寸变化。
-watch(main, (el) => {
-  mainRo?.disconnect()
-  mainRo = null
-  if (!el) return
-  measureMain()
-  if (typeof ResizeObserver !== 'undefined') {
-    mainRo = new ResizeObserver(measureMain)
-    mainRo.observe(el)
-  }
-}, { flush: 'post' })
-onBeforeUnmount(() => mainRo?.disconnect())
+
+// ── 版式：对话栏的宽度与左右留白与对话页同一份（chat/chatColumn.ts），页头、消息、输入框同在这一栏里 ──
+const main = ref<HTMLElement | null>(null)
+const { layout, frame } = useChatColumn(main)
+
 
 // ── 消息流 ──
 type Row = { key: string; kind: 'msg'; m: GroupMessageView } | { key: string; kind: 'skips'; names: string[] } | { key: string; kind: 'sys'; text: string }
@@ -136,6 +130,16 @@ const pathOfLink = (link: string | undefined) => {
 }
 
 const flow = ref<HTMLElement | null>(null)
+// 消息区右边的留白层：滚轮在那儿转，也要滚消息流（与对话页一样）。
+function onGutterWheel(e: WheelEvent) {
+  const el = flow.value
+  if (!el) return
+  const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * el.clientHeight : e.deltaY
+  if (!dy) return
+  if (typeof el.scrollBy === 'function') el.scrollBy({ top: dy })
+  else el.scrollTop += dy
+  e.preventDefault()
+}
 async function scrollToEnd() {
   await nextTick()
   if (flow.value) flow.value.scrollTop = flow.value.scrollHeight
@@ -441,11 +445,13 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
 </script>
 
 <template>
-  <div v-if="group" class="gp cf-body" data-testid="group-pane">
+  <section v-if="group" class="gp wb-main" data-testid="group-pane">
+    <div class="gp-body conv-body">
     <section ref="main" class="gp-main" :style="frame">
-      <header class="gp-head cf-col">
+      <header class="gp-head">
+       <div class="gp-col gp-head-in" data-testid="group-head-col">
         <div class="hl">
-          <div class="title"><i class="wb-ico" style="--src: url(/icons/wb/group.svg)" aria-hidden="true"></i>{{ group.name }}</div>
+          <div class="title"><i class="wb-ico" style="--src: url(/icons/wb/group.svg)" aria-hidden="true"></i><span class="tn">{{ group.name }}</span></div>
           <div class="sub">
             <span class="pill" :class="statePill.cls">{{ statePill.text }}</span>
             <span v-if="topic" class="topic">{{ g('groups.head.topic', { topic: topic.title }) }}</span>
@@ -456,20 +462,24 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
             <i class="wb-ico" style="--src: url(/icons/wb/search.svg)" aria-hidden="true"></i>
           </button>
           <template v-if="topicState === 'discussing' || topicState === 'paused'">
-            <button type="button" class="btn" data-testid="group-pause" @click="togglePause">
+            <button type="button" class="btn lab" data-testid="group-pause" :aria-label="topicState === 'paused' ? g('groups.head.resume') : g('groups.head.pause')" @click="togglePause">
               <span class="ic" :style="{ '--ic': topicState === 'paused' ? 'url(/icons/groups/play.svg)' : 'url(/icons/groups/pause.svg)' }" />
-              {{ topicState === 'paused' ? g('groups.head.resume') : g('groups.head.pause') }}
+              <span class="bl">{{ topicState === 'paused' ? g('groups.head.resume') : g('groups.head.pause') }}</span>
             </button>
-            <button type="button" class="btn" data-testid="group-end" @click="openEnd">
-              <span class="ic" style="--ic: url(/icons/groups/flag.svg)" />{{ g('groups.head.end') }}
+            <button type="button" class="btn lab" data-testid="group-end" :aria-label="g('groups.head.end')" @click="openEnd">
+              <span class="ic" style="--ic: url(/icons/groups/flag.svg)" /><span class="bl">{{ g('groups.head.end') }}</span>
             </button>
           </template>
           <button v-else-if="topicState === 'ended' && latestMinutes" type="button" class="btn" data-testid="group-minutes-head" @click="openMinutesFile(latestMinutes.path, latestMinutes.version)">{{ g('groups.aside.minutes') }}</button>
           <button v-if="topicState === 'ended'" type="button" class="btn primary" data-testid="group-new-topic" @click="openTopic">{{ g('groups.head.newTopic') }}</button>
         </div>
+       </div>
       </header>
 
+      <!-- 消息区与对话页同一种写法：滚动元素宽 = 栏左边距 + 栏宽，滚动条贴在栏右边缘；右侧留白是单独一层，滚轮转给消息流。 -->
+      <div class="gp-view">
       <div ref="flow" class="gp-flow">
+       <div class="gp-col gp-msgs" data-testid="group-flow-col">
         <button v-if="groups.olderBefore[groupId] !== undefined" type="button" class="older" @click="olderMessages">{{ g('groups.msg.older') }}</button>
         <template v-for="r in rows" :key="r.key">
           <div v-if="r.kind === 'skips'" class="sysline">{{ r.names.length > 1 ? g('groups.msg.skippedMany', { names: r.names.join('、') }) : g('groups.msg.skipped', { name: r.names[0] }) }}</div>
@@ -510,8 +520,12 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
             </div>
           </div>
         </template>
+       </div>
+      </div>
+      <div v-if="layout.mode === 'center'" class="gp-gutter" @wheel="onGutterWheel"></div>
       </div>
 
+      <div class="gp-foot"><div class="gp-col" data-testid="group-compose-col">
       <div class="gp-compose" :class="{ off: closed }">
         <div v-if="atOpen" class="atpop">
           <button v-for="m in askable" :key="m.memberId" type="button" @click="insertAt(m)">
@@ -527,15 +541,20 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
           <button type="button" class="btn primary" :disabled="!draft.trim() || closed || sending" data-testid="group-send" @click="send">{{ g('groups.composer.send') }}</button>
         </div>
       </div>
+      </div></div>
     </section>
 
-    <aside class="gp-aside cf-aside" :class="{ collapsed: asideCollapsed }" data-testid="group-aside" :data-collapsed="asideCollapsed ? '1' : '0'">
-      <button v-if="asideCollapsed" type="button" class="gp-aside-btn" data-testid="group-aside-expand" :title="t('aside.expand')" :aria-label="t('aside.expand')" @click="toggleAsideCollapsed"><ChevronIcon :size="15" dir="left" /></button>
+    <aside ref="asideEl" class="gp-aside conv-aside" :class="{ collapsed: asideCollapsed }" data-testid="group-aside" :data-collapsed="asideCollapsed ? '1' : '0'">
+      <!-- 收起态：细 rail（展开钮 + 成员、本话题、群文件三个图标，点图标 = 展开并滚到那一节）。 -->
+      <template v-if="asideCollapsed">
+        <button type="button" class="gp-aside-btn" data-testid="group-aside-expand" :title="t('aside.expand')" :aria-label="t('aside.expand')" @click="toggleAsideCollapsed"><ChevronIcon :size="15" dir="left" /></button>
+        <button v-for="s in railSections" :key="s.key" type="button" class="gp-aside-btn" :data-testid="`group-aside-rail-${s.key}`" :title="s.label" :aria-label="s.label" @click="openAsideAt(s.key)"><span class="ic" :style="{ '--ic': `url(${s.icon})` }" /></button>
+      </template>
       <template v-else>
       <div class="gp-aside-top">
         <button type="button" class="gp-aside-btn" data-testid="group-aside-collapse" :title="t('aside.collapse')" :aria-label="t('aside.collapse')" @click="toggleAsideCollapsed"><ChevronIcon :size="16" dir="right" /></button>
       </div>
-      <section>
+      <section data-sec="members">
         <div class="sh">
           <span>{{ g('groups.aside.members') }}</span>
           <button type="button" class="lnk" data-testid="group-add-member" @click="openPick">+ {{ g('groups.aside.addMember') }}</button>
@@ -549,7 +568,7 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
           <GroupAvatar v-if="isHuman(m)" vendor="" :size="26" :initial="initialOf(memberName(m))" :label="memberName(m)" />
           <GroupAvatar v-else :vendor="m.vendor" :size="26" :dim="m.offline || isJoining(m) || isJoinFailed(m)" :label="agentName(m)" :ring="memberRing(m)" />
           <span class="mcol">
-            <span class="mn">{{ memberName(m) }}<small v-if="isHuman(m)" class="badge">{{ g('groups.member.external') }}</small><small v-if="group.moderatorMemberId === m.memberId" class="badge">{{ g('groups.member.moderator') }}</small><small v-if="m.canInvite" class="badge">{{ g('groups.member.canInvite') }}</small></span>
+            <span class="mn"><span class="nm">{{ memberName(m) }}</span><small v-if="isHuman(m)" class="badge">{{ g('groups.member.external') }}</small><small v-if="group.moderatorMemberId === m.memberId" class="badge">{{ g('groups.member.moderator') }}</small><small v-if="m.canInvite" class="badge">{{ g('groups.member.canInvite') }}</small></span>
             <span v-if="!isHuman(m)" class="where" :class="{ off: memberSub(m, machineOf(m), closed).warn }">{{ memberSub(m, machineOf(m), closed).text }}</span>
             <span v-if="waitNote(m)" class="where" data-testid="group-member-wait">{{ waitNote(m) }}</span>
             <span v-if="m.role" class="role" :title="m.role">{{ m.role }}</span>
@@ -559,7 +578,7 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
         </div>
       </section>
 
-      <section v-if="topic">
+      <section v-if="topic" data-sec="topic">
         <div class="sh">
           <span>{{ g('groups.aside.topic') }}</span>
           <button v-if="topicState !== 'ended'" type="button" class="lnk" @click="openRules">{{ g('groups.aside.editRules') }}</button>
@@ -573,7 +592,7 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
         <div class="kv"><span>{{ g('groups.aside.rules') }}</span><span>{{ g('groups.aside.rulesValue', { n: maxChars }) }}</span></div>
       </section>
 
-      <section>
+      <section data-sec="files">
         <div class="sh">
           <span>{{ g('groups.aside.files') }}</span>
           <button type="button" class="lnk" @click="filesOpen = true">{{ g('groups.aside.filesMore', { n: files.length }) }}</button>
@@ -593,6 +612,7 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
       </section>
       </template>
     </aside>
+    </div>
 
     <AnchoredPopover :open="!!menuMember" :anchor="menuAnchor" placement="bottom-end" :gap="4" role="menu" :label="menuMember?.name" testid="group-member-menu" @close="menuFor = ''">
       <div v-if="menuMember" class="mmenu">
@@ -703,24 +723,28 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
         </div>
       </div>
     </GroupModal>
-  </div>
+  </section>
 </template>
 
 <style scoped>
 /* 与「会话」页主区同一套骨架：左边内容直接放在页面底色上，右边详情是一块卡片（同 .ac-details-panel）。 */
-/* 外框、右栏宽度与对话页同一份（styles/convFrame.css 的 .cf-body / .cf-aside）；右栏的外观与对话页右栏一致。 */
-.gp { min-width: 0; color: var(--ink); }
-.gp-main { flex: 1 1 0; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+/* 主区骨架与右栏宽度、收起、窄屏浮层与对话页同一份（styles/convFrame.css 的 .conv-body / .conv-aside）。 */
+.gp { flex: 1 1 auto; min-width: 0; min-height: 0; color: var(--ink); }
+.gp-body { min-height: 0; }
+.gp-main { flex: 1 1 0; container-type: inline-size; container-name: gpmain; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .gp-aside { display: flex; flex-direction: column; gap: 16px; min-width: 0; padding: 12px 14px; overflow-y: auto; box-sizing: border-box; background: var(--paper-2); border-left: 1px solid var(--line); }
 .gp-aside.collapsed { padding: 10px 4px; align-items: center; gap: 8px; overflow: hidden; }
 .gp-aside-top { display: flex; justify-content: flex-end; flex: none; margin: -4px 0 -8px; }
 .gp-aside-btn { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border: none; background: transparent; color: var(--ink-faint); border-radius: 8px; cursor: pointer; }
 .gp-aside-btn:hover { color: var(--azure); background: var(--paper-3); }
 .gp-aside-btn:focus-visible { outline: 2px solid var(--azure-soft); outline-offset: 1px; }
-/* 头部、消息区、输入区同在对话页那一栏里：宽度与左右留白来自 util/chatColumn.ts（--cf-x / --cf-col / --cf-pad，.cf-col 铺宽）。 */
-.gp-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 4px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+/* 页头、消息、输入框同在对话栏里：.gp-col 与对话页的 .chv-col 同一种规则，数值来自 chat/chatColumn.ts 挂的 --chv-x / --chv-col / --chv-pad。 */
+.gp-col { box-sizing: border-box; width: var(--chv-col); margin-left: var(--chv-x); padding: 0 var(--chv-pad); }
+.gp-head { padding: 4px 0 10px; border-bottom: 1px solid var(--line); }
+.gp-head-in { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .hl { min-width: 0; }
-.title { display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 600; }
+.title { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 16px; font-weight: 600; }
+.tn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .title .wb-ico { width: 16px; height: 16px; color: var(--ink-2); }
 .sub { display: flex; align-items: center; gap: 8px; margin-top: 4px; font-size: 13px; color: var(--ink-2); min-width: 0; }
 .topic { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -737,7 +761,11 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
 .btn .wb-ico { width: 15px; height: 15px; }
 .ic { display: inline-block; width: 15px; height: 15px; background: currentColor; -webkit-mask: var(--ic) center / contain no-repeat; mask: var(--ic) center / contain no-repeat; flex: none; }
 
-.gp-flow { box-sizing: border-box; width: calc(var(--cf-x, 0px) + var(--cf-col, 100%)); max-width: 100%; flex: 1; min-height: 0; overflow: auto; padding: 16px var(--cf-pad, 16px) 16px calc(var(--cf-x, 0px) + var(--cf-pad, 16px)); display: flex; flex-direction: column; gap: 14px; }
+/* 消息区：滚动元素宽 = 栏左边距 + 栏宽（占满版式等于整宽），滚动条贴在栏右边缘；栏内上下留白与对话页相同（20 / 24）。 */
+.gp-view { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.gp-flow { box-sizing: border-box; width: calc(var(--chv-x, 0px) + var(--chv-col, 100%)); max-width: 100%; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.gp-msgs { display: flex; flex-direction: column; gap: 14px; width: auto; padding-top: 20px; padding-bottom: 24px; }
+.gp-gutter { position: absolute; top: 0; bottom: 0; left: calc(var(--chv-x, 0px) + var(--chv-col, 100%)); right: 0; z-index: 2; }
 .older { align-self: center; flex: none; padding: 3px 12px; border: 1px solid var(--line-2); border-radius: 999px; background: var(--paper-2); color: var(--ink-2); font: inherit; font-size: 12px; cursor: pointer; }
 .older:hover { background: var(--paper-3); }
 .sysline { align-self: center; max-width: 80%; font-size: 12px; color: var(--ink-2); padding: 2px 10px; border-radius: 999px; background: var(--paper-3); text-align: center; text-wrap: balance; }
@@ -765,7 +793,9 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
 .mention { color: var(--gt-accent); background: var(--azure-wash); border-radius: 4px; box-shadow: 0 0 0 1px var(--azure-wash); }
 .tag { font-size: 11px; color: var(--gt-accent); background: var(--azure-wash); padding: 0 6px; border-radius: 6px; }
 
-.gp-compose { position: relative; box-sizing: border-box; width: calc(var(--cf-col, 100%) - 2 * var(--cf-pad, 16px)); margin: 0 0 2px calc(var(--cf-x, 0px) + var(--cf-pad, 16px)); border: 1px solid var(--line-2); border-radius: 12px; background: var(--paper-2); }
+/* 输入栏：与对话页的输入区同一种排法，底部留白 4px 0 14px。 */
+.gp-foot { flex: none; padding: 4px 0 14px; }
+.gp-compose { position: relative; border: 1px solid var(--line-2); border-radius: 12px; background: var(--paper-2); }
 .gp-compose textarea { width: 100%; border: 0; background: none; color: var(--ink); resize: none; padding: 10px 12px; box-sizing: border-box; font: inherit; outline: none; }
 .gp-compose textarea::placeholder { color: var(--ink-faint); }
 .cbar { display: flex; align-items: center; gap: 8px; padding: 0 8px 8px; }
@@ -783,7 +813,8 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
 .mcol { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .mcol .where, .role { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .role { font-size: 12px; color: var(--ink-2); }
-.mn { display: flex; align-items: center; gap: 4px; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mn { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; min-width: 0; font-size: 13px; }
+.nm { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mem.owner .mn { flex: 1; }
 .badge { flex: none; font-size: 11px; color: var(--gt-accent); }
 .ms { flex: none; font-size: 12px; padding: 0 8px; border-radius: 999px; white-space: nowrap; border: 1px solid var(--line); color: var(--ink-2); }
@@ -825,4 +856,9 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
 .srow input { flex: 1; }
 .hits { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; overflow: auto; }
 .hit { font-size: 13px; line-height: 1.6; padding: 6px 8px; border-radius: 8px; background: var(--paper-2); }
+/* 主栏窄（≤ 480）：页头的暂停、结束话题只留图标（aria-label 写全），群名单行省略，不挤成一字一行。 */
+@container gpmain (max-width: 480px) {
+  .btn.lab { width: 30px; padding: 0; justify-content: center; }
+  .btn.lab .bl { display: none; }
+}
 </style>

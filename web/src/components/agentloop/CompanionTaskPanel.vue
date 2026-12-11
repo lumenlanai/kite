@@ -133,7 +133,7 @@ watch(
         </template>
       </div>
     </Teleport>
-    <div class="ctp-body cf-body">
+    <div class="ctp-body conv-body">
       <div class="ctp-term" data-testid="conv-terminal">
         <!-- 已结束的对话一律是只读记录（终端模式下同样）；能不能继续由记录栏现查。 -->
         <ChatPane v-if="sessionEnded" :session="session" source="record" :record-main="role === 'main'" />
@@ -144,7 +144,7 @@ watch(
         <ChatPane v-else-if="showChat" :session="session" />
         <SessionStage v-else :session="session" :bar-target="barTarget" :chat-switch="chatMountable(session, sessionMachine)" />
       </div>
-      <SessionAside class="ctp-aside cf-aside" :session="session" @upgraded="store.refreshRecords()" />
+      <SessionAside class="ctp-aside conv-aside" :session="session" @upgraded="store.refreshRecords()" />
     </div>
   </section>
 </template>

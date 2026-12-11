@@ -136,6 +136,11 @@ describe('群聊页（成员状态、头像细圈、纪要卡与全文预览、�
     expect(localStorage.getItem('kite.conv.asideCollapsed')).toBe('1')
     await aside.find('[data-testid="group-aside-expand"]').trigger('click')
     expect(aside.find('[data-testid="group-member"]').exists()).toBe(true)
+    // 收起时 rail 上有成员、本话题、群文件三个图标，点哪个都是展开。
+    await aside.find('[data-testid="group-aside-collapse"]').trigger('click')
+    expect(aside.findAll('[data-testid^="group-aside-rail-"]')).toHaveLength(3)
+    await aside.find('[data-testid="group-aside-rail-files"]').trigger('click')
+    expect(aside.find('[data-testid="group-aside"]').attributes('data-collapsed')).toBe('0')
     aside.unmount()
     avatars.unmount()
 

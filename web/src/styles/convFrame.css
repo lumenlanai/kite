@@ -1,14 +1,11 @@
-/* 对话栏与右栏的版式：对话页与群聊页共用这一份，不在别处另写宽度与留白。
-   栏宽、栏左边距、栏内留白由 util/chatColumn.ts 量出，写成 --cf-col / --cf-x / --cf-pad 交给使用方；
-   右栏的宽度、收起后的窄条宽度、窄屏浮在对话上的写法都在这里。 */
-.cf-col { box-sizing: border-box; width: var(--cf-col); margin-left: var(--cf-x); padding: 0 var(--cf-pad); }
-
-/* 栏 + 右栏所在的容器：窄到放不下时右栏改为浮在对话右侧。 */
-.cf-body { position: relative; flex: 1 1 auto; min-height: 0; display: flex; container-type: inline-size; container-name: cfbody; }
-.cf-aside { flex: none; width: clamp(280px, 24%, 340px); min-height: 0; }
-.cf-aside[data-collapsed='1'] { width: 44px; }
-@container cfbody (max-width: 760px) {
-  .cf-aside:not([data-collapsed='1']) {
+/* 对话页与群聊页共用的主区骨架：左边是对话区，右边是可收起的右栏。
+   右栏展开宽 clamp(280px, 24%, 340px)，收起成 44px 的 rail；容器宽 ≤ 760 时展开的右栏改为浮在对话区右侧，rail 改为 40px。
+   对话栏本身的宽度与留白在 components/chat/chatColumn.ts。 */
+.conv-body { position: relative; flex: 1 1 auto; min-height: 0; display: flex; container-type: inline-size; container-name: convbody; }
+.conv-aside { flex: none; width: clamp(280px, 24%, 340px); min-height: 0; }
+.conv-aside[data-collapsed='1'] { width: 44px; }
+@container convbody (max-width: 760px) {
+  .conv-aside:not([data-collapsed='1']) {
     position: absolute;
     top: 0;
     right: 0;
@@ -17,5 +14,5 @@
     width: min(320px, 92%);
     box-shadow: -14px 0 30px -18px rgba(var(--shadow-rgb), 0.6);
   }
-  .cf-aside[data-collapsed='1'] { width: 40px; }
+  .conv-aside[data-collapsed='1'] { width: 40px; }
 }

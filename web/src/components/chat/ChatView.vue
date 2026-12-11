@@ -52,7 +52,7 @@ import ChatStatusKite from './ChatStatusKite.vue'
 import ChatWorkingLine from './ChatWorkingLine.vue'
 import { chatClockKey } from './chatClock'
 import { chatModelLabelsKey } from './chatModelLabels'
-import { chatColumn, type ChatColumn } from '../../util/chatColumn'
+import { useChatColumn } from './chatColumn'
 import { chatRows, formatDuration, integrationSources, stableRows, type ActionEntry, type ChatEntry, type ChatRow, type KeyFill, type WorkdirChanges, type WorkdirFile } from './chatTypes'
 
 const props = defineProps<{
@@ -319,18 +319,9 @@ const stateText = computed(() => {
 const root = ref<HTMLElement | null>(null)
 const scroller = ref<HTMLElement | null>(null)
 const column = ref<HTMLElement | null>(null)
-// 宽度与留白只在 util/chatColumn.ts 里定，群聊页共用同一份。
-const layout = ref<ChatColumn>(chatColumn(0))
-let ro: ResizeObserver | null = null
+// 宽度与左右留白只在 chatColumn.ts 里定，群聊页共用同一份。
+const { layout, frame } = useChatColumn(root)
 let colRo: ResizeObserver | null = null
-function measure() {
-  layout.value = chatColumn(root.value?.clientWidth ?? 0)
-}
-const frame = computed(() => ({
-  '--cf-x': `${layout.value.x}px`,
-  '--cf-col': layout.value.mode === 'full' ? '100%' : `${layout.value.col}px`,
-  '--cf-pad': `${layout.value.pad}px`,
-}))
 
 // 变更小条：有改动才挂。来源是用到的集成；「对话里编辑的」是记录里编辑 / 新建工具成功写过的路径（记录被截断、
 // 没有改动内容的那次也算——工具说写成了），给卡上按来源筛。
@@ -805,11 +796,6 @@ function onGutterWheel(e: WheelEvent) {
   e.preventDefault()
 }
 onMounted(() => {
-  measure()
-  if (root.value && typeof ResizeObserver !== 'undefined') {
-    ro = new ResizeObserver(measure)
-    ro.observe(root.value)
-  }
   if (column.value && typeof ResizeObserver !== 'undefined') {
     seenLast = lastId.value
     colRo = new ResizeObserver(onColumnResize)
@@ -820,7 +806,6 @@ onMounted(() => {
   void nextTick(toBottom)
 })
 onBeforeUnmount(() => {
-  ro?.disconnect()
   colRo?.disconnect()
   if (tick) clearInterval(tick)
   if (leavingTimer) clearTimeout(leavingTimer)
@@ -852,14 +837,14 @@ onBeforeUnmount(() => {
     <template v-else>
       <!-- 变更小条：在滚动区外、对话栏顶上，消息滚动时它不动；展开的卡片挂到 body，盖在消息上面。 -->
       <div v-if="changes && entries.length" class="chv-top" data-testid="chat-top">
-        <div class="chv-col cf-col">
+        <div class="chv-col">
           <ChatChangesBar :workdir="changes" :sources="sources" :edited="edited" @open="openDiff" />
         </div>
       </div>
       <!-- 滚动元素只占「左侧空白 + 正文栏」这么宽：滚动条贴在正文栏右边缘；右侧空白是单独一层（刻度条在这里），滚轮转发给对话流。 -->
       <div class="chv-body">
         <div ref="scroller" class="chv-scroll" data-testid="chat-scroll" @scroll.passive="onScroll" @wheel.passive="onUserScrollIntent" @touchstart.passive="onUserScrollIntent">
-          <div ref="column" class="chv-col cf-col">
+          <div ref="column" class="chv-col">
             <p v-if="stateText" class="chv-empty" :class="{ 'chv-resuming': load === 'resuming' }" role="status" data-testid="chat-state" :data-load="load"><ChatStatusKite v-if="load === 'resuming'" state="working" class="chv-resume-ic" />{{ stateText }}</p>
             <div v-else-if="load === 'failed'" class="chv-failed" data-testid="chat-load-failed">
               <p>{{ conv.loadFailed }}</p>
@@ -970,7 +955,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div class="chv-foot">
-        <div class="chv-col cf-col">
+        <div class="chv-col">
           <Transition name="chv-latest">
             <button v-if="showLatest" type="button" class="chv-latest" :class="{ fresh: showFresh }" data-testid="chat-to-latest" :data-fresh="showFresh" :data-detached="detached ? '' : undefined" @click="toLatest">
               <i v-if="showFresh" class="chv-latest-dot" aria-hidden="true"></i>
@@ -1001,22 +986,23 @@ onBeforeUnmount(() => {
 .chv { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; height: 100%; background: var(--paper); }
 .chv-body { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; }
 /* 滚动元素：居中版式宽 = 左侧空白 + 正文栏（滚动条落在正文栏右边缘）；占满版式整宽。锚定由渲染窗自己做（overflow-anchor 关掉）。 */
-.chv-scroll { position: relative; flex: 1; min-height: 0; width: calc(var(--cf-x) + var(--cf-col)); overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; overflow-anchor: none; }
+.chv-scroll { position: relative; flex: 1; min-height: 0; width: calc(var(--chv-x) + var(--chv-col)); overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; overflow-anchor: none; }
 .chv.lay-full .chv-scroll { width: 100%; }
 /* 右侧空白：单独一层，滚轮转发给对话流；刻度条在这里。 */
-.chv-gutter { position: absolute; top: 0; bottom: 0; left: calc(var(--cf-x) + var(--cf-col)); right: 0; z-index: 2; }
+.chv-gutter { position: absolute; top: 0; bottom: 0; left: calc(var(--chv-x) + var(--chv-col)); right: 0; z-index: 2; }
 .chv.lay-full .chv-gutter { display: none; }
 .chv-top { position: relative; z-index: 2; flex: none; padding-top: 12px; }
 .chv-top + .chv-body > .chv-scroll .chv-col { padding-top: 12px; }
 /* 消息滚到小条底下时，上沿渐隐，不留一行被硬切开的半截字。 */
 .chv-top + .chv-body > .chv-scroll { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 12px); mask-image: linear-gradient(to bottom, transparent 0, #000 12px); }
+.chv-col { box-sizing: border-box; width: var(--chv-col); margin-left: var(--chv-x); padding: 0 var(--chv-pad); }
 .chv-scroll .chv-col { display: flex; flex-direction: column; gap: 6px; width: auto; padding-top: 20px; padding-bottom: 24px; }
 /* 行的容器与每一行：行间距与原来的栏内间距一致；没挂上的连续行合成一个占位块。 */
 .chv-rows, .chv-row { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .chv-gap { flex: none; }
 /* 跳转在途 / 失败：对话流上方居中一枚胶囊（与「回到最新」同一种样式）。 */
 .chv-jump {
-  position: absolute; top: 12px; left: calc(var(--cf-x) + var(--cf-col) / 2); z-index: 3; transform: translateX(-50%);
+  position: absolute; top: 12px; left: calc(var(--chv-x) + var(--chv-col) / 2); z-index: 3; transform: translateX(-50%);
   display: inline-flex; align-items: center; gap: 10px; height: 32px; padding: 0 14px;
   border: 1px solid var(--line); border-radius: 999px; background: var(--paper-2); color: var(--ink);
   font-size: 12.5px; white-space: nowrap;
