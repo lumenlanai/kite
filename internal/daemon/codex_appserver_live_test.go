@@ -168,6 +168,7 @@ func codexLiveEnv(t *testing.T, stub *codexLiveStub) string {
 		`check_for_update_on_startup = false`,
 		`approval_policy = "on-request"`,
 		`sandbox_mode = "workspace-write"`,
+		fmt.Sprintf(`log_dir = '%s'`, filepath.Join(codexHome, "log")),
 		`[analytics]`, `enabled = false`,
 		`[features]`, `plugins = false`, `remote_plugin = false`, `in_app_updates = false`, `api_key_model_discovery = false`,
 		`[model_providers.kitestub]`,
@@ -182,8 +183,10 @@ func codexLiveEnv(t *testing.T, stub *codexLiveStub) string {
 	}
 	for k, v := range map[string]string{
 		"HOME": home, "USERPROFILE": home, "CODEX_HOME": codexHome,
-		"KITE_CODEX_LIVE_STUB_KEY": "kite-live-not-a-secret",
-		"HTTPS_PROXY":              "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9", "ALL_PROXY": "http://127.0.0.1:9",
+		"CODEX_TUI_RECORD_SESSION":   "1",
+		"CODEX_TUI_SESSION_LOG_PATH": filepath.Join(root, "tui-session.jsonl"),
+		"KITE_CODEX_LIVE_STUB_KEY":   "kite-live-not-a-secret",
+		"HTTPS_PROXY":                "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9", "ALL_PROXY": "http://127.0.0.1:9",
 		"NO_PROXY": "127.0.0.1,localhost",
 	} {
 		t.Setenv(k, v)
@@ -265,7 +268,7 @@ func codexLiveScreen(ps *ptySession) string {
 	return string(stripCSIAndCR(b))
 }
 
-func codexLiveWaitScreen(t *testing.T, ps *ptySession, what string, ok func(string) bool) {
+func codexLiveWaitScreen(t *testing.T, ps *ptySession, what string, ok func(string) bool, diagnostics ...func() string) {
 	t.Helper()
 	deadline := time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
@@ -274,7 +277,54 @@ func codexLiveWaitScreen(t *testing.T, ps *ptySession, what string, ok func(stri
 		}
 		time.Sleep(200 * time.Millisecond) // poll-ok: 等真实终端画面，没有可订阅的事件
 	}
-	t.Fatalf("等不到：%s\n%s", what, codexLiveScreen(ps))
+	screen := codexLiveScreen(ps)
+	for _, diag := range diagnostics {
+		screen += "\n" + diag()
+	}
+	t.Fatalf("等不到：%s\n%s", what, screen)
+}
+
+func codexLiveWaitTUIStarted(t *testing.T) time.Duration {
+	t.Helper()
+	// 启动标记来自固定版本 codex 0.167.0；升级时和空输入框提示一起核对。
+	const marker = "tui startup initial frame scheduled"
+	path := filepath.Join(os.Getenv("CODEX_HOME"), "log", "codex-tui.log")
+	start := time.Now()
+	for deadline := start.Add(60 * time.Second); time.Now().Before(deadline); {
+		log, _ := os.ReadFile(path)
+		entries := string(log)
+		if strings.Count(entries, marker) == 1 {
+			elapsed := time.Since(start)
+			prefix, _, _ := strings.Cut(entries, marker)
+			line, _, _ := strings.Cut(entries[strings.LastIndexByte(prefix, '\n')+1:], "\n")
+			fields := make(map[string]string)
+			for _, field := range strings.Fields(line) {
+				if key, value, ok := strings.Cut(field, "="); ok {
+					fields[key] = value
+				}
+			}
+			t.Logf("codex TUI 启动：wait=%s duration_ms=%s thread_and_widget_ms=%s initial_session_ms=%s",
+				elapsed, fields["duration_ms"], fields["thread_and_widget_ms"], fields["initial_session_ms"])
+			return elapsed
+		}
+		time.Sleep(200 * time.Millisecond) // poll-ok: codex 终端日志没有可订阅的事件
+	}
+	t.Fatalf("等不到唯一的 codex TUI 启动标记：\n%s", codexLiveTUIDiag())
+	return 0
+}
+
+func codexLiveTUIDiag() string {
+	log, logErr := os.ReadFile(filepath.Join(os.Getenv("CODEX_HOME"), "log", "codex-tui.log"))
+	session, sessionErr := os.ReadFile(os.Getenv("CODEX_TUI_SESSION_LOG_PATH"))
+	var fromTUI []string
+	for _, line := range strings.Split(string(session), "\n") {
+		if strings.Contains(line, `"dir":"from_tui"`) {
+			fromTUI = append(fromTUI, line)
+		}
+	}
+	lines := strings.Split(strings.TrimSuffix(string(log), "\n"), "\n")
+	return fmt.Sprintf("codex-tui.log（读错误：%v）：\n%s\ntui-session.jsonl from_tui（读错误：%v）：\n%s",
+		logErr, strings.Join(lines[max(0, len(lines)-40):], "\n"), sessionErr, strings.Join(fromTUI, "\n"))
 }
 
 func codexLiveWaitIdle(t *testing.T, cs *codexProtoSession, what string) {
@@ -361,41 +411,21 @@ func TestCodexAppServerLiveTerminalSharesThread(t *testing.T) {
 	sup, _ := hardeningSup(t)
 	ps, cs := codexLiveSession(t, sup, "s-live-share", bin, ws, "")
 	codexLiveWaitIdle(t, cs, "新对话空闲")
-	before := time.Now()
-	// 人是看到输入框才打字的：先等终端画面出现空输入框，再按网页终端粘贴的样子送（括号粘贴，一次到位）。
-	// 协议侧空闲时终端未必已开始收键盘输入（--remote 终端还在接线程），字没进输入框、输入框仍空着就再粘一次。
+	// codex 输入框先于终端接上线程画出（启动草稿），只认终端日志里的启动完成标记。
+	codexLiveWaitTUIStarted(t)
 	codexLiveWaitScreen(t, ps, "终端出现空输入框", func(screen string) bool { return strings.Contains(screen, codexLiveEmptyComposer) })
-	pasted := false
-	for i := 0; i < 5 && !pasted; i++ {
-		if !strings.Contains(codexLiveScreen(ps), codexLiveEmptyComposer) {
-			break // 输入框里已经有字了：不再追加，交给下面的断言
-		}
-		if err := ps.WriteInput([]byte("\x1b[200~KITE-LIVE typed in terminal\x1b[201~")); err != nil {
-			t.Fatal(err)
-		}
-		deadline := time.Now().Add(3 * time.Second)
-		for !pasted && time.Now().Before(deadline) {
-			pasted = strings.Contains(codexLiveScreen(ps), "KITE-LIVE typed in terminal")
-			time.Sleep(100 * time.Millisecond) // poll-ok: 等真实终端画面
-		}
+	before := time.Now()
+	if err := ps.WriteInput([]byte("\x1b[200~KITE-LIVE typed in terminal\x1b[201~")); err != nil {
+		t.Fatalf("粘贴失败：%v\n%s", err, codexLiveTUIDiag())
 	}
-	codexLiveWaitScreen(t, ps, "终端输入框里出现刚粘贴的字", func(screen string) bool { return strings.Contains(screen, "KITE-LIVE typed in terminal") })
-	// 回车可能落在粘贴探测窗里被当成换行：几秒内没开轮就再按一次（已提交时输入框是空的，多按一次不会多开一轮）。
-	started := func(wait time.Duration) bool {
-		ctx, cancel := context.WithTimeout(context.Background(), wait)
-		defer cancel()
-		return cs.waitFor(ctx, func() bool { return cs.lastNativeAt.After(before) })
+	codexLiveWaitScreen(t, ps, "终端输入框里出现刚粘贴的字", func(screen string) bool { return strings.Contains(screen, "KITE-LIVE typed in terminal") }, codexLiveTUIDiag)
+	if err := ps.WriteInput([]byte("\r")); err != nil {
+		t.Fatalf("回车失败：%v\n%s", err, codexLiveTUIDiag())
 	}
-	opened := false
-	for i := 0; i < 3 && !opened; i++ {
-		time.Sleep(500 * time.Millisecond) // poll-ok: 粘贴与回车分两拍
-		if err := ps.WriteInput([]byte("\r")); err != nil {
-			t.Fatal(err)
-		}
-		opened = started(5 * time.Second)
-	}
-	if !opened {
-		t.Fatalf("协议没看到终端里开的那一轮（模型桩收到：%v）：\n%s", stub.got("KITE-LIVE typed in terminal"), codexLiveScreen(ps))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if !cs.waitFor(ctx, func() bool { return cs.lastNativeAt.After(before) }) {
+		t.Fatalf("协议没看到终端里开的那一轮（模型桩收到：%v）：\n%s\n%s", stub.got("KITE-LIVE typed in terminal"), codexLiveScreen(ps), codexLiveTUIDiag())
 	}
 	codexLiveWaitIdle(t, cs, "终端里开的那一轮结束")
 	if !stub.got("KITE-LIVE typed in terminal") {
