@@ -112,15 +112,26 @@ func loadReopenLarge(t *testing.T) []reopenLargeLine {
 			continue
 		}
 		var rec struct {
+			Type      string  `json:"type"`
 			UUID      string  `json:"uuid"`
 			Parent    *string `json:"parentUuid"`
 			Timestamp string  `json:"timestamp"`
-			Message   struct {
+			Origin    *struct {
+				Kind string `json:"kind"`
+			} `json:"origin"`
+			Message struct {
 				Content json.RawMessage `json:"content"`
 			} `json:"message"`
 		}
 		if err := json.Unmarshal(line, &rec); err != nil {
 			t.Fatal(err)
+		}
+		// Scrubbing also masked the origin.kind enum. The 5-byte value on typed
+		// user prompts is "human" (the 17-byte one is "task-notification");
+		// restore it so these 43 real prompts count as user messages again.
+		var prompt string
+		if rec.Type == "user" && rec.Origin != nil && rec.Origin.Kind == "xxxxx" && json.Unmarshal(rec.Message.Content, &prompt) == nil {
+			line = bytes.Replace(line, []byte(`"origin":{"kind":"xxxxx"}`), []byte(`"origin":{"kind":"human"}`), 1)
 		}
 		ids := []string{rec.UUID}
 		if rec.Parent != nil {
@@ -303,8 +314,9 @@ func TestConvSnapshotLongClaudeSessionFirstPaint(t *testing.T) {
 	if maxBytes > 128<<10 {
 		t.Errorf("first paint payload = %d bytes, want <= 128KiB", maxBytes)
 	}
-	if maxWait > 30*time.Millisecond {
-		t.Errorf("transcript intake waited %v during index builds, want <= 30ms", maxWait)
+	// Half of the baseline measured on CI with the cache removed (13.714ms).
+	if limit := 13714 * time.Microsecond / 2; maxWait > limit {
+		t.Errorf("transcript intake waited %v during index builds, want <= %v", maxWait, limit)
 	}
 
 	// ④: the index from the cached path equals a full recount of every item.
@@ -326,9 +338,7 @@ func TestConvSnapshotLongClaudeSessionFirstPaint(t *testing.T) {
 	if err := json.Unmarshal(raw, &want); err != nil {
 		t.Fatal(err)
 	}
-	// This transcript yields no user-message entries; Total still sums the
-	// cached weight of every item. TestNavIndexBudgetPaging covers entry heads.
-	if want.Total == 0 || !reflect.DeepEqual(*got.Index, want) {
+	if len(want.Entries) == 0 || !reflect.DeepEqual(*got.Index, want) {
 		t.Fatalf("index differs from full recount: got %d entries total %d, want %d entries total %d",
 			len(got.Index.Entries), got.Index.Total, len(want.Entries), want.Total)
 	}
