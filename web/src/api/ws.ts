@@ -30,7 +30,7 @@ import { useSessionPhaseStore } from '../stores/sessionPhase'
 import { toast } from '../composables/useToast'
 import { menuAnswerFailureMessage } from '../util/menuAnswerFailure'
 import type { AdminOpenResult, AdminOutput, ContainerState, AgentQuotaRequest, AgentQuotaResponse, DirListResponse, Frame, WebVersion, GitStatusResponse, GitExecResponse, GitExecOp, DecisionView, ReviewResolved, SessionCommandResponse, SessionError, SessionHistoryPage, SessionHistoryWindow, SessionKillResult, SessionPermissionSwitch, SessionPurpose, SessionStarted, TermMenu, TermSize, TermInputResult, TermMenuResult, ConvAnswer, ConvAnswerResult, ConvDelta, ConvEdit, ConvSubtaskProcess, ConvSnapshot, ConvSnapshotDenied, SessionDraftChanged, StagedList, TermDelivered, SessionPhase, GroupEvent } from '../wire/events'
-import { SESSION_KIND_SHELL, SESSION_KIND_SSH } from '../wire/events'
+import { CapGroupsV1, SESSION_KIND_SHELL, SESSION_KIND_SSH } from '../wire/events'
 import { decodeTermOutputBinary, encodeTermInputBinary } from '../wire/binary'
 import { TermAckThrottle } from '../util/termAckThrottle'
 import { isDeviceReply, isInputNoticeCode, isMouseReport, mouseReportKind } from '../util/termReports'
@@ -407,7 +407,7 @@ export class KiteSocket {
       u.searchParams.set('termWatch', '1')
       // 声明认得页面类待决项（kind=view）：relay 只给声明了的连接发这类 decision.updated 帧，
       // 也只受理它们回报的 inbox.surfaced。旧标签页不声明，就收不到它们不认识的帧。
-      u.searchParams.set('caps', 'decision-kinds,groups.v1')
+      u.searchParams.set('caps', ['decision-kinds', CapGroupsV1].join(','))
       url = u.toString()
     } catch {
       // 取不到 token（未登录 / 会话失效）→ 不连，交由登录门处理。

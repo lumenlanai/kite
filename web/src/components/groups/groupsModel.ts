@@ -1,6 +1,6 @@
 // 群聊页与左栏卡片共用的判断与取文案：成员状态胶囊、成员副行、系统消息、成员显示名。
 // 这里只把服务端给的字段翻成用户看得懂的话，不推演任何状态；认不得的码一律不显示，界面上不出现码本身。
-import { t, type TParams } from '../../i18n'
+import { locale, t, type TParams } from '../../i18n'
 import type { MessageKey } from '../../i18n/messages'
 import { agentDisplayOf } from '../../util/agentDisplay'
 import type { GroupMemberView, GroupMessageView, GroupTopicView, GroupView } from '../../wire/events'
@@ -56,6 +56,14 @@ export function memberPill(m: GroupMemberView, topic: GroupTopicView | undefined
   }
 }
 
+/** 消息区底部等待浮层的一句话：1 位「X 在想…」、2 位「A、B 在想…」、≥3 位「A 等 N 位在想…」（中文 N = 总人数，英文 N = 其余人数）。 */
+export function waitingText(names: string[]): string {
+  if (names.length === 0) return ''
+  if (names.length === 1) return g('groups.msg.waitingOne', { name: names[0] })
+  if (names.length === 2) return g('groups.msg.waitingTwo', { a: names[0], b: names[1] })
+  return g('groups.msg.waitingMany', { a: names[0], n: locale.value === 'en' ? names.length - 1 : names.length })
+}
+
 const REASONS: Record<string, string> = {
   waiting_turn: 'groups.member.reasonTurn',
   waiting_previous: 'groups.member.reasonPrevious',
@@ -69,11 +77,23 @@ export function waitNote(m: GroupMemberView, now = Date.now()): string {
   return [mins >= 1 ? g('groups.member.waited', { n: mins }) : '', key ? g(key) : ''].filter(Boolean).join(' · ')
 }
 
+/** 没开起来的原因句：按失败码取说人话的一句；认不得的码（含 not_found）用通用句，界面上不出现码本身。 */
+function joinFailText(m: GroupMemberView, machine: string): string {
+  switch (m.joinFailCode) {
+    case 'machine.offline': return g('groups.member.joinFailedOffline', { machine })
+    case 'agent_unavailable':
+    case 'agent_not_ready': return g('groups.member.joinFailedAgent', { machine, agent: agentName(m) })
+    case 'start_timeout':
+    case 'session_unavailable': return g('groups.member.joinFailedTimeout', { machine })
+    default: return g('groups.member.joinFailedSub', { machine })
+  }
+}
+
 /** 成员第二行：电脑 · 智能体；入群中、没开起来、离线时换成对应说明。 */
 export function memberSub(m: GroupMemberView, machine: string, closed: boolean): { text: string; warn: boolean } {
   if (isHuman(m)) return { text: '', warn: false }
   if (isJoining(m)) return { text: g('groups.member.joiningSub', { machine }), warn: false }
-  if (isJoinFailed(m)) return { text: g('groups.member.joinFailedSub', { machine }), warn: true }
+  if (isJoinFailed(m)) return { text: joinFailText(m, machine), warn: true }
   if (m.offline && !closed) return { text: `${machine} · ${g('groups.member.offline')}`, warn: true }
   return { text: `${machine} · ${agentName(m)}`, warn: false }
 }

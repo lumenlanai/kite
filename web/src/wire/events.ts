@@ -1499,6 +1499,8 @@ export interface DecisionSecretMode {
 
 export const TypeMCPServicesChanged = 'mcp.services.changed'
 export const CapMCPServicesV1 = 'mcp.services.v1'
+/** 网页声明认得群聊实时帧（group.event）；值与后端 wire.CapGroupsV1 一致。 */
+export const CapGroupsV1 = 'groups.v1'
 
 export interface MCPServicesChanged {
   sessionIds: string[]
