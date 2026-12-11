@@ -200,6 +200,7 @@ type App struct {
 	sessionOrigins      sync.Map
 	sessionMenus        sync.Map
 	convRequests        convRequestRouter
+	convIngress         convIngress
 	convEdits           convEditRouter
 	convSubtasks        convSubtaskRouter
 	convDenials         convDenyAudit
@@ -998,6 +999,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 		registry:                     NewRegistryWithRepo(deps.MachineRepo, log),
 		purposes:                     newPurposeService(deps.Purposes),
 		sessions:                     sessions,
+		convIngress:                  convIngress{lanes: make(map[string]*convLane)},
 		agentOptions:                 agentOptions,
 		sessionRuns:                  sessionRuns,
 		sessionCommands:              sessionCommands,
