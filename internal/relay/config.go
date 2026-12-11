@@ -520,8 +520,10 @@ func (c *Config) IsProd() bool {
 }
 
 func warnRetiredActionUsageConfig(log *zap.Logger) {
-	if _, set := os.LookupEnv("KITE_RELAY_ACTION_USAGE_TELEMETRY"); set {
-		log.Warn("relay: KITE_RELAY_ACTION_USAGE_TELEMETRY 已停用，改用 KITE_RELAY_ACTION_USAGE_SUMMARY")
+	// This name is only checked for a migration warning and is not a supported config key.
+	const retiredTelemetryEnv = "KITE_RELAY_ACTION_USAGE_TELEMETRY"
+	if _, set := os.LookupEnv(retiredTelemetryEnv); set {
+		log.Warn("relay: " + retiredTelemetryEnv + " 已停用，改用 KITE_RELAY_ACTION_USAGE_SUMMARY")
 	}
 }
 
