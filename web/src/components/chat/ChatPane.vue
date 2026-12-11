@@ -75,6 +75,7 @@ import { chatComposerKey } from './chatComposer'
 import { createRemoteImages } from './chatRemoteImages'
 import { createChatVideos } from './chatVideos'
 import type { ChatEntry, KeyFill, WorkdirChanges } from './chatTypes'
+import { secretModeLabel } from '../../util/limitDecision'
 import { keyFillOf } from '../agentKey/keyFill'
 import { noTerminalSession, openCodeNeedsManaged } from '../../util/conversationMount'
 import { installSectionLocation } from '../../util/agentInstall'
@@ -282,9 +283,27 @@ const entries = computed<ChatEntry[]>(() => {
 })
 function freshEntries(): ChatEntry[] {
   if (isRecord.value) return chatEntriesOf(entry.value?.items ?? [], previewOf, null)
-  const all = withLocalDeliveries(chatEntriesOf(entry.value?.items ?? [], previewOf, entry.value?.detached ? null : entry.value?.live), deliveries.list(sid.value).map((r) => localUploadView(r, deliveries.firstFilesOf(sid.value, r.deliveryId), heldPreview)), now.value, previewOf, deliveredOn.value, shellMode.value === 'ready')
+  const all = withModeSwitches(withLocalDeliveries(chatEntriesOf(entry.value?.items ?? [], previewOf, entry.value?.detached ? null : entry.value?.live), deliveries.list(sid.value).map((r) => localUploadView(r, deliveries.firstFilesOf(sid.value, r.deliveryId), heldPreview)), now.value, previewOf, deliveredOn.value, shellMode.value === 'ready'))
   return syncPaused.value ? all.map((e) => (e.kind === 'user' && e.delivery === 'unread' ? { ...e, delivery: 'not_confirmed' as const } : e)) : all
 }
+// 本页看到的换模式成功：在对话里按发生时刻插一条分隔行（与换模型的分隔行同样式）。
+function withModeSwitches(list: ChatEntry[]): ChatEntry[] {
+  const done = sessionStore.modeSwitched[sid.value]
+  if (!done?.length) return list
+  const caps = agentFacts.bySession(props.session).info?.caps
+  const out = list.slice()
+  for (const f of done) {
+    const found = out.findIndex((e) => (e.at ?? 0) > f.at)
+    const at = found < 0 ? out.length : found
+    const prev = out[at - 1]
+    out.splice(at, 0, { kind: 'switched', id: `psw:${f.switchId}`, seq: prev?.seq ?? 0, turn: prev?.turn ?? 0, at: f.at, model: '', permissionMode: secretModeLabel(caps, f.mode) })
+  }
+  return out
+}
+const switchingMode = computed(() => {
+  const sw = isRecord.value ? undefined : sessionStore.permissionSwitchOf(props.session)
+  return sw ? secretModeLabel(agentFacts.bySession(props.session).info?.caps, sw.mode) : undefined
+})
 // 刻度条的数据：有整段索引就用它，再把本页还没进记录的本机发送放在末尾（total 处）；
 // 旧版没有能力位、或索引还没到：用已加载的条目自己算（只覆盖已加载部分）。
 const navView = computed<NavIndex | null>(() => {
@@ -1102,6 +1121,7 @@ onBeforeUnmount(() => {
       :login="agentFacts.cap(agentFacts.bySession(session), 'login')"
       :record="isRecord"
       :phase="isRecord ? undefined : phase?.phase"
+      :switching-mode="switchingMode"
       :background-shells="isRecord ? 0 : phaseStore.shellsOf(sid, props.session.backgroundShells)"
       :failure="isRecord ? null : turnFailure"
       @dragenter="onDragEnter"
