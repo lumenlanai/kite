@@ -22,6 +22,7 @@ import type {
   MCPServiceToolView,
   MCPServiceView,
   MCPToolMine,
+  OpsCredentialCountsReply,
   SkillDetail,
   SkillInput,
   SkillPatch,
@@ -192,6 +193,16 @@ export const mockMcp = {
   },
   egressMachines: async (): Promise<MCPEgressMachine[]> => structuredClone(MACHINES),
   credentials: async (): Promise<MCPCredentialChoice[]> => (q().get('mcpVault') === 'empty' ? [] : structuredClone(CREDENTIALS)),
+  // 运维接入的凭据计数：?mockOpsCreds= none（一份也没有；?mcpVault=empty 同效）/ untagged（只有没写平台的）/ fail（读取失败）/ unconnected（云鸢没连上保管应用）/ unsupported（不支持）；缺省有 2 份已标平台的、1 份没写平台的。
+  opsCredentialCounts: async (_catalogId: string, credentialId?: string): Promise<OpsCredentialCountsReply> => {
+    const mode = q().get('mockOpsCreds') ?? (q().get('mcpVault') === 'empty' ? 'none' : null)
+    if (mode === 'fail') throw new McpApiError('mcp_vault_unreachable', 503)
+    if (mode === 'unconnected') throw new McpApiError('ops_vault_not_connected', 409)
+    if (mode === 'unsupported') throw new McpApiError('ops_credentials_unsupported', 404)
+    const counts = mode === 'none' ? { matched: 0, untagged: 0 } : mode === 'untagged' ? { matched: 0, untagged: 1 } : { matched: 2, untagged: 1 }
+    if (!credentialId) return { counts }
+    return { counts, item: credentialId === 'gone' || counts.matched + counts.untagged === 0 ? null : { id: credentialId, name: '生产环境令牌', fit: counts.matched ? 'matched' : 'untagged' } } // i18n-allow: 示例数据
+  },
   bindCredential: async (id: string, ref: string): Promise<MCPBindingView> => {
     if (ref === 'gone') throw new McpApiError('mcp_credential_not_found', 400)
     find(id).access = 'authorized'

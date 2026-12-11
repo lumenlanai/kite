@@ -269,6 +269,9 @@
       "name": "kite_list_ops_catalog"
     },
     {
+      "name": "kite_list_ops_credentials"
+    },
+    {
       "name": "kite_list_ops_resources"
     },
     {

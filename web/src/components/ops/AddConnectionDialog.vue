@@ -1,14 +1,15 @@
 <script setup lang="ts">
 // 「添加服务」弹框：一个弹框走完 选服务 → 凭据与权限 → 试连。
 // 云版的凭据只在密钥保管应用里选或新建（叠在上面的嵌入框，页面读不到框里填的内容）：先不带凭据建一条「待绑定」的连接拿到服务号，
-// 再在框里建绑定（云服务器类紧接着准备一份登录密钥对），最后启用；弹框取消就把没启用的连接删掉。个人版 / 团队版直接填字段、由云鸢封存。
+// 再在框里选一份已有的（没有就新建）并由本人点「允许」建绑定（云服务器类紧接着准备一份登录密钥对），最后启用；弹框取消就把没启用的连接删掉。
+// 凭据一行先显示保管应用里有几份可直接用的（只有数量，不带值），也显示智能体建议的那一份；个人版 / 团队版直接填字段、由云鸢封存。
 // 试连结果在固定高度的结果位里替换，弹框尺寸不变；结果另走浮层。
-// 「允许智能体做什么」用 OpsTierPicker（与运维页的「权限」同一个选择组件）；凭据一行有三态（还没有 / 有可选的 / 已选好），三态等高，其下各节位置不动。
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+// 「允许智能体做什么」用 OpsTierPicker（与运维页的「权限」同一个选择组件）；凭据一行的各种状态等高（62px），其下各节位置不动。
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { t, tn, type MessageKey } from '../../i18n'
 import { toast, toastError } from '../../composables/useToast'
-import { mcpApi } from '../../api/mcpServicesApi'
-import type { MCPCredentialChoice, MCPEgressMachine } from '../../api/mcpServices'
+import { McpApiError, mcpApi } from '../../api/mcpServicesApi'
+import type { MCPEgressMachine, OpsCredentialCounts, OpsCredentialRef } from '../../api/mcpServices'
 import { OpsApiError, opsApi, opsErrorText, type OpsBegun } from '../../api/ops'
 import { useWebCapsStore } from '../../stores/webCaps'
 import { newKey } from '../../util/idempotencyKey'
@@ -16,11 +17,12 @@ import { lt, opsList, vaultParams } from '../../util/opsFormat'
 import type { OpsCatalogEntry, OpsConnection, OpsPolicy } from '../../wire/events'
 import type { ScopeOption } from '../mcp/McpServiceDialog.vue'
 import KeytailFrame from '../keytail/KeytailFrame.vue'
+import { FRAME_CAP_OPS_CHOOSE } from '../keytail/frameProtocol'
 import KSelect, { type KOption } from '../ui/KSelect.vue'
 import { OPS_DEFAULT_POLICY } from './opsEntry'
 import OpsTierPicker from './OpsTierPicker.vue'
 
-const props = defineProps<{ preset?: string; catalog: OpsCatalogEntry[]; scopeOptions?: ScopeOption[] }>()
+const props = defineProps<{ preset?: string; catalog: OpsCatalogEntry[]; scopeOptions?: ScopeOption[]; presetCredential?: OpsCredentialRef }>()
 const emit = defineEmits<{ close: []; connected: [catalogId: string] }>()
 
 const caps = useWebCapsStore()
@@ -37,7 +39,6 @@ const fields = ref<Record<string, string>>({})
 const bindingId = ref('')
 const serverKey = ref('')
 const pickedName = ref('')
-const vaultCreds = ref<MCPCredentialChoice[]>([])
 const begun = ref<OpsBegun | null>(null)
 const vaultStage = ref<'bind' | 'server'>('bind')
 const vaultOpen = ref(false)
@@ -46,6 +47,17 @@ type TestState = 'testing' | 'ok' | 'auth_failed' | 'unreachable'
 const test = ref<TestState>('testing')
 const connection = ref<OpsConnection | null>(null)
 const failure = ref('')
+// 已启用、但权限一档没存上：连接按默认权限保持连着，主按钮换成「再保存一次」（只重试存权限）。
+const policyUnsaved = ref(false)
+
+// 保管应用里可用于这项服务的凭据：只有数量（matched 已标为该平台 / untagged 没写平台），没有值。
+type CountsState = 'loading' | 'ok' | 'failed' | 'notConnected' | 'unsupported'
+const countsState = ref<CountsState>('loading')
+const counts = ref<OpsCredentialCounts>({ matched: 0, untagged: 0 })
+// 智能体建议的那一份（从连接卡进来时带）；核对后还可用才保留。
+const suggest = ref<OpsCredentialRef | null>(props.presetCredential ?? null)
+let countsAbort: AbortController | undefined
+let countsSeq = 0
 
 const useVault = computed(() => caps.mcpCredentialVault)
 const showScope = computed(() => (props.scopeOptions?.length ?? 0) > 1)
@@ -57,38 +69,136 @@ const ready = computed(() => {
 })
 // 凭据类型：单个令牌是 api_token，访问密钥对（两个字段）是 access_key（密钥保管应用的嵌入页按它出表单）。
 const credentialType = computed(() => ((entry.value?.fields.length ?? 0) > 1 ? 'access_key' : 'api_token'))
+// 嵌入页地址：查询串里只有服务与类型；能力标记和预选的凭据编号放在 # 片段里（片段不发给服务器，也不进访问日志）。
 const embedPath = computed(() => {
   const b = begun.value
   if (vaultStage.value === 'server') return `/embed/server/new?${new URLSearchParams({ target: b?.serverTargetId ?? '', mode: 'create' })}`
-  return `/embed/mcp/bind?${new URLSearchParams({ service: entry.value?.id ?? '', type: credentialType.value, targetId: b?.serviceId ?? '' })}`
+  const query = new URLSearchParams({ service: entry.value?.id ?? '', type: credentialType.value, targetId: b?.serviceId ?? '', name: lt(entry.value?.name).slice(0, 64) })
+  const hash = new URLSearchParams({ cap: FRAME_CAP_OPS_CHOOSE, ...(suggest.value ? { cred: suggest.value.id } : {}) })
+  return `/embed/mcp/bind?${query}#${hash}`
 })
+// 框打不开时的退路：去保管应用新建（带上类型与服务，保管应用的工作台会弹出预填好的新建框）。
+const framePath = computed(() => (vaultStage.value === 'bind' ? `/?${new URLSearchParams({ new: credentialType.value, service: entry.value?.id ?? '' })}` : '/'))
 const vaultTitleKey = computed<MessageKey>(() => (vaultStage.value === 'server' ? 'ops.add.vaultServerTitle' : 'ops.add.vaultTitle'))
-// 凭据一行的三态：picked（已选好并允许）/ pick（保管应用里已有凭据，选一份）/ none（还没有，直接新建）。
-const credPicked = computed(() => !!bindingId.value && (!entry.value?.cloudServers || !!serverKey.value))
-const credState = computed<'none' | 'pick' | 'picked'>(() => (credPicked.value ? 'picked' : vaultCreds.value.length ? 'pick' : 'none'))
-async function loadVaultCreds() {
+
+// 凭据一行的状态（行高固定 62，各状态等高）。
+type CredState = 'loading' | 'failed' | 'notConnected' | 'generic' | 'matched' | 'untagged' | 'none' | 'suggested' | 'picked' | 'pickedServer' | 'connected'
+const credState = computed<CredState>(() => {
+  if (connection.value) return 'connected'
+  if (bindingId.value) return entry.value?.cloudServers && !serverKey.value ? 'pickedServer' : 'picked'
+  if (countsState.value === 'loading') return 'loading'
+  if (countsState.value === 'failed') return 'failed'
+  if (countsState.value === 'notConnected') return 'notConnected'
+  if (countsState.value === 'unsupported') return 'generic'
+  if (suggest.value) return 'suggested'
+  if (counts.value.matched > 0) return 'matched'
+  if (counts.value.untagged > 0) return 'untagged'
+  return 'none'
+})
+const credHead = computed(() => {
+  const s = credState.value
+  if (s === 'connected') return t('ops.add.credRow.connected')
+  return s === 'picked' || s === 'pickedServer' ? t('ops.add.credRow.picked', { name: pickedName.value || name.value }) : ''
+})
+const credLine = computed(() => {
+  const vault = vaultParams()
+  switch (credState.value) {
+    case 'connected': return ''
+    case 'picked': return t('ops.add.credRow.pickedNote', vault)
+    case 'pickedServer': return t('ops.add.credRow.serverStep')
+    case 'loading': return t('ops.add.credRow.loading', vault)
+    case 'failed': return t('ops.add.credRow.failed', vault)
+    case 'notConnected': return t('ops.add.credRow.notConnected', vault)
+    case 'generic': return t('ops.add.credRow.generic', vault)
+    case 'suggested': return t('ops.add.credRow.suggested', { ...vault, name: suggest.value?.name ?? '' })
+    case 'matched': return tn('ops.add.credRow.matched', counts.value.matched, { ...vault, vendor: name.value })
+    case 'untagged': return tn('ops.add.credRow.untagged', counts.value.untagged, vault)
+    default: return t('ops.add.credRow.none', { ...vault, vendor: name.value })
+  }
+})
+// 说明折成两行时末行不只剩一两个字：英文末尾两个词、中文末尾四个字绑在一起不拆行。
+const credLineParts = computed<[string, string]>(() => {
+  const s = credLine.value
+  if (/\p{Script=Han}/u.test(s)) { const cut = Math.max(0, s.length - 4); return [s.slice(0, cut), s.slice(cut)] }
+  const words = s.split(' ')
+  return words.length > 3 ? [`${words.slice(0, -2).join(' ')} `, words.slice(-2).join(' ')] : ['', s]
+})
+// 主按钮的文字与去向：从「继续」进云服务器那一步，其余都进选择那一步。
+const credPrimary = computed<{ label: string; stage: 'bind' | 'server'; pri: boolean } | null>(() => {
+  const vault = vaultParams()
+  switch (credState.value) {
+    case 'connected': return null
+    case 'picked': return { label: t('ops.add.credRow.btnAgain'), stage: 'bind', pri: false }
+    case 'pickedServer': return { label: t('ops.add.credRow.btnContinue'), stage: 'server', pri: true }
+    case 'suggested': return { label: t('ops.add.credRow.btnConfirm', vault), stage: 'bind', pri: true }
+    case 'none': return { label: t('ops.add.credRow.btnCreateOrPick', vault), stage: 'bind', pri: true }
+    default: return { label: t('ops.add.credRow.btnPick', vault), stage: 'bind', pri: credState.value !== 'failed' }
+  }
+})
+
+// 读保管应用里的凭据数量；选定服务时发一次，切换服务时取消上一次没回来的请求，晚到的结果直接丢弃。
+async function loadCounts() {
+  const e = entry.value
+  countsAbort?.abort()
+  if (!e || !useVault.value) return
+  const abort = new AbortController()
+  countsAbort = abort
+  const seq = ++countsSeq
+  countsState.value = 'loading'
   try {
-    vaultCreds.value = await mcpApi.credentials()
-  } catch {
-    vaultCreds.value = []
+    const got = await mcpApi.opsCredentialCounts(e.id, suggest.value?.id, abort.signal)
+    if (seq !== countsSeq) return
+    counts.value = got.counts
+    if (suggest.value) {
+      if (got.item) suggest.value = got.item
+      else {
+        suggest.value = null
+        toastError(t('ops.add.credRow.suggestGone'))
+      }
+    }
+    countsState.value = 'ok'
+  } catch (err) {
+    if (seq !== countsSeq || (err instanceof McpApiError && err.code === 'aborted')) return
+    const code = err instanceof McpApiError ? err.code : ''
+    countsState.value = code === 'ops_vault_not_connected' ? 'notConnected' : code === 'ops_credentials_unsupported' ? 'unsupported' : 'failed'
+    if (countsState.value === 'failed') toastError(t('ops.add.credRow.failedToast', vaultParams()))
   }
 }
+// 去保管应用新建回来：行停在读取失败 / 没有可选项时重读一次。
+function onWindowFocus() {
+  if (!useVault.value || !entry.value || bindingId.value || connection.value || countsState.value === 'loading') return
+  if (countsState.value === 'failed' || (countsState.value === 'ok' && !suggest.value && counts.value.matched + counts.value.untagged === 0)) void loadCounts()
+}
 
+// 从连接卡进来时页面可能还没读到服务目录：目录到了再补上预选的那项服务，并读一次凭据数量。
+watch(() => props.catalog, (cat) => {
+  if (entry.value || !props.preset) return
+  const e = cat.find((x) => x.id === props.preset)
+  if (!e) return
+  entry.value = e
+  void loadCounts()
+})
 onMounted(() => {
   window.addEventListener('keydown', onKey)
+  window.addEventListener('focus', onWindowFocus)
   if (caps.mcpMachineEgress) void mcpApi.egressMachines().then((m) => { machines.value = m }).catch(() => {})
-  if (caps.mcpCredentialVault) void loadVaultCreds()
+  void loadCounts()
 })
-onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKey)
+  window.removeEventListener('focus', onWindowFocus)
+  countsAbort?.abort()
+})
 function onKey(e: KeyboardEvent) {
   if (e.key !== 'Escape' || busy.value) return
   if (vaultOpen.value) vaultOpen.value = false
   else closeDialog()
 }
-// 关弹框：还没启用的「待绑定」连接顺手删掉（尽力而为，删不掉的服务端过一小时自己清）。
+// 关弹框：还没启用的「待绑定」连接顺手删掉（尽力而为，删不掉的服务端过一小时自己清）；已启用、只差存权限的，告诉页面刷新。
 function closeDialog() {
   const b = begun.value
   if (b && !connection.value) void opsApi.discard(b.serviceId).catch(() => {})
+  if (connection.value && step.value === 2) emit('connected', entry.value?.id ?? '')
   emit('close')
 }
 
@@ -98,9 +208,12 @@ function choose(e: OpsCatalogEntry) {
   bindingId.value = ''
   serverKey.value = ''
   pickedName.value = ''
+  // 建议的凭据只对连接卡指的那项服务有效。
+  if (e.id !== props.preset) suggest.value = null
   policy.value = OPS_DEFAULT_POLICY()
   discardBegun()
   step.value = 2
+  void loadCounts()
 }
 
 const scopeChoices = computed<KOption[]>(() => (props.scopeOptions ?? []).map((o, i) => ({ value: String(i), label: o.label })))
@@ -115,8 +228,8 @@ const scopeInput = () => {
   const sc = props.scopeOptions?.[Number(scopeIdx.value)]
   return { scope: sc?.scope === 'team' || sc?.scope === 'org' ? sc.scope : 'user', ...(sc?.scopeId ? { scopeId: sc.scopeId } : {}) } as const
 }
-// 打开保管应用：先建「待绑定」的连接（服务号要给保管应用建绑定用）。
-async function openVault() {
+// 打开保管应用：先建「待绑定」的连接（服务号要给保管应用建绑定用）。stage 指定进选择那一步还是云服务器登录密钥那一步。
+async function openVault(stage?: 'bind' | 'server') {
   const e = entry.value
   if (!e || busy.value) return
   busy.value = true
@@ -125,7 +238,7 @@ async function openVault() {
       begun.value = await opsApi.begin({ catalogId: e.id, ...scopeInput(), writeMode: legacyWriteMode(), policy: policy.value, ...(egress.value ? { egressMachineId: egress.value } : {}), idempotencyKey: newKey() })
       beganPolicy.value = JSON.stringify(policy.value)
     }
-    vaultStage.value = bindingId.value && e.cloudServers && !serverKey.value ? 'server' : 'bind'
+    vaultStage.value = stage ?? (bindingId.value && e.cloudServers && !serverKey.value ? 'server' : 'bind')
     vaultOpen.value = true
   } catch (err) {
     toastError(opsErrorText(err))
@@ -133,18 +246,15 @@ async function openVault() {
     busy.value = false
   }
 }
+// 框里选好并允许了一份凭据（bound）：名称只能再问一次（只有名称，拿不到值）；云服务器类要再准备一份登录密钥对，其它服务到这里就绑好了。
 function onVaultResult(r: { outcome: string; bindingId?: string; credentialId?: string; publicKey?: string }) {
-  if (vaultStage.value === 'bind' && r.bindingId) {
+  if (vaultStage.value === 'bind' && r.outcome === 'bound' && r.bindingId) {
     bindingId.value = r.bindingId
-    // 只拿得到凭据的名字（拿不到值）：在刚拉的清单里按编号找，找不到就用服务名。
-    pickedName.value = vaultCreds.value.find((c) => c.ref === r.credentialId)?.title ?? ''
-    void loadVaultCreds().then(() => { pickedName.value = vaultCreds.value.find((c) => c.ref === r.credentialId)?.title ?? pickedName.value })
-    // 云服务器类：紧接着在同一个框里准备登录密钥对；其它服务到这里就绑好了。
-    if (entry.value?.cloudServers) vaultStage.value = 'server'
-    else {
-      vaultOpen.value = false
-      toast(t('ops.add.vaultSaved', vaultParams()))
-    }
+    serverKey.value = '' // 换了一份凭据：之前准备的登录密钥不再对应
+    pickedName.value = suggest.value && suggest.value.id === r.credentialId ? suggest.value.name : ''
+    if (r.credentialId) void mcpApi.opsCredentialCounts(entry.value?.id ?? '', r.credentialId).then((got) => { if (got.item && bindingId.value === r.bindingId) pickedName.value = got.item.name }).catch(() => {})
+    vaultOpen.value = false
+    toast(t('ops.add.vaultSaved', vaultParams()))
   } else if (vaultStage.value === 'server' && r.publicKey) {
     serverKey.value = r.publicKey
     vaultOpen.value = false
@@ -152,21 +262,59 @@ function onVaultResult(r: { outcome: string; bindingId?: string; credentialId?: 
   } else if (r.outcome === 'declined') vaultOpen.value = false
 }
 
+// 启用失败的几种：绑定已失效 / 待接入已过期要重新选；网络、超时、服务暂时不可用可以原样再点一次；其它按码说话。
+const BINDING_GONE = ['mcp_credential_gone', 'mcp_credential_not_found', 'mcp_binding_invalid', 'mcp_binding_required', 'mcp_binding_expired', 'mcp_input_invalid']
+function onActivateError(err: unknown) {
+  const code = err instanceof OpsApiError ? err.code : ''
+  if (code === 'mcp_service_not_found') {
+    // 待接入的连接超过一小时被清理了：从头再来（下次打开框时重新建）。
+    begun.value = null
+    bindingId.value = ''
+    serverKey.value = ''
+    pickedName.value = ''
+    toastError(t('ops.add.err.expired'))
+    void loadCounts()
+  } else if (BINDING_GONE.includes(code)) {
+    bindingId.value = ''
+    serverKey.value = ''
+    pickedName.value = ''
+    toastError(t('ops.add.err.bindingGone'))
+    void loadCounts()
+  } else if (err instanceof OpsApiError && (code === 'network' || err.status >= 500 || code === 'mcp_vault_unreachable')) toastError(t('ops.add.err.retryConnect'))
+  else toastError(opsErrorText(err))
+}
+
 async function connect() {
   const e = entry.value
   if (!e || !ready.value || busy.value) return
   busy.value = true
   try {
-    let conn: OpsConnection
     if (useVault.value) {
       if (!begun.value) return
-      conn = await opsApi.activate(begun.value.serviceId, { keytailBindingId: bindingId.value, ...(serverKey.value ? { serverPublicKey: serverKey.value } : {}) })
+      // 已启用过（只差存权限）就不再启用，只重试存权限。
+      if (!connection.value) {
+        try {
+          connection.value = await opsApi.activate(begun.value.serviceId, { keytailBindingId: bindingId.value, ...(serverKey.value ? { serverPublicKey: serverKey.value } : {}) })
+        } catch (err) {
+          onActivateError(err)
+          return
+        }
+      }
       // 打开保管应用之后又改了权限：启用后补一次，保证落库的是最后选的那份。
-      if (beganPolicy.value && beganPolicy.value !== JSON.stringify(policy.value)) conn = await opsApi.setPolicy(conn.serviceId, policy.value)
+      if (beganPolicy.value && beganPolicy.value !== JSON.stringify(policy.value)) {
+        try {
+          connection.value = await opsApi.setPolicy(connection.value.serviceId, policy.value)
+          beganPolicy.value = JSON.stringify(policy.value)
+        } catch {
+          policyUnsaved.value = true
+          toastError(t('ops.add.err.policyUnsaved'))
+          return
+        }
+      }
+      policyUnsaved.value = false
     } else {
-      conn = await opsApi.connect({ catalogId: e.id, ...scopeInput(), fields: fields.value, writeMode: legacyWriteMode(), policy: policy.value, ...(egress.value ? { egressMachineId: egress.value } : {}), idempotencyKey: newKey() })
+      connection.value = await opsApi.connect({ catalogId: e.id, ...scopeInput(), fields: fields.value, writeMode: legacyWriteMode(), policy: policy.value, ...(egress.value ? { egressMachineId: egress.value } : {}), idempotencyKey: newKey() })
     }
-    connection.value = conn
     fields.value = {}
     step.value = 3
     await runTest()
@@ -233,11 +381,14 @@ const name = computed(() => lt(entry.value?.name))
                 <p class="acd-note">{{ t('ops.add.credVault', { fields: opsList(entry.fields.map((f) => lt(f.label))), ...vaultParams() }) }}</p>
                 <div class="acd-credrow" data-testid="ops-add-cred" :data-state="credState">
                   <div class="acd-credtxt">
-                    <template v-if="credState === 'picked'"><b>{{ t('ops.add.credRow.picked', { name: pickedName || name }) }}</b><span>{{ t('ops.add.credRow.pickedNote', vaultParams()) }}</span></template>
-                    <span v-else-if="credState === 'pick'">{{ tn('ops.add.credRow.pick', vaultCreds.length, { ...vaultParams(), vendor: name }) }}</span>
-                    <span v-else>{{ t('ops.add.credRow.none', vaultParams()) }}</span>
+                    <template v-if="credHead"><b>{{ credHead }}</b><span v-if="credLine">{{ credLine }}</span></template>
+                    <span v-else>{{ credLineParts[0] }}<span class="acd-keep">{{ credLineParts[1] }}</span></span>
                   </div>
-                  <button type="button" class="acd-btn sm" :class="{ pri: credState !== 'picked' }" data-testid="ops-add-vault" :disabled="busy" @click="openVault">{{ credState === 'picked' ? t('ops.add.credRow.btnAgain') : t(credState === 'pick' ? 'ops.add.credRow.btnPick' : 'ops.add.credRow.btnNone', vaultParams()) }}</button>
+                  <div v-if="credPrimary" class="acd-credbtns">
+                    <button v-if="credState === 'failed'" type="button" class="acd-btn sm" data-testid="ops-add-cred-retry" :disabled="busy" @click="loadCounts">{{ t('ops.add.credRow.retry') }}</button>
+                    <button type="button" class="acd-btn sm" :class="{ pri: credPrimary.pri }" data-testid="ops-add-vault" :disabled="busy" @click="openVault(credPrimary.stage)">{{ credPrimary.label }}</button>
+                    <button v-if="credState === 'pickedServer'" type="button" class="acd-btn sm" data-testid="ops-add-vault-again" :disabled="busy" @click="openVault('bind')">{{ t('ops.add.credRow.btnAgain') }}</button>
+                  </div>
                 </div>
               </template>
               <template v-else>
@@ -279,7 +430,7 @@ const name = computed(() => lt(entry.value?.name))
         <footer v-if="step !== 1" class="acd-f">
           <template v-if="step === 2">
             <button type="button" class="acd-btn" @click="closeDialog">{{ t('common.cancel') }}</button>
-            <button type="button" class="acd-btn pri" :disabled="!ready || busy" data-testid="ops-add-connect" @click="connect">{{ t('ops.add.go') }}</button>
+            <button type="button" class="acd-btn pri" :disabled="!ready || busy" data-testid="ops-add-connect" @click="connect">{{ policyUnsaved ? t('ops.add.err.btnSavePolicy') : t('ops.add.go') }}</button>
           </template>
           <template v-else-if="test === 'ok'">
             <button type="button" class="acd-btn pri" data-testid="ops-add-done" @click="finish">{{ t('ops.add.done') }}</button>
@@ -293,9 +444,25 @@ const name = computed(() => lt(entry.value?.name))
 
       <!-- 密钥保管应用：选或新建凭据、本人允许一次（叠在上面的弹框；框里填的内容这个页面读不到） -->
       <div v-if="vaultOpen" class="acd-mask top" @click.self="vaultOpen = false">
-        <div class="acd kt" role="dialog" aria-modal="true" :aria-label="t(vaultTitleKey, vaultParams())" data-testid="ops-add-vault-dialog">
-          <header class="acd-h"><h2>{{ t(vaultTitleKey, vaultParams()) }}</h2><button type="button" class="acd-x" :aria-label="t('ops.add.close')" @click="vaultOpen = false">×</button></header>
-          <div class="acd-body"><KeytailFrame :key="vaultStage" :path="embedPath" @result="onVaultResult" @close="vaultOpen = false" /></div>
+        <div class="acd kt" :class="{ bind: vaultStage === 'bind' }" role="dialog" aria-modal="true" :aria-label="t(vaultTitleKey, vaultParams())" data-testid="ops-add-vault-dialog">
+          <header class="acd-h">
+            <button v-if="vaultStage === 'server'" type="button" class="acd-x" :aria-label="t('ops.add.back')" data-testid="ops-add-vault-back" @click="vaultStage = 'bind'">‹</button>
+            <h2>{{ t(vaultTitleKey, vaultParams()) }}</h2>
+            <button type="button" class="acd-x" :aria-label="t('ops.add.close')" @click="vaultOpen = false">×</button>
+          </header>
+          <div class="acd-body">
+            <KeytailFrame
+              :key="vaultStage"
+              :path="embedPath"
+              :accept="vaultStage === 'bind' ? ['bound'] : undefined"
+              :fallback-path="framePath"
+              :fallback-text="vaultStage === 'bind' ? t('ops.add.frame.fallback', vaultParams()) : ''"
+              :fallback-link-text="vaultStage === 'bind' ? t('ops.add.frame.create', vaultParams()) : ''"
+              :retry-label="vaultStage === 'bind' ? t('ops.add.frame.retry') : ''"
+              @result="onVaultResult"
+              @close="vaultOpen = false"
+            />
+          </div>
         </div>
       </div>
     </div>
@@ -324,8 +491,13 @@ const name = computed(() => lt(entry.value?.name))
 .acd-credrow { display: flex; align-items: center; gap: 12px; height: 62px; overflow: hidden; padding: 8px 10px 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); box-sizing: border-box; }
 .acd-credtxt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 13px; line-height: 1.5; }
 .acd-credtxt b { font-weight: 600; color: var(--teal-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.acd-credtxt span { font-size: 12px; color: var(--ink-2); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.acd-credtxt > span { font-size: 12px; color: var(--ink-2); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; text-wrap: pretty; }
+.acd-credtxt b + span { -webkit-line-clamp: 1; }
+.acd-keep { white-space: nowrap; }
 .acd-btn.sm { min-height: 28px; padding: 2px 12px; flex: none; }
+.acd-credbtns { display: flex; align-items: center; gap: 8px; flex: none; }
+/* 选择凭据那一步：弹框里只有框这一个滚动区域，外层不再出滚动条。 */
+.acd.kt.bind .acd-body { overflow: hidden; }
 .acd-field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; font-size: 13px; }
 .acd-input { font: inherit; font-size: 13px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); }
 .acd-test { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; text-align: center; }
@@ -341,5 +513,12 @@ const name = computed(() => lt(entry.value?.name))
 @media (max-width: 680px) {
   .acd-mask { padding: 0; place-items: end stretch; }
   .acd { width: 100%; height: 92dvh; border-radius: 18px 18px 0 0; }
+}
+/* 横屏手机等矮视口：保管应用那一层弹框收紧外沿、标题和内边距，框里的底部按钮完整露出。 */
+@media (max-height: 440px) {
+  .acd-mask.top { padding-top: 8px; padding-bottom: 8px; }
+  .acd.kt { max-height: calc(100dvh - 16px); }
+  .acd.kt .acd-h { padding: 8px 16px 6px; }
+  .acd.kt .acd-body { padding: 8px 16px; }
 }
 </style>

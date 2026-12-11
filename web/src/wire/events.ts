@@ -4503,6 +4503,8 @@ export interface OpsCallView {
   decidedAt?: string
   finishedAt?: string
   expiresAt?: string
+  /** 只在 kind=connect 的卡上有：智能体建议用的那份凭据（编号、名称、适用程度；没有值）。 */
+  credential?: { id: string; name: string; fit: 'matched' | 'untagged' }
 }
 export interface OpsCallsPage { calls: OpsCallView[]; next?: string }
 /** 释放前清单：三组资源 + 本月已花（POST /v1/servers/:id/release 前的 GET release-preview）。 */

@@ -166,6 +166,15 @@ type OpsCallView struct {
 	DecidedAt    string      `json:"decidedAt,omitempty"`
 	FinishedAt   string      `json:"finishedAt,omitempty"`
 	ExpiresAt    string      `json:"expiresAt,omitempty"`
+	// Credential 只在「请用户连接服务」的卡上有：智能体建议用的那份凭据（编号、名称、适用程度，没有值）。
+	Credential *OpsCredentialRef `json:"credential,omitempty"`
+}
+
+// OpsCredentialRef 是卡上展示的一份凭据：Fit 为 matched（已标为该平台）或 untagged（没写平台）。
+type OpsCredentialRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Fit  string `json:"fit"`
 }
 
 type OpsActor struct {

@@ -26,6 +26,7 @@ func (a *App) registerOpsRoutes(web *gin.RouterGroup) {
 		return
 	}
 	web.GET("/ops/catalog", a.getOpsCatalog)
+	web.POST("/ops/credentials", a.postOpsCredentials)
 	web.GET("/ops/overview", a.getOpsOverview)
 	web.GET("/ops/connections/:serviceId/resources", a.getOpsResources)
 	web.PATCH("/ops/connections/:serviceId/policy", a.patchOpsPolicy)
@@ -450,6 +451,7 @@ func (a *App) activateOpsConnection(c *gin.Context) {
 			}
 		}
 		a.notifyMCPChanged(ctx, []string{actor})
+		a.settleOpsConnectCards(ctx, actor, svc.CatalogID)
 	}
 	writeOpsReply(c, gin.H{"serviceId": id}, err)
 }
@@ -602,13 +604,13 @@ func writeOpsReply(c *gin.Context, value any, err error) {
 	code := opsFailureCode(err)
 	status := mcpWebStatus(code)
 	switch code {
-	case "mcp_tool_unknown", "mcp_service_not_found", "ops_catalog_unknown":
+	case "mcp_tool_unknown", "mcp_service_not_found", "ops_catalog_unknown", "ops_credentials_unsupported", "ops_credential_not_found":
 		status = http.StatusNotFound
 	case "ops_not_approver", "ops_permission_denied", "ops_policy_forbidden", "ops_not_allowed":
 		status = http.StatusForbidden
-	case "ops_call_settled", "ops_call_expired", "ops_preview_stale", "ops_policy_stale", "ops_needs_you", "ops_needs_presence", "mcp_credential_gone":
+	case "ops_call_settled", "ops_call_expired", "ops_preview_stale", "ops_policy_stale", "ops_needs_you", "ops_needs_presence", "mcp_credential_gone", "ops_vault_not_connected":
 		status = http.StatusConflict
-	case "ops_policy_invalid":
+	case "ops_policy_invalid", "ops_credential_scope":
 		status = http.StatusBadRequest
 	case "ops_pending_limit":
 		status = http.StatusTooManyRequests
@@ -658,6 +660,8 @@ func (a *App) callOpsTool(ctx context.Context, who mcpCaller, method string, raw
 		return a.setOpsPolicy(ctx, who, raw)
 	case sessiontools.ListOpsCatalog:
 		return gin.H{"entries": a.opsViews()}, nil
+	case sessiontools.ListOpsCredentials:
+		return a.listOpsCredentialsTool(ctx, who, raw)
 	case sessiontools.ListOpsResources:
 		var input struct {
 			ServiceID string `json:"serviceId"`
@@ -699,20 +703,24 @@ func (a *App) callOpsTool(ctx context.Context, who mcpCaller, method string, raw
 		return gin.H{"call": a.opsCallView(call, svc, who.member), "result": call.Result}, nil
 	case sessiontools.ConnectOpsService:
 		var input struct {
-			CatalogID string         `json:"catalogId"`
-			Scope     wire.MCPSource `json:"scope"`
-			Reason    string         `json:"reason"`
+			CatalogID    string         `json:"catalogId"`
+			Scope        wire.MCPSource `json:"scope"`
+			Reason       string         `json:"reason"`
+			CredentialID string         `json:"credentialId"`
 		}
 		if decodeActionArguments(raw, &input) != nil || input.Reason == "" || len(input.Reason) > 2000 {
 			return nil, bad
 		}
-		return a.requestOpsConnection(ctx, who, input.CatalogID, input.Scope, input.Reason)
+		if input.CredentialID != "" && !opsCredentialIDRe.MatchString(input.CredentialID) {
+			return nil, mcpFailure("mcp_input_invalid", "credentialId")
+		}
+		return a.requestOpsConnection(ctx, who, input.CatalogID, input.Scope, input.Reason, input.CredentialID)
 	default:
 		return nil, mcpFailure("mcp_tool_unknown", "")
 	}
 }
 
-func (a *App) requestOpsConnection(ctx context.Context, who mcpCaller, catalogID string, scope wire.MCPSource, reason string) (any, error) {
+func (a *App) requestOpsConnection(ctx context.Context, who mcpCaller, catalogID string, scope wire.MCPSource, reason, credentialID string) (any, error) {
 	entry, found := a.mcp.catalog.Find(catalogID)
 	if !found {
 		return nil, mcpFailure("ops_catalog_unknown", "catalogId")
@@ -728,29 +736,34 @@ func (a *App) requestOpsConnection(ctx context.Context, who mcpCaller, catalogID
 		}
 		scopeID = membership.TeamID
 	}
+	// 带了建议的凭据：先核对（scope 必须是 user、对端支持、查得到且适用），再发卡。
+	var credential *wire.OpsCredentialRef
+	if credentialID != "" {
+		var err error
+		if credential, err = a.checkOpsCredentialSuggestion(ctx, who.member, entry.ID, scope, credentialID); err != nil {
+			return nil, err
+		}
+	}
 	if _, _, err := a.mcpManageScope(ctx, who.member, scope, scopeID); err != nil {
 		return nil, mcpFailure("ops_not_approver", "")
 	}
 	now := time.Now().UTC()
 	expires := now.Add(opsApprovalTTL)
-	id := opsDecisionPrefix + uuid.NewString()
-	view := wire.OpsCallView{CallID: id, Kind: "connect", CatalogID: entry.ID, ServiceName: entry.Name.ZH, Tool: sessiontools.ConnectOpsService,
+	view := wire.OpsCallView{Kind: "connect", CatalogID: entry.ID, ServiceName: entry.Name.ZH, Tool: sessiontools.ConnectOpsService,
 		ToolLabel: entry.Name.ZH, Risk: "write", Status: "awaiting_confirmation",
 		Who:       wire.OpsActor{Kind: "agent", SessionID: who.session, Name: who.askerName},
 		Preview:   &wire.OpsPreview{Summary: entry.Name, Reason: reason, Lines: []wire.LocalText{}},
-		CreatedAt: now.Format(time.RFC3339Nano), ExpiresAt: expires.Format(time.RFC3339Nano)}
-	body, err := json.Marshal(view)
-	if err != nil {
-		return nil, err
-	}
-	card, added, err := a.decisions.CreateDecision(ctx, AgentDecision{ID: id, Owner: who.member, SessionID: who.session,
-		AskerCredential: who.asker, AskerName: who.askerName, Question: entry.Name.ZH, Context: string(body),
-		Persistent: true, CreatedAt: now, ExpiresAt: &expires})
+		CreatedAt: now.Format(time.RFC3339Nano), ExpiresAt: expires.Format(time.RFC3339Nano), Credential: credential}
+	card, added, err := a.openOpsConnectCard(ctx, who, view, scope, credentialID, entry.Name.ZH, expires)
 	if err != nil {
 		return nil, err
 	}
 	if added {
 		a.emitDecisionEvent(card.Owner, card, "created")
 	}
-	return gin.H{"status": "needs_confirmation", "decisionId": card.ID}, nil
+	out := gin.H{"status": "needs_confirmation", "decisionId": card.ID}
+	if credential != nil {
+		out["credential"] = credential
+	}
+	return out, nil
 }
