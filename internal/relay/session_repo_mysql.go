@@ -2421,20 +2421,11 @@ func saveSessionUsing(ctx context.Context, db sessionSQLWriter, s Session) error
 		snap, s.TermSnapshotSeq,
 		s.DispatchedBySession, s.DispatchedByCredential, s.DispatchRef, s.Goal,
 		s.TaskID, s.TaskRole, s.TaskLane, encodeSessionNotice(s.LastNotice),
-		persistedTransport(s), s.PendingResumeRequestID, pendingResumeAtColumn(s.PendingResumeAt),
+		string(s.Transport), s.PendingResumeRequestID, pendingResumeAtColumn(s.PendingResumeAt),
 		s.RunID, s.PhaseLegacy, s.PhaseGeneration, phaseFailure, s.PhaseWaitStartedAt, s.PhaseWaitNotifiedAt,
 		nullableString(s.ServerID), target, nullableString(s.Operator),
 	)
 	return err
-}
-
-// persistedTransport：承载只为 DSH 落库。ACP 的 DSH 在 relay 重启后还要被认出来（结束闸、续接匹配都靠它），
-// 其它家的承载仍是仅存活期的内存态，行为一点不变。
-func persistedTransport(s Session) string {
-	if isDSHVendor(s.Vendor) {
-		return string(s.Transport)
-	}
-	return ""
 }
 
 // pendingResumeAtColumn：零值落 NULL。

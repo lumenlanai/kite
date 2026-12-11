@@ -744,7 +744,7 @@ func (a *App) executeSessionToolWrite(ctx context.Context, owner, method string,
 				return nil, beforeToolEffect(fmt.Errorf("not_dispatcher"))
 			}
 			// 正文里的占位指向的电脑必须是本账号看得见的：写入前拒绝，什么都不记。
-			if hasMentionToken(p.Text) && a.checkMentionTokens(owner, p.Text) != nil {
+			if wire.HasMentionToken(p.Text) && a.checkMentionTokens(owner, p.Text) != nil {
 				return nil, beforeToolEffect(fmt.Errorf("invalid_arguments"))
 			}
 			id := p.DeliveryID

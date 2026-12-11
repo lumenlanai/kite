@@ -218,6 +218,26 @@ func TestStagedMerge(t *testing.T) {
 			}
 			wantIDs(t, l, "m1", "m2", "m3", "m4")
 		}},
+		{"原样写入的条目没有占位时可与展开提及的条目合并", func(t *testing.T) {
+			l := Empty()
+			l = ok(t, Stage(l, l.Rev, msg("m1", "【设备接入主持】请核对日志", 1)))
+			m := msg("m2", "【测试主持】请 {{kite:machine:m_a|lab}} 查看结果", 2)
+			m.ExpandMentions = true
+			l = ok(t, Stage(l, l.Rev, m))
+			merged := ok(t, Merge(l, l.Rev, []string{"m1", "m2"}, "mx"))
+			wantIDs(t, merged, "mx")
+			if !merged.Items[0].ExpandMentions {
+				t.Fatal("合并后的条目应展开提及占位")
+			}
+		}},
+		{"原样写入的条目带占位时拒绝合并", func(t *testing.T) {
+			l := Empty()
+			l = ok(t, Stage(l, l.Rev, msg("m1", "【设备接入主持】检查 {{kite:machine:m_a|lab}}", 1)))
+			m := msg("m2", "【测试主持】结果已整理", 2)
+			m.ExpandMentions = true
+			l = ok(t, Stage(l, l.Rev, m))
+			wantReject(t, Merge(l, l.Rev, []string{"m1", "m2"}, "mx"), wire.StagedMixedMentions)
+		}},
 		{"旧条作废：轮结束送的是合出来的那条；对旧条的操作一律拒", func(t *testing.T) {
 			l0 := withAtts(t)
 			l := ok(t, Merge(l0, l0.Rev, []string{"m1", "m2"}, "mx"))
