@@ -22,7 +22,7 @@ const NOW = new Date().toISOString()
 const member = (id, name, state, extra = {}) => ({ memberId: id, sessionId: `s_${id}`, machineId: 'm1', name, agent: 'claude', vendor: 'claude', state, offline: false, joinedAt: NOW, role: '', canInvite: false, joinState: '', kind: 'agent', ...extra })
 const MINUTES = { topicId: 't0', title: '要不要换队列', path: '纪要/要不要换队列.md', version: 1, summary: ['结论：换队列', '分歧：迁移时机', '待定：谁来排期'] }
 const GROUP = {
-  groupId: 'g1', name: '架构评审', purpose: '', maxChars: 200, nextSeq: 4, rev: 9, createdAt: NOW, latestAt: NOW, unread: 0,
+  groupId: 'g1', name: '架构评审', purpose: '', maxChars: 200, nextSeq: 6, rev: 9, createdAt: NOW, latestAt: NOW, unread: 0,
   members: [member('a', '小明', 'thinking'), member('b', '小红', 'queued', { waitingSince: NOW }), member('c', '阿杰', 'read'), member('d', '新人', 'joining', { joinState: 'starting' }), member('e', '老王', 'join_failed', { joinState: 'failed', joinFailCode: 'start_failed' })],
   topic: { topicId: 't1', title: '要不要换队列', state: 'discussing', round: 2, maxRounds: 5, budgetUsd: 5, usedUsd: 1.2, usageMode: 'full', startedAt: NOW },
 }
@@ -31,7 +31,8 @@ const MESSAGES = [
   msg(1, 'system', 'system', 'topic_start', { meta: { title: '要不要换队列' } }),
   msg(2, 'say', 'owner', '先说说各自倾向，不 @ 人就是问全群'),
   msg(3, 'say', 'member', '我倾向换，理由是积压时更好扩', { authorMemberId: 'a' }),
-  msg(4, 'minutes', 'system', '', { authorMemberId: 'a', minutes: { path: MINUTES.path, version: MINUTES.version, summary: MINUTES.summary } }),
+  msg(4, 'say', 'member', '我也倾向换，但迁移要排在发版之后', { authorMemberId: 'b' }),
+  msg(5, 'minutes', 'system', '', { authorMemberId: 'a', minutes: { path: MINUTES.path, version: MINUTES.version, summary: MINUTES.summary } }),
 ]
 const ENDED = { ...GROUP, topic: { ...GROUP.topic, state: 'ended', endedAt: NOW }, latestMinutes: MINUTES, members: GROUP.members.slice(0, 3) }
 const json = (body, status = 200) => ({ status, contentType: 'application/json', body: JSON.stringify(body) })
@@ -80,7 +81,7 @@ for (const theme of ['light', 'dark']) {
     const { pathname } = new URL(r.request().url())
     const method = r.request().method()
     const grp = ended ? ENDED : GROUP
-    if (method === 'POST' && pathname.endsWith('/messages')) return r.fulfill(sendFails ? json({ code: 'topic_not_open' }, 409) : json(msg(5, 'say', 'owner', '好', { toAll: true })))
+    if (method === 'POST' && pathname.endsWith('/messages')) return r.fulfill(sendFails ? json({ code: 'topic_not_open' }, 409) : json(msg(6, 'say', 'owner', '好', { toAll: true })))
     if (pathname.endsWith('/messages')) return r.fulfill(json({ messages: MESSAGES }))
     if (pathname.endsWith('/files/content')) return r.fulfill({ status: 200, contentType: 'text/markdown; charset=utf-8', body: '# 要不要换队列\n\n## 摘要\n\n- 结论：换队列\n' })
     if (pathname.endsWith('/files')) return r.fulfill(json([]))
@@ -111,6 +112,14 @@ for (const theme of ['light', 'dark']) {
     })
     check(side.mineRight < 60 && side.mineLeft > side.otherLeft + 100, `${theme}: 你的发言没有靠右 ${JSON.stringify(side)}`)
     await page.screenshot({ path: path.join(out, `${theme}-pane.png`) })
+
+    // 消息之间不挤：相邻两条成员消息、以及消息与纪要卡、系统行之间，上一块底边到下一块顶边 ≥ 16px。
+    const gaps = await page.evaluate(() => {
+      const kids = [...document.querySelector('[data-testid="group-flow-col"]').children].filter((e) => !e.classList.contains('older'))
+      return kids.slice(1).map((e, i) => +(e.getBoundingClientRect().top - kids[i].getBoundingClientRect().bottom).toFixed(1))
+    })
+    check(gaps.length >= 4 && gaps.every((v) => v >= 16), `${theme}: 相邻两块之间的距离小于 16px ${JSON.stringify(gaps)}`)
+    check(await page.evaluate(() => { const m = [...document.querySelectorAll('[data-testid="group-msg"]')]; return m.length >= 2 && m[1].getBoundingClientRect().top - m[0].getBoundingClientRect().bottom >= 16 }), `${theme}: 相邻两条成员消息的间距小于 16px`)
 
     // 与对话页的左右边界一致：1440×900 与 390×844，右栏收起、展开各一次。先量对话页里的消息栏与输入栏，再量群聊页的消息列、输入栏、页头，
     // 都取内容边界（栏边界减去左右留白）：消息列对消息列、输入栏对输入栏、页头对输入栏，左右相差 ≤ 0.5px。

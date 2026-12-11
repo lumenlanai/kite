@@ -764,7 +764,8 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
 /* 消息区：滚动元素宽 = 栏左边距 + 栏宽（占满版式等于整宽），滚动条贴在栏右边缘；栏内上下留白与对话页相同（20 / 24）。 */
 .gp-view { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .gp-flow { box-sizing: border-box; width: calc(var(--chv-x, 0px) + var(--chv-col, 100%)); max-width: 100%; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
-.gp-msgs { display: flex; flex-direction: column; gap: 14px; width: auto; padding-top: 20px; padding-bottom: 24px; }
+/* 消息块、纪要卡、系统行之间同一个间距 16px（对话页每行之间是 6px，没有现成变量可复用）；同一条消息里头像与正文之间的间距不动。 */
+.gp-msgs { display: flex; flex-direction: column; gap: 16px; width: auto; padding-top: 20px; padding-bottom: 24px; }
 .gp-gutter { position: absolute; top: 0; bottom: 0; left: calc(var(--chv-x, 0px) + var(--chv-col, 100%)); right: 0; z-index: 2; }
 .older { align-self: center; flex: none; padding: 3px 12px; border: 1px solid var(--line-2); border-radius: 999px; background: var(--paper-2); color: var(--ink-2); font: inherit; font-size: 12px; cursor: pointer; }
 .older:hover { background: var(--paper-3); }
