@@ -996,10 +996,7 @@ func (a *App) sweepOpsCalls(ctx context.Context, startup time.Time) {
 		a.reconcileOpsCalls(ctx, now)
 	}
 	cutoff := now.Add(-opsRetention).UnixMilli()
-	var hasOld bool
-	if err := store.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM ops_calls WHERE created_at_ms<?)", cutoff).Scan(&hasOld); err == nil && hasOld {
-		_, _ = store.db.ExecContext(ctx, "DELETE FROM ops_calls WHERE created_at_ms<? LIMIT 1000", cutoff)
-	}
+	_ = a.mcp.store.deleteOpsCalls(ctx, "SELECT id FROM ops_calls WHERE created_at_ms<? LIMIT 1000", cutoff)
 	stale, err := a.mcp.store.db.QueryContext(ctx, "SELECT "+mcpServiceColumns+` FROM mcp_services
 		WHERE catalog_id IS NOT NULL AND scope='user' AND created_at_ms<? AND EXISTS
 		(SELECT 1 FROM mcp_bindings WHERE service_id=mcp_services.id AND member=mcp_services.scope_id AND state='pending')
