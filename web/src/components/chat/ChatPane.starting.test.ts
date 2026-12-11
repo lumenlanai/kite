@@ -8,6 +8,7 @@ import { convKey, useConvStore } from '../../stores/conv'
 import { useDeliveriesStore } from '../../stores/deliveries'
 import { useStagedStore } from '../../stores/staged'
 import { useSessionPhaseStore } from '../../stores/sessionPhase'
+import { useSessionStore } from '../../stores/session'
 import type { DeliveryRecord } from '../../util/deliveryModel'
 import type { ConvItem, ConvSnapshot, SessionPhaseValue } from '../../wire/events'
 import newEmptySnapshot from './__fixtures__/codex-new-empty-snapshot.json'
@@ -202,6 +203,21 @@ describe('启动中的对话页', () => {
     await nextTick()
     expect(w.find('[data-testid="chat-starting"]').text()).toBe('正在启动，消息会在启动完成后自动发出')
     expect(w.findComponent(ChatComposer).attributes('data-blocked')).toBe('')
+    // C6：换模式期间同一行只换文字，位置与高度不变。
+    const line = () => w.get('[data-testid="chat-preparing"]')
+    const box = JSON.stringify(line().element.getBoundingClientRect())
+    useSessionStore().applyPermissionSwitch({ sessionId: 's1', switchId: 'k1', mode: 'auto', from: 'default', state: 'switching', at: 1 })
+    await nextTick()
+    expect(line().text()).toMatch(/^正在换成「.+」模式…$/)
+    expect(JSON.stringify(line().element.getBoundingClientRect())).toBe(box)
+    // 失败终态不在对话里留行；成功终态留一行切换分隔「已换成「档名」模式」。
+    const sw = { sessionId: 's1', mode: 'auto', from: 'default' }
+    useSessionStore().applyPermissionSwitch({ ...sw, switchId: 'k1', state: 'failed', code: 'switch_reverted', at: 2 })
+    await nextTick()
+    expect(w.find('[data-testid="chat-switched"]').exists()).toBe(false)
+    useSessionStore().applyPermissionSwitch({ ...sw, switchId: 'k2', state: 'switched', at: 3 })
+    await nextTick()
+    expect(w.get('[data-testid="chat-switched"]').text()).toMatch(/^已换成「.+」模式$/)
     setPhase('ready')
     await nextTick()
     expect(w.find('[data-testid="chat-starting"]').exists()).toBe(false)

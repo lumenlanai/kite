@@ -79,14 +79,7 @@ func (a *App) acceptReliableTerminalFrame(machineID string, conn *wsConn, frame 
 		return a.acceptUsageSummaryUS(machineID, conn, frame)
 	}
 	if frame.Type == wire.TypeSessionUsage {
-		// The durable SQL implementation owns watermarks. Legacy in-memory adapters
-		// retain their pre-watermark behavior until they expose the new capability.
-		_, watermarked := a.terminalInbox.(interface {
-			LookupEvent(context.Context, TerminalInboxEvent) (*TerminalInboxEvent, error)
-		})
-		if watermarked || !a.actionUsageTelemetryEnabled() {
-			return a.acceptInboxUsage(machineID, conn, frame)
-		}
+		return a.acceptInboxUsage(machineID, conn, frame)
 	}
 	now := time.Now()
 	event, err := newTerminalInboxEvent(machineID, frame, now)
@@ -525,28 +518,7 @@ func (a *App) applyTerminalInboxEvent(ctx context.Context, inbox TerminalInboxEv
 	}
 	switch inbox.Type {
 	case wire.TypeSessionUsage:
-		if !a.actionUsageTelemetryEnabled() {
-			return a.applyStoredUsageWithoutTelemetry(inbox)
-		}
-		var event wire.SessionUsage
-		if err := inbox.Frame.Decode(&event); err != nil {
-			return terminalInboxPermanent("invalid usage snapshot: %v", err)
-		}
-		session, ok := a.sessions.Get(event.SessionID)
-		if !ok {
-			if inbox.Attempts >= terminalInboxUnknownSessionMaxAttempts {
-				return terminalInboxPermanent("usage session remained unknown")
-			}
-			return errors.New("usage session unavailable")
-		}
-		if session.MachineID != inbox.MachineID {
-			return terminalInboxPermanent("usage belongs to another machine")
-		}
-		if !validNativeUsage(event) {
-			return terminalInboxPermanent("invalid native usage")
-		}
-		a.noteActionTelemetryFailure(a.recordNativeUsage(ctx, session, event))
-		return nil
+		return a.applyStoredUsageWithoutTelemetry(inbox)
 	case wire.TypeSessionRuntimeOptions:
 		var event wire.SessionRuntimeOptions
 		if err := inbox.Frame.Decode(&event); err != nil {
@@ -937,11 +909,6 @@ func (a *App) applyReliableTurnDone(ctx context.Context, inbox TerminalInboxEven
 	}
 	if err := a.phaseTurnDone(event); err != nil {
 		return err
-	}
-	// ACP reports final turn usage directly; PTY uses the native message/session
-	// telemetry instead, so the same tokens cannot enter both source models.
-	if a.actionUsageTelemetryEnabled() && event.Usage != nil && sess.Transport == wire.SessionTransportACP {
-		a.noteActionTelemetryFailure(a.recordNativeUsage(ctx, sess, wire.SessionUsage{SessionID: sess.ID, NativeSessionID: sess.ID, EventID: inbox.DeliveryID, Kind: "message", Source: "daemon.turn", Usage: event.Usage, At: inbox.ReceivedAt}))
 	}
 	// 历史已落才消费 generation；重试若同 delivery 已落，false 只表示内存态已消费，不是错误。
 	_ = a.markTurnGenerationConsumed(event.SessionID, event.Generation)

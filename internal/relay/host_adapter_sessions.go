@@ -34,6 +34,7 @@ func (h hostSessions) SessionRuns() ext.SessionRunRepo { return h.a.sessionRuns 
 
 func (h hostSessions) GetSession(sessionID string) (ext.Session, bool) {
 	session, ok := h.a.sessions.Get(sessionID)
+	session.PermissionSwitch = h.a.permissionSwitchView(sessionID)
 	return publicRelaySession(session), ok
 }
 
@@ -65,7 +66,7 @@ func publicRelaySession(s Session) ext.Session {
 		},
 		Agent: s.Agent, Workspace: s.Workspace, Kind: s.Kind, StartedBy: s.StartedBy, StartedAt: s.StartedAt,
 		ActionRole: s.ActionRole, Running: s.Running, Attended: attendedSession(s), SecretEligible: s.SecretEligible,
-		SecretReason: s.SecretReason, PermissionMode: s.PermissionMode,
+		SecretReason: s.SecretReason, PermissionMode: s.PermissionMode, PermissionSwitch: s.PermissionSwitch,
 	}
 	if s.EndedAt != nil {
 		ended := *s.EndedAt

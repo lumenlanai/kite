@@ -77,7 +77,9 @@ type Session struct {
 	SecretEligible bool
 	SecretReason   string
 	PermissionMode string
-	TeamNorms      []SessionNormRef
+	// PermissionSwitch 只在换模式还没有结论时出现（relay 热状态）。
+	PermissionSwitch *wire.SessionPermissionSwitch
+	TeamNorms        []SessionNormRef
 }
 
 type SessionNormRef struct {

@@ -1,0 +1,23 @@
+CREATE TABLE IF NOT EXISTS kite_group_messages (
+  group_id VARCHAR(40) NOT NULL,
+  seq BIGINT UNSIGNED NOT NULL,
+  owner VARCHAR(128) NOT NULL,
+  topic_id VARCHAR(40) NOT NULL,
+  kind VARCHAR(16) NOT NULL,
+  author_kind VARCHAR(16) NOT NULL,
+  author_member_id VARCHAR(40) NOT NULL DEFAULT '',
+  text TEXT NOT NULL,
+  truncated TINYINT NOT NULL DEFAULT 0,
+  full_path VARCHAR(120) NOT NULL DEFAULT '',
+  full_version INT NOT NULL DEFAULT 0,
+  mentions_json JSON NULL,
+  to_all TINYINT NOT NULL DEFAULT 0,
+  meta_json JSON NULL,
+  idem_key VARCHAR(160) COLLATE utf8mb4_bin NULL,
+  created_at DATETIME(3) NOT NULL,
+  PRIMARY KEY (group_id, seq),
+  UNIQUE KEY group_idem (group_id, idem_key),
+  KEY group_author (group_id, author_member_id, seq),
+  KEY message_owner (owner),
+  FULLTEXT KEY ft_group_text (text) WITH PARSER ngram
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

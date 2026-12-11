@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -94,6 +95,7 @@ func (a *App) handleWebConnect(c *gin.Context) {
 	conn.prepareRead()
 	// 记下这条连接的已验签身份，供多租定向广播 / 快照过滤。
 	conn.actor = actor
+	conn.groupsCap = c.Query("groups") == "1" || slices.Contains(strings.Split(c.Query("caps"), ","), "groups")
 	conn.notifyRules = a.noticeRules
 	conn.notifySessionCategory = wantsSessionNotifications(c)
 	// 待看记录的 decision.updated 帧只发给声明了 caps=decision-kinds 的网页（旧标签页看不懂 kind=view 的帧，会画出问题为空的怪卡）。

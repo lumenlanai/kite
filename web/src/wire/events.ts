@@ -88,6 +88,8 @@ export type WireType =
   // 插件读回注入的 MCP server / 云鸢工具面是否接上；旧 relay 忽略。
   | 'session.mcp_state'
   | 'session.kill.result'
+  // 换模式的进度与结论（只发给对话主人的网页，不进对话历史）。
+  | 'session.permission_switch'
   | 'turn.delta'
   | 'tool.call'
   | 'tool.result'
@@ -213,6 +215,8 @@ export type WireType =
   | 'approval.snapshot'
   // 站内信 / 通知中心（relay → web）：新通知、跨端已读范围与权威计数（DB 权威，WS 仅加速）
   | 'notification.new'
+  // 群聊（relay → web）：一个群的变化，按群行 rev 丢弃旧帧
+  | 'group.event'
   | 'notification.unread-count'
   | 'notification.read-state'
   // 会员 / 流量额度刚变了（relay → web）：不带数字，网页收到后重新拉订阅快照（快照权威，帧只加速）
@@ -1475,7 +1479,7 @@ interface DecisionSecretModeOption {
 
 /**
  * 换档卡（kind=secret_mode）的内容。reason 取值 permission_mode / agent / os / agent_version（认不得的值只不写原因句）；
- * resumable 为 false 或 modes 为空时卡上只有「知道了」；lastError 是上一次换档失败的码。
+ * resumable 为 false 或 modes 为空时卡上只有「知道了」；lastError 是受理前被拒的码。
  */
 export interface DecisionSecretMode {
   sessionId: string
@@ -2239,6 +2243,17 @@ export interface SessionKill {
   sessionId: string
   reason?: string
   preflightMode?: string
+}
+
+/** 一次换模式的进度或结论：先一帧 switching，再有且只有一帧 switched 或 failed（failed 带 code）。switchId 是这次切换的编号。 */
+export interface SessionPermissionSwitch {
+  sessionId: string
+  switchId: string
+  mode: string
+  from: string
+  state: 'switching' | 'switched' | 'failed'
+  code?: string
+  at: number
 }
 
 export interface SessionKillResult {
@@ -4513,3 +4528,150 @@ export interface OpsCallView {
 export interface OpsCallsPage { calls: OpsCallView[]; next?: string }
 /** 释放前清单：三组资源 + 本月已花（POST /v1/servers/:id/release 前的 GET release-preview）。 */
 export interface OpsReleasePreview extends OpsPreview { monthToDate?: Money; serverName: string; provider: LocalText }
+
+// ── 群聊：relay → web 的 group.event 与群聊接口返回的视图。字段与 contracts/group-wire-v1.json 逐一对应（dsrContract.test.ts 比对）。──
+export type GroupEventKind = 'group' | 'member' | 'topic' | 'message' | 'file' | 'removed'
+export type GroupTopicState = 'discussing' | 'paused' | 'ending' | 'ended'
+export type GroupPauseReason = 'owner' | 'rounds' | 'budget'
+/** full 全部成员都报了用量；partial 部分成员只按轮数计；rounds_only 全按轮数计。 */
+export type GroupUsageMode = 'full' | 'partial' | 'rounds_only'
+/** 成员此刻的显示状态（服务端读时计算）。 */
+export type GroupMemberState = 'joining' | 'join_failed' | 'writing_minutes' | 'idle' | 'paused' | 'thinking' | 'queued' | 'failed' | 'skipped' | 'read'
+export type GroupJoinState = '' | 'starting' | 'failed'
+export type GroupMessageKind = 'say' | 'skip' | 'system' | 'minutes'
+export type GroupAuthorKind = 'owner' | 'member' | 'human' | 'system'
+/** agent 是群里的智能体成员；human 是外部成员（只有加了真人的版本才会出现）。 */
+export type GroupMemberKind = 'agent' | 'human'
+
+export interface GroupMemberView {
+  memberId: string
+  sessionId?: string
+  machineId: string
+  name: string
+  agent: string
+  /** 智能体种类：头像取它自己的标识。 */
+  vendor: string
+  state: GroupMemberState
+  offline: boolean
+  waitingSince?: string
+  deliveryState?: string
+  deliveryReason?: string
+  pendingReason?: string
+  joinedAt: string
+  /** 拉人进群时写的角色与要求。 */
+  role: string
+  /** 群主允许它拉人（每次仍要群主确认）。 */
+  canInvite: boolean
+  joinState: GroupJoinState
+  joinFailCode?: string
+  model?: string
+  effort?: string
+  kind: GroupMemberKind
+  /** 外部成员在群里显示的名字。 */
+  displayName?: string
+}
+export interface GroupTopicView {
+  topicId: string
+  title: string
+  state: GroupTopicState
+  pauseReason?: GroupPauseReason
+  round: number
+  maxRounds: number
+  budgetUsd: number
+  usedUsd: number
+  usageMode: GroupUsageMode
+  writerMemberId?: string
+  minutesLink?: string
+  draftActionId?: string
+  planDocUrl?: string
+  startedAt: string
+  endedAt?: string
+}
+export interface GroupView {
+  groupId: string
+  name: string
+  purpose: string
+  maxChars: number
+  moderatorMemberId?: string
+  members: GroupMemberView[]
+  topic?: GroupTopicView
+  nextSeq: number
+  rev: number
+  createdAt: string
+  /** 这个网页连接还没看的新发言条数。 */
+  unread?: number
+  /** 最近一次动静的时间：左栏按它排序。 */
+  latestAt: string
+  /** 最近一份纪要（话题结束后才有）。 */
+  latestMinutes?: GroupLatestMinutesView
+}
+export interface GroupMinutesView {
+  path: string
+  version: number
+  /** 摘要各行：结论、分歧、待定。 */
+  summary: string[]
+}
+export interface GroupLatestMinutesView extends GroupMinutesView {
+  topicId: string
+  title: string
+}
+export interface GroupMessageView {
+  seq: number
+  topicId: string
+  kind: GroupMessageKind
+  authorKind: GroupAuthorKind
+  authorMemberId?: string
+  /** 系统消息的正文是事件码，参数在 meta 里；界面按码取文案。 */
+  text: string
+  truncated: boolean
+  fullLink?: string
+  mentions?: string[]
+  toAll: boolean
+  meta?: Record<string, string>
+  at: string
+  /** 纪要消息带：纪要文件、版本、摘要。 */
+  minutes?: GroupMinutesView
+}
+export interface GroupFileView {
+  path: string
+  version: number
+  sha256: string
+  size: number
+  writerKind: string
+  writerId?: string
+  link: string
+  createdAt: string
+}
+export interface GroupEvent {
+  groupId: string
+  rev: number
+  kind: GroupEventKind
+  group?: GroupView
+  member?: GroupMemberView
+  topic?: GroupTopicView
+  message?: GroupMessageView
+  file?: GroupFileView
+}
+export interface PlanSourceView {
+  kind: string
+  groupId?: string
+  groupName?: string
+  topicId?: string
+}
+export interface PlanSummaryView {
+  planId: string
+  project: string
+  title: string
+  version: number
+  from: PlanSourceView
+  savedAt: string
+}
+export interface PlanDocView {
+  planId: string
+  project: string
+  title: string
+  version: number
+  from: PlanSourceView
+  savedAt: string
+  markdown: string
+}

@@ -319,6 +319,8 @@ func (a *App) postSessionMCP(c *gin.Context) {
 				result, callErr = a.containerProduct.CallTool(callCtx, ext.AgentCaller{ID: "user:" + id.Actor, Owner: id.Actor, Scopes: agentScopes}, p.Name, p.Arguments, bearerToken(c.Request))
 			} else if sessiontools.IsAgentKey(p.Name) {
 				result, callErr = a.agentKeyMCP(callCtx, agentCredential{ID: "user:" + id.Actor, Owner: id.Actor, Scopes: agentScopes}, p.Name, p.Arguments)
+			} else if method := groupMethod(p.Name); method != "" {
+				result, callErr = a.agentGroupTool(callCtx, agentCredential{ID: "user:" + id.Actor, Owner: id.Actor, Scopes: agentScopes}, method, p.Arguments)
 			} else if isWorkbenchTool(p.Name) {
 				result, callErr = a.workbenchToolCall(callCtx, id.Actor, "user", nil, p.Name, p.Arguments)
 			} else if method, ok := userActionToolMethod(p.Name); ok {
@@ -455,6 +457,8 @@ func (catalog relayToolCatalog) userSessionTools() []sessiontools.Tool {
 	tools := append(sessiontools.Tools(true), sessiontools.AgentKeyTools()...)
 	tools = append(tools, userActionTools()...)
 	tools = append(tools, sessiontools.ContainerTools()...)
+	tools = append(tools, sessiontools.GroupTools()...)
+	tools = append(tools, sessiontools.PlanTools()...)
 	return append(tools, workbenchTools()...)
 }
 

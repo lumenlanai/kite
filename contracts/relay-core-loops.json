@@ -1,6 +1,11 @@
 {
   "items": [
     {
+      "lane": "gr",
+      "name": "runGroupWorker",
+      "phase": "main.runGroupWorker"
+    },
+    {
       "lane": "sa",
       "name": "lifecycle.worker",
       "phase": "lifecycle.lifecycle.worker"

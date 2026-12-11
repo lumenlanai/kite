@@ -35,6 +35,15 @@ func toolArgumentDetail(err error) json.RawMessage {
 		raw, _ := json.Marshal(map[string]any{"error": merge.code, "validFormats": intakeMergeValidFormats, "openTodos": merge.OpenTodos})
 		return raw
 	}
+	var group *groupMCPError
+	if errors.As(err, &group) {
+		detail := map[string]any{"error": group.code, "code": group.code}
+		if group.latest != nil {
+			detail["latestVersion"] = *group.latest
+		}
+		raw, _ := json.Marshal(detail)
+		return raw
+	}
 	var storage *storageFileError
 	if errors.As(err, &storage) {
 		detail := map[string]any{}

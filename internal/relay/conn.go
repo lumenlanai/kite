@@ -88,6 +88,7 @@ type outMsg struct {
 // termBinary 标本连接是否协商启用二进制 PTY 子流（hello.Caps / web query 协商，见 ws_daemon/ws_web）。
 // 未启用时 PTY 字节走 base64 over JSON 经 send（零回归）。
 type wsConn struct {
+	groupsCap         bool
 	notifyRules       notify.Rules
 	admissionGen      uint64 // assigned by the hub before publication
 	containerMode     bool

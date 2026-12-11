@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io/fs"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -18,6 +19,62 @@ type migrationSnapshotRow struct {
 	Set    string `json:"set"`
 	Name   string `json:"name"`
 	SHA256 string `json:"sha256"`
+}
+
+func TestCoreMigrationsAdditiveSince0340(t *testing.T) {
+	files, err := relayMigrationFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := map[string]bool{
+		"0340_groups.sql":            false,
+		"0341_group_topics.sql":      false,
+		"0342_group_messages.sql":    false,
+		"0343_group_files_plans.sql": false,
+		"0344_group_asks.sql":        false,
+	}
+	literal := regexp.MustCompile(`'(?:''|[^'\\]|\\.)*'|"(?:""|[^"\\]|\\.)*"|` + "`(?:``|[^`])*`")
+	create := regexp.MustCompile(`(?i)^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\b`)
+	forbidden := regexp.MustCompile(`(?i)\b(FOREIGN\s+KEY|REFERENCES)\b`)
+	check := func(sql string) bool {
+		statements := splitSQLStatements(sql)
+		if len(statements) == 0 {
+			return false
+		}
+		for _, statement := range statements {
+			if !create.MatchString(statement) || forbidden.MatchString(literal.ReplaceAllString(statement, " ")) {
+				return false
+			}
+		}
+		return true
+	}
+	if !check(`CREATE TABLE IF NOT EXISTS example (
+		updated_at DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+		note VARCHAR(32) COMMENT 'FOREIGN KEY and REFERENCES are words'
+	);`) {
+		t.Fatal("additive guard rejected a CREATE TABLE with an updated timestamp and a column comment")
+	}
+	for _, file := range files {
+		if _, covered := expected[file.name]; !covered {
+			continue
+		}
+		if file.set != "core" {
+			t.Errorf("%s belongs to %q, want core", file.name, file.set)
+		}
+		expected[file.name] = true
+		sql, err := fs.ReadFile(file.fsys, file.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !check(string(sql)) {
+			t.Errorf("%s must contain only CREATE TABLE IF NOT EXISTS statements without foreign keys", file.name)
+		}
+	}
+	for name, found := range expected {
+		if !found {
+			t.Errorf("missing core migration %s", name)
+		}
+	}
 }
 
 func TestCoreMigrationSets(t *testing.T) {

@@ -1,0 +1,152 @@
+{
+  "version": 1,
+  "structures": {
+    "GroupEvent": {
+      "fields": {
+        "groupId": {"type": "string", "optional": false},
+        "rev": {"type": "number", "optional": false},
+        "kind": {"type": "string", "optional": false},
+        "group": {"type": "GroupView", "optional": true},
+        "member": {"type": "GroupMemberView", "optional": true},
+        "topic": {"type": "GroupTopicView", "optional": true},
+        "message": {"type": "GroupMessageView", "optional": true},
+        "file": {"type": "GroupFileView", "optional": true}
+      }
+    },
+    "GroupView": {
+      "fields": {
+        "groupId": {"type": "string", "optional": false},
+        "name": {"type": "string", "optional": false},
+        "purpose": {"type": "string", "optional": false},
+        "maxChars": {"type": "number", "optional": false},
+        "moderatorMemberId": {"type": "string", "optional": true},
+        "members": {"type": "GroupMemberView[]", "optional": false},
+        "topic": {"type": "GroupTopicView", "optional": true},
+        "nextSeq": {"type": "number", "optional": false},
+        "rev": {"type": "number", "optional": false},
+        "createdAt": {"type": "string", "optional": false},
+        "unread": {"type": "number", "optional": true},
+        "latestAt": {"type": "string", "optional": false},
+        "latestMinutes": {"type": "GroupLatestMinutesView", "optional": true}
+      }
+    },
+    "GroupMemberView": {
+      "fields": {
+        "memberId": {"type": "string", "optional": false},
+        "sessionId": {"type": "string", "optional": true},
+        "machineId": {"type": "string", "optional": false},
+        "name": {"type": "string", "optional": false},
+        "agent": {"type": "string", "optional": false},
+        "vendor": {"type": "string", "optional": false},
+        "state": {"type": "string", "optional": false},
+        "offline": {"type": "boolean", "optional": false},
+        "waitingSince": {"type": "string", "optional": true},
+        "deliveryState": {"type": "string", "optional": true},
+        "deliveryReason": {"type": "string", "optional": true},
+        "pendingReason": {"type": "string", "optional": true},
+        "joinedAt": {"type": "string", "optional": false},
+        "role": {"type": "string", "optional": false},
+        "canInvite": {"type": "boolean", "optional": false},
+        "joinState": {"type": "string", "optional": false},
+        "joinFailCode": {"type": "string", "optional": true},
+        "model": {"type": "string", "optional": true},
+        "effort": {"type": "string", "optional": true},
+        "kind": {"type": "string", "optional": false},
+        "displayName": {"type": "string", "optional": true}
+      }
+    },
+    "GroupTopicView": {
+      "fields": {
+        "topicId": {"type": "string", "optional": false},
+        "title": {"type": "string", "optional": false},
+        "state": {"type": "string", "optional": false},
+        "pauseReason": {"type": "string", "optional": true},
+        "round": {"type": "number", "optional": false},
+        "maxRounds": {"type": "number", "optional": false},
+        "budgetUsd": {"type": "number", "optional": false},
+        "usedUsd": {"type": "number", "optional": false},
+        "usageMode": {"type": "string", "optional": false},
+        "writerMemberId": {"type": "string", "optional": true},
+        "minutesLink": {"type": "string", "optional": true},
+        "draftActionId": {"type": "string", "optional": true},
+        "planDocUrl": {"type": "string", "optional": true},
+        "startedAt": {"type": "string", "optional": false},
+        "endedAt": {"type": "string", "optional": true}
+      }
+    },
+    "GroupMessageView": {
+      "fields": {
+        "seq": {"type": "number", "optional": false},
+        "topicId": {"type": "string", "optional": false},
+        "kind": {"type": "string", "optional": false},
+        "authorKind": {"type": "string", "optional": false},
+        "authorMemberId": {"type": "string", "optional": true},
+        "text": {"type": "string", "optional": false},
+        "truncated": {"type": "boolean", "optional": false},
+        "fullLink": {"type": "string", "optional": true},
+        "mentions": {"type": "string[]", "optional": true},
+        "toAll": {"type": "boolean", "optional": false},
+        "meta": {"type": "Record<string, string>", "optional": true},
+        "at": {"type": "string", "optional": false},
+        "minutes": {"type": "GroupMinutesView", "optional": true}
+      }
+    },
+    "GroupFileView": {
+      "fields": {
+        "path": {"type": "string", "optional": false},
+        "version": {"type": "number", "optional": false},
+        "sha256": {"type": "string", "optional": false},
+        "size": {"type": "number", "optional": false},
+        "writerKind": {"type": "string", "optional": false},
+        "writerId": {"type": "string", "optional": true},
+        "link": {"type": "string", "optional": false},
+        "createdAt": {"type": "string", "optional": false}
+      }
+    },
+    "PlanSourceView": {
+      "fields": {
+        "kind": {"type": "string", "optional": false},
+        "groupId": {"type": "string", "optional": true},
+        "groupName": {"type": "string", "optional": true},
+        "topicId": {"type": "string", "optional": true}
+      }
+    },
+    "PlanSummaryView": {
+      "fields": {
+        "planId": {"type": "string", "optional": false},
+        "project": {"type": "string", "optional": false},
+        "title": {"type": "string", "optional": false},
+        "version": {"type": "number", "optional": false},
+        "from": {"type": "PlanSourceView", "optional": false},
+        "savedAt": {"type": "string", "optional": false}
+      }
+    },
+    "PlanDocView": {
+      "fields": {
+        "planId": {"type": "string", "optional": false},
+        "project": {"type": "string", "optional": false},
+        "title": {"type": "string", "optional": false},
+        "version": {"type": "number", "optional": false},
+        "from": {"type": "PlanSourceView", "optional": false},
+        "savedAt": {"type": "string", "optional": false},
+        "markdown": {"type": "string", "optional": false}
+      }
+    },
+    "GroupMinutesView": {
+      "fields": {
+        "path": {"type": "string", "optional": false},
+        "version": {"type": "number", "optional": false},
+        "summary": {"type": "string[]", "optional": false}
+      }
+    },
+    "GroupLatestMinutesView": {
+      "fields": {
+        "path": {"type": "string", "optional": false},
+        "version": {"type": "number", "optional": false},
+        "summary": {"type": "string[]", "optional": false},
+        "topicId": {"type": "string", "optional": false},
+        "title": {"type": "string", "optional": false}
+      }
+    }
+  }
+}

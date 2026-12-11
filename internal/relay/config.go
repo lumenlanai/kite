@@ -13,6 +13,7 @@ import (
 	_ "time/tzdata"
 
 	mysqldriver "github.com/go-sql-driver/mysql"
+	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/lib/configenv"
@@ -104,6 +105,7 @@ type tunnelPortRange struct{ first, last int }
 // Config 是 relay 的运行时配置。全部从环境变量加载，**禁硬编码**域名 / 名单
 // 生产模式（KITE_RELAY_ENV=prod）缺少关键配置时启动失败。
 type Config struct {
+	groupObjects     objectStorageConfig
 	identityConfig   ext.IdentityConfiguration
 	Edition          string
 	deployment       ext.DeploymentSettings
@@ -318,9 +320,6 @@ type Config struct {
 	// 领了 token 但从未进入活跃机群（registry 无该 id）、且签发超过此宽限的机器，标 revoked 释放配额。
 	// 修复 daemon 重装换 machine_id / E2E 残留产生的孤儿 token 永久占名额（见 token_gc.go reclaimZombieTokens）。
 	ZombieTokenGrace time.Duration
-	// ActionUsageTelemetry records per-action token/cost usage. Off by default;
-	// see action_usage_switch.go (KITE_RELAY_ACTION_USAGE_TELEMETRY=on restores it).
-	ActionUsageTelemetry bool
 
 	// ── 机器分享──
 	// WebAppBaseURL 是网页控制台对外基址，例如 https://kite.example.com，用于拼接邀请链接
@@ -521,6 +520,14 @@ func (c *Config) IsProd() bool {
 	return strings.EqualFold(strings.TrimSpace(c.Env), "prod")
 }
 
+func warnRetiredActionUsageConfig(log *zap.Logger) {
+	// This name is only checked for a migration warning and is not a supported config key.
+	const retiredTelemetryEnv = "KITE_RELAY_ACTION_USAGE_TELEMETRY"
+	if _, set := os.LookupEnv(retiredTelemetryEnv); set {
+		log.Warn("relay: " + retiredTelemetryEnv + " 已停用，改用 KITE_RELAY_ACTION_USAGE_SUMMARY")
+	}
+}
+
 // LoadConfig 从环境变量构建 Config 并做生产硬门校验。edition 由组合根在此之前定下（relayEdition），
 // 生产必填项里只属于某一版的那几项按它的能力判断。
 func LoadConfig(edition ext.Edition) (*Config, error) {
@@ -540,6 +547,16 @@ func LoadConfig(edition ext.Edition) (*Config, error) {
 		headlessLeadTimeout = base
 	}
 	cfg := &Config{
+		groupObjects: objectStorageConfig{
+			localDir:   env("KITE_RELAY_OBJECT_LOCAL_DIR", ""),
+			endpoint:   env("KITE_RELAY_OBJECT_S3_ENDPOINT", ""),
+			bucket:     env("KITE_RELAY_OBJECT_S3_BUCKET", ""),
+			region:     env("KITE_RELAY_OBJECT_S3_REGION", ""),
+			accessKey:  env("KITE_RELAY_OBJECT_S3_ACCESS_KEY_ID", ""),
+			secret:     env("KITE_RELAY_OBJECT_S3_SECRET_ACCESS_KEY", ""),
+			secretFile: env("KITE_RELAY_OBJECT_S3_SECRET_ACCESS_KEY_FILE", ""),
+			pathStyle:  envBool("KITE_RELAY_OBJECT_S3_PATH_STYLE", false),
+		},
 		Edition:                    edition.Name,
 		DSHContainersEnabled:       envBool("KITE_RELAY_DSH_CONTAINERS", true),
 		ContainerPowerDisabled:     !envBool("KITE_RELAY_CONTAINER_POWER", true),
@@ -651,8 +668,6 @@ func LoadConfig(edition ext.Edition) (*Config, error) {
 		SharePendingCap:          envInt("KITE_RELAY_SHARE_PENDING_CAP", 50),
 		ShareRatePerMin:          envInt("KITE_RELAY_SHARE_RATE_PER_MIN", 20),
 		ShareBurst:               envInt("KITE_RELAY_SHARE_BURST", 8),
-
-		ActionUsageTelemetry: actionUsageTelemetryFromEnv(),
 
 		AdminAccounts:                splitCSV(env("KITE_RELAY_ADMIN_ACCOUNTS", "")),
 		TeamPOVOperators:             splitCSV(env("KITE_TEAM_POV_OPERATORS", "")),

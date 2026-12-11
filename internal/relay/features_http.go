@@ -17,6 +17,8 @@ func (a *App) getFeatures(c *gin.Context) {
 		platform = err == nil && enabled
 	}
 	fields := gin.H{
+		"groups":              true,
+		"projectPlans":        true,
 		"cloudServers":        a.cfg.CloudServersEnabled,
 		"dshContainers":       a.containersAvailable(),
 		"containerPower":      a.containerPowerAvailable(),

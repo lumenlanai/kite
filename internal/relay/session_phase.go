@@ -533,6 +533,7 @@ func (a *App) phaseTurnDone(event wire.TurnDone) error {
 		// 排队条出队只在这里（I2）：跟着会话阶段的这一轮结束走，不靠对话记录的轮边界、不靠轮询。
 		// 这里不持 deliveryLanes，可以进排队锁（I3）。
 		a.stagedOnTurnDone(event)
+		a.groupOnTurnDone(event.SessionID, event.Generation)
 	}
 	return err
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"time"
@@ -206,7 +207,15 @@ func New(ctx context.Context, cfg *Config, opts AssembleOptions) (*Relay, error)
 		}
 	}
 	deps.Plugins = plugins
+	objects, err := newObjectStore(cfg, plugins, log)
+	if err != nil {
+		return nil, fmt.Errorf("object storage startup: %w", err)
+	}
+	deps.ObjectStore = objects
 	app := NewAppWithDeps(cfg, log, deps)
+	if err := app.groupObjects.probe(ctx); err != nil {
+		return nil, fmt.Errorf("object storage probe: %w", err)
+	}
 	r.app, r.log = app, log
 
 	// permessage-deflate 协商开关：daemonUpgrader 是包级 var，启动时按 cfg 置一次
@@ -355,6 +364,7 @@ func New(ctx context.Context, cfg *Config, opts AssembleOptions) (*Relay, error)
 	app.startLoops(ctx, loopPhase("main.runSessionDeliveries"))
 	app.startLoops(ctx, loopPhase("main.startStaged"))
 	app.startLoops(ctx, loopPhase("main.runStagedExpiry"))
+	app.startLoops(ctx, loopPhase("main.runGroupWorker"))
 	app.startSwitchSlots() // 会话已回填：applying 的槽落 unconfirmed，排队的留着
 	app.startLoops(ctx, loopPhase("main.runMemberNotices"))
 	app.startLoops(ctx, loopPhase("main.runHandoverFallbacks"))

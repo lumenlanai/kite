@@ -11,9 +11,12 @@ import { resetAgentDisplays, setAgentDisplays } from '../../util/agentDisplay'
 import { storageSize } from '../../util/storageSize'
 import { OpsApiError, opsApi } from '../../api/ops'
 import { dismissToast, useToasts } from '../../composables/useToast'
+import { answerDecision, DecisionApiError } from '../../api/decisions'
+import { useSessionStore } from '../../stores/session'
 
 const push = vi.hoisted(() => vi.fn())
 vi.mock('vue-router', async (orig) => ({ ...(await orig<typeof import('vue-router')>()), useRouter: () => ({ push }) }))
+vi.mock('../../api/decisions', async (orig) => ({ ...(await orig<typeof import('../../api/decisions')>()), answerDecision: vi.fn() }))
 vi.mock('../../api/ops', async (orig) => {
   const real = await orig<typeof import('../../api/ops')>()
   return { ...real, opsApi: { confirm: vi.fn(), reject: vi.fn() } }
@@ -217,5 +220,49 @@ describe('运维调用卡', () => {
 
     locale.value = 'en'
     expect(mount(DecisionCard, { props: { decision: ops({}) } }).findAll('button').map((b) => b.text())).toEqual(['Decline', 'Approve and create'])
+  })
+})
+
+// 换档卡只收决定（设计 SM-D I1/I3，判据 C4、C5）：受理即离开；受理前被拒时卡放回原位；结论只由帧触发、只认本页发起的那一次。
+describe('换档卡', () => {
+  const mode = card({
+    id: 'sm_1', kind: 'secret_mode', options: ['secret_mode.switch:auto', 'secret_mode.dismiss'],
+    secretMode: { sessionId: 's_1', sessionTitle: 'Fix deploy', machineId: 'PC-B', machineName: 'PC-B', agent: 'claude-code', name: 'TOKEN', reason: 'permission_mode', currentMode: 'bypassPermissions', modes: [{ mode: 'auto', label: 'auto' }], recommended: 'auto', resumable: true },
+  })
+  const toastTexts = () => useToasts().items.value.map((x) => x.message)
+  const pick = async () => {
+    for (const id of useToasts().items.value.map((x) => x.id)) dismissToast(id)
+    const decisions = useDecisionsStore()
+    decisions.items.push({ ...mode })
+    const w = mount(DecisionCard, { props: { decision: mode } })
+    await w.get('[data-testid="smc-switch"]').trigger('click')
+    return { decisions, w }
+  }
+
+  it('受理前被拒：卡留在原位可再选，浮层说原因，不出现「正在切换」', async () => {
+    vi.mocked(answerDecision).mockRejectedValueOnce(new DecisionApiError('switch_in_progress', 409))
+    const { decisions, w } = await pick()
+    await vi.waitFor(() => expect(toastTexts()).toEqual(['「Fix deploy」没能换模式：这个对话正在换模式，等它换好再说。']))
+    expect(decisions.items.map((x) => x.id)).toEqual(['sm_1'])
+    expect(decisions.isBusy('sm_1')).toBe(false)
+    expect(w.text()).not.toContain('正在切换')
+  })
+
+  it('受理即离开；结论浮层等帧到了才弹，别的切换编号不弹', async () => {
+    vi.mocked(answerDecision).mockResolvedValueOnce({ ...mode, status: 'answered' } as DecisionView)
+    const { decisions } = await pick()
+    expect(decisions.items.some((x) => x.id === 'sm_1')).toBe(false)
+    await vi.waitFor(() => expect(toastTexts()).toHaveLength(1))
+    expect(toastTexts()[0]).toMatch(/^「Fix deploy」正在换成「.+」模式，换好会告诉你。$/)
+    const session = useSessionStore()
+    const frame = { sessionId: 's_1', switchId: 'k1', mode: 'auto', from: 'bypassPermissions', at: 1 }
+    session.applyPermissionSwitch({ ...frame, state: 'switching' })
+    session.applyPermissionSwitch({ ...frame, switchId: 'k2', state: 'failed', code: 'switch_reverted' })
+    expect(toastTexts()).toHaveLength(1)
+    session.applyPermissionSwitch({ ...frame, state: 'switched', at: 2 })
+    expect(toastTexts()).toHaveLength(2)
+    expect(toastTexts()[1]).toMatch(/^「Fix deploy」已换成「.+」模式，会接着刚才的事继续。$/)
+    session.applyPermissionSwitch({ ...frame, state: 'failed', code: 'switch_reverted', at: 3 })
+    expect(toastTexts()).toHaveLength(2)
   })
 })
