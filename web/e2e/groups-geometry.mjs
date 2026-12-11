@@ -74,7 +74,8 @@ for (const theme of ['light', 'dark']) {
   const seen = { groupRequests: 0, errors: [] }
   page.on('pageerror', (e) => seen.errors.push(String(e.message).slice(0, 200)))
   page.on('console', (m) => { if (m.type() === 'error') seen.errors.push(m.text().slice(0, 200)) })
-  await page.route('**/api/groups**', (r) => {
+  // 只拦接口路径：不能写成 **/api/groups**，那会把 dev server 的模块文件 /src/api/groups.ts 一起拦掉。
+  await page.route(/\/api\/groups(\/|\?|$)/, (r) => {
     seen.groupRequests++
     const { pathname } = new URL(r.request().url())
     const method = r.request().method()
@@ -86,7 +87,7 @@ for (const theme of ['light', 'dark']) {
     if (pathname.endsWith('/groups/g1')) return r.fulfill(json(grp))
     return r.fulfill(json([grp]))
   })
-  await page.route('**/api/plans**', (r) => r.fulfill(json([])))
+  await page.route(/\/api\/plans(\/|\?|$)/, (r) => r.fulfill(json([])))
   try {
     await page.goto(`${origin}/actions?mock=1`, { waitUntil: 'load' })
     await page.getByTestId('ac-group-card').first().waitFor({ timeout: 40_000 })
