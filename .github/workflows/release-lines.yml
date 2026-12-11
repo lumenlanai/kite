@@ -1,0 +1,247 @@
+name: release-lines
+
+# 新建发布线、打版本标签、打标签前预检时核对号码连续与包含关系；定时核对合进 main 的版本都有正式标签。
+on:
+  push:
+    branches: ['release/**']
+  workflow_call:
+    inputs:
+      version:
+        description: 要核对的标签名
+        required: true
+        type: string
+    outputs:
+      latest:
+        description: 这次发布是否标成 latest
+        value: ${{ jobs.release-lines.outputs.latest }}
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 预检的标签名（留空则核对合进 main 的版本都有正式标签）
+        required: false
+        type: string
+      commit:
+        description: 将要打标签的提交
+        required: false
+        type: string
+      window_hours:
+        description: 合入多少小时后仍无正式标签就报红
+        required: false
+        type: string
+        default: '24'
+  schedule:
+    - cron: '17 1 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  release-lines:
+    name: release-lines
+    if: inputs.version != '' || (github.event_name == 'push' && github.event.created && startsWith(github.ref, 'refs/heads/release/'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      latest: ${{ steps.check.outputs.latest }}
+    steps:
+      - name: 取完整历史
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 核对版本号与包含关系
+        id: check
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version || github.ref_name }}
+          COMMIT: ${{ inputs.commit }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+        run: |
+          set -euo pipefail
+          fail=0
+          suffix=""
+          err() { printf '::error::%s\n' "$1$suffix"; fail=1; }
+          finish() {
+            echo "latest=$latest"
+            echo "latest=$latest" >> "$GITHUB_OUTPUT"
+            exit "$fail"
+          }
+          latest=false
+
+          if [[ "$EVENT" == push && "$REF" == refs/heads/release/* && -z "$COMMIT" && "$VERSION" == release/* ]]; then
+            mode=branch
+          elif [[ "$WORKFLOW_REF" == */.github/workflows/release-lines.yml@* ]]; then
+            mode=precheck
+            suffix="（预检，标签还没打）"
+            if [[ -z "$COMMIT" ]]; then
+              printf '::error::%s\n' "预检要同时给出将要打标签的提交（commit）。"
+              fail=1
+              finish
+            fi
+          else
+            mode=tag
+          fi
+          if [[ -z "$COMMIT" ]]; then
+            COMMIT=$(git rev-parse HEAD)
+          fi
+          COMMIT=$(git rev-parse --verify "$COMMIT^{commit}")
+          echo "核对对象：$mode $VERSION @ $COMMIT"
+
+          if [[ "$mode" == branch ]]; then
+            if [[ "$VERSION" =~ ^release/(v([0-9]+)\.([0-9]+)\.([0-9]+))$ ]]; then
+              V="${BASH_REMATCH[1]}"
+            else
+              err "发布线名只能是 release/vX.Y.Z（三段数字），收到 $VERSION。名字按本仓最新正式标签推导，不用规划里的号。"
+              finish
+            fi
+            rc=""
+          elif [[ "$VERSION" =~ ^(v([0-9]+)\.([0-9]+)\.([0-9]+))(-.+)?$ ]]; then
+            V="${BASH_REMATCH[1]}"
+            rc="${BASH_REMATCH[5]}"
+          else
+            err "发布线名只能是 release/vX.Y.Z（三段数字），收到 $VERSION。名字按本仓最新正式标签推导，不用规划里的号。"
+            finish
+          fi
+          [[ "$V" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]
+          X=$((10#${BASH_REMATCH[1]})) Y=$((10#${BASH_REMATCH[2]})) Z=$((10#${BASH_REMATCH[3]}))
+          shown="$VERSION"
+          [[ "$mode" != branch ]] || shown="$V"
+
+          tags=()
+          while read -r tag; do
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+            [[ "$tag" != "$V" ]] || continue
+            tags+=("$tag")
+          done < <(git tag -l 'v*' | sort -V)
+          P=""
+          if (( ${#tags[@]} > 0 )); then
+            P="${tags[-1]}"
+          fi
+          has_tag() { git rev-parse -q --verify "refs/tags/$1" > /dev/null; }
+          is_ancestor() { git merge-base --is-ancestor "$1^{commit}" "$COMMIT"; }
+
+          if [[ "$mode" != tag || -n "$rc" ]] && has_tag "$V"; then
+            err "$V 已经是正式标签，号码不能复用。本仓最新正式标签是 $(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)。"
+          fi
+
+          prev=""
+          if (( Z > 0 )); then
+            prev="v$X.$Y.$((Z - 1))"
+            if ! has_tag "$prev"; then
+              err "$V 前面缺 $prev：同一版本线的修复版要接着上一个正式标签往后排。先发出 $prev，再从它切 release/$V。"
+            elif ! is_ancestor "$prev"; then
+              if [[ "$mode" == branch ]]; then
+                err "release/$V 没有从 $prev 切出（它不在这条分支的历史里）。修复版发布线要从本线上一个正式标签切：先删掉这条分支，再执行 git push origin '$prev^{commit}:refs/heads/release/$V'。"
+              else
+                err "$shown 的提交里没有 $prev：同一版本线的新号必须包含上一个号。"
+              fi
+            fi
+          elif [[ -n "$P" ]]; then
+            newest_same=""
+            for tag in "${tags[@]}"; do
+              [[ "$tag" =~ ^v([0-9]+)\.([0-9]+)\. ]]
+              a=$((10#${BASH_REMATCH[1]})) b=$((10#${BASH_REMATCH[2]}))
+              if (( a > X || (a == X && b >= Y) )); then
+                newest_same="$tag"
+              fi
+            done
+            if [[ -n "$newest_same" ]]; then
+              [[ "$newest_same" =~ ^v([0-9]+)\.([0-9]+)\. ]]
+              err "$V 来晚了：$newest_same 已经发布。小版本号代表先后，v${BASH_REMATCH[1]}.${BASH_REMATCH[2]} 发布之后不能再开 v$X.$Y。"
+            else
+              [[ "$P" =~ ^v([0-9]+)\.([0-9]+)\. ]]
+              pa=$((10#${BASH_REMATCH[1]})) pb=$((10#${BASH_REMATCH[2]}))
+              if ! (( (pa == X && pb == Y - 1) || (Y == 0 && pa == X - 1) )); then
+                baseline=""
+                waived=0
+                if baseline=$(git show "$COMMIT:.github/release-baseline.json" 2> /dev/null); then
+                  if ! jq -e '
+                      def formal: type == "string" and test("^v[0-9]+\\.[0-9]+\\.[0-9]+$");
+                      def line: ltrimstr("v") | split(".") | map(tonumber) | .[0:2];
+                      (.after | formal) and (.next | formal)
+                      and (.decidedBy | type == "string" and length > 0)
+                      and (.next | split(".")[2] == "0")
+                      and ((.next | line) > (.after | line))
+                    ' <<< "$baseline" > /dev/null 2>&1; then
+                    err ".github/release-baseline.json 格式不对：要有 after、next、decidedBy 三项，after 和 next 是 vX.Y.Z 正式标签格式，next 的第三段为 0 且版本线大于 after。"
+                    finish
+                  fi
+                  after=$(jq -r .after <<< "$baseline")
+                  next=$(jq -r .next <<< "$baseline")
+                  decided=$(jq -r .decidedBy <<< "$baseline")
+                  if [[ "$V" == "$next" && "$P" == "$after" ]]; then
+                    waived=1
+                    printf '::notice::%s\n' "按 .github/release-baseline.json 的登记放行跳号：$after 之后接 $next（$decided）。"
+                  fi
+                fi
+                if (( waived == 0 )); then
+                  message="$V 跳号了：本仓最新正式标签是 $P，新的小版本只能是 v$pa.$((pb + 1)).0。发布线名按本仓最新正式标签推导，不用规划里的号。用户拍板要跳号时，先经 PR 在 .github/release-baseline.json 登记。"
+                  if [[ -n "$baseline" ]]; then
+                    message+="（登记的是 $after 之后接 $next，与这次不符，没有放行。）"
+                  fi
+                  err "$message"
+                fi
+              fi
+            fi
+          fi
+
+          if [[ "$mode" != branch ]]; then
+            L=""
+            for tag in "${tags[@]}"; do
+              [[ "$tag" =~ ^v([0-9]+)\.([0-9]+)\. ]]
+              a=$((10#${BASH_REMATCH[1]})) b=$((10#${BASH_REMATCH[2]}))
+              if (( a < X || (a == X && b < Y) )); then
+                L="$tag"
+              fi
+            done
+            if [[ -n "$L" ]] && ! is_ancestor "$L"; then
+              err "$shown 不包含上一条版本线的最新正式标签 $L。先把 $L 往新合进这条发布线：从它切 forward/$L-to-$V，执行 git merge --no-ff $L，PR 用 merge commit 合入；再请仓库管理员删掉 $shown，在新提交上重打。这一版还没有构建和发布，下游用不到这个标签。"
+            fi
+          fi
+
+          if [[ -z "$rc" && ( -z "$P" || "$(printf '%s\n' "$P" "$V" | sort -V | tail -n 1)" == "$V" ) ]]; then
+            latest=true
+          fi
+          finish
+
+  tag-audit:
+    name: tag-audit
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.version == '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: 取完整历史
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 核对合进 main 的版本都有正式标签
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WINDOW_HOURS: ${{ inputs.window_hours || '24' }}
+          AUDIT_SINCE: '2026-12-11T00:00:00Z'
+        run: |
+          set -euo pipefail
+          cutoff=$(date -u -d "-$WINDOW_HOURS hours" +%Y-%m-%dT%H:%M:%SZ)
+          missing=0
+          while IFS=$'\t' read -r number ref merged; do
+            [[ ! "$merged" < "$AUDIT_SINCE" && ! "$merged" > "$cutoff" ]] || continue
+            [[ "$ref" =~ ^release/(v[0-9]+\.[0-9]+\.[0-9]+)$ ]] || continue
+            tag="${BASH_REMATCH[1]}"
+            if ! git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then
+              printf '::error::%s\n' "$ref 已于 $merged 合进 main（PR #$number），超过 $WINDOW_HOURS 小时仍没有正式标签 $tag。每次投产都要打正式标签；打标签前先运行 release-lines 预检。"
+              missing=1
+            fi
+          done < <(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=closed&base=main&per_page=100" \
+            --jq '.[] | select(.merged_at != null) | [.number, .head.ref, .merged_at] | @tsv')
+          exit "$missing"
