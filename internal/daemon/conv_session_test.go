@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -112,26 +111,15 @@ func loadReopenLarge(t *testing.T) []reopenLargeLine {
 			continue
 		}
 		var rec struct {
-			Type      string  `json:"type"`
 			UUID      string  `json:"uuid"`
 			Parent    *string `json:"parentUuid"`
 			Timestamp string  `json:"timestamp"`
-			Origin    *struct {
-				Kind string `json:"kind"`
-			} `json:"origin"`
-			Message struct {
+			Message   struct {
 				Content json.RawMessage `json:"content"`
 			} `json:"message"`
 		}
 		if err := json.Unmarshal(line, &rec); err != nil {
 			t.Fatal(err)
-		}
-		// Scrubbing also masked the origin.kind enum. The 5-byte value on typed
-		// user prompts is "human" (the 17-byte one is "task-notification");
-		// restore it so these 43 real prompts count as user messages again.
-		var prompt string
-		if rec.Type == "user" && rec.Origin != nil && rec.Origin.Kind == "xxxxx" && json.Unmarshal(rec.Message.Content, &prompt) == nil {
-			line = bytes.Replace(line, []byte(`"origin":{"kind":"xxxxx"}`), []byte(`"origin":{"kind":"human"}`), 1)
 		}
 		ids := []string{rec.UUID}
 		if rec.Parent != nil {
@@ -178,8 +166,7 @@ func (l reopenLargeLine) copyOf(t *testing.T, k int, shift time.Duration) []byte
 	return out
 }
 
-// C5: a long, still running Claude Code session opens with a light first
-// window, and building the navigation index does not stall transcript intake.
+// C5: a long, still running Claude Code session opens with a light first window.
 func TestConvSnapshotLongClaudeSessionFirstPaint(t *testing.T) {
 	const sid, minItems, copyShift = "s-first-paint", 50000, 48 * time.Hour
 	began := time.Now()
@@ -226,24 +213,15 @@ func TestConvSnapshotLongClaudeSessionFirstPaint(t *testing.T) {
 	// The session keeps running: later records arrive 20 lines at a time.
 	tail := linesOf(copies)
 	var tailMu sync.Mutex
-	// feed returns how long the appender waited for the projection lock, and
-	// how long the whole append took. The wait is probed with a no-op under the
-	// same lock right before FeedBatch, so parsing the 20 records (slow under
-	// -race) does not count as waiting.
-	feed := func() (wait, total time.Duration) {
+	feed := func() {
 		tailMu.Lock()
 		defer tailMu.Unlock()
 		if len(tail) < 20 {
 			t.Error("tail records exhausted")
-			return 0, 0
+			return
 		}
-		batch := tail[:20]
+		ps.convProj.FeedBatch(tail[:20], time.Now().UnixMilli())
 		tail = tail[20:]
-		start := time.Now()
-		ps.convProj.Epoch()
-		wait = time.Since(start)
-		ps.convProj.FeedBatch(batch, time.Now().UnixMilli())
-		return wait, time.Since(start)
 	}
 	frameFor := func(requestID string) wire.Frame {
 		sink.mu.Lock()
@@ -292,54 +270,11 @@ func TestConvSnapshotLongClaudeSessionFirstPaint(t *testing.T) {
 	slices.Sort(paint)
 	p95 := paint[18]
 
-	// ③: an index rebuild runs while the next records arrive.
-	var maxWait, maxFeed time.Duration
-	for i := range 20 {
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			sup.SnapshotConv(wire.ConvSnapshotRequest{SessionID: sid, RequestID: fmt.Sprintf("index-%d", i), IndexOnly: true})
-		}()
-		time.Sleep(2 * time.Millisecond)
-		wait, total := feed()
-		maxWait, maxFeed = max(maxWait, wait), max(maxFeed, total)
-		<-done
-		time.Sleep(50 * time.Millisecond)
-	}
-	t.Logf("C5 items=%d copies=%d load=%v firstPaintP95=%v firstPaintMaxBytes=%d maxLockWaitDuringIndex=%v maxFeedDuringIndex=%v",
-		items, copies, loaded, p95, maxBytes, maxWait, maxFeed)
+	t.Logf("C5 items=%d copies=%d load=%v firstPaintP95=%v firstPaintMaxBytes=%d", items, copies, loaded, p95, maxBytes)
 	if p95 > 200*time.Millisecond {
 		t.Errorf("first paint p95 = %v, want <= 200ms", p95)
 	}
 	if maxBytes > 128<<10 {
 		t.Errorf("first paint payload = %d bytes, want <= 128KiB", maxBytes)
-	}
-	// Half of the baseline measured on CI with the cache removed (13.714ms).
-	if limit := 13714 * time.Microsecond / 2; maxWait > limit {
-		t.Errorf("transcript intake waited %v during index builds, want <= %v", maxWait, limit)
-	}
-
-	// ④: the index from the cached path equals a full recount of every item.
-	sup.SnapshotConv(wire.ConvSnapshotRequest{SessionID: sid, RequestID: "index-final", IndexOnly: true})
-	var got wire.ConvSnapshot
-	if err := frameFor("index-final").Decode(&got); err != nil || got.Index == nil {
-		t.Fatalf("index snapshot: %v", err)
-	}
-	all := ps.convProj.RecordNoFinalize(convproj.RecordOptions{}).Items
-	order := make([]*wire.ConvItem, len(all))
-	for i := range all {
-		order[i] = &all[i]
-	}
-	raw, err := json.Marshal(convproj.BuildNavIndex(order, 0))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var want wire.ConvIndex
-	if err := json.Unmarshal(raw, &want); err != nil {
-		t.Fatal(err)
-	}
-	if len(want.Entries) == 0 || !reflect.DeepEqual(*got.Index, want) {
-		t.Fatalf("index differs from full recount: got %d entries total %d, want %d entries total %d",
-			len(got.Index.Entries), got.Index.Total, len(want.Entries), want.Total)
 	}
 }

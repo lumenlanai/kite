@@ -22,7 +22,6 @@ type store struct {
 	lastSeq   int64
 	items     map[string]*wire.ConvItem
 	order     []*wire.ConvItem // 按 seq 升序，只含没被撤回的
-	nav       map[string]navCached
 	patches   map[string][]string
 	muted     bool
 
@@ -41,7 +40,7 @@ type store struct {
 }
 
 func newStore(sessionID, epoch string) *store {
-	return &store{sessionID: sessionID, epoch: epoch, items: map[string]*wire.ConvItem{}, nav: map[string]navCached{}, patches: map[string][]string{}, itemRev: map[string]int64{}}
+	return &store{sessionID: sessionID, epoch: epoch, items: map[string]*wire.ConvItem{}, patches: map[string][]string{}, itemRev: map[string]int64{}}
 }
 
 // maxRetiredTombstones 是墓碑上限：2000 个提回撤的编号足够覆盖一次网页会话的翻页跨度。
@@ -118,7 +117,6 @@ func (s *store) put(it wire.ConvItem) bool {
 		}
 		s.touch(it.ID)
 		*cur = it
-		s.nav[it.ID] = cacheNav(cur)
 		return true
 	}
 	s.touch(it.ID)
@@ -128,7 +126,6 @@ func (s *store) put(it wire.ConvItem) bool {
 	*p = it
 	s.items[it.ID] = p
 	s.order = append(s.order, p)
-	s.nav[it.ID] = cacheNav(p)
 	return true
 }
 
@@ -139,7 +136,6 @@ func (s *store) retract(id string) bool {
 	}
 	s.touch(id)
 	delete(s.items, id)
-	delete(s.nav, id)
 	delete(s.patches, id)
 	i := sort.Search(len(s.order), func(i int) bool { return s.order[i].Seq >= cur.Seq })
 	if i < len(s.order) && s.order[i] == cur {
@@ -302,7 +298,6 @@ func WindowItems(items []wire.ConvItem, req wire.ConvSnapshotRequest) (out []wir
 		*p = it
 		s.items[it.ID] = p
 		s.order = append(s.order, p)
-		s.nav[it.ID] = cacheNav(p)
 		if it.Seq > s.lastSeq {
 			s.lastSeq = it.Seq
 		}

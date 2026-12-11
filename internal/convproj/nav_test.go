@@ -2,7 +2,6 @@ package convproj
 
 import (
 	"fmt"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -91,24 +90,6 @@ func TestNavIndexBudgetPaging(t *testing.T) {
 	if second.More || len(first.Entries)+len(second.Entries) != len(items) || second.Entries[0].Seq != first.Entries[len(first.Entries)-1].Seq+1 {
 		t.Fatalf("byte-budget continuation lost or repeated entries: %d + %d", len(first.Entries), len(second.Entries))
 	}
-
-	p := New(Options{Vendor: VendorDSH})
-	p.DSHUser("first", "原话", 1, "", wire.ConvSourceTerminal, nil, nil)
-	p.DSHText("body", "正文", 2)
-	p.DSHUser("last", "接着说", 3, "", wire.ConvSourceTerminal, nil, nil)
-	checkIndex := func(stage string) {
-		t.Helper()
-		want := BuildNavIndex(p.st.order, 0)
-		got := p.Snapshot(wire.ConvSnapshotRequest{IndexOnly: true}).Index
-		if !reflect.DeepEqual(got, &want) {
-			t.Fatalf("%s: index = %+v, want %+v", stage, got, want)
-		}
-	}
-	checkIndex("put")
-	p.DSHUser("first", strings.Repeat("改", NavHeadRunes+1), 1, "", wire.ConvSourceTerminal, nil, nil)
-	checkIndex("replace")
-	p.dshLocked(func() { p.retractItem(p.id("body")) })
-	checkIndex("retract")
 }
 func TestWindowAround(t *testing.T) {
 	var items []wire.ConvItem
