@@ -1,7 +1,7 @@
 {
   "name": "云鸢使用规范",
   "toolDescription": "读取带版本的云鸢使用规范：主持、成员、决策卡、远程执行、对话与续接、先后依赖、会话内授权与同时成员数、新会话的默认设置、使用方式（极客模式与对话模式）、记忆、复盘与证据文件；先读规范再操作，当前 tools/list 是能力边界。",
-  "version": 64,
+  "version": 65,
   "criticalRules": [
     "界面叫法与工具名按下面对应：界面上的『会话』就是工具里的 action（`kite_find_action`、`kite_get_action_resume_pack`…），界面上的『对话』就是工具里的 session（`kite_start_session`、`kite_read_session_screen`…）。用户说『会话』先按 action 找，说『对话』才按 session 找。",
     "会话计划由成员名单生成；不要手写计划.md。用户新增要求逐字落成插单，再由主持分拣。",
