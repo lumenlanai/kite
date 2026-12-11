@@ -5,7 +5,7 @@
 //   PATCH  /v1/mcp/services/:id · DELETE · POST /refresh
 //   GET/DELETE /v1/mcp/services/:id/binding · POST /binding/token · POST /binding/start
 //   POST   /v1/mcp/oauth/complete                  网页登录授权回调
-//   GET    /v1/mcp/egress-machines · GET /v1/mcp/credentials     可选的出站电脑 / 保险箱里的凭据
+//   GET    /v1/mcp/egress-machines                               可选的出站电脑
 //   GET/PUT /v1/mcp/limits                         调用上限（只部署管理员）
 //   GET/POST/PATCH/DELETE /v1/skills[/:id]
 // relay 只回码不回文案：这里只往外抛 McpApiError(code, field)，给人看的话由 mcpErrorText 按码查，认不得的码走兜底。
@@ -17,7 +17,6 @@ import type {
   MCPBindingStart,
   MCPBindingView,
   MCPCertProblem,
-  MCPCredentialChoice,
   MCPEffectiveView,
   MCPEgressMachine,
   MCPErrorResponse,
@@ -211,23 +210,10 @@ export const mcpApi = {
     if (mocked()) return (await mock()).bindToken(id, token)
     return call('POST', `/mcp/services/${sid(id)}/binding/token`, { token })
   },
-  /** 从保险箱选一条凭据绑定：令牌不经过浏览器。 */
-  async bindCredential(id: string, credentialRef: string): Promise<MCPBindingView> {
-    if (mocked()) return (await mock()).bindCredential(id, credentialRef)
-    return call('POST', `/mcp/services/${sid(id)}/binding/token`, { credentialRef })
-  },
   async egressMachines(): Promise<MCPEgressMachine[]> {
     if (mocked()) return (await mock()).egressMachines()
     return (await call<{ machines?: MCPEgressMachine[] }>('GET', '/mcp/egress-machines')).machines ?? []
   },
-  async credentials(): Promise<MCPCredentialChoice[]> {
-    if (mocked()) return (await mock()).credentials()
-    return (await call<{ credentials?: MCPCredentialChoice[] }>('GET', '/mcp/credentials')).credentials ?? []
-  },
-  /**
-   * 运维接入：某项服务在密钥保管应用里有几份可直接用的凭据；带 credentialId 时再核对那一份（智能体建议的）。
-   * 参数放请求体（不进访问日志）。云鸢没连上保管应用回 ops_vault_not_connected，当前版本不支持回 ops_credentials_unsupported。
-   */
   async opsCredentialCounts(catalogId: string, credentialId?: string, signal?: AbortSignal): Promise<OpsCredentialCountsReply> {
     if (mocked()) return (await mock()).opsCredentialCounts(catalogId, credentialId)
     return call('POST', '/ops/credentials', { catalogId, ...(credentialId ? { credentialId } : {}) }, signal)

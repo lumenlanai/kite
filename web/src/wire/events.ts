@@ -4383,7 +4383,7 @@ export interface LocalText { zh: string; en: string }
 export interface Money { amountMinor: number; currency: string }
 export type OpsRisk = 'read' | 'write' | 'cost' | 'delete' | 'unrated'
 export type OpsProvide = 'billing' | 'resources' | 'health' | 'activity'
-export type OpsHealth = 'ok' | 'partial' | 'credential_expiring' | 'balance_low' | 'needs_you' | 'auth_failed' | 'unreachable' | 'disabled'
+export type OpsHealth = 'ok' | 'partial' | 'credential_expiring' | 'balance_low' | 'needs_you' | 'needs_binding' | 'auth_failed' | 'unreachable' | 'disabled'
 export type OpsBlockStatus = 'ok' | 'permission_denied' | 'unreachable' | 'unsupported' | 'empty'
 export type OpsWriteMode = 'direct' | 'ask'
 export interface OpsPolicy {

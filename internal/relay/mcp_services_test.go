@@ -2084,10 +2084,6 @@ type mcpTestCredentialVault struct {
 	err error
 }
 
-func (v *mcpTestCredentialVault) ListMCPCredentials(context.Context, string) ([]ext.MCPCredentialChoice, error) {
-	return []ext.MCPCredentialChoice{{Ref: "fixture-ref", Title: "Fixture"}}, v.err
-}
-
 func (v *mcpTestCredentialVault) UseMCPCredential(_ context.Context, member, ref, _ string) ([]byte, error) {
 	if member != "user-alice" || ref != "fixture-ref" {
 		return nil, ext.ErrMCPCredentialGone
@@ -2421,7 +2417,7 @@ func TestMCPTenantLimits(t *testing.T) {
 	saved := mcpTestService(t, router, "alice", vaultSvc)
 	path := "/v1/mcp/services/" + saved.ID + "/binding/token"
 	mcpCheck.Equal(t, 404, replica.Request("GET", "/v1/mcp/credentials", nil).Code)
-	mcpCheck.Equal(t, 200, alice.Request("GET", "/v1/mcp/credentials", nil).Code)
+	mcpCheck.Equal(t, 404, alice.Request("GET", "/v1/mcp/credentials", nil).Code)
 	bind := alice.Request("POST", path, gin.H{"credentialRef": "fixture-ref"})
 	mcpCheck.Equal(t, 200, bind.Code, bind.Body.String())
 	stored, err := app.mcp.store.getBinding(t.Context(), saved.ID, "user-alice")

@@ -16,12 +16,15 @@ const creating = ref(false), name = ref(''), scopes = ref<string[]>(['machines.r
 const token = ref(''), revoking = ref<AgentCredential | null>(null), renaming = ref<AgentCredential | null>(null), newName = ref('')
 const sentenceInput = ref<HTMLInputElement>(), copied = ref(false)
 // 深链 /settings/agents?mcp=<服务 id>：设置弹框打开后由「MCP 服务」块直接打开那个服务的绑定弹框；用过就把这个参数从地址栏抹掉，刷新不重复弹。
-const focusMcp = new URLSearchParams(location.search).get('mcp') ?? ''
+const focusParams = new URLSearchParams(location.search)
+const focusMcp = focusParams.get('mcp') ?? ''
+const focusEgress = focusParams.get('mcpFocus') === 'egress'
 function mcpFocused() {
   try {
     const u = new URL(location.href)
     if (!u.searchParams.has('mcp')) return
     u.searchParams.delete('mcp')
+    u.searchParams.delete('mcpFocus')
     history.replaceState(history.state, '', u)
   } catch { /* 抹不掉也不影响弹框已开 */ }
 }
@@ -95,7 +98,7 @@ onMounted(() => { void load(); void releases?.probe() })
     <div class="eco-row"><dt>{{ t('agentAccess.eco.guides') }}</dt><dd><span>{{ t('agentAccess.eco.guideNames') }}</span><a class="eco-btn" data-testid="eco-guides" :href="config.ecosystemMcpGuideUrl" target="_blank" rel="noopener">{{ t('agentAccess.eco.guideLink') }}</a></dd></div>
    </dl>
   </section>
-  <McpServicesPanel :focus-id="focusMcp" @focused="mcpFocused" />
+  <McpServicesPanel :focus-id="focusMcp" :focus-egress="focusEgress" @focused="mcpFocused" />
   </template>
   <SkillPanel v-else-if="tab === 'skills'" />
   <section v-else class="aa-agent" :aria-label="t('agentAuth.intro')" data-testid="agent-auth">

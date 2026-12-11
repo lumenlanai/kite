@@ -513,6 +513,9 @@ func (a *App) useMCPCredential(ctx context.Context, member, ref, service string)
 	if errors.Is(err, ext.ErrMCPCredentialGone) {
 		return mcpCredential{}, ext.ErrMCPCredentialGone
 	}
+	if errors.Is(err, ext.ErrOpsCredentialUnusable) {
+		return mcpCredential{}, ext.ErrOpsCredentialUnusable
+	}
 	var needsYou ext.OpsNeedsYou
 	if errors.As(err, &needsYou) {
 		return mcpCredential{}, needsYou

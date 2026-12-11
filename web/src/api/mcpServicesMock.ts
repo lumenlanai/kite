@@ -9,7 +9,6 @@ import type {
   MCPBindingView,
   MCPCertProblem,
   MCPChangeView,
-  MCPCredentialChoice,
   MCPEffectiveView,
   MCPEgressMachine,
   MCPLimitsView,
@@ -82,9 +81,6 @@ const seedAll = (): MCPServiceView[] => {
 }
 const MACHINES: MCPEgressMachine[] = [
   { id: 'm_office', name: '办公室台式机', state: 'online' }, { id: 'm_lab', name: '实验室工作站', state: 'offline' }, { id: 'm_old', name: '旧笔记本', state: 'outdated' },
-]
-const CREDENTIALS: MCPCredentialChoice[] = [
-  { ref: 'cred_a', title: '工单系统访问令牌', updatedAt: Date.now() - 2 * 86_400_000 }, { ref: 'cred_b', title: '文档中心令牌', updatedAt: Date.now() - 30 * 86_400_000 },
 ]
 const seedSkills = (): SkillView[] => [
   { id: 'sk_review', name: 'review-habit', title: '评审习惯', summary: '评审时先看风险再看风格', source: 'user', sourceName: '我的', state: 'enabled', effect: 'active', manageable: true, version: 1, toolRefs: [{ ref: 'docs/report.read', mine: 'usable' }, { ref: 'tickets/ticket.close', mine: 'needs_binding' }] },
@@ -192,7 +188,6 @@ export const mockMcp = {
     }
   },
   egressMachines: async (): Promise<MCPEgressMachine[]> => structuredClone(MACHINES),
-  credentials: async (): Promise<MCPCredentialChoice[]> => (q().get('mcpVault') === 'empty' ? [] : structuredClone(CREDENTIALS)),
   // 运维接入的凭据计数：?mockOpsCreds= none（一份也没有；?mcpVault=empty 同效）/ untagged（只有没写平台的）/ fail（读取失败）/ unconnected（云鸢没连上保管应用）/ unsupported（不支持）；缺省有 2 份已标平台的、1 份没写平台的。
   opsCredentialCounts: async (_catalogId: string, credentialId?: string): Promise<OpsCredentialCountsReply> => {
     const mode = q().get('mockOpsCreds') ?? (q().get('mcpVault') === 'empty' ? 'none' : null)
@@ -202,11 +197,6 @@ export const mockMcp = {
     const counts = mode === 'none' ? { matched: 0, untagged: 0 } : mode === 'untagged' ? { matched: 0, untagged: 1 } : { matched: 2, untagged: 1 }
     if (!credentialId) return { counts }
     return { counts, item: credentialId === 'gone' || counts.matched + counts.untagged === 0 ? null : { id: credentialId, name: '生产环境令牌', fit: counts.matched ? 'matched' : 'untagged' } } // i18n-allow: 示例数据
-  },
-  bindCredential: async (id: string, ref: string): Promise<MCPBindingView> => {
-    if (ref === 'gone') throw new McpApiError('mcp_credential_not_found', 400)
-    find(id).access = 'authorized'
-    return { access: 'authorized' }
   },
   getLimits: async (): Promise<MCPLimitsView> => {
     const v = structuredClone(limits)

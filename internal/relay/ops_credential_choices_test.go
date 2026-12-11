@@ -2,11 +2,13 @@ package relay
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -247,4 +249,89 @@ func TestOpsActivateRejectsACredentialIDAsABindingID(t *testing.T) {
 		mcpCheck.Equal(t, http.StatusBadRequest, reply.Code, reply.Body.String())
 		mcpCheck.Contains(t, reply.Body.String(), `"mcp_input_invalid"`)
 	}
+}
+
+type opsBindingFixture struct {
+	mcpTestCredentialVault
+	unbound []string
+}
+
+func (*opsBindingFixture) VerifyOpsBinding(_ context.Context, _, _, _ string, _ ext.OpsCredentialSpec, _ *ext.OpsServerKey) (int64, error) {
+	return 0, nil
+}
+
+func (f *opsBindingFixture) UnbindOps(_ context.Context, member, serviceID string, _ *ext.OpsServerKey) error {
+	f.unbound = append(f.unbound, member+"/"+serviceID)
+	return nil
+}
+
+func TestOpsBeginResumesAndCleansUnboundConnections(t *testing.T) {
+	// 开始接入、读取概况触发待绑定过期、重开及清理都走真实入口。只有时间由夹具改写。
+	vault := &opsBindingFixture{mcpTestCredentialVault: mcpTestCredentialVault{RelayPlugin: frameTestPlugin{name: "ops-binding"}}}
+	app, router, _ := setupMCP(t, vault)
+	web := relaytestHTTP(router, "alice")
+	const base = "/v1/ops/connections"
+	begin := func(key string) string {
+		t.Helper()
+		res := web.Request(http.MethodPost, base, gin.H{"catalogId": "cloudflare", "scope": "user", "idempotencyKey": key})
+		mcpCheck.Equal(t, http.StatusOK, res.Code, res.Body.String())
+		var body struct{ ServiceID string }
+		mcpCheck.NoError(t, json.Unmarshal(res.Body.Bytes(), &body))
+		mcpCheck.NotEmpty(t, body.ServiceID)
+		return body.ServiceID
+	}
+	activate := func(id, binding string, replace bool) {
+		t.Helper()
+		input := gin.H{"keytailBindingId": binding}
+		if replace {
+			input["replaceCredential"] = true
+		}
+		res := web.Request(http.MethodPost, base+"/"+id+":activate", input)
+		mcpCheck.Equal(t, http.StatusOK, res.Code, res.Body.String())
+	}
+	db := app.mcp.store.db
+	ageOutBinding := func(id string) {
+		t.Helper()
+		_, err := db.ExecContext(t.Context(), "UPDATE mcp_bindings SET updated_at_ms=? WHERE service_id=?", time.Now().Add(-mcpOAuthFlowTTL-time.Minute).UnixMilli(), id)
+		mcpCheck.NoError(t, err)
+		res := web.Request(http.MethodGet, "/v1/ops/overview", nil)
+		mcpCheck.Equal(t, http.StatusOK, res.Code, res.Body.String())
+		var overview wire.OpsOverview
+		mcpCheck.NoError(t, json.Unmarshal(res.Body.Bytes(), &overview))
+		mcpCheck.Len(t, overview.Connections, 1)
+		mcpCheck.Equal(t, "needs_binding", overview.Connections[0].Health)
+		mcpCheck.Equal(t, id, overview.Connections[0].ServiceID)
+		_, err = app.mcp.store.getBinding(t.Context(), id, "user-alice")
+		mcpCheck.ErrorIs(t, err, sql.ErrNoRows)
+	}
+	ageOutService := func(id string) {
+		t.Helper()
+		_, err := db.ExecContext(t.Context(), "UPDATE mcp_services SET created_at_ms=? WHERE id=?", time.Now().Add(-time.Hour-time.Minute).UnixMilli(), id)
+		mcpCheck.NoError(t, err)
+	}
+
+	started := begin("initial")
+	mcpCheck.Equal(t, started, begin("resume-pending"))
+	ageOutBinding(started)
+	mcpCheck.Equal(t, started, begin("resume-without-row"))
+	ageOutBinding(started)
+	ageOutService(started)
+	app.sweepOpsCalls(t.Context(), time.Time{})
+	_, err := app.mcp.store.getService(t.Context(), started)
+	mcpCheck.ErrorIs(t, err, sql.ErrNoRows)
+	mcpCheck.Equal(t, []string{"user-alice/" + started}, vault.unbound)
+
+	connected := begin("after-sweep")
+	mcpCheck.NotEqual(t, started, connected)
+	activate(connected, "mb_first", false)
+	ageOutService(connected)
+	app.sweepOpsCalls(t.Context(), time.Time{})
+	res := web.Request(http.MethodPost, base, gin.H{"catalogId": "cloudflare", "scope": "user", "idempotencyKey": "try-connected"})
+	mcpCheck.Equal(t, http.StatusConflict, res.Code, res.Body.String())
+	mcpCheck.Contains(t, res.Body.String(), `"ops_already_connected"`)
+	activate(connected, "mb_second", true)
+	binding, err := app.mcp.store.getBinding(t.Context(), connected, "user-alice")
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "keytail:mb_second", binding.CredentialRef)
+	mcpCheck.Equal(t, []string{"user-alice/" + started}, vault.unbound)
 }

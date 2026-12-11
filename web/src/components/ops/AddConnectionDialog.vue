@@ -13,7 +13,8 @@ import type { MCPEgressMachine, OpsCredentialCounts, OpsCredentialRef } from '..
 import { OpsApiError, opsApi, opsErrorText, type OpsBegun } from '../../api/ops'
 import { useWebCapsStore } from '../../stores/webCaps'
 import { newKey } from '../../util/idempotencyKey'
-import { lt, opsList, vaultParams } from '../../util/opsFormat'
+import { lt, opsConnectionIssue, opsList, vaultParams } from '../../util/opsFormat'
+import { ecoProductUrl } from '../../api/config'
 import type { OpsCatalogEntry, OpsConnection, OpsPolicy } from '../../wire/events'
 import type { ScopeOption } from '../mcp/McpServiceDialog.vue'
 import KeytailFrame from '../keytail/KeytailFrame.vue'
@@ -22,14 +23,14 @@ import KSelect, { type KOption } from '../ui/KSelect.vue'
 import { OPS_DEFAULT_POLICY } from './opsEntry'
 import OpsTierPicker from './OpsTierPicker.vue'
 
-const props = defineProps<{ preset?: string; catalog: OpsCatalogEntry[]; scopeOptions?: ScopeOption[]; presetCredential?: OpsCredentialRef }>()
-const emit = defineEmits<{ close: []; connected: [catalogId: string] }>()
+const props = defineProps<{ preset?: string; catalog: OpsCatalogEntry[]; scopeOptions?: ScopeOption[]; presetCredential?: OpsCredentialRef; replacement?: OpsConnection }>()
+const emit = defineEmits<{ close: []; connected: [catalogId: string]; settings: [serviceId: string, focus?: 'egress'] }>()
 
 const caps = useWebCapsStore()
 const step = ref<1 | 2 | 3>(props.preset ? 2 : 1)
 const entry = ref<OpsCatalogEntry | undefined>(props.catalog.find((e) => e.id === props.preset))
 const scopeIdx = ref('0')
-const policy = ref<OpsPolicy>(OPS_DEFAULT_POLICY())
+const policy = ref<OpsPolicy>(props.replacement?.policy ?? OPS_DEFAULT_POLICY())
 // 兼容旧服务端：它只认写入方式（直接 / 先问），「不允许」按先问交给它；新服务端以 policy 为准。
 const legacyWriteMode = () => (policy.value.write === 'direct' ? 'direct' : 'ask')
 const beganPolicy = ref('')
@@ -43,10 +44,10 @@ const begun = ref<OpsBegun | null>(null)
 const vaultStage = ref<'bind' | 'server'>('bind')
 const vaultOpen = ref(false)
 const busy = ref(false)
-type TestState = 'testing' | 'ok' | 'auth_failed' | 'unreachable'
+type TestState = 'testing' | 'ok' | 'auth_failed' | 'credentialUnusable' | 'needsYou' | 'vaultUnreachable' | 'egressOffline' | 'noResponse'
 const test = ref<TestState>('testing')
 const connection = ref<OpsConnection | null>(null)
-const failure = ref('')
+const replacement = ref(props.replacement)
 // 已启用、但权限一档没存上：连接按默认权限保持连着，主按钮换成「再保存一次」（只重试存权限）。
 const policyUnsaved = ref(false)
 
@@ -60,8 +61,8 @@ let countsAbort: AbortController | undefined
 let countsSeq = 0
 
 const useVault = computed(() => caps.mcpCredentialVault)
-const showScope = computed(() => (props.scopeOptions?.length ?? 0) > 1)
-const showEgress = computed(() => caps.mcpMachineEgress)
+const showScope = computed(() => !replacement.value && (props.scopeOptions?.length ?? 0) > 1)
+const showEgress = computed(() => !replacement.value && caps.mcpMachineEgress)
 const ready = computed(() => {
   const e = entry.value
   if (!e) return false
@@ -197,8 +198,8 @@ function onKey(e: KeyboardEvent) {
 // 关弹框：还没启用的「待绑定」连接顺手删掉（尽力而为，删不掉的服务端过一小时自己清）；已启用、只差存权限的，告诉页面刷新。
 function closeDialog() {
   const b = begun.value
-  if (b && !connection.value) void opsApi.discard(b.serviceId).catch(() => {})
-  if (connection.value && step.value === 2) emit('connected', entry.value?.id ?? '')
+  if (b && !connection.value && !replacement.value) void opsApi.discard(b.serviceId).catch(() => {})
+  if (connection.value || replacement.value) emit('connected', '')
   emit('close')
 }
 
@@ -208,10 +209,11 @@ function choose(e: OpsCatalogEntry) {
   bindingId.value = ''
   serverKey.value = ''
   pickedName.value = ''
+  discardBegun()
+  replacement.value = undefined
   // 建议的凭据只对连接卡指的那项服务有效。
   if (e.id !== props.preset) suggest.value = null
   policy.value = OPS_DEFAULT_POLICY()
-  discardBegun()
   step.value = 2
   void loadCounts()
 }
@@ -222,11 +224,13 @@ const egressOptions = computed<KOption[]>(() => [{ value: '', label: t('ops.add.
 function discardBegun() {
   const b = begun.value
   begun.value = null
-  if (b) void opsApi.discard(b.serviceId).catch(() => {})
+  if (b && !replacement.value) void opsApi.discard(b.serviceId).catch(() => {})
 }
 const scopeInput = () => {
   const sc = props.scopeOptions?.[Number(scopeIdx.value)]
-  return { scope: sc?.scope === 'team' || sc?.scope === 'org' ? sc.scope : 'user', ...(sc?.scopeId ? { scopeId: sc.scopeId } : {}) } as const
+  return replacement.value
+    ? { scope: 'user' as const, replaceServiceId: replacement.value.serviceId }
+    : { scope: sc?.scope === 'team' || sc?.scope === 'org' ? sc.scope : 'user', ...(sc?.scopeId ? { scopeId: sc.scopeId } : {}) } as const
 }
 // 打开保管应用：先建「待绑定」的连接（服务号要给保管应用建绑定用）。stage 指定进选择那一步还是云服务器登录密钥那一步。
 async function openVault(stage?: 'bind' | 'server') {
@@ -236,12 +240,12 @@ async function openVault(stage?: 'bind' | 'server') {
   try {
     if (!begun.value) {
       begun.value = await opsApi.begin({ catalogId: e.id, ...scopeInput(), writeMode: legacyWriteMode(), policy: policy.value, ...(egress.value ? { egressMachineId: egress.value } : {}), idempotencyKey: newKey() })
-      beganPolicy.value = JSON.stringify(policy.value)
+      beganPolicy.value = JSON.stringify(begun.value.policy ?? replacement.value?.policy ?? policy.value)
     }
     vaultStage.value = stage ?? (bindingId.value && e.cloudServers && !serverKey.value ? 'server' : 'bind')
     vaultOpen.value = true
   } catch (err) {
-    toastError(opsErrorText(err))
+    toastError(opsErrorText(err, name.value))
   } finally {
     busy.value = false
   }
@@ -294,7 +298,7 @@ async function connect() {
       // 已启用过（只差存权限）就不再启用，只重试存权限。
       if (!connection.value) {
         try {
-          connection.value = await opsApi.activate(begun.value.serviceId, { keytailBindingId: bindingId.value, ...(serverKey.value ? { serverPublicKey: serverKey.value } : {}) })
+          connection.value = await opsApi.activate(begun.value.serviceId, { keytailBindingId: bindingId.value, ...(serverKey.value ? { serverPublicKey: serverKey.value } : {}), ...(replacement.value ? { replaceCredential: true } : {}) })
         } catch (err) {
           onActivateError(err)
           return
@@ -316,28 +320,69 @@ async function connect() {
       connection.value = await opsApi.connect({ catalogId: e.id, ...scopeInput(), fields: fields.value, writeMode: legacyWriteMode(), policy: policy.value, ...(egress.value ? { egressMachineId: egress.value } : {}), idempotencyKey: newKey() })
     }
     fields.value = {}
-    step.value = 3
     await runTest()
   } catch (err) {
-    toastError(opsErrorText(err))
+    toastError(opsErrorText(err, name.value))
   } finally {
     busy.value = false
   }
 }
 async function runTest() {
   const c = connection.value
-  if (!c) return
+  if (!c || step.value === 3 && test.value === 'testing') return
   step.value = 3
   test.value = 'testing'
-  failure.value = ''
   try {
     const got = await opsApi.test(c.serviceId)
     connection.value = got
-    test.value = got.health === 'auth_failed' ? 'auth_failed' : got.health === 'unreachable' || got.health === 'needs_you' ? 'unreachable' : 'ok'
+    const issue = opsConnectionIssue(got.health, got.healthCode)
+    switch (issue) {
+      case 'ok':
+      case 'partial':
+      case 'credential_expiring':
+      case 'balance_low':
+        test.value = 'ok'
+        break
+      case 'auth_failed':
+      case 'credentialUnusable':
+      case 'needsYou':
+      case 'vaultUnreachable':
+      case 'egressOffline':
+        test.value = issue
+        break
+      default:
+        test.value = 'noResponse'
+    }
   } catch (err) {
-    test.value = err instanceof OpsApiError && err.code === 'mcp_credential_gone' ? 'auth_failed' : 'unreachable'
-    failure.value = opsErrorText(err)
+    const code = err instanceof OpsApiError ? err.code : ''
+    if (code === 'mcp_credential_gone' || code === 'mcp_binding_expired') test.value = 'auth_failed'
+    else if (code === 'ops_credential_unusable') test.value = 'credentialUnusable'
+    else if (code === 'ops_needs_you' || code === 'ops_needs_presence') test.value = 'needsYou'
+    else if (code === 'mcp_vault_unreachable') test.value = 'vaultUnreachable'
+    else test.value = 'noResponse'
   }
+}
+function replaceCredential() {
+  const current = connection.value
+  if (!current) return
+  if (current.scope && current.scope !== 'user') {
+    emit('settings', current.serviceId)
+    emit('close')
+    return
+  }
+  replacement.value = current
+  connection.value = null
+  bindingId.value = ''
+  serverKey.value = ''
+  pickedName.value = ''
+  suggest.value = null
+  step.value = 2
+  void loadCounts()
+}
+function chooseEgress() {
+  if (!connection.value) return
+  emit('settings', connection.value.serviceId, 'egress')
+  emit('close')
 }
 function finish() {
   toast(t('ops.add.toast.connected', { name: connection.value?.name ?? lt(entry.value?.name) }))
@@ -345,6 +390,18 @@ function finish() {
   emit('close')
 }
 const name = computed(() => lt(entry.value?.name))
+const issueCopy: Record<Exclude<TestState, 'testing' | 'ok'>, [MessageKey, MessageKey]> = {
+  auth_failed: ['ops.add.rejected', 'ops.add.rejectedNote'],
+  credentialUnusable: ['ops.add.credentialUnusable', 'ops.add.credentialUnusableNote'],
+  needsYou: ['ops.add.needsYou', 'ops.add.needsYouNote'],
+  vaultUnreachable: ['ops.add.vaultUnreachable', 'ops.add.vaultUnreachableNote'],
+  egressOffline: ['ops.add.unreachable', 'ops.add.egressOfflineNote'],
+  noResponse: ['ops.add.unreachable', 'ops.add.noResponseNote'],
+}
+const issueParams = computed(() => ({ ...vaultParams(), name: name.value, machine: connection.value?.egress?.machineName ?? '' }))
+function goToVault() {
+  window.open(ecoProductUrl('keytail'), '_blank', 'noopener')
+}
 </script>
 
 <template>
@@ -352,7 +409,7 @@ const name = computed(() => lt(entry.value?.name))
     <div class="acd-mask" data-testid="ops-add-dialog" @click.self="!busy && closeDialog()">
       <div class="acd" role="dialog" aria-modal="true" :aria-label="t('ops.add')">
         <header class="acd-h">
-          <button v-if="step === 2 && !preset" type="button" class="acd-x" :aria-label="t('ops.add.back')" @click="step = 1">‹</button>
+          <button v-if="step === 2 && !preset && !replacement" type="button" class="acd-x" :aria-label="t('ops.add.back')" @click="step = 1">‹</button>
           <h2>{{ step === 1 ? t('ops.add') : t('ops.add.connect', { name }) }}</h2>
           <span class="acd-steps">{{ step }} / 3</span>
           <button type="button" class="acd-x" :aria-label="t('ops.add.close')" :disabled="busy" @click="closeDialog">×</button>
@@ -399,7 +456,7 @@ const name = computed(() => lt(entry.value?.name))
                 </label>
               </template>
             </section>
-            <section>
+            <section v-if="!replacement">
               <h3>{{ t('ops.add.allow') }}</h3>
               <OpsTierPicker v-model="policy" :tools="entry.tools" />
             </section>
@@ -417,12 +474,11 @@ const name = computed(() => lt(entry.value?.name))
               <span class="acd-okmark">✓</span>
               <p><b>{{ t('ops.add.ok') }}</b></p>
               <p v-if="connection?.account" class="acd-note">{{ t('ops.add.account', { account: connection.account }) }}</p>
-              <p class="acd-note">{{ t('ops.add.okNote') }}</p>
             </template>
             <template v-else>
               <span class="acd-errmark">!</span>
-              <p><b>{{ test === 'auth_failed' ? t('ops.add.rejected', { name }) : t('ops.add.unreachable', { name }) }}</b></p>
-              <p class="acd-note">{{ failure || (test === 'auth_failed' ? t('ops.add.rejectedNote') : t('ops.add.unreachableNote')) }}</p>
+              <p><b>{{ t(issueCopy[test][0], issueParams) }}</b></p>
+              <p class="acd-note">{{ t(issueCopy[test][1], issueParams) }}</p>
             </template>
           </div>
         </div>
@@ -436,8 +492,13 @@ const name = computed(() => lt(entry.value?.name))
             <button type="button" class="acd-btn pri" data-testid="ops-add-done" @click="finish">{{ t('ops.add.done') }}</button>
           </template>
           <template v-else-if="test !== 'testing'">
-            <button type="button" class="acd-btn" @click="emit('close')">{{ t('ops.add.close') }}</button>
-            <button type="button" class="acd-btn pri" @click="runTest">{{ t('ops.add.retry') }}</button>
+            <button type="button" class="acd-btn" @click="closeDialog">{{ t('ops.add.close') }}</button>
+            <button v-if="test === 'auth_failed' || test === 'credentialUnusable'" type="button" class="acd-btn pri" @click="replaceCredential">{{ t('ops.add.changeCredential') }}</button>
+            <button v-else-if="test === 'egressOffline'" type="button" class="acd-btn pri" @click="chooseEgress">{{ t('ops.add.changeEgress') }}</button>
+            <template v-else>
+              <button v-if="test === 'needsYou'" type="button" class="acd-btn" @click="goToVault">{{ t('ops.add.goToVault', vaultParams()) }}</button>
+              <button type="button" class="acd-btn pri" @click="runTest">{{ t('ops.add.retry') }}</button>
+            </template>
           </template>
         </footer>
       </div>
@@ -506,7 +567,7 @@ const name = computed(() => lt(entry.value?.name))
 .acd-errmark { background: var(--verm-wash); color: var(--verm-ink); font-weight: 700; }
 .acd-spin { width: 28px; height: 28px; border-radius: 50%; border: 3px solid var(--line); border-top-color: var(--azure); animation: acd-r 1s linear infinite; margin-bottom: 8px; }
 @keyframes acd-r { to { transform: rotate(360deg); } }
-.acd-f { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 20px 16px; border-top: 1px solid var(--line); }
+.acd-f { display: flex; justify-content: flex-end; box-sizing: border-box; min-height: 61px; gap: 8px; padding: 12px 20px 16px; border-top: 1px solid var(--line); }
 .acd-btn { font: inherit; font-size: 13px; min-height: 32px; padding: 4px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--paper-2); color: var(--ink); cursor: pointer; }
 .acd-btn.pri { background: var(--btn-primary-bg); color: var(--btn-primary-ink); border-color: var(--btn-primary-line); }
 .acd-btn:disabled { opacity: .5; cursor: default; }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -312,7 +313,12 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 	vault.err = ext.OpsNeedsYou{Reason: "escrow"}
 	_, err = app.opsCalls().db.ExecContext(t.Context(), "UPDATE mcp_bindings SET credential_ref='fixture-ref' WHERE service_id=? AND member='user-alice'", service.ServiceID)
 	mcpCheck.NoError(t, err)
-	checkHealth("needs_you", "ops_needs_you")
+	checkHealth("needs_you", "escrow")
+	vault.err = fmt.Errorf("vault release: %w", ext.ErrOpsCredentialUnusable)
+	checkHealth("needs_you", "credential_unusable")
+	trial := web.Request(http.MethodPost, "/v1/ops/connections/"+service.ServiceID+"/test", nil)
+	mcpCheck.Equal(t, http.StatusOK, trial.Code, trial.Body.String())
+	mcpCheck.Contains(t, trial.Body.String(), `"healthCode":"credential_unusable"`)
 	var probes int
 	mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM ops_calls WHERE service_id=?", service.ServiceID).Scan(&probes))
 	mcpCheck.Equal(t, 0, probes, "overview probes should not add operation rows")

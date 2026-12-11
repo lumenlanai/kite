@@ -42,6 +42,9 @@ const BY_CODE: Record<string, MessageKey> = {
   ops_outcome_unknown: 'ops.err.outcomeUnknown',
   ops_needs_presence: 'ops.err.needsPresence',
   ops_needs_you: 'ops.err.needsPresence',
+  ops_credential_unusable: 'ops.add.credentialUnusableNote',
+  mcp_name_conflict: 'ops.err.nameConflict',
+  ops_already_connected: 'ops.err.alreadyConnected',
   mcp_vault_unreachable: 'ops.err.vaultUnreachable',
   mcp_credential_gone: 'ops.err.credentialGone',
   server_quote_expired: 'ops.err.quoteExpired',
@@ -53,10 +56,10 @@ const BY_CODE: Record<string, MessageKey> = {
 }
 
 /** 错误码 → 用户语言的一句话；认不得的码、非本模块的错误一律走兜底。 */
-export function opsErrorText(e: unknown): string {
+export function opsErrorText(e: unknown, name = ''): string {
   if (e instanceof OpsApiError && e.code === 'ops_upstream_rejected' && e.vendorCode) return t('ops.err.upstreamRejectedWhy', { why: e.vendorCode })
   const key = e instanceof OpsApiError ? BY_CODE[e.code] : undefined
-  return t(key ?? 'ops.err.generic', { vault: t('ops.vault') })
+  return t(key ?? 'ops.err.generic', { vault: t('ops.vault'), name })
 }
 
 async function call<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<T> {
@@ -106,8 +109,9 @@ export interface OpsConnectInput {
   policy?: OpsPolicy
   egressMachineId?: string
   idempotencyKey: string
+  replaceServiceId?: string
 }
-export interface OpsBegun { serviceId: string; serverTargetId?: string }
+export interface OpsBegun { serviceId: string; serverTargetId?: string; policy?: OpsPolicy }
 export interface OpsCallInput { serviceId: string; tool: string; arguments: Record<string, unknown>; idempotencyKey: string }
 export interface OpsCallResult { status: 'done' | 'needs_confirmation'; call: OpsCallView; result?: unknown }
 export interface OpsCallsQuery { serviceId?: string; member?: string; sessionId?: string; actionId?: string; since?: string; cursor?: string }
@@ -135,7 +139,7 @@ export const opsApi = {
     return call('POST', '/ops/connections', input)
   },
   /** 云版第三步：绑定（和云服务器的登录密钥对）准备好后启用这条连接。 */
-  activate(serviceId: string, input: { keytailBindingId: string; serverPublicKey?: string }): Promise<OpsConnection> {
+  activate(serviceId: string, input: { keytailBindingId: string; serverPublicKey?: string; replaceCredential?: boolean }): Promise<OpsConnection> {
     return call('POST', `/ops/connections/${enc(serviceId)}:activate`, input)
   },
   /** 弹框取消：只删还没启用的连接（已启用的服务端会拒绝）。 */

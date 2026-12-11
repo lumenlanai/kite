@@ -100,18 +100,10 @@ export interface MCPServiceCheckResponse {
   check: MCPServiceCheck
 }
 
-export type MCPBindingTokenInput = { token: string } | { credentialRef: string }
-
 export interface MCPEgressMachine {
   id: string
   name: string
   state: 'online' | 'offline' | 'outdated'
-}
-
-export interface MCPCredentialChoice {
-  ref: string
-  title: string
-  updatedAt: number
 }
 
 /** 运维接入：密钥保管应用里可用于某项服务的凭据数量（没有值、没有原因）：matched 已标为该平台，untagged 没写平台。 */
