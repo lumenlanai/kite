@@ -183,7 +183,7 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
     await page.screenshot({ path: path.join(out, `fallback-${size}-${theme}-${lang}.png`) })
   })
 
-  // 三帧：守狸取不出凭据、本人确认、指定出站电脑离线。真实弹框只替换同一处的结果。
+  // 三帧：保管应用取不出凭据、本人确认、指定出站电脑离线。真实弹框只替换同一处的结果。
   const issues = [
     { health: 'needs_you', healthCode: 'credential_unusable', frame: 'credentialUnusable' },
     { health: 'needs_you', healthCode: 'approval', frame: 'needsYou' },
@@ -196,7 +196,10 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
       const responseReady = new Promise((resolve) => { releaseResponse = resolve })
       await page.route('**/ops/connections/svc_gate_pending/test', async (route) => {
         await responseReady
-        await route.fulfill({ json: { serviceId: 'svc_gate_pending', catalogId: 'cloud_a', name: 'Cloud A', scope: 'user', writeMode: 'ask', ...result } })
+        await route.fulfill({ json: {
+          serviceId: 'svc_gate_pending', catalogId: 'cloud_a', name: 'Cloud A', account: '', scope: 'user', writeMode: 'ask', policyEditable: true,
+          policy: { read: 'direct', write: 'ask', cost: 'ask', delete: 'ask', unrated: 'ask' }, ...result,
+        } })
       })
       await page.locator(T('ops-add-vault')).click()
       await page.frameLocator('iframe').locator('#allow').click()

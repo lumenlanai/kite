@@ -24,7 +24,7 @@ import { OPS_DEFAULT_POLICY } from './opsEntry'
 import OpsTierPicker from './OpsTierPicker.vue'
 
 const props = defineProps<{ preset?: string; catalog: OpsCatalogEntry[]; scopeOptions?: ScopeOption[]; presetCredential?: OpsCredentialRef; replacement?: OpsConnection }>()
-const emit = defineEmits<{ close: []; connected: [catalogId: string]; settings: [serviceId: string, focus?: 'egress'] }>()
+const emit = defineEmits<{ close: []; connected: [catalogId: string]; refresh: []; settings: [serviceId: string, focus?: 'egress'] }>()
 
 const caps = useWebCapsStore()
 const step = ref<1 | 2 | 3>(props.preset ? 2 : 1)
@@ -199,7 +199,8 @@ function onKey(e: KeyboardEvent) {
 function closeDialog() {
   const b = begun.value
   if (b && !connection.value && !replacement.value) void opsApi.discard(b.serviceId).catch(() => {})
-  if (connection.value || replacement.value) emit('connected', '')
+  if (connection.value && step.value === 2) emit('connected', entry.value?.id ?? '')
+  else if (connection.value || replacement.value) emit('refresh')
   emit('close')
 }
 

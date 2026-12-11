@@ -323,6 +323,7 @@ func TestOpsBeginResumesAndCleansUnboundConnections(t *testing.T) {
 
 	connected := begin("after-sweep")
 	mcpCheck.NotEqual(t, started, connected)
+	ageOutBinding(connected)
 	activate(connected, "mb_first", false)
 	ageOutService(connected)
 	app.sweepOpsCalls(t.Context(), time.Time{})

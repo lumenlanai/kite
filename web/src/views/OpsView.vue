@@ -247,6 +247,10 @@ function onConnected(catalogId: string) {
   toast(t('ops.add.toast.askerTold'))
   fromCard.value = ''
 }
+function closeAdd() {
+  addOpen.value = false
+  fromCard.value = ''
+}
 
 function terminalTarget(row: OpsResource): DockTarget | undefined {
   const terminal = row.terminal
@@ -561,7 +565,7 @@ const title = computed(() => t(OPS_NAV_KEY))
       @saved="joined" @close="joinRow = undefined; joinEditing = undefined" />
     <ServerCredentialDialog v-if="joinCredentials" :server="joinCredentials" @close="joinCredentials = undefined"
       @saved="joinCredentials = undefined; void load(true)" @edit="joinEditing = joinCredentials; joinCredentials = undefined" />
-    <AddConnectionDialog v-if="addOpen" :preset="addPreset" :preset-credential="addCredential" :replacement="addReplacement" :catalog="catalog" :scope-options="props.scopeOptions" @close="addOpen = false" @connected="onConnected" @settings="openSettings" />
+    <AddConnectionDialog v-if="addOpen" :preset="addPreset" :preset-credential="addCredential" :replacement="addReplacement" :catalog="catalog" :scope-options="props.scopeOptions" @close="closeAdd" @connected="onConnected" @refresh="load(true)" @settings="openSettings" />
     <OpsPolicyDialog
       v-if="policyOpen && cur && entryOf(cur)"
       :service-id="cur.serviceId" :name="cur.name" :tools="entryOf(cur)?.tools ?? []" :policy="cur.policy" :editable="cur.policyEditable !== false"

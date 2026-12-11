@@ -127,7 +127,9 @@ it('试连按原因显示说明和操作，换凭据时回到待选择状态', a
     const pinia = createPinia()
     setActivePinia(pinia)
     useWebCapsStore().mcpCredentialVault = true
-    vi.mocked(opsApi.test).mockResolvedValueOnce(conn('a', '甲云', health))
+    vi.mocked(opsApi.test).mockResolvedValueOnce(conn('a', '甲云', {
+      account: health.health === 'ok' ? 'acct' : '', billing: undefined, resources: undefined, ...health,
+    }))
     const page = await mountPage(pinia)
     await page.get('[data-testid="ops-add"]').trigger('click')
     node('ops-cat-option').click()
