@@ -52,3 +52,48 @@ func TestUsageLedgerFlushFitsWhenEveryWindowIsAlreadyEmpty(t *testing.T) {
 		t.Fatal("腾出过记录，账本却没标 partial")
 	}
 }
+
+func TestWithdrawnUsageCapabilityDoesNotBlockSessionDone(t *testing.T) {
+	link := newDMTestLink(t)
+	box := link.currentEventOutbox()
+	link.eventEpoch.Store(1)
+	link.onDMHelloAck(wire.HelloAck{OK: true, Caps: []string{wire.CapDaemonEventAck, wire.CapSessionUsageSummary}})
+	usage, err := wire.NewFrame(wire.TypeSessionUsage, wire.SessionUsage{
+		SessionID: "s", NativeSessionID: "native", EventID: "message", Kind: "message",
+		Source: "claude.transcript", Usage: &wire.Usage{InputTokens: 13, OutputTokens: 5}, At: time.Now().UTC(),
+	})
+	if err != nil || !link.emitCritical(usage) {
+		t.Fatalf("record native usage: %v", err)
+	}
+	done, err := wire.NewFrame(wire.TypeSessionDone, wire.SessionDone{SessionID: "s", Code: "ok"})
+	if err != nil || !link.emitCritical(done) {
+		t.Fatalf("enqueue session.done: %v", err)
+	}
+	first, ok := box.nextEligible(1, true, true)
+	if !ok || first.Type != wire.TypeSessionUsageSummary {
+		t.Fatalf("first deliverable with capability: %s (%v)", first.Type, ok)
+	}
+	box.MarkSent(first.DeliveryID, 1)
+
+	link.resetDMConnection()
+	link.eventEpoch.Store(2)
+	if head, ok := box.nextEligible(2, true, true); !ok || head.DeliveryID != first.DeliveryID {
+		t.Fatalf("summary must remain in journal until hello.ack: %+v (%v)", head, ok)
+	}
+	link.onDMHelloAck(wire.HelloAck{OK: true, Caps: []string{wire.CapDaemonEventAck}})
+	eventually(t, "session.done eligible after capability withdrawal", func() bool {
+		head, ok := box.nextEligible(2, true, link.dmCanSendUsage())
+		return ok && head.Type == wire.TypeSessionDone && head.SessionSeq == first.SessionSeq+1
+	})
+
+	var final wire.SessionUsageReport
+	if err := first.Decode(&final); err != nil {
+		t.Fatal(err)
+	}
+	link.dmUsage.mu.Lock()
+	record := *link.dmUsage.disk.Records[final.NativeSessionID]
+	link.dmUsage.mu.Unlock()
+	if !record.Rejected || record.Report.Coverage != "partial" || record.Report.Revision != final.Revision+1 {
+		t.Fatalf("withdrawn summary record: rejected=%v report=%+v", record.Rejected, record.Report)
+	}
+}

@@ -73,44 +73,6 @@ func validNativeUsage(v wire.SessionUsage) bool {
 	return v.Kind == "message" && (v.Source == "claude.transcript" || v.Source == "daemon.turn") || v.Kind == "cumulative" && v.Source == "codex.rollout" || v.Kind == "cost" && v.Source == "claude.statusline" || v.Kind == "context" && v.Source == "native.context"
 }
 
-// Merge into one bounded native-session aggregate; workflow locks/journals are
-// deliberately excluded. Telemetry errors are handled by each best-effort caller.
-func (a *App) recordNativeUsage(ctx context.Context, s Session, v wire.SessionUsage) error {
-	budget := a.nativeUsageWriteTimeout
-	if budget <= 0 {
-		budget = 250 * time.Millisecond
-	}
-	ctx, cancel := context.WithTimeout(ctx, budget)
-	defer cancel()
-	if !validNativeUsage(v) || v.SessionID != s.ID {
-		return errInvalidArguments
-	}
-	if s.TaskID == "" {
-		return nil
-	}
-	t, ok, err := a.tasks.GetTask(ctx, s.TaskID)
-	if err != nil {
-		return err
-	}
-	if !ok || !t.hasCodename() {
-		return nil
-	}
-	if v.At.Before(t.CreatedAt) || t.EndedAt != nil && v.At.After(*t.EndedAt) {
-		return nil
-	}
-	scope := "observed_native_messages"
-	if v.Kind == "cumulative" || v.Kind == "cost" {
-		scope = "native_session_lifetime"
-	}
-	f := actionUsageFact{SessionID: s.ID, MachineID: s.MachineID, Agent: s.Agent, Vendor: s.Vendor, LaneKey: s.TaskLane, Scope: scope, Event: v}
-	id := "u_" + digest.JSON([]string{s.MachineID, v.NativeSessionID})[:40]
-	_, err = a.dossier.UpdateActionTelemetry(ctx, ActionTelemetryWrite{Owner: t.Owner, TaskID: t.ID, Kind: "usage", ID: id, Usage: &f, Now: time.Now()})
-	if err != nil {
-		return err
-	}
-	return a.notifyContextPressure(t, s, v)
-}
-
 func (a *App) notifyContextPressure(t AgentTask, s Session, v wire.SessionUsage) error {
 	if v.Kind != "context" || v.ContextUsed <= actionContextPressureTokens || t.EndedAt != nil || t.MainSessionID == "" {
 		return nil
@@ -170,15 +132,7 @@ func (a *App) handleSessionTelemetry(machineID string, f wire.Frame) {
 			return
 		}
 		if sess, ok := a.daemonSessionForEvent(machineID, ev.SessionID, wire.TypeSessionUsage); ok {
-			if !a.actionUsageTelemetryEnabled() {
-				a.observeUsageWithoutTelemetry(sess, ev)
-				return
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			if err := a.recordNativeUsage(ctx, sess, ev); err != nil {
-				a.noteActionTelemetryFailure(err)
-			}
+			a.observeUsageWithoutTelemetry(sess, ev)
 		}
 	case wire.TypeSessionContext:
 		// 上下文用量：记在会话上，用户看得出的变化才广播一次机群快照（主对话的「上下文 82%」）。
