@@ -126,6 +126,7 @@ func (a *App) applyUsageDeltaUS(machine string, f wire.Frame) {
 	if f.Decode(&v) != nil || !validUsageReportUS(v, false) {
 		return
 	}
+	a.groupObserveUsageReport(machine, v)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	row, inScope, reason, err := a.usageIdentityUS(ctx, machine, v)
@@ -188,6 +189,7 @@ func (a *App) acceptUsageSummaryUS(machine string, conn *wsConn, frame wire.Fram
 	var row actionUsageSummaryUS
 	inScope := false
 	if reason == "" {
+		a.groupObserveUsageReport(machine, v)
 		row, inScope, reason, err = a.usageIdentityUS(ctx, machine, v)
 		if err != nil {
 			return false
