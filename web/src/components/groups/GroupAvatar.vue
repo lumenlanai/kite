@@ -3,9 +3,25 @@
 // 单色标识按主题墨色上色，彩色标识原样显示；外面一层圆角底板在深浅色下都与页面底色拉开。
 import './statusRing.css'
 import { computed } from 'vue'
-import { agentLookOf } from '../../util/agentDisplay'
+import { agentLookOf, setAgentLooks } from '../../util/agentDisplay'
+import { config } from '../../api/config'
+import { fetchSupportedAgents } from '../../api/supportedAgents'
+
+// 头像自己保证标识登记表已加载：群页可能是用户打开的第一页，不能指望别的组件先拉过。
+// 登记表来自 /agents/supported（按 vendor 给 icon），没有标识的 vendor 回落到通用图标。
+let looksRequested = false
+function ensureAgentLooks(): void {
+  if (looksRequested) return
+  looksRequested = true
+  if (import.meta.env.DEV && config.mock) {
+    void import('../../api/mockFeed').then((m) => m.seedAgentMarkLooks())
+    return
+  }
+  void fetchSupportedAgents().then(setAgentLooks).catch(() => { looksRequested = false })
+}
 
 const props = withDefaults(defineProps<{ vendor: string; size?: number; dim?: boolean; label?: string; round?: boolean; ring?: '' | 'run' | 'attn' | 'bad' }>(), { size: 28, dim: false, label: '', round: false, ring: '' })
+ensureAgentLooks()
 const look = computed(() => agentLookOf(props.vendor))
 </script>
 
