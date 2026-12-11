@@ -1,6 +1,6 @@
 module github.com/lumenlanai/kite
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/charmbracelet/ultraviolet v0.0.0-20260811164956-006e29f97886
