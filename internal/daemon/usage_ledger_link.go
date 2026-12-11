@@ -384,7 +384,7 @@ func (u *daemonUsageState) rejectUsageSummaryLocked(report wire.SessionUsageRepo
 func (l *RelayLink) retireDMUsageSummaries(box *eventOutbox, u *daemonUsageState) {
 	removed, err := box.retireUsageSummaries()
 	if err != nil {
-		l.logEventOutboxError("撤回用量能力后移除本机用量汇总失败", err, wire.TypeSessionUsageSummary)
+		l.logEventOutboxError("failed to retire queued usage summaries after capability withdrawal", err, wire.TypeSessionUsageSummary)
 		return
 	}
 	for _, frame := range removed {
@@ -396,7 +396,7 @@ func (l *RelayLink) retireDMUsageSummaries(box *eventOutbox, u *daemonUsageState
 	}
 	if len(removed) > 0 {
 		if l.log != nil {
-			l.log.Warn("relay 撤回用量汇总能力，已退役本机待投用量汇总", zap.Int("count", len(removed)))
+			l.log.Warn("retired queued usage summaries after relay capability withdrawal", zap.Int("count", len(removed)))
 		}
 		l.signalEventOutbox()
 	}
