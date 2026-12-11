@@ -75,6 +75,9 @@ export const groupsMessages = {
     'groups.member.offline': '电脑离线，上线后送达',
     'groups.member.host': '群主',
     'groups.member.nominate': '点名',
+    'groups.member.moderator': '主持',
+    'groups.member.makeModerator': '设为主持',
+    'groups.member.moderatorDone': '{name} 现在可以替你控场',
     'groups.member.openConversation': '打开对话',
     'groups.member.remove': '移出群',
 
@@ -217,6 +220,9 @@ export const groupsMessages = {
     'groups.member.offline': 'Computer offline. Delivered when it is back',
     'groups.member.host': 'Owner',
     'groups.member.nominate': 'Ask to speak',
+    'groups.member.moderator': 'Moderator',
+    'groups.member.makeModerator': 'Make moderator',
+    'groups.member.moderatorDone': '{name} can now run the discussion for you',
     'groups.member.openConversation': 'Open conversation',
     'groups.member.remove': 'Remove from group',
 

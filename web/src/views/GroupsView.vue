@@ -163,6 +163,12 @@ function nominate(m: GroupMember) {
   void scrollToEnd()
 }
 const menuFor = ref('')
+const moderator = ref('')
+function makeModerator(m: GroupMember) {
+  moderator.value = m.memberId
+  menuFor.value = ''
+  toastSuccess(g('groups.member.moderatorDone', { name: m.name }))
+}
 
 // ── 弹框 ──
 const createOpen = ref(false)
@@ -384,10 +390,12 @@ const usagePct = computed(() => {
             <span class="mn">{{ m.name }}</span>
             <span class="where" :class="{ off: m.offline }">{{ m.machine }} · {{ m.offline ? g('groups.member.offline') : m.agent }}</span>
           </span>
+          <span v-if="moderator === m.memberId" class="ms host">{{ g('groups.member.moderator') }}</span>
           <span class="ms" :class="m.state">{{ memberStateText(m) }}</span>
           <button type="button" class="more" @click="menuFor = menuFor === m.memberId ? '' : m.memberId">⋯</button>
           <div v-if="menuFor === m.memberId" class="mmenu">
             <button type="button" :disabled="topicState !== 'discussing'" @click="nominate(m)">{{ g('groups.member.nominate') }}</button>
+            <button type="button" @click="makeModerator(m)">{{ g('groups.member.makeModerator') }}</button>
             <button type="button" @click="router.push('/actions')">{{ g('groups.member.openConversation') }}</button>
             <button type="button" class="danger" @click="menuFor = ''">{{ g('groups.member.remove') }}</button>
           </div>
