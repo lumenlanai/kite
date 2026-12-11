@@ -108,22 +108,6 @@ describe('群聊页（成员状态、头像细圈、纪要卡与全文预览、�
     expect(ended.findAll('[data-testid="group-member"]')[1]!.text()).toContain('m1 离线，没开起来')
     ended.unmount()
 
-    // 没开起来的成员菜单里只有「重新开」和「移出群」；点菜单项真的发出请求（带的是点开菜单的那一位），移出后成员行消失。
-    const failed = await pane(view([member({ memberId: 'a', state: 'join_failed', joinState: 'failed' }), member({ memberId: 'b' })], topic()))
-    const menuItems = () => [...document.body.querySelectorAll<HTMLElement>('[data-testid="group-member-menu"] [role="menuitem"]')]
-    await failed.find('[data-testid="group-member-more"]').trigger('click')
-    expect(menuItems().map((x) => x.textContent?.trim())).toEqual(['重新开', '移出群'])
-    menuItems()[0]!.click()
-    await flushPromises()
-    expect(h.updateMembers).toHaveBeenLastCalledWith('g1', { retry: ['a'] })
-    await failed.find('[data-testid="group-member-more"]').trigger('click')
-    menuItems()[1]!.click()
-    await flushPromises()
-    expect(h.updateMembers).toHaveBeenLastCalledWith('g1', { remove: ['a'] })
-    expect(h.updateMembers).toHaveBeenCalledTimes(2)
-    expect(failed.findAll('[data-testid="group-member"]')).toHaveLength(1)
-    failed.unmount()
-
     // 你的发言靠右成气泡、成员靠左；成员「⋯」菜单按 Esc 收起。
     const w = await pane(view([member({ memberId: 'a', name: '小明' })], topic()), [say(1, 'member', '我倾向换'), say(2, 'owner', '说说理由')])
     const mine = w.findAll('[data-testid="group-msg-mine"]')
@@ -233,6 +217,23 @@ describe('群聊页（成员状态、头像细圈、纪要卡与全文预览、�
       members: { pick: [], new: [{ machineId: 'm1', agent: 'claude', model: 'opus', effort: 'high' }, { machineId: 'm2', agent: 'codex' }, { machineId: 'm3', agent: 'gemini' }] },
     })
     again.unmount()
+
+    // 没开起来的成员菜单里只有「重新开」和「移出群」；点菜单项真的发出请求（带的是点开菜单的那一位），移出后成员行消失。
+    // 放在本用例最后：移出会让群的 rev 前进，同一个 store 之后再按 rev 5 挂的夹具会被当成旧数据丢掉。
+    const failed = await pane(view([member({ memberId: 'a', state: 'join_failed', joinState: 'failed' }), member({ memberId: 'b' })], topic()))
+    const menuItems = () => [...document.body.querySelectorAll<HTMLElement>('[data-testid="group-member-menu"] [role="menuitem"]')]
+    await failed.find('[data-testid="group-member-more"]').trigger('click')
+    expect(menuItems().map((x) => x.textContent?.trim())).toEqual(['重新开', '移出群'])
+    menuItems()[0]!.click()
+    await flushPromises()
+    expect(h.updateMembers).toHaveBeenLastCalledWith('g1', { retry: ['a'] })
+    await failed.find('[data-testid="group-member-more"]').trigger('click')
+    menuItems()[1]!.click()
+    await flushPromises()
+    expect(h.updateMembers).toHaveBeenLastCalledWith('g1', { remove: ['a'] })
+    expect(h.updateMembers).toHaveBeenCalledTimes(2)
+    expect(failed.findAll('[data-testid="group-member"]')).toHaveLength(1)
+    failed.unmount()
   })
 
   it('thinking members show one waiting line over the flow', async () => {
