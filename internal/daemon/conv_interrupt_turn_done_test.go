@@ -266,7 +266,7 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 	}
 }
 
-// KD-1 (in_ea59a4a3): a native Stop after a self-dismissed permission prompt closes the turn.
+// KD-1: a native Stop after a self-dismissed permission prompt closes the turn.
 func TestClaudeStopAfterSelfDismissedPermissionEndsTurn(t *testing.T) {
 	const sid, vendor = "s-self-dismissed", "claude-code"
 	newRig := func(t *testing.T) (*ProcSupervisor, *ptySession, <-chan wire.Frame) {
