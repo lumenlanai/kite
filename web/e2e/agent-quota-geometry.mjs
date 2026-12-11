@@ -144,7 +144,9 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       const line = page.locator('[data-testid="agent-tools-dialog"] [data-testid="ail-state-opencode"]')
       await line.waitFor({ timeout: 10000 })
       await page.evaluate(() => document.fonts.ready)
-      const got = await page.evaluate(() => {
+      // 弹窗打开有过渡动画：等所有动画结束、再等两次相隔 100ms 的量值一致才取数，避免量到过渡中的缩放。
+      await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => null))))
+      const measure = () => page.evaluate(() => {
         const dialog = document.querySelector('[data-testid="agent-tools-dialog"]')
         const rect = (e) => { const b = e.getBoundingClientRect(); return { t: +b.top.toFixed(1), h: +b.height.toFixed(1) } }
         return {
@@ -154,6 +156,14 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
           bars: dialog.querySelectorAll('.ail-bar').length,
         }
       })
+      let got = await measure()
+      for (let i = 0; i < 30; i++) {
+        await page.waitForTimeout(100)
+        const next = await measure()
+        const same = JSON.stringify(next.rows) === JSON.stringify(got.rows)
+        got = next
+        if (same) break
+      }
       await page.screenshot({ path: path.join(out, `${label}-install-${st.name}.png`) })
       check(got.text === st.text, `${label} 安装进度 ${st.name}: 文字不对：${got.text}`)
       check(got.line.h <= 21, `${label} 安装进度 ${st.name}: 状态行不是单行（高 ${got.line.h}）`)
