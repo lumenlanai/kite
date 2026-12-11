@@ -1287,11 +1287,11 @@ func (s *ptySession) maybeDetectWorkspaceTrust() {
 		return
 	}
 	if blocked {
-		if s.sup.setTUIBlocked(s.sessionID, s.convVendor, true, "", "workspace-trust", "") {
+		if s.sup.setTUIBlocked(s.sessionID, s.convVendor, true, "", "workspace-trust", "", 0) {
 			s.workspaceTrustAlert.Store(true)
 		}
 	} else {
-		s.sup.setTUIBlocked(s.sessionID, s.convVendor, false, "", "workspace-trust", "")
+		s.sup.setTUIBlocked(s.sessionID, s.convVendor, false, "", "workspace-trust", "", 0)
 		s.workspaceTrustAlert.Store(false)
 	}
 }

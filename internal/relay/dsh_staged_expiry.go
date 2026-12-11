@@ -38,7 +38,7 @@ func (a *App) stagedFailTimeout(ctx context.Context, s Session, m stagedq.Messag
 		origin = &wire.DeliveryOrigin{Kind: wire.OriginSession, SessionID: m.From}
 	}
 	d := sessionDelivery{Owner: m.Owner, Recipient: recipient, SessionID: s.ID, DeliveryID: m.ID, Text: m.Text, Source: source, Origin: origin, Attachments: m.Attachments, CreatedAt: time.UnixMilli(m.At)}
-	if m.ExpandMentions && hasMentionToken(m.Text) {
+	if m.ExpandMentions && wire.HasMentionToken(m.Text) {
 		d.MentionText, d.Text = m.Text, expandMentionTokens(m.Text)
 	}
 	inserted, err := a.deliveries.insertFailedTimeout(ctx, d)

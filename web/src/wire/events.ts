@@ -3118,17 +3118,11 @@ export interface ConvTurn {
 export const STAGED_MAX = 20
 export type StagedMode = 'auto' | 'held' | 'ended'
 /** 暂存被拒的原因码：按码查文案、必有兜底，界面上不出现码本身。 */
-export type StagedRejectReason =
-  | 'stale'
-  | 'full'
-  | 'sent'
-  | 'void'
-  | 'missing'
-  | 'editing'
-  | 'mixed_mentions' | 'too_few'
-  | 'empty'
-  | 'not_held'
-  | 'ended'
+export const STAGED_REJECT_REASONS = [
+  'stale', 'full', 'sent', 'void', 'missing', 'editing', 'mixed_mentions',
+  'too_few', 'empty', 'not_held', 'ended',
+] as const
+export type StagedRejectReason = typeof STAGED_REJECT_REASONS[number]
 export interface StagedAttachment {
   path: string
   name?: string

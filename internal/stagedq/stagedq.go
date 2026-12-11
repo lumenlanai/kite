@@ -459,7 +459,7 @@ func Merge(l List, rev uint64, ids []string, newID string) Result {
 	if len(picked) < 2 {
 		return reject(l, wire.StagedTooFew)
 	}
-	if slices.ContainsFunc(picked, func(m Message) bool { return m.ExpandMentions != picked[0].ExpandMentions }) {
+	if slices.ContainsFunc(picked, func(m Message) bool { return !m.ExpandMentions && wire.HasMentionToken(m.Text) }) {
 		return reject(l, wire.StagedMixedMentions)
 	}
 	if slices.ContainsFunc(picked, Message.Editing) {
@@ -471,8 +471,9 @@ func Merge(l List, rev uint64, ids []string, newID string) Result {
 	seen := map[string]bool{}
 	var atts []wire.DeliverAttachment
 	parts := make([]string, 0, len(picked))
-	merged := Message{ID: newID, At: picked[0].At, Owner: picked[0].Owner, Source: picked[0].Source, ExpandMentions: picked[0].ExpandMentions, From: picked[0].From}
+	merged := Message{ID: newID, At: picked[0].At, Owner: picked[0].Owner, Source: picked[0].Source, From: picked[0].From}
 	for _, p := range picked {
+		merged.ExpandMentions = merged.ExpandMentions || p.ExpandMentions
 		if t := strings.TrimSpace(p.Text); t != "" {
 			parts = append(parts, t)
 		}
