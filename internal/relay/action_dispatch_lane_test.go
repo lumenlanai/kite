@@ -136,6 +136,33 @@ func TestDispatchLaneCoverageReceiptListsEachProblem(t *testing.T) {
 		!strings.Contains(string(toolArgumentDetail(err)), `"bindExample"`) {
 		t.Fatalf("criterion reference detail: %v %s", err, toolArgumentDetail(err))
 	}
+	// 覆盖没写或写错时，回执给出能照抄的写法：robin 示例取自行动已登记的判据引用。
+	wantRobin := LaneCover{Kind: "robin_criterion", ProjectID: "p_scale", MilestoneID: "m_bound", Code: "C1", EvidenceStage: "merge"}
+	for _, row := range []struct {
+		laneKey, code string
+		covers        []LaneCover
+	}{
+		{"N", "lane_coverage_required", nil},
+		{"R", "lane_coverage_unresolved", []LaneCover{{Kind: "robin_criterion", ProjectID: "p_scale", MilestoneID: "m_bound", Code: "C999"}}},
+	} {
+		declared := map[string]any{"laneKey": row.laneKey, "title": "覆盖示例", "briefDoc": "任务单/K.md"}
+		if row.covers != nil {
+			declared["covers"] = row.covers
+		}
+		if err := declare(declared); err != nil {
+			t.Fatal(err)
+		}
+		_, err := call(sessiontools.DispatchLane, map[string]any{"laneKey": row.laneKey, "machineId": "m1", "workspace": "~/work", "agent": "claude", "idempotencyKey": "coverage-" + row.laneKey})
+		var got struct{ Examples map[string]LaneCover }
+		if err == nil || err.Error() != row.code || json.Unmarshal(toolArgumentDetail(err), &got) != nil ||
+			got.Examples["robin_criterion"] != wantRobin || !strings.Contains(mcpErrorText(err), "最小正确示例") {
+			t.Fatalf("%s examples: %v %s %s", row.laneKey, err, toolArgumentDetail(err), mcpErrorText(err))
+		}
+		if support := got.Examples["support"]; row.covers == nil && (got.Examples["local_criterion"].Code != criteria[0].ID ||
+			support.Kind != "support" || support.LaneKey == "" || support.LaneKey == row.laneKey || support.Reason == "") {
+			t.Fatalf("missing coverage should offer every example: %+v", got.Examples)
+		}
+	}
 	lane["covers"] = []LaneCover{{Kind: "support", LaneKey: "J", Reason: "为 J 配合"}, {Kind: "local_criterion", Code: criteria[0].ID}}
 	if err := declare(lane); err != nil {
 		t.Fatal(err)
