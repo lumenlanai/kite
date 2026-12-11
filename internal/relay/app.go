@@ -398,6 +398,7 @@ type App struct {
 	rollout *rolloutTracker
 	// fleetCoalescer 合并短时间内的多次机群快照广播（见 fleet_coalesce.go）；nil = 每次立即广播（单测直接构造的 App）。
 	fleetCoalescer *fleetCoalescer
+	fleetSendMu    sync.Mutex // serializes fleet frame decisions and enqueue across broadcasts and connections opening
 	// dualDetect —— 疑似双实例探测：同机活连接短窗高频被替换 → 审计告警 + 机群徽标。
 	dualDetect *dualTracker
 	// upgradeBackoff 对同一台机器和同一目标版本的升级下发做限频。
@@ -1571,7 +1572,8 @@ type fleetSnapshot struct {
 	EndedTotal *int `json:"endedTotal,omitempty"`
 	// EndedNext 是「接着快照里最后一条已结束会话往后取」的游标（GET /v1/sessions?state=ended&after=）；
 	// 已结束会话都已带全时缺省。网页第一次滚到底按它取下一页，不必把快照里已有的几条再取一遍。
-	EndedNext string `json:"endedNext,omitempty"`
+	EndedNext   string `json:"endedNext,omitempty"`
+	AgentsSplit bool   `json:"agentsSplit,omitempty"`
 }
 
 type approvalSnapshot struct {
@@ -2069,40 +2071,42 @@ func (a *App) notifySessionRemoved(sess Session) {
 // broadcastFleetNow 把机群快照按账号构建、按连接声明的能力选内容：声明了会话分页的连接收瘦身快照，
 // 其余客户端（包括旧网页和手机应用）接收完整数据。同一账号的同类内容每轮只构建一次。
 func (a *App) broadcastFleetNow() {
+	a.fleetSendMu.Lock()
+	defer a.fleetSendMu.Unlock()
+
 	type key struct {
-		actor     string
-		paging    bool
-		runtime   bool
-		delegated bool
+		actor      string
+		paging     bool
+		runtime    bool
+		delegated  bool
+		fleetDelta bool
 	}
-	built := map[key]wire.Frame{}
-	failed := map[key]bool{}
-	a.hub.BroadcastPerWebConn(func(c *wsConn) (wire.Frame, bool) {
-		k := key{c.actor, c.sessionPaging, c.agentRuntimeView, c.delegated}
-		if f, ok := built[k]; ok {
-			return f, true
-		}
-		if failed[k] {
-			return wire.Frame{}, false
-		}
-		snapshot := a.buildFleetSnapshotFor(c.actor)
-		if c.sessionPaging {
-			snapshot = a.buildWebFleetSnapshotFor(c.actor)
-		}
-		snapshot = a.projectAgentRuntimeSnapshot(snapshot, c.agentRuntimeView)
-		if c.delegated {
-			for i := range snapshot.Machines {
-				snapshot.Machines[i].AdminRun, snapshot.Machines[i].AdminRunActive = nil, nil
+	type legacyResult struct {
+		frame wire.Frame
+		ok    bool
+	}
+	legacy := map[key]legacyResult{}
+	builds := map[key]*fleetWireBuild{}
+	for _, c := range a.hub.snapshotWebs() {
+		k := key{c.actor, c.sessionPaging, c.agentRuntimeView, c.delegated, c.fleetDelta}
+		a.sendFleetTo(c, func() (wire.Frame, bool) {
+			result, cached := legacy[k]
+			if !cached {
+				frame, err := wire.NewFrame(wire.TypeFleetSnapshot, a.webFleetSnapshotFor(c))
+				result = legacyResult{frame: frame, ok: err == nil}
+				legacy[k] = result
 			}
-		}
-		f, err := wire.NewFrame(wire.TypeFleetSnapshot, snapshot)
-		if err != nil {
-			failed[k] = true
-			return wire.Frame{}, false
-		}
-		built[k] = f
-		return f, true
-	})
+			return result.frame, result.ok
+		}, func() *fleetWireBuild {
+			build := builds[k]
+			if build == nil {
+				split := splitFleetForWire(a.webFleetSnapshotFor(c))
+				build = &split
+				builds[k] = build
+			}
+			return build
+		})
+	}
 }
 
 func (a *App) broadcastApproval() {
@@ -2116,10 +2120,26 @@ func (a *App) broadcastApproval() {
 // 控制队列，立即自断并进入重连风暴。历史改由当前打开 / PiP 会话按需发
 // session.history.window.request，一页一个有界信封。
 func (a *App) pushSnapshots(c *wsConn) {
-	actor := c.actor
-	snapshot := a.buildFleetSnapshotFor(actor)
+	a.fleetSendMu.Lock()
+	a.sendFleetTo(c, func() (wire.Frame, bool) {
+		frame, err := wire.NewFrame(wire.TypeFleetSnapshot, a.webFleetSnapshotFor(c))
+		return frame, err == nil
+	}, func() *fleetWireBuild {
+		build := splitFleetForWire(a.webFleetSnapshotFor(c))
+		return &build
+	})
+	a.fleetSendMu.Unlock()
+	if f, err := wire.NewFrame(wire.TypeApprovalSnapshot, a.buildApprovalSnapshotFor(c.actor)); err == nil {
+		c.enqueue(f)
+	}
+}
+
+func (a *App) webFleetSnapshotFor(c *wsConn) fleetSnapshot {
+	var snapshot fleetSnapshot
 	if c.sessionPaging {
-		snapshot = a.buildWebFleetSnapshotFor(actor)
+		snapshot = a.buildWebFleetSnapshotFor(c.actor)
+	} else {
+		snapshot = a.buildFleetSnapshotFor(c.actor)
 	}
 	snapshot = a.projectAgentRuntimeSnapshot(snapshot, c.agentRuntimeView)
 	if c.delegated {
@@ -2127,12 +2147,7 @@ func (a *App) pushSnapshots(c *wsConn) {
 			snapshot.Machines[i].AdminRun, snapshot.Machines[i].AdminRunActive = nil, nil
 		}
 	}
-	if f, err := wire.NewFrame(wire.TypeFleetSnapshot, snapshot); err == nil {
-		c.enqueue(f)
-	}
-	if f, err := wire.NewFrame(wire.TypeApprovalSnapshot, a.buildApprovalSnapshotFor(actor)); err == nil {
-		c.enqueue(f)
-	}
+	return snapshot
 }
 
 // sendHistory 处理 web 的 session.history.request：从持久层分页拉某会话**一页**历史，
