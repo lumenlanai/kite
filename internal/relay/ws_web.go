@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -95,7 +94,7 @@ func (a *App) handleWebConnect(c *gin.Context) {
 	conn.prepareRead()
 	// 记下这条连接的已验签身份，供多租定向广播 / 快照过滤。
 	conn.actor = actor
-	conn.groupsCap = c.Query("groups") == "1" || slices.Contains(strings.Split(c.Query("caps"), ","), "groups")
+	conn.groupsCap = webWantsCap(c, wire.CapGroupsV1)
 	conn.notifyRules = a.noticeRules
 	conn.notifySessionCategory = wantsSessionNotifications(c)
 	// 待看记录的 decision.updated 帧只发给声明了 caps=decision-kinds 的网页（旧标签页看不懂 kind=view 的帧，会画出问题为空的怪卡）。
@@ -276,8 +275,12 @@ func (a *App) handleAdminWebFrame(ctx context.Context, id Identity, conn *wsConn
 
 // wantsDecisionKinds 报告 web 连接是否声明认得待看记录（query caps 里含 decision-kinds，逗号分隔）。
 func wantsDecisionKinds(c *gin.Context) bool {
+	return webWantsCap(c, "decision-kinds")
+}
+
+func webWantsCap(c *gin.Context, name string) bool {
 	for _, v := range strings.Split(c.Query("caps"), ",") {
-		if strings.TrimSpace(v) == "decision-kinds" {
+		if strings.TrimSpace(v) == name {
 			return true
 		}
 	}

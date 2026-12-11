@@ -122,17 +122,33 @@ func TestGroupMessageReachesIdleNowBusyAtTurnEnd(t *testing.T) {
 	app.registry.Disconnect("group-offline")
 
 	api := groupHTTPFor(t, app)
-	web := fakeDaemonConn()
-	web.send = make(chan outMsg, sendBufferSize)
-	web.actor, web.userWeb, web.groupsCap = groupTestOwner, true, true
-	app.hub.addWeb(web)
-	defer app.hub.removeWeb(web)
-	group := api.create("group-idle-session", "s-q", "group-offline-session")
-	var messageEvent, memberEvent bool
-	for _, frame := range collectDaemonFrames(web) {
-		if frame.Type != wire.TypeGroupEvent {
-			continue
+	server := httptest.NewServer(api.router)
+	defer server.Close()
+	webURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/v1/web/connect?caps=decision-kinds," + wire.CapGroupsV1 + "&token=" + groupTestOwner
+	web, _, err := websocket.DefaultDialer.Dial(webURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer web.Close()
+	readWeb := func(kind wire.Type) wire.Frame {
+		t.Helper()
+		for {
+			var frame wire.Frame
+			if err := web.ReadJSON(&frame); err != nil {
+				t.Fatalf("waiting for %s: %v", kind, err)
+			}
+			if frame.Type == kind {
+				return frame
+			}
 		}
+	}
+	_ = web.SetReadDeadline(time.Now().Add(3 * time.Second))
+	readWeb(wire.TypeFleetSnapshot) // The server has registered the connection before sending the snapshot.
+	group := api.create("group-idle-session", "s-q", "group-offline-session")
+	_ = web.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var messageEvent, memberEvent bool
+	for !messageEvent || !memberEvent {
+		frame := readWeb(wire.TypeGroupEvent)
 		var event wire.GroupEvent
 		if err := frame.Decode(&event); err != nil {
 			t.Fatal(err)
@@ -141,9 +157,6 @@ func TestGroupMessageReachesIdleNowBusyAtTurnEnd(t *testing.T) {
 			messageEvent = messageEvent || event.Kind == "message"
 			memberEvent = memberEvent || event.Kind == "member"
 		}
-	}
-	if !messageEvent || !memberEvent {
-		t.Fatalf("web event delivery: message=%v member=%v", messageEvent, memberEvent)
 	}
 	readDelivery := func(daemon *wsConn, sessionID string) wire.TermDeliver {
 		t.Helper()
@@ -165,8 +178,9 @@ func TestGroupMessageReachesIdleNowBusyAtTurnEnd(t *testing.T) {
 			SessionID: delivery.SessionID, DeliveryID: delivery.DeliveryID,
 			Generation: delivery.Generation, Outcome: wire.DeliverWritten,
 		})
+		_ = web.SetReadDeadline(time.Now().Add(3 * time.Second))
 		for {
-			frame := groupAwaitFrame(t, web, wire.TypeTermDelivered)
+			frame := readWeb(wire.TypeTermDelivered)
 			var receipt wire.TermDelivered
 			if err := frame.Decode(&receipt); err != nil {
 				t.Fatal(err)
@@ -235,11 +249,14 @@ func TestGroupMessageReachesIdleNowBusyAtTurnEnd(t *testing.T) {
 	const newRole = "扮演挑刺的投资人，只认数据"
 	var joining wire.GroupView
 	api.json(http.MethodPost, "/v1/groups/"+group.GroupID+"/members", map[string]any{
-		"add": map[string]any{"new": []map[string]any{{"machineId": "group-idle", "agent": "claude", "workspace": "~/work", "role": newRole}}},
+		"add": map[string]any{"new": []map[string]any{{"machineId": "group-idle", "agent": "claude", "role": newRole}}},
 	}, &joining)
 	var start wire.SessionStart
 	if err := groupAwaitFrame(t, idle, wire.TypeSessionStart).Decode(&start); err != nil {
 		t.Fatal(err)
+	}
+	if start.Workspace != "~/work" {
+		t.Fatalf("session.start workspace = %q, want ~/work", start.Workspace)
 	}
 	newMemberID := ""
 	for _, member := range groupWaitView(t, api, "/v1/groups/"+group.GroupID, func(view wire.GroupView) bool {
@@ -294,4 +311,96 @@ func TestGroupMessageReachesIdleNowBusyAtTurnEnd(t *testing.T) {
 		}
 	}
 	t.Fatal("offline member missing")
+}
+
+func TestGroupJoinFailureSettlesAndCanBeRemoved(t *testing.T) {
+	app, _ := internalDeliveryRig(t)
+	const offlineMachine = "group-offline"
+	offline := seedOwnedMachine(app, groupTestOwner, offlineMachine, "")
+	app.hub.removeDaemon(offlineMachine, offline)
+	app.registry.Disconnect(offlineMachine)
+	api := groupHTTPFor(t, app)
+	group := api.create("s-q", "s-host")
+	path := "/v1/groups/" + group.GroupID
+	start := groupMemberStart{MachineID: offlineMachine, Agent: "claude", Workspace: "~/work"}
+	api.json(http.MethodPost, path+"/members", groupUpdateMembersInput{Add: groupMembersRequest{New: []groupMemberStart{start}}}, nil)
+	var offlineID string
+	groupWaitView(t, api, path, func(view wire.GroupView) bool {
+		for _, member := range view.Members {
+			if member.MachineID == offlineMachine && member.JoinState == "failed" {
+				if member.JoinFailCode != "machine.offline" {
+					t.Fatalf("offline member: %+v", member)
+				}
+				offlineID = member.MemberID
+				return true
+			}
+		}
+		return false
+	})
+
+	const stalledID = "gm_stalled"
+	_, err := app.groupMutate(t.Context(), groupTestOwner, group.GroupID, func(tx *groupTransaction) error {
+		tx.state.Members[stalledID] = groupMember{ID: stalledID, Kind: "agent", MachineID: offlineMachine,
+			Name: start.Agent, Agent: start.Agent, Start: start, JoinedAt: time.Now().UTC(), JoinState: "starting", JoinAttempt: 1}
+		tx.state.touch()
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := groupJoinDeadline
+	groupJoinDeadline = 0
+	t.Cleanup(func() { groupJoinDeadline = deadline })
+	memberInView := func(view wire.GroupView, id string) wire.GroupMemberView {
+		for _, member := range view.Members {
+			if member.MemberID == id {
+				return member
+			}
+		}
+		return wire.GroupMemberView{}
+	}
+	var view wire.GroupView
+	for _, want := range []struct{ state, reason string }{{"starting", ""}, {"failed", "start_timeout"}} {
+		app.groupReconcile(t.Context())
+		api.json(http.MethodGet, path, nil, &view)
+		if member := memberInView(view, stalledID); member.JoinState != want.state || member.JoinFailCode != want.reason {
+			t.Fatalf("reconciliation: got %+v, want %s/%s", member, want.state, want.reason)
+		}
+	}
+
+	api.json(http.MethodPost, path+"/members", groupUpdateMembersInput{Retry: []string{stalledID}}, &view)
+	if member := memberInView(view, stalledID); member.JoinState != "starting" || member.JoinFailCode != "" {
+		t.Fatalf("retry response: %+v", member)
+	}
+	groupWaitView(t, api, path, func(view wire.GroupView) bool {
+		member := memberInView(view, stalledID)
+		return member.JoinState == "failed" && member.JoinFailCode == "machine.offline"
+	})
+	state, err := app.groups.store.get(t.Context(), groupTestOwner, group.GroupID)
+	if err != nil || state.Members[stalledID].JoinAttempt != 2 {
+		t.Fatalf("retry attempt = %d, want 2 (store error: %v)", state.Members[stalledID].JoinAttempt, err)
+	}
+	api.json(http.MethodPost, path+"/members", groupUpdateMembersInput{Remove: []string{offlineID, stalledID}}, nil)
+	api.json(http.MethodGet, path, nil, &view)
+	if len(view.Members) != len(group.Members) || memberInView(view, offlineID).MemberID != "" || memberInView(view, stalledID).MemberID != "" {
+		t.Fatalf("members after removal: %+v", view.Members)
+	}
+	var history struct{ Messages []wire.GroupMessageView }
+	api.json(http.MethodGet, path+"/messages", nil, &history)
+	left := make(map[string]int)
+	timedOut := false
+	for _, message := range history.Messages {
+		if message.Kind != "system" {
+			continue
+		}
+		switch message.Text {
+		case "join_failed":
+			timedOut = timedOut || message.Meta["memberId"] == stalledID && message.Meta["reason"] == "start_timeout"
+		case "left":
+			left[message.Meta["memberId"]]++
+		}
+	}
+	if !timedOut || len(left) != 2 || left[offlineID] != 1 || left[stalledID] != 1 {
+		t.Fatalf("system messages: timeout=%v left=%v", timedOut, left)
+	}
 }
