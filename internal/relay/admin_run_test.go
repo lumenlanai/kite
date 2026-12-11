@@ -21,6 +21,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/lumenlanai/kite/ext"
@@ -54,6 +55,15 @@ func (i *adminIntercept) InterceptWebCommand(stage ext.FrameStage, _, _, _ strin
 	return ext.FramePass
 }
 
+// logBuf 收下 JSON 编码后的日志文本：写入当下就编码，不受调用方事后清零缓冲影响。
+type logBuf struct {
+	sync.Mutex
+	bytes.Buffer
+}
+
+func (l *logBuf) Write(p []byte) (int, error) { l.Lock(); defer l.Unlock(); return l.Buffer.Write(p) }
+func (l *logBuf) String() string              { l.Lock(); defer l.Unlock(); return l.Buffer.String() }
+
 type adminRelayFixture struct {
 	t         *testing.T
 	a         *App
@@ -61,13 +71,16 @@ type adminRelayFixture struct {
 	router    *gin.Engine
 	now       time.Time
 	logs      *observer.ObservedLogs
+	logText   *logBuf
 	intercept *adminIntercept
 }
 
 func newAdminRelayFixture(t *testing.T, deps ...AppDeps) *adminRelayFixture {
 	t.Helper()
-	core, logs := observer.New(zap.DebugLevel)
-	f := &adminRelayFixture{t: t, router: gin.New(), now: time.Now(), logs: logs, intercept: &adminIntercept{}}
+	observed, logs := observer.New(zap.DebugLevel)
+	text := &logBuf{}
+	core := zapcore.NewTee(observed, zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), zapcore.AddSync(text), zap.DebugLevel))
+	f := &adminRelayFixture{t: t, router: gin.New(), now: time.Now(), logs: logs, logText: text, intercept: &adminIntercept{}}
 	if len(deps) != 0 {
 		f.a = NewAppWithDeps(&Config{}, zap.New(core), deps[0])
 	} else {
@@ -313,12 +326,9 @@ func TestAdminRunCardAndMCP(t *testing.T) {
 		if f.intercept.seen.Load() != 0 || len(sessions) != nSessions {
 			t.Fatal("administrator input appeared outside the dedicated route")
 		}
-		checkEvidence("relay logs", f.logs.All())                                                                 // C3 relay 日志
+		checkEvidence("relay logs", f.logText.String())                                                           // C3 relay 日志（写入当下编码的文本）
 		checkEvidence("audit and decision", []any{audit, dv, adminRunProjection(r, true), fmt.Sprintf("%+v", r)}) // C3 审计与申请回执
 		checkEvidence("session snapshots", []any{sessions, fmt.Sprintf("%+v", sessions)})                         // C3-2 会话快照与内部字段
-		f.a.deliveries.mu.Lock()
-		checkEvidence("drafts and deliveries", fmt.Sprintf("%+v %+v", f.a.deliveries.drafts, f.a.deliveries.deliveries)) // C3-3 投递记录
-		f.a.deliveries.mu.Unlock()
 		f.a.staged.mu.Lock()
 		for key, staged := range f.a.staged.mem {
 			checkEvidence("staged deliveries", []any{key, staged.list, staged.undispatched}) // C3-3 暂存记录
@@ -334,7 +344,16 @@ func TestAdminRunCardAndMCP(t *testing.T) {
 		}
 		checkEvidence("key vault arguments", vaultCalls) // C3-4 密钥保管接口调用参数
 		vaultMu.Unlock()
-		if pg != nil {
+		// C3-3 投递存储检索：内存档转储，有 MySQL 时再扫全库文本列；needle 为原文与 base64。
+		storeHits := func(plain, b64 string) (hits []string) {
+			f.a.deliveries.mu.Lock()
+			if dump := fmt.Sprintf("%+v %+v", f.a.deliveries.drafts, f.a.deliveries.deliveries); strings.Contains(dump, plain) || strings.Contains(dump, b64) {
+				hits = append(hits, "drafts and deliveries")
+			}
+			f.a.deliveries.mu.Unlock()
+			if pg == nil {
+				return hits
+			}
 			ctx := dbpolicytest.FixtureContext(t.Context())
 			rows, err := pg.db.QueryContext(ctx, `SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE
 				FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND DATA_TYPE IN
@@ -357,17 +376,28 @@ func TestAdminRunCardAndMCP(t *testing.T) {
 				query := fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %s WHERE
 					LOCATE(CAST(? AS BINARY), %s) > 0 OR LOCATE(CAST(? AS BINARY), %s) > 0)`, quote(table), value, value)
 				var found bool
-				if err := pg.db.QueryRowContext(ctx, query, sentinel, encoded).Scan(&found); err != nil {
+				if err := pg.db.QueryRowContext(ctx, query, plain, b64).Scan(&found); err != nil {
 					t.Fatalf("scan MySQL %s.%s: %v", table, column, err)
 				}
-				// C3-2/C3-3/C3-4 全库会话历史、投递记录与保险箱。
-				if found {
-					t.Errorf("administrator input appeared in MySQL %s.%s", table, column)
+				if found { // C3-2/C3-3/C3-4 全库会话历史、投递记录与保险箱
+					hits = append(hits, "MySQL "+table+"."+column)
 				}
 			}
 			if err := rows.Err(); err != nil || !hasColumns { // C3-2/C3-3/C3-4 防止扫描不完整或为空
 				t.Fatalf("MySQL column scan (found columns=%t): %v", hasColumns, err)
 			}
+			return hits
+		}
+		// C3-3 正向自检：对照记录必须检索得到，证明检索器看得到投递存储。
+		control := fmt.Sprintf("test-admin-control-sentinel-%x", suffix)
+		if _, err := f.a.deliveries.create(t.Context(), sessionDelivery{Owner: adminFixtureOwner, SessionID: id, DeliveryID: "admin-control", Source: "mcp", Text: control}); err != nil {
+			t.Fatalf("control delivery: %v", err)
+		}
+		if len(storeHits(control, base64.StdEncoding.EncodeToString([]byte(control)))) == 0 {
+			t.Fatal("投递存储检索不到对照记录")
+		}
+		for _, where := range storeHits(sentinel, encoded) {
+			t.Errorf("administrator input appeared in %s", where)
 		}
 	})
 	t.Run("agent_cannot_write", func(t *testing.T) {
