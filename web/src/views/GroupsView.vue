@@ -6,7 +6,18 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { registerMessages, t, type TParams } from '../i18n'
 import type { MessageKey } from '../i18n/messages'
-import { toast, toastSuccess } from '../composables/useToast'
+import { dismissToast, toast as rawToast, useToasts } from '../composables/useToast'
+import type { ToastAction, ToastItem } from '../composables/useToast'
+
+// 本页的结果提示一次只留一条：新的一条出现前先收起上一条，避免两条叠在同一位置互相压住。
+const toastItems = useToasts().items
+function toast(message: string, ttlMs = 4000, kind: ToastItem['kind'] = 'info', action?: ToastAction) {
+  for (const it of [...toastItems.value]) dismissToast(it.id)
+  rawToast(message, ttlMs, kind, action)
+}
+function toastSuccess(message: string, ttlMs = 3500) {
+  toast(message, ttlMs, 'success')
+}
 import GroupModal from './groups/GroupModal.vue'
 import { groupsMessages } from './groups/groupsCopy'
 import { candidateProjects, candidateSessions, groups as seedGroups, minutesSample, type GroupMember, type GroupMessage, type GroupSummary } from './groups/groupsMock'
@@ -21,7 +32,7 @@ const router = useRouter()
 const PREVIEW_STATES = ['discussing', 'paused', 'ended', 'empty'] as const
 type PreviewState = (typeof PREVIEW_STATES)[number]
 const pv = ref<PreviewState>((PREVIEW_STATES as readonly string[]).includes(String(route.query.pv)) ? (route.query.pv as PreviewState) : 'discussing')
-watch(pv, (v) => void router.replace({ query: { ...route.query, pv: v } }))
+// 预览状态只在进入时从地址读取，切换时不改地址（改地址会让外层调试页重新载入本页）。
 
 const all = ref<GroupSummary[]>(JSON.parse(JSON.stringify(seedGroups)))
 const list = computed(() => (pv.value === 'empty' ? [] : all.value))
