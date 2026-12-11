@@ -56,6 +56,9 @@ func (a *App) projectsSource() projectDocuments {
 }
 
 type App struct {
+	groups                    *groupService
+	groupObjects              *objectStorage
+	planBackend               ext.ProjectPlans
 	noticeRules               notify.Rules
 	toolRenames               sessiontools.ToolRenames
 	firstActivityAt           func(context.Context, string) time.Time
@@ -703,6 +706,7 @@ func (a *App) lockTerminalFinalization(key string) func() {
 // AppDeps 聚合 relay 可注入的持久层依赖（接真 RDS 时由 main 装配；任一为 nil 退内存实现）。
 // 「relay 重启不丢」只有传入真持久层（MySQL）时才成立（plan 红线 G1 /）。
 type AppDeps struct {
+	ObjectStore       ext.ObjectStore
 	ContainerProvider containerprovider.Provider
 	AgentKeys         agentKeyRepo
 	AgentKeyKeytail   ext.AgentKeyVault
@@ -1506,6 +1510,21 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 	app.recoverAppRuns()
 	// 发布已完成装配的 App，供通用指标与插件指标抓取。
 	app.metrics.registerAppCollector(app)
+	app.groupObjects = newObjectStorage(deps.ObjectStore, cfg.groupObjects.bucket)
+	app.planBackend = &builtinProjectPlans{objects: app.groupObjects}
+	pg, _ := deps.DB.(*MySQLStore)
+	app.groups = newGroupService(pg, app.plugins)
+	if pg != nil {
+		app.planBackend.(*builtinProjectPlans).db = pg.db
+	}
+	for _, plugin := range app.plugins {
+		if provider, ok := plugin.(ext.ProjectPlansProvider); ok {
+			if plans := provider.ProjectPlans(); plans != nil {
+				app.planBackend = plans
+				break
+			}
+		}
+	}
 	return app
 }
 

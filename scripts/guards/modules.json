@@ -931,6 +931,30 @@
         "solo_store.go"
       ],
       "patterns": []
+    },
+    "gr": {
+      "files": [
+        "group_approval.go",
+        "group_errors.go",
+        "group_http.go",
+        "group_mcp.go",
+        "group_members.go",
+        "group_observe.go",
+        "group_schedule.go",
+        "group_service.go",
+        "group_storage.go",
+        "group_store.go",
+        "group_store_mysql.go",
+        "group_topics.go",
+        "group_wire.go",
+        "loops_gr.go",
+        "object_store.go",
+        "plans_builtin.go",
+        "plans_http.go",
+        "plans_mcp.go",
+        "table_policy_gr.go"
+      ],
+      "patterns": []
     }
   }
 }

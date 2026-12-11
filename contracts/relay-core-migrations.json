@@ -1188,5 +1188,30 @@
     "set": "core",
     "name": "0333_ops_policy.sql",
     "sha256": "908340d92eccbd1becb2ee4f8bbf7df44bc5280e7f200484779078cd74e41ec9"
+  },
+  {
+    "set": "core",
+    "name": "0340_groups.sql",
+    "sha256": "4de188b295bea1d9ce1e4b2d7fad4a969bfe5f7f9d6de057d54a724dde4d887b"
+  },
+  {
+    "set": "core",
+    "name": "0341_group_topics.sql",
+    "sha256": "cc2b72cfb0ad8f17d277dcd50a26fabdffd542855a16235c3d77702bfc8c012b"
+  },
+  {
+    "set": "core",
+    "name": "0342_group_messages.sql",
+    "sha256": "4e28452b4d415f22e8c59a44185c0545e3b0c479c0c8937d9fff0d82f6737f5c"
+  },
+  {
+    "set": "core",
+    "name": "0343_group_files_plans.sql",
+    "sha256": "2ddfcdd7ecf1b9717b88d7cff667bae5e45271d17e4cf809736c1d8a23ffbea1"
+  },
+  {
+    "set": "core",
+    "name": "0344_group_asks.sql",
+    "sha256": "60d97db384db433559757fab36c6d48cd65a185017563fb51b2b508cb672bbd0"
   }
 ]

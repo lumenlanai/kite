@@ -125,6 +125,7 @@ type RelayLink struct {
 	mcpServices                mcpServiceState
 	conversationTools          conversationToolState
 	conversationToolsCap       atomic.Bool
+	groupsCap                  atomic.Bool
 	headlessStallWindowForTest time.Duration
 	teamSurface                atomic.Bool
 	unavailableTools           atomic.Value // immutable map[string]bool from the latest accepted hello.ack
@@ -1605,6 +1606,7 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 		}
 		l.signalEventOutbox()
 		l.journey.journeyReady.Store(wire.HasCap(ack.Caps, wire.CapJourneyV1))
+		l.groupsCap.Store(wire.HasCap(ack.Caps, wire.CapGroupsV1))
 		l.plugins.onHelloAck(ack)
 		l.sup.shellsEnabled.Store(wire.HasCap(ack.Caps, wire.CapSessionShellsV1))
 		go l.sup.resendShells()

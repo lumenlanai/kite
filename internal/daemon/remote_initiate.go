@@ -303,6 +303,8 @@ func actionCallWaitCap(method string) time.Duration {
 		return 10*time.Minute + 30*time.Second
 	case actionMethodWaitInbox:
 		return actionInboxWaitInitiateCap
+	case sessiontools.GroupWait:
+		return sessiontools.WaitEventsRemoteMax + 30*time.Second
 	case sessiontools.MethodWaitEvents, "kite_list_member_events":
 		// wait_events：relay 最多等 9 分钟，到点返回 timedOut 与续等游标。
 		return sessiontools.WaitEventsLocalMax + 30*time.Second

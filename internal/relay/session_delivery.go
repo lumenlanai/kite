@@ -221,6 +221,9 @@ func (a *App) broadcastDeliveryResult(d sessionDelivery, res wire.TermDelivered)
 	updated := d
 	updated.Outcome, updated.Reason = res.Outcome, res.Reason
 	a.pushQuestionReply(updated) // all carriers share durable settlement
+	if strings.HasPrefix(d.DeliveryID, "group:") {
+		a.groupOnDeliveryResult(d.SessionID, d.DeliveryID)
+	}
 }
 
 // Call with the session delivery lane held. A signed write may already have

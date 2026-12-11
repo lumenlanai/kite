@@ -39,6 +39,9 @@ func currentMCPToolRegistry() mcpToolRegistry {
 	for _, tool := range append(server.tools(), atMCPTools()...) {
 		add(tool.Name)
 	}
+	for _, tool := range append(sessiontools.GroupTools(), sessiontools.PlanTools()...) {
+		add(tool.Name)
+	}
 	// Profiles also register host probes that do not belong to the default
 	// attended surface. The inventory is the union of all actual profiles.
 	for _, tools := range [][]mcpTool{server.leadProfileTools(), server.workerProfileTools()} {
@@ -118,6 +121,20 @@ func TestMCPToolRegistrySnapshot(t *testing.T) {
 			if got := listNames(); !slices.Equal(got, want) {
 				t.Fatalf("profile %q, hello.ack unavailableTools=%v: got %v, want %v", tc.profile, hidden, got, want)
 			}
+		}
+	}
+	ack, err := wire.NewFrame(wire.TypeHelloAck, wire.HelloAck{OK: true, Caps: []string{wire.CapGroupsV1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	link.dispatch(ack)
+	registered := make(map[string]bool)
+	for _, tool := range server.toolsListResult(t.Context())["tools"].([]mcpTool) {
+		registered[tool.Name] = true
+	}
+	for _, tool := range append(sessiontools.GroupTools(), sessiontools.PlanTools()...) {
+		if !registered[tool.Name] {
+			t.Errorf("groups capability did not register %s", tool.Name)
 		}
 	}
 	t.Run("review_shots_contract", func(t *testing.T) {

@@ -105,6 +105,7 @@ type tunnelPortRange struct{ first, last int }
 // Config 是 relay 的运行时配置。全部从环境变量加载，**禁硬编码**域名 / 名单
 // 生产模式（KITE_RELAY_ENV=prod）缺少关键配置时启动失败。
 type Config struct {
+	groupObjects     objectStorageConfig
 	identityConfig   ext.IdentityConfiguration
 	Edition          string
 	deployment       ext.DeploymentSettings
@@ -546,6 +547,16 @@ func LoadConfig(edition ext.Edition) (*Config, error) {
 		headlessLeadTimeout = base
 	}
 	cfg := &Config{
+		groupObjects: objectStorageConfig{
+			localDir:   env("KITE_RELAY_OBJECT_LOCAL_DIR", ""),
+			endpoint:   env("KITE_RELAY_OBJECT_S3_ENDPOINT", ""),
+			bucket:     env("KITE_RELAY_OBJECT_S3_BUCKET", ""),
+			region:     env("KITE_RELAY_OBJECT_S3_REGION", ""),
+			accessKey:  env("KITE_RELAY_OBJECT_S3_ACCESS_KEY_ID", ""),
+			secret:     env("KITE_RELAY_OBJECT_S3_SECRET_ACCESS_KEY", ""),
+			secretFile: env("KITE_RELAY_OBJECT_S3_SECRET_ACCESS_KEY_FILE", ""),
+			pathStyle:  envBool("KITE_RELAY_OBJECT_S3_PATH_STYLE", false),
+		},
 		Edition:                    edition.Name,
 		DSHContainersEnabled:       envBool("KITE_RELAY_DSH_CONTAINERS", true),
 		ContainerPowerDisabled:     !envBool("KITE_RELAY_CONTAINER_POWER", true),

@@ -393,6 +393,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	if conn.restartReceiptsCap {
 		ackPayload.Caps = append(ackPayload.Caps, wire.CapDaemonRestartReceipts)
 	}
+	ackPayload.Caps = append(ackPayload.Caps, wire.CapGroupsV1)
 	if conn.eventAckCap {
 		if a.usageCapabilityUS(conn.eventAckCap) {
 			ackPayload.Caps = append(ackPayload.Caps, wire.CapSessionUsageSummary)
