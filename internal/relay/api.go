@@ -162,6 +162,7 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 		a.webAuthn.MountAuth(r)
 	}
 	web.GET("/features", a.getFeatures)
+	a.registerGroupRoutes(web)
 	a.registerMCPRoutes(web)
 	a.registerOpsRoutes(web)
 	if a.personalVault() != nil {
