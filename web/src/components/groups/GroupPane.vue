@@ -19,6 +19,7 @@ import { listTime } from '../../views/actionCenter/timeText'
 import type { GroupFileView, GroupMemberView, GroupMessageView } from '../../wire/events'
 import AnchoredPopover from '../AnchoredPopover.vue'
 import FilePreviewModal from '../FilePreviewModal.vue'
+import KSelect, { type KOption } from '../ui/KSelect.vue'
 import GroupAvatar from './GroupAvatar.vue'
 import GroupMemberPicker from './GroupMemberPicker.vue'
 import GroupModal from './GroupModal.vue'
@@ -271,6 +272,7 @@ function openEnd() {
   writer.value = (topic.value?.writerMemberId && memberOf(topic.value.writerMemberId) ? topic.value.writerMemberId : members.value.find((m) => !isJoining(m) && !isJoinFailed(m))?.memberId) ?? ''
   endOpen.value = true
 }
+const writerOptions = computed<KOption[]>(() => members.value.filter((m) => !isHuman(m)).map((m) => ({ value: m.memberId, label: `${m.name} · ${machineOf(m)}`, disabled: isJoining(m) || isJoinFailed(m) })))
 async function confirmEnd() {
   if (busy.value || !writer.value) return
   busy.value = true
@@ -378,6 +380,7 @@ async function saveRules() {
 // 搜索聊天记录：关键词（至少 2 个字）和成员由服务端检索，按页往下取。
 const searchQ = ref('')
 const searchMember = ref('')
+const memberFilterOptions = computed<KOption[]>(() => [{ value: '', label: g('groups.search.member') }, ...members.value.map((m) => ({ value: m.memberId, label: memberName(m) }))])
 const searchHits = ref<GroupMessageView[]>([])
 const searchMore = ref<number | undefined>(undefined)
 let searchTimer: ReturnType<typeof setTimeout> | undefined
@@ -598,9 +601,7 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
       <p class="p">{{ g('groups.end.body') }}</p>
       <label class="f">
         <span>{{ g('groups.end.writer') }}</span>
-        <select v-model="writer">
-          <option v-for="m in members" :key="m.memberId" :value="m.memberId" :disabled="isJoining(m) || isJoinFailed(m)">{{ m.name }} · {{ machineOf(m) }}</option>
-        </select>
+        <KSelect v-model="writer" :options="writerOptions" :label="g('groups.end.writer')" testid="group-end-writer" />
       </label>
       <template #actions>
         <button type="button" class="btn" @click="endOpen = false">{{ g('groups.create.cancel') }}</button>
@@ -648,10 +649,7 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
     <GroupModal :open="searchOpen" :title="g('groups.search.title')" wide @close="searchOpen = false">
       <div class="srow">
         <input v-model="searchQ" :placeholder="g('groups.search.ph')" />
-        <select v-model="searchMember">
-          <option value="">{{ g('groups.search.member') }}</option>
-          <option v-for="m in members" :key="m.memberId" :value="m.memberId">{{ m.name }}</option>
-        </select>
+        <KSelect v-model="searchMember" :options="memberFilterOptions" :label="g('groups.search.member')" testid="group-search-member" />
       </div>
       <div class="hits">
         <div v-for="m in searchHits" :key="m.seq" class="hit"><b>{{ nameOf(m.authorMemberId ?? (m.authorKind === 'owner' ? 'owner' : '')) }}</b> <span class="where">{{ listTime(m.at) }}</span><div>{{ m.text }}</div></div>
@@ -776,7 +774,7 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
 
 .f { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; font-size: 13px; }
 .f > span { font-weight: 600; }
-.f input, .f select, .srow input, .srow select { height: 32px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--paper); color: var(--ink); padding: 0 10px; box-sizing: border-box; font: inherit; }
+.f input, .srow input { height: 32px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--paper); color: var(--ink); padding: 0 10px; box-sizing: border-box; font: inherit; }
 .f small, .p { color: var(--gt-meta); font-size: 12px; line-height: 1.6; }
 .rules { display: flex; flex-wrap: wrap; gap: 10px 16px; font-size: 13px; color: var(--ink-2); }
 .rules.col { flex-direction: column; }

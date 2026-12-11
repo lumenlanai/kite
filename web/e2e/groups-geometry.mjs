@@ -70,7 +70,12 @@ for (const theme of ['light', 'dark']) {
   const page = await ctx.newPage()
   let sendFails = true
   let ended = false
+  // 失败时要能看出页面当时的样子：接口有没有被请求、页面报了什么错。
+  const seen = { groupRequests: 0, errors: [] }
+  page.on('pageerror', (e) => seen.errors.push(String(e.message).slice(0, 200)))
+  page.on('console', (m) => { if (m.type() === 'error') seen.errors.push(m.text().slice(0, 200)) })
   await page.route('**/api/groups**', (r) => {
+    seen.groupRequests++
     const { pathname } = new URL(r.request().url())
     const method = r.request().method()
     const grp = ended ? ENDED : GROUP
@@ -84,7 +89,8 @@ for (const theme of ['light', 'dark']) {
   await page.route('**/api/plans**', (r) => r.fulfill(json([])))
   try {
     await page.goto(`${origin}/actions?mock=1`, { waitUntil: 'load' })
-    await page.getByTestId('ac-group-card').first().click({ timeout: 60_000 })
+    await page.getByTestId('ac-group-card').first().waitFor({ timeout: 40_000 })
+    await page.getByTestId('ac-group-card').first().click({ timeout: 20_000 })
     await page.getByTestId('group-pane').waitFor({ timeout: 20_000 })
     await page.getByTestId('group-msg-mine').waitFor({ timeout: 10_000 })
     await page.evaluate(() => document.fonts.ready)
@@ -180,7 +186,8 @@ for (const theme of ['light', 'dark']) {
     await page.keyboard.press('Escape')
     await page.getByTestId('file-preview-modal').waitFor({ state: 'detached', timeout: 5000 })
   } catch (e) {
-    failures.push(`${theme}: ${e.message}`)
+    const where = await page.evaluate(() => ({ url: location.pathname + location.search, cards: document.querySelectorAll('[data-testid="ac-group-card"]').length, items: document.querySelectorAll('.ac-item, .ts-item').length, text: document.body.innerText.slice(0, 160) })).catch(() => ({}))
+    failures.push(`${theme}: ${e.message.split('\n')[0]} ${JSON.stringify({ ...seen, errors: seen.errors.slice(0, 4), ...where })}`)
     await page.screenshot({ path: path.join(out, `${theme}-error.png`) }).catch(() => undefined)
   }
   await ctx.close()
