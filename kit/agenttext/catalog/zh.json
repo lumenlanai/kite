@@ -56,6 +56,7 @@
   "sshsrv.trust.not_applied": "服务器身份确认未生效",
   "tool.add_ssh_server.desc": "添加 SSH 服务器。先提交连接信息预览，用户同意后只带原 confirmationToken 确认。密码或私钥由用户在 credentialUrl 填写。",
   "tool.list_ssh_servers.desc": "列出本人有权访问的服务器。继续翻页时把 next 作为 cursor。",
+  "tool.merge_staged_messages.desc": "对话（工具里叫 session）：把暂存列表里的两条以上合成一条：正文按列表先后拼、中间空一行，附件按先后并、同一个文件只留一份，合出来的一条落在被选各条里最靠前的位置，旧的几条作废、不会再送。先用 preview=true 看合并后的样子（不改列表），确认了再去掉 preview 真合；真合时 idempotencyKey 就是合出来那条的编号。可用 undo_staged_merge 撤销紧挨着的这一步。含正在编辑的、已送出的、少于两条都不合；所选条目中，原样写进终端的那几条里带提及占位时返回 mixed_mentions，不修改列表。",
   "tool.open_device_shell.desc": "指定 machine 或 serverId，二选一。给 machine 时为用户本人的设备打开终端。给 serverId 时返回运维页链接，由用户自己打开服务器终端。",
   "tool.remove_ssh_server.desc": "删除 SSH 连接记录。先预览，用户同意后只带原 confirmationToken 确认。",
   "tool.request_ssh_credential.desc": "获取由用户在网页填写或更换密码、私钥的链接。不要在对话或工具调用里收集原文。",
