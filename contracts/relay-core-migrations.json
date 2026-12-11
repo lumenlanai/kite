@@ -1188,10 +1188,5 @@
     "set": "core",
     "name": "0333_ops_policy.sql",
     "sha256": "908340d92eccbd1becb2ee4f8bbf7df44bc5280e7f200484779078cd74e41ec9"
-  },
-  {
-    "set": "core",
-    "name": "0335_session_transport_backfill.sql",
-    "sha256": "5b1b4389cd27c1594a499666447e6b2cd95212e2a251b6971390320314bd71d4"
   }
 ]
