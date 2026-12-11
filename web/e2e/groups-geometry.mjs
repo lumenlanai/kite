@@ -63,7 +63,7 @@ const contrasts = (sels) => {
   }
   return res
 }
-const NEW_ELEMENTS = ['.gc-name b', '.gc-state', '.gc-last', '.gc-time', '.gp-head .title', '.gp-head .pill', '.gp-head .topic', '.msg .who', '.msg .where', '.msg .tx', '.mine-bubble', '.mine-meta', '.sysline', '.mcard-t', '.mcard-by', '.mcard-sum li', '.mcard-path', '.mcard .btn', '.mem .mn', '.mem .where', '.mem .ms', '.mem .badge', '.kv span', '.sh span', '.file .fn', '.gp-compose .chint']
+const NEW_ELEMENTS = ['.gc-name b', '.gc-state', '.gc-last', '.gc-time', '.gp-head .title', '.gp-head .pill', '.gp-head .topic', '.msg .who', '.msg .where', '.msg .tx', '.mine-bubble', '.mine-meta', '.sysline', '.mcard-t', '.mcard-by', '.mcard-sum li', '.mcard-path', '.mcard .btn', '.mem .mn', '.mem .where', '.mem .ms', '.mem .badge', '.kv span', '.sh span', '.file .fn', '.gp-compose .chint', '.gp-waiting']
 
 for (const theme of ['light', 'dark']) {
   const ctx = await browser.newContext({ viewport: { width: 1366, height: 860 }, locale: 'zh-CN', colorScheme: theme })
@@ -71,6 +71,8 @@ for (const theme of ['light', 'dark']) {
   const page = await ctx.newPage()
   let sendFails = true
   let ended = false
+  let thinking = true
+  const removed = []
   // 失败时要能看出页面当时的样子：接口有没有被请求、页面报了什么错。
   const seen = { groupRequests: 0, errors: [] }
   page.on('pageerror', (e) => seen.errors.push(String(e.message).slice(0, 200)))
@@ -80,7 +82,8 @@ for (const theme of ['light', 'dark']) {
     seen.groupRequests++
     const { pathname } = new URL(r.request().url())
     const method = r.request().method()
-    const grp = ended ? ENDED : GROUP
+    const grp = ended ? ENDED : thinking ? GROUP : { ...GROUP, members: GROUP.members.map((m) => (m.memberId === 'a' ? { ...m, state: 'read' } : m)) }
+    if (method === 'POST' && pathname.endsWith('/members')) return removed.push(r.request().postDataJSON()), r.fulfill(json({ ...GROUP, rev: 10, members: GROUP.members.filter((m) => m.memberId !== 'e') }))
     if (method === 'POST' && pathname.endsWith('/messages')) return r.fulfill(sendFails ? json({ code: 'topic_not_open' }, 409) : json(msg(6, 'say', 'owner', '好', { toAll: true })))
     if (pathname.endsWith('/messages')) return r.fulfill(json({ messages: MESSAGES }))
     if (pathname.endsWith('/files/content')) return r.fulfill({ status: 200, contentType: 'text/markdown; charset=utf-8', body: '# 要不要换队列\n\n## 摘要\n\n- 结论：换队列\n' })
@@ -112,6 +115,23 @@ for (const theme of ['light', 'dark']) {
     })
     check(side.mineRight < 60 && side.mineLeft > side.otherLeft + 100, `${theme}: 你的发言没有靠右 ${JSON.stringify(side)}`)
     await page.screenshot({ path: path.join(out, `${theme}-pane.png`) })
+
+    // 等待浮层（小明在想）：浮在消息区底部、不占位——绝对定位、左缘对齐首条消息、滚到底也不压最后一块；小明读完后重开，页头 / 消息区 / 输入区 / 消息块的位置与高度逐一相同。
+    const reopen = async () => { await page.reload({ waitUntil: 'load' }); await page.getByTestId('ac-group-card').first().click({ timeout: 20_000 }); await page.getByTestId('group-msg-mine').waitFor({ timeout: 10_000 }); await page.waitForTimeout(500) }
+    const frame = async () => { const m = await page.evaluate(measure); return JSON.stringify([m.head, m.flow, m.compose, m.msgs]) }
+    const withLine = await frame()
+    const ov = await page.evaluate(() => {
+      const w = document.querySelector('[data-testid="group-waiting"]')
+      document.querySelector('.gp-flow').scrollTop = 1e6
+      const r = w?.getBoundingClientRect(), last = document.querySelector('[data-testid="group-flow-col"]').lastElementChild.getBoundingClientRect()
+      return w && { pos: getComputedStyle(w).position, dx: Math.abs(r.left - document.querySelector('[data-testid="group-msg"]').getBoundingClientRect().left), apart: r.top >= last.bottom || r.bottom <= last.top }
+    })
+    check(ov && ov.pos === 'absolute' && ov.dx <= 1 && ov.apart, `${theme}: 等待浮层位置不对 ${JSON.stringify(ov)}`)
+    thinking = false
+    await reopen()
+    check((await page.getByTestId('group-waiting').count()) === 0 && (await frame()) === withLine, `${theme}: 等待浮层出现 / 消失前后消息区版面变了`)
+    thinking = true
+    await reopen()
 
     // 消息之间不挤：相邻两条成员消息、以及消息与纪要卡、系统行之间，上一块底边到下一块顶边 ≥ 16px。
     const gaps = await page.evaluate(() => {
@@ -237,6 +257,12 @@ for (const theme of ['light', 'dark']) {
     const rs = await page.evaluate(contrasts, NEW_ELEMENTS)
     check(rs.length >= 12, `${theme}: 量到的文字太少 ${rs.length}`)
     for (const r of rs) check(r.ratio >= 4.5, `${theme}: ${r.sel}「${r.text}」对比度 ${r.ratio} < 4.5`)
+
+    // 移出没开起来的成员：点老王的「⋯」→「移出群」，请求真的发出（体是 {remove:['e']}），成员行 5 → 4，没有错误提示。
+    await page.getByTestId('group-member-more').nth(4).click()
+    await page.getByTestId('group-member-remove').click()
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid="group-member"]').length === 4, null, { timeout: 5000 }).catch(() => undefined)
+    check(JSON.stringify(removed) === '[{"remove":["e"]}]' && (await page.getByTestId('group-member').count()) === 4 && (await page.getByTestId('toast').count()) === 0, `${theme}: 移出没开起来的成员不对 ${JSON.stringify(removed)}`)
 
     // 话题结束后：「查看全文」打开的是文件预览器（不是群聊弹框），表头有下载 / 存成项目预案 / 转成会话草稿 / 全屏，Esc 关闭；卡上的第三行是纪要摘要。
     ended = true

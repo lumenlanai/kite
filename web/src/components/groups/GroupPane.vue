@@ -20,6 +20,7 @@ import { useStagedStore } from '../../stores/staged'
 import { listTime } from '../../views/actionCenter/timeText'
 import type { GroupFileView, GroupMemberView, GroupMessageView } from '../../wire/events'
 import AnchoredPopover from '../AnchoredPopover.vue'
+import ChatStatusKite from '../chat/ChatStatusKite.vue'
 import ChevronIcon from '../icons/ChevronIcon.vue'
 import FilePreviewModal from '../FilePreviewModal.vue'
 import KSelect, { type KOption } from '../ui/KSelect.vue'
@@ -27,7 +28,7 @@ import GroupAvatar from './GroupAvatar.vue'
 import GroupMemberPicker from './GroupMemberPicker.vue'
 import GroupModal from './GroupModal.vue'
 import { groupToast, groupToastError, groupToastOk } from './groupToast'
-import { agentName, g, initialOf, isHuman, isJoinFailed, isJoining, isMinutesPath, memberName, memberPill, memberRing, minutesTitleOf, memberSub, systemText, topicClosed, topicPill, usageText, waitNote } from './groupsModel'
+import { agentName, g, initialOf, isHuman, isJoinFailed, isJoining, isMinutesPath, memberName, memberPill, memberRing, minutesTitleOf, memberSub, systemText, topicClosed, topicPill, usageText, waitingText, waitNote } from './groupsModel'
 import { blankPick, memberAdd, memberCount, type MemberPick } from './memberDraft'
 
 const props = defineProps<{ groupId: string }>()
@@ -47,6 +48,8 @@ const nameOf = (id: string): string => {
   return id === 'owner' ? g('groups.msg.you') : m ? memberName(m) : ''
 }
 // 能被 @ 的只有智能体成员；外部成员不收对话消息。
+// 消息区底部等待浮层：在想的智能体成员，按群视图里的成员顺序；外部成员不计，话题暂停时仍在想的照样计入。
+const thinkingNames = computed(() => members.value.filter((m) => !isHuman(m) && m.state === 'thinking').map((m) => m.name))
 const askable = computed(() => members.value.filter((m) => !isHuman(m)))
 const machineOf = (m: GroupMemberView) => fleet.machineLabel(m.machineId) || m.machineId
 const topicState = computed(() => topic.value?.state ?? 'ended')
@@ -206,6 +209,12 @@ function toggleMenu(m: GroupMemberView, e: MouseEvent) {
   if (menuFor.value === m.memberId) { menuFor.value = ''; return }
   menuAnchor.value = e.currentTarget as HTMLElement
   menuFor.value = m.memberId
+}
+// 菜单动作先取成员、再收菜单：收菜单会让 menuMember 变成 null，动作拿到的必须是用户点开菜单的那一位。
+function menuAct(run: (m: GroupMemberView) => unknown) {
+  const m = menuMember.value
+  menuFor.value = ''
+  if (m) void run(m)
 }
 const nominate = (m: GroupMemberView) => groups.control(props.groupId, { op: 'nominate', memberId: m.memberId })
 async function makeModerator(m: GroupMemberView) {
@@ -522,6 +531,8 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
         </template>
        </div>
       </div>
+      <!-- 等待浮层：浮在消息区底部的留白里，不在消息流里、不占位；出现与消失都不改变任何消息的位置与高度。 -->
+      <p v-if="thinkingNames.length" class="gp-waiting" role="status" aria-live="polite" data-testid="group-waiting"><ChatStatusKite state="working" :size="14" /><span>{{ waitingText(thinkingNames) }}</span></p>
       <div v-if="layout.mode === 'center'" class="gp-gutter" @wheel="onGutterWheel"></div>
       </div>
 
@@ -616,16 +627,16 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
 
     <AnchoredPopover :open="!!menuMember" :anchor="menuAnchor" placement="bottom-end" :gap="4" role="menu" :label="menuMember?.name" testid="group-member-menu" @close="menuFor = ''">
       <div v-if="menuMember" class="mmenu">
-        <button v-if="isJoinFailed(menuMember)" type="button" role="menuitem" @click="menuFor = ''; retryJoin(menuMember)">{{ g('groups.member.retry') }}</button>
+        <button v-if="isJoinFailed(menuMember)" type="button" role="menuitem" @click="menuAct(retryJoin)">{{ g('groups.member.retry') }}</button>
         <template v-else-if="!isHuman(menuMember)">
-          <button type="button" role="menuitem" :disabled="topicState !== 'discussing' || isJoining(menuMember)" @click="menuFor = ''; nominate(menuMember)">{{ g('groups.member.nominate') }}</button>
-          <button type="button" role="menuitem" @click="menuFor = ''; makeModerator(menuMember)">{{ g('groups.member.makeModerator') }}</button>
-          <button type="button" role="menuitem" @click="menuFor = ''; toggleInvite(menuMember)">{{ menuMember.canInvite ? g('groups.member.stopInvite') : g('groups.member.allowInvite') }}</button>
-          <button v-if="canNudge(menuMember)" type="button" role="menuitem" data-testid="group-member-send-now" @click="menuFor = ''; sendNow(menuMember)">{{ stagedWords.insert }}</button>
-          <button v-if="canNudge(menuMember)" type="button" role="menuitem" data-testid="group-member-force" @click="menuFor = ''; forceNow(menuMember)">{{ chatWords.delForce }}</button>
-          <button v-if="menuMember.sessionId" type="button" role="menuitem" @click="menuFor = ''; openConversation(menuMember)">{{ g('groups.member.openConversation') }}</button>
+          <button type="button" role="menuitem" :disabled="topicState !== 'discussing' || isJoining(menuMember)" @click="menuAct(nominate)">{{ g('groups.member.nominate') }}</button>
+          <button type="button" role="menuitem" @click="menuAct(makeModerator)">{{ g('groups.member.makeModerator') }}</button>
+          <button type="button" role="menuitem" @click="menuAct(toggleInvite)">{{ menuMember.canInvite ? g('groups.member.stopInvite') : g('groups.member.allowInvite') }}</button>
+          <button v-if="canNudge(menuMember)" type="button" role="menuitem" data-testid="group-member-send-now" @click="menuAct(sendNow)">{{ stagedWords.insert }}</button>
+          <button v-if="canNudge(menuMember)" type="button" role="menuitem" data-testid="group-member-force" @click="menuAct(forceNow)">{{ chatWords.delForce }}</button>
+          <button v-if="menuMember.sessionId" type="button" role="menuitem" @click="menuAct(openConversation)">{{ g('groups.member.openConversation') }}</button>
         </template>
-        <button type="button" role="menuitem" class="danger" data-testid="group-member-remove" @click="menuFor = ''; removeMember(menuMember)">
+        <button type="button" role="menuitem" class="danger" data-testid="group-member-remove" @click="menuAct(removeMember)">
           <i class="wb-ico" style="--src: url(/icons/wb/trash.svg)" aria-hidden="true"></i>{{ g('groups.member.remove') }}
         </button>
       </div>
@@ -766,6 +777,7 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
 .gp-flow { box-sizing: border-box; width: calc(var(--chv-x, 0px) + var(--chv-col, 100%)); max-width: 100%; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 /* 消息块、纪要卡、系统行之间同一个间距 16px（对话页每行之间是 6px，没有现成变量可复用）；同一条消息里头像与正文之间的间距不动。 */
 .gp-msgs { display: flex; flex-direction: column; gap: 16px; width: auto; padding-top: 20px; padding-bottom: 24px; }
+.gp-waiting { position: absolute; bottom: 2px; left: calc(var(--chv-x, 0px) + var(--chv-pad, 0px)); z-index: 1; margin: 0; display: inline-flex; align-items: center; gap: 6px; box-sizing: border-box; height: 20px; padding: 0 8px; border-radius: 999px; background: var(--paper-2); color: var(--ink-2); font-size: 12px; line-height: 20px; white-space: nowrap; max-width: calc(var(--chv-col, 100%) - 2 * var(--chv-pad, 0px)); overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
 .gp-gutter { position: absolute; top: 0; bottom: 0; left: calc(var(--chv-x, 0px) + var(--chv-col, 100%)); right: 0; z-index: 2; }
 .older { align-self: center; flex: none; padding: 3px 12px; border: 1px solid var(--line-2); border-radius: 999px; background: var(--paper-2); color: var(--ink-2); font: inherit; font-size: 12px; cursor: pointer; }
 .older:hover { background: var(--paper-3); }
