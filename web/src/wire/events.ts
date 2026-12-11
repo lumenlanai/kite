@@ -3725,7 +3725,9 @@ export interface InstallAgent {
 }
 
 export interface AgentInstallProgress {
+  /** 本次安装尝试实际已下载的字节，只增不减；总量已知时不超过总量。 */
   doneBytes: number
+  /** 本次要下载的字节；0 = 总量未知（只报已下载量）；doneBytes == totalBytes > 0 = 下载已完成、正在完成安装。 */
   totalBytes: number
 }
 

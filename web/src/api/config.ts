@@ -324,6 +324,7 @@ export function ecoProductUrl(product: 'robin' | 'deerlight' | 'beemail' | 'flic
 // ?mockFleet=kindUnknown：示例机群里 PC-D 的用途读不到（relay 暂时确认不了），看「用途暂未确认」各处的显示。
 // ?mockFleet=shellUnknown：PC-A 看不出终端是否可用（新建终端里看未上报的状态）；?mockFleet=shellLocalOff / shellUpdate：PC-A 的终端不可用（本机关掉了 / 云鸢需要更新）。
 // ?mockFleet=manyEfforts：Codex 报满 7 档思考深度；?mockFleet=deliveryOld：PC-B 接入程序太旧、对话消息送不进去。
+// ?mockFleet=install / installNoSize / installDoneOnly / installComplete：「编码工具」样本，OpenCode 那一行分别是 42 MB / 98 MB、还没有数字、只知道已下载量、下载已完成。
 function useMockFleet(): string {
   if (import.meta.env.PROD) return ''
   return new URLSearchParams(location.search).get('mockFleet') ?? ''

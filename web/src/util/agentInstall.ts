@@ -33,8 +33,11 @@ export interface InstallView {
   offerManaged: boolean
   /** 云鸢管不了、只如实显示版本的一行（用户自己装的）：没有任何按钮。 */
   readOnly: boolean
-  /** 安装中且知道总大小才有；npm 那类没有下载大小的家为 null。 */
-  progress: { done: string; total: string } | null
+  /**
+   * 安装中且已经有下载量才有：total 为空串 = 总量未知（npm 那类），pct 为 null；
+   * complete = 总量已知且下载完了、正在完成安装。还没有任何数字时为 null。
+   */
+  progress: { done: string; total: string; pct: number | null; complete: boolean } | null
   /** 失败时的一句话：永远是已登记的文案键，认不出的原因码落兜底。 */
   reasonKey: MessageKey | null
   /** 磁盘不够时还需要多少（已格式化）；其余为空。 */
@@ -102,7 +105,17 @@ export function installView(agent: SupportedAgent, machine: Pick<Machine, 'onlin
   const busy = BUSY_STATES.has(agent.installState ?? '') || agent.install === 'requested' || agent.install === 'installing'
   if (busy) {
     const p = agent.installProgress
-    return { ...base, state: 'installing', action: null, progress: p && p.totalBytes > 0 ? { done: sizeText(p.doneBytes), total: sizeText(p.totalBytes) } : null }
+    let progress: InstallView['progress'] = null
+    if (p && (p.totalBytes > 0 || p.doneBytes > 0)) {
+      const known = p.totalBytes > 0
+      progress = {
+        done: sizeText(p.doneBytes),
+        total: known ? sizeText(p.totalBytes) : '',
+        pct: known ? Math.min(99, Math.floor((p.doneBytes * 100) / p.totalBytes)) : null,
+        complete: known && p.doneBytes >= p.totalBytes,
+      }
+    }
+    return { ...base, state: 'installing', action: null, progress }
   }
 
   if (FAILED_STATES.has(agent.installState ?? '') || agent.install === 'failed') {

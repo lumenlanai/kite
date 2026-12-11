@@ -1748,6 +1748,16 @@ func init() {
 	}
 	agentRows["opencode"] = opencode
 
+	// Grok：ACP 扩展方法 _x.ai/billing 只读，要 grok.com 账号登录；只放行 Grok 自己的配置目录变量，
+	// 不放行 XAI_API_KEY（探针不带密钥，也不读 Grok 的鉴权文件）。
+	grok := agentRows["grok"]
+	grok.account.quota = agentQuotaProviderFunc(func(ctx context.Context, spec AgentSpec) quotaProbeResult {
+		return probeGrokAgentQuota(ctx, spec)
+	})
+	grok.account.quotaUnsupported = ""
+	grok.account.quotaProcessEnv = []string{"GROK_HOME"}
+	agentRows["grok"] = grok
+
 	copilot := agentRows["copilot"]
 	copilot.models.tty = &runOptionsTTYContract{
 		vendor: "GitHub Copilot CLI",

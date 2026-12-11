@@ -65,7 +65,7 @@ describe('i18n', () => {
   it('编码工具区的文案中英键集合相等，每个原因码都有话', () => {
     const keys = (loc: 'zh' | 'en') => Object.keys(messages[loc]).filter((k) => k.startsWith('install.')).sort()
     expect(keys('en')).toEqual(keys('zh'))
-    expect(keys('zh')).toHaveLength(42)
+    expect(keys('zh')).toHaveLength(44)
     for (const code of ['permission_denied', 'runtime_unavailable', 'lock_mismatch', 'platform_unsupported', 'daemon_upgrade', 'download_failed', 'disk_space', 'integrity_mismatch', 'self_check_failed', 'blocked_by_security']) {
       for (const loc of ['zh', 'en'] as const) {
         const text = (messages[loc] as Record<string, string>)[`install.reason.${code}`]

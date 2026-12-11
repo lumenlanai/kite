@@ -67,7 +67,7 @@ describe('设备页「编码工具」区', () => {
     expect(w.find('[data-testid="ail-action-claude-code"]').exists()).toBe(false)
     expect(state(w, 'codex')).toBe('可升级到 0.170.0')
     expect(w.get('[data-testid="ail-action-codex"]').text()).toBe('升级')
-    expect(state(w, 'opencode')).toBe('正在安装… 已下载 42 MB / 98 MB')
+    expect(state(w, 'opencode')).toBe('正在安装… 已下载 42 MB / 98 MB（42%）')
     expect(w.find('[data-testid="ail-action-opencode"]').exists()).toBe(false)
     expect(state(w, 'deepseek-harness')).toBe('没装上：网络不通或下载源暂时连不上')
     expect(w.get('[data-testid="ail-action-deepseek-harness"]').text()).toBe('重试')
@@ -119,11 +119,14 @@ describe('设备页「编码工具」区', () => {
 
   it('英文界面不混中文；没有下载大小的家只说「正在安装…」', async () => {
     locale.value = 'en'
-    const w = await mountList(machine({ supportedAgents: [...agents.slice(0, 2), row('qoder', 'qoder', { installState: 'preparing' }), ...agents.slice(5)] }))
+    const w = await mountList(machine({ supportedAgents: [...agents.slice(0, 2), row('qoder', 'qoder', { installState: 'preparing' }), row('opencode', 'opencode', { installState: 'preparing', installProgress: { doneBytes: 5 * MB, totalBytes: 0 } }), row('kimi', 'kimi', { installState: 'updating', installProgress: { doneBytes: 98 * MB, totalBytes: 98 * MB } }), ...agents.slice(5)] }))
     expect(state(w, 'codex')).toBe('Update to 0.170.0 available')
     expect(state(w, 'antigravity')).toBe('Installed 1.5.23 (installed by you)')
     expect(state(w, 'codebuddy')).toBe('Installed (installed by you)')
     expect(state(w, 'qoder')).toBe('Installing…')
+    expect(state(w, 'opencode')).toBe('Installing… 5 MB downloaded')
+    expect(state(w, 'kimi')).toBe('Installing… download complete')
+    expect(w.find('.ail-bar').exists()).toBe(false)
     expect(w.get('[data-testid="ail-kept"]').text()).toBe("Conversations in progress aren't affected; new ones use the new version.")
     expect(w.text()).not.toMatch(/[一-鿿]/)
   })

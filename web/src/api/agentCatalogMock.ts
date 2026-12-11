@@ -21,7 +21,7 @@ const extra: AgentCatalogItem[] = [
 
 // ?mockModel=opencodeV1NoPlatform：安装表里没有 Windows 版的 OpenCode（调试页那台电脑是 Windows），看 1.x 提示在「办法够不着」时不出现。
 export function mockAgentCatalog(): AgentCatalogItem[] {
-  const rows = config.mockFleet === 'install' ? [...base, ...extra] : base
+  const rows = config.mockFleet.startsWith('install') ? [...base, ...extra] : base
   if (config.mockModelMode !== 'opencodeV1NoPlatform') return rows
   return rows.map((it) => (it.vendor === 'opencode' ? { ...it, platforms: it.platforms.filter((p) => !p.startsWith('win-')) } : it))
 }

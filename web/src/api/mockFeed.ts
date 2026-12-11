@@ -221,7 +221,7 @@ const GB = 1024 ** 3
           { name: 'codebuddy', vendor: 'codebuddy', display: 'CodeBuddy Code', installed: false, ttyOnly: true },
         ],
         // ?mockFleet=install：设备页「编码工具」区——这台电脑上七家各处在一种状态（视觉门 / 支给用户看用）。
-        ...(config.mockFleet === 'install' ? { supportedAgents: installSceneBasic(nowMs) } : {}),
+        ...(config.mockFleet.startsWith('install') ? { supportedAgents: installSceneBasic(nowMs, config.mockFleet) } : {}),
       },
       {
         id: 'PC-B',
@@ -317,7 +317,7 @@ const GB = 1024 ** 3
         },
         pending: 0,
         // ?mockFleet=install：九家的长列表，失败原因覆盖最长的几句与一个认不出的原因码。
-        ...(config.mockFleet === 'install' ? { supportedAgents: installSceneLong() } : {}),
+        ...(config.mockFleet.startsWith('install') ? { supportedAgents: installSceneLong() } : {}),
         // 智能体很多、名字很长：卡片上只显示放得下的几个再加「+N」，不换行、不撑高。
         agents: [
           { name: 'claude', vendor: 'claude-code', state: 'idle', detail: L('空闲', 'Idle') },
