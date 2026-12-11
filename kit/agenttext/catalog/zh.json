@@ -235,6 +235,7 @@
   "team.surface.neutral_products": "项目管理应用|验收应用|文档应用|密钥保管应用|创作应用",
   "hint.model_invalid": "这台机器上这个智能体不能选这个模型。先用 kite_list_action_options 看 modelOptions 里这台机器、这个智能体列出的值（原样使用，区分大小写）；列表为空就只能用智能体默认（不填 model）——看同一行的 readState：never 是还没读过，failed 是读过但没读成（reason 是成因），可调 kite_refresh_model_options 让那台机器现在就重读。claude 的清单由那台机器上的接入程序连上云鸢时自己读取（失败会隔一段时间自动重试），codex 的清单由接入程序从 codex 自己的模型目录读取，本机 codex 升级后要先运行一次 codex，目录才会跟上；跟不上时 readState 是 failed，reason 是 catalog_stale，可调 kite_refresh_model_options 重读。不要自己猜一个名字。",
   "hint.model_upgrade_required": "这台机器上的云鸢版本还不能选择模型，需要先更新那台机器上的云鸢。告诉用户这一点，不要改成别的机器或去掉 model 假装成功；若用户同意沿用那台机器的设置，就不带 model 重新发起。",
+  "staged.receipt.note_update": "对方所在的电脑正在准备更新，这条已排进它的队列，更新完成后按顺序送出，最晚 {t}。不用重发，也不用催。",
   "staged.receipt.note_auto": "对方正在跑一轮，已暂存为第 {position} 条，一轮结束逐条送出",
   "staged.receipt.note_held": "对方的待发列表已停止，这条排在第 {position} 条，不会自动送出。要现在送进去用 kite_send_staged_now，要恢复逐条送出用 kite_resume_staged。",
   "staged.send_now.note": "写进终端后就归智能体了，不能撤回",

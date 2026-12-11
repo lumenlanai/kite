@@ -3168,6 +3168,8 @@ export interface StagedList {
   items: StagedItem[]
   undoMerged?: string
   max: number
+  waitFor?: 'update'
+  updateUntil?: number
   /** 对方此刻在跑一轮（取自会话阶段）：按钮叫「立即发送」还是「发送」据此，不看对话记录。 */
   busy: boolean
   /** 这家能在一轮中途收下消息（Claude Code / Codex 终端为 true；DeepSeek 为 false）。 */

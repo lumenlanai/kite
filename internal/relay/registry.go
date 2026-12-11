@@ -314,6 +314,7 @@ type Machine struct {
 	UpdateIdleSessions   *int                     `json:"updateIdleSessions,omitempty"`
 	UpdateHeld           bool                     `json:"updateHeld,omitempty"`
 	UpdateUnavailable    string                   `json:"updateUnavailable,omitempty"`
+	UpdateWindowUntil    *time.Time               `json:"updateWindowUntil,omitempty"`
 	UpdateScheduledUntil *time.Time               `json:"updateScheduledUntil,omitempty"`
 	UpdateLastRun        *MachineUpdateRunSummary `json:"updateLastRun,omitempty"`
 	// DeliveryNeedsUpdate —— 这台电脑在线、但接入程序太旧收不到对话模式的消息（没声明 term.deliver.v2）。

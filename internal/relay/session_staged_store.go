@@ -127,6 +127,14 @@ type stagedRows struct {
 	turns      map[string]bool
 }
 
+// The existing JSON column keeps its original merge keys so older relays can
+// still read merge undo data during a rollback.
+type stagedListState struct {
+	*stagedq.Undo
+	UpdateHold string `json:"updateHold,omitempty"`
+	EndedFrom  string `json:"endedFrom,omitempty"`
+}
+
 type stagedQuerier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
@@ -143,11 +151,11 @@ func loadStaged(ctx context.Context, q stagedQuerier, sid string) (*stagedState,
 	}
 	l.Owed = owed
 	if undo.Valid && undo.String != "" {
-		var u stagedq.Undo
-		if err := json.Unmarshal([]byte(undo.String), &u); err != nil {
+		var head stagedListState
+		if err := json.Unmarshal([]byte(undo.String), &head); err != nil {
 			return nil, nil, err
 		}
-		l.Undo = &u
+		l.Undo, l.UpdateHold, l.EndedFrom = head.Undo, head.UpdateHold, head.EndedFrom
 	}
 	items, err := q.QueryContext(ctx, `SELECT id,state,text,attachments,at_ms,from_session,owner,source,expand_mentions,edit_lease_until,dispatched FROM session_staged_items WHERE session_id=? ORDER BY state,pos`, sid)
 	if err != nil {
@@ -209,8 +217,8 @@ func loadStaged(ctx context.Context, q stagedQuerier, sid string) (*stagedState,
 func saveStaged(ctx context.Context, tx *sql.Tx, sid string, st *stagedState, rows *stagedRows, out stagedq.Outcome, op stagedq.Op, now time.Time) error {
 	l := out.List
 	var undo any
-	if l.Undo != nil {
-		raw, err := json.Marshal(l.Undo)
+	if l.Undo != nil || l.UpdateHold != "" || l.EndedFrom != "" {
+		raw, err := json.Marshal(stagedListState{Undo: l.Undo, UpdateHold: l.UpdateHold, EndedFrom: l.EndedFrom})
 		if err != nil {
 			return err
 		}

@@ -53,6 +53,8 @@ export function machineUpdateBadge(m: Pick<Machine, 'updateState' | 'updateUnava
     return mk('held', 'dev.update.badge.held', 'dev.update.badge.held', 'up-update-busy', act ? 'now' : null)
   }
   switch (state) {
+    case 'window':
+      return mk('available', 'dev.update.badge.available', 'dev.update.badge.availableShort', 'up-update-busy', act ? 'now' : null)
     case 'ready':
       return null
     case 'busy':
@@ -107,9 +109,11 @@ export function updateWaitedText(since: string | undefined, now = Date.now()): s
 }
 
 /** 详情面板里「更新」块要说的那句话的键与参数；null = 没有要说的。 */
-export function machineUpdateNote(m: Pick<Machine, 'updateState' | 'updateUnavailable' | 'updateIdleSessions' | 'upgradeWaitingSessions' | 'upgradeBlockersKnown' | 'upgradePendingTarget' | 'updateScheduledUntil' | 'updateHeld'>): { key: MessageKey; params: Record<string, string | number> } | null {
+export function machineUpdateNote(m: Pick<Machine, 'updateState' | 'updateUnavailable' | 'updateIdleSessions' | 'upgradeWaitingSessions' | 'upgradeBlockersKnown' | 'upgradePendingTarget' | 'updateScheduledUntil' | 'updateWindowUntil' | 'updateHeld'>): { key: MessageKey; params: Record<string, string | number> } | null {
   const v = m.upgradePendingTarget ?? ''
   switch (m.updateState) {
+    case 'window':
+      return { key: 'dev.update.window', params: { v, t: formatDateTime(m.updateWindowUntil, { year: undefined, month: undefined, day: undefined }) } }
     case 'busy': {
       const n = m.upgradeBlockersKnown ? m.upgradeWaitingSessions : undefined
       if (m.updateHeld) return n ? { key: 'dev.update.held.busy', params: { n } } : { key: 'dev.update.manual.unknown', params: {} }

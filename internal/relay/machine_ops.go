@@ -109,7 +109,9 @@ func (a *App) startMachineUpgradeTracked(actor, id string, resume bool, origin a
 	if active, ok := a.activeUpgradeShutdownList(id); ok && active != upgradeShutdownListKey(id, target) {
 		return machineUpgradeResult{Code: http.StatusConflict, Err: "update_in_progress"}
 	}
-	a.beginUpgradeShutdown(id, target, actor, true)
+	if a.beginUpgradeShutdown(id, target, actor, true) {
+		a.closeUpdateWindowLocked(id, updateWindowHandedOff, a.sessions.now())
+	}
 	f, err := wire.NewFrame(wire.TypeDaemonUpgrade, wire.DaemonUpgrade{TargetVersion: target, NoDelta: !a.cfg.UpdateDelta, Force: true, ExpiresAt: time.Now().UTC().Add(fleetUpdatePolicy.InstallTimeout).Format(time.RFC3339Nano)})
 	if err != nil {
 		return machineUpgradeResult{Code: http.StatusInternalServerError, Err: "构建升级命令失败"}
@@ -484,6 +486,9 @@ func (a *App) machineUpdateStatus(ctx context.Context, owner, machineID, runID s
 	a.populateMachineUpdateView(&m, time.Now())
 	out := map[string]any{"state": m.UpdateState, "stateSince": m.UpdateStateSince, "waitingSince": m.UpdateWaitingSince, "scheduledUntil": m.UpdateScheduledUntil, "unavailableReason": m.UpdateUnavailable, "resumePlan": a.upgradeResumePlanView(machineID)}
 	out["held"], out["actions"] = m.UpdateHeld, machineUpdateActions(m)
+	if m.UpdateWindowUntil != nil {
+		out["windowUntil"] = m.UpdateWindowUntil
+	}
 	if target := a.manualPendingTargetFor(&m); target != "" {
 		out["targetVersion"] = target
 	}
@@ -564,8 +569,28 @@ func (a *App) scheduleMachineUpdate(ctx context.Context, owner, credential, mach
 	rec.State, rec.StateSince, rec.ScheduledBy, rec.ScheduledUntil, rec.ScheduleRunID = "scheduled", now, owner, until, runID
 	u.rows[machineID] = rec
 	u.mu.Unlock()
+	a.closeUpdateWindowLocked(machineID, updateWindowTargetGone, a.sessions.now())
 	a.broadcastFleet()
 	return decodePreviewResult(receipt)
+}
+
+func (a *App) skipMachineUpdateWindow(owner, machineID, target, windowID string) (any, error) {
+	unlock := a.lockMachineLifecycle(machineID)
+	defer unlock()
+	if code, _ := a.checkMachineOwner(machineID, owner); code != 0 {
+		return nil, errors.New("not_owner")
+	}
+	if !a.hub.DaemonOnline(machineID) {
+		return nil, errors.New("machine_offline")
+	}
+	window := a.upgradeScheduler.activeUpdateWindow(machineID)
+	now := a.sessions.now()
+	if window.id == "" || window.id != windowID || window.target != target || a.targetVersionFor(machineID) != target ||
+		!a.releaseHooks().RolloutOpen() || !now.Before(window.until) {
+		return map[string]any{"status": "preview_stale"}, nil
+	}
+	a.closeUpdateWindowLocked(machineID, updateWindowSkipped, now)
+	return map[string]any{"status": "window_skipped"}, nil
 }
 
 func (a *App) cancelMachineUpdateSchedule(ctx context.Context, owner, credential, machineID, target, expectedRunID, tokenHash string) (any, error) {

@@ -31,7 +31,10 @@ type stagedTimers struct {
 // origin 是这次改动的发起页面（立即插话时那一次送达的提示只给它），没有就按消息自己的来源。
 func (a *App) stagedDo(ctx context.Context, sid string, op stagedq.Op, origin *wire.DeliveryOrigin) (stagedq.Outcome, error) {
 	if op.Kind == stagedq.OpResumeAuto {
-		op.Busy = a.stagedBusy(sid) // 空着才当场送队首；忙着就等这一轮结束（同 I1 的判据）
+		op.Busy, _ = a.stagedBusy(sid)
+	}
+	if op.Kind == stagedq.OpTurnEnded {
+		_, op.UpdateHold = a.stagedBusy(sid)
 	}
 	out, before, err := a.staged.apply(ctx, sid, op)
 	if err != nil {
@@ -222,6 +225,12 @@ func (a *App) stagedView(sid string, l stagedq.List) wire.StagedList {
 		v.Busy = turnStartBlockedReason(s, false) == turnStartBlockedRunning
 		v.SendNowMode = a.sessionSendNowMode(s)
 		v.SendNow = v.SendNowMode != wire.SendNowNone
+		if l.UpdateHold != "" {
+			window := a.upgradeScheduler.activeUpdateWindow(s.MachineID)
+			if window.id == l.UpdateHold {
+				v.WaitFor, v.UpdateUntil = "update", window.until.UnixMilli()
+			}
+		}
 	}
 	if l.Undo != nil {
 		v.UndoMerged = l.Undo.Merged
@@ -268,22 +277,58 @@ func (a *App) stagedGate(sid string) func() {
 	return l.Unlock
 }
 
-// stagedBusy 是「进不进排队条」唯一的判据（I1）：会话阶段在跑一轮。与送达闸是同一个判断。
-func (a *App) stagedBusy(sid string) bool {
+// stagedBusy reports whether ordinary sends must wait and identifies a window
+// when it is the reason an otherwise idle conversation must wait.
+func (a *App) stagedBusy(sid string) (busy bool, windowID string) {
 	s, ok := a.sessions.Get(sid)
-	return ok && turnStartBlockedReason(s, false) == turnStartBlockedRunning
+	if !ok {
+		return false, ""
+	}
+	windowID = a.updateWindowHolds(s).id
+	return turnStartBlockedReason(s, false) == turnStartBlockedRunning || windowID != "", windowID
 }
 
 // admitQueuedSend 是网页发送与 MCP「等这一轮结束」的受理：在排队锁里看会话阶段，忙就进排队条（staged=true），
 // 不忙就什么都不改、回 staged=false，由调用方在锁外直接走送达入口（I3：不在排队锁里等送达）。
-func (a *App) admitQueuedSend(ctx context.Context, sid string, rev *uint64, m stagedq.Message, origin *wire.DeliveryOrigin) (stagedq.Outcome, bool, error) {
+func (a *App) admitQueuedSend(ctx context.Context, sid string, rev *uint64, m stagedq.Message, honorWindow bool, origin *wire.DeliveryOrigin) (stagedq.Outcome, bool, error) {
 	unlock := a.stagedGate(sid)
 	defer unlock()
-	if !a.stagedBusy(sid) {
+	busy, windowID := a.stagedBusy(sid)
+	if !busy || (!honorWindow && windowID != "") {
 		return stagedq.Outcome{OK: true}, false, nil
 	}
-	out, err := a.stagedDo(ctx, sid, stagedq.Op{Kind: stagedq.OpStage, Rev: rev, Message: m}, origin)
+	out, err := a.stagedDo(ctx, sid, stagedq.Op{Kind: stagedq.OpStage, Rev: rev, Message: m, UpdateHold: windowID}, origin)
 	return out, true, err
+}
+
+// stagedKick releases an idle queue after a window closes or a conversation
+// reconnects. The staged gate serializes it with the last admission and turn end.
+func (a *App) stagedKick(sid, key string, requireUpdateHold bool) {
+	unlock := a.stagedGate(sid)
+	defer unlock()
+	session, ok := a.sessions.Get(sid)
+	if !ok || !session.Running || session.SuspendedAt != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	list, err := a.staged.snapshot(ctx, sid)
+	if err != nil {
+		a.log.Warn("relay: 更新后读取排队条失败", zap.String("session", sid), zap.Error(err))
+		return
+	}
+	if len(list.Items) == 0 || (requireUpdateHold && list.UpdateHold == "") {
+		return
+	}
+	if busy, _ := a.stagedBusy(sid); !busy && turnStartBlockedReason(session, false) == turnStartOK {
+		out, err := a.stagedDo(ctx, sid, stagedq.Op{Kind: stagedq.OpKick, TurnKey: key}, nil)
+		if err != nil || out.List.Rev != list.Rev {
+			return
+		}
+	}
+	if list.UpdateHold != "" {
+		a.pushStaged(sid, list) // Refresh the header even if the queue could not send yet.
+	}
 }
 
 // stagedOnTurnDone 接会话阶段的一轮结束（phaseTurnDone 里、阶段迁移成功之后同步调用，I2）。轮次只来自 daemon 看到的
@@ -330,6 +375,12 @@ func (a *App) stagedSessionResumed(sid string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	_, _ = a.stagedDo(ctx, sid, stagedq.Op{Kind: stagedq.OpSessionResume}, nil)
+}
+
+func (a *App) stagedSessionUpgradeResumed(sid string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	_, _ = a.stagedDo(ctx, sid, stagedq.Op{Kind: stagedq.OpUpgradeResumed}, nil)
 }
 
 func (a *App) stagedSessionRemoved(sid string) {

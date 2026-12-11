@@ -35,7 +35,7 @@ const (
 	upgradeOutcomeNotRun     = "not_run"
 
 	// upgradeShutdownCloseLimit 之外再留 10s 给 daemon 收尾与回执，到点无论回没回齐都下发 Force（I2）。
-	upgradeShutdownForceGrace = 10 * time.Second
+	upgradeShutdownForceGrace = updatepolicy.UpgradeShutdownForceGrace
 	// upgradeShutdownSettle 是「版本已对、但这次更新没有进行 / 回滚了」时要求连接稳住的时长。
 	upgradeShutdownSettle = 60 * time.Second
 )

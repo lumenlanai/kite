@@ -62,6 +62,8 @@ type StagedList struct {
 	Busy        bool   `json:"busy"`
 	SendNow     bool   `json:"sendNow"`
 	SendNowMode string `json:"sendNowMode,omitempty"`
+	WaitFor     string `json:"waitFor,omitempty"`
+	UpdateUntil int64  `json:"updateUntil,omitempty"`
 	// Owed 为真：轮结束时队首在编辑，欠着一次送出，保存或取消编辑后补送。
 	Owed  bool         `json:"owed,omitempty"`
 	Items []StagedItem `json:"items"`
