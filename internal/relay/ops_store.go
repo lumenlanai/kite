@@ -64,6 +64,26 @@ func (s opsCallStore) get(ctx context.Context, id string) (opsCall, error) {
 	return scanOpsCall(s.db.QueryRowContext(ctx, "SELECT "+opsCallColumns+" FROM ops_calls WHERE id=?", id))
 }
 
+func (s mcpStore) deleteOpsCalls(ctx context.Context, selectIDs string, args ...any) error {
+	return s.transaction(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, selectIDs, args...)
+		ids, err := mcpRows(rows, err, func(row interface{ Scan(...any) error }) (any, error) {
+			var id string
+			err := row.Scan(&id)
+			return id, err
+		})
+		if err != nil || len(ids) == 0 {
+			return err
+		}
+		whereIDs := " IN (" + mcpSQLSlots(len(ids)) + ")"
+		if _, err := tx.ExecContext(ctx, "DELETE FROM ops_call_decisions WHERE call_id"+whereIDs, ids...); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, "DELETE FROM ops_calls WHERE id"+whereIDs, ids...)
+		return err
+	})
+}
+
 func insertOpsCall(ctx context.Context, db mcpSQLWriter, call opsCall) error {
 	_, err := db.ExecContext(ctx, "INSERT INTO ops_calls ("+opsCallColumns+") VALUES ("+mcpSQLSlots(25)+")",
 		call.ID, call.Owner, call.Member, call.Scope, call.ScopeID, call.ServiceID, call.Tool, call.Risk,

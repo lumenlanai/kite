@@ -38,6 +38,5 @@ CREATE TABLE IF NOT EXISTS ops_call_decisions (
   call_id CHAR(29) NOT NULL,
   decision_id VARCHAR(64) NOT NULL,
   approver VARCHAR(255) NOT NULL,
-  PRIMARY KEY (call_id, decision_id),
-  CONSTRAINT fk_ops_call_decision_call FOREIGN KEY (call_id) REFERENCES ops_calls(id) ON DELETE CASCADE
+  PRIMARY KEY (call_id, decision_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
