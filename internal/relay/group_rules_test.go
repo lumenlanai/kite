@@ -102,7 +102,7 @@ func TestGroupControlRoundsBudgetPause(t *testing.T) {
 		enabled bool
 	}{{"summary_enabled", true}, {"summary_disabled", false}} {
 		t.Run(tc.name, func(t *testing.T) {
-			pg, _ := historyTestMySQL(t)
+			pg := groupTestMySQL(t)
 			config := &Config{Inf: InfConfig{ActionUsageSummary: tc.enabled, UsageRedisAddr: os.Getenv("KITE_TEST_REDIS_ADDR"), UsageRedisDB: 2}}
 			if tc.enabled && config.Inf.UsageRedisAddr == "" {
 				t.Fatal("KITE_TEST_REDIS_ADDR is required by the action usage fixture")

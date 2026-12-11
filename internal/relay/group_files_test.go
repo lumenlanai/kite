@@ -15,10 +15,18 @@ import (
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/lib/objectstore"
+	"github.com/lumenlanai/kite/relay/relaytest"
 	"github.com/lumenlanai/kite/wire"
 )
 
 const groupTestS3Secret = "test-only-group-object-store-secret"
+
+func groupTestMySQL(t *testing.T) *MySQLStore {
+	t.Helper()
+	pg, done := openTestMySQL(t, relaytest.RequireMySQLDSN(t))
+	t.Cleanup(done)
+	return pg
+}
 
 func groupFileTestStore(t *testing.T, backend string) (ext.ObjectStore, *httptest.Server) {
 	t.Helper()
@@ -101,8 +109,7 @@ func TestGroupFilesAppendOnlyAndSearch(t *testing.T) {
 					store, server := groupFileTestStore(t, backend)
 					deps := AppDeps{ObjectStore: store}
 					if repository == "mysql" {
-						pg, _ := historyTestMySQL(t)
-						deps.DB = pg
+						deps.DB = groupTestMySQL(t)
 					}
 					app := NewAppWithDeps(&Config{}, zap.New(core), deps)
 					daemon := seedOwnedMachine(app, groupTestOwner, "group-files-machine", "")
@@ -192,6 +199,11 @@ func TestGroupFilesAppendOnlyAndSearch(t *testing.T) {
 					if response.Code != http.StatusOK || response.Body.String() != first ||
 						response.Header().Get("Content-Type") != "text/markdown; charset=utf-8" {
 						t.Fatalf("read content returned %d: %s", response.Code, response.Body)
+					}
+					missingQuery := url.Values{"path": {"missing.md"}, "version": {"1"}}.Encode()
+					missing := api.request(groupTestOwner, http.MethodGet, "/v1/groups/"+group.GroupID+"/files/content?"+missingQuery, nil)
+					if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), "doc_not_found") {
+						t.Fatalf("missing version returned %d: %s", missing.Code, missing.Body)
 					}
 					outsider := seedManagementCredential(t, app, agentCredential{
 						ID: "session:" + outsiderSession, Owner: groupTestOwner, Scopes: []string{"machines.read"}, Source: "session",
