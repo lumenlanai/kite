@@ -407,7 +407,7 @@ func TestCodexAppServerLiveNewFolderIsTrusted(t *testing.T) {
 
 // T14：终端与协议是同一条线程。同一 app-server 上别的客户端（终端 --remote 走的就是这条通道）
 // 开的一轮，协议当原生开轮看到，终端画面也看得到；协议送的消息终端画面上也看得到。
-// 键盘进 codex 终端这一段不在本门，见 FLK-D 设计 v2 §2。
+// Codex 未对外提供键盘就绪信号，终端键盘输入由真机验收覆盖。
 func TestCodexAppServerLiveTerminalSharesThread(t *testing.T) {
 	bin := requireCodexLive(t)
 	stub := newCodexLiveStub(t)
