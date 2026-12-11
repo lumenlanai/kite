@@ -364,7 +364,7 @@ func stageForUpdate(t *testing.T, e *stagedCoreEnv, id string) wire.StagedList {
 	code, out := e.call(http.MethodPost, "", map[string]any{"id": id, "text": "Please process " + id})
 	var list wire.StagedList
 	if code != http.StatusAccepted || string(out["result"]) != `"staged"` || json.Unmarshal(out["list"], &list) != nil || list.WaitFor != "update" {
-		t.Fatalf("idle send %s must wait for update: HTTP %d %+v", id, out)
+		t.Fatalf("idle send %s must wait for update: HTTP %d %+v", id, code, out)
 	}
 	return list
 }
