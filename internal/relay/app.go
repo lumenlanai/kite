@@ -4400,6 +4400,11 @@ func (a *App) reconcileDaemonSessionReportLocked(machineID string, hello wire.He
 	// 结束行动延后收起要的证据：relay 单方面判死的会话（机器离线被收尸等），daemon 此刻没报活 = 进程确已结束；
 	// 报活的上面已补发 kill，等它的 session.done 回执才算确认。
 	a.tidyConfirmAfterHello(machineID, live)
+	for sid := range live {
+		if session, ok := a.sessions.Get(sid); ok && session.MachineID == machineID {
+			a.stagedKick(sid, "reconnect:"+session.RunID, true)
+		}
+	}
 	// 按 daemon 权威的可恢复集重置该机**已结束**会话的 Resumable 标注（重连回填 + 清残留）：
 	// daemon 重连 hello.ResumableSessions = 本机已终结但可 resume 的会话集。旧 daemon 不报（nil）+ report=
 	// HasRunningSessions（此处已为 true）→ 集内亮、其余灭；relay 重启空窗后经此回填，web 重新知哪些可恢复。

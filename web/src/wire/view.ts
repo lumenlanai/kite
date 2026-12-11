@@ -242,7 +242,7 @@ export interface Machine {
   // upgradeBlockersKnown 缺省或 false = daemon 还没报（旧版本或刚接入），这时不要显示个数。
   upgradeBlockers?: UpgradeBlocker[]
   upgradeBlockersKnown?: boolean
-  updateState?: 'ready' | 'busy' | 'idle' | 'scheduled' | 'installing' | 'unavailable'
+  updateState?: 'ready' | 'busy' | 'idle' | 'scheduled' | 'installing' | 'unavailable' | 'window'
   updateStateSince?: string
   updateWaitingSince?: string
   updateIdleSessions?: number
@@ -250,6 +250,7 @@ export interface Machine {
   // 自动更新已暂停，这台电脑只能由本人手动升级；为真时 upgradePendingTarget 是手动可升的版本。
   updateHeld?: boolean
   updateScheduledUntil?: string
+  updateWindowUntil?: string
   updateLastRun?: { runId: string; target: string; finishedAt: string; outcome: 'updated' | 'not_in_time' | 'failed'; notReopened: number }
   // 这台电脑在线、但接入程序太旧收不到对话模式的消息（relay 现算）：选电脑时标「需更新」，发送被拒时指向更新入口。
   deliveryNeedsUpdate?: boolean

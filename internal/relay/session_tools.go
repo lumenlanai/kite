@@ -732,6 +732,7 @@ func (a *App) executeSessionToolWrite(ctx context.Context, owner, method string,
 	}
 	switch method {
 	case sessiontools.Send:
+		explicitInterject := p.WhenBusy == "interject"
 		if p.WhenBusy == "" {
 			sender, _ := dispatcherFromContext(ctx)
 			p.WhenBusy = a.defaultWhenBusy(ctx, sender, s)
@@ -751,8 +752,8 @@ func (a *App) executeSessionToolWrite(ctx context.Context, owner, method string,
 			if id == "" {
 				id = sessionCommandID(owner, p.Key+"\x00"+sessionToolCredentialSuffix(ctx))
 			}
-			if p.WaitTurnEnd || (p.WhenBusy == "queue" && s.Vendor != "codex") {
-				if out, handled, err := a.mcpStageForTurnEnd(ctx, owner, s, id, p.Text, "mcp"); handled {
+			if p.WaitTurnEnd || (p.WhenBusy == "queue" && s.Vendor != "codex") || (!explicitInterject && a.updateWindowHolds(s).id != "") {
+				if out, handled, err := a.mcpStageForTurnEnd(ctx, owner, s, id, p.Text, "mcp", explicitInterject); handled {
 					return out, err
 				}
 			}
