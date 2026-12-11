@@ -133,7 +133,8 @@ for (const theme of ['light', 'dark']) {
     await page.getByTestId('group-member-menu').waitFor({ state: 'detached', timeout: 5000 })
 
     // 状态表达：左栏卡片不画状态边框；头像细圈是叠加层（有无它头像的位置与大小不变），出错那一圈对头像底色 ≥ 3:1，减少动态效果时不转。
-    check(await page.evaluate(() => document.querySelectorAll('.gc-row, .ac-item, .ts-item').length >= 1 && !document.querySelector('.gc-row .kring, .ac-item .kring, .ts-item .kring, .ac-list .kring')), `${theme}: 左栏卡片里出现了状态边框`)
+    // 卡片自己不画状态边框：卡片里只有成员头像上的细圈（在 .gav 里面），没有别的 .kring。
+    check(await page.evaluate(() => document.querySelectorAll('.gc-row, .ac-item, .ts-item').length >= 1 && ![...document.querySelectorAll('.gc-row .kring, .ac-item .kring, .ts-item .kring')].some((e) => !e.closest('.gav'))), `${theme}: 左栏卡片里出现了状态边框`)
     const avatars = () => page.evaluate(() => [...document.querySelectorAll('.gp-aside .gav')].map((e) => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map((v) => +v.toFixed(1)) }))
     const rings = await page.evaluate(() => [...document.querySelectorAll('.gp-aside .kring')].map((e) => e.dataset.ring))
     check(JSON.stringify(rings) === JSON.stringify(['run', 'run', 'bad']), `${theme}: 头像细圈取值不对 ${JSON.stringify(rings)}`)

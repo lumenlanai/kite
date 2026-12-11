@@ -615,7 +615,7 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
         <button type="button" class="fp-btn" data-testid="group-doc-download" @click="downloadMinutes">{{ g('groups.minutes.download') }}</button>
         <template v-if="minutesDocIsLatest">
           <button type="button" class="fp-btn" :disabled="busy" data-testid="group-doc-plan" @click="openPlan">{{ g('groups.minutes.toPlan') }}</button>
-          <button type="button" class="fp-btn primary" :disabled="busy" data-testid="group-doc-draft" @click="toDraft">{{ g('groups.minutes.toDraft') }}</button>
+          <button type="button" class="fp-btn" :disabled="busy" data-testid="group-doc-draft" @click="toDraft">{{ g('groups.minutes.toDraft') }}</button>
         </template>
       </template>
     </FilePreviewModal>

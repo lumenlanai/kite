@@ -816,7 +816,7 @@ onBeforeUnmount(() => { ++loadGeneration; revokePreviewUrl() })
   border-color: var(--azure);
   color: var(--azure);
 }
-.fp-btn.primary, :slotted(.fp-btn.primary) {
+.fp-btn.primary {
   background: var(--azure);
   border-color: var(--azure);
   color: var(--on-accent);
