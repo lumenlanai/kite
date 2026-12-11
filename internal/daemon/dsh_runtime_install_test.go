@@ -32,7 +32,7 @@ type runtimeTestDownload struct {
 	err    error
 }
 
-func (d *runtimeTestDownload) Download(_ context.Context, a runtimedl.Artifact) (string, error) {
+func (d *runtimeTestDownload) Download(ctx context.Context, a runtimedl.Artifact) (string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.err != nil {
@@ -60,6 +60,12 @@ func (d *runtimeTestDownload) Download(_ context.Context, a runtimedl.Artifact) 
 	file := d.files[key]
 	if file == "" {
 		return "", errors.New("fixture archive missing")
+	}
+	// 真实下载器把入网字节报给 ctx 上的计量器；这里按文件大小模拟。
+	if meter, _ := ctx.Value(runtimeDownloadKey{}).(*runtimeDownloadMeter); meter != nil {
+		if st, err := os.Stat(file); err == nil {
+			meter.add(st.Size())
+		}
 	}
 	return file, nil
 }
@@ -498,7 +504,27 @@ func TestRuntimeStoreUpgradeReusesUnchanged(t *testing.T) {
 	}
 	r.refreshStorePlan()
 	plan := r.info().Plan
+	// 判据 C1：分包下载期间进度要走起来（总量 = 计划要下载的字节，已下载量单调、不超过总量）。
+	var seen []wire.AgentInstallProgress
+	r.manager.setOnChange(func() {
+		if p := r.info().Progress; p != nil {
+			seen = append(seen, *p)
+		}
+	})
 	next := runtimeInstall(t, r)
+	r.manager.setOnChange(nil)
+	wantTotal := idx.Objects[0].Size + idx.Objects[1].Size
+	midway, last := false, int64(0)
+	for _, p := range seen {
+		if p.TotalBytes != wantTotal || p.DoneBytes < last {
+			t.Fatalf("progress sequence %+v", seen)
+		}
+		midway = midway || (p.DoneBytes > 0 && p.DoneBytes < wantTotal)
+		last = p.DoneBytes
+	}
+	if final := r.info().Progress; !midway || final == nil || final.DoneBytes != wantTotal || final.TotalBytes != wantTotal {
+		t.Fatalf("progress midway=%v final=%+v seen=%+v", midway, final, seen)
+	}
 	one, err := os.Stat(filepath.Join(old.DSHDir, "node_modules/native/module.node"))
 	check(err)
 	two, err := os.Stat(filepath.Join(next.DSHDir, "node_modules/native/module.node"))

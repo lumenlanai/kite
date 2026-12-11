@@ -69,10 +69,7 @@ type agentVendorRuntime struct {
 	upgradeQueued bool
 	repairPending bool
 
-	progressBase   int64
-	progressOffset int64
-	progressTotal  int64
-	downloadRetry  bool
+	downloadRetry bool
 
 	reported      map[string]struct{}
 	reportedOrder []string
@@ -529,12 +526,6 @@ func (r *agentVendorRuntime) client() (runtimedl.Client, error) {
 		AttemptStateDir: r.root,
 		Now:             r.now,
 		AllowedHosts:    r.lock.Hosts,
-		OnProgress: func(p runtimedl.Progress) {
-			r.mu.Lock()
-			r.snapshot.Progress = &wire.AgentInstallProgress{DoneBytes: r.progressBase + max(0, p.Received-r.progressOffset), TotalBytes: r.progressTotal}
-			r.mu.Unlock()
-			r.notify()
-		},
 	})
 	if err != nil {
 		return nil, err
@@ -610,11 +601,13 @@ func (r *agentVendorRuntime) install(ctx context.Context, requestID, trigger str
 	if trigger == "repair" {
 		state = wire.AgentInstallStateRepairing
 	}
-	ctx, meter = runtimeTrackDownload(ctx, r.lock.Version, &r.mu, &r.snapshot)
+	ctx, meter = runtimeTrackDownload(ctx, r.lock.Version, &r.mu, &r.snapshot, r.notify, r.now)
 	r.update(state, "", "", 0)
 	if r.lock.KindName() == agents.KindNPMTree {
 		r.downloadRetry = retry
-		return r.installNPMTree(ctx, usable)
+		// 依赖树的锁里没有包大小：总量未知，只报已下载量。
+		meter.setTotal(0)
+		return r.installNPMTree(ctx, usable, meter)
 	}
 	a, ok := r.archive()
 	if !ok {
@@ -630,8 +623,8 @@ func (r *agentVendorRuntime) install(ctx context.Context, requestID, trigger str
 	}
 	r.mu.Lock()
 	r.snapshot.Plan = plan
-	r.progressBase, r.progressOffset, r.progressTotal = 0, 0, a.Size
 	r.mu.Unlock()
+	meter.setTotal(plan.DownloadBytes)
 	if err := r.precheckDisk(plan, usable); err != nil {
 		return err
 	}
@@ -649,17 +642,11 @@ func (r *agentVendorRuntime) install(ctx context.Context, requestID, trigger str
 		return r.fail(err, usable)
 	}
 	defer func() { _ = os.RemoveAll(staging) }()
-	r.mu.Lock()
-	r.progressOffset = a.Size - r.partialRemaining(a.SHA256, a.Size)
-	r.mu.Unlock()
 	archive, err := dl.Download(ctx, runtimedl.Artifact{Path: a.File, SHA256: a.SHA256, Size: a.Size})
 	if err != nil {
 		r.noteRetry(err, dl, a.SHA256)
 		return r.fail(err, usable)
 	}
-	r.mu.Lock()
-	r.progressBase += a.Size - r.progressOffset
-	r.mu.Unlock()
 	if err := r.unpack(archive, staging, entry); err != nil {
 		return r.fail(dshFail(wire.AgentInstallReasonIntegrity, err), usable)
 	}
@@ -674,9 +661,7 @@ func (r *agentVendorRuntime) install(ctx context.Context, requestID, trigger str
 	if err := r.finish(ctx, staging, entry, a.SHA256, usable); err != nil {
 		return err
 	}
-	r.mu.Lock()
-	r.snapshot.Progress = &wire.AgentInstallProgress{DoneBytes: r.progressTotal, TotalBytes: r.progressTotal}
-	r.mu.Unlock()
+	meter.finish()
 	r.cleanDownloads()
 	r.update(wire.AgentInstallStateReady, "", "", 0)
 	r.flushUpgrade()
