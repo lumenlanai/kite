@@ -224,6 +224,7 @@ for (const [name, vp] of [['宽', WIDE], ['窄', NARROW]]) {
       await page.emulateMedia({ colorScheme: scheme })
       await open(page, urlOf(vp))
       for (const [label, host, kind] of [['① 不是 MCP', 'plain'], ['② 连不上', 'down'], ['③ 自签证书', 'cert-self'], ['③ 名字对不上', 'cert-name'], ['③ 已过期', 'cert-expired'], ['④ 登录方式不符（带按钮）', 'authx', 'oauth'], ['④ 要明确选', 'pub'], ['内网地址层级', 'internal']]) {
+        stage = `${tag} V15 ${scheme} ${label}`
         await page.click('[data-testid="mcp-add"]')
         await page.waitForSelector('[data-testid="mcp-service-dialog"]')
         await page.fill('[data-testid="mcp-field-display"]', '检查示例')
@@ -249,7 +250,8 @@ for (const [name, vp] of [['宽', WIDE], ['窄', NARROW]]) {
     }
     await page.close()
   } catch (e) {
-    failures.push(`${tag} 脚本异常（${stage}）：${String(e.message).split('\n')[0]}`)
+    // CI 不留截图：带上 Playwright 的等待日志（卡在哪个元素、被谁挡住），不用重跑就能定位。
+    failures.push(`${tag} 脚本异常（${stage}）：${String(e.message).split('\n').slice(0, 14).map((l) => l.trim()).filter(Boolean).join(' ⏎ ')}`)
     await page.screenshot({ path: path.join(out, `error-${vp.width}-${checks}.png`) }).catch(() => undefined)
     await page.close().catch(() => undefined)
   }
