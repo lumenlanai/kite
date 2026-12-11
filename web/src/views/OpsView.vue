@@ -10,6 +10,8 @@ import { newKey } from '../util/idempotencyKey'
 import { config, ecoProductUrl } from '../api/config'
 import { useWebCapsStore } from '../stores/webCaps'
 import { OpsApiError, opsApi, opsErrorText } from '../api/ops'
+import type { OpsCredentialRef } from '../api/mcpServices'
+import { useDecisionsStore } from '../stores/decisions'
 import { HEALTH_KEY, RISK_KEY, lt, opsList, opsMoney, opsTime, vaultParams } from '../util/opsFormat'
 import type { OpsBilling, OpsCallView, OpsCatalogEntry, OpsConnection, OpsKindCount, OpsProvide, OpsResources, OpsResource, OpsResourceAction } from '../wire/events'
 import { OPS_NAV_KEY } from '../components/ops/opsEntry'
@@ -31,6 +33,7 @@ const props = defineProps<{ scopeOptions?: ScopeOption[] }>()
 
 const router = useRouter()
 const route = useRoute()
+const decisions = useDecisionsStore()
 const dock = useTerminalDockStore()
 
 const conns = ref<OpsConnection[]>([])
@@ -215,16 +218,19 @@ const accountLine = (c: OpsConnection) => [c.account, c.scope === 'user' ? t('op
 // ── 添加服务 ──
 const addOpen = ref(false)
 const addPreset = ref('')
-function openAdd(id = '') {
+const addCredential = ref<OpsCredentialRef | undefined>()
+function openAdd(id = '', credential?: OpsCredentialRef) {
   addPreset.value = id
+  addCredential.value = credential
   addOpen.value = true
 }
-// 从「等你决定」里的「去连接」卡过来（?connect=<目录号>&card=<卡号>）：直接打开已选好这家的添加服务弹框；连接成功后结清那张卡。
+// 从「等你决定」里的「去连接」卡过来（?connect=<目录号>&card=<卡号>）：直接打开已选好这家的添加服务弹框，卡上带了智能体建议的凭据就一并预选；
+// 连接成功后那张卡由服务端结清。地址里只有卡号，凭据从卡的内容里取（store 里没有这张卡时不预选）。
 const fromCard = ref('')
 watch(() => route.query.connect, (id) => {
   if (typeof id !== 'string' || !id) return
   fromCard.value = typeof route.query.card === 'string' ? route.query.card : ''
-  openAdd(id)
+  openAdd(id, decisions.items.find((d) => d.id === fromCard.value)?.opsCall?.credential)
   const q = { ...route.query }
   delete q.connect
   delete q.card
@@ -550,7 +556,7 @@ const title = computed(() => t(OPS_NAV_KEY))
       @saved="joined" @close="joinRow = undefined; joinEditing = undefined" />
     <ServerCredentialDialog v-if="joinCredentials" :server="joinCredentials" @close="joinCredentials = undefined"
       @saved="joinCredentials = undefined; void load(true)" @edit="joinEditing = joinCredentials; joinCredentials = undefined" />
-    <AddConnectionDialog v-if="addOpen" :preset="addPreset" :catalog="catalog" :scope-options="props.scopeOptions" @close="addOpen = false" @connected="onConnected" />
+    <AddConnectionDialog v-if="addOpen" :preset="addPreset" :preset-credential="addCredential" :catalog="catalog" :scope-options="props.scopeOptions" @close="addOpen = false" @connected="onConnected" />
     <OpsPolicyDialog
       v-if="policyOpen && cur && entryOf(cur)"
       :service-id="cur.serviceId" :name="cur.name" :tools="entryOf(cur)?.tools ?? []" :policy="cur.policy" :editable="cur.policyEditable !== false"

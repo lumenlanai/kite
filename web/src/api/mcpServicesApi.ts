@@ -28,6 +28,7 @@ import type {
   MCPServiceInput,
   MCPServicePatch,
   MCPServiceView,
+  OpsCredentialCountsReply,
   SkillDetail,
   SkillInput,
   SkillPatch,
@@ -138,7 +139,7 @@ export const isFeatureOff = (e: unknown) => e instanceof McpApiError && e.code =
 
 const mocked = () => import.meta.env.DEV && config.mock
 
-async function call<T>(method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<T> {
+async function call<T>(method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   let resp: Response
   try {
     const token = await accessToken()
@@ -147,9 +148,11 @@ async function call<T>(method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', path
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
       cache: 'no-store',
+      signal,
     })
   } catch {
-    throw new McpApiError('network')
+    // 调用方主动取消（切换服务、关弹框）：不是网络问题，单独一个码，调用方直接丢弃。
+    throw new McpApiError(signal?.aborted ? 'aborted' : 'network')
   }
   if (!resp.ok) {
     const data = (await resp.json().catch(() => ({}))) as Partial<MCPErrorResponse> & { error?: unknown; machineState?: unknown; limit?: unknown }
@@ -220,6 +223,14 @@ export const mcpApi = {
   async credentials(): Promise<MCPCredentialChoice[]> {
     if (mocked()) return (await mock()).credentials()
     return (await call<{ credentials?: MCPCredentialChoice[] }>('GET', '/mcp/credentials')).credentials ?? []
+  },
+  /**
+   * 运维接入：某项服务在密钥保管应用里有几份可直接用的凭据；带 credentialId 时再核对那一份（智能体建议的）。
+   * 参数放请求体（不进访问日志）。云鸢没连上保管应用回 ops_vault_not_connected，当前版本不支持回 ops_credentials_unsupported。
+   */
+  async opsCredentialCounts(catalogId: string, credentialId?: string, signal?: AbortSignal): Promise<OpsCredentialCountsReply> {
+    if (mocked()) return (await mock()).opsCredentialCounts(catalogId, credentialId)
+    return call('POST', '/ops/credentials', { catalogId, ...(credentialId ? { credentialId } : {}) }, signal)
   },
   async getLimits(): Promise<MCPLimitsView> {
     if (mocked()) return (await mock()).getLimits()
