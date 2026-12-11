@@ -104,6 +104,10 @@ type wsConn struct {
 	inputNoticeMu sync.Mutex
 	inputNoticeAt map[string]time.Time
 	ws            *websocket.Conn
+
+	fleetDelta bool           // 握手后只读
+	fleetSent  fleetSentState // 由 App.fleetSendMu 保护
+
 	// actor 是 web 连接的已验签 account 身份（多租定向广播按它过滤；daemon 连接置空）。
 	// 接入握手后只读、广播时无并发写，故无需额外锁。
 	pendingNotifyCount        *wire.Frame

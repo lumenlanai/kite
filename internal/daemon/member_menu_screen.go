@@ -17,6 +17,9 @@ func (s *ptySession) menuScreen() []byte {
 		return data
 	}
 	defer s.emuMu.Unlock()
+	if s.sup != nil {
+		s.sup.runtimeCheck.menuRenders.Add(1)
+	}
 	var b strings.Builder
 	for y := 0; y < s.emu.Height(); y++ {
 		line := make(uv.Line, s.emu.Width())
