@@ -213,7 +213,7 @@ func setupMCP(t *testing.T, plugins ...ext.RelayPlugin) (*App, *gin.Engine, *wsC
 	t.Helper()
 	pg, fixtureCtx := historyTestMySQL(t)
 	t.Cleanup(func() {
-		_, err := pg.db.ExecContext(fixtureCtx, "DELETE FROM ops_calls WHERE member IN ('user-alice','user-bob')")
+		err := (mcpStore{db: pg.db}).deleteOpsCalls(fixtureCtx, "SELECT id FROM ops_calls WHERE member IN ('user-alice','user-bob')")
 		mcpCheck.NoError(t, err)
 		_, err = pg.db.ExecContext(fixtureCtx, "DELETE FROM mcp_services")
 		mcpCheck.NoError(t, err)

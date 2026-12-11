@@ -176,6 +176,24 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		mcpCheck.True(t, found)
 		mcpCheck.Equal(t, decisionAnswered, card.Status)
 	}
+
+	db := app.opsCalls().db
+	checkRetainedRows := func(callID string, wantCalls, wantDecisions int) {
+		t.Helper()
+		var calls, decisions int
+		err := db.QueryRowContext(t.Context(), `SELECT
+			(SELECT COUNT(*) FROM ops_calls WHERE id=?),
+			(SELECT COUNT(*) FROM ops_call_decisions WHERE call_id=?)`, callID, callID).Scan(&calls, &decisions)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, wantCalls, calls, callID)
+		mcpCheck.Equal(t, wantDecisions, decisions, callID)
+	}
+	checkRetainedRows(first.CallID, 1, 1)
+	_, err = db.ExecContext(t.Context(), "UPDATE ops_calls SET created_at_ms=? WHERE id=?", time.Now().AddDate(0, 0, -181).UnixMilli(), first.CallID)
+	mcpCheck.NoError(t, err)
+	app.sweepOpsCalls(t.Context(), time.Time{})
+	checkRetainedRows(first.CallID, 0, 0)
+	checkRetainedRows(retry.CallID, 1, 1)
 }
 
 func TestOpsCallsRecordEveryOutcome(t *testing.T) {
