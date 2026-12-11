@@ -2,11 +2,13 @@ package relay
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -181,6 +183,19 @@ func (f *adminRelayFixture) openFake(conn *wsConn, id string, want string) {
 }
 
 func TestAdminRunCardAndMCP(t *testing.T) {
+	checkReceipt := func(f *adminRelayFixture, id, meaning string, want map[string]any) {
+		out, err := f.call(f.credential(), sessiontools.GetAdminRun, map[string]any{"runId": id})
+		// C2-1 回执含义和字段来自状态表。
+		if err != nil || out["meaning"] != agenttext.T(agenttext.ZH, "admin_run.meaning."+meaning, nil) {
+			f.t.Errorf("MCP %s receipt: %v (%v)", meaning, out, err)
+		}
+		for _, field := range []string{"state", "phase", "reason", "exitConfirmed", "outcomeKnown", "outputTail", "exitCode"} {
+			expected, required := want[field]
+			if got, present := out[field]; present != required || got != expected {
+				f.t.Errorf("MCP %s receipt field %s = %v (present=%t), want %v (present=%t)", meaning, field, got, present, expected, required)
+			}
+		}
+	}
 	t.Run("input_path", func(t *testing.T) {
 		var pg *MySQLStore
 		var deps []AppDeps
@@ -193,27 +208,24 @@ func TestAdminRunCardAndMCP(t *testing.T) {
 		f := newAdminRelayFixture(t, deps...)
 		var vaultMu sync.Mutex
 		var vaultCalls [][]any
-		record := func(args ...any) {
+		record := func(args ...any) error {
 			vaultMu.Lock()
 			defer vaultMu.Unlock()
 			vaultCalls = append(vaultCalls, args)
+			return nil
 		}
 		vault := &countingKeytail{agentKeyStub: &agentKeyStub{
 			onRelease: func(_ context.Context, owner, binding string, body ext.AgentKeyReleaseBody) (ext.RuntimeReleased, error) {
-				record("Release", owner, binding, body)
-				return ext.RuntimeReleased{}, nil
+				return ext.RuntimeReleased{}, record("Release", owner, binding, body)
 			},
 			onConfirm: func(_ context.Context, owner, binding, release string) (ext.RuntimeConfirmed, error) {
-				record("Confirm", owner, binding, release)
-				return ext.RuntimeConfirmed{}, nil
+				return ext.RuntimeConfirmed{}, record("Confirm", owner, binding, release)
 			},
 			onClose: func(_ context.Context, owner, binding, release string) error {
-				record("Close", owner, binding, release)
-				return nil
+				return record("Close", owner, binding, release)
 			},
 			onRevoke: func(_ context.Context, owner, binding string, version uint64) (ext.RuntimeRetired, error) {
-				record("Revoke", owner, binding, version)
-				return ext.RuntimeRetired{}, nil
+				return ext.RuntimeRetired{}, record("Revoke", owner, binding, version)
 			},
 		}}
 		f.a.agentKeys.kt = vault
@@ -267,9 +279,7 @@ func TestAdminRunCardAndMCP(t *testing.T) {
 		f.expectDown(wire.TypeAdminRunStart)
 		f.state(id, wire.AdminRunState{State: wire.AdminRunAwaitingPassword})
 		var suffix [4]byte
-		if _, err := rand.Read(suffix[:]); err != nil {
-			t.Fatal(err)
-		}
+		rand.Read(suffix[:])
 		sentinel := fmt.Sprintf("test-admin-key-sentinel-%x", suffix)
 		encoded := base64.StdEncoding.EncodeToString([]byte(sentinel))
 		payload := wire.AdminInput{RunID: id, DataB64: encoded}
@@ -290,20 +300,15 @@ func TestAdminRunCardAndMCP(t *testing.T) {
 		f.a.hub.addDaemon(adminFixtureMachine, f.daemon)
 		f.noDown()
 		r := f.view(id, wire.AdminRunAwaitingPassword)
-		checkEvidence := func(label string, data []byte) {
-			t.Helper()
-			if bytes.Contains(data, []byte(sentinel)) || bytes.Contains(data, []byte(encoded)) {
-				t.Errorf("administrator input appeared in %s", label)
-			}
-		}
-		checkJSON := func(label string, value any) {
-			t.Helper()
+		checkEvidence := func(label string, value any) {
 			data, err := json.Marshal(value)
 			if err != nil {
 				t.Errorf("encode %s: %v", label, err)
 				return
 			}
-			checkEvidence(label, data)
+			if bytes.Contains(data, []byte(sentinel)) || bytes.Contains(data, []byte(encoded)) {
+				t.Errorf("administrator input appeared in %s", label)
+			}
 		}
 		audit := f.a.audit.Query(AuditQuery{Actor: adminFixtureOwner})
 		dv, _ := f.a.accessDecisionView(adminFixtureOwner, r.decisionID())
@@ -311,28 +316,26 @@ func TestAdminRunCardAndMCP(t *testing.T) {
 		if f.intercept.seen.Load() != 0 || len(sessions) != nSessions {
 			t.Fatal("administrator input appeared outside the dedicated route")
 		}
-		checkJSON("relay logs", f.logs.All())                                          // C3 relay 日志
-		checkJSON("audit and decision", []any{audit, dv, adminRunProjection(r, true)}) // C3 审计与申请回执
-		checkEvidence("administrator request", []byte(fmt.Sprintf("%+v", r)))          // C3 申请记录
-		checkJSON("session snapshots", sessions)                                       // C3-2 会话快照
-		checkEvidence("session snapshots", []byte(fmt.Sprintf("%+v", sessions)))       // C3-2 会话内部字段
+		checkEvidence("relay logs", f.logs.All())                                                                 // C3 relay 日志
+		checkEvidence("audit and decision", []any{audit, dv, adminRunProjection(r, true), fmt.Sprintf("%+v", r)}) // C3 审计与申请回执
+		checkEvidence("session snapshots", []any{sessions, fmt.Sprintf("%+v", sessions)})                         // C3-2 会话快照与内部字段
 		f.a.deliveries.mu.Lock()
-		checkEvidence("drafts and deliveries", []byte(fmt.Sprintf("%+v %+v", f.a.deliveries.drafts, f.a.deliveries.deliveries))) // C3-3 投递记录
+		checkEvidence("drafts and deliveries", fmt.Sprintf("%+v %+v", f.a.deliveries.drafts, f.a.deliveries.deliveries)) // C3-3 投递记录
 		f.a.deliveries.mu.Unlock()
 		f.a.staged.mu.Lock()
 		for key, staged := range f.a.staged.mem {
-			checkJSON("staged deliveries", []any{key, staged.list, staged.undispatched}) // C3-3 暂存记录
+			checkEvidence("staged deliveries", []any{key, staged.list, staged.undispatched}) // C3-3 暂存记录
 		}
 		f.a.staged.mu.Unlock()
 		f.a.noticeRefs.mu.Lock()
-		checkEvidence("delivery notice references", []byte(fmt.Sprintf("%+v", f.a.noticeRefs.rows))) // C3-3 通知引用
+		checkEvidence("delivery notice references", f.a.noticeRefs.rows) // C3-3 通知引用
 		f.a.noticeRefs.mu.Unlock()
 		vaultMu.Lock()
 		// C3-4 授权通道全程不调用守狸。
 		if count := vault.states + len(vaultCalls); count != 0 {
 			t.Errorf("administrator input touched the key vault (%d calls)", count)
 		}
-		checkJSON("key vault arguments", vaultCalls) // C3-4 守狸调用参数
+		checkEvidence("key vault arguments", vaultCalls) // C3-4 守狸调用参数
 		vaultMu.Unlock()
 		if pg != nil {
 			ctx := dbpolicytest.FixtureContext(t.Context())
@@ -343,57 +346,139 @@ func TestAdminRunCardAndMCP(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer rows.Close()
-			type column struct{ table, name, dataType string }
-			var columns []column
-			for rows.Next() {
-				var col column
-				if err := rows.Scan(&col.table, &col.name, &col.dataType); err != nil {
+			quote := func(name string) string { return "`" + strings.ReplaceAll(name, "`", "``") + "`" }
+			hasColumns := rows.Next()
+			for next := hasColumns; next; next = rows.Next() {
+				var table, column, dataType string
+				if err := rows.Scan(&table, &column, &dataType); err != nil {
 					t.Fatal(err)
 				}
-				columns = append(columns, col)
-			}
-			if err := rows.Err(); err != nil {
-				t.Fatal(err)
-			}
-			// C3-2/C3-3/C3-4 避免没有可扫描列的空断言。
-			if len(columns) == 0 {
-				t.Fatal("no MySQL columns eligible for the administrator input scan")
-			}
-			quote := func(name string) string { return "`" + strings.ReplaceAll(name, "`", "``") + "`" }
-			for _, col := range columns {
-				value := quote(col.name)
-				if col.dataType == "json" {
+				value := quote(column)
+				if dataType == "json" {
 					value = "CAST(" + value + " AS CHAR)"
 				}
 				query := fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM %s WHERE
-					LOCATE(CAST(? AS BINARY), %s) > 0 OR LOCATE(CAST(? AS BINARY), %s) > 0)`, quote(col.table), value, value)
+					LOCATE(CAST(? AS BINARY), %s) > 0 OR LOCATE(CAST(? AS BINARY), %s) > 0)`, quote(table), value, value)
 				var found bool
 				if err := pg.db.QueryRowContext(ctx, query, sentinel, encoded).Scan(&found); err != nil {
-					t.Fatalf("scan MySQL %s.%s: %v", col.table, col.name, err)
+					t.Fatalf("scan MySQL %s.%s: %v", table, column, err)
 				}
 				// C3-2/C3-3/C3-4 全库会话历史、投递记录与保险箱。
 				if found {
-					t.Errorf("administrator input appeared in MySQL %s.%s", col.table, col.name)
+					t.Errorf("administrator input appeared in MySQL %s.%s", table, column)
 				}
+			}
+			if err := rows.Err(); err != nil || !hasColumns { // C3-2/C3-3/C3-4 防止扫描不完整或为空
+				t.Fatalf("MySQL column scan (found columns=%t): %v", hasColumns, err)
 			}
 		}
 	})
 	t.Run("agent_cannot_write", func(t *testing.T) {
 		f := newAdminRelayFixture(t)
-		id := f.create("no-write")
-		f.prepared(id, false)
-		for _, name := range []string{"kite_send_session_input", "kite_send_session_message"} {
-			c := f.credential()
-			c.Scopes = append(c.Scopes, "sessions.write")
-			if _, err := f.call(c, name, map[string]any{"sessionId": id, "text": "test", "idempotencyKey": "no-write"}); err == nil || err.Error() != "not_found" {
-				t.Fatalf("%s: %v", name, err)
+		c := f.credential()
+		c.Scopes = slices.Clone(agentScopes)
+		tools := make(map[string]sessiontools.Tool)
+		for _, tool := range slices.Concat(f.a.gatedDefs(ext.ToolGateOperator), f.a.gatedDefs(ext.ToolGateMember), f.a.userSessionTools(), f.a.agentMCPTools(c)) {
+			tools[tool.Name] = tool
+		}
+		// C3-5 防止工具全集为空或只测到少量工具。daemon 本地 MCP 不持有 adminRunner，涉及 relay 的工具从这里调用。
+		if len(tools) < 100 {
+			t.Fatalf("administrator input check covered %d tools, want at least 100", len(tools))
+		}
+		viewer := fakeDaemonConn()
+		viewer.userWeb = true
+		id, nextRun := "", 0
+		awaitPassword := func() {
+			r, _ := f.a.adminRuns.lookup(c.Owner, id)
+			if r.state() != wire.AdminRunAwaitingPassword || r.viewer == nil {
+				nextRun++
+				id = f.create(fmt.Sprintf("no-write-%d", nextRun))
+				f.prepared(id, false)
+				f.openFake(viewer, id, "")
+				drain(f.daemon)
 			}
 		}
+		awaitPassword()
 		rec := f.web("POST", "/v1/decisions/"+accessAdminPrefix+id+"/answer", "owner", `{"answer":"confirm"}`)
 		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "decision_kind_mismatch") {
 			t.Fatalf("answer status %d: %s", rec.Code, rec.Body.String())
 		}
 		f.noDown()
+		const sentinel = "test-admin-tool-input-sentinel"
+		fill := func(tool sessiontools.Tool) map[string]any {
+			args := make(map[string]any)
+			props, _ := tool.InputSchema["properties"].(map[string]any)
+			for key, raw := range props {
+				field, _ := raw.(map[string]any)
+				switch field["type"] {
+				case "string":
+					args[key] = sentinel
+					if key == "decisionId" {
+						args[key] = "am_" + id
+					} else if strings.Contains(key, "id") || strings.Contains(key, "Id") {
+						args[key] = id
+					}
+				case "array":
+					if items, _ := field["items"].(map[string]any); items["type"] == "string" {
+						args[key] = []string{sentinel}
+					}
+				case "integer":
+					args[key] = cmp.Or(field["minimum"], any(1))
+				case "boolean":
+					args[key] = false
+				case "object":
+					args[key] = map[string]any{}
+				}
+			}
+			return args
+		}
+		call := func(name string, args map[string]any) {
+			raw, err := json.Marshal(args)
+			if err != nil {
+				t.Fatalf("%s arguments: %v", name, err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			finished := make(chan any, 1)
+			go func() {
+				defer func() { finished <- recover() }()
+				_, _ = f.a.agentToolCall(ctx, c, name, raw)
+			}()
+			// C3-5 panic 或超时都中止遍历。
+			select {
+			case failure := <-finished:
+				if failure != nil {
+					t.Fatalf("%s panicked: %v", name, failure)
+				}
+			case <-ctx.Done():
+			}
+			if ctx.Err() != nil {
+				t.Fatalf("%s blocked for 2 seconds", name)
+			}
+			for _, frame := range collectDaemonFrames(f.daemon) {
+				switch frame.Type {
+				case wire.TypeAdminInput, wire.TypeAdminResize, wire.TypeAdminAttach, wire.TypeAdminRunStart:
+					t.Fatalf("%s sent prohibited administrator frame %s", name, frame.Type) // C3-5 终端写入
+				case wire.TypeAdminRunCancel:
+					var req wire.AdminRunCancel
+					if err := frame.Decode(&req); err != nil || req.RunID != id {
+						t.Fatalf("%s sent an invalid cancellation for %s: %+v (%v)", name, id, req, err)
+					}
+					// 假 daemon 按真实协议回报取消结束，relay 据此回收名额。
+					f.state(id, wire.AdminRunState{State: wire.AdminRunCancelled, Reason: req.Reason})
+				}
+			}
+			r, _ := f.a.adminRuns.lookup(c.Owner, id)
+			if state := r.state(); state != wire.AdminRunAwaitingPassword && state != wire.AdminRunCancelled {
+				t.Fatalf("%s left administrator run in %s", name, state) // C3-5 只允许等密码或取消
+			}
+		}
+		for _, name := range slices.Sorted(maps.Keys(tools)) {
+			awaitPassword()
+			call(name, fill(tools[name]))
+			awaitPassword()
+			call(name, map[string]any{"sessionId": id, "text": sentinel, "data": sentinel})
+		}
 	})
 	t.Run("trial_paths", func(t *testing.T) {
 		for _, tc := range []struct {
@@ -494,20 +579,6 @@ func TestAdminRunCardAndMCP(t *testing.T) {
 		f.a.adminRunsOnDaemonHello(adminFixtureMachine, "boot-a")
 		f.state(id, wire.AdminRunState{State: wire.AdminRunSucceeded, Resync: true})
 		f.view(id, wire.AdminRunSucceeded)
-		checkMCP := func(id string, want wire.AdminRunStateName, outcome any, meaning string) {
-			t.Helper()
-			out, err := f.call(f.credential(), sessiontools.GetAdminRun, map[string]any{"runId": id})
-			gotOutcome, present := out["outcomeKnown"]
-			// C2-1 离线与重启的回执区分已知、未知和仍待确认。
-			if err != nil || out["state"] != want || present != (outcome != nil) || gotOutcome != outcome ||
-				out["meaning"] != agenttext.T(agenttext.ZH, "admin_run.meaning."+meaning, nil) {
-				t.Errorf("MCP %s receipt with outcomeKnown=%v: %v (%v)", meaning, outcome, out, err)
-			}
-			// C2-1 离线和重启的模拟状态帧没有执行输出。
-			if _, present := out["outputTail"]; present {
-				t.Errorf("MCP %s receipt unexpectedly exposes outputTail", meaning)
-			}
-		}
 		for _, mode := range []string{"password", "restarted", "unreachable"} {
 			f = newAdminRelayFixture(t)
 			id = f.create(mode)
@@ -521,20 +592,20 @@ func TestAdminRunCardAndMCP(t *testing.T) {
 			case "restarted":
 				f.a.adminRunsOnDaemonHello(adminFixtureMachine, "boot-b")
 				f.view(id, wire.AdminRunDaemonRestarted)
-				checkMCP(id, wire.AdminRunDaemonRestarted, false, "daemon_restarted")
+				checkReceipt(f, id, "daemon_restarted", map[string]any{"state": wire.AdminRunDaemonRestarted, "outcomeKnown": false})
 			case "unreachable":
-				checkMCP(id, wire.AdminRunRunning, nil, "unreachable")
+				checkReceipt(f, id, "unreachable", map[string]any{"state": wire.AdminRunRunning})
 				f.now = f.now.Add(5*time.Minute + 30*time.Second)
 				f.a.sweepAdminRunsOnce()
 				if r := f.view(id, wire.AdminRunMachineOffline); r.outcomeKnown == nil || *r.outcomeKnown {
 					t.Fatalf("offline execution outcome: %+v", r)
 				}
-				checkMCP(id, wire.AdminRunMachineOffline, false, "offline_unknown")
+				checkReceipt(f, id, "offline_unknown", map[string]any{"state": wire.AdminRunMachineOffline, "outcomeKnown": false})
 			case "password":
 				if r := f.view(id, wire.AdminRunMachineOffline); r.outcomeKnown == nil || !*r.outcomeKnown {
 					t.Fatalf("offline password outcome: %+v", r)
 				}
-				checkMCP(id, wire.AdminRunMachineOffline, true, "offline_known")
+				checkReceipt(f, id, "offline_known", map[string]any{"state": wire.AdminRunMachineOffline, "outcomeKnown": true})
 			}
 		}
 		f = newAdminRelayFixture(t)
@@ -620,17 +691,7 @@ func TestAdminRunCardAndMCP(t *testing.T) {
 				f.state(id, wire.AdminRunState{State: wire.AdminRunRunning})
 			}
 			f.state(id, tc.event)
-			out, err := f.call(c, sessiontools.GetAdminRun, map[string]any{"runId": id})
-			// C2-1 密码错误和两种超时的回执含义及字段。
-			if err != nil || out["meaning"] != agenttext.T(agenttext.ZH, "admin_run.meaning."+tc.meaning, nil) {
-				t.Errorf("MCP %s receipt: %v (%v)", tc.meaning, out, err)
-			}
-			for _, field := range []string{"state", "phase", "reason", "exitConfirmed", "outcomeKnown", "outputTail", "exitCode"} {
-				want, expected := tc.want[field]
-				if got, present := out[field]; present != expected || got != want {
-					t.Errorf("MCP %s receipt field %s = %v (present=%t), want %v (present=%t)", tc.meaning, field, got, present, want, expected)
-				}
-			}
+			checkReceipt(f, id, tc.meaning, tc.want)
 		}
 		f.a.hub.removeDaemon(adminFixtureMachine, f.daemon)
 		// C2-1 发起时离线回错误码。
