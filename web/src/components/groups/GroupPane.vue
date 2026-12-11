@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // 群聊页（在「会话」页右侧主区打开，和终端、会话同一个位置）。预览：假数据，不接后端。
 // 左：消息流 + 输入框（你发的靠右、气泡与对话页里你的消息一致；成员靠左，头像是它自己智能体的标识）。
-// 右：成员 / 本话题 / 群文件 / 往期话题。提示一律浮层；新建与编辑一律弹框；会变长的列表只在自己的区域内滚动。
+//   版式与对话页同一套：主栏量宽，对话栏宽度与左右留白取 chat/chatColumn.ts，页头、消息、输入框都排在这一栏里。
+// 右：成员 / 本话题 / 群文件 / 往期话题。右栏与对话页右栏同宽、同一份收起记忆（styles/convFrame.css、useAsideState）。提示一律浮层；新建与编辑一律弹框；会变长的列表只在自己的区域内滚动。
 import './groupsTone.css'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -16,6 +17,10 @@ import GroupAvatar from './GroupAvatar.vue'
 import GroupMemberPicker from './GroupMemberPicker.vue'
 import { candidateProjects, candidateSessions, minutesSample, type GroupMember, type GroupMessage, type GroupSummary } from './groupsMock'
 import { savePlanPreview } from './plansPreview'
+import ChevronIcon from '../icons/ChevronIcon.vue'
+import { useChatColumn } from '../chat/chatColumn'
+import { useAsideState } from '../../composables/useAsideState'
+import '../../styles/convFrame.css'
 import { blankDraft, memberRing, newMemberLook, uniqueMemberName, type MemberPick } from './groupsPreview'
 
 const props = defineProps<{ group: GroupSummary }>()
@@ -95,6 +100,24 @@ function segments(m: GroupMessage): { t: string; at: boolean }[] {
 }
 
 const flow = ref<HTMLElement | null>(null)
+const mainEl = ref<HTMLElement | null>(null)
+const { layout: colLayout, frame: colFrame } = useChatColumn(mainEl)
+const { asideCollapsed, toggleAsideCollapsed } = useAsideState()
+const asideEl = ref<HTMLElement | null>(null)
+function onGutterWheel(e: WheelEvent) {
+  const el = flow.value
+  if (e.ctrlKey || !el) return
+  const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * el.clientHeight : e.deltaY
+  if (!dy) return
+  el.scrollTop += dy
+  e.preventDefault()
+}
+// 收起态的 rail 上点某一节的图标 = 展开右栏并滚到那一节（与对话页 rail 上点页签图标同一种做法）。
+async function openAsideAt(section: string) {
+  if (asideCollapsed.value) toggleAsideCollapsed()
+  await nextTick()
+  asideEl.value?.querySelector<HTMLElement>(`[data-sec="${section}"]`)?.scrollIntoView({ block: 'start' })
+}
 async function scrollToEnd() {
   await nextTick()
   if (flow.value) flow.value.scrollTop = flow.value.scrollHeight
@@ -350,11 +373,13 @@ const searchHits = computed(() => group.value.messages.filter((m) => m.kind === 
 </script>
 
 <template>
-  <div class="gp" data-testid="group-pane">
-    <section class="gp-main">
+  <section class="wb-main gp" data-testid="group-pane">
+    <div class="gp-body conv-body">
+    <section ref="mainEl" class="gp-main" :class="`lay-${colLayout.mode}`" :style="colFrame" data-testid="group-main" :data-layout="colLayout.mode">
       <header class="gp-head">
+        <div class="gp-col gp-head-in" data-testid="group-head-col">
         <div class="hl">
-          <div class="title"><i class="wb-ico" style="--src: url(/icons/wb/group.svg)" aria-hidden="true"></i>{{ group.name }}</div>
+          <div class="title" :title="group.name"><i class="wb-ico" style="--src: url(/icons/wb/group.svg)" aria-hidden="true"></i><span class="tn">{{ group.name }}</span></div>
           <div class="sub">
             <span class="pill" :class="statePill.cls">{{ statePill.text }}</span>
             <span v-if="group.topic" class="topic">{{ g('groups.head.topic', { topic: group.topic.title }) }}</span>
@@ -365,20 +390,24 @@ const searchHits = computed(() => group.value.messages.filter((m) => m.kind === 
             <i class="wb-ico" style="--src: url(/icons/wb/search.svg)" aria-hidden="true"></i>
           </button>
           <template v-if="topicState === 'discussing' || topicState === 'paused'">
-            <button type="button" class="btn" @click="togglePause">
+            <button type="button" class="btn" :aria-label="topicState === 'paused' ? g('groups.head.resume') : g('groups.head.pause')" @click="togglePause">
               <span class="ic" :style="{ '--ic': topicState === 'paused' ? 'url(/icons/groups/play.svg)' : 'url(/icons/groups/pause.svg)' }" />
-              {{ topicState === 'paused' ? g('groups.head.resume') : g('groups.head.pause') }}
+              <span class="bt">{{ topicState === 'paused' ? g('groups.head.resume') : g('groups.head.pause') }}</span>
             </button>
-            <button type="button" class="btn" data-testid="group-end" @click="endOpen = true">
-              <span class="ic" style="--ic: url(/icons/groups/flag.svg)" />{{ g('groups.head.end') }}
+            <button type="button" class="btn" data-testid="group-end" :aria-label="g('groups.head.end')" @click="endOpen = true">
+              <span class="ic" style="--ic: url(/icons/groups/flag.svg)" /><span class="bt">{{ g('groups.head.end') }}</span>
             </button>
           </template>
           <button v-else-if="topicState === 'ended'" type="button" class="btn" @click="openMinutes(lastMinutes)">{{ g('groups.aside.minutes') }}</button>
           <button v-if="topicState === 'ended'" type="button" class="btn primary" @click="openTopic">{{ g('groups.head.newTopic') }}</button>
         </div>
+        </div>
       </header>
 
-      <div ref="flow" class="gp-flow">
+      <!-- 与对话页同一种滚动：滚动元素只占「左侧留白 + 对话栏」那么宽，滚动条贴在栏右边缘；右侧留白单独一层，滚轮转给消息流。 -->
+      <div class="gp-flowwrap">
+      <div ref="flow" class="gp-flow" data-testid="group-flow">
+        <div class="gp-col gp-flow-in" data-testid="group-flow-col">
         <template v-for="r in rows" :key="r.key">
           <div v-if="r.kind === 'skips'" class="sysline">{{ r.names.length > 1 ? g('groups.msg.skippedMany', { names: r.names.join('、') }) : g('groups.msg.skipped', { name: r.names[0] }) }}</div>
           <div v-else-if="r.m.kind === 'system'" class="sysline">{{ sysText(r.m) }}</div>
@@ -416,8 +445,13 @@ const searchHits = computed(() => group.value.messages.filter((m) => m.kind === 
             </div>
           </div>
         </template>
+        </div>
+      </div>
+      <div class="gp-gutter" @wheel="onGutterWheel" />
       </div>
 
+      <div class="gp-foot">
+      <div class="gp-col" data-testid="group-compose-col">
       <div class="gp-compose" :class="{ off: closed }">
         <div v-if="atOpen" class="atpop">
           <button v-for="m in group.members" :key="m.memberId" type="button" @click="insertAt(m)">
@@ -433,10 +467,23 @@ const searchHits = computed(() => group.value.messages.filter((m) => m.kind === 
           <button type="button" class="btn primary" :disabled="!draft.trim() || closed" @click="send">{{ g('groups.composer.send') }}</button>
         </div>
       </div>
+      </div>
+      </div>
     </section>
 
-    <aside class="gp-aside">
-      <section>
+    <aside ref="asideEl" class="gp-aside conv-aside" :class="{ collapsed: asideCollapsed }" data-testid="group-aside" :data-collapsed="asideCollapsed ? '1' : '0'">
+      <div v-if="asideCollapsed" class="gp-rail">
+        <button type="button" class="rail-btn" data-testid="group-aside-expand" :title="t('aside.expand')" :aria-label="t('aside.expand')" @click="toggleAsideCollapsed"><ChevronIcon :size="15" dir="left" /></button>
+        <button type="button" class="rail-btn" :title="g('groups.aside.members')" :aria-label="g('groups.aside.members')" @click="openAsideAt('members')"><span class="ic" style="--ic: url(/icons/wb/group.svg)" /></button>
+        <button v-if="group.topic" type="button" class="rail-btn" :title="g('groups.aside.topic')" :aria-label="g('groups.aside.topic')" @click="openAsideAt('topic')"><span class="ic" style="--ic: url(/icons/groups/flag.svg)" /></button>
+        <button type="button" class="rail-btn" :title="g('groups.aside.files')" :aria-label="g('groups.aside.files')" @click="openAsideAt('files')"><span class="ic" style="--ic: url(/icons/groups/file.svg)" /></button>
+      </div>
+      <template v-else>
+      <div class="gp-aside-head">
+        <button type="button" class="aside-collapse" data-testid="group-aside-collapse" :title="t('aside.collapse')" :aria-label="t('aside.collapse')" @click="toggleAsideCollapsed"><ChevronIcon :size="16" dir="right" /></button>
+      </div>
+      <div class="gp-aside-scroll">
+      <section data-sec="members">
         <div class="sh">
           <span>{{ g('groups.aside.members') }}</span>
           <button type="button" class="lnk" data-testid="group-add-member" @click="openPick">+ {{ g('groups.aside.addMember') }}</button>
@@ -468,7 +515,7 @@ const searchHits = computed(() => group.value.messages.filter((m) => m.kind === 
         </div>
       </section>
 
-      <section v-if="group.topic">
+      <section v-if="group.topic" data-sec="topic">
         <div class="sh">
           <span>{{ g('groups.aside.topic') }}</span>
           <button v-if="topicState !== 'ended'" type="button" class="lnk" @click="rulesOpen = true">{{ g('groups.aside.editRules') }}</button>
@@ -482,7 +529,7 @@ const searchHits = computed(() => group.value.messages.filter((m) => m.kind === 
         <div class="kv"><span>{{ g('groups.aside.rules') }}</span><span>{{ g('groups.aside.rulesValue', { n: group.maxChars }) }}</span></div>
       </section>
 
-      <section>
+      <section data-sec="files">
         <div class="sh">
           <span>{{ g('groups.aside.files') }}</span>
           <button type="button" class="lnk" @click="filesOpen = true">{{ g('groups.aside.filesMore', { n: group.files.length }) }}</button>
@@ -500,7 +547,10 @@ const searchHits = computed(() => group.value.messages.filter((m) => m.kind === 
           <span class="fn">{{ p.title }}</span><span class="fv">{{ p.endedAt }}</span>
         </button>
       </section>
+      </div>
+      </template>
     </aside>
+    </div>
 
     <!-- 拉人进群：默认新开对话（电脑 → 智能体 → 模型 → 思考深度 + 角色与要求），次要方式从进行中的对话里选 -->
     <GroupModal :open="pickOpen" :title="g('groups.pick.title')" wide tall @close="pickOpen = false">
@@ -596,17 +646,38 @@ const searchHits = computed(() => group.value.messages.filter((m) => m.kind === 
         </div>
       </div>
     </GroupModal>
-  </div>
+  </section>
 </template>
 
 <style scoped>
-/* 与「会话」页主区同一套骨架：左边内容直接放在页面底色上，右边详情是一块卡片（同 .ac-details-panel）。 */
-.gp { display: grid; grid-template-columns: minmax(0, 1fr) minmax(272px, 316px); gap: 12px; flex: 1 1 auto; min-width: 0; min-height: 0; color: var(--ink); }
-.gp-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.gp-aside { min-width: 0; min-height: 0; overflow-y: auto; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper-2); display: flex; flex-direction: column; gap: 16px; }
-.gp-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 4px 10px; border-bottom: 1px solid var(--line); }
-.hl { min-width: 0; }
-.title { display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 600; }
+/* 与对话页同一套骨架（styles/convFrame.css）：主栏 + 可收成 rail 的右栏。主栏里的页头、消息、输入框都排在对话栏（.gp-col）里，
+   对话栏的宽度、居中与左右留白取 chat/chatColumn.ts，和对话页的对话栏逐像素对齐；右栏样子同对话页右栏（SessionAside）。 */
+.gp { flex: 1 1 auto; color: var(--ink); }
+.gp-main { background: var(--paper); }
+.gp-main { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
+.gp-col { box-sizing: border-box; width: var(--chv-col); margin-left: var(--chv-x); padding: 0 var(--chv-pad); }
+.gp-aside { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 12px 14px; overflow: hidden; background: var(--paper-2); border-left: 1px solid var(--line); box-sizing: border-box; }
+.gp-aside.collapsed { padding: 10px 4px; align-items: center; }
+.gp-aside-head { display: flex; flex: none; margin-bottom: 6px; }
+.gp-aside-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; }
+.gp-rail { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.aside-collapse { margin-left: auto; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border: none; background: transparent; color: var(--ink-faint); border-radius: 8px; cursor: pointer; transition: color 0.12s, background 0.12s; }
+.aside-collapse:hover { color: var(--azure); background: var(--paper-3); }
+.aside-collapse:focus-visible, .rail-btn:focus-visible { outline: 2px solid var(--azure-soft); outline-offset: 1px; }
+.rail-btn { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line); background: var(--paper-2); color: var(--ink-faint); border-radius: 7px; cursor: pointer; transition: color 0.12s, border-color 0.12s, background 0.12s; }
+.rail-btn:hover { color: var(--azure); border-color: var(--azure-soft); }
+.rail-btn .ic { width: 14px; height: 14px; }
+.gp-head { flex: none; padding: 12px 0 10px; border-bottom: 1px solid var(--line); }
+.gp-head-in { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+/* 主栏窄时（对话栏占满的那一档以下再窄）：页头按钮只留图标，群名一行放不下就省略，不把名字挤成一字一行。 */
+.gp-main { container-type: inline-size; container-name: gpmain; }
+@container gpmain (max-width: 480px) {
+  .hr .btn .bt { display: none; }
+  .hr .btn { width: 30px; padding: 0; justify-content: center; }
+}
+.hl { flex: 1 1 auto; min-width: 0; }
+.title { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 16px; font-weight: 600; }
+.title .tn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .title .wb-ico { width: 16px; height: 16px; color: var(--ink-2); }
 .sub { display: flex; align-items: center; gap: 8px; margin-top: 4px; font-size: 13px; color: var(--ink-2); min-width: 0; }
 .topic { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -623,12 +694,17 @@ const searchHits = computed(() => group.value.messages.filter((m) => m.kind === 
 .btn .wb-ico { width: 15px; height: 15px; }
 .ic { display: inline-block; width: 15px; height: 15px; background: currentColor; -webkit-mask: var(--ic) center / contain no-repeat; mask: var(--ic) center / contain no-repeat; flex: none; }
 
-.gp-flow { flex: 1; min-height: 0; overflow: auto; padding: 16px 6px; display: flex; flex-direction: column; gap: 14px; }
+.gp-flowwrap { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.gp-flow { flex: 1; min-height: 0; width: calc(var(--chv-x) + var(--chv-col)); overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.gp-main.lay-full .gp-flow { width: 100%; }
+.gp-gutter { position: absolute; top: 0; bottom: 0; left: calc(var(--chv-x) + var(--chv-col)); right: 0; }
+.gp-main.lay-full .gp-gutter { display: none; }
+.gp-flow .gp-flow-in { width: auto; display: flex; flex-direction: column; gap: 14px; padding-top: 20px; padding-bottom: 24px; }
 .sysline { align-self: center; max-width: 80%; font-size: 12px; color: var(--ink-2); padding: 2px 10px; border-radius: 999px; background: var(--paper-3); text-align: center; text-wrap: balance; }
 .msg { display: flex; gap: 10px; max-width: min(86%, 720px); }
 .bd { min-width: 0; flex: 1; }
-.mh { display: flex; align-items: baseline; gap: 6px; font-size: 13px; }
-.who { font-weight: 600; }
+.mh { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; font-size: 13px; }
+.who { font-weight: 600; white-space: nowrap; }
 .where { color: var(--gt-meta); font-size: 12px; }
 .mh .at { margin-left: 8px; color: var(--gt-meta); font-size: 12px; }
 .tx { margin-top: 3px; line-height: 1.65; color: var(--ink); text-wrap: pretty; }
@@ -649,7 +725,8 @@ const searchHits = computed(() => group.value.messages.filter((m) => m.kind === 
 .mention { color: var(--gt-accent); background: var(--azure-wash); border-radius: 4px; box-shadow: 0 0 0 1px var(--azure-wash); }
 .tag { font-size: 11px; color: var(--gt-accent); background: var(--azure-wash); padding: 0 6px; border-radius: 6px; }
 
-.gp-compose { position: relative; margin: 0 0 2px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--paper-2); }
+.gp-foot { flex: none; padding: 4px 0 14px; }
+.gp-compose { position: relative; border: 1px solid var(--line-2); border-radius: 12px; background: var(--paper-2); }
 .gp-compose textarea { width: 100%; border: 0; background: none; color: var(--ink); resize: none; padding: 10px 12px; box-sizing: border-box; font: inherit; outline: none; }
 .gp-compose textarea::placeholder { color: var(--ink-faint); }
 .cbar { display: flex; align-items: center; gap: 8px; padding: 0 8px 8px; }
@@ -711,8 +788,4 @@ const searchHits = computed(() => group.value.messages.filter((m) => m.kind === 
 .hits { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; overflow: auto; }
 .hit { font-size: 13px; line-height: 1.6; padding: 6px 8px; border-radius: 8px; background: var(--paper-2); }
 
-@media (max-width: 1100px) {
-  .gp { grid-template-columns: minmax(0, 1fr); }
-  .gp-aside { display: none; }
-}
 </style>

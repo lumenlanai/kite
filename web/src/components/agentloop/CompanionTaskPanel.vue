@@ -4,6 +4,7 @@
 // 页头（CompanionHead，PENDING 52 方案 A）讲清它是谁（主对话 / 任务对话 / 已交接）、在哪台机器、为了什么、最近一条进展；
 // 主对话再加智能体额度、上下文用量与「交接」。看哪一种，由账号的使用方式决定，页上没有「终端 / 对话」开关。
 import { computed, ref, watch } from 'vue'
+import '../../styles/convFrame.css'
 import CompanionHead from './CompanionHead.vue'
 import ActionRenameDialog from './ActionRenameDialog.vue'
 import SessionStage from '../SessionStage.vue'
@@ -133,7 +134,7 @@ watch(
         </template>
       </div>
     </Teleport>
-    <div class="ctp-body">
+    <div class="ctp-body conv-body">
       <div class="ctp-term" data-testid="conv-terminal">
         <!-- 已结束的对话一律是只读记录（终端模式下同样）；能不能继续由记录栏现查。 -->
         <ChatPane v-if="sessionEnded" :session="session" source="record" :record-main="role === 'main'" />
@@ -144,7 +145,7 @@ watch(
         <ChatPane v-else-if="showChat" :session="session" />
         <SessionStage v-else :session="session" :bar-target="barTarget" :chat-switch="chatMountable(session, sessionMachine)" />
       </div>
-      <SessionAside class="ctp-aside" :session="session" @upgraded="store.refreshRecords()" />
+      <SessionAside class="ctp-aside conv-aside" :session="session" @upgraded="store.refreshRecords()" />
     </div>
   </section>
 </template>
@@ -154,33 +155,7 @@ watch(
 .ctp-bar { display: flex; flex: none; align-items: center; justify-content: flex-end; flex-wrap: nowrap; gap: 6px; }
 .ctp-more { gap: 4px; }
 .ctp-more-caret { width: 12px; height: 12px; }
-/* 终端占主视口；右栏固定窄条宽度、可收成一条 rail。窄的时候展开的右栏浮在终端右侧，不把终端挤成一条。 */
-.ctp-body {
-  position: relative;
-  flex: 1 1 auto;
-  min-height: 0;
-  display: flex;
-  container-type: inline-size;
-  container-name: ctpbody;
-}
-.ctp-aside {
-  flex: none;
-  width: clamp(280px, 24%, 340px);
-  min-height: 0;
-}
-.ctp-aside[data-collapsed='1'] { width: 44px; }
-@container ctpbody (max-width: 760px) {
-  .ctp-aside:not([data-collapsed='1']) {
-    position: absolute;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 4;
-    width: min(320px, 92%);
-    box-shadow: -14px 0 30px -18px rgba(var(--shadow-rgb), 0.6);
-  }
-  .ctp-aside[data-collapsed='1'] { width: 40px; }
-}
+/* 终端占主视口；右栏可收成一条 rail。主区骨架与右栏宽度在 styles/convFrame.css（群聊共用）。 */
 .ctp {
   display: flex;
   flex-direction: column;

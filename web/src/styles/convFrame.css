@@ -1,0 +1,30 @@
+/* 对话页与群聊共用的主区骨架：左边是对话栏所在的主栏，右边是可收成一条 rail 的右栏。
+   右栏宽度只在这里定；收起 / 展开的记忆见 composables/useAsideState.ts（两处共用同一份，收起一边另一边跟着收），
+   所以同一个窗口宽度下，对话页的对话区与群聊的主栏一样宽，对话栏的左右边界也就一样。
+   窄的时候展开的右栏浮在主栏右侧，不把主栏挤成一条。 */
+.conv-body {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  container-type: inline-size;
+  container-name: convbody;
+}
+.conv-aside {
+  flex: none;
+  width: clamp(280px, 24%, 340px);
+  min-height: 0;
+}
+.conv-aside[data-collapsed='1'] { width: 44px; }
+@container convbody (max-width: 760px) {
+  .conv-aside:not([data-collapsed='1']) {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 4;
+    width: min(320px, 92%);
+    box-shadow: -14px 0 30px -18px rgba(var(--shadow-rgb), 0.6);
+  }
+  .conv-aside[data-collapsed='1'] { width: 40px; }
+}
