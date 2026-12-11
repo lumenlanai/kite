@@ -116,6 +116,13 @@ const credLine = computed(() => {
     default: return t('ops.add.credRow.none', { ...vault, vendor: name.value })
   }
 })
+// 说明折成两行时末行不只剩一两个字：英文末尾两个词、中文末尾四个字绑在一起不拆行。
+const credLineParts = computed<[string, string]>(() => {
+  const s = credLine.value
+  if (/\p{Script=Han}/u.test(s)) { const cut = Math.max(0, s.length - 4); return [s.slice(0, cut), s.slice(cut)] }
+  const words = s.split(' ')
+  return words.length > 3 ? [`${words.slice(0, -2).join(' ')} `, words.slice(-2).join(' ')] : ['', s]
+})
 // 主按钮的文字与去向：从「继续」进云服务器那一步，其余都进选择那一步。
 const credPrimary = computed<{ label: string; stage: 'bind' | 'server'; pri: boolean } | null>(() => {
   const vault = vaultParams()
@@ -367,7 +374,7 @@ const name = computed(() => lt(entry.value?.name))
                 <div class="acd-credrow" data-testid="ops-add-cred" :data-state="credState">
                   <div class="acd-credtxt">
                     <template v-if="credHead"><b>{{ credHead }}</b><span v-if="credLine">{{ credLine }}</span></template>
-                    <span v-else>{{ credLine }}</span>
+                    <span v-else>{{ credLineParts[0] }}<span class="acd-keep">{{ credLineParts[1] }}</span></span>
                   </div>
                   <div v-if="credPrimary" class="acd-credbtns">
                     <button v-if="credState === 'failed'" type="button" class="acd-btn sm" data-testid="ops-add-cred-retry" :disabled="busy" @click="loadCounts">{{ t('ops.add.credRow.retry') }}</button>
@@ -476,8 +483,9 @@ const name = computed(() => lt(entry.value?.name))
 .acd-credrow { display: flex; align-items: center; gap: 12px; height: 62px; overflow: hidden; padding: 8px 10px 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); box-sizing: border-box; }
 .acd-credtxt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 13px; line-height: 1.5; }
 .acd-credtxt b { font-weight: 600; color: var(--teal-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.acd-credtxt span { font-size: 12px; color: var(--ink-2); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; text-wrap: pretty; }
+.acd-credtxt > span { font-size: 12px; color: var(--ink-2); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; text-wrap: pretty; }
 .acd-credtxt b + span { -webkit-line-clamp: 1; }
+.acd-keep { white-space: nowrap; }
 .acd-btn.sm { min-height: 28px; padding: 2px 12px; flex: none; }
 .acd-credbtns { display: flex; align-items: center; gap: 8px; flex: none; }
 /* 选择凭据那一步：弹框里只有框这一个滚动区域，外层不再出滚动条。 */

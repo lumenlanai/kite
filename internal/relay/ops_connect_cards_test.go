@@ -13,7 +13,7 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
-// 判据（运维接入「先选已有凭据」设计 §5.2）：智能体请用户连接服务时，同一会话对同一服务的重复请求只得到同一张卡
+// 判据：智能体请用户连接服务时，同一会话对同一服务的重复请求只得到同一张卡
 // （并发也只落一张），不同会话各一张；服务启用后服务端把这些卡结清，之后再请求得到新卡（卡号后缀加一）。
 
 func opsConnectRequest(t *testing.T, app *App, who mcpCaller, catalogID string) string {

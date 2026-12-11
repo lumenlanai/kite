@@ -6,7 +6,7 @@ import { dismissToast, useToasts } from '../../composables/useToast'
 import { useWebCapsStore } from '../../stores/webCaps'
 import type { OpsCatalogEntry, OpsConnection } from '../../wire/events'
 
-// 判据（运维接入「先选已有凭据」设计 §2.1、§8 T1）：「添加服务」弹框里凭据一行先读保管应用里可用的凭据数量（选定服务时只发一次，切换服务取消上一次），
+// 判据：「添加服务」弹框里凭据一行先读保管应用里可用的凭据数量（选定服务时只发一次，切换服务取消上一次），
 // 框里选好并允许后收到 bound，一行变成已选好；启用请求体恰好是绑定编号（云服务器类另带登录公钥）；
 // 启用失败分三类：网络类可原样再点、绑定失效要重新选、待接入过期要从头再来；启用成功但权限没存上时只重试存权限。
 // 框消息的形态取自密钥保管应用 frameEnvelope 对 bound 的输出（见 frameProtocol.test.ts）。
@@ -32,7 +32,8 @@ const entry = (id: string, name: string, fields: number, cloudServers = false): 
 const cloudflare = entry('cloudflare', 'Cloudflare', 1)
 const aliyun = entry('aliyun', '阿里云', 2, true)
 const conn = (over: Partial<OpsConnection> = {}): OpsConnection => ({
-  serviceId: 'svc_pending', catalogId: 'cloudflare', name: 'Cloudflare', account: 'acct', scope: 'user', health: 'ok', writeMode: 'direct', ...over,
+  serviceId: 'svc_pending', catalogId: 'cloudflare', name: 'Cloudflare', account: 'acct', scope: 'user', health: 'ok', writeMode: 'direct',
+  policy: { read: 'direct', write: 'direct', cost: 'ask', delete: 'ask', unrated: 'ask' }, policyEditable: true, ...over,
 })
 const counts = (matched: number, untagged: number) => ({ matched, untagged })
 const countsMock = vi.mocked(mcpApi.opsCredentialCounts)

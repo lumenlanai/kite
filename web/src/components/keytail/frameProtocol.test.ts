@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { LEGACY_OUTCOMES, parseFrameMessage } from './frameProtocol'
 
-// 判据（运维接入「先选已有凭据」设计 §4.3）：密钥保管应用在运维绑定框里选好并允许后发 result/bound，
+// 判据：密钥保管应用在运维绑定框里选好并允许后发 result/bound，
 // 键集合恰好是 v、ch、type、outcome、bindingId，外加可选的 credentialId；多一个键或少一个必填键整条丢弃。
-// 夹具形态取自密钥保管应用 frameEnvelope 对 bound 的输出（与设计 §4.3 的键集合一致）。
+// 夹具形态取自密钥保管应用 frameEnvelope 对 bound 的输出。
 const ORIGIN = 'https://keytail.example'
 const SOURCE = {}
 const CH = 'ch_test_channel_0123456789'

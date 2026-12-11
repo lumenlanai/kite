@@ -15,13 +15,13 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
-// 判据（运维接入「先选已有凭据」设计 §3.3、§5、§8 T3）：
+// 判据：运维接入时先选保管应用里已有的凭据——
 //   - 智能体工具 kite_list_ops_credentials 按服务分页列出凭据（只有编号、名称、适用程度），单页 50 条，游标原样透传；
 //   - kite_connect_ops_service 带 credentialId 时先核对：scope 必须是 user、对端支持、查得到且适用，卡上带这一份的编号 / 名称 / 适用程度；
 //     不同的凭据各一张卡、同一份只一张；核对不过不开卡；
 //   - 弹框读取入口 POST /v1/ops/credentials：只计数，或带 credentialId 时计数加单条，查不到统一为 null；
 //   - 凭据编号（c_…）不能当绑定编号去启用连接。
-// 对端用桩实现：它按设计 §4 的三种请求模式回答，记下收到的每一次查询。
+// 对端用桩实现：它按真实对端的三种请求（只计数、计数加单条、分页列出）回答，记下收到的每一次查询。
 
 type opsChooserFixture struct {
 	ext.RelayPlugin

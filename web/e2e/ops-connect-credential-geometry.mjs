@@ -2,7 +2,7 @@
 //   凭据一行在各状态下恒为 62px；读取失败 / 保管应用没响应的提示是浮层，提示出现与消失前后弹框各区块位置和高度不变；
 //   嵌入框打不开时，退路替换的是框所在区域，高度不变；选择那一步弹框内只有一个滚动容器；底部按钮完整可见、能用键盘聚焦；
 //   凭据一行的说明中英文末行不只剩一个字。1280×720、390×844、844×390 三种视口，浅色中文与深色英文各一。
-// 页面是 dev server 的 mock 环境（/ops?mock=1；运维接口、密钥保管应用的嵌入页由本脚本拦截供数）。
+// 页面是 dev server 的 mock 环境（/ops?mock=1；运维接口——目录、概览、记录、建待绑定连接与删除——和密钥保管应用的嵌入页由本脚本拦截供数）。
 // 用法：pnpm dev --host 127.0.0.1 --port 5763 --strictPort & ，再
 //   PLAYWRIGHT_CORE_MODULE=<playwright-core/index.mjs> BASE_URL=http://127.0.0.1:5763 GATE_OUT=<目录> node e2e/ops-connect-credential-geometry.mjs
 import { mkdir, writeFile } from 'node:fs/promises'
@@ -27,7 +27,7 @@ const watchdog = setTimeout(async () => {
 }, 10 * 60_000)
 
 const SIZES = { desktop: { width: 1280, height: 720 }, phone: { width: 390, height: 844 }, landscape: { width: 844, height: 390 } }
-// 嵌入框的高度取密钥保管应用选择面板的设计值：高视口 478，横屏手机 286（见设计 §2.3）。
+// 嵌入框的高度取密钥保管应用选择面板的实际高度：高视口 478，横屏手机 286。
 const FRAME_H = { desktop: 478, phone: 478, landscape: 286 }
 const COMBOS = [['light', 'zh'], ['dark', 'en']]
 const LANGS = { zh: 'zh-CN', en: 'en-US' }
@@ -64,6 +64,13 @@ async function session(size, theme, lang, query, frameMode, body) {
   await page.route('**/ops/catalog', (r) => r.fulfill(json({ entries: CATALOG })))
   await page.route('**/ops/overview**', (r) => r.fulfill(json({ connections: [] })))
   await page.route('**/ops/calls**', (r) => r.fulfill(json({ calls: [] })))
+  // 点「选择 / 新建」时弹框先建一条待绑定的连接（POST /ops/connections），关框时删掉它（DELETE /ops/connections/:id）。
+  await page.route((u) => /\/ops\/connections(\/[^/:]+)?$/.test(u.pathname), (r) => {
+    const m = r.request().method()
+    if (m === 'POST') return r.fulfill(json({ serviceId: 'svc_gate_pending' }))
+    if (m === 'DELETE') return r.fulfill({ status: 204, body: '' })
+    return r.fallback()
+  })
   await page.route(`${KEYTAIL}/**`, (r) => r.fulfill({ status: 200, contentType: 'text/html', body: stubHtml(FRAME_H[size], frameMode) }))
   try {
     await page.goto(`${base}/ops?mock=1${query}`, { waitUntil: 'load' })
