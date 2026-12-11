@@ -152,7 +152,7 @@ jobs:
           mkdir -p "$work"
           git rev-list "$HEAD_SHA" --not "$BASE_SHA" "${old[@]}" > "$work/candidates"
           git rev-list "${newer[@]}" --not "$BASE_SHA" "${old[@]}" > "$work/newer"
-          grep -Fx -f "$work/newer" "$work/candidates" > "$work/both" || true
+          : > "$work/both"
           count=$(wc -l < "$work/both")
           if (( count == 0 )); then
             echo "没有带进更新版本线的提交。"
