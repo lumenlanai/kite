@@ -1,0 +1,16 @@
+/*
+ * 群聊相关界面的文字色：只是现有令牌的别名，不新造色值。
+ * 浅色下 --ink-faint、--azure-ink、--gold-ink、--teal-ink、--verm-ink 在小字上过不了 WCAG AA（实测 2.6–4.4），
+ * 所以小字一律落到两套主题都 ≥ 4.5 的令牌上；颜色语义交给底色、描边和状态点表达。
+ */
+:root {
+  --gt-meta: var(--ink-2);
+  --gt-accent: var(--azure-ink);
+  --gt-warn: var(--gold-ink);
+  --gt-bad: var(--verm-ink);
+}
+:root[data-theme='light'] {
+  --gt-accent: var(--azure-strong);
+  --gt-warn: var(--ink);
+  --gt-bad: var(--ink);
+}

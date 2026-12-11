@@ -35,6 +35,8 @@ export interface WebCapsPatch {
   voice?: boolean
   notificationCenter?: boolean
   teamBundle?: boolean
+  groups?: boolean
+  projectPlans?: boolean
 }
 
 function validPrice(p: unknown): p is ContainerPrice {
@@ -70,6 +72,9 @@ export const useWebCapsStore = defineStore('webCaps', () => {
   const voice = ref(true)
   const notificationCenter = ref(true)
   const teamBundle = ref(true)
+  // 群聊与项目预案：relay 明说有才出入口（新建菜单里的「群聊」、知识 → 文档里的项目预案）；没问到按「没有」。
+  const groups = ref(false)
+  const projectPlans = ref(false)
 
   function apply(p: WebCapsPatch) {
     settled = true
@@ -87,6 +92,8 @@ export const useWebCapsStore = defineStore('webCaps', () => {
     if (typeof p.voice === 'boolean') voice.value = p.voice
     if (typeof p.notificationCenter === 'boolean') notificationCenter.value = p.notificationCenter
     if (typeof p.teamBundle === 'boolean') teamBundle.value = p.teamBundle
+    if (typeof p.groups === 'boolean') groups.value = p.groups
+    if (typeof p.projectPlans === 'boolean') projectPlans.value = p.projectPlans
   }
 
   /**
@@ -101,6 +108,10 @@ export const useWebCapsStore = defineStore('webCaps', () => {
       mcpCredentialVault.value = !off
       // ?mcpScopes=org,team,user 看放宽后的样子；默认只允许组织层（团队版的默认值）；?mcpCaps=off 一层都不允许。
       mcpPrivateScopes.value = off ? [] : scopeList((new URLSearchParams(location.search).get('mcpScopes') ?? 'org').split(','))
+      // ?groupsCaps=off 看群聊与项目预案入口都没有的样子。
+      const groupsOff = new URLSearchParams(location.search).get('groupsCaps') === 'off'
+      groups.value = !groupsOff
+      projectPlans.value = !groupsOff
       ops.value = true // 开发示例环境里运维页与入口一直开着（接口由视觉门脚本拦截供数）
       if (settled) return
       const { mockContainerFeatureScenarios } = await import('../api/containersMock')
@@ -113,7 +124,7 @@ export const useWebCapsStore = defineStore('webCaps', () => {
       const token = await accessToken()
       const resp = await fetch(`${config.apiBase}/features`, { headers: { Authorization: `Bearer ${token}` } })
       if (!resp.ok) throw new Error('features')
-      const data = (await resp.json()) as Partial<ContainerFeatures> & { mcpMachineEgress?: boolean; mcpCredentialVault?: boolean; mcpPrivateScopes?: unknown; ops?: boolean; voice?: boolean; notificationCenter?: boolean; teamBundle?: boolean }
+      const data = (await resp.json()) as Partial<ContainerFeatures> & { mcpMachineEgress?: boolean; mcpCredentialVault?: boolean; mcpPrivateScopes?: unknown; ops?: boolean; voice?: boolean; notificationCenter?: boolean; teamBundle?: boolean; groups?: boolean; projectPlans?: boolean }
       cloudServers.value = data.cloudServers === true
       dshContainers.value = data.dshContainers === true
       containerPlatform.value = data.containerPlatform === true
@@ -129,6 +140,8 @@ export const useWebCapsStore = defineStore('webCaps', () => {
       if (typeof data.voice === 'boolean') voice.value = data.voice
       if (typeof data.notificationCenter === 'boolean') notificationCenter.value = data.notificationCenter
       if (typeof data.teamBundle === 'boolean') teamBundle.value = data.teamBundle
+      groups.value = data.groups === true
+      projectPlans.value = data.projectPlans === true
     } catch {
       cloudServers.value = false
       dshContainers.value = false
@@ -138,8 +151,10 @@ export const useWebCapsStore = defineStore('webCaps', () => {
       mcpCredentialVault.value = false
       mcpPrivateScopes.value = []
       ops.value = false
+      groups.value = false
+      projectPlans.value = false
     }
   }
 
-  return { cloudServers, dshContainers, containerPlatform, platformModelFiling, containerPrice, containerAgents, containerPower, mcpMachineEgress, mcpCredentialVault, mcpPrivateScopes, ops, voice, notificationCenter, teamBundle, apply, load }
+  return { cloudServers, dshContainers, containerPlatform, platformModelFiling, containerPrice, containerAgents, containerPower, mcpMachineEgress, mcpCredentialVault, mcpPrivateScopes, ops, voice, notificationCenter, teamBundle, groups, projectPlans, apply, load }
 })

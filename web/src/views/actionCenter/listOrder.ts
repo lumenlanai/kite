@@ -3,6 +3,7 @@
 import type { ActionProject } from '../../api/actionCenter'
 import type { WorkflowRunSummary } from '../../api/workflows'
 import type { WorkGroup } from '../../stores/agentWork'
+import type { GroupView } from '../../wire/events'
 
 // sortAt：历史分组按「最近打开」排（没有就按 at）；卡片上显示的仍是 at（结束时间）。
 export type ListRow =
@@ -10,6 +11,7 @@ export type ListRow =
   | { kind: 'task'; key: string; at: string; sortAt?: string; task: WorkGroup }
   | { kind: 'workflow'; key: string; at: string; sortAt?: string; run: WorkflowRunSummary }
   | { kind: 'project'; key: string; at: string; sortAt?: string; project: ActionProject }
+  | { kind: 'group'; key: string; at: string; sortAt?: string; chat: GroupView }
 
 export const taskRow = (task: WorkGroup): ListRow => ({ kind: 'task', key: `task:${task.key}`, at: task.latest, sortAt: task.historyAt, task })
 export const workflowRow = (run: WorkflowRunSummary): ListRow => ({ kind: 'workflow', key: `workflow:${run.id}`, at: run.updatedAt, run })
@@ -30,6 +32,8 @@ export function compareNewestFirst(a: { at: string; sortAt?: string; key: string
 }
 
 export const termRow = (group: WorkGroup): ListRow => ({ kind: 'term', key: group.key, at: group.latest, group })
+// 群聊：和终端一样按时间插进同一列。
+export const chatRow = (chat: GroupView): ListRow => ({ kind: 'group', key: `group:${chat.groupId}`, at: chat.latestAt, chat })
 
 /** Insert by time while preserving the existing list's order, including priority rows. */
 export function mergeByTime<T extends { at: string; key: string }>(rows: T[], additions: T[]): T[] {

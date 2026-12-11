@@ -1,0 +1,134 @@
+// 群聊几何与对比度门（B1-D 设计 §7）：真浏览器里打开左栏的群聊卡片和群聊页，
+// ① 提示用浮层、不占位：发言失败弹出提示前、弹出时、消失后，左栏卡片、页头、消息区、输入区、成员行与右栏各块的位置与高度都不变；
+// ② 你发的话靠右、Esc 收起成员菜单；
+// ③ 浅色与深色下，新增文字对底色的对比度 ≥ 4.5（不含禁用的控件）。
+// 接口用 page.route 回夹具（页面是 dev server 的 mock=1 模式，群聊的数据只来自这里）。
+// 用法：BASE_URL、PLAYWRIGHT_CORE_MODULE、GATE_OUT。有断言失败时退出码为 1，失败清单与截图都在 GATE_OUT。
+import { mkdir, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+
+const origin = (process.env.BASE_URL || 'http://127.0.0.1:5763').replace(/\/+$/, '')
+const out = path.resolve(process.env.GATE_OUT || 'groups-gate')
+await mkdir(out, { recursive: true })
+const { chromium } = await import(process.env.PLAYWRIGHT_CORE_MODULE || 'playwright-core')
+const browser = await chromium.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-3d-apis'] })
+const failures = []
+let checks = 0
+const check = (ok, msg) => (checks++, ok || failures.push(msg))
+
+const NOW = new Date().toISOString()
+const member = (id, name, state, extra = {}) => ({ memberId: id, sessionId: `s_${id}`, machineId: 'm1', name, agent: 'claude', vendor: 'claude', state, offline: false, joinedAt: NOW, role: '', canInvite: false, joinState: '', ...extra })
+const GROUP = {
+  groupId: 'g1', name: '架构评审', purpose: '', maxChars: 200, nextSeq: 4, rev: 9, createdAt: NOW, latestAt: NOW, unread: 0,
+  members: [member('a', '小明', 'thinking'), member('b', '小红', 'queued', { waitingSince: NOW }), member('c', '阿杰', 'read'), member('d', '新人', 'joining', { joinState: 'starting' }), member('e', '老王', 'join_failed', { joinState: 'failed', joinFailCode: 'start_failed' })],
+  topic: { topicId: 't1', title: '要不要换队列', state: 'discussing', round: 2, maxRounds: 5, budgetUsd: 5, usedUsd: 1.2, usageMode: 'full', startedAt: NOW },
+}
+const msg = (seq, kind, authorKind, text, extra = {}) => ({ seq, topicId: 't1', kind, authorKind, text, truncated: false, toAll: authorKind === 'owner', at: NOW, ...extra })
+const MESSAGES = [
+  msg(1, 'system', 'system', '', { meta: { code: 'topic_start', title: '要不要换队列' } }),
+  msg(2, 'say', 'owner', '先说说各自倾向，不 @ 人就是问全群'),
+  msg(3, 'say', 'member', '我倾向换，理由是积压时更好扩', { authorMemberId: 'a' }),
+]
+const json = (body, status = 200) => ({ status, contentType: 'application/json', body: JSON.stringify(body) })
+
+// 以下送进页面执行的函数必须自包含。
+const measure = () => {
+  const q = (s) => [...document.querySelectorAll(s)].map((e) => { const r = e.getBoundingClientRect(); return [+r.left.toFixed(1), +(r.top + scrollY).toFixed(1), +r.width.toFixed(1), +r.height.toFixed(1)] })
+  return { card: q('[data-testid="ac-group-card"]'), head: q('.gp-head'), flow: q('.gp-flow'), compose: q('.gp-compose'), members: q('[data-testid="group-member"]'), aside: q('.gp-aside > section'), msgs: q('.gp-flow > *') }
+}
+const contrasts = (sels) => {
+  const parse = (s) => { const m = s.match(/[\d.]+/g)?.map(Number) ?? [0, 0, 0, 0]; return [m[0], m[1], m[2], m[3] ?? 1] }
+  const bgOf = (el) => {
+    const layers = []
+    for (let e = el; e; e = e.parentElement) { const c = parse(getComputedStyle(e).backgroundColor); if (c[3] > 0) layers.push(c); if (c[3] >= 0.99) break }
+    let base = [255, 255, 255]
+    for (const c of layers.reverse()) base = base.map((v, i) => c[i] * c[3] + v * (1 - c[3]))
+    return base
+  }
+  const L = (c) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 }; return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]) }
+  const res = []
+  for (const sel of sels) for (const el of document.querySelectorAll(sel)) {
+    if (el.disabled || !el.textContent.trim() || getComputedStyle(el).opacity === '0') continue
+    const fg = parse(getComputedStyle(el).color)
+    const bg = bgOf(el)
+    const mix = fg.slice(0, 3).map((v, i) => v * fg[3] + bg[i] * (1 - fg[3]))
+    const [a, b] = [L(mix), L(bg)]
+    res.push({ sel, text: el.textContent.trim().slice(0, 16), ratio: +((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)).toFixed(2) })
+  }
+  return res
+}
+const NEW_ELEMENTS = ['.gc-name b', '.gc-state', '.gc-last', '.gc-time', '.gp-head .title', '.gp-head .pill', '.gp-head .topic', '.msg .who', '.msg .where', '.msg .tx', '.mine-bubble', '.mine-meta', '.sysline', '.mem .mn', '.mem .where', '.mem .ms', '.mem .badge', '.kv span', '.sh span', '.file .fn', '.gp-compose .chint']
+
+for (const theme of ['light', 'dark']) {
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 860 }, locale: 'zh-CN', colorScheme: theme })
+  await ctx.addInitScript(([t]) => { try { localStorage.setItem('kite.theme', t); localStorage.setItem('kite.lang', 'zh') } catch { /* 无存储时按浏览器设置 */ } }, [theme])
+  const page = await ctx.newPage()
+  let sendFails = true
+  await page.route('**/api/groups**', (r) => {
+    const { pathname } = new URL(r.request().url())
+    const method = r.request().method()
+    if (method === 'POST' && pathname.endsWith('/messages')) return r.fulfill(sendFails ? json({ code: 'topic_not_open' }, 409) : json(msg(4, 'say', 'owner', '好', { toAll: true })))
+    if (pathname.endsWith('/messages')) return r.fulfill(json({ messages: MESSAGES }))
+    if (pathname.endsWith('/files')) return r.fulfill(json([]))
+    if (pathname.endsWith('/groups/g1')) return r.fulfill(json(GROUP))
+    return r.fulfill(json([GROUP]))
+  })
+  await page.route('**/api/plans**', (r) => r.fulfill(json([])))
+  try {
+    await page.goto(`${origin}/actions?mock=1`, { waitUntil: 'load' })
+    await page.getByTestId('ac-group-card').first().click({ timeout: 60_000 })
+    await page.getByTestId('group-pane').waitFor({ timeout: 20_000 })
+    await page.getByTestId('group-msg-mine').waitFor({ timeout: 10_000 })
+    await page.evaluate(() => document.fonts.ready)
+    await page.waitForTimeout(600)
+
+    // 成员的每一种状态都有一行；你发的话靠右、成员的靠左。
+    const pillsText = await page.getByTestId('group-member').evaluateAll((rs) => rs.map((r) => r.querySelector('[data-testid="group-member-pill"]')?.textContent?.trim() ?? ''))
+    check(JSON.stringify(pillsText) === JSON.stringify(['在想', '排队中', '已读', '入群中', '没开起来']), `${theme}: 成员状态胶囊不对 ${JSON.stringify(pillsText)}`)
+    const side = await page.evaluate(() => {
+      const f = document.querySelector('.gp-flow').getBoundingClientRect()
+      const mine = document.querySelector('[data-testid="group-msg-mine"] .mine-bubble').getBoundingClientRect()
+      const other = document.querySelector('[data-testid="group-msg"] .tx').getBoundingClientRect()
+      return { mineRight: f.right - mine.right, mineLeft: mine.left - f.left, otherLeft: other.left - f.left }
+    })
+    check(side.mineRight < 40 && side.mineLeft > side.otherLeft + 100, `${theme}: 你的发言没有靠右 ${JSON.stringify(side)}`)
+    await page.screenshot({ path: path.join(out, `${theme}-pane.png`) })
+
+    // 提示不占位：发送被拒 → 浮层提示出现 → 消失，前后版面一致，页内没有多出节点。
+    const before = JSON.stringify(await page.evaluate(measure))
+    const kids = await page.evaluate(() => document.querySelector('.gp-flow').children.length)
+    await page.getByTestId('group-draft').fill('这条会被拒')
+    await page.getByTestId('group-send').click()
+    await page.getByTestId('toast').first().waitFor({ timeout: 10_000 })
+    const during = JSON.stringify(await page.evaluate(measure))
+    check(during === before, `${theme}: 提示弹出时版面变了 ${before} → ${during}`)
+    check(await page.evaluate(() => !document.querySelector('.gp .toast')), `${theme}: 提示出现在页面内`)
+    await page.screenshot({ path: path.join(out, `${theme}-toast.png`) })
+    await page.getByTestId('toast').first().waitFor({ state: 'detached', timeout: 15_000 })
+    const after = JSON.stringify(await page.evaluate(measure))
+    check(after === before, `${theme}: 提示消失后版面变了 ${before} → ${after}`)
+    check((await page.evaluate(() => document.querySelector('.gp-flow').children.length)) === kids, `${theme}: 消息区多了节点`)
+    sendFails = false
+
+    // 成员菜单：Esc 收起。
+    await page.getByTestId('group-member-more').first().click()
+    await page.getByTestId('group-member-menu').waitFor({ timeout: 5000 })
+    await page.screenshot({ path: path.join(out, `${theme}-menu.png`) })
+    await page.keyboard.press('Escape')
+    await page.getByTestId('group-member-menu').waitFor({ state: 'detached', timeout: 5000 })
+
+    // 对比度。
+    const rs = await page.evaluate(contrasts, NEW_ELEMENTS)
+    check(rs.length >= 12, `${theme}: 量到的文字太少 ${rs.length}`)
+    for (const r of rs) check(r.ratio >= 4.5, `${theme}: ${r.sel}「${r.text}」对比度 ${r.ratio} < 4.5`)
+  } catch (e) {
+    failures.push(`${theme}: ${e.message}`)
+    await page.screenshot({ path: path.join(out, `${theme}-error.png`) }).catch(() => undefined)
+  }
+  await ctx.close()
+}
+await browser.close()
+await writeFile(path.join(out, 'result.json'), JSON.stringify({ checks, failures }, null, 2))
+console.log(`群聊几何门：${checks} 条断言，${failures.length} 条失败`)
+failures.forEach((f) => console.log(`  ✗ ${f}`))
+process.exit(failures.length ? 1 : 0)
