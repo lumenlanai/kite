@@ -88,4 +88,9 @@ it('状态来回切换时，芯片所在行的节点数与邻居内容不变，�
   // C5：最后一轮是读不出格式（浮层已展开）：胶囊写「额度暂不可用」，弹层写专门原因
   expect(chipText()).toBe('额度暂不可用')
   expect(document.querySelector('[data-testid="companion-quota-pop"]')!.textContent).toContain('读不出这一版智能体的额度')
+  // 判据 C3：Grok 没用 grok.com 账号登录——芯片写字（不留空白），浮层说怎么办，行结构不变。
+  await reply({ status: 'not_logged_in', errorCode: 'grok_login_required' })
+  expect(chipText()).toBe('额度无法获取')
+  expect(document.querySelector('[data-testid="companion-quota-pop"]')!.textContent).toContain('用 grok.com 账号登录 Grok')
+  expect(sides()).toEqual(before); expect(row.children.length).toBe(kids)
 })
