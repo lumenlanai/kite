@@ -5,7 +5,6 @@
 // 第二行是成员头像组（各自智能体的标识，头像各自带状态边）+ 话题状态，第三行是最新一条发言；话题结束后第三行换成纪要摘要的第一句。
 // 状态只改这几处已有位置的颜色与文字，不在卡片外加条。
 import './groupsTone.css'
-import './statusRing.css'
 import { computed } from 'vue'
 import { t, type TParams } from '../../i18n'
 import type { MessageKey } from '../../i18n/messages'
@@ -18,14 +17,13 @@ const props = defineProps<{ group: GroupSummary; selected: boolean; past?: boole
 const emit = defineEmits<{ pick: [] }>()
 const g = (key: string, p?: TParams) => t(key as MessageKey, p)
 
-// 状态点：在讨论 = 蓝（有人在想时呼吸）；用量或轮数到上限 = 金（要你来定）；你暂停的 = 灰；话题已结束 = 空心。
+// 卡片状态（只驱动第二行状态字的颜色）：在讨论 / 等你处理（用量或轮数到上限）/ 你暂停的 / 话题已结束。卡片外框不画状态。
 const dot = computed(() => {
   const tp = props.group.topic
   if (!tp || tp.state === 'ended') return 'done'
   if (tp.state === 'paused') return tp.pauseReason === 'owner' ? 'idle' : 'waiting'
   return 'running'
 })
-const thinking = computed(() => props.group.members.some((m) => m.state === 'thinking'))
 const stateText = computed(() => {
   const tp = props.group.topic
   if (!tp) return g('groups.list.idle')
@@ -34,13 +32,6 @@ const stateText = computed(() => {
   if (tp.state === 'ended') return g('groups.list.ended')
   return g('groups.card.round', { n: tp.round, max: tp.maxRounds })
 })
-// 卡片边框：有人在想 = 工作中；用量或轮数到上限 = 等你处理；有成员没开起来 = 出错；其余不画。
-const ring = computed<'' | 'run' | 'attn' | 'bad'>(() => {
-  if (dot.value === 'waiting') return 'attn'
-  if (props.group.topic?.state !== 'ended' && props.group.members.some((m) => m.state === 'joinFailed')) return 'bad'
-  if (dot.value === 'running' && (thinking.value || props.group.members.some((m) => m.state === 'joining'))) return 'run'
-  return ''
-})
 const lastLine = computed(() => (props.group.topic?.state === 'ended' && props.group.minutesSummary?.length ? g('groups.card.minutesLine', { text: props.group.minutesSummary[0]! }) : props.group.lastText))
 const unread = computed(() => (props.selected ? 0 : props.group.unread ?? 0))
 </script>
@@ -48,7 +39,6 @@ const unread = computed(() => (props.selected ? 0 : props.group.unread ?? 0))
 <template>
   <div class="gc-row" :class="{ on: selected, past }" data-testid="ac-group-card" :data-state="dot">
     <button type="button" class="gc-item" :class="{ on: selected }" @click="emit('pick')">
-      <i v-if="ring" class="kring" :data-ring="ring" data-testid="ac-group-ring" aria-hidden="true"></i>
       <span class="gc-name">
         <span class="gc-kind" role="img" :aria-label="`${g('groups.card.kind')} · ${stateText}`">
           <i class="wb-ico" style="--src: url(/icons/wb/group.svg)" aria-hidden="true"></i>

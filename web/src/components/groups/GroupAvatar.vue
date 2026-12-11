@@ -20,7 +20,7 @@ function ensureAgentLooks(): void {
   void fetchSupportedAgents().then(setAgentLooks).catch(() => { looksRequested = false })
 }
 
-const props = withDefaults(defineProps<{ vendor: string; size?: number; dim?: boolean; label?: string; round?: boolean; ring?: '' | 'run' | 'attn' | 'bad' }>(), { size: 28, dim: false, label: '', round: false, ring: '' })
+const props = withDefaults(defineProps<{ vendor: string; size?: number; dim?: boolean; label?: string; round?: boolean; ring?: '' | 'run' | 'bad' }>(), { size: 28, dim: false, label: '', round: false, ring: '' })
 ensureAgentLooks()
 const look = computed(() => agentLookOf(props.vendor))
 </script>
@@ -29,7 +29,7 @@ const look = computed(() => agentLookOf(props.vendor))
   <span class="gav" :class="{ dim, round }" :style="{ '--s': `${size}px` }" :title="label || undefined" role="img" :aria-label="label || undefined">
     <i v-if="look.mono" class="lg" :style="{ '--src': `url(${look.src})` }" aria-hidden="true"></i>
     <img v-else class="lg" :src="look.src" alt="" draggable="false" />
-    <i v-if="ring" class="kring thin" :data-ring="ring" aria-hidden="true"></i>
+    <i v-if="ring" class="kring" :data-ring="ring" aria-hidden="true"></i>
   </span>
 </template>
 

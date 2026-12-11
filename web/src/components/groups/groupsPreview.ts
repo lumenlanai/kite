@@ -42,17 +42,9 @@ export function blankDraft(): NewMemberDraft {
 }
 
 /** 成员头像的状态边框：在想、正在入群 = 工作中（细光绕边）；没开起来 = 出错（朱红）；其余不画。 */
-export function memberRing(state: MemberState): '' | 'run' | 'attn' | 'bad' {
+export function memberRing(state: MemberState): '' | 'run' | 'bad' {
   if (state === 'thinking' || state === 'joining') return 'run'
   if (state === 'joinFailed') return 'bad'
-  return ''
-}
-
-/** 左栏会话 / 行动卡片的状态边框：沿用原来那一个点的取值，只换一种画法。 */
-export function ringOfDot(dot: string): '' | 'run' | 'attn' | 'bad' {
-  if (dot === 'running') return 'run'
-  if (dot === 'waiting') return 'attn'
-  if (dot === 'failed') return 'bad'
   return ''
 }
 

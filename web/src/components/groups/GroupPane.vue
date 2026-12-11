@@ -10,6 +10,8 @@ import type { MessageKey } from '../../i18n/messages'
 import { dismissToast, toast as rawToast, useToasts } from '../../composables/useToast'
 import type { ToastAction, ToastItem } from '../../composables/useToast'
 import GroupModal from './GroupModal.vue'
+import FilePreviewModal from '../FilePreviewModal.vue'
+import { downloadGroupFile, registerMockGroupFile, type GroupFileRef } from '../../api/groupFiles'
 import GroupAvatar from './GroupAvatar.vue'
 import GroupMemberPicker from './GroupMemberPicker.vue'
 import { candidateProjects, candidateSessions, minutesSample, type GroupMember, type GroupMessage, type GroupSummary } from './groupsMock'
@@ -216,7 +218,6 @@ const usagePct = computed(() => {
 const pickOpen = ref(false)
 const topicOpen = ref(false)
 const endOpen = ref(false)
-const minutesOpen = ref(false)
 const planOpen = ref(false)
 const rulesOpen = ref(false)
 const searchOpen = ref(false)
@@ -299,9 +300,18 @@ function minutesSummaryOf(m: typeof minutesSample): string[] {
 const minutesFor = ref<GroupMessage | null>(null)
 const minutesBody = computed(() => minutesFor.value?.minutes?.body ?? minutesSample)
 const lastMinutes = computed(() => [...group.value.messages].reverse().find((m) => m.kind === 'minutes') ?? null)
+// 纪要就是一份群文件（纪要/<话题>.md 的某一版）：「查看全文」用产品里看文件的同一个预览器打开（可全屏），不另造弹窗。
+const minutesDoc = ref<GroupFileRef | null>(null)
+const minutesDocName = computed(() => minutesDoc.value?.path.split('/').pop() ?? '')
+function minutesRef(m: GroupMessage | null): GroupFileRef {
+  const tp = m?.minutes?.topic ?? group.value.topic?.title ?? ''
+  return { groupId: group.value.groupId, path: m?.minutes?.path ?? group.value.pastTopics[0]?.minutes ?? `纪要/${tp}.md`, version: m?.minutes?.version ?? 1 }
+}
 function openMinutes(m: GroupMessage | null) {
   minutesFor.value = m
-  minutesOpen.value = true
+  const doc = minutesRef(m)
+  registerMockGroupFile(doc, minutesMarkdown(m)) // 离线预览：把这份纪要的正文登记给预览器读
+  minutesDoc.value = doc
 }
 function minutesMarkdown(m: GroupMessage | null): string {
   const tp = m?.minutes?.topic ?? group.value.topic?.title ?? ''
@@ -309,27 +319,24 @@ function minutesMarkdown(m: GroupMessage | null): string {
   const b = m?.minutes?.body ?? minutesSample
   return [`# ${tp}`, '', `## ${g('groups.minutes.summary')}`, '', ...(m?.minutes?.summary ?? []).map((x) => `- ${x}`), '', sec(g('groups.minutes.conclusion'), b.conclusion), sec(g('groups.minutes.disagreement'), b.disagreement), sec(g('groups.minutes.open'), b.open)].join('\n')
 }
-function downloadMinutes(m: GroupMessage | null) {
-  const url = URL.createObjectURL(new Blob([minutesMarkdown(m)], { type: 'text/markdown;charset=utf-8' }))
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `${m?.minutes?.topic ?? group.value.topic?.title ?? 'minutes'}.md`
-  a.click()
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+async function downloadMinutes(m: GroupMessage | null) {
+  const doc = minutesRef(m)
+  registerMockGroupFile(doc, minutesMarkdown(m))
+  if (!(await downloadGroupFile(doc))) toast(g('groups.file.unavailable'), 4000, 'error')
 }
 function toDraft() {
-  minutesOpen.value = false
+  minutesDoc.value = null
   toast(g('groups.minutes.draftDone'), 6000, 'success', { label: g('groups.minutes.openDraft'), run: () => void router.push('/actions') })
 }
 const planProject = ref(candidateProjects[0] ?? '')
 const planTitle = ref('')
 function openPlan() {
+  minutesDoc.value = null // 文档视图在最上层：先收起，再问存到哪个项目
   planTitle.value = `预案：${group.value.topic?.title ?? ''}`
   planOpen.value = true
 }
 function submitPlan() {
   planOpen.value = false
-  minutesOpen.value = false
   const id = savePlanPreview({ project: planProject.value, title: planTitle.value, from: group.value.name, minutes: minutesBody.value })
   toast(g('groups.minutes.planDone', { project: planProject.value }), 6000, 'success', { label: g('groups.minutes.openPlan'), run: () => void router.push({ path: '/knowledge', query: { tab: 'docs', plan: id } }) })
 }
@@ -375,7 +382,7 @@ const searchHits = computed(() => group.value.messages.filter((m) => m.kind === 
         <template v-for="r in rows" :key="r.key">
           <div v-if="r.kind === 'skips'" class="sysline">{{ r.names.length > 1 ? g('groups.msg.skippedMany', { names: r.names.join('、') }) : g('groups.msg.skipped', { name: r.names[0] }) }}</div>
           <div v-else-if="r.m.kind === 'system'" class="sysline">{{ sysText(r.m) }}</div>
-          <!-- 纪要文档卡：话题结束后消息流里的一条（就是纪要那条消息本身）。卡上是 3–5 行摘要，点开看全文、可下载；上滑仍是讨论历史。 -->
+          <!-- 纪要文档卡：话题结束后消息流里的一条系统消息（就是纪要那条消息本身），居中。卡上是 3–5 行摘要；「查看全文」用看文件的同一个预览器打开（可全屏），可下载；上滑仍是讨论历史。 -->
           <article v-else-if="r.m.kind === 'minutes' && r.m.minutes" class="mcard" data-testid="group-minutes-card">
             <header class="mcard-h">
               <span class="mcard-ic" aria-hidden="true"></span>
@@ -530,26 +537,13 @@ const searchHits = computed(() => group.value.messages.filter((m) => m.kind === 
       </template>
     </GroupModal>
 
-    <GroupModal :open="minutesOpen" :title="g('groups.minutes.title', { topic: group.topic?.title ?? '' })" wide @close="minutesOpen = false">
-      <div class="mins">
-        <template v-if="minutesFor?.minutes">
-          <h4>{{ g('groups.minutes.summary') }}</h4>
-          <ul><li v-for="x in minutesFor.minutes.summary" :key="x">{{ x }}</li></ul>
-        </template>
-        <h4>{{ g('groups.minutes.conclusion') }}</h4>
-        <ul><li v-for="x in minutesBody.conclusion" :key="x">{{ x }}</li></ul>
-        <h4>{{ g('groups.minutes.disagreement') }}</h4>
-        <ul><li v-for="x in minutesBody.disagreement" :key="x">{{ x }}</li></ul>
-        <h4>{{ g('groups.minutes.open') }}</h4>
-        <ul><li v-for="x in minutesBody.open" :key="x">{{ x }}</li></ul>
-      </div>
+    <FilePreviewModal v-if="minutesDoc" :name="minutesDocName" :group-file="minutesDoc" data-testid="group-minutes-doc" @close="minutesDoc = null">
       <template #actions>
-        <button type="button" class="btn" @click="minutesOpen = false">{{ g('groups.minutes.close') }}</button>
-        <button type="button" class="btn" @click="downloadMinutes(minutesFor)">{{ g('groups.minutes.download') }}</button>
-        <button type="button" class="btn" @click="openPlan">{{ g('groups.minutes.toPlan') }}</button>
-        <button type="button" class="btn primary" @click="toDraft">{{ g('groups.minutes.toDraft') }}</button>
+        <button type="button" class="fp-btn" data-testid="group-doc-download" @click="downloadMinutes(minutesFor)">{{ g('groups.minutes.download') }}</button>
+        <button type="button" class="fp-btn" data-testid="group-doc-plan" @click="openPlan">{{ g('groups.minutes.toPlan') }}</button>
+        <button type="button" class="fp-btn primary" data-testid="group-doc-draft" @click="toDraft">{{ g('groups.minutes.toDraft') }}</button>
       </template>
-    </GroupModal>
+    </FilePreviewModal>
 
     <GroupModal :open="planOpen" :title="g('groups.plan.title')" @close="planOpen = false">
       <label class="f">
@@ -640,7 +634,8 @@ const searchHits = computed(() => group.value.messages.filter((m) => m.kind === 
 .tx { margin-top: 3px; line-height: 1.65; color: var(--ink); text-wrap: pretty; }
 .fileref { margin-top: 6px; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--gt-accent); background: none; border: 1px dashed var(--line-2); border-radius: 8px; padding: 3px 8px; cursor: pointer; }
 /* 你的消息：与对话页 ChatUserBubble 同一种气泡（靠右、浅一级底色、16px 圆角），@ 到的名字同一种高亮。 */
-.mcard { display: flex; flex-direction: column; align-items: stretch; flex: none; align-self: stretch; max-width: 620px; margin: 4px 0; padding: 12px 14px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--paper-2); box-shadow: 0 1px 3px rgba(var(--shadow-rgb), .08); }
+/* 纪要卡是系统消息：与「你开了新话题」那类系统行一样居中、底色同 .sysline，不跟在哪位成员的发言后面；宽度适中。 */
+.mcard { display: flex; flex-direction: column; align-items: stretch; flex: none; align-self: center; box-sizing: border-box; width: min(520px, 92%); margin: 6px 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper-3); }
 .mcard-h { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .mcard-ic { flex: none; width: 16px; height: 16px; background: var(--ink-2); -webkit-mask: url(/icons/wb/doc.svg) center / contain no-repeat; mask: url(/icons/wb/doc.svg) center / contain no-repeat; }
 .mcard-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-size: 14px; color: var(--ink); }
@@ -711,8 +706,6 @@ const searchHits = computed(() => group.value.messages.filter((m) => m.kind === 
 .rules { display: flex; flex-wrap: wrap; gap: 10px 16px; font-size: 13px; color: var(--ink-2); }
 .rules.col { flex-direction: column; }
 .rules input { width: 72px; height: 28px; margin: 0 4px; border-radius: 6px; border: 1px solid var(--line-2); background: var(--paper); color: var(--ink); }
-.mins h4 { margin: 10px 0 4px; font-size: 13px; }
-.mins ul { margin: 0; padding-left: 18px; line-height: 1.7; }
 .srow { display: flex; gap: 8px; margin-bottom: 10px; }
 .srow input { flex: 1; }
 .hits { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; overflow: auto; }

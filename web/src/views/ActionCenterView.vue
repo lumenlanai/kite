@@ -19,11 +19,10 @@ import { getTaskRecord } from '../api/tasks'
 import TerminalCard from '../components/agentloop/TerminalCard.vue'
 import GroupCard from '../components/groups/GroupCard.vue'
 import GroupQuickComposer from '../components/groups/GroupQuickComposer.vue'
-import '../components/groups/statusRing.css'
 import GroupPane from '../components/groups/GroupPane.vue'
 import GroupCreateDialog from '../components/groups/GroupCreateDialog.vue'
 import PreviewThemeChip from '../components/groups/PreviewThemeChip.vue'
-import { groupList, openQuickGroup, quickGroup, ringOfDot } from '../components/groups/groupsPreview'
+import { groupList, openQuickGroup, quickGroup } from '../components/groups/groupsPreview'
 import { groupsMessages } from '../components/groups/groupsCopy'
 import { actionProgressMock, type GroupSummary } from '../components/groups/groupsMock'
 import { registerMessages } from '../i18n'
@@ -1055,9 +1054,8 @@ function toggleDrawer(key: string) {
                       :class="{ on: task.key === selectedTaskKey }"
                       @click="selectTask(task.key)"
                     >
-                      <i v-if="ringOfDot(taskDot(task, decisionWaits(task)))" class="kring" :data-ring="ringOfDot(taskDot(task, decisionWaits(task)))" :data-testid="`ac-ring-${task.key}`" aria-hidden="true"></i>
                       <span class="ac-item-name">
-                        <!-- 行首是类型图标（会话 = 对话气泡、行动 = 靶心），四类卡片一眼能分开；状态画在整圈边框上（.kring），不再压小点。 -->
+                        <!-- 行首是类型图标（会话 = 对话气泡、行动 = 靶心），四类卡片一眼能分开；状态只用第二行原有的状态字表达，卡片外框不画状态。 -->
                         <span class="ac-kind" :data-kind="task.codename ? 'action' : 'session'" role="img" :aria-label="taskStateText(task, decisionWaits(task)) || taskDotLabel(task, decisionWaits(task))">
                           <i class="wb-ico" :style="{ '--src': task.codename ? 'url(/icons/wb/target.svg)' : 'url(/icons/wb/chat.svg)' }" aria-hidden="true"></i>
                         </span>
@@ -2498,7 +2496,6 @@ function toggleDrawer(key: string) {
 .ac-terminal-empty { margin: auto; padding: 16px; color: var(--ink-2); }
 .ac-task-row :deep(.tt-rows) { margin: 2px 0 4px 10px; }
 .ac-item {
-  position: relative;
   display: block;
   flex: 1 1 auto;
   min-width: 0;
