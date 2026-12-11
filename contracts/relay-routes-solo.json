@@ -269,6 +269,7 @@
   "POST /v1/ops/connections",
   "POST /v1/ops/connections/:serviceId",
   "POST /v1/ops/connections/:serviceId/test",
+  "POST /v1/ops/credentials",
   "POST /v1/plans",
   "POST /v1/rules",
   "POST /v1/rules/:id/restore",

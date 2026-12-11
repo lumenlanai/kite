@@ -10,6 +10,7 @@ import type { OpsCatalogEntry, OpsConnection, OpsHealth, OpsProvide } from '../w
 // 没声明费用 / 资源的服务不出对应区块。费用读不到时原位说明、四格与区块高度结构不变。
 // 判据 C9（网页部分）：行上的开机先弹带报价的确认，同意只确认一次，结果走浮层、表格行数不变。
 // 判据 C12（网页部分）：从运维页打开连接弹框，产生费用一档没有「直接执行」，提交体带 policy。
+// 判据（运维接入「先选已有凭据」）：从连接卡「去连接」进来，地址里只有目录号和卡号，建议的凭据从卡的内容里取、不进地址；连接成功后页面不再自己改卡的状态（服务端结清）。
 const h = vi.hoisted(() => ({
   catalog: [] as OpsCatalogEntry[],
   conns: [] as OpsConnection[],
@@ -46,6 +47,14 @@ vi.mock('../api/ops', async (orig) => {
   }
 })
 
+vi.mock('../api/mcpServicesApi', async (orig) => {
+  const real = await orig<typeof import('../api/mcpServicesApi')>()
+  return { ...real, mcpApi: { ...real.mcpApi, egressMachines: vi.fn(async () => []), opsCredentialCounts: vi.fn(async (_id: string, credentialId?: string) => ({ counts: { matched: 1, untagged: 0 }, ...(credentialId ? { item: { id: credentialId, name: '生产令牌', fit: 'matched' as const } } : {}) })) } }
+})
+
+import { mcpApi } from '../api/mcpServicesApi'
+import { useDecisionsStore } from '../stores/decisions'
+import { useWebCapsStore } from '../stores/webCaps'
 import { opsApi } from '../api/ops'
 import OpsView from './OpsView.vue'
 
@@ -191,4 +200,30 @@ it('从运维页「添加服务」打开连接弹框：产生费用一档没有�
   await flushPromises()
   expect(opsApi.connect).toHaveBeenCalledWith(expect.objectContaining({ catalogId: 'a', fields: { token: 'secret' }, writeMode: 'ask', policy: { read: 'direct', write: 'ask', cost: 'ask', delete: 'ask', unrated: 'ask' } }))
   w.unmount()
+})
+
+it('从连接卡「去连接」进来：地址里只有目录号和卡号；弹框读到卡上建议的凭据并核对一次，连接成功后页面不自己改决策卡', async () => {
+  const cat = { ...entry('a', 'Cloud A', ['billing']), fields: [{ key: 'token', label: { zh: '令牌', en: 'Token' }, secret: true }] }
+  h.catalog = [cat]
+  h.conns = []
+  h.query = { connect: 'a', card: 'mx_card1' }
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  useWebCapsStore().mcpCredentialVault = true
+  const decisions = useDecisionsStore()
+  const card = {
+    id: 'mx_card1', kind: 'ops_call', status: 'pending', title: 'x', createdAt: '2026-12-09T00:00:00Z',
+    opsCall: {
+      callId: 'mx_card1', serviceId: '', serviceName: 'Cloud A', tool: 'connect', toolLabel: '', risk: 'write', status: 'awaiting_confirmation', kind: 'connect', catalogId: 'a',
+      who: { kind: 'kite', name: 'Kite' }, createdAt: '2026-12-09T00:00:00Z', credential: { id: 'c_prod', name: '生产令牌', fit: 'matched' },
+    },
+  } as unknown as Parameters<typeof decisions.applyUpdate>[0]
+  decisions.items.push(card as never)
+  const forget = vi.spyOn(decisions, 'forget')
+  const w = await mountPage(pinia)
+  expect(vi.mocked(mcpApi.opsCredentialCounts).mock.calls.map((c) => c.slice(0, 2))).toEqual([['a', 'c_prod']])
+  expect(document.querySelector('[data-testid="ops-add-cred"]')?.getAttribute('data-state')).toBe('suggested')
+  expect(h.replace).not.toHaveBeenCalledWith(expect.objectContaining({ query: expect.objectContaining({ cred: expect.anything() }) }))
+  w.unmount()
+  expect(forget).not.toHaveBeenCalled()
 })

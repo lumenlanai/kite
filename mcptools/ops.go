@@ -3,13 +3,14 @@ package sessiontools
 import "github.com/lumenlanai/kite/kit/agenttext"
 
 const (
-	GetOpsOverview    = "kite_get_ops_overview"
-	ListOpsResources  = "kite_list_ops_resources"
-	ListOpsCalls      = "kite_list_ops_calls"
-	ListOpsCatalog    = "kite_list_ops_catalog"
-	GetOpsCall        = "kite_get_ops_call"
-	ConnectOpsService = "kite_connect_ops_service"
-	SetOpsPolicy      = "kite_set_ops_policy"
+	GetOpsOverview     = "kite_get_ops_overview"
+	ListOpsResources   = "kite_list_ops_resources"
+	ListOpsCalls       = "kite_list_ops_calls"
+	ListOpsCatalog     = "kite_list_ops_catalog"
+	ListOpsCredentials = "kite_list_ops_credentials"
+	GetOpsCall         = "kite_get_ops_call"
+	ConnectOpsService  = "kite_connect_ops_service"
+	SetOpsPolicy       = "kite_set_ops_policy"
 )
 
 func OpsTools() []Tool {
@@ -46,15 +47,16 @@ func OpsTools() []Tool {
 		def(ListOpsCalls, agenttext.T(agenttext.ZH, "tool.list_ops_calls.desc", nil), true,
 			[]string{"serviceId", "member", "sessionId", "actionId", "since", "cursor"}, nil),
 		def(ListOpsCatalog, agenttext.T(agenttext.ZH, "tool.list_ops_catalog.desc", nil), true, nil, nil),
+		def(ListOpsCredentials, agenttext.T(agenttext.ZH, "tool.list_ops_credentials.desc", nil), true, []string{"catalogId", "cursor"}, []string{"catalogId"}),
 		def(GetOpsCall, agenttext.T(agenttext.ZH, "tool.get_ops_call.desc", nil), true, []string{"callId"}, []string{"callId"}),
 		def(ConnectOpsService, agenttext.T(agenttext.ZH, "tool.connect_ops_service.desc", nil), false,
-			[]string{"catalogId", "scope", "reason"}, []string{"catalogId", "reason"}),
+			[]string{"catalogId", "scope", "reason", "credentialId"}, []string{"catalogId", "reason"}),
 	}
 }
 
 func IsOps(name string) bool {
 	switch name {
-	case GetOpsOverview, ListOpsResources, ListOpsCalls, ListOpsCatalog, GetOpsCall, ConnectOpsService, SetOpsPolicy:
+	case GetOpsOverview, ListOpsResources, ListOpsCalls, ListOpsCatalog, ListOpsCredentials, GetOpsCall, ConnectOpsService, SetOpsPolicy:
 		return true
 	}
 	return false
