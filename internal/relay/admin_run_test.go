@@ -331,11 +331,11 @@ func TestAdminRunCardAndMCP(t *testing.T) {
 		checkEvidence("delivery notice references", f.a.noticeRefs.rows) // C3-3 通知引用
 		f.a.noticeRefs.mu.Unlock()
 		vaultMu.Lock()
-		// C3-4 授权通道全程不调用守狸。
+		// C3-4 授权通道全程不调用密钥保管接口。
 		if count := vault.states + len(vaultCalls); count != 0 {
 			t.Errorf("administrator input touched the key vault (%d calls)", count)
 		}
-		checkEvidence("key vault arguments", vaultCalls) // C3-4 守狸调用参数
+		checkEvidence("key vault arguments", vaultCalls) // C3-4 密钥保管接口调用参数
 		vaultMu.Unlock()
 		if pg != nil {
 			ctx := dbpolicytest.FixtureContext(t.Context())
