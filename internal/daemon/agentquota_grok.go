@@ -77,9 +77,9 @@ func probeGrokAgentQuota(ctx context.Context, spec AgentSpec) quotaProbeResult {
 	if err != nil {
 		var execErr *exec.Error
 		if errors.As(err, &execErr) || errors.Is(err, exec.ErrNotFound) {
-			return quotaFailure(wire.AgentQuotaStatusUnavailable, "cli_not_found", "本机未找到 Grok CLI")
+			return quotaFailure(wire.AgentQuotaStatusUnavailable, "cli_not_found", "Grok CLI not found on this computer")
 		}
-		return quotaFailure(wire.AgentQuotaStatusUnavailable, "probe_start_failed", "无法启动 Grok 额度探针")
+		return quotaFailure(wire.AgentQuotaStatusUnavailable, "probe_start_failed", "Cannot start the Grok quota probe")
 	}
 	defer func() { _ = transport.Close() }()
 
@@ -104,10 +104,10 @@ func probeGrokAgentQuota(ctx context.Context, spec AgentSpec) quotaProbeResult {
 		ProtocolVersion int64 `json:"protocolVersion"`
 	}
 	if len(initResponse.Result) == 0 || json.Unmarshal(initResponse.Result, &initialized) != nil {
-		return quotaFailure(wire.AgentQuotaStatusUnavailable, "malformed_response", "Grok 返回了无法识别的握手数据")
+		return quotaFailure(wire.AgentQuotaStatusUnavailable, "malformed_response", "Grok returned an unrecognized handshake")
 	}
 	if initialized.ProtocolVersion != 1 {
-		return quotaFailure(wire.AgentQuotaStatusUnsupported, "protocol_not_supported", "当前 Grok CLI 的协议版本不受支持")
+		return quotaFailure(wire.AgentQuotaStatusUnsupported, "protocol_not_supported", "This Grok CLI protocol version is not supported")
 	}
 
 	if err := sendQuotaRPC(transport, 2, grokQuotaMethod, map[string]any{}); err != nil {
@@ -122,47 +122,47 @@ func probeGrokAgentQuota(ctx context.Context, spec AgentSpec) quotaProbeResult {
 	}
 	var billing grokBillingResponse
 	if len(response.Result) == 0 || json.Unmarshal(response.Result, &billing) != nil {
-		return quotaFailure(wire.AgentQuotaStatusUnavailable, "malformed_response", "Grok 返回了无法识别的额度数据")
+		return quotaFailure(wire.AgentQuotaStatusUnavailable, "malformed_response", "Grok returned unrecognized quota data")
 	}
 	if billing.Config == nil && len(billing.Result) > 0 {
 		inner := billing.Result
 		billing = grokBillingResponse{}
 		if json.Unmarshal(inner, &billing) != nil {
-			return quotaFailure(wire.AgentQuotaStatusUnavailable, "malformed_response", "Grok 返回了无法识别的额度数据")
+			return quotaFailure(wire.AgentQuotaStatusUnavailable, "malformed_response", "Grok returned unrecognized quota data")
 		}
 	}
 	buckets, balances := normalizeGrokBilling(billing)
 	if len(buckets) == 0 && len(balances) == 0 {
-		return quotaFailure(wire.AgentQuotaStatusUnavailable, "quota_not_returned", "当前 Grok 账户未返回可核实的额度数据")
+		return quotaFailure(wire.AgentQuotaStatusUnavailable, "quota_not_returned", "The Grok account returned no verifiable quota data")
 	}
 	return quotaProbeResult{status: wire.AgentQuotaStatusOK, buckets: buckets, balances: balances}
 }
 
 func quotaFailureForGrokError(ctx context.Context, fallbackCode string, err error) quotaProbeResult {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return quotaFailure(wire.AgentQuotaStatusTimeout, "probe_timeout", "读取 Grok 额度超时")
+		return quotaFailure(wire.AgentQuotaStatusTimeout, "probe_timeout", "Reading Grok quota timed out")
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
-		return quotaFailure(wire.AgentQuotaStatusUnavailable, "probe_canceled", "Grok 额度读取已取消")
+		return quotaFailure(wire.AgentQuotaStatusUnavailable, "probe_canceled", "Grok quota read was canceled")
 	}
-	return quotaFailure(wire.AgentQuotaStatusUnavailable, fallbackCode, "暂时无法读取 Grok 额度")
+	return quotaFailure(wire.AgentQuotaStatusUnavailable, fallbackCode, "Grok quota is temporarily unreadable")
 }
 
 func quotaFailureForGrokRPC(rpcErr *quotaRPCError) quotaProbeResult {
 	if rpcErr == nil {
-		return quotaFailure(wire.AgentQuotaStatusUnavailable, "provider_unavailable", "Grok 额度服务暂不可用")
+		return quotaFailure(wire.AgentQuotaStatusUnavailable, "provider_unavailable", "Grok quota service is unavailable")
 	}
 	message := strings.ToLower(rpcErr.Message)
 	if rpcErr.Code == -32601 || strings.Contains(message, "method not found") {
-		return quotaFailure(wire.AgentQuotaStatusUnsupported, "method_not_supported", "当前 Grok CLI 版本不支持额度读取")
+		return quotaFailure(wire.AgentQuotaStatusUnsupported, "method_not_supported", "This Grok CLI version does not support quota reads")
 	}
 	for _, marker := range []string{"authentication required", "grok login", "requires auth"} {
 		if strings.Contains(message, marker) {
-			return quotaFailure(wire.AgentQuotaStatusNotLoggedIn, "grok_login_required", "Grok 没有用 grok.com 账号登录，读不到额度")
+			return quotaFailure(wire.AgentQuotaStatusNotLoggedIn, "grok_login_required", "Grok is not signed in with a grok.com account")
 		}
 	}
 	// 不透传 rpcErr.Message：上游错误可能含账号或内部文本。
-	return quotaFailure(wire.AgentQuotaStatusUnavailable, "provider_unavailable", "Grok 额度服务暂不可用")
+	return quotaFailure(wire.AgentQuotaStatusUnavailable, "provider_unavailable", "Grok quota service is unavailable")
 }
 
 // normalizeGrokBilling 把 Grok 计费映射成 wire 的窗口与余额；读不到的项不补零、不估算。

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -61,8 +62,8 @@ func (d *runtimeTestDownload) Download(ctx context.Context, a runtimedl.Artifact
 	if file == "" {
 		return "", errors.New("fixture archive missing")
 	}
-	// 真实下载器把入网字节报给 ctx 上的计量器；这里按文件大小模拟。
-	if meter, _ := ctx.Value(runtimeDownloadKey{}).(*runtimeDownloadMeter); meter != nil {
+	// 真实下载器把入网字节报给 ctx 上的计量器；这里按文件大小模拟（索引已在盘上时真实下载器不入网，不计）。
+	if meter, _ := ctx.Value(runtimeDownloadKey{}).(*runtimeDownloadMeter); meter != nil && !strings.HasSuffix(a.Path, "index.json") {
 		if st, err := os.Stat(file); err == nil {
 			meter.add(st.Size())
 		}

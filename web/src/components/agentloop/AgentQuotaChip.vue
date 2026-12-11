@@ -93,7 +93,7 @@ function chipShort(w: QuotaWindowView | null): string {
 const reason = computed(() => {
   if (context.value && !context.value.online) return t('agentQuota.chip.reason.offline')
   const e = entry.value
-  if (e?.errorCode === 'grok_login_required') return t('agentQuota.chip.reason.grokLogin')
+  if (e?.errorCode === 'grok_login_required') return t('agentQuota.chip.reason.accountLogin')
   if (e?.status === 'unsupported') {
     return e.errorCode === 'daemon_upgrade_required'
       ? t('agentQuota.chip.reason.upgrade')
