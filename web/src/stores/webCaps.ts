@@ -73,8 +73,10 @@ export const useWebCapsStore = defineStore('webCaps', () => {
   const notificationCenter = ref(true)
   const teamBundle = ref(true)
   // 群聊与项目预案：relay 明说有才出入口（新建菜单里的「群聊」、知识 → 文档里的项目预案）；没问到按「没有」。
-  const groups = ref(false)
-  const projectPlans = ref(false)
+  // 开发示例环境里一开始就是有的（不等能力位问回来）；?groupsCaps=off 看都没有的样子。
+  const mockGroups = import.meta.env.DEV && config.mock && new URLSearchParams(location.search).get('groupsCaps') !== 'off'
+  const groups = ref(mockGroups)
+  const projectPlans = ref(mockGroups)
 
   function apply(p: WebCapsPatch) {
     settled = true
