@@ -202,21 +202,31 @@ func groupPrepareNewMembers(requests []groupMemberStart, now time.Time) ([]group
 	return out, nil
 }
 
-func (a *App) groupCreate(ctx context.Context, who groupCaller, in groupCreateInput) (groupState, error) {
+// check cleans the request and applies the checks shared by creating a group
+// and asking the user to approve one.
+func (in *groupCreateInput) check() error {
 	in.Name, in.Purpose, in.Topic = groupSanitizeText(in.Name), groupSanitizeText(in.Purpose), groupSanitizeText(in.Topic)
 	if !groupRuneRange(in.Name, 1, 120) || !groupRuneRange(in.Topic, 1, 120) || !groupRuneRange(in.Purpose, 0, 400) ||
 		!groupRuneRange(in.IdempotencyKey, 0, 160) || in.MaxChars < 0 || in.MaxChars > 2400 || in.MaxRounds < 0 {
-		return groupState{}, errInvalidArguments
+		return errInvalidArguments
 	}
 	if err := scanDossierText(in.Name, in.Purpose, in.Topic); err != nil {
-		return groupState{}, err
+		return err
 	}
 	count := len(in.Members.Pick) + len(in.Members.New)
 	if count < 2 {
-		return groupState{}, errGroupMinMembers
+		return errGroupMinMembers
 	}
 	if count > 8 {
-		return groupState{}, errGroupMaxMembers
+		return errGroupMaxMembers
+	}
+	_, err := groupBudget(in.BudgetUsd, 5_000_000)
+	return err
+}
+
+func (a *App) groupCreate(ctx context.Context, who groupCaller, in groupCreateInput) (groupState, error) {
+	if err := in.check(); err != nil {
+		return groupState{}, err
 	}
 	budget, err := groupBudget(in.BudgetUsd, 5_000_000)
 	if err != nil {

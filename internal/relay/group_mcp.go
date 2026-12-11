@@ -333,17 +333,27 @@ func (a *App) agentGroupTool(ctx context.Context, c agentCredential, method stri
 	return a.callGroupService(ctx, who, method, raw)
 }
 
-func (a *App) newGroupPreview(ctx context.Context, c agentCredential, method string, raw json.RawMessage, members []groupMemberStart) (any, error) {
+// groupResolveNew resolves each new member's effective start options the way
+// a session start would, returning the start's own error code on failure.
+func (a *App) groupResolveNew(ctx context.Context, owner string, members []groupMemberStart) ([]map[string]any, error) {
 	effective := make([]map[string]any, 0, len(members))
 	for _, member := range members {
-		eff, err := a.resolveDispatch(ctx, c.Owner, member.MachineID, dispatchRequest{Tier: member.Tier, Agent: member.Agent, Model: member.Model, Effort: member.Effort})
+		eff, err := a.resolveDispatch(ctx, owner, member.MachineID, dispatchRequest{Tier: member.Tier, Agent: member.Agent, Model: member.Model, Effort: member.Effort})
 		if err != nil {
 			return nil, err
 		}
-		if code := a.checkAgentLaunch(c.Owner, member.MachineID, eff.Agent, false, true); code != "" {
+		if code := a.checkAgentLaunch(owner, member.MachineID, eff.Agent, false, true); code != "" {
 			return nil, errors.New(code)
 		}
 		effective = append(effective, map[string]any{"machineId": member.MachineID, "workspace": member.Workspace, "effective": eff})
+	}
+	return effective, nil
+}
+
+func (a *App) newGroupPreview(ctx context.Context, c agentCredential, method string, raw json.RawMessage, members []groupMemberStart) (any, error) {
+	effective, err := a.groupResolveNew(ctx, c.Owner, members)
+	if err != nil {
+		return nil, err
 	}
 	budget, _, denied := a.gateProvider().Concurrency(ctx, c.Owner, ext.GateDispatchPreview)
 	if denied != nil {

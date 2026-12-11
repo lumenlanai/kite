@@ -130,6 +130,74 @@ func TestSessionAgentInstallTools(t *testing.T) {
 			t.Fatalf("%s group create: %+v", role, group)
 		}
 	}
+	// An action's main conversation asking to create a group with new
+	// members goes to the user, like any attended conversation, even under a
+	// standing dispatch grant; it can never confirm on its own.
+	if err := a.sessions.Start(wire.SessionStarted{SessionID: "s-host", MachineID: "m1", Agent: "codex", StartedBy: "owner", TUI: true}); err != nil {
+		t.Fatal(err)
+	}
+	head, err := a.createActionDraft(t.Context(), "owner", dossierActor{Kind: dossierActorUser}, createDraftInput{Codename: "群聊主持", Brief: "建群", Goal: "# 目标\n讨论"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty := ""
+	active, changed, err := a.tasks.TransitionTask(t.Context(), "owner", head.ID, TaskTransition{From: []string{actionStateDraft}, To: actionStateActive,
+		ExpectedMain: &empty, NextMain: ptrStr("s-host"), At: time.Now().Add(-time.Hour)})
+	if err != nil || !changed {
+		t.Fatalf("draft to active: %v changed=%v", err, changed)
+	}
+	a.cacheTask(active)
+	sessionMutationOK(a.sessions.SetTask("s-host", head.ID, taskRoleMain))
+	groupArgs := func(key string, members map[string]any) map[string]any {
+		return map[string]any{"name": "主持建群", "topic": "讨论", "idempotencyKey": key, "members": members}
+	}
+	both := map[string]any{"new": []map[string]any{{"machineId": "m1", "agent": "codex"}}, "pick": []string{"s-attended"}}
+	groupCount := func() int {
+		t.Helper()
+		rows, err := a.groups.store.list(t.Context(), "owner", "", "", 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(rows)
+	}
+	pendingDecision := func(sid, key string) actionApproval {
+		t.Helper()
+		response := call(sid, "kite_group_create", groupArgs(key, both))
+		var out struct{ Status, DecisionID, Hint string }
+		if response.Status != wire.ActionToolStatusOK || json.Unmarshal(response.Data, &out) != nil ||
+			out.Status != "user_decision_required" || !strings.HasPrefix(out.DecisionID, "ap_") || out.Hint == "" {
+			t.Fatalf("%s group create: %+v", sid, response)
+		}
+		approval, found := a.approvalOf(out.DecisionID)
+		if !found || groupCount() != 0 {
+			t.Fatalf("%s group create left approval %v and %d groups", sid, found, groupCount())
+		}
+		return approval
+	}
+	if approval := pendingDecision("s-attended", "plain"); approval.TaskID != "" {
+		t.Fatalf("plain conversation's card is tied to an action: %+v", approval)
+	}
+	if approval := pendingDecision("s-host", "host"); approval.TaskID != head.ID || approval.Payload.Host != "s-host" {
+		t.Fatalf("main conversation's card = %+v", approval)
+	}
+	if err := a.actionGrants.insert(t.Context(), actionDispatchGrant{ID: "ag_group_host", TaskID: head.ID, Owner: "owner", GrantedBy: "owner", Via: "test", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	pendingDecision("s-host", "host-granted")
+	if confirm := call("s-host", "kite_group_create", map[string]any{"confirmationToken": "self-confirmed"}); confirm.ErrorCode != "invalid_arguments" {
+		t.Fatalf("main conversation confirmed its own request: %+v", confirm)
+	}
+	for _, tc := range []struct {
+		members map[string]any
+		code    string
+	}{
+		{map[string]any{"new": []map[string]any{{"machineId": "m1", "agent": "codex", "tier": "no-such-tier"}}, "pick": []string{"s-attended"}}, "tier_not_found"},
+		{map[string]any{"new": []map[string]any{{"machineId": "m1", "agent": "codex"}}}, "group_members_too_few"},
+	} {
+		if response := call("s-host", "kite_group_create", groupArgs("host-"+tc.code, tc.members)); response.ErrorCode != tc.code || strings.Contains(string(response.Data), "decisionId") {
+			t.Fatalf("invalid request %s: %+v", tc.code, response)
+		}
+	}
 	sections := map[string]string{}
 	var daemonCatalog struct{ Tools []sessiontools.Tool }
 	raw, err := contracts.Snapshots.ReadFile("mcp-tools-daemon.json")

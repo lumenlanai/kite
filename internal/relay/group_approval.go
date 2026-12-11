@@ -52,6 +52,20 @@ func (a *App) groupRequestCreate(ctx context.Context, c agentCredential, raw jso
 	if json.Unmarshal(raw, &create) != nil {
 		return nil, errInvalidArguments
 	}
+	// Run the same checks as creating the group, so an approved card does not fail afterwards.
+	if err := create.check(); err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	if _, err := a.groupPickMembers(c.Owner, create.Members.Pick, now); err != nil {
+		return nil, err
+	}
+	if _, err := groupPrepareNewMembers(create.Members.New, now); err != nil {
+		return nil, err
+	}
+	if _, err := a.groupResolveNew(ctx, c.Owner, create.Members.New); err != nil {
+		return nil, err
+	}
 	return a.groupRequestApproval(ctx, c, "", create.Name, raw)
 }
 
@@ -70,12 +84,16 @@ func (a *App) groupRequestApproval(ctx context.Context, c agentCredential, gid, 
 	payload := actionApprovalPayload{Kind: approvalGroupAddMember, TaskID: host.TaskID, ActionTitle: name, Host: host.ID,
 		Group: &groupApprovalPayload{GroupID: gid, RequestedBy: host.ID, Arguments: raw}}
 	loc := a.agentLocaleOf(host.ID)
+	question, detail := "group.approval.question", "group.approval.detail"
+	if gid == "" {
+		question, detail = "group.approval.create_question", "group.approval.create_detail"
+	}
 	d, err := a.createApprovalDecision(ctx, c.Owner, host, id, actionApproval{TaskID: host.TaskID, Kind: approvalGroupAddMember, Payload: payload},
-		agenttext.T(loc, "group.approval.question", agenttext.P{"name": name}), agenttext.T(loc, "group.approval.detail", nil))
+		agenttext.T(loc, question, agenttext.P{"name": name}), agenttext.T(loc, detail, nil))
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"status": "user_decision_required", "decisionId": d.ID}, nil
+	return map[string]any{"status": "user_decision_required", "decisionId": d.ID, "hint": approvalWaitHint}, nil
 }
 
 func (a *App) groupApprovalExecute(ctx context.Context, d AgentDecision, ap actionApproval) actionApprovalOutcome {
