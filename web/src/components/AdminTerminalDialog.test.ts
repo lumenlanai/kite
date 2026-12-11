@@ -36,7 +36,19 @@ beforeEach(() => {
   stored.length = 0
   logged.length = 0
   vi.spyOn(Storage.prototype, 'setItem').mockImplementation((...args) => void stored.push(args))
-  vi.stubGlobal('indexedDB', { open: vi.fn((...args: unknown[]) => void stored.push(args)) })
+  const writeRecord = vi.fn((...args: unknown[]) => {
+    stored.push(args)
+    const request: { onsuccess?: () => void } = {}
+    queueMicrotask(() => request.onsuccess?.())
+    return request
+  })
+  const db = { transaction: () => ({ objectStore: () => ({ put: writeRecord, add: writeRecord }) }), close: vi.fn() }
+  vi.stubGlobal('indexedDB', { open: vi.fn((...args: unknown[]) => {
+    stored.push(args)
+    const request: { result: typeof db; onsuccess?: () => void } = { result: db }
+    queueMicrotask(() => request.onsuccess?.())
+    return request
+  }) })
   for (const level of ['log', 'info', 'warn', 'error', 'debug'] as const) vi.spyOn(console, level).mockImplementation((...args) => void logged.push(args))
 })
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
@@ -88,8 +100,11 @@ it('授权终端弹框：只经按键通道下发密码、不留任何痕迹，�
   expect(w.get('[data-testid="admin-cancel"]').classes()).toContain('ad-off')
   expect(w.get('[data-testid="admin-transit"]').text()).toBe('密码经过云鸢服务器转交给这台电脑，云鸢不保存。')
 
-  // 任何存储、控制台、错误上报里都没有这串按键。
+  // C3 网页持久化和控制台都没有这串按键。
+  await flushPromises()
   expect(JSON.stringify([stored, logged])).not.toContain(MARK)
+  const sessionEntries = Object.keys(sessionStorage).map((key) => [key, sessionStorage.getItem(key)])
+  expect(JSON.stringify(sessionEntries)).not.toContain(MARK)
   // 关闭弹框：告诉 relay 一次；被别处接走（收到 detached）之后再关，不再发。
   w.unmount()
   expect(vi.mocked(kite.sendAdminClose).mock.calls).toEqual([['adm_x']])
