@@ -90,6 +90,7 @@ const cloudNavItems = computed<NavItem[]>(() => withOpsEntry([
     to: '/actions', label: t('topbar.tab.actions'), match: ['/actions'], testid: 'nav-actions',
     badge: actionWaiting.value > 0 ? { text: actionBadge.value, testid: 'actions-badge' } : undefined,
   },
+  { to: '/groups', label: t('topbar.tab.groups'), match: ['/groups'], testid: 'nav-groups' },
   { to: '/mail', label: t('topbar.tab.mail'), match: ['/mail'], testid: 'nav-mail' },
   { to: '/projects', label: t('topbar.tab.projects'), match: ['/projects'], testid: 'nav-projects' },
   {
