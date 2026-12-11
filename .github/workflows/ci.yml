@@ -19,54 +19,6 @@ env:
   GOWORK: 'off'
 
 jobs:
-
-  fwd-contract-snapshots:
-    name: FWD-465 generate merged contract snapshots
-    if: github.event_name == 'pull_request' && github.head_ref == 'forward/v0.46.5-to-v0.47.2'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        with:
-          go-version-file: go.mod
-          cache: true
-      - name: Generate snapshots from the merged source
-        run: |
-          set -euo pipefail
-          # The existing Solo test assembles the actual router and sorts its routes.
-          # Use the shared writer on the runner to serialize that registered list.
-          python3 - <<'PYTHON'
-          from pathlib import Path
-
-          path = Path("internal/relay/retired_delegate_routes_test.go")
-          source = path.read_text()
-          before = "\t\tslices.Sort(got)\n"
-          assert source.count(before) == 1
-          path.write_text(source.replace(before, before + """
-                  if os.Getenv("UPDATE_SOLO_ROUTES") == "1" {
-                      writeSnapshot(t, "../../contracts/relay-routes-solo.json", "UPDATE_SOLO_ROUTES", got)
-                      return
-                  }
-          """))
-          PYTHON
-          UPDATE_MCP_TOOLS=1 UPDATE_FRAME_HANDLERS=1 UPDATE_CORE_CONFIG_KEYS=1 \
-            go test -count=1 ./internal/daemon -run '^(TestMCPToolRegistrySnapshot|TestFrameHandlerSnapshot)$'
-          UPDATE_SOLO_ROUTES=1 UPDATE_FRAME_HANDLERS=1 UPDATE_RELAY_LOOPS=1 \
-            UPDATE_CORE_CONFIG_KEYS=1 UPDATE_RELAY_MIGRATIONS=1 UPDATE_RELAY_DBPOLICY=1 \
-            go test -count=1 ./internal/relay -run '^(TestRetiredDelegateRoutesAre404|TestFrameHandlerSnapshot|TestLoopRegistrySnapshot|TestConfigKeySnapshot|TestCoreMigrationSets)$'
-          git diff --binary -- contracts > "$RUNNER_TEMP/fwd-465-contracts.patch"
-          sha256sum contracts/mcp-tools-daemon.json contracts/relay-routes-solo.json contracts/relay-core-*.json contracts/daemon-core-*.json > "$RUNNER_TEMP/fwd-465-contracts.sha256"
-      - uses: ./.github/actions/keep-evidence
-        with:
-          name: fwd-465-contracts
-          path: |
-            ${{ runner.temp }}/fwd-465-contracts.patch
-            ${{ runner.temp }}/fwd-465-contracts.sha256
-          if-no-files-found: error
-
   go-tests:
     name: Go with MySQL and Redis (shard ${{ matrix.shard }})
     runs-on: ubuntu-24.04
