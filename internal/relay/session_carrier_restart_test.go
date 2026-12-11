@@ -28,8 +28,8 @@ func TestMysqlACPCarrierSurvivesRelayRestart(t *testing.T) {
 	if err := restarted.sessions.Hydrate(); err != nil {
 		t.Fatal(err)
 	}
-	if suspended, ok := restarted.sessions.Get(sid); !ok || suspended.SuspendedAt == nil || suspended.Running {
-		t.Fatalf("relay restart did not suspend the session: %+v", suspended)
+	if suspended, ok := restarted.sessions.Get(sid); !ok || suspended.SuspendedAt == nil || suspended.Code != "relay_restart" {
+		t.Fatalf("relay restart suspension: found=%t suspended=%v code=%q", ok, suspended.SuspendedAt, suspended.Code)
 	}
 	seedOwnedMachine(restarted, owner, machine, "")
 	hello := wire.Hello{MachineID: machine, HasRunningSessions: true, RunningSessions: []string{sid}}
@@ -37,8 +37,11 @@ func TestMysqlACPCarrierSurvivesRelayRestart(t *testing.T) {
 		t.Fatal("daemon hello reconciliation failed")
 	}
 	resumed, ok := restarted.sessions.Get(sid)
-	if !ok || !resumed.Running || !isACPSession(resumed) || !acceptsDelivery(resumed) {
-		t.Fatalf("resumed session running=%t transport=%q acceptsDelivery=%t", resumed.Running, resumed.Transport, acceptsDelivery(resumed))
+	if !ok || !resumed.Running || resumed.SuspendedAt != nil {
+		t.Fatalf("daemon hello did not resume the session: found=%t running=%t suspended=%v", ok, resumed.Running, resumed.SuspendedAt)
+	}
+	if !isACPSession(resumed) || !acceptsDelivery(resumed) {
+		t.Fatalf("resumed session transport=%q acceptsDelivery=%t", resumed.Transport, acceptsDelivery(resumed))
 	}
 	snapshot := restarted.buildWebFleetSnapshotFor(owner)
 	index := slices.IndexFunc(snapshot.Sessions, func(session Session) bool { return session.ID == sid })
