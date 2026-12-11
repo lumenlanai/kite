@@ -109,7 +109,7 @@ func (s *Local) Put(ctx context.Context, key string, data []byte, _ string) erro
 	if err != nil {
 		return err
 	}
-	defer root.Remove(tmp)
+	defer func() { _ = root.Remove(tmp) }()
 	_, err = f.Write(data)
 	if err == nil {
 		err = f.Sync()

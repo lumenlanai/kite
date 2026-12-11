@@ -163,6 +163,8 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 	}
 	web.GET("/features", a.getFeatures)
 	a.registerGroupRoutes(web)
+	// Gin's file wildcard also serves the reserved content endpoint.
+	r.GET("/v1/groups/:id/files/*path", a.cors(), nosniff(), a.auditContext(), a.agentMCPAuth(), a.getGroupFile)
 	a.registerMCPRoutes(web)
 	a.registerOpsRoutes(web)
 	if a.personalVault() != nil {

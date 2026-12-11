@@ -10,13 +10,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/digest"
 	"github.com/lumenlanai/kite/wire"
 )
 
 const groupReconcileInterval = 30 * time.Second
 
-var groupSkip = regexp.MustCompile(`^(跳过|pass|PASS|\[跳过\]|skip)[。.!！]?$`)
+var groupSkip = regexp.MustCompile(`^(` + regexp.QuoteMeta(agenttext.T(agenttext.ZH, "group.skip", nil)) + `|pass|PASS|\[` + regexp.QuoteMeta(agenttext.T(agenttext.ZH, "group.skip", nil)) + `\]|skip)[\x{3002}.!\x{ff01}]?$`)
 
 func (a *App) groupEnqueue(work groupWork) {
 	if a.groups == nil || work.SessionID == "" {
@@ -289,7 +290,7 @@ func (a *App) groupCloseAsk(ctx context.Context, g groupState, ask groupAsk, sta
 				if text == "" || groupSkip.MatchString(text) {
 					status, kind = "skipped", "skip"
 					if text == "" {
-						text = "跳过"
+						text = agenttext.T(a.agentLocaleOf(ask.SessionID), "group.skip", nil)
 					}
 				}
 				m, err := a.groupAppendSay(tx, groupMessage{GroupMessageView: wire.GroupMessageView{

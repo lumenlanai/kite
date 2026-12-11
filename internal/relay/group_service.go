@@ -2,7 +2,6 @@ package relay
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math"
 	"net/url"
@@ -17,22 +16,24 @@ import (
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/stagedq"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
 
 type groupService struct {
-	store     *groupStore
-	access    ext.GroupAccess
-	gates     [64]sync.Mutex
-	work      chan groupWork
-	dropped   atomic.Uint64
-	membersMu sync.RWMutex
-	sessions  map[string]bool
-	costs     map[string]groupCost
-	waitMu    sync.Mutex
-	changed   chan struct{}
-	previewMu sync.Mutex
-	previews  map[string]groupPreview
+	dispatchGates [64]sync.Mutex
+	store         *groupStore
+	access        ext.GroupAccess
+	gates         [64]sync.Mutex
+	work          chan groupWork
+	dropped       atomic.Uint64
+	membersMu     sync.RWMutex
+	sessions      map[string]bool
+	costs         map[string]groupCost
+	waitMu        sync.Mutex
+	changed       chan struct{}
+	previewMu     sync.Mutex
+	previews      map[string]groupPreview
 }
 
 type groupWork struct {
@@ -56,13 +57,17 @@ func newGroupService(pg *MySQLStore, plugins []ext.RelayPlugin) *groupService {
 }
 
 func (a *App) groupGate(id string) func() {
+	gate := &a.groups.gates[groupGateIndex(id)]
+	gate.Lock()
+	return gate.Unlock
+}
+
+func groupGateIndex(id string) uint64 {
 	var hash uint64 = 14695981039346656037
 	for i := range len(id) {
 		hash = (hash ^ uint64(id[i])) * 1099511628211
 	}
-	gate := &a.groups.gates[hash%uint64(len(a.groups.gates))]
-	gate.Lock()
-	return gate.Unlock
+	return hash % 64
 }
 
 type groupCaller struct {
@@ -359,7 +364,7 @@ func (a *App) groupSay(ctx context.Context, who groupCaller, id string, in group
 		kind := "say"
 		if pass {
 			kind = "skip"
-			in.Text = "跳过"
+			in.Text = agenttext.T(a.agentLocaleOf(member.SessionID), "group.skip", nil)
 		}
 		if ask.open() && ask.Reason == "minutes" {
 			return errGroupTopicNotOpen
@@ -400,7 +405,7 @@ func (a *App) groupSay(ctx context.Context, who groupCaller, id string, in group
 func (a *App) groupAppendSay(tx *groupTransaction, msg groupMessage) (groupMessage, error) {
 	if utf8.RuneCountInString(msg.Text) > tx.state.MaxChars {
 		runes := []rune(msg.Text)
-		path := fmt.Sprintf("发言/%d.md", tx.state.NextSeq)
+		path := fmt.Sprintf("%s/%d.md", groupFolder("speech"), tx.state.NextSeq)
 		file, err := a.groupWriteFile(tx, path, msg.Text, "system", "", nil, true)
 		if err != nil {
 			return groupMessage{}, err
@@ -427,7 +432,7 @@ func groupDocPath(path string, system bool) bool {
 	if system {
 		return true
 	}
-	for _, prefix := range []string{"发言/", "记录/", "纪要/"} {
+	for _, prefix := range []string{groupFolder("speech") + "/", groupFolder("record") + "/", groupFolder("minutes") + "/"} {
 		if strings.HasPrefix(path, prefix) {
 			return false
 		}
@@ -513,3 +518,5 @@ func groupWithdraw(tx *groupTransaction, reason string) []groupAsk {
 	}
 	return removed
 }
+
+func groupFolder(name string) string { return agenttext.T(agenttext.ZH, "group.folder."+name, nil) }

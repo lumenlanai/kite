@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -103,6 +104,7 @@ func TestGroupFilesAppendOnlyAndSearch(t *testing.T) {
 					seedOwnedMachine(app, groupTestOwner, "group-files-machine", "")
 					seedTUISession(t, app, "group-files-machine", "group-files-a", "claude-code")
 					seedTUISession(t, app, "group-files-machine", "group-files-b", "codex")
+					seedTUISession(t, app, "group-files-machine", "group-files-outsider", "claude-code")
 					api := groupHTTPFor(t, app)
 					group := api.create("group-files-a", "group-files-b")
 
@@ -135,6 +137,32 @@ func TestGroupFilesAppendOnlyAndSearch(t *testing.T) {
 					api.toolError(groupTestOwner, "kite_group_put_file", put("冲突", "file-stale", 1), "conflict")
 					api.toolError("different-owner", "kite_group_read_file", read(1), "group_not_found")
 					api.toolError("different-owner", "kite_group_read_messages", map[string]any{"groupId": group.GroupID}, "group_not_found")
+					contentURL := "/v1/groups/" + group.GroupID + "/files/content?" + url.Values{"path": {path}, "version": {"1"}}.Encode()
+					response := api.request(groupTestOwner, http.MethodGet, contentURL, nil)
+					if response.Code != http.StatusOK || response.Body.String() != first ||
+						response.Header().Get("Content-Type") != "text/markdown; charset=utf-8" {
+						t.Fatalf("read content returned %d: %s", response.Code, response.Body)
+					}
+					outsider := seedManagementCredential(t, app, agentCredential{
+						ID: "session:group-files-outsider", Owner: groupTestOwner, Scopes: []string{"machines.read"}, Source: "session",
+					})
+					scoped := seedManagementCredential(t, app, agentCredential{
+						ID: "ac_group_scope", Owner: groupTestOwner, Scopes: []string{"machines.read"}, Machines: []string{"group-files-machine"},
+					})
+					for _, request := range []struct {
+						actor, code string
+						status      int
+					}{
+						{"different-owner", "group_not_found", http.StatusNotFound},
+						{outsider, "not_group_member", http.StatusForbidden},
+						{scoped, "scope_denied", http.StatusForbidden},
+					} {
+						got := api.request(request.actor, http.MethodGet, contentURL, nil)
+						var body struct{ Error string }
+						if got.Code != request.status || json.Unmarshal(got.Body.Bytes(), &body) != nil || body.Error != request.code {
+							t.Fatalf("read content returned %d: %s, want %s", got.Code, got.Body, request.code)
+						}
+					}
 
 					for _, invalidPath := range []string{"发言/1.md", "folder/../escape.md"} {
 						args := put("非法路径", "file-invalid-"+invalidPath, 0)

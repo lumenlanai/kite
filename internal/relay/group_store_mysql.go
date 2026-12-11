@@ -8,8 +8,6 @@ import (
 	"reflect"
 	"strings"
 	"time"
-
-	"github.com/lumenlanai/kite/wire"
 )
 
 type groupSQLReader interface {
@@ -142,7 +140,7 @@ func loadSQLGroup(ctx context.Context, db groupSQLReader, owner, id string, lock
 		g.Members[m.ID] = m
 	}
 	asks, err := groupSQLRows(db, ctx, scanGroupAsk, "SELECT "+groupAskColumns+" FROM (SELECT "+groupAskColumns+
-		",ROW_NUMBER() OVER(PARTITION BY member_id ORDER BY created_at DESC, round DESC, ask_id DESC) AS rn FROM kite_group_asks WHERE group_id=? AND topic_id=?) AS a WHERE rn=1", id, g.Topic.ID)
+		",ROW_NUMBER() OVER(PARTITION BY member_id ORDER BY (state IN ('created','staged','sent','delivered')) DESC, created_at DESC, round DESC, ask_id DESC) AS rn FROM kite_group_asks WHERE group_id=?) AS a WHERE rn=1", id)
 	if err != nil {
 		return groupState{}, err
 	}

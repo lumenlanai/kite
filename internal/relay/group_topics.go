@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -208,7 +209,7 @@ func (a *App) groupNewMinutesAsk(tx *groupTransaction, member groupMember) error
 	for _, m := range messages {
 		fmt.Fprintf(&body, "%s\n\n", groupRenderMessage(*g, m, false))
 	}
-	if _, err := a.groupWriteFile(tx, groupTopicPath("记录", g.Topic.Title), body.String(), "system", "", nil, true); err != nil {
+	if _, err := a.groupWriteFile(tx, groupTopicPath(groupFolder("record"), g.Topic.Title), body.String(), "system", "", nil, true); err != nil {
 		return err
 	}
 	a.groupNewAsk(g, member, "minutes", g.NextSeq-1)
@@ -254,7 +255,7 @@ func (a *App) groupCommitMinutes(tx *groupTransaction, memberID, body string) er
 	if memberID != "" {
 		writer = "member"
 	}
-	file, err := a.groupWriteFile(tx, groupTopicPath("纪要", g.Topic.Title), body, writer, memberID, nil, true)
+	file, err := a.groupWriteFile(tx, groupTopicPath(groupFolder("minutes"), g.Topic.Title), body, writer, memberID, nil, true)
 	if err != nil {
 		return err
 	}
@@ -283,9 +284,9 @@ func groupMinutesSummary(markdown string) []string {
 		}
 		return nil, false
 	}
-	summary, found := section("## 摘要", "## Summary")
+	summary, found := section(agenttext.T(agenttext.ZH, "group.minutes.heading.summary", nil), agenttext.T(agenttext.EN, "group.minutes.heading.summary", nil))
 	if !found {
-		summary, found = section("## 结论", "## Conclusions")
+		summary, found = section(agenttext.T(agenttext.ZH, "group.minutes.heading.conclusions", nil), agenttext.T(agenttext.EN, "group.minutes.heading.conclusions", nil))
 	}
 	if !found {
 		var body []string
@@ -380,7 +381,7 @@ func (a *App) groupToDraft(ctx context.Context, who groupCaller, id, tid, codena
 	}
 	if !found {
 		link := groupFileLink(g.ID, topic.MinutesPath, topic.MinutesVersion)
-		goal := body + "\n\n[群聊纪要](" + link + ")\n"
+		goal := body + "\n\n[" + agenttext.T(agenttext.ZH, "group.minutes.link", nil) + "](" + link + ")\n"
 		_, err = a.createActionDraft(ctx, who.Owner, dossierActor{Kind: dossierActorUser}, createDraftInput{TaskID: taskID, Codename: codename, Brief: topic.Title, Goal: goal})
 		task, found, _ = a.tasks.GetTask(ctx, taskID)
 		if err != nil && !found {

@@ -73,7 +73,7 @@ func (a *App) groupTopicView(g groupState) wire.GroupTopicView {
 			}
 		}
 	}
-	if reported > 0 {
+	if a.actionUsageSummaryEnabledUS() && reported > 0 {
 		v.UsageMode = "partial"
 		if reported == agent {
 			v.UsageMode = "full"
