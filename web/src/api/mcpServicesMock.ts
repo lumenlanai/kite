@@ -1,9 +1,13 @@
 // 「MCP 服务」「Skill」的 mock（只在 dev 的 mock 分支被调用）：内存里一份，八种访问状态各有一行，登记 / 绑定 / 停用 / 删除都能点通。
 // 地址里带 deny / down / plain 分别扮演「不允许 / 连不上 / 不是 MCP」，令牌写 bad 扮演「被服务拒绝」，方便视觉门与手点。
+// 登记检查的其余情形：cert-self / cert-issuer / cert-name / cert-expired 是证书不被信任（粘贴任意证书后 self / issuer 通过；cert-bare 不带证书详情），
+// authx（选「无需登录」或「网页登录授权」）是登录方式不符，pub（选「自动识别」）要登记人明确选，internal（非组织层）是内网地址层级不对，
+// secret（选「网页登录授权」）还要补客户端密钥；其余按所选方式通过，无需登录 = ready，其余 = member_binding。
 import { McpApiError } from './mcpServicesApi'
 import type { DecisionView, MCPChangeResult } from '../wire/events'
 import type {
   MCPBindingView,
+  MCPCertProblem,
   MCPChangeView,
   MCPCredentialChoice,
   MCPEffectiveView,
@@ -39,7 +43,7 @@ const seedServices = (): MCPServiceView[] => [
   service('svc_ready', 'crm', '客户资料库', 'available', { authKind: 'none' }),
   service('svc_unbound', 'tickets', '工单系统', 'unbound', { tools: [tool('ticket.list', true, 'needs_binding'), tool('ticket.close', false, 'needs_binding')] }),
   service('svc_pending', 'wiki', '团队知识库', 'pending', { authKind: 'oauth' }),
-  service('svc_authorized', 'docs', '文档中心', 'authorized'),
+  service('svc_authorized', 'docs', '文档中心', 'authorized', { trustCerts: '-----BEGIN CERTIFICATE-----\nMIIBsample0fixture0certificate0text0only\n-----END CERTIFICATE-----' }),
   service('svc_expired', 'billing', '账单查询', 'expired', { authKind: 'oauth' }),
   service('svc_revoked', 'ledger', '总账', 'revoked', { source: 'org', sourceName: '组织', manageable: false, endpoint: undefined, revokedBy: 'Alice', revokedAt: Date.now() - 3600_000, tools: [tool('ledger.read', true, 'grant_revoked', 'grant')] }),
   service('svc_disabled', 'hr', '人事系统', 'disabled', { source: 'org', sourceName: '组织', manageable: false, endpoint: undefined, state: 'disabled' }),
@@ -101,7 +105,7 @@ function cardList(): DecisionView[] {
   const cards: DecisionView[] = [
     {
       id: 'mc_mock_1', kind: 'mcp_change', status: 'pending', question: '', asker: AGENT, createdAt: at(3),
-      mcpChange: { op: 'create', scope: 'user', scopeName: '我的', name: 'tickets', displayName: '工单系统', endpoint: 'https://tickets.example.test/mcp', authKind: 'token', previewHash: 'h1',
+      mcpChange: { op: 'create', scope: 'user', scopeName: '我的', name: 'tickets', displayName: '工单系统', endpoint: 'https://tickets.example.test/mcp', authKind: 'token', outcome: 'member_binding', previewHash: 'h1',
         tools: [{ name: 'ticket.list', access: 'open', readOnly: true }, { name: 'ticket.close', access: 'open', readOnly: false }] },
     },
     {
@@ -222,10 +226,24 @@ export const mockMcp = {
     if (/deny/.test(input.endpoint)) throw new McpApiError('mcp_endpoint_denied', 422, 'endpoint')
     if (/down/.test(input.endpoint)) throw new McpApiError('mcp_endpoint_unreachable', 422, 'endpoint')
     if (/plain/.test(input.endpoint)) throw new McpApiError('mcp_endpoint_not_mcp', 422, 'endpoint')
+    if (/internal/.test(input.endpoint) && input.scope !== 'org') throw new McpApiError('mcp_endpoint_private_scope', 422, 'scope', undefined, '', 0, { allowedScopes: ['org'] })
+    const pem = input.auth.trustCerts?.trim() ?? ''
+    if (/PRIVATE KEY/.test(pem)) throw new McpApiError('mcp_trust_cert_private_key', 400, 'auth.trustCerts')
+    if (pem && !/^-----BEGIN CERTIFICATE-----[\s\S]*-----END CERTIFICATE-----$/.test(pem)) throw new McpApiError('mcp_input_invalid', 400, 'auth.trustCerts')
+    const bad = /cert-(self|issuer|name|expired|bare)/.exec(input.endpoint)?.[1]
+    if (bad && !(pem && (bad === 'self' || bad === 'issuer'))) {
+      const problem = ({ self: 'self_signed', issuer: 'issuer_unknown', name: 'name_mismatch', expired: 'expired', bare: 'self_signed' } as Record<string, MCPCertProblem['problem']>)[bad]
+      const cert = { problem, subject: 'CN=fixture-mcp', fingerprint: Array.from({ length: 32 }, (_, i) => ((i * 37 + 11) % 256).toString(16).padStart(2, '0').toUpperCase()).join(':'), notAfter: Date.now() + (bad === 'expired' ? -9 : 200) * 86_400_000, names: bad === 'name' ? ['intranet.corp.test', '10.0.0.8'] : [] }
+      throw new McpApiError('mcp_endpoint_cert_untrusted', 422, 'endpoint', undefined, '', 0, bad === 'bare' ? {} : { cert })
+    }
+    if (/authx/.test(input.endpoint) && (input.auth.kind === 'none' || input.auth.kind === 'oauth')) throw new McpApiError('mcp_auth_kind_unsupported', 422, 'auth.kind', undefined, '', 0, { chosenAuthKind: input.auth.kind, suggestedAuthKind: 'token' })
+    if (/pub/.test(input.endpoint) && input.auth.kind === 'auto') throw new McpApiError('mcp_auth_kind_required', 422, 'auth.kind')
     if (services.some((s) => s.name === input.name)) throw new McpApiError('mcp_name_taken', 409, 'name')
     if (input.egressMachineId === 'm_lab' || input.egressMachineId === 'm_old') throw new McpApiError('mcp_machine_unavailable', 409, 'egressMachineId')
     if (input.egressMachineId === 'm_shared' && /^http:/i.test(input.endpoint)) throw new McpApiError('mcp_machine_shared_plaintext', 422, 'endpoint')
-    return { check: { authKind: input.auth.kind === 'auto' ? 'token' : input.auth.kind, ...(input.egressMachineId && /extra/.test(input.endpoint) ? { extraHosts: ['auth.corp.test:443'] } : {}), tools: [{ name: 'report.read', access: 'grant', readOnly: false }, { name: 'report.write', access: 'grant', readOnly: false }] } }
+    const authKind = input.auth.kind === 'auto' ? 'token' : input.auth.kind
+    const pending = (input.egressMachineId && /extra/.test(input.endpoint)) || (/secret/.test(input.endpoint) && authKind === 'oauth')
+    return { check: { authKind, ...(pending ? {} : { outcome: authKind === 'none' ? 'ready' as const : 'member_binding' as const }), ...(/secret/.test(input.endpoint) && authKind === 'oauth' ? { setup: 'client_secret_required' as const } : {}), ...(input.egressMachineId && /extra/.test(input.endpoint) ? { extraHosts: ['auth.corp.test:443'] } : {}), tools: [{ name: 'report.read', access: 'grant', readOnly: false }, { name: 'report.write', access: 'grant', readOnly: false }] } }
   },
   add: async (input: MCPServiceInput): Promise<MCPServiceView> => {
     await mockMcp.check(input)
@@ -233,7 +251,7 @@ export const mockMcp = {
     const tools = (input.tools ?? []).map((x) => ({ ...tool(x.name, x.readOnly), access: x.access, exposedName: `${input.name}__${x.name}` }))
     const m = MACHINES.find((x) => x.id === input.egressMachineId)
     if (services.filter((x) => x.source === 'user').length >= (limits.values.maxUserServices || Infinity)) throw new McpApiError('mcp_service_limit', 409, '', undefined, '', limits.values.maxUserServices)
-    const view = service(`svc_new_${++seq}`, input.name, input.displayName, kind === 'none' ? 'available' : 'unbound', { authKind: kind, endpoint: input.endpoint, tools: tools as MCPServiceToolView[], ...(m ? { egress: { machineId: m.id, machineName: m.name, state: m.state, hosts: [] } } : {}) })
+    const view = service(`svc_new_${++seq}`, input.name, input.displayName, kind === 'none' ? 'available' : 'unbound', { authKind: kind, endpoint: input.endpoint, ...(input.auth.trustCerts ? { trustCerts: input.auth.trustCerts } : {}), tools: tools as MCPServiceToolView[], ...(m ? { egress: { machineId: m.id, machineName: m.name, state: m.state, hosts: [] } } : {}) })
     services = [...services, view]
     return structuredClone(view)
   },
@@ -242,6 +260,12 @@ export const mockMcp = {
     if (p.displayName !== undefined) s.displayName = p.displayName
     if (p.state) { s.state = p.state; s.access = p.state === 'disabled' ? 'disabled' : s.authKind === 'none' ? 'available' : 'unbound' }
     if (p.oauthClientSecret) delete s.setup
+    if (p.trustCerts !== undefined) {
+      if (/PRIVATE KEY/.test(p.trustCerts)) throw new McpApiError('mcp_trust_cert_private_key', 400, 'auth.trustCerts')
+      if (p.trustCerts && !/^-----BEGIN CERTIFICATE-----[\s\S]*-----END CERTIFICATE-----$/.test(p.trustCerts.trim())) throw new McpApiError('mcp_input_invalid', 400, 'auth.trustCerts')
+      if (p.trustCerts) s.trustCerts = p.trustCerts
+      else delete s.trustCerts
+    }
     if (p.egressHosts) delete s.setup
     if (p.egressMachineId !== undefined) {
       const m = MACHINES.find((x) => x.id === p.egressMachineId)
