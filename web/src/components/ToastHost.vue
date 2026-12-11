@@ -141,12 +141,6 @@ function onFocusOut(it: ToastItem, e: FocusEvent) {
   outline: 2px solid var(--azure-ink);
   outline-offset: 2px;
 }
-.toast.error {
-  padding-left: 16px;
-  box-shadow:
-    inset 3px 0 0 var(--verm-ink),
-    0 12px 32px -12px rgba(var(--shadow-rgb), 0.55);
-}
 .toast-enter-active,
 .toast-leave-active {
   transition:
