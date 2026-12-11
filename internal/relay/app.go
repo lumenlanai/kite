@@ -4711,7 +4711,7 @@ func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wir
 			return
 		}
 		mentionText := ""
-		if !isShell && hasMentionToken(cmd.InitialPrompt) {
+		if !isShell && wire.HasMentionToken(cmd.InitialPrompt) {
 			if a.checkMentionTokens(actor, cmd.InitialPrompt) != nil {
 				denyStart(cmd.MachineID, "invalid_input", "", cmd.RequestID)
 				return
