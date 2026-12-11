@@ -290,7 +290,7 @@ it('登记服务：先检查再过目工具后保存；地址不被允许时说�
   const cert = { problem: 'self_signed' as const, subject: 'CN=fixture-mcp', fingerprint: Array.from({ length: 32 }, (_, i) => (i + 10).toString(16).padStart(2, '0').toUpperCase()).join(':'), notAfter: Date.parse('2030-01-02T00:00:00Z') }
   await tryCheck(new McpApiError('mcp_endpoint_cert_untrusted', 422, 'endpoint', undefined, '', 0, { cert }))
   expect(note('endpoint').text()).toContain('证书是服务自己签发的')
-  expect([w.get('details.msd-adv').attributes('open') !== undefined, note('trust').text(), note('trust').attributes('title')]).toEqual([true, expect.stringMatching(/^服务出示的证书：CN=fixture-mcp，指纹 0A:0B:0C:0D:0E:0F:10:11:…，/), cert.fingerprint])
+  expect([w.get('details.msd-adv').attributes('open') !== undefined, note('trust').text(), note('trust').attributes('title')]).toEqual([true, expect.stringMatching(/^服务出示的证书：CN=fixture-mcp，指纹 0A:0B:0C:0D:0E:0F:10:11…，/), cert.fingerprint])
   await tryCheck(new McpApiError('mcp_endpoint_cert_untrusted', 422, 'endpoint')) // 没带证书详情：只在地址说明位说一句
   expect([note('endpoint').text(), note('trust').text()]).toEqual(['这个地址的证书不被信任。', expect.stringContaining('以 -----BEGIN CERTIFICATE----- 开头')])
   await tryCheck(new McpApiError('mcp_auth_kind_unsupported', 422, 'auth.kind', undefined, '', 0, { chosenAuthKind: 'oauth', suggestedAuthKind: 'token' }))

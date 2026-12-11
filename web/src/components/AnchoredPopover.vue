@@ -116,10 +116,16 @@ let ro: ResizeObserver | null = null
 // 锚点所在的滚动容器（或整页）滚了，锚点挪走，直接收；capture 才抓得到内层滚动容器。
 // 无关的容器滚动不算：浮层自己的内容、对话页消息区自动滚到底（输入框补全开着时会一直滚）都不该把它收掉。
 // 按点落位（右键菜单）没有锚点元素可比，任何浮层之外的滚动都收。
+// 滚动事件晚一帧才到：打开前刚把锚点滚进视口（键盘聚焦、点被裁掉一截的锚点）的那次滚动不算，锚点位置没变就不收。
+let anchorAt: { left: number; top: number } | null = null
+const anchorMoved = () => {
+  const a = props.anchor?.getBoundingClientRect()
+  return !a || !anchorAt || Math.abs(a.left - anchorAt.left) > 0.5 || Math.abs(a.top - anchorAt.top) > 0.5
+}
 function onScroll(e: Event) {
   const t = e.target
   if (inPanel(t)) return
-  if (props.point || !(t instanceof Node) || t.contains(props.anchor)) close()
+  if (props.point || !(t instanceof Node) || (t.contains(props.anchor) && anchorMoved())) close()
 }
 // Tab 把焦点带出浮层就收；落到锚点本身不算（那是在点锚点，开关由它自己切，否则这里先收、紧跟着的点击又把它打开）。
 // 只由最上面一层响应：浮层里再开一层浮层时，焦点进了上层，下面这层不能因此收掉。
@@ -132,6 +138,8 @@ function onFocusIn(e: FocusEvent) {
 function start() {
   layer = { inside: () => [panel.value, props.anchor], close }
   release = pushLayer(layer)
+  const a = props.anchor?.getBoundingClientRect()
+  anchorAt = a ? { left: a.left, top: a.top } : null
   window.addEventListener('scroll', onScroll, true)
   window.addEventListener('resize', close)
   document.addEventListener('focusin', onFocusIn, true)
