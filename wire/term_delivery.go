@@ -3,9 +3,10 @@ package wire
 import "time"
 
 const (
-	DeliverViaPTYTurnEnd = "pty_turn_end"
-	CapInitialDelivery   = "term.deliver.initial.v1"
-	CapTermDeliverV2     = "term.deliver.v2" // v2：输入锁事务、附件、waiting/written 结果；v1 的 daemon 不再接发送
+	DeliverViaPTYTurnEnd      = "pty_turn_end"
+	DeliverViaACPJoinRejected = "acp_join_rejected"
+	CapInitialDelivery        = "term.deliver.initial.v1"
+	CapTermDeliverV2          = "term.deliver.v2" // v2：输入锁事务、附件、waiting/written 结果；v1 的 daemon 不再接发送
 	// CapTermDeliverGuardV1 —— daemon 认得 TermDeliver.Guard。没声明这一项的 daemon，relay 一律不自动续接。
 	CapTermDeliverGuardV1 = "term.deliver.guard.v1"
 	// CapTermDeliverJoinV1 —— daemon 认得 TermDeliver.Join：忙时把消息并入当前轮
@@ -113,6 +114,9 @@ const (
 	// DeliverReasonSessionEnded：会话已经结束或不在跑（可以重发，但要先让对话回到进行中）。
 	DeliverReasonSessionEnded = "session_ended"
 	DeliverReasonTimeout      = "timeout"
+	// The prompt was held locally and must be put back at the front of staging.
+	DeliverReasonReturnedToStaged = "returned_to_staged"
+	DeliverReasonNativeQueued     = "native_queued"
 )
 
 // 强制送达之后的结局（只有 Codex）：
@@ -197,11 +201,13 @@ type TermDelivered struct {
 	FailedAttachments []AttachmentFailure `json:"failedAttachments,omitempty"`
 	NotSubmitted      bool                `json:"notSubmitted,omitempty"` // 本次事务没写过提交键（Enter / Tab）。
 	Erased            bool                `json:"erased,omitempty"`
-	Attempt           int                 `json:"attempt,omitempty"`
-	Via               string              `json:"via,omitempty"`
-	Generation        string              `json:"generation,omitempty"`
-	AsFile            []string            `json:"asFile,omitempty"` // 想按图片交付、实际降为文件路径行的附件路径
-	Origin            *DeliveryOrigin     `json:"origin,omitempty"`
+	// ReturnedToStaged tells the page the original is already back in staging.
+	ReturnedToStaged bool            `json:"returnedToStaged,omitempty"`
+	Attempt          int             `json:"attempt,omitempty"`
+	Via              string          `json:"via,omitempty"`
+	Generation       string          `json:"generation,omitempty"`
+	AsFile           []string        `json:"asFile,omitempty"` // 想按图片交付、实际降为文件路径行的附件路径
+	Origin           *DeliveryOrigin `json:"origin,omitempty"`
 	// FromName / FromRole：来源会话的标题与角色（host / member / session），relay 补；页面据此说「谁发来的」。
 	FromName string `json:"fromName,omitempty"`
 	FromRole string `json:"fromRole,omitempty"`

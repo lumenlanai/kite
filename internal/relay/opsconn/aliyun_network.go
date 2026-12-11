@@ -19,7 +19,7 @@ type aliSecurityGroup struct {
 }
 
 func (group aliSecurityGroup) createdByKite() bool {
-	if group.ServiceManaged || group.SecurityGroupName != "kite-servers" || group.SecurityGroupId == "" {
+	if group.ServiceManaged || group.SecurityGroupId == "" {
 		return false
 	}
 	managed, tagged := false, false
@@ -28,6 +28,15 @@ func (group aliSecurityGroup) createdByKite() bool {
 		tagged = tagged || tag.TagKey == "kite-call" && strings.HasPrefix(tag.TagValue, "oc_")
 	}
 	return managed && tagged
+}
+
+func (group aliSecurityGroup) profile() string {
+	for _, tag := range group.Tags.Tag {
+		if tag.TagKey == "kite-profile" {
+			return tag.TagValue
+		}
+	}
+	return ""
 }
 
 func (a aliyun) describeSecurityGroups(ctx context.Context, cred *OpsCredential, region string, query url.Values) ([]aliSecurityGroup, error) {
@@ -125,7 +134,7 @@ func (a aliyun) reusableGroup(ctx context.Context, cred *OpsCredential, region, 
 	}
 	slices.Sort(want)
 	for _, group := range groups {
-		if !group.createdByKite() {
+		if !group.createdByKite() || group.profile() != "" && group.profile() != "ssh-relay" {
 			continue
 		}
 		var result struct {

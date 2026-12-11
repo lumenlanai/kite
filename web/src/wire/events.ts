@@ -466,6 +466,7 @@ export interface SessionStarted {
 export type ModelUnknownReason = 'evidence_pending' | 'evidence_unavailable' | 'managed_settings' | 'alias_unresolved' | 'alias_pending' | 'env_override'
 export interface RuntimeOptions {
  model?: string
+ modelLabel?: string
  effort?: string
   source: 'startup' | 'startup_correction' | 'user_switch' | 'opencode_readback' | 'image_capability' | 'observed' | 'unknown'
  at: string
@@ -491,6 +492,7 @@ export interface RuntimeOptions {
   imageInput?: boolean
   /** ACP 会话此刻能否把图片送给当前模型；缺省表示 PTY 或旧 daemon。DSH 需要仍在用握手时的模型。 */
   imageConn?: boolean
+  sendNowMode?: SendNowMode
   /** 这条连接可执行的对话命令，与 ConvSupport.commands 同源。 */
   commands?: ConvCommand[]
   /** 交给智能体的审批档位键；default = 智能体自己的默认档。只在新起会话的首个快照写，之后沿用。 */
@@ -568,6 +570,8 @@ export interface TermInput {
   requestId?: string
   sessionId: string
   dataB64: string
+  paste?: boolean
+  submit?: boolean
   /** 智能体经工具对提问卡逐键作答时由 relay 填（网页不会设）。 */
   via?: string
   /** 同上：卡编号。 */
@@ -2757,6 +2761,8 @@ export interface ConvSupport {
   slashCommands?: string[]
   commands?: ConvCommand[]
 }
+export const CONV_FEATURE_PAGE_V1 = 'conv.page.v1' as const
+
 /** 支持按序号取一窗（aroundSeq）与导航索引（index / indexOnly / indexSinceSeq）。与 Go wire.ConvFeatureNavV1 同值。 */
 export const CONV_FEATURE_NAV_V1 = 'conv.nav.v1'
 /** 这个对话能在对话模式里直接运行命令（输入框以 ! 开头）。与 Go wire.ConvFeatureShellV1 同值。 */
@@ -3141,6 +3147,8 @@ export interface StagedItem {
   editing?: boolean
   leaseUntil?: number
 }
+export type SendNowMode = 'join' | 'turn_end' | 'terminal_queue' | 'none'
+
 export interface StagedList {
   sessionId: string
   rev: number
@@ -3153,6 +3161,7 @@ export interface StagedList {
   busy: boolean
   /** 这家能在一轮中途收下消息（Claude Code / Codex 终端为 true；DeepSeek 为 false）。 */
   sendNow: boolean
+  sendNowMode?: SendNowMode
 }
 /** daemon → relay only（审计线索）；fatal=这个会话已降级成只能看终端。 */
 export interface ConvShape {
@@ -3435,6 +3444,7 @@ export interface TermDelivered {
   generation?: string
   notSubmitted?: boolean
   erased?: boolean
+  returnedToStaged?: boolean
   attempt?: number
   via?: 'pty' | 'queue' | 'acp'
   /** relay 广播给网页时填的送达结论：pending / waiting / committed / queued / delivered / not_confirmed / failed。 */
@@ -3636,7 +3646,7 @@ export interface AgentKeyDecision {
   id: string
   kind: 'agent_key.fill' | 'agent_key.stop'
   status: AgentKeyDecisionStatus
-  agent: 'deepseek'
+  agent: string
   /** 只有填写卡有。 */
   intent?: 'setup' | 'replace'
   target: AgentKeyDecisionTarget
@@ -3726,13 +3736,43 @@ export interface UpdateDownload {
   bytes: number
 }
 
+export interface AgentLogin {
+  where: 'tui' | 'shell'
+  command: string
+}
+
+export interface PermissionModeInfo {
+  mode: string
+  kind?: string
+  native?: string
+  limits?: string[]
+}
+
+export interface AgentQuotaCap {
+  read: 'yes' | 'no'
+  reason?: string
+}
+
+export interface AgentSayHiCap {
+  offered: boolean
+  reason?: string
+}
+
 export interface AgentCaps {
+  resumeKeepsContext?: boolean
+  opaqueBackground?: boolean
+  nativeSelectionCopy?: boolean
+  login?: AgentLogin
+  permissionModeInfo?: PermissionModeInfo[]
+  quota?: AgentQuotaCap
+  sayHi?: AgentSayHiCap
   phaseShape?: string
   readOnlyWork?: boolean
   perModelEfforts?: boolean
   dispatchable: boolean
   resume: boolean
   joinRunningTurn: boolean
+  sendNowMode?: SendNowMode
   status: 'full' | 'basic' | 'quiet'
   permissionModes: string[] | null
   unattendedWrite: boolean
@@ -3782,6 +3822,7 @@ export interface AgentInfo {
   models?: string[]
   efforts?: string[]
   modelEfforts?: Record<string, string[]>
+  modelLabels?: Record<string, string>
   defaultModel?: string
   defaultEffort?: string
   leadCapable?: string
@@ -4264,6 +4305,8 @@ export interface ContainerPrice {
 
 export interface ContainerAgentCapability {
   agent: string
+  sessionAgent?: string
+  persistsAgentAccounts?: boolean
   channels: string[]
   hostedRun: boolean
 }

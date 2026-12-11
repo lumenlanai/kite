@@ -17,11 +17,11 @@ import { useSessionLifecycle } from '../../composables/useSessionLifecycle'
 import { useModeSwitch } from '../../composables/useModeSwitch'
 import { useHeadBarCompact } from '../../composables/useHeadBarCompact'
 import { toast } from '../../composables/useToast'
+import { useAgentFactsStore } from '../../stores/agentFacts'
 import { useUiModeStore } from '../../stores/uiMode'
 import { chatMountable, noTerminalSession } from '../../util/conversationMount'
 import { interpolate, locale, t } from '../../i18n'
 import { uiModeMessages } from '../../i18n/uiMode'
-import { chatMessages } from '../../i18n/chat'
 
 // embedded：在带代号的行动页「对话」分页里，代号与主持已在上方说过。
 const props = defineProps<{ groupKey: string; sessionId: string; embedded?: boolean }>()
@@ -45,20 +45,21 @@ const role = computed<'main' | 'member' | 'former'>(() => {
   return 'member'
 })
 
-// 轻松模式、会话此刻确实答得上才挂对话流（判据只在 util/conversationMount：核实过的 claude / codex，
-// 或走结构化承载的 DeepSeek），其余一律是终端，不发任何对话请求。
+// 轻松模式、会话此刻确实答得上才挂对话流（判据只在 util/conversationMount：后台声明了对话页能力，
+// 或这条会话没有终端），其余一律是终端，不发任何对话请求。
+const agentFacts = useAgentFactsStore()
 const { ended: sessionEnded, running: sessionRunning } = useSessionLifecycle(computed(() => session.value ?? null))
 const sessionMachine = computed(() => fleet.machines.find((m) => m.id === session.value?.machineId))
-// 唯一的例外：DeepSeek 走结构化承载、没有终端，极客模式下也只有对话页可看（页头说一句）；claude / codex 在极客模式仍是终端。
-const dshChatOnly = computed(() => noTerminalSession(session.value, sessionMachine.value))
-const showChat = computed(() => (uiMode.mode === 'easy' || dshChatOnly.value) && chatMountable(session.value, sessionMachine.value))
-const chatOnlyNote = computed(() => showChat.value && uiMode.mode !== 'easy' && dshChatOnly.value)
-const noteText = computed(() => chatMessages[locale.value].dshChatOnly)
+// 唯一的例外：这条会话没有终端（后台说它没有终端），极客模式下也只有对话页可看（页头说一句）；有终端的在极客模式仍是终端。
+const noTerminalChatOnly = computed(() => noTerminalSession(session.value, sessionMachine.value))
+const showChat = computed(() => (uiMode.mode === 'easy' || noTerminalChatOnly.value) && chatMountable(session.value, sessionMachine.value))
+const chatOnlyNote = computed(() => showChat.value && uiMode.mode !== 'easy' && noTerminalChatOnly.value)
+const noteText = computed(() => t('chat.noTerminalChatOnly', { agent: session.value ? agentFacts.bySession(session.value).display : '' }))
 
 // 对话模式页头的「换成极客模式」：与极客模式页头的「换成对话模式」对称（同一个按钮样式、同一个切换函数、同样的窄屏退让）。
-// 只在这个对话有终端可看时给：在跑、不是已结束的记录、不是没有终端的 DeepSeek 对话。失败用浮层提示，不插进页面。
+// 只在这个对话有终端可看时给：在跑、不是已结束的记录、不是没有终端的对话。失败用浮层提示，不插进页面。
 const modeSwitch = useModeSwitch()
-const showToGeek = computed(() => showChat.value && !sessionEnded.value && sessionRunning.value && !dshChatOnly.value)
+const showToGeek = computed(() => showChat.value && !sessionEnded.value && sessionRunning.value && !noTerminalChatOnly.value)
 const headCompact = useHeadBarCompact(barTarget)
 const toGeekLabel = computed(() => {
   const w = uiModeMessages[locale.value]

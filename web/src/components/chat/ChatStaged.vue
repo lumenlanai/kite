@@ -38,7 +38,13 @@ const emit = defineEmits<{
   merge: [ids: string[]]
   resume: []
 }>()
-const insertHint = computed(() => props.vendor === 'codex' ? words.value.insertHintCodex : words.value.insertHint)
+const insertHint = computed(() => {
+  switch (props.list.sendNowMode) {
+    case 'join': return words.value.insertHintJoin
+    case 'turn_end': return words.value.insertHintTurnEnd
+    default: return words.value.insertHint
+  }
+})
 const words = computed(() => chatStagedMessages[locale.value])
 const shellWords = computed(() => chatMessages[locale.value])
 const chatMessagesFrom = computed(() => chatMessages[locale.value].fromSession)

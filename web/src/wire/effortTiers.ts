@@ -1,4 +1,4 @@
-// 思考深度档位次序的单一来源（与 internal/wire/effort_tiers.go 的 EffortTiers 逐项对齐，由 G-Q4 契约对账门比对）。
+// 思考深度档位次序的单一来源（与 wire/effort_tiers.go 的 EffortTiers 逐项对齐，由 TestEffortTiersMatchWeb 比对）。
 // 次序从低到高；每一档带自己的别名：各家智能体对「最低一档」的叫法不同（Claude / Codex 写 none，DeepSeek 写 off），
 // 它们是同一档。滑块的位置、标签、排序、换模型时的「落到不高于原档的最高一档」都只认这一张表，别处不再各写一份。
 // 表里没有的取值（某家日后新出的档位）不参与高低比较，界面上显示原名。

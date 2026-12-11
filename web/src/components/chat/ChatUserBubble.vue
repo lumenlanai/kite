@@ -34,6 +34,7 @@ const props = defineProps<{
   force?: 'none' | 'available' | 'busy'
   /** 排队里不止一句：按钮写「全部强制送达」。 */
   forceAll?: boolean
+  managedQueue?: boolean
   /** 撤回排队（对话级，与强制送达挂在同一条上）：available = 能点；busy = 正在撤回或正在强制送达；缺省 / none = 不出现。 */
   queueWithdraw?: 'none' | 'available' | 'busy'
   /** 输入框里有没发的话或附件：「放回输入框」置灰并说明。 */
@@ -174,6 +175,7 @@ const hintId = computed(() => `cub-force-hint-${props.entry.id}`)
 // 撤回排队：Claude 只能把排队整体弹回，所以排队里的全部退回待发送（用户 2026-11-07 定），按钮写明去向。
 const showQueueWithdraw = computed(() => state.value === 'native_queued' && (props.queueWithdraw === 'available' || props.queueWithdraw === 'busy'))
 const queueWithdrawText = computed(() => (props.queueWithdraw === 'busy' ? words.value.delQueueWithdrawing : props.forceAll ? words.value.delQueueWithdrawAll : words.value.delQueueWithdraw))
+const queueWithdrawHint = computed(() => props.managedQueue ? words.value.delQueueWithdraw : words.value.delQueueWithdrawHint)
 const withdrawHintId = computed(() => `cub-qw-hint-${props.entry.id}`)
 // 会话发来的消息只说来源会话的名称或角色（主持 / 成员）；没有可读名称就按角色说，绝不显示账号编号，
 // 角色也不明（系统发的）就不挂这一行。
@@ -199,7 +201,7 @@ const resendNeedsKey = computed(() => keyMissing.value && !props.keyFill?.bound)
 function onFillKey() {
   if (fillAction.value) emit('fillKey', fillAction.value)
 }
-const keyWords = useAgentKeyWords()
+const keyWords = useAgentKeyWords(() => props.keyFill?.agent ?? '')
 const keyActionText = computed(() => (fillAction.value === 'replace' ? keyWords.value.act.replace : keyWords.value.act.setup))
 const keyBlockedText = computed(() => (keyMissing.value && props.keyFill?.blocked ? keyWords.value.rows.savedKeyUnavailable : ''))
 </script>
@@ -265,8 +267,8 @@ const keyBlockedText = computed(() => (keyMissing.value && props.keyFill?.blocke
       <button v-if="state === 'written_long'" type="button" class="cub-retry" data-testid="chat-user-stop" @click="emit('stop')">{{ words.delStopTurn }}</button>
       <!-- 排队中的消息：撤回 = 排队里的全部退回待发送；强制送达 = 全部立刻送进去。两者都是对话级的，只挂在最后一条上，说明写明后果。 -->
       <template v-if="showQueueWithdraw">
-        <button type="button" class="cub-retry cub-force" :disabled="queueWithdraw === 'busy'" :title="words.delQueueWithdrawHint" :aria-describedby="withdrawHintId" data-testid="chat-user-queue-withdraw" :data-busy="queueWithdraw === 'busy' ? true : undefined" @click="emit('withdraw')">{{ queueWithdrawText }}</button>
-        <span :id="withdrawHintId" class="cub-hint">{{ words.delQueueWithdrawHint }}</span>
+        <button type="button" class="cub-retry cub-force" :disabled="queueWithdraw === 'busy'" :title="queueWithdrawHint" :aria-describedby="withdrawHintId" data-testid="chat-user-queue-withdraw" :data-busy="queueWithdraw === 'busy' ? true : undefined" @click="emit('withdraw')">{{ queueWithdrawText }}</button>
+        <span :id="withdrawHintId" class="cub-hint">{{ queueWithdrawHint }}</span>
       </template>
       <template v-if="showForce">
         <button type="button" class="cub-retry cub-force" :disabled="force === 'busy'" :title="words.delForceHint" :aria-describedby="hintId" data-testid="chat-user-force" :data-busy="force === 'busy' ? true : undefined" @click="emit('force')">{{ forceText }}</button>

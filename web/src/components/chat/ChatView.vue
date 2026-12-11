@@ -38,6 +38,7 @@ import { useRenderWindow, type RenderView } from './useRenderWindow'
 import ChatUserBubble from './ChatUserBubble.vue'
 import ChatNotice from './ChatNotice.vue'
 import ModelStopLine from '../modelstop/ModelStopLine.vue'
+import type { ModelStopLogin } from '../../i18n/modelStop'
 import ChatTurnFailure from './ChatTurnFailure.vue'
 import { dsrFailureView, isDsrCode, type DsrAction } from '../../util/dsrFailure'
 import type { ConvSubtaskProcess, SessionPhaseValue, TurnFailure } from '../../wire/events'
@@ -50,6 +51,7 @@ import { turnEndTime } from './chatTurnTime'
 import ChatStatusKite from './ChatStatusKite.vue'
 import ChatWorkingLine from './ChatWorkingLine.vue'
 import { chatClockKey } from './chatClock'
+import { chatModelLabelsKey } from './chatModelLabels'
 import { chatRows, formatDuration, integrationSources, stableRows, type ActionEntry, type ChatEntry, type ChatRow, type KeyFill, type WorkdirChanges, type WorkdirFile } from './chatTypes'
 
 const props = defineProps<{
@@ -99,6 +101,8 @@ const props = defineProps<{
   videos?: ChatVideoHub
   /** 会话上读回的最近一次「模型报错停下」；只对应最后一个因模型报错停下的那一轮，更早的几轮读不到原因，说「未识别」那一句。 */
   modelStop?: ModelStopView | null
+  /** 后台说这一家怎么登录；登录失效的停下那一行据此告诉用户去终端敲什么。 */
+  login?: ModelStopLogin | null
   /** 对话阶段（relay 的状态机）；准备中时对话区说一句「正在准备」。缺省 = 旧服务端没给。 */
   phase?: SessionPhaseValue
   /** 这一轮答完后终端里还在跑的后台任务数（Claude Code 对话）；只在 phase=ready 且大于 0 时让最近一轮的结尾行说出来，不改任何发送 / 排队判断。 */
@@ -125,8 +129,9 @@ const props = defineProps<{
   force?: 'none' | 'available' | 'busy'
   /** 排队里不止一句。 */
   forceAll?: boolean
-  /** 撤回排队（对话级）：与强制送达同挂在排队中的最后一条上。 */
+  /** 普通终端整队撤回，代管队列单条撤回。 */
   queueWithdraw?: 'none' | 'available' | 'busy'
+  managedQueue?: boolean
   /** 输入框里有没发的话或附件：未确认气泡的「放回输入框」置灰。 */
   putBackBlocked?: boolean
 }>()
@@ -217,8 +222,11 @@ const lastUserId = computed(() => lastEntryId((e) => e.kind === 'user' && e.send
 const runningTurn = computed(() => runningTurnOf(props.entries))
 // 强制送达按钮只挂在排队中的最后一条（画成气泡的那种）上：原生能力一次送出排队里的全部，一个按钮就够。
 const lastQueuedBubbleId = computed(() => lastEntryId((e) => e.kind === 'user' && e.delivery === 'native_queued' && (e.sender.kind === 'user' || e.attachments.length > 0)))
-// 强制送达按钮只挂在「已交出、还没读」的最新一条上（智能体自己排队的，或钩子待取的）：一次打断让两种消息一起送进去，一个按钮就够。
-const lastForceBubbleId = computed(() => lastEntryId((e) => e.kind === 'user' && (e.sender.kind === 'user' || e.attachments.length > 0) && (e.delivery === 'native_queued' || (e.delivery === 'unread' && e.deliveryReason === DELIVER_REASON_WAITING_TOOL))))
+// 代管队列取消当前轮后先送队首。终端自己的队列仍把操作挂在最后一条。
+const forceBubbleId = computed(() => {
+  if (props.managedQueue) return props.entries.find((e) => e.kind === 'user' && e.delivery === 'native_queued')?.id
+  return lastEntryId((e) => e.kind === 'user' && (e.sender.kind === 'user' || e.attachments.length > 0) && (e.delivery === 'native_queued' || (e.delivery === 'unread' && e.deliveryReason === DELIVER_REASON_WAITING_TOOL)))
+})
 const lastModelStopTurn = computed(() => lastEntryId((e) => e.kind === 'turn' && e.endReason === 'model_error'))
 
 // 「正在工作 · 用时」：只看最后一轮是否 running，时间从记录里的开始时间算（刷新页面也不归零）。
@@ -226,6 +234,7 @@ const lastModelStopTurn = computed(() => lastEntryId((e) => e.kind === 'turn' &&
 // ChatView 的渲染不读它（I4）。结束分隔线只读本地日界：同一天内值不变，不会因时钟跳动重渲染。
 const now = ref(Date.now())
 provide(chatClockKey, now)
+provide(chatModelLabelsKey, computed(() => props.modelLabels))
 const dayStart = computed(() => new Date(now.value).setHours(0, 0, 0, 0))
 let tick: ReturnType<typeof setInterval> | null = null
 // 有一张开着的等待卡：这一轮停在等你，状态行写「在等你选择」，不写「正在工作」。
@@ -877,9 +886,10 @@ onBeforeUnmount(() => {
                         :entry="b.row.entry"
                         :show-delivered="b.row.entry.id === lastUserId || b.row.entry.id.startsWith('local:')"
                         :key-fill="keyFill"
-                        :force="b.row.entry.id === lastForceBubbleId ? force : 'none'"
+                        :force="b.row.entry.id === forceBubbleId ? force : 'none'"
                         :force-all="forceAll"
-                        :queue-withdraw="b.row.entry.id === lastQueuedBubbleId ? queueWithdraw : 'none'"
+                        :managed-queue="managedQueue"
+                        :queue-withdraw="managedQueue || b.row.entry.id === lastQueuedBubbleId ? queueWithdraw : 'none'"
                         @force="emit('forceQueued')"
                         @fill-key="(a) => emit('fillKey', a)"
                         :onRetry="rowHandlers(b.key).retry"
@@ -923,7 +933,7 @@ onBeforeUnmount(() => {
                           <i v-if="backgroundEndText(b.row.entry)" class="chv-pulse" aria-hidden="true"></i>
                           <span :title="endTime(b.row.entry)?.title">{{ endText(b.row.entry) }}</span>
                         </div>
-                        <ModelStopLine v-if="b.row.entry.endReason === 'model_error'" class="chv-stop" :stop="b.row.entry.id === lastModelStopTurn ? modelStop : null" :can-terminal="!geekless" @terminal="emit('geek')" />
+                        <ModelStopLine v-if="b.row.entry.endReason === 'model_error'" class="chv-stop" :stop="b.row.entry.id === lastModelStopTurn ? modelStop : null" :login="login" :can-terminal="!geekless" @terminal="emit('geek')" />
                       </template>
                       <p v-else-if="b.row.entry.kind === 'note'" class="chv-note">{{ noteText(b.row.entry.noteKind) }}</p>
                       <p v-else-if="b.row.entry.kind === 'switched'" class="chv-note chv-switched" role="separator" data-testid="chat-switched">

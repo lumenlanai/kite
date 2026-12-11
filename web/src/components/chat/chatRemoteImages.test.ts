@@ -9,7 +9,7 @@ import { createRemoteImages } from './chatRemoteImages'
 
 vi.mock('../../api/files', () => ({ readFileContent: vi.fn(async () => ({ status: 'ok', contentB64: 'AA==', mimeType: 'image/png' })), decodeFileBytes: () => new Uint8Array([0]), fetchPreviewBlob: vi.fn() }))
 
-it('reads conversation images outside cwd and uses the Codex send-now wording in both languages', async () => {
+it('reads conversation images outside cwd and uses the reported send-now wording in both languages', async () => {
   vi.stubGlobal('URL', { createObjectURL: () => 'blob:image', revokeObjectURL: vi.fn() })
   const images = createRemoteImages(() => ({ sessionId: 's1', machineId: 'm1', root: '/w' }))
   const prior = locale.value
@@ -25,9 +25,15 @@ it('reads conversation images outside cwd and uses the Codex send-now wording in
     for (const lang of ['zh', 'en'] as const) {
       locale.value = lang
       const w = mount(ChatStaged, { props: { list, vendor: 'codex', loadPreview: async () => null } })
-      expect(w.get('[data-testid="chat-staged-insert"]').attributes('title')).toBe(lang === 'zh' ? '并进当前这一轮' : 'Adds it to the current turn')
-      await w.setProps({ vendor: 'claude-code' })
-      expect(w.get('[data-testid="chat-staged-insert"]').attributes('title')).toBe(lang === 'zh' ? '送进终端排队，不打断这一轮' : 'Queues it in the terminal without stopping this turn')
+      const hints = {
+        join: ['马上交给它，并进正在做的这一轮', 'Hands it over now; it joins the current turn'],
+        turn_end: ['这一轮结束后第一个发出，排在其它排队消息前面', 'Sent first when this turn ends, ahead of the other queued messages'],
+        terminal_queue: ['送进终端排队，不打断这一轮', 'Queues it in the terminal without stopping this turn'],
+      } as const
+      for (const mode of ['join', 'turn_end', 'terminal_queue'] as const) {
+        await w.setProps({ list: { ...list, sendNowMode: mode } })
+        expect(w.get('[data-testid="chat-staged-insert"]').attributes('title')).toBe(hints[mode][lang === 'zh' ? 0 : 1])
+      }
       w.unmount()
     }
   } finally {

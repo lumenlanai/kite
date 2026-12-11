@@ -99,12 +99,16 @@ func opsPolicyFor(svc mcpService, tool mcpCatalogTool) string {
 	}
 }
 
-// Catalog deletions keep their confirmation requirement even when a stored
-// tool row predates the current catalog risk classification.
+// Catalog confirmation rules apply even when a stored tool row predates them.
 func (a *App) opsCurrentToolRisk(svc mcpService, tool mcpCatalogTool) mcpCatalogTool {
 	if entry, found := a.mcp.catalog.Find(svc.CatalogID); found {
-		if definition, listed := entry.Tool(tool.Name); listed && definition.Risk == "delete" {
-			tool.Risk, tool.ReadOnly = "delete", false
+		if definition, listed := entry.Tool(tool.Name); listed {
+			switch {
+			case definition.Risk == "delete":
+				tool.Risk, tool.ReadOnly = "delete", false
+			case definition.Risk == "write" && definition.ConfirmWrite:
+				tool.Risk, tool.ReadOnly, tool.WriteMode = "write", false, "ask"
+			}
 		}
 	}
 	return tool
@@ -187,7 +191,9 @@ func (call *opsCall) savePreview(preview opsStoredPreview, args json.RawMessage)
 		if preview.Reconcile == nil {
 			preview.Reconcile = &opsconn.ReconcileTarget{}
 		}
-		preview.Reconcile.Region, preview.Reconcile.InstanceID = target.Region, target.InstanceID
+		if preview.ServerQuote == nil {
+			preview.Reconcile.Region, preview.Reconcile.InstanceID = target.Region, target.InstanceID
+		}
 	}
 	call.Preview, _ = json.Marshal(preview)
 }
@@ -227,6 +233,9 @@ type opsCredentialExecution struct {
 type opsStoredPreview struct {
 	wire.OpsPreview
 	Reconcile    *opsconn.ReconcileTarget `json:"reconcile,omitempty"`
+	ServerQuote  *ext.OpsServerQuote      `json:"serverQuote,omitempty"`
+	QuoteRef     string                   `json:"quoteRef,omitempty"`
+	VendorFields json.RawMessage          `json:"vendorFields,omitempty"`
 	PriorUnknown bool                     `json:"priorUnknown,omitempty"`
 }
 
@@ -256,6 +265,15 @@ func (a *App) buildOpsPreview(ctx context.Context, call opsCall, svc mcpService,
 			active = &opsCredentialExecution{credential: cred, binding: binding}
 		}
 		preview.Reason = redactCredential(reason, active.credential).(string)
+		if svc.CatalogID == "aliyun" && (tool.Name == "create_server" || tool.Name == "start_server") {
+			var saved opsStoredPreview
+			_ = json.Unmarshal(call.Preview, &saved)
+			ctx = opsconn.WithAliyunQuote(ctx, saved.ServerQuote)
+			preview.QuoteRef = saved.QuoteRef
+			if saved.ServerQuote != nil && tool.Name == "start_server" {
+				args, _ = json.Marshal(map[string]string{"instanceId": saved.ServerQuote.Spec.InstanceID, "region": saved.ServerQuote.Spec.Region})
+			}
+		}
 		raw, err := a.mcp.upstream.opsVendorCall(ctx, svc, call.Member, active.credential, active.binding.UpdatedAt, definition.PreviewTool, args, call.ID)
 		if err != nil {
 			return preview, err
@@ -266,11 +284,16 @@ func (a *App) buildOpsPreview(ctx context.Context, call opsCall, svc mcpService,
 		if tool.Name == "release_server" && svc.CatalogID == "aliyun" {
 			var plan struct {
 				DeleteGroups []string `json:"deleteGroups"`
+				ReleaseEIPID string   `json:"releaseEipId"`
 			}
 			if err := json.Unmarshal(raw, &plan); err != nil {
 				return preview, err
 			}
-			preview.Reconcile = &opsconn.ReconcileTarget{DeleteGroups: plan.DeleteGroups}
+			preview.Reconcile = &opsconn.ReconcileTarget{DeleteGroups: plan.DeleteGroups, ReleaseEIPID: plan.ReleaseEIPID}
+		}
+		if preview.ServerQuote != nil {
+			spec := preview.ServerQuote.Spec
+			preview.Reconcile = &opsconn.ReconcileTarget{Region: spec.Region, InstanceID: spec.InstanceID, NeedsEIP: spec.PublicIP == "eip"}
 		}
 		if opsRisk(tool) == "cost" && preview.Quote == nil {
 			return preview, mcpFailure("ops_upstream_rejected", "")
@@ -278,7 +301,13 @@ func (a *App) buildOpsPreview(ctx context.Context, call opsCall, svc mcpService,
 		connector := opsconn.For(entry, nil)
 		if connector != nil {
 			fields = connector.HashFields(tool.Name, raw)
+			if svc.CatalogID == "aliyun" && (tool.Name == "associate_eip" || tool.Name == "sync_ingress_profile") {
+				preview.VendorFields = fields
+			}
 		}
+	}
+	if preview.ServerQuote != nil {
+		args = nil
 	}
 	preview.PreviewHash = ext.OpsPreviewHash(tool.Name, args, fields)
 	return preview, nil
@@ -500,6 +529,8 @@ func opsFailureCode(err error) string {
 			return "server_quota_exceeded"
 		case "AccessDenied", "InvalidAccessKey", "SignatureDoesNotMatch", "OperationDenied.AccountWeakVerified":
 			return "ops_permission_denied"
+		case "server_billing_unknown", "ops_readback_mismatch":
+			return upstream.VendorCode
 		case "server_release_blocked", "InvalidOperation.DeletionProtection", "ChargeTypeViolation", "OperationDenied.DeletionProtection",
 			"OperationDenied.PrePaid", "InvalidInstance.DeletionProtection", "InvalidInstanceChargeType.NotSupport":
 			return "server_release_blocked"
@@ -510,7 +541,7 @@ func opsFailureCode(err error) string {
 		return "ops_upstream_rejected"
 	default:
 		switch err.Error() {
-		case "mcp_vault_unreachable", "ops_needs_presence", "server_quote_expired", "ops_preview_stale", "server_release_blocked",
+		case "mcp_vault_unreachable", "ops_needs_presence", "server_quote_expired", "ops_preview_stale", "server_release_blocked", "server_billing_unknown",
 			"mcp_binding_required", "ops_call_settled", "invalid_arguments", "feature_unavailable":
 			return err.Error()
 		}
@@ -749,7 +780,7 @@ func (a *App) answerOpsCall(ctx context.Context, callID, actor, previewHash stri
 	}
 	args := json.RawMessage(plain)
 	defer clear(args)
-	var oldPreview wire.OpsPreview
+	var oldPreview opsStoredPreview
 	_ = json.Unmarshal(call.Preview, &oldPreview)
 	opCtx, cancel := context.WithTimeout(a.opsCredentialContext(ctx, svc, call.ID), 60*time.Second)
 	defer cancel()
@@ -760,17 +791,28 @@ func (a *App) answerOpsCall(ctx context.Context, callID, actor, previewHash stri
 	}
 	defer credential.Ops.Close()
 	preview, err := a.buildOpsPreview(opCtx, call, svc, tool, args, oldPreview.Reason, &opsCredentialExecution{credential, binding})
-	if err != nil {
+	if err != nil && !errors.Is(err, opsconn.ErrAliyunPreviewStale) {
 		call.Status, call.Code, call.FinishedAt = "failed", opsFailureCode(err), mcpNow()
 		return call, store.receipt(ctx, call, "confirmed")
 	}
-	if previewHash != call.PreviewHash || preview.PreviewHash != call.PreviewHash || call.Risk != opsRisk(tool) {
+	if err != nil || previewHash != call.PreviewHash || preview.PreviewHash != call.PreviewHash || call.Risk != opsRisk(tool) {
 		call.Status, call.Code, call.FinishedAt = "stale", "ops_preview_stale", mcpNow()
 		if err := store.receipt(ctx, call, "confirmed"); err != nil {
 			return call, err
 		}
 		a.logOpsCallToAction(ctx, call)
 		return call, mcpFailure("ops_preview_stale", "")
+	}
+	if oldPreview.Reconcile != nil {
+		opCtx = opsconn.WithReconcileTarget(opCtx, *oldPreview.Reconcile)
+	}
+	opCtx = opsconn.WithAliyunEffect(opCtx, oldPreview.VendorFields)
+	if preview.ServerQuote != nil {
+		opCtx = opsconn.WithAliyunQuote(opCtx, preview.ServerQuote)
+		if tool.Name == "start_server" {
+			spec := preview.ServerQuote.Spec
+			args, _ = json.Marshal(map[string]string{"instanceId": spec.InstanceID, "region": spec.Region})
+		}
 	}
 	changed, err := store.db.ExecContext(ctx, "UPDATE ops_calls SET status='running' WHERE id=? AND status='confirmed'", call.ID)
 	if err := mcpRequireWrite(changed, err); err != nil {
@@ -790,8 +832,14 @@ func (a *App) executeClaimedOps(ctx context.Context, call opsCall, svc mcpServic
 	if hooks == nil {
 		return nil, mcpFailure("mcp_tool_unknown", "")
 	}
+	var approved opsStoredPreview
+	_ = json.Unmarshal(call.Preview, &approved)
+	if approved.ServerQuote != nil && tool.Name == "create_server" {
+		args, _ = json.Marshal(map[string]string{"quoteId": approved.QuoteRef})
+	}
 	input := ext.OpsInternalCall{Owner: call.Owner, Member: call.Member, ServiceID: svc.ID, Tool: tool.Name,
-		Args: args, Via: call.Via, SessionID: call.SessionID, ActionID: call.ActionID, Agent: false}
+		Args: args, Via: call.Via, SessionID: call.SessionID, ActionID: call.ActionID, Agent: false,
+		ServerQuote: approved.ServerQuote}
 	prepared, err := hooks.PrepareOpsInternal(ctx, call.ID, input)
 	if err != nil {
 		return nil, opsHookError(opsFailureCode(err))
@@ -854,6 +902,11 @@ func (h opsInternalHost) Open(ctx context.Context, in ext.OpsInternalCall) (ext.
 	}
 	call := newOpsCall(in.Member, in.SessionID, in.ActionID, in.Via, args)
 	call.setTool(svc, tool, args)
+	if in.ServerQuote != nil && svc.CatalogID == "aliyun" && tool.Name == "create_server" {
+		var reference struct{ QuoteID string }
+		_ = json.Unmarshal(args, &reference)
+		call.savePreview(opsStoredPreview{ServerQuote: in.ServerQuote, QuoteRef: reference.QuoteID}, args)
+	}
 	switch opsGate(svc, tool, in.Via, false, in.Agent) {
 	case opsRun:
 		if in.PolicyOnly {
@@ -943,10 +996,7 @@ func (a *App) sweepOpsCalls(ctx context.Context, startup time.Time) {
 		a.reconcileOpsCalls(ctx, now)
 	}
 	cutoff := now.Add(-opsRetention).UnixMilli()
-	var hasOld bool
-	if err := store.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM ops_calls WHERE created_at_ms<?)", cutoff).Scan(&hasOld); err == nil && hasOld {
-		_, _ = store.db.ExecContext(ctx, "DELETE FROM ops_calls WHERE created_at_ms<? LIMIT 1000", cutoff)
-	}
+	_ = a.mcp.store.deleteOpsCalls(ctx, "SELECT id FROM ops_calls WHERE created_at_ms<? LIMIT 1000", cutoff)
 	stale, err := a.mcp.store.db.QueryContext(ctx, "SELECT "+mcpServiceColumns+` FROM mcp_services
 		WHERE catalog_id IS NOT NULL AND scope='user' AND created_at_ms<? AND EXISTS
 		(SELECT 1 FROM mcp_bindings WHERE service_id=mcp_services.id AND member=mcp_services.scope_id AND state='pending')
@@ -1021,6 +1071,7 @@ func (a *App) reconcileOpsCalls(ctx context.Context, now time.Time) {
 			if preview.Reconcile != nil {
 				callCtx = opsconn.WithReconcileTarget(callCtx, *preview.Reconcile)
 			}
+			callCtx = opsconn.WithAliyunQuote(callCtx, preview.ServerQuote)
 			outcome, err := connector.Reconcile(callCtx, cred.Ops, call.Tool, call.ID)
 			if err != nil || outcome.Status != "succeeded" && outcome.Status != "failed" {
 				return

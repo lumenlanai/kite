@@ -26,6 +26,9 @@ type aliyun struct{ transport }
 type aliInstance struct {
 	InstanceID, InstanceName, InstanceType, ImageID, RegionID, ZoneID, Status string
 	InstanceChargeType                                                        string
+	SpotStrategy, SpotInterruptionBehavior                                    string
+	SpotPriceLimit                                                            json.Number
+	SpotDuration, InternetMaxBandwidthOut                                     *int
 	DeletionProtection                                                        bool
 	SecurityGroupIds                                                          struct{ SecurityGroupId []string }
 	PublicIpAddress                                                           struct{ IpAddress []string }
@@ -41,12 +44,12 @@ type aliInstances struct {
 }
 
 func (a aliyun) Call(ctx context.Context, cred *OpsCredential, tool string, args json.RawMessage, callID string) (json.RawMessage, error) {
-	var in cloudArgs
+	var in aliArgs
 	if err := decodeArgs(args, &in); err != nil {
 		return nil, err
 	}
-	if in.Region == "" && (tool == "preview_start_server" || tool == "start_server") {
-		if err := a.resolveStartRegion(ctx, cred, &in); err != nil {
+	if in.Region == "" && (tool == "preview_start_server" || tool == "start_server" || tool == "check_ingress_profile" || tool == "preview_sync_ingress_profile" || tool == "sync_ingress_profile" || tool == "associate_eip" || tool == "preview_associate_eip") {
+		if err := a.resolveStartRegion(ctx, cred, &in.cloudArgs); err != nil {
 			return nil, err
 		}
 	}
@@ -56,25 +59,30 @@ func (a aliyun) Call(ctx context.Context, cred *OpsCredential, tool string, args
 	if !validRegion(in.Region) {
 		return nil, ErrInput
 	}
+	if err := in.validate(); err != nil {
+		return nil, err
+	}
 	params := url.Values{"RegionId": {in.Region}}
 	switch tool {
 	case "get_account", "get_billing":
 		return a.billing(ctx, cred, tool == "get_billing")
 	case "list_resources":
-		return a.resources(ctx, cred, in)
+		return a.resources(ctx, cred, in.cloudArgs)
 	case "list_network":
 		return a.networkList(ctx, cred, in.Region)
 	case "quote_server":
-		return a.quote(ctx, cred, in, false)
-	case "preview_start_server":
-		instance, err := a.instance(ctx, cred, in)
-		if err != nil {
-			return nil, err
+		if in.enhanced() || aliyunQuoteFrom(ctx) != nil {
+			return a.enhancedQuote(ctx, cred, in, false)
 		}
-		in.InstanceType, in.Image, in.Name, in.Zone = instance.InstanceType, instance.ImageID, instance.InstanceName, instance.ZoneID
-		return a.quote(ctx, cred, in, true)
+		return a.quote(ctx, cred, in.cloudArgs, false)
+	case "preview_start_server":
+		return a.previewStart(ctx, cred, in)
+	case "check_ingress_profile", "preview_sync_ingress_profile", "sync_ingress_profile":
+		return a.ingressProfile(ctx, cred, in, tool)
+	case "preview_associate_eip", "associate_eip":
+		return a.associateEIP(ctx, cred, in, tool, callID)
 	case "ensure_network":
-		network, err := a.ensureNetwork(ctx, cred, in, callID)
+		network, err := a.ensureNetwork(ctx, cred, in.cloudArgs, callID)
 		if err != nil {
 			return nil, err
 		}
@@ -90,21 +98,25 @@ func (a aliyun) Call(ctx context.Context, cred *OpsCredential, tool string, args
 		if tool == "start_server" {
 			action = "StartInstance"
 		}
-		return a.rpcRaw(ctx, cred, "ecs", in.Region, action, params)
+		result, err := a.rpcRaw(ctx, cred, "ecs", in.Region, action, params)
+		if err != nil || tool != "start_server" || aliyunQuoteFrom(ctx) == nil {
+			return result, err
+		}
+		return appendAliReceipt(result, "prices", aliyunQuoteFrom(ctx).Prices)
 	case "preview_release_server":
 		return a.releasePreview(ctx, cred, in)
 	case "release_server":
 		if in.InstanceID == "" || callID == "" {
 			return nil, ErrInput
 		}
-		instance, err := a.instance(ctx, cred, in)
+		instance, err := a.instance(ctx, cred, in.cloudArgs)
 		if err != nil {
 			return nil, err
 		}
 		if instance.DeletionProtection || strings.EqualFold(instance.InstanceChargeType, "PrePaid") {
 			return nil, &UpstreamError{Status: http.StatusConflict, VendorCode: "server_release_blocked"}
 		}
-		disks, err := a.disks(ctx, cred, in)
+		disks, err := a.disks(ctx, cred, in.cloudArgs)
 		if err != nil {
 			return nil, err
 		}
@@ -116,6 +128,17 @@ func (a aliyun) Call(ctx context.Context, cred *OpsCredential, tool string, args
 					}, nil); err != nil {
 						return nil, err
 					}
+				}
+			}
+		}
+		if in.ReleaseEIP != nil && *in.ReleaseEIP {
+			expected := reconcileTarget(ctx).ReleaseEIPID
+			if expected != instance.EipAddress.AllocationId {
+				return nil, ErrAliyunPreviewStale
+			}
+			if expected != "" {
+				if err := a.releaseEIP(ctx, cred, in.Region, expected, in.InstanceID, callID); err != nil {
+					return nil, err
 				}
 			}
 		}
@@ -185,7 +208,32 @@ func (a aliyun) Reconcile(ctx context.Context, cred *OpsCredential, tool, callID
 			return Outcome{Status: "unknown"}, err
 		}
 		if len(found.Instances.Instance) == 1 {
-			result, _ := json.Marshal(cloudCreated{InstanceID: found.Instances.Instance[0].InstanceID, Region: region})
+			id := found.Instances.Instance[0].InstanceID
+			if target.NeedsEIP {
+				spec := aliyunQuoteFrom(ctx)
+				if spec == nil || found.Instances.Instance[0].Status != "Running" {
+					return Outcome{Status: "unknown"}, nil
+				}
+				address, err := a.allocateEIP(ctx, cred, spec.Spec, callID)
+				if err != nil {
+					return Outcome{Status: "unknown"}, err
+				}
+				if address.InstanceId == "" && address.Status == "Available" {
+					address, err = a.bindEIP(ctx, cred, region, address.AllocationId, id, callID)
+					if err != nil {
+						return Outcome{Status: "unknown"}, err
+					}
+				}
+				if address.InstanceId != id || address.Status != "InUse" || address.IpAddress == "" {
+					return Outcome{Status: "unknown"}, nil
+				}
+				receipt := eipReceipt(address)
+				receipt["region"] = region
+				result, _ := json.Marshal(receipt)
+				return Outcome{Status: "succeeded", Result: result}, nil
+			}
+
+			result, _ := json.Marshal(cloudCreated{InstanceID: id, Region: region})
 			return Outcome{Status: "succeeded", Result: result}, nil
 		}
 	}
@@ -456,8 +504,9 @@ func (a aliyun) resources(ctx context.Context, cred *OpsCredential, input cloudA
 }
 
 type aliDisk struct {
-	DiskId, DiskName, Type                 string
-	DeleteWithInstance, DeleteAutoSnapshot bool
+	DiskId, DiskName, Type, Category, DiskChargeType string
+	Size                                             int
+	DeleteWithInstance, DeleteAutoSnapshot           bool
 }
 
 func (a aliyun) disks(ctx context.Context, cred *OpsCredential, in cloudArgs) ([]aliDisk, error) {
@@ -466,16 +515,19 @@ func (a aliyun) disks(ctx context.Context, cred *OpsCredential, in cloudArgs) ([
 	return response.Disks.Disk, err
 }
 
-func (a aliyun) releasePreview(ctx context.Context, cred *OpsCredential, in cloudArgs) (json.RawMessage, error) {
-	instance, err := a.instance(ctx, cred, in)
+func (a aliyun) releasePreview(ctx context.Context, cred *OpsCredential, in aliArgs) (json.RawMessage, error) {
+	instance, err := a.instance(ctx, cred, in.cloudArgs)
 	if err != nil {
 		return nil, err
 	}
-	disks, err := a.disks(ctx, cred, in)
+	disks, err := a.disks(ctx, cred, in.cloudArgs)
 	if err != nil {
 		return nil, err
 	}
-	view := cloudQuote{OpsPreview: wire.OpsPreview{Summary: wire.LocalText{ZH: agenttext.T(agenttext.ZH, "ops.preview.release_server", nil), EN: agenttext.T(agenttext.EN, "ops.preview.release_server", nil)}, Lines: []wire.LocalText{}}}
+	view := struct {
+		cloudQuote
+		ReleaseEIPID string `json:"releaseEipId,omitempty"`
+	}{cloudQuote: cloudQuote{OpsPreview: wire.OpsPreview{Summary: wire.LocalText{ZH: agenttext.T(agenttext.ZH, "ops.preview.release_server", nil), EN: agenttext.T(agenttext.EN, "ops.preview.release_server", nil)}, Lines: []wire.LocalText{}}}}
 	view.Deletes = append(view.Deletes, wire.OpsPreviewItem{Kind: "server", Name: instance.InstanceName})
 	deletes := []string{instance.InstanceID}
 	var billed, free []string
@@ -515,8 +567,14 @@ func (a aliyun) releasePreview(ctx context.Context, cred *OpsCredential, in clou
 		view.Deletes = append(view.Deletes, wire.OpsPreviewItem{Kind: "ip", Name: ip})
 	}
 	if instance.EipAddress.AllocationId != "" {
-		billed = append(billed, instance.EipAddress.AllocationId)
-		view.KeepsBilled = append(view.KeepsBilled, wire.OpsPreviewItem{Kind: "ip", Name: instance.EipAddress.IpAddress})
+		item := wire.OpsPreviewItem{Kind: "ip", Name: instance.EipAddress.IpAddress}
+		if in.ReleaseEIP != nil && *in.ReleaseEIP {
+			view.ReleaseEIPID = instance.EipAddress.AllocationId
+			deletes, view.Deletes = append(deletes, view.ReleaseEIPID), append(view.Deletes, item)
+		} else {
+			billed, view.KeepsBilled = append(billed, instance.EipAddress.AllocationId), append(view.KeepsBilled, item)
+			view.Lines = append(view.Lines, opsLocalized("ops.release.eip_kept", nil))
+		}
 	}
 	for _, id := range instance.SecurityGroupIds.SecurityGroupId {
 		group, exclusive, err := a.releaseGroup(ctx, cred, in.Region, id, instance.InstanceID)
@@ -539,6 +597,9 @@ func (a aliyun) releasePreview(ctx context.Context, cred *OpsCredential, in clou
 	slices.Sort(billed)
 	slices.Sort(free)
 	view.HashFields = []any{deletes, billed, free, in.DeleteDisks}
+	if in.ReleaseEIP != nil {
+		view.HashFields = append(view.HashFields, in.ReleaseEIP)
+	}
 	return json.Marshal(view)
 }
 
@@ -669,32 +730,122 @@ func (a aliyun) cleanupNetwork(ctx context.Context, cred *OpsCredential, region 
 	}
 }
 
-func (a aliyun) create(ctx context.Context, cred *OpsCredential, in cloudArgs, callID string) (json.RawMessage, error) {
-	if in.InstanceType == "" || in.Image == "" || in.DiskGiB <= 0 {
+func (a aliyun) create(ctx context.Context, cred *OpsCredential, in aliArgs, callID string) (json.RawMessage, error) {
+	quote := aliyunQuoteFrom(ctx)
+	if in.enhanced() && quote == nil {
+		return nil, ErrAliyunPreviewStale
+	}
+	spec := in.spec()
+	if quote != nil {
+		spec = quote.Spec
+	}
+	if spec.InstanceType == "" || spec.Image == "" || spec.DiskGiB <= 0 {
 		return nil, ErrInput
 	}
-	network, err := a.ensureNetwork(ctx, cred, in, callID)
+	var network cloudNetwork
+	var err error
+	if spec.Ingress == aliWebsite {
+		network, err = a.ensureWebsiteNetwork(ctx, cred, spec, callID)
+	} else {
+		in.cloudArgs.Zone, in.cloudArgs.Region = spec.Zone, spec.Region
+		network, err = a.ensureNetwork(ctx, cred, in.cloudArgs, callID)
+	}
 	if err != nil {
 		return nil, err
 	}
 	var response struct {
 		InstanceIdSets struct{ InstanceIdSet []string }
 	}
-	err = a.rpc(ctx, cred, "ecs", in.Region, "RunInstances", url.Values{
-		"InstanceType": {in.InstanceType}, "ImageId": {in.Image}, "InstanceName": {in.Name}, "ZoneId": {network.Zone},
-		"SystemDisk.Size": {strconv.Itoa(in.DiskGiB)}, "InstanceChargeType": {"PostPaid"}, "Amount": {"1"}, "MinAmount": {"1"},
+	params := url.Values{
+		"InstanceType": {spec.InstanceType}, "ImageId": {spec.Image}, "InstanceName": {spec.Name}, "ZoneId": {network.Zone},
+		"SystemDisk.Size": {strconv.Itoa(spec.DiskGiB)}, "InstanceChargeType": {"PostPaid"}, "Amount": {"1"}, "MinAmount": {"1"},
 		"InternetChargeType": {"PayByTraffic"}, "InternetMaxBandwidthOut": {"5"}, "VSwitchId": {network.SubnetID}, "SecurityGroupId": {network.SecurityGroupID},
 		"ClientToken": {callID}, "Tag.1.Key": {"kite-call"}, "Tag.1.Value": {callID}, "UserData": {base64.StdEncoding.EncodeToString([]byte(in.UserData))},
-	}, &response)
+	}
+	if quote != nil {
+		params.Set("InternetMaxBandwidthOut", strconv.Itoa(aliECSBandwidth(spec)))
+		setAliSpot(params, spec.Spot, true)
+		if spec.SystemDiskCategory != "" {
+			params.Set("SystemDisk.Category", spec.SystemDiskCategory)
+		}
+		if spec.MetadataTokens != "" {
+			params.Set("HttpTokens", spec.MetadataTokens)
+		}
+		aliTags(params, spec.Tags, 2)
+		dryRun := make(url.Values, len(params)+1)
+		for key, values := range params {
+			dryRun[key] = values
+		}
+		dryRun.Set("DryRun", "true")
+		dryRun.Set("ClientToken", callID+"-dry")
+		if err := a.rpc(ctx, cred, "ecs", spec.Region, "RunInstances", dryRun, nil); err != nil {
+			var upstream *UpstreamError
+			if !errors.As(err, &upstream) || upstream.VendorCode != "DryRunOperation" {
+				a.cleanupNetwork(ctx, cred, spec.Region, network)
+				return nil, err
+			}
+		}
+	}
+	err = a.rpc(ctx, cred, "ecs", spec.Region, "RunInstances", params, &response)
 	if err != nil {
 		var rejected *UpstreamError
 		if errors.As(err, &rejected) && rejected.Status < 500 {
-			a.cleanupNetwork(ctx, cred, in.Region, network)
+			a.cleanupNetwork(ctx, cred, spec.Region, network)
 		}
 		return nil, err
 	}
 	if len(response.InstanceIdSets.InstanceIdSet) != 1 {
 		return nil, errBadReply
 	}
-	return json.Marshal(cloudCreated{InstanceID: response.InstanceIdSets.InstanceIdSet[0], Region: in.Region})
+	id := response.InstanceIdSets.InstanceIdSet[0]
+	if quote == nil {
+		return json.Marshal(cloudCreated{InstanceID: id, Region: spec.Region})
+	}
+	result := map[string]any{"instanceId": id, "region": spec.Region, "prices": quote.Prices}
+	if spec.PublicIP == "eip" {
+		address, err := a.allocateEIP(ctx, cred, spec, callID)
+		if err != nil {
+			return nil, aliPartialCreate(err)
+		}
+		if err := aliWait(ctx, func(attempt context.Context) (bool, error) {
+			instance, err := a.instance(attempt, cred, cloudArgs{Region: spec.Region, InstanceID: id})
+			if errors.Is(err, ErrInstanceMissing) {
+				return false, nil
+			}
+			return instance.Status == "Running", err
+		}); err != nil {
+			return nil, aliPartialCreate(err)
+		}
+		if address.InstanceId != id || address.Status != "InUse" {
+			if address.InstanceId != "" {
+				return nil, aliPartialCreate(ErrAliyunPreviewStale)
+			}
+			address, err = a.bindEIP(ctx, cred, spec.Region, address.AllocationId, id, callID)
+			if err != nil {
+				return nil, aliPartialCreate(err)
+			}
+		}
+		result["eipId"], result["publicIpAddress"] = address.AllocationId, address.IpAddress
+	}
+	return json.Marshal(result)
+}
+
+func aliPartialCreate(err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return &UpstreamError{Status: http.StatusBadGateway}
+}
+
+func appendAliReceipt(raw json.RawMessage, field string, value any) (json.RawMessage, error) {
+	var receipt map[string]json.RawMessage
+	if json.Unmarshal(raw, &receipt) != nil || receipt == nil {
+		return nil, errBadReply
+	}
+	body, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	receipt[field] = body
+	return json.Marshal(receipt)
 }

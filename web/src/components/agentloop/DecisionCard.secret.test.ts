@@ -51,6 +51,6 @@ describe('使用已存密钥的确认卡', () => {
   it('离线时回落到请求里的会话名', () => {
     useFleetStore().sessions = []
     const w = mount(DecisionCard, { props: { decision: secretCard() } })
-    expect(w.get('.dc-asker').text()).toBe('J3')
+    expect(w.get('.dc-asker').text()).toBe('codex · J3')
   })
 })

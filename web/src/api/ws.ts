@@ -1490,7 +1490,7 @@ export class KiteSocket {
   //   - 二进制子流开：编码二进制 input 帧（去 base64）发 BinaryMessage——relay 据协商择路
   //     （daemon 二进制则透传、否则回落 base64 JSON）。
   //   - 默认：按 UTF-8 编码再 base64 走 JSON term.input（忠实透传，含 CJK）。mock 无 daemon，本地无操作。
-  sendTermInput(sessionId: string, data: string) {
+  sendTermInput(sessionId: string, data: string, opts?: { paste?: boolean }) {
     if (!sessionId || !data) return false
     // 鼠标上报：移动一帧只发最后一条；按下、松开、滚轮原样立即发（先把挂着的那条移动发出去，位置不乱）。
     // 键盘与其它输入不经过这里，不被合并、不被拖慢。mock 无 daemon，也不用合并。
@@ -1502,10 +1502,11 @@ export class KiteSocket {
       }
       if (kind) this.mouseMoves.flush(sessionId)
     }
-    return this.sendTermInputNow(sessionId, data)
+    return this.sendTermInputNow(sessionId, data, opts?.paste === true)
   }
 
-  private sendTermInputNow(sessionId: string, data: string) {
+  // paste：这段字是用户填入的粘贴意图，由后台按终端此刻的状态决定加不加粘贴标记；带它时一律走 JSON 帧（二进制帧没有这个字段）。
+  private sendTermInputNow(sessionId: string, data: string, paste = false) {
     const startsTurn = data === '\r' || data === '\n' || data === '\r\n'
     // 本口**不做**尺寸控制权认领：它同时承载程序化注入（attach briefing、
     // git 卡预填、跨机 composer）与 xterm 自动应答（快照行列未知窗口内 DSR/鼠标上报可漏过 follower 门）
@@ -1533,10 +1534,10 @@ export class KiteSocket {
       this.nativeInputPending.set(requestId, { sessionId, snapshot, seq, own, timer })
     }
     let sent: boolean
-    if (config.termBinary && !trace) {
+    if (config.termBinary && !trace && !paste) {
       sent = this.sendBinary(encodeTermInputBinary(sessionId, data))
     } else {
-      sent = this.send({ type: 'term.input', payload: { sessionId, dataB64: strToB64(data), ...(requestId ? { requestId } : {}) } })
+      sent = this.send({ type: 'term.input', payload: { sessionId, dataB64: strToB64(data), ...(paste ? { paste: true } : {}), ...(requestId ? { requestId } : {}) } })
     }
     // 真 TUI 下一轮没有 session.prompt 帧：独立 Enter 成功交给 WS 后才解除上一轮屏障。
     // 只认独立 Enter 字节，避免 bracketed paste 内嵌换行被误判为提交。

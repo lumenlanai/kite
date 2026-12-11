@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"path/filepath"
 
+	"golang.org/x/mod/semver"
+
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -17,7 +19,26 @@ const (
 	acpLoadSession
 )
 
+type sendNowRule struct {
+	mode       string
+	minVersion string
+}
+
+func (p *acpProfile) sendNowAt(raw string) string {
+	switch p.sendNow.mode {
+	case wire.SendNowJoin:
+		version := permissionCLIVersion(raw)
+		if semver.IsValid(version) && semver.Compare(version, "v"+p.sendNow.minVersion) >= 0 {
+			return wire.SendNowJoin
+		}
+	case wire.SendNowTurnEnd:
+		return wire.SendNowTurnEnd
+	}
+	return wire.SendNowNone
+}
+
 type acpProfile struct {
+	sendNow            sendNowRule
 	argv               []string
 	windowsBin         string
 	minVersion         string
@@ -35,6 +56,9 @@ type acpProfile struct {
 }
 
 type acpPermissionForm struct {
+	kind        string
+	native      string
+	limits      []string
 	setMode     string
 	configValue string
 	args        []string
@@ -71,6 +95,7 @@ func (p *acpProfile) applyPermission(ctx context.Context, peer dshConfigCaller, 
 }
 
 var acpProfileDSH = acpProfile{
+	sendNow:    sendNowRule{mode: wire.SendNowTurnEnd},
 	resume:     acpResumeSession,
 	recordsDir: "dsh-records",
 }

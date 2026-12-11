@@ -1227,6 +1227,9 @@ func (a *App) postAgentRunOptions(c *gin.Context) {
 	if len(response.ModelEfforts) > 0 {
 		body["modelEfforts"] = response.ModelEfforts
 	}
+	if len(response.ModelLabels) > 0 {
+		body["modelLabels"] = response.ModelLabels
+	}
 	c.JSON(http.StatusOK, body)
 }
 
@@ -1266,7 +1269,7 @@ func (a *App) refreshAgentRunOptions(ctx context.Context, machineID, agent, acto
 			a.log.Warn("relay: agent 参数矩阵落库失败，本次只回给界面")
 		}
 	}
-	return response, "", 0
+	return labelAgentRunOptions(agent, response), "", 0
 }
 
 // postForceUpgrade 用户从 web 触发「立即升级」某机 daemon（POST /v1/machines/:id/upgrade）。

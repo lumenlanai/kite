@@ -117,12 +117,12 @@ func (r *dshRecorder) truncateLocked() {
 // historyEvent 只保存重建对话所需的白名单字段。附件只保存已过滤的元数据。
 func (r *dshRecorder) historyEvent(at time.Time, ev dshHistoryFact) {
 	switch ev.Kind {
-	case dshHistoryUser, dshHistoryUserAttachments, dshHistoryText, dshHistoryThought, dshHistoryTool, dshHistoryTurnOpen, dshHistoryTurnClose:
+	case dshHistoryUser, dshHistoryUserJoin, dshHistoryUserAttachments, dshHistoryText, dshHistoryThought, dshHistoryTool, dshHistoryTurnOpen, dshHistoryTurnClose:
 		fields := map[string]any{"version": 1, "seq": ev.Seq, "event": ev.Kind,
 			"turnId": ev.TurnID, "text": ev.Text, "endReason": ev.EndReason, "at": ev.At,
 			"projectionId": ev.ProjectionID, "source": ev.Source, "deliveryId": ev.DeliveryID,
 			"sender": ev.Sender, "turnState": ev.TurnState, "tool": ev.Tool}
-		if ev.Kind == dshHistoryUserAttachments || (ev.Kind == dshHistoryUser && len(ev.Attachments) != 0) {
+		if ev.Kind == dshHistoryUserAttachments || ((ev.Kind == dshHistoryUser || ev.Kind == dshHistoryUserJoin) && len(ev.Attachments) != 0) {
 			fields["attachments"] = ev.Attachments
 		}
 		r.add(at, "history", fields)
@@ -228,7 +228,7 @@ func (r *dshRecorder) replayHistory() (events, projection []dshHistoryFact, maxS
 			if valid {
 				pending = append(pending, ev)
 			}
-		case dshHistoryUserAttachments, dshHistoryText, dshHistoryThought, dshHistoryTool, dshHistoryTurnClose:
+		case dshHistoryUserJoin, dshHistoryUserAttachments, dshHistoryText, dshHistoryThought, dshHistoryTool, dshHistoryTurnClose:
 			valid = len(pending) >= 2 && pending[1].Kind == dshHistoryTurnOpen && pending[0].TurnID == ev.TurnID
 			if valid {
 				pending = append(pending, ev)
@@ -278,6 +278,7 @@ func (s *acpSession) restoreProjectionHistory(events []dshHistoryFact) {
 	defer s.proj.Replaying(false)
 	var user dshHistoryFact
 	var userID string
+	users := make(map[string]dshHistoryFact)
 	var textID, text, thoughtID, thought string
 	for _, ev := range events {
 		ev.Text = secretText(s.id, ev.Text)
@@ -292,14 +293,26 @@ func (s *acpSession) restoreProjectionHistory(events []dshHistoryFact) {
 		case dshHistoryTurnOpen:
 			textID, text, thoughtID, thought = "", "", "", ""
 			s.proj.DSHTurnOpen(ev.TurnID, ev.At)
+			clear(users)
 			userID = user.ProjectionID
 			if userID == "" {
 				userID = fmt.Sprintf("history-user:%d", user.Seq)
 			}
+			users[userID] = user
 			s.proj.DSHUser(userID, user.Text, user.At, user.DeliveryID, user.Source, user.Sender, user.Attachments)
+		case dshHistoryUserJoin:
+			users[ev.ProjectionID] = ev
+			s.proj.DSHUser(ev.ProjectionID, ev.Text, ev.At, ev.DeliveryID, ev.Source, ev.Sender, ev.Attachments)
 		case dshHistoryUserAttachments:
-			user.Attachments = ev.Attachments
-			s.proj.DSHUser(userID, user.Text, user.At, user.DeliveryID, user.Source, user.Sender, user.Attachments)
+			id := ev.ProjectionID
+			if id == "" {
+				id = userID
+			}
+			if message, ok := users[id]; ok {
+				message.Attachments = ev.Attachments
+				users[id] = message
+				s.proj.DSHUser(id, message.Text, message.At, message.DeliveryID, message.Source, message.Sender, message.Attachments)
+			}
 		case dshHistoryText:
 			thoughtID, thought = "", ""
 			if textID == "" {

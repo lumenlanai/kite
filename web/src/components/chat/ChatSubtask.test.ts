@@ -14,12 +14,15 @@ import ChatSubtaskDialog from './ChatSubtaskDialog.vue'
 import ChatSubtaskBar from './ChatSubtaskBar.vue'
 import ChatView from './ChatView.vue'
 import { chatClockKey } from './chatClock'
+import { chatModelLabelsKey } from './chatModelLabels'
 
 // 子任务行、弹窗和任务条的行为测试。
 const T0 = Date.parse('2026-11-05T00:00:00Z')
 // 秒级时钟由 ChatView 提供；单独挂载子组件时在这里给一个。
 const clockAt = (now: number) => ref(now)
-const withClock = (c: ReturnType<typeof clockAt>) => ({ global: { provide: { [chatClockKey as symbol]: c } } })
+// 模型显示名由对话页从后台的名字表提供；这里给一张，子任务行才有名字可写。
+const modelLabels = ref({ 'claude-opus-5-5': 'Opus 5.5' })
+const withClock = (c: ReturnType<typeof clockAt>) => ({ global: { provide: { [chatClockKey as symbol]: c, [chatModelLabelsKey as symbol]: modelLabels } } })
 const st = (over: Partial<ConvSubtask>): ConvSubtask => ({ title: '整理发布说明', state: 'running', startedAt: T0, ...over })
 let n = 0
 const action = (sub: ConvSubtask | undefined, over: Partial<ActionEntry> = {}): ActionEntry =>

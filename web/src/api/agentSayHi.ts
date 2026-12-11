@@ -7,7 +7,7 @@
 import { config } from './config'
 import { humanizeError } from './errors'
 import { accessToken } from '@lumenlanai/kite-web/auth'
-import { t, type MessageKey } from '../i18n'
+import { t } from '../i18n'
 
 export type SayHiAgent = string
 export type SayHiVendor = string
@@ -16,58 +16,6 @@ const agentIdentifier = /^[a-z0-9][a-z0-9._-]{0,63}$/
 
 export function isSayHiAgent(value: unknown): value is SayHiAgent {
   return typeof value === 'string' && agentIdentifier.test(value)
-}
-
-export type SayHiQuotaKind = 'command' | 'structured' | 'unsupported'
-
-export interface SayHiAgentCapability {
-  quota: SayHiQuotaKind
-  quotaKey: MessageKey
-}
-
-// 这张表只描述“该功能如何展示”，绝不充当 Agent 支持全集。目录里出现未登记的新 Agent 时，UI 仍会
-// 自动列出，并诚实回落为暂无可信额度读取；补充专属说明不会成为“是否出现”的前置条件。
-const SAY_HI_CAPABILITIES: Readonly<Record<string, SayHiAgentCapability>> = {
-  claude: { quota: 'command', quotaKey: 'sayHi.quotaClaude' },
-  codex: { quota: 'structured', quotaKey: 'sayHi.quotaCodex' },
-  opencode: { quota: 'unsupported', quotaKey: 'sayHi.quotaOpenCode' },
-  copilot: { quota: 'structured', quotaKey: 'sayHi.quotaCopilot' },
-  qoder: { quota: 'command', quotaKey: 'sayHi.quotaQoder' },
-  trae: { quota: 'unsupported', quotaKey: 'sayHi.quotaTrae' },
-  kimi: { quota: 'structured', quotaKey: 'sayHi.quotaKimi' },
-  // DeepSeek Harness 用它自己的本地凭据计费，没有可读的账户额度窗口。
-  deepseek: { quota: 'unsupported', quotaKey: 'sayHi.quotaDeepSeek' },
-}
-
-const fallbackCapability: SayHiAgentCapability = {
-  quota: 'unsupported',
-  quotaKey: 'sayHi.quotaUnavailable',
-}
-
-export function sayHiAgentCapability(agent: string): SayHiAgentCapability {
-  return Object.prototype.hasOwnProperty.call(SAY_HI_CAPABILITIES, agent)
-    ? SAY_HI_CAPABILITIES[agent]!
-    : fallbackCapability
-}
-
-// 不提供 say-hi 的 agent 仍由权威目录列出，只是开关不可开并当场说明原因。
-// UI **照常列出该行**、只是开关不可开并当场说明原因（用户 2026-07-24 反馈：直接从列表里抹掉会被当成漏检测
-// 或坏了；不提供就要讲清为什么）。claude-code 的自动问候会走非订阅计费路径静默扣费（claude issue #43333）+
-// 程序化订阅登录属 ToS 风控灰区，且额度窗口是账户级、无需问候触发，故不提供。额度读取不受影响。
-// deepseek 的会话是一次性任务执行——起会话就要带上要做的事、跑完即结束，没有可以定时问候的常驻会话，
-// 所以这一项同样照常列出、开关不可开，并当场说明原因。每家的原因不同，故按 agent 分别给文案。
-const SAY_HI_NOT_OFFERED_REASONS: Readonly<Record<string, MessageKey>> = {
-  claude: 'sayHi.notOffered',
-  deepseek: 'sayHi.notOfferedOneShot',
-}
-
-export function isSayHiDecommissioned(agent: SayHiAgent): boolean {
-  return Object.prototype.hasOwnProperty.call(SAY_HI_NOT_OFFERED_REASONS, agent)
-}
-
-// sayHiNotOfferedKey 取「为什么这一项不提供自动问候」的文案键；提供自动问候的 agent 返回 null。
-export function sayHiNotOfferedKey(agent: SayHiAgent): MessageKey | null {
-  return SAY_HI_NOT_OFFERED_REASONS[agent] ?? null
 }
 
 export interface AgentSayHiSchedule {

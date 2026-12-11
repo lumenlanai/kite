@@ -143,8 +143,8 @@ export function stepUnapplied(order?: WorkOrder): string {
  * 步骤上的「模型 · 深度」简写：模型用产品叫法，深度用智能体自己的档位名，两样都缺就是空串。
  */
 
-export function stepRunCompact(node: ActionPlanNode, order?: WorkOrder): string {
-  const model = modelDisplayName((order?.model ?? node.model) ?? '')
+export function stepRunCompact(node: ActionPlanNode, order?: WorkOrder, labels?: Readonly<Record<string, string>> | null): string {
+  const model = modelDisplayName((order?.model ?? node.model) ?? '', labels)
   const effort = effortLevelName((order?.effort ?? node.effort) ?? '')
   if (model && effort) return t('actionCenter.flow.stepRunCompact', { model, effort })
   return model || effort

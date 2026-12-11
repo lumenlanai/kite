@@ -13,5 +13,7 @@
   "probe_session_unavailable": "通用 ACP 模型探测无法复用会话且未到下次新建时间。已有清单仍可用，网页无清单时只显示智能体默认，MCP 继续提供原因码。",
   "purpose_required": "使用已存（带 credentialId）时用途必填。只在本机/远程 MCP 的密钥工具入口校验并回给智能体；请求没有创建成功，网页不会出现这张卡，也不消费这个码。",
   "recently_declined": "密钥建单拒绝码，只经本机或远程 MCP 的密钥工具回给智能体；请求没有创建，网页不发起建单、不消费此码。",
-  "rate_limited": "密钥建单拒绝码，只经本机或远程 MCP 的密钥工具回给智能体；请求没有创建，网页不发起建单、不消费此码。"
+  "rate_limited": "密钥建单拒绝码，只经本机或远程 MCP 的密钥工具回给智能体；请求没有创建，网页不发起建单、不消费此码。",
+  "returned_to_staged": "ACP daemon 回 relay 的暂扣退回事由；relay 推给网页的是已撤回（withdrawn），原文显示在排队条。",
+  "acp_join_rejected": "ACP 回执的 Via 标记，只供 relay 区分明确拒收与写出前失败；网页按原有 not_sent 原因呈现。"
 }

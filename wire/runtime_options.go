@@ -12,10 +12,11 @@ import (
 // RuntimeOptions is the session's concrete snapshot, never an alias or current machine setting.
 // Only whitelisted values, the trigger and its time cross this boundary.
 type RuntimeOptions struct {
-	Model  string    `json:"model,omitempty"`
-	Effort string    `json:"effort,omitempty"`
-	Source string    `json:"source"` // startup, startup_correction, user_switch, opencode_readback, image_capability, observed or unknown
-	At     time.Time `json:"at"`
+	Model      string    `json:"model,omitempty"`
+	ModelLabel string    `json:"modelLabel,omitempty"`
+	Effort     string    `json:"effort,omitempty"`
+	Source     string    `json:"source"` // startup, startup_correction, user_switch, opencode_readback, image_capability, observed or unknown
+	At         time.Time `json:"at"`
 	// Origin 是这个会话创建时的来由：explicit / tier / agent_default。它不随之后切换改写；读方据此说
 	// 「当时是显式指定的」还是「智能体默认」，不拿账号默认反推。
 	Origin string `json:"origin,omitempty"`
@@ -39,6 +40,8 @@ type RuntimeOptions struct {
 	// ImageConn 表示 ACP 连接此刻能否把图片送给当前模型。nil 表示 PTY 或旧 daemon。
 	// DSH 还要求当前模型与握手时的模型一致。
 	ImageConn *bool `json:"imageConn,omitempty"`
+	// SendNowMode is observed on this session's ACP handshake. Empty means unreported.
+	SendNowMode string `json:"sendNowMode,omitempty"`
 	// Commands 是这条连接可用的对话命令，与 Support.Commands 同源。
 	Commands []ConvCommand `json:"commands,omitempty"`
 	// Choices contains the latest model and depth options reported by an ACP session.
@@ -66,6 +69,7 @@ const (
 	RuntimeSourceUserSwitch       = "user_switch"
 	RuntimeSourceReadback         = "opencode_readback"
 	RuntimeSourceImage            = "image_capability"
+	RuntimeSourceSendNow          = "send_now_capability"
 	RuntimeSourceObserved         = "observed" // 承载实际报出的值（智能体默认这条路）
 	RuntimeSourceUnknown          = "unknown"  // 还不知道，带原因码
 	RuntimeOriginExplicit         = "explicit"
@@ -145,11 +149,14 @@ func CopyRuntimeOptionsForAgent(options *RuntimeOptions, agent string) *RuntimeO
 		return nil
 	}
 	switch options.Source {
-	case "startup", "startup_correction", "user_switch", "opencode_readback", "image_capability", "observed", "unknown":
+	case "startup", "startup_correction", "user_switch", "opencode_readback", "image_capability", RuntimeSourceSendNow, "observed", "unknown":
 	default:
 		return nil
 	}
 	result := *options
+	if !ValidSendNowMode(result.SendNowMode) {
+		result.SendNowMode = ""
+	}
 	if result.Permission != "default" && !slices.Contains(PermissionModeNarrowing, result.Permission) && !slices.Contains(PermissionModeRelaxing, result.Permission) {
 		result.Permission = ""
 	}

@@ -333,6 +333,8 @@ export function formatDuration(ms: number, tpl: { min: string; sec: string }): s
 
 /** 缺密钥这一轮的下一步：能填写 / 更换就给按钮；这台电脑上云鸢填不了（blocked）就只说一句去哪里填。 */
 export interface KeyFill {
+  /** 这条下一步对着哪一家智能体（文案里的名字取它的显示名）。 */
+  agent?: string
   action: 'setup' | 'replace' | null
   blocked: boolean
   /** 这台电脑已经有一把绑定的密钥（只是这次没取到 / 不能用），下一步是等重试或更换，不是新填。缺省按没有算。 */

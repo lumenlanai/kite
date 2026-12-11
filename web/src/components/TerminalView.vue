@@ -16,6 +16,8 @@ import type { WebglAddon } from '@xterm/addon-webgl'
 import { useXtermSurface } from '../composables/useXtermSurface'
 import { useSessionStore } from '../stores/session'
 import { useFleetStore } from '../stores/fleet'
+import { useAgentFactsStore } from '../stores/agentFacts'
+import type { AgentCaps } from '../wire/events'
 import { terminalObserver, useUsageGate } from '@lumenlanai/kite-web/hooks'
 import { useConnStore } from '../stores/conn'
 import { useTermPrefsStore, FONT_SIZE_MIN, FONT_SIZE_MAX } from '../stores/termPrefs'
@@ -127,34 +129,41 @@ function claimOnArrival() {
   claimSizeControl()
 }
 
-// opencode 终端背景诚实告知：opencode（Bubbletea TUI）逐格填自身主题背景色（不透明）→
-// xterm 把每格 bg 绘为不透明 → 盖住 kite 终端背景图；claude/codex 用默认 bg（透明）故能透出。
-// kite 侧无法把 opencode**显式设**的 bg 一律视作透明（会误伤真想要黑底的内容，违红线 G1「不静默造假」）。
-// 唯一干净解在 opencode 侧：改用透明/无背景主题（/theme 选 system，或主题 background:none，见 opencode
-// issue），背景图即可透出。故对「opencode 会话 + 已设背景图」诚实告知 + 给可操作指引，
+// 背景图诚实告知：有的智能体的终端界面会逐格填满自己的主题底色（不透明）→
+// xterm 把每格 bg 绘为不透明 → 盖住 kite 终端背景图；其余用默认 bg（透明）故能透出。
+// kite 侧无法把这类界面**显式设**的 bg 一律视作透明（会误伤真想要黑底的内容，违红线 G1「不静默造假」）。
+// 是否如此由后台按家声明（caps.opaqueBackground），网页不认名字；对「声明了 + 已设背景图」的会话如实告知，
 // 不静默留半盖黑屏假象。dismiss 后全局记住不再打扰。
-const OPENCODE_BG_DISMISS_KEY = 'kite.opencodeBgNoticeDismissed'
-function readOpencodeBgDismiss(): boolean {
+const OPAQUE_BG_DISMISS_KEY = 'kite.opaqueBgNoticeDismissed'
+const LEGACY_BG_DISMISS_KEY = 'kite.opencodeBgNoticeDismissed' // 旧键：读到就迁移成新键，只迁一次
+function readOpaqueBgDismiss(): boolean {
   try {
-    return localStorage.getItem(OPENCODE_BG_DISMISS_KEY) === '1'
+    if (localStorage.getItem(OPAQUE_BG_DISMISS_KEY) === '1') return true
+    if (localStorage.getItem(LEGACY_BG_DISMISS_KEY) !== '1') return false
+    localStorage.setItem(OPAQUE_BG_DISMISS_KEY, '1')
+    localStorage.removeItem(LEGACY_BG_DISMISS_KEY)
+    return true
   } catch {
     return false
   }
 }
-const bgNoticeDismissed = ref(readOpencodeBgDismiss())
-const sessionVendor = computed(() => fleet.sessions.find((x) => x.id === props.sessionId)?.vendor ?? '')
-const showOpencodeBgNotice = computed(
+const bgNoticeDismissed = ref(readOpaqueBgDismiss())
+const agentFacts = useAgentFactsStore()
+const sessionRecord = computed(() => fleet.sessions.find((x) => x.id === props.sessionId))
+const sessionFacts = computed(() => (sessionRecord.value ? agentFacts.bySession(sessionRecord.value) : null))
+const sessionCap = <K extends keyof AgentCaps>(key: K): AgentCaps[K] | undefined => (sessionFacts.value ? agentFacts.cap(sessionFacts.value, key) : undefined)
+const showOpaqueBgNotice = computed(
   () =>
     props.active &&
     !props.passive &&
-    sessionVendor.value === 'opencode' &&
+    sessionCap('opaqueBackground') === true &&
     !!termPrefs.prefs.bgImage &&
     !bgNoticeDismissed.value,
 )
-function dismissOpencodeBgNotice() {
+function dismissOpaqueBgNotice() {
   bgNoticeDismissed.value = true
   try {
-    localStorage.setItem(OPENCODE_BG_DISMISS_KEY, '1')
+    localStorage.setItem(OPAQUE_BG_DISMISS_KEY, '1')
   } catch {
     /* localStorage 不可用（隐私模式/测试）→ 仅本会话内 dismiss，不报错 */
   }
@@ -956,7 +965,7 @@ function maybeAutoRepaintOnMount() {
   // 对内联内容 SIGWINCH 是把 scrollback 重新折行（打乱长会话），且擦不掉已落 scrollback 的残影
   // （checklist #7 坐实）。这类会话的激活残影靠 WS-A 遮罩 + WS-B 周期 forceFullRepaint（本地
   // clear+refresh，不折 scrollback）清；jiggle 只对 alt-screen（claude）安全（整屏干净重画）。
-  if (isInlineRenderNow()) return
+  if (isInlineRenderNow() || !canJiggle()) return
   if (!autoRepaintGate.allow(sid)) return
   const { cols, rows } = term
   if (rows < 2 || cols < 1) return
@@ -970,19 +979,13 @@ function maybeAutoRepaintOnMount() {
 // 转录重新折行 + 重画一遍输入框，旧帧就这样被夹进 scrollback 中段（用户截图里「输入框那行插在正文里」
 // 正是此形）。而 xterm 自己就知道答案：`buffer.active.type` 是 'alternate' 还是 'normal'——这是终端协议
 // 层的事实，比维护一张 vendor 名单准确，且 copilot / opencode / 以后新接的 CLI 全都自动吃到，不必逐个补名单。
-// 拿不到 buffer（term 半拆 / 测试桩）时回落到 vendor 名单，保守不误伤。
+// 拿不到 buffer（term 半拆 / 测试桩）时不判内联（返回 false），同时不发抖动（见 canJiggle）。
 function isInlineRenderNow(): boolean {
-  const kind = term?.buffer?.active?.type
-  if (kind === 'alternate') return false // alt-screen（claude 主界面）：jiggle 是它的正解，整屏干净重画
-  if (kind === 'normal') return true // 内联：抖行数只会折坏 scrollback，绝不发
-  return isInlineRenderVendor(sessionVendor.value)
+  return term?.buffer?.active?.type === 'normal' // 内联：抖行数只会折坏 scrollback，绝不发
 }
-
-// isInlineRenderVendor —— 上面运行时判据取不到 buffer 时的回落名单。
-// codex ≥0.14x 内联渲染；copilot CLI 同样内联（[真机反馈 2026-07-26]）；
-// claude 主界面 alt-screen（jiggle 安全）；其余保守当非内联（沿旧行为）。
-function isInlineRenderVendor(vendor: string): boolean {
-  return vendor === 'codex' || vendor === 'copilot'
+// 只有确知在 alt-screen（整屏干净重画）时才抖行数；buffer 取不到就什么都不发。
+function canJiggle(): boolean {
+  return term?.buffer?.active?.type === 'alternate'
 }
 
 // emitRepaintJiggle 发一对 rows−1 → rows 的 transient 抖动帧（手动 / 自动两路共用）。
@@ -1018,6 +1021,7 @@ function repaintRemote() {
     return
   }
   // jiggle 路才需要行列（rows−1 必须 ≥1）；内联路上面已返回，不受此守门牵连。
+  if (!canJiggle()) return
   const { cols, rows } = term
   if (rows < 2 || cols < 1) return
   emitRepaintJiggle(sid, cols, rows)
@@ -1212,7 +1216,7 @@ function initTerm() {
       metaKey: e.metaKey,
       // 只有 Ctrl+C 系列才需要问选区：打字时每一帧都去问一次既没必要，也会踩到还没初始化好的实例。
       hasSelection: e.ctrlKey && (e.key === 'c' || e.key === 'C') ? !!term?.getSelection?.() : false,
-      nativeSelection: sessionVendor.value === 'codex' && term?.buffer.active.type === 'alternate' &&
+      nativeSelection: sessionCap('nativeSelectionCopy') === true && term?.buffer.active.type === 'alternate' &&
         term.modes.mouseTrackingMode !== 'none',
       interruptArmed: interruptArmed.value,
       // 云服务器的命令行（ssh）按键行为与本机 shell 终端一致。
@@ -1916,16 +1920,16 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- opencode 背景图不透出诚实告知：opencode TUI 逐格填自身主题背景 → 盖住背景图。
-         浮在终端顶部一角、可关闭；给 opencode 侧透明主题指引。不静默留半盖黑屏假象（红线 G1）。 -->
-    <div v-if="showOpencodeBgNotice" class="term-bg-notice" role="note" data-testid="opencode-bg-notice">
-      <span class="tbn-text">{{ t('term.opencodeBg.notice') }}</span>
+    <!-- 背景图不透出诚实告知：这家的终端界面逐格填自身底色 → 盖住背景图（后台声明 opaqueBackground）。
+         浮在终端顶部一角、可关闭。不静默留半盖黑屏假象（红线 G1）。 -->
+    <div v-if="showOpaqueBgNotice" class="term-bg-notice" role="note" data-testid="opaque-bg-notice">
+      <span class="tbn-text">{{ t('term.opaqueBg.notice', { agent: sessionFacts?.display ?? '' }) }}</span>
       <button
         type="button"
         class="tbn-close"
         :title="t('common.close')"
         :aria-label="t('common.close')"
-        @click="dismissOpencodeBgNotice"
+        @click="dismissOpaqueBgNotice"
       >×</button>
     </div>
 

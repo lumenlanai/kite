@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+export LC_ALL=C
+
+data="${KITE_TESTENV_ROOT:-}/var/lib/kite-testenv"
+private="$data/private/receipts"
+public="$data/public"
+state="$data/state"
+curl_resolve=${CURL_RESOLVE:-${CURL:-curl}}
+mapfile -t receipts < <(find "$private" -maxdepth 1 -type f -name '*-a-*.json' -printf '%T@ %p\n' 2>/dev/null |
+    sort -rn | sed -n '1,20s/^[^ ]* //p')
+(("${#receipts[@]}" > 0)) || exit 0
+
+projection='
+    def enum($values): . as $value | if $values | index($value) != null then $value else error("enum") end;
+    def checked($pattern): if type == "string" and test($pattern) then . else error("format") end;
+    def tag: checked("^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$");
+    def sha: checked("^([0-9a-f]{64})?$");
+    {
+        schema: 2,
+        attemptId: (.attemptId | checked("^a-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}$")),
+        tag: (.tag | tag),
+        previousTag: (.previousTag | tag),
+        result: (.result | enum(["installed","rolled_back","broken","verify_failed","download_failed",
+            "stage_failed","stop_failed","backup_failed","interrupted","exhausted"])),
+        reasonCode: (.reasonCode | enum(["none","download_failed","asset_missing","verify_failed",
+            "stage_failed","nginx_test_failed","stop_failed","dump_failed","restore_check_failed",
+            "health_timeout","rollback_failed","interrupted","reclaim_notice","attempts_exhausted"])),
+        severity: (.severity | enum(["info","warn","security"])),
+        finishedAt: (.finishedAt | checked("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")),
+        health: {process:(.health.process==true),ready:(.health.ready==true),
+            web:(.health.web==true),public:(.health.public==true)},
+        daemonRelease: (.daemonRelease | enum(["ready","not_ready"])),
+        daemonAhead: (.daemonAhead==true),
+        skippedTags: [.skippedTags[] | tag],
+        manifestSha256: (.manifestSha256 | sha),
+        assetSha256: (.assetSha256 | sha)
+    }'
+
+id=$(jq -er .attemptId "${receipts[0]}")
+existing=$(jq -r .attemptId "$public/latest.json" 2>/dev/null) || existing=
+tmp=$(mktemp -d "$public/.publish.XXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
+if [[ "$existing" != "$id" || ! -f "$public/index.json" ]]; then
+    jq -ce "$projection" "${receipts[0]}" > "$tmp/latest.json"
+    jq -ces "map($projection)" "${receipts[@]}" > "$tmp/index.json"
+    chmod 0644 "$tmp/latest.json" "$tmp/index.json"
+    sync -f "$tmp"
+    mv -Tf -- "$tmp/index.json" "$public/index.json"
+    mv -Tf -- "$tmp/latest.json" "$public/latest.json"
+    sync -f "$public"
+fi
+if [[ -f "$state/published-check" && $(<"$state/published-check") == "$id" ]]; then exit 0; fi
+
+domain=${KITE_TESTENV_DOMAIN:-$(<"${KITE_TESTENV_ROOT:-}/etc/kite-testenv/domain")}
+[[ "$domain" =~ ^[a-z0-9]+([.-][a-z0-9]+)+$ ]]
+get() {
+    "$curl_resolve" -sS --noproxy '*' --max-time 8 --resolve "$domain:8788:127.0.0.1" "$@" \
+        "http://$domain:8788/kite-testenv/$name"
+}
+name=latest.json
+code=$(get -D "$tmp/headers" -o "$tmp/body" -w '%{http_code}')
+[[ "$code" == 200 ]]
+grep -Eiq '^Content-Type:[[:blank:]]*application/json([[:blank:]]*;|[[:space:]]*$)' "$tmp/headers"
+jq -e --arg id "$id" '.attemptId == $id' "$tmp/body" >/dev/null
+name="missing-$id.json"
+code=$(get -o /dev/null -w '%{http_code}')
+[[ "$code" == 404 ]]
+printf '%s\n' "$id" > "$state/published-check.new"
+sync -f "$state/published-check.new"
+mv -Tf -- "$state/published-check.new" "$state/published-check"
+sync -f "$state"

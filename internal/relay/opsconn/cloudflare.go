@@ -48,6 +48,11 @@ type cloudflareDNS struct {
 }
 
 func (c cloudflare) Call(ctx context.Context, cred *OpsCredential, tool string, args json.RawMessage, _ string) (json.RawMessage, error) {
+	switch tool {
+	case "get_zone_settings", "set_ssl_mode", "set_always_use_https", "set_origin_pull",
+		"issue_origin_certificate", "list_origin_certificates", "preview_revoke_origin_certificate", "revoke_origin_certificate":
+		return c.tls(ctx, cred, tool, args)
+	}
 	var input struct {
 		cloudflareDNS
 		ZoneID    string `json:"zoneId"`
@@ -193,6 +198,10 @@ func (c cloudflare) json(ctx context.Context, cred *OpsCredential, method, path 
 		if len(envelope.Errors) > 0 {
 			failure.VendorCode = string(envelope.Errors[0].Code)
 			failure.Reason = envelope.Errors[0].Message
+			switch failure.VendorCode {
+			case "10000", "10001", "9109", "10003":
+				failure.Status = http.StatusForbidden
+			}
 		}
 		return envelope, failure
 	}

@@ -1,5 +1,5 @@
 // 开发用夹具：单独挂「新建」输入框与设置里的「使用方式」（控制台 <700px 会整体交给手机应用，真实页面里看不到窄屏）。
-// ?c=composer|appearance&lang=zh|en&theme=light|dark&prefill=…&machine=…&projects=default|none|many
+// ?c=composer|appearance|sayhi|approval&lang=zh|en&theme=light|dark&prefill=…&machine=…&projects=default|none|many
 // ?dsr=ready|no_key|low_balance|not_installed|no_image|unknown|update_required|key_sync_pending|key_not_allowed|key_not_assigned：给 PC-A 的 DeepSeek 灌一份就绪检查结果（配 initMachine=PC-A&initAgent=deepseek；缺省密钥格子 a1）。
 // ?cloud=stopped|starting：多一台云电脑「我的容器」（配 initMachine=CTR-M&initAgent=deepseek；?channel=byok&key=missing 是自带密钥且账号里没有密钥；?quote=none 是已确认过费用）
 // ?deepseek=<格子>：PC-A 上多一个 DeepSeek，密钥状态按格子摆（a0-unverified|a0-missing|a0-verified|a0-blocked|a1|a1-update|a1-blocked|a2-<码>|a3|a3-sync），配 initMachine=PC-A&initAgent=deepseek；?oneShot=1 标成一次性形态
@@ -12,6 +12,11 @@ export async function newWorkFixture(loadPlugins = async () => []) {
   const originalFetch = window.fetch.bind(window)
   window.fetch = (input, options) => {
     const url = new URL(typeof input === 'string' ? input : input.url, location.href)
+    if (url.pathname.endsWith('/agent-say-hi')) {
+      const windows = ['claude-code', 'codex', 'opencode'].map((vendor) => ({vendor, resetAt: '2099-01-01T00:00:00Z', windowMinutes: 300, observedAt: '2098-12-31T00:00:00Z', nextRunAt: '2099-01-01T01:00:00Z'}))
+      return Promise.resolve(new Response(JSON.stringify({schedule: {time: '09:00', timezone: 'UTC'}, policies: [{machineId: 'PC-A', agent: 'opencode', enabled: true}], windows}), {headers: {'Content-Type': 'application/json'}}))
+    }
+    if (url.pathname.endsWith('/agents/supported')) return Promise.resolve(new Response('[]', {headers: {'Content-Type': 'application/json'}}))
     if (url.origin !== location.origin || url.pathname.startsWith('/api/')) return Promise.resolve(new Response('{}', {status: 503}))
     return originalFetch(input, options)
   }
@@ -85,6 +90,15 @@ export async function newWorkFixture(loadPlugins = async () => []) {
     base.supportedAgents = [...base.supportedAgents, sup('deepseek', 'deepseek-harness', true, {display: 'DeepSeek Harness', models: ['deepseek-v4', 'deepseek-v4-flash'], oneShot: !!q.get('oneShot'), keySupport: keySupportOf({machineId: 'PC-A', ...dsCell})})]
     base.agents = [...base.agents, agent('deepseek', 'deepseek-harness', true)]
   }
+  // ?c=sayhi / approval：电脑上报的能力（自动问候三态：提供 / 明确不提供 / 没说；审批档的叫法由 permissionModeInfo 给）
+  if (['sayhi', 'approval'].includes(q.get('c'))) {
+    const caps = {
+      claude: {permissionModes: ['default', 'acceptEdits', 'bypassPermissions'], autoApproval: 'auto', permissionModeInfo: [{mode: 'acceptEdits', kind: 'accept_edits'}, {mode: 'bypassPermissions', kind: 'allow_all'}], sayHi: {offered: false, reason: 'billing_risk'}, quota: {read: 'yes'}},
+      codex: {permissionModes: ['default', 'plan', 'fullAccess'], autoApproval: 'auto', permissionModeInfo: [{mode: 'plan', kind: 'read_only'}, {mode: 'fullAccess', kind: 'allow_all', native: 'Full access'}], sayHi: {offered: true}, quota: {read: 'yes'}},
+      opencode: {permissionModes: ['default', 'ask'], autoApproval: 'allow_all', permissionModeInfo: [{mode: 'ask', kind: 'ask'}], quota: {read: 'no', reason: 'no_unified_quota'}},
+    }
+    base.agents = base.agents.map((a) => ({...a, caps: caps[a.name]}))
+  }
   useFleetStore(pinia).applySnapshot({online: 4, running: 0, pending: 0, sessions: [], machines: [
     {...base, id: 'PC-A', hostname: 'pc-a', displayName: q.get('lang') === 'en' ? 'Studio main' : '工作室主力机', online: true, os: 'linux', workspace: '/home/dev/work/kite-platform'},
     {...base, id: 'WIN-1', hostname: 'win-1', online: true, os: 'windows', workspace: 'C:\\Users\\dev\\repo'},
@@ -134,6 +148,10 @@ export async function newWorkFixture(loadPlugins = async () => []) {
   let comp
   if (c === 'appearance') {
     comp = (await import('/src/components/settings/SettingsAppearance.vue')).default
+  } else if (c === 'sayhi') {
+    comp = (await import('/src/components/settings/SettingsSayHi.vue')).default
+  } else if (c === 'approval') {
+    comp = (await import('/src/components/settings/SettingsApproval.vue')).default
   } else {
     comp = (await import('/src/components/NewWorkComposer.vue')).default
   }

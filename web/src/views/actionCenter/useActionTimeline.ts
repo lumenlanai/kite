@@ -9,6 +9,7 @@ import { flowNodeTier, type FlowKind, type FlowNodeTier, type FlowWho } from '..
 import { type ActionPlan, type ActionPlanNode, type LeadInvocation, type ActionPlanTarget, type ActionProject, type ActionProjectDetail, type DecisionInboxEvent, type HeadlessCall, type WorkOrder, type WorkReport } from '../../api/actionCenter'
 import { t, type MessageKey } from '../../i18n'
 import { askText } from '../../util/actionAsk'
+import { useModelLabels } from '../../composables/useModelLabels'
 
 // ── 计划：树进右栏抽屉，说明与步骤清单进流 ────────────────────────────────────
 export interface PlanNodeRow {
@@ -127,6 +128,7 @@ export interface TimelineDeps {
 }
 
 export function useActionTimeline(deps: TimelineDeps) {
+  const { labelsFor } = useModelLabels()
   const { detail, inbox, leadInvocations, planRevisions, planRevisionNodes, selectedProject, nowTick, projectRunningCalls, fromOtherProduct, delegateSourceName, machineName, nodeBlockedOnHuman, liveNodeStateText, nodeStateText, waitNote, waitBlockerSummary, quotaPauseNotice, flowEl, askCardOf } = deps
 
   const inboxReasonByOrder = computed(() => {
@@ -413,7 +415,7 @@ export function useActionTimeline(deps: TimelineDeps) {
           || attemptStartedAt(order)
           || order?.createdAt
           || '',
-        runCompact: stepRunCompact(node, order),
+        runCompact: stepRunCompact(node, order, labelsFor(order?.targetMachine, order?.targetAgent)),
         lastSign: stepLastSign(order),
         unapplied: stepUnapplied(order),
         // 原因此前只在右栏那一坨里出现过；右栏收成索引之后，它必须跟着这一步走——

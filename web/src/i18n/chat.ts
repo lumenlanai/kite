@@ -249,8 +249,6 @@ export const chatMessages = {
     updateMachine: '去更新',
     retry: '重试',
     sentAsFile: '已作为文件发送',
-    // 极客模式下的 DeepSeek 也看对话页（它没有终端），页头说一句。
-    dshChatOnly: 'DeepSeek 只有对话视图',
     // 浮卡
     changes: '变更',
     changesScope: '自这个对话开始，这个目录里的改动',
@@ -604,7 +602,6 @@ export const chatMessages = {
     updateMachine: 'Update',
     retry: 'Retry',
     sentAsFile: 'Sent as a file',
-    dshChatOnly: 'DeepSeek is available as a conversation only',
     changes: 'Changes',
     changesScope: 'Changes in this folder since this conversation started',
     changesForeign: 'Includes changes from other sources in this folder',

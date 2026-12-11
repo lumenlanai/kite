@@ -6,8 +6,8 @@ export const mockContainerFeatures: ContainerFeatures = {
   platformModelFiling: null,
   containerPrice: { pointsPerBlock: 2, blockMinutes: 30, priceVersion: 1 },
   containerAgents: [
-    { agent: 'deepseek-harness', channels: ['platform', 'byok'], hostedRun: true },
-    { agent: 'opencode', channels: ['byok'], hostedRun: false },
+    { agent: 'deepseek-harness', sessionAgent: 'deepseek', channels: ['platform', 'byok'], hostedRun: true },
+    { agent: 'opencode', sessionAgent: 'opencode', persistsAgentAccounts: true, channels: ['byok'], hostedRun: false },
   ],
 }
 

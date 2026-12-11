@@ -2179,12 +2179,18 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 				if cmd.Via != wire.ConvViaAgent && len(data) > 0 {
 					l.sup.preemptQuestionDrive(cmd.SessionID)
 				}
-				if !l.sup.promptOrder.submit(cmd.SessionID, false, func() {
-					if cmd.Generation != "" {
-						// The generation and the Enter bytes are one queue item. Decode first, then
-						// register immediately before injection so malformed input cannot create a turn.
-						l.noteTurnStarted(wire.TurnStarted{SessionID: cmd.SessionID, Generation: cmd.Generation})
+				if !l.sup.promptOrder.submit(cmd.SessionID, cmd.Paste && cmd.Submit, func() {
+					noteTurn := func() {
+						if cmd.Generation != "" {
+							l.noteTurnStarted(wire.TurnStarted{SessionID: cmd.SessionID, Generation: cmd.Generation})
+						}
 					}
+					if cmd.Paste {
+						// Strict paste records the turn boundary only after writing the body.
+						l.sup.writeTermInput(cmd, data, noteTurn)
+						return
+					}
+					noteTurn()
 					l.sup.WriteTermInput(cmd, data)
 				}) {
 					// 输入排队满：带 requestId 的照常回执；不带的回一条限流的失败回执。
@@ -3520,7 +3526,7 @@ func (l *RelayLink) caps() []string {
 		wire.CapDaemonRestartPlan, wire.CapAgentQuota, wire.CapAgentAccount, wire.CapAgentSayHi,
 		wire.CapFileReadExtract, wire.CapCachePutTagging, wire.CapSmallAttachmentV1, wire.CapWorkspaceJailV1, wire.CapShellProfilesV1, wire.CapShellDefaultOn, wire.CapWorkspaceCloneV1,
 		wire.CapActionWorkdirV1, wire.CapMemberEventsV1, wire.CapTTYEffortV1, wire.CapRemoteShellV2, wire.CapTermSubmitV1, wire.CapTermDeliverV2, wire.CapInitialDelivery, wire.CapTermDeliverGuardV1, wire.CapTermDeliverJoinV1, wire.CapTermDeliverNativeQueueV1, wire.CapTermQueueWithdrawV1, wire.CapTermDeliverCommandV1, wire.CapTermDeliverShellV1, wire.CapCodexAppServerV1,
-		wire.CapTermInputReceiptV1, wire.CapTermMenuResultV1, wire.CapOpencodeEffortV1, wire.CapConvAnswerV1, wire.CapConvAnswerForwardV1, wire.CapSessionReadyV1,
+		wire.CapTermInputReceiptV1, wire.CapTermInputPasteV1, wire.CapConvPageV1, wire.CapTermMenuResultV1, wire.CapOpencodeEffortV1, wire.CapConvAnswerV1, wire.CapConvAnswerForwardV1, wire.CapSessionReadyV1,
 		wire.CapSessionShellsV1, wire.CapConvDeltaV1, wire.CapConvRecordV1, wire.CapSessionResumeCheckV1, wire.CapConvSubtaskV1, wire.CapConvSubtaskProcessV1, wire.CapConvTurnReplayV1, wire.CapMCPServicesV1, wire.CapConversationToolsV1,
 		// 密钥交付：本版会话启动帧里的 SecretEligible 是 daemon 按核对记录逐会话判出来的，
 		// relay 可以信它代替厂商白名单 + TUI。旧 daemon 不声明，relay 沿用旧规则。
@@ -3910,7 +3916,7 @@ func (l *RelayLink) runAgentRunOptionsProbe(request wire.AgentRunOptionsRequest,
 	defer cancel()
 	// 取数优先级：有「列模型」子命令的家先走它（几百毫秒、输出就是取值），
 	// 没有的才起 PTY 问那一屏（十几秒，还要按家维护展示名→取值的映射）。
-	models, status, code, modelEfforts := l.readAgentModels(ctx, agent, bin)
+	models, status, code, modelEfforts := l.readAgentModels(ctx, agent, bin, &response.ModelLabels)
 	response.Models, response.Status, response.Code, response.ModelEfforts = models, status, code, modelEfforts
 	// OpenCode 2.x：深度按模型给，随同一次刷新一起读；1.x / 判不出时留空。
 	if refresh := modelEffortsOnRefresh(wire.VendorOf(agent)); refresh != nil {
@@ -3932,7 +3938,7 @@ func (l *RelayLink) runAgentRunOptionsProbe(request wire.AgentRunOptionsRequest,
 	}
 	l.mu.Unlock()
 	// 用户手动点的（有 ReqID）不动退避；自动读（DeepSeek 的定时复查、密钥事件后的补读）失败才计入退避。
-	l.storeReadModels(agent, cliVer, models, status, code, request.ReqID != "", time.Now(), response.Efforts, response.ModelEfforts)
+	l.storeReadModels(agent, cliVer, models, status, code, request.ReqID != "", time.Now(), response.Efforts, response.ModelEfforts, response.ModelLabels)
 	l.emitAgentRunOptions(response)
 }
 

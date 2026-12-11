@@ -1,0 +1,595 @@
+package testenv
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+const (
+	serverArchive = "kite-server-linux-amd64.tar.gz"
+	oldVersion    = "v2.8.0"
+	newVersion    = "v2.8.3"
+)
+
+func writeFixture(t *testing.T, path string, data []byte, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readFixture(t *testing.T, name string) []byte {
+	t.Helper()
+	body, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+func serverBundle(t *testing.T, tag string) []byte {
+	t.Helper()
+	var output bytes.Buffer
+	gz := gzip.NewWriter(&output)
+	tarfile := tar.NewWriter(gz)
+	for _, file := range []struct {
+		name    string
+		content []byte
+		mode    int64
+	}{
+		{"VERSION", []byte(tag + "\n"), 0644},
+		{"kite-relay", []byte(relayFixture), 0755},
+		{"web/index.html", []byte("<html><script src=\"/assets/index-test.js\"></script></html>"), 0644},
+		{"web/assets/index-test.js", []byte("console.log('Kite')"), 0644},
+		{"deployments/nginx/nginx.conf", readFixture(t, "../nginx/nginx.conf"), 0644},
+	} {
+		if err := tarfile.WriteHeader(&tar.Header{Name: file.name, Mode: file.mode, Size: int64(len(file.content))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tarfile.Write(file.content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tarfile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return output.Bytes()
+}
+
+func apiRelease(tag string, draft, prerelease, missing bool) map[string]any {
+	assets := []map[string]any{}
+	for _, name := range []string{"manifest.json", "manifest.json.sig", serverArchive} {
+		if missing && name == serverArchive {
+			continue
+		}
+		assets = append(assets, map[string]any{"name": name, "state": "uploaded",
+			"browser_download_url": "https://github.com/lumenlanai/kite/releases/download/" + tag + "/" + name})
+	}
+	return map[string]any{"tag_name": tag, "draft": draft, "prerelease": prerelease, "assets": assets}
+}
+
+func writeJSON(t *testing.T, path string, value any) {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, path, raw, 0644)
+}
+
+type hostFixture struct {
+	root, data, opt, web, nginx, config, bin, upstream string
+}
+
+func newHostFixture(t *testing.T) hostFixture {
+	t.Helper()
+	root := t.TempDir()
+	f := hostFixture{
+		root: root, data: root + "/var/lib/kite-testenv", opt: root + "/opt/kite", web: root + "/srv/kite/web",
+		nginx: root + "/etc/nginx", config: root + "/etc/kite-testenv", bin: root + "/bin", upstream: root + "/github",
+	}
+	for _, directory := range []string{f.data + "/backup", f.data + "/public", f.root + "/proc/42", f.nginx + "/conf.d"} {
+		if err := os.MkdirAll(directory, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, contents := range map[string]string{
+		"curl": curlFixture, "systemctl": systemctlFixture, "docker": dockerFixture,
+		"nginx": "#!/usr/bin/env bash\nprintf 'nginx %s\\n' \"$*\" >> \"$TEST_ROOT/events\"\n",
+		"sync":  syncFixture, "tar": tarFixture,
+	} {
+		writeFixture(t, f.bin+"/"+name, []byte(contents), 0755)
+	}
+	writeFixture(t, f.config+"/domain", []byte("kite-test.example\n"), 0644)
+	writeFixture(t, f.data+"/state/floor", []byte(oldVersion+"\n"), 0644)
+	writeFixture(t, f.data+"/private/relay.log", []byte("电脑端自动更新已就绪：已核对 "+newVersion+" 的更新包。\n"), 0600)
+	writeFixture(t, f.root+"/events", nil, 0600)
+	writeJSON(t, f.upstream+"/latest", apiRelease(newVersion, false, false, false))
+	writeJSON(t, f.upstream+"/list", []any{
+		apiRelease(newVersion, false, false, false), apiRelease("v2.8.2", false, false, false),
+		apiRelease("v2.8.1", false, true, false), apiRelease(oldVersion, false, false, false),
+	})
+	for _, version := range []string{oldVersion, newVersion} {
+		writeJSON(t, f.upstream+"/tag-"+version, apiRelease(version, false, false, false))
+		bundle := serverBundle(t, version)
+		f.distribution(t, version, version, bundle, nil)
+	}
+	return f
+}
+
+func (f hostFixture) distribution(t *testing.T, tag, manifestTag string, bundle []byte, signer ed25519.PrivateKey) {
+	t.Helper()
+	dir := f.upstream + "/" + tag
+	digest := fmt.Sprintf("%x", sha256.Sum256(bundle))
+	manifest := map[string]any{"version": manifestTag, "minVersion": manifestTag, "artifacts": map[string]string{serverArchive: digest}}
+	writeFixture(t, dir+"/"+serverArchive, bundle, 0644)
+	writeJSON(t, dir+"/manifest.json", manifest)
+	raw := readFixture(t, dir+"/manifest.json")
+	if signer == nil {
+		_, key, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signer = key
+	}
+	writeFixture(t, dir+"/manifest.json.sig", ed25519.Sign(signer, raw), 0644)
+}
+
+func (f hostFixture) command(t *testing.T, script string, extra []string, args ...string) ([]byte, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "bash", "-c", `export TEST_PULL_PID=$$; exec "$@"`, "testenv", "./"+script)
+	cmd.Args = append(cmd.Args, args...)
+	cmd.Env = append(os.Environ(),
+		"PATH="+f.bin+":"+os.Getenv("PATH"), "TEST_ROOT="+f.root,
+		"KITE_TESTENV_ROOT="+f.root, "KITE_TESTENV_PROC="+f.root+"/proc",
+		"KITE_TESTENV_HEALTH_SECONDS=0", "KITE_TESTENV_DAEMON_SECONDS=0",
+		"CURL="+f.bin+"/curl", "CURL_RESOLVE="+f.bin+"/curl", "SYSTEMCTL="+f.bin+"/systemctl",
+		"DOCKER="+f.bin+"/docker", "NGINX="+f.bin+"/nginx",
+	)
+	cmd.Env = append(cmd.Env, extra...)
+	return cmd.CombinedOutput()
+}
+
+func (f hostFixture) invoke(t *testing.T, script string, extra []string, args ...string) {
+	t.Helper()
+	if out, err := f.command(t, script, extra, args...); err != nil {
+		t.Fatalf("%s: %v\n%s", script, err, out)
+	}
+}
+
+func (f hostFixture) baseline(t *testing.T) {
+	t.Helper()
+	f.invoke(t, "kite-testenv-pull", nil, "--initial-install", oldVersion, f.upstream+"/"+oldVersion)
+	if err := os.Remove(f.data + "/state/first-install"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(f.opt+"/releases/"+oldVersion+"/kite-relay", f.root+"/proc/42/exe"); err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, f.root+"/version", []byte(oldVersion), 0600)
+	writeFixture(t, f.root+"/events", nil, 0600)
+}
+
+func (f hostFixture) latest(t *testing.T) map[string]any {
+	t.Helper()
+	var receipt map[string]any
+	if err := json.Unmarshal(readFixture(t, f.data+"/public/latest.json"), &receipt); err != nil {
+		t.Fatal(err)
+	}
+	return receipt
+}
+
+func (f hostFixture) checkVersion(t *testing.T, tag string) {
+	t.Helper()
+	for link, target := range map[string]string{
+		f.opt + "/current":            f.opt + "/releases/" + tag,
+		f.web + "/current":            f.web + "/releases/" + tag,
+		f.nginx + "/conf.d/kite.conf": f.nginx + "/kite-testenv/releases/" + tag + "/kite.conf",
+	} {
+		got, err := os.Readlink(link)
+		if got != target || err != nil {
+			t.Errorf("readlink(%s) = %q, %v; want %q", link, got, err, target)
+		}
+	}
+	if got := string(readFixture(t, f.config+"/daemon-version.env")); got != "KITE_RELAY_DAEMON_VERSION="+tag+"\n" {
+		t.Errorf("daemon env = %q", got)
+	}
+}
+
+func TestBootstrapVerifiesBeforeExtraction(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, wrongKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bootSHA := fmt.Sprintf("%x", sha256.Sum256(readFixture(t, "bootstrap.sh")))
+	fingerprint := fmt.Sprintf("%x", sha256.Sum256(der))
+	bundle := serverBundle(t, newVersion)
+	for _, test := range []struct{ name, reason string }{
+		{"valid", ""}, {"bootstrap sha", "bootstrap_sha256_mismatch"}, {"public key", "key_fingerprint_mismatch"},
+		{"signature", "sig_mismatch"}, {"tag mismatch", "version_mismatch"}, {"unstable", "not_stable"},
+		{"floor", "below_floor"}, {"package checksum", "asset_mismatch"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newHostFixture(t)
+			pubfile := f.root + "/trusted.pem"
+			writeFixture(t, pubfile, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0644)
+			tag, manifestTag, floor := newVersion, newVersion, oldVersion
+			digest, fp, signer := bootSHA, fingerprint, key
+			switch test.name {
+			case "bootstrap sha":
+				digest = strings.Repeat("0", 64)
+			case "public key":
+				fp = strings.Repeat("0", 64)
+			case "signature":
+				signer = wrongKey
+			case "tag mismatch":
+				manifestTag = oldVersion
+			case "unstable":
+				tag, manifestTag = "v2.8.3-rc1", "v2.8.3-rc1"
+			case "floor":
+				floor = "v2.8.4"
+			}
+			writeJSON(t, f.upstream+"/latest", apiRelease(tag, false, false, false))
+			f.distribution(t, tag, manifestTag, bundle, signer)
+			if test.name == "package checksum" {
+				writeFixture(t, f.upstream+"/"+tag+"/"+serverArchive, append(slices.Clone(bundle), 0), 0644)
+			}
+			out, err := f.command(t, "bootstrap.sh", nil, "--verify-only", "--domain", "kite-test.example", "--public-key", pubfile,
+				"--bootstrap-sha256", digest, "--key-fingerprint", fp, "--floor", floor)
+			events := string(readFixture(t, f.root+"/events"))
+			if test.reason == "" {
+				if err != nil || strings.TrimSpace(string(out)) != tag || strings.Count(events, "tar extract") != 1 ||
+					!strings.Contains(events, "relay release verify") {
+					t.Fatalf("verified setup: output=%q err=%v events=%s", out, err, events)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(string(out), test.reason) || strings.Contains(events, "tar extract") {
+				t.Fatalf("expected %s before extraction, output=%q err=%v events=%s", test.reason, out, err, events)
+			}
+		})
+	}
+}
+
+func TestPullReleaseAndRollback(t *testing.T) {
+	for _, test := range []struct{ name, result, reason, fault string }{
+		{"installed", "installed", "none", ""},
+		{"draft", "", "", "draft"},
+		{"prerelease", "", "", "prerelease"},
+		{"missing asset", "download_failed", "asset_missing", "missing"},
+		{"modified package", "verify_failed", "verify_failed", "tamper"},
+		{"health timeout", "rolled_back", "health_timeout", "health"},
+		{"dump failed", "backup_failed", "dump_failed", "dump"},
+		{"restore check failed", "backup_failed", "restore_check_failed", "restorecheck"},
+		{"exhausted", "exhausted", "attempts_exhausted", "dump"},
+		{"waiting setup", "", "", "setup"},
+		{"reclaim notice", "", "", "notice"},
+		{"old log line", "installed", "none", "oldlog"},
+		{"stop failed", "stop_failed", "stop_failed", "stop"},
+		{"second restart unhealthy", "rolled_back", "health_timeout", "restarthealth"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newHostFixture(t)
+			f.baseline(t)
+			switch test.fault {
+			case "draft", "prerelease", "missing":
+				writeJSON(t, f.upstream+"/latest", apiRelease(newVersion, test.fault == "draft", test.fault == "prerelease", test.fault == "missing"))
+			case "tamper":
+				name := f.upstream + "/" + newVersion + "/" + serverArchive
+				writeFixture(t, name, append(readFixture(t, name), 0), 0644)
+			case "notice":
+				writeFixture(t, f.data+"/state/reclaim-notice", []byte("notice"), 0600)
+			}
+			env := []string{"TEST_FAULT=" + test.fault}
+			rounds := 1
+			if test.name == "exhausted" {
+				rounds = 3
+			}
+			for range rounds {
+				f.invoke(t, "kite-testenv-pull", env)
+			}
+			events := string(readFixture(t, f.root+"/events"))
+			wantVersion := oldVersion
+			if test.result == "installed" {
+				wantVersion = newVersion
+			}
+			f.checkVersion(t, wantVersion)
+			if test.result == "" {
+				if strings.Contains(events, "systemctl stop") || strings.Contains(events, "systemctl restart") {
+					t.Fatalf("relay was interrupted: %s", events)
+				}
+				if _, err := os.Stat(f.data + "/state/txn.json"); !os.IsNotExist(err) {
+					t.Fatalf("active transaction: %v", err)
+				}
+				return
+			}
+			receipt := f.latest(t)
+			if receipt["result"] != test.result || receipt["reasonCode"] != test.reason {
+				t.Fatalf("receipt=%v events=%s", receipt, events)
+			}
+			if test.result == "installed" {
+				wantReady := "ready"
+				if test.fault == "oldlog" {
+					wantReady = "not_ready"
+				}
+				if tags, _ := receipt["skippedTags"].([]any); len(tags) != 1 || tags[0] != "v2.8.2" || receipt["daemonRelease"] != wantReady {
+					t.Errorf("unexpected receipt %v", receipt)
+				}
+			}
+			if test.result == "rolled_back" {
+				wantOrder := []string{"systemctl stop", "DROP DATABASE IF EXISTS kite; CREATE DATABASE kite ", "mysql --defaults-extra-file=/run/kite-testenv/client.cnf kite", "systemctl start"}
+				remaining := events[strings.LastIndex(events, "systemctl stop"):]
+				for _, operation := range wantOrder {
+					i := strings.Index(remaining, operation)
+					if i < 0 {
+						t.Fatalf("rollback missed %q: %s", operation, events)
+					}
+					remaining = remaining[i+len(operation):]
+				}
+			}
+			if test.result == "backup_failed" || test.result == "exhausted" {
+				files, err := os.ReadDir(f.data + "/backup")
+				if err != nil || len(files) != 0 {
+					t.Errorf("failed backup became visible: %v %v", files, err)
+				}
+			}
+			if test.result == "exhausted" && strings.Count(events, "mysqldump") != 2 {
+				t.Errorf("wrong attempt count: %s", events)
+			}
+			if test.result == "verify_failed" {
+				f.invoke(t, "kite-testenv-pull", env)
+				if f.latest(t)["result"] != "exhausted" {
+					t.Fatal("bad signature was retried")
+				}
+			}
+		})
+	}
+}
+
+func TestRecoverInterruptedRelease(t *testing.T) {
+	for _, test := range []struct {
+		name, phase, result, version, fault string
+		boot                                bool
+	}{
+		{"stage", "S1", "interrupted", oldVersion, "", false},
+		{"stop", "S2", "interrupted", oldVersion, "", false},
+		{"backup", "S3", "interrupted", oldVersion, "", false},
+		{"relay-link", "S4-relay", "interrupted", oldVersion, "", false},
+		{"web-link", "S4-web", "interrupted", oldVersion, "", false},
+		{"nginx-link", "S4-nginx", "interrupted", oldVersion, "", false},
+		{"health", "S5", "rolled_back", oldVersion, "", false},
+		{"daemon-release", "S6", "installed", newVersion, "", false},
+		{"rollback", "S7", "rolled_back", oldVersion, "health", false},
+		{"boot-restore", "S5", "rolled_back", oldVersion, "", true},
+		{"boot-advance", "S6", "installed", newVersion, "", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newHostFixture(t)
+			f.baseline(t)
+			env := []string{"TEST_INTERRUPT=" + test.phase, "TEST_FAULT=" + test.fault}
+			f.invokeInterrupted(t, env)
+			if test.boot {
+				f.invoke(t, "kite-testenv-recover", nil, "--boot")
+				f.checkVersion(t, test.version)
+				if !strings.Contains(string(readFixture(t, f.root+"/events")), "systemctl --no-block start kite-testenv-pull.service") {
+					t.Fatal("boot did not schedule health checks after relay startup")
+				}
+				start := exec.CommandContext(t.Context(), f.bin+"/systemctl", "start", "kite-relay.service")
+				start.Env = append(os.Environ(), "TEST_ROOT="+f.root)
+				if out, err := start.CombinedOutput(); err != nil {
+					t.Fatalf("boot relay: %v %s", err, out)
+				}
+				f.invoke(t, "kite-testenv-pull", nil)
+			} else {
+				f.invoke(t, "kite-testenv-recover", nil)
+			}
+			f.checkVersion(t, test.version)
+			receipt := f.latest(t)
+			if receipt["result"] != test.result {
+				t.Fatalf("recover got %v; want %s", receipt, test.result)
+			}
+			f.invoke(t, "kite-testenv-recover", nil)
+			files, err := os.ReadDir(f.data + "/private/receipts")
+			if err != nil || len(files) != 1 || f.latest(t)["attemptId"] != receipt["attemptId"] {
+				t.Fatalf("recovery replay: receipts=%v err=%v", files, err)
+			}
+		})
+	}
+}
+
+func TestPinnedReleaseUsesVerifiedRetainedDistribution(t *testing.T) {
+	f := newHostFixture(t)
+	f.baseline(t)
+	f.invoke(t, "kite-testenv-pull", nil)
+	writeFixture(t, f.config+"/pin", []byte(oldVersion+"\n"), 0644)
+	writeFixture(t, f.root+"/events", nil, 0600)
+	f.invoke(t, "kite-testenv-pull", nil)
+	f.checkVersion(t, oldVersion)
+	events := string(readFixture(t, f.root+"/events"))
+	if strings.Contains(events, "/releases/download/") ||
+		!strings.Contains(events, "relay release verify") ||
+		!strings.Contains(events, "/releases/tags/"+oldVersion) ||
+		f.latest(t)["daemonAhead"] != true {
+		t.Fatalf("pinned release bypassed retained verification: %s", events)
+	}
+	if err := os.Remove(f.config + "/pin"); err != nil {
+		t.Fatal(err)
+	}
+	f.invoke(t, "kite-testenv-pull", nil)
+	f.checkVersion(t, newVersion)
+}
+
+func (f hostFixture) invokeInterrupted(t *testing.T, env []string) {
+	t.Helper()
+	out, err := f.command(t, "kite-testenv-pull", env)
+	if err == nil || !strings.Contains(err.Error(), "killed") {
+		t.Fatalf("expected abrupt interruption: %v %s", err, out)
+	}
+}
+
+func TestPublicReceiptProjectionAndReplay(t *testing.T) {
+	f := newHostFixture(t)
+	f.baseline(t)
+	f.invoke(t, "kite-testenv-pull", nil)
+	before := f.latest(t)
+	var got []string
+	for field := range before {
+		got = append(got, field)
+	}
+	slices.Sort(got)
+	want := []string{"assetSha256", "attemptId", "daemonAhead", "daemonRelease", "finishedAt", "health", "manifestSha256", "previousTag", "reasonCode", "result", "schema", "severity", "skippedTags", "tag"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("unexpected public fields %v", got)
+	}
+	for _, name := range []string{"latest.json", "index.json"} {
+		if err := os.Remove(f.data + "/public/" + name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.invoke(t, "kite-testenv-publish", nil)
+	if f.latest(t)["attemptId"] != before["attemptId"] {
+		t.Fatal("attempt ID changed on replay")
+	}
+	var index []json.RawMessage
+	if err := json.Unmarshal(readFixture(t, f.data+"/public/index.json"), &index); err != nil || len(index) != 1 {
+		t.Fatalf("index entries %d: %v", len(index), err)
+	}
+}
+
+const relayFixture = `#!/usr/bin/env bash
+set -eu
+printf 'relay %s\n' "$*" >> "$TEST_ROOT/events"
+case "$2" in
+    stable) [[ "$3" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] ;;
+    compare)
+        if [[ "$3" == "$4" ]]; then echo 0
+        elif [[ "$(printf '%s\n' "$3" "$4" | sort -V | tail -1)" == "$3" ]]; then echo 1
+        else echo -1; fi ;;
+    admit) ;;
+    verify)
+        dir=$4
+        expected=$(jq -er '.artifacts["kite-server-linux-amd64.tar.gz"]' "$dir/manifest.json")
+        actual=$(sha256sum "$dir/kite-server-linux-amd64.tar.gz")
+        [[ "${actual%% *}" == "$expected" ]] ;;
+esac
+`
+
+const curlFixture = `#!/usr/bin/env bash
+set -euo pipefail
+output=/dev/stdout headers= write= endpoint=
+while (($#)); do
+    case "$1" in
+        -o) output=$2; shift 2 ;;
+        -D) headers=$2; shift 2 ;;
+        -w) write=$2; shift 2 ;;
+        -H|--proto|--proto-redir|--max-time|--max-filesize|--resolve|--noproxy) shift 2 ;;
+        http*) endpoint=$1; shift ;;
+        *) shift ;;
+    esac
+done
+printf 'curl %s\n' "$endpoint" >> "$TEST_ROOT/events"
+base="$TEST_ROOT/github"
+case "$endpoint" in
+    */releases/latest) cat "$base/latest" > "$output" ;;
+    */releases/tags/*) cat "$base/tag-${endpoint##*/}" > "$output" ;;
+    *'releases?per_page=30') cat "$base/list" > "$output" ;;
+    */releases/download/*) cat "$base/${endpoint#*/download/}" > "$output" ;;
+    */readyz)
+        if [[ "${TEST_FAULT:-}" == health && $(<"$TEST_ROOT/version") == v2.8.3 ]]; then exit 22; fi
+        if [[ "${TEST_FAULT:-}" == restarthealth && -f "$TEST_ROOT/restarted" && $(<"$TEST_ROOT/version") == v2.8.3 ]]; then exit 22; fi
+        echo '{"ready":true}' > "$output" ;;
+    */solo-auth/status)
+        if [[ "${TEST_FAULT:-}" == setup ]]; then echo '{"initialized":false}' > "$output"
+        else echo '{"initialized":true}' > "$output"; fi ;;
+    */kite-testenv/latest.json) cat "$TEST_ROOT/var/lib/kite-testenv/public/latest.json" > "$output" ;;
+    */kite-testenv/missing-*) printf '404'; exit 0 ;;
+    */assets/*) echo 'void 0;' > "$output" ;;
+    */) echo '<script src="/assets/index-test.js"></script>' > "$output" ;;
+    *) exit 23 ;;
+esac
+if [[ -n "$headers" ]]; then printf 'ETag: "test"\r\nContent-Type: application/json\r\n' > "$headers"; fi
+if [[ -n "$write" ]]; then printf '200'; fi
+`
+
+const systemctlFixture = `#!/usr/bin/env bash
+set -euo pipefail
+printf 'systemctl %s\n' "$*" >> "$TEST_ROOT/events"
+case "$1" in
+    stop) [[ "${TEST_FAULT:-}" != stop ]] ;;
+    show) echo 42 ;;
+    start|restart)
+        current="$TEST_ROOT/opt/kite/current"
+        readlink -f "$current/kite-relay" | xargs -r -I{} ln -sfn "{}" "$TEST_ROOT/proc/42/exe"
+        version=$(<"$current/VERSION")
+        printf '%s' "$version" > "$TEST_ROOT/version"
+        if [[ "$1" == restart ]]; then
+            touch "$TEST_ROOT/restarted"
+            if [[ "${TEST_FAULT:-}" != oldlog ]]; then
+                printf '电脑端自动更新已就绪：已核对 %s 的更新包。\n' "$version" >> "$TEST_ROOT/var/lib/kite-testenv/private/relay.log"
+            fi
+        fi ;;
+esac
+`
+
+const dockerFixture = `#!/usr/bin/env bash
+set -euo pipefail
+printf 'docker %s\n' "$*" >> "$TEST_ROOT/events"
+case "$*" in
+    *mysqldump*)
+        printf 'CREATE TABLE example (id int);\n'
+        [[ "${TEST_FAULT:-}" != dump ]] ;;
+    *'COUNT(*)'*) echo 1 ;;
+    *'client.cnf kite_restorecheck')
+        cat >/dev/null
+        [[ "${TEST_FAULT:-}" != restorecheck ]] ;;
+    *'client.cnf kite') cat >/dev/null ;;
+esac
+`
+
+const syncFixture = `#!/usr/bin/env bash
+set -eu
+if [[ -n "${TEST_INTERRUPT:-}" && "${2:-}" == "$TEST_ROOT/var/lib/kite-testenv/state" ]]; then
+    file="$TEST_ROOT/var/lib/kite-testenv/state/txn.json"
+    if [[ -f "$file" && "$(jq -r .phase "$file")" == "$TEST_INTERRUPT" ]]; then
+        kill -KILL "$TEST_PULL_PID"
+    fi
+fi
+`
+
+const tarFixture = `#!/usr/bin/env bash
+set -eu
+printf 'tar extract\n' >> "$TEST_ROOT/events"
+exec /usr/bin/tar "$@"
+`

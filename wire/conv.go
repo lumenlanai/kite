@@ -37,6 +37,9 @@ const CapConvAnswerForwardV1 = "conv.answer.forward.v1"
 // CapConvDeltaV1：daemon 认按版本取增量（ConvSnapshotRequest.SinceRev + Epoch）。旧 daemon 只会回整窗。
 const CapConvDeltaV1 = "conv.delta.v1"
 
+// ConvFeaturePageV1 表示已核实完整的对话页能力。
+const ConvFeaturePageV1 = "conv.page.v1"
+
 const ConvFeatureNavV1 = "conv.nav.v1"
 
 // ConvFeatureShellV1：这个对话能在对话模式里直接运行命令（终端里的 `!`）；网页据此决定要不要给命令模式。

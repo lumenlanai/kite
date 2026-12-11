@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -463,5 +464,37 @@ func TestArchiveUploadRedactionAndBackfill(t *testing.T) {
 				t.Fatalf("backfill: %+v found=%v err=%v", state, found, err)
 			}
 		})
+	}
+}
+
+func TestDiscoveredPTYAgentArchivesAfterEnding(t *testing.T) {
+	agents := loadCapabilityFixture(t)
+	index := slices.IndexFunc(agents, func(info wire.AgentInfo) bool { return info.Name == "qwen-code" })
+	mcpCheck.True(t, index >= 0 && agents[index].Installed, "fixture must contain discovered Qwen")
+	qwen := agents[index]
+	const sid, text = "s-qwen-archive", "终端会话的回放正文"
+	app, token := historyRecordApp(t)
+	mustStartLegacySessionFixture(app.sessions, wire.SessionStarted{
+		SessionID: sid, MachineID: "m-record", Agent: qwen.Name, Vendor: qwen.Vendor, TUI: true, StartedBy: "u-record",
+	})
+	app.handleDaemonFrame("m-record", mustFrame(t, wire.TypeSessionDone, wire.SessionDone{SessionID: sid}))
+	var body bytes.Buffer
+	zip := gzip.NewWriter(&body)
+	_, _ = zip.Write([]byte(text))
+	if err := zip.Close(); err != nil {
+		t.Fatal(err)
+	}
+	router := gin.New()
+	router.POST("/v1/sessions/archive", app.postSessionArchive)
+	request := httptest.NewRequest(http.MethodPost, "/v1/sessions/archive?sessionId="+sid, &body)
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("X-Kite-Archive-Vendor", qwen.Vendor)
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	row, found, err := app.archiveRepo.(archiveRecordStore).LatestArchiveBySession(t.Context(), sid)
+	stored, readErr := app.archiveStore.Get(t.Context(), row.KeyJSONL)
+	if session, _ := app.sessions.Get(sid); session.EndedAt == nil || !found || err != nil || readErr != nil || response.Code != http.StatusOK ||
+		!bytes.Contains(stored, []byte(text)) || !bytes.Contains(stored, []byte(`"assistant"`)) {
+		t.Fatalf("missing replayable archive: end=%v upload=%s archive=%v / %v body=%q", session.EndedAt, response.Body.String(), err, readErr, stored)
 	}
 }

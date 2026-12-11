@@ -858,7 +858,7 @@ func TestDispatchLaneScopeDeniedNamesAgentOrWorkspace(t *testing.T) {
 			t.Fatalf("owner registration failed: %v", err)
 		}
 		rev = 1
-		a.handleDaemonFrame("m1", mustFrame(t, wire.TypeAgentsUpdated, wire.AgentsUpdated{
+		dispatchDaemonFixtureFrame(t, a, "m1", dc, mustFrame(t, wire.TypeAgentsUpdated, wire.AgentsUpdated{
 			CustomAgentsRev: &rev,
 			Agents: []wire.AgentInfo{{Name: "claude", Installed: true}, {Name: custom, Tier: "custom", Installed: true,
 				Custom: &wire.CustomAgent{ID: customID, Display: "Aider", Argv: []string{"aider"}}}},

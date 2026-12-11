@@ -137,6 +137,9 @@ func (a *App) agentRefreshModelOptions(ctx context.Context, c agentCredential, r
 	if info, ok := a.reportedAgentInfo(p.MachineID, p.Agent); ok {
 		out["cliVersion"] = info.Version
 	}
+	if labels := labelsForModelCatalog(p.Agent, models, "", response.ModelLabels); len(labels) > 0 {
+		out["modelLabels"] = labels
+	}
 	if len(response.ModelEfforts) > 0 {
 		out["modelEfforts"] = response.ModelEfforts
 	}

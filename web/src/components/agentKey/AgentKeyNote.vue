@@ -11,6 +11,8 @@ import type { KeyView, ModelsView } from './agentKeyRows'
 
 const props = withDefaults(
   defineProps<{
+    /** 这一行服务的智能体编号（密钥文案里的名字取它的显示名）。 */
+    agent: string
     /** projectKey 的结果：这一行说什么、给哪些按钮。 */
     view: KeyView
     /** 可选模型状态；不传就不说这一行（换模型小卡、新建会话自己有模型选择）。 */
@@ -21,7 +23,7 @@ const props = withDefaults(
 )
 const emit = defineEmits<{ action: [kind: MachineKeyActionName] }>()
 
-const words = useAgentKeyWords()
+const words = useAgentKeyWords(() => props.agent)
 const modelsText = computed(() => {
   const m = props.models
   if (!m || !props.view.canStart) return ''

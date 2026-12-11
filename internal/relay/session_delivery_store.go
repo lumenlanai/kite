@@ -1360,6 +1360,7 @@ func (s *sessionDeliveryStore) finishWrittenFailure(ctx context.Context, d sessi
 		old.State = "failed"
 		old.Outcome = d.Outcome
 		old.Reason = d.Reason
+		old.Via = d.Via
 		old.Revision = d.Revision
 		old.UpdatedAt = d.UpdatedAt
 		s.deliveries[k] = old
@@ -1370,7 +1371,7 @@ func (s *sessionDeliveryStore) finishWrittenFailure(ctx context.Context, d sessi
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	res, err := tx.ExecContext(ctx, `UPDATE session_deliveries SET state='failed',outcome=?,reason=?,delivery_revision=?,updated_at=? WHERE owner=? AND session_id=? AND delivery_id=? AND state='done' AND outcome='written'`, d.Outcome, d.Reason, d.Revision, d.UpdatedAt, d.Owner, d.SessionID, d.DeliveryID)
+	res, err := tx.ExecContext(ctx, `UPDATE session_deliveries SET state='failed',outcome=?,reason=?,delivery_via=?,delivery_revision=?,updated_at=? WHERE owner=? AND session_id=? AND delivery_id=? AND state='done' AND outcome='written'`, d.Outcome, d.Reason, d.Via, d.Revision, d.UpdatedAt, d.Owner, d.SessionID, d.DeliveryID)
 	if err != nil {
 		return false, err
 	}

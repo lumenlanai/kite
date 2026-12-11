@@ -304,7 +304,9 @@ func TestImmediateSendDuringTurnShowsQueued(t *testing.T) {
 				t.Fatalf("native queue still shows sending: %+v", row)
 			}
 			// codex 自己的排队一律在这一轮结束后发出。
-			if got := a.queuedUntilOf(row, "codex"); got != "turn_end" {
+			a.registry.ApplyReportedAgents("m-q", []AgentInfo{{Name: "codex", Vendor: "codex", Installed: true,
+				Caps: &wire.AgentCaps{SendNowMode: "join"}}}, MachineScope{})
+			if got := a.queuedUntilOf(row, Session{MachineID: "m-q", Vendor: "codex"}); got != "turn_end" {
 				t.Fatalf("queuedUntil=%s want=turn_end", got)
 			}
 		})

@@ -72,7 +72,7 @@ func (a *App) interactiveModelOptions(ctx context.Context, machineID, agent stri
 	return a.interactiveReportedModels(ctx, machineID, agent, a.reportedAgentModels(ctx, machineID, agent))
 }
 
-func (a *App) interactiveReportedModels(ctx context.Context, machineID, agent string, reported []string) []string {
+func (a *App) interactiveReportedModels(ctx context.Context, machineID, agent string, reported []string, defaultModel ...string) []string {
 	if isDSHVendor(agent) {
 		if !a.machineDeclaresDSHACP(machineID) {
 			return []string{}
@@ -96,10 +96,14 @@ func (a *App) interactiveReportedModels(ctx context.Context, machineID, agent st
 		return []string{}
 	}
 	out := append([]string(nil), reported...)
-	if info, ok := a.reportedAgentInfo(machineID, agent); ok {
-		if model := safeDefaultModel(info.DefaultModel); model != "" && !modelAllowed(out, model) {
-			out = append(out, model)
-		}
+	var concrete string
+	if len(defaultModel) > 0 {
+		concrete = defaultModel[0]
+	} else if info, ok := a.reportedAgentInfo(machineID, agent); ok {
+		concrete = safeDefaultModel(info.DefaultModel)
+	}
+	if concrete != "" && !modelAllowed(out, concrete) {
+		out = append(out, concrete)
 	}
 	if out == nil {
 		return []string{}
@@ -314,6 +318,69 @@ func modelsReadState(info AgentInfo, hasModels bool) (state, reason string) {
 	return modelsReadFailed, sanitizeReasonCode(read.Code)
 }
 
+type modelCatalog struct {
+	models, efforts             []string
+	modelEfforts                map[string][]string
+	modelLabels                 map[string]string
+	defaultModel, defaultEffort string
+	readState, reason           string
+}
+
+// modelCatalogOf projects one generation of the daemon's model facts for every
+// view. In particular, the label and depth of a removed option cannot outlive it.
+func (a *App) modelCatalogOf(ctx context.Context, machine string, info AgentInfo) modelCatalog {
+	if isDSHVendor(info.Name) || isDSHVendor(info.Vendor) {
+		return a.readinessModelCatalog(ctx, machine, info.Installed)
+	}
+	models, efforts, matrix := info.Models, info.Efforts, info.ModelEfforts
+	if len(models) == 0 && info.ModelsRead == nil && a.agentOptions != nil {
+		if rows, err := a.runOptionsSnapshots(ctx, machine); err == nil {
+			cached := rows[agentRunOptionsKey(machine, info.Name)]
+			models, matrix = cached.Models, cached.ModelEfforts
+			if len(efforts) == 0 {
+				efforts = cached.Efforts
+			}
+		}
+	}
+	catalog := modelCatalog{
+		defaultModel: safeDefaultModel(info.DefaultModel), defaultEffort: safeDefaultEffort(info.DefaultEffort),
+		efforts: normalizeEffortList(efforts),
+	}
+	reported := normalizeModelList(models)
+	catalog.models = a.interactiveReportedModels(ctx, machine, info.Name, reported, catalog.defaultModel)
+	catalog.readState, catalog.reason = modelsReadState(info, len(reported) > 0)
+	if a.acpModelRow(machine, info.Name) {
+		catalog.readState, catalog.reason = acpModelsReadState(info, len(catalog.models) > 0)
+	}
+	_, catalog.modelEfforts = verifiedModelFacts(info.Name, catalog.models)
+	for _, model := range catalog.models {
+		if values, ok := matrix[model]; ok {
+			if catalog.modelEfforts == nil {
+				catalog.modelEfforts = make(map[string][]string)
+			}
+			catalog.modelEfforts[model] = normalizeEffortList(values)
+		}
+	}
+	catalog.modelLabels = labelsForModelCatalog(info.Name, catalog.models, catalog.defaultModel, info.ModelLabels)
+	return catalog
+}
+
+func labelsForModelCatalog(vendor string, models []string, defaultModel string, reported map[string]string) map[string]string {
+	var labels map[string]string
+	for _, model := range append(append([]string(nil), models...), defaultModel) {
+		if model == "" {
+			continue
+		}
+		if name := wire.ModelLabelOf(vendor, model, reported); name != "" {
+			if labels == nil {
+				labels = make(map[string]string)
+			}
+			labels[model] = name
+		}
+	}
+	return labels
+}
+
 // modelOptionView 是「这台机器上这一家起会话能选哪些模型」的一行。Models 为空 = 只能用智能体默认。
 type modelOptionView struct {
 	CLIVersion   string   `json:"cliVersion,omitempty"`
@@ -341,6 +408,7 @@ type modelOptionView struct {
 	// ModelEfforts[model]：这个模型自己的深度档位（空数组 = 不能调深度）。
 	ModelNotes   map[string]modelNote `json:"modelNotes,omitempty"`
 	ModelEfforts map[string][]string  `json:"modelEfforts,omitempty"`
+	ModelLabels  map[string]string    `json:"modelLabels,omitempty"`
 	// ModelGroups 是按厂商聚合的智能体的「厂商 → 模型」两级展示，新建与换模型共用：
 	// OpenCode 按 `厂商/模型` 的第一个斜杠分，DeepSeek 按 `["厂商","模型"]` 的第一项分，其它智能体不填。
 	// Models 仍是全部完整取值，组内 Models 也是完整原值；组与组内都按清单原顺序。
@@ -458,34 +526,13 @@ func (a *App) modelOptionsFor(ctx context.Context, actor string) []modelOptionVi
 				out = append(out, a.teamModelOptionRow(ctx, actor, machine.ID, info.Name, a.hub != nil && a.hub.DaemonOnline(machine.ID), supported, upgradeRequired))
 				continue
 			}
-			reportedModels := a.reportedAgentModels(ctx, machine.ID, info.Name)
-			models := a.interactiveReportedModels(ctx, machine.ID, info.Name, reportedModels)
-			state, reason := modelsReadState(info, len(reportedModels) > 0)
-			if isDSHVendor(info.Name) {
-				state, reason = a.readinessModelReadState(ctx, machine.ID, info.Name)
-			} else if a.acpModelRow(machine.ID, info.Name) {
-				state, reason = acpModelsReadState(info, len(models) > 0)
-			}
-			groups := providerModelGroups(info.Name, models)
+			catalog := a.modelCatalogOf(ctx, machine.ID, info)
 			if wire.VendorOf(info.Name) == "opencode" {
-				// 读得出版本且主版本 < 2：这台电脑上的 OpenCode 用不了对话模式和选模型。
 				if major := convproj.OpenCodeMajor(info.Version); major > 0 && major < 2 {
-					supported, upgradeRequired, reason = false, false, convproj.ReasonVersionUnsupported
+					supported, upgradeRequired, catalog.reason = false, false, convproj.ReasonVersionUnsupported
 				}
 			}
-			notes, efforts := verifiedModelFacts(info.Name, models)
-			// ACP 深度按模型读回（空数组 = 这个模型不能调深度）。
-			if isDSHVendor(info.Name) || info.Caps != nil && info.Caps.ACP && info.Caps.PerModelEfforts {
-				reportedEfforts := a.modelEffortsOf(ctx, machine.ID, info.Name)
-				for _, model := range models {
-					if list, ok := reportedEfforts[model]; ok {
-						if efforts == nil {
-							efforts = map[string][]string{}
-						}
-						efforts[model] = list
-					}
-				}
-			}
+			notes, _ := verifiedModelFacts(info.Name, catalog.models)
 			var cliVersion, readAt string
 			if info.ModelsRead != nil {
 				cliVersion = info.ModelsRead.CLIVer
@@ -495,14 +542,14 @@ func (a *App) modelOptionsFor(ctx context.Context, actor string) []modelOptionVi
 			}
 			out = append(out, modelOptionView{
 				CLIVersion: cliVersion, ReadAt: readAt,
-				ModelNotes: notes, ModelEfforts: efforts,
+				ModelNotes: notes, ModelEfforts: catalog.modelEfforts, ModelLabels: catalog.modelLabels,
 				MachineID: machine.ID, Agent: info.Name, Online: a.hub != nil && a.hub.DaemonOnline(machine.ID),
-				Models:          models,
-				DefaultModel:    a.readinessDefaultModel(ctx, machine.ID, info.Name, info.DefaultModel),
+				Models:          catalog.models,
+				DefaultModel:    catalog.defaultModel,
 				Supported:       supported,
 				UpgradeRequired: upgradeRequired,
-				ReadState:       state, Reason: reason,
-				ModelGroups: groups,
+				ReadState:       catalog.readState, Reason: catalog.reason,
+				ModelGroups: providerModelGroups(info.Name, catalog.models),
 			})
 		}
 	}

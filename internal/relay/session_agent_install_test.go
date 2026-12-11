@@ -26,7 +26,7 @@ func TestSessionAgentInstallTools(t *testing.T) {
 	if err := a.sessions.Start(wire.SessionStarted{SessionID: "s-attended", MachineID: "m1", Agent: "codex", StartedBy: "owner", TUI: true}); err != nil {
 		t.Fatal(err)
 	}
-	a.registry.ApplyReportedAgents("m1", agentInfosFromWire([]wire.AgentInfo{{Name: "qoder", Vendor: "qoder", SelfInstall: true, InstallState: wire.AgentInstallStateAbsent, InstallVersion: "1.1.85", InstallPlan: &wire.AgentInstallPlan{DownloadBytes: 100, DiskBytes: 200}}, {Name: "agy", Vendor: "antigravity", Installed: true, Version: "1.5.23"}, {Name: "grok", Vendor: "grok"}}), MachineScope{})
+	a.registry.ApplyReportedAgents("m1", agentInfosFromWire([]wire.AgentInfo{{Name: "qoder", Vendor: "qoder", SelfInstall: true, InstallState: wire.AgentInstallStateAbsent, InstallVersion: "1.1.85", InstallPlan: &wire.AgentInstallPlan{DownloadBytes: 100, DiskBytes: 200}}, {Name: "agy", Vendor: "antigravity", Installed: true, Version: "1.5.23"}, {Name: "grok", Vendor: "grok"}}, false), MachineScope{})
 	call := func(sid, method string, args map[string]any) wire.ActionToolResponse {
 		t.Helper()
 		raw, _ := json.Marshal(args)

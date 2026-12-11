@@ -229,9 +229,64 @@ type OpsInternalCall struct {
 	Via                            string
 	SessionID, ActionID, Reason    string
 	IdempotencyKey                 string
+	ServerQuote                    *OpsServerQuote
 	Agent                          bool
 	// PolicyOnly rechecks whether an agent can read a previously stored result.
 	PolicyOnly bool
+}
+
+type OpsServerOptions struct {
+	Spot               *OpsSpotOptions   `json:"spot,omitempty"`
+	SystemDiskCategory string            `json:"systemDiskCategory,omitempty"`
+	PublicIP           string            `json:"publicIp,omitempty"`
+	Ingress            string            `json:"ingress,omitempty"`
+	Tags               map[string]string `json:"tags,omitempty"`
+	MetadataTokens     string            `json:"metadataTokens,omitempty"`
+}
+
+type OpsSpotOptions struct {
+	Strategy      string      `json:"strategy"`
+	PriceLimit    json.Number `json:"priceLimit,omitempty"`
+	DurationHours *int        `json:"durationHours"`
+	Interruption  string      `json:"interruption"`
+}
+
+type OpsCloudflareRanges struct {
+	IPv4   []string `json:"ipv4"`
+	ETag   string   `json:"etag"`
+	SHA256 string   `json:"sha256"`
+}
+
+type OpsServerSpec struct {
+	OpsServerOptions
+	InstanceID    string               `json:"instanceId,omitempty"`
+	EIPID         string               `json:"eipId,omitempty"`
+	Region        string               `json:"region"`
+	Zone          string               `json:"zone"`
+	Image         string               `json:"image"`
+	InstanceType  string               `json:"instanceType"`
+	Name          string               `json:"name,omitempty"`
+	DiskGiB       int                  `json:"diskGiB"`
+	BandwidthMbps int                  `json:"bandwidthMbps"`
+	SSHCIDRs      []string             `json:"sshCidrs,omitempty"`
+	Cloudflare    *OpsCloudflareRanges `json:"cloudflare,omitempty"`
+}
+
+type OpsServerPrices struct {
+	Currency         string      `json:"currency"`
+	ComputePerHour   json.Number `json:"computePerHour"`
+	DiskPerHour      json.Number `json:"diskPerHour"`
+	OnDemandPerHour  json.Number `json:"onDemandPerHour"`
+	EIPBoundPerHour  json.Number `json:"eipBoundPerHour,omitempty"`
+	EIPIdlePerHour   json.Number `json:"eipIdlePerHour,omitempty"`
+	EIPTrafficPerGB  json.Number `json:"eipTrafficPerGB,omitempty"`
+	InterruptionRate *float64    `json:"interruptionRate,omitempty"`
+}
+
+type OpsServerQuote struct {
+	Spec         OpsServerSpec   `json:"spec"`
+	Prices       OpsServerPrices `json:"prices"`
+	PriceCeiling json.Number     `json:"priceCeiling,omitempty"`
 }
 
 type OpsCallOutcome struct {
@@ -322,9 +377,11 @@ type OpsTokenHeader struct {
 
 type OpsCatalogTool struct {
 	Name         string          `json:"name"`
+	Description  wire.LocalText  `json:"description,omitempty"`
 	Label        wire.LocalText  `json:"label"`
 	Risk         string          `json:"risk"`
 	PreviewTool  string          `json:"previewTool"`
+	ConfirmWrite bool            `json:"confirmWrite,omitempty"`
 	Internal     bool            `json:"internal"`
 	Reconcilable bool            `json:"reconcilable"`
 	InputSchema  json.RawMessage `json:"inputSchema"`

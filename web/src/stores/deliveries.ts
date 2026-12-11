@@ -206,6 +206,7 @@ export const useDeliveriesStore = defineStore('deliveries', () => {
     rec.outcome = next.outcome
     rec.reason = p.reason
     rec.receipt = p.receipt
+    if (p.returnedToStaged) rec.returnedToStaged = true
     rec.state = state
     rec.updatedAt = new Date().toISOString()
     rec.localError = false

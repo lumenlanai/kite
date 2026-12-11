@@ -14,6 +14,8 @@ import type { FrameErrorCode, FrameOutcome } from './frameProtocol'
 
 const props = defineProps<{
   mode: 'new' | 'edit' | 'rotate' | 'request' | 'agentKey'
+  /** agentKey 模式：这把密钥属于哪一家智能体（标题里的名字取它的显示名）。 */
+  agent?: string
   /** agentKey 模式：true = 更换（标题「更换 DeepSeek 密钥」），否则是第一次填写。 */
   replace?: boolean
   credentialId?: string
@@ -32,7 +34,7 @@ function onBusy(v: boolean) {
 function onError(code: FrameErrorCode) {
   if (code === 'gone' && props.mode === 'request') emit('gone')
 }
-const keyWords = useAgentKeyWords()
+const keyWords = useAgentKeyWords(() => props.agent ?? '')
 const title = computed(() => {
   if (props.mode === 'agentKey') return props.replace ? keyWords.value.dialogReplace : keyWords.value.dialogSetup
   const r = props.request

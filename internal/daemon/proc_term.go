@@ -1609,6 +1609,10 @@ func (p *ProcSupervisor) sessionResumable(sessionID string, cleanExit bool) bool
 // WriteTermInput 把 web 下行的按键字节写进某会话的 PTY。
 // 仅真 TUI 会话（termSession）受理；非 TUI / 已结束会话静默忽略。
 func (p *ProcSupervisor) WriteTermInput(cmd wire.TermInput, data []byte) {
+	p.writeTermInput(cmd, data, nil)
+}
+
+func (p *ProcSupervisor) writeTermInput(cmd wire.TermInput, data []byte, beforeSubmit func()) {
 	p.mu.Lock()
 	sess := p.sessions[cmd.SessionID]
 	p.mu.Unlock()
@@ -1629,6 +1633,13 @@ func (p *ProcSupervisor) WriteTermInput(cmd wire.TermInput, data []byte) {
 	if ps, ok := sess.(*ptySession); ok && cmd.Via != wire.ConvViaAgent && len(data) > 0 {
 		ps.preemptQuestionDrive()
 	}
+	if acp, ok := sess.(*acpSession); ok && cmd.Intent == wire.TermInputIntentForceQueued {
+		result = wire.DeliverReasonForceNotStopped
+		if acp.ForceHeld() {
+			result = "written"
+		}
+		return
+	}
 	ts, ok := sess.(termSession)
 	if !ok {
 		// 会话已结束（或不是真 TUI）：网页本地早已显示「已结束」，无 requestId 的输入静默丢弃；
@@ -1641,6 +1652,20 @@ func (p *ProcSupervisor) WriteTermInput(cmd wire.TermInput, data []byte) {
 			result = "written"
 			go p.codexForceQueued(ps, cs)
 			return
+		}
+	}
+	if cmd.Paste {
+		ps, isPTY := ts.(*ptySession)
+		if cmd.Submit {
+			if !isPTY {
+				result = wire.TermInputCodePasteUnavailable
+				return
+			}
+			result = p.writeTermPasteAndSubmit(cmd, ps, data, beforeSubmit)
+			return
+		}
+		if isPTY && ps.bracketedPasteOn() && (bytes.ContainsAny(data, "\r\n\t") || ps.tty.promptSingleLinePaste) {
+			data = []byte(bracketedPasteStart + string(data) + bracketedPasteEnd)
 		}
 	}
 	// 送达事务持锁期间：按键不进 PTY、也不丢，按原序缓冲，放回草稿后重放（(a)，I20）。
@@ -1668,6 +1693,39 @@ func (p *ProcSupervisor) WriteTermInput(cmd wire.TermInput, data []byte) {
 			p.settlePendingInterjects(ps, false)
 		}
 	}
+}
+
+func (p *ProcSupervisor) writeTermPasteAndSubmit(cmd wire.TermInput, ps *ptySession, data []byte, beforeSubmit func()) string {
+	result := "session_unavailable"
+	err := p.withTUIInputEpoch(cmd.SessionID, ps, func() error {
+		ps.inputLock.mu.Lock()
+		defer ps.inputLock.mu.Unlock()
+		if ps.inputLock.held {
+			result = "input_busy"
+			return errors.New(result)
+		}
+		result = "write_failed"
+		if _, err := ps.writeSubmitBody(string(data)); err != nil {
+			if err.Error() == wire.TermInputCodePasteUnavailable {
+				result = wire.TermInputCodePasteUnavailable
+			}
+			return err
+		}
+		ps.noteQuestionInputSource(cmd, data)
+		time.Sleep(ps.tty.enterSettle()) // poll-ok: PTY write completed, allow the CLI paste window to close
+		if beforeSubmit != nil {
+			beforeSubmit()
+		}
+		if err := ps.WriteInput([]byte{'\r'}); err != nil {
+			return err
+		}
+		result = "written"
+		return nil
+	})
+	if err != nil && result == "write_failed" {
+		p.log.Warn("终端粘贴提交失败", zap.String("session", cmd.SessionID), zap.Error(err))
+	}
+	return result
 }
 
 // 无 requestId 的输入（单键、鼠标）没送到时的告知间隔：同一会话同一原因最多一条。

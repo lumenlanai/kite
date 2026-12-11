@@ -48,6 +48,7 @@ function isWithdrawnReason(reason?: string): boolean {
 }
 
 export function deliveryUi(d: DeliveryRecord): DeliveryUi {
+  if (d.returnedToStaged) return 'canceled'
   if (d.localError) return 'failed'
   if (isWithdrawnReason(d.reason)) return 'canceled'
   if (d.outcome === 'failed' || d.state === 'failed') return 'failed'

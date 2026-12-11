@@ -11,6 +11,9 @@ import ChatView from './ChatView.vue'
 import type { ConvItem } from '../../wire/events'
 import type { ModelStopView, Session } from '../../wire/view'
 import { kite } from '../../api/ws'
+import { setAgentDisplays } from '../../util/agentDisplay'
+import { useFleetStore } from '../../stores/fleet'
+import { fixtureMachine } from '../../test/fleetFixture'
 import ChatPane from './ChatPane.vue'
 import brandMarkSrc from '../../../shared/kite-mark.svg'
 import shellFrames from './testdata/claude-background-shells-frames.json'
@@ -148,6 +151,8 @@ it('答完后后台还在跑：relay 推来的阶段帧（录制）把最近一�
 
 it('登录失效停下：状态行不再写正在工作，停下那一轮写原因和登录入口', async () => {
   seed(items(turnItem({ state: 'done', endedAt: Date.now() - 5000, durationMs: 55_000, endReason: 'model_error' })))
+  setAgentDisplays([{ name: 'claude', vendor: 'claude-code', display: 'Claude Code' }])
+  useFleetStore().machines = [fixtureMachine()]
   const stop: ModelStopView = { at: new Date().toISOString(), vendor: 'claude-code', class: 'general', code: 'login' }
   const stopped = (modelStop: ModelStopView) => ({ ...session, modelStop })
   // relay 对带 ModelStop 的 turn.done 给的阶段是 turn_failed + completed。
@@ -156,7 +161,8 @@ it('登录失效停下：状态行不再写正在工作，停下那一轮写原�
   await flushPromises()
   expect(working().exists()).toBe(false)
   expect(w.find('[data-testid="chat-turn-failure"]').exists()).toBe(false)
-  expect(w.find('[data-testid="model-stop-reason"]').text()).toContain('Claude Code 需要重新登录')
+  // 名字与登录方式都来自后台：显示名登记表里的 Claude Code，加这一家上报的 login（tui + /login）。
+  expect(w.find('[data-testid="model-stop-reason"]').text()).toBe('这台电脑上的 Claude Code 需要重新登录，这一轮停下了。\n打开终端，输入 /login 按提示登录，登录好后再发一条消息就能继续。')
   expect(agentWorkStatus(stopped(stop))).toBe('stopped')
   await w.find('[data-testid="model-stop-terminal"]').trigger('click')
   expect(w.findComponent(ChatView).emitted('geek')).toHaveLength(1)

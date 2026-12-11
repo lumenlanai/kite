@@ -23,7 +23,7 @@ func (a *App) enrichAgentKeyMachine(owner string, m *Machine) {
 			view.KeySupport = nil
 			view.KeyResult = &agentKeyResult{Code: "none_needed", Actions: []string{}}
 		} else {
-			if a.agentKeys == nil || owner == "" {
+			if a.agentKeys == nil || owner == "" || view.Detection == AgentDetectionNotProbed {
 				continue
 			}
 			support, err := a.agentKeySupport(context.Background(), owner)
@@ -34,12 +34,8 @@ func (a *App) enrichAgentKeyMachine(owner string, m *Machine) {
 			view.KeySupport = &support
 			view.KeyResult = &result
 		}
-		for _, info := range m.ReportedAgents {
-			if isDSHVendor(info.Vendor) || isDSHVendor(info.Name) {
-				view.ModelsReadState, view.ModelsReadReason = modelsReadState(info, len(info.Models) > 0)
-				break
-			}
+		if !view.modelCatalogProjected {
+			a.applyReadinessAgentView(m.ID, view)
 		}
-		a.applyReadinessAgentView(m.ID, view)
 	}
 }
