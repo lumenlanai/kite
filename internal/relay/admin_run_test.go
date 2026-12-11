@@ -243,8 +243,8 @@ func TestAdminRunCardAndMCP(t *testing.T) {
 		}}
 		f.a.agentKeys.kt = vault
 		f.a.opPassword.required = true
-		const controlSession = "s-admin-input" // C3-3 对照投递挂在同一机主的真实会话下
-		mustStartLegacySessionFixture(f.a.sessions, wire.SessionStarted{SessionID: controlSession, MachineID: adminFixtureMachine, Agent: "claude", Vendor: "claude-code", Workspace: "~/work"})
+		const controlSession = "s-admin-input" // C3-3 对照投递挂在同一机主另一台机器的真实会话下，不往授权机器下发会话帧
+		seedOwnedMachine(f.a, adminFixtureOwner, "admin-control-machine", controlSession)
 		nSessions := len(f.a.sessions.List())
 		id := f.create("input")
 		f.prepared(id, false)
