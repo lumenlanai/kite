@@ -50,11 +50,11 @@ func (a *App) groupNewAsk(g *groupState, member groupMember, reason string, end 
 	return ask
 }
 
-func (a *App) groupScheduleAfterMessage(tx *groupTransaction, message groupMessage, targets []groupMember, reason string) ([]string, error) {
+func (a *App) groupScheduleAfterMessage(tx *groupTransaction, message groupMessage, targets []groupMember, reason string) []string {
 	g := tx.state
 	asked := make([]string, 0, len(targets))
 	if len(targets) == 0 || g.Topic.State != "discussing" {
-		return asked, nil
+		return asked
 	}
 	if g.Topic.Round >= g.Topic.MaxRounds {
 		g.Topic.State, g.Topic.PauseReason = "paused", "rounds"
@@ -64,7 +64,7 @@ func (a *App) groupScheduleAfterMessage(tx *groupTransaction, message groupMessa
 		}
 		groupSystem(tx, "paused_rounds", nil)
 		g.RemoveStaged = append(g.RemoveStaged, groupWithdraw(tx, "rounds")...)
-		return asked, nil
+		return asked
 	}
 	g.Topic.Round++
 	for _, m := range targets {
@@ -79,7 +79,7 @@ func (a *App) groupScheduleAfterMessage(tx *groupTransaction, message groupMessa
 		a.groupNewAsk(g, m, reason, message.Seq)
 		asked = append(asked, m.ID)
 	}
-	return asked, nil
+	return asked
 }
 
 func (a *App) groupSettle(tx *groupTransaction, ask groupAsk, status, failure string, reply uint64) ([]groupAsk, error) {

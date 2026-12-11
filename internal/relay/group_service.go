@@ -387,10 +387,7 @@ func (a *App) groupSay(ctx context.Context, who groupCaller, id string, in group
 			withdrawn = append(withdrawn, removed...)
 		}
 		if !pass {
-			asked, err = a.groupScheduleAfterMessage(tx, out, targets, reason)
-			if err != nil {
-				return err
-			}
+			asked = a.groupScheduleAfterMessage(tx, out, targets, reason)
 		}
 		g.touch()
 		return nil

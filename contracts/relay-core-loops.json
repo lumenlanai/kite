@@ -2,11 +2,6 @@
   "items": [
     {
       "lane": "gr",
-      "name": "runGroupReconcile",
-      "phase": "main.runGroupReconcile"
-    },
-    {
-      "lane": "gr",
       "name": "runGroupWorker",
       "phase": "main.runGroupWorker"
     },

@@ -78,7 +78,7 @@ func (f groupHTTPFixture) create(sessionIDs ...string) wire.GroupView {
 	var group wire.GroupView
 	f.json(http.MethodPost, "/v1/groups", map[string]any{
 		"name": "群测试", "topic": "第一个话题", "purpose": "验证群组投递",
-		"members": map[string]any{"pick": sessionIDs}, "idempotencyKey": strings.Join(sessionIDs, "/"),
+		"members": map[string]any{"pick": sessionIDs}, "idempotencyKey": f.t.Name() + ":" + strings.Join(sessionIDs, "/"),
 	}, &group)
 	if group.GroupID == "" {
 		f.t.Fatalf("create group returned %+v", group)
@@ -159,6 +159,7 @@ func TestGroupMessageReachesIdleNowBusyAtTurnEnd(t *testing.T) {
 	}
 	expectReceipt := func(daemon *wsConn, machineID string, delivery wire.TermDeliver) {
 		t.Helper()
+		delivery = groupReadyDelivery(t, app, daemon, machineID, delivery)
 		groupDaemonFrame(t, app, daemon, machineID, wire.TypeTermDelivered, wire.TermDelivered{
 			SessionID: delivery.SessionID, DeliveryID: delivery.DeliveryID,
 			Generation: delivery.Generation, Outcome: wire.DeliverWritten,

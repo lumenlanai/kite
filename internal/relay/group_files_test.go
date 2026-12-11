@@ -47,8 +47,9 @@ func groupFileTestStore(t *testing.T, backend string) (ext.ObjectStore, *httptes
 }
 
 type groupMCPResult struct {
-	StructuredContent json.RawMessage `json:"structuredContent"`
-	IsError           bool            `json:"isError"`
+	StructuredContent json.RawMessage         `json:"structuredContent"`
+	Content           []struct{ Text string } `json:"content"`
+	IsError           bool                    `json:"isError"`
 }
 
 func (f groupHTTPFixture) tool(actor, name string, args any) groupMCPResult {
@@ -70,11 +71,14 @@ func (f groupHTTPFixture) toolOK(name string, args, out any) {
 	f.t.Helper()
 	result := f.tool(groupTestOwner, name, args)
 	if result.IsError {
-		f.t.Fatalf("%s returned %s", name, result.StructuredContent)
+		f.t.Fatalf("%s returned %s (%+v)", name, result.StructuredContent, result.Content)
 	}
 	if out != nil {
-		if err := json.Unmarshal(result.StructuredContent, out); err != nil {
-			f.t.Fatalf("%s: decode %s: %v", name, result.StructuredContent, err)
+		if len(result.Content) == 0 {
+			f.t.Fatalf("%s returned no content", name)
+		}
+		if err := json.Unmarshal([]byte(result.Content[0].Text), out); err != nil {
+			f.t.Fatalf("%s: decode %q: %v", name, result.Content[0].Text, err)
 		}
 	}
 }
@@ -84,7 +88,7 @@ func (f groupHTTPFixture) toolError(actor, name string, args any, code string) {
 	result := f.tool(actor, name, args)
 	var payload struct{ Code string }
 	if !result.IsError || json.Unmarshal(result.StructuredContent, &payload) != nil || payload.Code != code {
-		f.t.Fatalf("%s returned %s, want %s", name, result.StructuredContent, code)
+		f.t.Fatalf("%s returned %s (%+v), want %s", name, result.StructuredContent, result.Content, code)
 	}
 }
 
@@ -101,12 +105,33 @@ func TestGroupFilesAppendOnlyAndSearch(t *testing.T) {
 						deps.DB = pg
 					}
 					app := NewAppWithDeps(&Config{}, zap.New(core), deps)
-					seedOwnedMachine(app, groupTestOwner, "group-files-machine", "")
+					daemon := seedOwnedMachine(app, groupTestOwner, "group-files-machine", "")
 					seedTUISession(t, app, "group-files-machine", "group-files-a", "claude-code")
 					seedTUISession(t, app, "group-files-machine", "group-files-b", "codex")
 					seedTUISession(t, app, "group-files-machine", "group-files-outsider", "claude-code")
 					api := groupHTTPFor(t, app)
 					group := api.create("group-files-a", "group-files-b")
+					memberIDs := map[string]string{}
+					for _, member := range group.Members {
+						memberIDs[member.SessionID] = member.MemberID
+					}
+					for _, sid := range []string{"group-files-a", "group-files-b"} {
+						out := mcpTestCall(t, app, daemon, sid, "kite_group_say", map[string]any{
+							"groupId": group.GroupID, "text": "需要留存的讨论", "idempotencyKey": group.GroupID + "-file-search-" + sid,
+						})
+						if out.Status != wire.ActionToolStatusOK {
+							t.Fatalf("member %s could not speak: %+v", sid, out)
+						}
+					}
+					var search struct {
+						Messages []wire.GroupMessageView
+					}
+					api.toolOK("kite_group_read_messages", map[string]any{
+						"groupId": group.GroupID, "query": "留存", "memberId": memberIDs["group-files-b"],
+					}, &search)
+					if len(search.Messages) != 1 || search.Messages[0].AuthorMemberID != memberIDs["group-files-b"] {
+						t.Fatalf("filtered search = %+v", search.Messages)
+					}
 
 					const path = "证据.md"
 					const first = "第一版证据"
@@ -114,7 +139,7 @@ func TestGroupFilesAppendOnlyAndSearch(t *testing.T) {
 					put := func(content, key string, expected int) map[string]any {
 						return map[string]any{
 							"groupId": group.GroupID, "path": path, "content": content,
-							"expectedVersion": expected, "idempotencyKey": key,
+							"expectedVersion": expected, "idempotencyKey": group.GroupID + "-" + key,
 						}
 					}
 					read := func(version int) map[string]any {
@@ -126,6 +151,13 @@ func TestGroupFilesAppendOnlyAndSearch(t *testing.T) {
 					api.toolOK("kite_group_put_file", put(second, "file-repeat", 2), &replay)
 					if v1.Version != 1 || v2.Version != 2 || replay.Version != v2.Version || v1.Sha256 == v2.Sha256 {
 						t.Fatalf("versions = %+v, %+v, %+v", v1, v2, replay)
+					}
+					files, err := app.groups.store.files(t.Context(), groupTestOwner, group.GroupID, groupFileQuery{Path: path, Version: 1, Limit: 1})
+					if err != nil || len(files) != 1 {
+						t.Fatalf("metadata = %+v, err=%v", files, err)
+					}
+					if bytes, err := store.Get(t.Context(), files[0].Key); err != nil || string(bytes) != first {
+						t.Fatalf("object storage body = %q, err=%v", bytes, err)
 					}
 					for version, want := range map[int]string{1: first, 2: second} {
 						var doc struct{ Text string }

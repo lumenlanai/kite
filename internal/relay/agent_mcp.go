@@ -26,8 +26,8 @@ func teamMemoryReadTool(name string) bool {
 }
 
 func (catalog relayToolCatalog) scope(name string) string {
-	if groupMethod(name) != "" {
-		if sessiontools.GroupToolReadOnly(name) {
+	if method := groupMethod(name); method != "" {
+		if sessiontools.GroupToolReadOnly(method) {
 			return "machines.read"
 		}
 		return "sessions.write"

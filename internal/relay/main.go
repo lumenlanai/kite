@@ -365,7 +365,6 @@ func New(ctx context.Context, cfg *Config, opts AssembleOptions) (*Relay, error)
 	app.startLoops(ctx, loopPhase("main.startStaged"))
 	app.startLoops(ctx, loopPhase("main.runStagedExpiry"))
 	app.startLoops(ctx, loopPhase("main.runGroupWorker"))
-	app.startLoops(ctx, loopPhase("main.runGroupReconcile"))
 	app.startSwitchSlots() // 会话已回填：applying 的槽落 unconfirmed，排队的留着
 	app.startLoops(ctx, loopPhase("main.runMemberNotices"))
 	app.startLoops(ctx, loopPhase("main.runHandoverFallbacks"))

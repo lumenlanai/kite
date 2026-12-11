@@ -260,7 +260,12 @@ type groupPreview struct {
 	expires               time.Time
 }
 
-func (a *App) agentGroupTool(ctx context.Context, c agentCredential, method string, raw json.RawMessage) (any, error) {
+func (a *App) agentGroupTool(ctx context.Context, c agentCredential, method string, raw json.RawMessage) (result any, err error) {
+	defer func() {
+		if err != nil {
+			err = asGroupMCPError(err)
+		}
+	}()
 	who := groupCaller{Owner: c.Owner, SessionID: callerSessionOf(c)}
 	var preview struct {
 		GroupID           string              `json:"groupId"`

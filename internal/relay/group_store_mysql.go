@@ -225,7 +225,7 @@ func (s *groupStore) mysqlCreate(ctx context.Context, row groupRow, change func(
 	if err != nil {
 		return groupState{}, false, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	_, err = tx.ExecContext(ctx, "INSERT INTO kite_groups ("+groupRowColumns+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		row.ID, row.Owner, row.Name, row.Purpose, row.MaxChars, row.MaxRounds, row.Budget, row.Moderator,
 		row.NextSeq, row.Rev, groupNullable(row.IdemKey), row.CreatedAt, row.UpdatedAt)
@@ -260,7 +260,7 @@ func (s *groupStore) mysqlMutate(ctx context.Context, owner, id string, change f
 	if err != nil {
 		return groupState{}, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	before, err := loadSQLGroup(ctx, tx, owner, id, true)
 	if err != nil {
 		return groupState{}, err

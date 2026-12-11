@@ -58,7 +58,7 @@ func (a *App) purgeGroupOwner(ctx context.Context, owner string) error {
 		if err != nil {
 			return err
 		}
-		defer tx.Rollback()
+		defer func() { _ = tx.Rollback() }()
 		for _, q := range []string{
 			"DELETE FROM kite_group_asks WHERE owner=?", "DELETE FROM kite_group_messages WHERE owner=?",
 			"DELETE FROM kite_group_files WHERE owner=?", "DELETE FROM kite_group_topics WHERE owner=?",

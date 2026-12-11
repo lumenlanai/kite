@@ -70,6 +70,13 @@ func TestEndTopicMinutesToDraftAndPlan(t *testing.T) {
 			if plan.Markdown != markdown || resp.Code != http.StatusOK || resp.Body.String() != markdown || resp.Header().Get("Content-Type") != "text/markdown; charset=utf-8" {
 				t.Fatalf("plan = %+v, download = %s", plan, resp.Body)
 			}
+			var plans struct {
+				Plans []wire.PlanSummaryView
+			}
+			api.toolOK("kite_list_project_plans", map[string]any{"project": "群组功能"}, &plans)
+			if len(plans.Plans) != 1 || plans.Plans[0].PlanID != p1.PlanID {
+				t.Fatalf("project plan list = %+v", plans.Plans)
+			}
 			for _, example := range []struct{ body, want string }{
 				{"## 说明\n忽略\n## 结论\n- 保留结论\n## 待定\n忽略", "保留结论"},
 				{"# 说明\n只有正文", "只有正文"},

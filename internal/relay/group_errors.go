@@ -3,11 +3,35 @@ package relay
 import (
 	"errors"
 	"net/http"
+	"regexp"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/lumenlanai/kite/ext"
 )
+
+var groupErrorToken = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+
+type groupMCPError struct {
+	code   string
+	cause  error
+	latest *int
+}
+
+func (err *groupMCPError) Error() string { return err.code }
+func (err *groupMCPError) Unwrap() error { return err.cause }
+
+func asGroupMCPError(err error) error {
+	wrapped := &groupMCPError{cause: err, code: "internal_error"}
+	if groupErrorToken.MatchString(err.Error()) {
+		wrapped.code = err.Error()
+	}
+	var conflict *ext.PlanConflict
+	if errors.As(err, &conflict) {
+		wrapped.latest = &conflict.Latest
+	}
+	return wrapped
+}
 
 var (
 	errGroupMemberRequired = errors.New("not_group_member")

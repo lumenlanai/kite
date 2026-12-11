@@ -91,29 +91,6 @@ func (a *App) runGroupWorker(ctx context.Context) {
 	}
 }
 
-func (a *App) runGroupReconcile(ctx context.Context) {
-	ticker := time.NewTicker(groupReconcileInterval)
-	defer ticker.Stop()
-	lastProbe := time.Now()
-	lastCleanup := time.Now()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case now := <-ticker.C:
-			a.groupReconcile(ctx)
-			if now.Sub(lastProbe) >= 5*time.Minute {
-				_ = a.groupObjects.probe(ctx)
-				lastProbe = now
-			}
-			if now.Sub(lastCleanup) >= 24*time.Hour {
-				a.groupSweepOrphanObjects(ctx)
-				lastCleanup = now
-			}
-		}
-	}
-}
-
 func (a *App) groupReconcile(ctx context.Context) {
 	sessions, err := a.groups.store.activeSessions(ctx)
 	if err != nil {
@@ -246,7 +223,7 @@ func (a *App) groupAdvanceOne(ctx context.Context, row groupRow, work groupWork,
 			}
 			if work.Generation != "" && !reconcile {
 				// The legacy completion writes history after publishing the phase.
-				// A delayed read covers the gap without adding another delivery hook.
+				// poll-ok: a one-time read covers history written after the phase event.
 				time.AfterFunc(25*time.Millisecond, func() { a.groupEnqueue(groupWork{SessionID: work.SessionID}) })
 			}
 		}

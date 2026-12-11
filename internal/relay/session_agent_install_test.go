@@ -125,7 +125,7 @@ func TestSessionAgentInstallTools(t *testing.T) {
 		if response.ErrorCode != "session_identity_denied" {
 			t.Fatalf("%s: %+v", role, response)
 		}
-		group := call(sid, "kite_group_create", nil)
+		group := call(sid, "kite_group_create", map[string]any{})
 		if group.ErrorCode != "session_identity_denied" {
 			t.Fatalf("%s group create: %+v", role, group)
 		}
