@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
-import { CACHE_MAX_ITEMS, EVICT_CHUNK, KEEP_AROUND, useConvStore, type ConvTransport, type SnapshotWindow } from './conv'
+import { CACHE_MAX_ITEMS, EVICT_CHUNK, KEEP_AROUND, REQUEST_TIMEOUT_MS, useConvStore, type ConvTransport, type SnapshotWindow } from './conv'
 import { setConvCacheAccount, setConvCacheBackendForTest, type CachedConv, type ConvCacheBackend } from '../util/convCache'
 import { CONV_FEATURE_NAV_V1, type ConvDelta, type ConvIndex, type ConvItem, type ConvSnapshot, type ConvSupport } from '../wire/events'
 
@@ -116,7 +116,7 @@ describe('F-S2 跳转', () => {
     const t = setup()
     await opened(t, range(500, 700), { olderSeq: 500 })
     t.conv.jumpTo('s1', 'live', 100)
-    await vi.advanceTimersByTimeAsync(1200 + 6100)
+    await vi.advanceTimersByTimeAsync(1200 + REQUEST_TIMEOUT_MS + 100)
     expect(t.e().jump).toEqual({ seq: 100, state: 'failed' })
   })
 })
@@ -214,10 +214,15 @@ describe('F-S4 卸载', () => {
     await vi.advanceTimersByTimeAsync(2100)
     const written = t.map.get('u1:s1:live') as CachedConv
     expect(written.items[written.items.length - 1]!.seq).toBe(2000)
+    // 首屏之后另取的索引先回包，翻页请求才轮得到。
+    const indexRequest = t.last()
+    expect(indexRequest.window).toEqual({ indexOnly: true })
+    t.reply(indexRequest, { index: index() })
     // 往上翻到顶附近：视口在 601..640，补进来 600 条后超上限，离视口远的是底部。
     t.conv.setViewport('s1', 'live', { lo: 601, hi: 640, guardLo: 601, guardHi: 800 })
     t.conv.loadOlder('s1')
     await vi.advanceTimersByTimeAsync(1200)
+    expect(t.last().window).toMatchObject({ beforeSeq: 601 })
     t.reply(t.last(), { items: range(1, 600), olderSeq: 0 })
     const e = t.e()
     expect(e.items).toHaveLength(1400)
@@ -245,19 +250,27 @@ describe('F-S4 卸载', () => {
 })
 
 describe('F-S5 索引生命周期', () => {
-  it('首次最新一窗带 index；一轮结束 / 新的用户发言时发 indexOnly + since；间隔 ≥ 2s 合并', async () => {
+  it('首次最新一窗只取 60 条不带 index，首份快照落地后另取索引', async () => {
     const t = setup()
     t.conv.watch('s1'); t.conv.ensureLoaded('s1')
     await vi.advanceTimersByTimeAsync(10)
-    expect(t.last().window).toMatchObject({ index: true })
-    t.reply(t.last(), { items: range(1, 10), rev: 10, lastSeq: 10, index: index({ entries: [{ seq: 2, id: 'i2', off: 40, head: '你好' }], total: 500 }) })
+    expect(t.last().window).toEqual({ limit: 60 })
+    expect(t.e().navState).toBe('none')
+    t.reply(t.last(), { items: range(1, 10), rev: 10, lastSeq: 10 })
+    expect(t.e().items).toHaveLength(10)
+    expect(t.e().navState).toBe('none')
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(t.requests).toHaveLength(2)
+    const firstIndex = t.last()
+    expect(firstIndex.window).toEqual({ indexOnly: true })
+    t.reply(firstIndex, { index: index({ entries: [{ seq: 2, id: 'i2', off: 40, head: '你好' }], total: 500 }) })
     expect(t.e().navState).toBe('ready')
     expect(t.e().nav?.entries).toHaveLength(1)
     // 一轮结束 + 一句新的用户发言：合并成一次索引请求。
     t.live(11, { item: item(11, { kind: 'turn', state: 'done' }) })
     t.live(12, { item: item(12, { kind: 'user', text: '再来', source: 'terminal' }) })
     await vi.advanceTimersByTimeAsync(2100)
-    const idxReqs = t.requests.filter((r) => r.window?.indexOnly)
+    const idxReqs = t.requests.filter((r) => r !== firstIndex && r.window?.indexOnly)
     expect(idxReqs).toHaveLength(1)
     expect(idxReqs[0]!.window).toEqual({ indexOnly: true, indexSinceSeq: 2 })
     // 增量应答：追加，total 整体换新。
@@ -267,13 +280,17 @@ describe('F-S5 索引生命周期', () => {
     // 别的会话发来的话不触发。
     t.live(13, { item: item(13, { kind: 'user', text: '主持说', sender: { kind: 'session', name: '主持' } }) })
     await vi.advanceTimersByTimeAsync(2100)
-    expect(t.requests.filter((r) => r.window?.indexOnly)).toHaveLength(1)
+    expect(t.requests.filter((r) => r.window?.indexOnly)).toHaveLength(2)
     // 撤回了索引里的一条：全量重取。
     t.conv.onEvent({ sessionId: 's1', epoch: 'e1', rev: 14, op: 'retract', id: 'i12' } as ConvDelta)
     await vi.advanceTimersByTimeAsync(2100)
     const all = t.requests.filter((r) => r.window?.indexOnly)
-    expect(all).toHaveLength(2)
-    expect(all[1]!.window).toEqual({ indexOnly: true })
+    expect(all).toHaveLength(3)
+    expect(all[2]!.window).toEqual({ indexOnly: true })
+    t.reply(all[2]!, { index: index({ entries: [{ seq: 2, id: 'i2', off: 40, head: '你好' }], total: 500 }) })
+    t.live(16, { item: item(16) }) // 版本缺口触发已知纪元的 latest 请求。
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(t.last().window).toEqual({ epoch: 'e1', sinceRev: 14 })
   })
   it('超预算没给完：按最后一条续取', async () => {
     const t = setup()

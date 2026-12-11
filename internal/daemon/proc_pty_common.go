@@ -485,6 +485,10 @@ func (s *ptySession) runPTYOutput(be ptyBackend, endStep func(string)) {
 	var pending []byte
 	lastFlush := time.Now()
 	flush := func() {
+		if s.sup != nil {
+			s.sup.runtimeCheck.ptyFlushes.Add(1)
+			s.sup.runtimeCheck.ptyBytes.Add(int64(len(pending)))
+		}
 		// 密钥交付 ③：在分叉到 emitOutput / emitAltCollapsed **之前**过滤——ring、模拟器、上行
 		// 以及从它们派生的一切（快照、菜单、提问、阻塞提示、归档明文）看到的都是过滤后的字节。过滤器可能扣住
 		// 一截「恰好是某个变形前缀」的尾巴，空闲 30 ms 后放行；平时的回显不会被扣住。

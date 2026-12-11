@@ -15,7 +15,8 @@ import type { ConvCompacting, ConvDelta, ConvIndex, ConvItem, ConvLive, ConvReco
 //     （= detached，缓存不含尾部）。超上限时从离视口远的那一端整块卸下。取快照走每会话一条请求队列：同一时刻只有一个在途，
 //     相邻两次间隔 ≥ REQUEST_GAP_MS，按 latest > jump > 视口那一侧 > 另一侧 > index 的优先级出队。
 const REQUEST_GAP_MS = 1100 // relay 侧每连接每会话 1 秒 1 次，间隔略放宽
-const REQUEST_TIMEOUT_MS = 6000
+export const REQUEST_TIMEOUT_MS = 15000
+export const FIRST_PAINT_LIMIT = 60
 // 限流 / 忙这类瞬时拒绝最多重发几次；服务端没回音不重发（答不了的情形服务端都会回否定码）。
 const REQUEST_RETRIES = 3
 // 被拒（限流 / 忙）后的退避：第 n 次被拒等 DENIED_BACKOFF_MS * 2^(n-1)。
@@ -364,7 +365,6 @@ export const useConvStore = defineStore('conv', () => {
 
   function wantIndex(e: ConvEntry, p: Pending): boolean {
     if (e.navState === 'unsupported' && e.support && !hasNav(e.support)) return false
-    // 能力还不知道（第一次取）也带上：旧版不认得这个字段，照常回一窗，回复里没有能力位就落成降级态。
     if (e.support && !hasNav(e.support)) return false
     return !!p.withIndex || e.navState !== 'ready'
   }
@@ -381,12 +381,12 @@ export const useConvStore = defineStore('conv', () => {
         // 本地已有这个纪元的内容（上次浏览器里存下的，或断线前看到的）：只要此后变过的，不整窗重取。
         // 整窗替换（回到最新）与离开尾部的缓存不发增量：增量只描述尾部，并不进离开尾部的缓存。
         since = !p.replace && !e.detached && e.hydrated && !!e.epoch
-        const w: SnapshotWindow = since ? { epoch: e.epoch, sinceRev: e.rev } : {}
-        if (wantIndex(e, p)) {
+        const w: SnapshotWindow = since ? { epoch: e.epoch, sinceRev: e.rev } : { limit: FIRST_PAINT_LIMIT }
+        if (since && wantIndex(e, p)) {
           w.index = true
           if (e.navState === 'none' || e.navState === 'unsupported') patch(key, { navState: 'loading' })
         }
-        window = Object.keys(w).length ? w : undefined
+        window = w
         break
       }
       case 'older':
@@ -852,8 +852,12 @@ export const useConvStore = defineStore('conv', () => {
           return onJump(key, snap, f!)
         case 'index':
           return
-        default:
-          return onLatest(key, snap, raw, f && f.requestId === snap.requestId ? f : undefined)
+        default: {
+          onLatest(key, snap, raw, f && f.requestId === snap.requestId ? f : undefined)
+          const current = entries[key]
+          const firstIndex: Pending = { kind: 'index', tries: 1, full: true }
+          if (!snap.delta && current && wantIndex(current, firstIndex)) enqueue(key, firstIndex)
+        }
       }
     } finally {
       pump(key)

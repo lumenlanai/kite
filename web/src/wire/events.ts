@@ -210,6 +210,9 @@ export type WireType =
   | 'server.state'
   | 'container.state'
   | 'fleet.snapshot'
+  | 'fleet.delta'
+  | 'fleet.agents'
+  | 'fleet.same'
   // 一个会话被物理删除了（relay → web）：机群快照只带没结束的 + 最近几条已结束的，「快照里没有」不再等于「被删」
   | 'session.removed'
   | 'approval.snapshot'

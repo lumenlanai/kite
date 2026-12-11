@@ -228,6 +228,7 @@ func (t *procTransport) Close() error {
 
 // ProcSupervisor 管理本机的 agent 会话子进程生命周期。
 type ProcSupervisor struct {
+	runtimeCheck            runtimeSelfCheckCounts
 	onACPModelsObserved     func(agent string, models []string)
 	permissionStartFailures permissionStartFailures
 	interjectFallback       func(wire.TermDeliver)
@@ -559,6 +560,7 @@ func NewProcSupervisor(ctx context.Context, cfg *Config, emit adapter.Emit, fetc
 		}, log)
 		p.buildCache.start(ctx)
 	}
+	p.startRuntimeSelfCheck(ctx, log)
 	return p
 }
 

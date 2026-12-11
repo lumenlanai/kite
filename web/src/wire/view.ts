@@ -491,6 +491,7 @@ export interface SessionNotice {
 }
 
 export interface FleetSnapshot {
+  agentsSplit?: boolean
   machines: Machine[]
   sessions: Session[]
   online: number
@@ -503,6 +504,20 @@ export interface FleetSnapshot {
   endedTotal?: number
   /** 接着快照里最后一条已结束会话往后取的游标；已结束的都带全时缺省。 */
   endedNext?: string
+}
+
+export interface FleetDelta {
+  machines: { id: string; lastSeen: string | null; metrics: MachineMetrics | null }[]
+}
+
+export interface FleetMachineAgents {
+  id: string
+  supportedAgents: SupportedAgent[] | null
+  agentCaps: Record<string, { caps?: AgentCaps; conversation?: ConvSupport; sandbox?: AgentSandbox }>
+}
+
+export interface FleetAgents {
+  machines: FleetMachineAgents[]
 }
 
 export interface PendingApproval {

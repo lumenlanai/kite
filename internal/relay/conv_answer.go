@@ -727,6 +727,42 @@ type dshAskCache struct {
 	retired map[string][]string                 // 会话 → 最近被替代的随机 epoch（有界且持久化）
 	rev     map[string]dshConvPos               // 会话 → 最近见到的投影位置
 	marks   map[string][]convRevMark            // 会话 → 本进程提交过的 daemon 位置
+
+	// 查写库按会话串行：同一会话的读改写不交错，别的会话不受它的库 I/O 拖累。
+	// tableMu 只在取锁、还锁时短暂持有，锁内不做任何 I/O；mu 只护上面几张内存表，锁内也不做库 I/O。
+	tableMu  sync.Mutex
+	sessions map[string]*dshSessionLock
+}
+
+// dshSessionLock 是一个会话的查写库锁，refs 为正时留在表里，归零即删。
+type dshSessionLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lockSession 取得会话 sid 的查写库锁，返回的函数归还它。不可重入。
+func (c *dshAskCache) lockSession(sid string) (unlock func()) {
+	c.tableMu.Lock()
+	if c.sessions == nil {
+		c.sessions = map[string]*dshSessionLock{}
+	}
+	l := c.sessions[sid]
+	if l == nil {
+		l = &dshSessionLock{}
+		c.sessions[sid] = l
+	}
+	l.refs++
+	c.tableMu.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		c.tableMu.Lock()
+		l.refs--
+		if l.refs == 0 {
+			delete(c.sessions, sid)
+		}
+		c.tableMu.Unlock()
+	}
 }
 
 type convRevMark struct {
@@ -738,6 +774,13 @@ type convRevMark struct {
 type dshConvPos struct {
 	epoch string
 	rev   int64
+}
+
+func (c *dshAskCache) restored(sid string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.rev[sid]
+	return ok
 }
 
 func (c *dshAskCache) get(sid, waitID string) (wire.ConvItem, bool) {
@@ -759,6 +802,9 @@ func (c *dshAskCache) open(sid string) []wire.ConvItem {
 }
 
 func (c *dshAskCache) forget(sid string) {
+	// 与同一会话正在进行的查写库串行，避免它把刚清掉的内存表写回去。
+	unlock := c.lockSession(sid)
+	defer unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.items, sid)
@@ -1086,14 +1132,16 @@ func (a *App) rememberDSHAsks(sid, epoch string, rev int64, items []wire.ConvIte
 		}
 	}
 	c := &a.dshAsks
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	unlock := c.lockSession(sid)
+	defer unlock()
 	durablePos, err := a.sessions.repo.LoadSessionWaitPosition(sid)
 	if err != nil {
 		return err
 	}
+	c.mu.Lock()
 	pos := c.rev[sid]
 	retired := append([]string(nil), c.retired[sid]...)
+	c.mu.Unlock()
 	if durablePos != nil {
 		pos = dshConvPos{durablePos.Epoch, durablePos.ProjectionRev}
 		retired = append([]string(nil), durablePos.Retired...)
@@ -1286,6 +1334,19 @@ func (a *App) rememberDSHAsks(sid, epoch string, rev int64, items []wire.ConvIte
 	if durablePos != nil && len(changes) == 0 && durablePos.Epoch == epoch && durablePos.ProjectionRev == rev && durablePos.CarryOpen == newPos.CarryOpen {
 		committed = *durablePos
 	}
+	for _, result := range results {
+		result.position = committed
+		result.rows = byID
+		result.retired = retiredItems
+		result.duplicate = durablePos != nil && durablePos.Epoch == epoch && durablePos.ProjectionRev == rev && len(changes) == 0
+	}
+	for _, it := range items {
+		if it.Kind == "waiting" && it.State != "open" && it.MenuID != "" {
+			a.releaseQuestionAnswerClaim(sid, it.MenuID, "")
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if durablePos == nil || committed.Rev > durablePos.Rev {
 		if c.marks == nil {
 			c.marks = map[string][]convRevMark{}
@@ -1299,17 +1360,6 @@ func (a *App) rememberDSHAsks(sid, epoch string, rev int64, items []wire.ConvIte
 			marks = marks[len(marks)-2048:]
 		}
 		c.marks[sid] = marks
-	}
-	for _, result := range results {
-		result.position = committed
-		result.rows = byID
-		result.retired = retiredItems
-		result.duplicate = durablePos != nil && durablePos.Epoch == epoch && durablePos.ProjectionRev == rev && len(changes) == 0
-	}
-	for _, it := range items {
-		if it.Kind == "waiting" && it.State != "open" && it.MenuID != "" {
-			a.releaseQuestionAnswerClaim(sid, it.MenuID, "")
-		}
 	}
 	if c.items == nil {
 		c.items = map[string]map[string]wire.ConvItem{}
@@ -1412,15 +1462,20 @@ func (a *App) clearDSHAsks(sid, reason string) error {
 
 func (a *App) restoreDSHAsks(sid string) (bool, error) {
 	c := &a.dshAsks
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if _, ok := c.rev[sid]; ok {
+	if c.restored(sid) {
+		return true, nil
+	}
+	unlock := c.lockSession(sid)
+	defer unlock()
+	if c.restored(sid) {
 		return true, nil
 	}
 	snap, err := loadDSHAsks(a.sessions.repo, sid)
 	if err != nil || snap == nil {
 		return false, err
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.items == nil {
 		c.items = map[string]map[string]wire.ConvItem{}
 	}
