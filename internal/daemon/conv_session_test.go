@@ -171,6 +171,7 @@ func (l reopenLargeLine) copyOf(t *testing.T, k int, shift time.Duration) []byte
 // window, and building the navigation index does not stall transcript intake.
 func TestConvSnapshotLongClaudeSessionFirstPaint(t *testing.T) {
 	const sid, minItems, copyShift = "s-first-paint", 50000, 48 * time.Hour
+	began := time.Now()
 	source := loadReopenLarge(t)
 	sup, sink := hardeningSup(t)
 	ps := newPTYSession(sup, sid, ttySpecFor("claude-code"), "", &promptWriteRecorder{}, 100, 35)
@@ -206,6 +207,7 @@ func TestConvSnapshotLongClaudeSessionFirstPaint(t *testing.T) {
 		ps.convProj.FeedBatchNoDefer(linesOf(k), time.Now().UnixMilli())
 	}
 	items := itemCount()
+	loaded := time.Since(began)
 	if items < minItems {
 		t.Fatalf("fixture invalid: %d copies projected %d items, need %d", copies, items, minItems)
 	}
@@ -213,18 +215,24 @@ func TestConvSnapshotLongClaudeSessionFirstPaint(t *testing.T) {
 	// The session keeps running: later records arrive 20 lines at a time.
 	tail := linesOf(copies)
 	var tailMu sync.Mutex
-	feed := func() time.Duration {
+	// feed returns how long the appender waited for the projection lock, and
+	// how long the whole append took. The wait is probed with a no-op under the
+	// same lock right before FeedBatch, so parsing the 20 records (slow under
+	// -race) does not count as waiting.
+	feed := func() (wait, total time.Duration) {
 		tailMu.Lock()
 		defer tailMu.Unlock()
 		if len(tail) < 20 {
 			t.Error("tail records exhausted")
-			return 0
+			return 0, 0
 		}
 		batch := tail[:20]
 		tail = tail[20:]
 		start := time.Now()
+		ps.convProj.Epoch()
+		wait = time.Since(start)
 		ps.convProj.FeedBatch(batch, time.Now().UnixMilli())
-		return time.Since(start)
+		return wait, time.Since(start)
 	}
 	frameFor := func(requestID string) wire.Frame {
 		sink.mu.Lock()
@@ -274,7 +282,7 @@ func TestConvSnapshotLongClaudeSessionFirstPaint(t *testing.T) {
 	p95 := paint[18]
 
 	// ③: an index rebuild runs while the next records arrive.
-	var maxWait time.Duration
+	var maxWait, maxFeed time.Duration
 	for i := range 20 {
 		done := make(chan struct{})
 		go func() {
@@ -282,11 +290,13 @@ func TestConvSnapshotLongClaudeSessionFirstPaint(t *testing.T) {
 			sup.SnapshotConv(wire.ConvSnapshotRequest{SessionID: sid, RequestID: fmt.Sprintf("index-%d", i), IndexOnly: true})
 		}()
 		time.Sleep(2 * time.Millisecond)
-		maxWait = max(maxWait, feed())
+		wait, total := feed()
+		maxWait, maxFeed = max(maxWait, wait), max(maxFeed, total)
 		<-done
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Logf("C5 items=%d copies=%d firstPaintP95=%v firstPaintMaxBytes=%d maxFeedWaitDuringIndex=%v", items, copies, p95, maxBytes, maxWait)
+	t.Logf("C5 items=%d copies=%d load=%v firstPaintP95=%v firstPaintMaxBytes=%d maxLockWaitDuringIndex=%v maxFeedDuringIndex=%v",
+		items, copies, loaded, p95, maxBytes, maxWait, maxFeed)
 	if p95 > 200*time.Millisecond {
 		t.Errorf("first paint p95 = %v, want <= 200ms", p95)
 	}
@@ -316,7 +326,9 @@ func TestConvSnapshotLongClaudeSessionFirstPaint(t *testing.T) {
 	if err := json.Unmarshal(raw, &want); err != nil {
 		t.Fatal(err)
 	}
-	if len(want.Entries) == 0 || !reflect.DeepEqual(*got.Index, want) {
+	// This transcript yields no user-message entries; Total still sums the
+	// cached weight of every item. TestNavIndexBudgetPaging covers entry heads.
+	if want.Total == 0 || !reflect.DeepEqual(*got.Index, want) {
 		t.Fatalf("index differs from full recount: got %d entries total %d, want %d entries total %d",
 			len(got.Index.Entries), got.Index.Total, len(want.Entries), want.Total)
 	}

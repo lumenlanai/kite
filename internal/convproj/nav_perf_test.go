@@ -75,7 +75,7 @@ func perfProjection(tb testing.TB, requireMin bool, tail int) (*Projection, []wi
 		}
 		projection.opt.Sink = nil
 	}
-	index := navAll(projection.st.order)
+	index := navAllCached(projection.st.order, projection.st.nav)
 	if requireMin && (len(projection.st.order) < 10000 || len(index.Entries) < 300) {
 		tb.Fatalf("sample too small: items=%d user entries=%d", len(projection.st.order), len(index.Entries))
 	}
@@ -217,5 +217,5 @@ func TestGenPerfFixture(t *testing.T) {
 	if err = os.WriteFile(path, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("items=%d users=%d ticks=%d bytes=%d", len(items), len(navAll(p.st.order).Entries), len(ticks), len(raw))
+	t.Logf("items=%d users=%d ticks=%d bytes=%d", len(items), len(navAllCached(p.st.order, p.st.nav).Entries), len(ticks), len(raw))
 }
