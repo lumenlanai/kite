@@ -89,9 +89,13 @@ function setTier(key: string) {
       <span>{{ g('groups.join.model') }}</span>
       <KSelect :model-value="draft.model" :options="modelOptions" :disabled="!modelRow?.models.length" :label="g('groups.join.model')" testid="gmf-model" @update:model-value="(v) => set('model', v as string)" />
     </label>
-    <!-- 思考深度的标题由滑杆自己带（与新建对话弹框同一写法），这里不再重复一行。 -->
-    <div class="gmf-f">
-      <EffortSlider :model-value="draft.effort" :options="effortStops" :default-value="effortRow?.defaultEffort" :pending="!draft.agent" :disabled="!draft.agent" @update:model-value="(v: string) => set('effort', v)" />
+    <!-- 思考深度的标题由滑杆自己带（与新建对话弹框同一写法）；还没选智能体时滑杆不出，照样给标题，下面写「先选智能体」。 -->
+    <div v-if="!draft.agent" class="gmf-f" data-testid="gmf-effort-pending">
+      <span>{{ g('groups.join.effort') }}</span>
+      <small class="gmf-pending">{{ g('groups.join.effortPick') }}</small>
+    </div>
+    <div v-else class="gmf-f">
+      <EffortSlider :model-value="draft.effort" :options="effortStops" :default-value="effortRow?.defaultEffort" @update:model-value="(v: string) => set('effort', v)" />
     </div>
     <label class="gmf-f wide">
       <span>{{ g('groups.join.role') }}</span>
@@ -111,4 +115,5 @@ function setTier(key: string) {
 .gmf-f.wide { grid-column: 1 / -1; }
 .gmf-f textarea { box-sizing: border-box; width: 100%; resize: vertical; min-height: 52px; padding: 7px 10px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--paper); color: var(--ink); font: inherit; line-height: 1.55; }
 .gmf-f small { color: var(--gt-meta); font-size: 12px; line-height: 1.5; }
+.gmf-pending { display: flex; align-items: center; height: 32px; padding: 0 10px; border: 1px dashed var(--line-2); border-radius: 8px; }
 </style>

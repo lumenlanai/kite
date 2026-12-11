@@ -3,7 +3,7 @@
 // 左：消息流 + 输入框（你发的靠右、气泡与对话页里你的消息一致；成员靠左，头像是它自己智能体的标识）。
 // 右：成员 / 本话题 / 群文件 / 往期话题。提示一律浮层；新建与编辑一律弹框；会变长的列表只在自己的区域内滚动。
 import './groupsTone.css'
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { t, type TParams } from '../../i18n'
 import type { MessageKey } from '../../i18n/messages'
@@ -14,7 +14,7 @@ import GroupAvatar from './GroupAvatar.vue'
 import GroupMemberPicker from './GroupMemberPicker.vue'
 import { candidateProjects, candidateSessions, minutesSample, type GroupMember, type GroupMessage, type GroupSummary } from './groupsMock'
 import { savePlanPreview } from './plansPreview'
-import { blankDraft, newMemberLook, uniqueMemberName, type MemberPick } from './groupsPreview'
+import { blankDraft, memberRing, newMemberLook, uniqueMemberName, type MemberPick } from './groupsPreview'
 
 const props = defineProps<{ group: GroupSummary }>()
 const g = (key: string, p?: TParams) => t(key as MessageKey, p)
@@ -163,6 +163,12 @@ function togglePause() {
   }
 }
 const menuFor = ref('')
+// 成员「⋯」菜单：Esc 关闭（实现时换成产品的 AnchoredPopover，自带 Esc 与点外面关闭）。
+function onMenuKey(e: KeyboardEvent) {
+  if (e.key === 'Escape' && menuFor.value) { e.stopPropagation(); menuFor.value = '' }
+}
+watch(menuFor, (v) => (v ? window.addEventListener('keydown', onMenuKey, true) : window.removeEventListener('keydown', onMenuKey, true)))
+onBeforeUnmount(() => window.removeEventListener('keydown', onMenuKey, true))
 const moderator = ref('')
 function nominate(m: GroupMember) {
   push({ kind: 'system', from: 'owner', text: g('groups.sys.nominate', { who: g('groups.msg.you'), name: m.name }) })
@@ -275,10 +281,41 @@ function confirmEnd() {
   window.setTimeout(() => {
     if (!grp.topic || grp.topic.state !== 'ending') return
     grp.topic.state = 'ended'
-    grp.files.unshift({ path: `纪要/${grp.topic.title}.md`, version: 1, by: name, at: now() })
+    for (const m of grp.members) if (m.state !== 'joinFailed') m.state = 'read'
+    const path = `纪要/${grp.topic.title}.md`
+    grp.files.unshift({ path, version: 1, by: name, at: now() })
+    const summary = minutesSummaryOf(minutesSample)
+    push({ kind: 'minutes', from: writer.value, text: '', minutes: { topic: grp.topic.title, summary, path, version: 1 } })
+    grp.minutesSummary = summary
+    grp.pastTopics.unshift({ title: grp.topic.title, endedAt: now(), minutes: path })
     toastSuccess(g('groups.end.done'))
-    minutesOpen.value = true
   }, 1600)
+}
+// 摘要（预览按设计 §2.12 的规则从纪要里取）：结论 / 分歧 / 待定各取一句，最多 5 行。
+function minutesSummaryOf(m: typeof minutesSample): string[] {
+  const pick = (label: string, xs: string[]) => (xs[0] ? [`${label}：${xs[0]}`] : [])
+  return [...pick(g('groups.minutes.conclusion'), m.conclusion), ...pick(g('groups.minutes.disagreement'), m.disagreement), ...pick(g('groups.minutes.open'), m.open)].slice(0, 5)
+}
+const minutesFor = ref<GroupMessage | null>(null)
+const minutesBody = computed(() => minutesFor.value?.minutes?.body ?? minutesSample)
+const lastMinutes = computed(() => [...group.value.messages].reverse().find((m) => m.kind === 'minutes') ?? null)
+function openMinutes(m: GroupMessage | null) {
+  minutesFor.value = m
+  minutesOpen.value = true
+}
+function minutesMarkdown(m: GroupMessage | null): string {
+  const tp = m?.minutes?.topic ?? group.value.topic?.title ?? ''
+  const sec = (h: string, xs: string[]) => `## ${h}\n\n${xs.map((x) => `- ${x}`).join('\n')}\n`
+  const b = m?.minutes?.body ?? minutesSample
+  return [`# ${tp}`, '', `## ${g('groups.minutes.summary')}`, '', ...(m?.minutes?.summary ?? []).map((x) => `- ${x}`), '', sec(g('groups.minutes.conclusion'), b.conclusion), sec(g('groups.minutes.disagreement'), b.disagreement), sec(g('groups.minutes.open'), b.open)].join('\n')
+}
+function downloadMinutes(m: GroupMessage | null) {
+  const url = URL.createObjectURL(new Blob([minutesMarkdown(m)], { type: 'text/markdown;charset=utf-8' }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `${m?.minutes?.topic ?? group.value.topic?.title ?? 'minutes'}.md`
+  a.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 function toDraft() {
   minutesOpen.value = false
@@ -293,7 +330,7 @@ function openPlan() {
 function submitPlan() {
   planOpen.value = false
   minutesOpen.value = false
-  const id = savePlanPreview({ project: planProject.value, title: planTitle.value, from: group.value.name, minutes: minutesSample })
+  const id = savePlanPreview({ project: planProject.value, title: planTitle.value, from: group.value.name, minutes: minutesBody.value })
   toast(g('groups.minutes.planDone', { project: planProject.value }), 6000, 'success', { label: g('groups.minutes.openPlan'), run: () => void router.push({ path: '/knowledge', query: { tab: 'docs', plan: id } }) })
 }
 function saveRules() {
@@ -329,7 +366,7 @@ const searchHits = computed(() => group.value.messages.filter((m) => m.kind === 
               <span class="ic" style="--ic: url(/icons/groups/flag.svg)" />{{ g('groups.head.end') }}
             </button>
           </template>
-          <button v-else-if="topicState === 'ended'" type="button" class="btn" @click="minutesOpen = true">{{ g('groups.aside.minutes') }}</button>
+          <button v-else-if="topicState === 'ended'" type="button" class="btn" @click="openMinutes(lastMinutes)">{{ g('groups.aside.minutes') }}</button>
           <button v-if="topicState === 'ended'" type="button" class="btn primary" @click="openTopic">{{ g('groups.head.newTopic') }}</button>
         </div>
       </header>
@@ -338,6 +375,20 @@ const searchHits = computed(() => group.value.messages.filter((m) => m.kind === 
         <template v-for="r in rows" :key="r.key">
           <div v-if="r.kind === 'skips'" class="sysline">{{ r.names.length > 1 ? g('groups.msg.skippedMany', { names: r.names.join('、') }) : g('groups.msg.skipped', { name: r.names[0] }) }}</div>
           <div v-else-if="r.m.kind === 'system'" class="sysline">{{ sysText(r.m) }}</div>
+          <!-- 纪要文档卡：话题结束后消息流里的一条（就是纪要那条消息本身）。卡上是 3–5 行摘要，点开看全文、可下载；上滑仍是讨论历史。 -->
+          <article v-else-if="r.m.kind === 'minutes' && r.m.minutes" class="mcard" data-testid="group-minutes-card">
+            <header class="mcard-h">
+              <span class="mcard-ic" aria-hidden="true"></span>
+              <span class="mcard-t">{{ g('groups.minutes.cardTitle', { topic: r.m.minutes.topic }) }}</span>
+              <span class="mcard-by">{{ who(r.m.from) }} · {{ r.m.at }}</span>
+            </header>
+            <ul class="mcard-sum"><li v-for="x in r.m.minutes.summary" :key="x">{{ x }}</li></ul>
+            <footer class="mcard-f">
+              <button type="button" class="btn" data-testid="group-minutes-open" @click="openMinutes(r.m)">{{ g('groups.minutes.openFull') }}</button>
+              <button type="button" class="btn" data-testid="group-minutes-download" @click="downloadMinutes(r.m)"><span class="ic" style="--ic: url(/icons/wb/download.svg)" />{{ g('groups.minutes.download') }}</button>
+              <span class="mcard-path">{{ r.m.minutes.path }} · {{ g('groups.minutes.version', { v: r.m.minutes.version }) }}</span>
+            </footer>
+          </article>
           <!-- 你发的：靠右的气泡（与对话页里你的消息同一种样子），上面一行小字只说「问全群」或时间 -->
           <div v-else-if="r.m.from === 'owner'" class="mine" data-testid="group-msg-mine">
             <p class="mine-meta"><span v-if="r.m.toAll" class="tag">{{ g('groups.msg.toAll') }}</span><span>{{ r.m.at }}</span></p>
@@ -389,7 +440,7 @@ const searchHits = computed(() => group.value.messages.filter((m) => m.kind === 
           <span class="ms host">{{ g('groups.member.host') }}</span>
         </div>
         <div v-for="m in group.members" :key="m.memberId" class="mem" :data-state="m.state">
-          <GroupAvatar :vendor="m.vendor" :size="26" :dim="m.offline || m.state === 'joining' || m.state === 'joinFailed'" :label="m.agent" />
+          <GroupAvatar :vendor="m.vendor" :size="26" :dim="m.offline || m.state === 'joining' || m.state === 'joinFailed'" :label="m.agent" :ring="memberRing(m.state)" />
           <span class="mcol">
             <span class="mn">{{ m.name }}<small v-if="moderator === m.memberId" class="badge">{{ g('groups.member.moderator') }}</small><small v-if="m.canInvite" class="badge">{{ g('groups.member.canInvite') }}</small></span>
             <span class="where" :class="{ off: memberSub(m).warn }">{{ memberSub(m).text }}</span>
@@ -405,7 +456,7 @@ const searchHits = computed(() => group.value.messages.filter((m) => m.kind === 
               <button type="button" @click="toggleInvite(m)">{{ m.canInvite ? g('groups.member.stopInvite') : g('groups.member.allowInvite') }}</button>
               <button type="button" @click="router.push('/actions')">{{ g('groups.member.openConversation') }}</button>
             </template>
-            <button type="button" class="danger" @click="menuFor = ''">{{ g('groups.member.remove') }}</button>
+            <button type="button" class="danger" @click="menuFor = ''"><i class="dico" aria-hidden="true"></i>{{ g('groups.member.remove') }}</button>
           </div>
         </div>
       </section>
@@ -438,7 +489,7 @@ const searchHits = computed(() => group.value.messages.filter((m) => m.kind === 
 
       <section v-if="group.pastTopics.length">
         <div class="sh"><span>{{ g('groups.aside.history') }}</span></div>
-        <button v-for="p in group.pastTopics" :key="p.title" type="button" class="file" @click="minutesOpen = true">
+        <button v-for="p in group.pastTopics" :key="p.title" type="button" class="file" @click="openMinutes(lastMinutes)">
           <span class="fn">{{ p.title }}</span><span class="fv">{{ p.endedAt }}</span>
         </button>
       </section>
@@ -481,15 +532,20 @@ const searchHits = computed(() => group.value.messages.filter((m) => m.kind === 
 
     <GroupModal :open="minutesOpen" :title="g('groups.minutes.title', { topic: group.topic?.title ?? '' })" wide @close="minutesOpen = false">
       <div class="mins">
+        <template v-if="minutesFor?.minutes">
+          <h4>{{ g('groups.minutes.summary') }}</h4>
+          <ul><li v-for="x in minutesFor.minutes.summary" :key="x">{{ x }}</li></ul>
+        </template>
         <h4>{{ g('groups.minutes.conclusion') }}</h4>
-        <ul><li v-for="x in minutesSample.conclusion" :key="x">{{ x }}</li></ul>
+        <ul><li v-for="x in minutesBody.conclusion" :key="x">{{ x }}</li></ul>
         <h4>{{ g('groups.minutes.disagreement') }}</h4>
-        <ul><li v-for="x in minutesSample.disagreement" :key="x">{{ x }}</li></ul>
+        <ul><li v-for="x in minutesBody.disagreement" :key="x">{{ x }}</li></ul>
         <h4>{{ g('groups.minutes.open') }}</h4>
-        <ul><li v-for="x in minutesSample.open" :key="x">{{ x }}</li></ul>
+        <ul><li v-for="x in minutesBody.open" :key="x">{{ x }}</li></ul>
       </div>
       <template #actions>
         <button type="button" class="btn" @click="minutesOpen = false">{{ g('groups.minutes.close') }}</button>
+        <button type="button" class="btn" @click="downloadMinutes(minutesFor)">{{ g('groups.minutes.download') }}</button>
         <button type="button" class="btn" @click="openPlan">{{ g('groups.minutes.toPlan') }}</button>
         <button type="button" class="btn primary" @click="toDraft">{{ g('groups.minutes.toDraft') }}</button>
       </template>
@@ -584,6 +640,14 @@ const searchHits = computed(() => group.value.messages.filter((m) => m.kind === 
 .tx { margin-top: 3px; line-height: 1.65; color: var(--ink); text-wrap: pretty; }
 .fileref { margin-top: 6px; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--gt-accent); background: none; border: 1px dashed var(--line-2); border-radius: 8px; padding: 3px 8px; cursor: pointer; }
 /* 你的消息：与对话页 ChatUserBubble 同一种气泡（靠右、浅一级底色、16px 圆角），@ 到的名字同一种高亮。 */
+.mcard { display: flex; flex-direction: column; align-items: stretch; flex: none; align-self: stretch; max-width: 620px; margin: 4px 0; padding: 12px 14px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--paper-2); box-shadow: 0 1px 3px rgba(var(--shadow-rgb), .08); }
+.mcard-h { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.mcard-ic { flex: none; width: 16px; height: 16px; background: var(--ink-2); -webkit-mask: url(/icons/wb/doc.svg) center / contain no-repeat; mask: url(/icons/wb/doc.svg) center / contain no-repeat; }
+.mcard-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-size: 14px; color: var(--ink); }
+.mcard-by { flex: none; margin-left: auto; font-size: 12px; color: var(--gt-meta); }
+.mcard-sum { margin: 8px 0 10px; padding-left: 18px; font-size: 13px; line-height: 1.65; color: var(--ink); }
+.mcard-f { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.mcard-path { margin-left: auto; font-size: 12px; color: var(--gt-meta); }
 .mine { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .mine-meta { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; color: var(--gt-meta); }
 .mine-bubble { max-width: min(78%, 560px); padding: 9px 14px; border-radius: 16px; background: var(--paper-3); color: var(--ink); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -623,7 +687,11 @@ const searchHits = computed(() => group.value.messages.filter((m) => m.kind === 
 .mmenu button { text-align: left; padding: 6px 10px; border: 0; background: none; color: var(--ink); border-radius: 6px; cursor: pointer; font: inherit; font-size: 13px; }
 .mmenu button:hover { background: var(--paper-3); }
 .mmenu button:disabled { opacity: .45; }
-.mmenu .danger { color: var(--gt-bad); }
+.mmenu .danger { display: flex; align-items: center; gap: 6px; color: var(--verm-ink); }
+.mmenu .danger .dico { width: 14px; height: 14px; background: var(--vermilion); -webkit-mask: url(/icons/wb/trash.svg) center / contain no-repeat; mask: url(/icons/wb/trash.svg) center / contain no-repeat; }
+.mmenu .danger:hover { background: var(--verm-wash); }
+/* 浅色下朱红小字对纸色不足 4.5：字用墨色，危险色交给前面的朱红图标与悬停底色。 */
+:root[data-theme='light'] .mmenu .danger { color: var(--ink); }
 .kv { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; padding: 3px 0; color: var(--ink-2); }
 .kv span:last-child { color: var(--ink); text-align: right; }
 .meter { height: 6px; border-radius: 3px; background: var(--paper-3); overflow: hidden; margin: 2px 0 6px; }

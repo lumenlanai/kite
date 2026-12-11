@@ -1,16 +1,18 @@
 <script setup lang="ts">
 // 左栏里的群聊卡片：与会话、行动、终端并列，一眼能分出来——
-// 行首是群聊图标（状态点压在图标右下角，与其它卡片的状态点同一套颜色语义）；
+// 行首是群聊图标；状态画在整圈边框上（与会话、行动、终端同一套：工作中细光绕边、等你处理金边、出错朱红边）；
 // 卡片是「叠起来的两层」（下面露出一道边），只有群聊是这个形态；
-// 第二行是成员头像组（各自智能体的标识）+ 话题状态，第三行是最新一条发言。
+// 第二行是成员头像组（各自智能体的标识，头像各自带状态边）+ 话题状态，第三行是最新一条发言；话题结束后第三行换成纪要摘要的第一句。
 // 状态只改这几处已有位置的颜色与文字，不在卡片外加条。
 import './groupsTone.css'
+import './statusRing.css'
 import { computed } from 'vue'
 import { t, type TParams } from '../../i18n'
 import type { MessageKey } from '../../i18n/messages'
 import { listTime } from '../../views/actionCenter/timeText'
 import GroupAvatar from './GroupAvatar.vue'
 import type { GroupSummary } from './groupsMock'
+import { memberRing } from './groupsPreview'
 
 const props = defineProps<{ group: GroupSummary; selected: boolean; past?: boolean }>()
 const emit = defineEmits<{ pick: [] }>()
@@ -32,27 +34,35 @@ const stateText = computed(() => {
   if (tp.state === 'ended') return g('groups.list.ended')
   return g('groups.card.round', { n: tp.round, max: tp.maxRounds })
 })
+// 卡片边框：有人在想 = 工作中；用量或轮数到上限 = 等你处理；有成员没开起来 = 出错；其余不画。
+const ring = computed<'' | 'run' | 'attn' | 'bad'>(() => {
+  if (dot.value === 'waiting') return 'attn'
+  if (props.group.topic?.state !== 'ended' && props.group.members.some((m) => m.state === 'joinFailed')) return 'bad'
+  if (dot.value === 'running' && (thinking.value || props.group.members.some((m) => m.state === 'joining'))) return 'run'
+  return ''
+})
+const lastLine = computed(() => (props.group.topic?.state === 'ended' && props.group.minutesSummary?.length ? g('groups.card.minutesLine', { text: props.group.minutesSummary[0]! }) : props.group.lastText))
 const unread = computed(() => (props.selected ? 0 : props.group.unread ?? 0))
 </script>
 
 <template>
   <div class="gc-row" :class="{ on: selected, past }" data-testid="ac-group-card" :data-state="dot">
     <button type="button" class="gc-item" :class="{ on: selected }" @click="emit('pick')">
+      <i v-if="ring" class="kring" :data-ring="ring" data-testid="ac-group-ring" aria-hidden="true"></i>
       <span class="gc-name">
         <span class="gc-kind" role="img" :aria-label="`${g('groups.card.kind')} · ${stateText}`">
           <i class="wb-ico" style="--src: url(/icons/wb/group.svg)" aria-hidden="true"></i>
-          <i class="gc-dot" :class="{ still: dot === 'running' && !thinking }" :data-state="dot" aria-hidden="true"></i>
         </span>
         <b>{{ group.name }}</b>
         <small class="gc-time">{{ listTime(group.latest) }}</small>
       </span>
       <span class="gc-meta">
         <span class="gc-avs" :aria-label="g('groups.list.members', { n: group.members.length })" role="img">
-          <GroupAvatar v-for="m in group.members.slice(0, 4)" :key="m.memberId" :vendor="m.vendor" :size="18" round :dim="m.offline || m.state === 'joining' || m.state === 'joinFailed'" />
+          <GroupAvatar v-for="m in group.members.slice(0, 4)" :key="m.memberId" :vendor="m.vendor" :size="18" round :dim="m.offline || m.state === 'joining' || m.state === 'joinFailed'" :ring="memberRing(m.state)" />
         </span>
         <span class="gc-state" :data-state="dot">{{ stateText }}</span>
       </span>
-      <span class="gc-last"><b v-if="unread" class="gc-unread">{{ g('groups.card.unread', { n: unread }) }}</b>{{ group.lastText }}</span>
+      <span class="gc-last"><b v-if="unread" class="gc-unread">{{ g('groups.card.unread', { n: unread }) }}</b>{{ lastLine }}</span>
     </button>
   </div>
 </template>
@@ -74,21 +84,12 @@ const unread = computed(() => (props.selected ? 0 : props.group.unread ?? 0))
 .gc-time { flex: none; margin-left: auto; padding-left: 6px; color: var(--gt-meta); font-size: 11.5px; font-weight: 400; white-space: nowrap; }
 .gc-meta { display: flex; align-items: center; gap: 6px; min-width: 0; margin-top: 4px; padding-left: 21px; font-size: 12px; color: var(--ink-2); }
 .gc-avs { flex: none; display: inline-flex; }
-.gc-avs > * + * { margin-left: -5px; }
+.gc-avs > * + * { margin-left: -3px; }
 .gc-avs :deep(.gav) { box-shadow: 0 0 0 1.5px var(--paper-2); }
 .gc-state { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gc-state[data-state='waiting'] { color: var(--gt-warn); }
 .gc-state[data-state='done'], .gc-state[data-state='idle'] { color: var(--gt-meta); }
 .gc-unread { margin-right: 6px; color: var(--gt-accent); font-weight: 600; }
 .gc-last { display: block; margin-top: 2px; padding-left: 21px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--gt-meta); }
-/* 状态点：与左栏 .ac-dot 同一套语义，压在图标右下角。 */
-.gc-dot { position: absolute; right: -3px; bottom: -3px; box-sizing: border-box; width: 7px; height: 7px; border-radius: 50%; background: var(--azure); box-shadow: 0 0 0 1.5px var(--paper-2); animation: gc-breathe 1.6s ease-in-out infinite; }
-.gc-dot.still { animation: none; }
-.gc-dot[data-state='idle'] { background: var(--ink-faint); animation: none; }
-.gc-dot[data-state='waiting'] { background: var(--gold); animation: none; }
-.gc-dot[data-state='done'] { background: var(--paper-2); border: 1.5px solid var(--ink-2); animation: none; }
-.gc-item.on .gc-dot, .gc-row:hover .gc-dot { box-shadow: 0 0 0 1.5px var(--paper-3); }
-@keyframes gc-breathe { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
-@media (prefers-reduced-motion: reduce) { .gc-dot { animation: none; } }
 @media (max-width: 760px) { .gc-row { flex: 0 0 auto; width: 216px; margin: 0; } }
 </style>

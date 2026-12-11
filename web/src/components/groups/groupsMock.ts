@@ -22,8 +22,10 @@ export interface GroupMember {
 
 export interface GroupMessage {
   seq: number
-  kind: 'say' | 'skip' | 'system'
+  kind: 'say' | 'skip' | 'system' | 'minutes'
   from: string // memberId，或 'owner'
+  /** kind=minutes：纪要文档卡（话题、摘要几行、纪要文件路径与版本）。 */
+  minutes?: { topic: string; summary: string[]; path: string; version: number; body?: { conclusion: string[]; disagreement: string[]; open: string[] } }
   text: string
   mentions?: string[]
   toAll?: boolean
@@ -62,6 +64,8 @@ export interface GroupSummary {
   files: GroupFile[]
   pastTopics: { title: string; endedAt: string; minutes: string }[]
   messages: GroupMessage[]
+  /** 最近一次纪要的摘要（3–5 行）：左栏卡片副行与群页纪要卡都用它。 */
+  minutesSummary?: string[]
 }
 
 const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString()
@@ -163,7 +167,10 @@ export const groups: GroupSummary[] = [
       { seq: 1, kind: 'system', from: 'owner', text: 'topicStart', at: '12月9日' },
       { seq: 2, kind: 'say', from: 'gm_fable', text: '选「灯塔」：好记、不和现有产品撞名。', at: '12月9日' },
       { seq: 3, kind: 'say', from: 'gm_agy', text: '更倾向「引航」，「灯塔」在应用商店已有十几个同名。', at: '12月9日' },
+      { seq: 4, kind: 'say', from: 'gm_fable', text: '同名问题成立。那就「引航」，域名和商标我去查。', at: '12月9日' },
+      { seq: 5, kind: 'minutes', from: 'gm_fable', text: '', at: '12月9日', minutes: { topic: '三个候选名挑一个', summary: ['结论：用「引航」', '分歧：「灯塔」更好记，但商店里同名太多', '待定：域名与商标还要查'], path: '纪要/三个候选名挑一个.md', version: 1, body: { conclusion: ['新品名用「引航」', '「灯塔」在应用商店已有十几个同名，放弃'], disagreement: ['Fable 认为「灯塔」更好记；Antigravity 认为同名太多会被淹没，最后采纳后者'], open: ['域名与商标是否可注册，由 Fable 去查'] } } },
     ],
+    minutesSummary: ['结论：用「引航」', '分歧：「灯塔」更好记，但商店里同名太多', '待定：域名与商标还要查'],
   },
 ]
 
