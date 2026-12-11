@@ -1,12 +1,11 @@
 /*
- * 状态边框（会话、行动、终端、群聊四类卡片，群头像组、成员头像共用一套）。
- * 用法：在 position: relative 且带圆角的元素里放一个 <i class="kring" data-ring="run|attn|bad">，
- * 它贴着外沿画一圈 1.5px 的边；没有状态时不放这个元素，卡片保持原来的边框。
+ * 成员头像的状态细圈（只用在群成员头像上；左栏卡片不画状态边框，状态只用卡片第二行的状态字）。
+ * 用法：在 position: relative 且带圆角的头像里放一个 <i class="kring thin" data-ring="run|bad">，
+ * 它贴着头像外沿画一圈 1.5px 的细圈；没有状态时不放这个元素。
  *
- * - run（工作中）：一道单色细光沿边框慢慢绕一圈约 4 秒，底下一圈同色低透明度的边托着，静止时也看得出在工作。
- * - attn（等你处理）：金色静态描边，取现有 --gold-ink（浅色对纸色 4.19–4.72，深色 7.58–9.85，过非文字 3:1）。
- * - bad（出错）：--vermilion 静态描边（浅色 3.58–4.04，深色 3.33–4.33）。
- * - 系统设置「减少动态效果」时，run 改为静止的亮边。
+ * - run（在想、入群中）：一道约 70° 的单色细光沿细圈匀速绕一圈 4 秒，底下一圈 40% 透明度的圈托着，静止时也看得出在工作。
+ * - bad（没开起来）：--vermilion 静态细圈（浅色对纸色 3.58–4.04，深色 3.33–4.33，过非文字 3:1）。
+ * - 系统设置「减少动态效果」时，run 改为静止的 --azure-ink 细圈。
  *
  * 动效只用 CSS：@property 声明角度，conic-gradient 跟着转；只重绘这一圈，不开定时器。
  */
@@ -29,25 +28,17 @@
   mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   mask-composite: exclude;
 }
-.kring[data-ring='attn'] { background: var(--gold-ink); }
 .kring[data-ring='bad'] { background: var(--vermilion); }
 .kring[data-ring='run'] {
   --kring-c: var(--azure-ink);
   background:
-    conic-gradient(from var(--kring-a), transparent 0deg, color-mix(in srgb, var(--kring-c) 78%, transparent) 30deg, transparent 64deg 360deg),
-    linear-gradient(color-mix(in srgb, var(--kring-c) 26%, transparent) 0 0);
-  animation: kring-spin 4s linear infinite;
-}
-/* 头像是小圆：盖住头像自己那圈细边；周长短，光带放宽、底色略深，否则看不出在转。 */
-.kring.thin { inset: -1px; padding: 1.5px; }
-.kring.thin[data-ring='run'] {
-  background:
     conic-gradient(from var(--kring-a), transparent 0deg, var(--kring-c) 70deg, transparent 130deg 360deg),
     linear-gradient(color-mix(in srgb, var(--kring-c) 40%, transparent) 0 0);
+  animation: kring-spin 4s linear infinite;
 }
 
 @keyframes kring-spin { to { --kring-a: 360deg; } }
 
 @media (prefers-reduced-motion: reduce) {
-  .kring[data-ring='run'], .kring.thin[data-ring='run'] { animation: none; background: var(--azure-ink); }
+  .kring[data-ring='run'] { animation: none; background: var(--azure-ink); }
 }

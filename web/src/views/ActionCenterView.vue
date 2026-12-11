@@ -21,7 +21,6 @@ import GroupCard from '../components/groups/GroupCard.vue'
 import GroupPane from '../components/groups/GroupPane.vue'
 import GroupCreateDialog from '../components/groups/GroupCreateDialog.vue'
 import GroupQuickComposer from '../components/groups/GroupQuickComposer.vue'
-import { ringOfDot } from '../components/groups/groupsModel'
 import { useGroupsStore } from '../stores/groups'
 import { useWebCapsStore } from '../stores/webCaps'
 import type { GroupView } from '../wire/events'
@@ -91,6 +90,7 @@ import { useProjectActions } from './actionCenter/useProjectActions'
 
 const router = useRouter()
 const route = useRoute()
+const groupsStore = useGroupsStore()
 const fleet = useFleetStore()
 const sessionDrafts = useSessionDraftsStore()
 const alerts = useActionAlertsStore()
@@ -472,7 +472,6 @@ const composeOpen = computed(
   () => !loading.value && !recordArchiveId.value && !selectedId.value && !selectedWorkflowId.value && !selectedTaskKey.value && !selectedChatId.value,
 )
 // ── 群聊：在左栏和会话、行动、终端并列；选中后主区换成群聊页 ──
-const groupsStore = useGroupsStore()
 const webCaps = useWebCapsStore()
 // 这个部署有群聊才去读：没问到按没有，左栏不出现群聊。
 watch(() => webCaps.groups, (on) => { if (on) void groupsStore.load() }, { immediate: true })
@@ -1059,9 +1058,8 @@ function toggleDrawer(key: string) {
                       :class="{ on: task.key === selectedTaskKey }"
                       @click="selectTask(task.key)"
                     >
-                      <i v-if="ringOfDot(taskDot(task, decisionWaits(task)))" class="kring" :data-ring="ringOfDot(taskDot(task, decisionWaits(task)))" :data-testid="`ac-ring-${task.key}`" aria-hidden="true"></i>
                       <span class="ac-item-name">
-                        <!-- 行首是类型图标（会话 = 对话气泡、行动 = 靶心），四类卡片一眼能分开；状态画在整圈边框上（.kring），不再压小点。 -->
+                        <!-- 行首是类型图标（会话 = 对话气泡、行动 = 靶心），四类卡片一眼能分开；状态只用第二行的状态字，卡片上不压小点、不画边框。 -->
                         <span class="ac-kind" :data-kind="task.codename ? 'action' : 'session'" role="img" :aria-label="taskStateText(task, decisionWaits(task)) || taskDotLabel(task, decisionWaits(task))">
                           <i class="wb-ico" :style="{ '--src': task.codename ? 'url(/icons/wb/target.svg)' : 'url(/icons/wb/chat.svg)' }" aria-hidden="true"></i>
                         </span>
@@ -2498,7 +2496,6 @@ function toggleDrawer(key: string) {
 .ac-terminal-empty { margin: auto; padding: 16px; color: var(--ink-2); }
 .ac-task-row :deep(.tt-rows) { margin: 2px 0 4px 10px; }
 .ac-item {
-  position: relative;
   display: block;
   flex: 1 1 auto;
   min-width: 0;
@@ -2571,7 +2568,7 @@ function toggleDrawer(key: string) {
   background: var(--azure);
 }
 .ac-dot[data-state="running"] { animation: ac-breathe 1.6s ease-in-out infinite; }
-/* 行首类型图标（会话 / 行动）：与终端、群聊卡片同一种行首；状态画在整圈边框上（styles/statusRing.css）。 */
+/* 行首类型图标（会话 / 行动）：与终端、群聊卡片同一种行首；状态只用第二行的状态字。 */
 .ac-kind { position: relative; flex: none; width: 14px; height: 14px; }
 .ac-kind .wb-ico { width: 14px; height: 14px; color: var(--ink-2); }
 /* 行动卡片第二、三行与第一行的名字对齐（让出行首类型图标的宽度）。 */

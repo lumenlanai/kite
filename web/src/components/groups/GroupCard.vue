@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 左栏里的群聊卡片：与会话、行动、终端并列，一眼能分出来——
-// 行首是群聊图标；状态画在整圈边框上（与会话、行动、终端同一套：工作中细光绕边、等你处理金边、出错朱红边）；
+// 行首是群聊图标；状态只用第二行的状态字（颜色沿用原有取值），卡片上不画边框、不压小点；
 // 卡片是「叠起来的两层」（下面露出一道边），只有群聊是这个形态；
 // 第二行是成员头像组（各自智能体的标识）+ 话题状态，第三行是未读条数和最新一条发言（还没读到发言时写话题名）。
 // 状态只改这几处已有位置的颜色与文字，不在卡片外加条。
@@ -10,7 +10,7 @@ import { useGroupsStore } from '../../stores/groups'
 import { listTime } from '../../views/actionCenter/timeText'
 import type { GroupView } from '../../wire/events'
 import GroupAvatar from './GroupAvatar.vue'
-import { g, groupRing, isJoinFailed, isJoining, memberRing } from './groupsModel'
+import { g, initialOf, isHuman, isJoinFailed, isJoining, memberName, memberRing } from './groupsModel'
 
 const props = defineProps<{ group: GroupView; selected: boolean; past?: boolean }>()
 const emit = defineEmits<{ pick: [] }>()
@@ -23,7 +23,6 @@ const dot = computed(() => {
   if (tp.state === 'paused') return tp.pauseReason === 'owner' ? 'idle' : 'waiting'
   return 'running'
 })
-const ring = computed(() => groupRing(props.group))
 const stateText = computed(() => {
   const tp = props.group.topic
   if (!tp) return g('groups.list.idle')
@@ -33,13 +32,17 @@ const stateText = computed(() => {
   return g('groups.card.round', { n: tp.round, max: tp.maxRounds })
 })
 const unread = computed(() => (props.selected ? 0 : props.group.unread ?? 0))
-const lastText = computed(() => groups.lastSpeech(props.group.groupId)?.text ?? props.group.topic?.title ?? props.group.purpose)
+// 话题结束后第三行换成纪要摘要的第一行；其余时候是最新一条发言（还没读到发言时写话题名）。
+const lastText = computed(() => {
+  const first = props.group.latestMinutes?.summary[0]
+  if (first && (!props.group.topic || props.group.topic.state === 'ended')) return g('groups.card.minutesLine', { text: first })
+  return groups.lastSpeech(props.group.groupId)?.text ?? props.group.topic?.title ?? props.group.purpose
+})
 </script>
 
 <template>
   <div class="gc-row" :class="{ on: selected, past }" data-testid="ac-group-card" :data-state="dot">
     <button type="button" class="gc-item" :class="{ on: selected }" @click="emit('pick')">
-      <i v-if="ring" class="kring" :data-ring="ring" data-testid="ac-group-ring" aria-hidden="true"></i>
       <span class="gc-name">
         <span class="gc-kind" role="img" :aria-label="`${g('groups.card.kind')} · ${stateText}`">
           <i class="wb-ico" style="--src: url(/icons/wb/group.svg)" aria-hidden="true"></i>
@@ -49,7 +52,7 @@ const lastText = computed(() => groups.lastSpeech(props.group.groupId)?.text ?? 
       </span>
       <span class="gc-meta">
         <span class="gc-avs" :aria-label="g('groups.list.members', { n: group.members.length })" role="img">
-          <GroupAvatar v-for="m in group.members.slice(0, 4)" :key="m.memberId" :vendor="m.vendor" :size="18" round :dim="m.offline || isJoining(m) || isJoinFailed(m)" :ring="memberRing(m)" />
+          <GroupAvatar v-for="m in group.members.slice(0, 4)" :key="m.memberId" :vendor="m.vendor" :size="18" round :initial="isHuman(m) ? initialOf(memberName(m)) : ''" :dim="m.offline || isJoining(m) || isJoinFailed(m)" :ring="memberRing(m)" />
         </span>
         <span class="gc-state" :data-state="dot">{{ stateText }}</span>
       </span>

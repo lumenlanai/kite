@@ -1,7 +1,7 @@
 // 群聊与项目预案的 REST 客户端（视图类型见 wire/events.ts，路由见 contracts/relay-routes-solo.json）。
 //   GET  /v1/groups[?sessionId=]  · POST /v1/groups  · GET /v1/groups/:id
 //   POST /v1/groups/:id/{members,messages,control,topics,topic/end,topics/:tid/draft,topics/:tid/plan}
-//   GET  /v1/groups/:id/messages · GET /v1/groups/:id/files[/*path]
+//   GET  /v1/groups/:id/messages · GET /v1/groups/:id/files（群文件正文见 api/groupFiles.ts）
 //   GET  /v1/plans[/:id[/download]] · POST /v1/plans
 // relay 只回码不回文案：这里只往外抛 GroupApiError(code)，给人看的话由 groupErrorText 按码查，认不得的码走兜底。
 import { accessToken } from '@lumenlanai/kite-web/auth'
@@ -170,14 +170,6 @@ export const groupsApi = {
   },
   async files(id: string): Promise<GroupFileView[]> {
     return listOf<GroupFileView>(await call('GET', `/groups/${sid(id)}/files`), 'files')
-  },
-  /** 读一份群文件的正文（纪要等）。回包可能是文本，也可能是带 text 的对象。 */
-  async readFile(id: string, path: string): Promise<string> {
-    const data = await call<unknown>('GET', `/groups/${sid(id)}/files/${path.split('/').map(sid).join('/')}`)
-    if (typeof data === 'string') return data
-    const o = (data ?? {}) as { text?: unknown; content?: unknown; markdown?: unknown }
-    for (const v of [o.text, o.content, o.markdown]) if (typeof v === 'string') return v
-    return ''
   },
 }
 

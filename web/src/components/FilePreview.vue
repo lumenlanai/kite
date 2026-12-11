@@ -26,6 +26,7 @@ import {
   type PreviewFailure,
 } from '../api/files'
 import { readSessionFileContent } from '../api/sessionFiles'
+import { readGroupFileContent, type GroupFileRef } from '../api/groupFiles'
 import PreviewFallbackCard from './preview/PreviewFallbackCard.vue'
 import { decodeText } from '../util/textDecode'
 import { extOf, isDelimitedFile } from '../util/fileFormat'
@@ -80,6 +81,11 @@ const props = defineProps<{
    * 编辑按钮在这一路整个不出现（不是点了才说不行）。
    */
   sessionFile?: { sessionId: string; fileRef: string; size: number }
+  /**
+   * 群文件来源（纪要、截断发言的全文）：按路径 + 版本取正文，其余渲染一字不改。
+   * 与临时文件一样不可编辑：群文件只增不改，改了就是新的一版，由成员写入，不在这里改。
+   */
+  groupFile?: GroupFileRef
   /** 嵌在文件管理弹框右栏里（评审稿 v5 A）：外面已经有弹框的「关闭」，这里不再放自己的。 */
   embedded?: boolean
   /** 宿主的下载动作：打不开时文件卡上的「下载」调它；没给就不放按钮。 */
@@ -313,13 +319,15 @@ async function load() {
     }
     // 临时文件的大小事先就知道：超限连地址都不去要。
     if (props.sessionFile && props.sessionFile.size > maxBytes) return tooLarge(maxBytes)
-    const resp: FileReadResult = props.sessionFile
+    const resp: FileReadResult = props.groupFile
+      ? await readGroupFileContent(props.groupFile, props.name)
+      : props.sessionFile
       ? await readSessionFileContent(
           props.sessionFile.sessionId, props.sessionFile.fileRef, props.name, props.sessionFile.size)
       : await readFileContent(props.machineId ?? '', props.root ?? '', props.relPath ?? '', { maxBytes, officeKinds: true })
     if (generation !== loadGeneration) return
     if (resp.status !== 'ok') {
-      if (props.sessionFile) {
+      if (props.sessionFile || props.groupFile) {
         failure.value = 'failed'
         failureMessage.value = resp.error || ''
       } else if (resp.failure === 'tooLarge') {
@@ -415,7 +423,7 @@ onBeforeUnmount(() => emit('dirty', false))
 // 会话临时文件（没有目录）与跳出 root 的一律读不了，交给渲染器出「没能打开」。组件卸载时统一释放。
 const localImageUrls = new Map<string, string>()
 async function resolveLocalImage(src: string): Promise<string | null> {
-  if (props.sessionFile || !props.machineId || props.root === undefined) return null
+  if (props.sessionFile || props.groupFile || !props.machineId || props.root === undefined) return null
   const rel = localImageRel(src, props.root, props.relPath ?? '')
   if (!rel) return null
   const hit = localImageUrls.get(rel)
@@ -452,7 +460,7 @@ function onEditorKeydown(e: KeyboardEvent) {
 async function save() {
   // 🔴 临时文件那一路没有「写回去」的地方（字节在对象存储上）。编辑按钮本就不出现，
   // 这里再挡一道：入口没了不等于函数调不到（Ctrl+S 那条快捷键也走这里）。
-  if (props.sessionFile || !props.machineId) return
+  if (props.sessionFile || props.groupFile || !props.machineId) return
   const generation = loadGeneration
   saving.value = true
   saveError.value = ''
@@ -557,6 +565,8 @@ watch(
     props.machineId, props.root, props.relPath,
     // 临时文件那一路的身份是 sessionId + ref：漏了它，面板里换一个文件不会重新加载。
     props.sessionFile?.sessionId, props.sessionFile?.fileRef,
+    // 群文件那一路的身份是群 + 路径 + 版本。
+    props.groupFile?.groupId, props.groupFile?.path, props.groupFile?.version,
   ] as const,
   () => {
     resetImageView()
@@ -570,7 +580,7 @@ onBeforeUnmount(() => { ++loadGeneration; revokePreviewUrl() })
 <template>
   <div ref="rootEl" class="filepreview" :class="{ 'css-full': cssFull }">
     <div class="fp-head">
-      <span class="fp-name" :title="relPath">{{ name }}</span>
+      <span class="fp-name" :title="relPath ?? groupFile?.path">{{ name }}</span>
       <span class="fp-spacer"></span>
       <!-- 宿主要在表头加自己的操作（比如对话页变更卡里的「下载」）就放进这个槽。 -->
       <slot name="actions" />
@@ -593,7 +603,7 @@ onBeforeUnmount(() => { ++loadGeneration; revokePreviewUrl() })
         </button>
       </div>
       <button
-        v-if="!failure && !kind && !error && !editing && !sessionFile && !csvTable"
+        v-if="!failure && !kind && !error && !editing && !sessionFile && !groupFile && !csvTable"
         class="fp-btn"
         :disabled="loading"
         @click="startEdit"
@@ -792,7 +802,8 @@ onBeforeUnmount(() => { ++loadGeneration; revokePreviewUrl() })
     display: none;
   }
 }
-.fp-btn {
+/* 宿主放进表头 actions 槽的按钮写 class="fp-btn"，与表头自带按钮同一个样子。 */
+.fp-btn, :slotted(.fp-btn) {
   border: 1px solid var(--line);
   background: none;
   color: var(--ink-2);
@@ -801,11 +812,11 @@ onBeforeUnmount(() => { ++loadGeneration; revokePreviewUrl() })
   border-radius: 5px;
   cursor: pointer;
 }
-.fp-btn:hover:not(:disabled) {
+.fp-btn:hover:not(:disabled), :slotted(.fp-btn:hover:not(:disabled)) {
   border-color: var(--azure);
   color: var(--azure);
 }
-.fp-btn.primary {
+.fp-btn.primary, :slotted(.fp-btn.primary) {
   background: var(--azure);
   border-color: var(--azure);
   color: var(--on-accent);

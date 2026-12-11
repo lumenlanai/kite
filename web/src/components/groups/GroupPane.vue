@@ -6,6 +6,7 @@
 import './groupsTone.css'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { downloadGroupFile, type GroupFileRef } from '../../api/groupFiles'
 import { groupErrorText, groupsApi, plansApi } from '../../api/groups'
 import { locale } from '../../i18n'
 import { chatMessages } from '../../i18n/chat'
@@ -17,12 +18,12 @@ import { useStagedStore } from '../../stores/staged'
 import { listTime } from '../../views/actionCenter/timeText'
 import type { GroupFileView, GroupMemberView, GroupMessageView } from '../../wire/events'
 import AnchoredPopover from '../AnchoredPopover.vue'
-import MarkdownRenderer from '../MarkdownRenderer.vue'
+import FilePreviewModal from '../FilePreviewModal.vue'
 import GroupAvatar from './GroupAvatar.vue'
 import GroupMemberPicker from './GroupMemberPicker.vue'
 import GroupModal from './GroupModal.vue'
 import { groupToast, groupToastError, groupToastOk } from './groupToast'
-import { agentName, g, isJoinFailed, isJoining, isMinutesPath, memberPill, memberRing, minutesPathOf, minutesTitleOf, memberSub, systemText, topicClosed, topicPill, usageText, waitNote } from './groupsModel'
+import { agentName, g, initialOf, isHuman, isJoinFailed, isJoining, isMinutesPath, memberName, memberPill, memberRing, minutesTitleOf, memberSub, systemText, topicClosed, topicPill, usageText, waitNote } from './groupsModel'
 import { blankPick, memberAdd, memberCount, type MemberPick } from './memberDraft'
 
 const props = defineProps<{ groupId: string }>()
@@ -37,7 +38,12 @@ const topic = computed(() => group.value?.topic)
 const members = computed(() => group.value?.members ?? [])
 const files = computed<GroupFileView[]>(() => groups.files[props.groupId] ?? [])
 const memberOf = (id: string | undefined): GroupMemberView | undefined => members.value.find((m) => m.memberId === id)
-const nameOf = (id: string): string => (id === 'owner' ? g('groups.msg.you') : memberOf(id)?.name ?? '')
+const nameOf = (id: string): string => {
+  const m = id === 'owner' ? undefined : memberOf(id)
+  return id === 'owner' ? g('groups.msg.you') : m ? memberName(m) : ''
+}
+// 能被 @ 的只有智能体成员；外部成员不收对话消息。
+const askable = computed(() => members.value.filter((m) => !isHuman(m)))
 const machineOf = (m: GroupMemberView) => fleet.machineLabel(m.machineId) || m.machineId
 const topicState = computed(() => topic.value?.state ?? 'ended')
 const statePill = computed(() => topicPill(topic.value))
@@ -77,7 +83,7 @@ const rows = computed<Row[]>(() => {
 })
 // 你的消息里 @ 到的名字高亮（与对话页里你的消息同一种高亮）。
 function segments(m: GroupMessageView): { t: string; at: boolean }[] {
-  const names = members.value.map((x) => `@${x.name}`)
+  const names = askable.value.map((x) => `@${x.name}`)
   const out: { t: string; at: boolean }[] = []
   let rest = m.text
   while (rest) {
@@ -122,11 +128,11 @@ async function olderMessages() {
 // ── 输入框：@ 与问全群 ──
 const draft = ref('')
 const sending = ref(false)
-const mentioned = computed(() => members.value.filter((m) => draft.value.includes(`@${m.name}`)))
+const mentioned = computed(() => askable.value.filter((m) => draft.value.includes(`@${m.name}`)))
 const composerHint = computed(() => {
   if (!draft.value.trim()) return ''
   if (mentioned.value.length) return g('groups.composer.hintAt', { names: mentioned.value.map((m) => m.name).join('、') })
-  return g('groups.composer.hintAll', { n: members.value.length })
+  return g('groups.composer.hintAll', { n: askable.value.length })
 })
 const maxChars = computed(() => group.value?.maxChars ?? 200)
 const overLimit = computed(() => draft.value.length > maxChars.value)
@@ -217,7 +223,6 @@ const usagePct = computed(() => {
 const pickOpen = ref(false)
 const topicOpen = ref(false)
 const endOpen = ref(false)
-const minutesOpen = ref(false)
 const planOpen = ref(false)
 const rulesOpen = ref(false)
 const searchOpen = ref(false)
@@ -259,7 +264,7 @@ async function submitTopic() {
   groupToastOk(g('groups.topic.done', { n: members.value.length }))
 }
 
-// 结束话题：指定一位成员执笔写纪要；纪要写好（话题变成已结束）时提示并打开纪要。
+// 结束话题：指定一位成员执笔写纪要；纪要写好（话题变成已结束）时提示，纪要卡出现在消息流里。
 const writer = ref('')
 const awaitingMinutes = ref(false)
 function openEnd() {
@@ -281,45 +286,40 @@ watch(topicState, (now, was) => {
   if (!awaitingMinutes.value || now !== 'ended' || was === 'ended') return
   awaitingMinutes.value = false
   groupToastOk(g('groups.end.done'))
-  void openMinutes()
 })
 
-// 纪要：存在群文件 纪要/<话题>.md 里；正在看的是当前话题的纪要时，才能转成会话草稿或项目预案。
-const currentMinutesPath = computed(() => pathOfLink(topic.value?.minutesLink) || (topic.value ? files.value.find((f) => f.path === minutesPathOf(topic.value!.title))?.path ?? '' : ''))
-const minutesPath = ref('')
-const minutesText = ref('')
-const minutesLoading = ref(false)
-const minutesIsCurrent = computed(() => !!minutesPath.value && minutesPath.value === currentMinutesPath.value && topicState.value === 'ended')
-const minutesTitle = computed(() => minutesTitleOf(minutesPath.value || currentMinutesPath.value))
-async function openMinutes(path = currentMinutesPath.value) {
-  if (!path) return
-  minutesPath.value = path
-  minutesText.value = ''
-  minutesLoading.value = true
-  minutesOpen.value = true
-  try {
-    const text = await groupsApi.readFile(props.groupId, path)
-    if (minutesPath.value === path) minutesText.value = text
-  } catch (e) {
-    groupToastError(groupErrorText(e))
-  } finally {
-    minutesLoading.value = false
-  }
+// 纪要就是一份群文件（纪要/<话题>.md 的某一版）：消息流里的纪要卡、页头「纪要」、右栏「往期话题」都用产品里看文件的同一个预览器打开。
+// 只有最近一份纪要（话题已结束）才能转成会话草稿或项目预案；往期的只能看和下载。
+const latestMinutes = computed(() => group.value?.latestMinutes)
+const minutesDoc = ref<GroupFileRef | null>(null)
+const minutesDocName = computed(() => minutesDoc.value?.path.split('/').pop() ?? '')
+const minutesDocIsLatest = computed(() => {
+  const d = minutesDoc.value
+  const l = latestMinutes.value
+  return !!d && !!l && d.path === l.path && d.version === l.version && topicState.value === 'ended'
+})
+const openMinutesFile = (path: string, version: number) => { minutesDoc.value = { groupId: props.groupId, path, version } }
+async function downloadMinutes() {
+  const d = minutesDoc.value
+  if (d && !(await downloadGroupFile(d))) groupToastError(g('groups.file.unavailable'))
 }
-// 往期话题：群文件里「纪要/」下除当前话题以外的纪要，新的在前。
+async function downloadMinutesOf(path: string, version: number) {
+  if (!(await downloadGroupFile({ groupId: props.groupId, path, version }))) groupToastError(g('groups.file.unavailable'))
+}
+// 往期话题：群文件里「纪要/」下除最近一份以外的纪要，新的在前。
 const pastTopics = computed(() =>
   files.value
-    .filter((f) => isMinutesPath(f.path) && f.path !== currentMinutesPath.value)
+    .filter((f) => isMinutesPath(f.path) && f.path !== latestMinutes.value?.path)
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-    .map((f) => ({ path: f.path, title: minutesTitleOf(f.path), at: f.createdAt })),
+    .map((f) => ({ path: f.path, version: f.version, title: minutesTitleOf(f.path), at: f.createdAt })),
 )
 async function toDraft() {
-  const tp = topic.value
-  if (!tp || busy.value) return
+  const l = latestMinutes.value
+  if (!l || busy.value) return
   busy.value = true
   try {
-    const r = await groupsApi.toDraft(props.groupId, tp.topicId, tp.title)
-    minutesOpen.value = false
+    const r = await groupsApi.toDraft(props.groupId, l.topicId, l.title)
+    minutesDoc.value = null
     const to = r.actionId ? { path: '/actions', query: { task: `task:${r.actionId}` } } : { path: '/actions' }
     groupToast(g('groups.minutes.draftDone'), 6000, 'success', { label: g('groups.minutes.openDraft'), run: () => void router.push(to) })
   } catch (e) {
@@ -333,7 +333,8 @@ const planTitle = ref('')
 const planProjects = ref<string[]>([])
 async function openPlan() {
   planProject.value = ''
-  planTitle.value = g('groups.plan.defaultTitle', { topic: topic.value?.title ?? '' })
+  planTitle.value = g('groups.plan.defaultTitle', { topic: latestMinutes.value?.title ?? topic.value?.title ?? '' })
+  minutesDoc.value = null // 预览器在最上层：先收起，再问存到哪个项目
   planOpen.value = true
   try {
     planProjects.value = [...new Set((await plansApi.list()).map((p) => p.project))]
@@ -343,14 +344,13 @@ async function openPlan() {
   }
 }
 async function submitPlan() {
-  const tp = topic.value
-  if (!tp || busy.value) return
+  const l = latestMinutes.value
+  if (!l || busy.value) return
   busy.value = true
   const project = planProject.value.trim()
   try {
-    const r = await groupsApi.toPlan(props.groupId, tp.topicId, { project, title: planTitle.value.trim() })
+    const r = await groupsApi.toPlan(props.groupId, l.topicId, { project, title: planTitle.value.trim() })
     planOpen.value = false
-    minutesOpen.value = false
     groupToast(g('groups.minutes.planDone', { project }), 6000, 'success', { label: g('groups.minutes.openPlan'), run: () => void router.push({ path: '/knowledge', query: { tab: 'docs', ...(r.planId ? { plan: r.planId } : {}) } }) })
   } catch (e) {
     groupToastError(groupErrorText(e))
@@ -432,7 +432,7 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
               <span class="ic" style="--ic: url(/icons/groups/flag.svg)" />{{ g('groups.head.end') }}
             </button>
           </template>
-          <button v-else-if="topicState === 'ended' && currentMinutesPath" type="button" class="btn" @click="openMinutes()">{{ g('groups.aside.minutes') }}</button>
+          <button v-else-if="topicState === 'ended' && latestMinutes" type="button" class="btn" data-testid="group-minutes-head" @click="openMinutesFile(latestMinutes.path, latestMinutes.version)">{{ g('groups.aside.minutes') }}</button>
           <button v-if="topicState === 'ended'" type="button" class="btn primary" data-testid="group-new-topic" @click="openTopic">{{ g('groups.head.newTopic') }}</button>
         </div>
       </header>
@@ -442,17 +442,33 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
         <template v-for="r in rows" :key="r.key">
           <div v-if="r.kind === 'skips'" class="sysline">{{ r.names.length > 1 ? g('groups.msg.skippedMany', { names: r.names.join('、') }) : g('groups.msg.skipped', { name: r.names[0] }) }}</div>
           <div v-else-if="r.kind === 'sys'" class="sysline">{{ r.text }}</div>
+          <!-- 纪要卡：话题结束后消息流里的一条系统消息，居中、底色同系统行，不跟在哪位成员的发言后面。摘要几行，「查看全文」用文件预览器打开；上滑仍是讨论历史。 -->
+          <article v-else-if="r.m.kind === 'minutes' && r.m.minutes" class="mcard" data-testid="group-minutes-card">
+            <header class="mcard-h">
+              <span class="mcard-ic" aria-hidden="true"></span>
+              <span class="mcard-t">{{ g('groups.minutes.cardTitle', { topic: minutesTitleOf(r.m.minutes.path) }) }}</span>
+              <span class="mcard-by">{{ [nameOf(r.m.authorMemberId ?? ''), listTime(r.m.at)].filter(Boolean).join(' · ') }}</span>
+            </header>
+            <ul class="mcard-sum"><li v-for="x in r.m.minutes.summary" :key="x">{{ x }}</li></ul>
+            <footer class="mcard-f">
+              <button type="button" class="btn" data-testid="group-minutes-open" @click="openMinutesFile(r.m.minutes.path, r.m.minutes.version)">{{ g('groups.minutes.openFull') }}</button>
+              <button type="button" class="btn" data-testid="group-minutes-download" @click="downloadMinutesOf(r.m.minutes.path, r.m.minutes.version)"><span class="ic" style="--ic: url(/icons/wb/download.svg)" />{{ g('groups.minutes.download') }}</button>
+              <span class="mcard-path">{{ r.m.minutes.path }} · {{ g('groups.minutes.version', { v: r.m.minutes.version }) }}</span>
+            </footer>
+          </article>
           <!-- 你发的：靠右的气泡（与对话页里你的消息同一种样子），上面一行小字只说「问全群」或时间 -->
           <div v-else-if="r.m.authorKind === 'owner'" class="mine" data-testid="group-msg-mine">
             <p class="mine-meta"><span v-if="r.m.toAll" class="tag">{{ g('groups.msg.toAll') }}</span><span>{{ listTime(r.m.at) }}</span></p>
             <div class="mine-bubble"><template v-for="(s, i) in segments(r.m)" :key="i"><span v-if="s.at" class="mention">{{ s.t }}</span><template v-else>{{ s.t }}</template></template></div>
           </div>
           <div v-else class="msg" data-testid="group-msg">
-            <GroupAvatar :vendor="memberOf(r.m.authorMemberId)?.vendor ?? ''" :size="30" :label="memberOf(r.m.authorMemberId) ? agentName(memberOf(r.m.authorMemberId)!) : undefined" />
+            <GroupAvatar v-if="r.m.authorKind === 'human'" vendor="" :size="30" :initial="initialOf(nameOf(r.m.authorMemberId ?? ''))" :label="nameOf(r.m.authorMemberId ?? '')" />
+            <GroupAvatar v-else :vendor="memberOf(r.m.authorMemberId)?.vendor ?? ''" :size="30" :label="memberOf(r.m.authorMemberId) ? agentName(memberOf(r.m.authorMemberId)!) : undefined" />
             <div class="bd">
               <div class="mh">
                 <span class="who">{{ nameOf(r.m.authorMemberId ?? '') }}</span>
-                <span v-if="memberOf(r.m.authorMemberId)" class="where">{{ machineOf(memberOf(r.m.authorMemberId)!) }} · {{ agentName(memberOf(r.m.authorMemberId)!) }}</span>
+                <small v-if="r.m.authorKind === 'human'" class="badge">{{ g('groups.member.external') }}</small>
+                <span v-else-if="memberOf(r.m.authorMemberId)" class="where">{{ machineOf(memberOf(r.m.authorMemberId)!) }} · {{ agentName(memberOf(r.m.authorMemberId)!) }}</span>
                 <span class="at">{{ listTime(r.m.at) }}</span>
               </div>
               <div class="tx">{{ r.m.text }}</div>
@@ -466,7 +482,7 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
 
       <div class="gp-compose" :class="{ off: closed }">
         <div v-if="atOpen" class="atpop">
-          <button v-for="m in members" :key="m.memberId" type="button" @click="insertAt(m)">
+          <button v-for="m in askable" :key="m.memberId" type="button" @click="insertAt(m)">
             <GroupAvatar :vendor="m.vendor" :size="20" />{{ m.name }}<span class="where">{{ machineOf(m) }}</span>
           </button>
         </div>
@@ -493,10 +509,11 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
           <span class="ms host">{{ g('groups.member.host') }}</span>
         </div>
         <div v-for="m in members" :key="m.memberId" class="mem" :data-state="m.state" data-testid="group-member">
-          <GroupAvatar :vendor="m.vendor" :size="26" :dim="m.offline || isJoining(m) || isJoinFailed(m)" :label="agentName(m)" :ring="memberRing(m)" />
+          <GroupAvatar v-if="isHuman(m)" vendor="" :size="26" :initial="initialOf(memberName(m))" :label="memberName(m)" />
+          <GroupAvatar v-else :vendor="m.vendor" :size="26" :dim="m.offline || isJoining(m) || isJoinFailed(m)" :label="agentName(m)" :ring="memberRing(m)" />
           <span class="mcol">
-            <span class="mn">{{ m.name }}<small v-if="group.moderatorMemberId === m.memberId" class="badge">{{ g('groups.member.moderator') }}</small><small v-if="m.canInvite" class="badge">{{ g('groups.member.canInvite') }}</small></span>
-            <span class="where" :class="{ off: memberSub(m, machineOf(m), closed).warn }">{{ memberSub(m, machineOf(m), closed).text }}</span>
+            <span class="mn">{{ memberName(m) }}<small v-if="isHuman(m)" class="badge">{{ g('groups.member.external') }}</small><small v-if="group.moderatorMemberId === m.memberId" class="badge">{{ g('groups.member.moderator') }}</small><small v-if="m.canInvite" class="badge">{{ g('groups.member.canInvite') }}</small></span>
+            <span v-if="!isHuman(m)" class="where" :class="{ off: memberSub(m, machineOf(m), closed).warn }">{{ memberSub(m, machineOf(m), closed).text }}</span>
             <span v-if="waitNote(m)" class="where" data-testid="group-member-wait">{{ waitNote(m) }}</span>
             <span v-if="m.role" class="role" :title="m.role">{{ m.role }}</span>
           </span>
@@ -533,7 +550,7 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
 
       <section v-if="pastTopics.length">
         <div class="sh"><span>{{ g('groups.aside.history') }}</span></div>
-        <button v-for="p in pastTopics" :key="p.path" type="button" class="file" @click="openMinutes(p.path)">
+        <button v-for="p in pastTopics" :key="p.path" type="button" class="file" @click="openMinutesFile(p.path, p.version)">
           <span class="fn">{{ p.title }}</span><span class="fv">{{ listTime(p.at) }}</span>
         </button>
       </section>
@@ -542,7 +559,7 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
     <AnchoredPopover :open="!!menuMember" :anchor="menuAnchor" placement="bottom-end" :gap="4" role="menu" :label="menuMember?.name" testid="group-member-menu" @close="menuFor = ''">
       <div v-if="menuMember" class="mmenu">
         <button v-if="isJoinFailed(menuMember)" type="button" role="menuitem" @click="menuFor = ''; retryJoin(menuMember)">{{ g('groups.member.retry') }}</button>
-        <template v-else>
+        <template v-else-if="!isHuman(menuMember)">
           <button type="button" role="menuitem" :disabled="topicState !== 'discussing' || isJoining(menuMember)" @click="menuFor = ''; nominate(menuMember)">{{ g('groups.member.nominate') }}</button>
           <button type="button" role="menuitem" @click="menuFor = ''; makeModerator(menuMember)">{{ g('groups.member.makeModerator') }}</button>
           <button type="button" role="menuitem" @click="menuFor = ''; toggleInvite(menuMember)">{{ menuMember.canInvite ? g('groups.member.stopInvite') : g('groups.member.allowInvite') }}</button>
@@ -591,16 +608,16 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
       </template>
     </GroupModal>
 
-    <GroupModal :open="minutesOpen" :title="g('groups.minutes.title', { topic: minutesTitle })" wide @close="minutesOpen = false">
-      <div class="mins"><MarkdownRenderer v-if="minutesText" :text="minutesText" variant="doc" /></div>
+    <!-- 纪要全文：产品里看文件的同一个预览器（群文件来源，只读，可全屏，Esc 关闭）；下载等操作放在它的表头。 -->
+    <FilePreviewModal v-if="minutesDoc" :name="minutesDocName" :group-file="minutesDoc" @close="minutesDoc = null">
       <template #actions>
-        <button type="button" class="btn" @click="minutesOpen = false">{{ g('groups.minutes.close') }}</button>
-        <template v-if="minutesIsCurrent && !minutesLoading">
-          <button type="button" class="btn" :disabled="busy" @click="openPlan">{{ g('groups.minutes.toPlan') }}</button>
-          <button type="button" class="btn primary" :disabled="busy" @click="toDraft">{{ g('groups.minutes.toDraft') }}</button>
+        <button type="button" class="fp-btn" data-testid="group-doc-download" @click="downloadMinutes">{{ g('groups.minutes.download') }}</button>
+        <template v-if="minutesDocIsLatest">
+          <button type="button" class="fp-btn" :disabled="busy" data-testid="group-doc-plan" @click="openPlan">{{ g('groups.minutes.toPlan') }}</button>
+          <button type="button" class="fp-btn primary" :disabled="busy" data-testid="group-doc-draft" @click="toDraft">{{ g('groups.minutes.toDraft') }}</button>
         </template>
       </template>
-    </GroupModal>
+    </FilePreviewModal>
 
     <GroupModal :open="planOpen" :title="g('groups.plan.title')" @close="planOpen = false">
       <label class="f">
@@ -696,6 +713,15 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
 .mine { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .mine-meta { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; color: var(--gt-meta); }
 .mine-bubble { max-width: min(78%, 560px); padding: 9px 14px; border-radius: 16px; background: var(--paper-3); color: var(--ink); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* 纪要卡是系统消息：与「你开了新话题」那类系统行一样居中、底色同 .sysline，不跟在哪位成员的发言后面；宽度适中。 */
+.mcard { display: flex; flex-direction: column; align-items: stretch; flex: none; align-self: center; box-sizing: border-box; width: min(520px, 92%); margin: 6px 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper-3); }
+.mcard-h { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.mcard-ic { flex: none; width: 16px; height: 16px; background: var(--ink-2); -webkit-mask: url(/icons/wb/doc.svg) center / contain no-repeat; mask: url(/icons/wb/doc.svg) center / contain no-repeat; }
+.mcard-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-size: 14px; color: var(--ink); }
+.mcard-by { flex: none; margin-left: auto; font-size: 12px; color: var(--gt-meta); }
+.mcard-sum { margin: 8px 0 10px; padding-left: 18px; font-size: 13px; line-height: 1.65; color: var(--ink); }
+.mcard-f { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.mcard-path { margin-left: auto; font-size: 12px; color: var(--gt-meta); }
 .mention { color: var(--gt-accent); background: var(--azure-wash); border-radius: 4px; box-shadow: 0 0 0 1px var(--azure-wash); }
 .tag { font-size: 11px; color: var(--gt-accent); background: var(--azure-wash); padding: 0 6px; border-radius: 6px; }
 
@@ -755,8 +781,6 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
 .rules { display: flex; flex-wrap: wrap; gap: 10px 16px; font-size: 13px; color: var(--ink-2); }
 .rules.col { flex-direction: column; }
 .rules input { width: 72px; height: 28px; margin: 0 4px; border-radius: 6px; border: 1px solid var(--line-2); background: var(--paper); color: var(--ink); }
-.mins h4 { margin: 10px 0 4px; font-size: 13px; }
-.mins ul { margin: 0; padding-left: 18px; line-height: 1.7; }
 .srow { display: flex; gap: 8px; margin-bottom: 10px; }
 .srow input { flex: 1; }
 .hits { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; overflow: auto; }

@@ -16,27 +16,19 @@ export const agentName = (m: Pick<GroupMemberView, 'agent' | 'vendor'>) => agent
 export const isJoining = (m: GroupMemberView) => m.joinState === 'starting' || m.state === 'joining'
 export const isJoinFailed = (m: GroupMemberView) => m.joinState === 'failed' || m.state === 'join_failed'
 
-/** 状态边框（styles/statusRing.css）：工作中细光绕边、等你处理金边、出错朱红边，空串不画。 */
-export type Ring = '' | 'run' | 'attn' | 'bad'
-/** 左栏会话 / 行动卡片：沿用原来那一个点的取值，只换一种画法。 */
-export function ringOfDot(dot: string): Ring {
-  if (dot === 'running') return 'run'
-  if (dot === 'waiting') return 'attn'
-  if (dot === 'failed') return 'bad'
-  return ''
-}
-/** 成员头像：在想、入群中 = 工作中；没开起来 = 出错；其余不画。 */
+/** 外部成员（只有加了真人的版本才会出现）：没有对话，不显示投递状态。 */
+export const isHuman = (m: Pick<GroupMemberView, 'kind'>) => m.kind === 'human'
+/** 外部成员头像的字标：名字首字（按字符取，不拆开表情等多码元字符）。 */
+export const initialOf = (name: string) => Array.from(name.trim())[0]?.toUpperCase() ?? ''
+/** 群里显示的名字：外部成员用它自己起的名字，智能体成员用成员名。 */
+export const memberName = (m: Pick<GroupMemberView, 'kind' | 'name' | 'displayName'>) => (isHuman(m) && m.displayName) || m.name
+
+/** 成员头像的细圈（styles/statusRing.css）：在想、入群中 = 工作中；没开起来 = 出错；其余不画。卡片上不画状态边框。 */
+export type Ring = '' | 'run' | 'bad'
 export function memberRing(m: GroupMemberView): Ring {
+  if (isHuman(m)) return ''
   if (isJoinFailed(m)) return 'bad'
   return m.state === 'thinking' || isJoining(m) ? 'run' : ''
-}
-/** 群卡片：用量或轮数到上限 = 等你处理；话题未结束且有成员没开起来 = 出错；有人在想或正在入群 = 工作中。 */
-export function groupRing(grp: GroupView): Ring {
-  const tp = grp.topic
-  if (tp?.state === 'paused' && (tp.pauseReason === 'budget' || tp.pauseReason === 'rounds')) return 'attn'
-  if (tp && tp.state !== 'ended' && grp.members.some(isJoinFailed)) return 'bad'
-  if (tp && tp.state !== 'ended' && grp.members.some((m) => m.state === 'thinking' || isJoining(m))) return 'run'
-  return ''
 }
 
 /** 正在写纪要与话题已结束都不能发言：成员不再收这个话题的消息。 */
@@ -47,6 +39,7 @@ export const topicClosed = (topic: GroupTopicView | undefined) => !topic || topi
  * 入群中、没开起来任何时候都显示；话题收尾（写纪要、已结束）时只有执笔的那位显示「在写纪要」。
  */
 export function memberPill(m: GroupMemberView, topic: GroupTopicView | undefined): Pill | null {
+  if (isHuman(m)) return null
   if (isJoining(m)) return { text: g('groups.member.joining'), cls: 'thinking' }
   if (isJoinFailed(m)) return { text: g('groups.member.joinFailed'), cls: 'failed' }
   if (topic?.state === 'ending') return m.memberId === topic.writerMemberId || m.state === 'writing_minutes' ? { text: g('groups.member.writingMinutes'), cls: 'thinking' } : null
@@ -70,7 +63,7 @@ const REASONS: Record<string, string> = {
 }
 /** 排队中 / 在想 / 没送到：已等多久，加一句原因（认得的才写）。牌局那次的问题靠这一行看得见。 */
 export function waitNote(m: GroupMemberView, now = Date.now()): string {
-  if (!m.waitingSince || (m.state !== 'queued' && m.state !== 'thinking' && m.state !== 'failed')) return ''
+  if (isHuman(m) || !m.waitingSince || (m.state !== 'queued' && m.state !== 'thinking' && m.state !== 'failed')) return ''
   const mins = Math.max(0, Math.floor((now - Date.parse(m.waitingSince)) / 60000))
   const key = m.deliveryReason ? REASONS[m.deliveryReason] : undefined
   return [mins >= 1 ? g('groups.member.waited', { n: mins }) : '', key ? g(key) : ''].filter(Boolean).join(' · ')
@@ -78,6 +71,7 @@ export function waitNote(m: GroupMemberView, now = Date.now()): string {
 
 /** 成员第二行：电脑 · 智能体；入群中、没开起来、离线时换成对应说明。 */
 export function memberSub(m: GroupMemberView, machine: string, closed: boolean): { text: string; warn: boolean } {
+  if (isHuman(m)) return { text: '', warn: false }
   if (isJoining(m)) return { text: g('groups.member.joiningSub', { machine }), warn: false }
   if (isJoinFailed(m)) return { text: g('groups.member.joinFailedSub', { machine }), warn: true }
   if (m.offline && !closed) return { text: `${machine} · ${g('groups.member.offline')}`, warn: true }
@@ -129,6 +123,5 @@ export function usageText(topic: GroupTopicView): string {
 
 // 群文件里纪要的存放目录：服务端约定的路径，不是界面文案。
 const MINUTES_DIR = '纪要/' // i18n-allow: 群文件目录名是服务端约定的路径
-export const minutesPathOf = (title: string): string => `${MINUTES_DIR}${title}.md`
 export const isMinutesPath = (path: string): boolean => path.startsWith(MINUTES_DIR)
 export const minutesTitleOf = (path: string): string => path.slice(MINUTES_DIR.length).replace(/\.md$/, '')

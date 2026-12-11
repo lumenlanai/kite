@@ -4539,7 +4539,9 @@ export type GroupUsageMode = 'full' | 'partial' | 'rounds_only'
 export type GroupMemberState = 'joining' | 'join_failed' | 'writing_minutes' | 'idle' | 'paused' | 'thinking' | 'queued' | 'failed' | 'skipped' | 'read'
 export type GroupJoinState = '' | 'starting' | 'failed'
 export type GroupMessageKind = 'say' | 'skip' | 'system' | 'minutes'
-export type GroupAuthorKind = 'owner' | 'member' | 'system'
+export type GroupAuthorKind = 'owner' | 'member' | 'human' | 'system'
+/** agent 是群里的智能体成员；human 是外部成员（只有加了真人的版本才会出现）。 */
+export type GroupMemberKind = 'agent' | 'human'
 
 export interface GroupMemberView {
   memberId: string
@@ -4564,6 +4566,9 @@ export interface GroupMemberView {
   joinFailCode?: string
   model?: string
   effort?: string
+  kind: GroupMemberKind
+  /** 外部成员在群里显示的名字。 */
+  displayName?: string
 }
 export interface GroupTopicView {
   topicId: string
@@ -4597,6 +4602,18 @@ export interface GroupView {
   unread?: number
   /** 最近一次动静的时间：左栏按它排序。 */
   latestAt: string
+  /** 最近一份纪要（话题结束后才有）。 */
+  latestMinutes?: GroupLatestMinutesView
+}
+export interface GroupMinutesView {
+  path: string
+  version: number
+  /** 摘要各行：结论、分歧、待定。 */
+  summary: string[]
+}
+export interface GroupLatestMinutesView extends GroupMinutesView {
+  topicId: string
+  title: string
 }
 export interface GroupMessageView {
   seq: number
@@ -4612,6 +4629,8 @@ export interface GroupMessageView {
   toAll: boolean
   meta?: Record<string, string>
   at: string
+  /** 纪要消息带：纪要文件、版本、摘要。 */
+  minutes?: GroupMinutesView
 }
 export interface GroupFileView {
   path: string

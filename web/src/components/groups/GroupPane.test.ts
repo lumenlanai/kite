@@ -5,15 +5,16 @@ import { createPinia, setActivePinia } from 'pinia'
 import { locale } from '../../i18n'
 import { useGroupsStore } from '../../stores/groups'
 import type { GroupMemberView, GroupMessageView, GroupTopicView, GroupView } from '../../wire/events'
+import GroupCard from './GroupCard.vue'
 import GroupPane from './GroupPane.vue'
 import GroupQuickComposer from './GroupQuickComposer.vue'
-import { groupRing, memberRing, ringOfDot } from './groupsModel'
+import { memberRing } from './groupsModel'
 
 // 群聊页走真实入口：数据由 stores/groups.ts 从接口读来，页面只负责显示。接口换成夹具，其余都是真的。
 const NOW = '2026-12-10T10:00:00Z'
 const member = (over: Partial<GroupMemberView> & { memberId: string }): GroupMemberView => ({
   name: over.memberId, agent: 'claude', vendor: 'claude-code', machineId: 'm1', state: 'idle', offline: false, joinedAt: NOW,
-  role: '', canInvite: false, joinState: '', ...over,
+  role: '', canInvite: false, joinState: '', kind: 'agent', ...over,
 })
 const topic = (over: Partial<GroupTopicView> = {}): GroupTopicView => ({
   topicId: 't1', title: '要不要换队列', state: 'discussing', round: 1, maxRounds: 5, budgetUsd: 5, usedUsd: 1, usageMode: 'full', startedAt: NOW, ...over,
@@ -25,7 +26,15 @@ const say = (seq: number, authorKind: 'owner' | 'member', text: string): GroupMe
   seq, topicId: 't1', kind: 'say', authorKind, authorMemberId: authorKind === 'member' ? 'a' : undefined, text, truncated: false, toAll: authorKind === 'owner', at: NOW,
 })
 
-const h = vi.hoisted(() => ({ group: null as unknown, messages: [] as unknown[], created: [] as unknown[], loadAgents: vi.fn(async () => [{ vendor: 'claude-code', icon: 'claude-code' }, { vendor: 'grok' }]) }))
+const h = vi.hoisted(() => ({
+  group: null as unknown, messages: [] as unknown[], created: [] as unknown[],
+  loadAgents: vi.fn(async () => [{ vendor: 'claude-code', icon: 'claude-code' }, { vendor: 'grok' }]),
+  download: vi.fn(async () => true),
+}))
+vi.mock('../../api/groupFiles', () => ({
+  readGroupFileContent: async (_f: unknown, name: string) => ({ reqId: '', status: 'ok', name, size: 12, contentB64: btoa('# minutes'), lang: 'markdown' }),
+  downloadGroupFile: h.download,
+}))
 vi.mock('../../api/config', async (orig) => {
   const mod = await orig<typeof import('../../api/config')>()
   return { ...mod, config: { ...mod.config, mock: false } }
@@ -51,14 +60,14 @@ async function pane(g: GroupView, messages: GroupMessageView[] = []) {
 }
 const pills = (w: ReturnType<typeof mount>) => w.findAll('[data-testid="group-member"]').map((r) => r.find('[data-testid="group-member-pill"]').exists() ? r.find('[data-testid="group-member-pill"]').text() : '')
 
-describe('群聊页（成员状态、状态边框、头像与两步开群）', () => {
+describe('群聊页（成员状态、头像细圈、纪要卡与全文预览、外部成员、两步开群）', () => {
   beforeEach(() => {
     locale.value = 'zh'
     setActivePinia(createPinia())
   })
   afterEach(() => { document.body.innerHTML = '' })
 
-  it('member pill follows topic state：成员状态、靠右与 Esc、状态边框、头像标识、两步开群', async () => {
+  it('member pill follows topic state：成员状态、靠右与 Esc、头像细圈与标识、纪要卡与全文预览、外部成员、两步开群', async () => {
     const rows: [Partial<GroupMemberView>, string][] = [
       [{ state: 'thinking' }, '在想'],
       [{ state: 'queued' }, '排队中'],
@@ -71,7 +80,7 @@ describe('群聊页（成员状态、状态边框、头像与两步开群）', (
     ]
     const live = await pane(view(rows.map(([o], i) => member({ memberId: `m${i}`, ...o })), topic()))
     expect(pills(live)).toEqual(rows.map(([, text]) => text))
-    // 状态边框：在想、入群中 = 工作中，没开起来 = 出错，其余没有。
+    // 头像细圈：在想、入群中 = 工作中，没开起来 = 出错，其余没有。
     const rings = live.findAll('[data-testid="group-member"]').map((r) => r.find('.gav .kring').exists() ? r.find('.gav .kring').attributes('data-ring') : '')
     expect(rings).toEqual(['run', '', '', '', '', '', 'run', 'bad'])
     live.unmount()
@@ -116,14 +125,49 @@ describe('群聊页（成员状态、状态边框、头像与两步开群）', (
     expect(avatars.findAll('[data-testid="group-member"]')[1]!.find('i.lg').attributes('style')).toContain('/icons/wb/agent.svg')
     avatars.unmount()
 
-    // 状态边框取值：会话 / 行动沿用原来点的取值；群卡片「用量或轮数到上限 = 等你处理」优先于出错与工作中。
-    expect(['running', 'waiting', 'failed', 'done', 'idle'].map(ringOfDot)).toEqual(['run', 'attn', 'bad', '', ''])
-    const busy = view([member({ memberId: 'a', state: 'thinking' }), member({ memberId: 'b', state: 'join_failed', joinState: 'failed' })], topic())
-    expect(groupRing(busy)).toBe('bad')
-    expect(groupRing({ ...busy, topic: topic({ state: 'paused', pauseReason: 'budget' }) })).toBe('attn')
-    expect(groupRing({ ...busy, members: [busy.members[0]!] })).toBe('run')
-    expect(groupRing({ ...busy, topic: topic({ state: 'ended' }) })).toBe('')
-    expect(memberRing(busy.members[0]!)).toBe('run')
+    // 头像细圈取值只有在想 / 入群中 = run、没开起来 = bad；外部成员不画；左栏群卡片没有任何状态边框，话题结束后第三行是纪要摘要。
+    expect([{ state: 'thinking' }, { state: 'joining', joinState: 'starting' }, { state: 'join_failed', joinState: 'failed' }, { state: 'read' }, { kind: 'human', state: 'thinking' }].map((o) => memberRing(member({ memberId: 'x', ...o } as Partial<GroupMemberView> & { memberId: string })))).toEqual(['run', 'run', 'bad', '', ''])
+    const minutes = { topicId: 't1', title: '要不要换队列', path: '纪要/要不要换队列.md', version: 2, summary: ['结论：换队列', '分歧：迁移时机'] }
+    const card = mount(GroupCard, { props: { group: { ...view([member({ memberId: 'a' })], topic({ state: 'ended' })), latestMinutes: minutes }, selected: false }, global: { stubs: { RouterLink: true } } })
+    expect(card.find('.kring').exists()).toBe(false)
+    expect(card.find('.gc-last').text()).toBe('纪要 · 结论：换队列')
+    card.unmount()
+
+    // 纪要卡是消息流里居中的系统消息；「查看全文」用文件预览器（FilePreviewModal）打开，表头有下载 / 存成项目预案 / 转成会话草稿，Esc 关闭；往期纪要只有下载。
+    const mm: GroupMessageView = { seq: 3, topicId: 't1', kind: 'minutes', authorKind: 'system', authorMemberId: 'a', text: '', truncated: false, toAll: false, at: NOW, minutes: { path: minutes.path, version: 2, summary: minutes.summary } }
+    const ender = await pane({ ...view([member({ memberId: 'a', name: '小明' })], topic({ state: 'ended' })), latestMinutes: minutes }, [say(1, 'member', '我倾向换'), mm])
+    expect(ender.findAll('[data-testid="group-minutes-card"] li').map((x) => x.text())).toEqual(minutes.summary)
+    await ender.find('[data-testid="group-minutes-open"]').trigger('click')
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="file-preview-modal"]')).toBeTruthy()
+    expect(document.body.querySelector('.gm-mask')).toBeNull()
+    const headBtns = () => [...document.body.querySelectorAll('[data-testid="file-preview-modal"] .fp-head .fp-btn')].map((x) => x.textContent?.trim())
+    expect(headBtns()).toEqual(expect.arrayContaining(['下载', '存成项目预案', '转成会话草稿']))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="file-preview-modal"]')).toBeNull()
+    await ender.find('[data-testid="group-minutes-download"]').trigger('click')
+    expect(h.download).toHaveBeenCalledWith({ groupId: 'g1', path: minutes.path, version: 2 })
+    ender.unmount()
+    const past = await pane({ ...view([member({ memberId: 'a' })], topic({ state: 'ended' })), latestMinutes: { ...minutes, version: 3 } }, [mm])
+    await past.find('[data-testid="group-minutes-open"]').trigger('click')
+    await flushPromises()
+    expect(headBtns()).toEqual(expect.arrayContaining(['下载']))
+    expect(headBtns()).not.toContain('转成会话草稿')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    past.unmount()
+
+    // 外部成员：圆形字标头像 + 「外部成员」小标，没有投递状态，菜单里只有「移出群」，不能被 @。
+    const human = await pane(view([member({ memberId: 'a' }), member({ memberId: 'h', kind: 'human', displayName: '客人小林', name: '', vendor: '', state: 'thinking' })], topic()))
+    const hrow = human.findAll('[data-testid="group-member"]')[1]!
+    expect(hrow.text()).toContain('客人小林')
+    expect(hrow.text()).toContain('外部成员')
+    expect(hrow.find('.init').text()).toBe('客')
+    expect(hrow.find('[data-testid="group-member-pill"]').exists()).toBe(false)
+    expect(hrow.find('.kring').exists()).toBe(false)
+    await hrow.find('[data-testid="group-member-more"]').trigger('click')
+    expect([...document.body.querySelectorAll('[data-testid="group-member-menu"] [role="menuitem"]')].map((x) => x.textContent?.trim())).toEqual(['移出群'])
+    human.unmount()
 
     // 两步开群：预填上次那组（每位按同样的电脑、智能体各自新开对话），可删；少于两位不能开；写话题回车开群，群名取前 18 个字。
     const store = useGroupsStore()
