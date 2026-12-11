@@ -4,7 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import { dismissToast, useToasts } from '../../composables/useToast'
 import { useWebCapsStore } from '../../stores/webCaps'
-import type { OpsCatalogEntry, OpsConnection } from '../../wire/events'
+import type { OpsCatalogEntry, OpsConnection, OpsRisk, OpsToolView } from '../../wire/events'
 
 // 判据：「添加服务」弹框里凭据一行先读保管应用里可用的凭据数量（选定服务时只发一次，切换服务取消上一次），
 // 框里选好并允许后收到 bound，一行变成已选好；启用请求体恰好是绑定编号（云服务器类另带登录公钥）；
@@ -25,12 +25,23 @@ import { OpsApiError, opsApi } from '../../api/ops'
 import AddConnectionDialog from './AddConnectionDialog.vue'
 
 const BINDING = 'mb_AbCdEf0123456789'
-const entry = (id: string, name: string, fields: number, cloudServers = false): OpsCatalogEntry => ({
-  id, name: { zh: name, en: name }, blurb: { zh: '', en: '' }, source: 'kite', authKind: 'token', provides: [], tools: [], help: { zh: '', en: '' }, cloudServers,
+const tool = (name: string, zh: string, en: string, risk: OpsRisk): OpsToolView => ({ name, label: { zh, en }, risk })
+// 工具取自服务目录里这两家的真实条目（节选）：权限档只列这家实际有的风险级别。
+const entry = (id: string, name: string, fields: number, tools: OpsToolView[], cloudServers = false): OpsCatalogEntry => ({
+  id, name: { zh: name, en: name }, blurb: { zh: '', en: '' }, source: 'kite', authKind: 'token', provides: [], tools, help: { zh: '', en: '' }, cloudServers,
   fields: Array.from({ length: fields }, (_, i) => ({ key: `f${i}`, label: { zh: `字段${i}`, en: `Field ${i}` }, secret: true })),
 })
-const cloudflare = entry('cloudflare', 'Cloudflare', 1)
-const aliyun = entry('aliyun', '阿里云', 2, true)
+const cloudflare = entry('cloudflare', 'Cloudflare', 1, [
+  tool('list_dns_records', '查看解析记录', 'List DNS records', 'read'),
+  tool('create_dns_record', '添加解析记录', 'Create DNS record', 'write'),
+  tool('delete_dns_record', '删除解析记录', 'Delete DNS record', 'delete'),
+])
+const aliyun = entry('aliyun', '阿里云', 2, [
+  tool('list_resources', '查看资源', 'List resources', 'read'),
+  tool('stop_server', '停止服务器', 'Stop server', 'write'),
+  tool('create_server', '创建服务器', 'Create server', 'cost'),
+  tool('release_server', '释放服务器', 'Release server', 'delete'),
+], true)
 const conn = (over: Partial<OpsConnection> = {}): OpsConnection => ({
   serviceId: 'svc_pending', catalogId: 'cloudflare', name: 'Cloudflare', account: 'acct', scope: 'user', health: 'ok', writeMode: 'direct',
   policy: { read: 'direct', write: 'direct', cost: 'ask', delete: 'ask', unrated: 'ask' }, policyEditable: true, ...over,
@@ -96,7 +107,8 @@ it('Cloudflare：先读数量（只发一次）→ 框里选好并允许 → 一
   expect([url.pathname, url.searchParams.get('service'), url.searchParams.get('type'), url.searchParams.get('targetId'), url.searchParams.get('name')]).toEqual(['/embed/mcp/bind', 'cloudflare', 'api_token', 'svc_pending', 'Cloudflare'])
   expect(hash().get('cap')).toBe('ops-choose.1')
   expect(hash().has('cred')).toBe(false) // 没有建议时不带预选编号
-  expect(url.search).not.toContain('c_') // 编号与检索词都不进查询串
+  // 查询串只有这几项：凭据编号与检索词都不进查询串。
+  expect([...url.searchParams.keys()]).toEqual(['service', 'type', 'targetId', 'name', 'theme', 'lang'])
 
   await bound()
   expect(q('ops-add-vault-dialog')).toBeNull()
