@@ -401,7 +401,7 @@ export const mcpServicesEn: Record<keyof typeof mcpServicesZh, string> = {
   'mcp.dlg.fixed': 'Can’t be changed after adding. Delete it and add it again to use a different URL.',
   'mcp.err.endpoint_denied': 'This address isn’t allowed.',
   'mcp.err.endpoint_unreachable': 'Can’t reach this address, or the service refused or didn’t answer. Make sure it’s running and allows access, then check again later.',
-  'mcp.err.endpoint_not_mcp': 'This address is reachable but isn’t an MCP service. Enter the service’s MCP address; a local command-only connector must first be offered at a network address.',
+  'mcp.err.endpoint_not_mcp': 'This address is reachable but isn’t an MCP service. Enter the service’s MCP address. A service that only runs as a local command must first be made available at a network address.',
   'mcp.err.name_taken': 'A service with this name already exists.',
   'mcp.err.invalid': 'This entry isn’t valid. Please check it and try again.',
   'mcp.err.vault': 'Credentials can’t be saved right now. Please contact an admin.',
