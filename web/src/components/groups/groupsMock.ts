@@ -2,7 +2,7 @@
 // i18n-allow-block: 预览假数据（群名、发言内容）是演示内容，不是界面文案
 export type GroupTopicState = 'discussing' | 'paused' | 'ending' | 'ended'
 export type PauseReason = '' | 'owner' | 'budget' | 'rounds'
-export type MemberState = 'thinking' | 'queued' | 'read' | 'skipped' | 'paused'
+export type MemberState = 'thinking' | 'queued' | 'read' | 'skipped' | 'paused' | 'joining' | 'joinFailed'
 
 export interface GroupMember {
   memberId: string
@@ -10,9 +10,14 @@ export interface GroupMember {
   name: string
   machine: string
   agent: string
+  /** 智能体种类：头像取它自己的标识（与会话页同一份登记）。 */
+  vendor: string
   state: MemberState
   offline?: boolean
-  color: string
+  /** 拉人进群时写的角色与要求（入群包里带给它）。 */
+  role?: string
+  /** 群主允许它拉人（每次仍要群主确认）。 */
+  canInvite?: boolean
 }
 
 export interface GroupMessage {
@@ -47,26 +52,34 @@ export interface GroupSummary {
   topic: GroupTopic | null
   lastText: string
   lastAt: string
+  /** 左栏卡片的时间（ISO），与会话、终端同一套排序与显示。 */
+  latest: string
+  /** 群的目的：新成员入群包的第一行。 */
+  purpose: string
+  /** 你还没看的新发言条数（左栏卡片上显示）。 */
+  unread?: number
   maxChars: number
   files: GroupFile[]
   pastTopics: { title: string; endedAt: string; minutes: string }[]
   messages: GroupMessage[]
 }
 
+const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString()
+
 const M = {
-  fable: { memberId: 'gm_fable', sessionId: 's_fable', name: 'Fable 5.2', machine: 'PC-A', agent: 'claude', color: '#c98a4b' },
-  codex: { memberId: 'gm_codex', sessionId: 's_codex', name: 'codex astra', machine: 'PC-B', agent: 'codex', color: '#4f9d8f' },
-  agy: { memberId: 'gm_agy', sessionId: 's_agy', name: 'Antigravity', machine: 'PC-D', agent: 'agy', color: '#7a83d6' },
-  opus: { memberId: 'gm_opus', sessionId: 's_opus', name: 'Opus 5.5', machine: 'PC-A', agent: 'claude', color: '#b0739d' },
+  fable: { memberId: 'gm_fable', sessionId: 's_fable', name: 'Fable 5.2', machine: 'PC-A', agent: 'Claude Code', vendor: 'claude-code' },
+  codex: { memberId: 'gm_codex', sessionId: 's_codex', name: 'codex astra', machine: 'PC-B', agent: 'Codex', vendor: 'codex' },
+  agy: { memberId: 'gm_agy', sessionId: 's_agy', name: 'Antigravity', machine: 'PC-D', agent: 'Antigravity', vendor: 'antigravity' },
+  opus: { memberId: 'gm_opus', sessionId: 's_opus', name: 'DeepSeek V4', machine: 'PC-C', agent: 'DeepSeek', vendor: 'deepseek-harness' },
 }
 
 export const candidateSessions = [
-  { sessionId: 's_fable', title: 'Fable 5.2', machine: 'PC-A', agent: 'claude', busy: false, offline: false },
-  { sessionId: 's_codex', title: 'codex astra', machine: 'PC-B', agent: 'codex', busy: true, offline: false },
-  { sessionId: 's_agy', title: 'Antigravity', machine: 'PC-D', agent: 'agy', busy: false, offline: false },
-  { sessionId: 's_opus', title: 'Opus 5.5', machine: 'PC-A', agent: 'claude', busy: false, offline: false },
-  { sessionId: 's_ds', title: 'DeepSeek', machine: 'PC-C', agent: 'deepseek', busy: false, offline: true },
-  { sessionId: 's_login', title: 'Login page fix', machine: 'PC-B', agent: 'claude', busy: true, offline: false },
+  { sessionId: 's_fable', title: 'Fable 5.2', machine: 'PC-A', agent: 'Claude Code', vendor: 'claude-code', busy: false, offline: false },
+  { sessionId: 's_codex', title: 'codex astra', machine: 'PC-B', agent: 'Codex', vendor: 'codex', busy: true, offline: false },
+  { sessionId: 's_agy', title: 'Antigravity', machine: 'PC-D', agent: 'Antigravity', vendor: 'antigravity', busy: false, offline: false },
+  { sessionId: 's_opus', title: 'DeepSeek V4', machine: 'PC-C', agent: 'DeepSeek', vendor: 'deepseek-harness', busy: false, offline: false },
+  { sessionId: 's_oc', title: 'opencode · 整理笔记', machine: 'PC-A', agent: 'OpenCode', vendor: 'opencode', busy: false, offline: true },
+  { sessionId: 's_login', title: 'Login page fix', machine: 'PC-B', agent: 'Gemini CLI', vendor: 'gemini-cli', busy: true, offline: false },
 ]
 
 export const candidateProjects = ['人生牌局', '云鸢核心库 kite', '官网改版']
@@ -81,6 +94,7 @@ const prdMessages: GroupMessage[] = [
   { seq: 7, kind: 'say', from: 'owner', mentions: ['gm_fable'], text: '@Fable 5.2 你说的 25% 是拍的还是有依据？', at: '09:06' },
   { seq: 8, kind: 'say', from: 'gm_fable', text: '参照同类日签产品公开的七日留存区间（20–30%），取中位。拿不到我们自己的数据前，这是能用的最保守线。', at: '09:06' },
   { seq: 9, kind: 'say', from: 'owner', toAll: true, text: '那就按七日留存 25% 作为判定线。还有谁反对？', at: '09:07' },
+  { seq: 10, kind: 'system', from: 'gm_codex', text: 'inviteAsk', at: '09:08' },
 ]
 
 export const groups: GroupSummary[] = [
@@ -90,11 +104,14 @@ export const groups: GroupSummary[] = [
     members: [
       { ...M.fable, state: 'read' },
       { ...M.codex, state: 'thinking' },
-      { ...M.agy, state: 'queued', offline: true },
+      { ...M.agy, state: 'queued', offline: true, role: '扮演挑刺的投资人，只认数据' },
     ],
     topic: { topicId: 'gt_1', title: '值不值得做两周小额验证', state: 'discussing', pauseReason: '', round: 2, maxRounds: 5, usedUsd: 0.84, budgetUsd: 5, usageComplete: true },
     lastText: '那就按七日留存 25% 作为判定线。还有谁反对？',
     lastAt: '09:07',
+    latest: ago(6),
+    purpose: '决定人生牌局要不要投入两周做小额验证',
+    unread: 2,
     maxChars: 200,
     files: [
       { path: 'PRD-v1.0.md', version: 1, by: '你', at: '09:01' },
@@ -110,12 +127,15 @@ export const groups: GroupSummary[] = [
     members: [
       { ...M.opus, state: 'paused' },
       { ...M.codex, state: 'paused' },
+      { memberId: 'gm_gem', sessionId: 's_gem', name: 'Gemini 审稿', machine: 'PC-B', agent: 'Gemini CLI', vendor: 'gemini-cli', state: 'joinFailed', role: '只看接口兼容性' },
     ],
     topic: { topicId: 'gt_2', title: '插件边界放在哪一层', state: 'paused', pauseReason: 'budget', round: 4, maxRounds: 6, usedUsd: 3.0, budgetUsd: 3, usageComplete: true },
     lastText: '本话题用量到了上限，已自动暂停',
     lastAt: '昨天',
+    latest: ago(26 * 60),
+    purpose: '把核心库拆成插件之前，先定边界',
     maxChars: 200,
-    files: [{ path: '边界草图.md', version: 3, by: 'Opus 5.5', at: '昨天' }],
+    files: [{ path: '边界草图.md', version: 3, by: 'DeepSeek V4', at: '昨天' }],
     pastTopics: [],
     messages: [
       { seq: 1, kind: 'system', from: 'owner', text: 'topicStart', at: '昨天' },
@@ -134,6 +154,8 @@ export const groups: GroupSummary[] = [
     topic: { topicId: 'gt_3', title: '三个候选名挑一个', state: 'ended', pauseReason: '', round: 3, maxRounds: 3, usedUsd: 0.41, budgetUsd: 2, usageComplete: false },
     lastText: '纪要已存进群文件',
     lastAt: '12月9日',
+    latest: ago(50 * 60),
+    purpose: '给新品挑一个名字',
     maxChars: 200,
     files: [{ path: '纪要/三个候选名挑一个.md', version: 1, by: 'Fable 5.2', at: '12月9日' }],
     pastTopics: [{ title: '三个候选名挑一个', endedAt: '12月9日', minutes: '纪要/三个候选名挑一个.md' }],
@@ -151,3 +173,11 @@ export const minutesSample = {
   open: ['验证期的获客渠道与预算还没定'],
 }
 // i18n-allow-block-end
+
+// 行动卡片的「达成进度」（预览用假数）：按行动编号算一个稳定的 已达成 / 共几条。
+export function actionProgressMock(key: string): { met: number; total: number } {
+  let h = 0
+  for (const c of key) h = (h * 31 + c.charCodeAt(0)) >>> 0
+  const total = 3 + (h % 5)
+  return { met: h % (total + 1), total }
+}

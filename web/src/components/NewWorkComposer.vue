@@ -89,6 +89,8 @@ const emit = defineEmits<{
   showList: []
   // 点了小标签上的「需更新」：上层带去设备页的更新确认。
   updateMachine: [machineId: string]
+  // 智能体菜单底部「群聊」：请上层打开建群弹框（群聊和终端放在一起，都不是开一个智能体会话）。
+  createGroup: []
 }>()
 
 const fleet = useFleetStore()
@@ -992,7 +994,7 @@ const taskHint = computed(() => {
 type Key = 'project' | 'machine' | 'dir' | 'agent' | 'approval' | 'profile'
 interface Item { id: string; label: string; sub?: string; on?: boolean; off?: boolean; icon?: string; act: () => void; mono?: boolean }
 interface Section { head?: string; items: Item[] }
-interface Menu { search?: string; sections: Section[]; foot?: Item }
+interface Menu { search?: string; sections: Section[]; foot?: Item; foot2?: Item }
 
 const open = ref<'' | Key>('')
 const modelOpen = ref(false)
@@ -1122,6 +1124,7 @@ const menus = computed<Record<Key, Menu>>(() => ({
       })),
     }],
     foot: { id: 'shell', label: t('nwc.terminal'), icon: 'monitor', on: isShell.value, act: () => { termKind.value = 'shell'; guideVendor.value = null; close() } },
+    foot2: { id: 'group', label: t('groups.newEntry' as MessageKey), icon: 'group', act: () => { close(); emit('createGroup') } },
   },
   approval: {
     sections: [{
@@ -1316,6 +1319,9 @@ watch(() => props.prefill, (v) => {
                 <i v-if="cur.foot.on" class="wb-ico nwc-check" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></i>
               </button>
             </template>
+            <button v-if="cur.foot2" type="button" class="nwc-opt" :data-testid="`nwc-foot-${cur.foot2.id}`" @click="cur.foot2.act()">
+              <i v-if="cur.foot2.icon" class="wb-ico" :style="{ '--src': `url(/icons/wb/${cur.foot2.icon}.svg)` }" aria-hidden="true"></i><span class="nwc-opt-l">{{ cur.foot2.label }}</span>
+            </button>
           </template>
         </AnchoredPopover>
       </span>

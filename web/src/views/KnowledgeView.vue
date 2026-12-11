@@ -6,9 +6,11 @@ import { computed, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import WbTabs from '../components/WbTabs.vue'
 import MemoryView from './MemoryView.vue'
+import ProjectPlansDocs from '../components/groups/ProjectPlansDocs.vue'
+import { groupsMessages } from '../components/groups/groupsCopy'
 import { kiteCap } from '@lumenlanai/kite-web/hooks'
 import { SURFACE, surfaceComponent, surfaceCopy } from '@lumenlanai/kite-web/surface'
-import { t, type MessageKey } from '../i18n'
+import { registerMessages, t, type MessageKey } from '../i18n'
 
 type Tab = 'memory' | 'docs'
 const TABS: Tab[] = ['memory', 'docs']
@@ -19,8 +21,9 @@ const router = useRouter()
 const teamEd = kiteCap('knowledgeMemoryOnly')
 const memoryHub = surfaceComponent(SURFACE.memoryHub, MemoryView)
 const memoryTitle = surfaceCopy(SURFACE.memoryHub, 'title')
-// 文档页签的内容由版本给。
-const knowledgeDocs = surfaceComponent(SURFACE.knowledgeDocs)
+// 文档页签的内容由版本给；版本没给时用云鸢自带的项目文档（存在云鸢自己的对象存储里）。
+registerMessages(groupsMessages)
+const knowledgeDocs = surfaceComponent(SURFACE.knowledgeDocs, ProjectPlansDocs)
 const tab = computed<Tab>({
   get: () => (teamEd ? 'memory' : TABS.includes(route.query.tab as Tab) ? (route.query.tab as Tab) : 'memory'),
   // 换分页时只留分页本身：别的分页的定位（?doc=）不跟着走。

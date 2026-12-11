@@ -36,7 +36,6 @@ const ROUTE_REGISTRY: RouteRow[] = [
   { key: 'authz', kind: 'page', entry: { via: 'link' }, note: '窄屏整页（进来即打开「等你决定」）；桌面落到 /trust?section=pending（授权管理 + 打开「等你决定」）' },
   { key: '/waiting', kind: 'dialog' },
   { key: 'actions', kind: 'page', entry: { via: 'nav' } },
-  { key: 'groups', kind: 'page', entry: { via: 'nav' }, note: '群组：顶栏紧跟「会话」' },
   { key: 'knowledge', kind: 'page', entry: { via: 'nav' } },
   { key: 'ops', kind: 'page', entry: { via: 'nav' }, note: '运维：顶栏入口由 /v1/features 的 ops 决定，紧跟「设备」' },
   { key: 'trust', kind: 'page', entry: { via: 'nav' } },

@@ -68,8 +68,6 @@ export function createKiteRouter(plugins: KitePlugin[]): Router {
     // 携 redirect 原样带回（连接参数都在 query 里，回来即续上）。
     { path: '/agent-auth', name: 'agent-auth', component: () => import('../views/AgentAuthView.vue') },
     { path: '/actions', name: 'actions', component: () => import('../views/ActionCenterView.vue') },
-    // 群组：多个智能体在同一处讨论（v0.47 信息架构预览）。
-    { path: '/groups', name: 'groups', component: () => import('../views/GroupsView.vue') },
     // 知识区分记忆和项目文档两个标签页。旧地址由 legacyRedirects.ts 重定向。
     { path: '/knowledge', name: 'knowledge', component: () => import('../views/KnowledgeView.vue') },
     // 运维：各家云与服务的费用 / 资源 / 操作记录。入口由 /v1/features 的 ops 决定（顶栏），名字与位置见 components/ops/opsEntry.ts。

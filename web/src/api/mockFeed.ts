@@ -689,6 +689,9 @@ function navLightSessions(base: Partial<Session>): Session[] {
       endedAt: agoIso(40), resumable: true,
       workspace: '~/work/scripts', action: { id: 't_nav_l2', kind: 'light', role: 'main' }, task: { id: 't_nav_l2', title: en ? 'Rename export script' : '改导出脚本的名字', role: 'main' },
       startedAt: agoIso(90), updatedAt: agoIso(40) },
+    // 群聊预览同屏对比用：一个开着的终端（终端卡片：电脑名 + 正在跑的命令）。
+    { id: 's_nav_sh', machineId: 'PC-A', kind: 'shell', agent: '', vendor: '', title: '', tui: true, running: true, startedVia: 'web', workspace: '~/work/kite',
+      lastCommand: { text: 'pnpm dev --port 5173', running: true, at: Date.now() - 4 * 60_000 }, startedAt: agoIso(30), updatedAt: agoIso(4) },
   ] as Session[]
 }
 // 一条 OpenCode 会话（?mockOc=…）：同一条会话上看深度确认的几种结果与「云鸢工具没有接上」。

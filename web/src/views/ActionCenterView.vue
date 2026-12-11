@@ -17,6 +17,14 @@
 // 终止入口位于操作行，时间线和详细信息分别由现有组件呈现。
 import { getTaskRecord } from '../api/tasks'
 import TerminalCard from '../components/agentloop/TerminalCard.vue'
+import GroupCard from '../components/groups/GroupCard.vue'
+import GroupPane from '../components/groups/GroupPane.vue'
+import GroupCreateDialog from '../components/groups/GroupCreateDialog.vue'
+import PreviewThemeChip from '../components/groups/PreviewThemeChip.vue'
+import { createGroupOpen, groupList } from '../components/groups/groupsPreview'
+import { groupsMessages } from '../components/groups/groupsCopy'
+import { actionProgressMock, type GroupSummary } from '../components/groups/groupsMock'
+import { registerMessages } from '../i18n'
 import TerminalPane from '../components/agentloop/TerminalPane.vue'
 import { terminalOpen } from '../stores/terminalDock'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -68,7 +76,7 @@ import { runningCallProgress, runningCallSteps } from './actionCenter/leadCallTe
 import { payloadSizeLabel, reportSummaryCap } from './actionCenter/machinePayload'
 import { flowNodeLabel, stepMark } from './actionCenter/stepText'
 import { dateTime, fullTime, listTime } from './actionCenter/timeText'
-import { compareNewestFirst, mergeByTime, projectRow, taskRow, termRow, workflowRow, type ListRow } from './actionCenter/listOrder'
+import { chatRow, compareNewestFirst, mergeByTime, projectRow, taskRow, termRow, workflowRow, type ListRow } from './actionCenter/listOrder'
 import { askGaveUpBody } from './actionCenter/waitText'
 import { useActionTimeline } from './actionCenter/useActionTimeline'
 import { shouldReloadOnProgress } from './actionCenter/progressSignal'
@@ -311,19 +319,23 @@ const listModel = computed(() => {
   const historyWorkflows = sideVisible ? keep(wfHistory, (r) => r.updatedAt, (r) => r.id === selectedWorkflowId.value) : []
   // 一个分组里行动、工作流行动、行动项目是同一列：进行中等分组保持「行动 → 工作流 → 项目」的次序；
   // 历史按卡片上显示的时间从新到旧混排（三类各排一段会出现 09:30、08:54、09:31 这样的乱序），时间相同按编号。
-  const rowsOf = (tasks: WorkGroup[], workflows: WorkflowRunSummary[], items: ActionProject[], newestFirst: boolean): ListRow[] => {
+  const rowsOf = (tasks: WorkGroup[], workflows: WorkflowRunSummary[], items: ActionProject[], newestFirst: boolean, chats: GroupSummary[] = []): ListRow[] => {
     const rows = [...tasks.filter((g) => g.kind !== 'terminal').map(taskRow), ...workflows.map(workflowRow), ...items.map(projectRow)]
-    const terminals = tasks.filter((g) => g.kind === 'terminal').map(termRow)
+    // 终端与群聊都按时间插进同一列（群聊和终端同一种进列表的方式）。
+    const terminals = [...tasks.filter((g) => g.kind === 'terminal').map(termRow), ...chats.map(chatRow)]
     return newestFirst ? [...rows, ...terminals].sort(compareNewestFirst) : mergeByTime(rows, terminals)
   }
+  // 群聊：和终端一样，按来源或按电脑筛时不出现；话题已结束的进历史。
+  const chatsCurrent = sideVisible ? groupList.filter((c) => c.topic && c.topic.state !== 'ended') : []
+  const chatsHistory = sideVisible ? groupList.filter((c) => !c.topic || c.topic.state === 'ended') : []
   const groups = [
-    { key: 'current', label: t('actionCenter.groupCurrent'), items: sideVisible ? waitingFirst : [], workflows: sideVisible ? wfWaitingFirst : [], tasks: taskCurrent, newestFirst: false },
-    { key: 'unhosted', label: t('actionCodename.group.unhosted'), items: [] as ActionProject[], workflows: [] as WorkflowRunSummary[], tasks: taskUnhosted, newestFirst: false },
-    { key: 'draft', label: t('actionCodename.group.draft'), items: [] as ActionProject[], workflows: [] as WorkflowRunSummary[], tasks: taskDraft, newestFirst: false },
-    { key: 'history', label: t('actionCenter.groupHistory'), items: historyItems, workflows: historyWorkflows, tasks: historyTasks, newestFirst: true },
+    { key: 'current', label: t('actionCenter.groupCurrent'), items: sideVisible ? waitingFirst : [], workflows: sideVisible ? wfWaitingFirst : [], tasks: taskCurrent, chats: chatsCurrent, newestFirst: false },
+    { key: 'unhosted', label: t('actionCodename.group.unhosted'), items: [] as ActionProject[], workflows: [] as WorkflowRunSummary[], tasks: taskUnhosted, chats: [] as GroupSummary[], newestFirst: false },
+    { key: 'draft', label: t('actionCodename.group.draft'), items: [] as ActionProject[], workflows: [] as WorkflowRunSummary[], tasks: taskDraft, chats: [] as GroupSummary[], newestFirst: false },
+    { key: 'history', label: t('actionCenter.groupHistory'), items: historyItems, workflows: historyWorkflows, tasks: historyTasks, chats: chatsHistory, newestFirst: true },
   ]
-    .filter((group) => group.items.length > 0 || group.workflows.length > 0 || group.tasks.length > 0)
-    .map(({ newestFirst, ...group }) => ({ ...group, rows: rowsOf(group.tasks, group.workflows, group.items, newestFirst) }))
+    .filter((group) => group.items.length > 0 || group.workflows.length > 0 || group.tasks.length > 0 || group.chats.length > 0)
+    .map(({ newestFirst, ...group }) => ({ ...group, rows: rowsOf(group.tasks, group.workflows, group.items, newestFirst, group.chats) }))
   return { groups, olderHidden }
 })
 const projectGroups = computed(() => listModel.value.groups)
@@ -456,8 +468,37 @@ function leaveRecordPage() {
   void router.replace({ path: '/actions', query: rest })
 }
 const composeOpen = computed(
-  () => !loading.value && !recordArchiveId.value && !selectedId.value && !selectedWorkflowId.value && !selectedTaskKey.value,
+  () => !loading.value && !recordArchiveId.value && !selectedId.value && !selectedWorkflowId.value && !selectedTaskKey.value && !selectedChatId.value,
 )
+// ── 群聊（预览，假数据）：在左栏和会话、行动、终端并列；选中后主区换成群聊页 ──
+registerMessages(groupsMessages)
+const selectedChatId = ref('')
+const selectedChat = computed(() => groupList.find((c) => c.groupId === selectedChatId.value) ?? null)
+function selectChat(id: string) {
+  leaveRecordPage()
+  listNotice.value = ''
+  if (selectedId.value) resetProjectScopedState()
+  newActionRequested.value = false
+  selectedId.value = ''
+  detail.value = null
+  selectedWorkflowId.value = ''
+  selectedTaskKey.value = ''
+  selectedChatId.value = id
+  const c = groupList.find((x) => x.groupId === id)
+  if (c) c.unread = 0
+}
+// 选了别的（会话、行动、终端、新建、历史记录）就离开群聊。
+watch([selectedTaskKey, selectedId, selectedWorkflowId, newActionRequested, recordArchiveId], (vals) => {
+  if (vals.some(Boolean)) selectedChatId.value = ''
+})
+// 「新建」菜单里点了「群聊」：弹出建群框，建好就选中这个群。
+function onChatCreated(id: string) {
+  selectChat(id)
+}
+// 行动卡片第二行的达成进度（预览用假数）。
+function actionProgress(task: WorkGroup): { met: number; total: number } {
+  return actionProgressMock(task.key)
+}
 
 // 左栏检索：命中项打开对应会话（并排到历史最前）；没有会话的旧归档落到只读的单对话记录页。
 const searchActive = ref(false)
@@ -923,6 +964,8 @@ function toggleDrawer(key: string) {
   <main ref="pageEl" class="ac-page" :class="{ 'conversation-focused': selectedTaskKey && selectedTaskSession, 'conversation-list-open': conversationListOpen }">
     <div class="ac-grid">
       <!-- ══ 左：我有哪几场行动，哪场在等我。222px，与产品 .shell 左栏同宽 ══ -->
+      <GroupCreateDialog @created="onChatCreated" />
+      <PreviewThemeChip />
       <aside class="ac-list" data-testid="ac-project-list">
         <!-- 评审稿：只有一个「新建」，右栏换成「要做什么」输入框；要长期推进的点「起代号」。 -->
         <button class="ac-new" type="button" data-testid="ac-create" @click="onCreateClick">
@@ -985,6 +1028,7 @@ function toggleDrawer(key: string) {
             <template v-for="row in group.rows" :key="row.key">
               <TerminalCard v-if="row.kind === 'term'" :group="row.group" :selected="termSel?.id"
                 @pick="(sid) => selectTask(row.group.key, sid)" @archive="(id) => openTerminalArchive(row.group, id)" />
+              <GroupCard v-else-if="row.kind === 'group'" :group="row.chat" :selected="row.chat.groupId === selectedChatId" :past="group.key === 'history'" @pick="selectChat(row.chat.groupId)" />
               <template v-else-if="row.kind === 'task'">
                 <div
                   v-for="task in [row.task]"
@@ -1005,16 +1049,24 @@ function toggleDrawer(key: string) {
                       @click="selectTask(task.key)"
                     >
                       <span class="ac-item-name">
-                        <i
-                          class="ac-dot"
-                          :class="{ still: taskDot(task, decisionWaits(task)) === 'done' }"
-                          :data-state="taskDot(task, decisionWaits(task))"
-                          role="img"
-                          :aria-label="taskStateText(task, decisionWaits(task)) || taskDotLabel(task, decisionWaits(task))"
-                        ></i>
+                        <!-- 行首是类型图标（会话 = 对话气泡、行动 = 靶心），状态点压在图标右下角：四类卡片一眼能分开，状态仍在原来的点上。 -->
+                        <span class="ac-kind" :data-kind="task.codename ? 'action' : 'session'">
+                          <i class="wb-ico" :style="{ '--src': task.codename ? 'url(/icons/wb/target.svg)' : 'url(/icons/wb/chat.svg)' }" aria-hidden="true"></i>
+                          <i
+                            class="ac-dot"
+                            :class="{ still: taskDot(task, decisionWaits(task)) === 'done' }"
+                            :data-state="taskDot(task, decisionWaits(task))"
+                            role="img"
+                            :aria-label="taskStateText(task, decisionWaits(task)) || taskDotLabel(task, decisionWaits(task))"
+                          ></i>
+                        </span>
                         <b :title="task.brief || undefined">{{ task.name }}</b>
                         <!-- 评审稿 v6（主持审 v6）：时间一律在第一行末尾，和代号卡片一致；第二行只放状态字与行尾「n 路」。 -->
                         <small class="ac-item-time" :title="fullTime(task.latest) || undefined" data-testid="ac-item-time">{{ listTime(task.latest) }}</small>
+                      </span>
+                      <span v-if="task.codename" class="ac-progress" :data-testid="`ac-progress-${task.key}`">
+                        <span class="ac-progress-bar" aria-hidden="true"><i v-for="k in actionProgress(task).total" :key="k" :class="{ met: k <= actionProgress(task).met }"></i></span>
+                        <span>{{ t('groups.card.progress', { met: actionProgress(task).met, total: actionProgress(task).total }) }}</span>
                       </span>
                       <span v-if="taskStateText(task, decisionWaits(task)) || taskShowsCrew(task) || taskHasDraft(task)" class="ac-item-meta">
                         <span v-if="taskStateText(task, decisionWaits(task))" class="ac-item-state" :data-state="taskDot(task, decisionWaits(task))" :data-testid="`ac-state-${task.key}`">{{ glueDots(taskStateText(task, decisionWaits(task))) }}</span>
@@ -1174,7 +1226,8 @@ function toggleDrawer(key: string) {
       <!-- ══ 右：两态。没选中是新建行动，选中一场是那场行动（[判据 C1]）══ -->
       <section class="ac-main">
       <!-- ① 没选中 → 新建行动：一屏只做一件事 -->
-      <HistoryRecordOnly v-if="recordArchiveId" :key="recordArchiveId" :archive-id="recordArchiveId" @deleted="startNewAction" />
+      <GroupPane v-if="selectedChat" :key="selectedChat.groupId" :group="selectedChat" />
+      <HistoryRecordOnly v-else-if="recordArchiveId" :key="recordArchiveId" :archive-id="recordArchiveId" @deleted="startNewAction" />
 
       <TerminalPane v-else-if="termSel && selectedGroup" :session="termSel" :name="selectedGroup.name" @removed="startNewAction" />
       <p v-else-if="selectedGroup?.kind === 'terminal'" class="ac-terminal-empty">{{ t('terminal.empty') }}</p>
@@ -1190,6 +1243,7 @@ function toggleDrawer(key: string) {
           @draft-saved="onDraftSaved"
           @show-list="onShowList"
           @update-machine="(id: string) => router.push(updateMachineLocation(id))"
+          @create-group="createGroupOpen = true"
         />
       </div>
 
@@ -2512,6 +2566,19 @@ function toggleDrawer(key: string) {
   background: var(--azure);
 }
 .ac-dot[data-state="running"] { animation: ac-breathe 1.6s ease-in-out infinite; }
+/* 类型图标 + 压角的状态点（会话 / 行动）：与终端、群聊卡片同一种行首。 */
+.ac-kind { position: relative; flex: none; width: 14px; height: 14px; }
+.ac-kind .wb-ico { width: 14px; height: 14px; color: var(--ink-2); }
+.ac-kind .ac-dot { position: absolute; right: -3px; bottom: -3px; width: 7px; height: 7px; box-shadow: 0 0 0 1.5px var(--paper-2); }
+.ac-kind .ac-dot[data-state="waiting"]::after { inset: -3px; }
+.ac-item-row:hover .ac-kind .ac-dot, .ac-item.on .ac-kind .ac-dot { box-shadow: 0 0 0 1.5px var(--paper-3); }
+.ac-kind .ac-dot[data-state="done"], .ac-kind .ac-dot[data-state="failed"], .ac-kind .ac-dot[data-state="cancelled"] { background: var(--paper-2); }
+/* 行动卡片第二行：达成进度（一格一条达成条件，达成的填满）。 */
+.ac-task-row .ac-item-meta, .ac-task-row .ac-item-sub, .ac-task-row .ac-item-src { padding-left: 21px; }
+.ac-progress { display: flex; align-items: center; gap: 6px; margin-top: 4px; padding-left: 21px; font-size: 12px; color: var(--ink-2); }
+.ac-progress-bar { display: inline-flex; gap: 2px; }
+.ac-progress-bar i { width: 8px; height: 4px; border-radius: 2px; background: var(--line-2); }
+.ac-progress-bar i.met { background: var(--teal); }
 .ac-dot[data-state="idle"] { background: var(--ink-faint); }
 .ac-dot[data-state="waiting"] { background: var(--gold); }
 /* 扩散环：只给「需要你」这一档，其余一律安静。 */
