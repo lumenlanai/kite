@@ -55,6 +55,13 @@ var (
 	errCodexUpgradeRequired = errors.New(wire.SessionErrCodexUpgradeRequired)
 )
 
+type codexUpgradeError struct{ Version string }
+
+func (e *codexUpgradeError) Error() string {
+	return fmt.Sprintf("codex %s < %s", e.Version, codexAppServerMinVersion)
+}
+func (e *codexUpgradeError) Is(target error) bool { return target == errCodexUpgradeRequired }
+
 // codexRPCError 是 JSON-RPC 错误原样。-32600 是 codex 对「状态不对」（如没有可 steer 的轮）的回码。
 type codexRPCError struct {
 	Code    int             `json:"code"`
@@ -311,6 +318,15 @@ func parseCodexCLIVersion(out string) (string, error) {
 	return "", fmt.Errorf("unrecognized codex version output %q", strings.TrimSpace(out))
 }
 
+func parseCodexUserAgentVersion(ua string) string {
+	for field := range strings.FieldsSeq(ua) {
+		_, suffix, _ := strings.Cut(field, "/")
+		version, _ := parseCodexCLIVersion(suffix)
+		return version
+	}
+	return ""
+}
+
 func codexVersionSupportsAppServer(version string) bool {
 	// 预发布号按正式版算：0.168.0-alpha.1 已具备 0.161.0 的能力。
 	if i := strings.IndexAny(version, "-+"); i >= 0 {
@@ -343,20 +359,22 @@ func (b *codexTailBuffer) String() string {
 
 // codexAppServerProc 是一把 app-server 进程加上 daemon 到它的那条连接。
 type codexAppServerProc struct {
-	cmd    *exec.Cmd
-	rpc    *codexRPC
-	exited chan struct{}
-	stderr *codexTailBuffer
+	cmd     *exec.Cmd
+	rpc     *codexRPC
+	exited  chan struct{}
+	stderr  *codexTailBuffer
+	version string
 }
 
 type codexAppServerLaunch struct {
 	Bin string
 	// Prefix 是受管运行时的入口参数（如 node 起 codex.js 时的脚本路径），与终端那一把同源。
-	Prefix []string
-	Args   []string // 位于 `app-server --listen …` 之后的参数（-c 覆盖、--enable/--disable）
-	Env    []string
-	Dir    string
-	Sock   string
+	Prefix            []string
+	Args              []string // 位于 `app-server --listen …` 之后的参数（-c 覆盖、--enable/--disable）
+	Env               []string
+	Dir               string
+	Sock              string
+	VersionUnverified bool // daemon 没读到 --version，握手后补判。
 	// OnStart 在 app-server 进程刚起、还没握手时调用（起会话与断线重起都会调）：
 	// 它拉起的 MCP 桥是它的子孙，MCP 会话身份的进程树根要指向它。
 	OnStart func(pid int)
@@ -435,9 +453,15 @@ func connectCodexAppServer(ctx context.Context, proc *codexAppServerProc, sock s
 		"clientInfo":   map[string]any{"name": "kite-daemon", "title": "Kite", "version": buildOptions.Version},
 		"capabilities": map[string]any{"experimentalApi": true},
 	}
-	if err := proc.rpc.call(callCtx, "initialize", initParams, nil); err != nil {
+	var result json.RawMessage
+	if err := proc.rpc.call(callCtx, "initialize", initParams, &result); err != nil {
 		return fmt.Errorf("codex app-server initialize: %w", err)
 	}
+	var resp struct {
+		UserAgent string `json:"userAgent"`
+	}
+	_ = json.Unmarshal(result, &resp)
+	proc.version = parseCodexUserAgentVersion(resp.UserAgent)
 	if err := proc.rpc.notify("initialized", nil); err != nil {
 		return fmt.Errorf("codex app-server initialized: %w", err)
 	}
