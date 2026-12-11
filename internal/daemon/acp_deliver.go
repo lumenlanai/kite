@@ -284,9 +284,20 @@ func (s *acpSession) awaitResponse(it *deliveryItem, pd *acp.Pending) {
 		go s.killProcess()
 		return
 	}
+	var turnUsage *wire.Usage
 	if len(result.Usage) != 0 {
 		var usage map[string]int64
 		_ = json.Unmarshal(result.Usage, &usage)
+		input, hasInput := usage["inputTokens"]
+		output, hasOutput := usage["outputTokens"]
+		read, hasRead := usage["cachedReadTokens"]
+		write, hasWrite := usage["cachedWriteTokens"]
+		if hasInput || hasOutput || hasRead || hasWrite {
+			turnUsage = &wire.Usage{
+				InputTokens: max(0, input), OutputTokens: max(0, output),
+				CacheReadTokens: max(0, read), CacheCreationTokens: max(0, write),
+			}
+		}
 		fields := make(map[string]any, len(usage))
 		for key, value := range usage {
 			switch key {
@@ -297,14 +308,14 @@ func (s *acpSession) awaitResponse(it *deliveryItem, pd *acp.Pending) {
 		s.rec.add(s.clock.Now(), "usage", fields)
 	}
 	sequence, _ := pd.Received()
-	s.settlePromptLocked(it, result.StopReason, rpcErr, sequence)
+	s.settlePromptLocked(it, result.StopReason, turnUsage, rpcErr, sequence)
 }
 
 func agyNotTaken(rpcErr *acp.Error) bool {
 	return rpcErr != nil && rpcErr.Code == -32603 && strings.HasPrefix(rpcErr.Message, "Can't add this prompt")
 }
 
-func (s *acpSession) settlePromptLocked(it *deliveryItem, stopReason string, rpcErr *acp.Error, sequence uint64) {
+func (s *acpSession) settlePromptLocked(it *deliveryItem, stopReason string, usage *wire.Usage, rpcErr *acp.Error, sequence uint64) {
 	if s.turn == nil {
 		return
 	}
@@ -315,6 +326,9 @@ func (s *acpSession) settlePromptLocked(it *deliveryItem, stopReason string, rpc
 	case rpcErr == nil:
 		if s.turn.lastSuccess == 0 || sequence >= s.turn.lastSuccess {
 			s.turn.lastSuccess, s.turn.stopReason = sequence, stopReason
+			// Joined prompts share a generation. Keep usage from the same
+			// authoritative response that determines this turn's stop reason.
+			s.turn.usage = usage
 		}
 		s.rec.add(s.clock.Now(), "response", map[string]any{"deliveryId": it.id, "stopReason": truncateACPRunes(secretText(s.id, stopReason), 64)})
 	case s.unconfirmedJoin == it && agyNotTaken(rpcErr):
@@ -543,7 +557,11 @@ func (s *acpSession) closeTurnLocked(state, endReason string) {
 	if code == "cancelled" {
 		kind = FactTurnInterrupted
 	}
-	s.turnArbiter.observeUntilSettled(Fact{SessionID: s.id, RunID: s.turn.runID, Generation: s.turn.item.cmd.Generation, Kind: kind, Source: "vendor", Code: code, Text: message, Failure: failure})
+	s.turnArbiter.observeUntilSettled(Fact{
+		SessionID: s.id, RunID: s.turn.runID, Generation: s.turn.item.cmd.Generation,
+		Kind: kind, Source: "vendor", Code: code, Text: message, Failure: failure,
+		Usage: s.turn.usage, At: s.clock.Now().UTC(), transport: wire.SessionTransportACP,
+	})
 	s.turn = nil
 }
 

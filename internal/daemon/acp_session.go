@@ -255,6 +255,7 @@ type acpSession struct {
 
 type dshTurn struct {
 	lastSuccess  uint64
+	usage        *wire.Usage
 	stopReason   string
 	promptError  *acp.Error
 	rpcFailure   *wire.TurnFailure // J13 original RPC envelope, retained only for unknown-error handoff

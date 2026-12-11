@@ -44,7 +44,6 @@
     "schema_invalid",
     "search_unavailable",
     "session_mismatch",
-    "session_not_found",
     "session_waiter_limit",
     "snapshot_busy",
     "unknown_entry",

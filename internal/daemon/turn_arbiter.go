@@ -520,6 +520,20 @@ func (a *turnArbiter) observePrompt(fact Fact, promptID string) turnObservation 
 			a.started[key] = struct{}{}
 		}
 	}
+	if fact.transport == wire.SessionTransportACP && done.Usage != nil {
+		at := fact.At
+		if at.IsZero() {
+			at = time.Now().UTC()
+		}
+		usage, err := wire.NewFrame(wire.TypeSessionUsage, wire.SessionUsage{
+			SessionID: a.sessionID, NativeSessionID: a.sessionID,
+			EventID: "turn:" + fact.RunID + ":" + fact.Generation,
+			Kind:    "message", Source: "daemon.turn", Usage: done.Usage, At: at,
+		})
+		if err == nil {
+			_ = a.emit(usage)
+		}
+	}
 	if !a.emit(frame) {
 		return turnAppendFailed
 	}

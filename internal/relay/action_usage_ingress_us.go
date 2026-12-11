@@ -32,7 +32,7 @@ func validUsageReportUS(v wire.SessionUsageReport, final bool) bool {
 		return false
 	}
 	switch v.Source {
-	case "claude.transcript", "claude.statusline", "codex.rollout":
+	case "claude.transcript", "claude.statusline", "codex.rollout", "daemon.turn":
 	default:
 		return false
 	}

@@ -5,7 +5,8 @@ on:
   pull_request:
     types: [opened, reopened, synchronize, edited]
 
-permissions: {}
+permissions:
+  contents: read
 
 concurrency:
   group: pr-base-guard-${{ github.event.pull_request.number }}
@@ -15,7 +16,7 @@ jobs:
   pr-base-guard:
     name: pr-base-guard
     runs-on: ubuntu-24.04
-    timeout-minutes: 2
+    timeout-minutes: 5
     steps:
       - name: 检查 PR 来源分支
         shell: bash
@@ -27,3 +28,139 @@ jobs:
             printf '%s\n' '::error::main 只接受来自 release/* 的 PR。请在 PR 页面点 Edit，把 base 改成本次里程碑的 release/vX.Y.Z 分支后保存。紧急修复也一样：从 main 切出下一个修复版的 release/vX.Y.Z，再从它提 PR。'
             exit 1
           fi
+
+      - name: 判断目标是不是修复版发布线
+        id: line
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [[ "$BASE_REF" =~ ^release/v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] && (( 10#${BASH_REMATCH[3]} > 0 )); then
+            {
+              echo zline=true
+              echo "x=$((10#${BASH_REMATCH[1]}))"
+              echo "y=$((10#${BASH_REMATCH[2]}))"
+              echo "z=$((10#${BASH_REMATCH[3]}))"
+            } >> "$GITHUB_OUTPUT"
+          else
+            echo zline=false >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 取完整历史
+        if: steps.line.outputs.zline == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 修复版发布线不收新迁移
+        if: steps.line.outputs.zline == 'true'
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          X: ${{ steps.line.outputs.x }}
+          Y: ${{ steps.line.outputs.y }}
+        run: |
+          set -euo pipefail
+          err() { printf '::error::%s\n' "$1"; }
+          target="${BASE_REF#release/}"
+          older=()
+          while read -r tag; do
+            [[ "$tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || continue
+            major=$((10#${BASH_REMATCH[1]})) minor=$((10#${BASH_REMATCH[2]}))
+            if (( major < X || (major == X && minor < Y) )); then
+              older+=("$tag")
+            fi
+          done < <(git tag -l 'v*' | sort -V -r)
+          fail=0
+          while IFS=$'\t' read -r status path; do
+            [[ -n "$status" ]] || continue
+            case "$status" in
+              A)
+                head_blob=$(git rev-parse "$HEAD_SHA:$path")
+                same="" differ=""
+                for tag in "${older[@]}"; do
+                  if blob=$(git rev-parse -q --verify "$tag:$path" 2>/dev/null); then
+                    if [[ "$blob" == "$head_blob" ]]; then
+                      same="$tag"
+                      break
+                    fi
+                    [[ -n "$differ" ]] || differ="$tag"
+                  fi
+                done
+                if [[ -n "$same" ]]; then
+                  echo "$path 与老线标签 $same 里的同名文件一致，放行。"
+                elif [[ -n "$differ" ]]; then
+                  err "$path 和老线标签 $differ 里的同名文件内容不一样。往新合时迁移文件要原样带过去：从目标发布线切 forward/$differ-to-$target，用 git merge --no-ff $differ 生成这次合入，不要手改迁移文件。"
+                  fail=1
+                else
+                  err "$BASE_REF 是修复版发布线，不收新的数据库迁移：这个 PR 新增了 $path。修复能不带迁移就去掉它；新功能要的表或列放到开发线。确实非带不可时，先请用户在决策卡上同意，由主持在受影响的最老那条版本线上分配迁移号，PR 描述写明决策卡编号，再由仓库管理员合入。"
+                  fail=1
+                fi
+                ;;
+              *)
+                case "$status" in
+                  M) kind=修改 ;;
+                  D) kind=删除 ;;
+                  T) kind=改类型 ;;
+                  *) kind="$status" ;;
+                esac
+                err "已经发布的迁移不能修改、删除或改名：$path（$kind）。要改结构就新增一个只做加法的迁移；修复版发布线上新增迁移，要先有用户在决策卡上同意。"
+                fail=1
+                ;;
+            esac
+          done < <(git diff --no-renames --name-status "$BASE_SHA...$HEAD_SHA" -- internal/relay/migrations/)
+          exit "$fail"
+
+      - name: 不从更新的版本线带提交进来
+        if: steps.line.outputs.zline == 'true'
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          X: ${{ steps.line.outputs.x }}
+          Y: ${{ steps.line.outputs.y }}
+        run: |
+          set -euo pipefail
+          old=()
+          while read -r tag; do
+            [[ "$tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || continue
+            major=$((10#${BASH_REMATCH[1]})) minor=$((10#${BASH_REMATCH[2]}))
+            if (( major < X || (major == X && minor <= Y) )); then
+              old+=("$tag")
+            fi
+          done < <(git tag -l 'v*')
+          newer=()
+          while read -r ref; do
+            if [[ "$ref" == refs/remotes/origin/main ]]; then
+              newer+=("$ref")
+            elif [[ "$ref" =~ ^refs/remotes/origin/release/v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+              major=$((10#${BASH_REMATCH[1]})) minor=$((10#${BASH_REMATCH[2]}))
+              if (( major > X || (major == X && minor > Y) )); then
+                newer+=("$ref")
+              fi
+            fi
+          done < <(git for-each-ref --format='%(refname)' refs/remotes/origin/)
+          if (( ${#newer[@]} == 0 )); then
+            echo "没有更新的版本线，跳过。"
+            exit 0
+          fi
+          work="$RUNNER_TEMP/line-check"
+          mkdir -p "$work"
+          git rev-list "$HEAD_SHA" --not "$BASE_SHA" "${old[@]}" > "$work/candidates"
+          git rev-list "${newer[@]}" --not "$BASE_SHA" "${old[@]}" > "$work/newer"
+          grep -Fx -f "$work/newer" "$work/candidates" > "$work/both" || true
+          count=$(wc -l < "$work/both")
+          if (( count == 0 )); then
+            echo "没有带进更新版本线的提交。"
+            exit 0
+          fi
+          first=$(head -n 1 "$work/both")
+          short=$(git log -1 --format='%h' "$first")
+          subject=$(git log -1 --format='%s' "$first")
+          ref=$(git for-each-ref --contains "$first" --format='%(refname:short)' "${newer[@]}" | head -n 1)
+          printf '::error::%s\n' "这个 PR 会把更新版本线上的提交带进修复版发布线 $BASE_REF，例如 $short「$subject」（在 $ref 上），一共 $count 个。缺陷修在受影响的最老那条线上，再往新合，不从新线往老线带。请从 $BASE_REF 切任务分支，只放这次修复的提交；修复如果已经在新线上做好，就在本线上重做一次，再往新合。"
+          exit 1

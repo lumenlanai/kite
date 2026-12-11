@@ -139,8 +139,9 @@ export type ChatEntry =
       reply?: ConvReply
     })
   | (Base & { kind: 'note'; noteKind: 'compacted' | 'model_changed' | 'resumed' })
-  /** 对话中途换了模型：这一轮起用的模型与深度（取自这一轮自己报的，原样取值；显示时才转成可读名）。 */
-  | (Base & { kind: 'switched'; model: string; effort?: string })
+  /** 对话中途换了模型：这一轮起用的模型与深度（取自这一轮自己报的，原样取值；显示时才转成可读名）。
+   *  换了模式时 model 为空、permissionMode 是已取好叫法的模式名。 */
+  | (Base & { kind: 'switched'; model: string; effort?: string; permissionMode?: string })
 
 export type ActionEntry = Extract<ChatEntry, { kind: 'action' }>
 

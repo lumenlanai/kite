@@ -16,11 +16,14 @@ const props = defineProps<{
   compactingSince?: number
   /** 等你时那一句话（不随时钟变）。 */
   waitText: string
+  /** 正在换成的模式（已取好叫法）；有值时这一行只说「正在换成…」，元素与位置不变。 */
+  switchingMode?: string
 }>()
 const clock = useChatClock()
 const words = computed(() => chatMessages[locale.value])
 const durTpl = computed(() => ({ min: words.value.durMin, sec: words.value.durSec }))
 const text = computed(() => {
+  if (props.switchingMode) return t('sm.conv.switching', { mode: props.switchingMode })
   if (props.kite === 'preparing') return t('dsrUI.phase.preparing')
   if (props.kite === 'waiting') return props.waitText
   const now = clock()

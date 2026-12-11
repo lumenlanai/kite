@@ -92,6 +92,8 @@ type Session struct {
 	SwitchModel   *switchModelView `json:"switchModel,omitempty"`
 	PendingSwitch *switchView      `json:"pendingSwitch,omitempty"`
 	LastSwitch    *switchView      `json:"lastSwitch,omitempty"`
+	// PermissionSwitch —— 视图派生态（decorateSessionView 现算，不入库）：换模式还没有结论时才有。
+	PermissionSwitch *wire.SessionPermissionSwitch `json:"permissionSwitch,omitempty"`
 	// TUI 标记本会话跑在「真·交互 TUI 进 PTY」模式：随 session.started 由 daemon 权威
 	// 落入，进 fleet 快照让 web 刷新/重连也据此渲染 xterm 终端镜像而非 headless 聊天流。
 	// **已持久化**（sessions.tui 列）：relay 重启 Hydrate

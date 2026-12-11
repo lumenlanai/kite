@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"time"
 
@@ -52,19 +53,26 @@ func (l *RelayLink) onDMHelloAck(ack wire.HelloAck) {
 		contexts = append(contexts, v)
 	}
 	u.mu.Unlock()
-	// Epoch fsync stays off the read pump. Enqueue keeps legacy identities until
-	// this journal transaction commits; a pending FIFO drains before rotation.
+	// Journal fsync stays off the read pump. Serialize with terminal enqueue
+	// so barriers disappear with their retired entries.
 	epoch := l.eventEpoch.Load()
 	go func() {
+		box := l.currentEventOutbox()
+		if box == nil {
+			return
+		}
+		l.eventCausalMu.Lock()
+		defer l.eventCausalMu.Unlock()
 		u.mu.Lock()
 		defer u.mu.Unlock()
 		if l.eventEpoch.Load() != epoch {
 			return
 		}
-		if box := l.currentEventOutbox(); box != nil {
-			if err := box.negotiateEpoch(u.epochCap.Load()); err != nil {
-				l.logEventOutboxError("协商 outbox 纪元落盘失败", err, wire.TypeHelloAck)
-			}
+		if err := box.negotiateEpoch(u.epochCap.Load()); err != nil {
+			l.logEventOutboxError("协商 outbox 纪元落盘失败", err, wire.TypeHelloAck)
+		}
+		if wire.HasCap(ack.Caps, wire.CapDaemonEventAck) && !u.summaryCap.Load() {
+			l.retireDMUsageSummaries(box, u)
 		}
 	}()
 	for _, v := range contexts {
@@ -259,6 +267,11 @@ func (l *RelayLink) resyncDMUsage(request wire.SessionUsageResync, now time.Time
 // A failed journal write leaves final=false; retry never launches or resumes a CLI.
 func (l *RelayLink) enqueueDMTerminal(box *eventOutbox, f wire.Frame) ([]wire.Frame, error) {
 	u := l.dmUsage
+	// flushDMUsage may have collected a final report immediately before the
+	// hello.ack withdrew capability. Recheck under the causal send lock.
+	if f.Type == wire.TypeSessionUsageSummary && u != nil && !u.summaryCap.Load() {
+		return nil, errors.New("relay usage summary capability unavailable")
+	}
 	if u == nil || f.Type != wire.TypeSessionDone {
 		stored, err := box.Enqueue(f)
 		if err != nil {
@@ -355,7 +368,11 @@ func (l *RelayLink) rejectDMUsage(ack wire.DaemonEventAck) {
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if r := u.disk.Records[report.NativeSessionID]; r != nil && r.Report.LedgerEpoch == report.LedgerEpoch {
+	u.rejectUsageSummaryLocked(report)
+}
+
+func (u *daemonUsageState) rejectUsageSummaryLocked(report wire.SessionUsageReport) {
+	if r := u.disk.Records[report.NativeSessionID]; r != nil && r.Report.LedgerEpoch == report.LedgerEpoch && !r.Rejected {
 		r.Rejected = true
 		r.Report.Coverage = "partial"
 		r.Report.Revision++
@@ -363,28 +380,50 @@ func (l *RelayLink) rejectDMUsage(ack wire.DaemonEventAck) {
 	}
 }
 
-// D29: a capability-withdrawn summary waits in FIFO, bounded by the same 30-day
-// retention as its local final fact. Expiration is the only non-ACK retirement.
+// Caller holds the causal send and ledger locks.
+func (l *RelayLink) retireDMUsageSummaries(box *eventOutbox, u *daemonUsageState) {
+	removed, err := box.retireUsageSummaries()
+	if err != nil {
+		l.logEventOutboxError("failed to retire queued usage summaries after capability withdrawal", err, wire.TypeSessionUsageSummary)
+		return
+	}
+	for _, frame := range removed {
+		var report wire.SessionUsageReport
+		if frame.Decode(&report) == nil {
+			u.rejectUsageSummaryLocked(report)
+		}
+		delete(l.eventCausalBarriers, frame.DeliveryID)
+	}
+	if len(removed) > 0 {
+		if l.log != nil {
+			l.log.Warn("retired queued usage summaries after relay capability withdrawal", zap.Int("count", len(removed)))
+		}
+		l.signalEventOutbox()
+	}
+}
+
+// D29: capability withdrawal retires queued summaries immediately on hello.ack.
+// Thirty-day expiry covers summaries left in the journal while disconnected.
 func (l *RelayLink) expireDMUsageSummaries(now time.Time) {
 	box := l.currentEventOutbox()
 	if box == nil {
 		return
 	}
-	ids, err := box.expireUsageSummaries(now)
+	removed, err := box.expireUsageSummaries(now)
 	if err != nil {
 		l.logEventOutboxError("删除超过30天的本机用量汇总失败", err, wire.TypeSessionUsageSummary)
 		return
 	}
-	if len(ids) == 0 {
+	if len(removed) == 0 {
 		return
 	}
 	l.eventCausalMu.Lock()
-	for _, id := range ids {
-		delete(l.eventCausalBarriers, id)
+	for _, frame := range removed {
+		delete(l.eventCausalBarriers, frame.DeliveryID)
 	}
 	l.eventCausalMu.Unlock()
 	if l.log != nil {
-		l.log.Warn("本机未确认用量汇总超过30天，已过期删除", zap.Int("count", len(ids)))
+		l.log.Warn("本机未确认用量汇总超过30天，已过期删除", zap.Int("count", len(removed)))
 	}
 	l.signalEventOutbox()
 }
