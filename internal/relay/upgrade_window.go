@@ -5,8 +5,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-
-	"github.com/lumenlanai/kite/wire"
 )
 
 type updateWindow struct {
