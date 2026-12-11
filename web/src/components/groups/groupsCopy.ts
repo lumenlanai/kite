@@ -40,7 +40,6 @@ export const groupsMessages = {
     'groups.sys.paused': '已暂停，成员不再收到新消息',
     'groups.sys.pausedBudget': '本话题用量到了上限 {limit}，已自动暂停',
     'groups.sys.resumed': '已继续',
-    'groups.sys.joined': '{name} 加入了群',
 
     'groups.composer.placeholder': '说点什么。不 @ 人就是问全群，每位成员短答或跳过',
     'groups.composer.placeholderPaused': '已暂停：你说的话会留在群里，继续后成员才会收到',
@@ -241,7 +240,6 @@ export const groupsMessages = {
     'groups.sys.paused': 'Paused. Members get no new messages',
     'groups.sys.pausedBudget': 'This topic reached its usage limit of {limit} and was paused',
     'groups.sys.resumed': 'Resumed',
-    'groups.sys.joined': '{name} joined the group',
 
     'groups.composer.placeholder': 'Say something. Without an @, it goes to everyone, and each member answers briefly or passes',
     'groups.composer.placeholderPaused': 'Paused: what you say stays in the group and reaches members after you resume',
