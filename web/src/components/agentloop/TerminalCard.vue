@@ -26,6 +26,8 @@ const entries = computed(() => [...props.group.sessions].sort((a, b) => Date.par
     }
   }))
 const open = computed(() => entries.value.filter((entry) => entry.active))
+// 状态边框（与会话、行动、群聊同一套）：有命令在跑 = 工作中。
+const running = computed(() => open.value.some((entry) => entry.running))
 const ended = computed(() => entries.value.filter((entry) => !entry.active)
   .sort((a, b) => Date.parse(b.session.endedAt ?? b.session.startedAt) - Date.parse(a.session.endedAt ?? a.session.startedAt)))
 const endedCount = computed(() => ended.value.length + (props.group.terminalArchives?.length ?? 0))
@@ -51,6 +53,7 @@ function pickHead() {
   <div class="ts-row" :class="{ on: entries.some(({session}) => session.id === selected), past: !open.length }"
     data-testid="ac-term-card">
     <button type="button" class="ts-item" :class="{ on: single?.session.id === selected && !!single }" @click="pickHead">
+      <i v-if="running" class="kring" data-ring="run" data-testid="ac-term-ring" aria-hidden="true"></i>
       <span class="ts-name">
         <i class="wb-ico ts-ico" style="--src: url(/icons/wb/terminal.svg)" aria-hidden="true"></i>
         <b>{{ group.name }}</b><small class="ts-time">{{ listTime(group.latest) }}</small>
@@ -96,7 +99,7 @@ function pickHead() {
 <style scoped>
 /* 尺寸、底色、选中态与左栏行动行（.ac-item / .ac-task-row）一致 */
 .ts-row { margin-bottom: 4px; }
-.ts-item { display: block; width: 100%; padding: 8px 9px; border: 1px solid transparent; border-radius: 9px; background: none; font: inherit; text-align: left; cursor: pointer; color: inherit; }
+.ts-item { position: relative; display: block; width: 100%; padding: 8px 9px; border: 1px solid transparent; border-radius: 9px; background: none; font: inherit; text-align: left; cursor: pointer; color: inherit; }
 .ts-row:hover > .ts-item { background: var(--paper-3); }
 .ts-item.on, .ts-row:hover > .ts-item.on { border-color: var(--azure-soft); background: var(--azure-wash); }
 .ts-name { display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--ink); font-size: 13px; font-weight: 600; }

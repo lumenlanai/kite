@@ -16,11 +16,34 @@ export const agentName = (m: Pick<GroupMemberView, 'agent' | 'vendor'>) => agent
 export const isJoining = (m: GroupMemberView) => m.joinState === 'starting' || m.state === 'joining'
 export const isJoinFailed = (m: GroupMemberView) => m.joinState === 'failed' || m.state === 'join_failed'
 
+/** 状态边框（styles/statusRing.css）：工作中细光绕边、等你处理金边、出错朱红边，空串不画。 */
+export type Ring = '' | 'run' | 'attn' | 'bad'
+/** 左栏会话 / 行动卡片：沿用原来那一个点的取值，只换一种画法。 */
+export function ringOfDot(dot: string): Ring {
+  if (dot === 'running') return 'run'
+  if (dot === 'waiting') return 'attn'
+  if (dot === 'failed') return 'bad'
+  return ''
+}
+/** 成员头像：在想、入群中 = 工作中；没开起来 = 出错；其余不画。 */
+export function memberRing(m: GroupMemberView): Ring {
+  if (isJoinFailed(m)) return 'bad'
+  return m.state === 'thinking' || isJoining(m) ? 'run' : ''
+}
+/** 群卡片：用量或轮数到上限 = 等你处理；话题未结束且有成员没开起来 = 出错；有人在想或正在入群 = 工作中。 */
+export function groupRing(grp: GroupView): Ring {
+  const tp = grp.topic
+  if (tp?.state === 'paused' && (tp.pauseReason === 'budget' || tp.pauseReason === 'rounds')) return 'attn'
+  if (tp && tp.state !== 'ended' && grp.members.some(isJoinFailed)) return 'bad'
+  if (tp && tp.state !== 'ended' && grp.members.some((m) => m.state === 'thinking' || isJoining(m))) return 'run'
+  return ''
+}
+
 /** 正在写纪要与话题已结束都不能发言：成员不再收这个话题的消息。 */
 export const topicClosed = (topic: GroupTopicView | undefined) => !topic || topic.state === 'ending' || topic.state === 'ended'
 
 /**
- * 成员状态胶囊，判断顺序就是设计稿 §2.4 的表：入群中 → 没开起来 → 在写纪要 → （话题收尾后不显示）→ 已暂停 → 在想 / 排队中 / 没送到 / 跳过 / 已读。
+ * 成员状态胶囊，判断顺序按这个顺序：入群中 → 没开起来 → 在写纪要 → （话题收尾后不显示）→ 已暂停 → 在想 / 排队中 / 没送到 / 跳过 / 已读。
  * 入群中、没开起来任何时候都显示；话题收尾（写纪要、已结束）时只有执笔的那位显示「在写纪要」。
  */
 export function memberPill(m: GroupMemberView, topic: GroupTopicView | undefined): Pill | null {

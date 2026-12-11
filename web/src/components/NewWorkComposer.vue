@@ -1337,6 +1337,10 @@ watch(() => props.prefill, (v) => {
         </AnchoredPopover>
       </span>
       <span class="nwc-gap"></span>
+      <!-- 群聊入口：和「代号」并排，一点就进两步开群；智能体菜单底部也有同一个入口。这个部署没有群聊就不出现。 -->
+      <button v-if="ctrCaps.groups" type="button" class="nwc-chip" :disabled="busy" data-testid="nwc-chip-group" @click="emit('createGroup')">
+        <i class="wb-ico" style="--src: url(/icons/wb/group.svg)" aria-hidden="true"></i><span class="nwc-t">{{ t('groups.newEntry' as MessageKey) }}</span>
+      </button>
       <button v-if="launchAllowed" type="button" class="nwc-chip" :class="{ on: codenameOn }" :disabled="busy" :aria-expanded="codenameOn" data-testid="nwc-chip-codename" @click="codenameOn = !codenameOn">
         <i class="wb-ico" style="--src: url(/icons/wb/tag.svg)" aria-hidden="true"></i><span class="nwc-t">{{ codenameOn && codename.trim() ? t('nwc.codenameOn', { name: codename.trim() }) : t('nwc.codename') }}</span>
       </button>

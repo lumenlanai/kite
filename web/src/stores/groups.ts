@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref, shallowReactive } from 'vue'
 import { groupErrorText, groupsApi, type GroupControl, type GroupCreateInput, type MemberAdd } from '../api/groups'
 import { groupToastError } from '../components/groups/groupToast'
+import type { QuickChip } from '../components/groups/quickGroup'
 import type { GroupEvent, GroupFileView, GroupMemberView, GroupMessageView, GroupView } from '../wire/events'
 
 // 群聊：服务端那份是唯一的真相，这里只缓存最近收到的群视图、消息和群文件，不在本地推演状态。
@@ -37,6 +38,13 @@ export const useGroupsStore = defineStore('groups', () => {
   const openId = ref('')
   /** 建群弹框：「新建」菜单里的「群聊」打开它，全站只有一个。 */
   const createOpen = ref(false)
+  /** 两步开群（占主区）：「新建」里选「群聊」或对话页头「拉进群聊」打开；seed 是「拉进群聊」带进来的那个对话。 */
+  const quickOpen = ref(false)
+  const quickSeed = ref<QuickChip | null>(null)
+  function openQuick(seed: QuickChip | null = null) {
+    quickSeed.value = seed
+    quickOpen.value = true
+  }
 
   /** 左栏顺序：按最近一次动静从新到旧。 */
   const list = computed(() => Object.values(byId).sort((a, b) => Date.parse(b.latestAt) - Date.parse(a.latestAt) || a.groupId.localeCompare(b.groupId)))
@@ -199,5 +207,5 @@ export const useGroupsStore = defineStore('groups', () => {
     }
   }
 
-  return { byId, messages, olderBefore, files, loaded, openId, createOpen, list, get, lastSpeech, applyEvent, load, open, close, loadOlder, resync, create, updateMembers, control, startTopic, endTopic, say, refreshOne }
+  return { byId, messages, olderBefore, files, loaded, openId, createOpen, quickOpen, quickSeed, openQuick, list, get, lastSpeech, applyEvent, load, open, close, loadOlder, resync, create, updateMembers, control, startTopic, endTopic, say, refreshOne }
 })

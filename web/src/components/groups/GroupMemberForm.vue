@@ -17,7 +17,7 @@ import { tierName, tierSummary } from '../../api/dispatchPolicy'
 import { modelDisplayName } from '../../util/modelLabel'
 import type { NewMemberDraft } from './memberDraft'
 
-const props = defineProps<{ index: number; removable: boolean }>()
+defineProps<{ index: number; removable: boolean }>()
 const draft = defineModel<NewMemberDraft>({ required: true })
 const emit = defineEmits<{ remove: [] }>()
 const g = (key: string, p?: TParams) => t(key as MessageKey, p)

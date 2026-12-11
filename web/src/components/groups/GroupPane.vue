@@ -22,7 +22,7 @@ import GroupAvatar from './GroupAvatar.vue'
 import GroupMemberPicker from './GroupMemberPicker.vue'
 import GroupModal from './GroupModal.vue'
 import { groupToast, groupToastError, groupToastOk } from './groupToast'
-import { agentName, g, isJoinFailed, isJoining, isMinutesPath, memberPill, minutesPathOf, minutesTitleOf, memberSub, systemText, topicClosed, topicPill, usageText, waitNote } from './groupsModel'
+import { agentName, g, isJoinFailed, isJoining, isMinutesPath, memberPill, memberRing, minutesPathOf, minutesTitleOf, memberSub, systemText, topicClosed, topicPill, usageText, waitNote } from './groupsModel'
 import { blankPick, memberAdd, memberCount, type MemberPick } from './memberDraft'
 
 const props = defineProps<{ groupId: string }>()
@@ -493,7 +493,7 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
           <span class="ms host">{{ g('groups.member.host') }}</span>
         </div>
         <div v-for="m in members" :key="m.memberId" class="mem" :data-state="m.state" data-testid="group-member">
-          <GroupAvatar :vendor="m.vendor" :size="26" :dim="m.offline || isJoining(m) || isJoinFailed(m)" :label="agentName(m)" />
+          <GroupAvatar :vendor="m.vendor" :size="26" :dim="m.offline || isJoining(m) || isJoinFailed(m)" :label="agentName(m)" :ring="memberRing(m)" />
           <span class="mcol">
             <span class="mn">{{ m.name }}<small v-if="group.moderatorMemberId === m.memberId" class="badge">{{ g('groups.member.moderator') }}</small><small v-if="m.canInvite" class="badge">{{ g('groups.member.canInvite') }}</small></span>
             <span class="where" :class="{ off: memberSub(m, machineOf(m), closed).warn }">{{ memberSub(m, machineOf(m), closed).text }}</span>

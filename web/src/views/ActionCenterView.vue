@@ -20,6 +20,8 @@ import TerminalCard from '../components/agentloop/TerminalCard.vue'
 import GroupCard from '../components/groups/GroupCard.vue'
 import GroupPane from '../components/groups/GroupPane.vue'
 import GroupCreateDialog from '../components/groups/GroupCreateDialog.vue'
+import GroupQuickComposer from '../components/groups/GroupQuickComposer.vue'
+import { ringOfDot } from '../components/groups/groupsModel'
 import { useGroupsStore } from '../stores/groups'
 import { useWebCapsStore } from '../stores/webCaps'
 import type { GroupView } from '../wire/events'
@@ -384,6 +386,7 @@ onBeforeUnmount(() => historyIO?.disconnect())
 
 // 「+ 新建行动」= 取消选中。右栏的未选中态就是新建界面，不再有弹窗（[判据 C1]）。
 function startNewAction() {
+  groupsStore.quickOpen = false
   leaveRecordPage()
   listNotice.value = ''
   selectedTaskKey.value = ''
@@ -489,6 +492,10 @@ function selectChat(id: string) {
 // 选了别的（会话、行动、终端、新建、历史记录）就离开群聊。
 watch([selectedTaskKey, selectedId, selectedWorkflowId, newActionRequested, recordArchiveId], (vals) => {
   if (vals.some(Boolean)) selectedChatId.value = ''
+})
+// 两步开群（新建里选「群聊」/ 对话页头「拉进群聊」）占主区；左栏选了任何东西就收起。
+watch([selectedTaskKey, selectedId, selectedWorkflowId, recordArchiveId, selectedChatId], () => {
+  groupsStore.quickOpen = false
 })
 // 群被删除了：主区回到新建页。
 watch(selectedChat, (c) => { if (!c && selectedChatId.value && groupsStore.loaded) selectedChatId.value = '' })
@@ -1052,17 +1059,11 @@ function toggleDrawer(key: string) {
                       :class="{ on: task.key === selectedTaskKey }"
                       @click="selectTask(task.key)"
                     >
+                      <i v-if="ringOfDot(taskDot(task, decisionWaits(task)))" class="kring" :data-ring="ringOfDot(taskDot(task, decisionWaits(task)))" :data-testid="`ac-ring-${task.key}`" aria-hidden="true"></i>
                       <span class="ac-item-name">
-                        <!-- 行首是类型图标（会话 = 对话气泡、行动 = 靶心），状态点压在图标右下角：四类卡片一眼能分开，状态仍在原来的点上。 -->
-                        <span class="ac-kind" :data-kind="task.codename ? 'action' : 'session'">
+                        <!-- 行首是类型图标（会话 = 对话气泡、行动 = 靶心），四类卡片一眼能分开；状态画在整圈边框上（.kring），不再压小点。 -->
+                        <span class="ac-kind" :data-kind="task.codename ? 'action' : 'session'" role="img" :aria-label="taskStateText(task, decisionWaits(task)) || taskDotLabel(task, decisionWaits(task))">
                           <i class="wb-ico" :style="{ '--src': task.codename ? 'url(/icons/wb/target.svg)' : 'url(/icons/wb/chat.svg)' }" aria-hidden="true"></i>
-                          <i
-                            class="ac-dot"
-                            :class="{ still: taskDot(task, decisionWaits(task)) === 'done' }"
-                            :data-state="taskDot(task, decisionWaits(task))"
-                            role="img"
-                            :aria-label="taskStateText(task, decisionWaits(task)) || taskDotLabel(task, decisionWaits(task))"
-                          ></i>
                         </span>
                         <b :title="task.brief || undefined">{{ task.name }}</b>
                         <!-- 评审稿 v6（主持审 v6）：时间一律在第一行末尾，和代号卡片一致；第二行只放状态字与行尾「n 路」。 -->
@@ -1226,7 +1227,10 @@ function toggleDrawer(key: string) {
       <!-- ══ 右：两态。没选中是新建行动，选中一场是那场行动（[判据 C1]）══ -->
       <section class="ac-main">
       <!-- ① 没选中 → 新建行动：一屏只做一件事 -->
-      <GroupPane v-if="selectedChat" :key="selectedChat.groupId" :group-id="selectedChat.groupId" />
+      <div v-if="groupsStore.quickOpen" class="ac-compose-host" data-testid="ac-group-quick">
+        <GroupQuickComposer @created="onChatCreated" @back="groupsStore.quickOpen = false" />
+      </div>
+      <GroupPane v-else-if="selectedChat" :key="selectedChat.groupId" :group-id="selectedChat.groupId" />
       <HistoryRecordOnly v-else-if="recordArchiveId" :key="recordArchiveId" :archive-id="recordArchiveId" @deleted="startNewAction" />
 
       <TerminalPane v-else-if="termSel && selectedGroup" :session="termSel" :name="selectedGroup.name" @removed="startNewAction" />
@@ -1243,7 +1247,7 @@ function toggleDrawer(key: string) {
           @draft-saved="onDraftSaved"
           @show-list="onShowList"
           @update-machine="(id: string) => router.push(updateMachineLocation(id))"
-          @create-group="groupsStore.createOpen = true"
+          @create-group="groupsStore.openQuick()"
         />
       </div>
 
@@ -2494,6 +2498,7 @@ function toggleDrawer(key: string) {
 .ac-terminal-empty { margin: auto; padding: 16px; color: var(--ink-2); }
 .ac-task-row :deep(.tt-rows) { margin: 2px 0 4px 10px; }
 .ac-item {
+  position: relative;
   display: block;
   flex: 1 1 auto;
   min-width: 0;
@@ -2566,13 +2571,9 @@ function toggleDrawer(key: string) {
   background: var(--azure);
 }
 .ac-dot[data-state="running"] { animation: ac-breathe 1.6s ease-in-out infinite; }
-/* 类型图标 + 压角的状态点（会话 / 行动）：与终端、群聊卡片同一种行首。 */
+/* 行首类型图标（会话 / 行动）：与终端、群聊卡片同一种行首；状态画在整圈边框上（styles/statusRing.css）。 */
 .ac-kind { position: relative; flex: none; width: 14px; height: 14px; }
 .ac-kind .wb-ico { width: 14px; height: 14px; color: var(--ink-2); }
-.ac-kind .ac-dot { position: absolute; right: -3px; bottom: -3px; width: 7px; height: 7px; box-shadow: 0 0 0 1.5px var(--paper-2); }
-.ac-kind .ac-dot[data-state="waiting"]::after { inset: -3px; }
-.ac-item-row:hover .ac-kind .ac-dot, .ac-item.on .ac-kind .ac-dot { box-shadow: 0 0 0 1.5px var(--paper-3); }
-.ac-kind .ac-dot[data-state="done"], .ac-kind .ac-dot[data-state="failed"], .ac-kind .ac-dot[data-state="cancelled"] { background: var(--paper-2); }
 /* 行动卡片第二、三行与第一行的名字对齐（让出行首类型图标的宽度）。 */
 .ac-task-row .ac-item-meta, .ac-task-row .ac-item-sub, .ac-task-row .ac-item-src { padding-left: 21px; }
 .ac-dot[data-state="idle"] { background: var(--ink-faint); }

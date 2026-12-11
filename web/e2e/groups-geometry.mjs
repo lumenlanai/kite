@@ -1,4 +1,4 @@
-// 群聊几何与对比度门（B1-D 设计 §7）：真浏览器里打开左栏的群聊卡片和群聊页，
+// 群聊几何与对比度门：真浏览器里打开左栏的群聊卡片和群聊页，
 // ① 提示用浮层、不占位：发言失败弹出提示前、弹出时、消失后，左栏卡片、页头、消息区、输入区、成员行与右栏各块的位置与高度都不变；
 // ② 你发的话靠右、Esc 收起成员菜单；
 // ③ 浅色与深色下，新增文字对底色的对比度 ≥ 4.5（不含禁用的控件）。
@@ -116,6 +116,26 @@ for (const theme of ['light', 'dark']) {
     await page.screenshot({ path: path.join(out, `${theme}-menu.png`) })
     await page.keyboard.press('Escape')
     await page.getByTestId('group-member-menu').waitFor({ state: 'detached', timeout: 5000 })
+
+    // 状态边框：它是叠加层，隐藏前后宿主的位置与高度不变；三种颜色对卡片底色 ≥ 3:1；减少动态效果时工作中那一圈没有动画。
+    const ringCount = await page.evaluate(() => document.querySelectorAll('.kring').length)
+    check(ringCount >= 3, `${theme}: 状态边框太少 ${ringCount}`)
+    const hosts = () => page.evaluate(() => [...document.querySelectorAll('.kring')].map((e) => { const r = e.parentElement.getBoundingClientRect(); return [r.top, r.height, r.left, r.width].map((v) => +v.toFixed(1)) }))
+    const withRing = JSON.stringify(await hosts())
+    await page.addStyleTag({ content: '.kring { display: none !important }' })
+    check(JSON.stringify(await hosts()) === withRing, `${theme}: 状态边框把宿主的位置或高度挤动了`)
+    const ringLum = await page.evaluate(() => {
+      const L = (c) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 }; return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]) }
+      const rgb = (v) => { const probe = document.createElement('i'); probe.style.color = v; document.body.append(probe); const m = getComputedStyle(probe).color.match(/[\d.]+/g).map(Number); probe.remove(); return m }
+      const bg = rgb(getComputedStyle(document.querySelector('.gc-item')).backgroundColor === 'rgba(0, 0, 0, 0)' ? 'var(--paper-2)' : getComputedStyle(document.querySelector('.gc-item')).backgroundColor)
+      return Object.fromEntries(['--azure-ink', '--gold-ink', '--vermilion'].map((v) => { const a = L(rgb(`var(${v})`)); const b = L(bg); return [v, +((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)).toFixed(2)] }))
+    })
+    for (const [v, ratio] of Object.entries(ringLum)) check(ratio >= 3, `${theme}: ${v} 对卡片底色的对比度 ${ratio} < 3`)
+    await page.addStyleTag({ content: '.kring { display: block !important }' })
+    check(await page.evaluate(() => getComputedStyle(document.querySelector('.kring[data-ring="run"]')).animationName !== 'none'), `${theme}: 工作中的边框没有动画`)
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    check(await page.evaluate(() => getComputedStyle(document.querySelector('.kring[data-ring="run"]')).animationName === 'none'), `${theme}: 减少动态效果下边框仍有动画`)
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
 
     // 对比度。
     const rs = await page.evaluate(contrasts, NEW_ELEMENTS)
