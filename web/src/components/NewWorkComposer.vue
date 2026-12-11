@@ -89,6 +89,8 @@ const emit = defineEmits<{
   showList: []
   // 点了小标签上的「需更新」：上层带去设备页的更新确认。
   updateMachine: [machineId: string]
+  // 智能体菜单底部「群聊」：请上层打开建群弹框（群聊和终端放在一起，都不是开一个智能体会话）。
+  createGroup: []
 }>()
 
 const fleet = useFleetStore()
@@ -992,7 +994,7 @@ const taskHint = computed(() => {
 type Key = 'project' | 'machine' | 'dir' | 'agent' | 'approval' | 'profile'
 interface Item { id: string; label: string; sub?: string; on?: boolean; off?: boolean; icon?: string; act: () => void; mono?: boolean }
 interface Section { head?: string; items: Item[] }
-interface Menu { search?: string; sections: Section[]; foot?: Item }
+interface Menu { search?: string; sections: Section[]; foot?: Item; foot2?: Item }
 
 const open = ref<'' | Key>('')
 const modelOpen = ref(false)
@@ -1122,6 +1124,8 @@ const menus = computed<Record<Key, Menu>>(() => ({
       })),
     }],
     foot: { id: 'shell', label: t('nwc.terminal'), icon: 'monitor', on: isShell.value, act: () => { termKind.value = 'shell'; guideVendor.value = null; close() } },
+    // 群聊和终端放在一起：都不是开一个智能体会话。这个部署没有群聊就不出现。
+    ...(ctrCaps.groups ? { foot2: { id: 'group', label: t('groups.newEntry'), icon: 'group', act: () => { close(); emit('createGroup') } } } : {}),
   },
   approval: {
     sections: [{
@@ -1316,6 +1320,9 @@ watch(() => props.prefill, (v) => {
                 <i v-if="cur.foot.on" class="wb-ico nwc-check" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></i>
               </button>
             </template>
+            <button v-if="cur.foot2" type="button" class="nwc-opt" :data-testid="`nwc-foot-${cur.foot2.id}`" @click="cur.foot2.act()">
+              <i v-if="cur.foot2.icon" class="wb-ico" :style="{ '--src': `url(/icons/wb/${cur.foot2.icon}.svg)` }" aria-hidden="true"></i><span class="nwc-opt-l">{{ cur.foot2.label }}</span>
+            </button>
           </template>
         </AnchoredPopover>
       </span>
@@ -1330,6 +1337,10 @@ watch(() => props.prefill, (v) => {
         </AnchoredPopover>
       </span>
       <span class="nwc-gap"></span>
+      <!-- 群聊入口：和「代号」并排，一点就进两步开群；智能体菜单底部也有同一个入口。这个部署没有群聊就不出现。 -->
+      <button v-if="ctrCaps.groups" type="button" class="nwc-chip" :disabled="busy" data-testid="nwc-chip-group" @click="emit('createGroup')">
+        <i class="wb-ico" style="--src: url(/icons/wb/group.svg)" aria-hidden="true"></i><span class="nwc-t">{{ t('groups.newEntry' as MessageKey) }}</span>
+      </button>
       <button v-if="launchAllowed" type="button" class="nwc-chip" :class="{ on: codenameOn }" :disabled="busy" :aria-expanded="codenameOn" data-testid="nwc-chip-codename" @click="codenameOn = !codenameOn">
         <i class="wb-ico" style="--src: url(/icons/wb/tag.svg)" aria-hidden="true"></i><span class="nwc-t">{{ codenameOn && codename.trim() ? t('nwc.codenameOn', { name: codename.trim() }) : t('nwc.codename') }}</span>
       </button>

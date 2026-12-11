@@ -17,6 +17,10 @@ import { pageHeadNoticeKey } from './pageHeadNotice'
 import { useAgentWorkStore, agentWorkStatus, groupAlive, groupHasNoSession, groupEndable, isPlainSession, type WorkGroup } from '../../stores/agentWork'
 import { canUpgrade } from '../../util/sessionCodename'
 import { t, type MessageKey } from '../../i18n'
+import { useFleetStore } from '../../stores/fleet'
+import { useGroupsStore } from '../../stores/groups'
+import { useWebCapsStore } from '../../stores/webCaps'
+import { sessionLabel } from '../../util/format'
 
 const props = defineProps<{ group: WorkGroup; sessionId: string }>()
 const emit = defineEmits<{ select: [string]; changed: [] }>()
@@ -39,6 +43,16 @@ const noSession = computed(() => groupHasNoSession(props.group))
 const alive = computed(() => groupAlive(props.group))
 const mainSession = computed(() => props.group.main ?? props.group.sessions[0])
 const title = computed(() => props.group.name)
+// 拉进群聊：以当前这个对话作为第一位成员，进两步开群（写话题、回车）。这个部署没有群聊就不出现。
+const fleet = useFleetStore()
+const groups = useGroupsStore()
+const caps = useWebCapsStore()
+const groupSeed = computed(() => props.group.sessions.find((x) => x.id === props.sessionId) ?? props.group.sessions[0] ?? null)
+function toGroup() {
+  const s = groupSeed.value
+  if (!s) return
+  groups.openQuick({ key: `s_${s.id}`, label: sessionLabel(s), vendor: s.vendor || s.agent || '', machine: fleet.machineLabel(s.machineId) || s.machineId, sessionId: s.id, at: { machineId: s.machineId, agent: s.agent ?? '' } })
+}
 const status = computed(() => {
   const s = mainSession.value
   return s ? agentWorkStatus(s) : 'ended'
@@ -98,6 +112,9 @@ watch(history, (v) => { if (!v && tab.value === 'story') tab.value = 'talk' })
       <WbTabs :items="tabs" :model-value="tab" @update:model-value="(k: string) => (tab = k as typeof tab)" />
       <span ref="noticeHost" class="lap-notice" data-testid="lap-notice"></span>
       <span class="r">
+        <button v-if="caps.groups && alive && groupSeed" type="button" class="wb-btn lap-togroup" data-testid="lap-to-group" @click="toGroup">
+          <i class="wb-ico" style="--src: url(/icons/wb/group.svg)" aria-hidden="true"></i>{{ t('groups.toGroup' as MessageKey) }}
+        </button>
         <button v-if="upgradable" type="button" class="wb-btn lap-upgrade" data-testid="lap-upgrade" :title="t('actionNav.upgrade.entryTitle')" @click="upgrading = true">{{ t('actionNav.upgrade.entry') }}</button>
         <template v-if="endable">
           <PlainSessionEnd v-if="plain" :task-id="group.taskId!" @ended="onEnded" />
@@ -139,6 +156,8 @@ watch(history, (v) => { if (!v && tab.value === 'story') tab.value = 'talk' })
 .lap { height: 100%; width: 100%; min-width: 0; }
 .lap-head { flex-wrap: wrap; row-gap: 8px; }
 .lap-head .r { flex-wrap: wrap; }
+.lap-togroup { display: inline-flex; align-items: center; gap: 6px; }
+.lap-togroup .wb-ico { width: 14px; height: 14px; }
 .lap-title { min-width: 0; max-width: 24ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 18px !important; font-weight: 700 !important; letter-spacing: .01em; }
 .lap-dot { position: relative; flex: none; box-sizing: border-box; width: 9px; height: 9px; border-radius: 50%; background: var(--azure); }
 /* 没有对话：静止的点，不呼吸 */

@@ -14,6 +14,7 @@ import MeterRing from '../MeterRing.vue'
 import SessionLaneTag from './SessionLaneTag.vue'
 import { agentWorkLabel, agentWorkStatus, contextRatio, contextLevel, formatTokens, isLightGroup, isPlainSession, type WorkGroup } from '../../stores/agentWork'
 import { useFleetStore } from '../../stores/fleet'
+import { useGroupsStore } from '../../stores/groups'
 import { useHandoffStore } from '../../stores/handoff'
 import { useSessionStore } from '../../stores/session'
 import { kite } from '../../api/ws'
@@ -42,6 +43,9 @@ const emit = defineEmits<{ select: [string]; rename: [] }>()
 const sh = computed(() => sessionHeaderMessages[locale.value])
 const fleet = useFleetStore()
 const handoff = useHandoffStore()
+const groupsStore = useGroupsStore()
+// 这条对话是哪个群的成员：元信息行里多一枚小标，点开就是那个群（群聊没开通或不在任何群里时不出现）。
+const inGroups = computed(() => groupsStore.list.filter((x) => x.members.some((m) => m.sessionId === props.session.id)))
 const sessionStore = useSessionStore()
 
 const status = computed(() => agentWorkStatus(props.session))
@@ -221,6 +225,9 @@ const showConcurrency = computed(() => showGrant.value && (!!props.group.codenam
         <button v-if="dir" type="button" class="ch-mi ch-dir" :title="`${dir}\n${sh.copyDir}`" :aria-label="`${sh.copyDir}${sh.colon}${dir}`" data-testid="companion-head-dir" @click="copyDir">
           <i class="wb-ico" style="--src: url(/icons/wb/folder.svg)" aria-hidden="true"></i><span class="ch-dir-t">{{ dirTail }}</span>
         </button>
+        <router-link v-for="x in inGroups" :key="x.groupId" class="ch-mi ch-group" :to="{ path: '/actions', query: { group: x.groupId } }" :title="t('groups.head.inGroup', { name: x.name })" data-testid="companion-head-group">
+          <i class="wb-ico" style="--src: url(/icons/wb/group.svg)" aria-hidden="true"></i><span class="ch-group-t">{{ t('groups.head.inGroup', { name: x.name }) }}</span>
+        </router-link>
         <ActionGrantChip v-if="showGrant" :task-id="group.taskId!" :member-count="group.sessions.length" />
         <ActionConcurrencyChip v-if="showConcurrency" :task-id="group.taskId!" :running="group.runningMembers" :starting="group.startingMembers" :member-count="group.sessions.length" />
         <span v-if="notice && !noticeInPage" class="ch-notice" :title="notice" data-testid="companion-notice">
@@ -393,6 +400,9 @@ const showConcurrency = computed(() => showGrant.value && (!!props.group.codenam
 .ch-dir { font: inherit; color: inherit; background: none; border: 0; padding: 1px 3px; margin: 0 -3px; border-radius: 4px; cursor: copy; flex: 0 4 auto; }
 .ch-dir:hover { color: var(--azure); background: var(--azure-wash); }
 .ch-dir:focus-visible { outline: 2px solid var(--azure); outline-offset: 1px; }
+.ch-group { color: inherit; text-decoration: none; }
+.ch-group:hover { color: var(--ink); }
+.ch-group-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 24ch; }
 .ch-dir-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; max-width: 28ch; }
 /* 模型与思考深度：窄处先于目录收短，省略号截断，悬停看全称。 */
 .ch-model { flex: 0 4 auto; min-width: 7em; }
