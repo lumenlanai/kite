@@ -94,7 +94,7 @@ func TestEndTopicMinutesToDraftAndPlan(t *testing.T) {
 			if draft.ActionID == "" || draft != replay {
 				t.Fatalf("draft = %+v, replay = %+v", draft, replay)
 			}
-			goal := api.request(groupTestOwner, http.MethodGet, "/v1/tasks/"+draft.ActionID+"/docs/download?"+url.Values{"path": {"目标.md"}}.Encode(), nil)
+			goal := api.request(groupTestOwner, http.MethodGet, "/v1/tasks/"+draft.ActionID+"/docs/download?"+url.Values{"path": {"目标.md"}, "version": {"1"}}.Encode(), nil)
 			if goal.Code != http.StatusOK || !strings.Contains(goal.Body.String(), markdown) {
 				t.Fatalf("draft goal does not carry the minutes: %d %s", goal.Code, goal.Body)
 			}

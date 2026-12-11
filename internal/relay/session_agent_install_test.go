@@ -174,8 +174,10 @@ func TestSessionAgentInstallTools(t *testing.T) {
 		}
 		return approval
 	}
-	if approval := pendingDecision("s-attended", "plain"); approval.TaskID != "" {
-		t.Fatalf("plain conversation's card is tied to an action: %+v", approval)
+	// A plain conversation's card follows the conversation's own action, never the host's.
+	approval := pendingDecision("s-attended", "plain")
+	if plain, _ := a.sessions.Get("s-attended"); approval.TaskID != plain.TaskID || approval.TaskID == head.ID {
+		t.Fatalf("plain conversation's card = %+v, conversation action %q", approval, plain.TaskID)
 	}
 	if approval := pendingDecision("s-host", "host"); approval.TaskID != head.ID || approval.Payload.Host != "s-host" {
 		t.Fatalf("main conversation's card = %+v", approval)
