@@ -10,7 +10,6 @@ import { newKey } from '../util/idempotencyKey'
 import { config, ecoProductUrl } from '../api/config'
 import { useWebCapsStore } from '../stores/webCaps'
 import { OpsApiError, opsApi, opsErrorText } from '../api/ops'
-import { useDecisionsStore } from '../stores/decisions'
 import { HEALTH_KEY, RISK_KEY, lt, opsList, opsMoney, opsTime, vaultParams } from '../util/opsFormat'
 import type { OpsBilling, OpsCallView, OpsCatalogEntry, OpsConnection, OpsKindCount, OpsProvide, OpsResources, OpsResource, OpsResourceAction } from '../wire/events'
 import { OPS_NAV_KEY } from '../components/ops/opsEntry'
@@ -32,7 +31,6 @@ const props = defineProps<{ scopeOptions?: ScopeOption[] }>()
 
 const router = useRouter()
 const route = useRoute()
-const decisions = useDecisionsStore()
 const dock = useTerminalDockStore()
 
 const conns = ref<OpsConnection[]>([])
@@ -235,7 +233,6 @@ watch(() => route.query.connect, (id) => {
 function onConnected() {
   void load(true)
   if (!fromCard.value) return
-  decisions.forget(fromCard.value)
   toast(t('ops.add.toast.askerTold'))
   fromCard.value = ''
 }
