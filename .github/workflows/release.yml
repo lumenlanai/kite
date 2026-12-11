@@ -23,7 +23,16 @@ env:
   GOWORK: 'off'
 
 jobs:
+  release-lines:
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/release-lines.yml
+    with:
+      version: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
   build:
+    needs: release-lines
     permissions:
       contents: write
     runs-on: ubuntu-24.04
@@ -155,7 +164,7 @@ jobs:
           fi
 
   sign:
-    needs: build
+    needs: [build, release-lines]
     permissions:
       contents: write
     environment: release
@@ -209,4 +218,5 @@ jobs:
       - name: Publish verified release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release edit "$RELEASE_TAG" --draft=false
+          LATEST: ${{ needs.release-lines.outputs.latest }}
+        run: gh release edit "$RELEASE_TAG" --draft=false --latest="$LATEST"

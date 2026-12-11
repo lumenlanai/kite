@@ -1,0 +1,18 @@
+/* 对话页与群聊页共用的主区骨架：左边是对话区，右边是可收起的右栏。
+   右栏展开宽 clamp(280px, 24%, 340px)，收起成 44px 的 rail；容器宽 ≤ 760 时展开的右栏改为浮在对话区右侧，rail 改为 40px。
+   对话栏本身的宽度与留白在 components/chat/chatColumn.ts。 */
+.conv-body { position: relative; flex: 1 1 auto; min-height: 0; display: flex; container-type: inline-size; container-name: convbody; }
+.conv-aside { flex: none; width: clamp(280px, 24%, 340px); min-height: 0; }
+.conv-aside[data-collapsed='1'] { width: 44px; }
+@container convbody (max-width: 760px) {
+  .conv-aside:not([data-collapsed='1']) {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 4;
+    width: min(320px, 92%);
+    box-shadow: -14px 0 30px -18px rgba(var(--shadow-rgb), 0.6);
+  }
+  .conv-aside[data-collapsed='1'] { width: 40px; }
+}

@@ -244,7 +244,7 @@ type codexProtoLaunch struct {
 // args 是云鸢为这把 codex 拼好的完整全局参数（MCP 注入、权限档、模型、思考深度、构建缓存…）；
 // serverEnv 是原先交给终端进程的注入环境（MCP 会话密钥、构建缓存目录等）——命令与 MCP 服务现在由
 // app-server 起，所以这些值只进 app-server，终端进程不再拿到它们。
-func (p *ProcSupervisor) startCodexProto(sessionID string, bin string, prefix, args []string, workspace string, strictReadOnly bool, resumeKey string, serverEnv []string, autoTitle bool) (codexProtoLaunch, error) {
+func (p *ProcSupervisor) startCodexProto(sessionID string, bin string, prefix, args []string, workspace string, strictReadOnly bool, resumeKey string, serverEnv []string, autoTitle, versionUnverified bool) (codexProtoLaunch, error) {
 	split, err := splitCodexLaunchArgs(stripCodexSubcommand(args), codexHomeDir(userHome()))
 	if err != nil {
 		return codexProtoLaunch{}, err
@@ -270,7 +270,7 @@ func (p *ProcSupervisor) startCodexProto(sessionID string, bin string, prefix, a
 	}
 	launch := codexAppServerLaunch{
 		Bin: bin, Prefix: prefix, Args: server,
-		Env: envWithPWD(append(ptyEnv(), serverEnv...), workspace), Dir: workspace, Sock: sock,
+		Env: envWithPWD(append(ptyEnv(), serverEnv...), workspace), Dir: workspace, Sock: sock, VersionUnverified: versionUnverified,
 		// MCP 桥由 app-server 拉起（会话密钥也只交给它），身份的进程树根就是它；
 		// 断线重起换了进程，根跟着换。终端随后起，那次登记不改根。
 		OnStart: func(pid int) { p.mcpIdentities.rebindPID(sessionID, pid) },

@@ -97,3 +97,19 @@ describe('DSR Go / TypeScript contract v1', () => {
     expect(DAEMON_GENERATION_PREFIX).toBe('d:')
   })
 })
+
+describe('group wire', () => {
+  const group = JSON.parse(readFileSync(resolve(process.cwd(), '../contracts/group-wire-v1.json'), 'utf8')) as { structures: Record<string, { fields: Record<string, Field> }> }
+  // meta 是 Record<string, string>：别名类型不能按符号名比，直接取编译器写出的类型文本。
+  const groupShape = (type: ts.Type): string => (checker.getNonNullableType(type).aliasSymbol?.name === 'Record' ? checker.typeToString(checker.getNonNullableType(type)) : shape(type))
+  it('every group structure matches Go field by field, and group.event is a registered frame', () => {
+    expect(literals('WireType')).toContain('group.event')
+    for (const [name, expected] of Object.entries(group.structures)) {
+      const fields: Record<string, Field> = {}
+      for (const symbol of exportedType(name).getProperties()) {
+        fields[symbol.name] = { type: groupShape(checker.getTypeOfSymbolAtLocation(symbol, symbol.valueDeclaration ?? source)), optional: !!(symbol.flags & ts.SymbolFlags.Optional) }
+      }
+      expect(fields, `${name} field contract mismatch`).toEqual(expected.fields)
+    }
+  })
+})

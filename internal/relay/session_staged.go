@@ -135,6 +135,12 @@ func (a *App) stagedDispatch(ctx context.Context, sid string, m stagedq.Message,
 		}
 	}
 	source := stagedSource(m)
+	if source == "group" {
+		origin = &wire.DeliveryOrigin{Kind: wire.OriginGroup}
+		if whenBusy == "" {
+			whenBusy = "queue"
+		}
+	}
 	expand := m.ExpandMentions
 	if source == stagedSourceMCPInput {
 		source = "mcp"
@@ -230,6 +236,9 @@ func (a *App) stagedView(sid string, l stagedq.List) wire.StagedList {
 			if s, ok := a.sessions.Get(m.From); ok {
 				it.FromName, it.FromRole = a.sessionDisplayTitle(s), string(s.ActionRole)
 			}
+		}
+		if stagedSource(m) == "group" {
+			it.FromName = a.groupStagedName(sid, m.ID)
 		}
 		v.Items = append(v.Items, it)
 	}

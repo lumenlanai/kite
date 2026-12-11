@@ -52,3 +52,115 @@ func TestUsageLedgerFlushFitsWhenEveryWindowIsAlreadyEmpty(t *testing.T) {
 		t.Fatal("腾出过记录，账本却没标 partial")
 	}
 }
+
+func TestWithdrawnUsageCapabilityDoesNotBlockSessionDone(t *testing.T) {
+	link := newDMTestLink(t)
+	box := link.currentEventOutbox()
+	link.eventEpoch.Store(1)
+	link.onDMHelloAck(wire.HelloAck{OK: true, Caps: []string{wire.CapDaemonEventAck, wire.CapSessionUsageSummary}})
+	usage, err := wire.NewFrame(wire.TypeSessionUsage, wire.SessionUsage{
+		SessionID: "s", NativeSessionID: "native", EventID: "message", Kind: "message",
+		Source: "claude.transcript", Usage: &wire.Usage{InputTokens: 13, OutputTokens: 5}, At: time.Now().UTC(),
+	})
+	if err != nil || !link.emitCritical(usage) {
+		t.Fatalf("record native usage: %v", err)
+	}
+	done, err := wire.NewFrame(wire.TypeSessionDone, wire.SessionDone{SessionID: "s", Code: "ok"})
+	if err != nil || !link.emitCritical(done) {
+		t.Fatalf("enqueue session.done: %v", err)
+	}
+	first, ok := box.nextEligible(1, true, true)
+	if !ok || first.Type != wire.TypeSessionUsageSummary {
+		t.Fatalf("first deliverable with capability: %s (%v)", first.Type, ok)
+	}
+	box.MarkSent(first.DeliveryID, 1)
+
+	link.resetDMConnection()
+	link.eventEpoch.Store(2)
+	if head, ok := box.nextEligible(2, true, true); !ok || head.DeliveryID != first.DeliveryID {
+		t.Fatalf("summary must remain in journal until hello.ack: %+v (%v)", head, ok)
+	}
+	link.onDMHelloAck(wire.HelloAck{OK: true, Caps: []string{wire.CapDaemonEventAck}})
+	eventually(t, "session.done eligible after capability withdrawal", func() bool {
+		head, ok := box.nextEligible(2, true, link.dmCanSendUsage())
+		return ok && head.Type == wire.TypeSessionDone && head.SessionSeq == first.SessionSeq+1
+	})
+
+	var final wire.SessionUsageReport
+	if err := first.Decode(&final); err != nil {
+		t.Fatal(err)
+	}
+	link.dmUsage.mu.Lock()
+	record := *link.dmUsage.disk.Records[final.NativeSessionID]
+	link.dmUsage.mu.Unlock()
+	if !record.Rejected || record.Report.Coverage != "partial" || record.Report.Revision != final.Revision+1 {
+		t.Fatalf("withdrawn summary record: rejected=%v report=%+v", record.Rejected, record.Report)
+	}
+}
+
+func TestACPTurnUsageEntersLedger(t *testing.T) {
+	link := newDMTestLink(t)
+	link.dmUsage.summaryCap.Store(true)
+	rig := newSendNowRig(t, "deepseek-harness", "0.0.1", dshHooks{})
+	rig.link.sup.emitCritical = link.emitCritical
+	rig.s.mu.Lock()
+	rig.s.turnArbiter = rig.link.sup.sessionTurnArbiter(rig.s.id, rig.s.vendor)
+	rig.s.mu.Unlock()
+	rig.s.outMu.Lock()
+	rig.s.rawEmit = func(frame wire.Frame) {
+		if frame.Type == wire.TypeSessionDone {
+			_ = link.emitCritical(frame)
+		}
+		rig.out.emit(frame)
+	}
+	rig.s.outMu.Unlock()
+
+	request := rig.open()
+	rig.fromAgent(map[string]any{"id": request.ID, "result": map[string]any{
+		"stopReason": "end_turn", "usage": map[string]int{
+			"inputTokens": 20000, "outputTokens": 2090, "cachedReadTokens": 1500,
+			"cachedWriteTokens": 500, "totalTokens": 24090,
+		},
+	}})
+	box := link.currentEventOutbox()
+	eventually(t, "ACP turn.done in the durable outbox", func() bool {
+		box.mu.Lock()
+		defer box.mu.Unlock()
+		for _, entry := range box.disk.Entries {
+			if entry.Frame.Type == wire.TypeTurnDone {
+				return true
+			}
+		}
+		return false
+	})
+	if err := rig.s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	box.mu.Lock()
+	entries := append([]eventOutboxEntry(nil), box.disk.Entries...)
+	box.mu.Unlock()
+	if len(entries) < 3 {
+		t.Fatalf("expected turn.done, final summary and session.done in journal, got %d entries", len(entries))
+	}
+	turn := entries[len(entries)-3].Frame
+	summary := entries[len(entries)-2].Frame
+	done := entries[len(entries)-1].Frame
+	if turn.Type != wire.TypeTurnDone || summary.Type != wire.TypeSessionUsageSummary ||
+		done.Type != wire.TypeSessionDone || summary.SessionSeq+1 != done.SessionSeq {
+		t.Fatalf("last events in journal: %s, %s, %s", turn.Type, summary.Type, done.Type)
+	}
+	var completed wire.TurnDone
+	wantUsage := wire.Usage{InputTokens: 20000, OutputTokens: 2090, CacheReadTokens: 1500, CacheCreationTokens: 500}
+	if err := turn.Decode(&completed); err != nil || completed.Usage == nil || *completed.Usage != wantUsage {
+		t.Fatalf("ACP turn.done usage: %+v, %v", completed.Usage, err)
+	}
+	var report wire.SessionUsageReport
+	if err := summary.Decode(&report); err != nil {
+		t.Fatal(err)
+	}
+	wantTokens := wire.UsageTokens{Input: 20000, Output: 2090, CacheRead: 1500, CacheWrite: 500}
+	if report.Source != "daemon.turn" || report.SessionID != rig.s.id || report.NativeSessionID != rig.s.id ||
+		!report.Final || report.Messages != 1 || report.Tokens != wantTokens {
+		t.Fatalf("final report lost ACP turn usage: %+v", report)
+	}
+}

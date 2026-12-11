@@ -24,6 +24,7 @@ import type {
   SessionKind,
   SessionPurpose,
   SessionPhaseValue,
+  SessionPermissionSwitch,
   SessionTransport,
   LastCommand,
   TerminalTarget,
@@ -324,6 +325,8 @@ export interface Session {
   switchModel?: SwitchModelAbility // 能不能在对话中途换模型 / 深度；缺省 = 不能（老服务端不给）
   pendingSwitch?: SwitchRequest // 排队或正在生效的那一次
   lastSwitch?: SwitchRequest // 最近一次已有结果的
+  /** 正在换模式时才有（relay 热状态）；有了结论就不再带。 */
+  permissionSwitch?: SessionPermissionSwitch
   /** 启动深度的确认进度（OpenCode）：requested 等确认 / confirmed 已读回实际档位 / rejected 这个模型没有这一档。OpenCode 的实际值取 runtimeOptions.effort（`effort` 只是启动时的请求值）。缺失 = 不显示，不猜。 */
   effortState?: 'requested' | 'confirmed' | 'rejected'
   /** 云鸢工具有没有接上这个会话：false = 没接上；缺失 = 还没读回，不显示。 */

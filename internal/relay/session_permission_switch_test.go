@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/stagedq"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -101,8 +103,7 @@ func TestPermissionSwitchReliableOrdering(t *testing.T) {
 			now := time.Now()
 			var advance atomic.Int64
 			a.sessions.now = func() time.Time { return now.Add(time.Duration(advance.Load())) }
-			done := make(chan error, 1)
-			go func() { done <- a.switchSessionPermission(t.Context(), resumeTestOwner, resumeTestSID, "auto") }()
+			done := switchOutcome(t, a)
 			receiveResumeFixtureFrame(t, conn, wire.TypeSessionKill)
 			original, _ := a.sessions.Get(resumeTestSID)
 			runID := ""
@@ -201,7 +202,7 @@ func requireSwitchResult(t *testing.T, done <-chan error, code string) {
 	t.Helper()
 	select {
 	case err := <-done:
-		if err == nil || err.Error() != code {
+		if code == "" && err != nil || code != "" && (err == nil || err.Error() != code) {
 			t.Fatalf("switch result = %v; want %s", err, code)
 		}
 	case <-time.After(time.Second):
@@ -245,15 +246,17 @@ func TestSecretModeSwitchResumesSession(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		failures int
-		status   int
 		code     string
-	}{{"switch", 0, 200, ""}, {"revert", 1, 409, "switch_reverted"}, {"ended", 2, 409, "switch_failed_ended"}} {
+		notice   string
+	}{{"switch", 0, "", "secret.notice.mode_switched"}, {"revert", 1, "switch_reverted", "secret.notice.mode_reverted"}, {"ended", 2, "switch_failed_ended", ""}} {
 		t.Run(tc.name, func(t *testing.T) {
 			const owner, machine, sid, cardID = "owner", "m-switch", "s-switch", "sm_switch"
 			a := newTestApp()
 			a.plugins = append(a.plugins, permissionSwitchTestPlugin{app: a})
 			dc := seedOwnedMachine(a, owner, machine, "")
 			dc.sessionResumeModeCap = true
+			web := fakeWebConn(owner, false)
+			a.hub.addWeb(web)
 			a.registry.Connect(machine, "fixture", "~/work", []AgentInfo{{Name: "claude", Installed: true, RunIDEcho: true, Caps: &wire.AgentCaps{Resume: true, SecretModes: []string{"auto"}}}}, MachineScope{})
 			mustStartLegacySessionFixture(a.sessions, wire.SessionStarted{SessionID: sid, MachineID: machine, StartedBy: owner, Agent: "claude", Vendor: "claude-code", Workspace: "~/work", TUI: true, PermissionMode: "bypassPermissions"})
 			if _, _, err := a.recordReviewDecision(t.Context(), owner, wire.ReviewRequest{ReqID: cardID, Question: "Change mode", Persistent: true}, "", ""); err != nil {
@@ -269,13 +272,26 @@ func TestSecretModeSwitchResumesSession(t *testing.T) {
 			}
 			router := decisionChoiceRouter(a, owner)
 			done := make(chan int, 1)
-			go func() {
-				reply := postDecisionChoice(t, router, cardID, "secret_mode.switch:auto")
-				if tc.code != "" && !strings.Contains(reply.Body.String(), tc.code) {
-					t.Errorf("unexpected switch error: %s", reply.Body)
+			go func() { done <- postDecisionChoice(t, router, cardID, "secret_mode.switch:auto").Code }()
+			// C1：答复在受理后立即返回，daemon 还没回 session.done。
+			select {
+			case code := <-done:
+				if code != http.StatusOK {
+					t.Fatalf("decision status %d before the switch finished", code)
 				}
-				done <- reply.Code
-			}()
+			case <-time.After(2 * time.Second):
+				t.Fatal("answer waited for the switch to finish")
+			}
+			if row, _, _ := a.decisions.GetDecision(t.Context(), owner, cardID); row.Status != decisionAnswered {
+				t.Fatalf("decision state %s right after acceptance", row.Status)
+			}
+			if sw, ok := nextPermissionSwitchFrame(t, web, time.Second); !ok || sw.State != wire.PermissionSwitchSwitching || sw.Mode != "auto" || sw.From != "bypassPermissions" || sw.SwitchID == "" {
+				t.Fatalf("switching frame = %+v, %v", sw, ok)
+			}
+			// C8：切换中，智能体读到的会话快照带 permissionSwitch。
+			if view, _ := a.Sessions().GetSession(sid); view.PermissionSwitch == nil || view.PermissionSwitch.State != wire.PermissionSwitchSwitching {
+				t.Fatalf("snapshot during switch = %+v", view.PermissionSwitch)
+			}
 			next := func(wanted wire.Type) wire.Frame {
 				t.Helper()
 				timeout := time.After(4 * time.Second)
@@ -310,25 +326,29 @@ func TestSecretModeSwitchResumesSession(t *testing.T) {
 				}
 				a.handleDaemonFrame(machine, mustFrame(t, wire.TypeSessionStarted, wire.SessionStarted{RunID: resume.RunID, RequestID: resume.RequestID, SessionID: sid, MachineID: machine, StartedBy: owner, Agent: "claude", Vendor: "claude-code", Workspace: "~/work", TUI: true, PermissionMode: string(mode)}))
 			}
-			select {
-			case code := <-done:
-				if code != tc.status {
-					t.Fatalf("decision status %d, want %d", code, tc.status)
-				}
-			case <-time.After(5 * time.Second):
-				t.Fatal("decision did not finish")
+			// C2：恰好一个终态帧，码正确。
+			wantState := map[bool]string{true: wire.PermissionSwitchSwitched, false: wire.PermissionSwitchFailed}[tc.code == ""]
+			if sw, ok := nextPermissionSwitchFrame(t, web, 5*time.Second); !ok || sw.State != wantState || sw.Code != tc.code || sw.SwitchID != kill.RequestID {
+				t.Fatalf("terminal frame = %+v, %v; want %s %q", sw, ok, wantState, tc.code)
+			}
+			if extra, ok := nextPermissionSwitchFrame(t, web, time.Second); ok {
+				t.Fatalf("second switch frame: %+v", extra)
+			}
+			if view, _ := a.Sessions().GetSession(sid); view.PermissionSwitch != nil {
+				t.Fatalf("snapshot still switching: %+v", view.PermissionSwitch)
 			}
 			after, _ := a.stagedDo(t.Context(), sid, stagedq.Op{Kind: stagedq.OpExpire}, nil)
 			if want := map[bool]string{true: wire.StagedModeEnded, false: queued.List.Mode}[tc.name == "ended"]; after.List.Mode != want || len(after.List.Items) != 1 {
 				t.Fatalf("queued message state %q with %d items, want %q", after.List.Mode, len(after.List.Items), want)
 			}
 			rows, _ := a.deliveries.list(t.Context(), "", sid, false)
-			if notice := slices.ContainsFunc(rows, func(d sessionDelivery) bool { return strings.HasPrefix(d.DeliveryID, "permission-switch:") }); notice != (tc.status == 200) {
-				t.Fatalf("switch notice queued=%v", notice)
+			want := ""
+			if tc.notice != "" {
+				want = agenttext.T(agenttext.Normalize(""), tc.notice, agenttext.P{"mode": "auto", "name": ""})
 			}
-			row, _, _ := a.decisions.GetDecision(t.Context(), owner, cardID)
-			if (row.Status == decisionAnswered) != (tc.status == 200) {
-				t.Fatalf("unexpected decision state %s", row.Status)
+			notice := slices.IndexFunc(rows, func(d sessionDelivery) bool { return strings.HasPrefix(d.DeliveryID, "permission-switch:") })
+			if (notice >= 0) != (want != "") || notice >= 0 && !strings.Contains(rows[notice].Text, want) {
+				t.Fatalf("switch notice index %d in %+v, want %q", notice, rows, want)
 			}
 		})
 	}
@@ -388,8 +408,7 @@ func TestPermissionSwitchRecovery(t *testing.T) {
 	})
 	t.Run("b_resume_unavailable_preserves_original", func(t *testing.T) {
 		a, conn := newReliableResumeFixture(t)
-		done := make(chan error, 1)
-		go func() { done <- a.switchSessionPermission(t.Context(), resumeTestOwner, resumeTestSID, "auto") }()
+		done := switchOutcome(t, a)
 		var kill wire.SessionKill
 		if err := receiveResumeFixtureFrame(t, conn, wire.TypeSessionKill).Decode(&kill); err != nil {
 			t.Fatal(err)
@@ -416,6 +435,37 @@ func TestPermissionSwitchRecovery(t *testing.T) {
 		applyResumeFixtureFrame(t, a, conn, 3, wire.TypeSessionReady, wire.SessionReady{SessionID: resumeTestSID, RunID: rollback.RunID})
 		requireResumeFixtureState(t, a, wire.PhaseReady, "", false)
 	})
+	t.Run("d_stale_start_request_late_ready", func(t *testing.T) {
+		// 录制样本（12-11 生产）：首次启动 seq 210528 带 requestId、awaitReady；续接 seq 210700 带 runId、
+		// permissionMode=auto；daemon 日志里 started（02:52:13.89）到 MCP 就绪发 ready（02:52:17.15）隔约 4 秒。
+		a, conn := newReliableResumeFixture(t)
+		now := time.Now()
+		var advance atomic.Int64
+		a.sessions.now = func() time.Time { return now.Add(time.Duration(advance.Load())) }
+		mustStartLegacySessionFixture(a.sessions, wire.SessionStarted{
+			SessionID: resumeTestSID, MachineID: resumeTestMachine, StartedBy: resumeTestOwner,
+			RequestID: "mcp_c1fe72f9", AwaitReady: true, SecretReason: "permission_mode", Agent: "claude",
+			Vendor: "claude-code", Workspace: "~/work", TUI: true, PermissionMode: "bypassPermissions",
+		})
+		if original, _ := a.sessions.Get(resumeTestSID); original.StartRequestID == "" {
+			t.Fatal("fixture lost the first start request")
+		}
+		done := startFixtureSwitch(t, a, conn)
+		applyResumeFixtureFrame(t, a, conn, 1, wire.TypeSessionDone, wire.SessionDone{SessionID: resumeTestSID, Code: "killed", Resumable: true})
+		resume := receiveResumeFixtureRequest(t, conn)
+		if resume.PermissionMode != "auto" || resume.RunID == "" {
+			t.Fatalf("resume = %+v", resume)
+		}
+		admitResumeFixture(t, a, conn, 2, resume)
+		advance.Store(int64(4 * time.Second))
+		a.expireResumeRuns()
+		applyResumeFixtureFrame(t, a, conn, 3, wire.TypeSessionReady, wire.SessionReady{SessionID: resumeTestSID, RunID: resume.RunID})
+		requireSwitchResult(t, done, "")
+		if current, _ := a.sessions.Get(resumeTestSID); current.PermissionMode != "auto" || current.Phase == wire.PhasePreparing || current.EndedAt != nil {
+			t.Fatalf("session after switch: mode=%s phase=%s ended=%v", current.PermissionMode, current.Phase, current.EndedAt)
+		}
+		assertNoSwitchResume(t, conn)
+	})
 }
 
 func TestPermissionSwitchWithoutReliableACK(t *testing.T) {
@@ -431,8 +481,7 @@ func TestPermissionSwitchWithoutReliableACK(t *testing.T) {
 		Agent: "claude", Vendor: "claude-code", Workspace: "~/work", TUI: true, PermissionMode: "bypassPermissions",
 	})
 	deadlines := fakeSwitchDeadlines(a)
-	done := make(chan error, 1)
-	go func() { done <- a.switchSessionPermission(t.Context(), resumeTestOwner, resumeTestSID, "auto") }()
+	done := switchOutcome(t, a)
 	var kill wire.SessionKill
 	if err := receiveResumeFixtureFrame(t, conn, wire.TypeSessionKill).Decode(&kill); err != nil || kill.RunID != "" {
 		t.Fatalf("non-ACK mode switch kill = %+v, %v", kill, err)
@@ -504,10 +553,56 @@ func expireSwitchDeadline(t *testing.T, calls <-chan switchFixtureDeadline, budg
 
 func startFixtureSwitch(t *testing.T, a *App, conn *wsConn) <-chan error {
 	t.Helper()
-	done := make(chan error, 1)
-	go func() { done <- a.switchSessionPermission(t.Context(), resumeTestOwner, resumeTestSID, "auto") }()
+	done := switchOutcome(t, a)
 	receiveResumeFixtureFrame(t, conn, wire.TypeSessionKill)
 	return done
+}
+
+// switchOutcome 受理一次换到 auto 的切换，并按对话主人网页收到的终态帧给出结论：nil = switched，否则为 failed 的码。
+func switchOutcome(t *testing.T, a *App) <-chan error {
+	t.Helper()
+	web := fakeWebConn(resumeTestOwner, false)
+	a.hub.addWeb(web)
+	done := make(chan error, 4)
+	if err := a.switchSessionPermission(t.Context(), resumeTestOwner, resumeTestSID, "auto"); err != nil {
+		done <- err
+		return done
+	}
+	go func() {
+		for {
+			select {
+			case m := <-web.send:
+				var sw wire.SessionPermissionSwitch
+				if m.json.Type != wire.TypeSessionPermissionSwitch || m.json.Decode(&sw) != nil || sw.State == wire.PermissionSwitchSwitching {
+					continue
+				}
+				if sw.State == wire.PermissionSwitchSwitched {
+					done <- nil
+				} else {
+					done <- errors.New(sw.Code)
+				}
+			case <-t.Context().Done():
+				return
+			}
+		}
+	}()
+	return done
+}
+
+func nextPermissionSwitchFrame(t *testing.T, web *wsConn, wait time.Duration) (wire.SessionPermissionSwitch, bool) {
+	t.Helper()
+	timeout := time.After(wait)
+	for {
+		select {
+		case m := <-web.send:
+			var sw wire.SessionPermissionSwitch
+			if m.json.Type == wire.TypeSessionPermissionSwitch && m.json.Decode(&sw) == nil {
+				return sw, true
+			}
+		case <-timeout:
+			return wire.SessionPermissionSwitch{}, false
+		}
+	}
 }
 
 func receiveResumeFixtureRequest(t *testing.T, conn *wsConn) wire.SessionResume {

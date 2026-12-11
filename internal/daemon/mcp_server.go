@@ -911,6 +911,11 @@ func (s *mcpServer) fullToolsListResult(ctx context.Context) map[string]any {
 		}
 	}
 	role := s.actionRoleForSession(ctx)
+	if link, ok := s.del.(*RelayLink); ok && link.groupsCap.Load() && role == "" {
+		for _, tool := range append(sessiontools.GroupTools(), sessiontools.PlanTools()...) {
+			tools = append(tools, mcpTool{Name: tool.Name, Annotations: tool.Annotations, Description: tool.Description, InputSchema: tool.InputSchema})
+		}
+	}
 	if role == wire.ActionRoleWorker {
 		// The legacy remote_agent surface must not become a delegation bypass for
 		// an Action worker. WorkOrder-scoped extra tools can be added explicitly.
@@ -1597,6 +1602,12 @@ func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) 
 		p.Arguments = normalized
 	}
 	// 行动代号与续接（牵线 J3）：十一件工具原样转给 relay；put_action_doc 的 localPath 在本机先读成 content / 分块上传。
+	if method := sessiontools.GroupToolForMethod(p.Name); method != "" {
+		if link, ok := s.del.(*RelayLink); !ok || !link.groupsCap.Load() {
+			return s.encode(req.ID, textResult("not_offered", true), nil)
+		}
+		return s.encode(req.ID, s.callActionTool(ctx, method, p.Arguments), nil)
+	}
 	if method := sessiontools.AgentInstallToolForMethod(p.Name); method != "" {
 		if !s.localSessionCaps(ctx).canInstall {
 			return s.encode(req.ID, textResult(localSessionOnlyText(), true), nil)

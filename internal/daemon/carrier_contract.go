@@ -67,6 +67,7 @@ type Fact struct {
 	Wait       *WaitFact
 	Failure    *FailureFact
 	Usage      *wire.Usage
+	transport  wire.SessionTransport
 	Model      string
 	Effort     string
 	StopReason string // native successful stop reason, e.g. max_tokens/refusal

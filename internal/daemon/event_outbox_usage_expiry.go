@@ -6,38 +6,42 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
-// Only final usage facts have time-based retirement (D29). Terminal outcomes,
-// start barriers, restart receipts and all other reliable events still need ACK.
-func (o *eventOutbox) expireUsageSummaries(now time.Time) ([]string, error) {
+// Only final usage facts have non-ACK retirement (D29). Other reliable
+// events still require ACK.
+func (o *eventOutbox) expireUsageSummaries(now time.Time) ([]wire.Frame, error) {
+	return o.removeUsageSummaries(func(frame wire.Frame) bool {
+		var report wire.SessionUsageReport
+		return frame.Decode(&report) == nil && !report.At.IsZero() && now.Sub(report.At) >= usageLedgerRetention
+	})
+}
+
+func (o *eventOutbox) retireUsageSummaries() ([]wire.Frame, error) {
+	return o.removeUsageSummaries(func(wire.Frame) bool { return true })
+}
+
+func (o *eventOutbox) removeUsageSummaries(remove func(wire.Frame) bool) ([]wire.Frame, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.fatalErr != nil {
 		return nil, o.fatalErr
 	}
-	expired := []string{}
+	var removed []wire.Frame
 	for _, entry := range o.disk.Entries {
-		if entry.Frame.Type != wire.TypeSessionUsageSummary {
-			continue
-		}
-		var report wire.SessionUsageReport
-		if entry.Frame.Decode(&report) != nil || report.At.IsZero() {
-			continue
-		}
-		if now.Sub(report.At) >= usageLedgerRetention {
-			expired = append(expired, entry.Frame.DeliveryID)
+		if frame := entry.Frame; frame.Type == wire.TypeSessionUsageSummary && remove(frame) {
+			removed = append(removed, frame)
 		}
 	}
-	if len(expired) == 0 {
+	if len(removed) == 0 {
 		return nil, nil
 	}
-	remove := make(map[string]bool, len(expired))
-	for _, id := range expired {
-		remove[id] = true
+	ids := make(map[string]bool, len(removed))
+	for _, frame := range removed {
+		ids[frame.DeliveryID] = true
 	}
 	next := cloneEventOutboxDisk(o.disk)
 	next.Entries = next.Entries[:0]
 	for _, entry := range o.disk.Entries {
-		if !remove[entry.Frame.DeliveryID] {
+		if !ids[entry.Frame.DeliveryID] {
 			next.Entries = append(next.Entries, entry)
 		}
 	}
@@ -50,12 +54,12 @@ func (o *eventOutbox) expireUsageSummaries(now time.Time) ([]string, error) {
 		return nil, err
 	}
 	o.disk = next
-	for _, id := range expired {
-		delete(o.sentEpoch, id)
-		delete(o.restartSentAt, id)
+	for _, frame := range removed {
+		delete(o.sentEpoch, frame.DeliveryID)
+		delete(o.restartSentAt, frame.DeliveryID)
 	}
 	if len(next.Entries) == 0 {
 		o.epochPending = false
 	}
-	return expired, nil
+	return removed, nil
 }

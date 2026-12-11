@@ -17,7 +17,10 @@ type permissionSwitch struct {
 	machineID string
 	killID    string
 	original  wire.PermissionMode
+	mode      wire.PermissionMode
+	at        int64
 	killError context.CancelCauseFunc
+	settled   bool // 已发终态帧；由 permissionSwitchMu 保护
 }
 
 // Includes the daemon's 15-second preflight, process termination and delivery margin.
@@ -70,55 +73,48 @@ func (a *App) notePermissionSwitchKillFailure(machine, sid, request, code string
 	return true
 }
 
-func (a *App) switchSessionPermission(ctx context.Context, owner, sid string, mode wire.PermissionMode) (switchErr error) {
+// switchSessionPermission 只做受理：校验、占槽位、把停止指令送到 daemon 连接，然后立即返回。
+// 返回 nil 表示已受理，不表示已切换成功；结论由 finishPermissionSwitch 在后台得出，
+// 经 session.permission_switch 帧与对话自身的状态体现。
+func (a *App) switchSessionPermission(ctx context.Context, owner, sid string, mode wire.PermissionMode) error {
 	unlock := a.lockSessionLifecycle(sid)
 	session, found := a.sessions.Get(sid)
 	if !found || session.StartedBy != owner || !session.Running || session.EndedAt != nil || !a.sessionAccessibleTo(owner, sid) {
 		unlock()
 		return errors.New("session_not_found")
 	}
-	defer func() {
-		result := "ok"
-		if switchErr != nil {
-			result = sanitizeReasonCode(switchErr.Error())
-		}
-		a.audit.Log(AuditEntry{Kind: AuditSessionResume, MachineID: session.MachineID, SessionID: sid,
-			Actor: owner, Result: result, Detail: "permission_switch mode=" + string(mode)})
-	}()
+	reject := func(code string) error {
+		unlock()
+		a.auditPermissionSwitch(owner, session, mode, code)
+		return errors.New(code)
+	}
 	conn, online := a.hub.DaemonConn(session.MachineID)
 	if !online {
-		unlock()
-		return errors.New("machine_offline")
+		return reject("machine_offline")
 	}
 	caps := a.reportedDispatchCaps(session.MachineID, session.Agent)
 	if !conn.sessionResumeModeCap || caps == nil || !caps.Resume || session.PermissionMode == "" {
-		unlock()
-		return errors.New("resume_unsupported")
+		return reject("resume_unsupported")
 	}
 	if !permissionModeReceivesSecrets(caps, mode) || !wire.PermissionModeReviewed(session.Vendor, string(mode)) {
-		unlock()
-		return errors.New("mode_not_receivable")
+		return reject("mode_not_receivable")
 	}
 	// Once the stop has been sent, finish or roll it back even if the browser disconnected.
 	ctx = context.WithoutCancel(ctx)
 	killDeadline, cancelDeadline := a.withPermissionSwitchTimeout(ctx, permissionSwitchStopBudget)
-	defer cancelDeadline()
 	killCtx, cancelKill := context.WithCancelCause(killDeadline)
-	defer cancelKill(nil)
+	release := func() {
+		cancelKill(nil)
+		cancelDeadline()
+	}
 	switching := &permissionSwitch{
-		machineID: session.MachineID, killID: uuid.NewString(),
+		machineID: session.MachineID, killID: uuid.NewString(), mode: mode, at: time.Now().UnixMilli(),
 		original: wire.PermissionMode(session.PermissionMode), killError: cancelKill,
 	}
 	if !a.beginPermissionSwitch(sid, switching) {
-		unlock()
-		return errors.New("switch_in_progress")
+		release()
+		return reject("switch_in_progress")
 	}
-	backgroundRollback := false
-	defer func() {
-		if !backgroundRollback {
-			a.endPermissionSwitch(sid, switching)
-		}
-	}()
 	command := wire.SessionKill{
 		RequestID: switching.killID, SessionID: sid, Reason: "permission_switch", PreflightMode: mode,
 	}
@@ -127,41 +123,117 @@ func (a *App) switchSessionPermission(ctx context.Context, owner, sid string, mo
 	}
 	frame, err := wire.NewFrame(wire.TypeSessionKill, command)
 	sent := err == nil && a.hub.sendToDaemonConn(conn, frame)
-	unlock()
 	if !sent {
-		return errors.New("machine_offline")
+		release()
+		a.endPermissionSwitch(sid, switching)
+		return reject("machine_offline")
 	}
-	_, _, err = a.waitSessionSB(killCtx, sid, func(current Session, found bool) bool {
+	unlock()
+	a.broadcastPermissionSwitch(owner, sid, switching, wire.PermissionSwitchSwitching, "")
+	name, _ := ctx.Value(ext.PermissionSwitchSecretNameKey{}).(string)
+	go func() {
+		defer release()
+		a.finishPermissionSwitch(ctx, killCtx, owner, session, switching, name)
+	}()
+	return nil
+}
+
+// finishPermissionSwitch 走完受理后的切换：等停止 → 用新模式续接 → 不成就回原模式。
+// 每个出口恰好调用一次 publishPermissionSwitchResult。
+func (a *App) finishPermissionSwitch(ctx, killCtx context.Context, owner string, session Session, switching *permissionSwitch, name string) {
+	sid, mode := session.ID, switching.mode
+	defer a.endPermissionSwitch(sid, switching)
+	finish := func(code string) {
+		state := wire.PermissionSwitchSwitched
+		if code != "" {
+			state, code = wire.PermissionSwitchFailed, orDefault(sanitizeReasonCode(code), "permission_mode_unavailable")
+		}
+		a.auditPermissionSwitch(owner, session, mode, code)
+		a.publishPermissionSwitchResult(owner, sid, switching, state, code)
+	}
+	_, _, err := a.waitSessionSB(killCtx, sid, func(current Session, found bool) bool {
 		return found && current.EndedAt != nil
 	})
 	if err != nil {
 		if cause := context.Cause(killCtx); cause != nil && !errors.Is(cause, context.DeadlineExceeded) {
 			a.replaySuppressedEndEffects(ctx, sid, switching)
-			return cause
+			finish(cause.Error())
+			return
 		}
-		backgroundRollback = true
-		go a.resumeOriginalAfterSwitchTimeout(ctx, owner, sid, switching)
-		return errors.New("switch_timeout")
+		finish("switch_timeout")
+		a.resumeOriginalAfterSwitchTimeout(ctx, owner, sid, switching)
+		return
 	}
 	state, runCancelCap := a.resumeWithPermissionMode(ctx, owner, sid, mode)
 	if state == resumeRunEstablished {
-		name, _ := ctx.Value(ext.PermissionSwitchSecretNameKey{}).(string)
-		loc := agenttext.Normalize(session.AgentLocale)
-		text := agenttext.T(loc, "secret.notice.mode_switched", agenttext.P{"mode": mode, "name": name})
-		noticeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-		defer cancel()
-		if _, err := a.queueNoticeDelivery(noticeCtx, owner, sid, "permission-switch:"+switching.killID, noticeText{Body: text, Refs: []wire.NoticeRef{{Kind: wire.NoticeRefSession, ID: sid, Label: noticeLabel(session.Title)}}}, "decision", noticeSourceDecision, deliveryOpts{WhenBusy: "queue"}); err != nil {
-			a.log.Warn("会话已换档，发送换档提示失败", zap.Error(err))
-		}
-		return nil
+		a.queuePermissionSwitchNotice(ctx, owner, session, switching, "secret.notice.mode_switched", name)
+		finish("")
+		return
 	}
 	if state != resumeRunUnconfirmed || runCancelCap {
 		if restored, _ := a.resumeWithPermissionMode(ctx, owner, sid, switching.original); restored == resumeRunEstablished {
-			return errors.New("switch_reverted")
+			a.queuePermissionSwitchNotice(ctx, owner, session, switching, "secret.notice.mode_reverted", name)
+			finish("switch_reverted")
+			return
 		}
 	}
 	a.replaySuppressedEndEffects(ctx, sid, switching)
-	return errors.New("switch_failed_ended")
+	finish("switch_failed_ended")
+}
+
+func (a *App) auditPermissionSwitch(owner string, session Session, mode wire.PermissionMode, code string) {
+	a.audit.Log(AuditEntry{Kind: AuditSessionResume, MachineID: session.MachineID, SessionID: session.ID,
+		Actor: owner, Result: orDefault(code, "ok"), Detail: "permission_switch mode=" + string(mode)})
+}
+
+func (a *App) queuePermissionSwitchNotice(ctx context.Context, owner string, session Session, switching *permissionSwitch, key, name string) {
+	text := agenttext.T(agenttext.Normalize(session.AgentLocale), key, agenttext.P{"mode": switching.mode, "name": name})
+	noticeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	if _, err := a.queueNoticeDelivery(noticeCtx, owner, session.ID, "permission-switch:"+switching.killID, noticeText{Body: text, Refs: []wire.NoticeRef{{Kind: wire.NoticeRefSession, ID: session.ID, Label: noticeLabel(session.Title)}}}, "decision", noticeSourceDecision, deliveryOpts{WhenBusy: "queue"}); err != nil {
+		a.log.Warn("换档结束后发送提示失败", zap.String("key", key), zap.Error(err))
+	}
+}
+
+// publishPermissionSwitchResult 发这次切换的终态帧；同一次切换只发第一次（I3）。
+func (a *App) publishPermissionSwitchResult(owner, sid string, switching *permissionSwitch, state, code string) {
+	a.permissionSwitchMu.Lock()
+	settled := switching.settled
+	switching.settled = true
+	a.permissionSwitchMu.Unlock()
+	if !settled {
+		a.broadcastPermissionSwitch(owner, sid, switching, state, code)
+	}
+}
+
+func (a *App) broadcastPermissionSwitch(owner, sid string, switching *permissionSwitch, state, code string) {
+	if a.hub == nil || owner == "" {
+		return
+	}
+	view := switching.view(sid)
+	view.State, view.Code, view.At = state, code, time.Now().UnixMilli()
+	f, err := wire.NewFrame(wire.TypeSessionPermissionSwitch, view)
+	if err != nil {
+		return
+	}
+	a.hub.BroadcastFiltered(f, func(actor string) bool { return actor == owner || isDevEscapeActor(owner) })
+}
+
+func (s *permissionSwitch) view(sid string) wire.SessionPermissionSwitch {
+	return wire.SessionPermissionSwitch{SessionID: sid, SwitchID: s.killID, Mode: s.mode, From: s.original,
+		State: wire.PermissionSwitchSwitching, At: s.at}
+}
+
+// permissionSwitchView 是会话快照里的切换中状态：只在还没有结论时出现。
+func (a *App) permissionSwitchView(sid string) *wire.SessionPermissionSwitch {
+	a.permissionSwitchMu.Lock()
+	defer a.permissionSwitchMu.Unlock()
+	switching := a.permissionSwitching[sid]
+	if switching == nil || switching.settled {
+		return nil
+	}
+	view := switching.view(sid)
+	return &view
 }
 
 func (a *App) resumeOriginalAfterSwitchTimeout(ctx context.Context, owner, sid string, switching *permissionSwitch) {

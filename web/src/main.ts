@@ -10,6 +10,8 @@ import './styles/deck.css'
 import './styles/workbench.css'
 import './styles/sessionPolish.css'
 import './styles/statusMotion.css'
+import './styles/statusRing.css'
+import './styles/convFrame.css'
 
 // 按部署写进页面的版本（开发时由 ?edition= 切换）选入口；这份代码里没有那一版时，按缺省版本启动，
 // 并把页面上的版本改成缺省版本，之后各处读到的版本都与启动的那一版一致。

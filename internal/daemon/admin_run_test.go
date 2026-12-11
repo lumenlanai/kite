@@ -101,6 +101,7 @@ type adminDaemonFixture struct {
 	link         *RelayLink
 	runner       *adminRunner
 	frames       chan wire.Frame
+	payloads     [][]byte
 	timers       chan adminTestTimer
 	start        wire.AdminRunStart
 	stdout       []byte
@@ -133,7 +134,10 @@ func newAdminDaemonFixture(t *testing.T, mode string, trial bool) *adminDaemonFi
 	registerTestAdminTemplate(t, tmpl)
 	core, logs := observer.New(zap.DebugLevel)
 	f.logs = logs
-	f.runner = newAdminRunner(&Config{AllowShell: true}, "test-boot", func(frame wire.Frame) { f.frames <- frame })
+	f.runner = newAdminRunner(&Config{AllowShell: true}, "test-boot", func(frame wire.Frame) {
+		f.payloads = append(f.payloads, bytes.Clone(frame.Payload))
+		f.frames <- frame
+	})
 	f.runner.sudoPath = path
 	f.runner.inspect = func(*Config, string, string, string) wire.AdminRunAvailability {
 		return wire.AdminRunAvailability{Available: true}
@@ -164,13 +168,14 @@ func newAdminDaemonFixture(t *testing.T, mode string, trial bool) *adminDaemonFi
 	return f
 }
 
-func (f *adminDaemonFixture) dispatch(kind wire.Type, payload any) {
+func (f *adminDaemonFixture) dispatch(kind wire.Type, payload any) wire.Frame {
 	f.t.Helper()
 	frame, err := wire.NewFrame(kind, payload)
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	f.link.dispatch(frame)
+	return frame
 }
 
 func (f *adminDaemonFixture) next(kind wire.Type) wire.Frame {
@@ -223,8 +228,8 @@ func (f *adminDaemonFixture) output(want string) {
 	}
 }
 
-func (f *adminDaemonFixture) input(data string) {
-	f.dispatch(wire.TypeAdminInput, wire.AdminInput{RunID: f.start.RunID, DataB64: base64.StdEncoding.EncodeToString([]byte(data))})
+func (f *adminDaemonFixture) input(data string) wire.Frame {
+	return f.dispatch(wire.TypeAdminInput, wire.AdminInput{RunID: f.start.RunID, DataB64: base64.StdEncoding.EncodeToString([]byte(data))})
 }
 
 func (f *adminDaemonFixture) fire(delay time.Duration) {
@@ -281,31 +286,63 @@ func TestAdminRunLifecycle(t *testing.T) {
 		}
 	})
 	t.Run("input_gate", func(t *testing.T) {
-		stateDir := t.TempDir()
-		t.Setenv("XDG_STATE_HOME", stateDir)
+		root := t.TempDir()
+		t.Setenv("HOME", filepath.Join(root, "home"))
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+		t.Setenv("XDG_CACHE_HOME", filepath.Join(root, "cache"))
+		t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
+		t.Setenv("XDG_DATA_HOME", filepath.Join(root, "data"))
+		t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(root, "daemon.env"))
 		f := newAdminDaemonFixture(t, "input_gate", false)
 		f.dispatch(wire.TypeAdminRunStart, f.start)
 		f.state(wire.AdminRunAwaitingPassword)
-		f.output("prelude")
-		f.input("sentinel-before\r")
-		f.output("on this computer:")
-		f.input("pw\rsentinel-after\r")
-		f.output("restored echo")
-		f.input("sentinel-between\r")
-		f.state(wire.AdminRunRunning)
-		done := f.state(wire.AdminRunSucceeded)
-		for _, value := range []string{"sentinel-before", "sentinel-after", "sentinel-between"} {
-			if bytes.Contains(f.stdout, []byte(value)) || strings.Contains(done.OutputTail, value) {
-				t.Fatalf("secret escaped the input gate: %s", value)
-			}
-			logs, _ := json.Marshal(f.logs.All())
-			if bytes.Contains(logs, []byte(value)) ||
-				bytes.Contains(logs, []byte(base64.StdEncoding.EncodeToString([]byte(value)))) {
-				t.Fatal("sensitive input logged")
+		for _, step := range []struct{ prompt, input string }{
+			{"prelude", "sentinel-before\r"},
+			{"on this computer:", "pw\rsentinel-after\r"},
+			{"restored echo", "sentinel-between\r"},
+		} {
+			f.output(step.prompt)
+			frame := f.input(step.input)
+			// C3-2 派发结束即清零按键缓冲。
+			if bytes.Count(frame.Payload, []byte{0}) != len(frame.Payload) {
+				t.Error("administrator input frame payload was not cleared")
 			}
 		}
-		if files, err := os.ReadDir(stateDir); err != nil || len(files) != 0 {
-			t.Fatalf("run wrote files: %v (%v)", files, err)
+		f.state(wire.AdminRunRunning)
+		done := f.state(wire.AdminRunSucceeded)
+		check := func(label string, data []byte) {
+			for _, value := range []string{"sentinel-before", "sentinel-after", "sentinel-between"} {
+				encoded := base64.StdEncoding.EncodeToString([]byte(value))
+				if bytes.Contains(data, []byte(value)) || bytes.Contains(data, []byte(encoded)) {
+					t.Errorf("sensitive input in %s", label)
+				}
+			}
+		}
+		logs, err := json.Marshal(f.logs.All())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// adminRunner 持有同一把锁时调用 emit。
+		f.runner.mu.Lock()
+		for _, payload := range f.payloads {
+			check("outgoing administrator frame", payload) // C3-2 所有出站帧
+		}
+		f.runner.mu.Unlock()
+		check("terminal output", f.stdout)                     // C3-2 终端输出
+		check("terminal output tail", []byte(done.OutputTail)) // C3-2 终端快照
+		check("daemon logs", logs)                             // C3 daemon 日志
+		if err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+			if err != nil || !entry.Type().IsRegular() {
+				return err
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			check(path, data) // C3-2 实际的 daemon 配置、缓存和数据目录
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
 	})
 	t.Run("slave_exclusive", func(t *testing.T) {

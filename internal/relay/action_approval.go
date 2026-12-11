@@ -32,8 +32,9 @@ import (
 // 且只执行一次（待决项的 CAS + 命令幂等键）；拒绝、撤下、到期都不执行。执行那一刻重新判上限，满了就不起并如实告诉用户。
 
 const (
-	approvalStartMember = "start_member"
-	approvalRaiseLimit  = "raise_concurrency"
+	approvalStartMember    = "start_member"
+	approvalRaiseLimit     = "raise_concurrency"
+	approvalGroupAddMember = "group_add_member"
 	// approvalDefaultsWiden：智能体申请放宽账号的新行动默认——改成「不逐个问」和 / 或调高同时路数（action_defaults.go），
 	// 不属于某一条行动。整份申请要么用户同意后一起写，要么一项都不写。
 	approvalDefaultsWiden = "defaults_widen"
@@ -47,9 +48,10 @@ const (
 
 // actionApprovalPayload 是这条决定同意后要做的事（落库，relay 重启后照样能做）。
 type actionApprovalPayload struct {
-	Kind        string `json:"kind"`
-	TaskID      string `json:"taskId"`
-	ActionTitle string `json:"actionTitle,omitempty"`
+	Group       *groupApprovalPayload `json:"group,omitempty"`
+	Kind        string                `json:"kind"`
+	TaskID      string                `json:"taskId"`
+	ActionTitle string                `json:"actionTitle,omitempty"`
 	// Host：提出请求的主对话会话号；开出的成员记作它派的。
 	Host string `json:"host,omitempty"`
 	// start_member
@@ -172,6 +174,12 @@ func (a *App) approvalNote(loc agenttext.Locale, d AgentDecision) noticeText {
 		}
 		return noticeText{Body: agenttext.T(loc, "answer.approval.started_named", agenttext.P{"title": title}), Refs: []wire.NoticeRef{ref}}
 	case "applied":
+		if ap.Kind == approvalGroupAddMember {
+			if ap.Payload.Group != nil && ap.Payload.Group.GroupID == "" {
+				return noticeText{Body: agenttext.T(loc, "group.approval.created", nil)}
+			}
+			return noticeText{Body: agenttext.T(loc, "group.approval.applied", nil)}
+		}
 		if ap.Kind == approvalDefaultsWiden {
 			return noticeText{Body: agenttext.T(loc, "answer.approval.defaults", agenttext.P{"words": defaultsWidenWords(loc, ap.Payload)})}
 		}
@@ -470,6 +478,8 @@ func (a *App) runApproval(ctx context.Context, d AgentDecision, ap actionApprova
 			outcome = a.executeRaiseApproval(ctx, d, ap)
 		case approvalDefaultsWiden:
 			outcome = a.executeDefaultsApproval(ctx, d, ap)
+		case approvalGroupAddMember:
+			outcome = a.groupApprovalExecute(ctx, d, ap)
 		case approvalStartMember:
 			var settle bool
 			outcome, settle = a.executeStartApproval(ctx, d, ap, sweep)

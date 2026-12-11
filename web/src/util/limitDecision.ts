@@ -43,9 +43,9 @@ export function secretModeLabel(caps: AgentCaps | undefined, mode: string): stri
   return permissionModeLabel(caps, mode)
 }
 
-/** 换档失败的浮层：按上一次失败码选句，认不得的码走兜底。 */
-export function secretModeFailText(code: string, agentName: string): string {
-  const key = `sm.fail.${code}` as MessageKey
+/** 换档失败的浮层：按失败码选句，认不得的码走兜底。daemon 回的 resume_unavailable 与受理前的 resume_unsupported 同一句。 */
+export function secretModeFailText(code: string, agentName: string, session = ''): string {
+  const key = `sm.fail.${code === 'resume_unavailable' ? 'resume_unsupported' : code}` as MessageKey
   const reason = code && t(key) !== key ? t(key, { agent: secretModeAgentDisplay(agentName) }) : t('sm.fail.generic')
-  return t('sm.fail', { reason })
+  return t('sm.fail', { session: session.trim() || t('sm.session.fallback'), reason })
 }

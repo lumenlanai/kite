@@ -11,8 +11,8 @@ const (
 	// 由 daemon 打断当前一轮后送出。旧 daemon 不声明，relay 对它们维持旧帧形态。
 	CapCodexAppServerV1 = "codex.appserver.v1"
 
-	// SessionErrCodexUpgradeRequired：这台电脑上的 codex 低于 CodexAppServerMinVersion，云鸢不能开或
-	// 续接 codex 对话。session.error 的 message 带「当前版本 → 最低版本」，网页只按码出文案。
+	// SessionErrCodexUpgradeRequired 仅在读到的版本低于 CodexAppServerMinVersion 时报告；
+	// --version 读不出时由 app-server 握手补判。session.error 的 message 带当前版本和最低版本。
 	SessionErrCodexUpgradeRequired = "codex_upgrade_required"
 
 	// CodexAppServerMinVersion 是云鸢 codex 对话要求的最低 codex 版本（终端 --remote 挂接从这一版起可用）。

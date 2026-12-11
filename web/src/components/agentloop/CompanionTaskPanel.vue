@@ -133,7 +133,7 @@ watch(
         </template>
       </div>
     </Teleport>
-    <div class="ctp-body">
+    <div class="ctp-body conv-body">
       <div class="ctp-term" data-testid="conv-terminal">
         <!-- 已结束的对话一律是只读记录（终端模式下同样）；能不能继续由记录栏现查。 -->
         <ChatPane v-if="sessionEnded" :session="session" source="record" :record-main="role === 'main'" />
@@ -144,7 +144,7 @@ watch(
         <ChatPane v-else-if="showChat" :session="session" />
         <SessionStage v-else :session="session" :bar-target="barTarget" :chat-switch="chatMountable(session, sessionMachine)" />
       </div>
-      <SessionAside class="ctp-aside" :session="session" @upgraded="store.refreshRecords()" />
+      <SessionAside class="ctp-aside conv-aside" :session="session" @upgraded="store.refreshRecords()" />
     </div>
   </section>
 </template>
@@ -154,33 +154,7 @@ watch(
 .ctp-bar { display: flex; flex: none; align-items: center; justify-content: flex-end; flex-wrap: nowrap; gap: 6px; }
 .ctp-more { gap: 4px; }
 .ctp-more-caret { width: 12px; height: 12px; }
-/* 终端占主视口；右栏固定窄条宽度、可收成一条 rail。窄的时候展开的右栏浮在终端右侧，不把终端挤成一条。 */
-.ctp-body {
-  position: relative;
-  flex: 1 1 auto;
-  min-height: 0;
-  display: flex;
-  container-type: inline-size;
-  container-name: ctpbody;
-}
-.ctp-aside {
-  flex: none;
-  width: clamp(280px, 24%, 340px);
-  min-height: 0;
-}
-.ctp-aside[data-collapsed='1'] { width: 44px; }
-@container ctpbody (max-width: 760px) {
-  .ctp-aside:not([data-collapsed='1']) {
-    position: absolute;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 4;
-    width: min(320px, 92%);
-    box-shadow: -14px 0 30px -18px rgba(var(--shadow-rgb), 0.6);
-  }
-  .ctp-aside[data-collapsed='1'] { width: 40px; }
-}
+/* 终端占主视口；右栏的宽度、收成 rail、窄屏时浮在终端右侧，都在 styles/convFrame.css（群聊页共用）。 */
 .ctp {
   display: flex;
   flex-direction: column;

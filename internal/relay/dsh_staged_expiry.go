@@ -37,6 +37,9 @@ func (a *App) stagedFailTimeout(ctx context.Context, s Session, m stagedq.Messag
 	if m.From != "" {
 		origin = &wire.DeliveryOrigin{Kind: wire.OriginSession, SessionID: m.From}
 	}
+	if source == "group" {
+		origin = &wire.DeliveryOrigin{Kind: wire.OriginGroup}
+	}
 	d := sessionDelivery{Owner: m.Owner, Recipient: recipient, SessionID: s.ID, DeliveryID: m.ID, Text: m.Text, Source: source, Origin: origin, Attachments: m.Attachments, CreatedAt: time.UnixMilli(m.At)}
 	if m.ExpandMentions && wire.HasMentionToken(m.Text) {
 		d.MentionText, d.Text = m.Text, expandMentionTokens(m.Text)

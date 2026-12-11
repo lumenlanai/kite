@@ -234,6 +234,15 @@ func (s *codexProtoSession) rpcLocked() *codexRPC {
 	return s.proc.rpc
 }
 
+func (s *codexProtoSession) serverVersion() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.proc == nil {
+		return ""
+	}
+	return s.proc.version
+}
+
 func (s *codexProtoSession) call(ctx context.Context, method string, params, out any) error {
 	s.mu.Lock()
 	rpc := s.rpcLocked()
@@ -255,6 +264,15 @@ func (s *codexProtoSession) start(ctx context.Context, resumeID, name string) (s
 	s.mu.Lock()
 	s.proc = proc
 	s.mu.Unlock()
+	if s.launch.VersionUnverified {
+		if version := s.serverVersion(); version == "" {
+			s.log.Warn("codex 握手版本也读不出，放行")
+		} else if !codexVersionSupportsAppServer(version) {
+			s.log.Warn("codex 握手版本过低", zap.String("version", version))
+			proc.kill()
+			return "", &codexUpgradeError{Version: version}
+		}
+	}
 	threadID, status, err := s.openThread(ctx, resumeID, name)
 	if err != nil {
 		proc.kill()
