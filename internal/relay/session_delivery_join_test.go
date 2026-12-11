@@ -237,7 +237,7 @@ func TestQueuedSendWhileTurnRunning(t *testing.T) {
 		if err := app.applyArbiterTurnStarted(context.Background(), TerminalInboxEvent{MachineID: "M1", Frame: frame, SessionID: s.ID, Type: wire.TypeTurnStarted, ReceivedAt: time.Now()}); err != nil {
 			t.Fatal(err)
 		}
-		out, staged, err := app.admitQueuedSend(context.Background(), s.ID, nil, stagedq.Message{ID: "native-web", Text: "wait until done", Owner: "alice", At: time.Now().UnixMilli(), Source: "web"}, nil)
+		out, staged, err := app.admitQueuedSend(context.Background(), s.ID, nil, stagedq.Message{ID: "native-web", Text: "wait until done", Owner: "alice", At: time.Now().UnixMilli(), Source: "web"}, true, nil)
 		if err != nil || !staged || !out.OK || len(out.List.Items) != 1 {
 			t.Fatalf("web not staged during native turn: %+v staged=%v err=%v", out, staged, err)
 		}

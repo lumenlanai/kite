@@ -9,6 +9,7 @@ import { interpolate, locale } from '../../i18n'
 import { chatMessages } from '../../i18n/chat'
 import { chatStagedMessages } from '../../i18n/chatStaged'
 import type { StagedItem, StagedList } from '../../wire/events'
+import { formatDateTime } from '../../util/datetime'
 import { formatSize, iconFor } from '../../util/attachmentKind'
 import { mentionSegments, shiftRefs, toWireText, wireToDisplay, type MentionRef } from './mention/mentionText'
 import { baseName } from './chatTypes'
@@ -71,6 +72,10 @@ const turnBusy = computed(() => props.list.busy)
 const canInsert = computed(() => !turnBusy.value || props.list.sendNow)
 const noSendNow = computed(() => mode.value === 'auto' && turnBusy.value && !props.list.sendNow)
 const title = computed(() => {
+  if (mode.value === 'auto' && props.list.waitFor === 'update' && props.list.updateUntil) {
+    const t = formatDateTime(props.list.updateUntil, { year: undefined, month: undefined, day: undefined })
+    return interpolate(words.value.headUpdate, { t, n: items.value.length }).replace(/(\d+) 条$/, '$1\u00a0条')
+  }
   if (mode.value === 'auto' && turnBusy.value) return `${interpolate(words.value.queued, { n: items.value.length })} · ${words.value.headBusy}`
   const k = mode.value === 'held' ? 'headHeld' : mode.value === 'ended' ? 'headEnded' : 'head'
   return interpolate(words.value[k], { n: items.value.length })

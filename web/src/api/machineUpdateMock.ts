@@ -58,8 +58,9 @@ export async function mockPreviewUpdate(id: string, mode: MachineUpdateMode): Pr
     mode,
     state: m.updateState,
     waitingSince: m.updateWaitingSince,
+    windowUntil: m.updateWindowUntil,
     machine: { id, name: m.displayName || m.hostname || id, currentVersion: m.daemonVersion, targetVersion: m.upgradePendingTarget ?? 'v0.26.11' },
-    sessions: mode === 'cancel' ? [] : rows(id),
+    sessions: mode === 'cancel' || mode === 'skip' ? [] : rows(id),
     activeRemoteCommands: [],
     expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
     confirmationToken: `mock-update-${mode}-${Math.random().toString(36).slice(2)}`,
@@ -77,6 +78,13 @@ export async function mockConfirmUpdate(id: string, token: string): Promise<Mach
   if (!m) throw new MachineUpdateError('not_found', 404, t('dev.update.err.notOwner'))
   const now = new Date().toISOString()
   const mode = token.split('-')[2]
+  if (mode === 'skip') {
+    if (m.updateState !== 'window') return { kind: 'stale' }
+    m.updateState = 'busy'
+    m.updateStateSince = now
+    m.updateWindowUntil = undefined
+    return { kind: 'skipped' }
+  }
   if (mode === 'cancel') {
     m.updateState = 'busy'
     m.updateStateSince = now

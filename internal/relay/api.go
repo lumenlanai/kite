@@ -991,7 +991,11 @@ func (a *App) reopenSessionAsWithDispatch(ctx context.Context, actor, sid, audit
 	}
 	a.reconcileContinuedTask(ctx, sess)
 	a.broadcastFleet()
-	if auditExtra != "permission_switch" {
+	switch auditExtra {
+	case "upgrade-shutdown":
+		a.stagedSessionUpgradeResumed(sid)
+	case "permission_switch":
+	default:
 		a.stagedSessionResumed(sid) // 暂存里留着的不自动送，等用户定
 	}
 	a.audit.Log(AuditEntry{Kind: AuditSessionResume, MachineID: sess.MachineID, SessionID: sid, Actor: actor, Result: "ok", Detail: withExtra("requested")})

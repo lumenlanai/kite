@@ -2462,6 +2462,11 @@ const zh = {
   'tree.upgradeNowAction': '立即更新',
   // 有更新时徽标接管了版本号的位置，当前版本改在这里交代——它仍是判断「这台机器停在哪一版」的依据。
   // ── 电脑更新：状态徽标、详情块、预览→确认对话框（relay 只回码，这里按码查；认不出的码走兜底，不露码）──
+  'dev.update.window': '正在找空档安装 {v}：新消息先排着，后台命令跑完就装，最晚到 {t}。',
+  'dev.update.act.skip': '这次先不装',
+  'dev.update.dlg.titleSkip': '这次先不装 {v}？',
+  'dev.update.dlg.bodySkip': '排着的消息会马上按顺序发出，过一阵子再找空档。',
+  'dev.update.done.skipped': '好的，这次先不装，消息照常发送。',
   'dev.update.badge.held': '有新版本',
   'dev.update.act.latest': '升级到最新版',
   'dev.update.held.note': '自动更新已暂停，这里只更新这一台电脑。',
@@ -6934,6 +6939,11 @@ const en: Record<keyof typeof zh, string> = {
   // 动词单词 + 描边样式已经足以说清「这里可以点」，不必把话说满。
   'tree.upgradeNowAction': 'Update',
   // ── Computer updates: status badges, detail block, preview → confirm dialog (the relay returns codes only; unknown codes fall back, never shown) ──
+  'dev.update.window': 'Finding a quiet moment to install {v}: new messages wait until background commands finish, until {t} at the latest.',
+  'dev.update.act.skip': 'Not now',
+  'dev.update.dlg.titleSkip': 'Skip installing {v} for now?',
+  'dev.update.dlg.bodySkip': 'Waiting messages are sent in order right away. It will look for another quiet moment later.',
+  'dev.update.done.skipped': 'OK, skipped for now. Messages send as usual.',
   'dev.update.badge.held': 'New version available',
   'dev.update.act.latest': 'Update to latest',
   'dev.update.held.note': 'Automatic updates are paused. This updates only this computer.',
