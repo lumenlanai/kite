@@ -391,6 +391,7 @@ type dshAskOption struct {
 // Only relay-authored, non-secret identity fields survive a worker resume.
 // Never persist the process environment or MCP server arguments.
 type dshIdentity struct {
+	Purpose        string              `json:"purpose,omitempty"`
 	ProjectID      string              `json:"projectId,omitempty"`
 	WorkOrderID    string              `json:"workOrderId,omitempty"`
 	Role           wire.ActionRole     `json:"role,omitempty"`

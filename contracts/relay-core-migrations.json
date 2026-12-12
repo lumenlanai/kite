@@ -1213,5 +1213,25 @@
     "set": "core",
     "name": "0344_group_asks.sql",
     "sha256": "60d97db384db433559757fab36c6d48cd65a185017563fb51b2b508cb672bbd0"
+  },
+  {
+    "set": "core",
+    "name": "0345_bots.sql",
+    "sha256": "95deba1f47fb6afeb288256cedb8fc34d8987a3159d1b65bdf387a94f36a6184"
+  },
+  {
+    "set": "core",
+    "name": "0346_bot_runs.sql",
+    "sha256": "7826b906437cb66286ec20ab35a70d943823e58c356169e6696ca10af64b0b43"
+  },
+  {
+    "set": "core",
+    "name": "0347_bot_ledger.sql",
+    "sha256": "5087a5a0e0e75440a8bb9fa2f76c6a7aff4440bb7662700fbc9be36d399dd367"
+  },
+  {
+    "set": "core",
+    "name": "0348_account_timezones.sql",
+    "sha256": "5663671ee472a8eaed944ff953ebdeadd6c60ff65f3be41d8f3b5d0376e314af"
   }
 ]

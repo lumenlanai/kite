@@ -194,7 +194,7 @@ func (a *App) agentStartCompanion(ctx context.Context, c agentCredential, raw js
 		if p.companionStartSpec != (companionStartSpec{}) {
 			return nil, errors.New("invalid_arguments")
 		}
-		return a.confirmAgentPreviewOnce(ctx, c, p.ConfirmationToken, sessiontools.StartCompanion, func(key string, preview agentStartPreview) (any, error) {
+		return a.confirmAgentPreviewOnce(ctx, c.ID, p.ConfirmationToken, sessiontools.StartCompanion, func(key string, preview agentStartPreview) (any, error) {
 			if preview.Companion == nil {
 				return nil, errors.New("invalid_confirmation")
 			}

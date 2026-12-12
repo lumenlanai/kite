@@ -53,7 +53,7 @@ export function clientTimeZone(reported?: string): string {
   return CLIENT_ZONE_ALIASES[normalized] ?? normalized
 }
 
-function friendlyTimeZoneLabel(zone: string, language: Locale): string {
+export function friendlyTimeZoneLabel(zone: string, language: Locale): string {
   const normalized = clientTimeZone(zone)
   const known = FRIENDLY_ZONES[normalized]
   if (known) return known[language]
@@ -70,7 +70,7 @@ function friendlyTimeZoneLabel(zone: string, language: Locale): string {
   return city || (language === 'zh' ? '本地时间' : 'Local time')
 }
 
-function timeZoneUTCOffset(zone: string, at: Date = new Date()): string {
+export function timeZoneUTCOffset(zone: string, at: Date = new Date()): string {
   const normalized = clientTimeZone(zone)
   try {
     const name = new Intl.DateTimeFormat('en-US', {

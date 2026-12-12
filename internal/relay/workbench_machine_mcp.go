@@ -188,7 +188,7 @@ func (a *App) workbenchUpdateMachine(ctx context.Context, owner, credential stri
 				return decodePreviewResult(run.Receipt)
 			}
 		}
-		return a.confirmAgentPreviewOnce(ctx, agentCredential{ID: credential + "/" + owner, Owner: owner}, args.Confirm, wbUpdateMachine, func(key string, ticket agentStartPreview) (any, error) {
+		return a.confirmAgentPreviewOnce(ctx, credential+"/"+owner, args.Confirm, wbUpdateMachine, func(key string, ticket agentStartPreview) (any, error) {
 			frozen := ticket.Desktop
 			var f struct {
 				MachineID     string   `json:"machineId"`

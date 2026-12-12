@@ -505,22 +505,23 @@ func ValidSendNowMode(mode string) bool {
 }
 
 type AgentCaps struct {
-	SendNowMode     string          `json:"sendNowMode,omitempty"`
-	PhaseShape      AgentPhaseShape `json:"phaseShape,omitempty"`
-	ReadOnlyWork    bool            `json:"readOnlyWork"`
-	PerModelEfforts bool            `json:"perModelEfforts,omitempty"`
-	Dispatchable    bool            `json:"dispatchable"`
-	Resume          bool            `json:"resume"`
-	JoinRunningTurn bool            `json:"joinRunningTurn"`
-	Status          string          `json:"status"` // full, basic, or quiet
-	PermissionModes []string        `json:"permissionModes"`
-	AutoApproval    string          `json:"autoApproval,omitempty"`
-	NativeNoPrompt  bool            `json:"nativeNoPrompt,omitempty"`
-	UnattendedWrite bool            `json:"unattendedWrite"`
-	ImageGenerate   bool            `json:"imageGenerate"`
-	SecretDelivery  bool            `json:"secretDelivery"`
-	ACP             bool            `json:"acp"`
-	SecretModes     []string        `json:"secretModes,omitempty"`
+	Automation      *AgentAutomationCap `json:"automation,omitempty"`
+	SendNowMode     string              `json:"sendNowMode,omitempty"`
+	PhaseShape      AgentPhaseShape     `json:"phaseShape,omitempty"`
+	ReadOnlyWork    bool                `json:"readOnlyWork"`
+	PerModelEfforts bool                `json:"perModelEfforts,omitempty"`
+	Dispatchable    bool                `json:"dispatchable"`
+	Resume          bool                `json:"resume"`
+	JoinRunningTurn bool                `json:"joinRunningTurn"`
+	Status          string              `json:"status"` // full, basic, or quiet
+	PermissionModes []string            `json:"permissionModes"`
+	AutoApproval    string              `json:"autoApproval,omitempty"`
+	NativeNoPrompt  bool                `json:"nativeNoPrompt,omitempty"`
+	UnattendedWrite bool                `json:"unattendedWrite"`
+	ImageGenerate   bool                `json:"imageGenerate"`
+	SecretDelivery  bool                `json:"secretDelivery"`
+	ACP             bool                `json:"acp"`
+	SecretModes     []string            `json:"secretModes,omitempty"`
 
 	ResumeKeepsContext  *bool                `json:"resumeKeepsContext,omitempty"`
 	OpaqueBackground    *bool                `json:"opaqueBackground,omitempty"`
@@ -1719,6 +1720,7 @@ type SessionAppsResponse struct {
 
 // SessionResume 请求重新打开已结束且未删除的会话，按 sessionId 路由。
 type SessionResume struct {
+	Purpose           string           `json:"purpose,omitempty"`
 	RunID             string           `json:"runId,omitempty"`
 	AppMCP            *AppMCPAccess    `json:"appMcp,omitempty"`
 	AppEnv            AppEnv           `json:"appEnv,omitempty"`
@@ -2289,7 +2291,8 @@ type RemoteAgentRequest struct {
 	PermissionMode PermissionMode `json:"permissionMode,omitempty"`
 	// ContextPolicy=minimal：本次只做轻量分类，不加载用户级规则、skill、插件或项目 AGENTS/CLAUDE 指令。
 	// 空值保留普通委派行为。daemon 对未知值 fail closed。
-	ContextPolicy string `json:"contextPolicy,omitempty"`
+	ContextPolicy string  `json:"contextPolicy,omitempty"`
+	MaxBudgetUSD  float64 `json:"maxBudgetUsd,omitempty"`
 	// ToolProfile 选择本次调用要挂载的 Kite 工具。空值表示不挂载。
 	//
 	// 🔴 它存在的理由是**渐进式披露**：领队要知道的东西（机群里有哪些机器、那台机器是什么平台、
@@ -2382,6 +2385,7 @@ type AppEnv = map[string]string
 
 // RemoteAgentResponse —— 目标机 agent 任务最终结果 / relay 侧诚实错误，回投发起机。
 type RemoteAgentResponse struct {
+	CostUSD *float64 `json:"costUsd,omitempty"`
 	// DSHStarted is only set for deepseek-harness. false with dsh_key_unavailable permits one automatic redispatch.
 	DSHStarted      *bool  `json:"dshStarted,omitempty"`
 	ReqID           string `json:"reqId"`
@@ -2585,16 +2589,11 @@ type SessionStart struct {
 	ActionWorkOrderID string     `json:"actionWorkOrderId,omitempty"`
 	ActionRole        ActionRole `json:"actionRole,omitempty"`
 	ActionAttempt     uint32     `json:"actionAttempt,omitempty"`
-	// Purpose 标记会话用途，供 relay 在会话结束时关联相应任务。
-	//
-	// 目前只有一种取值：SessionPurposeMemoryGovern——用户从记忆页点「让智能体整理一下」
-	// 开的那个会话。relay 据它在会话结束时认领这一轮整理（此前 relay 手里根本没有
-	// 可以感知的东西，于是「会话都结束了，上次整理还是三天前」）。
-	//
-	// 🔴 与 Action* 同一条纪律：**relay 权威**。web 自报的一律先清空，只有校验通过
-	// （这次 start 的机器与智能体确实是该账号配的记忆智能体）才由 relay 写回去。
-	// daemon 不解读它，仅原样回流到 SessionStarted.Purpose。
+	// Purpose 由 relay 写入并关联相应任务。daemon 只对 automation 切换代答与工具身份，
+	// 并在 SessionStarted.Purpose 原样回传。
 	Purpose string `json:"purpose,omitempty"`
+	// ToolProfile 由 relay 写入，只在 Purpose 为 automation 时生效。
+	ToolProfile string `json:"toolProfile,omitempty"`
 }
 
 // SessionPurposeMemoryGovern —— 这个会话是一次「记忆治理」（用户在场、PTY）。
@@ -2603,6 +2602,7 @@ type SessionStart struct {
 // 治理是用户自己跟智能体聊。界面上「上次整理」那一行要分得出是哪一件
 // （见 relay 侧 MemorySettings.LastRunTrigger 的 govern 档）。
 const SessionPurposeMemoryGovern = "memory-govern"
+const SessionPurposeAutomation = "automation"
 
 // UnattendedExecPrefix 是无人值守执行标识的前缀（工单 SessionID 位上那种 `ux_…`）。
 //
@@ -2620,7 +2620,7 @@ func UnattendedExecID(id string) bool {
 
 // ValidSessionPurpose 报告这是不是一个认得出的会话用途。空 = 普通会话（既有主路）。
 func ValidSessionPurpose(purpose string) bool {
-	return purpose == "" || purpose == SessionPurposeMemoryGovern
+	return purpose == "" || purpose == SessionPurposeMemoryGovern || purpose == SessionPurposeAutomation
 }
 
 type ActionRole string

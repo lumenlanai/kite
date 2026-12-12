@@ -289,6 +289,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	}
 	mt = current
 	a.noteAgentInstallReport(machineID, reported)
+	conn.botRunCap = wire.HasCap(hello.Caps, wire.CapBotRunV1)
 	offlineSince, prev, wasOffline := a.publishDaemonAdmissionLocked(machineID, conn, hello.Hostname, hello.Workspace, reported, mt.Scope)
 	a.identityMu.Unlock()
 	if a.afterDaemonAdmissionPublished != nil {
@@ -394,6 +395,9 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 		ackPayload.Caps = append(ackPayload.Caps, wire.CapDaemonRestartReceipts)
 	}
 	ackPayload.Caps = append(ackPayload.Caps, wire.CapGroupsV1)
+	if botsEnabled() {
+		ackPayload.Caps = append(ackPayload.Caps, wire.CapBotsV1)
+	}
 	if conn.eventAckCap {
 		if a.usageCapabilityUS(conn.eventAckCap) {
 			ackPayload.Caps = append(ackPayload.Caps, wire.CapSessionUsageSummary)
@@ -435,6 +439,9 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 		conn.enqueue(ack)
 	}
 	go conn.writePump()
+	if wasOffline {
+		go a.botsOnMachineOnline(a.backgroundParent(), mt.Owner, machineID)
+	}
 	go a.sessionObserver().NoteCloudMachineOnline(context.Background(), mt.Owner, machineID)
 	go a.noteContainerDaemonOnline(a.backgroundParent(), mt.Owner, machineID)
 	a.startAgentKeyPeer(machineID, mt.Owner, conn, hello)
@@ -526,6 +533,8 @@ func (a *App) cleanupDaemonDisconnect(machineID string, conn *wsConn) {
 	// Do not let a replaced connection tear down the new daemon's streams. Real
 	// disconnects release streams but preserve pages for a later reconnect.
 	a.hub.whileDaemonOffline(machineID, func() {
+		a.headlessLeadReqs.failBotMachine(machineID)
+		a.botACPMachineGone(machineID)
 		a.mcpEgressMachineGone(machineID)
 		a.closeMachineDebugTunnels(machineID, "machine_offline")
 		a.tunnelStreams.CloseMachine(machineID)

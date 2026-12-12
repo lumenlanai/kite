@@ -106,11 +106,11 @@ func (a *App) storeAgentPreviewResult(ctx context.Context, key string, result js
 }
 
 // confirmAgentPreviewOnce 是「凭确认票执行、确认幂等」的唯一实现（新建行动两件工具用）。
-func (a *App) confirmAgentPreviewOnce(ctx context.Context, c agentCredential, token, tool string,
+func (a *App) confirmAgentPreviewOnce(ctx context.Context, subject, token, tool string,
 	run func(key string, preview agentStartPreview) (any, error)) (any, error) {
 	key := digest.SHA256Hex(token)
 	preview, err := a.loadAgentPreview(ctx, key)
-	if err != nil || preview.Tool != tool || preview.Credential != c.ID {
+	if err != nil || preview.Tool != tool || preview.Credential != subject {
 		return nil, errors.New("invalid_confirmation")
 	}
 	if len(preview.Result) > 0 {

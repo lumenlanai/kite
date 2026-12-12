@@ -18,6 +18,10 @@ export const isJoinFailed = (m: GroupMemberView) => m.joinState === 'failed' || 
 
 /** 外部成员（只有加了真人的版本才会出现）：没有对话，不显示投递状态。 */
 export const isHuman = (m: Pick<GroupMemberView, 'kind'>) => m.kind === 'human'
+/** 自动化成员：没有会话、不收群里的提问，名字旁显示「自动化」标记；成员菜单里点它 →「打开自动化」。 */
+export const isBot = (m: Pick<GroupMemberView, 'kind'>) => m.kind === 'bot'
+/** 外部成员与自动化成员：都没有对话，不显示投递状态。 */
+const hasNoSession = (m: Pick<GroupMemberView, 'kind'>) => isHuman(m) || isBot(m)
 /** 外部成员头像的字标：名字首字（按字符取，不拆开表情等多码元字符）。 */
 export const initialOf = (name: string) => Array.from(name.trim())[0]?.toUpperCase() ?? ''
 /** 群里显示的名字：外部成员用它自己起的名字，智能体成员用成员名。 */
@@ -26,7 +30,7 @@ export const memberName = (m: Pick<GroupMemberView, 'kind' | 'name' | 'displayNa
 /** 成员头像的细圈（styles/statusRing.css）：在想、入群中 = 工作中；没开起来 = 出错；其余不画。卡片上不画状态边框。 */
 export type Ring = '' | 'run' | 'bad'
 export function memberRing(m: GroupMemberView): Ring {
-  if (isHuman(m)) return ''
+  if (hasNoSession(m)) return ''
   if (isJoinFailed(m)) return 'bad'
   return m.state === 'thinking' || isJoining(m) ? 'run' : ''
 }
@@ -39,7 +43,7 @@ export const topicClosed = (topic: GroupTopicView | undefined) => !topic || topi
  * 入群中、没开起来任何时候都显示；话题收尾（写纪要、已结束）时只有执笔的那位显示「在写纪要」。
  */
 export function memberPill(m: GroupMemberView, topic: GroupTopicView | undefined): Pill | null {
-  if (isHuman(m)) return null
+  if (hasNoSession(m)) return null
   if (isJoining(m)) return { text: g('groups.member.joining'), cls: 'thinking' }
   if (isJoinFailed(m)) return { text: g('groups.member.joinFailed'), cls: 'failed' }
   if (topic?.state === 'ending') return m.memberId === topic.writerMemberId || m.state === 'writing_minutes' ? { text: g('groups.member.writingMinutes'), cls: 'thinking' } : null
@@ -71,7 +75,7 @@ const REASONS: Record<string, string> = {
 }
 /** 排队中 / 在想 / 没送到：已等多久，加一句原因（认得的才写）。牌局那次的问题靠这一行看得见。 */
 export function waitNote(m: GroupMemberView, now = Date.now()): string {
-  if (isHuman(m) || !m.waitingSince || (m.state !== 'queued' && m.state !== 'thinking' && m.state !== 'failed')) return ''
+  if (hasNoSession(m) || !m.waitingSince || (m.state !== 'queued' && m.state !== 'thinking' && m.state !== 'failed')) return ''
   const mins = Math.max(0, Math.floor((now - Date.parse(m.waitingSince)) / 60000))
   const key = m.deliveryReason ? REASONS[m.deliveryReason] : undefined
   return [mins >= 1 ? g('groups.member.waited', { n: mins }) : '', key ? g(key) : ''].filter(Boolean).join(' · ')
@@ -91,7 +95,7 @@ function joinFailText(m: GroupMemberView, machine: string): string {
 
 /** 成员第二行：电脑 · 智能体；入群中、没开起来、离线时换成对应说明。 */
 export function memberSub(m: GroupMemberView, machine: string, closed: boolean): { text: string; warn: boolean } {
-  if (isHuman(m)) return { text: '', warn: false }
+  if (hasNoSession(m)) return { text: '', warn: false }
   if (isJoining(m)) return { text: g('groups.member.joiningSub', { machine }), warn: false }
   if (isJoinFailed(m)) return { text: joinFailText(m, machine), warn: true }
   if (m.offline && !closed) return { text: `${machine} · ${g('groups.member.offline')}`, warn: true }

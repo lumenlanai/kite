@@ -27,7 +27,7 @@ func CategoryForType(typ string) Category {
 	}
 	if kind, ok := TargetKinds[typ]; ok {
 		switch kind {
-		case "session", "decision", "action", "debugAsk", "machine", "machine.upgrade", "container", "release", "secret", "delegation", "create":
+		case "session", "decision", "action", "debugAsk", "machine", "machine.upgrade", "container", "release", "secret", "delegation", "create", "bot":
 			return CategorySession
 		case "share":
 			return CategoryShare

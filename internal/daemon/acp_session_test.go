@@ -131,6 +131,55 @@ func TestACPCarrierGenericAgent(t *testing.T) {
 		runACPPeerFixture(t.Context(), mode)
 		return
 	}
+	t.Run("automation permission order", func(t *testing.T) {
+		var frames []wire.Frame
+		session := newACPSession(dshOptions{
+			SessionID: "automation", LedgerDir: t.TempDir(), RecordsDir: t.TempDir(), Vendor: "antigravity",
+			Profile: agentRows["antigravity"].acp, Identity: dshIdentity{Purpose: wire.SessionPurposeAutomation, PermissionMode: wire.PermissionModeAttended},
+			MCPDeclared: []wire.SessionMCPListingServer{{Name: "kite", Source: "kite"}, {Name: "another-app", Source: "app"}},
+			Emit:        func(frame wire.Frame) { frames = append(frames, frame) },
+		})
+		session.agentID = "native"
+		for _, tc := range []struct{ id, kind, server, tool, want string }{
+			{"kite-load", "other", "kite", "load_tools", "allow"},
+			{"kite-call", "other", "kite", "call_tool", "allow"},
+			{"unrecognized", "other", "other", "tool", "deny"},
+			{"edit", "edit", "", "write", "deny"},
+			{"execute", "execute", "", "shell", "deny"},
+			{"forged", "execute", "kite", "call_tool", "deny"},
+			{"app", "other", "another-app", "call_tool", "deny"},
+		} {
+			raw, err := json.Marshal(map[string]any{"sessionId": "native", "toolCall": map[string]any{
+				"toolCallId": tc.id, "kind": tc.kind, "title": tc.id,
+				"rawInput": map[string]string{"ServerName": tc.server, "ToolName": tc.tool},
+			}, "options": []map[string]string{
+				{"optionId": "allow", "kind": "allow_once", "name": "Allow once"},
+				{"optionId": "deny", "kind": "reject_once", "name": "Reject once"},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			reply, rpcErr := session.handleRequest(t.Context(), acp.Request{Method: "session/request_permission", Params: raw})
+			body, _ := json.Marshal(reply)
+			if rpcErr != nil || !strings.Contains(string(body), `"optionId":"`+tc.want+`"`) {
+				t.Fatalf("%s response = %s, error = %+v", tc.id, body, rpcErr)
+			}
+		}
+		if err := session.OpenAsk("ask", "tool", "Which one?", nil, false); err == nil || err.Error() != "cancelled" {
+			t.Fatalf("automation ask = %v, want cancelled", err)
+		}
+		session.mu.Lock()
+		blocked := session.hasBlockingPermissionLocked()
+		session.mu.Unlock()
+		if blocked {
+			t.Fatal("automation opened a blocking permission")
+		}
+		for _, frame := range frames {
+			if frame.Type == wire.TypePermissionReq {
+				t.Fatal("automation emitted a permission request")
+			}
+		}
+	})
 	for vendor, row := range agentRows {
 		if row.acp != nil && acpModelsHandshake(vendor) != (row.acp.startManaged == nil) {
 			t.Errorf("%s: ACP model discovery differs from its carrier registration", vendor)

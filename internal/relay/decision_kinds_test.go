@@ -26,6 +26,9 @@ import (
 // 待决种类只有一份：relay 按常量拼出的清单与 sessiontools 里给工具说明用的逐项一致，
 // 网页接口与 list_decisions 用同一个校验。加一类待决漏改任何一边，这里就红。
 func TestDecisionKindsSingleSource(t *testing.T) {
+	if !validDecisionKind("bot_result") {
+		t.Fatal("automation results are absent from the inbox decision kinds")
+	}
 	t.Run("inbox without external project source", func(t *testing.T) {
 		app := NewAppWithDeps(&Config{DevAllowNoWebAuth: true}, zap.NewNop(), AppDeps{Plugins: []ext.RelayPlugin{}})
 		router := gin.New()

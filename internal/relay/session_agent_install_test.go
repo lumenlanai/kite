@@ -218,6 +218,7 @@ func TestSessionAgentInstallTools(t *testing.T) {
 	}
 	t.Run("skill tools per entry", func(t *testing.T) {
 		mcpCheck.NotEmpty(t, skillSections["mcp-services"])
+		mcpCheck.NotEmpty(t, skillSections["automation"])
 		app, router, _ := setupMCP(t)
 		token := seedManagementCredential(t, app, agentCredential{ID: "ac_fixture_skill", Owner: "user-alice", Scopes: agentScopes})
 		names := func(tools []sessiontools.Tool) map[string]bool {
@@ -231,6 +232,11 @@ func TestSessionAgentInstallTools(t *testing.T) {
 		for entry, bearer := range map[relaytest.SkillEntry]string{"user": "alice", "agent": token} {
 			tools, _ := relaytest.ListMCPTools(t, router, func(req *http.Request) { req.Header.Set("Authorization", "Bearer "+bearer) })
 			entries[entry] = names(tools)
+			for _, tool := range sessiontools.BotTools() {
+				if !entries[entry][tool.Name] {
+					t.Errorf("%s omits %s", entry, tool.Name)
+				}
+			}
 			mcpCheck.ElementsMatch(t, []string{"kite_get_mcp_binding_link", "kite_get_mcp_limits", "kite_preview_mcp_limits_change"},
 				relaytest.SkillToolEntryExceptions[entry]["mcp-services"])
 		}

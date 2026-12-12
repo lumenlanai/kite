@@ -306,6 +306,7 @@ func New(ctx context.Context, cfg *Config, opts AssembleOptions) (*Relay, error)
 			log.Fatal("kite-relay: scheduler lock pool", zap.Error(err))
 		}
 		leader = schedule.NewLeader(lockDB, "kite_relay_sched_leader")
+		app.botLeaderEpoch = leader.Epoch
 		go func() { defer close(leaderDone); leader.Run(scheduleCtx) }()
 	} else {
 		close(leaderDone)

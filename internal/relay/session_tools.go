@@ -30,11 +30,12 @@ type sessionToolNotice struct {
 }
 
 type sessionToolArgs struct {
-	PermissionMode  wire.PermissionMode `json:"permissionMode,omitempty"`
-	PreloadTools    []string            `json:"preloadTools,omitempty"`
-	ContainerID     string              `json:"containerId,omitempty"`
-	Standalone      bool                `json:"standalone,omitempty"`
-	dshAutoApproval bool
+	IncludeAutomation bool                `json:"includeAutomation,omitempty"`
+	PermissionMode    wire.PermissionMode `json:"permissionMode,omitempty"`
+	PreloadTools      []string            `json:"preloadTools,omitempty"`
+	ContainerID       string              `json:"containerId,omitempty"`
+	Standalone        bool                `json:"standalone,omitempty"`
+	dshAutoApproval   bool
 	// notice：这条输入作为云鸢通知送出时，它背后的编号；sendSessionToolInput 在交给送达事务之前先落库。
 	notice             *sessionToolNotice
 	LaneSnapshot       *laneStartSnapshot       `json:"laneSnapshot,omitempty"`
@@ -180,7 +181,7 @@ func (a *App) sessionToolRead(ctx context.Context, owner, method string, raw jso
 		return a.navToolOutline(ctx, owner, p)
 	}
 	if method == sessiontools.List {
-		list := a.sessionsForActor(owner)
+		list := botVisibleSessions(a.sessionsForActor(owner), p.IncludeAutomation)
 		if p.MachineID != "" || p.ActionID != "" {
 			onMachine := make([]Session, 0, len(list))
 			for _, s := range list {

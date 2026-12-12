@@ -12,6 +12,7 @@ type Leader struct {
 	db     *sql.DB
 	name   string
 	active atomic.Bool
+	epoch  atomic.Uint64
 }
 
 func NewLeader(db *sql.DB, name string) *Leader {
@@ -19,6 +20,7 @@ func NewLeader(db *sql.DB, name string) *Leader {
 	return &Leader{db: db, name: name}
 }
 func (l *Leader) IsLeader() bool { return l.active.Load() }
+func (l *Leader) Epoch() uint64  { return l.epoch.Load() }
 
 // Run uses a dedicated pool and holds one physical connection until lock loss or shutdown.
 func (l *Leader) Run(ctx context.Context) {
@@ -34,6 +36,7 @@ func (l *Leader) Run(ctx context.Context) {
 			var got sql.NullInt64
 			err = conn.QueryRowContext(ctx, "SELECT GET_LOCK(?, 0)", l.name).Scan(&got)
 			if err == nil && got.Valid && got.Int64 == 1 {
+				l.epoch.Add(1)
 				l.active.Store(true)
 				if o := observer(); o != nil {
 					o.Leader(true)

@@ -56,6 +56,15 @@ func (a *App) projectsSource() projectDocuments {
 }
 
 type App struct {
+	bots                      *botStore
+	botClock                  func() time.Time
+	botWake                   atomic.Pointer[schedule.Handle]
+	botWaiters                sync.Map
+	botACPEvents              sync.Map
+	botACPStarts              sync.Map
+	botFollowUps              keyedLock
+	botLeaderEpoch            func() uint64
+	botRecoveredEpoch         uint64 // used by the global bot schedule only
 	groups                    *groupService
 	groupObjects              *objectStorage
 	planBackend               ext.ProjectPlans
@@ -1519,6 +1528,13 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 	app.planBackend = &builtinProjectPlans{objects: app.groupObjects}
 	pg, _ := deps.DB.(*MySQLStore)
 	app.groups = newGroupService(pg, app.plugins)
+	app.bots = newBotStore(pg)
+	switch events := app.agentEvents.(type) {
+	case *memAgentEventLog:
+		events.suppress = app.routeAutomationEvent
+	case *mysqlAgentEventLog:
+		events.suppress = app.routeAutomationEvent
+	}
 	if pg != nil {
 		app.planBackend.(*builtinProjectPlans).db = pg.db
 	}
@@ -2376,6 +2392,13 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		if f.Decode(&ev) != nil {
 			return
 		}
+		botCtx, cancelBot := context.WithTimeout(frameCtx, 3*time.Second)
+		botAdmitted := a.botSessionStartAdmitted(botCtx, machineID, ev)
+		cancelBot()
+		if !botAdmitted {
+			a.killDaemonSession(machineID, ev.SessionID)
+			return
+		}
 		unlockMachine := a.lockMachineLifecycle(machineID)
 		unlockLifecycle := a.lockSessionLifecycle(ev.SessionID)
 		defer func() {
@@ -2629,6 +2652,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 			return
 		}
 		ev.MachineID = machineID
+		a.botACPPermissionAuto(machineID, ev)
 		a.audit.Log(AuditEntry{
 			Kind: AuditPermissionDecision, MachineID: machineID, SessionID: ev.SessionID,
 			Actor:  "system", // 非某 web 用户手点，是 daemon 按记忆自动决断
@@ -3303,6 +3327,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		if ev.Code == "input_unavailable" || ev.Code == "input_queue_full" {
 			return
 		}
+		a.botACPStartFailed(machineID, ev.RequestID)
 		if ev.Code == "conversation_detached" {
 			if _, ok := a.daemonSessionForEvent(machineID, ev.SessionID, wire.TypeSessionError); !ok {
 				return
@@ -3660,6 +3685,9 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		// 不属于领队调用的回投原样落回既有的跨机委派分支（零回归）。
 		var response wire.RemoteAgentResponse
 		if f.Decode(&response) == nil && a.observeHostedResponse(frameCtx, machineID, response) {
+			return
+		}
+		if call, ok := a.headlessLeadReqs.activeCall(response.ReqID); ok && call.Kind == HeadlessKindBot && call.MachineID != machineID {
 			return
 		}
 		if f.Decode(&response) == nil && isHeadlessLeadReqID(response.ReqID) &&
@@ -4740,6 +4768,7 @@ func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wir
 		// 现在 agent 定下来了，才核得准「这次起的是不是那台记忆智能体」。
 		// 🔴 自报的身份一律不作数：核不过就清空，会话照起，只是没有这个身份。
 		cmd.Purpose = a.authoritativeSessionPurpose(actor, cmd.Purpose, isShell, cmd.MachineID, cmd.Agent)
+		cmd.ToolProfile = ""
 		var shellScope MachineScope
 		var shellPolicy *wire.WorkspacePolicy
 		if isShell {

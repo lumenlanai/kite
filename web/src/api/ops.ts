@@ -66,7 +66,7 @@ async function call<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string
   // 开发环境的示例页（地址带 opsDemo=1）：不走网络，用内置的示例数据。
   if (import.meta.env.DEV && config.mock) {
     const demo = await import('./opsMock')
-    if (demo.opsDemoOn()) return demo.mockOps(method, path, body) as T
+    if (demo.opsDemoOn() || demo.isMockAutomationCallPath(path)) return demo.mockOps(method, path, body) as T
   }
   let resp: Response
   try {

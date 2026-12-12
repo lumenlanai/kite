@@ -58,8 +58,9 @@ type sessionPage struct {
 func sessionPageKey(s Session) (int64, string) { return s.UpdatedAt.UnixNano(), s.ID }
 
 // sessionPageFor 取 actor 可见的一页会话（已装饰成网页看到的样子）。
-func (a *App) sessionPageFor(actor, state string, limit int, after *cursorPos) sessionPage {
+func (a *App) sessionPageFor(actor, state string, limit int, after *cursorPos, includeAutomation ...bool) sessionPage {
 	visible := a.webSessionsForActor(actor)
+	visible = botVisibleSessions(visible, len(includeAutomation) != 0 && includeAutomation[0])
 	matched := make([]Session, 0, len(visible))
 	for _, s := range visible {
 		if sessionStateMatches(state, s) {
@@ -86,7 +87,7 @@ func (a *App) getSessions(c *gin.Context) {
 		}
 	}
 	if !paged {
-		c.JSON(http.StatusOK, gin.H{"sessions": a.webSessionsForActor(actor)})
+		c.JSON(http.StatusOK, gin.H{"sessions": botVisibleSessions(a.webSessionsForActor(actor), c.Query("includeAutomation") == "true")})
 		return
 	}
 	if raw := strings.TrimSpace(c.Query("ids")); raw != "" {
@@ -124,7 +125,7 @@ func (a *App) getSessions(c *gin.Context) {
 	if !ok {
 		return
 	}
-	c.JSON(http.StatusOK, a.sessionPageFor(actor, state, limit, after))
+	c.JSON(http.StatusOK, a.sessionPageFor(actor, state, limit, after, c.Query("includeAutomation") == "true"))
 }
 
 // getSession 取单个会话；守门同 getSessionReplay：无权看 / 不存在一律 404。

@@ -17,6 +17,11 @@ func (a *App) groupMemberView(ctx context.Context, g groupState, m groupMember) 
 		v.Name = m.DisplayName
 		return v
 	}
+	if m.Kind == "bot" {
+		v.State = "idle"
+		v.BotID = strings.TrimPrefix(m.PrincipalID, "bot:")
+		return v
+	}
 	if session, ok := a.sessions.Get(m.SessionID); ok {
 		session = applySessionModelView(session)
 		v.Model, v.Effort = session.Model, session.Effort

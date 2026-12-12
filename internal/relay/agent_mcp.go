@@ -26,6 +26,12 @@ func teamMemoryReadTool(name string) bool {
 }
 
 func (catalog relayToolCatalog) scope(name string) string {
+	if method := sessiontools.BotToolForMethod(sessiontools.Canonical(name)); method != "" && method != sessiontools.BotPost {
+		if sessiontools.BotToolReadOnly(method) {
+			return "machines.read"
+		}
+		return "sessions.write"
+	}
 	if method := groupMethod(name); method != "" {
 		if sessiontools.GroupToolReadOnly(method) {
 			return "machines.read"
@@ -279,6 +285,13 @@ func (a *App) mcpCallerOfCredential(c agentCredential) mcpCaller {
 // 这样远程凭据面（无 evidence）与会话通道（write 带 evidence）各用各的 schema，来源只有一处。
 func (catalog relayToolCatalog) agentTools(c agentCredential, extraKinds ...string) []sessiontools.Tool {
 	out := []sessiontools.Tool{}
+	if botsEnabled() {
+		for _, tool := range sessiontools.BotTools() {
+			if catalog.allowed(c, tool.Name) {
+				out = append(out, tool)
+			}
+		}
+	}
 	for _, tool := range workbenchTools() {
 		if catalog.allowed(c, tool.Name) {
 			out = append(out, tool)
@@ -399,6 +412,15 @@ func (a *App) agentToolCall(ctx context.Context, c agentCredential, name string,
 		return nil, beforeToolEffect(errors.New("scope_denied"))
 	}
 	ctx = withSessionToolAgent(ctx, c)
+	if method := sessiontools.BotToolForMethod(name); method != "" {
+		if len(c.Machines) != 0 || c.MachineMode == machineModeExhausted {
+			return nil, errors.New("machine_scope_denied")
+		}
+		if !sessiontools.BotToolReadOnly(method) && a.isDemoActor(c.Owner) {
+			return nil, errors.New("demo_denied")
+		}
+		return a.callBotService(ctx, botCaller{owner: c.Owner, subject: "credential:" + c.ID}, method, raw)
+	}
 	if method := groupMethod(name); method != "" {
 		return a.agentGroupTool(ctx, c, method, raw)
 	}

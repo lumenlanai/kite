@@ -39,6 +39,7 @@ type GroupView struct {
 }
 
 type GroupMemberView struct {
+	BotID          string     `json:"botId,omitempty"`
 	MemberID       string     `json:"memberId"`
 	Kind           string     `json:"kind"`
 	DisplayName    string     `json:"displayName,omitempty"`

@@ -1,0 +1,19 @@
+{
+  "entries": [
+    {
+      "key": "internal/relay/app.go::botWaiters::process-cache",
+      "category": "inflight",
+      "reason": "本副本正在跑的自动化运行号，接管与回收时跳过仍有进程在等的运行；不保存数据库实体副本，丢了最多晚一轮回收。"
+    },
+    {
+      "key": "internal/relay/app.go::botACPEvents::process-cache",
+      "category": "waiter",
+      "reason": "ACP 自动化运行按会话号等空闲 / 结束 / 断连事件的通道；运行结束即删，不保存数据库实体副本。"
+    },
+    {
+      "key": "internal/relay/app.go::botACPStarts::process-cache",
+      "category": "waiter",
+      "reason": "ACP 自动化会话发起请求号到等待通道的在途索引，用于接住启动失败；会话起来或失败即删，不保存数据库实体副本。"
+    }
+  ]
+}
