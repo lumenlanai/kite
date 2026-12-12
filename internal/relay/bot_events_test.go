@@ -25,7 +25,7 @@ func TestBotEventTriggersFromRealSources(t *testing.T) {
 			}
 		}},
 		{"session_stalled", func(t *testing.T, a *App, s Session) {
-			if err := a.emitModelStop(t.Context(), s, modelStopRecord{Owner: s.StartedBy, Code: wire.ModelStopCodeLogin}, "fixture"); err != nil {
+			if err := a.emitModelStop(t.Context(), s, modelStopRecord{Owner: s.StartedBy, ModelStopView: wire.ModelStopView{Code: wire.ModelStopCodeLogin}}, "fixture"); err != nil {
 				t.Fatal(err)
 			}
 		}},

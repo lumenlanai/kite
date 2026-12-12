@@ -111,7 +111,7 @@ export function normalizeOptions(w: BotOptionsWire): BotOptions {
   return {
     machines: (w.machines ?? []).map((m) => ({
       machineId: m.machineId, name: m.name, online: m.online,
-      agents: (m.agents ?? []).map((a) => ({ agent: a.agent, label: agentDisplayOf(a.agent) ?? agentDisplayOf(a.vendor) ?? a.agent, models: models(m.machineId, a.agent, a.agentCap), cap: a.agentCap })),
+      agents: (m.agents ?? []).map((a) => ({ agent: a.agent, label: agentDisplayOf(a.agent) ?? (a.vendor ? agentDisplayOf(a.vendor) : undefined) ?? a.agent, models: models(m.machineId, a.agent, a.agentCap), cap: a.agentCap })),
     })),
     groups: w.groups?.groups ?? [],
     services: (w.services ?? []).map((x) => ({ id: x.id, name: x.displayName || x.name })),

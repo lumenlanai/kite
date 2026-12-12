@@ -15,10 +15,6 @@
     },
     "GroupView": {
       "fields": {
-        "botId": {
-          "type": "string",
-          "optional": true
-        },
         "groupId": {"type": "string", "optional": false},
         "name": {"type": "string", "optional": false},
         "purpose": {"type": "string", "optional": false},
@@ -36,6 +32,7 @@
     },
     "GroupMemberView": {
       "fields": {
+        "botId": {"type": "string", "optional": true},
         "memberId": {"type": "string", "optional": false},
         "sessionId": {"type": "string", "optional": true},
         "machineId": {"type": "string", "optional": false},

@@ -29,6 +29,15 @@
     "path": "/fixture/bin/claude",
     "version": "2.1.318 (Claude Code)",
     "caps": {
+      "automation": {
+        "carrier": "oneshot",
+        "files": "readOnly",
+        "tools": true,
+        "cost": true,
+        "model": true,
+        "effort": true,
+        "resume": false
+      },
       "sendNowMode": "terminal_queue",
       "phaseShape": "claude_stream",
       "readOnlyWork": true,
@@ -160,6 +169,15 @@
     "path": "/fixture/bin/codex",
     "version": "codex-cli 0.168.0",
     "caps": {
+      "automation": {
+        "carrier": "oneshot",
+        "files": "readOnly",
+        "tools": true,
+        "cost": false,
+        "model": true,
+        "effort": true,
+        "resume": false
+      },
       "sendNowMode": "join",
       "phaseShape": "codex_events",
       "readOnlyWork": true,
@@ -384,6 +402,15 @@
     "path": "/fixture/bin/qwen",
     "version": "0.16.2",
     "caps": {
+      "automation": {
+        "carrier": "oneshot",
+        "files": "readOnly",
+        "tools": false,
+        "cost": false,
+        "model": false,
+        "effort": false,
+        "resume": false
+      },
       "sendNowMode": "none",
       "phaseShape": "generic",
       "readOnlyWork": false,
@@ -476,6 +503,15 @@
     "path": "/fixture/bin/dsh",
     "version": "0.2.1-rc.2",
     "caps": {
+      "automation": {
+        "carrier": "oneshot",
+        "files": "readOnly",
+        "tools": false,
+        "cost": false,
+        "model": false,
+        "effort": false,
+        "resume": false
+      },
       "sendNowMode": "turn_end",
       "phaseShape": "generic",
       "readOnlyWork": true,

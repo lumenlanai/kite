@@ -147,7 +147,7 @@ func (a *App) runBotHeadless(ctx context.Context, b botRow, r botRunRow, cap wir
 		Model: model, Effort: effort, Prompt: a.botPrompt(ctx, b, r, cap),
 		Timeout: time.Duration(b.Limits.RunMinutes) * time.Minute, PermissionMode: "automation", MaxAttempts: 1,
 		Title: b.Name, MaxBudgetUSD: float64(b.Limits.RunUSDMicros) / 1e6,
-	}, func(current botRunRow) bool { return current.Attempt == r.Attempt && current.ClaimID == r.ClaimID })
+	})
 	now := a.botNow()
 	var cost *int64
 	if result.CostUSD != nil && *result.CostUSD >= 0 && *result.CostUSD < float64(math.MaxInt64)/1e6 {

@@ -3,7 +3,6 @@ package relay
 import (
 	"context"
 	"database/sql"
-	"time"
 
 	"go.uber.org/zap"
 )
