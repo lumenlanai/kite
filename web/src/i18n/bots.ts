@@ -178,7 +178,7 @@ export const botsZh = {
   'bots.notify.failed.body': '试了 {n} 次都没成：{reason}',
   'bots.notify.paused.title': '机器人「{name}」已暂停',
   'bots.notify.paused.bodyMonthly': '本月花费到了上限 ${limit}。下个月 1 日自动恢复，也可以调高上限后继续。',
-  'bots.notify.paused.bodyRun': '一次运行花到了单次上限 ${limit}，已停下。看过运行记录后再继续。',
+  'bots.notify.paused.bodyRun': '有一次运行超过了单次上限 ${limit}，机器人已暂停。看过运行记录后再继续。',
   'bots.notify.result.title': '机器人「{name}」跑完了',
 
   'bots.decide.from': '机器人「{name}」· {time} 这次运行',
@@ -367,7 +367,7 @@ export const botsEn: Record<keyof typeof botsZh, string> = {
   'bots.notify.failed.body': 'Tried {n} times: {reason}',
   'bots.notify.paused.title': 'Bot "{name}" is paused',
   'bots.notify.paused.bodyMonthly': 'This month\'s spending reached ${limit}. It resumes on the 1st, or raise the limit to resume now.',
-  'bots.notify.paused.bodyRun': 'One run reached the per-run limit of ${limit} and was stopped. Check the run, then resume.',
+  'bots.notify.paused.bodyRun': 'A run went over the per-run limit of ${limit}, so the bot is paused. Check the run, then resume.',
   'bots.notify.result.title': 'Bot "{name}" finished',
 
   'bots.decide.from': 'Bot "{name}" · run at {time}',
