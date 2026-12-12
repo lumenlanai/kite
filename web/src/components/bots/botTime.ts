@@ -3,6 +3,7 @@
 // 时间按账号时区显示：账号时区由 GET /v1/bots/options 的 timezone 给出（botTimeZone），还没取到时用浏览器时区。
 import { ref } from 'vue'
 import type { Locale } from '../../i18n'
+import { automationsEn, automationsZh } from '../../i18n/automations'
 import { clientTimeZone, friendlyTimeZoneLabel, timeZoneUTCOffset } from '../../util/timezone'
 
 /** 账号时区（IANA 名）；空 = 还没取到，按浏览器时区。 */
@@ -33,7 +34,7 @@ export function botAt(iso: string, lang: Locale): string {
 export function botWhen(iso: string, lang: Locale, now = new Date()): string {
   const day = botDay(iso, lang)
   if (day === botDay(now.toISOString(), lang)) return botClock(iso, lang)
-  if (day === botDay(new Date(now.getTime() + 86400_000).toISOString(), lang)) return `${lang === 'zh' ? '明天' : 'Tomorrow'} ${botClock(iso, lang)}`
+  if (day === botDay(new Date(now.getTime() + 86400_000).toISOString(), lang)) return `${(lang === 'zh' ? automationsZh : automationsEn)['automations.when.tomorrow']} ${botClock(iso, lang)}`
   return botAt(iso, lang)
 }
 

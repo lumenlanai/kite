@@ -2,6 +2,8 @@
 // 字段形状与 wire/events.ts 的视图类型一致，界面只按字段渲染，不在前端推演状态。
 import { locale } from '../../i18n'
 
+// i18n-allow-block: dev-only sample data; real content comes from the relay.
+
 export type BotState = 'enabled' | 'paused' | 'paused_limit'
 export type TriggerKind = 'daily' | 'weekly' | 'interval' | 'once' | 'event'
 export type EventKind = 'group_mention' | 'session_waiting' | 'session_ended' | 'review_requested' | 'ci_failed' | 'session_stalled'
@@ -311,3 +313,4 @@ export const mockServices = () => [
   { value: 'aliyun', label: en() ? 'Alibaba Cloud' : '阿里云' },
   { value: 'cloudflare', label: 'Cloudflare' },
 ]
+// i18n-allow-block-end
