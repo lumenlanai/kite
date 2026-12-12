@@ -219,8 +219,10 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 			via = "session"
 		}
 		action := ""
-		if existing, found := a.sessions.Get(session); found {
-			action = existing.TaskID
+		if identity.botRunID == "" {
+			if existing, found := a.sessions.Get(session); found {
+				action = existing.TaskID
+			}
 		}
 		call = newOpsCall(identity.member, session, action, via, args)
 	}
