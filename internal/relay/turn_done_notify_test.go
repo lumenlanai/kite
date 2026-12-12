@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 
@@ -81,5 +83,58 @@ func TestReplacedDaemonConnectionCannotEmitBufferedLifecycleFrame(t *testing.T) 
 	}
 	if got := frameTypeCount(app, "s1", wire.TypeTurnDone); got != 1 {
 		t.Fatalf("当前连接 turn.done 应正常入流，got %d", got)
+	}
+
+	inbox := &heldTerminalInbox{
+		durableMemTerminalInbox: newDurableMemTerminalInbox(),
+		started:                 make(chan struct{}),
+		release:                 make(chan struct{}),
+	}
+	release := sync.OnceFunc(func() { close(inbox.release) })
+	defer release()
+	app.terminalInbox = inbox
+	app.terminalInboxReady = true
+	newConn.eventAckCap = true
+	event := reliableFrame(t, wire.TypeSessionDone, wire.SessionDone{SessionID: "s1", Code: "ok"}, "cross-connection", 1)
+	accepted := make(chan bool, 1)
+	go func() { accepted <- app.acceptReliableTerminalFrame("M1", newConn, event) }()
+	select {
+	case <-inbox.started:
+	case <-time.After(time.Second):
+		t.Fatal("old connection did not reach durable admission")
+	}
+	replacement := fakeDaemonConn()
+	replacement.eventAckCap = true
+	app.hub.addDaemon("M1", replacement)
+	newConn.close()
+	release()
+	select {
+	case ok := <-accepted:
+		if !ok {
+			t.Fatal("accepted event was lost after replacing its connection")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("durable admission did not finish")
+	}
+	frame, ok := nextRouted(replacement)
+	var ack wire.DaemonEventAck
+	if !ok || frame.Type != wire.TypeDaemonEventAck || frame.Decode(&ack) != nil || ack.DeliveryID != event.DeliveryID || !ack.IsAccepted() {
+		t.Fatalf("replacement connection ACK = %+v (received %v)", ack, ok)
+	}
+}
+
+type heldTerminalInbox struct {
+	*durableMemTerminalInbox
+	started chan struct{}
+	release chan struct{}
+}
+
+func (inbox *heldTerminalInbox) Put(ctx context.Context, event TerminalInboxEvent) (terminalInboxPutResult, error) {
+	close(inbox.started)
+	select {
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case <-inbox.release:
+		return inbox.durableMemTerminalInbox.Put(ctx, event)
 	}
 }

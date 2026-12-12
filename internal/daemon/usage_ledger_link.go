@@ -71,8 +71,10 @@ func (l *RelayLink) onDMHelloAck(ack wire.HelloAck) {
 		if err := box.negotiateEpoch(u.epochCap.Load()); err != nil {
 			l.logEventOutboxError("协商 outbox 纪元落盘失败", err, wire.TypeHelloAck)
 		}
-		if wire.HasCap(ack.Caps, wire.CapDaemonEventAck) && !u.summaryCap.Load() {
-			l.retireDMUsageSummaries(box, u)
+		summaries := !u.summaryCap.Load()
+		restarts := !wire.HasCap(ack.Caps, wire.CapDaemonRestartReceipts)
+		if summaries || restarts {
+			l.retireDMUsageSummaries(box, u, summaries, restarts)
 		}
 	}()
 	for _, v := range contexts {
@@ -136,6 +138,7 @@ func (l *RelayLink) flushDMUsage(now time.Time) {
 	if scan {
 		l.expireDMUsageSummaries(now)
 	}
+	box := l.currentEventOutbox()
 	u.mu.Lock()
 	if err := u.flushLocked(now, false); err != nil {
 		u.mu.Unlock()
@@ -153,7 +156,7 @@ func (l *RelayLink) flushDMUsage(now time.Time) {
 		}
 		previous := u.sent[id]
 		if r.Report.Final {
-			if r.SummaryQueued < r.Report.Revision {
+			if r.SummaryQueued < r.Report.Revision && (box == nil || !box.hasUsageSummary(id, r.Report.LedgerEpoch)) {
 				report := r.Report
 				report.Mode = "absolute"
 				report.PrevRevision = 0
@@ -194,10 +197,10 @@ func (l *RelayLink) flushDMUsage(now time.Time) {
 		}
 		u.mu.Lock()
 		if r := u.disk.Records[report.NativeSessionID]; r != nil && r.Report.LedgerEpoch == report.LedgerEpoch {
-			if report.Final {
+			if report.Final && u.summaryCap.Load() {
 				r.SummaryQueued = report.Revision
 				u.dirty = true
-			} else {
+			} else if !report.Final {
 				previous := u.sent[report.NativeSessionID]
 				previous.Report = report
 				// sent state must retain the full snapshot, not delta buckets.
@@ -226,7 +229,7 @@ func (l *RelayLink) resyncDMUsage(request wire.SessionUsageResync, now time.Time
 		return
 	}
 	r := u.disk.Records[request.NativeSessionID]
-	if r == nil || r.Report.SessionID != request.SessionID || request.LedgerEpoch != "" && request.LedgerEpoch != r.Report.LedgerEpoch {
+	if r == nil || r.Report.Final || r.Report.SessionID != request.SessionID || request.LedgerEpoch != "" && request.LedgerEpoch != r.Report.LedgerEpoch {
 		u.mu.Unlock()
 		return
 	}
@@ -241,10 +244,7 @@ func (l *RelayLink) resyncDMUsage(request wire.SessionUsageResync, now time.Time
 	report.PrevRevision = 0
 	report.At = now
 	r.Report.Revision = report.Revision
-	if !r.Report.Final {
-		r.Report.At = now
-	}
-	report.Final = false
+	r.Report.At = now
 	u.dirty = true
 	// Reserve the rate slot before releasing the lock. Failed sends retain the
 	// fact locally; the next normal frame/resync can recover it.
@@ -381,23 +381,59 @@ func (u *daemonUsageState) rejectUsageSummaryLocked(report wire.SessionUsageRepo
 }
 
 // Caller holds the causal send and ledger locks.
-func (l *RelayLink) retireDMUsageSummaries(box *eventOutbox, u *daemonUsageState) {
-	removed, err := box.retireUsageSummaries()
+func (l *RelayLink) retireDMUsageSummaries(box *eventOutbox, u *daemonUsageState, summaries, restarts bool) {
+	if summaries {
+		// Persist the return to the ledger before deleting its delivery. If the
+		// journal write fails, hasUsageSummary still guards against requeueing it.
+		matched := false
+		box.mu.Lock()
+		for _, entry := range box.disk.Entries {
+			if entry.Frame.Type != wire.TypeSessionUsageSummary {
+				continue
+			}
+			var report wire.SessionUsageReport
+			if entry.Frame.Decode(&report) != nil {
+				continue
+			}
+			if r := u.disk.Records[report.NativeSessionID]; r != nil && r.Report.LedgerEpoch == report.LedgerEpoch {
+				matched = true
+				if r.SummaryQueued != 0 {
+					r.SummaryQueued = 0
+					u.dirty = true
+				}
+			}
+		}
+		box.mu.Unlock()
+		if matched {
+			if err := u.flushLocked(time.Now().UTC(), true); err != nil {
+				l.logEventOutboxError("failed to return queued usage summaries to the ledger", err, wire.TypeSessionUsageSummary)
+				summaries = false
+			}
+		}
+	}
+	removed, err := box.retireUnconsumable(summaries, restarts)
 	if err != nil {
-		l.logEventOutboxError("failed to retire queued usage summaries after capability withdrawal", err, wire.TypeSessionUsageSummary)
+		l.logEventOutboxError("failed to retire outbox entries after capability withdrawal", err, wire.TypeHelloAck)
 		return
 	}
+	summaryCount, restartCount := 0, 0
 	for _, frame := range removed {
-		var report wire.SessionUsageReport
-		if frame.Decode(&report) == nil {
-			u.rejectUsageSummaryLocked(report)
+		if frame.Type == wire.TypeSessionUsageSummary {
+			summaryCount++
+		} else {
+			restartCount++
 		}
 		delete(l.eventCausalBarriers, frame.DeliveryID)
 	}
-	if len(removed) > 0 {
-		if l.log != nil {
-			l.log.Warn("retired queued usage summaries after relay capability withdrawal", zap.Int("count", len(removed)))
+	if l.log != nil {
+		if summaryCount > 0 {
+			l.log.Warn("returned queued usage summaries to the ledger after relay capability withdrawal", zap.Int("count", summaryCount))
 		}
+		if restartCount > 0 {
+			l.log.Warn("retired queued restart receipts after relay capability withdrawal", zap.Int("count", restartCount))
+		}
+	}
+	if len(removed) > 0 {
 		l.signalEventOutbox()
 	}
 }
