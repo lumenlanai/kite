@@ -91,14 +91,20 @@ func (a *App) claimTerminalInboxRound(ctx context.Context, now time.Time) (*Term
 }
 
 func (a *App) acceptInboxUsage(machine string, conn *wsConn, frame wire.Frame) bool {
+	e, err := newTerminalInboxEvent(machine, frame, time.Now())
+	if err != nil {
+		a.metrics.terminalInboxEvents.WithLabelValues("conflict").Inc()
+		a.log.Warn("relay: 拒绝非法 reliable usage frame",
+			zap.String("machine", machine), zap.String("delivery", frame.DeliveryID), zap.Error(err))
+		if frame.DeliveryID == "" {
+			return false
+		}
+		return a.enqueueTerminalEventAck(machine, conn, frame.DeliveryID, false, "delivery_conflict")
+	}
 	if _, ok := a.terminalInbox.(interface {
 		LookupEvent(context.Context, TerminalInboxEvent) (*TerminalInboxEvent, error)
 	}); !ok {
 		return a.acceptUsageWithoutTelemetry(machine, conn, frame)
-	}
-	e, err := newTerminalInboxEvent(machine, frame, time.Now())
-	if err != nil {
-		return false
 	}
 	// Persist the identity of a negative ACK as well as a positive one.
 	if sess, ok := a.sessions.Get(e.SessionID); ok && sess.MachineID != machine {
@@ -106,8 +112,15 @@ func (a *App) acceptInboxUsage(machine string, conn *wsConn, frame wire.Frame) b
 		e.LastError = acknowledgedTerminalQuarantineDeadPrefix + "session belongs to another machine identity"
 	}
 	result, err := a.terminalInbox.Put(context.Background(), e)
-	if err != nil || result == terminalInboxConflict {
+	if err != nil {
 		return false
+	}
+	if result == terminalInboxConflict {
+		a.metrics.terminalInboxEvents.WithLabelValues("conflict").Inc()
+		a.log.Warn("relay: reliable usage delivery/seq 冲突，拒绝事件",
+			zap.String("machine", machine), zap.String("delivery", frame.DeliveryID),
+			zap.Int64("sessionSeq", frame.SessionSeq))
+		return a.enqueueTerminalEventAck(machine, conn, frame.DeliveryID, false, "delivery_conflict")
 	}
 	accepted, reason := true, ""
 	if e.Status == terminalInboxDead {

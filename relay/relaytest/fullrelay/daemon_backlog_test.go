@@ -134,10 +134,8 @@ func assertBacklogNoOverload(t *testing.T, logs *observer.ObservedLogs) {
 	}
 }
 
-// Keep all but one stream waiting on real MySQL row locks until the observed
-// backlog has decreased. This leaves a backlog for the second relay and makes
-// a burst without a send window reliably exceed the old relay's ingress slots.
-func holdBacklog(t *testing.T, db *sql.DB, machine string, streams int) *sql.Tx {
+// Hold a batch of streams on MySQL row locks until its round can drain them.
+func holdBacklog(t *testing.T, db *sql.DB, machine string, from, to int) *sql.Tx {
 	t.Helper()
 	ctx := dbpolicytest.FixtureContext(t.Context())
 	tx, err := db.BeginTx(ctx, nil)
@@ -145,7 +143,7 @@ func holdBacklog(t *testing.T, db *sql.DB, machine string, streams int) *sql.Tx 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = tx.Rollback() })
-	for i := 1; i < streams; i++ {
+	for i := from; i < to; i++ {
 		_, err := tx.ExecContext(ctx, `INSERT INTO terminal_inbox_watermarks
 			(machine_id,session_id,w_seq,w_delivery_id,w_type,w_payload_sha,updated_at)
 			VALUES (?,?,0,'','','',?)`, machine, fmt.Sprintf("pending-%03d", i), time.Now().UTC())
@@ -159,11 +157,11 @@ func holdBacklog(t *testing.T, db *sql.DB, machine string, streams int) *sql.Tx 
 func TestDaemonBacklogDrainsAcrossRelayRestart(t *testing.T) {
 	const streams = 120
 	auth := backlogAuth(t)
-	core, logs := observer.New(zap.InfoLevel)
+	core, logs := observer.New(zap.DebugLevel)
 	opts := Options{Edition: "solo", MySQL: true, Log: zap.New(core)}
-	first := New(t, opts)
+	r := New(t, opts)
 	var current atomic.Pointer[Relay]
-	current.Store(first)
+	current.Store(r)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if r := current.Load(); r != nil {
 			r.Handler().ServeHTTP(w, req)
@@ -173,10 +171,31 @@ func TestDaemonBacklogDrainsAcrossRelayRestart(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	d := newBacklogDaemon(t, auth, server.URL, streams)
-	defer first.Host().(*relay.App).DisconnectMachineStreams(d.machine)
-	blocked := holdBacklog(t, first.DB(), d.machine, streams)
-	defer func() { _ = blocked.Rollback() }()
-	d.start()
+	db := auth.SqlDB()
+	batches := []*sql.Tx{
+		holdBacklog(t, db, d.machine, 0, 16),
+		holdBacklog(t, db, d.machine, 16, streams-1),
+		holdBacklog(t, db, d.machine, streams-1, streams),
+	}
+	// A single 16-frame window cannot exercise the old 32-slot global limit.
+	daemons := []backlogDaemon{d}
+	for range 2 {
+		peer := newBacklogDaemon(t, auth, server.URL, 16)
+		batches = append(batches, holdBacklog(t, db, peer.machine, 0, 16))
+		daemons = append(daemons, peer)
+	}
+	closeRelay := func() {
+		current.Store(nil)
+		for _, daemon := range daemons {
+			r.Host().(*relay.App).DisconnectMachineStreams(daemon.machine)
+		}
+		r.Close()
+	}
+	defer closeRelay()
+	started := time.Now()
+	for _, daemon := range daemons {
+		daemon.start()
+	}
 	deadline := time.NewTimer(5 * time.Minute)
 	defer deadline.Stop()
 	sample := time.NewTicker(time.Second)
@@ -197,24 +216,44 @@ func TestDaemonBacklogDrainsAcrossRelayRestart(t *testing.T) {
 		previous = remaining
 		return remaining
 	}
-	for next() == streams {
+	// While every watermark is locked, the relay cannot ACK any of these deliveries.
+	if remaining := next(); remaining != streams {
+		t.Fatalf("blocked outbox dropped from %d to %d", streams, remaining)
 	}
-	if previous == 0 {
-		t.Fatal("test did not retain a backlog for the relay restart")
+	deliveries := make(map[string]struct{})
+	for _, entry := range logs.FilterMessage("relay: 收到可靠事件").FilterField(zap.String("machine", d.machine)).All() {
+		deliveries[entry.ContextMap()["delivery"].(string)] = struct{}{}
 	}
-	d.assertAdmissions(t, logs, 1)
-	current.Store(nil)
-	first.Host().(*relay.App).DisconnectMachineStreams(d.machine)
-	if err := blocked.Rollback(); err != nil {
-		t.Fatal(err)
+	if got := len(deliveries); got < 1 || got > 16 {
+		t.Fatalf("blocked relay received %d distinct delivery IDs, want 1..16", got)
 	}
-	first.Close()
-	second := New(t, opts)
-	defer second.Host().(*relay.App).DisconnectMachineStreams(d.machine)
-	current.Store(second)
-	for next() != 0 {
+	for _, peerBatch := range batches[3:] {
+		if err := peerBatch.Rollback(); err != nil {
+			t.Fatal(err)
+		}
 	}
-	d.assertAdmissions(t, logs, 2)
+	for round, blocked := range batches[:3] {
+		if err := blocked.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		roundStart := previous
+		for next() == roundStart {
+		}
+		d.assertAdmissions(t, logs, round+1)
+		if round < 2 {
+			if previous == 0 {
+				t.Fatalf("round %d drained before the next relay restart", round+1)
+			}
+			closeRelay()
+			r = New(t, opts)
+			current.Store(r)
+		}
+	}
+	for previous != 0 {
+		next()
+	}
+	d.assertAdmissions(t, logs, 3)
+	t.Logf("drained %d streams across three relay connections in %s", streams, time.Since(started))
 }
 
 func TestReliableIngressFairAcrossMachines(t *testing.T) {

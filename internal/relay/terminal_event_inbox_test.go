@@ -112,6 +112,37 @@ func TestMysqlTerminalInboxRoundTripAndConcurrentDedupe(t *testing.T) {
 	if pending, err := repo.PendingCount(ctx); err != nil || pending != 0 {
 		t.Fatalf("pending=%d err=%v", pending, err)
 	}
+
+	app := NewAppWithDeps(&Config{}, zap.NewNop(), AppDeps{TerminalInbox: repo})
+	app.terminalInboxReady = true
+	conn := openDaemonWS(t, app, "M1")
+	writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHello, wire.Hello{
+		MachineID: "M1", Caps: []string{wire.CapDaemonEventAck, wire.CapSessionUsageAck},
+	}))
+	frames := startDaemonFrameLog(conn)
+	frames.wait(t, func(f wire.Frame) bool { return f.Type == wire.TypeHelloAck }, 5*time.Second)
+	usage := reliableFrame(t, wire.TypeSessionUsage, wire.SessionUsage{SessionID: "s1"}, "usage", 2)
+	conflictingUsage := reliableFrame(t, wire.TypeSessionUsage, wire.SessionUsage{SessionID: "s1", ContextUsed: 1}, "usage", 2)
+	for _, tc := range []struct {
+		frame  wire.Frame
+		reason string
+	}{
+		{usage, ""},
+		{conflictingUsage, "delivery_conflict"},
+		{reliableFrame(t, wire.TypeSessionUsage, wire.SessionUsage{}, "invalid-usage", 3), "delivery_conflict"},
+		{reliableFrame(t, wire.TypeSessionDone, wire.SessionDone{}, "invalid-done", 3), "delivery_conflict"},
+		{usage, ""}, // The same connection can still admit a reliable frame after the rejections.
+	} {
+		t.Logf("waiting for %s ACK for %s with reason %q", tc.frame.Type, tc.frame.DeliveryID, tc.reason)
+		writeDaemonFrame(t, conn, tc.frame)
+		var ack wire.DaemonEventAck
+		frames.wait(t, func(f wire.Frame) bool {
+			return f.Type == wire.TypeDaemonEventAck && f.Decode(&ack) == nil && ack.DeliveryID == tc.frame.DeliveryID
+		}, 5*time.Second)
+		if ack.Accepted == nil || ack.IsAccepted() != (tc.reason == "") || ack.Reason != tc.reason {
+			t.Fatalf("%s ACK = %+v, want accepted=%v reason=%q", tc.frame.DeliveryID, ack, tc.reason == "", tc.reason)
+		}
+	}
 }
 
 func reliableFrame(t *testing.T, typ wire.Type, payload any, delivery string, sessionSeq int64) wire.Frame {

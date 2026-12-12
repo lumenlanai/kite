@@ -675,6 +675,7 @@ func (a *App) dispatchCurrentDaemonMessage(machineID string, conn *wsConn, mt in
 			if conn.ws != nil {
 				_ = conn.ws.SetReadDeadline(time.Now().Add(pongWait))
 			}
+			a.log.Debug("relay: 收到可靠事件", zap.String("machine", machineID), zap.String("delivery", reliable.DeliveryID))
 			item := reliableIngressItem{frame: reliable}
 			select {
 			case <-conn.closed:

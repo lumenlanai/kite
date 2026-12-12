@@ -64,7 +64,7 @@ func sameTerminalEventSemantics(left, right wire.Frame) bool {
 
 // acceptReliableTerminalFrame 是 daemon ACK 的唯一出口。返回 false 会关闭连接且不 ACK；
 // daemon 保留磁盘 outbox，重连后重投。已受理和同摘要重投回肯定确认，
-// 永久冲突回否定确认。写库失败和未协商能力仍断开。
+// 永久不可受理（冲突或非法）且有 delivery ID 时回否定确认。无法确认、写库失败和未协商能力仍断开。
 func (a *App) acceptReliableTerminalFrame(machineID string, conn *wsConn, frame wire.Frame) bool {
 	if conn == nil || !conn.eventAckCap || !a.terminalInboxReady || a.terminalInbox == nil || !a.terminalInbox.Durable() {
 		a.metrics.terminalInboxEvents.WithLabelValues("conflict").Inc()
@@ -85,9 +85,13 @@ func (a *App) acceptReliableTerminalFrame(machineID string, conn *wsConn, frame 
 	event, err := newTerminalInboxEvent(machineID, frame, now)
 	if err != nil {
 		a.metrics.terminalInboxEvents.WithLabelValues("conflict").Inc()
-		a.log.Warn("relay: 拒绝非法 reliable terminal frame，断开且不 ACK",
-			zap.String("machine", machineID), zap.String("type", string(frame.Type)), zap.Error(err))
-		return false
+		a.log.Warn("relay: 拒绝非法 reliable terminal frame",
+			zap.String("machine", machineID), zap.String("type", string(frame.Type)),
+			zap.String("delivery", frame.DeliveryID), zap.Error(err))
+		if frame.DeliveryID == "" {
+			return false
+		}
+		return a.enqueueTerminalEventAck(machineID, conn, frame.DeliveryID, false, "delivery_conflict")
 	}
 	// 已知 session 明确属于另一机器是安全冲突；未知 session 则仍 durable 接管并 ACK。
 	// 后者常见于 relay 已收尸/用户已删除、daemon 离线后才补 session.done。worker 会
