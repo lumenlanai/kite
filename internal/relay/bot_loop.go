@@ -10,6 +10,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/notify"
 	"github.com/lumenlanai/kite/relay/schedule"
 	"github.com/lumenlanai/kite/wire"
@@ -154,7 +155,7 @@ func (s *botStore) claimDue(ctx context.Context, now time.Time, limit int, onlin
 					return err
 				}
 				if old.RunID != "" {
-					old.Summary, old.UpdatedAt = "已由更晚的一次代替", now
+					old.UpdatedAt = now
 					if err := s.saveRun(ctx, tx, old); err != nil {
 						return err
 					}
@@ -185,7 +186,7 @@ func (a *App) dueScheduled(ctx context.Context, now time.Time) error {
 	for _, run := range runs {
 		a.botRunChanged(run)
 		if run.State == "missed" {
-			a.botNotice(ctx, "bot.missed", run, run.Reason)
+			a.botNotice(ctx, "bot.missed", run, a.botReasonText(run.Owner, run.Reason))
 			if run.Reason == "server_paused" {
 				if b, err := a.bots.get(ctx, run.Owner, run.BotID); err == nil && a.botMachineOnline(b.Owner, b.MachineID) {
 					a.botsOnMachineOnline(ctx, b.Owner, b.MachineID)
@@ -334,8 +335,12 @@ func (a *App) botNotice(ctx context.Context, kind string, r botRunRow, body stri
 	if kind == "bot.result" {
 		dedupe = "bot:" + r.RunID
 	}
+	title := b.Name
+	if key := "bot.notify." + strings.TrimPrefix(kind, "bot.") + ".title"; agenttext.T(agenttext.ZH, key, nil) != key {
+		title = agenttext.T(a.accountAgentLocale(r.Owner), key, agenttext.P{"name": b.Name})
+	}
 	n, inserted, err := a.notify.Emit(ctx, notify.EmitInput{
-		AccountID: r.Owner, Type: kind, Category: notify.CategorySession, Title: b.Name, Body: body, DedupeKey: dedupe,
+		AccountID: r.Owner, Type: kind, Category: notify.CategorySession, Title: title, Body: body, DedupeKey: dedupe,
 		Payload: []byte(botJSON(map[string]string{"botId": r.BotID, "runId": r.RunID})),
 	})
 	if err != nil || n == nil {

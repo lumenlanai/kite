@@ -372,6 +372,8 @@ export interface SessionResume {
   workspacePolicy?: WorkspacePolicy
   requestId?: string
   permissionMode?: string
+  /** 接回时的会话用途；空 = 按普通会话接回。 */
+  purpose?: string
 }
 /** relay 下发给 daemon 的工作区白名单。 */
 export interface WorkspacePolicy {
@@ -1221,6 +1223,8 @@ export interface RemoteAgentRequest {
   originActor?: string
   agent?: string
   prompt: string
+  /** 单次花费上限（美元）；0 / 缺省 = 不限。 */
+  maxBudgetUsd?: number
 }
 export interface RemoteAgentResponse {
   /** Only deepseek-harness reports this; false with dsh_key_unavailable means DSH never started. Missing means unknown, not false. */
@@ -1235,6 +1239,8 @@ export interface RemoteAgentResponse {
   detail?: { arg: string }
   unappliedOptions?: string[]
   unappliedDetails?: UnappliedDetail[]
+  /** 本次花费（美元）；这家不报花费时缺省。 */
+  costUsd?: number
 }
 export interface RemoteListRequest {
   reqId: string
@@ -2170,6 +2176,8 @@ export interface Attachment {
  * 起一个新会话。会话尚未诞生，按 machineId 路由；登记延后到 daemon 回 session.started。
  */
 export interface SessionStart {
+  /** 会话挂的云鸢工具档；只在自动化会话里由服务端写入。 */
+  toolProfile?: string
   serverId?: string
   /** 指定容器开对话：只带 containerId、不带 machineId（两个都带回 invalid_arguments）；停止的容器由 relay 唤醒。 */
   containerId?: string
@@ -3786,6 +3794,8 @@ export interface AgentSayHiCap {
 }
 
 export interface AgentCaps {
+  /** 这家能不能当自动化用、怎么跑；不能时缺省。 */
+  automation?: AgentAutomationCap
   resumeKeepsContext?: boolean
   opaqueBackground?: boolean
   nativeSelectionCopy?: boolean

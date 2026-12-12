@@ -101,6 +101,8 @@ type headlessSpec struct {
 	minimalArgs       []string
 	minimalGlobalArgs []string
 	resultShape       headlessResultShape
+	// reportsCostUSD 表示一次性调用的最终结果里带本次花费（total_cost_usd）。
+	reportsCostUSD bool
 
 	// permissions 是三档放行策略各自的 argv / env。缺某一档 = 该家在矩阵里没有已核实的写法，
 	// 宁可拒绝也不瞎给一个可能把权限放开的参数。

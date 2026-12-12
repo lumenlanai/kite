@@ -4,7 +4,7 @@ import "github.com/lumenlanai/kite/wire"
 
 const headlessPermissionAutomation = "automation"
 
-// Add a vendor after the ACP permission and tool checks specified for v0.48.
+// automationACPVerified 只收真机核过代答拒写与工具调用的 ACP 家；核过一家加一家。
 var automationACPVerified = map[string]bool{}
 
 func automationPermission(vendor string) (headlessPermissionForm, bool) {
@@ -19,6 +19,11 @@ func automationPermission(vendor string) (headlessPermissionForm, bool) {
 	return form, ok && !spec.readOnlyBestEffort && len(form.args)+len(form.env) != 0
 }
 
+func headlessReportsCost(vendor string) bool {
+	spec := agentRows[wire.VendorOf(vendor)].headless
+	return spec != nil && spec.reportsCostUSD
+}
+
 func automationCapsFor(vendor string) *wire.AgentAutomationCap {
 	vendor = wire.VendorOf(vendor)
 	row := agentRows[vendor]
@@ -26,7 +31,7 @@ func automationCapsFor(vendor string) *wire.AgentAutomationCap {
 	_, oneShot := automationPermission(vendor)
 	if tools && oneShot {
 		return &wire.AgentAutomationCap{Carrier: "oneshot", Files: "readOnly", Tools: true,
-			Cost: vendor == "claude-code", Model: wire.HeadlessModelSupported(vendor), Effort: wire.HeadlessModelSupported(vendor)}
+			Cost: headlessReportsCost(vendor), Model: wire.HeadlessModelSupported(vendor), Effort: wire.HeadlessModelSupported(vendor)}
 	}
 	if row.acp != nil && automationACPVerified[vendor] {
 		return &wire.AgentAutomationCap{Carrier: "acp", Files: "readOnly", Tools: row.acp.ownMCPCall != nil, Model: true,

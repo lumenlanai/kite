@@ -173,6 +173,9 @@ func (a *App) runBotHeadless(ctx context.Context, b botRow, r botRunRow, cap wir
 			reason = headlessAuditErrorCode(err)
 		}
 	}
+	if reason == wire.RemoteAgentErrorTimeout {
+		reason = botReasonRunTimeCap
+	}
 	if result.Status == "" || result.Status == wire.RemoteStatusError {
 		if botRetryable(reason) && r.Attempt < r.MaxAttempts {
 			_ = a.retryBotRun(ctx, r, reason, now, false)
@@ -180,6 +183,19 @@ func (a *App) runBotHeadless(ctx context.Context, b botRow, r botRunRow, cap wir
 		}
 	}
 	_ = a.finishBotRun(ctx, r, "failed", reason, "", cost, result.UnappliedOptions, now)
+}
+
+// botReasonRunTimeCap：跑满每次最长分钟被停下（一次性调用与 ACP 同码）。
+const botReasonRunTimeCap = "run_time_cap"
+
+// botReasonText 把运行原因码写成账号语言的一句话，用于通知正文；认不得的码给通用说法。
+func (a *App) botReasonText(owner, code string) string {
+	loc := a.accountAgentLocale(owner)
+	key := "bot.reason." + code
+	if text := agenttext.T(loc, key, nil); text != key {
+		return text
+	}
+	return agenttext.T(loc, "bot.reason.other", nil)
 }
 
 func botRetryable(reason string) bool {
@@ -192,26 +208,14 @@ func botRetryable(reason string) bool {
 
 func (a *App) botPrompt(ctx context.Context, b botRow, r botRunRow, cap wire.AgentAutomationCap) string {
 	var prompt strings.Builder
-	english := a.accountAgentLocale(b.Owner) == agenttext.EN
-	if english {
-		prompt.WriteString("You are running the automation below. Read local files only. Do not run commands.")
-		if cap.Tools {
-			prompt.WriteString(" Use Kite read tools and the services selected for this automation. Writes, spending and deletions need the user's confirmation.")
-		}
-		prompt.WriteString(" If there is nothing to report, reply only NO_REPLY. Otherwise provide a summary of at most 600 characters and optional details.\n\n")
-	} else {
-		prompt.WriteString("你是这次自动化运行的智能体。电脑上的文件只读，不运行命令。")
-		if cap.Tools {
-			prompt.WriteString("可以用云鸢的读取工具及已配置的服务。写入、花钱或删除会交由用户确认。")
-		}
-		prompt.WriteString("没有要报告的事时只回复 NO_REPLY。否则先写不超过 600 字的摘要，可另附正文。\n\n")
+	loc := a.accountAgentLocale(b.Owner)
+	prompt.WriteString(agenttext.T(loc, "bot.prompt.intro", nil))
+	if cap.Tools {
+		prompt.WriteString(agenttext.T(loc, "bot.prompt.tools", nil))
 	}
+	prompt.WriteString(agenttext.T(loc, "bot.prompt.reply", nil) + "\n\n")
 	prompt.WriteString(b.Name + "\n" + b.Brief)
-	if english {
-		prompt.WriteString("\n\nTrigger: " + r.Source)
-	} else {
-		prompt.WriteString("\n\n触发来源：" + r.Source)
-	}
+	prompt.WriteString("\n\n" + agenttext.T(loc, "bot.prompt.trigger", agenttext.P{"source": r.Source}))
 	if r.Event != "" {
 		prompt.WriteString(" · " + r.Event + " · " + r.SourceRef)
 		if text := a.botEventText(ctx, r); text != "" {
@@ -275,17 +279,14 @@ func (a *App) settleBotRun(ctx context.Context, r botRunRow) error {
 	if err != nil {
 		return err
 	}
+	loc := a.accountAgentLocale(r.Owner)
 	if pause != "" {
-		a.botNotice(ctx, "bot.paused", r, "bot_limit_reached")
+		a.botNotice(ctx, "bot.paused", r, agenttext.T(loc, "bot.notify.paused."+pause, nil))
 	}
 	if r.State == "failed" {
-		body := r.Reason
+		body := a.botReasonText(r.Owner, r.Reason)
 		if r.Attempt >= r.MaxAttempts && r.MaxAttempts > 1 {
-			if a.accountAgentLocale(r.Owner) == agenttext.EN {
-				body = "The automation failed after three attempts. Reason: " + r.Reason
-			} else {
-				body = "试了 3 次都没成。原因：" + r.Reason
-			}
+			body = agenttext.T(loc, "bot.notify.failed.body", agenttext.P{"n": r.Attempt, "reason": body})
 		}
 		a.botNotice(ctx, "bot.failed", r, body)
 	}

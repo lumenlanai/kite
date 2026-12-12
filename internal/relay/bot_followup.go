@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -43,7 +44,7 @@ func (a *App) botFollowUp(ctx context.Context, owner, runID string) (string, err
 		}
 		sessionID = run.SessionID
 	} else {
-		prompt := bot.Brief + "\n\n上次运行的结果：\n" + run.Summary
+		prompt := bot.Brief + "\n\n" + agenttext.T(a.accountAgentLocale(owner), "bot.follow_up.previous", nil) + "\n" + run.Summary
 		if run.ResultRef != "" {
 			prompt += "\n" + run.ResultRef
 		}

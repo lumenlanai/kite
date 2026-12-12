@@ -68,6 +68,16 @@ export function noteText(r: BotRunView, bot: BotView | undefined, st: Store): st
   if (r.quiet) return b('automations.run.quiet')
   return reason || r.summary || ''
 }
+const BLOCKED_KEYS: Record<string, string> = {
+  write: 'automations.run.blockedWrite', ask: 'automations.run.blockedAsk', other: 'automations.run.blockedOther',
+  ops_limit: 'automations.run.blockedOpsLimit', attended: 'automations.run.blockedAttended',
+}
+/** 「被拦下的事」一行：服务端存「码:对象」，按码查文案；认不得的码原样显示对象部分。 */
+export function blockedText(line: string): string {
+  const i = line.indexOf(':')
+  const key = i > 0 ? BLOCKED_KEYS[line.slice(0, i)] : undefined
+  return key ? b(key, { tool: line.slice(i + 1) }) : line
+}
 /** 交给了哪里（运行详情「交给了」）：只写已送达的。 */
 export function deliveredText(r: BotRunView, bot: BotView | undefined, st: Store): string {
   const parts = (r.delivered ?? []).filter((d) => !d.error).map((d) => {

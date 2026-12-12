@@ -144,7 +144,7 @@ func (a *App) deliverBotRun(ctx context.Context, run botRunRow) error {
 			id := "bk_" + run.RunID
 			receipt := wire.BotDeliveryReceipt{Target: "decide", Ref: id}
 			_, _, decisionErr := a.recordReviewDecision(ctx, run.Owner, wire.ReviewRequest{
-				ReqID: id, Question: run.Summary, Context: run.ResultRef, Persistent: true, Options: []string{"知道了"},
+				ReqID: id, Question: run.Summary, Context: run.ResultRef, Persistent: true, Options: []string{choiceStored("acknowledge")},
 			}, "", bot.Name)
 			if decisionErr != nil {
 				receipt.Ref, receipt.Error = "", botDeliveryError(decisionErr)

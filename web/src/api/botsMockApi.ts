@@ -42,7 +42,7 @@ function wireRun(r: MockRun, bot: MockBot, i: number): BotRunView {
     createdAt: r.at, startedAt: r.state === 'missed' || r.state === 'skipped' ? undefined : r.at, durationMs: r.durationSec === undefined ? undefined : r.durationSec * 1000,
     costUsdMicros: r.costUsd == null ? undefined : micros(r.costUsd), summary: r.summary, resultRef: r.file ? `file:${r.file}` : undefined, delivered,
     carrier: acp ? 'acp' : 'oneshot', sessionId: acp && r.state === 'done' ? `s_${bot.id}_${r.id}` : undefined,
-    blocked: acp && r.state === 'done' && i % 3 === 0 ? ['想改 release.md'] : undefined, mergedCount: r.source === 'event' && i % 4 === 1 ? 2 : undefined,
+    blocked: acp && r.state === 'done' && i % 3 === 0 ? ['write:release.md'] : undefined, mergedCount: r.source === 'event' && i % 4 === 1 ? 2 : undefined,
     quiet: bot.id === 'bot_ci' && r.state === 'done' && i % 5 === 3 ? true : undefined,
     confirms: r.confirms?.map((c) => ({ confirmId: 'mx_mock_auto_1', risk: 'delete' as const, summary: c.title, state: c.state === 'approved' ? ('done' as const) : c.state })),
   }

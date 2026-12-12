@@ -662,7 +662,7 @@ func (s *botStore) settleCost(ctx context.Context, owner, botID, runID string, n
 				pauseKind = "month"
 				resume := botWallTime(time.Date(local.Year(), local.Month()+1, 1, 0, 0, 0, 0, time.UTC), tz)
 				b.ResumeAt = &resume
-			case r.Reason == wire.RemoteAgentErrorTimeout || r.Reason == "bot_limit_reached" || (b.Limits.RunUSDMicros > 0 && cost > b.Limits.RunUSDMicros):
+			case r.Reason == botReasonRunTimeCap || r.Reason == "bot_limit_reached" || (b.Limits.RunUSDMicros > 0 && cost > b.Limits.RunUSDMicros):
 				pauseKind = "run"
 			}
 			if pauseKind != "" {

@@ -65,12 +65,12 @@ func (a *App) startBotACPRun(ctx context.Context, b botRow, r botRunRow, cap wir
 	a.botRunChanged(r)
 	timeout := time.NewTimer(time.Duration(b.Limits.RunMinutes) * time.Minute)
 	defer timeout.Stop()
-	poll := time.NewTicker(15 * time.Second)
-	defer poll.Stop()
 	for {
 		select {
 		case kind := <-events:
 			switch kind {
+			case botACPMachineOffline:
+				_ = a.finishBotRun(ctx, r, "failed", "machine_offline", "", nil, nil, a.botNow())
 			case "start_failed":
 				_ = a.retryBotRun(ctx, r, wire.RemoteAgentErrorStartFailed, a.botNow(), false)
 			case sessiontools.EventSessionEnded:
@@ -86,16 +86,32 @@ func (a *App) startBotACPRun(ctx context.Context, b botRow, r botRunRow, cap wir
 			}
 			return
 		case <-timeout.C:
-			a.endBotACPSession(r)
-			_ = a.finishBotRun(ctx, r, "failed", wire.RemoteAgentErrorTimeout, "", nil, nil, a.botNow())
-			return
-		case <-poll.C:
+			reason := botReasonRunTimeCap
 			if !a.botMachineOnline(b.Owner, b.MachineID) {
-				_ = a.finishBotRun(ctx, r, "failed", "machine_offline", "", nil, nil, a.botNow())
-				return
+				reason = "machine_offline" // 电脑断在别的副本上时本副本收不到断连事件，到点按离线收尾，不算超时
+			} else {
+				a.endBotACPSession(r)
 			}
+			_ = a.finishBotRun(ctx, r, "failed", reason, "", nil, nil, a.botNow())
+			return
 		}
 	}
+}
+
+// botACPMachineOffline 由 daemon 断连事件投给本副本上等着的 ACP 自动化运行。
+const botACPMachineOffline = "machine_offline"
+
+// botACPMachineGone：电脑断开时，把这台电脑上本副本在等的 ACP 自动化运行收尾成离线。
+func (a *App) botACPMachineGone(machineID string) {
+	a.botACPEvents.Range(func(key, value any) bool {
+		if sess, ok := a.sessions.Get(key.(string)); ok && sess.MachineID == machineID {
+			select {
+			case value.(chan string) <- botACPMachineOffline:
+			default:
+			}
+		}
+		return true
+	})
 }
 
 type botACPStart struct {
@@ -173,11 +189,30 @@ func (a *App) endBotACPSession(r botRunRow) {
 	}
 }
 
-func (a *App) appendBotBlocked(ctx context.Context, owner, runID, text string) {
+// 运行行 blocked 每行存「码:对象」，网页按码查文案（automations.run.blocked*）。
+const (
+	botBlockedWrite    = "write"
+	botBlockedAsk      = "ask"
+	botBlockedOther    = "other"
+	botBlockedOpsLimit = "ops_limit"
+	botBlockedAttended = "attended"
+)
+
+func botBlockedForAction(action string) string {
+	switch action {
+	case "edit", "delete", "move", "execute", "switch_mode":
+		return botBlockedWrite
+	case "ask":
+		return botBlockedAsk
+	}
+	return botBlockedOther
+}
+
+func (a *App) appendBotBlocked(ctx context.Context, owner, runID, code, subject string) {
 	if a.bots == nil {
 		return
 	}
-	text = redact.String(text)
+	text := code + ":" + redact.String(subject)
 	_, _, _ = a.bots.casRun(ctx, owner, runID, "running", "running", func(r *botRunRow) {
 		if len(r.Blocked) < 20 {
 			r.Blocked = append(r.Blocked, botClip(text, 120))
@@ -197,6 +232,6 @@ func (a *App) botACPPermissionAuto(machine string, ev wire.PermissionAuto) {
 	defer cancel()
 	r, err := a.bots.runBySession(ctx, sess.StartedBy, ev.SessionID)
 	if err == nil {
-		a.appendBotBlocked(ctx, r.Owner, r.RunID, "它想 "+ev.Action+"："+ev.Command)
+		a.appendBotBlocked(ctx, r.Owner, r.RunID, botBlockedForAction(ev.Action), ev.Command)
 	}
 }

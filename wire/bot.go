@@ -13,7 +13,7 @@ type BotTrigger struct {
 	Weekdays     []int  `json:"weekdays,omitempty"`     // 1..7 = 周一..周日；weekly
 	EveryMinutes int    `json:"everyMinutes,omitempty"` // interval：60..1440，按整点对齐
 	At           string `json:"at,omitempty"`           // once："2026-12-20T09:00"，账号时区
-	Event        string `json:"event,omitempty"`        // 见 §3.5 事件表
+	Event        string `json:"event,omitempty"`        // group_mention / session_waiting / session_ended / review_requested / ci_failed / session_stalled
 	GroupID      string `json:"groupId,omitempty"`      // event=group_mention 必填
 	TaskID       string `json:"taskId,omitempty"`       // 其余事件可选：只看这一场会话；空 = 任一
 }
@@ -37,7 +37,7 @@ type BotView struct {
 	Brief           string              `json:"brief"`
 	Triggers        []BotTrigger        `json:"triggers"` // 1..4 条
 	MachineID       string              `json:"machineId"`
-	Agent           string              `json:"agent"` // 那台电脑上报、带 Automation 能力的家（§1.5）
+	Agent           string              `json:"agent"` // 那台电脑上报、带 Automation 能力的家
 	Model           string              `json:"model,omitempty"`
 	Effort          string              `json:"effort,omitempty"` // 只对 Automation.Effort=true 的家生效，否则记 unapplied
 	Workdir         string              `json:"workdir"`
@@ -76,7 +76,7 @@ type BotRunView struct {
 	SourceRef         string               `json:"sourceRef,omitempty"` // 群 ID:序号 / 会话 ID / 被补的那次 runId
 	SlotAt            *time.Time           `json:"slotAt,omitempty"`    // 计划时刻（定时 / 补跑）
 	State             string               `json:"state"`               // queued | running | delivering | done | failed | retrying | missed | skipped
-	Reason            string               `json:"reason,omitempty"`    // 稳定码，见 §3.3；文案前端查表
+	Reason            string               `json:"reason,omitempty"`    // 稳定码；文案前端查表
 	Attempt           int                  `json:"attempt"`
 	MaxAttempts       int                  `json:"maxAttempts"`
 	RetryAt           *time.Time           `json:"retryAt,omitempty"`

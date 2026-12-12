@@ -414,7 +414,7 @@ func (a *App) groupSay(ctx context.Context, who groupCaller, id string, in group
 		for _, run := range botRuns {
 			a.botRunChanged(run)
 			if run.State == "missed" {
-				a.botNotice(ctx, "bot.missed", run, run.Reason)
+				a.botNotice(ctx, "bot.missed", run, a.botReasonText(run.Owner, run.Reason))
 			}
 		}
 		if len(botRuns) != 0 {

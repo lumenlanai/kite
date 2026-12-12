@@ -108,13 +108,9 @@ func headlessStreamArgs(vendor string, argv []string) ([]string, bool) {
 	return nil, false
 }
 
-// headlessStreamResult 从事件流里取最终结果。
-//
-// 🔴 换成事件流之后，**结果就不在老地方了**：claude 的单个 JSON 对象变成最后一行的
-// result 事件，codex 的纯文本 stdout 变成最后一条 agent_message。取错地方的后果不是报错，
-// 是把一整篇事件流当成领队的答复交上去——形状校验失败，重试三趟全废。
+// extractAgentCost 取一次性调用最终结果里的花费；登记表没标 reportsCostUSD 的家一律 nil。
 func extractAgentCost(vendor, stdout string) *float64 {
-	if vendor != "claude-code" {
+	if !headlessReportsCost(vendor) {
 		return nil
 	}
 	if cost, result := claudeResultCost(vendor, stdout, false); result {
@@ -130,7 +126,7 @@ func extractAgentCost(vendor, stdout string) *float64 {
 }
 
 func claudeResultCost(vendor, raw string, stream bool) (*float64, bool) {
-	if vendor != "claude-code" {
+	if !headlessReportsCost(vendor) {
 		return nil, false
 	}
 	var result struct {
@@ -147,6 +143,11 @@ func claudeResultCost(vendor, raw string, stream bool) (*float64, bool) {
 	return result.Cost, true
 }
 
+// headlessStreamResult 从事件流里取最终结果。
+//
+// 🔴 换成事件流之后，**结果就不在老地方了**：claude 的单个 JSON 对象变成最后一行的
+// result 事件，codex 的纯文本 stdout 变成最后一条 agent_message。取错地方的后果不是报错，
+// 是把一整篇事件流当成领队的答复交上去——形状校验失败，重试三趟全废。
 func headlessStreamResult(vendor, stdout string) (string, bool) {
 	var result string
 	for _, line := range strings.Split(stdout, "\n") {

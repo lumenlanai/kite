@@ -2684,6 +2684,11 @@
         "File": "owner_purge_sql.go",
         "Kind": "purge",
         "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "retention_bots.go",
+        "Kind": "purge",
+        "Note": "Retention drops expired automation leases."
       }
     ],
     "RuntimeColumns": null,
@@ -3062,7 +3067,13 @@
     "Reason": "statemachine",
     "Note": "Automation run states and delivery receipts.",
     "Home": "gr",
-    "CrossCut": null,
+    "CrossCut": [
+      {
+        "File": "ops_calls.go",
+        "Kind": "read",
+        "Note": "Ops confirmation locks the automation run row to count its pending cards."
+      }
+    ],
     "RuntimeColumns": null,
     "MaxWritesPerMin": 0,
     "Retention": "90 天",
@@ -4273,7 +4284,13 @@
     "Reason": "statemachine",
     "Note": "One durable operation links the cards for all approvers.",
     "Home": "mcp",
-    "CrossCut": null,
+    "CrossCut": [
+      {
+        "File": "bot_http.go",
+        "Kind": "read",
+        "Note": "Automation run detail reads the owner's card for each ops confirmation."
+      }
+    ],
     "RuntimeColumns": null,
     "MaxWritesPerMin": 0,
     "Retention": "Deleted with the operation.",
@@ -4288,7 +4305,13 @@
     "Reason": "statemachine",
     "Note": "Durable operation history and concurrent approval state.",
     "Home": "mcp",
-    "CrossCut": null,
+    "CrossCut": [
+      {
+        "File": "bot_http.go",
+        "Kind": "read",
+        "Note": "Automation run detail and deletion preview read the run's ops confirmations."
+      }
+    ],
     "RuntimeColumns": null,
     "MaxWritesPerMin": 0,
     "Retention": "Kept for 180 days.",

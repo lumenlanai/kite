@@ -202,7 +202,7 @@ func (a *App) consumeBotEvents(ctx context.Context, owner string) error {
 	for _, run := range created {
 		a.botRunChanged(run)
 		if run.State == "missed" {
-			a.botNotice(ctx, "bot.missed", run, run.Reason)
+			a.botNotice(ctx, "bot.missed", run, a.botReasonText(run.Owner, run.Reason))
 		}
 	}
 	return nil

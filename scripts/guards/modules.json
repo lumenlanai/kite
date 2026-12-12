@@ -934,6 +934,18 @@
     },
     "gr": {
       "files": [
+        "account_timezone.go",
+        "bot_acp.go",
+        "bot_deliver.go",
+        "bot_events.go",
+        "bot_followup.go",
+        "bot_http.go",
+        "bot_loop.go",
+        "bot_members.go",
+        "bot_run.go",
+        "bot_schedule.go",
+        "bot_store.go",
+        "bot_tools_gate.go",
         "group_approval.go",
         "group_errors.go",
         "group_http.go",
@@ -952,6 +964,7 @@
         "plans_builtin.go",
         "plans_http.go",
         "plans_mcp.go",
+        "retention_bots.go",
         "table_policy_gr.go"
       ],
       "patterns": []

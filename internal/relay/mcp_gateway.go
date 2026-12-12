@@ -120,9 +120,9 @@ func (a *App) handleMCPServiceAction(machine string, req wire.ActionToolRequest)
 		if identity.botRunID != "" && denied != nil {
 			switch denied.Code {
 			case "ops_pending_limit":
-				a.appendBotBlocked(ctx, identity.member, identity.botRunID, "等你确认的事已满 5 件，没再提："+denied.Tool)
+				a.appendBotBlocked(ctx, identity.member, identity.botRunID, botBlockedOpsLimit, denied.Tool)
 			case "mcp_attended_required":
-				a.appendBotBlocked(ctx, identity.member, identity.botRunID, "需要有人在看，没执行："+denied.Tool)
+				a.appendBotBlocked(ctx, identity.member, identity.botRunID, botBlockedAttended, denied.Tool)
 			}
 		}
 	}

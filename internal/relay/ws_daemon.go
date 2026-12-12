@@ -530,6 +530,7 @@ func (a *App) cleanupDaemonDisconnect(machineID string, conn *wsConn) {
 	// disconnects release streams but preserve pages for a later reconnect.
 	a.hub.whileDaemonOffline(machineID, func() {
 		a.headlessLeadReqs.failBotMachine(machineID)
+		a.botACPMachineGone(machineID)
 		a.mcpEgressMachineGone(machineID)
 		a.closeMachineDebugTunnels(machineID, "machine_offline")
 		a.tunnelStreams.CloseMachine(machineID)

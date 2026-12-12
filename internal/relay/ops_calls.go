@@ -459,7 +459,7 @@ func (a *App) opsCallView(call opsCall, svc mcpService, viewer string) wire.OpsC
 		view.Who.Kind = "member"
 	}
 	if call.Via == "bot" && a.bots != nil {
-		view.Who = wire.OpsActor{Kind: "automation", Name: "已删除的自动化"}
+		view.Who = wire.OpsActor{Kind: "automation"} // 自动化已删：不带名字与运行号，网页写「已删除的自动化」
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		if run, err := a.bots.getRun(ctx, call.Member, strings.TrimPrefix(call.SessionID, "bot:")); err == nil {

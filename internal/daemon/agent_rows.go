@@ -656,6 +656,7 @@ var agentRows = map[string]agentRow{
 			toolArgs:        headlessToolsClaude,
 			oneShot:         &headlessOneShot{args: []string{"-p"}, outputArgs: []string{"--output-format", "json"}},
 			resultShape:     resultClaudeJSON,
+			reportsCostUSD:  true,
 			minimalArgs: []string{
 				"--safe-mode", "--tools", "", "--strict-mcp-config",
 				"--mcp-config", `{"mcpServers":{}}`,
@@ -670,7 +671,7 @@ var agentRows = map[string]agentRow{
 			// 做不到就如实说（readOnlyBestEffort → UnappliedOptions），不假装生效。
 			readOnlyBestEffort: true,
 			permissions: map[string]headlessPermissionForm{
-				headlessPermissionAutomation: {args: []string{"--tools", "Read,Glob,Grep"}}, // 待真机核实，见 §4.2
+				headlessPermissionAutomation: {args: []string{"--tools", "Read,Glob,Grep"}}, // 待真机核实
 				headlessPermissionReadOnly:   {args: []string{"--permission-mode", "auto"}},
 				// acceptEdits 会自动放行 Edit 和 Write，但 Bash 命令仍需审批。
 				// 无人值守任务使用该档时无法完成需要 shell 的工作。

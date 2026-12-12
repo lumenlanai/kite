@@ -757,6 +757,8 @@ func (s *acpSession) handleRequest(ctx context.Context, req acp.Request) (any, *
 		p.Options[i].Name = secretText(s.id, sanitizeACPText(p.Options[i].Name, 64))
 	}
 	if s.identity.Purpose == wire.SessionPurposeAutomation {
+		// 自动化代答当场给出答案，从不开等待：不计入「批准应答在途」，会话任何时刻都不算卡在审批上。
+		counted = true
 		reqID := "acp:" + p.ToolCall.ToolCallID
 		kind := dshACPToolKind(p.ToolCall.Kind)
 		title := secretText(s.id, sanitizeACPText(p.ToolCall.Title, 120))
@@ -1189,7 +1191,7 @@ func (s *acpSession) AnswerConv(cmd wire.ConvAnswer) wire.ConvAnswerResult {
 // 卡不占输入框，不让会话进入「等你」，跨轮保留。
 func (s *acpSession) OpenAsk(waitID, toolCallID, title string, options []dshAskOption, multi bool) error {
 	if s.identity.Purpose == wire.SessionPurposeAutomation {
-		message := "它问了一个问题，没人在看，没回答"
+		message := secretText(s.id, sanitizeACPText(title, 120))
 		s.rec.add(s.clock.Now(), "permission_auto", map[string]any{
 			"waitId": waitID, "action": "ask", "title": message, "decision": wire.DecisionDenyOnce,
 		})

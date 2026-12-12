@@ -5,7 +5,7 @@
 import { computed, ref } from 'vue'
 import GroupModal from '../groups/GroupModal.vue'
 import { botAt } from './botTime'
-import { b, deliveredText, durText, notAppliedLines, reasonText, runStateText, sourceText } from './botText'
+import { b, blockedText, deliveredText, durText, notAppliedLines, reasonText, runStateText, sourceText } from './botText'
 import { locale } from '../../i18n'
 import { botErrorText, botsApi } from '../../api/bots'
 import { useBotsStore } from '../../stores/bots'
@@ -112,7 +112,7 @@ const inGroup = computed(() => !!props.run?.summary && !!props.run.delivered?.so
       <section v-if="run.blocked?.length" class="rd-sec" data-testid="bot-run-blocked">
         <p class="rd-h">{{ b('automations.run.blocked') }}</p>
         <p class="rd-note">{{ b('automations.run.blockedNote') }}</p>
-        <ul class="rd-list rd-plain"><li v-for="(x, i) in run.blocked" :key="i">{{ x }}</li></ul>
+        <ul class="rd-list rd-plain"><li v-for="(x, i) in run.blocked" :key="i">{{ blockedText(x) }}</li></ul>
       </section>
       <section v-if="notApplied.length" class="rd-sec">
         <p class="rd-h">{{ b('automations.runDlg.notApplied') }}</p>
