@@ -581,7 +581,7 @@ func (a *App) dossierPreview(ctx context.Context, c agentCredential, tool string
 // dossierConfirm：凭确认票执行。只有这里会把 Confirmed 置真，且只在票验过（属于本凭据、本工具、未过期、第一次占用）之后。
 func (a *App) dossierConfirm(ctx context.Context, c agentCredential, tool, token string,
 	run func(key string, spec actionDossierPreview, actor dossierActor) (any, error)) (any, error) {
-	return a.confirmAgentPreviewOnce(ctx, c, token, tool, func(key string, preview agentStartPreview) (any, error) {
+	return a.confirmAgentPreviewOnce(ctx, c.ID, token, tool, func(key string, preview agentStartPreview) (any, error) {
 		if preview.ActionDossier == nil {
 			return nil, errors.New("invalid_confirmation")
 		}

@@ -335,6 +335,7 @@ func (a *App) groupSay(ctx context.Context, who groupCaller, id string, in group
 		return out, nil, errInvalidArguments
 	}
 	var withdrawn []groupAsk
+	var botRuns []botRunRow
 	state, err := a.groupMutate(ctx, who.Owner, id, func(tx *groupTransaction) error {
 		g := tx.state
 		member, err := groupAuthorize(*g, who, "say")
@@ -402,11 +403,23 @@ func (a *App) groupSay(ctx context.Context, who groupCaller, id string, in group
 			asked = a.groupScheduleAfterMessage(tx, out, targets, reason)
 		}
 		g.touch()
-		return nil
+		if !pass {
+			botRuns, err = a.groupBotMentions(tx, member, mentions, out)
+		}
+		return err
 	})
 	if err == nil {
 		a.groupRemoveStaged(ctx, withdrawn)
 		a.groupStateChanged(ctx, state)
+		for _, run := range botRuns {
+			a.botRunChanged(run)
+			if run.State == "missed" {
+				a.botNotice(ctx, "bot.missed", run, run.Reason)
+			}
+		}
+		if len(botRuns) != 0 {
+			a.wakeBots()
+		}
 	}
 	return out, asked, err
 }

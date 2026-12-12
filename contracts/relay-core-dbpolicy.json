@@ -1045,6 +1045,11 @@
         "File": "schedule_decisions_sa.go",
         "Kind": "purge",
         "Note": "SAQ 公告或保留期任务的精确横切访问与只读候选探测；不改变原子范围。"
+      },
+      {
+        "File": "bot_events.go",
+        "Kind": "read",
+        "Note": "Automation event cursor reads the account journal."
       }
     ],
     "RuntimeColumns": null,
@@ -3001,6 +3006,81 @@
     "RuntimeColumns": null,
     "MaxWritesPerMin": 0,
     "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "kite_account_timezones",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "Account timezone for automation schedules.",
+    "Home": "gr",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Deleted with the account.",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "kite_bot_event_cursors",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "Automation event scan progress.",
+    "Home": "gr",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Deleted with the account.",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "kite_bot_months",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "Automation monthly usage.",
+    "Home": "gr",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Deleted with the account.",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "kite_bot_runs",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "Automation run states and delivery receipts.",
+    "Home": "gr",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "90 天",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "kite_bots",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "Automation configuration and active run.",
+    "Home": "gr",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Deleted with the account or 30 days after soft deletion.",
     "Pending": ""
   },
   {

@@ -113,6 +113,40 @@ func headlessStreamArgs(vendor string, argv []string) ([]string, bool) {
 // 🔴 换成事件流之后，**结果就不在老地方了**：claude 的单个 JSON 对象变成最后一行的
 // result 事件，codex 的纯文本 stdout 变成最后一条 agent_message。取错地方的后果不是报错，
 // 是把一整篇事件流当成领队的答复交上去——形状校验失败，重试三趟全废。
+func extractAgentCost(vendor, stdout string) *float64 {
+	if vendor != "claude-code" {
+		return nil
+	}
+	if cost, result := claudeResultCost(vendor, stdout, false); result {
+		return cost
+	}
+	var last *float64
+	for _, line := range strings.Split(stdout, "\n") {
+		if cost, result := claudeResultCost(vendor, line, true); result {
+			last = cost
+		}
+	}
+	return last
+}
+
+func claudeResultCost(vendor, raw string, stream bool) (*float64, bool) {
+	if vendor != "claude-code" {
+		return nil, false
+	}
+	var result struct {
+		Type string   `json:"type"`
+		Cost *float64 `json:"total_cost_usd"`
+	}
+	if json.Unmarshal([]byte(raw), &result) != nil || (stream && result.Type != "result") ||
+		(!stream && result.Type != "" && result.Type != "result") {
+		return nil, false
+	}
+	if result.Cost != nil && *result.Cost < 0 {
+		return nil, true
+	}
+	return result.Cost, true
+}
+
 func headlessStreamResult(vendor, stdout string) (string, bool) {
 	var result string
 	for _, line := range strings.Split(stdout, "\n") {

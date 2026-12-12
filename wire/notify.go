@@ -42,6 +42,7 @@ type NotificationReceived struct {
 // NotificationTarget is the navigation contract shared by notifications and outbound links.
 // It identifies an object; it never authorizes an action on that object.
 type NotificationTarget struct {
+	BotID           string `json:"botId,omitempty"`
 	Kind            string `json:"kind"`
 	ContainerID     string `json:"containerId,omitempty"`
 	Tab             string `json:"tab,omitempty"`

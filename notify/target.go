@@ -14,6 +14,7 @@ type Target wire.NotificationTarget
 // TargetKinds explicitly registers every supported notification type. Tests also
 // inspect producer sites so adding a type requires choosing its destination.
 var TargetKinds = map[string]string{
+	"bot.missed": "bot", "bot.failed": "bot", "bot.paused": "bot", "bot.result": "bot",
 	"container.archived": "container", "container.delete_soon": "container",
 	TypeAgentKeyMachineUsed: "machine",
 	TypeTurnDone:            "session", TypeSessionDone: "session", TypeLaneStarted: "session", TypeSessionBlocked: "session",
@@ -71,6 +72,8 @@ func TargetFor(typ, id string, payload json.RawMessage) Target {
 		}
 	case "release":
 		t.RunID = value("runId")
+	case "bot":
+		t.BotID, t.RunID = value("botId"), value("runId")
 	case "secret":
 		t.SecretRequestID = value("secretRequestId")
 	case "announcement":
@@ -103,7 +106,7 @@ func targetKindAllowed(typ, kind string) bool {
 
 func validTargetKind(k string) bool {
 	switch k {
-	case "create", "container", "machine", "machine.upgrade", "session", "action", "decision", "debugAsk", "share", "security", "delegation", "announcement", "release", "secret", "debug", "settings":
+	case "create", "container", "machine", "machine.upgrade", "session", "action", "decision", "debugAsk", "share", "security", "delegation", "announcement", "release", "secret", "debug", "settings", "bot":
 		return true
 	}
 	return false
@@ -199,6 +202,11 @@ func (t Target) Route(webRoot string) string {
 		route = "/release"
 		if t.RunID != "" {
 			route += "?run=" + esc(t.RunID)
+		}
+	case "bot":
+		route = "/automations?automation=" + esc(t.BotID)
+		if t.RunID != "" {
+			route += "&run=" + esc(t.RunID)
 		}
 	}
 	return strings.TrimRight(webRoot, "/") + route

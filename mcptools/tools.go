@@ -253,6 +253,9 @@ func Tools(writes bool) []Tool {
 		if d.required == nil {
 			d.required = []string{}
 		}
+		if d.name == List {
+			d.props["includeAutomation"] = map[string]any{"type": "boolean"}
+		}
 		if d.name == ReadConversation {
 			d.props["subtaskId"] = map[string]any{"type": "string", "minLength": 1, "maxLength": 256, "description": agenttext.T(agenttext.ZH, "history.read_subtask_param", nil)}
 		}

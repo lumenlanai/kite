@@ -155,6 +155,9 @@ func (a *App) decisionViewOf(d AgentDecision) decisionView {
 		ID: d.ID, Kind: decisionKindAsk, Status: d.Status, Question: d.Question, Options: d.Options, Context: d.Context,
 		SessionID: d.SessionID, TaskID: d.TaskID, MachineID: d.MachineID, CreatedAt: d.CreatedAt, ExpiresAt: d.ExpiresAt,
 	}
+	if strings.HasPrefix(d.ID, "bk_") {
+		v.Kind = "bot_result"
+	}
 	if json.Valid([]byte(d.Context)) {
 		switch {
 		case strings.HasPrefix(d.ID, customAgentDecisionPrefix):
@@ -756,6 +759,10 @@ func (a *App) storeLoopEventContext(parent context.Context, owner, kind string, 
 		return err
 	}
 	ev.Payload = payload
+	if sess != nil && sess.Purpose == wire.SessionPurposeAutomation {
+		a.botACPOnSessionEvent(owner, ev)
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	recorded, ok, err := a.agentEvents.AppendAgentEvent(ctx, ev, dedupe)
@@ -770,6 +777,7 @@ func (a *App) storeLoopEventContext(parent context.Context, owner, kind string, 
 		a.declared.coverWithSubmission(sess.ID, sess.PhaseGeneration, "event:"+strconv.FormatUint(recorded.Cursor, 10))
 	}
 	a.agentEventWaiters.notify(owner)
+	a.wakeBots()
 	if sess != nil {
 		if usesMemberNoticeQueue(recorded, detail) && a.memberEventRecipient(*sess, recorded) != "" {
 			a.wakeMemberNoticeCollector(owner)

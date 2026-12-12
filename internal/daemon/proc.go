@@ -447,7 +447,8 @@ type sessionMeta struct {
 	actionAttempt     uint32
 	// purpose 同 action*：relay 签发、daemon **不解读、仅原样回流**。
 	// relay 收到回流值仍会再核一次身份——daemon 这一侧不是权威。
-	purpose string
+	purpose     string
+	toolProfile string
 	// mcpConfigPath 是本会话注入的临时 MCP 配置文件路径（仅 claude --mcp-config 有）：
 	// 会话结束由收尾 goroutine 删掉，保证「临时/项目级注入、会话结束清理、绝不残留污染」。空 = 无临时文件。
 	mcpConfigPath        string
@@ -1119,6 +1120,19 @@ func (p *ProcSupervisor) startAgentAt(cmd wire.SessionStart, receivedAt time.Tim
 	}
 	row, _ := rowFor(vendor)
 	genericACP := acpRoute(row, transport) && row.acp.startManaged == nil
+	if cmd.Purpose == wire.SessionPurposeAutomation {
+		cap := automationCapsFor(vendor)
+		attended := genericACP && (permission.mode == wire.PermissionModeAttended ||
+			(permission.mode == "default" && len(row.acp.permissions) == 0 && row.nativeApproval != nativeApprovalNoPrompt))
+		if !genericACP || cap == nil || cap.Carrier != "acp" || cmd.ToolProfile != wire.ToolProfileBot ||
+			!attended {
+			p.emitSessionErrorForRequest(cmd.RequestID, "", "bot_agent_unsupported", "", "")
+			return "", errors.New("bot_agent_unsupported")
+		}
+		cmd.AppMCP, cmd.AppEnv = nil, nil
+	} else {
+		cmd.ToolProfile = ""
+	}
 	if !genericACP {
 
 		// Check login before spawning the terminal so interactive setup can report an actionable error.
@@ -1167,6 +1181,7 @@ func (p *ProcSupervisor) startAgentAt(cmd wire.SessionStart, receivedAt time.Tim
 		actionRole:         cmd.ActionRole,
 		actionAttempt:      cmd.ActionAttempt,
 		purpose:            cmd.Purpose,
+		toolProfile:        cmd.ToolProfile,
 		ephemeralEnv:       ephemeralEnv,
 		appMCP:             cmd.AppMCP,
 		appMCPLoaded:       true, appMCPUnavailable: cmd.AppMCPUnavailable,
@@ -2402,6 +2417,7 @@ func projectAgentCaps(vendor string, info *wire.AgentInfo) {
 		modes := agentPermissionModes(vendor)
 		quota, sayHi := projectAccountCaps(vendor, row.account)
 		info.Caps = &wire.AgentCaps{
+			Automation:          automationCapsFor(vendor),
 			SendNowMode:         sendNowMode,
 			ResumeKeepsContext:  resumeKeepsContext,
 			OpaqueBackground:    &opaqueBackground,

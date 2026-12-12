@@ -670,7 +670,8 @@ var agentRows = map[string]agentRow{
 			// 做不到就如实说（readOnlyBestEffort → UnappliedOptions），不假装生效。
 			readOnlyBestEffort: true,
 			permissions: map[string]headlessPermissionForm{
-				headlessPermissionReadOnly: {args: []string{"--permission-mode", "auto"}},
+				headlessPermissionAutomation: {args: []string{"--tools", "Read,Glob,Grep"}}, // 待真机核实，见 §4.2
+				headlessPermissionReadOnly:   {args: []string{"--permission-mode", "auto"}},
 				// acceptEdits 会自动放行 Edit 和 Write，但 Bash 命令仍需审批。
 				// 无人值守任务使用该档时无法完成需要 shell 的工作。
 				//

@@ -103,7 +103,7 @@ func (a *App) agentGrantActionDispatch(ctx context.Context, c agentCredential, r
 		if p.ActionID != "" || p.MaxMembers != 0 || p.Machines != nil || p.Agents != nil || p.Tiers != nil {
 			return nil, errors.New("invalid_arguments")
 		}
-		return a.confirmAgentPreviewOnce(ctx, c, p.ConfirmationToken, sessiontools.GrantActionDispatch, func(_ string, preview agentStartPreview) (any, error) {
+		return a.confirmAgentPreviewOnce(ctx, c.ID, p.ConfirmationToken, sessiontools.GrantActionDispatch, func(_ string, preview agentStartPreview) (any, error) {
 			if preview.ActionGrant == nil {
 				return nil, errors.New("invalid_confirmation")
 			}

@@ -163,6 +163,7 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 	}
 	web.GET("/features", a.getFeatures)
 	a.registerGroupRoutes(web)
+	a.registerBotRoutes(web)
 	// Gin's file wildcard also serves the reserved content endpoint.
 	r.GET("/v1/groups/:id/files/*path", a.cors(), nosniff(), a.auditContext(), a.agentMCPAuth(), a.getGroupFile)
 	a.registerMCPRoutes(web)
@@ -880,6 +881,9 @@ func (a *App) reopenSessionAsWithDispatch(ctx context.Context, actor, sid, audit
 	if !ok {
 		return "not_found"
 	}
+	if sess.Purpose == wire.SessionPurposeAutomation && auditExtra != "bot_follow_up" {
+		return "not_resumable"
+	}
 	if strings.HasPrefix(sess.Agent, "custom:") {
 		if code := a.checkAgentLaunch(actor, sess.MachineID, sess.Agent, false, false); code == "shell_owner_only" || code == "shell_disabled" {
 			return code
@@ -944,7 +948,11 @@ func (a *App) reopenSessionAsWithDispatch(ctx context.Context, actor, sid, audit
 		}
 		return "resuming"
 	}
-	prepared, reopened := a.sessions.Reopen(sid, !a.resumeEchoesRunID(sess.MachineID))
+	purpose := sess.Purpose
+	if auditExtra == "bot_follow_up" {
+		purpose = ""
+	}
+	prepared, reopened := a.sessions.Reopen(sid, !a.resumeEchoesRunID(sess.MachineID), purpose)
 	if !reopened {
 		a.resumeInflight.clear(sid)
 		if resumeRequestID != "" {
@@ -958,7 +966,7 @@ func (a *App) reopenSessionAsWithDispatch(ctx context.Context, actor, sid, audit
 	if prepared.PhaseLegacy {
 		resumeRunID = "" // a legacy lifecycle never carries a runId (R1)
 	}
-	resume := wire.SessionResume{SessionID: sid, RunID: resumeRunID, WorkspacePolicy: policy, RequestID: resumeRequestID, PermissionMode: mode}
+	resume := wire.SessionResume{SessionID: sid, RunID: resumeRunID, WorkspacePolicy: policy, RequestID: resumeRequestID, PermissionMode: mode, Purpose: purpose}
 	if p, ok := installedOperation[ext.SessionAppProvider](a.plugins); ok {
 		resume.AppMCP, resume.AppEnv, resume.AppMCPUnavailable = p.SessionApps(ctx, actor, sess.Kind)
 	}

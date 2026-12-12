@@ -15,6 +15,10 @@
     },
     "GroupView": {
       "fields": {
+        "botId": {
+          "type": "string",
+          "optional": true
+        },
         "groupId": {"type": "string", "optional": false},
         "name": {"type": "string", "optional": false},
         "purpose": {"type": "string", "optional": false},

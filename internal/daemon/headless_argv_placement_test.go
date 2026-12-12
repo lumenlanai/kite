@@ -44,6 +44,17 @@ type headlessArgvGolden struct {
 // TestHeadlessArgvGoldenCoversEveryVendor 会盯着这一点。
 func headlessArgvGoldens() []headlessArgvGolden {
 	return []headlessArgvGolden{
+		{"claude-code", headlessPermissionAutomation, []string{"--tools", "Read,Glob,Grep", "-p", "PROMPT", "--output-format", "json"}},
+		{"codex", headlessPermissionAutomation, []string{"-s", "read-only", "-c", "check_for_update_on_startup=false", "exec", "--skip-git-repo-check", "PROMPT"}},
+		{"codebuddy", headlessPermissionAutomation, []string{"--permission-mode", "plan", "-p", "PROMPT", "--output-format", "json"}},
+		{"copilot", headlessPermissionAutomation, []string{"--mode", "plan", "-p", "PROMPT"}},
+		{"qwen-code", headlessPermissionAutomation, []string{"--approval-mode", "plan", "PROMPT", "--output-format", "json"}},
+		{"openclaude", headlessPermissionAutomation, []string{"--permission-mode", "plan", "--print", "PROMPT", "--output-format", "json"}},
+		{"deepseek-harness", headlessPermissionAutomation, []string{"--profile", "headless", "PROMPT"}},
+		{"opencode", headlessPermissionAutomation, nil},
+		{"qoder", headlessPermissionAutomation, nil},
+		{"mistral-vibe", headlessPermissionAutomation, nil},
+		{"mimo-code", headlessPermissionAutomation, nil},
 		// claude / codebuddy / copilot / qoder / deepseek：参数都是全局的，前置正确。
 		// 只读档用 auto，因为 plan 会等待人工批准，
 		// 无人值守里没有人会批准退出，同一档下 MCP 工具还一律被拒（生产实拍见 headless_spec.go）。
@@ -141,7 +152,7 @@ func (s argvSelectionFixture) Model(selected string) (string, wire.TeamModel, bo
 func TestHeadlessArgvGoldenPerVendorPerMode(t *testing.T) {
 	for _, golden := range headlessArgvGoldens() {
 		t.Run(golden.vendor+"/"+golden.mode, func(t *testing.T) {
-			permissionArgs, _, permissionOK := headlessPermissionArgs(golden.vendor, golden.mode)
+			permissionArgs, permissionEnv, permissionOK := headlessPermissionArgs(golden.vendor, golden.mode)
 			if golden.want == nil {
 				if permissionOK {
 					t.Fatalf("🔴 %s 的 %s 档冒出了一份写法：%v\n"+
@@ -172,6 +183,19 @@ func TestHeadlessArgvGoldenPerVendorPerMode(t *testing.T) {
 					"位置错了的后果不是报错清楚的失败，而是 CLI 打印 usage 并 exit 1——"+
 					"在无人值守链路上表现为秒级退出、零报告，从现象反推不到参数位置。",
 					golden.vendor, golden.mode, got, golden.want)
+			}
+			if golden.mode == headlessPermissionAutomation {
+				if golden.vendor == "deepseek-harness" && !slices.Equal(permissionEnv, []string{"DSH_PERMISSION_MODE=read-only"}) {
+					t.Fatalf("DeepSeek automation environment = %v", permissionEnv)
+				}
+				spec := agentRows[golden.vendor].headless
+				for _, minimal := range [][]string{spec.minimalArgs, spec.minimalGlobalArgs} {
+					for i := 0; len(minimal) != 0 && i+len(minimal) <= len(got); i++ {
+						if slices.Equal(got[i:i+len(minimal)], minimal) {
+							t.Fatalf("automation argv included minimal context flags: %v", got)
+						}
+					}
+				}
 			}
 		})
 	}
@@ -334,6 +358,13 @@ func TestHeadlessArgvGoldenCoversEveryVendor(t *testing.T) {
 	for vendor, row := range agentRows {
 		if row.headless == nil {
 			continue
+		}
+		if row.headless.oneShot != nil {
+			excluded := slices.Contains([]string{"auggie", "amp", "trae", "kimi", "pi", "opencode", "qoder", "mistral-vibe", "mimo-code"}, vendor)
+			cap := automationCapsFor(vendor)
+			if excluded && cap != nil || !excluded && (cap == nil || cap.Files != "readOnly") {
+				t.Errorf("%s automation capability = %+v, excluded = %t", vendor, cap, excluded)
+			}
 		}
 		for _, mode := range []string{
 			headlessPermissionReadOnly, headlessPermissionWorkspaceWrite, headlessPermissionFullAccess,

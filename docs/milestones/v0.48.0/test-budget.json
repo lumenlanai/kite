@@ -1,0 +1,13 @@
+{
+  "functions": 10,
+  "lines": 1800,
+  "existingFunctions": 14,
+  "recordings": 7,
+  "frontend": {
+    "files": 3,
+    "cases": 9,
+    "lines": 280
+  },
+  "rollbackChecks": 14,
+  "realMachineChecks": 4
+}

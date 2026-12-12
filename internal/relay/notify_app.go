@@ -377,6 +377,9 @@ func (a *App) emitTurnDone(ctx context.Context, accountID string, sess Session, 
 // emitTurnDoneDurable 把通知落库错误交还 terminal inbox worker 重试。generation 为空的
 // TUI/旧兼容完成以稳定 deliveryId 作为 dedupe fallback，重启重放也只生成一条站内通知。
 func (a *App) emitTurnDoneDurable(ctx context.Context, accountID string, sess Session, generation, deliveryID, message string) error {
+	if sess.Purpose == wire.SessionPurposeAutomation {
+		return nil
+	}
 	if !a.notifyEnabled() || isDevEscapeActor(accountID) {
 		return nil
 	}
@@ -424,6 +427,9 @@ func sessionDoneDedupeKey(sessionID, deliveryID string) string {
 // but no-longer-authorized starter does not fall back to the machine owner, avoiding a
 // cross-user notification leak.  Legacy rows without StartedBy retain owner fallback.
 func (a *App) sessionNotificationRecipient(sess Session) (string, bool, error) {
+	if sess.Purpose == wire.SessionPurposeAutomation {
+		return "", false, nil
+	}
 	if sess.StartedBy != "" && !isDevEscapeActor(sess.StartedBy) {
 		visible, err := a.machineVisibleToChecked(sess.StartedBy, sess.MachineID)
 		if err != nil {

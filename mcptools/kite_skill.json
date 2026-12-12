@@ -1,7 +1,7 @@
 {
   "name": "云鸢使用规范",
   "toolDescription": "读取带版本的云鸢使用规范：主持、成员、决策卡、远程执行、对话与续接、先后依赖、会话内授权与同时成员数、新会话的默认设置、使用方式（极客模式与对话模式）、记忆、复盘与证据文件；先读规范再操作，当前 tools/list 是能力边界。",
-  "version": 68,
+  "version": 69,
   "criticalRules": [
     "界面叫法与工具名按下面对应：界面上的『会话』就是工具里的 action（`kite_find_action`、`kite_get_action_resume_pack`…），界面上的『对话』就是工具里的 session（`kite_start_session`、`kite_read_session_screen`…）。用户说『会话』先按 action 找，说『对话』才按 session 找。",
     "会话计划由成员名单生成；不要手写计划.md。用户新增要求逐字落成插单，再由主持分拣。",
@@ -11,6 +11,11 @@
     "长期稳定判断才进账号记忆；秘密值、项目进度和临时状态不进记忆。用量缺失写未上报，不估算补齐。"
   ],
   "sections": [
+    {
+      "id": "automation",
+      "title": "自动化 / Automations",
+      "body": "工具名里的 bot 指自动化。定期或有事时要查看并把结果交给人的工作，适合建自动化。一次性的事直接做。\n\n用 kite_bot_options 选择电脑、智能体、群、事件和服务，读取账号时区。用返回的电脑 ID、智能体名和服务 ID。电脑离线也可创建。默认上线后补最近一次，超过 12 小时就跳过。时间按账号时区填，例如 08:30。本人修改账号时区用 kite_set_timezone。\n\n在 brief 里写清看什么、按什么标准、结果格式和交付对象。只需在有事时汇报的，可以要求无事时只回 NO_REPLY。自动化的本机权限是只读。查 CI 或外部数据时勾选相应服务，查看云鸢的对话和群聊用 kite_list_sessions、kite_read_conversation 和 kite_group_read_messages。需要调用工具时，选 agentCap.tools=true 的智能体，否则只能使用要求和触发上下文。\n\n建好后用 kite_bot_try 试一次，试跑计入本月花费和次数。先用 kite_bot_get_run 看结果和未应用设置，再告诉用户。agentCap.cost=true 时可设金额上限，其余智能体按每次最长分钟和每月最多次数封顶。写入、花钱和删除请求由用户本人在网页「等你决定」处理。用户想接着聊，用 kite_bot_follow_up。删除配置用 kite_bot_delete 先取预览，获得同意后带回原确认票。\n\n每日汇总示例。以 kite_bot_options 里返回的电脑和 agentCap.tools=true 的智能体为准，为本次创建另传唯一的 idemKey。\n{\"name\":\"每日汇总\",\"brief\":\"查看昨晚的 CI 和当前对话状态，五行内报告失败、待处理、已完成的事。全部正常只回 NO_REPLY。\",\"triggers\":[{\"kind\":\"daily\",\"time\":\"08:30\"}],\"machineId\":\"<电脑 ID>\",\"agent\":\"codex\",\"workdir\":\"~/work\",\"offline\":\"catch_up\",\"services\":[\"<GitHub 服务 ID>\"],\"deliver\":{\"groupId\":\"<发布值班群 ID>\",\"decide\":false,\"notify\":true},\"limits\":{\"runUsdMicros\":0,\"monthUsdMicros\":0,\"runMinutes\":30,\"monthRuns\":60}}\n\nBot in a tool name means automation. Use an automation for recurring or event-driven checks that produce a result for a person. Handle one-off tasks directly.\n\nUse kite_bot_options for the computer ID, available agents and their capabilities, service IDs, groups, events, and the account timezone. You can create one while the computer is offline. By default it makes up the most recent missed run when the computer returns within 12 hours. Enter the schedule in the account timezone, such as 08:30. Use kite_set_timezone for an explicit timezone change.\n\nIn brief, describe what to check, how to judge it, what the output should look like, and who receives it. Ask for NO_REPLY when there is nothing to report. Automations have read-only access to local files. Select the relevant service for CI or external data, and use kite_list_sessions, kite_read_conversation, or kite_group_read_messages for Kite content. Work requiring tools needs an agent with agentCap.tools=true. Other agents work with the instructions and trigger context.\n\nRun kite_bot_try once after setup. It counts toward monthly spending and runs. Read the outcome and any unapplied settings with kite_bot_get_run before reporting back. Set USD caps for agents that report cost, and use run duration and monthly run limits for the others. The account owner handles write, spending, and deletion confirmations in Waiting for you on the web. Use kite_bot_follow_up to discuss a particular result. To delete an automation, preview it with kite_bot_delete, then reuse the token after the user agrees.\n\nFor a daily digest, select the computer and an agent with tools from kite_bot_options and supply a unique idemKey to kite_bot_create. The example uses Codex with a 30-minute run limit and 60 runs per month."
+    },
     {
       "id": "ops",
       "title": "运维 / Operations",

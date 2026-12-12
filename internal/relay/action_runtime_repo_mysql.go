@@ -1670,6 +1670,123 @@ func (r *mysqlActionRuntimeRepo) TryAcquireClaim(
 	}
 }
 
+func (r *mysqlActionRuntimeRepo) TryAcquireSubjectClaim(ctx context.Context, claim ResourceClaim, now time.Time) (bool, error) {
+	claim = cloneJSON(claim)
+	if !normalizeResourceClaim(&claim) || !validResourceClaim(claim, now) || claim.DelegatedTaskID == "" {
+		return false, errActionRuntimeInvalid
+	}
+	for attempt := 0; ; attempt++ {
+		ok, err := r.tryAcquireSubjectClaimOnce(ctx, claim, now)
+		if attempt >= 2 || (!isMySQLErrorNumber(err, 1213) && !isMySQLErrorNumber(err, 1205)) {
+			return ok, err
+		}
+	}
+}
+
+func (r *mysqlActionRuntimeRepo) tryAcquireSubjectClaimOnce(ctx context.Context, claim ResourceClaim, now time.Time) (bool, error) {
+	tx, err := r.pg.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	available, err := lockResourceClaimDemands(ctx, tx, claim, now)
+	if err != nil || !available {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM direct_resource_claims
+		WHERE owner=? AND delegated_task_id=? AND lease_until<=?`, claim.Owner, claim.DelegatedTaskID, now); err != nil {
+		return false, err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO direct_resource_claims
+		(id,owner,delegated_task_id,attempt,lease_owner,lease_until,created_at,updated_at)
+		VALUES (?,?,?,?,?,?,?,?)`, claim.ID, claim.Owner, claim.DelegatedTaskID, claim.Attempt, claim.LeaseOwner, claim.LeaseUntil, now, now)
+	if actionRuntimeDuplicate(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, demand := range claim.Demands {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO direct_resource_claim_demands
+			(claim_id,resource_key,mode,units,capacity,cooldown_seconds) VALUES (?,?,?,?,?,?)`,
+			claim.ID, demand.Key, demand.Mode, demand.Units, demand.Capacity, demand.CooldownSeconds); err != nil {
+			return false, err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE action_resource_locks SET last_acquired_at=? WHERE owner=? AND resource_key=?",
+			now, claim.Owner, demand.Key); err != nil {
+			return false, err
+		}
+	}
+	return true, tx.Commit()
+}
+
+func (r *mysqlActionRuntimeRepo) ReleaseSubjectClaim(ctx context.Context, owner, id string) error {
+	_, err := r.pg.db.ExecContext(ctx, "DELETE FROM direct_resource_claims WHERE owner=? AND id=?", owner, id)
+	return err
+}
+
+func lockResourceClaimDemands(ctx context.Context, tx *sql.Tx, claim ResourceClaim, now time.Time) (bool, error) {
+	for _, demand := range claim.Demands {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT IGNORE INTO action_resource_locks(owner, resource_key, created_at) VALUES(?,?,?)`,
+			claim.Owner, demand.Key, now,
+		); err != nil {
+			return false, err
+		}
+	}
+	keys := make([]any, 0, len(claim.Demands)+1)
+	keys = append(keys, claim.Owner)
+	for _, demand := range claim.Demands {
+		keys = append(keys, demand.Key)
+	}
+	lockRows, err := tx.QueryContext(ctx,
+		`SELECT resource_key, last_acquired_at FROM action_resource_locks
+		  WHERE owner=? AND resource_key IN (`+actionPlaceholders(len(claim.Demands))+`)
+		  ORDER BY resource_key FOR UPDATE`,
+		keys...,
+	)
+	if err != nil {
+		return false, err
+	}
+	locked := 0
+	lastAcquired := make(map[string]sql.NullTime, len(claim.Demands))
+	for lockRows.Next() {
+		var key string
+		var acquired sql.NullTime
+		if err := lockRows.Scan(&key, &acquired); err != nil {
+			_ = lockRows.Close()
+			return false, err
+		}
+		lastAcquired[key] = acquired
+		locked++
+	}
+	if closeErr := lockRows.Close(); closeErr != nil {
+		return false, closeErr
+	}
+	if locked != len(claim.Demands) {
+		return false, errActionRuntimeConflict
+	}
+	for _, demand := range claim.Demands {
+		acquired := lastAcquired[demand.Key]
+		if demand.CooldownSeconds > 0 && acquired.Valid &&
+			now.Before(acquired.Time.Add(time.Duration(demand.CooldownSeconds)*time.Second)) {
+			return false, nil
+		}
+	}
+
+	active, err := loadActiveResourceDemandConflicts(
+		ctx, tx, claim.Owner, now, "", "", claim.Demands,
+	)
+	if err != nil {
+		return false, err
+	}
+	if resourceDemandsConflict(claim, active) {
+		return false, nil
+	}
+
+	return true, nil
+}
+
 func (r *mysqlActionRuntimeRepo) tryAcquireClaimOnce(
 	ctx context.Context,
 	claim ResourceClaim,
@@ -1764,61 +1881,11 @@ func (r *mysqlActionRuntimeRepo) tryAcquireClaimOnce(
 		return ResourceClaim{}, false, err
 	}
 
-	for _, demand := range claim.Demands {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT IGNORE INTO action_resource_locks(owner, resource_key, created_at) VALUES(?,?,?)`,
-			claim.Owner, demand.Key, now,
-		); err != nil {
-			return ResourceClaim{}, false, err
-		}
-	}
-	keys := make([]any, 0, len(claim.Demands)+1)
-	keys = append(keys, claim.Owner)
-	for _, demand := range claim.Demands {
-		keys = append(keys, demand.Key)
-	}
-	lockRows, err := tx.QueryContext(ctx,
-		`SELECT resource_key, last_acquired_at FROM action_resource_locks
-		  WHERE owner=? AND resource_key IN (`+actionPlaceholders(len(claim.Demands))+`)
-		  ORDER BY resource_key FOR UPDATE`,
-		keys...,
-	)
+	available, err := lockResourceClaimDemands(ctx, tx, claim, now)
 	if err != nil {
 		return ResourceClaim{}, false, err
 	}
-	locked := 0
-	lastAcquired := make(map[string]sql.NullTime, len(claim.Demands))
-	for lockRows.Next() {
-		var key string
-		var acquired sql.NullTime
-		if err := lockRows.Scan(&key, &acquired); err != nil {
-			_ = lockRows.Close()
-			return ResourceClaim{}, false, err
-		}
-		lastAcquired[key] = acquired
-		locked++
-	}
-	if closeErr := lockRows.Close(); closeErr != nil {
-		return ResourceClaim{}, false, closeErr
-	}
-	if locked != len(claim.Demands) {
-		return ResourceClaim{}, false, errActionRuntimeConflict
-	}
-	for _, demand := range claim.Demands {
-		acquired := lastAcquired[demand.Key]
-		if demand.CooldownSeconds > 0 && acquired.Valid &&
-			now.Before(acquired.Time.Add(time.Duration(demand.CooldownSeconds)*time.Second)) {
-			return ResourceClaim{}, false, tx.Commit()
-		}
-	}
-
-	active, err := loadActiveResourceDemandConflicts(
-		ctx, tx, claim.Owner, now, "", "", claim.Demands,
-	)
-	if err != nil {
-		return ResourceClaim{}, false, err
-	}
-	if resourceDemandsConflict(claim, active) {
+	if !available {
 		return ResourceClaim{}, false, tx.Commit()
 	}
 

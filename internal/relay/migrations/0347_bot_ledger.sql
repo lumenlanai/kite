@@ -1,0 +1,17 @@
+CREATE TABLE IF NOT EXISTS kite_bot_months (
+  bot_id VARCHAR(40) NOT NULL,
+  month CHAR(7) NOT NULL,
+  owner VARCHAR(128) NOT NULL,
+  usd_micros BIGINT NOT NULL DEFAULT 0,
+  runs INT NOT NULL DEFAULT 0,
+  last_run_id VARCHAR(40) NOT NULL,
+  updated_at DATETIME(3) NOT NULL,
+  PRIMARY KEY (bot_id, month)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS kite_bot_event_cursors (
+  owner VARCHAR(191) NOT NULL,
+  cursor_id BIGINT UNSIGNED NOT NULL,
+  updated_at DATETIME(3) NOT NULL,
+  PRIMARY KEY (owner)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

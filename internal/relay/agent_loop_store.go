@@ -736,11 +736,12 @@ func validAgentEvent(ev AgentEvent, dedupeKey string) bool {
 }
 
 type memAgentEventLog struct {
-	mu     sync.RWMutex
-	events map[string][]AgentEvent
-	dedupe map[string]map[string]AgentEvent
-	heads  map[string]uint64
-	sealed map[string]*memSealedTask
+	suppress func(AgentEvent) bool
+	mu       sync.RWMutex
+	events   map[string][]AgentEvent
+	dedupe   map[string]map[string]AgentEvent
+	heads    map[string]uint64
+	sealed   map[string]*memSealedTask
 }
 
 func newMemAgentEventLog() *memAgentEventLog {
@@ -754,6 +755,9 @@ func newMemAgentEventLog() *memAgentEventLog {
 func (l *memAgentEventLog) AppendAgentEvent(_ context.Context, ev AgentEvent, dedupeKey string) (AgentEvent, bool, error) {
 	if !validAgentEvent(ev, dedupeKey) {
 		return AgentEvent{}, false, errAgentLoopInvalid
+	}
+	if l.suppress != nil && l.suppress(ev) {
+		return AgentEvent{}, false, nil
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -969,13 +973,19 @@ func (l *memAgentEventLog) PurgeAgentEventsBefore(_ context.Context, before time
 	return removed, nil
 }
 
-type mysqlAgentEventLog struct{ pg *MySQLStore }
+type mysqlAgentEventLog struct {
+	pg       *MySQLStore
+	suppress func(AgentEvent) bool
+}
 
 func NewMysqlAgentEventLog(pg *MySQLStore) AgentEventLog { return &mysqlAgentEventLog{pg: pg} }
 
 func (l *mysqlAgentEventLog) AppendAgentEvent(ctx context.Context, ev AgentEvent, dedupeKey string) (AgentEvent, bool, error) {
 	if !validAgentEvent(ev, dedupeKey) {
 		return AgentEvent{}, false, errAgentLoopInvalid
+	}
+	if l.suppress != nil && l.suppress(ev) {
+		return AgentEvent{}, false, nil
 	}
 	var (
 		out      AgentEvent

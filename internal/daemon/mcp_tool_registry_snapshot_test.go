@@ -44,7 +44,10 @@ func currentMCPToolRegistry() mcpToolRegistry {
 	}
 	// Profiles also register host probes that do not belong to the default
 	// attended surface. The inventory is the union of all actual profiles.
-	for _, tools := range [][]mcpTool{server.leadProfileTools(), server.workerProfileTools()} {
+	for _, tool := range sessiontools.BotTools() {
+		add(tool.Name)
+	}
+	for _, tools := range [][]mcpTool{server.leadProfileTools(), server.workerProfileTools(), server.botProfileTools()} {
 		for _, tool := range tools {
 			add(tool.Name)
 		}
@@ -123,7 +126,7 @@ func TestMCPToolRegistrySnapshot(t *testing.T) {
 			}
 		}
 	}
-	ack, err := wire.NewFrame(wire.TypeHelloAck, wire.HelloAck{OK: true, Caps: []string{wire.CapGroupsV1}})
+	ack, err := wire.NewFrame(wire.TypeHelloAck, wire.HelloAck{OK: true, Caps: []string{wire.CapGroupsV1, wire.CapBotsV1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,6 +138,27 @@ func TestMCPToolRegistrySnapshot(t *testing.T) {
 	for _, tool := range append(sessiontools.GroupTools(), sessiontools.PlanTools()...) {
 		if !registered[tool.Name] {
 			t.Errorf("groups capability did not register %s", tool.Name)
+		}
+	}
+	for _, tool := range sessiontools.BotTools() {
+		if !registered[tool.Name] {
+			t.Errorf("automations capability did not register %s", tool.Name)
+		}
+	}
+	if registered[sessiontools.BotPost] {
+		t.Fatal("automation posting appeared in the ordinary tool catalog")
+	}
+	botCtx := withMCPToolProfile(t.Context(), wire.ToolProfileBot)
+	allowed := make(map[string]bool)
+	for _, tool := range server.toolsListResult(botCtx)["tools"].([]mcpTool) {
+		allowed[tool.Name] = true
+		if !sessiontools.BotToolAllowlist[tool.Name] {
+			t.Errorf("unexpected tool on automation profile: %s", tool.Name)
+		}
+	}
+	for _, name := range []string{sessiontools.BotPost, sessiontools.List, sessiontools.ReadConversation, sessiontools.MemorySearch} {
+		if !allowed[name] {
+			t.Errorf("automation profile is missing %s", name)
 		}
 	}
 	t.Run("review_shots_contract", func(t *testing.T) {

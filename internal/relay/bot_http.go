@@ -1,0 +1,665 @@
+package relay
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/lumenlanai/kite/kit/digest"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/wire"
+)
+
+type botError string
+
+func (e botError) Error() string { return string(e) }
+
+const (
+	errBotNotFound         = botError(sessiontools.CodeBotNotFound)
+	errBotRevConflict      = botError(sessiontools.CodeBotRevConflict)
+	errBotAgentUnsupported = botError(sessiontools.CodeBotAgentUnsupported)
+	errBotRunNotFinished   = botError(sessiontools.CodeBotRunNotFinished)
+	errBotMachineUnknown   = botError(sessiontools.CodeBotMachineUnknown)
+	errBotMachineOffline   = botError(sessiontools.CodeBotMachineOffline)
+	errBotBusy             = botError(sessiontools.CodeBotBusy)
+	errBotPaused           = botError(sessiontools.CodeBotPaused)
+	errBotOverLimit        = botError(sessiontools.CodeBotOverLimit)
+	errBotTooMany          = botError(sessiontools.CodeBotTooMany)
+	errBotEventUnknown     = botError(sessiontools.CodeBotEventUnknown)
+	errBotGroupNotMember   = botError(sessiontools.CodeBotGroupNotMember)
+	errBotToolNotAllowed   = botError(sessiontools.CodeBotToolNotAllowed)
+	errBotGroupTopicClosed = botError(sessiontools.CodeBotGroupTopicClosed)
+)
+
+type botFieldError struct{ field string }
+
+func (e botFieldError) Error() string { return sessiontools.CodeBotInvalid }
+func botInvalid(field string) error   { return botFieldError{field: field} }
+
+type botCaller struct {
+	owner, subject, botID, runID string
+}
+
+type botArguments struct {
+	wire.BotView
+	RunID             string `json:"runId"`
+	IdemKey           string `json:"idemKey"`
+	Before            string `json:"before"`
+	Limit             int    `json:"limit"`
+	ConfirmationToken string `json:"confirmationToken"`
+	Timezone          string `json:"tz"`
+	TimezoneSource    string `json:"source"`
+	Text              string `json:"text"`
+}
+
+func (a *App) registerBotRoutes(web *gin.RouterGroup) {
+	for _, route := range []struct{ verb, path, method string }{
+		{"GET", "/bots", sessiontools.BotList},
+		{"POST", "/bots", sessiontools.BotCreate},
+		{"GET", "/bots/options", sessiontools.BotOptions},
+		{"GET", "/bots/:id", sessiontools.BotGet},
+		{"POST", "/bots/:id", sessiontools.BotUpdate},
+		{"POST", "/bots/:id/pause", sessiontools.BotPause},
+		{"POST", "/bots/:id/resume", sessiontools.BotResume},
+		{"POST", "/bots/:id/try", sessiontools.BotTry},
+		{"POST", "/bots/:id/delete", sessiontools.BotDelete},
+		{"GET", "/bots/:id/runs", sessiontools.BotListRuns},
+		{"GET", "/bots/:id/runs/:rid", sessiontools.BotGetRun},
+		{"GET", "/bots/:id/runs/:rid/result", sessiontools.BotReadResult},
+		{"POST", "/bots/:id/runs/:rid/follow-up", sessiontools.BotFollowUp},
+		{"POST", "/account/timezone", sessiontools.SetTimezone},
+	} {
+		web.Handle(route.verb, route.path, a.denyDemo(route.method), a.botHTTP(route.method))
+	}
+}
+
+func (a *App) botHTTP(method string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var in botArguments
+		if c.Request.Method != http.MethodGet {
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
+			if err := c.ShouldBindJSON(&in); err != nil && !errors.Is(err, io.EOF) {
+				botHTTPError(c, botInvalid("body"))
+				return
+			}
+		}
+		in.BotID, in.RunID, in.Before = c.Param("id"), c.Param("rid"), c.Query("before")
+		if in.IdemKey == "" {
+			in.IdemKey = c.GetHeader("Idempotency-Key")
+		}
+		if raw := c.Query("limit"); raw != "" {
+			var err error
+			in.Limit, err = strconv.Atoi(raw)
+			if err != nil {
+				botHTTPError(c, botInvalid("limit"))
+				return
+			}
+		}
+		actor := webActor(c)
+		if !a.isUserWebSession(c) || (c.Request.Method != http.MethodGet && !a.checkWebOrigin(c.Request)) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "scope_denied"})
+			return
+		}
+		out, err := a.botDispatch(c.Request.Context(), botCaller{owner: actor, subject: "web:" + actor}, method, in)
+		if err != nil {
+			botHTTPError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, out)
+	}
+}
+
+func botHTTPError(c *gin.Context, err error) {
+	result := gin.H{"error": err.Error()}
+	status := http.StatusBadRequest
+	var invalid botFieldError
+	switch {
+	case errors.As(err, &invalid):
+		result["field"] = invalid.field
+	case errors.Is(err, errBotNotFound), errors.Is(err, errBotMachineUnknown):
+		status = http.StatusNotFound
+	case errors.Is(err, errBotRevConflict), errors.Is(err, errBotBusy), errors.Is(err, errBotPaused),
+		errors.Is(err, errBotRunNotFinished), errors.Is(err, errBotMachineOffline), errors.Is(err, errBotOverLimit):
+		status = http.StatusConflict
+	default:
+		if strings.ContainsAny(err.Error(), " \n\t") {
+			result["error"] = "request_unavailable"
+			status = http.StatusServiceUnavailable
+		}
+	}
+	c.JSON(status, result)
+}
+
+func (a *App) callBotService(ctx context.Context, caller botCaller, method string, raw json.RawMessage) (any, error) {
+	var in botArguments
+	if len(raw) == 0 {
+		raw = json.RawMessage("{}")
+	}
+	if err := decodeActionArguments(raw, &in); err != nil {
+		return nil, botInvalid("arguments")
+	}
+	return a.botDispatch(ctx, caller, method, in)
+}
+
+func (a *App) botDispatch(ctx context.Context, caller botCaller, method string, in botArguments) (any, error) {
+	if a.bots == nil || !botsEnabled() {
+		return nil, errors.New("mcp_feature_off")
+	}
+	if caller.owner == "" {
+		return nil, errBotNotFound
+	}
+	if caller.runID != "" {
+		if !botMethodAllowed(method) || (in.BotID != "" && in.BotID != caller.botID) {
+			return nil, errBotToolNotAllowed
+		}
+		in.BotID = caller.botID
+	} else if method == sessiontools.BotPost {
+		return nil, errBotToolNotAllowed
+	}
+	now := a.botNow()
+	owner := caller.owner
+	switch method {
+	case sessiontools.BotOptions:
+		return a.botOptions(ctx, owner)
+	case sessiontools.SetTimezone:
+		if in.TimezoneSource == "" {
+			in.TimezoneSource = "user"
+		}
+		return a.setAccountTimezone(ctx, owner, in.Timezone, in.TimezoneSource)
+	case sessiontools.BotList:
+		rows, err := a.bots.list(ctx, owner)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]wire.BotView, 0, len(rows))
+		for _, row := range rows {
+			view, err := a.botView(ctx, row)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, view)
+		}
+		return map[string]any{"items": out}, nil
+	case sessiontools.BotCreate:
+		return a.botCreate(ctx, owner, in, now)
+	case sessiontools.BotDelete:
+		return a.botDelete(ctx, caller, in, now)
+	}
+	row, err := a.bots.get(ctx, owner, in.BotID)
+	if err != nil {
+		return nil, err
+	}
+	switch method {
+	case sessiontools.BotGet:
+		return a.botView(ctx, row)
+	case sessiontools.BotUpdate:
+		return a.botUpdate(ctx, row, in, now)
+	case sessiontools.BotPause, sessiontools.BotResume:
+		return a.botSetState(ctx, row, method == sessiontools.BotResume, now)
+	case sessiontools.BotTry:
+		return a.botTry(ctx, row, in.IdemKey, now)
+	case sessiontools.BotListRuns:
+		return a.botListRuns(ctx, row, in.Before, in.Limit)
+	case sessiontools.BotPost:
+		if row.Deliver.GroupID == "" || row.GroupMemberID == "" {
+			return nil, errBotGroupNotMember
+		}
+		if len(in.IdemKey) > 100 {
+			return nil, botInvalid("idemKey")
+		}
+		if in.IdemKey == "" {
+			in.IdemKey = digest.SHA256Hex(in.Text)
+		}
+		msg, err := a.groupPostAsBot(ctx, owner, row.Deliver.GroupID, row.GroupMemberID, "bot-post:"+caller.runID+":"+in.IdemKey, in.Text, "")
+		if err != nil {
+			return nil, err
+		}
+		return groupMessageView(row.Deliver.GroupID, msg), nil
+	case sessiontools.BotGetRun, sessiontools.BotReadResult, sessiontools.BotFollowUp:
+		run, err := a.bots.getRun(ctx, owner, in.RunID)
+		if err != nil || run.BotID != row.BotID {
+			return nil, errBotNotFound
+		}
+		switch method {
+		case sessiontools.BotReadResult:
+			text, err := a.readBotResult(ctx, run)
+			return map[string]any{"text": text}, err
+		case sessiontools.BotFollowUp:
+			sid, err := a.botFollowUp(ctx, owner, in.RunID)
+			return map[string]any{"sessionId": sid}, err
+		default:
+			run.Confirms, err = a.botRunConfirms(ctx, owner, run.RunID)
+			return run.BotRunView, err
+		}
+	}
+	return nil, errBotToolNotAllowed
+}
+
+func (a *App) validateBotConfig(ctx context.Context, owner string, in *wire.BotView) error {
+	in.Name = strings.TrimSpace(in.Name)
+	if !groupRuneRange(in.Name, 1, 80) {
+		return botInvalid("name")
+	}
+	if strings.TrimSpace(in.Brief) == "" || len(in.Brief) > 64<<10 {
+		return botInvalid("brief")
+	}
+	if err := scanDossierText(in.Name, in.Brief); err != nil {
+		return botInvalid("brief")
+	}
+	if len(in.Triggers) < 1 || len(in.Triggers) > 4 {
+		return botInvalid("triggers")
+	}
+	for _, trigger := range in.Triggers {
+		switch trigger.Kind {
+		case "daily", "weekly":
+			if _, err := time.Parse("15:04", trigger.Time); err != nil || len(trigger.Time) != 5 {
+				return botInvalid("triggers.time")
+			}
+			if trigger.Kind == "weekly" && (len(trigger.Weekdays) < 1 || len(trigger.Weekdays) > 7 ||
+				slices.ContainsFunc(trigger.Weekdays, func(d int) bool { return d < 1 || d > 7 })) {
+				return botInvalid("triggers.weekdays")
+			}
+		case "once":
+			if _, err := time.Parse("2006-01-02T15:04", trigger.At); err != nil {
+				return botInvalid("triggers.at")
+			}
+		case "interval":
+			if trigger.EveryMinutes < 60 || trigger.EveryMinutes > 1440 {
+				return botInvalid("triggers.everyMinutes")
+			}
+		case "event":
+			if _, ok := botEventKinds[trigger.Event]; !ok {
+				return errBotEventUnknown
+			}
+			if trigger.Event == "group_mention" && (trigger.GroupID == "" || trigger.GroupID != in.Deliver.GroupID) {
+				return botInvalid("triggers.groupId")
+			}
+		default:
+			return botInvalid("triggers.kind")
+		}
+	}
+	machine, ok := a.registry.Get(in.MachineID)
+	if !ok || !a.ownsMachine(owner, in.MachineID) {
+		return errBotMachineUnknown
+	}
+	cap := botMachineAgent(machine, in.Agent)
+	if cap == nil {
+		return errBotAgentUnsupported
+	}
+	if !groupRuneRange(in.Workdir, 1, 512) || !groupRuneRange(in.Model, 0, 120) || !groupRuneRange(in.Effort, 0, 16) {
+		return botInvalid("workdir")
+	}
+	if in.Offline == "" {
+		in.Offline = "catch_up"
+	}
+	if in.Offline != "skip" && in.Offline != "catch_up" {
+		return botInvalid("offline")
+	}
+	if !in.Deliver.Notify && !in.Deliver.Decide && in.Deliver.GroupID == "" {
+		return botInvalid("deliver")
+	}
+	if in.Deliver.GroupID != "" {
+		if _, err := a.groups.store.get(ctx, owner, in.Deliver.GroupID); err != nil {
+			if errors.Is(err, errGroupNotFound) {
+				return errBotGroupNotMember
+			}
+			return err
+		}
+	}
+	if in.Limits.RunMinutes == 0 {
+		in.Limits.RunMinutes = 30
+	}
+	if !cap.Cost && in.Limits.MonthRuns == 0 {
+		in.Limits.MonthRuns = 60
+	}
+	if in.Limits.RunMinutes < 5 || in.Limits.RunMinutes > 60 || in.Limits.MonthRuns < 0 ||
+		in.Limits.RunUSDMicros < 0 || in.Limits.MonthUSDMicros < 0 {
+		return botInvalid("limits")
+	}
+	if in.Services == nil {
+		in.Services = []string{}
+	}
+	return nil
+}
+
+func (a *App) botCreate(ctx context.Context, owner string, in botArguments, now time.Time) (any, error) {
+	if len(in.IdemKey) > 160 {
+		return nil, botInvalid("idemKey")
+	}
+	if in.IdemKey != "" {
+		existing, err := a.bots.byIdem(ctx, owner, in.IdemKey)
+		if err == nil {
+			return a.botView(ctx, existing)
+		}
+		if !errors.Is(err, errBotNotFound) {
+			return nil, err
+		}
+	}
+	view := in.BotView
+	if err := a.validateBotConfig(ctx, owner, &view); err != nil {
+		return nil, err
+	}
+	view.BotID, view.State, view.Rev = groupIDWithPrefix("bot_"), "enabled", 1
+	view.CreatedAt, view.UpdatedAt = now, now
+	view.PauseKind, view.ResumeAt = "", nil
+	row := botRow{BotView: view, Owner: owner, IdemKey: in.IdemKey}
+	var err error
+	if view.Deliver.GroupID != "" {
+		row.GroupMemberID, err = a.ensureBotMember(ctx, owner, view.Deliver.GroupID, row)
+		if err != nil {
+			return nil, err
+		}
+	}
+	stored, err := a.bots.create(ctx, row)
+	if err != nil || stored.BotID != row.BotID {
+		_ = a.removeBotMember(ctx, owner, view.Deliver.GroupID, row.GroupMemberID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	a.botChanged(stored, "bot.changed")
+	a.wakeBots()
+	return a.botView(ctx, stored)
+}
+
+func (a *App) botUpdate(ctx context.Context, old botRow, in botArguments, now time.Time) (any, error) {
+	if old.Rev != in.Rev {
+		return nil, errBotRevConflict
+	}
+	view := in.BotView
+	if err := a.validateBotConfig(ctx, old.Owner, &view); err != nil {
+		return nil, err
+	}
+	tz, err := a.accountTimezone(ctx, old.Owner)
+	if err != nil {
+		return nil, err
+	}
+	var memberID string
+	groupChanged := old.Deliver.GroupID != view.Deliver.GroupID
+	if view.Deliver.GroupID != "" {
+		memberID, err = a.ensureBotMember(ctx, old.Owner, view.Deliver.GroupID, botRow{BotView: view, Owner: old.Owner})
+		if err != nil {
+			return nil, err
+		}
+	}
+	row, err := a.bots.update(ctx, old.Owner, old.BotID, in.Rev, now, func(b *botRow) {
+		b.Name, b.Brief, b.Triggers = view.Name, view.Brief, view.Triggers
+		b.MachineID, b.Agent, b.Model, b.Effort, b.Workdir = view.MachineID, view.Agent, view.Model, view.Effort, view.Workdir
+		b.Offline, b.Services, b.Deliver, b.Limits = view.Offline, view.Services, view.Deliver, view.Limits
+		b.GroupMemberID = memberID
+		if b.State == "enabled" {
+			b.NextAt = botTimePointer(nextDue(view.Triggers, tz, now))
+		}
+	})
+	if err != nil {
+		if groupChanged {
+			_ = a.removeBotMember(ctx, old.Owner, view.Deliver.GroupID, memberID)
+		}
+		return nil, err
+	}
+	if groupChanged {
+		if err := a.removeBotMember(ctx, old.Owner, old.Deliver.GroupID, old.GroupMemberID); err != nil {
+			return nil, err
+		}
+	}
+	a.botChanged(row, "bot.changed")
+	return a.botView(ctx, row)
+}
+
+func (a *App) botSetState(ctx context.Context, row botRow, resume bool, now time.Time) (any, error) {
+	state := "paused"
+	if resume {
+		state = "enabled"
+	}
+	row, changed, err := a.bots.setState(ctx, row.Owner, row.BotID, state, now)
+	if err != nil {
+		return nil, err
+	}
+	if changed {
+		a.botChanged(row, "bot.changed")
+	}
+	view, err := a.botView(ctx, row)
+	return map[string]any{"changed": changed, "bot": view}, err
+}
+
+func (a *App) botTry(ctx context.Context, b botRow, key string, now time.Time) (any, error) {
+	if len(key) > 116 {
+		return nil, botInvalid("idemKey")
+	}
+	if key == "" {
+		key = groupIDWithPrefix("")
+	}
+	r := botNewRun(now, "try", "try:"+key)
+	r, created, err := a.bots.insertRun(ctx, nil, b.Owner, b.BotID, r, a.botMachineOnline(b.Owner, b.MachineID))
+	if err != nil {
+		return nil, err
+	}
+	if created {
+		a.botRunChanged(r)
+		a.wakeBots()
+	}
+	return map[string]any{"run": r.BotRunView, "limits": b.Limits}, nil
+}
+
+func (a *App) botView(ctx context.Context, b botRow) (wire.BotView, error) {
+	view := b.BotView
+	if machine, ok := a.registry.Get(b.MachineID); ok {
+		view.AgentCap = botMachineAgent(machine, b.Agent)
+		view.MachineOnline = a.botMachineOnline(b.Owner, b.MachineID)
+	}
+	view.CostReported = view.AgentCap != nil && view.AgentCap.Cost
+	view.Running = b.ActiveRunID != ""
+	tz, err := a.accountTimezone(ctx, b.Owner)
+	if err != nil {
+		return view, err
+	}
+	month, err := a.bots.monthOf(ctx, b.Owner, b.BotID, a.botNow().In(tz).Format("2006-01"))
+	if err != nil {
+		return view, err
+	}
+	view.MonthUSDMicros, view.MonthRuns = month.USD, month.Runs
+	runs, err := a.bots.listRuns(ctx, b.Owner, b.BotID, botRunCursor{}, 1)
+	if err != nil {
+		return view, err
+	}
+	if len(runs) != 0 {
+		view.LastRun = &wire.BotRunBrief{RunID: runs[0].RunID, State: runs[0].State, At: runs[0].CreatedAt}
+	}
+	_, waiting, err := a.botCounts(ctx, b.Owner, b.BotID)
+	view.WaitingConfirms = waiting
+	return view, err
+}
+
+func (a *App) botListRuns(ctx context.Context, b botRow, before string, limit int) (any, error) {
+	if limit < 0 || limit > 50 {
+		return nil, botInvalid("limit")
+	}
+	if limit == 0 {
+		limit = 50
+	}
+	var cursor botRunCursor
+	if before != "" {
+		raw, err := base64.RawURLEncoding.DecodeString(before)
+		if err != nil || json.Unmarshal(raw, &cursor) != nil || cursor.At.IsZero() || cursor.ID == "" {
+			return nil, botInvalid("before")
+		}
+	}
+	runs, err := a.bots.listRuns(ctx, b.Owner, b.BotID, cursor, limit+1)
+	if err != nil {
+		return nil, err
+	}
+	var next string
+	if len(runs) > limit {
+		runs = runs[:limit]
+		last := runs[limit-1]
+		next = base64.RawURLEncoding.EncodeToString([]byte(botJSON(botRunCursor{At: last.CreatedAt, ID: last.RunID})))
+	}
+	items := make([]wire.BotRunView, 0, len(runs))
+	for _, run := range runs {
+		items = append(items, run.BotRunView)
+	}
+	return map[string]any{"items": items, "nextBefore": next}, nil
+}
+
+func (a *App) botCounts(ctx context.Context, owner, botID string) (int, int, error) {
+	if a.bots.db == nil {
+		a.bots.mu.Lock()
+		defer a.bots.mu.Unlock()
+		var runs int
+		for _, r := range a.bots.runs {
+			if r.Owner == owner && r.BotID == botID {
+				runs++
+			}
+		}
+		return runs, 0, nil
+	}
+	var runs, waiting int
+	err := a.bots.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM kite_bot_runs WHERE owner=? AND bot_id=?", owner, botID).Scan(&runs)
+	if err != nil || !a.opsEnabled() {
+		return runs, waiting, err
+	}
+	err = a.bots.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ops_calls AS calls
+		JOIN kite_bot_runs AS runs ON calls.session_id=CONCAT('bot:',runs.run_id) AND calls.member=runs.owner
+		WHERE runs.owner=? AND runs.bot_id=? AND calls.via='bot' AND calls.status='awaiting_confirmation' AND calls.expires_at_ms>?`, owner, botID, a.botNow().UnixMilli()).Scan(&waiting)
+	return runs, waiting, err
+}
+
+func (a *App) botRunConfirms(ctx context.Context, owner, runID string) ([]wire.BotConfirmBrief, error) {
+	if !a.opsEnabled() || a.opsCalls().db == nil {
+		return nil, nil
+	}
+	rows, err := groupSQLRows(a.opsCalls().db, ctx, func(row rowScanner) (wire.BotConfirmBrief, error) {
+		var view wire.BotConfirmBrief
+		err := row.Scan(&view.ConfirmID, &view.Risk, &view.Summary, &view.State)
+		switch view.State {
+		case "awaiting_confirmation", "running":
+			view.State = "pending"
+		case "succeeded":
+			view.State = "done"
+		case "denied", "unknown", "stale":
+			view.State = "failed"
+		}
+		return view, err
+	}, `SELECT COALESCE(decision.decision_id,calls.id),calls.risk,calls.tool,calls.status FROM ops_calls AS calls
+		JOIN ops_call_decisions AS decision ON decision.call_id=calls.id AND decision.approver=?
+		WHERE calls.member=? AND calls.session_id=? AND calls.via='bot' ORDER BY calls.created_at_ms,calls.id`, owner, owner, "bot:"+runID)
+	return rows, err
+}
+
+func (a *App) botDelete(ctx context.Context, who botCaller, in botArguments, now time.Time) (any, error) {
+	if who.subject == "" {
+		return nil, errBotToolNotAllowed
+	}
+	if in.ConfirmationToken != "" {
+		return a.confirmAgentPreviewOnce(ctx, who.subject, in.ConfirmationToken, sessiontools.BotDelete, func(_ string, p agentStartPreview) (any, error) {
+			id := p.Args.Ref
+			if in.BotID != "" && in.BotID != id {
+				return nil, errors.New("invalid_confirmation")
+			}
+			row, changed, err := a.bots.softDelete(ctx, who.owner, id, now)
+			if err != nil {
+				return nil, err
+			}
+			if err := a.removeBotMember(ctx, row.Owner, row.Deliver.GroupID, row.GroupMemberID); err != nil {
+				return nil, err
+			}
+			if changed {
+				a.botChanged(row, "bot.deleted")
+			}
+			return map[string]any{"changed": changed, "botId": id}, nil
+		})
+	}
+	row, err := a.bots.get(ctx, who.owner, in.BotID)
+	if err != nil {
+		return nil, err
+	}
+	runs, pending, err := a.botCounts(ctx, row.Owner, row.BotID)
+	if err != nil {
+		return nil, err
+	}
+	var bytes [24]byte
+	if _, err := rand.Read(bytes[:]); err != nil {
+		return nil, err
+	}
+	token := hex.EncodeToString(bytes[:])
+	preview := agentStartPreview{Credential: who.subject, Tool: sessiontools.BotDelete, Expires: a.agentAuth.now().Add(5 * time.Minute),
+		Args: sessionToolArgs{Ref: row.BotID}}
+	if err := a.storeAgentPreview(ctx, digest.SHA256Hex(token), preview); err != nil {
+		return nil, errors.New("request_unavailable")
+	}
+	return map[string]any{"name": row.Name, "runs": runs, "pendingConfirms": pending, "confirmationToken": token}, nil
+}
+
+func (a *App) botOptions(ctx context.Context, owner string) (any, error) {
+	var machines []map[string]any
+	for _, m := range a.registry.List() {
+		if !a.ownsMachine(owner, m.ID) {
+			continue
+		}
+		agents := make([]map[string]any, 0)
+		for _, agent := range m.Agents {
+			if agent.Caps == nil || agent.Caps.Automation == nil {
+				continue
+			}
+			agents = append(agents, map[string]any{"agent": agent.Name, "vendor": agent.Vendor, "agentCap": agent.Caps.Automation})
+		}
+		machines = append(machines, map[string]any{"machineId": m.ID, "name": a.machineDisplayName(m.ID), "online": m.Online, "agents": agents})
+	}
+	events := make([]string, 0, len(botEventKinds))
+	for event := range botEventKinds {
+		events = append(events, event)
+	}
+	slices.Sort(events)
+	tz, err := a.accountTimezone(ctx, owner)
+	if err != nil {
+		return nil, err
+	}
+	groups, err := a.groupList(ctx, groupCaller{Owner: owner}, groupToolInput{Limit: 50})
+	if err != nil {
+		return nil, err
+	}
+	services := make([]map[string]string, 0)
+	if a.mcpEnabled() {
+		resolver, err := a.resolveMCP(ctx, owner)
+		if err != nil {
+			return nil, err
+		}
+		for _, svc := range resolver.services {
+			if svc.State != "disabled" {
+				services = append(services, map[string]string{"id": svc.ID, "name": svc.Name, "displayName": svc.DisplayName})
+			}
+		}
+	}
+	return map[string]any{"machines": machines, "groups": groups, "events": events, "timezone": tz.String(), "services": services,
+		"modelOptions": a.modelOptionsFor(ctx, owner), "effortOptions": a.effortOptionsFor(ctx, owner)}, nil
+}
+
+func (s *botStore) byIdem(ctx context.Context, owner, key string) (botRow, error) {
+	if s.db != nil {
+		row, err := scanBot(s.db.QueryRowContext(ctx, "SELECT "+botColumns+" FROM kite_bots WHERE owner=? AND idem_key=?", owner, key))
+		if errors.Is(err, sql.ErrNoRows) {
+			err = errBotNotFound
+		}
+		return row, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, row := range s.bots {
+		if row.Owner == owner && row.IdemKey == key {
+			return row, nil
+		}
+	}
+	return botRow{}, errBotNotFound
+}

@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/lumenlanai/kite/ext"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -195,6 +196,110 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	app.sweepOpsCalls(t.Context(), time.Time{})
 	checkRetainedRows(first.CallID, 0, 0)
 	checkRetainedRows(retry.CallID, 1, 1)
+
+	t.Run("automation tools require the owner", func(t *testing.T) {
+		const owner, machine = "user-alice", "m-mcp-fixture"
+		now := app.botNow()
+		bot, err := app.bots.create(t.Context(), botRow{Owner: owner, BotView: wire.BotView{
+			BotID: groupIDWithPrefix("bot_"), Name: "Ops automation", MachineID: machine, Agent: "codex",
+			State: "enabled", Services: []string{svc.ID}, CreatedAt: now, UpdatedAt: now,
+			Limits: wire.BotLimits{RunMinutes: 5},
+		}})
+		mcpCheck.NoError(t, err)
+		call := func(identity, name string, args any) wire.ActionToolResponse {
+			t.Helper()
+			raw, err := json.Marshal(args)
+			mcpCheck.NoError(t, err)
+			req := wire.ActionToolRequest{ReqID: "automation-test", SessionID: identity, Method: name, Arguments: raw}
+			app.handleActionToolRequest(machine, mustFrame(t, wire.TypeActionToolRequest, req))
+			var response wire.ActionToolResponse
+			if err := groupAwaitFrame(t, daemon, wire.TypeActionToolResponse).Decode(&response); err != nil {
+				t.Fatal(err)
+			}
+			return response
+		}
+		write := func(identity, ref string) wire.ActionToolResponse {
+			return call(identity, wire.MethodMCPServicesCall, wire.MCPServicesCall{
+				Name: "opswrites__report_write", Arguments: json.RawMessage(fmt.Sprintf(`{"ref":%q}`, ref)),
+			})
+		}
+		for _, carrier := range []string{"oneshot", "acp"} {
+			r := botNewRun(now, "try", "try:"+carrier)
+			r, _, err = app.bots.insertRun(t.Context(), nil, owner, bot.BotID, r)
+			mcpCheck.NoError(t, err)
+			identity := "lead_" + groupIDWithPrefix("")
+			if carrier == "acp" {
+				identity = "s-automation-ops"
+				mcpCheck.NoError(t, app.sessions.Start(wire.SessionStarted{SessionID: identity, MachineID: machine,
+					Agent: "codex", StartedBy: owner, TUI: true, Purpose: wire.SessionPurposeAutomation}))
+			} else {
+				if _, ok := app.headlessLeadReqs.register(identity, HeadlessCall{Owner: owner, MachineID: machine,
+					Kind: HeadlessKindBot, BotRunID: r.RunID, StartedAt: now, Deadline: now.Add(time.Minute)}); !ok {
+					t.Fatal("could not register automation call")
+				}
+				t.Cleanup(func() { app.headlessLeadReqs.cancel(identity) })
+			}
+			r, _, err = app.bots.casRun(t.Context(), owner, r.RunID, "queued", "running", func(run *botRunRow) {
+				run.Carrier = carrier
+				if carrier == "acp" {
+					run.SessionID = identity
+				} else {
+					run.ReqID = identity
+				}
+			})
+			mcpCheck.NoError(t, err)
+			upstream.mu.Lock()
+			before := upstream.callAttempts
+			upstream.mu.Unlock()
+			reply := write(identity, carrier)
+			mcpCheck.Equal(t, wire.ActionToolStatusOK, reply.Status, reply.Message)
+			var result struct {
+				Structured wire.OpsNeedsConfirmation `json:"structuredContent"`
+			}
+			mcpCheck.NoError(t, json.Unmarshal(reply.Data, &result))
+			mcpCheck.Equal(t, "needs_confirmation", result.Structured.Status)
+			stored, err := app.opsCalls().get(t.Context(), result.Structured.CallID)
+			mcpCheck.NoError(t, err)
+			mcpCheck.Equal(t, "bot:"+r.RunID, stored.SessionID)
+			mcpCheck.Equal(t, "automation", app.opsCallView(stored, mcpService{}, owner).Who.Kind)
+			upstream.mu.Lock()
+			mcpCheck.Equal(t, before, upstream.callAttempts)
+			upstream.mu.Unlock()
+			mcpCheck.Equal(t, wire.ActionToolStatusOK, call(identity, sessiontools.List, map[string]any{}).Status)
+			mcpCheck.Equal(t, "bot_tool_not_allowed", call(identity, sessiontools.Start, map[string]any{}).ErrorCode)
+			mcpCheck.Equal(t, "bot_tool_not_allowed", call(identity, sessiontools.MemoryWrite, map[string]any{}).ErrorCode)
+			mcpCheck.Equal(t, "mcp_tool_grant_required", call(identity, wire.MethodMCPServicesCall,
+				wire.MCPServicesCall{Name: "opsteam__report_write", Arguments: json.RawMessage(`{"ref":"denied"}`)}).ErrorCode)
+			for i := 1; i <= 4; i++ {
+				other := write(identity, fmt.Sprintf("%s-pending-%d", carrier, i))
+				mcpCheck.Equal(t, wire.ActionToolStatusOK, other.Status, other.Message)
+				mcpCheck.Contains(t, string(other.Data), "needs_confirmation")
+			}
+			mcpCheck.Equal(t, "ops_pending_limit", write(identity, carrier+"-sixth").ErrorCode)
+			blocked, err := app.bots.getRun(t.Context(), owner, r.RunID)
+			mcpCheck.NoError(t, err)
+			mcpCheck.Len(t, blocked.Blocked, 1)
+			app.cfg.opsOff = true
+			mcpCheck.Equal(t, "mcp_attended_required", write(identity, carrier+"-off").ErrorCode)
+			app.cfg.opsOff = false
+			approvalPath := "/v1/ops/calls/" + result.Structured.CallID + "/confirm"
+			confirmation := gin.H{"previewHash": result.Structured.Preview.PreviewHash}
+			mcpCheck.Equal(t, http.StatusOK, web.Request(http.MethodPost, approvalPath, confirmation).Code)
+			mcpCheck.Equal(t, http.StatusConflict, web.Request(http.MethodPost, approvalPath, confirmation).Code)
+			upstream.mu.Lock()
+			mcpCheck.Equal(t, before+1, upstream.callAttempts)
+			upstream.mu.Unlock()
+			confirms, err := app.botRunConfirms(t.Context(), owner, r.RunID)
+			mcpCheck.NoError(t, err)
+			mcpCheck.Len(t, confirms, 5)
+			for _, item := range confirms {
+				if item.ConfirmID == result.Structured.DecisionIDs[0] {
+					mcpCheck.Equal(t, "done", item.State)
+				}
+			}
+			mcpCheck.NoError(t, app.finishBotRun(t.Context(), r, "failed", "fixture", "", nil, nil, now))
+		}
+	})
 }
 
 func TestOpsCallsRecordEveryOutcome(t *testing.T) {

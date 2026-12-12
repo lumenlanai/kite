@@ -114,6 +114,13 @@ func TestLaneGitPollEmitsPushedThenCI(t *testing.T) {
 	a.laneGitHTTP = newLaneGitHTTPClient(srv.URL)
 
 	ctx := context.Background()
+	bot, err := a.bots.create(ctx, botRow{Owner: "userA", BotView: wire.BotView{
+		BotID: groupIDWithPrefix("bot_"), Name: "CI automation", MachineID: "m-ci-offline", Agent: "claude", State: "enabled",
+		Triggers: []wire.BotTrigger{{Kind: "event", Event: "ci_failed", TaskID: taskID}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := a.pollLaneGitRound(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -146,6 +153,12 @@ func TestLaneGitPollEmitsPushedThenCI(t *testing.T) {
 	if len(failed) != 1 || failed[0] != "ci/test" {
 		t.Fatalf("failed 检查名不符: %v", failed)
 	}
+	if err := a.consumeBotEvents(ctx, "userA"); err != nil {
+		t.Fatal(err)
+	}
+	if rows := botTestRuns(t, a, bot.BotID); len(rows) != 1 || rows[0].Event != "ci_failed" || rows[0].SourceRef != taskID+":"+lane.LaneKey {
+		t.Fatalf("CI notification runs = %+v", rows)
+	}
 
 	// 看板与观测同一份数据；主持看得到，普通成员被拒。
 	task, ok := a.taskOf(taskID)
@@ -166,6 +179,24 @@ func TestLaneGitPollEmitsPushedThenCI(t *testing.T) {
 	}
 	if _, err := a.batchBoard(ctx, task, "sWorker", "", false); err == nil {
 		t.Fatal("普通成员不应看到看板")
+	}
+	for _, fixture := range []struct{ lane, result string }{{"OTHER", "failure"}, {"CANCELLED", "cancelled"}, {"SUCCESS", "success"}} {
+		if _, err := a.dossier.UpsertLane(ctx, ActionLane{Owner: "userA", TaskID: taskID, LaneKey: fixture.lane, Title: fixture.lane, Status: laneStatusRunning}); err != nil {
+			t.Fatal(err)
+		}
+		second := row
+		second.LaneKey, second.CIState = fixture.lane, fixture.result
+		if err := a.emitLaneGitEvent(ctx, second, laneGitEventCI, laneGitPending{SourceEventID: "automation-ci:" + fixture.lane}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.consumeBotEvents(ctx, "userA"); err != nil {
+		t.Fatal(err)
+	}
+	rows := botTestRuns(t, a, bot.BotID)
+	// Keep this assertion independent of the parallel-run policy.
+	if len(rows) != 3 {
+		t.Fatalf("distinct failed/cancelled lane events = %+v, want three rows", rows)
 	}
 }
 
