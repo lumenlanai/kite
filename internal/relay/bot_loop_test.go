@@ -240,6 +240,9 @@ func TestBotMissedWhenMachineOffline(t *testing.T) {
 			t.Fatalf("offline run = %+v", rows)
 		}
 	}
+	if missed, err := a.notifyStore.(notify.TypeSinceLister).ListByTypeSince(t.Context(), groupTestOwner, "bot.missed", time.Time{}, 20); err != nil || len(missed) != 2 {
+		t.Fatalf("missed notifications = %d (%v), want one per automation", len(missed), err)
+	}
 	for _, connection := range []*wsConn{daemon, other} {
 		for _, frame := range collectDaemonFrames(connection) {
 			if frame.Type == wire.TypeRemoteAgentRequest {
@@ -250,7 +253,11 @@ func TestBotMissedWhenMachineOffline(t *testing.T) {
 	a.botsOnMachineOnline(t.Context(), groupTestOwner, "m-bot")
 	a.botsOnMachineOnline(t.Context(), groupTestOwner, "m-bot")
 	rows := botTestRuns(t, a, catchup.BotID)
-	if len(rows) != 2 || rows[0].Source != "catch_up" || rows[0].SlotKey != "cu:2026-12-14T08:30:00Z" {
+	slots := map[string]string{}
+	for _, r := range rows {
+		slots[r.Source] = r.SlotKey
+	}
+	if len(rows) != 2 || slots["catch_up"] != "cu:2026-12-14T08:30:00Z" {
 		t.Fatalf("catch-up runs = %+v", rows)
 	}
 	if rows := botTestRuns(t, a, skip.BotID); len(rows) != 1 {
