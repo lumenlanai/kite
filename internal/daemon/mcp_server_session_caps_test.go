@@ -464,7 +464,7 @@ func TestLocalSkillEnumFollowsRelay(t *testing.T) {
 				}
 			}
 		}
-		// v0.46.8 C1
+		// Local MCP lists the negotiated enum with or without the team capability.
 		if err := json.Unmarshal(reply, &listed); err != nil {
 			t.Fatal(err)
 		}
