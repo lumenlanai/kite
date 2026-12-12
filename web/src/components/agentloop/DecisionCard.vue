@@ -23,7 +23,6 @@ import MachineIdentityDecisionCard from './MachineIdentityDecisionCard.vue'
 import McpChangeCard from '../mcp/McpChangeCard.vue'
 import SkillChangeCard from '../mcp/SkillChangeCard.vue'
 import OpsCallCard from '../ops/OpsCallCard.vue'
-import BotConfirmCard from '../bots/BotConfirmCard.vue'
 import AgentKeyDecisionCard from './AgentKeyDecisionCard.vue'
 import DossierExpandDecisionCard from './DossierExpandDecisionCard.vue'
 import MachineQuotaDecisionCard from './MachineQuotaDecisionCard.vue'
@@ -428,7 +427,6 @@ function wfReply(action: string) {
   <McpChangeCard v-else-if="kind === 'mcp_change'" :decision="d" />
   <SkillChangeCard v-else-if="kind === 'skill_change'" :decision="d" />
   <OpsCallCard v-else-if="kind === 'ops_call'" :decision="d" />
-  <BotConfirmCard v-else-if="kind === 'bot_confirm'" :decision="d" />
   <AcceptancePlanCard v-else-if="kind === 'acceptance_plan'" :decision="d" />
   <component :is="bodies.create_confirm" v-else-if="kind === 'create_confirm' && bodies.create_confirm" :decision="d" />
   <component :is="extraCard" v-else-if="extraCard" :decision="d" />

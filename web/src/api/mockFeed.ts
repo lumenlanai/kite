@@ -1,4 +1,5 @@
 import type { useFleetStore } from '../stores/fleet'
+import { mockBots, mockRuns } from '../components/bots/botsMock'
 import type { useSessionStore } from '../stores/session'
 import { useConnStore } from '../stores/conn'
 import { useOpPasswordStore } from '../stores/opPassword'
@@ -1903,22 +1904,24 @@ export const mockTasksApi = {
   },
 }
 
-// 机器人确认卡（信息架构预览）：机器人在你不在时想删三个已合入的远端分支。
+// 自动化在你不在时想做的事（信息架构预览）：走运维的同一张确认卡（mx_），来源行写自动化与那一次运行。
 let botConfirmAnswered = false
 export function markBotConfirmAnswered(): void { botConfirmAnswered = true }
+export function isMockAutomationCall(callId: string): boolean { return callId.startsWith('mx_mock_auto') }
 function mockBotConfirmCards(): DecisionView[] {
   if (botConfirmAnswered) return []
   const en = locale.value === 'en'
-  const ra = new Date(); ra.setDate(ra.getDate() - 5); ra.setHours(17, 0, 0, 0)
-  const runAt = ra.toISOString()
+  const bot = mockBots().find((x) => x.id === 'bot_branch')
+  const run = bot ? mockRuns(bot).find((r) => r.confirms?.some((c) => c.state === 'pending')) : undefined
+  if (!bot || !run) return []
+  const expiresAt = new Date(Date.parse(run.at) + 24 * 3600_000).toISOString()
   return [{
-    id: 'bx_mock_1', kind: 'bot_confirm', status: 'pending', question: '', asker: { kind: 'agent', name: en ? 'Branch cleanup' : '清理旧分支' }, createdAt: runAt,
-    expiresAt: new Date(Date.now() - 2 * 3600_000 + 24 * 3600_000).toISOString(),
-    botConfirm: {
-      confirmId: 'bx_mock_1', botId: 'bot_branch', botName: en ? 'Branch cleanup' : '清理旧分支', runId: 'r9', runAt, risk: 'delete',
-      summary: en ? 'Delete 3 merged remote branches' : '删除 3 个已合入的远端分支',
-      lines: ['task/v0.46.2-mig-rollback', 'task/v0.46-ops-spot', 'forward/v0.46.5-to-v0.47.2'],
-      previewHash: 'mock', expiresAt: new Date(Date.now() + 22 * 3600_000).toISOString(),
+    id: 'mx_mock_auto_1', kind: 'ops_call', status: 'pending', question: '', asker: { kind: 'agent', name: bot.name }, createdAt: run.at, expiresAt,
+    opsCall: {
+      callId: 'mx_mock_auto_1', serviceId: 'github', serviceName: 'GitHub', tool: 'delete_branches', toolLabel: en ? 'Delete branches' : '删除分支', risk: 'delete', status: 'awaiting_confirmation', kind: 'call',
+      who: { kind: 'automation', name: bot.name, botId: bot.id, runId: run.id, runAt: run.at },
+      preview: { summary: { zh: '删除 3 个已合入的远端分支', en: 'Delete 3 merged remote branches' }, lines: ['task/v0.46.2-mig-rollback', 'task/v0.46-ops-spot', 'forward/v0.46.5-to-v0.47.2'].map((x) => ({ zh: x, en: x })), previewHash: 'mock' },
+      createdAt: run.at, expiresAt,
     },
   }]
 }

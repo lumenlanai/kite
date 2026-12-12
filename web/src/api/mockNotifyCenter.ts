@@ -10,6 +10,8 @@ import { pluginMockData } from '@lumenlanai/kite-web/hooks'
 import { locale, t, type TParams } from '../i18n'
 import type { MessageKey } from '../i18n/messages'
 import type { NativeList, NativeMutation } from './notifyNative'
+import { mockBots, mockRuns } from '../components/bots/botsMock'
+import { botAt } from '../components/bots/botTime'
 
 // i18n-allow-block: mock 样本，只在 dev 的 mock 分支存在，生产构建会摇掉
 
@@ -35,13 +37,19 @@ function mk(min: number, n: Partial<CenterNotification> & Pick<CenterNotificatio
 const extraNotices = pluginMockData().noticeExamples
 const bt = (key: string, p?: TParams) => t(key as MessageKey, p)
 const bn = (zh: string, en: string) => (locale.value === 'en' ? en : zh)
+// 自动化的通知按它自己最近一次运行写时间与原因，与运行记录对得上。
+const lastRunOf = (id: string) => { const b = mockBots().find((x) => x.id === id); return b ? mockRuns(b)[0] : undefined }
+const minsSince = (iso?: string) => (iso ? Math.max(1, Math.round((Date.now() - Date.parse(iso)) / 60_000)) : 1)
+const missedRun = lastRunOf('bot_quota')
+const failedRun = lastRunOf('bot_ci')
+const pausedRun = lastRunOf('bot_weekly')
 const rows: CenterNotification[] = [
   // 机器人（信息架构预览）：错过、没跑成、因花费上限暂停。标题与正文由服务端按界面语言拼好，这里按当前语言取。
-  mk(1, { product: 'kite', category: 'session', type: 'bot.missed', title: bt('automations.notify.missed.title', { name: bn('卡住提醒', 'Stall watch'), time: '08:30' }), body: bt('automations.notify.missed.bodyCatchUp', { machine: 'MacBook' }),
+  mk(minsSince(missedRun?.at), { product: 'kite', category: 'session', type: 'bot.missed', title: bt('automations.notify.missed.title', { name: bn('卡住提醒', 'Stall watch'), time: missedRun ? botAt(missedRun.at, locale.value) : '' }), body: bt('automations.notify.missed.bodyCatchUp', { machine: 'MacBook' }),
     deepLink: { productRoute: '/automations?automation=bot_quota' }, actions: [{ id: 'bot.open', label: 'waiting.open', kind: 'product_action', route: '/automations?automation=bot_quota' }] }),
-  mk(8, { product: 'kite', category: 'session', type: 'bot.failed', title: bt('automations.notify.failed.title', { name: bn('CI 巡检', 'CI patrol') }), body: bt('automations.notify.failed.body', { n: 3, reason: bn('智能体没有登录', 'the agent isn\'t signed in') }), urgent: true,
+  mk(minsSince(failedRun?.at) - 6, { product: 'kite', category: 'session', type: 'bot.failed', title: bt('automations.notify.failed.title', { name: bn('CI 巡检', 'CI patrol') }), body: bt('automations.notify.failed.body', { n: 3, reason: bn('智能体出错停下', 'the agent stopped with an error') }), urgent: true,
     deepLink: { productRoute: '/automations?automation=bot_ci' }, actions: [{ id: 'bot.open', label: 'waiting.open', kind: 'product_action', route: '/automations?automation=bot_ci' }] }),
-  mk(50, { product: 'kite', category: 'session', type: 'bot.paused', title: bt('automations.notify.paused.title', { name: bn('周报', 'Weekly report') }), body: bt('automations.notify.paused.bodyMonthly', { limit: '20.00' }),
+  mk(minsSince(pausedRun?.at) - 3, { product: 'kite', category: 'session', type: 'bot.paused', title: bt('automations.notify.paused.title', { name: bn('周报', 'Weekly report') }), body: bt('automations.notify.paused.bodyMonthly', { limit: '20.00' }),
     deepLink: { productRoute: '/automations?automation=bot_weekly' }, actions: [{ id: 'bot.open', label: 'waiting.open', kind: 'product_action', route: '/automations?automation=bot_weekly' }] }),
   mk(2, { product: 'kite', category: 'session', type: 'turn.done', title: 'claude 在 ubuntu 上做完了一轮', body: '修好了登录页的按钮遮挡，截图已经放在会话记录里。', deepLink: { productRoute: '/actions?mock=1' },
     source: { payload: { actionProjectId: 'ap_mock_1' } },

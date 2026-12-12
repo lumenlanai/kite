@@ -48,7 +48,6 @@ export function decisionKindOf(d: Partial<DecisionView>): string {
   if (d.kind === 'dossier_expand' && d.dossierExpand?.actionId) return 'dossier_expand'
   if (d.kind === 'machine_quota' && d.machineQuota) return 'machine_quota'
   if (d.kind === 'secret_mode' && d.secretMode?.sessionId) return 'secret_mode'
-  if (d.kind === 'bot_confirm' && d.botConfirm?.confirmId) return 'bot_confirm'
   if (isAdminOpDecision(d)) return 'admin_op'
   if (decisionsHook().extraCards?.[d.kind]?.matches(d)) return d.kind
   return 'unknown'

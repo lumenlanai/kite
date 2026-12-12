@@ -42,8 +42,15 @@ const capLine = computed(() => {
   if (!r.cost) parts.push(b('automations.cap.cost.none'))
   return parts.join(locale.value === 'zh' ? '；' : '. ') + (locale.value === 'zh' ? '。' : '.')
 })
-const kindOptions = KINDS.map((k) => ({ value: k, label: b(`automations.form.kind.${k}`) }))
-const eventOptions = EVENTS.map((e) => ({ value: e, label: b(`automations.trig.ev.${e}`, { scope: e === 'group_mention' ? '…' : b('automations.trig.scope.anySession') }) }))
+const kindOptions = computed(() => KINDS.map((k) => ({ value: k, label: b(`automations.form.kind.${k}`) })))
+// 触发方式下拉按最宽的选项定宽，切换选项时不截断、不改变后面输入框的位置（字号 13px，按钮内边距 + 边框 + 箭头共 40px）。
+const kindWidth = computed(() => {
+  const ctx = document.createElement('canvas').getContext('2d')
+  if (!ctx) return '200px'
+  ctx.font = `13px ${getComputedStyle(document.body).fontFamily}`
+  return `${Math.ceil(Math.max(...kindOptions.value.map((o) => ctx.measureText(o.label).width))) + 42}px`
+})
+const eventOptions = computed(() => EVENTS.map((e) => ({ value: e, label: b(`automations.trig.ev.${e}`, { scope: e === 'group_mention' ? '…' : b('automations.trig.scope.anySession') }) })))
 const scopeOptions = (ev?: EventKind) => (ev === 'group_mention'
   ? mockGroups().map((g) => ({ value: g, label: g }))
   : [{ value: '', label: b('automations.trig.scope.anySession') }, { value: '开箱', label: b('automations.trig.scope.session', { name: '开箱' }) }, { value: '牵线', label: b('automations.trig.scope.session', { name: '牵线' }) }])
@@ -95,7 +102,7 @@ function save() {
       <section class="bf-sec">
         <p class="bf-label">{{ b('automations.form.when') }}</p>
         <div v-for="(tr, i) in form.triggers" :key="i" class="bf-trig" :data-testid="`bot-form-trigger-${i}`">
-          <KSelect :model-value="tr.kind" :options="kindOptions" variant="field" :label="b('automations.form.when')" class="bf-kind" @update:model-value="(v) => setKind(i, String(v))" />
+          <KSelect :model-value="tr.kind" :options="kindOptions" variant="field" :label="b('automations.form.when')" class="bf-kind" :style="{ width: kindWidth }" @update:model-value="(v) => setKind(i, String(v))" />
           <template v-if="tr.kind === 'daily' || tr.kind === 'weekly' || tr.kind === 'once'">
             <input v-if="tr.kind === 'once'" v-model="tr.date" type="date" class="bf-input bf-small" :aria-label="b('automations.form.date')" />
             <input v-model="tr.time" type="time" class="bf-input bf-small" :aria-label="b('automations.form.at')" />
@@ -138,7 +145,7 @@ function save() {
         <ul class="bf-rules">
           <li><span class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ b('automations.form.can.read') }}</li>
           <li><span class="wb-ico" style="--src: url(/icons/wb/decide.svg)" aria-hidden="true"></span>{{ b('automations.form.can.write') }}</li>
-          <li><span class="wb-ico" :style="{ '--src': agentRow.files === 'workspace' || agentRow.files === 'full' ? 'url(/icons/wb/decide.svg)' : 'url(/icons/wb/eye.svg)' }" aria-hidden="true"></span>{{ b(`automations.cap.files.${agentRow.files}`) }}</li>
+          <li><span class="wb-ico" style="--src: url(/icons/wb/eye.svg)" aria-hidden="true"></span>{{ b(`automations.cap.files.${agentRow.files}`) }}</li>
         </ul>
         <span class="bf-sub">{{ b('automations.form.services') }}</span>
         <div class="bf-checks">
@@ -199,7 +206,7 @@ function save() {
 .bf-num { width: 90px; }
 .bf-sec { display: flex; flex-direction: column; gap: 7px; padding-top: 12px; border-top: 1px solid var(--line-2); }
 .bf-trig { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.bf-kind { width: 150px; }
+.bf-kind { flex: none; }
 .bf-ev { flex: 1 1 220px; min-width: 0; }
 .bf-scope { width: 170px; }
 .bf-inline { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-2); }

@@ -122,9 +122,17 @@ function onSaved(bot: BotView, created: boolean) {
   }
 }
 
-// ── 删除 ──
+// ── 删除：先取预览（会清掉几条运行记录、还有几件事在等你决定），确认框里照写；确认时带上预览给的确认票，只删一次 ──
 const delOpen = ref(false)
-function askDelete() { delOpen.value = true }
+const delPreview = ref<{ runs: number; pending: number } | null>(null)
+function askDelete() {
+  const bot = sel.value
+  if (!bot) return
+  delPreview.value = { runs: mockRuns(bot).length, pending: bot.waitingConfirms }
+  delOpen.value = true
+}
+const delMessage = computed(() => (delPreview.value ? b('automations.confirmDelete.body', { runs: delPreview.value.runs }) : ''))
+const delLines = computed(() => (delPreview.value && delPreview.value.pending > 0 ? [b('automations.confirmDelete.pending', { n: delPreview.value.pending })] : []))
 function doDelete() {
   const bot = sel.value
   delOpen.value = false
@@ -140,7 +148,7 @@ const moreItems = computed<PopupMenuItem[]>(() => [{ label: b('automations.act.d
 // ── 运行记录：表格体内滚动，滚到底再取一页 ──
 const PAGE = 12
 const runsShown = ref(PAGE)
-const allRuns = computed<BotRunView[]>(() => (sel.value ? mockRuns(sel.value.id, sel.value.costReported, sel.value.running) : []))
+const allRuns = computed<BotRunView[]>(() => (sel.value ? mockRuns(sel.value) : []))
 const runs = computed(() => allRuns.value.slice(0, runsShown.value))
 const runsDone = computed(() => runsShown.value >= allRuns.value.length)
 function onRunsScroll(e: Event) {
@@ -311,7 +319,7 @@ onBeforeUnmount(() => { if (tick) clearInterval(tick) })
     <BotEditDialog :open="editOpen" :bot="editing" @close="editOpen = false" @saved="onSaved" />
     <BotRunDialog :run="runOpen" :bot="sel ?? null" @close="runOpen = null" />
     <ConfirmDialog
-      :open="delOpen" danger :title="b('automations.confirmDelete.title', { name: sel?.name ?? '' })" :message="b('automations.confirmDelete.body')"
+      :open="delOpen" danger :title="b('automations.confirmDelete.title', { name: sel?.name ?? '' })" :message="delMessage" :lines="delLines"
       :confirm-label="b('automations.act.delete')" @confirm="doDelete" @cancel="delOpen = false"
     />
   </div>

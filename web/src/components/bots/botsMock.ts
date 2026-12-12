@@ -91,7 +91,7 @@ function nextAt(time: string, days?: number[]): string {
 
 export function mockBots(): BotView[] {
   const E = en()
-  return [
+  const bots: BotView[] = [
     {
       id: 'bot_daily', name: E ? 'Daily digest' : '每日汇总',
       brief: E ? 'Every morning, read last night\'s CI runs and the state of my sessions, and write a 5-line digest: what broke, what is waiting for me, what finished.' : '每天早上看一遍昨晚的 CI 和我各个会话的状态，写一份五行以内的汇总：哪里坏了、什么在等我、什么做完了。',
@@ -100,7 +100,7 @@ export function mockBots(): BotView[] {
       onMissed: 'catch_up', services: ['kite', 'github'],
       deliver: { group: E ? 'Release on-call' : '发布值班', decide: false, notify: true },
       costReported: true, perRunUsd: 1, monthlyUsd: 20, monthUsd: 6.42, perRunMinutes: 30, monthlyRuns: 60, monthRuns: 12,
-      state: 'enabled', running: true, waitingConfirms: 0, nextRunAt: nextAt('08:30'), lastRun: { state: 'running', at: ago(2) },
+      state: 'enabled', running: true, waitingConfirms: 0, nextRunAt: nextAt('08:30'),
     },
     {
       id: 'bot_branch', name: E ? 'Branch cleanup' : '清理旧分支',
@@ -110,7 +110,7 @@ export function mockBots(): BotView[] {
       onMissed: 'skip', services: ['kite', 'github'],
       deliver: { decide: true, notify: true },
       costReported: false, perRunUsd: 0, monthlyUsd: 0, monthUsd: 0, perRunMinutes: 20, monthlyRuns: 10, monthRuns: 2,
-      state: 'enabled', running: false, waitingConfirms: 1, nextRunAt: nextAt('17:00', [5]), lastRun: { state: 'done', at: ago(60 * 26) },
+      state: 'enabled', running: false, waitingConfirms: 1, nextRunAt: nextAt('17:00', [5]),
     },
     {
       id: 'bot_mention', name: E ? 'Release helper' : '发布助手',
@@ -120,7 +120,7 @@ export function mockBots(): BotView[] {
       onMissed: 'skip', services: ['kite', 'github'],
       deliver: { group: E ? 'Release on-call' : '发布值班', decide: false, notify: false },
       costReported: false, perRunUsd: 0, monthlyUsd: 0, monthUsd: 0, perRunMinutes: 15, monthlyRuns: 200, monthRuns: 9,
-      state: 'enabled', running: false, waitingConfirms: 0, lastRun: { state: 'done', at: ago(95) },
+      state: 'enabled', running: false, waitingConfirms: 0,
     },
     {
       id: 'bot_quota', name: E ? 'Stall watch' : '卡住提醒',
@@ -130,7 +130,7 @@ export function mockBots(): BotView[] {
       onMissed: 'catch_up', services: ['kite'],
       deliver: { decide: false, notify: true },
       costReported: true, perRunUsd: 0.2, monthlyUsd: 5, monthUsd: 0.3, perRunMinutes: 10, monthlyRuns: 100, monthRuns: 3,
-      state: 'enabled', running: false, waitingConfirms: 0, lastRun: { state: 'missed', at: ago(40) },
+      state: 'enabled', running: false, waitingConfirms: 0,
     },
     {
       id: 'bot_weekly', name: E ? 'Weekly report' : '周报',
@@ -140,7 +140,7 @@ export function mockBots(): BotView[] {
       onMissed: 'catch_up', services: ['kite'],
       deliver: { decide: false, notify: true },
       costReported: true, perRunUsd: 3, monthlyUsd: 20, monthUsd: 20.04, perRunMinutes: 40, monthlyRuns: 8, monthRuns: 2,
-      state: 'paused_limit', running: false, waitingConfirms: 0, resumeAt: '2027-01-01T00:00:00-08:00', lastRun: { state: 'failed', at: ago(60 * 50) },
+      state: 'paused_limit', running: false, waitingConfirms: 0, resumeAt: '2027-01-01T00:00:00-08:00',
     },
     {
       id: 'bot_ci', name: E ? 'CI patrol' : 'CI 巡检',
@@ -150,9 +150,14 @@ export function mockBots(): BotView[] {
       onMissed: 'skip', services: ['kite', 'github'],
       deliver: { group: E ? 'Release on-call' : '发布值班', decide: false, notify: true },
       costReported: false, perRunUsd: 0, monthlyUsd: 0, monthUsd: 0, perRunMinutes: 15, monthlyRuns: 200, monthRuns: 41,
-      state: 'paused', running: false, waitingConfirms: 0, nextRunAt: ahead(150), lastRun: { state: 'failed', at: ago(60 * 9) },
+      state: 'paused', running: false, waitingConfirms: 0, nextRunAt: ahead(150),
     },
   ]
+  // 「上次」一列取自它自己的运行记录，与运行记录对得上。
+  return bots.map((b) => {
+    const last = mockRuns(b)[0]
+    return last ? { ...b, lastRun: { state: last.state, at: last.at } } : b
+  })
 }
 
 /** daysAgo 天前那天的 hh:mm（示例数据：到点的那几次落在触发时间上）。 */
@@ -165,38 +170,133 @@ function dayAt(daysAgo: number, time = '08:30', plusMin = 0): string {
 }
 
 
-export function mockRuns(botId: string, costReported = true, running = true): BotRunView[] {
+/** 示例数据里每个自动化自己的结果摘要（按配置写，不同自动化不共用）。 */
+function summariesOf(id: string, E: boolean): string[] {
+  const zh: Record<string, string[]> = {
+    bot_daily: ['昨晚 CI 失败 2 次（都是不稳定的端到端用例），1 个会话在等你，3 个做完了。', '昨晚全绿。2 个会话在等你。', '发布作业失败一次：找不到签名私钥。'],
+    bot_branch: ['想删 3 个已合入的远端分支。', '没有合入超过 14 天的分支。'],
+    bot_mention: ['release/v0.48.0 现在有 3 个 PR 待合，CI 全绿。', 'rc.2 卡在签名那一步，发布路在修。', 'v0.47.4 的变更在发布线最后 6 个提交里。'],
+    bot_quota: ['「开箱补验」因额度用完停在第 3 步。', '「巡枝」登录过期，停在等你重新登录。'],
+    bot_weekly: ['上周做完 6 个会话、2 场群聊，周报已存成文件。', '上周做完 4 个会话，周报已存成文件。'],
+    bot_ci: ['release/v0.48.0 上 go-test 失败：TestGroupSchedule 超时，像是不稳定用例。', '开箱分支检查没通过：lint 报 2 处未使用的变量。', '发布分支全绿。'],
+  }
+  const en: Record<string, string[]> = {
+    bot_daily: ['2 CI failures overnight (both flaky e2e), 1 session waiting for you, 3 finished.', 'All green overnight. 2 sessions waiting for you.', 'One release job failed: signing key not found.'],
+    bot_branch: ['Wants to delete 3 merged remote branches.', 'No branches merged more than 14 days ago.'],
+    bot_mention: ['release/v0.48.0 has 3 PRs waiting to merge; CI is green.', 'rc.2 is stuck at signing; the release lane is fixing it.', 'The v0.47.4 changes are the last 6 commits on the release line.'],
+    bot_quota: ['"Kaixiang recheck" stopped at step 3: quota ran out.', '"Patrol" sign-in expired; waiting for you to sign in again.'],
+    bot_weekly: ['Last week: 6 sessions and 2 group chats finished. The report is saved as a file.', 'Last week: 4 sessions finished. The report is saved as a file.'],
+    bot_ci: ['go-test failed on release/v0.48.0: TestGroupSchedule timed out, looks flaky.', 'Kaixiang branch check failed: lint found 2 unused variables.', 'Release branches are all green.'],
+  }
+  return (E ? en : zh)[id] ?? [E ? 'Done.' : '做完了。']
+}
+
+/** 事件触发的「因为」说明，按事件种类写。 */
+function eventDetail(tr: BotTrigger, E: boolean): string {
+  const scope = tr.scope ?? ''
+  switch (tr.event) {
+    case 'group_mention': return E ? `@-mentioned in "${scope}"` : `在「${scope}」里被 @`
+    case 'session_stalled': return E ? 'A session stopped: quota ran out or sign-in expired' : '有会话因额度或登录停下'
+    case 'ci_failed': return E ? `A branch check failed in "${scope}"` : `「${scope}」有分支检查没通过`
+    case 'session_waiting': return E ? 'A session is waiting for you' : '有会话在等你'
+    case 'session_ended': return E ? 'A session ended' : '有会话结束了'
+    default: return E ? 'Someone asked for a review' : '有人交审'
+  }
+}
+
+/** 按触发配置往回排出到点 / 事件的时刻（示例数据；真实时刻由服务端按账号时区算）。 */
+function slotsOf(bot: BotView, E: boolean): { at: string; source: RunSource; sourceDetail?: string }[] {
+  const now = Date.now()
+  const out: { at: string; source: RunSource; sourceDetail?: string }[] = []
+  for (const tr of bot.triggers) {
+    for (let d = 0; d < 60; d++) {
+      if (tr.kind === 'daily' && tr.time) out.push({ at: dayAt(d, tr.time), source: 'schedule' })
+      if (tr.kind === 'weekly' && tr.time) {
+        const day = new Date(dayAt(d, tr.time))
+        if (tr.days?.includes(((day.getDay() + 6) % 7) + 1)) out.push({ at: day.toISOString(), source: 'schedule' })
+      }
+      if (tr.kind === 'interval' && tr.everyHours) {
+        for (let h = 0; h < 24; h += tr.everyHours) out.push({ at: dayAt(d, `${String(h).padStart(2, '0')}:00`), source: 'schedule' })
+      }
+      if (tr.kind === 'event' && d % 2 === 0) {
+        const hh = 9 + ((d * 7) % 9)
+        const mm = (d * 17 + 13) % 60
+        out.push({ at: dayAt(d, `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`), source: 'event', sourceDetail: eventDetail(tr, E) })
+      }
+    }
+  }
+  // 暂停中的自动化：暂停之后到点的不落行（示例按最近 8 小时算作暂停期）。
+  const cutoff = bot.state === 'enabled' ? now : now - 8 * 3600_000
+  return out.filter((x) => Date.parse(x.at) <= cutoff).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+}
+
+/** 一个自动化的运行记录：按它自己的触发、电脑、交付、上限生成，前后一致（信息架构预览用）。 */
+export function mockRuns(bot: BotView): BotRunView[] {
   const E = en()
-  const g = E ? 'Release on-call' : '发布值班'
-  const base: BotRunView[] = [
-    { id: 'r1', botId, source: 'schedule', at: ago(2), state: 'running', attempt: 1, maxAttempts: 3 },
-    { id: 'r2', botId, source: 'try', at: dayAt(1, '15:12'), durationSec: 142, costUsd: 0.21, state: 'done', attempt: 1, maxAttempts: 3,
-      summary: E ? '2 CI failures overnight (both flaky e2e), 1 session waiting for you, 3 finished.' : '昨晚 CI 失败 2 次（都是不稳定的端到端用例），1 个会话在等你，3 个做完了。',
-      file: E ? 'Daily digest 12-12.md' : '每日汇总 12-12.md', deliveredTo: [E ? `Group chat "${g}"` : `群聊「${g}」`, E ? 'Notification' : '通知'] },
-    { id: 'r3', botId, source: 'schedule', at: dayAt(1), durationSec: 188, costUsd: 0.34, state: 'done', attempt: 2, maxAttempts: 3,
-      summary: E ? 'All green overnight. 2 sessions waiting for you.' : '昨晚全绿。2 个会话在等你。', deliveredTo: [E ? `Group chat "${g}"` : `群聊「${g}」`] },
-    { id: 'r4', botId, source: 'catch_up', sourceDetail: E ? `the missed ${botAt(dayAt(2), 'en')} run` : `${botAt(dayAt(2), 'zh')} 那次`, at: dayAt(2, '10:41'), durationSec: 205, costUsd: 0.29, state: 'done', attempt: 1, maxAttempts: 3,
-      summary: E ? 'One release job failed: signing key not found.' : '发布作业失败一次：找不到签名私钥。', deliveredTo: [E ? `Group chat "${g}"` : `群聊「${g}」`],
-      notApplied: [E ? 'The model you picked wasn\'t available on PC-A, so it used the default model.' : '你选的模型在 PC-A 上用不了，这次用的是默认模型。'] },
-    { id: 'r5', botId, source: 'schedule', at: dayAt(2), state: 'missed', attempt: 0, maxAttempts: 3, reason: E ? 'PC-A was offline' : 'PC-A 当时不在线' },
-    { id: 'r6', botId, source: 'try', at: dayAt(3, '08:40'), state: 'skipped', attempt: 0, maxAttempts: 3, reason: E ? 'The previous run was still going' : '上一次还没跑完' },
-    { id: 'r7', botId, source: 'schedule', at: dayAt(3), durationSec: 61, costUsd: 0.05, state: 'retrying', attempt: 1, maxAttempts: 3, retryInMin: 4,
-      reason: E ? 'The agent stopped with an error' : '智能体中途出错' },
-    { id: 'r8', botId, source: 'schedule', at: dayAt(4), durationSec: 1800, costUsd: 0.62, state: 'failed', attempt: 1, maxAttempts: 3,
-      reason: E ? 'Ran the full 30 minutes allowed per run and was stopped' : '跑满每次 30 分钟的上限，被停下' },
-    { id: 'r9', botId, ...(botId === 'bot_branch' ? { source: 'schedule' as const } : { source: 'event' as const, sourceDetail: E ? `@-mentioned in "${g}"` : `在「${g}」里被 @` }), at: dayAt(5, '17:00'), durationSec: 96, costUsd: 0.11, state: 'done', attempt: 1, maxAttempts: 3,
-      summary: E ? 'Wants to delete 3 merged remote branches.' : '想删 3 个已合入的远端分支。',
-      confirms: [{ title: E ? 'Delete 3 merged remote branches' : '删除 3 个已合入的远端分支', state: 'pending' }], deliveredTo: [E ? 'Waiting for you' : '等你决定'] },
-    { id: 'r10', botId, source: 'schedule', at: dayAt(6), durationSec: 132, costUsd: 0.18, state: 'done', attempt: 1, maxAttempts: 3,
-      summary: E ? 'All green.' : '全绿。', confirms: [{ title: E ? 'Rerun the failed release job' : '重跑失败的发布作业', state: 'approved' }], deliveredTo: [E ? 'Notification' : '通知'] },
+  const sums = summariesOf(bot.id, E)
+  const delivered = [
+    ...(bot.deliver.group ? [E ? `Group chat "${bot.deliver.group}"` : `群聊「${bot.deliver.group}」`] : []),
+    ...(bot.deliver.decide ? [E ? 'Waiting for you' : '等你决定'] : []),
+    ...(bot.deliver.notify ? [E ? 'Notification' : '通知'] : []),
   ]
-  // 更早的记录：分页懒加载用。
-  const more: BotRunView[] = Array.from({ length: 26 }, (_, i) => ({
-    id: `rx${i}`, botId, source: 'schedule' as const, at: dayAt(7 + i), durationSec: 120 + (i % 5) * 17, costUsd: 0.12 + (i % 4) * 0.05,
-    state: 'done' as const, attempt: 1, maxAttempts: 3, summary: E ? 'All green.' : '全绿。', deliveredTo: [E ? 'Notification' : '通知'],
-  }))
-  // 不报花费的智能体：每次都记「按次计」；不在跑的机器人没有正在跑的那一行。
-  return [...base, ...more].filter((r) => running || r.state !== 'running').map((r) => (costReported || r.costUsd === undefined ? r : { ...r, costUsd: null }))
+  const cost = (i: number) => (bot.costReported ? Math.round((bot.perRunUsd * (0.15 + (i % 5) * 0.08)) * 100) / 100 : null)
+  const dur = (i: number) => Math.min(bot.perRunMinutes * 60 - 30, 60 + (i % 6) * 37)
+  const fileOf = (at: string) => {
+    const d = new Date(at)
+    return `${bot.name} ${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.md`
+  }
+  const done = (i: number, slot: { at: string; source: RunSource; sourceDetail?: string }, extra: Partial<BotRunView> = {}): BotRunView => ({
+    id: '', botId: bot.id, ...slot, durationSec: dur(i), costUsd: cost(i), state: 'done', attempt: 1, maxAttempts: 3,
+    // 交给「等你决定」的自动化：第一条摘要只给带着确认项的那一次，其余次数用后面的摘要。
+    summary: bot.waitingConfirms > 0 && sums.length > 1 && !extra.confirms ? sums[1 + (i % (sums.length - 1))] : sums[i % sums.length], deliveredTo: delivered,
+    ...(bot.id === 'bot_weekly' || (bot.id === 'bot_daily' && i % 3 === 0) ? { file: fileOf(slot.at) } : {}),
+    ...extra,
+  })
+  const slots = slotsOf(bot, E).slice(0, 36)
+  const runs: BotRunView[] = []
+  // 正在跑的那一行：刚开始的一次试跑。
+  if (bot.running) runs.push({ id: '', botId: bot.id, source: 'try', at: ago(2), state: 'running', attempt: 1, maxAttempts: 3, costUsd: bot.costReported ? undefined : null })
+  slots.forEach((slot, i) => {
+    // 电脑现在不在线：最近一次没跑成，等上线后补跑。
+    if (i === 0 && !bot.machineOnline) {
+      runs.push({ id: '', botId: bot.id, ...slot, state: 'missed', attempt: 0, maxAttempts: 3, reason: E ? `${bot.machineName} was offline` : `${bot.machineName} 当时不在线` })
+      return
+    }
+    // 手动暂停的那个：暂停前最后一次试了 3 次都没成（通知里那条「没跑成」说的就是它）。
+    if (i === 0 && bot.state === 'paused') {
+      runs.push({ id: '', botId: bot.id, ...slot, durationSec: 74, costUsd: cost(i), state: 'failed', attempt: 3, maxAttempts: 3, reason: E ? 'The agent stopped with an error' : '智能体出错停下' })
+      return
+    }
+    // 最近一次带着等你确认的事（只有交给「等你决定」的自动化）。
+    if (i === 0 && bot.deliver.decide && bot.waitingConfirms > 0) {
+      runs.push(done(i, slot, { confirms: [{ title: E ? 'Delete 3 merged remote branches' : '删除 3 个已合入的远端分支', state: 'pending' }] }))
+      return
+    }
+    if (i === 1) { runs.push(done(i, slot, { attempt: 2 })); return } // 第一次出错、重试后做完
+    if (i === 2 && slot.source === 'schedule') {
+      runs.push({ id: '', botId: bot.id, ...slot, state: 'missed', attempt: 0, maxAttempts: 3, reason: E ? `${bot.machineName} was offline` : `${bot.machineName} 当时不在线` })
+      if (bot.onMissed === 'catch_up') {
+        const later = new Date(Date.parse(slot.at) + 133 * 60_000).toISOString()
+        runs.push(done(i, { at: later, source: 'catch_up', sourceDetail: E ? `the missed ${botAt(slot.at, 'en')} run` : `${botAt(slot.at, 'zh')} 那次` }))
+      }
+      return
+    }
+    if (i === 4) {
+      runs.push({ id: '', botId: bot.id, ...slot, durationSec: bot.perRunMinutes * 60, costUsd: cost(i), state: 'failed', attempt: 1, maxAttempts: 3,
+        reason: E ? `Ran the full ${bot.perRunMinutes} minutes allowed per run and was stopped` : `跑满每次 ${bot.perRunMinutes} 分钟的上限，被停下` })
+      return
+    }
+    if (i === 6 && slot.source === 'schedule') {
+      // 到点前几分钟有人试跑，还没跑完：这次到点记「跳过」。
+      const tryAt = new Date(Date.parse(slot.at) - 6 * 60_000).toISOString()
+      runs.push({ id: '', botId: bot.id, ...slot, state: 'skipped', attempt: 0, maxAttempts: 3, reason: E ? 'The previous run was still going' : '上一次还没跑完' })
+      runs.push(done(i, { at: tryAt, source: 'try' }, { durationSec: 9 * 60 }))
+      return
+    }
+    runs.push(done(i, slot))
+  })
+  runs.sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+  return runs.map((r, i) => ({ ...r, id: `r${i + 1}` }))
 }
 
 export const mockMachines = [
@@ -204,18 +304,16 @@ export const mockMachines = [
   { value: 'PC-B', label: 'PC-B', online: true },
   { value: 'MAC', label: 'MacBook', online: false },
 ]
-// 可选智能体 = 那台电脑上装了、云鸢能派无人值守调用的家（与发起会话同一份清单）；能力按家不同，做不到就如实写。
-// files（与设计稿 §1.5 的 AgentAutomationCap.files 同名）：readOnly 只看不改 / bestEffort 尽量 / workspace 可能改工作目录、能跑命令 / full 不受限制
+// 可选智能体 = 那台电脑上装了、能在你不在时只看不改地跑的家（与发起会话同一份清单，只滤掉做不到只看不改的家）。
+// files（与设计稿 §3.1 的 AgentAutomationCap.files 同名）：首期只有 readOnly，做不到只看不改的家不进清单
 // tools：能不能用云鸢与外部服务；session：每次运行是一条会话（可打开看、可接着这条会话问）；models：null = 只能用这家的默认模型
-export type FilesCap = 'readOnly' | 'bestEffort' | 'workspace' | 'full'
+export type FilesCap = 'readOnly'
 export const mockAgents: { value: string; label: string; cost: boolean; files: FilesCap; tools: boolean; session: boolean; models: string[] | null }[] = [
-  { value: 'claude', label: 'Claude Code', cost: true, files: 'bestEffort', tools: true, session: false, models: ['Opus', 'Sonnet', 'Haiku'] },
+  { value: 'claude', label: 'Claude Code', cost: true, files: 'readOnly', tools: true, session: false, models: ['Opus', 'Sonnet', 'Haiku'] },
   { value: 'codex', label: 'Codex', cost: false, files: 'readOnly', tools: true, session: false, models: ['GPT-5.5', 'GPT-5.5 mini'] },
-  { value: 'antigravity', label: 'Antigravity', cost: false, files: 'bestEffort', tools: true, session: true, models: ['Gemini 3 Pro', 'Gemini 3 Flash'] },
-  { value: 'deepseek', label: 'DeepSeek', cost: false, files: 'bestEffort', tools: true, session: true, models: ['deepseek-chat', 'deepseek-reasoner'] },
+  { value: 'antigravity', label: 'Antigravity', cost: false, files: 'readOnly', tools: true, session: true, models: ['Gemini 3 Pro', 'Gemini 3 Flash'] },
+  { value: 'deepseek', label: 'DeepSeek', cost: false, files: 'readOnly', tools: false, session: false, models: null },
   { value: 'qwen', label: 'Qwen Code', cost: false, files: 'readOnly', tools: false, session: false, models: null },
-  { value: 'opencode', label: 'OpenCode', cost: false, files: 'workspace', tools: false, session: false, models: ['claude-sonnet', 'gpt-5.5'] },
-  { value: 'vibe', label: 'Mistral Vibe', cost: false, files: 'full', tools: false, session: false, models: null },
 ]
 export const mockGroups = () => (en() ? ['Release on-call', 'Product review'] : ['发布值班', '产品评审'])
 export const mockServices = () => [

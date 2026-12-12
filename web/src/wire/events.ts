@@ -1461,22 +1461,6 @@ export interface DecisionView {
   machineQuota?: DecisionMachineQuota
   /** 只在 kind=secret_mode 时有：一个对话当前的模式不能接收存好的密钥，卡上给可换的模式（卡号 `sm_` 开头；只有本人在网页上能答）。 */
   secretMode?: DecisionSecretMode
-  /** 只在 kind=bot_confirm 时有：机器人在无人值守时想做的一件写入 / 花钱 / 删除的事（卡号 `bx_` 开头；只有本人在网页上能答）。 */
-  botConfirm?: BotConfirmView
-}
-
-/** 机器人确认卡（kind=bot_confirm）的内容：冻结的预览，同意后由服务端按原样执行一次。 */
-export interface BotConfirmView {
-  confirmId: string
-  botId: string
-  botName: string
-  runId: string
-  runAt: string
-  risk: 'write' | 'cost' | 'delete'
-  summary: string
-  lines: string[]
-  previewHash: string
-  expiresAt: string
 }
 
 /** 名额卡（kind=machine_quota）的内容。os 旧 daemon 不带时为空串；max 为 0 表示团队版授权还没生效。 */
@@ -4509,7 +4493,8 @@ export interface OpsConnection {
 }
 export interface OpsOverview { connections: OpsConnection[] }
 
-export interface OpsActor { kind: 'me' | 'agent' | 'member' | 'kite'; name: string; sessionId?: string; actionId?: string; actionName?: string }
+/** kind=automation：自动化在你不在时想做的事；name 是自动化名，botId / runId / runAt 指向那一次运行（卡上「看这次运行」）。 */
+export interface OpsActor { kind: 'me' | 'agent' | 'member' | 'kite' | 'automation'; name: string; sessionId?: string; actionId?: string; actionName?: string; botId?: string; runId?: string; runAt?: string }
 export interface OpsPreviewItem { kind: string; name: string; detail?: LocalText; note?: LocalText; cost?: Money; costPer?: 'hour' | 'day' | 'month' }
 export interface OpsQuote { unit: Money; per: 'hour' | 'month' | 'once'; bandwidth?: Money; bandwidthPer?: 'GB'; monthlyEstimate?: Money; revalidatedAt?: string }
 export interface OpsPreview {
