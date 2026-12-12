@@ -98,10 +98,6 @@ func mcpInspectFailure(err error) error {
 	if errors.As(err, &privateScope) {
 		return mcpError{code: "mcp_endpoint_private_scope", field: "scope", allowedScopes: privateScope.allowed}
 	}
-	var refused *mcpEgressNotAllowedError
-	if errors.As(err, &refused) {
-		return refused.problem("mcp_endpoint_not_allowed", "endpoint")
-	}
 	var known mcpError
 	if errors.As(err, &known) {
 		switch known.code {
