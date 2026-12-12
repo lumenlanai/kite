@@ -141,10 +141,11 @@ export const useBotsStore = defineStore('bots', () => {
     if (tryAfter) await tryRun(bot.botId).catch(() => undefined)
     return byId[bot.botId] ?? bot
   }
-  async function update(id: string, input: BotInput): Promise<BotView> {
+  /** rev 取表单打开时那一版：别处在这之后改过就按冲突处理，不拿最新版去覆盖。 */
+  async function update(id: string, input: BotInput, rev?: number): Promise<BotView> {
     const cur = byId[id]
     try {
-      const bot = await botsApi.update(id, cur?.rev ?? 0, input)
+      const bot = await botsApi.update(id, rev ?? cur?.rev ?? 0, input)
       applyBot(bot)
       return bot
     } catch (e) {

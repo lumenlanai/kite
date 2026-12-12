@@ -164,7 +164,7 @@ func (s *botStore) transaction(ctx context.Context, outer *sql.Tx, change func(*
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if err := change(tx); err != nil {
 		return err
 	}

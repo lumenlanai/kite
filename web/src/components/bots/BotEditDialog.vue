@@ -146,7 +146,7 @@ async function save() {
   if (!valid.value || saving.value) return
   saving.value = true
   try {
-    const out = props.bot ? await st.update(props.bot.botId, payload()) : await st.create(payload(), tryAfter.value)
+    const out = props.bot ? await st.update(props.bot.botId, payload(), props.bot.rev) : await st.create(payload(), tryAfter.value)
     emit('saved', out, creating.value)
   } catch (e) {
     toastError(botErrorText(e, { name: form.value.name }))

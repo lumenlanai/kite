@@ -1688,7 +1688,7 @@ func (r *mysqlActionRuntimeRepo) tryAcquireSubjectClaimOnce(ctx context.Context,
 	if err != nil {
 		return false, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	available, err := lockResourceClaimDemands(ctx, tx, claim, now)
 	if err != nil || !available {
 		return false, err
