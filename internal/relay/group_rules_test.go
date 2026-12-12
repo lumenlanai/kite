@@ -17,6 +17,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -326,6 +327,35 @@ func TestGroupMentionBroadcastAndLengthLimit(t *testing.T) {
 		runs := botTestRuns(t, a, b.BotID)
 		if len(runs) != 1 || runs[0].SlotKey != fmt.Sprintf("gm:%s:%d", g.GroupID, msg.Seq) || runs[0].Event != "group_mention" {
 			t.Fatalf("automation mention runs = %+v", runs)
+		}
+		// 自动化发言 @ 另一个自动化不落运行；kite_bot_post 只落到自己配置的交付群，借别的自动化的身份发被拒。
+		other := botTestCreate(t, api, "Second automation", wire.BotTrigger{Kind: "event", Event: "group_mention", GroupID: g.GroupID},
+			"skip", wire.BotLimits{}, wire.BotDelivery{GroupID: g.GroupID})
+		otherRow, err := a.bots.get(t.Context(), groupTestOwner, other.BotID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		caller := botCaller{owner: groupTestOwner, botID: b.BotID, runID: runs[0].RunID}
+		posted, err := a.botDispatch(t.Context(), caller, sessiontools.BotPost,
+			botArguments{Text: "@" + otherRow.Name + " please look", IdemKey: "mention"})
+		view, ok := posted.(wire.GroupMessageView)
+		if err != nil || !ok || view.AuthorKind != "bot" || view.AuthorMemberID != row.GroupMemberID {
+			t.Fatalf("automation post = %+v, %v", posted, err)
+		}
+		messages, err := a.groups.store.messages(t.Context(), groupTestOwner, g.GroupID, groupMessageQuery{Limit: 50})
+		found := false
+		for _, m := range messages {
+			found = found || (m.Seq == view.Seq && m.AuthorMemberID == row.GroupMemberID)
+		}
+		if err != nil || !found {
+			t.Fatalf("automation post not in its delivery group: %+v %v", messages, err)
+		}
+		if runs := botTestRuns(t, a, other.BotID); len(runs) != 0 {
+			t.Fatalf("automation mention by an automation fired a run: %+v", runs)
+		}
+		if _, err := a.botDispatch(t.Context(), caller, sessiontools.BotPost, botArguments{BotView: wire.BotView{BotID: other.BotID},
+			Text: "posting as someone else"}); !errors.Is(err, errBotToolNotAllowed) {
+			t.Fatalf("post with another automation = %v", err)
 		}
 	})
 	t.Run("claims_only_the_turn_opened_by_its_delivery", func(t *testing.T) {

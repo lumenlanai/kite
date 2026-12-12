@@ -33,6 +33,8 @@ func TestBotEventTriggersFromRealSources(t *testing.T) {
 		t.Run(tc.event, func(t *testing.T) {
 			a, api, clock, _ := botTestApp(t, "2026-12-01T10:00:00Z")
 			b := botTestCreate(t, api, tc.event, wire.BotTrigger{Kind: "event", Event: tc.event}, "skip", wire.BotLimits{}, wire.BotDelivery{Notify: true})
+			scoped := botTestCreate(t, api, tc.event+" scoped", wire.BotTrigger{Kind: "event", Event: tc.event, TaskID: "tk_other"}, "skip",
+				wire.BotLimits{}, wire.BotDelivery{Notify: true})
 			a.registry.Disconnect("m-bot")
 			start := wire.SessionStarted{SessionID: "s-event", MachineID: "m-bot", Agent: "claude", StartedBy: groupTestOwner}
 			if err := a.sessions.Start(start); err != nil {
@@ -54,6 +56,26 @@ func TestBotEventTriggersFromRealSources(t *testing.T) {
 			if tc.event == "session_waiting" && rows[0].MergedCount != 2 {
 				t.Fatalf("merged waiting events = %d, want 2", rows[0].MergedCount)
 			}
+			if rows := botTestRuns(t, a, scoped.BotID); len(rows) != 0 {
+				t.Fatalf("event from another task fired a scoped automation: %+v", rows)
+			}
+			if tc.event == "session_waiting" {
+				other := start
+				other.SessionID = "s-event-other"
+				if err := a.sessions.Start(other); err != nil {
+					t.Fatal(err)
+				}
+				otherSession, _ := a.sessions.Get(other.SessionID)
+				tc.emit(t, a, otherSession)
+				a.botsTick(t.Context())
+				merged := map[string]int{}
+				for _, r := range botTestRuns(t, a, b.BotID) {
+					merged[r.SourceRef] = r.MergedCount + 1
+				}
+				if len(merged) != 2 || merged[start.SessionID] != 3 || merged[other.SessionID] != 1 {
+					t.Fatalf("another session's event merged into the first: %+v", merged)
+				}
+			}
 			_, head, err := a.agentEvents.AgentEventBounds(t.Context(), groupTestOwner)
 			cursor, cursorErr := a.bots.eventCursor(t.Context(), groupTestOwner)
 			if err != nil || cursorErr != nil || cursor != head || head == 0 {
@@ -74,7 +96,7 @@ func TestBotEventTriggersFromRealSources(t *testing.T) {
 				clock.set(t, "2026-12-01T10:31:00Z")
 				tc.emit(t, a, s)
 				a.botsTick(t.Context())
-				if rows := botTestRuns(t, a, b.BotID); len(rows) != 2 {
+				if rows := botTestRuns(t, a, b.BotID); len(rows) != 3 {
 					t.Fatalf("event outside dedupe window = %+v", rows)
 				}
 			}

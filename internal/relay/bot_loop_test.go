@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/notify"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -163,8 +165,24 @@ func TestBotRunStateFlow(t *testing.T) {
 	if err := a.settleBotRun(t.Context(), r); err != nil {
 		t.Fatal(err)
 	}
+	// 一次性运行的「接着问」：新开一条普通会话，首条消息带上要求与结果，会话号写回运行行。
+	var follow struct{ SessionID string }
+	api.json(http.MethodPost, "/v1/bots/"+b.BotID+"/runs/"+id+"/follow-up", nil, &follow)
+	var start wire.SessionStart
+	if err := groupAwaitFrame(t, daemon, wire.TypeSessionStart).Decode(&start); err != nil {
+		t.Fatal(err)
+	}
+	followed, err := a.bots.getRun(t.Context(), groupTestOwner, id)
+	if err != nil || follow.SessionID == "" || start.RequestedSessionID != follow.SessionID || start.Purpose != "" ||
+		!strings.Contains(start.InitialPrompt, "Summarize recent work") || followed.FollowUpSessionID != follow.SessionID {
+		t.Fatalf("follow-up = %+v, start = %+v, run = %+v, %v", follow, start, followed, err)
+	}
 	api.json(http.MethodPost, tryPath, map[string]string{"idemKey": "retry"}, &try)
 	id = try.Run.RunID
+	if reply := api.request(groupTestOwner, http.MethodPost, "/v1/bots/"+b.BotID+"/runs/"+id+"/follow-up", nil); reply.Code != http.StatusConflict ||
+		!strings.Contains(reply.Body.String(), sessiontools.CodeBotRunNotFinished) {
+		t.Fatalf("follow-up before the run finished = %d %s", reply.Code, reply.Body)
+	}
 	a.botsTick(t.Context())
 	exchange(wire.RemoteStatusError, wire.RemoteAgentErrorProcessFailed, "", nil)
 	if r := botWaitForRun(t, a, id, "retrying"); r.RetryAt == nil || r.RetryAt.Format(time.RFC3339) != "2026-12-14T16:01:00Z" {
@@ -194,6 +212,11 @@ func TestBotRunStateFlow(t *testing.T) {
 	if len(httpPage.Items) != 1 || len(mcpPage.Items) != 1 || httpPage.Items[0].RunID != mcpPage.Items[0].RunID ||
 		httpPage.NextBefore == "" || httpPage.NextBefore != mcpPage.NextBefore {
 		t.Fatalf("different HTTP/MCP paging: %+v / %+v", httpPage, mcpPage)
+	}
+	httpJSON, httpErr := json.Marshal(httpPage)
+	mcpJSON, mcpErr := json.Marshal(mcpPage)
+	if httpErr != nil || mcpErr != nil || string(httpJSON) != string(mcpJSON) {
+		t.Fatalf("HTTP and MCP run pages differ:\n%s\n%s", httpJSON, mcpJSON)
 	}
 	var second struct{ Items []wire.BotRunView }
 	api.json(http.MethodGet, path+"?limit=1&before="+httpPage.NextBefore, nil, &second)
@@ -266,10 +289,38 @@ func TestBotSkipsWhilePreviousRuns(t *testing.T) {
 		len(rows) != 2 || rows[0].State != "skipped" || rows[0].Reason != "previous_running" || rows[0].MergedCount != 1 {
 		t.Fatalf("busy reply = %d %s, runs = %+v", reply.Code, reply.Body, rows)
 	}
+	// 上一次占用留下的跳过行不并入下一次占用期间的跳过。
+	oldSkip := rows[0]
+	active, err := a.bots.getRun(t.Context(), groupTestOwner, try.Run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.finishBotRun(t.Context(), active, "failed", "process_failed", "", nil, nil, clock.now()); err != nil {
+		t.Fatal(err)
+	}
+	api.json(http.MethodPost, path, map[string]string{"idemKey": "active-again"}, &try)
+	if _, _, err := a.bots.casRun(t.Context(), groupTestOwner, try.Run.RunID, "queued", "running", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{"2026-12-16T08:30:10Z", "2026-12-17T08:30:10Z"} {
+		clock.set(t, raw)
+		if err := a.dueScheduled(t.Context(), clock.now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var skips []botRunRow
+	for _, r := range botTestRuns(t, a, b.BotID) {
+		if r.State == "skipped" {
+			skips = append(skips, r)
+		}
+	}
+	if len(skips) != 2 || skips[0].RunID == oldSkip.RunID || skips[0].MergedCount != 1 || skips[1].RunID != oldSkip.RunID || skips[1].MergedCount != 1 {
+		t.Fatalf("skips across two busy periods = %+v", skips)
+	}
 }
 
 func TestBotLeaderTakeoverAppliesCatchUpOnce(t *testing.T) {
-	a, api, clock, _ := botTestApp(t, "2026-12-14T08:20:00Z")
+	a, api, clock, daemon := botTestApp(t, "2026-12-14T08:20:00Z")
 	api.json(http.MethodPost, "/v1/account/timezone", map[string]string{"tz": "UTC"}, nil)
 	b := botTestCreate(t, api, "takeover", wire.BotTrigger{Kind: "daily", Time: "08:30"}, "catch_up", wire.BotLimits{}, wire.BotDelivery{Notify: true})
 	late := botTestCreate(t, api, "late", wire.BotTrigger{Kind: "once", At: "2026-12-16T08:55"}, "skip", wire.BotLimits{}, wire.BotDelivery{Notify: true})
@@ -326,10 +377,68 @@ func TestBotLeaderTakeoverAppliesCatchUpOnce(t *testing.T) {
 	if acquired, err := a.acquireBotClaim(t.Context(), updated, active, "replacement", now); err != nil || !acquired {
 		t.Fatalf("stale claim still held: %v", err)
 	}
+	if err := a.releaseBotClaim(t.Context(), groupTestOwner, "replacement"); err != nil {
+		t.Fatal(err)
+	}
+	// 接管还要：交还排队行已取的名额、结束 ACP 运行的会话、投递中的运行重入后结果卡与通知各一份。
+	seed := func(name string, delivery wire.BotDelivery, to string, patch func(*botRunRow)) (botRow, botRunRow) {
+		t.Helper()
+		view := botTestCreate(t, api, name, wire.BotTrigger{Kind: "daily", Time: "23:30"}, "skip", wire.BotLimits{RunMinutes: 5}, delivery)
+		var tried struct{ Run wire.BotRunView }
+		api.json(http.MethodPost, "/v1/bots/"+view.BotID+"/try", map[string]string{"idemKey": name}, &tried)
+		row, err := a.bots.get(t.Context(), groupTestOwner, view.BotID)
+		run, changed, casErr := a.bots.casRun(t.Context(), groupTestOwner, tried.Run.RunID, "queued", to, patch)
+		if err != nil || casErr != nil || !changed {
+			t.Fatalf("seed %s: %v %v", name, err, casErr)
+		}
+		return row, run
+	}
+	claimedBot, claimed := seed("claimed", wire.BotDelivery{Notify: true}, "queued", func(r *botRunRow) { r.ClaimID = "queued-claim" })
+	if acquired, err := a.acquireBotClaim(t.Context(), claimedBot, claimed, claimed.ClaimID, now); err != nil || !acquired {
+		t.Fatalf("could not seed queued lease: %v", err)
+	}
+	if err := a.sessions.Start(wire.SessionStarted{SessionID: "s-acp-takeover", MachineID: "m-bot", Agent: "claude", StartedBy: groupTestOwner,
+		Purpose: wire.SessionPurposeAutomation}); err != nil {
+		t.Fatal(err)
+	}
+	_, acpRun := seed("acp", wire.BotDelivery{Notify: true}, "running", func(r *botRunRow) {
+		r.Carrier, r.SessionID, r.StartedAt = "acp", "s-acp-takeover", &now
+	})
+	_, delivering := seed("delivering", wire.BotDelivery{Decide: true, Notify: true}, "delivering", func(r *botRunRow) { r.Summary = "Takeover result" })
+	collectDaemonFrames(daemon)
+	for range 2 {
+		if err := a.botsOnLeaderStart(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if run, err := a.bots.getRun(t.Context(), groupTestOwner, claimed.RunID); err != nil || run.State != "queued" || run.ClaimID != "" {
+		t.Fatalf("queued lease after takeover = %+v %v", run, err)
+	}
+	if acquired, err := a.acquireBotClaim(t.Context(), claimedBot, claimed, "after-takeover", now); err != nil || !acquired {
+		t.Fatalf("queued lease still held after takeover: %v", err)
+	}
+	killed := 0
+	for _, frame := range collectDaemonFrames(daemon) {
+		var kill wire.SessionKill
+		if frame.Type == wire.TypeSessionKill && frame.Decode(&kill) == nil && kill.SessionID == "s-acp-takeover" {
+			killed++
+		}
+	}
+	if run, err := a.bots.getRun(t.Context(), groupTestOwner, acpRun.RunID); err != nil || killed == 0 || run.Reason != "bot_daemon_lost" {
+		t.Fatalf("ACP run after takeover = %+v, kill frames %d, %v", run, killed, err)
+	}
+	if run := botWaitForRun(t, a, delivering.RunID, "done"); len(run.Delivered) != 2 {
+		t.Fatalf("delivery receipts after takeover = %+v", run.Delivered)
+	}
+	decision, ok, err := a.decisions.GetDecision(t.Context(), groupTestOwner, "bk_"+delivering.RunID)
+	notices, listErr := a.notifyStore.(notify.TypeSinceLister).ListByTypeSince(t.Context(), groupTestOwner, "bot.result", time.Time{}, 10)
+	if err != nil || !ok || decision.ID == "" || listErr != nil || len(notices) != 1 {
+		t.Fatalf("result card %v/%v, notifications %+v %v", ok, err, notices, listErr)
+	}
 }
 
 func TestBotSpendLimitsPauseAndNotify(t *testing.T) {
-	a, api, clock, _ := botTestApp(t, "2026-12-29T18:00:00Z")
+	a, api, clock, daemon := botTestApp(t, "2026-12-29T18:00:00Z")
 	api.json(http.MethodPost, "/v1/account/timezone", map[string]string{"tz": "America/Los_Angeles"}, nil)
 	b := botTestCreate(t, api, "spend", wire.BotTrigger{Kind: "daily", Time: "08:30"}, "skip",
 		wire.BotLimits{MonthUSDMicros: 1000000, RunMinutes: 30}, wire.BotDelivery{Notify: true})
@@ -364,5 +473,54 @@ func TestBotSpendLimitsPauseAndNotify(t *testing.T) {
 	api.json(http.MethodGet, path, nil, &b)
 	if b.State != "enabled" || b.MonthUSDMicros != 0 || b.MonthRuns != 0 {
 		t.Fatalf("new month = %+v", b)
+	}
+	// 跑满单次时长：失败原因 run_time_cap，自动化按单次超限暂停，通知各一条。
+	capped := botTestCreate(t, api, "time cap", wire.BotTrigger{Kind: "daily", Time: "23:30"}, "skip",
+		wire.BotLimits{RunMinutes: 30}, wire.BotDelivery{Notify: true})
+	var try struct{ Run wire.BotRunView }
+	api.json(http.MethodPost, "/v1/bots/"+capped.BotID+"/try", map[string]string{"idemKey": "time-cap"}, &try)
+	a.botsTick(t.Context())
+	var request wire.RemoteAgentRequest
+	if err := groupAwaitFrame(t, daemon, wire.TypeRemoteAgentRequest).Decode(&request); err != nil {
+		t.Fatal(err)
+	}
+	botWaitForRun(t, a, try.Run.RunID, "running")
+	a.handleDaemonFrame("m-bot", mustFrame(t, wire.TypeRemoteAgentResponse, wire.RemoteAgentResponse{
+		ReqID: request.ReqID, TargetMachineID: "m-bot", Status: wire.RemoteStatusError, ErrorCode: wire.RemoteAgentErrorTimeout,
+	}))
+	if r := botWaitForRun(t, a, try.Run.RunID, "failed"); r.Reason != "run_time_cap" || r.Attempt != 1 {
+		t.Fatalf("time-capped run = %+v", r)
+	}
+	api.json(http.MethodGet, "/v1/bots/"+capped.BotID, nil, &capped)
+	if capped.State != "paused_limit" || capped.PauseKind != "run" {
+		t.Fatalf("time cap did not pause: %+v", capped)
+	}
+	// 不报花费的家按次数封顶：第 2 次结算后暂停，第 3 次不再落行。
+	counted := botTestCreate(t, api, "by count", wire.BotTrigger{Kind: "daily", Time: "23:45"}, "skip",
+		wire.BotLimits{MonthRuns: 2, RunMinutes: 30}, wire.BotDelivery{Notify: true})
+	for _, idem := range []string{"count-1", "count-2"} {
+		api.json(http.MethodPost, "/v1/bots/"+counted.BotID+"/try", map[string]string{"idemKey": idem}, &try)
+		r, _, err := a.bots.casRun(t.Context(), groupTestOwner, try.Run.RunID, "queued", "running", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.finishBotRun(t.Context(), r, "delivering", "", "NO_REPLY", nil, nil, clock.now()); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.settleBotRun(t.Context(), botWaitForRun(t, a, r.RunID, "done")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	api.json(http.MethodGet, "/v1/bots/"+counted.BotID, nil, &counted)
+	third := api.request(groupTestOwner, http.MethodPost, "/v1/bots/"+counted.BotID+"/try", map[string]string{"idemKey": "count-3"})
+	if counted.State != "paused_limit" || counted.PauseKind != "month" || counted.MonthRuns != 2 ||
+		!strings.Contains(third.Body.String(), sessiontools.CodeBotPaused) || len(botTestRuns(t, a, counted.BotID)) != 2 {
+		t.Fatalf("count cap = %+v, third try %d %s", counted, third.Code, third.Body)
+	}
+	lister := a.notifyStore.(notify.TypeSinceLister)
+	paused, pausedErr := lister.ListByTypeSince(t.Context(), groupTestOwner, "bot.paused", time.Time{}, 20)
+	failed, failedErr := lister.ListByTypeSince(t.Context(), groupTestOwner, "bot.failed", time.Time{}, 20)
+	if pausedErr != nil || failedErr != nil || len(paused) != 3 || len(failed) != 1 {
+		t.Fatalf("pause notifications %d, failure notifications %d (%v %v)", len(paused), len(failed), pausedErr, failedErr)
 	}
 }

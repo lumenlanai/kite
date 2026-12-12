@@ -278,12 +278,24 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 			mcpCheck.Equal(t, "ops_pending_limit", write(identity, carrier+"-sixth").ErrorCode)
 			blocked, err := app.bots.getRun(t.Context(), owner, r.RunID)
 			mcpCheck.NoError(t, err)
-			mcpCheck.Len(t, blocked.Blocked, 1)
+			mcpCheck.Equal(t, []string{"ops_limit:opswrites__report_write"}, blocked.Blocked)
 			app.cfg.opsOff = true
 			mcpCheck.Equal(t, "mcp_attended_required", write(identity, carrier+"-off").ErrorCode)
 			app.cfg.opsOff = false
 			approvalPath := "/v1/ops/calls/" + result.Structured.CallID + "/confirm"
 			confirmation := gin.H{"previewHash": result.Structured.Preview.PreviewHash}
+			// 智能体凭据答复被拒，卡仍待决、上游零次。
+			webAuthn := app.webAuthn
+			useTestWebAuthn(app, fixedIdentityAuthn{identity: Identity{Actor: owner, Kind: credentialDelegated}})
+			agentReply := web.Request(http.MethodPost, approvalPath, confirmation)
+			useTestWebAuthn(app, webAuthn)
+			mcpCheck.NotEqual(t, http.StatusOK, agentReply.Code, agentReply.Body.String())
+			pending, err := app.opsCalls().get(t.Context(), result.Structured.CallID)
+			mcpCheck.NoError(t, err)
+			mcpCheck.Equal(t, "awaiting_confirmation", pending.Status)
+			upstream.mu.Lock()
+			mcpCheck.Equal(t, before, upstream.callAttempts)
+			upstream.mu.Unlock()
 			mcpCheck.Equal(t, http.StatusOK, web.Request(http.MethodPost, approvalPath, confirmation).Code)
 			mcpCheck.Equal(t, http.StatusConflict, web.Request(http.MethodPost, approvalPath, confirmation).Code)
 			upstream.mu.Lock()
