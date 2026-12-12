@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref, shallowReactive } from 'vue'
 import { botsApi, type BotDeletePreview, type BotFollowUp, type BotInput, type BotOptions } from '../api/bots'
 import { botTimeZone } from '../components/bots/botTime'
+import { useFleetStore } from './fleet'
 import { clientTimeZone } from '../util/timezone'
 import type { BotEvent, BotRunView, BotView } from '../wire/events'
 
@@ -21,6 +22,7 @@ function upsertRun(cur: BotRunView[], r: BotRunView): BotRunView[] {
 }
 
 export const useBotsStore = defineStore('bots', () => {
+  const fleet = useFleetStore()
   const byId = shallowReactive<Record<string, BotView>>({})
   const runsOf = shallowReactive<Record<string, BotRunView[]>>({})
   /** 还有更早的运行记录时，下一页的游标；没有就是 undefined。 */
@@ -48,7 +50,7 @@ export const useBotsStore = defineStore('bots', () => {
   const machineName = (id: string): string => options.value?.machines.find((m) => m.machineId === id)?.name ?? id
   const agentLabel = (machineId: string, agent: string): string => options.value?.machines.find((m) => m.machineId === machineId)?.agents.find((a) => a.agent === agent)?.label ?? agent
   const groupName = (id?: string): string => options.value?.groups.find((g) => g.groupId === id)?.name ?? ''
-  const sessionName = (id?: string): string => options.value?.sessions?.find((s) => s.taskId === id)?.name ?? ''
+  const sessionName = (id?: string): string => (id ? fleet.sessions.find((s) => s.id === id)?.title ?? '' : '')
 
   function applyBot(v: BotView) {
     const cur = byId[v.botId]
@@ -170,10 +172,10 @@ export const useBotsStore = defineStore('bots', () => {
   }
   async function followUp(botId: string, runId: string): Promise<BotFollowUp> {
     const r = await botsApi.followUp(botId, runId)
-    // 接着问开出的会话写回这次运行（服务端的 run.changed 帧也会带来同一份）。
+    // 接着问开出的会话写回这次运行（服务端的 run.changed 帧也会带来同一份）；会话号与这次运行的相同 = 接回了原会话。
     const cur = run(botId, runId)
     if (cur) applyRun({ ...cur, followUpSessionId: r.sessionId })
-    return r
+    return { sessionId: r.sessionId, resumed: !!cur?.sessionId && cur.sessionId === r.sessionId }
   }
 
   return { byId, list, get, runs, runsDone, runsLoading, run, runBySession, options, loaded, failed, machineName, agentLabel, groupName, sessionName, applyEvent, resync, load, loadOptions, loadRuns, create, update, pause, resume, tryRun, previewDelete, confirmDelete, followUp }

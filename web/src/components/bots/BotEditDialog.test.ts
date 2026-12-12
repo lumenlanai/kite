@@ -20,7 +20,7 @@ const bot: BotView = {
   offline: 'skip', services: [], deliver: { decide: true, notify: true }, limits: { runUsdMicros: 0, monthUsdMicros: 0, runMinutes: 20, monthRuns: 10 },
   state: 'enabled', running: false, monthUsdMicros: 0, monthRuns: 2, costReported: false, waitingConfirms: 0, machineOnline: true, rev: 3, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z',
 }
-const services = [{ id: 'kite', name: '云鸢', fixed: true }, { id: 'github', name: 'GitHub' }]
+const services = [{ id: 'github', name: 'GitHub' }]
 function mountWith(agent: string) {
   const st = useBotsStore()
   st.options = {

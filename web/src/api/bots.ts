@@ -3,10 +3,13 @@
 //   POST /v1/bots/:id/{pause,resume,try,delete}   删除两段：不带 confirmationToken 取预览，带票才删
 //   GET  /v1/bots/:id/runs?before=&limit= · GET /v1/bots/:id/runs/:rid[/result] · POST /v1/bots/:id/runs/:rid/follow-up
 //   GET  /v1/bots/options · POST /v1/account/timezone
+// 回包形状以 contracts/bot-wire-v1.json 与 relay 的 bot_http.go 为准：列表 {items}、暂停/继续 {changed,bot}、试跑 {run,limits}、
+// 运行记录 {items,nextBefore}、结果 {text}、接着问 {sessionId}、删除确认 {changed,botId}；选项在这里整理成界面用的形状（BotOptions）。
 // relay 只回码不回文案：这里只往外抛 BotApiError(code)，给人看的话由 botErrorText 按码查，认不得的码走兜底。
 // ?mock=1（开发环境）时不走网络，用 api/botsMockApi.ts 里同形的示例数据。
 import { accessToken } from '@lumenlanai/kite-web/auth'
 import { t } from '../i18n'
+import { agentDisplayOf } from '../util/agentDisplay'
 import type { MessageKey } from '../i18n/messages'
 import type { AgentAutomationCap, BotDelivery, BotEventName, BotLimits, BotRunView, BotTrigger, BotView } from '../wire/events'
 import { newKey } from '../util/idempotencyKey'
@@ -54,7 +57,7 @@ export interface BotInput {
 export interface BotOptionAgent {
   agent: string
   label: string
-  /** 可选的模型；cap.model 为假时只有这家的默认模型。 */
+  /** 可选的模型；cap.model 为假、或这家不开放选模型时为空，只能用这家的默认模型。 */
   models: string[]
   cap: AgentAutomationCap
 }
@@ -67,18 +70,25 @@ export interface BotOptionMachine {
 export interface BotOptions {
   machines: BotOptionMachine[]
   groups: { groupId: string; name: string }[]
-  /** 事件范围里可选的会话（taskId → 显示名）。 */
-  sessions?: { taskId: string; name: string }[]
-  /** 能勾的外部服务（云鸢自己恒可用，fixed）。 */
-  services: { id: string; name: string; fixed?: boolean }[]
+  /** 能勾的外部服务（云鸢自己恒可用、不在清单里）。 */
+  services: { id: string; name: string }[]
   events: BotEventName[]
   /** 账号时区（IANA 名）；空 = 还没设过。 */
   timezone: string
 }
 export interface BotRunsPage {
   runs: BotRunView[]
-  /** 还有更早的记录时给出：下一页的 before 游标。 */
+  /** 还有更早的记录时给出：下一页的 before 游标（不透明串，原样带回）。 */
   next?: string
+}
+/** /v1/bots/options 的原始回包（只列用到的字段）。 */
+export interface BotOptionsWire {
+  machines: { machineId: string; name: string; online: boolean; agents: { agent: string; vendor?: string; agentCap: AgentAutomationCap }[] }[]
+  groups: { groups: { groupId: string; name: string }[]; next?: string }
+  events: BotEventName[]
+  timezone: string
+  services: { id: string; name: string; displayName?: string }[]
+  modelOptions: { machineId: string; agent: string; models: string[]; supported: boolean }[]
 }
 export interface BotDeletePreview {
   name: string
@@ -88,8 +98,26 @@ export interface BotDeletePreview {
 }
 export interface BotFollowUp {
   sessionId: string
-  /** 接着这条会话（true）还是新开了一条（false）。 */
+  /** 接回了这次运行的那条会话（true），还是新开了一条（false）。 */
   resumed?: boolean
+}
+
+/** 原始选项 → 界面用的选项：能力取各家上报的 agentCap；模型只在这家开放选模型时给。 */
+export function normalizeOptions(w: BotOptionsWire): BotOptions {
+  const models = (machineId: string, agent: string, cap: AgentAutomationCap): string[] => {
+    const o = w.modelOptions?.find((x) => x.machineId === machineId && x.agent === agent)
+    return cap.model && o?.supported ? (o.models ?? []) : []
+  }
+  return {
+    machines: (w.machines ?? []).map((m) => ({
+      machineId: m.machineId, name: m.name, online: m.online,
+      agents: (m.agents ?? []).map((a) => ({ agent: a.agent, label: agentDisplayOf(a.agent) ?? agentDisplayOf(a.vendor) ?? a.agent, models: models(m.machineId, a.agent, a.agentCap), cap: a.agentCap })),
+    })),
+    groups: w.groups?.groups ?? [],
+    services: (w.services ?? []).map((x) => ({ id: x.id, name: x.displayName || x.name })),
+    events: w.events ?? [],
+    timezone: w.timezone ?? '',
+  }
 }
 
 async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
@@ -120,37 +148,29 @@ async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Pr
 }
 
 const enc = encodeURIComponent
-// 接口回包的外壳不在契约里写死：列表既可能直接是数组，也可能包在一层里，这里两种都认。
-function listOf<T>(data: unknown, key: string): T[] {
-  if (Array.isArray(data)) return data as T[]
-  const inner = (data as Record<string, unknown> | null)?.[key]
-  return Array.isArray(inner) ? (inner as T[]) : []
-}
-const botOf = (data: unknown): BotView => ((data as { bot?: BotView } | null)?.bot ?? data) as BotView
 
 export const botsApi = {
   async list(): Promise<BotView[]> {
-    return listOf<BotView>(await call('GET', '/v1/bots'), 'bots')
+    return (await call<{ items?: BotView[] }>('GET', '/v1/bots'))?.items ?? []
   },
   async get(id: string): Promise<BotView> {
-    return botOf(await call('GET', `/v1/bots/${enc(id)}`))
+    return call<BotView>('GET', `/v1/bots/${enc(id)}`)
   },
   async create(input: BotInput, idemKey = newKey()): Promise<BotView> {
-    return botOf(await call('POST', '/v1/bots', { ...input, idemKey }))
+    return call<BotView>('POST', '/v1/bots', { ...input, idemKey })
   },
   async update(id: string, rev: number, input: BotInput): Promise<BotView> {
-    return botOf(await call('POST', `/v1/bots/${enc(id)}`, { ...input, rev }))
+    return call<BotView>('POST', `/v1/bots/${enc(id)}`, { ...input, rev })
   },
   async pause(id: string): Promise<BotView> {
-    return botOf(await call('POST', `/v1/bots/${enc(id)}/pause`, {}))
+    return (await call<{ bot: BotView }>('POST', `/v1/bots/${enc(id)}/pause`, {})).bot
   },
   async resume(id: string): Promise<BotView> {
-    return botOf(await call('POST', `/v1/bots/${enc(id)}/resume`, {}))
+    return (await call<{ bot: BotView }>('POST', `/v1/bots/${enc(id)}/resume`, {})).bot
   },
   /** 试跑：返回开出的那条运行。 */
   async tryRun(id: string, idemKey = newKey()): Promise<BotRunView> {
-    const r = await call<{ run?: BotRunView }>('POST', `/v1/bots/${enc(id)}/try`, { idemKey })
-    return (r?.run ?? r) as BotRunView
+    return (await call<{ run: BotRunView }>('POST', `/v1/bots/${enc(id)}/try`, { idemKey })).run
   },
   /** 删除第一段：只取预览（会清掉几条运行记录、还有几件事在等你决定）与确认票。 */
   async previewDelete(id: string): Promise<BotDeletePreview> {
@@ -165,28 +185,25 @@ export const botsApi = {
     if (q.before) p.set('before', q.before)
     if (q.limit) p.set('limit', String(q.limit))
     const s = p.toString()
-    const data = await call<unknown>('GET', `/v1/bots/${enc(id)}/runs${s ? `?${s}` : ''}`)
-    const next = (data as { next?: unknown } | null)?.next
-    return { runs: listOf<BotRunView>(data, 'runs'), next: typeof next === 'string' && next ? next : undefined }
+    const data = await call<{ items?: BotRunView[]; nextBefore?: string }>('GET', `/v1/bots/${enc(id)}/runs${s ? `?${s}` : ''}`)
+    return { runs: data?.items ?? [], next: data?.nextBefore || undefined }
   },
   async run(id: string, runId: string): Promise<BotRunView> {
-    const r = await call<{ run?: BotRunView }>('GET', `/v1/bots/${enc(id)}/runs/${enc(runId)}`)
-    return (r?.run ?? r) as BotRunView
+    return call<BotRunView>('GET', `/v1/bots/${enc(id)}/runs/${enc(runId)}`)
   },
   /** 长结果正文。 */
   async result(id: string, runId: string): Promise<string> {
-    const r = await call<{ text?: string } | string>('GET', `/v1/bots/${enc(id)}/runs/${enc(runId)}/result`)
-    return typeof r === 'string' ? r : (r?.text ?? '')
+    return (await call<{ text?: string }>('GET', `/v1/bots/${enc(id)}/runs/${enc(runId)}/result`))?.text ?? ''
   },
-  /** 接着问：会话家接回这次的会话，其余家新开会话带上要求与结果。 */
-  async followUp(id: string, runId: string): Promise<BotFollowUp> {
-    return call<BotFollowUp>('POST', `/v1/bots/${enc(id)}/runs/${enc(runId)}/follow-up`, {})
+  /** 接着问：会话家接回这次的会话，其余家新开会话带上要求与结果（是否接回由页面按会话号比对）。 */
+  async followUp(id: string, runId: string): Promise<{ sessionId: string }> {
+    return call<{ sessionId: string }>('POST', `/v1/bots/${enc(id)}/runs/${enc(runId)}/follow-up`, {})
   },
   async options(): Promise<BotOptions> {
-    return call<BotOptions>('GET', '/v1/bots/options')
+    return normalizeOptions(await call<BotOptionsWire>('GET', '/v1/bots/options'))
   },
   /** 账号还没有时区时静默上报浏览器时区（服务端只在未设置时生效）。 */
   async setTimezone(tz: string): Promise<void> {
-    await call('POST', '/v1/account/timezone', { timezone: tz, source: 'browser' })
+    await call('POST', '/v1/account/timezone', { tz, source: 'browser' })
   },
 }

@@ -9,13 +9,15 @@ import { toastError } from '../../composables/useToast'
 import { locale } from '../../i18n'
 import { botErrorText, type BotInput, type BotOptionAgent } from '../../api/bots'
 import { useBotsStore } from '../../stores/bots'
-import type { BotEventName, BotTrigger, BotTriggerKind, BotView } from '../../wire/events'
+import { useFleetStore } from '../../stores/fleet'
+import { SESSION_PURPOSE_AUTOMATION, type BotEventName, type BotTrigger, type BotTriggerKind, type BotView } from '../../wire/events'
 import { botZone } from './botTime'
 import { b } from './botText'
 
 const props = defineProps<{ open: boolean; bot: BotView | null }>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'saved', bot: BotView, created: boolean): void }>()
 const st = useBotsStore()
+const fleet = useFleetStore()
 
 const KINDS: TriggerKind[] = ['daily', 'weekly', 'interval', 'once', 'event']
 type TriggerKind = BotTriggerKind
@@ -96,11 +98,12 @@ const kindWidth = computed(() => {
 const eventOptions = computed(() => (st.options?.events ?? []).map((e) => ({ value: e, label: b(`automations.trig.ev.${e}`, { scope: e === 'group_mention' ? '…' : b('automations.trig.scope.anySession') }) })))
 const scopeOptions = (ev: BotEventName) => (ev === 'group_mention'
   ? (st.options?.groups ?? []).map((g) => ({ value: g.groupId, label: g.name }))
-  : [{ value: '', label: b('automations.trig.scope.anySession') }, ...(st.options?.sessions ?? []).map((s) => ({ value: s.taskId, label: b('automations.trig.scope.session', { name: s.name }) }))])
+  : [{ value: '', label: b('automations.trig.scope.anySession') }, ...fleet.sessions.filter((s) => s.purpose !== SESSION_PURPOSE_AUTOMATION).map((s) => ({ value: s.id, label: b('automations.trig.scope.session', { name: s.title || s.id }) }))])
 const groupOptions = computed(() => (st.options?.groups ?? []).map((g) => ({ value: g.groupId, label: g.name })))
 const machineOptions = computed(() => machines.value.map((m) => ({ value: m.machineId, label: m.name, sub: m.online ? '' : b('automations.summary.offline', { machine: m.name }) })))
 const agentOptions = computed(() => (machine.value?.agents ?? []).map((a) => ({ value: a.agent, label: a.label })))
-const services = computed(() => st.options?.services ?? [])
+// 云鸢自己恒可用（服务端清单里不列），排在最前、不可取消；其余是账号里接入的外部服务。
+const services = computed(() => [{ id: 'kite', name: b('automations.form.serviceKite'), fixed: true }, ...(st.options?.services ?? []).map((x) => ({ ...x, fixed: false }))])
 
 function setKind(i: number, kind: string) {
   const k = kind as TriggerKind

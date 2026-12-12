@@ -291,7 +291,7 @@ onMounted(() => {
                   <span role="cell" class="bt-ell">{{ sourceText(r, sel, st) }}</span>
                   <span role="cell"><span class="wb-tag bt-run-state" :class="runCls(r.state)">{{ runStateText(r.state) }}</span></span>
                   <span role="cell" class="bt-num">{{ durText(r.durationMs) }}</span>
-                  <span role="cell" class="bt-num" :title="r.costUsdMicros === null ? b('automations.run.costNoneHint') : ''">{{ costText(r) }}</span>
+                  <span role="cell" class="bt-num" :title="sel.costReported ? '' : b('automations.run.costNoneHint')">{{ costText(r, sel) }}</span>
                   <span role="cell" class="bt-ell" :class="{ 'wb-bad': r.state === 'failed' }">{{ noteText(r, sel, st) }}</span>
                 </button>
                 <p class="bt-more">{{ runsDone ? b('automations.runs.end') : b('automations.runs.more') }}</p>

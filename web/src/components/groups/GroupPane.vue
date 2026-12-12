@@ -15,7 +15,6 @@ import { chatMessages } from '../../i18n/chat'
 import { chatStagedMessages } from '../../i18n/chatStaged'
 import { useDeliveriesStore } from '../../stores/deliveries'
 import { useFleetStore } from '../../stores/fleet'
-import { useBotsStore } from '../../stores/bots'
 import { useGroupsStore } from '../../stores/groups'
 import { useStagedStore } from '../../stores/staged'
 import { listTime } from '../../views/actionCenter/timeText'
@@ -38,7 +37,6 @@ const groups = useGroupsStore()
 const fleet = useFleetStore()
 const staged = useStagedStore()
 const deliveries = useDeliveriesStore()
-const bots = useBotsStore()
 
 const group = computed(() => groups.get(props.groupId))
 const topic = computed(() => group.value?.topic)
@@ -230,12 +228,8 @@ async function toggleInvite(m: GroupMemberView) {
 const retryJoin = (m: GroupMemberView) => groups.updateMembers(props.groupId, { retry: [m.memberId] })
 const removeMember = (m: GroupMemberView) => groups.updateMembers(props.groupId, { remove: [m.memberId] })
 const openConversation = (m: GroupMemberView) => void router.push({ path: '/actions', query: { session: m.sessionId } })
-// 自动化成员：落到那个自动化（按交付到本群、同名认出；认不出就落到自动化总表）。
-async function openAutomation(m: GroupMemberView) {
-  if (!bots.loaded) await bots.load()
-  const bot = bots.list.find((x) => x.deliver.groupId === props.groupId && x.name === m.name)
-  void router.push({ path: '/automations', query: bot ? { automation: bot.botId } : {} })
-}
+// 自动化成员：成员视图带着它是哪个自动化，直接落到那一个。
+const openAutomation = (m: GroupMemberView) => void router.push({ path: '/automations', query: m.botId ? { automation: m.botId } : {} })
 
 // 群主在成员菜单里按「立即发送」「强制送达」：调用的都是对话页的原方法，群自己从不插话、不按 ESC。
 const stagedWords = computed(() => chatStagedMessages[locale.value])

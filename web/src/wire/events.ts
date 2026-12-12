@@ -4557,6 +4557,8 @@ export type GroupAuthorKind = 'owner' | 'member' | 'human' | 'system'
 export type GroupMemberKind = 'agent' | 'human' | 'bot'
 
 export interface GroupMemberView {
+  /** kind=bot 时：这个成员是哪个自动化。 */
+  botId?: string
   memberId: string
   sessionId?: string
   machineId: string
@@ -4775,8 +4777,8 @@ export interface BotRunView {
   startedAt?: string
   finishedAt?: string
   durationMs?: number
-  /** null / 缺省 = 这家不报花费。 */
-  costUsdMicros?: number | null
+  /** 缺省 = 这家不报花费（或这次还没结算）。 */
+  costUsdMicros?: number
   summary?: string
   resultRef?: string
   delivered?: BotDeliveryReceipt[]

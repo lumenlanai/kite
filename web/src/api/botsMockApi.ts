@@ -4,10 +4,9 @@
 import { mockAgents, mockBots as seedBots, mockGroups, mockMachines, mockRuns, mockServices, type BotRunView as MockRun, type BotTrigger as MockTrigger, type BotView as MockBot } from '../components/bots/botsMock'
 import { clientTimeZone } from '../util/timezone'
 import type { BotRunView, BotTrigger, BotView } from '../wire/events'
-import { BotApiError, type BotInput, type BotOptions } from './bots'
+import { BotApiError, type BotInput, type BotOptionsWire } from './bots'
 
 const groups = () => mockGroups().map((name, i) => ({ groupId: `g${i + 1}`, name }))
-const sessions = () => ['开箱', '牵线'].map((name) => ({ taskId: `s_${name}`, name }))
 const groupIdOf = (name?: string) => groups().find((g) => g.name === name)?.groupId
 const micros = (usd: number) => Math.round(usd * 1e6)
 
@@ -41,7 +40,7 @@ function wireRun(r: MockRun, bot: MockBot, i: number): BotRunView {
   return {
     runId: r.id, botId: bot.id, source: r.source, event: r.event, slotAt: r.source === 'schedule' ? r.at : r.slotAt, state: r.state, reason: r.reason, attempt: r.attempt, maxAttempts: r.maxAttempts,
     createdAt: r.at, startedAt: r.state === 'missed' || r.state === 'skipped' ? undefined : r.at, durationMs: r.durationSec === undefined ? undefined : r.durationSec * 1000,
-    costUsdMicros: r.costUsd === undefined ? undefined : r.costUsd === null ? null : micros(r.costUsd), summary: r.summary, resultRef: r.file ? `file:${r.file}` : undefined, delivered,
+    costUsdMicros: r.costUsd == null ? undefined : micros(r.costUsd), summary: r.summary, resultRef: r.file ? `file:${r.file}` : undefined, delivered,
     carrier: acp ? 'acp' : 'oneshot', sessionId: acp && r.state === 'done' ? `s_${bot.id}_${r.id}` : undefined,
     blocked: acp && r.state === 'done' && i % 3 === 0 ? ['想改 release.md'] : undefined, mergedCount: r.source === 'event' && i % 4 === 1 ? 2 : undefined,
     quiet: bot.id === 'bot_ci' && r.state === 'done' && i % 5 === 3 ? true : undefined,
@@ -59,16 +58,17 @@ const find = (id: string) => {
 const runsOf = (b: MockBot) => mockRuns(b).map((r, i) => wireRun(r, b, i))
 const view = (b: MockBot) => ({ ...wireBot(b), lastRun: runsOf(b)[0] ? { runId: runsOf(b)[0].runId, state: runsOf(b)[0].state, at: runsOf(b)[0].createdAt } : undefined })
 
-function options(): BotOptions {
+function options(): BotOptionsWire {
   return {
     machines: mockMachines.map((m) => ({
       machineId: m.value, name: m.label, online: m.online,
       agents: mockAgents.map((a) => ({
-        agent: a.value, label: a.label, models: a.models ?? [],
-        cap: { carrier: a.session ? 'acp' : 'oneshot', files: a.files, tools: a.tools, cost: a.cost, model: !!a.models, effort: false, resume: a.session },
+        agent: a.value, vendor: a.value,
+        agentCap: { carrier: a.session ? 'acp' : 'oneshot', files: a.files, tools: a.tools, cost: a.cost, model: !!a.models, effort: false, resume: a.session },
       })),
     })),
-    groups: groups(), sessions: sessions(), services: mockServices().map((s) => ({ id: s.value, name: s.label, fixed: s.fixed })),
+    modelOptions: mockMachines.flatMap((m) => mockAgents.map((a) => ({ machineId: m.value, agent: a.value, models: a.models ?? [], supported: !!a.models }))),
+    groups: { groups: groups() }, services: mockServices().filter((s) => !s.fixed).map((s) => ({ id: s.value, name: s.label })),
     events: ['group_mention', 'session_waiting', 'session_ended', 'review_requested', 'ci_failed', 'session_stalled'], timezone: clientTimeZone(),
   }
 }
@@ -80,7 +80,7 @@ function applyInput(b: MockBot, x: BotInput) {
     name: x.name, brief: x.brief, machineId: x.machineId, machineName: m?.label ?? x.machineId, machineOnline: m?.online ?? true, agent: x.agent, model: x.model ?? '', folder: x.workdir,
     onMissed: x.offline, services: x.services, deliver: { group: g?.name, decide: x.deliver.decide, notify: x.deliver.notify },
     costReported: !!mockAgents.find((a) => a.value === x.agent)?.cost, perRunUsd: x.limits.runUsdMicros / 1e6, monthlyUsd: x.limits.monthUsdMicros / 1e6, perRunMinutes: x.limits.runMinutes, monthlyRuns: x.limits.monthRuns,
-    triggers: x.triggers.map((t): MockTrigger => (t.kind === 'weekly' ? { kind: 'weekly', time: t.time, days: days(t) } : t.kind === 'interval' ? { kind: 'interval', everyHours: (t.everyMinutes ?? 60) / 60 } : t.kind === 'once' ? { kind: 'once', date: t.at?.slice(0, 10), time: t.at?.slice(11, 16) } : t.kind === 'event' ? { kind: 'event', event: t.event, scope: t.groupId ? groups().find((y) => y.groupId === t.groupId)?.name : sessions().find((y) => y.taskId === t.taskId)?.name } : { kind: t.kind, time: t.time })),
+    triggers: x.triggers.map((t): MockTrigger => (t.kind === 'weekly' ? { kind: 'weekly', time: t.time, days: days(t) } : t.kind === 'interval' ? { kind: 'interval', everyHours: (t.everyMinutes ?? 60) / 60 } : t.kind === 'once' ? { kind: 'once', date: t.at?.slice(0, 10), time: t.at?.slice(11, 16) } : t.kind === 'event' ? { kind: 'event', event: t.event, scope: t.groupId ? groups().find((y) => y.groupId === t.groupId)?.name : t.taskId } : { kind: t.kind, time: t.time })),
   })
   b.nextRunAt = b.triggers.some((t) => t.kind !== 'event') ? new Date(Date.now() + 15 * 3600_000).toISOString() : undefined
 }
@@ -91,46 +91,46 @@ export function mockBots(method: string, path: string, body: unknown): unknown {
   const q = new URLSearchParams(query)
   if (pathname === '/v1/account/timezone') return undefined
   if (pathname === '/v1/bots/options') return options()
-  if (pathname === '/v1/bots' && method === 'GET') return { bots: new URLSearchParams(location.search).get('automationsEmpty') === '1' ? [] : seed().map(view) }
+  if (pathname === '/v1/bots' && method === 'GET') return { items: new URLSearchParams(location.search).get('automationsEmpty') === '1' ? [] : seed().map(view) }
   if (pathname === '/v1/bots') {
     const b: MockBot = { ...seedBots()[0], id: `bot_${Math.random().toString(36).slice(2, 8)}`, running: false, waitingConfirms: 0, monthUsd: 0, monthRuns: 0, state: 'enabled', lastRun: undefined, resumeAt: undefined }
     applyInput(b, body as BotInput)
     seed().unshift(b)
-    return { bot: view(b) }
+    return view(b)
   }
   const b = find(seg[2])
   const act = seg[3]
   if (!act) {
-    if (method === 'GET') return { bot: view(b) }
+    if (method === 'GET') return view(b)
     applyInput(b, body as BotInput)
-    return { bot: { ...view(b), rev: ((body as { rev: number }).rev ?? 0) + 1 } }
+    return { ...view(b), rev: ((body as { rev: number }).rev ?? 0) + 1 }
   }
-  if (act === 'pause') { b.state = 'paused'; return { bot: view(b) } }
+  if (act === 'pause') { b.state = 'paused'; return { changed: true, bot: view(b) } }
   if (act === 'resume') {
     if (b.state === 'paused_limit' && b.costReported && b.monthUsd >= b.monthlyUsd) throw new BotApiError('bot_over_limit', 409)
     b.state = 'enabled'
-    return { bot: view(b) }
+    return { changed: true, bot: view(b) }
   }
   if (act === 'try') {
     if (b.running) throw new BotApiError('bot_busy', 409)
     if (!b.machineOnline) throw new BotApiError('bot_machine_offline', 409)
     b.running = true
     b.lastRun = { state: 'running', at: new Date().toISOString() }
-    return { run: runsOf(b)[0] }
+    return { run: runsOf(b)[0], limits: view(b).limits }
   }
   if (act === 'delete') {
     const token = (body as { confirmationToken?: string } | undefined)?.confirmationToken
     if (!token) return { name: b.name, runs: runsOf(b).length, pendingConfirms: b.waitingConfirms, confirmationToken: `tok_${b.id}` }
     if (token !== `tok_${b.id}`) throw new BotApiError('invalid_confirmation', 409)
     bots = seed().filter((x) => x.id !== b.id)
-    return undefined
+    return { changed: true, botId: b.id }
   }
-  if (act === 'runs' && seg[4] && seg[5] === 'follow-up') return { sessionId: `s_follow_${seg[4]}`, resumed: !!mockAgents.find((a) => a.value === b.agent)?.session }
+  if (act === 'runs' && seg[4] && seg[5] === 'follow-up') return { sessionId: mockAgents.find((a) => a.value === b.agent)?.session ? `s_${b.id}_${seg[4]}` : `s_follow_${seg[4]}` }
   if (act === 'runs' && seg[4] && seg[5] === 'result') return { text: runsOf(b).find((r) => r.runId === seg[4])?.summary ?? '' }
-  if (act === 'runs' && seg[4]) return { run: runsOf(b).find((r) => r.runId === seg[4]) }
+  if (act === 'runs' && seg[4]) return runsOf(b).find((r) => r.runId === seg[4])
   const all = runsOf(b)
   const from = Number(q.get('before') ?? 0)
   const limit = Number(q.get('limit') ?? 12)
   const page = all.slice(from, from + limit)
-  return { runs: page, next: from + limit < all.length ? String(from + limit) : undefined }
+  return { items: page, nextBefore: from + limit < all.length ? String(from + limit) : '' }
 }

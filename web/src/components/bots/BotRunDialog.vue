@@ -59,8 +59,8 @@ async function openFull() {
 const at = computed(() => (props.run ? botAt(props.run.startedAt ?? props.run.createdAt, locale.value) : ''))
 const cost = computed(() => {
   const c = props.run?.costUsdMicros
-  if (c === null) return b('automations.run.costNoneHint')
-  return c === undefined ? '—' : `$${(c / 1e6).toFixed(2)}`
+  if (c === undefined) return props.bot && !props.bot.costReported ? b('automations.run.costNoneHint') : '—'
+  return `$${(c / 1e6).toFixed(2)}`
 })
 const source = computed(() => (props.run ? sourceText(props.run, props.bot ?? undefined, st) : ''))
 const result = computed(() => {

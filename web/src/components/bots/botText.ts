@@ -44,9 +44,9 @@ export function sourceText(r: BotRunView, bot: BotView | undefined, st: Store): 
   if (r.source === 'catch_up' && r.slotAt) return `${head} · ${b('automations.run.source.catchUpOf', { time: botAt(r.slotAt, locale.value) })}`
   return head
 }
-export function costText(r: BotRunView): string {
-  if (r.costUsdMicros === null) return b('automations.run.costNone')
-  return r.costUsdMicros === undefined ? '—' : `$${(r.costUsdMicros / 1e6).toFixed(2)}`
+export function costText(r: BotRunView, bot?: BotView): string {
+  if (r.costUsdMicros === undefined) return bot && !bot.costReported ? b('automations.run.costNone') : '—'
+  return `$${(r.costUsdMicros / 1e6).toFixed(2)}`
 }
 export function durText(ms?: number): string {
   if (ms === undefined) return '—'
