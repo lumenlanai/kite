@@ -1461,6 +1461,22 @@ export interface DecisionView {
   machineQuota?: DecisionMachineQuota
   /** 只在 kind=secret_mode 时有：一个对话当前的模式不能接收存好的密钥，卡上给可换的模式（卡号 `sm_` 开头；只有本人在网页上能答）。 */
   secretMode?: DecisionSecretMode
+  /** 只在 kind=bot_confirm 时有：机器人在无人值守时想做的一件写入 / 花钱 / 删除的事（卡号 `bx_` 开头；只有本人在网页上能答）。 */
+  botConfirm?: BotConfirmView
+}
+
+/** 机器人确认卡（kind=bot_confirm）的内容：冻结的预览，同意后由服务端按原样执行一次。 */
+export interface BotConfirmView {
+  confirmId: string
+  botId: string
+  botName: string
+  runId: string
+  runAt: string
+  risk: 'write' | 'cost' | 'delete'
+  summary: string
+  lines: string[]
+  previewHash: string
+  expiresAt: string
 }
 
 /** 名额卡（kind=machine_quota）的内容。os 旧 daemon 不带时为空串；max 为 0 表示团队版授权还没生效。 */

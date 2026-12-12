@@ -7,7 +7,8 @@
 import type { CenterCounts, CenterNotification, ListQuery, NotifyBackend, NotifyLiveSink, PanelAuthority, ReadAllBody } from './notifyCenter'
 import { NotifyFailure } from './notifyCenter'
 import { pluginMockData } from '@lumenlanai/kite-web/hooks'
-import { locale } from '../i18n'
+import { locale, t, type TParams } from '../i18n'
+import type { MessageKey } from '../i18n/messages'
 import type { NativeList, NativeMutation } from './notifyNative'
 
 // i18n-allow-block: mock 样本，只在 dev 的 mock 分支存在，生产构建会摇掉
@@ -32,7 +33,16 @@ function mk(min: number, n: Partial<CenterNotification> & Pick<CenterNotificatio
 }
 
 const extraNotices = pluginMockData().noticeExamples
+const bt = (key: string, p?: TParams) => t(key as MessageKey, p)
+const bn = (zh: string, en: string) => (locale.value === 'en' ? en : zh)
 const rows: CenterNotification[] = [
+  // 机器人（信息架构预览）：错过、没跑成、因花费上限暂停。标题与正文由服务端按界面语言拼好，这里按当前语言取。
+  mk(1, { product: 'kite', category: 'session', type: 'bot.missed', title: bt('bots.notify.missed.title', { name: bn('卡住提醒', 'Stall watch'), time: '08:30' }), body: bt('bots.notify.missed.bodyCatchUp', { machine: 'MacBook' }),
+    deepLink: { productRoute: '/bots?bot=bot_quota' }, actions: [{ id: 'bot.open', label: 'waiting.open', kind: 'product_action', route: '/bots?bot=bot_quota' }] }),
+  mk(8, { product: 'kite', category: 'session', type: 'bot.failed', title: bt('bots.notify.failed.title', { name: bn('CI 巡检', 'CI patrol') }), body: bt('bots.notify.failed.body', { n: 3, reason: bn('智能体没有登录', 'the agent isn\'t signed in') }), urgent: true,
+    deepLink: { productRoute: '/bots?bot=bot_ci' }, actions: [{ id: 'bot.open', label: 'waiting.open', kind: 'product_action', route: '/bots?bot=bot_ci' }] }),
+  mk(50, { product: 'kite', category: 'session', type: 'bot.paused', title: bt('bots.notify.paused.title', { name: bn('周报', 'Weekly report') }), body: bt('bots.notify.paused.bodyMonthly', { limit: '20.00' }),
+    deepLink: { productRoute: '/bots?bot=bot_weekly' }, actions: [{ id: 'bot.open', label: 'waiting.open', kind: 'product_action', route: '/bots?bot=bot_weekly' }] }),
   mk(2, { product: 'kite', category: 'session', type: 'turn.done', title: 'claude 在 ubuntu 上做完了一轮', body: '修好了登录页的按钮遮挡，截图已经放在会话记录里。', deepLink: { productRoute: '/actions?mock=1' },
     source: { payload: { actionProjectId: 'ap_mock_1' } },
     actions: [{ id: 'action.open', label: 'waiting.open', kind: 'product_action', route: '/actions?project=ap_mock_1' }] }),

@@ -1320,7 +1320,7 @@ export const mockDecisionsApi = {
     if (agentLoopMode() === 'fail') return Promise.reject(new DecisionApiError('network', 0))
     mockDecisions ??= seedDecisions()
     // 密钥填写卡（?mockGates=keyFill）放在这一份里：卡里保存后，填写卡按真接口一样回读 /decisions?status=all 翻成已完成。
-    const out = [...mockDecisions, ...mockAgentKeyCards()].filter((d) => status === 'all' || d.status === 'pending').map((d) => ({ ...d }))
+    const out = [...mockDecisions, ...mockAgentKeyCards(), ...mockBotConfirmCards()].filter((d) => status === 'all' || d.status === 'pending').map((d) => ({ ...d }))
     return mockDelay(out)
   },
   async listInbox(status: 'pending' | 'all'): Promise<{ decisions: DecisionView[]; viewsSupported: boolean; accessComplete: boolean; unavailableSources: string[] }> {
@@ -1901,4 +1901,24 @@ export const mockTasksApi = {
       ...(defaultsFail ? { defaultsNotApplied: { code: 'no_online_machine', effective: { approvalMode: 'ask' as const, maxConcurrent: 10 } } } : {}),
     }
   },
+}
+
+// 机器人确认卡（信息架构预览）：机器人在你不在时想删三个已合入的远端分支。
+let botConfirmAnswered = false
+export function markBotConfirmAnswered(): void { botConfirmAnswered = true }
+function mockBotConfirmCards(): DecisionView[] {
+  if (botConfirmAnswered) return []
+  const en = locale.value === 'en'
+  const ra = new Date(); ra.setDate(ra.getDate() - 5); ra.setHours(17, 0, 0, 0)
+  const runAt = ra.toISOString()
+  return [{
+    id: 'bx_mock_1', kind: 'bot_confirm', status: 'pending', question: '', asker: { kind: 'agent', name: en ? 'Branch cleanup' : '清理旧分支' }, createdAt: runAt,
+    expiresAt: new Date(Date.now() - 2 * 3600_000 + 24 * 3600_000).toISOString(),
+    botConfirm: {
+      confirmId: 'bx_mock_1', botId: 'bot_branch', botName: en ? 'Branch cleanup' : '清理旧分支', runId: 'r9', runAt, risk: 'delete',
+      summary: en ? 'Delete 3 merged remote branches' : '删除 3 个已合入的远端分支',
+      lines: ['task/v0.46.2-mig-rollback', 'task/v0.46-ops-spot', 'forward/v0.46.5-to-v0.47.2'],
+      previewHash: 'mock', expiresAt: new Date(Date.now() + 22 * 3600_000).toISOString(),
+    },
+  }]
 }

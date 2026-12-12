@@ -37,6 +37,7 @@ const ROUTE_REGISTRY: RouteRow[] = [
   { key: '/waiting', kind: 'dialog' },
   { key: 'actions', kind: 'page', entry: { via: 'nav' } },
   { key: 'knowledge', kind: 'page', entry: { via: 'nav' } },
+  { key: 'bots', kind: 'page', entry: { via: 'nav' }, note: '机器人：顶栏紧跟「会话」；通知与「等你决定」里的机器人卡用 ?bot=&run= 落到某一次运行' },
   { key: 'ops', kind: 'page', entry: { via: 'nav' }, note: '运维：顶栏入口由 /v1/features 的 ops 决定，紧跟「设备」' },
   { key: 'trust', kind: 'page', entry: { via: 'nav' } },
   { key: 'audit', kind: 'page', entry: { via: 'link' }, note: '窄屏整页；桌面落到 /trust?section=audit' },
