@@ -25,6 +25,7 @@ type Hub struct {
 	// 一台机器的慢存储不会阻塞其它机器的上行。
 	daemonIngressMu sync.Mutex
 	daemonIngress   map[string]*sync.Mutex
+	reliableSlots   map[string]chan struct{}
 }
 
 // NewHub 构建空 Hub。
@@ -48,6 +49,21 @@ func (h *Hub) daemonIngressLock(machineID string) *sync.Mutex {
 		h.daemonIngress[machineID] = gate
 	}
 	return gate
+}
+
+// daemonReliableSlots keeps the quota shared by overlapping connections.
+func (h *Hub) daemonReliableSlots(machineID string) chan struct{} {
+	h.daemonIngressMu.Lock()
+	defer h.daemonIngressMu.Unlock()
+	if h.reliableSlots == nil {
+		h.reliableSlots = make(map[string]chan struct{})
+	}
+	slots := h.reliableSlots[machineID]
+	if slots == nil {
+		slots = make(chan struct{}, reliableIngressPerMachine)
+		h.reliableSlots[machineID] = slots
+	}
+	return slots
 }
 
 // addDaemon 注册一台机器的 daemon 连接；若该机已有连接（重连），返回旧连接供调用方关闭。

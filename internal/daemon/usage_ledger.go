@@ -249,8 +249,10 @@ func shrinkUsageWindow(r *usageLedgerRecord) bool {
 		Key string    `json:"key"`
 	}{a.Messages[last].At, last})
 	r.Aggregate, _ = json.Marshal(fields)
-	r.Report.Coverage = "partial"
-	r.Report.Revision++
+	if !r.Report.Final {
+		r.Report.Coverage = "partial"
+		r.Report.Revision++
+	}
 	return true
 }
 
@@ -302,7 +304,7 @@ func shrinkLargestUsageWindow(records map[string]*usageLedgerRecord) bool {
 	return false
 }
 
-// evictOldestUsageRecordLocked 腾出最久没动的那一条，与条数到顶时同一种处理：整本账标成 partial、各条 revision 前进。
+// evictOldestUsageRecordLocked 腾出最久没动的那一条，将账本和未定稿记录标成 partial。
 //
 // 两道上限并不相容：一条记录缩空窗口后仍有约 1.4 KB，usageLedgerMaxSessions 条撑满就超过 usageLedgerMaxBytes。
 // 此前窗口都缩空后直接报错，每 30 秒重试一次、次次失败，用量检查点再也落不了盘（2026-11-04 生产：48 条、64 KB）。
@@ -320,8 +322,10 @@ func (u *daemonUsageState) evictOldestUsageRecordLocked() bool {
 	delete(u.sent, oldest)
 	u.disk.Partial = true
 	for _, row := range u.disk.Records {
-		row.Report.Coverage = "partial"
-		row.Report.Revision++
+		if !row.Report.Final {
+			row.Report.Coverage = "partial"
+			row.Report.Revision++
+		}
 	}
 	return true
 }

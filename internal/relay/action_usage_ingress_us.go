@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"sync"
@@ -164,8 +165,11 @@ func (a *App) applyUsageDeltaUS(machine string, f wire.Frame) {
 }
 
 func (a *App) usageCapabilityUS(durable bool) bool {
-	return durable && a.actionUsageSummaryEnabledUS() && a.usageLedger != nil && a.usageSettler != nil && a.usageSettler.store != nil
+	_, mysqlInbox := a.terminalInbox.(*mysqlTerminalEventInbox)
+	return durable && mysqlInbox && a.actionUsageSummaryEnabledUS() && a.usageLedger != nil && a.usageSettler != nil && a.usageSettler.store != nil
 }
+
+var errUsageConflict = errors.New("usage_conflict")
 
 func (a *App) acceptUsageSummaryUS(machine string, conn *wsConn, frame wire.Frame) bool {
 	r, ok := a.terminalInbox.(*mysqlTerminalEventInbox)
@@ -199,7 +203,7 @@ func (a *App) acceptUsageSummaryUS(machine string, conn *wsConn, frame wire.Fram
 		var release func()
 		ctx, release, err = a.operationHooks().Admit(ctx, row.Key.Owner)
 		if errors.Is(err, ErrWebTokenInvalid) {
-			return a.enqueueTerminalEventAck(conn, frame.DeliveryID, false, "usage_owner_deleted")
+			return a.enqueueTerminalEventAck(machine, conn, frame.DeliveryID, false, "usage_owner_deleted")
 		}
 		if err != nil {
 			return false
@@ -223,7 +227,7 @@ func (a *App) acceptUsageSummaryUS(machine string, conn *wsConn, frame wire.Fram
 		}
 		if e.SessionSeq == w.seq {
 			if w.delivery != e.DeliveryID || w.typ != string(e.Type) || w.sha != e.PayloadSHA {
-				return false, errors.New("usage_watermark_conflict")
+				return false, fmt.Errorf("usage_watermark_conflict: %w", errUsageConflict)
 			}
 			if w.ack.Valid {
 				accepted = w.ack.Bool
@@ -277,6 +281,10 @@ func (a *App) acceptUsageSummaryUS(machine string, conn *wsConn, frame wire.Fram
 	})
 	if err != nil {
 		a.log.Warn("relay: usage summary not committed", zap.Error(err))
+		if errors.Is(err, errUsageConflict) {
+			a.metrics.terminalInboxEvents.WithLabelValues("conflict").Inc()
+			return a.enqueueTerminalEventAck(machine, conn, frame.DeliveryID, false, "usage_conflict")
+		}
 		return false
 	}
 	if markErr != nil {
@@ -286,7 +294,7 @@ func (a *App) acceptUsageSummaryUS(machine string, conn *wsConn, frame wire.Fram
 		infUsageSummaryWrites.WithLabelValues("final", "written").Inc()
 	}
 
-	return a.enqueueTerminalEventAck(conn, frame.DeliveryID, accepted, reason)
+	return a.enqueueTerminalEventAck(machine, conn, frame.DeliveryID, accepted, reason)
 }
 
 func checkUsageDeliveryUS(ctx context.Context, tx *sql.Tx, e TerminalInboxEvent) error {
@@ -302,7 +310,7 @@ func checkUsageDeliveryUS(ctx context.Context, tx *sql.Tx, e TerminalInboxEvent)
 		}
 		old.Type = wire.Type(typ)
 		if !sameTerminalInboxEnvelope(old, e) {
-			return errors.New("usage_delivery_conflict")
+			return fmt.Errorf("usage_delivery_conflict: %w", errUsageConflict)
 		}
 	}
 	return nil

@@ -490,6 +490,10 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	a.maybeDispatchUpgrade(machineID, hello)
 
 	// 读循环：处理上行帧，直到连接断开。
+	if conn.eventAckCap {
+		conn.reliableQ = make(chan reliableIngressItem, a.reliableIngressQueueSize)
+		go a.runReliableIngress(machineID, conn)
+	}
 	go a.sessionObserver().AppRunMachinePresence(machineID, true)
 	a.daemonReadLoop(machineID, conn)
 
@@ -655,10 +659,8 @@ func (a *App) dispatchCurrentDaemonMessage(machineID string, conn *wsConn, mt in
 			return current
 		}
 	}
-	// Durable ingress 会触发 MySQL I/O，绝不能持 Hub 的 per-machine replacement gate；
-	// 先做当前连接身份快照，再由有界 goroutine 异步 Put/apply/ACK。后续 heartbeat 可继续
-	// 被 readLoop 消费，新连接也能立即替换旧连接。机器身份已在 hello 鉴权，替换后的旧帧
-	// 仍是同 machine 的幂等 delivery，安全接管；ACK 若写旧 conn 失败会由新连接重投收敛。
+	// Durable ingress queues frames without holding the Hub's replacement gate.
+	// A full queue pauses socket reads until the dispatcher makes room.
 	if mt == websocket.TextMessage && conn.eventAckCap {
 		var reliable wire.Frame
 		// Restart receipts have their own durable repository and checked-audit ACK
@@ -673,20 +675,28 @@ func (a *App) dispatchCurrentDaemonMessage(machineID string, conn *wsConn, mt in
 			if conn.ws != nil {
 				_ = conn.ws.SetReadDeadline(time.Now().Add(pongWait))
 			}
+			a.log.Debug("relay: 收到可靠事件", zap.String("machine", machineID), zap.String("delivery", reliable.DeliveryID))
+			item := reliableIngressItem{frame: reliable}
 			select {
-			case a.terminalInboxIngress <- struct{}{}:
-				go func() {
-					defer func() { <-a.terminalInboxIngress }()
-					if !a.acceptReliableTerminalFrame(machineID, conn, reliable) {
-						conn.close()
-					}
-				}()
+			case <-conn.closed:
+				return false
+			case conn.reliableQ <- item:
+				return true
 			default:
-				a.log.Warn("relay: terminal inbox ingress 并发已满，断开让 daemon 重投",
-					zap.String("machine", machineID))
-				conn.close()
 			}
-			return true
+			if !conn.reliableQWarned {
+				conn.reliableQWarned = true
+				a.log.Warn("relay: 可靠事件入站排队已满，暂停读取", zap.String("machine", machineID))
+			}
+			select {
+			case <-conn.closed:
+				return false
+			case conn.reliableQ <- item:
+				if conn.ws != nil {
+					_ = conn.ws.SetReadDeadline(time.Now().Add(pongWait))
+				}
+				return true
+			}
 		}
 	}
 	return a.hub.dispatchCurrentDaemon(machineID, conn, func() {
