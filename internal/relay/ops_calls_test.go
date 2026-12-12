@@ -289,7 +289,7 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 			useTestWebAuthn(app, fixedIdentityAuthn{identity: Identity{Actor: owner, Kind: credentialDelegated}})
 			agentReply := web.Request(http.MethodPost, approvalPath, confirmation)
 			useTestWebAuthn(app, webAuthn)
-			mcpCheck.NotEqual(t, http.StatusOK, agentReply.Code, agentReply.Body.String())
+			mcpCheck.NotEqual(t, http.StatusOK, agentReply.Code)
 			pending, err := app.opsCalls().get(t.Context(), result.Structured.CallID)
 			mcpCheck.NoError(t, err)
 			mcpCheck.Equal(t, "awaiting_confirmation", pending.Status)
