@@ -64,7 +64,7 @@ watch(() => props.open, (open) => {
   if (!open) return
   form.value = props.bot ? fromBot(props.bot) : blank()
   saving.value = false
-})
+}, { immediate: true })
 const creating = computed(() => !props.bot)
 
 const machine = computed(() => machines.value.find((m) => m.machineId === form.value.machineId))
