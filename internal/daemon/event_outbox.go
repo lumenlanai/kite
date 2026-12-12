@@ -26,6 +26,7 @@ const (
 	daemonEventOutboxFile     = "event-outbox.json"
 	daemonEventOutboxVersion  = 1
 	daemonEventOutboxMaxBytes = 64 << 20
+	eventOutboxMaxInFlight    = 16
 )
 
 // eventOutboxEntry keeps the exact frame that must be retried. DeliveryID and SessionSeq are
@@ -682,6 +683,12 @@ func (o *eventOutbox) nextEligible(epoch uint64, allowRestart bool, allowUsage .
 	if epoch == 0 || len(o.disk.Entries) == 0 {
 		return wire.Frame{}, false
 	}
+	inFlight := 0
+	for _, sent := range o.sentEpoch {
+		if sent == epoch {
+			inFlight++
+		}
+	}
 	// First determine the physical oldest entry of every session. If that entry was already
 	// sent in this epoch, the whole session is blocked until its ACK durably deletes it. Skipping
 	// it and selecting the second entry would let session.done overtake an unacked turn.done at
@@ -701,7 +708,10 @@ func (o *eventOutbox) nextEligible(epoch uint64, allowRestart bool, allowUsage .
 		if entry.Frame.Type == wire.TypeDaemonRestartResult && !allowRestart {
 			continue
 		}
-		if o.sentEpoch[entry.Frame.DeliveryID] != epoch || entry.Frame.Type == wire.TypeDaemonRestartResult && time.Since(o.restartSentAt[entry.Frame.DeliveryID]) >= time.Second {
+		id := entry.Frame.DeliveryID
+		sent := o.sentEpoch[id] == epoch
+		if !sent && inFlight < eventOutboxMaxInFlight ||
+			sent && entry.Frame.Type == wire.TypeDaemonRestartResult && time.Since(o.restartSentAt[id]) >= time.Second {
 			eligible[sessionID] = index
 		}
 	}
@@ -789,6 +799,21 @@ func (o *eventOutbox) Len() int {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return len(o.disk.Entries)
+}
+
+func (o *eventOutbox) hasUsageSummary(native, epoch string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, entry := range o.disk.Entries {
+		if entry.Frame.Type != wire.TypeSessionUsageSummary {
+			continue
+		}
+		var report wire.SessionUsageReport
+		if entry.Frame.Decode(&report) == nil && report.NativeSessionID == native && report.LedgerEpoch == epoch {
+			return true
+		}
+	}
+	return false
 }
 
 func (o *eventOutbox) Has(deliveryID string) bool {

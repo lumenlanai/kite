@@ -100,6 +100,8 @@ type wsConn struct {
 	agentKeyPeer      *ext.AgentKeyPeer
 	agentKeyFrames    chan wire.Frame
 	inputTracePending atomic.Int32
+	reliableQ         chan reliableIngressItem
+	reliableQWarned   bool // only used by the daemon read loop
 	// 无 requestId 的输入失败回执限流：每会话每原因最近一次回出的时刻。只告诉发起这条连接，不广播、不落库。
 	inputNoticeMu sync.Mutex
 	inputNoticeAt map[string]time.Time

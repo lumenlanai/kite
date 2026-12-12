@@ -26,10 +26,17 @@ func TestUsageLedgerFlushFitsWhenEveryWindowIsAlreadyEmpty(t *testing.T) {
 			Aggregate: agg,
 		}
 	}
+	finalID := fmt.Sprintf("native-%02d", usageLedgerMaxSessions-2)
+	final := records[finalID]
+	final.Report.Final = true
+	final.Report.At = final.Report.LastAt
+	final.SummaryQueued = final.Report.Revision
+	finalRevision := final.Report.Revision
 	var written []byte
 	u := &daemonUsageState{
 		disk:    usageLedgerDisk{Version: 1, MachineID: "m", Records: records},
 		dirty:   true,
+		sent:    make(map[string]usageSentState),
 		persist: func(b []byte) error { written = append([]byte(nil), b...); return nil },
 	}
 	if raw, _ := json.Marshal(u.disk); len(raw) <= usageLedgerMaxBytes {
@@ -45,11 +52,21 @@ func TestUsageLedgerFlushFitsWhenEveryWindowIsAlreadyEmpty(t *testing.T) {
 	if _, kept := u.disk.Records["native-00"]; kept {
 		t.Fatal("最久没动的那条应当先腾出")
 	}
-	if _, kept := u.disk.Records[fmt.Sprintf("native-%02d", usageLedgerMaxSessions-2)]; !kept {
+	if _, kept := u.disk.Records[finalID]; !kept {
 		t.Fatal("最近的记录被腾掉了")
 	}
 	if !u.disk.Partial {
 		t.Fatal("腾出过记录，账本却没标 partial")
+	}
+	if final.Report.Revision != finalRevision {
+		t.Fatalf("eviction changed final revision from %d to %d", finalRevision, final.Report.Revision)
+	}
+	link := newDMTestLink(t)
+	link.dmUsage = u
+	u.summaryCap.Store(true)
+	link.flushDMUsage(now)
+	if got := link.currentEventOutbox().Len(); got != 0 {
+		t.Fatalf("eviction caused %d reliable events to be queued again", got)
 	}
 }
 
@@ -80,7 +97,7 @@ func TestWithdrawnUsageCapabilityDoesNotBlockSessionDone(t *testing.T) {
 	if head, ok := box.nextEligible(2, true, true); !ok || head.DeliveryID != first.DeliveryID {
 		t.Fatalf("summary must remain in journal until hello.ack: %+v (%v)", head, ok)
 	}
-	link.onDMHelloAck(wire.HelloAck{OK: true, Caps: []string{wire.CapDaemonEventAck}})
+	link.onDMHelloAck(wire.HelloAck{OK: true})
 	eventually(t, "session.done eligible after capability withdrawal", func() bool {
 		head, ok := box.nextEligible(2, true, link.dmCanSendUsage())
 		return ok && head.Type == wire.TypeSessionDone && head.SessionSeq == first.SessionSeq+1
@@ -93,8 +110,23 @@ func TestWithdrawnUsageCapabilityDoesNotBlockSessionDone(t *testing.T) {
 	link.dmUsage.mu.Lock()
 	record := *link.dmUsage.disk.Records[final.NativeSessionID]
 	link.dmUsage.mu.Unlock()
-	if !record.Rejected || record.Report.Coverage != "partial" || record.Report.Revision != final.Revision+1 {
-		t.Fatalf("withdrawn summary record: rejected=%v report=%+v", record.Rejected, record.Report)
+	if record.Rejected || record.SummaryQueued != 0 || record.Report.Revision != final.Revision || box.Has(first.DeliveryID) {
+		t.Fatalf("withdrawn summary record: rejected=%v queued=%d report=%+v", record.Rejected, record.SummaryQueued, record.Report)
+	}
+	doneHead, _ := box.nextEligible(2, true, false)
+	if err := box.Ack(doneHead.DeliveryID); err != nil {
+		t.Fatal(err)
+	}
+	link.resetDMConnection()
+	link.eventEpoch.Store(3)
+	link.onDMHelloAck(wire.HelloAck{OK: true, Caps: []string{wire.CapDaemonEventAck, wire.CapSessionUsageSummary}})
+	link.flushDMUsage(time.Now().UTC())
+	link.flushDMUsage(time.Now().UTC())
+	requeued, ok := box.nextEligible(3, true, true)
+	var report wire.SessionUsageReport
+	if !ok || requeued.Type != wire.TypeSessionUsageSummary || box.Len() != 1 || requeued.Decode(&report) != nil ||
+		report.Revision != final.Revision || requeued.DeliveryID == first.DeliveryID {
+		t.Fatalf("expected exactly one summary at revision %d after recovery, got %+v, entries=%d", final.Revision, report, box.Len())
 	}
 }
 

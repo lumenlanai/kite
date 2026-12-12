@@ -247,6 +247,7 @@ type App struct {
 	terminalInboxSchedule        atomic.Pointer[schedule.Handle]
 	terminalInboxScheduleStarted atomic.Bool
 	terminalInboxIngress         chan struct{}
+	reliableIngressQueueSize     int
 	terminalInboxWorkerID        string
 	terminalInboxCountsAt        atomic.Int64 // last capacity aggregate (UnixNano); see terminalInboxCountsDue
 	terminalPushOutbox           terminalPushOutbox
@@ -1015,7 +1016,8 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 		workdays:                     cnworkday.Default(),
 		terminalInbox:                terminalInbox,
 		terminalInboxKick:            make(chan struct{}, 1),
-		terminalInboxIngress:         make(chan struct{}, 32),
+		terminalInboxIngress:         make(chan struct{}, reliableIngressGlobalSlots),
+		reliableIngressQueueSize:     256,
 		terminalInboxWorkerID:        uuid.NewString(),
 		terminalPushOutbox:           terminalPushOutbox,
 		terminalPushKick:             make(chan struct{}, 1),

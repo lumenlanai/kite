@@ -135,7 +135,7 @@ func (a *App) acceptInboxUsage(machine string, conn *wsConn, frame wire.Frame) b
 			a.noteUsageContextPressure(sess, u)
 		}
 	}
-	return a.enqueueTerminalEventAck(conn, frame.DeliveryID, accepted, reason)
+	return a.enqueueTerminalEventAck(machine, conn, frame.DeliveryID, accepted, reason)
 }
 func stringsHasTerminalRejection(reason string) bool {
 	return len(reason) >= len(acknowledgedTerminalInboxDeadPrefix) && reason[:len(acknowledgedTerminalInboxDeadPrefix)] == acknowledgedTerminalInboxDeadPrefix
