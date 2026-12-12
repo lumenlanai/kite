@@ -26,7 +26,7 @@ const (
 	daemonEventOutboxFile     = "event-outbox.json"
 	daemonEventOutboxVersion  = 1
 	daemonEventOutboxMaxBytes = 64 << 20
-	eventOutboxMaxInFlight    = 16
+	eventOutboxMaxInFlight    = 64
 )
 
 // eventOutboxEntry keeps the exact frame that must be retried. DeliveryID and SessionSeq are
