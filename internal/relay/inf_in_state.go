@@ -116,11 +116,7 @@ func (a *App) acceptInboxUsage(machine string, conn *wsConn, frame wire.Frame) b
 		return false
 	}
 	if result == terminalInboxConflict {
-		a.metrics.terminalInboxEvents.WithLabelValues("conflict").Inc()
-		a.log.Warn("relay: reliable usage delivery/seq 冲突，拒绝事件",
-			zap.String("machine", machine), zap.String("delivery", frame.DeliveryID),
-			zap.Int64("sessionSeq", frame.SessionSeq))
-		return a.enqueueTerminalEventAck(machine, conn, frame.DeliveryID, false, "delivery_conflict")
+		return false
 	}
 	accepted, reason := true, ""
 	if e.Status == terminalInboxDead {
