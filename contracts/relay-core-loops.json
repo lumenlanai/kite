@@ -202,5 +202,13 @@
     "main.runStorageHistoryImporter",
     "main.runSubscriptionReconciler",
     "main.runTrafficFlusher"
+  ],
+  "scheduled": [
+    {
+      "name": "gr.bots.tick",
+      "every": 15000000000,
+      "scope": 1,
+      "fixedInterval": true
+    }
   ]
 }

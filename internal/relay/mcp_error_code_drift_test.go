@@ -50,6 +50,15 @@ func TestMCPToolDescriptionCodesExistOnServer(t *testing.T) {
 		return func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+token) }
 	}
 	tools := append(listedMCPTools(t, router, bearer(login.AccessToken)), listedMCPTools(t, router, bearer(agentToken))...)
+	var bots int
+	for _, tool := range tools {
+		if sessiontools.BotToolForMethod(tool.Name) != "" {
+			bots++
+		}
+	}
+	if bots != 28 {
+		t.Fatalf("automation tool entries = %d, want 14 user and 14 agent entries", bots)
+	}
 	relaytest.CheckMCPToolDescriptionCodes(t, "solo", tools, ".")
 	raw, err := os.ReadFile("../../scripts/guards/oss-tidy.json")
 	if err != nil {

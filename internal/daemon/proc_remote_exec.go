@@ -288,6 +288,20 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		resp.Error = fmt.Sprintf("unsupported agent %q (vendor %q) for remote delegation", agent, vendor)
 		return resp
 	}
+	if req.ToolProfile == wire.ToolProfileBot || req.PermissionMode == headlessPermissionAutomation {
+		cap := automationCapsFor(vendor)
+		if req.PermissionMode != headlessPermissionAutomation || cap == nil || cap.Carrier != "oneshot" || req.ContextPolicy != "" {
+			resp.Status, resp.ErrorCode = wire.RemoteStatusError, "bot_agent_unsupported"
+			return resp
+		}
+		req.AppMCP, req.AppEnv = nil, nil
+		if !cap.Tools {
+			req.ToolProfile = ""
+		}
+	}
+	if req.MaxBudgetUSD > 0 {
+		resp.UnappliedOptions = append(resp.UnappliedOptions, "maxBudget")
+	}
 	invocation := headless.oneShot
 	promptFailure := func(code string) wire.RemoteAgentResponse {
 		resp.Status = wire.RemoteStatusError
@@ -693,6 +707,8 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 	//
 	// capWriter 的逐行回调不受那个封顶影响，所以在这里边写边抓，多长的事件流都不会丢结果。
 	var streamedFinal string
+	var streamedCost *float64
+	var streamedCostSeen bool
 	var onLine func(string)
 	if reporter != nil || streamed {
 		onLine = func(line string) {
@@ -700,6 +716,10 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 				reporter.onLine(line)
 			}
 			if streamed {
+				if cost, result := claudeResultCost(vendor, line, true); result {
+					streamedCost = cost
+					streamedCostSeen = true
+				}
 				if text, ok := headlessStreamResultLine(vendor, line); ok {
 					streamedFinal = text
 				}
@@ -832,10 +852,16 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		retry := agentExecCmd(childCtx, spec.Bin, commandArgs(argv))
 		retry.Dir, retry.Env = cmd.Dir, envWithPWD(processEnv, cmd.Dir)
 		streamedFinal = ""
+		streamedCost = nil
+		streamedCostSeen = false
 		r = runOnce(retry, nil)
 	}
 	if r.promptError != "" {
 		return promptFailure(r.promptError)
+	}
+	resp.CostUSD = streamedCost
+	if !streamedCostSeen {
+		resp.CostUSD = extractAgentCost(vendor, r.stdout)
 	}
 	if invocation.promptVia == headlessPromptArgv && errors.Is(r.startErr, syscall.E2BIG) {
 		return promptFailure(wire.RemoteAgentErrorPromptTransport)

@@ -183,6 +183,9 @@ type OpsActor struct {
 	SessionID  string `json:"sessionId,omitempty"`
 	ActionID   string `json:"actionId,omitempty"`
 	ActionName string `json:"actionName,omitempty"`
+	BotID      string `json:"botId,omitempty"`
+	RunID      string `json:"runId,omitempty"`
+	RunAt      string `json:"runAt,omitempty"`
 }
 
 type OpsQuote struct {

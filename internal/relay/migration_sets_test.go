@@ -32,6 +32,10 @@ func TestCoreMigrationsAdditiveSince0340(t *testing.T) {
 		"0342_group_messages.sql":    false,
 		"0343_group_files_plans.sql": false,
 		"0344_group_asks.sql":        false,
+		"0345_bots.sql":              false,
+		"0346_bot_runs.sql":          false,
+		"0347_bot_ledger.sql":        false,
+		"0348_account_timezones.sql": false,
 	}
 	literal := regexp.MustCompile(`'(?:''|[^'\\]|\\.)*'|"(?:""|[^"\\]|\\.)*"|` + "`(?:``|[^`])*`")
 	create := regexp.MustCompile(`(?i)^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\b`)
@@ -100,6 +104,7 @@ func TestCoreMigrationSets(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows := make([]migrationSnapshotRow, 0, len(merged))
+	botMigrations := 0
 	for _, file := range merged {
 		raw, err := fs.ReadFile(file.fsys, file.name)
 		if err != nil {
@@ -107,6 +112,16 @@ func TestCoreMigrationSets(t *testing.T) {
 		}
 		sum := sha256.Sum256(raw)
 		rows = append(rows, migrationSnapshotRow{Set: file.set, Name: file.name, SHA256: hex.EncodeToString(sum[:])})
+		switch file.name {
+		case "0345_bots.sql", "0346_bot_runs.sql", "0347_bot_ledger.sql", "0348_account_timezones.sql":
+			botMigrations++
+			if file.set != "core" {
+				t.Errorf("automation migration %s belongs to %q", file.name, file.set)
+			}
+		}
+	}
+	if botMigrations != 4 {
+		t.Fatalf("automation migrations = %d, want 4", botMigrations)
 	}
 	writeSnapshot(t, "../../contracts/relay-core-migrations.json", "UPDATE_RELAY_MIGRATIONS", rows)
 	for _, plugin := range composeSolo() {

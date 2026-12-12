@@ -196,6 +196,13 @@ func headlessReadOnlyIsBestEffort(vendor, mode string) bool {
 // headlessPermissionArgs 返回 CLI 指定权限档的 argv 与环境变量。
 // 无法映射权限档时返回失败，避免 CLI 使用未请求的默认档。
 func headlessPermissionArgs(vendor, mode string) ([]string, []string, bool) {
+	if mode == headlessPermissionAutomation {
+		form, ok := automationPermission(vendor)
+		if !ok {
+			return nil, nil, false
+		}
+		return append([]string(nil), form.args...), append([]string(nil), form.env...), true
+	}
 	spec := agentRows[vendor].headless
 	if spec == nil {
 		return nil, nil, false

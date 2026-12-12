@@ -64,6 +64,9 @@ func (a *App) purgeGroupOwner(ctx context.Context, owner string) error {
 			"DELETE FROM kite_group_files WHERE owner=?", "DELETE FROM kite_group_topics WHERE owner=?",
 			"DELETE FROM kite_group_members WHERE owner=?", "DELETE FROM kite_groups WHERE owner=?",
 			"DELETE FROM kite_project_plans WHERE owner=?",
+			"DELETE FROM kite_bot_runs WHERE owner=?", "DELETE FROM kite_bot_months WHERE owner=?",
+			"DELETE FROM kite_bot_event_cursors WHERE owner=?", "DELETE FROM kite_bots WHERE owner=?",
+			"DELETE FROM kite_account_timezones WHERE owner=?",
 		} {
 			if _, err := tx.ExecContext(ctx, q, owner); err != nil {
 				return err
@@ -73,6 +76,9 @@ func (a *App) purgeGroupOwner(ctx context.Context, owner string) error {
 			return err
 		}
 	} else {
+		if a.bots != nil {
+			a.bots.purgeMemoryOwner(owner)
+		}
 		a.groups.store.mu.Lock()
 		for id, g := range a.groups.store.groups {
 			if g.Owner == owner {
@@ -93,7 +99,7 @@ func (a *App) purgeGroupOwner(ctx context.Context, owner string) error {
 	if a.groupObjects.store == nil {
 		return nil
 	}
-	for _, kind := range []string{"groups", "plans"} {
+	for _, kind := range []string{"groups", "plans", "bots"} {
 		prefix := archivestore.UserKey(owner, kind) + "/"
 		for after := ""; ; {
 			items, next, err := a.groupObjects.store.List(ctx, prefix, after, 1000)
@@ -115,6 +121,7 @@ func (a *App) purgeGroupOwner(ctx context.Context, owner string) error {
 }
 
 func (a *App) groupSweepOrphanObjects(ctx context.Context) {
+	a.retainBots(ctx)
 	if a.groupObjects.store == nil {
 		return
 	}

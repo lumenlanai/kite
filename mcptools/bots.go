@@ -1,0 +1,120 @@
+package sessiontools
+
+import "github.com/lumenlanai/kite/wire"
+
+const (
+	BotList       = "kite_bot_list"
+	BotGet        = "kite_bot_get"
+	BotOptions    = "kite_bot_options"
+	BotCreate     = "kite_bot_create"
+	BotUpdate     = "kite_bot_update"
+	BotPause      = "kite_bot_pause"
+	BotResume     = "kite_bot_resume"
+	BotTry        = "kite_bot_try"
+	BotDelete     = "kite_bot_delete"
+	BotListRuns   = "kite_bot_list_runs"
+	BotGetRun     = "kite_bot_get_run"
+	BotReadResult = "kite_bot_read_result"
+	BotFollowUp   = "kite_bot_follow_up"
+	SetTimezone   = "kite_set_timezone"
+	BotPost       = "kite_bot_post"
+)
+
+func botToolDefinition(name, description string, properties map[string]any, required ...string) Tool {
+	a := Mutating()
+	if BotToolReadOnly(name) {
+		a = ReadOnly()
+	}
+	return Tool{Name: name, Description: description, Annotations: a, InputSchema: map[string]any{
+		"type": "object", "properties": properties, "required": append([]string{}, required...), "additionalProperties": false,
+	}}
+}
+
+func BotTools() []Tool {
+	str := func(n int) map[string]any { return map[string]any{"type": "string", "maxLength": n} }
+	integer := func() map[string]any { return map[string]any{"type": "integer", "minimum": 0} }
+	enum := func(values ...string) map[string]any { return map[string]any{"type": "string", "enum": values} }
+	boolean := map[string]any{"type": "boolean"}
+	object := func(p map[string]any) map[string]any {
+		return map[string]any{"type": "object", "properties": p, "additionalProperties": false}
+	}
+	configuration := func() map[string]any {
+		return map[string]any{
+			"name": str(80), "brief": str(65536), "machineId": str(160), "agent": str(64), "model": str(120),
+			"effort": str(16), "workdir": str(512), "offline": enum("skip", "catch_up"),
+			"services": map[string]any{"type": "array", "items": str(160)},
+			"triggers": map[string]any{"type": "array", "minItems": 1, "maxItems": 4, "items": object(map[string]any{
+				"kind": enum("daily", "weekly", "interval", "once", "event"), "time": str(5), "weekdays": map[string]any{
+					"type": "array", "maxItems": 7, "items": map[string]any{"type": "integer", "minimum": 1, "maximum": 7},
+				},
+				"everyMinutes": map[string]any{"type": "integer", "minimum": 60, "maximum": 1440},
+				"at":           str(16), "event": enum("group_mention", "session_waiting", "session_ended", "review_requested", "ci_failed", "session_stalled"),
+				"groupId": str(40), "taskId": str(64),
+			})},
+			"deliver": object(map[string]any{"groupId": str(40), "decide": boolean, "notify": boolean}),
+			"limits":  object(map[string]any{"runUsdMicros": integer(), "monthUsdMicros": integer(), "runMinutes": integer(), "monthRuns": integer()}),
+		}
+	}
+	bot := func() map[string]any { return map[string]any{"botId": str(40)} }
+	run := func() map[string]any { return map[string]any{"botId": str(40), "runId": str(40)} }
+	create, update := configuration(), configuration()
+	create["idemKey"] = str(160)
+	update["botId"], update["rev"] = str(40), integer()
+	configCodes := CodeBotInvalid + ", " + CodeBotEventUnknown + ", " + CodeBotMachineUnknown + ", " +
+		CodeBotAgentUnsupported + ", " + CodeBotGroupNotMember
+	return []Tool{
+		botToolDefinition(BotList, "List the account’s automations.", map[string]any{}),
+		botToolDefinition(BotGet, "Read an automation. "+CodeBotNotFound+".", bot(), "botId"),
+		botToolDefinition(BotOptions, "List available computers, agents, models, services, groups, events and the account timezone.", map[string]any{}),
+		botToolDefinition(BotCreate, "Create an automation from an explicit schedule or event and a fixed computer. "+configCodes+", "+CodeBotTooMany+".",
+			create, "name", "brief", "triggers", "machineId", "agent", "workdir", "deliver"),
+		botToolDefinition(BotUpdate, "Replace an automation configuration using its current revision. "+configCodes+", "+CodeBotRevConflict+".",
+			update, "botId", "rev", "name", "brief", "triggers", "machineId", "agent", "workdir", "deliver"),
+		botToolDefinition(BotPause, "Pause an automation and skip future triggers while paused.", bot(), "botId"),
+		botToolDefinition(BotResume, "Resume an automation from its next scheduled time. "+CodeBotOverLimit+".", bot(), "botId"),
+		botToolDefinition(BotTry, "Run once with the configured limits. The run counts toward monthly cost and runs. "+CodeBotBusy+", "+
+			CodeBotPaused+", "+CodeBotMachineOffline+", "+CodeBotMachineOutdated+", "+CodeBotLimitReached+".",
+			map[string]any{"botId": str(40), "idemKey": str(116)}, "botId"),
+		botToolDefinition(BotDelete, "Preview deletion with botId. After the user agrees, use the returned confirmationToken. A replay returns the first result. invalid_confirmation, confirmation_in_progress, request_unavailable.",
+			map[string]any{"botId": str(40), "confirmationToken": str(160)}),
+		botToolDefinition(BotListRuns, "List an automation’s runs, newest first. Pass nextBefore as before for the next page.",
+			map[string]any{"botId": str(40), "before": str(200), "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 50}}, "botId"),
+		botToolDefinition(BotGetRun, "Read a run, its result, and its user confirmations. The blocked list can report ops_pending_limit or mcp_attended_required.", run(), "botId", "runId"),
+		botToolDefinition(BotReadResult, "Read the full result of an automation run.", run(), "botId", "runId"),
+		botToolDefinition(BotFollowUp, "Continue a finished run in an attended conversation. "+CodeBotRunNotFinished+".", run(), "botId", "runId"),
+		botToolDefinition(SetTimezone, "Set the IANA account timezone. A browser suggestion only applies if the account has no timezone.",
+			map[string]any{"tz": str(64), "source": enum("user", "browser")}, "tz"),
+	}
+}
+
+func BotPostTool() Tool {
+	return botToolDefinition(BotPost, "Post to this automation’s configured group. "+CodeBotToolNotAllowed+", "+CodeBotGroupTopicClosed+".",
+		map[string]any{"text": map[string]any{"type": "string", "maxLength": 65536}, "idemKey": map[string]any{"type": "string", "maxLength": 100}}, "text")
+}
+
+func BotToolForMethod(name string) string {
+	switch name {
+	case BotList, BotGet, BotOptions, BotCreate, BotUpdate, BotPause, BotResume, BotTry, BotDelete,
+		BotListRuns, BotGetRun, BotReadResult, BotFollowUp, SetTimezone, BotPost:
+		return name
+	}
+	return ""
+}
+
+func BotToolReadOnly(name string) bool {
+	switch name {
+	case BotList, BotGet, BotOptions, BotListRuns, BotGetRun, BotReadResult:
+		return true
+	}
+	return false
+}
+
+// BotToolAllowlist is shared by the relay and daemon tool boundaries.
+var BotToolAllowlist = map[string]bool{
+	List: true, Get: true, ListHistory: true, SearchHistory: true, ReadConversation: true, ListConversationUtterances: true,
+	FindAction: true, GetActionResumePack: true, ReadActionDoc: true, ListActionFiles: true, ListActionLog: true, ListActionTodos: true,
+	GroupGet: true, GroupReadMessages: true, GroupReadFile: true,
+	MemoryOverview: true, MemorySearch: true, "kite_lookup_workspace": true, "kite_list_workspaces": true,
+	BotGet: true, BotListRuns: true, BotGetRun: true, BotReadResult: true, BotPost: true,
+	wire.MethodMCPServicesList: true, wire.MethodMCPServicesCall: true,
+}

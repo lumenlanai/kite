@@ -105,14 +105,18 @@ func sanitizeACPText(value string, limit int) string {
 }
 
 // kiteACPMCPServers 生成 ACP session/new 的 mcpServers：会话密钥只放 server 的 env，绝不进 args（argv，ps 可见）。
-func kiteACPMCPServers(socket, daemonBin, sessionID, sessionKey string) []map[string]any {
+func kiteACPMCPServers(socket, daemonBin, sessionID, sessionKey string, profiles ...string) []map[string]any {
 	env := []map[string]string{}
 	if sessionKey != "" {
 		env = append(env, map[string]string{"name": mcpSessionKeyEnv, "value": sessionKey})
 	}
+	args := []string{"mcp-stdio", "--socket", socket, "--session", sessionID}
+	if len(profiles) != 0 && profiles[0] != "" {
+		args = append(args, "--profile", profiles[0])
+	}
 	return []map[string]any{{
 		"name": mcpServerName, "command": daemonBin,
-		"args": []string{"mcp-stdio", "--socket", socket, "--session", sessionID},
+		"args": args,
 		"env":  env,
 	}}
 }

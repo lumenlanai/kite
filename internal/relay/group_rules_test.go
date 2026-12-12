@@ -291,6 +291,43 @@ func TestGroupControlRoundsBudgetPause(t *testing.T) {
 }
 
 func TestGroupMentionBroadcastAndLengthLimit(t *testing.T) {
+	t.Run("automation mentions", func(t *testing.T) {
+		a, api, _, _ := botTestApp(t, "2026-12-14T08:20:00Z")
+		for _, sid := range []string{"s-mention-a", "s-mention-b"} {
+			seedTUISession(t, a, "m-bot", sid, "claude-code")
+		}
+		g := api.create("s-mention-a", "s-mention-b")
+		b := botTestCreate(t, api, "Mentioned automation", wire.BotTrigger{Kind: "event", Event: "group_mention", GroupID: g.GroupID},
+			"skip", wire.BotLimits{}, wire.BotDelivery{GroupID: g.GroupID})
+		row, err := a.bots.get(t.Context(), groupTestOwner, b.BotID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state, err := a.groups.store.get(t.Context(), groupTestOwner, g.GroupID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, member := range groupMemberTargets(state, "") {
+			if member.ID == row.GroupMemberID {
+				t.Fatal("automation is an ask target")
+			}
+		}
+		author := groupCaller{Owner: groupTestOwner}
+		if _, _, err := a.groupSay(t.Context(), author, g.GroupID, groupSayInput{Text: "Broadcast", ToAll: true}, false); err != nil {
+			t.Fatal(err)
+		}
+		if runs := botTestRuns(t, a, b.BotID); len(runs) != 0 {
+			t.Fatalf("broadcast fired an automation: %+v", runs)
+		}
+		msg, _, err := a.groupSay(t.Context(), author, g.GroupID, groupSayInput{Text: "Please summarize", Mentions: []string{row.GroupMemberID}}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runs := botTestRuns(t, a, b.BotID)
+		if len(runs) != 1 || runs[0].SlotKey != fmt.Sprintf("gm:%s:%d", g.GroupID, msg.Seq) || runs[0].Event != "group_mention" {
+			t.Fatalf("automation mention runs = %+v", runs)
+		}
+	})
 	t.Run("claims_only_the_turn_opened_by_its_delivery", func(t *testing.T) {
 		app := newTestApp()
 		go app.runGroupWorker(t.Context())

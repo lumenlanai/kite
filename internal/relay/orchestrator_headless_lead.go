@@ -133,6 +133,7 @@ const (
 // 这个结构把它摆到台面上：谁发起的、在哪台机、哪家 agent、为什么跑、跑了多久、还剩多少预算。
 // 字段只放**用户判断「该不该停它」所需**的那些；工作区路径、提示词正文与凭据不在其中。
 type HeadlessCall struct {
+	BotRunID    string `json:"-"`
 	ID          string `json:"id"`
 	Owner       string `json:"-"`
 	ProjectID   string `json:"projectId,omitempty"`
@@ -276,6 +277,7 @@ func truncateRunes(text string, limit int) string {
 const (
 	HeadlessKindLead   = "lead"
 	HeadlessKindWorker = "worker"
+	HeadlessKindBot    = "bot"
 )
 
 // headlessStoppedMessage 是用户停止时交回的那句话。它会一路走到调用方的进度事件里，
@@ -448,6 +450,21 @@ func (r *headlessLeadRouter) deliver(response wire.RemoteAgentResponse) bool {
 	r.settle(settled)
 	entry.ch <- response
 	return true
+}
+
+func (r *headlessLeadRouter) failBotMachine(machine string) {
+	r.mu.Lock()
+	var calls []string
+	for id, entry := range r.pending {
+		if entry.call.Kind == HeadlessKindBot && entry.call.MachineID == machine {
+			calls = append(calls, id)
+		}
+	}
+	r.mu.Unlock()
+	for _, id := range calls {
+		r.deliver(wire.RemoteAgentResponse{ReqID: id, TargetMachineID: machine, Status: wire.RemoteStatusError,
+			ErrorCode: "bot_daemon_lost"})
+	}
 }
 
 // list 返回该 owner 名下所有在跑的一次性调用，按起始时间从新到旧。
@@ -788,6 +805,8 @@ func isHeadlessLeadReqID(reqID string) bool {
 }
 
 type headlessLeadCall struct {
+	BotRunID     string
+	MaxBudgetUSD float64
 	PreloadTools []string
 	Owner        string
 	ProjectID    string
@@ -852,9 +871,12 @@ type headlessLeadCall struct {
 }
 
 type headlessLeadResult struct {
-	Raw      string
-	Attempts int
-	Duration time.Duration
+	CostUSD   *float64
+	Status    string
+	ErrorCode string
+	Raw       string
+	Attempts  int
+	Duration  time.Duration
 	// BodyReceived 只回答目标进程有没有交回任何正文；正文内容不进入持久回执。
 	BodyReceived bool
 	// SchemaDropped 说明这一次是**去掉 schema 之后**才跑成的（见 callHeadlessLead 的降级）。
@@ -944,6 +966,7 @@ func (a *App) callHeadlessLead(
 	}
 	// 「这一项没生效」要能活到函数的每一个出口，包括循环之外那个兜底返回。
 	var lastUnapplied []string
+	var response wire.RemoteAgentResponse
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		prompt := basePrompt
 		if attempt > 1 && lastErr != nil {
@@ -951,7 +974,8 @@ func (a *App) callHeadlessLead(
 			prompt = basePrompt + "\n\n上一次的回复没能按要求的结构给出（" + lastErr.Error() +
 				"）。请只输出符合要求的那一个 JSON 对象，不要附加任何解释文字。"
 		}
-		raw, unapplied, err := a.invokeHeadlessLeadOnce(ctx, call, prompt)
+		response = wire.RemoteAgentResponse{}
+		raw, unapplied, err := a.invokeHeadlessLeadOnce(ctx, call, prompt, &response)
 		lastRaw = raw
 		if len(unapplied) > 0 {
 			lastUnapplied = unapplied
@@ -986,6 +1010,7 @@ func (a *App) callHeadlessLead(
 			return headlessLeadResult{
 				Raw: lastRaw, Attempts: attempt, Duration: time.Since(started), SchemaDropped: schemaDropped,
 				UnappliedOptions: unapplied, BodyReceived: bodyReceived,
+				CostUSD: response.CostUSD, Status: response.Status, ErrorCode: response.ErrorCode,
 			}, err
 		}
 		if call.Validate != nil {
@@ -1009,6 +1034,7 @@ func (a *App) callHeadlessLead(
 		return headlessLeadResult{
 			Raw: raw, Attempts: attempt, Duration: time.Since(started), SchemaDropped: schemaDropped,
 			UnappliedOptions: unapplied, BodyReceived: bodyReceived,
+			CostUSD: response.CostUSD, Status: response.Status, ErrorCode: response.ErrorCode,
 		}, nil
 	}
 	return headlessLeadResult{
@@ -1071,6 +1097,7 @@ func (a *App) invokeHeadlessLeadOnce(
 	ctx context.Context,
 	call headlessLeadCall,
 	prompt string,
+	received *wire.RemoteAgentResponse,
 ) (string, []string, error) {
 	if code := a.checkAgentLaunch(call.Owner, call.MachineID, call.Agent, true, true); code != "" {
 		return "", nil, errors.New(code)
@@ -1126,7 +1153,8 @@ func (a *App) invokeHeadlessLeadOnce(
 	reqID := headlessLeadReqPrefix + uuid.NewString()
 	ch, ok := a.headlessLeadReqs.register(reqID, HeadlessCall{
 		Owner: call.Owner, ProjectID: call.ProjectID, WorkOrderID: call.WorkOrderID,
-		Kind: kind, Purpose: call.Purpose,
+		BotRunID: call.BotRunID,
+		Kind:     kind, Purpose: call.Purpose,
 		Title: call.Title, MachineID: call.MachineID, Agent: call.Agent,
 		Attempt: call.Attempt, PrevReason: call.PrevReason,
 		ExecutionID: call.ExecutionID,
@@ -1162,6 +1190,7 @@ func (a *App) invokeHeadlessLeadOnce(
 		Agent: call.Agent, Workdir: call.Workspace, Prompt: prompt,
 		MaxRuntimeSeconds: int64(timeout / time.Second),
 		OutputSchema:      call.Schema,
+		MaxBudgetUSD:      call.MaxBudgetUSD,
 		Model:             strings.TrimSpace(call.Model),
 		Effort:            strings.TrimSpace(call.Effort),
 		// 工作区策略随请求下去，目标机据此设限——不带的话它无从判断。
@@ -1187,6 +1216,13 @@ func (a *App) invokeHeadlessLeadOnce(
 	attemptCtx, cancelAttempt := context.WithTimeout(ctx, timeout+15*time.Second)
 	defer cancelAttempt()
 	a.headlessLeadReqs.runtimeRetryDeadline(reqID, time.Now().Add(timeout))
+	if kind == HeadlessKindBot {
+		if _, changed, err := a.bots.casRun(ctx, call.Owner, call.BotRunID, "running", "running", func(r *botRunRow) {
+			r.ReqID = reqID
+		}); err != nil || !changed {
+			return "", nil, errHeadlessLeadUnavailable
+		}
+	}
 	if err := a.sendHeadlessFrame(call.Owner, call.MachineID, frame); err != nil {
 		return "", nil, err
 	}
@@ -1201,6 +1237,7 @@ func (a *App) invokeHeadlessLeadOnce(
 	if waitErr != nil {
 		return "", nil, waitErr
 	}
+	*received = response
 	{
 		if response.Status != wire.RemoteStatusOK {
 			// 失败也要把「这一项没生效」带出去。
@@ -1315,6 +1352,8 @@ func leadToolProfile(kind, contextPolicy string) string {
 		return wire.ToolProfileMemory
 	case HeadlessKindWorker:
 		return wire.ToolProfileWorker
+	case HeadlessKindBot:
+		return wire.ToolProfileBot
 	}
 	return ""
 }

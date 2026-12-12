@@ -20,6 +20,22 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
+func TestExtractAgentCostClaudeJSONAndStream(t *testing.T) {
+	const single = `{"type":"result","subtype":"success","result":"OK","total_cost_usd":0.0213}`
+	const stream = `{"type":"system","subtype":"init"}
+{"type":"result","result":"preliminary","total_cost_usd":0.003}
+{"type":"assistant","message":{"content":[{"type":"text","text":"OK"}]}}
+{"type":"result","subtype":"success","result":"OK","total_cost_usd":0.0213}`
+	for _, sample := range []string{single, stream} {
+		if cost := extractAgentCost("claude-code", sample); cost == nil || *cost != 0.0213 {
+			t.Fatalf("Claude cost = %v, want 0.0213", cost)
+		}
+		if cost := extractAgentCost("codex", sample); cost != nil {
+			t.Fatalf("Codex reported unexpected cost %v", *cost)
+		}
+	}
+}
+
 // 使用真实子进程测试跨机委派的发起与执行。
 // Unix-tagged：用真 `sh -c` + syscall.Kill 验组杀收割（win-build 门只编译不跑测，go test 在 Linux 跑）。
 

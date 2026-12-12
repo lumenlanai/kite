@@ -15,4 +15,14 @@ func init() {
 		dbpolicy.Register(dbpolicy.Table{Name: table.name, Class: dbpolicy.Direct, Home: "gr",
 			Reason: dbpolicy.StateMachine, Note: table.note, Retention: "Deleted with the account."})
 	}
+	for _, table := range []struct{ name, note, retention string }{
+		{"kite_bots", "Automation configuration and active run.", "Deleted with the account or 30 days after soft deletion."},
+		{"kite_bot_runs", "Automation run states and delivery receipts.", "90 天"},
+		{"kite_bot_months", "Automation monthly usage.", "Deleted with the account."},
+		{"kite_bot_event_cursors", "Automation event scan progress.", "Deleted with the account."},
+		{"kite_account_timezones", "Account timezone for automation schedules.", "Deleted with the account."},
+	} {
+		dbpolicy.Register(dbpolicy.Table{Name: table.name, Class: dbpolicy.Direct, Home: "gr",
+			Reason: dbpolicy.StateMachine, Note: table.note, Retention: table.retention})
+	}
 }

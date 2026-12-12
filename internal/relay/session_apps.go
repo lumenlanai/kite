@@ -17,11 +17,13 @@ func (a *App) handleSessionAppsRequest(machineID string, f wire.Frame) {
 	resp := wire.SessionAppsResponse{ReqID: req.ReqID, SessionID: req.SessionID, Unavailable: true}
 	owner, kind := "", ""
 	if sess, ok := a.sessions.Get(req.SessionID); ok && sess.MachineID == machineID {
-		owner, _ = sessionActionOwner(sess, func(id string) (string, bool, error) { return lookupMachineOwner(a.authn, id) }, a.machineVisibleToChecked)
-		kind = sess.Kind
+		if sess.Purpose != wire.SessionPurposeAutomation {
+			owner, _ = sessionActionOwner(sess, func(id string) (string, bool, error) { return lookupMachineOwner(a.authn, id) }, a.machineVisibleToChecked)
+			kind = sess.Kind
+		}
 	} else if call, ok := a.headlessLeadReqs.activeCall(req.SessionID); ok && call.MachineID == machineID {
 		machineOwner, owned, err := lookupMachineOwner(a.authn, machineID)
-		if err == nil && owned && machineOwner == call.Owner {
+		if err == nil && owned && machineOwner == call.Owner && call.Kind != HeadlessKindBot {
 			owner = call.Owner
 		}
 	}
