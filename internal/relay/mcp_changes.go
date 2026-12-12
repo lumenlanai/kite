@@ -153,7 +153,7 @@ func mcpManagementError(err error, method string, en bool) (code, next string, d
 	if message := mcpCheckMessage(code, en, problem, true); message != "" {
 		next = message
 	}
-	return code, next, problem.response(next)
+	return code, next, problem.response(next, en)
 }
 
 func isMCPChangeRef(id string) bool {
