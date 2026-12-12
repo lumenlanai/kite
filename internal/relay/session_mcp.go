@@ -138,7 +138,6 @@ func (a *App) postSessionMCP(c *gin.Context) {
 			if a.hasTeamPolicy() && !sessiontools.IsMCPManagementSurface(list[i].Name) {
 				list[i] = sessiontools.TeamSurfaceTool(list[i])
 			}
-			list[i] = a.presentSkillTool(list[i])
 			risk := ""
 			bare := strings.TrimPrefix(list[i].Name, "kite_")
 			if strings.HasPrefix(bare, "remove_") || strings.HasPrefix(bare, "delete_") || bare == "close_session" {
