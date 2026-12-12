@@ -20,63 +20,63 @@ const dur = computed(() => {
 })
 const cost = computed(() => {
   const c = props.run?.costUsd
-  if (c === null) return b('bots.run.costNoneHint')
+  if (c === null) return b('automations.run.costNoneHint')
   return c === undefined ? '—' : `$${c.toFixed(2)}`
 })
-const source = computed(() => (props.run ? (props.run.sourceDetail ? `${b(`bots.run.source.${props.run.source}`)} · ${props.run.sourceDetail}` : b(`bots.run.source.${props.run.source}`)) : ''))
+const source = computed(() => (props.run ? (props.run.sourceDetail ? `${b(`automations.run.source.${props.run.source}`)} · ${props.run.sourceDetail}` : b(`automations.run.source.${props.run.source}`)) : ''))
 const result = computed(() => {
   const r = props.run
   if (!r) return ''
-  const head = b(`bots.run.state.${r.state}`)
-  if (r.state === 'retrying') return `${head} · ${r.reason ?? ''} · ${b('bots.run.retryIn', { min: r.retryInMin ?? 0, n: r.attempt + 1, max: r.maxAttempts })}`
-  if (r.state === 'done' && r.attempt > 1) return `${head} · ${b('bots.run.attempt', { n: r.attempt })}`
+  const head = b(`automations.run.state.${r.state}`)
+  if (r.state === 'retrying') return `${head} · ${r.reason ?? ''} · ${b('automations.run.retryIn', { min: r.retryInMin ?? 0, n: r.attempt + 1, max: r.maxAttempts })}`
+  if (r.state === 'done' && r.attempt > 1) return `${head} · ${b('automations.run.attempt', { n: r.attempt })}`
   return r.reason ? `${head} · ${r.reason}` : head
 })
 const inGroup = computed(() => !!props.run?.summary && !!props.bot?.deliver.group && props.run.deliveredTo?.some((x) => x.includes(props.bot!.deliver.group!)))
 </script>
 
 <template>
-  <GroupModal :open="!!run" :title="bot ? `${bot.name} · ${b('bots.runDlg.title')}` : b('bots.runDlg.title')" wide @close="emit('close')">
+  <GroupModal :open="!!run" :title="bot ? `${bot.name} · ${b('automations.runDlg.title')}` : b('automations.runDlg.title')" wide @close="emit('close')">
     <div v-if="run" class="rd" data-testid="bot-run-dialog">
       <dl class="rd-kv">
-        <dt>{{ b('bots.runDlg.source') }}</dt><dd>{{ source }}</dd>
-        <dt>{{ b('bots.runDlg.at') }}</dt><dd>{{ at }}</dd>
-        <dt>{{ b('bots.runDlg.dur') }}</dt><dd>{{ dur }}</dd>
-        <dt>{{ b('bots.runDlg.cost') }}</dt><dd>{{ cost }}</dd>
-        <dt>{{ b('bots.runDlg.result') }}</dt><dd :class="{ 'wb-bad': run.state === 'failed' }">{{ result }}</dd>
-        <template v-if="run.deliveredTo?.length"><dt>{{ b('bots.runDlg.deliveredTo') }}</dt><dd>{{ run.deliveredTo.join(locale === 'zh' ? '、' : ', ') }}</dd></template>
+        <dt>{{ b('automations.runDlg.source') }}</dt><dd>{{ source }}</dd>
+        <dt>{{ b('automations.runDlg.at') }}</dt><dd>{{ at }}</dd>
+        <dt>{{ b('automations.runDlg.dur') }}</dt><dd>{{ dur }}</dd>
+        <dt>{{ b('automations.runDlg.cost') }}</dt><dd>{{ cost }}</dd>
+        <dt>{{ b('automations.runDlg.result') }}</dt><dd :class="{ 'wb-bad': run.state === 'failed' }">{{ result }}</dd>
+        <template v-if="run.deliveredTo?.length"><dt>{{ b('automations.runDlg.deliveredTo') }}</dt><dd>{{ run.deliveredTo.join(locale === 'zh' ? '、' : ', ') }}</dd></template>
       </dl>
       <p v-if="run.summary" class="rd-summary">{{ run.summary }}</p>
       <p v-if="run.file" class="rd-file">
-        <span class="wb-ico" style="--src: url(/icons/wb/doc.svg)" aria-hidden="true"></span>{{ b('bots.runDlg.file') }}：{{ run.file }}
-        <button type="button" class="wb-btn">{{ b('bots.runDlg.openFile') }}</button>
+        <span class="wb-ico" style="--src: url(/icons/wb/doc.svg)" aria-hidden="true"></span>{{ b('automations.runDlg.file') }}：{{ run.file }}
+        <button type="button" class="wb-btn">{{ b('automations.runDlg.openFile') }}</button>
       </p>
       <section v-if="run.confirms?.length" class="rd-sec">
-        <p class="rd-h">{{ b('bots.runDlg.confirms') }}</p>
+        <p class="rd-h">{{ b('automations.runDlg.confirms') }}</p>
         <ul class="rd-list">
           <li v-for="(c, i) in run.confirms" :key="i">
             <span>{{ c.title }}</span>
-            <span class="wb-tag" :class="{ warn: c.state === 'pending', ok: c.state === 'approved' }">{{ b(`bots.runDlg.confirm.${c.state}`) }}</span>
+            <span class="wb-tag" :class="{ warn: c.state === 'pending', ok: c.state === 'approved' }">{{ b(`automations.runDlg.confirm.${c.state}`) }}</span>
           </li>
         </ul>
       </section>
       <section v-if="run.notApplied?.length" class="rd-sec">
-        <p class="rd-h">{{ b('bots.runDlg.notApplied') }}</p>
+        <p class="rd-h">{{ b('automations.runDlg.notApplied') }}</p>
         <ul class="rd-list rd-plain"><li v-for="(x, i) in run.notApplied" :key="i">{{ x }}</li></ul>
       </section>
       <section v-if="inGroup" class="rd-sec">
-        <p class="rd-h">{{ b('bots.runDlg.inGroup') }}</p>
+        <p class="rd-h">{{ b('automations.runDlg.inGroup') }}</p>
         <div class="rd-msg">
           <span class="rd-ava"><span class="wb-ico" style="--src: url(/icons/wb/bot.svg)" aria-hidden="true"></span></span>
           <div class="rd-bubble">
-            <p class="rd-who"><b>{{ bot?.name }}</b><span class="rd-badge">{{ b('bots.runDlg.botBadge') }}</span><span>{{ bot?.machineName }}</span></p>
+            <p class="rd-who"><b>{{ bot?.name }}</b><span class="rd-badge">{{ b('automations.runDlg.badge') }}</span><span>{{ bot?.machineName }}</span></p>
             <p class="rd-text">{{ run.summary }}<template v-if="run.file"><br /><a href="#" @click.prevent>{{ run.file }}</a></template></p>
           </div>
         </div>
       </section>
     </div>
     <template #actions>
-      <button type="button" class="wb-btn" @click="emit('close')">{{ b('bots.runDlg.close') }}</button>
+      <button type="button" class="wb-btn" @click="emit('close')">{{ b('automations.runDlg.close') }}</button>
     </template>
   </GroupModal>
 </template>

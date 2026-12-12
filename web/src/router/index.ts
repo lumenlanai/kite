@@ -70,7 +70,7 @@ export function createKiteRouter(plugins: KitePlugin[]): Router {
     { path: '/actions', name: 'actions', component: () => import('../views/ActionCenterView.vue') },
     // 知识区分记忆和项目文档两个标签页。旧地址由 legacyRedirects.ts 重定向。
     { path: '/knowledge', name: 'knowledge', component: () => import('../views/KnowledgeView.vue') },
-    { path: '/bots', name: 'bots', component: () => import('../views/BotsView.vue') },
+    { path: '/automations', name: 'automations', component: () => import('../views/BotsView.vue') },
     // 运维：各家云与服务的费用 / 资源 / 操作记录。入口由 /v1/features 的 ops 决定（顶栏），名字与位置见 components/ops/opsEntry.ts。
     { path: '/ops', name: 'ops', component: () => import('../views/OpsView.vue') },
     { path: '/trust', name: 'trust', component: () => import('../views/SecurityHubView.vue') },

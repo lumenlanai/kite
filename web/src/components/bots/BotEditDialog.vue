@@ -33,13 +33,13 @@ watch(() => props.open, (open) => {
 const creating = computed(() => !props.bot)
 const agentCost = computed(() => mockAgents.find((a) => a.value === form.value.agent)?.cost ?? false)
 const agentName = computed(() => mockAgents.find((a) => a.value === form.value.agent)?.label ?? form.value.agent)
-const kindOptions = KINDS.map((k) => ({ value: k, label: b(`bots.form.kind.${k}`) }))
-const eventOptions = EVENTS.map((e) => ({ value: e, label: b(`bots.trig.ev.${e}`, { scope: e === 'group_mention' ? '…' : b('bots.trig.scope.anySession') }) }))
+const kindOptions = KINDS.map((k) => ({ value: k, label: b(`automations.form.kind.${k}`) }))
+const eventOptions = EVENTS.map((e) => ({ value: e, label: b(`automations.trig.ev.${e}`, { scope: e === 'group_mention' ? '…' : b('automations.trig.scope.anySession') }) }))
 const scopeOptions = (ev?: EventKind) => (ev === 'group_mention'
   ? mockGroups().map((g) => ({ value: g, label: g }))
-  : [{ value: '', label: b('bots.trig.scope.anySession') }, { value: '开箱', label: b('bots.trig.scope.session', { name: '开箱' }) }, { value: '牵线', label: b('bots.trig.scope.session', { name: '牵线' }) }])
+  : [{ value: '', label: b('automations.trig.scope.anySession') }, { value: '开箱', label: b('automations.trig.scope.session', { name: '开箱' }) }, { value: '牵线', label: b('automations.trig.scope.session', { name: '牵线' }) }])
 const groupOptions = computed(() => mockGroups().map((g) => ({ value: g, label: g })))
-const machineOptions = mockMachines.map((m) => ({ value: m.value, label: m.label, sub: m.online ? '' : b('bots.summary.offline', { machine: m.label }) }))
+const machineOptions = mockMachines.map((m) => ({ value: m.value, label: m.label, sub: m.online ? '' : b('automations.summary.offline', { machine: m.label }) }))
 const agentOptions = mockAgents.map((a) => ({ value: a.value, label: a.label }))
 const modelOptions = computed(() => (form.value.agent === 'codex' ? ['GPT-5.5', 'GPT-5.5 mini'] : ['Opus', 'Sonnet', 'Haiku']).map((m) => ({ value: m, label: m })))
 
@@ -70,107 +70,107 @@ function save() {
 </script>
 
 <template>
-  <GroupModal :open="open" :title="creating ? b('bots.form.newTitle') : b('bots.form.editTitle', { name: bot?.name ?? '' })" wide tall @close="emit('close')">
+  <GroupModal :open="open" :title="creating ? b('automations.form.newTitle') : b('automations.form.editTitle', { name: bot?.name ?? '' })" wide tall @close="emit('close')">
     <div class="bf" data-testid="bot-form">
       <label class="bf-field">
-        <span class="bf-label">{{ b('bots.form.name') }}</span>
-        <input v-model="form.name" class="bf-input" maxlength="40" :placeholder="b('bots.form.namePh')" data-testid="bot-form-name" />
+        <span class="bf-label">{{ b('automations.form.name') }}</span>
+        <input v-model="form.name" class="bf-input" maxlength="40" :placeholder="b('automations.form.namePh')" data-testid="bot-form-name" />
       </label>
       <label class="bf-field">
-        <span class="bf-label">{{ b('bots.form.brief') }}</span>
-        <textarea v-model="form.brief" class="bf-input bf-text" rows="3" maxlength="4000" :placeholder="b('bots.form.briefPh')" data-testid="bot-form-brief"></textarea>
-        <span class="bf-hint">{{ b('bots.form.briefHint') }}</span>
+        <span class="bf-label">{{ b('automations.form.brief') }}</span>
+        <textarea v-model="form.brief" class="bf-input bf-text" rows="3" maxlength="4000" :placeholder="b('automations.form.briefPh')" data-testid="bot-form-brief"></textarea>
+        <span class="bf-hint">{{ b('automations.form.briefHint') }}</span>
       </label>
 
       <section class="bf-sec">
-        <p class="bf-label">{{ b('bots.form.when') }}</p>
+        <p class="bf-label">{{ b('automations.form.when') }}</p>
         <div v-for="(tr, i) in form.triggers" :key="i" class="bf-trig" :data-testid="`bot-form-trigger-${i}`">
-          <KSelect :model-value="tr.kind" :options="kindOptions" variant="field" :label="b('bots.form.when')" class="bf-kind" @update:model-value="(v) => setKind(i, String(v))" />
+          <KSelect :model-value="tr.kind" :options="kindOptions" variant="field" :label="b('automations.form.when')" class="bf-kind" @update:model-value="(v) => setKind(i, String(v))" />
           <template v-if="tr.kind === 'daily' || tr.kind === 'weekly' || tr.kind === 'once'">
-            <input v-if="tr.kind === 'once'" v-model="tr.date" type="date" class="bf-input bf-small" :aria-label="b('bots.form.date')" />
-            <input v-model="tr.time" type="time" class="bf-input bf-small" :aria-label="b('bots.form.at')" />
+            <input v-if="tr.kind === 'once'" v-model="tr.date" type="date" class="bf-input bf-small" :aria-label="b('automations.form.date')" />
+            <input v-model="tr.time" type="time" class="bf-input bf-small" :aria-label="b('automations.form.at')" />
           </template>
-          <label v-else-if="tr.kind === 'interval'" class="bf-inline">{{ b('bots.form.everyHours') }}<input v-model.number="tr.everyHours" type="number" min="1" max="168" class="bf-input bf-num" /></label>
+          <label v-else-if="tr.kind === 'interval'" class="bf-inline">{{ b('automations.form.everyHours') }}<input v-model.number="tr.everyHours" type="number" min="1" max="168" class="bf-input bf-num" /></label>
           <template v-else>
-            <KSelect :model-value="tr.event ?? ''" :options="eventOptions" variant="field" :label="b('bots.form.event')" class="bf-ev" @update:model-value="(v) => (tr.event = String(v) as EventKind)" />
-            <KSelect :model-value="tr.scope ?? ''" :options="scopeOptions(tr.event)" variant="field" :label="b('bots.form.eventScope')" class="bf-scope" @update:model-value="(v) => (tr.scope = String(v))" />
+            <KSelect :model-value="tr.event ?? ''" :options="eventOptions" variant="field" :label="b('automations.form.event')" class="bf-ev" @update:model-value="(v) => (tr.event = String(v) as EventKind)" />
+            <KSelect :model-value="tr.scope ?? ''" :options="scopeOptions(tr.event)" variant="field" :label="b('automations.form.eventScope')" class="bf-scope" @update:model-value="(v) => (tr.scope = String(v))" />
           </template>
-          <button v-if="form.triggers.length > 1" type="button" class="bf-link" @click="form.triggers.splice(i, 1)">{{ b('bots.form.removeTrigger') }}</button>
+          <button v-if="form.triggers.length > 1" type="button" class="bf-link" @click="form.triggers.splice(i, 1)">{{ b('automations.form.removeTrigger') }}</button>
           <div v-if="tr.kind === 'weekly'" class="bf-days">
-            <button v-for="d in 7" :key="d" type="button" class="bf-day" :class="{ on: tr.days?.includes(d) }" :aria-pressed="tr.days?.includes(d)" @click="toggleDay(tr, d)">{{ b(`bots.weekday.${d}`) }}</button>
+            <button v-for="d in 7" :key="d" type="button" class="bf-day" :class="{ on: tr.days?.includes(d) }" :aria-pressed="tr.days?.includes(d)" @click="toggleDay(tr, d)">{{ b(`automations.weekday.${d}`) }}</button>
           </div>
         </div>
         <div class="bf-row">
-          <button type="button" class="bf-link" data-testid="bot-form-add-trigger" @click="form.triggers.push({ kind: 'daily', time: '09:00' })">+ {{ b('bots.form.addTrigger') }}</button>
-          <span class="bf-hint">{{ b('bots.form.tz', botZone(locale)) }}</span>
+          <button type="button" class="bf-link" data-testid="bot-form-add-trigger" @click="form.triggers.push({ kind: 'daily', time: '09:00' })">+ {{ b('automations.form.addTrigger') }}</button>
+          <span class="bf-hint">{{ b('automations.form.tz', botZone(locale)) }}</span>
         </div>
       </section>
 
       <section class="bf-sec">
-        <p class="bf-label">{{ b('bots.form.where') }}</p>
+        <p class="bf-label">{{ b('automations.form.where') }}</p>
         <div class="bf-grid">
-          <label class="bf-field"><span class="bf-sub">{{ b('bots.form.machine') }}</span><KSelect v-model="form.machineId" :options="machineOptions" variant="field" :label="b('bots.form.machine')" /></label>
-          <label class="bf-field"><span class="bf-sub">{{ b('bots.form.agent') }}</span><KSelect v-model="form.agent" :options="agentOptions" variant="field" :label="b('bots.form.agent')" /></label>
-          <label class="bf-field"><span class="bf-sub">{{ b('bots.form.model') }}</span><KSelect v-model="form.model" :options="modelOptions" variant="field" :label="b('bots.form.model')" /></label>
-          <label class="bf-field"><span class="bf-sub">{{ b('bots.form.folder') }}</span><input v-model="form.folder" class="bf-input" /></label>
+          <label class="bf-field"><span class="bf-sub">{{ b('automations.form.machine') }}</span><KSelect v-model="form.machineId" :options="machineOptions" variant="field" :label="b('automations.form.machine')" /></label>
+          <label class="bf-field"><span class="bf-sub">{{ b('automations.form.agent') }}</span><KSelect v-model="form.agent" :options="agentOptions" variant="field" :label="b('automations.form.agent')" /></label>
+          <label class="bf-field"><span class="bf-sub">{{ b('automations.form.model') }}</span><KSelect v-model="form.model" :options="modelOptions" variant="field" :label="b('automations.form.model')" /></label>
+          <label class="bf-field"><span class="bf-sub">{{ b('automations.form.folder') }}</span><input v-model="form.folder" class="bf-input" /></label>
         </div>
-        <span class="bf-hint">{{ b('bots.form.agentHint') }}</span>
-        <div class="bf-radio" role="radiogroup" :aria-label="b('bots.form.offline')">
-          <span class="bf-sub">{{ b('bots.form.offline') }}</span>
-          <label><input v-model="form.onMissed" type="radio" value="skip" /> {{ b('bots.form.offline.skip') }}</label>
-          <label><input v-model="form.onMissed" type="radio" value="catch_up" /> {{ b('bots.form.offline.catchUp') }}</label>
+        <span class="bf-hint">{{ b('automations.form.agentHint') }}</span>
+        <div class="bf-radio" role="radiogroup" :aria-label="b('automations.form.offline')">
+          <span class="bf-sub">{{ b('automations.form.offline') }}</span>
+          <label><input v-model="form.onMissed" type="radio" value="skip" /> {{ b('automations.form.offline.skip') }}</label>
+          <label><input v-model="form.onMissed" type="radio" value="catch_up" /> {{ b('automations.form.offline.catchUp') }}</label>
         </div>
-        <span class="bf-hint">{{ b('bots.form.offlineHint') }}</span>
+        <span class="bf-hint">{{ b('automations.form.offlineHint') }}</span>
       </section>
 
       <section class="bf-sec">
-        <p class="bf-label">{{ b('bots.form.can') }}</p>
+        <p class="bf-label">{{ b('automations.form.can') }}</p>
         <ul class="bf-rules">
-          <li><span class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ b('bots.form.can.read') }}</li>
-          <li><span class="wb-ico" style="--src: url(/icons/wb/decide.svg)" aria-hidden="true"></span>{{ b('bots.form.can.write') }}</li>
-          <li><span class="wb-ico" style="--src: url(/icons/wb/eye.svg)" aria-hidden="true"></span>{{ b('bots.form.can.files') }}</li>
+          <li><span class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ b('automations.form.can.read') }}</li>
+          <li><span class="wb-ico" style="--src: url(/icons/wb/decide.svg)" aria-hidden="true"></span>{{ b('automations.form.can.write') }}</li>
+          <li><span class="wb-ico" style="--src: url(/icons/wb/eye.svg)" aria-hidden="true"></span>{{ b('automations.form.can.files') }}</li>
         </ul>
-        <span class="bf-sub">{{ b('bots.form.services') }}</span>
+        <span class="bf-sub">{{ b('automations.form.services') }}</span>
         <div class="bf-checks">
           <label v-for="s in mockServices()" :key="s.value" :class="{ fixed: s.fixed }">
             <input type="checkbox" :checked="s.fixed || form.services.includes(s.value)" :disabled="s.fixed" @change="toggleService(s.value)" />
-            {{ s.label }}<small v-if="s.fixed">{{ b('bots.form.serviceFixed') }}</small>
+            {{ s.label }}<small v-if="s.fixed">{{ b('automations.form.serviceFixed') }}</small>
           </label>
         </div>
       </section>
 
       <section class="bf-sec">
-        <p class="bf-label">{{ b('bots.form.deliver') }}</p>
+        <p class="bf-label">{{ b('automations.form.deliver') }}</p>
         <div class="bf-checks">
-          <label class="bf-with"><input v-model="deliverGroup" type="checkbox" data-testid="bot-form-deliver-group" /> {{ b('bots.form.deliver.group') }}
-            <KSelect v-model="form.deliver.group" :options="groupOptions" variant="field" :disabled="!deliverGroup" :label="b('bots.form.deliver.group')" class="bf-group" />
+          <label class="bf-with"><input v-model="deliverGroup" type="checkbox" data-testid="bot-form-deliver-group" /> {{ b('automations.form.deliver.group') }}
+            <KSelect v-model="form.deliver.group" :options="groupOptions" variant="field" :disabled="!deliverGroup" :label="b('automations.form.deliver.group')" class="bf-group" />
           </label>
-          <label><input v-model="form.deliver.decide" type="checkbox" /> {{ b('bots.form.deliver.decide') }}</label>
-          <label><input v-model="form.deliver.notify" type="checkbox" /> {{ b('bots.form.deliver.notify') }}</label>
+          <label><input v-model="form.deliver.decide" type="checkbox" /> {{ b('automations.form.deliver.decide') }}</label>
+          <label><input v-model="form.deliver.notify" type="checkbox" /> {{ b('automations.form.deliver.notify') }}</label>
         </div>
-        <span class="bf-hint">{{ b('bots.form.deliverHint') }}</span>
+        <span class="bf-hint">{{ b('automations.form.deliverHint') }}</span>
       </section>
 
       <section class="bf-sec">
-        <p class="bf-label">{{ b('bots.form.limit') }}</p>
+        <p class="bf-label">{{ b('automations.form.limit') }}</p>
         <div v-if="agentCost" class="bf-grid bf-grid2">
-          <label class="bf-field"><span class="bf-sub">{{ b('bots.form.perRun') }}</span><span class="bf-money">$<input v-model.number="form.perRunUsd" type="number" min="0.05" step="0.05" class="bf-input bf-num" /></span></label>
-          <label class="bf-field"><span class="bf-sub">{{ b('bots.form.monthly') }}</span><span class="bf-money">$<input v-model.number="form.monthlyUsd" type="number" min="1" step="1" class="bf-input bf-num" /></span></label>
+          <label class="bf-field"><span class="bf-sub">{{ b('automations.form.perRun') }}</span><span class="bf-money">$<input v-model.number="form.perRunUsd" type="number" min="0.05" step="0.05" class="bf-input bf-num" /></span></label>
+          <label class="bf-field"><span class="bf-sub">{{ b('automations.form.monthly') }}</span><span class="bf-money">$<input v-model.number="form.monthlyUsd" type="number" min="1" step="1" class="bf-input bf-num" /></span></label>
         </div>
         <template v-else>
-          <span class="bf-hint">{{ b('bots.form.limitNoCost', { agent: agentName }) }}</span>
+          <span class="bf-hint">{{ b('automations.form.limitNoCost', { agent: agentName }) }}</span>
           <div class="bf-grid bf-grid2">
-            <label class="bf-field"><span class="bf-sub">{{ b('bots.form.perRunMinutes') }}</span><input v-model.number="form.perRunMinutes" type="number" min="1" max="120" class="bf-input bf-num" /></label>
-            <label class="bf-field"><span class="bf-sub">{{ b('bots.form.monthlyRuns') }}</span><input v-model.number="form.monthlyRuns" type="number" min="1" max="2000" class="bf-input bf-num" /></label>
+            <label class="bf-field"><span class="bf-sub">{{ b('automations.form.perRunMinutes') }}</span><input v-model.number="form.perRunMinutes" type="number" min="1" max="120" class="bf-input bf-num" /></label>
+            <label class="bf-field"><span class="bf-sub">{{ b('automations.form.monthlyRuns') }}</span><input v-model.number="form.monthlyRuns" type="number" min="1" max="2000" class="bf-input bf-num" /></label>
           </div>
         </template>
-        <span class="bf-hint">{{ b('bots.form.limitHint') }}</span>
+        <span class="bf-hint">{{ b('automations.form.limitHint') }}</span>
       </section>
     </div>
     <template #actions>
-      <label v-if="creating" class="bf-try"><input v-model="tryAfter" type="checkbox" /> {{ b('bots.form.tryAfter') }}</label>
-      <button type="button" class="wb-btn" @click="emit('close')">{{ b('bots.form.cancel') }}</button>
-      <button type="button" class="wb-btn primary" :disabled="!valid" data-testid="bot-form-save" @click="save">{{ creating ? b('bots.form.create') : b('bots.form.save') }}</button>
+      <label v-if="creating" class="bf-try"><input v-model="tryAfter" type="checkbox" /> {{ b('automations.form.tryAfter') }}</label>
+      <button type="button" class="wb-btn" @click="emit('close')">{{ b('automations.form.cancel') }}</button>
+      <button type="button" class="wb-btn primary" :disabled="!valid" data-testid="bot-form-save" @click="save">{{ creating ? b('automations.form.create') : b('automations.form.save') }}</button>
     </template>
   </GroupModal>
 </template>

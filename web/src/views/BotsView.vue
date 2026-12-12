@@ -22,12 +22,12 @@ const shellEl = ref<HTMLElement | null>(null)
 useFitViewportHeight(shellEl)
 
 // 预览开关：?botsEmpty=1 看空态。
-const bots = ref<BotView[]>(new URLSearchParams(location.search).get('botsEmpty') === '1' ? [] : mockBots())
-const selId = ref<string>(String(route.query.bot ?? ''))
+const bots = ref<BotView[]>(new URLSearchParams(location.search).get('automationsEmpty') === '1' ? [] : mockBots())
+const selId = ref<string>(String(route.query.automation ?? ''))
 const sel = computed(() => bots.value.find((x) => x.id === selId.value))
 function select(id: string) {
   selId.value = id
-  void router.replace({ query: { ...route.query, bot: id || undefined } })
+  void router.replace({ query: { ...route.query, automation: id || undefined } })
   runsShown.value = PAGE
 }
 
@@ -40,69 +40,69 @@ function say(msg: string, kind: 'info' | 'success' | 'error' = 'success') {
 
 // ── 文案 ──
 const timeFmt = (iso?: string) => (iso ? botWhen(iso, locale.value) : '')
-const days = (ds: number[] = []) => ds.map((d) => b(`bots.weekday.${d}`)).join(b('bots.weekday.sep'))
+const days = (ds: number[] = []) => ds.map((d) => b(`automations.weekday.${d}`)).join(b('automations.weekday.sep'))
 function trigText(x: BotTrigger): string {
   switch (x.kind) {
-    case 'daily': return b('bots.trig.daily', { time: x.time ?? '' })
-    case 'weekly': return b('bots.trig.weekly', { days: days(x.days), time: x.time ?? '' })
-    case 'interval': return b('bots.trig.interval', { n: x.everyHours ?? 1 })
-    case 'once': return b('bots.trig.once', { date: x.date ?? '', time: x.time ?? '' })
+    case 'daily': return b('automations.trig.daily', { time: x.time ?? '' })
+    case 'weekly': return b('automations.trig.weekly', { days: days(x.days), time: x.time ?? '' })
+    case 'interval': return b('automations.trig.interval', { n: x.everyHours ?? 1 })
+    case 'once': return b('automations.trig.once', { date: x.date ?? '', time: x.time ?? '' })
     default: {
-      const scope = x.event === 'group_mention' ? (x.scope ?? '') : x.scope ? b('bots.trig.scope.session', { name: x.scope }) : b('bots.trig.scope.anySession')
-      return b(`bots.trig.ev.${x.event}`, { scope })
+      const scope = x.event === 'group_mention' ? (x.scope ?? '') : x.scope ? b('automations.trig.scope.session', { name: x.scope }) : b('automations.trig.scope.anySession')
+      return b(`automations.trig.ev.${x.event}`, { scope })
     }
   }
 }
 const trigsText = (bot: BotView) => bot.triggers.map(trigText).join(locale.value === 'zh' ? '；' : '; ')
 const agentLabel = (v: string) => mockAgents.find((a) => a.value === v)?.label ?? v
 function stateTag(bot: BotView): { text: string; cls: string; dot: string } {
-  if (bot.state === 'paused_limit') return { text: b('bots.state.pausedLimit'), cls: 'warn', dot: 'waiting' }
-  if (bot.state === 'paused') return { text: b('bots.state.paused'), cls: '', dot: 'off' }
-  if (bot.running) return { text: b('bots.state.running'), cls: 'az', dot: 'running' }
-  if (bot.waitingConfirms) return { text: b('bots.state.waiting', { n: bot.waitingConfirms }), cls: 'warn', dot: 'waiting' }
-  return { text: b('bots.state.enabled'), cls: 'ok', dot: '' }
+  if (bot.state === 'paused_limit') return { text: b('automations.state.pausedLimit'), cls: 'warn', dot: 'waiting' }
+  if (bot.state === 'paused') return { text: b('automations.state.paused'), cls: '', dot: 'off' }
+  if (bot.running) return { text: b('automations.state.running'), cls: 'az', dot: 'running' }
+  if (bot.waitingConfirms) return { text: b('automations.state.waiting', { n: bot.waitingConfirms }), cls: 'warn', dot: 'waiting' }
+  return { text: b('automations.state.enabled'), cls: 'ok', dot: '' }
 }
 function nextText(bot: BotView): string {
-  if (bot.state === 'paused_limit' && bot.resumeAt) return b('bots.resumeAt', { time: timeFmt(bot.resumeAt) })
+  if (bot.state === 'paused_limit' && bot.resumeAt) return b('automations.resumeAt', { time: timeFmt(bot.resumeAt) })
   if (bot.state !== 'enabled') return '—'
   if (bot.nextRunAt) return timeFmt(bot.nextRunAt)
-  return b('bots.next.event')
+  return b('automations.next.event')
 }
-const runStateText = (s: RunState) => b(`bots.run.state.${s}`)
+const runStateText = (s: RunState) => b(`automations.run.state.${s}`)
 const runCls = (s: RunState) => ({ done: 'ok', running: 'az', delivering: 'az', queued: '', retrying: 'warn', missed: 'warn', skipped: '', failed: 'bad' } as Record<RunState, string>)[s]
 function lastText(bot: BotView): string {
-  return bot.lastRun ? b('bots.last', { state: runStateText(bot.lastRun.state), time: timeFmt(bot.lastRun.at) }) : '—'
+  return bot.lastRun ? b('automations.last', { state: runStateText(bot.lastRun.state), time: timeFmt(bot.lastRun.at) }) : '—'
 }
 function monthText(bot: BotView): string {
   return bot.costReported
-    ? b('bots.month.usd', { used: bot.monthUsd.toFixed(2), limit: bot.monthlyUsd.toFixed(2) })
-    : b('bots.month.runs', { used: bot.monthRuns, limit: bot.monthlyRuns })
+    ? b('automations.month.usd', { used: bot.monthUsd.toFixed(2), limit: bot.monthlyUsd.toFixed(2) })
+    : b('automations.month.runs', { used: bot.monthRuns, limit: bot.monthlyRuns })
 }
 function deliverText(bot: BotView): string {
   const parts: string[] = []
-  if (bot.deliver.group) parts.push(locale.value === 'zh' ? `${b('bots.form.deliver.group')}「${bot.deliver.group}」` : `${b('bots.form.deliver.group')} "${bot.deliver.group}"`)
-  if (bot.deliver.decide) parts.push(b('bots.form.deliver.decide'))
-  if (bot.deliver.notify) parts.push(b('bots.form.deliver.notify'))
+  if (bot.deliver.group) parts.push(locale.value === 'zh' ? `${b('automations.form.deliver.group')}「${bot.deliver.group}」` : `${b('automations.form.deliver.group')} "${bot.deliver.group}"`)
+  if (bot.deliver.decide) parts.push(b('automations.form.deliver.decide'))
+  if (bot.deliver.notify) parts.push(b('automations.form.deliver.notify'))
   return parts.join(locale.value === 'zh' ? '、' : ', ')
 }
 
 // ── 行内操作 ──
 function tryRun(bot: BotView) {
-  if (bot.running) return say(b('bots.toast.tryBusy', { name: bot.name }), 'info')
-  if (!bot.machineOnline) return say(b('bots.toast.tryOffline', { name: bot.name, machine: bot.machineName }), 'info')
+  if (bot.running) return say(b('automations.toast.tryBusy', { name: bot.name }), 'info')
+  if (!bot.machineOnline) return say(b('automations.toast.tryOffline', { name: bot.name, machine: bot.machineName }), 'info')
   bot.running = true
   bot.lastRun = { state: 'running', at: new Date().toISOString() }
-  say(b('bots.toast.tryStarted', { name: bot.name }))
+  say(b('automations.toast.tryStarted', { name: bot.name }))
 }
 function togglePause(bot: BotView) {
   if (bot.state === 'enabled') {
     bot.state = 'paused'
-    say(b('bots.toast.paused', { name: bot.name }))
+    say(b('automations.toast.paused', { name: bot.name }))
     return
   }
-  if (bot.state === 'paused_limit' && bot.costReported && bot.monthUsd >= bot.monthlyUsd) return say(b('bots.toast.resumeOverLimit'), 'info')
+  if (bot.state === 'paused_limit' && bot.costReported && bot.monthUsd >= bot.monthlyUsd) return say(b('automations.toast.resumeOverLimit'), 'info')
   bot.state = 'enabled'
-  say(b('bots.toast.resumed', { name: bot.name }))
+  say(b('automations.toast.resumed', { name: bot.name }))
 }
 
 // ── 编辑 / 新建弹框 ──
@@ -115,10 +115,10 @@ function onSaved(bot: BotView, created: boolean) {
   if (created) {
     bots.value = [bot, ...bots.value]
     select(bot.id)
-    say(b('bots.toast.created', { name: bot.name }))
+    say(b('automations.toast.created', { name: bot.name }))
   } else {
     bots.value = bots.value.map((x) => (x.id === bot.id ? bot : x))
-    say(b('bots.toast.saved'))
+    say(b('automations.toast.saved'))
   }
 }
 
@@ -131,11 +131,11 @@ function doDelete() {
   if (!bot) return
   bots.value = bots.value.filter((x) => x.id !== bot.id)
   select('')
-  say(b('bots.toast.deleted', { name: bot.name }))
+  say(b('automations.toast.deleted', { name: bot.name }))
 }
 const moreOpen = ref(false)
 const moreBtn = ref<HTMLElement | null>(null)
-const moreItems = computed<PopupMenuItem[]>(() => [{ label: b('bots.act.delete'), danger: true, testid: 'bot-delete', onClick: () => { moreOpen.value = false; askDelete() } }])
+const moreItems = computed<PopupMenuItem[]>(() => [{ label: b('automations.act.delete'), danger: true, testid: 'bot-delete', onClick: () => { moreOpen.value = false; askDelete() } }])
 
 // ── 运行记录：表格体内滚动，滚到底再取一页 ──
 const PAGE = 12
@@ -149,33 +149,33 @@ function onRunsScroll(e: Event) {
 }
 const durText = (s?: number) => (s === undefined ? '—' : s >= 60 ? `${Math.floor(s / 60)}′${String(s % 60).padStart(2, '0')}″` : `${s}″`)
 function costText(r: BotRunView): string {
-  if (r.costUsd === null) return b('bots.run.costNone')
+  if (r.costUsd === null) return b('automations.run.costNone')
   return r.costUsd === undefined ? '—' : `$${r.costUsd.toFixed(2)}`
 }
 function sourceText(r: BotRunView): string {
-  return r.sourceDetail ? `${b(`bots.run.source.${r.source}`)} · ${r.sourceDetail}` : b(`bots.run.source.${r.source}`)
+  return r.sourceDetail ? `${b(`automations.run.source.${r.source}`)} · ${r.sourceDetail}` : b(`automations.run.source.${r.source}`)
 }
 function noteText(r: BotRunView): string {
-  if (r.state === 'retrying') return `${r.reason ?? ''} · ${b('bots.run.retryIn', { min: r.retryInMin ?? 0, n: r.attempt + 1, max: r.maxAttempts })}`
-  if (r.confirms?.some((c) => c.state === 'pending')) return b('bots.run.confirms', { n: r.confirms.filter((c) => c.state === 'pending').length })
+  if (r.state === 'retrying') return `${r.reason ?? ''} · ${b('automations.run.retryIn', { min: r.retryInMin ?? 0, n: r.attempt + 1, max: r.maxAttempts })}`
+  if (r.confirms?.some((c) => c.state === 'pending')) return b('automations.run.confirms', { n: r.confirms.filter((c) => c.state === 'pending').length })
   return r.reason ?? r.summary ?? ''
 }
 const runOpen = ref<BotRunView | null>(null)
 
 // 空态说明按句断行：第一句一行、后面一行，免得在词中间折。
-const emptyLines = computed(() => { const x = b('bots.empty'); const i = x.search(/[。.]\s*/); return i < 0 ? [x] : [x.slice(0, i + 1), x.slice(i + 1).trim()] })
+const emptyLines = computed(() => { const x = b('automations.empty'); const i = x.search(/[。.]\s*/); return i < 0 ? [x] : [x.slice(0, i + 1), x.slice(i + 1).trim()] })
 const active = computed(() => bots.value.filter((x) => x.state === 'enabled'))
 const paused = computed(() => bots.value.filter((x) => x.state !== 'enabled'))
 
 let tick: ReturnType<typeof setInterval> | null = null
 // 通知、「等你决定」里点进来：?bot= 选中那个机器人，?run= 直接打开那一次运行（已在本页时也跟着换）。
 function landFromQuery() {
-  const bid = String(route.query.bot ?? '')
+  const bid = String(route.query.automation ?? '')
   if (bid !== selId.value) selId.value = bid
   const rid = String(route.query.run ?? '')
   if (rid && sel.value) runOpen.value = allRuns.value.find((r) => r.id === rid) ?? null
 }
-watch(() => [route.query.bot, route.query.run], landFromQuery)
+watch(() => [route.query.automation, route.query.run], landFromQuery)
 onMounted(() => {
   landFromQuery()
   tick = setInterval(() => { /* 真实页面在这里回源；预览不动 */ }, 30000)
@@ -187,18 +187,18 @@ onBeforeUnmount(() => { if (tick) clearInterval(tick) })
   <div ref="shellEl" class="wb-shell" data-testid="bots-hub">
     <aside class="wb-list">
       <div v-rail class="wb-list-scroll">
-        <div class="wb-rail-head"><b>{{ b('bots.nav') }}</b><span>{{ b('bots.rail.sub') }}</span></div>
+        <div class="wb-rail-head"><b>{{ b('automations.nav') }}</b><span>{{ b('automations.rail.sub') }}</span></div>
         <button type="button" class="wb-item" :class="{ on: !sel }" data-testid="bots-all" @click="select('')">
-          <span class="wb-item-name"><span class="bt-ico" style="--src: url(/icons/wb/bot.svg)" aria-hidden="true"></span><b>{{ b('bots.all') }}</b><span class="cnt">{{ bots.length }}</span></span>
+          <span class="wb-item-name"><span class="bt-ico" style="--src: url(/icons/wb/bot.svg)" aria-hidden="true"></span><b>{{ b('automations.all') }}</b><span class="cnt">{{ bots.length }}</span></span>
         </button>
-        <template v-for="g in [{ key: 'active', label: b('bots.group.active'), items: active }, { key: 'paused', label: b('bots.group.paused'), items: paused }]" :key="g.key">
+        <template v-for="g in [{ key: 'active', label: b('automations.group.active'), items: active }, { key: 'paused', label: b('automations.group.paused'), items: paused }]" :key="g.key">
           <p v-if="g.items.length" class="wb-group">{{ g.label }}<span class="cnt">{{ g.items.length }}</span></p>
           <button
             v-for="x in g.items" :key="x.id" type="button" class="wb-item" :class="{ on: sel?.id === x.id }"
             :data-testid="`bots-item-${x.id}`" @click="select(x.id)"
           >
             <span class="wb-item-name"><span class="wb-dot" :data-state="stateTag(x).dot"></span><b>{{ x.name }}</b></span>
-            <span class="wb-item-meta"><span>{{ x.state === 'enabled' ? (x.running ? b('bots.state.running') : x.nextRunAt ? b('bots.next', { time: timeFmt(x.nextRunAt) }) : b('bots.next.event')) : stateTag(x).text }}</span></span>
+            <span class="wb-item-meta"><span>{{ x.state === 'enabled' ? (x.running ? b('automations.state.running') : x.nextRunAt ? b('automations.next', { time: timeFmt(x.nextRunAt) }) : b('automations.next.event')) : stateTag(x).text }}</span></span>
           </button>
         </template>
       </div>
@@ -208,38 +208,38 @@ onBeforeUnmount(() => { if (tick) clearInterval(tick) })
       <!-- 全部机器人：一张总表，常用操作在行内 -->
       <template v-if="!sel">
         <header class="wb-main-head">
-          <h2>{{ b('bots.all') }}</h2>
-          <div v-if="bots.length" class="r"><button type="button" class="wb-btn primary" data-testid="bots-new" @click="openNew">{{ b('bots.new') }}</button></div>
+          <h2>{{ b('automations.all') }}</h2>
+          <div v-if="bots.length" class="r"><button type="button" class="wb-btn primary" data-testid="bots-new" @click="openNew">{{ b('automations.new') }}</button></div>
         </header>
         <div v-if="!bots.length" class="wb-main-body bt-empty" data-testid="bots-empty">
           <span class="bt-empty-ico" style="--src: url(/icons/wb/bot.svg)" aria-hidden="true"></span>
           <p><span v-for="(l, i) in emptyLines" :key="i" class="bt-line">{{ l }}</span></p>
-          <button type="button" class="wb-btn primary" @click="openNew">{{ b('bots.emptyAction') }}</button>
+          <button type="button" class="wb-btn primary" @click="openNew">{{ b('automations.emptyAction') }}</button>
         </div>
         <div v-else class="bt-table-wrap">
           <div class="bt-table" role="table" data-testid="bots-table">
             <div class="bt-row bt-head" role="row">
-              <span role="columnheader">{{ b('bots.col.name') }}</span>
-              <span role="columnheader">{{ b('bots.col.next') }}</span>
-              <span role="columnheader">{{ b('bots.col.last') }}</span>
-              <span role="columnheader">{{ b('bots.col.month') }}</span>
+              <span role="columnheader">{{ b('automations.col.name') }}</span>
+              <span role="columnheader">{{ b('automations.col.next') }}</span>
+              <span role="columnheader">{{ b('automations.col.last') }}</span>
+              <span role="columnheader">{{ b('automations.col.month') }}</span>
               <span role="columnheader" class="bt-acts-h"></span>
             </div>
             <div class="bt-body">
               <div v-for="x in bots" :key="x.id" class="bt-row" role="row" :data-testid="`bots-row-${x.id}`" @click="select(x.id)">
                 <span class="bt-name" role="cell">
                   <span class="bt-name1"><span class="wb-dot" :data-state="stateTag(x).dot"></span><b>{{ x.name }}</b><span class="wb-tag bt-state" :class="stateTag(x).cls">{{ stateTag(x).text }}</span></span>
-                  <span class="bt-sub">{{ trigsText(x) }} · {{ b('bots.summary.where', { machine: x.machineName, agent: agentLabel(x.agent) }) }}</span>
+                  <span class="bt-sub">{{ trigsText(x) }} · {{ b('automations.summary.where', { machine: x.machineName, agent: agentLabel(x.agent) }) }}</span>
                 </span>
                 <span role="cell" class="bt-num">{{ nextText(x) }}</span>
                 <span role="cell" class="bt-num" :class="{ 'wb-bad': x.lastRun?.state === 'failed', 'wb-warn': x.lastRun?.state === 'missed' }">{{ x.lastRun ? `${runStateText(x.lastRun.state)} · ${timeFmt(x.lastRun.at)}` : '—' }}</span>
-                <span role="cell" class="bt-num" :title="x.costReported ? '' : b('bots.run.costNoneHint')">{{ monthText(x) }}</span>
+                <span role="cell" class="bt-num" :title="x.costReported ? '' : b('automations.run.costNoneHint')">{{ monthText(x) }}</span>
                 <span role="cell" class="bt-acts" @click.stop>
                   <button type="button" class="bt-act" :data-testid="`bots-try-${x.id}`" :disabled="x.state !== 'enabled'" @click="tryRun(x)">
-                    <span class="wb-ico" style="--src: url(/icons/wb/play.svg)" aria-hidden="true"></span>{{ b('bots.act.try') }}
+                    <span class="wb-ico" style="--src: url(/icons/wb/play.svg)" aria-hidden="true"></span>{{ b('automations.act.try') }}
                   </button>
                   <button type="button" class="bt-act" :data-testid="`bots-pause-${x.id}`" @click="togglePause(x)">
-                    <span class="wb-ico" :style="{ '--src': x.state === 'enabled' ? 'url(/icons/wb/pause.svg)' : 'url(/icons/wb/resume.svg)' }" aria-hidden="true"></span>{{ x.state === 'enabled' ? b('bots.act.pause') : b('bots.act.resume') }}
+                    <span class="wb-ico" :style="{ '--src': x.state === 'enabled' ? 'url(/icons/wb/pause.svg)' : 'url(/icons/wb/resume.svg)' }" aria-hidden="true"></span>{{ x.state === 'enabled' ? b('automations.act.pause') : b('automations.act.resume') }}
                   </button>
                 </span>
               </div>
@@ -255,40 +255,40 @@ onBeforeUnmount(() => { if (tick) clearInterval(tick) })
           <span class="wb-tag bt-state" :class="stateTag(sel).cls">{{ stateTag(sel).text }}</span>
           <div class="r">
             <button type="button" class="wb-btn" data-testid="bot-try" :disabled="sel.state !== 'enabled'" @click="tryRun(sel)">
-              <span class="wb-ico" style="--src: url(/icons/wb/play.svg)" aria-hidden="true"></span>{{ b('bots.act.try') }}
+              <span class="wb-ico" style="--src: url(/icons/wb/play.svg)" aria-hidden="true"></span>{{ b('automations.act.try') }}
             </button>
             <button type="button" class="wb-btn bt-fixed" data-testid="bot-pause" @click="togglePause(sel)">
-              <span class="wb-ico" :style="{ '--src': sel.state === 'enabled' ? 'url(/icons/wb/pause.svg)' : 'url(/icons/wb/resume.svg)' }" aria-hidden="true"></span>{{ sel.state === 'enabled' ? b('bots.act.pause') : b('bots.act.resume') }}
+              <span class="wb-ico" :style="{ '--src': sel.state === 'enabled' ? 'url(/icons/wb/pause.svg)' : 'url(/icons/wb/resume.svg)' }" aria-hidden="true"></span>{{ sel.state === 'enabled' ? b('automations.act.pause') : b('automations.act.resume') }}
             </button>
             <button type="button" class="wb-btn" data-testid="bot-edit" @click="openEdit(sel)">
-              <span class="wb-ico" style="--src: url(/icons/wb/edit.svg)" aria-hidden="true"></span>{{ b('bots.act.edit') }}
+              <span class="wb-ico" style="--src: url(/icons/wb/edit.svg)" aria-hidden="true"></span>{{ b('automations.act.edit') }}
             </button>
             <button ref="moreBtn" type="button" class="wb-btn" aria-haspopup="menu" :aria-expanded="moreOpen" data-testid="bot-more" @click="moreOpen = !moreOpen">
-              {{ b('bots.act.more') }}<span class="wb-ico" style="--src: url(/icons/wb/chevron-down.svg)" aria-hidden="true"></span>
+              {{ b('automations.act.more') }}<span class="wb-ico" style="--src: url(/icons/wb/chevron-down.svg)" aria-hidden="true"></span>
             </button>
-            <PopupMenu :open="moreOpen" :anchor="moreBtn" :items="moreItems" :label="b('bots.act.more')" testid="bot-more-menu" @close="moreOpen = false" />
+            <PopupMenu :open="moreOpen" :anchor="moreBtn" :items="moreItems" :label="b('automations.act.more')" testid="bot-more-menu" @close="moreOpen = false" />
           </div>
         </header>
         <div class="bt-detail">
           <p class="bt-summary" data-testid="bot-summary">
             <span>{{ trigsText(sel) }}</span>
-            <span>{{ b('bots.summary.where', { machine: sel.machineName, agent: agentLabel(sel.agent) }) }}<em v-if="!sel.machineOnline" class="wb-warn">（{{ b('bots.summary.offline', { machine: sel.machineName }) }}）</em></span>
-            <span>{{ b('bots.summary.deliver', { targets: deliverText(sel) }) }}</span>
-            <span :title="sel.costReported ? '' : b('bots.run.costNoneHint')">{{ b('bots.col.month') }} {{ monthText(sel) }}</span>
+            <span>{{ b('automations.summary.where', { machine: sel.machineName, agent: agentLabel(sel.agent) }) }}<em v-if="!sel.machineOnline" class="wb-warn">（{{ b('automations.summary.offline', { machine: sel.machineName }) }}）</em></span>
+            <span>{{ b('automations.summary.deliver', { targets: deliverText(sel) }) }}</span>
+            <span :title="sel.costReported ? '' : b('automations.run.costNoneHint')">{{ b('automations.col.month') }} {{ monthText(sel) }}</span>
           </p>
           <p class="bt-brief" :title="sel.brief">{{ sel.brief }}</p>
           <div class="bt-runs">
-            <p class="wb-sec bt-runs-title">{{ b('bots.runs.title') }}</p>
+            <p class="wb-sec bt-runs-title">{{ b('automations.runs.title') }}</p>
             <div class="bt-table bt-runtable" role="table" data-testid="bot-runs">
               <div class="bt-row bt-head bt-runrow" role="row">
-                <span role="columnheader">{{ b('bots.runs.col.at') }}</span>
-                <span role="columnheader">{{ b('bots.runs.col.source') }}</span>
-                <span role="columnheader">{{ b('bots.runs.col.state') }}</span>
-                <span role="columnheader">{{ b('bots.runs.col.dur') }}</span>
-                <span role="columnheader">{{ b('bots.runs.col.cost') }}</span>
-                <span role="columnheader">{{ b('bots.runs.col.note') }}</span>
+                <span role="columnheader">{{ b('automations.runs.col.at') }}</span>
+                <span role="columnheader">{{ b('automations.runs.col.source') }}</span>
+                <span role="columnheader">{{ b('automations.runs.col.state') }}</span>
+                <span role="columnheader">{{ b('automations.runs.col.dur') }}</span>
+                <span role="columnheader">{{ b('automations.runs.col.cost') }}</span>
+                <span role="columnheader">{{ b('automations.runs.col.note') }}</span>
               </div>
-              <div v-if="!runs.length" class="bt-none">{{ b('bots.runs.empty') }}</div>
+              <div v-if="!runs.length" class="bt-none">{{ b('automations.runs.empty') }}</div>
               <div v-else class="bt-body" data-testid="bot-runs-body" @scroll.passive="onRunsScroll">
                 <button
                   v-for="r in runs" :key="r.id" type="button" class="bt-row bt-runrow" role="row" :data-testid="`bot-run-${r.id}`" :data-state="r.state" @click="runOpen = r"
@@ -297,10 +297,10 @@ onBeforeUnmount(() => { if (tick) clearInterval(tick) })
                   <span role="cell" class="bt-ell">{{ sourceText(r) }}</span>
                   <span role="cell"><span class="wb-tag bt-run-state" :class="runCls(r.state)">{{ runStateText(r.state) }}</span></span>
                   <span role="cell" class="bt-num">{{ durText(r.durationSec) }}</span>
-                  <span role="cell" class="bt-num" :title="r.costUsd === null ? b('bots.run.costNoneHint') : ''">{{ costText(r) }}</span>
+                  <span role="cell" class="bt-num" :title="r.costUsd === null ? b('automations.run.costNoneHint') : ''">{{ costText(r) }}</span>
                   <span role="cell" class="bt-ell" :class="{ 'wb-bad': r.state === 'failed' }">{{ noteText(r) }}</span>
                 </button>
-                <p class="bt-more">{{ runsDone ? b('bots.runs.end') : b('bots.runs.more') }}</p>
+                <p class="bt-more">{{ runsDone ? b('automations.runs.end') : b('automations.runs.more') }}</p>
               </div>
             </div>
           </div>
@@ -311,8 +311,8 @@ onBeforeUnmount(() => { if (tick) clearInterval(tick) })
     <BotEditDialog :open="editOpen" :bot="editing" @close="editOpen = false" @saved="onSaved" />
     <BotRunDialog :run="runOpen" :bot="sel ?? null" @close="runOpen = null" />
     <ConfirmDialog
-      :open="delOpen" danger :title="b('bots.confirmDelete.title', { name: sel?.name ?? '' })" :message="b('bots.confirmDelete.body')"
-      :confirm-label="b('bots.act.delete')" @confirm="doDelete" @cancel="delOpen = false"
+      :open="delOpen" danger :title="b('automations.confirmDelete.title', { name: sel?.name ?? '' })" :message="b('automations.confirmDelete.body')"
+      :confirm-label="b('automations.act.delete')" @confirm="doDelete" @cancel="delOpen = false"
     />
   </div>
 </template>

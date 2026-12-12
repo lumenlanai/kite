@@ -21,7 +21,7 @@ const router = useRouter()
 const c = computed(() => props.decision.botConfirm!)
 const busy = ref(false)
 const fmt = (iso: string) => botAt(iso, locale.value)
-const from = computed(() => b('bots.decide.from', { name: c.value.botName, time: fmt(c.value.runAt) }))
+const from = computed(() => b('automations.decide.from', { name: c.value.botName, time: fmt(c.value.runAt) }))
 function answer(yes: boolean) {
   if (busy.value) return
   busy.value = true
@@ -31,7 +31,7 @@ function answer(yes: boolean) {
 }
 function openRun() {
   routeDialogs.close()
-  void router.push({ path: '/bots', query: { bot: c.value.botId, run: c.value.runId } })
+  void router.push({ path: '/automations', query: { automation: c.value.botId, run: c.value.runId } })
 }
 </script>
 
@@ -40,16 +40,16 @@ function openRun() {
     <div class="dc-meta"><span class="dc-asker">{{ from }}</span><span class="risk-pill" :data-r="c.risk">{{ t(`ops.risk.${c.risk}`) }}</span></div>
     <p class="dc-question">{{ c.summary }}</p>
     <div class="oc-body">
-      <p class="oc-txt">{{ b('bots.decide.preview') }}</p>
+      <p class="oc-txt">{{ b('automations.decide.preview') }}</p>
       <ul><li v-for="(l, i) in c.lines" :key="i" :class="{ del: c.risk === 'delete' }">{{ l }}</li></ul>
-      <p class="oc-why">{{ b('bots.decide.note') }}</p>
+      <p class="oc-why">{{ b('automations.decide.note') }}</p>
     </div>
     <div class="oc-foot">
-      <button type="button" class="oc-link" data-testid="bot-confirm-open" @click="openRun">{{ b('bots.decide.open') }}</button>
-      <span class="oc-faint">{{ b('bots.decide.due', { time: fmt(c.expiresAt) }) }}</span>
+      <button type="button" class="oc-link" data-testid="bot-confirm-open" @click="openRun">{{ b('automations.decide.open') }}</button>
+      <span class="oc-faint">{{ b('automations.decide.due', { time: fmt(c.expiresAt) }) }}</span>
       <div class="oc-btns">
-        <button type="button" class="dc-opt" :disabled="busy" data-testid="bot-confirm-reject" @click="answer(false)">{{ b('bots.decide.reject') }}</button>
-        <button type="button" class="dc-opt dc-yes" :class="{ danger: c.risk === 'delete' }" :disabled="busy" data-testid="bot-confirm-approve" @click="answer(true)">{{ b('bots.decide.approve') }}</button>
+        <button type="button" class="dc-opt" :disabled="busy" data-testid="bot-confirm-reject" @click="answer(false)">{{ b('automations.decide.reject') }}</button>
+        <button type="button" class="dc-opt dc-yes" :class="{ danger: c.risk === 'delete' }" :disabled="busy" data-testid="bot-confirm-approve" @click="answer(true)">{{ b('automations.decide.approve') }}</button>
       </div>
     </div>
   </article>
