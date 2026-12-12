@@ -175,7 +175,7 @@ func TestDaemonBacklogDrainsAcrossRelayRestart(t *testing.T) {
 	d := newBacklogDaemon(t, auth, server.URL, streams)
 	defer first.Host().(*relay.App).DisconnectMachineStreams(d.machine)
 	blocked := holdBacklog(t, first.DB(), d.machine, streams)
-	defer blocked.Rollback()
+	defer func() { _ = blocked.Rollback() }()
 	d.start()
 	deadline := time.NewTimer(5 * time.Minute)
 	defer deadline.Stop()
