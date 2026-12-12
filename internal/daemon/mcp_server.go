@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -961,13 +962,41 @@ func (s *mcpServer) fullToolsListResult(ctx context.Context) map[string]any {
 }
 
 func (s *mcpServer) localToolListResult(tools []mcpTool) map[string]any {
-	tools = s.plugins.amendToolDescriptions(s.teamSurfaceTools(tools))
+	tools = s.withRelaySkillEnum(s.plugins.amendToolDescriptions(s.teamSurfaceTools(tools)))
 	if relay, ok := s.del.(interface{ unavailableMCPTools() map[string]bool }); ok {
 		if hidden := relay.unavailableMCPTools(); len(hidden) > 0 {
 			tools = slices.DeleteFunc(tools, func(tool mcpTool) bool { return hidden[tool.Name] })
 		}
 	}
 	return map[string]any{"tools": tools}
+}
+
+func (s *mcpServer) withRelaySkillEnum(tools []mcpTool) []mcpTool {
+	relay, ok := s.del.(interface{ SkillSections() []string })
+	if !ok {
+		return tools
+	}
+	sections := relay.SkillSections()
+	if len(sections) == 0 {
+		return tools
+	}
+	for i, tool := range tools {
+		if tool.Name == sessiontools.GetSkill {
+			schema := maps.Clone(tool.InputSchema)
+			props, _ := schema["properties"].(map[string]any)
+			section, _ := props["section"].(map[string]any)
+			if section == nil {
+				continue
+			}
+			props = maps.Clone(props)
+			section = maps.Clone(section)
+			section["enum"] = sections
+			props["section"] = section
+			schema["properties"] = props
+			tools[i].InputSchema = schema
+		}
+	}
+	return tools
 }
 
 func (s *mcpServer) teamSurfaceEnabled() bool {

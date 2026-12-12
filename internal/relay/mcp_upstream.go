@@ -633,7 +633,12 @@ func mcpNetworkFailure(err error) error {
 	if errors.As(err, &known) {
 		return known
 	}
-	return mcpFailure(mcpNetworkCode(err), "")
+	code := mcpNetworkCode(err)
+	var refused *mcpEgressNotAllowedError
+	if code == "mcp_upstream_not_allowed" && errors.As(err, &refused) {
+		return refused.problem(code, "")
+	}
+	return mcpFailure(code, "")
 }
 
 func mcpNetworkCode(err error) string {
@@ -648,6 +653,10 @@ func mcpNetworkCode(err error) string {
 	var privateScope *mcpPrivateScopeError
 	if errors.As(err, &privateScope) {
 		return "mcp_upstream_denied"
+	}
+	var refused *mcpEgressNotAllowedError
+	if errors.As(err, &refused) {
+		return "mcp_upstream_not_allowed"
 	}
 	if mcpCertProblem(err) != nil {
 		return "mcp_upstream_cert_untrusted"

@@ -213,6 +213,13 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 		if errors.As(err, &reason) {
 			d.MachineState, d.Machine = reason.machineState, reason.machineName
 		}
+		if d.Code == "mcp_upstream_not_allowed" {
+			var refused *mcpEgressNotAllowedError
+			if errors.As(err, &refused) {
+				reason = refused.problem(d.Code, "")
+			}
+			d.Next = mcpCheckMessage(d.Code, identity.en, reason, true)
+		}
 		if d.Machine == "" && d.MachineState != "removed" && service.EgressMachineID != "" {
 			d.Machine = a.machineDisplayName(service.EgressMachineID)
 		}

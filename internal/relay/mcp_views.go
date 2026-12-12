@@ -209,6 +209,8 @@ type MCPErrorResponse struct {
 	SuggestedAuthKind string          `json:"suggestedAuthKind,omitempty"`
 	ChosenAuthKind    string          `json:"chosenAuthKind,omitempty"`
 	AllowedScopes     []string        `json:"allowedScopes,omitempty"`
+	Target            string          `json:"target,omitempty"`
+	Guidance          string          `json:"guidance,omitempty"`
 	MachineState      string          `json:"machineState,omitempty"`
 	Code              string          `json:"code"`
 	Field             string          `json:"field,omitempty"`
