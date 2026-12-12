@@ -633,7 +633,12 @@ func mcpNetworkFailure(err error) error {
 	if errors.As(err, &known) {
 		return known
 	}
-	return mcpFailure(mcpNetworkCode(err), "")
+	code := mcpNetworkCode(err)
+	var refused *mcpEgressNotAllowedError
+	if code == "mcp_upstream_not_allowed" && errors.As(err, &refused) {
+		return refused.problem(code, "")
+	}
+	return mcpFailure(code, "")
 }
 
 func mcpNetworkCode(err error) string {

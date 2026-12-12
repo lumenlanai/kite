@@ -1004,11 +1004,11 @@ func TestMCPRegistrationCheckOutcomes(t *testing.T) {
 		}, installedProvider[ext.MCPUpstreamDialer](app.plugins, nil))
 		outbound.app = app
 		app.mcp.upstream.outbound = outbound
-		in := MCPServiceInput{Scope: "org", Name: "deployment-egress", DisplayName: "Deployment egress", Endpoint: public,
+		in := MCPServiceInput{Scope: "org", Name: "egress-check", DisplayName: "Deployment egress", Endpoint: public,
 			Auth: MCPAuthInput{Kind: "none"}}
 		resp := alice.Request("POST", path, in)
 		var web MCPErrorResponse
-		// v0.46.8 C3
+		// Web registration reports the refused target and the deployment's guidance.
 		mcpCheck.Equal(t, http.StatusUnprocessableEntity, resp.Code, resp.Body.String())
 		mcpCheck.NoError(t, json.Unmarshal(resp.Body.Bytes(), &web))
 		mcpCheck.Equal(t, "mcp_endpoint_not_allowed", web.Code)
@@ -1022,7 +1022,7 @@ func TestMCPRegistrationCheckOutcomes(t *testing.T) {
 		}}
 		frame := mcpTestCall(t, app, daemon, session, sessiontools.PreviewMCPServiceChange, args)
 		var tool MCPErrorResponse
-		// v0.46.8 C3
+		// MCP preview returns the same field diagnostics with agent-facing instructions.
 		mcpCheck.Equal(t, web.Code, frame.ErrorCode)
 		mcpCheck.NoError(t, json.Unmarshal(frame.Detail, &tool))
 		mcpCheck.Contains(t, tool.Message, web.Guidance)
@@ -1032,7 +1032,7 @@ func TestMCPRegistrationCheckOutcomes(t *testing.T) {
 		dialer.allow.Store(true)
 		resp = alice.Request("POST", path, in)
 		var checked MCPServiceCheckResponse
-		// v0.46.8 C3
+		// Once the deployment permits the target, registration preview succeeds.
 		mcpCheck.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 		mcpCheck.NoError(t, json.Unmarshal(resp.Body.Bytes(), &checked))
 		mcpCheck.Equal(t, "ready", checked.Check.Outcome)
@@ -1041,7 +1041,7 @@ func TestMCPRegistrationCheckOutcomes(t *testing.T) {
 		in.Scope = "user"
 		resp = alice.Request("POST", path, in)
 		var private MCPErrorResponse
-		// v0.46.8 C3
+		// A scope failure is reported before the dialer can be called.
 		mcpCheck.Equal(t, http.StatusUnprocessableEntity, resp.Code, resp.Body.String())
 		mcpCheck.NoError(t, json.Unmarshal(resp.Body.Bytes(), &private))
 		mcpCheck.Equal(t, "mcp_endpoint_private_scope", private.Code)
