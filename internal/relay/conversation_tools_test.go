@@ -3,6 +3,8 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -115,4 +117,84 @@ func TestConversationToolsFollowPluginDeclaration(t *testing.T) {
 	var ack wire.HelloAck
 	mcpCheck.NoError(t, peer.Expect(t, wire.TypeHelloAck).Decode(&ack))
 	mcpCheck.False(t, wire.HasCap(ack.Caps, "conversation.tools.v1"))
+}
+
+func TestSkillSectionEnumFollowsEditionSkill(t *testing.T) {
+	plugin := &conversationFixturePlugin{MCPPlugin: relaytest.MCPPlugin{PluginName: "skill-fixture"}}
+	app := NewAppWithDeps(&Config{}, zap.NewNop(), AppDeps{Plugins: []ext.RelayPlugin{plugin}})
+	useTestWebAuthn(app, stubWebAuthn{})
+	fixtures := []string{"fixture-alpha", "fixture-beta"}
+	(hostRuntime{app}).InstallTeamRuntime(nil, func(skill sessiontools.ProductSkill) sessiontools.ProductSkill {
+		for _, id := range fixtures {
+			skill.Sections = append(skill.Sections, sessiontools.SkillSection{ID: id, Title: id, Body: id})
+		}
+		return skill
+	})
+	router := gin.New()
+	app.RegisterRoutes(router)
+	web := relaytestHTTP(router, "alice")
+	token := web.AgentBearer(t, "Skill fixture", "machines.read")
+	agent := relaytestHTTP(router, token)
+
+	ids := func(skill sessiontools.ProductSkill) []string {
+		out := make([]string, 0, len(skill.Sections))
+		for _, section := range skill.Sections {
+			out = append(out, section.ID)
+		}
+		return out
+	}
+	var full sessiontools.ProductSkill
+	// v0.46.8 C1
+	mcpCheck.True(t, agent.Tool(t, sessiontools.GetSkill, gin.H{}, &full))
+	want := ids(full)
+	for _, fixture := range fixtures {
+		// v0.46.8 C1
+		mcpCheck.True(t, slices.Contains(want, fixture), fixture)
+	}
+	tools := listedMCPTools(t, router, func(r *http.Request) {
+		r.Header.Set("Authorization", "Bearer "+token)
+	})
+	var published []any
+	for _, tool := range tools {
+		if tool.Name == sessiontools.GetSkill {
+			props := tool.InputSchema["properties"].(map[string]any)
+			published = props["section"].(map[string]any)["enum"].([]any)
+			break
+		}
+	}
+	// v0.46.8 C1
+	mcpCheck.Equal(t, len(want), len(published))
+	for i, id := range want {
+		mcpCheck.Equal(t, id, published[i])
+	}
+	for _, id := range fixtures {
+		var section sessiontools.ProductSkill
+		// v0.46.8 C1
+		mcpCheck.True(t, agent.Tool(t, sessiontools.GetSkill, gin.H{"section": id}, &section))
+		mcpCheck.Equal(t, []string{id}, ids(section))
+	}
+
+	const machine, sid = "m-skill-fixture", "s-skill-fixture"
+	peer := relaytestHTTP(router, web.SeedMachine(t, machine)).Daemon(t)
+	peer.Send(t, mustFrame(t, wire.TypeHello, wire.Hello{MachineID: machine}))
+	var ack wire.HelloAck
+	// v0.46.8 C1
+	mcpCheck.NoError(t, peer.Expect(t, wire.TypeHelloAck).Decode(&ack))
+	mcpCheck.Equal(t, want, ack.SkillSections)
+	mcpCheck.NoError(t, app.sessions.Start(wire.SessionStarted{
+		SessionID: sid, MachineID: machine, StartedBy: "user-alice", Agent: "codex", TUI: true,
+	}))
+	for _, id := range fixtures {
+		args, _ := json.Marshal(gin.H{"section": id})
+		peer.Send(t, mustFrame(t, wire.TypeActionToolRequest, wire.ActionToolRequest{
+			ReqID: id, SessionID: sid, Method: sessiontools.GetSkill, Arguments: args,
+		}))
+		var reply wire.ActionToolResponse
+		var section sessiontools.ProductSkill
+		// v0.46.8 C1
+		mcpCheck.NoError(t, peer.Expect(t, wire.TypeActionToolResponse).Decode(&reply))
+		mcpCheck.Equal(t, wire.ActionToolStatusOK, reply.Status, reply.ErrorCode, reply.Message)
+		mcpCheck.NoError(t, json.Unmarshal(reply.Data, &section))
+		mcpCheck.Equal(t, []string{id}, ids(section))
+	}
 }

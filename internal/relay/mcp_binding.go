@@ -28,7 +28,8 @@ type mcpRuntime struct {
 }
 
 func (a *App) initMCP() {
-	outbound := newMCPOutbound(a.cfg.mcpOutboundPolicy, a.cfg.mcpPrivateElsewhere)
+	dialer := installedProvider[ext.MCPUpstreamDialer](a.plugins, nil)
+	outbound := newMCPOutbound(a.cfg.mcpOutboundPolicy, a.cfg.mcpPrivateElsewhere, dialer)
 	outbound.app = a
 	catalog, err := opscatalog.Load()
 	if err == nil {

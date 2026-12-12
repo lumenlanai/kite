@@ -649,6 +649,10 @@ func mcpNetworkCode(err error) string {
 	if errors.As(err, &privateScope) {
 		return "mcp_upstream_denied"
 	}
+	var refused *mcpEgressNotAllowedError
+	if errors.As(err, &refused) {
+		return "mcp_upstream_not_allowed"
+	}
 	if mcpCertProblem(err) != nil {
 		return "mcp_upstream_cert_untrusted"
 	}

@@ -236,7 +236,7 @@ func setupMCP(t *testing.T, plugins ...ext.RelayPlugin) (*App, *gin.Engine, *wsC
 	useTestWebAuthn(app, stubWebAuthn{})
 	app.mcp.upstream.outbound = newMCPOutbound(func(string) func(netip.Addr) bool {
 		return func(ip netip.Addr) bool { return ip.IsLoopback() }
-	}, nil)
+	}, nil, nil)
 	app.mcp.upstream.outbound.app = app
 	router := gin.New()
 	app.RegisterRoutes(router)
@@ -341,7 +341,7 @@ func TestPersonalMCPBindAndCall(t *testing.T) {
 	stopped := client.Request("PATCH", "/v1/skills/"+detail.ID, gin.H{"state": "disabled"})
 	mcpCheck.Equal(t, 200, stopped.Code, stopped.Body.String())
 	mcpCheck.NotContains(t, string(mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesList, nil).Data), detail.Name)
-	deniedClient := newMCPOutbound(app.cfg.mcpOutboundPolicy, app.cfg.mcpPrivateElsewhere)
+	deniedClient := newMCPOutbound(app.cfg.mcpOutboundPolicy, app.cfg.mcpPrivateElsewhere, nil)
 	allowedClient := app.mcp.upstream.outbound
 	app.mcp.upstream.outbound = deniedClient
 	for _, endpoint := range []string{upstream.URL, "http://169.254.169.254/", "http://100.100.100.200/", "http://[fd00:ec2::254]/"} {
@@ -557,8 +557,33 @@ func TestPersonalMCPBindAndCall(t *testing.T) {
 	})
 }
 
+type mcpTestEgressPlugin struct {
+	*mcpTestPolicy
+	target netip.AddrPort
+	allow  atomic.Bool
+	calls  atomic.Int32
+}
+
+func (p *mcpTestEgressPlugin) MCPAdmin(ctx context.Context, actor string, scope ext.MCPScopeKind, id string) bool {
+	return actor == "user-alice" && scope == "org" && id == "org" || p.mcpTestPolicy.MCPAdmin(ctx, actor, scope, id)
+}
+
+func (p *mcpTestEgressPlugin) DialMCPUpstream(ctx context.Context, target netip.AddrPort) (net.Conn, error) {
+	p.calls.Add(1)
+	if target != p.target {
+		return nil, errors.New("unexpected fixture target")
+	}
+	if !p.allow.Load() {
+		return nil, ext.ErrMCPEgressNotAllowed
+	}
+	return (&net.Dialer{}).DialContext(ctx, "tcp", target.String())
+}
+
+func (*mcpTestEgressPlugin) MCPEgressGuidance(netip.AddrPort, bool) string { return "open-it-here" }
+
 func TestMCPRegistrationCheckOutcomes(t *testing.T) {
-	app, router, daemon := setupMCP(t)
+	dialer := &mcpTestEgressPlugin{mcpTestPolicy: &mcpTestPolicy{RelayPlugin: relaytest.MCPPlugin{PluginName: "mcp-egress-fixture"}}}
+	app, router, daemon := setupMCP(t, dialer)
 	alice := relaytestHTTP(router, "alice")
 	const path, session = "/v1/mcp/services", "s-mcp-fixture"
 
@@ -965,6 +990,65 @@ func TestMCPRegistrationCheckOutcomes(t *testing.T) {
 			}
 		})
 	}
+	t.Run("deployment-egress", func(t *testing.T) {
+		target, err := netip.ParseAddrPort(strings.TrimPrefix(public, "http://"))
+		mcpCheck.NoError(t, err)
+		dialer.target = target
+		outbound := newMCPOutbound(func(scope string) func(netip.Addr) bool {
+			return func(ip netip.Addr) bool { return scope == "org" && ip.IsLoopback() }
+		}, func(scope string, ip netip.Addr) []string {
+			if scope != "org" && ip.IsLoopback() {
+				return []string{"org"}
+			}
+			return nil
+		}, installedProvider[ext.MCPUpstreamDialer](app.plugins, nil))
+		outbound.app = app
+		app.mcp.upstream.outbound = outbound
+		in := MCPServiceInput{Scope: "org", Name: "deployment-egress", DisplayName: "Deployment egress", Endpoint: public,
+			Auth: MCPAuthInput{Kind: "none"}}
+		resp := alice.Request("POST", path, in)
+		var web MCPErrorResponse
+		// v0.46.8 C3
+		mcpCheck.Equal(t, http.StatusUnprocessableEntity, resp.Code, resp.Body.String())
+		mcpCheck.NoError(t, json.Unmarshal(resp.Body.Bytes(), &web))
+		mcpCheck.Equal(t, "mcp_endpoint_not_allowed", web.Code)
+		mcpCheck.Equal(t, "endpoint", web.Field)
+		mcpCheck.Equal(t, target.String(), web.Target)
+		mcpCheck.Equal(t, "open-it-here", web.Guidance)
+		mcpCheck.Contains(t, web.Message, web.Guidance)
+
+		args := gin.H{"op": "create", "scope": in.Scope, "service": gin.H{
+			"name": in.Name, "displayName": in.DisplayName, "endpoint": in.Endpoint, "auth": in.Auth,
+		}}
+		frame := mcpTestCall(t, app, daemon, session, sessiontools.PreviewMCPServiceChange, args)
+		var tool MCPErrorResponse
+		// v0.46.8 C3
+		mcpCheck.Equal(t, web.Code, frame.ErrorCode)
+		mcpCheck.NoError(t, json.Unmarshal(frame.Detail, &tool))
+		mcpCheck.Contains(t, tool.Message, web.Guidance)
+		web.Message = tool.Message
+		mcpCheck.Equal(t, web, tool)
+
+		dialer.allow.Store(true)
+		resp = alice.Request("POST", path, in)
+		var checked MCPServiceCheckResponse
+		// v0.46.8 C3
+		mcpCheck.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+		mcpCheck.NoError(t, json.Unmarshal(resp.Body.Bytes(), &checked))
+		mcpCheck.Equal(t, "ready", checked.Check.Outcome)
+
+		dialer.calls.Store(0)
+		in.Scope = "user"
+		resp = alice.Request("POST", path, in)
+		var private MCPErrorResponse
+		// v0.46.8 C3
+		mcpCheck.Equal(t, http.StatusUnprocessableEntity, resp.Code, resp.Body.String())
+		mcpCheck.NoError(t, json.Unmarshal(resp.Body.Bytes(), &private))
+		mcpCheck.Equal(t, "mcp_endpoint_private_scope", private.Code)
+		mcpCheck.Equal(t, "scope", private.Field)
+		mcpCheck.Equal(t, []string{"org"}, private.AllowedScopes)
+		mcpCheck.Equal(t, int32(0), dialer.calls.Load())
+	})
 }
 
 type mcpTestPolicy struct {
@@ -2119,7 +2203,7 @@ func TestMCPTenantLimits(t *testing.T) {
 	useTestWebAuthn(second, stubWebAuthn{})
 	second.mcp.upstream.outbound = newMCPOutbound(func(string) func(netip.Addr) bool {
 		return netip.Addr.IsLoopback
-	}, nil)
+	}, nil, nil)
 	second.mcp.resources = func() hostResources {
 		return hostResources{MilliCores: 500, MemMiB: 1024, MemKnown: true, CPUFrom: "quota"}
 	}

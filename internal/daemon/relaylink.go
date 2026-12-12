@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -128,6 +129,7 @@ type RelayLink struct {
 	headlessStallWindowForTest time.Duration
 	teamSurface                atomic.Bool
 	unavailableTools           atomic.Value // immutable map[string]bool from the latest accepted hello.ack
+	skillSections              atomic.Value // immutable []string from the latest accepted hello.ack
 	phaseDrainer               *phaseUpgradeDrainer
 	phaseDrains                *procPhaseDrainer // R3：与 phaseDrainer 同一个对象，单飞用
 	waitResyncMu               sync.Mutex
@@ -1579,6 +1581,7 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 		l.pluginStateAck.Store(wire.HasCap(ack.Caps, wire.CapSessionPluginStateAck))
 		l.releaseTools.Store(wire.HasCap(ack.Caps, wire.CapReleaseToolsV1))
 		l.teamSurface.Store(wire.HasCap(ack.Caps, wire.CapTeamSurfaceV1))
+		l.skillSections.Store(slices.Clone(ack.SkillSections))
 		var hidden map[string]bool
 		if len(ack.UnavailableTools) > 0 {
 			hidden = make(map[string]bool, len(ack.UnavailableTools))
@@ -4104,6 +4107,11 @@ func (l *RelayLink) waitStartOutboxRetry(delay time.Duration) error {
 }
 
 func (l *RelayLink) TeamSurfaceEnabled() bool { return l.teamSurface.Load() }
+
+func (l *RelayLink) SkillSections() []string {
+	sections, _ := l.skillSections.Load().([]string)
+	return slices.Clone(sections)
+}
 
 func (l *RelayLink) unavailableMCPTools() map[string]bool {
 	hidden, _ := l.unavailableTools.Load().(map[string]bool)
