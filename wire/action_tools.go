@@ -69,6 +69,7 @@ const ToolProfileLead = "lead"
 // 而那次调用根本没挂任何工具面——模型会去找一个不存在的东西，然后把找不到当成失败。
 // 提示词与进程里的工具面是同一件事的两半，不许只改一半。
 const ToolProfileMemory = "memory"
+const ToolProfileBot = "bot"
 
 // ToolProfileWorker 是**无人值守执行体**那一套。
 //
@@ -91,7 +92,7 @@ const ToolProfileWorker = "worker"
 // 新增一档时必须加进这里，否则 ValidToolProfile 认不出它；而加进来之后，
 // 「指引里提到的每一个工具都在该档的白名单里」那条断言自动覆盖它。
 func AllToolProfiles() []string {
-	return []string{ToolProfileLead, ToolProfileMemory, ToolProfileWorker}
+	return []string{ToolProfileBot, ToolProfileLead, ToolProfileMemory, ToolProfileWorker}
 }
 
 // ValidToolProfile 报告这是不是一个认得出的工具档。空 = 不挂工具面（既有默认）。

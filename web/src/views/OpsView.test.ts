@@ -10,6 +10,7 @@ import type { OpsCatalogEntry, OpsConnection, OpsHealth, OpsProvide } from '../w
 // 没声明费用 / 资源的服务不出对应区块。费用读不到时原位说明、四格与区块高度结构不变。
 // 判据 C9（网页部分）：行上的开机先弹带报价的确认，同意只确认一次，结果走浮层、表格行数不变。
 // 判据 C12（网页部分）：从运维页打开连接弹框，产生费用一档没有「直接执行」，提交体带 policy。
+// 判据（运维接入「先选已有凭据」）：从连接卡「去连接」进来，地址里只有目录号和卡号，建议的凭据从卡的内容里取、不进地址；连接成功后页面不再自己改卡的状态（服务端结清）。
 const h = vi.hoisted(() => ({
   catalog: [] as OpsCatalogEntry[],
   conns: [] as OpsConnection[],
@@ -41,11 +42,22 @@ vi.mock('../api/ops', async (orig) => {
       confirm: vi.fn(async () => ({})),
       reject: vi.fn(async () => ({})),
       connect: vi.fn(async () => h.conns[0] ?? { serviceId: 'svc_new', catalogId: 'a', name: 'Cloud A', account: 'acct', scope: 'user', health: 'ok', writeMode: 'direct' }),
-      test: vi.fn(async () => ({ serviceId: 'svc_new', catalogId: 'a', name: 'Cloud A', account: 'acct', scope: 'user', health: 'ok', writeMode: 'direct' })),
+      begin: vi.fn(async () => ({ serviceId: 'svc_a' })),
+      activate: vi.fn(async () => conn('a', 'Cloud A')),
+      discard: vi.fn(async () => {}),
+      test: vi.fn(async () => conn('a', 'Cloud A')),
     },
   }
 })
 
+vi.mock('../api/mcpServicesApi', async (orig) => {
+  const real = await orig<typeof import('../api/mcpServicesApi')>()
+  return { ...real, mcpApi: { ...real.mcpApi, egressMachines: vi.fn(async () => []), opsCredentialCounts: vi.fn(async (_id: string, credentialId?: string) => ({ counts: { matched: 1, untagged: 0 }, ...(credentialId ? { item: { id: credentialId, name: '生产令牌', fit: 'matched' as const } } : {}) })) } }
+})
+
+import { mcpApi } from '../api/mcpServicesApi'
+import { useDecisionsStore } from '../stores/decisions'
+import { useWebCapsStore } from '../stores/webCaps'
 import { opsApi } from '../api/ops'
 import OpsView from './OpsView.vue'
 
@@ -67,7 +79,7 @@ function skeleton(el: Element): string {
   return `<${el.tagName}${el.getAttribute('data-testid') ? `#${el.getAttribute('data-testid')}` : ''}.${el.className}>${kids}</>`
 }
 const mountPage = async (pinia = createPinia()) => {
-  const w = mount(OpsView, { global: { plugins: [pinia] }, attachTo: document.body })
+  const w = mount(OpsView, { global: { plugins: [pinia], stubs: { KeytailFrame: true } }, attachTo: document.body })
   await flushPromises()
   return w
 }
@@ -87,10 +99,86 @@ beforeEach(() => {
   for (const x of useToasts().items.value) dismissToast(x.id)
 })
 afterEach(() => {
+  vi.clearAllMocks()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   locale.value = 'zh'
   document.body.innerHTML = ''
+})
+
+it('试连按原因显示说明和操作，换凭据时回到待选择状态', async () => {
+  // 从添加服务、嵌入框选择和启用走到试连。预期来自分类表，只有指定出站机器离线才提到电脑。
+  const cases = [
+    [{ health: 'ok' }, '已连上', '账号：acct', ['完成']],
+    [{ health: 'auth_failed', healthCode: 'ops_permission_denied' }, '甲云拒绝了这份凭据', '凭据可能已过期，或者权限不够。换一份凭据再试。', ['关闭', '换一份']],
+    [{ health: 'needs_you', healthCode: 'credential_unusable' }, '没能从密钥保管应用取出这份凭据', '这份凭据暂时用不了。换一份凭据，或稍后再试。', ['关闭', '换一份']],
+    ...['sync', 'escrow', 'approval', 'ai_access', 'connect'].map((healthCode) => [
+      { health: 'needs_you', healthCode }, '还差一步：到密钥保管应用里确认', '打开密钥保管应用处理后回来点「再试一次」。', ['关闭', '去密钥保管应用', '再试一次'],
+    ] as const),
+    [{ health: 'unreachable', healthCode: 'mcp_vault_unreachable' }, '暂时取不到凭据', '密钥保管应用暂时没有响应，稍后再试。', ['关闭', '再试一次']],
+    [{ health: 'unreachable', healthCode: 'egress_offline', egress: { machineId: 'm_lab', machineName: '实验室主机', online: false } }, '连不上 甲云', '执行这项服务的电脑「实验室主机」不在线。等它上线，或换一台电脑访问。', ['关闭', '换一台']],
+    [{ health: 'unreachable', healthCode: 'mcp_upstream_timeout' }, '连不上 甲云', '甲云暂时没有响应，稍后再试。', ['关闭', '再试一次']],
+  ] as const
+  h.catalog = [{ ...entry('a', '甲云', ['health', 'activity']), fields: [{ key: 'token', label: { zh: '令牌', en: 'Token' }, secret: true }] }]
+  h.conns = []
+  const node = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!
+  for (const [health, title, note, actions] of cases) {
+    const code = 'healthCode' in health ? health.healthCode : ''
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useWebCapsStore().mcpCredentialVault = true
+    vi.mocked(opsApi.test).mockResolvedValueOnce(conn('a', '甲云', {
+      account: health.health === 'ok' ? 'acct' : '', billing: undefined, resources: undefined, ...health,
+    }))
+    const page = await mountPage(pinia)
+    await page.get('[data-testid="ops-add"]').trigger('click')
+    node('ops-cat-option').click()
+    await flushPromises()
+    node('ops-add-vault').click()
+    await flushPromises()
+    page.getComponent({ name: 'KeytailFrame' }).vm.$emit('result', { outcome: 'bound', bindingId: 'mb_first' })
+    await flushPromises()
+    node('ops-add-connect').click()
+    await flushPromises()
+    const result = node('ops-add-test')
+    expect(result.querySelector('b')?.textContent).toBe(title)
+    expect(result.querySelector('.acd-note')?.textContent).toBe(note)
+    expect(result.textContent?.includes('电脑')).toBe(code === 'egress_offline')
+    const buttons = [...node('ops-add-dialog').querySelectorAll<HTMLButtonElement>('footer button')]
+    expect(buttons.map((button) => button.textContent)).toEqual(actions)
+    if (code === 'credential_unusable') {
+      buttons[1].click()
+      await flushPromises()
+      expect(node('ops-add-cred').dataset.state).toBe('matched')
+      expect(node('ops-add-connect')).toHaveProperty('disabled', true)
+      node('ops-add-vault').click()
+      await flushPromises()
+      page.getComponent({ name: 'KeytailFrame' }).vm.$emit('result', { outcome: 'bound', bindingId: 'mb_second' })
+      await flushPromises()
+      node('ops-add-connect').click()
+      await flushPromises()
+      expect(opsApi.activate).toHaveBeenLastCalledWith('svc_a', { keytailBindingId: 'mb_second', replaceCredential: true })
+    }
+    page.unmount()
+  }
+})
+
+it('主卡片在原说明行提供选择凭据和更换凭据的入口', async () => {
+  h.catalog = [entry('a', '甲云', ['health', 'activity'])]
+  for (const [health, msg, action] of [
+    [{ health: 'needs_binding', healthCode: 'mcp_binding_required' }, '还没选好甲云用哪份凭据', '去选择'],
+    [{ health: 'needs_you', healthCode: 'credential_unusable' }, '没能从密钥保管应用取出甲云的凭据', '换一份'],
+  ] as const) {
+    h.conns = [conn('a', '甲云', health)]
+    const page = await mountPage()
+    await pickService(page, 'a')
+    const line = page.get('[data-testid="ops-health-line"]')
+    expect(line.text()).toBe(`${msg} ${action}`)
+    expect(page.find('[data-testid="ops-account-line"]').exists()).toBe(false)
+    await line.get('button').trigger('click')
+    expect(document.querySelector('[data-testid="ops-add-dialog"] h2')?.textContent).toContain('甲云')
+    page.unmount()
+  }
 })
 
 it('换一家（换 id、名字，provides 相同）页面结构逐节点一致；没声明费用 / 资源的不出区块；费用读不到时原位说明、格子不增不减', async () => {
@@ -191,4 +279,30 @@ it('从运维页「添加服务」打开连接弹框：产生费用一档没有�
   await flushPromises()
   expect(opsApi.connect).toHaveBeenCalledWith(expect.objectContaining({ catalogId: 'a', fields: { token: 'secret' }, writeMode: 'ask', policy: { read: 'direct', write: 'ask', cost: 'ask', delete: 'ask', unrated: 'ask' } }))
   w.unmount()
+})
+
+it('从连接卡「去连接」进来：地址里只有目录号和卡号；弹框读到卡上建议的凭据并核对一次，连接成功后页面不自己改决策卡', async () => {
+  const cat = { ...entry('a', 'Cloud A', ['billing']), fields: [{ key: 'token', label: { zh: '令牌', en: 'Token' }, secret: true }] }
+  h.catalog = [cat]
+  h.conns = []
+  h.query = { connect: 'a', card: 'mx_card1' }
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  useWebCapsStore().mcpCredentialVault = true
+  const decisions = useDecisionsStore()
+  const card = {
+    id: 'mx_card1', kind: 'ops_call', status: 'pending', title: 'x', createdAt: '2026-12-09T00:00:00Z',
+    opsCall: {
+      callId: 'mx_card1', serviceId: '', serviceName: 'Cloud A', tool: 'connect', toolLabel: '', risk: 'write', status: 'awaiting_confirmation', kind: 'connect', catalogId: 'a',
+      who: { kind: 'kite', name: 'Kite' }, createdAt: '2026-12-09T00:00:00Z', credential: { id: 'c_prod', name: '生产令牌', fit: 'matched' },
+    },
+  } as unknown as Parameters<typeof decisions.applyUpdate>[0]
+  decisions.items.push(card as never)
+  const forget = vi.spyOn(decisions, 'forget')
+  const w = await mountPage(pinia)
+  expect(vi.mocked(mcpApi.opsCredentialCounts).mock.calls.map((c) => c.slice(0, 2))).toEqual([['a', 'c_prod']])
+  expect(document.querySelector('[data-testid="ops-add-cred"]')?.getAttribute('data-state')).toBe('suggested')
+  expect(h.replace).not.toHaveBeenCalledWith(expect.objectContaining({ query: expect.objectContaining({ cred: expect.anything() }) }))
+  w.unmount()
+  expect(forget).not.toHaveBeenCalled()
 })

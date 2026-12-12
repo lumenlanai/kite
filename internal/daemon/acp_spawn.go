@@ -152,14 +152,19 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		}
 	}()
 	var identity *mcpIdentity
-	if p.mcpIdentities != nil && p.mcpSocket != "" && p.mcpDaemonBin != "" {
+	attachTools := meta.purpose != wire.SessionPurposeAutomation
+	if !attachTools {
+		cap := automationCapsFor(meta.vendor)
+		attachTools = cap != nil && cap.Tools
+	}
+	if attachTools && p.mcpIdentities != nil && p.mcpSocket != "" && p.mcpDaemonBin != "" {
 		var ident *mcpIdentity
 		var key string
 		var err error
 		if profile.startManaged != nil {
 			ident, key, err = issueDSHMCPIdentity(p.mcpIdentities, sessionID, meta.actionRole)
 		} else {
-			ident, key, err = p.mcpIdentities.issueWithProfile(sessionID, mcpPeerCredSupported, "")
+			ident, key, err = p.mcpIdentities.issueWithProfile(sessionID, mcpPeerCredSupported, meta.toolProfile)
 			if ident != nil {
 				ident.markActionRole(meta.actionRole)
 			}
@@ -172,7 +177,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		profile := p.secretEligible != nil && p.secretEligible(meta.vendor, meta.kind, meta.purpose)
 		markSecretDelivery(ident, profile, row, runtime.GOOS, meta.permissionMode, "")
 		identity = ident
-		servers := kiteACPMCPServers(p.mcpSocket, p.mcpDaemonBin, sessionID, key)
+		servers := kiteACPMCPServers(p.mcpSocket, p.mcpDaemonBin, sessionID, key, meta.toolProfile)
 		mcpDeclared = append(mcpDeclared, wire.SessionMCPListingServer{Name: mcpServerName, Transport: "stdio", Source: "kite"})
 		if meta.appMCP != nil && meta.appMCP.Hub != nil {
 			releaseHub = p.plugins.registerSessionHub(startCtx, sessionID, meta.appMCP, meta.appEnv, meta.vendor)
@@ -308,7 +313,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	stderrGuard := newRuntimeGuardWriter(&stderr)
 	cmd.Stderr = stderrGuard
 	s := newACPSession(dshOptions{
-		Identity:  dshIdentity{ProjectID: meta.actionProjectID, WorkOrderID: meta.actionWorkOrderID, Role: meta.actionRole, Attempt: meta.actionAttempt, PermissionMode: meta.permissionMode},
+		Identity:  dshIdentity{ProjectID: meta.actionProjectID, WorkOrderID: meta.actionWorkOrderID, Role: meta.actionRole, Attempt: meta.actionAttempt, PermissionMode: meta.permissionMode, Purpose: meta.purpose},
 		SessionID: sessionID, Workspace: meta.workspace, Agent: meta.agent, Cmd: cmd, Emit: p.emit, Log: p.log,
 		LedgerDir: p.deliveryDir(sessionID), RecordsDir: p.acpRecordsDir(profile), RequestID: meta.requestID, MCPServers: mcpServers,
 		MCPDeclared: mcpDeclared, AppMCPUnavailable: meta.appMCPUnavailable,
@@ -768,6 +773,11 @@ func acpStateResumable(st dshStateDoc) bool {
 func (p *ProcSupervisor) resumeACP(cmd wire.SessionResume, st dshStateDoc, deadline time.Time, run *resumeRun) error {
 	snapshot := st
 	vendor := st.vendorOrLegacy()
+	if st.Identity.Purpose == wire.SessionPurposeAutomation && cmd.Purpose == "" {
+		st.Identity.Purpose = ""
+		st.Identity.PermissionMode = ""
+		st.Asks = nil
+	}
 	if cmd.PermissionMode != "" {
 		if !validResumePermissionMode(vendor, cmd.PermissionMode) {
 			p.finishResumeRun(run, "permission_mode_invalid", true, "", nil)
@@ -788,7 +798,7 @@ func (p *ProcSupervisor) resumeACP(cmd wire.SessionResume, st dshStateDoc, deadl
 		// Compatibility with pre-upgrade state files. Remove in the next release.
 		launchModel = st.Model
 	}
-	meta := sessionMeta{run: run, resumeSnapshot: &snapshot, lifecycleRunID: cmd.RunID, appMCP: cmd.AppMCP, appEnv: cmd.AppEnv, appMCPLoaded: true, appMCPUnavailable: cmd.AppMCPUnavailable, keyPlan: runtimePlan(cmd.KeySource, cmd.KeyVersion), startDeadline: deadline, actionProjectID: st.Identity.ProjectID, actionWorkOrderID: st.Identity.WorkOrderID, actionRole: st.Identity.Role, actionAttempt: st.Identity.Attempt, permissionMode: st.Identity.PermissionMode, agent: st.Agent, vendor: vendor, workspace: workspace, launchModel: launchModel, requestID: cmd.RequestID, transport: wire.SessionTransportACP, resumed: &resumed}
+	meta := sessionMeta{run: run, resumeSnapshot: &snapshot, lifecycleRunID: cmd.RunID, appMCP: cmd.AppMCP, appEnv: cmd.AppEnv, appMCPLoaded: true, appMCPUnavailable: cmd.AppMCPUnavailable, keyPlan: runtimePlan(cmd.KeySource, cmd.KeyVersion), startDeadline: deadline, actionProjectID: st.Identity.ProjectID, actionWorkOrderID: st.Identity.WorkOrderID, actionRole: st.Identity.Role, actionAttempt: st.Identity.Attempt, permissionMode: st.Identity.PermissionMode, purpose: st.Identity.Purpose, agent: st.Agent, vendor: vendor, workspace: workspace, launchModel: launchModel, requestID: cmd.RequestID, transport: wire.SessionTransportACP, resumed: &resumed}
 	if err := p.bindArbiterResume(cmd.SessionID, vendor, cmd.RunID); err != nil {
 		p.finishResumeRun(run, "arbiter_unavailable", true, err.Error(), nil)
 		return err

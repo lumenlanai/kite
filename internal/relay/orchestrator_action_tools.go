@@ -171,6 +171,30 @@ func (a *App) handleActionToolRequest(originMachine string, frame wire.Frame) {
 		return
 	}
 	request.Method = canonical
+	botCtx, cancelBot := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancelBot()
+	if caller, recognized, err := a.botToolCaller(botCtx, originMachine, request.SessionID); recognized {
+		var result any
+		if err == nil {
+			result, err = a.callAutomationTool(botCtx, caller, request.Method, request.Arguments)
+		}
+		a.finishActionToolRequest(originMachine, request, result, err)
+		return
+	}
+	if method := sessiontools.BotToolForMethod(request.Method); method != "" {
+		owner, err := a.actionTrackingOwnerFor(originMachine, request.SessionID)
+		var result any
+		if err == nil {
+			s, ok := a.sessions.Get(request.SessionID)
+			if method == sessiontools.BotPost || (!sessiontools.BotToolReadOnly(method) && (!ok || !attendedSession(s))) {
+				err = errBotToolNotAllowed
+			} else {
+				result, err = a.callBotService(botCtx, botCaller{owner: owner, subject: "session:" + request.SessionID}, method, request.Arguments)
+			}
+		}
+		a.finishActionToolRequest(originMachine, request, result, err)
+		return
+	}
 	if sessiontools.IsMCPServiceRead(request.Method) || sessiontools.IsMCPServicePreview(request.Method) {
 		a.handleMCPManagementAction(originMachine, request)
 		return
@@ -746,6 +770,10 @@ func (a *App) sendActionToolResponse(machineID string, response wire.ActionToolR
 }
 
 func actionToolErrorCode(err error) string {
+	var automationErr botError
+	if errors.As(err, &automationErr) {
+		return automationErr.Error()
+	}
 	var storageFailure *storageFileError
 	if errors.As(err, &storageFailure) {
 		return storageFailure.Code

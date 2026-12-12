@@ -18,7 +18,7 @@ func (r *agentVendorRuntime) installTreePackages(ctx context.Context, stage stri
 	if err != nil {
 		return dshFail(err.Error(), err)
 	}
-	store := runtimeStore{root: filepath.Join(filepath.Dir(r.root), ".store"), source: source, newDownload: r.newDownload, allowedHosts: r.lock.Hosts, now: r.now, retry: r.downloadRetry, onFailure: r.noteRetry, notify: r.notify}
+	store := runtimeStore{root: filepath.Join(filepath.Dir(r.root), ".store"), source: source, newDownload: r.newDownload, allowedHosts: r.lock.Hosts, now: r.now, retry: r.downloadRetry, onFailure: r.noteRetry}
 	if !shared {
 		root, err := os.MkdirTemp(filepath.Dir(stage), ".package-store-")
 		if err != nil {

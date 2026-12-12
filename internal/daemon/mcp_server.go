@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -248,6 +249,9 @@ func (s *mcpServer) initializeResult(ctx context.Context) map[string]any {
 
 // sessionHub 是这条连接的生态工具入口：团队版没有；连接的身份要与登记的身份一致；过了这两道再问插件。
 func (s *mcpServer) sessionHub(ctx context.Context) daemonext.SessionToolHub {
+	if mcpToolProfileFrom(ctx) == wire.ToolProfileBot {
+		return nil
+	}
 	if s.teamSurfaceEnabled() {
 		return nil
 	}
@@ -379,7 +383,7 @@ func mcpInstructionsFor(profile string) string {
 func mcpBaseInstructions(profile string) string {
 	instructions := mcpServerInstructions
 	switch profile {
-	case wire.ToolProfileLead, wire.ToolProfileWorker:
+	case wire.ToolProfileLead, wire.ToolProfileWorker, wire.ToolProfileBot:
 		instructions = mcpReadOnlyProfileInstructions
 	case wire.ToolProfileMemory:
 		instructions = mcpMemoryProfileInstructions
@@ -870,6 +874,11 @@ func (s *mcpServer) fullToolsListResult(ctx context.Context) map[string]any {
 	case wire.ToolProfileWorker:
 		// 执行体档：提问通道 + 干活前要知道的只读事实，不含派活。
 		return s.localToolListResult(append(s.workerProfileTools(), s.serviceTools(ctx, true)...))
+	case wire.ToolProfileBot:
+		if link, ok := s.del.(*RelayLink); ok && !link.botsCap.Load() {
+			return s.localToolListResult([]mcpTool{})
+		}
+		return s.localToolListResult(append(s.botProfileTools(), s.serviceToolsForHubAsTools(ctx)...))
 	}
 	// 🔴 记忆三层那几件**不按角色分权**：
 	// 用户自己开的会话同样要拿得到——「让智能体整理一下」开出来的正是这样一个会话，
@@ -913,6 +922,11 @@ func (s *mcpServer) fullToolsListResult(ctx context.Context) map[string]any {
 	role := s.actionRoleForSession(ctx)
 	if link, ok := s.del.(*RelayLink); ok && link.groupsCap.Load() && role == "" {
 		for _, tool := range append(sessiontools.GroupTools(), sessiontools.PlanTools()...) {
+			tools = append(tools, mcpTool{Name: tool.Name, Annotations: tool.Annotations, Description: tool.Description, InputSchema: tool.InputSchema})
+		}
+	}
+	if link, ok := s.del.(*RelayLink); ok && link.botsCap.Load() && role == "" {
+		for _, tool := range sessiontools.BotTools() {
 			tools = append(tools, mcpTool{Name: tool.Name, Annotations: tool.Annotations, Description: tool.Description, InputSchema: tool.InputSchema})
 		}
 	}
@@ -966,13 +980,41 @@ func (s *mcpServer) fullToolsListResult(ctx context.Context) map[string]any {
 }
 
 func (s *mcpServer) localToolListResult(tools []mcpTool) map[string]any {
-	tools = s.plugins.amendToolDescriptions(s.teamSurfaceTools(tools))
+	tools = s.withRelaySkillEnum(s.plugins.amendToolDescriptions(s.teamSurfaceTools(tools)))
 	if relay, ok := s.del.(interface{ unavailableMCPTools() map[string]bool }); ok {
 		if hidden := relay.unavailableMCPTools(); len(hidden) > 0 {
 			tools = slices.DeleteFunc(tools, func(tool mcpTool) bool { return hidden[tool.Name] })
 		}
 	}
 	return map[string]any{"tools": tools}
+}
+
+func (s *mcpServer) withRelaySkillEnum(tools []mcpTool) []mcpTool {
+	relay, ok := s.del.(interface{ SkillSections() []string })
+	if !ok {
+		return tools
+	}
+	sections := relay.SkillSections()
+	if len(sections) == 0 {
+		return tools
+	}
+	for i, tool := range tools {
+		if tool.Name == sessiontools.GetSkill {
+			schema := maps.Clone(tool.InputSchema)
+			props, _ := schema["properties"].(map[string]any)
+			section, _ := props["section"].(map[string]any)
+			if section == nil {
+				continue
+			}
+			props = maps.Clone(props)
+			section = maps.Clone(section)
+			section["enum"] = sections
+			props["section"] = section
+			schema["properties"] = props
+			tools[i].InputSchema = schema
+		}
+	}
+	return tools
 }
 
 func (s *mcpServer) teamSurfaceEnabled() bool {
@@ -1087,6 +1129,35 @@ var leadProfileToolNames = map[string]bool{
 	// 「这类活这个人通常交给谁」，那正是上下文层记着的东西。仍然一件「做」的都没有。
 	toolMemoryOverview: true,
 	toolMemorySearch:   true,
+}
+
+func (s *mcpServer) serviceToolsForHubAsTools(ctx context.Context) []mcpTool {
+	if mcpSessionIDFrom(ctx) == "" || !s.mcpServicesOffered() {
+		return nil
+	}
+	list, _ := s.mcpServicesFor(ctx)
+	return mcpServiceCatalogTools(list)
+}
+
+func (s *mcpServer) botProfileTools() []mcpTool {
+	pool := append(s.tools(), s.plugins.memoryTools(memoryLayerTools())...)
+	definitions := [][]sessiontools.Tool{
+		sessiontools.AgentTools(), sessiontools.DossierTools(), sessiontools.GroupTools(), sessiontools.BotTools(), {sessiontools.BotPostTool()},
+	}
+	for _, tools := range definitions {
+		for _, tool := range tools {
+			pool = append(pool, mcpTool{Name: tool.Name, Annotations: tool.Annotations, Description: tool.Description, InputSchema: tool.InputSchema})
+		}
+	}
+	seen := make(map[string]bool)
+	filtered := make([]mcpTool, 0, len(pool))
+	for _, tool := range pool {
+		if sessiontools.BotToolAllowlist[tool.Name] && !seen[tool.Name] {
+			filtered = append(filtered, tool)
+			seen[tool.Name] = true
+		}
+	}
+	return filtered
 }
 
 // leadProfileTools 从既有工具定义里筛出领队那几件，描述文本一字不改地复用——
@@ -1546,6 +1617,15 @@ func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) 
 		return s.encode(req.ID, textResult("kite: 内部错误——跨机委派发起方未就绪", true), nil)
 	}
 	profile := mcpToolProfileFrom(ctx)
+	if profile == wire.ToolProfileBot {
+		if !sessiontools.BotToolAllowlist[p.Name] {
+			return s.encode(req.ID, textResult(sessiontools.CodeBotToolNotAllowed, true), nil)
+		}
+		if link, ok := s.del.(*RelayLink); !ok || !link.botsCap.Load() {
+			return s.encode(req.ID, textResult("mcp_feature_off", true), nil)
+		}
+		return s.encode(req.ID, s.callActionTool(ctx, p.Name, p.Arguments), nil)
+	}
 	if mcpGuideTool(p.Name) && profile != wire.ToolProfileLead && profile != wire.ToolProfileMemory && s.mcpServicesOffered() {
 		return s.encode(req.ID, s.callActionTool(ctx, p.Name, p.Arguments), nil)
 	}
@@ -1604,6 +1684,12 @@ func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) 
 	// 行动代号与续接（牵线 J3）：十一件工具原样转给 relay；put_action_doc 的 localPath 在本机先读成 content / 分块上传。
 	if method := sessiontools.GroupToolForMethod(p.Name); method != "" {
 		if link, ok := s.del.(*RelayLink); !ok || !link.groupsCap.Load() {
+			return s.encode(req.ID, textResult("not_offered", true), nil)
+		}
+		return s.encode(req.ID, s.callActionTool(ctx, method, p.Arguments), nil)
+	}
+	if method := sessiontools.BotToolForMethod(p.Name); method != "" {
+		if link, ok := s.del.(*RelayLink); !ok || !link.botsCap.Load() || method == sessiontools.BotPost || s.actionRoleForSession(ctx) != "" {
 			return s.encode(req.ID, textResult("not_offered", true), nil)
 		}
 		return s.encode(req.ID, s.callActionTool(ctx, method, p.Arguments), nil)

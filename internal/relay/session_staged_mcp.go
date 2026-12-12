@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/lumenlanai/kite/internal/stagedq"
 	"github.com/lumenlanai/kite/kit/agenttext"
@@ -169,13 +170,13 @@ func (a *App) stagedCallerOrigin(ctx context.Context) *wire.DeliveryOrigin {
 //
 // source 记在暂存条目上，送出时原样带进送达记录：send_session_message 是 "mcp"（占位在送出时展开），
 // send_session_input 是 stagedSourceMCPInput（它不认占位，正文原样写进终端）。
-func (a *App) mcpStageForTurnEnd(ctx context.Context, owner string, s Session, id, text, source string) (any, bool, error) {
+func (a *App) mcpStageForTurnEnd(ctx context.Context, owner string, s Session, id, text, source string, explicitInterject bool) (any, bool, error) {
 	if !sessionMessageValid(text) || id == "" {
 		return nil, true, errors.New("invalid_input")
 	}
 	m := stagedq.Message{ID: id, Text: text, At: a.staged.nowMs(), Owner: owner, Source: source, ExpandMentions: source != stagedSourceMCPInput}
 	m.From, _ = dispatcherFromContext(ctx)
-	out, staged, err := a.admitQueuedSend(ctx, s.ID, nil, m, a.stagedCallerOrigin(ctx))
+	out, staged, err := a.admitQueuedSend(ctx, s.ID, nil, m, !explicitInterject, a.stagedCallerOrigin(ctx))
 	if err != nil {
 		return nil, true, errDeliveryUnavailable
 	}
@@ -198,7 +199,13 @@ func (a *App) mcpStageForTurnEnd(ctx context.Context, owner string, s Session, i
 		// 列表停着（续上、被停下、撤回放回之后）：这条不会自动送出，回执照实说。
 		noteKey = "staged.receipt.note_held"
 	}
-	note := agenttext.T(loc, noteKey, agenttext.P{"position": pos + 1})
+	view := a.stagedView(s.ID, out.List)
+	params := agenttext.P{"position": pos + 1}
+	if view.WaitFor == "update" && out.List.Mode == wire.StagedModeAuto {
+		noteKey = "staged.receipt.note_update"
+		params["t"] = time.UnixMilli(view.UpdateUntil).UTC().Format(time.RFC3339)
+	}
+	note := agenttext.T(loc, noteKey, params)
 	return map[string]any{"receipt": "staged", "sessionId": s.ID, "deliveryId": id, "whenBusy": "queue", "position": pos + 1, "count": len(out.List.Items), "rev": out.List.Rev,
-		"mode": out.List.Mode, "note": note}, true, nil
+		"mode": out.List.Mode, "note": note, "list": view}, true, nil
 }

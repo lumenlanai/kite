@@ -10,7 +10,11 @@ export const FRAME_PROTOCOL_VERSION = 1
 export const FRAME_MIN_HEIGHT = 120
 const FRAME_MAX_HEIGHT = 640
 
-export type FrameOutcome = 'delivered' | 'saved' | 'saved_unused' | 'declined' | 'updated' | 'deleted'
+export type FrameOutcome = 'delivered' | 'saved' | 'saved_unused' | 'declined' | 'updated' | 'deleted' | 'bound'
+/** 旧调用方能收到的结果集合；'bound' 只给运维绑定阶段（KeytailFrame 的 accept 显式放行），其它调用方即使收到合法的 bound 也丢弃。 */
+export const LEGACY_OUTCOMES: readonly FrameOutcome[] = ['delivered', 'saved', 'saved_unused', 'declined', 'updated', 'deleted']
+/** 能力标记：写在嵌入页地址的 # 片段里（cap=…），密钥保管应用的框见到它才进入运维选择流程；旧父页没有它，在框内就被拦住。 */
+export const FRAME_CAP_OPS_CHOOSE = 'ops-choose.1'
 export type FrameErrorCode = 'login_required' | 'gone' | 'forbidden' | 'conflict' | 'network'
 
 export type FrameMessage =
@@ -19,15 +23,18 @@ export type FrameMessage =
   | { type: 'busy'; busy: boolean }
   // bindingId / publicKey：服务器登录信息保存成功时密钥保管应用多带回的两项；页面只拿它们判断「保存成功」，不上传、不落存储。
   // host / port / username：同一条消息里的三项公开信息（不含口令和私钥），页面原样交给 connect。
+  // outcome 为 'bound'（运维选好凭据并已在密钥保管应用里允许）时只带 bindingId（mb_…，必填）与 credentialId（可选），不带其它任何键。
   | { type: 'result'; outcome: FrameOutcome; requestId?: string; credentialId?: string; bindingId?: string; publicKey?: string; host?: string; port?: number; username?: string }
   | { type: 'error'; code: FrameErrorCode }
   | { type: 'close' }
 
-const OUTCOMES: readonly string[] = ['delivered', 'saved', 'saved_unused', 'declined', 'updated', 'deleted']
+const OUTCOMES: readonly string[] = [...LEGACY_OUTCOMES]
 const ERRORS: readonly string[] = ['login_required', 'gone', 'forbidden', 'conflict', 'network']
 const REQUEST_ID_RE = /^sr_[A-Za-z0-9]{8,64}$/
 const CREDENTIAL_ID_RE = /^[A-Za-z0-9._-]{1,64}$/
 const BINDING_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/
+// 运维绑定编号（密钥保管应用的 mb_ 绑定）：比通用的 BINDING_ID_RE 严，bound 只认它。
+const MCP_BINDING_ID_RE = /^mb_[A-Za-z0-9_-]{12,64}$/
 // OpenSSH 公钥一行（类型 + 公钥本体 + 可选备注），不含控制字符。
 const HOST_RE = /^[A-Za-z0-9._:\-\[\]%]{1,255}$/
 const USERNAME_RE = /^[^\x00-\x1f\x7f\s]{1,64}$/
@@ -70,8 +77,17 @@ export function parseFrameMessage(
       if (!keysAre(o, [...base, 'busy']) || typeof o.busy !== 'boolean') return null
       return { type: 'busy', busy: o.busy }
     case 'result': {
+      // bound：键集合恰好是 base + outcome + bindingId（+ credentialId）；多一个键（含 requestId、publicKey 等）整条丢弃。
+      if (o.outcome === 'bound') {
+        if (!keysAre(o, [...base, 'outcome', 'bindingId'], ['credentialId'])) return null
+        if (typeof o.bindingId !== 'string' || !MCP_BINDING_ID_RE.test(o.bindingId)) return null
+        if (o.credentialId !== undefined && (typeof o.credentialId !== 'string' || !CREDENTIAL_ID_RE.test(o.credentialId))) return null
+        const b: FrameMessage = { type: 'result', outcome: 'bound', bindingId: o.bindingId }
+        if (o.credentialId) b.credentialId = o.credentialId as string
+        return b
+      }
       if (!keysAre(o, [...base, 'outcome'], ['requestId', 'credentialId', 'bindingId', 'publicKey', 'host', 'port', 'username'])) return null
-      if (typeof o.outcome !== 'string' || !OUTCOMES.includes(o.outcome)) return null
+      if (typeof o.outcome !== 'string' || !OUTCOMES.includes(o.outcome)) return null // 'bound' 已在上面单独处理，不在这个集合里
       if (o.requestId !== undefined && (typeof o.requestId !== 'string' || !REQUEST_ID_RE.test(o.requestId))) return null
       if (o.credentialId !== undefined && (typeof o.credentialId !== 'string' || !CREDENTIAL_ID_RE.test(o.credentialId))) return null
       if (o.bindingId !== undefined && (typeof o.bindingId !== 'string' || !BINDING_ID_RE.test(o.bindingId))) return null

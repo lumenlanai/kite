@@ -23,10 +23,12 @@ func init() {
 	dbpolicy.Register(dbpolicy.Table{
 		Name: "ops_calls", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine,
 		Retention: "Kept for 180 days.", Note: "Durable operation history and concurrent approval state.",
+		CrossCut: []dbpolicy.CrossRef{{File: "bot_http.go", Kind: dbpolicy.CrossRead, Note: "Automation run detail and deletion preview read the run's ops confirmations."}},
 	})
 	dbpolicy.Register(dbpolicy.Table{
 		Name: "ops_call_decisions", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine,
 		Retention: "Deleted with the operation.", Note: "One durable operation links the cards for all approvers.",
+		CrossCut: []dbpolicy.CrossRef{{File: "bot_http.go", Kind: dbpolicy.CrossRead, Note: "Automation run detail reads the owner's card for each ops confirmation."}},
 	})
 }
 

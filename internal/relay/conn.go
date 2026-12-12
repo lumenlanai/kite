@@ -89,6 +89,8 @@ type outMsg struct {
 // 未启用时 PTY 字节走 base64 over JSON 经 send（零回归）。
 type wsConn struct {
 	groupsCap         bool
+	botsCap           bool
+	botRunCap         bool
 	notifyRules       notify.Rules
 	admissionGen      uint64 // assigned by the hub before publication
 	containerMode     bool
@@ -100,10 +102,16 @@ type wsConn struct {
 	agentKeyPeer      *ext.AgentKeyPeer
 	agentKeyFrames    chan wire.Frame
 	inputTracePending atomic.Int32
+	reliableQ         chan reliableIngressItem
+	reliableQWarned   bool // only used by the daemon read loop
 	// 无 requestId 的输入失败回执限流：每会话每原因最近一次回出的时刻。只告诉发起这条连接，不广播、不落库。
 	inputNoticeMu sync.Mutex
 	inputNoticeAt map[string]time.Time
 	ws            *websocket.Conn
+
+	fleetDelta bool           // 握手后只读
+	fleetSent  fleetSentState // 由 App.fleetSendMu 保护
+
 	// actor 是 web 连接的已验签 account 身份（多租定向广播按它过滤；daemon 连接置空）。
 	// 接入握手后只读、广播时无并发写，故无需额外锁。
 	pendingNotifyCount        *wire.Frame

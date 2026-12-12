@@ -108,6 +108,41 @@ func headlessStreamArgs(vendor string, argv []string) ([]string, bool) {
 	return nil, false
 }
 
+// extractAgentCost 取一次性调用最终结果里的花费；登记表没标 reportsCostUSD 的家一律 nil。
+func extractAgentCost(vendor, stdout string) *float64 {
+	if !headlessReportsCost(vendor) {
+		return nil
+	}
+	if cost, result := claudeResultCost(vendor, stdout, false); result {
+		return cost
+	}
+	var last *float64
+	for _, line := range strings.Split(stdout, "\n") {
+		if cost, result := claudeResultCost(vendor, line, true); result {
+			last = cost
+		}
+	}
+	return last
+}
+
+func claudeResultCost(vendor, raw string, stream bool) (*float64, bool) {
+	if !headlessReportsCost(vendor) {
+		return nil, false
+	}
+	var result struct {
+		Type string   `json:"type"`
+		Cost *float64 `json:"total_cost_usd"`
+	}
+	if json.Unmarshal([]byte(raw), &result) != nil || (stream && result.Type != "result") ||
+		(!stream && result.Type != "" && result.Type != "result") {
+		return nil, false
+	}
+	if result.Cost != nil && *result.Cost < 0 {
+		return nil, true
+	}
+	return result.Cost, true
+}
+
 // headlessStreamResult 从事件流里取最终结果。
 //
 // 🔴 换成事件流之后，**结果就不在老地方了**：claude 的单个 JSON 对象变成最后一行的

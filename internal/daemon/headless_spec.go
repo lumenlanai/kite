@@ -101,6 +101,8 @@ type headlessSpec struct {
 	minimalArgs       []string
 	minimalGlobalArgs []string
 	resultShape       headlessResultShape
+	// reportsCostUSD 表示一次性调用的最终结果里带本次花费（total_cost_usd）。
+	reportsCostUSD bool
 
 	// permissions 是三档放行策略各自的 argv / env。缺某一档 = 该家在矩阵里没有已核实的写法，
 	// 宁可拒绝也不瞎给一个可能把权限放开的参数。
@@ -196,6 +198,13 @@ func headlessReadOnlyIsBestEffort(vendor, mode string) bool {
 // headlessPermissionArgs 返回 CLI 指定权限档的 argv 与环境变量。
 // 无法映射权限档时返回失败，避免 CLI 使用未请求的默认档。
 func headlessPermissionArgs(vendor, mode string) ([]string, []string, bool) {
+	if mode == headlessPermissionAutomation {
+		form, ok := automationPermission(vendor)
+		if !ok {
+			return nil, nil, false
+		}
+		return append([]string(nil), form.args...), append([]string(nil), form.env...), true
+	}
 	spec := agentRows[vendor].headless
 	if spec == nil {
 		return nil, nil, false

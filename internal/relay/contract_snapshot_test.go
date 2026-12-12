@@ -3,9 +3,11 @@ package relay
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/lumenlanai/kite/relay/relaytest"
 	"github.com/lumenlanai/kite/relay/relaytest/testfixture"
+	"github.com/lumenlanai/kite/relay/schedule"
 )
 
 var writeSnapshot = relaytest.WriteSnapshot
@@ -25,5 +27,24 @@ func TestLoopRegistrySnapshot(t *testing.T) {
 	}
 	testfixture.SortLoops(snapshot.Items)
 	testfixture.CheckStartedLoops(t, ".", "relay", &snapshot)
-	writeSnapshot(t, "../../contracts/relay-core-loops.json", "UPDATE_RELAY_LOOPS", snapshot)
+	type scheduledLoop struct {
+		Name          string         `json:"name"`
+		Every         time.Duration  `json:"every"`
+		Scope         schedule.Scope `json:"scope"`
+		FixedInterval bool           `json:"fixedInterval"`
+	}
+	got := make([]scheduledLoop, 0, 1)
+	for _, spec := range newRelaySchedule(newTestApp(), nil).Snapshot() {
+		if spec.Name == "gr.bots.tick" {
+			got = append(got, scheduledLoop{spec.Name, spec.Every, spec.Scope, spec.FixedInterval})
+		}
+	}
+	want := []scheduledLoop{{"gr.bots.tick", 15 * time.Second, schedule.Global, true}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("automation schedule = %+v, want %+v", got, want)
+	}
+	writeSnapshot(t, "../../contracts/relay-core-loops.json", "UPDATE_RELAY_LOOPS", struct {
+		testfixture.LoopSnapshot
+		Scheduled []scheduledLoop `json:"scheduled"`
+	}{snapshot, got})
 }

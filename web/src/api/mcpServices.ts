@@ -100,18 +100,29 @@ export interface MCPServiceCheckResponse {
   check: MCPServiceCheck
 }
 
-export type MCPBindingTokenInput = { token: string } | { credentialRef: string }
-
 export interface MCPEgressMachine {
   id: string
   name: string
   state: 'online' | 'offline' | 'outdated'
 }
 
-export interface MCPCredentialChoice {
-  ref: string
-  title: string
-  updatedAt: number
+/** 运维接入：密钥保管应用里可用于某项服务的凭据数量（没有值、没有原因）：matched 已标为该平台，untagged 没写平台。 */
+export interface OpsCredentialCounts {
+  matched: number
+  untagged: number
+}
+
+/** 智能体建议的、或框里选好的那一份凭据：只有编号、名称和适用程度。 */
+export interface OpsCredentialRef {
+  id: string
+  name: string
+  fit: 'matched' | 'untagged'
+}
+
+/** POST /v1/ops/credentials 的回复：带了 credentialId 时才有 item（查不到、别人的、不适用的统一是 null）。 */
+export interface OpsCredentialCountsReply {
+  counts: OpsCredentialCounts
+  item?: OpsCredentialRef | null
 }
 
 export interface MCPBindingStart {

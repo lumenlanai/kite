@@ -242,6 +242,8 @@ func initialDeliveryID(id, sid string) string {
 }
 
 type initialStartOptions struct {
+	Purpose           string
+	ToolProfile       string
 	PermissionMode    wire.PermissionMode
 	AppliedPermission *wire.PermissionMode
 	PreloadTools      []string
@@ -357,7 +359,12 @@ func (a *App) startUserSessionClassed(owner, machineID, agent, workspace, effort
 	if options.AppliedPermission != nil {
 		*options.AppliedPermission = mode
 	}
-	appMCP, appEnv, appsUnavailable := a.sessionAppProvider().SessionApps(context.Background(), owner, "")
+	var appMCP *wire.AppMCPAccess
+	var appEnv wire.AppEnv
+	var appsUnavailable bool
+	if options.Purpose != wire.SessionPurposeAutomation {
+		appMCP, appEnv, appsUnavailable = a.sessionAppProvider().SessionApps(context.Background(), owner, "")
+	}
 	sessionID := sessionCommandSessionID(owner, key)
 	if len(initialOptions) > 0 && initialOptions[0].ModelOrigin != "" {
 		// 先登记来由再派发：daemon 回 session.started 可能比这里往下走得还快（与来源登记同理）。
@@ -367,6 +374,8 @@ func (a *App) startUserSessionClassed(owner, machineID, agent, workspace, effort
 		RequestID: "mcp_" + sessionCommandID(owner, key), RequestedSessionID: sessionID, InitialPrompt: prompt, InitialPromptClass: promptClass,
 		MachineID: machineID, Agent: agent, Workspace: workspace, Effort: effort, Model: model,
 		PermissionMode: mode,
+		Purpose:        options.Purpose,
+		ToolProfile:    options.ToolProfile,
 		StartedBy:      owner, Transport: wire.SessionTransportPTY,
 		AppMCP: appMCP, AppEnv: appEnv, AppMCPUnavailable: appsUnavailable, WorkspacePolicy: policy,
 	}

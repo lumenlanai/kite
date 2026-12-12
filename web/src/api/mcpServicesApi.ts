@@ -5,7 +5,7 @@
 //   PATCH  /v1/mcp/services/:id · DELETE · POST /refresh
 //   GET/DELETE /v1/mcp/services/:id/binding · POST /binding/token · POST /binding/start
 //   POST   /v1/mcp/oauth/complete                  网页登录授权回调
-//   GET    /v1/mcp/egress-machines · GET /v1/mcp/credentials     可选的出站电脑 / 保险箱里的凭据
+//   GET    /v1/mcp/egress-machines                               可选的出站电脑
 //   GET/PUT /v1/mcp/limits                         调用上限（只部署管理员）
 //   GET/POST/PATCH/DELETE /v1/skills[/:id]
 // relay 只回码不回文案：这里只往外抛 McpApiError(code, field)，给人看的话由 mcpErrorText 按码查，认不得的码走兜底。
@@ -17,7 +17,6 @@ import type {
   MCPBindingStart,
   MCPBindingView,
   MCPCertProblem,
-  MCPCredentialChoice,
   MCPEffectiveView,
   MCPEgressMachine,
   MCPErrorResponse,
@@ -28,6 +27,7 @@ import type {
   MCPServiceInput,
   MCPServicePatch,
   MCPServiceView,
+  OpsCredentialCountsReply,
   SkillDetail,
   SkillInput,
   SkillPatch,
@@ -40,6 +40,8 @@ interface McpErrorDetail {
   suggestedAuthKind?: string
   chosenAuthKind?: string
   allowedScopes?: string[]
+  target?: string
+  guidance?: string
 }
 
 export class McpApiError extends Error {
@@ -47,6 +49,8 @@ export class McpApiError extends Error {
   suggestedAuthKind = ''
   chosenAuthKind = ''
   allowedScopes: string[] = []
+  target = ''
+  guidance = ''
   constructor(
     public code: string,
     public status = 0,
@@ -62,11 +66,14 @@ export class McpApiError extends Error {
     this.suggestedAuthKind = detail.suggestedAuthKind ?? ''
     this.chosenAuthKind = detail.chosenAuthKind ?? ''
     this.allowedScopes = detail.allowedScopes ?? []
+    this.target = detail.target ?? ''
+    this.guidance = detail.guidance ?? ''
   }
 }
 
 const BY_CODE: Record<string, MessageKey> = {
   mcp_endpoint_denied: 'mcp.err.endpoint_denied',
+  mcp_endpoint_not_allowed: 'mcp.err.endpoint_not_allowed',
   mcp_endpoint_unreachable: 'mcp.err.endpoint_unreachable',
   mcp_endpoint_not_mcp: 'mcp.err.endpoint_not_mcp',
   mcp_name_taken: 'mcp.err.name_taken',
@@ -127,6 +134,9 @@ export function mcpErrorText(e: unknown, ctx: McpErrorContext = {}): string {
     if (!layers) return t('mcp.err.private_scope_plain')
     return ctx.firstOwner ? t('mcp.err.private_scope', { layers, first: ctx.firstOwner }) : t('mcp.err.private_scope_ask', { layers })
   }
+  if (e.code === 'mcp_endpoint_not_allowed') {
+    return t(BY_CODE[e.code], { target: e.target, guidance: e.guidance })
+  }
   if (e.code === 'mcp_auth_kind_unsupported' && e.suggestedAuthKind) return t('mcp.err.auth_unsupported', { chosen: authName(e.chosenAuthKind), suggested: authName(e.suggestedAuthKind) })
   if (e.code === 'mcp_auth_kind_required') return t(ctx.personal ? 'mcp.err.auth_required_mine' : 'mcp.err.auth_required')
   if (e.code === 'mcp_input_invalid' && e.field.startsWith('auth.trustCerts')) return t('mcp.err.trust_invalid')
@@ -138,21 +148,23 @@ export const isFeatureOff = (e: unknown) => e instanceof McpApiError && e.code =
 
 const mocked = () => import.meta.env.DEV && config.mock
 
-async function call<T>(method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<T> {
+async function call<T>(method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   let resp: Response
   try {
     const token = await accessToken()
     resp = await fetch(`${config.apiBase}${path}`, {
       method,
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Accept-Language': locale.value },
       body: body === undefined ? undefined : JSON.stringify(body),
       cache: 'no-store',
+      signal,
     })
   } catch {
-    throw new McpApiError('network')
+    // 调用方主动取消（切换服务、关弹框）：不是网络问题，单独一个码，调用方直接丢弃。
+    throw new McpApiError(signal?.aborted ? 'aborted' : 'network')
   }
   if (!resp.ok) {
-    const data = (await resp.json().catch(() => ({}))) as Partial<MCPErrorResponse> & { error?: unknown; machineState?: unknown; limit?: unknown }
+    const data = (await resp.json().catch(() => ({}))) as Partial<MCPErrorResponse> & { error?: unknown; machineState?: unknown; limit?: unknown; target?: unknown; guidance?: unknown }
     const strs = (x: unknown) => (Array.isArray(x) ? x.filter((v): v is string => typeof v === 'string') : [])
     const code = typeof data.code === 'string' ? data.code : typeof data.error === 'string' ? data.error : ''
     throw new McpApiError(code || `http_${resp.status}`, resp.status, typeof data.field === 'string' ? data.field : '', data.conflictScope, typeof data.machineState === 'string' ? data.machineState : '', typeof data.limit === 'number' ? data.limit : 0, {
@@ -160,6 +172,8 @@ async function call<T>(method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', path
       suggestedAuthKind: typeof data.suggestedAuthKind === 'string' ? data.suggestedAuthKind : '',
       chosenAuthKind: typeof data.chosenAuthKind === 'string' ? data.chosenAuthKind : '',
       allowedScopes: strs(data.allowedScopes),
+      target: typeof data.target === 'string' ? data.target : '',
+      guidance: typeof data.guidance === 'string' ? data.guidance : '',
     })
   }
   if (resp.status === 204) return undefined as T
@@ -208,18 +222,13 @@ export const mcpApi = {
     if (mocked()) return (await mock()).bindToken(id, token)
     return call('POST', `/mcp/services/${sid(id)}/binding/token`, { token })
   },
-  /** 从保险箱选一条凭据绑定：令牌不经过浏览器。 */
-  async bindCredential(id: string, credentialRef: string): Promise<MCPBindingView> {
-    if (mocked()) return (await mock()).bindCredential(id, credentialRef)
-    return call('POST', `/mcp/services/${sid(id)}/binding/token`, { credentialRef })
-  },
   async egressMachines(): Promise<MCPEgressMachine[]> {
     if (mocked()) return (await mock()).egressMachines()
     return (await call<{ machines?: MCPEgressMachine[] }>('GET', '/mcp/egress-machines')).machines ?? []
   },
-  async credentials(): Promise<MCPCredentialChoice[]> {
-    if (mocked()) return (await mock()).credentials()
-    return (await call<{ credentials?: MCPCredentialChoice[] }>('GET', '/mcp/credentials')).credentials ?? []
+  async opsCredentialCounts(catalogId: string, credentialId?: string, signal?: AbortSignal): Promise<OpsCredentialCountsReply> {
+    if (mocked()) return (await mock()).opsCredentialCounts(catalogId, credentialId)
+    return call('POST', '/ops/credentials', { catalogId, ...(credentialId ? { credentialId } : {}) }, signal)
   },
   async getLimits(): Promise<MCPLimitsView> {
     if (mocked()) return (await mock()).getLimits()

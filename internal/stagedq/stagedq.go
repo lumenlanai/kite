@@ -62,7 +62,9 @@ type List struct {
 	Rev   uint64
 	Items []Message
 	// Mode：auto 一轮结束送队首；held 用户按了停止、或会话续上，等用户定；ended 会话结束，这些没送到。
-	Mode string
+	Mode       string
+	UpdateHold string `json:"updateHold,omitempty"`
+	EndedFrom  string `json:"endedFrom,omitempty"`
 	// Owed：轮结束时队首正在编辑，这一轮的那一次送出欠着，保存或取消编辑后补送队首。
 	Owed bool
 	// Turns 是已处理过的结束信号（同一个信号来两次只算一次）。
@@ -129,6 +131,9 @@ func next(l List, keepUndo bool) List {
 	}
 	if l.Mode == wire.StagedModeHeld && len(l.Items) == 0 {
 		l.Mode = wire.StagedModeAuto
+	}
+	if len(l.Items) == 0 {
+		l.UpdateHold = ""
 	}
 	l.Sent = tail(l.Sent, KeepHistory)
 	l.Void = tail(l.Void, KeepHistory)
@@ -399,9 +404,18 @@ func TurnEnded(l List, turnKey string) Result {
 	}
 	out.Items = out.Items[1:]
 	out.Sent = append(out.Sent, head.ID)
+	out.UpdateHold = ""
 	r := accept(next(out, false))
 	r.Send = &head
 	return r
+}
+
+// Kick releases the next automatically queued message without a turn-end signal.
+func Kick(l List, key string) Result {
+	if l.Mode != wire.StagedModeAuto || len(l.Items) == 0 {
+		return same(l)
+	}
+	return TurnEnded(l, key)
 }
 
 // TurnInterrupted：一轮被中断（用户按了停止，或在终端里按了 Esc）。中断不算「结束」：留着的这些停在原地，
@@ -596,6 +610,7 @@ func SessionEnded(l List) Result {
 		return same(l)
 	}
 	out := l.Clone()
+	out.EndedFrom = out.Mode
 	out.Mode, out.Owed = wire.StagedModeEnded, false
 	for i := range out.Items {
 		out.Items[i].LeaseUntil = 0
@@ -614,6 +629,20 @@ func SessionResumed(l List) Result {
 	default:
 		return same(l)
 	}
+	return accept(next(out, true))
+}
+
+// UpgradeResumed restores the mode carried across a planned update.
+func UpgradeResumed(l List) Result {
+	if l.Mode != wire.StagedModeEnded {
+		return same(l)
+	}
+	out := l.Clone()
+	out.Mode = out.EndedFrom
+	if out.Mode == "" {
+		out.Mode = wire.StagedModeAuto
+	}
+	out.EndedFrom = ""
 	return accept(next(out, true))
 }
 

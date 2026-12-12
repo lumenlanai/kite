@@ -5,9 +5,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
+	"reflect"
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 
 	"github.com/lumenlanai/kite/wire"
 )
@@ -17,12 +22,41 @@ const relayCapabilityFixture = "../../web/src/test/fixtures/fleetSnapshot.relay.
 
 func openCapabilityDaemon(t *testing.T, app *App, machine string, agents []wire.AgentInfo, caps ...string) *wsConn {
 	t.Helper()
+	dialCapabilityDaemon(t, app, machine, agents, caps...)
+	conn, _ := app.hub.DaemonConn(machine)
+	return conn
+}
+
+func dialCapabilityDaemon(t *testing.T, app *App, machine string, agents []wire.AgentInfo, caps ...string) fleetFixtureDaemon {
+	t.Helper()
 	socket := openDaemonWS(t, app, machine)
+	pong := make(chan struct{}, 1)
+	socket.SetPongHandler(func(string) error {
+		pong <- struct{}{}
+		return nil
+	})
 	log := startDaemonFrameLog(socket)
 	writeDaemonFrame(t, socket, mustFrame(t, wire.TypeHello, wire.Hello{MachineID: machine, Agents: agents, Caps: caps}))
 	log.wait(t, func(f wire.Frame) bool { return f.Type == wire.TypeHelloAck }, 3*time.Second)
-	conn, _ := app.hub.DaemonConn(machine)
-	return conn
+	daemon := fleetFixtureDaemon{socket: socket, pong: pong}
+	daemon.sync(t)
+	return daemon
+}
+
+type fleetFixtureDaemon struct {
+	socket *websocket.Conn
+	pong   <-chan struct{}
+}
+
+// The daemon read loop handles the ping after every preceding application frame.
+func (d fleetFixtureDaemon) sync(t *testing.T) {
+	t.Helper()
+	mcpCheck.NoError(t, d.socket.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)))
+	select {
+	case <-d.pong:
+	case <-time.After(5 * time.Second):
+		t.Fatal("daemon did not reach the read loop")
+	}
 }
 
 func fleetFrameOf(t *testing.T, app *App, actor string) json.RawMessage {
@@ -84,4 +118,180 @@ func TestFleetCapabilityFixture(t *testing.T) {
 		}
 		t.Fatal("relay fixture differs from actual fleet snapshot")
 	}
+}
+
+const fleetFramesFixture = "../../web/src/test/fixtures/fleetFrames.relay.json"
+
+func openFleetFixture10(t *testing.T) (*App, fleetFixtureDaemon) {
+	t.Helper()
+	app := newTestApp()
+	// Keep broadcasts synchronous so fixture assertions see exactly the frames
+	// from the operation under test, including the real websocket heartbeat.
+	app.fleetCoalescer = nil
+	now := time.Unix(1760000000, 0).UTC()
+	app.registry.now = func() time.Time { return now }
+	app.agentKeys.now = app.registry.now
+	app.sessions.now = app.registry.now
+	mcpCheck.NoError(t, app.agentKeys.Recheck(t.Context(), "userA", true))
+
+	var heartbeat fleetFixtureDaemon
+	agents := loadCapabilityFixture(t)
+	caps := []string{"agent.conv.page.v1", "tty.model.v1"}
+	for i := range 10 {
+		id := fmt.Sprintf("fleet-%02d", i)
+		// The heartbeat test needs the client side of the first connection.
+		if i == 0 {
+			heartbeat = dialCapabilityDaemon(t, app, id, agents, caps...)
+		} else {
+			openCapabilityDaemon(t, app, id, agents, caps...)
+		}
+	}
+	for i := range 20 {
+		at := now.Add(time.Duration(max(0, i-5)) * time.Second)
+		session := Session{
+			ID: fmt.Sprintf("fleet-session-%02d", i), MachineID: fmt.Sprintf("fleet-%02d", i%10),
+			Agent: "claude", Vendor: "claude-code", Workspace: "~/work", StartedBy: "userA",
+			Phase: wire.PhaseReady, PhaseAt: at.UnixMilli(), Running: true, StartedAt: at, UpdatedAt: at,
+		}
+		mcpCheck.NoError(t, app.sessions.repo.SaveSession(session))
+		app.sessions.mu.Lock()
+		app.sessions.sessions[session.ID] = &session
+		app.sessions.mu.Unlock()
+	}
+	return app, heartbeat
+}
+
+func openFleetFixtureWebs(t *testing.T, app *App) (legacy, split *wsConn) {
+	t.Helper()
+	legacy, split = fakeWebConn("userA", false), fakeWebConn("userA", false)
+	split.fleetDelta, split.sessionPaging = true, true
+	app.hub.addWeb(legacy)
+	app.hub.addWeb(split)
+	t.Cleanup(func() {
+		app.hub.removeWeb(split)
+		app.hub.removeWeb(legacy)
+	})
+	return legacy, split
+}
+
+func fleetFixtureFrameTypes(t *testing.T, frames []wire.Frame, want ...wire.Type) {
+	t.Helper()
+	got := make([]wire.Type, 0, len(frames))
+	for _, f := range frames {
+		got = append(got, f.Type)
+	}
+	mcpCheck.Equal(t, want, got)
+}
+
+func TestFleetFrameSkipsUnchangedState(t *testing.T) {
+	app, _ := openFleetFixture10(t)
+	legacy, split := openFleetFixtureWebs(t, app)
+	app.broadcastFleetNow()
+	app.broadcastFleetNow()
+
+	frames := collectDaemonFrames(split)
+	fleetFixtureFrameTypes(t, frames, wire.TypeFleetAgents, wire.TypeFleetSnapshot, wire.TypeFleetSame)
+	var snapshot fleetSnapshot
+	mcpCheck.NoError(t, frames[1].Decode(&snapshot))
+	mcpCheck.True(t, snapshot.AgentsSplit)
+	mcpCheck.Len(t, snapshot.Sessions, 20)
+	for i, session := range snapshot.Sessions[14:] {
+		mcpCheck.Equal(t, fmt.Sprintf("fleet-session-%02d", i), session.ID)
+	}
+
+	frames = collectDaemonFrames(legacy)
+	fleetFixtureFrameTypes(t, frames, wire.TypeFleetSnapshot, wire.TypeFleetSnapshot)
+	mcpCheck.True(t, bytes.Equal(frames[0].Payload, frames[1].Payload))
+	var legacyPayload map[string]json.RawMessage
+	mcpCheck.NoError(t, frames[0].Decode(&legacyPayload))
+	_, hasSplitMarker := legacyPayload["agentsSplit"]
+	mcpCheck.False(t, hasSplitMarker)
+	mcpCheck.NoError(t, frames[0].Decode(&snapshot))
+	for _, machine := range snapshot.Machines {
+		mcpCheck.True(t, len(machine.SupportedAgents) > 0)
+	}
+}
+
+func TestFleetFrameHeartbeatSendsDelta(t *testing.T) {
+	app, daemon := openFleetFixture10(t)
+	legacy, split := openFleetFixtureWebs(t, app)
+	app.broadcastFleetNow()
+	initial := collectDaemonFrames(split)
+	fleetFixtureFrameTypes(t, initial, wire.TypeFleetAgents, wire.TypeFleetSnapshot)
+	fleetFixtureFrameTypes(t, collectDaemonFrames(legacy), wire.TypeFleetSnapshot)
+
+	hb := wire.Heartbeat{MemUsedPercent: 41.5, DiskUsedPercent: 63}
+	writeDaemonFrame(t, daemon.socket, mustFrame(t, wire.TypeHeartbeat, hb))
+	daemon.sync(t)
+	delta := collectDaemonFrames(split)
+	fleetFixtureFrameTypes(t, delta, wire.TypeFleetDelta)
+	mcpCheck.True(t, len(delta[0].Payload) < 2048)
+	var payload fleetDeltaPayload
+	mcpCheck.NoError(t, delta[0].Decode(&payload))
+	mcpCheck.Len(t, payload.Machines, 1)
+	machine := payload.Machines[0]
+	mcpCheck.Equal(t, "fleet-00", machine.ID)
+	mcpCheck.True(t, machine.Metrics != nil)
+	mcpCheck.Equal(t, hb.MemUsedPercent, machine.Metrics.MemUsedPercent)
+	mcpCheck.Equal(t, hb.DiskUsedPercent, machine.Metrics.DiskUsedPercent)
+
+	full := collectDaemonFrames(legacy)
+	fleetFixtureFrameTypes(t, full, wire.TypeFleetSnapshot)
+	recording := struct {
+		Legacy wire.Frame   `json:"legacy"`
+		Split  []wire.Frame `json:"split"`
+	}{Legacy: full[0], Split: append(initial, delta...)}
+	actual, err := json.MarshalIndent(recording, "", "  ")
+	mcpCheck.NoError(t, err)
+	if update := flag.Lookup("update"); update != nil && update.Value.String() == "true" {
+		mcpCheck.NoError(t, os.WriteFile(fleetFramesFixture, append(actual, '\n'), 0o644))
+		return
+	}
+	want, err := os.ReadFile(fleetFramesFixture)
+	mcpCheck.NoError(t, err)
+	var expectedJSON, actualJSON any
+	mcpCheck.NoError(t, json.Unmarshal(want, &expectedJSON))
+	mcpCheck.NoError(t, json.Unmarshal(actual, &actualJSON))
+	if !reflect.DeepEqual(expectedJSON, actualJSON) {
+		t.Fatal("fleet frames differ from fixture; regenerate with -update")
+	}
+}
+
+func TestFleetSnapshotSizeDropsWithAgentSplit(t *testing.T) {
+	app, _ := openFleetFixture10(t)
+	legacy, split := openFleetFixtureWebs(t, app)
+	app.broadcastFleetNow()
+	oldFrames, newFrames := collectDaemonFrames(legacy), collectDaemonFrames(split)
+	fleetFixtureFrameTypes(t, oldFrames, wire.TypeFleetSnapshot)
+	fleetFixtureFrameTypes(t, newFrames, wire.TypeFleetAgents, wire.TypeFleetSnapshot)
+	full, slim := len(oldFrames[0].Payload), len(newFrames[1].Payload)
+	if slim*10 > full*3 {
+		t.Fatalf("split snapshot %d bytes, full snapshot %d bytes; want at least 70%% reduction", slim, full)
+	}
+
+	const sessionID, title = "fleet-session-00", "Updated fleet session"
+	changed, err := app.sessions.SetAITitle(sessionID, title)
+	mcpCheck.NoError(t, err)
+	mcpCheck.True(t, changed)
+	app.broadcastFleetNow()
+	newFrames = collectDaemonFrames(split)
+	fleetFixtureFrameTypes(t, newFrames, wire.TypeFleetSnapshot)
+	var snapshot fleetSnapshot
+	mcpCheck.NoError(t, newFrames[0].Decode(&snapshot))
+	mcpCheck.True(t, slices.ContainsFunc(snapshot.Sessions, func(session Session) bool {
+		return session.ID == sessionID && session.Title == title
+	}))
+
+	const removed = "fleet-09"
+	mcpCheck.True(t, app.registry.Remove(removed))
+	app.broadcastFleetNow()
+	newFrames = collectDaemonFrames(split)
+	mcpCheck.True(t, len(newFrames) > 0)
+	last := newFrames[len(newFrames)-1]
+	mcpCheck.Equal(t, wire.TypeFleetSnapshot, last.Type)
+	mcpCheck.NoError(t, last.Decode(&snapshot))
+	mcpCheck.Len(t, snapshot.Machines, 9)
+	mcpCheck.False(t, slices.ContainsFunc(snapshot.Machines, func(machine Machine) bool { return machine.ID == removed }))
+	_, found := split.fleetSent.agents[removed]
+	mcpCheck.False(t, found)
 }

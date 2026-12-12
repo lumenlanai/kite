@@ -28,7 +28,11 @@ const (
 	// UpgradeShutdownListTTL 是关机名单的寿命：超过它仍未恢复的记录转 expired，不再恢复。
 	UpgradeShutdownListTTL = 24 * time.Hour
 	// UpgradeHealthBackstop 是新版已连上、但 healthy 帧丢了时，relay 兜底判断「新版已连稳」的时长。
-	UpgradeHealthBackstop = 90 * time.Second
+	UpgradeHealthBackstop     = 90 * time.Second
+	UpgradeShutdownForceGrace = 10 * time.Second
+	WindowAfter               = 30 * time.Minute
+	WindowLength              = 15 * time.Minute
+	WindowCooldown            = 2 * time.Hour
 	// daemonHealthWindow 是 daemon 自己确认健康的窗口（daemon 侧 upgradeHealthWindow，60s）；兜底必须比它长。
 	daemonHealthWindow = 60 * time.Second
 )
@@ -39,10 +43,11 @@ type Timing struct {
 	Heartbeat, Stability, IdleNotice, BusyNotice, Renotify                  time.Duration
 	ScheduleWindow, InstallTimeout, MaxSpread, ForcedGrace, DownloadTimeout time.Duration
 	ResumeTTL, DaemonDeferCap, ConfirmationTTL                              time.Duration
+	WindowAfter, WindowLength, WindowCooldown                               time.Duration
 }
 
 func Defaults() Timing {
-	return Timing{Heartbeat: Heartbeat, Stability: Stability, IdleNotice: IdleNotice, BusyNotice: BusyNotice, Renotify: Renotify, ScheduleWindow: ScheduleWindow, InstallTimeout: InstallTimeout, MaxSpread: MaxSpread, ForcedGrace: ForcedGrace, DownloadTimeout: DownloadTimeout, ResumeTTL: ResumeTTL, DaemonDeferCap: DaemonDeferCap, ConfirmationTTL: ConfirmationTTL}
+	return Timing{Heartbeat: Heartbeat, Stability: Stability, IdleNotice: IdleNotice, BusyNotice: BusyNotice, Renotify: Renotify, ScheduleWindow: ScheduleWindow, InstallTimeout: InstallTimeout, MaxSpread: MaxSpread, ForcedGrace: ForcedGrace, DownloadTimeout: DownloadTimeout, ResumeTTL: ResumeTTL, DaemonDeferCap: DaemonDeferCap, ConfirmationTTL: ConfirmationTTL, WindowAfter: WindowAfter, WindowLength: WindowLength, WindowCooldown: WindowCooldown}
 }
 
 // Validate checks the numerical invariants. The relay drain superset is a
@@ -59,12 +64,16 @@ func (p Timing) Validate() error {
 		return fmt.Errorf("update policy invariant 4: L_resume > T_install")
 	case p.ScheduleWindow <= 0 || p.DaemonDeferCap <= 0 || p.InstallTimeout >= p.DaemonDeferCap || p.ScheduleWindow >= p.DaemonDeferCap-p.InstallTimeout:
 		return fmt.Errorf("update policy invariant 5: W + T_install < C_d")
-	case wire.UpgradeShutdownCloseLimit+10*time.Second >= p.ForcedGrace:
+	case wire.UpgradeShutdownCloseLimit+UpgradeShutdownForceGrace >= p.ForcedGrace:
 		return fmt.Errorf("update policy invariant 7a: shutdown close limit + 10s < forced grace")
 	case UpgradeHealthBackstop <= daemonHealthWindow:
 		return fmt.Errorf("update policy invariant 7b: health backstop > daemon health window")
 	case UpgradeShutdownListTTL < p.ResumeTTL:
 		return fmt.Errorf("update policy invariant 7c: shutdown list TTL >= resume TTL")
+	case p.WindowAfter <= 0 || p.WindowLength <= 0 || p.WindowLength >= p.WindowCooldown:
+		return fmt.Errorf("update policy invariant 8a: W_after > 0 and 0 < W_length < W_cooldown")
+	case p.WindowLength >= p.InstallTimeout-UpgradeShutdownForceGrace:
+		return fmt.Errorf("update policy invariant 8b: W_length + shutdown force grace < T_install")
 	case p.ConfirmationTTL <= 0:
 		return fmt.Errorf("update policy: confirmation TTL must be positive")
 	}
@@ -85,6 +94,9 @@ func Load() (Timing, error) {
 		{"KITE_RELAY_UPDATE_FORCED_GRACE", &p.ForcedGrace}, {"KITE_RELAY_UPDATE_DOWNLOAD_TIMEOUT", &p.DownloadTimeout},
 		{"KITE_RELAY_UPDATE_RESUME_TTL", &p.ResumeTTL}, {"KITE_RELAY_UPDATE_DAEMON_DEFER_CAP", &p.DaemonDeferCap},
 		{"KITE_RELAY_UPDATE_CONFIRMATION_TTL", &p.ConfirmationTTL},
+		{"KITE_RELAY_UPDATE_WINDOW_AFTER", &p.WindowAfter},
+		{"KITE_RELAY_UPDATE_WINDOW_LENGTH", &p.WindowLength},
+		{"KITE_RELAY_UPDATE_WINDOW_COOLDOWN", &p.WindowCooldown},
 	}
 	for _, f := range fields {
 		if raw, ok := os.LookupEnv(f.name); ok {

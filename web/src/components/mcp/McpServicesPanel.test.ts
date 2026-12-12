@@ -3,19 +3,20 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
+import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { locale } from '../../i18n'
 import { dismissToast, useToasts } from '../../composables/useToast'
 import type { MCPChangeView, MCPLimitsView, MCPServiceAccess, MCPServiceView } from '../../api/mcpServices'
 import type { DecisionView } from '../../wire/events'
 
 // 判据 C3（网页部分）：每种服务状态落进哪一组、有没有按钮、副行说什么，绑定与登记走真实弹框，结果只走浮层、列表结构不变。
-// 判据 C2 / C3（v5 网页部分，K-U5）：出站电脑副行与字段、保险箱凭据、服务数上限气泡、调用上限弹框与 set_limits 卡。
+// 判据 C2 / C3（v5 网页部分，K-U5）：出站电脑副行与字段、服务数上限气泡、调用上限弹框与 set_limits 卡。
 // MCS-UX（区块改版）：三类分组与分页、搜索筛选、深链、管理员行、修改设置按原因聚焦、名称建议、三张待决卡。
 const h = vi.hoisted(() => ({
   rows: [] as MCPServiceView[], effectiveError: '', bindingSeen: 0, bindStartUrl: 'https://auth.example.test/authorize?demo=1',
   caps: { mcpMachineEgress: false, mcpCredentialVault: false, mcpPrivateScopes: [] as string[], load: async () => undefined } as Record<string, unknown>,
   checkErr: null as Error | null,
-  creds: [] as { ref: string; title: string; updatedAt: number }[], admin: false, svcLimit: null as { used: number; max: number } | null, stale: false, limits: {} as MCPLimitsView, user: null as { id: string } | null,
+  admin: false, svcLimit: null as { used: number; max: number } | null, stale: false, limits: {} as MCPLimitsView, user: null as { id: string } | null,
 }))
 vi.mock('../../stores/webCaps', async () => {
   const { reactive } = await import('vue')
@@ -33,12 +34,6 @@ vi.mock('../../api/mcpServicesApi', async (orig) => {
         return { rev: '1', services: structuredClone(h.rows), skills: [], ...(h.admin ? { limitsManageable: true } : {}), ...(h.svcLimit ? { limits: { services: h.svcLimit } } : {}) }
       }),
       egressMachines: vi.fn(async () => [{ id: 'm1', name: 'Office PC', state: 'online' }, { id: 'm2', name: 'Lab PC', state: 'offline' }]),
-      credentials: vi.fn(async () => h.creds),
-      bindCredential: vi.fn(async (id: string, ref: string) => {
-        if (ref === 'gone') throw new real.McpApiError('mcp_credential_not_found', 400)
-        find(id).access = 'authorized'
-        return { access: 'authorized' }
-      }),
       patch: vi.fn(async () => ({})),
       getLimits: vi.fn(async () => structuredClone(h.limits)),
       putLimits: vi.fn(async (_v: number, values: MCPLimitsView['values']) => {
@@ -72,8 +67,8 @@ import McpChangeCard from './McpChangeCard.vue'
 const svc = (id: string, access: MCPServiceAccess, over: Partial<MCPServiceView> = {}): MCPServiceView => ({
   id, name: id, displayName: `Svc ${id}`, source: 'user', sourceName: 'Mine', authKind: 'token', state: 'enabled', access, manageable: true, tools: [], ...over,
 })
-const mountPanel = async (props: Record<string, unknown> = {}, attach = false) => {
-  const w = mount(McpServicesPanel, { props, attachTo: attach ? document.body : undefined, global: { plugins: [createPinia()] } })
+const mountPanel = async (props: Record<string, unknown> = {}, attach = false, router?: Router) => {
+  const w = mount(McpServicesPanel, { props, attachTo: attach ? document.body : undefined, global: { plugins: [createPinia(), ...(router ? [router] : [])] } })
   await flushPromises()
   return w
 }
@@ -89,7 +84,7 @@ const LIMITS: MCPLimitsView = {
 }
 beforeEach(() => {
   locale.value = 'zh'; setActivePinia(createPinia()); h.rows = []; h.effectiveError = ''; h.bindingSeen = 0; h.bindStartUrl = 'https://auth.example.test/authorize?demo=1'
-  h.caps.mcpMachineEgress = false; h.caps.mcpCredentialVault = false; h.caps.ops = false; h.creds = []; h.admin = false; h.svcLimit = null; h.stale = false; h.limits = structuredClone(LIMITS); h.user = null
+  h.caps.mcpMachineEgress = false; h.caps.mcpCredentialVault = false; h.caps.ops = false; h.admin = false; h.svcLimit = null; h.stale = false; h.limits = structuredClone(LIMITS); h.user = null
   localStorage.clear(); scrolled.length = 0
   Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this) }
 })
@@ -193,41 +188,34 @@ it('绑定账号：令牌被拒时说明贴在输入框下的预留位并保留�
   expect(shape()).toEqual(before) // 浮层前后：行不增不减；提示不在面板里
   expect(w.text()).not.toContain('已绑定') // 提示在浮层里，不在面板里
 
-  // 保险箱凭据：功能开着才出现第二个选项；空态替换列表本身；凭据取不到的说明贴在列表下的预留位；选中后绑定走凭据引用、不经令牌框。
-  h.rows = [svc('v', 'unbound')]
-  const off = await mountPanel()
-  await rowOf(off, 'v').get('[data-testid="mcp-primary"]').trigger('click')
-  expect(off.find('[data-testid="mcp-bind-mode-vault"]').exists()).toBe(false)
-  off.unmount()
+  w.unmount()
+})
+
+it('运维服务从设置跳到运维页，普通 MCP 服务仍可粘贴令牌', async () => {
+  // 旧选择入口删除后，带目录号的服务进入运维弹框，普通 MCP 服务保留自己的令牌入口。
+  h.rows = [svc('cloud', 'pending', { catalogId: 'cloudflare' }), svc('tickets', 'unbound')]
   h.caps.mcpCredentialVault = true
-  h.creds = []
-  const v = await mountPanel()
-  await rowOf(v, 'v').get('[data-testid="mcp-primary"]').trigger('click')
-  expect(v.get('[data-testid="mcp-bind-mode-paste"]').text()).toBe('粘贴令牌')
-  expect(v.get('[data-testid="mcp-bind-lead"]').text()).toBe('在这个服务里生成一个访问令牌，粘贴到下面。智能体会以你的身份使用它。')
-  await v.get('[data-testid="mcp-bind-mode-vault"]').trigger('click')
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/ops', component: { template: '<div />' } }, { path: '/', component: { template: '<div />' } }],
+  })
+  await router.push('/')
+  const panel = await mountPanel({}, false, router)
+  const cloud = rowOf(panel, 'cloud').get('[data-testid="mcp-primary"]')
+  expect(cloud.text()).toBe('去连接')
+  await cloud.trigger('click')
   await flushPromises()
-  expect(v.get('[data-testid="mcp-bind-lead"]').text()).toBe('从保险箱里选一个已经存好的访问令牌。智能体会以你的身份使用它。') // 引导句随分段切换
-  expect(v.get('[data-testid="mcp-bind-dialog"]').classes()).toContain('mbd-tall') // 有保险箱分段时弹框固定高一档，切换前后不变
-  expect(v.get('[data-testid="mcp-bind-vault-empty"]').text()).toBe('保险箱里还没有可用的凭据。')
-  expect(v.find('[data-testid="mcp-bind-creds"]').exists()).toBe(false)
-  v.unmount()
-  h.creds = [{ ref: 'gone', title: '旧令牌', updatedAt: Date.parse('2026-12-01T00:00:00Z') }, { ref: 'cred_b', title: '工单令牌', updatedAt: Date.parse('2026-12-02T00:00:00Z') }]
-  const v2 = await mountPanel()
-  await rowOf(v2, 'v').get('[data-testid="mcp-primary"]').trigger('click')
-  await v2.get('[data-testid="mcp-bind-mode-vault"]').trigger('click')
-  await flushPromises()
-  expect(v2.get('[data-testid="mcp-bind-creds"]').text()).toContain('旧令牌')
-  expect(v2.get('[data-testid="mcp-bind-creds"]').text()).toMatch(/更新于 \d+ 天前/) // 凭据更新时间用相对时间
-  await v2.findAll('[data-testid="mcp-bind-creds"] input')[0].setValue(true)
-  await v2.get('[data-testid="mcp-bind-dialog"]').trigger('submit')
-  await flushPromises()
-  expect(v2.get('[data-testid="mcp-bind-cred-error"]').text()).toBe('这条凭据现在取不到，请在凭据保险箱里确认后重试。')
-  await v2.findAll('[data-testid="mcp-bind-creds"] input')[1].setValue(true)
-  await v2.get('[data-testid="mcp-bind-dialog"]').trigger('submit')
-  await flushPromises()
-  expect(mcpApi.bindCredential).toHaveBeenLastCalledWith('v', 'cred_b')
-  expect(mcpApi.bindToken).toHaveBeenCalledTimes(2) // 只有上面粘贴令牌的两次，从保险箱选的不经令牌框
+  expect(router.currentRoute.value.fullPath).toBe('/ops?connect=cloudflare')
+  expect(panel.find('[data-testid="mcp-bind-dialog"]').exists()).toBe(false)
+
+  const tickets = rowOf(panel, 'tickets').get('[data-testid="mcp-primary"]')
+  expect(tickets.text()).toBe('绑定账号')
+  await tickets.trigger('click')
+  const dialog = panel.get('[data-testid="mcp-bind-dialog"]')
+  expect(dialog.get('[data-testid="mcp-bind-lead"]').text()).toBe('在这个服务里生成一个访问令牌，粘贴到下面。智能体会以你的身份使用它。')
+  expect(dialog.findAll('input').map((input) => input.attributes('type'))).toEqual(['password'])
+  expect(dialog.findAll('button').map((button) => button.attributes('data-testid'))).toEqual(['mcp-bind-close', 'mcp-bind-cancel', 'mcp-bind-save'])
+  panel.unmount()
 })
 
 it('网页登录授权：状态行固定占位（空 → 等待 → 已授权）；授权页地址只收 http(s)', async () => {

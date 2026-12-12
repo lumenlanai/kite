@@ -6,28 +6,30 @@ import "github.com/lumenlanai/kite/wire"
 type OpKind string
 
 const (
-	OpStage         OpKind = "stage"           // 暂存一条（忙不忙由 relay 按会话阶段先判）
-	OpStartEdit     OpKind = "start_edit"      // 拿编辑租约
-	OpRenewLease    OpKind = "renew_lease"     // 续租约
-	OpSaveEdit      OpKind = "save_edit"       // 保存编辑
-	OpEditDirect    OpKind = "edit_direct"     // 智能体一步改完，不拿租约
-	OpRestore       OpKind = "restore"         // 送达入口永久拒绝了这条：放回队首
-	OpCancelEdit    OpKind = "cancel_edit"     // 取消编辑
-	OpRemove        OpKind = "remove"          // 删一条
-	OpRemoveAll     OpKind = "remove_all"      // 全部删除
-	OpInsertNow     OpKind = "insert_now"      // 立即插话
-	OpMerge         OpKind = "merge"           // 合并
-	OpUndoMerge     OpKind = "undo_merge"      // 撤销合并
-	OpResumeAuto    OpKind = "resume_auto"     // 恢复逐条送出
-	OpTurnEnded     OpKind = "turn_ended"      // 一轮结束
-	OpTurnInterrupt OpKind = "turn_interrupt"  // 一轮被中断
-	OpTurnYielded   OpKind = "turn_yielded"    // 强制送达按的 ESC 让出了这一轮：不停住、不出队
-	OpHold          OpKind = "hold"            // 停止
-	OpSessionEnded  OpKind = "session_ended"   // 会话结束
-	OpSessionResume OpKind = "session_resumed" // 会话续上
-	OpExpire        OpKind = "expire"          // 只处理到期的租约
-	OpReturnQueued  OpKind = "return_queued"   // 智能体排队里撤回的各句：放回队首并暂停逐条送出
-	OpExpireItem    OpKind = "expire_item"     // 一条暂存消息满一小时没送出：从列表里拿走（任何模式；和 OpExpire 的租约到期是两回事）
+	OpStage          OpKind = "stage"           // 暂存一条（忙不忙由 relay 按会话阶段先判）
+	OpStartEdit      OpKind = "start_edit"      // 拿编辑租约
+	OpRenewLease     OpKind = "renew_lease"     // 续租约
+	OpSaveEdit       OpKind = "save_edit"       // 保存编辑
+	OpEditDirect     OpKind = "edit_direct"     // 智能体一步改完，不拿租约
+	OpRestore        OpKind = "restore"         // 送达入口永久拒绝了这条：放回队首
+	OpCancelEdit     OpKind = "cancel_edit"     // 取消编辑
+	OpRemove         OpKind = "remove"          // 删一条
+	OpRemoveAll      OpKind = "remove_all"      // 全部删除
+	OpInsertNow      OpKind = "insert_now"      // 立即插话
+	OpMerge          OpKind = "merge"           // 合并
+	OpUndoMerge      OpKind = "undo_merge"      // 撤销合并
+	OpResumeAuto     OpKind = "resume_auto"     // 恢复逐条送出
+	OpTurnEnded      OpKind = "turn_ended"      // 一轮结束
+	OpTurnInterrupt  OpKind = "turn_interrupt"  // 一轮被中断
+	OpTurnYielded    OpKind = "turn_yielded"    // 强制送达按的 ESC 让出了这一轮：不停住、不出队
+	OpHold           OpKind = "hold"            // 停止
+	OpSessionEnded   OpKind = "session_ended"   // 会话结束
+	OpSessionResume  OpKind = "session_resumed" // 会话续上
+	OpUpgradeResumed OpKind = "upgrade_resumed"
+	OpKick           OpKind = "kick"
+	OpExpire         OpKind = "expire"        // 只处理到期的租约
+	OpReturnQueued   OpKind = "return_queued" // 智能体排队里撤回的各句：放回队首并暂停逐条送出
+	OpExpireItem     OpKind = "expire_item"   // 一条暂存消息满一小时没送出：从列表里拿走（任何模式；和 OpExpire 的租约到期是两回事）
 )
 
 // Op 是一次改动。Rev 为空表示不比版本：只有「暂存」这种追加的事可以不带（两个页面同时追加不该互相拒绝），
@@ -43,6 +45,7 @@ type Op struct {
 	Message     Message
 	Messages    []Message
 	TurnKey     string
+	UpdateHold  string
 	Now         int64
 	// Busy：智能体此刻在跑一轮（relay 按会话阶段给）。只有恢复逐条送出用它决定要不要当场送队首。
 	Busy bool
@@ -76,6 +79,9 @@ func Apply(l List, op Op) Outcome {
 	switch op.Kind {
 	case OpStage:
 		r = Stage(cur, rev, op.Message)
+		if r.OK && !r.Unchanged && op.UpdateHold != "" {
+			r.List.UpdateHold = op.UpdateHold
+		}
 	case OpStartEdit:
 		r = StartEdit(cur, rev, op.ID, op.Now)
 	case OpRenewLease:
@@ -101,7 +107,13 @@ func Apply(l List, op Op) Outcome {
 	case OpResumeAuto:
 		r = ResumeAuto(cur, rev, op.Busy)
 	case OpTurnEnded:
-		r = TurnEnded(cur, op.TurnKey)
+		if cur.UpdateHold != "" && cur.UpdateHold == op.UpdateHold {
+			r = TurnYielded(cur, op.TurnKey)
+		} else {
+			r = TurnEnded(cur, op.TurnKey)
+		}
+	case OpKick:
+		r = Kick(cur, op.TurnKey)
 	case OpTurnInterrupt:
 		r = TurnInterrupted(cur, op.TurnKey)
 	case OpTurnYielded:
@@ -112,6 +124,8 @@ func Apply(l List, op Op) Outcome {
 		r = SessionEnded(cur)
 	case OpSessionResume:
 		r = SessionResumed(cur)
+	case OpUpgradeResumed:
+		r = UpgradeResumed(cur)
 	case OpExpireItem:
 		r = ExpireItem(cur, op.ID)
 	case OpReturnQueued:

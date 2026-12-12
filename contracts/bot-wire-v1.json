@@ -1,0 +1,417 @@
+{
+  "version": 1,
+  "structures": {
+    "BotTrigger": {
+      "fields": {
+        "kind": {
+          "type": "string",
+          "optional": false
+        },
+        "time": {
+          "type": "string",
+          "optional": true
+        },
+        "weekdays": {
+          "type": "number[]",
+          "optional": true
+        },
+        "everyMinutes": {
+          "type": "number",
+          "optional": true
+        },
+        "at": {
+          "type": "string",
+          "optional": true
+        },
+        "event": {
+          "type": "string",
+          "optional": true
+        },
+        "groupId": {
+          "type": "string",
+          "optional": true
+        },
+        "taskId": {
+          "type": "string",
+          "optional": true
+        }
+      }
+    },
+    "BotDelivery": {
+      "fields": {
+        "groupId": {
+          "type": "string",
+          "optional": true
+        },
+        "decide": {
+          "type": "boolean",
+          "optional": false
+        },
+        "notify": {
+          "type": "boolean",
+          "optional": false
+        }
+      }
+    },
+    "BotLimits": {
+      "fields": {
+        "runUsdMicros": {
+          "type": "number",
+          "optional": false
+        },
+        "monthUsdMicros": {
+          "type": "number",
+          "optional": false
+        },
+        "runMinutes": {
+          "type": "number",
+          "optional": false
+        },
+        "monthRuns": {
+          "type": "number",
+          "optional": false
+        }
+      }
+    },
+    "BotView": {
+      "fields": {
+        "botId": {
+          "type": "string",
+          "optional": false
+        },
+        "name": {
+          "type": "string",
+          "optional": false
+        },
+        "brief": {
+          "type": "string",
+          "optional": false
+        },
+        "triggers": {
+          "type": "BotTrigger[]",
+          "optional": false
+        },
+        "machineId": {
+          "type": "string",
+          "optional": false
+        },
+        "agent": {
+          "type": "string",
+          "optional": false
+        },
+        "model": {
+          "type": "string",
+          "optional": true
+        },
+        "effort": {
+          "type": "string",
+          "optional": true
+        },
+        "workdir": {
+          "type": "string",
+          "optional": false
+        },
+        "offline": {
+          "type": "string",
+          "optional": false
+        },
+        "services": {
+          "type": "string[]",
+          "optional": false
+        },
+        "deliver": {
+          "type": "BotDelivery",
+          "optional": false
+        },
+        "limits": {
+          "type": "BotLimits",
+          "optional": false
+        },
+        "state": {
+          "type": "string",
+          "optional": false
+        },
+        "pauseKind": {
+          "type": "string",
+          "optional": true
+        },
+        "resumeAt": {
+          "type": "string",
+          "optional": true
+        },
+        "nextAt": {
+          "type": "string",
+          "optional": true
+        },
+        "running": {
+          "type": "boolean",
+          "optional": false
+        },
+        "lastRun": {
+          "type": "BotRunBrief",
+          "optional": true
+        },
+        "monthUsdMicros": {
+          "type": "number",
+          "optional": false
+        },
+        "monthRuns": {
+          "type": "number",
+          "optional": false
+        },
+        "costReported": {
+          "type": "boolean",
+          "optional": false
+        },
+        "agentCap": {
+          "type": "AgentAutomationCap",
+          "optional": true
+        },
+        "waitingConfirms": {
+          "type": "number",
+          "optional": false
+        },
+        "machineOnline": {
+          "type": "boolean",
+          "optional": false
+        },
+        "rev": {
+          "type": "number",
+          "optional": false
+        },
+        "createdAt": {
+          "type": "string",
+          "optional": false
+        },
+        "updatedAt": {
+          "type": "string",
+          "optional": false
+        }
+      }
+    },
+    "BotRunBrief": {
+      "fields": {
+        "runId": {
+          "type": "string",
+          "optional": false
+        },
+        "state": {
+          "type": "string",
+          "optional": false
+        },
+        "at": {
+          "type": "string",
+          "optional": false
+        }
+      }
+    },
+    "BotRunView": {
+      "fields": {
+        "runId": {
+          "type": "string",
+          "optional": false
+        },
+        "botId": {
+          "type": "string",
+          "optional": false
+        },
+        "source": {
+          "type": "string",
+          "optional": false
+        },
+        "event": {
+          "type": "string",
+          "optional": true
+        },
+        "sourceRef": {
+          "type": "string",
+          "optional": true
+        },
+        "slotAt": {
+          "type": "string",
+          "optional": true
+        },
+        "state": {
+          "type": "string",
+          "optional": false
+        },
+        "reason": {
+          "type": "string",
+          "optional": true
+        },
+        "attempt": {
+          "type": "number",
+          "optional": false
+        },
+        "maxAttempts": {
+          "type": "number",
+          "optional": false
+        },
+        "retryAt": {
+          "type": "string",
+          "optional": true
+        },
+        "lateMs": {
+          "type": "number",
+          "optional": true
+        },
+        "missedCount": {
+          "type": "number",
+          "optional": true
+        },
+        "createdAt": {
+          "type": "string",
+          "optional": false
+        },
+        "startedAt": {
+          "type": "string",
+          "optional": true
+        },
+        "finishedAt": {
+          "type": "string",
+          "optional": true
+        },
+        "durationMs": {
+          "type": "number",
+          "optional": true
+        },
+        "costUsdMicros": {
+          "type": "number",
+          "optional": true
+        },
+        "summary": {
+          "type": "string",
+          "optional": true
+        },
+        "resultRef": {
+          "type": "string",
+          "optional": true
+        },
+        "delivered": {
+          "type": "BotDeliveryReceipt[]",
+          "optional": true
+        },
+        "unapplied": {
+          "type": "string[]",
+          "optional": true
+        },
+        "carrier": {
+          "type": "string",
+          "optional": false
+        },
+        "sessionId": {
+          "type": "string",
+          "optional": true
+        },
+        "blocked": {
+          "type": "string[]",
+          "optional": true
+        },
+        "mergedCount": {
+          "type": "number",
+          "optional": true
+        },
+        "quiet": {
+          "type": "boolean",
+          "optional": true
+        },
+        "followUpSessionId": {
+          "type": "string",
+          "optional": true
+        },
+        "confirms": {
+          "type": "BotConfirmBrief[]",
+          "optional": true
+        }
+      }
+    },
+    "BotDeliveryReceipt": {
+      "fields": {
+        "target": {
+          "type": "string",
+          "optional": false
+        },
+        "ref": {
+          "type": "string",
+          "optional": true
+        },
+        "error": {
+          "type": "string",
+          "optional": true
+        }
+      }
+    },
+    "BotConfirmBrief": {
+      "fields": {
+        "confirmId": {
+          "type": "string",
+          "optional": false
+        },
+        "risk": {
+          "type": "string",
+          "optional": false
+        },
+        "summary": {
+          "type": "string",
+          "optional": false
+        },
+        "state": {
+          "type": "string",
+          "optional": false
+        }
+      }
+    },
+    "AgentAutomationCap": {
+      "fields": {
+        "carrier": {
+          "type": "string",
+          "optional": false
+        },
+        "files": {
+          "type": "string",
+          "optional": false
+        },
+        "tools": {
+          "type": "boolean",
+          "optional": false
+        },
+        "cost": {
+          "type": "boolean",
+          "optional": false
+        },
+        "model": {
+          "type": "boolean",
+          "optional": false
+        },
+        "effort": {
+          "type": "boolean",
+          "optional": false
+        },
+        "resume": {
+          "type": "boolean",
+          "optional": false
+        }
+      }
+    },
+    "BotEvent": {
+      "fields": {
+        "kind": {
+          "type": "string",
+          "optional": false
+        },
+        "botId": {
+          "type": "string",
+          "optional": false
+        },
+        "bot": {
+          "type": "BotView",
+          "optional": true
+        },
+        "run": {
+          "type": "BotRunView",
+          "optional": true
+        }
+      }
+    }
+  }
+}

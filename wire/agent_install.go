@@ -94,7 +94,10 @@ const (
 
 // AgentInstallProgress 是下载进度，字节数来自 daemon 的实际传输。
 type AgentInstallProgress struct {
-	DoneBytes  int64 `json:"doneBytes"`
+	// DoneBytes 是本次安装尝试实际已下载的字节，只增不减；总量已知时不超过总量。
+	DoneBytes int64 `json:"doneBytes"`
+	// TotalBytes 是本次要下载的字节；0 = 总量未知（只报已下载量）；
+	// DoneBytes == TotalBytes > 0 = 下载已完成、正在完成安装。
 	TotalBytes int64 `json:"totalBytes"`
 }
 

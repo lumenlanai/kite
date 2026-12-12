@@ -289,6 +289,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	}
 	mt = current
 	a.noteAgentInstallReport(machineID, reported)
+	conn.botRunCap = wire.HasCap(hello.Caps, wire.CapBotRunV1)
 	offlineSince, prev, wasOffline := a.publishDaemonAdmissionLocked(machineID, conn, hello.Hostname, hello.Workspace, reported, mt.Scope)
 	a.identityMu.Unlock()
 	if a.afterDaemonAdmissionPublished != nil {
@@ -371,7 +372,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 
 	a.noteInboxHello(machineID, hello, inboxHelloAt)
 	// 回 hello.ack + 推机群视图刷新。
-	ackPayload := wire.HelloAck{MachineID: machineID, OK: true, UnavailableTools: a.helloAckUnavailableTools()}
+	ackPayload := wire.HelloAck{MachineID: machineID, OK: true, UnavailableTools: a.helloAckUnavailableTools(), SkillSections: a.skillSectionIDs()}
 	if conn.mcpServicesCap && a.mcpEnabled() {
 		ackPayload.Caps = append(ackPayload.Caps, wire.CapMCPServicesV1)
 	}
@@ -394,6 +395,9 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 		ackPayload.Caps = append(ackPayload.Caps, wire.CapDaemonRestartReceipts)
 	}
 	ackPayload.Caps = append(ackPayload.Caps, wire.CapGroupsV1)
+	if botsEnabled() {
+		ackPayload.Caps = append(ackPayload.Caps, wire.CapBotsV1)
+	}
 	if conn.eventAckCap {
 		if a.usageCapabilityUS(conn.eventAckCap) {
 			ackPayload.Caps = append(ackPayload.Caps, wire.CapSessionUsageSummary)
@@ -435,6 +439,9 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 		conn.enqueue(ack)
 	}
 	go conn.writePump()
+	if wasOffline {
+		go a.botsOnMachineOnline(a.backgroundParent(), mt.Owner, machineID)
+	}
 	go a.sessionObserver().NoteCloudMachineOnline(context.Background(), mt.Owner, machineID)
 	go a.noteContainerDaemonOnline(a.backgroundParent(), mt.Owner, machineID)
 	a.startAgentKeyPeer(machineID, mt.Owner, conn, hello)
@@ -490,6 +497,10 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	a.maybeDispatchUpgrade(machineID, hello)
 
 	// 读循环：处理上行帧，直到连接断开。
+	if conn.eventAckCap {
+		conn.reliableQ = make(chan reliableIngressItem, a.reliableIngressQueueSize)
+		go a.runReliableIngress(machineID, conn)
+	}
 	go a.sessionObserver().AppRunMachinePresence(machineID, true)
 	a.daemonReadLoop(machineID, conn)
 
@@ -522,6 +533,8 @@ func (a *App) cleanupDaemonDisconnect(machineID string, conn *wsConn) {
 	// Do not let a replaced connection tear down the new daemon's streams. Real
 	// disconnects release streams but preserve pages for a later reconnect.
 	a.hub.whileDaemonOffline(machineID, func() {
+		a.headlessLeadReqs.failBotMachine(machineID)
+		a.botACPMachineGone(machineID)
 		a.mcpEgressMachineGone(machineID)
 		a.closeMachineDebugTunnels(machineID, "machine_offline")
 		a.tunnelStreams.CloseMachine(machineID)
@@ -655,10 +668,8 @@ func (a *App) dispatchCurrentDaemonMessage(machineID string, conn *wsConn, mt in
 			return current
 		}
 	}
-	// Durable ingress 会触发 MySQL I/O，绝不能持 Hub 的 per-machine replacement gate；
-	// 先做当前连接身份快照，再由有界 goroutine 异步 Put/apply/ACK。后续 heartbeat 可继续
-	// 被 readLoop 消费，新连接也能立即替换旧连接。机器身份已在 hello 鉴权，替换后的旧帧
-	// 仍是同 machine 的幂等 delivery，安全接管；ACK 若写旧 conn 失败会由新连接重投收敛。
+	// Durable ingress queues frames without holding the Hub's replacement gate.
+	// A full queue pauses socket reads until the dispatcher makes room.
 	if mt == websocket.TextMessage && conn.eventAckCap {
 		var reliable wire.Frame
 		// Restart receipts have their own durable repository and checked-audit ACK
@@ -673,20 +684,28 @@ func (a *App) dispatchCurrentDaemonMessage(machineID string, conn *wsConn, mt in
 			if conn.ws != nil {
 				_ = conn.ws.SetReadDeadline(time.Now().Add(pongWait))
 			}
+			a.log.Debug("relay: 收到可靠事件", zap.String("machine", machineID), zap.String("delivery", reliable.DeliveryID))
+			item := reliableIngressItem{frame: reliable}
 			select {
-			case a.terminalInboxIngress <- struct{}{}:
-				go func() {
-					defer func() { <-a.terminalInboxIngress }()
-					if !a.acceptReliableTerminalFrame(machineID, conn, reliable) {
-						conn.close()
-					}
-				}()
+			case <-conn.closed:
+				return false
+			case conn.reliableQ <- item:
+				return true
 			default:
-				a.log.Warn("relay: terminal inbox ingress 并发已满，断开让 daemon 重投",
-					zap.String("machine", machineID))
-				conn.close()
 			}
-			return true
+			if !conn.reliableQWarned {
+				conn.reliableQWarned = true
+				a.log.Warn("relay: 可靠事件入站排队已满，暂停读取", zap.String("machine", machineID))
+			}
+			select {
+			case <-conn.closed:
+				return false
+			case conn.reliableQ <- item:
+				if conn.ws != nil {
+					_ = conn.ws.SetReadDeadline(time.Now().Add(pongWait))
+				}
+				return true
+			}
 		}
 	}
 	return a.hub.dispatchCurrentDaemon(machineID, conn, func() {
@@ -744,6 +763,16 @@ func (a *App) dispatchCurrentDaemonMessage(machineID string, conn *wsConn, mt in
 					f.SessionSeq = 0
 				}
 				a.noteInboxContext(machineID, f)
+				switch f.Type {
+				case wire.TypeConvEvent, wire.TypeConvSnapshot, wire.TypeSessionWaits, wire.TypeTermQuestions:
+					var env struct {
+						SessionID string `json:"sessionId"`
+					}
+					if f.Decode(&env) == nil {
+						a.enqueueConvIngress(machineID, env.SessionID, f)
+					}
+					return
+				}
 				a.handleDaemonFrame(machineID, f)
 			}
 		}

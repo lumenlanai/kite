@@ -6,14 +6,19 @@ import (
 	"crypto/sha512"
 	"crypto/tls"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func artifact(body string) Artifact {
@@ -191,4 +196,115 @@ func TestGT_ATOM_2_Resume(t *testing.T) {
 			}
 		})
 	}
+}
+
+// 判据 C2：下载源某个节点连不上时，同一次 Download 里换节点，所有地址都失败才报 download_failed。
+// 坏节点用文档保留地址 192.0.2.x；好节点是本地 httptest（证书含 example.com）。
+func TestDownloadSkipsUnreachableNode(t *testing.T) {
+	type rig struct {
+		c      *client
+		dials  []string
+		sleeps []time.Duration
+		hits   atomic.Int64
+	}
+	setup := func(t *testing.T, bodies map[string]string, status func(n int64) int, local, public []string) *rig {
+		t.Helper()
+		nodeAvoid.mu.Lock()
+		nodeAvoid.m = map[netip.Addr]time.Time{}
+		nodeAvoid.mu.Unlock()
+		r := &rig{}
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if code := status(r.hits.Add(1)); code != 200 {
+				w.WriteHeader(code)
+				return
+			}
+			_, _ = io.WriteString(w, bodies[strings.TrimPrefix(req.URL.Path, "/runtimes/")])
+		}))
+		t.Cleanup(srv.Close)
+		_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+		root := t.TempDir()
+		v, err := New(Options{Source: "https://example.com:" + port + "/runtimes/", DownloadDir: filepath.Join(root, ".dl"), AttemptStateDir: root})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.c = v.(*client)
+		tr := r.c.http.Transport.(*http.Transport)
+		tr.Proxy = nil
+		tr.TLSClientConfig = &tls.Config{RootCAs: srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs}
+		t.Cleanup(tr.CloseIdleConnections)
+		addrs := func(list []string) func(context.Context, string) ([]netip.Addr, error) {
+			return func(context.Context, string) ([]netip.Addr, error) {
+				var out []netip.Addr
+				for _, a := range list {
+					out = append(out, netip.MustParseAddr(a))
+				}
+				return out, nil
+			}
+		}
+		r.c.nodes = &nodeDialer{resolve: addrs(local), fallback: addrs(public), now: time.Now, dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, _, _ := net.SplitHostPort(addr)
+			r.dials = append(r.dials, host)
+			if strings.HasPrefix(host, "192.0.2.") {
+				return nil, errors.New("i/o timeout")
+			}
+			return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
+		}}
+		real := r.c.clock.after
+		r.c.clock.after = func(d time.Duration, f func()) timer {
+			if d > 4*time.Second {
+				return real(d, f)
+			}
+			r.sleeps = append(r.sleeps, d)
+			go f()
+			return time.NewTimer(time.Hour)
+		}
+		return r
+	}
+	ok := func(int64) int { return 200 }
+	t.Run("skips-dead-node-and-remembers-it", func(t *testing.T) {
+		a1, a2 := artifact("first-body"), artifact("second-body")
+		a1.Path, a2.Path = "n/one.tgz", "n/two.tgz"
+		r := setup(t, map[string]string{"n/one.tgz": "first-body", "n/two.tgz": "second-body"}, ok, []string{"192.0.2.1", "127.0.0.1"}, nil)
+		if _, err := r.c.Download(context.Background(), a1); err != nil {
+			t.Fatal(err)
+		}
+		r.c.http.CloseIdleConnections()
+		if _, err := r.c.Download(context.Background(), a2); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(r.dials, ","); got != "192.0.2.1,127.0.0.1,127.0.0.1" {
+			t.Fatalf("dial order %s", got)
+		}
+	})
+	t.Run("public-resolvers-supply-a-new-node", func(t *testing.T) {
+		r := setup(t, map[string]string{"node/v24/node.tar.gz": "payload"}, ok, []string{"192.0.2.1"}, []string{"127.0.0.1"})
+		if _, err := r.c.Download(context.Background(), artifact("payload")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("all-nodes-dead-fails-bounded", func(t *testing.T) {
+		r := setup(t, nil, ok, []string{"192.0.2.1"}, []string{"192.0.2.2"})
+		_, err := r.c.Download(context.Background(), artifact("payload"))
+		var re *Error
+		if !errors.As(err, &re) || re.Reason != "download_failed" || !errors.Is(err, errNoFreshNode) {
+			t.Fatalf("want download_failed over errNoFreshNode, got %v", err)
+		}
+		if len(r.dials) == 0 || len(r.dials) > 6 || len(r.sleeps) > 3 {
+			t.Fatalf("dials=%v sleeps=%v", r.dials, r.sleeps)
+		}
+	})
+	t.Run("5xx-retries-within-one-download", func(t *testing.T) {
+		r := setup(t, map[string]string{"node/v24/node.tar.gz": "payload"}, func(n int64) int {
+			if n == 1 {
+				return http.StatusServiceUnavailable
+			}
+			return 200
+		}, []string{"127.0.0.1"}, nil)
+		if _, err := r.c.Download(context.Background(), artifact("payload")); err != nil {
+			t.Fatal(err)
+		}
+		if r.hits.Load() != 2 || len(r.sleeps) != 1 {
+			t.Fatalf("hits=%d sleeps=%v", r.hits.Load(), r.sleeps)
+		}
+	})
 }

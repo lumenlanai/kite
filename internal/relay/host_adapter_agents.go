@@ -92,7 +92,7 @@ func coreAgentPreview(preview ext.AgentStartPreview) agentStartPreview {
 }
 
 func (h hostAgents) ConfirmAgentPreviewOnce(ctx context.Context, caller ext.AgentCaller, token, tool string, run func(string, ext.AgentStartPreview) (any, error)) (any, error) {
-	return h.a.confirmAgentPreviewOnce(ctx, agentCredential(caller), token, tool, func(key string, preview agentStartPreview) (any, error) {
+	return h.a.confirmAgentPreviewOnce(ctx, agentCredential(caller).ID, token, tool, func(key string, preview agentStartPreview) (any, error) {
 		return run(key, publicAgentPreview(preview))
 	})
 }

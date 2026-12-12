@@ -1,0 +1,45 @@
+package daemon
+
+import "github.com/lumenlanai/kite/wire"
+
+const headlessPermissionAutomation = "automation"
+
+// automationACPVerified 只收真机核过代答拒写与工具调用的 ACP 家；核过一家加一家。
+var automationACPVerified = map[string]bool{}
+
+func automationPermission(vendor string) (headlessPermissionForm, bool) {
+	spec := agentRows[wire.VendorOf(vendor)].headless
+	if spec == nil || spec.oneShot == nil {
+		return headlessPermissionForm{}, false
+	}
+	if form, ok := spec.permissions[headlessPermissionAutomation]; ok && len(form.args)+len(form.env) != 0 {
+		return form, true
+	}
+	form, ok := spec.permissions[headlessPermissionReadOnly]
+	return form, ok && !spec.readOnlyBestEffort && len(form.args)+len(form.env) != 0
+}
+
+func headlessReportsCost(vendor string) bool {
+	spec := agentRows[wire.VendorOf(vendor)].headless
+	return spec != nil && spec.reportsCostUSD
+}
+
+func automationCapsFor(vendor string) *wire.AgentAutomationCap {
+	vendor = wire.VendorOf(vendor)
+	row := agentRows[vendor]
+	tools := wire.HeadlessToolsSupported(vendor)
+	_, oneShot := automationPermission(vendor)
+	if tools && oneShot {
+		return &wire.AgentAutomationCap{Carrier: "oneshot", Files: "readOnly", Tools: true,
+			Cost: headlessReportsCost(vendor), Model: wire.HeadlessModelSupported(vendor), Effort: wire.HeadlessModelSupported(vendor)}
+	}
+	if row.acp != nil && automationACPVerified[vendor] {
+		return &wire.AgentAutomationCap{Carrier: "acp", Files: "readOnly", Tools: row.acp.ownMCPCall != nil, Model: true,
+			Resume: row.acp.resume != acpResumeNone}
+	}
+	if oneShot {
+		return &wire.AgentAutomationCap{Carrier: "oneshot", Files: "readOnly",
+			Model: wire.HeadlessModelSupported(vendor), Effort: wire.HeadlessModelSupported(vendor)}
+	}
+	return nil
+}

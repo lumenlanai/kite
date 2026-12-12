@@ -1045,6 +1045,11 @@
         "File": "schedule_decisions_sa.go",
         "Kind": "purge",
         "Note": "SAQ 公告或保留期任务的精确横切访问与只读候选探测；不改变原子范围。"
+      },
+      {
+        "File": "bot_events.go",
+        "Kind": "read",
+        "Note": "Automation event cursor reads the account journal."
       }
     ],
     "RuntimeColumns": null,
@@ -2679,6 +2684,11 @@
         "File": "owner_purge_sql.go",
         "Kind": "purge",
         "Note": "存量横切引用；按所属路落实上下文标记"
+      },
+      {
+        "File": "retention_bots.go",
+        "Kind": "purge",
+        "Note": "Retention drops expired automation leases."
       }
     ],
     "RuntimeColumns": null,
@@ -3001,6 +3011,87 @@
     "RuntimeColumns": null,
     "MaxWritesPerMin": 0,
     "Retention": "无（沿用现有业务生命周期；归属路核对保留期）",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "kite_account_timezones",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "Account timezone for automation schedules.",
+    "Home": "gr",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Deleted with the account.",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "kite_bot_event_cursors",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "Automation event scan progress.",
+    "Home": "gr",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Deleted with the account.",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "kite_bot_months",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "Automation monthly usage.",
+    "Home": "gr",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Deleted with the account.",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "kite_bot_runs",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "Automation run states and delivery receipts.",
+    "Home": "gr",
+    "CrossCut": [
+      {
+        "File": "ops_calls.go",
+        "Kind": "read",
+        "Note": "Ops confirmation locks the automation run row to count its pending cards."
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "90 天",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "kite_bots",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "Automation configuration and active run.",
+    "Home": "gr",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Deleted with the account or 30 days after soft deletion.",
     "Pending": ""
   },
   {
@@ -4193,7 +4284,13 @@
     "Reason": "statemachine",
     "Note": "One durable operation links the cards for all approvers.",
     "Home": "mcp",
-    "CrossCut": null,
+    "CrossCut": [
+      {
+        "File": "bot_http.go",
+        "Kind": "read",
+        "Note": "Automation run detail reads the owner's card for each ops confirmation."
+      }
+    ],
     "RuntimeColumns": null,
     "MaxWritesPerMin": 0,
     "Retention": "Deleted with the operation.",
@@ -4208,7 +4305,13 @@
     "Reason": "statemachine",
     "Note": "Durable operation history and concurrent approval state.",
     "Home": "mcp",
-    "CrossCut": null,
+    "CrossCut": [
+      {
+        "File": "bot_http.go",
+        "Kind": "read",
+        "Note": "Automation run detail and deletion preview read the run's ops confirmations."
+      }
+    ],
     "RuntimeColumns": null,
     "MaxWritesPerMin": 0,
     "Retention": "Kept for 180 days.",

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/relay/opscatalog"
 	"github.com/lumenlanai/kite/internal/relay/opsconn"
 	"github.com/lumenlanai/kite/wire"
@@ -55,7 +56,7 @@ func (a *App) opsOverview(ctx context.Context, member, scope string, refresh boo
 		if err != nil {
 			return view, err
 		}
-		if access == "pending" || access == "shadowed" || access == "revoked" {
+		if access == "shadowed" || access == "revoked" {
 			continue
 		}
 		items = append(items, item{svc, binding, entry})
@@ -102,12 +103,15 @@ func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpServ
 		return view
 	}
 	view := a.opsConnectionView(ctx, member, svc)
+	egressOffline := false
 	if binding.ExpiresAt.Valid {
 		view.ExpiresAt = time.UnixMilli(binding.ExpiresAt.Int64).UTC().Format(time.RFC3339)
 	}
 	if svc.EgressMachineID != "" {
 		view.Egress = &wire.OpsEgress{MachineID: svc.EgressMachineID, MachineName: a.machineDisplayName(svc.EgressMachineID)}
-		view.Egress.Online = a.checkMCPEgress(ctx, svc, false) == nil
+		state, _, _ := a.machineEgressState(svc)
+		view.Egress.Online = state == "online"
+		egressOffline = state == "offline"
 	}
 	if svc.State == "disabled" {
 		view.Health = "disabled"
@@ -119,7 +123,7 @@ func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpServ
 	ctx = a.opsCredentialContext(ctx, svc, callID)
 	credential, current, err := a.credentialFor(ctx, svc, member, 0)
 	if err != nil {
-		view.Health, view.HealthCode = deriveHealth(svc, binding, view, err, now)
+		view.Health, view.HealthCode = deriveHealth(svc, binding, view, err, now, egressOffline)
 		return view
 	}
 	defer credential.Ops.Close()
@@ -168,7 +172,7 @@ func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpServ
 		})
 	}
 	group.Wait()
-	view.Health, view.HealthCode = deriveHealth(svc, binding, view, probeErr, now)
+	view.Health, view.HealthCode = deriveHealth(svc, binding, view, probeErr, now, egressOffline)
 	cache.mu.Lock()
 	if cache.rows == nil {
 		cache.rows = make(map[opsOverviewKey]opsCachedConnection)
@@ -245,7 +249,7 @@ func opsAccountName(raw json.RawMessage) string {
 	return mcpTrimRunes(value.Account, 255)
 }
 
-func deriveHealth(svc mcpService, binding mcpBinding, view wire.OpsConnection, probeErr error, now time.Time) (string, string) {
+func deriveHealth(svc mcpService, binding mcpBinding, view wire.OpsConnection, probeErr error, now time.Time, egressOffline bool) (string, string) {
 	if svc.State == "disabled" {
 		return "disabled", ""
 	}
@@ -256,8 +260,28 @@ func deriveHealth(svc mcpService, binding mcpBinding, view wire.OpsConnection, p
 		mcpUpstreamStatus(probeErr, http.StatusUnauthorized) || mcpUpstreamStatus(probeErr, http.StatusForbidden) {
 		return "auth_failed", code
 	}
-	if code == "ops_needs_you" || code == "ops_needs_presence" {
+	if code == "mcp_binding_required" {
+		return "needs_binding", code
+	}
+	if code == "ops_credential_unusable" {
+		return "needs_you", "credential_unusable"
+	}
+	var needsYou ext.OpsNeedsYou
+	if errors.As(probeErr, &needsYou) {
+		switch needsYou.Reason {
+		case "sync", "escrow", "approval", "ai_access", "connect":
+			return "needs_you", needsYou.Reason
+		}
 		return "needs_you", code
+	}
+	if code == "ops_needs_presence" {
+		return "needs_you", code
+	}
+	if code == "mcp_vault_unreachable" {
+		return "unreachable", code
+	}
+	if egressOffline {
+		return "unreachable", "egress_offline"
 	}
 	if svc.CatalogID == "volcengine" && view.Billing != nil && view.Billing.Status == "unreachable" {
 		return "partial", ""

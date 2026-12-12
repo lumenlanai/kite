@@ -1743,7 +1743,7 @@ func (s *SessionStore) ReconcileResumable(machineID string, ids []string, report
 // started）语义一致，此处是丢帧场景的 relay 侧兜底。
 // Reopen starts a new lifecycle for an ended session. legacy is decided by the caller
 // from the target daemon's resume protocol version.
-func (s *SessionStore) Reopen(sessionID string, legacy bool) (Session, bool) {
+func (s *SessionStore) Reopen(sessionID string, legacy bool, purposes ...string) (Session, bool) {
 	writeLock := s.sessionWriteLock(sessionID)
 	writeLock.Lock()
 	defer writeLock.Unlock()
@@ -1757,6 +1757,9 @@ func (s *SessionStore) Reopen(sessionID string, legacy bool) (Session, bool) {
 	snap := *sess
 	s.mu.RUnlock()
 	applyPhase(&snap, phaseResume)
+	if len(purposes) > 0 {
+		snap.Purpose = purposes[0]
+	}
 	snap.PhaseLegacy = legacy
 	snap.StartRequestID, snap.startRequestIDAt = "", time.Time{}
 	snap.EndedAt = nil
@@ -1781,6 +1784,7 @@ func (s *SessionStore) Reopen(sessionID string, legacy bool) (Session, bool) {
 		current.Code = snap.Code
 		current.RunID, current.PhaseGeneration = snap.RunID, snap.PhaseGeneration
 		current.PhaseLegacy = snap.PhaseLegacy
+		current.Purpose = snap.Purpose
 		current.StartRequestID, current.startRequestIDAt = snap.StartRequestID, snap.startRequestIDAt
 		current.ResumeFailure = ""
 		current.SuspendedAt = snap.SuspendedAt

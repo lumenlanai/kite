@@ -109,10 +109,7 @@ func (a *App) groupStartMembers(ctx context.Context, g groupState, members []gro
 
 func (a *App) groupStartMember(ctx context.Context, g groupState, m groupMember) {
 	start := m.Start
-	workspace := start.Workspace
-	if machine, found := a.registry.Get(start.MachineID); found && workspace == "" {
-		workspace = machine.DefaultWorkspace
-	}
+	workspace := a.withDefaultWorkspace(start.MachineID, start.Workspace)
 	key := fmt.Sprintf("group:%s:member:%s:%d", g.ID, m.ID, m.JoinAttempt)
 	args := sessionToolArgs{MachineID: start.MachineID, Agent: start.Agent, Workspace: workspace, Model: start.Model,
 		Effort: start.Effort, Tier: start.Tier, Key: key, Standalone: true}

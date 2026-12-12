@@ -6,6 +6,19 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
+func (a *App) botRunIdentityFor(ctx context.Context, owner, originMachine, callID string) (botCaller, error) {
+	call, ok := a.headlessLeadReqs.activeCall(callID)
+	if !ok || call.Kind != HeadlessKindBot || call.Owner != owner || call.MachineID != originMachine ||
+		a.bots == nil || !a.ownsMachine(owner, originMachine) {
+		return botCaller{}, errActionSessionIdentity
+	}
+	run, err := a.bots.getRun(ctx, owner, call.BotRunID)
+	if err != nil || run.State != "running" || run.ReqID != callID {
+		return botCaller{}, errActionSessionIdentity
+	}
+	return botCaller{owner: owner, botID: run.BotID, runID: run.RunID}, nil
+}
+
 // 无人值守领队与执行体的行动身份（2026-09-06 实际运行验证 J3）。
 //
 // 🔴 行动类工具此前统一走 actionIdentityFor，它只认会话表里**正在运行的会话**。一次性调用

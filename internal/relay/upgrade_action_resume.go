@@ -93,6 +93,7 @@ func (a *App) finishUpgradeActionResume(id, result, code string) {
 	}
 	if record.ListKey != "" && isACPSession(session) && !session.TUI {
 		if result == "ok" {
+			a.stagedKick(id, "upgrade:"+record.ListKey, false)
 			// ACP can report resume failure until it is ready. Only the winner of
 			// pending → ok can send the success explanation.
 			if owner, owned, err := lookupMachineOwner(a.authn, session.MachineID); err == nil && owned {

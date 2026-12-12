@@ -28,7 +28,6 @@ type mcpRouteHandlers interface {
 	getMCPLimits(*gin.Context)
 	putMCPLimits(*gin.Context)
 	getMCPEgressMachines(*gin.Context)
-	getMCPCredentials(*gin.Context)
 	listMCPServices(*gin.Context)
 	postMCPService(*gin.Context)
 	patchMCPService(*gin.Context)
@@ -55,7 +54,6 @@ func registerMCPRoutes(web *gin.RouterGroup, h mcpRouteHandlers) {
 	web.GET("/mcp/limits", h.getMCPLimits)
 	web.PUT("/mcp/limits", h.putMCPLimits)
 	web.GET("/mcp/egress-machines", h.getMCPEgressMachines)
-	web.GET("/mcp/credentials", h.getMCPCredentials)
 	web.GET("/mcp/services", h.listMCPServices)
 	web.POST("/mcp/services", h.postMCPService)
 	web.PATCH("/mcp/services/:id", h.patchMCPService)
@@ -80,6 +78,8 @@ type mcpError struct {
 	scope                             wire.MCPSource
 	machineState, machineName         string
 	code, field                       string
+	target                            string
+	guidance                          func(en bool) string
 	conflict                          wire.MCPSource
 	limit                             int
 }
@@ -95,6 +95,10 @@ func mcpInspectFailure(err error) error {
 	var privateScope *mcpPrivateScopeError
 	if errors.As(err, &privateScope) {
 		return mcpError{code: "mcp_endpoint_private_scope", field: "scope", allowedScopes: privateScope.allowed}
+	}
+	var refused *mcpEgressNotAllowedError
+	if errors.As(err, &refused) {
+		return refused.problem("mcp_endpoint_not_allowed", "endpoint")
 	}
 	var known mcpError
 	if errors.As(err, &known) {
@@ -135,7 +139,7 @@ func mcpWebStatus(code string) int {
 		return http.StatusConflict
 	case "mcp_endpoint_denied", "mcp_endpoint_unreachable", "mcp_endpoint_not_mcp", "mcp_auth_url_invalid", "mcp_machine_egress_denied",
 		"mcp_machine_shared_plaintext", "mcp_endpoint_cert_untrusted", "mcp_auth_kind_unsupported", "mcp_auth_kind_required",
-		"mcp_endpoint_private_scope", "mcp_upstream_unreachable", "mcp_upstream_timeout", "mcp_machine_interrupted":
+		"mcp_endpoint_private_scope", "mcp_endpoint_not_allowed", "mcp_upstream_unreachable", "mcp_upstream_timeout", "mcp_machine_interrupted":
 		return http.StatusUnprocessableEntity
 	case "mcp_scope_forbidden", "mcp_oauth_flow_mismatch", "mcp_machine_not_owned":
 		return http.StatusForbidden
@@ -167,6 +171,11 @@ func mcpCheckMessage(code string, en bool, e mcpError, agent bool) string {
 	var params agenttext.P
 	switch code {
 	case "mcp_endpoint_denied", "mcp_endpoint_unreachable", "mcp_name_taken", "mcp_binding_invalid", "mcp_oauth_flow_expired", "mcp_oauth_flow_mismatch", "mcp_auth_url_invalid", "mcp_trust_cert_private_key":
+	case "mcp_endpoint_not_allowed", "mcp_upstream_not_allowed":
+		if agent && code == "mcp_endpoint_not_allowed" {
+			key += ".next"
+		}
+		params = agenttext.P{"target": e.target, "guidance": e.egressGuidance(en)}
 	case "mcp_input_invalid":
 		if e.field != "auth.trustCerts" {
 			return ""
@@ -234,10 +243,24 @@ func mcpCheckMessage(code string, en bool, e mcpError, agent bool) string {
 	return agenttext.T(locale, key, params)
 }
 
-func (e mcpError) response(message string) MCPErrorResponse {
+func (e mcpError) egressGuidance(en bool) string {
+	if e.guidance == nil {
+		return ""
+	}
+	if guidance := e.guidance(en); guidance != "" {
+		return guidance
+	}
+	locale := agenttext.ZH
+	if en {
+		locale = agenttext.EN
+	}
+	return agenttext.T(locale, "mcp.error.egress_guidance", nil)
+}
+
+func (e mcpError) response(message string, en bool) MCPErrorResponse {
 	return MCPErrorResponse{Code: e.code, Field: e.field, ConflictScope: e.conflict, Limit: e.limit,
 		MachineState: e.machineState, Message: message, Cert: e.cert, SuggestedAuthKind: e.suggestedAuthKind,
-		ChosenAuthKind: e.chosenAuthKind, AllowedScopes: e.allowedScopes}
+		ChosenAuthKind: e.chosenAuthKind, AllowedScopes: e.allowedScopes, Target: e.target, Guidance: e.egressGuidance(en)}
 }
 
 func writeMCPError(c *gin.Context, err error) {
@@ -251,7 +274,7 @@ func writeMCPError(c *gin.Context, err error) {
 		}
 	}
 	en := strings.HasPrefix(strings.ToLower(c.GetHeader("Accept-Language")), "en")
-	c.JSON(mcpWebStatus(e.code), e.response(mcpErrorMessage(e.code, en, e)))
+	c.JSON(mcpWebStatus(e.code), e.response(mcpErrorMessage(e.code, en, e), en))
 }
 
 func (a *App) mcpWebActor(c *gin.Context, write bool) (string, bool) {
@@ -415,26 +438,6 @@ func (a *App) getMCPEgressMachines(c *gin.Context) {
 		}
 	}
 	c.JSON(http.StatusOK, gin.H{"machines": machines})
-}
-
-func (a *App) getMCPCredentials(c *gin.Context) {
-	actor, ok := a.mcpWebActor(c, false)
-	if !ok {
-		return
-	}
-	vault := a.mcpCredentialVault()
-	if vault == nil {
-		writeMCPError(c, mcpFailure("mcp_feature_off", ""))
-		return
-	}
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
-	defer cancel()
-	choices, err := vault.ListMCPCredentials(ctx, actor)
-	if err != nil {
-		writeMCPError(c, mcpFailure("mcp_vault_unreachable", ""))
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"credentials": append([]ext.MCPCredentialChoice{}, choices...)})
 }
 
 func (a *App) mcpEffectiveView(ctx context.Context, actor string) (MCPEffectiveView, error) {

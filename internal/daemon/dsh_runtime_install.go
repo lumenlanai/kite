@@ -73,13 +73,10 @@ type dshRuntime struct {
 	retryRequestID   string
 	repairPending    bool
 	// upgradeOnUse：本地运行包不是锁定版本，等这台电脑真用到 DeepSeek 时才去下（按需更新，见 dshUpgradeOnUse）。
-	upgradeOnUse   bool
-	wakeInstall    func(context.Context, string, string)
-	retryTrigger   string
-	progressBase   int64
-	progressOffset int64
-	progressTotal  int64
-	downloadRetry  bool
+	upgradeOnUse  bool
+	wakeInstall   func(context.Context, string, string)
+	retryTrigger  string
+	downloadRetry bool
 	// reported 记下已经回报过终态的安装请求编号（guarded by manager.mu）：同一个编号只回一个终态，
 	// 重复到达的同号请求或后台续下的收尾不会再回第二条。
 	reported      map[string]struct{}
@@ -245,12 +242,7 @@ func (r *dshRuntime) client() (runtimedl.Client, error) {
 	if err != nil {
 		return nil, dshFail(err.Error(), err)
 	}
-	dl, err := r.newDownload(runtimedl.Options{Source: source, DownloadDir: filepath.Join(r.rt, ".dl"), AttemptStateDir: r.rt, Now: r.now, OnProgress: func(p runtimedl.Progress) {
-		r.manager.mu.Lock()
-		r.snapshot.Progress = &wire.AgentInstallProgress{DoneBytes: r.progressBase + max(0, p.Received-r.progressOffset), TotalBytes: r.progressTotal}
-		r.manager.mu.Unlock()
-		r.manager.notify()
-	}})
+	dl, err := r.newDownload(runtimedl.Options{Source: source, DownloadDir: filepath.Join(r.rt, ".dl"), AttemptStateDir: r.rt, Now: r.now})
 	if err != nil {
 		return nil, err
 	}
@@ -327,6 +319,10 @@ func (r *dshRuntime) install(ctx context.Context, requestID, trigger string, ret
 	} else if trigger == "repair" {
 		state = wire.AgentInstallStateRepairing
 	}
+	// 新一次安装尝试从没有进度开始，上一次装完留下的「已满」不再显示。
+	r.manager.mu.Lock()
+	r.snapshot.Progress = nil
+	r.manager.mu.Unlock()
 	r.update(state, "", "", 0)
 	l := r.manager.lock
 	switch r.platform {
@@ -371,21 +367,17 @@ func (r *dshRuntime) install(ctx context.Context, requestID, trigger string, ret
 	dshID := fmt.Sprintf("%s-r%d-%s", l.Version, l.Bundle.Revision, r.platform)
 	node := r.findDir("node", nodeID, l.Node.Platforms[r.platform].SHA256)
 	dsh := r.findDir("dsh", dshID, l.Bundle.Platforms[r.platform].SHA256)
-	ctx, meter = runtimeTrackDownload(ctx, r.manager.lock.Version, &r.manager.mu, &r.snapshot)
+	// 计划先于计量：拉索引的字节不计入进度，也不计入这次的下载量。
 	plan := r.planWithContext(ctx, node, dsh)
 	if plan == nil {
 		return r.unsupported("not_verified", background)
 	}
+	ctx, meter = runtimeTrackDownload(ctx, r.manager.lock.Version, &r.manager.mu, &r.snapshot, r.manager.notify, r.now)
 	r.manager.mu.Lock()
 	r.snapshot.Plan = plan
-	r.progressBase = 0
-	r.progressOffset = 0
-	r.progressTotal = plan.DownloadBytes
-	if dsh == "" {
-		r.progressTotal += l.Bundle.Platforms[r.platform].UnpackedSize
-	}
 	r.snapshot.RetryAt = 0
 	r.manager.mu.Unlock()
+	meter.setTotal(plan.DownloadBytes)
 	free, err := r.free(r.rt)
 	if err != nil {
 		return r.fail(err, background)
@@ -420,16 +412,10 @@ func (r *dshRuntime) install(ctx context.Context, requestID, trigger string, ret
 	}
 	if node == "" {
 		a := l.Node.Platforms[r.platform]
-		r.manager.mu.Lock()
-		r.progressOffset = a.Size - r.partialRemaining(a.SHA256, a.Size)
-		r.manager.mu.Unlock()
 		archive, err := dl.Download(ctx, runtimedl.Artifact{Path: l.NodePath(r.platform), SHA256: a.SHA256, Size: a.Size})
 		if err != nil {
 			return r.downloadFailure(err, dl, a.SHA256, background)
 		}
-		r.manager.mu.Lock()
-		r.progressBase += a.Size - r.progressOffset
-		r.manager.mu.Unlock()
 		stage := filepath.Join(staging, "node")
 		if err := unpackRuntime(archive, stage, r.manager.goos, runtimeUnpackNode, dshNodeFormat(r.manager.goos), 256<<20, 2); err != nil {
 			return r.fail(dshFail(dshReasonIntegrity, err), background)
@@ -469,9 +455,6 @@ func (r *dshRuntime) install(ctx context.Context, requestID, trigger string, ret
 			}
 		}
 		if !fromStore {
-			r.manager.mu.Lock()
-			r.progressOffset = a.Size - r.partialRemaining(a.SHA256, a.Size)
-			r.manager.mu.Unlock()
 			archive, err := dl.Download(ctx, runtimedl.Artifact{Path: l.BundlePath(r.platform), SHA256: a.SHA256, Size: a.Size})
 			if err != nil {
 				return r.downloadFailure(err, dl, a.SHA256, background)
@@ -515,9 +498,7 @@ func (r *dshRuntime) install(ctx context.Context, requestID, trigger string, ret
 		return r.fail(dshFail(dshReasonSwitchFailed, err), background)
 	}
 	meter.persist(r.manager.root)
-	r.manager.mu.Lock()
-	r.snapshot.Progress = &wire.AgentInstallProgress{DoneBytes: r.progressTotal, TotalBytes: r.progressTotal}
-	r.manager.mu.Unlock()
+	meter.finish()
 	r.cleanDownloads()
 	r.update(wire.AgentInstallStateReady, "", "", 0)
 	return nil

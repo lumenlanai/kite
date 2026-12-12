@@ -1,0 +1,303 @@
+<script setup lang="ts">
+// 新建 / 编辑自动化：一律弹框，不插进页面。弹框定高，只有表单区一处滚动。
+// 七段：名字 → 要它做什么 → 什么时候跑 → 在哪跑（含电脑不在线时）→ 它能做什么 → 结果交给 → 花费上限。
+// 电脑、智能体、模型、服务、群都来自 /v1/bots/options（智能体按所选电脑上报的清单）；能力行、模型下拉、「能用的服务」按所选智能体的 agentCap 写。
+import { computed, ref, watch } from 'vue'
+import GroupModal from '../groups/GroupModal.vue'
+import KSelect from '../ui/KSelect.vue'
+import { toastError } from '../../composables/useToast'
+import { locale } from '../../i18n'
+import { botErrorText, type BotInput, type BotOptionAgent } from '../../api/bots'
+import { useBotsStore } from '../../stores/bots'
+import { useFleetStore } from '../../stores/fleet'
+import { SESSION_PURPOSE_AUTOMATION, type BotEventName, type BotTrigger, type BotTriggerKind, type BotView } from '../../wire/events'
+import { botZone } from './botTime'
+import { b } from './botText'
+
+const props = defineProps<{ open: boolean; bot: BotView | null }>()
+const emit = defineEmits<{ (e: 'close'): void; (e: 'saved', bot: BotView, created: boolean): void }>()
+const st = useBotsStore()
+const fleet = useFleetStore()
+
+const KINDS: TriggerKind[] = ['daily', 'weekly', 'interval', 'once', 'event']
+type TriggerKind = BotTriggerKind
+/** 表单里的一条触发：各种触发的输入框共用这一份，保存时再折成接口的形状。 */
+interface FTrigger { kind: TriggerKind; time: string; days: number[]; hours: number; date: string; event: BotEventName; scope: string }
+const tomorrow = () => new Date(Date.now() + 86400_000).toISOString().slice(0, 10)
+const blankTrigger = (kind: TriggerKind = 'daily'): FTrigger => ({ kind, time: '09:00', days: [1], hours: 4, date: tomorrow(), event: 'session_waiting', scope: '' })
+function fromWire(x: BotTrigger): FTrigger {
+  return { ...blankTrigger(x.kind), time: x.time ?? '09:00', days: x.weekdays ?? [1], hours: Math.max(1, Math.round((x.everyMinutes ?? 240) / 60)), date: (x.at ?? '').slice(0, 10) || tomorrow(), event: x.event ?? 'session_waiting', scope: x.groupId ?? x.taskId ?? '' }
+}
+function toWire(x: FTrigger): BotTrigger {
+  switch (x.kind) {
+    case 'daily': return { kind: 'daily', time: x.time }
+    case 'weekly': return { kind: 'weekly', time: x.time, weekdays: x.days }
+    case 'interval': return { kind: 'interval', everyMinutes: Math.min(24, Math.max(1, x.hours)) * 60 }
+    case 'once': return { kind: 'once', at: `${x.date}T${x.time}` }
+    default: return x.event === 'group_mention' ? { kind: 'event', event: x.event, groupId: x.scope } : { kind: 'event', event: x.event, ...(x.scope ? { taskId: x.scope } : {}) }
+  }
+}
+
+interface Form {
+  name: string; brief: string; triggers: FTrigger[]; machineId: string; agent: string; model: string; workdir: string; offline: 'skip' | 'catch_up'
+  services: string[]; deliverGroup: boolean; groupId: string; decide: boolean; notify: boolean
+  runUsd: number; monthUsd: number; runMinutes: number; monthRuns: number
+}
+const machines = computed(() => st.options?.machines ?? [])
+function blank(): Form {
+  const m = machines.value.find((x) => x.online) ?? machines.value[0]
+  const a = m?.agents[0]
+  return {
+    name: '', brief: '', triggers: [blankTrigger()], machineId: m?.machineId ?? '', agent: a?.agent ?? '', model: a?.cap.model ? (a.models[0] ?? '') : '', workdir: '~', offline: 'catch_up',
+    services: [], deliverGroup: false, groupId: st.options?.groups[0]?.groupId ?? '', decide: false, notify: true, runUsd: 1, monthUsd: 20, runMinutes: 30, monthRuns: 60,
+  }
+}
+function fromBot(x: BotView): Form {
+  return {
+    name: x.name, brief: x.brief, triggers: x.triggers.map(fromWire), machineId: x.machineId, agent: x.agent, model: x.model ?? '', workdir: x.workdir, offline: x.offline, services: [...x.services],
+    deliverGroup: !!x.deliver.groupId, groupId: x.deliver.groupId ?? st.options?.groups[0]?.groupId ?? '', decide: x.deliver.decide, notify: x.deliver.notify,
+    runUsd: x.limits.runUsdMicros / 1e6 || 1, monthUsd: x.limits.monthUsdMicros / 1e6 || 20, runMinutes: x.limits.runMinutes || 30, monthRuns: x.limits.monthRuns || 60,
+  }
+}
+const form = ref<Form>(blank())
+const tryAfter = ref(true)
+const saving = ref(false)
+watch(() => props.open, (open) => {
+  if (!open) return
+  form.value = props.bot ? fromBot(props.bot) : blank()
+  saving.value = false
+}, { immediate: true })
+const creating = computed(() => !props.bot)
+
+const machine = computed(() => machines.value.find((m) => m.machineId === form.value.machineId))
+const agentRow = computed<BotOptionAgent | undefined>(() => machine.value?.agents.find((a) => a.agent === form.value.agent) ?? machine.value?.agents[0])
+const cap = computed(() => agentRow.value?.cap)
+const agentCost = computed(() => cap.value?.cost ?? false)
+const agentName = computed(() => agentRow.value?.label ?? form.value.agent)
+// 换电脑后这台上没有原来的智能体：改选这台上的第一家；换智能体后模型不在新清单里：改选新清单第一项。
+watch(() => form.value.machineId, () => { if (machine.value && !machine.value.agents.some((a) => a.agent === form.value.agent)) form.value.agent = machine.value.agents[0]?.agent ?? '' })
+const modelOptions = computed(() => (cap.value?.model ? agentRow.value?.models ?? [] : ['']).map((m) => ({ value: m, label: m || b('automations.form.modelDefault') })))
+watch(() => form.value.agent, () => { if (!modelOptions.value.some((o) => o.value === form.value.model)) form.value.model = modelOptions.value[0]?.value ?? '' })
+// 这家能做到什么：一行说完，做不到的如实写（不拦着不让选）
+const capLine = computed(() => {
+  const c = cap.value
+  if (!c) return ''
+  const parts = [b(`automations.cap.files.${c.files}`)]
+  if (!c.tools) parts.push(b('automations.cap.tools.none'))
+  if (!c.cost) parts.push(b('automations.cap.cost.none'))
+  return parts.join(locale.value === 'zh' ? '；' : '. ') + (locale.value === 'zh' ? '。' : '.')
+})
+const kindOptions = computed(() => KINDS.map((k) => ({ value: k, label: b(`automations.form.kind.${k}`) })))
+// 触发方式下拉按最宽的选项定宽，切换选项时不截断、不改变后面输入框的位置（字号 13px，按钮内边距 + 边框 + 箭头共 40px）。
+const kindWidth = computed(() => {
+  const ctx = document.createElement('canvas').getContext('2d')
+  if (!ctx) return '200px'
+  ctx.font = `13px ${getComputedStyle(document.body).fontFamily}`
+  return `${Math.ceil(Math.max(...kindOptions.value.map((o) => ctx.measureText(o.label).width))) + 42}px`
+})
+const eventOptions = computed(() => (st.options?.events ?? []).map((e) => ({ value: e, label: b(`automations.trig.ev.${e}`, { scope: e === 'group_mention' ? '…' : b('automations.trig.scope.anySession') }) })))
+const scopeOptions = (ev: BotEventName) => (ev === 'group_mention'
+  ? (st.options?.groups ?? []).map((g) => ({ value: g.groupId, label: g.name }))
+  : [{ value: '', label: b('automations.trig.scope.anySession') }, ...fleet.sessions.filter((s) => s.purpose !== SESSION_PURPOSE_AUTOMATION).map((s) => ({ value: s.id, label: b('automations.trig.scope.session', { name: s.title || s.id }) }))])
+const groupOptions = computed(() => (st.options?.groups ?? []).map((g) => ({ value: g.groupId, label: g.name })))
+const machineOptions = computed(() => machines.value.map((m) => ({ value: m.machineId, label: m.name, sub: m.online ? '' : b('automations.summary.offline', { machine: m.name }) })))
+const agentOptions = computed(() => (machine.value?.agents ?? []).map((a) => ({ value: a.agent, label: a.label })))
+// 云鸢自己恒可用（服务端清单里不列），排在最前、不可取消；其余是账号里接入的外部服务。
+const services = computed(() => [{ id: 'kite', name: b('automations.form.serviceKite'), fixed: true }, ...(st.options?.services ?? []).map((x) => ({ ...x, fixed: false }))])
+
+function setKind(i: number, kind: string) {
+  const k = kind as TriggerKind
+  form.value.triggers.splice(i, 1, { ...blankTrigger(k), event: k === 'event' ? ((st.options?.events ?? [])[0] ?? 'session_waiting') : 'session_waiting' })
+}
+function setEvent(tr: FTrigger, ev: string) {
+  tr.event = ev as BotEventName
+  tr.scope = ev === 'group_mention' ? (st.options?.groups[0]?.groupId ?? '') : ''
+}
+function toggleDay(tr: FTrigger, d: number) {
+  const s = new Set(tr.days)
+  if (s.has(d)) { if (s.size > 1) s.delete(d) } else s.add(d)
+  tr.days = [...s].sort()
+}
+function toggleService(v: string) {
+  const s = new Set(form.value.services)
+  if (s.has(v)) s.delete(v); else s.add(v)
+  form.value.services = [...s]
+}
+const valid = computed(() => {
+  const f = form.value
+  const triggersOk = f.triggers.length > 0 && f.triggers.every((x) => x.kind !== 'event' || x.event !== 'group_mention' || !!x.scope)
+  return !!(f.name.trim() && f.brief.trim() && f.machineId && f.agent && f.workdir.trim() && triggersOk && (f.deliverGroup ? !!f.groupId : true) && (f.deliverGroup || f.decide || f.notify))
+})
+/** 提交的字段：报花费的家按金额封顶（次数不限），不报花费的家按时长与次数封顶（金额记 0）。 */
+function payload(): BotInput {
+  const f = form.value
+  const fixed = new Set(services.value.filter((s) => s.fixed).map((s) => s.id))
+  return {
+    name: f.name.trim(), brief: f.brief.trim(), triggers: f.triggers.map(toWire), machineId: f.machineId, agent: f.agent, model: cap.value?.model && f.model ? f.model : undefined,
+    ...(props.bot?.effort ? { effort: props.bot.effort } : {}), workdir: f.workdir.trim(), offline: f.offline,
+    services: cap.value?.tools ? f.services.filter((x) => !fixed.has(x)) : [],
+    deliver: { groupId: f.deliverGroup ? f.groupId : undefined, decide: f.decide, notify: f.notify },
+    limits: agentCost.value
+      ? { runUsdMicros: Math.round(f.runUsd * 1e6), monthUsdMicros: Math.round(f.monthUsd * 1e6), runMinutes: f.runMinutes, monthRuns: 0 }
+      : { runUsdMicros: 0, monthUsdMicros: 0, runMinutes: f.runMinutes, monthRuns: f.monthRuns },
+  }
+}
+async function save() {
+  if (!valid.value || saving.value) return
+  saving.value = true
+  try {
+    const out = props.bot ? await st.update(props.bot.botId, payload(), props.bot.rev) : await st.create(payload(), tryAfter.value)
+    emit('saved', out, creating.value)
+  } catch (e) {
+    toastError(botErrorText(e, { name: form.value.name }))
+  } finally {
+    saving.value = false
+  }
+}
+</script>
+
+<template>
+  <GroupModal :open="open" :title="creating ? b('automations.form.newTitle') : b('automations.form.editTitle', { name: bot?.name ?? '' })" wide tall @close="emit('close')">
+    <div class="bf" data-testid="bot-form">
+      <label class="bf-field">
+        <span class="bf-label">{{ b('automations.form.name') }}</span>
+        <input v-model="form.name" class="bf-input" maxlength="40" :placeholder="b('automations.form.namePh')" data-testid="bot-form-name" />
+      </label>
+      <label class="bf-field">
+        <span class="bf-label">{{ b('automations.form.brief') }}</span>
+        <textarea v-model="form.brief" class="bf-input bf-text" rows="3" maxlength="4000" :placeholder="b('automations.form.briefPh')" data-testid="bot-form-brief"></textarea>
+        <span class="bf-hint">{{ b('automations.form.briefHint') }}</span>
+      </label>
+
+      <section class="bf-sec">
+        <p class="bf-label">{{ b('automations.form.when') }}</p>
+        <div v-for="(tr, i) in form.triggers" :key="i" class="bf-trig" :data-testid="`bot-form-trigger-${i}`">
+          <KSelect :model-value="tr.kind" :options="kindOptions" variant="field" :label="b('automations.form.when')" class="bf-kind" :style="{ width: kindWidth }" @update:model-value="(v) => setKind(i, String(v))" />
+          <template v-if="tr.kind === 'daily' || tr.kind === 'weekly' || tr.kind === 'once'">
+            <input v-if="tr.kind === 'once'" v-model="tr.date" type="date" class="bf-input bf-small" :aria-label="b('automations.form.date')" />
+            <input v-model="tr.time" type="time" class="bf-input bf-small" :aria-label="b('automations.form.at')" />
+          </template>
+          <label v-else-if="tr.kind === 'interval'" class="bf-inline">{{ b('automations.form.everyHours') }}<input v-model.number="tr.hours" type="number" min="1" max="24" class="bf-input bf-num" /></label>
+          <template v-else>
+            <KSelect :model-value="tr.event" :options="eventOptions" variant="field" :label="b('automations.form.event')" class="bf-ev" @update:model-value="(v) => setEvent(tr, String(v))" />
+            <KSelect :model-value="tr.scope" :options="scopeOptions(tr.event)" variant="field" :label="b('automations.form.eventScope')" class="bf-scope" @update:model-value="(v) => (tr.scope = String(v))" />
+          </template>
+          <button v-if="form.triggers.length > 1" type="button" class="bf-link" @click="form.triggers.splice(i, 1)">{{ b('automations.form.removeTrigger') }}</button>
+          <div v-if="tr.kind === 'weekly'" class="bf-days">
+            <button v-for="d in 7" :key="d" type="button" class="bf-day" :class="{ on: tr.days.includes(d) }" :aria-pressed="tr.days.includes(d)" @click="toggleDay(tr, d)">{{ b(`automations.weekday.${d}`) }}</button>
+          </div>
+        </div>
+        <div class="bf-row">
+          <button type="button" class="bf-link" data-testid="bot-form-add-trigger" @click="form.triggers.push(blankTrigger())">+ {{ b('automations.form.addTrigger') }}</button>
+          <span class="bf-hint">{{ b('automations.form.tz', botZone(locale)) }}</span>
+        </div>
+      </section>
+
+      <section class="bf-sec">
+        <p class="bf-label">{{ b('automations.form.where') }}</p>
+        <div class="bf-grid">
+          <label class="bf-field"><span class="bf-sub">{{ b('automations.form.machine') }}</span><KSelect v-model="form.machineId" :options="machineOptions" variant="field" :label="b('automations.form.machine')" /></label>
+          <label class="bf-field"><span class="bf-sub">{{ b('automations.form.agent') }}</span><KSelect v-model="form.agent" :options="agentOptions" variant="field" :label="b('automations.form.agent')" /></label>
+          <label class="bf-field"><span class="bf-sub">{{ b('automations.form.model') }}</span><KSelect v-model="form.model" :options="modelOptions" variant="field" :disabled="!cap?.model" :label="b('automations.form.model')" /></label>
+          <label class="bf-field"><span class="bf-sub">{{ b('automations.form.folder') }}</span><input v-model="form.workdir" class="bf-input" data-testid="bot-form-workdir" /></label>
+        </div>
+        <span class="bf-hint" data-testid="bot-form-cap">{{ capLine }}</span>
+        <div class="bf-radio" role="radiogroup" :aria-label="b('automations.form.offline')">
+          <span class="bf-sub">{{ b('automations.form.offline') }}</span>
+          <label><input v-model="form.offline" type="radio" value="skip" /> {{ b('automations.form.offline.skip') }}</label>
+          <label><input v-model="form.offline" type="radio" value="catch_up" /> {{ b('automations.form.offline.catchUp') }}</label>
+        </div>
+        <span class="bf-hint">{{ b('automations.form.offlineHint') }}</span>
+      </section>
+
+      <section class="bf-sec">
+        <p class="bf-label">{{ b('automations.form.can') }}</p>
+        <ul class="bf-rules">
+          <li><span class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ b('automations.form.can.read') }}</li>
+          <li><span class="wb-ico" style="--src: url(/icons/wb/decide.svg)" aria-hidden="true"></span>{{ b('automations.form.can.write') }}</li>
+          <li><span class="wb-ico" style="--src: url(/icons/wb/eye.svg)" aria-hidden="true"></span>{{ b(`automations.cap.files.${cap?.files ?? 'readOnly'}`) }}</li>
+        </ul>
+        <span class="bf-sub">{{ b('automations.form.services') }}</span>
+        <div class="bf-checks">
+          <label v-for="s in services" :key="s.id" :class="{ fixed: s.fixed }">
+            <input type="checkbox" :checked="!!cap?.tools && (s.fixed || form.services.includes(s.id))" :disabled="s.fixed || !cap?.tools" data-testid="bot-form-service" @change="toggleService(s.id)" />
+            {{ s.name }}<small v-if="s.fixed && cap?.tools">{{ b('automations.form.serviceFixed') }}</small>
+          </label>
+        </div>
+        <span class="bf-hint">{{ cap?.tools ? b('automations.form.servicesHint') : b('automations.form.servicesOff') }}</span>
+      </section>
+
+      <section class="bf-sec">
+        <p class="bf-label">{{ b('automations.form.deliver') }}</p>
+        <div class="bf-checks">
+          <label class="bf-with"><input v-model="form.deliverGroup" type="checkbox" data-testid="bot-form-deliver-group" /> {{ b('automations.form.deliver.group') }}
+            <KSelect v-model="form.groupId" :options="groupOptions" variant="field" :disabled="!form.deliverGroup" :label="b('automations.form.deliver.group')" class="bf-group" />
+          </label>
+          <label><input v-model="form.decide" type="checkbox" /> {{ b('automations.form.deliver.decide') }}</label>
+          <label><input v-model="form.notify" type="checkbox" /> {{ b('automations.form.deliver.notify') }}</label>
+        </div>
+        <span class="bf-hint">{{ b('automations.form.deliverHint') }}</span>
+      </section>
+
+      <section class="bf-sec">
+        <p class="bf-label">{{ b('automations.form.limit') }}</p>
+        <div v-if="agentCost" class="bf-grid bf-grid2">
+          <label class="bf-field"><span class="bf-sub">{{ b('automations.form.perRun') }}</span><span class="bf-money">$<input v-model.number="form.runUsd" type="number" min="0.05" step="0.05" class="bf-input bf-num" /></span></label>
+          <label class="bf-field"><span class="bf-sub">{{ b('automations.form.monthly') }}</span><span class="bf-money">$<input v-model.number="form.monthUsd" type="number" min="1" step="1" class="bf-input bf-num" /></span></label>
+        </div>
+        <template v-else>
+          <span class="bf-hint">{{ b('automations.form.limitNoCost', { agent: agentName }) }}</span>
+          <div class="bf-grid bf-grid2">
+            <label class="bf-field"><span class="bf-sub">{{ b('automations.form.perRunMinutes') }}</span><input v-model.number="form.runMinutes" type="number" min="5" max="60" class="bf-input bf-num" /></label>
+            <label class="bf-field"><span class="bf-sub">{{ b('automations.form.monthlyRuns') }}</span><input v-model.number="form.monthRuns" type="number" min="1" max="2000" class="bf-input bf-num" /></label>
+          </div>
+        </template>
+        <span class="bf-hint">{{ b('automations.form.limitHint') }}</span>
+      </section>
+    </div>
+    <template #actions>
+      <label v-if="creating" class="bf-try"><input v-model="tryAfter" type="checkbox" /> {{ b('automations.form.tryAfter') }}</label>
+      <button type="button" class="wb-btn" @click="emit('close')">{{ b('automations.form.cancel') }}</button>
+      <button type="button" class="wb-btn primary" :disabled="!valid || saving" data-testid="bot-form-save" @click="save">{{ creating ? b('automations.form.create') : b('automations.form.save') }}</button>
+    </template>
+  </GroupModal>
+</template>
+
+<style scoped>
+.bf { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; padding: 4px 2px 8px; }
+.bf-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.bf-label { margin: 0; font-size: 13px; font-weight: 600; color: var(--ink); }
+.bf-sub { font-size: 12px; color: var(--ink-2); }
+.bf-hint { font-size: 12px; color: var(--ink-2); line-break: strict; text-wrap: pretty; }
+.bf-input { box-sizing: border-box; width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); font: inherit; font-size: 13px; }
+.bf-input:focus { outline: 2px solid var(--azure); outline-offset: -1px; }
+.bf-text { resize: vertical; min-height: 64px; line-height: 1.55; }
+.bf-small { width: auto; }
+.bf-num { width: 90px; }
+.bf-sec { display: flex; flex-direction: column; gap: 7px; padding-top: 12px; border-top: 1px solid var(--line-2); }
+.bf-trig { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.bf-kind { flex: none; }
+.bf-ev { flex: 1 1 220px; min-width: 0; }
+.bf-scope { width: 170px; }
+.bf-inline { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-2); }
+.bf-days { display: flex; gap: 4px; flex-basis: 100%; }
+.bf-day { min-width: 40px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--paper); color: var(--ink-2); font: inherit; font-size: 12px; cursor: pointer; }
+.bf-day.on { border-color: var(--azure); background: var(--azure-wash); color: var(--ink); }
+.bf-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.bf-link { border: 0; background: none; padding: 2px 4px; color: var(--ink-2); font: inherit; font-size: 12.5px; cursor: pointer; border-radius: 6px; }
+.bf-link:hover { background: var(--paper-3); color: var(--ink); }
+.bf-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.bf-grid2 { grid-template-columns: repeat(2, minmax(0, 200px)); }
+.bf-radio { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; font-size: 13px; }
+.bf-radio .bf-sub { flex-basis: 100%; }
+.bf-rules { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--ink); }
+.bf-rules li { display: flex; align-items: flex-start; gap: 8px; line-height: 1.5; }
+.bf-rules .wb-ico { margin-top: 3px; color: var(--ink-2); }
+.bf-checks { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.bf-checks label { display: flex; align-items: center; gap: 7px; }
+.bf-checks small { margin-left: 6px; color: var(--ink-2); font-size: 11.5px; }
+.bf-with .bf-group { width: 200px; margin-left: 6px; }
+.bf-money { display: inline-flex; align-items: center; gap: 4px; color: var(--ink-2); }
+.bf-try { margin-right: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-2); }
+@media (max-width: 560px) { .bf-grid, .bf-grid2 { grid-template-columns: minmax(0, 1fr); } .bf-kind, .bf-scope { width: 100%; } }
+</style>

@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -47,6 +48,7 @@ type client struct {
 	base  *url.URL
 	http  *http.Client
 	clock clock
+	nodes *nodeDialer
 	mu    sync.Mutex
 	// Narrow filesystem seams for deterministic ENOSPC tests; never supplied by relay.
 	open  func(string, int, os.FileMode) (*os.File, error)
@@ -81,9 +83,12 @@ func New(opts Options) (Client, error) {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
+	var c *client
 	tr := &http.Transport{
-		Proxy:                 opts.Proxy,
-		DialContext:           (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		Proxy: opts.Proxy,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return c.nodes.DialContext(ctx, network, addr)
+		},
 		TLSHandshakeTimeout:   15 * time.Second,
 		ResponseHeaderTimeout: 30 * time.Second,
 		DisableCompression:    true,
@@ -95,7 +100,7 @@ func New(opts Options) (Client, error) {
 		tr.Proxy = http.ProxyFromEnvironment
 	}
 	// poll-ok: 收到字节是主信号；可注入计时器只用于 60 秒无字节和 4 小时截止。
-	c := &client{opts: opts, base: base, clock: clock{now: opts.Now, after: func(d time.Duration, f func()) timer { return time.AfterFunc(d, f) }}, open: os.OpenFile, write: func(f *os.File, b []byte) (int, error) { return f.Write(b) }}
+	c = &client{opts: opts, base: base, nodes: newNodeDialer(opts.Now), clock: clock{now: opts.Now, after: func(d time.Duration, f func()) timer { return time.AfterFunc(d, f) }}, open: os.OpenFile, write: func(f *os.File, b []byte) (int, error) { return f.Write(b) }}
 	c.http = &http.Client{Transport: tr, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 || req.URL.Scheme != "https" || req.URL.User != nil || !allowed[strings.ToLower(req.URL.Hostname())] {
 			return errors.New("runtime redirect outside HTTPS source host")
@@ -225,7 +230,7 @@ func (c *client) download(ctx context.Context, a Artifact, device bool) (string,
 		c.opts.OnProgress = func(p Progress) { p.Received += totalReceived; original(p) }
 	}
 	for attempt := 0; attempt < 2; attempt++ {
-		n, err := c.fetch(ctx, target, part, a)
+		n, err := c.fetchAcrossNodes(ctx, target, part, a)
 		if a.Size == 0 {
 			totalReceived += n
 			n = totalReceived
@@ -335,6 +340,42 @@ func (c *client) prefix(part string, a Artifact) (int64, metadata, error) {
 	}
 	return st.Size(), meta, nil
 }
+
+// fetchAcrossNodes runs fetch up to nodeFetchMax times. Only failures that
+// happened before a response body arrived (dial, TLS, header timeout, reset,
+// HTTP 5xx) move on to the next attempt, which dials a node not recently failed.
+// A body that breaks midway still fails the whole call; the caller's backoff
+// resumes it from the partial file.
+func (c *client) fetchAcrossNodes(ctx context.Context, target, part string, a Artifact) (int64, error) {
+	for try := 1; ; try++ {
+		n, err := c.fetch(ctx, target, part, a)
+		var ne *nodeError
+		if err == nil || !errors.As(err, &ne) {
+			return n, err
+		}
+		if ne.addr.IsValid() {
+			avoidNode(ne.addr, c.clock.now())
+		}
+		c.http.CloseIdleConnections()
+		if try >= nodeFetchMax || errors.Is(err, errNoFreshNode) || ctx.Err() != nil || !c.sleep(ctx, time.Second<<(try-1)) {
+			return n, err
+		}
+	}
+}
+
+// sleep waits d on the injected clock; false means ctx ended first.
+func (c *client) sleep(ctx context.Context, d time.Duration) bool {
+	done := make(chan struct{})
+	t := c.clock.after(d, func() { close(done) })
+	defer t.Stop()
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
 func (c *client) fetch(parent context.Context, target, part string, a Artifact) (int64, error) {
 	offset, meta, err := c.prefix(part, a)
 	unread := func() int64 {
@@ -357,8 +398,11 @@ func (c *client) fetch(parent context.Context, target, part string, a Artifact) 
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
 		req.Header.Set("If-Range", meta.ETag)
 	}
-	resp, err := c.do(req)
+	resp, remote, err := c.doAddr(req)
 	if err != nil {
+		if parent.Err() == nil && isNodeFailure(err) {
+			err = &nodeError{err: err, addr: remote}
+		}
 		return unread(), err
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -397,7 +441,11 @@ func (c *client) fetch(parent context.Context, target, part string, a Artifact) 
 		}
 		return unread(), errors.New("runtime range no longer available")
 	default:
-		return unread(), fmt.Errorf("runtime HTTP %d", resp.StatusCode)
+		err := fmt.Errorf("runtime HTTP %d", resp.StatusCode)
+		if resp.StatusCode >= 500 {
+			err = &nodeError{err: err, addr: remote}
+		}
+		return unread(), err
 	}
 	if expected > 0 && resp.ContentLength >= 0 && resp.ContentLength != expected-offset {
 		return unread(), errors.New("runtime response size differs from lock")
@@ -516,6 +564,14 @@ func writeAtomic(path string, raw []byte) error {
 // HTTP trace separates the three phases while sharing the injected clock with
 // idle and total deadlines. Transport deadlines remain a second bounded guard.
 func (c *client) do(req *http.Request) (*http.Response, error) {
+	resp, _, err := c.doAddr(req)
+	return resp, err
+}
+
+// doAddr is do plus the remote address the connection actually reached, so a
+// failed node can be avoided on the next attempt.
+func (c *client) doAddr(req *http.Request) (*http.Response, netip.Addr, error) {
+	var remote netip.Addr
 	ctx, cancel := context.WithCancelCause(req.Context())
 	var mu sync.Mutex
 	timers := map[string]timer{}
@@ -536,8 +592,15 @@ func (c *client) do(req *http.Request) (*http.Response, error) {
 		}
 	}
 	trace := &httptrace.ClientTrace{
-		ConnectStart:      func(network, addr string) { start("dial:"+network+addr, 15*time.Second, errConnect) },
-		ConnectDone:       func(network, addr string, _ error) { stop("dial:" + network + addr) },
+		ConnectStart: func(network, addr string) { start("dial:"+network+addr, 15*time.Second, errConnect) },
+		ConnectDone: func(network, addr string, err error) {
+			stop("dial:" + network + addr)
+			if ap, perr := netip.ParseAddrPort(addr); err == nil && perr == nil {
+				mu.Lock()
+				remote = ap.Addr().Unmap()
+				mu.Unlock()
+			}
+		},
 		TLSHandshakeStart: func() { start("tls", 15*time.Second, errTLS) },
 		TLSHandshakeDone:  func(_ tls.ConnectionState, _ error) { stop("tls") },
 		WroteRequest: func(info httptrace.WroteRequestInfo) {
@@ -552,18 +615,19 @@ func (c *client) do(req *http.Request) (*http.Response, error) {
 	for _, t := range timers {
 		t.Stop()
 	}
+	addr := remote
 	mu.Unlock()
 	if err != nil {
 		cause := context.Cause(ctx)
 		cancel(nil)
 		if cause != nil {
-			return nil, cause
+			return nil, addr, cause
 		}
-		return nil, err
+		return nil, addr, err
 	}
 	// Keep this context alive while streaming; closing the body releases it.
 	resp.Body = &runtimeResponseBody{ReadCloser: resp.Body, cancel: cancel}
-	return resp, nil
+	return resp, addr, nil
 }
 
 type runtimeResponseBody struct {

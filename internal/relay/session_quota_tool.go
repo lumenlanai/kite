@@ -161,7 +161,7 @@ func sessionQuotaViewFromResponse(out sessionQuotaView, response wire.AgentQuota
 		out.Status, out.Reason = ActionQuotaUnavailable, "quota_unreadable"
 	}
 	switch response.ErrorCode {
-	case "team_billing", "key_missing", "key_invalid", "refresh_on_request", "usage_parse_failed", "probe_failed", "not_logged_in", "not_machine_owner":
+	case "team_billing", "key_missing", "key_invalid", "refresh_on_request", "usage_parse_failed", "probe_failed", "not_logged_in", "not_machine_owner", "grok_login_required":
 		out.Reason = response.ErrorCode
 	}
 	if len(response.Balances) > 0 {

@@ -73,11 +73,7 @@ func (s runtimeStore) ensureObjects(ctx context.Context, objs []runtimeStoreObje
 				if err := runtimeRemoteBlocked(); err != nil {
 					return err
 				}
-				dl, err := s.newDownload(runtimedl.Options{Source: s.source, DownloadDir: filepath.Join(downloadRoot, ".dl"), AttemptStateDir: downloadRoot, AllowedHosts: s.allowedHosts, Now: s.now, OnProgress: func(runtimedl.Progress) {
-					if s.notify != nil {
-						s.notify()
-					}
-				}})
+				dl, err := s.newDownload(runtimedl.Options{Source: s.source, DownloadDir: filepath.Join(downloadRoot, ".dl"), AttemptStateDir: downloadRoot, AllowedHosts: s.allowedHosts, Now: s.now})
 				if err != nil {
 					return err
 				}

@@ -199,7 +199,6 @@ type runtimeStore struct {
 	root         string
 	source       string
 	newDownload  runtimedl.Constructor
-	notify       func()
 	copyOnly     bool
 	allowedHosts []string
 	now          func() time.Time

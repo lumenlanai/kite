@@ -38,6 +38,9 @@ import { useGoUpdateMachine } from '../../composables/useGoUpdateMachine'
 import { useSessionSwitch } from '../../composables/useSessionSwitch'
 import { useStagedStore } from '../../stores/staged'
 import { useSessionStore } from '../../stores/session'
+import { useBotsStore } from '../../stores/bots'
+import { botErrorText } from '../../api/bots'
+import { sessionPath } from '../../util/sessionRoute'
 import ConfirmDialog from '../ConfirmDialog.vue'
 import { useModeSwitch } from '../../composables/useModeSwitch'
 import { chatEntriesOf, runningTurnOf, withLocalDeliveries } from '../../util/chatModel'
@@ -49,7 +52,7 @@ import { deliveryUi, isInNativeQueue, type DeliveryRecord } from '../../util/del
 import { FILE_REF_MIME, fileRefPath, parseFileRef } from '../../util/fileRefText'
 import { useAgentFactsStore } from '../../stores/agentFacts'
 import { snapshotText } from '../../util/modelSnapshot'
-import { CONV_FEATURE_COMMAND_V1, CONV_FEATURE_SHELL_V1, CONV_FEATURE_SLASH_V1, DELIVER_REASON_WAITING_TOOL, STAGED_MAX } from '../../wire/events'
+import { CONV_FEATURE_COMMAND_V1, CONV_FEATURE_SHELL_V1, CONV_FEATURE_SLASH_V1, DELIVER_REASON_WAITING_TOOL, SESSION_PURPOSE_AUTOMATION, STAGED_MAX } from '../../wire/events'
 import { useMentionMachines } from '../../composables/useMentionMachines'
 import { expandWireText, toWireText, wireToDisplay, type MentionRef } from './mention/mentionText'
 import type { Session } from '../../wire/view'
@@ -195,6 +198,29 @@ const needsManaged = computed(() => {
   return openCodeNeedsManaged(m, props.session.agent, installable, entry.value?.support?.reason)
 })
 const router = inject(routerKey, null)
+// 自动化每次运行留下的会话：只读打开，输入框换成一行说明 + 「接着问」（接着问把它交给你：接回这条会话，或新开一条带上要求与结果）。
+const isAutomationSession = computed(() => current.value.purpose === SESSION_PURPOSE_AUTOMATION)
+const bots = useBotsStore()
+const followingUp = ref(false)
+async function followUpFromSession() {
+  const run = bots.runBySession(sid.value)
+  if (!run) {
+    void router?.push('/automations')
+    return
+  }
+  if (followingUp.value) return
+  followingUp.value = true
+  try {
+    const bot = bots.get(run.botId)
+    const out = await bots.followUp(run.botId, run.runId)
+    toast(t(out.resumed ? 'automations.toast.followUpResume' : 'automations.toast.followUp', { machine: bot ? bots.machineName(bot.machineId) : '', agent: bot ? bots.agentLabel(bot.machineId, bot.agent) : '' }))
+    void router?.push(sessionPath(out.sessionId))
+  } catch (e) {
+    toastError(botErrorText(e, { name: bots.get(run.botId)?.name }))
+  } finally {
+    followingUp.value = false
+  }
+}
 function onOpenTools() {
   if (machineId.value) void router?.push(installSectionLocation(machineId.value))
 }
@@ -1214,7 +1240,12 @@ onBeforeUnmount(() => {
         </p>
         <ContainerLoading v-if="containerStarting" />
         <SwitchStatusBar :strip="sw.strip.value" :result="sw.result.value" @undo="sw.undo" @retry="sw.retry" @dismiss="sw.dismiss" />
+        <div v-if="isAutomationSession" class="cpn-readonly" data-testid="chat-automation-readonly">
+          <span>{{ t('automations.session.readonly') }}</span>
+          <button type="button" class="cpn-sync-btn" :disabled="followingUp" data-testid="chat-automation-followup" @click="followUpFromSession">{{ t('automations.session.followUp') }}</button>
+        </div>
         <ChatComposer
+          v-else
           ref="composer"
           v-model="draft.text.value"
           v-model:mentions="draft.mentions.value"
@@ -1302,6 +1333,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.cpn-readonly { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 14px 10px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper-3); font-size: 12.5px; color: var(--ink-2); }
 .cpn-hint { margin: 0 0 8px; padding: 0 14px; font-size: 12px; color: var(--ink-2); text-wrap: pretty; }
 .cpn-notice .nw { white-space: nowrap; }
 .cpn-notice { margin: 0 0 8px; padding: 0 14px; font-size: 12px; color: var(--verm-ink); text-wrap: pretty; }

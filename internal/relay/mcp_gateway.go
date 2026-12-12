@@ -18,6 +18,7 @@ import (
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/relay/opsconn"
 	"github.com/lumenlanai/kite/kit/agenttext"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -25,9 +26,25 @@ type mcpSessionIdentity struct {
 	member       string
 	attended, en bool
 	via          string
+	botRunID     string
+	botServices  []string
 }
 
 func (a *App) mcpSessionFor(ctx context.Context, origin, sessionID string) (mcpSessionIdentity, error) {
+	if caller, recognized, err := a.botToolCaller(ctx, origin, sessionID); recognized {
+		if err != nil {
+			return mcpSessionIdentity{}, err
+		}
+		if !botsEnabled() {
+			return mcpSessionIdentity{}, mcpFailure("mcp_feature_off", "")
+		}
+		bot, err := a.bots.get(ctx, caller.owner, caller.botID)
+		if err != nil {
+			return mcpSessionIdentity{}, mcpFailure(sessiontools.CodeBotNotFound, "")
+		}
+		return mcpSessionIdentity{member: caller.owner, botRunID: caller.runID, botServices: bot.Services,
+			en: a.accountAgentLocale(caller.owner) == agenttext.EN}, nil
+	}
 	if strings.HasPrefix(sessionID, headlessLeadReqPrefix) {
 		identity, err := a.actionIdentityFor(ctx, origin, sessionID)
 		if err != nil {
@@ -71,6 +88,9 @@ func (a *App) handleMCPServiceAction(machine string, req wire.ActionToolRequest)
 	defer cancel()
 	response := wire.ActionToolResponse{ReqID: req.ReqID, SessionID: req.SessionID, Status: wire.ActionToolStatusOK}
 	identity, err := a.mcpSessionFor(ctx, machine, req.SessionID)
+	if err == nil && identity.botRunID != "" && !botMethodAllowed(req.Method) {
+		err = mcpFailure(sessiontools.CodeBotToolNotAllowed, "")
+	}
 	if err == nil {
 		var release func()
 		ctx, release, err = a.operationHooks().Admit(ctx, identity.member)
@@ -97,6 +117,14 @@ func (a *App) handleMCPServiceAction(machine string, req wire.ActionToolRequest)
 		}
 	case req.Method == wire.MethodMCPServicesCall:
 		response.Data, denied = a.mcpServicesCall(ctx, identity, machine, req.SessionID, req.Arguments)
+		if identity.botRunID != "" && denied != nil {
+			switch denied.Code {
+			case "ops_pending_limit":
+				a.appendBotBlocked(ctx, identity.member, identity.botRunID, botBlockedOpsLimit, denied.Tool)
+			case "mcp_attended_required":
+				a.appendBotBlocked(ctx, identity.member, identity.botRunID, botBlockedAttended, denied.Tool)
+			}
+		}
 	}
 	if denied == nil && err != nil {
 		denied = a.mcpDenial("mcp_upstream_error", mcpService{}, mcpCatalogTool{}, identity.en)
@@ -116,6 +144,9 @@ func (a *App) mcpServicesList(ctx context.Context, identity mcpSessionIdentity) 
 	}
 	list := wire.MCPServicesList{LimitsManageable: a.hasRole(identity.member, RoleSystemAdmin), Tools: make([]wire.MCPServiceTool, 0)}
 	for _, s := range e.services {
+		if !identity.botAllowsService(s) {
+			continue
+		}
 		access, _, err := e.serviceAccess(ctx, s)
 		if err != nil {
 			return list, err
@@ -161,6 +192,10 @@ func (a *App) mcpServicesList(ctx context.Context, identity mcpSessionIdentity) 
 		}
 	}
 	list.Skills, list.SkillsOmitted = e.skillIndex()
+	if identity.botRunID != "" {
+		list.LimitsManageable = false
+		list.Skills = nil
+	}
 	list.Rev = mcpRevision(list)
 	return list, nil
 }
@@ -175,14 +210,19 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 	var tool mcpCatalogTool
 	var call opsCall
 	ops := a.opsEnabled()
+	if identity.botRunID != "" {
+		session = opsBotSessionPrefix + identity.botRunID
+	}
 	if ops {
 		via := identity.via
 		if via == "" {
 			via = "session"
 		}
 		action := ""
-		if existing, found := a.sessions.Get(session); found {
-			action = existing.TaskID
+		if identity.botRunID == "" {
+			if existing, found := a.sessions.Get(session); found {
+				action = existing.TaskID
+			}
 		}
 		call = newOpsCall(identity.member, session, action, via, args)
 	}
@@ -213,6 +253,13 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 		if errors.As(err, &reason) {
 			d.MachineState, d.Machine = reason.machineState, reason.machineName
 		}
+		if d.Code == "mcp_upstream_not_allowed" {
+			var refused *mcpEgressNotAllowedError
+			if errors.As(err, &refused) {
+				reason = refused.problem(d.Code, "")
+			}
+			d.Next = mcpCheckMessage(d.Code, identity.en, reason, true)
+		}
 		if d.Machine == "" && d.MachineState != "removed" && service.EgressMachineID != "" {
 			d.Machine = a.machineDisplayName(service.EgressMachineID)
 		}
@@ -241,6 +288,9 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 	}
 	service, tool, err = e.lookupExposed(ctx, input.Name)
 	if err != nil {
+		if identity.botRunID != "" {
+			return reject("mcp_tool_grant_required")
+		}
 		name, suffix, hasPrefix := strings.Cut(input.Name, "__")
 		if hasPrefix && suffix != "" && mcpFailureCode(err) == "mcp_tool_not_found" {
 			for _, candidate := range e.services {
@@ -265,6 +315,12 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 			}
 		}
 		return reject(mcpFailureCode(err))
+	}
+	if !identity.botAllowsService(service) {
+		return reject("mcp_tool_grant_required")
+	}
+	if identity.botRunID != "" && !ops && !tool.ReadOnly {
+		return reject("mcp_attended_required")
 	}
 	if ops {
 		tool = a.opsCurrentToolRisk(service, tool)

@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext/daemonext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
@@ -437,6 +440,44 @@ func TestDaemonTextOverlayRewritesListedTools(t *testing.T) {
 	if _, err := newDaemonPluginSet([]daemonext.DaemonPlugin{plugin, overlayDaemonPlugin{name: "second"}}); err == nil ||
 		!strings.Contains(err.Error(), "second text overlay") {
 		t.Fatalf("expected duplicate overlay rejection, got %v", err)
+	}
+}
+
+func TestLocalSkillEnumFollowsRelay(t *testing.T) {
+	link := &RelayLink{cfg: &Config{}, log: zap.NewNop(), sup: &ProcSupervisor{}, remote: newRemoteInitiator(), workspacePolicyRequired: true}
+	server := newMCPServer(link, link.log)
+	for _, caps := range [][]string{nil, {wire.CapTeamSurfaceV1}} {
+		want := []string{"x-one", "x-two"}
+		ack, err := wire.NewFrame(wire.TypeHelloAck, wire.HelloAck{OK: true, Caps: caps, SkillSections: want})
+		if err != nil {
+			t.Fatal(err)
+		}
+		link.dispatch(ack)
+		reply, _ := server.handleMessage(t.Context(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		var listed struct {
+			Result struct {
+				Tools []struct {
+					Name        string
+					InputSchema struct {
+						Properties map[string]struct{ Enum []string }
+					}
+				}
+			}
+		}
+		// Local MCP lists the negotiated enum with or without the team capability.
+		if err := json.Unmarshal(reply, &listed); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, tool := range listed.Result.Tools {
+			if tool.Name == sessiontools.GetSkill {
+				got = tool.InputSchema.Properties["section"].Enum
+				break
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("caps %v: Skill sections = %v, want %v", caps, got, want)
+		}
 	}
 }
 

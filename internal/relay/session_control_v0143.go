@@ -484,8 +484,8 @@ func (a *App) sendSessionToolInput(ctx context.Context, owner string, s Session,
 			callerSession, _ := dispatcherFromContext(ctx)
 			whenBusy = a.defaultWhenBusy(ctx, callerSession, s)
 		}
-		if p.WaitTurnEnd || (whenBusy == "queue" && s.Vendor != "codex") {
-			if out, handled, err := a.mcpStageForTurnEnd(ctx, owner, s, id, p.Text, stagedSourceMCPInput); handled {
+		if p.WaitTurnEnd || (whenBusy == "queue" && s.Vendor != "codex") || (p.WhenBusy != "interject" && a.updateWindowHolds(s).id != "") {
+			if out, handled, err := a.mcpStageForTurnEnd(ctx, owner, s, id, p.Text, stagedSourceMCPInput, p.WhenBusy == "interject"); handled {
 				return out, err
 			}
 		}

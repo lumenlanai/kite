@@ -29,6 +29,48 @@
       "name": "kite_bind_action_project"
     },
     {
+      "name": "kite_bot_create"
+    },
+    {
+      "name": "kite_bot_delete"
+    },
+    {
+      "name": "kite_bot_follow_up"
+    },
+    {
+      "name": "kite_bot_get"
+    },
+    {
+      "name": "kite_bot_get_run"
+    },
+    {
+      "name": "kite_bot_list"
+    },
+    {
+      "name": "kite_bot_list_runs"
+    },
+    {
+      "name": "kite_bot_options"
+    },
+    {
+      "name": "kite_bot_pause"
+    },
+    {
+      "name": "kite_bot_post"
+    },
+    {
+      "name": "kite_bot_read_result"
+    },
+    {
+      "name": "kite_bot_resume"
+    },
+    {
+      "name": "kite_bot_try"
+    },
+    {
+      "name": "kite_bot_update"
+    },
+    {
       "name": "kite_call_mcp_tool"
     },
     {
@@ -321,6 +363,9 @@
     },
     {
       "name": "kite_list_ops_catalog"
+    },
+    {
+      "name": "kite_list_ops_credentials"
     },
     {
       "name": "kite_list_ops_resources"
@@ -630,6 +675,9 @@
     },
     {
       "name": "kite_set_ssh_server_state"
+    },
+    {
+      "name": "kite_set_timezone"
     },
     {
       "name": "kite_set_ui_preferences"

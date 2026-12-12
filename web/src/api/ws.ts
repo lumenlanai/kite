@@ -19,6 +19,7 @@ import { useConvStore, type SnapshotWindow } from '../stores/conv'
 import { useSessionDraftsStore } from '../stores/sessionDrafts'
 import { useStagedStore } from '../stores/staged'
 import { useGroupsStore } from '../stores/groups'
+import { useBotsStore } from '../stores/bots'
 import { useDeliveriesStore } from '../stores/deliveries'
 import { accessToken } from '@lumenlanai/kite-web/auth'
 import { getLastTerminalSize } from './termSize'
@@ -29,12 +30,12 @@ import { useAgentReadinessStore } from '../stores/agentReadiness'
 import { useSessionPhaseStore } from '../stores/sessionPhase'
 import { toast } from '../composables/useToast'
 import { menuAnswerFailureMessage } from '../util/menuAnswerFailure'
-import type { AdminOpenResult, AdminOutput, ContainerState, AgentQuotaRequest, AgentQuotaResponse, DirListResponse, Frame, WebVersion, GitStatusResponse, GitExecResponse, GitExecOp, DecisionView, ReviewResolved, SessionCommandResponse, SessionError, SessionHistoryPage, SessionHistoryWindow, SessionKillResult, SessionPermissionSwitch, SessionPurpose, SessionStarted, TermMenu, TermSize, TermInputResult, TermMenuResult, ConvAnswer, ConvAnswerResult, ConvDelta, ConvEdit, ConvSubtaskProcess, ConvSnapshot, ConvSnapshotDenied, SessionDraftChanged, StagedList, TermDelivered, SessionPhase, GroupEvent } from '../wire/events'
-import { SESSION_KIND_SHELL, SESSION_KIND_SSH } from '../wire/events'
+import type { AdminOpenResult, AdminOutput, ContainerState, AgentQuotaRequest, AgentQuotaResponse, DirListResponse, Frame, WebVersion, GitStatusResponse, GitExecResponse, GitExecOp, DecisionView, ReviewResolved, SessionCommandResponse, SessionError, SessionHistoryPage, SessionHistoryWindow, SessionKillResult, SessionPermissionSwitch, SessionPurpose, SessionStarted, TermMenu, TermSize, TermInputResult, TermMenuResult, ConvAnswer, ConvAnswerResult, ConvDelta, ConvEdit, ConvSubtaskProcess, ConvSnapshot, ConvSnapshotDenied, SessionDraftChanged, StagedList, TermDelivered, SessionPhase, GroupEvent, BotEvent } from '../wire/events'
+import { CapBotsV1, CapGroupsV1, SESSION_KIND_SHELL, SESSION_KIND_SSH } from '../wire/events'
 import { decodeTermOutputBinary, encodeTermInputBinary } from '../wire/binary'
 import { TermAckThrottle } from '../util/termAckThrottle'
 import { isDeviceReply, isInputNoticeCode, isMouseReport, mouseReportKind } from '../util/termReports'
-import type { FleetSnapshot } from '../wire/view'
+import type { FleetAgents, FleetDelta, FleetSnapshot } from '../wire/view'
 import { config } from './config'
 import { mockRunOptionRejection } from './validationFlags'
 import { mockLightAction } from './mockLightAction'
@@ -376,6 +377,9 @@ export class KiteSocket {
   private get groups() {
     return useGroupsStore(this.pinia)
   }
+  private get bots() {
+    return useBotsStore(this.pinia)
+  }
   private get deliveries() {
     return useDeliveriesStore(this.pinia)
   }
@@ -399,6 +403,7 @@ export class KiteSocket {
       if (config.termBinary) u.searchParams.set('termBinary', '1')
       // 会话分页声明：relay 据此只推没结束的会话 + 最近几条已结束的（较早的按页取），并用 session.removed 通知删除。
       u.searchParams.set('sessionPaging', '1')
+      u.searchParams.set('fleetDelta', '1')
       // 端到端流控声明：本端会对已消费（真正写入 xterm）的终端字节回 term.ack，
       // relay 据此做在途封顶——弱链路下不再让陈旧帧在内核缓冲堆成秒级（回显卡死 + 10s 写超时杀连接根因）。
       u.searchParams.set('termAck', '1')
@@ -407,7 +412,7 @@ export class KiteSocket {
       u.searchParams.set('termWatch', '1')
       // 声明认得页面类待决项（kind=view）：relay 只给声明了的连接发这类 decision.updated 帧，
       // 也只受理它们回报的 inbox.surfaced。旧标签页不声明，就收不到它们不认识的帧。
-      u.searchParams.set('caps', 'decision-kinds,groups.v1')
+      u.searchParams.set('caps', ['decision-kinds', CapGroupsV1, CapBotsV1].join(','))
       url = u.toString()
     } catch {
       // 取不到 token（未登录 / 会话失效）→ 不连，交由登录门处理。
@@ -430,6 +435,7 @@ export class KiteSocket {
     sock.onopen = () => {
       if (!live()) return
       this.retry = 0
+      this.fleet.resetAgentCache()
       // 连上 → 标连接面为在线（Topbar 收起断连指示、机群解除 stale 降级）。
       this.conn.markConnected()
       // watch 集全量上报：新连接在 relay 侧无 watch 态（默认全量转发），有终端在看
@@ -448,6 +454,7 @@ export class KiteSocket {
       this.conv.resync()
       this.staged.resync()
       this.groups.resync()
+      this.bots.resync()
       // 通知未读计数 DB 权威纠偏（fleet-authoritative 教训）：每次（重）连即主动 refetch
       // /unread-count，治跨 relay 重启 / 重连期间漏收 notification.* 帧导致的 stale 角标。
       if (acceptsKiteNotificationFrames()) {
@@ -597,6 +604,21 @@ export class KiteSocket {
           this.session.reconcileFleetSessions(this.fleet.sessions)
           this.session.reconcileKillSessions(this.fleet.sessions)
         }
+        break
+      case 'fleet.delta':
+        this.fleet.applyDelta(f.payload as FleetDelta)
+        this.session.reconcileFleetSessions(this.fleet.sessions)
+        this.session.reconcileKillSessions(this.fleet.sessions)
+        break
+      case 'fleet.agents':
+        this.fleet.applyAgents(f.payload as FleetAgents)
+        this.session.reconcileFleetSessions(this.fleet.sessions)
+        this.session.reconcileKillSessions(this.fleet.sessions)
+        break
+      case 'fleet.same':
+        this.fleet.markSame()
+        this.session.reconcileFleetSessions(this.fleet.sessions)
+        this.session.reconcileKillSessions(this.fleet.sessions)
         break
       case 'container.state':
         this.containers.apply(f.payload as ContainerState)
@@ -803,6 +825,10 @@ export class KiteSocket {
       case 'group.event':
         // 群聊的一次变化：整群 / 成员 / 话题 / 发言 / 群文件 / 群被删除；旧的由 store 按 rev 丢弃。
         this.groups.applyEvent(f.payload as GroupEvent)
+        break
+      case 'bot.event':
+        // 自动化的一次变化：自动化本身 / 一次运行 / 被删除；旧的由 store 按 rev 丢弃。
+        this.bots.applyEvent(f.payload as BotEvent)
         break
       case 'session.staged':
         // 忙时暂存列表：整份推送，版本更旧的由 store 丢弃。

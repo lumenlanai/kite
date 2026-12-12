@@ -7,6 +7,7 @@ import (
 	"math"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +17,8 @@ import (
 )
 
 const groupReconcileInterval = 30 * time.Second
+
+var groupJoinDeadline = 90 * time.Second
 
 var groupSkip = regexp.MustCompile(`^(` + regexp.QuoteMeta(agenttext.T(agenttext.ZH, "group.skip", nil)) + `|pass|PASS|\[` + regexp.QuoteMeta(agenttext.T(agenttext.ZH, "group.skip", nil)) + `\]|skip)[\x{3002}.!\x{ff01}]?$`)
 
@@ -111,6 +114,82 @@ func (a *App) groupReconcile(ctx context.Context) {
 	a.groups.membersMu.Unlock()
 	for _, sid := range sessions {
 		a.groupAdvance(ctx, groupWork{SessionID: sid}, true)
+	}
+	a.groupExpireJoins(ctx)
+}
+
+func (a *App) groupExpireJoins(ctx context.Context) {
+	groups := a.groups
+	rows, err := groups.store.startingGroups(ctx)
+	if err != nil {
+		a.log.Warn("group: could not list groups with pending joins")
+		return
+	}
+	type join struct {
+		memberID, key string
+		attempt       int
+	}
+	starting := make(map[groupRow][]join)
+	for _, row := range rows {
+		g, err := groups.store.get(ctx, row.Owner, row.ID)
+		if err != nil {
+			continue
+		}
+		for _, m := range g.Members {
+			if m.JoinState == "starting" && m.LeftAt == nil {
+				key := g.ID + "/" + m.ID + "/" + strconv.Itoa(m.JoinAttempt)
+				starting[row] = append(starting[row], join{memberID: m.ID, key: key, attempt: m.JoinAttempt})
+			}
+		}
+	}
+
+	due := make(map[groupRow][]join)
+	seen := make(map[string]time.Time)
+	groups.membersMu.Lock()
+	now := time.Now()
+	for row, joins := range starting {
+		for _, j := range joins {
+			first, ok := groups.joinSeen[j.key]
+			if !ok {
+				first = now
+			} else if now.Sub(first) >= groupJoinDeadline {
+				due[row] = append(due[row], j)
+			}
+			seen[j.key] = first
+		}
+	}
+	groups.joinSeen = seen
+	groups.membersMu.Unlock()
+
+	for row, joins := range due {
+		changed := false
+		state, err := a.groupMutate(ctx, row.Owner, row.ID, func(tx *groupTransaction) error {
+			for _, j := range joins {
+				m := tx.state.Members[j.memberID]
+				if m.JoinState != "starting" || m.JoinAttempt != j.attempt || m.LeftAt != nil {
+					continue
+				}
+				m.JoinState, m.JoinFail = "failed", "start_timeout"
+				tx.state.Members[m.ID] = m
+				groupSystem(tx, "join_failed", map[string]string{"memberId": m.ID, "reason": m.JoinFail})
+				changed = true
+			}
+			if changed {
+				tx.state.touch()
+			}
+			return nil
+		})
+		if err != nil {
+			continue
+		}
+		if changed {
+			a.groupStateChanged(ctx, state)
+		}
+		groups.membersMu.Lock()
+		for _, j := range joins {
+			delete(groups.joinSeen, j.key)
+		}
+		groups.membersMu.Unlock()
 	}
 }
 

@@ -26,7 +26,7 @@ func (r *dshRuntime) store() (runtimeStore, error) {
 	if err != nil {
 		return runtimeStore{}, dshFail(err.Error(), err)
 	}
-	return runtimeStore{root: r.storeRoot(), source: source, newDownload: r.newDownload, now: r.now, retry: r.downloadRetry, notify: r.manager.notify}, nil
+	return runtimeStore{root: r.storeRoot(), source: source, newDownload: r.newDownload, now: r.now, retry: r.downloadRetry}, nil
 }
 func (r *dshRuntime) index(ctx context.Context) (runtimeIndex, error) {
 	l := r.manager.lock

@@ -90,6 +90,8 @@ const cloudNavItems = computed<NavItem[]>(() => withOpsEntry([
     to: '/actions', label: t('topbar.tab.actions'), match: ['/actions'], testid: 'nav-actions',
     badge: actionWaiting.value > 0 ? { text: actionBadge.value, testid: 'actions-badge' } : undefined,
   },
+  // 「机器人」紧跟「会话」：到点或有事时自己跑的那些，与会话是一组（一个是你在跑的，一个是替你跑的）。
+  { to: '/automations', label: t('automations.nav'), match: ['/automations'], testid: 'nav-automations' },
   { to: '/mail', label: t('topbar.tab.mail'), match: ['/mail'], testid: 'nav-mail' },
   { to: '/projects', label: t('topbar.tab.projects'), match: ['/projects'], testid: 'nav-projects' },
   {
@@ -109,7 +111,8 @@ function withOpsEntry(items: NavItem[]): NavItem[] {
 // 只列这个版本里确实有的页面：地址落在兜底路由上（没有插件登记这一页，例如个人版的邮件 / 项目 / 存储）就不出这一格。
 const router = useRouter()
 const pageRegistered = (to: string) => router.resolve(to).matched.some((r) => r.path !== '/:pathMatch(.*)*')
-const baseNavItems = computed(() => cloudNavItems.value.filter((it) => pageRegistered(it.to)))
+// 「自动化」入口：relay 声明了能力位 bots.v1（网页特性里的 bots）才有。
+const baseNavItems = computed(() => cloudNavItems.value.filter((it) => pageRegistered(it.to) && (it.to !== '/automations' || webCaps.bots)))
 const navItems = computed<NavItem[]>(() => (topNav ? topNav.items(baseNavItems.value) : baseNavItems.value))
 const pathOn = (prefixes: string[]) => prefixes.some((p) => route.path === p || route.path.startsWith(p + '/'))
 const isNavOn = (it: NavItem) => pathOn(it.match)

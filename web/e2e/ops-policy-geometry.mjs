@@ -3,7 +3,7 @@
 // 用法：pnpm dev --host 127.0.0.1 --port 5763 --strictPort & ，再
 //   PLAYWRIGHT_CORE_MODULE=<playwright-core/index.mjs> BASE_URL=http://127.0.0.1:5763 GATE_OUT=<目录> node e2e/ops-policy-geometry.mjs
 // 断言：权限弹框打开前后页面主体位置不变（浮层不占位）；保存后的提示是浮层、前后页面主体不动；费用与删除两组没有「直接执行」；
-// 中英文不混语言、不漏文案键；连接弹框的凭据一行三态等高 62；权限一段 11 个选项都是可点的单选；无横向溢出。
+// 中英文不混语言、不漏文案键；连接弹框的凭据一行各态等高 62；权限一段 11 个选项都是可点的单选；无横向溢出。
 // 1440 与 390 两档，浅色中文与深色英文各一。有断言失败时退出码为 1，失败清单与截图在 GATE_OUT。
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -112,7 +112,7 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
     check(!KEY_LEAK.test((await page.locator(T('ops-page')).innerText()).replace(/\s+/g, ' ')), `${tag} 运维页漏出文案键`)
   })
 
-  // 2) 连接弹框：凭据一行三态等高 62，权限一段 11 个选项
+  // 2) 连接弹框：凭据一行各态等高 62，权限一段 11 个选项
   at(`凭据一行 ${size}/${theme}/${lang}`)
   const credRow = async (query, mark) => {
     let got = []
@@ -145,9 +145,9 @@ for (const size of Object.keys(SIZES)) for (const [theme, lang] of COMBOS) {
     return got
   }
   const none = await credRow('&mcpVault=empty', false)
-  const pick = await credRow('', false)
+  const matched = await credRow('', false)
   const picked = await credRow('', true)
-  check([none, pick, picked].every((x) => x[1] === 62) && same([none[0], pick[0], picked[0]], ['none', 'pick', 'picked']), `${size}/${theme}/${lang} 凭据一行三态不是等高 62：${JSON.stringify([none, pick, picked])}`)
+  check([none, matched, picked].every((x) => x[1] === 62) && same([none[0], matched[0], picked[0]], ['none', 'matched', 'picked']), `${size}/${theme}/${lang} 凭据一行各态不是等高 62：${JSON.stringify([none, matched, picked])}`)
 }
 
 // 3) 顶栏：中等宽度（700）下，中英文、深浅色，右侧一排不超出视口、整页没有横向滚动。

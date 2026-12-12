@@ -656,6 +656,7 @@ var agentRows = map[string]agentRow{
 			toolArgs:        headlessToolsClaude,
 			oneShot:         &headlessOneShot{args: []string{"-p"}, outputArgs: []string{"--output-format", "json"}},
 			resultShape:     resultClaudeJSON,
+			reportsCostUSD:  true,
 			minimalArgs: []string{
 				"--safe-mode", "--tools", "", "--strict-mcp-config",
 				"--mcp-config", `{"mcpServers":{}}`,
@@ -670,7 +671,8 @@ var agentRows = map[string]agentRow{
 			// 做不到就如实说（readOnlyBestEffort → UnappliedOptions），不假装生效。
 			readOnlyBestEffort: true,
 			permissions: map[string]headlessPermissionForm{
-				headlessPermissionReadOnly: {args: []string{"--permission-mode", "auto"}},
+				headlessPermissionAutomation: {args: []string{"--tools", "Read,Glob,Grep"}}, // 待真机核实
+				headlessPermissionReadOnly:   {args: []string{"--permission-mode", "auto"}},
 				// acceptEdits 会自动放行 Edit 和 Write，但 Bash 命令仍需审批。
 				// 无人值守任务使用该档时无法完成需要 shell 的工作。
 				//
@@ -1747,6 +1749,16 @@ func init() {
 		parse: parseOpenCodeAsk, gone: openCodeAskPanelGone, singleQuestion: true, proofFromDrive: true, fallback: askFallbackProven,
 	}
 	agentRows["opencode"] = opencode
+
+	// Grok：ACP 扩展方法 _x.ai/billing 只读，要 grok.com 账号登录；只放行 Grok 自己的配置目录变量，
+	// 不放行 XAI_API_KEY（探针不带密钥，也不读 Grok 的鉴权文件）。
+	grok := agentRows["grok"]
+	grok.account.quota = agentQuotaProviderFunc(func(ctx context.Context, spec AgentSpec) quotaProbeResult {
+		return probeGrokAgentQuota(ctx, spec)
+	})
+	grok.account.quotaUnsupported = ""
+	grok.account.quotaProcessEnv = []string{"GROK_HOME"}
+	agentRows["grok"] = grok
 
 	copilot := agentRows["copilot"]
 	copilot.models.tty = &runOptionsTTYContract{

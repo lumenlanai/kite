@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/gorilla/websocket"
 	"go.uber.org/zap"
 
+	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -320,6 +323,249 @@ func TestUpgradeWaitsForBackgroundShellsAndComposing(t *testing.T) {
 			s, _ = a.sessions.Get("s-hold")
 			if s.AutoUpgradeResume == nil {
 				t.Fatal("release event did not start upgrade")
+			}
+		})
+	}
+}
+
+const (
+	windowMachine = "M1"
+	windowOwner   = "user-" + stagedCoreUser
+	windowTarget  = "v9.9.9"
+	windowOld     = "v0.1.0"
+)
+
+func newUpdateWindowEnv(t *testing.T) (*stagedCoreEnv, wire.Hello, func(time.Duration)) {
+	t.Helper()
+	a := newTestApp()
+	a.cfg.DaemonAutoupdate, a.cfg.DaemonVersion = true, windowTarget
+	useTestWebAuthn(a, stubWebAuthn{})
+	r := gin.New()
+	a.RegisterRoutes(r)
+	dc := seedOwnedMachine(a, windowOwner, windowMachine, "")
+	dc.sessionShellsCap = true
+	a.registry.SetDaemonVersion(windowMachine, windowOld, "")
+	a.registry.SetUpgradeBlockers(windowMachine, nil)
+	seedTUISession(t, a, windowMachine, "sSolo", "claude-code")
+	seedTUISession(t, a, windowMachine, "sShells", "claude-code")
+	start := time.Now()
+	var offset atomic.Int64
+	a.sessions.now = func() time.Time { return start.Add(time.Duration(offset.Load())) }
+	a.staged.now = a.sessions.now
+	hello := wire.Hello{Version: windowOld, Caps: []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown}}
+	t.Cleanup(func() { a.upgradeScheduler.forget(windowMachine) })
+	a.handleDaemonFrame(windowMachine, mustFrame(t, wire.TypeSessionShells, wire.SessionShells{SessionID: "sShells", Shells: 1}))
+	a.maybeDispatchUpgrade(windowMachine, hello)
+	return &stagedCoreEnv{t: t, app: a, r: r, dc: dc, sid: "sSolo"}, hello, func(d time.Duration) { offset.Add(int64(d)) }
+}
+
+func stageForUpdate(t *testing.T, e *stagedCoreEnv, id string) wire.StagedList {
+	t.Helper()
+	code, out := e.call(http.MethodPost, "", map[string]any{"id": id, "text": "Please process " + id})
+	var list wire.StagedList
+	if code != http.StatusAccepted || string(out["result"]) != `"staged"` || json.Unmarshal(out["list"], &list) != nil || list.WaitFor != "update" {
+		t.Fatalf("idle send %s must wait for update: HTTP %d %+v", id, code, out)
+	}
+	return list
+}
+
+func TestUpdateWindowHoldsIdleSendsUntilShellsFinish(t *testing.T) {
+	e, hello, advance := newUpdateWindowEnv(t)
+	a := e.app
+	if window := a.upgradeScheduler.activeUpdateWindow(windowMachine); window.id != "" {
+		t.Fatal("update window opened before the waiting threshold")
+	}
+	advance(fleetUpdatePolicy.WindowAfter)
+	a.maybeDispatchUpgrade(windowMachine, hello)
+	window := a.upgradeScheduler.activeUpdateWindow(windowMachine)
+	list := stageForUpdate(t, e, "ordinary")
+	if window.id == "" || list.Busy || list.UpdateUntil != window.until.UnixMilli() {
+		t.Fatalf("wrong idle window projection: window=%+v list=%+v", window, list)
+	}
+	e.noDelivery("ordinary")
+
+	t.Run("send_now", func(t *testing.T) {
+		withOverride := stageForUpdate(t, e, "send-now")
+		code, _ := e.call(http.MethodPost, "/send-now/send", map[string]any{"rev": withOverride.Rev})
+		got, err := a.deliveries.lookup(context.Background(), windowOwner, e.sid, "send-now")
+		if code != http.StatusOK || err != nil || got.WhenBusy != "interject" {
+			t.Fatalf("send now: HTTP %d delivery=%+v err=%v", code, got, err)
+		}
+	})
+	t.Run("explicit_interject", func(t *testing.T) {
+		s, _ := a.sessions.Get(e.sid)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		// The in-memory delivery entry is synchronous. A cancelled receipt wait
+		// leaves the daemon transaction available for inspection.
+		_, err := a.sendSessionToolInput(ctx, windowOwner, s, sessionToolArgs{
+			Text: "Please read this now", DeliveryID: "interject", WhenBusy: "interject", Submit: true,
+		})
+		got, lookupErr := a.deliveries.lookup(context.Background(), windowOwner, s.ID, "interject")
+		if err != nil || lookupErr != nil || got.WhenBusy != "interject" {
+			t.Fatalf("explicit interject: delivery=%+v send=%v lookup=%v", got, err, lookupErr)
+		}
+	})
+	e.noDelivery("ordinary")
+	a.handleDaemonFrame(windowMachine, mustFrame(t, wire.TypeSessionShells, wire.SessionShells{SessionID: "sShells", Shells: 0}))
+	for _, sid := range []string{e.sid, "sShells"} {
+		if rec := mustResumeRecord(t, a, sid); rec.Result != upgradeResumePlanned {
+			t.Fatalf("%s must join the existing shutdown: %+v", sid, rec)
+		}
+	}
+}
+
+func waitUpdateFrame(t *testing.T, dc *wsConn, kind wire.Type, sid string) wire.Frame {
+	t.Helper()
+	deadline := time.NewTimer(4 * time.Second)
+	defer deadline.Stop()
+	for {
+		select {
+		case msg := <-dc.send:
+			var target struct {
+				SessionID string `json:"sessionId"`
+			}
+			if msg.json.Type == kind && msg.json.Decode(&target) == nil && target.SessionID == sid {
+				return msg.json
+			}
+		case <-deadline.C:
+			t.Fatalf("%s did not receive %s", sid, kind)
+			return wire.Frame{}
+		}
+	}
+}
+
+func TestUpgradeResumeSendsStagedInOrder(t *testing.T) {
+	for _, carrier := range []string{"terminal", "ACP"} {
+		t.Run(carrier, func(t *testing.T) {
+			e, hello, advance := newUpdateWindowEnv(t)
+			a := e.app
+			agent, vendor, tui, transport := "claude", "claude-code", true, wire.SessionTransport("")
+			if carrier == "ACP" {
+				agent, vendor, tui, transport = "agy", "antigravity", false, wire.SessionTransportACP
+				e.sid = "sWait"
+				a.registry.ApplyReportedAgents(windowMachine, []AgentInfo{{
+					Name: agent, Vendor: vendor, Installed: true, State: AgentIdle,
+					Caps: &wire.AgentCaps{ACP: true, Resume: true}, Models: []string{"gemini-4-neon"},
+				}}, MachineScope{})
+				mustStartLegacySessionFixture(a.sessions, wire.SessionStarted{
+					SessionID: e.sid, MachineID: windowMachine, Agent: agent, Vendor: vendor, Transport: transport,
+					Workspace: "/work", StartedBy: windowOwner,
+				})
+			}
+			advance(fleetUpdatePolicy.WindowAfter)
+			a.maybeDispatchUpgrade(windowMachine, hello)
+			stageForUpdate(t, e, "first")
+			stageForUpdate(t, e, "second")
+			a.handleDaemonFrame(windowMachine, mustFrame(t, wire.TypeSessionShells, wire.SessionShells{SessionID: "sShells", Shells: 0}))
+			for _, id := range a.sessions.RunningByMachine(windowMachine) {
+				a.handleDaemonFrame(windowMachine, mustFrame(t, wire.TypeSessionDone, wire.SessionDone{
+					SessionID: id, Code: wire.DSRErrorDaemonUpgrading, Resumable: true,
+				}))
+			}
+			if list := e.list(); list.Mode != wire.StagedModeEnded {
+				t.Fatalf("shutdown list mode: %+v", list)
+			}
+			hello.Version, hello.HasRunningSessions = windowTarget, true
+			hello.ResumableSessions = []string{e.sid}
+			a.registry.SetDaemonVersion(windowMachine, windowTarget, "")
+			if !a.reconcileDaemonSessions(windowMachine, hello, false, 0) {
+				t.Fatal("new version hello did not reconcile")
+			}
+			a.maybeDispatchUpgrade(windowMachine, hello)
+			a.handleUpgradeStatus(windowMachine, wire.DaemonUpgradeStatus{Event: wire.UpgradeEventHealthy, TargetVersion: windowTarget})
+			var resume wire.SessionResume
+			frame := waitUpdateFrame(t, e.dc, wire.TypeSessionResume, e.sid)
+			if err := frame.Decode(&resume); err != nil {
+				t.Fatal(err)
+			}
+			a.handleDaemonFrame(windowMachine, mustFrame(t, wire.TypeSessionStarted, wire.SessionStarted{
+				SessionID: e.sid, RunID: resume.RunID, MachineID: windowMachine, Agent: agent, Vendor: vendor,
+				Workspace: "/work", TUI: tui, Transport: transport, StartedBy: windowOwner, AwaitReady: true,
+			}))
+			if list := e.list(); list.Mode != wire.StagedModeAuto {
+				t.Fatalf("upgrade resume must restore automatic queue: %+v", list)
+			}
+			e.noDelivery("first")
+			if err := a.applySessionReady(windowMachine, wire.SessionReady{SessionID: e.sid, RunID: resume.RunID}); err != nil {
+				t.Fatal(err)
+			}
+			if tui {
+				var notice wire.TermDeliver
+				frame := waitUpdateFrame(t, e.dc, wire.TypeTermDeliver, e.sid)
+				if err := frame.Decode(&notice); err != nil || !strings.Contains(notice.Text, windowOld) {
+					t.Fatalf("missing update notice: %+v err=%v", notice, err)
+				}
+				e.noDelivery("first")
+				a.noteSessionDelivered(windowMachine, wire.TermDelivered{SessionID: e.sid, DeliveryID: notice.DeliveryID, Outcome: wire.DeliverReady})
+				s, _ := a.sessions.Get(e.sid)
+				if s.Phase != wire.PhaseTurnRunning {
+					t.Fatalf("update notice did not open a turn: %s", s.Phase)
+				}
+				a.noteSessionDelivered(windowMachine, wire.TermDelivered{SessionID: e.sid, DeliveryID: notice.DeliveryID, Generation: s.PhaseGeneration, Outcome: wire.DeliverDelivered})
+				if err := a.phaseTurnDone(wire.TurnDone{SessionID: e.sid, RunID: resume.RunID, Generation: s.PhaseGeneration, Code: "completed"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			first, err := a.deliveries.lookup(context.Background(), windowOwner, e.sid, "first")
+			if err != nil || first.State == "failed" || !slices.Equal(e.ids(), []string{"second"}) {
+				t.Fatalf("upgrade resume must send only the first queued message: %+v err=%v", first, err)
+			}
+			e.noDelivery("second")
+		})
+	}
+}
+
+func TestUpdateWindowExpiresReleasesAndCoolsDown(t *testing.T) {
+	for _, reason := range []string{"expired", "skip"} {
+		t.Run(reason, func(t *testing.T) {
+			e, hello, advance := newUpdateWindowEnv(t)
+			a := e.app
+			ctx := context.Background()
+			advance(fleetUpdatePolicy.WindowAfter)
+			a.maybeDispatchUpgrade(windowMachine, hello)
+			stageForUpdate(t, e, "release")
+			if reason == "skip" {
+				status, err := a.machineUpdateStatus(ctx, windowOwner, windowMachine, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				m := status.(map[string]any)
+				if m["state"] != "window" || m["windowUntil"] == nil || !slices.Equal(m["actions"].([]string), []string{"now", "skip"}) {
+					t.Fatalf("window status: %+v", m)
+				}
+				p, err := a.workbenchMachineToolCall(ctx, windowOwner, "user", sessiontools.PreviewMachineUpdate, json.RawMessage(`{"machineId":"M1","mode":"skip"}`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req, err := json.Marshal(map[string]any{"confirmationToken": p.(map[string]any)["confirmationToken"]})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for range 2 {
+					got, err := a.workbenchMachineToolCall(ctx, windowOwner, "user", sessiontools.UpdateMachine, req)
+					if err != nil || got.(map[string]any)["status"] != "window_skipped" {
+						t.Fatalf("skip confirmation: %+v err=%v", got, err)
+					}
+				}
+			} else {
+				advance(fleetUpdatePolicy.WindowLength)
+				a.maybeDispatchUpgrade(windowMachine, hello)
+			}
+			got, err := a.deliveries.lookup(ctx, windowOwner, e.sid, "release")
+			m, _ := a.registry.Get(windowMachine)
+			if err != nil || got.State == "failed" || m.UpdateState != "busy" || len(e.list().Items) != 0 {
+				t.Fatalf("closing window must release idle queue: delivery=%+v err=%v state=%s", got, err, m.UpdateState)
+			}
+			advance(fleetUpdatePolicy.WindowCooldown - time.Second)
+			a.maybeDispatchUpgrade(windowMachine, hello)
+			if w := a.upgradeScheduler.activeUpdateWindow(windowMachine); w.id != "" {
+				t.Fatalf("opened during cooldown: %+v", w)
+			}
+			advance(time.Second)
+			a.maybeDispatchUpgrade(windowMachine, hello)
+			if w := a.upgradeScheduler.activeUpdateWindow(windowMachine); w.id == "" {
+				t.Fatal("still blocked after cooldown without a new window")
 			}
 		})
 	}

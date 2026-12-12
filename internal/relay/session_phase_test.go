@@ -210,7 +210,7 @@ func admitNativeTurnTestWebMessage(t *testing.T, a *App, id string) bool {
 	t.Helper()
 	out, staged, err := a.admitQueuedSend(context.Background(), nativeTurnSID, nil, stagedq.Message{
 		ID: id, Text: "网页消息", Owner: "alice", Source: "web", At: time.Now().UnixMilli(),
-	}, nil)
+	}, true, nil)
 	if err != nil || !out.OK {
 		t.Fatalf("admit web message %q: ok=%v err=%v", id, out.OK, err)
 	}

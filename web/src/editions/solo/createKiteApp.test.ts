@@ -22,7 +22,7 @@ const auth: AuthProvider = {
   accessToken: async () => 'app-token',
 }
 
-it('个人版：核心页面加一张设备页与初始化页，登录页是自带的管理员登录；顶栏只有行动 / 调试 / 知识 / 设备 / 安全；头像菜单是修改登录密码、没有会员中心；收起的设置分页在个人部署后端确实没有接口', async () => {
+it('个人版：核心页面加一张设备页与初始化页，登录页是自带的管理员登录；顶栏只有行动 / 自动化 / 调试 / 知识 / 设备 / 安全；头像菜单是修改登录密码、没有会员中心；收起的设置分页在个人部署后端确实没有接口', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 404 })))
   const app = createKiteApp({ auth, plugins: [soloPlugin] })
   const router = kiteRouterOf(app)
@@ -32,7 +32,7 @@ it('个人版：核心页面加一张设备页与初始化页，登录页是自�
   // 自带的管理员登录：初始化页公开、不带控制台外壳；登录页换成个人版那一页，演示时也不带外壳。
   const login = router.getRoutes().find((r) => r.name === 'login')
   expect([router.resolve('/setup').name, router.resolve('/setup').meta, login?.components?.default === soloPlugin.routeComponents?.login, login?.meta.gate]).toEqual(['solo-setup', { gate: true, public: true }, true, true])
-  expect(names.filter(Boolean).sort()).toEqual(['actions', 'agent-access', 'agent-auth', 'audit', 'authz', 'callback', 'debug', 'debug-unavailable', 'devices', 'home', 'invite', 'knowledge', 'login', 'machine-files', 'mcp-oauth-callback', 'ops', 'solo-setup', 'trust'])
+  expect(names.filter(Boolean).sort()).toEqual(['actions', 'agent-access', 'agent-auth', 'audit', 'authz', 'automations', 'callback', 'debug', 'debug-unavailable', 'devices', 'home', 'invite', 'knowledge', 'login', 'machine-files', 'mcp-oauth-callback', 'ops', 'solo-setup', 'trust'])
 
   expect([SURFACE.platformAnnouncements, SURFACE.notifyAuthority, SURFACE.notifyCategory, SURFACE.agentAccessEco].map(surfaceVisible)).toEqual([false, false, false, false])
   expect(visibleTabs()).toEqual(['session', 'system', 'share', 'security'])
@@ -41,7 +41,7 @@ it('个人版：核心页面加一张设备页与初始化页，登录页是自�
   expect(notify.unreadTotal).toBe(3)
 
   const top = mount(Topbar, { global: { plugins: [router] } })
-  expect(top.findAll('nav.nav-tabs > a').map((a) => a.attributes('data-testid'))).toEqual(['nav-actions', 'nav-debug', 'nav-knowledge', 'nav-devices', 'nav-authz'])
+  expect(top.findAll('nav.nav-tabs > a').map((a) => a.attributes('data-testid'))).toEqual(['nav-actions', 'nav-automations', 'nav-debug', 'nav-knowledge', 'nav-devices', 'nav-authz'])
   top.unmount()
 
   useAuthStore().user = { id: 'me', nickname: 'Me' } as never

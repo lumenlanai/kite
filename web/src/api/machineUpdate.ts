@@ -7,7 +7,7 @@ import { t } from '../i18n'
 import type { MessageKey } from '../i18n/messages'
 import { accessToken } from '@lumenlanai/kite-web/auth'
 
-export type MachineUpdateMode = 'now' | 'when_idle' | 'cancel'
+export type MachineUpdateMode = 'now' | 'when_idle' | 'cancel' | 'skip'
 
 export interface MachineUpdateSessionRow {
   sessionId: string
@@ -23,6 +23,7 @@ export interface MachineUpdatePreview {
   mode: MachineUpdateMode
   state?: string
   waitingSince?: string
+  windowUntil?: string
   machine: { id: string; name: string; currentVersion?: string; targetVersion: string }
   sessions: MachineUpdateSessionRow[]
   activeRemoteCommands: Array<{ id: string; summary: string; startedAt: string }>
@@ -36,6 +37,7 @@ export type MachineUpdateOutcome =
   | { kind: 'started'; runId?: string; target?: string }
   | { kind: 'scheduled'; runId?: string; until?: string }
   | { kind: 'cancelled' }
+  | { kind: 'skipped' }
   | { kind: 'stale' }
   | { kind: 'unknown' }
   | { kind: 'current' }
@@ -125,6 +127,7 @@ async function send(id: string, confirmationToken: string): Promise<MachineUpdat
     case 'update_started': return { kind: 'started', runId: body.runId, target: body.target }
     case 'scheduled': return { kind: 'scheduled', runId: body.runId, until: body.until }
     case 'schedule_cancelled': return { kind: 'cancelled' }
+    case 'window_skipped': return { kind: 'skipped' }
     case 'preview_stale': case 'changed_since_preview': return { kind: 'stale' }
     case 'no_update_pending': return { kind: 'current' }
     case 'result_unknown': return { kind: 'unknown' }

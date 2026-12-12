@@ -293,7 +293,7 @@ func (a *App) groupDispatchAsk(ctx context.Context, owner, id string, candidate 
 		var result stagedq.Outcome
 		result, staged, err = a.admitQueuedSend(ctx, ask.SessionID, nil, stagedq.Message{
 			ID: ask.deliveryID(), Text: text, Owner: owner, Source: "group", At: ask.CreatedAt.UnixMilli(),
-		}, origin)
+		}, true, origin)
 		switch {
 		case err != nil:
 			state, reason = "failed", err.Error()

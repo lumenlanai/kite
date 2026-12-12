@@ -63,8 +63,8 @@ func sameTerminalEventSemantics(left, right wire.Frame) bool {
 }
 
 // acceptReliableTerminalFrame 是 daemon ACK 的唯一出口。返回 false 会关闭连接且不 ACK；
-// daemon 保留磁盘 outbox，重连后重投。accepted 与同摘要 duplicate 均可 ACK，conflict/DB
-// 失败/未协商能力一律 fail closed。
+// daemon 保留磁盘 outbox，重连后重投。已受理和同摘要重投回肯定确认，
+// 永久不可受理（冲突或非法）且有 delivery ID 时回否定确认。无法确认、写库失败和未协商能力仍断开。
 func (a *App) acceptReliableTerminalFrame(machineID string, conn *wsConn, frame wire.Frame) bool {
 	if conn == nil || !conn.eventAckCap || !a.terminalInboxReady || a.terminalInbox == nil || !a.terminalInbox.Durable() {
 		a.metrics.terminalInboxEvents.WithLabelValues("conflict").Inc()
@@ -85,9 +85,13 @@ func (a *App) acceptReliableTerminalFrame(machineID string, conn *wsConn, frame 
 	event, err := newTerminalInboxEvent(machineID, frame, now)
 	if err != nil {
 		a.metrics.terminalInboxEvents.WithLabelValues("conflict").Inc()
-		a.log.Warn("relay: 拒绝非法 reliable terminal frame，断开且不 ACK",
-			zap.String("machine", machineID), zap.String("type", string(frame.Type)), zap.Error(err))
-		return false
+		a.log.Warn("relay: 拒绝非法 reliable terminal frame",
+			zap.String("machine", machineID), zap.String("type", string(frame.Type)),
+			zap.String("delivery", frame.DeliveryID), zap.Error(err))
+		if frame.DeliveryID == "" {
+			return false
+		}
+		return a.enqueueTerminalEventAck(machineID, conn, frame.DeliveryID, false, "delivery_conflict")
 	}
 	// 已知 session 明确属于另一机器是安全冲突；未知 session 则仍 durable 接管并 ACK。
 	// 后者常见于 relay 已收尸/用户已删除、daemon 离线后才补 session.done。worker 会
@@ -137,10 +141,10 @@ func (a *App) acceptReliableTerminalFrame(machineID string, conn *wsConn, frame 
 		a.metrics.terminalInboxEvents.WithLabelValues("duplicate").Inc()
 	case terminalInboxConflict:
 		a.metrics.terminalInboxEvents.WithLabelValues("conflict").Inc()
-		a.log.Warn("relay: reliable terminal delivery/seq 冲突，断开且不 ACK",
+		a.log.Warn("relay: reliable terminal delivery/seq 冲突，拒绝事件",
 			zap.String("machine", machineID), zap.String("delivery", frame.DeliveryID),
 			zap.Int64("sessionSeq", frame.SessionSeq))
-		return false
+		return a.enqueueTerminalEventAck(machineID, conn, frame.DeliveryID, false, "delivery_conflict")
 	default:
 		return false
 	}
@@ -150,14 +154,14 @@ func (a *App) acceptReliableTerminalFrame(machineID string, conn *wsConn, frame 
 			return false
 		}
 		if old != nil && (old.Status == terminalInboxApplied || old.Type != wire.TypeSessionStarted && !(old.Status == terminalInboxDead && strings.HasPrefix(old.LastError, acknowledgedTerminalInboxDeadPrefix))) {
-			return a.enqueueTerminalEventAck(conn, frame.DeliveryID, true, "")
+			return a.enqueueTerminalEventAck(machineID, conn, frame.DeliveryID, true, "")
 		}
 		if old != nil && old.Status == terminalInboxDead && strings.HasPrefix(old.LastError, acknowledgedTerminalInboxDeadPrefix) {
-			return a.enqueueTerminalEventAck(conn, frame.DeliveryID, false, terminalRejectionReason(old.LastError))
+			return a.enqueueTerminalEventAck(machineID, conn, frame.DeliveryID, false, terminalRejectionReason(old.LastError))
 		}
 	}
 	if quarantine {
-		return a.enqueueTerminalEventAck(conn, frame.DeliveryID, false,
+		return a.enqueueTerminalEventAck(machineID, conn, frame.DeliveryID, false,
 			"session belongs to another machine identity")
 	}
 	if event.Type == wire.TypeSessionStarted {
@@ -188,7 +192,7 @@ func (a *App) acceptReliableTerminalFrame(machineID string, conn *wsConn, frame 
 			return true, errTerminalInboxClaimBusy
 		})
 		if ackable {
-			return a.enqueueTerminalEventAck(conn, frame.DeliveryID, accepted, reason)
+			return a.enqueueTerminalEventAck(machineID, conn, frame.DeliveryID, accepted, reason)
 		}
 		if reason != terminalInboxBarrierBusyReason {
 			return false
@@ -206,7 +210,7 @@ func (a *App) acceptReliableTerminalFrame(machineID string, conn *wsConn, frame 
 	} else if result == terminalInboxAccepted {
 		a.kickTerminalInbox()
 	}
-	return a.enqueueTerminalEventAck(conn, frame.DeliveryID, true, "")
+	return a.enqueueTerminalEventAck(machineID, conn, frame.DeliveryID, true, "")
 }
 
 // applySessionStartedBarrier 把 receipt ACK 提升为“session 已持久、可路由”栅栏。daemon
@@ -309,15 +313,23 @@ func terminalRejectionReason(lastError string) string {
 	return reason
 }
 
-func (a *App) enqueueTerminalEventAck(conn *wsConn, deliveryID string, accepted bool, reason string) bool {
+func (a *App) enqueueTerminalEventAck(machineID string, conn *wsConn, deliveryID string, accepted bool, reason string) bool {
 	ack, err := wire.NewFrame(wire.TypeDaemonEventAck, wire.DaemonEventAck{
 		DeliveryID: deliveryID, Accepted: &accepted, Reason: strings.TrimSpace(reason),
 	})
 	if err != nil {
 		return false
 	}
-	// 队列满会主动断连；daemon 未收到 ACK 就保留并重投，duplicate 路再 ACK。
-	return conn.enqueue(ack)
+	a.hub.mu.RLock()
+	if a.hub.daemons[machineID] == conn {
+		sent := conn.enqueue(ack)
+		a.hub.mu.RUnlock()
+		return sent
+	}
+	a.hub.mu.RUnlock()
+	// If the machine is offline, its next replay receives the durable result.
+	a.hub.SendToDaemon(machineID, ack)
+	return true
 }
 
 func (a *App) kickTerminalInbox() {

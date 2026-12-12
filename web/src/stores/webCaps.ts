@@ -37,6 +37,7 @@ export interface WebCapsPatch {
   teamBundle?: boolean
   groups?: boolean
   projectPlans?: boolean
+  bots?: boolean
 }
 
 function validPrice(p: unknown): p is ContainerPrice {
@@ -60,7 +61,7 @@ export const useWebCapsStore = defineStore('webCaps', () => {
   const containerAgents = ref<ContainerAgentCapability[]>([])
   // 云电脑开机 / 重启 / 改名：relay 说有才有；没说就退回只有「开始对话 / 停止」的现状。
   const containerPower = ref(false)
-  // MCP 服务：能不能选「从哪里访问」的电脑、绑定时能不能从保险箱选凭据。没问到就当没有，入口不出现。
+  // MCP 服务可否选出站电脑，以及运维接入可否选用保管应用里的凭据。
   const mcpMachineEgress = ref(false)
   const mcpCredentialVault = ref(false)
   // 部署允许登记内网地址 MCP 服务的层级（org / team / user，按这个顺序）；空 = 内网地址一律不允许。
@@ -77,6 +78,8 @@ export const useWebCapsStore = defineStore('webCaps', () => {
   const mockGroups = import.meta.env.DEV && config.mock && new URLSearchParams(location.search).get('groupsCaps') !== 'off'
   const groups = ref(mockGroups)
   const projectPlans = ref(mockGroups)
+  // 自动化（能力位 bots.v1）：relay 明说有才出顶栏「自动化」入口；没问到按「没有」。开发示例环境里一开始就是有的，?botsCaps=off 看没有的样子。
+  const bots = ref(import.meta.env.DEV && config.mock && new URLSearchParams(location.search).get('botsCaps') !== 'off')
 
   function apply(p: WebCapsPatch) {
     settled = true
@@ -96,6 +99,7 @@ export const useWebCapsStore = defineStore('webCaps', () => {
     if (typeof p.teamBundle === 'boolean') teamBundle.value = p.teamBundle
     if (typeof p.groups === 'boolean') groups.value = p.groups
     if (typeof p.projectPlans === 'boolean') projectPlans.value = p.projectPlans
+    if (typeof p.bots === 'boolean') bots.value = p.bots
   }
 
   /**
@@ -114,6 +118,7 @@ export const useWebCapsStore = defineStore('webCaps', () => {
       const groupsOff = new URLSearchParams(location.search).get('groupsCaps') === 'off'
       groups.value = !groupsOff
       projectPlans.value = !groupsOff
+      bots.value = new URLSearchParams(location.search).get('botsCaps') !== 'off'
       ops.value = true // 开发示例环境里运维页与入口一直开着（接口由视觉门脚本拦截供数）
       if (settled) return
       const { mockContainerFeatureScenarios } = await import('../api/containersMock')
@@ -126,7 +131,7 @@ export const useWebCapsStore = defineStore('webCaps', () => {
       const token = await accessToken()
       const resp = await fetch(`${config.apiBase}/features`, { headers: { Authorization: `Bearer ${token}` } })
       if (!resp.ok) throw new Error('features')
-      const data = (await resp.json()) as Partial<ContainerFeatures> & { mcpMachineEgress?: boolean; mcpCredentialVault?: boolean; mcpPrivateScopes?: unknown; ops?: boolean; voice?: boolean; notificationCenter?: boolean; teamBundle?: boolean; groups?: boolean; projectPlans?: boolean }
+      const data = (await resp.json()) as Partial<ContainerFeatures> & { mcpMachineEgress?: boolean; mcpCredentialVault?: boolean; mcpPrivateScopes?: unknown; ops?: boolean; voice?: boolean; notificationCenter?: boolean; teamBundle?: boolean; groups?: boolean; projectPlans?: boolean; bots?: boolean }
       cloudServers.value = data.cloudServers === true
       dshContainers.value = data.dshContainers === true
       containerPlatform.value = data.containerPlatform === true
@@ -144,6 +149,7 @@ export const useWebCapsStore = defineStore('webCaps', () => {
       if (typeof data.teamBundle === 'boolean') teamBundle.value = data.teamBundle
       groups.value = data.groups === true
       projectPlans.value = data.projectPlans === true
+      bots.value = data.bots === true
     } catch {
       cloudServers.value = false
       dshContainers.value = false
@@ -155,8 +161,9 @@ export const useWebCapsStore = defineStore('webCaps', () => {
       ops.value = false
       groups.value = false
       projectPlans.value = false
+      bots.value = false
     }
   }
 
-  return { cloudServers, dshContainers, containerPlatform, platformModelFiling, containerPrice, containerAgents, containerPower, mcpMachineEgress, mcpCredentialVault, mcpPrivateScopes, ops, voice, notificationCenter, teamBundle, groups, projectPlans, apply, load }
+  return { cloudServers, dshContainers, containerPlatform, platformModelFiling, containerPrice, containerAgents, containerPower, mcpMachineEgress, mcpCredentialVault, mcpPrivateScopes, ops, voice, notificationCenter, teamBundle, groups, projectPlans, bots, apply, load }
 })

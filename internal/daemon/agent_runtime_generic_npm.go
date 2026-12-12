@@ -102,7 +102,6 @@ func (r *agentVendorRuntime) nodeRuntime(ctx context.Context, allowDownload bool
 		DownloadDir:     filepath.Join(base, ".dl"),
 		AttemptStateDir: base,
 		Now:             r.now,
-		OnProgress:      func(runtimedl.Progress) { r.notify() },
 	})
 	if err != nil {
 		return "", err
@@ -181,7 +180,7 @@ func (r *agentVendorRuntime) checkNode(ctx context.Context, dir, version string)
 
 // installNPMTree restores platform-applicable packages directly from the lock.
 // No npm process, lifecycle script, user config or PATH modification is involved.
-func (r *agentVendorRuntime) installNPMTree(ctx context.Context, usable bool) error {
+func (r *agentVendorRuntime) installNPMTree(ctx context.Context, usable bool, meter *runtimeDownloadMeter) error {
 	if len(r.lock.PackageJSON) == 0 || len(r.lock.Lockfile) == 0 {
 		return r.fail(dshFail(wire.AgentInstallReasonInstall, errors.New("release artifact carries no npm tree lock")), usable)
 	}
@@ -243,6 +242,7 @@ func (r *agentVendorRuntime) installNPMTree(ctx context.Context, usable bool) er
 	if err := r.finish(ctx, staging, entry, digest, usable); err != nil {
 		return err
 	}
+	meter.finish()
 	r.update(wire.AgentInstallStateReady, "", "", 0)
 	r.flushUpgrade()
 	return nil

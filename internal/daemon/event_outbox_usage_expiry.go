@@ -6,20 +6,23 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
-// Only final usage facts have non-ACK retirement (D29). Other reliable
-// events still require ACK.
+// Only final usage facts expire while disconnected (D29).
 func (o *eventOutbox) expireUsageSummaries(now time.Time) ([]wire.Frame, error) {
-	return o.removeUsageSummaries(func(frame wire.Frame) bool {
+	return o.removeOutboxEntries(func(frame wire.Frame) bool {
 		var report wire.SessionUsageReport
-		return frame.Decode(&report) == nil && !report.At.IsZero() && now.Sub(report.At) >= usageLedgerRetention
+		return frame.Type == wire.TypeSessionUsageSummary &&
+			frame.Decode(&report) == nil && !report.At.IsZero() && now.Sub(report.At) >= usageLedgerRetention
 	})
 }
 
-func (o *eventOutbox) retireUsageSummaries() ([]wire.Frame, error) {
-	return o.removeUsageSummaries(func(wire.Frame) bool { return true })
+func (o *eventOutbox) retireUnconsumable(summaries, restarts bool) ([]wire.Frame, error) {
+	return o.removeOutboxEntries(func(frame wire.Frame) bool {
+		return summaries && frame.Type == wire.TypeSessionUsageSummary ||
+			restarts && frame.Type == wire.TypeDaemonRestartResult
+	})
 }
 
-func (o *eventOutbox) removeUsageSummaries(remove func(wire.Frame) bool) ([]wire.Frame, error) {
+func (o *eventOutbox) removeOutboxEntries(remove func(wire.Frame) bool) ([]wire.Frame, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.fatalErr != nil {
@@ -27,7 +30,7 @@ func (o *eventOutbox) removeUsageSummaries(remove func(wire.Frame) bool) ([]wire
 	}
 	var removed []wire.Frame
 	for _, entry := range o.disk.Entries {
-		if frame := entry.Frame; frame.Type == wire.TypeSessionUsageSummary && remove(frame) {
+		if frame := entry.Frame; remove(frame) {
 			removed = append(removed, frame)
 		}
 	}

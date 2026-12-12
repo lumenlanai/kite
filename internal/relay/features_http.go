@@ -32,6 +32,7 @@ func (a *App) getFeatures(c *gin.Context) {
 		"mcpMachineEgress":    a.mcpMachineEgressEnabled(),
 		"mcpCredentialVault":  a.mcpEnabled() && a.mcpCredentialVault() != nil,
 		"ops":                 a.opsEnabled(),
+		"bots":                botsEnabled(),
 	}
 	if a.containerRuntimeProvider != nil {
 		a.containerRuntimeProvider.AddFeatures(fields)

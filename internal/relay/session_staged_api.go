@@ -142,7 +142,7 @@ func (a *App) postStaged(c *gin.Context) {
 	}
 	m := stagedq.Message{ID: b.ID, Text: text, Attachments: atts, At: a.staged.nowMs(), Owner: actor, Source: "web", ExpandMentions: true}
 	// 网页发送的唯一入口（I1）：会话阶段在跑一轮就进排队条，否则直接送。
-	out, staged, err := a.admitQueuedSend(c.Request.Context(), sid, b.Rev, m, page)
+	out, staged, err := a.admitQueuedSend(c.Request.Context(), sid, b.Rev, m, true, page)
 	if err != nil {
 		deliveryAPIError(c, errDeliveryUnavailable)
 		return

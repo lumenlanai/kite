@@ -253,7 +253,7 @@ func (a *App) issueWorkbenchPreview(ctx context.Context, owner, credential, name
 // confirmWorkbench 凭确认票执行（确认幂等：同一张票重复确认回同一个结果）。
 func (a *App) confirmWorkbench(ctx context.Context, owner, credential, name, token string, run func(frozen json.RawMessage) (any, error)) (any, error) {
 	c := agentCredential{ID: credential + "/" + owner, Owner: owner}
-	return a.confirmAgentPreviewOnce(ctx, c, token, name, func(_ string, preview agentStartPreview) (any, error) {
+	return a.confirmAgentPreviewOnce(ctx, c.ID, token, name, func(_ string, preview agentStartPreview) (any, error) {
 		if len(preview.Desktop) == 0 {
 			return nil, errors.New("invalid_confirmation")
 		}

@@ -1,0 +1,7 @@
+CREATE TABLE IF NOT EXISTS kite_account_timezones (
+  owner VARCHAR(128) NOT NULL,
+  tz VARCHAR(64) NOT NULL,
+  source VARCHAR(8) NOT NULL,
+  updated_at DATETIME(3) NOT NULL,
+  PRIMARY KEY (owner)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

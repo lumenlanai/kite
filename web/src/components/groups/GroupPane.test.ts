@@ -31,6 +31,11 @@ const h = vi.hoisted(() => ({
   group: null as unknown, messages: [] as unknown[], created: [] as unknown[],
   loadAgents: vi.fn(async () => [{ vendor: 'claude-code', icon: 'claude-code' }, { vendor: 'grok' }]),
   download: vi.fn(async () => true),
+  // 成员增删接口：返回「去掉被移出的人」的新视图，和服务端一致。
+  updateMembers: vi.fn(async (_id: string, body: { remove?: string[] }) => {
+    const cur = h.group as GroupView
+    return { ...cur, rev: cur.rev + 1, members: cur.members.filter((m) => !body.remove?.includes(m.memberId)) }
+  }),
 }))
 vi.mock('../../api/groupFiles', () => ({
   readGroupFileContent: async (_f: unknown, name: string) => ({ reqId: '', status: 'ok', name, size: 12, contentB64: btoa('# minutes'), lang: 'markdown' }),
@@ -47,6 +52,7 @@ vi.mock('../../api/groups', async (orig) => ({
     get: async () => h.group,
     messages: async () => ({ messages: h.messages }),
     files: async () => [],
+    updateMembers: h.updateMembers,
     create: async (input: unknown) => { h.created.push(input); return { ...(h.group as GroupView), groupId: 'g2' } },
   },
   plansApi: { list: async () => [] },
@@ -97,16 +103,10 @@ describe('群聊页（成员状态、头像细圈、纪要卡与全文预览、�
     const ending = await pane(view([member({ memberId: 'a', state: 'writing_minutes' }), member({ memberId: 'b', state: 'read' })], topic({ state: 'ending', writerMemberId: 'a' })))
     expect(pills(ending)).toEqual(['在写纪要', ''])
     ending.unmount()
-    const ended = await pane(view([member({ memberId: 'a', state: 'read' }), member({ memberId: 'b', state: 'join_failed', joinState: 'failed' })], topic({ state: 'ended', endedAt: NOW })))
+    const ended = await pane(view([member({ memberId: 'a', state: 'read' }), member({ memberId: 'b', state: 'join_failed', joinState: 'failed', joinFailCode: 'machine.offline' })], topic({ state: 'ended', endedAt: NOW })))
     expect(pills(ended)).toEqual(['', '没开起来'])
+    expect(ended.findAll('[data-testid="group-member"]')[1]!.text()).toContain('m1 离线，没开起来')
     ended.unmount()
-
-    // 没开起来的成员菜单里只有「重新开」和「移出群」。
-    const failed = await pane(view([member({ memberId: 'a', state: 'join_failed', joinState: 'failed' })], topic()))
-    await failed.find('[data-testid="group-member-more"]').trigger('click')
-    const items = [...document.body.querySelectorAll('[data-testid="group-member-menu"] [role="menuitem"]')].map((x) => x.textContent?.trim())
-    expect(items).toEqual(['重新开', '移出群'])
-    failed.unmount()
 
     // 你的发言靠右成气泡、成员靠左；成员「⋯」菜单按 Esc 收起。
     const w = await pane(view([member({ memberId: 'a', name: '小明' })], topic()), [say(1, 'member', '我倾向换'), say(2, 'owner', '说说理由')])
@@ -217,5 +217,44 @@ describe('群聊页（成员状态、头像细圈、纪要卡与全文预览、�
       members: { pick: [], new: [{ machineId: 'm1', agent: 'claude', model: 'opus', effort: 'high' }, { machineId: 'm2', agent: 'codex' }, { machineId: 'm3', agent: 'gemini' }] },
     })
     again.unmount()
+
+    // 没开起来的成员菜单里只有「重新开」和「移出群」；点菜单项真的发出请求（带的是点开菜单的那一位），移出后成员行消失。
+    // 放在本用例最后：移出会让群的 rev 前进，同一个 store 之后再按 rev 5 挂的夹具会被当成旧数据丢掉。
+    const failed = await pane(view([member({ memberId: 'a', state: 'join_failed', joinState: 'failed' }), member({ memberId: 'b' })], topic()))
+    const menuItems = () => [...document.body.querySelectorAll<HTMLElement>('[data-testid="group-member-menu"] [role="menuitem"]')]
+    await failed.find('[data-testid="group-member-more"]').trigger('click')
+    expect(menuItems().map((x) => x.textContent?.trim())).toEqual(['重新开', '移出群'])
+    menuItems()[0]!.click()
+    await flushPromises()
+    expect(h.updateMembers).toHaveBeenLastCalledWith('g1', { retry: ['a'] })
+    await failed.find('[data-testid="group-member-more"]').trigger('click')
+    menuItems()[1]!.click()
+    await flushPromises()
+    expect(h.updateMembers).toHaveBeenLastCalledWith('g1', { remove: ['a'] })
+    expect(h.updateMembers).toHaveBeenCalledTimes(2)
+    expect(failed.findAll('[data-testid="group-member"]')).toHaveLength(1)
+    failed.unmount()
+  })
+
+  it('thinking members show one waiting line over the flow', async () => {
+    const thinking = (...ids: string[]) => ids.map((id) => member({ memberId: id, state: 'thinking' }))
+    const w = await pane(view([...thinking('a', 'b'), member({ memberId: 'c', state: 'read' })], topic()), [say(1, 'member', '我倾向换')])
+    const flowKids = () => w.find('[data-testid="group-flow-col"]').element.children.length
+    const line = () => w.find('[data-testid="group-waiting"]')
+    const kids = flowKids()
+    expect(line().text()).toBe('a、b 在想…')
+    expect(w.find('[data-testid="group-flow-col"] [data-testid="group-waiting"]').exists()).toBe(false)
+    const store = useGroupsStore()
+    store.applyEvent({ groupId: 'g1', rev: 6, kind: 'group', group: { ...view(thinking('a', 'b', 'c'), topic()), rev: 6 } })
+    await flushPromises()
+    expect(line().text()).toBe('a 等 3 位在想…')
+    locale.value = 'en'
+    await flushPromises()
+    expect(line().text()).toBe('a and 2 others are thinking…')
+    store.applyEvent({ groupId: 'g1', rev: 7, kind: 'group', group: { ...view(['a', 'b', 'c'].map((id) => member({ memberId: id, state: 'read' })), topic()), rev: 7 } })
+    await flushPromises()
+    expect(line().exists()).toBe(false)
+    expect(flowKids()).toBe(kids)
+    w.unmount()
   })
 })

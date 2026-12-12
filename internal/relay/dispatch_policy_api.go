@@ -221,7 +221,7 @@ func (a *App) agentUpdateDispatchPolicy(ctx context.Context, c agentCredential, 
 		if p.Policy != nil || p.ExpectedRevision != nil || p.TeamID != "" {
 			return nil, errors.New("invalid_arguments")
 		}
-		return a.confirmAgentPreviewOnce(ctx, c, p.ConfirmationToken, sessiontools.UpdateDispatchPolicy, func(_ string, preview agentStartPreview) (any, error) {
+		return a.confirmAgentPreviewOnce(ctx, c.ID, p.ConfirmationToken, sessiontools.UpdateDispatchPolicy, func(_ string, preview agentStartPreview) (any, error) {
 			if preview.DispatchPolicy == nil {
 				return nil, errors.New("invalid_confirmation")
 			}

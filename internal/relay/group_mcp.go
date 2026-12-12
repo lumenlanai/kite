@@ -345,7 +345,9 @@ func (a *App) groupResolveNew(ctx context.Context, owner string, members []group
 		if code := a.checkAgentLaunch(owner, member.MachineID, eff.Agent, false, true); code != "" {
 			return nil, errors.New(code)
 		}
-		effective = append(effective, map[string]any{"machineId": member.MachineID, "workspace": member.Workspace, "effective": eff})
+		effective = append(effective, map[string]any{
+			"machineId": member.MachineID, "workspace": a.withDefaultWorkspace(member.MachineID, member.Workspace), "effective": eff,
+		})
 	}
 	return effective, nil
 }

@@ -38,11 +38,13 @@ const balance = computed(() => balances.value[0] ?? null)
 // 密钥没配好 / 用不了：旧值下面写原因，不再说「可能不是最新」。
 const keyProblem = computed(() => entry.value?.errorCode === 'key_missing' || entry.value?.errorCode === 'key_invalid')
 
-type ChipState = 'value' | 'balance' | 'manual' | 'loading' | 'unsupported' | 'unavailable' | 'empty'
+type ChipState = 'value' | 'balance' | 'unobtainable' | 'manual' | 'loading' | 'unsupported' | 'unavailable' | 'empty'
 const state = computed<ChipState>(() => {
   const e = entry.value
   if (primary.value) return 'value'
   if (balance.value) return 'balance'
+  // Grok 没用 grok.com 账号登录：额度读不到，芯片写字说清楚，不留空白。
+  if (e?.errorCode === 'grok_login_required') return 'unobtainable'
   if (e?.errorCode === 'refresh_on_request') return 'manual'
   if (e?.status === 'unsupported') return 'unsupported'
   if (e?.data?.status === 'ok') return 'empty'
@@ -63,6 +65,8 @@ function chipText(w: QuotaWindowView | null): string {
       return t('agentQuota.chip.left', { window: w.shortLabel, pct: pctText(w.remainingPercent) })
     case 'balance':
       return balance.value?.exhausted ? t('agentQuota.chip.balanceOut') : t('agentQuota.chip.balance', { amount: formatBalance(balance.value!, locale.value) })
+    case 'unobtainable':
+      return t('agentQuota.chip.unobtainable')
     case 'manual':
       return t('agentQuota.chip.manual')
     case 'loading':
@@ -89,6 +93,7 @@ function chipShort(w: QuotaWindowView | null): string {
 const reason = computed(() => {
   if (context.value && !context.value.online) return t('agentQuota.chip.reason.offline')
   const e = entry.value
+  if (e?.errorCode === 'grok_login_required') return t('agentQuota.chip.reason.accountLogin')
   if (e?.status === 'unsupported') {
     return e.errorCode === 'daemon_upgrade_required'
       ? t('agentQuota.chip.reason.upgrade')
@@ -130,7 +135,7 @@ const accountText = computed(() => {
 const chipLabel = computed(() => {
   const parts = [t('agentQuota.title'), chipText(primary.value)]
   if (stale.value) parts.push(t('agentQuota.chip.staleShort'))
-  if (state.value === 'unavailable' && reason.value) parts.push(reason.value)
+  if ((state.value === 'unavailable' || state.value === 'unobtainable') && reason.value) parts.push(reason.value)
   return parts.join(locale.value === 'zh' ? '，' : ', ')
 })
 
@@ -327,6 +332,7 @@ watch(
 .aqc.st-loading .aqc-chip,
 .aqc.st-unsupported .aqc-chip,
 .aqc.st-unavailable .aqc-chip,
+.aqc.st-unobtainable .aqc-chip,
 .aqc.st-manual .aqc-chip,
 .aqc.st-empty .aqc-chip {
   color: var(--ink-faint);

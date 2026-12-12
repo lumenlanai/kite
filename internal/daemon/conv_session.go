@@ -114,12 +114,22 @@ func (c convPairer) Forget(id string) {
 	}
 }
 
+// Keep the shared convEditSource emitter signature for PTY and ACP sessions.
 func (s *ptySession) emitConvFrame(t wire.Type, v any) {
+	s.emitConvFrameWithStatus(t, v)
+}
+
+func (s *ptySession) emitConvFrameWithStatus(t wire.Type, v any) (bytes int, status int) {
 	f, err := wire.NewFrame(t, v)
-	if err != nil || s.sup == nil {
-		return
+	if err != nil || s.sup == nil || s.sup.emit == nil {
+		return 0, -1
 	}
-	s.sup.emit(secretEgressFrame(f, secretExitScreen))
+	f = secretEgressFrame(f, secretExitScreen)
+	bytes = len(f.Payload)
+	s.sup.runtimeCheck.convFrames.Add(1)
+	s.sup.runtimeCheck.convBytes.Add(int64(bytes))
+	s.sup.emit(f)
+	return bytes, -1 // adapter.Emit does not return the queue status.
 }
 
 func (s *ptySession) onConvDelta(d wire.ConvDelta) {
@@ -362,7 +372,16 @@ func (s *ptySession) conversationSnapshot(req wire.ConvSnapshotRequest) wire.Con
 }
 
 func (s *ptySession) emitConvSnapshot(req wire.ConvSnapshotRequest) {
-	s.emitConvFrame(wire.TypeConvSnapshot, s.conversationSnapshot(req))
+	t0 := time.Now()
+	snap := s.conversationSnapshot(req)
+	t1 := time.Now()
+	bytes, status := s.emitConvFrameWithStatus(wire.TypeConvSnapshot, snap)
+	t2 := time.Now()
+	if (t2.Sub(t0) > 300*time.Millisecond || status == 2) && s.sup != nil && s.sup.log != nil {
+		s.sup.log.Warn("对话快照偏慢", zap.String("session", s.sessionID), zap.Int("items", len(snap.Items)),
+			zap.Bool("index", snap.Index != nil), zap.Int("bytes", bytes), zap.Int64("buildMs", t1.Sub(t0).Milliseconds()),
+			zap.Int64("sendMs", t2.Sub(t1).Milliseconds()), zap.Int("status", status))
+	}
 }
 
 // setConvViewers 记「有人在看对话页」。false→true 推一份快照作底，之后的变化帧才接得上。

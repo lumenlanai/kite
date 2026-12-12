@@ -2041,6 +2041,55 @@ func (r *memActionRuntimeRepo) TryAcquireClaim(
 	return cloneJSON(claim), true, nil
 }
 
+func (r *memActionRuntimeRepo) TryAcquireSubjectClaim(_ context.Context, claim ResourceClaim, now time.Time) (bool, error) {
+	claim = cloneJSON(claim)
+	if !normalizeResourceClaim(&claim) || !validResourceClaim(claim, now) || claim.DelegatedTaskID == "" {
+		return false, errActionRuntimeInvalid
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var active []ResourceClaim
+	for id, existing := range r.claims {
+		if existing.Owner != claim.Owner {
+			continue
+		}
+		if !existing.LeaseUntil.After(now) {
+			if existing.DelegatedTaskID == claim.DelegatedTaskID {
+				delete(r.claims, id)
+			}
+			continue
+		}
+		if id == claim.ID || existing.DelegatedTaskID == claim.DelegatedTaskID {
+			return false, nil
+		}
+		active = append(active, existing)
+	}
+	for _, demand := range claim.Demands {
+		last := r.lastAcquired[actionResourceLockIndex(claim.Owner, demand.Key)]
+		if demand.CooldownSeconds > 0 && !last.IsZero() && now.Before(last.Add(time.Duration(demand.CooldownSeconds)*time.Second)) {
+			return false, nil
+		}
+	}
+	if resourceDemandsConflict(claim, active) {
+		return false, nil
+	}
+	claim.CreatedAt, claim.UpdatedAt = now, now
+	r.claims[claim.ID] = claim
+	for _, demand := range claim.Demands {
+		r.lastAcquired[actionResourceLockIndex(claim.Owner, demand.Key)] = now
+	}
+	return true, nil
+}
+
+func (r *memActionRuntimeRepo) ReleaseSubjectClaim(_ context.Context, owner, id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if claim := r.claims[id]; claim.Owner == owner && claim.DelegatedTaskID != "" {
+		delete(r.claims, id)
+	}
+	return nil
+}
+
 func (r *memActionRuntimeRepo) RenewClaim(
 	_ context.Context,
 	owner, claimID string,

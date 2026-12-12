@@ -75,6 +75,7 @@ func agentQuotaProcessEnvironment(vendor string) []string {
 type quotaProbeResult struct {
 	status             wire.AgentQuotaStatus
 	buckets            []wire.AgentQuotaBucket
+	balances           []wire.AgentQuotaBalance
 	accountFingerprint string
 	accountLabel       string
 	fetchedAtMs        int64
@@ -373,6 +374,7 @@ func newAgentQuotaService(cfg *Config) *agentQuotaService {
 //   - Kimi Code：确认当前模型是 managed:kimi-code 后，只读官方 OAuth file，GET 官方 /usages；
 //   - Qoder：空工具/空 settings sources/禁 hooks 的隔离 TTY，只发送官方 /usage 与 /exit，严格解析 credits；
 //   - Copilot：官方 server JSON-RPC account.getQuota，只读 quotaSnapshots 且不创建 session/turn；
+//   - Grok：ACP 扩展方法 x.ai/billing，只读，需 grok.com 账号登录；只用 API 密钥时如实回 grok_login_required；
 //   - OpenCode：stats 是本机历史成本，官方 account usage endpoint 尚未发布且存在 BYOK/Zen/Go 多计费；
 //   - Trae：多 provider/BYOK，CLI 没有稳定的 Trae 账户 quota export 契约。
 //   - CodeBuddy：当前官方 CLI 尚无稳定的结构化账户 quota export 契约。
@@ -437,6 +439,7 @@ func (s *agentQuotaService) get(ctx context.Context, request wire.AgentQuotaRequ
 			if age > s.successTTL {
 				result = quotaFailure(wire.AgentQuotaStatusUnavailable, "refresh_on_request", "Refresh quota on request")
 				result.buckets = cloneQuotaBuckets(cached.result.buckets)
+				result.balances = append([]wire.AgentQuotaBalance(nil), cached.result.balances...)
 				result.fetchedAtMs = cached.result.fetchedAtMs
 				result.stale = true
 			}
@@ -459,11 +462,11 @@ func (s *agentQuotaService) get(ctx context.Context, request wire.AgentQuotaRequ
 				// its hard lifetime elapsed. The force cooldown must not extend that lifetime by
 				// another window: once the underlying success is too old, return the same honest
 				// failure without the obsolete account buckets.
-				if result.status != wire.AgentQuotaStatusOK && len(result.buckets) > 0 {
+				if result.status != wire.AgentQuotaStatusOK && (len(result.buckets) > 0 || len(result.balances) > 0) {
 					cached, hasCached := s.cache[key]
 					if !hasCached || s.staleMaxAge <= 0 || now.Sub(cached.storedAt) >= s.staleMaxAge {
 						delete(s.cache, key)
-						result.buckets = nil
+						result.buckets, result.balances = nil, nil
 						result.fetchedAtMs = 0
 						result.stale = false
 						s.recent[key] = quotaRecentEntry{result: cloneQuotaResult(result), storedAt: recent.storedAt}
@@ -488,7 +491,7 @@ func (s *agentQuotaService) get(ctx context.Context, request wire.AgentQuotaRequ
 		if recent, ok := s.recent[key]; ok && now.Sub(recent.storedAt) < s.successTTL {
 			result := cloneQuotaResult(recent.result)
 			if cached := s.cache[key]; result.stale && now.Sub(cached.storedAt) >= s.staleMaxAge {
-				result.buckets, result.fetchedAtMs, result.stale = nil, 0, false
+				result.buckets, result.balances, result.fetchedAtMs, result.stale = nil, nil, 0, false
 			}
 			s.mu.Unlock()
 			return quotaResponse(request, result, true)
@@ -519,7 +522,7 @@ func (s *agentQuotaService) get(ctx context.Context, request wire.AgentQuotaRequ
 	if result.status == wire.AgentQuotaStatusNotLoggedIn {
 		// 身份已失效是账户边界：即使 provider bug 错带窗口，也不能让旧/无主账号真值
 		// 穿过 service cache。只有后续一次真实成功才能重新建立可展示额度。
-		result.buckets = nil
+		result.buckets, result.balances = nil, nil
 		result.fetchedAtMs = 0
 		result.stale = false
 		result.accountFingerprint = ""
@@ -533,6 +536,7 @@ func (s *agentQuotaService) get(ctx context.Context, request wire.AgentQuotaRequ
 		s.staleMaxAge > 0 && completedAt.Sub(previous.storedAt) < s.staleMaxAge {
 		// 失败不抹真值：状态仍如实是本次失败，窗口/采集时刻来自上次成功并显式 stale。
 		result.buckets = cloneQuotaBuckets(previous.result.buckets)
+		result.balances = append([]wire.AgentQuotaBalance(nil), previous.result.balances...)
 		result.fetchedAtMs = previous.result.fetchedAtMs
 		result.stale = true
 	}
@@ -577,6 +581,7 @@ func quotaResponse(request wire.AgentQuotaRequest, result quotaProbeResult, cach
 		Cached:             cached,
 		Stale:              result.stale,
 		Buckets:            cloneQuotaBuckets(result.buckets),
+		Balances:           append([]wire.AgentQuotaBalance(nil), result.balances...),
 		AccountFingerprint: result.accountFingerprint,
 		AccountLabel:       result.accountLabel,
 		ErrorCode:          result.errorCode,
@@ -586,6 +591,7 @@ func quotaResponse(request wire.AgentQuotaRequest, result quotaProbeResult, cach
 
 func cloneQuotaResult(input quotaProbeResult) quotaProbeResult {
 	input.buckets = cloneQuotaBuckets(input.buckets)
+	input.balances = append([]wire.AgentQuotaBalance(nil), input.balances...)
 	return input
 }
 

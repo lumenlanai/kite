@@ -44,6 +44,8 @@ type daemonUpgradeMachineState struct {
 	shutdownForcedAt time.Time
 	retryTimer       *time.Timer
 	retrySeq         uint64
+	window           updateWindow
+	windowRetry      *time.Timer
 }
 
 func newDaemonUpgradeScheduler() *daemonUpgradeScheduler {
@@ -255,8 +257,13 @@ func (s *daemonUpgradeScheduler) scheduleRetry(machineID string, delay time.Dura
 func (s *daemonUpgradeScheduler) forget(machineID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if state := s.machines[machineID]; state != nil && state.retryTimer != nil {
-		state.retryTimer.Stop()
+	if state := s.machines[machineID]; state != nil {
+		if state.retryTimer != nil {
+			state.retryTimer.Stop()
+		}
+		if state.windowRetry != nil {
+			state.windowRetry.Stop()
+		}
 	}
 	delete(s.machines, machineID)
 }
@@ -313,15 +320,18 @@ func (a *App) maybeDispatchDeferredUpgradeLocked(machineID string) {
 // session.start admission.  Once the machine is truly empty it establishes drain
 // before enqueueing the upgrade, closing the last-session-done/new-start race.
 func (a *App) maybeDispatchUpgradeLocked(machineID string, hello wire.Hello) {
+	windowNow := a.sessions.now()
 	if !a.releaseHooks().RolloutOpen() {
 		a.upgradeScheduler.clearDrain(machineID)
 		a.upgradeScheduler.cancelRetry(machineID)
+		a.closeUpdateWindowLocked(machineID, updateWindowTargetGone, windowNow)
 		return
 	}
 	target := a.targetVersionFor(machineID) // 灰度骨架：当前=全局，预留按机/按 owner 覆盖
 	if target == "" {
 		a.upgradeScheduler.clearDrain(machineID)
 		a.upgradeScheduler.cancelRetry(machineID)
+		a.closeUpdateWindowLocked(machineID, updateWindowTargetGone, windowNow)
 		return
 	}
 	// A container daemon's version is fixed by its image digest and the container is
@@ -329,6 +339,7 @@ func (a *App) maybeDispatchUpgradeLocked(machineID string, hello wire.Hello) {
 	if !wire.HasCap(hello.Caps, wire.CapAutoUpdate) || wire.HasCap(hello.Caps, wire.CapContainerMode) {
 		a.upgradeScheduler.clearDrain(machineID)
 		a.upgradeScheduler.cancelRetry(machineID)
+		a.closeUpdateWindowLocked(machineID, updateWindowTargetGone, windowNow)
 		return
 	}
 	// 收敛判据（[根治 2026-06-26 生产 P0]，relay 与 daemon 共用 internal/release）：
@@ -345,17 +356,20 @@ func (a *App) maybeDispatchUpgradeLocked(machineID string, hello wire.Hello) {
 			zap.String("machine", machineID), zap.String("cur", cur), zap.String("target", target), zap.Error(err))
 		a.upgradeScheduler.clearDrain(machineID)
 		a.upgradeScheduler.cancelRetry(machineID)
+		a.closeUpdateWindowLocked(machineID, updateWindowTargetGone, windowNow)
 		return
 	}
 	if !need {
 		a.upgradeScheduler.clearDrain(machineID)
 		a.upgradeScheduler.cancelRetry(machineID)
+		a.closeUpdateWindowLocked(machineID, updateWindowTargetGone, windowNow)
 		return
 	}
 	// halt-on-error：该目标版本已被多机报失败而 halt → 不再向任何机推，等运维换版本。
 	if a.rollout.isHalted(target) {
 		a.upgradeScheduler.clearDrain(machineID)
 		a.upgradeScheduler.cancelRetry(machineID)
+		a.closeUpdateWindowLocked(machineID, updateWindowTargetGone, windowNow)
 		a.log.Warn("kite-relay: 目标版本已 halt，跳过下发自更新",
 			zap.String("machine", machineID), zap.String("target", target))
 		return
@@ -364,14 +378,26 @@ func (a *App) maybeDispatchUpgradeLocked(machineID string, hello wire.Hello) {
 	if hello.FailedVersionReasons[target] == selfupdate.ReasonSteadyPayloadVanished || hello.LauncherRecovery != nil && hello.LauncherRecovery.Reason == selfupdate.ReasonSteadyPayloadVanished && hello.LauncherRecovery.VanishedVersion != "" && hello.LauncherRecovery.VanishedVersion == target {
 		a.upgradeScheduler.clearDrain(machineID)
 		a.upgradeScheduler.cancelRetry(machineID)
+		a.closeUpdateWindowLocked(machineID, updateWindowTargetGone, windowNow)
 		return
 	}
 	if containsStr(hello.FailedVersions, target) {
 		a.upgradeScheduler.clearDrain(machineID)
 		a.upgradeScheduler.cancelRetry(machineID)
+		a.closeUpdateWindowLocked(machineID, updateWindowTargetGone, windowNow)
 		a.log.Warn("kite-relay: 该机已标目标为坏版本（曾回滚），跳过下发",
 			zap.String("machine", machineID), zap.String("target", target))
 		return
+	}
+
+	window := a.upgradeScheduler.activeUpdateWindow(machineID)
+	if window.id != "" {
+		switch {
+		case window.target != target || a.hasActiveUpgradeSchedule(machineID, windowNow):
+			a.closeUpdateWindowLocked(machineID, updateWindowTargetGone, windowNow)
+		case !windowNow.Before(window.until):
+			a.closeUpdateWindowLocked(machineID, updateWindowExpired, windowNow)
+		}
 	}
 
 	// Without an activity report, absence of daemon blockers is not evidence of idle.
@@ -412,6 +438,9 @@ func (a *App) maybeDispatchUpgradeLocked(machineID string, hello wire.Hello) {
 		return
 	}
 	if busy, at := a.upgradeSessionHold(machineID, time.Now()); busy {
+		if wire.HasCap(hello.Caps, wire.CapSessionUpgradeShutdown) {
+			a.maybeOpenUpdateWindowLocked(machineID, target, windowNow)
+		}
 		if !at.IsZero() {
 			// poll-ok: draft updates and shell-count events are primary; one deadline retry expires stale composing state.
 			a.upgradeScheduler.scheduleRetry(machineID, time.Until(at), func() { a.maybeDispatchDeferredUpgrade(machineID) })
@@ -425,7 +454,9 @@ func (a *App) maybeDispatchUpgradeLocked(machineID string, hello wire.Hello) {
 				return
 			}
 		}
-		a.beginUpgradeShutdown(machineID, target, "relay")
+		if a.beginUpgradeShutdown(machineID, target, "relay") {
+			a.closeUpdateWindowLocked(machineID, updateWindowHandedOff, windowNow)
+		}
 		return
 	}
 	// 旧 daemon 没有关停能力：写名单后直接下发 Force，由它自己的 CloseAllForUpgrade 关会话。

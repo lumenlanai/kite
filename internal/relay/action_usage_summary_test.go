@@ -412,6 +412,19 @@ func TestUsageFinalSummarySettlesOnceThroughReliableIngress(t *testing.T) {
 	f := newUsageSummaryFixture(t, false)
 	summary := f.summary(t, "sMember", "native-final", 40, 41, 1)
 	firstAck := f.reliable(t, summary)
+	conflict := f.summary(t, "sMember", "native-final", 39, 41, 1)
+	if !f.app.acceptReliableTerminalFrame("m1", f.conn, conflict) {
+		t.Fatal("usage summary conflict closed the connection")
+	}
+	var conflictAck wire.DaemonEventAck
+	for _, reply := range collectDaemonFrames(f.conn) {
+		if reply.Type == wire.TypeDaemonEventAck && reply.Decode(&conflictAck) == nil && conflictAck.DeliveryID == conflict.DeliveryID {
+			break
+		}
+	}
+	if conflictAck.DeliveryID != conflict.DeliveryID || conflictAck.IsAccepted() || conflictAck.Reason != "usage_conflict" {
+		t.Fatalf("usage conflict ACK = %+v", conflictAck)
+	}
 	done := reliableFrame(t, wire.TypeSessionDone, wire.SessionDone{SessionID: "sMember", Code: "ok"}, f.taskID+"-done", 2)
 	f.reliable(t, done)
 

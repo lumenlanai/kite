@@ -1,4 +1,5 @@
 import type { useFleetStore } from '../stores/fleet'
+import { mockBots, mockRuns } from '../components/bots/botsMock'
 import type { useSessionStore } from '../stores/session'
 import { useConnStore } from '../stores/conn'
 import { useOpPasswordStore } from '../stores/opPassword'
@@ -221,7 +222,7 @@ const GB = 1024 ** 3
           { name: 'codebuddy', vendor: 'codebuddy', display: 'CodeBuddy Code', installed: false, ttyOnly: true },
         ],
         // ?mockFleet=install：设备页「编码工具」区——这台电脑上七家各处在一种状态（视觉门 / 支给用户看用）。
-        ...(config.mockFleet === 'install' ? { supportedAgents: installSceneBasic(nowMs) } : {}),
+        ...(config.mockFleet.startsWith('install') ? { supportedAgents: installSceneBasic(nowMs, config.mockFleet) } : {}),
       },
       {
         id: 'PC-B',
@@ -317,7 +318,7 @@ const GB = 1024 ** 3
         },
         pending: 0,
         // ?mockFleet=install：九家的长列表，失败原因覆盖最长的几句与一个认不出的原因码。
-        ...(config.mockFleet === 'install' ? { supportedAgents: installSceneLong() } : {}),
+        ...(config.mockFleet.startsWith('install') ? { supportedAgents: installSceneLong() } : {}),
         // 智能体很多、名字很长：卡片上只显示放得下的几个再加「+N」，不换行、不撑高。
         agents: [
           { name: 'claude', vendor: 'claude-code', state: 'idle', detail: L('空闲', 'Idle') },
@@ -1320,7 +1321,7 @@ export const mockDecisionsApi = {
     if (agentLoopMode() === 'fail') return Promise.reject(new DecisionApiError('network', 0))
     mockDecisions ??= seedDecisions()
     // 密钥填写卡（?mockGates=keyFill）放在这一份里：卡里保存后，填写卡按真接口一样回读 /decisions?status=all 翻成已完成。
-    const out = [...mockDecisions, ...mockAgentKeyCards()].filter((d) => status === 'all' || d.status === 'pending').map((d) => ({ ...d }))
+    const out = [...mockDecisions, ...mockAgentKeyCards(), ...mockBotConfirmCards()].filter((d) => status === 'all' || d.status === 'pending').map((d) => ({ ...d }))
     return mockDelay(out)
   },
   async listInbox(status: 'pending' | 'all'): Promise<{ decisions: DecisionView[]; viewsSupported: boolean; accessComplete: boolean; unavailableSources: string[] }> {
@@ -1901,4 +1902,26 @@ export const mockTasksApi = {
       ...(defaultsFail ? { defaultsNotApplied: { code: 'no_online_machine', effective: { approvalMode: 'ask' as const, maxConcurrent: 10 } } } : {}),
     }
   },
+}
+
+// 自动化在你不在时想做的事（信息架构预览）：走运维的同一张确认卡（mx_），来源行写自动化与那一次运行。
+let botConfirmAnswered = false
+export function markBotConfirmAnswered(): void { botConfirmAnswered = true }
+export function isMockAutomationCall(callId: string): boolean { return callId.startsWith('mx_mock_auto') }
+function mockBotConfirmCards(): DecisionView[] {
+  if (botConfirmAnswered) return []
+  const en = locale.value === 'en'
+  const bot = mockBots().find((x) => x.id === 'bot_branch')
+  const run = bot ? mockRuns(bot).find((r) => r.confirms?.some((c) => c.state === 'pending')) : undefined
+  if (!bot || !run) return []
+  const expiresAt = new Date(Date.parse(run.at) + 24 * 3600_000).toISOString()
+  return [{
+    id: 'mx_mock_auto_1', kind: 'ops_call', status: 'pending', question: '', asker: { kind: 'agent', name: bot.name }, createdAt: run.at, expiresAt,
+    opsCall: {
+      callId: 'mx_mock_auto_1', serviceId: 'github', serviceName: 'GitHub', tool: 'delete_branches', toolLabel: en ? 'Delete branches' : '删除分支', risk: 'delete', status: 'awaiting_confirmation', kind: 'call',
+      who: { kind: 'automation', name: bot.name, botId: bot.id, runId: run.id, runAt: run.at },
+      preview: { summary: { zh: '删除 3 个已合入的远端分支', en: 'Delete 3 merged remote branches' }, lines: ['task/v0.46.2-mig-rollback', 'task/v0.46-ops-spot', 'forward/v0.46.5-to-v0.47.2'].map((x) => ({ zh: x, en: x })), previewHash: 'mock' },
+      createdAt: run.at, expiresAt,
+    },
+  }]
 }

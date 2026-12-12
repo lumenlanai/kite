@@ -756,6 +756,38 @@ func (s *acpSession) handleRequest(ctx context.Context, req acp.Request) (any, *
 	for i := range p.Options {
 		p.Options[i].Name = secretText(s.id, sanitizeACPText(p.Options[i].Name, 64))
 	}
+	if s.identity.Purpose == wire.SessionPurposeAutomation {
+		// 自动化代答当场给出答案，从不开等待：不计入「批准应答在途」，会话任何时刻都不算卡在审批上。
+		counted = true
+		reqID := "acp:" + p.ToolCall.ToolCallID
+		kind := dshACPToolKind(p.ToolCall.Kind)
+		title := secretText(s.id, sanitizeACPText(p.ToolCall.Title, 120))
+		decision := automationAnswer(kind, p.ToolCall.RawInput, s.profile.ownMCPCall, s.mcpDeclared)
+		if decision == wire.DecisionAllowOnce && chooseACPOption(p.Options, decision) == "" {
+			decision = wire.DecisionDenyOnce
+		}
+		s.mu.Lock()
+		if s.state == dshClosed || s.state == dshCancelling {
+			s.mu.Unlock()
+			return dshCancelledOutcome, nil
+		}
+		if s.waitTaken(reqID) {
+			s.mu.Unlock()
+			return nil, &acp.Error{Code: -32600, Message: "duplicate permission request"}
+		}
+		s.noteWaitDone(reqID)
+		s.rec.add(s.clock.Now(), "permission_auto", map[string]any{
+			"waitId": reqID, "action": kind, "title": title, "decision": decision,
+		})
+		s.mu.Unlock()
+		s.outFrame(wire.TypePermissionAuto, wire.PermissionAuto{
+			ReqID: reqID, SessionID: s.id, Vendor: s.vendor, Action: kind, Command: title, Decision: decision,
+		})
+		if option := chooseACPOption(p.Options, decision); option != "" {
+			return selectOption(option), nil
+		}
+		return dshCancelledOutcome, nil
+	}
 	toolKind := dshACPToolKind(p.ToolCall.Kind)
 	command := sanitizeACPText(p.ToolCall.Title, 512)
 	if len(p.ToolCall.RawInput) > 0 {
@@ -839,6 +871,24 @@ func (s *acpSession) handleRequest(ctx context.Context, req acp.Request) (any, *
 	case <-s.peer.Done():
 		return dshCancelledOutcome, nil
 	}
+}
+
+func automationAnswer(kind string, args json.RawMessage, mcpCall func(json.RawMessage) (string, string, bool), declared []wire.SessionMCPListingServer) wire.Decision {
+	switch kind {
+	case "edit", "delete", "move", "execute", "fetch", "switch_mode":
+		return wire.DecisionDenyOnce
+	case "read", "search", "think":
+		return wire.DecisionAllowOnce
+	}
+	if mcpCall != nil {
+		server, _, ok := mcpCall(args)
+		if ok && slices.ContainsFunc(declared, func(entry wire.SessionMCPListingServer) bool {
+			return entry.Name == server && entry.Source == "kite"
+		}) {
+			return wire.DecisionAllowOnce
+		}
+	}
+	return wire.DecisionDenyOnce
 }
 
 func permissionOptionNames(opts []acpPermissionOption) []map[string]string {
@@ -1140,6 +1190,16 @@ func (s *acpSession) AnswerConv(cmd wire.ConvAnswer) wire.ConvAnswerResult {
 // OpenAsk 开一张非阻塞提问卡。题面通过投影交给 relay 的公共等待存储；
 // 卡不占输入框，不让会话进入「等你」，跨轮保留。
 func (s *acpSession) OpenAsk(waitID, toolCallID, title string, options []dshAskOption, multi bool) error {
+	if s.identity.Purpose == wire.SessionPurposeAutomation {
+		message := secretText(s.id, sanitizeACPText(title, 120))
+		s.rec.add(s.clock.Now(), "permission_auto", map[string]any{
+			"waitId": waitID, "action": "ask", "title": message, "decision": wire.DecisionDenyOnce,
+		})
+		s.outFrame(wire.TypePermissionAuto, wire.PermissionAuto{
+			ReqID: waitID, SessionID: s.id, Vendor: s.vendor, Action: "ask", Command: message, Decision: wire.DecisionDenyOnce,
+		})
+		return errors.New("cancelled")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state == dshClosed {

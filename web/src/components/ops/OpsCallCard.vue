@@ -6,12 +6,14 @@
 // 卡面结构照平台报价卡：来源行、问题、正文、底部有效期 + 按钮；结果用浮层说，不在卡下插提示。
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { t } from '../../i18n'
+import { locale, t, type TParams } from '../../i18n'
 import { toast, toastError } from '../../composables/useToast'
 import { useDecisionsStore } from '../../stores/decisions'
 import { useRouteDialogsStore } from '../../stores/routeDialogs'
 import { OpsApiError, opsApi, opsErrorText } from '../../api/ops'
 import { lt, opsMoney } from '../../util/opsFormat'
+import { botAt } from '../bots/botTime'
+import type { MessageKey } from '../../i18n/messages'
 import type { DecisionView, OpsPreviewItem } from '../../wire/events'
 import { OPS_PATH } from './opsEntry'
 import ServerReleaseDialog from './ServerReleaseDialog.vue'
@@ -26,12 +28,18 @@ const releaseOpen = ref(false)
 
 const variant = computed(() => c.value.kind)
 const isTeam = computed(() => c.value.who.kind === 'member')
+// 自动化在你不在时想做的事：来源行写自动化与那一次运行，卡上多一句说明和「看这次运行」。
+const isAutomation = computed(() => c.value.who.kind === 'automation')
+// 自动化已被删除：服务端不再带那次运行的编号，来源行只写「已删除的自动化」、没有「看这次运行」，卡照常由你处理。
+const deleted = computed(() => isAutomation.value && !c.value.who.runId)
+const ab = (key: string, p?: TParams) => t(key as MessageKey, p)
 const preview = computed(() => c.value.preview)
 const asker = computed(() => {
   const w = c.value.who
   if (w.kind === 'kite') return t('decision.ops.fromKite')
   if (w.kind === 'member') return t('decision.ops.fromMember', { name: w.name, service: c.value.serviceName })
   if (w.kind === 'me') return t('decision.ops.fromMe')
+  if (w.kind === 'automation') return deleted.value ? ab('automations.decide.deleted') : ab('automations.decide.from', { name: w.name, time: w.runAt ? botAt(w.runAt, locale.value) : '' })
   return w.actionName ? `${w.name} · ${w.actionName}` : w.name
 })
 const title = computed(() => lt(preview.value?.summary) || c.value.toolLabel)
@@ -78,7 +86,7 @@ async function answer(yes: boolean) {
     else toastError(opsErrorText(e))
   }
 }
-// 「去连接」：把人带到运维页、打开已选好这家的添加服务弹框；卡本身不放表单。连接成功后运维页会把这张卡结清。
+// 「去连接」：把人带到运维页、打开已选好这家的添加服务弹框；卡本身不放表单。地址里只带卡号（建议的凭据由运维页从卡的内容里取）。连接成功后服务端把这张卡结清。
 function goConnect() {
   routeDialogs.close()
   void router.push({ path: OPS_PATH, query: { connect: c.value.catalogId ?? '', card: props.decision.id } })
@@ -94,6 +102,11 @@ async function keepWaiting() {
     toastError(opsErrorText(e))
   }
 }
+function openRun() {
+  const w = c.value.who
+  routeDialogs.close()
+  void router.push({ path: '/automations', query: { automation: w.botId ?? '', run: w.runId ?? '' } })
+}
 function released() {
   settle(t('decision.ops.done.release', { name: c.value.serviceName }))
 }
@@ -106,6 +119,7 @@ function released() {
     <div class="oc-body">
       <template v-if="variant === 'connect'">
         <p class="oc-txt">{{ t('decision.ops.connect.body', { name: c.serviceName }) }}</p>
+        <p v-if="c.credential" class="oc-why" data-testid="ops-call-suggest">{{ t(c.credential.fit === 'untagged' ? 'decision.ops.connect.suggestUntagged' : 'decision.ops.connect.suggest', { name: c.credential.name }) }}</p>
       </template>
       <template v-else-if="variant === 'checkin_failed'">
         <ul><li v-for="(l, i) in lines" :key="i" :class="{ keep: i === 0 }">{{ l }}</li></ul>
@@ -125,9 +139,11 @@ function released() {
         <p v-if="c.priorUnknown" class="oc-warn" data-testid="ops-call-prior-unknown">{{ t('decision.ops.priorUnknown') }}</p>
         <p v-if="preview?.reason" class="oc-why">{{ t('decision.ops.reason', { reason: preview.reason }) }}</p>
         <p v-if="isTeam" class="oc-why">{{ t('decision.ops.teamNote', { name: c.who.name }) }}</p>
+        <p v-if="isAutomation" class="oc-why" data-testid="ops-call-automation-note">{{ ab('automations.decide.note') }}</p>
       </template>
     </div>
     <div class="oc-foot">
+      <button v-if="isAutomation && !deleted && c.who.runId" type="button" class="oc-link" data-testid="ops-call-open-run" @click="openRun">{{ ab('automations.decide.open') }}</button>
       <span class="oc-faint">{{ settled ? t('decision.ops.settledBy', { name: c.settledBy ?? '' }) : foot }}</span>
       <div v-if="!settled" class="oc-btns">
         <template v-if="variant === 'connect'">
@@ -167,6 +183,8 @@ function released() {
 .oc-foot { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .oc-faint { color: var(--ink-faint); font-size: 12px; }
 .oc-btns { display: flex; gap: 8px; margin-left: auto; }
+.oc-link { border: 0; background: none; padding: 0; color: var(--azure-strong); font: inherit; font-size: 12px; cursor: pointer; }
+.oc-link:hover { text-decoration: underline; }
 .dc-opt { font: inherit; font-size: 12.5px; line-height: 1.4; color: var(--azure-strong); background: var(--azure-wash); border: 1px solid color-mix(in srgb, var(--azure) 30%, transparent); border-radius: 6px; padding: 7px 14px; cursor: pointer; white-space: nowrap; }
 .dc-opt:disabled { opacity: 0.5; cursor: not-allowed; }
 .dc-yes { color: var(--on-accent); background: var(--azure); border-color: var(--azure); font-weight: 600; }

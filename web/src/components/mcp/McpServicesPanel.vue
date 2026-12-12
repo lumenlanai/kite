@@ -14,6 +14,7 @@ import { mcpApi, mcpErrorText } from '../../api/mcpServicesApi'
 import type { MCPLimitsView, MCPServiceView } from '../../api/mcpServices'
 import { useMcpServicesStore } from '../../stores/mcpServices'
 import { useWebCapsStore } from '../../stores/webCaps'
+import { useSettingsUiStore } from '../../stores/settingsUi'
 import { RISK_KEY } from '../../util/opsFormat'
 import { OPS_PATH } from '../ops/opsEntry'
 import { agoText } from '../../util/agoText'
@@ -33,6 +34,7 @@ import { timeText } from './mcpLabels'
 const props = withDefaults(defineProps<{
   /** 深链 `?mcp=<服务 id>`：数据到了就展开所在组、翻到所在页、滚到那一行并展开详情；主动作是「绑定账号」的同时打开绑定弹框。 */
   focusId?: string
+  focusEgress?: boolean
   /** 团队版可登记的归属（组织 / 某团队）；个人版不给，只能登记在我名下。 */
   scopeOptions?: ScopeOption[]
 }>(), { focusId: '', scopeOptions: undefined })
@@ -44,6 +46,7 @@ const TOOLBAR_AT = 8
 const store = useMcpServicesStore()
 store.ensure()
 const caps = useWebCapsStore()
+const settingsUi = useSettingsUiStore()
 void caps.load()
 // 「在运维里看」：路由跳转（面板放在没有路由的环境里时什么都不做）。
 const appRouter = getCurrentInstance()?.appContext.config.globalProperties.$router
@@ -138,10 +141,14 @@ const removing = ref<MCPServiceView | null>(null)
 const limitsOpen = ref(false)
 function runAction(s: MCPServiceView) {
   const a = stateOf(s).action
-  if (a === 'bind') binding.value = s
+  if (a === 'bind' && s.catalogId) {
+    settingsUi.close()
+    void appRouter?.push({ path: OPS_PATH, query: { connect: s.catalogId } })
+  }
+  else if (a === 'bind') binding.value = s
   else if (a === 'settings') editing.value = { mode: 'edit', service: s, focus: stateOf(s).focus }
 }
-const actionLabel = (s: MCPServiceView) => (stateOf(s).action === 'bind' ? t('mcp.btn.connect') : t('mcp.btn.settings'))
+const actionLabel = (s: MCPServiceView) => (stateOf(s).action === 'bind' ? t(s.catalogId ? 'mcp.btn.connectOps' : 'mcp.btn.connect') : t('mcp.btn.settings'))
 
 // 到达每人可登记的服务数上限：「登记服务」置灰，悬停或点按出一个贴附气泡说明；气泡是浮层，出现前后面板不动。
 const limitReached = computed(() => !!store.serviceLimit && store.serviceLimit.used >= store.serviceLimit.max)
@@ -256,7 +263,8 @@ watch(
       open.value = { ...open.value, [id]: true }
       await nextTick()
       root.value?.querySelector(`[data-testid="mcp-row-${id}"]`)?.scrollIntoView({ block: 'center' })
-      if (st.action === 'bind') binding.value = s
+      if (props.focusEgress && s.manageable) editing.value = { mode: 'edit', service: s, focus: 'egress' }
+      else if (st.action === 'bind') runAction(s)
     }
     emit('focused')
   },

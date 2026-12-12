@@ -1,0 +1,112 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { locale } from '../i18n'
+import { dismissToast, useToasts } from '../composables/useToast'
+import type { BotRunView, BotView } from '../wire/events'
+
+// 自动化页（从页面入口驱动，接口替身返回线上同形的视图）：
+//   · 行内暂停：提示走浮层，表格里的行数与内容位置不变；
+//   · 运行记录滚到底，只请求下一页一次，到底后不再请求；
+//   · 删除先取预览（弹框写出运行条数与待决件数），确认时带确认票。
+const h = vi.hoisted(() => ({ query: {} as Record<string, string> }))
+vi.mock('vue-router', () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+  useRoute: () => ({ path: '/automations', get query() { return h.query } }),
+}))
+vi.mock('../api/bots', async (orig) => {
+  const real = await orig<typeof import('../api/bots')>()
+  return {
+    ...real,
+    botsApi: {
+      list: vi.fn(), get: vi.fn(), pause: vi.fn(), resume: vi.fn(), tryRun: vi.fn(), runs: vi.fn(), run: vi.fn(),
+      previewDelete: vi.fn(), confirmDelete: vi.fn(), options: vi.fn(), setTimezone: vi.fn(async () => undefined),
+    },
+  }
+})
+import { botsApi } from '../api/bots'
+import BotsView from './BotsView.vue'
+
+const api = vi.mocked(botsApi)
+const bot: BotView = {
+  botId: 'bot_a', name: '每日汇总', brief: '每天早上写一份五行汇总。', triggers: [{ kind: 'daily', time: '08:30' }], machineId: 'm1', agent: 'claude-code', model: 'Sonnet', workdir: '~/work',
+  offline: 'catch_up', services: [], deliver: { decide: false, notify: true }, limits: { runUsdMicros: 1_000_000, monthUsdMicros: 20_000_000, runMinutes: 30, monthRuns: 0 },
+  state: 'enabled', running: false, nextAt: '2026-12-20T00:30:00Z', monthUsdMicros: 0, monthRuns: 0, costReported: true, waitingConfirms: 0, machineOnline: true, rev: 1,
+  createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z',
+}
+const run = (i: number): BotRunView => ({
+  runId: `r${String(100 - i).padStart(3, '0')}`, botId: 'bot_a', source: 'schedule', state: 'done', attempt: 1, maxAttempts: 3, carrier: 'oneshot', createdAt: new Date(Date.UTC(2026, 11, 11) - i * 86400_000).toISOString(),
+  durationMs: 61_000, costUsdMicros: 120_000, summary: '昨晚全绿。',
+})
+const page1 = Array.from({ length: 12 }, (_, i) => run(i))
+const page2 = Array.from({ length: 5 }, (_, i) => run(12 + i))
+
+function mountView() {
+  return mount(BotsView, { attachTo: document.body, global: { directives: { rail: {} } } })
+}
+beforeEach(() => {
+  setActivePinia(createPinia())
+  locale.value = 'zh'
+  h.query = {}
+  vi.clearAllMocks()
+  api.list.mockResolvedValue([bot])
+  api.options.mockResolvedValue({ machines: [{ machineId: 'm1', name: 'PC-A', online: true, agents: [] }], groups: [], services: [], events: [], timezone: 'Asia/Shanghai' })
+  api.runs.mockImplementation(async (_id, q) => (q?.before ? { runs: page2 } : { runs: page1, next: 'c2' }))
+})
+afterEach(() => {
+  for (const it of [...useToasts().items.value]) dismissToast(it.id)
+  document.body.innerHTML = ''
+})
+
+describe('自动化页', () => {
+  it('行内暂停后行数与表格内容不变，提示走浮层', async () => {
+    api.pause.mockResolvedValue({ ...bot, state: 'paused', rev: 2 })
+    const w = mountView()
+    await flushPromises()
+    const table = () => w.find('[data-testid="bots-table"]')
+    const rows = table().findAll('[role="row"]').length
+    await w.find('[data-testid="bots-pause-bot_a"]').trigger('click')
+    await flushPromises()
+    expect(api.pause).toHaveBeenCalledTimes(1)
+    expect(table().findAll('[role="row"]').length).toBe(rows)
+    expect(table().text()).toContain('已暂停')
+    expect(table().text()).not.toContain('到点不会再跑')
+    expect(useToasts().items.value.map((x) => x.message).join()).toContain('到点不会再跑')
+  })
+
+  it('运行记录滚到底只请求下一页一次，到底后不再请求', async () => {
+    h.query = { automation: 'bot_a' }
+    const w = mountView()
+    await flushPromises()
+    expect(api.runs).toHaveBeenCalledTimes(1)
+    const body = w.find('[data-testid="bot-runs-body"]')
+    expect(body.findAll('[role="row"]')).toHaveLength(12)
+    for (const [k, v] of [['scrollTop', 600], ['clientHeight', 300], ['scrollHeight', 900]] as const) Object.defineProperty(body.element, k, { value: v, configurable: true })
+    await body.trigger('scroll')
+    await body.trigger('scroll')
+    await flushPromises()
+    expect(api.runs).toHaveBeenCalledTimes(2)
+    expect(api.runs).toHaveBeenLastCalledWith('bot_a', { before: 'c2', limit: 12 })
+    expect(body.findAll('[role="row"]')).toHaveLength(17)
+    await body.trigger('scroll')
+    expect(api.runs).toHaveBeenCalledTimes(2)
+  })
+
+  it('删除先取预览并写出条数与待决件数，确认时带确认票', async () => {
+    h.query = { automation: 'bot_a' }
+    api.previewDelete.mockResolvedValue({ name: '每日汇总', runs: 17, pendingConfirms: 1, confirmationToken: 'tok_1' })
+    api.confirmDelete.mockResolvedValue(undefined)
+    const w = mountView()
+    await flushPromises()
+    await w.find('[data-testid="bot-more"]').trigger('click')
+    ;(document.body.querySelector('[data-testid="bot-delete"]') as HTMLElement).click()
+    await flushPromises()
+    expect(api.confirmDelete).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain('17 条运行记录一并清除')
+    expect(document.body.textContent).toContain('还有 1 件事在「等你决定」里')
+    ;(document.body.querySelector('.cd-confirm') as HTMLElement).click()
+    await flushPromises()
+    expect(api.confirmDelete).toHaveBeenCalledExactlyOnceWith('bot_a', 'tok_1')
+  })
+})

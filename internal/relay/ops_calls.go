@@ -157,6 +157,14 @@ func opsDigest(values ...[]byte) string {
 	return hex.EncodeToString(hash.Sum(nil))
 }
 
+// opsBotSessionPrefix 标出自动化提的运维调用：session_id = 前缀 + 运行号，via 照常是 session。
+const opsBotSessionPrefix = "bot:"
+
+// opsBotRunID 是认自动化调用的唯一判据：session_id 带自动化前缀时返回运行号。
+func opsBotRunID(sessionID string) (string, bool) {
+	return strings.CutPrefix(sessionID, opsBotSessionPrefix)
+}
+
 func newOpsCall(member, session, action, via string, args json.RawMessage) opsCall {
 	now := time.Now()
 	return opsCall{
@@ -352,8 +360,15 @@ func (a *App) openOpsCall(ctx context.Context, call opsCall, svc mcpService, too
 	err = a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
 		var id string
 		if call.SessionID != "" {
-			if err := lockOpsSessionTx(ctx, tx, call.SessionID); err != nil {
-				return err
+			if runID, bot := opsBotRunID(call.SessionID); bot {
+				if err := tx.QueryRowContext(ctx, "SELECT run_id FROM kite_bot_runs WHERE owner=? AND run_id=? AND state='running' FOR UPDATE",
+					call.Member, runID).Scan(&id); err != nil {
+					return mcpFailure("bot_not_found", "")
+				}
+			} else {
+				if err := lockOpsSessionTx(ctx, tx, call.SessionID); err != nil {
+					return err
+				}
 			}
 		}
 		if err := tx.QueryRowContext(ctx, "SELECT id FROM mcp_services WHERE id=? FOR UPDATE", call.ServiceID).Scan(&id); err != nil {
@@ -451,6 +466,17 @@ func (a *App) opsCallView(call opsCall, svc mcpService, viewer string) wire.OpsC
 	if svc.Scope != "" && svc.Scope != "user" {
 		view.Who.Kind = "member"
 	}
+	if runID, bot := opsBotRunID(call.SessionID); bot && a.bots != nil {
+		view.Who = wire.OpsActor{Kind: "automation"} // 自动化已删：不带名字与运行号，网页写「已删除的自动化」
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if run, err := a.bots.getRun(ctx, call.Member, runID); err == nil {
+			if bot, err := a.bots.get(ctx, call.Member, run.BotID); err == nil {
+				view.Who.Name, view.Who.BotID, view.Who.RunID = bot.Name, bot.BotID, run.RunID
+				view.Who.RunAt = run.CreatedAt.Format(time.RFC3339Nano)
+			}
+		}
+	}
 	if len(call.Preview) > 0 {
 		_ = json.Unmarshal(call.Preview, &view.Preview)
 		var stored opsStoredPreview
@@ -513,6 +539,8 @@ func opsFailureCode(err error) string {
 		return ""
 	case errors.As(err, &needsYou):
 		return "ops_needs_you"
+	case errors.Is(err, ext.ErrOpsCredentialUnusable):
+		return "ops_credential_unusable"
 	case errors.Is(err, ext.ErrMCPCredentialGone):
 		return "mcp_credential_gone"
 	case errors.Is(err, opsconn.ErrInput), errors.Is(err, opsconn.ErrUnknownTool):
@@ -998,8 +1026,8 @@ func (a *App) sweepOpsCalls(ctx context.Context, startup time.Time) {
 	cutoff := now.Add(-opsRetention).UnixMilli()
 	_ = a.mcp.store.deleteOpsCalls(ctx, "SELECT id FROM ops_calls WHERE created_at_ms<? LIMIT 1000", cutoff)
 	stale, err := a.mcp.store.db.QueryContext(ctx, "SELECT "+mcpServiceColumns+` FROM mcp_services
-		WHERE catalog_id IS NOT NULL AND scope='user' AND created_at_ms<? AND EXISTS
-		(SELECT 1 FROM mcp_bindings WHERE service_id=mcp_services.id AND member=mcp_services.scope_id AND state='pending')
+		WHERE catalog_id IS NOT NULL AND scope='user' AND created_at_ms<? AND NOT EXISTS
+		(SELECT 1 FROM mcp_bindings WHERE service_id=mcp_services.id AND member=mcp_services.scope_id AND state IN ('authorized','expired','revoked'))
 		LIMIT 50`, now.Add(-time.Hour).UnixMilli())
 	services, err := mcpRows(stale, err, scanMCPService)
 	if err == nil {

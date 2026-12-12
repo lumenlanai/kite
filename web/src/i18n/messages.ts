@@ -34,6 +34,7 @@ import { adminRunZh, adminRunEn } from './adminRun'
 import { mcpServicesZh, mcpServicesEn } from './mcpServices'
 import { opsZh, opsEn } from './ops'
 import { groupsZh, groupsEn } from './groups'
+import { automationsZh, automationsEn } from './automations'
 
 export type Locale = 'zh' | 'en'
 
@@ -2238,7 +2239,9 @@ const zh = {
   'install.summary.empty': '这台电脑上还没有可安装的编码工具',
   'install.summary.sep': '，',
   'install.state.notInstalled': '未安装',
-  'install.state.installing': '正在安装… 已下载 {done} / {total}',
+  'install.state.installing': '正在安装… 已下载 {done} / {total}（{pct}%）',
+  'install.state.installingDoneOnly': '正在安装… 已下载 {done}',
+  'install.state.installingComplete': '正在安装… 下载已完成',
   'install.state.installingNoSize': '正在安装…',
   'install.state.installed': '已安装 {version}',
   'install.state.updateAvailable': '可升级到 {version}',
@@ -2463,6 +2466,11 @@ const zh = {
   'tree.upgradeNowAction': '立即更新',
   // 有更新时徽标接管了版本号的位置，当前版本改在这里交代——它仍是判断「这台机器停在哪一版」的依据。
   // ── 电脑更新：状态徽标、详情块、预览→确认对话框（relay 只回码，这里按码查；认不出的码走兜底，不露码）──
+  'dev.update.window': '正在找空档安装 {v}：新消息先排着，后台命令跑完就装，最晚到 {t}。',
+  'dev.update.act.skip': '这次先不装',
+  'dev.update.dlg.titleSkip': '这次先不装 {v}？',
+  'dev.update.dlg.bodySkip': '排着的消息会马上按顺序发出，过一阵子再找空档。',
+  'dev.update.done.skipped': '好的，这次先不装，消息照常发送。',
   'dev.update.badge.held': '有新版本',
   'dev.update.act.latest': '升级到最新版',
   'dev.update.held.note': '自动更新已暂停，这里只更新这一台电脑。',
@@ -3332,6 +3340,7 @@ const zh = {
   'agentQuota.chip.noneShort': '额度 —',
   'agentQuota.chip.unsupported': '无额度信息',
   'agentQuota.chip.unavailable': '额度暂不可用',
+  'agentQuota.chip.unobtainable': '额度无法获取',
   'agentQuota.chip.empty': '无额度信息',
   'agentQuota.chip.staleShort': '可能不是最新',
   'agentQuota.chip.staleLong': '这是较早读到的额度，可能不是最新。',
@@ -3342,6 +3351,7 @@ const zh = {
   'agentQuota.chip.reason.offline': '这台机器现在离线，连上后会自动读取。',
   'agentQuota.chip.reason.upgrade': '这台机器上的云鸢更新后才能显示额度。',
   'agentQuota.chip.reason.unsupported': '这个智能体不提供额度信息。',
+  'agentQuota.chip.reason.accountLogin': '用 grok.com 账号登录 Grok 后才能看到额度；只用 API 密钥时读不到额度。',
   'agentQuota.chip.reason.notLoggedIn': '智能体在这台机器上还没登录，读不到额度。',
   'agentQuota.chip.reason.timeout': '读取额度花的时间太长，稍后再刷新试试。',
   'agentQuota.chip.reason.unavailable': '暂时读不到额度，稍后再刷新试试。',
@@ -4637,6 +4647,7 @@ const zh = {
   ...adminRunZh,
   ...mcpServicesZh,
   ...groupsZh,
+  ...automationsZh,
   ...opsZh,
 } as const
 
@@ -6719,7 +6730,9 @@ const en: Record<keyof typeof zh, string> = {
   'install.summary.empty': 'No coding tools can be installed on this computer yet',
   'install.summary.sep': ', ',
   'install.state.notInstalled': 'Not installed',
-  'install.state.installing': 'Installing… {done} of {total} downloaded',
+  'install.state.installing': 'Installing… {done} of {total} downloaded ({pct}%)',
+  'install.state.installingDoneOnly': 'Installing… {done} downloaded',
+  'install.state.installingComplete': 'Installing… download complete',
   'install.state.installingNoSize': 'Installing…',
   'install.state.installed': 'Installed {version}',
   'install.state.updateAvailable': 'Update to {version} available',
@@ -6936,6 +6949,11 @@ const en: Record<keyof typeof zh, string> = {
   // 动词单词 + 描边样式已经足以说清「这里可以点」，不必把话说满。
   'tree.upgradeNowAction': 'Update',
   // ── Computer updates: status badges, detail block, preview → confirm dialog (the relay returns codes only; unknown codes fall back, never shown) ──
+  'dev.update.window': 'Finding a quiet moment to install {v}: new messages wait until background commands finish, until {t} at the latest.',
+  'dev.update.act.skip': 'Not now',
+  'dev.update.dlg.titleSkip': 'Skip installing {v} for now?',
+  'dev.update.dlg.bodySkip': 'Waiting messages are sent in order right away. It will look for another quiet moment later.',
+  'dev.update.done.skipped': 'OK, skipped for now. Messages send as usual.',
   'dev.update.badge.held': 'New version available',
   'dev.update.act.latest': 'Update to latest',
   'dev.update.held.note': 'Automatic updates are paused. This updates only this computer.',
@@ -7787,6 +7805,7 @@ const en: Record<keyof typeof zh, string> = {
   'agentQuota.chip.noneShort': 'Quota —',
   'agentQuota.chip.unsupported': 'No quota info',
   'agentQuota.chip.unavailable': 'Quota unavailable',
+  'agentQuota.chip.unobtainable': 'Quota unavailable',
   'agentQuota.chip.empty': 'No quota info',
   'agentQuota.chip.staleShort': 'may be out of date',
   'agentQuota.chip.staleLong': 'This was read a while ago and may be out of date.',
@@ -7797,6 +7816,7 @@ const en: Record<keyof typeof zh, string> = {
   'agentQuota.chip.reason.offline': 'This machine is offline. Quota will load when it reconnects.',
   'agentQuota.chip.reason.upgrade': 'Kite on this machine needs an update before it can show quota.',
   'agentQuota.chip.reason.unsupported': 'This agent doesn’t share quota information.',
+  'agentQuota.chip.reason.accountLogin': 'Sign in to Grok with a grok.com account to see quota. Quota can’t be read when Grok only uses an API key.',
   'agentQuota.chip.reason.notLoggedIn': 'This agent isn’t signed in on this machine, so quota can’t be read.',
   'agentQuota.chip.reason.timeout': 'Reading quota took too long. Try refreshing in a moment.',
   'agentQuota.chip.reason.unavailable': 'Quota can’t be read right now. Try refreshing in a moment.',
@@ -9081,6 +9101,7 @@ const en: Record<keyof typeof zh, string> = {
   ...adminRunEn,
   ...mcpServicesEn,
   ...groupsEn,
+  ...automationsEn,
   ...opsEn,
 }
 

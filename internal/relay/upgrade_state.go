@@ -223,6 +223,7 @@ func (a *App) populateMachineUpdateView(m *Machine, now time.Time) {
 	m.UpgradeWaitingSessions = 0
 	m.UpdateState, m.UpdateUnavailable = "", ""
 	m.UpdateHeld = false
+	m.UpdateWindowUntil = nil
 	m.UpdateStateSince, m.UpdateWaitingSince, m.UpdateIdleSessions, m.UpdateScheduledUntil, m.UpdateLastRun = nil, nil, nil, nil, nil
 	a.upgradeWaiting.mu.Lock()
 	if last, ok := a.upgradeWaiting.lastRuns[m.ID]; ok && now.Sub(last.FinishedAt) <= 24*time.Hour && !now.Before(last.FinishedAt) {
@@ -285,6 +286,12 @@ func (a *App) populateMachineUpdateView(m *Machine, now time.Time) {
 			state = "ready"
 		} else {
 			state = "busy"
+		}
+	}
+	if state != "installing" && state != "scheduled" && !m.UpdateHeld {
+		if window := a.upgradeScheduler.activeUpdateWindow(m.ID); window.id != "" && window.target == target {
+			state = "window"
+			m.UpdateWindowUntil = &window.until
 		}
 	}
 	m.UpdateState = state
@@ -471,9 +478,10 @@ func (a *App) refreshMachineUpdateSnapshot(machineID string, now time.Time) bool
 	}
 	changed := current.UpgradeWaitingSessions != m.UpgradeWaitingSessions || current.UpdateState != m.UpdateState || current.UpdateUnavailable != m.UpdateUnavailable ||
 		!reflect.DeepEqual(current.UpdateStateSince, m.UpdateStateSince) || !reflect.DeepEqual(current.UpdateWaitingSince, m.UpdateWaitingSince) ||
-		!reflect.DeepEqual(current.UpdateIdleSessions, m.UpdateIdleSessions) || !reflect.DeepEqual(current.UpdateScheduledUntil, m.UpdateScheduledUntil) || !reflect.DeepEqual(current.UpdateLastRun, m.UpdateLastRun)
+		!reflect.DeepEqual(current.UpdateWindowUntil, m.UpdateWindowUntil) || !reflect.DeepEqual(current.UpdateIdleSessions, m.UpdateIdleSessions) || !reflect.DeepEqual(current.UpdateScheduledUntil, m.UpdateScheduledUntil) || !reflect.DeepEqual(current.UpdateLastRun, m.UpdateLastRun)
 	current.UpgradeWaitingSessions = m.UpgradeWaitingSessions
 	current.UpdateState, current.UpdateUnavailable = m.UpdateState, m.UpdateUnavailable
+	current.UpdateWindowUntil = m.UpdateWindowUntil
 	current.UpdateStateSince, current.UpdateWaitingSince = m.UpdateStateSince, m.UpdateWaitingSince
 	current.UpdateIdleSessions, current.UpdateScheduledUntil, current.UpdateLastRun = m.UpdateIdleSessions, m.UpdateScheduledUntil, m.UpdateLastRun
 	return changed
@@ -489,6 +497,8 @@ func machineUpdateActions(m Machine) []string {
 		return []string{"now"}
 	case "busy":
 		return []string{"now", "when_idle"}
+	case "window":
+		return []string{"now", "skip"}
 	case "scheduled":
 		return []string{"cancel"}
 	case "unavailable":

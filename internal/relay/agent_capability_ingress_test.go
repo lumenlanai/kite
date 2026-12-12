@@ -2,8 +2,11 @@ package relay
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 
@@ -82,4 +85,119 @@ func TestConversationPageCapabilityIngress(t *testing.T) {
 	if converted := agentInfosFromWire(agents, true); !slices.Contains(converted[0].Conversation.Features, page) || legacyFeatures[:2][1] != "" {
 		t.Fatal("legacy projection must clone the features before appending")
 	}
+}
+
+// slowWaitsRepo makes the first wait-table read of one session take delay,
+// standing in for that session's slow database I/O.
+type slowWaitsRepo struct {
+	SessionRepo
+	slow    string
+	delay   time.Duration
+	calls   atomic.Int32
+	entered chan struct{}
+}
+
+func (r *slowWaitsRepo) LoadSessionWaits(sid string) ([]sessionWait, error) {
+	if sid == r.slow && r.calls.Add(1) == 1 {
+		close(r.entered)
+		time.Sleep(r.delay)
+	}
+	return r.SessionRepo.LoadSessionWaits(sid)
+}
+
+// C6: one session's slow relay handling must not delay another session's
+// snapshot reply on the same machine, and its own frames keep their order.
+func TestConvFramesForOneSessionDoNotBlockOtherSessions(t *testing.T) {
+	// A and B hash to different stripes of the 64-way question input lock and
+	// the session write lock (both FNV-1a): a stripe collision would make B wait
+	// for A through that lock and hide the shared lock this test pins down.
+	const actor, machine, slowSID, fastSID = "u-conv-ingress", "m-conv-ingress", "s-ingress-a", "s-ingress-b"
+	app := newTestApp()
+	dc := seedOwnedMachine(app, actor, machine, slowSID)
+	mustStartLegacySessionFixture(app.sessions, wire.SessionStarted{
+		SessionID: fastSID, MachineID: machine, Agent: "claude", Vendor: "claude-code", Workspace: "~/work",
+	})
+	if app.questionInputLock(slowSID) == app.questionInputLock(fastSID) || app.sessions.sessionWriteLock(slowSID) == app.sessions.sessionWriteLock(fastSID) {
+		t.Fatal("fixture session IDs share a lock stripe")
+	}
+	repo := &slowWaitsRepo{SessionRepo: app.sessions.repo, slow: slowSID, delay: 2 * time.Second, entered: make(chan struct{})}
+	app.sessions.repo = repo
+	web := fakeWebConn(actor, false)
+	web.setConvWatch([]string{slowSID})
+	app.hub.addWeb(web)
+	t.Cleanup(func() { app.hub.removeWeb(web) })
+
+	encode := func(f wire.Frame) []byte {
+		raw, err := json.Marshal(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	var slowFrames [][]byte
+	for i := 1; i <= 3; i++ {
+		item := wire.ConvItem{ID: fmt.Sprintf("a-%d", i), Seq: int64(i), Kind: wire.ConvKindText}
+		slowFrames = append(slowFrames, encode(mustFrame(t, wire.TypeConvEvent, wire.ConvDelta{SessionID: slowSID, Epoch: "e-a", Rev: int64(i), Op: "upsert", Item: &item})))
+	}
+	// The read loop is a single goroutine: frames arrive one after another.
+	go func() {
+		for _, raw := range slowFrames {
+			app.dispatchCurrentDaemonMessage(machine, dc, websocket.TextMessage, raw)
+		}
+	}()
+	select {
+	case <-repo.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("slow session frame never reached the wait table")
+	}
+
+	waiter := newMCPConvWaiter(actor)
+	request := wire.ConvSnapshotRequest{SessionID: fastSID, RequestID: "fast", Limit: 60}
+	app.requestConversationSnapshot(machine, waiter, request)
+	var sent wire.ConvSnapshotRequest
+	select {
+	case msg := <-dc.send:
+		if msg.json.Type != wire.TypeConvSnapshotRequest || msg.json.Decode(&sent) != nil || sent.SessionID != fastSID {
+			t.Fatalf("missing daemon request: %+v", msg.json)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing daemon request")
+	}
+	reply := encode(mustFrame(t, wire.TypeConvSnapshot, wire.ConvSnapshot{
+		SessionID: fastSID, RequestID: sent.RequestID, Epoch: "e-b", Rev: 1,
+		Support: wire.ConvSupport{Supported: true}, Items: []wire.ConvItem{{ID: "b-1", Seq: 1, Kind: wire.ConvKindText}},
+	}))
+	start := time.Now()
+	go app.dispatchCurrentDaemonMessage(machine, dc, websocket.TextMessage, reply)
+	select {
+	case frame := <-waiter.ch:
+		var snapshot wire.ConvSnapshot
+		if frame.Type != wire.TypeConvSnapshot || frame.Decode(&snapshot) != nil || snapshot.RequestID != request.RequestID {
+			t.Fatalf("unexpected snapshot reply: %+v", frame)
+		}
+	case <-time.After(300 * time.Millisecond):
+		t.Fatalf("session B snapshot blocked behind session A for more than 300ms")
+	}
+	if elapsed := time.Since(start); elapsed > 300*time.Millisecond {
+		t.Fatalf("session B snapshot took %v", elapsed)
+	}
+
+	var got []string
+	deadline := time.After(5 * time.Second)
+	for len(got) < 3 {
+		select {
+		case msg := <-web.send:
+			if msg.json.Type != wire.TypeConvEvent {
+				continue
+			}
+			var delta wire.ConvDelta
+			if msg.json.Decode(&delta) != nil || delta.SessionID != slowSID || delta.Item == nil {
+				t.Fatalf("unexpected conversation event: %+v", msg.json)
+			}
+			got = append(got, delta.Item.ID)
+		case <-deadline:
+			t.Fatalf("session A broadcasts = %v, want 3 frames", got)
+		}
+	}
+	mcpCheck.Equal(t, []string{"a-1", "a-2", "a-3"}, got)
 }

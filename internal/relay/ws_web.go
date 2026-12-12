@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -87,6 +86,7 @@ func (a *App) handleWebConnect(c *gin.Context) {
 	conn.agentRuntimeView = webWantsAgentRuntime(c)
 	// 网页传入 sessionPaging=1 时接收精简快照。未传入的客户端（如旧网页和手机应用）接收完整会话列表。
 	conn.sessionPaging = webWantsSessionPaging(c)
+	conn.fleetDelta = a.cfg.FleetDelta && webWantsFleetDelta(c)
 	// 端到端流控声明：web 带 termAck=1 即启用在途封顶能力（该会话收到首个 term.ack
 	// 才真正封顶）；未带 / 上限配 ≤0 → 全量转发（旧 web 零回归）。
 	if webWantsTermAck(c) {
@@ -95,7 +95,8 @@ func (a *App) handleWebConnect(c *gin.Context) {
 	conn.prepareRead()
 	// 记下这条连接的已验签身份，供多租定向广播 / 快照过滤。
 	conn.actor = actor
-	conn.groupsCap = c.Query("groups") == "1" || slices.Contains(strings.Split(c.Query("caps"), ","), "groups")
+	conn.groupsCap = webWantsCap(c, wire.CapGroupsV1)
+	conn.botsCap = botsEnabled() && webWantsCap(c, wire.CapBotsV1)
 	conn.notifyRules = a.noticeRules
 	conn.notifySessionCategory = wantsSessionNotifications(c)
 	// 待看记录的 decision.updated 帧只发给声明了 caps=decision-kinds 的网页（旧标签页看不懂 kind=view 的帧，会画出问题为空的怪卡）。
@@ -276,8 +277,12 @@ func (a *App) handleAdminWebFrame(ctx context.Context, id Identity, conn *wsConn
 
 // wantsDecisionKinds 报告 web 连接是否声明认得待看记录（query caps 里含 decision-kinds，逗号分隔）。
 func wantsDecisionKinds(c *gin.Context) bool {
+	return webWantsCap(c, "decision-kinds")
+}
+
+func webWantsCap(c *gin.Context, name string) bool {
 	for _, v := range strings.Split(c.Query("caps"), ",") {
-		if strings.TrimSpace(v) == "decision-kinds" {
+		if strings.TrimSpace(v) == name {
 			return true
 		}
 	}
@@ -287,6 +292,11 @@ func wantsDecisionKinds(c *gin.Context) bool {
 // webWantsSessionPaging 报告 web 连接是否声明会话分页能力：query sessionPaging=1/true。
 func webWantsSessionPaging(c *gin.Context) bool {
 	v := strings.TrimSpace(c.Query("sessionPaging"))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+func webWantsFleetDelta(c *gin.Context) bool {
+	v := strings.TrimSpace(c.Query("fleetDelta"))
 	return v == "1" || strings.EqualFold(v, "true")
 }
 
