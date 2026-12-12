@@ -204,9 +204,15 @@ export const mockMachines = [
   { value: 'PC-B', label: 'PC-B', online: true },
   { value: 'MAC', label: 'MacBook', online: false },
 ]
-export const mockAgents = [
-  { value: 'claude', label: 'Claude Code', cost: true },
-  { value: 'codex', label: 'Codex', cost: false },
+// 可选智能体 = 那台电脑上装了、云鸢能派无人值守调用的家（与发起会话同一份清单）；能力按家不同，做不到就如实写。
+// files：strict 只看不改有保证 / best 尽量只看不改 / none 可能会改；tools：能不能用云鸢与外部服务；models：null = 只能用这家的默认模型。
+export type FilesCap = 'strict' | 'best' | 'none'
+export const mockAgents: { value: string; label: string; cost: boolean; files: FilesCap; tools: boolean; models: string[] | null }[] = [
+  { value: 'claude', label: 'Claude Code', cost: true, files: 'best', tools: true, models: ['Opus', 'Sonnet', 'Haiku'] },
+  { value: 'codex', label: 'Codex', cost: false, files: 'strict', tools: true, models: ['GPT-5.5', 'GPT-5.5 mini'] },
+  { value: 'qwen', label: 'Qwen Code', cost: false, files: 'best', tools: false, models: null },
+  { value: 'deepseek', label: 'DeepSeek', cost: false, files: 'best', tools: false, models: ['deepseek-chat', 'deepseek-reasoner'] },
+  { value: 'opencode', label: 'OpenCode', cost: false, files: 'none', tools: false, models: null },
 ]
 export const mockGroups = () => (en() ? ['Release on-call', 'Product review'] : ['发布值班', '产品评审'])
 export const mockServices = () => [

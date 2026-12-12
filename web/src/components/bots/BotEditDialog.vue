@@ -33,6 +33,15 @@ watch(() => props.open, (open) => {
 const creating = computed(() => !props.bot)
 const agentCost = computed(() => mockAgents.find((a) => a.value === form.value.agent)?.cost ?? false)
 const agentName = computed(() => mockAgents.find((a) => a.value === form.value.agent)?.label ?? form.value.agent)
+const agentRow = computed(() => mockAgents.find((a) => a.value === form.value.agent) ?? mockAgents[0])
+// 这家能做到什么：一行说完，做不到的如实写（不拦着不让选）
+const capLine = computed(() => {
+  const r = agentRow.value
+  const parts = [b(`automations.cap.files.${r.files}`)]
+  if (!r.tools) parts.push(b('automations.cap.tools.none'))
+  if (!r.cost) parts.push(b('automations.cap.cost.none'))
+  return parts.join(locale.value === 'zh' ? '；' : '. ') + (locale.value === 'zh' ? '。' : '.')
+})
 const kindOptions = KINDS.map((k) => ({ value: k, label: b(`automations.form.kind.${k}`) }))
 const eventOptions = EVENTS.map((e) => ({ value: e, label: b(`automations.trig.ev.${e}`, { scope: e === 'group_mention' ? '…' : b('automations.trig.scope.anySession') }) }))
 const scopeOptions = (ev?: EventKind) => (ev === 'group_mention'
@@ -41,7 +50,8 @@ const scopeOptions = (ev?: EventKind) => (ev === 'group_mention'
 const groupOptions = computed(() => mockGroups().map((g) => ({ value: g, label: g })))
 const machineOptions = mockMachines.map((m) => ({ value: m.value, label: m.label, sub: m.online ? '' : b('automations.summary.offline', { machine: m.label }) }))
 const agentOptions = mockAgents.map((a) => ({ value: a.value, label: a.label }))
-const modelOptions = computed(() => (form.value.agent === 'codex' ? ['GPT-5.5', 'GPT-5.5 mini'] : ['Opus', 'Sonnet', 'Haiku']).map((m) => ({ value: m, label: m })))
+const modelOptions = computed(() => (agentRow.value.models ?? ['']).map((m) => ({ value: m, label: m || b('automations.form.modelDefault') })))
+watch(() => form.value.agent, () => { if (!modelOptions.value.some((o) => o.value === form.value.model)) form.value.model = modelOptions.value[0].value })
 
 function setKind(i: number, kind: string) {
   const k = kind as TriggerKind
@@ -111,10 +121,10 @@ function save() {
         <div class="bf-grid">
           <label class="bf-field"><span class="bf-sub">{{ b('automations.form.machine') }}</span><KSelect v-model="form.machineId" :options="machineOptions" variant="field" :label="b('automations.form.machine')" /></label>
           <label class="bf-field"><span class="bf-sub">{{ b('automations.form.agent') }}</span><KSelect v-model="form.agent" :options="agentOptions" variant="field" :label="b('automations.form.agent')" /></label>
-          <label class="bf-field"><span class="bf-sub">{{ b('automations.form.model') }}</span><KSelect v-model="form.model" :options="modelOptions" variant="field" :label="b('automations.form.model')" /></label>
+          <label class="bf-field"><span class="bf-sub">{{ b('automations.form.model') }}</span><KSelect v-model="form.model" :options="modelOptions" variant="field" :disabled="!agentRow.models" :label="b('automations.form.model')" /></label>
           <label class="bf-field"><span class="bf-sub">{{ b('automations.form.folder') }}</span><input v-model="form.folder" class="bf-input" /></label>
         </div>
-        <span class="bf-hint">{{ b('automations.form.agentHint') }}</span>
+        <span class="bf-hint" data-testid="bot-form-cap">{{ capLine }}</span>
         <div class="bf-radio" role="radiogroup" :aria-label="b('automations.form.offline')">
           <span class="bf-sub">{{ b('automations.form.offline') }}</span>
           <label><input v-model="form.onMissed" type="radio" value="skip" /> {{ b('automations.form.offline.skip') }}</label>
@@ -128,15 +138,16 @@ function save() {
         <ul class="bf-rules">
           <li><span class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ b('automations.form.can.read') }}</li>
           <li><span class="wb-ico" style="--src: url(/icons/wb/decide.svg)" aria-hidden="true"></span>{{ b('automations.form.can.write') }}</li>
-          <li><span class="wb-ico" style="--src: url(/icons/wb/eye.svg)" aria-hidden="true"></span>{{ b('automations.form.can.files') }}</li>
+          <li><span class="wb-ico" :style="{ '--src': agentRow.files === 'none' ? 'url(/icons/wb/decide.svg)' : 'url(/icons/wb/eye.svg)' }" aria-hidden="true"></span>{{ b(`automations.cap.files.${agentRow.files}`) }}</li>
         </ul>
         <span class="bf-sub">{{ b('automations.form.services') }}</span>
         <div class="bf-checks">
           <label v-for="s in mockServices()" :key="s.value" :class="{ fixed: s.fixed }">
-            <input type="checkbox" :checked="s.fixed || form.services.includes(s.value)" :disabled="s.fixed" @change="toggleService(s.value)" />
-            {{ s.label }}<small v-if="s.fixed">{{ b('automations.form.serviceFixed') }}</small>
+            <input type="checkbox" :checked="agentRow.tools && (s.fixed || form.services.includes(s.value))" :disabled="s.fixed || !agentRow.tools" @change="toggleService(s.value)" />
+            {{ s.label }}<small v-if="s.fixed && agentRow.tools">{{ b('automations.form.serviceFixed') }}</small>
           </label>
         </div>
+        <span class="bf-hint">{{ agentRow.tools ? b('automations.form.servicesHint') : b('automations.form.servicesOff') }}</span>
       </section>
 
       <section class="bf-sec">

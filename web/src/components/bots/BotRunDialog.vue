@@ -6,11 +6,18 @@ import GroupModal from '../groups/GroupModal.vue'
 import { botAt } from './botTime'
 import { locale, t, type TParams } from '../../i18n'
 import type { MessageKey } from '../../i18n/messages'
-import type { BotRunView, BotView } from './botsMock'
+import { mockAgents, type BotRunView, type BotView } from './botsMock'
+import { toast } from '../../composables/useToast'
 
 const b = (key: string, p?: TParams) => t(key as MessageKey, p)
 const props = defineProps<{ run: BotRunView | null; bot: BotView | null }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
+// 接着问：在同一台电脑上用同一个智能体新开一条普通会话，带上这次的要求与结果（预览里只弹提示）
+function followUp() {
+  if (!props.bot) return
+  toast(b('automations.toast.followUp', { machine: props.bot.machineName, agent: mockAgents.find((a) => a.value === props.bot!.agent)?.label ?? props.bot.agent }))
+  emit('close')
+}
 
 const at = computed(() => (props.run ? botAt(props.run.at, locale.value) : ''))
 const dur = computed(() => {
@@ -76,6 +83,7 @@ const inGroup = computed(() => !!props.run?.summary && !!props.bot?.deliver.grou
       </section>
     </div>
     <template #actions>
+      <button type="button" class="wb-btn" data-testid="bot-run-followup" @click="followUp">{{ b('automations.runDlg.followUp') }}</button>
       <button type="button" class="wb-btn" @click="emit('close')">{{ b('automations.runDlg.close') }}</button>
     </template>
   </GroupModal>
