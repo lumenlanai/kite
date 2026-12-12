@@ -151,9 +151,13 @@ type decisionViewPage = ext.DecisionViewPage
 type decisionView = ext.DecisionView
 
 func (a *App) decisionViewOf(d AgentDecision) decisionView {
+	sessionID := d.SessionID
+	if _, bot := opsBotRunID(sessionID); bot {
+		sessionID = "" // 自动化提的运维卡：来源由卡上的自动化与运行给出，不指向会话
+	}
 	v := decisionView{
 		ID: d.ID, Kind: decisionKindAsk, Status: d.Status, Question: d.Question, Options: d.Options, Context: d.Context,
-		SessionID: d.SessionID, TaskID: d.TaskID, MachineID: d.MachineID, CreatedAt: d.CreatedAt, ExpiresAt: d.ExpiresAt,
+		SessionID: sessionID, TaskID: d.TaskID, MachineID: d.MachineID, CreatedAt: d.CreatedAt, ExpiresAt: d.ExpiresAt,
 	}
 	if strings.HasPrefix(d.ID, "bk_") {
 		v.Kind = "bot_result"
@@ -217,7 +221,7 @@ func (a *App) decisionViewOf(d AgentDecision) decisionView {
 	} else {
 		v.Asker = decisionAsker{Kind: "session", Name: d.AskerName}
 	}
-	if s, ok := a.sessions.Get(d.SessionID); ok && d.SessionID != "" {
+	if s, ok := a.sessions.Get(sessionID); ok && sessionID != "" {
 		s = a.withDisplayTitle(s)
 		v.SessionTitle = strings.TrimSpace(s.Title)
 		v.Goal = s.Goal
@@ -377,7 +381,7 @@ func (a *App) finishDecision(ctx context.Context, owner, id, status, answer, by,
 	if status == decisionAnswered {
 		resolvedStatus = wire.ReviewStatusAnswered
 	}
-	if d.SessionID != "" {
+	if _, bot := opsBotRunID(d.SessionID); d.SessionID != "" && !bot {
 		a.streamToWeb(d.SessionID, wire.TypeReviewResolved, wire.ReviewResolved{
 			ReqID: d.ID, SessionID: d.SessionID, Status: resolvedStatus, Answer: d.Answer,
 		})
@@ -794,6 +798,11 @@ func (a *App) emitDecisionEvent(owner string, d AgentDecision, kind string) {
 		detail["answeredBy"] = d.ResolvedBy
 	}
 	var sess *Session
+	if _, bot := opsBotRunID(d.SessionID); bot {
+		// 自动化提的运维卡：会话号位上是运行号，不是会话，按账号级事件记。
+		a.emitLoopEvent(owner, kind, nil, d.ID, d.AskerCredential, detail, kind+":"+d.ID)
+		return
+	}
 	if s, ok := a.sessions.Get(d.SessionID); ok && d.SessionID != "" {
 		sess = &s
 	}

@@ -261,6 +261,7 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 			stored, err := app.opsCalls().get(t.Context(), result.Structured.CallID)
 			mcpCheck.NoError(t, err)
 			mcpCheck.Equal(t, "bot:"+r.RunID, stored.SessionID)
+			mcpCheck.Equal(t, "session", stored.Via)
 			mcpCheck.Equal(t, "automation", app.opsCallView(stored, mcpService{}, owner).Who.Kind)
 			upstream.mu.Lock()
 			mcpCheck.Equal(t, before, upstream.callAttempts)

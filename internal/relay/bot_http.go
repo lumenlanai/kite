@@ -531,8 +531,8 @@ func (a *App) botCounts(ctx context.Context, owner, botID string) (int, int, err
 		return runs, waiting, err
 	}
 	err = a.bots.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ops_calls AS calls
-		JOIN kite_bot_runs AS runs ON calls.session_id=CONCAT('bot:',runs.run_id) AND calls.member=runs.owner
-		WHERE runs.owner=? AND runs.bot_id=? AND calls.via='bot' AND calls.status='awaiting_confirmation' AND calls.expires_at_ms>?`, owner, botID, a.botNow().UnixMilli()).Scan(&waiting)
+		JOIN kite_bot_runs AS runs ON calls.session_id=CONCAT(?,runs.run_id) AND calls.member=runs.owner
+		WHERE runs.owner=? AND runs.bot_id=? AND calls.status='awaiting_confirmation' AND calls.expires_at_ms>?`, opsBotSessionPrefix, owner, botID, a.botNow().UnixMilli()).Scan(&waiting)
 	return runs, waiting, err
 }
 
@@ -554,7 +554,7 @@ func (a *App) botRunConfirms(ctx context.Context, owner, runID string) ([]wire.B
 		return view, err
 	}, `SELECT COALESCE(decision.decision_id,calls.id),calls.risk,calls.tool,calls.status FROM ops_calls AS calls
 		JOIN ops_call_decisions AS decision ON decision.call_id=calls.id AND decision.approver=?
-		WHERE calls.member=? AND calls.session_id=? AND calls.via='bot' ORDER BY calls.created_at_ms,calls.id`, owner, owner, "bot:"+runID)
+		WHERE calls.member=? AND calls.session_id=? ORDER BY calls.created_at_ms,calls.id`, owner, owner, opsBotSessionPrefix+runID)
 	return rows, err
 }
 

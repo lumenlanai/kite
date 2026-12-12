@@ -42,7 +42,7 @@ func (a *App) mcpSessionFor(ctx context.Context, origin, sessionID string) (mcpS
 		if err != nil {
 			return mcpSessionIdentity{}, mcpFailure(sessiontools.CodeBotNotFound, "")
 		}
-		return mcpSessionIdentity{member: caller.owner, via: "bot", botRunID: caller.runID, botServices: bot.Services,
+		return mcpSessionIdentity{member: caller.owner, botRunID: caller.runID, botServices: bot.Services,
 			en: a.accountAgentLocale(caller.owner) == agenttext.EN}, nil
 	}
 	if strings.HasPrefix(sessionID, headlessLeadReqPrefix) {
@@ -211,7 +211,7 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 	var call opsCall
 	ops := a.opsEnabled()
 	if identity.botRunID != "" {
-		session = "bot:" + identity.botRunID
+		session = opsBotSessionPrefix + identity.botRunID
 	}
 	if ops {
 		via := identity.via
