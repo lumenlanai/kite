@@ -41,7 +41,3 @@ CREATE TABLE IF NOT EXISTS kite_bot_runs (
   KEY run_bot_event_ref (bot_id, event, source_ref, created_at),
   KEY run_session (session_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-
--- 自动化发起的运维调用按 via='bot' 记账。
-ALTER TABLE ops_calls
-  MODIFY COLUMN via ENUM('session','web','external','team_member','internal','bot') NOT NULL;
