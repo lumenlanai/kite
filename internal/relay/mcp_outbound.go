@@ -22,6 +22,7 @@ import (
 
 	"golang.org/x/net/idna"
 
+	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/lib/dialpolicy"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -38,6 +39,19 @@ type mcpOutbound struct {
 type mcpPrivateScopeError struct{ allowed []string }
 
 func (*mcpPrivateScopeError) Error() string { return "mcp_endpoint_private_scope" }
+
+type mcpEgressNotAllowedError struct {
+	target netip.AddrPort
+	dialer ext.MCPUpstreamDialer
+}
+
+func (*mcpEgressNotAllowedError) Error() string { return ext.ErrMCPEgressNotAllowed.Error() }
+
+func (e *mcpEgressNotAllowedError) problem(code, field string) mcpError {
+	return mcpError{code: code, field: field, target: e.target.String(), guidance: func(en bool) string {
+		return e.dialer.MCPEgressGuidance(e.target, en)
+	}}
+}
 
 type mcpOutboundRouteKey struct{}
 
@@ -110,7 +124,7 @@ func (t *mcpScopeTransport) serviceTransport(base *http.Transport, route mcpOutb
 	return transport, nil
 }
 
-func newMCPOutbound(policy func(string) func(netip.Addr) bool, elsewhere func(string, netip.Addr) []string) *mcpOutbound {
+func newMCPOutbound(policy func(string) func(netip.Addr) bool, elsewhere func(string, netip.Addr) []string, upstream ext.MCPUpstreamDialer) *mcpOutbound {
 	// Each policy has its own connection pool. A request must never reuse a
 	// connection established under a different scope's policy.
 	transports := &mcpScopeTransport{base: make(map[string]*http.Transport)}
@@ -127,21 +141,20 @@ func newMCPOutbound(policy func(string) func(netip.Addr) bool, elsewhere func(st
 				if err != nil {
 					return errMCPUpstreamDenied
 				}
-				ip = ip.WithZone("").Unmap()
-				if !allowed(ip) {
-					if elsewhere != nil {
-						if scopes := elsewhere(scope, ip); len(scopes) != 0 {
-							return &mcpPrivateScopeError{allowed: scopes}
-						}
-					}
-					return errMCPUpstreamDenied
-				}
-				return nil
+				return checkMCPDialIP(scope, ip, allowed, elsewhere)
 			},
+		}
+		dialContext := dial.DialContext
+		if upstream != nil {
+			dialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+				return dialMCPUpstream(ctx, network, address, upstream, func(ip netip.Addr) error {
+					return checkMCPDialIP(scope, ip, allowed, elsewhere)
+				})
+			}
 		}
 		transports.base[scope] = &http.Transport{
 			Proxy:                  nil,
-			DialContext:            dial.DialContext,
+			DialContext:            dialContext,
 			ForceAttemptHTTP2:      true,
 			IdleConnTimeout:        90 * time.Second,
 			TLSHandshakeTimeout:    5 * time.Second,
@@ -157,6 +170,75 @@ func newMCPOutbound(policy func(string) func(netip.Addr) bool, elsewhere func(st
 			return http.ErrUseLastResponse
 		},
 	}}
+}
+
+func checkMCPDialIP(scope string, ip netip.Addr, allowed func(netip.Addr) bool, elsewhere func(string, netip.Addr) []string) error {
+	ip = ip.WithZone("").Unmap()
+	if allowed(ip) {
+		return nil
+	}
+	if elsewhere != nil {
+		if scopes := elsewhere(scope, ip); len(scopes) != 0 {
+			return &mcpPrivateScopeError{allowed: scopes}
+		}
+	}
+	return errMCPUpstreamDenied
+}
+
+func dialMCPUpstream(ctx context.Context, network, address string, dialer ext.MCPUpstreamDialer, checkIP func(netip.Addr) error) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	host, portText, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, errMCPUpstreamDenied
+	}
+	port, err := strconv.ParseUint(portText, 10, 16)
+	if err != nil || port == 0 {
+		return nil, errMCPUpstreamDenied
+	}
+	ips := []netip.Addr{}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ips = append(ips, ip)
+	} else {
+		ips, err = net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var policyErr, dialErr error
+	var refused *mcpEgressNotAllowedError
+	for _, ip := range ips {
+		ip = ip.WithZone("").Unmap()
+		if network == "tcp4" && !ip.Is4() || network == "tcp6" && !ip.Is6() {
+			continue
+		}
+		if err := checkIP(ip); err != nil {
+			if policyErr == nil {
+				policyErr = err
+			}
+			continue
+		}
+		target := netip.AddrPortFrom(ip, uint16(port))
+		conn, err := dialer.DialMCPUpstream(ctx, target)
+		switch {
+		case err == nil:
+			return conn, nil
+		case errors.Is(err, ext.ErrMCPEgressNotAllowed):
+			refused = &mcpEgressNotAllowedError{target: target, dialer: dialer}
+		case dialErr == nil:
+			dialErr = err
+		}
+	}
+	switch {
+	case dialErr != nil:
+		return nil, dialErr
+	case refused != nil:
+		return nil, refused
+	case policyErr != nil:
+		return nil, policyErr
+	default:
+		return nil, errMCPUpstreamDenied
+	}
 }
 
 type mcpEgress struct {
