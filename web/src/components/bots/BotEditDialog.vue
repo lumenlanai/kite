@@ -1,45 +1,88 @@
 <script setup lang="ts">
-// 新建 / 编辑机器人：一律弹框，不插进页面。弹框定高，只有表单区一处滚动。
+// 新建 / 编辑自动化：一律弹框，不插进页面。弹框定高，只有表单区一处滚动。
 // 七段：名字 → 要它做什么 → 什么时候跑 → 在哪跑（含电脑不在线时）→ 它能做什么 → 结果交给 → 花费上限。
+// 电脑、智能体、模型、服务、群都来自 /v1/bots/options（智能体按所选电脑上报的清单）；能力行、模型下拉、「能用的服务」按所选智能体的 agentCap 写。
 import { computed, ref, watch } from 'vue'
 import GroupModal from '../groups/GroupModal.vue'
 import KSelect from '../ui/KSelect.vue'
-import { locale, t, type TParams } from '../../i18n'
+import { toastError } from '../../composables/useToast'
+import { locale } from '../../i18n'
+import { botErrorText, type BotInput, type BotOptionAgent } from '../../api/bots'
+import { useBotsStore } from '../../stores/bots'
+import type { BotEventName, BotTrigger, BotTriggerKind, BotView } from '../../wire/events'
 import { botZone } from './botTime'
-import type { MessageKey } from '../../i18n/messages'
-import { mockAgents, mockGroups, mockMachines, mockServices, type BotTrigger, type BotView, type EventKind, type TriggerKind } from './botsMock'
+import { b } from './botText'
 
-const b = (key: string, p?: TParams) => t(key as MessageKey, p)
 const props = defineProps<{ open: boolean; bot: BotView | null }>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'saved', bot: BotView, created: boolean): void }>()
+const st = useBotsStore()
 
-const EVENTS: EventKind[] = ['group_mention', 'session_waiting', 'session_ended', 'review_requested', 'ci_failed', 'session_stalled']
 const KINDS: TriggerKind[] = ['daily', 'weekly', 'interval', 'once', 'event']
-const blank = (): BotView => ({
-  id: `bot_${Math.random().toString(36).slice(2, 8)}`, name: '', brief: '', triggers: [{ kind: 'daily', time: '09:00' }],
-  machineId: 'PC-A', machineName: 'PC-A', machineOnline: true, agent: 'claude', model: 'Sonnet', folder: '~/work',
-  onMissed: 'catch_up', services: ['kite'], deliver: { decide: false, notify: true },
-  costReported: true, perRunUsd: 1, monthlyUsd: 20, monthUsd: 0, perRunMinutes: 30, monthlyRuns: 60, monthRuns: 0,
-  state: 'enabled', running: false, waitingConfirms: 0,
-})
-const form = ref<BotView>(blank())
-const deliverGroup = ref(false)
+type TriggerKind = BotTriggerKind
+/** 表单里的一条触发：各种触发的输入框共用这一份，保存时再折成接口的形状。 */
+interface FTrigger { kind: TriggerKind; time: string; days: number[]; hours: number; date: string; event: BotEventName; scope: string }
+const tomorrow = () => new Date(Date.now() + 86400_000).toISOString().slice(0, 10)
+const blankTrigger = (kind: TriggerKind = 'daily'): FTrigger => ({ kind, time: '09:00', days: [1], hours: 4, date: tomorrow(), event: 'session_waiting', scope: '' })
+function fromWire(x: BotTrigger): FTrigger {
+  return { ...blankTrigger(x.kind), time: x.time ?? '09:00', days: x.weekdays ?? [1], hours: Math.max(1, Math.round((x.everyMinutes ?? 240) / 60)), date: (x.at ?? '').slice(0, 10) || tomorrow(), event: x.event ?? 'session_waiting', scope: x.groupId ?? x.taskId ?? '' }
+}
+function toWire(x: FTrigger): BotTrigger {
+  switch (x.kind) {
+    case 'daily': return { kind: 'daily', time: x.time }
+    case 'weekly': return { kind: 'weekly', time: x.time, weekdays: x.days }
+    case 'interval': return { kind: 'interval', everyMinutes: Math.min(24, Math.max(1, x.hours)) * 60 }
+    case 'once': return { kind: 'once', at: `${x.date}T${x.time}` }
+    default: return x.event === 'group_mention' ? { kind: 'event', event: x.event, groupId: x.scope } : { kind: 'event', event: x.event, ...(x.scope ? { taskId: x.scope } : {}) }
+  }
+}
+
+interface Form {
+  name: string; brief: string; triggers: FTrigger[]; machineId: string; agent: string; model: string; workdir: string; offline: 'skip' | 'catch_up'
+  services: string[]; deliverGroup: boolean; groupId: string; decide: boolean; notify: boolean
+  runUsd: number; monthUsd: number; runMinutes: number; monthRuns: number
+}
+const machines = computed(() => st.options?.machines ?? [])
+function blank(): Form {
+  const m = machines.value.find((x) => x.online) ?? machines.value[0]
+  const a = m?.agents[0]
+  return {
+    name: '', brief: '', triggers: [blankTrigger()], machineId: m?.machineId ?? '', agent: a?.agent ?? '', model: a?.cap.model ? (a.models[0] ?? '') : '', workdir: '~', offline: 'catch_up',
+    services: [], deliverGroup: false, groupId: st.options?.groups[0]?.groupId ?? '', decide: false, notify: true, runUsd: 1, monthUsd: 20, runMinutes: 30, monthRuns: 60,
+  }
+}
+function fromBot(x: BotView): Form {
+  return {
+    name: x.name, brief: x.brief, triggers: x.triggers.map(fromWire), machineId: x.machineId, agent: x.agent, model: x.model ?? '', workdir: x.workdir, offline: x.offline, services: [...x.services],
+    deliverGroup: !!x.deliver.groupId, groupId: x.deliver.groupId ?? st.options?.groups[0]?.groupId ?? '', decide: x.deliver.decide, notify: x.deliver.notify,
+    runUsd: x.limits.runUsdMicros / 1e6 || 1, monthUsd: x.limits.monthUsdMicros / 1e6 || 20, runMinutes: x.limits.runMinutes || 30, monthRuns: x.limits.monthRuns || 60,
+  }
+}
+const form = ref<Form>(blank())
 const tryAfter = ref(true)
+const saving = ref(false)
 watch(() => props.open, (open) => {
   if (!open) return
-  form.value = props.bot ? JSON.parse(JSON.stringify(props.bot)) : blank()
-  deliverGroup.value = !!form.value.deliver.group
+  form.value = props.bot ? fromBot(props.bot) : blank()
+  saving.value = false
 })
 const creating = computed(() => !props.bot)
-const agentCost = computed(() => mockAgents.find((a) => a.value === form.value.agent)?.cost ?? false)
-const agentName = computed(() => mockAgents.find((a) => a.value === form.value.agent)?.label ?? form.value.agent)
-const agentRow = computed(() => mockAgents.find((a) => a.value === form.value.agent) ?? mockAgents[0])
+
+const machine = computed(() => machines.value.find((m) => m.machineId === form.value.machineId))
+const agentRow = computed<BotOptionAgent | undefined>(() => machine.value?.agents.find((a) => a.agent === form.value.agent) ?? machine.value?.agents[0])
+const cap = computed(() => agentRow.value?.cap)
+const agentCost = computed(() => cap.value?.cost ?? false)
+const agentName = computed(() => agentRow.value?.label ?? form.value.agent)
+// 换电脑后这台上没有原来的智能体：改选这台上的第一家；换智能体后模型不在新清单里：改选新清单第一项。
+watch(() => form.value.machineId, () => { if (machine.value && !machine.value.agents.some((a) => a.agent === form.value.agent)) form.value.agent = machine.value.agents[0]?.agent ?? '' })
+const modelOptions = computed(() => (cap.value?.model ? agentRow.value?.models ?? [] : ['']).map((m) => ({ value: m, label: m || b('automations.form.modelDefault') })))
+watch(() => form.value.agent, () => { if (!modelOptions.value.some((o) => o.value === form.value.model)) form.value.model = modelOptions.value[0]?.value ?? '' })
 // 这家能做到什么：一行说完，做不到的如实写（不拦着不让选）
 const capLine = computed(() => {
-  const r = agentRow.value
-  const parts = [b(`automations.cap.files.${r.files}`)]
-  if (!r.tools) parts.push(b('automations.cap.tools.none'))
-  if (!r.cost) parts.push(b('automations.cap.cost.none'))
+  const c = cap.value
+  if (!c) return ''
+  const parts = [b(`automations.cap.files.${c.files}`)]
+  if (!c.tools) parts.push(b('automations.cap.tools.none'))
+  if (!c.cost) parts.push(b('automations.cap.cost.none'))
   return parts.join(locale.value === 'zh' ? '；' : '. ') + (locale.value === 'zh' ? '。' : '.')
 })
 const kindOptions = computed(() => KINDS.map((k) => ({ value: k, label: b(`automations.form.kind.${k}`) })))
@@ -50,23 +93,25 @@ const kindWidth = computed(() => {
   ctx.font = `13px ${getComputedStyle(document.body).fontFamily}`
   return `${Math.ceil(Math.max(...kindOptions.value.map((o) => ctx.measureText(o.label).width))) + 42}px`
 })
-const eventOptions = computed(() => EVENTS.map((e) => ({ value: e, label: b(`automations.trig.ev.${e}`, { scope: e === 'group_mention' ? '…' : b('automations.trig.scope.anySession') }) })))
-const scopeOptions = (ev?: EventKind) => (ev === 'group_mention'
-  ? mockGroups().map((g) => ({ value: g, label: g }))
-  : [{ value: '', label: b('automations.trig.scope.anySession') }, { value: '开箱', label: b('automations.trig.scope.session', { name: '开箱' }) }, { value: '牵线', label: b('automations.trig.scope.session', { name: '牵线' }) }])
-const groupOptions = computed(() => mockGroups().map((g) => ({ value: g, label: g })))
-const machineOptions = mockMachines.map((m) => ({ value: m.value, label: m.label, sub: m.online ? '' : b('automations.summary.offline', { machine: m.label }) }))
-const agentOptions = mockAgents.map((a) => ({ value: a.value, label: a.label }))
-const modelOptions = computed(() => (agentRow.value.models ?? ['']).map((m) => ({ value: m, label: m || b('automations.form.modelDefault') })))
-watch(() => form.value.agent, () => { if (!modelOptions.value.some((o) => o.value === form.value.model)) form.value.model = modelOptions.value[0].value })
+const eventOptions = computed(() => (st.options?.events ?? []).map((e) => ({ value: e, label: b(`automations.trig.ev.${e}`, { scope: e === 'group_mention' ? '…' : b('automations.trig.scope.anySession') }) })))
+const scopeOptions = (ev: BotEventName) => (ev === 'group_mention'
+  ? (st.options?.groups ?? []).map((g) => ({ value: g.groupId, label: g.name }))
+  : [{ value: '', label: b('automations.trig.scope.anySession') }, ...(st.options?.sessions ?? []).map((s) => ({ value: s.taskId, label: b('automations.trig.scope.session', { name: s.name }) }))])
+const groupOptions = computed(() => (st.options?.groups ?? []).map((g) => ({ value: g.groupId, label: g.name })))
+const machineOptions = computed(() => machines.value.map((m) => ({ value: m.machineId, label: m.name, sub: m.online ? '' : b('automations.summary.offline', { machine: m.name }) })))
+const agentOptions = computed(() => (machine.value?.agents ?? []).map((a) => ({ value: a.agent, label: a.label })))
+const services = computed(() => st.options?.services ?? [])
 
 function setKind(i: number, kind: string) {
   const k = kind as TriggerKind
-  const next: BotTrigger = k === 'event' ? { kind: k, event: 'session_waiting' } : k === 'interval' ? { kind: k, everyHours: 4 } : k === 'weekly' ? { kind: k, time: '09:00', days: [1] } : k === 'once' ? { kind: k, time: '09:00', date: '2026-12-20' } : { kind: k, time: '09:00' }
-  form.value.triggers.splice(i, 1, next)
+  form.value.triggers.splice(i, 1, { ...blankTrigger(k), event: k === 'event' ? ((st.options?.events ?? [])[0] ?? 'session_waiting') : 'session_waiting' })
 }
-function toggleDay(tr: BotTrigger, d: number) {
-  const s = new Set(tr.days ?? [])
+function setEvent(tr: FTrigger, ev: string) {
+  tr.event = ev as BotEventName
+  tr.scope = ev === 'group_mention' ? (st.options?.groups[0]?.groupId ?? '') : ''
+}
+function toggleDay(tr: FTrigger, d: number) {
+  const s = new Set(tr.days)
   if (s.has(d)) { if (s.size > 1) s.delete(d) } else s.add(d)
   tr.days = [...s].sort()
 }
@@ -75,14 +120,36 @@ function toggleService(v: string) {
   if (s.has(v)) s.delete(v); else s.add(v)
   form.value.services = [...s]
 }
-const valid = computed(() => form.value.name.trim() && form.value.brief.trim() && form.value.triggers.length && (deliverGroup.value ? !!form.value.deliver.group : true) && (deliverGroup.value || form.value.deliver.decide || form.value.deliver.notify))
-function save() {
-  if (!valid.value) return
-  const m = mockMachines.find((x) => x.value === form.value.machineId)
-  const out: BotView = { ...form.value, machineName: m?.label ?? form.value.machineId, machineOnline: m?.online ?? true, costReported: agentCost.value, deliver: { ...form.value.deliver, group: deliverGroup.value ? form.value.deliver.group : undefined } }
-  if (creating.value && tryAfter.value) { out.running = true; out.lastRun = { state: 'running', at: new Date().toISOString() } }
-  if (creating.value && out.triggers.some((x) => x.kind !== 'event')) out.nextRunAt = new Date(Date.now() + 3600_000 * 15).toISOString()
-  emit('saved', out, creating.value)
+const valid = computed(() => {
+  const f = form.value
+  const triggersOk = f.triggers.length > 0 && f.triggers.every((x) => x.kind !== 'event' || x.event !== 'group_mention' || !!x.scope)
+  return !!(f.name.trim() && f.brief.trim() && f.machineId && f.agent && f.workdir.trim() && triggersOk && (f.deliverGroup ? !!f.groupId : true) && (f.deliverGroup || f.decide || f.notify))
+})
+/** 提交的字段：报花费的家按金额封顶（次数不限），不报花费的家按时长与次数封顶（金额记 0）。 */
+function payload(): BotInput {
+  const f = form.value
+  const fixed = new Set(services.value.filter((s) => s.fixed).map((s) => s.id))
+  return {
+    name: f.name.trim(), brief: f.brief.trim(), triggers: f.triggers.map(toWire), machineId: f.machineId, agent: f.agent, model: cap.value?.model && f.model ? f.model : undefined,
+    ...(props.bot?.effort ? { effort: props.bot.effort } : {}), workdir: f.workdir.trim(), offline: f.offline,
+    services: cap.value?.tools ? f.services.filter((x) => !fixed.has(x)) : [],
+    deliver: { groupId: f.deliverGroup ? f.groupId : undefined, decide: f.decide, notify: f.notify },
+    limits: agentCost.value
+      ? { runUsdMicros: Math.round(f.runUsd * 1e6), monthUsdMicros: Math.round(f.monthUsd * 1e6), runMinutes: f.runMinutes, monthRuns: 0 }
+      : { runUsdMicros: 0, monthUsdMicros: 0, runMinutes: f.runMinutes, monthRuns: f.monthRuns },
+  }
+}
+async function save() {
+  if (!valid.value || saving.value) return
+  saving.value = true
+  try {
+    const out = props.bot ? await st.update(props.bot.botId, payload()) : await st.create(payload(), tryAfter.value)
+    emit('saved', out, creating.value)
+  } catch (e) {
+    toastError(botErrorText(e, { name: form.value.name }))
+  } finally {
+    saving.value = false
+  }
 }
 </script>
 
@@ -107,18 +174,18 @@ function save() {
             <input v-if="tr.kind === 'once'" v-model="tr.date" type="date" class="bf-input bf-small" :aria-label="b('automations.form.date')" />
             <input v-model="tr.time" type="time" class="bf-input bf-small" :aria-label="b('automations.form.at')" />
           </template>
-          <label v-else-if="tr.kind === 'interval'" class="bf-inline">{{ b('automations.form.everyHours') }}<input v-model.number="tr.everyHours" type="number" min="1" max="168" class="bf-input bf-num" /></label>
+          <label v-else-if="tr.kind === 'interval'" class="bf-inline">{{ b('automations.form.everyHours') }}<input v-model.number="tr.hours" type="number" min="1" max="24" class="bf-input bf-num" /></label>
           <template v-else>
-            <KSelect :model-value="tr.event ?? ''" :options="eventOptions" variant="field" :label="b('automations.form.event')" class="bf-ev" @update:model-value="(v) => (tr.event = String(v) as EventKind)" />
-            <KSelect :model-value="tr.scope ?? ''" :options="scopeOptions(tr.event)" variant="field" :label="b('automations.form.eventScope')" class="bf-scope" @update:model-value="(v) => (tr.scope = String(v))" />
+            <KSelect :model-value="tr.event" :options="eventOptions" variant="field" :label="b('automations.form.event')" class="bf-ev" @update:model-value="(v) => setEvent(tr, String(v))" />
+            <KSelect :model-value="tr.scope" :options="scopeOptions(tr.event)" variant="field" :label="b('automations.form.eventScope')" class="bf-scope" @update:model-value="(v) => (tr.scope = String(v))" />
           </template>
           <button v-if="form.triggers.length > 1" type="button" class="bf-link" @click="form.triggers.splice(i, 1)">{{ b('automations.form.removeTrigger') }}</button>
           <div v-if="tr.kind === 'weekly'" class="bf-days">
-            <button v-for="d in 7" :key="d" type="button" class="bf-day" :class="{ on: tr.days?.includes(d) }" :aria-pressed="tr.days?.includes(d)" @click="toggleDay(tr, d)">{{ b(`automations.weekday.${d}`) }}</button>
+            <button v-for="d in 7" :key="d" type="button" class="bf-day" :class="{ on: tr.days.includes(d) }" :aria-pressed="tr.days.includes(d)" @click="toggleDay(tr, d)">{{ b(`automations.weekday.${d}`) }}</button>
           </div>
         </div>
         <div class="bf-row">
-          <button type="button" class="bf-link" data-testid="bot-form-add-trigger" @click="form.triggers.push({ kind: 'daily', time: '09:00' })">+ {{ b('automations.form.addTrigger') }}</button>
+          <button type="button" class="bf-link" data-testid="bot-form-add-trigger" @click="form.triggers.push(blankTrigger())">+ {{ b('automations.form.addTrigger') }}</button>
           <span class="bf-hint">{{ b('automations.form.tz', botZone(locale)) }}</span>
         </div>
       </section>
@@ -128,14 +195,14 @@ function save() {
         <div class="bf-grid">
           <label class="bf-field"><span class="bf-sub">{{ b('automations.form.machine') }}</span><KSelect v-model="form.machineId" :options="machineOptions" variant="field" :label="b('automations.form.machine')" /></label>
           <label class="bf-field"><span class="bf-sub">{{ b('automations.form.agent') }}</span><KSelect v-model="form.agent" :options="agentOptions" variant="field" :label="b('automations.form.agent')" /></label>
-          <label class="bf-field"><span class="bf-sub">{{ b('automations.form.model') }}</span><KSelect v-model="form.model" :options="modelOptions" variant="field" :disabled="!agentRow.models" :label="b('automations.form.model')" /></label>
-          <label class="bf-field"><span class="bf-sub">{{ b('automations.form.folder') }}</span><input v-model="form.folder" class="bf-input" /></label>
+          <label class="bf-field"><span class="bf-sub">{{ b('automations.form.model') }}</span><KSelect v-model="form.model" :options="modelOptions" variant="field" :disabled="!cap?.model" :label="b('automations.form.model')" /></label>
+          <label class="bf-field"><span class="bf-sub">{{ b('automations.form.folder') }}</span><input v-model="form.workdir" class="bf-input" data-testid="bot-form-workdir" /></label>
         </div>
         <span class="bf-hint" data-testid="bot-form-cap">{{ capLine }}</span>
         <div class="bf-radio" role="radiogroup" :aria-label="b('automations.form.offline')">
           <span class="bf-sub">{{ b('automations.form.offline') }}</span>
-          <label><input v-model="form.onMissed" type="radio" value="skip" /> {{ b('automations.form.offline.skip') }}</label>
-          <label><input v-model="form.onMissed" type="radio" value="catch_up" /> {{ b('automations.form.offline.catchUp') }}</label>
+          <label><input v-model="form.offline" type="radio" value="skip" /> {{ b('automations.form.offline.skip') }}</label>
+          <label><input v-model="form.offline" type="radio" value="catch_up" /> {{ b('automations.form.offline.catchUp') }}</label>
         </div>
         <span class="bf-hint">{{ b('automations.form.offlineHint') }}</span>
       </section>
@@ -145,26 +212,26 @@ function save() {
         <ul class="bf-rules">
           <li><span class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ b('automations.form.can.read') }}</li>
           <li><span class="wb-ico" style="--src: url(/icons/wb/decide.svg)" aria-hidden="true"></span>{{ b('automations.form.can.write') }}</li>
-          <li><span class="wb-ico" style="--src: url(/icons/wb/eye.svg)" aria-hidden="true"></span>{{ b(`automations.cap.files.${agentRow.files}`) }}</li>
+          <li><span class="wb-ico" style="--src: url(/icons/wb/eye.svg)" aria-hidden="true"></span>{{ b(`automations.cap.files.${cap?.files ?? 'readOnly'}`) }}</li>
         </ul>
         <span class="bf-sub">{{ b('automations.form.services') }}</span>
         <div class="bf-checks">
-          <label v-for="s in mockServices()" :key="s.value" :class="{ fixed: s.fixed }">
-            <input type="checkbox" :checked="agentRow.tools && (s.fixed || form.services.includes(s.value))" :disabled="s.fixed || !agentRow.tools" @change="toggleService(s.value)" />
-            {{ s.label }}<small v-if="s.fixed && agentRow.tools">{{ b('automations.form.serviceFixed') }}</small>
+          <label v-for="s in services" :key="s.id" :class="{ fixed: s.fixed }">
+            <input type="checkbox" :checked="!!cap?.tools && (s.fixed || form.services.includes(s.id))" :disabled="s.fixed || !cap?.tools" data-testid="bot-form-service" @change="toggleService(s.id)" />
+            {{ s.name }}<small v-if="s.fixed && cap?.tools">{{ b('automations.form.serviceFixed') }}</small>
           </label>
         </div>
-        <span class="bf-hint">{{ agentRow.tools ? b('automations.form.servicesHint') : b('automations.form.servicesOff') }}</span>
+        <span class="bf-hint">{{ cap?.tools ? b('automations.form.servicesHint') : b('automations.form.servicesOff') }}</span>
       </section>
 
       <section class="bf-sec">
         <p class="bf-label">{{ b('automations.form.deliver') }}</p>
         <div class="bf-checks">
-          <label class="bf-with"><input v-model="deliverGroup" type="checkbox" data-testid="bot-form-deliver-group" /> {{ b('automations.form.deliver.group') }}
-            <KSelect v-model="form.deliver.group" :options="groupOptions" variant="field" :disabled="!deliverGroup" :label="b('automations.form.deliver.group')" class="bf-group" />
+          <label class="bf-with"><input v-model="form.deliverGroup" type="checkbox" data-testid="bot-form-deliver-group" /> {{ b('automations.form.deliver.group') }}
+            <KSelect v-model="form.groupId" :options="groupOptions" variant="field" :disabled="!form.deliverGroup" :label="b('automations.form.deliver.group')" class="bf-group" />
           </label>
-          <label><input v-model="form.deliver.decide" type="checkbox" /> {{ b('automations.form.deliver.decide') }}</label>
-          <label><input v-model="form.deliver.notify" type="checkbox" /> {{ b('automations.form.deliver.notify') }}</label>
+          <label><input v-model="form.decide" type="checkbox" /> {{ b('automations.form.deliver.decide') }}</label>
+          <label><input v-model="form.notify" type="checkbox" /> {{ b('automations.form.deliver.notify') }}</label>
         </div>
         <span class="bf-hint">{{ b('automations.form.deliverHint') }}</span>
       </section>
@@ -172,14 +239,14 @@ function save() {
       <section class="bf-sec">
         <p class="bf-label">{{ b('automations.form.limit') }}</p>
         <div v-if="agentCost" class="bf-grid bf-grid2">
-          <label class="bf-field"><span class="bf-sub">{{ b('automations.form.perRun') }}</span><span class="bf-money">$<input v-model.number="form.perRunUsd" type="number" min="0.05" step="0.05" class="bf-input bf-num" /></span></label>
-          <label class="bf-field"><span class="bf-sub">{{ b('automations.form.monthly') }}</span><span class="bf-money">$<input v-model.number="form.monthlyUsd" type="number" min="1" step="1" class="bf-input bf-num" /></span></label>
+          <label class="bf-field"><span class="bf-sub">{{ b('automations.form.perRun') }}</span><span class="bf-money">$<input v-model.number="form.runUsd" type="number" min="0.05" step="0.05" class="bf-input bf-num" /></span></label>
+          <label class="bf-field"><span class="bf-sub">{{ b('automations.form.monthly') }}</span><span class="bf-money">$<input v-model.number="form.monthUsd" type="number" min="1" step="1" class="bf-input bf-num" /></span></label>
         </div>
         <template v-else>
           <span class="bf-hint">{{ b('automations.form.limitNoCost', { agent: agentName }) }}</span>
           <div class="bf-grid bf-grid2">
-            <label class="bf-field"><span class="bf-sub">{{ b('automations.form.perRunMinutes') }}</span><input v-model.number="form.perRunMinutes" type="number" min="1" max="120" class="bf-input bf-num" /></label>
-            <label class="bf-field"><span class="bf-sub">{{ b('automations.form.monthlyRuns') }}</span><input v-model.number="form.monthlyRuns" type="number" min="1" max="2000" class="bf-input bf-num" /></label>
+            <label class="bf-field"><span class="bf-sub">{{ b('automations.form.perRunMinutes') }}</span><input v-model.number="form.runMinutes" type="number" min="5" max="60" class="bf-input bf-num" /></label>
+            <label class="bf-field"><span class="bf-sub">{{ b('automations.form.monthlyRuns') }}</span><input v-model.number="form.monthRuns" type="number" min="1" max="2000" class="bf-input bf-num" /></label>
           </div>
         </template>
         <span class="bf-hint">{{ b('automations.form.limitHint') }}</span>
@@ -188,7 +255,7 @@ function save() {
     <template #actions>
       <label v-if="creating" class="bf-try"><input v-model="tryAfter" type="checkbox" /> {{ b('automations.form.tryAfter') }}</label>
       <button type="button" class="wb-btn" @click="emit('close')">{{ b('automations.form.cancel') }}</button>
-      <button type="button" class="wb-btn primary" :disabled="!valid" data-testid="bot-form-save" @click="save">{{ creating ? b('automations.form.create') : b('automations.form.save') }}</button>
+      <button type="button" class="wb-btn primary" :disabled="!valid || saving" data-testid="bot-form-save" @click="save">{{ creating ? b('automations.form.create') : b('automations.form.save') }}</button>
     </template>
   </GroupModal>
 </template>

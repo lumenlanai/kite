@@ -19,6 +19,7 @@ import { useConvStore, type SnapshotWindow } from '../stores/conv'
 import { useSessionDraftsStore } from '../stores/sessionDrafts'
 import { useStagedStore } from '../stores/staged'
 import { useGroupsStore } from '../stores/groups'
+import { useBotsStore } from '../stores/bots'
 import { useDeliveriesStore } from '../stores/deliveries'
 import { accessToken } from '@lumenlanai/kite-web/auth'
 import { getLastTerminalSize } from './termSize'
@@ -29,8 +30,8 @@ import { useAgentReadinessStore } from '../stores/agentReadiness'
 import { useSessionPhaseStore } from '../stores/sessionPhase'
 import { toast } from '../composables/useToast'
 import { menuAnswerFailureMessage } from '../util/menuAnswerFailure'
-import type { AdminOpenResult, AdminOutput, ContainerState, AgentQuotaRequest, AgentQuotaResponse, DirListResponse, Frame, WebVersion, GitStatusResponse, GitExecResponse, GitExecOp, DecisionView, ReviewResolved, SessionCommandResponse, SessionError, SessionHistoryPage, SessionHistoryWindow, SessionKillResult, SessionPermissionSwitch, SessionPurpose, SessionStarted, TermMenu, TermSize, TermInputResult, TermMenuResult, ConvAnswer, ConvAnswerResult, ConvDelta, ConvEdit, ConvSubtaskProcess, ConvSnapshot, ConvSnapshotDenied, SessionDraftChanged, StagedList, TermDelivered, SessionPhase, GroupEvent } from '../wire/events'
-import { CapGroupsV1, SESSION_KIND_SHELL, SESSION_KIND_SSH } from '../wire/events'
+import type { AdminOpenResult, AdminOutput, ContainerState, AgentQuotaRequest, AgentQuotaResponse, DirListResponse, Frame, WebVersion, GitStatusResponse, GitExecResponse, GitExecOp, DecisionView, ReviewResolved, SessionCommandResponse, SessionError, SessionHistoryPage, SessionHistoryWindow, SessionKillResult, SessionPermissionSwitch, SessionPurpose, SessionStarted, TermMenu, TermSize, TermInputResult, TermMenuResult, ConvAnswer, ConvAnswerResult, ConvDelta, ConvEdit, ConvSubtaskProcess, ConvSnapshot, ConvSnapshotDenied, SessionDraftChanged, StagedList, TermDelivered, SessionPhase, GroupEvent, BotEvent } from '../wire/events'
+import { CapBotsV1, CapGroupsV1, SESSION_KIND_SHELL, SESSION_KIND_SSH } from '../wire/events'
 import { decodeTermOutputBinary, encodeTermInputBinary } from '../wire/binary'
 import { TermAckThrottle } from '../util/termAckThrottle'
 import { isDeviceReply, isInputNoticeCode, isMouseReport, mouseReportKind } from '../util/termReports'
@@ -376,6 +377,9 @@ export class KiteSocket {
   private get groups() {
     return useGroupsStore(this.pinia)
   }
+  private get bots() {
+    return useBotsStore(this.pinia)
+  }
   private get deliveries() {
     return useDeliveriesStore(this.pinia)
   }
@@ -408,7 +412,7 @@ export class KiteSocket {
       u.searchParams.set('termWatch', '1')
       // 声明认得页面类待决项（kind=view）：relay 只给声明了的连接发这类 decision.updated 帧，
       // 也只受理它们回报的 inbox.surfaced。旧标签页不声明，就收不到它们不认识的帧。
-      u.searchParams.set('caps', ['decision-kinds', CapGroupsV1].join(','))
+      u.searchParams.set('caps', ['decision-kinds', CapGroupsV1, CapBotsV1].join(','))
       url = u.toString()
     } catch {
       // 取不到 token（未登录 / 会话失效）→ 不连，交由登录门处理。
@@ -450,6 +454,7 @@ export class KiteSocket {
       this.conv.resync()
       this.staged.resync()
       this.groups.resync()
+      this.bots.resync()
       // 通知未读计数 DB 权威纠偏（fleet-authoritative 教训）：每次（重）连即主动 refetch
       // /unread-count，治跨 relay 重启 / 重连期间漏收 notification.* 帧导致的 stale 角标。
       if (acceptsKiteNotificationFrames()) {
@@ -820,6 +825,10 @@ export class KiteSocket {
       case 'group.event':
         // 群聊的一次变化：整群 / 成员 / 话题 / 发言 / 群文件 / 群被删除；旧的由 store 按 rev 丢弃。
         this.groups.applyEvent(f.payload as GroupEvent)
+        break
+      case 'bot.event':
+        // 自动化的一次变化：自动化本身 / 一次运行 / 被删除；旧的由 store 按 rev 丢弃。
+        this.bots.applyEvent(f.payload as BotEvent)
         break
       case 'session.staged':
         // 忙时暂存列表：整份推送，版本更旧的由 store 丢弃。

@@ -64,6 +64,8 @@ const kind = computed(() => decisionKindOf(d.value))
 const bodies = decisionsHook().bodies ?? {}
 const extraCard = computed(() => decisionsHook().extraCards?.[kind.value]?.component)
 const isCrit = computed(() => kind.value === 'criteria_change')
+// 自动化的结果卡（卡号 bk_）：只读——摘要 + 「知道了」，没有自由答复框，也没有「不需要了」。
+const isBotResult = computed(() => kind.value === 'bot_result')
 const crit = computed(() => d.value.criteria)
 // 申请卡有了结局（已生效 / 没同意 / 条件已变 / 撤回 / 过期）：原位显示结果，不再给作答的控件。
 const settled = computed(() => isCrit.value && d.value.status !== 'pending')
@@ -96,7 +98,9 @@ const aaOptions = computed(() => (isActionAsk.value ? askOptions(aaPayload.value
 // 按钮：label 是显示的话，value 是点下去回给服务端的值。云鸢自拟的封闭卡带 optionCodes——按码出本语言的话、回码；
 // 智能体自己发的卡没有码——原文显示、回原文。托管行动里的提问另走自己的码表（actionAsk）。
 const cardItems = computed(() =>
-  isActionAsk.value
+  isBotResult.value
+    ? [{ label: t('automations.result.ack'), value: d.value.options?.[0] ?? t('automations.result.ack') }]
+    : isActionAsk.value
     ? aaOptions.value.map((opt) => ({ label: decisionOptionLabel(opt), value: opt }))
     : decisionOptionItems(d.value).map((it, i) => ({ ...it, label: critFallbackLabel(it.label, i) })),
 )
@@ -178,6 +182,7 @@ const asked = computed(() => agoText(d.value.createdAt))
 // 申请卡由本行动的主持会话发起时，卡头已写「来自「<代号>」」，这里只说是主持的申请，不再重复一遍会话名。
 const askedLabel = computed(() => {
   if (props.local) return props.local.askedLabel
+  if (isBotResult.value) return t('automations.result.decideNote')
   if (isCrit.value && d.value.asker?.kind === 'session') return t('decision.criteria.askedByHost')
   // 托管行动：卡头已写「行动「…」」，这里只说是谁问的（领队 / 这一步的执行智能体）。
   if (isActionAsk.value) return t(aa.value?.fromWorker ? 'actionAsk.askedByWorker' : 'actionAsk.askedByLead')
@@ -644,7 +649,7 @@ function wfReply(action: string) {
       <DirPicker v-if="dirMachine" :machine-id="dirMachine" modal @select="onPickDir" @close="closeDirPick" />
     </div>
 
-    <div v-if="!settled && !failedApproval && !local" class="dc-input">
+    <div v-if="!settled && !failedApproval && !local && !isBotResult" class="dc-input">
       <textarea
         v-if="!approval"
         v-model="draft"

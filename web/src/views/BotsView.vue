@@ -1,35 +1,37 @@
 <script setup lang="ts">
-// 机器人：与其它模块同一套左右布局。左栏只做导航（全部机器人 / 在用 / 已暂停）；
-// 主区：选「全部机器人」是一张总表（行内试跑、暂停），选某一个是它的概要 + 运行记录。
-// 信息架构预览：数据来自 components/bots/botsMock.ts，不接后端。
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+// 自动化：与其它模块同一套左右布局。左栏只做导航（全部自动化 / 在用 / 已暂停）；
+// 主区：选「全部自动化」是一张总表（行内试跑、暂停），选某一个是它的概要 + 运行记录。
+// 数据来自 stores/bots.ts（接口 /v1/bots*，实时帧 bot.event）；?mock=1 时由 api/botsMockApi.ts 给同形的示例数据。
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useFitViewportHeight } from '../composables/useFitViewportHeight'
 import { dismissToast, toast, useToasts } from '../composables/useToast'
-import { locale, t, type TParams } from '../i18n'
-import type { MessageKey } from '../i18n/messages'
+import { locale } from '../i18n'
+import { botErrorText, botsApi, BotApiError } from '../api/bots'
+import { useBotsStore } from '../stores/bots'
 import { botWhen } from '../components/bots/botTime'
-import { mockAgents, mockBots, mockRuns, type BotRunView, type BotTrigger, type BotView, type RunState } from '../components/bots/botsMock'
+import { b, costText, durText, monthText, noteText, runStateText, sourceText, trigsText } from '../components/bots/botText'
+import type { BotRunState, BotRunView, BotView } from '../wire/events'
 import BotEditDialog from '../components/bots/BotEditDialog.vue'
 import BotRunDialog from '../components/bots/BotRunDialog.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import PopupMenu, { type PopupMenuItem } from '../components/PopupMenu.vue'
 
-const b = (key: string, p?: TParams) => t(key as MessageKey, p)
 const route = useRoute()
 const router = useRouter()
+const st = useBotsStore()
 const shellEl = ref<HTMLElement | null>(null)
 useFitViewportHeight(shellEl)
 
-// 预览开关：?botsEmpty=1 看空态。
-const bots = ref<BotView[]>(new URLSearchParams(location.search).get('automationsEmpty') === '1' ? [] : mockBots())
+const bots = computed(() => st.list)
 const selId = ref<string>(String(route.query.automation ?? ''))
-const sel = computed(() => bots.value.find((x) => x.id === selId.value))
+const sel = computed(() => st.get(selId.value))
 function select(id: string) {
   selId.value = id
   void router.replace({ query: { ...route.query, automation: id || undefined } })
-  runsShown.value = PAGE
 }
+// 选中某个自动化就读它的运行记录（已读过的并入、不重复清空）。
+watch(selId, (id) => { if (id) void st.loadRuns(id).catch(() => undefined) }, { immediate: true })
 
 // ── 结果提示：一次只留一条浮层，不进文档流 ──
 const toasts = useToasts().items
@@ -37,24 +39,15 @@ function say(msg: string, kind: 'info' | 'success' | 'error' = 'success') {
   for (const it of [...toasts.value]) dismissToast(it.id)
   toast(msg, kind === 'error' ? 5000 : 3500, kind)
 }
+/** 动作失败：「正在跑 / 电脑不在线」这类是现状，用普通提示；其余用错误提示。 */
+function sayFail(e: unknown, bot?: BotView) {
+  const info = e instanceof BotApiError && ['bot_busy', 'bot_machine_offline', 'bot_over_limit'].includes(e.code)
+  say(botErrorText(e, { name: bot?.name, machine: bot ? st.machineName(bot.machineId) : '' }), info ? 'info' : 'error')
+}
 
 // ── 文案 ──
 const timeFmt = (iso?: string) => (iso ? botWhen(iso, locale.value) : '')
-const days = (ds: number[] = []) => ds.map((d) => b(`automations.weekday.${d}`)).join(b('automations.weekday.sep'))
-function trigText(x: BotTrigger): string {
-  switch (x.kind) {
-    case 'daily': return b('automations.trig.daily', { time: x.time ?? '' })
-    case 'weekly': return b('automations.trig.weekly', { days: days(x.days), time: x.time ?? '' })
-    case 'interval': return b('automations.trig.interval', { n: x.everyHours ?? 1 })
-    case 'once': return b('automations.trig.once', { date: x.date ?? '', time: x.time ?? '' })
-    default: {
-      const scope = x.event === 'group_mention' ? (x.scope ?? '') : x.scope ? b('automations.trig.scope.session', { name: x.scope }) : b('automations.trig.scope.anySession')
-      return b(`automations.trig.ev.${x.event}`, { scope })
-    }
-  }
-}
-const trigsText = (bot: BotView) => bot.triggers.map(trigText).join(locale.value === 'zh' ? '；' : '; ')
-const agentLabel = (v: string) => mockAgents.find((a) => a.value === v)?.label ?? v
+const agentName = (bot: BotView) => st.agentLabel(bot.machineId, bot.agent)
 function stateTag(bot: BotView): { text: string; cls: string; dot: string } {
   if (bot.state === 'paused_limit') return { text: b('automations.state.pausedLimit'), cls: 'warn', dot: 'waiting' }
   if (bot.state === 'paused') return { text: b('automations.state.paused'), cls: '', dot: 'off' }
@@ -65,44 +58,43 @@ function stateTag(bot: BotView): { text: string; cls: string; dot: string } {
 function nextText(bot: BotView): string {
   if (bot.state === 'paused_limit' && bot.resumeAt) return b('automations.resumeAt', { time: timeFmt(bot.resumeAt) })
   if (bot.state !== 'enabled') return '—'
-  if (bot.nextRunAt) return timeFmt(bot.nextRunAt)
+  if (bot.nextAt) return timeFmt(bot.nextAt)
   return b('automations.next.event')
 }
-const runStateText = (s: RunState) => b(`automations.run.state.${s}`)
-const runCls = (s: RunState) => ({ done: 'ok', running: 'az', delivering: 'az', queued: '', retrying: 'warn', missed: 'warn', skipped: '', failed: 'bad' } as Record<RunState, string>)[s]
-function lastText(bot: BotView): string {
-  return bot.lastRun ? b('automations.last', { state: runStateText(bot.lastRun.state), time: timeFmt(bot.lastRun.at) }) : '—'
-}
-function monthText(bot: BotView): string {
-  return bot.costReported
-    ? b('automations.month.usd', { used: bot.monthUsd.toFixed(2), limit: bot.monthlyUsd.toFixed(2) })
-    : b('automations.month.runs', { used: bot.monthRuns, limit: bot.monthlyRuns })
-}
+const railMeta = (bot: BotView) => (bot.state !== 'enabled' ? stateTag(bot).text : bot.running ? b('automations.state.running') : bot.nextAt ? b('automations.next', { time: timeFmt(bot.nextAt) }) : b('automations.next.event'))
+const runCls = (s: BotRunState) => ({ done: 'ok', running: 'az', delivering: 'az', queued: '', retrying: 'warn', missed: 'warn', skipped: '', failed: 'bad' } as Record<BotRunState, string>)[s]
 function deliverText(bot: BotView): string {
   const parts: string[] = []
-  if (bot.deliver.group) parts.push(locale.value === 'zh' ? `${b('automations.form.deliver.group')}「${bot.deliver.group}」` : `${b('automations.form.deliver.group')} "${bot.deliver.group}"`)
+  if (bot.deliver.groupId) {
+    const g = st.groupName(bot.deliver.groupId)
+    parts.push(locale.value === 'zh' ? `${b('automations.form.deliver.group')}「${g}」` : `${b('automations.form.deliver.group')} "${g}"`)
+  }
   if (bot.deliver.decide) parts.push(b('automations.form.deliver.decide'))
   if (bot.deliver.notify) parts.push(b('automations.form.deliver.notify'))
   return parts.join(locale.value === 'zh' ? '、' : ', ')
 }
 
 // ── 行内操作 ──
-function tryRun(bot: BotView) {
-  if (bot.running) return say(b('automations.toast.tryBusy', { name: bot.name }), 'info')
-  if (!bot.machineOnline) return say(b('automations.toast.tryOffline', { name: bot.name, machine: bot.machineName }), 'info')
-  bot.running = true
-  bot.lastRun = { state: 'running', at: new Date().toISOString() }
-  say(b('automations.toast.tryStarted', { name: bot.name }))
-}
-function togglePause(bot: BotView) {
-  if (bot.state === 'enabled') {
-    bot.state = 'paused'
-    say(b('automations.toast.paused', { name: bot.name }))
-    return
+async function tryRun(bot: BotView) {
+  try {
+    await st.tryRun(bot.botId)
+    say(b('automations.toast.tryStarted', { name: bot.name }))
+  } catch (e) {
+    sayFail(e, bot)
   }
-  if (bot.state === 'paused_limit' && bot.costReported && bot.monthUsd >= bot.monthlyUsd) return say(b('automations.toast.resumeOverLimit'), 'info')
-  bot.state = 'enabled'
-  say(b('automations.toast.resumed', { name: bot.name }))
+}
+async function togglePause(bot: BotView) {
+  try {
+    if (bot.state === 'enabled') {
+      await st.pause(bot.botId)
+      say(b('automations.toast.paused', { name: bot.name }))
+    } else {
+      await st.resume(bot.botId)
+      say(b('automations.toast.resumed', { name: bot.name }))
+    }
+  } catch (e) {
+    sayFail(e, bot)
+  }
 }
 
 // ── 编辑 / 新建弹框 ──
@@ -113,82 +105,76 @@ function openEdit(bot: BotView) { editing.value = bot; editOpen.value = true }
 function onSaved(bot: BotView, created: boolean) {
   editOpen.value = false
   if (created) {
-    bots.value = [bot, ...bots.value]
-    select(bot.id)
+    select(bot.botId)
     say(b('automations.toast.created', { name: bot.name }))
   } else {
-    bots.value = bots.value.map((x) => (x.id === bot.id ? bot : x))
     say(b('automations.toast.saved'))
   }
 }
 
 // ── 删除：先取预览（会清掉几条运行记录、还有几件事在等你决定），确认框里照写；确认时带上预览给的确认票，只删一次 ──
 const delOpen = ref(false)
-const delPreview = ref<{ runs: number; pending: number } | null>(null)
-function askDelete() {
+const delPreview = ref<{ runs: number; pending: number; token: string } | null>(null)
+async function askDelete() {
   const bot = sel.value
   if (!bot) return
-  delPreview.value = { runs: mockRuns(bot).length, pending: bot.waitingConfirms }
-  delOpen.value = true
+  try {
+    const p = await st.previewDelete(bot.botId)
+    delPreview.value = { runs: p.runs, pending: p.pendingConfirms, token: p.confirmationToken }
+    delOpen.value = true
+  } catch (e) {
+    sayFail(e, bot)
+  }
 }
 const delMessage = computed(() => (delPreview.value ? b('automations.confirmDelete.body', { runs: delPreview.value.runs }) : ''))
 const delLines = computed(() => (delPreview.value && delPreview.value.pending > 0 ? [b('automations.confirmDelete.pending', { n: delPreview.value.pending })] : []))
-function doDelete() {
+async function doDelete() {
   const bot = sel.value
+  const p = delPreview.value
   delOpen.value = false
-  if (!bot) return
-  bots.value = bots.value.filter((x) => x.id !== bot.id)
-  select('')
-  say(b('automations.toast.deleted', { name: bot.name }))
+  if (!bot || !p) return
+  try {
+    await st.confirmDelete(bot.botId, p.token)
+    select('')
+    say(b('automations.toast.deleted', { name: bot.name }))
+  } catch (e) {
+    sayFail(e, bot)
+  }
 }
 const moreOpen = ref(false)
 const moreBtn = ref<HTMLElement | null>(null)
-const moreItems = computed<PopupMenuItem[]>(() => [{ label: b('automations.act.delete'), danger: true, testid: 'bot-delete', onClick: () => { moreOpen.value = false; askDelete() } }])
+const moreItems = computed<PopupMenuItem[]>(() => [{ label: b('automations.act.delete'), danger: true, testid: 'bot-delete', onClick: () => { moreOpen.value = false; void askDelete() } }])
 
-// ── 运行记录：表格体内滚动，滚到底再取一页 ──
-const PAGE = 12
-const runsShown = ref(PAGE)
-const allRuns = computed<BotRunView[]>(() => (sel.value ? mockRuns(sel.value) : []))
-const runs = computed(() => allRuns.value.slice(0, runsShown.value))
-const runsDone = computed(() => runsShown.value >= allRuns.value.length)
+// ── 运行记录：表格体内滚动，滚到底再取一页（同一时刻只有一个请求在途） ──
+const runs = computed(() => (sel.value ? st.runs(sel.value.botId) : []))
+const runsDone = computed(() => !sel.value || st.runsDone(sel.value.botId))
 function onRunsScroll(e: Event) {
   const el = e.target as HTMLElement
-  if (!runsDone.value && el.scrollTop + el.clientHeight >= el.scrollHeight - 40) runsShown.value += PAGE
-}
-const durText = (s?: number) => (s === undefined ? '—' : s >= 60 ? `${Math.floor(s / 60)}′${String(s % 60).padStart(2, '0')}″` : `${s}″`)
-function costText(r: BotRunView): string {
-  if (r.costUsd === null) return b('automations.run.costNone')
-  return r.costUsd === undefined ? '—' : `$${r.costUsd.toFixed(2)}`
-}
-function sourceText(r: BotRunView): string {
-  return r.sourceDetail ? `${b(`automations.run.source.${r.source}`)} · ${r.sourceDetail}` : b(`automations.run.source.${r.source}`)
-}
-function noteText(r: BotRunView): string {
-  if (r.state === 'retrying') return `${r.reason ?? ''} · ${b('automations.run.retryIn', { min: r.retryInMin ?? 0, n: r.attempt + 1, max: r.maxAttempts })}`
-  if (r.confirms?.some((c) => c.state === 'pending')) return b('automations.run.confirms', { n: r.confirms.filter((c) => c.state === 'pending').length })
-  return r.reason ?? r.summary ?? ''
+  if (sel.value && !runsDone.value && el.scrollTop + el.clientHeight >= el.scrollHeight - 40) void st.loadRuns(sel.value.botId, true).catch(() => undefined)
 }
 const runOpen = ref<BotRunView | null>(null)
+// 打开着的运行随实时帧更新（状态、结果、会话），不另存一份。
+const runShown = computed(() => (runOpen.value ? (st.run(runOpen.value.botId, runOpen.value.runId) ?? runOpen.value) : null))
 
 // 空态说明按句断行：第一句一行、后面一行，免得在词中间折。
 const emptyLines = computed(() => { const x = b('automations.empty'); const i = x.search(/[。.]\s*/); return i < 0 ? [x] : [x.slice(0, i + 1), x.slice(i + 1).trim()] })
 const active = computed(() => bots.value.filter((x) => x.state === 'enabled'))
 const paused = computed(() => bots.value.filter((x) => x.state !== 'enabled'))
 
-let tick: ReturnType<typeof setInterval> | null = null
-// 通知、「等你决定」里点进来：?bot= 选中那个机器人，?run= 直接打开那一次运行（已在本页时也跟着换）。
-function landFromQuery() {
+// 通知、「等你决定」里点进来：?automation= 选中那个自动化，?run= 直接打开那一次运行（已在本页时也跟着换）。
+async function landFromQuery() {
   const bid = String(route.query.automation ?? '')
   if (bid !== selId.value) selId.value = bid
   const rid = String(route.query.run ?? '')
-  if (rid && sel.value) runOpen.value = allRuns.value.find((r) => r.id === rid) ?? null
+  if (!rid || !bid) return
+  runOpen.value = st.run(bid, rid) ?? (await botsApi.run(bid, rid).catch(() => null))
 }
-watch(() => [route.query.automation, route.query.run], landFromQuery)
+watch(() => [route.query.automation, route.query.run], () => void landFromQuery())
 onMounted(() => {
-  landFromQuery()
-  tick = setInterval(() => { /* 真实页面在这里回源；预览不动 */ }, 30000)
+  void st.load()
+  void st.loadOptions()
+  void landFromQuery()
 })
-onBeforeUnmount(() => { if (tick) clearInterval(tick) })
 </script>
 
 <template>
@@ -202,18 +188,18 @@ onBeforeUnmount(() => { if (tick) clearInterval(tick) })
         <template v-for="g in [{ key: 'active', label: b('automations.group.active'), items: active }, { key: 'paused', label: b('automations.group.paused'), items: paused }]" :key="g.key">
           <p v-if="g.items.length" class="wb-group">{{ g.label }}<span class="cnt">{{ g.items.length }}</span></p>
           <button
-            v-for="x in g.items" :key="x.id" type="button" class="wb-item" :class="{ on: sel?.id === x.id }"
-            :data-testid="`bots-item-${x.id}`" @click="select(x.id)"
+            v-for="x in g.items" :key="x.botId" type="button" class="wb-item" :class="{ on: sel?.botId === x.botId }"
+            :data-testid="`bots-item-${x.botId}`" @click="select(x.botId)"
           >
             <span class="wb-item-name"><span class="wb-dot" :data-state="stateTag(x).dot"></span><b>{{ x.name }}</b></span>
-            <span class="wb-item-meta"><span>{{ x.state === 'enabled' ? (x.running ? b('automations.state.running') : x.nextRunAt ? b('automations.next', { time: timeFmt(x.nextRunAt) }) : b('automations.next.event')) : stateTag(x).text }}</span></span>
+            <span class="wb-item-meta"><span>{{ railMeta(x) }}</span></span>
           </button>
         </template>
       </div>
     </aside>
 
     <section class="wb-main">
-      <!-- 全部机器人：一张总表，常用操作在行内 -->
+      <!-- 全部自动化：一张总表，常用操作在行内 -->
       <template v-if="!sel">
         <header class="wb-main-head">
           <h2>{{ b('automations.all') }}</h2>
@@ -234,19 +220,19 @@ onBeforeUnmount(() => { if (tick) clearInterval(tick) })
               <span role="columnheader" class="bt-acts-h"></span>
             </div>
             <div class="bt-body">
-              <div v-for="x in bots" :key="x.id" class="bt-row" role="row" :data-testid="`bots-row-${x.id}`" @click="select(x.id)">
+              <div v-for="x in bots" :key="x.botId" class="bt-row" role="row" :data-testid="`bots-row-${x.botId}`" @click="select(x.botId)">
                 <span class="bt-name" role="cell">
                   <span class="bt-name1"><span class="wb-dot" :data-state="stateTag(x).dot"></span><b>{{ x.name }}</b><span class="wb-tag bt-state" :class="stateTag(x).cls">{{ stateTag(x).text }}</span></span>
-                  <span class="bt-sub">{{ trigsText(x) }} · {{ b('automations.summary.where', { machine: x.machineName, agent: agentLabel(x.agent) }) }}</span>
+                  <span class="bt-sub">{{ trigsText(x, st) }} · {{ b('automations.summary.where', { machine: st.machineName(x.machineId), agent: agentName(x) }) }}</span>
                 </span>
                 <span role="cell" class="bt-num">{{ nextText(x) }}</span>
                 <span role="cell" class="bt-num" :class="{ 'wb-bad': x.lastRun?.state === 'failed', 'wb-warn': x.lastRun?.state === 'missed' }">{{ x.lastRun ? `${runStateText(x.lastRun.state)} · ${timeFmt(x.lastRun.at)}` : '—' }}</span>
                 <span role="cell" class="bt-num" :title="x.costReported ? '' : b('automations.run.costNoneHint')">{{ monthText(x) }}</span>
                 <span role="cell" class="bt-acts" @click.stop>
-                  <button type="button" class="bt-act" :data-testid="`bots-try-${x.id}`" :disabled="x.state !== 'enabled'" @click="tryRun(x)">
+                  <button type="button" class="bt-act" :data-testid="`bots-try-${x.botId}`" :disabled="x.state !== 'enabled'" @click="tryRun(x)">
                     <span class="wb-ico" style="--src: url(/icons/wb/play.svg)" aria-hidden="true"></span>{{ b('automations.act.try') }}
                   </button>
-                  <button type="button" class="bt-act" :data-testid="`bots-pause-${x.id}`" @click="togglePause(x)">
+                  <button type="button" class="bt-act" :data-testid="`bots-pause-${x.botId}`" @click="togglePause(x)">
                     <span class="wb-ico" :style="{ '--src': x.state === 'enabled' ? 'url(/icons/wb/pause.svg)' : 'url(/icons/wb/resume.svg)' }" aria-hidden="true"></span>{{ x.state === 'enabled' ? b('automations.act.pause') : b('automations.act.resume') }}
                   </button>
                 </span>
@@ -256,7 +242,7 @@ onBeforeUnmount(() => { if (tick) clearInterval(tick) })
         </div>
       </template>
 
-      <!-- 单个机器人：概要一行 + 运行记录 -->
+      <!-- 单个自动化：概要一行 + 运行记录 -->
       <template v-else>
         <header class="wb-main-head">
           <h2 data-testid="bot-title">{{ sel.name }}</h2>
@@ -279,8 +265,8 @@ onBeforeUnmount(() => { if (tick) clearInterval(tick) })
         </header>
         <div class="bt-detail">
           <p class="bt-summary" data-testid="bot-summary">
-            <span>{{ trigsText(sel) }}</span>
-            <span>{{ b('automations.summary.where', { machine: sel.machineName, agent: agentLabel(sel.agent) }) }}<em v-if="!sel.machineOnline" class="wb-warn">（{{ b('automations.summary.offline', { machine: sel.machineName }) }}）</em></span>
+            <span>{{ trigsText(sel, st) }}</span>
+            <span>{{ b('automations.summary.where', { machine: st.machineName(sel.machineId), agent: agentName(sel) }) }}<em v-if="!sel.machineOnline" class="wb-warn">（{{ b('automations.summary.offline', { machine: st.machineName(sel.machineId) }) }}）</em></span>
             <span>{{ b('automations.summary.deliver', { targets: deliverText(sel) }) }}</span>
             <span :title="sel.costReported ? '' : b('automations.run.costNoneHint')">{{ b('automations.col.month') }} {{ monthText(sel) }}</span>
           </p>
@@ -299,14 +285,14 @@ onBeforeUnmount(() => { if (tick) clearInterval(tick) })
               <div v-if="!runs.length" class="bt-none">{{ b('automations.runs.empty') }}</div>
               <div v-else class="bt-body" data-testid="bot-runs-body" @scroll.passive="onRunsScroll">
                 <button
-                  v-for="r in runs" :key="r.id" type="button" class="bt-row bt-runrow" role="row" :data-testid="`bot-run-${r.id}`" :data-state="r.state" @click="runOpen = r"
+                  v-for="r in runs" :key="r.runId" type="button" class="bt-row bt-runrow" role="row" :data-testid="`bot-run-${r.runId}`" :data-state="r.state" @click="runOpen = r"
                 >
-                  <span role="cell" class="bt-num">{{ timeFmt(r.at) }}</span>
-                  <span role="cell" class="bt-ell">{{ sourceText(r) }}</span>
+                  <span role="cell" class="bt-num">{{ timeFmt(r.createdAt) }}</span>
+                  <span role="cell" class="bt-ell">{{ sourceText(r, sel, st) }}</span>
                   <span role="cell"><span class="wb-tag bt-run-state" :class="runCls(r.state)">{{ runStateText(r.state) }}</span></span>
-                  <span role="cell" class="bt-num">{{ durText(r.durationSec) }}</span>
-                  <span role="cell" class="bt-num" :title="r.costUsd === null ? b('automations.run.costNoneHint') : ''">{{ costText(r) }}</span>
-                  <span role="cell" class="bt-ell" :class="{ 'wb-bad': r.state === 'failed' }">{{ noteText(r) }}</span>
+                  <span role="cell" class="bt-num">{{ durText(r.durationMs) }}</span>
+                  <span role="cell" class="bt-num" :title="r.costUsdMicros === null ? b('automations.run.costNoneHint') : ''">{{ costText(r) }}</span>
+                  <span role="cell" class="bt-ell" :class="{ 'wb-bad': r.state === 'failed' }">{{ noteText(r, sel, st) }}</span>
                 </button>
                 <p class="bt-more">{{ runsDone ? b('automations.runs.end') : b('automations.runs.more') }}</p>
               </div>
@@ -317,7 +303,7 @@ onBeforeUnmount(() => { if (tick) clearInterval(tick) })
     </section>
 
     <BotEditDialog :open="editOpen" :bot="editing" @close="editOpen = false" @saved="onSaved" />
-    <BotRunDialog :run="runOpen" :bot="sel ?? null" @close="runOpen = null" />
+    <BotRunDialog :run="runShown" :bot="sel ?? null" @close="runOpen = null" />
     <ConfirmDialog
       :open="delOpen" danger :title="b('automations.confirmDelete.title', { name: sel?.name ?? '' })" :message="delMessage" :lines="delLines"
       :confirm-label="b('automations.act.delete')" @confirm="doDelete" @cancel="delOpen = false"

@@ -13,6 +13,7 @@ function compareSessions(
 }
 import { computed, ref, watch } from 'vue'
 import type { FleetAgents, FleetDelta, FleetMachineAgents, FleetSnapshot, Machine, Session } from '../wire/view'
+import { SESSION_PURPOSE_AUTOMATION } from '../wire/events'
 import { setFleetAgentDisplays } from '../util/agentDisplay'
 import { getSessionsByIds, listSessionsPage } from '../api/sessionList'
 
@@ -305,6 +306,8 @@ export const useFleetStore = defineStore('fleet', () => {
     return sessions.value
       .filter((s) => s.machineId === machineId)
       .filter((s) => !agent || s.agent === agent)
+      // 自动化每次运行留下的会话不进普通会话列表，只从运行详情进（按编号找仍找得到，只读打开）。
+      .filter((s) => s.purpose !== SESSION_PURPOSE_AUTOMATION)
       .slice()
       .sort(compareSessions)
   }

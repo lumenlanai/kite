@@ -15,6 +15,7 @@ import { chatMessages } from '../../i18n/chat'
 import { chatStagedMessages } from '../../i18n/chatStaged'
 import { useDeliveriesStore } from '../../stores/deliveries'
 import { useFleetStore } from '../../stores/fleet'
+import { useBotsStore } from '../../stores/bots'
 import { useGroupsStore } from '../../stores/groups'
 import { useStagedStore } from '../../stores/staged'
 import { listTime } from '../../views/actionCenter/timeText'
@@ -28,7 +29,7 @@ import GroupAvatar from './GroupAvatar.vue'
 import GroupMemberPicker from './GroupMemberPicker.vue'
 import GroupModal from './GroupModal.vue'
 import { groupToast, groupToastError, groupToastOk } from './groupToast'
-import { agentName, g, initialOf, isHuman, isJoinFailed, isJoining, isMinutesPath, memberName, memberPill, memberRing, minutesTitleOf, memberSub, systemText, topicClosed, topicPill, usageText, waitingText, waitNote } from './groupsModel'
+import { agentName, g, initialOf, isBot, isHuman, isJoinFailed, isJoining, isMinutesPath, memberName, memberPill, memberRing, minutesTitleOf, memberSub, systemText, topicClosed, topicPill, usageText, waitingText, waitNote } from './groupsModel'
 import { blankPick, memberAdd, memberCount, type MemberPick } from './memberDraft'
 
 const props = defineProps<{ groupId: string }>()
@@ -37,6 +38,7 @@ const groups = useGroupsStore()
 const fleet = useFleetStore()
 const staged = useStagedStore()
 const deliveries = useDeliveriesStore()
+const bots = useBotsStore()
 
 const group = computed(() => groups.get(props.groupId))
 const topic = computed(() => group.value?.topic)
@@ -49,8 +51,9 @@ const nameOf = (id: string): string => {
 }
 // 能被 @ 的只有智能体成员；外部成员不收对话消息。
 // 消息区底部等待浮层：在想的智能体成员，按群视图里的成员顺序；外部成员不计，话题暂停时仍在想的照样计入。
-const thinkingNames = computed(() => members.value.filter((m) => !isHuman(m) && m.state === 'thinking').map((m) => m.name))
-const askable = computed(() => members.value.filter((m) => !isHuman(m)))
+const thinkingNames = computed(() => members.value.filter((m) => !isHuman(m) && !isBot(m) && m.state === 'thinking').map((m) => m.name))
+const askable = computed(() => members.value.filter((m) => !isHuman(m) && !isBot(m)))
+const isBotAuthor = (id: string | undefined) => { const m = memberOf(id); return !!m && isBot(m) }
 const machineOf = (m: GroupMemberView) => fleet.machineLabel(m.machineId) || m.machineId
 const topicState = computed(() => topic.value?.state ?? 'ended')
 const statePill = computed(() => topicPill(topic.value))
@@ -227,6 +230,12 @@ async function toggleInvite(m: GroupMemberView) {
 const retryJoin = (m: GroupMemberView) => groups.updateMembers(props.groupId, { retry: [m.memberId] })
 const removeMember = (m: GroupMemberView) => groups.updateMembers(props.groupId, { remove: [m.memberId] })
 const openConversation = (m: GroupMemberView) => void router.push({ path: '/actions', query: { session: m.sessionId } })
+// 自动化成员：落到那个自动化（按交付到本群、同名认出；认不出就落到自动化总表）。
+async function openAutomation(m: GroupMemberView) {
+  if (!bots.loaded) await bots.load()
+  const bot = bots.list.find((x) => x.deliver.groupId === props.groupId && x.name === m.name)
+  void router.push({ path: '/automations', query: bot ? { automation: bot.botId } : {} })
+}
 
 // 群主在成员菜单里按「立即发送」「强制送达」：调用的都是对话页的原方法，群自己从不插话、不按 ESC。
 const stagedWords = computed(() => chatStagedMessages[locale.value])
@@ -314,7 +323,7 @@ function openEnd() {
   writer.value = (topic.value?.writerMemberId && memberOf(topic.value.writerMemberId) ? topic.value.writerMemberId : members.value.find((m) => !isJoining(m) && !isJoinFailed(m))?.memberId) ?? ''
   endOpen.value = true
 }
-const writerOptions = computed<KOption[]>(() => members.value.filter((m) => !isHuman(m)).map((m) => ({ value: m.memberId, label: `${m.name} · ${machineOf(m)}`, disabled: isJoining(m) || isJoinFailed(m) })))
+const writerOptions = computed<KOption[]>(() => members.value.filter((m) => !isHuman(m) && !isBot(m)).map((m) => ({ value: m.memberId, label: `${m.name} · ${machineOf(m)}`, disabled: isJoining(m) || isJoinFailed(m) })))
 async function confirmEnd() {
   if (busy.value || !writer.value) return
   busy.value = true
@@ -513,13 +522,14 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
             <div class="mine-bubble"><template v-for="(s, i) in segments(r.m)" :key="i"><span v-if="s.at" class="mention">{{ s.t }}</span><template v-else>{{ s.t }}</template></template></div>
           </div>
           <div v-else class="msg" data-testid="group-msg">
-            <GroupAvatar v-if="r.m.authorKind === 'human'" vendor="" :size="30" :initial="initialOf(nameOf(r.m.authorMemberId ?? ''))" :label="nameOf(r.m.authorMemberId ?? '')" />
+            <GroupAvatar v-if="r.m.authorKind === 'human' || isBotAuthor(r.m.authorMemberId)" vendor="" :size="30" :initial="initialOf(nameOf(r.m.authorMemberId ?? ''))" :label="nameOf(r.m.authorMemberId ?? '')" />
             <GroupAvatar v-else :vendor="memberOf(r.m.authorMemberId)?.vendor ?? ''" :size="30" :label="memberOf(r.m.authorMemberId) ? agentName(memberOf(r.m.authorMemberId)!) : undefined" />
             <div class="bd">
               <div class="mh">
                 <span class="who">{{ nameOf(r.m.authorMemberId ?? '') }}</span>
                 <small v-if="r.m.authorKind === 'human'" class="badge">{{ g('groups.member.external') }}</small>
-                <span v-else-if="memberOf(r.m.authorMemberId)" class="where">{{ machineOf(memberOf(r.m.authorMemberId)!) }} · {{ agentName(memberOf(r.m.authorMemberId)!) }}</span>
+                <small v-else-if="isBotAuthor(r.m.authorMemberId)" class="badge" data-testid="group-msg-bot-badge">{{ g('automations.runDlg.badge') }}</small>
+                <span v-else-if="memberOf(r.m.authorMemberId) && !isBotAuthor(r.m.authorMemberId)" class="where">{{ machineOf(memberOf(r.m.authorMemberId)!) }} · {{ agentName(memberOf(r.m.authorMemberId)!) }}</span>
                 <span class="at">{{ listTime(r.m.at) }}</span>
               </div>
               <div class="tx">{{ r.m.text }}</div>
@@ -576,11 +586,11 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
           <span class="ms host">{{ g('groups.member.host') }}</span>
         </div>
         <div v-for="m in members" :key="m.memberId" class="mem" :data-state="m.state" data-testid="group-member">
-          <GroupAvatar v-if="isHuman(m)" vendor="" :size="26" :initial="initialOf(memberName(m))" :label="memberName(m)" />
+          <GroupAvatar v-if="isHuman(m) || isBot(m)" vendor="" :size="26" :initial="initialOf(memberName(m))" :label="memberName(m)" />
           <GroupAvatar v-else :vendor="m.vendor" :size="26" :dim="m.offline || isJoining(m) || isJoinFailed(m)" :label="agentName(m)" :ring="memberRing(m)" />
           <span class="mcol">
-            <span class="mn"><span class="nm">{{ memberName(m) }}</span><small v-if="isHuman(m)" class="badge">{{ g('groups.member.external') }}</small><small v-if="group.moderatorMemberId === m.memberId" class="badge">{{ g('groups.member.moderator') }}</small><small v-if="m.canInvite" class="badge">{{ g('groups.member.canInvite') }}</small></span>
-            <span v-if="!isHuman(m)" class="where" :class="{ off: memberSub(m, machineOf(m), closed).warn }">{{ memberSub(m, machineOf(m), closed).text }}</span>
+            <span class="mn"><span class="nm">{{ memberName(m) }}</span><small v-if="isHuman(m)" class="badge">{{ g('groups.member.external') }}</small><small v-if="isBot(m)" class="badge" data-testid="group-member-bot-badge">{{ g('automations.runDlg.badge') }}</small><small v-if="group.moderatorMemberId === m.memberId" class="badge">{{ g('groups.member.moderator') }}</small><small v-if="m.canInvite" class="badge">{{ g('groups.member.canInvite') }}</small></span>
+            <span v-if="!isHuman(m) && !isBot(m)" class="where" :class="{ off: memberSub(m, machineOf(m), closed).warn }">{{ memberSub(m, machineOf(m), closed).text }}</span>
             <span v-if="waitNote(m)" class="where" data-testid="group-member-wait">{{ waitNote(m) }}</span>
             <span v-if="m.role" class="role" :title="m.role">{{ m.role }}</span>
           </span>
@@ -628,6 +638,7 @@ const fileWriter = (f: GroupFileView) => (f.writerKind === 'owner' ? g('groups.m
     <AnchoredPopover :open="!!menuMember" :anchor="menuAnchor" placement="bottom-end" :gap="4" role="menu" :label="menuMember?.name" testid="group-member-menu" @close="menuFor = ''">
       <div v-if="menuMember" class="mmenu">
         <button v-if="isJoinFailed(menuMember)" type="button" role="menuitem" @click="menuAct(retryJoin)">{{ g('groups.member.retry') }}</button>
+        <button v-else-if="isBot(menuMember)" type="button" role="menuitem" data-testid="group-member-open-automation" @click="menuAct(openAutomation)">{{ g('automations.act.openAutomation') }}</button>
         <template v-else-if="!isHuman(menuMember)">
           <button type="button" role="menuitem" :disabled="topicState !== 'discussing' || isJoining(menuMember)" @click="menuAct(nominate)">{{ g('groups.member.nominate') }}</button>
           <button type="button" role="menuitem" @click="menuAct(makeModerator)">{{ g('groups.member.makeModerator') }}</button>

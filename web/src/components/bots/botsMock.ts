@@ -1,4 +1,3 @@
-import { botAt } from './botTime'
 // 机器人页的示例数据（信息架构预览专用，不接后端、不合入）。
 // 字段形状按设计稿 §3 的视图类型写，界面只按字段渲染，不在前端推演状态。
 import { locale } from '../../i18n'
@@ -55,11 +54,14 @@ export interface BotRunView {
   id: string
   botId: string
   source: RunSource
-  sourceDetail?: string
+  /** source=event 时是哪种事件；source=catch_up 时 slotAt 是被补的那次的计划时刻。 */
+  event?: EventKind
+  slotAt?: string
   at: string
   durationSec?: number
   costUsd?: number | null // null：这个智能体不报花费
   state: RunState
+  /** 稳定原因码（machine_offline / process_failed / run_time_cap / previous_running…），文案由界面按码查。 */
   reason?: string
   summary?: string
   file?: string
@@ -191,23 +193,10 @@ function summariesOf(id: string, E: boolean): string[] {
   return (E ? en : zh)[id] ?? [E ? 'Done.' : '做完了。']
 }
 
-/** 事件触发的「因为」说明，按事件种类写。 */
-function eventDetail(tr: BotTrigger, E: boolean): string {
-  const scope = tr.scope ?? ''
-  switch (tr.event) {
-    case 'group_mention': return E ? `@-mentioned in "${scope}"` : `在「${scope}」里被 @`
-    case 'session_stalled': return E ? 'A session stopped: quota ran out or sign-in expired' : '有会话因额度或登录停下'
-    case 'ci_failed': return E ? `A branch check failed in "${scope}"` : `「${scope}」有分支检查没通过`
-    case 'session_waiting': return E ? 'A session is waiting for you' : '有会话在等你'
-    case 'session_ended': return E ? 'A session ended' : '有会话结束了'
-    default: return E ? 'Someone asked for a review' : '有人交审'
-  }
-}
-
 /** 按触发配置往回排出到点 / 事件的时刻（示例数据；真实时刻由服务端按账号时区算）。 */
-function slotsOf(bot: BotView, E: boolean): { at: string; source: RunSource; sourceDetail?: string }[] {
+function slotsOf(bot: BotView, E: boolean): { at: string; source: RunSource; event?: EventKind }[] {
   const now = Date.now()
-  const out: { at: string; source: RunSource; sourceDetail?: string }[] = []
+  const out: { at: string; source: RunSource; event?: EventKind }[] = []
   for (const tr of bot.triggers) {
     for (let d = 0; d < 60; d++) {
       if (tr.kind === 'daily' && tr.time) out.push({ at: dayAt(d, tr.time), source: 'schedule' })
@@ -221,7 +210,7 @@ function slotsOf(bot: BotView, E: boolean): { at: string; source: RunSource; sou
       if (tr.kind === 'event' && d % 2 === 0) {
         const hh = 9 + ((d * 7) % 9)
         const mm = (d * 17 + 13) % 60
-        out.push({ at: dayAt(d, `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`), source: 'event', sourceDetail: eventDetail(tr, E) })
+        out.push({ at: dayAt(d, `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`), source: 'event', event: tr.event })
       }
     }
   }
@@ -245,7 +234,7 @@ export function mockRuns(bot: BotView): BotRunView[] {
     const d = new Date(at)
     return `${bot.name} ${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.md`
   }
-  const done = (i: number, slot: { at: string; source: RunSource; sourceDetail?: string }, extra: Partial<BotRunView> = {}): BotRunView => ({
+  const done = (i: number, slot: { at: string; source: RunSource; event?: EventKind }, extra: Partial<BotRunView> = {}): BotRunView => ({
     id: '', botId: bot.id, ...slot, durationSec: dur(i), costUsd: cost(i), state: 'done', attempt: 1, maxAttempts: 3,
     // 交给「等你决定」的自动化：第一条摘要只给带着确认项的那一次，其余次数用后面的摘要。
     summary: bot.waitingConfirms > 0 && sums.length > 1 && !extra.confirms ? sums[1 + (i % (sums.length - 1))] : sums[i % sums.length], deliveredTo: delivered,
@@ -259,12 +248,12 @@ export function mockRuns(bot: BotView): BotRunView[] {
   slots.forEach((slot, i) => {
     // 电脑现在不在线：最近一次没跑成，等上线后补跑。
     if (i === 0 && !bot.machineOnline) {
-      runs.push({ id: '', botId: bot.id, ...slot, state: 'missed', attempt: 0, maxAttempts: 3, reason: E ? `${bot.machineName} was offline` : `${bot.machineName} 当时不在线` })
+      runs.push({ id: '', botId: bot.id, ...slot, state: 'missed', attempt: 0, maxAttempts: 3, reason: 'machine_offline' })
       return
     }
     // 手动暂停的那个：暂停前最后一次试了 3 次都没成（通知里那条「没跑成」说的就是它）。
     if (i === 0 && bot.state === 'paused') {
-      runs.push({ id: '', botId: bot.id, ...slot, durationSec: 74, costUsd: cost(i), state: 'failed', attempt: 3, maxAttempts: 3, reason: E ? 'The agent stopped with an error' : '智能体出错停下' })
+      runs.push({ id: '', botId: bot.id, ...slot, durationSec: 74, costUsd: cost(i), state: 'failed', attempt: 3, maxAttempts: 3, reason: 'process_failed' })
       return
     }
     // 最近一次带着等你确认的事（只有交给「等你决定」的自动化）。
@@ -274,22 +263,22 @@ export function mockRuns(bot: BotView): BotRunView[] {
     }
     if (i === 1) { runs.push(done(i, slot, { attempt: 2 })); return } // 第一次出错、重试后做完
     if (i === 2 && slot.source === 'schedule') {
-      runs.push({ id: '', botId: bot.id, ...slot, state: 'missed', attempt: 0, maxAttempts: 3, reason: E ? `${bot.machineName} was offline` : `${bot.machineName} 当时不在线` })
+      runs.push({ id: '', botId: bot.id, ...slot, state: 'missed', attempt: 0, maxAttempts: 3, reason: 'machine_offline' })
       if (bot.onMissed === 'catch_up') {
         const later = new Date(Date.parse(slot.at) + 133 * 60_000).toISOString()
-        runs.push(done(i, { at: later, source: 'catch_up', sourceDetail: E ? `the missed ${botAt(slot.at, 'en')} run` : `${botAt(slot.at, 'zh')} 那次` }))
+        runs.push(done(i, { at: later, source: 'catch_up' }, { slotAt: slot.at }))
       }
       return
     }
     if (i === 4) {
       runs.push({ id: '', botId: bot.id, ...slot, durationSec: bot.perRunMinutes * 60, costUsd: cost(i), state: 'failed', attempt: 1, maxAttempts: 3,
-        reason: E ? `Ran the full ${bot.perRunMinutes} minutes allowed per run and was stopped` : `跑满每次 ${bot.perRunMinutes} 分钟的上限，被停下` })
+        reason: 'run_time_cap' })
       return
     }
     if (i === 6 && slot.source === 'schedule') {
       // 到点前几分钟有人试跑，还没跑完：这次到点记「跳过」。
       const tryAt = new Date(Date.parse(slot.at) - 6 * 60_000).toISOString()
-      runs.push({ id: '', botId: bot.id, ...slot, state: 'skipped', attempt: 0, maxAttempts: 3, reason: E ? 'The previous run was still going' : '上一次还没跑完' })
+      runs.push({ id: '', botId: bot.id, ...slot, state: 'skipped', attempt: 0, maxAttempts: 3, reason: 'previous_running' })
       runs.push(done(i, { at: tryAt, source: 'try' }, { durationSec: 9 * 60 }))
       return
     }

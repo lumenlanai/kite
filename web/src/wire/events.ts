@@ -220,6 +220,8 @@ export type WireType =
   | 'notification.new'
   // 群聊（relay → web）：一个群的变化，按群行 rev 丢弃旧帧
   | 'group.event'
+  // 自动化（relay → web）：一个自动化或一次运行的变化，按 rev 合并
+  | 'bot.event'
   | 'notification.unread-count'
   | 'notification.read-state'
   // 会员 / 流量额度刚变了（relay → web）：不带数字，网页收到后重新拉订阅快照（快照权威，帧只加速）
@@ -543,10 +545,13 @@ export interface SessionMCPState {
 }
 
 /** 会话用途的稳定词表（对齐 Go wire.SessionPurpose*）。空 = 普通会话。 */
-export type SessionPurpose = 'memory-govern'
+export type SessionPurpose = 'memory-govern' | 'automation'
 
 /** 记忆治理会话（对齐 Go wire.SessionPurposeMemoryGovern）。 */
 export const SESSION_PURPOSE_MEMORY_GOVERN = 'memory-govern' as const satisfies SessionPurpose
+
+/** 自动化的一次运行留下的会话（对齐 Go wire.SessionPurposeAutomation）：不进普通会话列表，只从运行详情进，只读打开。 */
+export const SESSION_PURPOSE_AUTOMATION = 'automation' as const satisfies SessionPurpose
 
 /**
  * 无人值守执行标识的前缀（对齐 Go wire.UnattendedExecPrefix）。
@@ -1504,6 +1509,8 @@ export const TypeMCPServicesChanged = 'mcp.services.changed'
 export const CapMCPServicesV1 = 'mcp.services.v1'
 /** 网页声明认得群聊实时帧（group.event）；值与后端 wire.CapGroupsV1 一致。 */
 export const CapGroupsV1 = 'groups.v1'
+/** 网页声明认得自动化实时帧（bot.event）；值与后端 wire.CapBotsV1 一致。 */
+export const CapBotsV1 = 'bots.v1'
 
 export interface MCPServicesChanged {
   sessionIds: string[]
@@ -4546,8 +4553,8 @@ export type GroupMemberState = 'joining' | 'join_failed' | 'writing_minutes' | '
 export type GroupJoinState = '' | 'starting' | 'failed'
 export type GroupMessageKind = 'say' | 'skip' | 'system' | 'minutes'
 export type GroupAuthorKind = 'owner' | 'member' | 'human' | 'system'
-/** agent 是群里的智能体成员；human 是外部成员（只有加了真人的版本才会出现）。 */
-export type GroupMemberKind = 'agent' | 'human'
+/** agent 是群里的智能体成员；human 是外部成员（只有加了真人的版本才会出现）；bot 是自动化成员（没有会话，只发言）。 */
+export type GroupMemberKind = 'agent' | 'human' | 'bot'
 
 export interface GroupMemberView {
   memberId: string
@@ -4658,6 +4665,137 @@ export interface GroupEvent {
   message?: GroupMessageView
   file?: GroupFileView
 }
+// ── 自动化：relay → web 的 bot.event 与 /v1/bots* 返回的视图。字段与 contracts/bot-wire-v1.json 逐一对应（dsrContract.test.ts 比对）。──
+export type BotTriggerKind = 'daily' | 'weekly' | 'interval' | 'once' | 'event'
+export type BotEventName = 'group_mention' | 'session_waiting' | 'session_ended' | 'review_requested' | 'ci_failed' | 'session_stalled'
+export type BotState = 'enabled' | 'paused' | 'paused_limit'
+export type BotRunState = 'queued' | 'running' | 'delivering' | 'done' | 'failed' | 'retrying' | 'missed' | 'skipped'
+export type BotRunSource = 'schedule' | 'event' | 'try' | 'catch_up'
+export type BotEventKind = 'bot.changed' | 'run.changed' | 'bot.deleted'
+
+export interface BotTrigger {
+  kind: BotTriggerKind
+  /** "08:30"，账号时区；daily / weekly。 */
+  time?: string
+  /** 1..7 = 周一..周日；weekly。 */
+  weekdays?: number[]
+  /** interval：60..1440，按整点对齐。 */
+  everyMinutes?: number
+  /** once："2026-12-20T09:00"，账号时区。 */
+  at?: string
+  event?: BotEventName
+  /** event=group_mention 必填。 */
+  groupId?: string
+  /** 其余事件可选：只看这一场会话；空 = 任一。 */
+  taskId?: string
+}
+export interface BotDelivery {
+  groupId?: string
+  decide: boolean
+  notify: boolean
+}
+export interface BotLimits {
+  runUsdMicros: number
+  monthUsdMicros: number
+  runMinutes: number
+  monthRuns: number
+}
+/** 那台电脑上报的这家智能体做自动化时能做到什么；界面能力行、模型下拉、「能用的服务」都据它写。 */
+export interface AgentAutomationCap {
+  carrier: 'oneshot' | 'acp'
+  /** 首期恒为 readOnly：做不到只看不改的家不进清单。 */
+  files: 'readOnly'
+  tools: boolean
+  cost: boolean
+  model: boolean
+  effort: boolean
+  resume: boolean
+}
+export interface BotRunBrief {
+  runId: string
+  state: BotRunState
+  at: string
+}
+export interface BotDeliveryReceipt {
+  target: 'group' | 'decide' | 'notify'
+  ref?: string
+  error?: string
+}
+export interface BotConfirmBrief {
+  confirmId: string
+  risk: 'write' | 'cost' | 'delete'
+  summary: string
+  state: 'pending' | 'done' | 'failed' | 'rejected' | 'expired'
+}
+export interface BotView {
+  botId: string
+  name: string
+  brief: string
+  triggers: BotTrigger[]
+  machineId: string
+  agent: string
+  model?: string
+  effort?: string
+  workdir: string
+  offline: 'skip' | 'catch_up'
+  services: string[]
+  deliver: BotDelivery
+  limits: BotLimits
+  state: BotState
+  pauseKind?: 'month' | 'run'
+  resumeAt?: string
+  nextAt?: string
+  running: boolean
+  lastRun?: BotRunBrief
+  monthUsdMicros: number
+  monthRuns: number
+  costReported: boolean
+  agentCap?: AgentAutomationCap
+  waitingConfirms: number
+  machineOnline: boolean
+  rev: number
+  createdAt: string
+  updatedAt: string
+}
+export interface BotRunView {
+  runId: string
+  botId: string
+  source: BotRunSource
+  event?: BotEventName
+  sourceRef?: string
+  slotAt?: string
+  state: BotRunState
+  reason?: string
+  attempt: number
+  maxAttempts: number
+  retryAt?: string
+  lateMs?: number
+  missedCount?: number
+  createdAt: string
+  startedAt?: string
+  finishedAt?: string
+  durationMs?: number
+  /** null / 缺省 = 这家不报花费。 */
+  costUsdMicros?: number | null
+  summary?: string
+  resultRef?: string
+  delivered?: BotDeliveryReceipt[]
+  unapplied?: string[]
+  carrier: 'oneshot' | 'acp'
+  sessionId?: string
+  blocked?: string[]
+  mergedCount?: number
+  quiet?: boolean
+  followUpSessionId?: string
+  confirms?: BotConfirmBrief[]
+}
+export interface BotEvent {
+  kind: BotEventKind
+  botId: string
+  bot?: BotView
+  run?: BotRunView
+}
+
 export interface PlanSourceView {
   kind: string
   groupId?: string

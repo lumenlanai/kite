@@ -3,6 +3,7 @@
 // 页面右下角的小面板可以切「云版（凭据保管）/ 个人版（直接填写）」与凭据保管里「0 份 / 2 份」凭据，切完刷新生效。
 // i18n-allow-block: 示例数据里的中文名称，不会出现在生产界面
 import type { OpsCallView, OpsCatalogEntry, OpsConnection, OpsPolicy, OpsResource } from '../wire/events'
+import { isMockAutomationCall, markBotConfirmAnswered } from './mockFeed'
 
 const L = (zh: string, en: string) => ({ zh, en })
 const money = (amountMinor: number) => ({ amountMinor, currency: 'CNY' })
@@ -77,7 +78,14 @@ export function setDemoCreds(n: 0 | 2) {
   location.assign(u.toString())
 }
 
+/** 自动化预览里那张示例确认卡（mx_mock_auto…）：同意 / 不同意只在本地结清，不走网络。 */
+export const isMockAutomationCallPath = (path: string): boolean => /^\/ops\/calls\/([^/]+)\/(confirm|reject)$/.test(path) && isMockAutomationCall(path.split('/')[3])
+
 export function mockOps(method: string, path: string, body: unknown): unknown {
+  if (isMockAutomationCallPath(path)) {
+    markBotConfirmAnswered()
+    return {}
+  }
   if (path.startsWith('/ops/catalog')) return { entries: CATALOG }
   if (path.startsWith('/ops/overview')) return { connections: [connA(), connB()] }
   if (path.endsWith('/policy') && method === 'PATCH') {
