@@ -37,6 +37,7 @@ export const botsZh = {
   'bots.act.delete': '删除',
   'bots.act.more': '更多',
   'bots.act.openGroup': '打开群聊',
+  'bots.act.openBot': '打开机器人',
 
   'bots.toast.tryStarted': '「{name}」开始试跑，结果会交到你设的地方',
   'bots.toast.tryBusy': '「{name}」上一次还没跑完，这次没开始',
@@ -226,6 +227,7 @@ export const botsEn: Record<keyof typeof botsZh, string> = {
   'bots.act.delete': 'Delete',
   'bots.act.more': 'More',
   'bots.act.openGroup': 'Open group chat',
+  'bots.act.openBot': 'Open bot',
 
   'bots.toast.tryStarted': '"{name}" is running now. The result goes where you set it',
   'bots.toast.tryBusy': '"{name}" is still on its previous run, so this one didn\'t start',
