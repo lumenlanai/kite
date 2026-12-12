@@ -147,6 +147,14 @@ func (a *App) prepareToolArguments(ctx context.Context, tools []sessiontools.Too
 			}
 		}
 	}
+	if name == sessiontools.GetSkill {
+		for _, tool := range tools {
+			if tool.Name == name {
+				tools = []sessiontools.Tool{a.presentSkillTool(tool)}
+				break
+			}
+		}
+	}
 	var idem argcheck.Idempotency
 	facts := argcheck.CallerFacts{SessionID: sessionID, Transport: transport, Idempotency: &idem}
 	previewStart := false

@@ -117,12 +117,10 @@ func TeamSurfaceTool(tool Tool) Tool {
 		schema := maps.Clone(tool.InputSchema)
 		props := maps.Clone(schema["properties"].(map[string]any))
 		sections := TeamSkillSections()
-		names := make([]string, 0, len(sections)+10)
+		names := make([]string, 0, len(sections))
 		for _, section := range sections {
 			names = append(names, section.ID)
 		}
-		names = append(names, "team-licenses", "team-member-onboarding", "team-model-keys", "team-git-services", "team-audit",
-			"team-notification-channels", "team-workspaces", "team-agent-access", "team-model-catalog", "team-devices")
 		props["section"] = map[string]any{"type": "string", "enum": names}
 		schema["properties"] = props
 		tool.InputSchema = schema

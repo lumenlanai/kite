@@ -902,6 +902,8 @@ type HelloAck struct {
 	Caps []string `json:"caps,omitempty"`
 	// UnavailableTools lists core MCP tools this relay does not provide. Older relays omit it.
 	UnavailableTools []string `json:"unavailableTools,omitempty"`
+	// SkillSections lists the section IDs in the relay's kite_get_skill response, in order. Older relays omit it.
+	SkillSections []string `json:"skillSections,omitempty"`
 	// WorkspacePolicy 是 relay 从本机 token scope 权威投影的默认工作区 jail，供 daemon
 	// 启动期自动恢复持久会话。仅双方协商 CapWorkspaceJailV1 时存在；缺失绝不能解释成不限。
 	WorkspacePolicy *WorkspacePolicy `json:"workspacePolicy,omitempty"`
