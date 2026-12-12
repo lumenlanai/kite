@@ -14694,6 +14694,15 @@
             "agentCaps": {
               "claude": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": true,
+                    "cost": true,
+                    "model": true,
+                    "effort": true,
+                    "resume": false
+                  },
                   "sendNowMode": "terminal_queue",
                   "phaseShape": "claude_stream",
                   "readOnlyWork": true,
@@ -14789,6 +14798,15 @@
               },
               "codex": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": true,
+                    "cost": false,
+                    "model": true,
+                    "effort": true,
+                    "resume": false
+                  },
                   "sendNowMode": "join",
                   "phaseShape": "codex_events",
                   "readOnlyWork": true,
@@ -14945,6 +14963,15 @@
               },
               "qwen-code": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": false,
+                    "cost": false,
+                    "model": false,
+                    "effort": false,
+                    "resume": false
+                  },
                   "sendNowMode": "none",
                   "phaseShape": "generic",
                   "readOnlyWork": false,
@@ -15967,6 +15994,15 @@
             "agentCaps": {
               "claude": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": true,
+                    "cost": true,
+                    "model": true,
+                    "effort": true,
+                    "resume": false
+                  },
                   "sendNowMode": "terminal_queue",
                   "phaseShape": "claude_stream",
                   "readOnlyWork": true,
@@ -16062,6 +16098,15 @@
               },
               "codex": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": true,
+                    "cost": false,
+                    "model": true,
+                    "effort": true,
+                    "resume": false
+                  },
                   "sendNowMode": "join",
                   "phaseShape": "codex_events",
                   "readOnlyWork": true,
@@ -16218,6 +16263,15 @@
               },
               "qwen-code": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": false,
+                    "cost": false,
+                    "model": false,
+                    "effort": false,
+                    "resume": false
+                  },
                   "sendNowMode": "none",
                   "phaseShape": "generic",
                   "readOnlyWork": false,
@@ -17240,6 +17294,15 @@
             "agentCaps": {
               "claude": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": true,
+                    "cost": true,
+                    "model": true,
+                    "effort": true,
+                    "resume": false
+                  },
                   "sendNowMode": "terminal_queue",
                   "phaseShape": "claude_stream",
                   "readOnlyWork": true,
@@ -17335,6 +17398,15 @@
               },
               "codex": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": true,
+                    "cost": false,
+                    "model": true,
+                    "effort": true,
+                    "resume": false
+                  },
                   "sendNowMode": "join",
                   "phaseShape": "codex_events",
                   "readOnlyWork": true,
@@ -17491,6 +17563,15 @@
               },
               "qwen-code": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": false,
+                    "cost": false,
+                    "model": false,
+                    "effort": false,
+                    "resume": false
+                  },
                   "sendNowMode": "none",
                   "phaseShape": "generic",
                   "readOnlyWork": false,
@@ -18513,6 +18594,15 @@
             "agentCaps": {
               "claude": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": true,
+                    "cost": true,
+                    "model": true,
+                    "effort": true,
+                    "resume": false
+                  },
                   "sendNowMode": "terminal_queue",
                   "phaseShape": "claude_stream",
                   "readOnlyWork": true,
@@ -18608,6 +18698,15 @@
               },
               "codex": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": true,
+                    "cost": false,
+                    "model": true,
+                    "effort": true,
+                    "resume": false
+                  },
                   "sendNowMode": "join",
                   "phaseShape": "codex_events",
                   "readOnlyWork": true,
@@ -18764,6 +18863,15 @@
               },
               "qwen-code": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": false,
+                    "cost": false,
+                    "model": false,
+                    "effort": false,
+                    "resume": false
+                  },
                   "sendNowMode": "none",
                   "phaseShape": "generic",
                   "readOnlyWork": false,
@@ -19786,6 +19894,15 @@
             "agentCaps": {
               "claude": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": true,
+                    "cost": true,
+                    "model": true,
+                    "effort": true,
+                    "resume": false
+                  },
                   "sendNowMode": "terminal_queue",
                   "phaseShape": "claude_stream",
                   "readOnlyWork": true,
@@ -19881,6 +19998,15 @@
               },
               "codex": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": true,
+                    "cost": false,
+                    "model": true,
+                    "effort": true,
+                    "resume": false
+                  },
                   "sendNowMode": "join",
                   "phaseShape": "codex_events",
                   "readOnlyWork": true,
@@ -20037,6 +20163,15 @@
               },
               "qwen-code": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": false,
+                    "cost": false,
+                    "model": false,
+                    "effort": false,
+                    "resume": false
+                  },
                   "sendNowMode": "none",
                   "phaseShape": "generic",
                   "readOnlyWork": false,
@@ -21059,6 +21194,15 @@
             "agentCaps": {
               "claude": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": true,
+                    "cost": true,
+                    "model": true,
+                    "effort": true,
+                    "resume": false
+                  },
                   "sendNowMode": "terminal_queue",
                   "phaseShape": "claude_stream",
                   "readOnlyWork": true,
@@ -21154,6 +21298,15 @@
               },
               "codex": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": true,
+                    "cost": false,
+                    "model": true,
+                    "effort": true,
+                    "resume": false
+                  },
                   "sendNowMode": "join",
                   "phaseShape": "codex_events",
                   "readOnlyWork": true,
@@ -21310,6 +21463,15 @@
               },
               "qwen-code": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": false,
+                    "cost": false,
+                    "model": false,
+                    "effort": false,
+                    "resume": false
+                  },
                   "sendNowMode": "none",
                   "phaseShape": "generic",
                   "readOnlyWork": false,
@@ -22332,6 +22494,15 @@
             "agentCaps": {
               "claude": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": true,
+                    "cost": true,
+                    "model": true,
+                    "effort": true,
+                    "resume": false
+                  },
                   "sendNowMode": "terminal_queue",
                   "phaseShape": "claude_stream",
                   "readOnlyWork": true,
@@ -22427,6 +22598,15 @@
               },
               "codex": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": true,
+                    "cost": false,
+                    "model": true,
+                    "effort": true,
+                    "resume": false
+                  },
                   "sendNowMode": "join",
                   "phaseShape": "codex_events",
                   "readOnlyWork": true,
@@ -22583,6 +22763,15 @@
               },
               "qwen-code": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": false,
+                    "cost": false,
+                    "model": false,
+                    "effort": false,
+                    "resume": false
+                  },
                   "sendNowMode": "none",
                   "phaseShape": "generic",
                   "readOnlyWork": false,
@@ -23605,6 +23794,15 @@
             "agentCaps": {
               "claude": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": true,
+                    "cost": true,
+                    "model": true,
+                    "effort": true,
+                    "resume": false
+                  },
                   "sendNowMode": "terminal_queue",
                   "phaseShape": "claude_stream",
                   "readOnlyWork": true,
@@ -23700,6 +23898,15 @@
               },
               "codex": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": true,
+                    "cost": false,
+                    "model": true,
+                    "effort": true,
+                    "resume": false
+                  },
                   "sendNowMode": "join",
                   "phaseShape": "codex_events",
                   "readOnlyWork": true,
@@ -23856,6 +24063,15 @@
               },
               "qwen-code": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": false,
+                    "cost": false,
+                    "model": false,
+                    "effort": false,
+                    "resume": false
+                  },
                   "sendNowMode": "none",
                   "phaseShape": "generic",
                   "readOnlyWork": false,
@@ -24878,6 +25094,15 @@
             "agentCaps": {
               "claude": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": true,
+                    "cost": true,
+                    "model": true,
+                    "effort": true,
+                    "resume": false
+                  },
                   "sendNowMode": "terminal_queue",
                   "phaseShape": "claude_stream",
                   "readOnlyWork": true,
@@ -24973,6 +25198,15 @@
               },
               "codex": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": true,
+                    "cost": false,
+                    "model": true,
+                    "effort": true,
+                    "resume": false
+                  },
                   "sendNowMode": "join",
                   "phaseShape": "codex_events",
                   "readOnlyWork": true,
@@ -25129,6 +25363,15 @@
               },
               "qwen-code": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": false,
+                    "cost": false,
+                    "model": false,
+                    "effort": false,
+                    "resume": false
+                  },
                   "sendNowMode": "none",
                   "phaseShape": "generic",
                   "readOnlyWork": false,
@@ -26151,6 +26394,15 @@
             "agentCaps": {
               "claude": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": true,
+                    "cost": true,
+                    "model": true,
+                    "effort": true,
+                    "resume": false
+                  },
                   "sendNowMode": "terminal_queue",
                   "phaseShape": "claude_stream",
                   "readOnlyWork": true,
@@ -26246,6 +26498,15 @@
               },
               "codex": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": true,
+                    "cost": false,
+                    "model": true,
+                    "effort": true,
+                    "resume": false
+                  },
                   "sendNowMode": "join",
                   "phaseShape": "codex_events",
                   "readOnlyWork": true,
@@ -26402,6 +26663,15 @@
               },
               "qwen-code": {
                 "caps": {
+                  "automation": {
+                    "carrier": "oneshot",
+                    "files": "readOnly",
+                    "tools": false,
+                    "cost": false,
+                    "model": false,
+                    "effort": false,
+                    "resume": false
+                  },
                   "sendNowMode": "none",
                   "phaseShape": "generic",
                   "readOnlyWork": false,
