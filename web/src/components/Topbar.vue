@@ -90,6 +90,8 @@ const cloudNavItems = computed<NavItem[]>(() => withOpsEntry([
     to: '/actions', label: t('topbar.tab.actions'), match: ['/actions'], testid: 'nav-actions',
     badge: actionWaiting.value > 0 ? { text: actionBadge.value, testid: 'actions-badge' } : undefined,
   },
+  // 「机器人」紧跟「会话」：到点或有事时自己跑的那些，与会话是一组（一个是你在跑的，一个是替你跑的）。
+  { to: '/automations', label: t('automations.nav'), match: ['/automations'], testid: 'nav-automations' },
   { to: '/mail', label: t('topbar.tab.mail'), match: ['/mail'], testid: 'nav-mail' },
   { to: '/projects', label: t('topbar.tab.projects'), match: ['/projects'], testid: 'nav-projects' },
   {

@@ -6,12 +6,15 @@
 // 卡面结构照平台报价卡：来源行、问题、正文、底部有效期 + 按钮；结果用浮层说，不在卡下插提示。
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { t } from '../../i18n'
+import { locale, t, type TParams } from '../../i18n'
 import { toast, toastError } from '../../composables/useToast'
 import { useDecisionsStore } from '../../stores/decisions'
 import { useRouteDialogsStore } from '../../stores/routeDialogs'
 import { OpsApiError, opsApi, opsErrorText } from '../../api/ops'
 import { lt, opsMoney } from '../../util/opsFormat'
+import { botAt } from '../bots/botTime'
+import { isMockAutomationCall, markBotConfirmAnswered } from '../../api/mockFeed'
+import type { MessageKey } from '../../i18n/messages'
 import type { DecisionView, OpsPreviewItem } from '../../wire/events'
 import { OPS_PATH } from './opsEntry'
 import ServerReleaseDialog from './ServerReleaseDialog.vue'
@@ -26,12 +29,16 @@ const releaseOpen = ref(false)
 
 const variant = computed(() => c.value.kind)
 const isTeam = computed(() => c.value.who.kind === 'member')
+// 自动化在你不在时想做的事：来源行写自动化与那一次运行，卡上多一句说明和「看这次运行」。
+const isAutomation = computed(() => c.value.who.kind === 'automation')
+const ab = (key: string, p?: TParams) => t(key as MessageKey, p)
 const preview = computed(() => c.value.preview)
 const asker = computed(() => {
   const w = c.value.who
   if (w.kind === 'kite') return t('decision.ops.fromKite')
   if (w.kind === 'member') return t('decision.ops.fromMember', { name: w.name, service: c.value.serviceName })
   if (w.kind === 'me') return t('decision.ops.fromMe')
+  if (w.kind === 'automation') return ab('automations.decide.from', { name: w.name, time: w.runAt ? botAt(w.runAt, locale.value) : '' })
   return w.actionName ? `${w.name} · ${w.actionName}` : w.name
 })
 const title = computed(() => lt(preview.value?.summary) || c.value.toolLabel)
@@ -63,6 +70,12 @@ function settle(msg: string, kind: 'info' | 'error' = 'info') {
 async function answer(yes: boolean) {
   if (busy.value) return
   busy.value = true
+  // 信息架构预览：示例里自动化的那张卡只在本地结清，不接后端。
+  if (isMockAutomationCall(c.value.callId)) {
+    markBotConfirmAnswered()
+    settle(yes ? t('decision.ops.done.approve') : t('decision.ops.done.decline'))
+    return
+  }
   try {
     if (yes) {
       await opsApi.confirm(c.value.callId, preview.value?.previewHash ?? '')
@@ -93,6 +106,11 @@ async function keepWaiting() {
     busy.value = false
     toastError(opsErrorText(e))
   }
+}
+function openRun() {
+  const w = c.value.who
+  routeDialogs.close()
+  void router.push({ path: '/automations', query: { automation: w.botId ?? '', run: w.runId ?? '' } })
 }
 function released() {
   settle(t('decision.ops.done.release', { name: c.value.serviceName }))
@@ -126,9 +144,11 @@ function released() {
         <p v-if="c.priorUnknown" class="oc-warn" data-testid="ops-call-prior-unknown">{{ t('decision.ops.priorUnknown') }}</p>
         <p v-if="preview?.reason" class="oc-why">{{ t('decision.ops.reason', { reason: preview.reason }) }}</p>
         <p v-if="isTeam" class="oc-why">{{ t('decision.ops.teamNote', { name: c.who.name }) }}</p>
+        <p v-if="isAutomation" class="oc-why" data-testid="ops-call-automation-note">{{ ab('automations.decide.note') }}</p>
       </template>
     </div>
     <div class="oc-foot">
+      <button v-if="isAutomation && c.who.runId" type="button" class="oc-link" data-testid="ops-call-open-run" @click="openRun">{{ ab('automations.decide.open') }}</button>
       <span class="oc-faint">{{ settled ? t('decision.ops.settledBy', { name: c.settledBy ?? '' }) : foot }}</span>
       <div v-if="!settled" class="oc-btns">
         <template v-if="variant === 'connect'">
@@ -168,6 +188,8 @@ function released() {
 .oc-foot { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .oc-faint { color: var(--ink-faint); font-size: 12px; }
 .oc-btns { display: flex; gap: 8px; margin-left: auto; }
+.oc-link { border: 0; background: none; padding: 0; color: var(--azure-strong); font: inherit; font-size: 12px; cursor: pointer; }
+.oc-link:hover { text-decoration: underline; }
 .dc-opt { font: inherit; font-size: 12.5px; line-height: 1.4; color: var(--azure-strong); background: var(--azure-wash); border: 1px solid color-mix(in srgb, var(--azure) 30%, transparent); border-radius: 6px; padding: 7px 14px; cursor: pointer; white-space: nowrap; }
 .dc-opt:disabled { opacity: 0.5; cursor: not-allowed; }
 .dc-yes { color: var(--on-accent); background: var(--azure); border-color: var(--azure); font-weight: 600; }

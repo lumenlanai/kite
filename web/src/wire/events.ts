@@ -4493,7 +4493,8 @@ export interface OpsConnection {
 }
 export interface OpsOverview { connections: OpsConnection[] }
 
-export interface OpsActor { kind: 'me' | 'agent' | 'member' | 'kite'; name: string; sessionId?: string; actionId?: string; actionName?: string }
+/** kind=automation：自动化在你不在时想做的事；name 是自动化名，botId / runId / runAt 指向那一次运行（卡上「看这次运行」）。 */
+export interface OpsActor { kind: 'me' | 'agent' | 'member' | 'kite' | 'automation'; name: string; sessionId?: string; actionId?: string; actionName?: string; botId?: string; runId?: string; runAt?: string }
 export interface OpsPreviewItem { kind: string; name: string; detail?: LocalText; note?: LocalText; cost?: Money; costPer?: 'hour' | 'day' | 'month' }
 export interface OpsQuote { unit: Money; per: 'hour' | 'month' | 'once'; bandwidth?: Money; bandwidthPer?: 'GB'; monthlyEstimate?: Money; revalidatedAt?: string }
 export interface OpsPreview {
