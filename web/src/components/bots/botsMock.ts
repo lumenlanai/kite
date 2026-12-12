@@ -1,5 +1,5 @@
 // 机器人页的示例数据（信息架构预览专用，不接后端、不合入）。
-// 字段形状按设计稿 §3 的视图类型写，界面只按字段渲染，不在前端推演状态。
+// 字段形状与 wire/events.ts 的视图类型一致，界面只按字段渲染，不在前端推演状态。
 import { locale } from '../../i18n'
 
 export type BotState = 'enabled' | 'paused' | 'paused_limit'
@@ -194,7 +194,7 @@ function summariesOf(id: string, E: boolean): string[] {
 }
 
 /** 按触发配置往回排出到点 / 事件的时刻（示例数据；真实时刻由服务端按账号时区算）。 */
-function slotsOf(bot: BotView, E: boolean): { at: string; source: RunSource; event?: EventKind }[] {
+function slotsOf(bot: BotView): { at: string; source: RunSource; event?: EventKind }[] {
   const now = Date.now()
   const out: { at: string; source: RunSource; event?: EventKind }[] = []
   for (const tr of bot.triggers) {
@@ -241,7 +241,7 @@ export function mockRuns(bot: BotView): BotRunView[] {
     ...(bot.id === 'bot_weekly' || (bot.id === 'bot_daily' && i % 3 === 0) ? { file: fileOf(slot.at) } : {}),
     ...extra,
   })
-  const slots = slotsOf(bot, E).slice(0, 36)
+  const slots = slotsOf(bot).slice(0, 36)
   const runs: BotRunView[] = []
   // 正在跑的那一行：刚开始的一次试跑。
   if (bot.running) runs.push({ id: '', botId: bot.id, source: 'try', at: ago(2), state: 'running', attempt: 1, maxAttempts: 3, costUsd: bot.costReported ? undefined : null })
@@ -294,7 +294,7 @@ export const mockMachines = [
   { value: 'MAC', label: 'MacBook', online: false },
 ]
 // 可选智能体 = 那台电脑上装了、能在你不在时只看不改地跑的家（与发起会话同一份清单，只滤掉做不到只看不改的家）。
-// files（与设计稿 §3.1 的 AgentAutomationCap.files 同名）：首期只有 readOnly，做不到只看不改的家不进清单
+// files（与 wire/events.ts 的 AgentAutomationCap.files 同名）：首期只有 readOnly，做不到只看不改的家不进清单
 // tools：能不能用云鸢与外部服务；session：每次运行是一条会话（可打开看、可接着这条会话问）；models：null = 只能用这家的默认模型
 export type FilesCap = 'readOnly'
 export const mockAgents: { value: string; label: string; cost: boolean; files: FilesCap; tools: boolean; session: boolean; models: string[] | null }[] = [

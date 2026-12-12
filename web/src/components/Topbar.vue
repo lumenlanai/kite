@@ -111,7 +111,8 @@ function withOpsEntry(items: NavItem[]): NavItem[] {
 // 只列这个版本里确实有的页面：地址落在兜底路由上（没有插件登记这一页，例如个人版的邮件 / 项目 / 存储）就不出这一格。
 const router = useRouter()
 const pageRegistered = (to: string) => router.resolve(to).matched.some((r) => r.path !== '/:pathMatch(.*)*')
-const baseNavItems = computed(() => cloudNavItems.value.filter((it) => pageRegistered(it.to)))
+// 「自动化」入口：relay 声明了能力位 bots.v1（网页特性里的 bots）才有。
+const baseNavItems = computed(() => cloudNavItems.value.filter((it) => pageRegistered(it.to) && (it.to !== '/automations' || webCaps.bots)))
 const navItems = computed<NavItem[]>(() => (topNav ? topNav.items(baseNavItems.value) : baseNavItems.value))
 const pathOn = (prefixes: string[]) => prefixes.some((p) => route.path === p || route.path.startsWith(p + '/'))
 const isNavOn = (it: NavItem) => pathOn(it.match)

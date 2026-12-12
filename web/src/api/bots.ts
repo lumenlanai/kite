@@ -1,4 +1,4 @@
-// 自动化的 REST 客户端（视图类型见 wire/events.ts 的 Bot*，路由与 MCP 方法一一对应，设计稿 §3.2）：
+// 自动化的 REST 客户端（视图类型见 wire/events.ts 的 Bot*，路由与 MCP 方法一一对应）：
 //   GET  /v1/bots · POST /v1/bots · GET /v1/bots/:id · POST /v1/bots/:id（带 rev）
 //   POST /v1/bots/:id/{pause,resume,try,delete}   删除两段：不带 confirmationToken 取预览，带票才删
 //   GET  /v1/bots/:id/runs?before=&limit= · GET /v1/bots/:id/runs/:rid[/result] · POST /v1/bots/:id/runs/:rid/follow-up

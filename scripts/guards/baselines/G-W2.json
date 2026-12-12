@@ -3,7 +3,6 @@
   "keys": [
     "account_inflight_limit",
     "account_rate_limit",
-    "agent_start_failed",
     "archive_not_found",
     "clone_dest_occupied",
     "clone_dest_rejected",
@@ -38,7 +37,6 @@
     "reserved_word",
     "restart_authorization_expired",
     "restart_terminal_conflict",
-    "result_missing",
     "retry_later",
     "review_focus_invalid",
     "schema_invalid",
