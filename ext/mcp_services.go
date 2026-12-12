@@ -9,10 +9,24 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/netip"
 
 	"github.com/lumenlanai/kite/kit/secretmem"
 	"github.com/lumenlanai/kite/wire"
 )
+
+// MCPUpstreamDialer lets an edition connect to an MCP upstream from a relay
+// without direct egress. The relay checks the target against its private scope
+// and allowlist before dialing. ErrMCPEgressNotAllowed indicates a deployment denial.
+type MCPUpstreamDialer interface {
+	DialMCPUpstream(ctx context.Context, target netip.AddrPort) (net.Conn, error)
+	// MCPEgressGuidance returns steps for the administrator in the requested
+	// language (en selects English), or an empty string when unavailable.
+	MCPEgressGuidance(target netip.AddrPort, en bool) string
+}
+
+var ErrMCPEgressNotAllowed = errors.New("mcp_egress_not_allowed")
 
 type MCPScopeKind string // "user" | "team" | "org"
 type MCPScope struct {

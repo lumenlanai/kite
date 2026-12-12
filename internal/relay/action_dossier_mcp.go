@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -257,6 +258,34 @@ func (a *App) productSkill() sessiontools.ProductSkill {
 		skill = a.extraSkill(skill)
 	}
 	return skill
+}
+
+func (a *App) skillSectionIDs() []string {
+	sections := a.productSkill().Sections
+	ids := make([]string, 0, len(sections))
+	for _, section := range sections {
+		ids = append(ids, section.ID)
+	}
+	return ids
+}
+
+func (a *App) presentSkillTool(tool sessiontools.Tool) sessiontools.Tool {
+	if tool.Name != sessiontools.GetSkill {
+		return tool
+	}
+	schema := maps.Clone(tool.InputSchema)
+	props, _ := schema["properties"].(map[string]any)
+	section, _ := props["section"].(map[string]any)
+	if section == nil {
+		return tool
+	}
+	props = maps.Clone(props)
+	section = maps.Clone(section)
+	section["enum"] = a.skillSectionIDs()
+	props["section"] = section
+	schema["properties"] = props
+	tool.InputSchema = schema
+	return tool
 }
 
 func (a *App) agentDossierDispatch(ctx context.Context, c agentCredential, name string, raw json.RawMessage) (any, error) {

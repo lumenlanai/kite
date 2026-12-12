@@ -371,7 +371,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 
 	a.noteInboxHello(machineID, hello, inboxHelloAt)
 	// 回 hello.ack + 推机群视图刷新。
-	ackPayload := wire.HelloAck{MachineID: machineID, OK: true, UnavailableTools: a.helloAckUnavailableTools()}
+	ackPayload := wire.HelloAck{MachineID: machineID, OK: true, UnavailableTools: a.helloAckUnavailableTools(), SkillSections: a.skillSectionIDs()}
 	if conn.mcpServicesCap && a.mcpEnabled() {
 		ackPayload.Caps = append(ackPayload.Caps, wire.CapMCPServicesV1)
 	}
