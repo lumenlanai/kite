@@ -4,7 +4,8 @@
 import { computed, ref, watch } from 'vue'
 import GroupModal from '../groups/GroupModal.vue'
 import KSelect from '../ui/KSelect.vue'
-import { t, type TParams } from '../../i18n'
+import { locale, t, type TParams } from '../../i18n'
+import { botZone } from './botTime'
 import type { MessageKey } from '../../i18n/messages'
 import { mockAgents, mockGroups, mockMachines, mockServices, type BotTrigger, type BotView, type EventKind, type TriggerKind } from './botsMock'
 
@@ -101,7 +102,7 @@ function save() {
         </div>
         <div class="bf-row">
           <button type="button" class="bf-link" data-testid="bot-form-add-trigger" @click="form.triggers.push({ kind: 'daily', time: '09:00' })">+ {{ b('bots.form.addTrigger') }}</button>
-          <span class="bf-hint">{{ b('bots.form.tz', { tz: '洛杉矶（UTC−8）' }) }}</span>
+          <span class="bf-hint">{{ b('bots.form.tz', botZone(locale)) }}</span>
         </div>
       </section>
 

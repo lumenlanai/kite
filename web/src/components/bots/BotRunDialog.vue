@@ -3,6 +3,7 @@
 // 交到群聊的，附「在群聊里的样子」：机器人以成员身份发言，头像是机器人标识、名字旁一枚「机器人」小标。
 import { computed } from 'vue'
 import GroupModal from '../groups/GroupModal.vue'
+import { botAt } from './botTime'
 import { locale, t, type TParams } from '../../i18n'
 import type { MessageKey } from '../../i18n/messages'
 import type { BotRunView, BotView } from './botsMock'
@@ -11,7 +12,7 @@ const b = (key: string, p?: TParams) => t(key as MessageKey, p)
 const props = defineProps<{ run: BotRunView | null; bot: BotView | null }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
 
-const at = computed(() => (props.run ? new Date(props.run.at).toLocaleString(locale.value === 'zh' ? 'zh-CN' : 'en-GB', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }) : ''))
+const at = computed(() => (props.run ? botAt(props.run.at, locale.value) : ''))
 const dur = computed(() => {
   const s = props.run?.durationSec
   if (s === undefined) return '—'

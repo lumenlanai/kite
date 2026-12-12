@@ -11,6 +11,7 @@ import { useDecisionsStore } from '../../stores/decisions'
 import { useRouteDialogsStore } from '../../stores/routeDialogs'
 import type { DecisionView } from '../../wire/events'
 import { markBotConfirmAnswered } from '../../api/mockFeed'
+import { botAt } from './botTime'
 
 const b = (key: string, p?: TParams) => t(key as MessageKey, p)
 const props = defineProps<{ decision: DecisionView }>()
@@ -19,7 +20,7 @@ const routeDialogs = useRouteDialogsStore()
 const router = useRouter()
 const c = computed(() => props.decision.botConfirm!)
 const busy = ref(false)
-const fmt = (iso: string) => new Date(iso).toLocaleString(locale.value === 'zh' ? 'zh-CN' : 'en-GB', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
+const fmt = (iso: string) => botAt(iso, locale.value)
 const from = computed(() => b('bots.decide.from', { name: c.value.botName, time: fmt(c.value.runAt) }))
 function answer(yes: boolean) {
   if (busy.value) return

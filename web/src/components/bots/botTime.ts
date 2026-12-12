@@ -1,0 +1,39 @@
+// 机器人页所有时间的唯一格式来源：同一种语言全篇一个写法。
+// 中文 12/10 08:30，英文 Dec 10 08:30（英文用月份缩写，避免 10/12 与 12/10 两种读法）；今天只写时刻，明天写「明天 / Tomorrow」。
+// 时间按账号时区显示；预览阶段账号时区用浏览器时区代替。
+import type { Locale } from '../../i18n'
+import { clientTimeZone, friendlyTimeZoneLabel, timeZoneUTCOffset } from '../../util/timezone'
+
+const tzOpt = () => ({ timeZone: clientTimeZone() })
+const tag = (lang: Locale) => (lang === 'zh' ? 'zh-CN' : 'en-US')
+
+export function botDay(iso: string, lang: Locale): string {
+  const d = new Date(iso)
+  if (lang === 'zh') {
+    const p = new Intl.DateTimeFormat('zh-CN', { ...tzOpt(), month: '2-digit', day: '2-digit' }).formatToParts(d)
+    return `${p.find((x) => x.type === 'month')?.value}/${p.find((x) => x.type === 'day')?.value}`
+  }
+  return new Intl.DateTimeFormat('en-US', { ...tzOpt(), month: 'short', day: 'numeric' }).format(d)
+}
+
+export function botClock(iso: string, lang: Locale): string {
+  return new Intl.DateTimeFormat(tag(lang), { ...tzOpt(), hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(iso))
+}
+
+/** 完整时刻：12/10 08:30 / Dec 10 08:30 */
+export function botAt(iso: string, lang: Locale): string {
+  return `${botDay(iso, lang)} ${botClock(iso, lang)}`
+}
+
+/** 列表里的相对写法：今天只写时刻，明天写「明天」，其余同 botAt */
+export function botWhen(iso: string, lang: Locale, now = new Date()): string {
+  const day = botDay(iso, lang)
+  if (day === botDay(now.toISOString(), lang)) return botClock(iso, lang)
+  if (day === botDay(new Date(now.getTime() + 86400_000).toISOString(), lang)) return `${lang === 'zh' ? '明天' : 'Tomorrow'} ${botClock(iso, lang)}`
+  return botAt(iso, lang)
+}
+
+/** 账号时区显示名：城市名按界面语言 + UTC 偏移，取自 util/timezone 的同一张双语表 */
+export function botZone(lang: Locale, zone = clientTimeZone()): { city: string; offset: string } {
+  return { city: friendlyTimeZoneLabel(zone, lang), offset: timeZoneUTCOffset(zone) }
+}

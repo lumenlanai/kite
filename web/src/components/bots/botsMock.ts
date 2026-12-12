@@ -1,3 +1,4 @@
+import { botAt } from './botTime'
 // 机器人页的示例数据（信息架构预览专用，不接后端、不合入）。
 // 字段形状按设计稿 §3 的视图类型写，界面只按字段渲染，不在前端推演状态。
 import { locale } from '../../i18n'
@@ -163,7 +164,6 @@ function dayAt(daysAgo: number, time = '08:30', plusMin = 0): string {
   return d.toISOString()
 }
 
-const md = (iso: string) => { const d = new Date(iso); return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
 
 export function mockRuns(botId: string, costReported = true, running = true): BotRunView[] {
   const E = en()
@@ -175,7 +175,7 @@ export function mockRuns(botId: string, costReported = true, running = true): Bo
       file: E ? 'Daily digest 12-12.md' : '每日汇总 12-12.md', deliveredTo: [E ? `Group chat "${g}"` : `群聊「${g}」`, E ? 'Notification' : '通知'] },
     { id: 'r3', botId, source: 'schedule', at: dayAt(1), durationSec: 188, costUsd: 0.34, state: 'done', attempt: 2, maxAttempts: 3,
       summary: E ? 'All green overnight. 2 sessions waiting for you.' : '昨晚全绿。2 个会话在等你。', deliveredTo: [E ? `Group chat "${g}"` : `群聊「${g}」`] },
-    { id: 'r4', botId, source: 'catch_up', sourceDetail: E ? `the missed ${md(dayAt(2))} 08:30 run` : `${md(dayAt(2))} 08:30 那次`, at: dayAt(2, '10:41'), durationSec: 205, costUsd: 0.29, state: 'done', attempt: 1, maxAttempts: 3,
+    { id: 'r4', botId, source: 'catch_up', sourceDetail: E ? `the missed ${botAt(dayAt(2), 'en')} run` : `${botAt(dayAt(2), 'zh')} 那次`, at: dayAt(2, '10:41'), durationSec: 205, costUsd: 0.29, state: 'done', attempt: 1, maxAttempts: 3,
       summary: E ? 'One release job failed: signing key not found.' : '发布作业失败一次：找不到签名私钥。', deliveredTo: [E ? `Group chat "${g}"` : `群聊「${g}」`],
       notApplied: [E ? 'The model you picked wasn\'t available on PC-A, so it used the default model.' : '你选的模型在 PC-A 上用不了，这次用的是默认模型。'] },
     { id: 'r5', botId, source: 'schedule', at: dayAt(2), state: 'missed', attempt: 0, maxAttempts: 3, reason: E ? 'PC-A was offline' : 'PC-A 当时不在线' },
@@ -184,7 +184,7 @@ export function mockRuns(botId: string, costReported = true, running = true): Bo
       reason: E ? 'The agent stopped with an error' : '智能体中途出错' },
     { id: 'r8', botId, source: 'schedule', at: dayAt(4), durationSec: 1800, costUsd: 0.62, state: 'failed', attempt: 1, maxAttempts: 3,
       reason: E ? 'Ran the full 30 minutes allowed per run and was stopped' : '跑满每次 30 分钟的上限，被停下' },
-    { id: 'r9', botId, ...(botId === 'bot_branch' ? { source: 'schedule' as const } : { source: 'event' as const, sourceDetail: E ? `@-mentioned in "${g}"` : `在「${g}」里被 @` }), at: dayAt(5, '17:00'), durationSec: 96, costUsd: null, state: 'done', attempt: 1, maxAttempts: 3,
+    { id: 'r9', botId, ...(botId === 'bot_branch' ? { source: 'schedule' as const } : { source: 'event' as const, sourceDetail: E ? `@-mentioned in "${g}"` : `在「${g}」里被 @` }), at: dayAt(5, '17:00'), durationSec: 96, costUsd: 0.11, state: 'done', attempt: 1, maxAttempts: 3,
       summary: E ? 'Wants to delete 3 merged remote branches.' : '想删 3 个已合入的远端分支。',
       confirms: [{ title: E ? 'Delete 3 merged remote branches' : '删除 3 个已合入的远端分支', state: 'pending' }], deliveredTo: [E ? 'Waiting for you' : '等你决定'] },
     { id: 'r10', botId, source: 'schedule', at: dayAt(6), durationSec: 132, costUsd: 0.18, state: 'done', attempt: 1, maxAttempts: 3,

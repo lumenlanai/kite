@@ -8,6 +8,7 @@ import { useFitViewportHeight } from '../composables/useFitViewportHeight'
 import { dismissToast, toast, useToasts } from '../composables/useToast'
 import { locale, t, type TParams } from '../i18n'
 import type { MessageKey } from '../i18n/messages'
+import { botWhen } from '../components/bots/botTime'
 import { mockAgents, mockBots, mockRuns, type BotRunView, type BotTrigger, type BotView, type RunState } from '../components/bots/botsMock'
 import BotEditDialog from '../components/bots/BotEditDialog.vue'
 import BotRunDialog from '../components/bots/BotRunDialog.vue'
@@ -38,18 +39,7 @@ function say(msg: string, kind: 'info' | 'success' | 'error' = 'success') {
 }
 
 // ── 文案 ──
-const timeFmt = (iso?: string) => {
-  if (!iso) return ''
-  const d = new Date(iso)
-  const today = new Date()
-  const sameDay = d.toDateString() === today.toDateString()
-  const tomorrow = new Date(today.getTime() + 86400_000).toDateString() === d.toDateString()
-  const hm = d.toLocaleTimeString(locale.value === 'zh' ? 'zh-CN' : 'en-GB', { hour: '2-digit', minute: '2-digit', hour12: false })
-  if (sameDay) return hm
-  if (tomorrow) return (locale.value === 'zh' ? '明天 ' : 'Tomorrow ') + hm
-  const md = d.toLocaleDateString(locale.value === 'zh' ? 'zh-CN' : 'en-GB', { month: '2-digit', day: '2-digit' })
-  return `${md} ${hm}`
-}
+const timeFmt = (iso?: string) => (iso ? botWhen(iso, locale.value) : '')
 const days = (ds: number[] = []) => ds.map((d) => b(`bots.weekday.${d}`)).join(b('bots.weekday.sep'))
 function trigText(x: BotTrigger): string {
   switch (x.kind) {
@@ -339,7 +329,7 @@ onBeforeUnmount(() => { if (tick) clearInterval(tick) })
 .bt-table { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; border: 1px solid var(--line); border-radius: 11px; background: var(--paper-2); overflow: hidden; }
 .bt-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 .bt-row {
-  display: grid; grid-template-columns: minmax(0, 1fr) 128px 150px 120px 176px; align-items: center; gap: 12px;
+  display: grid; grid-template-columns: minmax(0, 1fr) 136px 184px 120px 176px; align-items: center; gap: 12px;
   width: 100%; padding: 10px 14px; border: 0; border-top: 1px solid var(--line-2); background: none; font: inherit; font-size: 13px; color: var(--ink); text-align: left; cursor: pointer;
 }
 .bt-body > .bt-row:first-child { border-top: 0; }
