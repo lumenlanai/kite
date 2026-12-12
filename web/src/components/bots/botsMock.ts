@@ -116,10 +116,10 @@ export function mockBots(): BotView[] {
       id: 'bot_mention', name: E ? 'Release helper' : '发布助手',
       brief: E ? 'When someone @-mentions it in the group, answer questions about the current release line from the repo and CI.' : '群里有人 @ 它时，按仓库和 CI 的情况回答当前发布线的问题。',
       triggers: [{ kind: 'event', event: 'group_mention', scope: E ? 'Release on-call' : '发布值班' }],
-      machineId: 'PC-A', machineName: 'PC-A', machineOnline: true, agent: 'claude', model: 'Sonnet', folder: '~/work/kite',
+      machineId: 'PC-A', machineName: 'PC-A', machineOnline: true, agent: 'antigravity', model: 'Gemini 3 Pro', folder: '~/work/kite',
       onMissed: 'skip', services: ['kite', 'github'],
       deliver: { group: E ? 'Release on-call' : '发布值班', decide: false, notify: false },
-      costReported: true, perRunUsd: 0.5, monthlyUsd: 10, monthUsd: 1.18, perRunMinutes: 15, monthlyRuns: 200, monthRuns: 9,
+      costReported: false, perRunUsd: 0, monthlyUsd: 0, monthUsd: 0, perRunMinutes: 15, monthlyRuns: 200, monthRuns: 9,
       state: 'enabled', running: false, waitingConfirms: 0, lastRun: { state: 'done', at: ago(95) },
     },
     {
@@ -205,14 +205,17 @@ export const mockMachines = [
   { value: 'MAC', label: 'MacBook', online: false },
 ]
 // 可选智能体 = 那台电脑上装了、云鸢能派无人值守调用的家（与发起会话同一份清单）；能力按家不同，做不到就如实写。
-// files：strict 只看不改有保证 / best 尽量只看不改 / none 可能会改；tools：能不能用云鸢与外部服务；models：null = 只能用这家的默认模型。
-export type FilesCap = 'strict' | 'best' | 'none'
-export const mockAgents: { value: string; label: string; cost: boolean; files: FilesCap; tools: boolean; models: string[] | null }[] = [
-  { value: 'claude', label: 'Claude Code', cost: true, files: 'best', tools: true, models: ['Opus', 'Sonnet', 'Haiku'] },
-  { value: 'codex', label: 'Codex', cost: false, files: 'strict', tools: true, models: ['GPT-5.5', 'GPT-5.5 mini'] },
-  { value: 'qwen', label: 'Qwen Code', cost: false, files: 'best', tools: false, models: null },
-  { value: 'deepseek', label: 'DeepSeek', cost: false, files: 'best', tools: false, models: ['deepseek-chat', 'deepseek-reasoner'] },
-  { value: 'opencode', label: 'OpenCode', cost: false, files: 'none', tools: false, models: null },
+// files（与设计稿 §1.5 的 AgentAutomationCap.files 同名）：readOnly 只看不改 / bestEffort 尽量 / workspace 可能改工作目录、能跑命令 / full 不受限制
+// tools：能不能用云鸢与外部服务；session：每次运行是一条会话（可打开看、可接着这条会话问）；models：null = 只能用这家的默认模型
+export type FilesCap = 'readOnly' | 'bestEffort' | 'workspace' | 'full'
+export const mockAgents: { value: string; label: string; cost: boolean; files: FilesCap; tools: boolean; session: boolean; models: string[] | null }[] = [
+  { value: 'claude', label: 'Claude Code', cost: true, files: 'bestEffort', tools: true, session: false, models: ['Opus', 'Sonnet', 'Haiku'] },
+  { value: 'codex', label: 'Codex', cost: false, files: 'readOnly', tools: true, session: false, models: ['GPT-5.5', 'GPT-5.5 mini'] },
+  { value: 'antigravity', label: 'Antigravity', cost: false, files: 'bestEffort', tools: true, session: true, models: ['Gemini 3 Pro', 'Gemini 3 Flash'] },
+  { value: 'deepseek', label: 'DeepSeek', cost: false, files: 'bestEffort', tools: true, session: true, models: ['deepseek-chat', 'deepseek-reasoner'] },
+  { value: 'qwen', label: 'Qwen Code', cost: false, files: 'readOnly', tools: false, session: false, models: null },
+  { value: 'opencode', label: 'OpenCode', cost: false, files: 'workspace', tools: false, session: false, models: ['claude-sonnet', 'gpt-5.5'] },
+  { value: 'vibe', label: 'Mistral Vibe', cost: false, files: 'full', tools: false, session: false, models: null },
 ]
 export const mockGroups = () => (en() ? ['Release on-call', 'Product review'] : ['发布值班', '产品评审'])
 export const mockServices = () => [

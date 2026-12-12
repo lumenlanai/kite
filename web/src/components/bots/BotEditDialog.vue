@@ -138,7 +138,7 @@ function save() {
         <ul class="bf-rules">
           <li><span class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ b('automations.form.can.read') }}</li>
           <li><span class="wb-ico" style="--src: url(/icons/wb/decide.svg)" aria-hidden="true"></span>{{ b('automations.form.can.write') }}</li>
-          <li><span class="wb-ico" :style="{ '--src': agentRow.files === 'none' ? 'url(/icons/wb/decide.svg)' : 'url(/icons/wb/eye.svg)' }" aria-hidden="true"></span>{{ b(`automations.cap.files.${agentRow.files}`) }}</li>
+          <li><span class="wb-ico" :style="{ '--src': agentRow.files === 'workspace' || agentRow.files === 'full' ? 'url(/icons/wb/decide.svg)' : 'url(/icons/wb/eye.svg)' }" aria-hidden="true"></span>{{ b(`automations.cap.files.${agentRow.files}`) }}</li>
         </ul>
         <span class="bf-sub">{{ b('automations.form.services') }}</span>
         <div class="bf-checks">

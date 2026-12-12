@@ -13,9 +13,15 @@ const b = (key: string, p?: TParams) => t(key as MessageKey, p)
 const props = defineProps<{ run: BotRunView | null; bot: BotView | null }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
 // 接着问：在同一台电脑上用同一个智能体新开一条普通会话，带上这次的要求与结果（预览里只弹提示）
+// 每次运行是一条会话的智能体：可只读打开这条会话；接着问 = 接着这条会话、换成有人在看
+const agentRow = computed(() => mockAgents.find((a) => a.value === props.bot?.agent))
+function openSession() {
+  toast(b('automations.toast.openSession'))
+}
 function followUp() {
   if (!props.bot) return
-  toast(b('automations.toast.followUp', { machine: props.bot.machineName, agent: mockAgents.find((a) => a.value === props.bot!.agent)?.label ?? props.bot.agent }))
+  const key = agentRow.value?.session ? 'automations.toast.followUpResume' : 'automations.toast.followUp'
+  toast(b(key, { machine: props.bot.machineName, agent: agentRow.value?.label ?? props.bot.agent }))
   emit('close')
 }
 
@@ -83,6 +89,7 @@ const inGroup = computed(() => !!props.run?.summary && !!props.bot?.deliver.grou
       </section>
     </div>
     <template #actions>
+      <button v-if="agentRow?.session" type="button" class="wb-btn" data-testid="bot-run-session" @click="openSession">{{ b('automations.runDlg.openSession') }}</button>
       <button type="button" class="wb-btn" data-testid="bot-run-followup" @click="followUp">{{ b('automations.runDlg.followUp') }}</button>
       <button type="button" class="wb-btn" @click="emit('close')">{{ b('automations.runDlg.close') }}</button>
     </template>
