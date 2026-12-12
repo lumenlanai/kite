@@ -112,7 +112,6 @@ func TestMysqlTerminalInboxRoundTripAndConcurrentDedupe(t *testing.T) {
 	if pending, err := repo.PendingCount(ctx); err != nil || pending != 0 {
 		t.Fatalf("pending=%d err=%v", pending, err)
 	}
-
 	app := NewAppWithDeps(&Config{}, zap.NewNop(), AppDeps{TerminalInbox: repo})
 	app.terminalInboxReady = true
 	conn := openDaemonWS(t, app, "M1")

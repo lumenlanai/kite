@@ -216,9 +216,8 @@ func TestDaemonBacklogDrainsAcrossRelayRestart(t *testing.T) {
 		previous = remaining
 		return remaining
 	}
-	// While every watermark is locked, the relay cannot ACK any of these deliveries.
-	if remaining := next(); remaining != streams {
-		t.Fatalf("blocked outbox dropped from %d to %d", streams, remaining)
+	if next() != streams {
+		t.Fatal("relay ACKed a delivery while every watermark was locked")
 	}
 	deliveries := make(map[string]struct{})
 	for _, entry := range logs.FilterMessage("relay: 收到可靠事件").FilterField(zap.String("machine", d.machine)).All() {
@@ -233,17 +232,19 @@ func TestDaemonBacklogDrainsAcrossRelayRestart(t *testing.T) {
 		}
 	}
 	for round, blocked := range batches[:3] {
+		for logs.FilterMessage("daemon 接入").FilterField(zap.String("machine", d.machine)).Len() <= round {
+			next()
+		}
+		roundStart := next()
+		if roundStart == 0 {
+			t.Fatalf("relay round %d began with no backlog", round+1)
+		}
 		if err := blocked.Rollback(); err != nil {
 			t.Fatal(err)
 		}
-		roundStart := previous
 		for next() == roundStart {
 		}
-		d.assertAdmissions(t, logs, round+1)
 		if round < 2 {
-			if previous == 0 {
-				t.Fatalf("round %d drained before the next relay restart", round+1)
-			}
 			closeRelay()
 			r = New(t, opts)
 			current.Store(r)
