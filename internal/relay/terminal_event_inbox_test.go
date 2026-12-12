@@ -2,11 +2,13 @@ package relay
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
 
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/lumenlanai/kite/wire"
 )
@@ -110,6 +112,36 @@ func TestMysqlTerminalInboxRoundTripAndConcurrentDedupe(t *testing.T) {
 	if pending, err := repo.PendingCount(ctx); err != nil || pending != 0 {
 		t.Fatalf("pending=%d err=%v", pending, err)
 	}
+	app := NewAppWithDeps(&Config{}, zap.NewNop(), AppDeps{TerminalInbox: repo})
+	app.terminalInboxReady = true
+	conn := openDaemonWS(t, app, "M1")
+	writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHello, wire.Hello{
+		MachineID: "M1", Caps: []string{wire.CapDaemonEventAck, wire.CapSessionUsageAck},
+	}))
+	frames := startDaemonFrameLog(conn)
+	frames.wait(t, func(f wire.Frame) bool { return f.Type == wire.TypeHelloAck }, 5*time.Second)
+	usage := reliableFrame(t, wire.TypeSessionUsage, wire.SessionUsage{SessionID: "s1"}, "usage", 2)
+	conflictingUsage := reliableFrame(t, wire.TypeSessionUsage, wire.SessionUsage{SessionID: "s1", ContextUsed: 1}, "usage", 2)
+	for _, tc := range []struct {
+		frame  wire.Frame
+		reason string
+	}{
+		{usage, ""},
+		{conflictingUsage, "delivery_conflict"},
+		{reliableFrame(t, wire.TypeSessionUsage, wire.SessionUsage{}, "invalid-usage", 3), "delivery_conflict"},
+		{reliableFrame(t, wire.TypeSessionDone, wire.SessionDone{}, "invalid-done", 3), "delivery_conflict"},
+		{usage, ""}, // The same connection can still admit a reliable frame after the rejections.
+	} {
+		t.Logf("waiting for %s ACK for %s with reason %q", tc.frame.Type, tc.frame.DeliveryID, tc.reason)
+		writeDaemonFrame(t, conn, tc.frame)
+		var ack wire.DaemonEventAck
+		frames.wait(t, func(f wire.Frame) bool {
+			return f.Type == wire.TypeDaemonEventAck && f.Decode(&ack) == nil && ack.DeliveryID == tc.frame.DeliveryID
+		}, 5*time.Second)
+		if ack.Accepted == nil || ack.IsAccepted() != (tc.reason == "") || ack.Reason != tc.reason {
+			t.Fatalf("%s ACK = %+v, want accepted=%v reason=%q", tc.frame.DeliveryID, ack, tc.reason == "", tc.reason)
+		}
+	}
 }
 
 func reliableFrame(t *testing.T, typ wire.Type, payload any, delivery string, sessionSeq int64) wire.Frame {
@@ -153,6 +185,7 @@ func TestReliableACKRequiresNegotiatedDurableInbox(t *testing.T) {
 
 	conn = fakeDaemonConn()
 	conn.eventAckCap = true
+	app.hub.addDaemon("M1", conn)
 	if !app.acceptReliableTerminalFrame("M1", conn, frame) {
 		t.Fatal("negotiated durable inbox should ACK accepted event")
 	}
@@ -168,6 +201,19 @@ func TestReliableACKRequiresNegotiatedDurableInbox(t *testing.T) {
 	// 同摘要重投必须再次 ACK，不新增 pending。
 	if !app.acceptReliableTerminalFrame("M1", conn, frame) {
 		t.Fatal("duplicate delivery should re-ACK")
+	}
+	if duplicate, ok := nextRouted(conn); !ok || duplicate.Type != wire.TypeDaemonEventAck {
+		t.Fatalf("duplicate delivery should enqueue ACK: %+v", duplicate)
+	}
+	conflict := reliableFrame(t, wire.TypeSessionDone, wire.SessionDone{SessionID: "s1", Code: "different"}, "d1", 1)
+	if !app.acceptReliableTerminalFrame("M1", conn, conflict) {
+		t.Fatal("conflicting delivery closed its connection")
+	}
+	conflictAck, ok := nextRouted(conn)
+	payload = wire.DaemonEventAck{}
+	if !ok || conflictAck.Type != wire.TypeDaemonEventAck || conflictAck.Decode(&payload) != nil ||
+		payload.DeliveryID != "d1" || payload.IsAccepted() || payload.Reason != "delivery_conflict" {
+		t.Fatalf("conflict ACK = %+v (received %v)", payload, ok)
 	}
 	if count, _ := durable.PendingCount(context.Background()); count != 1 {
 		t.Fatalf("duplicate must not add inbox row, pending=%d", count)
@@ -192,6 +238,7 @@ func TestReliableACKRequiresNegotiatedDurableInbox(t *testing.T) {
 	}
 	unknownConn := fakeDaemonConn()
 	unknownConn.eventAckCap = true
+	app.hub.addDaemon("M1", unknownConn)
 	unknown := reliableFrame(t, wire.TypeSessionDone, wire.SessionDone{SessionID: "missing"}, "d-missing", 2)
 	if !app.acceptReliableTerminalFrame("M1", unknownConn, unknown) {
 		t.Fatal("unknown same-machine session must be durably accepted and ACKed")
@@ -208,6 +255,7 @@ func TestReliableACKRequiresNegotiatedDurableInbox(t *testing.T) {
 	valid := reliableFrame(t, wire.TypeSessionDone, wire.SessionDone{SessionID: "s2", Code: "done"}, "d-s2", 1)
 	validConn := fakeDaemonConn()
 	validConn.eventAckCap = true
+	app.hub.addDaemon("M1", validConn)
 	if !app.acceptReliableTerminalFrame("M1", validConn, valid) {
 		t.Fatal("valid sibling session should be accepted")
 	}
@@ -219,6 +267,72 @@ func TestReliableACKRequiresNegotiatedDurableInbox(t *testing.T) {
 	}
 	if count, _ := durable.PendingCount(context.Background()); count != 1 {
 		t.Fatalf("only unknown session should remain pending, got %d", count)
+	}
+}
+
+func TestReliableIngressQueueFullKeepsConnection(t *testing.T) {
+	const machine = "queue-backpressure"
+	core, logs := observer.New(zap.WarnLevel)
+	app := NewAppWithDeps(&Config{}, zap.New(core), AppDeps{TerminalInbox: newDurableMemTerminalInbox()})
+	app.terminalInboxReady = true
+	app.reliableIngressQueueSize = 4
+	app.terminalInboxIngress = make(chan struct{}, 1)
+	// Hold the only global slot until the socket reader is waiting for queue space.
+	app.terminalInboxIngress <- struct{}{}
+	oldPongWait := pongWait
+	pongWait = 2 * time.Second
+	t.Cleanup(func() {
+		app.DisconnectMachineStreams(machine)
+		for app.hub.DaemonOnline(machine) {
+			time.Sleep(time.Millisecond)
+		}
+		pongWait = oldPongWait
+	})
+	conn := openDaemonWS(t, app, machine)
+	writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHello, wire.Hello{
+		MachineID: machine, Hostname: machine, Caps: []string{wire.CapDaemonEventAck},
+	}))
+	frames := startDaemonFrameLog(conn)
+	hello := frames.wait(t, func(f wire.Frame) bool { return f.Type == wire.TypeHelloAck }, 5*time.Second)
+	var helloAck wire.HelloAck
+	if err := hello.Decode(&helloAck); err != nil || !wire.HasCap(helloAck.Caps, wire.CapDaemonEventAck) {
+		t.Fatalf("reliable ACK was not negotiated: %+v, %v", helloAck, err)
+	}
+	heartbeat := mustFrame(t, wire.TypeHeartbeat, wire.Heartbeat{})
+	send := func(from, to int) {
+		for i := from; i <= to; i++ {
+			id := fmt.Sprintf("done-%02d", i)
+			writeDaemonFrame(t, conn, reliableFrame(t, wire.TypeSessionDone, wire.SessionDone{SessionID: id, Code: "ok"}, id, 1))
+		}
+	}
+	warnings := func() int { return logs.FilterMessage("relay: 可靠事件入站排队已满，暂停读取").Len() }
+	writeDaemonFrame(t, conn, heartbeat)
+	send(1, 6) // one waiting for a slot, four queued, one blocked on enqueue
+	for deadline := time.Now().Add(pongWait); warnings() == 0 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	if warnings() == 0 {
+		t.Fatal("socket reader never hit the full reliable queue")
+	}
+	// With no further bytes to read, the next read needs a renewed deadline.
+	time.Sleep(pongWait + 50*time.Millisecond)
+	<-app.terminalInboxIngress
+
+	receive := func(from, to int) {
+		for i := from; i <= to; i++ {
+			id := fmt.Sprintf("done-%02d", i)
+			frames.wait(t, func(f wire.Frame) bool {
+				var ack wire.DaemonEventAck
+				return f.Type == wire.TypeDaemonEventAck && f.Decode(&ack) == nil && ack.DeliveryID == id && ack.IsAccepted()
+			}, 5*time.Second)
+		}
+	}
+	receive(1, 6)
+	writeDaemonFrame(t, conn, heartbeat)
+	send(7, 40)
+	receive(7, 40)
+	if warnings() != 1 || !app.hub.DaemonOnline(machine) {
+		t.Fatalf("want one queue warning and an active daemon, warnings=%d online=%v", warnings(), app.hub.DaemonOnline(machine))
 	}
 }
 
