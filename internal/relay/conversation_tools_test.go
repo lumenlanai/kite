@@ -144,11 +144,11 @@ func TestSkillSectionEnumFollowsEditionSkill(t *testing.T) {
 		return out
 	}
 	var full sessiontools.ProductSkill
-	// v0.46.8 C1
+	// Read the edition's complete Skill through the external MCP endpoint.
 	mcpCheck.True(t, agent.Tool(t, sessiontools.GetSkill, gin.H{}, &full))
 	want := ids(full)
 	for _, fixture := range fixtures {
-		// v0.46.8 C1
+		// The injected sections are part of the readable Skill.
 		mcpCheck.True(t, slices.Contains(want, fixture), fixture)
 	}
 	tools := listedMCPTools(t, router, func(r *http.Request) {
@@ -162,14 +162,14 @@ func TestSkillSectionEnumFollowsEditionSkill(t *testing.T) {
 			break
 		}
 	}
-	// v0.46.8 C1
+	// The published enum preserves the order of the readable section IDs.
 	mcpCheck.Equal(t, len(want), len(published))
 	for i, id := range want {
 		mcpCheck.Equal(t, id, published[i])
 	}
 	for _, id := range fixtures {
 		var section sessiontools.ProductSkill
-		// v0.46.8 C1
+		// Each newly declared section can be requested by name.
 		mcpCheck.True(t, agent.Tool(t, sessiontools.GetSkill, gin.H{"section": id}, &section))
 		mcpCheck.Equal(t, []string{id}, ids(section))
 	}
@@ -178,7 +178,7 @@ func TestSkillSectionEnumFollowsEditionSkill(t *testing.T) {
 	peer := relaytestHTTP(router, web.SeedMachine(t, machine)).Daemon(t)
 	peer.Send(t, mustFrame(t, wire.TypeHello, wire.Hello{MachineID: machine}))
 	var ack wire.HelloAck
-	// v0.46.8 C1
+	// The daemon handshake receives the same ordered section IDs.
 	mcpCheck.NoError(t, peer.Expect(t, wire.TypeHelloAck).Decode(&ack))
 	mcpCheck.Equal(t, want, ack.SkillSections)
 	mcpCheck.NoError(t, app.sessions.Start(wire.SessionStarted{
@@ -191,7 +191,7 @@ func TestSkillSectionEnumFollowsEditionSkill(t *testing.T) {
 		}))
 		var reply wire.ActionToolResponse
 		var section sessiontools.ProductSkill
-		// v0.46.8 C1
+		// The relay also accepts each ID on the daemon's tool-call channel.
 		mcpCheck.NoError(t, peer.Expect(t, wire.TypeActionToolResponse).Decode(&reply))
 		mcpCheck.Equal(t, wire.ActionToolStatusOK, reply.Status, reply.ErrorCode, reply.Message)
 		mcpCheck.NoError(t, json.Unmarshal(reply.Data, &section))
