@@ -860,6 +860,14 @@ func (h *Hub) DaemonSupportsCodexAppServer(machineID string) bool {
 	return ok && c.codexAppServerCap
 }
 
+// DaemonSupportsClaudeForceEsc：这台机器的 daemon 能先把钩子待取的消息放进 Claude 的排队，再按一次 ESC。
+func (h *Hub) DaemonSupportsClaudeForceEsc(machineID string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	c, ok := h.daemons[machineID]
+	return ok && c.claudeForceEscCap
+}
+
 // DaemonSupportsTermDeliverCommand 只相信当前连接声明的「斜杠命令不开轮」能力。
 func (h *Hub) DaemonSupportsTermDeliverCommand(machineID string) bool {
 	h.mu.RLock()

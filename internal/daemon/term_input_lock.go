@@ -12,11 +12,10 @@ const termInputBufMax = 64 << 10
 // 观看者（网页终端、别的设备）的按键不进 PTY，也不拒收——全部按原序缓冲，放回草稿后原序重放。
 // 锁期间不向观看者推 PTY 画面（模拟器照常吃字节），解锁时补发一次整屏。
 type termInputLock struct {
-	mu          sync.Mutex
-	held        bool
-	buf         []byte
-	over        bool // 缓冲超过 termInputBufMax：事务看到后提前收尾
-	forceQueued bool // 本批按键里有 Claude 强制送达，成功重放后处理钩子待取的消息
+	mu   sync.Mutex
+	held bool
+	buf  []byte
+	over bool // 缓冲超过 termInputBufMax：事务看到后提前收尾
 
 	persist func([]byte) // 每次追加按键后落盘（锁日志）；事务期间设置
 }
@@ -34,7 +33,7 @@ func (l *termInputLock) acquire() bool {
 	if l.held {
 		return false
 	}
-	l.held, l.buf, l.over, l.forceQueued = true, nil, false, false
+	l.held, l.buf, l.over = true, nil, false
 	return true
 }
 
@@ -68,12 +67,12 @@ func (l *termInputLock) overflowed() bool {
 }
 
 // drain 取走缓冲的按键但保持上锁——重放期间新到的按键还要排在后面，所以要循环 drain 到空再 release。
-func (l *termInputLock) drain() ([]byte, bool) {
+func (l *termInputLock) drain() []byte {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	out, forceQueued := l.buf, l.forceQueued
-	l.buf, l.forceQueued = nil, false
-	return out, forceQueued
+	out := l.buf
+	l.buf = nil
+	return out
 }
 
 // release 解锁。必须在 drain 到空之后调用，且与「缓冲是否为空」的判断在同一把锁里，
@@ -95,12 +94,9 @@ func terminalReplyOnly(data []byte) bool {
 	return terminalReplyFrames.Match(data)
 }
 
-func (s *ptySession) bufferViewerInput(data []byte, forceQueued bool) bool {
+func (s *ptySession) bufferViewerInput(data []byte) bool {
 	if terminalReplyOnly(data) {
 		return false
 	}
-	return s.inputLock.buffer(data, func() {
-		s.noteRawInput()
-		s.inputLock.forceQueued = s.inputLock.forceQueued || forceQueued
-	})
+	return s.inputLock.buffer(data, s.noteRawInput)
 }

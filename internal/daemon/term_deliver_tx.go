@@ -803,16 +803,11 @@ func (p *ProcSupervisor) finishDeliveryLock(ps *ptySession, vendor string, lg *d
 		mismatch = !ok
 	}
 	// 重放：循环取走缓冲直到为空，解锁与「缓冲为空」的判断在同一把锁里，新到的按键不会掉进缺口。
-	settleInterjects := false
 	for {
-		keys, forceQueued := ps.inputLock.drain()
+		keys := ps.inputLock.drain()
 		if len(keys) > 0 {
 			p.noteViewerStashKey(ps, keys)
-			_ = p.withTUIInputEpoch(ps.sessionID, ps, func() error {
-				err := ps.WriteInput(keys)
-				settleInterjects = settleInterjects || forceQueued && err == nil
-				return err
-			})
+			_ = p.withTUIInputEpoch(ps.sessionID, ps, func() error { return ps.WriteInput(keys) })
 			continue
 		}
 		if ps.inputLock.release() {
@@ -822,10 +817,6 @@ func (p *ProcSupervisor) finishDeliveryLock(ps *ptySession, vendor string, lg *d
 	ps.outputHold.Store(false)
 	if ps.heldOutput.Swap(false) {
 		p.SnapshotTerm(wire.TermSnapshotRequest{SessionID: ps.sessionID})
-	}
-	if settleInterjects {
-		// 事务持有 deliveryMu，收尾要在重放完成后自行取锁。
-		go p.settlePendingInterjects(ps, false)
 	}
 	return mismatch
 }

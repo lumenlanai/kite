@@ -17,7 +17,17 @@ import (
 // deliverOnce 做一次送达：同一编号幂等，账本落盘；能写就走输入锁事务（term_deliver_tx.go），
 // 不能写（面板 / 输入框认不出 / 暂存槽被占）只是等待，一个字节都不写，也不算失败（I18、I22、I35）。
 // 智能体忙不是等待的理由：两家都会自己排队，直接写。
-func (p *ProcSupervisor) deliverOnce(cmd wire.TermDeliver, admitted ...func()) (res wire.TermDelivered) {
+func (p *ProcSupervisor) deliverOnce(cmd wire.TermDeliver, admitted ...func()) wire.TermDelivered {
+	return p.deliverOnceOpts(cmd, deliverOpts{}, admitted...)
+}
+
+type deliverOpts struct{ noHook bool }
+
+func (p *ProcSupervisor) deliverNoHook(cmd wire.TermDeliver) wire.TermDelivered {
+	return p.deliverOnceOpts(cmd, deliverOpts{noHook: true})
+}
+
+func (p *ProcSupervisor) deliverOnceOpts(cmd wire.TermDeliver, opts deliverOpts, admitted ...func()) (res wire.TermDelivered) {
 	// DSH 的 ACP 对象自带 FIFO 与账本，送达交给它（回报由对象自己上行）；对象还没写出时这里只给「在等」。
 	if ds := p.acpSessionFor(cmd.SessionID); ds != nil {
 		res = ds.Deliver(cmd)
@@ -71,7 +81,7 @@ func (p *ProcSupervisor) deliverOnce(cmd wire.TermDeliver, admitted ...func()) (
 	cs := p.codexProtoOf(ps)
 	claudeTx := carrierFor(vendor) == carrierClaudeTx
 	hookJoin := false
-	if ps.hookInterject && cmd.Join && cmd.WhenBusy == "interject" && cmd.Kind == "" && cmd.Guard == nil && len(cmd.Attachments) == 0 {
+	if ps.hookInterject && cmd.Join && cmd.WhenBusy == "interject" && cmd.Kind == "" && cmd.Guard == nil && len(cmd.Attachments) == 0 && !opts.noHook {
 		working := ps.memberWorking.Load()
 		if ps.convProj != nil {
 			_, state := ps.convProj.CurrentTurn()
@@ -258,7 +268,8 @@ func (p *ProcSupervisor) deliverOnce(cmd wire.TermDeliver, admitted ...func()) (
 		return entry.report(cmd.SessionID)
 	}
 	reason, snap := p.deliveryWait(ps, vendor)
-	if reason == "question_dismiss_failed" || reason == wire.WaitAnswer && cmd.OnQuestion == "dismiss" && cmd.Guard == nil {
+	// 强制送达遇到等用户回答的面板，保留钩子消息并回 waiting_answer。
+	if !opts.noHook && (reason == "question_dismiss_failed" || reason == wire.WaitAnswer && cmd.OnQuestion == "dismiss" && cmd.Guard == nil) {
 		var dismissErr error
 		if reason == "question_dismiss_failed" || !claudeTx || !ps.askOpen.Load() {
 			dismissErr = errors.New("question dismissal unavailable")

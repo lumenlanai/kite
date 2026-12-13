@@ -160,6 +160,11 @@ func (s *ptySession) onConvTurn(t wire.ConvTurn) {
 	}
 	last := t
 	s.lastConvTurn.Store(&last)
+	if until := s.claudeForceUntil.Load(); until != 0 {
+		if turn := s.claudeForceTurn.Load(); turn != nil && turn != &last.TurnID && (t.State != wire.ConvTurnRunning || t.TurnID != *turn) {
+			s.claudeForceUntil.CompareAndSwap(until, 0)
+		}
+	}
 	s.emitConvFrame(wire.TypeConvTurn, t)
 	s.reportConvInterrupted(t)
 }
