@@ -39,7 +39,13 @@ it('C18 移除会话的文案看会话本身：智能体会话是归档文案；
   const copy = async (agent: string, over: object = {}) => {
     const w = suspended(agent, () => {}, over)
     await w.get('[data-testid="session-delete-action"]').trigger('click')
-    return [w.get('.ttl').text(), w.get('.desc').text().slice(0, 7), w.get('[data-testid="session-delete-ok"]').classes().includes('primary')]
+    // 确认框是 fixed 遮罩，挂在 body 下、不在会话页骨架（.conv-body 尺寸容器）里，按视口定位。
+    const box = document.body.querySelector<HTMLElement>('[data-testid="session-delete-confirm"]')!
+    expect(box.parentElement).toBe(document.body)
+    expect(w.element.contains(box)).toBe(false)
+    const got = [box.querySelector('.ttl')!.textContent!.trim(), box.querySelector('.desc')!.textContent!.trim().slice(0, 7), box.querySelector('[data-testid="session-delete-ok"]')!.classList.contains('primary')]
+    w.unmount()
+    return got
   }
   expect(await copy('qwen-code')).toEqual(['从列表移除该对话？', '移除后将不能再', true])
   expect(await copy('codex', { kind: 'shell', vendor: '' })).toEqual(['移除该对话？', '将从列表移除这', false])
