@@ -337,9 +337,14 @@ func testResumeRunReplacement(t *testing.T, l *RelayLink, starting bool) {
 	waitResumeOutbox(t, l, resumeFrameIsRun(wire.TypeSessionReady, "O"))
 	waitDaemonResumeSettled(t, daemonResumeInFlight(l, resumeDaemonSID))
 	l.sup.mu.Lock()
-	defer l.sup.mu.Unlock()
-	if len(l.sup.sessions) != 1 || l.sup.sessMeta[resumeDaemonSID].lifecycleRunID != "O" {
+	replaced := len(l.sup.sessions) == 1 && l.sup.sessMeta[resumeDaemonSID].lifecycleRunID == "O"
+	l.sup.mu.Unlock()
+	if !replaced {
 		t.Fatal("replacement did not leave exactly one registered run")
+	}
+	want := []wire.RunningRun{{SessionID: resumeDaemonSID, RunID: "O", Ready: true}}
+	if got := l.sup.RunningRuns(); !slices.Equal(got, want) {
+		t.Fatalf("running runs = %+v, want %+v", got, want)
 	}
 }
 

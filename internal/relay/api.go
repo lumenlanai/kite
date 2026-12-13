@@ -78,6 +78,7 @@ func (a *App) readyz(c *gin.Context) {
 	body := gin.H{
 		"db":                  dbState,
 		"temp":                tempState,
+		"objectStorage":       a.groupObjects.healthCode(),
 		"push":                pushState,
 		"pushContractVersion": pushDispatchContractVersion,
 		"releaseMaintenance":  a.cfg != nil && a.cfg.ReleaseMaintenance,

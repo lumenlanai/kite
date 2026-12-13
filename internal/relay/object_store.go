@@ -88,6 +88,7 @@ type objectStorageStatus struct {
 	CheckedAt time.Time `json:"checkedAt"`
 	LastError string    `json:"lastError,omitempty"`
 	UsedBytes int64     `json:"usedBytes"`
+	stale     bool
 }
 
 func newObjectStorage(store ext.ObjectStore, bucket string) *objectStorage {
@@ -151,8 +152,20 @@ func (s *objectStorage) status() objectStorageStatus {
 	s.mu.RLock()
 	out := s.view
 	s.mu.RUnlock()
-	out.Healthy = out.Healthy && time.Since(out.CheckedAt) <= 10*time.Minute
+	out.stale = time.Since(out.CheckedAt) > 10*time.Minute
+	out.Healthy = out.Healthy && !out.stale
 	return out
+}
+
+func (s *objectStorage) healthCode() string {
+	if s == nil {
+		return "stale"
+	}
+	status := s.status()
+	if status.stale {
+		return "stale"
+	}
+	return status.LastError
 }
 
 func objectContentKey(owner, kind, id string, body []byte) (key, hash string) {

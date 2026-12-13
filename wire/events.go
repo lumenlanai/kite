@@ -755,6 +755,13 @@ type LauncherRecovery struct {
 	Evidence        string `json:"evidence,omitempty"`
 }
 
+// RunningRun describes the run and ready state of a live session reported in Hello.
+type RunningRun struct {
+	SessionID string `json:"sessionId"`
+	RunID     string `json:"runId"`
+	Ready     bool   `json:"ready"` // this run has emitted session.ready
+}
+
 type Hello struct {
 	LastUpdateDownload         *UpdateDownload `json:"lastUpdateDownload,omitempty"`
 	EventOutboxEpoch           string          `json:"eventOutboxEpoch,omitempty"`
@@ -800,6 +807,8 @@ type Hello struct {
 	// Done(daemon_restart)，消灭删不掉的幽灵；在集里的保持 running。与 relay 重启侧 Hydrate reconcile
 	// （relay_restart）/ grace 收尸（machine_offline）/ removed 标记三条收口语义一致、不打架。
 	RunningSessions []string `json:"runningSessions,omitempty"`
+	// RunningRuns lists live sessions with a non-empty lifecycle run ID.
+	RunningRuns []RunningRun `json:"runningRuns,omitempty"`
 	// SessionStates —— daemon 重连时对存活会话的插件读回事实做一次重报（effort 状态、工具面
 	// 接没接上、各注入 server 状态）。relay 重启后内存态丢失时靠它收敛；旧 daemon 不报时省略。
 	SessionStates []SessionLiveState `json:"sessionStates,omitempty"`

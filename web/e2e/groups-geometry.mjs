@@ -8,6 +8,7 @@
 // 用法：BASE_URL、PLAYWRIGHT_CORE_MODULE、GATE_OUT。有断言失败时退出码为 1，失败清单与截图都在 GATE_OUT。
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { checkConvFrame, measureConvFrame } from './fixtures/conv-frame.mjs'
 
 const origin = (process.env.BASE_URL || 'http://127.0.0.1:5763').replace(/\/+$/, '')
 const out = path.resolve(process.env.GATE_OUT || 'groups-gate')
@@ -178,17 +179,7 @@ for (const theme of ['light', 'dark']) {
         await composer.waitFor({ timeout: 30_000 })
         await cp.waitForTimeout(500)
         const [cMsg, cFoot] = await cp.evaluate(cols, ['[data-testid="chat-view"] .chv-scroll .chv-col', '[data-testid="chat-view"] .chv-foot .chv-col'])
-        // 对话页骨架（与群聊页共用 convFrame.css）：整页不滚、消息区自己滚且停在最新一条；右栏与对话区并排，不掉到下方。
-        const frame = await cp.evaluate(() => {
-          const r = (sel) => { const e = document.querySelector(sel); if (!e) return null; const b = e.getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom } }
-          const sc = document.querySelector('[data-testid="chat-view"] .chv-scroll')
-          return { page: document.scrollingElement.scrollHeight - innerHeight, gap: sc ? sc.scrollHeight - sc.clientHeight - sc.scrollTop : null, vh: innerHeight, vw: innerWidth, term: r('[data-testid="conv-terminal"]'), aside: r('.conv-aside'), composer: r('[data-testid="chat-composer"]') }
-        })
-        check(frame.page <= 1, `${tag}: 对话页整页多出 ${frame.page}px 可滚动，消息区没有被骨架约束住`)
-        check(frame.gap !== null && frame.gap <= 2, `${tag}: 对话页首屏没有停在最新一条（离底 ${frame.gap}px）`)
-        check(!!frame.term && !!frame.aside && Math.abs(frame.aside.t - frame.term.t) <= 1 && frame.aside.b <= frame.vh + 1 && frame.aside.r <= frame.vw + 1, `${tag}: 对话页右栏没有与对话区并排 ${JSON.stringify(frame)}`)
-        check(!!frame.composer && frame.composer.b <= frame.vh + 1 && frame.composer.t >= 0, `${tag}: 对话页输入框（及其上方弹出的卡片）不在视口内 ${JSON.stringify(frame.composer)}`)
-        if (vp.width >= 1440) check(!!frame.term && !!frame.aside && frame.aside.l >= frame.term.r - 1, `${tag}: 宽屏下右栏压到了对话区上 ${JSON.stringify(frame)}`)
+        checkConvFrame(await measureConvFrame(cp), tag, vp, check)
         await cp.close()
         await openGroup()
         const [gMsg, gFoot, gHead] = await page.evaluate(cols, ['[data-testid="group-flow-col"]', '[data-testid="group-compose-col"]', '[data-testid="group-head-col"]'])

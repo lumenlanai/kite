@@ -435,21 +435,29 @@ func (a *App) opsCallView(call opsCall, svc mcpService, viewer string) wire.OpsC
 		}
 		return time.UnixMilli(ms).UTC().Format(time.RFC3339Nano)
 	}
+	locale := a.accountAgentLocale(viewer)
 	view := wire.OpsCallView{
-		CallID: call.ID, ServiceID: call.ServiceID, ServiceName: svc.DisplayName, Tool: call.Tool, ToolLabel: call.Tool,
-		CatalogID: svc.CatalogID,
-		Risk:      call.Risk, Status: call.Status, Code: call.Code, Kind: "call", SettledBy: call.DecidedBy,
-		Who:       wire.OpsActor{Kind: "me", Name: call.Member, SessionID: call.SessionID, ActionID: call.ActionID},
+		CallID: call.ID, ServiceID: call.ServiceID, ServiceName: svc.DisplayName, Tool: call.Tool,
+		ToolLabel: a.opsToolLabel(svc.CatalogID, call.Tool, locale), CatalogID: svc.CatalogID,
+		Risk: call.Risk, Status: call.Status, Code: call.Code, Kind: "call", SettledBy: call.DecidedBy,
+		Who:       wire.OpsActor{Kind: "me", SessionID: call.SessionID, ActionID: call.ActionID},
 		CreatedAt: stamp(call.CreatedAt), DecidedAt: stamp(call.DecidedAt), FinishedAt: stamp(call.FinishedAt), ExpiresAt: stamp(call.ExpiresAt),
-	}
-	if call.Tool == opsPolicyTool {
-		view.ToolLabel = agenttext.T(a.accountAgentLocale(viewer), "ops.policy.label", nil)
 	}
 	if call.SessionID != "" {
 		view.Who.Kind = "agent"
+		view.Who.Name = agenttext.T(locale, "ops.who.agent", nil)
+		if session, ok := a.sessions.Get(call.SessionID); ok {
+			if title := strings.TrimSpace(a.sessionDisplayTitle(session)); title != "" {
+				view.Who.Name = title
+			}
+		}
+	}
+	if task, ok := a.taskOf(call.ActionID); ok && task.Owner == call.Owner && task.DeletedAt == nil && task.hasCodename() {
+		view.Who.ActionName = task.Codename
 	}
 	if svc.Scope != "" && svc.Scope != "user" {
-		view.Who.Kind = "member"
+		// 网页按成员筛选靠这个字段对回账号，团队成员这一类仍给账号号。
+		view.Who.Kind, view.Who.Name = "member", call.Member
 	}
 	if len(call.Preview) > 0 {
 		_ = json.Unmarshal(call.Preview, &view.Preview)
@@ -462,6 +470,25 @@ func (a *App) opsCallView(call opsCall, svc mcpService, viewer string) wire.OpsC
 		}
 	}
 	return view
+}
+
+// opsToolLabel 是操作记录里给人看的动作名：取服务目录里这项工具的显示名，目录里查不到就用通用说法，不回落到工具原名。
+func (a *App) opsToolLabel(catalogID, tool string, locale agenttext.Locale) string {
+	if tool == opsPolicyTool {
+		return agenttext.T(locale, "ops.policy.label", nil)
+	}
+	if entry, ok := a.mcp.catalog.Find(catalogID); ok {
+		if item, ok := entry.Tool(tool); ok {
+			label := item.Label.ZH
+			if locale == agenttext.EN && item.Label.EN != "" || label == "" {
+				label = item.Label.EN
+			}
+			if label != "" {
+				return label
+			}
+		}
+	}
+	return agenttext.T(locale, "ops.tool.generic", nil)
 }
 
 func opsConfirmationResult(call opsCall, decisions []string, en bool) (json.RawMessage, error) {
@@ -698,6 +725,12 @@ func (a *App) answerOpsCall(ctx context.Context, callID, actor, previewHash stri
 	var call opsCall
 	if !a.opsEnabled() {
 		return call, mcpFailure("mcp_feature_off", "")
+	}
+	if isOpsDecision(callID) {
+		if !reject {
+			return call, mcpFailure("mcp_input_invalid", "")
+		}
+		return a.rejectOpsConnectCard(ctx, callID, actor)
 	}
 	store := a.opsCalls()
 	call, err := store.get(ctx, callID)
