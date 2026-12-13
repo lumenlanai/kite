@@ -71,6 +71,15 @@ func claudeQueueRegion(raw []byte) (entries []string, sendNow, ok bool) {
 			continue
 		}
 		text := strings.TrimSpace(lines[i].text)
+		if strings.HasPrefix(text, "⎿") && strings.Contains(text, "Queued") {
+			appendEntry()
+			body.Reset()
+			active = false
+			if strings.Contains(strings.Join(strings.Fields(strings.ToLower(nativeKeyHintText(text))), " "), "ctrl+x ctrl+s to send now") {
+				sendNow = true
+			}
+			continue
+		}
 		if strings.HasPrefix(text, "❯") {
 			appendEntry()
 			body.Reset()

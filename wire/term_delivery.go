@@ -13,6 +13,10 @@ const (
 	// （不开新一轮、不等空闲）。没声明的 daemon 只能排在本轮后，relay 按不支持处理。
 	CapTermDeliverJoinV1        = "term.deliver.join.v1"
 	CapTermDeliverNativeQueueV1 = "term.deliver.native_queue.v1"
+	// CapClaudeForceEscV1 —— daemon 认得 Claude 对话的强制送达 ESC（intent=force_queued，data=ESC，带 requestId）：
+	// 先把钩子待取的消息放进 Claude 自己的排队，确认后只按一次 ESC，并回 term.input.result。
+	// 没声明的 daemon，relay 照旧发 Ctrl+X Ctrl+S（兼容一版）。
+	CapClaudeForceEscV1 = "term.force.claude-esc.v1"
 	// CapDeliverWaitToolV1 —— relay 认得 waiting_tool，且按「钩子待取」处理这一类行。
 	// hello.ack 带它时 daemon 才把钩子待取的原因报成 waiting_tool，否则照旧留空。
 	CapDeliverWaitToolV1 = "term.deliver.waiting-tool.v1"

@@ -133,6 +133,7 @@ type wsConn struct {
 	convTurnReplayCap         bool // 每次连上都会重报每个对话最近的一轮边界与提问卡状态（wire.CapConvTurnReplayV1）
 	termQueueWithdrawCap      bool
 	codexAppServerCap         bool // daemon 的 codex 对话走官方接口（wire.CapCodexAppServerV1）：强制送达由 daemon 打断后送出
+	claudeForceEscCap         bool
 	termDeliverCommandCap     bool
 	termDeliverShellCap       bool // daemon 认得 TermDeliver.Kind=shell（用户在对话里运行的命令，wire.CapTermDeliverShellV1）
 	initialDeliveryCap        bool

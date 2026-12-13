@@ -1,0 +1,23 @@
+ ▐▛███▛█   Claude Code v2.1.346
+▝▜██████▀  Haiku 5.5 · Claude Ultra
+ ▝▝   ▝▝   ~/work/probe
+
+
+❯ Use the Bash tool to run exactly python3 -c "import time; time.sleep(30);
+  print(1)" in the foreground. After it finishes, run exactly the same command
+  again. Then reply with the single word ALPHA-DONE. Do not do anything else.
+
+● Running the same 30-second sleep test again · 10s
+  ⎿  $ python3 -c "import time; time.sleep(30); print(1)" (10s)
+     (ctrl+b to run in background)
+
+❯ Reply with the single word QUEUEDA1.
+  ⎿  Queued · ctrl+x ctrl+s to send now
+
+· Generating… (45s · ↓ 355 tokens)
+
+────────────────────────────────────────────────────────────────────────────────
+❯ Press up to edit queued messages
+────────────────────────────────────────────────────────────────────────────────
+
+  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt
