@@ -7,12 +7,12 @@ import { useRoute, useRouter } from 'vue-router'
 import { locale, t, type MessageKey } from '../i18n'
 import { toast, toastError } from '../composables/useToast'
 import { newKey } from '../util/idempotencyKey'
-import { config, ecoProductUrl } from '../api/config'
+import { config } from '../api/config'
 import { useWebCapsStore } from '../stores/webCaps'
 import { OpsApiError, opsApi, opsErrorText } from '../api/ops'
 import type { OpsCredentialRef } from '../api/mcpServices'
 import { useDecisionsStore } from '../stores/decisions'
-import { HEALTH_KEY, RISK_KEY, lt, opsConnectionIssue, opsList, opsMoney, opsTime, vaultParams } from '../util/opsFormat'
+import { HEALTH_KEY, RISK_KEY, lt, opsConnectionIssue, opsList, opsMoney, opsNeedsYouReason, opsTime, vaultParams } from '../util/opsFormat'
 import type { OpsBilling, OpsCallView, OpsCatalogEntry, OpsConnection, OpsKindCount, OpsProvide, OpsResources, OpsResource, OpsResourceAction } from '../wire/events'
 import { OPS_NAV_KEY } from '../components/ops/opsEntry'
 import type { ScopeOption } from '../components/mcp/McpServiceDialog.vue'
@@ -188,8 +188,13 @@ const days = (iso?: string) => (iso ? Math.max(0, Math.ceil((Date.parse(iso) - D
 function openSettings(serviceId?: string, focus?: 'egress') {
   void router.push({ path: route.path, query: { ...route.query, settings: 'agents', ...(serviceId ? { mcp: serviceId } : {}), mcpFocus: focus } })
 }
-function openVault() {
-  window.open(ecoProductUrl('keytail'), '_blank', 'noopener')
+const needsYouLine: Record<string, MessageKey> = {
+  sync: 'ops.line.needsYou.sync',
+  escrow: 'ops.line.needsYou.escrow',
+  approval: 'ops.line.needsYou.approval',
+  aiAccess: 'ops.line.needsYou.aiAccess',
+  connect: 'ops.line.needsYou.connect',
+  '': 'ops.line.needsYou',
 }
 const healthLine = computed(() => {
   const c = cur.value
@@ -203,7 +208,7 @@ const healthLine = computed(() => {
     auth_failed: [t('ops.line.authFailed'), t('ops.line.changeCredential'), () => changeCredential(c)],
     needs_binding: [t('ops.line.needsBinding', { name }), t('ops.line.chooseCredential'), () => openAdd(c.catalogId)],
     credentialUnusable: [t('ops.line.credentialUnusable', { name, ...vaultParams() }), t('ops.add.changeCredential'), () => changeCredential(c)],
-    needsYou: [t('ops.line.needsYou', vaultParams()), t('ops.line.goConfirm'), openVault],
+    needsYou: [t(needsYouLine[opsNeedsYouReason(c.healthCode)], vaultParams()), t('ops.action.reconfirm'), () => changeCredential(c)],
     disabled: [t('ops.line.disabled'), t('ops.line.enable'), () => openSettings(c.serviceId)],
     egressOffline: [t('ops.line.egressOffline', { name, machine: c.egress?.machineName ?? '' }), t('ops.line.useAnother'), () => openSettings(c.serviceId, 'egress')],
     vaultUnreachable: [t('ops.line.vaultUnreachable', { name, ...vaultParams() }), t('ops.line.retry'), () => void load(true)],
@@ -229,17 +234,36 @@ function changeCredential(c: OpsConnection) {
   if (c.scope === 'user') openAdd(c.catalogId, undefined, c)
   else openSettings(c.serviceId)
 }
-// 从「等你决定」里的「去连接」卡过来（?connect=<目录号>&card=<卡号>）：直接打开已选好这家的添加服务弹框，卡上带了智能体建议的凭据就一并预选；
-// 连接成功后那张卡由服务端结清。地址里只有卡号，凭据从卡的内容里取（store 里没有这张卡时不预选）。
+// 从「等你决定」里的「去连接」卡过来（?connect=<目录号>&card=<卡号>）：等连接列表读回来后再分流——
+// 这家还没有连接 → 打开已选好这家的添加服务弹框（卡上带了智能体建议的凭据就一并预选）；
+// 已有连接但没连好 → 打开这条连接的换凭据弹框（不新建第二条）；已经连好 → 只弹一句提示并试连一次，由服务端结清卡。
+// 地址里只有卡号，凭据从卡的内容里取（store 里没有这张卡时不预选）。
 const fromCard = ref('')
+const pendingConnect = ref<{ id: string; card: string } | null>(null)
+function routeConnect(id: string, card: string) {
+  fromCard.value = card
+  const credential = decisions.items.find((d) => d.id === card)?.opsCall?.credential
+  const mine = conns.value.find((c) => c.catalogId === id && c.scope === 'user')
+  if (!mine) openAdd(id, credential)
+  else if (mine.health !== 'ok') openAdd(id, credential, mine)
+  else {
+    fromCard.value = ''
+    toast(t('ops.toast.alreadyConnected', { name: mine.name }))
+    void opsApi.test(mine.serviceId).catch(() => {})
+  }
+}
 watch(() => route.query.connect, (id) => {
   if (typeof id !== 'string' || !id) return
-  fromCard.value = typeof route.query.card === 'string' ? route.query.card : ''
-  openAdd(id, decisions.items.find((d) => d.id === fromCard.value)?.opsCall?.credential)
+  pendingConnect.value = { id, card: typeof route.query.card === 'string' ? route.query.card : '' }
   const q = { ...route.query }
   delete q.connect
   delete q.card
   void router.replace({ path: route.path, query: q })
+}, { immediate: true })
+watch([pendingConnect, phase], ([p, ph]) => {
+  if (!p || ph !== 'ready') return
+  pendingConnect.value = null
+  routeConnect(p.id, p.card)
 }, { immediate: true })
 function onConnected(catalogId: string) {
   void load(true)
