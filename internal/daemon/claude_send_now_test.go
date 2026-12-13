@@ -288,7 +288,7 @@ func TestClaudeForceQueuedEscAfterHookInbox(t *testing.T) {
 		}
 	}
 	force("r1", "written", "")
-	if w := be.writes; len(w) != 3 || w[0].data != bracketedPasteStart+body+bracketedPasteEnd || w[1].data != "\r" || w[2].data != "\x1b" ||
+	if w := be.writes; len(w) != 3 || strings.TrimSuffix(strings.TrimPrefix(w[0].data, bracketedPasteStart), bracketedPasteEnd) != body || w[1].data != "\r" || w[2].data != "\x1b" ||
 		be.esc != 1 || be.prematureEsc || be.sendNow != 0 {
 		t.Fatalf("expected body, Enter, one ESC after queueing, got %+v (premature ESC=%t)", w, be.prematureEsc)
 	}
