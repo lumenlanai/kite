@@ -699,6 +699,12 @@ func (a *App) answerOpsCall(ctx context.Context, callID, actor, previewHash stri
 	if !a.opsEnabled() {
 		return call, mcpFailure("mcp_feature_off", "")
 	}
+	if isOpsDecision(callID) {
+		if !reject {
+			return call, mcpFailure("mcp_input_invalid", "")
+		}
+		return a.rejectOpsConnectCard(ctx, callID, actor)
+	}
 	store := a.opsCalls()
 	call, err := store.get(ctx, callID)
 	if errors.Is(err, sql.ErrNoRows) {

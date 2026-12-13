@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"github.com/lumenlanai/kite/relay/relaytest"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -159,6 +160,30 @@ func TestOpsConnectCardsStayOnePerRequest(t *testing.T) {
 	mcpCheck.NoError(t, err)
 	mcpCheck.True(t, found)
 	mcpCheck.Equal(t, decisionPending, still.Status)
+
+	// 「不用了」：别人点回查无此卡，确认不接受；本人点记为拒绝，再点回已结清。
+	answer := func(client relaytest.Client, verb string, body any) (int, string) {
+		t.Helper()
+		reply := client.Request(http.MethodPost, "/v1/ops/calls/"+aliyunCard+"/"+verb, body)
+		var out struct{ Code string }
+		_ = json.Unmarshal(reply.Body.Bytes(), &out)
+		return reply.Code, out.Code
+	}
+	code, failure := answer(relaytestHTTP(router, "bob"), "reject", nil)
+	mcpCheck.Equal(t, http.StatusNotFound, code)
+	mcpCheck.Equal(t, "mcp_tool_unknown", failure)
+	_, failure = answer(web, "confirm", gin.H{"previewHash": strings.Repeat("a", 64)})
+	mcpCheck.Equal(t, "mcp_input_invalid", failure)
+	code, _ = answer(web, "reject", nil)
+	mcpCheck.Equal(t, http.StatusOK, code)
+	declined, _, err := app.decisions.GetDecision(t.Context(), "user-alice", aliyunCard)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, decisionAnswered, declined.Status)
+	mcpCheck.Equal(t, "reject", declined.Answer)
+	code, failure = answer(web, "reject", nil)
+	mcpCheck.Equal(t, http.StatusConflict, code)
+	mcpCheck.Equal(t, "ops_call_settled", failure)
+
 	next := opsConnectRequest(t, app, alice, "cloudflare")
 	mcpCheck.True(t, strings.HasSuffix(next, "_2"))
 	mcpCheck.Equal(t, strings.TrimSuffix(first, "_1"), strings.TrimSuffix(next, "_2"))

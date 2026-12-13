@@ -145,3 +145,35 @@ func (a *App) settleOpsConnectCards(ctx context.Context, owner, catalogID string
 		a.broadcastDecision(owner, d)
 	}
 }
+
+// rejectOpsConnectCard 是「去连接」卡上的「不用了」：卡只在待决表里，按本人作答记为拒绝。
+// 别人的卡与查不到的卡同样回 mcp_tool_unknown，不泄露卡是否存在。
+func (a *App) rejectOpsConnectCard(ctx context.Context, id, actor string) (opsCall, error) {
+	unknown := mcpFailure("mcp_tool_unknown", "")
+	card, found, err := a.decisions.GetDecision(ctx, actor, id)
+	if err != nil || !found {
+		return opsCall{}, unknown
+	}
+	var view wire.OpsCallView
+	if json.Unmarshal([]byte(card.Context), &view) != nil || view.Kind != "connect" {
+		return opsCall{}, unknown
+	}
+	if card.Status != decisionPending {
+		return opsCall{}, mcpFailure("ops_call_settled", "")
+	}
+	d, changed, err := a.decisions.ResolveDecision(ctx, actor, id, decisionAnswered, "reject", decisionByUser, "web", time.Now())
+	if err != nil {
+		return opsCall{}, err
+	}
+	if !changed {
+		return opsCall{}, mcpFailure("ops_call_settled", "")
+	}
+	a.reviews.Resolve(id)
+	if d.SessionID != "" {
+		a.streamToWeb(d.SessionID, wire.TypeReviewResolved, wire.ReviewResolved{
+			ReqID: d.ID, SessionID: d.SessionID, Status: wire.ReviewStatusAnswered, Answer: d.Answer,
+		})
+	}
+	a.broadcastDecision(actor, d)
+	return opsCall{ID: id, Member: actor, Owner: actor, Status: "rejected"}, nil
+}
