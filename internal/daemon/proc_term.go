@@ -1612,12 +1612,16 @@ func (p *ProcSupervisor) sessionResumable(sessionID string, cleanExit bool) bool
 // WriteTermInput 把 web 下行的按键字节写进某会话的 PTY。
 // 仅真 TUI 会话（termSession）受理；非 TUI / 已结束会话静默忽略。
 func (p *ProcSupervisor) WriteTermInput(cmd wire.TermInput, data []byte) {
+	if p.submitClaudeForceInput(cmd, data, time.Now()) {
+		return
+	}
 	p.writeTermInput(cmd, data, nil)
 }
 
 func (p *ProcSupervisor) writeTermInput(cmd wire.TermInput, data []byte, beforeSubmit func()) {
 	p.mu.Lock()
 	sess := p.sessions[cmd.SessionID]
+	vendor := p.sessMeta[cmd.SessionID].vendor
 	p.mu.Unlock()
 	result := "session_unavailable"
 	if cmd.RequestID != "" && len(cmd.RequestID) <= 96 {
@@ -1656,6 +1660,10 @@ func (p *ProcSupervisor) writeTermInput(cmd wire.TermInput, data []byte, beforeS
 			go p.codexForceQueued(ps, cs)
 			return
 		}
+		if carrierFor(vendor) == carrierClaudeTx && string(data) == "\x1b" {
+			// 受理时没有这次强制送达的承载，不能把它降成普通按键。
+			return
+		}
 	}
 	if cmd.Paste {
 		ps, isPTY := ts.(*ptySession)
@@ -1672,8 +1680,7 @@ func (p *ProcSupervisor) writeTermInput(cmd wire.TermInput, data []byte, beforeS
 		}
 	}
 	// 送达事务持锁期间：按键不进 PTY、也不丢，按原序缓冲，放回草稿后重放（(a)，I20）。
-	forceClaudeQueued := cmd.Intent == wire.TermInputIntentForceQueued && string(data) == wire.ClaudeSendNowKeys
-	if ps, ok := sess.(*ptySession); ok && ps.bufferViewerInput(data, forceClaudeQueued) {
+	if ps, ok := sess.(*ptySession); ok && ps.bufferViewerInput(data) {
 		result = "written"
 		return
 	}
@@ -1692,9 +1699,6 @@ func (p *ProcSupervisor) writeTermInput(cmd wire.TermInput, data []byte, beforeS
 	}
 	if ran {
 		result = "written"
-		if ps, ok := sess.(*ptySession); ok && cmd.Intent == wire.TermInputIntentForceQueued {
-			p.settlePendingInterjects(ps, false)
-		}
 	}
 }
 

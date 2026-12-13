@@ -1736,14 +1736,24 @@ func (s *SessionStore) ReconcileResumable(machineID string, ids []string, report
 	return changed
 }
 
-// Reopen 复活一个**已终结**会话（resume in-flight 对账补投路）：resume 下发后 daemon
-// 重挂成功但 session.started 丢帧时，重连对账凭「daemon 报活 + resume 在途」把 relay 侧终态回拨为运行态
-// （清 EndedAt/Code/SuspendedAt/Resumable、保 StartedAt/标题——同一会话活回来），写穿持久化，返回快照供
-// 调用方重广播 session.started。未结束 / 不存在 → 不动（false）。与 Start 的复活路（daemon 正常回流
-// started）语义一致，此处是丢帧场景的 relay 侧兜底。
 // Reopen starts a new lifecycle for an ended session. legacy is decided by the caller
 // from the target daemon's resume protocol version.
 func (s *SessionStore) Reopen(sessionID string, legacy bool, purposes ...string) (Session, bool) {
+	return s.reopen(sessionID, legacy, nil, purposes...)
+}
+
+type revivedRun struct {
+	RunID string
+	Ready bool
+}
+
+// Revive restores an ended session for a run still alive on the daemon.
+func (s *SessionStore) Revive(sessionID, runID string, ready, legacy bool) (Session, bool) {
+	return s.reopen(sessionID, legacy, &revivedRun{RunID: runID, Ready: ready})
+}
+
+// purposes is only honoured for a new run (keep == nil); a revived run keeps its purpose.
+func (s *SessionStore) reopen(sessionID string, legacy bool, keep *revivedRun, purposes ...string) (Session, bool) {
 	writeLock := s.sessionWriteLock(sessionID)
 	writeLock.Lock()
 	defer writeLock.Unlock()
@@ -1756,9 +1766,19 @@ func (s *SessionStore) Reopen(sessionID string, legacy bool, purposes ...string)
 	now := s.now()
 	snap := *sess
 	s.mu.RUnlock()
-	applyPhase(&snap, phaseResume)
-	if len(purposes) > 0 {
-		snap.Purpose = purposes[0]
+	if keep == nil {
+		applyPhase(&snap, phaseResume)
+		if len(purposes) > 0 {
+			snap.Purpose = purposes[0]
+		}
+	} else {
+		applyPhase(&snap, phaseRevive)
+		if snap.RunID == "" {
+			snap.RunID = keep.RunID
+		}
+		if keep.Ready {
+			applyPhase(&snap, phaseStarted)
+		}
 	}
 	snap.PhaseLegacy = legacy
 	snap.StartRequestID, snap.startRequestIDAt = "", time.Time{}

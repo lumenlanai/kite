@@ -2,6 +2,7 @@
 // 一件等你决定的事：问题 + 谁问的、为了什么 + 背景（默认收起）+ 可点的候选 + 自由答复 +「不需要了」。
 // 答复与撤下都走 decisions store（乐观拿掉、失败放回并提示）；同一件事在会话页的评审卡由 store 一并收掉。
 import { computed, ref, watch } from 'vue'
+import { useOverlayHost } from '../../composables/useOverlayHost'
 import { useRouter } from 'vue-router'
 import { useDecisionsStore } from '../../stores/decisions'
 import { useFleetStore } from '../../stores/fleet'
@@ -52,6 +53,9 @@ export interface LocalDecisionHooks {
 const props = defineProps<{ decision: DecisionView; local?: LocalDecisionHooks }>()
 const decisions = useDecisionsStore()
 const fleet = useFleetStore()
+
+// 弹框挂到 body，开在模态 <dialog> 里时挂进那个 dialog：规则见 composables/useOverlayHost。
+const overlayHost = useOverlayHost()
 
 const d = computed(() => props.decision)
 // 持久待决项可以比发问的会话活得久：那个会话多半已结束、不在已加载的会话列表里，按编号补取它的名字 / 行动代号 / 目的。
@@ -646,7 +650,9 @@ function wfReply(action: string) {
         <span>{{ t('actionCenter.flow.pickMachine') }}</span>
         <MachineSelect v-model="dirMachine" :disabled="busy" data-testid="decision-pick-workspace-machine" />
       </label>
-      <DirPicker v-if="dirMachine" :machine-id="dirMachine" modal @select="onPickDir" @close="closeDirPick" />
+      <Teleport v-if="dirMachine" :to="overlayHost()">
+        <DirPicker :machine-id="dirMachine" modal @select="onPickDir" @close="closeDirPick" />
+      </Teleport>
     </div>
 
     <div v-if="!settled && !failedApproval && !local && !isBotResult" class="dc-input">

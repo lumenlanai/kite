@@ -141,6 +141,8 @@ type ptySession struct {
 	askQuestionsSent      bool                                  // 已向 relay 发过这张卡的 term.questions（持 convMu）
 	askQuestionsSig       string                                // 上次发出的 term.questions 原文（持 convMu），内容不变不重发
 	stopArm               atomic.Pointer[stopArm]
+	claudeForceUntil      atomic.Int64
+	claudeForceTurn       atomic.Pointer[string]
 	lastConvTurn          atomic.Pointer[wire.ConvTurn] // 最近一次上报的一轮边界；重连后重报（conv_reconnect_replay.go）
 	convSignal            atomic.Pointer[convSignal]    // immutable native type/command commitment, cleared on input
 	convSignalGeneration  atomic.Uint64

@@ -48,3 +48,30 @@ func TestLoopRegistrySnapshot(t *testing.T) {
 		Scheduled []scheduledLoop `json:"scheduled"`
 	}{snapshot, got})
 }
+
+func TestAuditKindSnapshot(t *testing.T) {
+	kinds := relaytest.AuditKinds(t, "../..", []string{
+		"ext/audit.go:ScanAuditRow",
+		"internal/relay/api.go:getAudit",
+		"internal/relay/audit_http.go:getAuditExport",
+		"internal/relay/audit_alert.go:newAlertingAudit",
+		"internal/relay/agent_auth_api.go:agentAudit",
+	})
+	// call.app classifies application calls in the audit view.
+	kinds = slices.DeleteFunc(kinds, func(kind string) bool { return kind == "call.app" })
+	for _, required := range []string{
+		"action.launch.app", "admin.run.finished", "admin.run.requested", "admin.run.started",
+		"machine.enroll_request", "mcp.egress", "mcp.limits.set", "mcp.tool.call", "memory.digest",
+		"session.archive", "session.command", "session.queue.force", "session.queue.withdraw",
+		"ssh.close", "ssh.credential.set", "ssh.denied", "ssh.exec", "ssh.hostkey.trust", "ssh.open",
+		"ssh.server.create", "ssh.server.delete", "ssh.server.state", "ssh.server.update",
+		"team.share.create", "team.share.update",
+	} {
+		if !slices.Contains(kinds, required) {
+			t.Fatalf("audit kind %q is missing from the source inventory", required)
+		}
+	}
+	writeSnapshot(t, "../../contracts/audit-kinds.json", "UPDATE_AUDIT_KINDS", struct {
+		Kinds []string `json:"kinds"`
+	}{Kinds: kinds})
+}

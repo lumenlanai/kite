@@ -8,6 +8,7 @@
 // ③ 上传给进度/spinner 反馈 + 上传中同名去重；④ UI 可见文案全去「投喂 / 取走」黑话（i18n）；
 // ⑤ 面板内 Ctrl+V 取剪贴板文件 → 弹确认框（文件名/大小/目标目录）→ 上传到当前目录。
 import { ref, watch, computed, onBeforeUnmount } from 'vue'
+import { useOverlayHost } from '../composables/useOverlayHost'
 import type { FileEntry } from '../wire/events'
 import { naturalCompare } from '../util/naturalCompare'
 import { fileTree, fileOp, uploadFileToWorkspace, downloadFileFromWorkspace } from '../api/files'
@@ -56,6 +57,8 @@ if (props.split && typeof window !== 'undefined' && typeof window.matchMedia ===
 }
 /** 右栏就地预览：宽弹框且不是窄屏。 */
 const inline = computed(() => !!props.split && !narrow.value)
+// 弹框挂到 body，开在模态 <dialog> 里时挂进那个 dialog：规则见 composables/useOverlayHost。
+const overlayHost = useOverlayHost()
 const rootName = computed(() => props.root.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || props.root)
 
 // sanitizeRel：把初始子路径归一为安全的 relPath——反斜杠→正斜杠、去空/`.`/`..` 段（防路径穿越/越界）。
@@ -624,16 +627,17 @@ watch(
     <!-- 在线预览/编辑弹框。
          壳自抽进 FilePreviewModal——会话临时文件那一侧要用同一个，
          留在这里另一侧就只能再抄一遍。 -->
-    <FilePreviewModal
-      v-if="preview && !inline"
-      :machine-id="machineId"
-      :root="root"
-      :rel-path="preview.relPath"
-      :name="preview.name"
-      :download="downloadPreviewed"
-      @blocked="flash(t('files.preview.unsaved'))"
-      @close="closePreview"
-    />
+    <Teleport v-if="preview && !inline" :to="overlayHost()">
+      <FilePreviewModal
+        :machine-id="machineId"
+        :root="root"
+        :rel-path="preview.relPath"
+        :name="preview.name"
+        :download="downloadPreviewed"
+        @blocked="flash(t('files.preview.unsaved'))"
+        @close="closePreview"
+      />
+    </Teleport>
 
     <ContextMenu :open="ctxOpen" :x="ctxX" :y="ctxY" :items="ctxItems" @close="ctxOpen = false" />
 

@@ -19,7 +19,7 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
-// 终端排队的「强制送达」让智能体处理它自己的排队。Claude 使用原生「立即发送」按键。
+// 终端排队的「强制送达」让智能体处理它自己的排队。Claude 先把钩子待取的消息放进终端排队，再按 ESC。
 //
 // 这里发送控制输入，轮次和阶段由 daemon 上报（T2、T3）。对需要打断标记的厂商，
 // 随后那次 cancelled 结束会保留排队条的自动送出模式（T4，stagedOnTurnDone）。
@@ -140,7 +140,7 @@ func (a *App) sendQueueForceInput(ctx context.Context, actor string, s Session) 
 		return res, errors.New("nothing_queued")
 	}
 	if mode == wire.SendNowTurnEnd {
-		if err := a.forceManagedQueue(ctx, actor, s); err != nil {
+		if err := a.forceManagedQueue(ctx, actor, s, ""); err != nil {
 			return res, err
 		}
 		return queueForceResult{Status: "sent", Queued: queued, Resubmit: true}, nil
@@ -151,9 +151,15 @@ func (a *App) sendQueueForceInput(ctx context.Context, actor string, s Session) 
 	}
 	input := escB64
 	claude := vendor == "claude-code"
-	// Claude 的原生立即发送可在同一投影轮内提交，实测轮末为 completed。
-	// 用户随后主动停止的 cancelled 应由 stagedOnTurnDone 正常处理。
 	if claude {
+		// 支持新能力时，daemon 先把钩子待取的消息放进终端排队，再按一次 ESC。
+		if a.hub.DaemonSupportsClaudeForceEsc(s.MachineID) {
+			if err := a.forceManagedQueue(ctx, actor, s, escB64); err != nil {
+				return res, err
+			}
+			return queueForceResult{Status: "sent", Queued: queued}, nil
+		}
+		// 兼容旧 daemon 的原生立即发送。它可在同一轮内提交，轮末为 completed，不打标记。
 		info, _ := a.reportedAgentInfo(s.MachineID, vendor)
 		lock, _ := agents.Lookup(vendor)
 		behind, known := agentVersionBehind(lock, info.Version, claudeQueueForceMinVersion)
@@ -192,13 +198,13 @@ func (a *App) sendQueueForceInput(ctx context.Context, actor string, s Session) 
 	return queueForceResult{Status: "sent", Queued: queued, Resubmit: codexResubmit}, nil
 }
 
-func (a *App) forceManagedQueue(ctx context.Context, actor string, s Session) error {
+func (a *App) forceManagedQueue(ctx context.Context, actor string, s Session, input string) error {
 	id := uuid.NewString()
 	wait := &webTermInputWait{sessionID: s.ID, machineID: s.MachineID, result: make(chan wire.TermInputResult, 1)}
 	a.termInputWaits.Store(id, wait)
 	defer a.termInputWaits.Delete(id)
 	a.markQueueForce(s.ID)
-	if code := a.relayTermInput(actor, nil, wire.TermInput{SessionID: s.ID, Intent: wire.TermInputIntentForceQueued, RequestID: id}); code != "" {
+	if code := a.relayTermInput(actor, nil, wire.TermInput{SessionID: s.ID, DataB64: input, Intent: wire.TermInputIntentForceQueued, RequestID: id}); code != "" {
 		a.takeQueueForceMark(s.ID)
 		return errors.New(code)
 	}
@@ -273,7 +279,8 @@ func (a *App) postSessionQueueForce(c *gin.Context) {
 			status = http.StatusForbidden
 		case "invalid_input":
 			status = http.StatusBadRequest
-		case "nothing_queued", "unsupported_session", "session_unavailable", wire.DeliverReasonForceNotStopped, claudeQueueForceUpgrade:
+		case "nothing_queued", "unsupported_session", "session_unavailable", wire.DeliverReasonForceNotStopped, claudeQueueForceUpgrade,
+			wire.WaitDraft, wire.WaitAnswer, wire.WaitTerminal:
 			status = http.StatusConflict
 		}
 		code := err.Error()

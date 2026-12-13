@@ -42,6 +42,7 @@ const (
 	phaseProcessExited
 	phaseUpgrade
 	phaseResume
+	phaseRevive
 	phaseCancel
 	phaseClose
 )
@@ -93,7 +94,7 @@ func phaseTransition(current wire.SessionPhaseValue, event phaseEvent) (next wir
 			next = wire.PhaseEnded
 		}
 	case wire.PhaseEnded:
-		if event == phaseResume {
+		if event == phaseResume || event == phaseRevive {
 			next = wire.PhasePreparing
 		}
 	}
@@ -116,10 +117,12 @@ func applyPhase(s *Session, event phaseEvent) bool {
 	if violation {
 		return false
 	}
-	if event == phaseResume && s.Phase == wire.PhaseEnded && phase == wire.PhasePreparing {
+	if s.Phase == wire.PhaseEnded && phase == wire.PhasePreparing {
 		s.ResumeFailure = ""
-		s.RunID = uuid.NewString()
 		s.PhaseGeneration = ""
+		if event == phaseResume {
+			s.RunID = uuid.NewString()
+		}
 	}
 	s.Phase = phase
 	if phase == wire.PhaseEnded {

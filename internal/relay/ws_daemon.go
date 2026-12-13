@@ -168,6 +168,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	conn.convTurnReplayCap = wire.HasCap(hello.Caps, wire.CapConvTurnReplayV1)
 	conn.termQueueWithdrawCap = wire.HasCap(hello.Caps, wire.CapTermQueueWithdrawV1)
 	conn.codexAppServerCap = wire.HasCap(hello.Caps, wire.CapCodexAppServerV1)
+	conn.claudeForceEscCap = wire.HasCap(hello.Caps, wire.CapClaudeForceEscV1)
 	conn.termDeliverCommandCap = wire.HasCap(hello.Caps, wire.CapTermDeliverCommandV1)
 	conn.termDeliverShellCap = wire.HasCap(hello.Caps, wire.CapTermDeliverShellV1)
 	conn.initialDeliveryCap = wire.HasCap(hello.Caps, wire.CapInitialDelivery)

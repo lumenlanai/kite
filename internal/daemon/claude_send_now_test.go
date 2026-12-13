@@ -25,6 +25,8 @@ type claudeSendNowBackend struct {
 	queued            bool
 	sendNow           int
 	prematureChord    bool
+	esc               int
+	prematureEsc      bool
 }
 
 func (b *claudeSendNowBackend) render() {
@@ -54,6 +56,9 @@ func (b *claudeSendNowBackend) Write(data []byte) (int, error) {
 		b.prematureChord = !b.queued
 		b.sendNow++
 		b.queued = false
+	case "\x1b":
+		b.esc++
+		b.prematureEsc = b.prematureEsc || !b.queued
 	default:
 		b.box += strings.TrimSuffix(strings.TrimPrefix(string(data), bracketedPasteStart), bracketedPasteEnd)
 	}
@@ -238,6 +243,72 @@ func TestClaudeInterjectSendNowRequiresNativeHint(t *testing.T) {
 				t.Fatalf("reused ledger entry must report the generation it wrote with: %+v", result)
 			}
 		})
+	}
+}
+
+func TestClaudeForceQueuedEscAfterHookInbox(t *testing.T) {
+	fixture, err := os.ReadFile("testdata/claude-2.1.346-queued-80x24.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sid, body = "s-claude-force", "Reply with the single word QUEUEDA1."
+	receipts := make(chan wire.TermInputResult, 4)
+	sup := NewProcSupervisor(t.Context(), &Config{}, func(frame wire.Frame) {
+		var res wire.TermInputResult
+		if frame.Type == wire.TypeTermInputResult && frame.Decode(&res) == nil {
+			receipts <- res
+		}
+	}, nil, zap.NewNop())
+	sup.state = &sessionStateStore{path: filepath.Join(t.TempDir(), "sessions.json")}
+	be := &claudeSendNowBackend{queuedScreen: string(fixture)}
+	ps := newPTYSession(sup, sid, ttySpecFor("claude-code"), "", be, 100, 35)
+	t.Cleanup(func() { closeFixtureEmulator(ps) })
+	be.ps, ps.hookInterject = ps, true
+	ps.memberWorking.Store(true)
+	ps.convPairing = convproj.NewPairing()
+	ps.pairer = convPairer{s: ps}
+	sup.sessions[sid] = ps
+	sup.sessMeta[sid] = sessionMeta{agent: "claude-code", vendor: "claude-code"}
+	ps.onConvTurn(wire.ConvTurn{SessionID: sid, TurnID: "turn-1", State: wire.ConvTurnRunning})
+	be.render()
+	cmd := wire.TermDeliver{SessionID: sid, DeliveryID: "force-hook", Text: body, Generation: "g1", Join: true, NativeQueue: true, WhenBusy: "interject"}
+	if res := sup.deliverOnce(cmd); res.Outcome != wire.DeliverWaiting || res.Reason != interjectPendingStage {
+		t.Fatalf("hook delivery did not reach the inbox: %+v", res)
+	}
+	force := func(id, result, reason string) {
+		t.Helper()
+		sup.WriteTermInput(wire.TermInput{SessionID: sid, DataB64: "Gw==", Intent: wire.TermInputIntentForceQueued, RequestID: id}, []byte{0x1b})
+		select {
+		case got := <-receipts:
+			if got.RequestID != id || got.Result != result || got.Reason != reason {
+				t.Fatalf("force receipt = %+v, want %s %s/%s", got, id, result, reason)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no force receipt for %s", id)
+		}
+	}
+	force("r1", "written", "")
+	if w := be.writes; len(w) != 3 || strings.TrimSuffix(strings.TrimPrefix(w[0].data, bracketedPasteStart), bracketedPasteEnd) != body || w[1].data != "\r" || w[2].data != "\x1b" ||
+		be.esc != 1 || be.prematureEsc || be.sendNow != 0 {
+		t.Fatalf("expected body, Enter, one ESC after queueing, got %+v (premature ESC=%t)", w, be.prematureEsc)
+	}
+	ledger, err := loadDeliveryLedger(sup.deliveryDir(sid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, e := ledger.entry(cmd.DeliveryID); e == nil || e.Outcome != wire.DeliverWritten || e.Reason != "native_queued" || e.Generation != "g1" || len(ps.interjectInbox) != 0 {
+		t.Fatalf("expected native_queued with g1 and an empty hook inbox, ledger=%+v inbox=%+v", e, ps.interjectInbox)
+	}
+	force("r2", "written", "")
+	if be.esc != 1 || len(be.writes) != 3 {
+		t.Fatalf("a repeated force wrote extra input: %+v", be.writes)
+	}
+	ps.onConvTurn(wire.ConvTurn{SessionID: sid, TurnID: "turn-1", State: wire.ConvTurnDone})
+	be.queued = false
+	be.render()
+	force("r3", "failed", "nothing_queued")
+	if len(be.writes) != 3 {
+		t.Fatalf("force with an empty queue wrote extra input: %+v", be.writes)
 	}
 }
 
