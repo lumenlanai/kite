@@ -5,8 +5,6 @@ import '../styles/deck.css'
 import '../styles/workbench.css'
 import '../styles/sessionPolish.css'
 import '../styles/statusMotion.css'
-import '../styles/statusRing.css'
-import '../styles/convFrame.css'
 
 export { default as autoConnectIcon } from '../assets/icons/auto-connect.svg?url'
 export { default as openExternalIcon } from '../assets/icons/open-external.svg?url'
