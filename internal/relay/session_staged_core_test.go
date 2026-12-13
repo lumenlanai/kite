@@ -576,7 +576,7 @@ func TestStagedNativeQueueWithdrawCorePath(t *testing.T) {
 		t.Fatalf("这一轮还在跑时恢复逐条送出：不当场送，got %d %v", code, out)
 	}
 
-	// 气泡上的「强制送达」（C4）：只写一次 Claude 的 Ctrl+X Ctrl+S 组合键。
+	// 未声明新能力的 daemon：气泡上的「强制送达」仍只写一次 Claude 的 Ctrl+X Ctrl+S。
 	collectDaemonFrames(e.dc)
 	claude := []AgentInfo{{Name: "claude", Vendor: "claude-code", Installed: true, Version: "2.1.274 (Claude Code)"}}
 	e.app.registry.ApplyReportedAgents("M1", claude, MachineScope{})
@@ -590,10 +590,10 @@ func TestStagedNativeQueueWithdrawCorePath(t *testing.T) {
 	}
 	claude = []AgentInfo{{Name: "claude", Vendor: "claude-code", Installed: true, Version: "2.1.275 (Claude Code)"}}
 	e.app.registry.ApplyReportedAgents("M1", claude, MachineScope{})
-	if code, body := e.force("k1"); code != http.StatusOK {
+	if code, body := e.force("legacy"); code != http.StatusOK {
 		t.Fatalf("强制送达 %d %s", code, body)
 	}
-	if again, err := e.app.sessionToolWrite(context.Background(), "user-"+stagedCoreUser, sessiontools.SendQueuedNow, json.RawMessage(`{"sessionId":"s1","idempotencyKey":"k1"}`)); err != nil || again.(queueForceResult).Status != "sent" {
+	if again, err := e.app.sessionToolWrite(context.Background(), "user-"+stagedCoreUser, sessiontools.SendQueuedNow, json.RawMessage(`{"sessionId":"s1","idempotencyKey":"legacy"}`)); err != nil || again.(queueForceResult).Status != "sent" {
 		t.Fatalf("MCP 用同一个键重试应拿回同一个结果：%+v err=%v", again, err)
 	}
 	inputs := 0
@@ -616,12 +616,46 @@ func TestStagedNativeQueueWithdrawCorePath(t *testing.T) {
 	if inputs != 1 {
 		t.Fatalf("同一个键（网页 + MCP）应恰好写 1 次组合键，got %d", inputs)
 	}
+
+	e.dc.claudeForceEscCap = true
+	forced := make(chan int, 1)
+	go func() {
+		code, _ := e.force("k1")
+		forced <- code
+	}()
+	select {
+	case frame := <-e.dc.send:
+		var in wire.TermInput
+		if frame.json.Type != wire.TypeTermInput || frame.json.Decode(&in) != nil {
+			t.Fatalf("强制送达应下发 term.input：%+v", frame.json)
+		}
+		data, err := base64.StdEncoding.DecodeString(in.DataB64)
+		if err != nil || string(data) != "\x1b" || in.Intent != wire.TermInputIntentForceQueued || in.SessionID != e.sid || in.RequestID == "" {
+			t.Fatalf("强制送达应下发带请求编号的 ESC：%+v，字节 %x，解码错误 %v", in, data, err)
+		}
+		e.app.noteWebTermInputResult("M1", wire.TermInputResult{SessionID: e.sid, RequestID: in.RequestID, Result: "written"})
+	case <-time.After(2 * time.Second):
+		t.Fatal("强制送达没有下发 ESC")
+	}
+	select {
+	case code := <-forced:
+		if code != http.StatusOK {
+			t.Fatalf("daemon 确认已写后应回 200，got %d", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("强制送达没有接受 daemon 回执")
+	}
 	if s, _ := e.app.sessions.Get(e.sid); s.Phase != wire.PhaseTurnRunning || s.PhaseGeneration != e.gen {
 		t.Fatalf("relay 没收到 daemon 的轮次事件，阶段不该动：phase=%s gen=%s", s.Phase, s.PhaseGeneration)
 	}
 	if d, _ := e.delivery(back); d.Outcome != wire.DeliverWritten || d.Reason != "native_queued" {
 		t.Fatalf("强制送达不撤回：那条应仍在终端排队里，got %s/%s", d.Outcome, d.Reason)
 	}
+	e.turnDone("cancelled")
+	if l := e.list(); l.Mode != wire.StagedModeAuto {
+		t.Fatalf("强制送达打断这一轮后，排队条应保持逐条送出，got %s", l.Mode)
+	}
+	e.turnStarts()
 	d, _ := e.delivery(back)
 	e.daemonSays(wire.TermDelivered{DeliveryID: daemonDeliveryID(d), Generation: d.Generation, Outcome: wire.DeliverDelivered})
 	e.waitDelivery(back, "原生记录配对后送达", func(d sessionDelivery) bool {
@@ -633,7 +667,7 @@ func TestStagedNativeQueueWithdrawCorePath(t *testing.T) {
 		}
 	}
 
-	// 真机上 Claude 先配对排队消息，之后报 completed，云鸢按正常轮末方式放行待发送队首。
+	// Claude 自动提交排队消息并跑完下一轮后，云鸢按正常轮末方式放行待发送队首。
 	next := e.list().Items[0].ID
 	e.turnDone("completed")
 	if d, ok := e.delivery(next); !ok || d.State == "failed" {

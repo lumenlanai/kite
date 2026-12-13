@@ -2181,9 +2181,14 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 	case wire.TypeTermInput:
 		// 真 TUI 镜像：web 按键 / 粘贴字节写进 PTY stdin。base64 解码后透传，
 		// 解码失败丢弃该帧（不写半截字节污染终端）。owner 守门 / 路由已在 relay 侧做。
+		accepted := time.Now()
 		var cmd wire.TermInput
 		if f.Decode(&cmd) == nil {
 			if data, err := base64.StdEncoding.DecodeString(cmd.DataB64); err == nil {
+				// Claude 强制送达自行进入 promptOrder，时限从收到帧开始。
+				if l.sup.submitClaudeForceInput(cmd, data, accepted) {
+					return
+				}
 				if cmd.Via != wire.ConvViaAgent && len(data) > 0 {
 					l.sup.preemptQuestionDrive(cmd.SessionID)
 				}
@@ -2199,7 +2204,7 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 						return
 					}
 					noteTurn()
-					l.sup.WriteTermInput(cmd, data)
+					l.sup.writeTermInput(cmd, data, nil)
 				}) {
 					// 输入排队满：带 requestId 的照常回执；不带的回一条限流的失败回执。
 					// 都不再发 session.error——那会写进会话历史、广播给账号的所有连接。
@@ -3533,7 +3538,7 @@ func (l *RelayLink) caps() []string {
 		wire.CapEnrollCodeFile, wire.CapUnappliedDetailsV1, wire.CapAgentACPV1, wire.CapACPModelV1,
 		wire.CapDaemonRestartPlan, wire.CapAgentQuota, wire.CapAgentAccount, wire.CapAgentSayHi,
 		wire.CapFileReadExtract, wire.CapCachePutTagging, wire.CapSmallAttachmentV1, wire.CapWorkspaceJailV1, wire.CapShellProfilesV1, wire.CapShellDefaultOn, wire.CapWorkspaceCloneV1,
-		wire.CapActionWorkdirV1, wire.CapMemberEventsV1, wire.CapTTYEffortV1, wire.CapRemoteShellV2, wire.CapTermSubmitV1, wire.CapTermDeliverV2, wire.CapInitialDelivery, wire.CapTermDeliverGuardV1, wire.CapTermDeliverJoinV1, wire.CapTermDeliverNativeQueueV1, wire.CapTermQueueWithdrawV1, wire.CapTermDeliverCommandV1, wire.CapTermDeliverShellV1, wire.CapCodexAppServerV1,
+		wire.CapActionWorkdirV1, wire.CapMemberEventsV1, wire.CapTTYEffortV1, wire.CapRemoteShellV2, wire.CapTermSubmitV1, wire.CapTermDeliverV2, wire.CapInitialDelivery, wire.CapTermDeliverGuardV1, wire.CapTermDeliverJoinV1, wire.CapTermDeliverNativeQueueV1, wire.CapTermQueueWithdrawV1, wire.CapTermDeliverCommandV1, wire.CapTermDeliverShellV1, wire.CapCodexAppServerV1, wire.CapClaudeForceEscV1,
 		wire.CapTermInputReceiptV1, wire.CapTermInputPasteV1, wire.CapConvPageV1, wire.CapTermMenuResultV1, wire.CapOpencodeEffortV1, wire.CapConvAnswerV1, wire.CapConvAnswerForwardV1, wire.CapSessionReadyV1,
 		wire.CapSessionShellsV1, wire.CapConvDeltaV1, wire.CapConvRecordV1, wire.CapSessionResumeCheckV1, wire.CapConvSubtaskV1, wire.CapConvSubtaskProcessV1, wire.CapConvTurnReplayV1, wire.CapMCPServicesV1, wire.CapConversationToolsV1, wire.CapBotRunV1,
 		// 密钥交付：本版会话启动帧里的 SecretEligible 是 daemon 按核对记录逐会话判出来的，
