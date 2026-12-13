@@ -18,7 +18,7 @@ const auditTypePackage = "github.com/lumenlanai/kite/ext"
 
 // AuditKinds returns the sorted audit kinds declared or produced by a module's
 // non-test Go packages. allow contains module-relative "path.go:funcName"
-// locations of dynamic AuditKind conversions used when reading audit data.
+// locations where the caller permits dynamic AuditKind conversions.
 func AuditKinds(t testing.TB, moduleRoot string, allow []string) []string {
 	t.Helper()
 	root, err := filepath.Abs(moduleRoot)
