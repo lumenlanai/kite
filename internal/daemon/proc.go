@@ -403,6 +403,7 @@ type sessionMeta struct {
 	syncObservedAtMs int64
 	startDeadline    time.Time // ephemeral ACP startup budget, never persisted
 	resumed          *bool
+	readyEmitted     bool
 	lifecycleRunID   string // captured for this process, never read back from a later incarnation
 
 	requestID   string
@@ -2086,6 +2087,24 @@ func (p *ProcSupervisor) RunningSessionIDs() []string {
 	return out
 }
 
+// RunningRuns reports the run and ready state of live sessions with a run ID.
+func (p *ProcSupervisor) RunningRuns() []wire.RunningRun {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var runs []wire.RunningRun
+	for id, sess := range p.sessions {
+		if ended, ok := sess.(runtimeEndedProbe); ok && ended.runtimeEnded() {
+			continue
+		}
+		meta := p.sessMeta[id]
+		if meta.lifecycleRunID != "" {
+			runs = append(runs, wire.RunningRun{SessionID: id, RunID: meta.lifecycleRunID, Ready: meta.readyEmitted})
+		}
+	}
+	sort.Slice(runs, func(i, j int) bool { return runs[i].SessionID < runs[j].SessionID })
+	return runs
+}
+
 // EndedSessionIDs 返回本机持久层中所有已结束会话 + 本次 restore 刚诚实结束的集合。
 // 后者原先是唯一来源，但 OOMPolicy=stop 会在 daemon 真退出前先走 CloseAll、把 Codex 记录标 Ended；新进程
 // restore 对既有 Ended 直接 skip，若不从持久层补齐，快速重连会被 relay ghost guard 一直挂起到 TTL。
@@ -2452,7 +2471,14 @@ func (p *ProcSupervisor) sessionWorkspace(sessionID string) (string, bool) {
 // emitSessionReady runs only after the child is registered and can accept input.
 func (p *ProcSupervisor) emitSessionReady(sessionID string, meta sessionMeta) {
 	f, err := wire.NewFrame(wire.TypeSessionReady, wire.SessionReady{SessionID: sessionID, RunID: meta.lifecycleRunID, RequestID: meta.requestID})
-	if err == nil && p.emit != nil {
-		p.emit(f)
+	if err != nil || p.emit == nil {
+		return
 	}
+	p.mu.Lock()
+	if current, ok := p.sessMeta[sessionID]; ok && current.lifecycleRunID == meta.lifecycleRunID {
+		current.readyEmitted = true
+		p.sessMeta[sessionID] = current
+	}
+	p.mu.Unlock()
+	p.emit(f)
 }

@@ -4375,7 +4375,9 @@ func (a *App) reconcileDaemonSessionReportLocked(machineID string, hello wire.He
 	// resume in-flight 例外：reopenSession 刚下发 session.resume、daemon 重挂成功但
 	// `session.started` 丢帧（链路断/队列满）时，正好落进「relay 已 Ended + daemon 报活」判据——旧逻辑会把
 	// 刚恢复的会话 kill 误杀（且 killed→非 clean 连带记录转不可恢复）。窗口内（resumeInflightTTL）改走复活路：
-	// Reopen 回拨终态 + 重广播 started（web 接终端），并清标记；窗口外维持孤儿 kill 收口零回归。
+	// 复活保留 daemon 上已有的运行号，并重广播 started（web 接终端）；窗口外维持孤儿 kill。
+	runs := a.helloRunIndex(hello, live)
+	var conflictingResumable map[string]bool
 	for _, sid := range a.sessions.EndedReportedAlive(machineID, hello.RunningSessions) {
 		unlockLifecycle := a.lockSessionLifecycle(sid)
 		old, exists := a.sessions.Get(sid)
@@ -4384,8 +4386,38 @@ func (a *App) reconcileDaemonSessionReportLocked(machineID string, hello wire.He
 			unlockLifecycle()
 			continue
 		}
-		if exists && reconcileAbsentRecoverable(old, a.sessions.now()) {
-			if sess, ok := a.sessions.Reopen(sid, !a.resumeEchoesRunID(machineID)); ok {
+		absent := exists && reconcileAbsentRecoverable(old, a.sessions.now())
+		if !absent && !a.resumeInflight.active(sid) {
+			Metrics().reconcileOrphanKilled.Inc()
+			a.killDaemonSession(machineID, sid)
+			a.log.Info("kite-relay: 重连对账下发 kill 清 daemon 侧孤儿会话（relay 已 Ended 但 daemon 报活，[plan01 B]）",
+				zap.String("machine", machineID), zap.String("session", sid))
+			unlockLifecycle()
+			continue
+		}
+		run, reported := runs[sid]
+		runID, ready, conflict := a.reviveTarget(old, run, reported)
+		if conflict {
+			a.killDaemonRun(machineID, sid, runID)
+			Metrics().reconcileRunConflict.Inc()
+			a.log.Warn("daemon reconcile reported a different live run", zap.String("machine", machineID),
+				zap.String("session", sid), zap.String("storedRun", old.RunID), zap.String("reportedRun", runID))
+			if conflictingResumable == nil {
+				conflictingResumable = make(map[string]bool)
+			}
+			conflictingResumable[sid] = old.Resumable
+			unlockLifecycle()
+			continue
+		}
+		revive := func() (Session, bool) {
+			legacy := !a.resumeEchoesRunID(machineID)
+			if runID == "" {
+				return a.sessions.Reopen(sid, legacy)
+			}
+			return a.sessions.Revive(sid, runID, ready, legacy)
+		}
+		if absent {
+			if sess, ok := revive(); ok {
 				a.streamToWeb(sid, wire.TypeSessionStarted, wire.SessionStarted{
 					SessionID: sid, MachineID: machineID, Agent: sess.Agent, Vendor: sess.Vendor,
 					Workspace: sess.Workspace, Effort: sess.Effort, TUI: sess.TUI, Kind: sess.Kind, Transport: sess.Transport,
@@ -4402,37 +4434,29 @@ func (a *App) reconcileDaemonSessionReportLocked(machineID string, hello wire.He
 			unlockLifecycle()
 			continue
 		}
-		if a.resumeInflight.active(sid) {
-			if old, ok := a.sessions.Get(sid); ok && old.EndedAt != nil {
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				err := a.finalizeAndConvergeEndedSessionLocked(ctx, sid, old.Code, "", notifySessionOwner)
-				cancel()
-				if err != nil {
-					unlockLifecycle()
-					reconciled = false
-					a.log.Error("relay: 对账复活前旧 lifecycle 未完整收敛",
-						zap.String("machine", machineID), zap.String("session", sid), zap.Error(err))
-					continue
-				}
+		if old, ok := a.sessions.Get(sid); ok && old.EndedAt != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			err := a.finalizeAndConvergeEndedSessionLocked(ctx, sid, old.Code, "", notifySessionOwner)
+			cancel()
+			if err != nil {
+				unlockLifecycle()
+				reconciled = false
+				a.log.Error("relay: 对账复活前旧 lifecycle 未完整收敛",
+					zap.String("machine", machineID), zap.String("session", sid), zap.Error(err))
+				continue
 			}
-			if sess, ok := a.sessions.Reopen(sid, !a.resumeEchoesRunID(machineID)); ok {
-				a.resumeInflight.clear(sid)
-				_, _ = a.sessions.ClearPendingResume(sid, "")
-				a.streamToWeb(sid, wire.TypeSessionStarted, wire.SessionStarted{
-					SessionID: sid, MachineID: machineID, Agent: sess.Agent, Vendor: sess.Vendor,
-					Workspace: sess.Workspace, Effort: sess.Effort, TUI: sess.TUI, Kind: sess.Kind, Transport: sess.Transport,
-				})
-				changed = true
-				a.log.Info("kite-relay: 重连对账复活 resume 在途会话（daemon 报活 + started 丢帧补投，[v0.6.3 plan14 Y2]）",
-					zap.String("machine", machineID), zap.String("session", sid))
-			}
-			unlockLifecycle()
-			continue
 		}
-		Metrics().reconcileOrphanKilled.Inc()
-		a.killDaemonSession(machineID, sid)
-		a.log.Info("kite-relay: 重连对账下发 kill 清 daemon 侧孤儿会话（relay 已 Ended 但 daemon 报活，[plan01 B]）",
-			zap.String("machine", machineID), zap.String("session", sid))
+		if sess, ok := revive(); ok {
+			a.resumeInflight.clear(sid)
+			_, _ = a.sessions.ClearPendingResume(sid, "")
+			a.streamToWeb(sid, wire.TypeSessionStarted, wire.SessionStarted{
+				SessionID: sid, MachineID: machineID, Agent: sess.Agent, Vendor: sess.Vendor,
+				Workspace: sess.Workspace, Effort: sess.Effort, TUI: sess.TUI, Kind: sess.Kind, Transport: sess.Transport,
+			})
+			changed = true
+			a.log.Info("kite-relay: 重连对账复活 resume 在途会话（daemon 报活 + started 丢帧补投，[v0.6.3 plan14 Y2]）",
+				zap.String("machine", machineID), zap.String("session", sid))
+		}
 		unlockLifecycle()
 	}
 	// 结束行动延后收起要的证据：relay 单方面判死的会话（机器离线被收尸等），daemon 此刻没报活 = 进程确已结束；
@@ -4449,8 +4473,23 @@ func (a *App) reconcileDaemonSessionReportLocked(machineID string, hello wire.He
 	// 必须放在 ⓪①②③ 终态化**之后**：「会话在 daemon 离线期间终结、session.done(Resumable)
 	// 丢帧」场景下，hello 到达时该 sid 在 relay 侧还是 Suspended（EndedAt==nil），先标会被「未结束」守门跳过、
 	// 之后分支①/② 才落 Done → 可恢复标注永久丢失（直到下次重连）。终态化后再标，重连即正确亮灯。
-	if updateResumable && a.sessions.ReconcileResumable(machineID, hello.ResumableSessions, hello.HasRunningSessions) {
-		changed = true
+	if updateResumable {
+		resumable := hello.ResumableSessions
+		if len(conflictingResumable) != 0 {
+			// The conflicting process cannot reset the stored run's resumability.
+			resumable = slices.DeleteFunc(slices.Clone(resumable), func(sid string) bool {
+				_, conflict := conflictingResumable[sid]
+				return conflict
+			})
+			for sid, wasResumable := range conflictingResumable {
+				if wasResumable {
+					resumable = append(resumable, sid)
+				}
+			}
+		}
+		if a.sessions.ReconcileResumable(machineID, resumable, hello.HasRunningSessions) {
+			changed = true
+		}
 	}
 	if changed {
 		a.broadcastFleet()
@@ -4463,6 +4502,37 @@ func (a *App) reconcileDaemonSessionReportLocked(machineID string, hello wire.He
 			zap.Int("skipped", skipped), zap.Uint64("helloGen", helloGen))
 	}
 	return reconciled
+}
+
+func (a *App) helloRunIndex(hello wire.Hello, live map[string]struct{}) map[string]wire.RunningRun {
+	runs := make(map[string]wire.RunningRun, len(hello.RunningRuns))
+	seen := make(map[string]struct{}, len(hello.RunningRuns))
+	invalid := false
+	for _, run := range hello.RunningRuns {
+		if _, found := live[run.SessionID]; !found {
+			invalid = true
+			continue
+		}
+		_, duplicate := seen[run.SessionID]
+		seen[run.SessionID] = struct{}{}
+		if duplicate || run.RunID == "" {
+			delete(runs, run.SessionID)
+			invalid = true
+			continue
+		}
+		runs[run.SessionID] = run
+	}
+	if invalid {
+		a.log.Warn("daemon hello contains invalid running runs", zap.String("machine", hello.MachineID))
+	}
+	return runs
+}
+
+func (a *App) reviveTarget(old Session, run wire.RunningRun, reported bool) (runID string, ready bool, conflict bool) {
+	if !reported {
+		return old.RunID, true, false
+	}
+	return run.RunID, run.Ready, old.RunID != "" && old.RunID != run.RunID
 }
 
 // killDaemonSession 给某机 daemon 下发一帧 session.kill（daemon 侧 relaylink→Kill→PTY 组杀）。

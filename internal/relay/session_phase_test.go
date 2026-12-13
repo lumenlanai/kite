@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	dto "github.com/prometheus/client_model/go"
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/internal/stagedq"
@@ -568,6 +569,88 @@ func requireResumeFixtureState(t *testing.T, a *App, phase wire.SessionPhaseValu
 	s, found := a.sessions.Get(resumeTestSID)
 	if !found || s.Phase != phase || s.Code != code || s.Resumable != resumable {
 		t.Fatalf("phase=%s code=%s resumable=%t; want %s %s %t", s.Phase, s.Code, s.Resumable, phase, code, resumable)
+	}
+}
+
+func TestReconcileReviveKeepsRun(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		phase wire.SessionPhaseValue
+	}{
+		{"preparing_then_ready", wire.PhasePreparing},
+		{"already_ready", wire.PhaseReady},
+		{"legacy_hello", wire.PhaseReady},
+		{"conflict", wire.PhaseEnded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, conn := newReliableResumeFixture(t)
+			conn.runCancelCap = true
+			if _, _, err := a.sessions.DoneDurable(resumeTestSID, "closed", true); err != nil {
+				t.Fatal(err)
+			}
+			resume := sendResumeFixture(t, a, conn)
+			if resume.RunID == "" {
+				t.Fatal("resume command needs a run ID")
+			}
+			admitResumeFixture(t, a, conn, 1, resume)
+			if ended, _, err := a.sessions.DoneDurable(resumeTestSID, reconcileAbsentCode, true); !ended || err != nil {
+				t.Fatalf("mark absent: ended=%t err=%v", ended, err)
+			}
+			hello := wire.Hello{MachineID: resumeTestMachine, HasRunningSessions: true, RunningSessions: []string{resumeTestSID}}
+			reportedRun := resume.RunID
+			var before dto.Metric
+			if tc.name == "conflict" {
+				reportedRun = "M"
+				if err := Metrics().reconcileRunConflict.Write(&before); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.name != "legacy_hello" {
+				hello.RunningRuns = []wire.RunningRun{{SessionID: resumeTestSID, RunID: reportedRun, Ready: tc.phase != wire.PhasePreparing}}
+			}
+			if !a.reconcileDaemonSessions(resumeTestMachine, hello, false, 0) {
+				t.Fatal("reconciliation failed")
+			}
+			current, found := a.sessions.Get(resumeTestSID)
+			if !found || current.RunID != resume.RunID || current.Phase != tc.phase {
+				t.Fatalf("reconciled lifecycle = %+v, want run %q and phase %s", current, resume.RunID, tc.phase)
+			}
+			if tc.name == "conflict" {
+				if current.EndedAt == nil || current.Code != reconcileAbsentCode || !current.Resumable {
+					t.Fatalf("conflicting report changed the stored end: %+v", current)
+				}
+				requireResumeCancelFrame(t, conn, "M")
+				var after dto.Metric
+				if err := Metrics().reconcileRunConflict.Write(&after); err != nil {
+					t.Fatal(err)
+				}
+				if delta := after.GetCounter().GetValue() - before.GetCounter().GetValue(); delta != 1 {
+					t.Fatalf("run conflict counter changed by %g, want 1", delta)
+				}
+				return
+			}
+			if current.EndedAt != nil {
+				t.Fatalf("revived run is still ended: %+v", current)
+			}
+			switch tc.name {
+			case "preparing_then_ready":
+				applyResumeFixtureFrame(t, a, conn, 2, wire.TypeSessionReady, wire.SessionReady{SessionID: resumeTestSID, RunID: resume.RunID})
+				requireResumeFixtureState(t, a, wire.PhaseReady, "", false)
+				for _, frame := range collectDaemonFrames(conn) {
+					if frame.Type == wire.TypeSessionKill {
+						t.Fatal("reconciliation killed the revived run")
+					}
+				}
+			case "already_ready":
+				applyResumeFixtureFrame(t, a, conn, 2, wire.TypeSessionDone, wire.SessionDone{
+					SessionID: resumeTestSID, RunID: resume.RunID, Code: "killed", Resumable: true,
+				})
+				ended, _ := a.sessions.Get(resumeTestSID)
+				if ended.EndedAt == nil || ended.Code != "killed" {
+					t.Fatalf("revived run did not accept its end: %+v", ended)
+				}
+			}
+		})
 	}
 }
 
