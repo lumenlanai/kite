@@ -12,6 +12,7 @@
 | `relay-core-config-keys.json`、`daemon-core-config-keys.json` | relay、daemon 读取的环境变量 | `internal/relay`、`internal/daemon` 的快照测试 |
 | `relay-core-migrations.json`、`relay-core-dbpolicy.json` | 数据库迁移集；各表的读写与保留策略 | `internal/relay` 的迁移测试；`scripts/guards` 的守门 |
 | `mcp-tools-daemon.json` | daemon 提供给智能体的 MCP 工具 | `internal/daemon` 的快照测试 |
+| `audit-kinds.json` | 核心会写入审计的动作名。跨仓入口动态生成的 `agent_auth.*` 未收录 | `internal/relay` 快照测试；云版转发合同测试 |
 | `relay-routes-solo.json` | 单人自托管版 relay 的 HTTP 路由 | 网页 `src/editions/solo` 的测试 |
 | `embed.go` | 把本目录的 JSON 作为 `contracts.Snapshots` 导出 | 依赖本模块的扩展，用它核对自己与核心组装后的结果 |
 
@@ -29,5 +30,6 @@ Machine-readable definitions and core snapshots shared by Kite and the extension
 | `relay-core-config-keys.json`, `daemon-core-config-keys.json` | Environment variables read by the relay and the daemon | snapshot tests in `internal/relay` and `internal/daemon` |
 | `relay-core-migrations.json`, `relay-core-dbpolicy.json` | The database migration set; the read and retention policy of each table | migration tests in `internal/relay`; a check in `scripts/guards` |
 | `mcp-tools-daemon.json` | MCP tools the daemon offers to agents | snapshot test in `internal/daemon` |
+| `audit-kinds.json` | Audit kinds written by Kite core, with dynamically generated `agent_auth.*` from the cross-module interface omitted | snapshot test in `internal/relay` and the cloud audit forwarding contract test |
 | `relay-routes-solo.json` | HTTP routes of the single-user self-hosted relay | tests under `web/src/editions/solo` |
 | `embed.go` | Exports the JSON files here as `contracts.Snapshots` | extensions that depend on this module, to check what they assemble with the core |

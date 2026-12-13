@@ -1143,6 +1143,7 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 		Caps:                     caps,
 		AdminRun:                 adminRun,
 		RunningSessions:          running,
+		RunningRuns:              l.sup.RunningRuns(),
 		HasRunningSessions:       true,
 		SessionStates:            l.sup.liveSessionStates(),
 		EndedSessions:            l.sup.EndedSessionIDs(),     // 所有本机已结束记录：含上轮 shutdown 已落定者，relay reconcile 据此越过 ghostSuspect 收敛终态

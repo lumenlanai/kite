@@ -163,22 +163,44 @@ it('试连按原因显示说明和操作，换凭据时回到待选择状态', a
   }
 })
 
-it('主卡片在原说明行提供选择凭据和更换凭据的入口', async () => {
+it('主卡片在原说明行提供选择凭据和更换凭据的入口；需要你处理按原因说人话，「重新确认」在弹框里换原连接', async () => {
   h.catalog = [entry('a', '甲云', ['health', 'activity'])]
-  for (const [health, msg, action] of [
+  const open = vi.spyOn(window, 'open')
+  const shapes = new Set<string>()
+  const needs = (healthCode: string): Partial<OpsConnection> => ({ health: 'needs_you', healthCode })
+  for (const [health, msg, action, en] of [
     [{ health: 'needs_binding', healthCode: 'mcp_binding_required' }, '还没选好甲云用哪份凭据', '去选择'],
     [{ health: 'needs_you', healthCode: 'credential_unusable' }, '没能从密钥保管应用取出甲云的凭据', '换一份'],
-  ] as const) {
+    [needs('sync'), '密钥保管应用里有新的改动还没确认。点「重新确认」，在密钥保管应用里解锁一次就好。', '重新确认', 'Your Key Vault app has changes that aren\'t confirmed yet. Tap "Confirm again" and unlock Key Vault app once.'],
+    [needs('escrow'), '这份凭据要在密钥保管应用里再允许一次，你不在线时云鸢才能用。', '重新确认', 'Allow this credential once more in Key Vault app so Kite can use it while you\'re away.'],
+    [needs('approval'), '这次使用要你在密钥保管应用里批准。', '重新确认', 'Key Vault app needs your approval for this use.'],
+    [needs('ai_access'), '这份凭据在密钥保管应用里没有允许智能体使用。', '重新确认', 'This credential isn\'t allowed for agents in Key Vault app.'],
+    [needs('connect'), '云鸢和密钥保管应用的连接要重新确认一次。', '重新确认', 'Kite\'s link to Key Vault app needs to be confirmed again.'],
+    [{ health: 'needs_you' }, '密钥保管应用要你确认一次，才能继续使用这份凭据。', '重新确认'],
+  ] as [Partial<OpsConnection>, string, string, string?][]) {
     h.conns = [conn('a', '甲云', health)]
     const page = await mountPage()
     await pickService(page, 'a')
     const line = page.get('[data-testid="ops-health-line"]')
     expect(line.text()).toBe(`${msg} ${action}`)
     expect(page.find('[data-testid="ops-account-line"]').exists()).toBe(false)
+    if (health.health === 'needs_you') shapes.add(skeleton(page.get('[data-testid="ops-page"]').element)) // 各原因同占原说明行，卡片结构一致
+    if (en) {
+      locale.value = 'en'
+      await flushPromises()
+      expect(line.text()).toBe(`${en} Confirm again`)
+      locale.value = 'zh'
+      await flushPromises()
+    }
     await line.get('button').trigger('click')
     expect(document.querySelector('[data-testid="ops-add-dialog"] h2')?.textContent).toContain('甲云')
+    expect(open).not.toHaveBeenCalled()
+    if (health.health === 'needs_you') {
+      expect(skeleton(page.get('[data-testid="ops-page"]').element)).toBe([...shapes][0]) // 弹框不挤占卡片
+    }
     page.unmount()
   }
+  expect(shapes.size).toBe(1)
 })
 
 it('换一家（换 id、名字，provides 相同）页面结构逐节点一致；没声明费用 / 资源的不出区块；费用读不到时原位说明、格子不增不减', async () => {
@@ -305,4 +327,37 @@ it('从连接卡「去连接」进来：地址里只有目录号和卡号；弹�
   expect(h.replace).not.toHaveBeenCalledWith(expect.objectContaining({ query: expect.objectContaining({ cred: expect.anything() }) }))
   w.unmount()
   expect(forget).not.toHaveBeenCalled()
+
+  // 这家已经有连接：没连好 → 在弹框里换原连接（不新建第二条）；已连好 → 只弹一句，不开弹框、试连一次，页面结构不变。
+  h.query = { connect: 'a' }
+  h.conns = [conn('a', 'Cloud A', { health: 'needs_you', healthCode: 'sync' })]
+  const fix = await mountPage(pinia)
+  const node = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!
+  node('ops-add-vault').click()
+  await flushPromises()
+  expect(opsApi.begin).toHaveBeenCalledWith(expect.objectContaining({ catalogId: 'a', scope: 'user', replaceServiceId: 'svc_a' }))
+  fix.getComponent({ name: 'KeytailFrame' }).vm.$emit('result', { outcome: 'bound', bindingId: 'mb_fix' })
+  await flushPromises()
+  node('ops-add-connect').click()
+  await flushPromises()
+  expect(opsApi.activate).toHaveBeenCalledWith('svc_a', expect.objectContaining({ keytailBindingId: 'mb_fix', replaceCredential: true }))
+  expect(opsApi.connect).not.toHaveBeenCalled()
+  fix.unmount()
+  document.body.innerHTML = ''
+
+  h.query = {}
+  h.conns = [conn('a', 'Cloud A')]
+  const plain = await mountPage(pinia)
+  const before = skeleton(plain.get('[data-testid="ops-page"]').element)
+  plain.unmount()
+  h.query = { connect: 'a', card: 'mx_card1' }
+  vi.mocked(opsApi.test).mockClear()
+  for (const x of useToasts().items.value) dismissToast(x.id)
+  const done = await mountPage(pinia)
+  expect(toasts()).toEqual(['Cloud A已经连好了'])
+  expect(document.querySelector('[data-testid="ops-add-dialog"]')).toBeNull()
+  expect(opsApi.test).toHaveBeenCalledTimes(1)
+  expect(opsApi.test).toHaveBeenCalledWith('svc_a')
+  expect(skeleton(done.get('[data-testid="ops-page"]').element)).toBe(before)
+  done.unmount()
 })

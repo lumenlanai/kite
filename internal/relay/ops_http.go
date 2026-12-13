@@ -798,7 +798,13 @@ func (a *App) callOpsTool(ctx context.Context, who mcpCaller, method string, raw
 		var input struct {
 			CallID string `json:"callId"`
 		}
-		if decodeActionArguments(raw, &input) != nil || len(input.CallID) != 29 || !strings.HasPrefix(input.CallID, "oc_") {
+		if decodeActionArguments(raw, &input) != nil {
+			return nil, bad
+		}
+		if isOpsDecision(input.CallID) && len(input.CallID) <= 64 {
+			return a.opsConnectCardView(ctx, who.member, input.CallID)
+		}
+		if len(input.CallID) != 29 || !strings.HasPrefix(input.CallID, "oc_") {
 			return nil, bad
 		}
 		call, err := a.opsCalls().get(ctx, input.CallID)

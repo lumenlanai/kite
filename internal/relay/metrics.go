@@ -27,6 +27,7 @@ type metrics struct {
 	historyAtBackfillLastBatch prometheus.Gauge
 	reconcileDeferred          prometheus.Counter
 	reconcileAfterHelloSkipped prometheus.Counter
+	reconcileRunConflict       prometheus.Counter
 	reconcileRevived           prometheus.Counter
 	reconcileOrphanKilled      prometheus.Counter
 	daemonTelemetryFailures    *prometheus.GaugeVec
@@ -90,6 +91,7 @@ func newMetrics() *metrics {
 		historyAtBackfillLastBatch:   prometheus.NewGauge(prometheus.GaugeOpts{Name: "kite_relay_history_at_backfill_last_batch_rows", Help: "Candidates in the last history_at backfill batch, capped at 500; not a total backlog count."}),
 		reconcileAfterHelloSkipped:   prometheus.NewCounter(prometheus.CounterOpts{Name: "kite_relay_reconcile_after_hello_skipped_total", Help: "Session lifecycle decisions skipped because dispatch followed the daemon hello."}),
 		reconcileDeferred:            prometheus.NewCounter(prometheus.CounterOpts{Name: "kite_relay_reconcile_deferred_total", Help: "Daemon reports deferred until the current connection stabilizes."}),
+		reconcileRunConflict:         prometheus.NewCounter(prometheus.CounterOpts{Name: "kite_relay_reconcile_run_conflict_total", Help: "Live run reported by daemon differs from the ended session's run; the reported run was stopped."}),
 		reconcileRevived:             prometheus.NewCounter(prometheus.CounterOpts{Name: "kite_relay_reconcile_revived_total", Help: "Absent sessions recovered from a same-machine live report."}),
 		reconcileOrphanKilled:        prometheus.NewCounter(prometheus.CounterOpts{Name: "kite_relay_reconcile_orphan_killed_total", Help: "Orphan kill commands issued during daemon reconciliation."}),
 		restartReceiptRejected:       prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kite_relay_restart_receipt_rejected_total", Help: "次数为 relay 拒收决定次数，可能因重投重复。No account or machine labels."}, []string{"reason"}),
@@ -173,7 +175,7 @@ func newMetrics() *metrics {
 	m.reg.MustRegister(m.actionTelemetryFailures, m.actionUsageDropped)
 	m.reg.MustRegister(m.daemonTelemetryFailures)
 	m.reg.MustRegister(m.fleetFrames, m.fleetFrameBytes)
-	reg.MustRegister(m.reconcileAfterHelloSkipped, m.reconcileDeferred, m.reconcileRevived, m.reconcileOrphanKilled, m.restartReceiptRejected, m.restartExitUnconfirmed, m.restartAuditRecoveryFailures, m.eventPersistFailures, m.crossTenantDenied, m.daemonReconnects, m.daemonHeartbeatFailures,
+	reg.MustRegister(m.reconcileAfterHelloSkipped, m.reconcileDeferred, m.reconcileRunConflict, m.reconcileRevived, m.reconcileOrphanKilled, m.restartReceiptRejected, m.restartExitUnconfirmed, m.restartAuditRecoveryFailures, m.eventPersistFailures, m.crossTenantDenied, m.daemonReconnects, m.daemonHeartbeatFailures,
 		m.terminalInboxEvents, m.terminalInboxApplyFails, m.turnDoneDuplicates, m.terminalInboxDead, m.terminalInboxPending,
 		m.terminalInboxStale, m.terminalInboxStored, m.terminalInboxBarrierBusyTimeouts, m.debugCompatCalls)
 	return m
