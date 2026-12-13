@@ -7,7 +7,8 @@
 // ② 文件/文件夹行右键弹 ContextMenu（上传 / 下载 / 删除），下载与删除二次确认；行内下载钮垂直居中；
 // ③ 上传给进度/spinner 反馈 + 上传中同名去重；④ UI 可见文案全去「投喂 / 取走」黑话（i18n）；
 // ⑤ 面板内 Ctrl+V 取剪贴板文件 → 弹确认框（文件名/大小/目标目录）→ 上传到当前目录。
-import { ref, watch, computed, onBeforeUnmount, getCurrentInstance } from 'vue'
+import { ref, watch, computed, onBeforeUnmount } from 'vue'
+import { useOverlayHost } from '../composables/useOverlayHost'
 import type { FileEntry } from '../wire/events'
 import { naturalCompare } from '../util/naturalCompare'
 import { fileTree, fileOp, uploadFileToWorkspace, downloadFileFromWorkspace } from '../api/files'
@@ -56,14 +57,8 @@ if (props.split && typeof window !== 'undefined' && typeof window.matchMedia ===
 }
 /** 右栏就地预览：宽弹框且不是窄屏。 */
 const inline = computed(() => !!props.split && !narrow.value)
-// 弹框挂到 body：会话页骨架 .conv-body 是尺寸容器，fixed 遮罩留在里面会按它定位、被关在对话区里。
-// 开在模态 <dialog> 里时挂进那个 dialog，否则盖不过它（同 MachineFilesPanel 的做法）。
-const overlayInst = getCurrentInstance()
-function overlayHost(): HTMLElement | 'body' {
-  const el = overlayInst?.proxy?.$el as Node | null | undefined
-  const at = el instanceof Element ? el : el?.parentElement
-  return at?.closest<HTMLElement>('dialog[open]') ?? 'body'
-}
+// 弹框挂到 body，开在模态 <dialog> 里时挂进那个 dialog：规则见 composables/useOverlayHost。
+const overlayHost = useOverlayHost()
 const rootName = computed(() => props.root.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || props.root)
 
 // sanitizeRel：把初始子路径归一为安全的 relPath——反斜杠→正斜杠、去空/`.`/`..` 段（防路径穿越/越界）。
