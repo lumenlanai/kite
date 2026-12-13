@@ -130,7 +130,10 @@ func auditEntryKind(info *types.Info, entry *ast.CompositeLit) constant.Value {
 		}
 	}
 	// A positional literal follows the declared AuditEntry field order.
-	fields := info.TypeOf(entry).Underlying().(*types.Struct)
+	fields, ok := info.TypeOf(entry).Underlying().(*types.Struct)
+	if !ok {
+		return nil
+	}
 	for i := range min(fields.NumFields(), len(entry.Elts)) {
 		if fields.Field(i).Name() == "Kind" {
 			return auditKindLiteral(info, entry.Elts[i])
@@ -142,8 +145,9 @@ func auditEntryKind(info *types.Info, entry *ast.CompositeLit) constant.Value {
 func isAuditKindParameter(signature *types.Signature, index int) bool {
 	params := signature.Params()
 	if signature.Variadic() && index >= params.Len()-1 {
-		last := params.At(params.Len() - 1).Type().(*types.Slice)
-		return isAuditType(last.Elem(), "AuditKind")
+		// Builtins such as append(b, s...) report a non-slice variadic type.
+		last, ok := params.At(params.Len() - 1).Type().(*types.Slice)
+		return ok && isAuditType(last.Elem(), "AuditKind")
 	}
 	return index < params.Len() && isAuditType(params.At(index).Type(), "AuditKind")
 }
