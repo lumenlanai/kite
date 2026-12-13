@@ -500,9 +500,9 @@ func (a *App) mcpDenial(code string, s mcpService, t mcpCatalogTool, en bool) *w
 	return d
 }
 
-func (a *App) mcpAuditMutation(kind, member, target string) {
+func (a *App) mcpAuditMutation(kind ext.AuditKind, member, target string) {
 	if a.audit != nil {
-		a.audit.Log(AuditEntry{At: time.Now().UTC(), Kind: AuditKind(kind), Actor: member, Target: target, Result: "ok"})
+		a.audit.Log(AuditEntry{At: time.Now().UTC(), Kind: kind, Actor: member, Target: target, Result: "ok"})
 	}
 }
 

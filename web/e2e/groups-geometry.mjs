@@ -8,6 +8,7 @@
 // 用法：BASE_URL、PLAYWRIGHT_CORE_MODULE、GATE_OUT。有断言失败时退出码为 1，失败清单与截图都在 GATE_OUT。
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { checkConvFrame, measureConvFrame } from './fixtures/conv-frame.mjs'
 
 const origin = (process.env.BASE_URL || 'http://127.0.0.1:5763').replace(/\/+$/, '')
 const out = path.resolve(process.env.GATE_OUT || 'groups-gate')
@@ -178,6 +179,7 @@ for (const theme of ['light', 'dark']) {
         await composer.waitFor({ timeout: 30_000 })
         await cp.waitForTimeout(500)
         const [cMsg, cFoot] = await cp.evaluate(cols, ['[data-testid="chat-view"] .chv-scroll .chv-col', '[data-testid="chat-view"] .chv-foot .chv-col'])
+        checkConvFrame(await measureConvFrame(cp), tag, vp, check)
         await cp.close()
         await openGroup()
         const [gMsg, gFoot, gHead] = await page.evaluate(cols, ['[data-testid="group-flow-col"]', '[data-testid="group-compose-col"]', '[data-testid="group-head-col"]'])

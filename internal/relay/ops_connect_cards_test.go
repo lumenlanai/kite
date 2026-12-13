@@ -2,14 +2,18 @@ package relay
 
 import (
 	"encoding/json"
+	"io"
+	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"github.com/lumenlanai/kite/relay/relaytest"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -29,7 +33,7 @@ func opsConnectRequest(t *testing.T, app *App, who mcpCaller, catalogID string) 
 }
 
 func TestOpsConnectCardsStayOnePerRequest(t *testing.T) {
-	app, _, daemon := setupMCP(t)
+	app, router, daemon := setupMCP(t)
 	// 每次运行用新的会话号：卡号由会话号决定，重复运行不会撞上上一次留下的卡。
 	suffix := uuid.NewString()
 	alice := mcpCaller{member: "user-alice", session: "s-cards-a-" + suffix, attended: true}
@@ -89,8 +93,64 @@ func TestOpsConnectCardsStayOnePerRequest(t *testing.T) {
 	mcpCheck.NotEqual(t, first, aliyunCard)
 	mcpCheck.Equal(t, 3, pending())
 
-	// 服务启用后结清同一服务的卡（别的服务的卡不动），再请求得到新卡。
-	app.settleOpsConnectCards(t.Context(), "user-alice", "cloudflare")
+	getCard := func(id string) wire.ActionToolResponse {
+		t.Helper()
+		return mcpTestCall(t, app, daemon, "s-mcp-fixture", "kite_get_ops_call", gin.H{"callId": id})
+	}
+	cardView := func(id string) map[string]json.RawMessage {
+		t.Helper()
+		reply := getCard(id)
+		mcpCheck.Equal(t, wire.ActionToolStatusOK, reply.Status, reply.Message)
+		var view map[string]json.RawMessage
+		mcpCheck.NoError(t, json.Unmarshal(reply.Data, &view))
+		return view
+	}
+	mcpCheck.True(t, cardView(first)["service"] == nil)
+	bob := mcpCaller{member: "user-bob", session: "s-cards-bob-" + suffix, attended: true}
+	mcpCheck.Equal(t, "mcp_tool_unknown", getCard(opsConnectRequest(t, app, bob, "cloudflare")).ErrorCode)
+	for _, invalid := range []string{"invalid", "mx_" + strings.Repeat("x", 62)} {
+		mcpCheck.Equal(t, "mcp_input_invalid", getCard(invalid).ErrorCode)
+	}
+
+	web := relaytestHTTP(router, "alice")
+	added := web.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{
+		CatalogID: "cloudflare", Scope: "user", IdempotencyKey: "test-card-settlement",
+		Fields: map[string]string{"token": "ops-connect-card-fixture"},
+	})
+	mcpCheck.Equal(t, http.StatusOK, added.Code, added.Body.String())
+	var service struct{ ServiceID string }
+	mcpCheck.NoError(t, json.Unmarshal(added.Body.Bytes(), &service))
+	var healthy atomic.Bool
+	client := app.mcp.upstream.outbound.client
+	transport := client.Transport
+	defer func() { client.Transport = transport }()
+	client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+		status, body := http.StatusOK, `{"success":true,"result":[]}`
+		if req.URL.Path == "/client/v4/user/tokens/verify" {
+			body = `{"success":true,"result":{"status":"active"}}`
+			if !healthy.Load() {
+				status, body = http.StatusInternalServerError, `{"success":false}`
+			}
+		}
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	testConnection := func(want string) {
+		t.Helper()
+		reply := web.Request(http.MethodPost, "/v1/ops/connections/"+service.ServiceID+"/test", nil)
+		mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
+		var conn wire.OpsConnection
+		mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &conn))
+		mcpCheck.Equal(t, want, conn.Health)
+	}
+	testConnection("unreachable")
+	mcpCheck.Equal(t, 3, pending())
+
+	// 试连成功后结清同一服务的卡，别的服务仍在等待。
+	healthy.Store(true)
+	testConnection("ok")
+	view := cardView(first)
+	mcpCheck.JSONEq(t, `{"id":"`+first+`","kind":"connect","catalogId":"cloudflare","status":"answered","answer":"connected"}`, string(view["card"]))
+	mcpCheck.JSONEq(t, `{"serviceId":"`+service.ServiceID+`","health":"ok","healthCode":""}`, string(view["service"]))
 	settled, found, err := app.decisions.GetDecision(t.Context(), "user-alice", first)
 	mcpCheck.NoError(t, err)
 	mcpCheck.True(t, found)
@@ -100,6 +160,30 @@ func TestOpsConnectCardsStayOnePerRequest(t *testing.T) {
 	mcpCheck.NoError(t, err)
 	mcpCheck.True(t, found)
 	mcpCheck.Equal(t, decisionPending, still.Status)
+
+	// 「不用了」：别人点回查无此卡，确认不接受；本人点记为拒绝，再点回已结清。
+	answer := func(client relaytest.Client, verb string, body any) (int, string) {
+		t.Helper()
+		reply := client.Request(http.MethodPost, "/v1/ops/calls/"+aliyunCard+"/"+verb, body)
+		var out struct{ Code string }
+		_ = json.Unmarshal(reply.Body.Bytes(), &out)
+		return reply.Code, out.Code
+	}
+	code, failure := answer(relaytestHTTP(router, "bob"), "reject", nil)
+	mcpCheck.Equal(t, http.StatusNotFound, code)
+	mcpCheck.Equal(t, "mcp_tool_unknown", failure)
+	_, failure = answer(web, "confirm", gin.H{"previewHash": strings.Repeat("a", 64)})
+	mcpCheck.Equal(t, "mcp_input_invalid", failure)
+	code, _ = answer(web, "reject", nil)
+	mcpCheck.Equal(t, http.StatusOK, code)
+	declined, _, err := app.decisions.GetDecision(t.Context(), "user-alice", aliyunCard)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, decisionAnswered, declined.Status)
+	mcpCheck.Equal(t, "reject", declined.Answer)
+	code, failure = answer(web, "reject", nil)
+	mcpCheck.Equal(t, http.StatusConflict, code)
+	mcpCheck.Equal(t, "ops_call_settled", failure)
+
 	next := opsConnectRequest(t, app, alice, "cloudflare")
 	mcpCheck.True(t, strings.HasSuffix(next, "_2"))
 	mcpCheck.Equal(t, strings.TrimSuffix(first, "_1"), strings.TrimSuffix(next, "_2"))

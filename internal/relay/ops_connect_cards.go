@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 
@@ -56,6 +57,59 @@ func (a *App) openOpsConnectCard(ctx context.Context, who mcpCaller, view wire.O
 	return create(opsDecisionPrefix + uuid.NewString())
 }
 
+func (a *App) opsConnectCardView(ctx context.Context, owner, id string) (gin.H, error) {
+	card, found, err := a.decisions.GetDecision(ctx, owner, id)
+	unknown := mcpFailure("mcp_tool_unknown", "")
+	if err != nil || !found {
+		return nil, unknown
+	}
+	var view wire.OpsCallView
+	if json.Unmarshal([]byte(card.Context), &view) != nil {
+		return nil, unknown
+	}
+	if view.Kind != "connect" && view.Kind != "checkin_failed" {
+		if len(view.CallID) != 29 || !strings.HasPrefix(view.CallID, "oc_") {
+			return nil, unknown
+		}
+		call, err := a.opsCalls().get(ctx, view.CallID)
+		if err != nil {
+			return nil, unknown
+		}
+		svc, _ := a.mcp.store.getService(ctx, call.ServiceID)
+		return gin.H{"call": a.opsCallView(call, svc, owner), "result": call.Result, "card": a.decisionViewOf(card)}, nil
+	}
+
+	cardView := gin.H{"id": card.ID, "kind": view.Kind, "catalogId": view.CatalogID, "status": card.Status}
+	if card.Answer != "" {
+		cardView["answer"] = card.Answer
+	}
+	out := gin.H{"card": cardView}
+	entry, found := a.mcp.catalog.Find(view.CatalogID)
+	if !found {
+		return out, nil
+	}
+	effective, err := a.resolveMCP(ctx, owner)
+	if err != nil {
+		return nil, err
+	}
+	for _, svc := range effective.services {
+		if svc.Scope != "user" || svc.ScopeID != owner || svc.CatalogID != view.CatalogID {
+			continue
+		}
+		access, binding, err := effective.serviceAccess(ctx, svc)
+		if err != nil {
+			return nil, err
+		}
+		if access == "shadowed" || access == "revoked" {
+			continue
+		}
+		connection := a.probeOpsConnection(ctx, owner, svc, binding, entry, false)
+		out["service"] = gin.H{"serviceId": svc.ID, "health": connection.Health, "healthCode": connection.HealthCode}
+		break
+	}
+	return out, nil
+}
+
 // settleOpsConnectCards 在服务启用成功后，把同一账号、同一服务还在等的「去连接」卡结清（服务端为准，网页不再自己忘掉）。
 func (a *App) settleOpsConnectCards(ctx context.Context, owner, catalogID string) {
 	cards, err := a.decisions.ListDecisions(ctx, owner, true, 200)
@@ -90,4 +144,36 @@ func (a *App) settleOpsConnectCards(ctx context.Context, owner, catalogID string
 		}
 		a.broadcastDecision(owner, d)
 	}
+}
+
+// rejectOpsConnectCard 是「去连接」卡上的「不用了」：卡只在待决表里，按本人作答记为拒绝。
+// 别人的卡与查不到的卡同样回 mcp_tool_unknown，不泄露卡是否存在。
+func (a *App) rejectOpsConnectCard(ctx context.Context, id, actor string) (opsCall, error) {
+	unknown := mcpFailure("mcp_tool_unknown", "")
+	card, found, err := a.decisions.GetDecision(ctx, actor, id)
+	if err != nil || !found {
+		return opsCall{}, unknown
+	}
+	var view wire.OpsCallView
+	if json.Unmarshal([]byte(card.Context), &view) != nil || view.Kind != "connect" {
+		return opsCall{}, unknown
+	}
+	if card.Status != decisionPending {
+		return opsCall{}, mcpFailure("ops_call_settled", "")
+	}
+	d, changed, err := a.decisions.ResolveDecision(ctx, actor, id, decisionAnswered, "reject", decisionByUser, "web", time.Now())
+	if err != nil {
+		return opsCall{}, err
+	}
+	if !changed {
+		return opsCall{}, mcpFailure("ops_call_settled", "")
+	}
+	a.reviews.Resolve(id)
+	if d.SessionID != "" {
+		a.streamToWeb(d.SessionID, wire.TypeReviewResolved, wire.ReviewResolved{
+			ReqID: d.ID, SessionID: d.SessionID, Status: wire.ReviewStatusAnswered, Answer: d.Answer,
+		})
+	}
+	a.broadcastDecision(actor, d)
+	return opsCall{ID: id, Member: actor, Owner: actor, Status: "rejected"}, nil
 }

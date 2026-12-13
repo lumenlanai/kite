@@ -400,5 +400,9 @@ func (a *App) opsTestConnection(ctx context.Context, member, id string) (wire.Op
 	if !slices.Contains(entry.Provides, "health") {
 		return wire.OpsConnection{}, mcpFailure("mcp_tool_unknown", "")
 	}
-	return a.probeOpsConnection(ctx, member, svc, binding, entry, true), nil
+	view := a.probeOpsConnection(ctx, member, svc, binding, entry, true)
+	if view.Health == "ok" {
+		a.settleOpsConnectCards(ctx, member, svc.CatalogID)
+	}
+	return view, nil
 }

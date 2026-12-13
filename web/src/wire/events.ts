@@ -3922,6 +3922,12 @@ export interface AdminTemplateParam {
   values: string[]
 }
 
+export interface RunningRun {
+  sessionId: string
+  runId: string
+  ready: boolean
+}
+
 export interface Hello {
   customAgentsRev?: number
   lastUpdateDownload?: UpdateDownload
@@ -3949,6 +3955,7 @@ export interface Hello {
   buildRef?: string
   caps?: string[]
   runningSessions?: string[]
+  runningRuns?: RunningRun[]
   sessionStates?: SessionLiveState[]
   failedVersions?: string[]
   launcherRecovery?: { reason?: string; vanishedVersion?: string; evidence?: string }
