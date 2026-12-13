@@ -313,7 +313,9 @@ defineExpose({ refit: () => singleTerm.value?.refit?.() })
       <button class="dismiss" :title="t('common.close')" @click="sessionStore.dismissError()">×</button>
     </div>
 
-    <LoginHelpDialog :open="showLoginHelp" :message="globalError" @close="showLoginHelp = false" />
+    <Teleport to="body">
+      <LoginHelpDialog :open="showLoginHelp" :message="globalError" @close="showLoginHelp = false" />
+    </Teleport>
 
     <!-- 删除 / 归档会话二次确认：删历史不可逆（审计流水保留）。挂到 body：会话页骨架 .conv-body 是尺寸容器，
          fixed 遮罩留在里面会按它定位、被关在对话区里。 -->

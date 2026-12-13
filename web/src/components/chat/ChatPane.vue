@@ -1292,12 +1292,14 @@ onBeforeUnmount(() => {
       @cancel="sw.cancelConfirm"
     />
     <SessionCommandDialog v-if="!isRecord && commandListing" :open="commandOpen" :listing="commandListing" @close="commandOpen = false" @closed="commandListing = null" @go="onCommandGo" />
-    <DraftConflictDialog
-      v-if="!isRecord && draft.conflict.value"
-      :mine="draft.conflict.value.mine"
-      :other="draft.conflict.value.other"
-      @choose="(c) => draft.resolveConflict(c)"
-    />
+    <!-- 挂到 body：会话页骨架 .conv-body 是尺寸容器，fixed 遮罩留在里面会被关在对话区里。 -->
+    <Teleport v-if="!isRecord && draft.conflict.value" to="body">
+      <DraftConflictDialog
+        :mine="draft.conflict.value.mine"
+        :other="draft.conflict.value.other"
+        @choose="(c) => draft.resolveConflict(c)"
+      />
+    </Teleport>
   </section>
 </template>
 
