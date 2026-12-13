@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
@@ -290,6 +291,14 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 	var statuses []string
 	for _, row := range page.Calls {
 		mcpCheck.Equal(t, "s-mcp-fixture", row.Who.SessionID)
+		// 操作记录三列给人看：动作不露工具原名，发起方不露账号号，「在哪」是行动代号。
+		mcpCheck.NotEmpty(t, row.ToolLabel)
+		mcpCheck.NotContains(t, row.ToolLabel, "report_")
+		mcpCheck.NotEmpty(t, row.Who.Name)
+		mcpCheck.NotContains(t, row.Who.Name, "user-alice")
+		_, parseErr := uuid.Parse(row.Who.Name)
+		mcpCheck.True(t, parseErr != nil)
+		mcpCheck.Equal(t, "运维记录", row.Who.ActionName)
 		statuses = append(statuses, row.Status)
 	}
 	mcpCheck.ElementsMatch(t, []string{"denied", "succeeded", "failed", "rejected", "expired", "succeeded"}, statuses)
