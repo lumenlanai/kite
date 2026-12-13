@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // 一件等你决定的事：问题 + 谁问的、为了什么 + 背景（默认收起）+ 可点的候选 + 自由答复 +「不需要了」。
 // 答复与撤下都走 decisions store（乐观拿掉、失败放回并提示）；同一件事在会话页的评审卡由 store 一并收掉。
-import { computed, getCurrentInstance, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useOverlayHost } from '../../composables/useOverlayHost'
 import { useRouter } from 'vue-router'
 import { useDecisionsStore } from '../../stores/decisions'
 import { useFleetStore } from '../../stores/fleet'
@@ -53,14 +54,8 @@ const props = defineProps<{ decision: DecisionView; local?: LocalDecisionHooks }
 const decisions = useDecisionsStore()
 const fleet = useFleetStore()
 
-// 弹框挂到 body：会话页骨架 .conv-body 是尺寸容器，fixed 遮罩留在里面会按它定位、被关在对话区里。
-// 开在模态 <dialog> 里时挂进那个 dialog，否则盖不过它（同 MachineFilesPanel 的做法）。
-const overlayInst = getCurrentInstance()
-function overlayHost(): HTMLElement | 'body' {
-  const el = overlayInst?.proxy?.$el as Node | null | undefined
-  const at = el instanceof Element ? el : el?.parentElement
-  return at?.closest<HTMLElement>('dialog[open]') ?? 'body'
-}
+// 弹框挂到 body，开在模态 <dialog> 里时挂进那个 dialog：规则见 composables/useOverlayHost。
+const overlayHost = useOverlayHost()
 
 const d = computed(() => props.decision)
 // 持久待决项可以比发问的会话活得久：那个会话多半已结束、不在已加载的会话列表里，按编号补取它的名字 / 行动代号 / 目的。
