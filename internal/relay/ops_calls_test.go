@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,8 +15,11 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/secretguard"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -200,8 +204,41 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 	vault := &mcpTestCredentialVault{RelayPlugin: frameTestPlugin{name: "ops-vault-fixture"}}
 	app, router, daemon := setupMCP(t, vault)
+	const fixtureToken = "ops-record-fixture"
+	var forms []string
+	for _, variant := range secretguard.Variants([]byte(fixtureToken)) {
+		forms = append(forms, string(variant.Data))
+		clear(variant.Data)
+	}
+	assertRedacted := func(surface string, value []byte) {
+		t.Helper()
+		for _, form := range forms {
+			if strings.Contains(string(value), form) {
+				t.Errorf("credential form leaked in %s", surface)
+				return
+			}
+		}
+	}
+	assertJSONRedacted := func(surface string, value any) {
+		t.Helper()
+		encoded, err := json.Marshal(value)
+		mcpCheck.NoError(t, err)
+		assertRedacted(surface, encoded)
+	}
+	core, observed := observer.New(zap.DebugLevel)
+	app.log = zap.New(core)
 	upstream := &mcpTestCatalog{publicCatalog: true}
-	server := httptest.NewServer(http.HandlerFunc(upstream.serve))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		recorded := httptest.NewRecorder()
+		upstream.serve(recorded, req)
+		maps.Copy(w.Header(), recorded.Header())
+		w.WriteHeader(recorded.Code)
+		if recorded.Code == http.StatusInternalServerError {
+			_, _ = io.WriteString(w, req.Header.Get("X-Fixture-Token")+" | "+strings.Join(forms, " | "))
+			return
+		}
+		_, _ = recorded.Body.WriteTo(w)
+	}))
 	t.Cleanup(server.Close)
 	svc := mcpTestService(t, router, "alice", MCPServiceInput{Scope: "user", Name: "opslog", DisplayName: "Reports", Endpoint: server.URL,
 		Auth: MCPAuthInput{Kind: "token", TokenHeader: "X-Fixture-Token"}})
@@ -217,13 +254,15 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 			wire.MCPServicesCall{Name: "opslog__" + name, Arguments: json.RawMessage(arg)})
 	}
 	mcpCheck.Equal(t, "mcp_binding_required", call("report_read", `{}`).ErrorCode)
-	bound := web.Request(http.MethodPost, "/v1/mcp/services/"+svc.ID+"/binding/token", MCPBindingTokenInput{Token: "ops-record-fixture"})
+	bound := web.Request(http.MethodPost, "/v1/mcp/services/"+svc.ID+"/binding/token", MCPBindingTokenInput{Token: fixtureToken})
 	mcpCheck.Equal(t, http.StatusOK, bound.Code)
 	mcpCheck.Equal(t, wire.ActionToolStatusOK, call("report_read", `{}`).Status)
 	upstream.mu.Lock()
 	upstream.nextCallStatus = http.StatusInternalServerError
 	upstream.mu.Unlock()
-	mcpCheck.NotEmpty(t, call("report_read", `{}`).ErrorCode)
+	failed := call("report_read", `{}`)
+	mcpCheck.Equal(t, "mcp_upstream_error", failed.ErrorCode)
+	assertJSONRedacted("MCP error response", failed)
 	for _, state := range []string{"rejected", "expired", "succeeded"} {
 		reply := call("report_write", `{"outcome":"`+state+`"}`)
 		var decoded struct {
@@ -254,7 +293,7 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 		statuses = append(statuses, row.Status)
 	}
 	mcpCheck.ElementsMatch(t, []string{"denied", "succeeded", "failed", "rejected", "expired", "succeeded"}, statuses)
-	mcpCheck.NotContains(t, response.Body.String(), "ops-record-fixture")
+	assertRedacted("ops calls", response.Body.Bytes())
 	other := web.Request(http.MethodGet, "/v1/ops/calls?serviceId="+svc.ID+"&sessionId=other-session", nil)
 	mcpCheck.Contains(t, other.Body.String(), `"calls":[]`)
 	// C4：按行动筛得到同样六条；别的行动一条没有。
@@ -262,6 +301,7 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 	mcpCheck.Equal(t, http.StatusOK, byAction.Code, byAction.Body.String())
 	var actionPage wire.OpsCallsPage
 	mcpCheck.NoError(t, json.Unmarshal(byAction.Body.Bytes(), &actionPage))
+	assertRedacted("ops calls by action", byAction.Body.Bytes())
 	mcpCheck.Len(t, actionPage.Calls, 6)
 	mcpCheck.Contains(t, web.Request(http.MethodGet, "/v1/ops/calls?serviceId="+svc.ID+"&actionId=tk_other", nil).Body.String(), `"calls":[]`)
 	// 行动运行记录只记非只读的三次（拒绝、过期、完成）；记录里没有凭据。
@@ -269,16 +309,29 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 	mcpCheck.NoError(t, err)
 	var logged []string
 	for _, entry := range logs {
+		assertRedacted("action log", []byte(entry.Body))
 		if entry.Kind != "ops_call" {
 			continue
 		}
 		var body struct{ Risk, Status string }
 		mcpCheck.NoError(t, json.Unmarshal([]byte(entry.Body), &body))
 		mcpCheck.NotEqual(t, "read", body.Risk)
-		mcpCheck.NotContains(t, entry.Body, "ops-record-fixture")
 		logged = append(logged, body.Status)
 	}
 	mcpCheck.ElementsMatch(t, []string{"rejected", "expired", "succeeded"}, logged)
+	docs, err := app.dossier.ListDocs(t.Context(), "user-alice", action.ID)
+	mcpCheck.NoError(t, err)
+	mcpCheck.True(t, len(docs) > 0)
+	for _, listed := range docs {
+		doc, found, err := app.dossier.GetDoc(t.Context(), "user-alice", action.ID, listed.Path, listed.Version)
+		mcpCheck.NoError(t, err)
+		mcpCheck.True(t, found)
+		assertRedacted("action dossier", doc.Content)
+	}
+	for _, entry := range observed.All() {
+		assertRedacted("relay log message", []byte(entry.Message))
+		assertJSONRedacted("relay log fields", entry.ContextMap())
+	}
 
 	doer := app.mcp.upstream.outbound.client
 	transport := doer.Transport

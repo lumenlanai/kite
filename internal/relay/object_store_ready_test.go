@@ -1,0 +1,54 @@
+package relay
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/lumenlanai/kite/ext"
+)
+
+type readyzObjectStore struct {
+	ext.ObjectStore
+	data []byte
+	err  error
+}
+
+func (*readyzObjectStore) Backend() string { return "memory" }
+
+func (s *readyzObjectStore) Put(_ context.Context, _ string, data []byte, _ string) error {
+	s.data = data
+	return s.err
+}
+
+func (s *readyzObjectStore) Get(context.Context, string) ([]byte, error) { return s.data, nil }
+func (*readyzObjectStore) Delete(context.Context, string) error          { return nil }
+
+func TestReadyzReportsObjectStorageCode(t *testing.T) {
+	a := newTestApp()
+	store := &readyzObjectStore{}
+	a.groupObjects = newObjectStorage(store, "")
+	router := gin.New()
+	a.RegisterRoutes(router)
+	check := func(want string) {
+		t.Helper()
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"objectStorage":"`+want+`"`) {
+			t.Fatalf("readyz returned %d %s, want 200 and objectStorage=%q", response.Code, response.Body, want)
+		}
+	}
+	_ = a.groupObjects.probe(t.Context())
+	check("")
+	store.err = os.ErrPermission
+	_ = a.groupObjects.probe(t.Context())
+	check("denied")
+	a.groupObjects.view.CheckedAt = time.Now().Add(-11 * time.Minute)
+	check("stale")
+}

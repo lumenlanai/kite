@@ -245,7 +245,11 @@ func TestSessionAgentInstallTools(t *testing.T) {
 			})
 		}
 	})
-	for _, check := range []struct{ id, text string }{{"machine-update", "lastDownload"}, {"machine-update", "未上报"}, {"agent-install", "download"}, {"agent-install", "未上报"}, {"agent-install", "kite_list_agent_installs"}} {
+	for _, check := range []struct{ id, text string }{
+		{"machine-update", "lastDownload"}, {"machine-update", "未上报"},
+		{"agent-install", "download"}, {"agent-install", "未上报"}, {"agent-install", "kite_list_agent_installs"},
+		{"ops", "kite_get_ops_call"}, {"ops", "healthCode"}, {"ops", "先读后写"}, {"ops", "credential_unusable"},
+	} {
 		if !strings.Contains(sections[check.id], check.text) {
 			t.Fatalf("skill %s missing %s", check.id, check.text)
 		}
