@@ -1,9 +1,12 @@
 import { editionEntry } from '../editionEntries'
+// 全局样式只在这里列一份：本仓页面入口 main.ts 与下游各版（经包入口 ./styles）载入的是同一组，不会一边漏引。
 import '../styles/kite.css'
 import '../styles/deck.css'
 import '../styles/workbench.css'
 import '../styles/sessionPolish.css'
 import '../styles/statusMotion.css'
+import '../styles/statusRing.css'
+import '../styles/convFrame.css'
 
 export { default as autoConnectIcon } from '../assets/icons/auto-connect.svg?url'
 export { default as openExternalIcon } from '../assets/icons/open-external.svg?url'
