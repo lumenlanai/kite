@@ -590,7 +590,7 @@ export interface TermInput {
   via?: string
   /** 同上：卡编号。 */
   waitId?: string
-  /** 只由 relay 填：强制送达写出的 ESC（网页从不发）。 */
+  /** 只由 relay 填：强制送达标记（Claude daemon 据此按立即发送键，网页从不发）。 */
   intent?: typeof TERM_INPUT_INTENT_FORCE_QUEUED
 }
 

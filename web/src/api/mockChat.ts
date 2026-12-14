@@ -44,7 +44,7 @@ const DSH_LAYOUT = 'dsh-layout'
 export const MOCK_SCENES = [...Object.keys(FIXTURES), ...APPROVE_VARIANTS, ...FORM_VARIANTS, FAIL_VARIANT, LONG_TURN, 'claude-notice', 'claude-notice-refs', 'claude-subtasks', 'claude-subtasks-login', 'claude-turn-failed', 'claude-model-stop', 'claude-thoughts', 'claude-run-row', 'claude-run-row-hold', 'claude-live-run', 'claude-live-done', 'claude-live-fill', 'codex-live-run', 'claude-sent', 'claude-compacting', 'claude-compacting-idle', 'claude-queue', 'claude-queue-turnend', 'claude-queue-wait', 'claude-queue-reply', 'empty', 'long', 'unsupported', 'opencode-v1', 'oldVersion', DSH_LAYOUT, 'nav-long', 'nav-old', 'perf-large', 'chat-path-links', 'chat-code-copy', 'chat-diagram'] as const
 export type MockScene = (typeof MOCK_SCENES)[number]
 export type MockDeliver = 'delivered' | 'unread' | 'waiting_tool' | 'queued_busy' | 'waiting_answer' | 'waiting_terminal' | 'waiting_draft' | 'not_confirmed' | 'failed' | 'unsupported' | 'native_queued' | 'native_queued_turn_end' | 'shell_running' | 'written'
-// 强制送达这一次的结局（?chatForce=）：sent 已向终端发出 ESC；hold 请求一直在路上（演示「正在强制送达…」）；其余是服务端会回的拒绝码。
+// 强制送达这一次的结局（?chatForce=）：sent 已触发终端强制送达（Claude 使用立即发送键）；hold 请求一直在路上（演示「正在强制送达…」）；其余是服务端会回的拒绝码。
 export type MockForce = 'sent' | 'hold' | 'unavailable' | 'machine_offline' | 'nothing_queued' | 'network'
 
 export const mockControl = reactive({

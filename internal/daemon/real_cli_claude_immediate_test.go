@@ -297,7 +297,7 @@ func (d *claudeEscWaitDelegate) ActionCall(ctx context.Context, sid, method stri
 	}
 }
 
-// 真机验证 ESC 后 Claude 能消费队列原文，并验证阻塞的 MCP 调用会被打断。
+// 真机验证 Claude 能消费队列原文，并验证强制送达时阻塞的 MCP 调用转到后台继续。
 func TestRealCLIEscWithNativeQueue(t *testing.T) {
 	requireRealCLI(t)
 	assertOriginal := func(t *testing.T, r *realDeliveryRig, text string) {
@@ -333,7 +333,7 @@ func TestRealCLIEscWithNativeQueue(t *testing.T) {
 		r.mu.Lock()
 		before := len(r.turns)
 		r.mu.Unlock()
-		// 与网页「强制送达」同一个入口：relay 下发的 term.input，内容只有一个 ESC。
+		// 单独验证手动按 ESC 时原生队列的行为。
 		esc := time.Now()
 		r.sup.WriteTermInput(wire.TermInput{SessionID: r.sid}, []byte{0x1b})
 		paired, ok := r.waitPaired(cmd.DeliveryID, 120*time.Second)
@@ -350,13 +350,16 @@ func TestRealCLIEscWithNativeQueue(t *testing.T) {
 		t.Logf("写入回执 %s/%s；ESC 后 %s 取走（配对回执 %s/%s）；ESC 之后共 %d 个一轮边界", result.Outcome, result.Reason, time.Since(esc).Round(100*time.Millisecond), paired.Outcome, paired.Reason, len(after))
 		assertOriginal(t, r, cmd.Text)
 	})
-	for _, tc := range []struct{ name, keys string }{
-		{"A_esc", "\x1b"},
-		{"B_send_now", wire.ClaudeSendNowKeys},
-		{"C_queue_only", ""},
+	for _, tc := range []struct {
+		name, keys string
+		force      bool
+	}{
+		{"A_force", "\x1b", true},
+		{"B_send_now", wire.ClaudeSendNowKeys, false},
+		{"C_queue_only", "", false},
 	} {
 		t.Run("blocked_wait_events/"+tc.name, func(t *testing.T) {
-			force := tc.keys == "\x1b"
+			force := tc.force
 			fixture := t.Logf
 			if force {
 				fixture = t.Fatalf
@@ -423,19 +426,13 @@ func TestRealCLIEscWithNativeQueue(t *testing.T) {
 				select {
 				case receipt := <-replies:
 					if receipt.Result != "written" {
-						t.Errorf("force_queued did not write: %+v\n%s", receipt, r.screen())
+						t.Fatalf("force_queued did not write: %+v\n%s", receipt, r.screen())
 					}
 				case <-window.Done():
-					t.Errorf("missing force_queued receipt\n%s", r.screen())
+					t.Fatalf("missing force_queued receipt\n%s", r.screen())
 				}
-				select {
-				case waitEnd = <-exited:
-					if !errors.Is(waitEnd, context.Canceled) {
-						t.Errorf("wait_events did not exit by cancellation: %v", waitEnd)
-					}
-				case <-window.Done():
-					t.Errorf("ESC did not cancel wait_events within the delivery receipt window\n%s", r.screen())
-				}
+				deadline, _ := window.Deadline()
+				within = time.Until(deadline)
 			case tc.keys != "":
 				r.sup.WriteTermInput(wire.TermInput{SessionID: r.sid}, []byte(tc.keys))
 			}
@@ -445,9 +442,13 @@ func TestRealCLIEscWithNativeQueue(t *testing.T) {
 				watch = nil // The controls may remain idle until the MCP wait times out.
 			}
 			paired := realCLIWait(t, watch, within, 200*time.Millisecond, func() bool {
-				return slices.ContainsFunc(r.results(cmd.DeliveryID), func(res wire.TermDelivered) bool {
+				matched := slices.ContainsFunc(r.results(cmd.DeliveryID), func(res wire.TermDelivered) bool {
 					return res.Outcome == wire.DeliverDelivered && res.Reason != "queued"
 				})
+				if force && matched && call.Err() != nil {
+					t.Fatalf("wait_events ended before the forced message was paired: %v", call.Err())
+				}
+				return matched
 			})
 			elapsed := time.Since(began)
 			if waitEnd == nil {
@@ -476,7 +477,7 @@ func TestRealCLIEscWithNativeQueue(t *testing.T) {
 			if force {
 				if !paired {
 					logClaudeDeliveryFailure(t, r, r.results(cmd.DeliveryID))
-					t.Fatal("the forced message was not paired")
+					t.Fatal("the forced message was not paired within the delivery receipt window")
 				}
 				assertOriginal(t, r, cmd.Text)
 			}

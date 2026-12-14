@@ -84,11 +84,11 @@ export async function listMessages(sessionId: string): Promise<SessionMessages> 
   return { items: out.items ?? [], pendingDeliveryCount: out.pendingDeliveryCount ?? 0 }
 }
 
-/** 强制送达的结局：ok = 已向终端发出 ESC（消息原地留在终端排队里，智能体收下后马上处理）；否则是服务端的拒绝码（界面按码说话，不直接显示）。 */
+/** 强制送达的结局：ok = 已触发终端强制送达（Claude 使用立即发送键，智能体收下后马上处理）；否则是服务端的拒绝码（界面按码说话，不直接显示）。 */
 export type ForceQueueResult = { ok: true } | { ok: false; code: string }
 
 /**
- * 强制送达（只出现在已进终端排队的消息上）：服务端确认终端排队里确有消息后向终端发 ESC，不撤回排队、不等这一轮结束再重发。
+ * 强制送达（只出现在已进终端排队的消息上）：服务端确认终端排队里确有消息后触发终端强制送达（Claude 使用立即发送键），不撤回排队、不等这一轮结束再重发。
  * 幂等键由调用方按点击生成，网络失败重试沿用原键；没有排队中的消息回 409 nothing_queued。
  * 服务端明确拒绝（409 / 503 / 504…）不抛，回 ok:false 加码；请求没到服务端（断网）才抛。
  */

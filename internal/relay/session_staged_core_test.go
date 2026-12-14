@@ -588,6 +588,16 @@ func TestStagedNativeQueueWithdrawCorePath(t *testing.T) {
 			t.Fatal("旧版 Claude 不应收到任何强制送达按键")
 		}
 	}
+	e.dc.claudeForceEscCap = true
+	if code, body := e.force("old-cli-with-cap"); code != http.StatusConflict || !strings.Contains(body, `"claude_send_now_upgrade_required"`) {
+		t.Fatalf("daemon 声明强制送达能力时，旧版 Claude 仍应提示升级，got %d %s", code, body)
+	}
+	for _, f := range collectDaemonFrames(e.dc) {
+		if f.Type == wire.TypeTermInput {
+			t.Fatal("daemon 声明强制送达能力时，旧版 Claude 也不应收到 term.input")
+		}
+	}
+	e.dc.claudeForceEscCap = false
 	claude = []AgentInfo{{Name: "claude", Vendor: "claude-code", Installed: true, Version: "2.1.275 (Claude Code)"}}
 	e.app.registry.ApplyReportedAgents("M1", claude, MachineScope{})
 	if code, body := e.force("legacy"); code != http.StatusOK {
