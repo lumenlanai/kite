@@ -249,6 +249,27 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, "ops_call_withdrawn", stored.Code)
 	mcpCheck.Len(t, stored.ArgsCT, 0)
+	racing := open(`{"ref":"approve-or-withdraw"}`)
+	var approveOrWithdraw sync.WaitGroup
+	approveOrWithdraw.Go(func() {
+		web.Request(http.MethodPost, "/v1/ops/calls/"+racing.CallID+"/confirm", gin.H{"previewHash": racing.Preview.PreviewHash})
+	})
+	approveOrWithdraw.Go(func() {
+		web.Request(http.MethodPost, "/v1/decisions/"+racing.DecisionIDs[0]+"/dismiss", nil)
+	})
+	approveOrWithdraw.Wait()
+	outcome, err := app.opsCalls().get(t.Context(), racing.CallID)
+	mcpCheck.NoError(t, err)
+	switch outcome.Status {
+	case "succeeded":
+		mcpCheck.Equal(t, after+1, callAttempts())
+	case "rejected":
+		mcpCheck.Equal(t, "ops_call_withdrawn", outcome.Code)
+		mcpCheck.Equal(t, after, callAttempts())
+	default:
+		t.Fatalf("approval and withdrawal did not settle the call: %s", outcome.Status)
+	}
+	after = callAttempts()
 
 	// C23
 	_, err = db.ExecContext(t.Context(), "UPDATE mcp_service_tools SET risk='write',write_mode='direct' WHERE service_id=? AND tool_name='report.write'", svc.ID)
@@ -312,27 +333,6 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	stored, err = app.opsCalls().get(t.Context(), external.CallID)
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, "external", stored.Via)
-
-	racing := open(`{"ref":"approve-or-withdraw"}`)
-	var approveOrWithdraw sync.WaitGroup
-	approveOrWithdraw.Go(func() {
-		web.Request(http.MethodPost, "/v1/ops/calls/"+racing.CallID+"/confirm", gin.H{"previewHash": racing.Preview.PreviewHash})
-	})
-	approveOrWithdraw.Go(func() {
-		web.Request(http.MethodPost, "/v1/decisions/"+racing.DecisionIDs[0]+"/dismiss", nil)
-	})
-	approveOrWithdraw.Wait()
-	outcome, err := app.opsCalls().get(t.Context(), racing.CallID)
-	mcpCheck.NoError(t, err)
-	switch outcome.Status {
-	case "succeeded":
-		mcpCheck.Equal(t, after+2, callAttempts())
-	case "rejected":
-		mcpCheck.Equal(t, "ops_call_withdrawn", outcome.Code)
-		mcpCheck.Equal(t, after+1, callAttempts())
-	default:
-		t.Fatalf("approval and withdrawal did not settle the call: %s", outcome.Status)
-	}
 
 	t.Run("automation tools require the owner", func(t *testing.T) {
 		const owner, machine = "user-alice", "m-mcp-fixture"
