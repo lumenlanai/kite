@@ -125,7 +125,7 @@ func TestWithdrawnUsageCapabilityDoesNotBlockSessionDone(t *testing.T) {
 	requeued, ok := box.nextEligible(3, true, true)
 	var report wire.SessionUsageReport
 	if !ok || requeued.Type != wire.TypeSessionUsageSummary || box.Len() != 1 || requeued.Decode(&report) != nil ||
-		report.Revision != final.Revision || requeued.DeliveryID == first.DeliveryID {
+		report.Revision != final.Revision || requeued.DeliveryID == first.DeliveryID || requeued.SessionSeq != doneHead.SessionSeq+1 {
 		t.Fatalf("expected exactly one summary at revision %d after recovery, got %+v, entries=%d", final.Revision, report, box.Len())
 	}
 }
@@ -192,7 +192,7 @@ func TestACPTurnUsageEntersLedger(t *testing.T) {
 	}
 	wantTokens := wire.UsageTokens{Input: 20000, Output: 2090, CacheRead: 1500, CacheWrite: 500}
 	if report.Source != "daemon.turn" || report.SessionID != rig.s.id || report.NativeSessionID != rig.s.id ||
-		!report.Final || report.Messages != 1 || report.Tokens != wantTokens {
+		!report.Final || report.Messages != 1 || report.Tokens != wantTokens || report.EstimatedUSD != nil {
 		t.Fatalf("final report lost ACP turn usage: %+v", report)
 	}
 }

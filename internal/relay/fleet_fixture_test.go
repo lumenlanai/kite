@@ -213,6 +213,39 @@ func TestFleetFrameSkipsUnchangedState(t *testing.T) {
 }
 
 func TestFleetFrameHeartbeatSendsDelta(t *testing.T) {
+	t.Run("historical activities after restart", func(t *testing.T) {
+		app, _ := newReliableResumeFixture(t)
+		for i, id := range []string{"dec8-a", "dec8-b", "dec5", "nov6"} {
+			day := []int{8, 8, 5, 6}[i]
+			month := time.December
+			if id == "nov6" {
+				month = time.November
+			}
+			ended := time.Date(2026, month, day, 0, 0, 0, 0, time.UTC)
+			polluted := Session{ID: id, MachineID: resumeTestMachine, StartedBy: resumeTestOwner,
+				Agent: "claude", Vendor: "claude-code", StartedAt: ended.Add(-time.Hour),
+				Phase: wire.PhaseEnded, EndedAt: &ended, UpdatedAt: time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)}
+			mcpCheck.NoError(t, app.sessions.repo.SaveSession(polluted))
+			mcpCheck.Equal(t, ended, app.archivedSessionToolView(polluted).Session.UpdatedAt)
+		}
+		mcpCheck.NoError(t, app.sessions.Hydrate())
+		page := app.sessionPageFor(resumeTestOwner, "ended", 2, nil)
+		mcpCheck.Len(t, page.Items, 2)
+		mcpCheck.Equal(t, []string{"dec8-a", "dec8-b"}, []string{page.Items[0].ID, page.Items[1].ID})
+		after, ok := decodeCursor(page.Next)
+		mcpCheck.True(t, ok)
+		page = app.sessionPageFor(resumeTestOwner, "ended", 2, after)
+		mcpCheck.Len(t, page.Items, 2)
+		mcpCheck.Equal(t, []string{"dec5", "nov6"}, []string{page.Items[0].ID, page.Items[1].ID})
+		rows, err := app.sessions.repo.LoadSessions()
+		mcpCheck.NoError(t, err)
+		for _, row := range rows {
+			if row.EndedAt != nil && row.UpdatedAt.Day() != 12 {
+				t.Fatalf("Hydrate rewrote the stored activity for %s: %v", row.ID, row.UpdatedAt)
+			}
+		}
+	})
+
 	app, daemon := openFleetFixture10(t)
 	legacy, split := openFleetFixtureWebs(t, app)
 	app.broadcastFleetNow()

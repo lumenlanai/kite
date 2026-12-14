@@ -109,6 +109,7 @@ func (a *App) archivedSessionToolView(s Session) sessionToolView {
 		Code: s.Code, ArchivedAt: s.ArchivedAt, Goal: s.Goal, LastNotice: s.LastNotice,
 		TaskID: s.TaskID, TaskRole: s.TaskRole, TaskLane: s.TaskLane,
 	}
+	restoreSessionActivityTime(&view)
 	return sessionToolView{
 		Session:     a.decorateSessionTask(view),
 		TitleAuto:   s.TitleSource == "default" || s.TitleSource == "ai",

@@ -116,7 +116,13 @@ func (j *sessionCommandJournal) run(ctx context.Context, owner, method string, p
 	}
 	if err != nil {
 		record.Error = err.Error()
-		record.Result, _ = json.Marshal(map[string]string{"errorText": mcpErrorText(err)})
+		payload := map[string]any{"errorText": mcpErrorText(err)}
+		var plugin pluginToolError
+		if errors.As(err, &plugin) {
+			record.Error = actionToolErrorCode(err)
+			payload["errorDetail"] = actionToolErrorDetail(err)
+		}
+		record.Result, _ = json.Marshal(payload)
 	} else {
 		record.Error = ""
 		record.Result, _ = json.Marshal(result)
@@ -206,11 +212,12 @@ func (r sessionCommandRecord) toolError() error {
 		return commandInProgressError()
 	}
 	var payload struct {
-		Text string `json:"errorText"`
+		Text   string          `json:"errorText"`
+		Detail json.RawMessage `json:"errorDetail"`
 	}
 	_ = json.Unmarshal(r.Result, &payload)
 	if payload.Text == "" {
 		payload.Text = r.Error
 	}
-	return journalToolError{code: r.Error, text: payload.Text}
+	return journalToolError{code: r.Error, text: payload.Text, detail: payload.Detail}
 }

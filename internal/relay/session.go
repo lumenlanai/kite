@@ -1000,6 +1000,13 @@ func (s *SessionStore) ReconcileRuns() {
 	}
 }
 
+// Correct activity times written by older versions when they refreshed ended sessions.
+func restoreSessionActivityTime(session *Session) {
+	if session.EndedAt != nil && session.UpdatedAt.After(*session.EndedAt) {
+		session.UpdatedAt = *session.EndedAt
+	}
+}
+
 // Hydrate 用 repo 里的会话快照回填会话注册表（relay 启动调一次）。
 // 仅恢复会话表（路由 / 列表 / 只读展示）；事件按需经 History 分页拉，不预热全部。
 //
@@ -1038,6 +1045,7 @@ func (s *SessionStore) Hydrate() error {
 	var ghosts []string // ① 待挂起的幽灵运行中会话（Running && EndedAt==nil）：relay 重启瞬间的陈旧 Running（ 标 suspended 待重连复活，不再一刀切 Done）。
 	for i := range rows {
 		cp := rows[i]
+		restoreSessionActivityTime(&cp)
 		// 防御性重置 Resumable：权威来源只有 daemon 回流（session.done / hello 重连回填）。
 		// MySQL repo 无该列本就回 false；内存 repo 的结构体快照可能带着结束后写穿（改名/快照）时的陈旧 true——
 		// 重启空窗内一律回落「不可恢复」（零冒充，G1），等 ReconcileResumable 重建。
@@ -1645,7 +1653,9 @@ func (s *SessionStore) doneDurableLocked(sessionID, code string, resumable bool)
 	if !transitioned && !refined {
 		return false, false, nil
 	}
-	snap.UpdatedAt = now
+	if transitioned {
+		snap.UpdatedAt = now
+	}
 	if err := s.saveSession(snap); err != nil {
 		return false, false, err
 	}
@@ -1677,7 +1687,9 @@ func (s *SessionStore) doneDurableLocked(sessionID, code string, resumable bool)
 		current.Blocked, current.BlockedTool = snap.Blocked, snap.BlockedTool
 		current.Code = snap.Code
 		current.Resumable = snap.Resumable
-		current.UpdatedAt = snap.UpdatedAt
+		if transitioned {
+			current.UpdatedAt = snap.UpdatedAt
+		}
 	}
 	s.mu.Unlock()
 	if transitioned {
@@ -1699,7 +1711,6 @@ func (s *SessionStore) SetResumable(sessionID string, resumable bool) {
 		return
 	}
 	sess.Resumable = resumable
-	sess.UpdatedAt = s.now()
 }
 
 // ReconcileResumable 按 daemon 重连 hello 的 ResumableSessions 集重置某机会话的可恢复标注：
@@ -1729,7 +1740,6 @@ func (s *SessionStore) ReconcileResumable(machineID string, ids []string, report
 		want := set[id]
 		if sess.Resumable != want {
 			sess.Resumable = want
-			sess.UpdatedAt = s.now()
 			changed = true
 		}
 	}
@@ -1962,7 +1972,6 @@ func (s *SessionStore) Suspend(sessionID, code string) bool {
 	s.mu.RUnlock()
 	snap.SuspendedAt = &now
 	snap.BackgroundShells = 0
-	snap.UpdatedAt = now
 	if code != "" {
 		snap.Code = code
 	}
@@ -1976,7 +1985,6 @@ func (s *SessionStore) Suspend(sessionID, code string) bool {
 		current.Running = snap.Running
 		current.SuspendedAt = snap.SuspendedAt
 		current.BackgroundShells = 0
-		current.UpdatedAt = snap.UpdatedAt
 		current.Code = snap.Code
 	}
 	s.mu.Unlock()
@@ -2001,7 +2009,6 @@ func (s *SessionStore) Resume(sessionID string) (Session, bool) {
 	snap := *sess
 	s.mu.RUnlock()
 	snap.SuspendedAt = nil
-	snap.UpdatedAt = now
 	if err := s.saveSession(snap); err != nil {
 		return Session{}, false
 	}
@@ -2013,7 +2020,6 @@ func (s *SessionStore) Resume(sessionID string) (Session, bool) {
 		current.Running = snap.Running
 		current.SuspendedAt = snap.SuspendedAt
 		current.BackgroundShells = 0
-		current.UpdatedAt = snap.UpdatedAt
 	}
 	delete(s.pendingDaemonEnds, sessionID) // 被接受的恢复同样压过此前暂存的结束报告（-1）
 	s.mu.Unlock()
@@ -2145,7 +2151,7 @@ func redactSnapshotB64(dataB64 string) string {
 }
 
 // SetTitleIfEmpty 仅当会话尚无标题时设标题（首条 prompt 自动派生用）。
-// 返回是否真的写了（已结束 / 不存在 / 已有标题 → false，不覆盖、不写库）。
+// 返回是否真的写了（不存在 / 已有标题 → false，不覆盖、不写库）。
 func (s *SessionStore) SetTitleIfEmpty(sessionID, title string) (bool, error) {
 	title = strings.TrimSpace(title)
 	if title == "" {
@@ -2155,7 +2161,7 @@ func (s *SessionStore) SetTitleIfEmpty(sessionID, title string) (bool, error) {
 		if next.Title != "" {
 			return false
 		}
-		next.Title, next.TitleSource, next.UpdatedAt = title, "default", s.now()
+		next.Title, next.TitleSource = title, "default"
 		return true
 	})
 }
@@ -2171,7 +2177,7 @@ func (s *SessionStore) SetActionTitle(sessionID, title string) (bool, error) {
 		if next.Title != "" && next.TitleSource != "default" {
 			return false
 		}
-		next.Title, next.TitleSource, next.UpdatedAt = title, "action", s.now()
+		next.Title, next.TitleSource = title, "action"
 		return true
 	})
 }
@@ -2187,7 +2193,7 @@ func (s *SessionStore) SetCLITitle(sessionID, title string) (bool, error) {
 		if next.Title == title && next.TitleSource == titleSourceUser {
 			return false
 		}
-		next.Title, next.TitleSource, next.UpdatedAt = title, titleSourceUser, s.now()
+		next.Title, next.TitleSource = title, titleSourceUser
 		return true
 	})
 }
@@ -2204,7 +2210,7 @@ func (s *SessionStore) SetAITitle(sessionID, title string) (bool, error) {
 			(next.Title != "" && next.TitleSource != "default" && next.TitleSource != "ai") {
 			return false
 		}
-		next.Title, next.TitleSource, next.UpdatedAt = title, "ai", s.now()
+		next.Title, next.TitleSource = title, "ai"
 		return true
 	})
 }
@@ -2218,7 +2224,7 @@ func (s *SessionStore) SetTitle(sessionID, title string) (bool, error) {
 		if next.Title == title && next.TitleSource == titleSourceUser {
 			return false
 		}
-		next.Title, next.TitleSource, next.UpdatedAt = title, titleSourceUser, s.now()
+		next.Title, next.TitleSource = title, titleSourceUser
 		return true
 	})
 	if !found && err == nil {
@@ -2402,7 +2408,7 @@ func (s *SessionStore) Append(sessionID string, f wire.Frame) int64 {
 		buf = buf[len(buf)-s.hotCap:]
 	}
 	s.hotEvents[sessionID] = buf
-	if sess, ok := s.sessions[sessionID]; ok {
+	if sess, ok := s.sessions[sessionID]; ok && sess.EndedAt == nil {
 		sess.UpdatedAt = ev.At
 	}
 	log := s.log
@@ -2479,7 +2485,7 @@ func (s *SessionStore) AppendRequired(sessionID string, f wire.Frame) (int64, er
 		buf = buf[len(buf)-s.hotCap:]
 	}
 	s.hotEvents[sessionID] = buf
-	if sess, ok := s.sessions[sessionID]; ok {
+	if sess, ok := s.sessions[sessionID]; ok && sess.EndedAt == nil {
 		sess.UpdatedAt = event.At
 	}
 	s.mu.Unlock()
@@ -2524,7 +2530,7 @@ func (s *SessionStore) AppendDurable(sessionID string, f wire.Frame, deliveryID 
 		buf = buf[len(buf)-s.hotCap:]
 	}
 	s.hotEvents[sessionID] = buf
-	if sess, ok := s.sessions[sessionID]; ok {
+	if sess, ok := s.sessions[sessionID]; ok && sess.EndedAt == nil {
 		sess.UpdatedAt = event.At
 	}
 	s.mu.Unlock()
@@ -2649,7 +2655,9 @@ func (s *SessionStore) SetDaemonTurnSeq(sessionID string, seq uint64) bool {
 		return false
 	}
 	cur.DaemonTurnSeq = seq
-	cur.UpdatedAt = s.now()
+	if cur.EndedAt == nil {
+		cur.UpdatedAt = s.now()
+	}
 	return true
 }
 

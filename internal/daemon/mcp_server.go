@@ -1856,7 +1856,7 @@ func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) 
 			return s.encode(req.ID, textResult(message, true), nil)
 		}
 		if found {
-			return s.encode(req.ID, s.callActionTool(ctx, p.Name, p.Arguments), nil)
+			return s.encode(req.ID, s.callActionTool(ctx, p.Name, p.Arguments, true), nil)
 		}
 		return s.encode(req.ID, textResult("kite: 未知工具 "+p.Name, true), nil)
 	}
@@ -1866,6 +1866,7 @@ func (s *mcpServer) callActionTool(
 	ctx context.Context,
 	method string,
 	arguments json.RawMessage,
+	contributed ...bool,
 ) toolResult {
 	sessionID := mcpSessionIDFrom(ctx)
 	if sessionID == "" {
@@ -1888,8 +1889,18 @@ func (s *mcpServer) callActionTool(
 			message = response.ErrorCode
 		}
 		result := textResult("会话工具调用失败："+message, true)
-		if len(response.Detail) > 0 {
-			result.StructuredContent = json.RawMessage(response.Detail)
+		detail := response.Detail
+		if len(contributed) > 0 && contributed[0] && response.ErrorCode != "" {
+			fields := map[string]json.RawMessage{}
+			if len(detail) == 0 || (json.Unmarshal(detail, &fields) == nil && fields != nil) {
+				if _, exists := fields["error"]; !exists {
+					fields["error"], _ = json.Marshal(response.ErrorCode)
+					detail, _ = json.Marshal(fields)
+				}
+			}
+		}
+		if len(detail) > 0 {
+			result.StructuredContent = detail
 		}
 		result.Meta = response.Meta
 		return result
