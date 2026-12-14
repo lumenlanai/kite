@@ -560,6 +560,12 @@ func (d *conversationFixtureDelegate) ActionCall(ctx context.Context, sid, name 
 	case "kite_team_fixture_read", "kite_list_machines":
 		d.calls.Add(1)
 		data = args
+		if strings.Contains(string(args), "quote-fixture") {
+			return wire.ActionToolResponse{
+				Status: wire.ActionToolStatusError, ErrorCode: "server_quote_expired", Message: "Obtain a fresh quote.",
+				Detail: json.RawMessage(`{"field":"quoteId"}`), Meta: json.RawMessage(`{"idempotency":{"replayed":true}}`),
+			}, nil
+		}
 	}
 	return wire.ActionToolResponse{Status: wire.ActionToolStatusOK, Data: data}, nil
 }
@@ -645,5 +651,9 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 		sendCall(remote, `{"query":"恢复调用"}`)
 		got = receive() + "\n" + receive()
 		assert(strings.Contains(got, "恢复调用") && strings.Contains(got, `"method":"notifications/tools/list_changed"`) && d.lists.Load() == 5 && d.calls.Load() == 3, got)
+		got = call(remote, `{"query":"quote-fixture"}`)
+		for _, want := range []string{`"isError":true`, `"error":"server_quote_expired"`, `"field":"quoteId"`, `"replayed":true`, "Obtain a fresh quote."} {
+			assert(strings.Contains(got, want), got)
+		}
 	})
 }

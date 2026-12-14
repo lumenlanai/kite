@@ -322,19 +322,23 @@ func (a *App) collectActionRetroUsage(ctx context.Context, t AgentTask, out *act
 		} else {
 			out.NativeFactsTruncated = true
 		}
+		memberIndex, hasMember := index[f.SessionID]
+		if hasMember && (f.Event.Usage != nil || f.Event.EstimatedUSD != nil) {
+			m := &out.Members[memberIndex]
+			m.UsageStatus = "已上报部分原生事实"
+			m.UsageAsOf = latestUsageAsOfUS(m.UsageAsOf, f.Event.At)
+		}
 		if f.Event.Usage != nil {
 			if out.Usage == nil {
 				out.Usage = &wire.Usage{}
 			}
 			addNativeTokens(out.Usage, *f.Event.Usage)
-			if i, ok := index[f.SessionID]; ok {
-				m := &out.Members[i]
+			if hasMember {
+				m := &out.Members[memberIndex]
 				if m.Usage == nil {
 					m.Usage = &wire.Usage{}
 				}
 				addNativeTokens(m.Usage, *f.Event.Usage)
-				m.UsageStatus = "已上报部分原生事实"
-				m.UsageAsOf = latestUsageAsOfUS(m.UsageAsOf, f.Event.At)
 			}
 		}
 		if f.Event.EstimatedUSD != nil {
@@ -342,8 +346,8 @@ func (a *App) collectActionRetroUsage(ctx context.Context, t AgentTask, out *act
 				out.EstimatedUSD = new(float64)
 			}
 			*out.EstimatedUSD += *f.Event.EstimatedUSD
-			if i, ok := index[f.SessionID]; ok {
-				m := &out.Members[i]
+			if hasMember {
+				m := &out.Members[memberIndex]
 				if m.EstimatedUSD == nil {
 					m.EstimatedUSD = new(float64)
 				}
@@ -351,7 +355,7 @@ func (a *App) collectActionRetroUsage(ctx context.Context, t AgentTask, out *act
 			}
 		}
 	}
-	if out.Usage != nil {
+	if out.Usage != nil || out.EstimatedUSD != nil {
 		out.UsageStatus = "已上报部分原生事实"
 	}
 	return nil

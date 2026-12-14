@@ -3,8 +3,11 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -66,6 +69,24 @@ func TestConversationToolsFollowPluginDeclaration(t *testing.T) {
 	scopeWrite := tool(scopeName, true)
 	scopeWrite.Gate, scopeWrite.Def.Annotations = ext.ToolGateScope, sessiontools.Mutating()
 	scopeWrite.Scope.AgentScope = "remote.exec"
+	var failures atomic.Int32
+	scopeSuccess := scopeWrite.Handle
+	scopeWrite.Handle = func(ctx context.Context, call ext.ToolCall) (any, error) {
+		var args map[string]string
+		_ = json.Unmarshal(call.Arguments, &args)
+		switch args["sample"] {
+		case "bare":
+			failures.Add(1)
+			return nil, errors.New("server_quote_expired")
+		case "typed":
+			failures.Add(1)
+			return nil, ext.NewHintedError("server_quote_expired", "Obtain a fresh quote.")
+		case "sentence":
+			failures.Add(1)
+			return nil, errors.New("The provider declined this request.")
+		}
+		return scopeSuccess(ctx, call)
+	}
 	plugin := &conversationFixturePlugin{MCPPlugin: relaytest.MCPPlugin{PluginName: "conversation-fixture",
 		DeclaredTools: []ext.Tool{tool(read, true), tool(denied, true), tool(unmarked, false), proposal, scopeWrite}}}
 	app := NewAppWithDeps(&Config{}, zap.NewNop(), AppDeps{Plugins: []ext.RelayPlugin{plugin}})
@@ -135,6 +156,9 @@ func TestConversationToolsFollowPluginDeclaration(t *testing.T) {
 	mcpCheck.False(t, wire.HasCap(ack.Caps, "conversation.tools.v1"))
 
 	// C23
+	scopeWrite.Def.InputSchema = map[string]any{"type": "object", "properties": map[string]any{
+		"sample": map[string]any{"type": "string"}, "idempotencyKey": map[string]any{"type": "string"},
+	}}
 	scopePlugin := &relaytest.MCPPlugin{PluginName: "scope-conversation-fixture", DeclaredTools: []ext.Tool{scopeWrite}}
 	scopeApp := NewAppWithDeps(&Config{}, zap.NewNop(), AppDeps{Plugins: []ext.RelayPlugin{scopePlugin}})
 	useTestWebAuthn(scopeApp, stubWebAuthn{})
@@ -146,6 +170,36 @@ func TestConversationToolsFollowPluginDeclaration(t *testing.T) {
 	var scopeAck wire.HelloAck
 	mcpCheck.NoError(t, scopePeer.Expect(t, wire.TypeHelloAck).Decode(&scopeAck))
 	mcpCheck.True(t, wire.HasCap(scopeAck.Caps, wire.CapConversationToolsV1))
+	mcpCheck.NoError(t, scopeApp.sessions.Start(wire.SessionStarted{
+		SessionID: "errors", MachineID: scopeMachine, StartedBy: "user-alice", Agent: "codex", TUI: true,
+	}))
+	bearer := relaytestHTTP(scopeRouter, "alice").AgentBearer(t, "Plugin errors", "remote.exec")
+	external := relaytestHTTP(scopeRouter, bearer)
+	for _, sample := range []struct{ name, code, text string }{
+		{"bare", "server_quote_expired", "server_quote_expired"},
+		{"typed", "server_quote_expired", "Obtain a fresh quote."},
+		{"sentence", "action_failed", "The provider declined this request."},
+	} {
+		before := failures.Load()
+		args := gin.H{"sample": sample.name}
+		raw, _ := json.Marshal(args)
+		for attempt := 0; attempt < 2; attempt++ {
+			scopePeer.Send(t, mustFrame(t, wire.TypeActionToolRequest, wire.ActionToolRequest{
+				ReqID: fmt.Sprintf("%s-%d", sample.name, attempt), SessionID: "errors", Method: scopeName, Arguments: raw,
+			}))
+			var response wire.ActionToolResponse
+			mcpCheck.NoError(t, scopePeer.Expect(t, wire.TypeActionToolResponse).Decode(&response))
+			mcpCheck.Equal(t, sample.code, response.ErrorCode)
+			mcpCheck.Contains(t, response.Message, sample.text)
+			mcpCheck.Contains(t, string(response.Meta), fmt.Sprintf("%q:%t", "replayed", attempt != 0))
+			reply := external.Request(http.MethodPost, "/v1/mcp", gin.H{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+				"params": gin.H{"name": scopeName, "arguments": args}})
+			mcpCheck.Equal(t, http.StatusOK, reply.Code)
+			mcpCheck.Contains(t, reply.Body.String(), fmt.Sprintf("%q:%q", "error", sample.code))
+			mcpCheck.Contains(t, reply.Body.String(), sample.text)
+		}
+		mcpCheck.Equal(t, before+2, failures.Load(), "once per caller, including both replays")
+	}
 }
 
 func TestSkillSectionEnumFollowsEditionSkill(t *testing.T) {

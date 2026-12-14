@@ -218,6 +218,28 @@ func TestFreshCodexRolloutPublishesFirstTurn(t *testing.T) {
 			} else if len(turns) != 0 || state != wire.ConvTurnInterrupted {
 				t.Fatalf("historical replay announced a live task: turns=%+v state=%s", turns, state)
 			}
+			if fresh {
+				link := newDMTestLink(t)
+				link.dmUsage.summaryCap.Store(true)
+				sup.emitCritical = link.emitCritical
+				billable := fmt.Sprintf(`{"type":"event_msg","ordinal":2,"timestamp":%q,"payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":20,"output_tokens":50}}}}`, time.Now().UTC().Format(time.RFC3339Nano))
+				if err := os.WriteFile(path, append(content, []byte(billable+"\n")...), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				ps.waitDone.Store(true)
+				tail.finalDrainAndEmit()
+				done, _ := wire.NewFrame(wire.TypeSessionDone, wire.SessionDone{SessionID: ps.sessionID})
+				if !link.emitCritical(done) {
+					t.Fatal("short Codex session did not finish")
+				}
+				final, ok := link.currentEventOutbox().nextEligible(1, true, true)
+				var report wire.SessionUsageReport
+				want := wire.UsageTokens{Input: 80, CacheRead: 20, Output: 50}
+				if !ok || final.Type != wire.TypeSessionUsageSummary || final.Decode(&report) != nil ||
+					!report.Final || report.NativeSessionID != id || report.Tokens != want || report.EstimatedUSD != nil {
+					t.Fatalf("short Codex session final usage = %+v", report)
+				}
+			}
 		})
 	}
 }

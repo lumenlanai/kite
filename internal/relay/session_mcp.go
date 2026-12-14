@@ -206,7 +206,9 @@ func (a *App) postSessionMCP(c *gin.Context) {
 			result, err := gatedTool.call(schedule.WithSource(callCtx, "tool:"+p.Name), sessionToolCall(toolRequest, p.Name, p.Arguments, bearerToken(c.Request)))
 			if err != nil {
 				reply := mcpToolErrorResult(err)
-				reply["structuredContent"] = gin.H{"error": err.Error()}
+				if reply["structuredContent"] == nil {
+					reply["structuredContent"] = gin.H{"error": err.Error()}
+				}
 				respond(reply)
 				return
 			}

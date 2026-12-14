@@ -95,10 +95,23 @@ func (a *App) startMachineUpgradeTracked(actor, id string, resume bool, origin a
 	if target == "" {
 		return machineUpgradeResult{Code: http.StatusConflict, Err: "服务端未配置接入程序目标版本，无法立即升级"}
 	}
+	machine, found := a.registry.Get(id)
+	if !found || !machine.Online {
+		return machineUpgradeResult{Code: http.StatusConflict, Err: "machine_offline"}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	activity := a.machineActivity(ctx, machine)
+	cancel()
+	if !machine.UpgradeBlockersKnown || !activity.known || activity.busy {
+		if tokenHash != "" {
+			return machineUpgradeResult{Changed: true}
+		}
+		return machineUpgradeResult{Code: http.StatusConflict, Err: "update_requires_new_preview"}
+	}
 	if expect != nil {
-		running := append([]string{}, a.sessions.RunningByMachine(id)...)
+		running := nonNilStrings(activity.ids)
 		sort.Strings(running)
-		if target != expect.Target || a.upgradeScheduler.pendingStarts(id) != 0 || !reflect.DeepEqual(running, nonNilStrings(expect.Sessions)) {
+		if target != expect.Target || !reflect.DeepEqual(running, nonNilStrings(expect.Sessions)) {
 			return machineUpgradeResult{Changed: true}
 		}
 	}
