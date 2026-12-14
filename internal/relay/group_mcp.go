@@ -22,6 +22,7 @@ type groupToolInput struct {
 	Title           string   `json:"title"`
 	Writer          string   `json:"writer"`
 	WriterMemberID  string   `json:"writerMemberId"`
+	Nickname        string   `json:"nickname"`
 	Markdown        string   `json:"markdown"`
 	Codename        string   `json:"codename"`
 	Project         string   `json:"project"`
@@ -67,6 +68,8 @@ func (a *App) callGroupService(ctx context.Context, who groupCaller, method stri
 		}
 		g, err := a.groupUpdateMembers(ctx, who, in.GroupID, update)
 		return a.groupResult(ctx, g, err)
+	case sessiontools.GroupSetNickname:
+		return a.groupSetNickname(ctx, who, in.GroupID, in.Nickname)
 	case sessiontools.GroupSay, sessiontools.GroupPass:
 		var say groupSayInput
 		if json.Unmarshal(raw, &say) != nil {

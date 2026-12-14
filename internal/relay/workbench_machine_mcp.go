@@ -193,7 +193,6 @@ func (a *App) workbenchUpdateMachine(ctx context.Context, owner, credential stri
 			var f struct {
 				MachineID     string   `json:"machineId"`
 				Mode          string   `json:"mode"`
-				Legacy        bool     `json:"legacy"`
 				ScheduleRunID string   `json:"scheduleRunId"`
 				WindowID      string   `json:"windowId"`
 				Target        string   `json:"target"`
@@ -233,21 +232,12 @@ func (a *App) workbenchUpdateMachine(ctx context.Context, owner, credential stri
 				return nil, errors.New("machine_offline")
 			}
 			if m.UpgradePendingTarget == "" || a.manualTargetFor(f.MachineID) != f.Target {
-				if f.Legacy {
-					if m.UpgradePendingTarget == "" {
-						return map[string]any{"status": "no_update_pending"}, nil
-					}
-					return map[string]any{"status": "changed_since_preview"}, nil
-				}
-				return map[string]any{"status": "preview_stale", "legacyCode": "changed_since_preview"}, nil
+				return map[string]any{"status": "preview_stale"}, nil
 			}
 			res := a.startMachineUpgradeTracked(owner, f.MachineID, true, workbenchOrigin(ctx, credential), &upgradeExpect{Target: f.Target, Sessions: f.Sessions, PendingStarts: f.PendingStarts}, key, credential)
 			switch {
 			case res.Changed:
-				if f.Legacy {
-					return map[string]any{"status": "changed_since_preview"}, nil
-				}
-				return map[string]any{"status": "preview_stale", "legacyCode": "changed_since_preview"}, nil
+				return map[string]any{"status": "preview_stale"}, nil
 			case res.Unknown:
 				return map[string]any{"status": "result_unknown", "runId": res.RunID, "target": res.Target}, nil
 			case res.Code == 0:
@@ -282,14 +272,25 @@ func (a *App) workbenchUpdateMachine(ctx context.Context, owner, credential stri
 	mode := args.Mode
 	if mode == "" {
 		mode = "now"
+		if m.UpdateState == "busy" {
+			mode = "when_idle"
+		}
+	}
+	if mode == "now" || mode == "when_idle" {
+		if !m.UpgradeBlockersKnown || m.UpdateUnavailable == "activity_unknown" {
+			return nil, errors.New("request_unavailable")
+		}
+		if mode == "now" && m.UpdateState == "busy" {
+			return nil, errors.New("preview_stale")
+		}
 	}
 	if mode == "skip" {
 		window := a.upgradeScheduler.activeUpdateWindow(m.ID)
-		if m.UpdateState != "window" || window.id == "" || window.target != target || !a.sessions.now().Before(window.until) {
+		if m.UpdateWindowUntil == nil || window.id == "" || window.target != target || !a.sessions.now().Before(window.until) {
 			return nil, errors.New("preview_stale")
 		}
 		preview := map[string]any{
-			"mode": mode, "state": "window", "windowUntil": window.until,
+			"mode": mode, "state": m.UpdateState, "windowUntil": window.until,
 			"machine":  map[string]any{"id": m.ID, "name": machineName(m), "currentVersion": m.DaemonVersion, "targetVersion": target},
 			"sessions": []any{}, "effect": "Release waiting messages without installing now. The computer will look for another quiet moment later.",
 		}
@@ -368,7 +369,7 @@ func (a *App) workbenchUpdateMachine(ctx context.Context, owner, credential stri
 			return nil, errors.New("nothing_scheduled")
 		}
 	}
-	return a.issueWorkbenchPreview(ctx, owner, credential, wbUpdateMachine, map[string]any{"machineId": m.ID, "target": target, "sessions": running, "pendingStarts": a.upgradeScheduler.pendingStarts(m.ID), "mode": mode, "scheduleRunId": scheduledRunID, "legacy": args.Mode == ""}, preview)
+	return a.issueWorkbenchPreview(ctx, owner, credential, wbUpdateMachine, map[string]any{"machineId": m.ID, "target": target, "sessions": running, "pendingStarts": a.upgradeScheduler.pendingStarts(m.ID), "mode": mode, "scheduleRunId": scheduledRunID}, preview)
 }
 
 func machineName(m Machine) string {

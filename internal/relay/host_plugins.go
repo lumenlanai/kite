@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"sync"
 
@@ -455,6 +456,20 @@ type installedMCPTool struct {
 	policy           ext.ToolPolicy
 }
 
+var toolBusinessCode = regexp.MustCompile("^[a-z][a-z0-9_]{1,63}$")
+
+type pluginToolError struct {
+	error
+	normalized error
+}
+
+func (e pluginToolError) Unwrap() []error {
+	if e.normalized != nil {
+		return []error{e.normalized, e.error}
+	}
+	return []error{e.error}
+}
+
 func (a *App) registerPluginTools(p ext.RelayPlugin) {
 	policy, hasPolicy := p.(ext.ToolPolicy)
 	if hasPolicy {
@@ -476,12 +491,23 @@ func (a *App) registerPluginTools(p ext.RelayPlugin) {
 			if tool.Scope.UnrestrictedMachines {
 				panic("relay: gated tool " + tool.Def.Name + " sets ToolScope.UnrestrictedMachines")
 			}
-		} else if handle != nil && tool.Scope.UnrestrictedMachines {
+		}
+		if handle != nil {
 			handle = func(ctx context.Context, call ext.ToolCall) (ext.ToolResult, error) {
-				if len(call.Caller.Machines) != 0 || call.Caller.MachineMode == machineModeExhausted {
+				if tool.Gate == ext.ToolGateScope && tool.Scope.UnrestrictedMachines &&
+					(len(call.Caller.Machines) != 0 || call.Caller.MachineMode == machineModeExhausted) {
 					return nil, beforeToolEffect(errors.New("machine_scope_denied"))
 				}
-				return tool.Handle(ctx, call)
+				result, err := tool.Handle(ctx, call)
+				if err == nil {
+					return result, nil
+				}
+				failure := pluginToolError{error: err}
+				var hinted *ext.HintedError
+				if !errors.As(err, &hinted) && len(toolArgumentDetail(err)) == 0 && toolBusinessCode.MatchString(err.Error()) {
+					failure.normalized = ext.NewHintedError(err.Error(), "")
+				}
+				return result, failure
 			}
 		}
 		a.registerPluginTool(p.Name(), installedMCPTool{
@@ -504,8 +530,9 @@ func (a *App) registerPluginTool(provider string, tool installedMCPTool) {
 		panic("duplicate contributed MCP tool: " + name)
 	}
 	if tool.Conversation {
-		if tool.Gate != ext.ToolGateMember || tool.Tool.Annotations == nil || !tool.Tool.Annotations.ReadOnlyHint {
-			panic("relay: conversation tool must be a read-only member tool: " + name)
+		if tool.Gate == ext.ToolGateOperator || tool.Gate == ext.ToolGateMember &&
+			(tool.Tool.Annotations == nil || !tool.Tool.Annotations.ReadOnlyHint) {
+			panic("relay: conversation tool must be scope-gated or a read-only member tool: " + name)
 		}
 		if daemonConversationToolNames()[name] {
 			panic("relay: conversation tool collides with a built-in daemon tool: " + name)

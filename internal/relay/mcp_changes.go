@@ -104,7 +104,7 @@ func (a *App) mcpManagementCall(ctx context.Context, who mcpCaller, method strin
 		if session, found := a.sessions.Get(who.session); found {
 			machine = session.MachineID
 		}
-		result, denied := a.mcpServicesCall(ctx, mcpSessionIdentity{member: who.member, attended: who.attended, en: who.en, via: who.via}, machine, who.session, raw)
+		result, denied := a.mcpServicesCall(ctx, mcpSessionIdentity{member: who.member, attended: who.attended, en: who.en, via: who.via, asker: who.asker}, machine, who.session, raw)
 		if denied != nil {
 			return gin.H{"content": []gin.H{{"type": "text", "text": denied.Next}}, "isError": true, "structuredContent": denied}, nil
 		}
@@ -143,6 +143,9 @@ func mcpManagementError(err error, method string, en bool) (code, next string, d
 	switch code {
 	case "ops_not_allowed", "ops_policy_invalid", "ops_policy_forbidden", "ops_policy_stale":
 		next = agenttext.T(locale, "ops.error."+code, nil)
+	}
+	if code == "mcp_input_invalid" && method == sessiontools.ListOpsResources {
+		next = agenttext.T(locale, "ops.error.mcp_input_invalid", nil)
 	}
 	if code == "mcp_members_too_many" {
 		next = agenttext.T(locale, "mcp.error.mcp_members_too_many", nil)

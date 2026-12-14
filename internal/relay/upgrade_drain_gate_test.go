@@ -307,11 +307,20 @@ func TestUpgradeWaitsForBackgroundShellsAndComposing(t *testing.T) {
 			if act := a.machineActivity(context.Background(), m); act.working != 1 {
 				t.Fatalf("hold absent from waiting count: %+v", act)
 			}
-			if kind == "manual" {
-				if r := a.startMachineUpgrade("userA", "m-hold", true, auditOrigin{}, nil); r.Code != 0 {
-					t.Fatalf("manual hold: %+v", r)
+			if kind == "manual" || kind == "composing" {
+				router := coreLifecycleRouter(a, Identity{Actor: "userA", Kind: credentialWeb})
+				result := lifecycleRequest(router, http.MethodPost, "/v1/machines/m-hold/upgrade", nil)
+				if result.Code != http.StatusConflict || !strings.Contains(result.Body.String(), "update_requires_new_preview") ||
+					a.hasOpenUpgradeShutdown("m-hold") {
+					t.Fatalf("legacy upgrade during %s: %d %s", kind, result.Code, result.Body.String())
 				}
-			} else if kind == "shells" {
+				for _, frame := range collectDaemonFrames(dc) {
+					if frame.Type == wire.TypeDaemonUpgrade {
+						t.Fatal("legacy upgrade dispatched during active work")
+					}
+				}
+			}
+			if kind == "manual" || kind == "shells" {
 				a.handleDaemonFrame("m-hold", mustFrame(t, wire.TypeSessionShells, wire.SessionShells{SessionID: "s-hold", Shells: 0}))
 			} else {
 				d, err := a.deliveries.putDraft(context.Background(), "userA", "s-hold", sessionDraft{}, 1)
@@ -531,7 +540,7 @@ func TestUpdateWindowExpiresReleasesAndCoolsDown(t *testing.T) {
 					t.Fatal(err)
 				}
 				m := status.(map[string]any)
-				if m["state"] != "window" || m["windowUntil"] == nil || !slices.Equal(m["actions"].([]string), []string{"now", "skip"}) {
+				if m["state"] != "busy" || m["windowUntil"] == nil || !slices.Equal(m["actions"].([]string), []string{"when_idle"}) {
 					t.Fatalf("window status: %+v", m)
 				}
 				p, err := a.workbenchMachineToolCall(ctx, windowOwner, "user", sessiontools.PreviewMachineUpdate, json.RawMessage(`{"machineId":"M1","mode":"skip"}`))

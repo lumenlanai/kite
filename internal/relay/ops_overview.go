@@ -158,15 +158,17 @@ func (a *App) probeOpsConnection(ctx context.Context, member string, svc mcpServ
 	if tool := entry.Standard["resources"]; tool != "" {
 		group.Go(func() {
 			raw, err := call(tool)
-			resources := wire.OpsResources{Status: opsBlockStatus(err), Rows: []wire.OpsResource{}, FetchedAt: now.UTC().Format(time.RFC3339)}
-			if err == nil {
-				if json.Unmarshal(raw, &resources) != nil {
-					resources.Status = "unreachable"
-				}
+			resources := wire.OpsResources{Rows: []wire.OpsResource{}, FetchedAt: now.UTC().Format(time.RFC3339)}
+			if err == nil && json.Unmarshal(raw, &resources) != nil {
+				err = errMCPBadResponse
 			}
-			if resources.Status == "unreachable" && len(resources.Kinds) == 0 && old.connection.Resources != nil {
-				resources = *old.connection.Resources
-				resources.Status = "unreachable"
+			resources.Code = ""
+			if err != nil {
+				if old.connection.Resources != nil {
+					resources = *old.connection.Resources
+				}
+				resources.Status = opsBlockStatus(err)
+				resources.Code = opsFailureCode(err)
 			}
 			view.Resources = &resources
 		})
@@ -296,12 +298,14 @@ func deriveHealth(svc mcpService, binding mcpBinding, view wire.OpsConnection, p
 		view.Billing.Balance.Currency == view.Billing.Forecast.Currency && view.Billing.Balance.AmountMinor <= view.Billing.Forecast.AmountMinor {
 		return "balance_low", ""
 	}
-	if view.Billing != nil && view.Billing.Status == "permission_denied" ||
-		view.Resources != nil && view.Resources.Status == "permission_denied" {
+	if view.Resources != nil && view.Resources.Status == "permission_denied" {
 		return "partial", "ops_permission_denied"
 	}
-	if view.Resources != nil && len(view.Resources.Kinds) != 0 && view.Resources.Status == "unreachable" {
-		return "partial", ""
+	if view.Resources != nil && view.Resources.Status == "unreachable" {
+		return "partial", view.Resources.Code
+	}
+	if view.Billing != nil && view.Billing.Status == "permission_denied" {
+		return "partial", "ops_permission_denied"
 	}
 	return "ok", ""
 }
@@ -339,7 +343,7 @@ func (a *App) visibleOpsConnection(ctx context.Context, member, id string) (mcpS
 
 func (a *App) opsResources(ctx context.Context, member, id, kind, cursor string, who *mcpCaller) (wire.OpsResources, error) {
 	var view wire.OpsResources
-	svc, _, entry, err := a.visibleOpsConnection(ctx, member, id)
+	svc, binding, entry, err := a.visibleOpsConnection(ctx, member, id)
 	if err != nil {
 		return view, err
 	}
@@ -353,7 +357,7 @@ func (a *App) opsResources(ctx context.Context, member, id, kind, cursor string,
 	raw, _ := json.Marshal(args)
 	if a.opsReadDenied(ctx, who, svc, "kite_list_ops_resources", raw) {
 		return wire.OpsResources{
-			Status: "permission_denied", Rows: []wire.OpsResource{},
+			Status: "permission_denied", Code: "ops_permission_denied", Rows: []wire.OpsResource{},
 			Name: svc.DisplayName, Policy: &svc.Policy, Access: "not_allowed",
 		}, nil
 	}
@@ -381,7 +385,11 @@ func (a *App) opsResources(ctx context.Context, member, id, kind, cursor string,
 		return view, err
 	}
 	if executionErr != nil {
-		return wire.OpsResources{Status: opsBlockStatus(executionErr), Rows: []wire.OpsResource{}}, nil
+		code := opsFailureCode(executionErr)
+		if errors.Is(executionErr, opsconn.ErrInput) {
+			return view, mcpFailure(code, opsInputField(executionErr))
+		}
+		return wire.OpsResources{Status: opsBlockStatus(executionErr), Code: code, Rows: []wire.OpsResource{}}, nil
 	}
 	var wrapped struct {
 		Structured json.RawMessage `json:"structuredContent"`
@@ -389,7 +397,25 @@ func (a *App) opsResources(ctx context.Context, member, id, kind, cursor string,
 	if json.Unmarshal(result, &wrapped) != nil || json.Unmarshal(wrapped.Structured, &view) != nil {
 		return view, errMCPBadResponse
 	}
-	return view, a.linkOpsServers(ctx, member, id, view.Rows)
+	view.Code = ""
+	if err := a.linkOpsServers(ctx, member, id, view.Rows); err != nil {
+		return view, err
+	}
+	if kind == "" && cursor == "" && view.Status == "ok" {
+		key := opsOverviewKey{member: member, service: svc.ID, serviceRev: svc.UpdatedAt, bindingRev: binding.UpdatedAt}
+		cache := &a.mcp.overview
+		cache.mu.Lock()
+		if old, found := cache.rows[key]; found && old.connection.Health == "partial" && old.connection.Resources != nil &&
+			(old.connection.Resources.Status == "unreachable" || old.connection.Resources.Status == "permission_denied") {
+			fresh := view
+			fresh.Rows = slices.Clone(view.Rows)
+			old.connection.Resources = &fresh
+			old.connection.Health, old.connection.HealthCode = deriveHealth(svc, binding, old.connection, nil, time.Now(), false)
+			cache.rows[key] = old
+		}
+		cache.mu.Unlock()
+	}
+	return view, nil
 }
 
 func (a *App) opsTestConnection(ctx context.Context, member, id string) (wire.OpsConnection, error) {

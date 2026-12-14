@@ -578,8 +578,10 @@ func (u *mcpUpstream) opsVendorCall(ctx context.Context, svc mcpService, member 
 	if !found {
 		return nil, opsconn.ErrUnknownTool
 	}
+	egress := svc.outboundFor(member, "call")
+	egress.tool = tool
 	if connector := opsconn.For(entry, func(req *http.Request) (*http.Response, error) {
-		return u.outbound.do(svc.outboundFor(member, "call"), req)
+		return u.outbound.do(egress, req)
 	}); connector != nil && (entry.Source != "official" || tool == "list_runners") {
 		return connector.Call(ctx, credential.Ops, tool, args, callID)
 	}

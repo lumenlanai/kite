@@ -50,6 +50,7 @@ const CODE_KEYS: Record<string, MessageKey> = {
   machine_offline: 'dev.update.err.offline',
   no_update_pending: 'dev.update.err.current',
   update_unavailable: 'dev.update.err.unavailable',
+  preview_stale: 'dev.update.dlg.stale',
   nothing_scheduled: 'dev.update.err.nothingScheduled',
   update_in_progress: 'dev.update.err.updateInProgress',
   not_owner: 'dev.update.err.notOwner',
@@ -58,7 +59,7 @@ const CODE_KEYS: Record<string, MessageKey> = {
   demo_denied: 'dev.update.err.demo',
 }
 /** 预览已变 / 确认票失效：不是故障，重新看一眼就行。 */
-const isStaleCode = (code: string) => code === 'preview_stale' || code === 'invalid_confirmation' || code === 'changed_since_preview'
+const isStaleCode = (code: string) => code === 'preview_stale' || code === 'invalid_confirmation'
 
 export function machineUpdateErrorMessage(code: string): string {
   const key = CODE_KEYS[code]
@@ -86,7 +87,13 @@ export async function previewMachineUpdate(id: string, mode: MachineUpdateMode):
   } catch {
     throw new MachineUpdateError('', 0, t('dev.update.err.generic'))
   }
-  if (!resp.ok) throw await failure(resp)
+  if (!resp.ok) {
+    const err = await failure(resp)
+    if (err.code === 'request_unavailable' && (mode === 'now' || mode === 'when_idle')) {
+      throw new MachineUpdateError(err.code, err.status, t('dev.update.manual.unknown'))
+    }
+    throw err
+  }
   const body = (await resp.json()) as MachineUpdatePreview
   return { ...body, sessions: body.sessions ?? [], activeRemoteCommands: body.activeRemoteCommands ?? [] }
 }
@@ -128,7 +135,7 @@ async function send(id: string, confirmationToken: string): Promise<MachineUpdat
     case 'scheduled': return { kind: 'scheduled', runId: body.runId, until: body.until }
     case 'schedule_cancelled': return { kind: 'cancelled' }
     case 'window_skipped': return { kind: 'skipped' }
-    case 'preview_stale': case 'changed_since_preview': return { kind: 'stale' }
+    case 'preview_stale': return { kind: 'stale' }
     case 'no_update_pending': return { kind: 'current' }
     case 'result_unknown': return { kind: 'unknown' }
   }

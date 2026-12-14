@@ -82,7 +82,7 @@ const props = defineProps<{
    */
   sessionFile?: { sessionId: string; fileRef: string; size: number }
   /**
-   * 群文件来源（纪要、截断发言的全文）：按路径 + 版本取正文，其余渲染一字不改。
+   * 群文件来源（纪要、截断发言的全文）：按路径和版本取正文，Markdown 使用文档版式。
    * 与临时文件一样不可编辑：群文件只增不改，改了就是新的一版，由成员写入，不在这里改。
    */
   groupFile?: GroupFileRef
@@ -751,7 +751,7 @@ onBeforeUnmount(() => { ++loadGeneration; revokePreviewUrl() })
         @keydown="onEditorKeydown"
       ></textarea>
       <component :is="richView" v-else-if="csvTable" v-bind="richProps" @failed="onViewFailed" />
-      <MarkdownRenderer v-else-if="isMarkdown" :text="content" :resolve-local-image="resolveLocalImage" class="fp-md" />
+      <MarkdownRenderer v-else-if="isMarkdown" :text="content" :variant="groupFile ? 'doc' : 'chat'" :resolve-local-image="resolveLocalImage" class="fp-md" />
       <!-- 代码 / 纯文本：高亮 HTML 已转义（escapeHtml / hljs 输出），v-html 安全。 -->
       <pre v-else class="fp-code"><code v-html="highlighted"></code></pre>
     </div>

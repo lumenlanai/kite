@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 运维页：左栏是已连接的服务，右侧是选中那家的费用 / 资源 / 操作记录；「全部」看各家合计与全部操作记录。
-// 区块只按连接器目录声明的 provides 出现（前端没有任何按厂商分支）。整页高度固定，只有表格体滚动（往下滚到底再取下一页）；
+// 区块按连接器目录声明的 provides 出现。整页高度固定，只有表格体滚动（往下滚到底再取下一页）；
 // 提示一律浮层，不往文档流里插条幅。
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -39,12 +39,16 @@ const dock = useTerminalDockStore()
 const conns = ref<OpsConnection[]>([])
 const catalog = ref<OpsCatalogEntry[]>([])
 const phase = ref<'loading' | 'ready' | 'failed'>('loading')
-async function load(refresh = false) {
+async function load(refresh = false, connectedCatalog?: string) {
   try {
     const [c, cat] = await Promise.all([opsApi.overview({ refresh }), catalog.value.length ? Promise.resolve(catalog.value) : opsApi.catalog()])
     conns.value = c
     catalog.value = cat
     phase.value = 'ready'
+    if (connectedCatalog && c.some((item) => item.catalogId === connectedCatalog &&
+      (item.resources?.status === 'unreachable' || item.resources?.status === 'permission_denied'))) {
+      toast(t('ops.line.boundResourcesUnavailable'))
+    }
   } catch {
     if (phase.value !== 'ready') phase.value = 'failed'
   }
@@ -199,6 +203,13 @@ const needsYouLine: Record<string, MessageKey> = {
 const healthLine = computed(() => {
   const c = cur.value
   if (!c || c.health === 'ok') return null
+  if (c.health === 'partial' && (c.resources?.status === 'unreachable' || c.resources?.status === 'permission_denied')) {
+    return {
+      msg: t(c.resources.status === 'permission_denied' ? 'ops.line.resourcePermission' : 'ops.line.resourcesUnavailable'),
+      action: t('ops.line.retry'),
+      run: () => void retryResources(c),
+    }
+  }
   const name = c.name
   const dayN = days(c.expiresAt)
   const text: Record<string, [string, string, () => void]> = {
@@ -217,6 +228,29 @@ const healthLine = computed(() => {
   const [msg, action, run] = text[opsConnectionIssue(c.health, c.healthCode)] ?? ['', '', () => {}]
   return { msg, action, run }
 })
+let retryingResources = false
+async function retryResources(c: OpsConnection) {
+  if (retryingResources) return
+  retryingResources = true
+  try {
+    const page = await opsApi.resources(c.serviceId)
+    if (cur.value !== c) return
+    if (page.status !== 'ok') {
+      toastError(t(page.status === 'permission_denied' ? 'ops.line.resourcePermission' : 'ops.line.resourcesUnavailable'))
+      return
+    }
+    const billingDenied = c.billing?.status === 'permission_denied'
+    const updated: OpsConnection = {
+      ...c, resources: page, health: billingDenied ? 'partial' : 'ok', healthCode: billingDenied ? 'ops_permission_denied' : undefined,
+    }
+    conns.value = conns.value.map((item) => item.serviceId === c.serviceId ? updated : item)
+    if (!kindFilter.value) seedResources(updated)
+  } catch (e) {
+    toastError(opsErrorText(e))
+  } finally {
+    retryingResources = false
+  }
+}
 const accountLine = (c: OpsConnection) => [c.account, c.scope === 'user' ? t('ops.scope.user') : t('ops.scope.team'), c.egress ? t('ops.via', { name: c.egress.machineName }) : t('ops.viaKite')].filter(Boolean).join(' · ')
 
 // ── 添加服务 ──
@@ -266,7 +300,7 @@ watch([pendingConnect, phase], ([p, ph]) => {
   routeConnect(p.id, p.card)
 }, { immediate: true })
 function onConnected(catalogId: string) {
-  void load(true)
+  void load(true, catalogId)
   if (!catalogId || !fromCard.value) return
   toast(t('ops.add.toast.askerTold'))
   fromCard.value = ''
@@ -350,6 +384,17 @@ const releaseRow = ref<OpsResource | null>(null)
 const pending = ref<{ call: OpsCallView; busy: boolean } | null>(null)
 // 目录里的写入工具按「动作_类型」命名：开 / 关机是 start_server / stop_server，删除是 delete_<类型>。
 const toolFor = (a: OpsResourceAction, kind: string) => (a === 'start' || a === 'stop' ? `${a}_server` : `delete_${kind}`)
+function reportOutcome(call: OpsCallView | undefined, success: string) {
+  if (call?.status === 'succeeded') {
+    toast(success)
+    void load(true)
+    if (tab.value === 'resources' && cur.value?.serviceId === call.serviceId && call.tool === 'delete_domain') void refreshTable()
+  } else if (call?.status === 'running' || call?.status === 'confirmed' || call?.status === 'rejected' && !call.code) {
+    toast(t(resultKey(call.status)))
+  } else {
+    toastError(opsErrorText(new OpsApiError(call?.code ?? (call ? 'ops_call_settled' : 'ops_outcome_unknown'))))
+  }
+}
 async function act(r: OpsResource, a: OpsResourceAction) {
   const c = cur.value
   if (!c) return
@@ -361,13 +406,17 @@ async function act(r: OpsResource, a: OpsResourceAction) {
     releaseRow.value = r
     return
   }
+  const postmarkDelete = c.catalogId === 'postmark' && r.kind === 'mail_domain' && a === 'delete'
+  const domainId = Number(r.id)
+  if (postmarkDelete && (!/^\d+$/.test(r.id) || !Number.isSafeInteger(domainId) || domainId <= 0 || !r.name.trim())) {
+    toastError(t('ops.act.invalidDomain'))
+    return
+  }
   try {
-    const got = await opsApi.callTool({ serviceId: c.serviceId, tool: toolFor(a, r.kind), arguments: c.catalogId === 'volcengine' ? { instanceId: r.id, region: r.region } : { id: r.id, kind: r.kind }, idempotencyKey: newKey() })
-    if (got.status === 'needs_confirmation') pending.value = { call: got.call, busy: false }
-    else {
-      toast(t('ops.act.sent', { act: t(actionKey(a)), name: r.name }))
-      void load(true)
-    }
+    const args = postmarkDelete ? { domainId } : c.catalogId === 'volcengine' ? { instanceId: r.id, region: r.region } : { id: r.id, kind: r.kind }
+    const got = await opsApi.callTool({ serviceId: c.serviceId, tool: postmarkDelete ? 'delete_domain' : toolFor(a, r.kind), arguments: args, idempotencyKey: newKey() })
+    if (got?.status === 'needs_confirmation' && got.call?.status === 'awaiting_confirmation') pending.value = { call: got.call, busy: false }
+    else reportOutcome(got?.call, t('ops.act.sent', { act: t(actionKey(a)), name: r.name }))
   } catch (e) {
     toastError(opsErrorText(e))
   }
@@ -377,22 +426,26 @@ const pendingLines = computed(() => {
   const pv = pending.value?.call.preview
   const q = pv?.quote
   const price = q ? [`${opsMoney(q.unit)}${t(`ops.per.${q.per}` as MessageKey)}${q.monthlyEstimate ? ` · ${t('decision.ops.monthly', { amount: opsMoney(q.monthlyEstimate) })}` : ''}`, ...(q.bandwidth && q.bandwidthPer === 'GB' ? [t('ops.quote.traffic', { price: opsMoney(q.bandwidth) })] : [])] : []
-  return [...price, ...(pv?.lines ?? []).map(lt)]
+  const deletes = (pv?.deletes ?? []).map((item) => {
+    if (item.kind === 'mail_domain') return t('ops.act.deleteDomain', { name: item.name })
+    if (item.kind === 'dns_record') return t('ops.act.deleteDNSRecord', { name: item.name, detail: lt(item.detail) })
+    return [item.name, lt(item.detail)].filter(Boolean).join(' · ')
+  })
+  return [...price, ...(pv?.lines ?? []).map(lt), ...deletes]
 })
 async function confirmPending(yes: boolean) {
   const p = pending.value
-  if (!p) return
+  if (!p || p.busy) return
   if (!yes) {
     pending.value = null
-    void opsApi.reject(p.call.callId).catch(() => {})
+    void opsApi.reject(p.call.callId).catch((e) => toastError(opsErrorText(e)))
     return
   }
   p.busy = true
   try {
-    await opsApi.confirm(p.call.callId, p.call.preview?.previewHash ?? '')
-    toast(t('ops.act.confirmed'))
+    const reply = await opsApi.confirm(p.call.callId, p.call.preview?.previewHash ?? '')
+    reportOutcome(reply?.call, t('ops.act.confirmed'))
     pending.value = null
-    void load(true)
   } catch (e) {
     p.busy = false
     pending.value = null
@@ -600,7 +653,7 @@ const title = computed(() => t(OPS_NAV_KEY))
       :open="!!pending"
       :title="pending ? lt(pending.call.preview?.summary) || pending.call.toolLabel : ''"
       :lines="pendingLines"
-      :confirm-label="t('ops.act.confirmBtn')"
+      :confirm-label="t(pending?.busy ? 'ops.act.confirming' : 'ops.act.confirmBtn')"
       :busy="pending?.busy"
       :danger="pending?.call.risk === 'delete'"
       @confirm="confirmPending(true)"

@@ -15,6 +15,7 @@ export interface Pill {
 export const agentName = (m: Pick<GroupMemberView, 'agent' | 'vendor'>) => agentDisplayOf(m.agent) ?? agentDisplayOf(m.vendor) ?? m.agent
 export const isJoining = (m: GroupMemberView) => m.joinState === 'starting' || m.state === 'joining'
 export const isJoinFailed = (m: GroupMemberView) => m.joinState === 'failed' || m.state === 'join_failed'
+export const isChoosingNickname = (m: GroupMemberView) => m.kind === 'agent' && !isJoining(m) && !isJoinFailed(m) && !m.name
 
 /** 外部成员（只有加了真人的版本才会出现）：没有对话，不显示投递状态。 */
 export const isHuman = (m: Pick<GroupMemberView, 'kind'>) => m.kind === 'human'
@@ -39,13 +40,15 @@ export function memberRing(m: GroupMemberView): Ring {
 export const topicClosed = (topic: GroupTopicView | undefined) => !topic || topic.state === 'ending' || topic.state === 'ended'
 
 /**
- * 成员状态胶囊，判断顺序按这个顺序：入群中 → 没开起来 → 在写纪要 → （话题收尾后不显示）→ 已暂停 → 在想 / 排队中 / 没送到 / 跳过 / 已读。
+ * 成员状态胶囊，判断顺序按这个顺序：入群中 → 没开起来 → 取昵称 → 在写纪要 → （话题收尾后不显示）→ 已暂停 → 在想 / 排队中 / 没送到 / 跳过 / 已读。
  * 入群中、没开起来任何时候都显示；话题收尾（写纪要、已结束）时只有执笔的那位显示「在写纪要」。
  */
 export function memberPill(m: GroupMemberView, topic: GroupTopicView | undefined): Pill | null {
   if (hasNoSession(m)) return null
   if (isJoining(m)) return { text: g('groups.member.joining'), cls: 'thinking' }
   if (isJoinFailed(m)) return { text: g('groups.member.joinFailed'), cls: 'failed' }
+  if (isChoosingNickname(m)) return { text: g('groups.member.choosingNickname'), cls: 'thinking' }
+  if (m.ended) return null
   if (topic?.state === 'ending') return m.memberId === topic.writerMemberId || m.state === 'writing_minutes' ? { text: g('groups.member.writingMinutes'), cls: 'thinking' } : null
   if (!topic || topic.state === 'ended') return null
   if (topic.state === 'paused' && m.state !== 'thinking') return { text: g('groups.member.paused'), cls: 'paused' }
@@ -109,7 +112,9 @@ export function systemText(m: GroupMessageView, grp: GroupView, nameOf: (memberI
   const meta = m.meta ?? {}
   const you = g('groups.msg.you')
   const topic = grp.topic
-  const member = nameOf(meta.memberId ?? meta.member ?? m.authorMemberId ?? '') || meta.name || ''
+  const memberId = meta.memberId ?? meta.member ?? m.authorMemberId
+  const member = nameOf(memberId ?? '') || meta.name || ''
+  if (memberId && !member && ['joined', 'nominate', 'left', 'minutes_writer', 'invite_allowed'].includes(m.text)) return ''
   const role = meta.role ?? ''
   switch (m.text) {
     case 'topic_start': return g('groups.sys.topicStart', { who: you, topic: meta.title ?? topic?.title ?? '' })

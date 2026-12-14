@@ -19,7 +19,7 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
-// 终端排队的「强制送达」让智能体处理它自己的排队。Claude 先把钩子待取的消息放进终端排队，再按 ESC。
+// 终端排队的「强制送达」让智能体处理它自己的排队。Claude 分支由 daemon 先把钩子待取的消息放进 Claude 的排队，再按一次立即发送键（Ctrl+X Ctrl+S）。
 //
 // 这里发送控制输入，轮次和阶段由 daemon 上报（T2、T3）。对需要打断标记的厂商，
 // 随后那次 cancelled 结束会保留排队条的自动送出模式（T4，stagedOnTurnDone）。
@@ -152,14 +152,6 @@ func (a *App) sendQueueForceInput(ctx context.Context, actor string, s Session) 
 	input := escB64
 	claude := vendor == "claude-code"
 	if claude {
-		// 支持新能力时，daemon 先把钩子待取的消息放进终端排队，再按一次 ESC。
-		if a.hub.DaemonSupportsClaudeForceEsc(s.MachineID) {
-			if err := a.forceManagedQueue(ctx, actor, s, escB64); err != nil {
-				return res, err
-			}
-			return queueForceResult{Status: "sent", Queued: queued}, nil
-		}
-		// 兼容旧 daemon 的原生立即发送。它可在同一轮内提交，轮末为 completed，不打标记。
 		info, _ := a.reportedAgentInfo(s.MachineID, vendor)
 		lock, _ := agents.Lookup(vendor)
 		behind, known := agentVersionBehind(lock, info.Version, claudeQueueForceMinVersion)
@@ -169,6 +161,13 @@ func (a *App) sendQueueForceInput(ctx context.Context, actor string, s Session) 
 		if behind {
 			return res, errors.New(claudeQueueForceUpgrade)
 		}
+		if a.hub.DaemonSupportsClaudeForceEsc(s.MachineID) {
+			if err := a.forceManagedQueue(ctx, actor, s, escB64); err != nil {
+				return res, err
+			}
+			return queueForceResult{Status: "sent", Queued: queued}, nil
+		}
+		// 兼容旧 daemon 的原生立即发送。它可在同一轮内提交，轮末为 completed，不打标记。
 		input = base64.StdEncoding.EncodeToString([]byte(wire.ClaudeSendNowKeys))
 	} else {
 		// 标记先于按键落下：智能体报来的 cancelled 结束可能先于这里返回。

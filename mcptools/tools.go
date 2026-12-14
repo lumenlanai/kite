@@ -85,7 +85,7 @@ func AgentTools() []Tool {
 			t.Description = agenttext.T(agenttext.ZH, "dispatch.tool.peak_hours", nil) + agenttext.T(agenttext.ZH, "session.tool.standalone", nil) + "对话（工具里叫 session）：Every new conversation belongs to a session. The successful result includes actionId: a standalone conversation creates a session without a codename; a host dispatch keeps the existing session. Use rename_action(asCodename=true) to add a codename, including to an ended undeleted session. Preview one concurrent conversation slot and remaining quota. Only after explicit user agreement call again with confirmationToken alone. Confirmation is idempotent. " +
 				"goal says in one plain sentence what the new conversation is for (shown to the user next to it); ref is an optional external reference such as a plan item id. " +
 				"The conversation is recorded as dispatched by you, so the user sees it under the work agents are doing, and wait_events can wake you when it finishes, stops to wait for someone, or ends. " +
-				"If you are not waiting for it when that happens, Kite types a short reminder (labelled as coming from Kite, not the user) into your own terminal once you are idle; set notifyDispatcher=false to turn that off for this conversation. " +
+				"If you are not waiting for those events or a member's review submission, Kite sends a reminder to your interactive conversation once you are idle, including Antigravity over ACP. Set notifyDispatcher=false to turn off this conversation's reminders. " +
 				"model is optional: pick a value from modelOptions of list_action_options for that machine and agent (use it exactly as listed); leave it out for the agent's own default. " +
 				"A model that is not listed is rejected (invalid_model) and a machine whose Kite is too old to honour it is rejected too (model_upgrade_required) - the model is never silently replaced by the default. " +
 				"effort (thinking depth) is optional too: pick a value from the companion list in effortOptions of list_action_options for that machine and agent; when the row reports per-model choices, pick a model first and use effortOptions[].modelEfforts[model]. An empty list means that model has no adjustable depth. An effort that is not listed is rejected (effort_unsupported), and omitting a model where depth requires one is rejected (effort_requires_model); never silently replaced by the default. " +
@@ -321,7 +321,7 @@ func EffortSchema() map[string]any {
 
 // NotifyDispatcherSchema 是起会话的「有动静时提醒派发者」开关（默认 true）。
 func NotifyDispatcherSchema() map[string]any {
-	return map[string]any{"type": "boolean", "description": "派出的对话做完一轮、停下等人或结束时，你若没在等它，云鸢会在你空闲时往你的终端送一条标明来源的提醒。默认 true；false 关闭。"}
+	return map[string]any{"type": "boolean", "description": agenttext.T(agenttext.ZH, "session.schema.notify_dispatcher", nil) + " " + agenttext.T(agenttext.EN, "session.schema.notify_dispatcher", nil)}
 }
 
 // GoalSchema / RefSchema / RelaySchema 是起会话与输入新增参数的共用形状。

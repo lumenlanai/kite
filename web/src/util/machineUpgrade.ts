@@ -47,10 +47,10 @@ export function machineUpdateBadge(m: Pick<Machine, 'updateState' | 'updateUnava
   if (state === 'installing') return mk('installing', 'dev.update.badge.installing', 'dev.update.badge.installing', 'up-update-installing', null)
   // 离线、或不归你更新：能做的事只有等，徽标不引人去点。
   const act = mine && m.online
-  // 自动更新已暂停：对话在忙或空闲都只能由本人手动升级，弹框里仍可切「空闲时安装」。
-  // 「现在没有可以空闲等的对话」的 ready、还不知道对话情况的 unavailable/activity_unknown 也算：这台电脑同样只能手动升。
+  // 自动更新暂停时保留同一套安装条件。
   if (m.updateHeld && m.upgradePendingTarget && (state === 'ready' || state === 'busy' || state === 'idle' || (state === 'unavailable' && m.updateUnavailable === 'activity_unknown'))) {
-    return mk('held', 'dev.update.badge.held', 'dev.update.badge.held', 'up-update-busy', act ? 'now' : null)
+    const open = !act || state === 'unavailable' ? null : state === 'busy' ? 'when_idle' : 'now'
+    return mk('held', 'dev.update.badge.held', 'dev.update.badge.held', 'up-update-busy', open)
   }
   switch (state) {
     case 'window':

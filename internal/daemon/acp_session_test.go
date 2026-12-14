@@ -200,6 +200,8 @@ func TestACPCarrierGenericAgent(t *testing.T) {
 		{mode: "permission", vendor: "antigravity", argv: "acp", keyEnv: "GEMINI_API_KEY", resume: acpResumeSession | acpLoadSession, permission: "auto"},
 		{mode: "permission", vendor: "antigravity", argv: "acp", keyEnv: "GEMINI_API_KEY", resume: acpResumeSession | acpLoadSession, permission: wire.PermissionModeAttended},
 		{mode: "resume", vendor: "antigravity", argv: "acp", keyEnv: "GEMINI_API_KEY", resume: acpResumeSession | acpLoadSession},
+		{mode: "load", vendor: "antigravity", argv: "acp", keyEnv: "GEMINI_API_KEY", resume: acpResumeSession | acpLoadSession},
+		{mode: "no_resume", vendor: "antigravity", argv: "acp", keyEnv: "GEMINI_API_KEY", resume: acpResumeSession | acpLoadSession},
 		{mode: "resume", vendor: "grok", argv: "agent stdio", keyEnv: "XAI_API_KEY", resume: acpResumeSession | acpLoadSession},
 		{mode: "load", vendor: "kiro", argv: "acp", keyEnv: "KIRO_API_KEY", resume: acpLoadSession},
 		{mode: "load", vendor: "hermes", argv: "acp", keyEnv: "DEEPSEEK_API_KEY", resume: acpLoadSession},
@@ -277,6 +279,12 @@ func TestACPCarrierGenericAgent(t *testing.T) {
 			})
 			wantResumeMethod := map[string]string{"load": "session/load", "resume": "session/resume"}[mode]
 			nativeID := map[string]string{"load": "native", "resume": "native"}[mode]
+			if mode == "no_resume" {
+				if err := session.handshake(ctx, "native"); err == nil || !strings.Contains(err.Error(), "did not advertise") {
+					t.Fatalf("handshake without advertised resume: %v", err)
+				}
+				return
+			}
 			err = session.handshake(ctx, nativeID)
 			if wantErr != 0 {
 				var rpcErr *acp.Error
@@ -293,6 +301,12 @@ func TestACPCarrierGenericAgent(t *testing.T) {
 			}
 			if session.permissionUnapplied || session.resumeMethod != wantResumeMethod {
 				t.Fatalf("unexpected handshake settings: unapplied=%t, resume method=%q, want %q", session.permissionUnapplied, session.resumeMethod, wantResumeMethod)
+			}
+			if nativeID != "" {
+				saved, err := loadDSHState(dir)
+				if err != nil || saved.NativeID != nativeID || saved.ResumeMethod != wantResumeMethod {
+					t.Fatalf("saved handshake state = %+v, %v", saved, err)
+				}
 			}
 			switch mode {
 			case "tools":
@@ -696,7 +710,8 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 			if wantMethod == "" {
 				wantMethod = "session/new"
 			}
-			if req.Method != wantMethod || (mode == "authenticate" && !authed.Load()) {
+			if mode == "no_resume" || req.Method != wantMethod ||
+				(req.Method != "session/new" && params.SessionID != "native") || (mode == "authenticate" && !authed.Load()) {
 				return nil, &acp.Error{Code: -32603, Message: "unexpected session method: " + req.Method}
 			}
 			servers := params.MCPServers

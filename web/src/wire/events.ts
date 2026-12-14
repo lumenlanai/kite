@@ -590,7 +590,7 @@ export interface TermInput {
   via?: string
   /** 同上：卡编号。 */
   waitId?: string
-  /** 只由 relay 填：强制送达写出的 ESC（网页从不发）。 */
+  /** 只由 relay 填：强制送达标记（Claude daemon 据此按立即发送键，网页从不发）。 */
   intent?: typeof TERM_INPUT_INTENT_FORCE_QUEUED
 }
 
@@ -1564,6 +1564,7 @@ export interface MCPServicesDenied {
   window?: 'binding_minute' | 'user_minute' | 'user_day'
   retryAfterSec?: number
   code: string
+  field?: string
   service?: string
   tool?: string
   bindUrl?: string
@@ -4483,6 +4484,7 @@ export interface OpsKindCount {
 export interface OpsResources {
   kinds?: OpsKindCount[]
   status: OpsBlockStatus
+  code?: string
   total: number
   rows: OpsResource[]
   next?: string
@@ -4574,6 +4576,8 @@ export type GroupAuthorKind = 'owner' | 'member' | 'human' | 'system'
 export type GroupMemberKind = 'agent' | 'human' | 'bot'
 
 export interface GroupMemberView {
+  createdForGroup?: boolean
+  ended?: boolean
   /** kind=bot 时：这个成员是哪个自动化。 */
   botId?: string
   memberId: string

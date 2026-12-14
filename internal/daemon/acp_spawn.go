@@ -757,15 +757,15 @@ func (p *ProcSupervisor) acpResumableIDs() []string {
 	return out
 }
 
-// acpStateResumable 与关闭时的判定（closeLocked 的 closeResumable）同口径：关闭时成功落了 closedAt、nativeId、
-// 工作区，且该承载的续接不依赖运行时才知道的能力声明——内置托管的 ACP（DeepSeek）固定走 session/resume。
-// 第三方 ACP 的续接方式要握手时由对端声明，重启后无从核实，不报（宁漏不冒充）。
+// acpStateResumable checks the saved context. Third-party peers still need
+// to advertise a profile-approved method on the next handshake.
 func acpStateResumable(st dshStateDoc) bool {
 	if st.ClosedAt.IsZero() || st.NativeID == "" || st.Workspace == "" {
 		return false
 	}
 	row, ok := rowFor(st.vendorOrLegacy())
-	return ok && row.acp != nil && row.acp.startManaged != nil
+	return ok && row.acp != nil &&
+		(row.acp.startManaged != nil || st.ResumeMethod != "" || row.acp.resume != 0)
 }
 
 // resumeACP 用 relay 的 SessionResume 续接一个 ACP 会话：新建对象、新 runId，SessionStarted.RequestID 回显

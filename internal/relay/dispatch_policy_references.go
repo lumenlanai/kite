@@ -125,7 +125,7 @@ func (a *App) canonicalLaunchTier(ctx context.Context, owner string, in *actionL
 // MCP 错误文案可直接给用户看，内部定位信息只放 structuredContent。
 func mcpToolErrorResult(err error) map[string]any {
 	out := map[string]any{"isError": true, "content": []any{map[string]any{"type": "text", "text": mcpErrorText(err)}}}
-	if detail := toolArgumentDetail(err); len(detail) > 0 {
+	if detail := actionToolErrorDetail(err); len(detail) > 0 {
 		out["structuredContent"] = json.RawMessage(detail)
 	}
 	var renamed *sessiontools.RenamedToolError

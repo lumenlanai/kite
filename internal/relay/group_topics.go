@@ -75,11 +75,7 @@ func (a *App) groupControl(ctx context.Context, who groupCaller, id string, in g
 				}
 				g.Topic.State, g.Topic.PauseReason = "discussing", ""
 				groupSystem(tx, "resumed", nil)
-				for _, m := range g.Members {
-					if m.PendingReason != "" && !g.Asks[m.ID].open() && m.LeftAt == nil {
-						a.groupNewAsk(g, m, m.PendingReason, g.NextSeq-1)
-					}
-				}
+				a.groupAdvanceTurn(tx)
 			}
 		case "nominate":
 			if g.Topic.State != "discussing" {
@@ -89,8 +85,11 @@ func (a *App) groupControl(ctx context.Context, who groupCaller, id string, in g
 			if member.ID == "" || member.LeftAt != nil || member.Kind != "agent" || member.JoinState != "" {
 				return errGroupMemberRequired
 			}
+			if a.groupMemberEnded(member) {
+				return errGroupSession
+			}
 			groupSystem(tx, "nominate", map[string]string{"memberId": member.ID})
-			a.groupScheduleAfterMessage(tx, g.Messages[len(g.Messages)-1], []groupMember{member}, "nominate")
+			a.groupScheduleAfterMessage(tx, []groupMember{member}, "nominate")
 		default:
 			return errInvalidArguments
 		}
@@ -148,6 +147,9 @@ func (a *App) groupEndTopic(ctx context.Context, who groupCaller, id, writer, me
 		member := g.Members[memberID]
 		if writer != "owner" && (member.ID == "" || member.LeftAt != nil || member.Kind != "agent" || member.JoinState != "") {
 			return errGroupMemberRequired
+		}
+		if writer != "owner" && a.groupMemberEnded(member) {
+			return errGroupSession
 		}
 		g.RemoveStaged = append(g.RemoveStaged, groupWithdraw(tx, "ending")...)
 		for id, m := range g.Members {
@@ -225,6 +227,9 @@ func (a *App) groupSubmitMinutes(ctx context.Context, who groupCaller, id, topic
 		if err != nil {
 			return err
 		}
+		if member.Kind == "agent" && member.Name == "" {
+			return errGroupNicknameRequired
+		}
 		if topicID != "" && g.Topic.ID != topicID || g.Topic.State != "ending" {
 			return errGroupTopicNotOpen
 		}
@@ -263,6 +268,12 @@ func (a *App) groupCommitMinutes(tx *groupTransaction, memberID, body string) er
 		Minutes: &wire.GroupMinutesView{Path: file.Path, Version: file.Version, Summary: groupMinutesSummary(body)},
 	}})
 	g.Topic.State, g.Topic.EndedAt = "ended", &now
+	for id, member := range g.Members {
+		if member.LeftAt == nil && member.Kind == "agent" && member.Start.MachineID != "" {
+			member.Start.ClosePending = true
+			g.Members[id] = member
+		}
+	}
 	g.Topic.MinutesPath, g.Topic.MinutesVersion, g.Topic.MinutesSeq = file.Path, file.Version, msg.Seq
 	return nil
 }

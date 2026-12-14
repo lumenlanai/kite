@@ -124,6 +124,8 @@ func TestGroupFilesAppendOnlyAndSearch(t *testing.T) {
 						memberIDs[member.SessionID] = member.MemberID
 					}
 					for _, sid := range []string{"group-files-a", "group-files-b"} {
+						_, err := app.groupSetNickname(t.Context(), groupCaller{Owner: groupTestOwner, SessionID: sid}, group.GroupID, sid)
+						mcpCheck.NoError(t, err)
 						out := mcpTestCall(t, app, daemon, sid, "kite_group_say", map[string]any{
 							"groupId": group.GroupID, "text": "需要留存的讨论", "idempotencyKey": group.GroupID + "-file-search-" + sid,
 						})

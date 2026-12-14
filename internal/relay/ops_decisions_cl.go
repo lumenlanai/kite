@@ -27,9 +27,132 @@ func insertOpsDecisionCardTx(ctx context.Context, tx *sql.Tx, d AgentDecision) e
 	options, _ := json.Marshal(d.Options)
 	_, err := tx.ExecContext(ctx, `INSERT INTO agent_decisions
 		(id,owner,machine_id,session_id,asker_credential,asker_name,question,context_text,options_json,persistent,status,created_at,expires_at,task_id,intake_id)
-		VALUES (?,?,'',?,'','',?,?,?,?,?,?,?,?, '')`,
-		d.ID, d.Owner, d.SessionID, d.Question, d.Context, options, d.Persistent, d.Status, d.CreatedAt, d.ExpiresAt, d.TaskID)
+		VALUES (?,?,'',?,?,'',?,?,?,?,?,?,?,?, '')`,
+		d.ID, d.Owner, d.SessionID, d.AskerCredential, d.Question, d.Context, options, d.Persistent, d.Status, d.CreatedAt, d.ExpiresAt, d.TaskID)
 	return err
+}
+
+const opsHasNoPendingCards = "EXISTS (" + opsLinkedDecisionIDsSQL + ")" +
+	" AND NOT EXISTS (SELECT 1 FROM agent_decisions WHERE id IN (" + opsLinkedDecisionIDsSQL + ") AND status='pending')"
+
+func pendingOpsApprovalTx(ctx context.Context, tx *sql.Tx, decisionID, actor string, now time.Time) (bool, error) {
+	var id string
+	err := tx.QueryRowContext(ctx, `SELECT id FROM agent_decisions
+		WHERE id=? AND owner=? AND status='pending' AND (expires_at IS NULL OR expires_at>?) FOR UPDATE`,
+		decisionID, actor, now).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// A card request supplies decisionID. The sweeper supplies callID and can
+// settle the call only if it still has links and no pending cards.
+func (a *App) withdrawOpsDecisionTx(ctx context.Context, decisionID, callID, actor, via string, asker *agentCredential) (AgentDecision, bool, error) {
+	var decision AgentDecision
+	if a.mcp == nil || a.mcp.store.db == nil {
+		return decision, false, nil
+	}
+	var call opsCall
+	var changed []string
+	var linked, settled bool
+	err := a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
+		var err error
+		if decisionID != "" {
+			callID, err = opsCallForDecisionTx(ctx, tx, decisionID)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+		}
+		linked = true
+		call, err = lockOpsCallTx(ctx, tx, callID)
+		if err != nil {
+			return err
+		}
+		ids, err := opsDecisionIDs(ctx, tx, callID)
+		if err != nil || len(ids) == 0 {
+			return err
+		}
+		cards, err := scanDecisionQuery(ctx, tx, "SELECT "+agentDecisionColumns+
+			" FROM agent_decisions WHERE id IN ("+mcpSQLSlots(len(ids))+") ORDER BY id FOR UPDATE", opsDecisionArgs(ids)...)
+		if err != nil {
+			return err
+		}
+		if decisionID != "" {
+			for _, card := range cards {
+				if card.ID == decisionID {
+					decision = card
+					break
+				}
+			}
+			if asker != nil {
+				if decision.ID == "" || asker.ID == "" || call.Member != actor || !decisionAskedBy(*asker, decision) {
+					return mcpFailure("not_asker", "")
+				}
+				if asker.Source == "lumenlanmcp" && !hasScope(asker.Scopes, "kite:mcp.operate") {
+					return mcpFailure("not_asker", "")
+				}
+			} else if decision.ID == "" || decision.Owner != actor {
+				return mcpFailure("ops_not_approver", "")
+			}
+		}
+		if call.Status != "awaiting_confirmation" {
+			return nil
+		}
+		now := time.Now().UTC()
+		if call.ExpiresAt <= now.UnixMilli() {
+			if decisionID != "" {
+				return mcpFailure("ops_call_expired", "")
+			}
+			return nil
+		}
+		by := decisionByUser
+		if asker != nil {
+			by = decisionByAsker
+		}
+		var pending bool
+		for _, card := range cards {
+			if !card.pending() {
+				continue
+			}
+			if decisionID == "" || asker == nil && card.ID != decisionID {
+				pending = true
+				continue
+			}
+			if card.ExpiresAt != nil && !card.ExpiresAt.After(now) {
+				return mcpFailure("ops_call_expired", "")
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE agent_decisions SET status=?, answer=NULL, resolved_by=?, resolved_via=?, resolved_at=?
+				WHERE id=? AND status='pending'`, decisionWithdrawn, by, via, now, card.ID); err != nil {
+				return err
+			}
+			changed = append(changed, card.ID)
+			if card.ID == decisionID {
+				decision.Status, decision.Answer = decisionWithdrawn, ""
+				decision.ResolvedBy, decision.ResolvedVia, decision.ResolvedAt = by, via, &now
+			}
+		}
+		if pending {
+			return nil
+		}
+		call.Status, call.Code, call.FinishedAt = "rejected", "ops_call_withdrawn", now.UnixMilli()
+		settled = true
+		return settleOpsCall(ctx, tx, call, "awaiting_confirmation")
+	})
+	if err != nil {
+		return AgentDecision{}, linked, err
+	}
+	ctx = context.WithoutCancel(ctx)
+	if settled {
+		a.logOpsCallToAction(ctx, call)
+	}
+	if len(changed) != 0 {
+		a.emitOpsSettlement(ctx, call.ID, changed...)
+	}
+	return decision, linked, nil
 }
 
 // answerOpsDecisionCardsTx settles the pending cards of one call in the

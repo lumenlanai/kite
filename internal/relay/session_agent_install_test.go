@@ -241,6 +241,16 @@ func TestSessionAgentInstallTools(t *testing.T) {
 				relaytest.SkillToolEntryExceptions[entry]["mcp-services"])
 		}
 		relaytest.CheckSkillToolsPerEntry(t, skillSections, entries, relaytest.SkillSectionGaps, relaytest.SkillSectionsAtV0433, nil)
+		// C23
+		record := &skillGapErrors{TB: t}
+		relaytest.CheckToolDescriptionsPerEntry(record,
+			map[relaytest.SkillEntry][]sessiontools.Tool{"conversation": {{Name: "kite_fixture_read", Description: "Use kite_fixture_missing or kite_fixture_available."}}},
+			map[relaytest.SkillEntry]map[string]bool{"conversation": {"kite_fixture_available": true}},
+			map[relaytest.SkillEntry]map[string][]string{"conversation": {"kite_fixture_read": {"kite_fixture_available"}}})
+		mcpCheck.ElementsMatch(t, []string{
+			"conversation: kite_fixture_read description names unavailable tool kite_fixture_missing",
+			"conversation: kite_fixture_read description names available tool kite_fixture_available; remove its exception",
+		}, record.messages)
 		for _, tc := range []struct{ section, reason string }{{"mcp-services", "remove its gap"}, {"new-skill-section", "cannot declare an entry gap"}} {
 			t.Run(tc.reason, func(t *testing.T) {
 				record := &skillGapErrors{TB: t}

@@ -2818,6 +2818,12 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 	case wire.TypeTermDelivered:
 		var res wire.TermDelivered
 		if f.Decode(&res) == nil {
+			if strings.HasPrefix(res.DeliveryID, noticeBatchPrefix) {
+				if s, ok := a.daemonSessionForEvent(machineID, res.SessionID, wire.TypeTermDelivered); ok && isACPSession(s) {
+					a.noteACPMemberNoticeReceipt(s, res)
+					return
+				}
+			}
 			a.deliveryReceipts.enqueue(a, machineID, res)
 		}
 	case wire.TypeMemberNoticeReceipt:

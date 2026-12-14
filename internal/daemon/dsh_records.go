@@ -404,6 +404,7 @@ type dshStateDoc struct {
 	Identity       dshIdentity `json:"identity,omitempty"`
 	RunID          string      `json:"runId"`
 	NativeID       string      `json:"nativeId,omitempty"`
+	ResumeMethod   string      `json:"resumeMethod,omitempty"`
 	NativeIDs      []string    `json:"nativeIds,omitempty"`
 	Model          string      `json:"model,omitempty"`
 	SelectedModel  string      `json:"selectedModel,omitempty"`

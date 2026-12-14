@@ -197,7 +197,7 @@ describe('运维调用卡', () => {
     vi.mocked(opsApi.confirm).mockRejectedValueOnce(new OpsApiError('ops_preview_stale', 409))
     const stale = mount(DecisionCard, { props: { decision: ops({ callId: 'c2' }) } })
     await stale.get('[data-testid="ops-call-approve"]').trigger('click')
-    await vi.waitFor(() => expect(toastTexts().at(-1)).toBe('情况变了，请重新发起'))
+    await vi.waitFor(() => expect(toastTexts().at(-1)).toBe('目标已变化，请重新预览。'))
 
     const del = mount(DecisionCard, { props: { decision: ops({ risk: 'delete', preview: { summary: { zh: '释放云服务器 web-1', en: 'Release server web-1' }, lines: [], deletes: [{ kind: 'disk', name: 'sys-disk' }], keepsBilled: [{ kind: 'ip', name: '1.2.3.4', cost: money(500), costPer: 'month' }], previewHash: 'h2' }, priorUnknown: true }) } })
     expect(del.findAll('li').map((l) => l.text())).toEqual(['一起删掉：sys-disk', '留下并继续计费：1.2.3.4 · ¥5.00/月'])

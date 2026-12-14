@@ -675,7 +675,11 @@ func (a *App) postOpsCall(c *gin.Context) {
 		if err != nil {
 			a.recordDeniedOpsCall(ctx, call, opsFailureCode(err))
 		}
-		writeOpsReply(c, gin.H{"status": "needs_confirmation", "call": a.opsCallView(call, svc, actor)}, err)
+		status := "done"
+		if call.Status == "awaiting_confirmation" {
+			status = "needs_confirmation"
+		}
+		writeOpsReply(c, gin.H{"status": status, "call": a.opsCallView(call, svc, actor), "result": call.Result}, err)
 		return
 	}
 	call.Status = "running"
@@ -732,6 +736,9 @@ func writeOpsReply(c *gin.Context, value any, err error) {
 		status = http.StatusTooManyRequests
 	}
 	out := gin.H{"code": code}
+	if field := opsInputField(err); field != "" {
+		out["field"] = field
+	}
 	if code == "ops_call_settled" {
 		out["result"] = value
 	}
@@ -778,6 +785,15 @@ func (a *App) callOpsTool(ctx context.Context, who mcpCaller, method string, raw
 		return gin.H{"entries": a.opsViews()}, nil
 	case sessiontools.ListOpsCredentials:
 		return a.listOpsCredentialsTool(ctx, who, raw)
+	case sessiontools.ListOpsTools:
+		if decodeActionArguments(raw, &struct{}{}) != nil {
+			return nil, bad
+		}
+		list, err := a.mcpServicesList(ctx, mcpSessionIdentity{member: who.member, attended: who.attended, en: who.en, via: who.via})
+		if err != nil {
+			return nil, err
+		}
+		return gin.H{"tools": list.Tools, "omitted": list.Omitted}, nil
 	case sessiontools.ListOpsResources:
 		var input struct {
 			ServiceID string `json:"serviceId"`

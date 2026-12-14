@@ -12,6 +12,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import JSZip from 'jszip'
 import { kite } from '../api/ws'
 import { locale } from '../i18n'
+import { installTestAuth } from '../test/auth.fixture'
 import type { FileReadResponse } from '../wire/events'
 import FilePreview from './FilePreview.vue'
 
@@ -71,6 +72,7 @@ describe('C1 轻量类型', () => {
     { name: 'song.mp3', resp: { kind: 'audio', mimeType: 'audio/mpeg' }, check: (el: Element) => expect(el.querySelector('audio')?.getAttribute('src')).toBe('https://oss.example.com/xfer/song.mp3?sig=1') },
     { name: 'hello.pdf', resp: { kind: 'pdf', mimeType: 'application/pdf' }, check: (el: Element) => expect(el.querySelector('.fp-pdf-wrap')?.getAttribute('data-bytes')).toBe(String(sample('hello.pdf').length)) },
     { name: 'readme.md', resp: { lang: 'markdown' }, check: (el: Element) => { expect(el.querySelector('.markdown-body')?.textContent).toContain('发布说明'); expect(el.querySelectorAll('.markdown-body li')).toHaveLength(2) } },
+    { name: 'minutes.md', resp: { lang: 'markdown' }, check: (el: Element) => expect(el.querySelector('.markdown-body li strong')?.textContent).toBe('Decision') },
     { name: 'main.py', resp: { lang: 'python' }, check: (el: Element) => expect(el.querySelector('.fp-code .hljs-keyword')).not.toBeNull() },
     { name: 'compact.json', resp: { lang: 'json' }, check: (el: Element) => expect(el.querySelector('.fp-code')?.textContent).toContain('{\n  "name": "云鸢",') },
     { name: 'sample.gbk.log', resp: {}, check: (el: Element) => expect(el.querySelector('.fp-code')?.textContent).toContain('启动完成，共载入 3 个文件') },
@@ -84,6 +86,14 @@ describe('C1 轻量类型', () => {
       },
     },
   ])('$name', async ({ name, resp, check }) => {
+    if (name === 'minutes.md') {
+      installTestAuth()
+      vi.stubGlobal('fetch', vi.fn(async () => new Response('## Summary\n\n- **Decision**')))
+      const w = mount(FilePreview, { props: { name, groupFile: { path: '纪要/minutes.md', version: 1, groupId: 'gg_fixture' } } })
+      await settle(() => check(w.element))
+      w.unmount()
+      return
+    }
     const media = resp.kind === 'video' || resp.kind === 'audio'
     serve(ok(name, media ? 4096 : sample(name).length, resp as Partial<FileReadResponse>), media ? undefined : sample(name))
     const w = mountPreview(name)

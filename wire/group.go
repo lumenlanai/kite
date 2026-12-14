@@ -61,6 +61,9 @@ type GroupMemberView struct {
 	JoinFailCode   string     `json:"joinFailCode,omitempty"`
 	Model          string     `json:"model,omitempty"`
 	Effort         string     `json:"effort,omitempty"`
+
+	CreatedForGroup bool `json:"createdForGroup,omitempty"`
+	Ended           bool `json:"ended,omitempty"`
 }
 
 type GroupTopicView struct {

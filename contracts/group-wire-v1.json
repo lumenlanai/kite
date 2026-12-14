@@ -32,6 +32,8 @@
     },
     "GroupMemberView": {
       "fields": {
+        "createdForGroup": {"type": "boolean", "optional": true},
+        "ended": {"type": "boolean", "optional": true},
         "botId": {"type": "string", "optional": true},
         "memberId": {"type": "string", "optional": false},
         "sessionId": {"type": "string", "optional": true},

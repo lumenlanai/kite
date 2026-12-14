@@ -27,6 +27,8 @@ import (
 
 const opsDecisionPrefix = "mx_"
 
+var errOpsDeleteTarget = errors.New("ops_upstream_rejected")
+
 const opsAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 func newOpsID(now time.Time) string {
@@ -286,7 +288,17 @@ func (a *App) buildOpsPreview(ctx context.Context, call opsCall, svc mcpService,
 		if err != nil {
 			return preview, err
 		}
-		if err := json.Unmarshal(raw, &preview); err != nil {
+		if isOpsDeleteTarget(svc.CatalogID, tool.Name) {
+			item, err := opsDeleteTarget(svc.CatalogID, args, raw)
+			if err != nil {
+				return preview, err
+			}
+			preview.Deletes = []wire.OpsPreviewItem{item}
+			fields, _ = json.Marshal(struct {
+				Target         wire.OpsPreviewItem
+				BindingVersion int64
+			}{item, active.binding.UpdatedAt})
+		} else if err := json.Unmarshal(raw, &preview); err != nil {
 			return preview, err
 		}
 		if tool.Name == "release_server" && svc.CatalogID == "aliyun" {
@@ -307,7 +319,7 @@ func (a *App) buildOpsPreview(ctx context.Context, call opsCall, svc mcpService,
 			return preview, mcpFailure("ops_upstream_rejected", "")
 		}
 		connector := opsconn.For(entry, nil)
-		if connector != nil {
+		if connector != nil && fields == nil {
 			fields = connector.HashFields(tool.Name, raw)
 			if svc.CatalogID == "aliyun" && (tool.Name == "associate_eip" || tool.Name == "sync_ingress_profile") {
 				preview.VendorFields = fields
@@ -321,8 +333,53 @@ func (a *App) buildOpsPreview(ctx context.Context, call opsCall, svc mcpService,
 	return preview, nil
 }
 
+func isOpsDeleteTarget(catalog, tool string) bool {
+	return catalog == "postmark" && tool == "delete_domain" || catalog == "cloudflare" && tool == "delete_dns_record"
+}
+
+func opsDeleteTarget(catalog string, args, raw json.RawMessage) (wire.OpsPreviewItem, error) {
+	if catalog == "postmark" {
+		var input struct{ DomainID int64 }
+		var target struct {
+			ID   int64
+			Name string
+		}
+		if json.Unmarshal(args, &input) != nil || json.Unmarshal(raw, &target) != nil ||
+			input.DomainID <= 0 || target.ID != input.DomainID || strings.TrimSpace(target.Name) == "" {
+			return wire.OpsPreviewItem{}, errOpsDeleteTarget
+		}
+		return wire.OpsPreviewItem{Kind: "mail_domain", Name: target.Name}, nil
+	}
+	var input struct{ ZoneID, RecordID string }
+	var target struct {
+		ID, Name, Type, Content string
+		ZoneID                  string `json:"zone_id"`
+	}
+	if json.Unmarshal(args, &input) != nil || json.Unmarshal(raw, &target) != nil ||
+		input.ZoneID == "" || input.RecordID == "" || target.ID != input.RecordID ||
+		target.ZoneID != "" && target.ZoneID != input.ZoneID ||
+		strings.TrimSpace(target.Name) == "" || strings.TrimSpace(target.Type) == "" {
+		return wire.OpsPreviewItem{}, errOpsDeleteTarget
+	}
+	return wire.OpsPreviewItem{Kind: "dns_record", Name: target.Name, Detail: &wire.LocalText{
+		ZH: target.Type + "，" + target.Content, EN: target.Type + ", " + target.Content,
+	}}, nil
+}
+
 func (a *App) openOpsCall(ctx context.Context, call opsCall, svc mcpService, tool mcpCatalogTool, args json.RawMessage, reason, key string) (opsCall, []string, error) {
 	store := a.opsCalls()
+	call.IdemKey = call.ID
+	if key != "" {
+		call.IdemKey = opsDigest([]byte(key))
+		previous, err := store.exactCall(ctx, call)
+		if err == nil {
+			ids, err := store.listDecisions(ctx, previous.ID)
+			return previous, ids, err
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return call, nil, err
+		}
+	}
 	priorUnknown, err := store.priorUnknown(ctx, call)
 	if err != nil {
 		return call, nil, err
@@ -343,10 +400,6 @@ func (a *App) openOpsCall(ctx context.Context, call opsCall, svc mcpService, too
 		return call, nil, err
 	}
 	call.Status, call.ExpiresAt = "awaiting_confirmation", call.CreatedAt+opsApprovalTTL.Milliseconds()
-	call.IdemKey = call.ID
-	if key != "" {
-		call.IdemKey = opsDigest([]byte(key))
-	}
 	approvers, err := a.opsApprovers(ctx, svc, call.Member)
 	if err != nil {
 		return call, nil, err
@@ -411,7 +464,8 @@ func (a *App) openOpsCall(ctx context.Context, call opsCall, svc mcpService, too
 			options := []string{"confirm", "reject"}
 			card := AgentDecision{ID: opsDecisionPrefix + uuid.NewString(), Owner: approver,
 				Question: question, SessionID: call.SessionID, TaskID: call.ActionID,
-				Options: options, Context: string(body), Persistent: true, Status: decisionPending,
+				AskerCredential: call.AskerCredential,
+				Options:         options, Context: string(body), Persistent: true, Status: decisionPending,
 				CreatedAt: time.UnixMilli(call.CreatedAt).UTC(), ExpiresAt: &expires}
 			if err := insertOpsDecision(ctx, tx, card, call.ID); err != nil {
 				return err
@@ -574,6 +628,8 @@ func opsFailureCode(err error) string {
 		return err.Error()
 	case errors.Is(err, opsconn.ErrInstanceMissing):
 		return "not_found"
+	case errors.Is(err, errOpsDeleteTarget):
+		return "ops_upstream_rejected"
 	case errors.As(err, &upstream):
 		switch upstream.VendorCode {
 		case "server_sold_out", "Zone.NotOnSale", "OperationDenied.NoStock", "InsufficientResource", "Insufficient.InstanceCapacity":
@@ -602,6 +658,18 @@ func opsFailureCode(err error) string {
 		}
 		return mcpNetworkCode(err)
 	}
+}
+
+func opsInputField(err error) string {
+	var input *opsconn.InputFieldError
+	if errors.As(err, &input) {
+		return input.Field
+	}
+	var problem mcpError
+	if errors.As(err, &problem) {
+		return problem.field
+	}
+	return ""
 }
 
 func opsIsTerminal(status string) bool {
@@ -825,6 +893,9 @@ func (a *App) answerOpsCall(ctx context.Context, callID, actor, previewHash stri
 		if err != nil {
 			return call, err
 		}
+		if call.Status == "awaiting_confirmation" && call.ExpiresAt <= mcpNow() {
+			return call, mcpFailure("ops_call_expired", "")
+		}
 		return call, mcpFailure("ops_call_settled", "")
 	}
 	call.Status, call.DecidedBy, call.DecidedAt = status, actor, now
@@ -852,7 +923,10 @@ func (a *App) answerOpsCall(ctx context.Context, callID, actor, previewHash stri
 	}
 	defer credential.Ops.Close()
 	preview, err := a.buildOpsPreview(opCtx, call, svc, tool, args, oldPreview.Reason, &opsCredentialExecution{credential, binding})
-	if err != nil && !errors.Is(err, opsconn.ErrAliyunPreviewStale) {
+	var upstream *opsconn.UpstreamError
+	targetStale := isOpsDeleteTarget(svc.CatalogID, tool.Name) &&
+		(errors.Is(err, errOpsDeleteTarget) || errors.As(err, &upstream) && upstream.Status == http.StatusNotFound)
+	if err != nil && !targetStale && !errors.Is(err, opsconn.ErrAliyunPreviewStale) {
 		call.Status, call.Code, call.FinishedAt = "failed", opsFailureCode(err), mcpNow()
 		return call, store.receipt(ctx, call, "confirmed")
 	}
@@ -917,7 +991,7 @@ func (a *App) executeClaimedOps(ctx context.Context, call opsCall, svc mcpServic
 	return settled, nil
 }
 
-func (a *App) emitOpsSettlement(ctx context.Context, callID string) {
+func (a *App) emitOpsSettlement(ctx context.Context, callID string, changed ...string) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	rows, err := a.opsCalls().db.QueryContext(ctx, "SELECT decision_id,approver FROM ops_call_decisions WHERE call_id=?", callID)
@@ -931,9 +1005,19 @@ func (a *App) emitOpsSettlement(ctx context.Context, callID string) {
 		return
 	}
 	for _, card := range cards {
+		if len(changed) != 0 && !slices.Contains(changed, card.id) {
+			continue
+		}
 		d, found, err := a.decisions.GetDecision(ctx, card.owner, card.id)
 		if err == nil && found {
-			a.emitDecisionEvent(card.owner, d, "answered")
+			event := "answered"
+			if d.Status == decisionWithdrawn {
+				event = "withdrawn"
+				a.broadcastDecision(card.owner, d)
+			} else if d.Status == decisionExpired {
+				event = "expired"
+			}
+			a.emitDecisionEvent(card.owner, d, event)
 		}
 	}
 }
@@ -1031,13 +1115,18 @@ func (a *App) sweepOpsCalls(ctx context.Context, startup time.Time) {
 	store := a.opsCalls()
 	rows, err := store.db.QueryContext(ctx, "SELECT "+opsCallColumns+` FROM ops_calls WHERE
 		(status='awaiting_confirmation' AND expires_at_ms<=?) OR
+		(? AND status='awaiting_confirmation' AND expires_at_ms>? AND `+opsHasNoPendingCards+`) OR
 		(status IN ('confirmed','running') AND COALESCE(decided_at_ms,created_at_ms)<=?)
 		ORDER BY created_at_ms,id LIMIT 100`,
-		opsSweeperExpiry(now, a.opsEnabled()), max(now.Add(-opsRunTTL).UnixMilli(), startup.UnixMilli()))
+		opsSweeperExpiry(now, a.opsEnabled()), a.opsEnabled(), now.UnixMilli(), max(now.Add(-opsRunTTL).UnixMilli(), startup.UnixMilli()))
 	calls, err := mcpRows(rows, err, scanOpsCall)
 	if err == nil {
 		for _, call := range calls {
 			previous := call.Status
+			if previous == "awaiting_confirmation" && call.ExpiresAt > now.UnixMilli() {
+				_, _, _ = a.withdrawOpsDecisionTx(ctx, "", call.ID, "", "", nil)
+				continue
+			}
 			call.Status, call.Code, call.FinishedAt = "unknown", "ops_outcome_unknown", now.UnixMilli()
 			if previous == "awaiting_confirmation" {
 				call.Status, call.Code = "expired", "ops_call_expired"
