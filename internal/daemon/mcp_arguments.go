@@ -44,10 +44,6 @@ func (s *mcpServer) checkLocalArguments(ctx context.Context, p toolCallParams) (
 	return p.Arguments, nil, nil
 }
 func (s *mcpServer) handleLocalArgumentCall(ctx context.Context, req rpcRequest) ([]byte, bool) {
-	var denied toolCallParams
-	if json.Unmarshal(req.Params, &denied) == nil && sessiontools.Canonical(denied.Name) == "kite_confirm_storage_cleanup" {
-		return s.encode(req.ID, textResult("storage_confirm_requires_user", true), nil)
-	}
 	var notes []string
 	result, keep := s.handleCheckedToolsCall(context.WithValue(ctx, localArgumentNotesKey{}, &notes), req)
 	if len(notes) == 0 {

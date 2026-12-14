@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -62,18 +63,22 @@ func TestMCPInjectClaudeConfigFile(t *testing.T) {
 	if strings.Contains(string(data), `"alwaysLoad"`) {
 		t.Fatal("tool discovery must keep the CLI's deferred loading behavior")
 	}
-	for _, entry := range []string{"search_tools", "load_tools", "get_skill"} {
-		if !strings.Contains(res.args[3], "mcp__lumenlan__"+entry) {
-			t.Fatalf("entry is not allowed: %s", entry)
-		}
+	var settings struct{ Permissions struct{ Allow []string } }
+	want := []string{"search_tools", "load_tools", "get_skill",
+		"kite_get_decision", "kite_list_decisions", "kite_list_member_events", "kite_get_dispatch_policy",
+		"kite_list_releases", "kite_get_release_gates", "kite_get_release_status", "kite_find_action",
+		"kite_get_action_resume_pack", "kite_read_action_doc", "kite_get_memory_overview", "kite_search_memory",
+		"kite_list_machines", "kite_check_workspace", "kite_lookup_workspace", "kite_list_workspaces", "kite_check_host", "kite_get_skill"}
+	for i := range want {
+		want[i] = "mcp__lumenlan__" + want[i]
 	}
-	for _, mutation := range []string{"kite_end_action", "kite_wait_events", "kite_request_review"} {
-		if strings.Contains(res.args[3], "mcp__lumenlan__"+mutation) {
-			t.Fatalf("mutation auto-allowed: %s", mutation)
-		}
+	slices.Sort(want)
+	if err := json.Unmarshal([]byte(res.args[3]), &settings); err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(res.args[3], "mcp__lumenlan__call_tool") {
-		t.Fatal("call_tool must never be automatically allowed")
+	slices.Sort(settings.Permissions.Allow)
+	if !slices.Equal(settings.Permissions.Allow, want) || strings.Contains(res.args[3], "mcp__lumenlan-kite__") {
+		t.Fatalf("unexpected auto-allowed tools: %v", settings.Permissions.Allow)
 	}
 	kite, ok := parsed.MCPServers[mcpServerName]
 	if !ok {

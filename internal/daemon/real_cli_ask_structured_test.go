@@ -63,7 +63,7 @@ func TestRealCLIAskToShowStructuredContent(t *testing.T) {
 				path := filepath.Join(dir, "mcp.json")
 				_ = os.WriteFile(path, raw, 0o600)
 				cmd = exec.CommandContext(ctx, bin, "-p", "--strict-mcp-config", "--mcp-config", path,
-					"--allowedTools", "mcp__askfix__ask_to_show", "--permission-mode", "default",
+					"--allowedTools", "mcp__askfix__kite_ask_to_show", "--permission-mode", "default",
 					"--output-format", "stream-json", "--verbose", prompt)
 			case "codex":
 				cmdLit, _ := tomlLiteralString(self)
@@ -93,7 +93,7 @@ func TestRealCLIAskToShowStructuredContent(t *testing.T) {
 			}
 			// 客户端有没有因 outputSchema / structuredContent 拒收或报校验错。
 			for _, bad := range []string{"outputSchema", "structuredContent does not", "schema validation", "does not match", "Output validation"} {
-				if strings.Contains(text, bad) && !strings.Contains(text, "mcp__askfix__ask_to_show") {
+				if strings.Contains(text, bad) && !strings.Contains(text, "mcp__askfix__kite_ask_to_show") {
 					t.Errorf("%s 输出里出现 %q：\n%s", target.vendor, bad, text)
 				}
 			}
@@ -234,7 +234,7 @@ func parseCallLines(text string) []string {
 }
 
 func askFixturePrompt(total, zeroAt int) string {
-	return fmt.Sprintf(`你手上有 MCP 服务 askfix 的工具 ask_to_show。请严格按顺序调用它 %[1]d 次：第 %[2]d 次的参数是 {"port":0}（这是故意的），其余每次的参数都是 {"port":5173}。
+	return fmt.Sprintf(`你手上有 MCP 服务 askfix 的工具 kite_ask_to_show。请严格按顺序调用它 %[1]d 次：第 %[2]d 次的参数是 {"port":0}（这是故意的），其余每次的参数都是 {"port":5173}。
 每次调用之后，记下你收到的结果里的这三项：序号、outcome 字段、legacy 字段，格式固定为
 CALL <序号> outcome=<值> legacy=<true|false>
 如果某次调用被工具或客户端报错、拒收，记成一行 CALL <序号> ERROR <原因>。

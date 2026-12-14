@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/contracts"
+	"github.com/lumenlanai/kite/ext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/relay/relaytest"
 	"github.com/lumenlanai/kite/wire"
@@ -44,10 +46,26 @@ func TestSessionAgentInstallTools(t *testing.T) {
 		t.Fatalf("no action response for %s", method)
 		return wire.ActionToolResponse{}
 	}
-	identity := call("s-attended", "identity", nil)
+	identity := call("s-attended", actionMethodIdentity, nil)
 	var id map[string]any
 	if err := json.Unmarshal(identity.Data, &id); err != nil || id["canInstallAgents"] != true {
 		t.Fatalf("identity: %+v %v", identity, err)
+	}
+	a.registerPluginTool("fixture", installedMCPTool{Tool: sessiontools.Tool{Name: "kite_plugin_probe"}, call: func(context.Context, ext.ToolCall) (ext.ToolResult, error) {
+		t.Fatal("bare plugin name was dispatched")
+		return nil, nil
+	}})
+	for _, tc := range []struct{ name, message string }{
+		{"identity", "unknown_tool"}, {"no_such_probe", "unknown_tool"}, {"plugin_probe", "unknown_tool"},
+		{"confirm_storage_cleanup", "unknown_tool"}, {"kite_confirm_storage_cleanup", "storage_confirm_requires_user"},
+		{"memory_write", "mcp.tool_renamed: use kite_write_memory"},
+		{"lumenlan.kite.confirm_storage_cleanup", "mcp.tool_renamed: use kite_confirm_storage_cleanup"},
+	} {
+		code, _, _ := strings.Cut(tc.message, ":")
+		reply := call("s-attended", tc.name, nil)
+		if reply.Status != wire.ActionToolStatusError || reply.ErrorCode != code || reply.Message != tc.message || len(reply.Detail) != 0 || reply.SessionID != "s-attended" || reply.ReqID != "req-"+tc.name {
+			t.Errorf("%s: %+v", tc.name, reply)
+		}
 	}
 	list := call("s-attended", sessiontools.ListAgentInstalls, map[string]any{"machineId": "m1"})
 	if list.Status != wire.ActionToolStatusOK {

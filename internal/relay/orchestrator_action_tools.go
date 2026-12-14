@@ -164,10 +164,14 @@ func (a *App) handleActionToolRequest(originMachine string, frame wire.Frame) {
 		a.handleMCPServiceAction(originMachine, request)
 		return
 	}
-	// 入口接受正名与本版裸名兼容；过期形态回 mcp.tool_renamed，内部只用正名。
-	canonical, renameErr := a.toolRenames.NormalizeCall(request.Method)
-	if renameErr != nil {
-		a.finishActionToolRequest(originMachine, request, nil, actionError(sessiontools.ErrToolRenamed, renameErr.Error()))
+	canonical, err := a.toolRenames.NormalizeCall(request.Method)
+	if err != nil {
+		code := "unknown_tool"
+		var renamed *sessiontools.RenamedToolError
+		if errors.As(err, &renamed) {
+			code = sessiontools.ErrToolRenamed
+		}
+		a.finishActionToolRequest(originMachine, request, nil, actionError(code, err.Error()))
 		return
 	}
 	request.Method = canonical

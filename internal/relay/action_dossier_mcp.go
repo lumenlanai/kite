@@ -181,7 +181,7 @@ func (a *App) dossierMCPError(err error) error {
 	case errors.Is(err, errMachineDenied):
 		return hintedError{code: "machine_denied", hint: "这条凭据没有授权用到那台电脑：新主持要起的电脑，或者换主持时原来的主持所在的电脑，都得在凭据的机器范围内。请用户在云鸢里操作，或换一枚授权了这些电脑的凭据。"}
 	case errors.Is(err, errDossierConflict):
-		return hintedError{code: "conflict", hint: "档案在你读过之后被别处改过。重新用 get_action_resume_pack 取最新的 dossierRevision，把你的改动对着新内容再提交一次，不要照旧重试。"}
+		return hintedError{code: "conflict", hint: "档案在你读过之后被别处改过。重新用 kite_get_action_resume_pack 取最新的 dossierRevision，把你的改动对着新内容再提交一次，不要照旧重试。"}
 	case errors.Is(err, errActionNotWritable):
 		return hintedError{code: "dossier_not_writable", hint: "你现在没有资格这样做：只有此刻的主持的对话能写档案和启动 / 换主持；成员只能写自己的报告与交付；前任主持交接后只读；已结束的会话档案只读。需要的话请用户在云鸢里操作。"}
 	case errors.Is(err, errNotActionHost):
@@ -197,9 +197,9 @@ func (a *App) dossierMCPError(err error) error {
 	case errors.Is(err, errProposalLimit):
 		return hintedError{code: "proposal_limit_reached", hint: "这个会话已经有 3 条申请在等用户确认。等用户处理（或用 withdraw_decision 撤回不要的）再申请，把相关的改动合并进同一条。"}
 	case errors.Is(err, errCriteriaStale):
-		return hintedError{code: "criteria_stale", hint: "条件在你读过之后被用户改过了。重新用 get_action_resume_pack 读最新的条件，按最新的重新来。"}
+		return hintedError{code: "criteria_stale", hint: "条件在你读过之后被用户改过了。重新用 kite_get_action_resume_pack 读最新的条件，按最新的重新来。"}
 	case errors.Is(err, errCriterionNotFound):
-		return hintedError{code: "criterion_not_found", hint: "没有这条达成条件（可能已被用户删掉）。重新读 get_action_resume_pack 看现有的条件。"}
+		return hintedError{code: "criterion_not_found", hint: "没有这条达成条件（可能已被用户删掉）。重新读 kite_get_action_resume_pack 看现有的条件。"}
 	case errors.Is(err, errTodoNotFound):
 		return hintedError{code: "todo_not_found", hint: "没有这条待办。用 list_action_todos 看现有的。"}
 	case errors.Is(err, errTodoStateInvalid):
@@ -472,7 +472,7 @@ func (a *App) agentDossierDispatch(ctx context.Context, c agentCredential, name 
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"action": head, "next": "草稿不会自己启动。定稿后要启动，用 launch_action（先预览，用户同意后才起）。"}, nil
+		return map[string]any{"action": head, "next": "草稿不会自己启动。定稿后要启动，用 kite_launch_action（先预览，用户同意后才起）。"}, nil
 	case sessiontools.AppendActionLog:
 		var p struct {
 			dossierTarget
@@ -583,7 +583,7 @@ func (a *App) agentRenameAction(ctx context.Context, c agentCredential, raw json
 	}
 	out := map[string]any{"status": status, "actionId": res.ID, "title": res.Title, "codename": res.Codename, "state": res.State, "dossierRevision": res.DossierRev}
 	if res.Promoted {
-		out["next"] = "已升级为有代号的会话：主持的对话与成员的对话没有中断。现在可以用 start_session 的 `lane` 派对话、用 get_action_resume_pack 取续接包；目标和简介还是旧标题，用 update_action_dossier 补全。"
+		out["next"] = "已升级为有代号的会话：主持的对话与成员的对话没有中断。现在可以用 kite_start_session 的 `lane` 派对话、用 kite_get_action_resume_pack 取续接包；目标和简介还是旧标题，用 kite_update_action_dossier 补全。"
 	}
 	return out, nil
 }
@@ -922,7 +922,7 @@ func (a *App) agentAdoptMembers(ctx context.Context, c agentCredential, raw json
 				return nil, err
 			}
 			if adoptSnapshotOf(now.Items) != spec.AdoptSnapshot {
-				return nil, hintedError{code: "preview_stale", hint: "预览之后情形变了（原会话里的对话或状态有变化），用户看到的影响已经不准。请重新调用 adopt_action_members 拿新的预览，再请用户确认。"}
+				return nil, hintedError{code: "preview_stale", hint: "预览之后情形变了（原会话里的对话或状态有变化），用户看到的影响已经不准。请重新调用 kite_adopt_action_members 拿新的预览，再请用户确认。"}
 			}
 			res, err := a.adoptActionMembers(ctx, c.Owner, actor, spec.TaskID, q.Items)
 			if err != nil {
@@ -1226,7 +1226,7 @@ func (a *App) agentOverviewTool(ctx context.Context, c agentCredential, name str
 		}
 		out := map[string]any{"status": "proposed", "actionId": t.ID, "decisionId": res.Proposal.ID, "expiresAt": res.Proposal.ExpiresAt,
 			"changes": proposalItems(res.Proposal), "criteriaRev": res.Proposal.CriteriaRevAt,
-			"next": "用户在「等你决定」里确认前条件不会变。用 get_decision 查结论，或 wait_events 等；结论也会送进你的终端。"}
+			"next": "用户在「等你决定」里确认前条件不会变。用 kite_get_decision 查结论，或 kite_wait_events 等；结论也会送进你的终端。"}
 		if res.Replayed {
 			out["status"], out["replayed"] = "already_proposed", true
 		}

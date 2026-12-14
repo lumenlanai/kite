@@ -1,6 +1,7 @@
 package sessiontools
 
 import (
+	"errors"
 	"regexp"
 	"strings"
 
@@ -8,14 +9,12 @@ import (
 )
 
 // ServerName and canonical tool names are shared by relay, daemon and clients.
-// Bare names are accepted for one release; dotted names have already expired.
 const (
-	ServerName          = "lumenlan"
-	LegacyKitePrefix    = "kite_"
-	LegacyFormsRemoveIn = "v0.34.0"
-	ErrToolRenamed      = "mcp.tool_renamed"
-	TeamRemoveAvatar    = "kite_team_remove_avatar"
-	TeamStartWorkspace  = "kite_team_start_workspace"
+	ServerName         = "lumenlan"
+	LegacyKitePrefix   = "kite_"
+	ErrToolRenamed     = "mcp.tool_renamed"
+	TeamRemoveAvatar   = "kite_team_remove_avatar"
+	TeamStartWorkspace = "kite_team_start_workspace"
 )
 
 type NameForm int
@@ -23,7 +22,6 @@ type NameForm int
 const (
 	FormUnknown NameForm = iota
 	FormCanonical
-	FormLegacyBare
 	FormLegacyKite
 )
 
@@ -86,7 +84,7 @@ func (extra ToolRenames) resolve(name string) (string, NameForm) {
 	if bare != name {
 		return name, FormCanonical
 	}
-	return LegacyKitePrefix + bare, FormLegacyBare
+	return "", FormUnknown
 }
 
 // RenamedToolError 是旧名被拒时的结构化原因：MCP 回 content 文本，同时把 code 与正名放进 structuredContent。
@@ -96,8 +94,7 @@ type RenamedToolError struct {
 
 func (e *RenamedToolError) Error() string { return ErrToolRenamed + ": use " + e.Use }
 
-// NormalizeCall accepts canonical and current bare names during the compatibility window.
-// Expired dotted forms and earlier renamed names return the canonical replacement.
+// NormalizeCall accepts canonical names and gives the replacement for renamed tools.
 func NormalizeCall(name string) (string, error) {
 	return normalizeResolved(Resolve(name))
 }
@@ -110,10 +107,14 @@ func (extra ToolRenames) NormalizeCall(name string) (string, error) {
 }
 
 func normalizeResolved(canonical string, form NameForm) (string, error) {
-	if form == FormLegacyKite {
+	switch form {
+	case FormCanonical:
+		return canonical, nil
+	case FormLegacyKite:
 		return "", &RenamedToolError{Use: canonical}
+	default:
+		return "", errors.New("unknown_tool")
 	}
-	return canonical, nil
 }
 
 // CallAuditName preserves the wire spelling when a proxy forwards a canonical call.
@@ -132,9 +133,12 @@ func CallAuditName(canonical, requested, forwarded string) (string, error) {
 	return original, nil
 }
 
-// Canonical 只取正名，供入口规整之后内部的比较与路由使用（不再分辨形态）。
+// Canonical 由内部方法名构造正名，供内部路由使用。
 func Canonical(name string) string {
-	canonical, _ := Resolve(name)
+	canonical, form := Resolve(name)
+	if name != "" && form == FormUnknown {
+		return LegacyKitePrefix + name
+	}
 	return canonical
 }
 
@@ -148,23 +152,33 @@ var toolReferenceToken = regexp.MustCompile(`\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b`)
 // QualifyText updates references in product-owned descriptions and templates.
 // Names come from the actual registry; user content and tool arguments never pass here.
 func QualifyText(text string, names ...string) string {
+	return qualifyTextWithNames(names)(text)
+}
+
+func qualifyTextWithNames(names []string) func(string) string {
 	aliases := make(map[string]string, len(names))
 	for _, name := range names {
 		if strings.HasPrefix(name, "kite_") {
 			aliases[strings.TrimPrefix(name, "kite_")] = name
 		}
 	}
-	return toolReferenceToken.ReplaceAllStringFunc(text, func(token string) string {
+	replaceToken := func(token string) string {
 		if name, ok := aliases[token]; ok {
 			return name
 		}
 		return token
-	})
+	}
+	return func(text string) string {
+		return toolReferenceToken.ReplaceAllStringFunc(text, replaceToken)
+	}
 }
+
 func QualifyToolDescriptions(tools []Tool, names []string) []Tool {
+	rewrite := qualifyTextWithNames(names)
 	out := append([]Tool(nil), tools...)
 	for i := range out {
-		out[i].Description = QualifyText(out[i].Description, names...)
+		out[i].Description = rewrite(out[i].Description)
+		out[i].InputSchema = schemaDescriptions(out[i].InputSchema, rewrite)
 	}
 	return out
 }

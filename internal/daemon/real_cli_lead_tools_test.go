@@ -107,7 +107,7 @@ func runRealCLILeadTools(t *testing.T, vendor, bin, daemonBin string) {
 	resp := runRemoteAgentWatched(t, link, wire.RemoteAgentRequest{
 		ReqID: "lead_probe", Agent: vendor, ToolProfile: wire.ToolProfileLead,
 		PermissionMode: wire.PermissionMode(headlessPermissionLead),
-		Prompt: "调用 check_workspace 工具，machineId 填 PC-LEAD-PROBE，path 填 /lab/probe。" +
+		Prompt: "调用 kite_check_workspace 工具，machineId 填 PC-LEAD-PROBE，path 填 /lab/probe。" +
 			"把它返回的 canonicalPath 字段原样输出，只输出那一个值，不要加任何解释。",
 	})
 	t.Logf("%s production call took %s, status=%s", vendor, time.Since(started).Round(time.Second), resp.Status)
