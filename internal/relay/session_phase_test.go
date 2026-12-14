@@ -825,20 +825,21 @@ func TestNewStartDoneResumabilityIsUnchanged(t *testing.T) {
 	}
 
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
-	a.sessions.now = func() time.Time { return now }
+	var advance atomic.Int64
+	a.sessions.now = func() time.Time { return now.Add(time.Duration(advance.Load())) }
 	reopened, ok := a.sessions.Reopen(s.ID, true)
 	if !ok || !reopened.UpdatedAt.Equal(now) {
 		t.Fatalf("reopen did not advance activity: %+v", reopened)
 	}
 	a.sessions.Suspend(s.ID, "relay_restart")
-	now = now.Add(time.Hour)
+	advance.Store(int64(time.Hour))
 	revived, ok := a.sessions.Resume(s.ID)
 	if !ok || !revived.UpdatedAt.Equal(reopened.UpdatedAt) {
 		t.Fatalf("passive resume advanced activity: %+v", revived)
 	}
-	endedAt := now
+	endedAt := a.sessions.now()
 	a.sessions.Done(s.ID, "daemon_replaced")
-	now = now.Add(24 * time.Hour)
+	advance.Store(int64(25 * time.Hour))
 	a.sessions.SetResumable(s.ID, true)
 	a.sessions.ReconcileResumable(resumeTestMachine, nil, true)
 	if _, err := a.sessions.SetTitle(s.ID, "Renamed after closing"); err != nil {

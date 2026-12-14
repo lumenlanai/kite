@@ -455,6 +455,41 @@ func TestUsageFinalSummarySettlesOnceThroughReliableIngress(t *testing.T) {
 		t.Fatalf("legacy overlap fixture wrote %d rows, want 1", n)
 	}
 	f.assertRetro(t, wire.Usage{InputTokens: 680, OutputTokens: 200, CacheReadTokens: 120, CacheCreationTokens: 80})
+	expected := map[string]wire.Usage{}
+	for _, sample := range []struct {
+		vendor, source string
+		tokens         wire.UsageTokens
+	}{
+		{"codex", "codex.rollout", wire.UsageTokens{Input: 80, Output: 50, CacheRead: 20}},
+		{"deepseek-harness", "daemon.turn", wire.UsageTokens{Input: 20000, Output: 2090, CacheRead: 1500, CacheWrite: 500}},
+	} {
+		id := "retro-" + sample.vendor
+		seedTUISession(t, f.app, "m1", id, sample.vendor)
+		sessionMutationOK(f.app.sessions.SetTask(id, f.taskID, taskRoleMember))
+		report := f.report(t, "final", id, id, 1, 1)
+		report.Source, report.Tokens, report.Messages = sample.source, sample.tokens, 1
+		frame := reliableFrame(t, wire.TypeSessionUsageSummary, report, f.taskID+"-"+id, 1)
+		f.reliable(t, frame)
+		f.reliable(t, frame)
+		expected[id] = wire.Usage{InputTokens: sample.tokens.Input, OutputTokens: sample.tokens.Output,
+			CacheReadTokens: sample.tokens.CacheRead, CacheCreationTokens: sample.tokens.CacheWrite}
+	}
+	args, _ := json.Marshal(map[string]string{"actionId": f.taskID})
+	raw, err := f.app.agentToolCall(t.Context(), localSessionAgent("userA", "sLead"), sessiontools.GetActionRetroFacts, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, member := range raw.(actionRetroFacts).Members {
+		if want, ok := expected[member.SessionID]; ok {
+			if member.Usage == nil || *member.Usage != want || member.EstimatedUSD != nil {
+				t.Fatalf("member native usage: %+v", member)
+			}
+			delete(expected, member.SessionID)
+		}
+	}
+	if len(expected) != 0 {
+		t.Fatalf("members missing from retro: %v", expected)
+	}
 }
 
 func TestUsageCheckpointWaitsFiftyMinutesAndNeverRegresses(t *testing.T) {

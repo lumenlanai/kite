@@ -7012,7 +7012,7 @@ const en: Record<keyof typeof zh, string> = {
   'dev.update.dlg.titleNow': 'Install the update to {v} now?',
   'dev.update.dlg.titleWhenIdle': 'Install {v} when idle?',
   'dev.update.dlg.titleCancel': 'Cancel the scheduled update?',
-  'dev.update.dlg.bodyNow': 'Work in progress will be interrupted. Conversations that can continue reopen after the update; terminals and conversations that cannot continue are listed below.',
+  'dev.update.dlg.bodyNow': 'Open conversations disconnect during installation. Conversations that support resuming reconnect after the update.',
   'dev.update.dlg.bodyWhenIdle': 'It installs once every conversation on this computer is idle, without interrupting work in progress. Open but idle conversations disconnect then, and those that can continue reopen.',
   'dev.update.dlg.bodyCancel': 'It will no longer install by itself, and no conversation is touched.',
   'dev.update.dlg.modeLabel': 'When to install',

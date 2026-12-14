@@ -1000,6 +1000,13 @@ func (s *SessionStore) ReconcileRuns() {
 	}
 }
 
+// Correct activity times written by older versions when they refreshed ended sessions.
+func restoreSessionActivityTime(session *Session) {
+	if session.EndedAt != nil && session.UpdatedAt.After(*session.EndedAt) {
+		session.UpdatedAt = *session.EndedAt
+	}
+}
+
 // Hydrate 用 repo 里的会话快照回填会话注册表（relay 启动调一次）。
 // 仅恢复会话表（路由 / 列表 / 只读展示）；事件按需经 History 分页拉，不预热全部。
 //
@@ -1013,12 +1020,6 @@ func (s *SessionStore) ReconcileRuns() {
 //     那正是 fix(b)「留宽限期待 daemon 重连认领续跑」的落地形态）。
 //   - hydrated 标记与 reconcile 正交：先标 hydrated（可见性 fail-close 据此），
 //     再 reconcile Running 态——reconcile 置挂起不动 hydrated 标记、不影响 owner 可见性 fail-close。
-func restoreSessionActivityTime(session *Session) {
-	if session.EndedAt != nil && session.UpdatedAt.After(*session.EndedAt) {
-		session.UpdatedAt = *session.EndedAt
-	}
-}
-
 func (s *SessionStore) Hydrate() error {
 	s.mu.Lock()
 	s.sessionsHydrated = false
@@ -2150,7 +2151,7 @@ func redactSnapshotB64(dataB64 string) string {
 }
 
 // SetTitleIfEmpty 仅当会话尚无标题时设标题（首条 prompt 自动派生用）。
-// 返回是否真的写了（已结束 / 不存在 / 已有标题 → false，不覆盖、不写库）。
+// 返回是否真的写了（不存在 / 已有标题 → false，不覆盖、不写库）。
 func (s *SessionStore) SetTitleIfEmpty(sessionID, title string) (bool, error) {
 	title = strings.TrimSpace(title)
 	if title == "" {
