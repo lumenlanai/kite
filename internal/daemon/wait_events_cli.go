@@ -126,7 +126,7 @@ func runWaitEvents(args []string, stdout, stderr io.Writer) int {
 		if next != "" {
 			call["cursor"] = next
 		}
-		result, err := callKiteTool(*socket, *session, sessiontools.WaitEvents, call, time.Duration(wait+60)*time.Second)
+		result, err := callKiteTool(*socket, *session, "wait_events", call, time.Duration(wait+60)*time.Second)
 		if err != nil {
 			reached = reached || !isWaitDialErr(err)
 			// 连接或超时类失败使用同一 cursor 退避重试，即使失败发生在首次调用。
