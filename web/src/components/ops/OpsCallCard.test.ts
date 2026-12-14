@@ -30,9 +30,12 @@ describe('运维确认卡的自动化来源', () => {
   })
 
   it('自动化已删除：来源行写「已删除的自动化」，没有「看这次运行」，卡照常能处理', () => {
-    const w = mount(OpsCallCard, { props: { decision: card({ kind: 'automation', name: '已删除的自动化' }) } })
+    const decision = card({ kind: 'automation', name: '已删除的自动化' })
+    decision.opsCall!.preview!.deletes = [{ kind: 'dns_record', name: 'www.example.test', detail: { zh: 'A，192.0.2.1', en: 'A, 192.0.2.1' } }]
+    const w = mount(OpsCallCard, { props: { decision } })
     expect(w.find('.dc-asker').text()).toBe('已删除的自动化')
     expect(w.find('[data-testid="ops-call-open-run"]').exists()).toBe(false)
     expect(w.find('[data-testid="ops-call-approve"]').exists()).toBe(true)
+    expect(w.text()).toContain('www.example.test · A，192.0.2.1')
   })
 })

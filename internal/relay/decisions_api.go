@@ -255,6 +255,25 @@ func (a *App) postDecisionDismiss(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
 	defer cancel()
+	if isOpsDecision(id) {
+		d, linked, err := a.withdrawOpsDecisionTx(ctx, id, "", actor, a.decisionViaOfRequest(c), nil)
+		if err != nil {
+			code := opsFailureCode(err)
+			switch code {
+			case "ops_not_approver":
+				c.JSON(http.StatusForbidden, gin.H{"error": code})
+			case "ops_call_expired":
+				c.JSON(http.StatusConflict, gin.H{"error": code})
+			default:
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "request_unavailable"})
+			}
+			return
+		}
+		if linked {
+			c.JSON(http.StatusOK, gin.H{"decision": a.decisionViewOf(d)})
+			return
+		}
+	}
 	d, found, err := a.decisions.GetDecision(ctx, actor, c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "request_unavailable"})
