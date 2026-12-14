@@ -1001,9 +1001,9 @@ func (a *App) settleMemberNoticeReceipt(target Session, noticeID, generation, re
 		if current.Phase == wire.PhaseTurnRunning && current.PhaseGeneration == boundary.Generation && a.validateTurnGeneration(target.ID, boundary.Generation) {
 			switch receiptStatus {
 			case "busy", "draft", "unknown_screen":
-				a.cancelTurnStartedWith(boundary, "relay_input_deferred", "提醒暂未送入，待会话空闲后再送")
+				a.cancelTurnStartedWith(boundary, "relay_input_deferred", agenttext.T(a.agentLocaleOf(target.ID), "notice.member.delivery_deferred", nil))
 			case "unconfirmed":
-				a.cancelTurnStartedWith(boundary, turnInputUnconfirmedCode, "提醒送达尚未确认，请先核对对话与送达记录")
+				a.cancelTurnStartedWith(boundary, turnInputUnconfirmedCode, agenttext.T(a.agentLocaleOf(target.ID), "notice.member.delivery_unconfirmed", nil))
 			default:
 				a.cancelTurnStarted(boundary)
 			}

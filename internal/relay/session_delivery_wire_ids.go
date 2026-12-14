@@ -125,7 +125,7 @@ func restoreDeliveryIDs(f wire.Frame, actor string, ids map[string]wireDeliveryR
 		if !ok {
 			return
 		}
-		// Remove the nil-sender fallback after all daemons run v0.48.2 or later.
+		// Remove the nil-sender fallback once every daemon sets sender at delivery admission.
 		kiteNotice := it.Sender == nil && it.Source == wire.ConvSourceKite || it.Sender != nil && it.Sender.Kind != wire.ConvSenderUser
 		if kiteNotice && noticeFromRelay(ref) {
 			it.Sender = &wire.ConvSender{Kind: wire.ConvSenderSystem, Class: wire.ConvClassNotice}

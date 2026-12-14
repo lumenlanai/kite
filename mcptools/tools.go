@@ -321,7 +321,7 @@ func EffortSchema() map[string]any {
 
 // NotifyDispatcherSchema 是起会话的「有动静时提醒派发者」开关（默认 true）。
 func NotifyDispatcherSchema() map[string]any {
-	return map[string]any{"type": "boolean", "description": "成员做完一轮、停下等人、结束或交审时，优先交给正在等待事件的主持。主持没在等时，云鸢会在其空闲后送提醒到交互对话（含 Antigravity ACP）。默认 true，false 关闭提醒。 Deliver member events to a waiting host first, or send a reminder when the interactive host is idle, including Antigravity over ACP. Defaults to true. Set false to disable reminders."}
+	return map[string]any{"type": "boolean", "description": agenttext.T(agenttext.ZH, "session.schema.notify_dispatcher", nil) + " " + agenttext.T(agenttext.EN, "session.schema.notify_dispatcher", nil)}
 }
 
 // GoalSchema / RefSchema / RelaySchema 是起会话与输入新增参数的共用形状。
