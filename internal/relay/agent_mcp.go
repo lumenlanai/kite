@@ -242,7 +242,13 @@ func (a *App) agentMCPTools(c agentCredential) []sessiontools.Tool {
 }
 
 func (a *App) mcpManagementAllowed(id Identity, credential *agentCredential, name string) bool {
-	if id.IsDelegated() || !a.mcpEnabled() || !sessiontools.IsMCPManagementSurface(name) {
+	if id.IsDelegated() {
+		need := sessiontools.EcosystemOpsScope(name)
+		return need != "" && credential != nil && credential.Source == "lumenlanmcp" &&
+			a.mcpEnabled() && a.opsEnabled() && a.sessionScopeAllowed(id, name) &&
+			(hasScope(credential.Scopes, need) || need == "kite:mcp.read" && hasScope(credential.Scopes, "kite:mcp.operate"))
+	}
+	if !a.mcpEnabled() || !sessiontools.IsMCPManagementSurface(name) {
 		return false
 	}
 	if (sessiontools.IsOps(name) || name == sessiontools.CallMCPTool) && !a.opsEnabled() {

@@ -1473,7 +1473,10 @@ func (s managementWebIdentity) VerifyIdentity(ctx context.Context, token string)
 	return s.stubWebAuthn.VerifyIdentity(ctx, token)
 }
 
-type managementDelegatedPolicy struct{ ext.DelegatedRequestPolicy }
+type managementDelegatedPolicy struct {
+	ext.DelegatedRequestPolicy
+	scopes []string
+}
 
 func (managementDelegatedPolicy) VerificationContext(c *gin.Context) context.Context {
 	return c.Request.Context()
@@ -1482,12 +1485,15 @@ func (managementDelegatedPolicy) AuthorizeRequest(*gin.Context, Identity) bool  
 func (managementDelegatedPolicy) AddAuditSource(*gin.Context, Identity)                {}
 func (managementDelegatedPolicy) LogAppContractCall(*gin.Context, Identity, time.Time) {}
 func (managementDelegatedPolicy) AllowUserMCP(Identity) bool                           { return true }
-func (managementDelegatedPolicy) ToolScopeAllowed(_ Identity, name string) bool {
-	return name == "kite_list_machines"
+func (p managementDelegatedPolicy) ToolScopeAllowed(_ Identity, name string) bool {
+	return name == "kite_list_machines" || len(p.scopes) > 0 && sessiontools.EcosystemOpsScope(name) != ""
 }
-func (managementDelegatedPolicy) MCPCaller(id Identity) *ext.AgentCaller {
+func (p managementDelegatedPolicy) MCPCaller(id Identity) *ext.AgentCaller {
 	if !id.IsDelegated() {
 		return nil
+	}
+	if len(p.scopes) > 0 {
+		return &ext.AgentCaller{ID: "fixture-delegation", Owner: id.Actor, Source: "lumenlanmcp", Scopes: p.scopes}
 	}
 	return &ext.AgentCaller{ID: "fixture-delegation", Owner: id.Actor, Scopes: []string{"machines.read", "sessions.write", "review.request"}}
 }
