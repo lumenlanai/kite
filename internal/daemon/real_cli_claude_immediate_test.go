@@ -405,7 +405,7 @@ func TestRealCLIEscWithNativeQueue(t *testing.T) {
 		case <-time.After(60 * time.Second):
 			t.Fatalf("wait_events did not start\n%s", r.screen())
 		}
-		cmd := wire.TermDeliver{SessionID: r.sid, DeliveryID: "esc-wait-queued", Text: "Reply exactly X1_ESC_WAIT_OK. Do not use tools.", Generation: "g-esc-wait", Source: "web", WhenBusy: "interject", Join: true}
+		cmd := wire.TermDeliver{SessionID: r.sid, DeliveryID: "esc-wait-queued", Text: "Reply exactly X1_ESC_WAIT_OK. Do not use tools.", Generation: "g-esc-wait", Source: "web", WhenBusy: "interject", Join: true, NativeQueue: true}
 		if res := r.sup.deliverOnce(cmd); res.Reason != interjectPendingStage || call.Err() != nil {
 			t.Fatalf("message did not enter the hook inbox during the wait: %+v, wait=%v", res, call.Err())
 		}
