@@ -78,6 +78,9 @@ func TestConversationToolsFollowPluginDeclaration(t *testing.T) {
 		case "bare":
 			failures.Add(1)
 			return nil, errors.New("server_quote_expired")
+		case "dotted":
+			failures.Add(1)
+			return nil, errors.New("team_pov.forbidden")
 		case "typed":
 			failures.Add(1)
 			return nil, ext.NewHintedError("server_quote_expired", "Obtain a fresh quote.")
@@ -177,6 +180,7 @@ func TestConversationToolsFollowPluginDeclaration(t *testing.T) {
 	external := relaytestHTTP(scopeRouter, bearer)
 	for _, sample := range []struct{ name, code, text string }{
 		{"bare", "server_quote_expired", "server_quote_expired"},
+		{"dotted", "team_pov.forbidden", "team_pov.forbidden"},
 		{"typed", "server_quote_expired", "Obtain a fresh quote."},
 		{"sentence", "action_failed", "The provider declined this request."},
 	} {
