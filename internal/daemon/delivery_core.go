@@ -555,6 +555,10 @@ func (c *deliveryCore) accept(cmd wire.TermDeliver) wire.TermDelivered {
 		return fail("ledger_full")
 	}
 	it := &deliveryItem{id: cmd.DeliveryID, cmd: cmd, hash: hash, acceptedAt: now, stage: deliveryStageAccepted, attachments: cmd.Attachments}
+	if cmd.Source == memberNoticeSource || cmd.Source == resumeTextSource {
+		sender := convSenderOf(cmd.Source)
+		it.sender = &sender
+	}
 	if has {
 		it.deadline, it.hasDeadline = deadline, true
 	}

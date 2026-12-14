@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"go.uber.org/zap"
 
@@ -720,8 +721,8 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 	}
 	for recipient, group := range groups {
 		target, ok := a.sessions.Get(recipient)
-		if !ok || !target.Running || !target.TUI {
-			a.hnTraceGroup(group, "skip_recipient_not_tui")
+		if !ok || !target.Running || !attendedSession(target) {
+			a.hnTraceGroup(group, "skip_recipient_unattended")
 			continue
 		}
 		owner := group[0].Owner
@@ -748,11 +749,15 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 		names := a.noticeNames()
 		loc := a.agentLocaleOf(recipient)
 		size, count := 0, 0
+		// Stable ID for the exact batch. Both delivery paths accept at most 160 bytes.
+		id := noticeBatchPrefix + recipient
 		for _, row := range group {
+			cursor := strconv.FormatUint(row.Event.Cursor, 10)
 			size += len(memberNoticeText(loc, []memberNoticeRow{row}, names).Body)
-			if size > 15000 {
+			if size > 15000 || len(id)+1+len(cursor) > 160 {
 				break
 			}
+			id += ":" + cursor
 			count++
 		}
 		if count == 0 {
@@ -795,12 +800,6 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 			q.mu.Unlock()
 			continue
 		}
-		// Stable id for the exact coalesced batch; daemon deduplicates lost receipts.
-		// "notice:" 前缀让 relay 转发对话帧时便宜地认出这是成员提醒，去 session_notice_refs 补编号。
-		id := noticeBatchPrefix + recipient
-		for _, row := range group {
-			id += ":" + strconv.FormatUint(row.Event.Cursor, 10)
-		}
 		if !a.hub.DaemonSupportsMemberEvents(target.MachineID) || !a.hub.DaemonSupportsTermDeliver(target.MachineID) {
 			for _, row := range group {
 				if err := a.markMemberNotice(ctx, row, "outdated"); err != nil {
@@ -818,6 +817,10 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 					break
 				}
 				if pending := q.boundaries[pendingID]; pending.Generation != "" && pending.Generation == target.PhaseGeneration && target.Phase == wire.PhaseTurnRunning {
+					if isACPSession(target) {
+						awaitingReceipt = true
+						break
+					}
 					// Retry the same batch after a missing receipt, even if a member
 					// produced a newer event while its reminder was in flight.
 					id, group = pendingID, pendingRows
@@ -872,7 +875,7 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 		// 普通派发的提醒可以并入当前轮。代号会话的成员提醒由主持在轮末另起一轮处理。
 		join, joinGeneration := false, ""
 		joinCurrent := func() bool {
-			if actionHost || !a.hub.DaemonSupportsTermDeliverJoin(target.MachineID) {
+			if actionHost || isACPSession(target) || !a.hub.DaemonSupportsTermDeliverJoin(target.MachineID) {
 				return false
 			}
 			cur, ok := a.sessions.Get(recipient)
@@ -916,14 +919,24 @@ func (a *App) dispatchMemberNotices(ctx context.Context) error {
 		if join {
 			generation = joinGeneration
 		}
-		frame, err := wire.NewFrame(wire.TypeMemberNotice, wire.MemberNotice{SessionID: recipient, NoticeID: id, Text: notice.Body, Entries: entries, Generation: generation,
-			Join: join, NativeQueue: join && a.hub.DaemonSupportsTermDeliverNativeQueue(target.MachineID)})
+		var frame wire.Frame
+		if isACPSession(target) {
+			// Match daemon's member.notice sanitization on the direct term.deliver path.
+			clean := strings.Map(func(r rune) rune {
+				if unicode.IsControl(r) && r != '\n' && r != '\t' {
+					return ' '
+				}
+				return r
+			}, strings.ReplaceAll(notice.Body, "\r\n", "\n"))
+			frame, err = wire.NewFrame(wire.TypeTermDeliver, wire.TermDeliver{SessionID: recipient, DeliveryID: id, Text: clean, Source: noticeSourceMember, Generation: generation})
+		} else {
+			frame, err = wire.NewFrame(wire.TypeMemberNotice, wire.MemberNotice{SessionID: recipient, NoticeID: id, Text: notice.Body, Entries: entries, Generation: generation,
+				Join: join, NativeQueue: join && a.hub.DaemonSupportsTermDeliverNativeQueue(target.MachineID)})
+		}
 		if err == nil && a.hub.SendToDaemon(target.MachineID, frame) {
 			a.hnTraceGroup(group, "sent")
 		} else {
-			q.mu.Lock()
-			delete(q.legacySent, id)
-			q.mu.Unlock()
+			a.settleMemberNoticeReceipt(target, id, generation, "failed")
 		}
 	}
 	return nil
@@ -937,38 +950,70 @@ func (a *App) noteMemberNoticeReceipt(machineID string, ev wire.MemberNoticeRece
 	}
 	switch ev.Status {
 	case "injected", "busy", "draft", "unknown_screen", "ended", "failed", "unconfirmed":
+		a.settleMemberNoticeReceipt(target, ev.NoticeID, ev.Generation, ev.Status)
 	default:
 		return
 	}
+}
+
+func (a *App) noteACPMemberNoticeReceipt(target Session, ev wire.TermDelivered) {
+	var status string
+	switch ev.Outcome {
+	case wire.DeliverWritten, wire.DeliverDelivered:
+		status = "injected"
+	case wire.DeliverNotConfirmed:
+		status = "unconfirmed"
+	case wire.DeliverFailed:
+		status = "failed"
+		if ev.Reason == "ended" {
+			status = "ended"
+		}
+	default:
+		return
+	}
+	a.memberQueue.routeMu.Lock()
+	defer a.memberQueue.routeMu.Unlock()
+	a.settleMemberNoticeReceipt(target, ev.DeliveryID, ev.Generation, status)
+}
+
+// settleMemberNoticeReceipt runs with routeMu held.
+func (a *App) settleMemberNoticeReceipt(target Session, noticeID, generation, receiptStatus string) {
 	q := a.memberQueue
 	q.mu.Lock()
-	rows := q.pending[ev.NoticeID]
-	boundary := q.boundaries[ev.NoticeID]
-	if len(rows) > 0 && rows[0].Recipient == target.ID {
-		delete(q.pending, ev.NoticeID)
-		delete(q.boundaries, ev.NoticeID)
-		delete(q.legacySent, ev.NoticeID)
-		q.noteSettledLocked(ev.NoticeID, ev.Status)
-		if ev.Status == "injected" {
-			q.last[target.ID] = time.Now()
-		}
-		q.noteAttemptLocked(target.ID, ev.Status)
-	} else {
-		rows = nil
+	rows := q.pending[noticeID]
+	boundary := q.boundaries[noticeID]
+	if len(rows) == 0 || rows[0].Recipient != target.ID || boundary.Generation != "" && generation != boundary.Generation {
+		q.mu.Unlock()
+		return
 	}
+	delete(q.pending, noticeID)
+	delete(q.boundaries, noticeID)
+	delete(q.legacySent, noticeID)
+	q.noteSettledLocked(noticeID, receiptStatus)
+	if receiptStatus == "injected" {
+		q.last[target.ID] = time.Now()
+	}
+	q.noteAttemptLocked(target.ID, receiptStatus)
 	q.mu.Unlock()
-	if len(rows) > 0 && (ev.Status != "injected" || ev.Generation != boundary.Generation) && boundary.Generation != "" {
-		switch ev.Status {
-		case "busy", "draft", "unknown_screen":
-			a.cancelTurnStartedWith(boundary, "relay_input_deferred", "提醒暂未送入，待会话空闲后再送")
-		default:
-			a.cancelTurnStarted(boundary)
+	if receiptStatus != "injected" && boundary.Generation != "" {
+		unlock := a.lockSessionLifecycle(target.ID)
+		current, _ := a.sessions.Get(target.ID)
+		if current.Phase == wire.PhaseTurnRunning && current.PhaseGeneration == boundary.Generation && a.validateTurnGeneration(target.ID, boundary.Generation) {
+			switch receiptStatus {
+			case "busy", "draft", "unknown_screen":
+				a.cancelTurnStartedWith(boundary, "relay_input_deferred", "提醒暂未送入，待会话空闲后再送")
+			case "unconfirmed":
+				a.cancelTurnStartedWith(boundary, turnInputUnconfirmedCode, "提醒送达尚未确认，请先核对对话与送达记录")
+			default:
+				a.cancelTurnStarted(boundary)
+			}
 		}
+		unlock()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	for _, row := range rows {
-		status := ev.Status
+		status := receiptStatus
 		if status != "injected" {
 			if child, ok := a.sessions.Get(row.Member); ok && a.memberEventRecipient(child, row.Event) != row.Recipient {
 				status = "pending"
@@ -978,12 +1023,10 @@ func (a *App) noteMemberNoticeReceipt(machineID string, ev wire.MemberNoticeRece
 			a.log.Warn("member notice receipt persistence failed", zap.Error(err))
 		}
 	}
-	if len(rows) > 0 {
-		a.audit.Log(AuditEntry{Kind: AuditSessionPrompt, Actor: rows[0].Owner, MachineID: machineID, SessionID: target.ID, Result: ev.Status, Detail: "source=member_events"})
-		if ev.Status == "injected" {
-			a.advanceNoticeCursorFor(target, rows)
-			a.markUpdateRepliesDelivered(rows)
-		}
+	a.audit.Log(AuditEntry{Kind: AuditSessionPrompt, Actor: rows[0].Owner, MachineID: target.MachineID, SessionID: target.ID, Result: receiptStatus, Detail: "source=member_events"})
+	if receiptStatus == "injected" {
+		a.advanceNoticeCursorFor(target, rows)
+		a.markUpdateRepliesDelivered(rows)
 	}
 }
 func (a *App) runMemberNotices(ctx context.Context) {

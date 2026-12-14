@@ -110,7 +110,7 @@ func noticeFromRelay(ref wireDeliveryRef) bool {
 	case "decision", "system":
 		return true
 	}
-	return ref.notice != nil && (ref.notice.Source == noticeSourceDecisionForward || ref.notice.Source == noticeSourceRelayAnswer)
+	return ref.notice != nil && (ref.notice.Source == noticeSourceMember || ref.notice.Source == noticeSourceDecisionForward || ref.notice.Source == noticeSourceRelayAnswer)
 }
 
 func restoreDeliveryIDs(f wire.Frame, actor string, ids map[string]wireDeliveryRef) wire.Frame {
@@ -125,7 +125,9 @@ func restoreDeliveryIDs(f wire.Frame, actor string, ids map[string]wireDeliveryR
 		if !ok {
 			return
 		}
-		if it.Sender != nil && it.Sender.Kind != wire.ConvSenderUser && noticeFromRelay(ref) {
+		// Remove the nil-sender fallback after all daemons run v0.48.2 or later.
+		kiteNotice := it.Sender == nil && it.Source == wire.ConvSourceKite || it.Sender != nil && it.Sender.Kind != wire.ConvSenderUser
+		if kiteNotice && noticeFromRelay(ref) {
 			it.Sender = &wire.ConvSender{Kind: wire.ConvSenderSystem, Class: wire.ConvClassNotice}
 		}
 		// 会话发来的：气泡上说「谁发来的」，名称与角色对所有观看者一样。
@@ -133,7 +135,7 @@ func restoreDeliveryIDs(f wire.Frame, actor string, ids map[string]wireDeliveryR
 			it.Sender.Name, it.Sender.Role = ref.fromName, ref.fromRole
 		}
 		// 通知背后的编号：对话页在提醒下面画小标签；用户本人的气泡不带。
-		if ref.notice != nil && it.Sender != nil && it.Sender.Kind != wire.ConvSenderUser {
+		if ref.notice != nil && kiteNotice {
 			it.Refs = ref.notice.Refs
 		}
 		// 气泡原文：用户当时输入的、含占位的形态。只有展开结果与这条记录的正文去掉首尾空白后逐字相等才附，
