@@ -286,11 +286,11 @@ func (a *App) workbenchUpdateMachine(ctx context.Context, owner, credential stri
 	}
 	if mode == "skip" {
 		window := a.upgradeScheduler.activeUpdateWindow(m.ID)
-		if m.UpdateState != "window" || window.id == "" || window.target != target || !a.sessions.now().Before(window.until) {
+		if m.UpdateWindowUntil == nil || window.id == "" || window.target != target || !a.sessions.now().Before(window.until) {
 			return nil, errors.New("preview_stale")
 		}
 		preview := map[string]any{
-			"mode": mode, "state": "window", "windowUntil": window.until,
+			"mode": mode, "state": m.UpdateState, "windowUntil": window.until,
 			"machine":  map[string]any{"id": m.ID, "name": machineName(m), "currentVersion": m.DaemonVersion, "targetVersion": target},
 			"sessions": []any{}, "effect": "Release waiting messages without installing now. The computer will look for another quiet moment later.",
 		}

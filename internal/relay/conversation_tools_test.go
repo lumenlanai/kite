@@ -69,9 +69,6 @@ func TestConversationToolsFollowPluginDeclaration(t *testing.T) {
 	scopeWrite := tool(scopeName, true)
 	scopeWrite.Gate, scopeWrite.Def.Annotations = ext.ToolGateScope, sessiontools.Mutating()
 	scopeWrite.Scope.AgentScope = "remote.exec"
-	scopeWrite.Def.InputSchema = map[string]any{"type": "object", "properties": map[string]any{
-		"sample": map[string]any{"type": "string"}, "idempotencyKey": map[string]any{"type": "string"},
-	}}
 	var failures atomic.Int32
 	scopeSuccess := scopeWrite.Handle
 	scopeWrite.Handle = func(ctx context.Context, call ext.ToolCall) (any, error) {
@@ -159,6 +156,9 @@ func TestConversationToolsFollowPluginDeclaration(t *testing.T) {
 	mcpCheck.False(t, wire.HasCap(ack.Caps, "conversation.tools.v1"))
 
 	// C23
+	scopeWrite.Def.InputSchema = map[string]any{"type": "object", "properties": map[string]any{
+		"sample": map[string]any{"type": "string"}, "idempotencyKey": map[string]any{"type": "string"},
+	}}
 	scopePlugin := &relaytest.MCPPlugin{PluginName: "scope-conversation-fixture", DeclaredTools: []ext.Tool{scopeWrite}}
 	scopeApp := NewAppWithDeps(&Config{}, zap.NewNop(), AppDeps{Plugins: []ext.RelayPlugin{scopePlugin}})
 	useTestWebAuthn(scopeApp, stubWebAuthn{})

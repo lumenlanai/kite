@@ -293,10 +293,12 @@ func (a *App) populateMachineUpdateView(m *Machine, now time.Time) {
 			state = "busy"
 		}
 	}
-	if (state == "ready" || state == "idle") && !m.UpdateHeld {
+	if (state == "ready" || state == "idle" || state == "busy") && !m.UpdateHeld {
 		if window := a.upgradeScheduler.activeUpdateWindow(m.ID); window.id != "" && window.target == target {
-			state = "window"
 			m.UpdateWindowUntil = &window.until
+			if state != "busy" {
+				state = "window"
+			}
 		}
 	}
 	m.UpdateState = state

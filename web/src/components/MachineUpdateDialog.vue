@@ -24,7 +24,7 @@ const route = useRoute()
 const modes = computed<MachineUpdateMode[]>(() => {
   switch (props.machine.updateState) {
     case 'window': return ['now', 'skip']
-    case 'busy': return ['when_idle']
+    case 'busy': return props.machine.updateWindowUntil ? ['when_idle', 'skip'] : ['when_idle']
     case 'unavailable': return []
     case 'scheduled': return ['cancel']
     default: return ['now']

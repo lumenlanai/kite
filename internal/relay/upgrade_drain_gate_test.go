@@ -540,7 +540,7 @@ func TestUpdateWindowExpiresReleasesAndCoolsDown(t *testing.T) {
 					t.Fatal(err)
 				}
 				m := status.(map[string]any)
-				if m["state"] != "window" || m["windowUntil"] == nil || !slices.Equal(m["actions"].([]string), []string{"now", "skip"}) {
+				if m["state"] != "busy" || m["windowUntil"] == nil || !slices.Equal(m["actions"].([]string), []string{"when_idle"}) {
 					t.Fatalf("window status: %+v", m)
 				}
 				p, err := a.workbenchMachineToolCall(ctx, windowOwner, "user", sessiontools.PreviewMachineUpdate, json.RawMessage(`{"machineId":"M1","mode":"skip"}`))
