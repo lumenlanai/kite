@@ -201,7 +201,7 @@ describe('群聊页（成员状态、头像细圈、纪要卡与全文预览、�
       await flushPromises()
       expect(h.read).toHaveBeenLastCalledWith({ groupId: 'g1', path, version }, '讨论.md')
       expect(document.body.querySelector('.fp-md h1')?.textContent).toBe('Document')
-      expect(headBtns()).toEqual(['下载'])
+      expect(headBtns()).toEqual(['下载', '全屏', '关闭'])
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
       await flushPromises()
     }

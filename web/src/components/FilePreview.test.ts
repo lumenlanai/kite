@@ -12,6 +12,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import JSZip from 'jszip'
 import { kite } from '../api/ws'
 import { locale } from '../i18n'
+import { installTestAuth } from '../test/auth.fixture'
 import type { FileReadResponse } from '../wire/events'
 import FilePreview from './FilePreview.vue'
 
@@ -86,6 +87,7 @@ describe('C1 轻量类型', () => {
     },
   ])('$name', async ({ name, resp, check }) => {
     if (name === 'minutes.md') {
+      installTestAuth()
       vi.stubGlobal('fetch', vi.fn(async () => new Response('## Summary\n\n- **Decision**')))
       const w = mount(FilePreview, { props: { name, groupFile: { path: '纪要/minutes.md', version: 1, groupId: 'gg_fixture' } } })
       await settle(() => check(w.element))

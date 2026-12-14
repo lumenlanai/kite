@@ -82,7 +82,7 @@ const props = defineProps<{
    */
   sessionFile?: { sessionId: string; fileRef: string; size: number }
   /**
-   * 群文件来源（纪要、截断发言的全文）：按路径 + 版本取正文，其余渲染一字不改。
+   * 群文件来源（纪要、截断发言的全文）：按路径和版本取正文，Markdown 使用文档版式。
    * 与临时文件一样不可编辑：群文件只增不改，改了就是新的一版，由成员写入，不在这里改。
    */
   groupFile?: GroupFileRef

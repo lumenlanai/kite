@@ -40,7 +40,7 @@ export function memberRing(m: GroupMemberView): Ring {
 export const topicClosed = (topic: GroupTopicView | undefined) => !topic || topic.state === 'ending' || topic.state === 'ended'
 
 /**
- * 成员状态胶囊，判断顺序按这个顺序：入群中 → 没开起来 → 在写纪要 → （话题收尾后不显示）→ 已暂停 → 在想 / 排队中 / 没送到 / 跳过 / 已读。
+ * 成员状态胶囊，判断顺序按这个顺序：入群中 → 没开起来 → 取昵称 → 在写纪要 → （话题收尾后不显示）→ 已暂停 → 在想 / 排队中 / 没送到 / 跳过 / 已读。
  * 入群中、没开起来任何时候都显示；话题收尾（写纪要、已结束）时只有执笔的那位显示「在写纪要」。
  */
 export function memberPill(m: GroupMemberView, topic: GroupTopicView | undefined): Pill | null {

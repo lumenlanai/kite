@@ -368,16 +368,18 @@ func TestGroupMentionBroadcastAndLengthLimit(t *testing.T) {
 		go app.runGroupWorker(t.Context())
 		const machine, shared = "group-claim", "group-claim-shared"
 		dc := seedOwnedMachine(app, groupTestOwner, machine, "")
-		for _, sid := range []string{shared, "group-claim-a", "group-claim-b"} {
-			seedTUISession(t, app, machine, sid, "claude-code")
+		const siblingMachine = "group-claim-siblings"
+		siblings := seedOwnedMachine(app, groupTestOwner, siblingMachine, "")
+		seedTUISession(t, app, machine, shared, "claude-code")
+		for _, sid := range []string{"group-claim-a", "group-claim-b"} {
+			seedTUISession(t, app, siblingMachine, sid, "claude-code")
 		}
 		api := groupHTTPFor(t, app)
 		first := api.create(shared, "group-claim-a")
-		fromFirst := groupReadDelivery(t, dc)
-		if fromFirst.SessionID != shared {
-			groupFinishDelivery(t, app, dc, machine, fromFirst, "跳过")
-			fromFirst = groupReadDelivery(t, dc)
+		if first.Members[0].SessionID != shared {
+			groupFinishDelivery(t, app, siblings, siblingMachine, groupReadDelivery(t, siblings), "跳过")
 		}
+		fromFirst := groupReadDelivery(t, dc)
 		if fromFirst.SessionID != shared {
 			t.Fatalf("first group did not send its shared member an ask: %+v", fromFirst)
 		}
@@ -404,15 +406,11 @@ func TestGroupMentionBroadcastAndLengthLimit(t *testing.T) {
 
 		second := api.create(shared, "group-claim-b")
 		if second.Members[0].SessionID != shared {
-			groupFinishDelivery(t, app, dc, machine, groupReadDelivery(t, dc), "跳过")
+			groupFinishDelivery(t, app, siblings, siblingMachine, groupReadDelivery(t, siblings), "跳过")
 		}
 		const ownedReply = "这条答复只属于甲群"
 		groupFinishDelivery(t, app, dc, machine, fromFirst, ownedReply)
 		fromSecond := groupReadDelivery(t, dc)
-		if fromSecond.SessionID == "group-claim-a" {
-			groupFinishDelivery(t, app, dc, machine, fromSecond, "跳过")
-			fromSecond = groupReadDelivery(t, dc)
-		}
 		if fromSecond.SessionID != shared {
 			t.Fatalf("unexpected second group delivery: %+v", fromSecond)
 		}

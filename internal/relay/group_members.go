@@ -147,7 +147,8 @@ func (a *App) groupStartMember(ctx context.Context, g groupState, m groupMember)
 			session, _ := a.sessions.Get(sid)
 			current.SessionID, current.JoinState, current.JoinFail = sid, "", ""
 			current.Agent, current.Vendor = session.Agent, session.Vendor
-			if tx.state.Topic.State == "ended" || current.Start.ClosePending {
+			endedAt := tx.state.Topic.EndedAt
+			if current.Start.ClosePending || endedAt != nil && !current.JoinedAt.After(*endedAt) {
 				current.Start.ClosePending = true
 				tx.state.Members[m.ID] = current
 			} else {
