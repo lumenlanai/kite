@@ -20,16 +20,17 @@ const props = defineProps<{ machine: Machine; initialMode?: MachineUpdateMode }>
 const emit = defineEmits<{ close: []; done: [message: string] }>()
 const route = useRoute()
 
-// 能选的安装时机：有对话在忙 → 空闲时 / 立即；只剩空闲对话 → 直接安装；已排队 → 取消排队。
+// 安装时机由电脑的当前状态和最新预览决定。
 const modes = computed<MachineUpdateMode[]>(() => {
   switch (props.machine.updateState) {
     case 'window': return ['now', 'skip']
-    case 'busy': return ['when_idle', 'now']
+    case 'busy': return props.machine.updateWindowUntil ? ['when_idle', 'skip'] : ['when_idle']
+    case 'unavailable': return []
     case 'scheduled': return ['cancel']
     default: return ['now']
   }
 })
-const mode = ref<MachineUpdateMode>(props.initialMode && modes.value.includes(props.initialMode) ? props.initialMode : modes.value[0]!)
+const mode = ref<MachineUpdateMode | undefined>(props.initialMode && modes.value.includes(props.initialMode) ? props.initialMode : modes.value[0])
 
 const phase = ref<'loading' | 'ready' | 'failed'>('loading')
 const plan = ref<MachineUpdatePreview | null>(null)
@@ -44,11 +45,12 @@ let generation = 0
 const rows = computed(() => plan.value?.sessions ?? [])
 const anyWorking = computed(() => rows.value.some((r) => r.activity === 'working'))
 const target = computed(() => plan.value?.machine.targetVersion ?? props.machine.upgradePendingTarget ?? '')
-const name = computed(() => plan.value?.machine.name || props.machine.displayName || props.machine.hostname || props.machine.id)
+const name = computed(() => plan.value?.machine.name || props.machine.displayName || props.machine.hostname || '')
 const waited = computed(() => updateWaitedText(plan.value?.waitingSince ?? props.machine.updateWaitingSince))
 const watchingHere = computed(() => !!plan.value?.yourConversationInterrupted || (typeof route.query.session === 'string' && rows.value.some((r) => r.sessionId === route.query.session)))
 
 const title = computed(() => {
+  if (!mode.value) return t('dev.update.menu')
   if (mode.value === 'skip') return t('dev.update.dlg.titleSkip', { v: target.value })
   const key: MessageKey = mode.value === 'cancel' ? 'dev.update.dlg.titleCancel' : mode.value === 'when_idle' ? 'dev.update.dlg.titleWhenIdle' : 'dev.update.dlg.titleNow'
   return t(key, { v: target.value })
@@ -92,6 +94,11 @@ async function load() {
   phase.value = 'loading'
   error.value = ''
   plan.value = null
+  if (!mode.value) {
+    error.value = t(props.machine.updateUnavailable === 'activity_unknown' ? 'dev.update.manual.unknown' : 'dev.update.err.unavailable')
+    phase.value = 'failed'
+    return
+  }
   try {
     const p = await previewMachineUpdate(props.machine.id, mode.value)
     if (mine !== generation) return
@@ -100,8 +107,8 @@ async function load() {
     void nextTick(() => root.value?.querySelector<HTMLElement>('[data-autofocus]')?.focus())
   } catch (e) {
     if (mine !== generation) return
-    if (mode.value === 'skip' && e instanceof MachineUpdateError && e.code === 'preview_stale') {
-      mode.value = 'now'
+    if ((mode.value === 'skip' || mode.value === 'now') && e instanceof MachineUpdateError && e.code === 'preview_stale') {
+      mode.value = mode.value === 'skip' ? 'now' : 'when_idle'
       stale.value = true
       await load()
       return

@@ -155,6 +155,7 @@ func holdBacklog(t *testing.T, db *sql.DB, machine string, from, to int) *sql.Tx
 }
 
 func TestDaemonBacklogDrainsAcrossRelayRestart(t *testing.T) {
+	t.Setenv("KITE_RELAY_INBOX_WATERMARK_ONLY", "true")
 	const streams = 120
 	auth := backlogAuth(t)
 	core, logs := observer.New(zap.DebugLevel)
@@ -252,6 +253,17 @@ func TestDaemonBacklogDrainsAcrossRelayRestart(t *testing.T) {
 	}
 	for previous != 0 {
 		next()
+	}
+	raw, err := os.ReadFile(d.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var disk struct {
+		Epoch          string
+		NextSessionSeq map[string]int64
+	}
+	if err := json.Unmarshal(raw, &disk); err != nil || disk.Epoch == "" || len(disk.NextSessionSeq) != 0 {
+		t.Fatalf("negotiated outbox retained watermarks after restart: %d, %v", len(disk.NextSessionSeq), err)
 	}
 	d.assertAdmissions(t, logs, 3)
 	t.Logf("drained %d streams across three relay connections in %s", streams, time.Since(started))

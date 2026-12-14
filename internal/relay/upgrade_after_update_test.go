@@ -35,6 +35,7 @@ func TestAfterUpdateJudgementIsTheSameEverywhere(t *testing.T) {
 	a.updateRunRepo = newMemoryMachineUpdateRunRepo()
 	seedOwnedMachine(a, "userA", "m1", "")
 	a.registry.SetDaemonVersion("m1", "v0.1.0", "")
+	a.registry.SetUpgradeBlockers("m1", nil)
 	seedTUISession(t, a, "m1", "sClaude", "claude-code")
 	seedTUISession(t, a, "m1", "sCodex", "codex")
 	mustStartLegacySessionFixture(a.sessions, wire.SessionStarted{SessionID: "sShell", MachineID: "m1", Agent: "shell", Kind: wire.SessionKindShell, StartedBy: "userA"})
@@ -46,7 +47,7 @@ func TestAfterUpdateJudgementIsTheSameEverywhere(t *testing.T) {
 		"sSlot":   {"not_resumed", "action_role"},
 	}
 
-	raw, _ := json.Marshal(map[string]any{"machineId": "m1", "mode": "now"})
+	raw, _ := json.Marshal(map[string]any{"machineId": "m1", "mode": "when_idle"})
 	out, err := a.workbenchMachineToolCall(context.Background(), "userA", "user", sessiontools.PreviewMachineUpdate, raw)
 	if err != nil {
 		t.Fatalf("preview: %v", err)
@@ -71,14 +72,14 @@ func TestAfterUpdateJudgementIsTheSameEverywhere(t *testing.T) {
 		t.Fatalf("preview summary = %v / %v, rows say %d / %d", preview["resumedAfterUpdate"], preview["notResumedAfterUpdate"], continuable, len(rows)-continuable)
 	}
 
-	if res := a.startMachineUpgrade("userA", "m1", true, auditOrigin{}, nil); res.Code != 0 || res.Unknown || res.Planned != continuable {
-		t.Fatalf("immediate update = %+v, want planned %d", res, continuable)
+	if res := a.startMachineUpgrade("userA", "m1", true, auditOrigin{}, nil); res.Code != http.StatusConflict || res.Err != "update_requires_new_preview" {
+		t.Fatalf("legacy immediate update with an open terminal: %+v", res)
 	}
-	run, found, err := a.updateRunRepo.Load("userA", "m1", "")
-	if err != nil || !found || len(run.Sessions) != len(want) {
-		t.Fatalf("run = %+v found=%v err=%v", run, found, err)
+	planned, resumes := a.updateRunSessionRows("m1")
+	if len(planned) != len(want) || len(resumes) != continuable {
+		t.Fatalf("shutdown plan = %+v, resume = %v", planned, resumes)
 	}
-	for _, row := range run.Sessions {
+	for _, row := range planned {
 		if got := [2]string{row.AfterUpdate, row.NotResumedReason}; got != want[row.SessionID] {
 			t.Fatalf("run %s = %v, want %v", row.SessionID, got, want[row.SessionID])
 		}
@@ -168,6 +169,40 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 	if n != 1 {
 		t.Fatalf("manual update frames: %d", n)
 	}
+	t.Run("activity changes after preview", func(t *testing.T) {
+		a := NewApp(&Config{DaemonManualVersion: "v9.9.9"}, zap.NewNop())
+		a.updateRunRepo = newMemoryMachineUpdateRunRepo()
+		dc := seedOwnedMachine(a, "userA", "m1", "")
+		a.registry.SetDaemonVersion("m1", "v0.1.0", "")
+		a.registry.SetUpgradeBlockers("m1", nil)
+		for _, blockers := range [][]wire.UpgradeBlocker{{{JobID: "new-job"}}, nil} {
+			a.registry.SetUpgradeBlockers("m1", nil)
+			preview, err := a.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.PreviewMachineUpdate, raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if blockers == nil {
+				a.registry.mu.Lock()
+				a.registry.machines["m1"].UpgradeBlockersKnown = false
+				a.registry.mu.Unlock()
+			} else {
+				a.registry.SetUpgradeBlockers("m1", blockers)
+			}
+			token, _ := json.Marshal(map[string]any{"confirmationToken": decodeJournalResult(preview)["confirmationToken"]})
+			got, err := a.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.UpdateMachine, token)
+			if err != nil || decodeJournalResult(got)["status"] != "preview_stale" || a.hasOpenUpgradeShutdown("m1") {
+				t.Fatalf("stale confirmation: %v, %v", got, err)
+			}
+			if _, found, err := a.updateRunRepo.Load("userA", "m1", ""); err != nil || found {
+				t.Fatalf("stale confirmation recorded a run: %v %v", found, err)
+			}
+			for _, frame := range collectDaemonFrames(dc) {
+				if frame.Type == wire.TypeDaemonUpgrade {
+					t.Fatal("stale confirmation dispatched an upgrade")
+				}
+			}
+		}
+	})
 	t.Run("when_idle_MySQL", func(t *testing.T) {
 		ctx := context.Background()
 		pg, err := OpenMySQL(ctx, mysqlDSN(t), zap.NewNop())
@@ -303,14 +338,19 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 	}
 	check("ready", "ready", "", []string{"now"})
 	check("idle", "idle", "", []string{"now"})
-	check("busy", "busy", "", []string{"now", "when_idle"})
+	check("busy", "busy", "", []string{"when_idle"})
 	check("offline", "unavailable", "offline", []string{})
-	check("unknown", "unavailable", "activity_unknown", []string{"now"})
+	check("unknown", "unavailable", "activity_unknown", []string{})
 	check("manual", "unavailable", "connector_too_old", []string{})
-	raw, _ := json.Marshal(map[string]any{"machineId": "busy", "mode": "now"})
-	preview, err := a.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.PreviewMachineUpdate, raw)
-	if err != nil || decodeJournalResult(preview)["note"] != "Automatic updates are paused; without this the computer stays on its current version." {
-		t.Fatalf("preview=%v err=%v", preview, err)
+	for id, code := range map[string]string{"busy": "preview_stale", "unknown": "request_unavailable"} {
+		raw, _ := json.Marshal(map[string]any{"machineId": id, "mode": "now"})
+		if _, err := a.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.PreviewMachineUpdate, raw); err == nil || err.Error() != code {
+			t.Fatalf("%s: now preview error = %v, want %s", id, err, code)
+		}
+	}
+	preview, err := a.workbenchMachineToolCall(ctx, "userA", "user", sessiontools.UpdateMachine, json.RawMessage(`{"machineId":"busy"}`))
+	if err != nil || decodeJournalResult(preview)["mode"] != "when_idle" {
+		t.Fatalf("default busy preview=%v err=%v", preview, err)
 	}
 	notices, err := testLocalNotificationCenter(t, a.notifyStore).List(ctx, "userA", notify.CategorySession, "", 100)
 	if err != nil {
@@ -347,7 +387,7 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 	}
 	a.sweepUpgradeWaitingSB(ctx, time.Now())
 	check("ready", "ready", "", []string{"now"})
-	check("busy", "busy", "", []string{"now", "when_idle"})
+	check("busy", "busy", "", []string{"when_idle"})
 	check("manual", "unavailable", "connector_too_old", []string{})
 	if _, ok := a.upgradeWaiting.sinceOf("busy", rcTarget); !ok {
 		t.Error("C4: busy computer lost its RC waiting record")

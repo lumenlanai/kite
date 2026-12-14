@@ -728,7 +728,7 @@ func (a *App) finishActionToolRequestWithMeta(machineID string, request wire.Act
 	if err != nil {
 		a.sendActionToolResponse(machineID, wire.ActionToolResponse{
 			ReqID: request.ReqID, SessionID: request.SessionID,
-			Status: wire.ActionToolStatusError, ErrorCode: actionToolErrorCode(err), Message: mcpErrorText(err) + replayNoteSuffix(note), Detail: toolArgumentDetail(err), Meta: rawMeta,
+			Status: wire.ActionToolStatusError, ErrorCode: actionToolErrorCode(err), Message: mcpErrorText(err) + replayNoteSuffix(note), Detail: actionToolErrorDetail(err), Meta: rawMeta,
 		})
 		return
 	}
@@ -791,7 +791,36 @@ func (a *App) sendActionToolResponse(machineID string, response wire.ActionToolR
 	}
 }
 
+func actionToolErrorDetail(err error) json.RawMessage {
+	var replay journalToolError
+	if errors.As(err, &replay) && len(replay.detail) != 0 {
+		return replay.detail
+	}
+	detail := toolArgumentDetail(err)
+	var plugin pluginToolError
+	if !errors.As(err, &plugin) {
+		return detail
+	}
+	fields := map[string]json.RawMessage{}
+	if len(detail) != 0 && (json.Unmarshal(detail, &fields) != nil || fields == nil) {
+		return detail
+	}
+	if _, exists := fields["error"]; !exists {
+		fields["error"], _ = json.Marshal(actionToolErrorCode(err))
+	}
+	structured, _ := json.Marshal(fields)
+	return structured
+}
+
 func actionToolErrorCode(err error) string {
+	var hinted *ext.HintedError
+	if errors.As(err, &hinted) && hinted.Code != "" {
+		return hinted.Code
+	}
+	var replay journalToolError
+	if errors.As(err, &replay) && toolBusinessCode.MatchString(replay.code) {
+		return replay.code
+	}
 	var automationErr botError
 	if errors.As(err, &automationErr) {
 		return automationErr.Error()

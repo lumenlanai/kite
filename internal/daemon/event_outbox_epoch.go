@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"slices"
 	"sort"
 
 	"github.com/lumenlanai/kite/wire"
@@ -37,13 +38,69 @@ func (o *eventOutbox) negotiateEpoch(enabled bool) error {
 			return err
 		}
 		o.disk = next
+		o.needsRotate = false
 	}
 	o.epochEnabled, o.epochPending = true, false
+	pending := make(map[string]bool, len(next.Entries))
 	for _, entry := range next.Entries {
+		pending[entry.streamKey()] = true
 		if entry.Frame.OutboxEpoch != next.Epoch || next.Epoch == "" {
 			o.epochPending = true
-			break
 		}
+	}
+	o.needsRotate = o.needsRotate || len(next.NextSessionSeq) > len(pending)
+	return nil
+}
+
+// persistOutboxConsumption commits entry removal and safe sequence reclamation
+// together. Callers hold o.mu and supply only entries they actually removed.
+func (o *eventOutbox) persistOutboxConsumption(next eventOutboxDisk, consumed []eventOutboxEntry) error {
+	needsRotate := o.needsRotate
+	for _, entry := range consumed {
+		switch entry.Frame.Type {
+		case wire.TypeDaemonRestartResult:
+			var result wire.DaemonRestartResult
+			if entry.Frame.Decode(&result) != nil {
+				continue
+			}
+			switch result.Status {
+			case "exiting", "rejected", "canceled":
+				if !slices.ContainsFunc(next.Entries, func(pending eventOutboxEntry) bool {
+					return pending.streamKey() == entry.RestartStream
+				}) {
+					delete(next.NextSessionSeq, entry.RestartStream)
+				}
+			}
+		case wire.TypeSessionDone:
+			needsRotate = needsRotate || o.epochEnabled
+		case wire.TypeSessionUsageSummary:
+			var report wire.SessionUsageReport
+			if entry.Frame.Decode(&report) == nil && report.Final {
+				needsRotate = needsRotate || o.epochEnabled
+			}
+		}
+	}
+	drained := len(next.Entries) == 0
+	rotate := o.epochEnabled && drained && (o.epochPending || needsRotate)
+	if rotate {
+		if err := rotateOutboxEpoch(&next); err != nil {
+			return err
+		}
+	}
+	if err := o.persist(next); err != nil {
+		return err
+	}
+	o.disk = next
+	o.needsRotate = needsRotate && !rotate
+	if drained {
+		o.epochPending = false
+	}
+	for _, entry := range consumed {
+		delete(o.sentEpoch, entry.Frame.DeliveryID)
+		delete(o.restartSentAt, entry.Frame.DeliveryID)
+	}
+	if o.rrCursor > len(next.Entries) {
+		o.rrCursor = 0
 	}
 	return nil
 }

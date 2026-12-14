@@ -25,9 +25,15 @@ func (p *ProcSupervisor) CheckResumable(sessionID string) (bool, string) {
 	if active {
 		return false, wire.ContinueReasonNoRecord
 	}
-	if _, found, err := p.dshResumeState(sessionID); err != nil {
+	if session, found, err := p.dshResumeState(sessionID); err != nil {
 		return false, wire.ContinueReasonNativeMissing
 	} else if found {
+		if !acpStateResumable(session) {
+			return false, wire.ContinueReasonUnsupported
+		}
+		if info, err := os.Stat(session.Workspace); err != nil || !info.IsDir() {
+			return false, wire.ContinueReasonWorkspaceMissing
+		}
 		return true, ""
 	}
 	r, ok := p.state.get(sessionID)

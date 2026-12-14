@@ -455,6 +455,41 @@ func TestUsageFinalSummarySettlesOnceThroughReliableIngress(t *testing.T) {
 		t.Fatalf("legacy overlap fixture wrote %d rows, want 1", n)
 	}
 	f.assertRetro(t, wire.Usage{InputTokens: 680, OutputTokens: 200, CacheReadTokens: 120, CacheCreationTokens: 80})
+	expected := map[string]wire.Usage{}
+	for _, sample := range []struct {
+		vendor, source string
+		tokens         wire.UsageTokens
+	}{
+		{"codex", "codex.rollout", wire.UsageTokens{Input: 80, Output: 50, CacheRead: 20}},
+		{"deepseek-harness", "daemon.turn", wire.UsageTokens{Input: 20000, Output: 2090, CacheRead: 1500, CacheWrite: 500}},
+	} {
+		id := "retro-" + sample.vendor
+		seedTUISession(t, f.app, "m1", id, sample.vendor)
+		sessionMutationOK(f.app.sessions.SetTask(id, f.taskID, taskRoleMember))
+		report := f.report(t, "final", id, id, 1, 1)
+		report.Source, report.Tokens, report.Messages = sample.source, sample.tokens, 1
+		frame := reliableFrame(t, wire.TypeSessionUsageSummary, report, f.taskID+"-"+id, 1)
+		f.reliable(t, frame)
+		f.reliable(t, frame)
+		expected[id] = wire.Usage{InputTokens: sample.tokens.Input, OutputTokens: sample.tokens.Output,
+			CacheReadTokens: sample.tokens.CacheRead, CacheCreationTokens: sample.tokens.CacheWrite}
+	}
+	args, _ := json.Marshal(map[string]string{"actionId": f.taskID})
+	raw, err := f.app.agentToolCall(t.Context(), localSessionAgent("userA", "sLead"), sessiontools.GetActionRetroFacts, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, member := range raw.(actionRetroFacts).Members {
+		if want, ok := expected[member.SessionID]; ok {
+			if member.Usage == nil || *member.Usage != want || member.EstimatedUSD != nil {
+				t.Fatalf("member native usage: %+v", member)
+			}
+			delete(expected, member.SessionID)
+		}
+	}
+	if len(expected) != 0 {
+		t.Fatalf("members missing from retro: %v", expected)
+	}
 }
 
 func TestUsageCheckpointWaitsFiftyMinutesAndNeverRegresses(t *testing.T) {
@@ -496,6 +531,37 @@ func TestUsageCheckpointWaitsFiftyMinutesAndNeverRegresses(t *testing.T) {
 }
 
 func TestUsageSurvivesRedisOutage(t *testing.T) {
+	t.Run("reported zero cost without tokens", func(t *testing.T) {
+		f := newUsageSummaryFixture(t, true)
+		cost := &actionUsageFact{SessionID: "sMember", MachineID: "m1", LaneKey: "J", Event: wire.SessionUsage{
+			SessionID: "sMember", NativeSessionID: "cost-only", EventID: "cost", Source: "claude.statusline",
+			Kind: "cost", At: f.firstAt, EstimatedUSD: new(float64),
+		}}
+		if _, err := f.app.dossier.UpdateActionTelemetry(t.Context(), ActionTelemetryWrite{
+			Owner: "userA", TaskID: f.taskID, Kind: "usage", ID: "cost-only", Usage: cost, Now: f.firstAt,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		args, _ := json.Marshal(map[string]string{"actionId": f.taskID})
+		caller := agentCredential{ID: "usage-fixture", Owner: "userA", Scopes: agentScopes}
+		raw, err := f.app.agentToolCall(t.Context(), caller, sessiontools.GetActionRetroFacts, args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		retro := raw.(actionRetroFacts)
+		if retro.Usage != nil || retro.EstimatedUSD == nil || *retro.EstimatedUSD != 0 || retro.UsageStatus != "已上报部分原生事实" {
+			t.Fatalf("retro totals: tokens=%v cost=%v status=%s", retro.Usage, retro.EstimatedUSD, retro.UsageStatus)
+		}
+		for _, member := range retro.Members {
+			if member.SessionID == "sMember" && member.Usage == nil && member.EstimatedUSD != nil &&
+				*member.EstimatedUSD == 0 && member.UsageAsOf != nil && member.UsageAsOf.Equal(f.firstAt) &&
+				member.UsageStatus == "已上报部分原生事实" {
+				return
+			}
+		}
+		t.Fatalf("missing cost-only member: %+v", retro.Members)
+	})
+
 	f := newUsageSummaryFixture(t, true)
 	f.reliable(t, f.summary(t, "sMember", "native-outage", 40, 41, 1))
 	f.assertSQL(t, "native-outage", 1, 41, true, wire.UsageTokens{Input: 680, Output: 200, CacheRead: 120, CacheWrite: 80})

@@ -40,6 +40,9 @@ func (s *SessionStore) updateSession(id string, update sessionUpdate, apply func
 	if !exists || !apply(&next) {
 		return false, nil
 	}
+	if update == sessionUpdateTitle && next.EndedAt == nil {
+		next.UpdatedAt = s.now()
+	}
 	if err := s.repo.UpdateSession(next, update); err != nil {
 		var conflict *sessionTaskConflict
 		if errors.As(err, &conflict) {
