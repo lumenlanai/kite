@@ -12,7 +12,7 @@ import (
 const (
 	ServerName          = "lumenlan"
 	LegacyKitePrefix    = "kite_"
-	LegacyFormsRemoveIn = "v0.55.0"
+	LegacyFormsRemoveIn = "v0.34.0"
 	ErrToolRenamed      = "mcp.tool_renamed"
 	TeamRemoveAvatar    = "kite_team_remove_avatar"
 	TeamStartWorkspace  = "kite_team_start_workspace"
