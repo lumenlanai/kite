@@ -52,7 +52,7 @@ import ActionCodenamePage from '../components/agentloop/ActionCodenamePage.vue'
 import LightActionPage from '../components/agentloop/LightActionPage.vue'
 import ZeroSessionPanel from '../components/agentloop/ZeroSessionPanel.vue'
 import { launchedByText } from '../util/launchSource'
-import { groupAlive, groupHasNoSession, groupLaunchClient, groupSource, actionSection, compareAgentWork, type WorkGroup } from '../stores/agentWork'
+import { groupAlive, groupHasNoSession, groupLaunchClient, groupSource, actionSection, compareAgentWork, isPlainSession, type WorkGroup } from '../stores/agentWork'
 import { toast } from '../composables/useToast'
 import {
   WORKFLOW_TERMINAL,
@@ -297,13 +297,20 @@ const listModel = computed(() => {
   const taskUnhosted: WorkGroup[] = []
   const taskDraft: WorkGroup[] = []
   const taskHistory: WorkGroup[] = []
+  const sideVisible = !activeSource.value && !machineFilter.value
+  const visibleGroups = sideVisible ? groupsStore.list : []
+  const groupSessions = new Set<string>()
+  for (const group of visibleGroups) {
+    for (const member of group.members) {
+      if (member.createdForGroup && member.sessionId) groupSessions.add(member.sessionId)
+    }
+  }
   for (const g of agentWork.groups) {
+    if (isPlainSession(g) && g.sessions.length === 1 && g.main && groupSessions.has(g.main.id)) continue
     if (!taskPasses(g)) continue
     let section = actionSection(g)
     ;(section === 'running' ? taskCurrent : section === 'unhosted' ? taskUnhosted : section === 'draft' ? taskDraft : taskHistory).push(g)
   }
-  // 项目与工作流行动：按来源或按电脑筛时不出现。
-  const sideVisible = !activeSource.value && !machineFilter.value
   // 历史只留最近 30 天；正打开着的那一条不能被它藏起来。
   let olderHidden = 0
   const keep = <T,>(rows: T[], at: (row: T) => string | undefined, selected: (row: T) => boolean): T[] => {
@@ -326,8 +333,8 @@ const listModel = computed(() => {
     return newestFirst ? [...rows, ...terminals].sort(compareNewestFirst) : mergeByTime(rows, terminals)
   }
   // 群聊：和终端一样，按来源或按电脑筛时不出现；话题已结束的进历史。
-  const chatsCurrent = sideVisible ? groupsStore.list.filter((c) => c.topic && c.topic.state !== 'ended') : []
-  const chatsHistory = sideVisible ? groupsStore.list.filter((c) => !c.topic || c.topic.state === 'ended') : []
+  const chatsCurrent = visibleGroups.filter((c) => c.topic && c.topic.state !== 'ended')
+  const chatsHistory = visibleGroups.filter((c) => !c.topic || c.topic.state === 'ended')
   const groups = [
     { key: 'current', label: t('actionCenter.groupCurrent'), items: sideVisible ? waitingFirst : [], workflows: sideVisible ? wfWaitingFirst : [], tasks: taskCurrent, chats: chatsCurrent, newestFirst: false },
     { key: 'unhosted', label: t('actionCodename.group.unhosted'), items: [] as ActionProject[], workflows: [] as WorkflowRunSummary[], tasks: taskUnhosted, chats: [] as GroupView[], newestFirst: false },

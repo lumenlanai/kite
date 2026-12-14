@@ -4576,6 +4576,8 @@ export type GroupAuthorKind = 'owner' | 'member' | 'human' | 'system'
 export type GroupMemberKind = 'agent' | 'human' | 'bot'
 
 export interface GroupMemberView {
+  createdForGroup?: boolean
+  ended?: boolean
   /** kind=bot 时：这个成员是哪个自动化。 */
   botId?: string
   memberId: string

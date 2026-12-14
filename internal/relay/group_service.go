@@ -183,7 +183,7 @@ func (a *App) groupPickMembers(owner string, ids []string, now time.Time) ([]gro
 			return nil, errGroupSession
 		}
 		out = append(out, groupMember{ID: groupIDWithPrefix("gm_"), SessionID: s.ID, MachineID: s.MachineID,
-			Name: a.sessionDisplayTitle(s), Agent: s.Agent, Vendor: s.Vendor, JoinedAt: now, Kind: "agent"})
+			Agent: s.Agent, Vendor: s.Vendor, JoinedAt: now, Kind: "agent"})
 	}
 	return out, nil
 }
@@ -191,6 +191,7 @@ func (a *App) groupPickMembers(owner string, ids []string, now time.Time) ([]gro
 func groupPrepareNewMembers(requests []groupMemberStart, now time.Time) ([]groupMember, error) {
 	out := make([]groupMember, 0, len(requests))
 	for _, start := range requests {
+		start.ClosePending = false
 		start.Role = groupSanitizeText(start.Role)
 		if start.MachineID == "" || start.Agent == "" || !groupRuneRange(start.Role, 0, 400) {
 			return nil, errInvalidArguments
@@ -198,7 +199,7 @@ func groupPrepareNewMembers(requests []groupMemberStart, now time.Time) ([]group
 		if err := scanDossierText(start.Role); err != nil {
 			return nil, err
 		}
-		out = append(out, groupMember{ID: groupIDWithPrefix("gm_"), MachineID: start.MachineID, Name: start.Agent, Agent: start.Agent,
+		out = append(out, groupMember{ID: groupIDWithPrefix("gm_"), MachineID: start.MachineID, Agent: start.Agent,
 			Role: start.Role, Start: start, JoinAttempt: 1, JoinedAt: now, Kind: "agent", JoinState: "starting"})
 	}
 	return out, nil
@@ -278,8 +279,12 @@ func (a *App) groupOpenTopic(tx *groupTransaction, title string, maxRounds int, 
 	g := tx.state
 	g.Topic = groupTopic{ID: groupIDWithPrefix("gt_"), Title: title, State: "discussing", MaxRounds: maxRounds,
 		Budget: budget, StartedSeq: g.NextSeq, CreatedAt: time.Now().UTC()}
-	m := tx.appendMessage(groupMessage{GroupMessageView: wire.GroupMessageView{Kind: "system", AuthorKind: "system", Text: "topic_start", ToAll: true}})
-	a.groupScheduleAfterMessage(tx, m, groupMemberTargets(*g, ""), "broadcast")
+	tx.appendMessage(groupMessage{GroupMessageView: wire.GroupMessageView{Kind: "system", AuthorKind: "system", Text: "topic_start", ToAll: true}})
+	for _, m := range a.groupMemberTargets(*g, "", true) {
+		m.PendingReason, m.PendingRound = "broadcast", 1
+		g.Members[m.ID] = m
+	}
+	a.groupAdvanceTurn(tx)
 }
 
 func (a *App) groupMutate(ctx context.Context, owner, id string, change func(*groupTransaction) error) (groupState, error) {
@@ -294,13 +299,16 @@ func groupSystem(tx *groupTransaction, text string, meta map[string]string) {
 	}})
 }
 
-func groupMentionTargets(g groupState, mentions []string, author string) ([]groupMember, []string, error) {
+func (a *App) groupMentionTargets(g groupState, mentions []string, author string) ([]groupMember, []string, error) {
 	out := make([]groupMember, 0, len(mentions))
 	ids := make([]string, 0, len(mentions))
 	for _, mention := range mentions {
+		if strings.TrimSpace(mention) == "" {
+			continue
+		}
 		var target groupMember
 		for _, m := range g.Members {
-			if m.LeftAt != nil || m.ID == author || (m.ID != mention && m.Name != mention && m.DisplayName != mention) {
+			if m.LeftAt != nil || m.ID == author || (m.Kind == "agent" && m.Name == "") || (m.ID != mention && m.Name != mention && m.DisplayName != mention) {
 				continue
 			}
 			if target.ID != "" {
@@ -310,6 +318,9 @@ func groupMentionTargets(g groupState, mentions []string, author string) ([]grou
 		}
 		if target.ID == "" {
 			return nil, nil, errInvalidArguments
+		}
+		if a.groupMemberEnded(target) {
+			return nil, nil, errGroupSession
 		}
 		if !slices.Contains(ids, target.ID) {
 			ids = append(ids, target.ID)
@@ -346,6 +357,9 @@ func (a *App) groupSay(ctx context.Context, who groupCaller, id string, in group
 			return err
 		}
 		ask := g.Asks[member.ID]
+		if member.Kind == "agent" && member.Name == "" {
+			return errGroupNicknameRequired
+		}
 		if pass && (!ask.open() || member.SessionID == "") {
 			return errGroupPendingAsk
 		}
@@ -358,7 +372,7 @@ func (a *App) groupSay(ctx context.Context, who groupCaller, id string, in group
 		if g.Topic.State != "discussing" && g.Topic.State != "paused" && !(g.Topic.State == "ending" && ask.open() && ask.Reason != "minutes") {
 			return errGroupTopicNotOpen
 		}
-		targets, mentions, err := groupMentionTargets(*g, in.Mentions, member.ID)
+		targets, mentions, err := a.groupMentionTargets(*g, in.Mentions, member.ID)
 		if err != nil {
 			return err
 		}
@@ -371,7 +385,7 @@ func (a *App) groupSay(ctx context.Context, who groupCaller, id string, in group
 		}
 		reason := "mention"
 		if len(mentions) == 0 && (authorKind == "owner" || member.ID == g.Moderator) && !pass {
-			targets = groupMemberTargets(*g, member.ID)
+			targets = a.groupMemberTargets(*g, member.ID, false)
 			reason = "broadcast"
 		}
 		kind := "say"
@@ -388,6 +402,13 @@ func (a *App) groupSay(ctx context.Context, who groupCaller, id string, in group
 		if err != nil {
 			return err
 		}
+		previousAsks := make(map[string]string, len(targets))
+		if !pass {
+			for _, target := range targets {
+				previousAsks[target.ID] = g.Asks[target.ID].ID
+			}
+			a.groupScheduleAfterMessage(tx, targets, reason)
+		}
 		if ask.open() {
 			terminal := "answered"
 			if pass {
@@ -400,7 +421,11 @@ func (a *App) groupSay(ctx context.Context, who groupCaller, id string, in group
 			withdrawn = append(withdrawn, removed...)
 		}
 		if !pass {
-			asked = a.groupScheduleAfterMessage(tx, out, targets, reason)
+			for _, target := range targets {
+				if next := g.Asks[target.ID]; next.State == "created" && next.ID != previousAsks[target.ID] {
+					asked = append(asked, target.ID)
+				}
+			}
 		}
 		g.touch()
 		if !pass {
@@ -422,6 +447,56 @@ func (a *App) groupSay(ctx context.Context, who groupCaller, id string, in group
 		}
 	}
 	return out, asked, err
+}
+
+func (a *App) groupSetNickname(ctx context.Context, who groupCaller, id, nickname string) (wire.GroupMemberView, error) {
+	if !groupRuneRange(id, 1, 40) || strings.ContainsAny(nickname, "@\r\n") {
+		return wire.GroupMemberView{}, errInvalidArguments
+	}
+	nickname = groupSanitizeText(nickname)
+	if !groupRuneRange(nickname, 1, 20) {
+		return wire.GroupMemberView{}, errInvalidArguments
+	}
+	if err := scanDossierText(nickname); err != nil {
+		return wire.GroupMemberView{}, err
+	}
+	var member groupMember
+	changed := false
+	state, err := a.groupMutate(ctx, who.Owner, id, func(tx *groupTransaction) error {
+		g := tx.state
+		var err error
+		member, err = groupAuthorize(*g, who, "say")
+		if err != nil {
+			return err
+		}
+		if member.Kind != "agent" {
+			return errGroupMemberRequired
+		}
+		if a.groupMemberEnded(member) {
+			return errGroupSession
+		}
+		if member.Name == nickname {
+			return nil
+		}
+		for _, m := range g.Members {
+			if m.ID != member.ID && m.LeftAt == nil &&
+				(strings.EqualFold(m.Name, nickname) || strings.EqualFold(m.DisplayName, nickname)) {
+				return errGroupNicknameTaken
+			}
+		}
+		member.Name = nickname
+		g.Members[member.ID] = member
+		g.touch()
+		changed = true
+		return nil
+	})
+	if err != nil {
+		return wire.GroupMemberView{}, err
+	}
+	if changed {
+		a.groupStateChanged(ctx, state)
+	}
+	return a.groupMemberView(ctx, state, member), nil
 }
 
 func (a *App) groupAppendSay(tx *groupTransaction, msg groupMessage) (groupMessage, error) {
@@ -533,7 +608,8 @@ func groupWithdraw(tx *groupTransaction, reason string) []groupAsk {
 		ask.State, ask.Failure, ask.DoneAt, ask.UpdatedAt = "withdrawn", reason, &now, now
 		tx.state.Asks[id] = ask
 		member := tx.state.Members[id]
-		if groupReasonRank(ask.Reason) > groupReasonRank(member.PendingReason) {
+		if member.PendingReason == "" || ask.Round < member.PendingRound ||
+			ask.Round == member.PendingRound && groupReasonRank(ask.Reason) > groupReasonRank(member.PendingReason) {
 			member.PendingReason, member.PendingRound = ask.Reason, ask.Round
 			tx.state.Members[id] = member
 		}

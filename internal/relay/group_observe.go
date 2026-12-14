@@ -16,7 +16,11 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
-const groupReconcileInterval = 30 * time.Second
+const (
+	groupReconcileInterval = 30 * time.Second
+	groupAskTimeout        = 10 * time.Minute
+	groupReconcileBatch    = 100
+)
 
 var groupJoinDeadline = 90 * time.Second
 
@@ -116,6 +120,29 @@ func (a *App) groupReconcile(ctx context.Context) {
 		a.groupAdvance(ctx, groupWork{SessionID: sid}, true)
 	}
 	a.groupExpireJoins(ctx)
+	for after := ""; ctx.Err() == nil; {
+		rows, err := a.groups.store.pendingGroups(ctx, after, groupReconcileBatch)
+		if err != nil {
+			a.log.Warn("group: could not list groups with pending turns")
+			return
+		}
+		for _, row := range rows {
+			changed := false
+			state, err := a.groupMutate(ctx, row.Owner, row.ID, func(tx *groupTransaction) error {
+				rev := tx.state.Rev
+				a.groupAdvanceTurn(tx)
+				changed = tx.state.Rev != rev
+				return nil
+			})
+			if err == nil && changed {
+				a.groupStateChanged(ctx, state)
+			}
+			after = row.ID
+		}
+		if len(rows) < groupReconcileBatch {
+			return
+		}
+	}
 }
 
 func (a *App) groupExpireJoins(ctx context.Context) {
@@ -170,11 +197,13 @@ func (a *App) groupExpireJoins(ctx context.Context) {
 					continue
 				}
 				m.JoinState, m.JoinFail = "failed", "start_timeout"
+				m.PendingReason, m.PendingRound = "", 0
 				tx.state.Members[m.ID] = m
 				groupSystem(tx, "join_failed", map[string]string{"memberId": m.ID, "reason": m.JoinFail})
 				changed = true
 			}
 			if changed {
+				a.groupAdvanceTurn(tx)
 				tx.state.touch()
 			}
 			return nil
@@ -215,6 +244,9 @@ func (a *App) groupAdvanceOne(ctx context.Context, row groupRow, work groupWork,
 	}
 	if reconcile {
 		a.groupFlushCost(ctx, g, m)
+		if m.Start.ClosePending {
+			a.groupReconcileClose(ctx, g, m)
+		}
 	}
 	if !ask.open() {
 		return
@@ -224,6 +256,10 @@ func (a *App) groupAdvanceOne(ctx context.Context, row groupRow, work groupWork,
 		a.groupCloseAsk(ctx, g, ask, "withdrawn", "session_ended", nil)
 		return
 	}
+	if reconcile && time.Since(ask.CreatedAt) >= groupAskTimeout && ask.State == "created" {
+		a.groupCloseAsk(ctx, g, ask, "failed", "timeout", nil)
+		return
+	}
 	if ask.State == "created" {
 		if reconcile && time.Since(ask.UpdatedAt) >= groupReconcileInterval && ask.Dispatches <= 1 {
 			a.groupDispatchAsk(ctx, g.Owner, g.ID, ask)
@@ -231,6 +267,10 @@ func (a *App) groupAdvanceOne(ctx context.Context, row groupRow, work groupWork,
 		return
 	}
 	delivery, err := a.deliveries.lookup(ctx, g.Owner, ask.SessionID, ask.deliveryID())
+	if reconcile && err != nil && time.Since(ask.CreatedAt) >= groupAskTimeout {
+		a.groupCloseAsk(ctx, g, ask, "failed", "timeout", nil)
+		return
+	}
 	if errors.Is(err, sql.ErrNoRows) && ask.State == "staged" && reconcile {
 		if list, readErr := a.staged.snapshot(ctx, ask.SessionID); readErr == nil {
 			switch {
@@ -275,12 +315,17 @@ func (a *App) groupAdvanceOne(ctx context.Context, row groupRow, work groupWork,
 		if err != nil {
 			return
 		}
-		g, ask = updated, updated.Asks[ask.MemberID]
-		if ask.open() {
-			a.groupPublish(ctx, g)
+		current := updated.Asks[ask.MemberID]
+		if current.ID != ask.ID || !current.open() {
+			return
 		}
+		g, ask = updated, current
+		a.groupPublish(ctx, g)
 	}
 	if ask.State != "delivered" {
+		if reconcile && time.Since(ask.CreatedAt) >= groupAskTimeout {
+			a.groupCloseAsk(ctx, g, ask, "failed", "timeout", nil)
+		}
 		return
 	}
 	generation := delivery.Generation
@@ -307,7 +352,9 @@ func (a *App) groupAdvanceOne(ctx context.Context, row groupRow, work groupWork,
 			}
 		}
 	}
-	if reconcile && s.Phase != wire.PhaseTurnRunning && ask.DeliveredAt != nil && time.Since(*ask.DeliveredAt) >= 2*groupReconcileInterval {
+	if reconcile && time.Since(ask.CreatedAt) >= groupAskTimeout {
+		a.groupCloseAsk(ctx, g, ask, "failed", "timeout", nil)
+	} else if reconcile && s.Phase != wire.PhaseTurnRunning && ask.DeliveredAt != nil && time.Since(*ask.DeliveredAt) >= 2*groupReconcileInterval {
 		a.groupCloseAsk(ctx, g, ask, "failed", "no_reply", nil)
 	}
 }
@@ -329,17 +376,10 @@ func (a *App) groupCloseAsk(ctx context.Context, g groupState, ask groupAsk, sta
 			switch {
 			case !turnDoneSucceeded(*ev):
 				status, failure = "failed", "turn_failed"
+			case ask.Reason == "minutes":
+				status, failure = "failed", "minutes_missing"
 			case scanDossierText(text) != nil:
 				status, failure = "failed", "secret_like_content"
-			case ask.Reason == "minutes":
-				if text == "" || tx.state.Topic.State != "ending" || tx.state.Topic.Writer != ask.MemberID {
-					status, failure = "failed", "turn_failed"
-					break
-				}
-				if err := a.groupCommitMinutes(tx, ask.MemberID, text); err != nil {
-					return err
-				}
-				status, reply = "answered", tx.state.Topic.MinutesSeq
 			default:
 				status = "answered"
 				kind := "say"
@@ -368,6 +408,30 @@ func (a *App) groupCloseAsk(ctx context.Context, g groupState, ask groupAsk, sta
 	})
 	if err == nil {
 		a.groupStateChanged(ctx, updated)
+	}
+}
+
+func (a *App) groupReconcileClose(ctx context.Context, g groupState, member groupMember) {
+	session, found := a.sessions.Get(member.SessionID)
+	if found && session.EndedAt == nil {
+		a.groupCloseMember(ctx, g.Owner, member)
+		return
+	}
+	changed := false
+	state, err := a.groupMutate(ctx, g.Owner, g.ID, func(tx *groupTransaction) error {
+		current := tx.state.Members[member.ID]
+		session, found := a.sessions.Get(current.SessionID)
+		if !current.Start.ClosePending || current.SessionID != member.SessionID || found && session.EndedAt == nil {
+			return nil
+		}
+		current.Start.ClosePending = false
+		tx.state.Members[current.ID] = current
+		tx.state.touch()
+		changed = true
+		return nil
+	})
+	if err == nil && changed {
+		a.groupStateChanged(ctx, state)
 	}
 }
 

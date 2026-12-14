@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 )
@@ -442,6 +443,37 @@ func (s *groupStore) startingGroups(ctx context.Context) ([]groupRow, error) {
 		}
 	}
 	return out, nil
+}
+
+func (s *groupStore) pendingGroups(ctx context.Context, after string, limit int) ([]groupRow, error) {
+	if s.mysql != nil {
+		return groupSQLRows(s.mysql, ctx, func(r rowScanner) (groupRow, error) {
+			var row groupRow
+			err := r.Scan(&row.Owner, &row.ID)
+			return row, err
+		}, `SELECT g.owner,g.group_id FROM kite_groups g
+			WHERE g.group_id>? AND EXISTS (
+				SELECT 1 FROM kite_group_members m WHERE m.group_id=g.group_id AND m.left_at IS NULL AND m.pending_reason<>''
+			) AND 'discussing'=(
+				SELECT t.state FROM kite_group_topics t WHERE t.group_id=g.group_id ORDER BY t.started_seq DESC LIMIT 1
+			) ORDER BY g.group_id LIMIT ?`, after, limit)
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []groupRow
+	for _, g := range s.groups {
+		if g.ID <= after || g.Topic.State != "discussing" {
+			continue
+		}
+		for _, m := range g.Members {
+			if m.LeftAt == nil && m.PendingReason != "" {
+				out = append(out, groupRow{Owner: g.Owner, ID: g.ID})
+				break
+			}
+		}
+	}
+	slices.SortFunc(out, func(x, y groupRow) int { return strings.Compare(x.ID, y.ID) })
+	return out[:min(len(out), limit)], nil
 }
 
 func (g *groupState) touch() {

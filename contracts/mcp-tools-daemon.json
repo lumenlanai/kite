@@ -272,6 +272,9 @@
       "name": "kite_group_say"
     },
     {
+      "name": "kite_group_set_nickname"
+    },
+    {
       "name": "kite_group_start_topic"
     },
     {

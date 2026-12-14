@@ -7,6 +7,9 @@ import { installFakeLayout } from '../test/fakeLayout'
 import { locale, t } from '../i18n'
 import { useToasts } from '../composables/useToast'
 import { useFleetStore } from '../stores/fleet'
+import { useGroupsStore } from '../stores/groups'
+import GroupCard from '../components/groups/GroupCard.vue'
+import type { GroupMemberView, GroupView } from '../wire/events'
 import { convKey, useConvStore } from '../stores/conv'
 import { useSessionDraftsStore } from '../stores/sessionDrafts'
 import { hasOtherDraft } from '../util/draftBadge'
@@ -194,6 +197,36 @@ describe('深链落点', () => {
     expect(useToasts().items.value.map((x) => x.message)).toContain(t('notify.sessionUnavailable'))
     view.unmount()
   })
+  it('群帧到后只收纳专开且只有主对话的会话，深链与移出仍可用', async () => {
+    records = [rec('tk_named', 'active')]
+    const fleet = useFleetStore()
+    fleet.synced = true
+    const task = (sid: string, id: string, role = 'main') => mk(sid, { task: { id, role } })
+    fleet.sessions = [task('s_group', 'tk_group'), task('s_pick', 'tk_pick'), task('s_named', 'tk_named'),
+      task('s_team', 'tk_team'), task('s_child', 'tk_team', 'member')]
+    route.query = { session: 's_group' }
+    const wrapper = shallowMount(ActionCenterView, { global: { stubs: STUBS }, attachTo: document.body })
+    await useAgentWorkStore().refreshRecords()
+    await flushPromises()
+    const visible = (id: string) => wrapper.find(`[data-testid="ac-task-task:tk_${id}"]`).exists()
+    expect(visible('group')).toBe(true)
+    const members = ['group', 'pick', 'named', 'team'].map((id) => ({
+      memberId: id, sessionId: `s_${id}`, createdForGroup: id !== 'pick',
+    })) as GroupMemberView[]
+    const now = new Date().toISOString()
+    const group: GroupView = { groupId: 'gg_group', name: '讨论', purpose: '', maxChars: 200, members, nextSeq: 1, rev: 1, createdAt: now, latestAt: now }
+    const groups = useGroupsStore()
+    groups.applyEvent({ groupId: group.groupId, kind: 'group', rev: 1, group })
+    await flushPromises()
+    expect(wrapper.findComponent(GroupCard).exists()).toBe(true)
+    expect(['group', 'pick', 'named', 'team'].map(visible)).toEqual([false, true, true, true])
+    expect(route.query.session).toBe('s_group')
+    groups.applyEvent({ groupId: group.groupId, kind: 'group', rev: 2, group: { ...group, rev: 2, members: members.slice(1) } })
+    await flushPromises()
+    expect(visible('group')).toBe(true)
+    wrapper.unmount()
+  })
+
 })
 
 it('同机 SSH 终端归并并消除幽灵行', async () => {
