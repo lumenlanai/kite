@@ -818,7 +818,7 @@ func actionToolErrorCode(err error) string {
 		return hinted.Code
 	}
 	var replay journalToolError
-	if errors.As(err, &replay) && toolBusinessCode.MatchString(replay.code) {
+	if errors.As(err, &replay) && isToolBusinessCode(replay.code) {
 		return replay.code
 	}
 	var automationErr botError
