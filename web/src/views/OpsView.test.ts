@@ -4,6 +4,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { locale } from '../i18n'
 import { dismissToast, useToasts } from '../composables/useToast'
+import { installTestAuth } from '../test/auth.fixture'
 import type { OpsCatalogEntry, OpsConnection, OpsHealth, OpsProvide } from '../wire/events'
 
 // 判据 C8（运维页只按目录出区块）：把另一家换进来（换 id、换名字、provides 相同），页面节点结构逐个一致；
@@ -39,7 +40,7 @@ vi.mock('../api/ops', async (orig) => {
           preview: { summary: { zh: '开机「web-1」', en: 'Start “web-1”' }, lines: [{ zh: '2 核 4G', en: '2 vCPU 4G' }], quote: { unit: { amountMinor: 18, currency: 'CNY' }, per: 'hour' }, previewHash: 'h1' },
         },
       })),
-      confirm: vi.fn(async () => ({})),
+      confirm: vi.fn(async () => ({ call: { status: 'succeeded' } })),
       reject: vi.fn(async () => ({})),
       connect: vi.fn(async () => h.conns[0] ?? { serviceId: 'svc_new', catalogId: 'a', name: 'Cloud A', account: 'acct', scope: 'user', health: 'ok', writeMode: 'direct' }),
       begin: vi.fn(async () => ({ serviceId: 'svc_a' })),
@@ -201,6 +202,19 @@ it('主卡片在原说明行提供选择凭据和更换凭据的入口；需要�
     page.unmount()
   }
   expect(shapes.size).toBe(1)
+  h.catalog = [entry('aliyun', '阿里云', ['health', 'resources'])]
+  h.conns = [conn('aliyun', '阿里云', { health: 'partial', healthCode: 'mcp_upstream_denied',
+    resources: { status: 'unreachable', code: 'mcp_upstream_denied', total: 0, rows: [], fetchedAt: '' } })]
+  const partial = await mountPage()
+  await pickService(partial, 'aliyun')
+  const line = partial.get('[data-testid="ops-health-line"]')
+  expect(line.text()).toBe('账号可连接，暂时无法读取此地区的资源。 重试')
+  await line.get('button').trigger('click')
+  await flushPromises()
+  expect(opsApi.resources).toHaveBeenCalledWith('svc_aliyun')
+  expect(partial.find('[data-testid="ops-health-line"]').exists()).toBe(false)
+  expect(partial.find('[data-testid="ops-add-dialog"]').exists()).toBe(false)
+  partial.unmount()
 })
 
 it('换一家（换 id、名字，provides 相同）页面结构逐节点一致；没声明费用 / 资源的不出区块；费用读不到时原位说明、格子不增不减', async () => {
@@ -276,6 +290,37 @@ it('行上开机先弹带报价的确认：同意只确认一次，结果走浮�
   expect([rows(), w.findAll('[data-testid="ops-res-row"] button').map((b) => b.text())]).toEqual(before) // 浮层前后：行与按钮不变
   expect(w.text()).not.toContain('已确认')
   w.unmount()
+
+  const original = await vi.mocked(opsApi.callTool).mock.results[0].value
+  const postmark = conn('postmark', 'Postmark')
+  postmark.resources!.rows = [{ id: '42', kind: 'mail_domain', name: 'mail.example.test', state: 'verified', actions: ['delete'] }]
+  h.catalog = [entry('postmark', 'Postmark', ['resources', 'activity'])]
+  h.conns = [postmark]
+  vi.mocked(opsApi.callTool).mockResolvedValueOnce({ status: 'needs_confirmation', call: {
+    ...original.call, tool: 'delete_domain', risk: 'delete', preview: {
+      ...original.call.preview, quote: undefined, deletes: [{ kind: 'mail_domain', name: 'mail.example.test' }],
+    },
+  } })
+  const mail = await mountPage()
+  await pickService(mail, 'postmark')
+  await mail.get('[data-act="delete"]').trigger('click')
+  await flushPromises()
+  expect(opsApi.callTool).toHaveBeenLastCalledWith({ serviceId: 'svc_postmark', tool: 'delete_domain', arguments: { domainId: 42 }, idempotencyKey: expect.any(String) })
+  expect(document.body.querySelector('.cd-lines')?.textContent).toContain('删除发信域名 mail.example.test')
+  mail.unmount()
+
+  installTestAuth()
+  const real = (await vi.importActual<typeof import('../api/ops')>('../api/ops')).opsApi
+  const network = vi.fn()
+    .mockResolvedValueOnce(new Response('<html>Error</html>', { status: 502 }))
+    .mockResolvedValueOnce(new Response('', { status: 200 }))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ code: 'ops_call_settled', field: 'cursor', result: { call: { callId: 'c1', status: 'rejected' } } }), { status: 409 }))
+  vi.stubGlobal('fetch', network)
+  await expect(real.confirm('c1', 'h1')).rejects.toMatchObject({ code: 'ops_outcome_unknown', status: 502 })
+  await expect(real.confirm('c1', 'h1')).rejects.toMatchObject({ code: 'ops_outcome_unknown', status: 200 })
+  await expect(real.discard('svc_a')).resolves.toBeUndefined()
+  await expect(real.confirm('c1', 'h1')).rejects.toMatchObject({ code: 'ops_call_settled', field: 'cursor', call: { status: 'rejected' } })
 })
 
 it('从运维页「添加服务」打开连接弹框：产生费用一档没有「直接执行」，改了写入档后提交体带 policy', async () => {

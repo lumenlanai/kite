@@ -238,6 +238,7 @@ func LoopTools(remote bool, extraKinds ...string) []Tool {
 			Annotations: Mutating(),
 			Description: "撤回你自己发起的一条待决项：问题已经不需要用户回答时用（例如你已另找到答案）。只能撤回自己发起的；" +
 				"撤回后它从用户的待决队列里消失，状态记为 withdrawn。" +
+				"运维操作传 needs_confirmation.decisionIds 中的原卡号。撤回后用 kite_get_ops_call 查结局，再次调用原工具需用户重新确认。" +
 				"对 vw_ 开头的页面请求（ask_to_show）：多个发问方合并到同一条时，撤回只退出你自己（result=withdrawn_participant，remaining 是还在要的发问方数），" +
 				"最后一个发问方撤回时才整条撤下（result=withdrawn）；不是发问方的调用返回 not_asker。" +
 				"对 cc_ 开头的改条件申请（propose_action_criteria_change）：发问的主持（或此刻的主持）可以撤回，条件不变；其他调用返回 not_asker。" +

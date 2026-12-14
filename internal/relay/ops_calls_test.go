@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -186,7 +187,48 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		mcpCheck.Equal(t, decisionAnswered, card.Status)
 	}
 
+	teamReply := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{
+		Name: "opsteam__report_write", Arguments: json.RawMessage(`{"ref":"dismiss-one"}`),
+	})
+	mcpCheck.Equal(t, wire.ActionToolStatusOK, teamReply.Status, teamReply.Message)
+	mcpCheck.NoError(t, json.Unmarshal(teamReply.Data, &team))
+	callID := team.Structured.CallID
+	adminCard, err := app.opsCalls().decisionFor(t.Context(), callID, "user-admin")
+	mcpCheck.NoError(t, err)
+	admin := relaytestHTTP(router, "admin")
+	dismissed := admin.Request(http.MethodPost, "/v1/decisions/"+adminCard+"/dismiss", nil)
+	mcpCheck.Equal(t, http.StatusOK, dismissed.Code, dismissed.Body.String())
+	closed := admin.Request(http.MethodPost, "/v1/decisions/"+adminCard+"/answer", gin.H{"answer": "confirm"})
+	mcpCheck.Equal(t, http.StatusConflict, closed.Code, closed.Body.String())
+	mcpCheck.Contains(t, closed.Body.String(), "ops_call_settled")
+	bob := relaytestHTTP(router, "bob")
+	approved := bob.Request(http.MethodPost, "/v1/ops/calls/"+callID+"/confirm", gin.H{"previewHash": team.Structured.Preview.PreviewHash})
+	mcpCheck.Equal(t, http.StatusOK, approved.Code, approved.Body.String())
+	teamUpstream.mu.Lock()
+	mcpCheck.Equal(t, teamBefore+2, teamUpstream.callAttempts)
+	teamUpstream.mu.Unlock()
+
+	withdraw := func(id string) wire.ActionToolResponse {
+		return mcpTestCall(t, app, daemon, "s-mcp-fixture", sessiontools.WithdrawDecision, gin.H{"decisionId": id})
+	}
+	withdrawn := withdraw(retry.DecisionIDs[0])
+	mcpCheck.Equal(t, wire.ActionToolStatusOK, withdrawn.Status, withdrawn.Message)
+	mcpCheck.Contains(t, string(withdrawn.Data), `"status":"withdrawn"`)
+	late := web.Request(http.MethodPost, "/v1/ops/calls/"+retry.CallID+"/confirm", gin.H{"previewHash": retry.Preview.PreviewHash})
+	mcpCheck.Equal(t, http.StatusConflict, late.Code, late.Body.String())
+	stored, err = app.opsCalls().get(t.Context(), retry.CallID)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "ops_call_withdrawn", stored.Code)
+	mcpCheck.Len(t, stored.ArgsCT, 0)
+	mcpCheck.Equal(t, after, callAttempts())
+	mcpCheck.Equal(t, wire.ActionToolStatusOK, withdraw(retry.DecisionIDs[0]).Status)
+	resent := open(`{"ref":"interrupted"}`)
+	mcpCheck.NotEqual(t, retry.CallID, resent.CallID)
+	mcpCheck.NotEqual(t, retry.DecisionIDs[0], resent.DecisionIDs[0])
+
 	db := app.opsCalls().db
+	_, err = db.ExecContext(t.Context(), "UPDATE agent_decisions SET status='withdrawn' WHERE id=?", resent.DecisionIDs[0])
+	mcpCheck.NoError(t, err)
 	checkRetainedRows := func(callID string, wantCalls, wantDecisions int) {
 		t.Helper()
 		var calls, decisions int
@@ -203,6 +245,10 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	app.sweepOpsCalls(t.Context(), time.Time{})
 	checkRetainedRows(first.CallID, 0, 0)
 	checkRetainedRows(retry.CallID, 1, 1)
+	stored, err = app.opsCalls().get(t.Context(), resent.CallID)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "ops_call_withdrawn", stored.Code)
+	mcpCheck.Len(t, stored.ArgsCT, 0)
 
 	// C23
 	_, err = db.ExecContext(t.Context(), "UPDATE mcp_service_tools SET risk='write',write_mode='direct' WHERE service_id=? AND tool_name='report.write'", svc.ID)
@@ -215,6 +261,7 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		mcpCheck.True(t, slices.ContainsFunc(tools, func(tool sessiontools.Tool) bool { return tool.Name == name }), name)
 	}
 	mcpCheck.False(t, slices.ContainsFunc(tools, func(tool sessiontools.Tool) bool { return tool.Name == sessiontools.CallMCPTool }))
+	mcpCheck.False(t, slices.ContainsFunc(tools, func(tool sessiontools.Tool) bool { return tool.Name == sessiontools.WithdrawDecision }))
 	call := func() []byte {
 		resp := client.Request(http.MethodPost, "/v1/mcp", gin.H{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
 			"params": gin.H{"name": sessiontools.CallMCPTool, "arguments": gin.H{"name": "opswrites__report_write", "arguments": gin.H{"ref": "external"}}}})
@@ -238,6 +285,21 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	rpc.Result.StructuredContent = wire.OpsNeedsConfirmation{}
 	mcpCheck.NoError(t, json.Unmarshal(call(), &rpc))
 	mcpCheck.Equal(t, external.CallID, rpc.Result.StructuredContent.CallID)
+	tools = listedMCPTools(t, router, func(req *http.Request) { req.Header.Set("Authorization", "Bearer delegated-alice") })
+	mcpCheck.True(t, slices.ContainsFunc(tools, func(tool sessiontools.Tool) bool { return tool.Name == sessiontools.WithdrawDecision }))
+	mcpCheck.Equal(t, "not_asker", withdraw(external.DecisionIDs[0]).ErrorCode)
+	app.delegatedPolicy = managementDelegatedPolicy{scopes: []string{"kite:mcp.read"}}
+	forbidden := client.Request(http.MethodPost, "/v1/mcp", gin.H{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": gin.H{"name": sessiontools.WithdrawDecision, "arguments": gin.H{"decisionId": external.DecisionIDs[0]}}})
+	mcpCheck.Equal(t, http.StatusForbidden, forbidden.Code, forbidden.Body.String())
+	app.delegatedPolicy = managementDelegatedPolicy{scopes: []string{"kite:mcp.operate"}}
+	var withdrawal struct{ Status string }
+	mcpCheck.True(t, client.Tool(t, sessiontools.WithdrawDecision, gin.H{"decisionId": external.DecisionIDs[0]}, &withdrawal))
+	mcpCheck.Equal(t, decisionWithdrawn, withdrawal.Status)
+	rpc.Result.StructuredContent = wire.OpsNeedsConfirmation{}
+	mcpCheck.NoError(t, json.Unmarshal(call(), &rpc))
+	mcpCheck.NotEqual(t, external.CallID, rpc.Result.StructuredContent.CallID)
+	external = rpc.Result.StructuredContent
 	confirmed := web.Request(http.MethodPost, "/v1/ops/calls/"+external.CallID+"/confirm", gin.H{"previewHash": external.Preview.PreviewHash})
 	mcpCheck.Equal(t, http.StatusOK, confirmed.Code, confirmed.Body.String())
 	mcpCheck.Equal(t, after+1, callAttempts())
@@ -545,4 +607,68 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 	var probes int
 	mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM ops_calls WHERE service_id=?", service.ServiceID).Scan(&probes))
 	mcpCheck.Equal(t, 0, probes, "overview probes should not add operation rows")
+
+	var denied atomic.Int32
+	denied.Store(1)
+	cloudflare := doer.Transport
+	doer.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+		if !strings.HasSuffix(req.URL.Hostname(), ".aliyuncs.com") {
+			return cloudflare.RoundTrip(req)
+		}
+		if err := req.ParseForm(); err != nil {
+			return nil, err
+		}
+		body := `{"Success":true,"Data":{"AvailableAmount":"200.00","Currency":"CNY"}}`
+		if req.PostForm.Get("Action") == "DescribeInstances" {
+			switch denied.Load() {
+			case 1:
+				return nil, errMCPUpstreamDenied
+			case 2:
+				return &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader(`{"Code":"AccessDenied","Message":"Permission denied"}`))}, nil
+			}
+			body = `{"TotalCount":1,"Instances":{"Instance":[{"InstanceId":"i-fixture","InstanceName":"Fixture"}]}}`
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	ali := web.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: "aliyun", Scope: "user",
+		Fields: map[string]string{"access_key_id": "ops-health-fixture", "access_key_secret": "ops-health-fixture-key"}, IdempotencyKey: "ops-health"})
+	mcpCheck.Equal(t, http.StatusOK, ali.Code, ali.Body.String())
+	var aliConn wire.OpsConnection
+	mcpCheck.NoError(t, json.Unmarshal(ali.Body.Bytes(), &aliConn))
+	aliOverview := func(refresh bool, wantHealth, wantCode string) wire.OpsResources {
+		t.Helper()
+		target := "/v1/ops/overview"
+		if refresh {
+			target += "?refresh=1"
+		}
+		resp := web.Request(http.MethodGet, target, nil)
+		var overview wire.OpsOverview
+		mcpCheck.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+		mcpCheck.NoError(t, json.Unmarshal(resp.Body.Bytes(), &overview))
+		i := slices.IndexFunc(overview.Connections, func(conn wire.OpsConnection) bool { return conn.ServiceID == aliConn.ServiceID })
+		mcpCheck.True(t, i >= 0)
+		got := overview.Connections[i]
+		mcpCheck.Equal(t, "Alibaba Cloud", got.Account)
+		mcpCheck.Equal(t, wantHealth, got.Health)
+		mcpCheck.Equal(t, wantCode, got.HealthCode)
+		mcpCheck.True(t, got.Resources != nil)
+		mcpCheck.Equal(t, wantCode, got.Resources.Code)
+		return *got.Resources
+	}
+	blocked := aliOverview(true, "partial", "mcp_upstream_denied")
+	mcpCheck.Len(t, blocked.Kinds, 0)
+	warnings := observed.FilterMessage("ops outbound request denied").All()
+	mcpCheck.True(t, len(warnings) > 0)
+	for _, warn := range warnings {
+		mcpCheck.Equal(t, map[string]any{"serviceId": aliConn.ServiceID, "catalog": "aliyun", "tool": "list_resources", "host": "ecs.cn-hangzhou.aliyuncs.com", "stage": "dial"}, warn.ContextMap())
+	}
+	denied.Store(0)
+	resourcesPath := "/v1/ops/connections/" + aliConn.ServiceID + "/resources"
+	recovered := web.Request(http.MethodGet, resourcesPath, nil)
+	mcpCheck.Contains(t, recovered.Body.String(), `"name":"Fixture"`)
+	sample := aliOverview(false, "ok", "")
+	denied.Store(2)
+	rejected := aliOverview(true, "partial", "ops_permission_denied")
+	mcpCheck.Equal(t, sample.Rows, rejected.Rows)
+	mcpCheck.Equal(t, sample.FetchedAt, rejected.FetchedAt)
 }

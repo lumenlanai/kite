@@ -101,7 +101,7 @@
     "standard": {"resources": "list_resources"},
     "tools": [
       {"name": "get_account", "risk": "read", "label": {"zh": "查看账号", "en": "Get account"}, "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}},
-      {"name": "list_resources", "risk": "read", "label": {"zh": "查看发信资源", "en": "List mail resources"}, "inputSchema": {"type": "object", "properties": {"kind": {"type": "string"}, "cursor": {"type": "string"}}, "additionalProperties": false}},
+      {"name": "list_resources", "risk": "read", "label": {"zh": "查看发信资源", "en": "List mail resources"}, "inputSchema": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["", "mail_domain"]}, "cursor": {"type": "string"}}, "additionalProperties": false}},
       {"name": "get_domain", "risk": "read", "label": {"zh": "查看发信域名", "en": "Get sending domain"}, "inputSchema": {"type": "object", "properties": {"domainId": {"type": "integer"}}, "required": ["domainId"], "additionalProperties": false}},
       {"name": "create_domain", "risk": "write", "label": {"zh": "创建发信域名", "en": "Create sending domain"}, "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"], "additionalProperties": false}},
       {"name": "verify_dkim", "risk": "write", "label": {"zh": "验证 DKIM", "en": "Verify DKIM"}, "inputSchema": {"type": "object", "properties": {"domainId": {"type": "integer"}}, "required": ["domainId"], "additionalProperties": false}},

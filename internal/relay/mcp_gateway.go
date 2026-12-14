@@ -26,6 +26,7 @@ type mcpSessionIdentity struct {
 	member       string
 	attended, en bool
 	via          string
+	asker        string
 	botRunID     string
 	botServices  []string
 }
@@ -225,6 +226,7 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 			}
 		}
 		call = newOpsCall(identity.member, session, action, via, args)
+		call.AskerCredential = identity.asker
 	}
 	defer func() {
 		if ops && denied != nil && call.Status == "" {
@@ -241,6 +243,14 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 			code = opsFailureCode(err)
 		}
 		d := a.mcpDenial(code, service, tool, identity.en)
+		d.Field = opsInputField(err)
+		if d.Code == "mcp_input_invalid" && d.Field != "" {
+			locale := agenttext.ZH
+			if identity.en {
+				locale = agenttext.EN
+			}
+			d.Next = agenttext.T(locale, "ops.error.mcp_input_invalid", nil)
+		}
 		var you ext.OpsNeedsYou
 		if errors.As(err, &you) {
 			d.Reason = you.Reason

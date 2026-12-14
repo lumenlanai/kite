@@ -55,6 +55,7 @@ type MCPServicesCall struct {
 // A denied reply carries MCPServicesDenied in Detail.
 type MCPServicesDenied struct {
 	Code          string `json:"code"`
+	Field         string `json:"field,omitempty"`
 	Service       string `json:"service,omitempty"`
 	Tool          string `json:"tool,omitempty"`
 	BindURL       string `json:"bindUrl,omitempty"` // 只会是云鸢绑定页链接（I7）

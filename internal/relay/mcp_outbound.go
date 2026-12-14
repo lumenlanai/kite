@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"go.uber.org/zap"
 	"golang.org/x/net/idna"
 
 	"github.com/lumenlanai/kite/ext"
@@ -246,6 +247,7 @@ type mcpEgress struct {
 	Hosts            []string
 	service          mcpService
 	member, use      string
+	tool             string
 }
 
 func (s mcpService) outboundFor(member, use string) mcpEgress {
@@ -322,6 +324,20 @@ func (e mcpEgress) verifyDestination(u *url.URL) error {
 
 func (o *mcpOutbound) do(egress mcpEgress, req *http.Request) (_ *http.Response, err error) {
 	start := time.Now()
+	stage := "destination"
+	if o.app != nil && egress.tool != "" {
+		defer func() {
+			if err == nil {
+				return
+			}
+			switch mcpNetworkCode(err) {
+			case "mcp_upstream_denied", "mcp_upstream_not_allowed", "mcp_machine_egress_denied":
+				o.app.log.Warn("ops outbound request denied", zap.String("serviceId", egress.service.ID),
+					zap.String("catalog", egress.service.CatalogID), zap.String("tool", egress.tool),
+					zap.String("host", req.URL.Hostname()), zap.String("stage", stage))
+			}
+		}()
+	}
 	if o.app != nil && egress.use != "call" {
 		defer func() {
 			if err != nil {
@@ -382,6 +398,10 @@ func (o *mcpOutbound) do(egress mcpEgress, req *http.Request) (_ *http.Response,
 			}
 		}
 		req = req.WithContext(context.WithValue(req.Context(), mcpOutboundRouteKey{}, route))
+	}
+	stage = "dial"
+	if egress.MachineID != "" {
+		stage = "machine"
 	}
 	resp, err := client.Do(req)
 	if err != nil {

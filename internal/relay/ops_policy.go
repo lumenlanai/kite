@@ -178,6 +178,7 @@ func (a *App) opsAgentCall(who mcpCaller, svc mcpService, tool mcpCatalogTool, r
 		action = s.TaskID
 	}
 	call := newOpsCall(who.member, who.session, action, via, raw)
+	call.AskerCredential = who.asker
 	call.setTool(svc, tool, raw)
 	return call
 }
