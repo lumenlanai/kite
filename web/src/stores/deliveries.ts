@@ -284,7 +284,7 @@ export const useDeliveriesStore = defineStore('deliveries', () => {
   }
 
   /**
-   * 强制送达（对话级，不是某一条）：向终端发 ESC，智能体收下后马上处理它排队里的消息。每次点击生成一个幂等键；
+   * 强制送达（对话级，不是某一条）：触发终端强制送达（Claude 使用立即发送键），智能体收下后马上处理它排队里的消息。每次点击生成一个幂等键；
    * 只有请求没到服务端（网络失败）时才用原键重试一次。送达记录不在这里改——记录照常由原生配对改成已送达。
    */
   async function forceQueue(sessionId: string): Promise<ForceQueueResult> {

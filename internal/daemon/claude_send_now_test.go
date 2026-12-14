@@ -246,7 +246,7 @@ func TestClaudeInterjectSendNowRequiresNativeHint(t *testing.T) {
 	}
 }
 
-func TestClaudeForceQueuedEscAfterHookInbox(t *testing.T) {
+func TestClaudeForceQueuedSendNowAfterHookInbox(t *testing.T) {
 	fixture, err := os.ReadFile("testdata/claude-2.1.346-queued-80x24.txt")
 	if err != nil {
 		t.Fatal(err)
@@ -288,9 +288,9 @@ func TestClaudeForceQueuedEscAfterHookInbox(t *testing.T) {
 		}
 	}
 	force("r1", "written", "")
-	if w := be.writes; len(w) != 3 || strings.TrimSuffix(strings.TrimPrefix(w[0].data, bracketedPasteStart), bracketedPasteEnd) != body || w[1].data != "\r" || w[2].data != "\x1b" ||
-		be.esc != 1 || be.prematureEsc || be.sendNow != 0 {
-		t.Fatalf("expected body, Enter, one ESC after queueing, got %+v (premature ESC=%t)", w, be.prematureEsc)
+	if w := be.writes; len(w) != 3 || strings.TrimSuffix(strings.TrimPrefix(w[0].data, bracketedPasteStart), bracketedPasteEnd) != body || w[1].data != "\r" || w[2].data != wire.ClaudeSendNowKeys ||
+		be.sendNow != 1 || be.prematureChord || be.esc != 0 {
+		t.Fatalf("expected body, Enter, send-now chord after queueing, got %+v (premature chord=%t)", w, be.prematureChord)
 	}
 	ledger, err := loadDeliveryLedger(sup.deliveryDir(sid))
 	if err != nil {
@@ -299,15 +299,31 @@ func TestClaudeForceQueuedEscAfterHookInbox(t *testing.T) {
 	if _, e := ledger.entry(cmd.DeliveryID); e == nil || e.Outcome != wire.DeliverWritten || e.Reason != "native_queued" || e.Generation != "g1" || len(ps.interjectInbox) != 0 {
 		t.Fatalf("expected native_queued with g1 and an empty hook inbox, ledger=%+v inbox=%+v", e, ps.interjectInbox)
 	}
+	be.queued = true // Claude 仍在同一轮，排队区又有消息。
+	be.render()
 	force("r2", "written", "")
-	if be.esc != 1 || len(be.writes) != 3 {
-		t.Fatalf("a repeated force wrote extra input: %+v", be.writes)
+	if be.sendNow != 2 || be.esc != 0 || len(be.writes) != 4 {
+		t.Fatalf("a second force in the same turn must write another send-now chord: %+v", be.writes)
+	}
+	const draft = "fixture-private-draft-value-9253"
+	rule := strings.Repeat("─", 80)
+	be.queuedScreen = strings.Replace(string(fixture), rule+"\n❯\u00a0Press up to edit queued messages", "ctrl+x ctrl+s to send now\n"+rule+"\n❯ "+draft, 1)
+	be.queued = true
+	be.render()
+	force("draft", "failed", wire.WaitDraft)
+	if len(be.writes) != 4 {
+		t.Fatalf("force with a draft wrote extra input: %d writes", len(be.writes))
+	}
+	installSecretTestGuard(t, sid, draft) // 输入框守卫无法确认含受保护内容的草稿。
+	force("unknown-box", "failed", wire.WaitTerminal)
+	if len(be.writes) != 4 {
+		t.Fatalf("force with an unrecognized input box wrote extra input: %d writes", len(be.writes))
 	}
 	ps.onConvTurn(wire.ConvTurn{SessionID: sid, TurnID: "turn-1", State: wire.ConvTurnDone})
 	be.queued = false
 	be.render()
 	force("r3", "failed", "nothing_queued")
-	if len(be.writes) != 3 {
+	if len(be.writes) != 4 {
 		t.Fatalf("force with an empty queue wrote extra input: %+v", be.writes)
 	}
 }

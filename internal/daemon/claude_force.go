@@ -8,8 +8,6 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
-const claudeForceArmTTL = 2 * time.Minute // 与 relay 的 queueForceMarkTTL 一致
-
 func (p *ProcSupervisor) submitClaudeForceInput(cmd wire.TermInput, data []byte, accepted time.Time) bool {
 	if cmd.Intent != wire.TermInputIntentForceQueued || string(data) != "\x1b" {
 		return false
@@ -24,7 +22,7 @@ func (p *ProcSupervisor) submitClaudeForceInput(cmd wire.TermInput, data []byte,
 	if cmd.Via != wire.ConvViaAgent {
 		ps.preemptQuestionDrive()
 	}
-	if !p.promptOrder.submit(cmd.SessionID, true, func() { p.claudeForceQueued(ps, cmd.RequestID, accepted) }) {
+	if !p.promptOrder.submit(cmd.SessionID, true, func() { p.claudeForceQueued(ps, vendor, cmd.RequestID, accepted) }) {
 		p.emitClaudeForceResult(wire.TermInputResult{
 			SessionID: cmd.SessionID, RequestID: cmd.RequestID, Result: "failed", Reason: "timeout",
 		})
@@ -41,19 +39,12 @@ func (p *ProcSupervisor) emitClaudeForceResult(result wire.TermInputResult) {
 	}
 }
 
-// claudeForceQueued 在 promptOrder 中串行搬运钩子待取的消息，再按一次 ESC。
-func (p *ProcSupervisor) claudeForceQueued(ps *ptySession, requestID string, accepted time.Time) {
+// claudeForceQueued 在 promptOrder 中串行搬运钩子待取的消息，再按一次立即发送键。
+func (p *ProcSupervisor) claudeForceQueued(ps *ptySession, vendor, requestID string, accepted time.Time) {
 	result := wire.TermInputResult{SessionID: ps.sessionID, RequestID: requestID, Result: "failed", Reason: "session_unavailable"}
 	defer func() { p.emitClaudeForceResult(result) }()
 	if current, _ := p.deliveryTarget(ps.sessionID); current != ps {
 		return
-	}
-	if until := ps.claudeForceUntil.Load(); until != 0 {
-		if time.Now().UnixNano() < until {
-			result.Result, result.Reason = "written", ""
-			return
-		}
-		ps.claudeForceUntil.CompareAndSwap(until, 0)
 	}
 	deadline := accepted.Add(wire.DeliverReceiptWait - 2*time.Second)
 	if !time.Now().Before(deadline) {
@@ -103,27 +94,24 @@ func (p *ProcSupervisor) claudeForceQueued(ps *ptySession, requestID string, acc
 			result.Reason = "nothing_queued"
 			return nil
 		}
-		before := ps.lastConvTurn.Load()
-		turnID := new(string)
-		if before != nil {
-			turnID = &before.TurnID
+		box, ok := ps.deliveryInputBox(vendor)
+		if !ok {
+			result.Reason = wire.WaitTerminal
+			return nil
 		}
-		if err := ps.WriteInput([]byte{0x1b}); err != nil {
+		if box != "" {
+			result.Reason = wire.WaitDraft
+			return nil
+		}
+		if err := ps.WriteInput([]byte(wire.ClaudeSendNowKeys)); err != nil {
 			return err
-		}
-		until := time.Now().Add(claudeForceArmTTL).UnixNano()
-		ps.claudeForceTurn.Store(turnID)
-		ps.claudeForceUntil.Store(until)
-		// 写键期间可能已收到轮次边界。onConvTurn 先保存边界再检查上弦，这里补查尚未上弦时到的边界。
-		if after := ps.lastConvTurn.Load(); after != nil && after != before && (after.State != wire.ConvTurnRunning || after.TurnID != *turnID) {
-			ps.claudeForceUntil.CompareAndSwap(until, 0)
 		}
 		result.Result, result.Reason = "written", ""
 		return nil
 	})
 	if err != nil {
 		result.Reason = "write_failed"
-		p.log.Warn("写 Claude 强制送达 ESC 失败", zap.String("session", ps.sessionID), zap.Error(err))
+		p.log.Warn("写 Claude 强制送达的立即发送键失败", zap.String("session", ps.sessionID), zap.Error(err))
 	}
 }
 
