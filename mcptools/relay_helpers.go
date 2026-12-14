@@ -56,7 +56,7 @@ func EcosystemOpsScope(name string) string {
 	switch name {
 	case GetOpsOverview, ListOpsResources, ListOpsCalls, GetOpsCall, ListOpsTools:
 		return "kite:mcp.read"
-	case CallMCPTool:
+	case CallMCPTool, WithdrawDecision:
 		return "kite:mcp.operate"
 	default:
 		return ""

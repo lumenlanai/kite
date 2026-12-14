@@ -1243,6 +1243,25 @@ func (a *App) agentLoopTool(ctx context.Context, c agentCredential, name string,
 		if isAccessRef(p.DecisionID) {
 			return nil, errors.New("not_asker")
 		}
+		if isOpsDecision(p.DecisionID) {
+			d, linked, err := a.withdrawOpsDecisionTx(ctx, p.DecisionID, "", c.Owner, "mcp", &c)
+			if err != nil {
+				var problem mcpError
+				if errors.As(err, &problem) {
+					return nil, actionError(problem.code, problem.code)
+				}
+				return nil, err
+			}
+			if linked {
+				view := a.decisionToolView(d)
+				if d.Owner != c.Owner {
+					delete(view, "answer")
+					delete(view, "answeredAt")
+					delete(view, "answeredBy")
+				}
+				return view, nil
+			}
+		}
 		d, err := a.decisionVisibleTo(ctx, c, p.DecisionID)
 		if err != nil {
 			return nil, err

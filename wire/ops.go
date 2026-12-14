@@ -116,6 +116,7 @@ type OpsResources struct {
 	Name      string         `json:"name,omitempty"`
 	Policy    *OpsPolicy     `json:"policy,omitempty"`
 	Status    string         `json:"status"`
+	Code      string         `json:"code,omitempty"`
 	Total     int            `json:"total"`
 	Rows      []OpsResource  `json:"rows"`
 	Next      string         `json:"next,omitempty"`

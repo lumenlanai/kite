@@ -1564,6 +1564,7 @@ export interface MCPServicesDenied {
   window?: 'binding_minute' | 'user_minute' | 'user_day'
   retryAfterSec?: number
   code: string
+  field?: string
   service?: string
   tool?: string
   bindUrl?: string
@@ -4483,6 +4484,7 @@ export interface OpsKindCount {
 export interface OpsResources {
   kinds?: OpsKindCount[]
   status: OpsBlockStatus
+  code?: string
   total: number
   rows: OpsResource[]
   next?: string

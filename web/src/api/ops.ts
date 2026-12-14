@@ -22,6 +22,7 @@ export class OpsApiError extends Error {
     public vendorCode = '',
     /** 409 / 410 时服务端附带的现状（已处理过的调用），界面原位翻面用。 */
     public call: OpsCallView | null = null,
+    public field = '',
   ) {
     super(code)
     this.name = 'OpsApiError'
@@ -35,6 +36,9 @@ const BY_CODE: Record<string, MessageKey> = {
   ops_policy_invalid: 'ops.err.policyInvalid',
   ops_policy_forbidden: 'ops.err.policyForbidden',
   ops_call_expired: 'ops.err.expired',
+  ops_call_settled: 'ops.err.settled',
+  ops_call_withdrawn: 'ops.err.withdrawn',
+  mcp_input_invalid: 'ops.err.inputInvalid',
   ops_not_approver: 'ops.err.notApprover',
   ops_pending_limit: 'ops.err.pendingLimit',
   ops_permission_denied: 'ops.err.permissionDenied',
@@ -80,14 +84,25 @@ async function call<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string
   } catch {
     throw new OpsApiError('network')
   }
-  if (!resp.ok) {
-    const data = (await resp.json().catch(() => ({}))) as { error?: unknown; code?: unknown; vendorCode?: unknown; detail?: { vendorCode?: unknown }; call?: OpsCallView }
-    const code = typeof data.code === 'string' ? data.code : typeof data.error === 'string' ? data.error : ''
-    const vendor = typeof data.vendorCode === 'string' ? data.vendorCode : typeof data.detail?.vendorCode === 'string' ? data.detail.vendorCode : ''
-    throw new OpsApiError(code || `http_${resp.status}`, resp.status, vendor, data.call?.callId ? data.call : null)
-  }
   if (resp.status === 204) return undefined as T
-  return (await resp.json().catch(() => ({}))) as T
+  const bodyJSON: unknown = await resp.json().catch(() => {
+    throw new OpsApiError('ops_outcome_unknown', resp.status)
+  })
+  if (resp.ok) return bodyJSON as T
+  const data = bodyJSON as {
+    error?: unknown
+    code?: unknown
+    vendorCode?: unknown
+    field?: unknown
+    detail?: { vendorCode?: unknown; field?: unknown }
+    call?: OpsCallView
+    result?: { call?: OpsCallView }
+  } | null
+  const code = typeof data?.code === 'string' ? data.code : typeof data?.error === 'string' ? data.error : ''
+  const vendor = typeof data?.vendorCode === 'string' ? data.vendorCode : typeof data?.detail?.vendorCode === 'string' ? data.detail.vendorCode : ''
+  const field = typeof data?.field === 'string' ? data.field : typeof data?.detail?.field === 'string' ? data.detail.field : ''
+  const outcome = data?.call ?? data?.result?.call
+  throw new OpsApiError(code || `http_${resp.status}`, resp.status, vendor, outcome?.callId ? outcome : null, field)
 }
 
 const enc = encodeURIComponent
@@ -156,7 +171,7 @@ export const opsApi = {
   callTool(input: OpsCallInput): Promise<OpsCallResult> {
     return call('POST', '/ops/calls', input)
   },
-  confirm(callId: string, previewHash: string): Promise<OpsCallView> {
+  confirm(callId: string, previewHash: string): Promise<{ call: OpsCallView; result?: unknown }> {
     return call('POST', `/ops/calls/${enc(callId)}/confirm`, { previewHash })
   },
   reject(callId: string): Promise<OpsCallView> {

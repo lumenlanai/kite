@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -38,6 +39,7 @@ type opsCall struct {
 	ID, Owner, Member, ScopeID, ServiceID, Tool, Risk string
 	Scope                                             wire.MCPSource
 	SessionID, ActionID, Via, ArgsSHA, IdemKey        string
+	AskerCredential                                   string
 	PreviewHash, ApproverKind, Status, Code           string
 	DecidedBy                                         string
 	Preview, Result                                   json.RawMessage
@@ -65,6 +67,18 @@ func scanOpsCall(row interface{ Scan(...any) error }) (opsCall, error) {
 func (s opsCallStore) get(ctx context.Context, id string) (opsCall, error) {
 	return scanOpsCall(s.db.QueryRowContext(ctx, "SELECT "+opsCallColumns+" FROM ops_calls WHERE id=?", id))
 }
+
+func lockOpsCallTx(ctx context.Context, tx *sql.Tx, id string) (opsCall, error) {
+	return scanOpsCall(tx.QueryRowContext(ctx, "SELECT "+opsCallColumns+" FROM ops_calls WHERE id=? FOR UPDATE", id))
+}
+
+func opsCallForDecisionTx(ctx context.Context, tx *sql.Tx, decisionID string) (string, error) {
+	var callID string
+	err := tx.QueryRowContext(ctx, "SELECT call_id FROM ops_call_decisions WHERE decision_id=?", decisionID).Scan(&callID)
+	return callID, err
+}
+
+const opsLinkedDecisionIDsSQL = "SELECT decision_id FROM ops_call_decisions WHERE call_id=ops_calls.id"
 
 func (s mcpStore) deleteOpsCalls(ctx context.Context, selectIDs string, args ...any) error {
 	return s.transaction(ctx, func(tx *sql.Tx) error {
@@ -97,10 +111,16 @@ func insertOpsCall(ctx context.Context, db mcpSQLWriter, call opsCall) error {
 
 func opsTimestamp(ms int64) sql.NullInt64 { return sql.NullInt64{Int64: ms, Valid: ms != 0} }
 
+func (s opsCallStore) exactCall(ctx context.Context, call opsCall) (opsCall, error) {
+	return scanOpsCall(s.db.QueryRowContext(ctx, "SELECT "+opsCallColumns+` FROM ops_calls
+		WHERE service_id=? AND member=? AND tool=? AND args_sha=? AND idem_key=?
+		ORDER BY created_at_ms DESC,id DESC LIMIT 1`, call.ServiceID, call.Member, call.Tool, call.ArgsSHA, call.IdemKey))
+}
+
 func opsEquivalentCall(ctx context.Context, tx *sql.Tx, call opsCall) (opsCall, error) {
 	return scanOpsCall(tx.QueryRowContext(ctx, "SELECT "+opsCallColumns+` FROM ops_calls
 		WHERE service_id=? AND member=? AND tool=? AND args_sha=? AND idem_key IS NOT NULL
-		AND (idem_key=? OR (created_at_ms>=? AND status NOT IN ('stale','expired','unknown')
+		AND (idem_key=? OR (created_at_ms>=? AND status NOT IN ('stale','expired','unknown','rejected')
 			AND (tool<>'kite.set_policy' OR status='awaiting_confirmation')))
 		ORDER BY (idem_key=?) DESC, created_at_ms DESC, id DESC LIMIT 1`,
 		call.ServiceID, call.Member, call.Tool, call.ArgsSHA, call.IdemKey,
@@ -125,7 +145,31 @@ func (s opsCallStore) claim(ctx context.Context, tx *sql.Tx, call opsCall, actor
 		return false, err
 	}
 	affected, err := result.RowsAffected()
-	return affected == 1, err
+	if err != nil || affected != 1 {
+		return false, err
+	}
+	lockedAt := time.Now().UTC()
+	if call.ExpiresAt <= lockedAt.UnixMilli() {
+		return false, mcpFailure("ops_call_expired", "")
+	}
+	decisionID, err := opsDecisionForApprover(ctx, tx, call.ID, actor)
+	if err == nil {
+		pending, err := pendingOpsApprovalTx(ctx, tx, decisionID, actor, lockedAt)
+		if err != nil || pending {
+			return pending, err
+		}
+		return false, mcpFailure("ops_call_settled", "")
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	if call.Via == "web" && call.ApproverKind == "self" && call.Owner == actor {
+		ids, err := opsDecisionIDs(ctx, tx, call.ID)
+		if err != nil || len(ids) == 0 {
+			return err == nil, err
+		}
+	}
+	return false, mcpFailure("ops_call_settled", "")
 }
 
 func (s opsCallStore) receipt(ctx context.Context, call opsCall, from string) error {
@@ -154,8 +198,14 @@ func opsDecisionIDs(ctx context.Context, q interface {
 }
 
 func (s opsCallStore) decisionFor(ctx context.Context, callID, actor string) (string, error) {
+	return opsDecisionForApprover(ctx, s.db, callID, actor)
+}
+
+func opsDecisionForApprover(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, callID, actor string) (string, error) {
 	var id string
-	err := s.db.QueryRowContext(ctx, "SELECT decision_id FROM ops_call_decisions WHERE call_id=? AND approver=?", callID, actor).Scan(&id)
+	err := q.QueryRowContext(ctx, "SELECT decision_id FROM ops_call_decisions WHERE call_id=? AND approver=?", callID, actor).Scan(&id)
 	return id, err
 }
 

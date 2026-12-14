@@ -11,6 +11,11 @@ import (
 
 type postmark struct{ transport }
 
+type InputFieldError struct{ Field string }
+
+func (e *InputFieldError) Error() string { return ErrInput.Error() }
+func (e *InputFieldError) Unwrap() error { return ErrInput }
+
 type postmarkResource struct {
 	ID                 int64  `json:"ID"`
 	Name               string `json:"Name"`
@@ -30,6 +35,23 @@ type postmarkDomain struct {
 }
 
 func (p postmark) Call(ctx context.Context, cred *OpsCredential, tool string, args json.RawMessage, _ string) (json.RawMessage, error) {
+	if tool == "list_resources" {
+		var input struct {
+			Kind   json.RawMessage `json:"kind"`
+			Cursor json.RawMessage `json:"cursor"`
+		}
+		if err := decodeArgs(args, &input); err != nil {
+			return nil, err
+		}
+		var kind, cursor string
+		if len(input.Kind) != 0 && (input.Kind[0] != '"' || json.Unmarshal(input.Kind, &kind) != nil) {
+			return nil, &InputFieldError{Field: "kind"}
+		}
+		if len(input.Cursor) != 0 && (input.Cursor[0] != '"' || json.Unmarshal(input.Cursor, &cursor) != nil) {
+			return nil, &InputFieldError{Field: "cursor"}
+		}
+		return p.resources(ctx, cred, kind, cursor)
+	}
 	var input struct {
 		DomainID int64  `json:"domainId"`
 		Name     string `json:"name"`
@@ -38,9 +60,6 @@ func (p postmark) Call(ctx context.Context, cred *OpsCredential, tool string, ar
 	}
 	if err := decodeArgs(args, &input); err != nil {
 		return nil, err
-	}
-	if tool == "list_resources" {
-		return p.resources(ctx, cred, input.Kind, input.Cursor)
 	}
 	if tool == "get_account" {
 		var response struct {
@@ -57,13 +76,13 @@ func (p postmark) Call(ctx context.Context, cred *OpsCredential, tool string, ar
 	var body []byte
 	if tool == "create_domain" {
 		if input.Name == "" {
-			return nil, ErrInput
+			return nil, &InputFieldError{Field: "name"}
 		}
 		method = http.MethodPost
 		body, _ = json.Marshal(map[string]string{"Name": input.Name})
 	} else {
 		if input.DomainID <= 0 {
-			return nil, ErrInput
+			return nil, &InputFieldError{Field: "domainId"}
 		}
 		path += "/" + strconv.FormatInt(input.DomainID, 10)
 		switch tool {
@@ -90,12 +109,12 @@ func (p postmark) Call(ctx context.Context, cred *OpsCredential, tool string, ar
 
 func (p postmark) resources(ctx context.Context, cred *OpsCredential, kind, cursor string) (json.RawMessage, error) {
 	const pageSize = 50
+	if kind != "" && kind != "mail_domain" {
+		return nil, &InputFieldError{Field: "kind"}
+	}
 	page, err := nextPage(cursor)
 	if err != nil {
-		return nil, err
-	}
-	if kind != "" && kind != "mail_domain" {
-		return nil, ErrInput
+		return nil, &InputFieldError{Field: "cursor"}
 	}
 	result := wire.OpsResources{Status: "ok", Rows: make([]wire.OpsResource, 0, pageSize)}
 	offset := (page - 1) * pageSize
