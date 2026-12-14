@@ -302,14 +302,29 @@ func TestRealCLIEscWithNativeQueue(t *testing.T) {
 	requireRealCLI(t)
 	assertOriginal := func(t *testing.T, r *realDeliveryRig, text string) {
 		t.Helper()
+		transcript := r.transcriptTail(4 << 20)
 		count := 0
-		for _, original := range nativeUserTexts(r.vendor, []byte(r.transcriptTail(4<<20))) {
+		for _, original := range nativeUserTexts(r.vendor, []byte(transcript)) {
 			if original == text {
 				count++
 			}
 		}
+		// Claude can record a mid-turn Send Now as a queued_command attachment.
+		for line := range strings.SplitSeq(transcript, "\n") {
+			var record struct {
+				Type       string `json:"type"`
+				Attachment struct {
+					Type   string `json:"type"`
+					Prompt string `json:"prompt"`
+				} `json:"attachment"`
+			}
+			if json.Unmarshal([]byte(line), &record) == nil && record.Type == "attachment" &&
+				record.Attachment.Type == "queued_command" && record.Attachment.Prompt == text {
+				count++
+			}
+		}
 		if count != 1 {
-			t.Fatalf("Claude user record count=%d, want 1", count)
+			t.Fatalf("Claude original message record count=%d, want 1", count)
 		}
 	}
 	// codex 的强制送达走官方接口（打断 + 下一轮发出），由 codex_proto 的回放用例守住。
