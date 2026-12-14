@@ -55,14 +55,14 @@ func (s *frameSink) emit(f wire.Frame) {
 func TestACPUpgradeShutdownResumableAfterRestartK1(t *testing.T) {
 	sup, sink := hardeningSup(t)
 	workspace := t.TempDir()
-	// add 登记一个已握手、空闲的 DeepSeek ACP 会话，并经真实送达核心收下一条消息（账本由此记下 sessionId）。
-	add := func(sid, nativeID string) *acpSession {
+	// add 的送达核心会把 sessionId 写入账本，供重启时核对。
+	add := func(sid, nativeID, vendor, method string) *acpSession {
 		s := newACPSession(dshOptions{
-			SessionID: sid, Workspace: workspace, Agent: "deepseek-harness", Vendor: "deepseek-harness",
+			SessionID: sid, Workspace: workspace, Agent: vendor, Vendor: vendor, Profile: agentRows[vendor].acp,
 			LedgerDir: sup.deliveryDir(sid), Emit: sink.emit, EmitTerminal: sup.emitTerminal,
 		})
 		s.lifecycleRunID = "run-" + sid
-		s.agentID = nativeID // 握手拿到的原生会话 id
+		s.agentID, s.resumeMethod = nativeID, method
 		s.state = dshRunning
 		core := s.deliveryCoreLocked()
 		// 只替换 ACP 写出这一步；收下、排队与账本落盘走生产的送达核心（同 TestDSHBusyMessageDeliveredOnceAtTurnEnd）。
@@ -76,16 +76,22 @@ func TestACPUpgradeShutdownResumableAfterRestartK1(t *testing.T) {
 		s.inflight = nil
 		sup.mu.Lock()
 		sup.sessions[sid] = s
-		sup.sessMeta[sid] = sessionMeta{vendor: "deepseek-harness", kind: wire.SessionKindAgent, transport: wire.SessionTransportACP, lifecycleRunID: s.lifecycleRunID}
+		sup.sessMeta[sid] = sessionMeta{vendor: vendor, kind: wire.SessionKindAgent, transport: wire.SessionTransportACP, lifecycleRunID: s.lifecycleRunID}
 		sup.mu.Unlock()
 		return s
 	}
-	upgraded, noNative, deleted, expired := add("s-k1-upgraded", "native-1"), add("s-k1-no-native", ""), add("s-k1-deleted", "native-3"), add("s-k1-expired", "native-4")
-	crashed := add("s-k1-crashed", "native-5")
+	const deepSeek, agy = "deepseek-harness", "antigravity"
+	upgraded := add("s-k1-upgraded", "native-1", deepSeek, "session/resume")
+	noNative := add("s-k1-no-native", "", deepSeek, "session/resume")
+	deleted := add("s-k1-deleted", "native-3", deepSeek, "session/resume")
+	expired := add("s-k1-expired", "native-4", agy, "session/resume")
+	crashed := add("s-k1-crashed", "native-5", agy, "session/resume")
+	withMethod := add("s-k1-agy", "native-agy", agy, "session/load")
+	legacy := add("s-k1-agy-legacy", "native-agy-legacy", agy, "session/resume")
 
 	link := &RelayLink{sup: sup, ctx: context.Background(), log: zap.NewNop()}
 	link.installPhaseDrainer()
-	for _, s := range []*acpSession{upgraded, noNative, deleted} {
+	for _, s := range []*acpSession{upgraded, noNative, deleted, withMethod, legacy} {
 		frame, err := wire.NewFrame(wire.TypeSessionUpgradeDrain, wire.SessionUpgradeDrain{SessionID: s.id, RunID: s.lifecycleRunID, Shutdown: true})
 		if err != nil {
 			t.Fatal(err)
@@ -98,7 +104,7 @@ func TestACPUpgradeShutdownResumableAfterRestartK1(t *testing.T) {
 	crashed.saveStateLocked()
 	crashed.mu.Unlock()
 
-	wantDone := map[string]bool{upgraded.id: true, noNative.id: false, deleted.id: true}
+	wantDone := map[string]bool{upgraded.id: true, noNative.id: false, deleted.id: true, withMethod.id: true, legacy.id: true}
 	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		got := map[string]bool{}
 		sink.mu.Lock()
@@ -125,10 +131,34 @@ func TestACPUpgradeShutdownResumableAfterRestartK1(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	saved, err := loadDSHState(sup.deliveryDir(withMethod.id))
+	if err != nil || saved.ResumeMethod != "session/load" || saved.NativeID != "native-agy" {
+		t.Fatalf("Antigravity shutdown state = %+v, %v", saved, err)
+	}
+	saved, err = loadDSHState(sup.deliveryDir(legacy.id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved.ResumeMethod = ""
+	if err := saveDurableJSON(sup.deliveryDir(legacy.id), dshStateFile, saved); err != nil {
+		t.Fatal(err)
+	}
+
 	restarted := NewProcSupervisor(t.Context(), &Config{TUIResume: true, TUIMode: "off", MachineID: "m1"}, func(wire.Frame) {}, nil, zap.NewNop())
 	restarted.ForgetSession(deleted.id) // 用户删除了这张会话卡
 	got := restarted.ResumableSessionIDs()
-	if !slices.Equal(got, []string{upgraded.id}) {
-		t.Fatalf("K1: hello resumable sessions after restart = %v, want only %s", got, upgraded.id)
+	slices.Sort(got)
+	if !slices.Equal(got, []string{withMethod.id, legacy.id, upgraded.id}) {
+		t.Fatalf("K1: hello resumable sessions after restart = %v", got)
+	}
+	if ok, reason := restarted.CheckResumable(legacy.id); !ok || reason != "" {
+		t.Fatalf("legacy Antigravity state rejected: %s", reason)
+	}
+	saved.Workspace = filepath.Join(workspace, "missing")
+	if err := saveDurableJSON(sup.deliveryDir(legacy.id), dshStateFile, saved); err != nil {
+		t.Fatal(err)
+	}
+	if ok, reason := restarted.CheckResumable(legacy.id); ok || reason != wire.ContinueReasonWorkspaceMissing {
+		t.Fatalf("missing Antigravity workspace check: %v %q", ok, reason)
 	}
 }

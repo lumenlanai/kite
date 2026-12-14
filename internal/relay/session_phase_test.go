@@ -823,4 +823,35 @@ func TestNewStartDoneResumabilityIsUnchanged(t *testing.T) {
 	if ended, _ := a.sessions.Get(s.ID); ended.EndedAt == nil || ended.Resumable {
 		t.Fatalf("new start done = %+v", ended)
 	}
+
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	a.sessions.now = func() time.Time { return now }
+	reopened, ok := a.sessions.Reopen(s.ID, true)
+	if !ok || !reopened.UpdatedAt.Equal(now) {
+		t.Fatalf("reopen did not advance activity: %+v", reopened)
+	}
+	a.sessions.Suspend(s.ID, "relay_restart")
+	now = now.Add(time.Hour)
+	revived, ok := a.sessions.Resume(s.ID)
+	if !ok || !revived.UpdatedAt.Equal(reopened.UpdatedAt) {
+		t.Fatalf("passive resume advanced activity: %+v", revived)
+	}
+	endedAt := now
+	a.sessions.Done(s.ID, "daemon_replaced")
+	now = now.Add(24 * time.Hour)
+	a.sessions.SetResumable(s.ID, true)
+	a.sessions.ReconcileResumable(resumeTestMachine, nil, true)
+	if _, err := a.sessions.SetTitle(s.ID, "Renamed after closing"); err != nil {
+		t.Fatal(err)
+	}
+	a.sessions.SetDaemonTurnSeq(s.ID, 42)
+	applyResumeFixtureFrame(t, a, conn, 2, wire.TypeSessionDone, wire.SessionDone{SessionID: s.ID, Code: "completed"})
+	got, _ := a.sessions.Get(s.ID)
+	if !got.UpdatedAt.Equal(endedAt) || got.Code != "completed" {
+		t.Fatalf("terminal refinement activity=%v code=%s", got.UpdatedAt, got.Code)
+	}
+	rows, err := a.sessions.repo.LoadSessions()
+	if err != nil || len(rows) != 1 || !rows[0].UpdatedAt.Equal(endedAt) {
+		t.Fatalf("durable activity was changed: %+v, %v", rows, err)
+	}
 }

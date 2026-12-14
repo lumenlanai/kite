@@ -6,13 +6,12 @@ import type { Machine } from '../wire/view'
 const frozen = (over: Partial<Machine> = {}) => ({ updateState: 'busy', updateHeld: true, upgradePendingTarget: 'v0.29.5', owned: true, online: true, ...over }) as Machine
 
 describe('冻结期的更新徽标', () => {
-  it('在线且归自己：「有新版本」，点开默认立即安装；离线只留徽标、没有入口；已是最新什么都不显示', () => {
+  it('在线且归自己时按忙闲给出安装入口，未知状态无入口', () => {
     for (const state of ['ready', 'busy', 'idle'] as const) {
       const b = machineUpdateBadge(frozen({ updateState: state }))
-      expect(b).toMatchObject({ kind: 'held', label: '有新版本', open: 'now' })
+      expect(b).toMatchObject({ kind: 'held', label: '有新版本', open: state === 'busy' ? 'when_idle' : 'now' })
     }
-    // 还不知道对话情况的电脑（如临时起的云主机）同样给入口；离线的电脑什么都不显示；已排队的可点、点开是取消排队。
-    expect(machineUpdateBadge(frozen({ updateState: 'unavailable', updateUnavailable: 'activity_unknown' }))).toMatchObject({ kind: 'held', open: 'now' })
+    expect(machineUpdateBadge(frozen({ updateState: 'unavailable', updateUnavailable: 'activity_unknown' }))).toMatchObject({ kind: 'held', open: null })
     expect(machineUpdateBadge(frozen({ updateState: 'unavailable', updateUnavailable: 'offline', online: false }))).toBeNull()
     expect(machineUpdateNote(frozen({ updateState: 'unavailable', updateUnavailable: 'offline' }))).toBeNull()
     expect(machineUpdateBadge(frozen({ updateState: 'scheduled' }))).toMatchObject({ kind: 'scheduled', open: 'cancel' })

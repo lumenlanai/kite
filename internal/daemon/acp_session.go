@@ -616,9 +616,10 @@ func (s *acpSession) handshake(parent context.Context, resumeID string) error {
 		if err != nil {
 			return fail(s.handshakeCode(err), fmt.Errorf("%s: %w", resumeMethod, err))
 		}
-		if created.SessionID == "" {
-			created.SessionID = resumeID
+		if created.SessionID != "" && created.SessionID != resumeID {
+			return fail("not_resumable", errors.New("ACP peer returned a different sessionId while resuming"))
 		}
+		created.SessionID = resumeID
 	} else {
 		if err := create("session/new", map[string]any{"cwd": s.workspace, "mcpServers": servers}); err != nil {
 			return fail(s.handshakeCode(err), fmt.Errorf("session/new: %w", err))

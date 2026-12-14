@@ -496,6 +496,37 @@ func TestUsageCheckpointWaitsFiftyMinutesAndNeverRegresses(t *testing.T) {
 }
 
 func TestUsageSurvivesRedisOutage(t *testing.T) {
+	t.Run("reported zero cost without tokens", func(t *testing.T) {
+		f := newUsageSummaryFixture(t, true)
+		cost := &actionUsageFact{SessionID: "sMember", MachineID: "m1", LaneKey: "J", Event: wire.SessionUsage{
+			SessionID: "sMember", NativeSessionID: "cost-only", EventID: "cost", Source: "claude.statusline",
+			Kind: "cost", At: f.firstAt, EstimatedUSD: new(float64),
+		}}
+		if _, err := f.app.dossier.UpdateActionTelemetry(t.Context(), ActionTelemetryWrite{
+			Owner: "userA", TaskID: f.taskID, Kind: "usage", ID: "cost-only", Usage: cost, Now: f.firstAt,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		args, _ := json.Marshal(map[string]string{"actionId": f.taskID})
+		caller := agentCredential{ID: "usage-fixture", Owner: "userA", Scopes: agentScopes}
+		raw, err := f.app.agentToolCall(t.Context(), caller, sessiontools.GetActionRetroFacts, args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		retro := raw.(actionRetroFacts)
+		if retro.Usage != nil || retro.EstimatedUSD == nil || *retro.EstimatedUSD != 0 || retro.UsageStatus != "已上报部分原生事实" {
+			t.Fatalf("retro totals: tokens=%v cost=%v status=%s", retro.Usage, retro.EstimatedUSD, retro.UsageStatus)
+		}
+		for _, member := range retro.Members {
+			if member.SessionID == "sMember" && member.Usage == nil && member.EstimatedUSD != nil &&
+				*member.EstimatedUSD == 0 && member.UsageAsOf != nil && member.UsageAsOf.Equal(f.firstAt) &&
+				member.UsageStatus == "已上报部分原生事实" {
+				return
+			}
+		}
+		t.Fatalf("missing cost-only member: %+v", retro.Members)
+	})
+
 	f := newUsageSummaryFixture(t, true)
 	f.reliable(t, f.summary(t, "sMember", "native-outage", 40, 41, 1))
 	f.assertSQL(t, "native-outage", 1, 41, true, wire.UsageTokens{Input: 680, Output: 200, CacheRead: 120, CacheWrite: 80})

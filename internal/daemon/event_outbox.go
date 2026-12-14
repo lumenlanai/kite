@@ -78,6 +78,7 @@ type eventOutbox struct {
 	fatalErr     error
 	epochEnabled bool
 	epochPending bool
+	needsRotate  bool
 }
 
 func daemonEventOutboxPath() string {
@@ -763,34 +764,12 @@ func (o *eventOutbox) Ack(deliveryID string) error {
 	if o.fatalErr != nil {
 		return o.fatalErr
 	}
-	index := -1
-	for i, entry := range o.disk.Entries {
+	for index, entry := range o.disk.Entries {
 		if entry.Frame.DeliveryID == deliveryID {
-			index = i
-			break
+			next := cloneEventOutboxDisk(o.disk)
+			next.Entries = slices.Delete(next.Entries, index, index+1)
+			return o.persistOutboxConsumption(next, []eventOutboxEntry{entry})
 		}
-	}
-	if index < 0 {
-		return nil
-	}
-	next := cloneEventOutboxDisk(o.disk)
-	next.Entries = append(next.Entries[:index], next.Entries[index+1:]...)
-	if o.epochEnabled && o.epochPending && len(next.Entries) == 0 {
-		if err := rotateOutboxEpoch(&next); err != nil {
-			return err
-		}
-	}
-	if err := o.persist(next); err != nil {
-		return err
-	}
-	o.disk = next
-	if len(next.Entries) == 0 {
-		o.epochPending = false
-	}
-	delete(o.sentEpoch, deliveryID)
-	delete(o.restartSentAt, deliveryID)
-	if o.rrCursor > len(next.Entries) {
-		o.rrCursor = 0
 	}
 	return nil
 }

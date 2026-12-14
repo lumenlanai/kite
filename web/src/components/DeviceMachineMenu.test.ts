@@ -26,12 +26,11 @@ describe('设备页电脑菜单里的「更新云鸢」', () => {
   })
   afterEach(() => { document.body.innerHTML = '' })
 
-  it('暂停自动更新时：没有对话 / 对话空闲 / 有对话在忙 / 还不知道对话的在线电脑都有这一项且默认立即安装，已排队的点开是取消排队；离线、别人的、正在安装的没有', async () => {
+  it('暂停自动更新时，空闲可以立即安装，忙时只能空闲时安装，未知状态无入口', async () => {
     const withItem: [Partial<Machine>, string][] = [
       [{ updateState: 'ready' }, 'now'],
       [{ updateState: 'idle' }, 'now'],
-      [{ updateState: 'busy' }, 'now'],
-      [{ updateState: 'unavailable', updateUnavailable: 'activity_unknown' }, 'now'],
+      [{ updateState: 'busy' }, 'when_idle'],
       [{ updateState: 'scheduled', updateHeld: true }, 'cancel'],
     ]
     for (const [over, mode] of withItem) {
@@ -44,6 +43,7 @@ describe('设备页电脑菜单里的「更新云鸢」', () => {
       document.body.innerHTML = ''
     }
     const without: Partial<Machine>[] = [
+      { updateState: 'unavailable', updateUnavailable: 'activity_unknown' },
       { updateState: 'unavailable', updateUnavailable: 'offline', online: false },
       { updateState: 'ready', owned: false },
       { updateState: 'installing' },

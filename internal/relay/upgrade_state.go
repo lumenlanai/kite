@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -83,10 +84,11 @@ func (a *App) machineActivity(ctx context.Context, m Machine) machineUpdateActiv
 		} else if session.Phase.BlocksDrain() {
 			reason = "turn"
 		} else if session.Kind == wire.SessionKindShell || upgradeShellBlocked(m.UpgradeBlockers, id) {
-			// 终端会话没有可排空的一轮（D13），但它是活的、会挡住升级：按「终端」计入，不因 phase 非空而漏掉。
-			// 终端以 daemon 上报的 shell 阻塞为准（relay 这边的会话记录未必标了 Kind）；其余活跃度启发（近期有输入输出等）
-			// 不再参与——排空只等 preparing 与 turn_running。
 			reason = "shell"
+		} else if slices.ContainsFunc(m.UpgradeBlockers, func(blocker wire.UpgradeBlocker) bool {
+			return blocker.SessionID == id && blocker.Reason == wire.UpgradeBlockerAwaitingInput
+		}) {
+			reason = "awaiting_input"
 		}
 		if hold := a.upgradeHoldReason(session, time.Now()); hold != "" {
 			reason = hold
@@ -142,6 +144,9 @@ func (a *App) updateWaitingState(ctx context.Context, m Machine, now time.Time) 
 		if !m.Online || !m.UpgradeBlockersKnown || !known {
 			return "unavailable", time.Time{}, idle, working, nil
 		}
+		if busy && !a.upgradeScheduler.isDraining(m.ID) {
+			return "busy", time.Time{}, idle, working, nil
+		}
 		return "", time.Time{}, idle, working, nil
 	}
 	var state string
@@ -159,11 +164,11 @@ func (a *App) updateWaitingState(ctx context.Context, m Machine, now time.Time) 
 		} else if rec.IdleSince.IsZero() || now.Before(rec.IdleSince) {
 			rec.IdleSince = now
 		}
-	case len(ids) == 0 && pending == 0:
-		state = "ready"
-		rec.IdleSince = time.Time{}
 	case busy:
 		state = "busy"
+		rec.IdleSince = time.Time{}
+	case len(ids) == 0 && pending == 0:
+		state = "ready"
 		rec.IdleSince = time.Time{}
 	default:
 		if rec.IdleSince.IsZero() || now.Before(rec.IdleSince) {
@@ -288,7 +293,7 @@ func (a *App) populateMachineUpdateView(m *Machine, now time.Time) {
 			state = "busy"
 		}
 	}
-	if state != "installing" && state != "scheduled" && !m.UpdateHeld {
+	if (state == "ready" || state == "idle") && !m.UpdateHeld {
 		if window := a.upgradeScheduler.activeUpdateWindow(m.ID); window.id != "" && window.target == target {
 			state = "window"
 			m.UpdateWindowUntil = &window.until
@@ -496,15 +501,11 @@ func machineUpdateActions(m Machine) []string {
 	case "ready", "idle":
 		return []string{"now"}
 	case "busy":
-		return []string{"now", "when_idle"}
+		return []string{"when_idle"}
 	case "window":
 		return []string{"now", "skip"}
 	case "scheduled":
 		return []string{"cancel"}
-	case "unavailable":
-		if m.UpdateUnavailable == "activity_unknown" {
-			return []string{"now"}
-		}
 	}
 	return []string{}
 }

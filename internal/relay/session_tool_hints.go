@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 
@@ -107,6 +108,9 @@ func mcpErrorText(err error) string {
 }
 
 // A snapshot preserves user-facing guidance while stripping no-effect proofs.
-type journalToolError struct{ code, text string }
+type journalToolError struct {
+	code, text string
+	detail     json.RawMessage
+}
 
 func (e journalToolError) Error() string { return e.code }
