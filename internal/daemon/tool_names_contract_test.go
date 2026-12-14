@@ -99,15 +99,13 @@ func TestEveryListedToolIsDispatched(t *testing.T) {
 	}
 	dispatched := map[string]bool{}
 	for _, tool := range listed.Result.Tools {
-		t.Run(tool.Name, func(t *testing.T) {
-			args, _ := json.Marshal(argcheck.Example(argcheck.Tool{Name: tool.Name, InputSchema: tool.InputSchema}))
-			reply, ok := call(tool.Name, args)
-			assertions.Want(t, ok && !strings.Contains(string(reply), "未知工具") && !strings.Contains(string(reply), `"code":-32601`), "listed tool reached unknown dispatch: %s", reply)
-			if sessiontools.AgentInstallToolForMethod(tool.Name) != "" || sessiontools.AdminRunToolForMethod(tool.Name) != "" || tool.Name == sessiontools.Withdraw {
-				dispatched[tool.Name] = true
-				assertions.Want(t, delegate.gotActionMethod == tool.Name, "method %s not delegated: %s", tool.Name, reply)
-			}
-		})
+		args, _ := json.Marshal(argcheck.Example(argcheck.Tool{Name: tool.Name, InputSchema: tool.InputSchema}))
+		reply, ok := call(tool.Name, args)
+		assertions.Want(t, ok && !strings.Contains(string(reply), "未知工具") && !strings.Contains(string(reply), `"code":-32601`), "listed tool %s reached unknown dispatch: %s", tool.Name, reply)
+		if sessiontools.AgentInstallToolForMethod(tool.Name) != "" || sessiontools.AdminRunToolForMethod(tool.Name) != "" || tool.Name == sessiontools.Withdraw {
+			dispatched[tool.Name] = true
+			assertions.Want(t, delegate.gotActionMethod == tool.Name, "method %s not delegated: %s", tool.Name, reply)
+		}
 	}
 	for _, name := range []string{sessiontools.Withdraw, sessiontools.RequestAdminRun, sessiontools.GetAdminRun, sessiontools.CancelAdminRun,
 		sessiontools.ListAgentInstalls, sessiontools.InstallAgent, sessiontools.GetMachineSettings} {

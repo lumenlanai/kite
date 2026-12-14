@@ -815,6 +815,7 @@
   "runtime.session_tool.native_shell": "这是原生 shell 终端，不接受智能体输入。要在那台机器上执行命令请用 kite_run_remote_shell。",
   "runtime.session_tool.reply_with_menu": "这是原生终端（PTY）会话，审批停在它自己的界面上。先用 kite_read_session_screen 读屏，再用 kite_answer_session_menu 应答（审批类选项要先问用户）。",
   "runtime.skill.attachments": "用 kite_stage_attachment 暂存本机文件；用 kite_upload_session_attachment 给已有对话添加附件。成员只能给自己的对话添加附件。用户贴进对话的图在对话工作区 .kite-uploads/ 下，可以直接作为 sourcePath。",
+  "runtime.skill.attachments_http": "附件在本机对话里处理，工具以本机会话的 tools/list 为准。",
   "runtime.wait_events.next_action": "用 kite_list_action_todos 看会话的待办（概览用 kite_get_action_resume_pack）；",
   "runtime.wait_events.next_mixed": "用户在会话里的动静（action.user_update）用 kite_list_action_todos 看会话待办、用 kite_get_action_resume_pack 看会话概览；其余事件对应的对话用 kite_read_session_screen 看；",
   "runtime.wait_events.next_session": "用 kite_read_session_screen 看对应会话；",

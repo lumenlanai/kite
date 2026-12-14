@@ -69,16 +69,13 @@ func TestMCPInjectClaudeConfigFile(t *testing.T) {
 		"kite_list_releases", "kite_get_release_gates", "kite_get_release_status", "kite_find_action",
 		"kite_get_action_resume_pack", "kite_read_action_doc", "kite_get_memory_overview", "kite_search_memory",
 		"kite_list_machines", "kite_check_workspace", "kite_lookup_workspace", "kite_list_workspaces", "kite_check_host", "kite_get_skill"}
-	for i := range want {
-		want[i] = "mcp__lumenlan__" + want[i]
-	}
 	slices.Sort(want)
 	if err := json.Unmarshal([]byte(res.args[3]), &settings); err != nil {
 		t.Fatal(err)
 	}
 	allowed := settings["permissions"]["allow"]
 	slices.Sort(allowed)
-	if !slices.Equal(allowed, want) || strings.Contains(res.args[3], "mcp__lumenlan-kite__") {
+	if !slices.EqualFunc(allowed, want, func(got, name string) bool { return got == "mcp__lumenlan__"+name }) || strings.Contains(res.args[3], "mcp__lumenlan-kite__") {
 		t.Fatalf("unexpected auto-allowed tools: %v", allowed)
 	}
 	kite, ok := parsed.MCPServers[mcpServerName]

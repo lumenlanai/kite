@@ -24,8 +24,7 @@ func TestMCPToolNamesContract(t *testing.T) {
 	token := seedManagementCredential(t, app, caller)
 	for _, tc := range []struct{ name, called, text, use string }{
 		{"list_sessions", sessiontools.List, "unknown_tool", ""},
-		{"no_such_probe", "", "unknown_tool", ""},
-		{"confirm_storage_cleanup", "", "unknown_tool", ""},
+		{"no_such_probe", "", "unknown_tool", ""}, {"confirm_storage_cleanup", "", "unknown_tool", ""},
 		{"lumenlan.kite.confirm_storage_cleanup", "", "mcp.tool_renamed: use kite_confirm_storage_cleanup", "kite_confirm_storage_cleanup"},
 		{"kite_confirm_storage_cleanup", "", "storage_confirm_requires_user", ""},
 		{"kite_memory_write", "", "mcp.tool_renamed: use kite_write_memory", sessiontools.MemoryWrite},
@@ -36,6 +35,8 @@ func TestMCPToolNamesContract(t *testing.T) {
 		want := sessiontools.TextResult(tc.text, tc.text != "")
 		if tc.use != "" {
 			want.StructuredContent = map[string]any{"error": sessiontools.ErrToolRenamed, "use": tc.use}
+		} else if tc.name == "kite_confirm_storage_cleanup" {
+			want.StructuredContent = map[string]any{"error": "storage_confirm_requires_user"}
 		}
 		for _, bearer := range []string{"alice", token} {
 			req := httptest.NewRequest(http.MethodPost, "/v1/mcp", strings.NewReader(string(body)))
@@ -51,9 +52,7 @@ func TestMCPToolNamesContract(t *testing.T) {
 			mcpCheck.Equal(t, want, rpc.Result, tc.name)
 		}
 		_, err := app.agentToolCall(t.Context(), caller, tc.name, json.RawMessage(`{}`))
-		if tc.text == "" && err != nil || tc.text != "" && (err == nil || err.Error() != tc.text) {
-			t.Errorf("agentToolCall(%s): %v", tc.name, err)
-		}
+		mcpCheck.True(t, tc.text == "" && err == nil || tc.text != "" && err != nil && err.Error() == tc.text, "agentToolCall", tc.name, err)
 	}
 
 	userTools := app.userSessionTools()

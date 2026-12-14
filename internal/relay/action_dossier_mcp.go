@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -299,6 +300,15 @@ func (a *App) agentDossierDispatch(ctx context.Context, c agentCredential, name 
 			return nil, errInvalidArguments
 		}
 		skill := a.productSkill()
+		if _, _, httpMCP := sessiontools.MCPOriginFromContext(ctx); httpMCP {
+			for i, section := range skill.Sections {
+				if section.ID == "attachments" {
+					skill.Sections = slices.Clone(skill.Sections)
+					skill.Sections[i].Body = agenttext.T(agenttext.ZH, "runtime.skill.attachments_http", nil)
+					break
+				}
+			}
+		}
 		if p.Section != "" {
 			found := false
 			for _, section := range skill.Sections {

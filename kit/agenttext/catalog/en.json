@@ -815,6 +815,7 @@
   "runtime.session_tool.native_shell": "This native shell terminal does not accept agent input. Use kite_run_remote_shell to run a command on that machine.",
   "runtime.session_tool.reply_with_menu": "This is a native terminal (PTY) session with an approval prompt on its screen. Use kite_read_session_screen to read it, then kite_answer_session_menu to respond. Ask the user first for approval options.",
   "runtime.skill.attachments": "Use kite_stage_attachment to stage a local file and kite_upload_session_attachment to add a file to an existing conversation. Members can add attachments to their own conversations. Images the user pastes into a conversation are under .kite-uploads/ in its workspace and can be used directly as sourcePath.",
+  "runtime.skill.attachments_http": "Handle attachments in the local conversation. Use that conversation's tools/list to see which tools are available.",
   "runtime.wait_events.next_action": "Use kite_list_action_todos for the action's todos and kite_get_action_resume_pack for the overview. ",
   "runtime.wait_events.next_mixed": "For user activity in the action (action.user_update), use kite_list_action_todos for the todos and kite_get_action_resume_pack for the overview. For the sessions associated with other events, use kite_read_session_screen. ",
   "runtime.wait_events.next_session": "Use kite_read_session_screen to inspect the corresponding session. ",

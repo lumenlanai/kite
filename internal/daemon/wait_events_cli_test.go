@@ -66,13 +66,11 @@ func TestRunWaitEventsUsesCanonicalTool(t *testing.T) {
 	for _, want := range []string{`"sessionId":"s-fixture"`, "initialize", "notifications/initialized", `"name":"kite_wait_events"`} {
 		assertions.Want(t, frames.Scan() && strings.Contains(frames.Text(), want), "expected %q in socket frame: %s (%v)", want, frames.Text(), frames.Err())
 	}
-	_, err = io.WriteString(conn, `{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{\"cursor\":\"c2\",\"events\":[{\"kind\":\"action.user_update\"},{\"kind\":\"session.ended\"}]}"}]}}
-`)
+	_, err = io.WriteString(conn, `{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{\"cursor\":\"c2\",\"events\":[{\"kind\":\"action.user_update\"},{\"kind\":\"session.ended\"}]}"}]}}`+"\n")
 	assertions.Want(t, err == nil, "respond: %v", err)
 	assertions.Want(t, <-exit == waitExitEvent, "wait-events failed: %s", &stdout)
 	var result struct{ Cursor, Next string }
 	assertions.Want(t, json.Unmarshal(stdout.Bytes(), &result) == nil && result.Cursor == "c2", "unexpected event result: %s", &stdout)
-	for _, want := range []string{"kite_list_action_todos", "kite_get_action_resume_pack", "kite_read_session_screen", "--cursor c2"} {
-		assertions.Want(t, strings.Contains(result.Next, want), "next: %q missing %q", result.Next, want)
-	}
+	assertions.Want(t, strings.Contains(result.Next, "kite_list_action_todos") && strings.Contains(result.Next, "kite_get_action_resume_pack") &&
+		strings.Contains(result.Next, "kite_read_session_screen") && strings.HasSuffix(result.Next, "--cursor c2"), "unexpected next: %q", result.Next)
 }
