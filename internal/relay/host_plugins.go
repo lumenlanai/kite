@@ -456,7 +456,11 @@ type installedMCPTool struct {
 	policy           ext.ToolPolicy
 }
 
-var toolBusinessCode = regexp.MustCompile("^[a-z][a-z0-9_]{1,63}$")
+var toolBusinessCode = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$`)
+
+func isToolBusinessCode(code string) bool {
+	return len(code) >= 2 && len(code) <= 64 && toolBusinessCode.MatchString(code)
+}
 
 type pluginToolError struct {
 	error
@@ -504,7 +508,7 @@ func (a *App) registerPluginTools(p ext.RelayPlugin) {
 				}
 				failure := pluginToolError{error: err}
 				var hinted *ext.HintedError
-				if !errors.As(err, &hinted) && len(toolArgumentDetail(err)) == 0 && toolBusinessCode.MatchString(err.Error()) {
+				if !errors.As(err, &hinted) && len(toolArgumentDetail(err)) == 0 && isToolBusinessCode(err.Error()) {
 					failure.normalized = ext.NewHintedError(err.Error(), "")
 				}
 				return result, failure
