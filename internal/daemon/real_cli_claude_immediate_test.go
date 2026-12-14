@@ -3,16 +3,21 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"go.uber.org/zap"
 
+	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -259,75 +264,220 @@ func runRealClaudeHookInterjections(t *testing.T, useTool bool) {
 	}
 }
 
-// 强制送达 = 终端排队里有消息时向终端写一个 ESC（用户 2026-11-08 口径）。这条只在排查时手动跑，
-// 记下两家真实怎么走：对话记录里报了哪些一轮边界、是「结束再开一轮」还是并在同一轮里、排着的那条多久被取走。
-// 云鸢的轮次只跟这里看到的走（不变量 T1–T3），所以这里只记、不预设走法；唯一断言是排着的那条最终被取走。
+type claudeEscWaitDelegate struct {
+	remoteDelegate
+	started chan context.Context
+	exited  chan error
+	called  atomic.Bool
+}
+
+func (d *claudeEscWaitDelegate) ActionCall(ctx context.Context, sid, method string, args json.RawMessage) (wire.ActionToolResponse, error) {
+	if method != sessiontools.MethodWaitEvents {
+		return d.remoteDelegate.ActionCall(ctx, sid, method, args)
+	}
+	var wait struct {
+		Seconds int `json:"wait_seconds"`
+	}
+	if err := json.Unmarshal(args, &wait); err != nil || wait.Seconds != 120 {
+		return wire.ActionToolResponse{}, fmt.Errorf("expected a 120-second wait, got %s", args)
+	}
+	if !d.called.CompareAndSwap(false, true) {
+		return wire.ActionToolResponse{}, errors.New("wait_events already started")
+	}
+	d.started <- ctx
+	timer := time.NewTimer(time.Duration(wait.Seconds) * time.Second)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		d.exited <- ctx.Err()
+		return wire.ActionToolResponse{}, ctx.Err()
+	case <-timer.C:
+		d.exited <- context.DeadlineExceeded
+		return wire.ActionToolResponse{Status: wire.ActionToolStatusOK, Data: json.RawMessage(`{"events":[],"timedOut":true}`)}, nil
+	}
+}
+
+// 真机验证 ESC 后 Claude 能消费队列原文，并验证阻塞的 MCP 调用会被打断。
 func TestRealCLIEscWithNativeQueue(t *testing.T) {
 	requireRealCLI(t)
+	assertOriginal := func(t *testing.T, r *realDeliveryRig, text string) {
+		t.Helper()
+		count := 0
+		for _, original := range nativeUserTexts(r.vendor, []byte(r.transcriptTail(4<<20))) {
+			if original == text {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatalf("Claude user record count=%d, want 1", count)
+		}
+	}
 	// codex 的强制送达走官方接口（打断 + 下一轮发出），由 codex_proto 的回放用例守住。
-	for _, vendor := range []string{"claude-code"} {
-		t.Run(vendor, func(t *testing.T) {
-			r := realClaudeDeliveryRig(t)
-			startNativeBusyTurn(t, r, "esc-warm")
-			cmd := wire.TermDeliver{SessionID: r.sid, DeliveryID: "esc-queued", Text: "Reply exactly X1_ESC_QUEUED_OK. Do not use tools.", Generation: "g-esc-warm", Source: "web", WhenBusy: "interject", Join: true, NativeQueue: true}
-			started := time.Now()
-			var result wire.TermDelivered
-			for {
-				result = r.sup.deliverOnce(cmd)
-				if result.Outcome != wire.DeliverWaiting || time.Since(started) >= 30*time.Second {
-					break
+	t.Run("claude-code", func(t *testing.T) {
+		r := realClaudeDeliveryRig(t)
+		startNativeBusyTurn(t, r, "esc-warm")
+		cmd := wire.TermDeliver{SessionID: r.sid, DeliveryID: "esc-queued", Text: "Reply exactly X1_ESC_QUEUED_OK. Do not use tools.", Generation: "g-esc-warm", Source: "web", WhenBusy: "interject", Join: true, NativeQueue: true}
+		started := time.Now()
+		var result wire.TermDelivered
+		for {
+			result = r.sup.deliverOnce(cmd)
+			if result.Outcome != wire.DeliverWaiting || time.Since(started) >= 30*time.Second {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if result.Outcome != wire.DeliverWritten {
+			logClaudeDeliveryFailure(t, r, []wire.TermDelivered{result})
+			t.Fatalf("排队的那条没写进终端：%+v", result)
+		}
+		r.mu.Lock()
+		before := len(r.turns)
+		r.mu.Unlock()
+		// 与网页「强制送达」同一个入口：relay 下发的 term.input，内容只有一个 ESC。
+		esc := time.Now()
+		r.sup.WriteTermInput(wire.TermInput{SessionID: r.sid}, []byte{0x1b})
+		paired, ok := r.waitPaired(cmd.DeliveryID, 120*time.Second)
+		r.mu.Lock()
+		after := append([]wire.ConvTurn(nil), r.turns[before:]...)
+		r.mu.Unlock()
+		for _, b := range after {
+			t.Logf("ESC 之后的一轮边界：turn=%s key=%s state=%s", b.TurnID, b.TurnKey, b.State)
+		}
+		if !ok {
+			logClaudeDeliveryFailure(t, r, append([]wire.TermDelivered{result}, r.results(cmd.DeliveryID)...))
+			t.Fatalf("ESC 之后 120 秒内排着的那条没被取走（写入回执 %+v）", result)
+		}
+		t.Logf("写入回执 %s/%s；ESC 后 %s 取走（配对回执 %s/%s）；ESC 之后共 %d 个一轮边界", result.Outcome, result.Reason, time.Since(esc).Round(100*time.Millisecond), paired.Outcome, paired.Reason, len(after))
+		assertOriginal(t, r, cmd.Text)
+	})
+	for _, tc := range []struct{ name, keys string }{
+		{"A_esc", "\x1b"},
+		{"B_send_now", wire.ClaudeSendNowKeys},
+		{"C_queue_only", ""},
+	} {
+		t.Run("blocked_wait_events/"+tc.name, func(t *testing.T) {
+			force := tc.keys == "\x1b"
+			fixture := t.Logf
+			if force {
+				fixture = t.Fatalf
+			}
+			const vendor = "claude-code"
+			original := agentRows[vendor]
+			row := original
+			row.tty.hookInterject = true
+			agentRows[vendor] = row
+			t.Cleanup(func() { agentRows[vendor] = original })
+			started, exited := make(chan context.Context, 1), make(chan error, 1)
+			replies := make(chan wire.TermInputResult, 1)
+			r := startRealDeliveryRigWith(t, vendor, nil, func(r *realDeliveryRig) {
+				r.permissionMode = "bypassPermissions"
+				delegate := &claudeEscWaitDelegate{remoteDelegate: &RelayLink{sup: r.sup, ctx: r.sup.ctx, cfg: r.sup.cfg, log: zap.NewNop(), remote: newRemoteInitiator()}, started: started, exited: exited}
+				endpoint, err := startMCPEndpoint(r.sup.ctx, delegate, nil)
+				if err != nil {
+					t.Fatal(err)
 				}
-				time.Sleep(100 * time.Millisecond)
+				r.sup.SetMCPEndpoint(endpoint.socketPath, r.sup.daemonBin)
+				r.sup.SetMCPIdentities(endpoint.identities)
+				emit := r.sup.emit
+				r.sup.emit = func(f wire.Frame) {
+					emit(f)
+					var res wire.TermInputResult
+					if f.Type == wire.TypeTermInputResult && f.Decode(&res) == nil && res.RequestID == "probe-1" {
+						replies <- res
+					}
+				}
+			})
+			prompt := fmt.Sprintf("Call mcp__%s__%s exactly once with {\"wait_seconds\":120}. Use no other tools.", mcpServerName, sessiontools.WaitEvents)
+			if res := r.deliver("esc-wait", prompt, 60*time.Second); res.Outcome != wire.DeliverWritten {
+				fixture("start MCP turn: %+v", res)
+				return
 			}
-			if result.Outcome != wire.DeliverWritten {
-				logClaudeDeliveryFailure(t, r, []wire.TermDelivered{result})
-				t.Fatalf("排队的那条没写进终端：%+v", result)
+			var call context.Context
+			select {
+			case call = <-started:
+			case <-time.After(60 * time.Second):
+				fixture("wait_events did not start\n%s", r.screen())
+				return
 			}
+			began := time.Now()
+			cmd := wire.TermDeliver{SessionID: r.sid, DeliveryID: "esc-wait-queued", Text: "Reply exactly X1_ESC_WAIT_OK. Do not use tools.", Generation: "g-esc-wait", Source: "web", WhenBusy: "interject", Join: true, NativeQueue: true}
+			var res wire.TermDelivered
+			if force {
+				res = r.sup.deliverOnce(cmd)
+			} else {
+				res = r.sup.deliverNoHook(cmd)
+			}
+			queued := force && res.Reason == interjectPendingStage || !force && res.Outcome == wire.DeliverWritten && wire.IsNativeQueuedReason(res.Reason)
+			if !queued || call.Err() != nil {
+				fixture("message did not enter the queue during the wait: %+v, wait=%v", res, call.Err())
+				return
+			}
+			var waitEnd error
+			within := 120 * time.Second
+			switch {
+			case force:
+				window, cancel := context.WithTimeout(t.Context(), wire.DeliverReceiptWait)
+				defer cancel()
+				r.sup.WriteTermInput(wire.TermInput{SessionID: r.sid, DataB64: "Gw==", Intent: wire.TermInputIntentForceQueued, RequestID: "probe-1"}, []byte(tc.keys))
+				select {
+				case receipt := <-replies:
+					if receipt.Result != "written" {
+						t.Errorf("force_queued did not write: %+v\n%s", receipt, r.screen())
+					}
+				case <-window.Done():
+					t.Errorf("missing force_queued receipt\n%s", r.screen())
+				}
+				select {
+				case waitEnd = <-exited:
+					if !errors.Is(waitEnd, context.Canceled) {
+						t.Errorf("wait_events did not exit by cancellation: %v", waitEnd)
+					}
+				case <-window.Done():
+					t.Errorf("ESC did not cancel wait_events within the delivery receipt window\n%s", r.screen())
+				}
+			case tc.keys != "":
+				r.sup.WriteTermInput(wire.TermInput{SessionID: r.sid}, []byte(tc.keys))
+			}
+			watch := r.ps
+			if !force {
+				within += wire.DeliverReceiptWait
+				watch = nil // The controls may remain idle until the MCP wait times out.
+			}
+			paired := realCLIWait(t, watch, within, 200*time.Millisecond, func() bool {
+				return slices.ContainsFunc(r.results(cmd.DeliveryID), func(res wire.TermDelivered) bool {
+					return res.Outcome == wire.DeliverDelivered && res.Reason != "queued"
+				})
+			})
+			elapsed := time.Since(began)
+			if waitEnd == nil {
+				select {
+				case waitEnd = <-exited:
+				default:
+				}
+			}
+			background := paired && waitEnd == nil && call.Err() == nil
+			if !force && waitEnd == nil && within > elapsed {
+				select {
+				case waitEnd = <-exited:
+				case <-time.After(within - elapsed):
+				}
+			}
+			var turn wire.ConvTurn
 			r.mu.Lock()
-			before := len(r.turns)
-			r.mu.Unlock()
-			// 与网页「强制送达」同一个入口：relay 下发的 term.input，内容只有一个 ESC。
-			esc := time.Now()
-			in := wire.TermInput{SessionID: r.sid}
-			r.sup.WriteTermInput(in, []byte{0x1b})
-			paired, ok := r.waitPaired(cmd.DeliveryID, 120*time.Second)
-			r.mu.Lock()
-			after := append([]wire.ConvTurn(nil), r.turns[before:]...)
-			r.mu.Unlock()
-			for _, b := range after {
-				t.Logf("ESC 之后的一轮边界：turn=%s key=%s state=%s", b.TurnID, b.TurnKey, b.State)
-			}
-			if !ok {
-				logClaudeDeliveryFailure(t, r, append([]wire.TermDelivered{result}, r.results(cmd.DeliveryID)...))
-				t.Fatalf("ESC 之后 120 秒内排着的那条没被取走（写入回执 %+v）", result)
-			}
-			t.Logf("写入回执 %s/%s；ESC 后 %s 取走（配对回执 %s/%s）；ESC 之后共 %d 个一轮边界", result.Outcome, result.Reason, time.Since(esc).Round(100*time.Millisecond), paired.Outcome, paired.Reason, len(after))
-			if vendor == "claude-code" {
-				count := 0
-				for _, line := range strings.Split(r.transcriptTail(4<<20), "\n") {
-					var event struct {
-						Type    string
-						Message struct{ Content any }
-					}
-					if json.Unmarshal([]byte(line), &event) != nil || event.Type != "user" {
-						continue
-					}
-					switch v := event.Message.Content.(type) {
-					case string:
-						if v == cmd.Text {
-							count++
-						}
-					case []any:
-						for _, part := range v {
-							if item, ok := part.(map[string]any); ok && item["type"] == "text" && item["text"] == cmd.Text {
-								count++
-							}
-						}
-					}
+			for _, edge := range r.turns {
+				if turn.TurnID == "" || edge.TurnID == turn.TurnID {
+					turn = edge
 				}
-				if count != 1 {
-					t.Fatalf("Claude user record count=%d, want 1", count)
+			}
+			r.mu.Unlock()
+			t.Logf("wait_events_exit=%v (nil=pending) background_or_concurrent=%t; original_paired=%t observed_after=%s; original_turn=%q cancel_observed=%t",
+				waitEnd, background, paired, elapsed, turn.State, turn.State == wire.ConvTurnInterrupted)
+			if force {
+				if !paired {
+					logClaudeDeliveryFailure(t, r, r.results(cmd.DeliveryID))
+					t.Fatal("the forced message was not paired")
 				}
+				assertOriginal(t, r, cmd.Text)
 			}
 		})
 	}

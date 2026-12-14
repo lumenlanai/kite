@@ -19,13 +19,24 @@ import (
 )
 
 func TestActionMemberNoticeDelivery(t *testing.T) {
-	for _, scenario := range []string{"idle", "busy", "waiting", "replacement"} {
-		t.Run(scenario, func(t *testing.T) {
+	for _, name := range []string{"idle", "busy", "waiting", "replacement", "acp/idle", "acp/busy", "acp/waiting", "acp/replacement", "acp/failed", "acp/unconfirmed"} {
+		t.Run(name, func(t *testing.T) {
+			scenario, acp := strings.CutPrefix(name, "acp/")
 			a := newTestApp()
 			ctx := t.Context()
 			dc := seedOwnedMachine(a, "userA", "m1", "")
 			dc.memberEventsCap, dc.termDeliverJoinCap = true, true
 			id := seedCodenameTask(t, a, "成员通知")
+			seedHost := func(sid string) {
+				if acp {
+					mustStartLegacySessionFixture(a.sessions, wire.SessionStarted{MachineID: "m1", SessionID: sid, Agent: "agy", Vendor: "antigravity", Transport: wire.SessionTransportACP, StartedBy: "userA", Workspace: "~/work"})
+				} else {
+					seedTUISession(t, a, "m1", sid, "claude-code")
+				}
+			}
+			if acp {
+				seedHost("sLead")
+			}
 			var job schedule.Job
 			for _, candidate := range a.saJobs() {
 				if candidate.Spec.Name == "member.notices" {
@@ -52,12 +63,19 @@ func TestActionMemberNoticeDelivery(t *testing.T) {
 			notices := func() []wire.MemberNotice {
 				var out []wire.MemberNotice
 				for _, frame := range collectDaemonFrames(dc) {
-					if frame.Type == wire.TypeMemberNotice {
+					switch frame.Type {
+					case wire.TypeMemberNotice:
 						var notice wire.MemberNotice
-						if err := frame.Decode(&notice); err != nil {
-							t.Fatal(err)
+						if err := frame.Decode(&notice); err != nil || acp || len(notice.Entries) != 1 {
+							t.Fatalf("unexpected member.notice: %+v (%v)", notice, err)
 						}
 						out = append(out, notice)
+					case wire.TypeTermDeliver:
+						var delivery wire.TermDeliver
+						if err := frame.Decode(&delivery); err != nil || !acp || delivery.Source != noticeSourceMember || delivery.NativeQueue {
+							t.Fatalf("unexpected term.deliver: %+v (%v)", delivery, err)
+						}
+						out = append(out, wire.MemberNotice{SessionID: delivery.SessionID, NoticeID: delivery.DeliveryID, Generation: delivery.Generation, Text: delivery.Text, Join: delivery.Join})
 					}
 				}
 				return out
@@ -87,13 +105,14 @@ func TestActionMemberNoticeDelivery(t *testing.T) {
 				t.Fatal("empty notice job must become idle")
 			}
 			host := "sLead"
+			idle := scenario != "busy" && scenario != "replacement"
 			var hostTurn string
 			if scenario == "busy" || scenario == "replacement" {
 				hostTurn = startTurn(host)
 			}
 			var submissionID string
 			switch scenario {
-			case "idle", "replacement":
+			case "idle", "replacement", "failed", "unconfirmed":
 				memberTurn := startTurn("sMember")
 				raw, err := json.Marshal(map[string]any{"actionId": id, "laneKey": "J", "kind": "report", "payload": map[string]any{"title": "交付报告", "artifacts": []submissionArtifact{{Kind: "pr", Ref: "https://github.com/lumenlanai/kite/pull/100"}}}, "idempotencyKey": "submit-member-work"})
 				if err != nil {
@@ -176,10 +195,10 @@ func TestActionMemberNoticeDelivery(t *testing.T) {
 				}
 				return
 			}
-			if scenario == "idle" && !step() {
+			if idle && !step() {
 				t.Fatal("empty notice queue never became runnable after submission")
 			}
-			if scenario != "idle" {
+			if !idle {
 				step()
 				if got := notices(); len(got) != 0 {
 					t.Fatalf("notice went to a busy host: %+v", got)
@@ -191,7 +210,7 @@ func TestActionMemberNoticeDelivery(t *testing.T) {
 				finishTurn(host, hostTurn)
 				step()
 			case "replacement":
-				seedTUISession(t, a, "m1", "sNewLead", "claude-code")
+				seedHost("sNewLead")
 				updated, changed, err := a.tasks.SetTaskMain(ctx, "userA", id, host, "sNewLead", time.Now().UTC())
 				if err != nil || !changed {
 					t.Fatalf("replace host: changed=%t err=%v", changed, err)
@@ -204,7 +223,7 @@ func TestActionMemberNoticeDelivery(t *testing.T) {
 				step()
 			}
 			got := notices()
-			if len(got) != 1 || got[0].SessionID != host || got[0].Join || got[0].Generation == "" || got[0].Generation == hostTurn || len(got[0].Entries) != 1 {
+			if len(got) != 1 || got[0].SessionID != host || got[0].Join || got[0].Generation == "" || got[0].Generation == hostTurn {
 				t.Fatalf("expected exactly one new host turn for %s, got %+v", host, got)
 			}
 			notice := got[0]
@@ -229,15 +248,75 @@ func TestActionMemberNoticeDelivery(t *testing.T) {
 				if matches != 1 {
 					t.Fatalf("notice does not point to the submission exactly once: %+v", refs.Refs)
 				}
+				if acp && scenario == "idle" {
+					items := []wire.ConvItem{{DeliveryID: notice.NoticeID, Source: wire.ConvSourceKite}, {DeliveryID: notice.NoticeID, Source: wire.ConvSourceKite, Sender: &wire.ConvSender{Kind: wire.ConvSenderUser}}}
+					frame := mustFrame(t, wire.TypeConvSnapshot, wire.ConvSnapshot{SessionID: host, Items: items})
+					projected := restoreDeliveryIDs(frame, "userA", a.convDeliveryIDs(host, frame))
+					var snapshot wire.ConvSnapshot
+					if err := projected.Decode(&snapshot); err != nil || len(snapshot.Items) != 2 {
+						t.Fatalf("notice snapshot: %+v (%v)", snapshot, err)
+					}
+					system, user := snapshot.Items[0], snapshot.Items[1]
+					if system.Sender == nil || system.Sender.Kind != wire.ConvSenderSystem || system.Sender.Class != wire.ConvClassNotice || len(system.Refs) != len(refs.Refs) || user.Sender == nil || user.Sender.Kind != wire.ConvSenderUser || len(user.Refs) != 0 {
+						t.Fatalf("unexpected notice projection: %+v", snapshot.Items)
+					}
+				}
 			}
-			a.handleDaemonFrame("m1", mustFrame(t, wire.TypeMemberNoticeReceipt, wire.MemberNoticeReceipt{SessionID: host, NoticeID: notice.NoticeID, Generation: notice.Generation, Status: "injected"}))
+			if acp {
+				receipt := func(outcome, generation, reason string) {
+					a.handleDaemonFrame("m1", mustFrame(t, wire.TypeTermDelivered, wire.TermDelivered{SessionID: host, DeliveryID: notice.NoticeID, Outcome: outcome, Generation: generation, Reason: reason}))
+				}
+				before, _ := a.taskOf(id)
+				if scenario == "failed" || scenario == "unconfirmed" {
+					outcome, reason, code := wire.DeliverFailed, wire.DeliverReasonNotSent, turnInputNotDeliveredCode
+					if scenario == "unconfirmed" {
+						outcome, reason, code = wire.DeliverNotConfirmed, "", turnInputUnconfirmedCode
+					}
+					receipt(outcome, notice.Generation, reason)
+					state("failed")
+					after, _ := a.taskOf(id)
+					history, err := a.sessions.repo.LoadEvents(host, 0, 100)
+					var done wire.TurnDone
+					for _, event := range history {
+						if event.Type == wire.TypeTurnDone {
+							_ = event.Frame.Decode(&done)
+						}
+					}
+					step()
+					if err != nil || done.Generation != notice.Generation || done.Code != code || after.NoticeCursor != before.NoticeCursor || len(notices()) != 0 {
+						t.Fatalf("failed notice settled incorrectly: done=%+v cursor=%d→%d err=%v", done, before.NoticeCursor, after.NoticeCursor, err)
+					}
+					return
+				}
+				receipt(wire.DeliverWaiting, notice.Generation, wire.WaitTurn)
+				state("queued")
+				receipt(wire.DeliverWritten, "wrong-generation", "")
+				state("queued")
+				current, _ := a.sessions.Get(host)
+				step()
+				if current.Phase != wire.PhaseTurnRunning || current.PhaseGeneration != notice.Generation || len(notices()) != 0 {
+					t.Fatalf("waiting or wrong-generation receipt disturbed the reminder turn: %+v", current)
+				}
+				receipt(wire.DeliverWritten, notice.Generation, "")
+				state("delivered")
+				written, _ := a.taskOf(id)
+				receipt(wire.DeliverDelivered, notice.Generation, "")
+				finishTurn(host, notice.Generation)
+				after, _ := a.taskOf(id)
+				current, _ = a.sessions.Get(host)
+				if written.NoticeCursor <= before.NoticeCursor || after.NoticeCursor != written.NoticeCursor || current.Phase != wire.PhaseReady {
+					t.Fatalf("notice/turn settled incorrectly: cursor=%d→%d→%d phase=%s", before.NoticeCursor, written.NoticeCursor, after.NoticeCursor, current.Phase)
+				}
+			} else {
+				a.handleDaemonFrame("m1", mustFrame(t, wire.TypeMemberNoticeReceipt, wire.MemberNoticeReceipt{SessionID: host, NoticeID: notice.NoticeID, Generation: notice.Generation, Status: "injected"}))
+			}
 			step()
 			if got := notices(); len(got) != 0 {
 				t.Fatalf("notice sent again after its receipt: %+v", got)
 			}
 			state("delivered")
 			if scenario == "idle" {
-				if !strings.Contains(notice.Entries[0].Text+notice.Text, "（J："+submissionID+"）") {
+				if !strings.Contains(notice.Text, "（J："+submissionID+"）") && (acp || !strings.Contains(notice.Entries[0].Text, "（J："+submissionID+"）")) {
 					t.Fatalf("missing submission reference in reminder: %+v", notice)
 				}
 				caller := localSessionAgent("userA", host)
