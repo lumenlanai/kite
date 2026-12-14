@@ -51,6 +51,18 @@ func IsDelegatedRequest(c *gin.Context) bool {
 	return c.GetString("authMode") == "delegated"
 }
 
+// EcosystemOpsScope returns the hub grant required for an operations tool.
+func EcosystemOpsScope(name string) string {
+	switch name {
+	case GetOpsOverview, ListOpsResources, ListOpsCalls, GetOpsCall, ListOpsTools:
+		return "kite:mcp.read"
+	case CallMCPTool:
+		return "kite:mcp.operate"
+	default:
+		return ""
+	}
+}
+
 // EcosystemAgentScopes maps hub grants onto the existing agent checks.
 func EcosystemAgentScopes(scopes []string) []string {
 	out := append([]string(nil), scopes...)

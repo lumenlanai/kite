@@ -778,6 +778,15 @@ func (a *App) callOpsTool(ctx context.Context, who mcpCaller, method string, raw
 		return gin.H{"entries": a.opsViews()}, nil
 	case sessiontools.ListOpsCredentials:
 		return a.listOpsCredentialsTool(ctx, who, raw)
+	case sessiontools.ListOpsTools:
+		if decodeActionArguments(raw, &struct{}{}) != nil {
+			return nil, bad
+		}
+		list, err := a.mcpServicesList(ctx, mcpSessionIdentity{member: who.member, attended: who.attended, en: who.en, via: who.via})
+		if err != nil {
+			return nil, err
+		}
+		return gin.H{"tools": list.Tools, "omitted": list.Omitted}, nil
 	case sessiontools.ListOpsResources:
 		var input struct {
 			ServiceID string `json:"serviceId"`
