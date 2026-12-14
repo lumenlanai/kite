@@ -67,7 +67,9 @@ type ToolScope struct {
 	AgentScope           string
 	UserSession          bool
 	UnrestrictedMachines bool
-	// Conversation offers a read-only member tool through the conversation's local MCP.
+	// Conversation offers read-only member tools and any scope-gated tool through local MCP.
+	// Scope-gated tools are listed and callable only in attended ordinary conversations,
+	// under the conversation's agent identity.
 	// Plugin registration rejects names already used by built-in daemon tools.
 	Conversation bool
 }

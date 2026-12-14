@@ -61,39 +61,55 @@ func TestConversationToolsFollowPluginDeclaration(t *testing.T) {
 	}
 	proposal := tool(sessiontools.TeamProposeMemory, false)
 	proposal.Def.Annotations = sessiontools.Mutating()
+	// C23
+	const scopeName = "kite_scope_fixture_write"
+	scopeWrite := tool(scopeName, true)
+	scopeWrite.Gate, scopeWrite.Def.Annotations = ext.ToolGateScope, sessiontools.Mutating()
+	scopeWrite.Scope.AgentScope = "remote.exec"
 	plugin := &conversationFixturePlugin{MCPPlugin: relaytest.MCPPlugin{PluginName: "conversation-fixture",
-		DeclaredTools: []ext.Tool{tool(read, true), tool(denied, true), tool(unmarked, false), proposal}}}
+		DeclaredTools: []ext.Tool{tool(read, true), tool(denied, true), tool(unmarked, false), proposal, scopeWrite}}}
 	app := NewAppWithDeps(&Config{}, zap.NewNop(), AppDeps{Plugins: []ext.RelayPlugin{plugin}})
 	useTestWebAuthn(app, stubWebAuthn{})
 	const machine = "m-conversation-fixture"
 	dc := seedOwnedMachine(app, "user-alice", machine, "")
-	for _, s := range []wire.SessionStarted{{SessionID: "ordinary", TUI: true}, {SessionID: "worker", ActionRole: wire.ActionRoleWorker}, {SessionID: "shell", Kind: wire.SessionKindShell}} {
+	for _, s := range []wire.SessionStarted{{SessionID: "ordinary", TUI: true}, {SessionID: "headless"}, {SessionID: "worker", ActionRole: wire.ActionRoleWorker}, {SessionID: "shell", Kind: wire.SessionKindShell}} {
 		s.MachineID, s.StartedBy, s.Agent = machine, "user-alice", "codex"
 		mcpCheck.NoError(t, app.sessions.Start(s))
 	}
 	call := func(sid, name string) wire.ActionToolResponse {
 		return mcpTestCall(t, app, dc, sid, name, gin.H{})
 	}
-	list := func() []json.RawMessage {
-		response := call("ordinary", wire.MethodConversationToolsList)
+	list := func(sid string) []json.RawMessage {
+		response := call(sid, wire.MethodConversationToolsList)
+		mcpCheck.Equal(t, wire.ActionToolStatusOK, response.Status, response.ErrorCode)
 		var catalog wire.ConversationTools
 		mcpCheck.NoError(t, json.Unmarshal(response.Data, &catalog))
 		return catalog.Tools
 	}
-	tools := list()
-	mcpCheck.Len(t, tools, 1)
+	tools := list("ordinary")
+	mcpCheck.Len(t, tools, 2)
 	mcpCheck.Contains(t, string(tools[0]), `"name":"kite_team_fixture_read"`)
 	mcpCheck.Contains(t, string(tools[0]), `"description":"fixture declaration"`)
 	mcpCheck.Equal(t, wire.ActionToolStatusOK, call("ordinary", read).Status)
 	mcpCheck.Len(t, calls, 1)
 	mcpCheck.Equal(t, []string{"ordinary", "session"}, []string{calls[0].SessionID, calls[0].Credential.Source})
+	// C23
+	mcpCheck.Contains(t, string(tools[1]), `"name":"`+scopeName+`"`)
+	mcpCheck.Equal(t, wire.ActionToolStatusOK, call("ordinary", scopeName).Status)
+	mcpCheck.Len(t, calls, 2)
+	mcpCheck.Equal(t, []string{"ordinary", "session"}, []string{calls[1].SessionID, calls[1].Credential.Source})
+	for _, tool := range list("headless") {
+		mcpCheck.NotContains(t, string(tool), scopeName)
+	}
+	mcpCheck.Equal(t, "attended_session_required", call("headless", scopeName).ErrorCode)
+	mcpCheck.Equal(t, "session_identity_denied", call("worker", scopeName).ErrorCode)
 	for _, name := range []string{denied, unmarked} {
 		mcpCheck.Equal(t, "unknown_tool", call("ordinary", name).ErrorCode)
 	}
 	legacy := call("ordinary", sessiontools.TeamProposeMemory)
 	mcpCheck.JSONEq(t, `{"sessionId":"ordinary","via":"unattended"}`, string(legacy.Data))
 	plugin.hidden = true
-	mcpCheck.Len(t, list(), 0)
+	mcpCheck.Len(t, list("ordinary"), 1)
 	mcpCheck.Equal(t, "unknown_tool", call("ordinary", read).ErrorCode)
 	for sid, code := range map[string]string{"worker": "session_identity_denied", "shell": "mcp_tool_not_found"} {
 		mcpCheck.Equal(t, code, call(sid, wire.MethodConversationToolsList).ErrorCode)
@@ -117,6 +133,19 @@ func TestConversationToolsFollowPluginDeclaration(t *testing.T) {
 	var ack wire.HelloAck
 	mcpCheck.NoError(t, peer.Expect(t, wire.TypeHelloAck).Decode(&ack))
 	mcpCheck.False(t, wire.HasCap(ack.Caps, "conversation.tools.v1"))
+
+	// C23
+	scopePlugin := &relaytest.MCPPlugin{PluginName: "scope-conversation-fixture", DeclaredTools: []ext.Tool{scopeWrite}}
+	scopeApp := NewAppWithDeps(&Config{}, zap.NewNop(), AppDeps{Plugins: []ext.RelayPlugin{scopePlugin}})
+	useTestWebAuthn(scopeApp, stubWebAuthn{})
+	scopeRouter := gin.New()
+	scopeApp.RegisterRoutes(scopeRouter)
+	const scopeMachine = "m-scope-conversation-fixture"
+	scopePeer := relaytestHTTP(scopeRouter, relaytestHTTP(scopeRouter, "alice").SeedMachine(t, scopeMachine)).Daemon(t)
+	scopePeer.Send(t, mustFrame(t, wire.TypeHello, wire.Hello{MachineID: scopeMachine, Version: "v0.47.9", Caps: []string{wire.CapConversationToolsV1}}))
+	var scopeAck wire.HelloAck
+	mcpCheck.NoError(t, scopePeer.Expect(t, wire.TypeHelloAck).Decode(&scopeAck))
+	mcpCheck.True(t, wire.HasCap(scopeAck.Caps, wire.CapConversationToolsV1))
 }
 
 func TestSkillSectionEnumFollowsEditionSkill(t *testing.T) {

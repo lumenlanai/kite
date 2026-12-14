@@ -5,6 +5,7 @@ import "github.com/lumenlanai/kite/kit/agenttext"
 const (
 	GetOpsOverview     = "kite_get_ops_overview"
 	ListOpsResources   = "kite_list_ops_resources"
+	ListOpsTools       = "kite_list_ops_tools"
 	ListOpsCalls       = "kite_list_ops_calls"
 	ListOpsCatalog     = "kite_list_ops_catalog"
 	ListOpsCredentials = "kite_list_ops_credentials"
@@ -44,6 +45,7 @@ func OpsTools() []Tool {
 		setPolicy,
 		def(GetOpsOverview, agenttext.T(agenttext.ZH, "tool.get_ops_overview.desc", nil), true, nil, nil),
 		def(ListOpsResources, agenttext.T(agenttext.ZH, "tool.list_ops_resources.desc", nil), true, []string{"serviceId", "kind", "cursor"}, []string{"serviceId"}),
+		def(ListOpsTools, agenttext.T(agenttext.ZH, "ops.tool.list_tools", nil), true, nil, nil),
 		def(ListOpsCalls, agenttext.T(agenttext.ZH, "tool.list_ops_calls.desc", nil), true,
 			[]string{"serviceId", "member", "sessionId", "actionId", "since", "cursor"}, nil),
 		def(ListOpsCatalog, agenttext.T(agenttext.ZH, "tool.list_ops_catalog.desc", nil), true, nil, nil),
@@ -56,7 +58,7 @@ func OpsTools() []Tool {
 
 func IsOps(name string) bool {
 	switch name {
-	case GetOpsOverview, ListOpsResources, ListOpsCalls, ListOpsCatalog, ListOpsCredentials, GetOpsCall, ConnectOpsService, SetOpsPolicy:
+	case GetOpsOverview, ListOpsResources, ListOpsTools, ListOpsCalls, ListOpsCatalog, ListOpsCredentials, GetOpsCall, ConnectOpsService, SetOpsPolicy:
 		return true
 	}
 	return false

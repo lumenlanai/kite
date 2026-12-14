@@ -371,6 +371,9 @@
       "name": "kite_list_ops_resources"
     },
     {
+      "name": "kite_list_ops_tools"
+    },
+    {
       "name": "kite_list_project_plans"
     },
     {

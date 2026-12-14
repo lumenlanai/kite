@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	sessiontools "github.com/lumenlanai/kite/mcptools"
 )
 
 type SkillEntry string
@@ -40,6 +42,34 @@ var SkillSectionsAtV0433 = strings.Fields(`criticalRules mcp-services servers ag
 	machine-restart agent-install machine-enroll machine-purposes rules storage request-secret deepseek-key coordinator
 	machine-identity history from-another-app conversation_files team-edition-install`)
 var skillToolName = regexp.MustCompile(`(?:\b|__)(kite_[a-z][a-z0-9_]*)\b`)
+
+// CheckToolDescriptionsPerEntry checks tool references against each entry's catalog.
+func CheckToolDescriptionsPerEntry(t testing.TB, entries map[SkillEntry][]sessiontools.Tool,
+	available map[SkillEntry]map[string]bool, exceptions map[SkillEntry]map[string][]string) {
+	t.Helper()
+	for entry, tools := range entries {
+		for _, tool := range tools {
+			reported := map[string]bool{}
+			for _, match := range skillToolName.FindAllStringSubmatch(tool.Description, -1) {
+				name := match[1]
+				if available[entry][name] || reported[name] || slices.Contains(exceptions[entry][tool.Name], name) {
+					continue
+				}
+				t.Errorf("%s: %s description names unavailable tool %s", entry, tool.Name, name)
+				reported[name] = true
+			}
+		}
+	}
+	for entry, tools := range exceptions {
+		for tool, names := range tools {
+			for _, name := range names {
+				if available[entry][name] {
+					t.Errorf("%s: %s description names available tool %s; remove its exception", entry, tool, name)
+				}
+			}
+		}
+	}
+}
 
 // CheckSkillToolsPerEntry checks every applicable section and detects obsolete or newly added gaps.
 func CheckSkillToolsPerEntry(t testing.TB, sections map[string]string, entries map[SkillEntry]map[string]bool,
