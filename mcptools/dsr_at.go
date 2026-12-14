@@ -23,7 +23,7 @@ func ATAttachmentTools(writes bool) []Tool {
 	}
 }
 func dsrATSkill() []SkillSection {
-	return []SkillSection{{ID: "attachments", Title: "附件", Body: "用 kite_stage_attachment 暂存本机文件；用 kite_upload_session_attachment 给已有对话添加附件。成员只能给自己的对话添加附件。用户贴进对话的图在对话工作区 .kite-uploads/ 下，可以直接作为 sourcePath。"}}
+	return []SkillSection{{ID: "attachments", Title: "附件", Body: coreText("runtime.skill.attachments")}}
 }
 
 func atStartTool(t *Tool) {

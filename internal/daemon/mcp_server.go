@@ -1619,7 +1619,7 @@ func renderFleetManifest(machines []wire.RemoteMachineInfo) string {
 		}
 		b.WriteString("）")
 	}
-	b.WriteString("\n（清单随连接刷新；也可随时用 kite_list_machines 实时查询。）")
+	b.WriteString(agenttext.T(agenttext.ZH, "runtime.fleet.refresh_note", nil))
 	return b.String()
 }
 

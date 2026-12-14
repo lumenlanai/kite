@@ -43,14 +43,12 @@ func TestMCPToolNamesContract(t *testing.T) {
 			reply := httptest.NewRecorder()
 			relaytestHTTP(router, bearer).ServeHTTP(reply, req)
 			var rpc struct{ Result sessiontools.ToolResult }
-			mcpCheck.Equal(t, http.StatusOK, reply.Code, tc.name)
-			mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &rpc))
-			mcpCheck.False(t, strings.Contains(string(rpc.Result.Meta), "lumenlan/renamedTo"))
-			if want.IsError {
-				mcpCheck.Equal(t, want, rpc.Result, tc.name)
-			} else {
-				mcpCheck.True(t, !rpc.Result.IsError && len(rpc.Result.Content) > 0, tc.name)
+			mcpCheck.True(t, reply.Code == http.StatusOK && json.Unmarshal(reply.Body.Bytes(), &rpc) == nil, tc.name, reply.Body.String())
+			if !want.IsError {
+				mcpCheck.True(t, !rpc.Result.IsError && len(rpc.Result.Content) > 0 && !strings.Contains(string(rpc.Result.Meta), "lumenlan/renamedTo"), tc.name)
+				continue
 			}
+			mcpCheck.Equal(t, want, rpc.Result, tc.name)
 		}
 		_, err := app.agentToolCall(t.Context(), caller, tc.name, json.RawMessage(`{}`))
 		if tc.text == "" && err != nil || tc.text != "" && (err == nil || err.Error() != tc.text) {

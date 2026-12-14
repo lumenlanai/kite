@@ -63,7 +63,7 @@ func TestMCPInjectClaudeConfigFile(t *testing.T) {
 	if strings.Contains(string(data), `"alwaysLoad"`) {
 		t.Fatal("tool discovery must keep the CLI's deferred loading behavior")
 	}
-	var settings struct{ Permissions struct{ Allow []string } }
+	var settings map[string]map[string][]string
 	want := []string{"search_tools", "load_tools", "get_skill",
 		"kite_get_decision", "kite_list_decisions", "kite_list_member_events", "kite_get_dispatch_policy",
 		"kite_list_releases", "kite_get_release_gates", "kite_get_release_status", "kite_find_action",
@@ -76,9 +76,10 @@ func TestMCPInjectClaudeConfigFile(t *testing.T) {
 	if err := json.Unmarshal([]byte(res.args[3]), &settings); err != nil {
 		t.Fatal(err)
 	}
-	slices.Sort(settings.Permissions.Allow)
-	if !slices.Equal(settings.Permissions.Allow, want) || strings.Contains(res.args[3], "mcp__lumenlan-kite__") {
-		t.Fatalf("unexpected auto-allowed tools: %v", settings.Permissions.Allow)
+	allowed := settings["permissions"]["allow"]
+	slices.Sort(allowed)
+	if !slices.Equal(allowed, want) || strings.Contains(res.args[3], "mcp__lumenlan-kite__") {
+		t.Fatalf("unexpected auto-allowed tools: %v", allowed)
 	}
 	kite, ok := parsed.MCPServers[mcpServerName]
 	if !ok {

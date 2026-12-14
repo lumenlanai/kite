@@ -992,7 +992,7 @@ func (a *App) askMainToEnd(ctx context.Context, owner string, spec taskEndSpec) 
 	var b strings.Builder
 	b.WriteString("【云鸢 · 用户请你收尾这个会话】用户在网页上确认要结束这条陪同会话。请做完手上这一轮之后：\n")
 	b.WriteString("1. 写一份收尾记录，写给以后回来翻记录的人：目标是什么、做了什么、产出（PR / 版本 / 文件 / 证据路径，逐条写清、写全路径或链接）、每个成员的结论、没做完或留给以后的事。具体、可核对，不要贴大段日志。\n")
-	fmt.Fprintf(&b, "2. 调用 kite_end_action，requestId 填 \"%s\"，summary 填这份收尾记录。用户已经确认过，不需要再问。\n", req.ID)
+	b.WriteString(agenttext.T(agenttext.ZH, "runtime.action_end.confirmed_call", agenttext.P{"requestId": req.ID}))
 	closesMain := false
 	for _, id := range spec.Close {
 		if id == main.ID {
@@ -1053,7 +1053,7 @@ func (a *App) askMainToWriteRetro(ctx context.Context, owner, taskID, key string
 	var b strings.Builder
 	b.WriteString("【云鸢 · 用户请你补复盘】用户准备结束这个会话，但还没有合格的复盘。请做完手上这一轮之后：\n")
 	loc := a.agentLocaleOf(t.MainSessionID)
-	fmt.Fprintf(&b, "1. 先用 kite_get_action_retro_facts 取事实，再把 %s 写好（kite_put_action_doc）：%s 六节，每节都要有正文。\n", actionRetroPath, strings.Join(retroSectionsLocalized(loc), agenttext.T(loc, "retro.prompt.list_sep", nil)))
+	b.WriteString(agenttext.T(agenttext.ZH, "runtime.action_end.write_retro", agenttext.P{"path": actionRetroPath, "sections": strings.Join(retroSectionsLocalized(loc), agenttext.T(loc, "retro.prompt.list_sep", nil))}))
 	b.WriteString("2. " + a.retroAllowedTargets() + "。\n")
 	b.WriteString("3. 写好后告诉用户一声；结束会话由用户在网页上确认，不需要你再调用结束。")
 	delivery, err := a.sendTaskMainPrompt(ctx, owner, main, b.String(), sendKey)

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"reflect"
 	"regexp"
@@ -9,11 +10,22 @@ import (
 	"time"
 
 	"github.com/lumenlanai/kite/daemon/daemontest/assertions"
+	"github.com/lumenlanai/kite/ext/daemonext"
 	"github.com/lumenlanai/kite/internal/namingtest"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/mcptools/argcheck"
 	"github.com/lumenlanai/kite/wire"
 )
+
+type namesContractHub struct {
+	stubSessionHubPlugin
+	stubSessionHub
+}
+
+func (h *namesContractHub) SessionHub(string) (daemonext.SessionToolHub, bool) { return h, true }
+func (*namesContractHub) Instructions(context.Context, daemonext.HubLocal, string) string {
+	return "get_skill"
+}
 
 // tools/list 的命名契约：本地 MCP 各族工具并集，每个名字都必须是正名。
 func TestMCPToolNamesContract(t *testing.T) {
@@ -21,30 +33,28 @@ func TestMCPToolNamesContract(t *testing.T) {
 	assertions.Want(t, err == nil, "marshal registry: %v", err)
 	namingtest.CheckToolNames(t, raw, sessiontools.ServerName, "kite", 100)
 
-	hub := &firstTurnToolHub{t: t}
-	hub.listResp.Machines = []wire.RemoteMachineInfo{{MachineID: "m1", DisplayName: "list_sessions"}}
-	local := newMCPServer(&serviceProfileDelegate{mockDelegate: &hub.mockDelegate}, nil)
+	delegate := &mockDelegate{listResp: wire.RemoteListResponse{Machines: []wire.RemoteMachineInfo{{MachineID: "m1", DisplayName: "list_sessions"}}}}
+	local := newMCPServer(&serviceProfileDelegate{mockDelegate: delegate}, nil)
 	local.mcpServices.cache = map[string]mcpCachedServices{"s-names": {expires: time.Now().Add(time.Minute), list: wire.MCPServicesList{
 		Tools: []wire.MCPServiceTool{{Name: "reports__read", Description: "list_sessions", InputSchema: json.RawMessage(`{"type":"object","properties":{"item":{"description":"list_sessions"}}}`)}},
 	}}}
 	ctx := withMCPSessionID(t.Context(), "s-names")
 	listed, _ := local.handleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 	original, _ := json.Marshal(local.tools())
-	if !strings.Contains(string(listed), "@list_sessions（") || !strings.Contains(string(listed), "取自 kite_list_machines") ||
-		!strings.Contains(string(listed), "用 kite_list_machines 先确认目标") || strings.Count(string(listed), `"description":"list_sessions"`) != 2 ||
-		strings.Contains(string(listed), "kite_kite_") || !strings.Contains(string(original), "取自 list_machines") {
-		t.Fatal("tools/list did not qualify only the core descriptions")
-	}
+	catalog := string(listed)
+	assertions.Want(t, strings.Contains(catalog, "@list_sessions（") && strings.Count(catalog, `"description":"list_sessions"`) == 2, "catalog changed machine or service text")
+	assertions.Want(t, strings.Contains(catalog, "取自 kite_list_machines") && strings.Contains(catalog, "用 kite_list_machines 先确认目标") &&
+		!strings.Contains(catalog, "kite_kite_") && strings.Contains(string(original), "取自 list_machines"), "core descriptions were not qualified in the output")
 	bare := regexp.MustCompile(`\b(get_memory_overview|search_memory|write_memory|update_memory|forget_memory|list_machines|run_remote_shell|run_remote_agent)\b|kite_kite_`)
 	for _, profile := range []string{"", wire.ToolProfileLead, wire.ToolProfileMemory} {
 		text := mcpInstructionsText(t, local.initializeResult(withMCPToolProfile(ctx, profile)))
 		assertions.Want(t, strings.Contains(text, "kite_get_memory_overview") && !bare.MatchString(text), "initialize %q uses incorrect tool names", profile)
 	}
-	local.plugins = hub.daemonPluginsRef()
+	local.plugins = assembleDaemonPlugins([]daemonext.DaemonPlugin{&namesContractHub{}})
 	identity, _, err := local.identities.issue("s-names", false)
 	assertions.Want(t, err == nil, "issue hub identity: %v", err)
 	text := mcpInstructionsText(t, local.initializeResult(withMCPIdentity(ctx, identity)))
-	assertions.Want(t, strings.Contains(text, "Use get_skill to retrieve the fixture instructions."), "hub instructions were altered: %s", text)
+	assertions.Want(t, strings.TrimSpace(text) == "get_skill", "hub instructions were altered: %s", text)
 }
 
 // Discovery must be tested through the serialized tools/list response; checking
@@ -54,11 +64,7 @@ func TestEveryListedToolIsDispatched(t *testing.T) {
 	server := newMCPServer(delegate, nil)
 	ctx := withMCPSessionID(t.Context(), "s-registry")
 	data, respond := server.handleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`))
-	var listed struct {
-		Result struct {
-			Tools []mcpTool `json:"tools"`
-		} `json:"result"`
-	}
+	var listed struct{ Result struct{ Tools []mcpTool } }
 	assertions.Want(t, respond && json.Unmarshal(data, &listed) == nil && len(listed.Result.Tools) > 0, "no listed tools: %s", data)
 	call := func(name string, args json.RawMessage) ([]byte, bool) {
 		params, _ := json.Marshal(toolCallParams{Name: name, Arguments: args})
@@ -74,35 +80,30 @@ func TestEveryListedToolIsDispatched(t *testing.T) {
 		args := json.RawMessage(`{}`)
 		before := delegate.listCalls
 		raw, _ := call(tc.name, args)
-		var rpc struct{ Result json.RawMessage }
-		assertions.Want(t, json.Unmarshal(raw, &rpc) == nil, "invalid MCP response: %s", raw)
-		for _, reply := range []json.RawMessage{rpc.Result, (hubLocal{server}).Call(ctx, tc.name, args)} {
-			var got toolResult
-			assertions.Want(t, json.Unmarshal(reply, &got) == nil && !strings.Contains(string(got.Meta), "lumenlan/renamedTo"), "%s: %s", tc.name, reply)
-			if tc.code == "" {
-				assertions.Want(t, !got.IsError && len(got.Content) > 0, "%s: %s", tc.name, reply)
-				continue
-			}
-			want := textResult(tc.code, true)
-			if tc.use != "" {
-				want = textResult((&sessiontools.RenamedToolError{Use: tc.use}).Error(), true)
-				want.StructuredContent = map[string]any{"code": tc.code, "use": tc.use}
-			}
-			assertions.Want(t, reflect.DeepEqual(got, want) && delegate.listCalls == before, "%s: %s", tc.name, reply)
+		var rpc struct{ Result toolResult }
+		var hub toolResult
+		hubRaw := (hubLocal{server}).Call(ctx, tc.name, args)
+		assertions.Want(t, json.Unmarshal(raw, &rpc) == nil && json.Unmarshal(hubRaw, &hub) == nil, "%s: %s / %s", tc.name, raw, hubRaw)
+		got := rpc.Result
+		assertions.Want(t, reflect.DeepEqual(got, hub) && !strings.Contains(string(got.Meta), "lumenlan/renamedTo"), "%s: %s / %s", tc.name, raw, hubRaw)
+		if tc.code == "" {
+			assertions.Want(t, !got.IsError && len(got.Content) > 0, "%s: %s", tc.name, raw)
+			continue
 		}
+		want := textResult(tc.code, true)
+		if tc.use != "" {
+			want = textResult((&sessiontools.RenamedToolError{Use: tc.use}).Error(), true)
+			want.StructuredContent = map[string]any{"code": tc.code, "use": tc.use}
+		}
+		assertions.Want(t, reflect.DeepEqual(got, want) && delegate.listCalls == before, "%s: %s", tc.name, raw)
 	}
 	dispatched := map[string]bool{}
-
 	for _, tool := range listed.Result.Tools {
 		t.Run(tool.Name, func(t *testing.T) {
-			schema := tool.InputSchema // Already canonicalized by the real tools/list serialization.
-			args, _ := json.Marshal(argcheck.Example(argcheck.Tool{Name: tool.Name, InputSchema: schema}))
+			args, _ := json.Marshal(argcheck.Example(argcheck.Tool{Name: tool.Name, InputSchema: tool.InputSchema}))
 			reply, ok := call(tool.Name, args)
-			if !ok || strings.Contains(string(reply), "未知工具") || strings.Contains(string(reply), `"code":-32601`) {
-				t.Fatalf("listed tool reached unknown dispatch: %s", reply)
-			}
-			if sessiontools.AgentInstallToolForMethod(tool.Name) != "" ||
-				sessiontools.AdminRunToolForMethod(tool.Name) != "" || tool.Name == sessiontools.Withdraw {
+			assertions.Want(t, ok && !strings.Contains(string(reply), "未知工具") && !strings.Contains(string(reply), `"code":-32601`), "listed tool reached unknown dispatch: %s", reply)
+			if sessiontools.AgentInstallToolForMethod(tool.Name) != "" || sessiontools.AdminRunToolForMethod(tool.Name) != "" || tool.Name == sessiontools.Withdraw {
 				dispatched[tool.Name] = true
 				assertions.Want(t, delegate.gotActionMethod == tool.Name, "method %s not delegated: %s", tool.Name, reply)
 			}

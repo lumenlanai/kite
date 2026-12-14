@@ -69,7 +69,7 @@ func ReleaseTools() []Tool {
 	product := str(64)
 	product["description"] = "产品标识，取自 list_releases 的 product。"
 	runID := str(160)
-	runID["description"] = "发布号取自 kite_request_release、kite_list_releases 或 kite_get_release_status 返回的 runId。"
+	runID["description"] = coreText("runtime.release.run_id")
 	return []Tool{
 		{
 			Name:        ReleaseList,

@@ -241,7 +241,7 @@ func criteriaOpenHint(items []unclosedActionCriterion, o sessiontools.TextOverla
 		parts = append(parts, "「"+title+"」（"+reason+"）")
 	}
 	return "还有 " + strconv.Itoa(len(items)) + " 条达成条件没闭合：" + strings.Join(parts, "、") +
-		"。自有条件：kite_update_action_criteria_status 标已达成（附依据）或转交，要放弃就用 kite_request_action_criterion_drop 请用户本人决定；" +
+		agenttext.T(agenttext.ZH, "runtime.end_gate.local_criteria", nil) +
 		agenttext.T(agenttext.ZH, "runtime.end_gate.referenced_criteria", agenttext.P{
 			"criteria": o.Unit("eco.rt.end_gate.robin_criteria", nil),
 		})
