@@ -300,12 +300,39 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	mcpCheck.NoError(t, json.Unmarshal(call(), &rpc))
 	mcpCheck.NotEqual(t, external.CallID, rpc.Result.StructuredContent.CallID)
 	external = rpc.Result.StructuredContent
+	rejected := web.Request(http.MethodPost, "/v1/ops/calls/"+external.CallID+"/reject", nil)
+	mcpCheck.Equal(t, http.StatusOK, rejected.Code, rejected.Body.String())
+	rpc.Result.StructuredContent = wire.OpsNeedsConfirmation{}
+	mcpCheck.NoError(t, json.Unmarshal(call(), &rpc))
+	mcpCheck.NotEqual(t, external.CallID, rpc.Result.StructuredContent.CallID)
+	external = rpc.Result.StructuredContent
 	confirmed := web.Request(http.MethodPost, "/v1/ops/calls/"+external.CallID+"/confirm", gin.H{"previewHash": external.Preview.PreviewHash})
 	mcpCheck.Equal(t, http.StatusOK, confirmed.Code, confirmed.Body.String())
 	mcpCheck.Equal(t, after+1, callAttempts())
 	stored, err = app.opsCalls().get(t.Context(), external.CallID)
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, "external", stored.Via)
+
+	racing := open(`{"ref":"approve-or-withdraw"}`)
+	var approveOrWithdraw sync.WaitGroup
+	approveOrWithdraw.Go(func() {
+		web.Request(http.MethodPost, "/v1/ops/calls/"+racing.CallID+"/confirm", gin.H{"previewHash": racing.Preview.PreviewHash})
+	})
+	approveOrWithdraw.Go(func() {
+		web.Request(http.MethodPost, "/v1/decisions/"+racing.DecisionIDs[0]+"/dismiss", nil)
+	})
+	approveOrWithdraw.Wait()
+	outcome, err := app.opsCalls().get(t.Context(), racing.CallID)
+	mcpCheck.NoError(t, err)
+	switch outcome.Status {
+	case "succeeded":
+		mcpCheck.Equal(t, after+2, callAttempts())
+	case "rejected":
+		mcpCheck.Equal(t, "ops_call_withdrawn", outcome.Code)
+		mcpCheck.Equal(t, after+1, callAttempts())
+	default:
+		t.Fatalf("approval and withdrawal did not settle the call: %s", outcome.Status)
+	}
 
 	t.Run("automation tools require the owner", func(t *testing.T) {
 		const owner, machine = "user-alice", "m-mcp-fixture"

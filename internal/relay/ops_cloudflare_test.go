@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -245,6 +246,10 @@ func TestCloudflareOriginTools(t *testing.T) {
 	mcpCheck.Contains(t, row.Body.String(), `"name":"mail.example.test"`)
 	mcpCheck.NotContains(t, row.Body.String(), "verification-fixture")
 	mcpCheck.Equal(t, 0, domainDeletes)
+	app.sweepOpsCalls(t.Context(), time.Time{})
+	pending, err := app.opsCalls().get(t.Context(), pre.Call.CallID)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "awaiting_confirmation", pending.Status)
 	mailConfirmed := web.Request(http.MethodPost, "/v1/ops/calls/"+pre.Call.CallID+"/confirm", gin.H{"previewHash": pre.Call.Preview.PreviewHash})
 	mcpCheck.Contains(t, mailConfirmed.Body.String(), `"status":"succeeded"`)
 	mcpCheck.Equal(t, 1, domainDeletes)

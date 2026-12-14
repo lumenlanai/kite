@@ -32,16 +32,14 @@ func insertOpsDecisionCardTx(ctx context.Context, tx *sql.Tx, d AgentDecision) e
 	return err
 }
 
-const opsHasNoPendingCards = `EXISTS (SELECT 1 FROM ops_call_decisions WHERE call_id=ops_calls.id)
-	AND NOT EXISTS (SELECT 1 FROM agent_decisions
-		WHERE id IN (SELECT decision_id FROM ops_call_decisions WHERE call_id=ops_calls.id) AND status='pending')`
+const opsHasNoPendingCards = "EXISTS (" + opsLinkedDecisionIDsSQL + ")" +
+	" AND NOT EXISTS (SELECT 1 FROM agent_decisions WHERE id IN (" + opsLinkedDecisionIDsSQL + ") AND status='pending')"
 
-func pendingOpsApprovalTx(ctx context.Context, tx *sql.Tx, callID, actor string, now time.Time) (bool, error) {
+func pendingOpsApprovalTx(ctx context.Context, tx *sql.Tx, decisionID, actor string, now time.Time) (bool, error) {
 	var id string
 	err := tx.QueryRowContext(ctx, `SELECT id FROM agent_decisions
-		WHERE id=(SELECT decision_id FROM ops_call_decisions WHERE call_id=? AND approver=?)
-		AND owner=? AND status='pending' AND (expires_at IS NULL OR expires_at>?) FOR UPDATE`,
-		callID, actor, actor, now).Scan(&id)
+		WHERE id=? AND owner=? AND status='pending' AND (expires_at IS NULL OR expires_at>?) FOR UPDATE`,
+		decisionID, actor, now).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -59,8 +57,9 @@ func (a *App) withdrawOpsDecisionTx(ctx context.Context, decisionID, callID, act
 	var changed []string
 	var linked, settled bool
 	err := a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
+		var err error
 		if decisionID != "" {
-			err := tx.QueryRowContext(ctx, "SELECT call_id FROM ops_call_decisions WHERE decision_id=?", decisionID).Scan(&callID)
+			callID, err = opsCallForDecisionTx(ctx, tx, decisionID)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}
@@ -69,8 +68,7 @@ func (a *App) withdrawOpsDecisionTx(ctx context.Context, decisionID, callID, act
 			}
 		}
 		linked = true
-		var err error
-		call, err = scanOpsCall(tx.QueryRowContext(ctx, "SELECT "+opsCallColumns+" FROM ops_calls WHERE id=? FOR UPDATE", callID))
+		call, err = lockOpsCallTx(ctx, tx, callID)
 		if err != nil {
 			return err
 		}

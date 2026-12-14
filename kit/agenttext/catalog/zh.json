@@ -100,6 +100,7 @@
   "mcp.result.hidden": "[已隐藏]",
   "ops.error.ops_not_allowed": "你没有允许智能体做这类操作",
   "ops.error.mcp_input_invalid": "请检查资源类型或分页参数。",
+  "ops.tool.withdraw": "运维操作传 needs_confirmation.decisionIds 中的原卡号。撤回后用 kite_get_ops_call 查结局，再次调用原工具需用户重新确认。",
   "ops.error.ops_policy_invalid": "会花钱和会删除的操作最多只能设成先问你",
   "ops.error.ops_policy_forbidden": "这项服务的权限由团队管理员设定",
   "ops.error.ops_policy_stale": "权限已经被改过，这次没有生效",

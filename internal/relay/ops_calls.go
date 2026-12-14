@@ -294,7 +294,10 @@ func (a *App) buildOpsPreview(ctx context.Context, call opsCall, svc mcpService,
 				return preview, err
 			}
 			preview.Deletes = []wire.OpsPreviewItem{item}
-			fields, _ = json.Marshal(item)
+			fields, _ = json.Marshal(struct {
+				Target         wire.OpsPreviewItem
+				BindingVersion int64
+			}{item, active.binding.UpdatedAt})
 		} else if err := json.Unmarshal(raw, &preview); err != nil {
 			return preview, err
 		}
@@ -890,6 +893,9 @@ func (a *App) answerOpsCall(ctx context.Context, callID, actor, previewHash stri
 		if err != nil {
 			return call, err
 		}
+		if call.Status == "awaiting_confirmation" && call.ExpiresAt <= mcpNow() {
+			return call, mcpFailure("ops_call_expired", "")
+		}
 		return call, mcpFailure("ops_call_settled", "")
 	}
 	call.Status, call.DecidedBy, call.DecidedAt = status, actor, now
@@ -1007,6 +1013,7 @@ func (a *App) emitOpsSettlement(ctx context.Context, callID string, changed ...s
 			event := "answered"
 			if d.Status == decisionWithdrawn {
 				event = "withdrawn"
+				a.broadcastDecision(card.owner, d)
 			} else if d.Status == decisionExpired {
 				event = "expired"
 			}

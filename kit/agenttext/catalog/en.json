@@ -100,6 +100,7 @@
   "mcp.result.hidden": "[hidden]",
   "ops.error.ops_not_allowed": "You haven’t allowed agents to do this",
   "ops.error.mcp_input_invalid": "Check the resource type or page parameter.",
+  "ops.tool.withdraw": "For an ops call, pass the original card ID from needs_confirmation.decisionIds. After withdrawal, check kite_get_ops_call. Calling the original tool again requires a new confirmation.",
   "ops.error.ops_policy_invalid": "Costly and deleting operations can at most ask you first",
   "ops.error.ops_policy_forbidden": "Your team admins set permissions for this service",
   "ops.error.ops_policy_stale": "Permissions changed in the meantime, so this didn’t apply",
