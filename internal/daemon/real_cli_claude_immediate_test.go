@@ -407,7 +407,8 @@ func TestRealCLIEscWithNativeQueue(t *testing.T) {
 			} else {
 				res = r.sup.deliverNoHook(cmd)
 			}
-			queued := force && res.Reason == interjectPendingStage || !force && res.Outcome == wire.DeliverWritten && wire.IsNativeQueuedReason(res.Reason)
+			nativeQueued := res.Outcome == wire.DeliverWritten && wire.IsNativeQueuedReason(res.Reason)
+			queued := nativeQueued || force && res.Reason == interjectPendingStage
 			if !queued || call.Err() != nil {
 				fixture("message did not enter the queue during the wait: %+v, wait=%v", res, call.Err())
 				return
