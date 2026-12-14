@@ -21,19 +21,32 @@ func TestMemberGetsOnlyNewMessagesSinceLastAsk(t *testing.T) {
 	dc := seedOwnedMachine(app, groupTestOwner, machine, "")
 	seedTUISession(t, app, machine, "group-digest-a", "claude-code")
 	seedTUISession(t, app, machine, "group-digest-b", "claude-code")
+	seedTUISession(t, app, machine, "group-digest-e", "claude-code")
+	store, _ := groupFileTestStore(t, "local")
+	app.groupObjects = newObjectStorage(store, "")
 	api := groupHTTPFor(t, app)
-	group := api.create("group-digest-a", "group-digest-b")
+	group := api.create("group-digest-a", "group-digest-b", "group-digest-e")
 	path := "/v1/groups/" + group.GroupID
-	first, second := groupReadDelivery(t, dc), groupReadDelivery(t, dc)
-	groupFinishDelivery(t, app, dc, machine, first, "上一包的独有正文")
-	groupFinishDelivery(t, app, dc, machine, second, "跳过")
+	first := groupReadDelivery(t, dc)
+	_, err := app.groupSetNickname(t.Context(), groupCaller{Owner: groupTestOwner, SessionID: first.SessionID}, group.GroupID, "甲方")
+	mcpCheck.NoError(t, err)
+	groupFinishDelivery(t, app, dc, machine, first, "上一包的独有正文"+strings.Repeat("长", 220))
+	second := groupReadDelivery(t, dc)
+	groupFinishDelivery(t, app, dc, machine, second, "第二位回应")
+	third := groupReadDelivery(t, dc)
+	if !strings.Contains(second.Text, "甲方") || !strings.Contains(second.Text, "发言") ||
+		!strings.Contains(third.Text, "上一包的独有正文") || !strings.Contains(third.Text, "第二位回应") ||
+		!strings.Contains(third.Text, "回应具体观点") || !strings.Contains(third.Text, "kite-group://") {
+		t.Fatalf("earlier replies or response instructions missing: %q %q", second.Text, third.Text)
+	}
+	groupFinishDelivery(t, app, dc, machine, third, "跳过")
 	groupWaitView(t, api, path, func(view wire.GroupView) bool {
 		for _, m := range view.Members {
 			if m.State == "thinking" || m.State == "queued" {
 				return false
 			}
 		}
-		return len(view.Members) == 2
+		return len(view.Members) == 3
 	})
 	firstID := ""
 	for _, m := range group.Members {
@@ -106,9 +119,11 @@ func TestMemberGetsOnlyNewMessagesSinceLastAsk(t *testing.T) {
 		api.json(http.MethodPost, "/v1/groups", map[string]any{"name": fmt.Sprintf("合并群%d", i), "topic": "合并与裁剪",
 			"maxRounds": 20, "maxChars": 900, "members": map[string]any{"pick": []string{shared, "group-digest-d"}},
 			"idempotencyKey": fmt.Sprintf("digest-merge-%d", i)}, &groups[i])
-		one, two := groupReadDelivery(t, dc), groupReadDelivery(t, dc)
-		groupFinishDelivery(t, app, dc, machine, one, "跳过")
-		groupFinishDelivery(t, app, dc, machine, two, "跳过")
+		for _, m := range groups[i].Members {
+			_, err := app.groupSetNickname(t.Context(), groupCaller{Owner: groupTestOwner, SessionID: m.SessionID}, groups[i].GroupID, m.SessionID)
+			mcpCheck.NoError(t, err)
+			groupFinishDelivery(t, app, dc, machine, groupReadDelivery(t, dc), "跳过")
+		}
 		groupWaitView(t, api, "/v1/groups/"+groups[i].GroupID, func(view wire.GroupView) bool {
 			return view.Members[0].State == "skipped" && view.Members[1].State == "skipped"
 		})
@@ -154,14 +169,14 @@ func TestMemberGetsOnlyNewMessagesSinceLastAsk(t *testing.T) {
 	if strings.Contains(intro.Text, "合并段正文甲") {
 		t.Fatalf("merged segment was sent again: %+v", intro)
 	}
-	for i := 1; i <= 5; i++ {
+	for i := 1; i <= 24; i++ {
 		long := fmt.Sprintf("长段%d：", i) + strings.Repeat("长", 846)
 		api.json(http.MethodPost, path0+"/messages", map[string]any{"text": long, "mentions": []string{member0}}, nil)
 	}
 	groupFinishDelivery(t, app, dc, machine, intro, "跳过")
-	trimmed := nextFor(shared, "长段5")
-	if !strings.Contains(trimmed.Text, "（前面还有 3 条") || !strings.Contains(trimmed.Text, "长段4") ||
-		strings.Contains(trimmed.Text, "长段3") || utf8.RuneCountInString(trimmed.Text) > 2400 {
+	trimmed := nextFor(shared, "长段24")
+	if !strings.Contains(trimmed.Text, "（前面还有") || !strings.Contains(trimmed.Text, "长段23") ||
+		strings.Contains(trimmed.Text, "长段1：") || utf8.RuneCountInString(trimmed.Text) > 16000 || !sessionMessageValid(trimmed.Text) {
 		t.Fatalf("long digest was not trimmed (%d runes): %q", utf8.RuneCountInString(trimmed.Text), trimmed.Text)
 	}
 

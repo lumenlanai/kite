@@ -34,13 +34,14 @@ type groupTopic struct {
 }
 
 type groupMemberStart struct {
-	MachineID string `json:"machineId"`
-	Agent     string `json:"agent"`
-	Model     string `json:"model"`
-	Effort    string `json:"effort"`
-	Tier      string `json:"tier"`
-	Workspace string `json:"workspace"`
-	Role      string `json:"role"`
+	MachineID    string `json:"machineId"`
+	Agent        string `json:"agent"`
+	Model        string `json:"model"`
+	Effort       string `json:"effort"`
+	Tier         string `json:"tier"`
+	Workspace    string `json:"workspace"`
+	Role         string `json:"role"`
+	ClosePending bool   `json:"closePending,omitempty"`
 }
 
 type groupCost struct {
@@ -398,15 +399,36 @@ func groupMemberBySession(g groupState, id string) groupMember {
 	return groupMember{}
 }
 
-func groupMemberTargets(g groupState, id string) []groupMember {
+func (a *App) groupMemberEnded(m groupMember) bool {
+	if m.Kind != "agent" {
+		return false
+	}
+	if m.Start.ClosePending {
+		return true
+	}
+	if m.SessionID == "" {
+		return false
+	}
+	session, found := a.sessions.Get(m.SessionID)
+	return !found || session.EndedAt != nil
+}
+
+func (a *App) groupMemberTargets(g groupState, id string, includeStarting bool) []groupMember {
 	members := make([]groupMember, 0)
 	for _, m := range g.Members {
-		if m.LeftAt == nil && m.Kind == "agent" && m.JoinState == "" && m.SessionID != "" && m.ID != id {
+		if m.LeftAt == nil && m.Kind == "agent" && (includeStarting && m.JoinState == "starting" || m.JoinState == "" && m.SessionID != "") && m.ID != id && !a.groupMemberEnded(m) {
 			members = append(members, m)
 		}
 	}
 	slices.SortFunc(members, func(a, b groupMember) int { return strings.Compare(a.ID, b.ID) })
 	return members
+}
+
+func groupMemberOrder(x, y groupMember) int {
+	if c := x.JoinedAt.Compare(y.JoinedAt); c != 0 {
+		return c
+	}
+	return strings.Compare(x.ID, y.ID)
 }
 
 func groupNullable(s string) any {

@@ -751,7 +751,7 @@ onBeforeUnmount(() => { ++loadGeneration; revokePreviewUrl() })
         @keydown="onEditorKeydown"
       ></textarea>
       <component :is="richView" v-else-if="csvTable" v-bind="richProps" @failed="onViewFailed" />
-      <MarkdownRenderer v-else-if="isMarkdown" :text="content" :resolve-local-image="resolveLocalImage" class="fp-md" />
+      <MarkdownRenderer v-else-if="isMarkdown" :text="content" :variant="groupFile ? 'doc' : 'chat'" :resolve-local-image="resolveLocalImage" class="fp-md" />
       <!-- 代码 / 纯文本：高亮 HTML 已转义（escapeHtml / hljs 输出），v-html 安全。 -->
       <pre v-else class="fp-code"><code v-html="highlighted"></code></pre>
     </div>

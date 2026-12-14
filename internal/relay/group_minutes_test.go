@@ -70,7 +70,7 @@ func TestEndTopicMinutesToDraftAndPlan(t *testing.T) {
 			if ending.State != "ending" {
 				t.Fatalf("end topic = %+v", ending)
 			}
-			const markdown = "## 摘要\n- 继续试用\n* 费用需观察\n1. 执笔待定\n- 约定复核\n\n## 结论\n保留预案。\n\n## 分歧\n无。\n\n## 待定\n检查预算。"
+			markdown := "## 摘要\n- 继续试用\n* 费用需观察\n1. 执笔待定\n- 约定复核\n\n## 结论\n保留预案。\n\n## 分歧\n无。\n\n## 待定\n检查预算。\n" + strings.Repeat("- 复核每一项验收要求，确认预算和负责人，并记录本轮讨论结论。\n", 25) + "- 等待复核。"
 			var ended wire.GroupTopicView
 			api.json(http.MethodPost, path+"/topic/minutes", map[string]any{"topicId": topicID, "markdown": markdown}, &ended)
 			if ended.State != "ended" || ended.MinutesLink == "" {
@@ -170,7 +170,6 @@ func TestEndTopicMinutesToDraftAndPlan(t *testing.T) {
 			withWriter := api.create("group-writer-a", "group-writer-b")
 			writerPath := "/v1/groups/" + withWriter.GroupID
 			ordinary := groupReadDelivery(t, daemon)
-			_ = groupReadDelivery(t, daemon)
 			ordinary = groupReadyDelivery(t, app, daemon, machine, ordinary)
 			var writerID string
 			for _, member := range withWriter.Members {
@@ -209,21 +208,96 @@ func TestEndTopicMinutesToDraftAndPlan(t *testing.T) {
 				SessionID: minutes.SessionID, DeliveryID: minutes.DeliveryID, Generation: minutes.Generation, Outcome: wire.DeliverDelivered,
 			})
 			groupDaemonFrame(t, app, daemon, machine, wire.TypeTurnDone, wire.TurnDone{
-				SessionID: minutes.SessionID, Generation: minutes.Generation, Code: "success",
-				Failure: &wire.TurnFailure{Detail: "example minutes failure"},
+				SessionID: minutes.SessionID, Generation: minutes.Generation, Code: "success", Message: "Only a summary",
 			})
 			groupWaitView(t, api, writerPath, func(view wire.GroupView) bool {
 				state, err := app.groups.store.get(t.Context(), groupTestOwner, view.GroupID)
 				if err != nil {
 					t.Fatal(err)
 				}
-				return state.Asks[writerID].State == "failed"
+				return state.Asks[writerID].Failure == "minutes_missing"
 			})
 			var failed wire.GroupView
 			api.json(http.MethodGet, writerPath, nil, &failed)
 			if failed.Topic.State != "ending" || failed.LatestMinutes != nil {
 				t.Fatalf("failed minutes were committed: %+v", failed.Topic)
 			}
+			who := groupCaller{Owner: groupTestOwner, SessionID: minutes.SessionID}
+			_, err := app.groupSetNickname(t.Context(), who, withWriter.GroupID, "执笔人")
+			mcpCheck.NoError(t, err)
+			submit := func(topic string) wire.ActionToolResponse {
+				return mcpTestCall(t, app, daemon, who.SessionID, "kite_group_submit_minutes", map[string]any{
+					"groupId": withWriter.GroupID, "topicId": topic, "markdown": markdown,
+				})
+			}
+			if submit("gt_wrong").Status == wire.ActionToolStatusOK || submit(withWriter.Topic.TopicID).Status != wire.ActionToolStatusOK ||
+				submit(withWriter.Topic.TopicID).Status == wire.ActionToolStatusOK {
+				t.Fatal("minutes accepted a wrong topic, lost the complete submission, or accepted it twice")
+			}
+			body := api.request(groupTestOwner, http.MethodGet, writerPath+"/files/content?"+url.Values{
+				"path": {"纪要/第一个话题.md"}, "version": {"1"},
+			}.Encode(), nil)
+			mcpCheck.Equal(t, http.StatusOK, body.Code)
+			mcpCheck.Equal(t, markdown, body.Body.String())
 		})
 	}
+}
+
+func TestGroupMinutesClosesOnlyDedicatedConversations(t *testing.T) {
+	app := newTestApp()
+	store, _ := groupFileTestStore(t, "local")
+	app.groupObjects = newObjectStorage(store, "")
+	ctx := t.Context()
+	const online, offline, picked = "dedicated-online", "dedicated-offline", "picked"
+	daemon := seedOwnedMachine(app, groupTestOwner, online, "")
+	disconnected := seedOwnedMachine(app, groupTestOwner, offline, "")
+	for _, sid := range []string{online, offline, picked} {
+		machine := online
+		if sid == offline {
+			machine = offline
+		}
+		seedTUISession(t, app, machine, sid, "claude-code")
+	}
+	api := groupHTTPFor(t, app)
+	group := api.create(online, offline, picked)
+	who := groupCaller{Owner: groupTestOwner}
+	_, err := app.groupMutate(ctx, who.Owner, group.GroupID, func(tx *groupTransaction) error {
+		for _, sid := range []string{online, offline} {
+			m := groupMemberBySession(*tx.state, sid)
+			m.Start.MachineID, m.Name = m.MachineID, sid
+			tx.state.Members[m.ID] = m
+		}
+		return nil
+	})
+	mcpCheck.NoError(t, err)
+	app.hub.removeDaemon(offline, disconnected)
+	app.registry.Disconnect(offline)
+	_, err = app.groupEndTopic(ctx, who, group.GroupID, "owner", "")
+	mcpCheck.NoError(t, err)
+	_, err = app.groupSubmitMinutes(ctx, who, group.GroupID, "wrong", "# Minutes")
+	mcpCheck.ErrorIs(t, err, errGroupTopicNotOpen)
+	_, _, waiting := app.closeSettleState(online)
+	mcpCheck.False(t, waiting)
+	g, err := app.groupSubmitMinutes(ctx, who, group.GroupID, group.Topic.TopicID, "# Minutes")
+	mcpCheck.NoError(t, err)
+	checkClose := func(conn *wsConn, sid string) {
+		t.Helper()
+		var kill wire.SessionKill
+		mcpCheck.NoError(t, groupAwaitFrame(t, conn, wire.TypeSessionKill).Decode(&kill))
+		mcpCheck.Equal(t, sid, kill.SessionID)
+		groupDaemonFrame(t, app, conn, sid, wire.TypeSessionDone, wire.SessionDone{SessionID: sid})
+	}
+	checkClose(daemon, online)
+	mcpCheck.True(t, groupMemberBySession(g, offline).Start.ClosePending)
+	mcpCheck.False(t, groupMemberBySession(g, picked).Start.ClosePending)
+	disconnected = seedOwnedMachine(app, groupTestOwner, offline, "")
+	go app.groupReconcile(ctx)
+	checkClose(disconnected, offline)
+	app.groupReconcile(ctx)
+	session, found := app.sessions.Get(picked)
+	mcpCheck.True(t, found && session.Running)
+	_, err = app.groupStartTopic(ctx, who, group.GroupID, "Follow-up", 0, nil)
+	mcpCheck.NoError(t, err)
+	_, _, err = app.groupSay(ctx, who, group.GroupID, groupSayInput{Text: "Old mention", Mentions: []string{online}}, false)
+	mcpCheck.ErrorIs(t, err, errGroupSession)
 }

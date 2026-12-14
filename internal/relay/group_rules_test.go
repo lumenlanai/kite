@@ -132,9 +132,9 @@ func TestGroupControlRoundsBudgetPause(t *testing.T) {
 			if target == "" {
 				t.Fatal("usage fixture is missing its target member")
 			}
-			first, second := groupReadDelivery(t, dc), groupReadDelivery(t, dc)
+			first := groupReadDelivery(t, dc)
 			groupFinishDelivery(t, app, dc, machine, first, "跳过")
-			groupFinishDelivery(t, app, dc, machine, second, "跳过")
+			groupFinishDelivery(t, app, dc, machine, groupReadDelivery(t, dc), "跳过")
 			groupWaitView(t, api, path, func(g wire.GroupView) bool {
 				return len(g.Members) == 2 && g.Members[0].State == "skipped" && g.Members[1].State == "skipped"
 			})
@@ -210,11 +210,12 @@ func TestGroupControlRoundsBudgetPause(t *testing.T) {
 				if current.Topic.State != "discussing" {
 					t.Fatalf("group did not resume after raising its limit: %+v", current.Topic)
 				}
-				one, two := groupReadDelivery(t, dc), groupReadDelivery(t, dc)
+				one := groupReadDelivery(t, dc)
+				groupFinishDelivery(t, app, dc, machine, one, "跳过")
+				two := groupReadDelivery(t, dc)
 				if one.SessionID == two.SessionID || !strings.Contains(one.Text, "超出轮数的一问") || !strings.Contains(two.Text, "超出轮数的一问") {
 					t.Fatalf("owed asks after resume: %+v, %+v", one, two)
 				}
-				groupFinishDelivery(t, app, dc, machine, one, "跳过")
 				groupFinishDelivery(t, app, dc, machine, two, "跳过")
 				groupWaitView(t, api, path, func(g wire.GroupView) bool {
 					return g.Members[0].State == "skipped" && g.Members[1].State == "skipped"
@@ -222,7 +223,10 @@ func TestGroupControlRoundsBudgetPause(t *testing.T) {
 				// An ask committed but not yet handed to delivery when the owner pauses.
 				var pending groupAsk
 				if _, err := app.groupMutate(t.Context(), groupTestOwner, group.GroupID, func(tx *groupTransaction) error {
-					pending = app.groupNewAsk(tx.state, tx.state.Members[target], "mention", tx.state.NextSeq-1)
+					m := tx.state.Members[target]
+					pending = app.groupNewAsk(tx.state, m, "broadcast", tx.state.NextSeq-1)
+					m.PendingReason, m.PendingRound = "mention", pending.Round+1
+					tx.state.Members[target] = m
 					tx.state.touch()
 					return nil
 				}); err != nil {
@@ -237,7 +241,8 @@ func TestGroupControlRoundsBudgetPause(t *testing.T) {
 				}
 				var staged wire.StagedList
 				api.json(http.MethodGet, "/v1/sessions/group-usage-a/staged", nil, &staged)
-				if ask := state.Asks[target]; ask.ID != pending.ID || ask.State != "withdrawn" || len(termDelivers(dc)) != 0 || len(staged.Items) != 0 {
+				if ask := state.Asks[target]; ask.ID != pending.ID || ask.State != "withdrawn" || len(termDelivers(dc)) != 0 || len(staged.Items) != 0 ||
+					state.Members[target].PendingReason != "broadcast" || state.Members[target].PendingRound != pending.Round {
 					t.Fatalf("pause left the created ask deliverable: %+v, staged %+v", ask, staged.Items)
 				}
 				return
@@ -308,7 +313,7 @@ func TestGroupMentionBroadcastAndLengthLimit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, member := range groupMemberTargets(state, "") {
+		for _, member := range a.groupMemberTargets(state, "", false) {
 			if member.ID == row.GroupMemberID {
 				t.Fatal("automation is an ask target")
 			}
@@ -368,9 +373,10 @@ func TestGroupMentionBroadcastAndLengthLimit(t *testing.T) {
 		}
 		api := groupHTTPFor(t, app)
 		first := api.create(shared, "group-claim-a")
-		fromFirst, other := groupReadDelivery(t, dc), groupReadDelivery(t, dc)
-		if other.SessionID == shared {
-			fromFirst = other
+		fromFirst := groupReadDelivery(t, dc)
+		if fromFirst.SessionID != shared {
+			groupFinishDelivery(t, app, dc, machine, fromFirst, "跳过")
+			fromFirst = groupReadDelivery(t, dc)
 		}
 		if fromFirst.SessionID != shared {
 			t.Fatalf("first group did not send its shared member an ask: %+v", fromFirst)
@@ -397,13 +403,16 @@ func TestGroupMentionBroadcastAndLengthLimit(t *testing.T) {
 		})
 
 		second := api.create(shared, "group-claim-b")
-		secondSibling := groupReadDelivery(t, dc)
-		if secondSibling.SessionID != "group-claim-b" {
-			t.Fatalf("second group jumped the first group ask: %+v", secondSibling)
+		if second.Members[0].SessionID != shared {
+			groupFinishDelivery(t, app, dc, machine, groupReadDelivery(t, dc), "跳过")
 		}
 		const ownedReply = "这条答复只属于甲群"
 		groupFinishDelivery(t, app, dc, machine, fromFirst, ownedReply)
 		fromSecond := groupReadDelivery(t, dc)
+		if fromSecond.SessionID == "group-claim-a" {
+			groupFinishDelivery(t, app, dc, machine, fromSecond, "跳过")
+			fromSecond = groupReadDelivery(t, dc)
+		}
 		if fromSecond.SessionID != shared {
 			t.Fatalf("unexpected second group delivery: %+v", fromSecond)
 		}
@@ -444,7 +453,10 @@ func TestGroupMentionBroadcastAndLengthLimit(t *testing.T) {
 				t.Fatalf("second group attributed an unowned turn: %+v", message)
 			}
 		}
-		const explicitReply = "乙群使用工具作答"
+		if _, err := app.groupSetNickname(t.Context(), groupCaller{Owner: groupTestOwner, SessionID: shared}, second.GroupID, "乙群成员"); err != nil {
+			t.Fatal(err)
+		}
+		const explicitReply = "乙群使用工具作答\n\n- 保留原文"
 		response := mcpTestCall(t, app, dc, shared, "kite_group_say", map[string]any{
 			"groupId": second.GroupID, "text": explicitReply, "idempotencyKey": "manual-answer",
 		})
@@ -473,13 +485,26 @@ func TestGroupMentionBroadcastAndLengthLimit(t *testing.T) {
 	api := groupHTTPFor(t, app)
 	group := api.create("group-rules-a", "group-rules-b")
 	path := "/v1/groups/" + group.GroupID
-	first, second := groupReadDelivery(t, dc), groupReadDelivery(t, dc)
+	first := groupReadDelivery(t, dc)
 	groupFinishDelivery(t, app, dc, machine, first, "跳过")
-	groupFinishDelivery(t, app, dc, machine, second, "跳过")
+	groupFinishDelivery(t, app, dc, machine, groupReadDelivery(t, dc), "跳过")
 	groupWaitView(t, api, path, func(g wire.GroupView) bool {
 		return len(g.Members) == 2 && g.Members[0].State == "skipped" && g.Members[1].State == "skipped"
 	})
 	target := group.Members[0]
+	for _, tc := range []struct {
+		sid, name string
+		want      error
+	}{
+		{"", "Owner", errGroupMemberRequired}, {target.SessionID, "@", errInvalidArguments},
+		{target.SessionID, "Maple", nil}, {target.SessionID, "Maple", nil},
+		{group.Members[1].SessionID, "MAPLE", errGroupNicknameTaken}, {group.Members[1].SessionID, "Birch", nil},
+		{target.SessionID, "Maple Leaf", nil},
+	} {
+		if _, err := app.groupSetNickname(t.Context(), groupCaller{Owner: groupTestOwner, SessionID: tc.sid}, group.GroupID, tc.name); !errors.Is(err, tc.want) {
+			t.Fatalf("nickname %q: %v, want %v", tc.name, err, tc.want)
+		}
+	}
 	var skips struct{ Messages []wire.GroupMessageView }
 	api.toolOK("kite_group_read_messages", map[string]any{"groupId": group.GroupID}, &skips)
 	skipCount := 0
@@ -500,11 +525,11 @@ func TestGroupMentionBroadcastAndLengthLimit(t *testing.T) {
 	api.toolOK("kite_group_say", map[string]any{
 		"groupId": group.GroupID, "text": "请全群答复", "toAll": true,
 	}, nil)
-	wholeA, wholeB := groupReadDelivery(t, dc), groupReadDelivery(t, dc)
-	if wholeA.SessionID == wholeB.SessionID {
-		t.Fatalf("broadcast reached the same member twice: %+v, %+v", wholeA, wholeB)
-	}
-	for _, delivery := range []wire.TermDeliver{wholeA, wholeB} {
+	for _, member := range group.Members {
+		delivery := groupReadDelivery(t, dc)
+		if delivery.SessionID != member.SessionID {
+			t.Fatalf("broadcast reached the wrong member: %+v", delivery)
+		}
 		hint := "请短答"
 		if delivery.SessionID == "group-rules-b" {
 			hint = "Reply briefly"
@@ -520,7 +545,7 @@ func TestGroupMentionBroadcastAndLengthLimit(t *testing.T) {
 	var sent struct {
 		Asked []string
 	}
-	api.toolOK("kite_group_say", map[string]any{"groupId": group.GroupID, "text": "请给出判断", "mentions": []string{target.MemberID}}, &sent)
+	api.toolOK("kite_group_say", map[string]any{"groupId": group.GroupID, "text": "请给出判断", "mentions": []string{"", "Maple Leaf"}}, &sent)
 	if len(sent.Asked) != 1 || sent.Asked[0] != target.MemberID {
 		t.Fatalf("mention asked %+v", sent.Asked)
 	}

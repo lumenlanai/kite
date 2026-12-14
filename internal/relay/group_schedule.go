@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strings"
@@ -12,7 +13,7 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
-const groupDigestMaxRunes = 2400
+const groupDigestMaxRunes = 16000
 
 func groupReasonRank(reason string) int {
 	return slices.Index([]string{"", "broadcast", "nominate", "mention", "join", "minutes"}, reason)
@@ -50,40 +51,78 @@ func (a *App) groupNewAsk(g *groupState, member groupMember, reason string, end 
 	return ask
 }
 
-func (a *App) groupScheduleAfterMessage(tx *groupTransaction, message groupMessage, targets []groupMember, reason string) []string {
+func (a *App) groupScheduleAfterMessage(tx *groupTransaction, targets []groupMember, reason string) {
 	g := tx.state
-	asked := make([]string, 0, len(targets))
 	if len(targets) == 0 || g.Topic.State != "discussing" {
-		return asked
+		return
 	}
-	if g.Topic.Round >= g.Topic.MaxRounds {
-		g.Topic.State, g.Topic.PauseReason = "paused", "rounds"
-		for _, m := range targets {
-			m.PendingReason, m.PendingRound = reason, g.Topic.Round+1
-			g.Members[m.ID] = m
-		}
-		groupSystem(tx, "paused_rounds", nil)
-		g.RemoveStaged = append(g.RemoveStaged, groupWithdraw(tx, "rounds")...)
-		return asked
-	}
-	g.Topic.Round++
-	for _, m := range targets {
-		m = g.Members[m.ID]
-		if g.Asks[m.ID].open() {
-			if groupReasonRank(reason) >= groupReasonRank(m.PendingReason) {
-				m.PendingReason, m.PendingRound = reason, g.Topic.Round
-				g.Members[m.ID] = m
-			}
+	round := g.Topic.Round + 1
+	for _, target := range targets {
+		m := g.Members[target.ID]
+		if m.PendingReason != "" && (m.PendingRound < round ||
+			m.PendingRound == round && groupReasonRank(m.PendingReason) >= groupReasonRank(reason)) {
 			continue
 		}
-		a.groupNewAsk(g, m, reason, message.Seq)
-		asked = append(asked, m.ID)
+		m.PendingReason, m.PendingRound = reason, round
+		g.Members[m.ID] = m
 	}
-	return asked
+	a.groupAdvanceTurn(tx)
+}
+
+func (a *App) groupAdvanceTurn(tx *groupTransaction) {
+	g := tx.state
+	if g.Topic.State != "discussing" {
+		return
+	}
+	for _, ask := range g.Asks {
+		if ask.open() && ask.Reason != "join" && ask.Reason != "minutes" {
+			return
+		}
+	}
+
+	var next groupMember
+	for id, m := range g.Members {
+		if m.PendingReason == "" {
+			continue
+		}
+		if m.LeftAt != nil || m.Kind != "agent" || m.JoinState == "failed" || a.groupMemberEnded(m) {
+			m.PendingReason, m.PendingRound = "", 0
+			g.Members[id] = m
+			g.touch()
+			continue
+		}
+		if next.ID == "" || m.PendingRound < next.PendingRound ||
+			m.PendingRound == next.PendingRound && groupMemberOrder(m, next) < 0 {
+			next = m
+		}
+	}
+	if next.ID == "" {
+		return
+	}
+	if next.PendingRound > g.Topic.Round {
+		if g.Topic.Round >= g.Topic.MaxRounds {
+			g.Topic.State, g.Topic.PauseReason = "paused", "rounds"
+			groupSystem(tx, "paused_rounds", nil)
+			g.RemoveStaged = append(g.RemoveStaged, groupWithdraw(tx, "rounds")...)
+			g.touch()
+			return
+		}
+		g.Topic.Round = next.PendingRound
+		g.touch()
+	}
+	if next.JoinState == "starting" || g.Asks[next.ID].open() {
+		return
+	}
+	a.groupNewAsk(g, next, next.PendingReason, g.NextSeq-1)
+	g.touch()
 }
 
 func (a *App) groupSettle(tx *groupTransaction, ask groupAsk, status, failure string, reply uint64) ([]groupAsk, error) {
 	g := tx.state
+	current := g.Asks[ask.MemberID]
+	if current.ID != ask.ID || !current.open() {
+		return nil, nil
+	}
 	now := time.Now().UTC()
 	var remove []groupAsk
 	if ask.State == "staged" && status != "withdrawn" {
@@ -123,9 +162,8 @@ func (a *App) groupSettle(tx *groupTransaction, ask groupAsk, status, failure st
 		if err := a.groupNewMinutesAsk(tx, member); err != nil {
 			return nil, err
 		}
-	case g.Topic.State == "discussing" && member.LeftAt == nil && member.PendingReason != "":
-		a.groupNewAsk(g, member, member.PendingReason, g.NextSeq-1)
 	}
+	a.groupAdvanceTurn(tx)
 	return remove, nil
 }
 
@@ -139,7 +177,7 @@ func groupMessageName(g groupState, m groupMessage, loc agenttext.Locale) string
 		if member.Name != "" {
 			return member.Name
 		}
-		return m.AuthorMemberID
+		return ""
 	case "owner":
 		return agenttext.T(loc, "group.author.owner", nil)
 	default:
@@ -161,6 +199,9 @@ func groupRenderMessage(g groupState, m groupMessage, english bool) string {
 	if m.Truncated {
 		text += agenttext.T(loc, "group.message.full", agenttext.P{"link": groupFileLink(g.ID, m.FullPath, m.FullVersion)})
 	}
+	if name == "" {
+		return text
+	}
 	key := "group.message.line"
 	if m.AuthorKind == "human" {
 		key = "group.message.external"
@@ -168,33 +209,65 @@ func groupRenderMessage(g groupState, m groupMessage, english bool) string {
 	return agenttext.T(loc, key, agenttext.P{"name": name, "text": text})
 }
 
-func groupRenderedDigest(g groupState, ask groupAsk, messages []groupMessage, limit int, english bool) string {
-	var selected []string
-	var omitted int
-	used := 0
+func groupRenderedDigest(g groupState, ask groupAsk, messages []groupMessage, runeLimit, byteLimit int, english bool) string {
+	const omittedReserve = 256
+	replies := make(map[uint64]bool)
+	for _, earlier := range g.Asks {
+		if earlier.TopicID == ask.TopicID && earlier.Round == ask.Round {
+			replies[earlier.ReplySeq] = true
+		}
+	}
+	type entry struct {
+		line     string
+		seq      uint64
+		priority int
+	}
+	lines := make([]entry, 0, len(messages))
 	for _, m := range messages {
 		if m.AuthorMemberID == ask.MemberID {
 			continue
 		}
-		line := groupRenderMessage(g, m, english)
-		size := utf8.RuneCountInString(line) + 1
-		if omitted > 0 || used+size > limit {
+		priority := 2
+		switch {
+		case m.Seq == ask.ToSeq, m.Kind == "system" && (m.Text == "topic_start" ||
+			m.Text == "nominate" && m.Meta["memberId"] == ask.MemberID), m.ToAll, slices.Contains(m.Mentions, ask.MemberID):
+			priority = 0
+		case replies[m.Seq], m.Kind == "system", m.AuthorKind == "owner" || m.AuthorMemberID != "" && m.AuthorMemberID == g.Moderator:
+			priority = 1
+		}
+		lines = append(lines, entry{groupRenderMessage(g, m, english), m.Seq, priority})
+	}
+	slices.SortStableFunc(lines, func(x, y entry) int { return x.priority - y.priority })
+	selected := make([]entry, 0, len(lines))
+	omitted := ask.ToSeq - ask.FromSeq - uint64(len(messages))
+	runeLimit -= omittedReserve
+	byteLimit -= omittedReserve
+	for _, item := range lines {
+		size := utf8.RuneCountInString(item.line) + 1
+		bytes := len(item.line) + 1
+		if size > runeLimit || bytes > byteLimit {
 			omitted++
 			continue
 		}
-		selected = append(selected, line)
-		used += size
+		selected = append(selected, item)
+		runeLimit -= size
+		byteLimit -= bytes
 	}
-	slices.Reverse(selected)
+	slices.SortFunc(selected, func(x, y entry) int { return cmp.Compare(x.seq, y.seq) })
+	out := make([]string, 0, len(selected)+1)
 	if omitted > 0 {
-		line := agenttext.T(groupLocale(english), "group.digest.earlier", agenttext.P{"count": omitted, "from": ask.FromSeq + 1, "to": ask.ToSeq})
-		selected = append([]string{line}, selected...)
+		out = append(out, agenttext.T(groupLocale(english), "group.digest.earlier",
+			agenttext.P{"count": omitted, "from": ask.FromSeq + 1, "to": ask.ToSeq}))
 	}
-	return strings.Join(selected, "\n")
+	for _, item := range selected {
+		out = append(out, item.line)
+	}
+	return strings.Join(out, "\n")
 }
 
 func (a *App) groupDigestText(ctx context.Context, g groupState, ask groupAsk) (string, error) {
-	english := a.agentLocaleOf(ask.SessionID) == agenttext.EN
+	loc := a.agentLocaleOf(ask.SessionID)
+	english := loc == agenttext.EN
 	limit := 2400
 	if ask.Reason == "join" {
 		limit = 40
@@ -207,29 +280,48 @@ func (a *App) groupDigestText(ctx context.Context, g groupState, ask groupAsk) (
 			return "", err
 		}
 	}
-	title := agenttext.T(groupLocale(english), "group.digest.head", agenttext.P{"name": g.Name, "topic": g.Topic.Title, "round": ask.Round, "max": ask.MaxRounds})
-	body := groupRenderedDigest(g, ask, messages, groupDigestMaxRunes-320, english)
-	instruction := groupPrompt(ask, english, g.Topic.Title)
-	if ask.Reason == "join" {
+	nickname := ""
+	member := g.Members[ask.MemberID]
+	if member.Name == "" {
+		nickname = agenttext.T(loc, "group.prompt.nickname", agenttext.P{"groupId": g.ID})
+	}
+	opening := ask.Reason != "join" && ask.Reason != "minutes" && member.Cursor < g.Topic.StartedSeq
+	instruction := groupPrompt(g, ask, loc, opening)
+	title := agenttext.T(loc, "group.digest.head", agenttext.P{"name": g.Name, "topic": g.Topic.Title, "round": ask.Round, "max": ask.MaxRounds})
+	format := func(body string) string { return groupJoinParts(nickname, title, body, instruction) }
+	if opening || ask.Reason == "join" {
 		files, err := a.groups.store.files(ctx, g.Owner, g.ID, groupFileQuery{Limit: 11})
 		if err != nil {
 			return "", err
 		}
-		return groupJoinText(g, ask, body, files, english), nil
+		format = func(body string) string {
+			return groupJoinParts(nickname, groupJoinText(g, ask, body, files, loc, instruction))
+		}
 	}
-	return groupJoinParts(title, body, instruction), nil
+	base := format("")
+	if opening || ask.Reason == "join" {
+		base = format(" ") // Include the localized recent-discussion heading in the budget.
+	}
+	body := groupRenderedDigest(g, ask, messages, groupDigestMaxRunes-utf8.RuneCountInString(base)-4, (64<<10)-len(base)-4, english)
+	return format(body), nil
 }
 
-func groupPrompt(ask groupAsk, english bool, topic string) string {
-	loc := groupLocale(english)
-	switch ask.Reason {
-	case "minutes":
-		return agenttext.T(loc, "group.prompt.minutes", agenttext.P{"path": groupTopicPath(groupFolder("record"), topic)})
-	case "broadcast":
-		return agenttext.T(loc, "group.prompt.broadcast", agenttext.P{"max": ask.MaxChars})
-	default:
-		return agenttext.T(loc, "group.prompt.answer", agenttext.P{"max": ask.MaxChars})
+func groupPrompt(g groupState, ask groupAsk, loc agenttext.Locale, opening bool) string {
+	params := agenttext.P{"groupId": g.ID, "topicId": ask.TopicID, "max": ask.MaxChars}
+	key := "group.prompt.answer"
+	switch {
+	case ask.Reason == "minutes":
+		params["path"] = groupTopicPath(groupFolder("record"), g.Topic.Title)
+		return agenttext.T(loc, "group.prompt.minutes", params)
+	case ask.Reason == "join":
+		return groupJoinParts(agenttext.T(loc, "group.join.rules", params), agenttext.T(loc, "group.join.end", params))
+	case opening:
+		key = "group.prompt.opening"
+	case ask.Reason == "broadcast":
+		key = "group.prompt.broadcast"
 	}
+	return groupJoinParts(agenttext.T(loc, key, params), agenttext.T(loc, "group.prompt.reply", params),
+		agenttext.T(loc, "group.prompt.pass", params))
 }
 
 func groupJoinParts(parts ...string) string {
@@ -242,12 +334,13 @@ func groupJoinParts(parts ...string) string {
 	return strings.Join(out, "\n\n")
 }
 
-func groupJoinText(g groupState, ask groupAsk, body string, files []groupFile, english bool) string {
-	loc := groupLocale(english)
+func groupJoinText(g groupState, ask groupAsk, body string, files []groupFile, loc agenttext.Locale, instruction string) string {
 	member := g.Members[ask.MemberID]
-	head := agenttext.T(loc, "group.join.head", agenttext.P{"name": g.Name, "purpose": g.Purpose, "topic": g.Topic.Title, "round": ask.Round, "max": ask.MaxRounds})
-	rules := agenttext.T(loc, "group.join.rules", agenttext.P{"max": ask.MaxChars})
-	end := agenttext.T(loc, "group.join.end", nil)
+	headKey := "group.join.head"
+	if ask.Reason != "join" {
+		headKey = "group.opening.head"
+	}
+	head := agenttext.T(loc, headKey, agenttext.P{"name": g.Name, "purpose": g.Purpose, "topic": g.Topic.Title, "round": ask.Round, "max": ask.MaxRounds})
 	roleText, discussion, fileList := "", "", ""
 	if member.Role != "" {
 		roleText = agenttext.T(loc, "group.join.role", agenttext.P{"role": member.Role})
@@ -265,13 +358,18 @@ func groupJoinText(g groupState, ask groupAsk, body string, files []groupFile, e
 		}
 		fileList = strings.Join(lines, "\n")
 	}
-	return groupJoinParts(head, roleText, discussion, fileList, rules, end)
+	return groupJoinParts(head, roleText, discussion, fileList, instruction)
 }
 
 func (a *App) groupDispatchAsk(ctx context.Context, owner, id string, candidate groupAsk) {
 	dispatchGate := &a.groups.dispatchGates[groupGateIndex(candidate.ID)]
 	dispatchGate.Lock()
-	defer dispatchGate.Unlock()
+	locked := true
+	defer func() {
+		if locked {
+			dispatchGate.Unlock()
+		}
+	}()
 	g, err := a.groups.store.get(ctx, owner, id)
 	if err != nil {
 		return
@@ -336,6 +434,16 @@ func (a *App) groupDispatchAsk(ctx context.Context, owner, id string, candidate 
 	}
 	if err == nil && applied {
 		a.groupRemoveStaged(ctx, removed)
+		dispatchGate.Unlock()
+		locked = false
+		if state == "failed" {
+			for _, next := range updated.Asks {
+				if next.State == "created" {
+					a.groupStateChanged(ctx, updated)
+					return
+				}
+			}
+		}
 		a.groupPublish(ctx, updated)
 		a.groupEnqueue(groupWork{SessionID: ask.SessionID, DeliveryID: ask.deliveryID()})
 	}

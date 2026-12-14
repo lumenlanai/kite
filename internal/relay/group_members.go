@@ -42,6 +42,7 @@ func (a *App) groupUpdateMembers(ctx context.Context, who groupCaller, id string
 				return errGroupMemberRequired
 			}
 			member.LeftAt = &now
+			member.PendingReason, member.PendingRound = "", 0
 			g.Members[id] = member
 			if g.Moderator == id {
 				g.Moderator = ""
@@ -87,6 +88,7 @@ func (a *App) groupUpdateMembers(ctx context.Context, who groupCaller, id string
 			g.Members[id] = m
 			starts = append(starts, m)
 		}
+		a.groupAdvanceTurn(tx)
 		g.touch()
 		return nil
 	})
@@ -138,18 +140,25 @@ func (a *App) groupStartMember(ctx context.Context, g groupState, m groupMember)
 		}
 		if failure != "" {
 			current.JoinState, current.JoinFail = "failed", failure
+			current.PendingReason, current.PendingRound = "", 0
 			tx.state.Members[m.ID] = current
 			groupSystem(tx, "join_failed", map[string]string{"memberId": m.ID, "reason": failure})
 		} else {
 			session, _ := a.sessions.Get(sid)
 			current.SessionID, current.JoinState, current.JoinFail = sid, "", ""
-			current.Name, current.Agent, current.Vendor = a.sessionDisplayTitle(session), session.Agent, session.Vendor
-			tx.state.Members[m.ID] = current
-			groupSystem(tx, "joined", map[string]string{"memberId": m.ID})
-			if tx.state.Topic.State == "discussing" {
-				a.groupNewAsk(tx.state, current, "join", tx.state.NextSeq-1)
+			current.Agent, current.Vendor = session.Agent, session.Vendor
+			if tx.state.Topic.State == "ended" || current.Start.ClosePending {
+				current.Start.ClosePending = true
+				tx.state.Members[m.ID] = current
+			} else {
+				tx.state.Members[m.ID] = current
+				groupSystem(tx, "joined", map[string]string{"memberId": m.ID})
+				if tx.state.Topic.State == "discussing" && current.PendingReason == "" {
+					a.groupNewAsk(tx.state, current, "join", tx.state.NextSeq-1)
+				}
 			}
 		}
+		a.groupAdvanceTurn(tx)
 		tx.state.touch()
 		return nil
 	})

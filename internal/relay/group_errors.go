@@ -34,19 +34,21 @@ func asGroupMCPError(err error) error {
 }
 
 var (
-	errGroupMemberRequired = errors.New("not_group_member")
-	errGroupOwnerRequired  = errors.New("not_group_owner")
-	errGroupMinMembers     = errors.New("group_members_too_few")
-	errGroupMaxMembers     = errors.New("group_members_too_many")
-	errGroupSession        = errors.New("group_session_unavailable")
-	errGroupTopicNotOpen   = errors.New("topic_not_open")
-	errGroupTopicOpen      = errors.New("topic_already_open")
-	errGroupTopicLimit     = errors.New("topic_limit_reached")
-	errGroupPendingAsk     = errors.New("no_pending_ask")
-	errGroupMinutesMissing = errors.New("minutes_missing")
-	errGroupFilePath       = errors.New("doc_path_invalid")
-	errGroupFilesFull      = errors.New("group_files_full")
-	errGroupInviteDenied   = errors.New("group_invite_not_allowed")
+	errGroupMemberRequired   = errors.New("not_group_member")
+	errGroupOwnerRequired    = errors.New("not_group_owner")
+	errGroupMinMembers       = errors.New("group_members_too_few")
+	errGroupMaxMembers       = errors.New("group_members_too_many")
+	errGroupSession          = errors.New("group_session_unavailable")
+	errGroupTopicNotOpen     = errors.New("topic_not_open")
+	errGroupTopicOpen        = errors.New("topic_already_open")
+	errGroupTopicLimit       = errors.New("topic_limit_reached")
+	errGroupPendingAsk       = errors.New("no_pending_ask")
+	errGroupMinutesMissing   = errors.New("minutes_missing")
+	errGroupFilePath         = errors.New("doc_path_invalid")
+	errGroupFilesFull        = errors.New("group_files_full")
+	errGroupInviteDenied     = errors.New("group_invite_not_allowed")
+	errGroupNicknameRequired = errors.New("nickname_required")
+	errGroupNicknameTaken    = errors.New("nickname_taken")
 )
 
 func groupErrorCode(err error) (int, string) {
@@ -61,7 +63,7 @@ func groupErrorCode(err error) (int, string) {
 		return http.StatusForbidden, err.Error()
 	case errors.Is(err, errGroupTopicOpen), errors.Is(err, errGroupTopicNotOpen), errors.Is(err, errGroupTopicLimit),
 		errors.Is(err, errGroupPendingAsk), errors.Is(err, errGroupSession), errors.Is(err, errGroupMinutesMissing),
-		errors.Is(err, errGroupFilesFull):
+		errors.Is(err, errGroupFilesFull), errors.Is(err, errGroupNicknameRequired), errors.Is(err, errGroupNicknameTaken):
 		return http.StatusConflict, err.Error()
 	case errors.Is(err, errInvalidArguments), errors.Is(err, errGroupFilePath), errors.Is(err, errGroupMinMembers),
 		errors.Is(err, errGroupMaxMembers), errors.Is(err, errDocTooLarge), errors.Is(err, errSecretLikeInDoc):

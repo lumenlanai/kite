@@ -4,7 +4,9 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"time"
 
+	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -22,7 +24,10 @@ func (a *App) groupMemberView(ctx context.Context, g groupState, m groupMember) 
 		v.BotID = strings.TrimPrefix(m.PrincipalID, "bot:")
 		return v
 	}
-	if session, ok := a.sessions.Get(m.SessionID); ok {
+	v.CreatedForGroup = m.Kind == "agent" && m.Start.MachineID != ""
+	session, ok := a.sessions.Get(m.SessionID)
+	v.Ended = m.Kind == "agent" && (m.Start.ClosePending || m.SessionID != "" && (!ok || session.EndedAt != nil))
+	if ok {
 		session = applySessionModelView(session)
 		v.Model, v.Effort = session.Model, session.Effort
 	}
@@ -100,12 +105,7 @@ func (a *App) groupView(ctx context.Context, g groupState) wire.GroupView {
 			members = append(members, m)
 		}
 	}
-	slices.SortFunc(members, func(x, y groupMember) int {
-		if c := x.JoinedAt.Compare(y.JoinedAt); c != 0 {
-			return c
-		}
-		return strings.Compare(x.ID, y.ID)
-	})
+	slices.SortFunc(members, groupMemberOrder)
 	for _, m := range members {
 		out.Members = append(out.Members, a.groupMemberView(ctx, g, m))
 	}
@@ -169,9 +169,27 @@ func (a *App) groupStateChanged(ctx context.Context, g groupState) {
 	a.groups.membersMu.Unlock()
 	a.groupRemoveStaged(ctx, g.RemoveStaged)
 	a.groupPublish(ctx, g)
+	for _, member := range g.Members {
+		if member.Start.ClosePending && member.SessionID != "" && member.LeftAt == nil {
+			go func(m groupMember) {
+				closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+				defer cancel()
+				a.groupCloseMember(closeCtx, g.Owner, m)
+			}(member)
+		}
+	}
 	for _, ask := range g.Asks {
 		if ask.State == "created" {
 			a.groupDispatchAsk(ctx, g.Owner, g.ID, ask)
+		}
+	}
+}
+
+func (a *App) groupCloseMember(ctx context.Context, owner string, member groupMember) {
+	session, found := a.sessions.Get(member.SessionID)
+	if found && session.EndedAt == nil && session.Running && a.hub.DaemonOnline(session.MachineID) {
+		if _, _, pending := a.closeSettleState(session.ID); !pending {
+			_, _, _ = a.executeSessionControl(ctx, owner, sessiontools.Close, sessionToolArgs{SessionID: session.ID})
 		}
 	}
 }
