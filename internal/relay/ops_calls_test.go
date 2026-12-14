@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -229,15 +230,14 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	mcpCheck.Equal(t, "write", catalog.Tools[index].Risk)
 	app.delegatedPolicy = managementDelegatedPolicy{scopes: []string{"kite:mcp.operate"}}
 	var rpc struct {
-		Result struct {
-			Structured wire.OpsNeedsConfirmation `json:"structuredContent"`
-		}
+		Result struct{ StructuredContent wire.OpsNeedsConfirmation }
 	}
 	mcpCheck.NoError(t, json.Unmarshal(call(), &rpc))
-	external := rpc.Result.Structured
+	external := rpc.Result.StructuredContent
 	mcpCheck.Equal(t, "needs_confirmation", external.Status)
+	rpc.Result.StructuredContent = wire.OpsNeedsConfirmation{}
 	mcpCheck.NoError(t, json.Unmarshal(call(), &rpc))
-	mcpCheck.Equal(t, external.CallID, rpc.Result.Structured.CallID)
+	mcpCheck.Equal(t, external.CallID, rpc.Result.StructuredContent.CallID)
 	confirmed := web.Request(http.MethodPost, "/v1/ops/calls/"+external.CallID+"/confirm", gin.H{"previewHash": external.Preview.PreviewHash})
 	mcpCheck.Equal(t, http.StatusOK, confirmed.Code, confirmed.Body.String())
 	mcpCheck.Equal(t, after+1, callAttempts())
