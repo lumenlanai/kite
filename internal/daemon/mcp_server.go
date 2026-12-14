@@ -388,9 +388,6 @@ func mcpBaseInstructions(profile string) string {
 	case wire.ToolProfileMemory:
 		instructions = mcpMemoryProfileInstructions
 	}
-	instructions = sessiontools.QualifyText(instructions,
-		toolMemoryOverview, toolMemorySearch, toolMemoryWrite, toolMemoryUpdate,
-		toolMemoryForget, toolListMachines, toolRemoteShell, toolRemoteAgent)
 	return instructions + " " + sessiontools.KiteSkillInstructions()
 }
 
@@ -865,42 +862,23 @@ func (s *mcpServer) toolsListResult(ctx context.Context) map[string]any {
 	return s.fullToolsListResult(ctx)
 }
 func (s *mcpServer) fullToolsListResult(ctx context.Context) map[string]any {
-	qualifyCore := func(tools []mcpTool) []mcpTool {
-		if s.plugins == nil || len(s.plugins.tools) == 0 {
-			return qualifyLocalTools(tools)
-		}
-		// Some profiles include tools registered alongside the core memory tools.
-		var core []mcpTool
-		var indices []int
-		for i, tool := range tools {
-			if !s.plugins.localToolOffered(tool.Name) {
-				core = append(core, tool)
-				indices = append(indices, i)
-			}
-		}
-		out := slices.Clone(tools)
-		for i, tool := range qualifyLocalTools(core) {
-			out[indices[i]] = tool
-		}
-		return out
-	}
 	// 领队档：一条一次性调用绑上来的连接，只看得见查询工具。
 	// 它没有会话，也就没有会话作用域的那一套；机群清单不必再往描述里塞——
 	// list_machines 本身就是那份清单，要用时问一句即可。
 	switch mcpToolProfileFrom(ctx) {
 	case wire.ToolProfileLead:
-		return s.localToolListResult(qualifyCore(s.leadProfileTools()))
+		return s.localToolListResult(s.leadProfileTools())
 	case wire.ToolProfileMemory:
 		// 记忆档：整理记忆那次一次性调用看得见的三层工具。
-		return s.localToolListResult(qualifyCore(s.memoryProfileTools()))
+		return s.localToolListResult(s.memoryProfileTools())
 	case wire.ToolProfileWorker:
 		// 执行体档：提问通道 + 干活前要知道的只读事实，不含派活。
-		return s.localToolListResult(append(qualifyCore(s.workerProfileTools()), s.serviceTools(ctx, true)...))
+		return s.localToolListResult(append(s.workerProfileTools(), s.serviceTools(ctx, true)...))
 	case wire.ToolProfileBot:
 		if link, ok := s.del.(*RelayLink); ok && !link.botsCap.Load() {
 			return s.localToolListResult([]mcpTool{})
 		}
-		return s.localToolListResult(append(qualifyCore(s.botProfileTools()), s.serviceToolsForHubAsTools(ctx)...))
+		return s.localToolListResult(append(s.botProfileTools(), s.serviceToolsForHubAsTools(ctx)...))
 	}
 	// 🔴 记忆三层那几件**不按角色分权**：
 	// 用户自己开的会话同样要拿得到——「让智能体整理一下」开出来的正是这样一个会话，
@@ -973,7 +951,6 @@ func (s *mcpServer) fullToolsListResult(ctx context.Context) map[string]any {
 	if s.dshAskAvailable(ctx) {
 		tools = append(tools, dshAskTool())
 	}
-	tools = qualifyCore(tools)
 	// 插件按连接决定列不列的本地工具（密钥请求：relay 开放了这项能力才列，hello.ack 回显 wire.CapSecretDelivery）。
 	tools = append(tools, s.plugins.listedTools(ctx, mcpToolProfileFrom(ctx), role)...)
 	tools = append(tools, s.serviceTools(ctx, role == wire.ActionRoleWorker)...)
@@ -1000,47 +977,6 @@ func (s *mcpServer) fullToolsListResult(ctx context.Context) map[string]any {
 	}
 	result["tools"] = append(local, s.conversationToolsFor(ctx, names)...)
 	return result
-}
-
-// Core references can point across profiles or to a capability-gated tool.
-var localDescriptionNames = sync.OnceValue(func() []string {
-	local := &mcpServer{}
-	var names []string
-	for _, defs := range [][]mcpTool{local.tools(), memoryLayerTools(), readinessMCPTools(),
-		local.leadProfileTools(), local.workerProfileTools(), local.botProfileTools(),
-		actionToolsForRole(wire.ActionRoleOrchestrator, nil), atMCPTools(), {dshAskTool()},
-	} {
-		for _, tool := range defs {
-			names = append(names, tool.Name)
-		}
-	}
-	for _, defs := range [][]sessiontools.Tool{
-		sessiontools.AgentTools(), sessiontools.SSHServerTools(), sessiontools.DossierTools(),
-		localLoopTools(), sessiontools.RestartTools(), sessiontools.MachineUpdateTools(),
-		sessiontools.AgentInstallTools(), sessiontools.AdminRunTools(), sessiontools.MachineEnrollTools(),
-		sessiontools.CustomAgentTools(), sessiontools.SecretTools(false), sessiontools.ReleaseTools(),
-		sessiontools.GroupTools(), sessiontools.PlanTools(), sessiontools.BotTools(),
-	} {
-		for _, tool := range defs {
-			names = append(names, tool.Name)
-		}
-	}
-	return names
-})
-
-func qualifyLocalTools(tools []mcpTool) []mcpTool {
-	out := slices.Clone(tools)
-	definitions := make([]sessiontools.Tool, len(tools))
-	names := slices.Clone(localDescriptionNames())
-	for i, tool := range tools {
-		definitions[i] = sessiontools.Tool{Name: tool.Name, Description: tool.Description, InputSchema: tool.InputSchema}
-		names = append(names, tool.Name)
-	}
-	for i, tool := range sessiontools.QualifyToolDescriptions(definitions, names) {
-		out[i].Description = tool.Description
-		out[i].InputSchema = tool.InputSchema
-	}
-	return out
 }
 
 func (s *mcpServer) localToolListResult(tools []mcpTool) map[string]any {
