@@ -166,7 +166,7 @@ func (a *App) handleActionToolRequest(originMachine string, frame wire.Frame) {
 	}
 	canonical, err := a.toolRenames.NormalizeCall(request.Method)
 	if err != nil {
-		code := "unknown_tool"
+		code := sessiontools.ErrToolRenamed
 		var renamed *sessiontools.RenamedToolError
 		if errors.As(err, &renamed) {
 			code = sessiontools.ErrToolRenamed
