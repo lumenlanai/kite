@@ -84,7 +84,7 @@ func (extra ToolRenames) resolve(name string) (string, NameForm) {
 	if bare != name {
 		return name, FormCanonical
 	}
-	return "", FormUnknown
+	return LegacyKitePrefix + bare, FormCanonical
 }
 
 // RenamedToolError 是旧名被拒时的结构化原因：MCP 回 content 文本，同时把 code 与正名放进 structuredContent。
