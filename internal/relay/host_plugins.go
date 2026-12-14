@@ -504,8 +504,9 @@ func (a *App) registerPluginTool(provider string, tool installedMCPTool) {
 		panic("duplicate contributed MCP tool: " + name)
 	}
 	if tool.Conversation {
-		if tool.Gate != ext.ToolGateMember || tool.Tool.Annotations == nil || !tool.Tool.Annotations.ReadOnlyHint {
-			panic("relay: conversation tool must be a read-only member tool: " + name)
+		if tool.Gate == ext.ToolGateOperator || tool.Gate == ext.ToolGateMember &&
+			(tool.Tool.Annotations == nil || !tool.Tool.Annotations.ReadOnlyHint) {
+			panic("relay: conversation tool must be scope-gated or a read-only member tool: " + name)
 		}
 		if daemonConversationToolNames()[name] {
 			panic("relay: conversation tool collides with a built-in daemon tool: " + name)

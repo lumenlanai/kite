@@ -299,6 +299,28 @@ func (a *App) handleActionToolRequest(originMachine string, frame wire.Frame) {
 		finish(data, err)
 		return
 	}
+	if tool := a.contributedTools[request.Method]; tool.Conversation && tool.call != nil {
+		owner, err := a.actionTrackingOwnerFor(originMachine, request.SessionID)
+		if err != nil {
+			finish(nil, localToolOwnerOnlyError())
+			return
+		}
+		if s, ok := a.sessions.Get(request.SessionID); !ok || !attendedSession(s) {
+			finish(nil, localToolAttendedOnlyError())
+			return
+		}
+		caller := localSessionAgent(owner, request.SessionID)
+		req := reqOf(caller)
+		if !a.conversationScopeToolOffered(a.toolAccess(ctx, req), request.Method) {
+			finish(nil, actionError("unknown_tool", "unknown_tool"))
+			return
+		}
+		data, err := a.runDerivedTool(ctx, owner, request.Method, request.Arguments, meta, func() (any, error) {
+			return tool.call(withSessionToolAgent(ctx, caller), sessionToolCall(req, request.Method, request.Arguments, ""))
+		})
+		finish(data, err)
+		return
+	}
 	if request.Method == sessiontools.CheckAgentReadiness {
 		data, err := a.actionCheckReadiness(ctx, originMachine, request.SessionID, request.Arguments)
 		finish(data, err)

@@ -5,11 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 
 	"github.com/lumenlanai/kite/contracts"
 	"github.com/lumenlanai/kite/ext"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -31,6 +34,11 @@ var daemonConversationToolNames = sync.OnceValue(func() map[string]bool {
 
 func (a *App) hasConversationTools() bool {
 	for _, tool := range a.gatedTools {
+		if tool.Conversation {
+			return true
+		}
+	}
+	for _, tool := range a.contributedTools {
 		if tool.Conversation {
 			return true
 		}
@@ -72,6 +80,12 @@ func (a *App) conversationToolOffered(access func(string) bool, name string) boo
 		!a.teamPolicy().TeamToolHidden(name) && !a.pluginToolUnavailable(name) && access(name)
 }
 
+func (a *App) conversationScopeToolOffered(access func(string) bool, name string) bool {
+	tool := a.contributedTools[name]
+	return tool.call != nil && tool.Conversation && !a.teamPolicy().TeamToolHidden(name) &&
+		!a.pluginToolUnavailable(name) && access(name)
+}
+
 func (a *App) listConversationTools(ctx context.Context, origin, sessionID string) (wire.ConversationTools, error) {
 	owner, err := a.conversationCaller(ctx, origin, sessionID)
 	if err != nil {
@@ -88,6 +102,21 @@ func (a *App) listConversationTools(ctx context.Context, origin, sessionID strin
 			return wire.ConversationTools{}, err
 		}
 		out.Tools = append(out.Tools, raw)
+	}
+	if s, ok := a.sessions.Get(sessionID); ok && attendedSession(s) {
+		names := a.descriptionNames()
+		for _, name := range slices.Sorted(maps.Keys(a.contributedTools)) {
+			if !a.conversationScopeToolOffered(access, name) {
+				continue
+			}
+			tools := a.editionToolContracts([]sessiontools.Tool{a.contributedTools[name].Tool})
+			tool := sessiontools.QualifyToolDescriptions(tools, names)[0]
+			raw, err := json.Marshal(a.surfaceTool(tool))
+			if err != nil {
+				return wire.ConversationTools{}, err
+			}
+			out.Tools = append(out.Tools, raw)
+		}
 	}
 	encoded, err := json.Marshal(out.Tools)
 	if err != nil {

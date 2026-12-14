@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -70,9 +71,12 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	first := open(`{"ref":"approve"}`)
 	second := open(`{"ref":"approve"}`)
 	mcpCheck.Equal(t, first.CallID, second.CallID)
-	upstream.mu.Lock()
-	before := upstream.callAttempts
-	upstream.mu.Unlock()
+	callAttempts := func() int {
+		upstream.mu.Lock()
+		defer upstream.mu.Unlock()
+		return upstream.callAttempts
+	}
+	before := callAttempts()
 	var concurrent sync.WaitGroup
 	var codes [4]int
 	for i := range codes {
@@ -94,9 +98,7 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		mcpCheck.Equal(t, http.StatusConflict, code)
 	}
 	mcpCheck.Equal(t, 1, success)
-	upstream.mu.Lock()
-	after := upstream.callAttempts
-	upstream.mu.Unlock()
+	after := callAttempts()
 	mcpCheck.Equal(t, before+1, after)
 	stored, err := app.opsCalls().get(t.Context(), first.CallID)
 	mcpCheck.NoError(t, err)
@@ -201,6 +203,47 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	app.sweepOpsCalls(t.Context(), time.Time{})
 	checkRetainedRows(first.CallID, 0, 0)
 	checkRetainedRows(retry.CallID, 1, 1)
+
+	// C23
+	_, err = db.ExecContext(t.Context(), "UPDATE mcp_service_tools SET risk='write',write_mode='direct' WHERE service_id=? AND tool_name='report.write'", svc.ID)
+	mcpCheck.NoError(t, err)
+	useTestWebAuthn(app, managementWebIdentity{})
+	app.delegatedPolicy = managementDelegatedPolicy{scopes: []string{"kite:mcp.read"}}
+	client := relaytestHTTP(router, "delegated-alice")
+	tools := listedMCPTools(t, router, func(req *http.Request) { req.Header.Set("Authorization", "Bearer delegated-alice") })
+	for _, name := range []string{sessiontools.GetOpsOverview, sessiontools.ListOpsResources, sessiontools.ListOpsCalls, sessiontools.GetOpsCall, sessiontools.ListOpsTools} {
+		mcpCheck.True(t, slices.ContainsFunc(tools, func(tool sessiontools.Tool) bool { return tool.Name == name }), name)
+	}
+	mcpCheck.False(t, slices.ContainsFunc(tools, func(tool sessiontools.Tool) bool { return tool.Name == sessiontools.CallMCPTool }))
+	call := func() []byte {
+		resp := client.Request(http.MethodPost, "/v1/mcp", gin.H{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+			"params": gin.H{"name": sessiontools.CallMCPTool, "arguments": gin.H{"name": "opswrites__report_write", "arguments": gin.H{"ref": "external"}}}})
+		mcpCheck.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+		return resp.Body.Bytes()
+	}
+	mcpCheck.Contains(t, string(call()), "unknown_tool")
+	var catalog struct{ Tools []wire.MCPServiceTool }
+	mcpCheck.True(t, client.Tool(t, sessiontools.ListOpsTools, gin.H{}, &catalog))
+	index := slices.IndexFunc(catalog.Tools, func(tool wire.MCPServiceTool) bool { return tool.Name == "opswrites__report_write" })
+	mcpCheck.True(t, index >= 0)
+	mcpCheck.JSONEq(t, `{"type":"object"}`, string(catalog.Tools[index].InputSchema))
+	mcpCheck.Equal(t, "write", catalog.Tools[index].Risk)
+	app.delegatedPolicy = managementDelegatedPolicy{scopes: []string{"kite:mcp.operate"}}
+	var rpc struct {
+		Result struct{ StructuredContent wire.OpsNeedsConfirmation }
+	}
+	mcpCheck.NoError(t, json.Unmarshal(call(), &rpc))
+	external := rpc.Result.StructuredContent
+	mcpCheck.Equal(t, "needs_confirmation", external.Status)
+	rpc.Result.StructuredContent = wire.OpsNeedsConfirmation{}
+	mcpCheck.NoError(t, json.Unmarshal(call(), &rpc))
+	mcpCheck.Equal(t, external.CallID, rpc.Result.StructuredContent.CallID)
+	confirmed := web.Request(http.MethodPost, "/v1/ops/calls/"+external.CallID+"/confirm", gin.H{"previewHash": external.Preview.PreviewHash})
+	mcpCheck.Equal(t, http.StatusOK, confirmed.Code, confirmed.Body.String())
+	mcpCheck.Equal(t, after+1, callAttempts())
+	stored, err = app.opsCalls().get(t.Context(), external.CallID)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "external", stored.Via)
 
 	t.Run("automation tools require the owner", func(t *testing.T) {
 		const owner, machine = "user-alice", "m-mcp-fixture"
