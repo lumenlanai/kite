@@ -262,8 +262,8 @@ func (s *actionGrantStore) fenceReservation(ctx context.Context, sessionID strin
 		if err != nil {
 			return false, err
 		}
-		n, _ := res.RowsAffected()
-		return n == 1, nil
+		n, err := res.RowsAffected()
+		return n == 1, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -628,11 +628,15 @@ func (a *App) reclaimOne(ctx context.Context, snapshot memberReservation) {
 	// No dispatch can occur before binding a real machine. This also closes
 	// a restart between reserving the slot and persisting its container target.
 	if cur.MachineID == "" && cur.Kind == reservationKindStart {
-		a.fenceReserved(ctx, cur, "container_start_timeout")
+		if err := a.fenceReserved(ctx, cur, "container_start_timeout"); err != nil {
+			a.log.Warn("relay: 容器启动超时后未能释放成员占位", zap.String("session", cur.SessionID), zap.Error(err))
+		}
 		return
 	}
 	if a.machineAuthoritativelyOffline(cur.MachineID) {
-		a.fenceReserved(ctx, cur, "offline")
+		if err := a.fenceReserved(ctx, cur, "offline"); err != nil {
+			a.log.Warn("relay: 设备确认离线后未能释放成员占位", zap.String("session", cur.SessionID), zap.Error(err))
+		}
 		return
 	}
 	// 在线（或还在重连宽限里）：问 daemon 这个派发号的下落；没有明确回执就继续占位、隔一段时间重发。
@@ -686,12 +690,14 @@ func (a *App) machineAuthoritativelyOffline(machineID string) bool {
 }
 
 // fenceReserved 围栏一个占位（CAS 带代次）并放掉名额。
-func (a *App) fenceReserved(ctx context.Context, r memberReservation, why string) {
-	if changed, err := a.actionGrants.fenceReservation(ctx, r.SessionID, r.Attempt); err == nil && changed {
+func (a *App) fenceReserved(ctx context.Context, r memberReservation, why string) error {
+	changed, err := a.actionGrants.fenceReservation(ctx, r.SessionID, r.Attempt)
+	if changed {
 		a.sessions.ForgetDispatch(r.SessionID)
 		a.audit.Log(AuditEntry{Kind: AuditActionGrant, Actor: r.Owner, SessionID: r.SessionID, MachineID: r.MachineID, Result: "reservation_fenced",
 			Detail: "task=" + r.TaskID + " kind=" + r.Kind + " attempt=" + strconv.Itoa(r.Attempt) + " why=" + why})
 	}
+	return err
 }
 
 // plannedSessionIDOfStartRequest 从 session.start 的 RequestID 反推派发号：
@@ -710,31 +716,35 @@ func plannedSessionIDOfStartRequest(requestID string) (string, bool) {
 	return "s_" + uuid.NewSHA1(uuid.NameSpaceOID, []byte(hexID)).String(), true
 }
 
-// startRejectedBeforeSpawn 处理 daemon 在拉起进程之前就拒绝启动的上行（工作区无效、没装智能体、没登录、正在升级……）：
-// 这类 session.error 只带 RequestID、没有 SessionID。daemon 已经明确说了这次启动没成，所以按 RequestID 找到对应占位并围栏
-// （围栏比释放稳：之后再晚到的 session.started 也会被拒），名额当场放回，不必等租约到期再绕一圈对账。
-// 只认同一台机器、仍是 starting、会话确实没在跑的占位。
-func (a *App) startRejectedBeforeSpawn(machineID, requestID string) {
-	sid, ok := plannedSessionIDOfStartRequest(requestID)
-	if !ok || a.actionGrants == nil {
-		return
+// A terminal startup failure fences only the matching machine's unconsumed
+// reservation so a late start cannot reclaim the member slot.
+func (a *App) fenceFailedMemberStart(ctx context.Context, machineID, sid string) error {
+	if a.actionGrants == nil {
+		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	r, found, err := a.actionGrants.reservationOf(ctx, sid)
 	if err != nil || !found || r.MachineID != machineID || r.State != reservationStarting || r.Kind != reservationKindStart {
-		return
+		return err
 	}
 	unlock, err := a.lockActionStart(ctx, r.TaskID)
 	if err != nil {
-		return
+		return err
 	}
 	defer unlock()
 	cur, found, err := a.actionGrants.reservationOf(ctx, sid)
-	if err != nil || !found || cur.State != reservationStarting || cur.Attempt != r.Attempt || a.reservedSessionRunning(ctx, cur) {
-		return
+	if err != nil || !found || cur.MachineID != machineID || cur.State != reservationStarting || cur.Attempt != r.Attempt {
+		return err
 	}
-	a.fenceReserved(ctx, cur, "start_rejected")
+	if a.actionGrants.db != nil {
+		var running bool
+		err := a.actionGrants.db.QueryRowContext(ctx, `SELECT running FROM sessions WHERE id=?`, sid).Scan(&running)
+		if running || (err != nil && !errors.Is(err, sql.ErrNoRows)) {
+			return err
+		}
+	} else if s, found := a.sessions.Get(sid); found && s.Running {
+		return nil
+	}
+	return a.fenceReserved(ctx, cur, "start_rejected")
 }
 
 // reservedSessionRunning：占位对应的会话此刻是不是在跑（有库读库）。
@@ -776,7 +786,9 @@ func (a *App) noteReservationCancelAck(machineID string, res wire.SessionKillRes
 	if err != nil || !found || cur.State != reservationStarting || cur.Attempt != attempt || !cur.LeaseUntil.Before(time.Now()) {
 		return true
 	}
-	a.fenceReserved(ctx, cur, "ack_not_found")
+	if err := a.fenceReserved(ctx, cur, "ack_not_found"); err != nil {
+		a.log.Warn("relay: 取消回执确认会话不存在后未能释放成员占位", zap.String("session", cur.SessionID), zap.Error(err))
+	}
 	return true
 }
 

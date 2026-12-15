@@ -15,8 +15,6 @@ import (
 	"time"
 	"unicode"
 
-	"go.uber.org/zap"
-
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/digest"
@@ -1129,31 +1127,6 @@ func (a *App) checkStartLane(ctx context.Context, c agentCredential, p *sessionT
 		p.LaneSnapshot = &laneStartSnapshot{BriefPath: lane.BriefDoc, BriefVersion: lane.Contract.BriefVersion, DeclarationSHA: laneDeclarationSHA(lane)}
 	}
 	return err
-}
-
-// attachStartedLane 派出的会话起来以后把它挂进名册；没等到起来的（dispatch_unconfirmed）在后台再等一会儿。
-func (a *App) attachStartedLane(owner, taskID, lane, sessionID string, started bool) error {
-	if started {
-		bg, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		return a.attachSessionToLane(bg, owner, taskID, lane, sessionID)
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(a.backgroundParent(), 120*time.Second)
-		defer cancel()
-		_ = retryConditionSB(ctx, "sb.lane.attach", 120*time.Second, time.Second, func(ctx context.Context) bool {
-			if _, ok := a.sessions.Get(sessionID); !ok {
-				return false
-			}
-			call, stop := context.WithTimeout(ctx, 10*time.Second)
-			defer stop()
-			if err := a.attachSessionToLane(call, owner, taskID, lane, sessionID); err != nil {
-				a.log.Warn("relay: 迟到的会话挂路失败", zap.String("task", taskID), zap.String("lane", lane), zap.Error(err))
-			}
-			return true
-		})
-	}()
-	return nil
 }
 
 type lockTarget struct {

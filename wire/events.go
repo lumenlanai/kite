@@ -810,6 +810,8 @@ type Hello struct {
 	RunningSessions []string `json:"runningSessions,omitempty"`
 	// RunningRuns lists live sessions with a non-empty lifecycle run ID.
 	RunningRuns []RunningRun `json:"runningRuns,omitempty"`
+	// StartingRuns lists dispatched runs still in startup before local registration.
+	StartingRuns []RunningRun `json:"startingRuns,omitempty"`
 	// SessionStates —— daemon 重连时对存活会话的插件读回事实做一次重报（effort 状态、工具面
 	// 接没接上、各注入 server 状态）。relay 重启后内存态丢失时靠它收敛；旧 daemon 不报时省略。
 	SessionStates []SessionLiveState `json:"sessionStates,omitempty"`
