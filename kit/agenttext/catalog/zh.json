@@ -482,6 +482,7 @@
   "intake.merge_self": "不能并进自己，请改用 lane:<路>",
   "dossier.member_path": "成员只能写本路报告；你的路是 {lane}，请用 {prefix}/{lane}.md 或 {prefix}/{lane}/…。",
   "dossier.report_prefix": "报告",
+  "lane.dispatch_started": "路 {lane} 派出会话 {session}（{agent}）",
   "lane.kind_invalid": "可用类型：research / design / review / impl / ui / merge / release",
   "lane.kind.alias_impl": "实现",
   "upgrade.resume_failed_title": "更新后对话没有续上",
