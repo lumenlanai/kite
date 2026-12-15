@@ -215,8 +215,7 @@ func (l *RelayLink) RemoteList(ctx context.Context) (wire.RemoteListResponse, er
 // ActionCall invokes a relay-local action coordinator method for the MCP-bound session.
 // The daemon deliberately does not accept a project id or role: those are resolved by relay.
 //
-// 请求采用点号分隔的兼容形式，旧 relay 能继续接收。
-// 新 relay 通过 Resolve 识别支持的三种形式。
+// 发帧前从内部方法名构造正名。
 func (l *RelayLink) ActionCall(
 	ctx context.Context,
 	sessionID, method string,

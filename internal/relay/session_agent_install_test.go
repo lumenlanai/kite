@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/contracts"
+	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/relay/relaytest"
 	"github.com/lumenlanai/kite/wire"
@@ -23,9 +26,7 @@ func TestSessionAgentInstallTools(t *testing.T) {
 	dc := seedOwnedMachine(a, "owner", "m1", "")
 	seedOwnedMachine(a, "another-owner", "m2", "")
 	dc.agentInstallCap, dc.agentRuntimeCap, dc.agentInstallV2Cap = true, true, true
-	if err := a.sessions.Start(wire.SessionStarted{SessionID: "s-attended", MachineID: "m1", Agent: "codex", StartedBy: "owner", TUI: true}); err != nil {
-		t.Fatal(err)
-	}
+	mcpCheck.NoError(t, a.sessions.Start(wire.SessionStarted{SessionID: "s-attended", MachineID: "m1", Agent: "codex", StartedBy: "owner", TUI: true}))
 	a.registry.ApplyReportedAgents("m1", agentInfosFromWire([]wire.AgentInfo{{Name: "qoder", Vendor: "qoder", SelfInstall: true, InstallState: wire.AgentInstallStateAbsent, InstallVersion: "1.1.85", InstallPlan: &wire.AgentInstallPlan{DownloadBytes: 100, DiskBytes: 200}}, {Name: "agy", Vendor: "antigravity", Installed: true, Version: "1.5.23"}, {Name: "grok", Vendor: "grok"}}, false), MachineScope{})
 	call := func(sid, method string, args map[string]any) wire.ActionToolResponse {
 		t.Helper()
@@ -35,24 +36,35 @@ func TestSessionAgentInstallTools(t *testing.T) {
 		for _, f := range collectDaemonFrames(dc) {
 			if f.Type == wire.TypeActionToolResponse {
 				var out wire.ActionToolResponse
-				if err := f.Decode(&out); err != nil {
-					t.Fatal(err)
-				}
+				mcpCheck.NoError(t, f.Decode(&out))
 				return out
 			}
 		}
 		t.Fatalf("no action response for %s", method)
 		return wire.ActionToolResponse{}
 	}
-	identity := call("s-attended", "identity", nil)
+	identity := call("s-attended", actionMethodIdentity, nil)
 	var id map[string]any
-	if err := json.Unmarshal(identity.Data, &id); err != nil || id["canInstallAgents"] != true {
-		t.Fatalf("identity: %+v %v", identity, err)
+	mcpCheck.True(t, json.Unmarshal(identity.Data, &id) == nil && id["canInstallAgents"] == true, "identity", identity)
+	a.registerPluginTool("fixture", installedMCPTool{Tool: sessiontools.Tool{Name: "kite_plugin_probe"}, call: func(context.Context, ext.ToolCall) (ext.ToolResult, error) {
+		t.Fatal("bare plugin name was dispatched")
+		return nil, nil
+	}})
+	for _, tc := range []struct{ name, message, detail string }{
+		{"identity", "unknown_tool", ""}, {"no_such_probe", "unknown_tool", ""}, {"plugin_probe", "unknown_tool", ""},
+		{"confirm_storage_cleanup", "unknown_tool", ""},
+		{"kite_confirm_storage_cleanup", "storage_confirm_requires_user", `{"error":"storage_confirm_requires_user"}`},
+		{"memory_write", "mcp.tool_renamed: use kite_write_memory", ""},
+		{"lumenlan.kite.confirm_storage_cleanup", "mcp.tool_renamed: use kite_confirm_storage_cleanup", ""},
+	} {
+		code, _, _ := strings.Cut(tc.message, ":")
+		reply := call("s-attended", tc.name, nil)
+		if reply.Status != wire.ActionToolStatusError || reply.ErrorCode != code || reply.Message != tc.message || string(reply.Detail) != tc.detail || reply.SessionID != "s-attended" || reply.ReqID != "req-"+tc.name {
+			t.Errorf("%s: %+v", tc.name, reply)
+		}
 	}
 	list := call("s-attended", sessiontools.ListAgentInstalls, map[string]any{"machineId": "m1"})
-	if list.Status != wire.ActionToolStatusOK {
-		t.Fatalf("list: %+v", list)
-	}
+	mcpCheck.Equal(t, wire.ActionToolStatusOK, list.Status, "list", list)
 	type installItem struct {
 		Agent, State, Source, InstalledVersion string
 		Installable                            bool
@@ -203,12 +215,8 @@ func TestSessionAgentInstallTools(t *testing.T) {
 	sections := map[string]string{}
 	var daemonCatalog struct{ Tools []sessiontools.Tool }
 	raw, err := contracts.Snapshots.ReadFile("mcp-tools-daemon.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(raw, &daemonCatalog); err != nil {
-		t.Fatal(err)
-	}
+	mcpCheck.NoError(t, err)
+	mcpCheck.NoError(t, json.Unmarshal(raw, &daemonCatalog))
 	skillSections := map[string]string{"criticalRules": strings.Join(sessiontools.KiteSkill().CriticalRules, "\n")}
 	for _, section := range sessiontools.KiteSkill().Sections {
 		sections[section.ID] = section.Body
@@ -229,13 +237,31 @@ func TestSessionAgentInstallTools(t *testing.T) {
 			return out
 		}
 		entries := map[relaytest.SkillEntry]map[string]bool{"conversation": names(daemonCatalog.Tools)}
+		const attachmentSection = "attachments"
+		attachmentArgs := map[string]any{"section": attachmentSection}
+		checkAttachment := func(entry relaytest.SkillEntry, skill sessiontools.ProductSkill, want string, available map[string]bool) {
+			mcpCheck.Equal(t, []sessiontools.SkillSection{{ID: attachmentSection, Title: "附件", Body: want}}, skill.Sections, entry)
+			relaytest.CheckSkillToolsPerEntry(t, map[string]string{attachmentSection: skill.Sections[0].Title + "\n" + skill.Sections[0].Body},
+				map[relaytest.SkillEntry]map[string]bool{entry: available}, nil, nil, nil)
+		}
+		local := call("s-attended", sessiontools.GetSkill, attachmentArgs)
+		var skill sessiontools.ProductSkill
+		mcpCheck.True(t, local.Status == wire.ActionToolStatusOK && json.Unmarshal(local.Data, &skill) == nil, local)
+		checkAttachment("conversation", skill, sections[attachmentSection], entries["conversation"])
+
+		team, teamRouter := newEnrollApp()
+		team.caps.TeamPolicy = true
+		for entry, client := range map[relaytest.SkillEntry]relaytest.Client{"user": relaytestHTTP(teamRouter, "alice"), "agent": relaytestHTTP(router, token)} {
+			mcpCheck.True(t, client.Tool(t, sessiontools.GetSkill, attachmentArgs, &skill), entry)
+			tools, _ := relaytest.ListMCPTools(t, client, func(*http.Request) {})
+			checkAttachment(entry, skill, agenttext.T(agenttext.ZH, "runtime.skill.attachments_http", nil), names(tools))
+		}
+		delete(skillSections, attachmentSection)
 		for entry, bearer := range map[relaytest.SkillEntry]string{"user": "alice", "agent": token} {
 			tools, _ := relaytest.ListMCPTools(t, router, func(req *http.Request) { req.Header.Set("Authorization", "Bearer "+bearer) })
 			entries[entry] = names(tools)
 			for _, tool := range sessiontools.BotTools() {
-				if !entries[entry][tool.Name] {
-					t.Errorf("%s omits %s", entry, tool.Name)
-				}
+				mcpCheck.True(t, entries[entry][tool.Name], entry, "omits", tool.Name)
 			}
 			mcpCheck.ElementsMatch(t, []string{"kite_get_mcp_binding_link", "kite_get_mcp_limits", "kite_preview_mcp_limits_change"},
 				relaytest.SkillToolEntryExceptions[entry]["mcp-services"])

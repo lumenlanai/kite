@@ -149,8 +149,8 @@ func TestEditionTextOverlayReachesToolsAndInstructions(t *testing.T) {
 		}
 		mcp := relaytestHTTP(router, token)
 		init := mcp.Request(http.MethodPost, "/v1/mcp", gin.H{"jsonrpc": "2.0", "id": 1, "method": "initialize"})
-		if init.Code != http.StatusOK || !strings.Contains(init.Body.String(), wantInit) {
-			t.Errorf("overlay=%v initialize did not include %q", install, wantInit)
+		if body := init.Body.String(); init.Code != http.StatusOK || strings.Count(body, wantInit) != 1 || strings.Contains(body, "expires in") || strings.Contains(body, "v0.34.0") {
+			t.Errorf("overlay=%v unexpected initialize for suffix %q: %s", install, wantInit, body)
 		}
 		var skill sessiontools.ProductSkill
 		if !mcp.Tool(t, sessiontools.GetSkill, gin.H{"section": "mixed_criteria"}, &skill) ||

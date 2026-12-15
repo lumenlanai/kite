@@ -492,9 +492,8 @@ type mcpServerCommand struct {
 	envVars []string
 }
 
-// Read-only tools are allowed individually under both service-name forms.
+// Read-only tools are allowed individually by their canonical display names.
 // Mutation and the generic call_tool entry always use the client's permission flow.
-// Old display forms expire with sessiontools.LegacyFormsRemoveIn.
 var autoAllowedToolNames = []string{
 	"get_decision", "list_decisions", "list_member_events", "get_dispatch_policy",
 	"list_releases", "get_release_gates", "get_release_status", "find_action",
@@ -506,8 +505,6 @@ var kiteAutoAllowedTools = func() []string {
 	out := make([]string, 0, len(autoAllowedToolNames))
 	for _, name := range autoAllowedToolNames {
 		out = append(out, sessiontools.DisplayName(name))
-		// Compatibility expires with sessiontools.LegacyFormsRemoveIn.
-		out = append(out, "mcp__lumenlan-kite__"+name)
 	}
 	return append(out, "mcp__lumenlan__search_tools", "mcp__lumenlan__load_tools", "mcp__lumenlan__get_skill")
 }()

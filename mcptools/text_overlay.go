@@ -79,39 +79,54 @@ func (o TextOverlay) Text(s string) string {
 func (o TextOverlay) Tool(t Tool) Tool {
 	if o.static != nil {
 		t.Description = o.Text(t.Description)
-		t.InputSchema = o.schemaDescriptions(t.InputSchema)
+		t.InputSchema = schemaDescriptions(t.InputSchema, o.Text)
 	}
 	return t
 }
 
-func (o TextOverlay) schemaDescriptions(schema map[string]any) map[string]any {
+func schemaDescriptions(schema map[string]any, rewrite func(string) string) map[string]any {
 	out := maps.Clone(schema)
 	for key, value := range schema {
-		if key == "description" {
-			if description, ok := value.(string); ok {
-				out[key] = o.Text(description)
+		if rewrite != nil {
+			switch key {
+			case "description":
+				if description, ok := value.(string); ok {
+					out[key] = rewrite(description)
+					continue
+				}
+			case "properties", "patternProperties", "$defs", "definitions", "dependentSchemas":
+				if members, ok := value.(map[string]any); ok {
+					cloned := maps.Clone(members)
+					for name, child := range members {
+						cloned[name] = schemaValue(child, rewrite)
+					}
+					out[key] = cloned
+					continue
+				}
+			case "default", "const", "enum", "example", "examples":
+				out[key] = schemaValue(value, nil)
 				continue
 			}
 		}
-		out[key] = o.schemaValue(value)
+		out[key] = schemaValue(value, rewrite)
 	}
 	return out
 }
 
-func (o TextOverlay) schemaValue(value any) any {
+func schemaValue(value any, rewrite func(string) string) any {
 	switch value := value.(type) {
 	case map[string]any:
-		return o.schemaDescriptions(value)
+		return schemaDescriptions(value, rewrite)
 	case []any:
 		out := slices.Clone(value)
 		for i, item := range value {
-			out[i] = o.schemaValue(item)
+			out[i] = schemaValue(item, rewrite)
 		}
 		return out
 	case []map[string]any:
 		out := slices.Clone(value)
 		for i, item := range value {
-			out[i] = o.schemaDescriptions(item)
+			out[i] = schemaDescriptions(item, rewrite)
 		}
 		return out
 	default:

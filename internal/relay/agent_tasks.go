@@ -14,6 +14,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/digest"
 	"github.com/lumenlanai/kite/kit/ids"
 	"github.com/lumenlanai/kite/kit/jsonx"
@@ -405,7 +406,7 @@ func (a *App) composeHandoffBrief(t AgentTask, prev *Session, successor string, 
 	if prev != nil {
 		fmt.Fprintf(&b, "前任主持的对话是对话 %s（%s · %s · %s）。", prev.ID, prev.Agent, a.machineLabelFor(prev.MachineID), prev.Workspace)
 	}
-	b.WriteString("这份说明代替了前任的全部上下文：需要细节时用 read_session_content / read_session_screen 去读前任或某个成员，只取需要的那一段。\n")
+	b.WriteString(agenttext.T(agenttext.ZH, "runtime.handoff.prior_context", nil))
 	if s := strings.TrimSpace(spec.Summary); s != "" {
 		b.WriteString("\n## 前任写的交接说明\n")
 		b.WriteString(s)
@@ -439,7 +440,7 @@ func (a *App) composeHandoffBrief(t AgentTask, prev *Session, successor string, 
 		b.WriteString(note)
 		b.WriteString("\n")
 	}
-	b.WriteString("\n接下来：先核对上面各对话的状态（list_sessions；wait_events 会把它们的进展送到你这里），再接着推进。需要用户拍板时用 request_review。")
+	b.WriteString(agenttext.T(agenttext.ZH, "runtime.handoff.next", nil))
 	out := b.String()
 	if len(out) > handoffBriefMaxBytes {
 		out = out[:handoffBriefMaxBytes]
@@ -641,7 +642,7 @@ func (a *App) askMainToHandoff(ctx context.Context, owner string, spec handoffSp
 	var b strings.Builder
 	b.WriteString("【云鸢 · 用户请你交接主持职责】用户在网页上确认了：这个任务换一个对话来主持，免得你的上下文继续变长。请做完手上这一轮之后：\n")
 	b.WriteString("1. 写一份交接说明，写给一个完全不了解前情的接手者：任务目标、已经定下的决定、目前进展、还没解决的事、每个成员在做什么、下一步建议。具体、可执行，不要贴大段日志。\n")
-	fmt.Fprintf(&b, "2. 调用 handoff_task，requestId 填 \"%s\"，summary 填这份交接说明。用户已经确认过这次交接，不需要再问。\n", req.ID)
+	b.WriteString(agenttext.T(agenttext.ZH, "runtime.handoff.confirmed_call", agenttext.P{"requestId": req.ID}))
 	if spec.Successor == "" {
 		b.WriteString("接手的是一个新开的对话（同一台机器、同一目录、同一智能体）。")
 	} else {

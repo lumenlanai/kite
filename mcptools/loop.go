@@ -38,7 +38,7 @@ const (
 	EndAction = "kite_end_action"
 )
 
-// 会话内本地 MCP 经 wire.ActionToolRequest 转发时用的方法名（与工具名一一对应，去掉 kite_ 前缀）。
+// 会话内本地 MCP 经 wire.ActionToolRequest 转发时用的方法名（与工具正名一一对应）。
 const (
 	MethodReadReviewImage  = "kite_read_review_image"
 	MethodGetDecision      = "kite_get_decision"

@@ -295,7 +295,7 @@ func (h hubLocal) Call(ctx context.Context, name string, args json.RawMessage) j
 	var envelope struct {
 		Result json.RawMessage `json:"result"`
 	}
-	_ = json.Unmarshal(withRenamedToolMeta(resp, name), &envelope)
+	_ = json.Unmarshal(resp, &envelope)
 	return envelope.Result
 }
 
@@ -388,6 +388,9 @@ func mcpBaseInstructions(profile string) string {
 	case wire.ToolProfileMemory:
 		instructions = mcpMemoryProfileInstructions
 	}
+	instructions = sessiontools.QualifyText(instructions,
+		toolMemoryOverview, toolMemorySearch, toolMemoryWrite, toolMemoryUpdate,
+		toolMemoryForget, toolListMachines, toolRemoteShell, toolRemoteAgent)
 	return instructions + " " + sessiontools.KiteSkillInstructions()
 }
 
@@ -862,23 +865,42 @@ func (s *mcpServer) toolsListResult(ctx context.Context) map[string]any {
 	return s.fullToolsListResult(ctx)
 }
 func (s *mcpServer) fullToolsListResult(ctx context.Context) map[string]any {
+	qualifyCore := func(tools []mcpTool) []mcpTool {
+		if s.plugins == nil || len(s.plugins.tools) == 0 {
+			return qualifyLocalTools(tools)
+		}
+		// Some profiles include tools registered alongside the core memory tools.
+		var core []mcpTool
+		var indices []int
+		for i, tool := range tools {
+			if !s.plugins.localToolOffered(tool.Name) {
+				core = append(core, tool)
+				indices = append(indices, i)
+			}
+		}
+		out := slices.Clone(tools)
+		for i, tool := range qualifyLocalTools(core) {
+			out[indices[i]] = tool
+		}
+		return out
+	}
 	// 领队档：一条一次性调用绑上来的连接，只看得见查询工具。
 	// 它没有会话，也就没有会话作用域的那一套；机群清单不必再往描述里塞——
 	// list_machines 本身就是那份清单，要用时问一句即可。
 	switch mcpToolProfileFrom(ctx) {
 	case wire.ToolProfileLead:
-		return s.localToolListResult(s.leadProfileTools())
+		return s.localToolListResult(qualifyCore(s.leadProfileTools()))
 	case wire.ToolProfileMemory:
 		// 记忆档：整理记忆那次一次性调用看得见的三层工具。
-		return s.localToolListResult(s.memoryProfileTools())
+		return s.localToolListResult(qualifyCore(s.memoryProfileTools()))
 	case wire.ToolProfileWorker:
 		// 执行体档：提问通道 + 干活前要知道的只读事实，不含派活。
-		return s.localToolListResult(append(s.workerProfileTools(), s.serviceTools(ctx, true)...))
+		return s.localToolListResult(append(qualifyCore(s.workerProfileTools()), s.serviceTools(ctx, true)...))
 	case wire.ToolProfileBot:
 		if link, ok := s.del.(*RelayLink); ok && !link.botsCap.Load() {
 			return s.localToolListResult([]mcpTool{})
 		}
-		return s.localToolListResult(append(s.botProfileTools(), s.serviceToolsForHubAsTools(ctx)...))
+		return s.localToolListResult(append(qualifyCore(s.botProfileTools()), s.serviceToolsForHubAsTools(ctx)...))
 	}
 	// 🔴 记忆三层那几件**不按角色分权**：
 	// 用户自己开的会话同样要拿得到——「让智能体整理一下」开出来的正是这样一个会话，
@@ -951,6 +973,7 @@ func (s *mcpServer) fullToolsListResult(ctx context.Context) map[string]any {
 	if s.dshAskAvailable(ctx) {
 		tools = append(tools, dshAskTool())
 	}
+	tools = qualifyCore(tools)
 	// 插件按连接决定列不列的本地工具（密钥请求：relay 开放了这项能力才列，hello.ack 回显 wire.CapSecretDelivery）。
 	tools = append(tools, s.plugins.listedTools(ctx, mcpToolProfileFrom(ctx), role)...)
 	tools = append(tools, s.serviceTools(ctx, role == wire.ActionRoleWorker)...)
@@ -977,6 +1000,47 @@ func (s *mcpServer) fullToolsListResult(ctx context.Context) map[string]any {
 	}
 	result["tools"] = append(local, s.conversationToolsFor(ctx, names)...)
 	return result
+}
+
+// Core references can point across profiles or to a capability-gated tool.
+var localDescriptionNames = sync.OnceValue(func() []string {
+	local := &mcpServer{}
+	var names []string
+	for _, defs := range [][]mcpTool{local.tools(), memoryLayerTools(), readinessMCPTools(),
+		local.leadProfileTools(), local.workerProfileTools(), local.botProfileTools(),
+		actionToolsForRole(wire.ActionRoleOrchestrator, nil), atMCPTools(), {dshAskTool()},
+	} {
+		for _, tool := range defs {
+			names = append(names, tool.Name)
+		}
+	}
+	for _, defs := range [][]sessiontools.Tool{
+		sessiontools.AgentTools(), sessiontools.SSHServerTools(), sessiontools.DossierTools(),
+		localLoopTools(), sessiontools.RestartTools(), sessiontools.MachineUpdateTools(),
+		sessiontools.AgentInstallTools(), sessiontools.AdminRunTools(), sessiontools.MachineEnrollTools(),
+		sessiontools.CustomAgentTools(), sessiontools.SecretTools(false), sessiontools.ReleaseTools(),
+		sessiontools.GroupTools(), sessiontools.PlanTools(), sessiontools.BotTools(),
+	} {
+		for _, tool := range defs {
+			names = append(names, tool.Name)
+		}
+	}
+	return names
+})
+
+func qualifyLocalTools(tools []mcpTool) []mcpTool {
+	out := slices.Clone(tools)
+	definitions := make([]sessiontools.Tool, len(tools))
+	names := slices.Clone(localDescriptionNames())
+	for i, tool := range tools {
+		definitions[i] = sessiontools.Tool{Name: tool.Name, Description: tool.Description, InputSchema: tool.InputSchema}
+		names = append(names, tool.Name)
+	}
+	for i, tool := range sessiontools.QualifyToolDescriptions(definitions, names) {
+		out[i].Description = tool.Description
+		out[i].InputSchema = tool.InputSchema
+	}
+	return out
 }
 
 func (s *mcpServer) localToolListResult(tools []mcpTool) map[string]any {
@@ -1555,18 +1619,13 @@ func renderFleetManifest(machines []wire.RemoteMachineInfo) string {
 		}
 		b.WriteString("）")
 	}
-	b.WriteString("\n（清单随连接刷新；也可随时用 list_machines 实时查询。）")
+	b.WriteString(agenttext.T(agenttext.ZH, "runtime.fleet.refresh_note", nil))
 	return b.String()
 }
 
 // handleToolsCall 解出 tools/call 参数、按名路由到对应跨机委派、把结果格式化成 MCP tool result。
 func (s *mcpServer) handleToolsCall(ctx context.Context, req rpcRequest) ([]byte, bool) {
-	resp, ok := s.handleLocalArgumentCall(ctx, req)
-	var p toolCallParams
-	if json.Unmarshal(req.Params, &p) == nil {
-		resp = withRenamedToolMeta(resp, p.Name)
-	}
-	return resp, ok
+	return s.handleLocalArgumentCall(ctx, req)
 }
 
 func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) ([]byte, bool) {
@@ -1589,8 +1648,7 @@ func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) 
 			return s.encode(req.ID, hub.ToolsCall(ctx, hubLocal{s}, p.Name, p.Arguments), nil)
 		}
 	}
-	// Normalize before every profile/role gate: canonical names pass, the dotted legacy form
-	// resolves to the same tool, and the retired `kite_*` spelling is refused with its new name.
+	// Normalize before profile and role gates. Renamed tools return their canonical replacement.
 	var normalizeErr error
 	var renames sessiontools.ToolRenames
 	if s.plugins != nil {
@@ -1604,6 +1662,9 @@ func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) 
 			result.StructuredContent = map[string]any{"code": sessiontools.ErrToolRenamed, "use": renamed.Use}
 		}
 		return s.encode(req.ID, result, nil)
+	}
+	if p.Name == "kite_confirm_storage_cleanup" {
+		return s.encode(req.ID, textResult("storage_confirm_requires_user", true), nil)
 	}
 	// ⑥ MCP 参数守卫：参数里带了交给会话的值（任一变形）就不发出——任何工具都一样，
 	// 智能体把值写进 remote_shell 的命令、记忆或报告，值就离开了这台电脑。
@@ -2885,30 +2946,4 @@ func (s *mcpServer) localSessionCaps(ctx context.Context) localSessionCapabiliti
 }
 func (s *mcpServer) localRestartToolsAllowed(ctx context.Context) bool {
 	return s.localSessionCaps(ctx).canRestart
-}
-
-func withRenamedToolMeta(raw []byte, called string) []byte {
-	canonical, form := sessiontools.Resolve(called)
-	if form != sessiontools.FormLegacyBare {
-		return raw
-	}
-	var envelope map[string]any
-	if json.Unmarshal(raw, &envelope) != nil {
-		return raw
-	}
-	result, ok := envelope["result"].(map[string]any)
-	if !ok {
-		return raw
-	}
-	meta, _ := result["_meta"].(map[string]any)
-	if meta == nil {
-		meta = map[string]any{}
-	}
-	meta["lumenlan/renamedTo"] = canonical
-	result["_meta"] = meta
-	encoded, err := json.Marshal(envelope)
-	if err != nil {
-		return raw
-	}
-	return encoded
 }

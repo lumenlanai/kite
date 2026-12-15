@@ -18,29 +18,37 @@ func TestToolNameFormsResolveToCanonical(t *testing.T) {
 		t.Fatal("review image tool registry or method missing")
 	}
 
-	if got, form := sessiontools.Resolve("kite_read_review_image"); got != sessiontools.ReadReviewImage || form != sessiontools.FormCanonical {
-		t.Fatalf("review image name %s %v", got, form)
-	}
+	extra := sessiontools.ToolRenames{"plugin_old": "plugin_new"}
 	for _, tc := range []struct {
-		in, canonical string
-		form          sessiontools.NameForm
+		in, name, message string
+		form              sessiontools.NameForm
 	}{
-		{"kite_list_sessions", "kite_list_sessions", sessiontools.FormCanonical},
-		{"list_sessions", "kite_list_sessions", sessiontools.FormLegacyBare},
-		{"lumenlan.kite.list_sessions", "kite_list_sessions", sessiontools.FormLegacyKite},
-		{"kite_remote_shell", "kite_run_remote_shell", sessiontools.FormLegacyKite},
-		{"kite_get_review", "kite_get_decision", sessiontools.FormLegacyKite},
+		{"kite_list_sessions", sessiontools.List, "", sessiontools.FormCanonical},
+		{"kite_read_review_image", sessiontools.ReadReviewImage, "", sessiontools.FormCanonical},
+		{"list_sessions", "", "unknown_tool", sessiontools.FormUnknown},
+		{"no_such_probe", "", "unknown_tool", sessiontools.FormUnknown}, {"", "", "unknown_tool", sessiontools.FormUnknown},
+		{"lumenlan.kite.list_sessions", sessiontools.List, "mcp.tool_renamed: use kite_list_sessions", sessiontools.FormLegacyKite},
+		{"kite_remote_shell", "kite_run_remote_shell", "mcp.tool_renamed: use kite_run_remote_shell", sessiontools.FormLegacyKite},
+		{"kite_get_review", "kite_get_decision", "mcp.tool_renamed: use kite_get_decision", sessiontools.FormLegacyKite},
+		{"memory_write", sessiontools.MemoryWrite, "mcp.tool_renamed: use kite_write_memory", sessiontools.FormLegacyKite},
 	} {
-		got, form := sessiontools.Resolve(tc.in)
-		if got != tc.canonical || form != tc.form {
+		if got, form := sessiontools.Resolve(tc.in); got != tc.name || form != tc.form {
 			t.Errorf("Resolve(%q)=(%q,%v)", tc.in, got, form)
 		}
-	}
-	for _, in := range []string{"kite_list_sessions", "list_sessions"} {
-		got, err := sessiontools.NormalizeCall(in)
-		if err != nil || got != sessiontools.List {
-			t.Fatalf("%s: %s %v", in, got, err)
+		for _, normalize := range []func(string) (string, error){sessiontools.NormalizeCall, extra.NormalizeCall} {
+			got, err := normalize(tc.in)
+			if tc.message == "" && (got != tc.name || err != nil) || tc.message != "" && (got != "" || err == nil || err.Error() != tc.message) {
+				t.Errorf("NormalizeCall(%q)=(%q,%v)", tc.in, got, err)
+			}
 		}
+	}
+	var renamed *sessiontools.RenamedToolError
+	if got, err := extra.NormalizeCall("plugin_old"); got != "" || !errors.As(err, &renamed) || renamed.Use != "kite_plugin_new" {
+		t.Fatalf("plugin rename: %q %v", got, err)
+	}
+	if sessiontools.Canonical("list_sessions") != sessiontools.List || sessiontools.DisplayName("list_sessions") != "mcp__lumenlan__kite_list_sessions" ||
+		sessiontools.Canonical("") != "" || sessiontools.DisplayName("") != "mcp__lumenlan__" {
+		t.Fatal("internal name construction changed")
 	}
 }
 func TestLegacyKiteNamesRejectedWithReplacement(t *testing.T) {
