@@ -1,8 +1,10 @@
 // 对话页要向会话所在那台电脑取的三样东西：自会话开始以来的工作目录改动、某个文件相对基线的差异、
 // 一次编辑本身的差异。都走会话自己的通道（relay 按会话认主人、查权限），网页拿不到的就如实说拿不到，不估算。
 import { kite } from './ws'
+import { config } from './config'
+import { accessToken } from '@lumenlanai/kite-web/auth'
 import type { WorkdirChanges } from '../components/chat/chatTypes'
-import type { ConvSubtaskProcess, SessionChangesResponse, SessionFileDiffResponse } from '../wire/events'
+import type { ConvBodyRef, ConvSubtaskProcess, SessionChangesResponse, SessionFileDiffResponse } from '../wire/events'
 
 function reqId(): string {
   return globalThis.crypto?.randomUUID?.() ?? `cd_${Date.now()}_${Math.round(Math.random() * 1e9)}`
@@ -45,8 +47,31 @@ export async function loadSessionFileDiff(sessionId: string, path: string): Prom
   return r.diff ?? ''
 }
 
-/** 一次编辑本身的差异原文：取自智能体自己的编辑记录；记录里没有的如实失败。 */
-export async function loadEditDiff(sessionId: string, actionId: string, index: number): Promise<string> {
+/** 完整输出一页的字节数（与服务端分页一致）。 */
+export const CONV_BODY_PAGE = 64 * 1024
+
+/** 读一段完整输出（GET /v1/sessions/:id/conv-blobs/:blobId）：offset 起最多 limit 字节；没有 nextOffset 就是读到底了。 */
+export async function readConvBody(sessionId: string, blobId: string, offset = 0, limit = CONV_BODY_PAGE): Promise<{ content: string; nextOffset?: number }> {
+  const token = await accessToken()
+  const resp = await fetch(`${config.apiBase}/sessions/${encodeURIComponent(sessionId)}/conv-blobs/${encodeURIComponent(blobId)}?offset=${offset}&limit=${limit}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  })
+  if (!resp.ok) throw new Error('body_unavailable')
+  const data = (await resp.json()) as { content?: string; nextOffset?: number }
+  return { content: data.content ?? '', nextOffset: data.nextOffset || undefined }
+}
+
+/** 一次编辑本身的差异原文：带引用就按引用分页读全文；没有引用取自智能体自己的编辑记录，记录里没有的如实失败。 */
+export async function loadEditDiff(sessionId: string, actionId: string, index: number, ref?: ConvBodyRef): Promise<string> {
+  if (ref) {
+    let out = ''
+    for (let at: number | undefined = 0; at !== undefined; ) {
+      const page = await readConvBody(sessionId, ref.id, at)
+      out += page.content
+      at = page.nextOffset !== undefined && page.nextOffset > at ? page.nextOffset : undefined
+    }
+    return out
+  }
   const r = await kite.requestConvEdit(sessionId, actionId, index)
   if (!r.ok || r.patch === undefined) throw new Error('diff_unavailable')
   return r.patch

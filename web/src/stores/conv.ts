@@ -99,6 +99,10 @@ export interface ConvEntry {
   record: ConvRecordMeta | null
   /** relay 答过「对话还在启动」：这时没有快照也不算失败，等阶段离开启动中再取（ensureLoaded）。 */
   starting?: boolean
+  /** 最近一次最新一窗是从库里读的：之后电脑上的尾巴按 id + 版本并进来，纪元不符 / 版本跳号只重取尾巴。 */
+  stored: boolean
+  /** 库里这一页读到的位置：库里 seq 不大于它的条目不会被尾巴的清理删掉。 */
+  storedThrough: number
   /** 记录还在整理时已自动重取了几次（到 RECORD_RETRY_DELAYS_MS 的长度就不再自动取，界面给「重试」）。 */
   recordTries: number
 }
@@ -115,6 +119,8 @@ export interface SnapshotWindow {
   /** 增量：本地已有这个纪元、这个版本之前的内容，只要此后变过的条目（与 beforeSeq 互斥）。 */
   epoch?: string
   sinceRev?: number
+  /** 只要电脑上的尾巴：当前轮、进行中层、还没入库的条目与开着的卡。 */
+  tail?: boolean
   /** 应答里附带导航索引。 */
   index?: boolean
   /** 只要索引，不要条目窗口。 */
@@ -130,7 +136,7 @@ export interface ConvTransport {
   requestSnapshot(sessionId: string, requestId: string, window?: SnapshotWindow): void
 }
 
-type ReqKind = 'latest' | 'jump' | 'older' | 'newer' | 'index'
+type ReqKind = 'latest' | 'jump' | 'older' | 'newer' | 'index' | 'tail' | 'fill'
 interface Pending {
   kind: ReqKind
   tries: number
@@ -179,14 +185,19 @@ function emptyEntry(): ConvEntry {
     record: null,
     recordTries: 0,
     starting: false,
+    stored: false,
+    storedThrough: 0,
   }
 }
 
-/** 把一批条目并进已有的（按 id 去重、同 id 以新的为准），结果按 seq 升序。 */
+/** 同一条目只接受版本不小于已有的那一份（没有 ver 的按 0）。 */
+const newerOrSame = (next: ConvItem, have: ConvItem | undefined) => !have || (next.ver ?? 0) >= (have.ver ?? 0)
+
+/** 把一批条目并进已有的（按 id 去重、同 id 以版本不小的为准），结果按 seq 升序。 */
 function mergeItems(base: readonly ConvItem[], incoming: readonly ConvItem[]): ConvItem[] {
   const byId = new Map<string, ConvItem>()
   for (const it of base) byId.set(it.id, it)
-  for (const it of incoming) byId.set(it.id, it)
+  for (const it of incoming) if (newerOrSame(it, byId.get(it.id))) byId.set(it.id, it)
   return [...byId.values()].sort((a, b) => a.seq - b.seq)
 }
 
@@ -197,12 +208,13 @@ function compactingPatch(d: ConvDelta): { compacting?: ConvCompacting | null } {
 
 /** 变化帧应用到条目表：upsert 按 id 换掉或插入，retract 删掉；live / compacting 只换进行中层 / 压缩状态、不动条目。 */
 function applyDelta(items: readonly ConvItem[], d: ConvDelta): ConvItem[] {
-  if (d.op === 'live' || d.op === 'compacting') return items as ConvItem[]
+  if (d.op === 'live' || d.op === 'compacting' || d.op === 'hide' || d.op === 'stored') return items as ConvItem[]
   if (d.op === 'retract') return items.filter((x) => x.id !== d.id)
   const it = d.item
   if (!it) return items as ConvItem[]
   const at = items.findIndex((x) => x.id === it.id)
   if (at >= 0) {
+    if (!newerOrSame(it, items[at])) return items as ConvItem[]
     const next = items.slice()
     next[at] = it
     // seq 一般不变；变了就重排，保证升序。
@@ -333,7 +345,7 @@ export const useConvStore = defineStore('conv', () => {
 
   function rank(key: string, p: Pending): number {
     if (p.kind === 'latest') return 0
-    if (p.kind === 'jump') return 1
+    if (p.kind === 'jump' || p.kind === 'tail' || p.kind === 'fill') return 1
     if (p.kind === 'index') return 4
     const toward = (scrollDir.get(key) ?? 'up') === 'up' ? 'older' : 'newer'
     return p.kind === toward ? 2 : 3
@@ -380,7 +392,7 @@ export const useConvStore = defineStore('conv', () => {
       case 'latest': {
         // 本地已有这个纪元的内容（上次浏览器里存下的，或断线前看到的）：只要此后变过的，不整窗重取。
         // 整窗替换（回到最新）与离开尾部的缓存不发增量：增量只描述尾部，并不进离开尾部的缓存。
-        since = !p.replace && !e.detached && e.hydrated && !!e.epoch
+        since = !p.replace && !e.detached && !e.stored && e.hydrated && !!e.epoch
         const w: SnapshotWindow = since ? { epoch: e.epoch, sinceRev: e.rev } : { limit: FIRST_PAINT_LIMIT }
         if (since && wantIndex(e, p)) {
           w.index = true
@@ -397,6 +409,12 @@ export const useConvStore = defineStore('conv', () => {
         break
       case 'jump':
         window = { aroundSeq: p.seq!, limit: JUMP_LIMIT }
+        break
+      case 'tail':
+        window = { tail: true }
+        break
+      case 'fill':
+        window = { afterSeq: e.storedThrough, limit: PAGE }
         break
       case 'index': {
         const last = e.nav?.entries[e.nav.entries.length - 1]?.seq ?? 0
@@ -438,6 +456,11 @@ export const useConvStore = defineStore('conv', () => {
         break
       case 'index':
         break
+      case 'tail':
+      case 'fill':
+        // 尾巴取不到（电脑离线、对话已结束）不影响库里读出的内容。
+        syncing.delete(key)
+        break
     }
   }
 
@@ -457,6 +480,12 @@ export const useConvStore = defineStore('conv', () => {
     const f = inflight.get(key)!
     clearTimeout(f.timer)
     inflight.delete(key)
+    if (f.kind === 'tail' || f.kind === 'fill') {
+      // 尾巴被拒（电脑离线、对话已结束、限流）：库里读出的内容照旧显示，不落状态、不重发。
+      syncing.delete(key)
+      pump(key)
+      return
+    }
     if (d.reason === CONV_SNAPSHOT_DENIED_SESSION_STARTING) {
       // 对话还在启动：不计重试、不落失败；记下「启动中」，阶段离开启动中时由 ensureLoaded 再取。
       syncing.delete(key)
@@ -764,10 +793,10 @@ export const useConvStore = defineStore('conv', () => {
     const buf = buffers.get(sessionId)
     buffers.delete(sessionId)
     if (!buf) return
-    for (const d of buf.sort((a, b) => a.rev - b.rev)) {
+    for (const d of buf.sort((a, b) => (a.rev ?? 0) - (b.rev ?? 0))) {
       const r = applyOne(sessionId, d)
       if (r === 'gap') {
-        requestSnapshot(sessionId)
+        refetchLive(sessionId)
         return
       }
     }
@@ -843,7 +872,11 @@ export const useConvStore = defineStore('conv', () => {
     try {
       if (snap.support) settleNavSupport(key, snap.support)
       if (snap.index && hasNav(snap.support)) applyIndex(key, snap.index)
+      // 电脑发来的尾巴（主动发来的与自己要的）不走最新一窗的整窗逻辑。
+      if (snap.tail || kind === 'tail') return onTail(key, snap)
       switch (kind) {
+        case 'fill':
+          return onFill(key, snap)
         case 'older':
           return onOlder(key, snap)
         case 'newer':
@@ -853,7 +886,10 @@ export const useConvStore = defineStore('conv', () => {
         case 'index':
           return
         default: {
+          // 库里读出的首屏：先记下读到哪（缓冲里补上的直播按走库的规则处理），对话在进行时再向电脑要尾巴。
+          if (!snap.delta) patch(key, { stored: !!snap.stored, storedThrough: snap.stored ? (snap.storedThrough ?? 0) : 0 })
           onLatest(key, snap, raw, f && f.requestId === snap.requestId ? f : undefined)
+          if (snap.stored && !isRecordKey(key)) requestTail(key)
           const current = entries[key]
           const firstIndex: Pending = { kind: 'index', tries: 1, full: true }
           if (!snap.delta && current && wantIndex(current, firstIndex)) enqueue(key, firstIndex)
@@ -862,6 +898,68 @@ export const useConvStore = defineStore('conv', () => {
     } finally {
       pump(key)
     }
+  }
+
+  /** 向电脑要尾巴：当前轮、进行中层、还没入库的条目与开着的卡。尾巴回来之前的直播先缓冲。 */
+  function requestTail(key: string) {
+    const e = entries[key]
+    if (!e || e.watchers <= 0 || pending(key, 'tail')) return
+    syncing.add(key)
+    enqueue(key, { kind: 'tail', tries: 1 })
+  }
+
+  /** 直播出现缺口 / 纪元不符：走库的对话只重取尾巴，其余整窗重取。 */
+  function refetchLive(key: string) {
+    if (entries[key]?.stored) requestTail(key)
+    else requestSnapshot(key)
+  }
+
+  /** 尾巴并进库里读出的首屏：同一条目按 id + 版本取新；电脑上已不存在的未入库条目删掉；库里比首屏走得更远就补一页。 */
+  function onTail(key: string, snap: ConvSnapshot) {
+    const e = entries[key]!
+    syncing.delete(key)
+    if (!snap.tail) return
+    if (e.detached) {
+      tailStale.add(key)
+      return
+    }
+    // 库里的首屏还没到：尾巴先不落地，首屏回来后会再要一次。
+    if (!e.stored) return
+    const incoming = snap.items ?? []
+    const inTail = new Set(incoming.map((x) => x.id))
+    const through = snap.through ?? 0
+    const kept = e.items.filter((x) => x.seq <= Math.max(through, e.storedThrough) || inTail.has(x.id))
+    let items = mergeItems(kept, incoming)
+    if (snap.turn) items = mergeItems(items, [snap.turn])
+    patch(key, {
+      items,
+      epoch: snap.epoch,
+      rev: snap.rev,
+      lastSeq: Math.max(e.lastSeq, snap.lastSeq),
+      live: snap.live ?? null,
+      compacting: snap.compacting ?? null,
+      support: snap.support ?? e.support,
+      loadFailed: false,
+      unavailable: null,
+    })
+    flushBuffer(key)
+    if (through > e.storedThrough && !pending(key, 'fill')) enqueue(key, { kind: 'fill', tries: 1 })
+    evictFar(key)
+    persist(key)
+  }
+
+  /** 补库里首屏之后新入库的一页；没取完接着取。 */
+  function onFill(key: string, snap: ConvSnapshot) {
+    const e = entries[key]!
+    const got = snap.items ?? []
+    const last = got[got.length - 1]?.seq ?? e.storedThrough
+    patch(key, {
+      items: mergeItems(e.items, got),
+      storedThrough: snap.more ? last : Math.max(e.storedThrough, snap.storedThrough ?? 0, last),
+    })
+    if (snap.more) enqueue(key, { kind: 'fill', tries: 1 })
+    evictFar(key)
+    persist(key)
   }
 
   function onOlder(key: string, snap: ConvSnapshot) {
@@ -997,7 +1095,7 @@ export const useConvStore = defineStore('conv', () => {
     }
     // 要的是增量、回的是整窗（纪元换了、变化太多、服务端不支持增量）：整份替换，不和旧内容拼。
     // 已经被服务端快照对过的内容，同纪元下窗口之前的部分照留（用户往上翻加载过的更早页不能丢）；只有缓存里读出来的才整份换。
-    const sameEpoch = e.hydrated && e.epoch === snap.epoch && !(cacheOnly && f?.since && f.requestId === snap.requestId)
+    const sameEpoch = e.hydrated && (e.epoch === snap.epoch || (!!snap.stored && e.stored)) && !(cacheOnly && f?.since && f.requestId === snap.requestId)
     if (e.hydrated && e.epoch && e.epoch !== snap.epoch && e.nav) patch(key, { nav: null, navState: snap.index ? 'ready' : 'none' })
     let merged: ConvItem[]
     let olderSeq: number
@@ -1036,6 +1134,8 @@ export const useConvStore = defineStore('conv', () => {
   function applyOne(sessionId: string, d: ConvDelta): 'applied' | 'stale' | 'gap' | 'epoch' {
     const e = entries[sessionId]
     if (!e) return 'stale'
+    // hide / stored 不带纪元与版本，不走这里；没有版本的帧不参与连续性判断。
+    if (d.rev === undefined) return 'stale'
     if (e.epoch && d.epoch !== e.epoch) return 'epoch'
     if (d.rev <= e.rev) return 'stale'
     if (d.rev > e.rev + 1) return 'gap'
@@ -1074,15 +1174,35 @@ export const useConvStore = defineStore('conv', () => {
     }
   }
 
+  /** 隐藏一段 seq（回滚、分叉撤回的内容）：删掉区间内的条目；不带版本，不进连续性判断。 */
+  function applyHide(key: string, hides: { from: number; to: number }[]) {
+    const e = entries[key]
+    if (!e?.hydrated || !hides.length) return
+    const items = e.items.filter((x) => !hides.some((h) => x.seq >= h.from && x.seq <= h.to))
+    if (items.length === e.items.length) return
+    patch(key, { items })
+    persist(key)
+    scheduleIndex(key, true)
+  }
+
   function onEvent(d: ConvDelta) {
     const e = entries[d.sessionId]
     if (!e || e.watchers <= 0) return
+    if (d.op === 'hide') return applyHide(d.sessionId, d.hides ?? [])
+    // 首次整理完成：库里有了完整内容，重取最新一窗。
+    if (d.op === 'stored') return requestSnapshot(d.sessionId, { replace: true, withIndex: true })
     if (!e.hydrated || syncing.has(d.sessionId)) {
       // 快照还没回来：先缓冲，快照应用后按版本补上。
       bufferDelta(d.sessionId, d)
       return
     }
     const r = applyOne(d.sessionId, d)
+    if ((r === 'gap' || r === 'epoch') && e.stored && !e.detached) {
+      // 走库的对话：缺了几条 / 电脑上的投影换了纪元，都只重取尾巴，库里读出的内容不动。
+      bufferDelta(d.sessionId, d)
+      requestTail(d.sessionId)
+      return
+    }
     if (r === 'gap') {
       if (e.detached) {
         // 缓存不在尾部：不重取整窗，回尾时一律走整窗。
@@ -1092,7 +1212,7 @@ export const useConvStore = defineStore('conv', () => {
       }
       // 缺了几条：先缓冲后面的，重新取快照（取回前对话停在原地，不会错序）。
       bufferDelta(d.sessionId, d)
-      requestSnapshot(d.sessionId)
+      refetchLive(d.sessionId)
     } else if (r === 'epoch') {
       // 投影整体重建过：旧状态全丢，等新纪元的快照。
       buffers.delete(d.sessionId)

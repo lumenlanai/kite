@@ -46,7 +46,7 @@ function actionEntries(it: ConvItem, turn: number): ChatEntry[] {
     status: (it.state as Extract<ChatEntry, { kind: 'action' }>['status']) ?? 'unknown',
     awaitingApproval: it.awaitingApproval || undefined,
     subtask: it.subtask,
-    result: it.result ? { preview: it.result.preview ?? '', isError: !!it.result.isError, exitCode: it.result.exitCode } : undefined,
+    result: it.result ? { preview: it.result.preview ?? '', isError: !!it.result.isError, exitCode: it.result.exitCode, ...(it.result.ref ? { ref: it.result.ref } : {}) } : undefined,
   }
   const summary = { ...(it.summary ?? {}) }
   if (it.image?.path) summary.path = it.image.path
@@ -67,7 +67,7 @@ function actionEntries(it: ConvItem, turn: number): ChatEntry[] {
         id: it.id,
         summary,
         change: c ? { path: c.path, op: c.op, added: c.added, removed: c.removed, diffable: c.diffable } : undefined,
-        edit: c ? { actionId: it.id, index: 0 } : undefined,
+        edit: c ? { actionId: it.id, index: 0, ...(c.ref ? { ref: c.ref } : {}) } : undefined,
       },
     ]
   }
@@ -77,7 +77,7 @@ function actionEntries(it: ConvItem, turn: number): ChatEntry[] {
     id: `${it.id}#${index}`,
     summary: { ...summary, path: c.path },
     change: { path: c.path, op: c.op, added: c.added, removed: c.removed, diffable: c.diffable },
-    edit: { actionId: it.id, index },
+    edit: { actionId: it.id, index, ...(c.ref ? { ref: c.ref } : {}) },
   }))
 }
 

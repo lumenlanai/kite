@@ -30,7 +30,7 @@ import { useFleetStore } from '../../stores/fleet'
 import { useAgentKeyStore } from '../../stores/agentKey'
 import { currentAgentKeyWords } from '../../composables/useAgentKeyWords'
 import { useAgentKeyView } from '../../composables/useAgentKeyView'
-import type { ConvCommand, ConvSubtaskProcess, MachineKeyActionName, SessionMCPListing } from '../../wire/events'
+import type { ConvBodyRef, ConvCommand, ConvSubtaskProcess, MachineKeyActionName, SessionMCPListing } from '../../wire/events'
 import type { SubtaskQuery } from './ChatSubtaskDialog.vue'
 import { useDeliveriesStore } from '../../stores/deliveries'
 import { useSessionDraftsStore } from '../../stores/sessionDrafts'
@@ -970,7 +970,7 @@ async function refreshChanges() {
 // 一轮开始 / 结束时刷新（改动是那台电脑对比会话基线读出来的）；挂载时读一次。
 watch(() => `${sid.value}|${runningTurn.value?.id ?? ''}|${entries.value.filter((e) => e.kind === 'turn').length}`, () => void refreshChanges(), { immediate: true })
 const loadDiff = (path: string) => loadSessionFileDiff(sid.value, relToRoot(root.value, path))
-const loadEdit = (actionId: string, index: number) => loadEditDiff(sid.value, actionId, index)
+const loadEdit = (actionId: string, index: number, ref?: ConvBodyRef) => loadEditDiff(sid.value, actionId, index, ref)
 // 子任务自己的过程：只有进行中的对话读得到；回看页（对话已结束）如实说「不在进行」。
 const loadSubtask = (actionId: string, q: SubtaskQuery): Promise<ConvSubtaskProcess> =>
   isRecord.value ? Promise.resolve({ sessionId: sid.value, actionId, ok: false, reason: 'ended' }) : loadSubtaskProcess(sid.value, actionId, q)
