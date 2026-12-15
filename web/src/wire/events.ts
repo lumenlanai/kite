@@ -2809,6 +2809,7 @@ export const CONV_FEATURE_SHELL_V1 = 'conv.shell.v1'
 /** 这个对话声明了能按命令执行的斜杠命令（ConvSupport.slashCommands）。与 Go wire.ConvFeatureSlashV1 同值。 */
 export const CONV_FEATURE_SLASH_V1 = 'conv.slash.v1'
 export const CONV_FEATURE_COMMAND_V1 = 'conv.command.v1'
+export const CONV_FEATURE_STORED_V1 = 'conv.stored.v1'
 /** 导航索引里的一条用户本人发言（Go wire.ConvIndexEntry）。 */
 export interface ConvIndexEntry {
   seq: number
@@ -2894,12 +2895,17 @@ export interface ConvActionSummary {
   server?: string
   tool?: string
 }
+export interface ConvBodyRef {
+  id: string
+  bytes: number
+}
 export interface ConvActionResult {
   /** 记录里没有退出码就没有这个键；不写成 0。 */
   exitCode?: number
   preview?: string
   bytes?: number
   isError?: boolean
+  ref?: ConvBodyRef
 }
 /** 动作里第 i 处改动（对应 conv.edit.request 的 index）。diffable=false：记录里没有内容，不估算。 */
 export interface ConvChange {
@@ -2909,6 +2915,7 @@ export interface ConvChange {
   added?: number
   removed?: number
   diffable: boolean
+  ref?: ConvBodyRef
 }
 export interface ConvImage { path: string }
 export interface ConvCompacting { since: string; source: 'hook' | 'record' | 'screen' }
@@ -2966,11 +2973,13 @@ export interface ConvShell {
   /** 只来自记录里的字段：Codex 有，Claude 没有；缺就不写成功 / 失败。 */
   exitCode?: number
   durationMs?: number
+  ref?: ConvBodyRef
 }
 
 export interface ConvItem {
   id: string
   seq: number
+  ver?: number
   kind: ConvKind
   /** 所属那一轮（kind=turn 条目的 id）；turn 自己不带。 */
   turn?: string
@@ -3095,9 +3104,11 @@ export interface ConvAnswerResult {
 /** conv.event 的载荷：一次变化。网页应用快照后只收 rev 比快照大的变化；见到不认识的 epoch 就丢旧状态重取快照。 */
 export interface ConvDelta {
   sessionId: string
-  epoch: string
-  rev: number
-  op: 'upsert' | 'retract' | 'live' | 'compacting'
+  /** hide 和 stored 不参与纪元或版本连续性判断。 */
+  epoch?: string
+  rev?: number
+  op: 'upsert' | 'retract' | 'live' | 'compacting' | 'hide' | 'stored'
+  hides?: { from: number; to: number }[]
   item?: ConvItem // upsert
   id?: string // retract
   /** 非空 = 「这一帧之后进行中层就是这份」，与 item 同一帧同一个 rev；缺省 = 进行中层没变。op=live 只换进行中层。 */
@@ -3129,6 +3140,10 @@ export interface ConvSnapshot {
   items: ConvItem[]
   olderSeq?: number
   more?: boolean
+  stored?: boolean
+  storedThrough?: number
+  tail?: boolean
+  through?: number
   turn?: ConvItem
   /** 与 rev 取自同一时刻的进行中层。 */
   live?: ConvLive
@@ -3243,7 +3258,7 @@ export interface ConvSubtaskProcess {
 export interface ConvWatch { sessionIds: string[] }
 /** 都不填：最新一窗；afterSeq：seq 之后的条目（断线重连）；beforeSeq：seq 之前最新的 limit 条（往上翻）；sinceRev+epoch：自某个版本以来变过的条目（增量）。afterSeq / beforeSeq 与 sinceRev 互斥。 */
 /** aroundSeq 与 afterSeq / beforeSeq / sinceRev 互斥；indexOnly 与 turnOnly 互斥（items 回空数组）。 */
-export interface ConvSnapshotRequest { sessionId: string; requestId?: string; afterSeq?: number; beforeSeq?: number; limit?: number; epoch?: string; sinceRev?: number; record?: boolean; turnOnly?: boolean; restoredWaits?: ConvItem[]; restoreId?: string; restorePart?: number; restoreParts?: number; aroundSeq?: number; index?: boolean; indexOnly?: boolean; indexSinceSeq?: number }
+export interface ConvSnapshotRequest { sessionId: string; requestId?: string; afterSeq?: number; beforeSeq?: number; limit?: number; epoch?: string; sinceRev?: number; record?: boolean; turnOnly?: boolean; tail?: boolean; restoredWaits?: ConvItem[]; restoreId?: string; restorePart?: number; restoreParts?: number; aroundSeq?: number; index?: boolean; indexOnly?: boolean; indexSinceSeq?: number }
 export interface SessionWaits { sessionId: string; epoch: string; rev: number; items: ConvItem[]; snapshotId?: string; part?: number; parts?: number }
 // 否定回答：同一请求重发多少次结果都一样，收到就直接落状态，不重试（其余码是限流 / 忙，退避后重发）。
 // record_pending / record_failed / record_missing 只对记录视图出现。
