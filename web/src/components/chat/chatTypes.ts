@@ -1,7 +1,7 @@
 // 对话页：统一对话消息在网页侧的展示形态，以及只做展示的纯函数。
 // 数据由智能体自己的对话记录投影而来（daemon 下发的 ConvItem，见 util/chatModel.ts 的转换）；这里不读屏幕、不猜配对。
 
-import type { ConvEmbed, ConvQuestion, ConvReply, ConvSenderClass, ConvShell, ConvSubtask, NoticeRef } from '../../wire/events'
+import type { ConvBodyRef, ConvEmbed, ConvQuestion, ConvReply, ConvSenderClass, ConvShell, ConvSubtask, NoticeRef } from '../../wire/events'
 import { reuseBy } from '../../util/keepIdentity'
 
 /** 云鸢在模型连接断了之后自动续上时送入的话（送达来源 auto_continue）：不是用户写的，页面上标成「云鸢自动续上」。 */
@@ -101,12 +101,12 @@ export type ChatEntry =
       status: ActionStatus
       /** 正在等你批准的动作：卡就是它此刻的样子，不再画成「执行中」。 */
       awaitingApproval?: boolean
-      result?: { preview: string; isError: boolean; exitCode?: number }
+      result?: { preview: string; isError: boolean; exitCode?: number; ref?: ConvBodyRef }
       /** diffable：智能体自己的编辑记录里有这一次改动的完整内容（Edit 前后文本 / Write 全文 / MultiEdit / apply_patch），
        *  点文件名能看「这一次编辑」；记录里只剩路径或被截断时为 false，文件名不可点，不估算、不拼凑。 */
       change?: { path: string; op: 'create' | 'modify' | 'delete'; added?: number; removed?: number; diffable?: boolean }
       /** 一个动作里有几处改动时拆成几条，各自带着取差异要用的「动作编号 + 第几处」。 */
-      edit?: { actionId: string; index: number }
+      edit?: { actionId: string; index: number; ref?: ConvBodyRef }
       /** 派出的子智能体（actionKind=agent 才有）：画成子任务卡，不进普通动作组，也不进「在跑」那一行。 */
       subtask?: ConvSubtask
     })

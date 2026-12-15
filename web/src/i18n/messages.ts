@@ -2688,6 +2688,8 @@ const zh = {
   'files.copyPath': '复制当前路径',
   // 在线预览 / 编辑
   'preview.loading': '正在打开…',
+  'preview.convBody.end': '已显示全部',
+  'preview.convBody.failed': '没能取到完整输出，请稍后再试',
   'preview.loadingLarge': '文件较大，可能要等一会儿',
   'preview.saveFailed': '保存失败',
   'preview.state.failed': '这个文件没能在网页里打开，可以下载后查看。',
@@ -7160,6 +7162,8 @@ const en: Record<keyof typeof zh, string> = {
   'files.copyPath': 'Copy current path',
   // 在线预览 / 编辑
   'preview.loading': 'Opening…',
+  'preview.convBody.end': 'End of output',
+  'preview.convBody.failed': "Couldn't load the full output. Please try again later.",
   'preview.loadingLarge': 'This is a large file, it may take a moment',
   'preview.saveFailed': 'Failed to save',
   'preview.state.failed': 'This file couldn’t be opened here. Download it to view.',

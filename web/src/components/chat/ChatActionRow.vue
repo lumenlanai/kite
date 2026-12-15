@@ -10,7 +10,9 @@ import ChatFileChip from './ChatFileChip.vue'
 import { ACTION_ICON } from './chatActionIcons'
 import { chatEditsKey, editOpenable, editOrdinals } from './chatEdits'
 import { useExpand } from './chatExpand'
+import { chatBodyKey } from './chatBody'
 import { chatImageViewerKey } from './chatImages'
+import { formatSize } from '../../util/attachmentKind'
 import { chatPathsKey } from './chatPaths'
 import { baseName, groupKey, lineCounts, sumLineCounts, type ActionEntry, type ActionKind } from './chatTypes'
 
@@ -111,6 +113,9 @@ const fileOf = (a: ActionEntry) => (a.summary.path ? (paths?.locate?.(a.summary.
 const isEdit = (a: ActionEntry) => a.actionKind === 'edit' || a.actionKind === 'write' || a.actionKind === 'delete'
 // 命令改的文件：文件名下面一行小字写那条命令的第一行。
 const cmdOf = (a: ActionEntry) => (isEdit(a) ? (a.summary.command ?? '').split('\n')[0] ?? '' : '')
+// 输出太长、全文另存时：预览下方给「查看完整输出」，点开是只读的预览弹框。
+const body = inject(chatBodyKey, null)
+const bodyLabel = (a: ActionEntry) => w('bodyView', { size: formatSize(a.result?.ref?.bytes) })
 const outputOf = (a: ActionEntry) => (a.actionKind === 'command' ? (a.result?.preview ?? '').split('\n').slice(0, 6).join('\n') : '')
 </script>
 
@@ -166,6 +171,7 @@ const outputOf = (a: ActionEntry) => (a.actionKind === 'command' ? (a.result?.pr
           <img class="car-img" :src="imageOf(a)" :alt="lineOf(a)" loading="lazy" />
         </button>
         <pre v-if="outputOf(a)" class="car-out">{{ outputOf(a) }}</pre>
+        <button v-if="body && a.result?.ref" type="button" class="car-body" data-testid="chat-action-body" @click="body.open(a.result.ref, words.bodyTitle)">{{ bodyLabel(a) }}</button>
       </li>
     </ul>
   </div>
@@ -213,6 +219,10 @@ const outputOf = (a: ActionEntry) => (a.actionKind === 'command' ? (a.result?.pr
 .car-img { display: block; max-width: 160px; max-height: 110px; object-fit: cover; }
 .car-nth { flex: none; font-size: 11.5px; color: var(--ink-faint); }
 .car-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--ink-faint); }
+.car-body {
+  display: block; min-height: 28px; margin-top: 2px; padding: 0 2px; border: 0; background: none; font: inherit; font-size: 12px; color: var(--azure-ink); cursor: pointer;
+}
+.car-body:focus-visible { outline: 2px solid var(--azure-ink); outline-offset: 2px; border-radius: 4px; }
 .car-out {
   margin: 4px 0 0; padding: 6px 9px; max-height: 120px; overflow: auto; border-radius: 6px; background: var(--paper-3);
   font: 11.5px/1.45 var(--mono); color: var(--ink-2); white-space: pre-wrap; word-break: break-all;

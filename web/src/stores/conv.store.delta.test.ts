@@ -3,6 +3,12 @@ import { createPinia, setActivePinia } from 'pinia'
 import { convKey, RECORD_RETRY_DELAYS_MS, useConvStore, type ConvTransport, type SnapshotWindow } from './conv'
 import { setConvCacheAccount, setConvCacheBackendForTest, type CachedConv, type ConvCacheBackend } from '../util/convCache'
 import { CONV_RECORD_ARRIVAL_WINDOW_MS, type ConvItem, type ConvSnapshot } from '../wire/events'
+import { loadEditDiff } from '../api/chatData'
+import { kite } from '../api/ws'
+
+vi.mock('../api/ws', () => ({ kite: { requestConvEdit: vi.fn(async () => ({ ok: true, patch: '旧路径的差异' })) } }))
+vi.mock('../api/config', () => ({ config: { mock: false, apiBase: '/v1' } }))
+vi.mock('@lumenlanai/kite-web/auth', async (orig) => ({ ...(await orig<object>()), accessToken: async () => 'tok' }))
 
 const item = (n: number, text = `第 ${n} 条`): ConvItem => ({ id: `i${n}`, seq: n, kind: 'text', text })
 const full = (over: Partial<ConvSnapshot> & { requestId?: string }): ConvSnapshot => ({
@@ -180,5 +186,55 @@ describe('对话增量加载与浏览器缓存', () => {
     pending('s2')
     expect(sentFor('s2')).toHaveLength(1 + RECORD_RETRY_DELAYS_MS.length)
     expect(a.conv.entries[convKey('s2', 'record')]!.unavailable).toBe('record_failed')
+  })
+
+  // 判据 C3：库里读出的首屏与电脑上的尾巴按 id + 版本合并；hide / stored 不参与纪元与版本的连续性判断。
+  it('库里首屏 + 电脑尾巴按 id 合并：版本小的不覆盖，库走得更远时补一页，hide / stored 不触发跳号重取', async () => {
+    const a = setup()
+    a.conv.watch('s1'); a.conv.ensureLoaded('s1')
+    await vi.advanceTimersByTimeAsync(10)
+    const ver2 = { ...item(3, '库里的新版'), ver: 2 }
+    a.conv.onSnapshot(full({ requestId: a.requests[0]!.requestId, epoch: 'st', stored: true, storedThrough: 3, lastSeq: 3, items: [item(1), item(2), ver2] }))
+    // 首屏回来后向电脑要一份尾巴。
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(a.requests[1]!.window).toEqual({ tail: true })
+    a.conv.onSnapshot(full({ requestId: a.requests[1]!.requestId, tail: true, through: 4, epoch: 'e9', rev: 7, lastSeq: 6, items: [{ ...item(3, '尾巴里的旧版'), ver: 1 }, item(5), item(6)] }))
+    const e = a.conv.entries['s1']!
+    expect(e.items.map((x) => x.text)).toEqual(['第 1 条', '第 2 条', '库里的新版', '第 5 条', '第 6 条'])
+    expect([e.epoch, e.rev]).toEqual(['e9', 7])
+    // 电脑说已入库到第 4 条、首屏只到第 3 条：补一页。
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(a.requests[2]!.window).toMatchObject({ afterSeq: 3 })
+    a.conv.onSnapshot(full({ requestId: a.requests[2]!.requestId, stored: true, storedThrough: 4, items: [item(4)] }))
+    expect(a.conv.entries['s1']!.items.map((x) => x.id)).toEqual(['i1', 'i2', 'i3', 'i4', 'i5', 'i6'])
+    // hide 删区间、不带纪元与版本：不重取、版本不动，其后的直播照常接上。
+    a.conv.onEvent({ sessionId: 's1', op: 'hide', hides: [{ from: 2, to: 2 }] })
+    a.conv.onEvent({ sessionId: 's1', epoch: 'e9', rev: 8, op: 'upsert', item: item(7) })
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(a.requests).toHaveLength(3)
+    expect(a.conv.entries['s1']!.items.map((x) => x.id)).toEqual(['i1', 'i3', 'i4', 'i5', 'i6', 'i7'])
+    expect(a.conv.entries['s1']!.rev).toBe(8)
+    // stored：首次整理完成，重取最新一窗。
+    a.conv.onEvent({ sessionId: 's1', op: 'stored' })
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(a.requests[3]!.window).toEqual({ limit: 60 })
+  })
+
+  // 判据 C5：有引用按大内容读取路由分页取全文，没有引用照旧走 conv.edit。
+  it('完整输出与差异按引用读取', async () => {
+    vi.useRealTimers()
+    const urls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      urls.push(url)
+      const first = url.includes('offset=0')
+      return { ok: true, json: async () => (first ? { content: '前半', nextOffset: 6 } : { content: '后半' }) } as Response
+    }))
+    expect(await loadEditDiff('s1', 'a1', 0, { id: 'h1', bytes: 12 })).toBe('前半后半')
+    expect(urls).toHaveLength(2)
+    expect(urls[0]).toContain('/sessions/s1/conv-blobs/h1?offset=0')
+    expect(urls[1]).toContain('offset=6')
+    expect(await loadEditDiff('s1', 'a1', 0)).toBe('旧路径的差异')
+    expect(kite.requestConvEdit).toHaveBeenCalledWith('s1', 'a1', 0)
+    vi.unstubAllGlobals()
   })
 })

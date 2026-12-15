@@ -13,7 +13,7 @@
 // 文件字节统一取自 OSS；媒体用预签名 Range 地址，文本与其他预览类型共用取字节入口。
 // 编辑态：仅对可编辑（非富预览）文件开放；textarea 改内容 → 保存走 file.write（daemon 沙箱 + 原子写）→
 // 保存成功重新拉取刷新预览。
-import { h, ref, shallowRef, computed, watch, defineAsyncComponent, onBeforeUnmount, onMounted, type Component } from 'vue'
+import { h, ref, shallowRef, computed, watch, nextTick, defineAsyncComponent, onBeforeUnmount, onMounted, type Component } from 'vue'
 import hljs from 'highlight.js/lib/common'
 import {
   readFileContent,
@@ -27,6 +27,8 @@ import {
 } from '../api/files'
 import { readSessionFileContent } from '../api/sessionFiles'
 import { readGroupFileContent, type GroupFileRef } from '../api/groupFiles'
+import { readConvBody } from '../api/chatData'
+import { toast } from '../composables/useToast'
 import PreviewFallbackCard from './preview/PreviewFallbackCard.vue'
 import { decodeText } from '../util/textDecode'
 import { extOf, isDelimitedFile } from '../util/fileFormat'
@@ -86,6 +88,8 @@ const props = defineProps<{
    * 与临时文件一样不可编辑：群文件只增不改，改了就是新的一版，由成员写入，不在这里改。
    */
   groupFile?: GroupFileRef
+  /** 对话里某段完整输出：只读文本，按页取，翻到底再取下一页。 */
+  convBody?: { sessionId: string; blobId: string; bytes: number }
   /** 嵌在文件管理弹框右栏里（评审稿 v5 A）：外面已经有弹框的「关闭」，这里不再放自己的。 */
   embedded?: boolean
   /** 宿主的下载动作：打不开时文件卡上的「下载」调它；没给就不放按钮。 */
@@ -108,6 +112,10 @@ const failure = ref<PreviewFailure | ''>('')
 const failureMessage = ref('')
 const failureLimit = ref(0)
 const content = ref('')
+// 完整输出（convBody）：下一页从哪里取（没有 = 已读到底）、这一页在取。
+const bodyNext = ref<number | undefined>(undefined)
+const bodyEl = ref<HTMLElement | null>(null)
+let bodyBusy = false
 const lang = ref('')
 const size = ref(0)
 // 富预览态：kind 非空时走 image/pdf/html 分支，不可编辑。
@@ -308,8 +316,15 @@ async function load() {
   mediaRefreshed.value = false
   mediaRefreshing = false
   mediaResume = null
+  bodyNext.value = undefined
+  bodyBusy = false
   const maxBytes = maxBytesOf(guessView(props.name))
   try {
+    if (props.convBody) {
+      size.value = props.convBody.bytes
+      await loadBodyPage(generation, true)
+      return
+    }
     // 宿主给了视频播放地址：直接用，不向电脑要。
     if (props.mediaUrl && !skipGivenUrl && !props.sessionFile && filePreviewKindOf(props.name) === 'video') {
       kind.value = 'video'
@@ -372,6 +387,40 @@ async function load() {
   } finally {
     if (generation === loadGeneration) loading.value = false
   }
+}
+
+/** 完整输出取一页：首页取不到就收起弹框并提示；后面的页取不到只提示，已显示的内容不动。 */
+async function loadBodyPage(generation: number, first: boolean) {
+  const b = props.convBody
+  const at = first ? 0 : bodyNext.value
+  if (!b || at === undefined || bodyBusy) return
+  bodyBusy = true
+  try {
+    const page = await readConvBody(b.sessionId, b.blobId, at)
+    if (generation !== loadGeneration) return
+    content.value = first ? page.content : content.value + page.content
+    bodyNext.value = page.nextOffset !== undefined && page.nextOffset > at ? page.nextOffset : undefined
+  } catch {
+    if (generation !== loadGeneration) return
+    toast(t('preview.convBody.failed'), 3000)
+    if (first) emit('close')
+  } finally {
+    bodyBusy = false
+  }
+  if (generation === loadGeneration && !first) await fillBody(generation)
+}
+/** 内容不够一屏（没有滚动条可滚）或已翻到底时接着取下一页。 */
+async function fillBody(generation: number) {
+  await nextTick()
+  const el = bodyEl.value
+  if (generation !== loadGeneration || !el || bodyNext.value === undefined) return
+  if (el.scrollHeight - el.scrollTop - el.clientHeight < 200) await loadBodyPage(generation, false)
+}
+watch(loading, (v) => {
+  if (!v && props.convBody) void fillBody(loadGeneration)
+})
+function onBodyScroll() {
+  if (props.convBody && !loading.value) void fillBody(loadGeneration)
 }
 
 function onMediaMeta(e: Event) {
@@ -567,6 +616,7 @@ watch(
     props.sessionFile?.sessionId, props.sessionFile?.fileRef,
     // 群文件那一路的身份是群 + 路径 + 版本。
     props.groupFile?.groupId, props.groupFile?.path, props.groupFile?.version,
+    props.convBody?.sessionId, props.convBody?.blobId,
   ] as const,
   () => {
     resetImageView()
@@ -603,7 +653,7 @@ onBeforeUnmount(() => { ++loadGeneration; revokePreviewUrl() })
         </button>
       </div>
       <button
-        v-if="!failure && !kind && !error && !editing && !sessionFile && !groupFile && !csvTable"
+        v-if="!failure && !kind && !error && !editing && !sessionFile && !groupFile && !convBody && !csvTable"
         class="fp-btn"
         :disabled="loading"
         @click="startEdit"
@@ -648,7 +698,9 @@ onBeforeUnmount(() => { ++loadGeneration; revokePreviewUrl() })
     <div v-if="saveError" class="fp-err">{{ saveError }}</div>
 
     <div
+      ref="bodyEl"
       class="fp-body"
+      @scroll.passive="onBodyScroll"
       :class="{
         'image-mode': kind === 'image' && !loading && !error && !failure,
         'media-mode': isMedia && !loading && !error && !failure,
@@ -754,6 +806,7 @@ onBeforeUnmount(() => { ++loadGeneration; revokePreviewUrl() })
       <MarkdownRenderer v-else-if="isMarkdown" :text="content" :variant="groupFile ? 'doc' : 'chat'" :resolve-local-image="resolveLocalImage" class="fp-md" />
       <!-- 代码 / 纯文本：高亮 HTML 已转义（escapeHtml / hljs 输出），v-html 安全。 -->
       <pre v-else class="fp-code"><code v-html="highlighted"></code></pre>
+      <p v-if="convBody && !loading && !error && !failure && bodyNext === undefined" class="fp-end" data-testid="conv-body-end">{{ t('preview.convBody.end') }}</p>
     </div>
   </div>
 </template>
@@ -961,6 +1014,12 @@ onBeforeUnmount(() => { ++loadGeneration; revokePreviewUrl() })
 }
 @media (prefers-reduced-motion: reduce) {
   .fp-bar::after { animation: none; width: 100%; opacity: 0.5; }
+}
+.fp-end {
+  margin: 12px 0 0;
+  font-size: 11.5px;
+  color: var(--ink-faint);
+  text-align: center;
 }
 .fp-empty {
   padding: 24px 12px;
