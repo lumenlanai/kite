@@ -2551,6 +2551,9 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		a.rememberSessionWorkspace(frameCtx, machineID, ev)
 		// agent 运行态不再写注册表（多实例会互相覆盖）——快照时从 SessionStore 派生。
 		if started, ok := a.sessions.Get(ev.SessionID); ok {
+			if !ev.AwaitReady && (ev.Resumed == nil || !*ev.Resumed) {
+				a.attachReadyLane(started)
+			}
 			a.emitLaneStarted(frameCtx, started, ev.Resumed != nil && *ev.Resumed)
 		}
 		// This is relay-derived: do not trust a value received from the daemon.
@@ -3038,6 +3041,9 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		if !transitioned {
 			return
 		}
+		if err := a.fenceFailedMemberStart(frameCtx, machineID, ev.SessionID); err != nil {
+			a.log.Warn("relay: 会话结束后未能释放启动占位", zap.String("session", ev.SessionID), zap.Error(err))
+		}
 		_ = a.publishCurrentPhase(ev.SessionID)
 		ended, exists := a.sessions.Get(ev.SessionID)
 		if !exists || ended.EndedAt == nil {
@@ -3402,6 +3408,14 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 			a.failPhaseStart(machineID, ev.RequestID, ev.Code)
 			a.notifyDeviceShellStart(machineID, ev.RequestID, "", orDefault(ev.Code, "start_failed"))
 			a.failInitialStarts(context.Background(), machineID, ev.RequestID, nil)
+			if sid, ok := plannedSessionIDOfStartRequest(ev.RequestID); ok && (ev.SessionID == "" || ev.SessionID == sid) {
+				ctx, cancel := context.WithTimeout(frameCtx, 10*time.Second)
+				err := a.fenceFailedMemberStart(ctx, machineID, sid)
+				cancel()
+				if err != nil {
+					a.log.Warn("relay: 启动失败后未能释放成员占位", zap.String("session", sid), zap.Error(err))
+				}
+			}
 		}
 		if a.actionStarts != nil {
 			if pending, found := a.actionStarts.take(ev.RequestID); found {
@@ -3419,8 +3433,6 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 			// upgrade; otherwise one failed start could pin this machine indefinitely.
 			a.upgradeScheduler.completeStart(machineID)
 			a.maybeDispatchDeferredUpgrade(machineID)
-			// 行动成员的占位也在这一刻还回去：daemon 回这帧就是「这次没起来」（新、旧 daemon 都只带 RequestID）。
-			a.startRejectedBeforeSpawn(machineID, ev.RequestID)
 		}
 		// resume 在途标记随该会话的错误回流即清（resume 失败诚实报因 / 会话异常——
 		// 不该继续压制重连对账的孤儿 kill 收口）。非 resume 场景的 session.error 清标记无副作用（标记不存在）。
@@ -4210,6 +4222,7 @@ func (a *App) reconcileDaemonSessionReportLocked(machineID string, hello wire.He
 	// 结束行动时因机器离线延后收起的会话：机器回来、对账做完之后再推进（只起协程，推进里查库不占着机器锁）。
 	defer func() { go a.advanceDeferredTidiesOnMachine(machineID) }()
 	live := make(map[string]struct{}, len(hello.RunningSessions))
+	starting := helloStartingRuns(hello)
 	for _, id := range hello.RunningSessions {
 		if id != "" {
 			live[id] = struct{}{}
@@ -4299,7 +4312,7 @@ func (a *App) reconcileDaemonSessionReportLocked(machineID string, hello wire.He
 	for _, sid := range a.sessions.GhostRunningByMachine(machineID, live) {
 		unlockLifecycle := a.lockSessionLifecycle(sid)
 		s, ok := a.sessions.Get(sid)
-		if _, alive := live[sid]; !ok || s.MachineID != machineID || !s.Running || s.SuspendedAt != nil || alive {
+		if _, alive := live[sid]; !ok || s.MachineID != machineID || !s.Running || s.SuspendedAt != nil || alive || helloReportsStarting(s, starting) {
 			unlockLifecycle()
 			continue
 		}
@@ -4362,7 +4375,8 @@ func (a *App) reconcileDaemonSessionReportLocked(machineID string, hello wire.He
 		} else {
 			// 幽灵嫌疑（replacedLive）：已挂起且未被上报 → 保持挂起（不判死），
 			// 等真 daemon 重连带回；超 SuspendTTL 仍不回由 reapSuspendedStale 兜底。
-			if replacedLive {
+			s, ok := a.sessions.Get(sid)
+			if !ok || replacedLive || helloReportsStarting(s, starting) {
 				unlockLifecycle()
 				continue
 			}

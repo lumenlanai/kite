@@ -573,6 +573,54 @@ func requireResumeFixtureState(t *testing.T, a *App, phase wire.SessionPhaseValu
 }
 
 func TestReconcileReviveKeepsRun(t *testing.T) {
+	t.Run("fresh ACP start survives reconnect before acknowledgement", func(t *testing.T) {
+		for _, matching := range []bool{true, false} {
+			a := newTestApp()
+			seedOwnedMachine(a, "userA", "m1", "")
+			s, _, err := a.sessions.prepareSession(wire.SessionStart{
+				RequestedSessionID: nativeTurnSID, MachineID: "m1", StartedBy: "userA",
+				Agent: "agy", Workspace: "~/work", Transport: wire.SessionTransportACP,
+			}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reported := s.RunID
+			if !matching {
+				reported = "stale-run"
+			}
+			if !a.reconcileDaemonSessions("m1", wire.Hello{
+				HasRunningSessions: true, StartingRuns: []wire.RunningRun{{SessionID: s.ID, RunID: reported}},
+			}, false, 0) {
+				t.Fatal("hello reconciliation failed")
+			}
+			current, _ := a.sessions.Get(s.ID)
+			if !matching {
+				if current.Phase != wire.PhaseEnded || current.Code != reconcileAbsentCode {
+					t.Fatalf("a different run protected an absent session: %+v", current)
+				}
+				continue
+			}
+			if current.Phase != wire.PhasePreparing || current.EndedAt != nil {
+				t.Fatalf("reconnect ended a start still in flight: %+v", current)
+			}
+			started := mustFrame(t, wire.TypeSessionStarted, wire.SessionStarted{
+				SessionID: s.ID, RunID: s.RunID, RequestID: "agy-start", Agent: s.Agent,
+				Vendor: "antigravity", StartedBy: s.StartedBy, Workspace: s.Workspace,
+				Transport: s.Transport, AwaitReady: true,
+			})
+			if err := a.applyReliableSessionStarted(t.Context(), TerminalInboxEvent{
+				MachineID: "m1", Frame: started, DeliveryID: "agy-started",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.applySessionReadyFact("m1", wire.SessionReady{SessionID: s.ID, RunID: s.RunID, RequestID: "agy-start"}); err != nil {
+				t.Fatal(err)
+			}
+			if ready, _ := a.sessions.Get(s.ID); ready.Phase != wire.PhaseReady || ready.RunID != s.RunID {
+				t.Fatalf("startup did not reach ready for the same run: %+v", ready)
+			}
+		}
+	})
 	for _, tc := range []struct {
 		name  string
 		phase wire.SessionPhaseValue

@@ -1110,8 +1110,8 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 		}
 		l.runtimeKeys.ReconcileIdentity(owner, l.cfg.MachineID)
 	}
-	running := l.sup.RunningSessionIDs() // 永不 nil（零会话回 []），配 HasRunningSessions 区分「报了零」vs「旧 daemon 没报」
-	allowShell := l.cfg.AllowShell       // 上报物理 shell 闸现态（改 env 需重启 daemon → 重连 hello 自然刷新）
+	running, runningRuns, startingRuns := l.sup.helloSessionRuns()
+	allowShell := l.cfg.AllowShell // 上报物理 shell 闸现态（改 env 需重启 daemon → 重连 hello 自然刷新）
 	adminRun := l.admin.availability()
 	caps := l.caps()
 	if adminRun.Available {
@@ -1143,7 +1143,8 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 		Caps:                     caps,
 		AdminRun:                 adminRun,
 		RunningSessions:          running,
-		RunningRuns:              l.sup.RunningRuns(),
+		RunningRuns:              runningRuns,
+		StartingRuns:             startingRuns,
 		HasRunningSessions:       true,
 		SessionStates:            l.sup.liveSessionStates(),
 		EndedSessions:            l.sup.EndedSessionIDs(),     // 所有本机已结束记录：含上轮 shutdown 已落定者，relay reconcile 据此越过 ghostSuspect 收敛终态
