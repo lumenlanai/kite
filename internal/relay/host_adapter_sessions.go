@@ -149,6 +149,10 @@ func (h hostSessions) RecordKeyOf(row ext.SessionArchive) string {
 	return recordKeyOf(row)
 }
 
+func (h hostSessions) RecordObjectKeys(ctx context.Context, row ext.SessionArchive) ([]string, error) {
+	return h.a.RecordObjectKeys(ctx, row)
+}
+
 func (h hostSessions) SessionCommandSessionID(owner, key string) string {
 	return sessionCommandSessionID(owner, key)
 }

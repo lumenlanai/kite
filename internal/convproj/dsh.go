@@ -123,7 +123,8 @@ func (p *Projection) DSHActionOutcome(id string, result *wire.ConvActionResult, 
 		item := *cur
 		if result != nil {
 			copy := *result
-			copy.Preview = p.cut(copy.Preview, maxPreview)
+			copy.Ref = p.bodyRef(copy.Preview, maxPreview)
+			copy.Preview = p.resultPreview(copy.Preview)
 			item.Result = &copy
 		}
 		if len(changes) > 0 {
@@ -136,7 +137,7 @@ func (p *Projection) DSHActionOutcome(id string, result *wire.ConvActionResult, 
 					edits[i].Patch = patches[i]
 				}
 			}
-			p.setPatches(aid, edits)
+			p.setPatches(aid, edits, item.Changes)
 		}
 		p.addItem(item)
 	})

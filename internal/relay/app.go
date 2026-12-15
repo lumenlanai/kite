@@ -388,12 +388,15 @@ type App struct {
 
 	// 会话归档：archiveStore = OSS/local/Noop 对象后端；archiveRepo = 索引持久层（总非 nil，
 	// 内存兜底，dev 也能列/读/删）。SessionArchiveEnable 关时收档端点直接 403。
-	outputStorage   ext.ContainerOutputRepo
-	storage         *trashStore
-	archiveStore    archiveStore
-	fileXferObjects fileXferObjectRepo
-	fileXferSweep   fileXferSweepCursor
-	archiveRepo     ArchiveRepo
+	outputStorage      ext.ContainerOutputRepo
+	storage            *trashStore
+	archiveStore       archiveStore
+	convStore          convStore
+	convIngestQueue    convIngestQueue
+	convArchiveIndexes convArchiveIndexCache
+	fileXferObjects    fileXferObjectRepo
+	fileXferSweep      fileXferSweepCursor
+	archiveRepo        ArchiveRepo
 
 	// 限流器：enroll/onboard 按 actor + IP、blob 按 actor + 字节配额。
 	// nil = 该道不限流（env 参数 <=0 / 单测默认 Config）。
@@ -1355,6 +1358,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 	}
 	app.archiveStore = store
 	if pg, ok := deps.DB.(*MySQLStore); ok && pg != nil {
+		app.convStore = mysqlConvStore{db: pg.db}
 		app.storage = &trashStore{db: pg.db, store: store, bucket: orDefault(cfg.StorageBucketAlias, "private")}
 		app.storage.onArchivePurged = func(sid string) {
 			unlock := app.lockSessionLifecycle(sid)
@@ -5391,35 +5395,19 @@ func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wir
 		if origin == nil {
 			return
 		}
+		if !origin.admitConvSnapshot(cmd.SessionID, time.Now()) {
+			a.denyConversationSnapshot("", origin, cmd, wire.ConvSnapshotDeniedConnectionRateLimit)
+			return
+		}
 		if cmd.Record {
-			if !origin.admitConvSnapshot(cmd.SessionID, time.Now()) {
-				a.denyConversationSnapshot("", origin, cmd, wire.ConvSnapshotDeniedConnectionRateLimit)
-				return
-			}
 			go a.serveRecordSnapshot(origin, cmd)
 			return
 		}
-		machineID, ok := a.sessions.MachineOf(cmd.SessionID)
-		if !ok || !a.ownsMachine(actor, machineID) || !a.sessionAccessibleTo(actor, cmd.SessionID) {
-			// Same answer for "no such session" and "not yours": existence is not disclosed.
-			a.denyConversationSnapshot("", origin, cmd, wire.ConvSnapshotDeniedSessionGone)
+		if a.convStore != nil && !cmd.Tail {
+			go a.serveStoredSnapshot(origin, cmd)
 			return
 		}
-		if sess, found := a.sessions.Get(cmd.SessionID); !found || (sess.EndedAt != nil || (!sess.Running && sess.SuspendedAt == nil)) {
-			a.denyConversationSnapshot(machineID, origin, cmd, wire.ConvSnapshotDeniedSessionGone)
-			return
-		} else if sess.Phase == wire.PhasePreparing {
-			a.denyConversationSnapshot(machineID, origin, cmd, wire.ConvSnapshotDeniedSessionStarting)
-			return
-		} else if a.daemonLacksConversation(machineID, sess.Agent) {
-			a.denyConversationSnapshot(machineID, origin, cmd, wire.ConvSnapshotDeniedUnsupported)
-			return
-		}
-		if !origin.admitConvSnapshot(cmd.SessionID, time.Now()) {
-			a.denyConversationSnapshot(machineID, origin, cmd, wire.ConvSnapshotDeniedConnectionRateLimit)
-			return
-		}
-		a.requestConversationSnapshot(machineID, origin, cmd)
+		a.requestLiveConversationSnapshot(origin, cmd)
 
 	case wire.TypeConvEditRequest:
 		var cmd wire.ConvEditRequest

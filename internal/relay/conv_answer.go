@@ -1005,7 +1005,7 @@ func (a *App) withdrawDSHReply(ctx context.Context, actor string, s Session, wai
 // refreshDSHAsks 向 daemon 要一份对话快照，让 relay 重启后重新认得开着的提问卡（快照经过 decorateConvReplies 时记下）。
 func (a *App) refreshDSHAsks(ctx context.Context, owner string, s Session) {
 	waiter := newMCPConvWaiter(owner)
-	a.requestConversationSnapshot(s.MachineID, waiter, wire.ConvSnapshotRequest{SessionID: s.ID, RequestID: uuid.NewString(), TurnOnly: false})
+	a.requestConversationSnapshot(s.MachineID, waiter, wire.ConvSnapshotRequest{SessionID: s.ID, RequestID: uuid.NewString(), Tail: true})
 	timer := time.NewTimer(sessionToolConvWait)
 	defer timer.Stop()
 	select {

@@ -3,6 +3,7 @@ package convproj
 import (
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -254,9 +255,11 @@ func (c *claudeImpl) link(p *Projection, r *claudeRecord) {
 	if r.ParentUUID != nil {
 		parent = *r.ParentUUID
 	}
-	if len(c.chain) > 0 && parent != "" && parent != c.tip {
+	if parent != "" && parent != c.tip {
 		if pos, ok := c.chainPos[parent]; ok && !c.parallelResult(p, r) {
 			c.truncateAfter(p, pos)
+		} else if !ok && p.st.ingest != nil {
+			p.st.ingest.parent = parent
 		}
 		// 认不得的父节点（来自没读到的旁枝）：接在链尾，不撤任何东西。
 	}
@@ -294,6 +297,11 @@ func (c *claudeImpl) truncateAfter(p *Projection, pos int) {
 	for _, uuid := range c.chain[pos+1:] {
 		delete(c.chainPos, uuid)
 		for _, id := range c.recItems[uuid] {
+			if i := p.st.ingest; i != nil {
+				if item := p.st.get(id); item != nil {
+					i.hides = append(i.hides, wire.ConvSeqRange{From: item.Seq, To: item.Seq})
+				}
+			}
 			p.retractItem(id)
 		}
 		delete(c.recItems, uuid)
@@ -301,6 +309,51 @@ func (c *claudeImpl) truncateAfter(p *Projection, pos int) {
 	c.chain = c.chain[:pos+1]
 	c.tip = c.chain[pos]
 	p.recomputeTurn()
+}
+
+type ClaudeChainRecord struct {
+	UUID      string `json:"uuid"`
+	Parent    string `json:"parentUuid"`
+	Sidechain bool   `json:"isSidechain"`
+	End       int64  `json:"-"`
+}
+
+// RememberClaudePrefix restores ancestry only. Items are rebuilt by the
+// regular feed from the confirmed cursor.
+func (p *Projection) RememberClaudePrefix(parent string, records []ClaudeChainRecord) *wire.ConvSrc {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	c, ok := p.impl.(*claudeImpl)
+	if !ok || p.st.ingest == nil || len(records) == 0 {
+		return nil
+	}
+	byID := make(map[string]ClaudeChainRecord, len(records))
+	for _, record := range records {
+		byID[record.UUID] = record
+	}
+	start, found := byID[parent]
+	if !found {
+		return nil
+	}
+	var ancestors []string
+	for record := start; record.UUID != "" && len(ancestors) < len(records); record = byID[record.Parent] {
+		ancestors = append(ancestors, record.UUID)
+	}
+	slices.Reverse(ancestors)
+	for _, id := range c.chain {
+		if _, wasPrefix := byID[id]; !wasPrefix {
+			ancestors = append(ancestors, id)
+		}
+	}
+	c.chain = ancestors
+	clear(c.chainPos)
+	for i, id := range c.chain {
+		c.chainPos[id] = i
+	}
+	if parent == records[len(records)-1].UUID {
+		return nil
+	}
+	return &wire.ConvSrc{File: p.st.ingest.cursor.File, Pos: start.End}
 }
 
 // beginTurn 开一轮并记在开轮的那条记录名下：回退分叉撤掉这条记录时，这一轮的标记一并撤掉。
@@ -502,14 +555,14 @@ func (c *claudeImpl) shellOutput(p *Projection, r *claudeRecord, text string, at
 	if r.ParentUUID != nil {
 		id := p.id(*r.ParentUUID)
 		if cur := p.st.get(id); cur != nil && cur.Shell != nil && cur.Shell.State == wire.ConvActionRunning {
-			p.finishShell(id, wire.ConvActionDone, at, func(sh *wire.ConvShell) { fillShellOutput(sh, stdout, stderr, p.cut) })
+			p.finishShell(id, wire.ConvActionDone, at, func(sh *wire.ConvShell) { p.fillShellOutput(sh, stdout, stderr) })
 			return
 		}
 	}
 	c.beginTurn(p, r.UUID, at)
 	id := p.id(r.UUID)
 	sh := wire.ConvShell{State: wire.ConvActionDone}
-	fillShellOutput(&sh, stdout, stderr, p.cut)
+	p.fillShellOutput(&sh, stdout, stderr)
 	p.emitShell(id, at, 0, sh)
 	c.own(r.UUID, id)
 }
@@ -795,7 +848,7 @@ func (c *claudeImpl) toolResult(p *Projection, r *claudeRecord, b claudeBlock, a
 	it.EndedAt = at
 	it.AwaitingApproval = false
 	it.State = wire.ConvActionDone
-	res := &wire.ConvActionResult{Preview: p.cut(text, maxPreview), Bytes: int64(len(text)), IsError: b.IsError}
+	res := &wire.ConvActionResult{Preview: p.resultPreview(text), Bytes: int64(len(text)), IsError: b.IsError}
 	switch {
 	case strings.HasPrefix(text, "The user doesn't want to proceed") || strings.HasPrefix(text, "The user doesn't want to take this action"), claudeAutoDenied(text):
 		it.State = wire.ConvActionRejected
@@ -827,11 +880,13 @@ func (c *claudeImpl) toolResult(p *Projection, r *claudeRecord, b claudeBlock, a
 		if path := c.toolPath[b.ToolUseID]; path != "" {
 			it.Image = &wire.ConvImage{Path: path}
 		}
+	} else {
+		res.Ref = p.bodyRef(text, maxPreview)
 	}
 	if (it.ActionKind == wire.ConvActionEdit || it.ActionKind == wire.ConvActionWrite) && it.State == wire.ConvActionDone {
 		if ec, ok := claudePatch(c.toolPath[b.ToolUseID], r.ToolUseResult, b.IsError); ok {
 			it.Changes = []wire.ConvChange{ec.Change}
-			p.setPatches(id, []editChange{ec})
+			p.setPatches(id, []editChange{ec}, it.Changes)
 		} else if path := c.toolPath[b.ToolUseID]; path != "" {
 			// 记录里没给内容：只如实标出改了哪个文件，不给差异（diffable=false），不编造行数。
 			it.Changes = []wire.ConvChange{{Path: path, Op: wire.ConvChangeModify}}
@@ -843,7 +898,7 @@ func (c *claudeImpl) toolResult(p *Projection, r *claudeRecord, b claudeBlock, a
 			for _, change := range changes {
 				it.Changes = append(it.Changes, change.Change)
 			}
-			p.setPatches(id, changes)
+			p.setPatches(id, changes, it.Changes)
 		}
 	}
 	p.st.put(it)

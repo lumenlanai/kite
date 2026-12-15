@@ -1,7 +1,12 @@
 package daemon
 
 import (
+	"bufio"
+	"encoding/json"
+	"io"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,7 +39,10 @@ func (s *ptySession) configureConv(vendor string, versions ...string) {
 		return
 	}
 	s.convPairing = convproj.NewPairing()
-	s.convProj = convproj.New(convproj.Options{
+	if s.sup != nil && s.sup.convLink != nil && (s.convVendor == convproj.VendorClaude || s.convVendor == convproj.VendorCodex) {
+		s.convStream = s.sup.convLink.newConvStream(s.sessionID, s.convVendor, version, "", s.workspace)
+	}
+	options := convproj.Options{
 		SessionID:  s.sessionID,
 		Version:    version,
 		Cwd:        s.workspace,
@@ -60,7 +68,9 @@ func (s *ptySession) configureConv(vendor string, versions ...string) {
 		},
 		Pairing: s.convPairing,
 		Ledger:  newConvFileLedger(s.sessionID, convLedgerLogger(s.sup)),
-	})
+	}
+	s.convStream.options(&options)
+	s.convProj = convproj.New(options)
 	s.pairer = convPairer{s: s}
 	if configure := convConfigureFor(s.convVendor); configure != nil {
 		configure(s, version)
@@ -218,7 +228,23 @@ func (s *ptySession) queueConvLine(line []byte, start, end int64) {
 		return
 	}
 	s.convFeedMu.Lock()
-	s.convPending = append(s.convPending, convproj.Line{Data: append([]byte(nil), line...), Off: start, End: end})
+	native := convproj.Line{Data: append([]byte(nil), line...), Off: start, End: end}
+	if s.convStream != nil {
+		switch s.convVendor {
+		case convproj.VendorCodex:
+			if ord, ok := rolloutOrdinal(line); ok {
+				native.Ordinal, native.Anchor = ord, strconv.FormatInt(ord, 10)
+			}
+		case convproj.VendorClaude:
+			var head struct {
+				UUID string `json:"uuid"`
+			}
+			if json.Unmarshal(line, &head) == nil {
+				native.Anchor = head.UUID
+			}
+		}
+	}
+	s.convPending = append(s.convPending, native)
 	s.convFeedMu.Unlock()
 }
 
@@ -296,6 +322,7 @@ func (s *ptySession) convCatchUp(on bool) {
 	}
 	if !on {
 		s.flushConvLines(true) // 补读历史不暂缓
+		s.convStream.markCaughtUp()
 	}
 	s.convProj.Muted(on)
 	if !on {
@@ -344,6 +371,77 @@ func (s *ptySession) convSource(path string) {
 	}
 }
 
+func (s *ptySession) applyConvResync(tail *nativeTail) bool {
+	state := s.convStream.takeResync()
+	if state == nil {
+		return false
+	}
+	cursor := wire.ConvCursor{Gen: state.Gen}
+	if state.Cursor != nil {
+		cursor = *state.Cursor
+	}
+	matches := cursor.File >= 0 && cursor.File < len(cursor.Files) && cursor.Files[cursor.File] == filepath.Base(tail.path)
+	if matches && cursor.Anchor != "" {
+		var err error
+		matches, err = convAnchorMatches(tail.path, s.convVendor, cursor)
+		if err != nil {
+			s.convStream.restoreResync(state)
+			return false
+		}
+	}
+	if !matches {
+		if state.Cursor != nil {
+			s.convProj.Seed(state.MaxSeq, wire.ConvCursor{Gen: state.Gen}, nil)
+			s.convStream.finishResync(*state)
+			s.convRebuild()
+			s.convSource(tail.path)
+			*tail = nativeTail{path: tail.path}
+			return true
+		}
+		cursor.Files = []string{filepath.Base(tail.path)}
+	}
+	s.convFeedMu.Lock()
+	s.convPending = nil
+	s.convProj.Seed(state.MaxSeq, cursor, state.Committed)
+	s.convFeedMu.Unlock()
+	*tail = nativeTail{path: tail.path, offset: cursor.ReadOff}
+	if state.Cursor == nil && state.State == "backfilling" {
+		if size, ok := tail.size(claudeTodoReadTimeout); ok && size > convBackfillTail {
+			tail.offset, tail.discard = size-convBackfillTail, true
+		}
+	}
+	s.convStream.finishResync(*state)
+	return true
+}
+
+func convAnchorMatches(path, vendor string, cursor wire.ConvCursor) (bool, error) {
+	return fsCall(claudeTodoReadTimeout, func() (bool, error) {
+		file, err := os.Open(path) //nolint:gosec // native tailer's already-bound path
+		if err != nil {
+			return false, err
+		}
+		defer file.Close()
+		if _, err := file.Seek(cursor.ReadOff, io.SeekStart); err != nil {
+			return false, err
+		}
+		line, err := bufio.NewReader(io.LimitReader(file, convproj.MaxLineBytes+1)).ReadBytes('\n')
+		if err != nil {
+			if err == io.EOF && len(line) == 0 {
+				return false, nil
+			}
+			return false, err
+		}
+		if vendor == convproj.VendorCodex {
+			ordinal, ok := rolloutOrdinal(line)
+			return ok && strconv.FormatInt(ordinal, 10) == cursor.Anchor, nil
+		}
+		var head struct {
+			UUID string `json:"uuid"`
+		}
+		return json.Unmarshal(line, &head) == nil && head.UUID == cursor.Anchor, nil
+	})
+}
+
 func (s *ptySession) conversationSnapshot(req wire.ConvSnapshotRequest) wire.ConvSnapshot {
 	if s.convProj == nil {
 		return wire.ConvSnapshot{
@@ -361,6 +459,9 @@ func (s *ptySession) conversationSnapshot(req wire.ConvSnapshotRequest) wire.Con
 		}
 	}
 	snap := s.convProj.Snapshot(req)
+	if through, active := s.convStream.active(); active && req.Tail {
+		snap = s.convProj.TailSnapshot(req, through)
+	}
 	// A terminal-side resume need not create a rollout bearing this process's
 	// origin. Until an exact native identity supplies readable history, expose
 	// that fact to both Web and MCP instead of returning a silent empty page.
@@ -395,7 +496,8 @@ func (s *ptySession) setConvViewers(on bool) {
 func (s *ptySession) syncConvWatchedLocked() {
 	on := s.convViewers || s.convSubscriptions > 0
 	if s.convWatched.Swap(on) != on && on {
-		s.emitConvSnapshot(wire.ConvSnapshotRequest{SessionID: s.sessionID})
+		_, stored := s.convStream.active()
+		s.emitConvSnapshot(wire.ConvSnapshotRequest{SessionID: s.sessionID, Tail: stored})
 	}
 }
 

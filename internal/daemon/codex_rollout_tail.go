@@ -242,6 +242,7 @@ func (t *codexPanelTailer) run() {
 				continue
 			}
 		}
+		t.sess.applyConvResync(&t.nativeTail)
 		t.drainAndEmit()
 		if t.ticks%codexRolloverEvery == 0 {
 			t.checkRollover()
@@ -414,6 +415,9 @@ func (t *codexPanelTailer) follow(chain []string, rebuild bool) {
 		t.sess.convSource(last)
 	}
 	if size, ok := t.size(codexPanelReadTimeout); ok {
+		if t.sess != nil {
+			t.sess.convStream.open(t.sess.convProj, !fresh && size > 0, size)
+		}
 		if size > convBootstrapTail {
 			t.offset, t.discard = size-convBootstrapTail, true
 		}

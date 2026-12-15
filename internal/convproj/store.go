@@ -1,6 +1,8 @@
 package convproj
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"reflect"
 	"sort"
 
@@ -24,6 +26,7 @@ type store struct {
 	order     []*wire.ConvItem // 按 seq 升序，只含没被撤回的
 	patches   map[string][]string
 	muted     bool
+	ingest    *ingestProjection
 
 	// itemRev：每个条目最后一次变化的帧号（flushLocked 发帧时记）。增量请求按「自某个 rev 以来变过的条目」取，
 	// 而不是按 seq——旧条目会被原地更新（动作结果晚到、提问卡收卡、送达状态），按 seq 取不到这些变化。
@@ -112,8 +115,13 @@ func (s *store) put(it wire.ConvItem) bool {
 	cur := s.items[it.ID]
 	if cur != nil {
 		it.Seq = cur.Seq
+		it.Ver = cur.Ver
 		if reflect.DeepEqual(*cur, it) {
 			return false
+		}
+		if s.ingest != nil {
+			it.Ver++
+			s.ingest.dirty[it.ID] = struct{}{}
 		}
 		s.touch(it.ID)
 		*cur = it
@@ -122,10 +130,26 @@ func (s *store) put(it wire.ConvItem) bool {
 	s.touch(it.ID)
 	s.lastSeq++
 	it.Seq = s.lastSeq
+	if s.ingest != nil {
+		it.Ver = 1
+		if committed, ok := s.ingest.committed[itemIDHash(it.ID)]; ok {
+			it.Seq, it.Ver = committed.Seq, committed.Ver
+			s.lastSeq--
+		}
+		s.ingest.source[it.ID] = s.ingest.current
+		s.ingest.dirty[it.ID] = struct{}{}
+	}
 	p := new(wire.ConvItem)
 	*p = it
 	s.items[it.ID] = p
-	s.order = append(s.order, p)
+	if len(s.order) > 0 && s.order[len(s.order)-1].Seq > it.Seq {
+		i := sort.Search(len(s.order), func(i int) bool { return s.order[i].Seq >= it.Seq })
+		s.order = append(s.order, nil)
+		copy(s.order[i+1:], s.order[i:])
+		s.order[i] = p
+	} else {
+		s.order = append(s.order, p)
+	}
 	return true
 }
 
@@ -136,12 +160,153 @@ func (s *store) retract(id string) bool {
 	}
 	s.touch(id)
 	delete(s.items, id)
+	if s.ingest != nil {
+		delete(s.ingest.source, id)
+		delete(s.ingest.dirty, id)
+		delete(s.ingest.published, id)
+	}
 	delete(s.patches, id)
 	i := sort.Search(len(s.order), func(i int) bool { return s.order[i].Seq >= cur.Seq })
 	if i < len(s.order) && s.order[i] == cur {
 		s.order = append(s.order[:i], s.order[i+1:]...)
 	}
 	return true
+}
+
+func itemIDHash(id string) string {
+	h := sha256.Sum256([]byte(id))
+	return hex.EncodeToString(h[:])
+}
+
+type ingestPoint struct {
+	src    wire.ConvSrc
+	off    int64
+	anchor string
+}
+
+type ingestProjection struct {
+	cursor    wire.ConvCursor
+	current   ingestPoint
+	source    map[string]ingestPoint
+	dirty     map[string]struct{} // changed items and open items that may become final
+	published map[string]int64
+	committed map[string]wire.ConvSeqID
+	hides     []wire.ConvSeqRange
+	parent    string
+	advanced  bool
+}
+
+func newIngestProjection(cursor wire.ConvCursor) *ingestProjection {
+	return &ingestProjection{
+		cursor:    cursor,
+		current:   ingestPoint{src: wire.ConvSrc{File: cursor.File}, off: cursor.ReadOff, anchor: cursor.Anchor},
+		source:    make(map[string]ingestPoint),
+		dirty:     make(map[string]struct{}),
+		published: make(map[string]int64),
+	}
+}
+
+// IngestProgress is a notification from the projection. The uploader fetches
+// current versions by sequence when it builds a batch.
+type IngestProgress struct {
+	Final         []int64
+	Hides         []wire.ConvSeqRange
+	Rebuild       *wire.ConvRebuild
+	MissingParent string
+	TurnEnded     bool
+}
+
+func (s *store) ingestProgress() *IngestProgress {
+	i := s.ingest
+	if i == nil || len(i.dirty) == 0 && len(i.hides) == 0 && !i.advanced && i.parent == "" {
+		return nil
+	}
+	out := &IngestProgress{Hides: i.hides, MissingParent: i.parent}
+	for id := range i.dirty {
+		it := s.get(id)
+		if it == nil || !s.finalLocked(it) {
+			continue
+		}
+		delete(i.dirty, id)
+		if _, replayed := i.committed[itemIDHash(id)]; replayed {
+			delete(i.committed, itemIDHash(id))
+			i.published[id] = it.Ver
+			continue
+		}
+		if it.Ver > i.published[id] {
+			i.published[id] = it.Ver
+			out.Final = append(out.Final, it.Seq)
+		}
+	}
+	sort.Slice(out.Final, func(a, b int) bool { return out.Final[a] < out.Final[b] })
+	i.hides, i.parent, i.advanced = nil, "", false
+	return out
+}
+
+// through stops at the first outstanding ordinary item. An open card can be
+// skipped in the sequence scan, while cursorSrc retains its native location.
+func (s *store) through() int64 {
+	through := s.lastSeq
+	for id := range s.ingest.dirty {
+		it := s.get(id)
+		if it != nil && it.Kind != wire.ConvKindWaiting && !it.AwaitingApproval && !s.finalLocked(it) {
+			through = min(through, it.Seq-1)
+		}
+	}
+	return through
+}
+
+func (s *store) cursorSrc() wire.ConvCursor {
+	i := s.ingest
+	cur := i.cursor
+	for id := range i.dirty {
+		it := s.get(id)
+		if it == nil || s.finalLocked(it) {
+			continue
+		}
+		point := i.source[id]
+		if point.src.File < cur.File || point.src.File == cur.File && point.off < cur.ReadOff {
+			cur.File, cur.ReadOff, cur.Anchor = point.src.File, point.off, point.anchor
+		}
+	}
+	cur.Files = append([]string(nil), cur.Files...)
+	return cur
+}
+
+func (s *store) seed(maxSeq int64, cursor wire.ConvCursor, committed []wire.ConvSeqID) {
+	s.lastSeq = max(s.lastSeq, maxSeq)
+	s.ingest = newIngestProjection(cursor)
+	s.ingest.committed = make(map[string]wire.ConvSeqID, len(committed))
+	for _, id := range committed {
+		s.ingest.committed[id.IDHash] = id
+	}
+}
+
+// finalLocked is the common finality rule for all native record formats.
+func (s *store) finalLocked(it *wire.ConvItem) bool {
+	switch it.Kind {
+	case wire.ConvKindUser, wire.ConvKindNote:
+		return it.Shell == nil || it.Shell.State != wire.ConvActionRunning
+	case wire.ConvKindText, wire.ConvKindThinking:
+		turn := s.get(it.Turn)
+		if turn == nil || turn.State != wire.ConvTurnRunning {
+			return true
+		}
+		i := sort.Search(len(s.order), func(i int) bool { return s.order[i].Seq > it.Seq })
+		for _, later := range s.order[i:] {
+			if later.Turn == it.Turn {
+				return true
+			}
+		}
+		return false
+	case wire.ConvKindAction:
+		return it.State != wire.ConvActionRunning && !it.AwaitingApproval && subtaskFinal(it.Subtask)
+	case wire.ConvKindTurn:
+		return it.State != wire.ConvTurnRunning
+	case wire.ConvKindWaiting:
+		return it.State != wire.ConvWaitOpen
+	}
+	return false
 }
 
 // SnapshotBudgetBytes 是一份快照里条目内容的字节预算（估算）：一帧不能大到被中继拒收，
