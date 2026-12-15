@@ -213,19 +213,54 @@ func readGzipBody(c *gin.Context, maxBody, maxRaw int64) ([]byte, error) {
 // redact.Bytes（转义后的字符串会漏认）。
 func redactRecordText(rec *wire.ConvRecord) {
 	for i := range rec.Items {
-		it := &rec.Items[i]
-		it.Text = redact.String(it.Text)
-		it.Prompt = redact.String(it.Prompt)
-		it.Detail = redact.String(it.Detail)
-		it.Answer = redact.String(it.Answer)
-		if it.Result != nil {
-			it.Result.Preview = redact.String(it.Result.Preview)
+		redactConvItem(&rec.Items[i])
+	}
+}
+
+func redactConvItem(it *wire.ConvItem) {
+	it.Text = redact.String(it.Text)
+	it.MentionText = redact.String(it.MentionText)
+	it.Prompt = redact.String(it.Prompt)
+	it.Detail = redact.String(it.Detail)
+	it.Answer = redact.String(it.Answer)
+	if it.Result != nil {
+		it.Result.Preview = redact.String(it.Result.Preview)
+	}
+	if it.Shell != nil {
+		it.Shell.Command = redact.String(it.Shell.Command)
+		it.Shell.Stdout = redact.String(it.Shell.Stdout)
+		it.Shell.Stderr = redact.String(it.Shell.Stderr)
+	}
+	if it.Summary != nil {
+		it.Summary.Command = redact.String(it.Summary.Command)
+		it.Summary.Desc = redact.String(it.Summary.Desc)
+		it.Summary.Pattern = redact.String(it.Summary.Pattern)
+		it.Summary.URL = redact.String(it.Summary.URL)
+	}
+	if it.Subtask != nil {
+		it.Subtask.Title = redact.String(it.Subtask.Title)
+		it.Subtask.Result = redact.String(it.Subtask.Result)
+		it.Subtask.Failure = redact.String(it.Subtask.Failure)
+		for i := range it.Subtask.Recent {
+			it.Subtask.Recent[i].Label = redact.String(it.Subtask.Recent[i].Label)
 		}
-		for j := range it.Questions {
-			it.Questions[j].Text = redact.String(it.Questions[j].Text)
-			if it.Questions[j].Answer != nil {
-				it.Questions[j].Answer.Text = redact.String(it.Questions[j].Answer.Text)
-			}
+	}
+	for j := range it.Options {
+		it.Options[j].Label = redact.String(it.Options[j].Label)
+		it.Options[j].Hint = redact.String(it.Options[j].Hint)
+	}
+	for j := range it.Questions {
+		it.Questions[j].Text = redact.String(it.Questions[j].Text)
+		it.Questions[j].Header = redact.String(it.Questions[j].Header)
+		for k := range it.Questions[j].Options {
+			option := &it.Questions[j].Options[k]
+			option.Label = redact.String(option.Label)
+			option.Hint = redact.String(option.Hint)
+			option.Preview = redact.String(option.Preview)
+		}
+		if it.Questions[j].Answer != nil {
+			it.Questions[j].Answer.Text = redact.String(it.Questions[j].Answer.Text)
+			it.Questions[j].Answer.Raw = redact.String(it.Questions[j].Answer.Raw)
 		}
 	}
 }

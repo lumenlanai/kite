@@ -1233,5 +1233,15 @@
     "set": "core",
     "name": "0348_account_timezones.sql",
     "sha256": "5663671ee472a8eaed944ff953ebdeadd6c60ff65f3be41d8f3b5d0376e314af"
+  },
+  {
+    "set": "core",
+    "name": "0355_conv_store.sql",
+    "sha256": "c5798efc14beb2c5ce809718b6f761f7ef70265acef4e55cedd9371852d93a54"
+  },
+  {
+    "set": "core",
+    "name": "0356_conv_archive_parts.sql",
+    "sha256": "f9ee132427afe87ee2b8f686399152a7806f6dc09655b894f2fbdd73ff4b4a77"
   }
 ]

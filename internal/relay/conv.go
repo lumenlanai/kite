@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"time"
@@ -142,15 +143,90 @@ type convSnapshotFlight struct {
 	waiters map[convWaiter]string
 }
 type convRequestRouter struct {
-	mu       sync.Mutex
-	pending  map[string]*convSnapshotFlight // key = convFlightKey（会话 + 取哪一窗）
-	accounts *ratelimit.Keyed
+	mu             sync.Mutex
+	pending        map[string]*convSnapshotFlight // key = convFlightKey（会话 + 取哪一窗）
+	accounts       *ratelimit.Keyed
+	storedReads    map[string]int
+	storedInFlight int
 }
 
 // convFlightKey 让同一会话、同一窗的请求合并成一次向 daemon 的请求；窗不同的请求各走各的，
 // 否则后到的会拿到别人那一窗。
 func convFlightKey(cmd wire.ConvSnapshotRequest) string {
-	return fmt.Sprintf("%q|%d|%d|%d|%t|%q|%d|%d|%t|%t|%d", cmd.SessionID, cmd.AfterSeq, cmd.BeforeSeq, cmd.Limit, cmd.TurnOnly, cmd.Epoch, cmd.SinceRev, cmd.AroundSeq, cmd.Index, cmd.IndexOnly, cmd.IndexSinceSeq)
+	return fmt.Sprintf("%q|%d|%d|%d|%t|%q|%d|%d|%t|%t|%d|%t", cmd.SessionID, cmd.AfterSeq, cmd.BeforeSeq, cmd.Limit, cmd.TurnOnly, cmd.Epoch, cmd.SinceRev, cmd.AroundSeq, cmd.Index, cmd.IndexOnly, cmd.IndexSinceSeq, cmd.Tail)
+}
+
+func (a *App) serveStoredSnapshot(c convWaiter, req wire.ConvSnapshotRequest) {
+	ctx, cancel := context.WithTimeout(a.backgroundParent(), 10*time.Second)
+	defer cancel()
+	snap, stored, code := a.readConversation(ctx, c.waiterActor(), req)
+	if !stored {
+		a.requestLiveConversationSnapshot(c, req)
+		return
+	}
+	if code != "" {
+		a.denyConversationSnapshot("", c, req, code)
+		return
+	}
+	if frame, err := wire.NewFrame(wire.TypeConvSnapshot, snap); err == nil {
+		c.deliver(restoreDeliveryIDs(frame, c.waiterActor(), a.convDeliveryIDs(req.SessionID, frame)))
+	}
+}
+
+func (r *convRequestRouter) admitStoredRead(actor string) (func(), string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.accounts == nil {
+		r.accounts = ratelimit.NewKeyed(60, 8)
+		r.pending = map[string]*convSnapshotFlight{}
+	}
+	if !r.admitAccount(actor) {
+		return nil, wire.ConvSnapshotDeniedAccountRateLimit
+	}
+	now := time.Now()
+	for key, flight := range r.pending {
+		if now.After(flight.until) {
+			delete(r.pending, key)
+		}
+	}
+	if r.storedReads[actor] >= 8 || !r.admitFlight(actor, "") {
+		return nil, wire.ConvSnapshotDeniedAccountInflightLimit
+	}
+	if r.storedInFlight+len(r.pending) >= 512 {
+		return nil, convDenialGlobalInflightLimit
+	}
+	if r.storedReads == nil {
+		r.storedReads = make(map[string]int)
+	}
+	r.storedReads[actor]++
+	r.storedInFlight++
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.storedReads[actor]--
+		r.storedInFlight--
+		if r.storedReads[actor] == 0 {
+			delete(r.storedReads, actor)
+		}
+	}, ""
+}
+
+func (a *App) requestLiveConversationSnapshot(c convWaiter, cmd wire.ConvSnapshotRequest) {
+	sess, found := a.sessions.Get(cmd.SessionID)
+	if !found || !a.ownsMachine(c.waiterActor(), sess.MachineID) || !a.sessionAccessibleTo(c.waiterActor(), cmd.SessionID) ||
+		sess.EndedAt != nil || (!sess.Running && sess.SuspendedAt == nil) {
+		a.denyConversationSnapshot("", c, cmd, wire.ConvSnapshotDeniedSessionGone)
+		return
+	}
+	if sess.Phase == wire.PhasePreparing {
+		a.denyConversationSnapshot(sess.MachineID, c, cmd, wire.ConvSnapshotDeniedSessionStarting)
+		return
+	}
+	if a.daemonLacksConversation(sess.MachineID, sess.Agent) {
+		a.denyConversationSnapshot(sess.MachineID, c, cmd, wire.ConvSnapshotDeniedUnsupported)
+		return
+	}
+	a.requestConversationSnapshot(sess.MachineID, c, cmd)
 }
 
 // One in-flight daemon request per session. Client correlation stays at relay;
@@ -204,7 +280,7 @@ func (a *App) requestConversationSnapshot(machine string, c convWaiter, cmd wire
 		r.mu.Unlock()
 		return
 	}
-	if len(r.pending) >= 512 {
+	if len(r.pending)+r.storedInFlight >= 512 {
 		r.mu.Unlock()
 		a.denyConversationSnapshot(machine, c, cmd, convDenialGlobalInflightLimit)
 		return
@@ -367,7 +443,7 @@ func (r *convRequestRouter) admitAccount(actor string) bool {
 // Called under mu after expired flights have been removed. One account cannot
 // occupy the global in-flight map by spreading requests across sessions.
 func (r *convRequestRouter) admitFlight(actor, session string) bool {
-	n := 0
+	n := r.storedReads[actor]
 	for _, flight := range r.pending {
 		present := flight.owner == actor
 		for conn := range flight.waiters {

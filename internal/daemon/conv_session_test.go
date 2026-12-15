@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,6 +19,54 @@ import (
 	"github.com/lumenlanai/kite/internal/convproj"
 	"github.com/lumenlanai/kite/wire"
 )
+
+func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
+	fixture := loadReopenLarge(t)
+	var positions []convproj.Line
+	var size int64
+	for _, record := range fixture {
+		end := size + int64(len(record.raw)) + 1
+		positions = append(positions, convproj.Line{Data: record.raw, Off: size, End: end})
+		size = end
+	}
+	if len(positions) < 2 {
+		t.Fatal("fixture did not have a replayable prefix")
+	}
+	var initialSeqs []int64
+	initial := convproj.New(convproj.Options{SessionID: "stream-test", Vendor: convproj.VendorClaude,
+		Ingest: func(p convproj.IngestProgress) { initialSeqs = append(initialSeqs, p.Final...) }})
+	initial.FeedBatchNoDefer(positions, time.Now().UnixMilli())
+	initial.ProcessExited(time.Now().UnixMilli())
+	items, through, _ := initial.IngestItems(initialSeqs, nil)
+	if len(items) == 0 || through == 0 {
+		t.Fatal("fixture produced no final items")
+	}
+	var committed []wire.ConvSeqID
+	for _, input := range items {
+		item := input.Item
+		committed = append(committed, wire.ConvSeqID{Seq: item.Seq, IDHash: fmt.Sprintf("%x", sha256.Sum256([]byte(item.ID))), Ver: item.Ver})
+	}
+	var replayed []int64
+	resumed := convproj.New(convproj.Options{SessionID: "stream-test", Vendor: convproj.VendorClaude,
+		Ingest: func(p convproj.IngestProgress) { replayed = append(replayed, p.Final...) }})
+	file := "reopen-large.jsonl"
+	cursor := wire.ConvCursor{Files: []string{file}, ReadOff: positions[1].Off}
+	stream := &convStream{mode: convStreamOpening, wake: make(chan struct{}, 1),
+		resync: &wire.ConvStreamState{Cursor: &cursor, MaxSeq: through, Through: through, Committed: committed}}
+	sess := &ptySession{convProj: resumed, convStream: stream}
+	tail := nativeTail{path: file, offset: size - 4<<10, discard: true}
+	if !sess.applyConvResync(&tail) || tail.offset != cursor.ReadOff || tail.discard {
+		t.Fatalf("resumed tail: %+v, want byte %d", tail, cursor.ReadOff)
+	}
+	// A cursor pinned at the beginning can replay committed items, but it
+	// preserves their sequence and does not enqueue them a second time.
+	resumed.Seed(through, wire.ConvCursor{Files: []string{file}}, committed)
+	resumed.FeedBatchNoDefer(positions, time.Now().UnixMilli())
+	resumed.ProcessExited(time.Now().UnixMilli())
+	if len(replayed) != 0 {
+		t.Fatalf("replayed confirmed sequences: %v", replayed)
+	}
+}
 
 func waitingOf(items []wire.ConvItem) *wire.ConvItem {
 	for i := range items {

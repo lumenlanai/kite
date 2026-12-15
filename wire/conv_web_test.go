@@ -94,6 +94,7 @@ func TestConvTypesMatchWebEvents(t *testing.T) {
 		"ConvSnapshotRequest": ConvSnapshotRequest{}, "ConvTurn": ConvTurn{}, "ConvShape": ConvShape{},
 		"ConvEditRequest": ConvEditRequest{}, "ConvEdit": ConvEdit{}, "ConvChange": ConvChange{},
 		"ConvActionResult": ConvActionResult{}, "ConvActionSummary": ConvActionSummary{},
+		"ConvBodyRef":    ConvBodyRef{},
 		"ConvAttachment": ConvAttachment{}, "ConvSender": ConvSender{}, "NoticeRef": NoticeRef{}, "ConvImage": ConvImage{}, "ConvCompacting": ConvCompacting{}, "ConvQueue": ConvQueue{},
 		"ConvEmbed": ConvEmbed{}, "ConvEmbedLocator": ConvEmbedLocator{}, "ConvShell": ConvShell{},
 		"ConvSubtask": ConvSubtask{}, "ConvSubtaskStep": ConvSubtaskStep{}, "ConvSubtaskSummary": ConvSubtaskSummary{},
