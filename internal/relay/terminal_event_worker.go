@@ -816,6 +816,9 @@ func (a *App) applyReliableSessionStarted(ctx context.Context, inbox TerminalInb
 	// 开会话顺手把工作目录记成项目（C32）；与直通那条同一处记录，重投幂等。
 	a.rememberSessionWorkspace(ctx, inbox.MachineID, event)
 	if started, ok := a.sessions.Get(event.SessionID); ok {
+		if !event.AwaitReady && (event.Resumed == nil || !*event.Resumed) {
+			a.attachReadyLane(started)
+		}
 		a.emitLaneStarted(ctx, started, event.Resumed != nil && *event.Resumed)
 	}
 	frame := inbox.Frame
@@ -1130,6 +1133,9 @@ func (a *App) applyReliableSessionDone(ctx context.Context, inbox TerminalInboxE
 	ended, exists := a.sessions.Get(event.SessionID)
 	if !exists || ended.EndedAt == nil {
 		return errors.New("session.done state missing after durable transition")
+	}
+	if err := a.fenceFailedMemberStart(ctx, inbox.MachineID, event.SessionID); err != nil {
+		return fmt.Errorf("settle failed member start: %w", err)
 	}
 	if resume && sess.Phase == wire.PhasePreparing {
 		failStarting = a.closeFailedResumeLocked(inbox.MachineID, event.SessionID, "", event.Code, true)

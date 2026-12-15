@@ -343,8 +343,8 @@ func testResumeRunReplacement(t *testing.T, l *RelayLink, starting bool) {
 		t.Fatal("replacement did not leave exactly one registered run")
 	}
 	want := []wire.RunningRun{{SessionID: resumeDaemonSID, RunID: "O", Ready: true}}
-	if got := l.sup.RunningRuns(); !slices.Equal(got, want) {
-		t.Fatalf("running runs = %+v, want %+v", got, want)
+	if ids, got, starting := l.sup.helloSessionRuns(); !slices.Equal(got, want) || !slices.Equal(ids, []string{resumeDaemonSID}) || len(starting) != 0 {
+		t.Fatalf("hello sessions = %v, running = %+v, starting = %+v, want only %+v", ids, got, starting, want)
 	}
 }
 

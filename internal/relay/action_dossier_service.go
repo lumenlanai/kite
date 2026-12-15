@@ -1041,31 +1041,39 @@ func (a *App) listCodenameActions(ctx context.Context, owner string) ([]actionHe
 	return out, nil
 }
 
-// attachSessionToLane 把一个任务对话挂到行动的某一路：会话记下所属的路，名册里这一路的「此刻的会话」跟着换成它。
-// start_session 带 lane 派出会话时由 J3 调用；路不存在就按 planned → running 现建一条。
-func (a *App) attachSessionToLane(ctx context.Context, owner, taskID, laneKey, sessionID string) error {
-	t, err := a.loadCodenameTask(ctx, owner, taskID)
+// The session already has its dispatch attribution. Publish the roster entry on
+// the daemon's readiness fact, even when the caller has stopped waiting.
+func (a *App) attachReadyLane(s Session) {
+	if s.TaskLane == "" || s.TaskRole != taskRoleMember || a.dossier == nil {
+		return
+	}
+	t, ok := a.codenameTaskOfSession(s)
+	if !ok || !a.ownsMachine(t.Owner, s.MachineID) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(a.backgroundParent(), 5*time.Second)
+	defer cancel()
+	lane, found, err := a.dossier.GetLane(ctx, t.Owner, t.ID, s.TaskLane)
 	if err != nil {
-		return err
+		a.log.Warn("relay: 会话挂路读取失败", zap.String("task", t.ID), zap.String("lane", s.TaskLane), zap.Error(err))
+		return
 	}
-	laneKey = strings.TrimSpace(laneKey)
-	if laneKey == "" || len(laneKey) > 64 {
-		return errInvalidArguments
-	}
-	s, ok := a.sessions.Get(sessionID)
-	if !ok || s.TaskID != t.ID || !a.ownsMachine(owner, s.MachineID) {
-		return errInvalidArguments
-	}
-	if _, err := a.sessions.SetTaskLane(sessionID, laneKey); err != nil {
-		return err
+	if !found || lane.SessionID == s.ID || lane.Contract == nil || lane.Contract.DispatchKey != s.ID ||
+		lane.Status == laneStatusDone || lane.Status == laneStatusDropped {
+		return
 	}
 	now := time.Now().UTC()
-	_, err = a.commitDossierBatch(ctx, owner, t.ID, dossierBatch{Lanes: []ActionLane{{TaskID: t.ID, Owner: owner, LaneKey: laneKey, Status: laneStatusRunning, SessionID: sessionID, UpdatedAt: now}}, LaneFacts: []LaneFact{{Owner: owner, TaskID: t.ID, LaneKey: laneKey, SessionID: sessionID, Actual: &LaneCarrier{Agent: s.Agent, Model: s.Model, Effort: s.Effort, MachineID: s.MachineID, Workspace: s.Workspace, Source: "session"}, At: now}}, Writer: "relay", Now: now, Guard: TaskGuard{Writable: true}})
+	_, err = a.commitDossierBatch(ctx, t.Owner, t.ID, dossierBatch{
+		Lanes: []ActionLane{{TaskID: t.ID, Owner: t.Owner, LaneKey: s.TaskLane, Status: laneStatusRunning, SessionID: s.ID, UpdatedAt: now}},
+		LaneFacts: []LaneFact{{Owner: t.Owner, TaskID: t.ID, LaneKey: s.TaskLane, SessionID: s.ID,
+			Actual: &LaneCarrier{Agent: s.Agent, Model: s.Model, Effort: s.Effort, MachineID: s.MachineID, Workspace: s.Workspace, Source: "session"}, At: now}},
+		Writer: "relay", Now: now, Guard: TaskGuard{Writable: true},
+	})
 	if err != nil {
-		return err
+		a.log.Warn("relay: 会话挂路失败", zap.String("task", t.ID), zap.String("lane", s.TaskLane), zap.Error(err))
+		return
 	}
-	_, _ = a.appendDossierLog(ctx, t, logKindDispatch, fmt.Sprintf("路 %s 派出会话 %s（%s）", laneKey, sessionID, s.Agent), "relay", nil)
-	return nil
+	_, _ = a.appendDossierLog(ctx, t, logKindDispatch, fmt.Sprintf("路 %s 派出会话 %s（%s）", s.TaskLane, s.ID, s.Agent), "relay", nil)
 }
 
 // precheckDossierOps：写之前把「写了才发现不行」的情形先挡掉（上限、定稿的文件是否存在），

@@ -22,6 +22,18 @@ func reconcileAbsentRecoverable(s Session, now time.Time) bool {
 		!now.Before(*s.EndedAt) && now.Sub(*s.EndedAt) <= reconcileReviveWindow
 }
 
+func helloStartingRuns(hello wire.Hello) map[string]string {
+	starting := make(map[string]string, len(hello.StartingRuns))
+	for _, run := range hello.StartingRuns {
+		starting[run.SessionID] = run.RunID
+	}
+	return starting
+}
+
+func helloReportsStarting(s Session, starting map[string]string) bool {
+	return s.Phase == wire.PhasePreparing && !s.PhaseLegacy && s.RunID != "" && starting[s.ID] == s.RunID
+}
+
 func (a *App) reconcileDaemonHello(machineID string, conn *wsConn, hello wire.Hello, suspect bool) bool {
 	timer := time.NewTimer(reconcileSettleDelay)
 	return a.reconcileDaemonHelloAfter(machineID, conn, hello, suspect, timer.C, func() { timer.Stop() })
@@ -52,8 +64,9 @@ func (a *App) reconcileDaemonHelloAfter(machineID string, conn *wsConn, hello wi
 		for _, id := range hello.RunningSessions {
 			live[id] = true
 		}
+		starting := helloStartingRuns(hello)
 		for _, s := range a.sessions.List() {
-			if s.MachineID == machineID && s.EndedAt == nil && s.SuspendedAt != nil && !live[s.ID] && a.sessions.HelloMayJudge(s.ID, conn.admissionGen) {
+			if s.MachineID == machineID && s.EndedAt == nil && s.SuspendedAt != nil && !live[s.ID] && !helloReportsStarting(s, starting) && a.sessions.HelloMayJudge(s.ID, conn.admissionGen) {
 				absent[s.ID] = s
 			}
 		}
