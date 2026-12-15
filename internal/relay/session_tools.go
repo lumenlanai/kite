@@ -649,12 +649,12 @@ func (a *App) executeSessionToolWrite(ctx context.Context, owner, method string,
 		// 回执说的是快照，不是请求值：指定了模型 / 深度时，等到会话首登记且快照有值再回。
 		needSnapshot := strings.TrimSpace(p.Model) != "" || strings.TrimSpace(p.Effort) != ""
 		observed, observedFound, _ := a.waitSessionSB(waitCtx, sid, func(sess Session, found bool) bool {
-			if !found {
+			if !found || sess.Phase == wire.PhasePreparing {
 				return false
 			}
-			return !needSnapshot || sessionModelViewOf(sess).State == "known"
+			return !sess.Running || !needSnapshot || sessionModelViewOf(sess).State == "known"
 		})
-		if observedFound {
+		if observedFound && observed.Phase != wire.PhasePreparing {
 			s := observed
 			if s.PermissionMode != "" {
 				appliedPermission = wire.PermissionMode(s.PermissionMode)
@@ -685,17 +685,22 @@ func (a *App) executeSessionToolWrite(ctx context.Context, owner, method string,
 				out["initialDeliveryId"] = initialDeliveryID(p.InitialDeliveryID, sid)
 			}
 			if lane != "" {
-				if err := a.attachStartedLane(owner, laneTask, lane, sid, true); err != nil {
-					a.log.Warn("relay: 会话挂路失败", zap.String("task", laneTask), zap.String("lane", lane), zap.Error(err))
-					out["laneAttached"] = false
-				} else {
-					out["lane"], out["laneAttached"] = lane, true
+				unlock := a.lockSessionLifecycle(sid)
+				row, found, err := a.dossier.GetLane(ctx, owner, laneTask, lane)
+				unlock()
+				attached := err == nil && found && row.SessionID == sid && s.TaskID == laneTask && s.TaskLane == lane
+				out["laneAttached"] = attached
+				if attached {
+					out["lane"] = lane
 				}
 			}
 			putSessionModelReceipt(out, s, p.Model, p.Effort)
 			return a.withMachineUpdateNotice(out, p.MachineID), nil
 		}
-		out := a.laneUnconfirmed(owner, laneTask, lane, sid)
+		out := map[string]any{"status": "dispatch_unconfirmed", "sessionId": sid}
+		if lane != "" {
+			out["lane"] = lane
+		}
 		a.putSessionPermissionReceipt(out, p.MachineID, p.Agent, appliedPermission)
 		if eff.TierFallback != nil {
 			out["tierFallback"] = eff.TierFallback
@@ -828,16 +833,6 @@ func (a *App) executeSessionToolWrite(ctx context.Context, owner, method string,
 		return map[string]any{"status": "resolved", "interactionId": p.InteractionID, "executionConfirmed": false}, nil
 	}
 	return nil, fmt.Errorf("unknown_tool")
-}
-
-// laneUnconfirmed：没等到 session.started 的回执。带 lane 的，后台等它起来再挂进名册。
-func (a *App) laneUnconfirmed(owner, taskID, lane, sid string) map[string]any {
-	out := map[string]any{"status": "dispatch_unconfirmed", "sessionId": sid}
-	if lane != "" {
-		_ = a.attachStartedLane(owner, taskID, lane, sid, false)
-		out["lane"] = lane
-	}
-	return out
 }
 
 type startOnlineCheckedKey struct{}

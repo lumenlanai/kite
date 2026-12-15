@@ -30,6 +30,7 @@ func TestDispatchLaneCoverageReceiptListsEachProblem(t *testing.T) {
 	defer cancel()
 	a := newTestApp()
 	dc := seedOwnedMachine(a, "userA", "m1", "")
+	dc.initialDeliveryCap = true
 	id := seedCodenameTask(t, a, "覆盖回执")
 	bindResumeScale(t, a, id, "p_scale", "m_bound", 20)
 	criteria := seedResumeScale(t, a, id)
@@ -170,6 +171,8 @@ func TestDispatchLaneCoverageReceiptListsEachProblem(t *testing.T) {
 	if _, err := a.createActionGrant(ctx, head(), actionGrantSpec{Machines: []string{"m1"}, Agents: []string{"claude"}}, "userA", grantViaWeb, writeGrantReplace); err != nil {
 		t.Fatal(err)
 	}
+	failedID := sessionCommandSessionID("userA", grantedStartKey("sLead", "coverage-failed-start"))
+	failed := make(chan error, 1)
 	worker := make(chan struct{})
 	go func() {
 		defer close(worker)
@@ -185,6 +188,18 @@ func TestDispatchLaneCoverageReceiptListsEachProblem(t *testing.T) {
 				if message.json.Decode(&start) != nil {
 					return
 				}
+				if start.RequestedSessionID == failedID {
+					frame, err := wire.NewFrame(wire.TypeSessionDone, wire.SessionDone{
+						SessionID: failedID, RunID: start.RunID, Code: "start_barrier_cancelled",
+					})
+					if err == nil {
+						err = a.applyReliableSessionDone(ctx, TerminalInboxEvent{
+							MachineID: "m1", Frame: frame, DeliveryID: "failed-dispatch-done",
+						})
+					}
+					failed <- err
+					continue
+				}
 				started, _ := wire.NewFrame(wire.TypeSessionStarted, wire.SessionStarted{SessionID: start.RequestedSessionID, RequestID: start.RequestID, RunID: start.RunID, MachineID: "m1", Agent: start.Agent, Vendor: "claude-code", Workspace: start.Workspace, StartedBy: "userA", TUI: true, AwaitReady: true})
 				a.handleDaemonFrame("m1", started)
 				ready, _ := wire.NewFrame(wire.TypeSessionReady, wire.SessionReady{SessionID: start.RequestedSessionID, RequestID: start.RequestID, RunID: start.RunID})
@@ -194,9 +209,26 @@ func TestDispatchLaneCoverageReceiptListsEachProblem(t *testing.T) {
 		}
 	}()
 	defer func() { cancel(); <-worker }()
-	args["idempotencyKey"] = "coverage-good"
+	args["idempotencyKey"] = "coverage-failed-start"
 	result, err := call(sessiontools.DispatchLane, args)
-	if err != nil || result == nil {
+	select {
+	case doneErr := <-failed:
+		if doneErr != nil {
+			t.Fatal(doneErr)
+		}
+	case <-ctx.Done():
+		t.Fatal("startup failure did not reach relay")
+	}
+	reservation, found, loadErr := a.actionGrants.reservationOf(ctx, failedID)
+	if loadErr != nil || !found || reservation.State != reservationFenced {
+		t.Fatalf("terminal start failure left the member reservation: found=%v state=%q err=%v", found, reservation.State, loadErr)
+	}
+	if err != nil || decodeJournalResult(result)["status"] != "ended" {
+		t.Fatalf("failed startup receipt: %v, %v", result, err)
+	}
+	args["idempotencyKey"] = "coverage-good"
+	result, err = call(sessiontools.DispatchLane, args)
+	if err != nil || decodeJournalResult(result)["laneAttached"] != true {
 		t.Fatalf("dispatch with valid covers: %v %v", result, err)
 	}
 	select {

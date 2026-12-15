@@ -40,7 +40,8 @@ func (a *App) applySessionReadyFact(machineID string, ev wire.SessionReady) erro
 	if !a.phaseFrameAllowed(machineID, ev.SessionID, ev.RunID, wire.TypeSessionReady) {
 		return nil
 	}
-	if s.Phase == wire.PhasePreparing {
+	preparing := s.Phase == wire.PhasePreparing
+	if preparing {
 		if err := a.transitionAndPublish(s.ID, phaseStarted, "", "", nil); err != nil {
 			return err
 		}
@@ -50,6 +51,10 @@ func (a *App) applySessionReadyFact(machineID string, ev wire.SessionReady) erro
 	a.finishPhaseStart(machineID, ev.RequestID, ev.SessionID)
 	a.initialSessionStarted(machineID, ev.SessionID)
 	a.wakeSessionDeliveries(ev.SessionID)
+	if preparing {
+		a.attachReadyLane(s)
+		saNotifySessionSA(a.sessions, s.ID)
+	}
 	return nil
 }
 

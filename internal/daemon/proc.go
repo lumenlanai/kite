@@ -286,7 +286,7 @@ type ProcSupervisor struct {
 	cancelSessionStarted func(string)
 	// starting 是「已决定起、还没登记」的会话（持 p.mu）：spawnPTYSession 在发 session.started 之前放进来，
 	// registerSessionLocked 登记时拿掉，起不来也会拿掉。送达靠它分清「还在起」和「已经没了」（C21 R1）。
-	starting map[string]int
+	starting map[string]*startingSession
 	// sessionSettled 在一个会话「在起」状态结束（登记成功或起不来）后调用，叫醒该会话挂着的送达队列。
 	sessionSettled func(string)
 	// emitBinary 把一条已编码好的二进制 PTY 帧写进当前 relay 连接。仅 cfg.TermBinary
@@ -694,7 +694,7 @@ func (p *ProcSupervisor) ActiveBlockers(grace time.Duration) []wire.UpgradeBlock
 		starting = append(starting, id)
 	}
 	for id, s := range p.sessions {
-		if p.starting[id] > 0 {
+		if p.starting[id] != nil {
 			continue
 		}
 		cands = append(cands, cand{id: id, act: p.sessActivity[id], kind: p.sessMeta[id].kind, sess: s})
@@ -767,24 +767,42 @@ func (p *ProcSupervisor) SetSessionStartedBarrier(fn func(context.Context, wire.
 // SetSessionSettled 注册「会话在起状态结束」的回调（登记成功或起不来都会调，不持任何锁）。
 func (p *ProcSupervisor) SetSessionSettled(fn func(string)) { p.sessionSettled = fn }
 
+type startingSession struct {
+	count int
+	runID string
+}
+
 // markStarting 把会话记进「在起」集合，返回结束时要调的收尾函数：幂等，拿掉这一份记录并叫醒送达队列。
 // 同一会话可以被几处同时记（恢复帧一到就记、spawn 里再记；重复的恢复请求也各记一份），所以按份计数：
 // 一份收尾不会把还没结束的另一份提前摘掉。会话登记时整条摘除（见 registerSessionLocked）。
-func (p *ProcSupervisor) markStarting(sessionID string) (settle func()) {
+func (p *ProcSupervisor) markStarting(sessionID string) func() {
+	return p.markStartingRun(sessionID, "")
+}
+
+func (p *ProcSupervisor) markStartingRun(sessionID, runID string) (settle func()) {
 	p.mu.Lock()
 	if p.starting == nil {
-		p.starting = map[string]int{}
+		p.starting = make(map[string]*startingSession)
 	}
-	p.starting[sessionID]++
+	start := p.starting[sessionID]
+	if start == nil {
+		start = &startingSession{}
+		p.starting[sessionID] = start
+	}
+	if runID != "" {
+		start.runID = runID
+	}
+	start.count++
 	p.mu.Unlock()
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			p.mu.Lock()
-			if n := p.starting[sessionID]; n > 1 {
-				p.starting[sessionID] = n - 1
-			} else {
-				delete(p.starting, sessionID)
+			if p.starting[sessionID] == start {
+				start.count--
+				if start.count == 0 {
+					delete(p.starting, sessionID)
+				}
 			}
 			p.mu.Unlock()
 			if p.sessionSettled != nil {
@@ -2092,6 +2110,10 @@ func (p *ProcSupervisor) CloseAllGraceful() {
 func (p *ProcSupervisor) RunningSessionIDs() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.runningSessionIDsLocked()
+}
+
+func (p *ProcSupervisor) runningSessionIDsLocked() []string {
 	out := make([]string, 0, len(p.sessions))
 	for id, sess := range p.sessions {
 		if ended, ok := sess.(runtimeEndedProbe); ok && ended.runtimeEnded() {
@@ -2102,22 +2124,26 @@ func (p *ProcSupervisor) RunningSessionIDs() []string {
 	return out
 }
 
-// RunningRuns reports the run and ready state of live sessions with a run ID.
-func (p *ProcSupervisor) RunningRuns() []wire.RunningRun {
+// helloSessionRuns snapshots starting and registered sessions under one lock.
+// Registration moves a run between the two sets while holding the same lock.
+func (p *ProcSupervisor) helloSessionRuns() (running []string, runs, starting []wire.RunningRun) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	var runs []wire.RunningRun
-	for id, sess := range p.sessions {
-		if ended, ok := sess.(runtimeEndedProbe); ok && ended.runtimeEnded() {
-			continue
-		}
+	running = p.runningSessionIDsLocked()
+	for _, id := range running {
 		meta := p.sessMeta[id]
 		if meta.lifecycleRunID != "" {
 			runs = append(runs, wire.RunningRun{SessionID: id, RunID: meta.lifecycleRunID, Ready: meta.readyEmitted})
 		}
 	}
+	for id, start := range p.starting {
+		if start.runID != "" {
+			starting = append(starting, wire.RunningRun{SessionID: id, RunID: start.runID})
+		}
+	}
 	sort.Slice(runs, func(i, j int) bool { return runs[i].SessionID < runs[j].SessionID })
-	return runs
+	sort.Slice(starting, func(i, j int) bool { return starting[i].SessionID < starting[j].SessionID })
+	return running, runs, starting
 }
 
 // EndedSessionIDs 返回本机持久层中所有已结束会话 + 本次 restore 刚诚实结束的集合。
