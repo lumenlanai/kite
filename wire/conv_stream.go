@@ -1,0 +1,105 @@
+package wire
+
+// Conversation store frames are exchanged between daemon and relay.
+const (
+	TypeConvStreamOpen  Type = "conv.stream.open"
+	TypeConvStreamState Type = "conv.stream.state"
+	TypeConvIngest      Type = "conv.ingest"
+	TypeConvIngestAck   Type = "conv.ingest.ack"
+)
+
+type ConvStreamOpen struct {
+	SessionID         string `json:"sessionId"`
+	Vendor            string `json:"vendor"`
+	AgentVersion      string `json:"agentVersion"`
+	HasHistory        bool   `json:"hasHistory,omitempty"`
+	Incomplete        string `json:"incomplete,omitempty"`
+	Title             string `json:"title,omitempty"`
+	Workspace         string `json:"workspace,omitempty"`
+	CommittedAfterSeq int64  `json:"committedAfterSeq,omitempty"`
+}
+
+type ConvCursor struct {
+	Gen     int      `json:"gen"`
+	Files   []string `json:"files"` // Native source identifiers without local paths.
+	File    int      `json:"file"`
+	ReadOff int64    `json:"readOff"`
+	Anchor  string   `json:"anchor,omitempty"`
+}
+
+type ConvStreamState struct {
+	SessionID string      `json:"sessionId"`
+	State     string      `json:"state"`
+	Gen       int         `json:"gen"`
+	Through   int64       `json:"through"`
+	MaxSeq    int64       `json:"maxSeq"`
+	Cursor    *ConvCursor `json:"cursor,omitempty"`
+	Committed []ConvSeqID `json:"committed,omitempty"`
+	More      bool        `json:"more,omitempty"`
+	Code      string      `json:"code,omitempty"`
+}
+
+type ConvSeqID struct {
+	Seq    int64  `json:"seq"`
+	IDHash string `json:"idHash"`
+	Ver    int64  `json:"ver"`
+}
+
+// ConvSrc orders items within a source. For Codex, Pos is the record ordinal.
+type ConvSrc struct {
+	File int   `json:"file"`
+	Pos  int64 `json:"pos"`
+}
+
+type ConvIngest struct {
+	SessionID   string           `json:"sessionId"`
+	Batch       int64            `json:"batch"`
+	Gen         int              `json:"gen"`
+	Items       []ConvIngestItem `json:"items,omitempty"`
+	Hides       []ConvSeqRange   `json:"hides,omitempty"`
+	HideFromSrc *ConvSrc         `json:"hideFromSrc,omitempty"`
+	Rebuild     *ConvRebuild     `json:"rebuild,omitempty"` // Applies after Items and Hides.
+	Through     int64            `json:"through"`
+	Cursor      ConvCursor       `json:"cursor"`
+	Support     *ConvSupport     `json:"support,omitempty"`
+	CaughtUp    bool             `json:"caughtUp,omitempty"`
+	End         *ConvIngestEnd   `json:"end,omitempty"`
+}
+
+type ConvIngestItem struct {
+	Item  ConvItem `json:"item"`
+	Src   ConvSrc  `json:"src"`
+	NavW  int      `json:"navW"`
+	Paths []string `json:"paths,omitempty"`
+}
+
+type ConvSeqRange struct {
+	From int64 `json:"from"`
+	To   int64 `json:"to"`
+}
+
+type ConvRebuild struct {
+	NewGen  int      `json:"newGen"`
+	FromSrc *ConvSrc `json:"fromSrc,omitempty"` // nil rebuilds the entire generation.
+}
+
+type ConvIngestEnd struct {
+	EndedAt  int64             `json:"endedAt"`
+	Outcome  ConvRecordOutcome `json:"outcome"`
+	Complete bool              `json:"complete"`
+}
+
+type ConvIngestAck struct {
+	SessionID    string             `json:"sessionId"`
+	Batch        int64              `json:"batch"`
+	Result       string             `json:"result"` // ok | retry | refused
+	Through      int64              `json:"through"`
+	RetryAfterMs int                `json:"retryAfterMs,omitempty"`
+	Code         string             `json:"code,omitempty"`
+	Rejected     []ConvIngestReject `json:"rejected,omitempty"`
+}
+
+type ConvIngestReject struct {
+	Seq  int64  `json:"seq"`
+	Code string `json:"code"`
+}
