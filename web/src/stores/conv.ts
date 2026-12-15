@@ -100,9 +100,9 @@ export interface ConvEntry {
   /** relay 答过「对话还在启动」：这时没有快照也不算失败，等阶段离开启动中再取（ensureLoaded）。 */
   starting?: boolean
   /** 最近一次最新一窗是从库里读的：之后电脑上的尾巴按 id + 版本并进来，纪元不符 / 版本跳号只重取尾巴。 */
-  stored: boolean
+  stored?: boolean
   /** 库里这一页读到的位置：库里 seq 不大于它的条目不会被尾巴的清理删掉。 */
-  storedThrough: number
+  storedThrough?: number
   /** 记录还在整理时已自动重取了几次（到 RECORD_RETRY_DELAYS_MS 的长度就不再自动取，界面给「重试」）。 */
   recordTries: number
 }
@@ -185,8 +185,6 @@ function emptyEntry(): ConvEntry {
     record: null,
     recordTries: 0,
     starting: false,
-    stored: false,
-    storedThrough: 0,
   }
 }
 
@@ -414,7 +412,7 @@ export const useConvStore = defineStore('conv', () => {
         window = { tail: true }
         break
       case 'fill':
-        window = { afterSeq: e.storedThrough, limit: PAGE }
+        window = { afterSeq: e.storedThrough ?? 0, limit: PAGE }
         break
       case 'index': {
         const last = e.nav?.entries[e.nav.entries.length - 1]?.seq ?? 0
@@ -928,7 +926,7 @@ export const useConvStore = defineStore('conv', () => {
     const incoming = snap.items ?? []
     const inTail = new Set(incoming.map((x) => x.id))
     const through = snap.through ?? 0
-    const kept = e.items.filter((x) => x.seq <= Math.max(through, e.storedThrough) || inTail.has(x.id))
+    const kept = e.items.filter((x) => x.seq <= Math.max(through, e.storedThrough ?? 0) || inTail.has(x.id))
     let items = mergeItems(kept, incoming)
     if (snap.turn) items = mergeItems(items, [snap.turn])
     patch(key, {
@@ -943,7 +941,7 @@ export const useConvStore = defineStore('conv', () => {
       unavailable: null,
     })
     flushBuffer(key)
-    if (through > e.storedThrough && !pending(key, 'fill')) enqueue(key, { kind: 'fill', tries: 1 })
+    if (through > (e.storedThrough ?? 0) && !pending(key, 'fill')) enqueue(key, { kind: 'fill', tries: 1 })
     evictFar(key)
     persist(key)
   }
@@ -952,10 +950,11 @@ export const useConvStore = defineStore('conv', () => {
   function onFill(key: string, snap: ConvSnapshot) {
     const e = entries[key]!
     const got = snap.items ?? []
-    const last = got[got.length - 1]?.seq ?? e.storedThrough
+    const have = e.storedThrough ?? 0
+    const last = got[got.length - 1]?.seq ?? have
     patch(key, {
       items: mergeItems(e.items, got),
-      storedThrough: snap.more ? last : Math.max(e.storedThrough, snap.storedThrough ?? 0, last),
+      storedThrough: snap.more ? last : Math.max(have, snap.storedThrough ?? 0, last),
     })
     if (snap.more) enqueue(key, { kind: 'fill', tries: 1 })
     evictFar(key)
