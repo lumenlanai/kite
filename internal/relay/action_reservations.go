@@ -262,8 +262,8 @@ func (s *actionGrantStore) fenceReservation(ctx context.Context, sessionID strin
 		if err != nil {
 			return false, err
 		}
-		n, _ := res.RowsAffected()
-		return n == 1, nil
+		n, err := res.RowsAffected()
+		return n == 1, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -628,11 +628,15 @@ func (a *App) reclaimOne(ctx context.Context, snapshot memberReservation) {
 	// No dispatch can occur before binding a real machine. This also closes
 	// a restart between reserving the slot and persisting its container target.
 	if cur.MachineID == "" && cur.Kind == reservationKindStart {
-		_ = a.fenceReserved(ctx, cur, "container_start_timeout")
+		if err := a.fenceReserved(ctx, cur, "container_start_timeout"); err != nil {
+			a.log.Warn("relay: 容器启动超时后未能释放成员占位", zap.String("session", cur.SessionID), zap.Error(err))
+		}
 		return
 	}
 	if a.machineAuthoritativelyOffline(cur.MachineID) {
-		_ = a.fenceReserved(ctx, cur, "offline")
+		if err := a.fenceReserved(ctx, cur, "offline"); err != nil {
+			a.log.Warn("relay: 设备确认离线后未能释放成员占位", zap.String("session", cur.SessionID), zap.Error(err))
+		}
 		return
 	}
 	// 在线（或还在重连宽限里）：问 daemon 这个派发号的下落；没有明确回执就继续占位、隔一段时间重发。
@@ -782,7 +786,9 @@ func (a *App) noteReservationCancelAck(machineID string, res wire.SessionKillRes
 	if err != nil || !found || cur.State != reservationStarting || cur.Attempt != attempt || !cur.LeaseUntil.Before(time.Now()) {
 		return true
 	}
-	_ = a.fenceReserved(ctx, cur, "ack_not_found")
+	if err := a.fenceReserved(ctx, cur, "ack_not_found"); err != nil {
+		a.log.Warn("relay: 取消回执确认会话不存在后未能释放成员占位", zap.String("session", cur.SessionID), zap.Error(err))
+	}
 	return true
 }
 
