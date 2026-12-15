@@ -1380,7 +1380,6 @@
     "internal/relay/action_dossier_revision.go::prepareDossierBatchWithLog::7132c41a71",
     "internal/relay/action_dossier_revision.go::prepareDossierBatchWithLog::74586d40e2",
     "internal/relay/action_dossier_revision.go::prepareDossierBatchWithLog::c0e754dae0",
-    "internal/relay/action_dossier_service.go::App.attachSessionToLane::61139be86c",
     "internal/relay/action_dossier_service.go::App.createActionDraft::84622e0928",
     "internal/relay/action_dossier_service.go::App.updateActionDossier::8bd8438d0c",
     "internal/relay/action_dossier_store.go::docKindOf::280583fa71",

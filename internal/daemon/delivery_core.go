@@ -765,7 +765,7 @@ func (l *RelayLink) prepareDeliveryStart(cmd wire.SessionStart) func() {
 	if l.sup == nil || cmd.RequestedSessionID == "" {
 		return func() {}
 	}
-	return l.sup.markStarting(cmd.RequestedSessionID)
+	return l.sup.markStartingRun(cmd.RequestedSessionID, cmd.RunID)
 }
 
 type deliveryClock interface {

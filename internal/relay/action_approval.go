@@ -823,10 +823,11 @@ func (a *App) startMemberUnderLimit(ctx context.Context, t AgentTask, run sessio
 		sid, _ = m["sessionId"].(string)
 		m["approval"] = via
 		running, starting := load.Running, load.Starting
-		if status, _ := m["status"].(string); status == "started" {
+		switch m["status"] {
+		case "started":
 			running++
-		} else {
-			starting++ // dispatch_unconfirmed：占位仍占着名额，等对账
+		case "dispatch_unconfirmed":
+			starting++
 		}
 		m["running"], m["starting"], m["maxConcurrent"] = running, starting, max
 		if len(ruleInfo.Warnings) > 0 {

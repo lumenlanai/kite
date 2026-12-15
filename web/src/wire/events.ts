@@ -3957,6 +3957,7 @@ export interface Hello {
   caps?: string[]
   runningSessions?: string[]
   runningRuns?: RunningRun[]
+  startingRuns?: RunningRun[]
   sessionStates?: SessionLiveState[]
   failedVersions?: string[]
   launcherRecovery?: { reason?: string; vanishedVersion?: string; evidence?: string }
