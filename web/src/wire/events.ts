@@ -4485,6 +4485,131 @@ export interface ReviewDraft { version: number; round: number; updatedAt: string
 export interface ReviewFeedback extends ReviewBody { verdict: 'approved' | 'changes'; round: number; submittedAt: string; submittedVia: 'app' | 'web'; imagesPurged?: boolean }
 export interface ReviewDoc extends DecisionViewReview { decisionId: string; title: string; note?: string; agent?: string; machineLabel?: string; expiresAt: string; items: ReviewItem[]; shots: ReviewShot[]; draft?: ReviewDraft; feedback?: ReviewFeedback }
 
+// ── 插件（/v1/plugins）：与 Go 一侧 wire/plugins.go 逐字段对齐 ─────────────────────────────
+
+export type PluginSource = 'official' | 'builtin' | 'third_party' | 'custom'
+export type PluginKind = 'package' | 'custom_tools' | 'custom_guide' | 'ops_builtin'
+
+export interface PluginRunOn {
+  kind: 'remote' | 'cloud' | 'machine'
+  machineId?: string
+  machineName?: string
+}
+
+export interface PluginTool {
+  name: string
+  label: LocalText
+  risk: 'read' | 'write' | 'cost' | 'delete' | 'unrated'
+  confirmWrite?: boolean
+}
+
+export interface PluginPermissions {
+  tools: PluginTool[]
+  credentials?: PluginCredentials
+  hosts: string[]
+  runOptions: string[]
+}
+
+export interface PluginCredentials {
+  fields: OpsCredField[]
+  help: LocalText
+}
+
+export interface PluginRiskChange {
+  tool: string
+  field: 'risk' | 'confirmWrite' | 'previewTool' | 'internal' | 'server'
+  from: string
+  to: string
+}
+
+export interface PluginDiff {
+  added: PluginTool[]
+  removed: PluginTool[]
+  changed: PluginRiskChange[]
+  credentialsChanged: boolean
+  hostsChanged: string[]
+  serversChanged: boolean
+  widens: boolean
+}
+
+export interface PluginCard {
+  id: string
+  position: 'plugin_detail' | 'ops_connection'
+  kind: 'status' | 'metric' | 'list' | 'actions'
+  title: LocalText
+}
+
+export interface PluginView {
+  installId: string
+  kind: PluginKind
+  name: string
+  toolPrefix?: string
+  displayName: LocalText
+  description: string
+  category: string
+  version?: string
+  source: PluginSource
+  publisher: string
+  scope: MCPSource
+  state: 'installing' | 'active' | 'disabled' | 'revoked' | 'broken' | 'failed'
+  code?: string
+  runOn: PluginRunOn
+  serviceId?: string
+  skillId?: string
+  credentialState: string
+  availableVersion?: string
+  availableDiff?: PluginDiff
+  missingTools?: string[]
+  permissions: PluginPermissions
+  cards: PluginCard[]
+  custom?: PluginCustom
+  editable: boolean
+}
+
+export interface PluginCustom {
+  endpointHost?: string
+  authKind?: 'none' | 'token' | 'oauth' | 'auto'
+  members?: string[]
+  title?: string
+  summary?: string
+  toolRefs?: string[]
+}
+
+export interface PluginListing {
+  name: string
+  displayName: LocalText
+  description: string
+  category: string
+  version: string
+  source: PluginSource
+  installId?: string
+}
+
+export interface PluginInstallPreview {
+  inspectId: string
+  listing: PluginListing
+  permissions: PluginPermissions
+  signed: boolean
+  sha256: string
+  previewHash: string
+}
+
+export interface PluginCardData {
+  id: string
+  status: 'ok' | 'empty' | 'unreachable' | 'permission_denied' | 'unsupported'
+  data?: unknown
+  at: string
+}
+
+export interface PluginInstallResult {
+  status: 'installed' | 'needs_confirmation' | 'already_installed' | 'upgraded'
+  plugin?: PluginView
+  callId?: string
+  decisionIds?: string[]
+  preview?: OpsPreview
+  connectCard?: string
+}
+
 // ── 运维（/v1/ops/*，/v1/servers/*）：与 Go 一侧 wire/ops.go 逐字段对齐 ─────────────────────────────
 
 /** 中英两份文案；界面按当前语言取，缺的那份回落另一份。 */
