@@ -188,9 +188,13 @@ const updated = (iso: string) => {
 }
 const days = (iso?: string) => (iso ? Math.max(0, Math.ceil((Date.parse(iso) - Date.now()) / 86400000)) : 0)
 
-// ── 设置 / 去处理：都落到设置 · MCP 服务（那一项服务）或保管应用 ──
+// ── 设置 / 去处理：都落到设置 · 插件（选中那一项；focus=egress 直接打开它的「从哪里访问」）或保管应用 ──
 function openSettings(serviceId?: string, focus?: 'egress') {
-  void router.push({ path: route.path, query: { ...route.query, settings: 'agents', ...(serviceId ? { mcp: serviceId } : {}), mcpFocus: focus } })
+  void router.push({ path: route.path, query: { ...route.query, settings: 'plugins', ...(serviceId ? { plugin: serviceId } : {}), ...(focus ? { focus } : {}) } })
+}
+// 页头「添加服务」：打开设置 · 插件的添加，筛到「运维」。按某一家「连接」/ 换凭据仍走本页的连接弹框（只有选凭据这一步，一层）。
+function openPluginsAdd() {
+  void router.push({ path: route.path, query: { ...route.query, settings: 'plugins', add: 'find', category: 'ops' } })
 }
 const needsYouLine: Record<string, MessageKey> = {
   sync: 'ops.line.needsYou.sync',
@@ -485,7 +489,7 @@ const title = computed(() => t(OPS_NAV_KEY))
           <span v-else class="ops-ok">· {{ t('ops.sum.allOk') }}</span>
         </p>
       </div>
-      <button type="button" class="ops-btn ops-add" data-testid="ops-add" @click="openAdd()">{{ t('ops.add') }}</button>
+      <button type="button" class="ops-btn ops-add" data-testid="ops-add" @click="openPluginsAdd()">{{ t('ops.add') }}</button>
     </header>
 
     <LoadFailed v-if="phase === 'failed'" :message="t('ops.loadFailed')" :retry-label="t('ops.retry')" @retry="load()" />

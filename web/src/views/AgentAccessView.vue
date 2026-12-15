@@ -1,5 +1,8 @@
 <script setup lang="ts">
+// 设置 · 智能体接入：让自己的编程智能体接入云鸢（钥匙、邀请句）与生态入口。
+// 智能体能用的能力与说明（原「MCP 服务」「Skills」两个页签）已并进设置 · 插件，这里页首一句话指过去。
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { t } from '../i18n'
 import { agentText } from '../util/agentAuthText'
 import { config } from '../api/config'
@@ -7,41 +10,18 @@ import { agentAPI, grantableScopes, type AgentCredential } from '../api/agentAut
 import { releasesHook } from '@lumenlanai/kite-web/hooks'
 import { SURFACE, surfaceVisible } from '@lumenlanai/kite-web/surface'
 import AgentGrantFields from '../components/AgentGrantFields.vue'
-import McpServicesPanel from '../components/mcp/McpServicesPanel.vue'
-import SkillPanel from '../components/mcp/SkillPanel.vue'
-import WbTabs from '../components/WbTabs.vue'
+import { useSettingsUiStore } from '../stores/settingsUi'
 import '../components/mcp/mcpSurface.css'
 const list = ref<AgentCredential[]>([]), loading = ref(false), error = ref(false), busy = ref(false)
 const creating = ref(false), name = ref(''), scopes = ref<string[]>(['machines.read']), machines = ref<string[]>([]), days = ref(90), limited = ref(false)
 const token = ref(''), revoking = ref<AgentCredential | null>(null), renaming = ref<AgentCredential | null>(null), newName = ref('')
 const sentenceInput = ref<HTMLInputElement>(), copied = ref(false)
-// 深链 /settings/agents?mcp=<服务 id>：设置弹框打开后由「MCP 服务」块直接打开那个服务的绑定弹框；用过就把这个参数从地址栏抹掉，刷新不重复弹。
-const focusParams = new URLSearchParams(location.search)
-const focusMcp = focusParams.get('mcp') ?? ''
-const focusEgress = focusParams.get('mcpFocus') === 'egress'
-function mcpFocused() {
-  try {
-    const u = new URL(location.href)
-    if (!u.searchParams.has('mcp')) return
-    u.searchParams.delete('mcp')
-    u.searchParams.delete('mcpFocus')
-    history.replaceState(history.state, '', u)
-  } catch { /* 抹不掉也不影响弹框已开 */ }
-}
-// 页签「接入 / MCP 服务 / Skills」：一次只显示一个区块；不带参数默认落在「接入」，选中的页签写进地址参数 ?tab=（刷新、分享链接后保持）。
-// 带 ?mcp=<服务 id> 的深链一定落在 MCP 服务页签，不管 ?tab= 写的是什么。
-type Tab = 'mcp' | 'skills' | 'connect'
-const TABS: Tab[] = ['connect', 'mcp', 'skills']
-function tabFrom(k: string | null): Tab { return TABS.find((x) => x === k) ?? 'connect' }
-const tab = ref<Tab>(focusMcp ? 'mcp' : tabFrom(new URLSearchParams(location.search).get('tab')))
-const tabItems = computed(() => [{ key: 'connect', label: t('agentAccess.tab.connect') }, { key: 'mcp', label: t('agentAccess.tab.mcp') }, { key: 'skills', label: t('agentAccess.tab.skills') }])
-function setTab(k: string) {
-  tab.value = tabFrom(k)
-  try {
-    const u = new URL(location.href)
-    u.searchParams.set('tab', tab.value)
-    history.replaceState(history.state, '', u)
-  } catch { /* 地址写不进去也不影响切换 */ }
+// 能力与说明在设置 · 插件：弹框里直接切页签；窄屏整页形态先回首页再开设置的插件页签。
+const settingsUi = useSettingsUiStore()
+const router = useRouter()
+function goPlugins() {
+  if (settingsUi.open) settingsUi.switchTab('plugins')
+  else router.replace({ path: '/', query: { settings: 'plugins' } }).catch(() => {})
 }
 // 生态 MCP 入口：地址与说明页都来自配置层（运行时注入 > 部署参数 > 构建期 env），组件不写域名；这个部署没配地址就整块不渲染。
 const ECO_LOCAL_COMMAND = 'lumenlan mcp'
@@ -87,21 +67,8 @@ onMounted(() => { void load(); void releases?.probe() })
 </script>
 <template>
  <main class="agent-access">
-  <div class="aa-tabs" data-testid="agent-access-tabs"><WbTabs :aria-label="t('agentAccess.title')" :items="tabItems" :model-value="tab" @update:model-value="setTab" /></div>
-  <template v-if="tab === 'mcp'">
-  <section v-if="surfaceVisible(SURFACE.agentAccessEco) && config.ecosystemMcpUrl" class="eco" data-testid="eco-mcp">
-   <p class="eco-intro">{{ t('agentAccess.eco.intro') }}</p>
-   <dl class="eco-rows">
-    <div class="eco-row"><dt>{{ t('agentAccess.eco.remote') }}</dt><dd><code data-testid="eco-remote">{{ config.ecosystemMcpUrl }}</code><button type="button" data-testid="eco-copy-remote" @click="copyEco('remote')">{{ t(ecoCopied === 'remote' ? 'common.copied' : 'common.copy') }}</button></dd></div>
-    <div class="eco-row"><dt>{{ t('agentAccess.eco.local') }}</dt><dd><code data-testid="eco-local">{{ ECO_LOCAL_COMMAND }}</code><button type="button" data-testid="eco-copy-local" @click="copyEco('local')">{{ t(ecoCopied === 'local' ? 'common.copied' : 'common.copy') }}</button></dd></div>
-    <div class="eco-row"><dt>{{ t('agentAccess.eco.skill') }}</dt><dd><span>{{ t('agentAccess.eco.skillName') }}</span><a class="eco-btn" data-testid="eco-skill" :href="ecoSkillUrl" target="_blank" rel="noopener">{{ t('agentAccess.eco.download') }}</a></dd></div>
-    <div class="eco-row"><dt>{{ t('agentAccess.eco.guides') }}</dt><dd><span>{{ t('agentAccess.eco.guideNames') }}</span><a class="eco-btn" data-testid="eco-guides" :href="config.ecosystemMcpGuideUrl" target="_blank" rel="noopener">{{ t('agentAccess.eco.guideLink') }}</a></dd></div>
-   </dl>
-  </section>
-  <McpServicesPanel :focus-id="focusMcp" :focus-egress="focusEgress" @focused="mcpFocused" />
-  </template>
-  <SkillPanel v-else-if="tab === 'skills'" />
-  <section v-else class="aa-agent" :aria-label="t('agentAuth.intro')" data-testid="agent-auth">
+  <p class="aa-plugins" data-testid="agent-access-plugins">{{ t('agentAccess.pluginsLink') }}<button type="button" class="aa-link" @click="goPlugins">{{ t('agentAccess.pluginsGo') }}</button></p>
+  <section class="aa-agent" :aria-label="t('agentAuth.intro')" data-testid="agent-auth">
   <header class="mcs-head"><p class="mcs-desc">{{ t('agentAuth.introBody') }}</p><button type="button" class="mcs-primary" data-testid="agent-create" @click="creating = true; token = ''">{{ t('agentAuth.create') }}</button></header>
   <div class="invite" data-testid="agent-invite"><input ref="sentenceInput" :value="sentence" readonly :aria-label="t('agentAuth.intro')"><button @click="copy">{{ t(copied ? 'common.copied' : 'common.copy') }}</button></div>
   <p v-if="error" role="alert">{{ t('agentAuth.errorBody') }} <button @click="load">{{ t('agentAuth.retry') }}</button></p>
@@ -130,12 +97,23 @@ onMounted(() => { void load(); void releases?.probe() })
   <section v-if="revoking" role="alertdialog" :aria-label="t('agentAuth.revoke')" class="credential"><p>{{ t('agentAuth.revokeConfirm') }}</p><button :disabled="busy" @click="revoking = null">{{ t('common.cancel') }}</button><button class="danger" :disabled="busy" @click="revoke">{{ t('agentAuth.revoke') }}</button></section>
   <section v-if="renaming" class="credential"><label>{{ t('agentAuth.name') }}<input v-model="newName" maxlength="64"></label><button :disabled="busy" @click="renaming = null">{{ t('common.cancel') }}</button><button :disabled="busy || !newName.trim()" @click="rename">{{ t('common.save') }}</button></section>
   </section>
+  <section v-if="surfaceVisible(SURFACE.agentAccessEco) && config.ecosystemMcpUrl" class="eco" data-testid="eco-mcp">
+   <p class="eco-intro">{{ t('agentAccess.eco.intro') }}</p>
+   <dl class="eco-rows">
+    <div class="eco-row"><dt>{{ t('agentAccess.eco.remote') }}</dt><dd><code data-testid="eco-remote">{{ config.ecosystemMcpUrl }}</code><button type="button" data-testid="eco-copy-remote" @click="copyEco('remote')">{{ t(ecoCopied === 'remote' ? 'common.copied' : 'common.copy') }}</button></dd></div>
+    <div class="eco-row"><dt>{{ t('agentAccess.eco.local') }}</dt><dd><code data-testid="eco-local">{{ ECO_LOCAL_COMMAND }}</code><button type="button" data-testid="eco-copy-local" @click="copyEco('local')">{{ t(ecoCopied === 'local' ? 'common.copied' : 'common.copy') }}</button></dd></div>
+    <div class="eco-row"><dt>{{ t('agentAccess.eco.skill') }}</dt><dd><span>{{ t('agentAccess.eco.skillName') }}</span><a class="eco-btn" data-testid="eco-skill" :href="ecoSkillUrl" target="_blank" rel="noopener">{{ t('agentAccess.eco.download') }}</a></dd></div>
+    <div class="eco-row"><dt>{{ t('agentAccess.eco.guides') }}</dt><dd><span>{{ t('agentAccess.eco.guideNames') }}</span><a class="eco-btn" data-testid="eco-guides" :href="config.ecosystemMcpGuideUrl" target="_blank" rel="noopener">{{ t('agentAccess.eco.guideLink') }}</a></dd></div>
+   </dl>
+  </section>
  </main>
 </template>
 <style scoped>
 /* 版面与设置里「守则」页同款：没有单独的页标题，页签条就是最上面一行；内容铺满右侧面板，左右内边距由设置弹框的内容区给（整页形态自带同样的 16px）。 */
 .agent-access{padding:14px 16px 24px;box-sizing:border-box;width:100%;overflow:auto}
-.aa-tabs{margin:0 0 12px}
+.aa-plugins{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin:0 0 14px;color:var(--ink-2);font-size:13px;line-height:1.6}
+.agent-access .aa-link{height:auto;margin:0;padding:0;border:0;background:none;color:var(--azure-ink);font:inherit;font-size:13px;cursor:pointer}
+.agent-access .aa-link:hover:not(:disabled){text-decoration:underline;text-underline-offset:3px}
 h2{margin:0 0 8px;font-size:15px;font-weight:600}
 .aa-agent{margin:0 0 24px}
 .aa-agent p{margin:0;font-size:13px;line-height:20px}

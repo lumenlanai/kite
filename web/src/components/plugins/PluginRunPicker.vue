@@ -1,0 +1,46 @@
+<script setup lang="ts">
+// 「在哪里运行」：两张可选卡（在云端 / 在我的电脑上）+ 选电脑。安装确认与详情里「更改」共用。
+// 不在线的电脑列出但不可选，并写明原因。
+import { computed } from 'vue'
+import type { PluginMachine } from '../../api/plugins'
+import KSelect, { type KOption } from '../ui/KSelect.vue'
+import { pt } from './pluginText'
+
+const props = defineProps<{ options: ('cloud' | 'machine')[]; machines: PluginMachine[] }>()
+const kind = defineModel<'cloud' | 'machine'>('kind', { required: true })
+const machine = defineModel<string>('machine', { required: true })
+const machineOptions = computed<KOption[]>(() => props.machines.map((m) => ({ value: m.name, label: m.name, sub: m.online ? undefined : pt('plugins.run.offline'), disabled: !m.online })))
+</script>
+
+<template>
+  <div class="prp">
+    <div class="prp-runs" role="radiogroup" :aria-label="pt('plugins.confirm.where')">
+      <button
+        v-for="r in options" :key="r" type="button" role="radio" class="prp-run" :class="{ on: kind === r }" :aria-checked="kind === r" :data-testid="`plugin-run-${r}`"
+        @click="kind = r"
+      >
+        <span class="prp-radio" aria-hidden="true"></span>
+        <span class="prp-txt"><b>{{ pt(`plugins.confirm.run.${r}`) }}</b><span>{{ pt(`plugins.confirm.run.${r}Line`) }}</span></span>
+      </button>
+    </div>
+    <div v-if="kind === 'machine'" class="prp-machine">
+      <KSelect v-model="machine" :options="machineOptions" :label="pt('plugins.confirm.machine')" testid="plugin-run-machine" />
+      <p class="prp-note">{{ pt('plugins.confirm.machineHint') }}</p>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.prp-runs { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; }
+.prp-run { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; text-align: left; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); font: inherit; color: var(--ink); cursor: pointer; transition: border-color .15s ease, background-color .15s ease; }
+.prp-run:hover { border-color: var(--azure-soft); }
+.prp-run.on { border-color: var(--azure); background: var(--azure-wash); }
+.prp-run:focus-visible { outline: 2px solid var(--azure); outline-offset: 1px; }
+.prp-radio { flex: none; width: 14px; height: 14px; margin-top: 2px; border: 1.5px solid var(--line); border-radius: 50%; box-sizing: border-box; background: var(--paper-2); }
+.prp-run.on .prp-radio { border: 4px solid var(--azure); background: var(--paper); }
+.prp-txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.prp-txt b { font-size: 13px; font-weight: 600; }
+.prp-txt span { font-size: 12px; color: var(--ink-2); }
+.prp-machine { margin-top: 10px; max-width: 300px; }
+.prp-note { margin: 6px 0 0; font-size: 12px; color: var(--ink-faint); line-height: 1.6; }
+</style>

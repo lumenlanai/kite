@@ -27,6 +27,7 @@ import SettingsApproval from './SettingsApproval.vue'
 import SettingsSayHi from './SettingsSayHi.vue'
 import SettingsNotify from './SettingsNotify.vue'
 import AgentAccessView from '../../views/AgentAccessView.vue'
+import SettingsPlugins from './SettingsPlugins.vue'
 import SettingsMemory from './SettingsMemory.vue'
 import SettingsSecurity from './SettingsSecurity.vue'
 import SettingsPrivacy from './SettingsPrivacy.vue'
@@ -99,6 +100,8 @@ const memoryContextOn = ref<boolean | 'error' | null>(null)
 const sayHiCount = ref<number | 'error' | null>(null)
 const dispatchTierCount = ref<number | 'error' | null>(null)
 const ruleCount = ref<number | 'error' | null>(null)
+// 插件：总数与需要你处理的个数。
+const pluginSum = ref<{ total: number; need: number } | 'error' | null>(null)
 const approvalCustomCount = computed(() => countCustomApprovalModes(fleet.machines))
 const appVersion = __APP_VERSION__
 
@@ -117,6 +120,7 @@ const failedSummary = computed<Partial<Record<SettingsTab, boolean>>>(() => ({
   sayHi: sayHiCount.value === 'error',
   dispatchPolicy: dispatchTierCount.value === 'error',
   rules: ruleCount.value === 'error',
+  plugins: pluginSum.value === 'error',
   notify: channelCount.value === 'error',
   connections: connectionCount.value === 'error',
   security: hasPin.value === 'error',
@@ -126,6 +130,7 @@ function clearSummary(tab: SettingsTab) {
   if (tab === 'sayHi') sayHiCount.value = null
   else if (tab === 'dispatchPolicy') dispatchTierCount.value = null
   else if (tab === 'rules') ruleCount.value = null
+  else if (tab === 'plugins') pluginSum.value = null
   else if (tab === 'notify') channelCount.value = null
   else if (tab === 'connections') connectionCount.value = null
   else if (tab === 'security') hasPin.value = null
@@ -151,6 +156,13 @@ function summarize<T>(tab: SettingsTab, idle: string, v: T | 'error' | null, ren
 
 const allNavItems = computed<{ key: SettingsTab; label: string; summary: string }[]>(() => [
   { key: 'agents', label: t('agentAuth.nav'), summary: t('agentAccess.navSummary') },
+  {
+    key: 'plugins',
+    label: t('plugins.nav'),
+    summary: summarize<{ total: number; need: number }>('plugins', t('settings.tab.pluginsSum'), pluginSum.value, (v) =>
+      v.need ? t('settings.tab.pluginsSumNeed', { n: v.total, m: v.need }) : t('settings.tab.pluginsSumOn', { n: v.total }),
+    ),
+  },
   { key: 'appearance', label: t('settings.tab.appearance'), summary: t('settings.tab.appearanceSum') },
   {
     key: 'dispatchPolicy',
@@ -272,6 +284,10 @@ const navItems = computed(() => allNavItems.value.filter((i) => settingsTabVisib
             <SettingsNotify :key="reloadKeys.notify ?? 0" @count="channelCount = $event" />
           </section>
           <section v-if="mountedTabs.has('agents')" v-show="activeTab === 'agents'" class="sd-sec"><component :is="pluginSettingsTab('agents') ?? AgentAccessView" /></section>
+          <!-- 插件页签自带左右两栏、各自滚动：占满内容区高度（sd-fill），不随整页滚。 -->
+          <section v-if="mountedTabs.has('plugins')" v-show="activeTab === 'plugins'" class="sd-sec sd-fill">
+            <SettingsPlugins :key="reloadKeys.plugins ?? 0" @summary="pluginSum = $event" />
+          </section>
           <section v-if="mountedTabs.has('connections')" v-show="activeTab === 'connections'" class="sd-sec">
             <component :is="SettingsConnections" v-if="SettingsConnections" :key="reloadKeys.connections ?? 0" @count="connectionCount = $event" />
           </section>
@@ -388,6 +404,11 @@ const navItems = computed(() => allNavItems.value.filter((i) => settingsTabVisib
   scrollbar-gutter: stable; /* 有滚动条的页和没有的页内容不左右跳（如「MCP / Skills」切页签） */
   padding: 16px 22px 18px;
   background: var(--paper);
+}
+/* 自带两栏的页签（插件）：占满内容区高度，两栏各自滚动。 */
+.sd-fill {
+  height: 100%;
+  min-height: 0;
 }
 /* 切分页的轻过渡：新显示的那一页淡入并上浮几像素，只用 opacity / transform。 */
 .sd-swap .sd-sec {

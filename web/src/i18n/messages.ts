@@ -35,6 +35,7 @@ import { mcpServicesZh, mcpServicesEn } from './mcpServices'
 import { opsZh, opsEn } from './ops'
 import { groupsZh, groupsEn } from './groups'
 import { automationsZh, automationsEn } from './automations'
+import { pluginsZh, pluginsEn } from './plugins'
 
 export type Locale = 'zh' | 'en'
 
@@ -2095,11 +2096,7 @@ const zh = {
   'connections.confirmMsg': '断开后，新开的对话里不再有{app}的工具；正在运行的对话不受影响。随时可以重新连接。',
   'connections.hub.partlyDown': '部分能力暂时不可用',
   'connections.loadFailed': '暂时读不到连接状态，请稍后刷新',
-  'agentAccess.title': 'MCP / Skills',
-  'agentAccess.tab.mcp': 'MCP 服务',
-  'agentAccess.tab.skills': 'Skills',
-  'agentAccess.tab.connect': '接入',
-  'agentAccess.navSummary': 'MCP 服务 · Skills · 接入',
+  'agentAccess.navSummary': '让你的编程智能体接入云鸢',
   'agentAccess.eco.intro': '在任何编程智能体里接入生态应用：只配一个入口，登录一次，就能用你开通的全部产品。',
   'agentAccess.eco.remote': '远程地址',
   'agentAccess.eco.local': '本机命令',
@@ -4641,6 +4638,7 @@ const zh = {
   ...mcpServicesZh,
   ...groupsZh,
   ...automationsZh,
+  ...pluginsZh,
   ...opsZh,
 } as const
 
@@ -6579,11 +6577,7 @@ const en: Record<keyof typeof zh, string> = {
   'connections.confirmMsg': 'After you disconnect, new conversations will no longer have {app}’s tools; running conversations are not affected. You can reconnect any time.',
   'connections.hub.partlyDown': 'Some features are temporarily unavailable',
   'connections.loadFailed': 'Couldn\u2019t load connection status. Please refresh later.',
-  'agentAccess.title': 'MCP / Skills',
-  'agentAccess.tab.mcp': 'MCP services',
-  'agentAccess.tab.skills': 'Skills',
-  'agentAccess.tab.connect': 'Connect',
-  'agentAccess.navSummary': 'MCP · Skills · Connect',
+  'agentAccess.navSummary': 'Connect your coding agents to Kite',
   'agentAccess.eco.intro': 'Connect any coding agent to the ecosystem apps: one entry, one sign-in, all your products.',
   'agentAccess.eco.remote': 'Remote address',
   'agentAccess.eco.local': 'Local command',
@@ -9088,6 +9082,7 @@ const en: Record<keyof typeof zh, string> = {
   ...mcpServicesEn,
   ...groupsEn,
   ...automationsEn,
+  ...pluginsEn,
   ...opsEn,
 }
 
