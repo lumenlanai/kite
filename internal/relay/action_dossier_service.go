@@ -1073,7 +1073,8 @@ func (a *App) attachReadyLane(s Session) {
 		a.log.Warn("relay: 会话挂路失败", zap.String("task", t.ID), zap.String("lane", s.TaskLane), zap.Error(err))
 		return
 	}
-	_, _ = a.appendDossierLog(ctx, t, logKindDispatch, fmt.Sprintf("路 %s 派出会话 %s（%s）", s.TaskLane, s.ID, s.Agent), "relay", nil)
+	body := agenttext.T(a.agentLocaleOf(t.MainSessionID), "lane.dispatch_started", agenttext.P{"lane": s.TaskLane, "session": s.ID, "agent": s.Agent})
+	_, _ = a.appendDossierLog(ctx, t, logKindDispatch, body, "relay", nil)
 }
 
 // precheckDossierOps：写之前把「写了才发现不行」的情形先挡掉（上限、定稿的文件是否存在），

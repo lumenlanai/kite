@@ -482,6 +482,7 @@
   "intake.merge_self": "Cannot merge into itself; use lane:<lane> instead.",
   "dossier.member_path": "Members may write their own lane report. Your lane is {lane}; use {prefix}/{lane}.md or {prefix}/{lane}/….",
   "dossier.report_prefix": "report",
+  "lane.dispatch_started": "Lane {lane} started conversation {session} ({agent}).",
   "lane.kind_invalid": "Valid kinds: research / design / review / impl / ui / merge / release",
   "lane.kind.alias_impl": "implementation",
   "upgrade.resume_failed_title": "The conversation did not resume after the update",
