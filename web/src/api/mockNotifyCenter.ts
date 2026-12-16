@@ -65,14 +65,14 @@ const rows: CenterNotification[] = [
   // 固定编号：e2e 用通知链接 ?notification=<平台编号 / 旧公告编号> 定位它。
   mk(70, { id: 'ntf_mock_announce', announcementId: 'ann_mock_1', product: 'kite', category: 'system', type: 'announcement', title: '云鸢 v0.16.0 已上线', body: '通知现在按会话、系统公告、邮件等分开放了。' }),
   ...(extraNotices ? [mk(95, extraNotices.history)] : []),
-  mk(130, { product: 'kite', category: 'share', type: 'share.granted', title: '小鹿把「构建机」分享给了你', deepLink: { productRoute: '/fleet?mock=1' }, // retired-path-ok: 模拟历史通知仍停在旧地址
+  mk(130, { product: 'kite', category: 'share', type: 'share.granted', title: '小鹿把「构建机」分享给了你', deepLink: { productRoute: '/?dialog=shares' },
     source: { legacyId: 'n_mock_share', payload: { machineId: 'PC-D', shareDisposition: 'manage' } } }),
   mk(4, { product: 'kite', category: 'session', type: 'debug.tunnel.ask', title: 'claude 想请你看一眼调试页', body: '结算页改完了，看一眼优惠券那块。',
     source: { legacyId: 'n_mock_debug', actionState: 'pending', payload: { machineId: 'PC-A', machineLabel: 'PC-A', agent: 'claude', port: 5173, path: '/checkout', title: '结算页' } },
     actions: [{ id: 'debug.open', label: 'debug.ask.open', kind: 'product_action', route: '/debug?ask=n_mock_debug' }, { id: 'debug.ignore', label: 'debug.ask.ignore', kind: 'product_action', route: '/debug?ask=n_mock_debug' }] }),
   mk(20, { product: 'kite', category: 'session', type: 'decision.requested', title: '主持在等你拍板：要不要先发预览版', urgent: true,
     source: { legacyId: 'n_mock_decision', actionState: 'pending', payload: { decisionId: 'dec_mock_1' } },
-    actions: [{ id: 'decision.open', label: 'waiting.open', kind: 'product_action', route: '/fleet?dialog=waiting&dialogFocus=decision%3Adec_mock_1' }] }), // retired-path-ok: 模拟历史通知仍停在旧地址
+    actions: [{ id: 'decision.open', label: 'waiting.open', kind: 'product_action', route: '/?dialog=waiting&dialogFocus=decision%3Adec_mock_1' }] }),
   mk(180, { product: 'robin', category: 'digest', type: 'board.digest', title: '项目管理应用：本周有 3 件事在等你拍板', body: '看板上的待决项。' }),
   // 升级后自动续接失败：同一个通知类型（machine.upgrade_waiting），载荷带对话编号和原因码；第二条是没见过的码，走兜底文案。
   mk(3, { product: 'kite', category: 'session', type: 'machine.upgrade_waiting', title: '更新后对话没有续上', body: '请打开对话手动继续。原因：machine_offline', deepLink: { productRoute: '/session?session=s_demo2' },
