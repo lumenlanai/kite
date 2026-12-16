@@ -25,6 +25,10 @@ func TestHostProbeTimeoutCircuit(t *testing.T) {
 		value      = "fixture-only-example-token-2941"
 	)
 	if slices.Contains(os.Args, fixtureArg) {
+		wd, err := os.Getwd()
+		if err != nil || wd != os.Getenv("PLUGIN_ROOT") || os.Args[len(os.Args)-1] != os.Getenv("PLUGIN_DATA") {
+			os.Exit(2)
+		}
 		input := bufio.NewScanner(os.Stdin)
 		out := json.NewEncoder(os.Stdout)
 		for input.Scan() {
@@ -53,7 +57,6 @@ func TestHostProbeTimeoutCircuit(t *testing.T) {
 	clock := &fixtureClock{now: time.Unix(1, 0)}
 	h := New(Options{Clock: clock})
 	h.newPool = func(n int) (*secretmem.Pool, error) { return secretmem.NewUnlocked(n), nil }
-	h.processArgs = []string{"-test.run=^TestHostProbeTimeoutCircuit$", "--", fixtureArg}
 	key := Key{InstallID: "ad_fixture", Version: "1.0.0", Server: "fixture"}
 	name := "fixture-plugin"
 	if runtime.GOOS == "windows" {
@@ -74,7 +77,10 @@ func TestHostProbeTimeoutCircuit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	spec := Spec{Root: root, Data: root, Command: "${PLUGIN_ROOT}/" + name}
+	spec := Spec{
+		Root: root, Data: t.TempDir(), Command: "./" + name,
+		Args: []string{"-test.run=^TestHostProbeTimeoutCircuit$", "--", fixtureArg, "${PLUGIN_DATA}"},
+	}
 	t.Cleanup(func() { h.Stop(Key{InstallID: key.InstallID}) })
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()

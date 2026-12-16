@@ -161,6 +161,15 @@
       ]
     },
     {
+      "why": "插件 SDK 使用独立 Go 模块，由 Go lint and deadcode 作业检验",
+      "jobs": [
+        "static"
+      ],
+      "paths": [
+        "^pluginsdk/"
+      ]
+    },
+    {
       "why": "Go 与网页共用：协议、契约、依赖锁与 CI 规划脚本，两边都跑",
       "jobs": [
         "go-tests",

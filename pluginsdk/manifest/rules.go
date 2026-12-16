@@ -17,6 +17,7 @@ import (
 )
 
 const extensionName = "com.lumenlan.kite"
+const mcpSchema = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
 const DefaultTimeoutSec = 30
 const MaxTimeoutSec = 45
 
@@ -114,6 +115,8 @@ type Card struct {
 type Server struct {
 	Type    string            `json:"type"`
 	Command string            `json:"command,omitempty"`
+	Args    []string          `json:"args,omitempty"`
+	Cwd     string            `json:"cwd,omitempty"`
 	URL     string            `json:"url,omitempty"`
 	Headers map[string]string `json:"headers,omitempty"`
 	Env     json.RawMessage   `json:"env,omitempty"`
@@ -139,13 +142,25 @@ func Parse(pluginJSON, mcpJSON []byte) (*Manifest, error) {
 		}
 		return nil, &InputError{Field: "extensions." + extensionName}
 	}
-	var config struct {
-		Servers map[string]Server `json:"mcpServers"`
-	}
-	if !uniqueJSONKeys(json.NewDecoder(bytes.NewReader(mcpJSON))) || json.Unmarshal(mcpJSON, &config) != nil {
+	var config map[string]json.RawMessage
+	if json.Unmarshal(mcpJSON, &config) != nil || config == nil {
 		return nil, &InputError{Field: "mcp.json"}
 	}
-	m.Servers = config.Servers
+	for _, key := range slices.Sorted(maps.Keys(config)) {
+		if key != "$schema" && key != "mcpServers" {
+			return nil, &InputError{Field: key}
+		}
+	}
+	if !uniqueJSONKeys(json.NewDecoder(bytes.NewReader(mcpJSON))) {
+		return nil, &InputError{Field: "mcp.json"}
+	}
+	var schema string
+	if json.Unmarshal(config["$schema"], &schema) != nil || schema != mcpSchema {
+		return nil, &InputError{Field: "$schema"}
+	}
+	if json.Unmarshal(config["mcpServers"], &m.Servers) != nil || m.Servers == nil {
+		return nil, &InputError{Field: "mcpServers"}
+	}
 	if err := m.Validate(); err != nil {
 		return nil, err
 	}
@@ -295,16 +310,32 @@ func (m *Manifest) validateServers() error {
 		field := "mcpServers." + name
 		switch s.Type {
 		case "stdio":
-			relative, ok := strings.CutPrefix(s.Command, "${PLUGIN_ROOT}/")
-			if !ok || relative == "." || path.Clean(relative) != relative ||
-				strings.HasPrefix(relative, "/") || relative == ".." || strings.HasPrefix(relative, "../") ||
-				strings.ContainsAny(relative, "\\:\x00") || s.URL != "" || len(s.Headers) > 0 {
+			relative, ok := strings.CutPrefix(s.Command, "./")
+			if !ok || !validLocalPath(relative) || s.URL != "" || len(s.Headers) > 0 {
 				return &InputError{Field: field + ".command"}
+			}
+			if len(s.Args) > 32 {
+				return &InputError{Field: field + ".args"}
+			}
+			for _, arg := range s.Args {
+				if len(arg) > 1024 || strings.ContainsRune(arg, 0) ||
+					strings.Contains(strings.NewReplacer("${PLUGIN_ROOT}", "", "${PLUGIN_DATA}", "").Replace(arg), "${") {
+					return &InputError{Field: field + ".args"}
+				}
+			}
+			if !validLocalCwd(s.Cwd) {
+				return &InputError{Field: field + ".cwd"}
 			}
 		case "streamable-http":
 			u, err := url.Parse(s.URL)
 			if err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" || u.Fragment != "" || s.Command != "" {
 				return &InputError{Field: field + ".url"}
+			}
+			if s.Args != nil {
+				return &InputError{Field: field + ".args"}
+			}
+			if s.Cwd != "" {
+				return &InputError{Field: field + ".cwd"}
 			}
 			host := strings.ToLower(u.Hostname())
 			if !validHost(host) {
@@ -334,6 +365,26 @@ func (m *Manifest) validateServers() error {
 	}
 	m.Hosts = slices.Sorted(maps.Keys(hosts))
 	return nil
+}
+
+func validLocalPath(relative string) bool {
+	return relative != "" && relative != "." && relative != ".." &&
+		path.Clean(relative) == relative && !strings.HasPrefix(relative, "/") &&
+		!strings.HasPrefix(relative, "../") && !strings.ContainsAny(relative, "\\:\x00") &&
+		!strings.Contains(relative, "${")
+}
+
+func validLocalCwd(cwd string) bool {
+	switch cwd {
+	case "", "${PLUGIN_ROOT}", "${PLUGIN_DATA}":
+		return true
+	}
+	for _, prefix := range []string{"./", "${PLUGIN_ROOT}/", "${PLUGIN_DATA}/"} {
+		if relative, ok := strings.CutPrefix(cwd, prefix); ok {
+			return validLocalPath(relative)
+		}
+	}
+	return false
 }
 
 func (m *Manifest) validateTool(name string, t *Tool) error {

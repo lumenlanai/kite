@@ -71,6 +71,13 @@ type Spec struct {
 	Root    string
 	Data    string
 	Command string
+	Args    []string
+	Cwd     string
+}
+
+func (s Spec) equal(other Spec) bool {
+	return s.Root == other.Root && s.Data == other.Data && s.Command == other.Command &&
+		s.Cwd == other.Cwd && slices.Equal(s.Args, other.Args)
 }
 
 type Request struct {
@@ -91,13 +98,12 @@ type CallError struct {
 func (e *CallError) Error() string { return e.Code }
 
 type Host struct {
-	options     Options
-	mu          sync.Mutex
-	slots       map[Key]*slot
-	retiring    map[Key]*process
-	closed      bool
-	newPool     func(int) (*secretmem.Pool, error)
-	processArgs []string
+	options  Options
+	mu       sync.Mutex
+	slots    map[Key]*slot
+	retiring map[Key]*process
+	closed   bool
+	newPool  func(int) (*secretmem.Pool, error)
 }
 
 // closeTimeout bounds how long Close waits for plugin processes to exit.
@@ -228,7 +234,7 @@ func (h *Host) reserve(ctx context.Context, key Key, spec Spec) (*process, func(
 		}
 		// The process ended between ready and here, typically on its idle
 		// deadline. While the slot still serves this spec, start over.
-		retry := s != nil && s.spec == spec
+		retry := s != nil && s.spec.equal(spec)
 		h.mu.Unlock()
 		if !retry {
 			return nil, nil, unavailable(time.Second, false, "")
@@ -312,17 +318,19 @@ func (h *Host) ready(ctx context.Context, key Key, spec Spec) (*process, error) 
 		}
 		if s == nil {
 			s = h.slots[key]
-			if s != nil && s.spec != spec {
+			if s != nil && !s.spec.equal(spec) {
 				// A new spec for the same key replaces the old server.
 				h.retireSlotLocked(key, s)
 				s = nil
 			}
 			if s == nil {
-				s = &slot{spec: spec, stopped: make(chan struct{})}
+				stored := spec
+				stored.Args = slices.Clone(spec.Args)
+				s = &slot{spec: stored, stopped: make(chan struct{})}
 				h.slots[key] = s
 			}
 		}
-		if h.slots[key] != s || s.spec != spec {
+		if h.slots[key] != s || !s.spec.equal(spec) {
 			h.mu.Unlock()
 			return nil, unavailable(time.Second, false, "")
 		}
@@ -356,7 +364,7 @@ func (h *Host) ready(ctx context.Context, key Key, spec Spec) (*process, error) 
 		}
 		if s.current == nil {
 			s.current = newProcess()
-			go h.run(key, s.current, spec)
+			go h.run(key, s.current, s.spec)
 		}
 		p := s.current
 		h.mu.Unlock()
@@ -384,7 +392,7 @@ func (h *Host) run(key Key, p *process, spec Spec) {
 		}
 		h.mu.Unlock()
 	}()
-	err := p.start(p.ctx, spec, h.processArgs)
+	err := p.start(p.ctx, spec)
 	if err != nil {
 		close(p.exited)
 	} else {
@@ -557,7 +565,7 @@ func (p *process) stop() {
 	p.cancel()
 }
 
-func (p *process) start(ctx context.Context, spec Spec, args []string) error {
+func (p *process) start(ctx context.Context, spec Spec) error {
 	root, err := filepath.EvalSymlinks(spec.Root)
 	if err != nil {
 		return err
@@ -566,26 +574,31 @@ func (p *process) start(ctx context.Context, spec Spec, args []string) error {
 	if err != nil {
 		return err
 	}
-	command, ok := strings.CutPrefix(spec.Command, "${PLUGIN_ROOT}/")
-	if !ok {
+	command, ok := strings.CutPrefix(spec.Command, "./")
+	if !ok || command == "" || command == "." {
 		return errors.New("invalid local plugin command")
 	}
-	executable, err := filepath.EvalSymlinks(filepath.Join(root, filepath.FromSlash(command)))
+	executable, err := resolvePluginPath(root, command)
 	if err != nil {
 		return err
-	}
-	relative, err := filepath.Rel(root, executable)
-	if err != nil || !filepath.IsLocal(relative) {
-		return errors.New("local plugin command is outside its package")
 	}
 	data, err := filepath.Abs(spec.Data)
 	if err != nil || spec.Data == "" {
 		return errors.New("invalid local plugin data directory")
 	}
 
+	cwd, err := pluginWorkingDir(root, data, spec.Cwd)
+	if err != nil {
+		return err
+	}
+	expand := strings.NewReplacer("${PLUGIN_ROOT}", root, "${PLUGIN_DATA}", data)
+	args := make([]string, len(spec.Args))
+	for i, arg := range spec.Args {
+		args[i] = expand.Replace(arg)
+	}
 	cmd := pluginCommand(ctx, executable, args)
 	home, _ := os.UserHomeDir()
-	cmd.Dir = root
+	cmd.Dir = cwd
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "PLUGIN_ROOT=" + root, "PLUGIN_DATA=" + data}
 	cmd.Stderr = &p.stderr
 	cmd.WaitDelay = time.Second
@@ -631,6 +644,44 @@ func (p *process) start(ctx context.Context, spec Spec, args []string) error {
 		close(p.exited)
 	}()
 	return nil
+}
+
+func pluginWorkingDir(root, data, cwd string) (string, error) {
+	switch {
+	case cwd == "", cwd == "${PLUGIN_ROOT}":
+		return root, nil
+	case cwd == "${PLUGIN_DATA}":
+		return resolvePluginPath(data, ".")
+	case strings.HasPrefix(cwd, "./"):
+		return resolvePluginPath(root, strings.TrimPrefix(cwd, "./"))
+	case strings.HasPrefix(cwd, "${PLUGIN_ROOT}/"):
+		return resolvePluginPath(root, strings.TrimPrefix(cwd, "${PLUGIN_ROOT}/"))
+	case strings.HasPrefix(cwd, "${PLUGIN_DATA}/"):
+		return resolvePluginPath(data, strings.TrimPrefix(cwd, "${PLUGIN_DATA}/"))
+	default:
+		return "", errors.New("invalid local plugin working directory")
+	}
+}
+
+func resolvePluginPath(root, relative string) (string, error) {
+	name := filepath.FromSlash(relative)
+	if !filepath.IsLocal(name) || filepath.Clean(name) != name || strings.ContainsAny(relative, "\\:\x00") ||
+		strings.Contains(relative, "${") {
+		return "", errors.New("invalid local plugin path")
+	}
+	canonicalRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	resolved, err := filepath.EvalSymlinks(filepath.Join(canonicalRoot, name))
+	if err != nil {
+		return "", err
+	}
+	child, err := filepath.Rel(canonicalRoot, resolved)
+	if err != nil || !filepath.IsLocal(child) {
+		return "", errors.New("local plugin path escapes its root")
+	}
+	return resolved, nil
 }
 
 func (p *process) writeLoop(stdin io.WriteCloser) {

@@ -11,6 +11,8 @@ import (
 
 // C12 validates the construction-time rules and the exposed-name guard used by relay.
 func TestManifestContract(t *testing.T) {
+	const schema = `"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"`
+	const stdio = `"mcpServers":{"mosaic":{"type":"stdio","command":"./bin/server"}}`
 	for _, tc := range []struct {
 		name, protocol, prefix, extra, risk string
 		ext, mcp                            string
@@ -25,10 +27,14 @@ func TestManifestContract(t *testing.T) {
 		{name: "registered name", prefix: "vellum", err: addon.ErrPrefixTaken},
 		{name: "missing cost preview", extra: `,"risk":"cost"`, field: "tools.read.previewTool"},
 		{name: "call deadline", extra: `,"timeoutSec":46`, field: "tools.read.timeoutSec"},
+		{name: "command placeholder", mcp: `{` + schema + `,"mcpServers":{"mosaic":{"type":"stdio","command":"${PLUGIN_ROOT}/bin/server"}}}`, field: "mcpServers.mosaic.command"},
+		{name: "bare command", mcp: `{` + schema + `,"mcpServers":{"mosaic":{"type":"stdio","command":"server"}}}`, field: "mcpServers.mosaic.command"},
+		{name: "missing MCP schema", mcp: `{` + stdio + `}`, field: "$schema"},
+		{name: "unknown MCP top-level field", mcp: `{` + schema + `,` + stdio + `,"extra":true}`, field: "extra"},
 		{name: "case variant key", ext: `,"TOOLPREFIX":"other"`, field: "plugin.json"},
 		{name: "top-level wildcard host", ext: `,"hosts":["*.com"]`, field: "hosts"},
-		{name: "wildcard remote host", mcp: `{"mcpServers":{"mosaic":{"type":"streamable-http","url":"https://*/mcp"}}}`, field: "mcpServers.mosaic.url"},
-		{name: "secret fixed header", mcp: `{"mcpServers":{"mosaic":{"type":"streamable-http","url":"https://api.example.com/mcp","headers":{"X-Access-Key":"k"}}}}`, field: "mcpServers.mosaic.headers"},
+		{name: "wildcard remote host", mcp: `{` + schema + `,"mcpServers":{"mosaic":{"type":"streamable-http","url":"https://*/mcp"}}}`, field: "mcpServers.mosaic.url"},
+		{name: "secret fixed header", mcp: `{` + schema + `,"mcpServers":{"mosaic":{"type":"streamable-http","url":"https://api.example.com/mcp","headers":{"X-Access-Key":"k"}}}}`, field: "mcpServers.mosaic.headers"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prefix, protocol := tc.prefix, tc.protocol
@@ -47,7 +53,7 @@ func TestManifestContract(t *testing.T) {
 			}`, protocol, prefix, tc.extra, tc.ext)
 			mcp := tc.mcp
 			if mcp == "" {
-				mcp = `{"mcpServers":{"mosaic":{"type":"stdio","command":"${PLUGIN_ROOT}/bin/server"}}}`
+				mcp = `{` + schema + `,` + stdio + `}`
 			}
 			manifest, err := addon.Parse([]byte(plugin), []byte(mcp))
 			if err == nil {
