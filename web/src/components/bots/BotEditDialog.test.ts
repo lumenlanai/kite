@@ -4,6 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { locale } from '../../i18n'
 import type { BotView } from '../../wire/events'
+import type { Machine } from '../../wire/view'
 
 // 新建 / 编辑弹框：能力行、模型下拉、「能用的服务」、花费区都按所选智能体上报的能力走；提交的载荷是接口要的形状。
 vi.mock('../../api/bots', async (orig) => {
@@ -12,6 +13,7 @@ vi.mock('../../api/bots', async (orig) => {
 })
 import { botsApi } from '../../api/bots'
 import { useBotsStore } from '../../stores/bots'
+import { useFleetStore } from '../../stores/fleet'
 import BotEditDialog from './BotEditDialog.vue'
 
 const cap = { carrier: 'oneshot', files: 'readOnly', resume: false, effort: false } as const
@@ -21,8 +23,24 @@ const bot: BotView = {
   state: 'enabled', running: false, monthUsdMicros: 0, monthRuns: 2, costReported: false, waitingConfirms: 0, machineOnline: true, rev: 3, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z',
 }
 const services = [{ id: 'github', name: 'GitHub' }]
+const display = [
+  { name: 'claude-code', vendor: 'claude', display: 'Claude Code', installed: true },
+  { name: 'codex', vendor: 'codex', display: 'Codex', installed: true },
+]
+/** 机群快照里的一台电脑：电脑与智能体取这一份，不再取自动化选项。 */
+function pc(id: string, displayName: string, extra: Partial<Machine> = {}): Machine {
+  return {
+    id, displayName, online: true, pending: 0, owned: true, supportedAgents: display,
+    agents: [
+      { name: 'claude-code', vendor: 'claude', state: 'idle', caps: { automation: { ...cap, tools: true, cost: true, model: true } } },
+      { name: 'codex', vendor: 'codex', state: 'idle', caps: { automation: { ...cap, tools: false, cost: false, model: false } } },
+    ],
+    ...extra,
+  }
+}
 function mountWith(agent: string) {
   const st = useBotsStore()
+  useFleetStore().machines = [pc('m1', 'PC-A')]
   st.options = {
     machines: [{ machineId: 'm1', name: 'PC-A', online: true, agents: [
       { agent: 'claude-code', label: 'Claude Code', models: ['Sonnet'], cap: { ...cap, tools: true, cost: true, model: true } },
@@ -65,5 +83,33 @@ describe('自动化编辑弹框', () => {
     const boxes = [...document.body.querySelectorAll<HTMLInputElement>('[data-testid="bot-form-service"]')]
     expect(boxes.map((x) => x.disabled)).toEqual([true, false])
     expect(document.body.querySelector<HTMLButtonElement>('button[aria-label^="模型"]')!.disabled).toBe(false)
+  })
+
+  it('两台本人在线电脑，选项没读到，下拉仍列出两台，选第二台后保存', async () => {
+    vi.mocked(botsApi.create).mockResolvedValue({ ...bot, botId: 'bot_new', machineId: 'm2' })
+    useBotsStore().options = null
+    useFleetStore().machines = [pc('m1', 'PC-A'), pc('m2', 'PC-B'), pc('m3', 'PC-C', { owned: false })]
+    const w = mount(BotEditDialog, { attachTo: document.body, props: { open: true, bot: null } })
+    await flushPromises()
+    document.body.querySelector<HTMLButtonElement>('button[aria-label^="电脑"]')!.click()
+    await flushPromises()
+    const opts = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')]
+    expect(opts.map((o) => o.textContent?.trim())).toEqual(['PC-A', 'PC-B'])
+    opts[1]!.click()
+    await flushPromises()
+    const name = document.body.querySelector<HTMLInputElement>('[data-testid="bot-form-name"]')!
+    name.value = '看分支'
+    name.dispatchEvent(new Event('input'))
+    const brief = document.body.querySelector<HTMLTextAreaElement>('[data-testid="bot-form-brief"]')!
+    brief.value = '每周五列出旧分支。'
+    brief.dispatchEvent(new Event('input'))
+    await flushPromises()
+    ;(document.body.querySelector('[data-testid="bot-form-save"]') as HTMLElement).click()
+    await flushPromises()
+    expect(botsApi.create).toHaveBeenCalledTimes(1)
+    const input = vi.mocked(botsApi.create).mock.calls[0][0]
+    expect(input.machineId).toBe('m2')
+    expect(input.agent).toBe('claude-code')
+    expect(w.emitted('saved')).toHaveLength(1)
   })
 })

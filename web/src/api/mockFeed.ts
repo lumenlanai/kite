@@ -17,7 +17,7 @@ import {
   type MainReach,
 } from './tasks'
 import { locale } from '../i18n'
-import { setAgentLooks } from '../util/agentDisplay'
+import { seedAgentMarkLooks } from './mockAgentLooks'
 import { buildMockEffortOptions, buildMockModelOptions, mockDeepseekCatalog } from './modelOptionsMock'
 import { applyCriteriaProposal, codenameListItems, mockDossierUsage, mockExpandDossier, seedCodenameSessions } from './actionDossierMock'
 import { overviewDecisionSeeds } from './actionOverviewMock'
@@ -775,16 +775,6 @@ function agentMarksSessions(): Session[] {
   ]
 }
 // i18n-allow-block-end
-// 与 /agents/supported 同口径的图标与动作登记（mock 没有接口）。
-export function seedAgentMarkLooks(): void {
-  setAgentLooks([
-    { vendor: 'claude-code', icon: 'claude-code', motion: 'bloom' }, { vendor: 'codex', icon: 'codex', iconMono: true, motion: 'spin' },
-    { vendor: 'opencode', icon: 'opencode', iconMono: true }, { vendor: 'gemini-cli', icon: 'gemini-cli', motion: 'twinkle' },
-    { vendor: 'antigravity', icon: 'antigravity' }, { vendor: 'deepseek-harness', icon: 'deepseek-harness', motion: 'sway' },
-    { vendor: 'grok', motion: 'spin' }, { vendor: 'qwen-code', motion: 'spin' }, { vendor: 'copilot', motion: 'waddle' },
-  ])
-}
-
 function agentLoopSessions(): Session[] {
   if (agentLoopMode() === 'empty') return []
   const c = agentLoopCopy()

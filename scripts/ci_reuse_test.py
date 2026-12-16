@@ -48,7 +48,7 @@ JOBS = {
 }
 EXPECTED = {
     "go-tests", "static", "macos", "windows-build", "windows-vet", "web",
-    "web-geometry", "guards", "windows-enrollment", "soak",
+    "web-geometry", "web-dev-weight", "guards", "windows-enrollment", "soak",
 }
 
 
@@ -182,7 +182,7 @@ class CIReuseTest(unittest.TestCase):
                     self.assertIn("::warning::", log)
         outputs, log = make_plan(api, WEB_ONLY, CI_REUSE="off", GITHUB_EVENT_NAME="pull_request",
                                  GITHUB_BASE_REF="release/v0.49.0")
-        self.assertEqual(sorted(outputs["off"]), sorted(EXPECTED - {"web", "guards"}))
+        self.assertEqual(sorted(outputs["off"]), sorted(EXPECTED - {"web", "web-dev-weight", "guards"}))
         self.assertEqual((outputs["run_web"], outputs["run_web_geometry"]), ("true", "false"))
         self.assertIn("web-geometry: off path-gate", log)
 
