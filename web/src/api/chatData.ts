@@ -51,7 +51,7 @@ export async function loadSessionFileDiff(sessionId: string, path: string): Prom
 const CONV_BODY_PAGE = 64 * 1024
 
 /** 读一页完整输出最多等多久。 */
-export const CONV_BODY_TIMEOUT_MS = 15_000
+const CONV_BODY_TIMEOUT_MS = 15_000
 
 /** 读一段完整输出（GET /v1/sessions/:id/conv-blobs/:blobId）：offset 起最多 limit 字节；没有 nextOffset 就是读到底了。超时或 signal 取消都按失败抛出。 */
 export async function readConvBody(sessionId: string, blobId: string, offset = 0, limit = CONV_BODY_PAGE, signal?: AbortSignal): Promise<{ content: string; nextOffset?: number }> {
