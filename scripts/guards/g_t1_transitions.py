@@ -2,7 +2,7 @@
 
 台账 scripts/guards/transitions.md 一行一个「为过渡而暂留」的东西。两条检查：
 
-1. 代码里出现 `legacy` / `compat` / `shim` 标识（不分大小写）的文件，必须被台账某一行的「位置」登记
+1. 代码注释里带 `compat:` / `legacy:` / `shim:` 标签或 `Deprecated:` 的文件，必须被台账某一行的「位置」登记
    （位置里写文件路径，或写它所在的目录），或者在 transitions-exempt.json 里登记为**非过渡**的现役技术术语
    （Windows npm shim、对方协议术语、现役守门、浏览器 API 兼容…）并写理由——现役能力不能硬写成待删除项。
    历史存量先进基线，新增的没登记就是违例。
@@ -29,8 +29,11 @@ SCAN_ROOTS = ("apps/", "internal/", "lib/", "ext/", "kit/", "mcptools/", "wire/"
 # 一次性脚本（scripts/oneoff，文件头自带删除条件）与 e2e 探针不是过渡层。
 SKIP_PARTS = ("node_modules/", "scripts/guards/", "scripts/oneoff/", "/testdata/", "/fixtures/", "/e2e/")
 
-# 不分大小写：LEGACY_MODE 这类全大写常量同样算过渡标识。
-_MARK_RE = re.compile(r"legacy|compat(?!ible|ibility)|shim(?!mer)", re.I)  # shimmer 是 CSS 动画名
+# 只认注释开头的过渡标签：`// compat:` / `# legacy:` / `* shim:` / `// Deprecated:`（不分大小写，中英文
+# 冒号）。标识符、文案和普通句子里碰巧出现这几个词（legacyRedirects、Windows .cmd shim、
+# 「兼容旧版」的英文描述）不算——它们既不是过渡标注，也无从判定删除条件。
+_COMMENT = r"(?://|#|/\*|^\s*\*|<!--|--)"
+_MARK_RE = re.compile(_COMMENT + r"\s*(?:compat|legacy|shim|deprecated)\s*[:：]", re.M | re.I)
 _VERSION_MARK_RE = re.compile(r"<!--\s*guard:current-version\s+v(\d+)\.(\d+)(?:\.(\d+))?\s*-->")
 # 到期标注接受 remove in、删除于和随垫片删除等表述，版本格式为 vX.Y 或 vX.Y.Z。
 _EXPIRY_RES = (
@@ -75,7 +78,7 @@ def ledger_due_rows(ledger_text: str) -> list[tuple[str, tuple[int, int, int]]]:
         cells = [c.strip() for c in re.split(r"(?<!\\)\|", line)[1:-1]]
         if len(cells) < 8:
             continue
-        m = re.fullmatch(r"v(\d+)\.(\d+)(?:\.(\d+))?", cells[7])
+        m = re.fullmatch(r"v?(\d+)\.(\d+)(?:\.(\d+))?", cells[7])
         if m:
             rows.append((cells[0], parse_version(*m.groups())))
     return rows

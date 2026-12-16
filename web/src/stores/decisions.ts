@@ -48,7 +48,7 @@ const ERROR_KEYS: Record<string, MessageKey> = {
   acceptance_plan_not_pending: 'decision.apc.gone',
 }
 
-export function decisionErrorText(err: unknown, fallback: MessageKey): string {
+function decisionErrorText(err: unknown, fallback: MessageKey): string {
   if (err instanceof DecisionApiError) {
     const key = ERROR_KEYS[err.code] ?? accountOptions().errorKeys?.[err.code] ?? (err.status === 404 ? 'decision.err.notFound' : undefined)
     if (key) return t(key)
@@ -57,12 +57,12 @@ export function decisionErrorText(err: unknown, fallback: MessageKey): string {
 }
 
 /** 这张卡的到期时间：创作确认卡以卡上内容的到期为准（relay 顶层那份是从它抄来的），其余看顶层。全站只按这一处判。 */
-export function expiresAtOf(d: DecisionView): string | undefined {
+function expiresAtOf(d: DecisionView): string | undefined {
   return (d.kind === 'create_confirm' ? d.createConfirm?.expiresAt : undefined) || d.expiresAt || undefined
 }
 
 /** 到期时间已过（status 可能还没被服务端翻成 expired）。没有到期时间的不算。 */
-export function expiredAt(d: DecisionView, nowMs: number): boolean {
+function expiredAt(d: DecisionView, nowMs: number): boolean {
   const at = expiresAtOf(d)
   if (!at) return false
   const ms = Date.parse(at)
@@ -84,7 +84,7 @@ export interface FreshItem {
   key?: string
 }
 /** 别处正在打开同一页时的重试：每次等 waitMs，最多再试 max 次（单测里改小）。 */
-export const openRetry = { waitMs: 2500, max: 2 }
+const openRetry = { waitMs: 2500, max: 2 }
 const SECRET_MODE_SWITCH = 'secret_mode.switch:'
 // 换档受理前就被拒的码：卡放回原位。受理后的结论只经 session.permission_switch 帧到达。
 const SWITCH_REJECTIONS = new Set(['session_not_found', 'machine_offline', 'resume_unsupported', 'mode_not_receivable', 'switch_in_progress'])

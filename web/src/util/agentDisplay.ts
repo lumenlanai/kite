@@ -87,7 +87,7 @@ export function agentLookOf(vendor: string | undefined): AgentLook {
  * 工牌上的标识：登记表里有官方图标的取那一份原文件，其余用通用标识。
  * 只取原文件——不取 `.dark` 版、不加遮罩、不反色（各家品牌规范都不允许改色），所以与主题无关。
  */
-export function agentBadgeOf(vendor: string | undefined): { src: string; generic: boolean } {
+function agentBadgeOf(vendor: string | undefined): { src: string; generic: boolean } {
   const e = vendor ? looks.get(vendor) : undefined
   if (!e || !e.icon) return { src: GENERIC_LOOK.src, generic: true }
   return { src: `/icons/agents/${e.icon}.svg`, generic: false }

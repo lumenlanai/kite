@@ -8,7 +8,7 @@ export const stage = office.stage
 export const STAGE_W: number = stage.width
 export const routes = office.routes
 /** 桌数上限（排法种数）。 */
-export const MAX_DESKS = Object.keys(stage.layouts).length
+const MAX_DESKS = Object.keys(stage.layouts).length
 /** 每排的格子数（放不满的格子摆布景，座位号仍按格子算）。 */
 const ROW_SLOTS = 4
 
@@ -53,12 +53,12 @@ export interface Pod {
   floor: number[]
   occluder: number[][][]
 }
-export const pods = stage.pods as unknown as Record<string, Pod>
+const pods = stage.pods as unknown as Record<string, Pod>
 
 const seatGrid = sheet.grids.seat as { anchor: number[]; width: number; height: number }
 const walkGrid = sheet.grids.walk as { anchor: number[]; width: number; height: number; body: Rect }
 /** 坐姿格：格内第 ay 行对齐桌面线、第 ax 列对齐座位中线。 */
-export const SEAT_GRID = { ax: seatGrid.anchor[0]!, ay: seatGrid.anchor[1]!, w: seatGrid.width, h: seatGrid.height }
+const SEAT_GRID = { ax: seatGrid.anchor[0]!, ay: seatGrid.anchor[1]!, w: seatGrid.width, h: seatGrid.height }
 /** 走动格：脚底锚点与身体框（格内坐标）。 */
 export const WALK_GRID = { ax: walkGrid.anchor[0]!, ay: walkGrid.anchor[1]!, w: walkGrid.width, h: walkGrid.height, body: walkGrid.body }
 
@@ -68,7 +68,6 @@ export function layoutFor(desks: number): Layout {
   const l = (stage.layouts as unknown as Record<string, Omit<Layout, 'desks'>>)[String(d)]!
   return { ...l, desks: d }
 }
-export const stageHeight = (layout: Layout): number => layout.height
 
 // ── 座位 ────────────────────────────────────────────────────────────────────
 
@@ -141,7 +140,7 @@ export function deskCutouts(layout: Layout, seat: number): Rect[] {
 }
 
 /** 第 seat 个座位在第几排（0 起）。 */
-export const rowOf = (seat: number): number => Math.floor(seat / ROW_SLOTS)
+const rowOf = (seat: number): number => Math.floor(seat / ROW_SLOTS)
 
 // ── 走位 ────────────────────────────────────────────────────────────────────
 
@@ -172,7 +171,7 @@ export function routeLength(route: readonly Point[]): number {
 export const walkMs = (route: readonly Point[]): number => Math.round(Math.min(routeLength(route) / routes.speed, routes.maxWalkSeconds) * 1000)
 
 /** 某段的朝向：向下正面、向上背面、横走侧面（侧面帧朝左，向右镜像）。 */
-export function facingOf(a: Point, b: Point): { facing: Facing; flip: boolean } {
+function facingOf(a: Point, b: Point): { facing: Facing; flip: boolean } {
   if (b.y > a.y) return { facing: 'front', flip: false }
   if (b.y < a.y) return { facing: 'back', flip: false }
   return { facing: 'side', flip: b.x > a.x }
@@ -230,7 +229,7 @@ export const boardRect: Rect = stage.board
  * 目标板：墙上画的是四张分开的小纸，字和条件格子放上去难免跨纸缝。板框里铺一整张便签纸当写字区（画布上画），
  * 四边留白一致：左边写目标（标题行、目标句、进度条），右边放条件格子（靠右、上下居中）。
  */
-export const BOARD_PAD = 9
+const BOARD_PAD = 9
 export const boardPaper: Rect = { x: stage.board.x + 8, y: stage.board.y + 14, w: stage.board.w - 16, h: 64 }
 const critSize = { w: stage.crit.cols * (stage.crit.cellW + stage.crit.gap) - stage.crit.gap, h: stage.crit.rows * (stage.crit.cellH + stage.crit.gap) - stage.crit.gap }
 export const critArea: Rect = { x: boardPaper.x + boardPaper.w - BOARD_PAD - critSize.w, y: boardPaper.y + BOARD_PAD, w: critSize.w, h: boardPaper.h - 2 * BOARD_PAD }
@@ -301,6 +300,3 @@ export function rectStyle(r: Rect, s: number): Record<string, string> {
 }
 
 export const intersects = (a: Rect, b: Rect): boolean => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
-
-/** 键盘走过的顺序：你的工位 → 目标板 → 成员 → 溢出牌 → 主持 → 交付区 → 已下班 → 提醒。 */
-export const keyboardOrder: readonly string[] = ['you', 'board', 'members', 'overflow', 'host', 'deliveries', 'hooks', 'reminder']

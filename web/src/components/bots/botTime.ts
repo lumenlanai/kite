@@ -12,7 +12,7 @@ const zoneNow = () => botTimeZone.value || clientTimeZone()
 const tzOpt = () => ({ timeZone: zoneNow() })
 const tag = (lang: Locale) => (lang === 'zh' ? 'zh-CN' : 'en-US')
 
-export function botDay(iso: string, lang: Locale): string {
+function botDay(iso: string, lang: Locale): string {
   const d = new Date(iso)
   if (lang === 'zh') {
     const p = new Intl.DateTimeFormat('zh-CN', { ...tzOpt(), month: '2-digit', day: '2-digit' }).formatToParts(d)
@@ -21,7 +21,7 @@ export function botDay(iso: string, lang: Locale): string {
   return new Intl.DateTimeFormat('en-US', { ...tzOpt(), month: 'short', day: 'numeric' }).format(d)
 }
 
-export function botClock(iso: string, lang: Locale): string {
+function botClock(iso: string, lang: Locale): string {
   return new Intl.DateTimeFormat(tag(lang), { ...tzOpt(), hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(iso))
 }
 

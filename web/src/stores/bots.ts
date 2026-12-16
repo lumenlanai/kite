@@ -11,7 +11,7 @@ import type { BotEvent, BotRunView, BotView } from '../wire/events'
 //   · 打开页面时读一次列表与选项；选中某个自动化时读它的运行记录，滚到底再按游标取下一页。
 //   · 动作（试跑 / 暂停 / 继续 / 保存 / 删除 / 接着问）都由服务端处理，成功后以服务端回的视图为准；失败只往外抛，由页面弹一句话。
 
-export const RUNS_PAGE = 12
+const RUNS_PAGE = 12
 
 /** 新的在前：先看创建时间，同一时刻按运行号。 */
 const newer = (a: BotRunView, b: BotRunView) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.runId.localeCompare(a.runId)

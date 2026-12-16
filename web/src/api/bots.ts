@@ -103,7 +103,7 @@ export interface BotFollowUp {
 }
 
 /** 原始选项 → 界面用的选项：能力取各家上报的 agentCap；模型只在这家开放选模型时给。 */
-export function normalizeOptions(w: BotOptionsWire): BotOptions {
+function normalizeOptions(w: BotOptionsWire): BotOptions {
   const models = (machineId: string, agent: string, cap: AgentAutomationCap): string[] => {
     const o = w.modelOptions?.find((x) => x.machineId === machineId && x.agent === agent)
     return cap.model && o?.supported ? (o.models ?? []) : []

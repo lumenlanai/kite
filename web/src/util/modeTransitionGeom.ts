@@ -4,7 +4,7 @@
 // ───────────────────────── 撕纸的几何（主线程算裁剪多边形也用它） ─────────────────────────
 
 export const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v))
-export const ease = (u: number) => u * u * (3 - 2 * u)
+const ease = (u: number) => u * u * (3 - 2 * u)
 
 /** 撕的进度 p（0–1.18，按视口宽归一）与翻起的程度 d（0–1）。先慢 → 卡一下 → 一口气撕完。 */
 export function tearState(t: number): { p: number; d: number } {
@@ -45,12 +45,12 @@ export function rollRadius(L: number): number {
   return L <= 0 ? 0 : Math.min(4 + 0.1 * L, 34) * Math.min(1, L / 14)
 }
 /** 撕开后露出新纸的那块的下沿（再往下是卷边） */
-export function revealBottom(x: number, W: number, H: number, t: number): number {
+function revealBottom(x: number, W: number, H: number, t: number): number {
   const L = rollLen(x, W, H, t)
   return Math.max(padEdge(x), L - 2 * rollRadius(L))
 }
 /** 副本到 1.0 s 撕完后的形状：顶上撕开的那块裁掉（39 个点，与团纸的轮廓点一一对应） */
-export const CLIP_TOP = 28
+const CLIP_TOP = 28
 export function tearClipPoints(W: number, H: number): [number, number][] {
   const pts: [number, number][] = []
   for (let i = 0; i <= CLIP_TOP; i++) {
@@ -63,7 +63,7 @@ export function tearClipPoints(W: number, H: number): [number, number][] {
 
 // ───────────────────────── 时间曲线 ─────────────────────────
 
-export function seg(t: number, keys: [number, number][]): number {
+function seg(t: number, keys: [number, number][]): number {
   if (t <= keys[0][0]) return keys[0][1]
   for (let i = 1; i < keys.length; i++) {
     if (t <= keys[i][0]) {
@@ -115,7 +115,7 @@ export function fibers(W: number, seed: number): Fiber[] {
   }
   return out
 }
-export function foldBounds(W: number, seed: number, min: number, max: number): number[] {
+function foldBounds(W: number, seed: number, min: number, max: number): number[] {
   const r = rng(seed)
   const b: number[] = []
   // 收起时上部的褶会变密（横向压缩到 1/1.75），所以两边各多备出半个视口宽

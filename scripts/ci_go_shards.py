@@ -104,7 +104,8 @@ class Results:
             self.lines.append(line.rstrip("\n"))
             return
         package, test, action = rel(event.get("Package", MODULE)), event.get("Test"), event.get("Action")
-        key = (package, test)
+        # 子用例的输出并进它的顶层用例：顶层失败时连同子用例的断言信息与 --- FAIL 行按原顺序一起展开。
+        key = (package, test.split("/", 1)[0] if test else test)
         if action in ("output", "build-output"):
             self.output.setdefault(key, []).append(event.get("Output", ""))
             return

@@ -1,4 +1,3 @@
-export const SSH_SERVERS_PATH = '/v1/ssh-servers'
 
 export interface SSHServerScope {
   kind: 'personal' | 'team' | 'org'

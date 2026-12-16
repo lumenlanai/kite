@@ -46,7 +46,7 @@ async function authHeaders(json = false): Promise<Record<string, string>> {
 }
 
 // 这一页自己报的失败：文案已按码查好（或是这一步的兜底文案），可以直接给人看。
-export class OutboundError extends Error {}
+class OutboundError extends Error {}
 
 // 只认 JSON 里的错误码（按码查文案）；纯文本响应（如没有这个接口时回的「404 page not found」）、
 // 状态码一律不显示，统一用这一步的兜底文案。

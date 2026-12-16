@@ -361,7 +361,7 @@ function parseModelFamilies(raw: unknown): ModelFamilyGroup[] {
 }
 
 /** 把服务端给的 modelGroups 收成确定的形状：丢掉没有厂商名或没有模型的组，组内去空去重；整张表为空就当没有（界面回到平铺）。 */
-export function parseModelGroups(raw: unknown): Pick<ModelOption, 'modelGroups'> {
+function parseModelGroups(raw: unknown): Pick<ModelOption, 'modelGroups'> {
   if (!Array.isArray(raw)) return {}
   const groups: ModelGroup[] = []
   for (const g of raw) {

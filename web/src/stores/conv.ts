@@ -16,24 +16,24 @@ import type { ConvCompacting, ConvDelta, ConvIndex, ConvItem, ConvLive, ConvReco
 //     相邻两次间隔 ≥ REQUEST_GAP_MS，按 latest > jump > 视口那一侧 > 另一侧 > index 的优先级出队。
 const REQUEST_GAP_MS = 1100 // relay 侧每连接每会话 1 秒 1 次，间隔略放宽
 export const REQUEST_TIMEOUT_MS = 15000
-export const FIRST_PAINT_LIMIT = 60
+const FIRST_PAINT_LIMIT = 60
 // 限流 / 忙这类瞬时拒绝最多重发几次；服务端没回音不重发（答不了的情形服务端都会回否定码）。
 const REQUEST_RETRIES = 3
 // 被拒（限流 / 忙）后的退避：第 n 次被拒等 DENIED_BACKOFF_MS * 2^(n-1)。
 const DENIED_BACKOFF_MS = 1500
 const BUFFER_MAX = 400
 // 往上 / 往后一次取多少条。
-export const PAGE = 200
+const PAGE = 200
 // 跳转一窗取多少条（锚之前最多 1/3）。
-export const JUMP_LIMIT = 300
+const JUMP_LIMIT = 300
 // 常驻上限：条数与文本总字节（按 text / prompt / detail / result.preview 长度估）。
 export const CACHE_MAX_ITEMS = 1500
-export const CACHE_MAX_BYTES = 16 * 1024 * 1024
+const CACHE_MAX_BYTES = 16 * 1024 * 1024
 // 超上限时一次卸多少条；卸完后视口那一侧至少还留多少条。
 export const EVICT_CHUNK = 300
 export const KEEP_AROUND = 300
 // 浏览器缓存只写尾部这么多条（且只在缓存窗含尾部时写）。
-export const PERSIST_TAIL = 600
+const PERSIST_TAIL = 600
 // 同一会话的索引刷新间隔。
 const INDEX_GAP_MS = 2000
 // 记录视图（已结束的对话）：记录还在整理（record_pending）时的自动重取间隔——3 秒后一次，此后每 10 秒，

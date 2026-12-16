@@ -16,7 +16,6 @@ import { shellCommandText, slashCommandHead } from './shellCommand'
 /** 本页还留着发送时的本地文件：按文件在那台电脑上的位置给出能直接显示的预览地址。其余的卡片只画类型图标与文件名。 */
 export type PreviewOf = (path: string) => string | undefined
 
-export { isNativeQueuedReason }
 
 /** 本机发出的消息排在所有记录之后；留足位置，免得和真实 seq 撞。 */
 export const LOCAL_SEQ_BASE = Number.MAX_SAFE_INTEGER - 1_000_000
@@ -153,7 +152,7 @@ function deliveryStateOf(d: DeliveryRecord, now = Date.now(), deliveredOn?: Deli
 }
 
 /** 这一轮正在压缩上下文的开始时刻（毫秒）；没在压缩或时刻读不出来就是 undefined。 */
-export function compactingSinceOf(it: { compacting?: { since: string } | null }): number | undefined {
+function compactingSinceOf(it: { compacting?: { since: string } | null }): number | undefined {
   const at = it.compacting ? Date.parse(it.compacting.since) : NaN
   return Number.isFinite(at) ? at : undefined
 }

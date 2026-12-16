@@ -80,6 +80,21 @@ class Render(unittest.TestCase):
         self.assertIn("boom", "\n".join(results.lines))
         self.assertIn({"package": "internal/relay", "test": "TestA", "seconds": 1.5}, results.timings)
 
+    def test_failed_subtest_output_is_shown_under_its_parent(self):
+        pkg = "github.com/lumenlanai/kite/internal/daemon"
+        results = self.feed(
+            {"Action": "output", "Package": pkg, "Test": "TestA", "Output": "=== RUN   TestA\n"},
+            {"Action": "output", "Package": pkg, "Test": "TestA/force", "Output": "    a_test.go:9: receipt B: want delivered\n"},
+            {"Action": "output", "Package": pkg, "Test": "TestA/force", "Output": "    --- FAIL: TestA/force (5.00s)\n"},
+            {"Action": "fail", "Package": pkg, "Test": "TestA/force", "Elapsed": 5},
+            {"Action": "output", "Package": pkg, "Test": "TestA", "Output": "--- FAIL: TestA (5.00s)\n"},
+            {"Action": "fail", "Package": pkg, "Test": "TestA", "Elapsed": 5},
+            {"Action": "fail", "Package": pkg, "Elapsed": 6},
+        )
+        shown = "\n".join(results.lines)
+        self.assertLess(shown.index("want delivered"), shown.index("--- FAIL: TestA/force"))
+        self.assertLess(shown.index("--- FAIL: TestA/force"), shown.index("--- FAIL: TestA ("))
+
     def test_passing_package_prints_one_line_and_keeps_subtests_out_of_timings(self):
         pkg = "github.com/lumenlanai/kite/kit/redact"
         results = self.feed(
