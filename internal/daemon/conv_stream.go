@@ -794,15 +794,25 @@ func (s *convStream) onAck(ack wire.ConvIngestAck) {
 			// Only the items are dropped; the End stays queued for the next batch.
 			s.mode = convStreamStreaming
 		}
+		reopen := false
 		switch ack.Code {
 		case "session_unknown", "stream_deleted":
 			s.mode = convStreamClosed
+		case "batch_invalid":
+			// The relay stays on the old generation after refusing a rebuild.
+			// Reopen and resync so the next generation is built from its cursor.
+			reopen = s.inflight.Rebuild != nil
 		}
 		if ack.Code != "stream_deleted" {
 			s.noteReject(ack.Code, false)
 			warn = ack.Code
 		}
 		s.releaseBatch()
+		if reopen {
+			s.mode, s.initial = convStreamOpening, true
+			s.openAt, s.resync, s.committed = time.Time{}, nil, nil
+			s.frozen, s.hides, s.hideFromSrc = nil, nil, nil
+		}
 	}
 	s.signal()
 }

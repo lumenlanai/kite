@@ -251,6 +251,23 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 	if generation != 2 || frozenBatches < 3 || received[0] < 300 || received[1] < 2 || received[2] < 2 {
 		t.Fatalf("lost or out-of-order frozen entries: batches=%d generation=%d received=%v", frozenBatches, generation, received)
 	}
+	// A refused rebuild reopens the stream; the next batch uses the relay's generation.
+	stream.mode = convStreamStreaming
+	stream.inflight = &wire.ConvIngest{Batch: stream.nextBatch + 1, Gen: 2, Rebuild: &wire.ConvRebuild{NewGen: 3}}
+	stream.onAck(wire.ConvIngestAck{Batch: stream.inflight.Batch, Result: "refused", Code: "batch_invalid"})
+	if stream.mode != convStreamOpening {
+		t.Fatalf("refused rebuild left mode %q", stream.mode)
+	}
+	cursor := wire.ConvCursor{Gen: 2, Files: []string{"rollout-2.jsonl"}}
+	stream.onState(wire.ConvStreamState{State: "live", Gen: 2, Cursor: &cursor, MaxSeq: proj.Snapshot(wire.ConvSnapshotRequest{TurnOnly: true}).LastSeq})
+	if tail := (nativeTail{path: "rollout-2.jsonl"}); !session.applyConvResync(&tail) {
+		t.Fatal("refused rebuild did not resync")
+	}
+	feed(2, 3)
+	stream.force = true
+	if !stream.flush(time.Now().Add(3*time.Second)) || stream.inflight == nil || stream.inflight.Gen != 2 || stream.inflight.Rebuild != nil || len(stream.inflight.Items) == 0 {
+		t.Fatalf("batch after a refused rebuild: %+v", stream.inflight)
+	}
 
 	// RB-16：80 MiB 旧文件、回滚点在前 20 MiB；首次补录的 state 不带游标，Seed 之后保留的前缀仍要进对话。
 	dir := t.TempDir()
