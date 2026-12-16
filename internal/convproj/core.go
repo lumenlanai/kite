@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -351,8 +352,28 @@ func (p *Projection) snapshot(req wire.ConvSnapshotRequest, through int64, tail 
 		if live := p.liveViewLocked(); len(live.Actions) > 0 || live.Queue != nil || live.TurnID != "" {
 			snap.Live = copyLive(live)
 		}
+		// One tail frame holds at most TailMaxItems items and TailBudgetBytes;
+		// More tells the client to continue with AfterSeq at the last item.
+		limit := TailMaxItems
+		if req.Limit > 0 {
+			limit = min(limit, req.Limit)
+		}
+		budget := TailBudgetBytes - 1<<10
+		if base, err := json.Marshal(snap); err == nil {
+			budget -= len(base)
+		}
+		from := max(through, req.AfterSeq)
 		for _, item := range p.st.order {
-			if item.Seq > through || item.Kind == wire.ConvKindWaiting && item.State == wire.ConvWaitOpen {
+			if item.Seq > from || req.AfterSeq == 0 && item.Kind == wire.ConvKindWaiting && item.State == wire.ConvWaitOpen {
+				raw, err := json.Marshal(item)
+				if err != nil {
+					continue
+				}
+				if len(snap.Items) >= limit || len(snap.Items) > 0 && len(raw)+1 > budget {
+					snap.More = true
+					break
+				}
+				budget -= len(raw) + 1
 				snap.Items = append(snap.Items, *item)
 			}
 		}

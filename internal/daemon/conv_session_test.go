@@ -596,4 +596,11 @@ func TestConvSnapshotLongClaudeSessionFirstPaint(t *testing.T) {
 	if maxBytes > 128<<10 {
 		t.Errorf("first paint payload = %d bytes, want <= 128KiB", maxBytes)
 	}
+	// A long running turn leaves through at the start: the tail frame stays bounded.
+	tailSnap := ps.convProj.TailSnapshot(wire.ConvSnapshotRequest{SessionID: sid, Tail: true}, 0)
+	tailFrame, err := wire.NewFrame(wire.TypeConvSnapshot, tailSnap)
+	tailRaw, _ := json.Marshal(tailFrame)
+	if err != nil || len(tailSnap.Items) > 200 || !tailSnap.More || len(tailRaw) > 1<<20 {
+		t.Errorf("tail frame: items=%d more=%v bytes=%d err=%v", len(tailSnap.Items), tailSnap.More, len(tailRaw), err)
+	}
 }

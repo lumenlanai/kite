@@ -145,7 +145,7 @@ interface Pending {
   replace?: boolean
   /** latest：附带索引。 */
   withIndex?: boolean
-  /** jump：目标 seq。 */
+  /** jump：目标 seq；tail：续取上一份尾巴最后一条之后。 */
   seq?: number
   /** index：不带 since，取全量。 */
   full?: boolean
@@ -414,7 +414,7 @@ export const useConvStore = defineStore('conv', () => {
         window = { aroundSeq: p.seq!, limit: JUMP_LIMIT }
         break
       case 'tail':
-        window = { tail: true }
+        window = p.seq ? { tail: true, afterSeq: p.seq } : { tail: true }
         break
       case 'fill':
         window = { afterSeq: e.storedThrough ?? 0, limit: PAGE }
@@ -909,7 +909,7 @@ export const useConvStore = defineStore('conv', () => {
       if (snap.support) settleNavSupport(key, snap.support)
       if (snap.index && hasNav(snap.support)) applyIndex(key, snap.index)
       // 电脑发来的尾巴（主动发来的与自己要的）不走最新一窗的整窗逻辑。
-      if (snap.tail || kind === 'tail') return onTail(key, snap)
+      if (snap.tail || kind === 'tail') return onTail(key, snap, kind === 'tail' ? f : undefined)
       switch (kind) {
         case 'fill':
           return onFill(key, snap)
@@ -955,7 +955,7 @@ export const useConvStore = defineStore('conv', () => {
   }
 
   /** 尾巴并进库里读出的首屏：同一条目按 id + 版本取新；电脑上已不存在的未入库条目删掉；库里比首屏走得更远就补一页。 */
-  function onTail(key: string, snap: ConvSnapshot) {
+  function onTail(key: string, snap: ConvSnapshot, f?: Pending) {
     const e = entries[key]!
     syncing.delete(key)
     if (!snap.tail) return
@@ -968,7 +968,10 @@ export const useConvStore = defineStore('conv', () => {
     const incoming = snap.items ?? []
     const inTail = new Set(incoming.map((x) => x.id))
     const through = snap.through ?? 0
-    const kept = e.items.filter((x) => x.seq <= Math.max(through, e.storedThrough ?? 0) || inTail.has(x.id))
+    // 尾巴一帧有上限：续取的一份只描述上一份最后一条之后，没取完（more）时其后的条目留给下一份。
+    const from = f?.seq ?? 0
+    const last = incoming[incoming.length - 1]?.seq ?? from
+    const kept = e.items.filter((x) => x.seq <= Math.max(through, e.storedThrough ?? 0, from) || (!!snap.more && x.seq > last) || inTail.has(x.id))
     let items = mergeItems(kept, incoming)
     if (snap.turn) items = mergeItems(items, [snap.turn])
     patch(key, {
@@ -983,6 +986,7 @@ export const useConvStore = defineStore('conv', () => {
       unavailable: null,
     })
     flushBuffer(key)
+    if (snap.more && last > from && !pending(key, 'tail')) enqueue(key, { kind: 'tail', tries: 1, seq: last })
     if (through > (e.storedThrough ?? 0) && !pending(key, 'fill')) enqueue(key, { kind: 'fill', tries: 1 })
     evictFar(key)
     persist(key)

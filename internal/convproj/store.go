@@ -13,6 +13,9 @@ import (
 const (
 	DefaultSnapshotItems = 300
 	MaxSnapshotItems     = 1000
+	// A tail snapshot frame stays within these bounds.
+	TailMaxItems    = 200
+	TailBudgetBytes = 1 << 20
 )
 
 // store 是当前链上的条目：按原生 id 去重，seq 只在「新原生 id」时分配并且单调不回退。
