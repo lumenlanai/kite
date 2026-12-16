@@ -287,7 +287,6 @@ func TestAddonLifecycleStates(t *testing.T) {
 		mcpCheck.JSONEq(t, `["Bad-Name"]`, string(stored.IgnoredTools))
 		mcpCheck.Len(t, rows, 3)
 		mcpCheck.True(t, slices.ContainsFunc(rows, func(row mcpCatalogTool) bool { return row.Name == "extra" && row.Risk == "unrated" }))
-
 		// S4 keeps the previous version alive until its invocation drains.
 		daemon.mcpServicesCap = true
 		old := addonPendingKey{conn: daemon, id: "old-version-in-flight"}

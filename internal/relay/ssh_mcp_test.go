@@ -204,7 +204,7 @@ func TestSSHCredentialNeverReachesModelOrLogs(t *testing.T) {
 	}
 	a.sshServersOn = false
 	unavailable := a.helloAckUnavailableTools()
-	users, delegated := list("alice"), list("delegated-alice")
+	externalTools := append(list("alice"), list("delegated-alice")...)
 	conversation := mcpTestCall(t, a, origin, session, wire.MethodConversationToolsList, nil)
 	mcpCheck.Equal(t, wire.ActionToolStatusOK, conversation.Status, conversation.Message)
 	for _, tool := range sessiontools.SSHServerTools() {
@@ -212,9 +212,7 @@ func TestSSHCredentialNeverReachesModelOrLogs(t *testing.T) {
 			a.agentToolPermittedWith(caller, tool.Name, true, func(string) bool { return true }) {
 			t.Errorf("SSH off did not hide %s", tool.Name)
 		}
-		for _, surface := range [][]sessiontools.Tool{users, delegated} {
-			mcpCheck.False(t, slices.ContainsFunc(surface, func(item sessiontools.Tool) bool { return item.Name == tool.Name }), tool.Name)
-		}
+		mcpCheck.False(t, slices.ContainsFunc(externalTools, func(item sessiontools.Tool) bool { return item.Name == tool.Name }), tool.Name)
 		mcpCheck.NotContains(t, string(conversation.Data), tool.Name)
 	}
 	for _, name := range unavailable {

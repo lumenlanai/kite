@@ -472,16 +472,12 @@ func startRealMCPFixture(t *testing.T, ctx context.Context, sessionID, order str
 	return endpoint, delegate
 }
 
-func startRealCLIWorkTools(t *testing.T, ctx context.Context, home, sessionID string, gates ...*realCLIAddonGate) (*mcpEndpoint, string, *dshRealMCPDelegate) {
+func startRealCLIWorkTools(t *testing.T, ctx context.Context, home, sessionID string, gate *realCLIAddonGate) (*mcpEndpoint, string, *dshRealMCPDelegate) {
 	t.Helper()
 	conf := filepath.Join(home, "daemon.env")
 	t.Setenv("KITE_DAEMON_CONF_FILE", conf)
 	t.Setenv("KITE_REAL_CLI_ISOLATED_ROOT", home)
 	installEgressGuard(t, sessionID)
-	var gate *realCLIAddonGate
-	if len(gates) > 0 {
-		gate = gates[0]
-	}
 	endpoint, delegate := startRealMCPFixture(t, ctx, sessionID, "fixture-order", gate)
 	bridge := filepath.Join(home, "fixture-mcp")
 	script := "#!/bin/sh\nexport KITE_REAL_CLI_TEST=1 KITE_REAL_CLI_ISOLATED_ROOT=" + dshRealShellQuote(home) +
@@ -520,7 +516,7 @@ func runRealCLIACPMember(t *testing.T, vendor string) {
 	}
 	ctx := t.Context()
 	sessionID := "s_" + uuid.NewString()
-	endpoint, bridge, delegate := startRealCLIWorkTools(t, ctx, home, sessionID)
+	endpoint, bridge, delegate := startRealCLIWorkTools(t, ctx, home, sessionID, nil)
 	if key := []byte(os.Getenv("DEEPSEEK_API_KEY")); vendor == "hermes" && len(key) > 0 {
 		_, err := secretEgressGuard().Add(sessionID, "fixture-provider-key", key)
 		clear(key)

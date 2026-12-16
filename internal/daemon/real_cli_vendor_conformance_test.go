@@ -119,7 +119,7 @@ func runRealCLIPTYMember(t *testing.T, vendor string) {
 				"mcp__lumenlan__kite_search_memory,mcp__lumenlan__kite_request_decision,mcp__lumenlan__kite_submit_work_report", "--model", "lite"}
 			r.sup.cfg.AgentBins[vendor] = launch
 		}
-		endpoint, bridge, toolDelegate := startRealCLIWorkTools(t, r.sup.ctx, home, sessionID)
+		endpoint, bridge, toolDelegate := startRealCLIWorkTools(t, r.sup.ctx, home, sessionID, nil)
 		if key := []byte(os.Getenv("DEEPSEEK_API_KEY")); len(key) > 0 {
 			_, err := secretEgressGuard().Add(sessionID, "fixture-provider-key", key)
 			clear(key)

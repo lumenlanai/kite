@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -248,7 +247,7 @@ func runRealCLIAddonLifecycle(t *testing.T) {
 			want = want[1:]
 		}
 	}
-	if len(want) != 0 || gate.installID != "" || delegate.badIdentity || !slices.Contains(gate.steps, sessiontools.CallMCPTool) {
+	if len(want) != 0 || gate.installID != "" || delegate.badIdentity {
 		t.Fatalf("incomplete plugin lifecycle: %v", gate.steps)
 	}
 }

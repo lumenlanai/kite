@@ -61,8 +61,7 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 	input["idempotencyKey"] = "walkthrough-other"
 	var other wire.PluginInstallResult
 	mcpCheck.NoError(t, json.Unmarshal(call(sessiontools.InstallPlugin, input).Data, &other))
-	mcpCheck.NotEmpty(t, other.CallID)
-	mcpCheck.NotEqual(t, pending.CallID, other.CallID)
+	mcpCheck.True(t, other.CallID != "" && other.CallID != pending.CallID)
 	serviceID := addonServiceID("user-alice", "walkthrough")
 	var count int
 	mcpCheck.NoError(t, app.mcp.store.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM mcp_services WHERE id=?", serviceID).Scan(&count))
