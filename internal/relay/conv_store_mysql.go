@@ -164,8 +164,6 @@ func committedConvItems(ctx context.Context, tx *sql.Tx, s convStoredStream, aft
 	return ids, more, nil
 }
 
-const convVendorCodex = "codex"
-
 func (m mysqlConvStore) apply(ctx context.Context, machine string, req wire.ConvIngest) (convIngestResult, error) {
 	tx, err := m.db.BeginTx(ctx, nil)
 	if err != nil {
