@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -227,8 +228,9 @@ func TestHeartbeatAndPingFlowWhileSupervisorAndOutboxBusy(t *testing.T) {
 	t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(dir, "daemon.env"))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	connected := make(chan struct{})
-	var heartbeats, pings atomic.Int64
+	connected := make(chan *websocket.Conn, 2)
+	handshake := make(chan string, 1)
+	var heartbeats, pings, conns atomic.Int64
 	started := make(chan wire.Frame, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ws, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
@@ -247,12 +249,32 @@ func TestHeartbeatAndPingFlowWhileSupervisorAndOutboxBusy(t *testing.T) {
 			t.Error(err)
 			return
 		}
+		if conns.Add(1) == 2 {
+			// Reconnect while a commit is stuck: before hello.ack the new link must already
+			// answer pings and send heartbeats.
+			ponged, beats := false, 0
+			ws.SetPongHandler(func(string) error { ponged = true; return nil })
+			_ = ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second))
+			_ = ws.SetReadDeadline(time.Now().Add(time.Second))
+			for !ponged || beats < 2 {
+				var frame wire.Frame
+				if err := ws.ReadJSON(&frame); err != nil {
+					handshake <- fmt.Sprintf("handshake stalled: pong=%v heartbeats=%d: %v", ponged, beats, err)
+					return
+				}
+				if frame.Type == wire.TypeHeartbeat {
+					beats++
+				}
+			}
+			_ = ws.SetReadDeadline(time.Time{})
+			handshake <- ""
+		}
 		ack, _ := wire.NewFrame(wire.TypeHelloAck, wire.HelloAck{OK: true, Caps: []string{wire.CapDaemonEventAck}})
 		if err := ws.WriteJSON(ack); err != nil {
 			t.Error(err)
 			return
 		}
-		close(connected)
+		connected <- ws
 		for {
 			var frame wire.Frame
 			if err := ws.ReadJSON(&frame); err != nil {
@@ -291,8 +313,9 @@ func TestHeartbeatAndPingFlowWhileSupervisorAndOutboxBusy(t *testing.T) {
 			t.Error("link did not stop")
 		}
 	}()
+	var first *websocket.Conn
 	select {
-	case <-connected:
+	case first = <-connected:
 	case <-time.After(3 * time.Second):
 		t.Fatal("connection did not send hello")
 	}
@@ -313,6 +336,22 @@ func TestHeartbeatAndPingFlowWhileSupervisorAndOutboxBusy(t *testing.T) {
 			t.Fatalf("slow reservation blocked heartbeat: %d heartbeats, %d pings", heartbeats.Load()-initialHeartbeat, pings.Load()-initialPing)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+	unlockSupervisor()
+	_ = first.Close()
+	select {
+	case <-linkDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first connection did not end")
+	}
+	go func() { linkDone <- link.ConnectOnce(ctx) }()
+	select {
+	case failure := <-handshake:
+		if failure != "" {
+			t.Fatal(failure)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("reconnect did not send hello during the slow commit")
 	}
 	select {
 	case <-started:

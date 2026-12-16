@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"sort"
 	"time"
 
@@ -27,7 +28,7 @@ type daemonRestartAttempt struct {
 func (l *RelayLink) handleRestartAt(cmd wire.DaemonRestart, epoch uint64, async bool) {
 	l.restartMu.Lock()
 	if epoch != 0 && epoch != l.restartConnectionEpoch {
-		l.restartMu.Unlock()
+		l.restartUnlock()
 		return
 	}
 	seen := func() {
@@ -41,7 +42,7 @@ func (l *RelayLink) handleRestartAt(cmd wire.DaemonRestart, epoch uint64, async 
 		if l.reportRestartLocked(cmd.RequestID, "rejected", "invalid_arguments") == nil {
 			seen()
 		}
-		l.restartMu.Unlock()
+		l.restartUnlock()
 		return
 	}
 	current := l.restartAttempt
@@ -49,13 +50,13 @@ func (l *RelayLink) handleRestartAt(cmd wire.DaemonRestart, epoch uint64, async 
 		if l.reportRestartLocked(cmd.RequestID, "rejected", reason) == nil {
 			seen()
 		}
-		l.restartMu.Unlock()
+		l.restartUnlock()
 	}
 	if current != nil {
 		if cmd.RequestID == current.cmd.RequestID {
 			seen()
 			l.signalEventOutbox()
-			l.restartMu.Unlock()
+			l.restartUnlock()
 			return
 		}
 		if current.phase != "draining" || current.cancel || cmd.Mode == "drain" {
@@ -68,13 +69,13 @@ func (l *RelayLink) handleRestartAt(cmd wire.DaemonRestart, epoch uint64, async 
 				return
 			}
 			if l.reportRestartLocked(cmd.RequestID, "accepted", "") != nil {
-				l.restartMu.Unlock()
+				l.restartUnlock()
 				return
 			}
 			seen()
 			current.cancel, current.cancelReason = true, "canceled"
 			current.cancelRequestIDs = append(current.cancelRequestIDs, cmd.RequestID)
-			l.restartMu.Unlock()
+			l.restartUnlock()
 			l.signalRestartRecheck()
 			return
 		}
@@ -86,12 +87,12 @@ func (l *RelayLink) handleRestartAt(cmd wire.DaemonRestart, epoch uint64, async 
 			return
 		}
 		if l.persistRestartTransitionLocked(restartResult(current.cmd.RequestID, "canceled", "superseded"), restartResult(cmd.RequestID, "accepted", "")) != nil {
-			l.restartMu.Unlock()
+			l.restartUnlock()
 			return
 		}
 		seen()
 		current.cmd, current.force, current.phase = cmd, true, "accepted"
-		l.restartMu.Unlock()
+		l.restartUnlock()
 		l.signalRestartRecheck()
 		return
 	}
@@ -132,13 +133,13 @@ func (l *RelayLink) handleRestartAt(cmd wire.DaemonRestart, epoch uint64, async 
 		l.remoteWorkMu.Lock()
 		l.remoteRestartGate = false
 		l.remoteWorkMu.Unlock()
-		l.restartMu.Unlock()
+		l.restartUnlock()
 		return
 	}
 	current = &daemonRestartAttempt{cmd: cmd, phase: phase, force: cmd.Mode == "now"}
 	l.restartAttempt = current
 	seen()
-	l.restartMu.Unlock()
+	l.restartUnlock()
 	if async {
 		go l.runRestart(current)
 	} else {
@@ -167,8 +168,14 @@ func (l *RelayLink) runRestart(attempt *daemonRestartAttempt) {
 				results = append(results, restartResult(id, "canceled", attempt.cancelReason))
 			}
 			if l.persistRestartTransitionLocked(results...) != nil {
-				l.restartMu.Unlock()
-				<-tick.C // bounded retry: cancellation cannot abandon an unpersisted terminal fact
+				l.restartUnlock()
+				// Bounded retry: cancellation cannot abandon an unpersisted terminal fact, but a
+				// daemon that is shutting down stops retrying.
+				select {
+				case <-tick.C:
+				case <-canceled:
+					return
+				}
 				continue
 			}
 			if l.sup != nil {
@@ -180,12 +187,12 @@ func (l *RelayLink) runRestart(attempt *daemonRestartAttempt) {
 			l.restartAttempt = nil
 			l.restartOutboxDirty.Store(true)
 			l.signalEventOutbox()
-			l.restartMu.Unlock()
+			l.restartUnlock()
 			go l.retryPendingUpgrade()
 			return
 		}
 		force := attempt.force
-		l.restartMu.Unlock()
+		l.restartUnlock()
 		busy := false
 		if !force {
 			busy, _ = l.restartBusy()
@@ -193,7 +200,7 @@ func (l *RelayLink) runRestart(attempt *daemonRestartAttempt) {
 		if !busy {
 			l.restartMu.Lock()
 			if attempt.cancel {
-				l.restartMu.Unlock()
+				l.restartUnlock()
 				continue
 			}
 			id := attempt.cmd.RequestID
@@ -206,7 +213,7 @@ func (l *RelayLink) runRestart(attempt *daemonRestartAttempt) {
 			attempt.phase = "exiting"
 			l.restartOutboxDirty.Store(true)
 			l.signalEventOutbox()
-			l.restartMu.Unlock()
+			l.restartUnlock()
 			l.drainBeforeExit("restart")
 			l.stopRemoteWorkBeforeRestart()
 			l.killSessionsBeforeExit("restart")
@@ -230,7 +237,7 @@ func (l *RelayLink) runRestart(attempt *daemonRestartAttempt) {
 }
 func (l *RelayLink) cancelRestartAttempt(attempt *daemonRestartAttempt, reason string) {
 	l.restartMu.Lock()
-	defer l.restartMu.Unlock()
+	defer l.restartUnlock()
 	if reason == "drain_timeout" && attempt.force {
 		return
 	}
@@ -243,7 +250,7 @@ func (l *RelayLink) cancelRestartAttempt(attempt *daemonRestartAttempt, reason s
 func (l *RelayLink) cancelRestartForUpgrade() {
 	l.restartMu.Lock()
 	attempt := l.restartAttempt
-	l.restartMu.Unlock()
+	l.restartUnlock()
 	if attempt == nil {
 		return
 	}
@@ -329,10 +336,18 @@ func (l *RelayLink) persistRestartTransitionLocked(results ...wire.DaemonRestart
 
 // Caller holds restartMu; the journal and attempt belong to the same transition.
 func (l *RelayLink) restartOutboxSnapshotLocked() wire.DaemonRestartOutbox {
+	return l.withRestartOutboxPending(l.restartAttemptSnapshotLocked())
+}
+
+func (l *RelayLink) restartAttemptSnapshotLocked() wire.DaemonRestartOutbox {
 	out := wire.DaemonRestartOutbox{RestartAttemptKnown: !l.restartCoverageBlocked, RestartSeenThrough: l.restartSeenThrough}
 	if l.restartAttempt != nil {
 		out.RestartAttempt = &wire.DaemonRestartAttempt{RequestID: l.restartAttempt.cmd.RequestID, Phase: l.restartAttempt.phase, CancelRequestIDs: append([]string{}, l.restartAttempt.cancelRequestIDs...)}
 	}
+	return out
+}
+
+func (l *RelayLink) withRestartOutboxPending(out wire.DaemonRestartOutbox) wire.DaemonRestartOutbox {
 	if box := l.currentEventOutbox(); box != nil {
 		pending := box.RestartPendingSnapshot()
 		out.RestartOutboxKnown = pending.RestartOutboxKnown
@@ -340,10 +355,38 @@ func (l *RelayLink) restartOutboxSnapshotLocked() wire.DaemonRestartOutbox {
 	}
 	return out
 }
+
+// restartUnlock publishes the attempt state for the write pump, then releases restartMu.
+// A changed snapshot marks the outbox dirty only after it is visible, so the pump cannot
+// consume the dirty flag and then send the previous state.
+func (l *RelayLink) restartUnlock() {
+	snapshot := l.restartAttemptSnapshotLocked()
+	prev := l.restartSnap.Swap(&snapshot)
+	l.restartMu.Unlock()
+	if prev == nil {
+		prev = &wire.DaemonRestartOutbox{RestartAttemptKnown: true}
+	}
+	if !sameRestartAttemptSnapshot(*prev, snapshot) {
+		l.restartOutboxDirty.Store(true)
+		l.signalEventOutbox()
+	}
+}
+
+func sameRestartAttemptSnapshot(a, b wire.DaemonRestartOutbox) bool {
+	if a.RestartAttemptKnown != b.RestartAttemptKnown || a.RestartSeenThrough != b.RestartSeenThrough || (a.RestartAttempt == nil) != (b.RestartAttempt == nil) {
+		return false
+	}
+	return a.RestartAttempt == nil || a.RestartAttempt.RequestID == b.RestartAttempt.RequestID && a.RestartAttempt.Phase == b.RestartAttempt.Phase &&
+		slices.Equal(a.RestartAttempt.CancelRequestIDs, b.RestartAttempt.CancelRequestIDs)
+}
+
+// restartStatusSnapshot is read by the write pump: it never waits for restartMu.
 func (l *RelayLink) restartStatusSnapshot() wire.DaemonRestartOutbox {
-	l.restartMu.Lock()
-	defer l.restartMu.Unlock()
-	return l.restartOutboxSnapshotLocked()
+	out := wire.DaemonRestartOutbox{RestartAttemptKnown: true}
+	if snapshot := l.restartSnap.Load(); snapshot != nil {
+		out = *snapshot
+	}
+	return l.withRestartOutboxPending(out)
 }
 func (l *RelayLink) restartHelloSnapshot(epoch uint64) (*wire.DaemonRestartAttempt, wire.DaemonRestartOutbox) {
 	l.restartMu.Lock()
@@ -351,7 +394,10 @@ func (l *RelayLink) restartHelloSnapshot(epoch uint64) (*wire.DaemonRestartAttem
 	l.restartConnectionEpoch = epoch
 	l.restartSeenThrough = 0
 	l.restartCoverageBlocked = false
-	snapshot := l.restartOutboxSnapshotLocked()
+	// The hello carries this state itself; publishing it must not request another status frame.
+	attempt := l.restartAttemptSnapshotLocked()
+	l.restartSnap.Store(&attempt)
+	snapshot := l.withRestartOutboxPending(attempt)
 	return snapshot.RestartAttempt, snapshot
 }
 

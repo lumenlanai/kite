@@ -26,9 +26,25 @@ func (l *RelayLink) resetDMConnection() {
 		u.sent = map[string]usageSentState{}
 		u.mu.Unlock()
 	}
+}
+
+// resetOutboxEpoch withdraws the previous connection's epoch negotiation for connection epoch.
+// It shares the usage ledger's commit lock with the hello.ack negotiation, and yields to it
+// when that negotiation for the same connection already ran. The write pump takes no outbox
+// frame of this connection before one of the two has finished.
+func (l *RelayLink) resetOutboxEpoch(epoch uint64) {
+	if u := l.dmUsage; u != nil {
+		u.commitMu.Lock()
+		defer u.commitMu.Unlock()
+	}
+	if l.outboxResetGen.Load() == epoch || l.eventEpoch.Load() != epoch {
+		return
+	}
 	if box := l.currentEventOutbox(); box != nil {
 		_ = box.negotiateEpoch(false)
 	}
+	l.outboxResetGen.Store(epoch)
+	l.signalEventOutbox()
 }
 func (l *RelayLink) onDMHelloAck(ack wire.HelloAck) {
 	u := l.dmUsage
@@ -65,6 +81,8 @@ func (l *RelayLink) onDMHelloAck(ack wire.HelloAck) {
 		if err := box.negotiateEpoch(u.epochCap.Load()); err != nil {
 			l.logEventOutboxError("协商 outbox 纪元落盘失败", err, wire.TypeHelloAck)
 		}
+		l.outboxResetGen.Store(epoch)
+		l.signalEventOutbox()
 		summaries := !u.summaryCap.Load()
 		restarts := !wire.HasCap(ack.Caps, wire.CapDaemonRestartReceipts)
 		if summaries || restarts {

@@ -381,7 +381,13 @@ type RelayLink struct {
 	restartCoverageBlocked bool
 	restartReceiptsAck     atomic.Bool
 	restartOutboxDirty     atomic.Bool
-	restartExit            func() // 默认 os.Exit(0)；见 handleRestart
+	// restartSnap is republished at the end of every restartMu section; the write pump reads it
+	// instead of waiting for restartMu, which a transition holds across a durable commit.
+	restartSnap atomic.Pointer[wire.DaemonRestartOutbox]
+	// outboxResetGen is the connection epoch whose outbox epoch state has been reset or
+	// negotiated. Until it matches, the write pump does not take outbox frames.
+	outboxResetGen atomic.Uint64
+	restartExit    func() // 默认 os.Exit(0)；见 handleRestart
 
 	// 受保护目录授权预检（macOS TCC）：仅 darwin 装配（startFSPrecheck），其余 nil。
 	fsPre             *fsPrecheck
@@ -1206,6 +1212,7 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	l.firstBinaryNs.Store(0)
 	// Each WebSocket gets a new outbox attempt epoch. Until hello.ack arrives the write pump keeps
 	// terminal outcomes on disk: only the relay can tell whether ACK semantics are available.
+	// The outbox epoch reset waits on the journal commit lock, so it runs after the pumps start.
 	l.resetDMConnection()
 	l.eventAckMode.Store(eventAckModeUnknown)
 	l.restartReceiptsAck.Store(false)
@@ -1321,6 +1328,8 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 			}
 		}
 	}()
+	// The reader and writer are up; only now may the outbox epoch reset wait on a slow commit.
+	go l.resetOutboxEpoch(eventEpoch)
 
 	l.admin.resync()
 	l.sup.replayDeliveryOutcomes()
@@ -1415,7 +1424,7 @@ func (l *RelayLink) writePump(ws *websocket.Conn, ch chan wire.Frame, chBin, chT
 		// sessions and FIFO within each session; it yields each entry once per connection epoch.
 		mode := l.eventAckMode.Load()
 		box := l.currentEventOutbox()
-		if mode != eventAckModeUnknown && box != nil {
+		if mode != eventAckModeUnknown && box != nil && l.outboxResetGen.Load() == eventEpoch {
 			if f, ok := box.nextEligible(eventEpoch, l.restartReceiptsAck.Load(), l.dmCanSendUsage()); ok {
 				switch l.nextCausalPredecessor(f.DeliveryID, eventEpoch) {
 				case causalLaneJSON:
