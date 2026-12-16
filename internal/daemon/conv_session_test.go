@@ -144,6 +144,21 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 	if last := refused.lastReject.Load(); refused.mode != convStreamClosed || last == nil || last.Code != "open_invalid" || link.convOpenRefused.Load() != 1 || refused.flush(time.Now()) {
 		t.Fatalf("open_invalid did not end the stream refused: mode=%q", refused.mode)
 	}
+	// The capability is dropped first and the process ends after: the End goes
+	// to the old record and the uploader exits.
+	lost := &RelayLink{cfg: &Config{Archive: true}, sup: &ProcSupervisor{ctx: ctx}}
+	lost.convStoreAck.Store(true)
+	gone := lost.newConvStream("stream-lost", convproj.VendorClaude, "", "", "")
+	gone.open(convproj.New(convproj.Options{SessionID: gone.session, Vendor: convproj.VendorClaude}), false, 0)
+	lost.onConvHelloAck(nil)
+	if gone.end(100, wire.ConvRecordOutcome{}, true) {
+		t.Fatal("End after the capability was dropped stayed with the uploader")
+	}
+	select {
+	case <-gone.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("uploader kept running after the capability was dropped")
+	}
 	stream.link = link
 	stream.session = "stream-test"
 	stream.mode = convStreamOpening

@@ -309,6 +309,17 @@ func (s *convStream) end(at int64, outcome wire.ConvRecordOutcome, complete bool
 		s.mu.Unlock()
 		return false
 	}
+	if s.mode == convStreamOpening && s.link != nil && !s.link.convStoreAck.Load() {
+		// The relay dropped the capability before the process ended: nothing
+		// will carry this End, so the old record path takes it and the
+		// uploader exits.
+		s.mode = convStreamClosed
+		s.firstSentAt.Store(0)
+		s.publishDiagLocked()
+		s.mu.Unlock()
+		s.signal()
+		return false
+	}
 	s.endValue = &wire.ConvIngestEnd{EndedAt: at, Outcome: outcome, Complete: complete}
 	s.mu.Unlock()
 	s.signal()
