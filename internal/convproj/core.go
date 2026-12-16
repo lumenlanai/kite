@@ -691,6 +691,15 @@ func (p *Projection) send(o outbox) {
 	}
 	if o.ingest != nil && p.opt.Ingest != nil {
 		p.opt.Ingest(*o.ingest)
+		if len(o.ingest.Final) > 0 {
+			p.mu.Lock()
+			if i := p.st.ingest; i != nil {
+				for _, seq := range o.ingest.Final {
+					delete(i.notified, seq)
+				}
+			}
+			p.mu.Unlock()
+		}
 	}
 }
 
@@ -848,15 +857,24 @@ func (p *Projection) ingestItemsLocked(seqs []int64, withheld []int64) ([]wire.C
 		}
 	}
 	through, cursor := s.through(), s.cursorSrc()
+	hold := func(seq int64, point ingestPoint) {
+		through = min(through, seq-1)
+		if point.src.File < cursor.File || point.src.File == cursor.File && point.off < cursor.ReadOff {
+			cursor.File, cursor.ReadOff, cursor.Anchor = point.src.File, point.off, point.anchor
+		}
+	}
 	for _, seq := range withheld {
 		i := sort.Search(len(s.order), func(i int) bool { return s.order[i].Seq >= seq })
 		if i >= len(s.order) || s.order[i].Seq != seq {
 			continue
 		}
-		through = min(through, seq-1)
-		point := s.ingest.source[s.order[i].ID]
-		if point.src.File < cursor.File || point.src.File == cursor.File && point.off < cursor.ReadOff {
-			cursor.File, cursor.ReadOff, cursor.Anchor = point.src.File, point.off, point.anchor
+		hold(seq, s.ingest.source[s.order[i].ID])
+	}
+	// Items already removed from dirty but not yet in the uploader's pending
+	// set are outside both lists above; the cursor stays before them.
+	for seq, id := range s.ingest.notified {
+		if !slices.Contains(seqs, seq) {
+			hold(seq, s.ingest.source[id])
 		}
 	}
 	return items, through, cursor

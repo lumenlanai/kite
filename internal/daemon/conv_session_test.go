@@ -37,13 +37,24 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 		t.Fatal("fixture did not have a replayable prefix")
 	}
 	var initialSeqs []int64
-	initial := convproj.New(convproj.Options{SessionID: "stream-test", Vendor: convproj.VendorClaude,
-		Ingest: func(p convproj.IngestProgress) { initialSeqs = append(initialSeqs, p.Final...) }})
+	var initial *convproj.Projection
+	var notified, leaked int
+	initial = convproj.New(convproj.Options{SessionID: "stream-test", Vendor: convproj.VendorClaude,
+		Ingest: func(p convproj.IngestProgress) {
+			// Until the uploader has taken these sequences, no batch may cover them.
+			if len(p.Final) > 0 {
+				notified++
+				if _, at := initial.IngestBatch(nil, 0); at[0].Through >= p.Final[0] {
+					leaked++
+				}
+			}
+			initialSeqs = append(initialSeqs, p.Final...)
+		}})
 	initial.FeedBatchNoDefer(positions, time.Now().UnixMilli())
 	initial.ProcessExited(time.Now().UnixMilli())
 	items, through, _ := initial.IngestItems(initialSeqs, nil)
-	if len(items) == 0 || through == 0 {
-		t.Fatal("fixture produced no final items")
+	if len(items) == 0 || through == 0 || notified == 0 || leaked != 0 {
+		t.Fatalf("fixture produced no final items, or a batch passed notified items: notified=%d leaked=%d", notified, leaked)
 	}
 	var committed []wire.ConvSeqID
 	for _, input := range items {

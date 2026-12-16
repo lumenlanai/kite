@@ -191,9 +191,12 @@ type ingestProjection struct {
 	dirty     map[string]struct{} // changed items and open items that may become final
 	published map[string]int64
 	committed map[string]wire.ConvSeqID
-	hides     []wire.ConvSeqRange
-	parent    string
-	advanced  bool
+	// notified holds final items handed to the uploader whose notification
+	// has not returned yet; a batch cursor must not pass them.
+	notified map[int64]string
+	hides    []wire.ConvSeqRange
+	parent   string
+	advanced bool
 }
 
 func newIngestProjection(cursor wire.ConvCursor) *ingestProjection {
@@ -203,6 +206,7 @@ func newIngestProjection(cursor wire.ConvCursor) *ingestProjection {
 		source:    make(map[string]ingestPoint),
 		dirty:     make(map[string]struct{}),
 		published: make(map[string]int64),
+		notified:  make(map[int64]string),
 	}
 }
 
@@ -238,6 +242,7 @@ func (s *store) ingestProgress() *IngestProgress {
 		}
 		if it.Ver > i.published[id] {
 			i.published[id] = it.Ver
+			i.notified[it.Seq] = id
 			out.Final = append(out.Final, it.Seq)
 		}
 	}
