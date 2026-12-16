@@ -690,21 +690,47 @@ func setAddonLinkedState(ctx context.Context, tx *sql.Tx, service, install, stat
 	return err
 }
 
-func replaceAddonCatalog(ctx context.Context, tx *sql.Tx, serviceID, installID, state string, tools []mcpCatalogTool, skill *string) error {
+func replaceAddonCatalog(ctx context.Context, tx *sql.Tx, serviceID, installID, state string, tools []mcpCatalogTool) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM mcp_service_tools WHERE service_id=?", serviceID); err != nil {
 		return err
 	}
 	if err := writeMCPCatalog(ctx, tx, serviceID, tools); err != nil {
 		return err
 	}
-	if skill != nil {
-		if _, err := tx.ExecContext(ctx, "UPDATE skills SET body=?,version=version+1 WHERE addon_install_id=?", *skill, installID); err != nil {
-			return err
-		}
-	}
 	return setAddonLinkedState(ctx, tx, serviceID, installID, state)
 }
 
+func replaceAddonSkill(ctx context.Context, tx *sql.Tx, install addonInstall, service mcpService, candidate addonCandidate, state string) error {
+	if candidate.Skill == "" {
+		_, err := tx.ExecContext(ctx, "DELETE FROM skills WHERE addon_install_id=?", install.ID)
+		return err
+	}
+	res, err := tx.ExecContext(ctx, "UPDATE skills SET body=?,title=?,summary=?,version=version+1 WHERE addon_install_id=?",
+		candidate.Skill, service.DisplayName, candidate.Manifest.Description, install.ID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n != 0 {
+		return err
+	}
+	return insertMCPSkill(ctx, tx, mcpSkill{
+		ID: "skill_" + newOpsID(time.Now())[3:], Name: install.Name, AddonInstallID: install.ID, Scope: install.Scope, ScopeID: install.ScopeID,
+		Title: service.DisplayName, Summary: candidate.Manifest.Description, Body: candidate.Skill, ToolRefs: []string{},
+		State: state, Version: 1, CreatedBy: install.InstalledBy, UpdatedBy: install.InstalledBy,
+		CreatedAt: install.UpdatedAtMS, UpdatedAt: install.UpdatedAtMS,
+	})
+}
+func updateAddonServiceManifest(ctx context.Context, tx *sql.Tx, service mcpService) error {
+	auth, err := json.Marshal(service.Auth)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE mcp_services SET name=?,display_name=?,endpoint=?,auth_kind=?,auth_json=?,catalog_id=?
+		WHERE id=? AND addon_install_id=?`, service.Name, service.DisplayName, service.Endpoint, service.AuthKind, auth,
+		mcpNullableString(service.CatalogID), service.ID, service.AddonInstallID)
+	return err
+}
 func lockAddonService(ctx context.Context, tx *sql.Tx, id, install string) error {
 	return tx.QueryRowContext(ctx, "SELECT id FROM mcp_services WHERE id=? AND addon_install_id=? FOR UPDATE",
 		id, install).Scan(&id)

@@ -12,12 +12,15 @@ import (
 
 	"github.com/lumenlanai/kite/internal/addonsig"
 	"github.com/lumenlanai/kite/internal/relay/addon"
+	"github.com/lumenlanai/kite/relay/schedule"
+	"github.com/lumenlanai/kite/wire"
 )
 
 type addonCatalog struct {
-	index *addon.Index
-	names addonCatalogNames
-	keys  addonsig.KeySet
+	index    *addon.Index
+	names    addonCatalogNames
+	keys     addonsig.KeySet
+	listings map[string]wire.PluginListing
 }
 
 func init() {
@@ -29,18 +32,19 @@ func (a *App) runAddonIndex(ctx context.Context) {
 	if a.cfg.addonIndexURL == "" {
 		return
 	}
-	ticker := time.NewTicker(6 * time.Hour)
-	defer ticker.Stop()
-	for {
-		if err := a.refreshAddonIndex(ctx, nil, addonsig.Official()); err != nil && ctx.Err() == nil {
-			a.log.Warn("unable to refresh the plugin directory", zap.Error(err))
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
+	scheduler := schedule.New(nil)
+	spec := schedule.Spec{Name: "addon.index", Every: 6 * time.Hour, FixedInterval: true, Scope: schedule.Local,
+		Timeout: 5 * time.Minute, Budget: schedule.Budget{Reads: 2000, Writes: 1000, Tx: 200, RowsWritten: 2000}}
+	handle, err := scheduler.Register(spec, schedule.RunError(func(ctx context.Context) error {
+		return a.refreshAddonIndex(ctx, nil, addonsig.Official())
+	}))
+	if err != nil {
+		a.log.Error("unable to register the plugin directory schedule", zap.Error(err))
+		return
 	}
+	scheduler.Start(ctx)
+	handle.Kick()
+	scheduler.Wait()
 }
 
 func (a *App) refreshAddonIndex(ctx context.Context, client *http.Client, keys addonsig.KeySet) error {
@@ -89,20 +93,14 @@ func (a *App) refreshAddonIndex(ctx context.Context, client *http.Client, keys a
 }
 
 func (a *App) refreshOfficialAddonUpdates(ctx context.Context, index *addon.Index) {
-	latest := make(map[string]addon.Release)
-	for _, release := range index.Plugins {
-		if prior, found := latest[release.Name]; !found || newerAddonVersion(release.Version, prior.Version) {
-			latest[release.Name] = release
-		}
-	}
 	installed, err := a.addons.listUpdatable(ctx)
 	if err != nil {
 		a.log.Warn("unable to check installed plugin updates", zap.Error(err))
 		return
 	}
 	for _, install := range installed {
-		release, found := latest[install.Name]
-		if !found || !newerAddonVersion(release.Version, install.Version) || install.AvailableVersion.String == release.Version {
+		release, found := latestAddonRelease(index, install.Name, install.Source)
+		if !found || !newerAddonVersion(release.Version, install.Version) {
 			continue
 		}
 		old, err := install.manifest()
@@ -113,14 +111,16 @@ func (a *App) refreshOfficialAddonUpdates(ctx context.Context, index *addon.Inde
 		if err != nil {
 			continue
 		}
-		previous := install.UpdatedAtMS
-		install.UpdatedAtMS = mcpNow()
-		install.AvailableVersion = mcpNullableString(release.Version)
-		install.AvailableDiff, _ = json.Marshal(diff.Wire())
-		if err := a.addons.updateInstall(ctx, install, previous, nil); err != nil {
-			continue
+		if install.AvailableVersion.String != release.Version {
+			previous := install.UpdatedAtMS
+			install.UpdatedAtMS = mcpNow()
+			install.AvailableVersion = mcpNullableString(release.Version)
+			install.AvailableDiff, _ = json.Marshal(diff.Wire())
+			if err := a.addons.updateInstall(ctx, install, previous, nil); err != nil {
+				continue
+			}
 		}
-		if install.Source == "builtin" && !diff.Widens() && install.State != "disabled" {
+		if install.Source == "builtin" && !diff.Widens() {
 			hash := candidate.preview(addonInstallInput{}).PreviewHash
 			_, _ = a.upgradeAddon(ctx, install.InstalledBy, install.ID, release.Version, hash, true)
 		}

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -93,6 +94,9 @@ func (a *App) listAddons(ctx context.Context, actor string, scope wire.MCPSource
 	scope, scopeID, manage, err := a.mcpReadScope(ctx, actor, scope, scopeID)
 	if err != nil || manageable && !manage {
 		return out, err
+	}
+	if scope == "" || scope == "user" {
+		a.startAddonDefaults(actor)
 	}
 	if kind == "" || kind == "custom_tools" || kind == "custom_guide" {
 		e, err := a.resolveMCP(ctx, actor)
@@ -287,6 +291,7 @@ func (a *App) addonCatalogPage(ctx context.Context, actor, query, category, curs
 		}
 		return page, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 30}
 	}
+	a.startAddonDefaults(actor)
 	query = strings.ToLower(strings.TrimSpace(query))
 	names := make(map[string]bool)
 	for _, release := range index.Plugins {
@@ -299,19 +304,27 @@ func (a *App) addonCatalogPage(ctx context.Context, actor, query, category, curs
 		ordered = append(ordered, name)
 	}
 	slices.Sort(ordered)
-	for _, name := range ordered {
-		candidate, err := a.resolveAddonCandidate(ctx, addonInstallInput{Name: name})
-		if err != nil {
-			return page, err
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	for i, name := range ordered {
+		if i == 32 || len(page.Items) == 20 {
+			page.NextCursor = ordered[i-1]
+			break
 		}
-		item := candidate.preview(addonInstallInput{}).Listing
+		item, err := a.addonCatalogListing(ctx, index, name)
+		if err != nil {
+			if ctx.Err() != nil {
+				if i == 0 {
+					return page, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+				}
+				page.NextCursor = ordered[i-1]
+				break
+			}
+			continue
+		}
 		if category != "" && item.Category != category ||
 			query != "" && !strings.Contains(strings.ToLower(item.Name+" "+item.DisplayName.ZH+" "+item.DisplayName.EN+" "+item.Description), query) {
 			continue
-		}
-		if len(page.Items) == 20 {
-			page.NextCursor = page.Items[len(page.Items)-1].Name
-			break
 		}
 		if installed, err := a.addonInstallNamed(ctx, "user", actor, name); err == nil {
 			item.InstallID = installed.ID
@@ -321,6 +334,33 @@ func (a *App) addonCatalogPage(ctx context.Context, actor, query, category, curs
 	return page, nil
 }
 
+func (a *App) addonCatalogListing(ctx context.Context, index *addon.Index, name string) (wire.PluginListing, error) {
+	a.addons.mu.RLock()
+	listing, found := a.addons.catalog.listings[name]
+	found = found && a.addons.catalog.index == index
+	a.addons.mu.RUnlock()
+	if found {
+		return listing, nil
+	}
+	release, found := latestAddonRelease(index, name, "")
+	if !found {
+		return wire.PluginListing{}, addonProblem{Code: "not_found"}
+	}
+	candidate, err := a.resolveAddonCandidate(ctx, addonInstallInput{Name: name, Version: release.Version})
+	if err != nil {
+		return wire.PluginListing{}, err
+	}
+	listing = candidate.preview(addonInstallInput{}).Listing
+	a.addons.mu.Lock()
+	if a.addons.catalog.index == index {
+		if a.addons.catalog.listings == nil {
+			a.addons.catalog.listings = make(map[string]wire.PluginListing)
+		}
+		a.addons.catalog.listings[name] = listing
+	}
+	a.addons.mu.Unlock()
+	return listing, nil
+}
 func (a *App) httpAddonPackage(c *gin.Context) {
 	machine, err := a.authn.Verify(bearerToken(c.Request))
 	if err != nil || machine.MachineID == "" {

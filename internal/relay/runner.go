@@ -31,14 +31,22 @@ import (
 type addonRunnerRequest struct {
 	Source      wire.PluginSource `json:"source"`
 	Prepare     wire.AddonPrepare `json:"prepare"`
-	ManifestSHA string            `json:"manifestSha256"`
-	Invoke      *wire.AddonInvoke `json:"invoke,omitempty"`
+	Invoke      *wire.AddonInvoke `json:"invoke"`
 	Credentials json.RawMessage   `json:"credentials,omitempty"`
 }
 
 type addonRunnerResponse struct {
-	Result wire.AddonResult           `json:"result"`
-	Tools  map[string]json.RawMessage `json:"tools,omitempty"`
+	Result wire.AddonResult `json:"result"`
+}
+
+type addonRunnerPrepareRequest struct {
+	Source  wire.PluginSource `json:"source"`
+	Prepare wire.AddonPrepare `json:"prepare"`
+}
+
+type addonRunnerPrepareResponse struct {
+	Ready  *wire.AddonReady  `json:"ready,omitempty"`
+	Failed *wire.AddonFailed `json:"failed,omitempty"`
 }
 
 type runnerPackage struct {
@@ -69,6 +77,7 @@ func (r *pluginRunner) routes() http.Handler {
 			w.WriteHeader(http.StatusNoContent)
 		}
 	})
+	mux.HandleFunc("POST /v1/prepare", r.prepareHTTP)
 	mux.HandleFunc("POST /v1/run", r.run)
 	mux.HandleFunc("POST /v1/stop", r.stop)
 	return mux
@@ -97,43 +106,88 @@ func (r *pluginRunner) run(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	defer clear(input.Credentials)
-	// The credential for this network endpoint never permits third-party packages.
-	if input.Source != "official" || !input.Prepare.Signed {
-		w.WriteHeader(http.StatusForbidden)
+	prep := input.Prepare
+	if code := addonRunnerPrepareStatus(input.Source, prep); code != 0 {
+		w.WriteHeader(code)
 		return
 	}
-	prep := input.Prepare
-	key := addonhost.Key{InstallID: prep.InstallID, Version: prep.Version}
-	origin, err := url.Parse(prep.Artifact.URL)
-	if err != nil || !officialAddonOrigin(origin) || !addonRunnerKeyPart(key.InstallID) ||
-		!addonRunnerKeyPart(key.Version) || !addonDigest(input.ManifestSHA) {
+	if input.Invoke == nil || input.Invoke.ReqID == "" || input.Invoke.InstallID != prep.InstallID || input.Invoke.Version != prep.Version {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	pkg, err := r.prepare(req.Context(), key, input)
+	key := addonhost.Key{InstallID: prep.InstallID, Version: prep.Version}
+	pkg, err := r.prepare(req.Context(), key, prep)
 	var response addonRunnerResponse
-	switch {
-	case err != nil:
-		response.Result.Code, response.Result.RetryAfterSec = "plugin_unavailable", 5
-		var hostErr *addonhost.CallError
-		if errors.As(err, &hostErr) {
-			response.Result.Code, response.Result.RetryAfterSec = hostErr.Code, hostErr.RetryAfterSec
-		}
-	case input.Invoke == nil:
-		response.Tools = pkg.tools
-	default:
+	if err == nil {
 		response.Result = r.invoke(req.Context(), key, pkg, *input.Invoke, input.Credentials)
+	} else {
+		problem := addonPreparationProblem(err)
+		response.Result = wire.AddonResult{ReqID: input.Invoke.ReqID, Code: problem.Code, RetryAfterSec: problem.RetryAfterSec}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(response)
 }
 
-func (r *pluginRunner) prepare(ctx context.Context, key addonhost.Key, input addonRunnerRequest) (runnerPackage, error) {
+func addonRunnerPrepareStatus(source wire.PluginSource, prep wire.AddonPrepare) int {
+	if source != "official" || !prep.Signed {
+		return http.StatusForbidden
+	}
+	origin, err := url.Parse(prep.Artifact.URL)
+	if err != nil || !officialAddonOrigin(origin) || !addonRunnerKeyPart(prep.InstallID) ||
+		!addonRunnerKeyPart(prep.Version) || prep.Name == "" || prep.PrepareID == "" ||
+		!addonhost.ValidManifestSHA256(prep.ManifestSHA256) || !addonDigest(prep.Artifact.SHA256) {
+		return http.StatusBadRequest
+	}
+	return 0
+}
+
+func (r *pluginRunner) prepareHTTP(w http.ResponseWriter, req *http.Request) {
+	if !r.authorized(w, req) {
+		return
+	}
+	var input addonRunnerPrepareRequest
+	if json.NewDecoder(http.MaxBytesReader(w, req.Body, 1<<20)).Decode(&input) != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	prep := input.Prepare
+	if code := addonRunnerPrepareStatus(input.Source, prep); code != 0 {
+		w.WriteHeader(code)
+		return
+	}
+	pkg, err := r.prepare(req.Context(), addonhost.Key{InstallID: prep.InstallID, Version: prep.Version}, prep)
+	var response addonRunnerPrepareResponse
+	if err == nil {
+		response.Ready = &wire.AddonReady{InstallID: prep.InstallID, PrepareID: prep.PrepareID, Version: prep.Version, Tools: pkg.tools}
+	} else {
+		problem := addonPreparationProblem(err)
+		response.Failed = &wire.AddonFailed{InstallID: prep.InstallID, PrepareID: prep.PrepareID, Version: prep.Version,
+			Code: problem.Code, RetryAfterSec: problem.RetryAfterSec}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(response)
+}
+
+func addonPreparationProblem(err error) addonProblem {
+	var hostErr *addonhost.CallError
+	var problem addonProblem
+	switch {
+	case errors.As(err, &hostErr):
+		problem = addonProblem{Code: hostErr.Code, RetryAfterSec: hostErr.RetryAfterSec}
+	case !errors.As(err, &problem):
+		problem = addonProblem{Code: "plugin_unavailable", RetryAfterSec: 1}
+	}
+	if problem.Code != "plugin_unavailable" {
+		problem.RetryAfterSec = 0
+	}
+	return problem
+}
+
+func (r *pluginRunner) prepare(ctx context.Context, key addonhost.Key, prep wire.AddonPrepare) (runnerPackage, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	prep := input.Prepare
 	if current, ok := r.packages[key]; ok {
-		if current.digest != prep.Artifact.SHA256 || current.manifestSHA != input.ManifestSHA {
+		if current.digest != prep.Artifact.SHA256 || current.manifestSHA != prep.ManifestSHA256 {
 			return runnerPackage{}, &addonhost.CallError{Code: "plugin_package_mismatch"}
 		}
 		return current, nil
@@ -141,13 +195,6 @@ func (r *pluginRunner) prepare(ctx context.Context, key addonhost.Key, input add
 	artifact := addon.Artifact{URL: prep.Artifact.URL, SHA256: prep.Artifact.SHA256}
 	archive, err := r.app.readAddonArtifact(ctx, artifact)
 	if err != nil {
-		return runnerPackage{}, err
-	}
-	raw, mcp, _, err := addonTextFiles(archive)
-	if err != nil || !addonMatchesDigest(raw, input.ManifestSHA) {
-		return runnerPackage{}, &addonhost.CallError{Code: "plugin_package_mismatch"}
-	}
-	if _, err := addon.Parse(raw, mcp); err != nil {
 		return runnerPackage{}, err
 	}
 	root, err := addonhost.Unpack(ctx, archive, artifact.SHA256, filepath.Join(r.app.cfg.addonDir, "packages"))
@@ -165,7 +212,7 @@ func (r *pluginRunner) prepare(ctx context.Context, key addonhost.Key, input add
 	if err := os.MkdirAll(data, 0700); err != nil {
 		return runnerPackage{}, err
 	}
-	specs, err := addonhost.PackageServers(root, data, prep.Name, prep.Version)
+	specs, err := addonhost.PackageServers(root, data, prep.Name, prep.Version, prep.ManifestSHA256)
 	if err != nil || len(specs) == 0 {
 		return runnerPackage{}, &addonhost.CallError{Code: "plugin_package_mismatch"}
 	}
@@ -179,7 +226,7 @@ func (r *pluginRunner) prepare(ctx context.Context, key addonhost.Key, input add
 		}
 		tools[name] = result
 	}
-	pkg := runnerPackage{root: root, digest: artifact.SHA256, manifestSHA: input.ManifestSHA, specs: specs, tools: tools}
+	pkg := runnerPackage{root: root, digest: artifact.SHA256, manifestSHA: prep.ManifestSHA256, specs: specs, tools: tools}
 	r.packages[key] = pkg
 	ready = true
 	return pkg, nil
@@ -320,7 +367,7 @@ func (c *addonRunnerClient) post(ctx context.Context, path string, value, reply 
 		return false, errors.New("plugin runner rejected the request")
 	}
 	if reply != nil {
-		return true, json.NewDecoder(io.LimitReader(res.Body, (2<<20)+1)).Decode(reply)
+		return true, json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(reply)
 	}
 	return true, nil
 }
@@ -404,17 +451,52 @@ func (a *App) addonRunnerRequest(ctx context.Context, install addonInstall, invo
 	if client == nil || install.Source != "official" {
 		return reply, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
 	}
-	var artifacts []addon.Artifact
-	if err := json.Unmarshal(install.ArtifactsJSON, &artifacts); err != nil {
+	prep, err := buildAddonPrepare(install, runtime.GOOS+"-"+runtime.GOARCH)
+	if err != nil {
 		return reply, err
 	}
-	item, ok := addonArtifactFor(artifacts, runtime.GOOS+"-"+runtime.GOARCH)
-	if !ok {
-		return reply, addonProblem{Code: "plugin_package_mismatch"}
+	if prep.PrepareID == "" {
+		prep.PrepareID = invoke.ReqID
 	}
-	req := addonRunnerRequest{Source: install.Source, ManifestSHA: install.ManifestSHA256, Invoke: invoke, Credentials: credentials,
-		Prepare: wire.AddonPrepare{InstallID: install.ID, PrepareID: install.PrepareID.String, Name: install.Name, Version: install.Version,
-			Artifact: wire.AddonArtifact{URL: item.URL, SHA256: item.SHA256}, Signed: true}}
-	_, err := client.post(ctx, "/v1/run", req, &reply)
+	req := addonRunnerRequest{Source: install.Source, Prepare: prep, Invoke: invoke, Credentials: credentials}
+	_, err = client.post(ctx, "/v1/run", req, &reply)
 	return reply, err
+}
+
+func buildAddonPrepare(install addonInstall, platform string) (wire.AddonPrepare, error) {
+	var artifacts []addon.Artifact
+	if err := json.Unmarshal(install.ArtifactsJSON, &artifacts); err != nil {
+		return wire.AddonPrepare{}, err
+	}
+	item, ok := addonArtifactFor(artifacts, platform)
+	if !ok {
+		return wire.AddonPrepare{}, addonProblem{Code: "plugin_package_mismatch"}
+	}
+	return wire.AddonPrepare{InstallID: install.ID, PrepareID: install.PrepareID.String, Name: install.Name, Version: install.Version,
+		ManifestSHA256: strings.ToLower(install.ManifestSHA256),
+		Artifact:       wire.AddonArtifact{URL: item.URL, SHA256: item.SHA256}, Signed: install.Source != "third_party"}, nil
+}
+
+func (a *App) prepareRunnerAddon(ctx context.Context, install addonInstall) (map[string]json.RawMessage, error) {
+	client := a.addonRunner.Load()
+	if client == nil || install.Source != "official" {
+		return nil, addonProblem{Code: "runner_unavailable"}
+	}
+	prep, err := buildAddonPrepare(install, runtime.GOOS+"-"+runtime.GOARCH)
+	if err != nil {
+		return nil, err
+	}
+	var reply addonRunnerPrepareResponse
+	if _, err := client.post(ctx, "/v1/prepare", addonRunnerPrepareRequest{Source: install.Source, Prepare: prep}, &reply); err != nil {
+		return nil, addonProblem{Code: "runner_unavailable"}
+	}
+	if reply.Ready != nil && reply.Failed == nil && reply.Ready.InstallID == prep.InstallID &&
+		reply.Ready.PrepareID == prep.PrepareID && reply.Ready.Version == prep.Version {
+		return reply.Ready.Tools, nil
+	}
+	if reply.Failed != nil && reply.Ready == nil && reply.Failed.InstallID == prep.InstallID &&
+		reply.Failed.PrepareID == prep.PrepareID && reply.Failed.Version == prep.Version && reply.Failed.Code != "" {
+		return nil, addonProblem{Code: reply.Failed.Code, RetryAfterSec: reply.Failed.RetryAfterSec}
+	}
+	return nil, addonProblem{Code: "plugin_package_mismatch"}
 }

@@ -29,6 +29,7 @@ import (
 	"github.com/lumenlanai/kite/ext/daemonext"
 	"github.com/lumenlanai/kite/internal/addonsig"
 	"github.com/lumenlanai/kite/internal/relay/addon"
+	"github.com/lumenlanai/kite/kit/addonhost"
 	"github.com/lumenlanai/kite/lib/dialpolicy"
 	"github.com/lumenlanai/kite/lib/release"
 	"github.com/lumenlanai/kite/wire"
@@ -49,6 +50,7 @@ type addonInstallInput struct {
 	CredentialID   string           `json:"credentialId,omitempty"`
 	IdempotencyKey string           `json:"idempotencyKey,omitempty"`
 	Reason         string           `json:"reason,omitempty"`
+	defaultInstall bool
 }
 
 type addonCandidate struct {
@@ -65,7 +67,7 @@ func addonRunOptions(candidate addonCandidate) []string {
 		if server.Command != "" {
 			switch candidate.Release.Source {
 			case "builtin":
-				return []string{}
+				return []string{"machine"}
 			case "third_party":
 				return []string{"machine"}
 			default:
@@ -161,8 +163,8 @@ func (a *App) installAddon(ctx context.Context, who mcpCaller, input addonInstal
 	if !slices.Contains(options, runOn.Kind) || (runOn.Kind == "machine") != (runOn.MachineID != "") {
 		return wire.PluginInstallResult{}, addonProblem{Code: "plugin_run_location_not_allowed"}
 	}
-	if runOn.Kind == "machine" || runOn.Kind == "cloud" && a.addonRunner.Load() == nil {
-		return wire.PluginInstallResult{}, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+	if err := a.authorizeAddonRunOn(actor, runOn); err != nil {
+		return wire.PluginInstallResult{}, err
 	}
 	suggestion, err := a.addonCredentialSuggestion(ctx, actor, scope, candidate, input.CredentialID)
 	if err != nil {
@@ -201,7 +203,7 @@ func (a *App) installAddon(ctx context.Context, who mcpCaller, input addonInstal
 		ID: id, Scope: scope, ScopeID: scopeID, Name: candidate.Manifest.Name, ToolPrefix: candidate.Manifest.ToolPrefix,
 		Version: candidate.Manifest.Version, Source: source, Origin: candidate.Origin,
 		ManifestSHA256: candidate.Release.ManifestSHA256, ManifestJSON: manifestJSON, ArtifactsJSON: artifacts,
-		RunKind: runOn.Kind, State: "installing", InstalledBy: actor,
+		RunKind: runOn.Kind, RunMachineID: mcpNullableString(runOn.MachineID), State: "installing", InstalledBy: actor,
 		CreatedAtMS: now.UnixMilli(), UpdatedAtMS: now.UnixMilli(),
 		PrepareID: mcpNullableString(newOpsID(now)[3:]),
 	}
@@ -210,20 +212,7 @@ func (a *App) installAddon(ctx context.Context, who mcpCaller, input addonInstal
 		Scope: scope, ScopeID: scopeID, State: "disabled", AuthKind: "none", Policy: policy,
 		CreatedBy: actor, CreatedAt: install.CreatedAtMS, UpdatedAt: install.UpdatedAtMS,
 	}
-	for _, server := range candidate.Manifest.Servers {
-		if server.URL != "" {
-			service.Endpoint = server.URL
-		}
-	}
-	if candidate.Manifest.Category == "ops" && source == "official" {
-		service.CatalogID = install.Name
-	}
-	if creds := candidate.Manifest.Credentials; creds != nil && creds.FirstParty == nil {
-		service.AuthKind = "token"
-		if creds.Header != nil {
-			service.Auth.TokenHeader, service.Auth.TokenPrefix = creds.Header.Name, creds.Header.Prefix
-		}
-	}
+	service = addonServiceOf(service, install, candidate.Manifest)
 	waitingForBinding := install.RunKind == "remote" && service.AuthKind == "token"
 	if waitingForBinding {
 		install.PrepareID = sql.NullString{}
@@ -233,40 +222,78 @@ func (a *App) installAddon(ctx context.Context, who mcpCaller, input addonInstal
 	if err := a.addons.claim(key, addon.PrefixConflict{InstallID: id, ServiceID: serviceID}); err != nil {
 		return wire.PluginInstallResult{}, addonLoadProblem(err)
 	}
-	err = a.addons.insertInstall(ctx, install, func(tx *sql.Tx) (string, error) {
+	return a.commitAddonInstall(ctx, who, install, service, candidate, suggestion, input.defaultInstall)
+}
+
+func addonServiceOf(service mcpService, install addonInstall, manifest *addon.Manifest) mcpService {
+	service.Name, service.DisplayName = install.ToolPrefix, addOnLabel(manifest.DisplayName)
+	service.Endpoint, service.AuthKind = "", "none"
+	service.Auth.TokenHeader, service.Auth.TokenPrefix = "", ""
+	for _, name := range slices.Sorted(maps.Keys(manifest.Servers)) {
+		server := manifest.Servers[name]
+		if server.URL != "" {
+			service.Endpoint = server.URL
+			break
+		}
+	}
+	service.CatalogID = ""
+	if manifest.Category == "ops" && install.Source == "official" {
+		service.CatalogID = install.Name
+	}
+	if creds := manifest.Credentials; creds != nil && creds.FirstParty == nil {
+		service.AuthKind = "token"
+		if creds.Header != nil {
+			service.Auth.TokenHeader, service.Auth.TokenPrefix = creds.Header.Name, creds.Header.Prefix
+		}
+	}
+	return service
+}
+
+func (a *App) commitAddonInstall(ctx context.Context, who mcpCaller, install addonInstall, service mcpService, candidate addonCandidate,
+	suggestion *wire.OpsCredentialRef, defaultInstall bool) (wire.PluginInstallResult, error) {
+	err := a.addons.insertInstall(ctx, install, func(tx *sql.Tx) (string, error) {
 		if err := insertMCPService(ctx, tx, service, nil); err != nil {
 			return "", err
 		}
 		if candidate.Skill != "" {
 			err := insertMCPSkill(ctx, tx, mcpSkill{
-				ID: "skill_" + newOpsID(now)[3:], Name: install.Name, AddonInstallID: id, Scope: scope, ScopeID: scopeID,
+				ID: "skill_" + newOpsID(time.Now())[3:], Name: install.Name, AddonInstallID: install.ID, Scope: install.Scope, ScopeID: install.ScopeID,
 				Title: service.DisplayName, Summary: candidate.Manifest.Description, Body: candidate.Skill,
-				ToolRefs: []string{}, State: "disabled", Version: 1, CreatedBy: actor, UpdatedBy: actor,
+				ToolRefs: []string{}, State: "disabled", Version: 1, CreatedBy: who.member, UpdatedBy: who.member,
 				CreatedAt: install.CreatedAtMS, UpdatedAt: install.UpdatedAtMS,
 			})
 			if err != nil {
 				return "", err
 			}
 		}
-		return serviceID, nil
+		if defaultInstall {
+			call := newOpsCall(who.member, "", "", "internal", json.RawMessage(`{}`))
+			call.ServiceID, call.Tool, call.Scope, call.ScopeID = service.ID, addonDefaultInstallOp, install.Scope, install.ScopeID
+			call.Risk, call.Status, call.AddonVersion = "write", "succeeded", install.Version
+			call.FinishedAt = call.CreatedAt
+			if err := insertOpsCall(ctx, tx, call); err != nil {
+				return "", err
+			}
+		}
+		return service.ID, nil
 	})
 	if err != nil {
-		a.addons.release(key, id)
+		a.addons.release(addonPrefixKey{scope: install.Scope, scopeID: install.ScopeID, prefix: install.ToolPrefix}, install.ID)
 		if mcpDuplicate(err) {
-			if existing, readErr := a.addonInstallNamed(ctx, scope, scopeID, install.Name); readErr == nil {
+			if existing, readErr := a.addonInstallNamed(ctx, install.Scope, install.ScopeID, install.Name); readErr == nil {
 				return a.existingAddonResult(ctx, who, existing, candidate, suggestion)
 			}
-			conflictingService := a.mcp.store.serviceScopeNameID(ctx, scope, scopeID, install.ToolPrefix)
+			conflictingService := a.mcp.store.serviceScopeNameID(ctx, install.Scope, install.ScopeID, install.ToolPrefix)
 			return wire.PluginInstallResult{}, addonProblem{Code: "plugin_prefix_taken", ServiceID: conflictingService}
 		}
 		return wire.PluginInstallResult{}, err
 	}
-	view := a.addonView(ctx, actor, install, service, candidate.Manifest)
+	view := a.addonView(ctx, who.member, install, service, candidate.Manifest)
 	result := wire.PluginInstallResult{Status: "installed", Plugin: &view}
-	if waitingForBinding {
+	if install.Code.String == "mcp_binding_required" {
 		result.ConnectCard = a.openAddonConnectCard(ctx, who, install, service, suggestion)
 	} else {
-		go a.prepareRemoteAddon(a.backgroundParent(), install, service, candidate.Manifest)
+		go a.prepareAddon(a.backgroundParent(), install, service, candidate.Manifest)
 	}
 	return result, nil
 }
@@ -361,20 +388,20 @@ func (a *App) addonView(ctx context.Context, actor string, install addonInstall,
 	return view
 }
 
-func (a *App) collectRemoteAddonTools(ctx context.Context, install addonInstall, service mcpService, manifest *addon.Manifest) ([]mcpCatalogTool, []string, []string, error) {
-	var tools []mcpCatalogTool
-	var ignored, missing []string
+type addonToolCatalog struct {
+	tools            []mcpCatalogTool
+	ignored, missing []string
+	observedServers  map[string]string
+}
+
+func (a *App) collectAddonTools(ctx context.Context, install addonInstall, service mcpService, manifest *addon.Manifest, local map[string]json.RawMessage) (addonToolCatalog, error) {
+	var result addonToolCatalog
 	reported := make(map[string]bool)
-	var local map[string]json.RawMessage
-	if install.RunKind == "cloud" {
-		reply, err := a.addonRunnerRequest(ctx, install, nil, nil)
-		if err != nil {
-			return nil, nil, nil, addonProblem{Code: "runner_unavailable"}
+	mismatch := addonProblem{Code: "plugin_package_mismatch"}
+	for name := range local {
+		if manifest.Servers[name].Type != "stdio" {
+			return result, mismatch
 		}
-		if reply.Result.Code != "" {
-			return nil, nil, nil, addonProblem{Code: reply.Result.Code, RetryAfterSec: reply.Result.RetryAfterSec}
-		}
-		local = reply.Tools
 	}
 	for _, name := range slices.Sorted(maps.Keys(manifest.Servers)) {
 		server := manifest.Servers[name]
@@ -382,34 +409,38 @@ func (a *App) collectRemoteAddonTools(ctx context.Context, install addonInstall,
 		if server.URL != "" {
 			credential, binding, err := a.credentialFor(a.opsCredentialContext(ctx, service, newOpsID(time.Now())), service, install.InstalledBy, 0)
 			if err != nil {
-				return nil, nil, nil, err
+				return result, err
 			}
 			defer credential.Ops.Close()
 			prepared, credential, err := a.addonRemoteService(ctx, install, service, manifest, server, install.InstalledBy, credential)
 			if err != nil {
-				return nil, nil, nil, err
+				return result, err
 			}
 			prepared.addonSessionKey = install.Version + "|" + name
 			rows, err = a.mcp.upstream.listTools(ctx, prepared, install.InstalledBy, binding.UpdatedAt, credential, true)
 			if err != nil {
-				return nil, nil, nil, err
+				return result, err
 			}
 		} else {
-			var advertised struct {
-				Tools []mcpCatalogTool `json:"tools"`
+			raw := local[name]
+			if len(raw) == 0 || len(raw) > addonhost.MaxListedBytes {
+				return result, mismatch
 			}
-			if json.Unmarshal(local[name], &advertised) != nil || advertised.Tools == nil {
-				return nil, nil, nil, addonProblem{Code: "plugin_package_mismatch"}
+			var cursor string
+			var count int
+			var err error
+			rows, cursor, count, err = mcpToolsFromListPage(raw, service, true, make(map[string]bool), nil)
+			if err != nil || cursor != "" || count > addonhost.MaxListedTools {
+				return result, mismatch
 			}
-			rows = advertised.Tools
 		}
 		for _, tool := range rows {
 			definition, declared := manifest.Tools[tool.Name]
 			if reported[tool.Name] || declared && definition.Server != name {
-				return nil, nil, nil, addonProblem{Code: "mcp_input_invalid", Field: "tools." + tool.Name}
+				return result, addonProblem{Code: "mcp_input_invalid", Field: "tools." + tool.Name}
 			}
 			if !addonToolName.MatchString(tool.Name) || len(install.ToolPrefix)+1+len(tool.Name) > 48 {
-				ignored = append(ignored, tool.Name)
+				result.ignored = append(result.ignored, tool.Name)
 				continue
 			}
 			reported[tool.Name] = true
@@ -420,40 +451,70 @@ func (a *App) collectRemoteAddonTools(ctx context.Context, install addonInstall,
 			}
 			if declared {
 				tool.Risk, tool.ReadOnly = definition.Risk, definition.Risk == "read"
+			} else {
+				if result.observedServers == nil {
+					result.observedServers = make(map[string]string)
+				}
+				result.observedServers[tool.Name] = name
 			}
 			if !definition.Internal {
-				tools = append(tools, tool)
+				result.tools = append(result.tools, tool)
 			}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(manifest.Tools)) {
 		if !reported[name] {
-			missing = append(missing, name)
+			result.missing = append(result.missing, name)
 		}
 	}
-	return tools, missing, ignored, nil
+	return result, nil
 }
 
-func (a *App) prepareRemoteAddon(parent context.Context, install addonInstall, service mcpService, manifest *addon.Manifest) {
+type storedAddonManifest struct {
+	*addon.Manifest
+	ObservedServers map[string]string `json:"observedToolServers,omitempty"`
+}
+
+func (install *addonInstall) storeToolCatalog(manifest *addon.Manifest, catalog addonToolCatalog) {
+	install.ManifestJSON, _ = json.Marshal(storedAddonManifest{Manifest: manifest, ObservedServers: catalog.observedServers})
+	install.MissingTools, _ = json.Marshal(catalog.missing)
+	install.IgnoredTools, _ = json.Marshal(catalog.ignored)
+}
+
+func (a *App) prepareAddon(parent context.Context, install addonInstall, service mcpService, manifest *addon.Manifest) {
 	ctx, cancel := context.WithTimeout(parent, time.Minute)
 	defer cancel()
-	tools, missing, ignored, err := a.collectRemoteAddonTools(ctx, install, service, manifest)
+	if install.RunKind == "machine" {
+		if err := a.sendMachineAddonPrepare(install); err != nil {
+			a.failAddonPrepare(ctx, install, install.Version, opsFailureCode(err))
+		}
+		return
+	}
+	var local map[string]json.RawMessage
+	if install.RunKind == "cloud" {
+		var err error
+		local, err = a.prepareRunnerAddon(ctx, install)
+		if err != nil {
+			a.failAddonPrepare(ctx, install, install.Version, opsFailureCode(err))
+			return
+		}
+	}
+	a.finishAddonPrepare(ctx, install, service, manifest, local)
+}
+
+func (a *App) finishAddonPrepare(ctx context.Context, install addonInstall, service mcpService, manifest *addon.Manifest, local map[string]json.RawMessage) {
+	catalog, err := a.collectAddonTools(ctx, install, service, manifest, local)
+	if err != nil {
+		a.failAddonPrepare(ctx, install, install.Version, opsFailureCode(err))
+		return
+	}
 	previous := install.UpdatedAtMS
 	install.UpdatedAtMS = mcpNow()
 	install.PrepareID = sql.NullString{}
-	if err != nil {
-		install.State, install.Code = "failed", mcpNullableString(opsFailureCode(err))
-		if install.RunKind == "remote" && install.Code.String == "mcp_binding_required" {
-			install.State = "installing"
-		}
-		_ = a.addons.updateInstall(ctx, install, previous, nil)
-		return
-	}
 	install.State, install.Code = "active", sql.NullString{}
-	install.MissingTools, _ = json.Marshal(missing)
-	install.IgnoredTools, _ = json.Marshal(ignored)
+	install.storeToolCatalog(manifest, catalog)
 	if err := a.addons.updateInstall(ctx, install, previous, func(tx *sql.Tx) error {
-		return replaceAddonCatalog(ctx, tx, service.ID, install.ID, "enabled", tools, nil)
+		return replaceAddonCatalog(ctx, tx, service.ID, install.ID, "enabled", catalog.tools)
 	}); err == nil {
 		if service.AuthKind == "token" && install.RunKind == "remote" {
 			a.settleConnectCards(ctx, install.InstalledBy, "", service.ID)
@@ -481,7 +542,7 @@ func (a *App) queueBoundRemoteAddon(ctx context.Context, install addonInstall, s
 		}
 		return err
 	}
-	go a.prepareRemoteAddon(a.backgroundParent(), install, service, manifest)
+	go a.prepareAddon(a.backgroundParent(), install, service, manifest)
 	return nil
 }
 
@@ -910,20 +971,35 @@ func (a *App) setAddonState(ctx context.Context, actor, id, state string, runOn 
 	if install.State == "revoked" {
 		return wire.PluginView{}, addonProblem{Code: "plugin_revoked"}
 	}
-	if runOn != nil && (runOn.Kind != install.RunKind || runOn.MachineID != install.RunMachineID.String) {
+	prior := install
+	move := runOn != nil && (runOn.Kind != install.RunKind || runOn.MachineID != install.RunMachineID.String)
+	if move {
+		options := addonRunOptions(addonCandidate{Manifest: manifest, Release: addon.Release{Source: string(install.Source)}})
+		if state != "active" || !slices.Contains(options, runOn.Kind) || (runOn.Kind == "machine") != (runOn.MachineID != "") {
+			return wire.PluginView{}, addonProblem{Code: "plugin_run_location_not_allowed"}
+		}
+		if err := a.authorizeAddonRunOn(actor, *runOn); err != nil {
+			return wire.PluginView{}, err
+		}
+		install.RunKind, install.RunMachineID = runOn.Kind, mcpNullableString(runOn.MachineID)
+	} else if runOn != nil && runOn.Kind == "machine" && runOn.MachineID == "" {
 		return wire.PluginView{}, addonProblem{Code: "plugin_run_location_not_allowed"}
 	}
 	previous := install.UpdatedAtMS
-	install.UpdatedAtMS = mcpNow()
+	install.UpdatedAtMS = max(mcpNow(), previous+1)
 	switch state {
 	case "active":
-		switch install.State {
-		case "active":
+		switch {
+		case move, install.State == "disabled" && install.RunKind != "remote":
+			install.State = "installing"
+			install.PrepareID = mcpNullableString(newOpsID(time.Now())[3:])
+			install.PendingVersion, install.PendingSinceMS = sql.NullString{}, sql.NullInt64{}
+		case install.State == "active":
 			return a.addonView(ctx, actor, install, service, manifest), nil
-		case "disabled":
+		case install.State == "disabled":
 			install.State = state
-		case "failed", "broken":
-			if !addonRecoverable(install.Code.String) || install.RunKind == "machine" {
+		case install.State == "failed", install.State == "broken":
+			if !addonRecoverable(install.Code.String) {
 				return wire.PluginView{}, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
 			}
 			install.State = "installing"
@@ -951,13 +1027,13 @@ func (a *App) setAddonState(ctx context.Context, actor, id, state string, runOn 
 	}); err != nil {
 		return wire.PluginView{}, err
 	}
-	if install.State == "disabled" {
-		a.stopAddon(install, "", false)
+	if move || install.State == "disabled" {
+		a.addons.pendingUpgrades.Delete(prior.PrepareID.String)
+		a.stopAddon(prior, "", false)
 		a.mcp.upstream.dropService(service.ID)
 	}
 	if install.State == "installing" {
-		install.UpdatedAtMS = max(install.UpdatedAtMS, previous+1)
-		go a.prepareRemoteAddon(a.backgroundParent(), install, service, manifest)
+		go a.prepareAddon(a.backgroundParent(), install, service, manifest)
 	}
 	a.notifyMCPChanged(ctx, []string{install.InstalledBy})
 	return a.addonView(ctx, actor, install, service, manifest), nil
@@ -1014,6 +1090,7 @@ func (a *App) uninstallAddon(ctx context.Context, actor, id, via string) error {
 	if err != nil {
 		return err
 	}
+	a.addons.pendingUpgrades.Delete(install.PrepareID.String)
 	a.stopAddon(install, "", true)
 	a.mcp.upstream.dropService(service.ID)
 	after := context.WithoutCancel(ctx)
@@ -1072,13 +1149,15 @@ func (a *App) addonUpdateCandidate(ctx context.Context, install addonInstall, ol
 	if err := a.addonCanClaim(candidate.Manifest, install.Source, install.Scope, install.ScopeID, install.ID, unchanged); err != nil {
 		return addonCandidate{}, addon.PluginDiff{}, err
 	}
-	if !unchanged {
-		return addonCandidate{}, addon.PluginDiff{}, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 30}
-	}
-	if candidate.Release.Source != string(install.Source) || version != "" && version != candidate.Manifest.Version {
+	if candidate.Manifest.Name != install.Name || candidate.Release.Source != string(install.Source) ||
+		version != "" && version != candidate.Manifest.Version {
 		return addonCandidate{}, addon.PluginDiff{}, addonProblem{Code: "plugin_preview_stale"}
 	}
-	return candidate, addon.Diff(old, candidate.Manifest), nil
+	diff := addon.Diff(old, candidate.Manifest)
+	if old.ToolPrefix != candidate.Manifest.ToolPrefix {
+		diff.Changed = append(diff.Changed, wire.PluginRiskChange{Tool: old.ToolPrefix, Field: "toolPrefix", From: old.ToolPrefix, To: candidate.Manifest.ToolPrefix})
+	}
+	return candidate, diff, nil
 }
 
 func (a *App) checkAddonUpdate(ctx context.Context, actor, id string) (wire.PluginView, error) {
@@ -1121,8 +1200,8 @@ func (a *App) upgradeAddon(ctx context.Context, actor, id, version, previewHash 
 	if !confirmed && (diff.Widens() || install.Source == "third_party") || previewHash != "" && previewHash != frozen {
 		return wire.PluginInstallResult{}, addonProblem{Code: "plugin_preview_stale"}
 	}
-	if install.RunKind == "machine" {
-		return wire.PluginInstallResult{}, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+	if !slices.Contains(addonRunOptions(candidate), install.RunKind) {
+		return wire.PluginInstallResult{}, addonProblem{Code: "plugin_run_location_not_allowed"}
 	}
 	previous := install.UpdatedAtMS
 	now := time.Now().UTC()
@@ -1133,24 +1212,51 @@ func (a *App) upgradeAddon(ctx context.Context, actor, id, version, previewHash 
 	if err := a.addons.updateInstall(ctx, install, previous, nil); err != nil {
 		return wire.PluginInstallResult{}, err
 	}
-	go a.prepareRemoteUpgrade(a.backgroundParent(), install, service, candidate)
+	go a.prepareAddonUpgrade(a.backgroundParent(), install, service, candidate)
 	view := a.addonView(ctx, actor, install, service, manifest)
 	return wire.PluginInstallResult{Status: "upgraded", Plugin: &view}, nil
 }
 
-func (a *App) prepareRemoteUpgrade(parent context.Context, previous addonInstall, service mcpService, candidate addonCandidate) {
+func (a *App) prepareAddonUpgrade(parent context.Context, previous addonInstall, service mcpService, candidate addonCandidate) {
 	ctx, cancel := context.WithTimeout(parent, time.Minute)
 	defer cancel()
+	next := addonUpgradeInstall(previous, candidate)
+	if previous.RunKind == "machine" {
+		a.addons.pendingUpgrades.Store(previous.PrepareID.String, candidate)
+		if err := a.sendMachineAddonPrepare(next); err != nil {
+			a.addons.pendingUpgrades.Delete(previous.PrepareID.String)
+			a.failAddonPrepare(ctx, previous, next.Version, opsFailureCode(err))
+		}
+		return
+	}
+	var local map[string]json.RawMessage
+	if previous.RunKind == "cloud" {
+		var err error
+		local, err = a.prepareRunnerAddon(ctx, next)
+		if err != nil {
+			a.failAddonPrepare(ctx, previous, next.Version, opsFailureCode(err))
+			return
+		}
+	}
+	a.finishAddonUpgrade(ctx, previous, service, candidate, local)
+}
+
+func addonUpgradeInstall(previous addonInstall, candidate addonCandidate) addonInstall {
 	next := previous
 	next.Version = candidate.Manifest.Version
+	next.ToolPrefix = candidate.Manifest.ToolPrefix
 	next.ManifestSHA256 = candidate.Release.ManifestSHA256
 	next.ManifestJSON, _ = json.Marshal(candidate.Manifest)
 	next.ArtifactsJSON, _ = json.Marshal(candidate.Release.Artifacts)
-	tools, missing, ignored, err := a.collectRemoteAddonTools(ctx, next, service, candidate.Manifest)
+	return next
+}
+
+func (a *App) finishAddonUpgrade(ctx context.Context, previous addonInstall, service mcpService, candidate addonCandidate, local map[string]json.RawMessage) {
+	next := addonUpgradeInstall(previous, candidate)
+	service = addonServiceOf(service, next, candidate.Manifest)
+	catalog, err := a.collectAddonTools(ctx, next, service, candidate.Manifest, local)
 	if err != nil {
-		previous.PendingVersion, previous.PendingSinceMS, previous.PrepareID = sql.NullString{}, sql.NullInt64{}, sql.NullString{}
-		previous.Code = mcpNullableString(opsFailureCode(err))
-		_ = a.addons.updateInstall(ctx, previous, previous.UpdatedAtMS, nil)
+		a.failAddonPrepare(ctx, previous, next.Version, opsFailureCode(err))
 		return
 	}
 	next.UpdatedAtMS = mcpNow()
@@ -1160,18 +1266,34 @@ func (a *App) prepareRemoteUpgrade(parent context.Context, previous addonInstall
 	if previous.State == "disabled" {
 		next.State = "disabled"
 	}
-	next.MissingTools, _ = json.Marshal(missing)
-	next.IgnoredTools, _ = json.Marshal(ignored)
+	next.storeToolCatalog(candidate.Manifest, catalog)
 	prior, err := a.mcp.store.listTools(ctx, service.ID)
 	if err != nil {
+		a.failAddonPrepare(ctx, previous, next.Version, opsFailureCode(err))
 		return
 	}
+	prefixChanged := previous.ToolPrefix != next.ToolPrefix
+	tools := catalog.tools
 	for i := range tools {
 		for _, row := range prior {
 			if row.Name == tools[i].Name {
-				tools[i].Access, tools[i].WriteMode, tools[i].ExposedName = row.Access, row.WriteMode, row.ExposedName
+				tools[i].Access, tools[i].WriteMode = row.Access, row.WriteMode
+				if !prefixChanged {
+					tools[i].ExposedName = row.ExposedName
+				}
 				break
 			}
+		}
+	}
+	newKey := addonPrefixKey{scope: next.Scope, scopeID: next.ScopeID, prefix: next.ToolPrefix}
+	if prefixChanged {
+		err := a.addonCanClaim(candidate.Manifest, next.Source, next.Scope, next.ScopeID, next.ID, false)
+		if err == nil {
+			err = a.addons.claim(newKey, addon.PrefixConflict{InstallID: next.ID, ServiceID: service.ID})
+		}
+		if err != nil {
+			a.failAddonPrepare(ctx, previous, next.Version, opsFailureCode(addonLoadProblem(err)))
+			return
 		}
 	}
 	err = a.addons.updateInstall(ctx, next, previous.UpdatedAtMS, func(tx *sql.Tx) error {
@@ -1179,14 +1301,34 @@ func (a *App) prepareRemoteUpgrade(parent context.Context, previous addonInstall
 		if next.State == "disabled" {
 			state = "disabled"
 		}
-		return replaceAddonCatalog(ctx, tx, service.ID, next.ID, state, tools, &candidate.Skill)
+		if err := updateAddonServiceManifest(ctx, tx, service); err != nil {
+			return err
+		}
+		if err := replaceAddonSkill(ctx, tx, next, service, candidate, state); err != nil {
+			return err
+		}
+		return replaceAddonCatalog(ctx, tx, service.ID, next.ID, state, tools)
 	})
-	if err == nil {
-		a.addonInvokes.waitForVersion(parent, previous.ID, previous.Version)
-		a.stopAddon(previous, previous.Version, false)
-		a.mcp.upstream.dropService(service.ID)
-		a.notifyMCPChanged(parent, []string{next.InstalledBy})
+	if err != nil {
+		if prefixChanged {
+			a.addons.release(newKey, next.ID)
+		}
+		code := opsFailureCode(err)
+		if mcpDuplicate(err) {
+			code = "plugin_prefix_taken"
+		}
+		a.failAddonPrepare(ctx, previous, next.Version, code)
+		return
 	}
+	a.addons.pendingUpgrades.Delete(previous.PrepareID.String)
+	if prefixChanged {
+		a.addons.release(addonPrefixKey{scope: previous.Scope, scopeID: previous.ScopeID, prefix: previous.ToolPrefix}, previous.ID)
+	}
+	a.mcp.upstream.dropService(service.ID)
+	a.notifyMCPChanged(ctx, []string{next.InstalledBy})
+	parent := a.backgroundParent()
+	a.addonInvokes.waitForVersion(parent, previous.ID, previous.Version)
+	a.stopAddon(previous, previous.Version, false)
 }
 
 func addonServiceID(actor, key string) string {
@@ -1206,7 +1348,10 @@ func (a *App) sweepAddonPreparations(ctx context.Context, now time.Time) {
 	for _, install := range installs {
 		previous := install.UpdatedAtMS
 		install.UpdatedAtMS = now.UnixMilli()
+		version := install.Version
+		prepareID := install.PrepareID.String
 		if install.PendingSinceMS.Valid && install.PendingSinceMS.Int64 <= cutoff {
+			version = install.PendingVersion.String
 			install.PendingVersion = sql.NullString{}
 			install.PendingSinceMS = sql.NullInt64{}
 			install.Code = mcpNullableString("upgrade_timeout")
@@ -1216,6 +1361,8 @@ func (a *App) sweepAddonPreparations(ctx context.Context, now time.Time) {
 		}
 		install.PrepareID = sql.NullString{}
 		if err := a.addons.updateInstall(ctx, install, previous, nil); err == nil {
+			a.addons.pendingUpgrades.Delete(prepareID)
+			a.stopAddon(install, version, false)
 			a.notifyMCPChanged(ctx, []string{install.InstalledBy})
 		}
 	}
@@ -1268,38 +1415,6 @@ func (a *App) retryRecoverableAddons(ctx context.Context) {
 	}
 	for _, install := range installs {
 		_, _ = a.setAddonState(ctx, install.InstalledBy, install.ID, "active", nil)
-	}
-}
-
-func (a *App) recordAddonPrepareFailure(machine string, conn *wsConn, failed wire.AddonFailed) {
-	if a.addons.db == nil || !a.hub.isCurrentDaemon(machine, conn) {
-		return
-	}
-	ctx, cancel := context.WithTimeout(a.backgroundParent(), 5*time.Second)
-	defer cancel()
-	current, err := a.addons.getInstall(ctx, failed.InstallID)
-	if err != nil || current.RunKind != "machine" || current.RunMachineID.String != machine ||
-		current.PrepareID.String != failed.PrepareID {
-		return
-	}
-	code := failed.Code
-	switch code {
-	case "plugin_package_mismatch", "plugin_signature_invalid", "plugin_protocol_unsupported", "plugin_unavailable",
-		"package_missing", "host_busy":
-	default:
-		code = "plugin_unavailable"
-	}
-	if current.PendingVersion.Valid && current.PendingVersion.String == failed.Version {
-		current.PendingVersion, current.PendingSinceMS = sql.NullString{}, sql.NullInt64{}
-	} else if current.Version == failed.Version && current.State == "installing" {
-		current.State = "failed"
-	} else {
-		return
-	}
-	previous := current.UpdatedAtMS
-	current.Code, current.PrepareID, current.UpdatedAtMS = mcpNullableString(code), sql.NullString{}, mcpNow()
-	if err := a.addons.updateInstall(ctx, current, previous, nil); err == nil {
-		a.notifyMCPChanged(ctx, []string{current.InstalledBy})
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -271,15 +272,14 @@ func (a *App) openAddonDecision(ctx context.Context, who mcpCaller, service mcpS
 }
 
 func addonOpsPreview(call opsCall, service mcpService, args json.RawMessage, reason string) opsStoredPreview {
-	verbs := map[string]wire.LocalText{
-		addonInstallOp:   {ZH: "安装插件 ", EN: "Install plugin "},
-		addonUpgradeOp:   {ZH: "更新插件 ", EN: "Upgrade plugin "},
-		addonSetStateOp:  {ZH: "更改插件状态 ", EN: "Change plugin state "},
-		addonUninstallOp: {ZH: "卸载插件 ", EN: "Uninstall plugin "},
+	keys := map[string]string{
+		addonInstallOp:   "plugin.approval.install",
+		addonUpgradeOp:   "plugin.approval.upgrade",
+		addonSetStateOp:  "plugin.approval.state",
+		addonUninstallOp: "plugin.approval.uninstall",
 	}
-	summary := verbs[call.Tool]
-	summary.ZH += service.DisplayName
-	summary.EN += service.DisplayName
+	params := agenttext.P{"plugin": service.DisplayName}
+	summary := wire.LocalText{ZH: agenttext.T(agenttext.ZH, keys[call.Tool], params), EN: agenttext.T(agenttext.EN, keys[call.Tool], params)}
 	return opsStoredPreview{OpsPreview: wire.OpsPreview{Summary: summary, Lines: []wire.LocalText{},
 		Reason: reason, PreviewHash: ext.OpsPreviewHash(call.Tool, args, nil)}, VendorFields: args}
 }

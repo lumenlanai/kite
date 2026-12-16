@@ -32,9 +32,16 @@ import (
 
 type daemonAddonJob struct {
 	prepare *wire.AddonPrepare
+	pending *daemonAddonPreparation
 	invoke  *wire.AddonInvoke
-	stop    *wire.AddonStop
 	gen     uint64
+}
+
+type daemonAddonPreparation struct {
+	ctx      context.Context
+	cancel   context.CancelFunc
+	done     chan struct{}
+	previous <-chan struct{}
 }
 
 type daemonAddonPackage struct {
@@ -44,6 +51,7 @@ type daemonAddonPackage struct {
 
 type daemonAddonHost struct {
 	host      *addonhost.Host
+	ctx       context.Context
 	dir       string
 	seed      *secretmem.Buf
 	public    string
@@ -53,6 +61,7 @@ type daemonAddonHost struct {
 	closeOnce sync.Once
 	mu        sync.Mutex
 	packages  map[addonhost.Key]daemonAddonPackage
+	preparing map[addonhost.Key]*daemonAddonPreparation
 }
 
 func (h *daemonAddonHost) close() {
@@ -86,9 +95,9 @@ func (l *RelayLink) initAddonHost() {
 		return
 	}
 	ctx, cancel := context.WithCancel(l.ctx)
-	h := &daemonAddonHost{host: addonhost.New(addonhost.Options{}), dir: filepath.Join(base, "kite-daemon", "plugins"),
+	h := &daemonAddonHost{host: addonhost.New(addonhost.Options{}), ctx: ctx, dir: filepath.Join(base, "kite-daemon", "plugins"),
 		seed: seed, public: base64.StdEncoding.EncodeToString(private.PublicKey().Bytes()), jobs: make(chan daemonAddonJob, 64),
-		cancel: cancel, packages: make(map[addonhost.Key]daemonAddonPackage)}
+		cancel: cancel, packages: make(map[addonhost.Key]daemonAddonPackage), preparing: make(map[addonhost.Key]*daemonAddonPreparation)}
 	l.addonHost = h
 	for range 4 {
 		h.workers.Go(func() { l.runAddonJobs(ctx, h) })
@@ -115,10 +124,11 @@ func (l *RelayLink) handleAddonFrame(frame wire.Frame) {
 	case wire.TypeAddonPrepare:
 		var prepare wire.AddonPrepare
 		if frame.Decode(&prepare) != nil || !addonCoordinate(prepare.InstallID) || !addonCoordinate(prepare.Version) ||
-			prepare.PrepareID == "" || prepare.Name == "" {
+			prepare.PrepareID == "" || prepare.Name == "" || !addonhost.ValidManifestSHA256(prepare.ManifestSHA256) {
 			return
 		}
 		job.prepare = &prepare
+		job.pending = h.registerPrepare(prepare)
 	case wire.TypeAddonInvoke:
 		var invoke wire.AddonInvoke
 		if frame.Decode(&invoke) != nil || invoke.ReqID == "" || !addonCoordinate(invoke.InstallID) ||
@@ -131,19 +141,26 @@ func (l *RelayLink) handleAddonFrame(frame wire.Frame) {
 		if frame.Decode(&stop) != nil || !addonCoordinate(stop.InstallID) || stop.Version != "" && !addonCoordinate(stop.Version) {
 			return
 		}
-		job.stop = &stop
+		packages := h.stop(stop)
+		if stop.Remove {
+			go func() {
+				for _, pkg := range packages {
+					_ = os.RemoveAll(pkg.root)
+				}
+				_ = os.RemoveAll(filepath.Join(h.dir, "data", stop.InstallID))
+			}()
+		}
+		return
 	}
 	select {
 	case h.jobs <- job:
 	default:
 		switch {
 		case job.prepare != nil:
-			l.replyAddonReady(gen, *job.prepare, "host_busy")
+			h.finishPrepare(*job.prepare, job.pending)
+			l.replyAddonReady(gen, *job.prepare, nil, &addonhost.CallError{Code: "plugin_unavailable", RetryAfterSec: 1})
 		case job.invoke != nil:
 			l.replyAddonResult(gen, wire.AddonResult{ReqID: job.invoke.ReqID, Code: "plugin_unavailable", RetryAfterSec: 1})
-		case job.stop != nil:
-			// Stop only signals the host processes and invalidates their specs.
-			h.stop(*job.stop)
 		}
 	}
 }
@@ -165,22 +182,62 @@ func (l *RelayLink) runAddonJobs(ctx context.Context, h *daemonAddonHost) {
 			current := job.gen == l.connectionGen && l.tunDone != nil
 			l.mu.Unlock()
 			if !current {
+				if job.prepare != nil {
+					h.finishPrepare(*job.prepare, job.pending)
+				}
 				continue
 			}
 			switch {
 			case job.prepare != nil:
-				l.replyAddonReady(job.gen, *job.prepare, l.prepareAddonPackage(ctx, h, *job.prepare))
+				l.runAddonPrepare(h, job)
 			case job.invoke != nil:
 				l.invokeAddonPackage(ctx, h, job.gen, *job.invoke)
-			case job.stop != nil:
-				packages := h.stop(*job.stop)
-				if job.stop.Remove {
-					for _, pkg := range packages {
-						_ = os.RemoveAll(pkg.root)
-					}
-				}
 			}
 		}
+	}
+}
+
+func (h *daemonAddonHost) registerPrepare(prep wire.AddonPrepare) *daemonAddonPreparation {
+	ctx, cancel := context.WithCancel(h.ctx)
+	pending := &daemonAddonPreparation{ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	key := addonhost.Key{InstallID: prep.InstallID, Version: prep.Version}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if previous := h.preparing[key]; previous != nil {
+		previous.cancel()
+		pending.previous = previous.done
+	}
+	h.preparing[key] = pending
+	return pending
+}
+
+func (h *daemonAddonHost) finishPrepare(prep wire.AddonPrepare, pending *daemonAddonPreparation) {
+	pending.cancel()
+	key := addonhost.Key{InstallID: prep.InstallID, Version: prep.Version}
+	h.mu.Lock()
+	if h.preparing[key] == pending {
+		delete(h.preparing, key)
+	}
+	h.mu.Unlock()
+	close(pending.done)
+}
+
+func (l *RelayLink) runAddonPrepare(h *daemonAddonHost, job daemonAddonJob) {
+	prep, pending := *job.prepare, job.pending
+	defer h.finishPrepare(prep, pending)
+	if pending.previous != nil {
+		select {
+		case <-pending.previous:
+		case <-pending.ctx.Done():
+			return
+		}
+	}
+	if pending.ctx.Err() != nil {
+		return
+	}
+	tools, err := l.prepareAddonPackage(pending.ctx, h, prep)
+	if pending.ctx.Err() == nil {
+		l.replyAddonReady(job.gen, prep, tools, err)
 	}
 }
 
@@ -188,6 +245,11 @@ func (h *daemonAddonHost) stop(stop wire.AddonStop) []daemonAddonPackage {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	var stopped []daemonAddonPackage
+	for key, pending := range h.preparing {
+		if key.InstallID == stop.InstallID && (stop.Version == "" || stop.Version == key.Version) {
+			pending.cancel()
+		}
+	}
 	for key, pkg := range h.packages {
 		if key.InstallID == stop.InstallID && (stop.Version == "" || stop.Version == key.Version) {
 			delete(h.packages, key)
@@ -198,12 +260,19 @@ func (h *daemonAddonHost) stop(stop wire.AddonStop) []daemonAddonPackage {
 	return stopped
 }
 
-func (l *RelayLink) replyAddonReady(gen uint64, prep wire.AddonPrepare, code string) {
+func (l *RelayLink) replyAddonReady(gen uint64, prep wire.AddonPrepare, tools map[string]json.RawMessage, resultErr error) {
 	typ := wire.TypeAddonReady
-	if code != "" {
+	var result any = wire.AddonReady{InstallID: prep.InstallID, PrepareID: prep.PrepareID, Version: prep.Version, Tools: tools}
+	if resultErr != nil {
 		typ = wire.TypeAddonFailed
+		failed := wire.AddonFailed{InstallID: prep.InstallID, PrepareID: prep.PrepareID, Version: prep.Version, Code: "plugin_unavailable", RetryAfterSec: 1}
+		var hostErr *addonhost.CallError
+		if errors.As(resultErr, &hostErr) {
+			failed.Code, failed.RetryAfterSec = hostErr.Code, hostErr.RetryAfterSec
+		}
+		result = failed
 	}
-	frame, err := wire.NewFrame(typ, wire.AddonReady{InstallID: prep.InstallID, PrepareID: prep.PrepareID, Version: prep.Version, Code: code})
+	frame, err := wire.NewFrame(typ, result)
 	if err == nil {
 		l.enqueueOrdinaryJSONForGeneration(frame, gen)
 	}
@@ -216,24 +285,20 @@ func (l *RelayLink) replyAddonResult(gen uint64, result wire.AddonResult) {
 	}
 }
 
-func (l *RelayLink) prepareAddonPackage(parent context.Context, h *daemonAddonHost, prep wire.AddonPrepare) string {
+func (l *RelayLink) prepareAddonPackage(parent context.Context, h *daemonAddonHost, prep wire.AddonPrepare) (map[string]json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(parent, time.Minute)
 	defer cancel()
 	archive, err := l.fetchAddonPackage(ctx, prep)
 	if err != nil {
-		return "package_missing"
+		return nil, &addonhost.CallError{Code: "package_missing"}
 	}
 	data := filepath.Join(h.dir, "data", prep.InstallID)
 	if err := os.MkdirAll(data, 0700); err != nil {
-		return "plugin_unavailable"
+		return nil, err
 	}
 	root, err := addonhost.Unpack(ctx, archive, prep.Artifact.SHA256, filepath.Join(h.dir, "packages"))
 	if err != nil {
-		var failure *addonhost.CallError
-		if errors.As(err, &failure) {
-			return failure.Code
-		}
-		return "plugin_unavailable"
+		return nil, err
 	}
 	installed := false
 	defer func() {
@@ -241,20 +306,28 @@ func (l *RelayLink) prepareAddonPackage(parent context.Context, h *daemonAddonHo
 			_ = os.RemoveAll(root)
 		}
 	}()
-	specs, err := addonhost.PackageServers(root, data, prep.Name, prep.Version)
+	specs, err := addonhost.PackageServers(root, data, prep.Name, prep.Version, prep.ManifestSHA256)
 	if err != nil || len(specs) == 0 {
-		return "plugin_package_mismatch"
+		return nil, &addonhost.CallError{Code: "plugin_package_mismatch"}
 	}
 	key := addonhost.Key{InstallID: prep.InstallID, Version: prep.Version}
+	tools := make(map[string]json.RawMessage, len(specs))
 	for server, spec := range specs {
 		serverKey := key
 		serverKey.Server = server
-		if _, err := h.host.Prepare(ctx, serverKey, spec); err != nil {
+		list, err := h.host.Prepare(ctx, serverKey, spec)
+		if err != nil {
 			h.host.Stop(key)
-			return "plugin_unavailable"
+			return nil, err
 		}
+		tools[server] = list
 	}
 	h.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		h.host.Stop(key)
+		h.mu.Unlock()
+		return nil, err
+	}
 	old := h.packages[key]
 	h.packages[key] = daemonAddonPackage{root: root, specs: specs}
 	h.mu.Unlock()
@@ -262,7 +335,7 @@ func (l *RelayLink) prepareAddonPackage(parent context.Context, h *daemonAddonHo
 		_ = os.RemoveAll(old.root)
 	}
 	installed = true
-	return ""
+	return tools, nil
 }
 
 func (l *RelayLink) fetchAddonPackage(ctx context.Context, prep wire.AddonPrepare) ([]byte, error) {

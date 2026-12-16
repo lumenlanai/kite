@@ -14,6 +14,7 @@ import (
 
 	"github.com/lumenlanai/kite/internal/relay/addon"
 	"github.com/lumenlanai/kite/relay/dbpolicy"
+	"github.com/lumenlanai/kite/relay/schedule"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -55,14 +56,16 @@ type addonPrefixKey struct {
 }
 
 type addonStore struct {
-	db       *sql.DB
-	loadErr  error
-	mu       sync.RWMutex
-	claims   map[addonPrefixKey]addon.PrefixConflict
-	prefixes map[string]int
-	catalog  addonCatalog
-	download *http.Client
-	cards    map[addonCardCacheKey]addonCardCacheEntry
+	db              *sql.DB
+	loadErr         error
+	mu              sync.RWMutex
+	claims          map[addonPrefixKey]addon.PrefixConflict
+	prefixes        map[string]int
+	catalog         addonCatalog
+	download        *http.Client
+	cards           map[addonCardCacheKey]addonCardCacheEntry
+	pendingUpgrades sync.Map
+	defaultLoads    sync.Map
 }
 
 var errAddonStoreLoading = errors.New("loading plugin installations")
@@ -99,35 +102,21 @@ func (s *addonStore) ready() error {
 }
 
 func (a *App) retryAddonPrefixLoad(ctx context.Context) {
-	delay := time.Second
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	for attempt := 1; ; attempt++ {
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-		}
-		loadCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		err := a.addons.loadPrefixes(loadCtx)
-		cancel()
-		if err == nil {
+	policy := schedule.RetryPolicy{InitialInterval: time.Second, Multiplier: 2, MaxInterval: 30 * time.Second, Budget: 24 * time.Hour}
+	for ctx.Err() == nil {
+		err := schedule.Retry(ctx, "addon.prefix.load", policy, func(attempt context.Context) (bool, error) {
+			loadCtx, cancel := context.WithTimeout(attempt, 10*time.Second)
+			defer cancel()
+			err := a.addons.loadPrefixes(loadCtx)
 			a.addons.mu.Lock()
-			a.addons.loadErr = nil
+			a.addons.loadErr = err
 			a.addons.mu.Unlock()
-			a.log.Info("loaded plugin tool prefixes", zap.Int("attempt", attempt))
+			return err != nil, err
+		})
+		if err == nil {
+			a.log.Info("loaded plugin tool prefixes")
 			return
 		}
-		if ctx.Err() != nil {
-			return
-		}
-		delay = min(2*delay, 30*time.Second)
-		a.addons.mu.Lock()
-		a.addons.loadErr = err
-		a.addons.mu.Unlock()
-		a.log.Warn("unable to load plugin tool prefixes", zap.Int("attempt", attempt),
-			zap.Error(err), zap.Int("retryAfterSec", int(delay/time.Second)))
-		timer.Reset(delay)
 	}
 }
 
@@ -271,10 +260,10 @@ func (s *addonStore) updateInstall(ctx context.Context, a addonInstall, ifUpdate
 	defer tx.Rollback()
 	a.UpdatedAtMS = max(a.UpdatedAtMS, ifUpdatedAtMS+1)
 	res, err := tx.ExecContext(ctx, `UPDATE addon_installs SET
-		version=?, manifest_sha256=?, manifest_json=?, artifacts_json=?, run_kind=?, run_machine_id=?,
+		tool_prefix=?, version=?, manifest_sha256=?, manifest_json=?, artifacts_json=?, run_kind=?, run_machine_id=?,
 		state=?, code=?, missing_tools=?, ignored_tools=?, pending_version=?, pending_since_ms=?,
 		prepare_id=?, available_version=?, available_diff=?, updated_at_ms=? WHERE id=? AND updated_at_ms=?`,
-		a.Version, a.ManifestSHA256, a.ManifestJSON, a.ArtifactsJSON, a.RunKind, a.RunMachineID,
+		a.ToolPrefix, a.Version, a.ManifestSHA256, a.ManifestJSON, a.ArtifactsJSON, a.RunKind, a.RunMachineID,
 		a.State, a.Code, a.MissingTools, a.IgnoredTools, a.PendingVersion, a.PendingSinceMS,
 		a.PrepareID, a.AvailableVersion, a.AvailableDiff, a.UpdatedAtMS, a.ID, ifUpdatedAtMS)
 	if err != nil {
@@ -393,5 +382,14 @@ func (s *addonStore) listUpdatable(ctx context.Context) ([]addonInstall, error) 
 func (s *addonStore) listRunnerRecovery(ctx context.Context) ([]addonInstall, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT "+addonInstallColumns+` FROM addon_installs
 		WHERE run_kind='cloud' AND state IN ('failed','broken') AND code='runner_unavailable' ORDER BY updated_at_ms,id LIMIT 16`)
+	return mcpRows(rows, err, scanAddonInstall)
+}
+
+func (s *addonStore) listMachineRecovery(ctx context.Context, machine string) ([]addonInstall, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT "+addonInstallColumns+` FROM addon_installs
+		WHERE run_kind='machine' AND run_machine_id=? AND state<>'revoked' AND
+		(pending_version IS NOT NULL OR state IN ('installing','active') OR
+		(state IN ('failed','broken') AND code IN ('prepare_timeout','package_missing','machine_outdated','machine_offline')))
+		ORDER BY updated_at_ms,id`, machine)
 	return mcpRows(rows, err, scanAddonInstall)
 }

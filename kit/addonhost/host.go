@@ -30,6 +30,8 @@ const (
 	stderrExcerptSize = 4096
 	maxFrameSize      = 1 << 20
 	crashThreshold    = 3
+	MaxListedTools    = 128
+	MaxListedBytes    = 1 << 20
 )
 
 type Clock interface {
@@ -144,11 +146,49 @@ func (h *Host) Prepare(ctx context.Context, key Key, spec Spec) (json.RawMessage
 		return nil, err
 	}
 	defer release()
-	result, _, err := p.exchange(ctx, h.options.Clock, h.options.InitializeTimeout, "tools/list", nil)
-	if err != nil {
-		return nil, unavailable(time.Second, false, p.stderr.excerpt())
+	list := []byte(`{"tools":[`)
+	var cursor string
+	var count int
+	for range 16 {
+		var params any
+		if cursor != "" {
+			params = map[string]string{"cursor": cursor}
+		}
+		raw, _, err := p.exchange(ctx, h.options.Clock, h.options.InitializeTimeout, "tools/list", params)
+		if err != nil {
+			return nil, unavailable(time.Second, false, p.stderr.excerpt())
+		}
+		var page struct {
+			Tools      []json.RawMessage `json:"tools"`
+			NextCursor string            `json:"nextCursor"`
+		}
+		if json.Unmarshal(raw, &page) != nil || page.Tools == nil {
+			return nil, &CallError{Code: "plugin_package_mismatch"}
+		}
+		for _, item := range page.Tools {
+			encoded, err := json.Marshal(item)
+			if err != nil {
+				return nil, &CallError{Code: "plugin_package_mismatch"}
+			}
+			separator := 0
+			if count > 0 {
+				separator = 1
+			}
+			if count == MaxListedTools || len(list)+separator+len(encoded)+2 > MaxListedBytes {
+				return append(list, ']', '}'), nil
+			}
+			if separator != 0 {
+				list = append(list, ',')
+			}
+			list = append(list, encoded...)
+			count++
+		}
+		if page.NextCursor == "" || page.NextCursor == cursor || count == MaxListedTools {
+			break
+		}
+		cursor = page.NextCursor
 	}
-	return result, nil
+	return append(list, ']', '}'), nil
 }
 
 func (h *Host) Call(ctx context.Context, key Key, spec Spec, req Request) (json.RawMessage, error) {

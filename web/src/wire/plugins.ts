@@ -169,6 +169,7 @@ export interface AddonPrepare {
   prepareId: string
   name: string
   version: string
+  manifestSha256: string
   artifact: AddonArtifact
   signed: boolean
 }
@@ -177,10 +178,16 @@ export interface AddonReady {
   installId: string
   prepareId: string
   version: string
-  code?: string
+  tools: Record<string, unknown>
 }
 
-export type AddonFailed = AddonReady
+export interface AddonFailed {
+  installId: string
+  prepareId: string
+  version: string
+  code: string
+  retryAfterSec?: number
+}
 
 export interface AddonSealedCredentials {
   suite: string

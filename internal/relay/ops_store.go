@@ -23,8 +23,9 @@ const (
 func init() {
 	dbpolicy.Register(dbpolicy.Table{
 		Name: "ops_calls", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine,
-		Retention: "Kept for 180 days.", Note: "Durable operation history and concurrent approval state.",
-		CrossCut: []dbpolicy.CrossRef{{File: "bot_http.go", Kind: dbpolicy.CrossRead, Note: "Automation run detail and deletion preview read the run's ops confirmations."}},
+		Retention: "Kept for 180 days, except one credential-free default-install receipt per plugin and member until account deletion.",
+		Note:      "Durable operation history and concurrent approval state.",
+		CrossCut:  []dbpolicy.CrossRef{{File: "bot_http.go", Kind: dbpolicy.CrossRead, Note: "Automation run detail and deletion preview read the run's ops confirmations."}},
 	})
 	dbpolicy.Register(dbpolicy.Table{
 		Name: "ops_call_decisions", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine,
@@ -115,6 +116,13 @@ func insertOpsCall(ctx context.Context, db mcpSQLWriter, call opsCall) error {
 		mcpNullableString(call.PreviewHash), []byte(call.Preview), mcpNullableString(call.ApproverKind), call.Status, mcpNullableString(call.Code),
 		[]byte(call.Result), call.ArgsCT, call.CreatedAt, nil, nil, opsTimestamp(call.FinishedAt), opsTimestamp(call.ExpiresAt), mcpNullableString(call.AddonVersion))
 	return err
+}
+
+func (s opsCallStore) addonDefaultInstalled(ctx context.Context, member, service string) (bool, error) {
+	var found bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ops_calls WHERE service_id=? AND member=? AND tool=?)`,
+		service, member, addonDefaultInstallOp).Scan(&found)
+	return found, err
 }
 
 func opsTimestamp(ms int64) sql.NullInt64 { return sql.NullInt64{Int64: ms, Valid: ms != 0} }

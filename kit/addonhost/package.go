@@ -104,12 +104,14 @@ func extractRegular(file *zip.File, target string, remaining int64) (int64, erro
 // PackageServers reads the stdio entries from an unpacked package. The relay
 // validates the manifest before authorizing a package; the host additionally
 // resolves and confines each executable and working directory at startup.
-func PackageServers(root, data, name, version string) (map[string]Spec, error) {
+func PackageServers(root, data, name, version, manifestSHA256 string) (map[string]Spec, error) {
 	var plugin struct {
 		Name, Version string
 	}
 	body, err := os.ReadFile(filepath.Join(root, "plugin.json"))
-	if err != nil || json.Unmarshal(body, &plugin) != nil || plugin.Name != name || plugin.Version != version {
+	digest := sha256.Sum256(body)
+	if err != nil || hex.EncodeToString(digest[:]) != manifestSHA256 ||
+		json.Unmarshal(body, &plugin) != nil || plugin.Name != name || plugin.Version != version {
 		return nil, &CallError{Code: "plugin_package_mismatch"}
 	}
 	var config struct {
@@ -136,4 +138,13 @@ func PackageServers(root, data, name, version string) (map[string]Spec, error) {
 		specs[name] = Spec{Root: root, Data: data, Command: config.Command, Args: config.Args, Cwd: config.Cwd}
 	}
 	return specs, nil
+}
+
+// ValidManifestSHA256 checks the lowercase digest required on preparation frames.
+func ValidManifestSHA256(value string) bool {
+	if len(value) != sha256.Size*2 {
+		return false
+	}
+	raw, err := hex.DecodeString(value)
+	return err == nil && hex.EncodeToString(raw) == value
 }

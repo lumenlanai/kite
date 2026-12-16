@@ -182,22 +182,29 @@ type AddonArtifact struct {
 }
 
 type AddonPrepare struct {
-	InstallID string        `json:"installId"`
-	PrepareID string        `json:"prepareId"`
-	Name      string        `json:"name"`
-	Version   string        `json:"version"`
-	Artifact  AddonArtifact `json:"artifact"`
-	Signed    bool          `json:"signed"`
+	InstallID      string        `json:"installId"`
+	PrepareID      string        `json:"prepareId"`
+	Name           string        `json:"name"`
+	Version        string        `json:"version"`
+	ManifestSHA256 string        `json:"manifestSha256"`
+	Artifact       AddonArtifact `json:"artifact"`
+	Signed         bool          `json:"signed"`
 }
 
 type AddonReady struct {
-	InstallID string `json:"installId"`
-	PrepareID string `json:"prepareId"`
-	Version   string `json:"version"`
-	Code      string `json:"code,omitempty"`
+	InstallID string                     `json:"installId"`
+	PrepareID string                     `json:"prepareId"`
+	Version   string                     `json:"version"`
+	Tools     map[string]json.RawMessage `json:"tools"`
 }
 
-type AddonFailed = AddonReady
+type AddonFailed struct {
+	InstallID     string `json:"installId"`
+	PrepareID     string `json:"prepareId"`
+	Version       string `json:"version"`
+	Code          string `json:"code"`
+	RetryAfterSec int    `json:"retryAfterSec,omitempty"`
+}
 
 type AddonSealedCredentials struct {
 	Suite string `json:"suite"`

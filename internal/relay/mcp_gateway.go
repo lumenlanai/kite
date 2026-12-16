@@ -141,6 +141,7 @@ func (a *App) handleMCPServiceAction(machine string, req wire.ActionToolRequest)
 }
 
 func (a *App) mcpServicesList(ctx context.Context, identity mcpSessionIdentity) (wire.MCPServicesList, error) {
+	a.startAddonDefaults(identity.member)
 	e, err := a.resolveMCP(ctx, identity.member)
 	if err != nil {
 		return wire.MCPServicesList{}, err
@@ -157,7 +158,7 @@ func (a *App) mcpServicesList(ctx context.Context, identity mcpSessionIdentity) 
 			continue
 		}
 		if s.AddonInstallID != "" {
-			// compat: Filter addon names for daemons without addon.host.v1; remove in v0.51.0.
+			// compat: v0.50.0 filters addon names for daemons without addon.host.v1 (T-13).
 			if !canHostAddons {
 				continue
 			}

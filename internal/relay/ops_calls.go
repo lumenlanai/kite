@@ -974,6 +974,10 @@ func (a *App) answerOpsCall(ctx context.Context, callID, actor, previewHash stri
 		defer cancel()
 		return a.confirmAddonCall(opCtx, call, svc, actor, previewHash, args)
 	}
+	return a.executeConfirmedOpsCall(ctx, store, call, svc, tool, args, previewHash)
+}
+
+func (a *App) executeConfirmedOpsCall(ctx context.Context, store opsCallStore, call opsCall, svc mcpService, tool mcpCatalogTool, args json.RawMessage, previewHash string) (opsCall, error) {
 	var oldPreview opsStoredPreview
 	_ = json.Unmarshal(call.Preview, &oldPreview)
 	opCtx, cancel := context.WithTimeout(a.opsCredentialContext(ctx, svc, call.ID), 60*time.Second)
@@ -1211,7 +1215,7 @@ func (a *App) sweepOpsCalls(ctx context.Context, startup time.Time) {
 		a.reconcileOpsCalls(ctx, now)
 	}
 	cutoff := now.Add(-opsRetention).UnixMilli()
-	_ = a.mcp.store.deleteOpsCalls(ctx, "SELECT id FROM ops_calls WHERE created_at_ms<? LIMIT 1000", cutoff)
+	_ = a.mcp.store.deleteOpsCalls(ctx, "SELECT id FROM ops_calls WHERE created_at_ms<? AND tool<>? LIMIT 1000", cutoff, addonDefaultInstallOp)
 	a.sweepAddonPreparations(ctx, now)
 	a.sweepAddonRevocations(ctx)
 	a.retryRecoverableAddons(ctx)

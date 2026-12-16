@@ -128,11 +128,8 @@ func addonCallInterrupted(risk string) error {
 
 func (a *App) addonInvokeDaemon(ctx context.Context, install addonInstall, risk string, invoke wire.AddonInvoke, credentials []byte) (json.RawMessage, error) {
 	conn, online := a.hub.DaemonConn(install.RunMachineID.String)
-	if !online {
-		return nil, mcpError{code: "mcp_machine_unavailable", machineState: "offline"}
-	}
-	if conn.addonHost == nil {
-		return nil, mcpError{code: "mcp_machine_unavailable", machineState: "outdated"}
+	if !online || conn.addonHost == nil {
+		return nil, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
 	}
 	if len(credentials) > 0 {
 		public, err := base64.StdEncoding.DecodeString(conn.addonHost.RecipientPK)
@@ -167,6 +164,12 @@ func (a *App) addonInvokeDaemon(ctx context.Context, install addonInstall, risk 
 	case result, received := <-reply:
 		if !received {
 			return nil, addonCallInterrupted(risk)
+		}
+		if result.Code == "package_missing" {
+			install.State, install.Code = "broken", mcpNullableString("package_missing")
+			if a.addons.updateInstall(ctx, install, install.UpdatedAtMS, nil) == nil {
+				a.notifyMCPChanged(ctx, []string{install.InstalledBy})
+			}
 		}
 		return addonResult(result, risk)
 	case <-conn.closed:
@@ -240,8 +243,8 @@ func (a *App) addonToolInternal(ctx context.Context, service mcpService, tool st
 	if err != nil || manifest.Tools[tool].Internal {
 		return true
 	}
-	if edition := a.opsEdition(); edition != nil {
-		for _, entry := range edition.CatalogOverlay([]ext.OpsCatalogEntry{manifest.OpsEntry(install.Source, install.RunKind)}) {
+	if a.addonOpsOverlay != nil {
+		for _, entry := range a.addonOpsOverlay([]ext.OpsCatalogEntry{manifest.OpsEntry(install.Source, install.RunKind)}) {
 			for _, definition := range entry.Tools {
 				if definition.Name == tool && definition.Internal {
 					return true
@@ -265,9 +268,8 @@ func (a *App) addonRemoteService(ctx context.Context, install addonInstall, serv
 		return service, mcpCredential{}, nil
 	}
 	if creds.FirstParty != nil {
-		edition := installedProvider[ext.AddonEdition](a.plugins, nil)
-		if install.Source != "builtin" || a.firstParty == nil || edition == nil ||
-			!slices.Contains(edition.FirstPartyHosts(), strings.ToLower(endpoint.Hostname())) ||
+		if install.Source != "builtin" || a.firstParty == nil ||
+			!slices.Contains(a.addonFirstPartyHosts, strings.ToLower(endpoint.Hostname())) ||
 			endpoint.Port() != "" && endpoint.Port() != "443" {
 			return service, mcpCredential{}, addonProblem{Code: "ops_permission_denied"}
 		}
@@ -314,12 +316,18 @@ func (a *App) executeAddonTool(ctx context.Context, call opsCall, service mcpSer
 	}
 	definition, declared := manifest.Tools[tool.Name]
 	if !declared {
-		// A manifest can put a name in only one upstream catalog. With a
-		// single server its undeclared tools have an unambiguous location.
-		for server := range manifest.Servers {
-			definition.Server = server
+		var catalog struct {
+			ObservedServers map[string]string `json:"observedToolServers"`
 		}
-		if len(manifest.Servers) != 1 {
+		if json.Unmarshal(install.ManifestJSON, &catalog) == nil {
+			definition.Server = catalog.ObservedServers[tool.Name]
+		}
+		if definition.Server == "" && len(manifest.Servers) == 1 {
+			for server := range manifest.Servers {
+				definition.Server = server
+			}
+		}
+		if _, exists := manifest.Servers[definition.Server]; !exists {
 			return nil, addonProblem{Code: "ops_upstream_rejected"}
 		}
 		definition.Risk = "unrated"
@@ -425,7 +433,11 @@ func (a *App) executeAddonTool(ctx context.Context, call opsCall, service mcpSer
 			return nil, err
 		}
 	}
-	safe, err := frameResult(content, service.DisplayName, en, cut, credential)
+	return formatAddonResult(content, service.DisplayName, en, cut, credential)
+}
+
+func formatAddonResult(content json.RawMessage, displayName string, en, cut bool, credential mcpCredential) (json.RawMessage, error) {
+	safe, err := frameResult(content, displayName, en, cut, credential)
 	if err != nil {
 		return nil, err
 	}
