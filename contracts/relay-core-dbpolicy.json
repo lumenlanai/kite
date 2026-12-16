@@ -4479,7 +4479,7 @@
     ],
     "RuntimeColumns": null,
     "MaxWritesPerMin": 0,
-    "Retention": "Kept for 180 days.",
+    "Retention": "Kept for 180 days, except one credential-free default-install receipt per plugin and member until account deletion.",
     "Pending": ""
   },
   {
