@@ -44,8 +44,13 @@ func TestPermissionModeVocabularyMatchesSupported(t *testing.T) {
 	}
 }
 
-// 登记表里的图标与动作必须落得了地：动作在五种之内，登记了的图标文件真的在网页的图标目录里。
+// 登记表里的图标与动作必须落得了地：动作在六种之内，登记了的图标文件真的在网页的图标目录里。
 func TestVendorLooksResolve(t *testing.T) {
+	for _, s := range SupportedVendors {
+		if s.Vendor == "claude-code" && s.Motion != "bloom" {
+			t.Errorf("claude-code 的动作应为 bloom，实为 %q", s.Motion)
+		}
+	}
 	for _, s := range SupportedVendors {
 		if s.Motion != "" && !slices.Contains(VendorMotions, s.Motion) {
 			t.Errorf("%s：动作 %q 不在 %v 之内", s.Vendor, s.Motion, VendorMotions)

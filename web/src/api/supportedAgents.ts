@@ -12,7 +12,7 @@ export interface SupportedAgentSummary {
   motion?: AgentMotion
 }
 
-const AGENT_MOTIONS = ['hop', 'spin', 'sway', 'waddle', 'twinkle'] as const
+const AGENT_MOTIONS = ['hop', 'spin', 'sway', 'waddle', 'twinkle', 'bloom'] as const
 export type AgentMotion = (typeof AGENT_MOTIONS)[number]
 
 // 设置页可能同时拿到 Relay 产品全集、机群快照和旧策略引用。以先出现者为权威做稳定去重，确保

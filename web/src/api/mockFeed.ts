@@ -778,7 +778,7 @@ function agentMarksSessions(): Session[] {
 // 与 /agents/supported 同口径的图标与动作登记（mock 没有接口）。
 export function seedAgentMarkLooks(): void {
   setAgentLooks([
-    { vendor: 'claude-code', icon: 'claude-code', motion: 'spin' }, { vendor: 'codex', icon: 'codex', iconMono: true, motion: 'spin' },
+    { vendor: 'claude-code', icon: 'claude-code', motion: 'bloom' }, { vendor: 'codex', icon: 'codex', iconMono: true, motion: 'spin' },
     { vendor: 'opencode', icon: 'opencode', iconMono: true }, { vendor: 'gemini-cli', icon: 'gemini-cli', motion: 'twinkle' },
     { vendor: 'antigravity', icon: 'antigravity' }, { vendor: 'deepseek-harness', icon: 'deepseek-harness', motion: 'sway' },
     { vendor: 'grok', motion: 'spin' }, { vendor: 'qwen-code', motion: 'spin' }, { vendor: 'copilot', motion: 'waddle' },
