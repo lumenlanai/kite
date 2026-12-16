@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // 全局瞬时提示宿主：App.vue 单挂一次，渲染 useToast 模块单例的在显提示。
 // 页面顶部居中（浮在顶栏之上，有横幅时让开横幅）、堆叠、aria-live 播报；motion 预算克制（淡入下落 + reduced-motion 降级）。
-// 提醒级（warn）与普通提示同一底色，正文与图标用提醒色（--gold-ink：浅色主题 4.72:1、深色主题 8.95:1，均过 AA）。
+// 底色用浮层专用的 --toast-bg，与压着的顶栏和页面拉开一档（数值见 kite.css）。
+// 提醒级（warn）与普通提示同一底色，正文与图标用提醒色 --toast-warn-ink（浅色 5.62:1、深色 11.70:1，均过 AA）。
 // 带按钮的提示排成一行：图标、正文、按钮同一行，按钮靠右；正文超过最大宽度才换行，按钮在整块里垂直居中。
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { dismissToast, pauseToast, resumeToast, useToasts, type ToastItem } from '../composables/useToast'
@@ -94,9 +95,9 @@ function onFocusOut(it: ToastItem, e: FocusEvent) {
 }
 .toast {
   pointer-events: auto;
-  background: var(--paper-2);
+  background: var(--toast-bg);
   color: var(--ink);
-  border: 1px solid var(--line);
+  border: 1px solid var(--toast-line);
   font-size: 12.5px;
   line-height: 1.5;
   padding: 9px 14px;
@@ -106,7 +107,7 @@ function onFocusOut(it: ToastItem, e: FocusEvent) {
   text-align: start;
 }
 .toast.warn {
-  color: var(--gold-ink);
+  color: var(--toast-warn-ink);
   font-weight: 500;
 }
 .toast-ico-warn {
