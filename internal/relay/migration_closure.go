@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// These seven additive migrations have auto-commit windows before the ledger
+// These additive migrations have auto-commit windows before the ledger
 // write. Keep their exact contract separate from historical/data migrations.
 // Each column/index is its own resumable DDL. 8.0.13 supports INSTANT for the
 // appended ordinary columns and INPLACE/LOCK=NONE for virtual columns/indexes.
@@ -180,6 +180,14 @@ func closureDDLPlan(name string) ([]closureDDLStep, bool) {
 		return []closureDDLStep{
 			{table: "machine_upgrade_waiting", name: "wait_reasons", columnType: "json", nullable: true, clause: "ADD COLUMN wait_reasons JSON NULL, ALGORITHM=INSTANT"},
 			{table: "machine_upgrade_waiting", name: "last_wait_reasons", columnType: "json", nullable: true, clause: "ADD COLUMN last_wait_reasons JSON NULL, ALGORITHM=INSTANT"},
+		}, true
+	case "0359_addon_links.sql":
+		return []closureDDLStep{
+			{table: "mcp_services", name: "addon_install_id", columnType: "char(29)", nullable: true, clause: "ADD COLUMN addon_install_id CHAR(29) NULL, ALGORITHM=INSTANT"},
+			{table: "mcp_services", name: "ix_mcp_service_addon", indexColumns: []string{"addon_install_id"}, clause: "ADD KEY ix_mcp_service_addon (addon_install_id), ALGORITHM=INPLACE, LOCK=NONE"},
+			{table: "skills", name: "addon_install_id", columnType: "char(29)", nullable: true, clause: "ADD COLUMN addon_install_id CHAR(29) NULL, ALGORITHM=INSTANT"},
+			{table: "skills", name: "ix_skill_addon", indexColumns: []string{"addon_install_id"}, clause: "ADD KEY ix_skill_addon (addon_install_id), ALGORITHM=INPLACE, LOCK=NONE"},
+			{table: "ops_calls", name: "addon_version", columnType: "varchar(64)", nullable: true, clause: "ADD COLUMN addon_version VARCHAR(64) NULL, ALGORITHM=INSTANT"},
 		}, true
 	case "0229_machine_update_state.sql":
 		return []closureDDLStep{
