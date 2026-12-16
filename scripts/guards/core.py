@@ -503,10 +503,12 @@ def baseline_growth(
         gate_waivers = waivers.get(gate, {})
         ceilings = bucket_ceilings(old) if bucketed and old is not None else None
         head = head_keys.get(gate, set())
+        # 豁免与基线同一口径：bucketed 时同一单元的豁免档位 ≥ 当前档位即覆盖（降档后旧豁免照样有效）。
+        waiver_ceilings = bucket_ceilings(gate_waivers) if bucketed else None
         for key in sorted(head):
             if old is None or covered(key, old, ceilings):
                 continue
-            if key not in gate_waivers:
+            if not covered(key, set(gate_waivers), waiver_ceilings):
                 report.grown.append(f"{gate}: {key}")
             elif not existed_at(root, base, key):
                 report.problems.append(f"豁免 {gate}: {key} 不成立——这条违例在 {base[:9]} 上并不存在，是本 PR 新引入的，不能豁免（修掉它）")

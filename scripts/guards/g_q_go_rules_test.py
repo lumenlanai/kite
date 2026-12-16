@@ -18,8 +18,8 @@ def q5(*keys: str) -> list[Violation]:
     return [Violation(key, key) for key in keys]
 
 
-def growth(base_keys: list[str], head_keys: list[str]):
-    """在临时仓库里提交 merge-base 与本 PR 两版基线，按 CI 的方式查「基线只许缩不许涨」。"""
+def growth(base_keys: list[str], head_keys: list[str], waivers: list[str] = ()):
+    """在临时仓库里提交 merge-base 与本 PR 两版基线（及本 PR 的豁免表），按 CI 的方式查「基线只许缩不许涨」。"""
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         git = lambda *a: subprocess.run(["git", "-C", tmp, *a], check=True, capture_output=True)  # noqa: E731
@@ -29,11 +29,18 @@ def growth(base_keys: list[str], head_keys: list[str]):
         path = root / "scripts/guards/baselines/G-Q5.json"
         path.parent.mkdir(parents=True)
         path.write_text(json.dumps({"gate": "G-Q5", "keys": base_keys}))
+        source = root / UNIT.split("::")[0]
+        source.parent.mkdir(parents=True)
+        source.write_text("package relay\n")
         git("add", "-A")
         git("commit", "-qm", "base")
         git("switch", "-qc", "head")
         path.write_text(json.dumps({"gate": "G-Q5", "keys": head_keys}))
-        git("commit", "-qam", "head")
+        (path.parent.parent / "baseline-growth-waivers.json").write_text(json.dumps({"waivers": [
+            {"gate": "G-Q5", "key": key, "reason": "存量显形", "owner": "主持", "remove_by": "v0.50"} for key in waivers
+        ]}))
+        git("add", "-A")
+        git("commit", "-qm", "head")
         return baseline_growth(root, ["G-Q5"], {"G-Q5": set(head_keys)}, "base", bucketed=GATE_Q5.bucketed)
 
 
@@ -48,6 +55,14 @@ class LengthBaselineTest(unittest.TestCase):
         report = growth([f"{UNIT}@1550"], [f"{UNIT}@1500"])
         self.assertEqual((report.grown, report.new_waivers, report.problems), ([], [], []))
         self.assertFalse(report.failed)
+
+    def test_waiver_covers_the_same_unit_at_a_lower_bucket(self):
+        # release→main：main 的基线里还没有这个单元，豁免是降档前登记的 @1550，现在是 @1500。
+        report = growth([], [f"{UNIT}@1500"], waivers=[f"{UNIT}@1550"])
+        self.assertEqual((report.grown, report.stale_waivers, report.problems), ([], [], []))
+        self.assertFalse(report.failed)
+        report = growth([], [f"{UNIT}@1600"], waivers=[f"{UNIT}@1550"])
+        self.assertEqual(report.grown, [f"G-Q5: {UNIT}@1600"])
 
     def test_growing_a_bucket_fails(self):
         new, _ = self.evaluate([f"{UNIT}@1500"], [f"{UNIT}@1550"])
