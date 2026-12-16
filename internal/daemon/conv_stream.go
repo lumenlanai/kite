@@ -119,6 +119,9 @@ func (s *convStream) logReject(code string) {
 		if last := s.lastReject.Load(); last != nil && last.Code == code {
 			fields = append(fields, zap.Duration("rejectedAgo", time.Since(last.At)))
 		}
+		if code == "open_invalid" {
+			fields = append(fields, zap.Int64("openRefused", s.link.convOpenRefused.Load()))
+		}
 		s.link.log.Warn("对话上传被拒", fields...)
 	}
 }
@@ -772,6 +775,17 @@ func (s *convStream) onState(state wire.ConvStreamState) {
 			s.noteReject(state.Code, false)
 			warn = state.Code
 		}
+		return
+	case "open_invalid":
+		// The relay could not decode the open: the stream ends refused and
+		// uploads nothing more.
+		s.mode = convStreamClosed
+		s.firstSentAt.Store(0)
+		s.noteReject(state.Code, false)
+		if s.link != nil {
+			s.link.convOpenRefused.Add(1)
+		}
+		warn = state.Code
 		return
 	case "batch_invalid":
 		s.noteReject(state.Code, false)

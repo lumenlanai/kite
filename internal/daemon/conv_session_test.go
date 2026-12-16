@@ -128,6 +128,12 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 	}
 	link := &RelayLink{}
 	link.convStoreAck.Store(true)
+	// A relay that cannot decode the open refuses the stream: it ends there and uploads nothing.
+	refused := &convStream{link: link, session: "stream-refused", mode: convStreamOpening, wake: make(chan struct{}, 1), pending: map[int64]struct{}{}}
+	refused.onState(wire.ConvStreamState{SessionID: refused.session, Code: "open_invalid"})
+	if last := refused.lastReject.Load(); refused.mode != convStreamClosed || last == nil || last.Code != "open_invalid" || link.convOpenRefused.Load() != 1 || refused.flush(time.Now()) {
+		t.Fatalf("open_invalid did not end the stream refused: mode=%q", refused.mode)
+	}
 	stream.link = link
 	stream.session = "stream-test"
 	stream.mode = convStreamOpening
