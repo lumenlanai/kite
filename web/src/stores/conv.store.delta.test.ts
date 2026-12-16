@@ -259,6 +259,16 @@ describe('对话增量加载与浏览器缓存', () => {
     expect(a.requests.at(-1)!.window).toMatchObject({ afterSeq: 2 })
     a.conv.onSnapshot(full({ requestId: a.requests.at(-1)!.requestId, stored: true, storedThrough: 9, olderSeq: 7, items: [item(7), item(8), item(9)] }))
     expect(a.conv.entries['s1']!.storedThrough).toBe(2)
+    // 尾巴第二页持续超时：重试接着取第二页，按页累计三次后停下，不退回首页重来。
+    a.conv.onEvent({ sessionId: 's1', op: 'stored' })
+    await vi.advanceTimersByTimeAsync(1200)
+    a.conv.onSnapshot(full({ requestId: a.requests.at(-1)!.requestId, epoch: 'st', stored: true, storedThrough: 9, items: [item(9)] }))
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(a.requests.at(-1)!.window).toEqual({ tail: true })
+    a.conv.onSnapshot(full({ requestId: a.requests.at(-1)!.requestId, epoch: 'e12', tail: true, more: true, through: 9, lastSeq: 12, items: [item(10)] }))
+    const firstPage = a.requests.length
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(a.requests.slice(firstPage).map((r) => r.window).filter((w) => w?.tail)).toEqual([{ tail: true, afterSeq: 10 }, { tail: true, afterSeq: 10 }, { tail: true, afterSeq: 10 }])
   })
 
   // 判据 C5：有引用按大内容读取路由分页取全文，没有引用照旧走 conv.edit。

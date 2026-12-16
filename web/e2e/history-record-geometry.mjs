@@ -183,6 +183,8 @@ try {
       check(!!shown.head && !!shown.meta, `${scene}@${width}：没测到页头`)
       check(shown.meta && shown.meta.h <= 18.5, `${scene}@${width}：元信息行换成了多行（高 ${shown.meta?.h}）`)
       check(shown.head?.h === gone.head?.h && shown.meta?.h === gone.meta?.h, `${scene}@${width}：页头或元信息行高度变了 ${JSON.stringify([shown.head, shown.meta])} → ${JSON.stringify([gone.head, gone.meta])}`)
+      // 窄屏胶囊会让出同一行的群组入口（横向），但这一行的高度与纵坐标不能变。
+      check(Math.abs((shown.meta?.t ?? -1) - (gone.meta?.t ?? -2)) <= 0.5 && Math.abs((shown.meta?.h ?? -1) - (gone.meta?.h ?? -2)) <= 0.5, `${scene}@${width}：元信息行的纵坐标或高度变了 ${JSON.stringify(shown.meta)} → ${JSON.stringify(gone.meta)}`)
       for (const k of ['row', 'composer']) {
         if (shown[k] || gone[k]) check(Math.abs((shown[k]?.t ?? -1) - (gone[k]?.t ?? -2)) <= 0.5, `${scene}@${width}：${k} 的位置变了`)
       }

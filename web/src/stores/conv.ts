@@ -471,7 +471,9 @@ export const useConvStore = defineStore('conv', () => {
 
   function finishPageFailure(key: string, f: Pending, transient: boolean) {
     settleFailed(key, f)
-    deferredPages.set(key, { kind: f.kind, tries: 1 })
+    // 重试接着取失败的那一页（保留 seq），次数按页累计，不退回首页重新计数。
+    const page: Pending = { kind: f.kind, tries: f.tries, ...(f.seq ? { seq: f.seq } : {}) }
+    deferredPages.set(key, page)
     if (f.kind === 'fill') patch(key, { fillPending: true })
     if (!transient || f.tries >= REQUEST_RETRIES) return
     clearTimer(backoffTimers, key)
@@ -479,7 +481,7 @@ export const useConvStore = defineStore('conv', () => {
       backoffTimers.delete(key)
       deferredPages.delete(key)
       if (f.kind === 'tail') syncing.add(key)
-      enqueue(key, { kind: f.kind, tries: f.tries + 1 })
+      enqueue(key, { ...page, tries: f.tries + 1 })
     }, DENIED_BACKOFF_MS * 2 ** (f.tries - 1)))
   }
 
