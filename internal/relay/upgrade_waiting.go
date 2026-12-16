@@ -284,7 +284,7 @@ func (a *App) checkUpgradeWaiting(ctx context.Context, now time.Time) {
 			a.log.Warn("机器等更新：记录等待起点失败", zap.String("machine", m.ID), zap.Error(err))
 			continue
 		}
-		state, stateSince, idleCount, workingCount, err := a.updateWaitingState(ctx, m, now)
+		state, stateSince, idleCount, workingCount, _, err := a.updateWaitingState(ctx, m, now)
 		if err != nil {
 			a.log.Warn("机器等更新：记录状态失败", zap.String("machine", m.ID), zap.Error(err))
 			continue

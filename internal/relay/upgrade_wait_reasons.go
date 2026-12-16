@@ -22,10 +22,20 @@ func sameWaitReason(a, b wire.UpdateWaitReason) bool {
 		a.JobID == b.JobID && a.RunID == b.RunID && a.Target == b.Target && a.Count == b.Count
 }
 
-func (a *App) noteUpdateWait(machineID, scope string, reasons []wire.UpdateWaitReason) {
+// noteUpdateWait records one scope's reasons and returns the machine's reasons
+// as they stand right after this write, taken under the same lock. admit, when
+// given, is the writer's generation check: it runs under that lock before any
+// write, and a stale writer changes nothing and gets ok=false.
+func (a *App) noteUpdateWait(machineID, scope string, reasons []wire.UpdateWaitReason, admit ...func() bool) (current []wire.UpdateWaitReason, ok bool) {
 	now := a.sessions.now()
 	u := &a.upgradeWaiting
 	u.reasonMu.Lock()
+	for _, admitted := range admit {
+		if !admitted() {
+			u.reasonMu.Unlock()
+			return nil, false
+		}
+	}
 	previous := u.reasons[machineID]
 	var merged []wire.UpdateWaitReason
 	if previous != nil {
@@ -53,7 +63,7 @@ func (a *App) noteUpdateWait(machineID, scope string, reasons []wire.UpdateWaitR
 	slices.SortFunc(merged, compareWaitReason)
 	if previous == nil && len(merged) == 0 || previous != nil && slices.Equal(previous.current, merged) {
 		u.reasonMu.Unlock()
-		return
+		return slices.Clone(merged), true
 	}
 	next := &updateWaitReasons{current: merged, last: merged}
 	if len(merged) == 0 {
@@ -76,6 +86,7 @@ func (a *App) noteUpdateWait(machineID, scope string, reasons []wire.UpdateWaitR
 	case wake <- struct{}{}:
 	default:
 	}
+	return slices.Clone(merged), true
 }
 
 func compareWaitReason(a, b wire.UpdateWaitReason) int {

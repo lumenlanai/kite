@@ -367,8 +367,8 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	a.registry.SetLauncherRecovery(machineID, recoveryFromHello(hello))
 	a.noteUpgradeOnConnect(machineID, hello) // 据 hello 置升级状态 + 聚合回滚信号
 	unlockUpgrade()
-	// 关停名单还在：daemon 中途重启、版本仍是 from 就立刻把 Force 再发一次；新版已连上则等 healthy / 兜底扫描。
-	a.continueUpgradeShutdown(machineID, hello)
+	// 关停名单还在、daemon 中途重启：Force 不在这里续发，等这条连接首个报出阻挡清单的心跳
+	// （heartbeatSideWork），新版已连上则等 healthy / 兜底扫描。
 	// 审计只记真实「离线→在线」跳变：reconnect 竞态 / 互踢替换（机器本就在线、只是换连接）不再刷「机器上线」，
 	// 与 cleanupDaemonDisconnect 的守门对称，根治双 daemon 互踢每 ~20s 一对上下线污染审计（生产实测）。
 	// 观测不丢：下方「daemon 接入」INFO 日志每条连接照打。
@@ -871,18 +871,25 @@ func (a *App) heartbeatSideWork(machineID string, conn *wsConn) {
 		}) {
 			return
 		}
-		// The generation check and every upgrade-state write share the machine
-		// lifecycle lock, so a late heartbeat from a replaced connection cannot
-		// delete waiting rows, reasons or schedules the new connection produced.
-		var snapshotChanged bool
-		unlock := a.lockMachineLifecycle(machineID)
-		if a.hub.isCurrentDaemon(machineID, conn) {
-			if blockersChanged || upgradeChanged {
+		// Only the dispatch decision runs under the machine lifecycle lock; no SQL
+		// is done while it is held. The snapshot refresh checks this connection's
+		// generation inside each writer's own lock (waiting rows, reasons, registry),
+		// so a late heartbeat from a replaced connection writes nothing.
+		if blockersChanged || upgradeChanged {
+			unlock := a.lockMachineLifecycle(machineID)
+			if a.hub.isCurrentDaemon(machineID, conn) {
 				a.maybeDispatchDeferredUpgradeLocked(machineID)
 			}
-			snapshotChanged = a.refreshMachineUpdateSnapshot(machineID, time.Now(), conn)
+			unlock()
 		}
-		unlock()
+		if heartbeat.UpgradeBlockersKnown && conn.shutdownContinued.CompareAndSwap(false, true) {
+			// An open shutdown list continues only once this connection has reported
+			// its blockers, so a release job the hello could not show is not cut off.
+			if hello, ok := a.upgradeScheduler.candidate(machineID); ok {
+				a.continueUpgradeShutdown(machineID, hello, conn)
+			}
+		}
+		snapshotChanged := a.refreshMachineUpdateSnapshot(machineID, time.Now(), conn)
 		if (snapshotChanged || blockersChanged || metricsChanged || upgradeChanged) && a.hub.isCurrentDaemon(machineID, conn) {
 			a.broadcastFleet()
 		}
@@ -906,10 +913,26 @@ func (a *App) enqueueUpgradeStatus(machineID string, conn *wsConn, status wire.D
 	q := &conn.upgradeStatus
 	q.mu.Lock()
 	if len(q.pending) >= upgradeStatusQueueLimit {
-		q.mu.Unlock()
-		a.log.Warn("relay: 升级回报排队已满，丢弃", zap.String("machine", machineID),
+		// A full queue drops progress, never an install's end: without it a connection
+		// lacking heartbeat install state keeps its install marker until it reconnects.
+		// pending[0] is the report the worker is applying; eviction starts after it.
+		if !upgradeStatusEndsInstall(status.Event) {
+			q.mu.Unlock()
+			a.log.Warn("relay: 升级回报排队已满，丢弃", zap.String("machine", machineID),
+				zap.String("event", status.Event), zap.String("run", status.RunID))
+			return
+		}
+		evict := slices.IndexFunc(q.pending[1:], func(queued wire.DaemonUpgradeStatus) bool {
+			return !upgradeStatusEndsInstall(queued.Event)
+		}) + 1
+		if evict == 0 {
+			evict = 1 // only ends are queued: the oldest after the one in progress goes
+		}
+		dropped := q.pending[evict]
+		q.pending = slices.Delete(q.pending, evict, evict+1)
+		a.log.Warn("relay: upgrade report queue full, oldest progress report dropped for an install end", zap.String("machine", machineID),
+			zap.String("dropped", dropped.Event), zap.String("droppedRun", dropped.RunID),
 			zap.String("event", status.Event), zap.String("run", status.RunID))
-		return
 	}
 	q.pending = append(q.pending, status)
 	start := !q.running
@@ -936,7 +959,8 @@ func (a *App) upgradeStatusSideWork(machineID string, conn *wsConn) {
 		q.mu.Unlock()
 		if a.hub.isCurrentDaemon(machineID, conn) {
 			a.observeMachineUpdateStatus(machineID, status)
-			a.handleUpgradeStatus(machineID, status)
+			// The report's state writes re-check the connection under the lifecycle lock.
+			a.handleUpgradeStatus(machineID, status, conn)
 		}
 		q.mu.Lock()
 		q.pending = q.pending[1:]

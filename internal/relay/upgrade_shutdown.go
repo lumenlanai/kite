@@ -511,10 +511,17 @@ func (a *App) sendUpgradeForceLocked(machineID, to, detail string) bool {
 	return true
 }
 
-// continueUpgradeShutdown lets a replacement connection continue an open shutdown list.
-func (a *App) continueUpgradeShutdown(machineID string, hello wire.Hello) {
+// continueUpgradeShutdown lets a replacement connection continue an open shutdown
+// list. It runs on the connection's first heartbeat with known blockers.
+func (a *App) continueUpgradeShutdown(machineID string, hello wire.Hello, conn *wsConn) {
 	unlock := a.lockMachineLifecycle(machineID)
 	defer unlock()
+	if !a.hub.isCurrentDaemon(machineID, conn) {
+		return
+	}
+	if m, ok := a.registry.Get(machineID); !ok || !m.UpgradeBlockersKnown {
+		return
+	}
 	records := a.openUpgradeShutdownRecords(machineID)
 	if len(records) == 0 {
 		return

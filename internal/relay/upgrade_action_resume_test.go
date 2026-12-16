@@ -599,13 +599,36 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 			t.Fatalf("T4: resume timeout sent %s for sLead", frame.Type)
 		}
 	case "restart_midway":
-		for range 2 {
+		isForce := func(f wire.Frame) bool {
+			var up wire.DaemonUpgrade
+			return f.Type == wire.TypeDaemonUpgrade && f.Decode(&up) == nil && up.Force && up.TargetVersion == to
+		}
+		for i := range 2 {
 			a.upgradeBackoff.mark(machine, to, time.Now().Add(-upgradeDispatchBackoff))
-			_, frames := dialShutdownDaemon(t, a, machine, from, nil)
-			frames.wait(t, func(f wire.Frame) bool {
-				var up wire.DaemonUpgrade
-				return f.Type == wire.TypeDaemonUpgrade && f.Decode(&up) == nil && up.Force && up.TargetVersion == to
-			}, 5*time.Second)
+			var frames *daemonFrameLog
+			if i == 0 {
+				// The list continues on the replacement's first heartbeat with known
+				// blockers, not on its hello: a release job only the heartbeat shows must not be cut off.
+				conn := openDaemonWS(t, a, machine)
+				writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHello, wire.Hello{
+					MachineID: machine, Hostname: "test", Version: from,
+					Caps:               []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown, wire.CapUpgradeStateInHeartbeat, wire.CapTermDeliverV2},
+					HasRunningSessions: true, ResumableSessions: ids,
+				}))
+				frames = startDaemonFrameLog(conn)
+				waitFor(t, func() bool { c, ok := a.upgradeScheduler.candidate(machine); return ok && c.Version == from }, "replacement hello was not observed")
+				time.Sleep(300 * time.Millisecond)
+				frames.mu.Lock()
+				early := slices.ContainsFunc(frames.frames, isForce)
+				frames.mu.Unlock()
+				if early {
+					t.Fatal("shutdown list continued before the replacement reported its blockers")
+				}
+				writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHeartbeat, wire.Heartbeat{UpgradeBlockersKnown: true}))
+			} else {
+				_, frames = dialShutdownDaemon(t, a, machine, from, nil)
+			}
+			frames.wait(t, isForce, 5*time.Second)
 			if rec := mustResumeRecord(t, a, "sLead"); rec.Result != upgradeResumePlanned {
 				t.Fatalf("midway restart should keep the list planned: %+v", rec)
 			}

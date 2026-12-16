@@ -319,6 +319,16 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 		if conn.upgradeProgress.Load() != nil {
 			t.Fatal("legacy terminal status did not clear install state")
 		}
+		// A wedged report worker fills the queue with progress; the install's end still gets in.
+		wedged := fakeDaemonConn()
+		wedged.upgradeStatus.running = true // the worker is busy with pending[0]
+		for range upgradeStatusQueueLimit {
+			a.enqueueUpgradeStatus(machine, wedged, wire.DaemonUpgradeStatus{RunID: runID, TargetVersion: target, Event: wire.UpgradeEventDeltaFallback})
+		}
+		a.enqueueUpgradeStatus(machine, wedged, wire.DaemonUpgradeStatus{RunID: runID, TargetVersion: target, Event: "expired"})
+		if queued := wedged.upgradeStatus.pending; len(queued) != upgradeStatusQueueLimit || queued[len(queued)-1].Event != "expired" || queued[0].Event != wire.UpgradeEventDeltaFallback {
+			t.Fatalf("full report queue dropped the install end: %d reports, last %+v", len(queued), queued[len(queued)-1])
+		}
 		if _, err := pg.db.ExecContext(ctx, `UPDATE machine_upgrade_waiting SET notified_target=?, notified_at=? WHERE machine_id=?`, target, now, machine); err != nil {
 			t.Fatal(err)
 		}
@@ -385,6 +395,19 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 		if len(fresh) == 0 || a.refreshMachineUpdateSnapshot(machine, now, stale) || !slices.Equal(a.upgradeWaiting.updateWaitReasons(machine), fresh) {
 			t.Fatalf("replaced connection changed the new connection's wait reasons %+v -> %+v", fresh, a.upgradeWaiting.updateWaitReasons(machine))
 		}
+		// The replaced connection's late upgrade report is only logged: the new
+		// connection's drain, badge and backoff stay as they were.
+		a.upgradeScheduler.beginDrainAt(machine, target, now)
+		before, _ := a.registry.Get(machine)
+		failures := a.upgradeScheduler.updateFailureCount(machine, target)
+		a.handleUpgradeStatus(machine, wire.DaemonUpgradeStatus{TargetVersion: target, Event: "no-write-permission", Level: wire.UpgradeLevelWarn}, stale)
+		after, _ := a.registry.Get(machine)
+		if !a.upgradeScheduler.isDraining(machine) || after.UpgradeStatus != before.UpgradeStatus || after.UpgradeDetail != before.UpgradeDetail ||
+			a.upgradeScheduler.updateFailureCount(machine, target) != failures {
+			t.Fatalf("replaced connection's report changed the new connection's state: draining=%t badge %q/%q -> %q/%q",
+				a.upgradeScheduler.isDraining(machine), before.UpgradeStatus, before.UpgradeDetail, after.UpgradeStatus, after.UpgradeDetail)
+		}
+		a.upgradeScheduler.clearDrain(machine)
 		var outcome string
 		if err := pg.db.QueryRowContext(ctx, `SELECT outcome FROM machine_update_runs WHERE run_id=?`, runID).Scan(&outcome); err != nil || outcome != "unknown" {
 			t.Fatalf("historical run outcome=%q err=%v", outcome, err)
