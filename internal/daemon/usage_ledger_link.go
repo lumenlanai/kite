@@ -42,7 +42,7 @@ func (l *RelayLink) resetOutboxEpoch(epoch uint64) {
 	}
 	if box := l.currentEventOutbox(); box != nil {
 		if err := box.negotiateEpoch(false); err != nil {
-			l.logEventOutboxError("重置 outbox 纪元失败", err, wire.TypeHello)
+			l.logEventOutboxError("resetting the event outbox epoch failed", err, wire.TypeHello)
 		}
 	}
 	l.outboxResetGen.Store(epoch)

@@ -112,7 +112,7 @@ type causalState struct {
 	send     *causalSendState
 	barriers map[string]causalEventBarrier
 	// startHolds lists sessions whose session.started has no relay outcome yet. Their ordinary
-	// JSON frames wait in the write pump until it arrives (A §2.2: no successor before the ACK).
+	// JSON frames wait in the write pump until it arrives: no successor goes out before the ACK.
 	startHolds map[string]string
 }
 
@@ -1622,7 +1622,7 @@ func (l *RelayLink) maintainOutboxConnection(done <-chan struct{}) {
 		// Fatal commits are recovered here only: callers report the error, this loop detaches
 		// the fail-stopped journal object and reopens the durable file, whose entries replay.
 		if box := l.currentEventOutbox(); box != nil && box.FatalError() != nil {
-			l.logEventOutboxError("daemon 终态 outbox 提交失败，摘下后重开", box.FatalError(), "")
+			l.logEventOutboxError("terminal event outbox commit failed; detaching and reopening it", box.FatalError(), "")
 			l.invalidateFatalEventOutbox(box)
 			recovering = true
 		}

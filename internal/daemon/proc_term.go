@@ -1500,16 +1500,13 @@ func (p *ProcSupervisor) resumeSessionAt(cmd wire.SessionResume, receivedAt time
 		fail("resume_state_corrupt", "该会话的续接记录已损坏，无法恢复。")
 		return serr
 	}
-	if ok {
-		if !slices.Contains(p.acpResumableIDs(), sid) {
-			fail("resume_no_record",
-				"该会话的续接记录已不存在（超出可恢复窗口 / 记录已清 / 智能体重装），无法恢复。")
-			return fmt.Errorf("daemon: ACP 会话 %s 不在可续接名单内", sid)
-		}
+	// An ACP session whose state is no longer on the resumable list has no record to resume.
+	acp := ok
+	if acp && slices.Contains(p.acpResumableIDs(), sid) {
 		return p.resumeACP(cmd, st, receivedAt.Add(runtimeACPBudget), run)
 	}
 	rec, ok := p.state.get(sid)
-	if !ok || !rec.Ended {
+	if acp || !ok || !rec.Ended {
 		fail("resume_no_record",
 			"该会话的续接记录已不存在（超出可恢复窗口 / 记录已清 / 智能体重装），无法恢复。")
 		return fmt.Errorf("daemon: resume 记录缺失或非终结态 %s", sid)
