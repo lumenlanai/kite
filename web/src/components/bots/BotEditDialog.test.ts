@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { locale } from '../../i18n'
-import type { BotView } from '../../wire/events'
+import type { AgentCaps, BotView } from '../../wire/events'
 import type { Machine } from '../../wire/view'
 
 // 新建 / 编辑弹框：能力行、模型下拉、「能用的服务」、花费区都按所选智能体上报的能力走；提交的载荷是接口要的形状。
@@ -17,6 +17,11 @@ import { useFleetStore } from '../../stores/fleet'
 import BotEditDialog from './BotEditDialog.vue'
 
 const cap = { carrier: 'oneshot', files: 'readOnly', resume: false, effort: false } as const
+/** 电脑上报的智能体能力（生产形状：必填项齐全，可选项按家给）。 */
+const caps = {
+  dispatchable: true, resume: true, joinRunningTurn: true, status: 'full', permissionModes: ['bypassPermissions', 'default', 'plan'],
+  unattendedWrite: true, imageGenerate: false, secretDelivery: true, acp: false,
+} as const satisfies Partial<AgentCaps>
 const bot: BotView = {
   botId: 'bot_b', name: '清理旧分支', brief: '每周五列出合入超过 14 天的远端分支。', triggers: [{ kind: 'weekly', time: '17:00', weekdays: [5] }], machineId: 'm1', agent: 'codex', workdir: '~/work/kite',
   offline: 'skip', services: [], deliver: { decide: true, notify: true }, limits: { runUsdMicros: 0, monthUsdMicros: 0, runMinutes: 20, monthRuns: 10 },
@@ -32,8 +37,8 @@ function pc(id: string, displayName: string, extra: Partial<Machine> = {}): Mach
   return {
     id, displayName, online: true, pending: 0, owned: true, supportedAgents: display,
     agents: [
-      { name: 'claude-code', vendor: 'claude', state: 'idle', caps: { automation: { ...cap, tools: true, cost: true, model: true } } },
-      { name: 'codex', vendor: 'codex', state: 'idle', caps: { automation: { ...cap, tools: false, cost: false, model: false } } },
+      { name: 'claude-code', vendor: 'claude', state: 'idle', caps: { ...caps, permissionModes: [...caps.permissionModes], automation: { ...cap, tools: true, cost: true, model: true } } },
+      { name: 'codex', vendor: 'codex', state: 'idle', caps: { ...caps, permissionModes: ['default'], joinRunningTurn: false, automation: { ...cap, tools: false, cost: false, model: false } } },
     ],
     ...extra,
   }

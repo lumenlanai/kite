@@ -75,8 +75,15 @@ export interface BotOptions {
   events: BotEventName[]
   /** 账号时区（IANA 名）；空 = 还没设过。 */
   timezone: string
-  /** 服务端说明没能读全的部分（有内容就是部分选项没读到）；原样透传，缺省 = 都读到了。 */
-  unavailable?: unknown
+  /** 这次没读到的部分；缺省或空 = 都读到了。 */
+  unavailable?: BotOptionsPart[]
+}
+/** 选项里可能没读到的部分（服务端给的串数组，只认这三个）。 */
+export type BotOptionsPart = 'timezone' | 'groups' | 'services'
+const OPTION_PARTS: readonly BotOptionsPart[] = ['timezone', 'groups', 'services']
+/** 只收字符串数组里认得的值，其它一概忽略。 */
+function optionParts(v: unknown): BotOptionsPart[] {
+  return Array.isArray(v) ? OPTION_PARTS.filter((part) => v.includes(part)) : []
 }
 export interface BotRunsPage {
   runs: BotRunView[]
@@ -120,7 +127,7 @@ function normalizeOptions(w: BotOptionsWire): BotOptions {
     services: (w.services ?? []).map((x) => ({ id: x.id, name: x.displayName || x.name })),
     events: w.events ?? [],
     timezone: w.timezone ?? '',
-    ...(w.unavailable === undefined ? {} : { unavailable: w.unavailable }),
+    unavailable: optionParts(w.unavailable),
   }
 }
 

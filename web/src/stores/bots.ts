@@ -15,13 +15,6 @@ import type { BotEvent, BotRunView, BotView } from '../wire/events'
 
 const RUNS_PAGE = 12
 
-/** 服务端回的 unavailable 有内容（非空数组 / 非空对象 / 非空串）才算部分没读到。 */
-function hasUnavailable(v: unknown): boolean {
-  if (Array.isArray(v)) return v.length > 0
-  if (v && typeof v === 'object') return Object.keys(v).length > 0
-  return typeof v === 'string' ? v !== '' : v === true
-}
-
 /** 新的在前：先看创建时间，同一时刻按运行号。 */
 const newer = (a: BotRunView, b: BotRunView) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.runId.localeCompare(a.runId)
 
@@ -106,7 +99,7 @@ export const useBotsStore = defineStore('bots', () => {
       // 账号还没有时区：静默上报浏览器时区（服务端只在未设置时生效）。
       if (!next.timezone) void botsApi.setTimezone(clientTimeZone()).catch(() => undefined)
       // 读到了、但服务端说有一部分没读全：同样提醒一句。
-      if (hasUnavailable(next.unavailable)) toast(t('automations.optionsFailed'), 6000, 'warn')
+      if (next.unavailable?.length) toast(t('automations.optionsFailed'), 6000, 'warn')
     } catch {
       // 选项读不到：保留上一次读到的结果；电脑与智能体取实时机群，弹框里的下拉不受影响。提醒用浮层，不占位。
       toast(t('automations.optionsFailed'), 6000, 'warn')
