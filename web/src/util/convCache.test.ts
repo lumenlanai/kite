@@ -83,6 +83,7 @@ describe('convCache', () => {
 
     // 还原默认后端、装一个全局 indexedDB 桩：读缓存时以当前库名打开 1 次，且不再去删旧库。
     setConvCacheBackendForTest(null)
+    setConvCacheAccount('u1')
     const opened: unknown[][] = []
     let deleted = 0
     vi.stubGlobal('indexedDB', {

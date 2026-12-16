@@ -15,6 +15,7 @@ import { kite } from '../api/ws'
 import { PAGE_ID } from '../api/pageIdentity'
 import { useOverlayHost } from '../composables/useOverlayHost'
 import type { FileEntry, FileTreeDelta } from '../wire/events'
+import { treeCache, cachePut } from '../util/fileTreeCache'
 import { naturalCompare } from '../util/naturalCompare'
 import { fileTree, fileTreeUnwatch, fileOp, uploadFileToWorkspace, downloadFileFromWorkspace } from '../api/files'
 import FolderIcon from './icons/FolderIcon.vue'
@@ -185,13 +186,6 @@ function join(base: string, name: string): string {
 // ── 目录列表：缓存 + 版本 + 增量 ──
 // 打开目录先显示缓存里的那份（不转圈），再请求；这台电脑声明支持增量时请求带上次的版本与订阅编号，
 // 没变就保留缓存，变了由增量（file.tree.delta）原位更新。请求代次递增，回来时目录已经换了的结果直接丢弃。
-const TREE_CACHE_MAX = 64
-const treeCache = new Map<string, { entries: FileEntry[]; version?: string }>()
-function cachePut(key: string, value: { entries: FileEntry[]; version?: string }) {
-  treeCache.delete(key)
-  treeCache.set(key, value)
-  while (treeCache.size > TREE_CACHE_MAX) treeCache.delete(treeCache.keys().next().value as string)
-}
 const treeKey = (machineId = props.machineId, root = props.root, rel = relPath.value) => `${machineId}\0${root}\0${rel}`
 
 const fleet = useFleetStore()
