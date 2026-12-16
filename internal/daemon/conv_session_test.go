@@ -225,6 +225,46 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 	if puts.Load() != 5 || stream.bodyDone[ref.ID] != "blob_timeout" || !stream.prepareBodyRefs(&held) || held.Result.Ref != nil {
 		t.Fatalf("body after five 503s: puts=%d result=%q ref=%v", puts.Load(), stream.bodyDone[ref.ID], held.Result.Ref)
 	}
+	// A 429 only paces uploads: it waits for Retry-After and never times the
+	// body out. A refused body does not hold back the End queued behind it.
+	var throttled atomic.Int32
+	var open atomic.Bool
+	paced := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/body-bad"):
+			w.WriteHeader(http.StatusConflict)
+			_, _ = io.WriteString(w, `{"error":"session_mismatch"}`)
+		case open.Load():
+			w.WriteHeader(http.StatusOK)
+		default:
+			throttled.Add(1)
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+		}
+	}))
+	defer paced.Close()
+	link.http, link.httpBase = paced.Client(), paced.URL
+	idle := &convStream{link: link, session: "stream-paced", mode: convStreamStreaming, wake: make(chan struct{}, 1),
+		pending: map[int64]struct{}{}, bodyQueue: map[string]convproj.ConvBody{}, bodyDone: map[string]string{}}
+	idle.proj = convproj.New(convproj.Options{SessionID: idle.session, Vendor: convproj.VendorClaude, Ingest: idle.add})
+	idle.uploadBody(convproj.ConvBody{Ref: wire.ConvBodyRef{ID: "body-429", Bytes: 1}, Text: "x"})
+	for range convBodyAttempts + 1 {
+		idle.flush(time.Now())
+		if time.Until(idle.bodyRetryAt) < 500*time.Millisecond {
+			t.Fatalf("throttled body did not wait for Retry-After: %v", time.Until(idle.bodyRetryAt))
+		}
+		idle.bodyRetryAt = time.Time{}
+	}
+	if throttled.Load() != convBodyAttempts+1 || idle.bodyDone["body-429"] != "" {
+		t.Fatalf("429 counted as a failure: puts=%d result=%q", throttled.Load(), idle.bodyDone["body-429"])
+	}
+	open.Store(true)
+	idle.uploadBody(convproj.ConvBody{Ref: wire.ConvBodyRef{ID: "body-bad", Bytes: 1}, Text: "x"})
+	idle.end(100, wire.ConvRecordOutcome{}, true)
+	if !idle.flush(time.Now()) || idle.bodyDone["body-429"] != "ok" || idle.bodyDone["body-bad"] != "session_mismatch" ||
+		idle.inflight == nil || idle.inflight.End == nil {
+		t.Fatalf("a refused body held back the End: done=%v inflight=%+v", idle.bodyDone, idle.inflight)
+	}
 }
 
 func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {

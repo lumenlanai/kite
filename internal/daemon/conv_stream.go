@@ -393,16 +393,21 @@ func (s *convStream) flush(now time.Time) bool {
 		var rejected [][2]string
 		started := time.Now()
 		for n := 1; ; n++ {
-			s.mu.Unlock()
-			result, wait := s.link.uploadConvBlob(s.session, body)
-			s.mu.Lock()
+			// The hard limit is checked before a PUT: a body whose time is up is
+			// not sent again.
+			result, wait := "blob_timeout", time.Duration(0)
+			if try := s.bodyTry[body.Ref.ID]; try.first.IsZero() || time.Since(try.first) < convBodyRetryFor {
+				s.mu.Unlock()
+				result, wait = s.link.uploadConvBlob(s.session, body)
+				s.mu.Lock()
+			}
 			if result == "retry" {
 				try := s.bodyTry[body.Ref.ID]
 				if try.first.IsZero() {
-					try.first = now
+					try.first = time.Now()
 				}
 				try.n++
-				if try.n >= convBodyAttempts || time.Since(try.first) >= convBodyRetryFor {
+				if try.n >= convBodyAttempts {
 					result = "blob_timeout"
 				} else {
 					if s.bodyTry == nil {
@@ -412,7 +417,9 @@ func (s *convStream) flush(now time.Time) bool {
 				}
 			}
 			switch result {
-			case "retry":
+			case "retry", "throttled":
+				// Throttling only waits for the relay's Retry-After and is not
+				// counted as a failed attempt.
 				s.bodyRetryAt = time.Now().Add(max(time.Second, wait))
 			default:
 				delete(s.bodyQueue, body.Ref.ID)
@@ -425,7 +432,7 @@ func (s *convStream) flush(now time.Time) bool {
 					rejected = append(rejected, [2]string{body.Ref.ID, result})
 				}
 			}
-			if result == "retry" || s.mode != mode || n >= convBodyDrain || time.Since(started) >= convBodyDrainFor {
+			if result == "retry" || result == "throttled" || s.mode != mode || n >= convBodyDrain || time.Since(started) >= convBodyDrainFor {
 				break
 			}
 			if body = s.nextBodyLocked(time.Now()); body.Ref.ID == "" {
@@ -433,20 +440,22 @@ func (s *convStream) flush(now time.Time) bool {
 			}
 		}
 		s.publishDiagLocked()
-		more := len(s.bodyQueue) > 0 && s.bodyRetryAt.IsZero()
-		if s.mode != mode || len(rejected) > 0 {
+		if len(s.bodyQueue) > 0 && s.bodyRetryAt.IsZero() {
+			defer s.signal()
+		}
+		if len(rejected) > 0 {
+			// The projection may call back into the uploader, so it is told
+			// unlocked; the items that can already go are still batched below.
 			s.mu.Unlock()
 			for _, r := range rejected {
 				s.logReject(r[1])
 				s.proj.RejectBody(r[0])
 			}
-			if more {
-				s.signal()
-			}
-			return true
+			s.mu.Lock()
 		}
-		if more {
-			defer s.signal()
+		if s.mode != mode {
+			s.mu.Unlock()
+			return true
 		}
 	}
 	if s.sealing || s.parent != "" || now.Before(s.retryAt) ||
@@ -1033,9 +1042,16 @@ func (l *RelayLink) uploadConvBlob(session string, body convproj.ConvBody) (stri
 	case http.StatusOK:
 		return "ok", 0
 	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
-		retry, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
-		return "retry", time.Duration(retry) * time.Second
+		// 429, and 503 with Retry-After, pace the uploads; any other 503 failed.
+		retry, err := strconv.Atoi(resp.Header.Get("Retry-After"))
+		if resp.StatusCode == http.StatusTooManyRequests || err == nil {
+			return "throttled", time.Duration(max(retry, 0)) * time.Second
+		}
+		return "retry", 0
 	default:
+		if resp.StatusCode >= http.StatusInternalServerError {
+			return "retry", 0
+		}
 		var failure struct {
 			Error string `json:"error"`
 		}
