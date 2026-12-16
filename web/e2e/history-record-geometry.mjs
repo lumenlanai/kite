@@ -191,6 +191,11 @@ try {
       const shown = await measureHead()
       if (scene === 'two') check((await toast.first().getByTestId('toast-action').textContent()) === '查看', `@${width}：两项浮层应带「查看」`)
       if (scene === 'one') check(await toast.first().getByTestId('toast-action').count() === 0, `@${width}：单项浮层不带按钮`)
+      if (scene !== 'detached') {
+        // 浮层贴在页面顶部（顶栏之上），按提醒级显示；它不在文档流里，下面「前后不变」的断言照常量页头与对话流。
+        const box = await toast.first().evaluate((e) => ({ t: e.getBoundingClientRect().top, warn: e.classList.contains('warn'), position: getComputedStyle(e.closest('.toast-host')).position }))
+        check(box.t <= 16 && box.warn && box.position === 'fixed', `${scene}@${width}：没生效浮层应贴在页面顶部、按提醒级显示 ${JSON.stringify(box)}`)
+      }
       if (scene === 'detached') await tab.waitForSelector(chip, { state: 'detached', timeout: 10_000 })
       else await toast.first().waitFor({ state: 'detached', timeout: 15_000 })
       const gone = await measureHead()

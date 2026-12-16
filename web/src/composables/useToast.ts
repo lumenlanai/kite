@@ -13,7 +13,7 @@ export interface ToastAction {
 export interface ToastItem {
   id: number
   message: string
-  kind: 'info' | 'success' | 'error'
+  kind: 'info' | 'success' | 'warn' | 'error'
   /** 带一个动作按钮（如「撤销」）：点了执行并收起这条提示。 */
   action?: ToastAction
 }
