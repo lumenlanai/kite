@@ -27,7 +27,7 @@ workflow_dispatch（例：`gh workflow run ci.yml --ref tmp/x -f base=release/v1
 
 ## Go 测试分片
 
-三个 Go 分片按 `scripts/ci_go_timings.json` 的实测耗时做 LPT 均衡：整包一路，`split` 里的大包（relay、
+四个 Go 分片按 `scripts/ci_go_timings.json` 的实测耗时做 LPT 均衡：整包一路，`split` 里的大包（relay、
 daemon）按顶层用例各成一路，片内各路并发运行。没登记的包或用例按默认耗时放进最轻的片。分片日志末尾
 的「Go timings」分组记着本轮每个单元的耗时；耗时表过时了，取一轮全量三个分片的日志重新生成：
 

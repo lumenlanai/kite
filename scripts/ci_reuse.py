@@ -15,7 +15,7 @@ from urllib.request import Request, urlopen
 
 
 KEYS = {
-    "go-tests": tuple(f"Go with MySQL and Redis (shard {i})" for i in (1, 2, 3)),
+    "go-tests": tuple(f"Go with MySQL and Redis (shard {i})" for i in (1, 2, 3, 4)),
     "static": ("Go lint and deadcode",),
     "macos": ("Daemon on macOS ARM64",),
     "windows-build": ("Windows cross-build (amd64)", "Windows cross-build (arm64)"),
@@ -255,7 +255,7 @@ def plan(env, api, changes=git_changes, table=None):
     reused = {}
     outputs = {"tree": tree, "ctx": ctx, "exact": str(exact).lower(), "reused": reused,
                "off": off, "run_attempt": env["GITHUB_RUN_ATTEMPT"],
-               "go_shards": "[1]" if only else "[1, 2, 3]"}
+               "go_shards": "[1]" if only else "[1, 2, 3, 4]"}
     for key in KEYS:
         if key in off:
             decision, reason = "off", "only" if only else "path-gate"

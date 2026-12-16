@@ -33,6 +33,7 @@ JOBS = {
         {"completed_at":"2026-12-15T16:54:46Z","conclusion":"success","id":152716016513,"name":"Go with MySQL and Redis (shard 2)"},
         {"completed_at":"2026-12-15T16:48:54Z","conclusion":"success","id":152716016520,"name":"Go lint and deadcode"},
         {"completed_at":"2026-12-15T16:47:19Z","conclusion":"success","id":152716016650,"name":"Go with MySQL and Redis (shard 1)"},
+        {"completed_at":"2026-12-15T16:47:20Z","conclusion":"success","id":152716016651,"name":"Go with MySQL and Redis (shard 4)"},
     ],
     49669383962: [
         {"completed_at":"2026-12-15T23:04:50Z","conclusion":"success","id":152995742940,"name":"Go lint and deadcode"},
@@ -42,6 +43,7 @@ JOBS = {
         {"completed_at":"2026-12-15T23:16:36Z","conclusion":"success","id":152996643320,"name":"Go with MySQL and Redis (shard 1)"},
         {"completed_at":"2026-12-15T23:20:21Z","conclusion":"success","id":152996643381,"name":"Go with MySQL and Redis (shard 3)"},
         {"completed_at":"2026-12-15T23:22:30Z","conclusion":"success","id":152996643532,"name":"Go with MySQL and Redis (shard 2)"},
+        {"completed_at":"2026-12-15T23:22:31Z","conclusion":"success","id":152996643533,"name":"Go with MySQL and Redis (shard 4)"},
     ],
 }
 EXPECTED = {
@@ -260,7 +262,7 @@ class CIReuseTest(unittest.TestCase):
         later = Fixture(MAIN_RUN, PR_RUN, TAG_RUN)
         later.status(PR_RUN, shard, "failure")
         self.assertEqual(make_plan(later)[0]["reused"]["go-tests"], {
-            "run": 49671526266, "jobs": [152996643320, 152996643532, 152996643381], "ctx": "push",
+            "run": 49671526266, "jobs": [152996643320, 152996643532, 152996643381, 152996643533], "ctx": "push",
         })
 
     def test_only_runs_one_job_without_reuse_and_never_proves_full(self):
@@ -280,7 +282,7 @@ class CIReuseTest(unittest.TestCase):
                 outputs["reused"], outputs["off"] = json.dumps(outputs["reused"]), json.dumps(outputs["off"])
                 self.assertEqual(ci_reuse.verdict(needs, outputs, "only"), ([], False))
         outputs, _ = make_plan(api, GITHUB_EVENT_NAME="workflow_dispatch", ONLY="")
-        self.assertEqual((outputs["ctx"], outputs["go_shards"]), ("dispatch", "[1, 2, 3]"))
+        self.assertEqual((outputs["ctx"], outputs["go_shards"]), ("dispatch", "[1, 2, 3, 4]"))
 
     def test_only_rejects_malformed_targets(self):
         for raw in ("go:internal/relay:^TestFoo$", "go:./internal/relay", "go:./../x:Foo",
