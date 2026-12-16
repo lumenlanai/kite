@@ -7,14 +7,15 @@
 //
 // 深链（读一次就从地址栏抹掉，刷新不重复触发）：
 //   ?plugin=<编号> 选中（旧 ?mcp=<服务编号> 等价）；再带 &focus=egress 直接打开该服务的编辑并定位到「从哪里访问」；
-//   ?add=find|url|own（&category=ops，&confirm=official|third_party）打开添加；?own=service|guide 直接到接入表单；
+//   ?add=find（&category=ops|work）回到「全部插件」并滚到「可添加」区、选好分类；?add=url 打开从地址安装；
+//   &confirm=official|third_party 直接到安装确认；?add=own 回到「全部插件」；?own=service|guide 直接到接入表单；
 //   ?open=edit|signin|upgrade|uninstall|runOn 对选中项打开对应视图。开发示例另有 ?plugins=empty 看空态。
 import { computed, onMounted, ref, watch, type InjectionKey, type Ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { dismissToast, toast, useToasts } from '../../composables/useToast'
 import { lt } from '../../util/opsFormat'
 import type { OpsPolicy } from '../../wire/events'
-import { pluginsApi, type PluginView } from '../../api/plugins'
+import { pluginsApi, type PluginListing, type PluginView } from '../../api/plugins'
 import type { AddCategory, AddTab } from './PluginAddFlow.vue'
 import type { ConfirmKind } from './PluginConfirmPane.vue'
 import type { PluginAct } from './PluginDetail.vue'
@@ -25,7 +26,7 @@ export const pluginPageFootSlot: InjectionKey<Ref<HTMLElement | null>> = Symbol(
 
 export type HubView =
   | { v: 'detail' }
-  | { v: 'add'; tab: AddTab; category: AddCategory; confirm?: 'official' | 'third_party' }
+  | { v: 'add'; tab: AddTab; confirm?: 'official' | 'third_party'; listing?: PluginListing; bare?: boolean }
   | { v: 'service'; id?: string; focus?: 'egress' }
   | { v: 'guide'; id?: string }
   | { v: 'signin'; id: string }
@@ -71,6 +72,11 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
   const placed = ref<Record<string, HubGroup>>({})
   const placeOf = (x: PluginView) => placed.value[x.installId] ?? groupOf(x)
   const groups = computed(() => HUB_GROUPS.map((g) => ({ key: g, items: matched.value.filter((x) => placeOf(x) === g) })).filter((g) => g.items.length))
+  /** 左栏导航不受搜索影响（搜索框在主区，同时筛「已添加」与「可添加」）。 */
+  const railGroups = computed(() => HUB_GROUPS.map((g) => ({ key: g, items: (list.value ?? []).filter((x) => placeOf(x) === g) })).filter((g) => g.items.length))
+  /** 「可添加」区的分类与「滚到可添加」的信号（深链 ?add=find 与运维页「添加服务」用）。 */
+  const findCat = ref<AddCategory>('all')
+  const findFocus = ref(0)
   const needCount = computed(() => (list.value ?? []).filter((x) => groupOf(x) === 'need').length)
 
   // ── 浮层提示：一次只留一条 ──
@@ -195,7 +201,15 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
     else if (own === 'service' || own === 'guide') show({ v: own })
     else if (add === 'find' || add === 'url' || add === 'own') {
       const c = q1('confirm')
-      show({ v: 'add', tab: add, category: q1('category') === 'ops' ? 'ops' : 'all', confirm: c === 'official' || c === 'third_party' ? c : undefined })
+      const cat = q1('category')
+      findCat.value = cat === 'ops' || cat === 'work' ? cat : 'all'
+      if (c === 'official' || c === 'third_party') show({ v: 'add', tab: 'url', confirm: c, bare: true })
+      else if (add === 'url') show({ v: 'add', tab: 'url', bare: true })
+      else {
+        selId.value = ''
+        show({ v: 'detail' })
+        if (add === 'find') findFocus.value++
+      }
     } else if (sel.value && ['edit', 'signin', 'upgrade', 'uninstall', 'runOn'].includes(open)) void act(open === 'runOn' ? 'changeRunOn' : (open as PluginAct))
     const rest = { ...route.query }
     for (const k of DEEP) delete rest[k]
@@ -212,6 +226,6 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
 
   return {
     list, failed, selId, sel, byId, view, viewKey, mainOpen, show, back, pick, narrowBack,
-    query, matched, groups, needCount, say, load, act, setPolicy, onSaved, onConfirmed, onSignedIn, mount,
+    query, matched, groups, railGroups, findCat, findFocus, needCount, say, load, act, setPolicy, onSaved, onConfirmed, onSignedIn, mount,
   }
 }

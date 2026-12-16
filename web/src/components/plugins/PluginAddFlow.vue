@@ -1,8 +1,8 @@
 <script setup lang="ts">
-// 添加插件：设置 · 插件页签右栏里的一个视图，不另开弹框（设置本身已经是一层）。
-// 第一步三个页签：发现 / 从地址安装 / 自己接入；选中一个插件后右栏换成安装确认，标题行「‹ 返回」回上一步。
-// 「自己接入」的两张卡把右栏换成服务表单 / 说明表单（由页签外壳切换），同样不叠层。
-// 主操作（读取 / 安装）放进设置弹框底栏，一行只有一个主按钮。
+// 添加插件的流程视图：从地址安装（读取 → 安装确认），或官方目录里选中的一条直接到安装确认。
+// 官方目录已并进插件页「全部插件」（已添加在上、可添加在下，PluginsOverview.vue），这里不再有「发现」页签。
+// 整页外壳用 bare（不显示页签）；设置页签外壳（对照用，K-FE 删）仍显示「从地址安装 / 自己接入」两个页签。
+// 主操作（读取 / 安装）放进底部动作栏，一行只有一个主按钮；标题行「‹ 返回」回上一步。
 import { computed, onMounted, ref } from 'vue'
 import { lt } from '../../util/opsFormat'
 import type { OpsPolicy } from '../../wire/events'
@@ -14,20 +14,17 @@ import PluginPaneHead from './PluginPaneHead.vue'
 import PluginRunPicker from './PluginRunPicker.vue'
 import { pt } from './pluginText'
 
-export type AddTab = 'find' | 'url' | 'own'
+export type AddTab = 'url' | 'own'
 export type AddCategory = 'all' | 'ops' | 'work'
-const props = defineProps<{ tab?: AddTab; category?: AddCategory; confirm?: 'official' | 'third_party' }>()
+const props = defineProps<{ tab?: AddTab; confirm?: 'official' | 'third_party'; listing?: PluginListing; bare?: boolean }>()
 const emit = defineEmits<{ back: []; installed: [id: string, name: string]; own: [what: 'service' | 'guide'] }>()
 
-const tab = ref<AddTab>(props.tab ?? 'find')
+const tab = ref<AddTab>(props.tab ?? 'url')
 const step = ref<'pick' | 'confirm'>('pick')
-const cat = ref<AddCategory>(props.category ?? 'all')
-const query = ref('')
 const url = ref('')
 const urlBad = ref(false)
 const busy = ref(false)
 const failed = ref('')
-const catalog = ref<PluginListing[]>([])
 const machines = ref<PluginMachine[]>([])
 const preview = ref<PluginInstallPreview | null>(null)
 const runKind = ref<'cloud' | 'machine'>('cloud')
@@ -35,27 +32,20 @@ const machine = ref('')
 const policy = ref<OpsPolicy | null>(null)
 
 onMounted(async () => {
-  ;[catalog.value, machines.value] = await Promise.all([pluginsApi.catalog(), pluginsApi.machines()])
+  machines.value = await pluginsApi.machines()
   if (props.confirm) await openConfirm(props.confirm)
 })
 
 const tabs = computed(() => [
-  { key: 'find', label: pt('plugins.add.tab.find') },
   { key: 'url', label: pt('plugins.add.tab.url') },
   { key: 'own', label: pt('plugins.add.tab.own') },
 ])
-const cats: AddCategory[] = ['all', 'ops', 'work']
-const catCount = (c: AddCategory) => catalog.value.filter((x) => c === 'all' || x.category === c).length
-const shown = computed(() => {
-  const q = query.value.trim().toLowerCase()
-  return catalog.value.filter((x) => (cat.value === 'all' || x.category === cat.value) && (!q || `${lt(x.name)} ${lt(x.description)}`.toLowerCase().includes(q)))
-})
 
 async function openConfirm(which: 'official' | 'third_party') {
   busy.value = true
   failed.value = ''
   try {
-    const pv = await pluginsApi.preview(which)
+    const pv = await pluginsApi.preview(which, which === 'official' ? props.listing : undefined)
     preview.value = pv
     runKind.value = pv.runOptions[0]
     machine.value = machines.value.find((m) => m.online)?.name ?? ''
@@ -75,7 +65,7 @@ function back() {
   if (step.value === 'confirm' && !props.confirm) { step.value = 'pick'; preview.value = null; return }
   emit('back')
 }
-const title = computed(() => (step.value === 'confirm' && preview.value ? pt('plugins.add.installTitle', { name: lt(preview.value.name) }) : pt('plugins.add.title')))
+const title = computed(() => (step.value === 'confirm' && preview.value ? pt('plugins.add.installTitle', { name: lt(preview.value.name) }) : props.bare ? pt('plugins.add.tab.url') : pt('plugins.add.title')))
 
 async function install() {
   if (!preview.value || !policy.value || busy.value) return
@@ -97,32 +87,10 @@ async function install() {
 
   <div class="paf" data-testid="plugin-add" :data-step="step">
     <template v-if="step === 'pick'">
-      <WbTabs class="paf-tabs" :items="tabs" :model-value="tab" @update:model-value="(k) => (tab = k as AddTab)" />
-
-      <!-- 发现 -->
-      <div v-if="tab === 'find'" class="paf-pane" data-testid="plugin-add-find">
-        <div class="paf-bar">
-          <label class="paf-search"><span class="wb-ico" style="--src: url(/icons/wb/search.svg)" aria-hidden="true"></span><input v-model="query" type="search" :placeholder="pt('plugins.add.search')" :aria-label="pt('plugins.add.search')" /></label>
-          <div class="paf-chips" role="group" :aria-label="pt('plugins.add.catLabel')">
-            <button v-for="c in cats" :key="c" type="button" class="paf-chip" :aria-pressed="cat === c" :data-testid="`plugin-add-cat-${c}`" @click="cat = c">{{ pt(`plugins.add.cat.${c}`) }} {{ catCount(c) }}</button>
-          </div>
-        </div>
-        <div class="paf-grid">
-          <button
-            v-for="x in shown" :key="x.name.en" type="button" class="paf-cat" :disabled="x.installed || busy" data-testid="plugin-add-item"
-            @click="openConfirm('official')"
-          >
-            <span class="paf-cat-h"><span class="paf-ico" style="--src: url(/icons/wb/plugin.svg)" aria-hidden="true"></span><b>{{ lt(x.name) }}</b>
-              <span class="wb-tag" :class="x.installed ? '' : 'ok'">{{ x.installed ? pt('plugins.add.installed') : pt(`plugins.source.${x.source}`) }}</span></span>
-            <span class="paf-cat-d">{{ lt(x.description) }}</span>
-            <small>{{ pt('plugins.version', { v: x.version }) }}</small>
-          </button>
-          <p v-if="!shown.length" class="paf-none">{{ pt('plugins.add.noMatch') }}</p>
-        </div>
-      </div>
+      <WbTabs v-if="!bare" class="paf-tabs" :items="tabs" :model-value="tab" @update:model-value="(k) => (tab = k as AddTab)" />
 
       <!-- 从地址安装 -->
-      <div v-else-if="tab === 'url'" class="paf-pane" data-testid="plugin-add-url">
+      <div v-if="tab === 'url'" class="paf-pane" data-testid="plugin-add-url">
         <label class="paf-field">
           <span class="paf-label">{{ pt('plugins.add.url.label') }}</span>
           <input v-model="url" class="paf-input" :class="{ bad: urlBad }" type="url" placeholder="https://" :aria-invalid="urlBad" @keydown.enter="readUrl" @input="urlBad = false" />
@@ -185,26 +153,7 @@ async function install() {
 .paf { padding: 12px 18px 20px; }
 .paf-tabs { margin-bottom: 14px; }
 .paf-pane { display: flex; flex-direction: column; gap: 12px; }
-.paf-bar { display: flex; align-items: center; gap: 10px 12px; flex-wrap: wrap; }
-.paf-search { flex: 1 1 220px; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink-faint); box-sizing: border-box; }
-.paf-search:focus-within { border-color: var(--azure); box-shadow: 0 0 0 3px color-mix(in srgb, var(--azure) 18%, transparent); }
-.paf-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; font: inherit; font-size: 13px; color: var(--ink); }
-/* 筛选胶囊：与设置 · 守则的场景筛选同一种（.sr-chip） */
-.paf-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.paf-chip { padding: 3px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--paper); color: var(--ink-2); font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer; font-variant-numeric: tabular-nums; }
-.paf-chip:hover { border-color: var(--azure-soft); }
-.paf-chip[aria-pressed='true'] { border-color: var(--azure); background: var(--azure-wash); color: var(--azure-ink); }
-.paf-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
-.paf-cat { display: flex; flex-direction: column; gap: 6px; text-align: left; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); font: inherit; color: var(--ink); cursor: pointer; transition: border-color .15s ease, background-color .15s ease; }
-.paf-cat:hover:not(:disabled) { border-color: var(--azure-soft); background: var(--azure-wash); }
-.paf-cat:disabled { cursor: default; }
-.paf-cat:disabled b, .paf-cat:disabled .paf-cat-d { color: var(--ink-2); }
-.paf-cat-h { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.paf-cat-h b { flex: 1; min-width: 0; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.paf-ico, .paf-big-ico, .paf-src-ico { display: inline-block; flex: none; width: 16px; height: 16px; background: var(--azure); -webkit-mask: var(--src) center/contain no-repeat; mask: var(--src) center/contain no-repeat; }
-.paf-cat-d { font-size: 12.5px; color: var(--ink-2); line-height: 1.5; }
-.paf-cat small { font-size: 11.5px; color: var(--ink-faint); }
-.paf-none { grid-column: 1 / -1; margin: 24px 0; text-align: center; color: var(--ink-faint); font-size: 13px; }
+.paf-big-ico, .paf-src-ico { display: inline-block; flex: none; width: 16px; height: 16px; background: var(--azure); -webkit-mask: var(--src) center/contain no-repeat; mask: var(--src) center/contain no-repeat; }
 .paf-field { display: grid; gap: 6px; max-width: 560px; }
 .paf-label { font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
 .paf-input { width: 100%; box-sizing: border-box; padding: 8px 12px; font: inherit; font-size: 13.5px; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 8px; outline: none; }

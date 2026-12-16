@@ -61,14 +61,26 @@ export interface PluginView {
   recent?: LocalText
 }
 
-/** 发现页的一条（官方目录）。 */
+/** 官方目录的一条：插件页「可添加」区的一行。已添加的带 installId，点它直接进详情。 */
 export interface PluginListing {
+  /** 目录里的名字（inspect 时原样传回）。 */
+  id: string
   name: LocalText
   description: LocalText
   category: 'ops' | 'work'
   source: 'official' | 'builtin'
-  installed: boolean
+  installId?: string
   version: string
+}
+/** 目录的一页：搜索与分类在服务端做，到底时用 nextCursor 取下一页。 */
+export interface PluginCatalogPage {
+  items: PluginListing[]
+  nextCursor?: string
+}
+export interface PluginCatalogQuery {
+  q?: string
+  category?: 'all' | 'ops' | 'work'
+  cursor?: string
 }
 
 /** 安装前读到的东西（官方目录或第三方地址）：确认页照着它写。 */
@@ -124,12 +136,12 @@ export const pluginsApi = {
     if (mocked()) return (await mock()).list()
     return unavailable()
   },
-  async catalog(): Promise<PluginListing[]> {
-    if (mocked()) return (await mock()).catalog()
+  async catalog(q: PluginCatalogQuery = {}): Promise<PluginCatalogPage> {
+    if (mocked()) return (await mock()).catalog(q)
     return unavailable()
   },
-  async preview(which: 'official' | 'third_party'): Promise<PluginInstallPreview> {
-    if (mocked()) return (await mock()).preview(which)
+  async preview(which: 'official' | 'third_party', listing?: PluginListing): Promise<PluginInstallPreview> {
+    if (mocked()) return (await mock()).preview(which, listing)
     return unavailable()
   },
   async upgradeDiff(id: string): Promise<PluginDiffLine[]> {

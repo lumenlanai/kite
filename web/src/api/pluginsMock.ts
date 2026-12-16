@@ -2,7 +2,7 @@
 // 一屏覆盖全部状态：官方正常（带卡片）、有新版本、已撤回、第三方已停用、自建服务正常 / 需要登录 / 读不到工具、自建说明。
 // ?plugins=empty 看空态。
 import type { OpsPolicy, OpsToolView } from '../wire/events'
-import type { PluginAbilityRef, PluginDiffLine, PluginGuideInput, PluginInstallPreview, PluginListing, PluginMachine, PluginRunOn, PluginServiceInput, PluginView } from './plugins'
+import type { PluginAbilityRef, PluginCatalogPage, PluginCatalogQuery, PluginDiffLine, PluginGuideInput, PluginInstallPreview, PluginListing, PluginMachine, PluginRunOn, PluginServiceInput, PluginView } from './plugins'
 
 const wait = (ms = 160) => new Promise((r) => setTimeout(r, ms))
 const policy = (p: Partial<OpsPolicy> = {}): OpsPolicy => ({ read: 'direct', write: 'direct', cost: 'ask', delete: 'ask', unrated: 'ask', ...p })
@@ -104,12 +104,25 @@ const seed = (): PluginView[] => [
   },
 ]
 
+const L = (id: string, zh: string, en: string, dzh: string, den: string, category: 'ops' | 'work', version: string, extra: Partial<PluginListing> = {}): PluginListing =>
+  ({ id, name: { zh, en }, description: { zh: dzh, en: den }, category, source: 'official', version, ...extra })
 const catalogSeed = (): PluginListing[] => [
-  { name: { zh: 'Cloudflare', en: 'Cloudflare' }, description: { zh: '网站、域名解析与用量费用', en: 'Sites, DNS and usage costs' }, category: 'ops', source: 'official', installed: false, version: '1.0.0' },
-  { name: { zh: 'GitHub', en: 'GitHub' }, description: { zh: '仓库、议题与自托管执行器', en: 'Repos, issues and self-hosted runners' }, category: 'work', source: 'official', installed: false, version: '1.2.0' },
-  { name: { zh: 'Postmark', en: 'Postmark' }, description: { zh: '发信域名与发信账号', en: 'Sending domains and account' }, category: 'ops', source: 'official', installed: true, version: '1.1.0' },
-  { name: { zh: '信蜂', en: 'Xinfeng Mail' }, description: { zh: '邮件收发与发信域名', en: 'Mail and sending domains' }, category: 'work', source: 'builtin', installed: true, version: '2.0.1' },
-  { name: { zh: '守狸', en: 'Keytail' }, description: { zh: '密钥保管', en: 'Credential vault' }, category: 'work', source: 'builtin', installed: false, version: '1.3.0' },
+  L('cloudflare', 'Cloudflare', 'Cloudflare', '网站、域名解析与用量费用', 'Sites, DNS and usage costs', 'ops', '1.0.0'),
+  L('github', 'GitHub', 'GitHub', '仓库、议题与自托管执行器', 'Repos, issues and self-hosted runners', 'work', '1.2.0'),
+  L('postmark', 'Postmark', 'Postmark', '发信域名与发信账号', 'Sending domains and account', 'ops', '1.1.0', { installId: 'ad_postmark' }),
+  L('aliyun', '阿里云', 'Alibaba Cloud', '云服务器、网络与费用', 'Servers, networking and billing', 'ops', '1.1.0', { installId: 'ad_aliyun' }),
+  L('volcengine', '火山引擎', 'Volcengine', '云服务器与费用', 'Servers and billing', 'ops', '1.0.0', { installId: 'ad_volc' }),
+  L('robin', '知更', 'Robin', '计划、里程碑与判据', 'Plans, milestones and criteria', 'work', '1.4.0', { source: 'builtin', installId: 'ad_robin' }),
+  L('xinfeng', '信蜂', 'Xinfeng Mail', '邮件收发与发信域名', 'Mail and sending domains', 'work', '2.0.1', { source: 'builtin' }),
+  L('keytail', '守狸', 'Keytail', '密钥保管', 'Credential vault', 'work', '1.3.0', { source: 'builtin' }),
+  L('tencent', '腾讯云', 'Tencent Cloud', '云服务器、域名与费用', 'Servers, domains and billing', 'ops', '1.0.0'),
+  L('aws', 'AWS', 'AWS', '云服务器、存储与费用', 'Servers, storage and billing', 'ops', '1.0.1'),
+  L('sentry', 'Sentry', 'Sentry', '线上报错与告警', 'Production errors and alerts', 'ops', '1.0.0'),
+  L('feishu', '飞书', 'Feishu', '消息、日程与文档', 'Messages, calendar and docs', 'work', '1.1.0'),
+  L('notion', 'Notion', 'Notion', '页面与数据库', 'Pages and databases', 'work', '1.0.0'),
+  L('linear', 'Linear', 'Linear', '议题、迭代与项目', 'Issues, cycles and projects', 'work', '1.0.0'),
+  L('stripe', 'Stripe', 'Stripe', '收款、订阅与退款', 'Payments, subscriptions and refunds', 'ops', '1.0.0'),
+  L('vercel', 'Vercel', 'Vercel', '部署、域名与用量', 'Deployments, domains and usage', 'ops', '1.0.0'),
 ]
 
 const previews: Record<'official' | 'third_party', PluginInstallPreview> = {
@@ -166,8 +179,25 @@ function find(id: string): PluginView {
 
 export const mockPlugins = {
   async list() { await wait(); return all().map((x) => ({ ...x })) },
-  async catalog() { await wait(); return catalogSeed() },
-  async preview(which: 'official' | 'third_party') { await wait(260); return previews[which] },
+  /** 目录分页：示例每页 6 条（正式接口每页 20 条），好在示例数据里看到「到底取下一页」。?catalog=fail 看读不到，?catalog=slow 看读取中。 */
+  async catalog(q: PluginCatalogQuery = {}): Promise<PluginCatalogPage> {
+    const mode = new URLSearchParams(location.search).get('catalog')
+    await wait(mode === 'slow' ? 600_000 : q.cursor ? 700 : 260)
+    if (mode === 'fail') throw new Error('catalog unavailable')
+    const text = (q.q ?? '').trim().toLowerCase()
+    const installed = new Set(all().map((x) => x.installId))
+    const hit = catalogSeed()
+      .map((x) => ({ ...x, installId: x.installId && installed.has(x.installId) ? x.installId : installed.has(`ad_${x.id}`) ? `ad_${x.id}` : undefined }))
+      .filter((x) => (!q.category || q.category === 'all' || x.category === q.category) && (!text || `${x.id} ${x.name.zh} ${x.name.en} ${x.description.zh} ${x.description.en}`.toLowerCase().includes(text)))
+    const at = Number(q.cursor ?? 0) || 0
+    const items = hit.slice(at, at + 6)
+    return { items, nextCursor: at + 6 < hit.length ? String(at + 6) : undefined }
+  },
+  async preview(which: 'official' | 'third_party', listing?: PluginListing) {
+    await wait(260)
+    const pv = previews[which]
+    return listing ? { ...pv, name: listing.name, version: listing.version } : pv
+  },
   async upgradeDiff(_id: string) { await wait(); return diffSeed },
   async setState(id: string, state: 'active' | 'disabled') { await wait(); const p = find(id); p.state = state; return { ...p } },
   async upgrade(id: string) { await wait(); const p = find(id); p.version = p.availableVersion; p.availableVersion = undefined; return { ...p } },

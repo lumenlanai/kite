@@ -34,7 +34,7 @@ const emptyLines = computed(() => { const x = pt('plugins.empty'); const i = x.s
       <div class="sp-titlebar">
         <h3>{{ pt('plugins.nav') }}</h3>
         <!-- 次要按钮样式：主按钮留给右栏当前视图，任一时刻整页只有一个主按钮（空态时空态里那个是唯一的主按钮）。 -->
-        <button v-if="list?.length" type="button" class="wb-btn sp-add" :aria-pressed="view.v === 'add'" data-testid="plugins-add" @click="show({ v: 'add', tab: 'find', category: 'all' })"><span class="sp-plus" aria-hidden="true">+</span>{{ pt('plugins.add') }}</button>
+        <button v-if="list?.length" type="button" class="wb-btn sp-add" :aria-pressed="view.v === 'add'" data-testid="plugins-add" @click="show({ v: 'add', tab: 'url' })"><span class="sp-plus" aria-hidden="true">+</span>{{ pt('plugins.add') }}</button>
       </div>
       <p>{{ pt('plugins.intro') }}</p>
     </section>
@@ -49,7 +49,7 @@ const emptyLines = computed(() => { const x = pt('plugins.empty'); const i = x.s
     <div v-else-if="empty" class="sp-empty" data-testid="plugins-empty">
       <span class="sp-empty-ico" style="--src: url(/icons/wb/plugin.svg)" aria-hidden="true"></span>
       <p><span v-for="(l, i) in emptyLines" :key="i" class="sp-line">{{ l }}</span></p>
-      <button type="button" class="wb-btn primary" @click="show({ v: 'add', tab: 'find', category: 'all' })">{{ pt('plugins.add') }}</button>
+      <button type="button" class="wb-btn primary" @click="show({ v: 'add', tab: 'url' })">{{ pt('plugins.add') }}</button>
     </div>
 
     <div v-else class="sp-cols">
@@ -75,7 +75,7 @@ const emptyLines = computed(() => { const x = pt('plugins.empty'); const i = x.s
       <section class="sp-main" data-testid="plugins-main" :data-view="view.v">
         <button type="button" class="sp-narrow-back" @click="narrowBack"><span aria-hidden="true">‹</span>{{ pt('plugins.all') }}</button>
         <PluginAddFlow
-          v-if="view.v === 'add'" :key="`a${viewKey}`" :tab="view.tab" :category="view.category" :confirm="view.confirm"
+          v-if="view.v === 'add'" :key="`a${viewKey}`" :tab="view.tab" :confirm="view.confirm" :listing="view.listing"
           @back="back" @installed="(id, name) => onSaved(id, name, 'plugins.toast.installed')" @own="(w) => show({ v: w })"
         />
         <PluginServiceForm
