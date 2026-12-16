@@ -491,7 +491,7 @@ func convAnchorMatches(path, vendor string, cursor wire.ConvCursor) (bool, error
 	return json.Unmarshal(first.Data, &head) == nil && head.UUID == cursor.Anchor, nil
 }
 
-var errConvAnchorUnreadable = errors.New("原生记录暂时读不到")
+var errConvAnchorUnreadable = errors.New("native record temporarily unreadable")
 
 func (s *ptySession) conversationSnapshot(req wire.ConvSnapshotRequest) wire.ConvSnapshot {
 	if s.convProj == nil {
