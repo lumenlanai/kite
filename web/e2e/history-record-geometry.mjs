@@ -103,13 +103,13 @@ try {
     const sessionId = key.slice(4)
     const e = conv.entries[key]
     const seq = e.lastSeq + 1
-    // 记录视图只收自己请求的回包（按编号投递），门这里直接把一条带完整输出的 shell 条目放进记录条目。
-    Object.assign(e, {
-      rev: e.rev + 1, lastSeq: seq, items: [...e.items, {
+    // 记录视图只收自己请求的回包（按编号投递），门这里直接把一条带完整输出的 shell 条目放进记录条目（整条换新才会重算）。
+    conv.entries[key] = {
+      ...e, rev: e.rev + 1, lastSeq: seq, items: [...e.items, {
         id: 'geometry-shell', kind: 'user', seq, text: '! echo geometry',
         shell: { command: 'echo geometry', state: 'done', stdout: 'geometry', ref: { id, bytes: 8192 } },
       }],
-    })
+    }
     return sessionId
   }, blobId)
   const bodyPath = `/sessions/${encodeURIComponent(sessionId)}/conv-blobs/${blobId}`
