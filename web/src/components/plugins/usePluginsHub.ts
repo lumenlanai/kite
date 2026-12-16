@@ -1,14 +1,15 @@
-// 插件页的状态与操作（D-PLUG v4 §6）：列表、选中项、右侧视图、深链与各项操作只写在这一处。
+// 插件页的状态与操作（D-PLUG v4.3 §6）：列表、两个页签、选中项、主区视图、深链与各项操作只写在这一处。
 // 顶栏「插件」整页（views/PluginsView.vue）用它；设置弹框「插件」页签（settings/SettingsPlugins.vue）是给用户对照入口位置的另一个外壳，
 // 用户定了入口后删掉没选中的那个外壳，本文件不动。
 //
-// 右侧只有一种做法：详情，或换成某个流程（添加 / 安装确认 / 接入服务 / 写说明 / 登录 / 卸载与更新确认）；
-// 流程的标题行带「‹ 返回」，返回一律回到详情；不开任何弹框，提示一律浮层（useToast），出现前后任何行、卡片的位置与高度不变。
+// 主区只有一列（v4.3 去掉了插件页自己的左栏）：列表页（「全部 | 已下载」两个页签），或某一项的详情，或某个流程
+// （添加 / 安装确认 / 接入服务 / 写说明 / 登录 / 卸载与更新确认）。详情顶上是面包屑「插件 / 名称」，点「插件」回到进来前的页签；
+// 流程的标题行带「‹ 返回」；不开任何弹框，提示一律浮层（useToast），出现前后任何行、卡片的位置与高度不变。
 //
 // 深链（读一次就从地址栏抹掉，刷新不重复触发）：
 //   ?plugin=<编号> 选中（旧 ?mcp=<服务编号> 等价）；再带 &focus=egress 直接打开该服务的编辑并定位到「从哪里访问」；
-//   ?add=find（&category=ops|work）回到「全部插件」并滚到「可添加」区、选好分类；?add=url 打开从地址安装；
-//   &confirm=official|third_party 直接到安装确认；?add=own 回到「全部插件」；?own=service|guide 直接到接入表单；
+//   ?add=find（&category=ops|product|other）回到「全部」页签并滚到那一类；?tab=installed 打开「已下载」页签；?add=url 打开从地址安装；
+//   &confirm=official|third_party 直接到安装确认；?add=own 回到列表页；?own=service|guide 直接到接入表单；
 //   ?open=edit|signin|upgrade|uninstall|runOn 对选中项打开对应视图。开发示例另有 ?plugins=empty 看空态。
 import { computed, onMounted, ref, watch, type InjectionKey, type Ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -32,28 +33,33 @@ export type HubView =
   | { v: 'signin'; id: string }
   | { v: 'confirm'; kind: ConfirmKind; id: string }
 
-/** 左栏分组：需要你处理的在最上，停用的沉底。一项只进一组。 */
-export type HubGroup = 'need' | 'packages' | 'custom' | 'off'
-export const HUB_GROUPS: HubGroup[] = ['need', 'packages', 'custom', 'off']
+/** 「已下载」页签的分节：需要你处理的单列一节在最上，其余按形态分节。一项只进一节；停用的留在自己那一节、排在节末。 */
+export type HubGroup = 'need' | 'package' | 'custom_tools' | 'custom_guide'
+export const HUB_GROUPS: HubGroup[] = ['need', 'package', 'custom_tools', 'custom_guide']
 export function groupOf(x: PluginView): HubGroup {
-  if (x.state === 'disabled') return 'off'
-  const s = pluginStatus(x)
-  if (s.cls === 'bad' || s.cls === 'warn') return 'need'
-  return x.kind === 'package' ? 'packages' : 'custom'
+  if (x.state !== 'disabled') {
+    const s = pluginStatus(x)
+    if (s.cls === 'bad' || s.cls === 'warn') return 'need'
+  }
+  return x.kind
 }
+/** 列表页的两个页签：全部（官方目录，已下载的也列在里面）/ 已下载（本人已有的插件包、自建服务、自建说明）。 */
+export type ListTab = 'all' | 'installed'
 
-export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: number } | 'error') => void; beforeLeave?: () => void } = {}) {
+export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: number } | 'error') => void; beforeLeave?: () => void; keepSelection?: boolean } = {}) {
   const route = useRoute()
   const router = useRouter()
 
   const list = ref<PluginView[] | null>(null)
   const failed = ref(false)
-  /** 选中的编号；空串 = 「全部插件」总览（整页外壳才有总览，设置页签外壳总是选第一项）。 */
+  /** 选中的编号；空串 = 列表页（整页外壳才有列表页，设置页签外壳总是选第一项）。 */
   const selId = ref('')
   const sel = computed(() => list.value?.find((x) => x.installId === selId.value) ?? null)
   const byId = (id?: string) => (id ? list.value?.find((x) => x.installId === id) : undefined)
 
   const view = ref<HubView>({ v: 'detail' })
+  /** 列表页当前页签；从详情或流程回来时回到它，搜索词也保留。 */
+  const tab = ref<ListTab>('all')
   const viewKey = ref(0)
   /** 窄宽度单栏时：右侧（详情或流程）是否盖住列表。 */
   const mainOpen = ref(false)
@@ -71,10 +77,11 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
   // 分组在读取列表时定下，之后启用 / 停用 / 登录等状态变化只改这一项自己的状态点与副行，不在两组之间跳、不挤动别的行；下次读取列表再归位。
   const placed = ref<Record<string, HubGroup>>({})
   const placeOf = (x: PluginView) => placed.value[x.installId] ?? groupOf(x)
-  const groups = computed(() => HUB_GROUPS.map((g) => ({ key: g, items: matched.value.filter((x) => placeOf(x) === g) })).filter((g) => g.items.length))
-  /** 左栏导航不受搜索影响（搜索框在主区，同时筛「已添加」与「可添加」）。 */
-  const railGroups = computed(() => HUB_GROUPS.map((g) => ({ key: g, items: (list.value ?? []).filter((x) => placeOf(x) === g) })).filter((g) => g.items.length))
-  /** 「可添加」区的分类与「滚到可添加」的信号（深链 ?add=find 与运维页「添加服务」用）。 */
+  const off = (x: PluginView) => (x.state === 'disabled' ? 1 : 0)
+  const groups = computed(() => HUB_GROUPS.map((g) => ({ key: g, items: matched.value.filter((x) => placeOf(x) === g).sort((a, b) => off(a) - off(b)) })).filter((g) => g.items.length))
+  /** 每一节全部的项（不受搜索影响），用来定节的计数与空节。停用的排在节末。 */
+  const placedGroups = computed(() => HUB_GROUPS.map((g) => ({ key: g, items: (list.value ?? []).filter((x) => placeOf(x) === g) })))
+  /** 「全部」页签的分类与「滚到那一类」的信号（深链 ?add=find 与运维页「添加服务」用）。 */
   const findCat = ref<AddCategory>('all')
   const findFocus = ref(0)
   const needCount = computed(() => (list.value ?? []).filter((x) => groupOf(x) === 'need').length)
@@ -106,10 +113,11 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
     report()
   }
 
-  // ── 详情里的操作 ──
-  async function act(a: PluginAct) {
-    const p = sel.value
+  // ── 详情与「已下载」各项「更多」菜单里的操作：给了 id 就对那一项做（列表里的菜单），否则对选中项 ──
+  async function act(a: PluginAct, id?: string) {
+    const p = id ? byId(id) : sel.value
     if (!p) return
+    // 从列表项菜单进的流程（卸载、更新、登录、编辑）不改选中项：「‹ 返回」与完成后都回到列表页。
     const name = lt(p.name)
     try {
       switch (a) {
@@ -158,7 +166,9 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
     show({ v: 'detail' })
     say(pt(toastKey, { name }))
   }
-  /** 卸载后选中谁：同组的下一项，没有就上一项，再没有回到总览（整页）或第一项（页签）。 */
+  /** 回到列表页（进来前的那个页签，搜索词与滚动位置不变）。 */
+  function toList() { selId.value = ''; show({ v: 'detail' }) }
+  /** 卸载后：整页回到列表页「已下载」；设置页签外壳（对照用，K-FE 删）选同组的下一项。 */
   function nextAfter(id: string): string {
     const flat = groups.value.flatMap((g) => g.items.map((x) => x.installId))
     const i = flat.indexOf(id)
@@ -168,10 +178,11 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
     const before = byId(view.value.v === 'confirm' ? view.value.id : '')
     const name = before ? lt(before.name) : ''
     if (kind === 'uninstall' && before) {
-      const next = nextAfter(before.installId)
+      const next = opts.keepSelection ? nextAfter(before.installId) : ''
       list.value = (list.value ?? []).filter((x) => x.installId !== before.installId)
       report()
       selId.value = next
+      if (!next) tab.value = 'installed'
       back()
       say(pt(before.kind === 'package' ? 'plugins.toast.uninstalled' : before.kind === 'custom_guide' ? 'plugins.toast.deleted' : 'plugins.toast.removed', { name }))
       return
@@ -188,7 +199,7 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
   }
 
   // ── 深链 ──
-  const DEEP = ['plugin', 'mcp', 'focus', 'add', 'category', 'confirm', 'own', 'open'] as const
+  const DEEP = ['plugin', 'mcp', 'focus', 'add', 'category', 'confirm', 'own', 'open', 'tab'] as const
   const q1 = (k: string) => { const v = route.query[k]; return Array.isArray(v) ? String(v[0] ?? '') : typeof v === 'string' ? v : '' }
   function land() {
     if (!DEEP.some((k) => k in route.query)) return
@@ -197,18 +208,19 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
     const add = q1('add')
     const own = q1('own')
     const open = q1('open')
+    if (q1('tab') === 'installed' || q1('tab') === 'all') tab.value = q1('tab') as ListTab
     if (q1('focus') === 'egress' && byId(id)?.kind === 'custom_tools') show({ v: 'service', id, focus: 'egress' })
     else if (own === 'service' || own === 'guide') show({ v: own })
     else if (add === 'find' || add === 'url' || add === 'own') {
       const c = q1('confirm')
       const cat = q1('category')
-      findCat.value = cat === 'ops' || cat === 'work' ? cat : 'all'
+      findCat.value = cat === 'ops' || cat === 'product' || cat === 'other' ? cat : 'all'
       if (c === 'official' || c === 'third_party') show({ v: 'add', tab: 'url', confirm: c, bare: true })
       else if (add === 'url') show({ v: 'add', tab: 'url', bare: true })
       else {
         selId.value = ''
         show({ v: 'detail' })
-        if (add === 'find') findFocus.value++
+        if (add === 'find') { tab.value = 'all'; findFocus.value++ }
       }
     } else if (sel.value && ['edit', 'signin', 'upgrade', 'uninstall', 'runOn'].includes(open)) void act(open === 'runOn' ? 'changeRunOn' : (open as PluginAct))
     const rest = { ...route.query }
@@ -225,7 +237,7 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
   }
 
   return {
-    list, failed, selId, sel, byId, view, viewKey, mainOpen, show, back, pick, narrowBack,
-    query, matched, groups, railGroups, findCat, findFocus, needCount, say, load, act, setPolicy, onSaved, onConfirmed, onSignedIn, mount,
+    list, failed, selId, sel, byId, view, viewKey, mainOpen, show, back, pick, narrowBack, toList, tab,
+    query, matched, groups, placedGroups, findCat, findFocus, needCount, say, load, act, setPolicy, onSaved, onConfirmed, onSignedIn, mount,
   }
 }

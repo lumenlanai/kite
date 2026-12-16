@@ -18,7 +18,7 @@ import { usePluginsHub } from '../plugins/usePluginsHub'
 
 const emit = defineEmits<{ summary: [v: { total: number; need: number } | 'error'] }>()
 const ui = useSettingsUiStore()
-const hub = usePluginsHub({ onSummary: (v) => emit('summary', v), beforeLeave: () => ui.close() })
+const hub = usePluginsHub({ onSummary: (v) => emit('summary', v), beforeLeave: () => ui.close(), keepSelection: true })
 const { list, failed, selId, sel, byId, view, viewKey, mainOpen, show, back, pick, narrowBack, query, groups, say, load, act, setPolicy, onSaved, onConfirmed, onSignedIn } = hub
 // 页签外壳没有总览：没选中时选第一项。
 hub.mount(() => { if (!sel.value) selId.value = groups.value[0]?.items[0]?.installId ?? '' })

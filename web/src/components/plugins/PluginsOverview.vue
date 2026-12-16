@@ -1,27 +1,41 @@
 <script setup lang="ts">
-// 插件页「全部插件」：已添加的和可添加的在同一页（与编辑器扩展页同一种：已装在上、市场在下、一个搜索框同时筛两部分）。
-// 页头与搜索框固定；「已添加」「可添加」两区共用一个滚动体，区头吸顶，不出第二条滚动条；可添加区滚到底按 nextCursor 取下一页。
-// 可添加的一行点「添加」（或点这一行）进安装确认视图：运行位置、能做的事、需要的凭据、会访问的地址都要先看清，行内放不下。
-// 右上角「添加插件」不是主按钮，是一个菜单：从地址安装 / 接入我自己的服务 / 写一份说明。官方插件在下面的「可添加」区直接加。
-// 读取中、读不到、没有结果都替换各区自己的内容；提示一律浮层，不往文档流里插条幅。
+// 插件页的列表页（D-PLUG v4.3 §6.1）：标题行右侧「全部 | 已下载」两个页签，下面一个搜索框，两个页签共用、搜索词换页签时保留。
+// 版面是居中的一列（.pv-col，最大宽 880），条目两列排；标题行、页签与搜索框固定，下面只有一个滚动体（滚动条贴主区右缘）。
+// 「全部」：官方目录按分类分节（标题 + 一句说明），每项是图标、名称、一句描述，右侧「添加」或「已下载」；搜索时换成一张不分节的结果。
+// 「已下载」：需要你处理的单列一节在最上，其余按形态分节（插件 / 自建 · 服务 / 自建 · 说明），节可折叠，每项带「更多」菜单。
+// 读取中、读不到、没有结果都替换那一节自己的内容；提示一律浮层，不往文档流里插条幅；节头不吸顶。
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { lt } from '../../util/opsFormat'
 import type { PluginListing, PluginView } from '../../api/plugins'
 import PopupMenu, { type PopupMenuItem } from '../PopupMenu.vue'
-import type { AddCategory } from './PluginAddFlow.vue'
-import { looksLikeInstallUrl, type PluginCatalogState } from './usePluginCatalog'
-import { pluginStatus, pt, railMeta, runOnText, sourceText } from './pluginText'
+import WbTabs from '../WbTabs.vue'
+import type { AddCategory, CatalogCategory } from './PluginAddFlow.vue'
+import type { PluginAct } from './PluginDetail.vue'
+import PluginTile from './PluginTile.vue'
+import { pluginMenu } from './pluginMenu'
+import { CATALOG_CATEGORIES, looksLikeInstallUrl, type PluginCatalogState } from './usePluginCatalog'
+import type { HubGroup, ListTab } from './usePluginsHub'
+import { pluginStatus, pt, railMeta } from './pluginText'
 
 const props = defineProps<{
-  rows: PluginView[]
-  total: number
+  /** 按搜索词筛过的「已下载」各节（不含空节）。 */
+  groups: { key: HubGroup; items: PluginView[] }[]
+  /** 不受搜索影响的各节（定计数与空节）。 */
+  placed: { key: HubGroup; items: PluginView[] }[]
+  needCount: number
   catalog: PluginCatalogState
-  /** 每次加一就把「可添加」区滚到顶上（深链 ?add=find、运维页「添加服务」）。 */
+  /** 每次加一就滚到选中的那一类（深链 ?add=find、运维页「添加服务」）。 */
   focusFind: number
 }>()
+const tab = defineModel<ListTab>('tab', { required: true })
 const query = defineModel<string>('query', { required: true })
 const category = defineModel<AddCategory>('category', { required: true })
-const emit = defineEmits<{ pick: [id: string]; install: [listing: PluginListing]; installUrl: []; addUrl: []; own: [what: 'service' | 'guide'] }>()
+const emit = defineEmits<{ pick: [id: string]; install: [listing: PluginListing]; installUrl: []; addUrl: []; own: [what: 'service' | 'guide']; act: [id: string, act: PluginAct] }>()
+
+const tabs = computed(() => [
+  { key: 'all', label: pt('plugins.tab.all') },
+  { key: 'installed', label: pt('plugins.tab.installed'), count: props.needCount || undefined, tone: 'near' as const },
+])
 
 const addOpen = ref(false)
 const addBtn = ref<HTMLElement | null>(null)
@@ -31,16 +45,41 @@ const addItems = computed<PopupMenuItem[]>(() => [
   { label: pt('plugins.own.guide'), icon: '/icons/wb/doc.svg', testid: 'plugins-add-guide', onClick: () => emit('own', 'guide') },
 ])
 
-const iconOf = (p: PluginView) => (p.kind === 'custom_guide' ? '/icons/wb/doc.svg' : p.kind === 'custom_tools' ? '/icons/wb/plug-own.svg' : '/icons/wb/plugin.svg')
-const sourceOf = (x: PluginListing) => pt(`plugins.source.${x.source}`)
-const cats: AddCategory[] = ['all', 'ops', 'work']
+// ── 「已下载」每一项的「更多」：一个菜单，锚在点开的那个按钮上 ──
+const rowMenu = ref<{ id: string; el: HTMLElement } | null>(null)
+const rowItems = computed<PopupMenuItem[]>(() => {
+  const m = rowMenu.value
+  const p = m && props.placed.flatMap((g) => g.items).find((x) => x.installId === m.id)
+  if (!m || !p) return []
+  return pluginMenu(p, (a) => { rowMenu.value = null; emit('act', m.id, a) }, true)
+})
+function openRow(id: string, e: MouseEvent) { rowMenu.value = rowMenu.value?.id === id ? null : { id, el: e.currentTarget as HTMLElement } }
+
+// ── 「已下载」节的折叠：空的自建节默认收起，其余默认展开；记在本次页面里 ──
+const folded = ref<Partial<Record<HubGroup, boolean>>>({})
+const isFolded = (g: HubGroup, n: number) => folded.value[g] ?? (n === 0 && g !== 'package')
+const toggle = (g: HubGroup, n: number) => { folded.value = { ...folded.value, [g]: !isFolded(g, n) } }
 const searching = computed(() => !!query.value.trim())
+/** 「已下载」要显示的节：需要你处理只在有项时出现；三个形态节总在（空节收起，展开是一句话 + 去处）。搜索时只显示有命中的节。 */
+const installedSecs = computed(() => {
+  const hit = new Map(props.groups.map((g) => [g.key, g.items]))
+  return props.placed
+    .filter((g) => (searching.value ? hit.has(g.key) : g.key !== 'need' || g.items.length))
+    .map((g) => ({ key: g.key, items: searching.value ? hit.get(g.key)! : [...g.items].sort((a, b) => (a.state === 'disabled' ? 1 : 0) - (b.state === 'disabled' ? 1 : 0)), total: g.items.length }))
+})
+const nothingInstalled = computed(() => props.placed.every((g) => !g.items.length))
+const toneOf = (p: PluginView) => { const c = pluginStatus(p).cls; return p.state === 'disabled' ? 'off' : c === 'bad' || c === 'warn' ? c : '' }
+const subOf = (p: PluginView) => (p.state === 'disabled' ? `${pt('plugins.state.disabled')} · ${railMeta(p)}` : railMeta(p))
+
+// ── 「全部」 ──
 const isUrl = computed(() => looksLikeInstallUrl(query.value))
 const c = props.catalog
+const cats: AddCategory[] = ['all', ...CATALOG_CATEGORIES]
+const shown = computed<CatalogCategory[]>(() => (category.value === 'all' ? CATALOG_CATEGORIES : [category.value]))
+function openListing(x: PluginListing) { if (x.installId) emit('pick', x.installId); else emit('install', x) }
 
-// ── 一个滚动体：记住离开时的位置；滚到底取下一页 ──
+// ── 一个滚动体：记住离开时的位置；搜索结果滚到底取下一页 ──
 const scrollEl = ref<HTMLElement | null>(null)
-const findEl = ref<HTMLElement | null>(null)
 const sentinel = ref<HTMLElement | null>(null)
 let io: IntersectionObserver | null = null
 onMounted(async () => {
@@ -53,190 +92,217 @@ onMounted(async () => {
 onBeforeUnmount(() => { io?.disconnect(); c.scrollTop.value = scrollEl.value?.scrollTop ?? 0 })
 watch(sentinel, (el, old) => { if (old) io?.unobserve(old); if (el) io?.observe(el) })
 watch(() => props.focusFind, () => toFind())
+watch(tab, () => { rowMenu.value = null; if (scrollEl.value) scrollEl.value.scrollTop = 0 })
 function toFind() {
   void nextTick(() => {
-    const box = scrollEl.value, sec = findEl.value
-    if (box && sec) box.scrollTop += sec.getBoundingClientRect().top - box.getBoundingClientRect().top
+    const box = scrollEl.value
+    const sec = box?.querySelector<HTMLElement>(`[data-cat="${category.value}"]`)
+    if (box && sec) box.scrollTop += sec.getBoundingClientRect().top - box.getBoundingClientRect().top - 8
   })
 }
 </script>
 
 <template>
-  <header class="wb-main-head">
-    <h2>{{ pt('plugins.all') }}</h2>
-    <div class="r">
-      <button ref="addBtn" type="button" class="wb-btn" aria-haspopup="menu" :aria-expanded="addOpen" data-testid="plugins-add" @click="addOpen = !addOpen">
-        {{ pt('plugins.add') }}<span class="wb-ico" style="--src: url(/icons/wb/chevron-down.svg)" aria-hidden="true"></span>
-      </button>
-      <PopupMenu :open="addOpen" :anchor="addBtn" :items="addItems" :label="pt('plugins.add.menu')" testid="plugins-add-menu" @close="addOpen = false" />
+  <div class="pvo">
+    <div class="pvo-top">
+      <div class="pv-col">
+        <header class="pvo-head">
+          <h2>{{ pt('plugins.nav') }}</h2>
+          <div class="r">
+            <button ref="addBtn" type="button" class="wb-btn" aria-haspopup="menu" :aria-expanded="addOpen" data-testid="plugins-add" @click="addOpen = !addOpen">
+              {{ pt('plugins.add') }}<span class="wb-ico" style="--src: url(/icons/wb/chevron-down.svg)" aria-hidden="true"></span>
+            </button>
+            <PopupMenu :open="addOpen" :anchor="addBtn" :items="addItems" :label="pt('plugins.add.menu')" testid="plugins-add-menu" @close="addOpen = false" />
+            <WbTabs v-model="tab" :items="tabs" data-testid="plugins-tabs" />
+          </div>
+        </header>
+        <label class="pvo-search">
+          <span class="wb-ico" style="--src: url(/icons/wb/search.svg)" aria-hidden="true"></span>
+          <input v-model="query" type="search" :placeholder="pt(tab === 'all' ? 'plugins.search.all' : 'plugins.search.installed')" :aria-label="pt(tab === 'all' ? 'plugins.search.all' : 'plugins.search.installed')" data-testid="plugins-search" />
+        </label>
+      </div>
     </div>
-  </header>
 
-  <div class="pvo-bar">
-    <label class="pvo-search">
-      <span class="wb-ico" style="--src: url(/icons/wb/search.svg)" aria-hidden="true"></span>
-      <input v-model="query" type="search" :placeholder="pt('plugins.find.search')" :aria-label="pt('plugins.find.search')" data-testid="plugins-search" />
-    </label>
-  </div>
+    <div ref="scrollEl" class="pvo-scroll" data-testid="plugins-overview" :data-tab="tab">
+      <div class="pv-col" data-testid="plugins-column">
+        <!-- ═══ 全部 ═══ -->
+        <template v-if="tab === 'all'">
+          <div v-if="!isUrl" class="pvo-chips" role="group" :aria-label="pt('plugins.add.catLabel')">
+            <button v-for="k in cats" :key="k" type="button" class="pvo-chip" :aria-pressed="category === k" :data-testid="`plugins-cat-${k}`" @click="category = k">{{ pt(k === 'all' ? 'plugins.add.cat.all' : `plugins.cat.${k}`) }}</button>
+          </div>
 
-  <div ref="scrollEl" class="pvo-scroll" data-testid="plugins-overview">
-    <!-- 已添加 -->
-    <section class="pvo-sec" data-testid="plugins-sec-added">
-      <h3 class="pvo-sec-h"><span>{{ pt('plugins.find.added') }}</span><span class="cnt">{{ searching ? rows.length : total }}</span></h3>
-      <p v-if="!total" class="pvo-none" data-testid="plugins-empty">{{ pt('plugins.find.noneYet') }}</p>
-      <p v-else-if="!rows.length" class="pvo-none">{{ pt('plugins.find.noAdded') }}</p>
-      <div v-else class="pvo-table" role="table" data-testid="plugins-table">
-        <div class="pv-row pvo-head" role="row">
-          <span role="columnheader">{{ pt('plugins.col.name') }}</span><span role="columnheader">{{ pt('plugins.col.source') }}</span>
-          <span role="columnheader">{{ pt('plugins.col.runOn') }}</span><span role="columnheader">{{ pt('plugins.col.state') }}</span>
-          <span role="columnheader">{{ pt('plugins.col.recent') }}</span>
-        </div>
-        <button v-for="x in rows" :key="x.installId" type="button" class="pv-row" role="row" :data-testid="`plugins-row-${x.installId}`" @click="emit('pick', x.installId)">
-          <span class="pv-name" role="cell">
-            <span class="pv-name1"><span class="pv-ico" :style="{ '--src': `url(${iconOf(x)})` }" aria-hidden="true"></span><b>{{ lt(x.name) }}</b></span>
-            <span class="pv-sub">{{ railMeta(x) }}</span>
-          </span>
-          <span class="pv-cell" role="cell">{{ sourceText(x) }}</span>
-          <span class="pv-cell" role="cell">{{ runOnText(x) || '—' }}</span>
-          <span role="cell"><span class="wb-tag pv-state" :class="pluginStatus(x).cls">{{ pluginStatus(x).text }}</span></span>
-          <span class="pv-cell" role="cell">{{ x.recent ? lt(x.recent) : pt('plugins.recent.none') }}</span>
-        </button>
-      </div>
-    </section>
+          <!-- 搜索框里是安装地址：只给这一行 -->
+          <section v-if="isUrl" class="pvo-sec">
+            <div class="pvo-grid one">
+              <div class="pvo-item" data-testid="plugins-find-url">
+                <PluginTile :name="'+'" />
+                <span class="pvo-txt"><b>{{ pt('plugins.find.fromUrl') }}</b><span class="pvo-url">{{ query.trim() }}</span></span>
+                <button type="button" class="wb-btn" @click="emit('installUrl')">{{ pt('plugins.find.read') }}</button>
+              </div>
+            </div>
+            <p class="pvo-note">{{ pt('plugins.find.fromUrlLine') }}</p>
+          </section>
 
-    <!-- 可添加 -->
-    <section ref="findEl" class="pvo-sec" data-testid="plugins-sec-available">
-      <div class="pvo-sec-h">
-        <span>{{ pt('plugins.find.available') }}</span>
-        <div v-if="!isUrl" class="pvo-chips" role="group" :aria-label="pt('plugins.add.catLabel')">
-          <button v-for="k in cats" :key="k" type="button" class="pvo-chip" :aria-pressed="category === k" :data-testid="`plugins-cat-${k}`" @click="category = k">{{ pt(`plugins.add.cat.${k}`) }}</button>
-        </div>
-      </div>
+          <!-- 搜索：一张不分节的结果，滚到底取下一页 -->
+          <section v-else-if="c.searching()" class="pvo-sec" data-testid="plugins-find-results">
+            <div v-if="c.results.loading === 'first'" class="pvo-grid" aria-busy="true" :aria-label="pt('plugins.find.loading')"><span v-for="i in 4" :key="i" class="pvo-skel" /></div>
+            <div v-else-if="c.results.failed === 'first'" class="pvo-fail" data-testid="plugins-find-failed"><span>{{ pt('plugins.find.failed') }}</span><button type="button" class="wb-btn" @click="c.more()">{{ pt('plugins.retry') }}</button></div>
+            <p v-else-if="!c.results.items.length" class="pvo-none">{{ pt('plugins.find.noMatch') }}</p>
+            <template v-else>
+              <div class="pvo-grid" role="list">
+                <div v-for="x in c.results.items" :key="x.id" class="pvo-item" role="listitem" tabindex="0" :class="{ added: !!x.installId }" :data-testid="`plugins-find-${x.id}`" @click="openListing(x)" @keydown.enter.self="openListing(x)">
+                  <PluginTile :name="lt(x.name)" />
+                  <span class="pvo-txt"><b>{{ lt(x.name) }}</b><span>{{ lt(x.description) }}</span></span>
+                  <span v-if="x.installId" class="pvo-mark"><span class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ pt('plugins.mark.installed') }}</span>
+                  <button v-else type="button" class="wb-btn" :data-testid="`plugins-find-add-${x.id}`" @click.stop="emit('install', x)">{{ pt('plugins.find.add') }}</button>
+                </div>
+                <span v-if="c.results.loading === 'more'" class="pvo-skel" :aria-label="pt('plugins.find.loadingMore')" />
+              </div>
+              <div v-if="c.results.failed === 'more'" class="pvo-fail small"><span>{{ pt('plugins.find.failedMore') }}</span><button type="button" class="wb-btn" @click="c.more()">{{ pt('plugins.retry') }}</button></div>
+              <span v-if="c.results.next" ref="sentinel" class="pvo-sentinel" aria-hidden="true" />
+            </template>
+          </section>
 
-      <!-- 搜索框里是安装地址：只给这一行 -->
-      <div v-if="isUrl" class="pvo-list">
-        <div class="pvo-item" data-testid="plugins-find-url">
-          <span class="pv-name">
-            <span class="pv-name1"><span class="pv-ico" style="--src: url(/icons/wb/plugin.svg)" aria-hidden="true"></span><b>{{ pt('plugins.find.fromUrl') }}</b></span>
-            <span class="pv-sub pvo-url">{{ query.trim() }}</span>
-          </span>
-          <span class="pv-cell">{{ pt('plugins.source.third_party') }}</span>
-          <span class="pvo-act"><button type="button" class="wb-btn" @click="emit('installUrl')">{{ pt('plugins.find.read') }}</button></span>
-        </div>
-        <p class="pvo-note">{{ pt('plugins.find.fromUrlLine') }}</p>
-      </div>
+          <!-- 分节：分类标题 + 一句说明，条目两列 -->
+          <template v-else>
+            <section v-for="k in shown" :key="k" class="pvo-sec" :data-cat="k" :data-testid="`plugins-sec-${k}`">
+              <h3 class="pvo-cat">{{ pt(`plugins.cat.${k}`) }}</h3>
+              <p class="pvo-catline">{{ pt(`plugins.cat.${k}.line`) }}</p>
+              <div v-if="c.sections[k].loading === 'first'" class="pvo-grid" aria-busy="true" :aria-label="pt('plugins.find.loading')" data-testid="plugins-find-loading"><span v-for="i in 4" :key="i" class="pvo-skel" /></div>
+              <div v-else-if="c.sections[k].failed === 'first'" class="pvo-fail" data-testid="plugins-find-failed"><span>{{ pt('plugins.find.failed') }}</span><button type="button" class="wb-btn" @click="c.more(k)">{{ pt('plugins.retry') }}</button></div>
+              <p v-else-if="!c.sections[k].items.length" class="pvo-none">{{ pt('plugins.find.catEmpty') }}</p>
+              <template v-else>
+                <div class="pvo-grid" role="list">
+                  <div v-for="x in c.sections[k].items" :key="x.id" class="pvo-item" role="listitem" tabindex="0" :class="{ added: !!x.installId }" :data-testid="`plugins-find-${x.id}`" @click="openListing(x)" @keydown.enter.self="openListing(x)">
+                    <PluginTile :name="lt(x.name)" />
+                    <span class="pvo-txt"><b>{{ lt(x.name) }}</b><span>{{ lt(x.description) }}</span></span>
+                    <span v-if="x.installId" class="pvo-mark"><span class="wb-ico" style="--src: url(/icons/wb/check.svg)" aria-hidden="true"></span>{{ pt('plugins.mark.installed') }}</span>
+                    <button v-else type="button" class="wb-btn" :data-testid="`plugins-find-add-${x.id}`" @click.stop="emit('install', x)">{{ pt('plugins.find.add') }}</button>
+                  </div>
+                  <span v-if="c.sections[k].loading === 'more'" class="pvo-skel" :aria-label="pt('plugins.find.loadingMore')" />
+                </div>
+                <div v-if="c.sections[k].failed === 'more'" class="pvo-fail small"><span>{{ pt('plugins.find.failedMore') }}</span><button type="button" class="wb-btn" @click="c.more(k)">{{ pt('plugins.retry') }}</button></div>
+                <button v-else-if="c.sections[k].next && c.sections[k].loading !== 'more'" type="button" class="pvo-more" :data-testid="`plugins-more-${k}`" @click="c.more(k)">{{ pt('plugins.find.more') }}</button>
+              </template>
+            </section>
+          </template>
+        </template>
 
-      <!-- 第一页在路上 / 读不到：替换这一区的内容 -->
-      <div v-else-if="c.loading.value === 'first'" class="pvo-list" aria-busy="true" :aria-label="pt('plugins.find.loading')" data-testid="plugins-find-loading">
-        <span v-for="i in 4" :key="i" class="pvo-skel" />
+        <!-- ═══ 已下载 ═══ -->
+        <template v-else>
+          <p v-if="searching && !groups.length" class="pvo-none">{{ pt('plugins.installed.noMatch') }}</p>
+          <section v-for="g in installedSecs" :key="g.key" class="pvo-sec" :data-testid="`plugins-group-${g.key}`">
+            <h3 class="pvo-gh">
+              <button type="button" :aria-expanded="!isFolded(g.key, g.total)" @click="toggle(g.key, g.total)">
+                <span>{{ pt(`plugins.group.${g.key}`) }}</span><span class="cnt" :data-tone="g.key === 'need' ? 'near' : undefined">{{ searching ? g.items.length : g.total }}</span>
+                <span class="wb-ico pvo-chev" :class="{ shut: isFolded(g.key, g.total) }" style="--src: url(/icons/wb/chevron-down.svg)" aria-hidden="true"></span>
+              </button>
+            </h3>
+            <template v-if="!isFolded(g.key, g.total)">
+              <!-- 空节：一句话 + 去处（替换这一节的内容，不是插入的提示） -->
+              <div v-if="!g.items.length" class="pvo-empty" :data-testid="g.key === 'package' && nothingInstalled ? 'plugins-empty' : undefined">
+                <template v-if="g.key === 'package'">
+                  <p>{{ pt('plugins.installed.empty') }}</p>
+                  <button type="button" class="wb-btn" data-testid="plugins-browse" @click="tab = 'all'"><span class="wb-ico" style="--src: url(/icons/wb/plugin.svg)" aria-hidden="true"></span>{{ pt('plugins.installed.browse') }}</button>
+                </template>
+                <template v-else>
+                  <p>{{ pt(g.key === 'custom_tools' ? 'plugins.installed.emptyTools' : 'plugins.installed.emptyGuide') }}</p>
+                  <button type="button" class="wb-btn" @click="emit('own', g.key === 'custom_tools' ? 'service' : 'guide')">{{ pt(g.key === 'custom_tools' ? 'plugins.own.service' : 'plugins.own.guide') }}</button>
+                </template>
+              </div>
+              <div v-else class="pvo-grid" role="list">
+                <div
+                  v-for="x in g.items" :key="x.installId" class="pvo-item mine" role="listitem" tabindex="0" :class="{ off: x.state === 'disabled' }" :data-tone="toneOf(x)"
+                  :data-testid="`plugins-row-${x.installId}`" :title="lt(x.name)" @click="emit('pick', x.installId)" @keydown.enter.self="emit('pick', x.installId)"
+                >
+                  <PluginTile :name="lt(x.name)" :kind="x.kind" />
+                  <span class="pvo-txt"><b>{{ lt(x.name) }}</b><span class="pvo-sub">{{ subOf(x) }}</span></span>
+                  <button
+                    type="button" class="pvo-kebab" aria-haspopup="menu" :aria-expanded="rowMenu?.id === x.installId" :aria-label="pt('plugins.act.more')"
+                    :data-testid="`plugins-row-more-${x.installId}`" @click.stop="openRow(x.installId, $event)"
+                  ><span class="wb-ico" style="--src: url(/icons/wb/more.svg)" aria-hidden="true"></span></button>
+                </div>
+              </div>
+            </template>
+          </section>
+          <PopupMenu :open="!!rowMenu" :anchor="rowMenu?.el ?? null" :items="rowItems" :label="pt('plugins.act.more')" testid="plugins-row-menu" @close="rowMenu = null" />
+        </template>
       </div>
-      <div v-else-if="c.failed.value === 'first'" class="pvo-fail" data-testid="plugins-find-failed">
-        <span>{{ pt('plugins.find.failed') }}</span>
-        <button type="button" class="wb-btn" @click="c.reload()">{{ pt('plugins.retry') }}</button>
-      </div>
-      <p v-else-if="!c.items.value.length" class="pvo-none">{{ searching ? pt('plugins.find.noAvail') : pt('plugins.find.allAdded') }}</p>
-
-      <div v-else class="pvo-list" role="list">
-        <div
-          v-for="x in c.items.value" :key="x.id" class="pvo-item" role="listitem" tabindex="0" :class="{ added: !!x.installId }" :data-testid="`plugins-find-${x.id}`"
-          @click="x.installId ? emit('pick', x.installId) : emit('install', x)" @keydown.enter.self="x.installId ? emit('pick', x.installId) : emit('install', x)"
-        >
-          <span class="pv-name">
-            <span class="pv-name1"><span class="pv-ico" style="--src: url(/icons/wb/plugin.svg)" aria-hidden="true"></span><b>{{ lt(x.name) }}</b></span>
-            <span class="pv-sub">{{ lt(x.description) }}</span>
-          </span>
-          <span class="pv-cell">{{ sourceOf(x) }}</span>
-          <span class="pv-cell pvo-ver">{{ x.version }}</span>
-          <span class="pvo-act">
-            <span v-if="x.installId" class="wb-tag">{{ pt('plugins.find.isAdded') }}</span>
-            <button v-else type="button" class="wb-btn" :data-testid="`plugins-find-add-${x.id}`" @click.stop="emit('install', x)">{{ pt('plugins.find.add') }}</button>
-          </span>
-        </div>
-        <!-- 下一页：在路上时末尾一行骨架；没取到时这一行换成重试 -->
-        <span v-if="c.loading.value === 'more'" class="pvo-skel" :aria-label="pt('plugins.find.loadingMore')" />
-        <div v-else-if="c.failed.value === 'more'" class="pvo-fail small">
-          <span>{{ pt('plugins.find.failedMore') }}</span>
-          <button type="button" class="wb-btn" @click="c.more()">{{ pt('plugins.retry') }}</button>
-        </div>
-        <span v-if="c.next.value" ref="sentinel" class="pvo-sentinel" aria-hidden="true" />
-      </div>
-    </section>
+    </div>
   </div>
 </template>
 
 <style scoped>
-.pvo-bar { flex: none; padding: 10px 16px 6px; }
-.pvo-search { display: flex; align-items: center; gap: 8px; height: 34px; max-width: 640px; padding: 0 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); color: var(--ink-faint); box-sizing: border-box; }
+.pvo { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+/* 固定区：标题行 + 搜索框；与下面的滚动体同一列、同左缘 */
+.pvo-top { flex: none; padding: 22px 24px 10px; scrollbar-gutter: stable both-edges; overflow: hidden; }
+.pvo-head { display: flex; align-items: center; gap: 12px; min-height: 34px; }
+.pvo-head h2 { margin: 0; font-size: 18px; font-weight: 600; color: var(--ink); }
+.pvo-head .r { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+.pvo-search { display: flex; align-items: center; gap: 8px; height: 36px; margin-top: 14px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); color: var(--ink-faint); box-sizing: border-box; }
 .pvo-search:focus-within { border-color: var(--azure); box-shadow: 0 0 0 3px color-mix(in srgb, var(--azure) 18%, transparent); }
 .pvo-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; font: inherit; font-size: 13px; color: var(--ink); }
 
-/* 一个滚动体：两区上下排，区头吸顶 */
-.pvo-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 16px 20px; }
-.pvo-sec { position: relative; }
-.pvo-sec + .pvo-sec { margin-top: 14px; }
-.pvo-sec-h {
-  position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 10px; height: 38px; margin: 0; padding: 0 2px;
-  background: var(--paper-2); color: var(--ink); font-size: 13px; font-weight: 600;
-}
-.pvo-sec-h .cnt { color: var(--ink-faint); font-weight: 400; font-variant-numeric: tabular-nums; }
-.pvo-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-left: 4px; }
-/* 筛选胶囊：与设置 · 守则的场景筛选同一种 */
-.pvo-chip { padding: 2px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--paper); color: var(--ink-2); font: inherit; font-size: 12px; font-weight: 400; white-space: nowrap; cursor: pointer; }
+/* 一个滚动体：滚动条贴主区右缘，两侧都留出滚动条的位置，好让这一列在主区里真正居中 */
+.pvo-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 4px 24px 28px; scrollbar-gutter: stable both-edges; }
+
+.pvo-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 6px; }
+/* 分类胶囊：与设置 · 守则的场景筛选同一种 */
+.pvo-chip { padding: 3px 11px; border: 1px solid var(--line); border-radius: 999px; background: var(--paper); color: var(--ink-2); font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer; }
 .pvo-chip:hover { border-color: var(--azure-soft); }
 .pvo-chip[aria-pressed='true'] { border-color: var(--azure); background: var(--azure-wash); color: var(--azure-ink); }
 
-.pvo-table, .pvo-list { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 11px; background: var(--paper-2); overflow: clip; }
-/* overflow: clip 而不是 hidden：hidden 会让表格自己成为吸顶的滚动框，表头就不贴着外层滚动体了 */
+.pvo-sec { margin-top: 22px; }
+.pvo-cat { margin: 0; font-size: 15px; font-weight: 600; color: var(--ink); }
+.pvo-catline { margin: 4px 0 10px; color: var(--ink-2); font-size: 12.5px; line-height: 1.6; line-break: strict; text-wrap: pretty; }
 
-.pv-row {
-  display: grid; grid-template-columns: minmax(0, 1.4fr) 104px minmax(0, 1fr) 96px minmax(0, 1fr); align-items: center; gap: 12px;
-  width: 100%; min-height: 56px; padding: 9px 14px; border: 0; border-top: 1px solid var(--line-2); background: none; font: inherit; font-size: 13px; color: var(--ink); text-align: left; cursor: pointer; box-sizing: border-box;
-}
-.pv-row.pvo-head { position: sticky; top: 38px; z-index: 1; min-height: 0; padding-top: 8px; padding-bottom: 8px; border-top: 0; background: var(--paper-3); color: var(--ink-2); font-size: 11.5px; cursor: default; }
-.pvo-table > .pv-row:nth-child(2) { border-top: 0; }
-.pv-row:not(.pvo-head):hover { background: var(--paper-3); }
-.pv-row:focus-visible { outline: 2px solid var(--azure); outline-offset: -2px; }
-
-/* 可添加的一行：与已添加表的行同高同字号，末列是「添加」或「已添加」 */
+/* 两列网格：每格 (880 − 12) / 2 = 434 宽；窄屏一列 */
+.pvo-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; }
+.pvo-grid.one { grid-template-columns: minmax(0, 1fr); }
 .pvo-item {
-  display: grid; grid-template-columns: minmax(0, 2.4fr) 104px 72px 96px; align-items: center; gap: 12px;
-  min-height: 56px; padding: 9px 14px; border-top: 1px solid var(--line-2); font-size: 13px; color: var(--ink); cursor: pointer; box-sizing: border-box;
+  display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 64px; padding: 10px 12px; border-radius: 10px;
+  color: var(--ink); cursor: pointer; box-sizing: border-box; transition: background .15s;
 }
-.pvo-list > .pvo-item:first-child { border-top: 0; }
 .pvo-item:hover { background: var(--paper-3); }
 .pvo-item:focus-visible { outline: 2px solid var(--azure); outline-offset: -2px; }
-.pvo-item.added b { color: var(--ink-2); }
-.pvo-act { display: flex; justify-content: flex-end; }
-.pvo-act .wb-btn { min-width: 64px; justify-content: center; }
-.pvo-ver { font-variant-numeric: tabular-nums; }
+.pvo-txt { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.pvo-txt b { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pvo-txt > span { color: var(--ink-2); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pvo-item .wb-btn { flex: none; min-width: 64px; justify-content: center; }
+.pvo-mark { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px; border: 1px solid var(--line); border-radius: 999px; color: var(--ink-2); font-size: 12px; white-space: nowrap; }
+.pvo-mark .wb-ico { width: 12px; height: 12px; }
 .pvo-url { font-family: var(--mono, ui-monospace, monospace); }
-.pvo-note { margin: 0; padding: 8px 14px 10px; border-top: 1px solid var(--line-2); color: var(--ink-faint); font-size: 12px; line-height: 1.6; line-break: strict; text-wrap: pretty; }
+.pvo-note { margin: 6px 12px 0; color: var(--ink-faint); font-size: 12px; line-height: 1.6; line-break: strict; text-wrap: pretty; }
+.pvo-more { display: block; margin: 6px 0 0 12px; padding: 4px 8px; border: 0; border-radius: 7px; background: none; color: var(--azure-ink); font: inherit; font-size: 12.5px; cursor: pointer; }
+.pvo-more:hover { background: var(--azure-wash); }
 
-.pv-name { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.pv-name1 { display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--ink-2); }
-.pv-name1 b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--ink); }
-.pv-sub { padding-left: 21px; color: var(--ink-faint); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pv-cell { min-width: 0; color: var(--ink-2); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pv-state { min-width: 5.5em; justify-content: center; }
-.pv-ico { flex: none; width: 14px; height: 14px; background: currentColor; opacity: .75; -webkit-mask: var(--src) center/contain no-repeat; mask: var(--src) center/contain no-repeat; }
+/* 已下载：节头可折叠；每项右侧「更多」 */
+.pvo-gh { margin: 0 0 6px; }
+.pvo-gh button { display: inline-flex; align-items: center; gap: 8px; padding: 2px 4px 2px 0; border: 0; background: none; color: var(--ink); font: inherit; font-size: 15px; font-weight: 600; cursor: pointer; }
+.pvo-gh .cnt { min-width: 18px; padding: 0 6px; border-radius: 999px; background: var(--paper-3); color: var(--ink-2); font-size: 11.5px; font-weight: 500; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+.pvo-gh .cnt[data-tone='near'] { background: var(--gold-wash); color: var(--gold-ink); }
+.pvo-chev { width: 12px; height: 12px; color: var(--ink-faint); transition: transform .18s; }
+.pvo-chev.shut { transform: rotate(-90deg); }
+.pvo-item.mine.off { opacity: .55; }
+.pvo-item.mine[data-tone='warn'] .pvo-sub { color: var(--gold-ink); }
+.pvo-item.mine[data-tone='bad'] .pvo-sub { color: var(--verm-ink); }
+.pvo-kebab { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border: 0; border-radius: 7px; background: none; color: var(--ink-2); cursor: pointer; }
+.pvo-kebab:hover, .pvo-kebab[aria-expanded='true'] { background: var(--line-2); color: var(--ink); }
+.pvo-empty { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 22px 14px; border: 1px solid var(--line); border-radius: 11px; color: var(--ink-2); font-size: 12.5px; text-align: center; }
+.pvo-empty p { margin: 0; line-break: strict; text-wrap: balance; }
 
 .pvo-none { margin: 0; padding: 18px 14px; border: 1px dashed var(--line); border-radius: 11px; color: var(--ink-2); font-size: 12.5px; line-height: 1.6; text-align: center; line-break: strict; text-wrap: balance; }
 .pvo-fail { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 16px 14px; border: 1px solid var(--line); border-radius: 11px; color: var(--ink-2); font-size: 12.5px; }
-.pvo-fail.small { min-height: 56px; padding: 8px 14px; border: 0; border-top: 1px solid var(--line-2); border-radius: 0; box-sizing: border-box; }
-.pvo-skel { display: block; height: 56px; border-top: 1px solid var(--line-2); background: linear-gradient(90deg, var(--paper-3), var(--line-2), var(--paper-3)); background-size: 200% 100%; animation: pvo-shimmer 1.4s ease-in-out infinite; }
-.pvo-list > .pvo-skel:first-child { border-top: 0; }
+.pvo-fail.small { justify-content: flex-start; padding: 8px 12px; border: 0; }
+.pvo-skel { display: block; height: 64px; border-radius: 10px; background: linear-gradient(90deg, var(--paper-3), var(--line-2), var(--paper-3)); background-size: 200% 100%; animation: pvo-shimmer 1.4s ease-in-out infinite; }
 @keyframes pvo-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 .pvo-sentinel { display: block; height: 1px; }
 
 @media (max-width: 760px) {
-  .pvo-bar { padding: 8px 12px 4px; }
-  .pvo-scroll { padding: 0 12px 16px; }
-  .pv-row { grid-template-columns: minmax(0, 1fr) 96px; }
-  .pv-row > :nth-child(2), .pv-row > :nth-child(3), .pv-row > :nth-child(5) { display: none; }
-  .pvo-item { grid-template-columns: minmax(0, 1fr) auto; }
-  .pvo-item > :nth-child(2), .pvo-item > :nth-child(3) { display: none; }
-  .pvo-sec-h { height: auto; min-height: 38px; flex-wrap: wrap; padding: 6px 2px; }
-  .pv-row.pvo-head { position: static; }
+  .pvo-top { padding: 14px 12px 8px; }
+  .pvo-head { flex-wrap: wrap; }
+  .pvo-scroll { padding: 2px 12px 20px; }
+  .pvo-grid { grid-template-columns: minmax(0, 1fr); }
 }
-@media (prefers-reduced-motion: reduce) { .pvo-skel { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .pvo-skel { animation: none; } .pvo-chev { transition: none; } }
 </style>

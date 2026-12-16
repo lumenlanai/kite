@@ -41,7 +41,7 @@ export interface PluginView {
   name: LocalText
   description: LocalText
   /** 发现与筛选用：ops = 运维类；work = 办公与协作；custom = 自建。 */
-  category: 'ops' | 'work' | 'custom'
+  category: 'ops' | 'product' | 'other' | 'custom'
   source: PluginSource
   publisher?: string
   version?: string
@@ -67,7 +67,8 @@ export interface PluginListing {
   id: string
   name: LocalText
   description: LocalText
-  category: 'ops' | 'work'
+  /** 与 wire 同值：ops 运维 / product 灵澜产品 / other 办公与协作。「全部」页签按它分节。 */
+  category: 'ops' | 'product' | 'other'
   source: 'official' | 'builtin'
   installId?: string
   version: string
@@ -79,7 +80,7 @@ export interface PluginCatalogPage {
 }
 export interface PluginCatalogQuery {
   q?: string
-  category?: 'all' | 'ops' | 'work'
+  category?: 'all' | 'ops' | 'product' | 'other'
   cursor?: string
 }
 

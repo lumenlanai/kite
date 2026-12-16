@@ -1,16 +1,18 @@
 <script setup lang="ts">
-// 插件详情（插件包与自建 · 服务）：设置 · 插件页签的右栏，不开浮层页。
-// 标题行：名字 + 状态胶囊 + 一个主操作 + 「更多」。主操作按状态定（更新 / 启用 / 卸载 / 登录 / 重新读取），其余收进「更多」，删除类在最底、红字。
-// 需要你处理的那件事写在摘要下面那一行（这条插件自身内容的固定位置），不在卡片外加提示条。
+// 插件详情（插件包与自建 · 服务；D-PLUG v4.3 §6.3），按参考图的节奏从上到下：
+// 头部（图标、名称、已下载标记、「更多」）→ 一句描述 → 提示条（有事要你做才有）→ 账号卡（插件包的凭据 / 自建服务的地址与登录）
+// →「概览 | 能做什么」两个页签 → 版本与运行信息。
+// 概览：插件自带的卡片、能做几件事、最近使用；能做什么：插件包按风险档位设定（与运维连接同一套），自建服务逐项列出。
+// 那件要你做的事只在提示条上有按钮，「更多」里不重复；提示一律浮层，提示前后任何一节的位置与高度不变。
 import { computed, ref } from 'vue'
 import { lt, RISK_KEY } from '../../util/opsFormat'
 import type { OpsPolicy } from '../../wire/events'
 import type { PluginView } from '../../api/plugins'
 import OpsTierPicker from '../ops/OpsTierPicker.vue'
-import PopupMenu, { type PopupMenuItem } from '../PopupMenu.vue'
+import WbTabs from '../WbTabs.vue'
 import PluginCards from './PluginCards.vue'
-import PluginPaneHead from './PluginPaneHead.vue'
-import { audienceText, authText, pluginStatus, pt, runOnText, sourceText } from './pluginText'
+import PluginDetailHead from './PluginDetailHead.vue'
+import { audienceText, authText, pt, runOnText, sourceText } from './pluginText'
 import { t, type MessageKey } from '../../i18n'
 
 const props = defineProps<{ plugin: PluginView }>()
@@ -18,88 +20,72 @@ export type PluginAct = 'upgrade' | 'enable' | 'disable' | 'uninstall' | 'signin
 const emit = defineEmits<{ act: [act: PluginAct]; policy: [policy: OpsPolicy]; card: [label: string] }>()
 
 const p = computed(() => props.plugin)
-const status = computed(() => pluginStatus(p.value))
 const custom = computed(() => p.value.kind === 'custom_tools')
-const isOff = computed(() => p.value.state === 'disabled')
-
-const primary = computed<{ act: PluginAct; label: string; danger?: boolean } | null>(() => {
-  const x = p.value
-  if (x.state === 'revoked') return { act: 'uninstall', label: pt('plugins.act.uninstall') }
-  if (isOff.value) return { act: 'enable', label: pt('plugins.act.enable') }
-  if (custom.value && x.unreachable) return { act: 'refresh', label: pt('plugins.act.refresh') }
-  if (x.credentialState === 'needs_binding' || x.credentialState === 'expired') return { act: 'signin', label: pt('plugins.act.signin') }
-  if (x.availableVersion) return { act: 'upgrade', label: pt('plugins.act.upgradeTo', { v: x.availableVersion }) }
-  return null
-})
-
-const moreOpen = ref(false)
-const moreBtn = ref<HTMLElement | null>(null)
-const moreItems = computed<PopupMenuItem[]>(() => {
-  const go = (act: PluginAct) => () => { moreOpen.value = false; emit('act', act) }
-  const items: PopupMenuItem[] = []
-  if (custom.value) {
-    if (primary.value?.act !== 'refresh') items.push({ label: pt('plugins.act.refresh'), onClick: go('refresh'), testid: 'plugin-refresh' })
-    items.push({ label: pt('plugins.act.edit'), onClick: go('edit'), testid: 'plugin-edit' })
-  } else {
-    if (p.value.state !== 'revoked' && !p.value.availableVersion) items.push({ label: pt('plugins.act.checkUpdate'), onClick: go('checkUpdate') })
-  }
-  items.push({ label: pt('plugins.act.records'), onClick: go('records') })
-  if (p.value.state !== 'revoked' && primary.value?.act !== 'enable') {
-    items.push(isOff.value ? { label: pt('plugins.act.enable'), onClick: go('enable') } : { label: pt('plugins.act.disable'), onClick: go('disable'), testid: 'plugin-disable', separatorBefore: true })
-  }
-  if (primary.value?.act !== 'uninstall') {
-    items.push({ label: pt(custom.value ? 'plugins.act.remove' : 'plugins.act.uninstall'), danger: true, onClick: go('uninstall'), testid: 'plugin-uninstall', separatorBefore: !items.some((i) => i.separatorBefore) })
-  }
-  return items
-})
+const tab = ref<'overview' | 'abilities'>('overview')
+const tabs = computed(() => [
+  { key: 'overview', label: pt('plugins.detail.overview') },
+  { key: 'abilities', label: pt('plugins.detail.abilities'), count: p.value.tools.length || undefined },
+])
 
 const riskText = (r: string) => t((RISK_KEY as Record<string, MessageKey>)[r] ?? RISK_KEY.unrated)
 const policy = computed({ get: () => p.value.policy!, set: (v: OpsPolicy) => emit('policy', v) })
-
-/** 摘要一行：来源 · 版本 · 运行在（或服务地址）· 给谁用。 */
-const summary = computed(() => {
-  const x = p.value
-  const parts = [sourceText(x)]
-  if (x.version) parts.push(pt('plugins.version', { v: x.version }))
-  if (x.kind === 'package' && x.publisher && x.source === 'third_party') parts.push(pt('plugins.from', { who: x.publisher }))
-  parts.push(runOnText(x))
-  if (custom.value) parts.push(audienceText(x))
-  return parts.filter(Boolean)
+const desc = computed(() => lt(p.value.description) || (custom.value ? sourceText(p.value) : ''))
+const info = computed(() => (p.value.kind === 'package' && p.value.source === 'third_party' ? pt('plugins.note.thirdParty') : ''))
+/** 概览里「能做什么」的一行：按风险档位数一数。 */
+const abilityLine = computed(() => {
+  const n: Record<string, number> = {}
+  for (const x of p.value.tools) n[x.risk] = (n[x.risk] ?? 0) + 1
+  return ['read', 'write', 'cost', 'delete', 'unrated'].filter((r) => n[r]).map((r) => `${riskText(r)} ${n[r]}`).join(' · ')
 })
-/** 摘要下的说明行：第三方的提醒、或需要你处理的事。没有就不占这一行。 */
-const note = computed<{ text: string; tone: string } | null>(() => {
-  const s = status.value
-  if (s.need && s.cls !== 'az' && s.dot !== '') return { text: s.need, tone: s.cls }
-  if (s.need && p.value.availableVersion) return { text: s.need, tone: 'az' }
-  if (p.value.source === 'third_party') return { text: pt('plugins.note.thirdParty'), tone: 'warn' }
-  return null
-})
+const signedIn = computed(() => p.value.credentialState === 'ready')
 </script>
 
 <template>
-  <PluginPaneHead :title="lt(p.name)" :tag="{ text: status.text, cls: status.cls }">
-    <button v-if="primary" type="button" class="wb-btn primary" data-testid="plugin-primary" @click="emit('act', primary.act)">{{ primary.label }}</button>
-    <button ref="moreBtn" type="button" class="wb-btn" aria-haspopup="menu" :aria-expanded="moreOpen" data-testid="plugin-more" @click="moreOpen = !moreOpen">
-      {{ pt('plugins.act.more') }}<span class="wb-ico" style="--src: url(/icons/wb/chevron-down.svg)" aria-hidden="true"></span>
-    </button>
-    <PopupMenu :open="moreOpen" :anchor="moreBtn" :items="moreItems" :label="pt('plugins.act.more')" testid="plugin-more-menu" @close="moreOpen = false" />
-  </PluginPaneHead>
+  <div class="pd" data-testid="plugin-detail" :data-kind="p.kind">
+    <PluginDetailHead :plugin="p" :desc="desc" :info="info" @act="(a) => emit('act', a)" />
 
-  <div class="pd-body" data-testid="plugin-detail" :data-kind="p.kind">
-    <div class="pd-sum">
-      <p class="pd-line"><span v-for="(s, i) in summary" :key="i">{{ s }}</span></p>
-      <p v-if="note" class="pd-note" :data-tone="note.tone" data-testid="plugin-note">{{ note.text }}</p>
-      <p v-else-if="lt(p.description)" class="pd-desc">{{ lt(p.description) }}</p>
-    </div>
-
-    <section v-if="p.cards?.length">
-      <p class="wb-sec">{{ pt('plugins.sec.overview') }}</p>
-      <PluginCards :cards="p.cards" @action="(l) => emit('card', l)" />
+    <!-- 账号卡：插件包的凭据；自建服务的地址与登录。插件包不需要凭据时没有这张卡 -->
+    <section v-if="custom || p.credentialName" class="pd-card wb-card" data-testid="plugin-account">
+      <p class="pd-card-t">{{ pt(custom ? 'plugins.sec.connection' : 'plugins.sec.account') }}</p>
+      <template v-if="custom">
+        <div class="pd-acc"><span class="k">{{ pt('plugins.row.endpoint') }}</span><code class="pd-host">{{ p.custom?.endpointHost }}</code><span></span></div>
+        <div class="pd-acc">
+          <span class="k">{{ pt('plugins.row.auth') }}</span>
+          <span class="v">
+            <span v-if="p.custom?.authKind !== 'none'" class="wb-ico pd-ok" :class="{ no: !signedIn }" :style="{ '--src': `url(/icons/wb/${signedIn ? 'check' : 'waiting'}.svg)` }" aria-hidden="true"></span>
+            {{ authText(p.custom?.authKind) }}<small v-if="p.credentialState === 'needs_binding'">{{ pt('plugins.row.authNotYet') }}</small><small v-else-if="signedIn && p.custom?.authKind !== 'none'">{{ pt('plugins.row.authDone') }}</small>
+          </span>
+          <button v-if="p.custom?.authKind === 'token' && p.credentialState !== 'needs_binding'" type="button" class="wb-btn" @click="emit('act', 'edit')">{{ pt('plugins.row.replace') }}</button><span v-else></span>
+        </div>
+      </template>
+      <div v-else class="pd-acc">
+        <span class="wb-ico pd-ok" :class="{ no: !signedIn && p.credentialState !== 'none' }" :style="{ '--src': `url(/icons/wb/${signedIn || p.credentialState === 'none' ? 'check' : 'waiting'}.svg)` }" aria-hidden="true"></span>
+        <span class="v"><b>{{ lt(p.credentialName!) }}</b><small>{{ pt('plugins.row.credentialFrom') }}</small></span>
+        <span></span>
+      </div>
     </section>
 
-    <section>
-      <p class="wb-sec">{{ pt('plugins.sec.abilities') }}<small v-if="p.tools.length" class="pd-cnt">{{ pt('plugins.abilities.count', { n: p.tools.length }) }}</small></p>
-      <!-- 插件包：按风险档位设定（与运维连接同一套）；自建服务：逐项列出，沿用它现有的设置，不在这里改档位 -->
+    <div class="pd-tabs"><WbTabs v-model="tab" :items="tabs" data-testid="plugin-tabs" /></div>
+
+    <!-- 概览 -->
+    <div v-if="tab === 'overview'" class="pd-pane" data-testid="plugin-overview">
+      <PluginCards v-if="p.cards?.length" :cards="p.cards" @action="(l) => emit('card', l)" />
+      <div class="wb-card pd-rows">
+        <div class="wb-row pd-row">
+          <span class="k">{{ pt('plugins.sec.abilities') }}</span>
+          <span class="v">{{ p.tools.length ? pt('plugins.abilities.count', { n: p.tools.length }) : pt(p.unreachable ? 'plugins.abilities.unreachable' : 'plugins.abilities.none') }}<small v-if="abilityLine">{{ abilityLine }}</small></span>
+          <button v-if="p.tools.length" type="button" class="pd-link" @click="tab = 'abilities'">{{ pt('plugins.detail.seeAbilities') }}</button><span v-else></span>
+        </div>
+        <div class="wb-row pd-row">
+          <span class="k">{{ pt('plugins.sec.recent') }}</span>
+          <span class="v">{{ p.recent ? lt(p.recent) : pt('plugins.recent.none') }}</span>
+          <button type="button" class="pd-link" @click="emit('act', 'records')">{{ pt('plugins.act.records') }}</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 能做什么：插件包按风险档位设定（与运维连接同一套）；自建服务逐项列出，沿用它现有的设置，在「编辑」里改 -->
+    <div v-else class="pd-pane" data-testid="plugin-abilities">
       <OpsTierPicker v-if="!custom && p.tools.length && p.policy" v-model="policy" :tools="p.tools" :readonly="p.state === 'revoked'" />
       <ul v-else-if="p.tools.length" class="wb-card pd-tools" data-testid="plugin-tool-list">
         <li v-for="x in p.tools" :key="x.name" class="pd-tool"><span>{{ lt(x.label) }}</span><span class="risk-pill" :data-r="x.risk">{{ riskText(x.risk) }}</span></li>
@@ -108,58 +94,65 @@ const note = computed<{ text: string; tone: string } | null>(() => {
         <span>{{ pt(p.unreachable ? 'plugins.abilities.unreachable' : 'plugins.abilities.none') }}</span>
         <button v-if="p.unreachable" type="button" class="pd-link" @click="emit('act', 'refresh')">{{ pt('plugins.act.refresh') }}</button>
       </div>
-    </section>
+    </div>
 
-    <section>
-      <p class="wb-sec">{{ pt(custom ? 'plugins.sec.connection' : 'plugins.sec.runAndConnect') }}</p>
-      <div class="wb-card pd-rows" data-testid="plugin-rows">
-        <template v-if="custom">
-          <div class="wb-row pd-row"><span class="k">{{ pt('plugins.row.endpoint') }}</span><span class="v"><code class="pd-host">{{ p.custom?.endpointHost }}</code></span><span></span></div>
-          <div class="wb-row pd-row"><span class="k">{{ pt('plugins.row.auth') }}</span><span class="v">{{ authText(p.custom?.authKind) }}<small v-if="p.credentialState === 'needs_binding'">{{ pt('plugins.row.authNotYet') }}</small><small v-else-if="p.credentialState === 'ready' && p.custom?.authKind !== 'none'">{{ pt('plugins.row.authDone') }}</small></span><button v-if="p.credentialState === 'needs_binding' || p.credentialState === 'expired'" type="button" class="pd-link" @click="emit('act', 'signin')">{{ pt('plugins.act.signin') }}</button><button v-else-if="p.custom?.authKind === 'token'" type="button" class="pd-link" @click="emit('act', 'edit')">{{ pt('plugins.row.replace') }}</button><span v-else></span></div>
-          <div class="wb-row pd-row"><span class="k">{{ pt('plugins.row.egress') }}</span><span class="v">{{ runOnText(p) }}<small>{{ pt('plugins.row.egressHint') }}</small></span><button type="button" class="pd-link" @click="emit('act', 'edit')">{{ pt('plugins.row.change') }}</button></div>
-          <div class="wb-row pd-row"><span class="k">{{ pt('plugins.row.audience') }}</span><span class="v">{{ audienceText(p) }}<small v-if="p.custom?.audience.members">{{ pt('plugins.row.members', { n: p.custom.audience.members }) }}</small></span><span></span></div>
-        </template>
-        <template v-else>
-          <div class="wb-row pd-row"><span class="k">{{ pt('plugins.row.runOn') }}</span><span class="v">{{ runOnText(p) }}<small v-if="p.runOn.kind === 'machine'">{{ pt('plugins.row.runOnMachineHint') }}</small></span><button v-if="p.source !== 'third_party' && p.state !== 'revoked'" type="button" class="pd-link" @click="emit('act', 'changeRunOn')">{{ pt('plugins.row.change') }}</button><span v-else></span></div>
-          <div v-if="p.credentialName" class="wb-row pd-row"><span class="k">{{ pt('plugins.row.credential') }}</span><span class="v">{{ lt(p.credentialName) }}<small>{{ pt('plugins.row.credentialFrom') }}</small></span><span></span></div>
-          <div class="wb-row pd-row"><span class="k">{{ pt('plugins.row.hosts') }}</span><span class="v pd-hosts"><code v-for="h in p.hosts" :key="h" class="pd-host">{{ h }}</code></span><span></span></div>
-        </template>
-      </div>
-    </section>
-
-    <section>
-      <p class="wb-sec">{{ pt('plugins.sec.recent') }}</p>
-      <div class="wb-card pd-rows">
-        <div class="wb-row pd-row"><span class="k">{{ pt('plugins.recent.label') }}</span><span class="v">{{ p.recent ? lt(p.recent) : pt('plugins.recent.none') }}</span><button type="button" class="pd-link" @click="emit('act', 'records')">{{ pt('plugins.act.records') }}</button></div>
-      </div>
-    </section>
+    <!-- 版本与运行：参考图最下面的「版本」一块，我们把运行位置、会访问的地址也放在这里 -->
+    <dl class="pd-about" data-testid="plugin-rows">
+      <template v-if="custom">
+        <div><dt>{{ pt('plugins.row.source') }}</dt><dd>{{ sourceText(p) }}</dd></div>
+        <div><dt>{{ pt('plugins.row.egress') }}</dt><dd>{{ runOnText(p) }}<small>{{ pt('plugins.row.egressHint') }}</small></dd><button type="button" class="pd-link" @click="emit('act', 'edit')">{{ pt('plugins.row.change') }}</button></div>
+        <div><dt>{{ pt('plugins.row.audience') }}</dt><dd>{{ audienceText(p) }}<small v-if="p.custom?.audience.members">{{ pt('plugins.row.members', { n: p.custom.audience.members }) }}</small></dd></div>
+      </template>
+      <template v-else>
+        <div><dt>{{ pt('plugins.row.version') }}</dt><dd>{{ p.version }}<small v-if="p.source === 'third_party' && p.publisher">{{ pt('plugins.from', { who: p.publisher }) }}</small></dd></div>
+        <div><dt>{{ pt('plugins.row.source') }}</dt><dd>{{ sourceText(p) }}</dd></div>
+        <div>
+          <dt>{{ pt('plugins.row.runOn') }}</dt><dd>{{ runOnText(p) }}<small v-if="p.runOn.kind === 'machine'">{{ pt('plugins.row.runOnMachineHint') }}</small></dd>
+          <button v-if="p.source !== 'third_party' && p.state !== 'revoked'" type="button" class="pd-link" @click="emit('act', 'changeRunOn')">{{ pt('plugins.row.change') }}</button>
+        </div>
+        <div v-if="p.hosts?.length"><dt>{{ pt('plugins.row.hosts') }}</dt><dd class="pd-hosts"><code v-for="h in p.hosts" :key="h" class="pd-host">{{ h }}</code></dd></div>
+      </template>
+    </dl>
   </div>
 </template>
 
 <style scoped>
-.pd-body { display: flex; flex-direction: column; gap: 4px; padding: 14px 18px 20px; }
-.pd-body section .wb-sec:first-child { margin-top: 18px; }
-.pd-sum { display: flex; flex-direction: column; gap: 6px; }
-.pd-line { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; color: var(--ink-2); font-size: 12.5px; }
-.pd-desc { margin: 0; font-size: 13px; color: var(--ink); }
-.pd-note { margin: 0; font-size: 13px; line-height: 1.6; color: var(--ink-2); }
-.pd-note[data-tone='warn'] { color: var(--gold-ink); }
-.pd-note[data-tone='bad'] { color: var(--verm-ink); }
-.pd-note[data-tone='az'] { color: var(--azure-ink); }
-.pd-cnt { margin-left: 8px; font-weight: 400; color: var(--ink-faint); font-size: 12px; }
-.pd-none { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 6px 12px; border: 1px dashed var(--line); border-radius: 10px; color: var(--ink-2); font-size: 13px; }
+.pd { display: flex; flex-direction: column; padding: 26px 0 28px; }
+.pd-card { margin-top: 18px; padding: 12px 14px; background: var(--paper); }
+.pd-card-t { margin: 0 0 8px; color: var(--ink); font-size: 13px; font-weight: 600; }
+.pd-acc { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 40px; padding: 6px 10px; border-radius: 8px; background: var(--paper-2); }
+.pd-acc + .pd-acc { margin-top: 6px; }
+.pd-acc .k { color: var(--ink-2); font-size: 12.5px; min-width: 5em; }
+.pd-acc .v { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; min-width: 0; font-size: 13px; color: var(--ink); }
+.pd-acc .v small { color: var(--ink-faint); font-size: 12px; }
+.pd-ok { color: var(--teal-ink, var(--azure-ink)); }
+.pd-ok.no { color: var(--gold-ink); }
+
+.pd-tabs { margin-top: 22px; }
+.pd-pane { display: flex; flex-direction: column; gap: 12px; margin-top: 14px; }
 .pd-rows { background: var(--paper); }
-.pd-tools { margin: 0; padding: 0; list-style: none; background: var(--paper); }
-.pd-tool { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; padding: 6px 14px; border-top: 1px solid var(--line-2); font-size: 13px; color: var(--ink); }
-.pd-tool:first-child { border-top: 0; }
 .pd-row { grid-template-columns: 96px minmax(0, 1fr) auto; min-height: 48px; padding-top: 9px; padding-bottom: 9px; }
 .pd-row:hover { background: transparent; }
 .pd-row .k { color: var(--ink-2); font-size: 12.5px; }
-.pd-row .v { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; }
+.pd-row .v { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; font-size: 13px; }
 .pd-row .v small { color: var(--ink-faint); font-size: 12px; }
+.pd-tools { margin: 0; padding: 0; list-style: none; background: var(--paper); }
+.pd-tool { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; padding: 6px 14px; border-top: 1px solid var(--line-2); font-size: 13px; color: var(--ink); }
+.pd-tool:first-child { border-top: 0; }
+.pd-none { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 6px 12px; border: 1px dashed var(--line); border-radius: 10px; color: var(--ink-2); font-size: 13px; }
+
+/* 版本与运行：分隔线下一组键值，灰字小号，和参考图最下面的「版本」同一种分量 */
+.pd-about { margin: 26px 0 0; padding-top: 16px; border-top: 1px solid var(--line-2); display: flex; flex-direction: column; gap: 12px; }
+.pd-about > div { display: grid; grid-template-columns: 96px minmax(0, 1fr) auto; align-items: start; gap: 10px; }
+.pd-about dt { color: var(--ink-faint); font-size: 12px; padding-top: 1px; }
+.pd-about dd { margin: 0; display: flex; flex-direction: column; gap: 2px; min-width: 0; color: var(--ink); font-size: 13px; }
+.pd-about dd small { color: var(--ink-faint); font-size: 12px; }
 .pd-hosts { flex-direction: row !important; flex-wrap: wrap; gap: 6px !important; }
 .pd-host { display: inline-block; max-width: 100%; padding: 1px 8px; border-radius: 6px; background: var(--paper-3); font-size: 12px; overflow-wrap: anywhere; }
 .pd-link { border: 0; background: none; padding: 2px 4px; color: var(--azure-ink); font: inherit; font-size: 12.5px; cursor: pointer; white-space: nowrap; border-radius: 6px; }
 .pd-link:hover { background: var(--azure-wash); }
-@media (max-width: 680px) { .pd-row { grid-template-columns: 1fr auto; } .pd-row .k { grid-column: 1 / -1; } }
+@media (max-width: 680px) {
+  .pd-row, .pd-about > div { grid-template-columns: 1fr auto; }
+  .pd-row .k, .pd-about dt { grid-column: 1 / -1; }
+}
 </style>

@@ -41,7 +41,7 @@ const seed = (): PluginView[] => [
     recent: { zh: '昨天 · 查看账单 3 次', en: 'Yesterday · View billing 3 times' },
   },
   {
-    installId: 'ad_robin', kind: 'package', category: 'work', source: 'builtin', publisher: 'lumenlan', version: '1.4.0',
+    installId: 'ad_robin', kind: 'package', category: 'product', source: 'builtin', publisher: 'lumenlan', version: '1.4.0',
     name: { zh: '知更', en: 'Robin' }, description: { zh: '项目、里程碑与达成条件', en: 'Projects, milestones and criteria' },
     state: 'active', credentialState: 'none', runOn: { kind: 'cloud' },
     tools: [tool('list_projects', '查看项目', 'View projects', 'read'), tool('get_milestone', '查看里程碑', 'View milestones', 'read'), tool('update_criterion', '更新达成条件', 'Update criteria', 'write')],
@@ -104,23 +104,23 @@ const seed = (): PluginView[] => [
   },
 ]
 
-const L = (id: string, zh: string, en: string, dzh: string, den: string, category: 'ops' | 'work', version: string, extra: Partial<PluginListing> = {}): PluginListing =>
+const L = (id: string, zh: string, en: string, dzh: string, den: string, category: 'ops' | 'product' | 'other', version: string, extra: Partial<PluginListing> = {}): PluginListing =>
   ({ id, name: { zh, en }, description: { zh: dzh, en: den }, category, source: 'official', version, ...extra })
 const catalogSeed = (): PluginListing[] => [
   L('cloudflare', 'Cloudflare', 'Cloudflare', '网站、域名解析与用量费用', 'Sites, DNS and usage costs', 'ops', '1.0.0'),
-  L('github', 'GitHub', 'GitHub', '仓库、议题与自托管执行器', 'Repos, issues and self-hosted runners', 'work', '1.2.0'),
+  L('github', 'GitHub', 'GitHub', '仓库、议题与自托管执行器', 'Repos, issues and self-hosted runners', 'other', '1.2.0'),
   L('postmark', 'Postmark', 'Postmark', '发信域名与发信账号', 'Sending domains and account', 'ops', '1.1.0', { installId: 'ad_postmark' }),
   L('aliyun', '阿里云', 'Alibaba Cloud', '云服务器、网络与费用', 'Servers, networking and billing', 'ops', '1.1.0', { installId: 'ad_aliyun' }),
   L('volcengine', '火山引擎', 'Volcengine', '云服务器与费用', 'Servers and billing', 'ops', '1.0.0', { installId: 'ad_volc' }),
-  L('robin', '知更', 'Robin', '计划、里程碑与判据', 'Plans, milestones and criteria', 'work', '1.4.0', { source: 'builtin', installId: 'ad_robin' }),
-  L('xinfeng', '信蜂', 'Xinfeng Mail', '邮件收发与发信域名', 'Mail and sending domains', 'work', '2.0.1', { source: 'builtin' }),
-  L('keytail', '守狸', 'Keytail', '密钥保管', 'Credential vault', 'work', '1.3.0', { source: 'builtin' }),
+  L('robin', '知更', 'Robin', '计划、里程碑与判据', 'Plans, milestones and criteria', 'product', '1.4.0', { source: 'builtin', installId: 'ad_robin' }),
+  L('xinfeng', '信蜂', 'Xinfeng Mail', '邮件收发与发信域名', 'Mail and sending domains', 'product', '2.0.1', { source: 'builtin' }),
+  L('keytail', '守狸', 'Keytail', '密钥保管', 'Credential vault', 'product', '1.3.0', { source: 'builtin' }),
   L('tencent', '腾讯云', 'Tencent Cloud', '云服务器、域名与费用', 'Servers, domains and billing', 'ops', '1.0.0'),
   L('aws', 'AWS', 'AWS', '云服务器、存储与费用', 'Servers, storage and billing', 'ops', '1.0.1'),
   L('sentry', 'Sentry', 'Sentry', '线上报错与告警', 'Production errors and alerts', 'ops', '1.0.0'),
-  L('feishu', '飞书', 'Feishu', '消息、日程与文档', 'Messages, calendar and docs', 'work', '1.1.0'),
-  L('notion', 'Notion', 'Notion', '页面与数据库', 'Pages and databases', 'work', '1.0.0'),
-  L('linear', 'Linear', 'Linear', '议题、迭代与项目', 'Issues, cycles and projects', 'work', '1.0.0'),
+  L('feishu', '飞书', 'Feishu', '消息、日程与文档', 'Messages, calendar and docs', 'other', '1.1.0'),
+  L('notion', 'Notion', 'Notion', '页面与数据库', 'Pages and databases', 'other', '1.0.0'),
+  L('linear', 'Linear', 'Linear', '议题、迭代与项目', 'Issues, cycles and projects', 'other', '1.0.0'),
   L('stripe', 'Stripe', 'Stripe', '收款、订阅与退款', 'Payments, subscriptions and refunds', 'ops', '1.0.0'),
   L('vercel', 'Vercel', 'Vercel', '部署、域名与用量', 'Deployments, domains and usage', 'ops', '1.0.0'),
 ]

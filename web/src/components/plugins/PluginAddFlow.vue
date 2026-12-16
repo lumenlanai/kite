@@ -15,7 +15,8 @@ import PluginRunPicker from './PluginRunPicker.vue'
 import { pt } from './pluginText'
 
 export type AddTab = 'url' | 'own'
-export type AddCategory = 'all' | 'ops' | 'work'
+export type AddCategory = 'all' | CatalogCategory
+export type CatalogCategory = 'ops' | 'product' | 'other'
 const props = defineProps<{ tab?: AddTab; confirm?: 'official' | 'third_party'; listing?: PluginListing; bare?: boolean }>()
 const emit = defineEmits<{ back: []; installed: [id: string, name: string]; own: [what: 'service' | 'guide'] }>()
 
