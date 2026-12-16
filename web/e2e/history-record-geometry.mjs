@@ -159,11 +159,12 @@ try {
 
   // F-MCP-J10：成员页头的「云鸢工具没有接上」胶囊、「没生效」浮层出现前后（宽 1440 / 窄 820），
   // 页头高度、元信息行高度、对话流首条与输入框的位置都不变；元信息行始终是一行。
+  // 在对话模式下量：「查看」只在对话页的浮层上（终端页没有模型小卡，不带按钮）。
   for (const width of [1440, 820]) {
     for (const scene of ['detached', 'one', 'two']) {
       at(`成员会话 ${scene} @${width}`)
       const tab = await browser.newPage({ viewport: { width, height: 860 }, locale: 'zh-CN' })
-      await tab.goto(`${base}/actions?mock=1&mockTools=${scene}&task=task:t_login&session=s_tools`, { waitUntil: 'load' })
+      await tab.goto(`${base}/actions?mock=1&mockUiMode=easy&mockTools=${scene}&task=task:t_login&session=s_tools`, { waitUntil: 'load' })
       await tab.waitForSelector('[data-testid="companion-head-meta"]', { timeout: 60_000 })
       const measureHead = () => tab.evaluate(() => {
         const box = (sel) => { const e = document.querySelector(sel); if (!e) return null; const r = e.getBoundingClientRect(); return { l: r.left, t: r.top, w: r.width, h: r.height } }
