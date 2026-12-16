@@ -198,6 +198,14 @@ try {
       else await toast.first().waitFor({ state: 'visible', timeout: 10_000 })
       const shown = await measureHead()
       if (scene === 'two') check((await toast.first().getByTestId('toast-action').textContent()) === '查看', `@${width}：两项浮层应带「查看」`)
+      if (scene === 'two') {
+        // 带按钮的提示排成一行：短文案时正文只有一行高，按钮与正文垂直居中对齐。
+        const row = await toast.first().evaluate((e) => {
+          const msg = e.querySelector('.toast-msg').getBoundingClientRect(), btn = e.querySelector('[data-testid="toast-action"]').getBoundingClientRect()
+          return { dy: Math.abs((msg.top + msg.height / 2) - (btn.top + btn.height / 2)), msgH: msg.height, lineH: parseFloat(getComputedStyle(e.querySelector('.toast-msg')).lineHeight) }
+        })
+        check(row.dy <= 2 && row.msgH < row.lineH * 1.5, `two@${width}：带「查看」的浮层应是一行、按钮与正文垂直居中 ${JSON.stringify(row)}`)
+      }
       if (scene === 'one') check(await toast.first().getByTestId('toast-action').count() === 0, `@${width}：单项浮层不带按钮`)
       if (scene !== 'detached') {
         // 浮层贴在页面顶部（顶栏之上），按提醒级显示；它不在文档流里，下面「前后不变」的断言照常量页头与对话流。

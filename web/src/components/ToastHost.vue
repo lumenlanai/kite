@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // 全局瞬时提示宿主：App.vue 单挂一次，渲染 useToast 模块单例的在显提示。
 // 页面顶部居中（浮在顶栏之上，有横幅时让开横幅）、堆叠、aria-live 播报；motion 预算克制（淡入下落 + reduced-motion 降级）。
-// 提醒级（warn）用金色淡底 + 左侧强调条 + 图标，正文用主文字色，浅色与深色主题都清楚。
+// 提醒级（warn）与普通提示同一底色，正文与图标用提醒色（--gold-ink：浅色主题 4.72:1、深色主题 8.95:1，均过 AA）。
+// 带按钮的提示排成一行：图标、正文、按钮同一行，按钮靠右；正文超过最大宽度才换行，按钮在整块里垂直居中。
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { dismissToast, pauseToast, resumeToast, useToasts, type ToastItem } from '../composables/useToast'
 import PhraseText from './PhraseText.vue'
@@ -57,7 +58,7 @@ function onFocusOut(it: ToastItem, e: FocusEvent) {
         v-for="it in items"
         :key="it.id"
         class="toast"
-        :class="it.kind"
+        :class="[it.kind, { 'has-action': !!it.action }]"
         data-testid="toast"
         @pointerenter="pauseToast(it.id)"
         @pointerleave="resumeToast(it.id)"
@@ -66,7 +67,7 @@ function onFocusOut(it: ToastItem, e: FocusEvent) {
       >
         <div class="toast-line">
           <img v-if="it.kind === 'error'" class="toast-ico" src="../assets/icons/toast-error.svg" alt="" aria-hidden="true" />
-          <img v-else-if="it.kind === 'warn'" class="toast-ico" src="../assets/icons/toast-warn.svg" alt="" aria-hidden="true" />
+          <i v-else-if="it.kind === 'warn'" class="toast-ico toast-ico-warn" aria-hidden="true"></i>
           <span class="toast-msg"><PhraseText :text="it.message" /></span>
         </div>
         <div v-if="it.action" class="toast-actions">
@@ -105,12 +106,22 @@ function onFocusOut(it: ToastItem, e: FocusEvent) {
   text-align: start;
 }
 .toast.warn {
-  background: var(--gold-wash);
-  border-color: var(--gold-line);
-  border-left: 3px solid var(--gold);
-  color: var(--ink);
-  font-size: 13px;
+  color: var(--gold-ink);
   font-weight: 500;
+}
+.toast-ico-warn {
+  background: currentColor;
+  -webkit-mask: url('../assets/icons/toast-warn.svg') center/contain no-repeat;
+  mask: url('../assets/icons/toast-warn.svg') center/contain no-repeat;
+}
+.toast.has-action {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.toast.has-action .toast-line {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 .toast-line {
   display: flex;
@@ -132,6 +143,10 @@ function onFocusOut(it: ToastItem, e: FocusEvent) {
   display: flex;
   justify-content: flex-end;
   margin-top: 8px;
+}
+.toast.has-action .toast-actions {
+  flex: none;
+  margin-top: 0;
 }
 .toast-action {
   padding: 4px 12px;
