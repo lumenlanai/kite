@@ -102,7 +102,7 @@ function onFocusOut(it: ToastItem, e: FocusEvent) {
   line-height: 1.5;
   padding: 9px 14px;
   border-radius: 9px;
-  box-shadow: 0 12px 32px -12px rgba(var(--shadow-rgb), 0.55);
+  box-shadow: var(--toast-shadow);
   max-width: 100%;
   text-align: start;
 }
