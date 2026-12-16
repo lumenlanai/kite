@@ -133,8 +133,9 @@ def run(args):
     print(f"shard {args.shard}/{args.total}: estimated {mine['seconds']}s of {[shard['seconds'] for shard in shards]}")
     commands = []
     if mine["packages"]:
-        # 整包组 -p 2，加上两个大包各一路，同时最多 4 个测试二进制，与 4 核执行器相当。
-        commands.append(["go", "test", "-race", "-count=1", "-p", "2", "-json", *[f"./{p}" for p in mine["packages"]]])
+        # 整包组逐包串行（-p 1，分配时也按串行求和估算）：片内最多 3 个 -race 测试二进制，给 MySQL
+        # 和用例起的子进程留一个核。4 核执行器上同时跑两个大包再加两个整包，固定时限的用例会超时。
+        commands.append(["go", "test", "-race", "-count=1", "-p", "1", "-json", *[f"./{p}" for p in mine["packages"]]])
     if mine["packages"]:
         print(f"packages: {' '.join(mine['packages'])}")
     for package in sorted(listed):
