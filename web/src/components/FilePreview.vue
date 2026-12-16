@@ -116,6 +116,19 @@ const content = ref('')
 const bodyNext = ref<number | undefined>(undefined)
 const bodyEl = ref<HTMLElement | null>(null)
 let bodyBusy = false
+// 后面的页取失败：按 1、2、4…最长 30 秒退避再取，同一偏移只提示一次；换文件或关掉时取消在途的读取。
+let bodyRetryDelay = 0
+let bodyRetryTimer: ReturnType<typeof setTimeout> | undefined
+let bodyFailedAt: number | undefined
+let bodyAbort: AbortController | undefined
+function resetBodyPaging() {
+  bodyAbort?.abort()
+  bodyAbort = undefined
+  clearTimeout(bodyRetryTimer)
+  bodyRetryTimer = undefined
+  bodyRetryDelay = 0
+  bodyFailedAt = undefined
+}
 const lang = ref('')
 const size = ref(0)
 // 富预览态：kind 非空时走 image/pdf/html 分支，不可编辑。
@@ -318,6 +331,7 @@ async function load() {
   mediaResume = null
   bodyNext.value = undefined
   bodyBusy = false
+  resetBodyPaging()
   const maxBytes = maxBytesOf(guessView(props.name))
   try {
     if (props.convBody) {
@@ -393,21 +407,35 @@ async function load() {
 async function loadBodyPage(generation: number, first: boolean) {
   const b = props.convBody
   const at = first ? 0 : bodyNext.value
-  if (!b || at === undefined || bodyBusy) return
+  if (!b || at === undefined || bodyBusy || bodyRetryTimer) return
   bodyBusy = true
+  bodyAbort = new AbortController()
+  let failed = false
   try {
-    const page = await readConvBody(b.sessionId, b.blobId, at)
+    const page = await readConvBody(b.sessionId, b.blobId, at, undefined, bodyAbort.signal)
     if (generation !== loadGeneration) return
     content.value = first ? page.content : content.value + page.content
     bodyNext.value = page.nextOffset !== undefined && page.nextOffset > at ? page.nextOffset : undefined
+    bodyRetryDelay = 0
   } catch {
     if (generation !== loadGeneration) return
-    toast(t('preview.convBody.failed'), 3000)
+    failed = true
+    if (bodyFailedAt !== at) toast(t('preview.convBody.failed'), 3000)
+    bodyFailedAt = at
     if (first) emit('close')
   } finally {
     bodyBusy = false
   }
-  if (generation === loadGeneration && !first) await fillBody(generation)
+  if (generation !== loadGeneration || first) return
+  if (!failed) {
+    await fillBody(generation)
+    return
+  }
+  bodyRetryDelay = Math.min(30_000, bodyRetryDelay ? bodyRetryDelay * 2 : 1000)
+  bodyRetryTimer = setTimeout(() => {
+    bodyRetryTimer = undefined
+    void fillBody(generation)
+  }, bodyRetryDelay)
 }
 /** 内容不够一屏（没有滚动条可滚）或已翻到底时接着取下一页。 */
 async function fillBody(generation: number) {
@@ -624,7 +652,7 @@ watch(
   },
   { immediate: true },
 )
-onBeforeUnmount(() => { ++loadGeneration; revokePreviewUrl() })
+onBeforeUnmount(() => { ++loadGeneration; resetBodyPaging(); revokePreviewUrl() })
 </script>
 
 <template>

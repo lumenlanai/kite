@@ -113,12 +113,19 @@ try {
   }, blobId)
   const bodyPath = `/sessions/${encodeURIComponent(sessionId)}/conv-blobs/${blobId}`
   let releaseFailure
+  let laterPages = 0
   const failure = new Promise((resolve) => { releaseFailure = resolve })
+  // 首页取到、后面的页一直 503：提示只弹一次，按退避重取，不对同一偏移连发。
   await page.route((url) => url.pathname.endsWith(bodyPath), async (route) => {
+    if (new URL(route.request().url()).searchParams.get('offset') === '0') {
+      await route.fulfill({ status: 200, json: { content: 'geometry\n', nextOffset: 9 } })
+      return
+    }
+    laterPages++
     await failure
     await route.fulfill({ status: 503, json: { error: 'retry' } })
   })
-  const sent = page.waitForRequest((r) => r.method() === 'GET' && new URL(r.url()).pathname.endsWith(bodyPath), { timeout: 10_000 })
+  const sent = page.waitForRequest((r) => r.method() === 'GET' && new URL(r.url()).pathname.endsWith(bodyPath) && new URL(r.url()).searchParams.get('offset') !== '0', { timeout: 10_000 })
   await page.getByTestId('chat-shell-body').click()
   check(!!(await sent), '完整输出读取请求应已经发出')
   const selector = '[data-testid="chat-rows"] [data-row-key], [data-testid="chat-shell"]'
@@ -146,6 +153,8 @@ try {
   }, selector)
   check(after.sameNodes && after.boxes.length > 0, '提示前后应测到同一批行和卡片节点')
   before.boxes.forEach((box, i) => check(same(box, after.boxes[i]), `读取失败改变了第 ${i + 1} 个节点的布局`))
+  await page.waitForTimeout(3500)
+  check(laterPages <= 3, `后面的页持续 503 时 3.5 秒内请求了 ${laterPages} 次，应按退避不超过 3 次`)
 } catch (e) {
   failures.push(`门没跑完（停在「${stage}」）：${e instanceof Error ? e.message : String(e)}`)
   await page.screenshot({ path: path.join(out, 'error.png') }).catch(() => undefined)
