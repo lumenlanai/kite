@@ -965,19 +965,8 @@ func (l *RelayLink) finishOrphanConv(record persistedSession) {
 	}
 	// A lost Codex cursor may point to a generation before a rollback.
 	// Replay the retained prefix chain before reading the replacement tail.
-	if tail.offset == 0 && len(paths) > 1 {
-		chain := &codexPanelTailer{sess: native, state: newCodexPanelState()}
-		for i, path := range paths[:len(paths)-1] {
-			if ctx.Err() != nil {
-				return
-			}
-			meta, ok := readCodexRolloutMeta(paths[i+1])
-			if !ok {
-				return
-			}
-			native.convSource(path)
-			chain.replayPrefix(path, meta.BaseEndOrdinal)
-		}
+	if tail.offset == 0 && len(paths) > 1 && !replayCodexChain(native, paths, func() bool { return ctx.Err() != nil }) {
+		return
 	}
 	native.convSource(tail.path)
 	limits := row.conv.subtaskTail.limits

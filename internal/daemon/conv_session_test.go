@@ -191,6 +191,31 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 	if generation != 2 || frozenBatches < 3 || received[0] < 300 || received[1] < 2 || received[2] < 2 {
 		t.Fatalf("lost or out-of-order frozen entries: batches=%d generation=%d received=%v", frozenBatches, generation, received)
 	}
+
+	// RB-16：80 MiB 旧文件、回滚点在前 20 MiB；首次补录的 state 不带游标，Seed 之后保留的前缀仍要进对话。
+	dir := t.TempDir()
+	oldPath, newPath := filepath.Join(dir, "rollout-old.jsonl"), filepath.Join(dir, "rollout-new.jsonl")
+	var old bytes.Buffer
+	pad := strings.Repeat("x", 4<<10)
+	for i := 1; old.Len() < 80<<20; i++ {
+		fmt.Fprintf(&old, `{"timestamp":"2026-11-01T00:00:00Z","ordinal":%d,"type":"event_msg","payload":{"type":"item_completed","turn_id":"turn","item":{"type":"UserMessage","id":"old-%d","content":[{"type":"text","text":"%s"}]}}}`+"\n", i, i, pad)
+	}
+	meta := `{"type":"session_meta","payload":{"id":"new","history_base":{"thread_id":"old","end_ordinal_exclusive":4000}}}` + "\n"
+	if os.WriteFile(oldPath, old.Bytes(), 0o600) != nil || os.WriteFile(newPath, []byte(meta), 0o600) != nil {
+		t.Fatal("write rollouts")
+	}
+	backfill := convproj.New(convproj.Options{SessionID: "rb16", Vendor: convproj.VendorCodex})
+	resumed := &codexPanelTailer{chain: []string{oldPath, newPath}, nativeTail: nativeTail{path: newPath},
+		sess: &ptySession{convProj: backfill, convVendor: convproj.VendorCodex, convStream: &convStream{mode: convStreamOpening,
+			wake: make(chan struct{}, 1), resync: &wire.ConvStreamState{State: "backfilling"}}}}
+	resumed.resync()
+	kept := map[string]bool{}
+	for _, it := range backfill.TailSnapshot(wire.ConvSnapshotRequest{}, 0).Items {
+		kept[it.ID] = true
+	}
+	if !kept["rb16:old-3999"] || kept["rb16:old-4000"] {
+		t.Fatalf("retained prefix not rebuilt: %d items", len(kept))
+	}
 }
 
 func waitingOf(items []wire.ConvItem) *wire.ConvItem {

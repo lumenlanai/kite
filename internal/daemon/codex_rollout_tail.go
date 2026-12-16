@@ -52,8 +52,9 @@ type codexPanelTailer struct {
 	sealed *atomic.Bool
 
 	nativeUsageID string
-	nativeTail           // path = 当前正在读的 rollout（空 = 未定位）
-	root          string // 回滚链的第一个文件（按 native ID 或进程唯一 origin 精确绑定的主线程 rollout）
+	nativeTail             // path = 当前正在读的 rollout（空 = 未定位）
+	root          string   // 回滚链的第一个文件（按 native ID 或进程唯一 origin 精确绑定的主线程 rollout）
+	chain         []string // 当前读取的整条回滚链（最后一个是 path）
 	claimed       []string
 	ticks         int
 	lastLocate    int                 // 上一次尝试定位是第几个 tick（0 = 还没试过，第一个 tick 就试）
@@ -240,7 +241,7 @@ func (t *codexPanelTailer) run() {
 				continue
 			}
 		}
-		t.sess.applyConvResync(&t.nativeTail)
+		t.resync()
 		t.drainAndEmit()
 		if t.ticks%codexRolloverEvery == 0 {
 			t.checkRollover()
@@ -404,6 +405,7 @@ func (t *codexPanelTailer) follow(chain []string, rebuild bool) {
 		t.replayPrefix(chain[i], next.BaseEndOrdinal)
 	}
 	last := chain[len(chain)-1]
+	t.chain = chain
 	t.nativeTail = nativeTail{path: last}
 	t.panelFrom = 0
 	if meta, ok := readCodexRolloutMeta(last); ok {
@@ -428,11 +430,69 @@ func (t *codexPanelTailer) follow(chain []string, rebuild bool) {
 	}
 }
 
+// resync 接上 relay 给的续读点。补录从头开始时，Seed 已清掉 follow 时重放过的前缀：按链重放一次，再读最后一个文件。
+func (t *codexPanelTailer) resync() {
+	if t.sess.applyConvResync(&t.nativeTail) && t.offset == 0 && len(t.chain) > 1 {
+		replayCodexChain(t.sess, t.chain, func() bool { return t.sup != nil && t.sup.ctx.Err() != nil })
+	}
+}
+
+// replayCodexChain 把回滚链沿用的各个旧文件依次重放进对话投影（不碰面板），再把来源切回最后一个文件。
+// 调用方先 Seed（只一次），再调它：前缀不会被之后的 Seed 清掉。stop 为真时中途放弃，返回 false。
+func replayCodexChain(native *ptySession, paths []string, stop func() bool) bool {
+	chain := &codexPanelTailer{sess: native, state: newCodexPanelState()}
+	for i, path := range paths[:len(paths)-1] {
+		if stop() {
+			return false
+		}
+		meta, ok := readCodexRolloutMeta(paths[i+1])
+		if !ok {
+			return false
+		}
+		native.convSource(path)
+		chain.replayPrefix(path, meta.BaseEndOrdinal)
+	}
+	native.convSource(paths[len(paths)-1])
+	return true
+}
+
+// codexRollbackOffset 找旧文件里回滚点（第一条 ordinal ≥ endOrdinal 的行）的起点；endOrdinal 为 0 或找不到时是文件大小。
+// 与读取器同一套拆行，超长行照样能读出 ordinal。
+func codexRollbackOffset(path string, endOrdinal int64) (int64, bool) {
+	nt := nativeTail{path: path}
+	size, ok := nt.size(codexPanelReadTimeout)
+	if !ok || endOrdinal <= 0 {
+		return size, ok
+	}
+	found := int64(-1)
+	sink := nativeSink{
+		line: func(l nativeLine) {
+			if ord, ok := rolloutOrdinal(l.Data); found < 0 && ok && ord >= endOrdinal {
+				found = l.Start
+			}
+		},
+		// 定位扫描不交出内容；读不出的行在随后的重放里照常进诊断。
+		drop: func(nativeDrop) {},
+	}
+	for found < 0 && nt.offset < size {
+		chunk, ok, rewound := nt.readChunk(codexTailLimits)
+		if !ok || rewound || len(chunk) == 0 {
+			return 0, false
+		}
+		nt.splitLines(chunk, sink)
+	}
+	if found < 0 {
+		return size, true
+	}
+	return found, true
+}
+
 // replayPrefix 读一个被回滚链沿用的旧文件：只取 ordinal < endOrdinal 的部分（0 = 取全部）。
+// 读取窗口以回滚点为终点往前 convBootstrapTail，不以文件末尾为准：回滚点之后的内容本来就不重放。
 func (t *codexPanelTailer) replayPrefix(path string, endOrdinal int64) {
 	nt := nativeTail{path: path}
-	if size, ok := nt.size(codexPanelReadTimeout); ok && size > convBootstrapTail {
-		nt.offset, nt.align = size-convBootstrapTail, true
+	if end, ok := codexRollbackOffset(path, endOrdinal); ok && end > convBootstrapTail {
+		nt.offset, nt.align = end-convBootstrapTail, true
 	}
 	done := false
 	for !done {
