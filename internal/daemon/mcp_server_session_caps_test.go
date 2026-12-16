@@ -688,6 +688,33 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 		got = receive()
 		assert(strings.Contains(got, remote) && d.lists.Load() == 6, got)
 
+		// 同一身份一条连接先列出，目录在两次列出之间读到，另一条后列出：后列出的那条在自己的列出结果之后收到通知，
+		// 不因同身份的另一条已列出而在列出前就收到（列出前的通知客户端不认）。
+		_, key3, err := s.identities.issue("ordinary-3", false)
+		assert(err == nil, "issue third local MCP identity")
+		late, lateEnd := net.Pipe()
+		defer late.Close()
+		go serveMCPConn(t.Context(), lateEnd, s)
+		_, err = late.Write([]byte(helloLine("ordinary-3", key3)))
+		assert(err == nil, "write late hello")
+		synctest.Wait()
+		early, earlyEnd := net.Pipe()
+		defer early.Close()
+		go serveMCPConn(t.Context(), earlyEnd, s)
+		_, err = early.Write([]byte(helloLine("ordinary-3", key3) + list + "\n"))
+		assert(err == nil, "write early list")
+		got, _ = readMCPReply(t, early)
+		assert(strings.Contains(got, `"tools"`) && !strings.Contains(got, remote), "early list: "+got[:min(len(got), 200)])
+		got, _ = readMCPReply(t, early) // 先列出的那条列出之后补读目录，读到即通知
+		assert(strings.Contains(got, `"method":"notifications/tools/list_changed"`), "catalog was not read between the two lists: "+got)
+		synctest.Wait()
+		_, err = late.Write([]byte(list + "\n"))
+		assert(err == nil, "write late list")
+		lateFirst, _ := readMCPReply(t, late)
+		lateNotice, _ := readMCPReply(t, late)
+		assert(strings.Contains(lateFirst, `"tools"`) && strings.Contains(lateNotice, `"method":"notifications/tools/list_changed"`),
+			"the later connection was not notified after its own first list: "+lateFirst[:min(len(lateFirst), 200)]+" | "+lateNotice[:min(len(lateNotice), 200)])
+
 		// 同一身份的两条连接都在首次列出写出之前遇到目录变化：两条连接都要补发通知。
 		_, key2, err := s.identities.issue("ordinary-2", false)
 		assert(err == nil, "issue second local MCP identity")
@@ -724,6 +751,7 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 			link.mcpServicesOffered.Store(true)
 			link.mcpServices.retryDelays = []time.Duration{time.Second}
 			var currentServiceReads atomic.Int32
+			var failServicesOnce atomic.Bool
 			s := newMCPServer(link, link.log)
 			startStub := func(send <-chan wire.Frame, closed <-chan struct{}, revision string) {
 				go func() {
@@ -757,8 +785,8 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 									case wire.MethodMCPServicesList:
 										time.Sleep(5 * time.Second)
 										data = json.RawMessage(`{"rev":"` + revision + `"}`)
-										if revision == "current" && currentServiceReads.Add(1) == 1 {
-											data = json.RawMessage(`{}`) // the first read on the new connection fails
+										if revision == "current" && (currentServiceReads.Add(1) == 1 || failServicesOnce.Swap(false)) {
+											data = json.RawMessage(`{}`) // the first read on the new connection fails, and one more on demand
 										}
 									}
 									response, _ := wire.NewFrame(wire.TypeActionToolResponse, wire.ActionToolResponse{ReqID: request.ReqID, SessionID: request.SessionID, Status: wire.ActionToolStatusOK, Data: data})
@@ -835,6 +863,26 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 			link.mcpServices.mu.Unlock()
 			if services != "current" || len(listChanged) == 0 {
 				t.Fatalf("failed services catalog did not recover: revision=%q notifications=%d", services, len(listChanged))
+			}
+			// A failed read with no services change after it: only the automatic retry can load it.
+			failServicesOnce.Store(true)
+			link.mcpServices.invalidate()
+			link.mcpServices.linkReady()
+			time.Sleep(5*time.Second + time.Millisecond)
+			synctest.Wait()
+			link.mcpServices.mu.Lock()
+			services = link.mcpServices.cache["catalog-fixture"].list.Rev
+			link.mcpServices.mu.Unlock()
+			if services != "" || failServicesOnce.Load() {
+				t.Fatalf("the services read did not fail: revision=%q", services)
+			}
+			time.Sleep(6*time.Second + time.Millisecond)
+			synctest.Wait()
+			link.mcpServices.mu.Lock()
+			services = link.mcpServices.cache["catalog-fixture"].list.Rev
+			link.mcpServices.mu.Unlock()
+			if services != "current" {
+				t.Fatalf("a failed services catalog with no change after it was not retried: revision=%q", services)
 			}
 		})
 	})
