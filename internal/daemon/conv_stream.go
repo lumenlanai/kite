@@ -836,6 +836,8 @@ func (s *convStream) onAck(ack wire.ConvIngestAck) {
 func (s *convStream) releaseBatch() {
 	if len(s.inflight.Items) != 0 {
 		s.settled = append(s.settled, *s.inflight)
+	} else if len(s.pending) == 0 {
+		s.first = time.Time{}
 	}
 	s.inflight = nil
 	s.firstSentAt.Store(0)
