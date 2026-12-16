@@ -731,10 +731,17 @@ func (l *RelayLink) loadUpgradeRunsLocked() error {
 	}
 	l.upgradeRuns = ledger.Results
 	l.upgradeRunID = ledger.LastRunID
+	// A §2.9 #6: this first load is the process start. Runs that no installation of this process
+	// carries become lost; an imminent or forced run whose defer marker is still current is
+	// re-armed by ArmDeferredUpgradeFromMarker instead, keeping its run and its cap timer.
+	rearmed := l.currentDeferMarkerRunID(filepath.Dir(path))
 	changed := false
 	for id, status := range l.upgradeRuns {
 		switch status.Event {
 		case "received", wire.UpgradeEventImminent, wire.UpgradeEventForced:
+			if id == rearmed && status.Event != "received" {
+				continue
+			}
 			status.Event = "lost"
 			status.Level = wire.UpgradeLevelWarn
 			status.Detail = ""
@@ -750,6 +757,14 @@ func (l *RelayLink) loadUpgradeRunsLocked() error {
 	l.upgradeRunsLoaded = true
 	return nil
 }
+func (l *RelayLink) currentDeferMarkerRunID(dir string) string {
+	m, ok, _ := selfupdate.ReadDeferMarker(dir)
+	if !ok || l.markerStaleAt(m, time.Now()) {
+		return ""
+	}
+	return m.RunID
+}
+
 func (l *RelayLink) saveUpgradeRunsLocked() error {
 	path, err := l.upgradeLedgerPath()
 	if err != nil {
