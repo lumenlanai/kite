@@ -85,7 +85,9 @@ func (t *codexPanelTailer) drainSubtasks(budget int) {
 			continue
 		}
 		budget--
-		child.splitLines(chunk, convproj.MaxLineBytes, func(line []byte, _, _ int64) { t.sess.convProj.CodexChildLine(child.meta, line) }, t.oversize)
+		child.splitLines(chunk, nativeSink{line: func(l nativeLine) {
+			t.sess.convProj.CodexChildLine(child.meta, convproj.Line{Data: l.Data, Off: l.Start, End: l.End, Slim: l.Slim})
+		}, drop: t.sess.convDropped})
 	}
 }
 

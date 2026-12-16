@@ -407,7 +407,7 @@ func TestClaudeSlashCommandsDeliver(t *testing.T) {
 			var off int64
 			for row := range bytes.SplitSeq(bytes.TrimSpace(data), []byte("\n")) {
 				end := off + int64(len(row)) + 1
-				ps.queueConvLine(row, off, end)
+				ps.queueConvLine(nativeLine{Data: row, Start: off, End: end})
 				off = end
 			}
 			ps.flushConvLines(true)
@@ -541,7 +541,7 @@ func TestClaudeStopBeforeReplyEndsTurnFromScreen(t *testing.T) {
 			busy, ready := b.segments[b.next].data, b.segments[b.next+1].data
 			b.next = len(b.segments) // 本用例经 emitOutput 回放，按键只由桩记录。
 			prompt := prompts[tc.prompt]
-			ps.queueConvLine(prompt.raw, 0, int64(len(prompt.raw)+1))
+			ps.queueConvLine(nativeLine{Data: prompt.raw, Start: 0, End: int64(len(prompt.raw) + 1)})
 			ps.flushConvLines(true)
 			id, state := ps.convProj.CurrentTurn()
 			if id == "" || state != wire.ConvTurnRunning {

@@ -151,7 +151,10 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 			at := time.Now().Add(time.Second)
 			user["timestamp"] = at.UTC().Format(time.RFC3339Nano)
 			line, _ := json.Marshal(user)
-			feed := func() { ps.queueConvLine(line, 0, int64(len(line))+1); ps.flushConvLines(true) }
+			feed := func() {
+				ps.queueConvLine(nativeLine{Data: line, Start: 0, End: int64(len(line)) + 1})
+				ps.flushConvLines(true)
+			}
 			started := func() []wire.TurnStarted {
 				mu.Lock()
 				defer mu.Unlock()
@@ -421,7 +424,7 @@ func TestClaudeEscInterruptEndsTurn(t *testing.T) {
 					}
 				}
 				end := off + int64(len(line)) + 1
-				sess.queueConvLine([]byte(line), off, end)
+				sess.queueConvLine(nativeLine{Data: []byte(line), Start: off, End: end})
 				off = end
 			}
 			sess.flushConvLines(true)

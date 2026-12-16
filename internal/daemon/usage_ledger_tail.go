@@ -39,10 +39,9 @@ func (t *usageTranscriptTail) drain(p *ProcSupervisor) {
 	if p == nil || t.path == "" || t.nativeID == "" {
 		return
 	}
-	limits := nativeLimits{chunk: 512 * 1024, maxLine: 1024 * 1024, timeout: 2 * time.Second}
+	limits := nativeLimits{chunk: 512 * 1024, timeout: 2 * time.Second}
 	for i := 0; i < 4; i++ {
-		before := t.nativeTail
-		before.partial = append([]byte(nil), t.partial...)
+		before := t.clone() // 深拷贝：半截行与瘦身器都不能与回退点共享
 		chunk, ok, rewound := t.readChunk(limits)
 		if !ok {
 			return
@@ -55,10 +54,11 @@ func (t *usageTranscriptTail) drain(p *ProcSupervisor) {
 			return
 		}
 		accepted := true
-		t.splitLines(chunk, limits.maxLine, func(line []byte, _ int64, end int64) {
+		t.splitLines(chunk, nativeSink{line: func(l nativeLine) {
 			if !accepted {
 				return
 			}
+			line, end := l.Data, l.End
 			var v wire.SessionUsage
 			var valid bool
 			switch t.source {
@@ -70,7 +70,10 @@ func (t *usageTranscriptTail) drain(p *ProcSupervisor) {
 			if valid {
 				accepted = p.emitNativeUsageCursor(v, &usageReadCursor{PathHash: usagePathHash(t.path), Offset: end, Partial: t.partialCoverage})
 			}
-		}, func() { t.partialCoverage = true })
+		}, drop: func(d nativeDrop) {
+			t.partialCoverage = true
+			logNativeDrop(p.log, t.sessionID, t.path, d)
+		}})
 		if !accepted {
 			t.nativeTail = before
 			return

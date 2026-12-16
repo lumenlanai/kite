@@ -447,6 +447,9 @@ func codexCommand(p *Projection, id string, raw json.RawMessage, at int64) {
 	}
 	a.Summary = sum
 	a.Result = &wire.ConvActionResult{ExitCode: it.ExitCode, Ref: p.bodyRef(it.Output, maxPreview), Preview: p.resultPreview(it.Output), Bytes: int64(len(it.Output)), IsError: a.State == wire.ConvActionFailed}
+	if p.lineTextCut() {
+		a.Result.Bytes = 0 // 输出被截过：字节数不可信，不报
+	}
 	p.addItem(a)
 	p.codexProcDone(it.ProcessID, id)
 	p.resolveWaitsFor(id)
@@ -484,6 +487,9 @@ func codexMCP(p *Projection, id string, raw json.RawMessage, at int64) {
 		}
 	}
 	a.Result = &wire.ConvActionResult{Ref: p.bodyRef(text, maxPreview), Preview: p.resultPreview(text), Bytes: int64(len(text)), IsError: a.State == wire.ConvActionFailed}
+	if p.lineTextCut() {
+		a.Result.Bytes = 0
+	}
 	p.addItem(a)
 	p.resolveWaitsFor(id)
 }
@@ -513,6 +519,13 @@ func codexFileChange(p *Projection, id string, raw json.RawMessage, at int64) {
 	if a.State != wire.ConvActionDone {
 		for i := range a.Changes {
 			a.Changes[i].Diffable = false
+		}
+		ecs = nil
+	}
+	// 内容被截过：只报路径与方式，不给差异与增删行数。
+	if p.lineTextCut() {
+		for i := range a.Changes {
+			a.Changes[i].Diffable, a.Changes[i].Added, a.Changes[i].Removed = false, nil, nil
 		}
 		ecs = nil
 	}

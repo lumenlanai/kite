@@ -14,7 +14,6 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/lumenlanai/kite/internal/convproj"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -28,9 +27,8 @@ import (
 // session_meta 带 history_base，写明沿用旧文件到哪个 ordinal 为止。读取器把「旧文件取到该处 + 新文件」
 // 当作一条链整体重放：旧文件被撤回的那几条消息因此不会出现在对话里。
 
-// codexTailLimits 是读取器的上界：单行放到投影能接受的最大值（巨型工具输出行整行丢弃并计数），
-// 面板消费者自己再按 codexPanelMaxLine 跳过过大的行。
-var codexTailLimits = nativeLimits{chunk: codexPanelChunk, maxLine: convproj.MaxLineBytes, timeout: codexPanelReadTimeout}
+// codexTailLimits 是读取器的上界（行长常量与 Claude 共用，见 native_tail.go）。
+var codexTailLimits = nativeLimits{chunk: codexPanelChunk, timeout: codexPanelReadTimeout}
 
 // codexRolloverEvery 是检查「有没有回滚出新文件」的节拍（单位是 tick）。
 const codexRolloverEvery = 8
@@ -419,7 +417,7 @@ func (t *codexPanelTailer) follow(chain []string, rebuild bool) {
 			t.sess.convStream.open(t.sess.convProj, !fresh && size > 0, size)
 		}
 		if size > convBootstrapTail {
-			t.offset, t.discard = size-convBootstrapTail, true
+			t.offset, t.align = size-convBootstrapTail, true
 		}
 		if size > codexPanelBootstrapTail {
 			t.panelFrom = size - codexPanelBootstrapTail
@@ -434,7 +432,7 @@ func (t *codexPanelTailer) follow(chain []string, rebuild bool) {
 func (t *codexPanelTailer) replayPrefix(path string, endOrdinal int64) {
 	nt := nativeTail{path: path}
 	if size, ok := nt.size(codexPanelReadTimeout); ok && size > convBootstrapTail {
-		nt.offset, nt.discard = size-convBootstrapTail, true
+		nt.offset, nt.align = size-convBootstrapTail, true
 	}
 	done := false
 	for !done {
@@ -442,10 +440,11 @@ func (t *codexPanelTailer) replayPrefix(path string, endOrdinal int64) {
 		if !ok || rewound || len(chunk) == 0 {
 			return
 		}
-		nt.splitLines(chunk, convproj.MaxLineBytes, func(line []byte, start, end int64) {
+		nt.splitLines(chunk, nativeSink{line: func(l nativeLine) {
 			if done {
 				return
 			}
+			line := l.Data
 			if endOrdinal > 0 {
 				if ord, ok := rolloutOrdinal(line); ok && ord >= endOrdinal {
 					done = true
@@ -453,21 +452,13 @@ func (t *codexPanelTailer) replayPrefix(path string, endOrdinal int64) {
 				}
 			}
 			if t.sess != nil {
-				t.sess.queueConvLine(line, start, end)
+				t.sess.queueConvLine(l)
 			}
-			if len(line) <= codexPanelMaxLine {
-				t.state.applyLine(line)
-			}
-		}, t.oversize)
+			t.state.applyLine(line)
+		}, drop: t.sess.convDropped})
 		if t.sess != nil {
 			t.sess.flushConvLines(true) // 旧链是历史，一块投完，不暂缓
 		}
-	}
-}
-
-func (t *codexPanelTailer) oversize() {
-	if t.sess != nil {
-		t.sess.convOversize()
 	}
 }
 
@@ -606,16 +597,14 @@ func (t *codexPanelTailer) feed(chunk []byte) (todoChanged, subChanged bool) {
 			t.sess.flushConvLines(false)
 		}
 	}()
-	t.splitLines(chunk, convproj.MaxLineBytes, func(line []byte, start, end int64) {
+	t.splitLines(chunk, nativeSink{line: func(l nativeLine) {
 		if t.sess != nil {
-			t.sess.queueConvLine(line, start, end)
+			t.sess.queueConvLine(l)
 		}
-		if len(line) > codexPanelMaxLine {
-			return // 巨型工具输出行：投影已处理，面板消费者不需要
-		}
-		if start < t.panelFrom {
+		if l.Start < t.panelFrom {
 			return
 		}
+		line := l.Data
 		if t.sess != nil {
 			t.sess.observeCodexTurnEnd(line)
 		}
@@ -631,7 +620,7 @@ func (t *codexPanelTailer) feed(chunk []byte) (todoChanged, subChanged bool) {
 			}
 		}
 		todoChanged, subChanged = todoChanged || tc, subChanged || sc
-	}, t.oversize)
+	}, drop: t.sess.convDropped})
 	return todoChanged, subChanged
 }
 

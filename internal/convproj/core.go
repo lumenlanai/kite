@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -99,6 +100,8 @@ type Projection struct {
 	restored map[string]PairRecord
 	// replaying：整体重建时把前半段重喂一遍，不重报一轮与历史配对。
 	replaying bool
+	// lineSlim 是正在投影的这一行的瘦身统计（nil = 原样），只在 feedLineLocked 期间有值。
+	lineSlim *Slim
 
 	// 一轮的状态机
 	turnID                  string // 当前轮（开着，或最近一轮）的条目编号
@@ -225,13 +228,10 @@ func NewEpoch() string {
 	return hex.EncodeToString(b[:])
 }
 
-// MaxLineBytes 是一行记录的上限。更长的行（比如整张图的编码）整行丢掉并计一次「超长行」，不撑内存。
-const MaxLineBytes = 16 << 20
-
-// NoteOversize 记一次被丢弃的超长行。
-func (p *Projection) NoteOversize() {
+// NoteDropped 记一行整条没进对话（读取器瘦身失败）：诊断里是 oversize_line，field 为「记录类型/原因」。
+func (p *Projection) NoteDropped(d Drop) {
 	p.mu.Lock()
-	p.unknown("oversize_line")
+	p.unknownField("oversize_line", d.RecordType+"/"+d.Reason)
 	p.mu.Unlock()
 }
 
@@ -568,7 +568,8 @@ func (p *Projection) flushUnknownLocked() {
 	for _, t := range types {
 		count := p.unknownCounts[t]
 		p.reportedUnknown[t] = count
-		p.shapes = append(p.shapes, wire.ConvShape{SessionID: p.opt.SessionID, Vendor: p.opt.Vendor, Version: p.opt.Version, RecordType: t, Count: count})
+		recordType, field, _ := strings.Cut(t, unknownFieldSep)
+		p.shapes = append(p.shapes, wire.ConvShape{SessionID: p.opt.SessionID, Vendor: p.opt.Vendor, Version: p.opt.Version, RecordType: recordType, Field: field, Count: count})
 	}
 }
 
@@ -868,6 +869,14 @@ func (p *Projection) id(native string) string { return p.opt.SessionID + ":" + n
 func (p *Projection) setVersion(v string) { p.opt.Version = v }
 
 func (p *Projection) unknown(recordType string) { p.unknownCounts[recordType]++ }
+
+// unknownFieldSep 把诊断计数的键拆成 RecordType 与 Field（只带 RecordType 的键不含它）。
+const unknownFieldSep = "\x00"
+
+// unknownField 按 RecordType + Field 计数。
+func (p *Projection) unknownField(recordType, field string) {
+	p.unknownCounts[recordType+unknownFieldSep+field]++
+}
 
 // mismatch 记录形态不符：这一个会话从此降级，只上报一次。
 func (p *Projection) mismatch(recordType, field string) {

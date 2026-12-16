@@ -204,7 +204,7 @@ func (c *childProcess) sync() bool {
 	if !c.started {
 		c.started = true
 		if size > subtaskFirstReadMax {
-			c.tail.offset, c.tail.discard, c.headOmitted = size-subtaskFirstReadMax, true, true
+			c.tail.offset, c.tail.align, c.headOmitted = size-subtaskFirstReadMax, true, true
 		}
 	}
 	for i := 0; i < subtaskReadChunksMax; i++ {
@@ -218,7 +218,8 @@ func (c *childProcess) sync() bool {
 			break
 		}
 		var lines []convproj.Line
-		c.tail.splitLines(chunk, lim.maxLine, func(line []byte, start, end int64) {
+		c.tail.splitLines(chunk, nativeSink{line: func(l nativeLine) {
+			line := l.Data
 			if c.startOrd > 0 && subtaskOrdinal(c.vendor) {
 				var r struct {
 					Ordinal *int64 `json:"ordinal"`
@@ -227,8 +228,11 @@ func (c *childProcess) sync() bool {
 					return // 子线程沿用的父线程历史，不是它自己做的
 				}
 			}
-			lines = append(lines, convproj.Line{Data: bytes.Clone(line), Off: start, End: end})
-		}, c.proj.NoteOversize)
+			lines = append(lines, convproj.Line{Data: bytes.Clone(line), Off: l.Start, End: l.End, Slim: l.Slim})
+		}, drop: func(d nativeDrop) {
+			logNativeDrop(c.sess.nativeLog(), c.sess.sessionID, c.path, d)
+			c.proj.NoteDropped(d.Drop)
+		}})
 		c.proj.FeedBatchNoDefer(lines, timeNow().UnixMilli())
 	}
 	return true

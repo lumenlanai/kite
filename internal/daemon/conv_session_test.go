@@ -54,8 +54,8 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 	stream := &convStream{mode: convStreamOpening, wake: make(chan struct{}, 1),
 		resync: &wire.ConvStreamState{Cursor: &cursor, MaxSeq: through, Through: through, Committed: committed}}
 	sess := &ptySession{convProj: resumed, convStream: stream}
-	tail := nativeTail{path: file, offset: size - 4<<10, discard: true}
-	if !sess.applyConvResync(&tail) || tail.offset != cursor.ReadOff || tail.discard {
+	tail := nativeTail{path: file, offset: size - 4<<10, align: true}
+	if !sess.applyConvResync(&tail) || tail.offset != cursor.ReadOff || tail.align {
 		t.Fatalf("resumed tail: %+v, want byte %d", tail, cursor.ReadOff)
 	}
 	// A cursor pinned at the beginning can replay committed items, but it

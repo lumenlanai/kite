@@ -989,7 +989,7 @@ func (l *RelayLink) finishOrphanConv(record persistedSession) {
 		if len(chunk) == 0 {
 			break
 		}
-		tail.splitLines(chunk, convproj.MaxLineBytes, native.queueConvLine, native.convOversize)
+		tail.splitLines(chunk, nativeSink{line: native.queueConvLine, drop: native.convDropped})
 		native.flushConvLines(true)
 	}
 	if ctx.Err() != nil {
@@ -1003,7 +1003,7 @@ func (l *RelayLink) finishOrphanConv(record persistedSession) {
 		endedAt = time.Now().UnixMilli()
 	}
 	proj.ProcessExited(endedAt)
-	s.end(endedAt, wire.ConvRecordOutcome{}, record.CleanExit && len(tail.partial) == 0)
+	s.end(endedAt, wire.ConvRecordOutcome{}, record.CleanExit && len(tail.partial) == 0 && !tail.slimming)
 	select {
 	case <-ctx.Done():
 	case <-s.done:

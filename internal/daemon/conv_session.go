@@ -1,9 +1,9 @@
 package daemon
 
 import (
-	"bufio"
+	"bytes"
 	"encoding/json"
-	"io"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -222,13 +222,19 @@ func (s *ptySession) onConvShape(c wire.ConvShape) {
 	s.emitConvFrame(wire.TypeConvShape, c)
 }
 
-// queueConvLine 把读到的一行记录排进待投影队列（tail 读到的一整块先全部排进来，再 flushConvLines 一次投完）。line 的底层缓冲读完这一块就会被复用，所以这里拷贝。
-func (s *ptySession) queueConvLine(line []byte, start, end int64) {
+// queueConvLine 把读到的一行记录排进待投影队列（tail 读到的一整块先全部排进来，再 flushConvLines 一次投完）。行的底层缓冲读完这一块就会被复用，所以这里拷贝。
+// 瘦身过的行（Slim 非 nil）照常排进来，并记一条日志。
+func (s *ptySession) queueConvLine(l nativeLine) {
 	if s.convProj == nil {
 		return
 	}
+	if l.Slim != nil {
+		path, _ := s.convSrcPath.Load().(string)
+		logNativeSlim(s.nativeLog(), s.sessionID, path, l)
+	}
+	line := l.Data
 	s.convFeedMu.Lock()
-	native := convproj.Line{Data: append([]byte(nil), line...), Off: start, End: end}
+	native := convproj.Line{Data: append([]byte(nil), line...), Off: l.Start, End: l.End, Slim: l.Slim}
 	if s.convStream != nil {
 		if agentRows[s.convVendor].conv.subtaskTail.ordinal {
 			if ord, ok := rolloutOrdinal(line); ok {
@@ -356,11 +362,24 @@ func (s *ptySession) convReplayDone() {
 	}
 }
 
-// convOversize 记一次超长行（整行丢弃，只计数）。
-func (s *ptySession) convOversize() {
-	if s.convProj != nil {
-		s.convProj.NoteOversize()
+// convDropped 记一行整条没进对话：进对话诊断（kite_get_session 的 conversationDiagnostics），并写日志。
+func (s *ptySession) convDropped(d nativeDrop) {
+	if s == nil {
+		return
 	}
+	path, _ := s.convSrcPath.Load().(string)
+	logNativeDrop(s.nativeLog(), s.sessionID, path, d)
+	if s.convProj != nil {
+		s.convProj.NoteDropped(d.Drop)
+	}
+}
+
+// nativeLog 是读取器记日志用的 logger（测试与孤儿收尾里的会话没有 supervisor 时为 nil，日志函数自己判空）。
+func (s *ptySession) nativeLog() *zap.Logger {
+	if s == nil || s.sup == nil {
+		return nil
+	}
+	return s.sup.log
 }
 
 // convSource 告诉投影现在读的是哪份记录文件（送达配对的偏移只在同一份文件里可比）。
@@ -407,7 +426,7 @@ func (s *ptySession) applyConvResync(tail *nativeTail) bool {
 	*tail = nativeTail{path: tail.path, offset: cursor.ReadOff}
 	if state.Cursor == nil && state.State == "backfilling" {
 		if size, ok := tail.size(claudeTodoReadTimeout); ok && size > convBackfillTail {
-			tail.offset, tail.discard = size-convBackfillTail, true
+			tail.offset, tail.align = size-convBackfillTail, true
 		}
 	}
 	s.convStream.finishResync(*state)
@@ -415,32 +434,57 @@ func (s *ptySession) applyConvResync(tail *nativeTail) bool {
 }
 
 func convAnchorMatches(path, vendor string, cursor wire.ConvCursor) (bool, error) {
-	return fsCall(claudeTodoReadTimeout, func() (bool, error) {
-		file, err := os.Open(path) //nolint:gosec // native tailer's already-bound path
-		if err != nil {
-			return false, err
-		}
-		defer file.Close()
-		if _, err := file.Seek(cursor.ReadOff, io.SeekStart); err != nil {
-			return false, err
-		}
-		line, err := bufio.NewReader(io.LimitReader(file, convproj.MaxLineBytes+1)).ReadBytes('\n')
-		if err != nil {
-			if err == io.EOF && len(line) == 0 {
-				return false, nil
+	// 与读取器同一套拆行（超长行瘦身后照样能读出 uuid / ordinal）；偏移就是游标的原偏移。
+	tail := nativeTail{path: path, offset: cursor.ReadOff}
+	var first *nativeLine
+	dropped := false
+	sink := nativeSink{
+		line: func(l nativeLine) {
+			if first == nil && !dropped {
+				l.Data = bytes.Clone(l.Data)
+				first = &l
 			}
-			return false, err
+		},
+		drop: func(nativeDrop) {
+			if first == nil {
+				dropped = true
+			}
+		},
+	}
+	for first == nil && !dropped {
+		size, ok := tail.size(claudeTodoReadTimeout)
+		if !ok {
+			return false, errConvAnchorUnreadable
 		}
-		if agentRows[vendor].conv.subtaskTail.ordinal {
-			ordinal, ok := rolloutOrdinal(line)
-			return ok && strconv.FormatInt(ordinal, 10) == cursor.Anchor, nil
+		if tail.offset >= size {
+			if len(tail.partial) > 0 || tail.slimming {
+				return false, errConvAnchorUnreadable // 第一行还没写完：下次再核
+			}
+			return false, nil
 		}
-		var head struct {
-			UUID string `json:"uuid"`
+		chunk, ok, rewound := tail.readChunk(claudeTailLimits)
+		if !ok {
+			return false, errConvAnchorUnreadable
 		}
-		return json.Unmarshal(line, &head) == nil && head.UUID == cursor.Anchor, nil
-	})
+		if rewound || len(chunk) == 0 {
+			return false, nil
+		}
+		tail.splitLines(chunk, sink)
+	}
+	if first == nil {
+		return false, nil // 第一行整条读不出：锚点对不上，按已有逻辑重新回填
+	}
+	if agentRows[vendor].conv.subtaskTail.ordinal {
+		ordinal, ok := rolloutOrdinal(first.Data)
+		return ok && strconv.FormatInt(ordinal, 10) == cursor.Anchor, nil
+	}
+	var head struct {
+		UUID string `json:"uuid"`
+	}
+	return json.Unmarshal(first.Data, &head) == nil && head.UUID == cursor.Anchor, nil
 }
+
+var errConvAnchorUnreadable = errors.New("原生记录暂时读不到")
 
 func (s *ptySession) conversationSnapshot(req wire.ConvSnapshotRequest) wire.ConvSnapshot {
 	if s.convProj == nil {

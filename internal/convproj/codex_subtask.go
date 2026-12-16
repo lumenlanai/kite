@@ -101,7 +101,9 @@ func (c *codexImpl) subtaskResponse(p *Projection, r *codexRecord, at int64) {
 // CodexChildLine accepts only a proven direct child's native stream. Inherited
 // parent history precedes HistoryStartOrdinal and never contributes child work.
 // Child records update the original spawn action; none enter the main stream.
-func (p *Projection) CodexChildLine(meta CodexMeta, line []byte) {
+// 子线程记录只更新派生动作的摘要（状态、步数、模型），不产生字节数与差异，瘦身统计在这里没有消费者。
+func (p *Projection) CodexChildLine(meta CodexMeta, l Line) {
+	line := l.Data
 	p.mu.Lock()
 	c, ok := p.impl.(*codexImpl)
 	if p.processExited || !ok || meta.ParentThreadID == "" || meta.ParentThreadID != c.threadID || meta.AgentPath == "" || meta.ThreadID == "" {

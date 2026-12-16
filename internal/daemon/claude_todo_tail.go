@@ -13,7 +13,7 @@ import (
 // ── claude transcript 增量 tail：会话级 goroutine，喂 claudeTodoState、清单变化即发 todo.update ──
 //
 // 与 codex 面板 tail 同构（见 codex_rollout_tail.go）：每 tick 一次 stat（没长零读 IO）、有界读增量、
-// 半截行跨 chunk 缓冲、超长行丢弃。只读，绝不写 transcript。
+// 半截行跨 chunk 缓冲、超长行瘦身（不丢行）。只读，绝不写 transcript。
 //
 // 定位靠 kite 起进程时钉死的 --session-id（meta.archiveID）：transcript 落在
 // ~/.claude/projects/<encode(cwd)>/<那个 id>.jsonl（locateClaudeTranscript 兼顾直拼与 glob 兜底）。
@@ -22,13 +22,12 @@ const (
 	claudeTodoChunk         = 512 * 1024
 	claudeTodoMaxChunks     = 4
 	claudeTodoBootstrapTail = 2 * 1024 * 1024 // 任务清单 / 用量 / 选项只看尾部这么多字节
-	claudeTodoMaxLine       = 1024 * 1024
 	claudeTodoReadTimeout   = 2 * time.Second
 	// claudeTodoLocateEvery —— 未定位时的重试节流（单位是 nativeTick）：transcript 首次落盘要等 claude 写第一条消息。
 	claudeTodoLocateEvery = 24
 )
 
-var claudeTailLimits = nativeLimits{chunk: claudeTodoChunk, maxLine: claudeTodoMaxLine, timeout: claudeTodoReadTimeout}
+var claudeTailLimits = nativeLimits{chunk: claudeTodoChunk, timeout: claudeTodoReadTimeout}
 
 // claudeTodoTailer 是单个 claude 会话的 transcript 旁路读取器。字段仅 run goroutine 单线程触碰。
 type claudeTodoTailer struct {
@@ -158,7 +157,7 @@ func (t *claudeTodoTailer) attach(path string) {
 		}
 		if size > convBootstrapTail {
 			t.offset = size - convBootstrapTail
-			t.discard = true
+			t.align = true
 		}
 		if size > claudeTodoBootstrapTail {
 			t.panelFrom = size - claudeTodoBootstrapTail
@@ -233,13 +232,13 @@ func (t *claudeTodoTailer) scanConvPrefix() {
 		if !ok || rewound || len(chunk) == 0 {
 			return
 		}
-		tail.splitLines(chunk, convproj.MaxLineBytes, func(line []byte, _, end int64) {
+		tail.splitLines(chunk, nativeSink{line: func(l nativeLine) {
 			var record convproj.ClaudeChainRecord
-			if json.Unmarshal(line, &record) == nil && record.UUID != "" && !record.Sidechain {
-				record.End = end
+			if json.Unmarshal(l.Data, &record) == nil && record.UUID != "" && !record.Sidechain {
+				record.End = l.End
 				chain = append(chain, record)
 			}
-		}, nil)
+		}, drop: t.sess.convDropped})
 	}
 	source, found := t.sess.convProj.RememberClaudePrefix(parent, chain)
 	t.sess.convStream.resolveParent(parent, source, found)
@@ -263,7 +262,7 @@ func (t *claudeTodoTailer) readChunk() ([]byte, bool) {
 	return chunk, ok
 }
 
-// feed 把一段增量拆行喂给解析器。半截行跨 chunk 缓冲；超长行进丢弃模式直到下个换行。
+// feed 把一段增量拆行喂给解析器。半截行跨 chunk 缓冲；超长行瘦身后照常交出，丢不下的行进对话诊断。
 func (t *claudeTodoTailer) feed(chunk []byte) bool {
 	changed := false
 	defer func() {
@@ -271,13 +270,14 @@ func (t *claudeTodoTailer) feed(chunk []byte) bool {
 			t.sess.flushConvLines(false)
 		}
 	}()
-	t.splitLines(chunk, claudeTodoMaxLine, func(line []byte, start, end int64) {
+	t.splitLines(chunk, nativeSink{line: func(l nativeLine) {
 		if t.sess != nil {
-			t.sess.queueConvLine(line, start, end)
+			t.sess.queueConvLine(l)
 		}
-		if start < t.panelFrom {
+		if l.Start < t.panelFrom {
 			return
 		}
+		line := l.Data
 		if t.sup != nil {
 			if v, ok := claudeNativeUsage(line, t.sessionID, t.transcript, time.Time{}); ok {
 				t.sup.emitNativeUsage(v)
@@ -285,7 +285,7 @@ func (t *claudeTodoTailer) feed(chunk []byte) bool {
 		}
 		t.observeOptionsLine(line)
 		changed = t.state.applyLine(line) || changed
-	}, nil)
+	}, drop: t.sess.convDropped})
 	return changed
 }
 

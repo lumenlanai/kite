@@ -17,12 +17,12 @@ func feedCodexChildSample(t *testing.T, p *Projection, name string) {
 		t.Fatal("missing native metadata")
 	}
 	for _, line := range lines[1:] {
-		p.CodexChildLine(meta, line)
+		p.CodexChildLine(meta, Line{Data: line})
 	}
 	// A replay uses native ordinals, never counting another round or step.
 	before := p.Snapshot(wire.ConvSnapshotRequest{Limit: MaxSnapshotItems})
 	for _, line := range lines[1:] {
-		p.CodexChildLine(meta, line)
+		p.CodexChildLine(meta, Line{Data: line})
 	}
 	after := p.Snapshot(wire.ConvSnapshotRequest{Limit: MaxSnapshotItems})
 	a, _ := json.Marshal(before.Items)
@@ -93,7 +93,7 @@ func TestCodexSubtaskFourStates(t *testing.T) {
 	meta.ParentThreadID = "other-native-parent"
 	rev := snap.Rev
 	for _, line := range child[1:] {
-		p.CodexChildLine(meta, line)
+		p.CodexChildLine(meta, Line{Data: line})
 	}
 	if p.Snapshot(wire.ConvSnapshotRequest{}).Rev != rev {
 		t.Fatal("foreign parent changed projection")
