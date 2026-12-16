@@ -31,25 +31,26 @@ class Assign(unittest.TestCase):
                     ("lib/agents", None), ("lib/new", None)]
         self.assertEqual(units(shards), expected)
 
-    def test_each_lane_is_balanced_longest_first(self):
-        # 整包一路：daemon 240 → 1 片，redact 25 → 2 片，agents 2 → 3 片；
-        # relay 一路：TestSlow 96 → 1 片，TestMid 60 → 2 片，TestFast 1 → 3 片。
+    def test_longest_first_into_the_shard_whose_wall_grows_least(self):
+        # daemon 240 → 1 片；TestSlow 96 → 2 片；TestMid 60 → 3 片；其余放进去后墙钟都是 3 片最小。
         shards = ci_go_shards.assign(TABLE, PACKAGES, LISTED, 3)
-        self.assertEqual([s["packages"][0] for s in shards], ["internal/daemon", "kit/redact", "lib/agents"])
-        self.assertEqual([s["tests"]["internal/relay"][0] for s in shards], ["TestSlow", "TestMid", "TestFast"])
+        self.assertEqual(shards[0]["packages"], ["internal/daemon"])
+        self.assertEqual(shards[1]["tests"], {"internal/relay": ["TestSlow"]})
+        self.assertEqual(shards[2]["tests"]["internal/relay"][:2], ["TestMid", "TestFast"])
 
     def test_shard_estimate_is_its_longest_lane(self):
         shards = ci_go_shards.assign(TABLE, PACKAGES, LISTED, 3)
-        self.assertEqual([s["seconds"] for s in shards], [240, 60, 7])
+        self.assertEqual([s["seconds"] for s in shards], [240, 96, 66])
 
-    def test_unregistered_units_take_the_default_in_the_lightest_shard_of_their_lane(self):
+    def test_unregistered_units_take_the_default_after_the_registered_ones(self):
         shards = ci_go_shards.assign(TABLE, PACKAGES, LISTED, 3)
         self.assertIn("lib/new", shards[2]["packages"])
         self.assertIn("TestNew", shards[2]["tests"]["internal/relay"])
 
-    def test_the_lightest_shard_of_each_lane_runs_the_rest(self):
+    def test_the_lightest_shard_already_running_a_package_runs_the_rest(self):
         shards = ci_go_shards.assign(TABLE, PACKAGES, LISTED, 3)
         self.assertEqual(ci_go_shards.remainder(shards, "internal/relay"), 2)
+        self.assertEqual(ci_go_shards.remainder(shards, "internal/daemon"), 0)
 
     def test_static_listing_reads_top_level_tests(self):
         listed = ci_go_shards.list_tests(["scripts/no-such-dir", "internal/relay"])

@@ -2,8 +2,8 @@
 
 耗时表 scripts/ci_go_timings.json 记包级耗时；split 里的大包细到顶层用例。每个分片用同一套
 输入（go list、go test -list、耗时表）算同一个 LPT 分配，只跑自己那份：
-已登记的单元按耗时从大到小放进当前最轻的片，没登记的按默认值随后放进最轻的片。
-片内整包一组、每个大包的用例子集各一组，并发运行；均衡按组（路）分别做。
+片内整包一组、每个大包的用例子集各一组，并发运行，片的墙钟取最长的一路。已登记的单元按
+耗时从大到小，逐个放进「放进去后墙钟最小」的片；没登记的按默认值随后放。
 
 子命令：
   run --shard I --total N   跑第 I 片（从 1 计），输出可读结果和一组耗时（供 regen）。
@@ -33,38 +33,43 @@ def rel(import_path):
 
 
 def assign(table, packages, listed, total):
-    """返回 total 个分片，每片 {"packages": [...], "tests": {包: [用例...]}, "seconds": 估计墙钟}。
+    """返回 total 个分片，每片 {"packages": [...], "tests": {包: [用例...]}, "lanes": {路: 秒}, "seconds": 估计墙钟}。
 
-    packages 是全部包（相对路径），listed 是 split 包实际存在的顶层用例。片内的整包一组、每个
-    split 包的用例子集各一组，几组并发运行；所以每一组（一路）各自做 LPT，片的墙钟取最长的一路。"""
+    packages 是全部包（相对路径），listed 是 split 包实际存在的顶层用例。片内整包一组、每个 split
+    包的用例子集各一组，几组并发运行，片的墙钟取最长的一路。全部单元按耗时从大到小，逐个放进
+    「放进去后墙钟最小」的片（同为最小时放进这一路较轻的片）；没登记的按默认值随后放。"""
     default = table["defaultSeconds"]
     split = set(table["split"])
-    lanes = {None: [(package, table["packages"].get(package)) for package in packages if package not in split]}
+    units = [(None, package, table["packages"].get(package)) for package in packages if package not in split]
     for package in sorted(split & set(packages)):
         times = table["tests"].get(package, {})
-        lanes[package] = [(name, times.get(name)) for name in listed.get(package, [])]
-    shards = [{"packages": [], "tests": {}, "seconds": 0.0} for _ in range(total)]
-    for lane, units in lanes.items():
-        known = sorted((u for u in units if u[1] is not None), key=lambda u: (-u[1], u[0]))
-        unknown = sorted((u[0], default) for u in units if u[1] is None)
-        load = [0.0] * total
-        for name, seconds in known + unknown:
-            i = min(range(total), key=lambda k: (load[k], k))
-            load[i] += seconds
-            if lane is None:
-                shards[i]["packages"].append(name)
-            else:
-                shards[i]["tests"].setdefault(lane, []).append(name)
-        for shard, seconds in zip(shards, load):
-            shard["seconds"] = round(max(shard["seconds"], seconds), 1)
-            if lane is not None:
-                shard.setdefault("lanes", {})[lane] = round(seconds, 1)
+        units += [(package, name, times.get(name)) for name in listed.get(package, [])]
+    known = sorted((u for u in units if u[2] is not None), key=lambda u: (-u[2], u[0] or "", u[1]))
+    unknown = sorted(((u[0], u[1], default) for u in units if u[2] is None), key=lambda u: (u[0] or "", u[1]))
+    shards = [{"packages": [], "tests": {}, "lanes": {}, "seconds": 0.0} for _ in range(total)]
+    for lane, name, seconds in known + unknown:
+        def cost(i):
+            after = shards[i]["lanes"].get(lane, 0.0) + seconds
+            return (max(shards[i]["seconds"], after), after, i)
+        i = min(range(total), key=cost)
+        shard = shards[i]
+        shard["lanes"][lane] = shard["lanes"].get(lane, 0.0) + seconds
+        shard["seconds"] = max(shard["seconds"], shard["lanes"][lane])
+        if lane is None:
+            shard["packages"].append(name)
+        else:
+            shard["tests"].setdefault(lane, []).append(name)
+    for shard in shards:
+        shard["seconds"] = round(shard["seconds"], 1)
+        shard["lanes"] = {lane: round(v, 1) for lane, v in shard["lanes"].items() if lane is not None}
     return shards
 
 
 def remainder(shards, package):
-    """每个大包由它那一路最轻的片兜底：用 -skip 跑其余各片之外的全部用例，静态解析漏掉的也不会漏跑。"""
-    return min(range(len(shards)), key=lambda i: (shards[i].get("lanes", {}).get(package, 0), i))
+    """每个大包由已经在跑它的片里最轻的那片兜底：用 -skip 跑其余各片之外的全部用例，
+    静态解析漏掉的也不会漏跑；不为兜底额外编译这个大包。"""
+    running = [i for i, shard in enumerate(shards) if package in shard["tests"]] or [0]
+    return min(running, key=lambda i: (shards[i]["lanes"].get(package, 0), i))
 
 
 def go(*args):
@@ -209,6 +214,7 @@ def check(_args):
 def regen(args):
     table = json.loads(TABLE.read_text(encoding="utf-8"))
     split = set(table["split"])
+    # 多轮日志里同一单元取平均，减小执行器之间的速度差异。
     packages, tests = {}, {package: {} for package in table["split"]}
     for log in args.logs:
         for line in Path(log).read_text(encoding="utf-8").splitlines():
@@ -218,13 +224,14 @@ def regen(args):
             timing = json.loads(payload)
             if "test" in timing:
                 if timing["package"] in split:
-                    tests[timing["package"]][timing["test"]] = round(timing["seconds"], 1)
+                    tests[timing["package"]].setdefault(timing["test"], []).append(timing["seconds"])
             elif timing["package"] not in split:
-                packages[timing["package"]] = round(timing["seconds"], 1)
-    table["packages"] = dict(sorted(packages.items()))
-    table["tests"] = {package: dict(sorted(times.items())) for package, times in sorted(tests.items())}
+                packages.setdefault(timing["package"], []).append(timing["seconds"])
+    mean = lambda values: round(sum(values) / len(values), 1)
+    table["packages"] = {package: mean(v) for package, v in sorted(packages.items())}
+    table["tests"] = {package: {name: mean(v) for name, v in sorted(times.items())} for package, times in sorted(tests.items())}
     TABLE.write_text(json.dumps(table, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"packages={len(packages)} tests={sum(map(len, tests.values()))}")
+    print(f"packages={len(table['packages'])} tests={sum(map(len, table['tests'].values()))}")
     return 0
 
 
