@@ -55,19 +55,33 @@ type runnerPackage struct {
 	tools                     map[string]json.RawMessage
 }
 
+// pluginRunner keeps prepared packages. mu guards only the two maps: downloads,
+// unpacking, process start and tools/list run outside it, and concurrent
+// preparations of one key share a single attempt.
 type pluginRunner struct {
-	app      *App
-	token    string
-	host     *addonhost.Host
-	mu       sync.Mutex
-	packages map[addonhost.Key]runnerPackage
+	app       *App
+	token     string
+	host      *addonhost.Host
+	mu        sync.Mutex
+	packages  map[addonhost.Key]runnerPackage
+	preparing map[addonhost.Key]*runnerPreparation
+}
+
+type runnerPreparation struct {
+	done    chan struct{}
+	cancel  context.CancelFunc
+	stopped bool
+	err     error
 }
 
 func newPluginRunner(token, directory string) *pluginRunner {
 	app := &App{cfg: &Config{addonDir: directory}}
 	app.addons.download = addonDownloadClient()
+	// Nothing is prepared yet: unpacked packages on disk are left from an
+	// earlier run.
+	_ = os.RemoveAll(filepath.Join(directory, "packages"))
 	return &pluginRunner{app: app, token: token, host: addonhost.New(addonhost.Options{}),
-		packages: make(map[addonhost.Key]runnerPackage)}
+		packages: make(map[addonhost.Key]runnerPackage), preparing: make(map[addonhost.Key]*runnerPreparation)}
 }
 
 func (r *pluginRunner) routes() http.Handler {
@@ -80,6 +94,7 @@ func (r *pluginRunner) routes() http.Handler {
 	mux.HandleFunc("POST /v1/prepare", r.prepareHTTP)
 	mux.HandleFunc("POST /v1/run", r.run)
 	mux.HandleFunc("POST /v1/stop", r.stop)
+	mux.HandleFunc("GET /v1/inventory", r.inventoryHTTP)
 	return mux
 }
 
@@ -111,18 +126,30 @@ func (r *pluginRunner) run(w http.ResponseWriter, req *http.Request) {
 		w.WriteHeader(code)
 		return
 	}
-	if input.Invoke == nil || input.Invoke.ReqID == "" || input.Invoke.InstallID != prep.InstallID || input.Invoke.Version != prep.Version {
+	if input.Invoke == nil || input.Invoke.ReqID == "" || input.Invoke.InstallID != prep.InstallID || input.Invoke.Version != prep.Version ||
+		input.Invoke.BudgetMs < 1 || input.Invoke.BudgetMs > 60000 {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	deadline := time.Now().Add(time.Duration(input.Invoke.BudgetMs) * time.Millisecond)
+	timeout := time.Duration(input.Invoke.TimeoutMs) * time.Millisecond
 	key := addonhost.Key{InstallID: prep.InstallID, Version: prep.Version}
-	pkg, err := r.prepare(req.Context(), key, prep)
+	var pkg runnerPackage
+	var err error
+	// The budget is checked before preparing and again before running: a call
+	// that cannot finish before the relay settles it does not start.
+	if time.Until(deadline) >= timeout {
+		pkg, err = r.prepare(req.Context(), key, prep)
+	}
 	var response addonRunnerResponse
-	if err == nil {
+	switch {
+	case time.Until(deadline) < timeout || req.Context().Err() != nil:
+		// Too late to finish before the relay settles the call: do not run it.
+		response.Result = wire.AddonResult{ReqID: input.Invoke.ReqID, Code: "plugin_unavailable", RetryAfterSec: 1}
+	case err != nil:
+		response.Result = runnerPrepareResult(input.Invoke.ReqID, err)
+	default:
 		response.Result = r.invoke(req.Context(), key, pkg, *input.Invoke, input.Credentials)
-	} else {
-		problem := addonPreparationProblem(err)
-		response.Result = wire.AddonResult{ReqID: input.Invoke.ReqID, Code: problem.Code, RetryAfterSec: problem.RetryAfterSec}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(response)
@@ -160,42 +187,117 @@ func (r *pluginRunner) prepareHTTP(w http.ResponseWriter, req *http.Request) {
 	if err == nil {
 		response.Ready = &wire.AddonReady{InstallID: prep.InstallID, PrepareID: prep.PrepareID, Version: prep.Version, Tools: pkg.tools}
 	} else {
-		problem := addonPreparationProblem(err)
+		code, retryAfter := addonhost.PrepareFailure(err)
 		response.Failed = &wire.AddonFailed{InstallID: prep.InstallID, PrepareID: prep.PrepareID, Version: prep.Version,
-			Code: problem.Code, RetryAfterSec: problem.RetryAfterSec}
+			Code: code, RetryAfterSec: retryAfter}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(response)
 }
 
-func addonPreparationProblem(err error) addonProblem {
-	var hostErr *addonhost.CallError
-	var problem addonProblem
-	switch {
-	case errors.As(err, &hostErr):
-		problem = addonProblem{Code: hostErr.Code, RetryAfterSec: hostErr.RetryAfterSec}
-	case !errors.As(err, &problem):
-		problem = addonProblem{Code: "plugin_unavailable", RetryAfterSec: 1}
+// runnerPrepareResult answers a call whose package could not be prepared. The
+// call never ran.
+func runnerPrepareResult(reqID string, err error) wire.AddonResult {
+	code, retryAfter := addonhost.PrepareFailure(err)
+	switch code {
+	case "plugin_package_mismatch", "package_missing":
+		return wire.AddonResult{ReqID: reqID, Code: code}
+	default:
+		return wire.AddonResult{ReqID: reqID, Code: "plugin_unavailable", RetryAfterSec: max(retryAfter, 1)}
 	}
-	if problem.Code != "plugin_unavailable" {
-		problem.RetryAfterSec = 0
-	}
-	return problem
 }
 
-func (r *pluginRunner) prepare(ctx context.Context, key addonhost.Key, prep wire.AddonPrepare) (runnerPackage, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if current, ok := r.packages[key]; ok {
-		if current.digest != prep.Artifact.SHA256 || current.manifestSHA != prep.ManifestSHA256 {
-			return runnerPackage{}, &addonhost.CallError{Code: "plugin_package_mismatch"}
-		}
-		return current, nil
+func (r *pluginRunner) inventoryHTTP(w http.ResponseWriter, req *http.Request) {
+	if !r.authorized(w, req) {
+		return
 	}
+	inv := wire.AddonInventory{Held: []wire.AddonHeld{}, Data: []string{}}
+	r.mu.Lock()
+	for key := range r.packages {
+		if len(inv.Held) == addonInventoryLimit {
+			break
+		}
+		inv.Held = append(inv.Held, wire.AddonHeld{InstallID: key.InstallID, Version: key.Version})
+	}
+	r.mu.Unlock()
+	entries, _ := os.ReadDir(filepath.Join(r.app.cfg.addonDir, "data"))
+	for _, entry := range entries {
+		if len(inv.Data) == addonInventoryLimit {
+			break
+		}
+		if entry.IsDir() && addonRunnerKeyPart(entry.Name()) {
+			inv.Data = append(inv.Data, entry.Name())
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(inv)
+}
+
+// prepare returns the prepared package for key, preparing it once if needed.
+// Callers of the same key wait for one attempt; each waiter still honours its
+// own context.
+func (r *pluginRunner) prepare(ctx context.Context, key addonhost.Key, prep wire.AddonPrepare) (runnerPackage, error) {
+	for {
+		r.mu.Lock()
+		if current, ok := r.packages[key]; ok {
+			r.mu.Unlock()
+			if current.digest != prep.Artifact.SHA256 || current.manifestSHA != prep.ManifestSHA256 {
+				return runnerPackage{}, &addonhost.CallError{Code: "plugin_package_mismatch"}
+			}
+			return current, nil
+		}
+		if pending := r.preparing[key]; pending != nil {
+			r.mu.Unlock()
+			select {
+			case <-pending.done:
+			case <-ctx.Done():
+				return runnerPackage{}, ctx.Err()
+			}
+			// A failure of the shared attempt is this caller's answer too,
+			// unless that attempt only ended because its own caller left.
+			if pending.err != nil && !errors.Is(pending.err, context.Canceled) && !errors.Is(pending.err, context.DeadlineExceeded) {
+				return runnerPackage{}, pending.err
+			}
+			continue
+		}
+		loadCtx, cancel := context.WithCancel(ctx)
+		pending := &runnerPreparation{done: make(chan struct{}), cancel: cancel}
+		r.preparing[key] = pending
+		r.mu.Unlock()
+		pkg, err := r.load(loadCtx, key, prep)
+		cancel()
+		r.mu.Lock()
+		delete(r.preparing, key)
+		stopped := pending.stopped
+		switch {
+		case err == nil && stopped:
+			pending.err = &addonhost.CallError{Code: "plugin_unavailable", RetryAfterSec: 1}
+		case err == nil:
+			r.packages[key] = pkg
+		default:
+			pending.err = err
+		}
+		close(pending.done)
+		r.mu.Unlock()
+		if err == nil && stopped {
+			r.host.Stop(key)
+			_ = os.RemoveAll(pkg.root)
+			return runnerPackage{}, pending.err
+		}
+		return pkg, err
+	}
+}
+
+// load downloads, unpacks and starts a package. It holds no runner lock.
+func (r *pluginRunner) load(ctx context.Context, key addonhost.Key, prep wire.AddonPrepare) (runnerPackage, error) {
 	artifact := addon.Artifact{URL: prep.Artifact.URL, SHA256: prep.Artifact.SHA256}
 	archive, err := r.app.readAddonArtifact(ctx, artifact)
 	if err != nil {
-		return runnerPackage{}, err
+		var problem addonProblem
+		if errors.As(err, &problem) && problem.Code == "plugin_package_mismatch" {
+			return runnerPackage{}, &addonhost.CallError{Code: "plugin_package_mismatch"}
+		}
+		return runnerPackage{}, &addonhost.CallError{Code: "package_missing"}
 	}
 	root, err := addonhost.Unpack(ctx, archive, artifact.SHA256, filepath.Join(r.app.cfg.addonDir, "packages"))
 	if err != nil {
@@ -210,7 +312,7 @@ func (r *pluginRunner) prepare(ctx context.Context, key addonhost.Key, prep wire
 		}
 	}()
 	if err := os.MkdirAll(data, 0700); err != nil {
-		return runnerPackage{}, err
+		return runnerPackage{}, &addonhost.CallError{Code: "host_storage_failed"}
 	}
 	specs, err := addonhost.PackageServers(root, data, prep.Name, prep.Version, prep.ManifestSHA256)
 	if err != nil || len(specs) == 0 {
@@ -226,10 +328,8 @@ func (r *pluginRunner) prepare(ctx context.Context, key addonhost.Key, prep wire
 		}
 		tools[name] = result
 	}
-	pkg := runnerPackage{root: root, digest: artifact.SHA256, manifestSHA: prep.ManifestSHA256, specs: specs, tools: tools}
-	r.packages[key] = pkg
 	ready = true
-	return pkg, nil
+	return runnerPackage{root: root, digest: artifact.SHA256, manifestSHA: prep.ManifestSHA256, specs: specs, tools: tools}, nil
 }
 
 func (r *pluginRunner) invoke(ctx context.Context, key addonhost.Key, pkg runnerPackage, call wire.AddonInvoke, credentials json.RawMessage) wire.AddonResult {
@@ -246,8 +346,19 @@ func (r *pluginRunner) invoke(ctx context.Context, key addonhost.Key, pkg runner
 		result.Code = "mcp_input_invalid"
 		return result
 	}
-	if len(credentials) != 0 {
-		meta["com.lumenlan.kite/credentials"] = credentials
+	secrets, merged, err := runnerCredentials(meta[addonCredentialsMeta], credentials)
+	defer func() {
+		for _, value := range secrets {
+			clear(value)
+		}
+		clear(merged)
+	}()
+	if err != nil {
+		result.Code = "mcp_input_invalid"
+		return result
+	}
+	if merged != nil {
+		meta[addonCredentialsMeta] = merged
 	}
 	metaJSON, err := json.Marshal(meta)
 	if err != nil {
@@ -256,7 +367,7 @@ func (r *pluginRunner) invoke(ctx context.Context, key addonhost.Key, pkg runner
 	}
 	defer clear(metaJSON)
 	result.Result, err = r.host.Call(ctx, key, spec, addonhost.Request{Tool: call.Tool, Arguments: call.Arguments,
-		Meta: metaJSON, Timeout: time.Duration(call.TimeoutMs) * time.Millisecond})
+		Meta: metaJSON, Timeout: time.Duration(call.TimeoutMs) * time.Millisecond, Secrets: secrets})
 	if err != nil {
 		var hostErr *addonhost.CallError
 		switch {
@@ -271,6 +382,38 @@ func (r *pluginRunner) invoke(ctx context.Context, key addonhost.Key, pkg runner
 	return result
 }
 
+// runnerCredentials merges the plain fields sent in meta with the secret fields
+// from the request body into the one object the plugin reads. The secret values
+// come back separately for stderr masking.
+func runnerCredentials(plain, secret json.RawMessage) (secrets [][]byte, merged json.RawMessage, err error) {
+	if len(secret) == 0 {
+		return nil, nil, nil
+	}
+	fields := make(map[string]json.RawMessage)
+	if len(plain) != 0 && string(plain) != "null" && json.Unmarshal(plain, &fields) != nil {
+		return nil, nil, errors.New("invalid plugin metadata")
+	}
+	var values map[string]json.RawMessage
+	if json.Unmarshal(secret, &values) != nil {
+		return nil, nil, errors.New("invalid plugin credentials")
+	}
+	defer func() {
+		for _, raw := range values {
+			clear(raw)
+		}
+	}()
+	for name, raw := range values {
+		value, ok := addonhost.JSONString(raw)
+		if !ok {
+			return secrets, nil, errors.New("invalid plugin credentials")
+		}
+		secrets = append(secrets, value)
+		fields[name] = raw
+	}
+	merged, err = json.Marshal(fields)
+	return secrets, merged, err
+}
+
 func (r *pluginRunner) stop(w http.ResponseWriter, req *http.Request) {
 	if !r.authorized(w, req) {
 		return
@@ -281,14 +424,27 @@ func (r *pluginRunner) stop(w http.ResponseWriter, req *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	matches := func(key addonhost.Key) bool {
+		return key.InstallID == input.InstallID && (input.Version == "" || input.Version == key.Version)
+	}
+	var roots []string
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.host.Stop(addonhost.Key{InstallID: input.InstallID, Version: input.Version})
-	for key, pkg := range r.packages {
-		if key.InstallID == input.InstallID && (input.Version == "" || input.Version == key.Version) {
-			delete(r.packages, key)
-			_ = os.RemoveAll(pkg.root)
+	for key, pending := range r.preparing {
+		if matches(key) {
+			pending.stopped = true
+			pending.cancel()
 		}
+	}
+	for key, pkg := range r.packages {
+		if matches(key) {
+			delete(r.packages, key)
+			roots = append(roots, pkg.root)
+		}
+	}
+	r.mu.Unlock()
+	r.host.Stop(addonhost.Key{InstallID: input.InstallID, Version: input.Version})
+	for _, root := range roots {
+		_ = os.RemoveAll(root)
 	}
 	if input.Remove {
 		_ = os.RemoveAll(filepath.Join(r.app.cfg.addonDir, "data", input.InstallID))
@@ -370,6 +526,44 @@ func (c *addonRunnerClient) post(ctx context.Context, path string, value, reply 
 		return true, json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(reply)
 	}
 	return true, nil
+}
+
+// healthy reports whether the runner answers its health check within a second.
+func (c *addonRunnerClient) healthy(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url+"/healthz", nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	res, err := c.http.Do(req)
+	if err != nil {
+		return false
+	}
+	_ = res.Body.Close()
+	return res.StatusCode == http.StatusNoContent
+}
+
+// inventory reads what the runner holds, for reconciliation.
+func (c *addonRunnerClient) inventory(ctx context.Context) (wire.AddonInventory, error) {
+	var inv wire.AddonInventory
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url+"/v1/inventory", nil)
+	if err != nil {
+		return inv, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	res, err := c.http.Do(req)
+	if err != nil {
+		return inv, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return inv, errors.New("plugin runner inventory unavailable")
+	}
+	return inv, json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&inv)
 }
 
 func (a *App) startAddonRunner(ctx context.Context) {
@@ -496,7 +690,7 @@ func (a *App) prepareRunnerAddon(ctx context.Context, install addonInstall) (map
 	}
 	if reply.Failed != nil && reply.Ready == nil && reply.Failed.InstallID == prep.InstallID &&
 		reply.Failed.PrepareID == prep.PrepareID && reply.Failed.Version == prep.Version && reply.Failed.Code != "" {
-		return nil, addonProblem{Code: reply.Failed.Code, RetryAfterSec: reply.Failed.RetryAfterSec}
+		return nil, addonProblem{Code: addonHostPrepareCode(reply.Failed.Code), RetryAfterSec: reply.Failed.RetryAfterSec}
 	}
 	return nil, addonProblem{Code: "plugin_package_mismatch"}
 }

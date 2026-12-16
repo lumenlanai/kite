@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -59,6 +60,16 @@ func (a *App) refreshAddonIndex(ctx context.Context, client *http.Client, keys a
 	if err != nil {
 		return err
 	}
+	if a.addons.db != nil {
+		if err := a.acceptAddonIndex(ctx, index, time.Now()); err != nil {
+			var rejected addonIndexRejected
+			if errors.As(err, &rejected) {
+				a.log.Warn("plugin directory not accepted", zap.String("reason", rejected.Reason),
+					zap.Time("generatedAt", rejected.GeneratedAt), zap.Time("floor", rejected.Floor))
+			}
+			return err
+		}
+	}
 	names := make(addonCatalogNames, 2*len(index.Reserved)+len(index.Plugins)+len(index.Builtin))
 	for _, item := range index.Reserved {
 		names[item.Name] = struct{}{}
@@ -92,6 +103,57 @@ func (a *App) refreshAddonIndex(ctx context.Context, client *http.Client, keys a
 	return nil
 }
 
+// addonIndexRejected is returned when a verified directory is older than, or
+// conflicts with, the newest one this deployment has accepted.
+type addonIndexRejected struct {
+	Reason      string
+	GeneratedAt time.Time
+	Floor       time.Time
+}
+
+func (e addonIndexRejected) Error() string {
+	return "plugin directory not accepted: " + e.Reason
+}
+
+// acceptAddonIndex checks a verified directory against the stored floor and
+// raises the floor when the directory is newer.
+func (a *App) acceptAddonIndex(ctx context.Context, index *addon.Index, now time.Time) error {
+	generated := index.GeneratedAt
+	if generated.IsZero() {
+		return addonIndexRejected{Reason: "index_generated_at_missing"}
+	}
+	if generated.After(now.Add(time.Hour)) {
+		return addonIndexRejected{Reason: "index_from_future", GeneratedAt: generated}
+	}
+	generatedMS := generated.UnixMilli()
+	// Each write that affects no row means another relay accepted a directory
+	// first; read the floor again and judge once more.
+	for attempt := 0; attempt < 3; attempt++ {
+		floorMS, digest, found, err := a.addons.indexFloor(ctx)
+		if err != nil {
+			return err
+		}
+		floor := time.UnixMilli(floorMS).UTC()
+		switch {
+		case !found:
+		case generatedMS < floorMS:
+			return addonIndexRejected{Reason: "index_rollback", GeneratedAt: generated, Floor: floor}
+		case generatedMS == floorMS && digest == index.SHA256:
+			return nil
+		case generatedMS == floorMS:
+			return addonIndexRejected{Reason: "index_equivocation", GeneratedAt: generated, Floor: floor}
+		}
+		written, err := a.addons.acceptIndexFloor(ctx, generatedMS, index.SHA256, !found)
+		if err != nil {
+			return err
+		}
+		if written {
+			return nil
+		}
+	}
+	return errors.New("plugin directory floor kept changing")
+}
+
 func (a *App) refreshOfficialAddonUpdates(ctx context.Context, index *addon.Index) {
 	installed, err := a.addons.listUpdatable(ctx)
 	if err != nil {
@@ -99,8 +161,9 @@ func (a *App) refreshOfficialAddonUpdates(ctx context.Context, index *addon.Inde
 		return
 	}
 	for _, install := range installed {
-		release, found := latestAddonRelease(index, install.Name, install.Source)
-		if !found || !newerAddonVersion(release.Version, install.Version) {
+		revoked, failed := a.addonRevokedCheck(ctx)
+		release, found := latestAddonRelease(index, install.Name, install.Source, revoked)
+		if *failed || !found || !newerAddonVersion(release.Version, install.Version) {
 			continue
 		}
 		old, err := install.manifest()

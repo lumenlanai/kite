@@ -3,6 +3,7 @@
   "daemon_up action.workdir.response",
   "daemon_up action.workspace.resolve.response",
   "daemon_up addon.failed",
+  "daemon_up addon.inventory",
   "daemon_up addon.ready",
   "daemon_up addon.result",
   "daemon_up admin.output",

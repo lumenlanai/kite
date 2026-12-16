@@ -22,6 +22,60 @@ import (
 
 const addonCredentialInfo = "kite-addon-cred/v1"
 
+// addonCredentialsMeta is the _meta key that carries credential fields.
+const addonCredentialsMeta = "com.lumenlan.kite/credentials"
+
+// addonBudgetMargin is kept back from the relay's wait so a host's answer
+// arrives before the relay settles the call.
+const addonBudgetMargin = 2 * time.Second
+
+// addonBudget is how long a host may still take, from receipt, to start and
+// answer a call; ok is false when that is shorter than the call's own timeout.
+func addonBudget(ctx context.Context, timeoutMs int) (int, bool) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return 0, false
+	}
+	budget := min(int((time.Until(deadline)-addonBudgetMargin)/time.Millisecond), 60000)
+	return budget, budget >= timeoutMs
+}
+
+// addonCredentialValues is the one place that reads a plugin's credential
+// values, split by the manifest's secret flag. A single pasted token maps to
+// the manifest's only field, whatever its name.
+func addonCredentialValues(manifest *addon.Manifest, credential mcpCredential) (secret, plain map[string][]byte) {
+	creds := manifest.Credentials
+	if creds == nil || len(creds.Fields) == 0 {
+		return nil, nil
+	}
+	secret, plain = make(map[string][]byte), make(map[string][]byte)
+	put := func(field addon.CredentialField, value []byte) {
+		switch {
+		case len(value) == 0:
+		case field.Secret:
+			secret[field.Key] = value
+		default:
+			plain[field.Key] = value
+		}
+	}
+	if credential.Ops != nil {
+		for _, field := range creds.Fields {
+			put(field, credential.Ops.Bytes(field.Key))
+		}
+	} else if credential.AccessToken != "" && len(creds.Fields) == 1 {
+		put(creds.Fields[0], []byte(credential.AccessToken))
+	}
+	return secret, plain
+}
+
+func addonCredentialStrings(values map[string][]byte) map[string]string {
+	out := make(map[string]string, len(values))
+	for key, value := range values {
+		out[key] = string(value)
+	}
+	return out
+}
+
 type addonReconcileKey struct{}
 
 type addonPendingKey struct {
@@ -156,6 +210,11 @@ func (a *App) addonInvokeDaemon(ctx context.Context, install addonInstall, risk 
 	if err := a.addonInvocationState(ctx, current); err != nil {
 		return nil, err
 	}
+	budget, enough := addonBudget(ctx, invoke.TimeoutMs)
+	if !enough {
+		return nil, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 1}
+	}
+	invoke.BudgetMs = budget
 	frame, err := wire.NewFrame(wire.TypeAddonInvoke, invoke)
 	if err != nil || !a.hub.sendToDaemonConn(conn, frame) {
 		return nil, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 1}
@@ -286,11 +345,12 @@ func (a *App) addonRemoteService(ctx context.Context, install addonInstall, serv
 	} else if creds.Header != nil {
 		service.AuthKind = "token"
 		service.Auth.TokenHeader, service.Auth.TokenPrefix = creds.Header.Name, creds.Header.Prefix
-		if value := credential.Ops.Bytes(creds.Header.Field); len(value) != 0 {
-			credential.AccessToken = string(value)
-		} else if creds.Header.Field != "token" {
-			credential.AccessToken = ""
+		secret, plain := addonCredentialValues(manifest, credential)
+		value := secret[creds.Header.Field]
+		if len(value) == 0 {
+			value = plain[creds.Header.Field]
 		}
+		credential.AccessToken = string(value)
 		if credential.AccessToken == "" {
 			return service, mcpCredential{}, addonProblem{Code: "mcp_binding_required"}
 		}
@@ -382,25 +442,23 @@ func (a *App) executeAddonTool(ctx context.Context, call opsCall, service mcpSer
 		}
 		localCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout+10)*time.Second)
 		defer cancel()
+		// Secret fields travel sealed (or in the runner request body); the
+		// rest go in _meta under the same key, and the host merges them.
+		secretValues, plainValues := addonCredentialValues(manifest, credential)
+		if len(plainValues) > 0 {
+			meta[addonCredentialsMeta] = addonCredentialStrings(plainValues)
+		}
 		metaJSON, err := json.Marshal(meta)
 		if err != nil {
 			return nil, err
 		}
 		var secrets []byte
-		if manifest.Credentials != nil {
-			fields := make(map[string]string, len(manifest.Credentials.Fields))
-			for _, field := range manifest.Credentials.Fields {
-				if value := credential.Ops.Bytes(field.Key); len(value) != 0 {
-					fields[field.Key] = string(value)
-				}
+		if len(secretValues) > 0 {
+			secrets, err = json.Marshal(addonCredentialStrings(secretValues))
+			if err != nil {
+				return nil, err
 			}
-			if len(fields) > 0 {
-				secrets, err = json.Marshal(fields)
-				if err != nil {
-					return nil, err
-				}
-				defer clear(secrets)
-			}
+			defer clear(secrets)
 		}
 		invoke := wire.AddonInvoke{
 			ReqID: uuid.NewString(), InstallID: install.ID, Version: install.Version, Server: definition.Server,
@@ -419,6 +477,11 @@ func (a *App) executeAddonTool(ctx context.Context, call opsCall, service mcpSer
 			if err := a.addonInvocationState(localCtx, current); err != nil {
 				return nil, err
 			}
+			budget, enough := addonBudget(localCtx, invoke.TimeoutMs)
+			if !enough {
+				return nil, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 1}
+			}
+			invoke.BudgetMs = budget
 			reply, callErr := a.addonRunnerRequest(localCtx, install, &invoke, secrets)
 			if callErr != nil {
 				var problem addonProblem
@@ -557,7 +620,11 @@ func (a *App) reconcileAddonCall(ctx context.Context, svc mcpService, call opsCa
 	if status != "succeeded" && status != "failed" {
 		return
 	}
-	call.Status, call.Code, call.Result = status, "", response.Structured.Result
+	call.Status, call.Code, call.Result = status, "", nil
+	// Same bound as recordOpsOutcome: a larger result is not stored.
+	if len(response.Structured.Result) <= 16<<10 {
+		call.Result = response.Structured.Result
+	}
 	if status == "failed" {
 		call.Code = "ops_upstream_rejected"
 	}

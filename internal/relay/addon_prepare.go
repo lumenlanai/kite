@@ -24,12 +24,6 @@ func (a *App) ackAddonHost(conn *wsConn, ack *wire.HelloAck) {
 	}
 }
 
-func (a *App) recoverDaemonAddons(machineID string, conn *wsConn) {
-	if conn.addonHost != nil {
-		go a.retryMachineAddons(machineID, conn)
-	}
-}
-
 func (a *App) authorizeAddonRunOn(actor string, runOn wire.PluginRunOn) error {
 	switch runOn.Kind {
 	case "machine":
@@ -116,17 +110,28 @@ func (a *App) recordAddonPrepareFailure(machine string, conn *wsConn, failed wir
 	if !ok {
 		return
 	}
-	code := failed.Code
+	a.failAddonPrepareAfter(ctx, install, failed.Version, addonHostPrepareCode(failed.Code), failed.RetryAfterSec)
+}
+
+// addonHostPrepareCode keeps the preparation codes a daemon or runner can
+// produce; anything else is recorded as plugin_start_failed.
+func addonHostPrepareCode(code string) string {
 	switch code {
-	case "plugin_package_mismatch", "plugin_signature_invalid", "plugin_protocol_unsupported", "plugin_unavailable",
-		"package_missing":
+	case "plugin_package_mismatch", "package_missing", "host_storage_failed", "plugin_start_failed", "host_busy":
+		return code
 	default:
-		code = "plugin_unavailable"
+		return "plugin_start_failed"
 	}
-	a.failAddonPrepare(ctx, install, failed.Version, code)
 }
 
 func (a *App) failAddonPrepare(ctx context.Context, install addonInstall, version, code string) {
+	a.failAddonPrepareAfter(ctx, install, version, code, 0)
+}
+
+// failAddonPrepareAfter records a failed preparation. A recoverable failure of
+// the installed version is scheduled for automatic retry no earlier than the
+// host's retryAfterSec.
+func (a *App) failAddonPrepareAfter(ctx context.Context, install addonInstall, version, code string, retryAfterSec int) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	prepareID := install.PrepareID.String
@@ -149,53 +154,162 @@ func (a *App) failAddonPrepare(ctx context.Context, install addonInstall, versio
 		return
 	}
 	a.addons.pendingUpgrades.Delete(prepareID)
+	if install.State == "failed" && addonAutoRetry(code) {
+		a.addons.noteRetryFailure(install.ID, retryAfterSec, time.Now())
+	}
 	if install.RunKind != "remote" {
 		a.stopAddon(install, version, false)
 	}
 	a.notifyMCPChanged(ctx, []string{install.InstalledBy})
 }
 
-func (a *App) retryMachineAddons(machine string, conn *wsConn) {
-	if a.addons.db == nil || !a.opsEnabled() || conn.addonHost == nil {
+// addonInventoryLimit caps each list read from an inventory.
+const addonInventoryLimit = 1024
+
+// addonHolder is a place that runs local plugins: one computer or the cloud
+// runner. Reconciling only ever stops what the holder itself reported.
+type addonHolder struct {
+	machine string // empty for the cloud runner
+	// realtime retries recoverable failures now: the holder just came back.
+	realtime bool
+	current  func() bool
+	stop     func(wire.AddonStop)
+}
+
+// reconcileMachineAddons compares what a reconnected computer holds with the
+// installs that run on it.
+func (a *App) reconcileMachineAddons(machine string, conn *wsConn, inv wire.AddonInventory) {
+	if a.addons.db == nil || !a.opsEnabled() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(a.backgroundParent(), 20*time.Second)
 	defer cancel()
-	installs, err := a.addons.listMachineRecovery(ctx, machine)
+	a.reconcileAddonHolder(ctx, addonHolder{
+		machine: machine, realtime: true,
+		current: func() bool { return a.hub.isCurrentDaemon(machine, conn) },
+		stop: func(stop wire.AddonStop) {
+			if frame, err := wire.NewFrame(wire.TypeAddonStop, stop); err == nil {
+				a.hub.sendToDaemonConn(conn, frame)
+			}
+		},
+	}, inv)
+}
+
+// reconcileAddonHolder applies the reconnect table of the design: resume what
+// the holder lost, stop what it should no longer hold, and leave intact what it
+// still runs.
+func (a *App) reconcileAddonHolder(ctx context.Context, holder addonHolder, inv wire.AddonInventory) {
+	held := make(map[string]map[string]bool)
+	for i, item := range inv.Held {
+		if i == addonInventoryLimit {
+			break
+		}
+		if addonRunnerKeyPart(item.InstallID) && addonRunnerKeyPart(item.Version) {
+			if held[item.InstallID] == nil {
+				held[item.InstallID] = make(map[string]bool)
+			}
+			held[item.InstallID][item.Version] = true
+		}
+	}
+	reported := make(map[string]bool, len(held))
+	for id := range held {
+		reported[id] = true
+	}
+	for i, id := range inv.Data {
+		if i == addonInventoryLimit {
+			break
+		}
+		if addonRunnerKeyPart(id) {
+			reported[id] = true
+		}
+	}
+	installs, err := a.addons.listHeldInstalls(ctx, holder.machine)
+	if err != nil {
+		a.log.Warn("unable to reconcile plugins", zap.String("machine", holder.machine), zap.Error(err))
+		return
+	}
+	cloud := holder.machine == ""
+	for _, install := range installs {
+		if !holder.current() {
+			return
+		}
+		delete(reported, install.ID)
+		versions := held[install.ID]
+		for version := range versions {
+			if version != install.Version && (!install.PendingVersion.Valid || version != install.PendingVersion.String) {
+				holder.stop(wire.AddonStop{InstallID: install.ID, Version: version})
+			}
+		}
+		failed := install.State == "failed" || install.State == "broken"
+		switch {
+		case install.State == "revoked", install.State == "disabled", failed && addonPermanent(install.Code.String):
+			if len(versions) > 0 {
+				holder.stop(wire.AddonStop{InstallID: install.ID})
+			}
+		case failed:
+			if holder.realtime && addonAutoRetry(install.Code.String) {
+				a.addons.clearRetry(install.ID)
+				if !cloud {
+					_, _ = a.setAddonState(ctx, install.InstalledBy, install.ID, "active", nil)
+				}
+			}
+		case cloud && !holder.realtime:
+			// Periodic runner checks only stop leftovers: preparations to the
+			// runner are synchronous and may be in flight right now.
+		case install.PendingVersion.Valid:
+			a.resumeAddonUpgrade(ctx, install)
+		case install.State == "active" && (versions[install.Version] || cloud):
+			// The runner prepares an active install it lacks on its next call.
+		case install.State == "active", install.State == "installing":
+			a.reprepareAddon(ctx, install)
+		}
+	}
+	for id := range reported {
+		if !holder.current() {
+			return
+		}
+		holder.stop(wire.AddonStop{InstallID: id, Remove: true})
+	}
+}
+
+// reprepareAddon prepares the current version again under a new prepareId.
+func (a *App) reprepareAddon(ctx context.Context, install addonInstall) {
+	service, err := a.addonService(ctx, install.ID)
 	if err != nil {
 		return
 	}
-	for _, install := range installs {
-		if !a.hub.isCurrentDaemon(machine, conn) {
-			return
-		}
-		service, err := a.addonService(ctx, install.ID)
-		if err != nil {
-			continue
-		}
-		previous := install.UpdatedAtMS
-		oldPrepare := install.PrepareID.String
-		install.UpdatedAtMS = max(mcpNow(), previous+1)
-		install.PrepareID = mcpNullableString(newOpsID(time.Now())[3:])
-		install.Code = sql.NullString{}
-		if install.PendingVersion.Valid {
-			value, ok := a.addons.pendingUpgrades.Load(oldPrepare)
-			if !ok {
-				install.PrepareID = mcpNullableString(oldPrepare)
-				install.UpdatedAtMS = previous
-				a.failAddonPrepare(ctx, install, install.PendingVersion.String, "prepare_timeout")
-				continue
-			}
-			if a.addons.updateInstall(ctx, install, previous, nil) == nil {
-				a.addons.pendingUpgrades.Delete(oldPrepare)
-				go a.prepareAddonUpgrade(a.backgroundParent(), install, service, value)
-			}
-			continue
-		}
-		manifest, err := install.manifest()
-		install.State = "installing"
-		if err == nil && a.addons.updateInstall(ctx, install, previous, nil) == nil {
-			go a.prepareAddon(a.backgroundParent(), install, service, manifest)
-		}
+	manifest, err := install.manifest()
+	if err != nil {
+		return
+	}
+	previous := install.UpdatedAtMS
+	install.UpdatedAtMS = max(mcpNow(), previous+1)
+	install.PrepareID = mcpNullableString(newOpsID(time.Now())[3:])
+	install.State, install.Code = "installing", sql.NullString{}
+	if a.addons.updateInstall(ctx, install, previous, nil) == nil {
+		go a.prepareAddon(a.backgroundParent(), install, service, manifest)
+	}
+}
+
+// resumeAddonUpgrade resends a pending upgrade under a new prepareId, or ends
+// it as prepare_timeout when this relay no longer knows the candidate.
+func (a *App) resumeAddonUpgrade(ctx context.Context, install addonInstall) {
+	service, err := a.addonService(ctx, install.ID)
+	if err != nil {
+		return
+	}
+	oldPrepare := install.PrepareID.String
+	value, ok := a.addons.pendingUpgrades.Load(oldPrepare)
+	if !ok {
+		a.failAddonPrepare(ctx, install, install.PendingVersion.String, "prepare_timeout")
+		return
+	}
+	previous := install.UpdatedAtMS
+	install.UpdatedAtMS = max(mcpNow(), previous+1)
+	install.PrepareID = mcpNullableString(newOpsID(time.Now())[3:])
+	install.Code = sql.NullString{}
+	if a.addons.updateInstall(ctx, install, previous, nil) == nil {
+		a.addons.pendingUpgrades.Delete(oldPrepare)
+		go a.prepareAddonUpgrade(a.backgroundParent(), install, service, value)
 	}
 }

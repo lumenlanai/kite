@@ -26,6 +26,11 @@ func init() {
 		CrossCut: []dbpolicy.CrossRef{{File: "addon_store.go", Kind: dbpolicy.CrossRead, Note: "Load plugin prefixes with their linked service IDs at startup."}},
 	})
 	dbpolicy.Register(dbpolicy.Table{
+		Name: "addon_index_state", Class: dbpolicy.Direct, Home: "addon", Reason: dbpolicy.StateMachine,
+		Note:      "Keeps the newest accepted signed directory so an older one is never accepted again.",
+		Retention: "Keep the single row; replace it when a newer directory is accepted.",
+	})
+	dbpolicy.Register(dbpolicy.Table{
 		Name: "addon_revocations", Class: dbpolicy.Direct, Home: "addon", Reason: dbpolicy.StateMachine,
 		Note: "Retains signed revocations when the directory is offline.", Retention: "Keep observed name and version revocations.",
 	})
@@ -67,6 +72,59 @@ type addonStore struct {
 	cards           map[addonCardCacheKey]addonCardCacheEntry
 	pendingUpgrades cache.Pending[string, addonCandidate]
 	defaultLoads    cache.Pending[string, struct{}]
+
+	// retries holds the automatic retry backoff per install. It lives only in
+	// memory: after a restart every recoverable install is due at once.
+	retryMu sync.Mutex
+	retries map[string]addonRetry
+	// runner remembers the last runner health and inventory check.
+	runnerHealthy   bool
+	runnerCheckedAt time.Time
+}
+
+type addonRetry struct {
+	failures int
+	next     time.Time
+}
+
+// addonRetryInterval is the wait after the nth consecutive failure.
+func addonRetryInterval(failures int) time.Duration {
+	switch failures {
+	case 1:
+		return time.Minute
+	case 2:
+		return 5 * time.Minute
+	default:
+		return 30 * time.Minute
+	}
+}
+
+// noteRetryFailure counts one more failed preparation and schedules the next
+// attempt no earlier than the backoff or the host's retry hint.
+func (s *addonStore) noteRetryFailure(id string, retryAfterSec int, now time.Time) time.Time {
+	s.retryMu.Lock()
+	defer s.retryMu.Unlock()
+	if s.retries == nil {
+		s.retries = make(map[string]addonRetry)
+	}
+	retry := s.retries[id]
+	retry.failures++
+	retry.next = now.Add(max(addonRetryInterval(retry.failures), time.Duration(retryAfterSec)*time.Second))
+	s.retries[id] = retry
+	return retry.next
+}
+
+func (s *addonStore) retryAt(id string) (time.Time, bool) {
+	s.retryMu.Lock()
+	defer s.retryMu.Unlock()
+	retry, ok := s.retries[id]
+	return retry.next, ok
+}
+
+func (s *addonStore) clearRetry(id string) {
+	s.retryMu.Lock()
+	defer s.retryMu.Unlock()
+	delete(s.retries, id)
 }
 
 var errAddonStoreLoading = errors.New("loading plugin installations")
@@ -386,17 +444,56 @@ func (s *addonStore) listUpdatable(ctx context.Context) ([]addonInstall, error) 
 	return mcpRows(rows, err, scanAddonInstall)
 }
 
-func (s *addonStore) listRunnerRecovery(ctx context.Context) ([]addonInstall, error) {
+// listRecoverable returns failed or broken installs whose code can recover,
+// oldest change first. Backfill codes keep their own retry.
+func (s *addonStore) listRecoverable(ctx context.Context, limit int) ([]addonInstall, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT "+addonInstallColumns+` FROM addon_installs
-		WHERE run_kind='cloud' AND state IN ('failed','broken') AND code='runner_unavailable' ORDER BY updated_at_ms,id LIMIT 16`)
+		WHERE state IN ('failed','broken') AND COALESCE(code,'') NOT IN
+			('plugin_package_mismatch','plugin_signature_invalid','plugin_protocol_unsupported','plugin_run_location_not_allowed')
+		AND COALESCE(code,'') NOT LIKE 'backfill!_%' ESCAPE '!'
+		ORDER BY updated_at_ms,id LIMIT ?`, limit)
 	return mcpRows(rows, err, scanAddonInstall)
 }
 
-func (s *addonStore) listMachineRecovery(ctx context.Context, machine string) ([]addonInstall, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT "+addonInstallColumns+` FROM addon_installs
-		WHERE run_kind='machine' AND run_machine_id=? AND state<>'revoked' AND
-		(pending_version IS NOT NULL OR state IN ('installing','active') OR
-		(state IN ('failed','broken') AND code IN ('prepare_timeout','package_missing','machine_outdated','machine_offline')))
-		ORDER BY updated_at_ms,id`, machine)
+// listHeldInstalls returns every install that runs on one holder: a machine
+// id, or the cloud runner when machine is empty.
+func (s *addonStore) listHeldInstalls(ctx context.Context, machine string) ([]addonInstall, error) {
+	if machine == "" {
+		rows, err := s.db.QueryContext(ctx, "SELECT "+addonInstallColumns+
+			" FROM addon_installs WHERE run_kind='cloud' ORDER BY updated_at_ms,id")
+		return mcpRows(rows, err, scanAddonInstall)
+	}
+	rows, err := s.db.QueryContext(ctx, "SELECT "+addonInstallColumns+
+		" FROM addon_installs WHERE run_kind='machine' AND run_machine_id=? ORDER BY updated_at_ms,id", machine)
 	return mcpRows(rows, err, scanAddonInstall)
+}
+
+// indexFloor reads the generatedAt and digest of the newest accepted directory.
+func (s *addonStore) indexFloor(ctx context.Context) (generatedAtMS int64, digest string, found bool, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT generated_at_ms, index_sha256 FROM addon_index_state WHERE id=1`).
+		Scan(&generatedAtMS, &digest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, "", false, nil
+	}
+	return generatedAtMS, digest, err == nil, err
+}
+
+// acceptIndexFloor records a directory as the newest accepted one. It reports
+// false when another relay changed the floor first; the caller reads it again.
+func (s *addonStore) acceptIndexFloor(ctx context.Context, generatedAtMS int64, digest string, first bool) (bool, error) {
+	now := time.Now().UnixMilli()
+	var res sql.Result
+	var err error
+	if first {
+		res, err = s.db.ExecContext(ctx, `INSERT IGNORE INTO addon_index_state (id, generated_at_ms, index_sha256, accepted_at_ms)
+			VALUES (1, ?, ?, ?)`, generatedAtMS, digest, now)
+	} else {
+		res, err = s.db.ExecContext(ctx, `UPDATE addon_index_state SET generated_at_ms=?, index_sha256=?, accepted_at_ms=?
+			WHERE id=1 AND generated_at_ms<?`, generatedAtMS, digest, now, generatedAtMS)
+	}
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	return affected == 1, err
 }

@@ -2,6 +2,7 @@ package addon
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,8 @@ type Index struct {
 	Builtin     []Builtin      `json:"builtin"`
 	Reserved    []ReservedName `json:"reserved"`
 	Revocations []Revocation   `json:"revoked"`
+	// SHA256 is the digest of the signed index.json bytes.
+	SHA256 string `json:"-"`
 }
 
 type ReservedName struct {
@@ -113,6 +116,8 @@ func FetchIndex(ctx context.Context, client *http.Client, address string, keys a
 		}
 	}
 	index.Reserved = reserved
+	sum := sha256.Sum256(body)
+	index.SHA256 = hex.EncodeToString(sum[:])
 	return &index, nil
 }
 

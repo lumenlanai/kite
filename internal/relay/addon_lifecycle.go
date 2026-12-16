@@ -52,6 +52,9 @@ type addonInstallInput struct {
 	IdempotencyKey string           `json:"idempotencyKey,omitempty"`
 	Reason         string           `json:"reason,omitempty"`
 	defaultInstall bool
+	// serviceID is the service id allotted when a confirmation card opened,
+	// from the requester and idempotency key; empty derives it from the caller.
+	serviceID string
 }
 
 type addonCandidate struct {
@@ -68,7 +71,8 @@ func addonRunOptions(candidate addonCandidate) []string {
 		if server.Command != "" {
 			switch candidate.Release.Source {
 			case "builtin":
-				return []string{"machine"}
+				// Built-in plugins run only as remote services (A9).
+				return []string{}
 			case "third_party":
 				return []string{"machine"}
 			default:
@@ -146,10 +150,12 @@ func (a *App) installAddon(ctx context.Context, who mcpCaller, input addonInstal
 	}
 	source := wire.PluginSource(candidate.Release.Source)
 	if source != "third_party" {
-		if _, err := a.addons.getRevocation(ctx, candidate.Manifest.Name, candidate.Manifest.Version); err == nil {
+		revoked, err := a.addonReleaseRevoked(ctx, candidate.Manifest.Name, candidate.Manifest.Version)
+		if err != nil {
+			return wire.PluginInstallResult{}, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+		}
+		if revoked {
 			return wire.PluginInstallResult{}, addonProblem{Code: "plugin_revoked"}
-		} else if !errors.Is(err, sql.ErrNoRows) {
-			return wire.PluginInstallResult{}, err
 		}
 	}
 	if policy := installedProvider[ext.AddonPolicy](a.plugins, personalAddonPolicy{}); source == "third_party" &&
@@ -171,7 +177,10 @@ func (a *App) installAddon(ctx context.Context, who mcpCaller, input addonInstal
 	if err != nil {
 		return wire.PluginInstallResult{}, err
 	}
-	serviceID := addonServiceID(actor, input.IdempotencyKey)
+	serviceID := input.serviceID
+	if serviceID == "" {
+		serviceID = addonServiceID(actor, input.IdempotencyKey)
+	}
 	existing, err := a.addonInstallNamed(ctx, scope, scopeID, candidate.Manifest.Name)
 	if err == nil {
 		return a.existingAddonResult(ctx, who, existing, candidate, suggestion)
@@ -383,6 +392,14 @@ func (a *App) addonView(ctx context.Context, actor string, install addonInstall,
 	}
 	_ = json.Unmarshal(install.MissingTools, &view.MissingTools)
 	_ = json.Unmarshal(install.AvailableDiff, &view.AvailableDiff)
+	if (install.State == "failed" || install.State == "broken") && !addonPermanent(install.Code.String) {
+		view.Retryable = true
+		next, scheduled := a.addons.retryAt(install.ID)
+		waiting := install.RunKind == "machine" && !a.addonMachineReady(install.RunMachineID.String)
+		if scheduled && !waiting && addonAutoRetry(install.Code.String) {
+			view.AutoRetryAt = next.UTC().Format(time.RFC3339)
+		}
+	}
 	for _, card := range manifest.Cards {
 		view.Cards = append(view.Cards, wire.PluginCard{ID: card.ID, Position: card.Position, Kind: card.Kind, Title: wire.LocalText(card.Title)})
 	}
@@ -485,6 +502,17 @@ func (install *addonInstall) storeToolCatalog(manifest *addon.Manifest, catalog 
 func (a *App) prepareAddon(parent context.Context, install addonInstall, service mcpService, manifest *addon.Manifest) {
 	ctx, cancel := context.WithTimeout(parent, time.Minute)
 	defer cancel()
+	if install.Source != "third_party" {
+		revoked, err := a.addonReleaseRevoked(ctx, install.Name, install.Version)
+		switch {
+		case err != nil:
+			a.failAddonPrepare(ctx, install, install.Version, "plugin_start_failed")
+			return
+		case revoked:
+			a.revokeAddonInstall(ctx, install)
+			return
+		}
+	}
 	if install.RunKind == "machine" {
 		if err := a.sendMachineAddonPrepare(install); err != nil {
 			a.failAddonPrepare(ctx, install, install.Version, opsFailureCode(err))
@@ -496,11 +524,20 @@ func (a *App) prepareAddon(parent context.Context, install addonInstall, service
 		var err error
 		local, err = a.prepareRunnerAddon(ctx, install)
 		if err != nil {
-			a.failAddonPrepare(ctx, install, install.Version, opsFailureCode(err))
+			a.failAddonPrepareAfter(ctx, install, install.Version, opsFailureCode(err), addonRetryAfter(err))
 			return
 		}
 	}
 	a.finishAddonPrepare(ctx, install, service, manifest, local)
+}
+
+// addonRetryAfter is the retry hint a preparation failure carries, if any.
+func addonRetryAfter(err error) int {
+	var problem addonProblem
+	if errors.As(err, &problem) {
+		return problem.RetryAfterSec
+	}
+	return 0
 }
 
 func (a *App) finishAddonPrepare(ctx context.Context, install addonInstall, service mcpService, manifest *addon.Manifest, local map[string]json.RawMessage) {
@@ -523,6 +560,7 @@ func (a *App) finishAddonPrepare(ctx context.Context, install addonInstall, serv
 		}
 		return
 	}
+	a.addons.clearRetry(install.ID)
 	if service.AuthKind == "token" && install.RunKind == "remote" {
 		a.settleConnectCards(ctx, install.InstalledBy, "", service.ID)
 	}
@@ -601,17 +639,19 @@ func addOnLabel(label addon.LocalText) string {
 
 func (a *App) addonInvocationState(ctx context.Context, install addonInstall) error {
 	if install.Source != "third_party" {
-		if _, err := a.addons.getRevocation(ctx, install.Name, install.Version); err == nil {
-			return addonProblem{Code: "plugin_revoked"}
-		} else if !errors.Is(err, sql.ErrNoRows) {
+		revoked, err := a.addonReleaseRevoked(ctx, install.Name, install.Version)
+		if err != nil {
 			return addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+		}
+		if revoked {
+			return addonProblem{Code: "plugin_revoked", AvailableVersion: install.AvailableVersion.String}
 		}
 	}
 	switch install.State {
 	case "active":
 		return nil
 	case "revoked":
-		return addonProblem{Code: "plugin_revoked"}
+		return addonProblem{Code: "plugin_revoked", AvailableVersion: install.AvailableVersion.String}
 	case "disabled":
 		return addonProblem{Code: "plugin_disabled"}
 	default:
@@ -627,6 +667,8 @@ type addonProblem struct {
 	ServiceID     string
 	NeedCore      string
 	Use           string
+	// AvailableVersion names the newer version that replaces a revoked one.
+	AvailableVersion string
 }
 
 func (e addonProblem) Error() string { return e.Code }
@@ -829,19 +871,8 @@ func (a *App) readAddonArtifact(ctx context.Context, artifact addon.Artifact) ([
 	if !addonDigest(artifact.SHA256) {
 		return nil, addonProblem{Code: "plugin_package_mismatch"}
 	}
-	if a.cfg.addonDir != "" {
-		digest := strings.ToLower(artifact.SHA256) + ".zip"
-		for _, name := range []string{digest, filepath.Join("preload", digest)} {
-			file, err := os.Open(filepath.Join(a.cfg.addonDir, name))
-			if err != nil {
-				continue
-			}
-			data, err := io.ReadAll(io.LimitReader(file, addonArchiveLimit+1))
-			_ = file.Close()
-			if err == nil && len(data) <= addonArchiveLimit && addonMatchesDigest(data, artifact.SHA256) {
-				return data, nil
-			}
-		}
+	if data, found := a.readLocalAddonArtifact(artifact.SHA256); found {
+		return data, nil
 	}
 	origin, err := url.Parse(artifact.URL)
 	if err != nil || !officialAddonOrigin(origin) {
@@ -864,6 +895,27 @@ func (a *App) readAddonArtifact(ctx context.Context, artifact addon.Artifact) ([
 	return data, nil
 }
 
+// readLocalAddonArtifact looks a package up by digest in KITE_ADDON_DIR and its
+// preload folder.
+func (a *App) readLocalAddonArtifact(digest string) ([]byte, bool) {
+	if a.cfg.addonDir == "" || !addonDigest(digest) {
+		return nil, false
+	}
+	file := strings.ToLower(digest) + ".zip"
+	for _, name := range []string{file, filepath.Join("preload", file)} {
+		handle, err := os.Open(filepath.Join(a.cfg.addonDir, name))
+		if err != nil {
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(handle, addonArchiveLimit+1))
+		_ = handle.Close()
+		if err == nil && len(data) <= addonArchiveLimit && addonMatchesDigest(data, digest) {
+			return data, true
+		}
+	}
+	return nil, false
+}
+
 func addonArtifactFor(artifacts []addon.Artifact, platform string) (addon.Artifact, bool) {
 	for _, artifact := range artifacts {
 		if artifact.Platform == platform {
@@ -883,18 +935,25 @@ func (a *App) officialAddonRelease(ctx context.Context, client *http.Client, nam
 	var release addon.Release
 	if version != "" {
 		release, _ = catalog.index.Release(name, version)
-	} else {
-		for _, item := range catalog.index.Plugins {
-			if item.Name == name && (release.Version == "" || newerAddonVersion(item.Version, release.Version)) {
-				release = item
-			}
+		if release.Name == "" {
+			return release, "", addonProblem{Code: "not_found"}
 		}
-	}
-	if release.Name == "" {
-		return release, "", addonProblem{Code: "not_found"}
-	}
-	if _, revoked := catalog.index.Revoked(release.Name, release.Version); revoked {
-		return addon.Release{}, "", addonProblem{Code: "plugin_revoked"}
+		revoked, err := a.addonReleaseRevoked(ctx, release.Name, release.Version)
+		if err != nil {
+			return addon.Release{}, "", addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+		}
+		if revoked {
+			return addon.Release{}, "", addonProblem{Code: "plugin_revoked"}
+		}
+	} else {
+		revoked, failed := a.addonRevokedCheck(ctx)
+		release, _ = latestAddonRelease(catalog.index, name, "", revoked)
+		if *failed {
+			return addon.Release{}, "", addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+		}
+		if release.Name == "" {
+			return release, "", addonProblem{Code: "not_found"}
+		}
 	}
 	origin, err := url.Parse(release.Artifacts[0].URL)
 	if err != nil {
@@ -975,7 +1034,7 @@ func (a *App) setAddonState(ctx context.Context, actor, id, state string, runOn 
 		return wire.PluginView{}, err
 	}
 	if install.State == "revoked" {
-		return wire.PluginView{}, addonProblem{Code: "plugin_revoked"}
+		return wire.PluginView{}, addonProblem{Code: "plugin_revoked", AvailableVersion: install.AvailableVersion.String}
 	}
 	prior := install
 	move := runOn != nil && (runOn.Kind != install.RunKind || runOn.MachineID != install.RunMachineID.String)
@@ -1005,8 +1064,8 @@ func (a *App) setAddonState(ctx context.Context, actor, id, state string, runOn 
 		case install.State == "disabled":
 			install.State = state
 		case install.State == "failed", install.State == "broken":
-			if !addonRecoverable(install.Code.String) {
-				return wire.PluginView{}, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+			if addonPermanent(install.Code.String) {
+				return wire.PluginView{}, addonProblem{Code: install.Code.String}
 			}
 			install.State = "installing"
 			install.PrepareID = mcpNullableString(newOpsID(time.Now())[3:])
@@ -1033,9 +1092,13 @@ func (a *App) setAddonState(ctx context.Context, actor, id, state string, runOn 
 	}); err != nil {
 		return wire.PluginView{}, err
 	}
+	if install.State == "disabled" {
+		a.addons.clearRetry(id)
+	}
 	if move || install.State == "disabled" {
 		a.addons.pendingUpgrades.Delete(prior.PrepareID.String)
-		a.stopAddon(prior, "", false)
+		// A moved install leaves nothing behind on its old holder.
+		a.stopAddon(prior, "", move)
 		a.mcp.upstream.dropService(service.ID)
 	}
 	if install.State == "installing" {
@@ -1045,12 +1108,67 @@ func (a *App) setAddonState(ctx context.Context, actor, id, state string, runOn 
 	return a.addonView(ctx, actor, install, service, manifest), nil
 }
 
-func addonRecoverable(code string) bool {
+// addonPermanent reports the failure codes that the same version can never
+// recover from; every other failure may succeed on retry.
+func addonPermanent(code string) bool {
 	switch code {
-	case "prepare_timeout", "package_missing", "machine_outdated", "machine_offline", "runner_unavailable":
+	case "plugin_package_mismatch", "plugin_signature_invalid", "plugin_protocol_unsupported", "plugin_run_location_not_allowed":
 		return true
 	default:
 		return false
+	}
+}
+
+// addonAutoRetry reports whether automatic retry handles a recoverable code;
+// backfill failures keep their own retry.
+func addonAutoRetry(code string) bool {
+	return !addonPermanent(code) && !strings.HasPrefix(code, "backfill_")
+}
+
+// addonMachineReady reports whether a computer can take plugin frames now.
+func (a *App) addonMachineReady(machine string) bool {
+	if a.hub == nil || machine == "" {
+		return false
+	}
+	conn, online := a.hub.DaemonConn(machine)
+	return online && conn.addonHost != nil
+}
+
+// addonRevokedCheck adapts addonReleaseRevoked for latestAddonRelease: a
+// lookup error counts as revoked and is reported through failed.
+func (a *App) addonRevokedCheck(ctx context.Context) (revoked func(name, version string) bool, failed *bool) {
+	failed = new(bool)
+	return func(name, version string) bool {
+		revoked, err := a.addonReleaseRevoked(ctx, name, version)
+		if err != nil {
+			*failed = true
+		}
+		return revoked || err != nil
+	}, failed
+}
+
+// addonReleaseRevoked checks a release against the current directory and the
+// durable revocation table. Callers treat an error as revoked.
+func (a *App) addonReleaseRevoked(ctx context.Context, name, version string) (bool, error) {
+	a.addons.mu.RLock()
+	index := a.addons.catalog.index
+	a.addons.mu.RUnlock()
+	if index != nil {
+		if _, revoked := index.Revoked(name, version); revoked {
+			return true, nil
+		}
+	}
+	if a.addons.db == nil {
+		return false, nil
+	}
+	_, err := a.addons.getRevocation(ctx, name, version)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, sql.ErrNoRows):
+		return false, nil
+	default:
+		return false, err
 	}
 }
 
@@ -1096,6 +1214,7 @@ func (a *App) uninstallAddon(ctx context.Context, actor, id, via string) error {
 	if err != nil {
 		return err
 	}
+	a.addons.clearRetry(install.ID)
 	a.addons.pendingUpgrades.Delete(install.PrepareID.String)
 	a.stopAddon(install, "", true)
 	a.mcp.upstream.dropService(service.ID)
@@ -1125,20 +1244,27 @@ func (a *App) sweepAddonRevocations(ctx context.Context) {
 		return
 	}
 	for _, install := range installs {
-		service, err := a.addonService(ctx, install.ID)
-		if err != nil {
-			continue
-		}
-		previous := install.UpdatedAtMS
-		install.State, install.Code, install.UpdatedAtMS = "revoked", mcpNullableString("plugin_revoked"), mcpNow()
-		install.PendingVersion, install.PendingSinceMS, install.PrepareID = sql.NullString{}, sql.NullInt64{}, sql.NullString{}
-		if err := a.addons.updateInstall(ctx, install, previous, func(tx *sql.Tx) error {
-			return setAddonLinkedState(ctx, tx, service.ID, install.ID, "disabled")
-		}); err == nil {
-			a.stopAddon(install, "", false)
-			a.mcp.upstream.dropService(service.ID)
-			a.notifyMCPChanged(ctx, []string{install.InstalledBy})
-		}
+		a.revokeAddonInstall(ctx, install)
+	}
+}
+
+// revokeAddonInstall moves an install whose version was revoked to revoked and
+// stops it wherever it runs.
+func (a *App) revokeAddonInstall(ctx context.Context, install addonInstall) {
+	service, err := a.addonService(ctx, install.ID)
+	if err != nil {
+		return
+	}
+	previous := install.UpdatedAtMS
+	install.State, install.Code, install.UpdatedAtMS = "revoked", mcpNullableString("plugin_revoked"), mcpNow()
+	install.PendingVersion, install.PendingSinceMS, install.PrepareID = sql.NullString{}, sql.NullInt64{}, sql.NullString{}
+	if err := a.addons.updateInstall(ctx, install, previous, func(tx *sql.Tx) error {
+		return setAddonLinkedState(ctx, tx, service.ID, install.ID, "disabled")
+	}); err == nil {
+		a.addons.clearRetry(install.ID)
+		a.stopAddon(install, "", false)
+		a.mcp.upstream.dropService(service.ID)
+		a.notifyMCPChanged(ctx, []string{install.InstalledBy})
 	}
 }
 
@@ -1227,6 +1353,17 @@ func (a *App) prepareAddonUpgrade(parent context.Context, previous addonInstall,
 	ctx, cancel := context.WithTimeout(parent, time.Minute)
 	defer cancel()
 	next := addonUpgradeInstall(previous, candidate)
+	if next.Source != "third_party" {
+		revoked, err := a.addonReleaseRevoked(ctx, next.Name, next.Version)
+		switch {
+		case err != nil:
+			a.failAddonPrepare(ctx, previous, next.Version, "plugin_start_failed")
+			return
+		case revoked:
+			a.failAddonPrepare(ctx, previous, next.Version, "plugin_revoked")
+			return
+		}
+	}
 	if previous.RunKind == "machine" {
 		a.addons.pendingUpgrades.Store(previous.PrepareID.String, candidate)
 		if err := a.sendMachineAddonPrepare(next); err != nil {
@@ -1367,6 +1504,9 @@ func (a *App) sweepAddonPreparations(ctx context.Context, now time.Time) {
 		}
 		install.PrepareID = sql.NullString{}
 		if err := a.addons.updateInstall(ctx, install, previous, nil); err == nil {
+			if install.State == "failed" {
+				a.addons.noteRetryFailure(install.ID, 0, now)
+			}
 			a.addons.pendingUpgrades.Delete(prepareID)
 			a.stopAddon(install, version, false)
 			a.notifyMCPChanged(ctx, []string{install.InstalledBy})
@@ -1391,37 +1531,83 @@ func (a *App) sweepAddonPreparations(ctx context.Context, now time.Time) {
 	}
 }
 
-func (a *App) retryRecoverableAddons(ctx context.Context) {
+// addonRetryBatch caps how many installs one sweep retries.
+const addonRetryBatch = 16
+
+// retryRecoverableAddons runs from the per-minute ops sweep: it retries failed
+// or broken installs whose code can recover once their backoff is due and
+// their holder is reachable, and reconciles the cloud runner.
+func (a *App) retryRecoverableAddons(ctx context.Context, now time.Time) {
 	if a.addons.db == nil || !a.opsEnabled() {
 		return
 	}
+	cloudReady := a.checkAddonRunner(ctx, now)
+	installs, err := a.addons.listRecoverable(ctx, 100)
+	if err != nil {
+		a.log.Warn("unable to list recoverable plugins", zap.Error(err))
+		return
+	}
+	started := 0
+	for _, install := range installs {
+		if started == addonRetryBatch {
+			return
+		}
+		if next, scheduled := a.addons.retryAt(install.ID); scheduled && now.Before(next) {
+			continue
+		}
+		switch install.RunKind {
+		case "machine":
+			if !a.addonMachineReady(install.RunMachineID.String) {
+				continue
+			}
+		case "cloud":
+			if !cloudReady {
+				continue
+			}
+		}
+		started++
+		if _, err := a.setAddonState(ctx, install.InstalledBy, install.ID, "active", nil); err != nil {
+			a.addons.noteRetryFailure(install.ID, 0, now)
+			a.log.Info("plugin retry was not started", zap.String("install", install.ID), zap.Error(err))
+		}
+	}
+}
+
+// checkAddonRunner reports whether the cloud runner is healthy. When it turns
+// healthy, and every 10 minutes after, its inventory is reconciled.
+func (a *App) checkAddonRunner(ctx context.Context, now time.Time) bool {
 	runner := a.addonRunner.Load()
+	healthy := false
 	if runner == nil {
 		a.startAddonRunner(a.backgroundParent())
-		return
+	} else {
+		healthy = runner.healthy(ctx)
 	}
-	health, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(health, http.MethodGet, runner.url+"/healthz", nil)
-	if err != nil {
-		return
+	a.addons.mu.Lock()
+	recovered := healthy && !a.addons.runnerHealthy
+	due := healthy && (recovered || now.Sub(a.addons.runnerCheckedAt) >= 10*time.Minute)
+	a.addons.runnerHealthy = healthy
+	if due {
+		a.addons.runnerCheckedAt = now
 	}
-	req.Header.Set("Authorization", "Bearer "+runner.token)
-	res, err := runner.http.Do(req)
-	if err != nil {
-		return
+	a.addons.mu.Unlock()
+	if due {
+		inventory, err := runner.inventory(ctx)
+		if err != nil {
+			a.log.Info("unable to read the plugin runner inventory", zap.Error(err))
+			return healthy
+		}
+		a.reconcileAddonHolder(ctx, addonHolder{
+			realtime: recovered,
+			current:  func() bool { return a.addonRunner.Load() == runner },
+			stop: func(stop wire.AddonStop) {
+				stopCtx, cancel := context.WithTimeout(a.backgroundParent(), 10*time.Second)
+				defer cancel()
+				_, _ = runner.post(stopCtx, "/v1/stop", stop, nil)
+			},
+		}, inventory)
 	}
-	_ = res.Body.Close()
-	if res.StatusCode != http.StatusNoContent {
-		return
-	}
-	installs, err := a.addons.listRunnerRecovery(ctx)
-	if err != nil {
-		return
-	}
-	for _, install := range installs {
-		_, _ = a.setAddonState(ctx, install.InstalledBy, install.ID, "active", nil)
-	}
+	return healthy
 }
 
 // addonCatalogNames contains names and prefixes reserved by the official directory.

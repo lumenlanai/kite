@@ -479,7 +479,6 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 		conn.enqueue(ack)
 	}
 	go conn.writePump()
-	a.recoverDaemonAddons(machineID, conn)
 	go a.heartbeatSideWork(machineID, conn)
 	if wasOffline {
 		go a.botsOnMachineOnline(a.backgroundParent(), mt.Owner, machineID)
@@ -1069,6 +1068,12 @@ func (a *App) handleDaemonConnectionFrame(machineID string, conn *wsConn, f wire
 		var ready wire.AddonReady
 		if conn.addonHost != nil && f.Decode(&ready) == nil && ready.PrepareID != "" {
 			go a.recordAddonPrepareReady(machineID, conn, ready)
+		}
+		return true
+	case wire.TypeAddonInventory:
+		var inv wire.AddonInventory
+		if conn.addonHost != nil && f.Decode(&inv) == nil && a.hub.isCurrentDaemon(machineID, conn) {
+			go a.reconcileMachineAddons(machineID, conn, inv)
 		}
 		return true
 	case wire.TypeHeartbeat:

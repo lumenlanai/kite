@@ -59,6 +59,9 @@ func addonHTTPResult(c *gin.Context, value any, err error) {
 	if problem.Use != "" {
 		body["use"] = problem.Use
 	}
+	if problem.AvailableVersion != "" {
+		body["availableVersion"] = problem.AvailableVersion
+	}
 	c.JSON(status, body)
 }
 
@@ -88,9 +91,6 @@ func addonRetryable(code string) *bool {
 
 func (a *App) listAddons(ctx context.Context, actor string, scope wire.MCPSource, scopeID string, kind wire.PluginKind, manageable bool) ([]wire.PluginView, error) {
 	out := make([]wire.PluginView, 0)
-	if !a.opsEnabled() {
-		return out, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
-	}
 	scope, scopeID, manage, err := a.mcpReadScope(ctx, actor, scope, scopeID)
 	if err != nil || manageable && !manage {
 		return out, err
@@ -118,12 +118,16 @@ func (a *App) listAddons(ctx context.Context, actor string, scope wire.MCPSource
 		if kind != "custom_tools" {
 			for _, skill := range e.skills {
 				if skill.Scope == scope && skill.ScopeID == scopeID && skill.AddonInstallID == "" {
-					out = append(out, customSkillAddon(&e, skill, manage))
+					view := customSkillAddon(&e, skill, manage)
+					view.Custom.Body = "" // the body is read per item
+					out = append(out, view)
 				}
 			}
 		}
 	}
-	if kind != "" && kind != "package" {
+	// Plugin packages are left out while they are switched off; custom items
+	// stay listed and manageable.
+	if kind != "" && kind != "package" || !a.opsEnabled() {
 		return out, nil
 	}
 	installed, err := a.addons.listScope(ctx, scope, scopeID)
@@ -225,6 +229,10 @@ func (a *App) httpChangeAddon(c *gin.Context) {
 			result, err := a.changeCustomAddonWeb(ctx, actor, id, input.State)
 			addonHTTPResult(c, result, err)
 			return
+		}
+		if input.State == "active" {
+			// A manual retry starts the automatic backoff over.
+			a.addons.clearRetry(id)
 		}
 		result, err := a.setAddonState(ctx, actor, id, input.State, input.RunOn)
 		addonHTTPResult(c, result, err)
@@ -342,7 +350,11 @@ func (a *App) addonCatalogListing(ctx context.Context, index *addon.Index, name 
 	if found {
 		return listing, nil
 	}
-	release, found := latestAddonRelease(index, name, "")
+	revoked, failed := a.addonRevokedCheck(ctx)
+	release, found := latestAddonRelease(index, name, "", revoked)
+	if *failed {
+		return wire.PluginListing{}, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+	}
 	if !found {
 		return wire.PluginListing{}, addonProblem{Code: "not_found"}
 	}
@@ -375,24 +387,39 @@ func (a *App) httpAddonPackage(c *gin.Context) {
 	a.addons.mu.RLock()
 	index := a.addons.catalog.index
 	a.addons.mu.RUnlock()
+	if index == nil {
+		// Without a directory (offline, not configured, or not fetched yet since
+		// start) only the packages kept on this relay can be served.
+		if body, found := a.readLocalAddonArtifact(digest); found {
+			c.Data(http.StatusOK, "application/zip", body)
+			return
+		}
+		c.Status(http.StatusNotFound)
+		return
+	}
 	var artifact addon.Artifact
-	if index != nil {
-		for _, release := range index.Plugins {
-			if _, revoked := index.Revoked(release.Name, release.Version); revoked {
-				continue
-			}
-			for _, candidate := range release.Artifacts {
-				if strings.EqualFold(candidate.SHA256, digest) {
-					artifact = candidate
-					break
-				}
-			}
-			if artifact.SHA256 != "" {
+	var owner addon.Release
+	for _, release := range index.Plugins {
+		for _, candidate := range release.Artifacts {
+			if strings.EqualFold(candidate.SHA256, digest) {
+				artifact, owner = candidate, release
 				break
 			}
 		}
+		if artifact.SHA256 != "" {
+			break
+		}
 	}
 	if artifact.SHA256 == "" {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	revoked, err := a.addonReleaseRevoked(c.Request.Context(), owner.Name, owner.Version)
+	if err != nil {
+		c.Status(http.StatusServiceUnavailable)
+		return
+	}
+	if revoked {
 		c.Status(http.StatusNotFound)
 		return
 	}

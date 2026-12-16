@@ -1268,5 +1268,10 @@
     "set": "core",
     "name": "0361_session_initial_ready_at.sql",
     "sha256": "2c525e4c4a700de53c73706cb8983f4b8cbcf9444ef3a814bec4e28b1f8f9b9d"
+  },
+  {
+    "set": "core",
+    "name": "0363_addon_index_state.sql",
+    "sha256": "ddf7135956f7c1febc168887614fce907813bb475fbf3733d967b6102f2633d3"
   }
 ]

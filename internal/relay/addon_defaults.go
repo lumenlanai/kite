@@ -59,18 +59,21 @@ func (a *App) installAddonDefaults(ctx context.Context, actor string) {
 	}
 }
 
-func latestAddonRelease(index *addon.Index, name string, source wire.PluginSource) (addon.Release, bool) {
+// latestAddonRelease picks the newest release of a plugin that revoked does not
+// reject; callers pass a check backed by addonReleaseRevoked.
+func latestAddonRelease(index *addon.Index, name string, source wire.PluginSource, revoked func(name, version string) bool) (addon.Release, bool) {
 	var latest addon.Release
 	for _, release := range index.Plugins {
 		if release.Name != name || source != "" && release.Source != string(source) {
 			continue
 		}
-		if _, revoked := index.Revoked(name, release.Version); revoked {
+		if latest.Version != "" && !newerAddonVersion(release.Version, latest.Version) {
 			continue
 		}
-		if latest.Version == "" || newerAddonVersion(release.Version, latest.Version) {
-			latest = release
+		if revoked(name, release.Version) {
+			continue
 		}
+		latest = release
 	}
 	return latest, latest.Version != ""
 }

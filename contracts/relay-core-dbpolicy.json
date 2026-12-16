@@ -881,6 +881,21 @@
   },
   {
     "owner": "core",
+    "Name": "addon_index_state",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "Keeps the newest accepted signed directory so an older one is never accepted again.",
+    "Home": "addon",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Keep the single row; replace it when a newer directory is accepted.",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
     "Name": "addon_installs",
     "Class": "direct",
     "Freshness": "",
