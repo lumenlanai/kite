@@ -269,7 +269,7 @@ func TestHeartbeatAndPingFlowWhileSupervisorAndOutboxBusy(t *testing.T) {
 			_ = ws.SetReadDeadline(time.Time{})
 			handshake <- ""
 		}
-		ack, _ := wire.NewFrame(wire.TypeHelloAck, wire.HelloAck{OK: true, Caps: []string{wire.CapDaemonEventAck}})
+		ack, _ := wire.NewFrame(wire.TypeHelloAck, wire.HelloAck{OK: true, Caps: []string{wire.CapDaemonEventAck, wire.CapDaemonRestartReceipts}})
 		if err := ws.WriteJSON(ack); err != nil {
 			t.Error(err)
 			return
