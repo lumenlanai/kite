@@ -15,6 +15,7 @@ import { convKey, useConvStore } from '../../stores/conv'
 import { useFleetStore } from '../../stores/fleet'
 import { useAuthStore } from '../../stores/auth'
 import { useAgentReadinessStore } from '../../stores/agentReadiness'
+import { useSessionStore } from '../../stores/session'
 import type { AgentReadiness } from '../../wire/events'
 import type { Machine, Session } from '../../wire/view'
 import ChatPane from './ChatPane.vue'
@@ -232,4 +233,16 @@ it('带 choices 的对话，小卡清单来自对话自报的取值（DeepSeek �
   // 没有 choices 的 acp 对话（团队 DeepSeek、旧接入程序）：照旧读机器清单，换模型时原深度不在档位里就落到最近的一档。
   await remount(acp({ runtimeOptions: { model: 'gpt-6.1-sol', effort: 'max' } }))
   expect(await switchBody(1)).toEqual({ model: 'gpt-6-astra', effort: 'xhigh', acknowledgeQualityImpact: true })
+})
+it('F-MCP-J8 两项设置一起没生效：浮层写明是哪两项并带「查看」，打开的模型小卡末尾是这两行', async () => {
+  await mountPane()
+  for (const x of [...useToasts().items.value]) dismissToast(x.id)
+  useSessionStore().applyEvent({ type: 'session.unapplied', payload: { sessionId: session.id, unappliedOptions: ['permission', 'effort'],
+    unappliedDetails: [{ code: 'permission', reason: 'not_supported' }, { code: 'effort', reason: 'version_too_old' }] } } as never)
+  await flushPromises()
+  const [item] = useToasts().items.value
+  expect(item.message).toBe('有 2 项设置没生效：权限设置、思考深度')
+  expect(item.action?.label).toBe('查看')
+  item.action!.run(); await flushPromises(); await vi.advanceTimersByTimeAsync(0)
+  expect([...pop().querySelectorAll('[data-testid="unapplied-row"]')].map((e) => e.textContent)).toEqual(['没生效：权限设置（这个智能体不支持）', '没生效：思考深度（这台电脑上的版本太旧）'])
 })
