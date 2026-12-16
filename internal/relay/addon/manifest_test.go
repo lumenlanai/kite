@@ -15,7 +15,7 @@ func TestManifestContract(t *testing.T) {
 	const stdio = `"mcpServers":{"mosaic":{"type":"stdio","command":"./bin/server"}}`
 	for _, tc := range []struct {
 		name, protocol, prefix, extra, risk string
-		ext, mcp                            string
+		ext, mcp, top                       string
 		err                                 error
 		field                               string
 	}{
@@ -30,7 +30,8 @@ func TestManifestContract(t *testing.T) {
 		{name: "command placeholder", mcp: `{` + schema + `,"mcpServers":{"mosaic":{"type":"stdio","command":"${PLUGIN_ROOT}/bin/server"}}}`, field: "mcpServers.mosaic.command"},
 		{name: "bare command", mcp: `{` + schema + `,"mcpServers":{"mosaic":{"type":"stdio","command":"server"}}}`, field: "mcpServers.mosaic.command"},
 		{name: "missing MCP schema", mcp: `{` + stdio + `}`, field: "$schema"},
-		{name: "unknown MCP top-level field", mcp: `{` + schema + `,` + stdio + `,"extra":true}`, field: "extra"},
+		{name: "unknown MCP top-level field", mcp: `{` + schema + `,` + stdio + `,"servers":{}}`, field: "servers"},
+		{name: "unknown plugin top-level field", top: `,"commands":[]`, field: "commands"},
 		{name: "case variant key", ext: `,"TOOLPREFIX":"other"`, field: "plugin.json"},
 		{name: "top-level wildcard host", ext: `,"hosts":["*.com"]`, field: "hosts"},
 		{name: "wildcard remote host", mcp: `{` + schema + `,"mcpServers":{"mosaic":{"type":"streamable-http","url":"https://*/mcp"}}}`, field: "mcpServers.mosaic.url"},
@@ -49,8 +50,8 @@ func TestManifestContract(t *testing.T) {
 				"extensions":{"com.lumenlan.kite":{
 					"protocol":%q,"toolPrefix":%q,"displayName":{"en":"Mosaic"},"category":"other",
 					"tools":{"read":{"label":{"en":"Read"}%s}}%s
-				}}
-			}`, protocol, prefix, tc.extra, tc.ext)
+				}}%s
+			}`, protocol, prefix, tc.extra, tc.ext, tc.top)
 			mcp := tc.mcp
 			if mcp == "" {
 				mcp = `{` + schema + `,` + stdio + `}`

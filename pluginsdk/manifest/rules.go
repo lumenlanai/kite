@@ -124,13 +124,26 @@ type Server struct {
 
 // Parse reads the two root files and normalizes the validated Kite extension.
 func Parse(pluginJSON, mcpJSON []byte) (*Manifest, error) {
+	pluginUnique := uniqueJSONKeys(json.NewDecoder(bytes.NewReader(pluginJSON)))
+	var metadata map[string]json.RawMessage
+	if json.Unmarshal(pluginJSON, &metadata) != nil || metadata == nil {
+		return nil, &InputError{Field: "plugin.json"}
+	}
+	for _, key := range slices.Sorted(maps.Keys(metadata)) {
+		switch key {
+		case "$schema", "name", "version", "description", "author", "homepage",
+			"repository", "license", "keywords", "extensions":
+		default:
+			return nil, &InputError{Field: key}
+		}
+	}
 	var p struct {
 		Name        string                     `json:"name"`
 		Version     string                     `json:"version"`
 		Description string                     `json:"description"`
 		Extensions  map[string]json.RawMessage `json:"extensions"`
 	}
-	if !uniqueJSONKeys(json.NewDecoder(bytes.NewReader(pluginJSON))) || json.Unmarshal(pluginJSON, &p) != nil {
+	if !pluginUnique || json.Unmarshal(pluginJSON, &p) != nil {
 		return nil, &InputError{Field: "plugin.json"}
 	}
 	var m Manifest
@@ -142,6 +155,7 @@ func Parse(pluginJSON, mcpJSON []byte) (*Manifest, error) {
 		}
 		return nil, &InputError{Field: "extensions." + extensionName}
 	}
+	mcpUnique := uniqueJSONKeys(json.NewDecoder(bytes.NewReader(mcpJSON)))
 	var config map[string]json.RawMessage
 	if json.Unmarshal(mcpJSON, &config) != nil || config == nil {
 		return nil, &InputError{Field: "mcp.json"}
@@ -151,7 +165,7 @@ func Parse(pluginJSON, mcpJSON []byte) (*Manifest, error) {
 			return nil, &InputError{Field: key}
 		}
 	}
-	if !uniqueJSONKeys(json.NewDecoder(bytes.NewReader(mcpJSON))) {
+	if !mcpUnique {
 		return nil, &InputError{Field: "mcp.json"}
 	}
 	var schema string
