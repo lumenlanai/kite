@@ -292,6 +292,14 @@ function routeConnect(id: string, card: string) {
     void opsApi.test(mine.serviceId).catch(() => {})
   }
 }
+// 从设置 · 插件的「去运维页」来：?service=<服务号> 选中那一家，读一次就从地址栏抹掉。
+watch([() => route.query.service, phase], ([id, ph]) => {
+  if (typeof id !== 'string' || !id || ph !== 'ready') return
+  if (shown.value.some((c) => c.serviceId === id)) choose(id)
+  const q = { ...route.query }
+  delete q.service
+  void router.replace({ path: route.path, query: q })
+}, { immediate: true })
 watch(() => route.query.connect, (id) => {
   if (typeof id !== 'string' || !id) return
   pendingConnect.value = { id, card: typeof route.query.card === 'string' ? route.query.card : '' }

@@ -16,7 +16,7 @@ import { audienceText, authText, pt, runOnText, sourceText } from './pluginText'
 import { t, type MessageKey } from '../../i18n'
 
 const props = defineProps<{ plugin: PluginView }>()
-export type PluginAct = 'upgrade' | 'enable' | 'disable' | 'uninstall' | 'signin' | 'refresh' | 'edit' | 'checkUpdate' | 'records' | 'changeRunOn'
+export type PluginAct = 'upgrade' | 'enable' | 'disable' | 'uninstall' | 'signin' | 'refresh' | 'edit' | 'checkUpdate' | 'records' | 'changeRunOn' | 'ops'
 const emit = defineEmits<{ act: [act: PluginAct]; policy: [policy: OpsPolicy]; card: [label: string] }>()
 
 const p = computed(() => props.plugin)
@@ -80,6 +80,12 @@ const signedIn = computed(() => p.value.credentialState === 'ready')
           <span class="k">{{ pt('plugins.sec.recent') }}</span>
           <span class="v">{{ p.recent ? lt(p.recent) : pt('plugins.recent.none') }}</span>
           <button type="button" class="pd-link" @click="emit('act', 'records')">{{ pt('plugins.act.records') }}</button>
+        </div>
+        <!-- 运维类插件：日常的费用、资源、操作记录与卡片按钮在运维页；这里只管装、卸、授权与版本（D-PLUG v4.3 §6.0 分工） -->
+        <div v-if="p.category === 'ops' && p.serviceId && p.state !== 'installing'" class="wb-row pd-row" data-testid="plugin-ops-row">
+          <span class="k">{{ pt('plugins.sec.ops') }}</span>
+          <span class="v">{{ pt('plugins.ops.line') }}</span>
+          <button type="button" class="pd-link" data-testid="plugin-go-ops" @click="emit('act', 'ops')">{{ pt('plugins.act.ops') }}</button>
         </div>
       </div>
     </div>

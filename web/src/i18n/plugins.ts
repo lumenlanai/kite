@@ -49,6 +49,9 @@ export const pluginsZh = {
   'plugins.act.upgradeTo': '更新到 {v}',
   'plugins.act.checkUpdate': '检查更新',
   'plugins.act.records': '查看调用记录',
+  'plugins.act.ops': '去运维页',
+  'plugins.sec.ops': '日常使用',
+  'plugins.ops.line': '费用、资源与操作记录在运维页查看',
   'plugins.act.refresh': '重新读取',
   'plugins.act.signin': '登录',
 
@@ -308,6 +311,9 @@ export const pluginsEn: Record<keyof typeof pluginsZh, string> = {
   'plugins.act.upgradeTo': 'Update to {v}',
   'plugins.act.checkUpdate': 'Check for updates',
   'plugins.act.records': 'View activity',
+  'plugins.act.ops': 'Open in Ops',
+  'plugins.sec.ops': 'Day to day',
+  'plugins.ops.line': 'Costs, resources and activity are on the Ops page',
   'plugins.act.refresh': 'Reload',
   'plugins.act.signin': 'Sign in',
 

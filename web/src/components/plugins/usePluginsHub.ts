@@ -133,6 +133,11 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
           opts.beforeLeave?.()
           void router.push({ path: '/trust', query: { section: 'audit' } })
           return
+        case 'ops':
+          // 运维页按服务号选中这一家（OpsView 读 ?service= 一次后抹掉）。
+          opts.beforeLeave?.()
+          void router.push({ path: '/ops', query: p.serviceId ? { service: p.serviceId } : {} })
+          return
       }
     } catch {
       say(pt('plugins.toast.failed'), 'error')
@@ -190,7 +195,9 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
   const q1 = (k: string) => { const v = route.query[k]; return Array.isArray(v) ? String(v[0] ?? '') : typeof v === 'string' ? v : '' }
   function land() {
     if (!DEEP.some((k) => k in route.query)) return
-    const id = q1('plugin') || q1('mcp')
+    // 运维页按服务号来（?plugin=<serviceId>），插件包的编号是 installId，两种都认。
+    const raw = q1('plugin') || q1('mcp')
+    const id = byId(raw)?.installId ?? list.value?.find((x) => x.serviceId === raw)?.installId ?? raw
     if (id && byId(id)) pick(id)
     const add = q1('add')
     const own = q1('own')

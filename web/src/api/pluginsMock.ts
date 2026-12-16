@@ -11,7 +11,7 @@ const tool = (name: string, zh: string, en: string, risk: OpsToolView['risk']): 
 // i18n-allow-block: 开发示例数据，只在 dev 的 mock 分支存在，生产构建会摇掉
 const seed = (): PluginView[] => [
   {
-    installId: 'ad_postmark', kind: 'package', category: 'ops', source: 'official', publisher: 'lumenlan', version: '1.1.0',
+    installId: 'ad_postmark', serviceId: 'svc_cloud_b', kind: 'package', category: 'ops', source: 'official', publisher: 'lumenlan', version: '1.1.0',
     name: { zh: 'Postmark', en: 'Postmark' }, description: { zh: '发信域名与发信账号', en: 'Sending domains and account' },
     state: 'active', credentialState: 'ready', runOn: { kind: 'cloud' },
     tools: [
@@ -29,7 +29,7 @@ const seed = (): PluginView[] => [
     recent: { zh: '今天 · 验证 DKIM 1 次', en: 'Today · Verify DKIM once' },
   },
   {
-    installId: 'ad_aliyun', kind: 'package', category: 'ops', source: 'official', publisher: 'lumenlan', version: '1.0.2', availableVersion: '1.1.0',
+    installId: 'ad_aliyun', serviceId: 'svc_cloud_a', kind: 'package', category: 'ops', source: 'official', publisher: 'lumenlan', version: '1.0.2', availableVersion: '1.1.0',
     name: { zh: '阿里云', en: 'Alibaba Cloud' }, description: { zh: '云服务器、网络与账单', en: 'Servers, network and billing' },
     state: 'active', credentialState: 'ready', runOn: { kind: 'machine', machineName: '工作站' },
     tools: [

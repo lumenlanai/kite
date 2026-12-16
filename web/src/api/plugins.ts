@@ -40,8 +40,10 @@ export interface PluginView {
   kind: PluginKind
   name: LocalText
   description: LocalText
-  /** 发现与筛选用：ops = 运维类；work = 办公与协作；custom = 自建。 */
+  /** 发现与筛选用：ops = 运维；product = 灵澜产品；other = 办公与协作；custom = 自建。 */
   category: 'ops' | 'product' | 'other' | 'custom'
+  /** 它对应的服务号（wire `PluginView.serviceId`）：运维页按它认每一家服务，两边互相跳转都用它。 */
+  serviceId?: string
   source: PluginSource
   publisher?: string
   version?: string
