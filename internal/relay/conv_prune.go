@@ -317,7 +317,10 @@ func (a *App) reapConvWrites(ctx context.Context, partsUntil, bodiesUntil time.T
 			worked = true
 		}
 	}
-	blobs, err := a.reapConvBlobWrites(ctx, max(bodiesUntil, time.Now().Add(convReapBodiesWork)))
+	if own := time.Now().Add(convReapBodiesWork); bodiesUntil.Before(own) {
+		bodiesUntil = own
+	}
+	blobs, err := a.reapConvBlobWrites(ctx, bodiesUntil)
 	return worked || blobs, err
 }
 

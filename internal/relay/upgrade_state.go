@@ -389,6 +389,7 @@ func (a *App) populateMachineUpdateView(m *Machine, now time.Time, admit ...func
 		}
 	}
 	a.upgradeWaiting.mu.Unlock()
+	return false
 }
 
 func (a *App) hasActiveUpgradeSchedule(machineID string, now time.Time) bool {
