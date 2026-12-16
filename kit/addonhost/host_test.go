@@ -107,8 +107,9 @@ func TestHostProbeTimeoutCircuit(t *testing.T) {
 		}
 	}
 	req := Request{
-		Tool: "read",
-		Meta: json.RawMessage(`{"com.lumenlan.kite/credentials":{"token":"` + value + `"}}`),
+		Tool:    "read",
+		Meta:    json.RawMessage(`{"com.lumenlan.kite/credentials":{"token":"` + value + `"}}`),
+		Secrets: [][]byte{[]byte(value)},
 	}
 	wait := func(what string, check func() bool) {
 		t.Helper()

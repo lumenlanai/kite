@@ -207,6 +207,19 @@ func TestAddonLifecycleStates(t *testing.T) {
 	mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
 	reply = web.Request(http.MethodGet, path, nil)
 	mcpCheck.Equal(t, http.StatusNotFound, reply.Code, reply.Body.String())
+	// v4.10: a pasted token can only fill a plugin that declares exactly one credential field.
+	origin = serveAddonFixture(t, app, "1.0.0", `,"credentials":{"type":"token","fields":[
+		{"key":"apiKey","label":{"en":"Key"},"secret":true,"vaultField":"apiKey"},{"key":"region","label":{"en":"Region"},"vaultField":"region"}],
+		"header":{"name":"X-Api-Key","prefix":"","field":"apiKey"}}`, nil)
+	inspected, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{URL: origin})
+	mcpCheck.NoError(t, err)
+	paired, err := app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, addonInstallInput{InspectID: inspected.InspectID,
+		PreviewHash: inspected.PreviewHash, IdempotencyKey: "two-fields", RunOn: wire.PluginRunOn{Kind: "remote"}})
+	mcpCheck.NoError(t, err)
+	service, err := app.addonService(t.Context(), paired.Plugin.InstallID)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "mcp_input_invalid", mcpFailureCode(app.bindToken(t.Context(), service, "user-alice", "pasted-fixture-token", "")))
+	mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", paired.Plugin.InstallID, "web"))
 	t.Run("prefix load recovers", func(t *testing.T) {
 		db := app.addons.db
 		_, err := db.ExecContext(t.Context(), "RENAME TABLE addon_installs TO addon_installs_kbe2_fixture")
@@ -283,11 +296,30 @@ func TestAddonLifecycleStates(t *testing.T) {
 		mcpCheck.JSONEq(t, `["Bad-Name"]`, string(stored.IgnoredTools))
 		mcpCheck.Len(t, rows, 3)
 		mcpCheck.True(t, slices.ContainsFunc(rows, func(row mcpCatalogTool) bool { return row.Name == "extra" && opsRisk(row) == "unrated" }))
-		// S4 keeps the previous version alive until its invocation drains.
+		// v4.9 reconnect: a held current version stays as it is; a lost one is prepared again.
+		isPrepare := func(f wire.Frame) bool { return f.Type == wire.TypeAddonPrepare }
+		app.reconcileMachineAddons(machine, daemon, wire.AddonInventory{Held: []wire.AddonHeld{{InstallID: prepare.InstallID, Version: prepare.Version}}})
+		mcpCheck.False(t, slices.ContainsFunc(collectDaemonFrames(daemon), isPrepare))
+		app.reconcileMachineAddons(machine, daemon, wire.AddonInventory{})
+		lost := prepare.PrepareID
+		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonPrepare).Decode(&prepare))
+		mcpCheck.NotEqual(t, lost, prepare.PrepareID)
+		ready.PrepareID = prepare.PrepareID
+		app.recordAddonPrepareReady(machine, daemon, ready)
+		awaitAddonActive(t, app, prepare.InstallID)
+		// S4 keeps the previous version alive until a real invocation of it drains.
 		daemon.mcpServicesCap = true
-		old := addonPendingKey{conn: daemon, id: "old-version-in-flight"}
-		app.addonInvokes.add(old, prepare.InstallID, prepare.Version)
-		t.Cleanup(func() { app.addonInvokes.remove(old) })
+		service, err := app.addonService(t.Context(), prepare.InstallID)
+		mcpCheck.NoError(t, err)
+		inFlight := make(chan error, 1)
+		go func() {
+			_, err := app.executeAddonTool(t.Context(), opsCall{ID: "oc_in_flight", Member: "user-alice"}, service,
+				mcpCatalogTool{Name: "read", Risk: "read", ReadOnly: true}, nil, false, mcpCredential{}, mcpBinding{}, nil)
+			inFlight <- err
+		}()
+		var invoke wire.AddonInvoke
+		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonInvoke).Decode(&invoke))
+		mcpCheck.True(t, invoke.TimeoutMs <= invoke.BudgetMs && invoke.BudgetMs <= invoke.TimeoutMs+8000, invoke.BudgetMs)
 		serveAddonFixture(t, app, "1.1.0", "", nil, fixture)
 		_, err = app.upgradeAddon(t.Context(), "user-alice", prepare.InstallID, "1.1.0", "", true)
 		mcpCheck.NoError(t, err)
@@ -298,7 +330,9 @@ func TestAddonLifecycleStates(t *testing.T) {
 		for _, frame := range collectDaemonFrames(daemon) {
 			mcpCheck.NotEqual(t, wire.TypeAddonStop, frame.Type)
 		}
-		app.addonInvokes.remove(old)
+		app.handleDaemonConnectionFrame(machine, daemon, mustFrame(t, wire.TypeAddonResult,
+			wire.AddonResult{ReqID: invoke.ReqID, Result: json.RawMessage(`{"content":[]}`)}))
+		mcpCheck.NoError(t, <-inFlight)
 		var oldStop wire.AddonStop
 		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonStop).Decode(&oldStop))
 		mcpCheck.Equal(t, wire.AddonStop{InstallID: prepare.InstallID, Version: "1.0.0"}, oldStop)
@@ -306,13 +340,56 @@ func TestAddonLifecycleStates(t *testing.T) {
 		next.addonHost = daemon.addonHost
 		_, err = app.setAddonState(t.Context(), "user-alice", prepare.InstallID, "active", &wire.PluginRunOn{Kind: "machine", MachineID: "m-addon-move"})
 		mcpCheck.NoError(t, err)
-		groupAwaitFrame(t, daemon, wire.TypeAddonStop)
+		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonStop).Decode(&oldStop))
+		mcpCheck.True(t, oldStop.Remove, "a moved install leaves no data on its old computer")
 		mcpCheck.NoError(t, groupAwaitFrame(t, next, wire.TypeAddonPrepare).Decode(&prepare))
+		// v4.9: a recoverable failure retries itself no earlier than its backoff or the host's hint.
+		view := func() (out wire.PluginView) {
+			mcpCheck.NoError(t, json.Unmarshal(web.Request(http.MethodGet, "/v1/plugins/"+prepare.InstallID, nil).Body.Bytes(), &out))
+			return out
+		}
+		for _, failure := range []struct {
+			code, want string
+			after      int
+			wait       time.Duration
+		}{{"host_busy", "host_busy", 600, 600 * time.Second}, {"weird", "plugin_start_failed", 0, 5 * time.Minute}} {
+			failedAt := time.Now()
+			app.recordAddonPrepareFailure("m-addon-move", next, wire.AddonFailed{InstallID: prepare.InstallID,
+				PrepareID: prepare.PrepareID, Version: prepare.Version, Code: failure.code, RetryAfterSec: failure.after})
+			current := view()
+			at, err := time.Parse(time.RFC3339, current.AutoRetryAt)
+			mcpCheck.NoError(t, err)
+			wait := at.Sub(failedAt)
+			mcpCheck.True(t, current.Retryable && current.Code == failure.want && wait > failure.wait-2*time.Second && wait <= failure.wait+5*time.Second, current)
+			app.retryRecoverableAddons(t.Context(), at.Add(-time.Second))
+			mcpCheck.False(t, slices.ContainsFunc(collectDaemonFrames(next), isPrepare))
+			app.retryRecoverableAddons(t.Context(), at.Add(time.Second))
+			mcpCheck.NoError(t, groupAwaitFrame(t, next, wire.TypeAddonPrepare).Decode(&prepare))
+		}
 		ready.PrepareID, ready.Tools["other"] = prepare.PrepareID, json.RawMessage(`{"tools":[]}`)
 		app.recordAddonPrepareReady("m-addon-move", next, ready)
 		stored, _ = app.addons.getInstall(t.Context(), prepare.InstallID)
 		mcpCheck.Equal(t, "failed", stored.State)
 		mcpCheck.Equal(t, "plugin_package_mismatch", stored.Code.String)
+		drain(next)
+		current := view()
+		mcpCheck.True(t, !current.Retryable && current.AutoRetryAt == "", current)
+		_, err = app.setAddonState(t.Context(), "user-alice", prepare.InstallID, "active", nil)
+		mcpCheck.Equal(t, "plugin_package_mismatch", mcpFailureCode(err))
+		app.retryRecoverableAddons(t.Context(), time.Now().Add(time.Hour))
+		// Reconnect: an old version held, a permanently failed install and an unknown install's data are all stopped.
+		app.reconcileMachineAddons("m-addon-move", next, wire.AddonInventory{
+			Held: []wire.AddonHeld{{InstallID: prepare.InstallID, Version: "1.0.0"}}, Data: []string{"ad_gone"}})
+		var stops []wire.AddonStop
+		for _, f := range collectDaemonFrames(next) {
+			mcpCheck.NotEqual(t, wire.TypeAddonPrepare, f.Type)
+			var stop wire.AddonStop
+			if f.Type == wire.TypeAddonStop && f.Decode(&stop) == nil {
+				stops = append(stops, stop)
+			}
+		}
+		mcpCheck.Equal(t, []wire.AddonStop{{InstallID: prepare.InstallID, Version: "1.0.0"}, {InstallID: prepare.InstallID},
+			{InstallID: "ad_gone", Remove: true}}, stops)
 	})
 	t.Run("built-in default, automatic update and prefix change", func(t *testing.T) {
 		app.addonDefaults = []string{"mosaic"}

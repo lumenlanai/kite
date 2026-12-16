@@ -51,10 +51,11 @@ func TestLocalAddonCredentialStaysInMemory(t *testing.T) {
 				result = map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}}
 			case "tools/call":
 				var fields map[string]string
-				if json.Unmarshal(request.Params.Meta["com.lumenlan.kite/credentials"], &fields) != nil || fields["token"] != secret {
+				if json.Unmarshal(request.Params.Meta["com.lumenlan.kite/credentials"], &fields) != nil || fields["apiKey"] != secret ||
+					fields["pin"] != "123456" || fields["region"] != "cn" {
 					os.Exit(2)
 				}
-				result = map[string]any{"content": []map[string]string{{"type": "text", "text": "received " + fields["token"]}}}
+				result = map[string]any{"content": []map[string]string{{"type": "text", "text": "received " + fields["apiKey"]}}}
 			default:
 				result = map[string]any{}
 			}
@@ -75,6 +76,21 @@ func TestLocalAddonCredentialStaysInMemory(t *testing.T) {
 	t.Cleanup(func() { secretEgress.Store(previous) })
 	installSecretEgress(guard, nil)
 	root := t.TempDir()
+	for _, name := range []string{"XDG_CACHE_HOME", "HOME", "LocalAppData"} {
+		t.Setenv(name, root)
+	}
+	frameOf := func(typ wire.Type, payload any) wire.Frame {
+		frame, err := wire.NewFrame(typ, payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return frame
+	}
+	cache, err := os.UserCacheDir()
+	stale := filepath.Join(cache, "kite-daemon", "plugins", "packages", "package-stale")
+	if err := errors.Join(err, os.MkdirAll(stale, 0o700)); err != nil {
+		t.Fatal(err)
+	}
 	l := &RelayLink{ctx: t.Context(), cfg: &Config{}, secretPool: pool, secretGuard: guard, bootID: "fixture-boot",
 		connectionGen: 1, tunDone: make(chan struct{}), send: make(chan wire.Frame, 16)}
 	l.initAddonHost()
@@ -82,6 +98,9 @@ func TestLocalAddonCredentialStaysInMemory(t *testing.T) {
 		t.Fatal("plugin host did not start")
 	}
 	host := l.addonHost
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("leftover package directory survived start: %v", err)
+	}
 	host.dir = filepath.Join(root, "plugins")
 	t.Cleanup(host.close)
 	if runtime.GOOS != "windows" {
@@ -119,6 +138,13 @@ func TestLocalAddonCredentialStaysInMemory(t *testing.T) {
 				t.Fatalf("valid package did not announce its tools: %s", reply.Payload)
 			}
 		}
+		l.sendAddonInventory(l.connectionGen)
+		var inventory wire.AddonInventory
+		if err := receiveResumeDaemonFrame(t, l, wire.TypeAddonInventory).Decode(&inventory); err != nil ||
+			!slices.Equal(inventory.Held, []wire.AddonHeld{{InstallID: prep.InstallID, Version: prep.Version}}) ||
+			!slices.Equal(inventory.Data, []string{prep.InstallID}) {
+			t.Fatalf("inventory = %#v, %v", inventory, err)
+		}
 	}
 	name := "fixture-plugin"
 	if runtime.GOOS == "windows" {
@@ -146,22 +172,28 @@ func TestLocalAddonCredentialStaysInMemory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plain := []byte(`{"token":"` + secret + `"}`)
+	plain := []byte(`{"apiKey":"` + secret + `","pin":"123456"}`)
 	enc, ct, err := secrethpke.Seal(public, []byte("kite-addon-cred/v1"),
 		[]byte("req-fixture|"+key.InstallID+"|"+l.bootID), plain)
 	clear(plain)
 	if err != nil {
 		t.Fatal(err)
 	}
-	invoke, err := wire.NewFrame(wire.TypeAddonInvoke, wire.AddonInvoke{
+	call := wire.AddonInvoke{
 		ReqID: "req-fixture", InstallID: key.InstallID, Version: key.Version, Server: "fixture", Tool: "read",
-		TimeoutMs: 3000, Arguments: json.RawMessage(`{}`),
+		TimeoutMs: 3000, BudgetMs: 2999, Arguments: json.RawMessage(`{}`), Meta: json.RawMessage(`{"com.lumenlan.kite/credentials":{"region":"cn"}}`),
 		SealedCredentials: &wire.AddonSealedCredentials{Suite: secrethpke.SuiteID,
 			Enc: base64.StdEncoding.EncodeToString(enc), Ct: base64.StdEncoding.EncodeToString(ct)},
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
+	// A call whose remaining budget is shorter than its timeout never starts.
+	l.dispatch(frameOf(wire.TypeAddonInvoke, call))
+	var late wire.AddonResult
+	if err := receiveResumeDaemonFrame(t, l, wire.TypeAddonResult).Decode(&late); err != nil ||
+		late.ReqID != call.ReqID || late.Code != "plugin_unavailable" || late.RetryAfterSec != 1 || late.Result != nil {
+		t.Fatalf("expired call result = %#v, %v", late, err)
+	}
+	call.BudgetMs = call.TimeoutMs + 5000
+	invoke := frameOf(wire.TypeAddonInvoke, call)
 	l.dispatch(invoke)
 	select {
 	case reply := <-l.send:
@@ -198,6 +230,13 @@ func TestLocalAddonCredentialStaysInMemory(t *testing.T) {
 		}
 	default:
 		t.Fatal("full queue blocked the reply")
+	}
+	l.dispatch(frameOf(wire.TypeAddonPrepare, wire.AddonPrepare{InstallID: "ad_busy", PrepareID: "busy", Name: "busy",
+		Version: "1.0.0", ManifestSHA256: fmt.Sprintf("%x", sha256.Sum256(nil))}))
+	var busy wire.AddonFailed
+	if err := receiveResumeDaemonFrame(t, l, wire.TypeAddonFailed).Decode(&busy); err != nil ||
+		busy != (wire.AddonFailed{InstallID: "ad_busy", PrepareID: "busy", Version: "1.0.0", Code: "host_busy", RetryAfterSec: 1}) {
+		t.Fatalf("full queue preparation = %#v, %v", busy, err)
 	}
 	stop, err := wire.NewFrame(wire.TypeAddonStop, wire.AddonStop{InstallID: key.InstallID, Version: key.Version})
 	if err != nil {

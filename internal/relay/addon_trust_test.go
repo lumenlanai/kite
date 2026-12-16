@@ -5,10 +5,12 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lumenlanai/kite/internal/addonsig"
 	"github.com/lumenlanai/kite/internal/relay/addon"
@@ -21,7 +23,21 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 	mcpCheck.NoError(t, err)
 	body := []byte(`{"reserved":[{"name":"retired-plugin","toolPrefix":"retired"},{"name":"no","toolPrefix":"*"}],
 		"revoked":[{"name":"mosaic","versions":["1.0.0"],"reason":{"en":"Revoked"}}]}`)
+	now := time.Now().UTC().Truncate(time.Second)
+	directories := map[string][]byte{}
+	for name, at := range map[string]time.Time{"/a.json": now.Add(-time.Hour), "/b.json": now.Add(-2 * time.Hour),
+		"/same-time.json": now.Add(-time.Hour), "/future.json": now.Add(2 * time.Hour)} {
+		reserved := ""
+		if name == "/a.json" {
+			reserved = `,"reserved":[{"name":"vellum-x","toolPrefix":"vx"}]`
+		}
+		directories[name] = []byte(`{"generatedAt":"` + at.Format(time.RFC3339) + `"` + reserved + `,"builtin":[{"name":"` + name + `"}]}`)
+	}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := body
+		if directory, ok := directories[strings.TrimSuffix(r.URL.Path, ".sig")]; ok {
+			body = directory
+		}
 		if strings.HasSuffix(r.URL.Path, ".sig") {
 			key := "current"
 			if r.URL.Path == "/unknown.json.sig" {
@@ -75,4 +91,28 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 	durable, err := restarted.addons.getInstall(t.Context(), id)
 	mcpCheck.NoError(t, err)
 	mcpCheck.Equal(t, "plugin_revoked", mcpFailureCode(restarted.addonInvocationState(t.Context(), durable)))
+
+	// v4.10: an older or conflicting signed directory never replaces the accepted one, also after a restart.
+	clearFloor := func() { _, _ = app.addons.db.Exec("DELETE FROM addon_index_state") }
+	clearFloor()
+	t.Cleanup(clearFloor)
+	refresh := func(target *App, name string) string {
+		target.cfg.addonIndexURL = server.URL + name
+		var rejected addonIndexRejected
+		if err := target.refreshAddonIndex(t.Context(), server.Client(), keys); err != nil && !errors.As(err, &rejected) {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return rejected.Reason
+	}
+	mcpCheck.Equal(t, "", refresh(app, "/a.json"))
+	mcpCheck.Equal(t, "index_rollback", refresh(app, "/b.json"))
+	mcpCheck.Equal(t, "index_equivocation", refresh(app, "/same-time.json"))
+	mcpCheck.Equal(t, "", refresh(app, "/a.json"))
+	mcpCheck.Equal(t, "index_from_future", refresh(app, "/future.json"))
+	mcpCheck.Equal(t, []addon.ReservedName{{Name: "vellum-x", ToolPrefix: "vx"}}, app.addons.catalog.index.Reserved)
+	floor, _, _, err := app.addons.indexFloor(t.Context())
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, now.Add(-time.Hour).UnixMilli(), floor)
+	mcpCheck.Equal(t, "index_rollback", refresh(restarted, "/b.json"))
+	mcpCheck.True(t, restarted.addons.catalog.index == nil)
 }

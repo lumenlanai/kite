@@ -168,6 +168,15 @@ func TestEveryListedToolIsDispatched(t *testing.T) {
 		assertions.Want(t, strings.Contains(string(eco), "hub reply") && service.calls == 1 && hub.calls == 1, "hub dispatch: %s", eco)
 		echo, _ := call("sample_echo", json.RawMessage(`{}`))
 		assertions.Want(t, strings.Contains(string(echo), "service reply") && service.calls == 2 && hub.calls == 1, "sample dispatch: %s", echo)
+		// Lead and memory sessions list neither plugin nor hub tools, and calling them by name reaches neither.
+		for _, profile := range []string{wire.ToolProfileLead, wire.ToolProfileMemory} {
+			for _, tool := range []string{"sample_echo", "robin_x"} {
+				params, _ := json.Marshal(toolCallParams{Name: tool, Arguments: json.RawMessage(`{}`)})
+				raw, _ := json.Marshal(rpcRequest{JSONRPC: "2.0", ID: json.RawMessage("3"), Method: "tools/call", Params: params})
+				denied, _ := server.handleMessage(withMCPToolProfile(ctx, profile), raw)
+				assertions.Want(t, strings.Contains(string(denied), `"isError":true`) && service.calls == 2 && hub.calls == 1, "%s %s: %s", profile, tool, denied)
+			}
+		}
 
 		installEgressGuard(t, session)
 		args, _ := json.Marshal(map[string]string{"value": egressValue})

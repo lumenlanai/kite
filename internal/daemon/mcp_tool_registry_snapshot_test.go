@@ -134,6 +134,16 @@ func TestMCPToolRegistrySnapshot(t *testing.T) {
 			}
 		}
 	}
+	// A tool the relay switched off is refused by name before anything is sent to the relay.
+	for _, tool := range sessiontools.SSHServerTools() {
+		hide, err := wire.NewFrame(wire.TypeHelloAck, wire.HelloAck{OK: true, UnavailableTools: []string{tool.Name}})
+		params, _ := json.Marshal(toolCallParams{Name: tool.Name, Arguments: json.RawMessage(`{}`)})
+		link.dispatch(hide)
+		reply, _ := server.handleCheckedToolsCall(context.Background(), rpcRequest{ID: json.RawMessage("1"), Params: params})
+		if err != nil || !strings.Contains(string(reply), "unknown_tool") {
+			t.Fatalf("hidden %s: %s, %v", tool.Name, reply, err)
+		}
+	}
 	ack, err := wire.NewFrame(wire.TypeHelloAck, wire.HelloAck{OK: true, Caps: []string{wire.CapGroupsV1, wire.CapBotsV1}})
 	if err != nil {
 		t.Fatal(err)
