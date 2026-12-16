@@ -3144,7 +3144,7 @@ export interface ConvIngest {
   items?: { item: ConvItem; src: { file: number; pos: number }; navW: number; paths?: string[] }[]
   hides?: { from: number; to: number }[]
   hideFromSrc?: { file: number; pos: number }
-  rebuild?: { newGen: number; fromSrc?: { file: number; pos: number } }
+  rebuild?: { newGen: number }
   hide?: ConvHideRange
   through: number
   cursor: { gen: number; files: string[] | null; file: number; readOff: number; anchor?: string }

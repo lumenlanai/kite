@@ -13,7 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/lumenlanai/kite/mcptools"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/relay/dbpolicy/dbpolicytest"
 	"github.com/lumenlanai/kite/relay/schedule"
 	"github.com/lumenlanai/kite/wire"
@@ -48,6 +48,12 @@ func TestConvIngestIdempotentBySessionSeq(t *testing.T) {
 				if err != nil || out.ack.Result != "ok" || len(out.ack.Rejected) != 0 || out.ack.Through != 1 {
 					t.Fatalf("ack=%+v err=%v", out, err)
 				}
+			}
+			withoutRange := wire.ConvIngest{SessionID: sid, Batch: 2, Cursor: wire.ConvCursor{Gen: 1},
+				Rebuild: &wire.ConvRebuild{NewGen: 1}}
+			refused, err := a.convStore.apply(ctx, "m-waits", withoutRange)
+			if err != nil || refused.ack.Result != "refused" || refused.ack.Code != convBatchInvalid {
+				t.Fatalf("rebuild without Hide: %+v, %v", refused.ack, err)
 			}
 			req.Items[0].Item.Ver = 2
 			req.Items[0].Item.Text = "updated"
@@ -218,6 +224,11 @@ func TestConvArchivePartsAndPrune(t *testing.T) {
 		VALUES (?,'owner','machine','archived',2,2,2,DATE_SUB(NOW(6),INTERVAL 8 DAY),NOW(6))`, sid); err != nil {
 		t.Fatal(err)
 	}
+	initial := convStoredStream{ID: sid, Owner: "owner", Machine: "machine"}
+	state, err := a.convStore.open(ctx, initial, wire.ConvStreamOpen{SessionID: sid, Existing: true, Title: "ignored"})
+	if err != nil || state.State != convArchived || state.Through != 2 {
+		t.Fatalf("existing open changed archived stream: %+v, %v", state, err)
+	}
 	old := "000-" + sid
 	if _, err := pg.db.ExecContext(ctx, `INSERT INTO conv_streams (session_id,owner,machine_id,state,through_seq,max_seq,ended_at,updated_at)
 		VALUES (?,'owner','machine','sealed',2,2,DATE_SUB(NOW(6),INTERVAL 9 DAY),NOW(6))`, old); err != nil {
@@ -312,7 +323,7 @@ func TestConvArchivePartsAndPrune(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if err := deleteSessionTx(ctx, tx, sid); err != nil {
 		t.Fatal(err)
 	}

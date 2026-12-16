@@ -131,16 +131,19 @@ func (m *memConvTx) itemSequence(gen int, hash string) (int64, error) {
 	return seq, nil
 }
 
-func (m *memConvTx) sourceBoundary(src wire.ConvSrc) (int64, error) {
-	var from int64
+func (m *memConvTx) writeLiveForkHide(src wire.ConvSrc, gen int, through int64) (wire.ConvSeqRange, error) {
+	span := wire.ConvSeqRange{To: through}
 	for _, items := range []map[int64]convStoredItem{m.session.items, m.items} {
 		for seq, it := range items {
-			if it.Src.File == src.File && it.Src.Pos >= src.Pos && (from == 0 || seq < from) {
-				from = seq
+			if it.Gen == gen && it.Src.File == src.File && it.Src.Pos >= src.Pos && (span.From == 0 || seq < span.From) {
+				span.From = seq
 			}
 		}
 	}
-	return from, nil
+	if span.From > 0 {
+		return span, m.writeHide(span, gen)
+	}
+	return span, nil
 }
 
 func (m *memConvTx) writeItem(it convStoredItem) error {
@@ -169,16 +172,6 @@ func (m *memConvStore) detach(_ context.Context, machine string) error {
 		}
 	}
 	return nil
-}
-
-func compareConvSeq(a, b int64) int {
-	if a < b {
-		return -1
-	}
-	if a > b {
-		return 1
-	}
-	return 0
 }
 
 func (m *memConvStore) items(_ context.Context, id string, after, before int64, limit int, newestFirst bool, kind string) ([]convStoredItem, error) {

@@ -90,6 +90,23 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 			t.Fatalf("ack left confirmed sequence %d pending", input.Item.Seq)
 		}
 	}
+	// An older in-flight version must not remove the projection's newer
+	// version, even when both have the same sequence number.
+	newer := first.Items[0].Item
+	stale := first.Items[0]
+	stale.Item.Ver--
+	stream.pending[newer.Seq] = struct{}{}
+	stream.inflight = &wire.ConvIngest{Batch: first.Batch + 1, Items: []wire.ConvIngestItem{stale}}
+	stream.onAck(wire.ConvIngestAck{Batch: stream.inflight.Batch, Result: "ok"})
+	if _, pending := stream.pending[newer.Seq]; !pending {
+		t.Fatal("ack removed a newer item at the same sequence")
+	}
+	stream.mode = convStreamStreaming
+	stream.inflight = &wire.ConvIngest{Batch: first.Batch + 2, Rebuild: &wire.ConvRebuild{NewGen: 1}}
+	stream.onAck(wire.ConvIngestAck{Batch: stream.inflight.Batch, Result: "refused", Code: "batch_invalid"})
+	if stream.inflight != nil || stream.mode != convStreamStreaming {
+		t.Fatal("refusing one batch stopped the stream")
+	}
 	item := wire.ConvIngestItem{Item: wire.ConvItem{ID: "large", Seq: 1, Ver: 1,
 		Kind: wire.ConvKindUser, Text: strings.Repeat("x", 300<<10)}}
 	req := wire.ConvIngest{SessionID: stream.session, Batch: 1}

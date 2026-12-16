@@ -87,8 +87,7 @@ type ConvHideRange struct {
 }
 
 type ConvRebuild struct {
-	NewGen  int      `json:"newGen"`
-	FromSrc *ConvSrc `json:"fromSrc,omitempty"` // nil rebuilds the entire generation.
+	NewGen int `json:"newGen"`
 }
 
 type ConvIngestEnd struct {

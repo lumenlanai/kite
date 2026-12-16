@@ -21,7 +21,8 @@ const (
 type convIngestQueue struct {
 	once    sync.Once
 	queue   chan convIngestWork
-	pending sync.Map // session ID -> current queued or running operation
+	mu      sync.Mutex
+	pending map[string]struct{} // session IDs currently queued or running
 }
 
 type convIngestWork struct {
@@ -43,6 +44,7 @@ func (a *App) startConvIngestWorkers(ctx context.Context) {
 	q := &a.convIngestQueue
 	q.once.Do(func() {
 		q.queue = make(chan convIngestWork, convIngestQueueLength)
+		q.pending = make(map[string]struct{}, convIngestQueueLength+convIngestConcurrency)
 		for range convIngestConcurrency {
 			go a.convIngestWorkers(ctx)
 		}
@@ -57,14 +59,19 @@ func (a *App) admitConvIngest(work convIngestWork) {
 	}
 	q := &a.convIngestQueue
 	a.startConvIngestWorkers(a.backgroundParent())
-	if _, pending := q.pending.LoadOrStore(work.session, struct{}{}); pending {
+	if !q.mu.TryLock() {
+		work.replyCode("retry")
+		return
+	}
+	defer q.mu.Unlock()
+	if _, pending := q.pending[work.session]; pending {
 		work.replyCode("retry")
 		return
 	}
 	select {
 	case q.queue <- work:
+		q.pending[work.session] = struct{}{}
 	default:
-		q.pending.Delete(work.session)
 		work.replyCode("retry")
 	}
 }
@@ -78,7 +85,9 @@ func (a *App) convIngestWorkers(ctx context.Context) {
 			if a.hub.isCurrentDaemon(w.machine, w.conn) {
 				a.processConvIngest(ctx, w)
 			}
-			a.convIngestQueue.pending.Delete(w.session)
+			a.convIngestQueue.mu.Lock()
+			delete(a.convIngestQueue.pending, w.session)
+			a.convIngestQueue.mu.Unlock()
 		}
 	}
 }

@@ -100,7 +100,7 @@ type convStore interface {
 type convStoreTx interface {
 	itemKey(seq int64) (convItemKey, error)
 	itemSequence(generation int, idHash string) (int64, error)
-	sourceBoundary(src wire.ConvSrc) (int64, error)
+	writeLiveForkHide(src wire.ConvSrc, gen int, through int64) (wire.ConvSeqRange, error)
 	writeItem(it convStoredItem) error
 	writeHide(span wire.ConvSeqRange, gen int) error
 	bumpStatePending() error
@@ -142,10 +142,13 @@ func applyConvIngest(s *convStoredStream, tx convStoreTx, req wire.ConvIngest) (
 	case s.State == convDetached:
 		out.ack.Result, out.ack.Code = "refused", convBatchInvalid
 		return out, nil
+	case !validConvIngest(req):
+		out.ack.Result, out.ack.Code = "refused", convBatchInvalid
+		return out, nil
 	case req.Gen < s.Gen:
 		// The acknowledgment for the batch that switched generation may have been lost.
 		return out, nil
-	case !validConvIngest(req) || req.Gen != s.Gen:
+	case req.Gen != s.Gen:
 		out.ack.Result, out.ack.Code = "refused", convBatchInvalid
 		return out, nil
 	case s.State == convSealed || s.State == convArchived:
@@ -193,15 +196,6 @@ func applyConvIngest(s *convStoredStream, tx convStoreTx, req wire.ConvIngest) (
 	}
 
 	hides := slices.Clone(req.Hides)
-	if req.HideFromSrc != nil {
-		from, err := tx.sourceBoundary(*req.HideFromSrc)
-		if err != nil {
-			return convIngestResult{}, err
-		}
-		if from > 0 {
-			hides = append(hides, wire.ConvSeqRange{From: from, To: s.MaxSeq})
-		}
-	}
 	if req.Rebuild != nil {
 		if req.Hide.FromSeq > 0 {
 			hides = append(hides, wire.ConvSeqRange{From: req.Hide.FromSeq, To: req.Hide.ToSeq})
@@ -211,6 +205,17 @@ func applyConvIngest(s *convStoredStream, tx convStoreTx, req wire.ConvIngest) (
 	for _, span := range hides {
 		if err := tx.writeHide(span, req.Gen); err != nil {
 			return convIngestResult{}, err
+		}
+	}
+	// A live Claude fork can refer to ancestry read before the confirmed
+	// cursor. Rebuilds always carry their exact sequence ranges.
+	if req.HideFromSrc != nil {
+		span, err := tx.writeLiveForkHide(*req.HideFromSrc, req.Gen, s.MaxSeq)
+		if err != nil {
+			return convIngestResult{}, err
+		}
+		if span.From > 0 {
+			hides = append(hides, span)
 		}
 	}
 	out.hides = hides
@@ -243,7 +248,7 @@ func validConvIngest(req wire.ConvIngest) bool {
 	if req.Rebuild != nil {
 		targetGen++
 		h := req.Hide
-		if req.Rebuild.NewGen != targetGen || h == nil || h.Gen != req.Gen ||
+		if req.Rebuild.NewGen != targetGen || req.HideFromSrc != nil || h == nil || h.Gen != req.Gen ||
 			h.ToSeq < h.FromSeq || h.FromSeq < 0 || (h.FromSeq == 0 && h.ToSeq != 0) {
 			return false
 		}
@@ -353,4 +358,14 @@ func decodeConvStoredItem(body []byte) (wire.ConvItem, error) {
 		err = json.Unmarshal(b, &it)
 	}
 	return it, err
+}
+
+func compareConvSeq(a, b int64) int {
+	if a < b {
+		return -1
+	}
+	if a > b {
+		return 1
+	}
+	return 0
 }

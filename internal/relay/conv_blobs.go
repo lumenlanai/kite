@@ -134,7 +134,7 @@ func (a *App) storeConvBlob(ctx context.Context, prior convStoredStream, id stri
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	stream, err := lockConvStream(ctx, tx, prior.ID)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && (stream.Machine != prior.Machine || stream.Owner != prior.Owner ||
 		(stream.State != convLive && stream.State != convBackfilling)) {

@@ -5,8 +5,7 @@ import type { ConvItem, ConvLive, ConvRecordMeta, ConvSupport } from '../wire/ev
 import { itemTextBytes } from './convWeight'
 
 /** 缓存值的格式版本；对不上的一律当作损坏，删掉后整份重取。 */
-// 1 版缓存的 rev 可能已越过漏补的条目，整份丢掉重取一次。
-const CACHE_VERSION = 2
+const CACHE_VERSION = 3
 // 单段对话缓存的上限：按文本字段长度估算的字符数（itemTextBytes），不做序列化。
 const MAX_ENTRY_BYTES = 2_000_000
 const MAX_TOTAL_BYTES = 64 * 1024 * 1024

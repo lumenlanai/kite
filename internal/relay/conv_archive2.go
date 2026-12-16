@@ -462,7 +462,7 @@ func (a *App) reserveConvArchivePart(ctx context.Context, db *sql.DB, s convStor
 	if err != nil {
 		return convArchivePart{}, false, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	current, err := lockConvStream(ctx, tx, s.ID)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && !sameSealedConv(current, s) {
 		return convArchivePart{}, false, nil
@@ -507,7 +507,7 @@ func (a *App) publishConvArchivePart(ctx context.Context, db *sql.DB, s convStor
 	if err != nil {
 		return false, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	current, err := lockConvStream(ctx, tx, s.ID)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && !sameSealedConv(current, s) {
 		return false, nil

@@ -391,8 +391,12 @@ func (s *convStream) flush(now time.Time) bool {
 	hides := slices.Clone(s.hides)
 	hideFromSrc := s.hideFromSrc
 	end, caught := s.endValue, s.caughtUp
-	items, positions := s.proj.IngestBatch(seqs, convIngestItems)
-	if len(items) == 0 && len(seqs) > 0 {
+	limit := convIngestItems
+	if hideFromSrc != nil {
+		limit = 0
+	}
+	items, positions := s.proj.IngestBatch(seqs, limit)
+	if limit > 0 && len(items) == 0 && len(seqs) > 0 {
 		for _, seq := range seqs[:min(len(seqs), convIngestItems)] {
 			delete(s.pending, seq)
 		}
@@ -557,6 +561,11 @@ func (s *convStream) sealGeneration() {
 	last := positions[len(positions)-1]
 	gen := last.Cursor.Gen
 	var frozen []wire.ConvIngest
+	if len(hides) > 0 || source != nil {
+		first := positions[0]
+		frozen = append(frozen, wire.ConvIngest{SessionID: s.session, Gen: gen, Hides: hides,
+			HideFromSrc: source, Through: first.Through, Cursor: first.Cursor})
+	}
 	oversize := false
 	for offset := 0; offset < len(items); {
 		count := min(len(items)-offset, convIngestItems)
@@ -564,10 +573,6 @@ func (s *convStream) sealGeneration() {
 		oversize = fitConvBatch(&req, items[offset:offset+count], positions[offset:offset+count+1], -1, nil, false) || oversize
 		frozen = append(frozen, req)
 		offset += len(req.Items)
-	}
-	if len(hides) > 0 || source != nil {
-		frozen = append(frozen, wire.ConvIngest{SessionID: s.session, Gen: gen, Hides: hides,
-			HideFromSrc: source, Through: last.Through, Cursor: last.Cursor})
 	}
 	cursor := wire.ConvCursor{Gen: gen + 1}
 	hide := wire.ConvHideRange{Gen: gen}

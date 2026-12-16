@@ -94,7 +94,7 @@ describe('对话增量加载与浏览器缓存', () => {
 
   it('纪元换了：服务端回整窗，本地旧内容整份替换（不和缓存拼）', async () => {
     const a = setup()
-    a.map.set('u1:s1:live', { v: 2, epoch: 'old', rev: 4, lastSeq: 4, olderSeq: 0, support: null, items: [item(1), item(2), item(3), item(4)], bytes: 100, usedAt: 1 })
+    a.map.set('u1:s1:live', { v: 3, epoch: 'old', rev: 4, lastSeq: 4, olderSeq: 0, support: null, items: [item(1), item(2), item(3), item(4)], bytes: 100, usedAt: 1 })
     a.conv.watch('s1'); a.conv.ensureLoaded('s1')
     await vi.advanceTimersByTimeAsync(1300)
     expect(a.requests[0]!.window).toMatchObject({ epoch: 'old', sinceRev: 4 })
@@ -105,7 +105,7 @@ describe('对话增量加载与浏览器缓存', () => {
 
   it('请求了增量却回了整窗（服务端不支持增量）：整份替换成这一窗，不和旧内容拼；更早的留给往上翻', async () => {
     const a = setup()
-    a.map.set('u1:s1:live', { v: 2, epoch: 'e1', rev: 5, lastSeq: 5, olderSeq: 0, support: null, items: [1, 2, 3, 4, 5].map((n) => item(n)), bytes: 100, usedAt: 1 })
+    a.map.set('u1:s1:live', { v: 3, epoch: 'e1', rev: 5, lastSeq: 5, olderSeq: 0, support: null, items: [1, 2, 3, 4, 5].map((n) => item(n)), bytes: 100, usedAt: 1 })
     a.conv.watch('s1'); a.conv.ensureLoaded('s1')
     await vi.advanceTimersByTimeAsync(1300)
     a.conv.onSnapshot(full({ requestId: a.requests[0]!.requestId, rev: 8, lastSeq: 6, olderSeq: 4, items: [item(4), item(5), item(6)] }))
@@ -145,7 +145,7 @@ describe('对话增量加载与浏览器缓存', () => {
 
   it('缓存损坏：按没有缓存走，整窗加载', async () => {
     const a = setup()
-    a.map.set('u1:s1:live', { v: 2, epoch: 'e1', rev: 3, lastSeq: 3, olderSeq: 0, items: 'oops' })
+    a.map.set('u1:s1:live', { v: 3, epoch: 'e1', rev: 3, lastSeq: 3, olderSeq: 0, items: 'oops' })
     a.conv.watch('s1'); a.conv.ensureLoaded('s1')
     await vi.advanceTimersByTimeAsync(1300)
     expect(a.requests[0]!.window?.sinceRev).toBeUndefined()
@@ -154,7 +154,7 @@ describe('对话增量加载与浏览器缓存', () => {
 
   it('对话结束后缓存被删除', async () => {
     const a = setup()
-    a.map.set('u1:s1:live', { v: 2, epoch: 'e1', rev: 3, lastSeq: 3, olderSeq: 0, support: null, items: [item(1)], bytes: 100, usedAt: 1 })
+    a.map.set('u1:s1:live', { v: 3, epoch: 'e1', rev: 3, lastSeq: 3, olderSeq: 0, support: null, items: [item(1)], bytes: 100, usedAt: 1 })
     a.conv.dropCache('s1')
     await vi.advanceTimersByTimeAsync(10)
     expect(a.map.has('u1:s1:live')).toBe(false)
@@ -191,8 +191,12 @@ describe('对话增量加载与浏览器缓存', () => {
   // 判据 C3：库里读出的首屏与电脑上的尾巴按 id + 版本合并；hide / stored 不参与纪元与版本的连续性判断。
   it('库里首屏 + 电脑尾巴按 id 合并：版本小的不覆盖，库走得更远时补一页，hide / stored 不触发跳号重取', async () => {
     const a = setup()
+    a.map.set('u1:s1:live', { v: 2, epoch: 'old', rev: 9, lastSeq: 9, olderSeq: 0, support: null, items: [item(9)], bytes: 12, usedAt: 1 })
     const release = a.conv.watch('s1'); a.conv.ensureLoaded('s1')
     await vi.advanceTimersByTimeAsync(10)
+    expect(a.map.has('u1:s1:live')).toBe(false)
+    expect(a.conv.entries['s1']!.hydrated).toBe(false)
+    expect(a.requests[0]!.window).toEqual({ limit: 60 })
     const ver2 = { ...item(3, '库里的新版'), ver: 2 }
     a.conv.onSnapshot(full({ requestId: a.requests[0]!.requestId, epoch: 'st', stored: true, storedThrough: 3, lastSeq: 3, items: [item(1), item(2), ver2] }))
     // 首屏回来后向电脑要一份尾巴。
@@ -222,7 +226,7 @@ describe('对话增量加载与浏览器缓存', () => {
     expect(a.requests).toHaveLength(4)
     expect(a.conv.entries['s1']!.items.map((x) => x.id)).toEqual(['i3', 'i5', 'i6', 'i7'])
     expect(a.conv.entries['s1']!.rev).toBe(8)
-    expect(a.map.get('u1:s1:live')).toMatchObject({ stored: true, storedThrough: 4, epoch: 'e9' })
+    expect(a.map.get('u1:s1:live')).toMatchObject({ v: 3, stored: true, storedThrough: 4, epoch: 'e9' })
     release()
     a.conv.watch('s1'); a.conv.ensureLoaded('s1')
     await vi.advanceTimersByTimeAsync(1200)

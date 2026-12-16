@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/lumenlanai/kite/internal/convproj"
-	"github.com/lumenlanai/kite/mcptools"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
 

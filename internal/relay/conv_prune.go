@@ -54,7 +54,7 @@ func (a *App) convSealOverdue(ctx context.Context) (schedule.Outcome, error) {
 	if err != nil {
 		return schedule.Failed, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	stream, err := lockConvStream(ctx, tx, id)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && stream.State != convLive && stream.State != convBackfilling {
 		return schedule.Idle, nil
@@ -138,7 +138,7 @@ func (a *App) pruneConvStream(ctx context.Context, db *sql.DB, id string) (sched
 	if err != nil {
 		return schedule.Failed, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	s, err := lockConvStream(ctx, tx, id)
 	if errors.Is(err, sql.ErrNoRows) || err == nil &&
 		(s.State != convArchived || !s.EndedAt.Valid || time.Since(s.EndedAt.Time) < 7*24*time.Hour || s.PrunedThrough >= s.ArchivedThrough) {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/relay/dbpolicy"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -14,24 +15,25 @@ type mysqlConvStore struct{ db *sql.DB }
 
 func init() {
 	for _, table := range []string{"conv_streams", "conv_items", "conv_hides", "conv_blobs", "conv_paths", "conv_archive_parts"} {
-		retention := "随会话删除"
+		retention := agenttext.T(agenttext.ZH, "history.store_retention", nil)
 		var refs []dbpolicy.CrossRef
 		if table == "conv_items" {
-			retention = "归档后保留 7 天，或随会话删除"
+			retention = agenttext.T(agenttext.ZH, "history.store_items_retention", nil)
 		}
 		if table == "conv_archive_parts" || table == "conv_blobs" {
-			retention = "就绪对象随会话清理，未完成写入的租约为 1 小时"
+			retention = agenttext.T(agenttext.ZH, "history.store_objects_retention", nil)
 		}
 		if table == "conv_streams" || table == "conv_archive_parts" || table == "conv_blobs" {
-			refs = append(refs, dbpolicy.CrossRef{File: "storage_files_archive_batch.go", Kind: dbpolicy.CrossRead, Note: "归档清理预览只读枚举对话对象"})
+			refs = append(refs, dbpolicy.CrossRef{File: "storage_files_archive_batch.go", Kind: dbpolicy.CrossRead,
+				Note: agenttext.T(agenttext.ZH, "history.store_purge_preview", nil)})
 		}
 		if table == "conv_streams" {
 			refs = append(refs,
-				dbpolicy.CrossRef{File: "storage_files_worker.go", Kind: dbpolicy.CrossPurge, Note: "归档清理按流、归档行顺序加锁"},
-				dbpolicy.CrossRef{File: "storage_archive_shared_keys.go", Kind: dbpolicy.CrossPurge, Note: "归档清理校验对话对象是否仍有引用"})
+				dbpolicy.CrossRef{File: "storage_files_worker.go", Kind: dbpolicy.CrossPurge, Note: agenttext.T(agenttext.ZH, "history.store_purge_lock", nil)},
+				dbpolicy.CrossRef{File: "storage_archive_shared_keys.go", Kind: dbpolicy.CrossPurge, Note: agenttext.T(agenttext.ZH, "history.store_purge_refs", nil)})
 		}
 		dbpolicy.Register(dbpolicy.Table{Name: table, Class: dbpolicy.Direct, Home: "cl", Reason: dbpolicy.Journal,
-			Note: "对话流式入库与归档", Retention: retention, CrossCut: refs})
+			Note: agenttext.T(agenttext.ZH, "history.store_policy", nil), Retention: retention, CrossCut: refs})
 	}
 }
 
@@ -93,7 +95,7 @@ func (m mysqlConvStore) open(ctx context.Context, initial convStoredStream, req 
 	if err != nil {
 		return out, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if !req.Existing && initial.ID != "" && req.CommittedAfterSeq == 0 {
 		meta, err := json.Marshal(initial.Meta)
 		if err != nil {
@@ -169,7 +171,7 @@ func (m mysqlConvStore) apply(ctx context.Context, machine string, req wire.Conv
 	if err != nil {
 		return convIngestResult{}, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	s, err := lockConvStream(ctx, tx, req.SessionID)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && s.Machine != machine {
 		return convIngestResult{}, errConvSessionUnknown
@@ -207,11 +209,14 @@ func (m mysqlConvTx) itemSequence(gen int, idHash string) (int64, error) {
 	return seq, err
 }
 
-func (m mysqlConvTx) sourceBoundary(src wire.ConvSrc) (int64, error) {
-	var seq int64
+func (m mysqlConvTx) writeLiveForkHide(src wire.ConvSrc, gen int, through int64) (wire.ConvSeqRange, error) {
+	span := wire.ConvSeqRange{To: through}
 	err := m.tx.QueryRowContext(m.ctx, `SELECT COALESCE(MIN(seq),0) FROM conv_items
-		WHERE session_id=? AND src_file=? AND src_pos>=?`, m.stream.ID, src.File, src.Pos).Scan(&seq)
-	return seq, err
+		WHERE session_id=? AND gen=? AND src_file=? AND src_pos>=?`, m.stream.ID, gen, src.File, src.Pos).Scan(&span.From)
+	if err != nil || span.From == 0 {
+		return span, err
+	}
+	return span, m.writeHide(span, gen)
 }
 
 func (m mysqlConvTx) writeItem(it convStoredItem) error {
