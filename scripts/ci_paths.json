@@ -34,6 +34,7 @@
     "internal/winlog",
     "internal/workflowplan",
     "journey",
+    "kit/addonhost",
     "kit/agenttext",
     "kit/digest",
     "kit/durablefile",
