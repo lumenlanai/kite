@@ -353,7 +353,8 @@ type Machine struct {
 	// ShellAllowed is the owner-visible, explicit grant for agents to use this computer's terminal.
 	ShellAllowed bool `json:"shellAllowed,omitempty"`
 	// ShellEnabled is the last reported local terminal state, with nil meaning unknown.
-	ShellEnabled *bool `json:"shellEnabled,omitempty"`
+	ShellEnabled  *bool `json:"shellEnabled,omitempty"`
+	FileTreeWatch bool  `json:"fileTreeWatch,omitempty"`
 	// ShellOffReason is local_off or update_required when ShellEnabled is false.
 	ShellOffReason string                     `json:"shellOffReason,omitempty"`
 	AdminRun       *wire.AdminRunAvailability `json:"adminRun,omitempty"`

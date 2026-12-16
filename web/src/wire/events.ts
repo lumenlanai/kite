@@ -168,6 +168,8 @@ export type WireType =
   // 远程文件中转：列树 / 上传两步 / 下载 / 整理；走 OSS 旁路、relay 不过字节
   | 'file.tree.request'
   | 'file.tree.response'
+  | 'file.tree.delta'
+  | 'file.tree.unwatch'
   | 'file.put.init'
   | 'file.put.init.response'
   | 'file.put.commit'
@@ -2414,6 +2416,9 @@ export interface FileTreeRequest {
   machineId: string
   root: string
   relPath?: string
+  known?: string
+  watch?: boolean
+  watchId?: string
 }
 
 export interface FileTreeResponse {
@@ -2423,6 +2428,27 @@ export interface FileTreeResponse {
   relPath: string
   entries: FileEntry[]
   error?: string
+  version?: string
+  unchanged?: boolean
+}
+
+export interface FileTreeDelta {
+  machineId: string
+  root: string
+  relPath: string
+  baseVersion: string
+  version: string
+  added: FileEntry[]
+  changed: FileEntry[]
+  removed: string[]
+  dropped: boolean
+}
+
+export interface FileTreeUnwatch {
+  machineId: string
+  root: string
+  relPath: string
+  watchId: string
 }
 
 export interface FilePutInit {
@@ -3948,6 +3974,7 @@ export interface DaemonUpgrade {
 }
 
 export interface Heartbeat {
+  legacyData?: string[]
   nativeTelemetryFailuresTotal?: number
   reconnectsTotal?: number
   heartbeatFailuresTotal?: number
@@ -3970,6 +3997,9 @@ export interface UpdateWaitReason {
   jobId?: string
   runId?: string
   target?: string
+  minVersion?: string
+  version?: string
+  cause?: string
   count?: number
   since?: string
   nextAt?: string
@@ -4011,6 +4041,7 @@ export interface RunningRun {
 }
 
 export interface Hello {
+  legacyData?: string[]
   customAgentsRev?: number
   lastUpdateDownload?: UpdateDownload
   eventOutboxEpoch?: string
@@ -4345,7 +4376,15 @@ export interface HistorySessionItem {
   historyAt?: number
   conversations: HistoryConversation[]
 }
-export interface HistorySessionPage { items: HistorySessionItem[]; next?: string }
+export interface LegacyRecordProgress {
+  remaining: number
+  failed: number
+}
+export interface HistorySessionPage {
+  items: HistorySessionItem[]
+  next?: string
+  legacyRecords?: LegacyRecordProgress
+}
 /** read_conversation 的返回：进行中取 daemon 窗口（与网页同一快照），已结束取记录。 */
 export interface ConversationRead {
   sessionId: string

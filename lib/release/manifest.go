@@ -31,6 +31,8 @@ type Manifest struct {
 	Version string `json:"version"`
 	// MinVersion 已知坏版本下限：低于此版本即使签名有效也拒装（防降级行）。
 	MinVersion string `json:"minVersion"`
+	// DataVia is the intermediate version required for an upgrade.
+	DataVia string `json:"dataVia,omitempty"`
 	// Artifacts 资产名（kite-daemon-<os>-<arch>[.exe]）→ 该二进制 sha256（hex 小写）。
 	Artifacts map[string]string          `json:"artifacts"`
 	Packed    map[string]PackedArtifact  `json:"packed,omitempty"`
