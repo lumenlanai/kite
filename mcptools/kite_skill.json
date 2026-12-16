@@ -111,7 +111,7 @@
     {
       "id": "effort",
       "title": "思考深度（按模型）",
-      "body": "OpenCode 2.x 的思考深度因模型而异：先用 kite_list_action_options 的 modelOptions 选模型，再看同一行 effortOptions[].modelEfforts 里这个模型有哪些档位；没有档位的模型不要选深度。选了深度却没给模型会被拒绝（effort_requires_model）。起会话后读 kite_get_session：effortState 是 requested / confirmed / rejected（requested = 已请求、OpenCode 插件正在确认），effortEffective 是实际生效的档位；toolsAttached 与 mcpState 是云鸢工具面接没接上的事实，读不到就说读不到，不要猜。"
+      "body": "OpenCode 2.x 的思考深度因模型而异：先用 kite_list_action_options 的 modelOptions 选模型，再看同一行 effortOptions[].modelEfforts 里这个模型有哪些档位；没有档位的模型不要选深度。选了深度却没给模型会被拒绝（effort_requires_model）。起会话后读 kite_get_session：effortState 是 requested / confirmed / rejected（requested = 已请求、OpenCode 插件正在确认），effortEffective 是实际生效的档位；toolsAttached 与 mcpState 是云鸢工具面接没接上的事实，读不到就说读不到，不要猜。`toolsAttached` 为 false 表示这个会话现在用不了云鸢工具，等它变成 true 或收到成员工具已就绪的通知再让它交回结果；`unappliedDetails` 只列用户选了但没生效的设置。"
     },
     {
       "id": "memory",

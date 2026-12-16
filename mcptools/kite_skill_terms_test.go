@@ -182,3 +182,14 @@ func publicSkillHits(s *namingtest.Scanner, content string) []string {
 	slices.Sort(hits)
 	return slices.Compact(hits)
 }
+
+// F-MCP-J11：Skill 讲清 toolsAttached 与 unappliedDetails 各指什么，主持据此决定何时让成员交回结果。
+func TestKiteSkillExplainsToolConnection(t *testing.T) {
+	for _, section := range KiteSkill().Sections {
+		if section.ID == "effort" && strings.Contains(section.Body, "`toolsAttached` 为 false 表示这个会话现在用不了云鸢工具") &&
+			strings.Contains(section.Body, "`unappliedDetails` 只列用户选了但没生效的设置") {
+			return
+		}
+	}
+	t.Fatal("Skill does not explain toolsAttached and unappliedDetails")
+}
