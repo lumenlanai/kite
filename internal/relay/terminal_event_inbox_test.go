@@ -277,6 +277,7 @@ func TestReliableACKRequiresNegotiatedDurableInbox(t *testing.T) {
 func TestReliableIngressQueueFullKeepsConnection(t *testing.T) {
 	const machine = "queue-backpressure"
 	const eventCount = 6 // one waiting for a worker slot, four queued, one blocking the relay reader
+	const daemonReadTimeout = 2 * time.Second
 	dir := t.TempDir()
 	t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(dir, "daemon.env"))
 	t.Setenv("XDG_CONFIG_HOME", dir)
@@ -289,7 +290,7 @@ func TestReliableIngressQueueFullKeepsConnection(t *testing.T) {
 	app.terminalInboxIngress = make(chan struct{}, 1)
 	app.terminalInboxIngress <- struct{}{}
 	oldPongWait, oldPingPeriod := pongWait, pingPeriod
-	pongWait, pingPeriod = 72*time.Second, 250*time.Millisecond
+	pongWait, pingPeriod = 4*time.Second, 100*time.Millisecond
 	t.Cleanup(func() {
 		app.DisconnectMachineStreams(machine)
 		waitFor(t, func() bool { return !app.hub.DaemonOnline(machine) }, "relay did not clean up the daemon socket")
@@ -312,10 +313,10 @@ func TestReliableIngressQueueFullKeepsConnection(t *testing.T) {
 	}
 
 	url, token := daemonWSEndpoint(t, app, machine)
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	t.Cleanup(cancel)
 	link := daemon.NewRelayLink(ctx, &daemon.Config{
-		MachineID: machine, RelayURL: url, Token: token, Workspace: dir, Heartbeat: 250 * time.Millisecond,
+		MachineID: machine, RelayURL: url, Token: token, Workspace: dir, Heartbeat: 250 * time.Millisecond, LinkReadTimeout: daemonReadTimeout,
 	}, zap.NewNop())
 	connect := func() <-chan struct{} {
 		closed := make(chan struct{})
@@ -335,9 +336,9 @@ func TestReliableIngressQueueFullKeepsConnection(t *testing.T) {
 		t.Fatal("relay lost the daemon as soon as its reliable ingress filled")
 	}
 
-	// Outlast the daemon's 60 s read deadline while only relay pings can renew it.
+	// Outlast the daemon's read deadline while only relay pings can renew it.
 	select {
-	case <-time.After(62 * time.Second):
+	case <-time.After(daemonReadTimeout + 250*time.Millisecond):
 	case <-disconnected:
 		t.Fatal("daemon disconnected before the relay ingress budget elapsed")
 	case <-ctx.Done():
@@ -348,7 +349,7 @@ func TestReliableIngressQueueFullKeepsConnection(t *testing.T) {
 	}
 	select {
 	case <-disconnected:
-	case <-time.After(15 * time.Second):
+	case <-time.After(pongWait):
 		t.Fatal("daemon did not observe the relay closing the stalled connection")
 	}
 	stalls := logs.FilterMessage("relay: 可靠事件入站暂停过久，断开重连").All()

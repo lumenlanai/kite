@@ -1115,16 +1115,20 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 		_ = ws.SetCompressionLevel(flate.BestSpeed) // BestSpeed 恒合法，err 不会非 nil
 	}
 
+	readTimeout := l.cfg.LinkReadTimeout
+	if readTimeout <= 0 {
+		readTimeout = linkPongWait
+	}
 	ws.SetReadLimit(maxLinkMessage)
-	_ = ws.SetReadDeadline(time.Now().Add(linkPongWait))
+	_ = ws.SetReadDeadline(time.Now().Add(readTimeout))
 	linkState := &linkDiagState{}
 	ws.SetPongHandler(func(string) error {
 		linkState.lastPongAt.Store(time.Now().UnixNano())
-		_ = ws.SetReadDeadline(time.Now().Add(linkPongWait))
+		_ = ws.SetReadDeadline(time.Now().Add(readTimeout))
 		return nil
 	})
 	ws.SetPingHandler(func(data string) error {
-		_ = ws.SetReadDeadline(time.Now().Add(linkPongWait))
+		_ = ws.SetReadDeadline(time.Now().Add(readTimeout))
 		return ws.WriteControl(websocket.PongMessage, []byte(data), time.Now().Add(linkWriteWait))
 	})
 
@@ -1293,7 +1297,7 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 				readErr <- err
 				return
 			}
-			_ = ws.SetReadDeadline(time.Now().Add(linkPongWait))
+			_ = ws.SetReadDeadline(time.Now().Add(readTimeout))
 			msg := inboundMsg{}
 			if mt == websocket.BinaryMessage {
 				msg.binary = data
