@@ -2341,11 +2341,11 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		if !ok {
 			return
 		}
-		// Compatibility: daemons before core kite v0.49 report the Kite tool connection as an
+		// Compatibility: daemons before core kite 0.49 report the Kite tool connection as an
 		// unapplied setting (kite_tools / not_ready_first_turn | not_connected). It is the session's
 		// tool connection state, so it becomes SetMCPState(false) and never reaches UnappliedDetails.
-		// Minimum compatible kite tag: v0.48.0. Remove in v0.51.0, once the production hello statistics
-		// show no daemon whose core library is below v0.49.
+		// Minimum compatible kite tag: 0.48.0. Remove in kite tag 0.51.0, once the production hello
+		// statistics show no daemon whose core library is below 0.49.
 		legacyTools := slices.ContainsFunc(event.UnappliedDetails, func(detail wire.UnappliedDetail) bool {
 			return detail.Code == "kite_tools" && (detail.Reason == "not_ready_first_turn" || detail.Reason == "not_connected")
 		})

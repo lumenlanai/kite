@@ -333,8 +333,15 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 			wake: make(chan struct{}, 1), resync: &wire.ConvStreamState{State: "backfilling"}}}}
 	resumed.resync()
 	kept := map[string]bool{}
-	for _, it := range backfill.TailSnapshot(wire.ConvSnapshotRequest{}, 0).Items {
-		kept[it.ID] = true
+	for req := (wire.ConvSnapshotRequest{}); ; {
+		snap := backfill.TailSnapshot(req, 0)
+		for _, it := range snap.Items {
+			kept[it.ID] = true
+		}
+		if !snap.More || len(snap.Items) == 0 {
+			break
+		}
+		req.AfterSeq = snap.Items[len(snap.Items)-1].Seq
 	}
 	if !kept["rb16:old-3999"] || kept["rb16:old-4000"] {
 		t.Fatalf("retained prefix not rebuilt: %d items", len(kept))
