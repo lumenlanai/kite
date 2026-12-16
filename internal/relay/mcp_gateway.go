@@ -158,7 +158,7 @@ func (a *App) mcpServicesList(ctx context.Context, identity mcpSessionIdentity) 
 			continue
 		}
 		if s.AddonInstallID != "" {
-			// compat: v0.50.0 filters addon names for daemons without addon.host.v1 (T-13).
+			// Filter addon tool names for daemons without the addon host capability.
 			if !canHostAddons {
 				continue
 			}

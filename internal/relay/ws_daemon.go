@@ -160,10 +160,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	conn.conversationToolsCap = wire.HasCap(hello.Caps, wire.CapConversationToolsV1)
 	conn.mcpEgressCap = wire.HasCap(hello.Caps, wire.CapMCPEgress)
 	conn.fileReadExtractCap = wire.HasCap(hello.Caps, wire.CapFileReadExtract)
-	if wire.HasCap(hello.Caps, wire.CapAddonHost) && hello.AddonHost != nil && hello.BootID != "" {
-		conn.addonHost = hello.AddonHost
-		conn.addonBootID = hello.BootID
-	}
+	conn.recordAddonHost(hello)
 	conn.cachePutTaggingCap = wire.HasCap(hello.Caps, wire.CapCachePutTagging)
 	conn.termComposeCap = wire.HasCap(hello.Caps, wire.CapTermCompose)
 	conn.memberEventsCap = wire.HasCap(hello.Caps, wire.CapMemberEventsV1)
@@ -477,16 +474,12 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	} else if a.convStore != nil {
 		go a.detachLegacyConvStreams(machineID, conn)
 	}
-	if a.opsEnabled() && conn.addonHost != nil {
-		ackPayload.Caps = append(ackPayload.Caps, wire.CapAddonHost)
-	}
+	a.ackAddonHost(conn, &ackPayload)
 	if ack, e := wire.NewFrame(wire.TypeHelloAck, ackPayload); e == nil {
 		conn.enqueue(ack)
 	}
 	go conn.writePump()
-	if conn.addonHost != nil {
-		go a.retryMachineAddons(machineID, conn)
-	}
+	a.recoverDaemonAddons(machineID, conn)
 	go a.heartbeatSideWork(machineID, conn)
 	if wasOffline {
 		go a.botsOnMachineOnline(a.backgroundParent(), mt.Owner, machineID)

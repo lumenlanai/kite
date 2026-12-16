@@ -10,7 +10,6 @@
   "tool.upgrade_plugin.desc": "Upgrade an installed plugin. Expanded permissions require the owner's confirmation.",
   "tool.set_plugin_state.desc": "Enable, disable, or retry a plugin, or change where it runs.",
   "tool.uninstall_plugin.desc": "Uninstall a plugin.",
-  "mcp.local.delegate_missing": "kite: Internal error: the remote delegate is unavailable",
   "mcp.local.lead_tools_only": "Only discovery tools for devices, directories, and project locations are available. Kite will dispatch work from your plan.",
   "mcp.local.memory_tools_only": "Only memory and archive tools are available.",
   "mcp.local.unknown_tool": "kite: Unknown tool {tool}",

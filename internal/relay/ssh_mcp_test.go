@@ -199,7 +199,7 @@ func TestSSHCredentialNeverReachesModelOrLogs(t *testing.T) {
 		a.contributedTools[tool.Name] = installedMCPTool{Tool: tool, ToolScope: ext.ToolScope{Conversation: true, AgentScope: "sessions.write"},
 			call: func(context.Context, ext.ToolCall) (ext.ToolResult, error) {
 				t.Error("a disabled SSH tool reached its handler")
-				return ext.ToolResult{}, nil
+				return nil, nil
 			}}
 	}
 	a.sshServersOn = false
@@ -212,7 +212,7 @@ func TestSSHCredentialNeverReachesModelOrLogs(t *testing.T) {
 			a.agentToolPermittedWith(caller, tool.Name, true, func(string) bool { return true }) {
 			t.Errorf("SSH off did not hide %s", tool.Name)
 		}
-		mcpCheck.False(t, slices.ContainsFunc(externalTools, func(item sessiontools.Tool) bool { return item.Name == tool.Name }), tool.Name)
+		mcpCheck.False(t, slices.ContainsFunc(externalTools, func(item sessiontools.Tool) bool { return item.Name == tool.Name }))
 		mcpCheck.NotContains(t, string(conversation.Data), tool.Name)
 	}
 	for _, name := range unavailable {

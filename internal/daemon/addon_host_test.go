@@ -75,7 +75,6 @@ func TestLocalAddonCredentialStaysInMemory(t *testing.T) {
 	t.Cleanup(func() { secretEgress.Store(previous) })
 	installSecretEgress(guard, nil)
 	root := t.TempDir()
-	t.Setenv("XDG_CACHE_HOME", root)
 	l := &RelayLink{ctx: t.Context(), cfg: &Config{}, secretPool: pool, secretGuard: guard, bootID: "fixture-boot",
 		connectionGen: 1, tunDone: make(chan struct{}), send: make(chan wire.Frame, 16)}
 	l.initAddonHost()
@@ -83,6 +82,7 @@ func TestLocalAddonCredentialStaysInMemory(t *testing.T) {
 		t.Fatal("plugin host did not start")
 	}
 	host := l.addonHost
+	host.dir = filepath.Join(root, "plugins")
 	t.Cleanup(host.close)
 	if runtime.GOOS != "windows" {
 		plugin := `{"name":"fixture","version":"1.0.0"}`
@@ -164,10 +164,11 @@ func TestLocalAddonCredentialStaysInMemory(t *testing.T) {
 	}
 	l.dispatch(invoke)
 	select {
-	case result := <-l.send:
-		if result.Type != wire.TypeAddonResult || bytes.Contains(result.Payload, []byte(secret)) ||
-			!bytes.Contains(result.Payload, []byte("received "+secretguard.Mask)) {
-			t.Fatalf("unexpected plugin result: %s", result.Type)
+	case reply := <-l.send:
+		var result wire.AddonResult
+		if reply.Type != wire.TypeAddonResult || reply.Decode(&result) != nil || result.Code != "" ||
+			bytes.Contains(reply.Payload, []byte(secret)) || !bytes.Contains(result.Result, []byte("received "+secretguard.Mask)) {
+			t.Fatalf("expected a masked plugin result, got frame %s with code %q", reply.Type, result.Code)
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("plugin invocation did not complete")

@@ -8,6 +8,25 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
+func (conn *wsConn) recordAddonHost(hello wire.Hello) {
+	if wire.HasCap(hello.Caps, wire.CapAddonHost) && hello.AddonHost != nil && hello.BootID != "" {
+		conn.addonHost = hello.AddonHost
+		conn.addonBootID = hello.BootID
+	}
+}
+
+func (a *App) ackAddonHost(conn *wsConn, ack *wire.HelloAck) {
+	if a.opsEnabled() && conn.addonHost != nil {
+		ack.Caps = append(ack.Caps, wire.CapAddonHost)
+	}
+}
+
+func (a *App) recoverDaemonAddons(machineID string, conn *wsConn) {
+	if conn.addonHost != nil {
+		go a.retryMachineAddons(machineID, conn)
+	}
+}
+
 func (a *App) authorizeAddonRunOn(actor string, runOn wire.PluginRunOn) error {
 	switch runOn.Kind {
 	case "machine":
@@ -76,7 +95,7 @@ func (a *App) recordAddonPrepareReady(machine string, conn *wsConn, ready wire.A
 		if !ok {
 			return
 		}
-		a.finishAddonUpgrade(ctx, install, service, value.(addonCandidate), ready.Tools)
+		a.finishAddonUpgrade(ctx, install, service, value, ready.Tools)
 		return
 	}
 	manifest, err := install.manifest()
@@ -162,7 +181,7 @@ func (a *App) retryMachineAddons(machine string, conn *wsConn) {
 			}
 			if a.addons.updateInstall(ctx, install, previous, nil) == nil {
 				a.addons.pendingUpgrades.Delete(oldPrepare)
-				go a.prepareAddonUpgrade(a.backgroundParent(), install, service, value.(addonCandidate))
+				go a.prepareAddonUpgrade(a.backgroundParent(), install, service, value)
 			}
 			continue
 		}

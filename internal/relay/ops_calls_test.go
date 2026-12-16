@@ -325,7 +325,7 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 		mcpCheck.Equal(t, contract.Annotations, tools[index].Annotations)
 	}
 	for _, name := range []string{sessiontools.ReadSkill, sessiontools.PreviewSkillChange, sessiontools.PreviewMCPServiceChange} {
-		mcpCheck.False(t, slices.ContainsFunc(tools, func(tool sessiontools.Tool) bool { return tool.Name == name }), name)
+		mcpCheck.False(t, slices.ContainsFunc(tools, func(tool sessiontools.Tool) bool { return tool.Name == name }))
 	}
 	removeCustom := client.Request(http.MethodPost, "/v1/mcp", gin.H{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
 		"params": gin.H{"name": sessiontools.UninstallPlugin, "arguments": gin.H{"installId": "mcp_fixture", "reason": "Remove custom service"}}})

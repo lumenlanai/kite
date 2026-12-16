@@ -3730,7 +3730,13 @@
     "Reason": "secret",
     "Note": "Member credentials are stored as identity-bound ciphertext.",
     "Home": "mcp",
-    "CrossCut": null,
+    "CrossCut": [
+      {
+        "File": "addon_store.go",
+        "Kind": "read",
+        "Note": "Check the installer's binding state before resuming remote plugin preparation."
+      }
+    ],
     "RuntimeColumns": null,
     "MaxWritesPerMin": 0,
     "Retention": "Removed on disconnect, service withdrawal, or account deletion.",
@@ -3840,7 +3846,7 @@
       {
         "File": "addon_store.go",
         "Kind": "read",
-        "Note": "Resolve linked service IDs when loading plugin prefixes at startup."
+        "Note": "Resolve linked service IDs when loading plugin prefixes or resuming remote plugin preparation."
       }
     ],
     "RuntimeColumns": null,

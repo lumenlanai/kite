@@ -574,19 +574,14 @@ type App struct {
 
 	// ── 三级等保核心──
 	// box —— 敏感数据加密 SecretBox（E4）：token / 手机号 / TOTP secret 加密落库。nil = dev 未配密钥（明文兜底）。
-	box                  *SecretBox
-	sshServersOn         bool
-	sshDB                *sql.DB
-	sshResolveIP         func(context.Context, string, string) ([]netip.Addr, error)
-	sshDialContext       func(context.Context, string, string) (net.Conn, error)
-	hostedTerms          hostedTerminalState
-	mcp                  *mcpRuntime
-	addons               addonStore
-	addonInvokes         addonPendingCalls
-	addonDefaults        []string
-	addonFirstPartyHosts []string
-	addonOpsOverlay      func([]ext.OpsCatalogEntry) []ext.OpsCatalogEntry
-	addonRunner          atomic.Pointer[addonRunnerClient]
+	box            *SecretBox
+	sshServersOn   bool
+	sshDB          *sql.DB
+	sshResolveIP   func(context.Context, string, string) ([]netip.Addr, error)
+	sshDialContext func(context.Context, string, string) (net.Conn, error)
+	hostedTerms    hostedTerminalState
+	mcp            *mcpRuntime
+	addonRuntime
 	// opPassword —— 操作密码（二级密码）高危二次确认门（Path P·纯产品安全）：argon2id
 	// 6 位口令 + 短时效放行 grant，挂删机器 / 发起分享。总非 nil。
 	opPassword *OpPassword
@@ -1430,9 +1425,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 		}
 	}
 	app.initMCP()
-	app.installAddonCapabilities()
-	app.initAddonStore(deps.AddonContext)
-	app.mcp.store.addons = &app.addons
+	app.initAddonRuntime(deps.AddonContext)
 	app.installPromptEpisodes(deps)
 	app.installJourney()
 	//  原 step-up（E1 TOTP 二次鉴别）已退役——全部门重构为下方操作密码门。

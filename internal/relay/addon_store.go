@@ -13,6 +13,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/internal/relay/addon"
+	"github.com/lumenlanai/kite/relay/cache"
 	"github.com/lumenlanai/kite/relay/dbpolicy"
 	"github.com/lumenlanai/kite/relay/schedule"
 	"github.com/lumenlanai/kite/wire"
@@ -64,8 +65,8 @@ type addonStore struct {
 	catalog         addonCatalog
 	download        *http.Client
 	cards           map[addonCardCacheKey]addonCardCacheEntry
-	pendingUpgrades sync.Map
-	defaultLoads    sync.Map
+	pendingUpgrades cache.Pending[string, addonCandidate]
+	defaultLoads    cache.Pending[string, struct{}]
 }
 
 var errAddonStoreLoading = errors.New("loading plugin installations")
@@ -365,6 +366,7 @@ func (s *addonStore) listTimedOut(ctx context.Context, cutoff int64) ([]addonIns
 }
 
 func (s *addonStore) listBoundRemoteAddons(ctx context.Context) ([]addonInstall, error) {
+	ctx = dbpolicy.WithCrossCut(ctx, "addon_store.go", dbpolicy.CrossRead)
 	rows, err := s.db.QueryContext(ctx, "SELECT "+addonInstallColumns+` FROM addon_installs i
 		WHERE run_kind='remote' AND state='installing' AND code='mcp_binding_required' AND prepare_id IS NULL
 		AND EXISTS (SELECT 1 FROM mcp_services m JOIN mcp_bindings b ON b.service_id=m.id

@@ -488,10 +488,14 @@ func (l *RelayLink) addonInvocationMeta(h *daemonAddonHost, invoke wire.AddonInv
 		}
 		guards = append(guards, id)
 	}
-	meta := make(map[string]json.RawMessage)
-	if len(invoke.Meta) != 0 && (json.Unmarshal(invoke.Meta, &meta) != nil || meta == nil) {
+	var meta map[string]json.RawMessage
+	if len(invoke.Meta) != 0 && json.Unmarshal(invoke.Meta, &meta) != nil {
 		drop()
 		return nil, nil, errors.New("invalid plugin metadata")
+	}
+	// An unset wire.AddonInvoke.Meta is encoded as JSON null.
+	if meta == nil {
+		meta = make(map[string]json.RawMessage)
 	}
 	meta["com.lumenlan.kite/credentials"] = locked.Bytes()
 	body, err := json.Marshal(meta)
