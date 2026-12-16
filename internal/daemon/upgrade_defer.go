@@ -49,7 +49,9 @@ func (l *RelayLink) publishUpgradeProgressLocked() {
 		l.upgradeProgressSnap.Store(nil)
 		return
 	}
-	l.upgradeProgressSnap.Store(&upgradeProgress{InProgress: true, RunID: command.RunID, Target: command.TargetVersion, DownloadRetryAt: retryAt})
+	// Waiting for the next download attempt is not installing: the relay shows the wait and its
+	// time (the download-retry-wait status carries it) and still accepts an immediate update.
+	l.upgradeProgressSnap.Store(&upgradeProgress{InProgress: retryAt.IsZero(), RunID: command.RunID, Target: command.TargetVersion, DownloadRetryAt: retryAt})
 }
 
 func (l *RelayLink) setPendingUpgradeLocked(cmd *wire.DaemonUpgrade, retryAt time.Time) {

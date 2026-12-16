@@ -80,4 +80,10 @@ func TestUpgradeRun_RefusesKnownBadVersion(t *testing.T) {
 		received.Event != "lost" || pending == nil || pending.RunID != "imminent-run" {
 		t.Fatalf("restart dropped the imminent run: marker=%+v present=%v imminent=%+v received=%+v pending=%+v", marker, present, imminent, received, pending)
 	}
+	// Waiting for the next download attempt: the heartbeat snapshot says not installing.
+	retryAt := time.Now().Add(3 * time.Hour).UTC()
+	link.holdForDownloadRetry(*pending, dir, retryAt)
+	if progress := link.upgradeProgressSnap.Load(); progress == nil || progress.InProgress || !progress.DownloadRetryAt.Equal(retryAt) {
+		t.Fatalf("download wait reported as installing: %+v", progress)
+	}
 }
