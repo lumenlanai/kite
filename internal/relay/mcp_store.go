@@ -18,7 +18,11 @@ import (
 
 func init() {
 	for _, policy := range []dbpolicy.Table{
-		{Name: "mcp_services", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine, Retention: "Removed when withdrawn or when its personal owner is deleted.", Note: "Resolve current service visibility and state on each call."},
+		{
+			Name: "mcp_services", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine,
+			Retention: "Removed when withdrawn or when its personal owner is deleted.", Note: "Resolve current service visibility and state on each call.",
+			CrossCut: []dbpolicy.CrossRef{{File: "addon_store.go", Kind: dbpolicy.CrossRead, Note: "Resolve linked service IDs when loading plugin prefixes at startup."}},
+		},
 		{Name: "mcp_service_tools", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine, Retention: "Removed on catalog refresh or service withdrawal.", Note: "Read current tool access on each call."},
 		{Name: "mcp_bindings", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.Secret, Retention: "Removed on disconnect, service withdrawal, or account deletion.", Note: "Member credentials are stored as identity-bound ciphertext."},
 		{Name: "mcp_oauth_flows", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.Secret, Retention: "Single use, expires in ten minutes. Removed with the service or account.", Note: "Stores encrypted PKCE verifiers."},

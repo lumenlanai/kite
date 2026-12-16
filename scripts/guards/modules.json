@@ -4,6 +4,12 @@
   ],
   "crossCutFilePaths": {},
   "modules": {
+    "addon": {
+      "files": [
+        "addon_store.go"
+      ],
+      "patterns": []
+    },
     "mcp": {
       "files": [
         "mcp_store.go",
