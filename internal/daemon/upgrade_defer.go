@@ -205,7 +205,11 @@ func (l *RelayLink) runUpgradeAttempt(cmd wire.DaemonUpgrade) {
 		}
 	}
 
-	switch ex.run(cmd) {
+	outcome := ex.run(cmd)
+	if ex.downloadRebuilt {
+		l.upgradeDownloadRebuilt.Store(true)
+	}
+	switch outcome {
 	case outcomeExpired:
 		l.expireUpgrade(cmd)
 	case outcomeDownloadRetry:

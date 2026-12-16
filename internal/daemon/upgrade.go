@@ -165,6 +165,7 @@ type upgradeExecutor struct {
 	deferCheck      func() (busy bool, active []string)
 	deadline        time.Time
 	downloadRetryAt time.Time
+	downloadRebuilt bool
 }
 
 func (e *upgradeExecutor) verifyManifestSignature(manifest, sig []byte) error {
@@ -245,7 +246,9 @@ func (e *upgradeExecutor) run(cmd wire.DaemonUpgrade) upgradeOutcome {
 	asset := daemonAssetName()
 	budgetKey := base + "/" + asset
 	reservedAt := e.now()
-	if err := updatedownload.Reserve(dir, budgetKey, reservedAt); err != nil {
+	rebuilt, err := updatedownload.ReserveWithRebuild(dir, budgetKey, reservedAt)
+	e.downloadRebuilt = rebuilt
+	if err != nil {
 		switch {
 		case errors.Is(err, updatedownload.ErrStateUnusable):
 			// Cannot count, so cannot download. Same reason and event as a read-only install

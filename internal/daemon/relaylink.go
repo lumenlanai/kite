@@ -269,6 +269,7 @@ type RelayLink struct {
 	// itself, so coalescing wakeups cannot lose work.
 	eventOutbox         *eventOutbox
 	eventOutboxMu       sync.RWMutex
+	eventOutboxDiag     atomic.Pointer[eventOutbox]
 	eventOutboxPath     string
 	eventOutboxReopenMu sync.Mutex
 	eventOutboxRetryAt  time.Time
@@ -327,17 +328,18 @@ type RelayLink struct {
 	// 自更新升级避让 / 防饿死编排：单一在途闩 + pending + 每-target 上报去重。
 	// upgradeMu 独立于 mu（避让编排与连接发送队列无关，避免锁竞争）。ctx 供强制路径短宽限 sleep / 轮询退出。
 	// deferPhase 记每 target 已报到的生命周期阶段（1=deferred/2=imminent/3=forced），单调推进、每阶段只报一次。
-	ctx                 context.Context
-	upgradeMu           sync.Mutex
-	upgradeRunsLoaded   bool
-	upgradeRuns         map[string]wire.DaemonUpgradeStatus
-	upgradeRunID        string
-	upgradeProgressSnap atomic.Pointer[upgradeProgress]
-	activeUpgrade       *wire.DaemonUpgrade // protected by upgradeMu
-	downloadRetryAt     time.Time           // protected by upgradeMu; belongs to pendingUpgrade
-	upgradeInFlight     bool                // 有 executor 在跑（含下载 / 短宽限 sleep）：立即路径与轮询 / 会话关闭复检共用此闩
-	pendingUpgrade      *wire.DaemonUpgrade // 最新待落地的避让目标（避让在途保留，轮询 / 会话关闭据此重试；最新 target 覆盖旧）
-	deferPhase          map[string]int      // target → 已报生命周期阶段（去重上报，clearDeferState 时清）
+	ctx                    context.Context
+	upgradeMu              sync.Mutex
+	upgradeRunsLoaded      bool
+	upgradeRuns            map[string]wire.DaemonUpgradeStatus
+	upgradeRunID           string
+	upgradeProgressSnap    atomic.Pointer[upgradeProgress]
+	upgradeDownloadRebuilt atomic.Bool
+	activeUpgrade          *wire.DaemonUpgrade // protected by upgradeMu
+	downloadRetryAt        time.Time           // protected by upgradeMu; belongs to pendingUpgrade
+	upgradeInFlight        bool                // 有 executor 在跑（含下载 / 短宽限 sleep）：立即路径与轮询 / 会话关闭复检共用此闩
+	pendingUpgrade         *wire.DaemonUpgrade // 最新待落地的避让目标（避让在途保留，轮询 / 会话关闭据此重试；最新 target 覆盖旧）
+	deferPhase             map[string]int      // target → 已报生命周期阶段（去重上报，clearDeferState 时清）
 	// 单测接缝：生产为 nil（取 os.Executable、用 newUpgradeExecutor 原样）。让单测把安装目录指到临时目录、
 	// 把下载源指到本地服务，其余避让 / 强制 / marker 逻辑仍走生产路径。
 	upgradeExe      func() (string, error)
@@ -447,6 +449,7 @@ func NewRelayLinkWithProbe(ctx context.Context, cfg *Config, log *zap.Logger, pr
 	l.sup = NewProcSupervisor(ctx, cfg, l.emit, l.fetchBlob, log)
 	var outboxErr error
 	l.eventOutbox, outboxErr = l.openEventOutbox()
+	l.eventOutboxDiag.Store(l.eventOutbox)
 	if outboxErr != nil {
 		// Fail closed for terminal outcomes. Keeping a corrupt/unwritable journal untouched is
 		// safer than silently falling back to the lossy queue and claiming reliable delivery.
@@ -951,6 +954,7 @@ func (l *RelayLink) applyNewAuth(token, machineID, refresh, via string) {
 			l.eventOutboxMu.Lock()
 			oldBox := l.eventOutbox
 			l.eventOutbox = nil
+			l.eventOutboxDiag.Store(nil)
 			l.eventOutboxMu.Unlock()
 			if oldBox != nil {
 				oldBox.Retire(fmt.Errorf("machine identity changed from %q to %q", oldMachineID, machineID))
@@ -1545,12 +1549,12 @@ func (l *RelayLink) writeHeartbeat(ws *websocket.Conn, eventEpoch uint64) bool {
 		l.heartbeatFailures.Add(1)
 		return false
 	}
+	if state := l.diagLink.Load(); state != nil && state.epoch == eventEpoch {
+		state.lastHeartbeatAt.Store(time.Now().UnixNano())
+	}
 	if err := ws.WriteMessage(websocket.PingMessage, nil); err != nil {
 		l.heartbeatFailures.Add(1)
 		return false
-	}
-	if state := l.diagLink.Load(); state != nil && state.epoch == eventEpoch {
-		state.lastHeartbeatAt.Store(time.Now().UnixNano())
 	}
 	return true
 }
@@ -2912,6 +2916,7 @@ func (l *RelayLink) ensureEventOutbox(force bool) (*eventOutbox, error) {
 	}
 	l.eventOutboxMu.Lock()
 	l.eventOutbox = box
+	l.eventOutboxDiag.Store(box)
 	l.eventOutboxMu.Unlock()
 	l.eventOutboxRetryAt = time.Time{}
 	l.eventOutboxBackoff = 0
@@ -2974,6 +2979,7 @@ func (l *RelayLink) invalidateFatalEventOutbox(box *eventOutbox) {
 	l.eventOutboxMu.Lock()
 	if l.eventOutbox == box {
 		l.eventOutbox = nil
+		l.eventOutboxDiag.Store(nil)
 	}
 	l.eventOutboxMu.Unlock()
 	l.signalEventOutbox()

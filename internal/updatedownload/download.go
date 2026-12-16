@@ -71,6 +71,13 @@ func stateID(key string) string {
 // A damaged record is kept beside the live file. The replacement is initialized
 // with the first reservation before any download can proceed.
 func Reserve(dir, key string, now time.Time) error {
+	_, err := ReserveWithRebuild(dir, key, now)
+	return err
+}
+
+// ReserveWithRebuild also reports whether this reservation replaced a damaged ledger.
+func ReserveWithRebuild(dir, key string, now time.Time) (bool, error) {
+	rebuilt := false
 	stateMu.Lock()
 	defer stateMu.Unlock()
 	path := filepath.Join(dir, StateName)
@@ -79,14 +86,15 @@ func Reserve(dir, key string, now time.Time) error {
 	if err != nil {
 		info, statErr := os.Lstat(path)
 		if statErr != nil || !info.Mode().IsRegular() {
-			return err
+			return false, err
 		}
 		backup := path + ".corrupt-" + now.UTC().Format("20060102T150405.000000000Z")
 		if renameErr := os.Rename(path, backup); renameErr != nil {
-			return fmt.Errorf("%w: %v", ErrStateUnusable, renameErr)
+			return false, fmt.Errorf("%w: %v", ErrStateUnusable, renameErr)
 		}
 		slog.Warn("daemon update download record rebuilt", "backup", filepath.Base(backup))
 		state = retryState{Version: 1, Files: make(map[string]fileAttempts)}
+		rebuilt = true
 	}
 	// A clock that once ran ahead leaves timestamps in the future. They would hold the
 	// file back until the real time catches up (possibly a year). Pull them to now:
@@ -137,12 +145,12 @@ func Reserve(dir, key string, now time.Time) error {
 	}
 	record := state.Files[id]
 	if len(record.Attempts) >= maxAttempts {
-		return refuse(ErrDailyLimit)
+		return false, refuse(ErrDailyLimit)
 	}
 	if record.Step > 0 {
 		delay := retryDelays[min(record.Step-1, len(retryDelays)-1)]
 		if now.Before(record.Last.Add(delay)) {
-			return refuse(ErrRetryWait)
+			return false, refuse(ErrRetryWait)
 		}
 	}
 	record.PrevLast, record.PrevStep = record.Last, record.Step
@@ -150,7 +158,8 @@ func Reserve(dir, key string, now time.Time) error {
 	record.Last = now
 	record.Step = min(record.Step+1, len(retryDelays))
 	state.Files[id] = record
-	return writeState(dir, path, state)
+	err = writeState(dir, path, state)
+	return rebuilt && err == nil, err
 }
 
 // Refund takes back the reservation Reserve made at `at` for key: the download ran to

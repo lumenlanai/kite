@@ -51,6 +51,11 @@ type eventOutboxDisk struct {
 	Entries        []eventOutboxEntry `json:"entries,omitempty"`
 }
 
+type eventOutboxDiagShape struct {
+	entries, watermarks int
+	epoch               bool
+}
+
 // eventOutbox is deliberately a tiny whole-file journal. P0 outcomes are low-frequency and small;
 // rewriting one fsync'd JSON document makes enqueue and ACK deletion transactional without a WAL
 // recovery protocol. The file remains after the last ACK because per-session sequence watermarks
@@ -61,6 +66,7 @@ type eventOutbox struct {
 
 	commitSince  atomic.Int64
 	lastCommitMs atomic.Int64
+	diagShape    atomic.Pointer[eventOutboxDiagShape]
 	unpublished  map[string]struct{} // durable entries awaiting their live ordering state
 
 	path string
@@ -89,7 +95,7 @@ type eventOutbox struct {
 
 func (l *RelayLink) registerOutboxStallSignal() {
 	registerStallSignal(stallSignalFunc{name: "outbox", sample: func() (int64, bool) {
-		box := l.currentEventOutbox()
+		box := l.eventOutboxDiag.Load()
 		if box == nil {
 			return 0, false
 		}
@@ -146,6 +152,7 @@ func newEventOutbox(path string, machineIDs ...string) (result *eventOutbox, res
 		if err := o.persistAtomic(o.disk); err != nil {
 			return nil, fmt.Errorf("initialize daemon event outbox: %w", err)
 		}
+		o.publishDiskLocked(o.disk)
 		return o, nil
 	}
 	if err != nil {
@@ -213,8 +220,15 @@ func newEventOutbox(path string, machineIDs ...string) (result *eventOutbox, res
 	if disk.NextSessionSeq == nil {
 		disk.NextSessionSeq = make(map[string]int64)
 	}
-	o.disk = cloneEventOutboxDisk(disk)
+	o.publishDiskLocked(cloneEventOutboxDisk(disk))
 	return o, nil
+}
+
+func (o *eventOutbox) publishDiskLocked(disk eventOutboxDisk) {
+	o.disk = disk
+	o.diagShape.Store(&eventOutboxDiagShape{
+		entries: len(disk.Entries), watermarks: len(disk.NextSessionSeq), epoch: disk.Epoch != "",
+	})
 }
 
 func validateEventOutboxDisk(disk eventOutboxDisk) error {
@@ -673,7 +687,7 @@ func (o *eventOutbox) enqueueBatch(hold bool, frames ...wire.Frame) ([]wire.Fram
 			o.unpublished[frame.DeliveryID] = struct{}{}
 		}
 	}
-	o.disk = next
+	o.publishDiskLocked(next)
 	o.mu.Unlock()
 	return stored, nil
 }
@@ -917,7 +931,7 @@ func (o *eventOutbox) MarkStartCommitted(deliveryID string) error {
 		return err
 	}
 	o.mu.Lock()
-	o.disk = next
+	o.publishDiskLocked(next)
 	o.mu.Unlock()
 	return nil
 }

@@ -38,7 +38,7 @@ func (o *eventOutbox) negotiateEpoch(enabled bool) error {
 			return err
 		}
 		o.mu.Lock()
-		o.disk = next
+		o.publishDiskLocked(next)
 		o.mu.Unlock()
 		o.needsRotate = false
 	}
@@ -94,7 +94,7 @@ func (o *eventOutbox) persistOutboxConsumption(next eventOutboxDisk, consumed []
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.disk = next
+	o.publishDiskLocked(next)
 	o.needsRotate = needsRotate && !rotate
 	if drained {
 		o.epochPending = false

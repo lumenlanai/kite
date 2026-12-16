@@ -163,7 +163,6 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 			if frame.Decode(&cmd) != nil || cmd.TargetVersion != "v9.9.9" || !cmd.Force || cmd.RunID != runID || cmd.Reason != wire.UpgradeReasonUserForced {
 				t.Fatalf("manual update: %+v", cmd)
 			}
-			t.Logf("manual frame RunID=%q, confirmed run=%v", cmd.RunID, runID)
 		}
 	}
 	if n != 1 {
@@ -486,8 +485,9 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 				t.Fatalf("C6: reconnected RC outcome=%q, want updated (err=%v)", outcome, err)
 			}
 		}
-		if unresolved, err := a.hasUnresolvedMachineUpdate(ctx, id); unresolved || err != nil {
-			t.Fatalf("C6: reconciled RC update unresolved=%t err=%v", unresolved, err)
+		var unresolved int
+		if err := pg.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM machine_update_runs WHERE machine_id=? AND outcome IN ('dispatched','unknown')", id).Scan(&unresolved); err != nil || unresolved != 0 {
+			t.Fatalf("C6: reconciled RC update unresolved=%d err=%v", unresolved, err)
 		}
 	})
 }

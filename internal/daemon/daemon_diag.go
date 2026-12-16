@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -15,8 +16,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/lumenlanai/kite/internal/selfupdate"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
+	"golang.org/x/mod/semver"
 )
 
 const (
@@ -87,24 +90,24 @@ type diagWaiter struct {
 }
 
 type diagSummary struct {
-	Link    diagLinkSummary  `json:"link"`
-	Guard   diagGuardSummary `json:"guard"`
-	Outbox  diagSignalSample `json:"outbox"`
-	Log     diagLogSummary   `json:"log"`
-	Memory  diagMemory       `json:"memory"`
-	Waiters []diagWaiter     `json:"waiters"`
+	Link    diagLinkSummary   `json:"link"`
+	Guard   diagGuardSummary  `json:"guard"`
+	Outbox  diagOutboxSummary `json:"outbox"`
+	Log     diagLogSummary    `json:"log"`
+	Memory  diagMemory        `json:"memory"`
+	Waiters []diagWaiter      `json:"waiters"`
 }
 
 type daemonDiagFile struct {
 	diagSummary
-	Version   string           `json:"version"`
-	PID       int              `json:"pid"`
-	UptimeSec int64            `json:"uptimeSec"`
-	Sessions  diagSessionState `json:"sessions"`
-	Conv      diagSignalSample `json:"conv"`
-	Growth    diagSignalSample `json:"growth"`
-	Upgrade   diagSignalSample `json:"upgrade"`
-	Stacks    string           `json:"stacks"`
+	Version   string             `json:"version"`
+	PID       int                `json:"pid"`
+	UptimeSec int64              `json:"uptimeSec"`
+	Sessions  diagSessionState   `json:"sessions"`
+	Conv      diagSignalSample   `json:"conv"`
+	Growth    diagGrowthSummary  `json:"growth"`
+	Upgrade   diagUpgradeSummary `json:"upgrade"`
+	Stacks    string             `json:"stacks"`
 }
 
 func ageMillis(now time.Time, unixNano int64) int64 {
@@ -154,7 +157,7 @@ func collectDiagSummary(l *RelayLink, now time.Time, signals stallSignalSet) dia
 		out.Guard.Scans = append(out.Guard.Scans, diagScan{AgeMS: scan.Took.Milliseconds(), Bytes: scan.Bytes, ScopeAll: scan.ScopeAll,
 			Passes: scan.Passes, FPSessions: scan.FPSessions, FPLens: scan.FPLens})
 	}
-	out.Outbox = sampleDiagSignal(signals, "outbox")
+	out.Outbox = l.collectOutboxDiag(now)
 	out.Log.InflightMS = sampleDiagSignal(signals, "log").AgeMS
 	sample := [1]metrics.Sample{{Name: "/gc/heap/live:bytes"}}
 	metrics.Read(sample[:])
@@ -259,7 +262,7 @@ func (d *diagService) generate(job *diagJob, now time.Time) {
 	file := daemonDiagFile{
 		diagSummary: summary, Stacks: stacks, Version: buildOptions.Version,
 		PID: os.Getpid(), UptimeSec: sinceMillis(now, daemonStartedAt) / 1000,
-		Conv: sampleDiagSignal(signals, "conv"), Growth: sampleDiagSignal(signals, "growth"), Upgrade: sampleDiagSignal(signals, "upgrade"),
+		Conv: sampleDiagSignal(signals, "conv"), Growth: d.link.collectGrowthDiag(summary.Guard), Upgrade: d.link.collectUpgradeDiag(),
 	}
 	if sup := d.link.sup; sup != nil {
 		if counts := sup.diagSessions.Load(); counts != nil {
@@ -495,4 +498,113 @@ func boundedJSONStacks(stacks string, budget int) []string {
 		stacks = stacks[n:]
 	}
 	return parts
+}
+
+type diagOutboxSummary struct {
+	Available        bool  `json:"available"`
+	Entries          int   `json:"entries"`
+	Watermarks       int   `json:"watermarks"`
+	CommitInflightMS int64 `json:"commitInflightMs"`
+	LastCommitMS     int64 `json:"lastCommitMs"`
+}
+
+type diagFileUsage struct {
+	Files int   `json:"files"`
+	Bytes int64 `json:"bytes"`
+}
+
+type diagGrowthSummary struct {
+	Available         bool          `json:"available"`
+	EventOutbox       diagFileUsage `json:"eventOutbox"`
+	SessionDeliveries diagFileUsage `json:"sessionDeliveries"`
+	DSHRecords        diagFileUsage `json:"dshRecords"`
+	ACPRecords        diagFileUsage `json:"acpRecords"`
+	OutboxWatermarks  int           `json:"outboxWatermarks"`
+	OutboxEpoch       bool          `json:"outboxEpoch"`
+	TaintScopes       int           `json:"taintScopes"`
+	CoversMax         int           `json:"coversMax"`
+}
+
+type diagUpgradeSummary struct {
+	InProgress      bool      `json:"inProgress"`
+	Target          string    `json:"target,omitempty"`
+	RunID           string    `json:"runId,omitempty"`
+	FailedVersions  []string  `json:"failedVersions"`
+	DownloadState   string    `json:"downloadState"`
+	DownloadRetryAt time.Time `json:"downloadRetryAt,omitzero"`
+}
+
+func (l *RelayLink) collectOutboxDiag(now time.Time) diagOutboxSummary {
+	box := l.eventOutboxDiag.Load()
+	if box == nil {
+		return diagOutboxSummary{}
+	}
+	shape := box.diagShape.Load()
+	if shape == nil {
+		return diagOutboxSummary{}
+	}
+	return diagOutboxSummary{
+		Available: true, Entries: shape.entries, Watermarks: shape.watermarks,
+		CommitInflightMS: ageMillis(now, box.commitSince.Load()), LastCommitMS: box.lastCommitMs.Load(),
+	}
+}
+
+func (l *RelayLink) collectGrowthDiag(guard diagGuardSummary) diagGrowthSummary {
+	out := diagGrowthSummary{TaintScopes: guard.Shape["taintScopes"], CoversMax: guard.Shape["coversMax"]}
+	if box := l.eventOutboxDiag.Load(); box != nil {
+		if shape := box.diagShape.Load(); shape != nil {
+			out.OutboxWatermarks, out.OutboxEpoch = shape.watermarks, shape.epoch
+		}
+	}
+	if l.eventOutboxPath != "" {
+		out.Available = true
+		out.EventOutbox = statDiagFileUsage(l.eventOutboxPath)
+	}
+	if l.sup != nil && l.sup.state != nil && l.sup.state.path != "" {
+		out.Available = true
+		dir := filepath.Dir(l.sup.state.path)
+		out.SessionDeliveries = statDiagFileUsage(filepath.Join(dir, "session-deliveries"))
+		out.DSHRecords = statDiagFileUsage(filepath.Join(dir, "dsh-records"))
+		out.ACPRecords = statDiagFileUsage(filepath.Join(dir, "acp-records"))
+	}
+	return out
+}
+
+func statDiagFileUsage(path string) diagFileUsage {
+	var usage diagFileUsage
+	_ = filepath.WalkDir(path, func(_ string, entry fs.DirEntry, walkErr error) error {
+		if walkErr == nil && entry.Type().IsRegular() {
+			if info, err := entry.Info(); err == nil {
+				usage.Files++
+				usage.Bytes += info.Size()
+			}
+		}
+		return nil
+	})
+	return usage
+}
+
+func (l *RelayLink) collectUpgradeDiag() diagUpgradeSummary {
+	out := diagUpgradeSummary{FailedVersions: []string{}, DownloadState: "ok"}
+	if l.upgradeDownloadRebuilt.Load() {
+		out.DownloadState = "rebuilt"
+	}
+	if snapshot := l.upgradeProgressSnap.Load(); snapshot != nil {
+		out.InProgress, out.Target, out.RunID = snapshot.InProgress, snapshot.Target, snapshot.RunID
+		if !snapshot.DownloadRetryAt.IsZero() {
+			out.DownloadState, out.DownloadRetryAt = "waiting", snapshot.DownloadRetryAt
+		}
+	}
+	executable := os.Executable
+	if l.upgradeExe != nil {
+		executable = l.upgradeExe
+	}
+	if path, err := executable(); err == nil {
+		for _, version := range selfupdate.ReadFailedVersions(filepath.Dir(path)) {
+			if len(version) <= 96 && semver.IsValid(version) {
+				out.FailedVersions = append(out.FailedVersions, version)
+			}
+		}
+	}
+	return out
 }

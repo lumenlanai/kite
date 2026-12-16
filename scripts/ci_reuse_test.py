@@ -46,7 +46,7 @@ JOBS = {
 }
 EXPECTED = {
     "go-tests", "static", "macos", "windows-build", "windows-vet", "web",
-    "web-geometry", "guards", "windows-enrollment",
+    "web-geometry", "guards", "windows-enrollment", "soak",
 }
 
 
