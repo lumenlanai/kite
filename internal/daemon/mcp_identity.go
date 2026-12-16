@@ -92,6 +92,8 @@ type mcpIdentityRegistry struct {
 	byID map[string]*mcpIdentity
 	// onRelease 在一份**仍是当前的**凭据被作废时调用（会话进程退出 / spawn 失败）：交给这份凭据的密钥值随之作废。
 	onRelease func(*mcpIdentity)
+	// onCatalogRelease removes remote facts for this identity.
+	onCatalogRelease func(*mcpIdentity)
 	// onSpawn runs for a session identity before its process starts.
 	// Set once by newMCPServer before any session is issued.
 	onSpawn func(sessionID string)
@@ -209,6 +211,9 @@ func (r *mcpIdentityRegistry) release(ident *mcpIdentity) {
 	}
 	hook := r.onRelease
 	r.mu.Unlock()
+	if r.onCatalogRelease != nil {
+		r.onCatalogRelease(ident)
+	}
 	if hook != nil {
 		// 不论是不是当前那份都通知：密钥请求只认签发时那一份凭据，非当前的那份名下也可能还挂着请求。
 		hook(ident)
