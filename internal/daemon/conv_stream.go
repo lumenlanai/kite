@@ -31,7 +31,17 @@ const (
 	convIngestBytes    = 256 << 10
 	convMaxIngestFrame = 4 << 20
 	convBackfillTail   = 256 << 20
+
+	// A body that keeps failing is treated as refused after either limit, so
+	// it cannot hold back the items and the End queued behind it.
+	convBodyAttempts = 5
+	convBodyRetryFor = 10 * time.Minute
 )
+
+type convBodyTry struct {
+	n     int
+	first time.Time
+}
 
 type convStream struct {
 	mu             sync.Mutex
@@ -55,6 +65,7 @@ type convStream struct {
 	bodyQueue      map[string]convproj.ConvBody
 	bodyDone       map[string]string
 	bodyRetryAt    time.Time
+	bodyTry        map[string]convBodyTry
 	incomplete     bool
 	bodyBytes      int64
 	inflight       *wire.ConvIngest
@@ -353,11 +364,27 @@ func (s *convStream) flush(now time.Time) bool {
 		s.mu.Unlock()
 		result, wait := s.link.uploadConvBlob(s.session, body)
 		s.mu.Lock()
+		if result == "retry" {
+			try := s.bodyTry[body.Ref.ID]
+			if try.first.IsZero() {
+				try.first = now
+			}
+			try.n++
+			if try.n >= convBodyAttempts || time.Since(try.first) >= convBodyRetryFor {
+				result = "blob_timeout"
+			} else {
+				if s.bodyTry == nil {
+					s.bodyTry = make(map[string]convBodyTry)
+				}
+				s.bodyTry[body.Ref.ID] = try
+			}
+		}
 		switch result {
 		case "retry":
 			s.bodyRetryAt = time.Now().Add(max(time.Second, wait))
 		default:
 			delete(s.bodyQueue, body.Ref.ID)
+			delete(s.bodyTry, body.Ref.ID)
 			s.bodyBytes -= body.Ref.Bytes
 			s.bodyDone[body.Ref.ID] = result
 			s.bodyRetryAt = time.Time{}
@@ -835,8 +862,12 @@ func (s *convStream) prepareBodyRefs(it *wire.ConvItem) bool {
 
 func (l *RelayLink) uploadConvBlob(session string, body convproj.ConvBody) (string, time.Duration) {
 	raw := redact.Bytes(secretEgressText(session, []byte(body.Text), secretExitArchive))
-	ctx, cancel := context.WithTimeout(l.sup.ctx, 30*time.Second)
+	// The deadline grows with the body: 30 s plus 15 s for every MiB.
+	timeout := 30*time.Second + time.Duration(body.Ref.Bytes)*15*time.Second/(1<<20)
+	ctx, cancel := context.WithTimeout(l.sup.ctx, timeout)
 	defer cancel()
+	client := *l.http
+	client.Timeout = timeout
 	u := l.httpBase + "/v1/conv/blobs/" + body.Ref.ID + "?sessionId=" + url.QueryEscape(session)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u, bytes.NewReader(raw))
 	if err != nil {
@@ -844,7 +875,7 @@ func (l *RelayLink) uploadConvBlob(session string, body convproj.ConvBody) (stri
 	}
 	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
 	req.Header.Set("Authorization", "Bearer "+l.cfg.Token)
-	resp, err := l.http.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return "retry", 0
 	}

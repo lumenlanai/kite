@@ -3,16 +3,20 @@ package daemon
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -131,6 +135,27 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 		if parentWait.missingParent() != "" || (path == forked) != (parentWait.hideFromSrc != nil) {
 			t.Fatalf("%s: parent=%q hide=%+v", filepath.Base(path), parentWait.parent, parentWait.hideFromSrc)
 		}
+	}
+	// A body the relay keeps answering 503 is given up after five tries;
+	// the item behind it then goes out with its preview.
+	var puts atomic.Int32
+	blobs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		puts.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer blobs.Close()
+	link.sup, link.cfg, link.http, link.httpBase = &ProcSupervisor{ctx: context.Background()}, &Config{}, blobs.Client(), blobs.URL
+	stream.mode, stream.inflight = convStreamStreaming, nil
+	stream.bodyQueue, stream.bodyDone = map[string]convproj.ConvBody{}, map[string]string{}
+	ref := wire.ConvBodyRef{ID: "body-503", Bytes: 1}
+	stream.uploadBody(convproj.ConvBody{Ref: ref, Text: "x"})
+	for range 5 {
+		stream.bodyRetryAt = time.Time{}
+		stream.flush(time.Now())
+	}
+	held := wire.ConvItem{ID: "held", Result: &wire.ConvActionResult{Preview: "x", Ref: &ref}}
+	if puts.Load() != 5 || stream.bodyDone[ref.ID] != "blob_timeout" || !stream.prepareBodyRefs(&held) || held.Result.Ref != nil {
+		t.Fatalf("body after five 503s: puts=%d result=%q ref=%v", puts.Load(), stream.bodyDone[ref.ID], held.Result.Ref)
 	}
 }
 

@@ -101,7 +101,7 @@ func (l *RelayLink) collectConvDiag(now time.Time) diagConvSummary {
 		code := lastReject.Code
 		switch code {
 		case "batch_invalid", "session_unknown", "stream_absent", "item_conflict", "archived_conflict", "item_too_large",
-			"blob_quota", "blob_too_large", "session_mismatch", "invalid_arguments":
+			"blob_quota", "blob_too_large", "blob_timeout", "session_mismatch", "invalid_arguments":
 		default:
 			code = "refused"
 		}
