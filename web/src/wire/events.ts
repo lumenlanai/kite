@@ -596,7 +596,7 @@ export interface TermInput {
 }
 
 /** TermInput.intent：强制送达。 */
-export const TERM_INPUT_INTENT_FORCE_QUEUED = 'force_queued' as const
+const TERM_INPUT_INTENT_FORCE_QUEUED = 'force_queued' as const
 
 /**
  * 终端尺寸变化（web→relay→daemon）：daemon pty.Setsize，agent 收 SIGWINCH 重排。
@@ -1512,8 +1512,6 @@ export interface DecisionSecretMode {
   lastError?: string
 }
 
-export const TypeMCPServicesChanged = 'mcp.services.changed'
-export const CapMCPServicesV1 = 'mcp.services.v1'
 /** 网页声明认得群聊实时帧（group.event）；值与后端 wire.CapGroupsV1 一致。 */
 export const CapGroupsV1 = 'groups.v1'
 /** 网页声明认得自动化实时帧（bot.event）；值与后端 wire.CapBotsV1 一致。 */
@@ -2811,7 +2809,6 @@ export const CONV_FEATURE_SHELL_V1 = 'conv.shell.v1'
 /** 这个对话声明了能按命令执行的斜杠命令（ConvSupport.slashCommands）。与 Go wire.ConvFeatureSlashV1 同值。 */
 export const CONV_FEATURE_SLASH_V1 = 'conv.slash.v1'
 export const CONV_FEATURE_COMMAND_V1 = 'conv.command.v1'
-export const CONV_FEATURE_STORED_V1 = 'conv.stored.v1'
 /** 导航索引里的一条用户本人发言（Go wire.ConvIndexEntry）。 */
 export interface ConvIndexEntry {
   seq: number
@@ -4191,8 +4188,6 @@ export interface ProviderFailure {
   requestId?: string
 }
 
-export const CAP_SESSION_UPGRADE_SHUTDOWN = 'session.upgrade_shutdown.v1'
-
 export interface SessionUpgradeDrain {
   sessionId: string
   runId: string
@@ -4376,8 +4371,6 @@ export interface ConvSubtaskSummary {
   stopped: number
   longestRunningSince?: number
 }
-
-export const SERVER_UNINSTALL_FAILED = 'server_uninstall_failed' as const
 
 /** Owner-scoped cloud server update; mirrors wire.ServerState. */
 export interface ServerState {

@@ -11,11 +11,11 @@
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue'
 
 export const MAX_MOUNTED_ROWS = 160
-export const OVERSCAN_SCREENS = 1.5
+const OVERSCAN_SCREENS = 1.5
 /** 尾部恒挂多少行（贴底与流式增长）。 */
-export const TAIL_ROWS = 30
+const TAIL_ROWS = 30
 /** 行间距：与 .chv-rows 的 gap 一致。 */
-export const ROW_GAP = 6
+const ROW_GAP = 6
 const MIN_ROW_PX = 28
 const PX_PER_UNIT = 0.45
 const MEDIAN_AFTER = 20

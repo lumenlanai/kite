@@ -59,7 +59,7 @@ function findPaths(text: string): { start: number; end: number; path: string }[]
  * 正文链接的 href 是不是本机路径。认得的返回路径（已解码、已去掉行号）与行号；不认得的返回 null，链接保持原样。
  * 规则按顺序：先排除网页 / 带协议 / `//` / 纯锚点 / 纯查询；再拆 `#L行号`（其它 `#标题` 丢掉）、解码、拆末尾 `:行号`；最后看形状。
  */
-export function localHrefPath(href: string): { path: string; line?: number } | null {
+function localHrefPath(href: string): { path: string; line?: number } | null {
   let rest: string
   if (href.startsWith(PATH_ANCHOR)) {
     rest = href.slice(PATH_ANCHOR.length)

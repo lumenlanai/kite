@@ -22,7 +22,7 @@ export function knownCode(code: string | undefined | null): DSRErrorCode {
 /** 这一轮因账号用不了所选模型而结束（relay 给的码，带 model）：只在界面这一层认，不进云鸢错误码登记表。 */
 const MODEL_NOT_AVAILABLE = 'model_not_available_for_account'
 /** 一键使用的云电脑上「托管服务没连上模型」：同样只在界面这一层认，不进登记表。 */
-export const HOSTED_UNAVAILABLE = 'hosted_model_unavailable'
+const HOSTED_UNAVAILABLE = 'hosted_model_unavailable'
 const HOSTED_CODES = new Set(['key_missing', 'agent_key_missing', 'container_channel_unavailable'])
 
 /** 一键使用的云电脑上，缺密钥与托管通道不可用都说成同一句（没有密钥可填）；其余码原样返回。 */

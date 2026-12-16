@@ -11,13 +11,6 @@ const permissionKinds: Readonly<Record<string, MessageKey>> = {
   allow_all: 'agentPerm.kind.allow_all',
 }
 
-const permissionLimits: Readonly<Record<string, MessageKey>> = {
-  no_suggested_commands: 'agentPerm.limit.no_suggested_commands',
-  sandbox_kept: 'agentPerm.limit.sandbox_kept',
-  blocks_dangerous: 'agentPerm.limit.blocks_dangerous',
-  builtin_tools_only: 'agentPerm.limit.builtin_tools_only',
-}
-
 const quotaReasons: Readonly<Record<string, MessageKey>> = {
   local_billing: 'sayHi.quota.local_billing',
   no_unified_quota: 'sayHi.quota.no_unified_quota',
@@ -38,11 +31,6 @@ export function permKindText(kind?: string): string | undefined {
   return key ? t(key) : undefined
 }
 
-export function permLimitText(limit?: string): string | undefined {
-  const key = codeKey(permissionLimits, limit)
-  return key ? t(key) : undefined
-}
-
 export function quotaReasonText(read?: string, reason?: string): string {
   if (read === 'yes') return t('sayHi.quota.yes')
   return t((read === 'no' ? codeKey(quotaReasons, reason) : undefined) ?? 'sayHi.quotaUnavailable')
@@ -50,12 +38,4 @@ export function quotaReasonText(read?: string, reason?: string): string {
 
 export function sayHiReasonText(reason?: string): string {
   return t(codeKey(sayHiReasons, reason) ?? 'sayHi.notOfferedGeneric')
-}
-
-export function loginHintText(where?: string, command?: string): string {
-  if (command?.trim()) {
-    if (where === 'tui') return t('modelStop.loginHint.tui', { command })
-    if (where === 'shell') return t('modelStop.loginHint.shell', { command })
-  }
-  return t('modelStop.loginHint.generic')
 }

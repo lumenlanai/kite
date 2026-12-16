@@ -11,7 +11,7 @@ function sameFields(a: Record<string, unknown>, b: Record<string, unknown>): boo
 }
 
 /** 深度 2 相等：顶层字段逐个 `===`；字段值是对象 / 数组时再比一层（数组逐元素、对象逐字段 `===`）。 */
-export function sameShallow2(a: unknown, b: unknown): boolean {
+function sameShallow2(a: unknown, b: unknown): boolean {
   if (a === b) return true
   if (!isObj(a) || !isObj(b) || Array.isArray(a) !== Array.isArray(b)) return false
   const ka = Object.keys(a)

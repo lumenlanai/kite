@@ -8,10 +8,8 @@ import { CONV_RECORD_ARRIVAL_WINDOW_MS, type SessionPhaseValue } from '../wire/e
 //     10 秒起带已等时长，60 秒起换成「超时」说明；续接失败给原因与「再试一次」。
 //   · 空与失败分开：直播里就绪后 0 条且不是续接 = 空；记录里读到一份 0 条的记录 = 空；只有请求用尽 / 被拒 / 记录真的读不出来才是失败。
 
-/** 已等多少秒起显示时长。 */
-export const RESUME_WAITED_SHOWN_SEC = 10
 /** 已等多少秒起算超时（与 relay 的续接送话启动时限、记录到达时限同一个数）。 */
-export const RESUME_SLOW_SEC = CONV_RECORD_ARRIVAL_WINDOW_MS / 1000
+const RESUME_SLOW_SEC = CONV_RECORD_ARRIVAL_WINDOW_MS / 1000
 
 export type ConvPageState = 'resumeFailed' | 'loadFailed' | 'resumeSlow' | 'resuming' | 'loading' | 'empty' | 'gone' | 'ready'
 

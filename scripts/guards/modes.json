@@ -5,7 +5,7 @@
   "G-F1": "report",
   "G-F2": "enforce",
   "G-M1": "enforce",
-  "G-K1": "report",
+  "G-K1": "enforce",
   "G-K1-deadcode": "enforce",
   "G-T1": "report",
   "G-Q1": "enforce",

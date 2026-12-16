@@ -17,23 +17,6 @@ const FRIENDLY_ZONES: Record<string, Record<Locale, string>> = {
   UTC: { zh: '世界标准时间', en: 'Universal time' },
 }
 
-// 用户可选的是常见城市，不是 IANA 协议字符串。底层仍保存这些稳定标识以正确处理夏令时。
-const COMMON_TIME_ZONES = [
-  'Asia/Shanghai',
-  'Asia/Hong_Kong',
-  'Asia/Tokyo',
-  'Asia/Singapore',
-  'Asia/Kolkata',
-  'Australia/Sydney',
-  'Europe/London',
-  'Europe/Paris',
-  'America/New_York',
-  'America/Chicago',
-  'America/Denver',
-  'America/Los_Angeles',
-  'UTC',
-] as const
-
 // Some embedded browsers report China's local clock as the counter-intuitive Etc/GMT-8.
 // Store the equivalent civil time zone instead; the protocol identifier remains internal.
 const CLIENT_ZONE_ALIASES: Record<string, string> = {
@@ -89,25 +72,4 @@ export function timeZoneUTCOffset(zone: string, at: Date = new Date()): string {
   } catch {
     return 'UTC'
   }
-}
-
-function friendlyTimeZoneWithOffset(zone: string, language: Locale, at: Date = new Date()): string {
-  return `${friendlyTimeZoneLabel(zone, language)}（${timeZoneUTCOffset(zone, at)}）`
-}
-
-export interface FriendlyTimeZoneOption {
-  value: string
-  label: string
-}
-
-export function friendlyTimeZoneOptions(
-  language: Locale,
-  selectedZone?: string,
-  at: Date = new Date(),
-): FriendlyTimeZoneOption[] {
-  const selected = selectedZone ? clientTimeZone(selectedZone) : ''
-  const zones = selected && !COMMON_TIME_ZONES.includes(selected as (typeof COMMON_TIME_ZONES)[number])
-    ? [selected, ...COMMON_TIME_ZONES]
-    : [...COMMON_TIME_ZONES]
-  return zones.map((value) => ({ value, label: friendlyTimeZoneWithOffset(value, language, at) }))
 }

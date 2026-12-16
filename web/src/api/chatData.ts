@@ -48,7 +48,7 @@ export async function loadSessionFileDiff(sessionId: string, path: string): Prom
 }
 
 /** 完整输出一页的字节数（与服务端分页一致）。 */
-export const CONV_BODY_PAGE = 64 * 1024
+const CONV_BODY_PAGE = 64 * 1024
 
 /** 读一页完整输出最多等多久。 */
 export const CONV_BODY_TIMEOUT_MS = 15_000

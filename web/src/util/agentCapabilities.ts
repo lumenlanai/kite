@@ -12,8 +12,3 @@ export function isOneShotAgent(machine: { supportedAgents?: ReadonlyArray<{ name
   if (!agent) return false
   return machine?.supportedAgents?.find((a) => a.name === agent)?.oneShot === true
 }
-
-// canRunActionWorker：该智能体能不能承接行动里的工单（当执行智能体）。oneShot 取自 relay。
-export function canRunActionWorker(target: { oneShot?: boolean }): boolean {
-  return target.oneShot !== true
-}

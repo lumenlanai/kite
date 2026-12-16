@@ -4,9 +4,9 @@
 import type { ConvIndexEntry, ConvItem } from '../wire/events'
 import type { ChatEntry } from '../components/chat/chatTypes'
 
-export const NAV_HEAD_RUNES = 120
-export const NAV_TEXT_CAP = 20000
-export const NAV_PROMPT_CAP = 2000
+const NAV_HEAD_RUNES = 120
+const NAV_TEXT_CAP = 20000
+const NAV_PROMPT_CAP = 2000
 
 /** 网页侧的导航索引：entries 按 seq 升序；complete=false 表示还在续页；at 是拿到它的时刻。 */
 export interface NavIndex {
@@ -17,7 +17,7 @@ export interface NavIndex {
 }
 
 /** 按 Unicode 码点数（与 Go 的 rune 数一致）数到 cap 为止。 */
-export function runeCount(s: string | undefined, cap = Infinity): number {
+function runeCount(s: string | undefined, cap = Infinity): number {
   if (!s) return 0
   let n = 0
   for (let i = 0; i < s.length && n < cap; i++) {

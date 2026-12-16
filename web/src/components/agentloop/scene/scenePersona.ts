@@ -5,9 +5,9 @@ import type { AgentWorkStatus } from '../../../stores/agentWork'
 /** 场景里的姿态来源：会话状态，加上「读不到会话但路还在岗」的在岗。 */
 export type SceneStatus = AgentWorkStatus | 'present'
 
-export const SPECIES = ['ox', 'horse', 'cat', 'rabbit', 'bear', 'fox'] as const
+const SPECIES = ['ox', 'horse', 'cat', 'rabbit', 'bear', 'fox'] as const
 export type Species = (typeof SPECIES)[number]
-export const LOOK_COUNT = 24
+const LOOK_COUNT = 24
 
 export type Habit = 'sip' | 'stretch' | 'look' | 'hum'
 const HABITS: Habit[] = ['sip', 'stretch', 'look', 'hum']
@@ -25,7 +25,7 @@ export function fnv1a(text: string): number {
 }
 
 /** mulberry32：给定种子，返回 [0, 1) 的确定性序列。 */
-export function mulberry32(seed: number): () => number {
+function mulberry32(seed: number): () => number {
   let a = seed >>> 0
   return () => {
     a = (a + 0x6d2b79f5) >>> 0
@@ -96,7 +96,7 @@ export function personaOf(key: string, look: number): Persona {
 }
 
 /** 小动作的时段长度：12 秒。 */
-export const IDLE_SLOT_MS = 12000
+const IDLE_SLOT_MS = 12000
 const IDLE_ACTS: Record<IdleAct, number> = { sip: 3000, stretch: 3000, look: 3000, hum: 4000, chat: 4000 }
 const IDLE_STATUS = new Set<SceneStatus>(['working', 'background', 'roundDone', 'present'])
 
@@ -138,13 +138,8 @@ export function idleStateOf(sessionId: string, status: SceneStatus, t: number, h
   return plan && at >= plan.start && at < plan.start + plan.dur ? { act: plan.act, since: at - plan.start } : null
 }
 
-/** 此刻在做的随机小动作；没有则返回空串。 */
-export function idleOf(sessionId: string, status: SceneStatus, t: number, habit: Habit, neighbors: readonly string[] = []): IdleAct | '' {
-  return idleStateOf(sessionId, status, t, habit, neighbors)?.act ?? ''
-}
-
 /** 每种状态点到时说的话有几句（文案键 `actionCodename.scene.say.<状态>.<序号>`，序号从 0 起）。 */
-export const SAY_COUNT = 3
+const SAY_COUNT = 3
 
 /** 被点到时说哪一句：按会话号与点击次数取，同一次点击总是同一句。 */
 export function sayOf(status: SceneStatus, sessionId: string, n: number): { status: SceneStatus; index: number } {

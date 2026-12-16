@@ -9,16 +9,16 @@ import type { TaskWaiting } from '../../../composables/useWaitingCount'
 import { assignLooks, type SceneStatus } from './scenePersona'
 
 /** 桌数上下限与「首帧没读到上限」时的兜底（新建行动的默认上限）。 */
-export const MIN_DESKS = 1
-export const MAX_DESKS = 20
-export const FALLBACK_LIMIT = 10
+const MIN_DESKS = 1
+const MAX_DESKS = 20
+const FALLBACK_LIMIT = 10
 /** 一次变化超过这个数就不逐个播，直接落到新状态。 */
-export const MAX_PLAYED_CHANGES = 6
+const MAX_PLAYED_CHANGES = 6
 /** 目标板最多画 16 张条件卡；多于 16 条时画前 14 张，再加一张占两格的「+N」。 */
-export const CRITERIA_CARDS = 16
-export const CRITERIA_CARDS_WITH_MORE = 14
+const CRITERIA_CARDS = 16
+const CRITERIA_CARDS_WITH_MORE = 14
 /** 派出记录与新会话进门在这个间隔内先后到达，算同一次进门。 */
-export const DISPATCH_PAIR_MS = 10_000
+const DISPATCH_PAIR_MS = 10_000
 
 export type CardState = 'idle' | 'active' | 'met'
 export interface GoalCard {
@@ -197,7 +197,7 @@ const better = (a: SeatCandidate, b: SeatCandidate) =>
  * 3. 桌数 = 20 且满座：溢出区里优先级更高的人，与座上优先级最低、坐得最久的人换位（直接落位）；
  * 4. 有人离座，座位空出、桌数不变。
  */
-export function seatPlan(prev: Pick<SeatPlan, 'seats'> | null | undefined, members: readonly SeatCandidate[], deskCount: number): SeatPlan {
+function seatPlan(prev: Pick<SeatPlan, 'seats'> | null | undefined, members: readonly SeatCandidate[], deskCount: number): SeatPlan {
   const by = new Map(members.map((m) => [m.key, m]))
   let desks = Math.min(MAX_DESKS, Math.max(MIN_DESKS, deskCount))
   const seats: (string | null)[] = Array.from({ length: desks }, (_, i) => (prev && by.has(prev.seats[i] ?? '') ? prev.seats[i]! : null))
@@ -239,7 +239,7 @@ export function seatPlan(prev: Pick<SeatPlan, 'seats'> | null | undefined, membe
  * 停留期间上限变了（含首帧兜底后第一次读到）：clamp(max(N, 占用的最大座位号 + 1), 1, 20)，只去掉末尾的空桌；
  * 其余情况沿用上一份的桌数（在岗增加时由排座加桌）。
  */
-export function deskCountOf(prev: OfficeScene | null | undefined, limit: number | null, onStation: number): number {
+function deskCountOf(prev: OfficeScene | null | undefined, limit: number | null, onStation: number): number {
   const n = limit ?? FALLBACK_LIMIT
   const clamp = (v: number) => Math.min(MAX_DESKS, Math.max(MIN_DESKS, v))
   if (!prev) return clamp(Math.max(n, onStation))
