@@ -50,13 +50,16 @@ export function audienceText(p: PluginView): string {
   return pt('plugins.audience.team', { name: a.name ?? '' })
 }
 
-/** 左栏副行：有事要处理时写那件事，否则写来源与一句说明。 */
+/** 左栏副行：有事要处理时写那件事（短句，与状态胶囊不重复），否则写一句说明。 */
 export function railMeta(p: PluginView): string {
-  const s = pluginStatus(p)
-  if (s.need && s.dot !== '') return s.text
+  if (p.state === 'revoked') return pt('plugins.short.revoked')
+  if (p.state === 'broken' || p.state === 'failed') return pt('plugins.short.broken')
+  if (p.state !== 'disabled' && p.unreachable) return pt('plugins.short.unreachable')
+  if (p.state !== 'disabled' && p.credentialState === 'needs_binding') return pt('plugins.short.signin')
+  if (p.state !== 'disabled' && p.credentialState === 'expired') return pt('plugins.short.expired')
+  if (p.state !== 'disabled' && p.availableVersion) return pt('plugins.short.update', { v: p.availableVersion })
   if (p.kind === 'custom_guide') return p.custom?.when ?? lt(p.description)
   if (p.kind === 'custom_tools') return p.custom?.endpointHost ?? ''
-  if (p.availableVersion) return s.text
   return lt(p.description)
 }
 

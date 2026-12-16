@@ -103,7 +103,7 @@ async function install() {
       <div v-if="tab === 'find'" class="paf-pane" data-testid="plugin-add-find">
         <div class="paf-bar">
           <label class="paf-search"><span class="wb-ico" style="--src: url(/icons/wb/search.svg)" aria-hidden="true"></span><input v-model="query" type="search" :placeholder="pt('plugins.add.search')" :aria-label="pt('plugins.add.search')" /></label>
-          <div class="paf-chips" role="group" :aria-label="pt('plugins.filter.label')">
+          <div class="paf-chips" role="group" :aria-label="pt('plugins.add.catLabel')">
             <button v-for="c in cats" :key="c" type="button" class="paf-chip" :aria-pressed="cat === c" :data-testid="`plugin-add-cat-${c}`" @click="cat = c">{{ pt(`plugins.add.cat.${c}`) }} {{ catCount(c) }}</button>
           </div>
         </div>

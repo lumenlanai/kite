@@ -27,6 +27,7 @@ import { useRouteDialogsStore } from '../stores/routeDialogs'
 import { SURFACE, surfaceComponent, topbarEntryVisible } from '@lumenlanai/kite-web/surface'
 import { topNavHook, type TopNavItem } from '@lumenlanai/kite-web/hooks'
 import { OPS_AFTER, OPS_NAV_KEY, OPS_PATH } from './ops/opsEntry'
+import { PLUGINS_PATH, pluginsEntry } from './plugins/pluginsEntry'
 
 const fleet = useFleetStore()
 const conn = useConnStore()
@@ -98,6 +99,8 @@ const cloudNavItems = computed<NavItem[]>(() => withOpsEntry([
     to: '/debug', label: t('topbar.tab.debug'), match: ['/debug'], testid: 'nav-debug',
   },
   { to: '/knowledge', label: t('topbar.tab.knowledge'), match: ['/knowledge', '/memory'], testid: 'nav-knowledge' },
+  // 「插件」紧跟「知识」：一个是智能体知道什么，一个是智能体能做什么。入口放顶栏还是设置里由 pluginsEntry() 定（待用户定，见 D-PLUG v4 §6.0）。
+  ...(pluginsEntry() === 'page' ? [{ to: PLUGINS_PATH, label: t('plugins.nav'), match: [PLUGINS_PATH], testid: 'nav-plugins' }] : []),
   // 「存储」排在「知识」与「设备」之间：用量与配额、文件浏览、回收站和清理建议。
   { to: '/storage', label: t('topbar.tab.storage'), match: ['/storage'], testid: 'nav-storage' },
   { to: '/devices', label: t('devices.title'), match: ['/devices'], testid: 'nav-devices', tour: 'nav-fleet' },

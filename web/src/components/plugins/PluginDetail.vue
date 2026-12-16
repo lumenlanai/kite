@@ -146,7 +146,7 @@ const note = computed<{ text: string; tone: string } | null>(() => {
 .pd-row { grid-template-columns: 96px minmax(0, 1fr) auto; min-height: 48px; padding-top: 9px; padding-bottom: 9px; }
 .pd-row:hover { background: transparent; }
 .pd-row .k { color: var(--ink-2); font-size: 12.5px; }
-.pd-row .v { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pd-row .v { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; }
 .pd-row .v small { color: var(--ink-faint); font-size: 12px; }
 .pd-hosts { flex-direction: row !important; flex-wrap: wrap; gap: 6px !important; }
 .pd-host { display: inline-block; max-width: 100%; padding: 1px 8px; border-radius: 6px; background: var(--paper-3); font-size: 12px; overflow-wrap: anywhere; }

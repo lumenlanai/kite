@@ -114,7 +114,7 @@ const RULES: LegacyRule[] = [
   { path: '/privacy/rights', to: () => dialog({ settings: 'privacy' }) },
   { path: '/security', to: () => dialog({ settings: 'security' }) },
   { path: '/notify-settings', to: () => dialog({ settings: 'notify' }) },
-  // 「智能体接入」只剩接入本身；原 MCP 服务 / Skills 并进设置 · 插件：带 ?mcp=<服务> 的旧链接落到插件页签选中那一项（mcpFocus=egress 照旧直达「从哪里访问」）。
+  // 「智能体接入」只剩接入本身；原 MCP 服务 / Skills 并进「插件」：带 ?mcp=<服务> 的旧链接落到插件选中那一项（入口在顶栏时 App.vue 再把 ?settings=plugins 转到插件页）（mcpFocus=egress 照旧直达「从哪里访问」）。
   { path: '/settings/agents', name: 'agent-access', to: (_p, q) => (first(q.mcp) ? dialog({ settings: 'plugins', plugin: first(q.mcp), ...(first(q.mcpFocus) === 'egress' ? { focus: 'egress' } : {}) }) : dialog({ settings: 'agents' })), narrowComponent: () => import('../views/AgentAccessView.vue') },
 ]
 

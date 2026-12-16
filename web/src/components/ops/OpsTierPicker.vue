@@ -47,8 +47,8 @@ function pick(r: OpsRisk, m: Mode) {
 <style scoped>
 .otp { display: flex; flex-direction: column; gap: 6px; }
 .otp-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 48px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
-.otp-l { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.otp-l small { font-size: 12px; color: var(--ink-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.otp-l { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+.otp-l small { max-width: 100%; font-size: 12px; color: var(--ink-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .otp-seg { display: inline-flex; padding: 2px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper-2); }
 .otp-opt { height: 28px; padding: 0 11px; border: 0; border-radius: 7px; background: none; color: var(--ink-2); font: inherit; font-size: 12.5px; white-space: nowrap; cursor: pointer; }
 .otp-opt:hover:not(:disabled):not(.on) { color: var(--ink); }

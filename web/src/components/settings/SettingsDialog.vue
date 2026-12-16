@@ -28,6 +28,7 @@ import SettingsSayHi from './SettingsSayHi.vue'
 import SettingsNotify from './SettingsNotify.vue'
 import AgentAccessView from '../../views/AgentAccessView.vue'
 import SettingsPlugins from './SettingsPlugins.vue'
+import { pluginsEntry } from '../plugins/pluginsEntry'
 import SettingsMemory from './SettingsMemory.vue'
 import SettingsSecurity from './SettingsSecurity.vue'
 import SettingsPrivacy from './SettingsPrivacy.vue'
@@ -226,7 +227,7 @@ const allNavItems = computed<{ key: SettingsTab; label: string; summary: string 
   { key: 'about', label: t('settings.tab.about'), summary: appVersion },
 ])
 // 内网团队版没有打招呼、连接、隐私三页。
-const navItems = computed(() => allNavItems.value.filter((i) => settingsTabVisible(i.key)))
+const navItems = computed(() => allNavItems.value.filter((i) => (i.key !== 'plugins' || pluginsEntry() === 'settings') && settingsTabVisible(i.key)))
 </script>
 
 <template>

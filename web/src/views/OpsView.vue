@@ -4,6 +4,7 @@
 // 提示一律浮层，不往文档流里插条幅。
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { pluginsLink } from '../components/plugins/pluginsEntry'
 import { locale, t, type MessageKey } from '../i18n'
 import { toast, toastError } from '../composables/useToast'
 import { newKey } from '../util/idempotencyKey'
@@ -188,13 +189,14 @@ const updated = (iso: string) => {
 }
 const days = (iso?: string) => (iso ? Math.max(0, Math.ceil((Date.parse(iso) - Date.now()) / 86400000)) : 0)
 
-// ── 设置 / 去处理：都落到设置 · 插件（选中那一项；focus=egress 直接打开它的「从哪里访问」）或保管应用 ──
+// ── 设置 / 去处理：都落到插件（选中那一项；focus=egress 直接打开它的「从哪里访问」）或保管应用 ──
+const here = () => ({ path: route.path, query: { ...route.query } })
 function openSettings(serviceId?: string, focus?: 'egress') {
-  void router.push({ path: route.path, query: { ...route.query, settings: 'plugins', ...(serviceId ? { plugin: serviceId } : {}), ...(focus ? { focus } : {}) } })
+  void router.push(pluginsLink({ ...(serviceId ? { plugin: serviceId } : {}), ...(focus ? { focus } : {}) }, here()))
 }
-// 页头「添加服务」：打开设置 · 插件的添加，筛到「运维」。按某一家「连接」/ 换凭据仍走本页的连接弹框（只有选凭据这一步，一层）。
+// 页头「添加服务」：打开插件的添加，筛到「运维」。按某一家「连接」/ 换凭据仍走本页的连接弹框（只有选凭据这一步，一层）。
 function openPluginsAdd() {
-  void router.push({ path: route.path, query: { ...route.query, settings: 'plugins', add: 'find', category: 'ops' } })
+  void router.push(pluginsLink({ add: 'find', category: 'ops' }, here()))
 }
 const needsYouLine: Record<string, MessageKey> = {
   sync: 'ops.line.needsYou.sync',

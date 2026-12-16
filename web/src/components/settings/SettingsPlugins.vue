@@ -1,223 +1,31 @@
 <script setup lang="ts">
-// 设置 · 插件：智能体能力的唯一管理入口（D-PLUG §6）。插件包、自建 · 服务（原「MCP 服务」）、自建 · 说明（原「Skills」）都在这里。
-//
-// 页签内两栏：左栏 = 搜索 + 筛选（全部 / 运维 / 自建 / 已停用，带计数）+ 列表；右栏 = 选中那一项的详情。
-// 设置本身已经是一层弹框，所以添加、安装确认、接入表单、编辑说明、登录、卸载与更新确认**都不再叠弹框**：
-// 一律把右栏换成对应视图，标题行带「‹ 返回」，主操作进设置弹框底栏（一行一个主按钮，「关闭」固定在最右）。
-// 左栏始终在，换视图时列表与选中项不动。窄宽度（容器 < 640px）收成单栏：列表 ↔ 右栏视图，右栏顶上给「‹ 全部插件」。
-// 结果提示一律浮层（useToast），出现前后任何行、卡片的位置与高度不变。
-//
-// 深链（设置弹框由 ?settings=plugins 打开后由本页签读取并抹掉）：
-//   ?plugin=<编号> 选中（旧 ?mcp=<服务编号> 等价）；再带 &focus=egress 直接打开该服务的编辑并定位到「从哪里访问」；
-//   ?add=find|url|own（&category=ops，&confirm=official|third_party）打开添加；?own=service|guide 直接到接入表单；
-//   ?open=edit|signin|upgrade|uninstall|runOn 对选中项打开对应视图。开发示例另有 ?plugins=empty 看空态。
-import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
-import { dismissToast, toast, useToasts } from '../../composables/useToast'
+// 设置 · 插件页签：入口位置的对照外壳（D-PLUG v4 §6.0 U6）。推荐方案是顶栏「插件」整页（views/PluginsView.vue），
+// 用户定了入口后删掉没选中的那个外壳。状态、操作与深链都在 ../plugins/usePluginsHub.ts，两个外壳共用同一份。
+// 设置本身已经是一层弹框，所以添加、确认、表单都在右栏换视图，不叠弹框；主操作进设置弹框底栏。
+import { computed } from 'vue'
 import { lt } from '../../util/opsFormat'
-import type { OpsPolicy } from '../../wire/events'
-import { pluginsApi, type PluginView } from '../../api/plugins'
+import type { PluginView } from '../../api/plugins'
 import { useSettingsUiStore } from '../../stores/settingsUi'
-import PluginAddFlow, { type AddCategory, type AddTab } from '../plugins/PluginAddFlow.vue'
-import PluginConfirmPane, { type ConfirmKind } from '../plugins/PluginConfirmPane.vue'
-import PluginDetail, { type PluginAct } from '../plugins/PluginDetail.vue'
+import PluginAddFlow from '../plugins/PluginAddFlow.vue'
+import PluginConfirmPane from '../plugins/PluginConfirmPane.vue'
+import PluginDetail from '../plugins/PluginDetail.vue'
 import PluginGuideDetail from '../plugins/PluginGuideDetail.vue'
 import PluginGuideForm from '../plugins/PluginGuideForm.vue'
 import PluginServiceForm from '../plugins/PluginServiceForm.vue'
 import PluginSignIn from '../plugins/PluginSignIn.vue'
 import { pluginStatus, pt, railMeta } from '../plugins/pluginText'
+import { usePluginsHub } from '../plugins/usePluginsHub'
 
 const emit = defineEmits<{ summary: [v: { total: number; need: number } | 'error'] }>()
-const route = useRoute()
-const router = useRouter()
 const ui = useSettingsUiStore()
+const hub = usePluginsHub({ onSummary: (v) => emit('summary', v), beforeLeave: () => ui.close() })
+const { list, failed, selId, sel, byId, view, viewKey, mainOpen, show, back, pick, narrowBack, query, groups, say, load, act, setPolicy, onSaved, onConfirmed, onSignedIn } = hub
+// 页签外壳没有总览：没选中时选第一项。
+hub.mount(() => { if (!sel.value) selId.value = groups.value[0]?.items[0]?.installId ?? '' })
 
-const list = ref<PluginView[] | null>(null)
-const failed = ref(false)
-const selId = ref('')
-const sel = computed(() => list.value?.find((x) => x.installId === selId.value) ?? null)
-
-// ── 右栏视图：详情，或换成某个流程；返回一律回到详情 ──
-type View =
-  | { v: 'detail' }
-  | { v: 'add'; tab: AddTab; category: AddCategory; confirm?: 'official' | 'third_party' }
-  | { v: 'service'; id?: string; focus?: 'egress' }
-  | { v: 'guide'; id?: string }
-  | { v: 'signin'; id: string }
-  | { v: 'confirm'; kind: ConfirmKind; id: string }
-const view = ref<View>({ v: 'detail' })
-const viewKey = ref(0)
-function show(v: View) { view.value = v; viewKey.value++; mainOpen.value = true }
-function back() { show({ v: 'detail' }); mainOpen.value = !!sel.value && narrowPicked.value }
-const byId = (id?: string) => (id ? list.value?.find((x) => x.installId === id) : undefined)
-
-// ── 左栏：搜索 + 筛选 + 列表 ──
-type Filter = 'all' | 'ops' | 'custom' | 'off'
-const FILTERS: Filter[] = ['all', 'ops', 'custom', 'off']
-const filter = ref<Filter>('all')
-const query = ref('')
-const inFilter = (x: PluginView, f: Filter) =>
-  f === 'all' ? true : f === 'off' ? x.state === 'disabled' : f === 'custom' ? x.kind !== 'package' : x.kind === 'package' && x.category === 'ops'
-const count = (f: Filter) => (list.value ?? []).filter((x) => inFilter(x, f)).length
-/** 排序：需要你处理的在前，其次插件包、自建服务、自建说明，停用的沉底；同组保持原顺序。 */
-const rank = (x: PluginView) => {
-  const s = pluginStatus(x)
-  if (x.state === 'disabled') return 9
-  if (s.cls === 'bad' || s.cls === 'warn') return 0
-  return x.kind === 'package' ? 1 : x.kind === 'custom_tools' ? 2 : 3
-}
-const shown = computed(() => {
-  const q = query.value.trim().toLowerCase()
-  return (list.value ?? [])
-    .map((x, i) => ({ x, i }))
-    .filter(({ x }) => inFilter(x, filter.value) && (!q || `${lt(x.name)} ${lt(x.description)}`.toLowerCase().includes(q)))
-    .sort((a, b) => rank(a.x) - rank(b.x) || a.i - b.i)
-    .map(({ x }) => x)
-})
 const iconOf = (p: PluginView) => (p.kind === 'custom_guide' ? '/icons/wb/doc.svg' : p.kind === 'custom_tools' ? '/icons/wb/plug-own.svg' : '/icons/wb/plugin.svg')
-
-// 窄宽度单栏：点了列表里的一项（或进了某个流程）才显示右栏。
-const mainOpen = ref(false)
-const narrowPicked = ref(false)
-function pick(id: string) {
-  selId.value = id
-  narrowPicked.value = true
-  show({ v: 'detail' })
-}
-function narrowBack() { mainOpen.value = false; narrowPicked.value = false; view.value = { v: 'detail' } }
-
-// ── 浮层提示：一次只留一条 ──
-const toasts = useToasts().items
-function say(msg: string, kind: 'info' | 'success' | 'error' = 'success') {
-  for (const it of [...toasts.value]) dismissToast(it.id)
-  toast(msg, kind === 'error' ? 5000 : 3500, kind)
-}
-
-function report() {
-  if (!list.value) return
-  emit('summary', { total: list.value.length, need: list.value.filter((x) => ['warn', 'bad'].includes(pluginStatus(x).cls) && x.state !== 'disabled').length })
-}
-async function load() {
-  failed.value = false
-  try {
-    list.value = await pluginsApi.list()
-    if (!sel.value) selId.value = shown.value[0]?.installId ?? ''
-    report()
-  } catch {
-    failed.value = true
-    emit('summary', 'error')
-  }
-}
-function replace(p: PluginView) {
-  if (!list.value) return
-  list.value = list.value.some((x) => x.installId === p.installId) ? list.value.map((x) => (x.installId === p.installId ? p : x)) : [p, ...list.value]
-  report()
-}
-
-// ── 详情里的操作 ──
-async function act(a: PluginAct) {
-  const p = sel.value
-  if (!p) return
-  const name = lt(p.name)
-  try {
-    switch (a) {
-      case 'enable':
-      case 'disable':
-        replace(await pluginsApi.setState(p.installId, a === 'enable' ? 'active' : 'disabled'))
-        say(pt(a === 'enable' ? 'plugins.toast.enabled' : 'plugins.toast.disabled', { name }))
-        return
-      case 'uninstall': show({ v: 'confirm', kind: 'uninstall', id: p.installId }); return
-      case 'upgrade': show({ v: 'confirm', kind: 'upgrade', id: p.installId }); return
-      case 'changeRunOn': show({ v: 'confirm', kind: 'runOn', id: p.installId }); return
-      case 'signin': show({ v: 'signin', id: p.installId }); return
-      case 'edit': show(p.kind === 'custom_guide' ? { v: 'guide', id: p.installId } : { v: 'service', id: p.installId }); return
-      case 'checkUpdate': say(pt('plugins.toast.upToDate', { name }), 'info'); return
-      case 'refresh':
-        if (p.unreachable) say(pt('plugins.toast.refreshFailed', { name }), 'error')
-        else say(pt('plugins.toast.refreshed', { name }))
-        return
-      case 'records':
-        ui.close()
-        void router.push({ path: '/trust', query: { section: 'audit' } })
-        return
-    }
-  } catch {
-    say(pt('plugins.toast.failed'), 'error')
-  }
-}
-async function setPolicy(policy: OpsPolicy) {
-  const p = sel.value
-  if (!p) return
-  replace({ ...p, policy })
-  try {
-    replace(await pluginsApi.setPolicy(p.installId, policy))
-    say(pt('plugins.toast.policy', { name: lt(p.name) }))
-  } catch {
-    replace(p)
-    say(pt('plugins.toast.failed'), 'error')
-  }
-}
-
-// ── 各视图完成后：回到详情 + 浮层 ──
-async function onSaved(id: string, name: string, toastKey: 'plugins.toast.installed' | 'plugins.toast.saved' | 'plugins.toast.added') {
-  await load()
-  selId.value = id
-  filter.value = 'all'
-  narrowPicked.value = true
-  show({ v: 'detail' })
-  say(pt(toastKey, { name }))
-}
-function onConfirmed(kind: ConfirmKind, p: PluginView | null) {
-  const before = byId(view.value.v === 'confirm' ? view.value.id : '')
-  const name = before ? lt(before.name) : ''
-  if (kind === 'uninstall' && before) {
-    list.value = (list.value ?? []).filter((x) => x.installId !== before.installId)
-    report()
-    selId.value = shown.value[0]?.installId ?? ''
-    narrowPicked.value = false
-    back()
-    say(pt(before.kind === 'package' ? 'plugins.toast.uninstalled' : before.kind === 'custom_guide' ? 'plugins.toast.deleted' : 'plugins.toast.removed', { name }))
-    return
-  }
-  if (p) replace(p)
-  back()
-  if (kind === 'upgrade' && p) say(pt('plugins.toast.upgraded', { name, v: p.version ?? '' }))
-  else if (kind === 'runOn' && p) say(pt('plugins.toast.runOn', { name }))
-}
-function onSignedIn(p: PluginView) {
-  replace(p)
-  back()
-  say(pt('plugins.toast.signedIn', { name: lt(p.name) }))
-}
-
 const empty = computed(() => !!list.value && list.value.length === 0 && view.value.v === 'detail')
 const emptyLines = computed(() => { const x = pt('plugins.empty'); const i = x.search(/[。.]\s*/); return i < 0 ? [x] : [x.slice(0, i + 1), x.slice(i + 1).trim()] })
-
-// ── 深链：读一次就从地址栏抹掉，刷新不重复 ──
-const DEEP = ['plugin', 'mcp', 'focus', 'add', 'category', 'confirm', 'own', 'open'] as const
-const q1 = (k: string) => { const v = route.query[k]; return Array.isArray(v) ? String(v[0] ?? '') : typeof v === 'string' ? v : '' }
-function land() {
-  if (!DEEP.some((k) => k in route.query)) return
-  const id = q1('plugin') || q1('mcp')
-  if (id && byId(id)) { selId.value = id; narrowPicked.value = true; show({ v: 'detail' }) }
-  const add = q1('add')
-  const own = q1('own')
-  const open = q1('open')
-  if (q1('focus') === 'egress' && byId(id)?.kind === 'custom_tools') show({ v: 'service', id, focus: 'egress' })
-  else if (own === 'service' || own === 'guide') show({ v: own })
-  else if (add === 'find' || add === 'url' || add === 'own') {
-    const c = q1('confirm')
-    show({ v: 'add', tab: add, category: q1('category') === 'ops' ? 'ops' : 'all', confirm: c === 'official' || c === 'third_party' ? c : undefined })
-  } else if (sel.value && ['edit', 'signin', 'upgrade', 'uninstall', 'runOn'].includes(open)) void act(open === 'runOn' ? 'changeRunOn' : (open as PluginAct))
-  const rest = { ...route.query }
-  for (const k of DEEP) delete rest[k]
-  router.replace({ path: route.path, query: rest, hash: route.hash }).catch(() => {})
-}
-onMounted(async () => {
-  await load()
-  land()
-})
-watch(() => DEEP.map((k) => route.query[k]), () => { if (list.value) land() })
 </script>
 
 <template>
@@ -247,20 +55,20 @@ watch(() => DEEP.map((k) => route.query[k]), () => { if (list.value) land() })
     <div v-else class="sp-cols">
       <aside class="sp-side" :aria-label="pt('plugins.listLabel')">
         <label class="sp-search"><span class="wb-ico" style="--src: url(/icons/wb/search.svg)" aria-hidden="true"></span><input v-model="query" type="search" :placeholder="pt('plugins.search')" :aria-label="pt('plugins.search')" data-testid="plugins-search" /></label>
-        <div class="sp-chips" role="group" :aria-label="pt('plugins.filter.label')">
-          <button v-for="f in FILTERS" :key="f" type="button" class="sp-chip" :aria-pressed="filter === f" :data-testid="`plugins-filter-${f}`" @click="filter = f">{{ pt(`plugins.filter.${f}`) }} {{ count(f) }}</button>
-        </div>
         <ul class="sp-list" data-testid="plugins-list">
-          <li v-for="x in shown" :key="x.installId">
-            <button type="button" class="sp-item" :class="{ on: selId === x.installId }" :aria-current="selId === x.installId ? 'true' : undefined" :data-testid="`plugins-item-${x.installId}`" @click="pick(x.installId)">
-              <span class="sp-ico" :style="{ '--src': `url(${iconOf(x)})` }" aria-hidden="true"></span>
-              <span class="sp-txt">
-                <span class="sp-name"><b>{{ lt(x.name) }}</b><span v-if="pluginStatus(x).cls !== 'ok'" class="wb-tag sp-tag" :class="pluginStatus(x).cls">{{ pluginStatus(x).text }}</span></span>
-                <span class="sp-meta">{{ railMeta(x) }}</span>
-              </span>
-            </button>
-          </li>
-          <li v-if="!shown.length" class="sp-none">{{ pt('plugins.noMatch') }}</li>
+          <template v-for="g in groups" :key="g.key">
+            <li class="sp-group">{{ pt(`plugins.group.${g.key}`) }}<span class="cnt">{{ g.items.length }}</span></li>
+            <li v-for="x in g.items" :key="x.installId">
+              <button type="button" class="sp-item" :class="{ on: selId === x.installId }" :aria-current="selId === x.installId ? 'true' : undefined" :data-testid="`plugins-item-${x.installId}`" @click="pick(x.installId)">
+                <span class="sp-ico" :style="{ '--src': `url(${iconOf(x)})` }" aria-hidden="true"></span>
+                <span class="sp-txt">
+                  <span class="sp-name"><b>{{ lt(x.name) }}</b><span v-if="pluginStatus(x).cls !== 'ok'" class="wb-tag sp-tag" :class="pluginStatus(x).cls">{{ pluginStatus(x).text }}</span></span>
+                  <span class="sp-meta">{{ railMeta(x) }}</span>
+                </span>
+              </button>
+            </li>
+          </template>
+          <li v-if="!groups.length" class="sp-none">{{ pt('plugins.noMatch') }}</li>
         </ul>
       </aside>
 
@@ -336,6 +144,8 @@ watch(() => DEEP.map((k) => route.query[k]), () => { if (list.value) land() })
 .sp-item.on .sp-name b { color: var(--azure-strong); }
 .sp-tag { flex: none; font-size: 11px; padding: 0 7px; }
 .sp-meta { font-size: 12px; color: var(--ink-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-group { display: flex; align-items: center; gap: 6px; padding: 10px 10px 4px; color: var(--ink-faint); font-size: 11.5px; font-weight: 600; }
+.sp-group .cnt { font-weight: 400; font-variant-numeric: tabular-nums; }
 .sp-none { padding: 18px 8px; color: var(--ink-faint); font-size: 12.5px; text-align: center; }
 
 /* 右栏：一张卡，自己滚动；标题行在卡内 */

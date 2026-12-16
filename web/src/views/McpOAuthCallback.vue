@@ -3,6 +3,7 @@
 // 页面只说「正在完成授权…」；失败同样跳回设置，由顶部浮层说明原因，不在这页留错误。
 import { onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { pluginsLink } from '../components/plugins/pluginsEntry'
 import { t, type MessageKey } from '../i18n'
 import { toastError } from '../composables/useToast'
 import { McpApiError, mcpApi } from '../api/mcpServicesApi'
@@ -18,15 +19,15 @@ onMounted(async () => {
   const state = first(route.query.state)
   if (!code || !state || first(route.query.error)) {
     toastError(t('mcp.cb.failed'))
-    await router.replace({ path: '/', query: { settings: 'plugins' } })
+    await router.replace(pluginsLink())
     return
   }
   try {
     const { serviceId } = await mcpApi.oauthComplete({ state, code })
-    await router.replace({ path: '/', query: { settings: 'plugins', plugin: serviceId } })
+    await router.replace(pluginsLink({ plugin: serviceId }))
   } catch (e) {
     toastError(t(e instanceof McpApiError ? FAIL_KEY[e.code] ?? 'mcp.cb.failed' : 'mcp.cb.failed'))
-    await router.replace({ path: '/', query: { settings: 'plugins' } })
+    await router.replace(pluginsLink())
   }
 })
 </script>

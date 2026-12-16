@@ -11,17 +11,19 @@ import { releasesHook } from '@lumenlanai/kite-web/hooks'
 import { SURFACE, surfaceVisible } from '@lumenlanai/kite-web/surface'
 import AgentGrantFields from '../components/AgentGrantFields.vue'
 import { useSettingsUiStore } from '../stores/settingsUi'
+import { pluginsEntry, pluginsLink } from '../components/plugins/pluginsEntry'
 import '../components/mcp/mcpSurface.css'
 const list = ref<AgentCredential[]>([]), loading = ref(false), error = ref(false), busy = ref(false)
 const creating = ref(false), name = ref(''), scopes = ref<string[]>(['machines.read']), machines = ref<string[]>([]), days = ref(90), limited = ref(false)
 const token = ref(''), revoking = ref<AgentCredential | null>(null), renaming = ref<AgentCredential | null>(null), newName = ref('')
 const sentenceInput = ref<HTMLInputElement>(), copied = ref(false)
-// 能力与说明在设置 · 插件：弹框里直接切页签；窄屏整页形态先回首页再开设置的插件页签。
+// 能力与说明在「插件」：入口在顶栏时关掉设置弹框去插件页；入口在设置里时直接切页签。
 const settingsUi = useSettingsUiStore()
 const router = useRouter()
 function goPlugins() {
-  if (settingsUi.open) settingsUi.switchTab('plugins')
-  else router.replace({ path: '/', query: { settings: 'plugins' } }).catch(() => {})
+  if (pluginsEntry() === 'settings' && settingsUi.open) { settingsUi.switchTab('plugins'); return }
+  settingsUi.close()
+  router.push(pluginsLink()).catch(() => {})
 }
 // 生态 MCP 入口：地址与说明页都来自配置层（运行时注入 > 部署参数 > 构建期 env），组件不写域名；这个部署没配地址就整块不渲染。
 const ECO_LOCAL_COMMAND = 'lumenlan mcp'
