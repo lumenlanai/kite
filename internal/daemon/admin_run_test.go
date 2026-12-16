@@ -298,6 +298,8 @@ func TestAdminRunLifecycle(t *testing.T) {
 			t.Fatal("a terminal that stopped reading blocked the link reader, so pings would go unanswered")
 		}
 		_ = reader.Close() // the blocked write now fails
+		// The stub keeps waiting for its password, so the stop is settled by the stop timer.
+		f.fire(adminStopTimeout)
 		if failed := f.state(wire.AdminRunFailed); failed.Reason != "input_write" || len(queue) != 0 {
 			t.Fatalf("write failure outcome = %+v, %d keystrokes left queued", failed, len(queue))
 		}
