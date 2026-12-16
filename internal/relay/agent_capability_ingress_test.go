@@ -2,6 +2,7 @@ package relay
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sync/atomic"
@@ -114,6 +115,26 @@ func TestConvFramesForOneSessionDoNotBlockOtherSessions(t *testing.T) {
 	const actor, machine, slowSID, fastSID = "u-conv-ingress", "m-conv-ingress", "s-ingress-a", "s-ingress-b"
 	app := newTestApp()
 	dc := seedOwnedMachine(app, actor, machine, slowSID)
+	// The first resync request for session A fails to send; the lane keeps the gap and asks again.
+	var resyncs atomic.Int32
+	resent := make(chan struct{}, 1)
+	prepare := app.hub.prepareDaemonFrame
+	app.hub.prepareDaemonFrame = func(m string, f wire.Frame) (wire.Frame, error) {
+		var r wire.ConvSnapshotRequest
+		if f.Type == wire.TypeConvSnapshotRequest && f.Decode(&r) == nil && r.SessionID == slowSID && r.RequestID == "" {
+			if resyncs.Add(1) == 1 {
+				return f, errors.New("send failed")
+			}
+			select {
+			case resent <- struct{}{}:
+			default:
+			}
+		}
+		if prepare != nil {
+			return prepare(m, f)
+		}
+		return f, nil
+	}
 	mustStartLegacySessionFixture(app.sessions, wire.SessionStarted{
 		SessionID: fastSID, MachineID: machine, Agent: "claude", Vendor: "claude-code", Workspace: "~/work",
 	})
@@ -224,6 +245,11 @@ func TestConvFramesForOneSessionDoNotBlockOtherSessions(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("expired queued snapshot reply left its waiter without an answer")
+	}
+	select {
+	case <-resent:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("a resync request that failed to send was not sent again (%d attempts)", resyncs.Load())
 	}
 
 	var got []string
