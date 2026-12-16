@@ -65,9 +65,10 @@ const UpgradeShutdownCloseLimit = 20 * time.Second
 
 // 自更新状态级别：alert 级是安全告警信号，relay 聚合多机 alert 触发 halt。
 const (
-	UpgradeLevelInfo  = "info"
-	UpgradeLevelWarn  = "warn"
-	UpgradeLevelAlert = "alert"
+	UpgradeLevelInfo    = "info"
+	UpgradeLevelWarn    = "warn"
+	UpgradeLevelWaiting = "waiting"
+	UpgradeLevelAlert   = "alert"
 )
 
 // 自更新生命周期事件（级别为 info，通过 TypeDaemonUpgradeStatus 上报，

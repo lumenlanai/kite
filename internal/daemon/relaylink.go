@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand"
 	"net/http"
 	"net/url"
@@ -100,11 +101,16 @@ type reauthFunc func(ctx context.Context) (token, machineID, refreshToken string
 type silentReauthFunc = daemonext.SilentReauth
 
 type causalSendState struct {
-	epoch                         uint64
-	jsonAccepted, jsonWritten     uint64
-	binaryAccepted, binaryWritten uint64
-	jsonCh                        chan wire.Frame
-	binaryCh                      chan []byte
+	epoch                        uint64
+	jsonAccepted, binaryAccepted uint64
+	jsonWritten, binaryWritten   atomic.Uint64
+	jsonCh                       chan wire.Frame
+	binaryCh                     chan []byte
+}
+
+type causalState struct {
+	send     *causalSendState
+	barriers map[string]causalEventBarrier
 }
 
 type causalEventBarrier struct {
@@ -249,12 +255,13 @@ type RelayLink struct {
 	// 自助修连通性。真连上过（uptime>0）/ 鉴权断 → 复位为 0（不误报）。
 	connFailStreak int
 
-	mu      sync.Mutex
-	send    chan wire.Frame // 当前连接的 JSON 发送通道；断开时置 nil
-	sendBin chan []byte     // 当前连接的二进制 PTY 子流发送通道；断开时置 nil
-	sendTun chan []byte     // 当前连接的调试隧道发送通道；断开时置 nil
-	tunDone chan struct{}   // 当前连接的 done 信号：隧道发送阻塞在背压上时据此立即失败，不等满超时
-	tunnels *tunnel.Client  // 本机这一侧的隧道流；每条连接一份
+	mu            sync.Mutex
+	send          chan wire.Frame // 当前连接的 JSON 发送通道；断开时置 nil
+	sendBin       chan []byte     // 当前连接的二进制 PTY 子流发送通道；断开时置 nil
+	sendTun       chan []byte     // 当前连接的调试隧道发送通道；断开时置 nil
+	connectionGen uint64          // guarded by mu, published with send and tunDone
+	tunDone       chan struct{}   // 当前连接的 done 信号：隧道发送阻塞在背压上时据此立即失败，不等满超时
+	tunnels       *tunnel.Client  // 本机这一侧的隧道流；每条连接一份
 
 	// eventOutbox is the durable, ACK-driven path for P0 terminal outcomes. It does not share the
 	// ordinary 128-slot send queue: a term.output/control burst can never evict turn.done or
@@ -284,6 +291,7 @@ type RelayLink struct {
 	// eventCausalState counts ordinary frames accepted/written on the current socket. A durable
 	// lifecycle event snapshots those counters at commit time, so the writer drains exactly its
 	// predecessors before sending it; later live output cannot starve the terminal event.
+	causalSnap          atomic.Pointer[causalState]
 	eventCausalMu       sync.Mutex
 	eventCausalState    *causalSendState
 	eventCausalBarriers map[string]causalEventBarrier
@@ -319,14 +327,16 @@ type RelayLink struct {
 	// 自更新升级避让 / 防饿死编排：单一在途闩 + pending + 每-target 上报去重。
 	// upgradeMu 独立于 mu（避让编排与连接发送队列无关，避免锁竞争）。ctx 供强制路径短宽限 sleep / 轮询退出。
 	// deferPhase 记每 target 已报到的生命周期阶段（1=deferred/2=imminent/3=forced），单调推进、每阶段只报一次。
-	ctx               context.Context
-	upgradeMu         sync.Mutex
-	upgradeRunsLoaded bool
-	upgradeRuns       map[string]wire.DaemonUpgradeStatus
-	upgradeRunID      string
-	upgradeInFlight   bool                // 有 executor 在跑（含下载 / 短宽限 sleep）：立即路径与轮询 / 会话关闭复检共用此闩
-	pendingUpgrade    *wire.DaemonUpgrade // 最新待落地的避让目标（避让在途保留，轮询 / 会话关闭据此重试；最新 target 覆盖旧）
-	deferPhase        map[string]int      // target → 已报生命周期阶段（去重上报，clearDeferState 时清）
+	ctx                 context.Context
+	upgradeMu           sync.Mutex
+	upgradeRunsLoaded   bool
+	upgradeRuns         map[string]wire.DaemonUpgradeStatus
+	upgradeRunID        string
+	upgradeProgressSnap atomic.Pointer[upgradeProgress]
+	activeUpgrade       *wire.DaemonUpgrade // protected by upgradeMu
+	upgradeInFlight     bool                // 有 executor 在跑（含下载 / 短宽限 sleep）：立即路径与轮询 / 会话关闭复检共用此闩
+	pendingUpgrade      *wire.DaemonUpgrade // 最新待落地的避让目标（避让在途保留，轮询 / 会话关闭据此重试；最新 target 覆盖旧）
+	deferPhase          map[string]int      // target → 已报生命周期阶段（去重上报，clearDeferState 时清）
 	// 单测接缝：生产为 nil（取 os.Executable、用 newUpgradeExecutor 原样）。让单测把安装目录指到临时目录、
 	// 把下载源指到本地服务，其余避让 / 强制 / marker 逻辑仍走生产路径。
 	upgradeExe      func() (string, error)
@@ -675,6 +685,8 @@ func (l *RelayLink) shutdown() {
 
 // Run 跑出站连接主循环：拨号 → 服务 → 断开 → 退避重连，直到 ctx 取消。
 func (l *RelayLink) Run(ctx context.Context) {
+	l.registerOutboxStallSignal()
+	go l.sup.runEndedSessionPruner(ctx)
 	sandboxTemplateLink.Store(l)
 	defer sandboxTemplateLink.CompareAndSwap(l, nil)
 	l.bindRuntime(ctx)
@@ -936,11 +948,12 @@ func (l *RelayLink) applyNewAuth(token, machineID, refresh, via string) {
 			// recovery instead of being misattributed to the new machine.
 			l.eventOutboxReopenMu.Lock()
 			l.eventOutboxMu.Lock()
-			if oldBox := l.eventOutbox; oldBox != nil {
-				oldBox.Retire(fmt.Errorf("machine identity changed from %q to %q", oldMachineID, machineID))
-			}
+			oldBox := l.eventOutbox
 			l.eventOutbox = nil
 			l.eventOutboxMu.Unlock()
+			if oldBox != nil {
+				oldBox.Retire(fmt.Errorf("machine identity changed from %q to %q", oldMachineID, machineID))
+			}
 			l.eventOutboxRetryAt = time.Time{}
 			l.eventOutboxBackoff = 0
 			l.eventOutboxNeedsStartupReconcile = true
@@ -1105,6 +1118,10 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 		_ = ws.SetReadDeadline(time.Now().Add(linkPongWait))
 		return nil
 	})
+	ws.SetPingHandler(func(data string) error {
+		_ = ws.SetReadDeadline(time.Now().Add(linkPongWait))
+		return ws.WriteControl(websocket.PongMessage, []byte(data), time.Now().Add(linkWriteWait))
+	})
 
 	// 发 hello（携带能力探测富结构 + daemon 版本）。
 	// 同时上报本机现存会话集：首连为空集、重连/重启续接后含存活会话。
@@ -1193,12 +1210,20 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	// 调试隧道有自己的发送队列。它与 PTY 队列分开，是因为两者的背压策略相反——
 	// PTY 满了可以丢中间帧（状态序列能自愈），隧道是字节流，丢一个字节就是内容损坏。
 	chTun := make(chan []byte, linkSendBuffer)
+	done := make(chan struct{})
+	linkState.epoch = eventEpoch
+	linkState.since = time.Now()
+	linkState.send = ch
+	l.diagLink.Store(linkState)
 	l.mu.Lock()
 	l.eventCausalMu.Lock()
+	l.connectionGen = eventEpoch
+	l.tunDone = done
 	l.send = ch
 	l.sendBin = chBin
 	l.sendTun = chTun
 	l.eventCausalState = &causalSendState{epoch: eventEpoch, jsonCh: ch, binaryCh: chBin}
+	l.publishCausalSnapshotLocked()
 	l.eventCausalMu.Unlock()
 	l.mu.Unlock()
 
@@ -1207,15 +1232,9 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	if m := dshManaged(); m != nil && m.runtime != nil {
 		m.runtime.wake(ctx)
 	}
-	done := make(chan struct{})
-	linkState.epoch = eventEpoch
-	linkState.since = time.Now()
-	linkState.send = ch
-	l.diagLink.Store(linkState)
 	// 隧道客户端每条连接一份：连接没了它名下的流也就没了，不跨重连续命。
 	// tunDone 让阻塞在背压上的发送能立即失败，而不是等满 30 秒超时。
 	l.mu.Lock()
-	l.tunDone = done
 	var tunnelOptions []tunnel.ClientOption
 	if l.cfg.MCPEgress {
 		tunnelOptions = append(tunnelOptions, tunnel.WithEgress(tunnel.DialMachineEgress(loopbackListenPorts)))
@@ -1234,13 +1253,14 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 			l.sendBin = nil
 			l.sendTun = nil
 			l.tunDone = nil
+			close(done)
 			if state := l.eventCausalState; state != nil && state.epoch == eventEpoch {
 				l.eventCausalState = nil
+				l.causalSnap.Store(nil)
 			}
 			l.eventCausalMu.Unlock()
 			l.mu.Unlock()
 			l.admin.onLinkLost()
-			close(done)
 			// 连接没了，隧道流一条也活不下去：收干净本机那些 TCP，
 			// 不留半开连接给系统超时去回收。
 			if tc := l.tunnels; tc != nil {
@@ -1254,7 +1274,40 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 
 	// 写 pump（唯一写者）：JSON 队列 + 二进制 PTY 队列 + 周期心跳 ping。
 	go l.runBlockersRefresher(ctx, done)
+	go l.maintainOutboxConnection(done)
 	go l.writePump(ws, ch, chBin, chTun, done, teardown, eventEpoch)
+	// Read control frames during replay, and dispatch queued commands only after replay.
+	readErr := make(chan error, 1)
+	inbound := newInboundQueue(inboundQueueLimit)
+	linkState.inbound.Store(inbound)
+	defer inbound.close()
+	go func() {
+		for {
+			mt, data, err := ws.ReadMessage()
+			if err != nil {
+				readErr <- err
+				return
+			}
+			_ = ws.SetReadDeadline(time.Now().Add(linkPongWait))
+			msg := inboundMsg{}
+			if mt == websocket.BinaryMessage {
+				msg.binary = data
+			} else if json.Unmarshal(data, &msg.frame) != nil {
+				continue // bad JSON is isolated to that frame
+			}
+			if msg.frame.Type == wire.TypeAdminInput {
+				l.dispatch(msg.frame)
+				clear(data)
+				continue
+			}
+			if !inbound.push(msg) {
+				l.log.Error("下行帧积压超过上限，派发已长时间卡住，断开重连", zap.Int("limit", inboundQueueLimit), zap.String("type", msg.kind()))
+				readErr <- errors.New("kite-daemon: inbound frame backlog exceeded its limit")
+				return
+			}
+		}
+	}()
+
 	l.admin.resync()
 	l.sup.replayDeliveryOutcomes()
 	l.sup.replayConvState()
@@ -1276,17 +1329,6 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	// 匹配本机码的标记，不误清共享目录里别的实例 / 机器码的标记。
 	l.clearStaleRemovedMarker()
 
-	// Start the WebSocket reader before any operation that can wait for a reliable session.started
-	// ACK. Persisted-session restore uses that barrier; starting it synchronously before ReadMessage
-	// would deadlock the connection that must deliver its ACK.
-	// Session.start dispatch itself is bounded/asynchronous, so this reader remains responsive to
-	// ACKs, pongs, and teardown while a child start is gated.
-	readErr := make(chan error, 1) // buffered so teardown may return before ReadMessage unblocks
-	// 读与处理分两条线（见 inbound_queue.go）：读协程只收帧入队，派发协程按原顺序处理。
-	// 任何业务处理卡住都不再挡住 ReadMessage——心跳回应与对端关闭照常被读到。
-	inbound := newInboundQueue(inboundQueueLimit)
-	linkState.inbound.Store(inbound)
-	defer inbound.close()
 	go inbound.drain(func(m inboundMsg) {
 		if m.binary != nil {
 			l.dispatchBinary(m.binary)
@@ -1307,31 +1349,6 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 		}
 		l.log.Warn("下行帧处理卡住，后续帧排队等待；心跳不受影响", zap.String("type", kind), zap.Duration("elapsed", elapsed))
 	})
-	go func() {
-		for {
-			mt, data, err := ws.ReadMessage()
-			if err != nil {
-				readErr <- err
-				return
-			}
-			msg := inboundMsg{}
-			if mt == websocket.BinaryMessage {
-				msg.binary = data
-			} else if json.Unmarshal(data, &msg.frame) != nil {
-				continue // bad JSON is isolated to that frame
-			}
-			if msg.frame.Type == wire.TypeAdminInput {
-				l.dispatch(msg.frame)
-				clear(data)
-				continue
-			}
-			if !inbound.push(msg) {
-				l.log.Error("下行帧积压超过上限，派发已长时间卡住，断开重连", zap.Int("limit", inboundQueueLimit), zap.String("type", msg.kind()))
-				readErr <- errors.New("kite-daemon: inbound frame backlog exceeded its limit")
-				return
-			}
-		}
-	}()
 
 	// 读循环：下行命令 → supervisor。二进制子流：ReadMessage 区分 TextMessage（JSON
 	// 控制面命令）与 BinaryMessage（PTY input 二进制帧）。relay 仅在本 daemon 协商了二进制（hello.Caps）时
@@ -1360,7 +1377,16 @@ func (l *RelayLink) writePump(ws *websocket.Conn, ch chan wire.Frame, chBin, chT
 	retry := time.NewTicker(time.Second)
 	defer retry.Stop()
 	for {
-		l.flushDMUsage(time.Now().UTC())
+		select {
+		case <-done:
+			return
+		case <-hb.C:
+			if !l.writeHeartbeat(ws, eventEpoch) {
+				teardown()
+				return
+			}
+		default:
+		}
 		if l.restartReceiptsAck.Load() && l.restartOutboxDirty.Swap(false) {
 			snapshot := l.restartStatusSnapshot()
 			frame, _ := wire.NewFrame(wire.TypeDaemonRestartOutbox, snapshot)
@@ -1375,12 +1401,6 @@ func (l *RelayLink) writePump(ws *websocket.Conn, ch chan wire.Frame, chBin, chT
 		// sessions and FIFO within each session; it yields each entry once per connection epoch.
 		mode := l.eventAckMode.Load()
 		box := l.currentEventOutbox()
-		if box == nil && l.eventOutboxRequired {
-			// A fatal journal object is invalidated rather than reused. Keep trying the configured
-			// path on the bounded reopen schedule even when there is no new source event; otherwise
-			// an already-persisted FIFO could remain stalled until a reconnect or another completion.
-			box, _ = l.ensureEventOutbox(false)
-		}
 		if mode != eventAckModeUnknown && box != nil {
 			if f, ok := box.nextEligible(eventEpoch, l.restartReceiptsAck.Load(), l.dmCanSendUsage()); ok {
 				switch l.nextCausalPredecessor(f.DeliveryID, eventEpoch) {
@@ -1388,6 +1408,11 @@ func (l *RelayLink) writePump(ws *websocket.Conn, ch chan wire.Frame, chBin, chT
 					select {
 					case <-done:
 						return
+					case <-hb.C:
+						if !l.writeHeartbeat(ws, eventEpoch) {
+							teardown()
+							return
+						}
 					case predecessor := <-ch:
 						_ = ws.SetWriteDeadline(time.Now().Add(linkWriteWait))
 						if err := ws.WriteJSON(predecessor); err != nil {
@@ -1402,6 +1427,11 @@ func (l *RelayLink) writePump(ws *websocket.Conn, ch chan wire.Frame, chBin, chT
 					select {
 					case <-done:
 						return
+					case <-hb.C:
+						if !l.writeHeartbeat(ws, eventEpoch) {
+							teardown()
+							return
+						}
 					case predecessor := <-chBin:
 						_ = ws.SetWriteDeadline(time.Now().Add(linkWriteWait))
 						if err := ws.WriteMessage(websocket.BinaryMessage, predecessor); err != nil {
@@ -1476,37 +1506,68 @@ func (l *RelayLink) writePump(ws *websocket.Conn, ch chan wire.Frame, chBin, chT
 			}
 			l.noteCausalWritten(eventEpoch, causalLaneJSON)
 		case <-hb.C:
-			// 心跳：先发一帧 heartbeat（更新 relay 侧 lastSeen + 搭车上报轻量计数），再 ping 探活。
-			// 心跳 payload 带 daemon 进程内累计计数（重连 / 心跳失败），relay
-			// 据此汇总 kite_relay_daemon_* gauge——daemon 不开入站口（零入站口红线）仍可观测。
-			_ = ws.SetWriteDeadline(time.Now().Add(linkWriteWait))
-			cpuPct, memPct, diskPct, disks := l.metrics.snapshot()
-			blockers, known := l.heartbeatBlockers()
-			hbFrame, _ := wire.NewFrame(wire.TypeHeartbeat, wire.Heartbeat{
-				FileDescriptors:              l.metrics.descriptorSnapshot(),
-				ReconnectsTotal:              l.reconnects.Load(),
-				NativeTelemetryFailuresTotal: l.nativeTelemetryFailureCount(),
-				HeartbeatFailuresTotal:       l.heartbeatFailures.Load(),
-				CPUPercent:                   cpuPct, // [#8] 本机 host 指标随心跳上报
-				MemUsedPercent:               memPct,
-				DiskUsedPercent:              diskPct, // 各盘里最满的一块（旧版是系统盘）
-				Disks:                        disks,   // 按盘明细；旧 relay 不认、忽略
-				UpgradeBlockersKnown:         known,
-				UpgradeBlockers:              blockers,
-			})
-			if err := ws.WriteJSON(hbFrame); err != nil {
-				l.heartbeatFailures.Add(1)
+			if !l.writeHeartbeat(ws, eventEpoch) {
 				teardown()
 				return
 			}
-			if state := l.diagLink.Load(); state != nil && state.epoch == eventEpoch {
-				state.lastHeartbeatAt.Store(time.Now().UnixNano())
+		}
+	}
+}
+
+func (l *RelayLink) writeHeartbeat(ws *websocket.Conn, eventEpoch uint64) bool {
+	// 心跳：先发一帧 heartbeat（更新 relay 侧 lastSeen + 搭车上报轻量计数），再 ping 探活。
+	// 心跳 payload 带 daemon 进程内累计计数（重连 / 心跳失败），relay
+	// 据此汇总 kite_relay_daemon_* gauge——daemon 不开入站口（零入站口红线）仍可观测。
+	_ = ws.SetWriteDeadline(time.Now().Add(linkWriteWait))
+	cpuPct, memPct, diskPct, disks := l.metrics.snapshot()
+	blockers, blockersKnown := l.heartbeatBlockers()
+	var progress upgradeProgress
+	if snapshot := l.upgradeProgressSnap.Load(); snapshot != nil {
+		progress = *snapshot
+	}
+	hbFrame, _ := wire.NewFrame(wire.TypeHeartbeat, wire.Heartbeat{
+		FileDescriptors:              l.metrics.descriptorSnapshot(),
+		ReconnectsTotal:              l.reconnects.Load(),
+		NativeTelemetryFailuresTotal: l.nativeTelemetryFailureCount(),
+		HeartbeatFailuresTotal:       l.heartbeatFailures.Load(),
+		CPUPercent:                   cpuPct, // [#8] 本机 host 指标随心跳上报
+		MemUsedPercent:               memPct,
+		DiskUsedPercent:              diskPct, // 各盘里最满的一块（旧版是系统盘）
+		Disks:                        disks,   // 按盘明细；旧 relay 不认、忽略
+		UpgradeBlockersKnown:         blockersKnown,
+		UpgradeBlockers:              blockers,
+		UpgradeInProgress:            progress.InProgress,
+		UpgradeRunID:                 progress.RunID,
+		UpgradeTarget:                progress.Target,
+	})
+	if err := ws.WriteJSON(hbFrame); err != nil {
+		l.heartbeatFailures.Add(1)
+		return false
+	}
+	if err := ws.WriteMessage(websocket.PingMessage, nil); err != nil {
+		l.heartbeatFailures.Add(1)
+		return false
+	}
+	if state := l.diagLink.Load(); state != nil && state.epoch == eventEpoch {
+		state.lastHeartbeatAt.Store(time.Now().UnixNano())
+	}
+	return true
+}
+
+func (l *RelayLink) maintainOutboxConnection(done <-chan struct{}) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		if l.eventOutboxRequired && l.currentEventOutbox() == nil {
+			if _, err := l.ensureEventOutbox(false); err == nil {
+				l.signalEventOutbox()
 			}
-			if err := ws.WriteMessage(websocket.PingMessage, nil); err != nil {
-				l.heartbeatFailures.Add(1)
-				teardown()
-				return
-			}
+		}
+		l.flushDMUsage(time.Now().UTC())
+		select {
+		case <-ticker.C:
+		case <-done:
+			return
 		}
 	}
 }
@@ -3195,18 +3256,15 @@ func (l *RelayLink) reserveAndAwaitSessionStartedWithTimeout(ctx context.Context
 	if err != nil {
 		return err
 	}
-	// Publish the journal entry, current-process ownership, waiter, and causal watermark as one
-	// observation with respect to both the ACK reader and socket writer. A fast ACK can therefore
-	// never mistake a newly reserved start for a previous-process orphan and delete it early.
-	l.startBarrierMu.Lock()
-	l.eventCausalMu.Lock()
-	stored, err := box.Enqueue(frame)
+	// The durable reservation is held until its ownership and ordering are published.
+	committed, err := box.enqueueBatch(true, frame)
 	if err != nil {
-		l.eventCausalMu.Unlock()
-		l.startBarrierMu.Unlock()
 		l.invalidateFatalEventOutbox(box)
 		return fmt.Errorf("persist session.started: %w", err)
 	}
+	stored := committed[0]
+	l.startBarrierMu.Lock()
+	l.eventCausalMu.Lock()
 	if l.startActive == nil {
 		l.startActive = make(map[string]string)
 	}
@@ -3225,6 +3283,8 @@ func (l *RelayLink) reserveAndAwaitSessionStartedWithTimeout(ctx context.Context
 	l.startBySession[sessionID] = stored.DeliveryID
 	l.rememberCausalBarrierLocked(stored.DeliveryID)
 	ready := l.registerSessionStartBarrierLocked(stored.DeliveryID)
+	l.publishCausalSnapshotLocked()
+	box.publish(committed)
 	l.eventCausalMu.Unlock()
 	l.startBarrierMu.Unlock()
 	l.signalEventOutbox()
@@ -3291,39 +3351,45 @@ func (l *RelayLink) rememberCausalBarrierLocked(deliveryID string) {
 	}
 }
 
+func (l *RelayLink) publishCausalSnapshotLocked() {
+	l.causalSnap.Store(&causalState{send: l.eventCausalState, barriers: maps.Clone(l.eventCausalBarriers)})
+}
+
 func (l *RelayLink) nextCausalPredecessor(deliveryID string, epoch uint64) causalLane {
-	l.eventCausalMu.Lock()
-	defer l.eventCausalMu.Unlock()
-	barrier, ok := l.eventCausalBarriers[deliveryID]
-	state := l.eventCausalState
-	if !ok || state == nil || barrier.epoch != epoch || state.epoch != epoch {
+	snapshot := l.causalSnap.Load()
+	if snapshot == nil || snapshot.send == nil || snapshot.send.epoch != epoch {
 		return causalLaneNone
 	}
-	if state.jsonWritten < barrier.jsonTarget {
+	barrier, ok := snapshot.barriers[deliveryID]
+	if !ok || barrier.epoch != epoch {
+		return causalLaneNone
+	}
+	if snapshot.send.jsonWritten.Load() < barrier.jsonTarget {
 		return causalLaneJSON
 	}
-	if state.binaryWritten < barrier.binaryTarget {
+	if snapshot.send.binaryWritten.Load() < barrier.binaryTarget {
 		return causalLaneBinary
 	}
 	return causalLaneNone
 }
 
 func (l *RelayLink) noteCausalWritten(epoch uint64, lane causalLane) {
-	l.eventCausalMu.Lock()
-	if state := l.eventCausalState; state != nil && state.epoch == epoch {
+	if snapshot := l.causalSnap.Load(); snapshot != nil && snapshot.send != nil && snapshot.send.epoch == epoch {
 		switch lane {
 		case causalLaneJSON:
-			state.jsonWritten++
+			snapshot.send.jsonWritten.Add(1)
 		case causalLaneBinary:
-			state.binaryWritten++
+			snapshot.send.binaryWritten.Add(1)
 		}
 	}
-	l.eventCausalMu.Unlock()
 }
 
 func (l *RelayLink) clearCausalBarrier(deliveryID string) {
 	l.eventCausalMu.Lock()
-	delete(l.eventCausalBarriers, deliveryID)
+	if _, present := l.eventCausalBarriers[deliveryID]; present {
+		delete(l.eventCausalBarriers, deliveryID)
+		l.publishCausalSnapshotLocked()
+	}
 	l.eventCausalMu.Unlock()
 }
 
@@ -3333,9 +3399,16 @@ func (l *RelayLink) clearCausalBarrier(deliveryID string) {
 // 密钥交付的出口守卫 ⑤ 挂在这里：emit / emitSecretFrame / 将来新增的任何 emitX 最终都汇到这三处
 // 最底层入队点之一（另两处是 enqueueOrdinaryBinary 与 eventOutbox.Enqueue），所以绕不过去。
 func (l *RelayLink) enqueueOrdinaryJSON(frame wire.Frame) int {
+	return l.enqueueOrdinaryJSONForGeneration(frame, 0)
+}
+
+func (l *RelayLink) enqueueOrdinaryJSONForGeneration(frame wire.Frame, gen uint64) int {
 	frame = secretEgressFrame(frame, secretExitOrdinaryJSON)
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if gen != 0 && (l.connectionGen != gen || l.tunDone == nil) {
+		return 0
+	}
 	ch := l.send
 	if ch == nil {
 		return 0
@@ -3452,18 +3525,17 @@ func (l *RelayLink) emitDMCritical(f wire.Frame) bool {
 
 	l.turnMu.Lock()
 	bound := l.previewTurnGenerationLocked(f)
-	// Hold the causal lock across journal publication and barrier registration. The writer also
-	// takes this lock before deciding whether a just-visible entry may pass ordinary queues, so it
-	// can never observe a durable event without its predecessor watermark.
-	l.eventCausalMu.Lock()
 	stored, err := l.enqueueDMTerminal(box, bound)
 	if err == nil {
+		l.eventCausalMu.Lock()
 		for _, entry := range stored {
 			l.rememberCausalBarrierLocked(entry.DeliveryID)
 		}
 		l.commitTurnGenerationLocked(bound)
+		l.publishCausalSnapshotLocked()
+		box.publish(stored)
+		l.eventCausalMu.Unlock()
 	}
-	l.eventCausalMu.Unlock()
 	l.turnMu.Unlock()
 	if err != nil {
 		l.invalidateFatalEventOutbox(box)

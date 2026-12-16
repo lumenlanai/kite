@@ -72,7 +72,7 @@ func TestAfterUpdateJudgementIsTheSameEverywhere(t *testing.T) {
 		t.Fatalf("preview summary = %v / %v, rows say %d / %d", preview["resumedAfterUpdate"], preview["notResumedAfterUpdate"], continuable, len(rows)-continuable)
 	}
 
-	if res := a.startMachineUpgrade("userA", "m1", true, auditOrigin{}, nil); res.Code != http.StatusConflict || res.Err != "update_requires_new_preview" {
+	if res := a.startMachineUpgrade("userA", "m1", true, auditOrigin{}, nil); res.Code != http.StatusConflict || res.Err != "preview_stale" {
 		t.Fatalf("legacy immediate update with an open terminal: %+v", res)
 	}
 	planned, resumes := a.updateRunSessionRows("m1")

@@ -2288,32 +2288,6 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 				a.onMachineJobStatus(machineID, js)
 			}
 		}
-	case wire.TypeHeartbeat:
-		a.registry.Touch(machineID)
-		var hb wire.Heartbeat
-		if f.Decode(&hb) == nil {
-			// 心跳搭车的 daemon 轻量计数（重连 / 心跳失败累计）汇总进 metrics。
-			// 旧 daemon payload 为空，Decode 出零值——无害（gauge 维持 0，不误报）。
-			if a.metrics != nil {
-				a.metrics.observeDaemonStats(machineID, hb.ReconnectsTotal, hb.HeartbeatFailuresTotal)
-				a.metrics.daemonTelemetryFailures.WithLabelValues(machineID).Set(float64(hb.NativeTelemetryFailuresTotal))
-			}
-			// [#8] 本机 host 指标（CPU/内存/磁盘）随心跳上来 → 存进 Machine 并广播 fleet 让 web 卡片定时刷新。
-			// 仅当上报了非零内存/磁盘（新 daemon 必非零）才更新——旧 daemon 全 0，跳过、保持「不显指标」。
-			if hb.UpgradeBlockersKnown {
-				changed := a.registry.SetUpgradeBlockers(machineID, hb.UpgradeBlockers)
-				if changed {
-					a.maybeDispatchDeferredUpgrade(machineID)
-				}
-				if a.refreshMachineUpdateSnapshot(machineID, time.Now()) || changed {
-					a.broadcastFleet()
-				}
-			}
-			if hb.MemUsedPercent > 0 || hb.DiskUsedPercent > 0 || hb.FileDescriptors != nil {
-				a.registry.SetMetrics(machineID, hb.CPUPercent, hb.MemUsedPercent, hb.DiskUsedPercent, hb.Disks, hb.FileDescriptors)
-				a.broadcastFleet()
-			}
-		}
 
 	case wire.TypeAgentInstallResult:
 		var result wire.AgentInstallResult

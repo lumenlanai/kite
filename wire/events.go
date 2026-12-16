@@ -1058,6 +1058,22 @@ type Heartbeat struct {
 	// UpgradeBlockersKnown=true 才表示 daemon 报了：此时空清单 = 没有任何事项拦着；旧 daemon 不报（Known 为假），relay 当「不知道」。
 	UpgradeBlockersKnown bool             `json:"upgradeBlockersKnown,omitempty"`
 	UpgradeBlockers      []UpgradeBlocker `json:"upgradeBlockers,omitempty"`
+	UpgradeInProgress    bool             `json:"upgradeInProgress,omitempty"`
+	UpgradeRunID         string           `json:"upgradeRunId,omitempty"`
+	UpgradeTarget        string           `json:"upgradeTarget,omitempty"`
+}
+
+// UpdateWaitReason describes the current condition delaying a machine update.
+type UpdateWaitReason struct {
+	Code      string    `json:"code,omitempty"`
+	Scope     string    `json:"scope,omitempty"`
+	SessionID string    `json:"sessionId,omitempty"`
+	JobID     string    `json:"jobId,omitempty"`
+	RunID     string    `json:"runId,omitempty"`
+	Target    string    `json:"target,omitempty"`
+	Count     int       `json:"count,omitempty"`
+	Since     time.Time `json:"since,omitzero"`
+	NextAt    time.Time `json:"nextAt,omitzero"`
 }
 
 // 拦住自更新的原因。

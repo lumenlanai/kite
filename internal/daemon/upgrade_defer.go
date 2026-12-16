@@ -32,6 +32,24 @@ const (
 
 // handleUpgrade 是 daemon 的自更新入口，由 dispatch 异步调用。
 // 单一在途闩：已有 executor 在跑则仅记最新 pending（最新 target 覆盖旧）、丢本帧，轮询 / 会话关闭会接手。
+type upgradeProgress struct {
+	InProgress    bool
+	RunID, Target string
+}
+
+// publishUpgradeProgressLocked captures the active command before a deferred command.
+func (l *RelayLink) publishUpgradeProgressLocked() {
+	command := l.activeUpgrade
+	if command == nil {
+		command = l.pendingUpgrade
+	}
+	if command == nil {
+		l.upgradeProgressSnap.Store(nil)
+		return
+	}
+	l.upgradeProgressSnap.Store(&upgradeProgress{InProgress: true, RunID: command.RunID, Target: command.TargetVersion})
+}
+
 func (l *RelayLink) handleUpgrade(cmd wire.DaemonUpgrade) {
 	l.handleUpgradeCommand(cmd, false)
 }
@@ -80,6 +98,7 @@ func (l *RelayLink) handleUpgradeCommand(cmd wire.DaemonUpgrade, retry bool) {
 		l.upgradeMu.Lock()
 		c := cmd
 		l.pendingUpgrade = &c
+		l.publishUpgradeProgressLocked()
 		l.upgradeMu.Unlock()
 		l.restartMu.Unlock()
 		l.armUpgradeDeadline(cmd)
@@ -90,11 +109,14 @@ func (l *RelayLink) handleUpgradeCommand(cmd wire.DaemonUpgrade, retry bool) {
 	if l.upgradeInFlight {
 		c := cmd
 		l.pendingUpgrade = &c // 最新 target 覆盖旧 pending（run 的幂等 / 防降级守卫兜底 stale target）
+		l.publishUpgradeProgressLocked()
 		l.upgradeMu.Unlock()
 		l.armUpgradeDeadline(cmd)
 		return
 	}
 	l.upgradeInFlight = true
+	l.activeUpgrade = &cmd
+	l.publishUpgradeProgressLocked()
 	l.upgradeMu.Unlock()
 	defer l.finishUpgradeAttempt()
 	l.runUpgradeAttempt(cmd)
@@ -104,6 +126,8 @@ func (l *RelayLink) handleUpgradeCommand(cmd wire.DaemonUpgrade, retry bool) {
 func (l *RelayLink) finishUpgradeAttempt() {
 	l.upgradeMu.Lock()
 	l.upgradeInFlight = false
+	l.activeUpgrade = nil
+	l.publishUpgradeProgressLocked()
 	l.upgradeMu.Unlock()
 }
 
@@ -208,6 +232,7 @@ func (l *RelayLink) holdForDownloadRetry(cmd wire.DaemonUpgrade, dir string) {
 	l.upgradeMu.Lock()
 	c := cmd
 	l.pendingUpgrade = &c
+	l.publishUpgradeProgressLocked()
 	l.upgradeMu.Unlock()
 	l.armUpgradeDeadline(cmd)
 }
@@ -329,6 +354,7 @@ func (l *RelayLink) armDefer(cmd wire.DaemonUpgrade, dir string, active []string
 	l.upgradeMu.Lock()
 	c := cmd
 	l.pendingUpgrade = &c
+	l.publishUpgradeProgressLocked()
 	l.upgradeMu.Unlock()
 	l.armUpgradeDeadline(cmd)
 
@@ -376,6 +402,7 @@ func (l *RelayLink) clearDeferState(dir string) {
 	}
 	l.upgradeMu.Lock()
 	l.pendingUpgrade = nil
+	l.publishUpgradeProgressLocked()
 	l.deferPhase = nil
 	l.upgradeMu.Unlock()
 }
@@ -387,6 +414,7 @@ func (l *RelayLink) cancelDeferredUpgrade(cmd wire.DaemonUpgrade) {
 	}
 	l.upgradeMu.Lock()
 	l.pendingUpgrade = nil
+	l.publishUpgradeProgressLocked()
 	l.deferPhase = nil
 	l.upgradeMu.Unlock()
 	l.log.Info("自更新：收到取消帧，清避让 pending + marker（防陈旧计时误强杀无关升级）",
@@ -473,6 +501,7 @@ func (l *RelayLink) ArmDeferredUpgradeFromMarker() {
 		}
 	}
 	l.pendingUpgrade = &c
+	l.publishUpgradeProgressLocked()
 	l.upgradeRunID = c.RunID
 	if c.RunID != "" {
 		if l.upgradeRuns == nil {
@@ -594,6 +623,7 @@ func (l *RelayLink) expireUpgrade(cmd wire.DaemonUpgrade) {
 	l.upgradeMu.Lock()
 	if l.pendingUpgrade != nil && l.pendingUpgrade.RunID == cmd.RunID && l.pendingUpgrade.TargetVersion == cmd.TargetVersion {
 		l.pendingUpgrade = nil
+		l.publishUpgradeProgressLocked()
 	}
 	l.upgradeMu.Unlock()
 	l.upgradeStatus(cmd, wire.UpgradeLevelWarn, "expired", "")
@@ -661,7 +691,7 @@ func (l *RelayLink) upgradeLedgerPath() (string, error) {
 	return filepath.Join(filepath.Dir(exe), "kite-update-runs.json"), nil
 }
 
-// Calls hold upgradeMu. An unreadable or unwritable ledger fails closed before install.
+// Calls hold upgradeMu. Interrupted runs retain their identity for subsequent requests.
 func (l *RelayLink) loadUpgradeRunsLocked() error {
 	if l.upgradeRunsLoaded {
 		return nil
@@ -670,24 +700,50 @@ func (l *RelayLink) loadUpgradeRunsLocked() error {
 	if err != nil {
 		return err
 	}
-	raw, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		l.upgradeRuns = make(map[string]wire.DaemonUpgradeStatus)
-		l.upgradeRunsLoaded = true
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	var ledger upgradeRunLedger
-	if err = json.Unmarshal(raw, &ledger); err != nil {
-		return err
-	}
-	if ledger.Results == nil {
-		return fmt.Errorf("invalid update run ledger")
+	raw, readErr := os.ReadFile(path)
+	ledger := upgradeRunLedger{Results: make(map[string]wire.DaemonUpgradeStatus)}
+	if !os.IsNotExist(readErr) {
+		err := readErr
+		if err == nil {
+			err = json.Unmarshal(raw, &ledger)
+			if err == nil && ledger.Results == nil {
+				err = fmt.Errorf("invalid update run ledger")
+			}
+		}
+		if err != nil {
+			info, statErr := os.Lstat(path)
+			if statErr != nil {
+				return statErr
+			}
+			if !info.Mode().IsRegular() {
+				return err
+			}
+			backup := path + ".corrupt-" + time.Now().UTC().Format("20060102T150405.000000000Z")
+			if renameErr := os.Rename(path, backup); renameErr != nil {
+				return renameErr
+			}
+			l.log.Warn("更新运行记录已重建", zap.String("backup", backup), zap.Error(err))
+			ledger = upgradeRunLedger{Results: make(map[string]wire.DaemonUpgradeStatus)}
+		}
 	}
 	l.upgradeRuns = ledger.Results
 	l.upgradeRunID = ledger.LastRunID
+	changed := false
+	for id, status := range l.upgradeRuns {
+		switch status.Event {
+		case "received", wire.UpgradeEventImminent, wire.UpgradeEventForced:
+			status.Event = "lost"
+			status.Level = wire.UpgradeLevelWarn
+			status.Detail = ""
+			l.upgradeRuns[id] = status
+			changed = true
+		}
+	}
+	if changed {
+		if err := l.saveUpgradeRunsLocked(); err != nil {
+			return err
+		}
+	}
 	l.upgradeRunsLoaded = true
 	return nil
 }

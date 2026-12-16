@@ -124,7 +124,7 @@ func (e *upgradeExecutor) fetchFull(m *release.Manifest, base, asset, dest strin
 	n, err := e.downloadToFile(base+"/"+asset, dest, maxDaemonBinary, m.Artifacts[asset])
 	if err != nil {
 		e.auditf("warn", "binary-fetch-failed", err.Error())
-		e.auditf("warn", "download-retry-wait", downloadReasonUnfinished)
+		e.reportDownloadWait(base, asset, downloadReasonUnfinished)
 		return n, outcomeDownloadRetry
 	}
 	f, err := os.Open(dest)

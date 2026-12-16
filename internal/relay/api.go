@@ -1317,8 +1317,8 @@ func (a *App) postForceUpgrade(c *gin.Context) {
 	}
 	res := a.startMachineUpgrade(actor, id, opts.ResumeSessions, originFromGin(c), nil)
 	if res.Code != 0 {
-		if res.Err == "update_requires_new_preview" {
-			c.JSON(res.Code, gin.H{"error": res.Err, "next": "preview_machine_update"})
+		if res.Err == "backoff" {
+			c.JSON(res.Code, gin.H{"error": res.Err, "nextAt": res.NextAt})
 			return
 		}
 		c.JSON(res.Code, gin.H{"error": res.Err})

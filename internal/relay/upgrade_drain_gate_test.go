@@ -186,6 +186,125 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 			assertFleet(target, "ok", "", "")
 		})
 	}
+	t.Run("historical unknown run and current upgrade facts", func(t *testing.T) {
+		ctx := t.Context()
+		pg, closeDB := openTestMySQL(t, requireMySQLDSN(t))
+		t.Cleanup(closeDB)
+		machine := "m-live-" + uuid.NewString()
+		runID := uuid.NewString()
+		now := time.Now().UTC().Truncate(time.Second)
+		var clock atomic.Int64
+		setNow := func(at time.Time) { now = at; clock.Store(at.UnixNano()) }
+		setNow(now)
+		build := func(inProgress bool) (*App, *wsConn) {
+			a := NewAppWithDeps(&Config{DaemonAutoupdate: true, DaemonVersion: target}, zap.NewNop(), AppDeps{DB: pg.db})
+			a.sessions.now = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
+			t.Cleanup(func() { a.upgradeScheduler.cancelRetry(machine) })
+			if err := a.upgradeWaiting.load(ctx); err != nil {
+				t.Fatal(err)
+			}
+			seedOwnedMachine(a, "userA", machine, "")
+			a.registry.SetDaemonVersion(machine, from, "")
+			a.registry.SetUpgradeBlockers(machine, nil)
+			conn := fakeDaemonConn()
+			conn.upgradeVersion, conn.upgradeBuildID = from, from
+			conn.upgradeProgress.Store(&upgradeProgress{InProgress: inProgress, Target: target, RunID: runID})
+			a.hub.addDaemon(machine, conn)
+			a.upgradeScheduler.rememberHello(machine, wire.Hello{
+				Version: from, Caps: []string{wire.CapAutoUpdate}, UpgradeInProgress: inProgress, UpgradeRunID: runID,
+			})
+			return a, conn
+		}
+		a, conn := build(false)
+		if err := a.saveMachineUpdateRun(ctx, machineUpdateRunRecord{RunID: runID, MachineID: machine, AccountID: "userA",
+			Target: "v0.1.0", Mode: "now", StartedAt: now, DispatchedAt: now, Outcome: "dispatched"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pg.db.ExecContext(ctx, `UPDATE machine_update_runs SET outcome='unknown' WHERE run_id=?`, runID); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_, _ = pg.db.ExecContext(context.Background(), `DELETE FROM machine_upgrade_waiting WHERE machine_id=?`, machine)
+			_, _ = pg.db.ExecContext(context.Background(), `DELETE FROM machine_update_runs WHERE machine_id=?`, machine)
+		})
+		evaluate := func(want int) {
+			t.Helper()
+			a.maybeDispatchDeferredUpgrade(machine)
+			var got int
+			for _, frame := range collectDaemonFrames(conn) {
+				var cmd wire.DaemonUpgrade
+				if frame.Type == wire.TypeDaemonUpgrade && frame.Decode(&cmd) == nil && !cmd.Cancel && cmd.TargetVersion == target {
+					got++
+				}
+			}
+			if got != want {
+				t.Fatalf("upgrade frames=%d, want %d", got, want)
+			}
+		}
+		assertWait := func(code string, count int, next time.Time) {
+			t.Helper()
+			if err := a.upgradeWaiting.storeUpdateWaitReasons(ctx, machine, now); err != nil {
+				t.Fatal(err)
+			}
+			var data []byte
+			if err := pg.db.QueryRowContext(ctx, `SELECT wait_reasons FROM machine_upgrade_waiting WHERE machine_id=?`, machine).Scan(&data); err != nil {
+				t.Fatal(err)
+			}
+			var reasons []wire.UpdateWaitReason
+			if err := json.Unmarshal(data, &reasons); err != nil {
+				t.Fatal(err)
+			}
+			view, _ := a.registry.Get(machine)
+			a.populateMachineUpdateView(&view, now)
+			if !slices.Equal(reasons, view.UpdateWaitingFor) {
+				t.Fatalf("database reasons %+v differ from machine view %+v", reasons, view.UpdateWaitingFor)
+			}
+			for _, reason := range reasons {
+				if reason.Scope == "auto" && reason.Code == code && reason.Count == count && reason.NextAt.Equal(next) {
+					return
+				}
+			}
+			if code != "" || len(reasons) > 0 {
+				t.Fatalf("waiting reasons %+v, want %s count=%d next=%s", reasons, code, count, next)
+			}
+		}
+		evaluate(1)
+		conn.upgradeProgress.Store(&upgradeProgress{InProgress: true, RunID: runID, Target: target, fromHeartbeat: true})
+		evaluate(0)
+		assertWait("update_in_progress", 0, time.Time{})
+		a, conn = build(true)
+		evaluate(0)
+		assertWait("update_in_progress", 0, time.Time{})
+		conn.upgradeProgress.Store(&upgradeProgress{fromHeartbeat: true})
+		setNow(now.Add(10 * time.Minute))
+		evaluate(1)
+		for i, delay := range []time.Duration{10 * time.Minute, 20 * time.Minute, 40 * time.Minute, time.Hour, time.Hour} {
+			a.upgradeScheduler.beginDrain(machine, target)
+			a.upgradeScheduler.mu.Lock()
+			a.upgradeScheduler.machines[machine].drainingAt = now.Add(-fleetUpdatePolicy.InstallTimeout)
+			a.upgradeScheduler.mu.Unlock()
+			a.cancelTimedOutUpgrade(ctx, machine, now)
+			at := now.Add(delay)
+			setNow(at.Add(-time.Second))
+			evaluate(0)
+			assertWait("backoff", i+1, at)
+			setNow(at)
+			evaluate(1)
+		}
+		next := now.Add(3 * time.Hour)
+		a.handleUpgradeStatus(machine, wire.DaemonUpgradeStatus{TargetVersion: target, Event: "download-retry-wait", Level: wire.UpgradeLevelWaiting, Detail: next.Format(time.RFC3339Nano)})
+		setNow(next.Add(-time.Second))
+		evaluate(0)
+		assertWait("backoff", 6, next)
+		setNow(next)
+		evaluate(1)
+		assertWait("", 0, time.Time{})
+		var outcome string
+		if err := pg.db.QueryRowContext(ctx, `SELECT outcome FROM machine_update_runs WHERE run_id=?`, runID).Scan(&outcome); err != nil || outcome != "unknown" {
+			t.Fatalf("historical run outcome=%q err=%v", outcome, err)
+		}
+	})
+
 }
 
 // daemonFrameLog 在一个 goroutine 里读完 daemon 连接上的帧，供用例按条件取用。
@@ -310,7 +429,7 @@ func TestUpgradeWaitsForBackgroundShellsAndComposing(t *testing.T) {
 			if kind == "manual" || kind == "composing" {
 				router := coreLifecycleRouter(a, Identity{Actor: "userA", Kind: credentialWeb})
 				result := lifecycleRequest(router, http.MethodPost, "/v1/machines/m-hold/upgrade", nil)
-				if result.Code != http.StatusConflict || !strings.Contains(result.Body.String(), "update_requires_new_preview") ||
+				if result.Code != http.StatusConflict || !strings.Contains(result.Body.String(), "preview_stale") ||
 					a.hasOpenUpgradeShutdown("m-hold") {
 					t.Fatalf("legacy upgrade during %s: %d %s", kind, result.Code, result.Body.String())
 				}

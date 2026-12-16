@@ -182,6 +182,18 @@ func AddFailedVersion(dir, version string) error {
 	return atomicWrite(filepath.Join(dir, FailedName), []byte(strings.Join(existing, "\n")+"\n"), 0o644)
 }
 
+// RemoveFailedVersion clears the entry for a version that has been confirmed healthy.
+func RemoveFailedVersion(dir, version string) error {
+	versions := ReadFailedVersions(dir)
+	for i, candidate := range versions {
+		if candidate == version {
+			versions = append(versions[:i], versions[i+1:]...)
+			return atomicWrite(filepath.Join(dir, FailedName), []byte(strings.Join(versions, "\n")+"\n"), 0o644)
+		}
+	}
+	return nil
+}
+
 // 回滚原因取值。只有这两种，且必须分得开——它们要用户做的事完全不同：
 // 前者等修好的新版本，后者要用户去把安装目录加进杀软白名单。
 const (

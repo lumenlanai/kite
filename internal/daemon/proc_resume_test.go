@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lumenlanai/kite/internal/daemon/adapter"
 	"github.com/lumenlanai/kite/wire"
+	"go.uber.org/zap"
 )
 
 func newResumeTestLink(t *testing.T) *RelayLink {
@@ -376,4 +379,51 @@ func TestResumeAfterCLIReprobe(t *testing.T) {
 	admitResumeForDaemon(t, l, runID, true)
 	waitResumeOutbox(t, l, resumeFrameIsRun(wire.TypeSessionReady, runID))
 	waitDaemonResumeSettled(t, daemonResumeInFlight(l, resumeDaemonSID))
+}
+
+func TestEndedSessionStateIsPrunedAfterRetention(t *testing.T) {
+	now := time.Now()
+	root := t.TempDir()
+	p := &ProcSupervisor{state: &sessionStateStore{path: filepath.Join(root, "tui-sessions.json")}, log: zap.NewNop(),
+		sessions: map[string]adapter.Session{"live": nil}}
+	if err := p.state.writeAll([]persistedSession{{SessionID: "restorable", Ended: true}}); err != nil {
+		t.Fatal(err)
+	}
+	stale := now.Add(-181 * 24 * time.Hour)
+	fixture := func(id string, modified time.Time, name string) string {
+		t.Helper()
+		path := filepath.Join(root, "session-deliveries", deliveryDigest(id))
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(path, name)
+		if err := os.WriteFile(file, []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range []string{file, path} {
+			if err := os.Chtimes(entry, modified, modified); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return path
+	}
+	protected := []string{
+		fixture("live", stale, "ledger.json"), fixture("restorable", stale, "ledger.json"),
+		fixture("recent", now, "ledger.json"), fixture("acp", stale, dshStateFile+".json"),
+	}
+	gone := make([]string, 0, 500)
+	for i := range 500 {
+		gone = append(gone, fixture(fmt.Sprintf("orphan-%d", i), stale, "ledger.json"))
+	}
+	p.pruneEndedSessionState(now)
+	for _, path := range protected {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("deleted retained state: %v", err)
+		}
+	}
+	for _, path := range gone {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("expired directory %s: %v", path, err)
+		}
+	}
 }

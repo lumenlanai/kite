@@ -3895,6 +3895,24 @@ export interface DaemonUpgrade {
   cancel?: boolean
 }
 
+export interface Heartbeat {
+  upgradeInProgress?: boolean
+  upgradeRunId?: string
+  upgradeTarget?: string
+}
+
+export interface UpdateWaitReason {
+  code?: string
+  scope?: string
+  sessionId?: string
+  jobId?: string
+  runId?: string
+  target?: string
+  count?: number
+  since?: string
+  nextAt?: string
+}
+
 export interface DaemonUpgradeStatus {
   downloadMode?: UpdateDownloadMode
   downloadBytes?: number

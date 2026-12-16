@@ -234,6 +234,9 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	// durable(MySQL) inbox。无 DSN 的内存 fallback 绝不置位/宣告，避免 ACK 后重启丢事件。
 	conn.eventAckCap = a.terminalInboxReady && terminalEventAckNegotiated(hello.Caps, a.terminalInbox)
 
+	conn.heartbeatWake = make(chan struct{}, 1)
+	conn.upgradeProgress.Store(&upgradeProgress{InProgress: hello.UpgradeInProgress, RunID: hello.UpgradeRunID})
+	conn.upgradeVersion, conn.upgradeBuildID = hello.Version, daemonBuildID(hello)
 	machineID := mt.MachineID
 	// Audit recovery must never gate machine connectivity, including lock acquisition.
 	conn.restartReconciling = conn.restartPlanCap
@@ -440,6 +443,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 		conn.enqueue(ack)
 	}
 	go conn.writePump()
+	go a.heartbeatSideWork(machineID, conn)
 	if wasOffline {
 		go a.botsOnMachineOnline(a.backgroundParent(), mt.Owner, machineID)
 	}
@@ -698,15 +702,7 @@ func (a *App) dispatchCurrentDaemonMessage(machineID string, conn *wsConn, mt in
 				conn.reliableQWarned = true
 				a.log.Warn("relay: 可靠事件入站排队已满，暂停读取", zap.String("machine", machineID))
 			}
-			select {
-			case <-conn.closed:
-				return false
-			case conn.reliableQ <- item:
-				if conn.ws != nil {
-					_ = conn.ws.SetReadDeadline(time.Now().Add(pongWait))
-				}
-				return true
-			}
+			return a.waitForReliableIngress(machineID, conn, item)
 		}
 	}
 	return a.hub.dispatchCurrentDaemon(machineID, conn, func() {
@@ -734,6 +730,10 @@ func (a *App) dispatchCurrentDaemonMessage(machineID string, conn *wsConn, mt in
 		default: // TextMessage：JSON 控制面帧
 			var f wire.Frame
 			if json.Unmarshal(data, &f) == nil {
+				if f.Type == wire.TypeHeartbeat {
+					a.acceptDaemonHeartbeat(machineID, conn, f)
+					return
+				}
 				if f.Type == wire.TypeDaemonRemoteWork || f.Type == wire.TypeDaemonRemoteWorkSnapshot {
 					a.handleRemoteWorkFrom(machineID, conn, f)
 					return
@@ -778,6 +778,99 @@ func (a *App) dispatchCurrentDaemonMessage(machineID string, conn *wsConn, mt in
 			}
 		}
 	})
+}
+
+func (a *App) waitForReliableIngress(machineID string, conn *wsConn, item reliableIngressItem) bool {
+	started := time.Now()
+	budget := time.NewTimer(pongWait)
+	defer budget.Stop()
+	refresh := time.NewTicker(min(10*time.Second, pongWait/2))
+	defer refresh.Stop()
+	for {
+		select {
+		case <-conn.closed:
+			return false
+		case <-budget.C:
+			a.log.Warn("relay: 可靠事件入站暂停过久，断开重连", zap.String("machine", machineID),
+				zap.String("code", "ingress_stalled"), zap.Int64("pausedMs", time.Since(started).Milliseconds()))
+			conn.close()
+			return false
+		case <-refresh.C:
+			if conn.ws != nil {
+				_ = conn.ws.SetReadDeadline(time.Now().Add(pongWait))
+			}
+		case conn.reliableQ <- item:
+			if conn.ws != nil {
+				_ = conn.ws.SetReadDeadline(time.Now().Add(pongWait))
+			}
+			return true
+		}
+	}
+}
+
+type upgradeProgress struct {
+	InProgress    bool
+	RunID, Target string
+	fromHeartbeat bool
+}
+
+func (a *App) acceptDaemonHeartbeat(machineID string, conn *wsConn, frame wire.Frame) {
+	var heartbeat wire.Heartbeat
+	if frame.Decode(&heartbeat) != nil {
+		return
+	}
+	if a.metrics != nil {
+		a.metrics.observeDaemonStats(machineID, heartbeat.ReconnectsTotal, heartbeat.HeartbeatFailuresTotal)
+		a.metrics.daemonTelemetryFailures.WithLabelValues(machineID).Set(float64(heartbeat.NativeTelemetryFailuresTotal))
+	}
+	conn.lastHeartbeat.Store(&heartbeat)
+	select {
+	case conn.heartbeatWake <- struct{}{}:
+	default:
+	}
+}
+
+func (a *App) heartbeatSideWork(machineID string, conn *wsConn) {
+	for {
+		select {
+		case <-conn.closed:
+			return
+		case <-conn.heartbeatWake:
+		}
+		heartbeat := conn.lastHeartbeat.Swap(nil)
+		if heartbeat == nil {
+			continue
+		}
+		var blockersChanged, metricsChanged, upgradeChanged bool
+		if !a.hub.dispatchCurrentDaemon(machineID, conn, func() {
+			if previous := conn.upgradeProgress.Load(); heartbeat.UpgradeInProgress || heartbeat.UpgradeTarget != "" ||
+				heartbeat.UpgradeRunID != "" || previous != nil && previous.fromHeartbeat {
+				next := upgradeProgress{InProgress: heartbeat.UpgradeInProgress, RunID: heartbeat.UpgradeRunID,
+					Target: heartbeat.UpgradeTarget, fromHeartbeat: true}
+				upgradeChanged = previous == nil || *previous != next
+				conn.upgradeProgress.Store(&next)
+			}
+			blockersChanged = a.registry.replaceUpgradeBlockers(machineID, heartbeat.UpgradeBlockers, heartbeat.UpgradeBlockersKnown)
+			if heartbeat.MemUsedPercent > 0 || heartbeat.DiskUsedPercent > 0 || heartbeat.FileDescriptors != nil {
+				a.registry.SetMetrics(machineID, heartbeat.CPUPercent, heartbeat.MemUsedPercent,
+					heartbeat.DiskUsedPercent, heartbeat.Disks, heartbeat.FileDescriptors)
+				metricsChanged = true
+			}
+		}) {
+			return
+		}
+		if blockersChanged || upgradeChanged {
+			unlock := a.lockMachineLifecycle(machineID)
+			if a.hub.isCurrentDaemon(machineID, conn) {
+				a.maybeDispatchDeferredUpgradeLocked(machineID)
+			}
+			unlock()
+		}
+		snapshotChanged := a.refreshMachineUpdateSnapshot(machineID, time.Now(), conn)
+		if (snapshotChanged || blockersChanged || metricsChanged || upgradeChanged) && a.hub.isCurrentDaemon(machineID, conn) {
+			a.broadcastFleet()
+		}
+	}
 }
 
 // handleDaemonBinary 处理 daemon 上行的一条二进制 PTY 帧：解头取 sessionId + seq，

@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -55,7 +56,12 @@ type eventOutboxDisk struct {
 // recovery protocol. The file remains after the last ACK because per-session sequence watermarks
 // must survive daemon restarts too.
 type eventOutbox struct {
-	mu sync.Mutex
+	commitMu sync.Mutex
+	mu       sync.Mutex
+
+	commitSince  atomic.Int64
+	lastCommitMs atomic.Int64
+	unpublished  map[string]struct{} // durable entries awaiting their live ordering state
 
 	path string
 	disk eventOutboxDisk
@@ -79,6 +85,16 @@ type eventOutbox struct {
 	epochEnabled bool
 	epochPending bool
 	needsRotate  bool
+}
+
+func (l *RelayLink) registerOutboxStallSignal() {
+	registerStallSignal(stallSignalFunc{name: "outbox", sample: func() (int64, bool) {
+		box := l.currentEventOutbox()
+		if box == nil {
+			return 0, false
+		}
+		return ageMillis(time.Now(), box.commitSince.Load()), true
+	}})
 }
 
 func daemonEventOutboxPath() string {
@@ -276,7 +292,7 @@ func cloneEventOutboxDisk(src eventOutboxDisk) eventOutboxDisk {
 // The reserved descriptor is only a bounded recovery attempt, not a durability guarantee.
 func (o *eventOutbox) persistAtomic(disk eventOutboxDisk) error {
 	err := o.persistAtomicOnce(disk)
-	if err != nil && o.fatalErr == nil && (errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE)) {
+	if err != nil && o.FatalError() == nil && (errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE)) {
 		if o.reserve != nil {
 			_ = o.reserve.Close()
 			o.reserve = nil
@@ -287,13 +303,13 @@ func (o *eventOutbox) persistAtomic(disk eventOutboxDisk) error {
 	return err
 }
 func (o *eventOutbox) persistAtomicOnce(disk eventOutboxDisk) error {
-	if o.fatalErr != nil {
-		return o.fatalErr
+	if err := o.FatalError(); err != nil {
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(o.path), 0o700); err != nil {
 		return fmt.Errorf("create daemon event outbox dir: %w", err)
 	}
-	payload, err := json.MarshalIndent(disk, "", "  ")
+	payload, err := json.Marshal(disk)
 	if err != nil {
 		return err
 	}
@@ -335,8 +351,11 @@ func (o *eventOutbox) persistAtomicOnce(disk eventOutboxDisk) error {
 		if verifyErr := verifyEventOutboxTarget(o.path, payload); verifyErr == nil {
 			return nil
 		} else {
-			o.fatalErr = fmt.Errorf("daemon event outbox commit uncertain after rename: sync=%v verify=%w", err, verifyErr)
-			return o.fatalErr
+			fatal := fmt.Errorf("daemon event outbox commit uncertain after rename: sync=%v verify=%w", err, verifyErr)
+			o.mu.Lock()
+			o.fatalErr = fatal
+			o.mu.Unlock()
+			return fatal
 		}
 	}
 	return nil
@@ -598,12 +617,16 @@ func (o *eventOutbox) Enqueue(frame wire.Frame) (wire.Frame, error) {
 // EnqueueBatch commits one state transition, including a drain superseded by now,
 // atomically. A failed write consumes neither identities nor any phase watermark.
 func (o *eventOutbox) EnqueueBatch(frames ...wire.Frame) ([]wire.Frame, error) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.fatalErr != nil {
-		return nil, o.fatalErr
+	return o.enqueueBatch(false, frames...)
+}
+
+func (o *eventOutbox) enqueueBatch(hold bool, frames ...wire.Frame) ([]wire.Frame, error) {
+	o.commitMu.Lock()
+	defer o.commitMu.Unlock()
+	if err := o.FatalError(); err != nil {
+		return nil, err
 	}
-	next := cloneEventOutboxDisk(o.disk)
+	next := cloneEventOutboxDisk(o.diskSnapshot())
 	stored := make([]wire.Frame, 0, len(frames))
 	for _, frame := range frames {
 		frame = secretEgressFrame(frame, secretExitEventOutbox)
@@ -638,11 +661,46 @@ func (o *eventOutbox) EnqueueBatch(frames ...wire.Frame) ([]wire.Frame, error) {
 		next.Entries = append(next.Entries, entry)
 		stored = append(stored, frame)
 	}
-	if err := o.persist(next); err != nil {
+	if err := o.persistCommit(next); err != nil {
 		return nil, err
 	}
+	o.mu.Lock()
+	if hold {
+		if o.unpublished == nil {
+			o.unpublished = make(map[string]struct{})
+		}
+		for _, frame := range stored {
+			o.unpublished[frame.DeliveryID] = struct{}{}
+		}
+	}
 	o.disk = next
+	o.mu.Unlock()
 	return stored, nil
+}
+
+func (o *eventOutbox) publish(frames []wire.Frame) {
+	o.mu.Lock()
+	for _, frame := range frames {
+		delete(o.unpublished, frame.DeliveryID)
+	}
+	o.mu.Unlock()
+}
+
+// diskSnapshot is immutable for readers. A commit clones it before making changes.
+func (o *eventOutbox) diskSnapshot() eventOutboxDisk {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.disk
+}
+
+func (o *eventOutbox) persistCommit(next eventOutboxDisk) error {
+	started := time.Now()
+	o.commitSince.Store(started.UnixNano())
+	defer func() {
+		o.lastCommitMs.Store(time.Since(started).Milliseconds())
+		o.commitSince.Store(0)
+	}()
+	return o.persist(next)
 }
 
 func (e eventOutboxEntry) streamKey() string {
@@ -681,7 +739,7 @@ func (o *eventOutbox) RestartPendingSnapshot() wire.DaemonRestartOutbox {
 func (o *eventOutbox) nextEligible(epoch uint64, allowRestart bool, allowUsage ...bool) (wire.Frame, bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if epoch == 0 || len(o.disk.Entries) == 0 {
+	if epoch == 0 || o.fatalErr != nil || len(o.disk.Entries) == 0 {
 		return wire.Frame{}, false
 	}
 	inFlight := 0
@@ -710,6 +768,9 @@ func (o *eventOutbox) nextEligible(epoch uint64, allowRestart bool, allowUsage .
 			continue
 		}
 		id := entry.Frame.DeliveryID
+		if _, held := o.unpublished[id]; held {
+			continue
+		}
 		sent := o.sentEpoch[id] == epoch
 		if !sent && inFlight < eventOutboxMaxInFlight ||
 			sent && entry.Frame.Type == wire.TypeDaemonRestartResult && time.Since(o.restartSentAt[id]) >= time.Second {
@@ -759,14 +820,15 @@ func (o *eventOutbox) Ack(deliveryID string) error {
 	if deliveryID == "" {
 		return nil
 	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.fatalErr != nil {
-		return o.fatalErr
+	o.commitMu.Lock()
+	defer o.commitMu.Unlock()
+	if err := o.FatalError(); err != nil {
+		return err
 	}
-	for index, entry := range o.disk.Entries {
+	current := o.diskSnapshot()
+	for index, entry := range current.Entries {
 		if entry.Frame.DeliveryID == deliveryID {
-			next := cloneEventOutboxDisk(o.disk)
+			next := cloneEventOutboxDisk(current)
 			next.Entries = slices.Delete(next.Entries, index, index+1)
 			return o.persistOutboxConsumption(next, []eventOutboxEntry{entry})
 		}
@@ -827,13 +889,14 @@ func (o *eventOutbox) MarkStartCommitted(deliveryID string) error {
 	if deliveryID == "" {
 		return errors.New("cannot commit an empty session start delivery id")
 	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.fatalErr != nil {
-		return o.fatalErr
+	o.commitMu.Lock()
+	defer o.commitMu.Unlock()
+	if err := o.FatalError(); err != nil {
+		return err
 	}
+	current := o.diskSnapshot()
 	index := -1
-	for i, entry := range o.disk.Entries {
+	for i, entry := range current.Entries {
 		if entry.Frame.DeliveryID == deliveryID {
 			index = i
 			break
@@ -842,18 +905,20 @@ func (o *eventOutbox) MarkStartCommitted(deliveryID string) error {
 	if index < 0 {
 		return nil // ACK deletion already committed; idempotent success.
 	}
-	if o.disk.Entries[index].Frame.Type != wire.TypeSessionStarted {
+	if current.Entries[index].Frame.Type != wire.TypeSessionStarted {
 		return errors.New("cannot child-commit a non-start event")
 	}
-	if o.disk.Entries[index].StartCommitted {
+	if current.Entries[index].StartCommitted {
 		return nil
 	}
-	next := cloneEventOutboxDisk(o.disk)
+	next := cloneEventOutboxDisk(current)
 	next.Entries[index].StartCommitted = true
-	if err := o.persist(next); err != nil {
+	if err := o.persistCommit(next); err != nil {
 		return err
 	}
+	o.mu.Lock()
 	o.disk = next
+	o.mu.Unlock()
 	return nil
 }
 
@@ -870,11 +935,13 @@ func (o *eventOutbox) Retire(reason error) {
 	if reason == nil {
 		reason = errors.New("daemon event outbox retired")
 	}
-	o.mu.Lock()
+	o.commitMu.Lock()
+	defer o.commitMu.Unlock()
 	if o.reserve != nil {
 		_ = o.reserve.Close()
 		o.reserve = nil
 	}
+	o.mu.Lock()
 	if o.fatalErr == nil {
 		o.fatalErr = reason
 	}

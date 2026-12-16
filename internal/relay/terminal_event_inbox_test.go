@@ -314,8 +314,8 @@ func TestReliableIngressQueueFullKeepsConnection(t *testing.T) {
 	if warnings() == 0 {
 		t.Fatal("socket reader never hit the full reliable queue")
 	}
-	// With no further bytes to read, the next read needs a renewed deadline.
-	time.Sleep(pongWait + 50*time.Millisecond)
+	// A pause shorter than the ingress budget preserves the connection.
+	time.Sleep(pongWait / 2)
 	<-app.terminalInboxIngress
 
 	receive := func(from, to int) {
@@ -333,6 +333,19 @@ func TestReliableIngressQueueFullKeepsConnection(t *testing.T) {
 	receive(7, 40)
 	if warnings() != 1 || !app.hub.DaemonOnline(machine) {
 		t.Fatalf("want one queue warning and an active daemon, warnings=%d online=%v", warnings(), app.hub.DaemonOnline(machine))
+	}
+
+	app.terminalInboxIngress <- struct{}{}
+	defer func() { <-app.terminalInboxIngress }()
+	send(41, 46)
+	stalled := func() int {
+		return logs.FilterMessage("relay: 可靠事件入站暂停过久，断开重连").Len()
+	}
+	for deadline := time.Now().Add(2 * pongWait); stalled() == 0 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	if stalled() != 1 {
+		t.Fatal("reliable ingress did not disconnect after the pause budget")
 	}
 }
 

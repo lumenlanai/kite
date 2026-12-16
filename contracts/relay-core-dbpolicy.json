@@ -3485,7 +3485,7 @@
     "Freshness": "",
     "MaxStale": 0,
     "Reason": "statemachine",
-    "Note": "不缓存(状态机)；正常；保留",
+    "Note": "不缓存（状态机）；等待原因按整份状态异步写入",
     "Home": "sb",
     "CrossCut": [
       {

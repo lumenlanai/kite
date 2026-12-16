@@ -247,10 +247,10 @@ func (e *upgradeExecutor) run(cmd wire.DaemonUpgrade) upgradeOutcome {
 			return outcomeFailed
 		case errors.Is(err, updatedownload.ErrDailyLimit):
 			log.Info("自更新：今日下载次数已用完", zap.Error(err))
-			e.auditf("warn", "download-retry-wait", downloadReasonDailyLimit)
+			e.reportDownloadWait(base, asset, downloadReasonDailyLimit)
 		default:
 			log.Info("自更新：等待下次下载机会", zap.Error(err))
-			e.auditf("warn", "download-retry-wait", downloadReasonUnfinished)
+			e.reportDownloadWait(base, asset, downloadReasonUnfinished)
 		}
 		return outcomeDownloadRetry
 	}
@@ -287,7 +287,7 @@ func (e *upgradeExecutor) run(cmd wire.DaemonUpgrade) upgradeOutcome {
 		}
 		log.Error("自更新：取签名清单失败", zap.Error(err))
 		e.auditf("warn", "manifest-fetch-failed", err.Error())
-		e.auditf("warn", "download-retry-wait", downloadReasonUnfinished)
+		e.reportDownloadWait(base, asset, downloadReasonUnfinished)
 		return outcomeDownloadRetry
 	}
 	sig, err := e.download(base+"/manifest.json.sig", 1<<16)
@@ -298,7 +298,7 @@ func (e *upgradeExecutor) run(cmd wire.DaemonUpgrade) upgradeOutcome {
 		}
 		log.Error("自更新：取清单签名失败", zap.Error(err))
 		e.auditf("warn", "sig-fetch-failed", err.Error())
-		e.auditf("warn", "download-retry-wait", downloadReasonUnfinished)
+		e.reportDownloadWait(base, asset, downloadReasonUnfinished)
 		return outcomeDownloadRetry
 	}
 	if err := e.verifyManifestSignature(manifestRaw, sig); err != nil {
@@ -428,6 +428,14 @@ func (e *upgradeExecutor) run(cmd wire.DaemonUpgrade) upgradeOutcome {
 	}
 	e.exit()
 	return outcomeApplied // 生产走 os.Exit 不返回；仅注入 exit 的单测可见
+}
+
+func (e *upgradeExecutor) reportDownloadWait(base, asset, reason string) {
+	next, err := updatedownload.NextRetry(filepath.Dir(e.installPath), base+"/"+asset, e.now())
+	if err == nil && !next.IsZero() {
+		reason += " " + next.UTC().Format(time.RFC3339Nano)
+	}
+	e.auditf(wire.UpgradeLevelWaiting, "download-retry-wait", reason)
 }
 
 func (e *upgradeExecutor) auditf(level, event, detail string) {

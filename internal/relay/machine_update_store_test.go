@@ -53,16 +53,6 @@ func (r *memoryMachineUpdateRunRepo) Load(account, machine, id string) (machineU
 	}
 	return result, found, nil
 }
-func (r *memoryMachineUpdateRunRepo) HasUnresolved(machine string) (bool, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, run := range r.rows {
-		if run.MachineID == machine && (run.Outcome == "dispatched" || run.Outcome == "unknown") {
-			return true, nil
-		}
-	}
-	return false, nil
-}
 func (r *memoryMachineUpdateRunRepo) MarkUnknown(id, reason string, receipt json.RawMessage) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -43,7 +43,7 @@ func TestUsageLedgerFlushFitsWhenEveryWindowIsAlreadyEmpty(t *testing.T) {
 		t.Fatalf("夹具没撑过上限（%d 字节），测不到这一维", len(raw))
 	}
 
-	if err := u.flushLocked(now, true); err != nil {
+	if err := u.flush(now, true); err != nil {
 		t.Fatalf("账本落盘失败：%v", err)
 	}
 	if len(written) == 0 || len(written) > usageLedgerMaxBytes {

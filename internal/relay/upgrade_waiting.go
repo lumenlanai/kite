@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"github.com/lumenlanai/kite/internal/updatepolicy"
 	"github.com/lumenlanai/kite/kit/jsonx"
 	"github.com/lumenlanai/kite/notify"
+	"github.com/lumenlanai/kite/wire"
 )
 
 // upgrade_waiting.go —— 升级饥饿：一直有会话在跑的机器按「空下来再更新」可能永远等不到空窗
@@ -53,29 +55,50 @@ func validUpgradeWaitingState(state string) bool {
 // 只在这台机器追上目标版本时清掉。离线、此刻没会话在跑、版本未知都不改记录——没会话在跑时 relay 会按排空规则
 // 给它更新，更新上了自然清掉；没更新上，那段日子也还算在等。
 type upgradeWaitingTracker struct {
-	mu       sync.Mutex
-	db       *sql.DB
-	rows     map[string]upgradeWaitRecord // machineID → 记录
-	lastRuns map[string]MachineUpdateRunSummary
+	mu             sync.Mutex
+	db             *sql.DB
+	rows           map[string]upgradeWaitRecord // machineID → 记录
+	lastRuns       map[string]MachineUpdateRunSummary
+	reasonMu       sync.Mutex
+	reasonWriteMu  sync.Mutex
+	reasonWake     chan struct{}
+	reasons        map[string]*updateWaitReasons
+	pendingReasons map[string]*updateWaitReasons
 }
 
 func (u *upgradeWaitingTracker) load(ctx context.Context) error {
 	if u.db == nil {
 		return nil
 	}
-	rows, err := u.db.QueryContext(ctx, `SELECT machine_id, since, notified_target, notified_at, state, state_since, scheduled_by, scheduled_until, schedule_run_id FROM machine_upgrade_waiting`)
+	rows, err := u.db.QueryContext(ctx, `SELECT machine_id, since, notified_target, notified_at, state, state_since, scheduled_by, scheduled_until, schedule_run_id, wait_reasons, last_wait_reasons FROM machine_upgrade_waiting`)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	loaded := map[string]upgradeWaitRecord{}
+	reasons := map[string]*updateWaitReasons{}
 	for rows.Next() {
 		var id, target string
 		var since time.Time
 		var notified, stateSince, scheduledUntil sql.NullTime
 		var state, scheduledBy, runID string
-		if err := rows.Scan(&id, &since, &target, &notified, &state, &stateSince, &scheduledBy, &scheduledUntil, &runID); err != nil {
+		var currentReasons, lastReasons []byte
+		if err := rows.Scan(&id, &since, &target, &notified, &state, &stateSince, &scheduledBy, &scheduledUntil, &runID, &currentReasons, &lastReasons); err != nil {
 			return err
+		}
+		if len(currentReasons) > 0 || len(lastReasons) > 0 {
+			loaded := &updateWaitReasons{}
+			if len(currentReasons) > 0 {
+				if err := json.Unmarshal(currentReasons, &loaded.current); err != nil {
+					return fmt.Errorf("machine %s wait reasons: %w", id, err)
+				}
+			}
+			if len(lastReasons) > 0 {
+				if err := json.Unmarshal(lastReasons, &loaded.last); err != nil {
+					return fmt.Errorf("machine %s last wait reasons: %w", id, err)
+				}
+			}
+			reasons[id] = loaded
 		}
 		if !validUpgradeWaitingState(state) {
 			return fmt.Errorf("invalid machine update state %q for %s", state, id)
@@ -88,11 +111,56 @@ func (u *upgradeWaitingTracker) load(ctx context.Context) error {
 	u.mu.Lock()
 	u.rows = loaded
 	u.mu.Unlock()
+	u.reasonMu.Lock()
+	u.reasons = reasons
+	u.reasonMu.Unlock()
+	return nil
+}
+
+func (u *upgradeWaitingTracker) storeUpdateWaitReasons(ctx context.Context, machineID string, now time.Time) error {
+	u.reasonWriteMu.Lock()
+	defer u.reasonWriteMu.Unlock()
+	u.reasonMu.Lock()
+	state := u.pendingReasons[machineID]
+	u.reasonMu.Unlock()
+	if state == nil {
+		return nil
+	}
+	reasons := state.current
+	if reasons == nil {
+		reasons = []wire.UpdateWaitReason{}
+	}
+	current, err := json.Marshal(reasons)
+	if err != nil {
+		return err
+	}
+	last, err := json.Marshal(state.last)
+	if err != nil {
+		return err
+	}
+	write, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, err = u.db.ExecContext(write, `INSERT INTO machine_upgrade_waiting
+		(machine_id,since,updated_at,wait_reasons,last_wait_reasons) VALUES (?,?,?,?,?)
+		ON DUPLICATE KEY UPDATE wait_reasons=?,last_wait_reasons=?`,
+		machineID, now.UTC(), now.UTC(), string(current), string(last), string(current), string(last))
+	if err != nil {
+		return err
+	}
+	u.reasonMu.Lock()
+	if u.pendingReasons[machineID] == state {
+		delete(u.pendingReasons, machineID)
+	}
+	u.reasonMu.Unlock()
 	return nil
 }
 
 // observe 记一次观察：waiting=有更新在等、在线、有会话在跑；current=在线且已是目标版本。返回等待起点。
 func (u *upgradeWaitingTracker) observe(ctx context.Context, machineID string, waiting, current bool, now time.Time) (time.Time, bool, error) {
+	if current {
+		u.reasonWriteMu.Lock()
+		defer u.reasonWriteMu.Unlock()
+	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.rows == nil {
@@ -101,7 +169,10 @@ func (u *upgradeWaitingTracker) observe(ctx context.Context, machineID string, w
 	rec, ok := u.rows[machineID]
 	switch {
 	case current:
-		if !ok {
+		u.reasonMu.Lock()
+		_, hasReasons := u.reasons[machineID]
+		u.reasonMu.Unlock()
+		if !ok && !hasReasons {
 			return time.Time{}, false, nil
 		}
 		if u.db != nil {
@@ -109,6 +180,10 @@ func (u *upgradeWaitingTracker) observe(ctx context.Context, machineID string, w
 				return time.Time{}, false, err
 			}
 		}
+		u.reasonMu.Lock()
+		delete(u.reasons, machineID)
+		delete(u.pendingReasons, machineID)
+		u.reasonMu.Unlock()
 		delete(u.rows, machineID)
 		return time.Time{}, false, nil
 	case waiting && !ok:
@@ -180,7 +255,7 @@ func (a *App) upgradeCurrent(m *Machine) bool {
 	}
 	target := a.manualTargetFor(m.ID)
 	if target == "" {
-		return true
+		return false
 	}
 	need, err := machineNeedsUpgrade(m, target)
 	return err == nil && !need
@@ -245,4 +320,7 @@ func (a *App) checkUpgradeWaiting(ctx context.Context, now time.Time) {
 	}
 }
 
-func (a *App) runUpgradeWaiting(ctx context.Context) { a.startSBJob(ctx, "sb.machine.upgrade", nil) }
+func (a *App) runUpgradeWaiting(ctx context.Context) {
+	go a.writeUpdateWaitReasons(ctx)
+	a.startSBJob(ctx, "sb.machine.upgrade", nil)
+}

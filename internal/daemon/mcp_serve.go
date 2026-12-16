@@ -353,8 +353,13 @@ func serveMCPConn(ctx context.Context, conn net.Conn, srv *mcpServer) {
 					verified.liveConns.Add(1)
 					defer verified.liveConns.Add(-1)
 					removeServiceEmitter = srv.mcpServices.addEmitter(hello.sessionID, func() {
-						daemonext.NotifyToolsChanged(daemonext.WithToolsChangedNotifier(connCtx, emit))
+						if verified.toolsListedAt.Load() != 0 {
+							daemonext.NotifyToolsChanged(daemonext.WithToolsChangedNotifier(connCtx, emit))
+						}
 					})
+					if profile == "" && verified.localActionRole() == "" {
+						srv.prefetchRemoteCatalog(hello.sessionID)
+					}
 					srv.log.Debug("MCP 连接已绑定会话", zap.String("session", hello.sessionID))
 				}
 				msgBase = withMCPIdentity(withMCPToolProfile(withMCPSessionID(msgBase, hello.sessionID), profile), boundIdent)

@@ -108,6 +108,18 @@ func (s *mcpServiceState) emit(session string) {
 	}
 }
 
+func (s *mcpServiceState) emitAll() {
+	s.mu.Lock()
+	sessions := make([]string, 0, len(s.emitters))
+	for id := range s.emitters {
+		sessions = append(sessions, id)
+	}
+	s.mu.Unlock()
+	for _, id := range sessions {
+		s.emit(id)
+	}
+}
+
 func (s *mcpServer) mcpServicesFor(ctx context.Context) (wire.MCPServicesList, bool) {
 	id := mcpSessionIDFrom(ctx)
 	profile := mcpToolProfileFrom(ctx)
@@ -122,7 +134,15 @@ func (s *mcpServer) mcpServicesFor(ctx context.Context) (wire.MCPServicesList, b
 	if found && time.Now().Before(cached.expires) {
 		return cached.list, true
 	}
-	readCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	if ctx.Value(remoteCatalogListKey{}) != nil {
+		return wire.MCPServicesList{}, false
+	}
+	return s.fetchMCPServices(ctx, id, version)
+}
+
+func (s *mcpServer) fetchMCPServices(ctx context.Context, id string, version uint64) (wire.MCPServicesList, bool) {
+	state := s.mcpServices
+	readCtx, cancel := context.WithTimeout(ctx, remoteCatalogReadTimeout)
 	defer cancel()
 	response, err := s.del.ActionCall(readCtx, id, wire.MethodMCPServicesList, nil)
 	var list wire.MCPServicesList
@@ -131,18 +151,19 @@ func (s *mcpServer) mcpServicesFor(ctx context.Context) (wire.MCPServicesList, b
 	}
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	if state.version == version {
-		if state.cache == nil {
-			state.cache = make(map[string]mcpCachedServices)
-		}
-		now := time.Now()
-		for sid, entry := range state.cache {
-			if !now.Before(entry.expires) {
-				delete(state.cache, sid)
-			}
-		}
-		state.cache[id] = mcpCachedServices{list: list, expires: now.Add(time.Minute)}
+	if state.version != version || !s.mcpServicesOffered() {
+		return wire.MCPServicesList{}, false
 	}
+	if state.cache == nil {
+		state.cache = make(map[string]mcpCachedServices)
+	}
+	now := time.Now()
+	for sid, entry := range state.cache {
+		if !now.Before(entry.expires) {
+			delete(state.cache, sid)
+		}
+	}
+	state.cache[id] = mcpCachedServices{list: list, expires: now.Add(time.Minute)}
 	return list, true
 }
 

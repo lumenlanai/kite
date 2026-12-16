@@ -57,6 +57,7 @@ type upgradeExpect struct {
 }
 
 type machineUpgradeResult struct {
+	NextAt  time.Time
 	RunID   string
 	Unknown bool
 	Code    int // 非 0 = 失败，按状态码与文案回
@@ -80,17 +81,6 @@ func (a *App) startMachineUpgradeTracked(actor, id string, resume bool, origin a
 	// Serialize both legacy and confirmed dispatch against automatic and scheduled sends.
 	unlock := a.lockMachineLifecycle(id)
 	defer unlock()
-	if tokenHash == "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		unresolved, err := a.hasUnresolvedMachineUpdate(ctx, id)
-		cancel()
-		if err != nil {
-			return machineUpgradeResult{Code: http.StatusServiceUnavailable, Err: "request_unavailable"}
-		}
-		if unresolved {
-			return machineUpgradeResult{Code: http.StatusConflict, Err: "update_requires_new_preview"}
-		}
-	}
 	target := a.manualTargetFor(id)
 	if target == "" {
 		return machineUpgradeResult{Code: http.StatusConflict, Err: "服务端未配置接入程序目标版本，无法立即升级"}
@@ -106,7 +96,7 @@ func (a *App) startMachineUpgradeTracked(actor, id string, resume bool, origin a
 		if tokenHash != "" {
 			return machineUpgradeResult{Changed: true}
 		}
-		return machineUpgradeResult{Code: http.StatusConflict, Err: "update_requires_new_preview"}
+		return machineUpgradeResult{Code: http.StatusConflict, Err: "preview_stale"}
 	}
 	if expect != nil {
 		running := nonNilStrings(activity.ids)
@@ -117,6 +107,22 @@ func (a *App) startMachineUpgradeTracked(actor, id string, resume bool, origin a
 	}
 	if !a.hasMachineUpdatePersistence() {
 		return machineUpgradeResult{Code: http.StatusServiceUnavailable, Err: "request_unavailable"}
+	}
+	conn, _ := a.hub.DaemonConn(id)
+	now := a.sessions.now()
+	if tokenHash != "" {
+		a.upgradeScheduler.clearFailureBackoff(id)
+	}
+	if reason, source := a.upgradeSendWaitReason(id, target, now, true); reason.Code != "" {
+		a.logUpgradeBlocked(id, reason, source)
+		switch reason.Code {
+		case "update_in_progress":
+			return machineUpgradeResult{Code: http.StatusConflict, Err: "update_in_progress"}
+		case "backoff":
+			return machineUpgradeResult{Code: http.StatusConflict, Err: "backoff", NextAt: reason.NextAt}
+		default:
+			return machineUpgradeResult{Code: http.StatusConflict, Err: "no_update_pending"}
+		}
 	}
 	// 决定执行：关停名单先落库，再发升级帧。同一台电脑、同一个目标同时只允许一份名单。
 	if active, ok := a.activeUpgradeShutdownList(id); ok && active != upgradeShutdownListKey(id, target) {
@@ -154,7 +160,7 @@ func (a *App) startMachineUpgradeTracked(actor, id string, resume bool, origin a
 	}
 	// 在线才下发；离线机 SendToDaemon 返 false → 明确告知，不假装已触发。
 	// 名单留着：兜底扫描会在电脑上线后继续这次关停 / 升级。
-	if !a.hub.SendToDaemon(id, f) {
+	if !a.enqueueMachineUpgradeLocked(id, f, target, conn, now) {
 		if runID != "" {
 			receipt, _ := json.Marshal(map[string]any{"status": "result_unknown", "runId": runID, "target": target})
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -419,7 +425,7 @@ func machineUpdateHTTPError(c *gin.Context, err error) {
 		status = http.StatusNotFound
 	case "not_owner", "machine_scope_denied", "demo_denied":
 		status = http.StatusForbidden
-	case "machine_offline", "no_update_pending", "preview_stale", "nothing_scheduled", "update_in_progress":
+	case "machine_offline", "no_update_pending", "preview_stale", "nothing_scheduled", "update_in_progress", "backoff":
 		status = http.StatusConflict
 	}
 	c.JSON(status, gin.H{"error": code})
