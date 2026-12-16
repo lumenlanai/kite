@@ -15,14 +15,23 @@ type mysqlConvStore struct{ db *sql.DB }
 func init() {
 	for _, table := range []string{"conv_streams", "conv_items", "conv_hides", "conv_blobs", "conv_paths", "conv_archive_parts"} {
 		retention := "随会话删除"
+		var refs []dbpolicy.CrossRef
 		if table == "conv_items" {
 			retention = "归档后保留 7 天，或随会话删除"
 		}
 		if table == "conv_archive_parts" || table == "conv_blobs" {
 			retention = "就绪对象随会话清理，未完成写入的租约为 1 小时"
 		}
-		dbpolicy.Register(dbpolicy.Table{Name: table, Class: dbpolicy.Direct, Home: "conv", Reason: dbpolicy.Journal,
-			Note: "对话流式入库与归档", Retention: retention})
+		if table == "conv_streams" || table == "conv_archive_parts" || table == "conv_blobs" {
+			refs = append(refs, dbpolicy.CrossRef{File: "storage_files_archive_batch.go", Kind: dbpolicy.CrossRead, Note: "归档清理预览只读枚举对话对象"})
+		}
+		if table == "conv_streams" {
+			refs = append(refs,
+				dbpolicy.CrossRef{File: "storage_files_worker.go", Kind: dbpolicy.CrossPurge, Note: "归档清理按流、归档行顺序加锁"},
+				dbpolicy.CrossRef{File: "storage_archive_shared_keys.go", Kind: dbpolicy.CrossPurge, Note: "归档清理校验对话对象是否仍有引用"})
+		}
+		dbpolicy.Register(dbpolicy.Table{Name: table, Class: dbpolicy.Direct, Home: "cl", Reason: dbpolicy.Journal,
+			Note: "对话流式入库与归档", Retention: retention, CrossCut: refs})
 	}
 }
 

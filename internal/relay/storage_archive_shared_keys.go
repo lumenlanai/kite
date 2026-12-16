@@ -45,8 +45,8 @@ func (p *trashStore) purgeArchiveItemTx(ctx context.Context, tx *sql.Tx, owner, 
 	}
 	purgeStream := stream.ID != "" && !sharedSession
 	if stream.ID != "" {
-		var running bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND ended_at IS NULL)`, stream.ID).Scan(&running); err != nil {
+		running, err := convArchiveSessionRunning(ctx, tx, stream.ID)
+		if err != nil {
 			return err
 		}
 		purgeStream = purgeStream && !running

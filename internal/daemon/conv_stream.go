@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"sync"
@@ -64,7 +63,6 @@ type convStream struct {
 	firstSentAt    atomic.Int64
 	retryAt        time.Time
 	retries        int
-	gen            int
 	nextBatch      int64
 	endValue       *wire.ConvIngestEnd
 	force          bool
@@ -73,16 +71,8 @@ type convStream struct {
 	parent         string
 	parentWarned   bool
 	hideFromSrc    *wire.ConvSrc
-	health         atomic.Pointer[convUploadHealth]
 	bodyRejected   atomic.Int64
 	lastReject     atomic.Pointer[convUploadReject]
-}
-
-type convUploadHealth struct {
-	BlockedOn       string
-	NextRetry       time.Time
-	BodyQueueBytes  int64
-	ProjectionItems int64
 }
 
 type convUploadReject struct {
@@ -100,87 +90,12 @@ func (s *convStream) noteReject(code string, body bool) {
 
 func (s *convStream) logReject(code string) {
 	if s.link != nil && s.link.log != nil {
-		s.link.log.Warn("对话上传被拒", zap.String("session", s.session), zap.String("code", code))
+		fields := []zap.Field{zap.String("session", s.session), zap.String("code", code), zap.Int64("bodyRejected", s.bodyRejected.Load())}
+		if last := s.lastReject.Load(); last != nil && last.Code == code {
+			fields = append(fields, zap.Duration("rejectedAgo", time.Since(last.At)))
+		}
+		s.link.log.Warn("对话上传被拒", fields...)
 	}
-}
-
-func (s *convStream) recordHealth() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	blocked := ""
-	switch {
-	case s.mode == convStreamOpening:
-		blocked = "open"
-	case s.inflight != nil:
-		blocked = "ack"
-	case s.bodyRetryAt.After(time.Now()):
-		blocked = "blob_retry"
-	case len(s.bodyQueue) > 0:
-		blocked = "blob"
-	case s.parent != "":
-		blocked = "parent"
-	}
-	s.health.Store(&convUploadHealth{BlockedOn: blocked, NextRetry: s.retryAt, BodyQueueBytes: s.bodyBytes,
-		ProjectionItems: s.proj.IngestItemCount()})
-}
-
-type convUploadSignal struct{ link *RelayLink }
-
-func (s convUploadSignal) Name() string { return "conv" }
-
-func (s convUploadSignal) Sample() (int64, bool) {
-	if s.link == nil {
-		return 0, false
-	}
-	now := time.Now()
-	var age int64
-	s.link.convStreams.Range(func(_, value any) bool {
-		if first := value.(*convStream).firstSentAt.Load(); first != 0 {
-			age = max(age, now.Sub(time.Unix(0, first)).Milliseconds())
-		}
-		return true
-	})
-	return age, true
-}
-
-func (l *RelayLink) convDiagnostic() map[string]any {
-	now := time.Now()
-	var streams int
-	var age, next, bytes, rejected, items int64
-	var last *convUploadReject
-	blocked := ""
-	l.convStreams.Range(func(_, value any) bool {
-		s := value.(*convStream)
-		streams++
-		rejected += s.bodyRejected.Load()
-		if r := s.lastReject.Load(); r != nil && (last == nil || r.At.After(last.At)) {
-			last = r
-		}
-		h := s.health.Load()
-		if h == nil {
-			return true
-		}
-		bytes += h.BodyQueueBytes
-		items = max(items, h.ProjectionItems)
-		if wait := h.NextRetry.Sub(now).Milliseconds(); wait > 0 && (next == 0 || wait < next) {
-			next = wait
-		}
-		if first := s.firstSentAt.Load(); first != 0 {
-			if ageMs := now.Sub(time.Unix(0, first)).Milliseconds(); ageMs >= age {
-				age, blocked = ageMs, h.BlockedOn
-			}
-		} else if blocked == "" {
-			blocked = h.BlockedOn
-		}
-		return true
-	})
-	var rejection any
-	if last != nil {
-		rejection = map[string]any{"code": last.Code, "atAgoMs": now.Sub(last.At).Milliseconds()}
-	}
-	return map[string]any{"streams": streams, "inflightAgeMsMax": age, "blockedOn": blocked,
-		"nextRetryInMs": next, "bodyQueueBytes": bytes, "bodyRejected": rejected,
-		"lastReject": rejection, "projectionItemsMax": items}
 }
 
 func (l *RelayLink) newConvStream(session, vendor, version, title, workspace string) *convStream {
@@ -338,7 +253,7 @@ func (s *convStream) restoreResync(state *wire.ConvStreamState) {
 
 func (s *convStream) finishResync(state wire.ConvStreamState) {
 	s.mu.Lock()
-	s.gen, s.ackThrough = state.Gen, state.Through
+	s.ackThrough = state.Through
 	clear(s.pending)
 	s.mode, s.initial = convStreamStreaming, false
 	s.first = time.Now()
@@ -380,7 +295,6 @@ func (s *convStream) run() {
 		if !s.flush(time.Now()) {
 			return
 		}
-		s.recordHealth()
 	}
 }
 
@@ -739,7 +653,7 @@ func (s *convStream) onState(state wire.ConvStreamState) {
 			s.pending[seq] = struct{}{}
 		}
 	}
-	s.gen, s.ackThrough = state.Gen, state.Through
+	s.ackThrough = state.Through
 	s.mode, s.initial = convStreamStreaming, false
 	s.force = true
 	s.sentAt, s.retryAt = time.Time{}, time.Time{}
@@ -761,9 +675,6 @@ func (s *convStream) onAck(ack wire.ConvIngestAck) {
 	switch ack.Result {
 	case "ok":
 		s.ackThrough = max(s.ackThrough, ack.Through)
-		if s.inflight.Rebuild != nil {
-			s.gen = s.inflight.Rebuild.NewGen
-		}
 		if s.inflight.End != nil {
 			s.mode = convStreamClosed
 		}
@@ -970,32 +881,27 @@ func (l *RelayLink) finishOrphanConvs() {
 	defer workers.Wait()
 	defer close(work)
 	for _, record := range l.sup.state.loadAll() {
-		if !record.Ended || record.ResumeKey == "" {
+		if !record.Ended || record.ResumeKey == "" || !isArchivableFileVendor(record.Vendor) {
 			continue
 		}
-		switch wire.VendorOf(record.Vendor) {
-		case convproj.VendorClaude, convproj.VendorCodex:
-			select {
-			case <-l.sup.ctx.Done():
-				return
-			case work <- record:
-			}
+		select {
+		case <-l.sup.ctx.Done():
+			return
+		case work <- record:
 		}
 	}
 }
 
 func (l *RelayLink) finishOrphanConv(record persistedSession) {
 	vendor := wire.VendorOf(record.Vendor)
-	var paths []string
-	switch vendor {
-	case convproj.VendorClaude:
-		if path, err := locateClaudeTranscript(record.Workspace, record.ResumeKey); err == nil {
-			paths = []string{path}
-		}
-	case convproj.VendorCodex:
-		if path := codexRolloutPathForNativeID(record.ResumeKey, record.Workspace); path != "" {
-			paths = codexRolloutChain(path, record.Workspace, true)
-		}
+	row := agentRows[vendor]
+	path, err := row.archive.locate(record.Workspace, record.ResumeKey)
+	if err != nil || path == "" {
+		return
+	}
+	paths := []string{path}
+	if row.archive.rolloutScan {
+		paths = codexRolloutChain(path, record.Workspace, true)
 	}
 	if len(paths) == 0 {
 		return
@@ -1051,10 +957,7 @@ func (l *RelayLink) finishOrphanConv(record persistedSession) {
 		}
 	}
 	native.convSource(tail.path)
-	limits := claudeTailLimits
-	if vendor == convproj.VendorCodex {
-		limits = codexTailLimits
-	}
+	limits := row.conv.subtaskTail.limits
 	for ctx.Err() == nil {
 		chunk, ok, rewound := tail.readChunk(limits)
 		if !ok || rewound {

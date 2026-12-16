@@ -2492,6 +2492,12 @@ func deleteSessionTx(ctx context.Context, tx *sql.Tx, id string) error {
 	return err
 }
 
+func convArchiveSessionRunning(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
+	var running bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND ended_at IS NULL)`, id).Scan(&running)
+	return running, err
+}
+
 func (r *mysqlSessionRepo) ArchiveSession(id string, at time.Time) error {
 	ctx, cancel := r.queryCtx()
 	defer cancel()

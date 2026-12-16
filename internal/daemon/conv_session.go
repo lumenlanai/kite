@@ -39,7 +39,7 @@ func (s *ptySession) configureConv(vendor string, versions ...string) {
 		return
 	}
 	s.convPairing = convproj.NewPairing()
-	if s.sup != nil && s.sup.convLink != nil && (s.convVendor == convproj.VendorClaude || s.convVendor == convproj.VendorCodex) {
+	if s.sup != nil && s.sup.convLink != nil && isArchivableFileVendor(s.convVendor) {
 		s.convStream = s.sup.convLink.newConvStream(s.sessionID, s.convVendor, version, "", s.workspace)
 	}
 	options := convproj.Options{
@@ -230,12 +230,11 @@ func (s *ptySession) queueConvLine(line []byte, start, end int64) {
 	s.convFeedMu.Lock()
 	native := convproj.Line{Data: append([]byte(nil), line...), Off: start, End: end}
 	if s.convStream != nil {
-		switch s.convVendor {
-		case convproj.VendorCodex:
+		if agentRows[s.convVendor].conv.subtaskTail.ordinal {
 			if ord, ok := rolloutOrdinal(line); ok {
 				native.Ordinal, native.Anchor = ord, strconv.FormatInt(ord, 10)
 			}
-		case convproj.VendorClaude:
+		} else {
 			var head struct {
 				UUID string `json:"uuid"`
 			}
@@ -432,7 +431,7 @@ func convAnchorMatches(path, vendor string, cursor wire.ConvCursor) (bool, error
 			}
 			return false, err
 		}
-		if vendor == convproj.VendorCodex {
+		if agentRows[vendor].conv.subtaskTail.ordinal {
 			ordinal, ok := rolloutOrdinal(line)
 			return ok && strconv.FormatInt(ordinal, 10) == cursor.Anchor, nil
 		}

@@ -192,7 +192,9 @@ func (a *App) storeConvBlob(ctx context.Context, prior convStoredStream, id stri
 		}
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		_ = a.archiveStore.Delete(cleanup, key)
+		if err := a.archiveStore.Delete(cleanup, key); err != nil {
+			return err
+		}
 		return errConvBlobWriting
 	}
 	return nil

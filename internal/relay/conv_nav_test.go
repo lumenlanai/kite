@@ -25,7 +25,7 @@ func TestReadConversationStoredMatchesPage(t *testing.T) {
 	if !stored || code != "" || len(page.Items) != 4 {
 		t.Fatalf("stored page: stored=%t, code=%q, items=%d", stored, code, len(page.Items))
 	}
-	result, err := a.sessionToolRead(t.Context(), "userA", mcptools.ReadConversation, json.RawMessage(`{"sessionId":"s-waits","beforeSeq":11,"limit":4}`))
+	result, err := a.sessionToolRead(t.Context(), "userA", sessiontools.ReadConversation, json.RawMessage(`{"sessionId":"s-waits","beforeSeq":11,"limit":4}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func TestReadConversationStoredMatchesPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.sessionToolRead(t.Context(), "userA", mcptools.ReadConversation, args); err == nil || err.Error() != "invalid_arguments" {
+	if _, err := a.sessionToolRead(t.Context(), "userA", sessiontools.ReadConversation, args); err == nil || err.Error() != "invalid_arguments" {
 		t.Fatalf("bodyRef and beforeSeq must be exclusive: %v", err)
 	}
 }

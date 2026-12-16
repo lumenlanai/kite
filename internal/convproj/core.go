@@ -770,12 +770,6 @@ type IngestPosition struct {
 	Cursor  wire.ConvCursor
 }
 
-func (p *Projection) IngestItemCount() int64 {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return int64(len(p.st.order))
-}
-
 // IngestBatch captures the item versions and the cursor for every possible cut
 // in a batch while the native reader is at a single projection revision.
 func (p *Projection) IngestBatch(seqs []int64, limit int) ([]wire.ConvIngestItem, []IngestPosition) {

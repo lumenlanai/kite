@@ -172,7 +172,7 @@ func TestConvBlobRefRoundTrip(t *testing.T) {
 	var read bytes.Buffer
 	for offset := int64(0); ; {
 		raw, _ := json.Marshal(map[string]any{"sessionId": sid, "bodyRef": id, "offset": offset})
-		result, err := a.sessionToolRead(ctx, "userA", mcptools.ReadConversation, raw)
+		result, err := a.sessionToolRead(ctx, "userA", sessiontools.ReadConversation, raw)
 		if err != nil {
 			t.Fatal(err)
 		}

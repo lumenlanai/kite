@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lumenlanai/kite/internal/convproj"
 	"github.com/lumenlanai/kite/wire"
 )
 
