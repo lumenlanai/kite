@@ -120,6 +120,7 @@ type ptySession struct {
 	convRelayStop         func()
 	openCodeConv          *openCodeConvState
 	convProj              *convproj.Projection // 原生记录的对话投影；没有可读记录的智能体为 nil
+	convStream            *convStream
 	convSubtaskMu         sync.Mutex
 	convSubtaskPending    *wire.ConvSubtaskSummary
 	convSubtaskTimer      *time.Timer
@@ -1086,11 +1087,19 @@ func (s *ptySession) recordPayload(meta sessionMeta) []byte {
 		proj = convproj.New(convproj.Options{SessionID: s.sessionID, Vendor: s.convVendor})
 	}
 	complete := s.finishOpenCodeConv()
+	endedAt := time.Now().UnixMilli()
+	if s.convStream != nil {
+		_, active := s.convStream.active()
+		proj.ProcessExited(endedAt)
+		if queued := s.convStream.end(endedAt, wire.ConvRecordOutcome{}, complete); queued && active {
+			return nil
+		}
+	}
 	return buildRecordPayload(proj, convproj.RecordOptions{
 		MachineID: s.sup.cfg.MachineID,
 		Vendor:    meta.vendor,
 		Workspace: meta.workspace,
-		EndedAt:   time.Now().UnixMilli(),
+		EndedAt:   endedAt,
 		Complete:  complete,
 	}, true)
 }

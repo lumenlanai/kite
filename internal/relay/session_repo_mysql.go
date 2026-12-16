@@ -2455,6 +2455,25 @@ func (r *mysqlSessionRepo) DeleteSession(id string) error {
 }
 
 func deleteSessionTx(ctx context.Context, tx *sql.Tx, id string) error {
+	var owner, convState string
+	err := tx.QueryRowContext(ctx, `SELECT owner,state FROM conv_streams WHERE session_id=? FOR UPDATE`, id).Scan(&owner, &convState)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err == nil {
+		var archived bool
+		if convState == convArchived || convState == convSealed {
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM session_archives
+				WHERE session_id=? AND account_id=? AND status='archived' AND state<>'purged')`, id, owner).Scan(&archived); err != nil {
+				return err
+			}
+		}
+		if !archived {
+			if err := deleteConvStreamTx(ctx, tx, id, false); err != nil {
+				return err
+			}
+		}
+	}
 	for _, table := range []string{"session_deliveries", "session_drafts", "session_notice_refs"} {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE session_id=?", id); err != nil {
 			return err
@@ -2469,8 +2488,14 @@ func deleteSessionTx(ctx context.Context, tx *sql.Tx, id string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM session_events WHERE session_id=?`, id); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE id=?`, id)
+	_, err = tx.ExecContext(ctx, `DELETE FROM sessions WHERE id=?`, id)
 	return err
+}
+
+func convArchiveSessionRunning(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
+	var running bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND ended_at IS NULL)`, id).Scan(&running)
+	return running, err
 }
 
 func (r *mysqlSessionRepo) ArchiveSession(id string, at time.Time) error {

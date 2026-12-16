@@ -129,6 +129,9 @@ const (
 // RelayLink 维护 daemon → relay 的出站长连接：拨号、重连（指数退避 + jitter）、
 // 连接提供心跳和双向消息泵。relay 不反向连入本机，因此本机无需入站端口。
 type RelayLink struct {
+	convStoreAck               atomic.Bool
+	convStreams                sync.Map
+	convOrphansOnce            sync.Once
 	mcpServices                mcpServiceState
 	conversationTools          conversationToolState
 	conversationToolsCap       atomic.Bool
@@ -482,6 +485,7 @@ func NewRelayLinkWithProbe(ctx context.Context, cfg *Config, log *zap.Logger, pr
 	}
 	// 会话归档上行：开关开时注入归档上行器，会话结束据此把脱敏 gzip jsonl POST 到 relay。
 	if cfg.Archive {
+		l.sup.convLink = l
 		l.sup.SetArchiveUploader(l.uploadArchive)
 		l.sup.SetRecordUploader(l.uploadRecord)
 	}
@@ -690,6 +694,7 @@ func (l *RelayLink) shutdown() {
 // Run 跑出站连接主循环：拨号 → 服务 → 断开 → 退避重连，直到 ctx 取消。
 func (l *RelayLink) Run(ctx context.Context) {
 	l.registerOutboxStallSignal()
+	l.registerConvStallSignal()
 	go l.sup.runEndedSessionPruner(ctx)
 	sandboxTemplateLink.Store(l)
 	defer sandboxTemplateLink.CompareAndSwap(l, nil)
@@ -1684,6 +1689,7 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 		l.debugPages.Store(wire.HasCap(ack.Caps, wire.CapDebugTunnel))
 		l.mcpServicesOffered.Store(wire.HasCap(ack.Caps, wire.CapMCPServicesV1))
 		l.conversationToolsCap.Store(wire.HasCap(ack.Caps, wire.CapConversationToolsV1))
+		l.onConvHelloAck(ack.Caps)
 		setAgentStoreCapability(wire.HasCap(ack.Caps, wire.CapAgentStoreV1))
 		workspaceJail := wire.HasCap(ack.Caps, wire.CapWorkspaceJailV1) && ack.WorkspacePolicy != nil
 		l.setWorkspaceNegotiation(ack.WorkspacePolicy, workspaceJail)
@@ -1887,6 +1893,20 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 		var cmd wire.ConvSnapshotRequest
 		if f.Decode(&cmd) == nil {
 			go l.sup.SnapshotConv(cmd)
+		}
+	case wire.TypeConvStreamState:
+		var state wire.ConvStreamState
+		if f.Decode(&state) == nil {
+			if stream, ok := l.convStreams.Load(state.SessionID); ok {
+				stream.(*convStream).onState(state)
+			}
+		}
+	case wire.TypeConvIngestAck:
+		var ack wire.ConvIngestAck
+		if f.Decode(&ack) == nil {
+			if stream, ok := l.convStreams.Load(ack.SessionID); ok {
+				stream.(*convStream).onAck(ack)
+			}
 		}
 	case wire.TypeConvEditRequest:
 		var cmd wire.ConvEditRequest
@@ -3646,6 +3666,9 @@ func (l *RelayLink) caps() []string {
 		// relay 可以信它代替厂商白名单 + TUI。旧 daemon 不声明，relay 沿用旧规则。
 		wire.CapSecretEligible,
 		wire.CapSessionResumeModeV1, wire.CapSessionRunCancelV1,
+	}
+	if l.cfg.Archive {
+		caps = append(caps, wire.CapConvStoreV1)
 	}
 	if l.customAgents.path != "" && l.cfg.AllowShell {
 		caps = append(caps, wire.CapCustomAgentsV1)

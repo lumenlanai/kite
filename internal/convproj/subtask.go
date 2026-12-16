@@ -354,3 +354,15 @@ func (p *Projection) SubtaskActionExists(actionID string) bool {
 	it := p.st.get(actionID)
 	return it != nil && it.Subtask != nil
 }
+
+// subtaskFinal follows the child process state, independently of its outer action.
+func subtaskFinal(child *wire.ConvSubtask) bool {
+	if child == nil {
+		return true
+	}
+	switch child.State {
+	case wire.ConvSubtaskDone, wire.ConvSubtaskFailed, wire.ConvSubtaskStopped:
+		return true
+	}
+	return false
+}

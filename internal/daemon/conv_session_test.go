@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,6 +19,179 @@ import (
 	"github.com/lumenlanai/kite/internal/convproj"
 	"github.com/lumenlanai/kite/wire"
 )
+
+func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
+	fixture := loadReopenLarge(t)
+	var positions []convproj.Line
+	var size int64
+	for _, record := range fixture {
+		end := size + int64(len(record.raw)) + 1
+		positions = append(positions, convproj.Line{Data: record.raw, Off: size, End: end})
+		size = end
+	}
+	if len(positions) < 2 {
+		t.Fatal("fixture did not have a replayable prefix")
+	}
+	var initialSeqs []int64
+	initial := convproj.New(convproj.Options{SessionID: "stream-test", Vendor: convproj.VendorClaude,
+		Ingest: func(p convproj.IngestProgress) { initialSeqs = append(initialSeqs, p.Final...) }})
+	initial.FeedBatchNoDefer(positions, time.Now().UnixMilli())
+	initial.ProcessExited(time.Now().UnixMilli())
+	items, through, _ := initial.IngestItems(initialSeqs, nil)
+	if len(items) == 0 || through == 0 {
+		t.Fatal("fixture produced no final items")
+	}
+	var committed []wire.ConvSeqID
+	for _, input := range items {
+		item := input.Item
+		committed = append(committed, wire.ConvSeqID{Seq: item.Seq, IDHash: fmt.Sprintf("%x", sha256.Sum256([]byte(item.ID))), Ver: item.Ver})
+	}
+	var replayed []int64
+	resumed := convproj.New(convproj.Options{SessionID: "stream-test", Vendor: convproj.VendorClaude,
+		Ingest: func(p convproj.IngestProgress) { replayed = append(replayed, p.Final...) }})
+	file := "reopen-large.jsonl"
+	cursor := wire.ConvCursor{Files: []string{file}, ReadOff: positions[1].Off}
+	stream := &convStream{mode: convStreamOpening, wake: make(chan struct{}, 1),
+		resync: &wire.ConvStreamState{Cursor: &cursor, MaxSeq: through, Through: through, Committed: committed}}
+	sess := &ptySession{convProj: resumed, convStream: stream}
+	tail := nativeTail{path: file, offset: size - 4<<10, discard: true}
+	if !sess.applyConvResync(&tail) || tail.offset != cursor.ReadOff || tail.discard {
+		t.Fatalf("resumed tail: %+v, want byte %d", tail, cursor.ReadOff)
+	}
+	// A cursor pinned at the beginning can replay committed items, but it
+	// preserves their sequence and does not enqueue them a second time.
+	resumed.Seed(through, wire.ConvCursor{Files: []string{file}}, committed)
+	resumed.FeedBatchNoDefer(positions, time.Now().UnixMilli())
+	resumed.ProcessExited(time.Now().UnixMilli())
+	if len(replayed) != 0 {
+		t.Fatalf("replayed confirmed sequences: %v", replayed)
+	}
+	link := &RelayLink{}
+	link.convStoreAck.Store(true)
+	stream.link = link
+	stream.session = "stream-test"
+	stream.mode = convStreamOpening
+	stream.pending = make(map[int64]struct{})
+	fresh := convproj.New(convproj.Options{SessionID: stream.session, Vendor: convproj.VendorClaude, Ingest: stream.add})
+	stream.proj = fresh
+	fresh.FeedBatchNoDefer(positions, time.Now().UnixMilli())
+	fresh.ProcessExited(time.Now().UnixMilli())
+	if !stream.end(100, wire.ConvRecordOutcome{}, true) {
+		t.Fatal("end while opening was dropped")
+	}
+	stream.onState(wire.ConvStreamState{State: "live", Through: through})
+	if len(stream.pending) == 0 || !stream.flush(time.Now()) || stream.inflight == nil || len(stream.inflight.Items) == 0 {
+		t.Fatal("same generation open did not send pending items")
+	}
+	first := stream.inflight
+	stream.onAck(wire.ConvIngestAck{Batch: first.Batch, Result: "ok", Through: first.Through})
+	for _, input := range first.Items {
+		if _, pending := stream.pending[input.Item.Seq]; pending {
+			t.Fatalf("ack left confirmed sequence %d pending", input.Item.Seq)
+		}
+	}
+	// An older in-flight version must not remove the projection's newer
+	// version, even when both have the same sequence number.
+	newer := first.Items[0].Item
+	stale := first.Items[0]
+	stale.Item.Ver--
+	stream.pending[newer.Seq] = struct{}{}
+	stream.inflight = &wire.ConvIngest{Batch: first.Batch + 1, Items: []wire.ConvIngestItem{stale}}
+	stream.onAck(wire.ConvIngestAck{Batch: stream.inflight.Batch, Result: "ok"})
+	if _, pending := stream.pending[newer.Seq]; !pending {
+		t.Fatal("ack removed a newer item at the same sequence")
+	}
+	stream.mode = convStreamStreaming
+	stream.inflight = &wire.ConvIngest{Batch: first.Batch + 2, Rebuild: &wire.ConvRebuild{NewGen: 1}}
+	stream.onAck(wire.ConvIngestAck{Batch: stream.inflight.Batch, Result: "refused", Code: "batch_invalid"})
+	if stream.inflight != nil || stream.mode != convStreamStreaming {
+		t.Fatal("refusing one batch stopped the stream")
+	}
+	item := wire.ConvIngestItem{Item: wire.ConvItem{ID: "large", Seq: 1, Ver: 1,
+		Kind: wire.ConvKindUser, Text: strings.Repeat("x", 300<<10)}}
+	req := wire.ConvIngest{SessionID: stream.session, Batch: 1}
+	fitConvBatch(&req, []wire.ConvIngestItem{item, item}, make([]convproj.IngestPosition, 3), 2, nil, false)
+	if len(req.Items) != 1 || len(req.Items[0].Item.Text) != 300<<10 || convIngestFrameSize(req) > 4<<20 {
+		t.Fatalf("large single item did not fit independently: items=%d bytes=%d", len(req.Items), convIngestFrameSize(req))
+	}
+}
+
+func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
+	link := &RelayLink{send: make(chan wire.Frame, 16), cfg: &Config{Archive: true}}
+	link.convStoreAck.Store(true)
+	stream := link.newConvStream("rollback", convproj.VendorCodex, "", "", "")
+	opt := convproj.Options{SessionID: stream.session, Vendor: convproj.VendorCodex}
+	stream.options(&opt)
+	proj := convproj.New(opt)
+	stream.proj, stream.mode = proj, convStreamStreaming
+	session := &ptySession{convProj: proj, convStream: stream, convVendor: convproj.VendorCodex}
+	feed := func(generation, count int) {
+		proj.SetSource(fmt.Sprintf("rollout-%d.jsonl", generation))
+		lines := make([]convproj.Line, 0, count)
+		var start int64
+		for i := 1; i <= count; i++ {
+			raw := []byte(fmt.Sprintf(`{"timestamp":"2026-11-01T00:00:00Z","ordinal":%d,"type":"event_msg","payload":{"type":"item_completed","turn_id":"turn","item":{"type":"UserMessage","id":"g%d-%d","content":[{"type":"text","text":"message"}]}}}`, i, generation, i))
+			end := start + int64(len(raw)) + 1
+			lines = append(lines, convproj.Line{Data: raw, Off: start, End: end, Ordinal: int64(i), Anchor: strconv.Itoa(i)})
+			start = end
+		}
+		proj.FeedBatchNoDefer(lines, time.Now().UnixMilli())
+	}
+	feed(0, 1)
+	stream.force = true
+	firstSent := time.Now()
+	if !stream.flush(firstSent) || stream.inflight == nil {
+		t.Fatal("initial batch did not go in flight")
+	}
+	first := stream.inflight.Batch
+	link.convStreams.Store(stream.session, stream)
+	stream.onAck(wire.ConvIngestAck{Batch: first, Result: "retry", RetryAfterMs: 1000})
+	if diag := link.collectConvDiag(firstSent); diag.BlockedOn != "batch_retry" || diag.NextRetryInMS < 1000 {
+		t.Fatalf("batch retry diagnostics: %+v", diag)
+	}
+	retryAt := firstSent.Add(61 * time.Second)
+	if !stream.flush(retryAt) {
+		t.Fatal("stream stopped during retry")
+	}
+	if diag := link.collectConvDiag(retryAt); diag.Streams != 1 || diag.InflightAgeMSMax != 61000 ||
+		diag.BlockedOn != "batch_ack" || diag.NextRetryInMS != 30000 || diag.ProjectionItemsMax == 0 {
+		t.Fatalf("retry lost first send time or diagnostic fields: %+v", diag)
+	}
+	feed(0, 300)
+	session.convRebuild()
+	feed(1, 2)
+	session.convRebuild()
+	feed(2, 2)
+	stream.onAck(wire.ConvIngestAck{Batch: first, Result: "ok"})
+	if diag := link.collectConvDiag(retryAt); diag.InflightAgeMSMax != 0 {
+		t.Fatalf("ack did not clear in-flight age: %+v", diag)
+	}
+	var received [3]int
+	var generation, frozenBatches int
+	for i := 0; i < 12; i++ {
+		if !stream.flush(time.Now().Add(3*time.Second)) || stream.inflight == nil {
+			break
+		}
+		req := stream.inflight
+		if req.Gen != generation || len(req.Items) > 128 || (len(req.Items) > 1 && convIngestFrameSize(*req) > 256<<10) {
+			t.Fatalf("batch %d: generation=%d want=%d items=%d", req.Batch, req.Gen, generation, len(req.Items))
+		}
+		received[generation] += len(req.Items)
+		if generation == 0 && len(req.Items) > 0 {
+			frozenBatches++
+		}
+		if req.Rebuild != nil {
+			if req.Hide == nil || req.Hide.Gen != generation || req.Hide.FromSeq < 1 || req.Hide.ToSeq < req.Hide.FromSeq {
+				t.Fatalf("missing generation %d hide range: %+v", generation, req.Hide)
+			}
+			generation++
+		}
+		stream.onAck(wire.ConvIngestAck{Batch: req.Batch, Result: "ok", Through: req.Through})
+	}
+	if generation != 2 || frozenBatches < 3 || received[0] < 300 || received[1] < 2 || received[2] < 2 {
+		t.Fatalf("lost or out-of-order frozen entries: batches=%d generation=%d received=%v", frozenBatches, generation, received)
+	}
+}
 
 func waitingOf(items []wire.ConvItem) *wire.ConvItem {
 	for i := range items {

@@ -65,6 +65,8 @@ type ToolSignal struct {
 type Line struct {
 	Data     []byte
 	Off, End int64
+	Ordinal  int64
+	Anchor   string
 }
 
 type liveEntry struct {
@@ -699,6 +701,15 @@ func (p *Projection) feedBatch(lines []Line, now int64, noDefer bool) int {
 			n = p.consumableLocked(lines, now)
 		}
 		for _, l := range lines[:n] {
+			if i := p.st.ingest; i != nil {
+				pos := l.Off
+				if p.opt.Vendor == VendorCodex {
+					pos = l.Ordinal
+				}
+				i.current = ingestPoint{src: wire.ConvSrc{File: i.cursor.File, Pos: pos}, off: l.Off, anchor: l.Anchor}
+				i.cursor.ReadOff, i.cursor.Anchor = l.End, ""
+				i.advanced = true
+			}
 			p.impl.feed(p, l.Data, l.Off, l.End)
 		}
 	}

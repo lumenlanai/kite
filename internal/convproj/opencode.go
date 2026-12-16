@@ -165,6 +165,11 @@ func (o *opencodeImpl) action(p *Projection, t *ocTool) {
 			preview = t.State.Error.Message
 		}
 		it.Result = &wire.ConvActionResult{Preview: p.cut(preview, maxItemText), IsError: state == wire.ConvActionFailed, ExitCode: t.State.Metadata.Exit}
+		if p.opt.BodySink != nil && it.ActionKind != wire.ConvActionImage {
+			it.Result.Ref = p.bodyRef(preview, maxPreview)
+			it.Result.Preview = p.resultPreview(preview)
+			it.Result.Bytes = int64(len(preview))
+		}
 		if state == wire.ConvActionDone && (it.ActionKind == wire.ConvActionEdit || it.ActionKind == wire.ConvActionWrite) && in.Path != "" {
 			it.Changes = []wire.ConvChange{{Path: in.Path, Op: wire.ConvChangeModify}}
 		}

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lumenlanai/kite/internal/convproj"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -31,6 +32,7 @@ var claudeTailLimits = nativeLimits{chunk: claudeTodoChunk, maxLine: claudeTodoM
 
 // claudeTodoTailer 是单个 claude 会话的 transcript 旁路读取器。字段仅 run goroutine 单线程触碰。
 type claudeTodoTailer struct {
+	convPrefix    int64
 	childTails    map[string]*claudeSubtaskTail
 	childCursor   int
 	modelProbed   map[string]bool        // 已补读过（或不必补读）模型的子任务 agentId，只活在本进程
@@ -151,6 +153,9 @@ func (t *claudeTodoTailer) attach(path string) {
 		t.sess.convCatchUp(true)
 	}
 	if size, ok := t.size(claudeTodoReadTimeout); ok {
+		if t.sess != nil {
+			t.sess.convStream.open(t.sess.convProj, t.sess.resumed && size > 0, size)
+		}
 		if size > convBootstrapTail {
 			t.offset = size - convBootstrapTail
 			t.discard = true
@@ -162,6 +167,12 @@ func (t *claudeTodoTailer) attach(path string) {
 }
 
 func (t *claudeTodoTailer) drainAndEmit() {
+	if t.sess != nil && t.path != "" {
+		if t.sess.applyConvResync(&t.nativeTail) {
+			t.convPrefix = t.offset
+			t.catchingUp = true
+		}
+	}
 	t.drainUsageLedger()
 	if t.sess != nil {
 		t.sess.flushConvLines(false) // 暂缓着的行每个 tick 重试一次
@@ -188,6 +199,9 @@ func (t *claudeTodoTailer) drainAndEmit() {
 			t.sess.convCatchUp(false)
 		}
 	}
+	if t.sess != nil && reachedEnd {
+		t.scanConvPrefix()
+	}
 	t.drainSubtasks(claudeTodoMaxChunks - chunksRead)
 	if changed {
 		t.emit()
@@ -197,6 +211,38 @@ func (t *claudeTodoTailer) drainAndEmit() {
 	if t.sess != nil && t.state.lastAssistantText != "" {
 		t.sess.lastAssistantText.Store(t.state.lastAssistantText)
 	}
+}
+
+// scanConvPrefix resolves a parent from before the confirmed cursor without
+// replaying records or publishing conversation entries.
+func (t *claudeTodoTailer) scanConvPrefix() {
+	parent := t.sess.convStream.missingParent()
+	if parent == "" {
+		return
+	}
+	if t.convPrefix == 0 {
+		t.sess.convStream.resolveParent(parent, nil, false)
+		return
+	}
+	tail := nativeTail{path: t.path}
+	var chain []convproj.ClaudeChainRecord
+	for tail.offset < t.convPrefix {
+		limits := claudeTailLimits
+		limits.chunk = min(limits.chunk, t.convPrefix-tail.offset)
+		chunk, ok, rewound := tail.readChunk(limits)
+		if !ok || rewound || len(chunk) == 0 {
+			return
+		}
+		tail.splitLines(chunk, convproj.MaxLineBytes, func(line []byte, _, end int64) {
+			var record convproj.ClaudeChainRecord
+			if json.Unmarshal(line, &record) == nil && record.UUID != "" && !record.Sidechain {
+				record.End = end
+				chain = append(chain, record)
+			}
+		}, nil)
+	}
+	source, found := t.sess.convProj.RememberClaudePrefix(parent, chain)
+	t.sess.convStream.resolveParent(parent, source, found)
 }
 
 // readChunk 从 offset 读一段增量（有界 + fsCall 超时兜底）。文件被换掉（变短）则回卷重来，

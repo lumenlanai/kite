@@ -19,7 +19,7 @@ type RecordOptions struct {
 	StartedAt    int64
 	EndedAt      int64
 	Outcome      wire.ConvRecordOutcome
-	// Complete 为假表示更早的内容没进投影（daemon 只读了末尾 32 MiB、重启后只续读）。
+	// Complete is supplied by the native reader and records known gaps in its input.
 	Complete bool
 	Source   string
 }

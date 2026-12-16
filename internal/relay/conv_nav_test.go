@@ -11,8 +11,42 @@ import (
 	"time"
 
 	"github.com/lumenlanai/kite/internal/convproj"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
+
+func TestReadConversationStoredMatchesPage(t *testing.T) {
+	a, _ := waitProjectionRig(t)
+	a.convStore = newMemConvStore()
+	seedConvStoreItems(t, a, "s-waits", 12)
+	a.sessions.Done("s-waits", "completed")
+	req := wire.ConvSnapshotRequest{SessionID: "s-waits", BeforeSeq: 11, Limit: 4}
+	page, stored, code := a.readConversation(t.Context(), "userA", req)
+	if !stored || code != "" || len(page.Items) != 4 {
+		t.Fatalf("stored page: stored=%t, code=%q, items=%d", stored, code, len(page.Items))
+	}
+	result, err := a.sessionToolRead(t.Context(), "userA", sessiontools.ReadConversation, json.RawMessage(`{"sessionId":"s-waits","beforeSeq":11,"limit":4}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := result.(wire.ConversationRead)
+	if read.Source != "store" || len(read.Items) != len(page.Items) {
+		t.Fatalf("MCP page: source=%q, items=%d", read.Source, len(read.Items))
+	}
+	for i, item := range read.Items {
+		want := page.Items[i]
+		if item.Seq != want.Seq || item.ID != want.ID || item.Ver != want.Ver {
+			t.Fatalf("MCP item %d = (%d,%s,%d), want (%d,%s,%d)", i, item.Seq, item.ID, item.Ver, want.Seq, want.ID, want.Ver)
+		}
+	}
+	args, err := json.Marshal(map[string]any{"sessionId": "s-waits", "bodyRef": sha256Hex([]byte("test")), "beforeSeq": 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.sessionToolRead(t.Context(), "userA", sessiontools.ReadConversation, args); err == nil || err.Error() != "invalid_arguments" {
+		t.Fatalf("bodyRef and beforeSeq must be exclusive: %v", err)
+	}
+}
 
 func TestConvFlightKeyNavFields(t *testing.T) {
 	base := wire.ConvSnapshotRequest{SessionID: "s"}

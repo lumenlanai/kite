@@ -1236,6 +1236,16 @@
   },
   {
     "set": "core",
+    "name": "0355_conv_store.sql",
+    "sha256": "1544047658cec75f0dc9455474541936e64c28d1380d4f97ebb309ede3794dd9"
+  },
+  {
+    "set": "core",
+    "name": "0356_conv_archive_parts.sql",
+    "sha256": "fb60eb219887c3c33331853e9d7595949299375cf361af5e28ec80e221d295c2"
+  },
+  {
+    "set": "core",
     "name": "0357_machine_upgrade_wait_reasons.sql",
     "sha256": "e935541d97233afdaad8d81d08eee3f16220a6cf53a4163e85489c5a640eac8c"
   }

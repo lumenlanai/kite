@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -12,6 +13,12 @@ import (
 )
 
 func (a *App) navToolSnapshot(ctx context.Context, owner string, req wire.ConvSnapshotRequest) (wire.ConvSnapshot, string, string) {
+	if snap, stored, code := a.readConversation(ctx, owner, req); stored {
+		if code != "" {
+			return wire.ConvSnapshot{}, "", recordToolCode(code)
+		}
+		return snap, "store", ""
+	}
 	s, live := a.sessions.Get(req.SessionID)
 	if live && s.EndedAt == nil {
 		if !a.sessionAccessibleTo(owner, req.SessionID) {
@@ -80,6 +87,38 @@ func (a *App) navToolRead(ctx context.Context, owner string, p sessionToolArgs) 
 	// 正文里的文件引用交给智能体时改写成可读的引用，并附上这一窗里各文件此刻在不在（对话里的文件卡）。
 	out := wire.ConversationRead{SessionID: p.SessionID, Source: source, Items: embedRefsForAgent(snap.Items), OlderSeq: snap.OlderSeq, LastSeq: snap.LastSeq}
 	s, live := a.sessions.Get(p.SessionID)
+	if source == "store" && live && s.EndedAt == nil {
+		out.Support = &snap.Support
+		tail, unavailable := a.readConversationTail(ctx, owner, s)
+		if unavailable == "" {
+			items := slices.Clone(snap.Items)
+			byID := make(map[string]int, len(items))
+			for i, item := range items {
+				byID[item.ID] = i
+			}
+			for _, item := range tail.Items {
+				if i, found := byID[item.ID]; found {
+					if item.Ver >= items[i].Ver {
+						items[i] = item
+					}
+				} else if p.BeforeSeq == 0 && p.AroundSeq == 0 && item.Seq > p.AfterSeq {
+					byID[item.ID] = len(items)
+					items = append(items, item)
+				}
+			}
+			slices.SortFunc(items, func(a, b wire.ConvItem) int { return cmp.Compare(a.Seq, b.Seq) })
+			snap.Items = items
+			out.Items = embedRefsForAgent(items)
+			out.LastSeq = max(out.LastSeq, tail.LastSeq)
+		}
+		out.FileChecks = a.conversationFileChecks(ctx, owner, s.MachineID, s.Workspace, snap.Items)
+		return struct {
+			wire.ConversationRead
+			Turn        *wire.ConvItem `json:"turn,omitempty"`
+			Live        *wire.ConvLive `json:"live,omitempty"`
+			TailMissing bool           `json:"tailMissing,omitempty"`
+		}{out, tail.Turn, tail.Live, unavailable != ""}, nil
+	}
 	if source == "live" {
 		out.Support = &snap.Support
 		out.FileChecks = a.conversationFileChecks(ctx, owner, s.MachineID, s.Workspace, snap.Items)

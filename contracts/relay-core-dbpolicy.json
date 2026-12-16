@@ -2378,6 +2378,124 @@
   },
   {
     "owner": "core",
+    "Name": "conv_archive_parts",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "对话流式入库与归档",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "storage_files_archive_batch.go",
+        "Kind": "read",
+        "Note": "归档清理预览只读枚举对话对象"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "就绪对象随会话清理，未完成写入的租约为 1 小时",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "conv_blobs",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "对话流式入库与归档",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "storage_files_archive_batch.go",
+        "Kind": "read",
+        "Note": "归档清理预览只读枚举对话对象"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "就绪对象随会话清理，未完成写入的租约为 1 小时",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "conv_hides",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "对话流式入库与归档",
+    "Home": "cl",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "随会话删除",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "conv_items",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "对话流式入库与归档",
+    "Home": "cl",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "归档后保留 7 天，或随会话删除",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "conv_paths",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "对话流式入库与归档",
+    "Home": "cl",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "随会话删除",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "conv_streams",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "journal",
+    "Note": "对话流式入库与归档",
+    "Home": "cl",
+    "CrossCut": [
+      {
+        "File": "storage_files_archive_batch.go",
+        "Kind": "read",
+        "Note": "归档清理预览只读枚举对话对象"
+      },
+      {
+        "File": "storage_files_worker.go",
+        "Kind": "purge",
+        "Note": "归档清理按流、归档行顺序加锁"
+      },
+      {
+        "File": "storage_archive_shared_keys.go",
+        "Kind": "purge",
+        "Note": "归档清理校验对话对象是否仍有引用"
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "随会话删除",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
     "Name": "debug_toolbar_prefs",
     "Class": "direct",
     "Freshness": "",

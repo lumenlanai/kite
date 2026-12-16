@@ -175,6 +175,8 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	conn.initialDeliveryCap = wire.HasCap(hello.Caps, wire.CapInitialDelivery)
 	conn.termSubmitCap = wire.HasCap(hello.Caps, wire.CapTermSubmitV1)
 	conn.convPageSelfCap = wire.HasCap(hello.Caps, wire.CapConvPageV1)
+	conn.convStoreCap = a.convStoreEnabled() && wire.HasCap(hello.Caps, wire.CapConvStoreV1)
+	conn.convStoreOwner = strings.TrimSpace(mt.Owner)
 	conn.termPasteCap = wire.HasCap(hello.Caps, wire.CapTermInputPasteV1)
 	conn.termInputReceiptCap = wire.HasCap(hello.Caps, wire.CapTermInputReceiptV1)
 	conn.termMenuResultCap = wire.HasCap(hello.Caps, wire.CapTermMenuResultV1)
@@ -440,6 +442,19 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	}
 	if a.hasTeamPolicy() && conn.debugTunnelCap && !a.teamPolicy().TeamTunnelDisabled() {
 		ackPayload.Caps = append(ackPayload.Caps, wire.CapDebugTunnel)
+	}
+	if conn.convStoreCap {
+		ackPayload.Caps = append(ackPayload.Caps, wire.CapConvStoreV1)
+	} else if a.convStore != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(a.backgroundParent(), 10*time.Second)
+			defer cancel()
+			a.hub.dispatchCurrentDaemon(machineID, conn, func() {
+				if err := a.convStore.detach(ctx, machineID); err != nil {
+					a.log.Warn("对话流切换到旧路径失败", zap.String("machine", machineID), zap.Error(err))
+				}
+			})
+		}()
 	}
 	if ack, e := wire.NewFrame(wire.TypeHelloAck, ackPayload); e == nil {
 		conn.enqueue(ack)
@@ -943,6 +958,18 @@ func (a *App) handleDaemonConnectionFrame(machineID string, conn *wsConn, f wire
 	switch f.Type {
 	case wire.TypeHeartbeat:
 		a.acceptDaemonHeartbeat(machineID, conn, f)
+		return true
+	case wire.TypeConvStreamOpen:
+		var req wire.ConvStreamOpen
+		if f.Decode(&req) == nil {
+			a.admitConvIngest(convIngestWork{machine: machineID, session: req.SessionID, conn: conn, open: &req})
+		}
+		return true
+	case wire.TypeConvIngest:
+		var req wire.ConvIngest
+		if f.Decode(&req) == nil {
+			a.admitConvIngest(convIngestWork{machine: machineID, session: req.SessionID, conn: conn, ingest: &req})
+		}
 		return true
 	case wire.TypeAgentsUpdated:
 		a.handleAgentsUpdatedFrom(machineID, conn, f)

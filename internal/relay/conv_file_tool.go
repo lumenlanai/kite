@@ -65,17 +65,19 @@ func (a *App) readConversationFile(ctx context.Context, owner string, raw json.R
 	defer cancel()
 	s, live := a.sessions.Get(p.SessionID)
 	var items []wire.ConvItem
+	var archivedV2 bool
 	if live {
 		if !a.ownsMachine(owner, s.MachineID) || !a.sessionAccessibleTo(owner, p.SessionID) {
 			return nil, errors.New("not_found")
 		}
 	} else {
-		rec, _, code := a.recordForActor(ctx, owner, p.SessionID)
+		rec, state, code := a.recordForActor(ctx, owner, p.SessionID)
 		if code != "" || rec == nil {
 			return nil, errors.New("not_found")
 		}
 		s = Session{ID: p.SessionID, MachineID: rec.MachineID, Workspace: rec.Workspace}
 		items = rec.Items
+		archivedV2 = state.Version == convArchiveVersion
 		if !a.ownsMachine(owner, s.MachineID) {
 			return nil, errors.New("not_found")
 		}
@@ -115,7 +117,17 @@ func (a *App) readConversationFile(ctx context.Context, owner string, raw json.R
 			before = snap.OlderSeq
 		}
 	}
-	if !slices.Contains(conversationFilePaths(items), p.Path) {
+	appeared := slices.Contains(conversationFilePaths(items), p.Path)
+	if archivedV2 {
+		db := a.sqlDB()
+		if db == nil {
+			return nil, errors.New("not_found")
+		}
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conv_paths WHERE session_id=? AND path_hash=?)`, p.SessionID, sha256Hex([]byte(p.Path))).Scan(&appeared); err != nil {
+			return nil, errors.New("not_found")
+		}
+	}
+	if !appeared {
 		return nil, errors.New("path_not_in_conversation")
 	}
 	if !a.hub.DaemonOnline(s.MachineID) {

@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"database/sql"
 	"slices"
 	"testing"
 	"time"
@@ -33,13 +34,21 @@ func TestLoopRegistrySnapshot(t *testing.T) {
 		Scope         schedule.Scope `json:"scope"`
 		FixedInterval bool           `json:"fixedInterval"`
 	}
-	got := make([]scheduledLoop, 0, 1)
-	for _, spec := range newRelaySchedule(newTestApp(), nil).Snapshot() {
-		if spec.Name == "gr.bots.tick" {
+	app := newTestApp()
+	app.cfg.SessionArchiveEnable = true
+	app.db = &MySQLStore{db: new(sql.DB)}
+	app.archiveStore = &localArchiveStore{base: t.TempDir()}
+	got := make([]scheduledLoop, 0, 3)
+	for _, spec := range newRelaySchedule(app, nil).Snapshot() {
+		if spec.Name == "gr.bots.tick" || spec.Name == "conv.archive" || spec.Name == "conv.prune" {
 			got = append(got, scheduledLoop{spec.Name, spec.Every, spec.Scope, spec.FixedInterval})
 		}
 	}
-	want := []scheduledLoop{{"gr.bots.tick", 15 * time.Second, schedule.Global, true}}
+	want := []scheduledLoop{
+		{"conv.archive", time.Minute, schedule.Global, true},
+		{"conv.prune", 10 * time.Minute, schedule.Global, true},
+		{"gr.bots.tick", 15 * time.Second, schedule.Global, true},
+	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("automation schedule = %+v, want %+v", got, want)
 	}

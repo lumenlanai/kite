@@ -425,7 +425,7 @@ func codexCommand(p *Projection, id string, raw json.RawMessage, at int64) {
 		if (it.ExitCode != nil && *it.ExitCode != 0) || (it.Status != "" && codexState(it.Status) != wire.ConvActionDone) {
 			sh.State = wire.ConvActionFailed
 		}
-		fillShellOutput(&sh, it.Output, "", p.cut)
+		p.fillShellOutput(&sh, it.Output, "")
 		p.emitShell(id, at, math.MaxInt64, sh)
 		return
 	}
@@ -446,7 +446,7 @@ func codexCommand(p *Projection, id string, raw json.RawMessage, at int64) {
 		a.State = wire.ConvActionFailed
 	}
 	a.Summary = sum
-	a.Result = &wire.ConvActionResult{ExitCode: it.ExitCode, Preview: p.cut(it.Output, maxPreview), Bytes: int64(len(it.Output)), IsError: a.State == wire.ConvActionFailed}
+	a.Result = &wire.ConvActionResult{ExitCode: it.ExitCode, Ref: p.bodyRef(it.Output, maxPreview), Preview: p.resultPreview(it.Output), Bytes: int64(len(it.Output)), IsError: a.State == wire.ConvActionFailed}
 	p.addItem(a)
 	p.codexProcDone(it.ProcessID, id)
 	p.resolveWaitsFor(id)
@@ -483,7 +483,7 @@ func codexMCP(p *Projection, id string, raw json.RawMessage, at int64) {
 			a.State = wire.ConvActionFailed
 		}
 	}
-	a.Result = &wire.ConvActionResult{Preview: p.cut(text, maxPreview), Bytes: int64(len(text)), IsError: a.State == wire.ConvActionFailed}
+	a.Result = &wire.ConvActionResult{Ref: p.bodyRef(text, maxPreview), Preview: p.resultPreview(text), Bytes: int64(len(text)), IsError: a.State == wire.ConvActionFailed}
 	p.addItem(a)
 	p.resolveWaitsFor(id)
 }
@@ -516,8 +516,8 @@ func codexFileChange(p *Projection, id string, raw json.RawMessage, at int64) {
 		}
 		ecs = nil
 	}
+	p.setPatches(id, ecs, a.Changes)
 	p.addItem(a)
-	p.setPatches(id, ecs)
 	p.resolveWaitsFor(id)
 }
 

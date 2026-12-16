@@ -34,11 +34,19 @@ func convUnavailableCode(reason string) string {
 
 // readSessionToolConversation 返回 (conversation, 取不到的码)；二者必有其一。
 func (a *App) readSessionToolConversation(ctx context.Context, owner string, s Session) (map[string]any, string) {
+	snap, unavailable := a.readConversationTail(ctx, owner, s)
+	if unavailable != "" {
+		return nil, unavailable
+	}
+	return conversationView(snap), ""
+}
+
+func (a *App) readConversationTail(ctx context.Context, owner string, s Session) (wire.ConvSnapshot, string) {
 	if a.daemonLacksConversation(s.MachineID, s.Agent) {
-		return nil, convUnavailableUnsupported
+		return wire.ConvSnapshot{}, convUnavailableUnsupported
 	}
 	waiter := newMCPConvWaiter(owner)
-	a.requestConversationSnapshot(s.MachineID, waiter, wire.ConvSnapshotRequest{SessionID: s.ID, RequestID: uuid.NewString(), TurnOnly: true})
+	a.requestConversationSnapshot(s.MachineID, waiter, wire.ConvSnapshotRequest{SessionID: s.ID, RequestID: uuid.NewString(), TurnOnly: true, Tail: true})
 	timer := time.NewTimer(sessionToolConvWait)
 	defer timer.Stop()
 	select {
@@ -47,26 +55,26 @@ func (a *App) readSessionToolConversation(ctx context.Context, owner string, s S
 		case wire.TypeConvSnapshot:
 			var snap wire.ConvSnapshot
 			if f.Decode(&snap) != nil {
-				return nil, convUnavailableDenied
+				return wire.ConvSnapshot{}, convUnavailableDenied
 			}
 			if !snap.Support.Supported {
-				return nil, convUnavailableUnsupported
+				return wire.ConvSnapshot{}, convUnavailableUnsupported
 			}
-			return conversationView(snap), ""
+			return snap, ""
 		case wire.TypeConvSnapshotDenied:
 			var d wire.ConvSnapshotDenied
 			if f.Decode(&d) != nil {
-				return nil, convUnavailableDenied
+				return wire.ConvSnapshot{}, convUnavailableDenied
 			}
-			return nil, convUnavailableCode(d.Reason)
+			return wire.ConvSnapshot{}, convUnavailableCode(d.Reason)
 		}
-		return nil, convUnavailableDenied
+		return wire.ConvSnapshot{}, convUnavailableDenied
 	case <-timer.C:
 		a.dropConvWaiter(waiter)
-		return nil, convUnavailableTimeout
+		return wire.ConvSnapshot{}, convUnavailableTimeout
 	case <-ctx.Done():
 		a.dropConvWaiter(waiter)
-		return nil, convUnavailableTimeout
+		return wire.ConvSnapshot{}, convUnavailableTimeout
 	}
 }
 

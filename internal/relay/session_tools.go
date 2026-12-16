@@ -63,6 +63,8 @@ type sessionToolArgs struct {
 	AfterSeq      int64         `json:"afterSeq,omitempty"`
 	AroundSeq     int64         `json:"aroundSeq,omitempty"`
 	SubtaskID     string        `json:"subtaskId,omitempty"`
+	BodyRef       *string       `json:"bodyRef,omitempty"`
+	Offset        *int64        `json:"offset,omitempty"`
 	SinceSeq      int64         `json:"sinceSeq,omitempty"`
 	MaxFrames     int           `json:"maxFrames"`
 	MachineID     string        `json:"machineId"`
@@ -176,6 +178,22 @@ func (a *App) sessionToolRead(ctx context.Context, owner, method string, raw jso
 	case sessiontools.SearchHistory:
 		return a.historyToolSearch(ctx, owner, p)
 	case sessiontools.ReadConversation:
+		if p.BodyRef != nil || p.Offset != nil {
+			var args map[string]json.RawMessage
+			if p.BodyRef == nil || !validConvBlobID(*p.BodyRef) || json.Unmarshal(raw, &args) != nil {
+				return nil, errConvBlobInvalid
+			}
+			for _, field := range []string{"beforeSeq", "afterSeq", "aroundSeq", "subtaskId"} {
+				if _, present := args[field]; present {
+					return nil, errConvBlobInvalid
+				}
+			}
+			var offset int64
+			if p.Offset != nil {
+				offset = *p.Offset
+			}
+			return a.readConvBody(ctx, owner, p.SessionID, *p.BodyRef, offset, convBlobPageBytes)
+		}
 		return a.navToolRead(ctx, owner, p)
 	case sessiontools.ListConversationUtterances:
 		return a.navToolOutline(ctx, owner, p)
