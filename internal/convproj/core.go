@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lumenlanai/kite/kit/redact"
@@ -80,6 +81,7 @@ type Projection struct {
 	mu                 sync.Mutex
 	opt                Options
 	st                 *store
+	itemCount          atomic.Int64
 	navMemo            *navMemo
 	impl               vendorImpl
 	lastSubtaskSummary *wire.ConvSubtaskSummary
@@ -425,6 +427,7 @@ func (p *Projection) resetLocked(epoch string) {
 	}
 	last, muted := p.st.lastSeq, p.st.muted
 	p.st = newStore(p.opt.SessionID, epoch)
+	p.itemCount.Store(0)
 	p.st.lastSeq, p.st.muted = last, muted
 	p.opt.Epoch = epoch
 	p.processExited = false
@@ -587,6 +590,7 @@ type outbox struct {
 // takeOutLocked 在锁内取出待送的包并领一个序号。取号后必须在解锁后配对调一次 deliver：
 // 送出端按序号连续放行，领了号不交，之后所有帧都会卡在这个号后面。
 func (p *Projection) takeOutLocked() outbox {
+	p.itemCount.Store(int64(len(p.st.items)))
 	o := outbox{seq: p.outSeq, deltas: p.flushLocked(), turns: p.turnReports, modelErrors: p.modelErrors, shapes: p.shapes, pairs: p.pairs, lateApprovalResults: p.lateApprovalResults}
 	o.ingest, o.bodies = p.st.ingestProgress(), p.bodies
 	if o.ingest != nil {
@@ -610,6 +614,9 @@ func (p *Projection) takeOutLocked() outbox {
 	p.lateApprovalResults = nil
 	return o
 }
+
+// ItemCount reports the number of projected items without taking the projection lock.
+func (p *Projection) ItemCount() int { return int(p.itemCount.Load()) }
 
 // deliver 按取出的先后把各包送出去。同一时刻只有一个送出者：别的 goroutine 交来的包（含 Sink 里回调进来产生的）
 // 登记后立即返回，由正在送的那一个接着送完——先取出的包一定先送。

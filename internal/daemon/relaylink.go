@@ -694,6 +694,7 @@ func (l *RelayLink) shutdown() {
 // Run 跑出站连接主循环：拨号 → 服务 → 断开 → 退避重连，直到 ctx 取消。
 func (l *RelayLink) Run(ctx context.Context) {
 	l.registerOutboxStallSignal()
+	l.registerConvStallSignal()
 	go l.sup.runEndedSessionPruner(ctx)
 	sandboxTemplateLink.Store(l)
 	defer sandboxTemplateLink.CompareAndSwap(l, nil)

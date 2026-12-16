@@ -139,16 +139,33 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 	}
 	feed(0, 1)
 	stream.force = true
-	if !stream.flush(time.Now()) || stream.inflight == nil {
+	firstSent := time.Now()
+	if !stream.flush(firstSent) || stream.inflight == nil {
 		t.Fatal("initial batch did not go in flight")
 	}
 	first := stream.inflight.Batch
+	link.convStreams.Store(stream.session, stream)
+	stream.onAck(wire.ConvIngestAck{Batch: first, Result: "retry", RetryAfterMs: 1000})
+	if diag := link.collectConvDiag(firstSent); diag.BlockedOn != "batch_retry" || diag.NextRetryInMS < 1000 {
+		t.Fatalf("batch retry diagnostics: %+v", diag)
+	}
+	retryAt := firstSent.Add(61 * time.Second)
+	if !stream.flush(retryAt) {
+		t.Fatal("stream stopped during retry")
+	}
+	if diag := link.collectConvDiag(retryAt); diag.Streams != 1 || diag.InflightAgeMSMax != 61000 ||
+		diag.BlockedOn != "batch_ack" || diag.NextRetryInMS != 30000 || diag.ProjectionItemsMax == 0 {
+		t.Fatalf("retry lost first send time or diagnostic fields: %+v", diag)
+	}
 	feed(0, 300)
 	session.convRebuild()
 	feed(1, 2)
 	session.convRebuild()
 	feed(2, 2)
 	stream.onAck(wire.ConvIngestAck{Batch: first, Result: "ok"})
+	if diag := link.collectConvDiag(retryAt); diag.InflightAgeMSMax != 0 {
+		t.Fatalf("ack did not clear in-flight age: %+v", diag)
+	}
 	var received [3]int
 	var generation, frozenBatches int
 	for i := 0; i < 12; i++ {

@@ -73,6 +73,7 @@ type convStream struct {
 	hideFromSrc    *wire.ConvSrc
 	bodyRejected   atomic.Int64
 	lastReject     atomic.Pointer[convUploadReject]
+	diag           atomic.Pointer[convStreamDiag]
 }
 
 type convUploadReject struct {
@@ -129,6 +130,7 @@ func (s *convStream) open(proj *convproj.Projection, history bool, nativeSize in
 	if history && nativeSize > convBackfillTail {
 		s.req.Incomplete = "head_skipped"
 	}
+	s.publishDiagLocked()
 	if s.req.Existing {
 		if _, loaded := s.link.convStreams.LoadOrStore(s.session, s); loaded {
 			s.mode = convStreamClosed
@@ -191,6 +193,7 @@ func (s *convStream) add(p convproj.IngestProgress) {
 		s.sealing = false
 	}
 	s.force = s.force || p.TurnEnded
+	s.publishDiagLocked()
 	s.mu.Unlock()
 	s.signal()
 }
@@ -224,6 +227,7 @@ func (s *convStream) resolveParent(parent string, source *wire.ConvSrc, found bo
 		if !found && !s.parentWarned {
 			s.parentWarned, warn = true, true
 		}
+		s.publishDiagLocked()
 	}
 	s.mu.Unlock()
 	if warn && s.link != nil && s.link.log != nil {
@@ -240,6 +244,7 @@ func (s *convStream) takeResync() *wire.ConvStreamState {
 	defer s.mu.Unlock()
 	state := s.resync
 	s.resync = nil
+	s.publishDiagLocked()
 	return state
 }
 
@@ -248,6 +253,7 @@ func (s *convStream) restoreResync(state *wire.ConvStreamState) {
 	defer s.mu.Unlock()
 	if s.resync == nil && s.mode == convStreamOpening {
 		s.resync = state
+		s.publishDiagLocked()
 	}
 }
 
@@ -258,6 +264,7 @@ func (s *convStream) finishResync(state wire.ConvStreamState) {
 	s.mode, s.initial = convStreamStreaming, false
 	s.first = time.Now()
 	s.force = true
+	s.publishDiagLocked()
 	s.mu.Unlock()
 	s.signal()
 }
@@ -315,10 +322,12 @@ func (s *convStream) flush(now time.Time) bool {
 			req.CommittedAfterSeq = s.committed[len(s.committed)-1].Seq
 		}
 		s.openAt = now
+		s.publishDiagLocked()
 		s.mu.Unlock()
 		if s.send(wire.TypeConvStreamOpen, req) != 1 {
 			s.mu.Lock()
 			s.openAt = time.Time{}
+			s.publishDiagLocked()
 			s.mu.Unlock()
 		}
 		return true
@@ -330,6 +339,7 @@ func (s *convStream) flush(now time.Time) bool {
 		}
 		req := *s.inflight
 		s.sentAt = now
+		s.publishDiagLocked()
 		s.mu.Unlock()
 		s.sendBatch(req, now)
 		return true
@@ -355,6 +365,7 @@ func (s *convStream) flush(now time.Time) bool {
 				s.noteReject(result, true)
 			}
 		}
+		s.publishDiagLocked()
 		s.mu.Unlock()
 		if result != "ok" && result != "retry" {
 			s.logReject(result)
@@ -464,6 +475,7 @@ func (s *convStream) startBatch(req wire.ConvIngest, now time.Time) {
 	if req.End != nil {
 		s.mode = convStreamClosing
 	}
+	s.publishDiagLocked()
 }
 
 // fitConvBatch sizes the encoded frame, including its envelope and metadata.
@@ -535,6 +547,7 @@ func (s *convStream) sendBatch(req wire.ConvIngest, now time.Time) {
 		} else {
 			s.sentAt = time.Time{}
 			s.retryAt = now.Add(time.Second)
+			s.publishDiagLocked()
 		}
 	}
 }
@@ -549,6 +562,7 @@ func (s *convStream) sealGeneration() {
 		return
 	}
 	s.sealing = true
+	s.publishDiagLocked()
 	seqs := s.pendingSeqs()
 	clear(s.pending)
 	from := max(int64(1), s.genFrom)
@@ -607,6 +621,7 @@ func (s *convStream) onState(state wire.ConvStreamState) {
 	s.mu.Lock()
 	warn := ""
 	defer func() {
+		s.publishDiagLocked()
 		s.mu.Unlock()
 		if warn != "" {
 			s.logReject(warn)
@@ -669,6 +684,7 @@ func (s *convStream) onAck(ack wire.ConvIngestAck) {
 	s.mu.Lock()
 	warn := ""
 	defer func() {
+		s.publishDiagLocked()
 		s.mu.Unlock()
 		if warn != "" {
 			s.logReject(warn)
@@ -769,6 +785,7 @@ func (s *convStream) uploadBody(body convproj.ConvBody) {
 	}
 	s.bodyBytes += body.Ref.Bytes
 	s.bodyQueue[body.Ref.ID] = body
+	s.publishDiagLocked()
 	s.mu.Unlock()
 	s.signal()
 }
@@ -863,6 +880,7 @@ func (l *RelayLink) onConvHelloAck(caps []string) {
 			s.resync = nil
 			s.committed = nil
 			s.openAt = time.Time{}
+			s.publishDiagLocked()
 		}
 		s.mu.Unlock()
 		s.signal()

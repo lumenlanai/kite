@@ -686,7 +686,7 @@ func (p *ProcSupervisor) ActiveBlockers(grace time.Duration) []wire.UpgradeBlock
 	}
 	p.mu.Lock()
 	cands := make([]cand, 0, len(p.sessions))
-	p.diagSessions.Store(&diagSessionState{Live: len(p.sessions), Starting: len(p.starting)})
+	diag := diagSessionState{Live: len(p.sessions), Starting: len(p.starting)}
 	var starting []string
 	for id := range p.starting {
 		starting = append(starting, id)
@@ -695,8 +695,19 @@ func (p *ProcSupervisor) ActiveBlockers(grace time.Duration) []wire.UpgradeBlock
 		if p.starting[id] != nil {
 			continue
 		}
+		switch session := s.(type) {
+		case *ptySession:
+			if session.convProj != nil {
+				diag.projectionItemsMax = max(diag.projectionItemsMax, session.convProj.ItemCount())
+			}
+		case *acpSession:
+			if session.proj != nil {
+				diag.projectionItemsMax = max(diag.projectionItemsMax, session.proj.ItemCount())
+			}
+		}
 		cands = append(cands, cand{id: id, act: p.sessActivity[id], kind: p.sessMeta[id].kind, sess: s})
 	}
+	p.diagSessions.Store(&diag)
 	p.mu.Unlock()
 
 	var active []wire.UpgradeBlocker

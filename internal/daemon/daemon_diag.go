@@ -78,8 +78,9 @@ type diagLogSummary struct {
 	InflightMS int64 `json:"inflightMs"`
 }
 type diagSessionState struct {
-	Live     int `json:"live"`
-	Starting int `json:"starting"`
+	Live               int `json:"live"`
+	Starting           int `json:"starting"`
+	projectionItemsMax int
 }
 type diagMemory struct {
 	HeapLiveMB uint64 `json:"heapLiveMB"`
@@ -105,7 +106,7 @@ type daemonDiagFile struct {
 	PID       int                `json:"pid"`
 	UptimeSec int64              `json:"uptimeSec"`
 	Sessions  diagSessionState   `json:"sessions"`
-	Conv      diagSignalSample   `json:"conv"`
+	Conv      diagConvSummary    `json:"conv"`
 	Growth    diagGrowthSummary  `json:"growth"`
 	Upgrade   diagUpgradeSummary `json:"upgrade"`
 	Stacks    string             `json:"stacks"`
@@ -263,11 +264,13 @@ func (d *diagService) generate(job *diagJob, now time.Time) {
 	file := daemonDiagFile{
 		diagSummary: summary, Stacks: stacks, Version: buildOptions.Version,
 		PID: os.Getpid(), UptimeSec: sinceMillis(now, daemonStartedAt) / 1000,
-		Conv: sampleDiagSignal(signals, "conv"), Growth: d.link.collectGrowthDiag(summary.Guard), Upgrade: d.link.collectUpgradeDiag(),
+		Conv: d.link.collectConvDiag(now), Growth: d.link.collectGrowthDiag(summary.Guard), Upgrade: d.link.collectUpgradeDiag(),
 	}
+	file.Conv.Available = signals["conv"] != nil
 	if sup := d.link.sup; sup != nil {
 		if counts := sup.diagSessions.Load(); counts != nil {
 			file.Sessions = *counts
+			file.Conv.ProjectionItemsMax = max(file.Conv.ProjectionItemsMax, counts.projectionItemsMax)
 		}
 	}
 	write := writeDaemonDiag
