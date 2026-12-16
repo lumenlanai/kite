@@ -6,6 +6,7 @@
   "description": "云鸢（Kite）web 控制台 —— 机群俯瞰 / 会话操控 / 审批 Inbox",
   "scripts": {
     "dev": "vite",
+    "dev:show": "vite --mode show",
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "type-check": "vue-tsc --noEmit",
@@ -19,7 +20,8 @@
     "check:bidi": "node scripts/check-no-bidi.mjs",
     "check:knip": "node scripts/check-knip.mjs",
     "check:i18n-unused": "node scripts/check-i18n-unused.mjs",
-    "check:no-perf-mock": "node scripts/check-no-perf-mock.mjs"
+    "check:no-perf-mock": "node scripts/check-no-perf-mock.mjs",
+    "check:mock-knobs": "node scripts/check-mock-knobs.mjs"
   },
   "dependencies": {
     "@aiden0z/pptx-renderer": "1.4.0",

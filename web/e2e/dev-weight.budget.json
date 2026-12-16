@@ -1,0 +1,6 @@
+{
+  "说明": "调试页（pnpm dev:show）冷缓存首屏的体积门槛：字节 = 响应正文字节之和（开发服务器不压缩，等于线上传输量）。1 MB 按 1024×1024 算。",
+  "preview": { "maxBytes": 2621440, "maxRequests": 220 },
+  "page": { "maxBytes": 11114906, "maxRequests": 1180 },
+  "dataMapBytes": 209715
+}
