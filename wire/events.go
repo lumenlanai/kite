@@ -886,7 +886,8 @@ type Hello struct {
 	// SecretUnavailable —— 本机没法安全保管交付值的原因码（牵线 KD-E：预锁内存池建不起来，
 	// RLIMIT_MEMLOCK 不够或 mlock 失败）。非空时 daemon 不声明 CapSecretDelivery，request_secret 在
 	// daemon 本地直接返回可读原因。取值 memlock_limit / mlock_failed；只上报原因码，不含路径或数值。
-	SecretUnavailable string `json:"secretUnavailable,omitempty"`
+	SecretUnavailable string          `json:"secretUnavailable,omitempty"`
+	AddonHost         *AddonHostHello `json:"addonHost,omitempty"`
 }
 
 // FsAuthUpdated 是 daemon 向 relay 报告受保护目录授权状态变化的载荷。

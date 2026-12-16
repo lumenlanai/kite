@@ -6,7 +6,7 @@ import (
 )
 
 type PluginSource string // "official" | "builtin" | "third_party" | "custom"
-type PluginKind string   // "package" | "custom_tools" | "custom_guide" | "ops_builtin"
+type PluginKind string   // "package" | "custom_tools" | "custom_guide"
 
 type PluginRunOn struct {
 	Kind        string `json:"kind"` // "remote" | "cloud" | "machine"
@@ -58,16 +58,16 @@ type PluginCard struct {
 }
 
 type PluginView struct {
-	InstallID        string            `json:"installId"` // package: ad_…；custom_tools / ops_builtin: mcp_…；custom_guide: skill_…
+	InstallID        string            `json:"installId"` // package: ad_…；custom_tools: mcp_…；custom_guide: skill_…
 	Kind             PluginKind        `json:"kind"`
 	Name             string            `json:"name"`
 	ToolPrefix       string            `json:"toolPrefix,omitempty"` // 仅 package
 	DisplayName      LocalText         `json:"displayName"`
-	Description      string            `json:"description"`
+	Description      LocalText         `json:"description"`
 	Category         string            `json:"category"`          // custom_* 固定为 "custom"
 	Version          string            `json:"version,omitempty"` // 仅 package
 	Source           PluginSource      `json:"source"`
-	Publisher        string            `json:"publisher"`
+	Publisher        string            `json:"publisher,omitempty"`
 	Scope            MCPSource         `json:"scope"`
 	State            string            `json:"state"`
 	Code             string            `json:"code,omitempty"`
@@ -75,22 +75,45 @@ type PluginView struct {
 	ServiceID        string            `json:"serviceId,omitempty"`
 	SkillID          string            `json:"skillId,omitempty"` // custom_guide
 	CredentialState  string            `json:"credentialState"`
+	CredentialLabel  *LocalText        `json:"credentialLabel,omitempty"`
+	Policy           *OpsPolicy        `json:"policy,omitempty"`
 	AvailableVersion string            `json:"availableVersion,omitempty"`
 	AvailableDiff    *PluginDiff       `json:"availableDiff,omitempty"`
 	MissingTools     []string          `json:"missingTools,omitempty"`
 	Permissions      PluginPermissions `json:"permissions"` // custom_tools: 工具与生效档位来自工具行；custom_guide: 空
 	Cards            []PluginCard      `json:"cards"`
+	LastUse          *PluginLastUse    `json:"lastUse,omitempty"`
 	Custom           *PluginCustom     `json:"custom,omitempty"`
 	Editable         bool              `json:"editable"`
 }
 
-type PluginCustom struct { // 只在 custom_* 上出现；字段取自现有 wire.MCPService / wire.Skill
-	EndpointHost string   `json:"endpointHost,omitempty"` // custom_tools
-	AuthKind     string   `json:"authKind,omitempty"`     // none|token|oauth|auto
-	Members      []string `json:"members,omitempty"`      // 团队范围的成员限定
-	Title        string   `json:"title,omitempty"`        // custom_guide
-	Summary      string   `json:"summary,omitempty"`
-	ToolRefs     []string `json:"toolRefs,omitempty"`
+type PluginLastUse struct {
+	At         string    `json:"at"`
+	Tool       LocalText `json:"tool"`
+	CountToday int       `json:"countToday"`
+}
+
+type PluginCustom struct {
+	EndpointHost string          `json:"endpointHost,omitempty"`
+	AuthKind     string          `json:"authKind,omitempty"` // none|token|oauth
+	Egress       *OpsEgress      `json:"egress,omitempty"`
+	Audience     PluginAudience  `json:"audience"`
+	When         string          `json:"when,omitempty"`
+	Body         string          `json:"body,omitempty"`
+	ToolRefs     []PluginToolRef `json:"toolRefs,omitempty"`
+}
+
+type PluginAudience struct {
+	Scope   string `json:"scope"` // user|team
+	Name    string `json:"name,omitempty"`
+	Members int    `json:"members,omitempty"`
+}
+
+type PluginToolRef struct {
+	Plugin LocalText `json:"plugin"`
+	Tool   LocalText `json:"tool"`
+	Name   string    `json:"name"`
+	Ref    string    `json:"ref"`
 }
 
 type PluginListing struct {
@@ -126,4 +149,77 @@ type PluginInstallResult struct {
 	DecisionIDs []string    `json:"decisionIds,omitempty"`
 	Preview     *OpsPreview `json:"preview,omitempty"`
 	ConnectCard string      `json:"connectCard,omitempty"`
+}
+
+type PluginCatalogPage struct {
+	Items      []PluginListing `json:"items"`
+	NextCursor string          `json:"nextCursor,omitempty"`
+}
+
+const CapAddonHost = "addon.host.v1"
+
+const (
+	TypeAddonPrepare Type = "addon.prepare"
+	TypeAddonReady   Type = "addon.ready"
+	TypeAddonFailed  Type = "addon.failed"
+	TypeAddonInvoke  Type = "addon.invoke"
+	TypeAddonResult  Type = "addon.result"
+	TypeAddonStop    Type = "addon.stop"
+)
+
+type AddonHostHello struct {
+	Platform    string `json:"platform"`
+	RecipientPK string `json:"recipientPk"`
+}
+
+type AddonArtifact struct {
+	URL    string `json:"url"`
+	SHA256 string `json:"sha256"`
+}
+
+type AddonPrepare struct {
+	InstallID string        `json:"installId"`
+	PrepareID string        `json:"prepareId"`
+	Name      string        `json:"name"`
+	Version   string        `json:"version"`
+	Artifact  AddonArtifact `json:"artifact"`
+	Signed    bool          `json:"signed"`
+}
+
+type AddonReady struct {
+	InstallID string `json:"installId"`
+	PrepareID string `json:"prepareId"`
+	Version   string `json:"version"`
+	Code      string `json:"code,omitempty"`
+}
+
+type AddonFailed = AddonReady
+
+type AddonSealedCredentials struct {
+	Suite string `json:"suite"`
+	Enc   string `json:"enc"`
+	Ct    string `json:"ct"`
+}
+
+type AddonInvoke struct {
+	ReqID             string                  `json:"reqId"`
+	InstallID         string                  `json:"installId"`
+	Version           string                  `json:"version"`
+	Server            string                  `json:"server"`
+	Tool              string                  `json:"tool"`
+	Arguments         json.RawMessage         `json:"arguments"`
+	Meta              json.RawMessage         `json:"meta"`
+	SealedCredentials *AddonSealedCredentials `json:"sealedCredentials,omitempty"`
+	TimeoutMs         int                     `json:"timeoutMs"`
+}
+
+type AddonResult struct {
+	ReqID  string          `json:"reqId"`
+	Result json.RawMessage `json:"result,omitempty"`
+	Code   string          `json:"code,omitempty"`
+}
+
+type AddonStop struct {
+	InstallID string `json:"installId"`
+	Remove    bool   `json:"remove"`
 }
