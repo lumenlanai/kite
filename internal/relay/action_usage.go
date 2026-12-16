@@ -173,10 +173,35 @@ func (a *App) handleSessionTelemetry(machineID string, f wire.Frame) {
 		if _, ok := a.daemonSessionForEvent(machineID, ev.SessionID, wire.TypeSessionMCPState); !ok {
 			return
 		}
-		if a.sessions.SetMCPState(ev.SessionID, ev.ToolsAttached, sanitizeMCPState(ev.MCP)) {
+		if a.applyMCPState(ev.SessionID, ev.ToolsAttached, sanitizeMCPState(ev.MCP)) {
 			a.broadcastFleet()
 		}
 	}
+}
+
+// applyMCPState 记下会话的云鸢工具连接状态。行动成员的工具没接上时告诉主持一声，
+// 之后接上了再说一声「已就绪」，主持据此决定什么时候让它交回结果。
+func (a *App) applyMCPState(sessionID string, toolsAttached *bool, mcp map[string]string) bool {
+	before, _ := a.sessions.Get(sessionID)
+	if !a.sessions.SetMCPState(sessionID, toolsAttached, mcp) {
+		return false
+	}
+	session, ok := a.sessions.Get(sessionID)
+	if !ok || toolsAttached == nil || session.ActionRole != wire.ActionRoleWorker {
+		return true
+	}
+	key, reason := "action.member.tools_not_ready", "tools_not_ready"
+	if *toolsAttached {
+		if before.ToolsAttached == nil || *before.ToolsAttached {
+			return true
+		}
+		key, reason = "action.member.tools_ready", "tools_ready"
+	}
+	loc := a.agentLocaleOf(a.memberRecipient(session))
+	a.emitLoopEvent(a.loopOwnerOf(session), sessiontools.EventSessionNotice, &session, "", "",
+		map[string]any{"reason": reason, "text": agenttext.T(loc, key, nil)},
+		"kite-tools-"+reason+":"+session.ID+":"+session.RunID)
+	return true
 }
 
 // sanitizeMCPState 收口插件读回的名字与状态词：它们来自用户机器上的插件，长度与字符都不该无界。

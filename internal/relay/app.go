@@ -2341,26 +2341,32 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		if !ok {
 			return
 		}
+		// Compatibility: daemons before core kite v0.49 report the Kite tool connection as an
+		// unapplied setting (kite_tools / not_ready_first_turn | not_connected). It is the session's
+		// tool connection state, so it becomes SetMCPState(false) and never reaches UnappliedDetails.
+		// Minimum compatible kite tag: v0.48.0. Remove in v0.51.0, once the production hello statistics
+		// show no daemon whose core library is below v0.49.
+		legacyTools := slices.ContainsFunc(event.UnappliedDetails, func(detail wire.UnappliedDetail) bool {
+			return detail.Code == "kite_tools" && (detail.Reason == "not_ready_first_turn" || detail.Reason == "not_connected")
+		})
 		event.UnappliedDetails = slices.DeleteFunc(event.UnappliedDetails, func(detail wire.UnappliedDetail) bool {
-			codeOK := slices.Contains([]string{"model", "effort", "schema", "permission", "hooks", "kite_tools"}, detail.Code)
-			reasonOK := slices.Contains([]string{"version_too_old", "unknown_option", "managed_refused", "not_ready_first_turn", "not_connected"}, detail.Reason)
+			codeOK := slices.Contains([]string{"model", "effort", "schema", "permission", "hooks"}, detail.Code)
+			reasonOK := slices.Contains([]string{"version_too_old", "unknown_option", "managed_refused"}, detail.Reason)
 			return !codeOK || !reasonOK
 		})
-		if !a.sessions.noteUnapplied(event) {
+		if legacyTools {
+			detached := false
+			if a.applyMCPState(event.SessionID, &detached, nil) {
+				a.broadcastFleet()
+			}
+		}
+		if len(event.UnappliedDetails) == 0 || !a.sessions.noteUnapplied(event) {
 			return
 		}
 		event.UnappliedOptions = nil
 		for _, detail := range event.UnappliedDetails {
 			if !slices.Contains(event.UnappliedOptions, detail.Code) {
 				event.UnappliedOptions = append(event.UnappliedOptions, detail.Code)
-			}
-			if detail.Code == "kite_tools" && detail.Reason == "not_ready_first_turn" && session.ActionRole == wire.ActionRoleWorker {
-				loc := a.agentLocaleOf(a.memberRecipient(session))
-				a.emitLoopEvent(a.loopOwnerOf(session), sessiontools.EventSessionNotice, &session, "", "",
-					map[string]any{
-						"reason": detail.Reason,
-						"text":   agenttext.T(loc, "action.member.tools_not_ready", nil),
-					}, "kite-tools-first-turn:"+session.ID+":"+session.RunID)
 			}
 		}
 		a.streamToWeb(session.ID, f.Type, event)
@@ -4166,7 +4172,7 @@ func (a *App) applyHelloSessionStates(machineID string, states []wire.SessionLiv
 			}
 		}
 		if state.ToolsAttached != nil || len(state.MCPState) > 0 {
-			if a.sessions.SetMCPState(state.SessionID, state.ToolsAttached, sanitizeMCPState(state.MCPState)) {
+			if a.applyMCPState(state.SessionID, state.ToolsAttached, sanitizeMCPState(state.MCPState)) {
 				changed = true
 			}
 		}
