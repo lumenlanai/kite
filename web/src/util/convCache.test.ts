@@ -45,6 +45,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   setConvCacheBackendForTest(null)
+  vi.unstubAllGlobals()
   vi.useRealTimers()
 })
 
@@ -79,6 +80,32 @@ describe('convCache', () => {
     }
     await vi.advanceTimersByTimeAsync(10)
     expect(puts).toEqual([30])
+
+    // 还原默认后端、装一个全局 indexedDB 桩：读缓存时以当前库名打开 1 次，且不再去删旧库。
+    setConvCacheBackendForTest(null)
+    const opened: unknown[][] = []
+    let deleted = 0
+    vi.stubGlobal('indexedDB', {
+      open: (...args: unknown[]) => {
+        opened.push(args)
+        const tx: { objectStore: () => unknown; oncomplete?: () => void } = {
+          objectStore: () => ({
+            get: () => {
+              const r: { result: undefined; onsuccess?: () => void } = { result: undefined }
+              queueMicrotask(() => { r.onsuccess?.(); tx.oncomplete?.() })
+              return r
+            },
+          }),
+        }
+        const req: { result: unknown; onsuccess?: () => void } = { result: { transaction: () => tx, close: () => {} } }
+        queueMicrotask(() => req.onsuccess?.())
+        return req
+      },
+      deleteDatabase: () => { deleted++ },
+    })
+    await readConvCache('s9', 'live')
+    expect(opened).toEqual([['kite-conv-cache-v2', 1]])
+    expect(deleted).toBe(0)
   })
 
   it('对话结束删掉进行中的缓存，之后迟到的写入被忽略，续接后恢复；记录视图的缓存不受影响', async () => {
