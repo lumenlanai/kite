@@ -53,6 +53,18 @@ function htmlLang(web: Record<string, unknown>) {
 
 const webProfile = deployWebProfile()
 
+// PROTOTYPE (tmp/d-mock-proto)：vite --mode show 时不给模块内联 sourcemap。只在开发服务器上生效（apply: 'serve'）。
+function showModeNoSourcemap() {
+  let on = false
+  return {
+    name: 'kite-show-no-sourcemap',
+    apply: 'serve' as const,
+    enforce: 'post' as const,
+    configResolved(c: { mode: string }) { on = c.mode === 'show' },
+    transform(code: string) { return on ? { code, map: { mappings: '' } } : undefined },
+  }
+}
+
 // 云鸢 web 控制台构建配置。
 // 开发态把 /ws、/api 代理到本地 relay（默认 8789）；可用 VITE_RELAY_TARGET 覆盖。
 const base = defineConfig({
@@ -62,7 +74,7 @@ const base = defineConfig({
     __KITE_DEFAULT_EDITION__: JSON.stringify('solo'),
     __KITE_PROFILE__: JSON.stringify(webProfile),
   },
-  plugins: [vue(), htmlLang(webProfile)],
+  plugins: [vue(), htmlLang(webProfile), showModeNoSourcemap()],
   build: {
     // 压缩器用 terser，**不可换回默认 esbuild**：
     // @xterm/xterm 发布的是**已压缩**的 .mjs，Vite 默认 esbuild 对其**二次压缩**会把 InputHandler.requestMode
