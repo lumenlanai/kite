@@ -704,7 +704,7 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 		_, err = early.Write([]byte(helloLine("ordinary-3", key3) + list + "\n"))
 		assert(err == nil, "write early list")
 		got, _ = readMCPReply(t, early)
-		assert(strings.Contains(got, `"tools"`) && !strings.Contains(got, remote), "early list: "+got)
+		assert(strings.Contains(got, `"tools"`) && !strings.Contains(got, remote), "early list: "+got[:min(len(got), 200)])
 		got, _ = readMCPReply(t, early) // 先列出的那条列出之后补读目录，读到即通知
 		assert(strings.Contains(got, `"method":"notifications/tools/list_changed"`), "catalog was not read between the two lists: "+got)
 		synctest.Wait()
@@ -713,7 +713,7 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 		lateFirst, _ := readMCPReply(t, late)
 		lateNotice, _ := readMCPReply(t, late)
 		assert(strings.Contains(lateFirst, `"tools"`) && strings.Contains(lateNotice, `"method":"notifications/tools/list_changed"`),
-			"the later connection was not notified after its own first list: "+lateFirst+" | "+lateNotice)
+			"the later connection was not notified after its own first list: "+lateFirst[:min(len(lateFirst), 200)]+" | "+lateNotice[:min(len(lateNotice), 200)])
 
 		// 同一身份的两条连接都在首次列出写出之前遇到目录变化：两条连接都要补发通知。
 		_, key2, err := s.identities.issue("ordinary-2", false)
