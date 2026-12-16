@@ -884,8 +884,9 @@ export const useConvStore = defineStore('conv', () => {
   // ── 快照 ──
 
   function onSnapshot(raw: ConvSnapshot) {
-    // 带 record 元信息的是记录视图的回复，落到记录条目；其余是直播视图。
-    const key = raw.record ? convKey(raw.sessionId, 'record') : raw.sessionId
+    // 带编号的回复投给发出这次请求的条目（记录视图或直播视图），不按回包里有没有记录元信息猜；
+    // 不带编号的是电脑在观看者出现时主动发来的直播尾巴。
+    const key = (raw.requestId && [convKey(raw.sessionId, 'record'), raw.sessionId].find((k) => inflight.get(k)?.requestId === raw.requestId)) || raw.sessionId
     const snap = { ...raw, sessionId: key }
     const e = entries[key]
     if (!e || e.watchers <= 0) return

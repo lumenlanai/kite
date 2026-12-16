@@ -174,6 +174,15 @@ describe('对话增量加载与浏览器缓存', () => {
     expect(sentFor('s1')).toHaveLength(2)
     a.conv.onSnapshot(full({ requestId: sentFor('s1')[1]!.requestId, rev: 1, lastSeq: 1, items: [item(1)], record: meta }))
     expect(a.conv.entries[convKey('s1', 'record')]).toMatchObject({ hydrated: true, unavailable: null })
+    // 回包按请求投递：记录视图的回复没带记录元信息、直播视图的回复带了，都各回各的条目。
+    a.conv.watch('s3', 'record'); a.conv.ensureLoaded('s3', 'record')
+    a.conv.watch('s3'); a.conv.ensureLoaded('s3')
+    await vi.advanceTimersByTimeAsync(10)
+    const sentAs = (record: boolean) => sentFor('s3').find((r) => !!r.window?.record === record)!.requestId
+    a.conv.onSnapshot(full({ sessionId: 's3', requestId: sentAs(true), rev: 1, lastSeq: 1, items: [item(1)] }))
+    a.conv.onSnapshot(full({ sessionId: 's3', requestId: sentAs(false), rev: 1, lastSeq: 2, items: [item(2)], record: meta }))
+    expect(a.conv.entries[convKey('s3', 'record')]!.items.map((x) => x.id)).toEqual(['i1'])
+    expect(a.conv.entries['s3']!.items.map((x) => x.id)).toEqual(['i2'])
     // ② 一直整理不好：每次都回「整理中」，重读次数由到达时限推出，最后一次重读不早于时限，用完落成「读不出来」。
     a.conv.watch('s2', 'record'); a.conv.ensureLoaded('s2', 'record')
     await vi.advanceTimersByTimeAsync(10)
