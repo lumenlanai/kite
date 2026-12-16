@@ -139,7 +139,7 @@ func cleanAbandonedConvV1(ctx context.Context, db *sql.DB) error {
 			if err != nil {
 				return err
 			}
-			defer tx.Rollback()
+			defer func() { _ = tx.Rollback() }()
 			if err := deleteConvV1Stage(ctx, tx, id); err != nil {
 				return err
 			}
@@ -305,7 +305,7 @@ func writeConvV1Stage(ctx context.Context, db *sql.DB, stage string, row Session
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if err := deleteConvV1Stage(ctx, tx, stage); err != nil {
 		return err
 	}
@@ -340,7 +340,7 @@ func switchConvV1Stage(ctx context.Context, db *sql.DB, stage string, row Sessio
 	if err != nil {
 		return "v1c_publish", err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	var id string
 	err = tx.QueryRowContext(ctx, `SELECT id FROM session_archives WHERE id=? AND account_id=? AND session_id=? AND `+convV1Eligible+` FOR UPDATE`,
 		row.ID, row.AccountID, row.SessionID).Scan(&id)
