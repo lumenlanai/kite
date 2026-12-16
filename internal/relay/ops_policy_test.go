@@ -297,6 +297,7 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		mcpCheck.Equal(t, "ops_policy_forbidden", agentPatch.ErrorCode)
 	})
 	t.Run("package tool risk and capability gate", func(t *testing.T) {
+		daemon.addonHost = &wire.AddonHostHello{Platform: "linux-amd64"}
 		origin := serveAddonFixture(t, app, "1.0.0", "", nil)
 		inspected := web.Request(http.MethodPost, "/v1/plugins/inspect", gin.H{"url": origin})
 		mcpCheck.Equal(t, http.StatusOK, inspected.Code, inspected.Body.String())

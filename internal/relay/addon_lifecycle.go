@@ -514,14 +514,19 @@ func (a *App) finishAddonPrepare(ctx context.Context, install addonInstall, serv
 	install.PrepareID = sql.NullString{}
 	install.State, install.Code = "active", sql.NullString{}
 	install.storeToolCatalog(manifest, catalog)
-	if err := a.addons.updateInstall(ctx, install, previous, func(tx *sql.Tx) error {
+	err = a.addons.updateInstall(ctx, install, previous, func(tx *sql.Tx) error {
 		return replaceAddonCatalog(ctx, tx, service.ID, install.ID, "enabled", catalog.tools)
-	}); err == nil {
-		if service.AuthKind == "token" && install.RunKind == "remote" {
-			a.settleConnectCards(ctx, install.InstalledBy, "", service.ID)
+	})
+	if err != nil {
+		if !errors.Is(err, errAddonInstallChanged) {
+			a.log.Warn("unable to commit plugin preparation", zap.String("install", install.ID), zap.Error(err))
 		}
-		a.notifyMCPChanged(ctx, []string{install.InstalledBy})
+		return
 	}
+	if service.AuthKind == "token" && install.RunKind == "remote" {
+		a.settleConnectCards(ctx, install.InstalledBy, "", service.ID)
+	}
+	a.notifyMCPChanged(ctx, []string{install.InstalledBy})
 }
 
 func (a *App) queueBoundRemoteAddon(ctx context.Context, install addonInstall, service mcpService) error {

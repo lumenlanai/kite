@@ -369,9 +369,14 @@ func (s mcpStore) listTools(ctx context.Context, serviceID string) ([]mcpCatalog
 
 func writeMCPCatalog(ctx context.Context, tx *sql.Tx, id string, tools []mcpCatalogTool) error {
 	for _, tool := range tools {
+		risk := mcpNullableString(tool.Risk)
+		if tool.Risk == "unrated" {
+			// The catalog represents unrated tools with NULL risk and read_only=false.
+			risk, tool.ReadOnly = sql.NullString{}, false
+		}
 		if _, err := tx.ExecContext(ctx, "INSERT INTO mcp_service_tools (service_id,"+mcpToolColumns+") VALUES ("+mcpSQLSlots(10)+")",
 			id, tool.Name, tool.ExposedName, tool.Title, tool.Description, []byte(tool.InputSchema), tool.ReadOnly, tool.Access,
-			mcpNullableString(tool.Risk), mcpNullableString(tool.WriteMode)); err != nil {
+			risk, mcpNullableString(tool.WriteMode)); err != nil {
 			return err
 		}
 	}
