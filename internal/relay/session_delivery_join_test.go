@@ -15,6 +15,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/internal/stagedq"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -1347,6 +1348,22 @@ func TestMemberToolConnectionNotices(t *testing.T) {
 		app.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionMCPState, wire.SessionMCPState{SessionID: "sMember", ToolsAttached: &attached}))
 	}
 	waitFor(t, func() bool { got := notices(); return got[notReady] == 1 && got[ready] == 1 }, "notices after the tools attached")
+
+	// 旧 daemon 报的其它原因（启动参数被拒等）同样转成工具连接状态，提醒用「这次接不上」的说法。
+	mustStartLegacySessionFixture(app.sessions, wire.SessionStarted{SessionID: "sRefused", MachineID: "m1", Agent: "claude", Vendor: "claude-code", TUI: true, StartedBy: "userA", ActionRole: wire.ActionRoleWorker})
+	app.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionUnapplied, wire.SessionUnapplied{SessionID: "sRefused", UnappliedOptions: []string{"kite_tools"}, UnappliedDetails: []wire.UnappliedDetail{{Code: "kite_tools", Reason: "managed_refused"}}}))
+	refused, _ := app.sessions.Get("sRefused")
+	if refused.ToolsAttached == nil || *refused.ToolsAttached || len(refused.UnappliedDetails)+len(refused.UnappliedOptions) != 0 {
+		t.Fatalf("legacy refused tools: toolsAttached=%v unapplied=%v/%v", refused.ToolsAttached, refused.UnappliedOptions, refused.UnappliedDetails)
+	}
+	waitFor(t, func() bool { return notices()[sessiontools.EventSessionNotice+"tools_unavailable"] == 1 }, "refused tools did not notify as unavailable")
+	all, _ := app.agentEvents.ListAgentEvents(context.Background(), "userA", 0, 200)
+	for _, ev := range all {
+		if text := fmt.Sprint(eventDetail(ev)["text"]); eventDetail(ev)["reason"] == "tools_unavailable" &&
+			(text != agenttext.T(agenttext.ZH, "action.member.tools_unavailable", nil) || strings.Contains(text, "MCP")) {
+			t.Fatalf("unavailable notice text: %q", text)
+		}
+	}
 }
 
 // gatedEventLog 在 gate 设了通道时，让事件写入等到通道关闭（或请求到期）。

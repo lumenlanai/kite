@@ -696,6 +696,7 @@
   "keyring.unavailable": "钥匙串不可用",
   "action.member.tools_not_ready": "这位成员的云鸢工具在第一轮结束前没有就绪。对话仍在继续，可在下一轮确认能否交回结果。",
   "action.member.tools_ready": "这位成员的云鸢工具已就绪，可以交回结果了。",
+  "action.member.tools_unavailable": "这位成员这次运行接不上云鸢工具，没法交回结果。",
   "action.files.dir_param": "列这一层的文件夹（含文件数）与文件，空串是根层；翻页用返回的 nextAfter。",
   "action.files.kinds_param": "按层列文件时按类别筛选，逗号分隔；目前识别 action_file。",
   "action.local.owner_only": "只有所有者的普通对话可以使用",

@@ -696,6 +696,7 @@
   "keyring.unavailable": "Keyring unavailable",
   "action.member.tools_not_ready": "The member’s Kite tools did not become ready during the first turn. The conversation continues. Check whether it can report back on the next turn.",
   "action.member.tools_ready": "The member's Kite tools are ready now, so it can report back.",
+  "action.member.tools_unavailable": "The member can't connect to its Kite tools in this run, so it can't report back.",
   "action.files.dir_param": "List the folders (with file counts) and files at this level. An empty string selects the root. Use the returned nextAfter to get the next page.",
   "action.files.kinds_param": "Comma-separated kind filter for a directory listing. Currently recognizes action_file.",
   "action.local.owner_only": "Only the owner's ordinary conversation can use this",

@@ -183,6 +183,12 @@ func (a *App) handleSessionTelemetry(machineID string, f wire.Frame) {
 // applyMCPState 记下会话的云鸢工具连接状态。行动成员的工具没接上时告诉主持一声，
 // 之后接上了再说一声「已就绪」，主持据此决定什么时候让它交回结果。
 func (a *App) applyMCPState(sessionID string, toolsAttached *bool, mcp map[string]string) bool {
+	return a.applyToolsState(sessionID, toolsAttached, mcp, false)
+}
+
+// applyToolsState 同 applyMCPState；unavailable 表示这次运行里工具不会再接上（启动参数被拒、
+// 连接不上），提醒换成对应的说法。
+func (a *App) applyToolsState(sessionID string, toolsAttached *bool, mcp map[string]string, unavailable bool) bool {
 	before, _ := a.sessions.Get(sessionID)
 	if !a.sessions.SetMCPState(sessionID, toolsAttached, mcp) {
 		return false
@@ -192,6 +198,9 @@ func (a *App) applyMCPState(sessionID string, toolsAttached *bool, mcp map[strin
 		return true
 	}
 	key, reason := "action.member.tools_not_ready", "tools_not_ready"
+	if unavailable {
+		key, reason = "action.member.tools_unavailable", "tools_unavailable"
+	}
 	if *toolsAttached {
 		if before.ToolsAttached == nil || *before.ToolsAttached {
 			return true

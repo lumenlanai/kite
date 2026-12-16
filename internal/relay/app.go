@@ -2343,13 +2343,20 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 			return
 		}
 		// Compatibility: daemons before core kite 0.49 report the Kite tool connection as an
-		// unapplied setting (kite_tools / not_ready_first_turn | not_connected). It is the session's
-		// tool connection state, so it becomes SetMCPState(false) and never reaches UnappliedDetails.
+		// unapplied setting under code kite_tools, whatever the reason (not_ready_first_turn,
+		// not_connected, unknown_option, managed_refused, version_too_old). It is the session's tool
+		// connection state, so it becomes SetMCPState(false) and never reaches UnappliedDetails.
+		// Only not_ready_first_turn can still recover in the same run; every other reason means the
+		// tools will not attach, and the member notice says so.
 		// Minimum compatible kite tag: 0.48.0. Remove in kite tag 0.51.0, once the production hello
 		// statistics show no daemon whose core library is below 0.49.
-		legacyTools := slices.ContainsFunc(event.UnappliedDetails, func(detail wire.UnappliedDetail) bool {
-			return detail.Code == "kite_tools" && (detail.Reason == "not_ready_first_turn" || detail.Reason == "not_connected")
-		})
+		legacyTools, legacyUnavailable := false, false
+		for _, detail := range event.UnappliedDetails {
+			if detail.Code == "kite_tools" {
+				legacyTools = true
+				legacyUnavailable = legacyUnavailable || detail.Reason != "not_ready_first_turn"
+			}
+		}
 		event.UnappliedDetails = slices.DeleteFunc(event.UnappliedDetails, func(detail wire.UnappliedDetail) bool {
 			codeOK := slices.Contains([]string{"model", "effort", "schema", "permission", "hooks"}, detail.Code)
 			reasonOK := slices.Contains([]string{"version_too_old", "unknown_option", "managed_refused"}, detail.Reason)
@@ -2357,7 +2364,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		})
 		if legacyTools {
 			detached := false
-			if a.applyMCPState(event.SessionID, &detached, nil) {
+			if a.applyToolsState(event.SessionID, &detached, nil, legacyUnavailable) {
 				a.broadcastFleet()
 			}
 		}
