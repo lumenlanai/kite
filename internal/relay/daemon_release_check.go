@@ -145,16 +145,19 @@ func (a *App) checkDaemonReleases(ctx context.Context) {
 			logResult = target.state != daemonReleaseVerified
 			target.state = daemonReleaseVerified
 			target.attempts = 0
-			check.verified[manifest.Version] = manifest
-			verified = true
 			if version == latestDaemonRelease {
-				logResult = logResult || check.latest == nil || check.latest.Version != manifest.Version
+				newLatest := check.latest == nil || check.latest.Version != manifest.Version || check.latest.DataVia != manifest.DataVia
+				logResult = logResult || newLatest
+				verified = verified || newLatest || via != nil && check.verified[via.Version] == nil
 				check.latest = manifest
 				target.nextAt = check.now().Add(time.Minute)
 				if via != nil {
 					check.verified[via.Version] = via
 				}
+			} else {
+				verified = verified || logResult
 			}
+			check.verified[manifest.Version] = manifest
 		case target.attempts < 4:
 			target.nextAt = check.now().Add(time.Minute)
 		default:

@@ -309,6 +309,8 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	a.noteAgentInstallReport(machineID, reported)
 	conn.botRunCap = wire.HasCap(hello.Caps, wire.CapBotRunV1)
 	offlineSince, prev, wasOffline := a.publishDaemonAdmissionLocked(machineID, conn, hello.Hostname, hello.Workspace, reported, mt.Scope)
+	a.registry.SetLegacyData(machineID, hello.LegacyData)
+	a.registry.SetFileTreeWatch(machineID, wire.HasCap(hello.Caps, wire.CapFileTreeWatch))
 	a.registry.ClearBelowMin(machineID)
 	if decision.cause == "version_incomparable" {
 		a.registry.SetBelowMin(machineID, &wire.UpdateWaitReason{Code: decision.cause, Version: hello.Version, MinVersion: a.cfg.DaemonMinVersion})
@@ -360,9 +362,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	a.registry.SetDaemonStartedAt(machineID, hello.StartedAt, hello.RestartResumableSessions)
 	a.registry.SetLastUpdateDownload(machineID, hello.LastUpdateDownload)
 	a.registry.SetDaemonVersion(machineID, hello.Version, hello.BuildRef) // 基线版本展示 + 完整 buildRef 供自更新比对
-	a.registry.SetLegacyData(machineID, hello.LegacyData)
-	a.registry.SetFileTreeWatch(machineID, wire.HasCap(hello.Caps, wire.CapFileTreeWatch))
-	a.registry.SetMachineOS(machineID, hello.OS) // 落该机 OS，供命令文案 / 离线重拉引导按 OS 分流
+	a.registry.SetMachineOS(machineID, hello.OS)                          // 落该机 OS，供命令文案 / 离线重拉引导按 OS 分流
 	if a.notifyPlatformOwned() {
 		if owner, owned, err := lookupMachineOwner(a.authn, machineID); err == nil && owned {
 			a.notifyCenter.ScheduleMaterialization(owner, true)

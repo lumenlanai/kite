@@ -1514,7 +1514,13 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 		s.robinSyncLabel = app.textOverlay.Unit("eco.rt.robin_sync.log", nil)
 	}
 	app.startRestartReceiptAuditRecovery()
-	app.registry.onRemoved = app.forgetMachinePurposes
+	app.registry.onRemoved = func(machineID string) {
+		app.forgetMachinePurposes(machineID)
+		_, prior := app.replaceRestrictedDaemon(machineID, nil, false)
+		if prior != nil {
+			prior.close()
+		}
+	}
 	if daemonReleaseKey != nil {
 		versions := []string{cfg.DaemonVersion, cfg.DaemonManualVersion}
 		if cfg.DaemonMinVersion != "" {
