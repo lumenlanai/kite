@@ -210,7 +210,7 @@ const showConcurrency = computed(() => showGrant.value && (!!props.group.codenam
         <span v-if="ended" class="ch-ended">{{ statusText }}</span>
       </div>
 
-      <div class="ch-meta" :class="{ 'has-state': !!effortStateText || toolsDetached }" data-testid="companion-head-meta">
+      <div class="ch-meta" :class="{ 'has-state': !!effortStateText }" data-testid="companion-head-meta">
         <span v-if="machine" class="ch-mi" :title="`${sh.machine}${sh.colon}${machine}`">
           <i class="wb-ico" style="--src: url(/icons/wb/monitor.svg)" aria-hidden="true"></i>{{ machine }}
         </span>
@@ -221,7 +221,6 @@ const showConcurrency = computed(() => showGrant.value && (!!props.group.codenam
           <i class="wb-ico" style="--src: url(/icons/wb/model.svg)" aria-hidden="true"></i><span class="ch-model-t">{{ optionsText }}</span>
         </span>
         <span v-if="agent && effortStateText" class="ch-mi ch-state" :class="`es-${session.effortState}`" :title="effortStateText" data-testid="companion-head-effort-state">{{ effortStateText }}</span>
-        <span v-if="agent && toolsDetached" class="ch-mi ch-state es-warn" :title="sh.toolsDetached" data-testid="companion-head-tools-detached">{{ sh.toolsDetached }}</span>
         <button v-if="dir" type="button" class="ch-mi ch-dir" :title="`${dir}\n${sh.copyDir}`" :aria-label="`${sh.copyDir}${sh.colon}${dir}`" data-testid="companion-head-dir" @click="copyDir">
           <i class="wb-ico" style="--src: url(/icons/wb/folder.svg)" aria-hidden="true"></i><span class="ch-dir-t">{{ dirTail }}</span>
         </button>
@@ -232,6 +231,10 @@ const showConcurrency = computed(() => showGrant.value && (!!props.group.codenam
         <ActionConcurrencyChip v-if="showConcurrency" :task-id="group.taskId!" :running="group.runningMembers" :starting="group.startingMembers" :member-count="group.sessions.length" />
         <span v-if="notice && !noticeInPage" class="ch-notice" :title="notice" data-testid="companion-notice">
           <span class="ch-notice-k">{{ sh.latest }}<template v-if="noticeAgo"> · {{ noticeAgo }}</template></span>{{ notice }}
+        </span>
+        <!-- 云鸢工具没接上：排在这一行最后，只用剩下的空间，不够就自己省略，前面的常驻项不让位。 -->
+        <span v-if="agent && toolsDetached" class="ch-tools">
+          <span class="ch-state es-warn" :title="sh.toolsDetached" data-testid="companion-head-tools-detached">{{ sh.toolsDetached }}</span>
         </span>
       </div>
       <Teleport v-if="notice && noticeInPage" :to="noticeHost!">
@@ -414,6 +417,9 @@ const showConcurrency = computed(() => showGrant.value && (!!props.group.codenam
 .ch-state.es-rejected, .ch-state.es-warn { color: var(--gold-ink); border-color: var(--gold); background: var(--gold-wash); }
 :root[data-theme='dark'] .ch-state.es-rejected, :root[data-theme='dark'] .ch-state.es-warn { color: var(--gold); background: var(--gold-wash); border-color: var(--gold-line); }
 .mono-s { font-family: var(--mono, ui-monospace, monospace); font-size: 11.5px; }
+/* 基础宽度 0：只分剩下的空间；负外边距抵掉它带来的那一段间距，出现与消失时前面各项的位置与宽度不变。 */
+.ch-tools { flex: 1 1 0; min-width: 0; display: flex; align-items: center; margin-left: -10px; padding-left: 10px; overflow: hidden; }
+.ch-tools .ch-state { min-width: 0; }
 .ch-notice { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--azure-strong); }
 .ch-pop-notice { color: var(--azure-strong); }
 .ch-notice-k { color: var(--ink-2); margin-right: 6px; }
@@ -442,7 +448,7 @@ const showConcurrency = computed(() => showGrant.value && (!!props.group.codenam
 
 /* 窄处：上下文去掉字只留百分比，目录尾段收得更短。 */
 @container ch (max-width: 900px) {
-  /* 带深度状态 / 工具没接上标签的元信息行仍是一行 18px：标签不缩，目录让出宽度（可截断），群组收起。 */
+  /* 带深度状态标签的元信息行仍是一行 18px：标签不缩，目录让出宽度（可截断），群组收起。 */
   .ch-meta.has-state .ch-state { flex: none; }
   .ch-meta.has-state .ch-dir { flex: 0 1 auto; min-width: 0; }
   .ch-meta.has-state .ch-group { display: none; }
