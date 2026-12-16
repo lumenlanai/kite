@@ -69,6 +69,15 @@ func TestMCPToolNamesContract(t *testing.T) {
 	raw, err := json.Marshal(map[string]any{"tools": tools})
 	mcpCheck.NoError(t, err)
 	namingtest.CheckToolNames(t, raw, sessiontools.ServerName, "kite", 150)
+	for _, tool := range sessiontools.PluginTools() {
+		wantGrant, wantScope := "kite:mcp.read", "machines.read"
+		if sessiontools.IsPluginChange(tool.Name) {
+			wantGrant, wantScope = "kite:mcp.operate", "sessions.write"
+		}
+		mcpCheck.True(t, sessiontools.IsMCPManagementSurface(tool.Name), tool.Name)
+		mcpCheck.Equal(t, wantGrant, sessiontools.EcosystemOpsScope(tool.Name), tool.Name)
+		mcpCheck.Equal(t, wantScope, app.catalog.scope(tool.Name), tool.Name)
+	}
 }
 
 func TestEditionToolDescriptionNames(t *testing.T) {

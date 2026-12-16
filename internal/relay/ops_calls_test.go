@@ -281,6 +281,11 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	for _, name := range []string{sessiontools.GetOpsOverview, sessiontools.ListOpsResources, sessiontools.ListOpsCalls, sessiontools.GetOpsCall, sessiontools.ListOpsTools} {
 		mcpCheck.True(t, slices.ContainsFunc(tools, func(tool sessiontools.Tool) bool { return tool.Name == name }), name)
 	}
+	for _, contract := range sessiontools.PluginTools() {
+		mcpCheck.Equal(t, !sessiontools.IsPluginChange(contract.Name), slices.ContainsFunc(tools, func(tool sessiontools.Tool) bool {
+			return tool.Name == contract.Name
+		}), contract.Name)
+	}
 	mcpCheck.False(t, slices.ContainsFunc(tools, func(tool sessiontools.Tool) bool { return tool.Name == sessiontools.CallMCPTool }))
 	mcpCheck.False(t, slices.ContainsFunc(tools, func(tool sessiontools.Tool) bool { return tool.Name == sessiontools.WithdrawDecision }))
 	call := func() []byte {
@@ -307,6 +312,24 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	mcpCheck.NoError(t, json.Unmarshal(call(), &rpc))
 	mcpCheck.Equal(t, external.CallID, rpc.Result.StructuredContent.CallID)
 	tools = listedMCPTools(t, router, func(req *http.Request) { req.Header.Set("Authorization", "Bearer delegated-alice") })
+	for _, contract := range sessiontools.PluginTools() {
+		index := slices.IndexFunc(tools, func(tool sessiontools.Tool) bool { return tool.Name == contract.Name })
+		if index < 0 {
+			t.Fatalf("delegated tools omit %s", contract.Name)
+		}
+		actual, err := json.Marshal(tools[index].InputSchema)
+		mcpCheck.NoError(t, err)
+		expected, err := json.Marshal(contract.InputSchema)
+		mcpCheck.NoError(t, err)
+		mcpCheck.JSONEq(t, string(expected), string(actual))
+		mcpCheck.Equal(t, contract.Annotations, tools[index].Annotations)
+	}
+	for _, name := range []string{sessiontools.ReadSkill, sessiontools.PreviewSkillChange, sessiontools.PreviewMCPServiceChange} {
+		mcpCheck.False(t, slices.ContainsFunc(tools, func(tool sessiontools.Tool) bool { return tool.Name == name }), name)
+	}
+	removeCustom := client.Request(http.MethodPost, "/v1/mcp", gin.H{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": gin.H{"name": sessiontools.UninstallPlugin, "arguments": gin.H{"installId": "mcp_fixture", "reason": "Remove custom service"}}})
+	mcpCheck.Contains(t, removeCustom.Body.String(), "mcp_scope_forbidden")
 	mcpCheck.True(t, slices.ContainsFunc(tools, func(tool sessiontools.Tool) bool { return tool.Name == sessiontools.WithdrawDecision }))
 	mcpCheck.Equal(t, "not_asker", withdraw(external.DecisionIDs[0]).ErrorCode)
 	app.delegatedPolicy = managementDelegatedPolicy{scopes: []string{"kite:mcp.read"}}

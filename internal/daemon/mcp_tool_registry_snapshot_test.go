@@ -98,6 +98,14 @@ func currentMCPToolRegistry() mcpToolRegistry {
 func TestMCPToolRegistrySnapshot(t *testing.T) {
 	link := &RelayLink{cfg: &Config{}, log: zap.NewNop(), sup: &ProcSupervisor{}, remote: newRemoteInitiator(), workspacePolicyRequired: true}
 	server := newMCPServer(link, link.log)
+	if !server.relayHidesTool(sessiontools.ListAccountDeletionFailures) {
+		t.Fatal("relay-optional tool was offered before hello.ack")
+	}
+	first, err := wire.NewFrame(wire.TypeHelloAck, wire.HelloAck{OK: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	link.dispatch(first)
 	for _, tc := range []struct{ profile, hide string }{
 		{"", sessiontools.ListAccountDeletionFailures},
 		{wire.ToolProfileLead, toolListMachines},

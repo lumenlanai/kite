@@ -2124,7 +2124,7 @@ func TestMCPServiceMachineEgress(t *testing.T) {
 	mcpCheck.Len(t, moved.EgressHosts, 0)
 	_, err = app.mcp.store.getBinding(t.Context(), service.ID, "user-alice")
 	mcpCheck.ErrorIs(t, err, sql.ErrNoRows)
-	_, cached := app.mcp.upstream.cachedSession(mcpSessionKey{service.ID, "user-alice"}, 0)
+	_, cached := app.mcp.upstream.cachedSession(mcpSessionKey{service: service.ID, member: "user-alice"}, 0)
 	mcpCheck.False(t, cached)
 
 	for _, tc := range []struct {

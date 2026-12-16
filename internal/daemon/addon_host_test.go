@@ -1,0 +1,166 @@
+package daemon
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/lumenlanai/kite/kit/addonhost"
+	"github.com/lumenlanai/kite/kit/secretguard"
+	"github.com/lumenlanai/kite/kit/secretmem"
+	"github.com/lumenlanai/kite/lib/secrethpke"
+	"github.com/lumenlanai/kite/wire"
+)
+
+// C16 sends a sealed wire invocation to a real stdio fixture.
+func TestLocalAddonCredentialStaysInMemory(t *testing.T) {
+	const reentry = "addon-wire-fixture"
+	const secret = "test-only-addon-credential-9151"
+	if slices.Contains(os.Args, reentry) {
+		scanner := bufio.NewScanner(os.Stdin)
+		write := json.NewEncoder(os.Stdout)
+		for scanner.Scan() {
+			var request struct {
+				ID     uint64
+				Method string
+				Params struct {
+					Meta map[string]json.RawMessage `json:"_meta"`
+				}
+			}
+			if json.Unmarshal(scanner.Bytes(), &request) != nil {
+				os.Exit(2)
+			}
+			var result any
+			switch request.Method {
+			case "initialize":
+				result = map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}}
+			case "tools/call":
+				var fields map[string]string
+				if json.Unmarshal(request.Params.Meta["com.lumenlan.kite/credentials"], &fields) != nil || fields["token"] != secret {
+					os.Exit(2)
+				}
+				result = map[string]any{"content": []map[string]string{{"type": "text", "text": "received " + fields["token"]}}}
+			default:
+				result = map[string]any{}
+			}
+			if request.ID != 0 {
+				_ = write.Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": result})
+			}
+		}
+		os.Exit(0)
+	}
+	pool := secretmem.NewUnlocked(1 << 20)
+	t.Cleanup(func() { _ = pool.Close() })
+	guard, err := secretguard.New(secretguard.Options{Pool: pool, Key: bytes.Repeat([]byte{11}, 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(guard.Close)
+	previous := secretEgress.Load()
+	t.Cleanup(func() { secretEgress.Store(previous) })
+	installSecretEgress(guard, nil)
+	root := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", root)
+	l := &RelayLink{ctx: t.Context(), cfg: &Config{}, secretPool: pool, secretGuard: guard, bootID: "fixture-boot",
+		connectionGen: 1, tunDone: make(chan struct{}), send: make(chan wire.Frame, 16)}
+	l.initAddonHost()
+	if l.addonHost == nil {
+		t.Fatal("plugin host did not start")
+	}
+	host := l.addonHost
+	t.Cleanup(host.close)
+	name := "fixture-plugin"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(root, name)
+	if err := os.Link(exe, target); err != nil {
+		program, err := os.ReadFile(exe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, program, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := addonhost.Key{InstallID: "ad_fixture", Version: "1.0.0"}
+	host.packages[key] = daemonAddonPackage{root: root, specs: map[string]addonhost.Spec{"fixture": {
+		Root: root, Data: root, Command: "./" + name, Args: []string{"-test.run=^TestLocalAddonCredentialStaysInMemory$", "--", reentry},
+	}}}
+	public, err := base64.StdEncoding.DecodeString(l.addonHostHello().RecipientPK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := []byte(`{"token":"` + secret + `"}`)
+	enc, ct, err := secrethpke.Seal(public, []byte("kite-addon-cred/v1"),
+		[]byte("req-fixture|"+key.InstallID+"|"+l.bootID), plain)
+	clear(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invoke, err := wire.NewFrame(wire.TypeAddonInvoke, wire.AddonInvoke{
+		ReqID: "req-fixture", InstallID: key.InstallID, Version: key.Version, Server: "fixture", Tool: "read",
+		TimeoutMs: 3000, Arguments: json.RawMessage(`{}`),
+		SealedCredentials: &wire.AddonSealedCredentials{Suite: secrethpke.SuiteID,
+			Enc: base64.StdEncoding.EncodeToString(enc), Ct: base64.StdEncoding.EncodeToString(ct)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.dispatch(invoke)
+	select {
+	case result := <-l.send:
+		if result.Type != wire.TypeAddonResult || bytes.Contains(result.Payload, []byte(secret)) ||
+			!bytes.Contains(result.Payload, []byte("received "+secretguard.Mask)) {
+			t.Fatalf("unexpected plugin result: %s", result.Type)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("plugin invocation did not complete")
+	}
+	if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || path == target {
+			return err
+		}
+		body, err := os.ReadFile(path)
+		if err == nil && bytes.Contains(body, []byte(secret)) {
+			t.Fatalf("plugin credential was written to %s", path)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	host.close()
+	for len(host.jobs) < cap(host.jobs) {
+		host.jobs <- daemonAddonJob{}
+	}
+	l.dispatch(invoke)
+	select {
+	case reply := <-l.send:
+		var result wire.AddonResult
+		if reply.Decode(&result) != nil || result.Code != "plugin_unavailable" || result.RetryAfterSec != 1 {
+			t.Fatalf("full queue result: %#v", result)
+		}
+	default:
+		t.Fatal("full queue blocked the reply")
+	}
+	stop, err := wire.NewFrame(wire.TypeAddonStop, wire.AddonStop{InstallID: key.InstallID, Version: key.Version})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.dispatch(stop)
+	if _, present := host.packages[key]; present {
+		t.Fatal("full queue blocked plugin stop")
+	}
+}

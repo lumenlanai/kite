@@ -86,30 +86,32 @@ func jsonValue(t *testing.T, raw string) any {
 func TestOpsCredentialListToolPagesWithoutValues(t *testing.T) {
 	fixture := newOpsChooserFixture(opsChooserVaultReply)
 	app, _, daemon := setupMCP(t, fixture)
+	serveOfficialCredentialFixture(t, app)
 
-	reply := mcpTestCall(t, app, daemon, "s-mcp-fixture", "kite_list_ops_credentials", gin.H{"catalogId": "cloudflare"})
+	reply := mcpTestCall(t, app, daemon, "s-mcp-fixture", "kite_list_ops_credentials", gin.H{"plugin": "mosaic"})
 	mcpCheck.Equal(t, wire.ActionToolStatusOK, reply.Status, reply.Message)
-	mcpCheck.Equal(t, jsonValue(t, `{"catalogId":"cloudflare","counts":{"matched":1,"untagged":1},"items":[{"credentialId":"c_prod","name":"生产令牌","fit":"matched"}],"nextCursor":"page-2"}`), jsonValue(t, string(reply.Data)))
+	mcpCheck.Equal(t, jsonValue(t, `{"plugin":"mosaic","counts":{"matched":1,"untagged":1},"items":[{"credentialId":"c_prod","name":"生产令牌","fit":"matched"}],"nextCursor":"page-2"}`), jsonValue(t, string(reply.Data)))
 
-	reply = mcpTestCall(t, app, daemon, "s-mcp-fixture", "kite_list_ops_credentials", gin.H{"catalogId": "cloudflare", "cursor": "page-2"})
+	reply = mcpTestCall(t, app, daemon, "s-mcp-fixture", "kite_list_ops_credentials", gin.H{"plugin": "mosaic", "cursor": "page-2"})
 	mcpCheck.Equal(t, wire.ActionToolStatusOK, reply.Status, reply.Message)
-	mcpCheck.Equal(t, jsonValue(t, `{"catalogId":"cloudflare","counts":{"matched":1,"untagged":1},"items":[{"credentialId":"c_old","name":"旧令牌","fit":"untagged"}]}`), jsonValue(t, string(reply.Data))) // 最后一页不带游标
+	mcpCheck.Equal(t, jsonValue(t, `{"plugin":"mosaic","counts":{"matched":1,"untagged":1},"items":[{"credentialId":"c_old","name":"旧令牌","fit":"untagged"}]}`), jsonValue(t, string(reply.Data))) // 最后一页不带游标
 	mcpCheck.Equal(t, []ext.OpsCredentialQuery{
-		{Service: "cloudflare", Limit: 50},
-		{Service: "cloudflare", Cursor: "page-2", Limit: 50},
+		{Service: "mosaic", Limit: 50},
+		{Service: "mosaic", Cursor: "page-2", Limit: 50},
 	}, fixture.seen())
 
 	// 参数不对：缺目录号、游标过长、目录里没有这项服务，都不去问对端。
 	mcpCheck.Equal(t, "mcp_input_invalid", mcpTestCall(t, app, daemon, "s-mcp-fixture", "kite_list_ops_credentials", gin.H{}).ErrorCode)
-	mcpCheck.Equal(t, "mcp_input_invalid", mcpTestCall(t, app, daemon, "s-mcp-fixture", "kite_list_ops_credentials", gin.H{"catalogId": "cloudflare", "cursor": strings.Repeat("x", 1025)}).ErrorCode)
-	mcpCheck.Equal(t, "ops_catalog_unknown", mcpTestCall(t, app, daemon, "s-mcp-fixture", "kite_list_ops_credentials", gin.H{"catalogId": "no-such-service"}).ErrorCode)
+	mcpCheck.Equal(t, "mcp_input_invalid", mcpTestCall(t, app, daemon, "s-mcp-fixture", "kite_list_ops_credentials", gin.H{"plugin": "mosaic", "cursor": strings.Repeat("x", 1025)}).ErrorCode)
+	mcpCheck.Equal(t, "not_found", mcpTestCall(t, app, daemon, "s-mcp-fixture", "kite_list_ops_credentials", gin.H{"plugin": "no-such-service"}).ErrorCode)
 	mcpCheck.Len(t, fixture.seen(), 2)
 }
 
 func TestOpsCredentialToolsReportWhyTheyAreUnavailable(t *testing.T) {
 	// 没装对端：个人版等一律「不支持」，连接工具带 credentialId 也一样。
 	app, _, daemon := setupMCP(t)
-	mcpCheck.Equal(t, "ops_credentials_unsupported", mcpTestCall(t, app, daemon, "s-mcp-fixture", "kite_list_ops_credentials", gin.H{"catalogId": "cloudflare"}).ErrorCode)
+	serveOfficialCredentialFixture(t, app)
+	mcpCheck.Equal(t, "ops_credentials_unsupported", mcpTestCall(t, app, daemon, "s-mcp-fixture", "kite_list_ops_credentials", gin.H{"plugin": "mosaic"}).ErrorCode)
 	mcpCheck.Equal(t, "ops_credentials_unsupported", mcpTestCall(t, app, daemon, "s-mcp-fixture", "kite_connect_ops_service", gin.H{"catalogId": "cloudflare", "reason": "Deploy the site", "credentialId": "c_prod"}).ErrorCode)
 
 	// 对端的错误换成对外的码：没连上、不支持各一个，其余一律「保管应用暂时不可用」。
@@ -123,7 +125,8 @@ func TestOpsCredentialToolsReportWhyTheyAreUnavailable(t *testing.T) {
 	} {
 		failing := newOpsChooserFixture(func(ext.OpsCredentialQuery) (ext.OpsCredentialPage, error) { return ext.OpsCredentialPage{}, tc.err })
 		failApp, _, failDaemon := setupMCP(t, failing)
-		mcpCheck.Equal(t, tc.code, mcpTestCall(t, failApp, failDaemon, "s-mcp-fixture", "kite_list_ops_credentials", gin.H{"catalogId": "cloudflare"}).ErrorCode)
+		serveOfficialCredentialFixture(t, failApp)
+		mcpCheck.Equal(t, tc.code, mcpTestCall(t, failApp, failDaemon, "s-mcp-fixture", "kite_list_ops_credentials", gin.H{"plugin": "mosaic"}).ErrorCode)
 	}
 }
 
