@@ -41,16 +41,15 @@ func TestDaemonSoakKeepsLivenessBounded(t *testing.T) {
 	const secret = "fixture-q6G1nN3r8Mh7Wkb4X"
 	variant := base64.StdEncoding.EncodeToString([]byte(secret + "-0"))
 	cli := filepath.Join(dir, "soak-shell")
-	script := `#!/bin/sh
+	check(os.WriteFile(cli, []byte(`#!/bin/sh
 n=0
 while [ "$n" -lt 1800 ]; do
   printf '%s\n' 'soak terminal output'
   n=$((n+1))
-  if [ "$((n%500))" -eq 0 ]; then printf '%s\n' '` + variant + `'; fi
+  if [ "$((n%500))" -eq 0 ]; then printf '%s\n' '`+variant+`'; fi
   if [ "$((n%100))" -eq 0 ]; then sleep 1; fi
 done
-`
-	check(os.WriteFile(cli, []byte(script), 0700))
+`), 0700))
 	t.Setenv("SHELL", cli)
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute+20*time.Second)
 	defer cancel()
@@ -192,7 +191,6 @@ done
 	for i := range 1715 {
 		disk.NextSessionSeq[fmt.Sprintf("past-%04d", i)] = 2
 	}
-	journal := filepath.Join(dir, daemonEventOutboxFile)
 	check(saveDurableJSON(dir, "event-outbox", disk))
 	logger := zap.New(zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), secretLogSink{w: zapcore.AddSync(io.Discard)}, zap.InfoLevel))
 	link := NewRelayLinkWithProbe(ctx, &Config{MachineID: machine, RelayURL: "ws" + strings.TrimPrefix(server.URL, "http"),
@@ -251,8 +249,7 @@ done
 		}
 	})
 	watch := &stallWatchdog{link: link, now: time.Now, out: io.Discard}
-	var memory runtime.MemStats
-	var heapAtMinute uint64
+	var memory, memoryAtMinute runtime.MemStats
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	var launches sync.WaitGroup
@@ -276,10 +273,13 @@ done
 			check(ctx.Err())
 		}
 		watch.tick()
+		if second == 7 { // Exercise the heartbeat cache while PTYs are running.
+			link.sup.mu.Lock()
+			time.AfterFunc(7*time.Second, link.sup.mu.Unlock)
+		}
 		if second == 59 {
 			runtime.GC()
-			runtime.ReadMemStats(&memory)
-			heapAtMinute = memory.HeapAlloc
+			runtime.ReadMemStats(&memoryAtMinute)
 		}
 	}
 	stopPhase()
@@ -291,7 +291,7 @@ done
 	runtime.GC()
 	runtime.ReadMemStats(&memory)
 	finalGuard, _ := json.Marshal(guard.Export())
-	info, _ := os.Stat(journal)
+	info, _ := os.Stat(filepath.Join(dir, daemonEventOutboxFile))
 	finalGoroutines := runtime.NumGoroutine()
 	cancel()
 	<-relayDone
@@ -307,7 +307,7 @@ done
 		p99(logWrites) > 50*time.Millisecond || slices.Max(logWrites) > 500*time.Millisecond {
 		t.Fatalf("workload or latency out of bounds: starts=%d, ends=%d, log writes=%d", len(startup), seenDone, len(logWrites))
 	}
-	if memory.HeapAlloc > heapAtMinute+48<<20 || finalGoroutines > baseGoroutines+20 || info == nil || info.Size() > 256<<10 ||
+	if memory.HeapAlloc > memoryAtMinute.HeapAlloc+48<<20 || finalGoroutines > baseGoroutines+20 || info == nil || info.Size() > 256<<10 ||
 		len(finalGuard)*100 < len(initialGuard)*95 || len(finalGuard)*100 > len(initialGuard)*105 {
 		t.Error("daemon growth exceeded its budget")
 	}
