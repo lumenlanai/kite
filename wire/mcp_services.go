@@ -19,12 +19,14 @@ type MCPSource string // "org" | "team" | "user"
 
 // 内部方法 kite_mcp_services_list 的 Data（经 ActionToolRequest/Response，不对模型开放）
 type MCPServicesList struct {
-	Rev              string           `json:"rev"`
-	Tools            []MCPServiceTool `json:"tools"`             // Filtered by session type, up to 128.
-	Omitted          int              `json:"omitted,omitempty"` // 超过 128 未列出的可用工具数
-	Skills           []MCPSkillIndex  `json:"skills"`            // Effective skill index, up to 20.
-	LimitsManageable bool             `json:"limitsManageable,omitempty"`
-	SkillsOmitted    int              `json:"skillsOmitted,omitempty"`
+	Rev                string           `json:"rev"`
+	Tools              []MCPServiceTool `json:"tools"`             // Filtered by session type, up to 128.
+	Omitted            int              `json:"omitted,omitempty"` // 超过 128 未列出的可用工具数
+	Skills             []MCPSkillIndex  `json:"skills"`            // Effective skill index, up to 20.
+	LimitsManageable   bool             `json:"limitsManageable,omitempty"`
+	SkillsOmitted      int              `json:"skillsOmitted,omitempty"`
+	AddonTools         []string         `json:"addonTools,omitempty"`
+	AddonToolsComplete bool             `json:"addonToolsComplete,omitempty"`
 }
 type MCPServiceTool struct {
 	Name         string          `json:"name"` // 暴露名 ≤48
@@ -37,6 +39,7 @@ type MCPServiceTool struct {
 	ReadOnly     bool            `json:"readOnly,omitempty"` // 管理员确认的标记
 	NeedsBinding bool            `json:"needsBinding,omitempty"`
 	Risk         string          `json:"risk,omitempty"` // read | write | cost | delete | unrated
+	Plugin       string          `json:"plugin,omitempty"`
 }
 type MCPSkillIndex struct {
 	Name    string    `json:"name"`
@@ -66,6 +69,8 @@ type MCPServicesDenied struct {
 	Next          string `json:"next"` // 给模型转述的下一步，一句话
 	Reason        string `json:"reason,omitempty"`
 	VendorCode    string `json:"vendorCode,omitempty"`
+	Use           string `json:"use,omitempty"`
+	Retryable     *bool  `json:"retryable,omitempty"`
 }
 
 type MCPChangePreview struct {

@@ -21,6 +21,7 @@ import (
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/relay/opsconn"
+	"github.com/lumenlanai/kite/internal/relay/opsredact"
 	"github.com/lumenlanai/kite/kit/agenttext"
 )
 
@@ -613,7 +614,7 @@ func frameResult(raw json.RawMessage, name string, en, truncated bool, credentia
 	if truncated {
 		if text, ok := content[len(content)-1].(map[string]any); ok {
 			if value, ok := text["text"].(string); ok {
-				text["text"] = opsconn.Redact(value, true, credential.redactionFields()...)
+				text["text"] = opsredact.Redact(value, true, credential.redactionFields()...)
 			}
 		}
 		content = append(content, map[string]any{"type": "text", "text": cut})

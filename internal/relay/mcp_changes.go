@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/internal/relay/addon"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
@@ -167,7 +168,7 @@ func mcpHasSecretFields(v any) bool {
 	switch value := v.(type) {
 	case map[string]any:
 		for key, field := range value {
-			if mcpSecretKey(key) || mcpHasSecretFields(field) {
+			if addon.SecretKeyName(key) || mcpHasSecretFields(field) {
 				return true
 			}
 		}

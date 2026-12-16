@@ -1,7 +1,6 @@
-package opsconn
+package opsredact
 
 import (
-	"bytes"
 	"cmp"
 	"encoding/json"
 	"slices"
@@ -95,16 +94,4 @@ func trimCredentialTail(text string, forms []string) string {
 		}
 	}
 	return text[:len(text)-longest]
-}
-
-func redactJSON(data []byte, credential *OpsCredential) ([]byte, error) {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	var value any
-	if err := decoder.Decode(&value); err != nil {
-		return nil, errBadReply
-	}
-	var fields [][]byte
-	credential.Visit(func(field []byte) { fields = append(fields, field) })
-	return json.Marshal(Redact(value, false, fields...))
 }

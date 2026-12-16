@@ -8,6 +8,9 @@ export type { DSRErrorCode } from './dsrRegistry'
 
 import type { Cleanup } from '../api/storageTypes'
 import type { MergePreview, RemovalPreview } from './machineIdentity'
+import type {
+  AddonHostHello, PluginMCPErrorFields, PluginMCPServicesFields, PluginMCPServiceToolFields, PluginOpsCatalogFields,
+} from './plugins'
 import type { DiskMetric, UpgradeBlocker } from './view'
 
 export type DeviceKind = 'computer' | 'cloud_host' | 'cloud_server' | 'container' | 'team_workspace'
@@ -1528,7 +1531,7 @@ export interface MCPServicesChanged {
 
 export type MCPSource = 'org' | 'team' | 'user'
 
-export interface MCPServicesList {
+export interface MCPServicesList extends PluginMCPServicesFields {
   limitsManageable?: boolean
   rev: string
   tools: MCPServiceTool[]
@@ -1537,7 +1540,7 @@ export interface MCPServicesList {
   skillsOmitted?: number
 }
 
-export interface MCPServiceTool {
+export interface MCPServiceTool extends PluginMCPServiceToolFields {
   name: string
   service: string
   serviceTitle: string
@@ -1561,7 +1564,7 @@ export interface MCPServicesCall {
   arguments?: Record<string, unknown>
 }
 
-export interface MCPServicesDenied {
+export interface MCPServicesDenied extends PluginMCPErrorFields {
   machine?: string
   machineState?: 'deployment_off' | 'removed' | 'shared' | 'offline' | 'outdated' | 'egress_off'
   window?: 'binding_minute' | 'user_minute' | 'user_day'
@@ -4066,6 +4069,7 @@ export interface Hello {
   fsAuthPending?: string[]
   credFileFallback?: boolean
   secretUnavailable?: string
+  addonHost?: AddonHostHello
 }
 
 export interface AgentsUpdated {
@@ -4522,7 +4526,7 @@ export type OpsScope = 'user' | 'team' | 'org'
 
 export interface OpsCredField { key: string; label: LocalText; secret: boolean }
 export interface OpsToolView { name: string; label: LocalText; risk: OpsRisk }
-export interface OpsCatalogEntry {
+export interface OpsCatalogEntry extends PluginOpsCatalogFields {
   id: string
   name: LocalText
   blurb: LocalText

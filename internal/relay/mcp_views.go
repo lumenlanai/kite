@@ -217,4 +217,6 @@ type MCPErrorResponse struct {
 	Message           string          `json:"message"`
 	Limit             int             `json:"limit,omitempty"`
 	ConflictScope     wire.MCPSource  `json:"conflictScope,omitempty"`
+	Use               string          `json:"use,omitempty"`
+	Retryable         *bool           `json:"retryable,omitempty"`
 }
