@@ -1,6 +1,11 @@
 {
   "items": [
     {
+      "lane": "addon",
+      "name": "runAddonIndex",
+      "phase": "main.runAddonIndex"
+    },
+    {
       "lane": "conv",
       "name": "convIngestWorkers",
       "phase": "main.runTerminalPushOutbox"

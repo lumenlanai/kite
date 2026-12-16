@@ -2,6 +2,8 @@
   "daemon_up action.tool.request",
   "daemon_up action.workdir.response",
   "daemon_up action.workspace.resolve.response",
+  "daemon_up addon.failed",
+  "daemon_up addon.result",
   "daemon_up admin.output",
   "daemon_up admin.run.prepared",
   "daemon_up admin.run.state",
