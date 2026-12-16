@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -12,6 +13,12 @@ import (
 )
 
 func (a *App) navToolSnapshot(ctx context.Context, owner string, req wire.ConvSnapshotRequest) (wire.ConvSnapshot, string, string) {
+	if snap, stored, code := a.readConversation(ctx, owner, req); stored {
+		if code != "" {
+			return wire.ConvSnapshot{}, "", recordToolCode(code)
+		}
+		return snap, "store", ""
+	}
 	s, live := a.sessions.Get(req.SessionID)
 	if live && s.EndedAt == nil {
 		if !a.sessionAccessibleTo(owner, req.SessionID) {
@@ -73,13 +80,71 @@ func (a *App) navToolRead(ctx context.Context, owner string, p sessionToolArgs) 
 	if limit > 200 {
 		limit = 200
 	}
-	snap, source, code := a.navToolSnapshot(ctx, owner, wire.ConvSnapshotRequest{SessionID: p.SessionID, BeforeSeq: p.BeforeSeq, AfterSeq: p.AfterSeq, AroundSeq: p.AroundSeq, Limit: limit})
+	// An explicit afterSeq=0 reads forward from the start; it means nothing next to another cursor.
+	afterSet := p.AfterSeqSet && p.BeforeSeq == 0 && p.AroundSeq == 0
+	snap, source, code := a.navToolSnapshot(ctx, owner, wire.ConvSnapshotRequest{SessionID: p.SessionID, BeforeSeq: p.BeforeSeq, AfterSeq: p.AfterSeq, AfterSeqSet: afterSet, AroundSeq: p.AroundSeq, Limit: limit})
 	if code != "" {
 		return nil, fmt.Errorf("%s", code)
 	}
 	// 正文里的文件引用交给智能体时改写成可读的引用，并附上这一窗里各文件此刻在不在（对话里的文件卡）。
 	out := wire.ConversationRead{SessionID: p.SessionID, Source: source, Items: embedRefsForAgent(snap.Items), OlderSeq: snap.OlderSeq, LastSeq: snap.LastSeq}
 	s, live := a.sessions.Get(p.SessionID)
+	if source == "store" && live && s.EndedAt == nil {
+		out.Support = &snap.Support
+		// The daemon's tail holds what the store has not written yet, after every stored item.
+		// The newest page reads the whole tail and keeps the newest limit items; a forward page
+		// takes from the tail only what the store could not fill; other windows only refresh
+		// items they already hold. The merged page never exceeds limit.
+		forward := p.AfterSeq > 0 || afterSet
+		newest := !forward && p.BeforeSeq == 0 && p.AroundSeq == 0
+		extend := newest || forward && !snap.More && len(snap.Items) < limit
+		tailAfter, tailWant := int64(0), 1
+		switch {
+		case newest:
+			tailWant = limit
+		case extend:
+			tailAfter, tailWant = p.AfterSeq, limit-len(snap.Items)
+			if n := len(snap.Items); n > 0 {
+				tailAfter = max(tailAfter, snap.Items[n-1].Seq)
+			}
+		}
+		tail, unavailable := a.readConversationTail(ctx, owner, s, tailAfter, tailWant, newest)
+		if unavailable == "" {
+			items := slices.Clone(snap.Items)
+			byID := make(map[string]int, len(items))
+			for i, item := range items {
+				byID[item.ID] = i
+			}
+			for _, item := range tail.Items {
+				if i, found := byID[item.ID]; found {
+					if item.Ver >= items[i].Ver {
+						items[i] = item
+					}
+				} else if extend && item.Seq > p.AfterSeq {
+					byID[item.ID] = len(items)
+					items = append(items, item)
+				}
+			}
+			slices.SortFunc(items, func(a, b wire.ConvItem) int { return cmp.Compare(a.Seq, b.Seq) })
+			switch {
+			case newest && (len(items) > limit || tail.OlderSeq > 0):
+				items = items[max(0, len(items)-limit):]
+				out.OlderSeq = items[0].Seq
+			case len(items) > limit:
+				items = items[:limit]
+			}
+			snap.Items = items
+			out.Items = embedRefsForAgent(items)
+			out.LastSeq = max(out.LastSeq, tail.LastSeq)
+		}
+		out.FileChecks = a.conversationFileChecks(ctx, owner, s.MachineID, s.Workspace, snap.Items)
+		return struct {
+			wire.ConversationRead
+			Turn        *wire.ConvItem `json:"turn,omitempty"`
+			Live        *wire.ConvLive `json:"live,omitempty"`
+			TailMissing bool           `json:"tailMissing,omitempty"`
+		}{out, tail.Turn, tail.Live, unavailable != ""}, nil
+	}
 	if source == "live" {
 		out.Support = &snap.Support
 		out.FileChecks = a.conversationFileChecks(ctx, owner, s.MachineID, s.Workspace, snap.Items)

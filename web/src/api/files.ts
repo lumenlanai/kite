@@ -66,7 +66,7 @@ const PREVIEW_FAILURES: Record<string, PreviewFailure> = {
 /** 预览读取结果：响应本身 + 失败时落哪种文件卡（failure 只在网页侧，不上线路）。 */
 export type FileReadResult = FileReadResponse & { failure?: PreviewFailure }
 
-export function previewFailureOf(code: string | undefined): PreviewFailure {
+function previewFailureOf(code: string | undefined): PreviewFailure {
   return PREVIEW_FAILURES[code ?? ''] ?? 'retry'
 }
 

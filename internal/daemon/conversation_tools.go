@@ -77,29 +77,17 @@ func (s *mcpServer) conversationToolForCall(ctx context.Context, name string) (f
 
 func (s *mcpServer) conversationToolsFor(ctx context.Context, localNames map[string]bool) []mcpTool {
 	id := mcpSessionIDFrom(ctx)
-	if id == "" || !s.conversationToolsOffered() || mcpToolProfileFrom(ctx) != "" ||
-		s.actionRoleForSession(ctx) == wire.ActionRoleWorker {
+	if id == "" || !s.conversationToolsOffered() || mcpToolProfileFrom(ctx) != "" {
 		return nil
 	}
 	state := s.conversationTools
 	state.mu.Lock()
-	entry, version := state.cache[id], state.version
-	if time.Now().Before(entry.expires) {
-		entry.tools = s.withoutLocalTools(id, slices.Clone(entry.tools), localNames)
-		state.cache[id] = entry
-		state.mu.Unlock()
-		return entry.tools
-	}
+	entry := state.cache[id]
 	state.mu.Unlock()
-
-	if catalog, ok := s.fetchConversationTools(ctx, id, localNames); ok {
-		if _, saved := s.cacheConversationTools(id, version, catalog); saved {
-			return catalog.tools
-		}
+	if !time.Now().Before(entry.expires) {
 		return nil
 	}
-	s.retryConversationTools(id, version, localNames)
-	return nil
+	return s.withoutLocalTools(id, slices.Clone(entry.tools), localNames)
 }
 
 func (s *mcpServer) withoutLocalTools(id string, tools []mcpTool, localNames map[string]bool) []mcpTool {
@@ -113,7 +101,7 @@ func (s *mcpServer) withoutLocalTools(id string, tools []mcpTool, localNames map
 }
 
 func (s *mcpServer) fetchConversationTools(ctx context.Context, id string, localNames map[string]bool) (cachedConversationTools, bool) {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, remoteCatalogReadTimeout)
 	defer cancel()
 	response, err := s.del.ActionCall(ctx, id, wire.MethodConversationToolsList, nil)
 	var catalog wire.ConversationTools

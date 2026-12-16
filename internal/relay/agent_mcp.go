@@ -383,12 +383,12 @@ func (a *App) agentMachineAllowed(c agentCredential, id string) bool {
 	return a.ownsMachine(c.Owner, id) && (len(c.Machines) == 0 || hasScope(c.Machines, id))
 }
 func (a *App) agentToolCall(ctx context.Context, c agentCredential, name string, raw json.RawMessage) (any, error) {
-	if sessiontools.Canonical(name) == "kite_confirm_storage_cleanup" {
-		return nil, storageErr("storage_confirm_requires_user")
-	}
 	var normalizeErr error
 	if name, normalizeErr = a.toolRenames.NormalizeCall(name); normalizeErr != nil {
 		return nil, normalizeErr
+	}
+	if name == "kite_confirm_storage_cleanup" {
+		return nil, storageErr("storage_confirm_requires_user")
 	}
 	tool := a.contributedTools[name]
 	if name == sessiontools.GetTeamBundle && tool.call == nil {
@@ -591,6 +591,7 @@ func (a *App) agentToolCall(ctx context.Context, c agentCredential, name string,
 					}
 					row["upgradePending"] = pending
 				}
+				putMachineUpdateFacts(row, m)
 				out = append(out, row)
 			}
 		}

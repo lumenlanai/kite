@@ -7,6 +7,7 @@ import { locale } from '../i18n'
 import { useUiModeStore } from '../stores/uiMode'
 import { useSessionStore } from '../stores/session'
 import { dismissToast, useToasts } from '../composables/useToast'
+import { unappliedLines } from '../util/unapplied'
 import type { Session } from '../wire/view'
 import SessionStage from './SessionStage.vue'
 import ChatView from './chat/ChatView.vue'
@@ -111,9 +112,16 @@ describe('极客模式页头换成对话模式', () => {
     useSessionStore().unapplied.s1 = { value: { options: ['permission'], details: [{ code: 'permission', reason: 'not_supported' }] }, added: 1 }
     mountStage(false)
     await flushPromises()
-    expect(toasts.items.value.map((item) => item.message)).toEqual(['有 1 项设置没生效'])
+    expect(toasts.items.value.map((item) => item.message)).toEqual(['没生效：权限设置（这个智能体不支持）'])
+    expect(toasts.items.value[0].action).toBeUndefined()
     mountStage(false)
     await flushPromises()
     expect(toasts.items.value).toHaveLength(1)
+    // F-MCP-J7：旧电脑把云鸢工具没接上报成「没生效」时不弹浮层、不出行（工具连接看页头）。
+    for (const item of [...toasts.items.value]) dismissToast(item.id)
+    useSessionStore().applyEvent({ type: 'session.unapplied', payload: { sessionId: 's1', unappliedOptions: ['kite_tools'], unappliedDetails: [{ code: 'kite_tools', reason: 'not_ready_first_turn' }] } } as never)
+    await flushPromises()
+    expect(toasts.items.value).toHaveLength(0)
+    expect(unappliedLines(useSessionStore().unapplied.s1?.value)).toEqual(['没生效：权限设置（这个智能体不支持）'])
   })
 })

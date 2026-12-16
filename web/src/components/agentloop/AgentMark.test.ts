@@ -3,6 +3,7 @@ import { mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import AgentMark from './AgentMark.vue'
 import source from './AgentMark.vue?raw'
+import sprite from '../../assets/agent-motion/claude-bloom.svg?raw'
 import type { AgentWorkStatus } from '../../stores/agentWork'
 import type { Session } from '../../wire/view'
 
@@ -48,6 +49,13 @@ it('等你态不再给图标套金框，只保留敲门动作', () => {
   // 等你规则里不再有外扩金环（::after），km-ring 关键帧也已删除。
   expect(waitingCss).not.toMatch(/box-shadow|background|::after/)
   expect(css).not.toContain('km-ring')
+  // 绽放收起（C-BL.2）：steps 逐帧换雪碧图；引用 svg 文件；只在 working / background 生效；后台周期是工作中的 2 倍。
+  const rule = css.match(/([^{}]*\.bl)\s*\{[^}]*animation:\s*km-bloom calc\(1\.2s \* var\(--k\)\) steps\(1, end\)[^}]*\}/)!
+  expect(rule[1]).toMatch(/:is\(\[data-status='working'\], \[data-status='background'\]\)[^,]*\[data-mo='bloom'\]/)
+  expect(css.match(/animation:[^;]*km-bloom/g)).toHaveLength(1)
+  expect(css).toMatch(/\.bl\s*\{[^}]*url\('\.\.\/\.\.\/assets\/agent-motion\/claude-bloom\.svg'\)/)
+  expect(sprite.match(/<g /g)).toHaveLength(6)
+  expect(css).toMatch(/\[data-status='background'\]\s*\{[^}]*--k:\s*2;/)
 })
 
 it('等你态与工作中态同尺寸，去掉金框不改变图标占位', () => {

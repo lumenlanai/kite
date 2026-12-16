@@ -59,6 +59,7 @@ type usageSentState struct {
 	ResyncAt time.Time
 }
 type daemonUsageState struct {
+	commitMu       sync.Mutex
 	lastExpiryScan time.Time
 	mu             sync.Mutex
 	path           string
@@ -256,6 +257,15 @@ func shrinkUsageWindow(r *usageLedgerRecord) bool {
 	return true
 }
 
+func (u *daemonUsageState) flush(now time.Time, force bool) error {
+	u.commitMu.Lock()
+	defer u.commitMu.Unlock()
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.flushLocked(now, force)
+}
+
+// flushLocked snapshots under mu and releases it for I/O. Callers hold commitMu.
 func (u *daemonUsageState) flushLocked(now time.Time, force bool) error {
 	if u.loadErr != nil {
 		return u.loadErr
@@ -270,10 +280,14 @@ func (u *daemonUsageState) flushLocked(now time.Time, force bool) error {
 			return err
 		}
 		if len(raw) <= usageLedgerMaxBytes {
-			if err := u.persist(raw); err != nil {
+			u.dirty = false
+			u.mu.Unlock()
+			err := u.persist(raw)
+			u.mu.Lock()
+			if err != nil {
+				u.dirty = true
 				return err
 			}
-			u.dirty = false
 			u.flushedAt = now
 			return nil
 		}
@@ -338,6 +352,8 @@ func (u *daemonUsageState) record(in localUsageInput, now time.Time) error {
 	if v.SessionID == "" {
 		return errors.New("usage has no session")
 	}
+	u.commitMu.Lock()
+	defer u.commitMu.Unlock()
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if v.Kind == "context" {

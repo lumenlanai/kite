@@ -15,7 +15,7 @@ export interface Pill {
 export const agentName = (m: Pick<GroupMemberView, 'agent' | 'vendor'>) => agentDisplayOf(m.agent) ?? agentDisplayOf(m.vendor) ?? m.agent
 export const isJoining = (m: GroupMemberView) => m.joinState === 'starting' || m.state === 'joining'
 export const isJoinFailed = (m: GroupMemberView) => m.joinState === 'failed' || m.state === 'join_failed'
-export const isChoosingNickname = (m: GroupMemberView) => m.kind === 'agent' && !isJoining(m) && !isJoinFailed(m) && !m.name
+const isChoosingNickname = (m: GroupMemberView) => m.kind === 'agent' && !isJoining(m) && !isJoinFailed(m) && !m.name
 
 /** 外部成员（只有加了真人的版本才会出现）：没有对话，不显示投递状态。 */
 export const isHuman = (m: Pick<GroupMemberView, 'kind'>) => m.kind === 'human'
@@ -105,7 +105,7 @@ export function memberSub(m: GroupMemberView, machine: string, closed: boolean):
   return { text: `${machine} · ${agentName(m)}`, warn: false }
 }
 
-export const money = (v: number) => `$${v.toFixed(2)}`
+const money = (v: number) => `$${v.toFixed(2)}`
 
 /** 系统消息：正文是事件码，参数在 meta 里；认不得的码返回空串（不显示这一行）。 */
 export function systemText(m: GroupMessageView, grp: GroupView, nameOf: (memberId: string) => string): string {

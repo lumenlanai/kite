@@ -1,6 +1,11 @@
 {
   "items": [
     {
+      "lane": "conv",
+      "name": "convIngestWorkers",
+      "phase": "main.runTerminalPushOutbox"
+    },
+    {
       "lane": "gr",
       "name": "runGroupWorker",
       "phase": "main.runGroupWorker"
@@ -204,6 +209,18 @@
     "main.runTrafficFlusher"
   ],
   "scheduled": [
+    {
+      "name": "conv.archive",
+      "every": 60000000000,
+      "scope": 1,
+      "fixedInterval": true
+    },
+    {
+      "name": "conv.prune",
+      "every": 600000000000,
+      "scope": 1,
+      "fixedInterval": true
+    },
     {
       "name": "gr.bots.tick",
       "every": 15000000000,

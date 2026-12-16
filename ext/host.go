@@ -209,6 +209,7 @@ type Sessions interface {
 	DeleteSessionWaitsTx(ctx context.Context, tx *sql.Tx, sid string) error
 	PurgeTerminalInboxMachine(ctx context.Context, tx *sql.Tx, machine string) error
 	RecordKeyOf(row SessionArchive) string
+	RecordObjectKeys(ctx context.Context, row SessionArchive) ([]string, error)
 	SessionCommandSessionID(owner, key string) string
 	TruncateTerminalInboxLog(value string) string
 	WarnNonNumericLimit(log *zap.Logger, key string)

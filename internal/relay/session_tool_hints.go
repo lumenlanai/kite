@@ -27,9 +27,9 @@ type hintedError struct {
 
 func (e hintedError) Error() string { return e.code }
 
-const (
-	hintSendShell    = "这是原生 shell 终端，不接受智能体输入。要在那台机器上执行命令请用 run_remote_shell。"
-	hintReplyUseMenu = "这是原生终端（PTY）会话，审批停在它自己的界面上。先用 read_session_screen 读屏，再用 answer_session_menu 应答（审批类选项要先问用户）。"
+var (
+	hintSendShell    = agenttext.T(agenttext.ZH, "runtime.session_tool.native_shell", nil)
+	hintReplyUseMenu = agenttext.T(agenttext.ZH, "runtime.session_tool.reply_with_menu", nil)
 )
 
 // mcpErrorText 是交给智能体的错误文本：码，后面跟提示（有的话）。
@@ -102,7 +102,7 @@ func mcpErrorText(err error) string {
 	}
 	var conflict *endConflictError
 	if errors.As(err, &conflict) {
-		return conflict.Error() + "：预览之后条件、治理范围或复盘变过。重新调用 end_action 预览，按新的结果再确认。"
+		return conflict.Error() + "：预览之后条件、治理范围或复盘变过。重新调用 kite_end_action 预览，按新的结果再确认。"
 	}
 	return err.Error()
 }

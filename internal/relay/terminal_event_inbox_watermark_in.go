@@ -234,7 +234,9 @@ func (r *mysqlTerminalEventInbox) LookupEvent(ctx context.Context, e TerminalInb
 		return nil, wErr
 	}
 	if wErr == nil && e.SessionSeq < w.seq {
-		live, err := scanTerminalInboxEvent(r.pg.db.QueryRowContext(ctx, `SELECT `+terminalInboxSelectColumns+` FROM terminal_event_inbox i WHERE i.machine_id=? AND i.delivery_id=? AND i.status IN ('barrier','pending','processing')`, e.MachineID, e.DeliveryID))
+		// A retained dead row keeps its rejection below the watermark: only rows
+		// already gone (applied, or dead and pruned) read back as applied.
+		live, err := scanTerminalInboxEvent(r.pg.db.QueryRowContext(ctx, `SELECT `+terminalInboxSelectColumns+` FROM terminal_event_inbox i WHERE i.machine_id=? AND i.delivery_id=? AND i.status IN ('barrier','pending','processing','dead')`, e.MachineID, e.DeliveryID))
 		if err == nil {
 			if !sameTerminalInboxEnvelope(*live, e) {
 				return nil, errors.New("terminal live replay conflict")

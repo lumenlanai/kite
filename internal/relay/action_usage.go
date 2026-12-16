@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -173,9 +174,90 @@ func (a *App) handleSessionTelemetry(machineID string, f wire.Frame) {
 		if _, ok := a.daemonSessionForEvent(machineID, ev.SessionID, wire.TypeSessionMCPState); !ok {
 			return
 		}
-		if a.sessions.SetMCPState(ev.SessionID, ev.ToolsAttached, sanitizeMCPState(ev.MCP)) {
+		if a.applyMCPState(ev.SessionID, ev.ToolsAttached, sanitizeMCPState(ev.MCP)) {
 			a.broadcastFleet()
 		}
+	}
+}
+
+// applyMCPState 记下会话的云鸢工具连接状态。行动成员的工具没接上时告诉主持一声，
+// 之后接上了再说一声「已就绪」，主持据此决定什么时候让它交回结果。
+func (a *App) applyMCPState(sessionID string, toolsAttached *bool, mcp map[string]string) bool {
+	return a.applyToolsState(sessionID, toolsAttached, mcp, false)
+}
+
+// applyToolsState 同 applyMCPState；unavailable 表示这次运行里工具不会再接上（启动参数被拒、
+// 连接不上），提醒换成对应的说法。
+func (a *App) applyToolsState(sessionID string, toolsAttached *bool, mcp map[string]string, unavailable bool) bool {
+	before, _ := a.sessions.Get(sessionID)
+	if !a.sessions.SetMCPState(sessionID, toolsAttached, mcp) {
+		return false
+	}
+	session, ok := a.sessions.Get(sessionID)
+	if !ok || toolsAttached == nil || session.ActionRole != wire.ActionRoleWorker {
+		return true
+	}
+	key, reason := "action.member.tools_not_ready", "tools_not_ready"
+	if unavailable {
+		key, reason = "action.member.tools_unavailable", "tools_unavailable"
+	}
+	if *toolsAttached {
+		if before.ToolsAttached == nil || *before.ToolsAttached {
+			return true
+		}
+		key, reason = "action.member.tools_ready", "tools_ready"
+	}
+	if !a.toolNotices.enqueue(func() {
+		loc := a.agentLocaleOf(a.memberRecipient(session))
+		a.emitLoopEvent(a.loopOwnerOf(session), sessiontools.EventSessionNotice, &session, "", "",
+			map[string]any{"reason": reason, "text": agenttext.T(loc, key, nil)},
+			"kite-tools-"+reason+":"+session.ID+":"+session.RunID)
+	}) && a.log != nil {
+		a.log.Warn("relay: member tool notice queue full, notice dropped", zap.String("session", session.ID), zap.String("reason", reason))
+	}
+	return true
+}
+
+// toolNoticeQueue 在后台按到达顺序写成员工具状态提醒。写提醒要查收件人、写事件存储，
+// 不能占着 daemon 的入站锁、hello 对账或读循环（一次 hello 重报可能带好几条）。
+type toolNoticeQueue struct {
+	mu      sync.Mutex
+	pending []func()
+	running bool
+}
+
+const toolNoticeQueueLimit = 1024
+
+func (q *toolNoticeQueue) enqueue(write func()) bool {
+	q.mu.Lock()
+	if len(q.pending) >= toolNoticeQueueLimit {
+		q.mu.Unlock()
+		return false
+	}
+	q.pending = append(q.pending, write)
+	if q.running {
+		q.mu.Unlock()
+		return true
+	}
+	q.running = true
+	q.mu.Unlock()
+	go q.drain()
+	return true
+}
+
+func (q *toolNoticeQueue) drain() {
+	for {
+		q.mu.Lock()
+		if len(q.pending) == 0 {
+			q.running = false
+			q.mu.Unlock()
+			return
+		}
+		write := q.pending[0]
+		q.pending[0] = nil
+		q.pending = q.pending[1:]
+		q.mu.Unlock()
+		write()
 	}
 }
 

@@ -1,5 +1,7 @@
 package wire
 
+import "encoding/json"
+
 // 对话帧是智能体自己的原生记录（Claude Code transcript / Codex rollout）的只读投影。
 // 回答等待中的问题仍走 TermMenuSelect；这些帧不授权任何终端写入。
 //
@@ -37,6 +39,8 @@ const CapConvAnswerForwardV1 = "conv.answer.forward.v1"
 // CapConvDeltaV1：daemon 认按版本取增量（ConvSnapshotRequest.SinceRev + Epoch）。旧 daemon 只会回整窗。
 const CapConvDeltaV1 = "conv.delta.v1"
 
+const CapConvStoreV1 = "conv.store.v1"
+
 // ConvFeaturePageV1 表示已核实完整的对话页能力。
 const ConvFeaturePageV1 = "conv.page.v1"
 
@@ -50,6 +54,8 @@ const ConvFeatureSlashV1 = "conv.slash.v1"
 
 // ConvFeatureCommandV1 表示对话支持独立于消息送达的对话命令。
 const ConvFeatureCommandV1 = "conv.command.v1"
+
+const ConvFeatureStoredV1 = "conv.stored.v1"
 
 // ConvRecordArrivalWindowMillis 与网页 CONV_RECORD_ARRIVAL_WINDOW_MS 同源，改一处改两处；网页最后一次重读必须晚于此窗口。
 const ConvRecordArrivalWindowMillis = 60000
@@ -93,10 +99,31 @@ type ConvSnapshotRequest struct {
 	// TurnOnly 只要当前轮与进行中层（Turn + Live），不要条目窗口。读会话的 MCP 工具用它，
 	// 不与网页要条目窗口的请求合并。
 	TurnOnly      bool       `json:"turnOnly,omitempty"`
+	Tail          bool       `json:"tail,omitempty"`
 	RestoredWaits []ConvItem `json:"restoredWaits,omitempty"`
 	RestoreID     string     `json:"restoreId,omitempty"`
 	RestorePart   int        `json:"restorePart,omitempty"`
 	RestoreParts  int        `json:"restoreParts,omitempty"`
+	// AfterSeqSet 记下请求里是否写了 afterSeq：afterSeq=0 是「从头往后取」，与不带游标（取最新一页）不同。
+	// afterSeq 带 omitempty，0 上不了线，所以这个标记随请求一起转给 daemon；不认识它的旧 daemon 忽略，
+	// 退回取最新一页。解码时请求里写了 afterSeq 也算。
+	AfterSeqSet bool `json:"afterSeqSet,omitempty"`
+}
+
+// UnmarshalJSON 在常规解码之外记下 afterSeq 是否出现，好把 afterSeq=0 与没有游标分开。
+func (r *ConvSnapshotRequest) UnmarshalJSON(data []byte) error {
+	type plain ConvSnapshotRequest
+	var cursor struct {
+		AfterSeq *int64 `json:"afterSeq"`
+	}
+	if err := json.Unmarshal(data, (*plain)(r)); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, &cursor); err != nil {
+		return err
+	}
+	r.AfterSeqSet = r.AfterSeqSet || cursor.AfterSeq != nil
+	return nil
 }
 
 // 公开的拒绝词表与网页共用。reason 保持字符串，旧客户端按未知码兜底。
@@ -255,6 +282,8 @@ const (
 	ConvOpLive = "live"
 	// ConvOpCompacting 更新对话级压缩状态；不带 compacting 表示撤除。
 	ConvOpCompacting = "compacting"
+	ConvOpHide       = "hide"
+	ConvOpStored     = "stored"
 )
 
 // 提问卡现在还能不能走原生作答（ConvItem.AnswerBy）。
@@ -344,20 +373,28 @@ type ConvActionSummary struct {
 
 // 动作的结果：Preview 是截断后的输出，Bytes 是原始字节数。
 type ConvActionResult struct {
-	ExitCode *int   `json:"exitCode,omitempty"`
-	Preview  string `json:"preview,omitempty"`
-	Bytes    int64  `json:"bytes,omitempty"`
-	IsError  bool   `json:"isError,omitempty"`
+	ExitCode *int         `json:"exitCode,omitempty"`
+	Preview  string       `json:"preview,omitempty"`
+	Bytes    int64        `json:"bytes,omitempty"`
+	IsError  bool         `json:"isError,omitempty"`
+	Ref      *ConvBodyRef `json:"ref,omitempty"`
+}
+
+// ConvBodyRef identifies the redacted full text stored separately from its preview.
+type ConvBodyRef struct {
+	ID    string `json:"id"`
+	Bytes int64  `json:"bytes"`
 }
 
 // ConvChange 是这一处改动自己的「+a −r」（动作里第 i 处，对应 conv.edit.request 的 Index）。Diffable 为真才能取到「这一次编辑」的差异原文
 // （conv.edit.request）；记录里没有内容时为 false，不估算、不拼凑。
 type ConvChange struct {
-	Path     string `json:"path"`
-	Op       string `json:"op"`
-	Added    *int   `json:"added,omitempty"`   // nil means the native source supplied no count.
-	Removed  *int   `json:"removed,omitempty"` // A known zero is serialized as 0.
-	Diffable bool   `json:"diffable"`
+	Path     string       `json:"path"`
+	Op       string       `json:"op"`
+	Added    *int         `json:"added,omitempty"`   // nil means the native source supplied no count.
+	Removed  *int         `json:"removed,omitempty"` // A known zero is serialized as 0.
+	Diffable bool         `json:"diffable"`
+	Ref      *ConvBodyRef `json:"ref,omitempty"`
 }
 
 type ConvImage struct {
@@ -421,6 +458,7 @@ const (
 type ConvItem struct {
 	ID   string `json:"id"`
 	Seq  int64  `json:"seq"`
+	Ver  int64  `json:"ver,omitempty"`
 	Kind string `json:"kind"`
 	Turn string `json:"turn,omitempty"` // 所属那一轮（kind=turn 条目的 id）；turn 自己不带
 	At   int64  `json:"at,omitempty"`
@@ -555,6 +593,20 @@ type ConvDelta struct {
 	ID         string          `json:"id,omitempty"`   // retract
 	Live       *ConvLive       `json:"live,omitempty"`
 	Compacting *ConvCompacting `json:"compacting,omitempty"` // Op=compacting: absent means cleared.
+	Hides      []ConvSeqRange  `json:"hides,omitempty"`
+}
+
+// MarshalJSON leaves store broadcasts outside the projection's epoch and revision sequence.
+func (d ConvDelta) MarshalJSON() ([]byte, error) {
+	if d.Op == ConvOpHide || d.Op == ConvOpStored {
+		return json.Marshal(struct {
+			SessionID string         `json:"sessionId"`
+			Op        string         `json:"op"`
+			Hides     []ConvSeqRange `json:"hides,omitempty"`
+		}{d.SessionID, d.Op, d.Hides})
+	}
+	type delta ConvDelta
+	return json.Marshal(delta(d))
 }
 
 // ConvLive：记录还没落盘的进行中工具。只描述开着的这一轮里「已经开始、记录里还没有」的工具，
@@ -587,14 +639,15 @@ const ConvReasonNativeHistoryUnavailable = "native_history_unavailable"
 
 // ConvShell 是用户自己在对话里运行的一条命令（终端里的 `!`）。
 type ConvShell struct {
-	Command    string `json:"command"`              // 命令原文，不含开头的 !
-	State      string `json:"state"`                // running | done | failed | interrupted | unknown（ConvAction* 同值）
-	Stdout     string `json:"stdout,omitempty"`     // 截断后的标准输出（Claude 的无输出占位记为空）
-	Stderr     string `json:"stderr,omitempty"`     // 截断后的错误输出
-	Bytes      int64  `json:"bytes,omitempty"`      // 输出原始字节数
-	Truncated  bool   `json:"truncated,omitempty"`  // 任一段被截断
-	ExitCode   *int   `json:"exitCode,omitempty"`   // 记录里有才有（Codex 有，Claude 没有）
-	DurationMs int64  `json:"durationMs,omitempty"` // 记录里有才有
+	Command    string       `json:"command"`              // 命令原文，不含开头的 !
+	State      string       `json:"state"`                // running | done | failed | interrupted | unknown（ConvAction* 同值）
+	Stdout     string       `json:"stdout,omitempty"`     // 截断后的标准输出（Claude 的无输出占位记为空）
+	Stderr     string       `json:"stderr,omitempty"`     // 截断后的错误输出
+	Bytes      int64        `json:"bytes,omitempty"`      // 输出原始字节数
+	Truncated  bool         `json:"truncated,omitempty"`  // 任一段被截断
+	ExitCode   *int         `json:"exitCode,omitempty"`   // 记录里有才有（Codex 有，Claude 没有）
+	DurationMs int64        `json:"durationMs,omitempty"` // 记录里有才有
+	Ref        *ConvBodyRef `json:"ref,omitempty"`
 }
 
 type ConvCommand struct {
@@ -658,7 +711,11 @@ type ConvSnapshot struct {
 	// Retracted 只在 Delta 时有意义。
 	Retracted []string `json:"retracted,omitempty"`
 	// Record 只在记录视图（ConvSnapshotRequest.Record）时有值：这段记录的元信息。直播快照不带。
-	Record *ConvRecordMeta `json:"record,omitempty"`
+	Record        *ConvRecordMeta `json:"record,omitempty"`
+	Stored        bool            `json:"stored,omitempty"`
+	StoredThrough int64           `json:"storedThrough,omitempty"`
+	Tail          bool            `json:"tail,omitempty"`
+	Through       int64           `json:"through,omitempty"`
 }
 
 // CapConvTurnReplayV1：daemon 每次连上 relay 都会把每个对话最近一次的一轮边界（conv.turn）与提问卡此刻的状态

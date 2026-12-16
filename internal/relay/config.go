@@ -299,6 +299,7 @@ type Config struct {
 	// SessionArchiveEnable 是否启用会话归档收档端点（默认 true）；关时 POST /v1/sessions/archive 返 403、
 	// 不落 OSS / 不写索引（与 daemon 侧开关双闸，任一关即不归档）。
 	SessionArchiveEnable bool
+	ConvStoreOff         bool
 	// HistoryBackfillEnable 是否让旧归档补算会话记录（默认 true）；
 	// KITE_RELAY_HISTORY_BACKFILL=0 可关。关掉只停后台补算，不影响新记录。
 	HistoryBackfillEnable bool
@@ -642,6 +643,7 @@ func LoadConfig(edition ext.Edition) (*Config, error) {
 		PresignedFileBurst:      envInt("KITE_RELAY_PRESIGNED_FILE_BURST", 20),
 
 		SessionArchiveEnable:   envBool("KITE_RELAY_SESSION_ARCHIVE_ENABLE", true),
+		ConvStoreOff:           strings.EqualFold(strings.TrimSpace(env("KITE_RELAY_CONV_STORE", "")), "off"),
 		HistoryBackfillEnable:  envBool("KITE_RELAY_HISTORY_BACKFILL", true),
 		SessionArchiveLocalDir: strings.TrimSpace(env("KITE_RELAY_SESSION_ARCHIVE_LOCAL_DIR", "")),
 		OSSEndpoint:            strings.TrimSpace(env("LUMENLAN_OSS_ENDPOINT", "")),

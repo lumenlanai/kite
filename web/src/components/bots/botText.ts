@@ -12,7 +12,7 @@ type Store = ReturnType<typeof useBotsStore>
 const sep = () => (locale.value === 'zh' ? '、' : ', ')
 const has = (key: string, text: string) => text !== key
 
-export function trigText(x: BotTrigger, st: Store): string {
+function trigText(x: BotTrigger, st: Store): string {
   switch (x.kind) {
     case 'daily': return b('automations.trig.daily', { time: x.time ?? '' })
     case 'weekly': return b('automations.trig.weekly', { days: (x.weekdays ?? []).map((d) => b(`automations.weekday.${d}`)).join(b('automations.weekday.sep')), time: x.time ?? '' })

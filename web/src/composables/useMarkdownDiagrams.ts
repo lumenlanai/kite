@@ -7,7 +7,7 @@ import { sanitizeSvg } from '../util/sanitizeHtml'
 import { t } from '../i18n'
 
 const STARTS = /^(flowchart|graph|sequenceDiagram|classDiagram|stateDiagram(-v2)?|erDiagram|gantt|pie|journey|mindmap|timeline|gitGraph)\b/
-export const DIAGRAM_MAX_CHARS = 20000
+const DIAGRAM_MAX_CHARS = 20000
 const SETTLE_MS = 400
 const DRAW_TIMEOUT_MS = 3000
 

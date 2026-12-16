@@ -433,6 +433,7 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 	// 工具结果全文：web 经 account 身份按需拉大工具结果全文（截断展示的全量备份）。
 	// owner 守门——只放行「web actor == blob 上传机器的 owner」，堵跨租拉他人输出。
 	web.GET("/tool-blobs/:ref", a.getToolBlob)
+	web.GET("/sessions/:id/conv-blobs/:blobId", a.getConvBlob)
 
 	// 机器分享（owner 守门 = sharer 必须 = OwnerOf）。读 / 删 / 改 / 承接在 web 组；
 	// 发起分享 / 重发邀请是写端点叠 per-actor 限频（付费门控 + 去重 + 限频三防线之一，见下、不在 web 组）。
@@ -480,6 +481,7 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 	// 滥用防护走 handler 内**按机器维度**的滑动窗口字节配额（postToolBlob），不套 rateLimitByActor
 	// （后者按 web actor 维度、无 account 身份时会把所有机器算一桶 → 误伤跨机互相限流）。
 	r.POST("/v1/tool-blobs", a.postToolBlob)
+	r.PUT("/v1/conv/blobs/:id", a.putConvBlob)
 
 	// 会话归档收档：daemon 经出站 HTTPS POST 脱敏 gzip jsonl（无 account 身份，凭
 	// per-machine token 鉴权 → owner = OwnerOf(machineID)）。relay 二次脱敏 + 转 md + 落 OSS + 写索引。
@@ -1317,8 +1319,8 @@ func (a *App) postForceUpgrade(c *gin.Context) {
 	}
 	res := a.startMachineUpgrade(actor, id, opts.ResumeSessions, originFromGin(c), nil)
 	if res.Code != 0 {
-		if res.Err == "update_requires_new_preview" {
-			c.JSON(res.Code, gin.H{"error": res.Err, "next": "preview_machine_update"})
+		if res.Err == "backoff" {
+			c.JSON(res.Code, gin.H{"error": res.Err, "nextAt": res.NextAt})
 			return
 		}
 		c.JSON(res.Code, gin.H{"error": res.Err})

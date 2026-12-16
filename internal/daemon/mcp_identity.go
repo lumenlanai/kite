@@ -74,6 +74,11 @@ type mcpIdentity struct {
 	// hello 自报的任何字段都改不了它。它只用来**收紧**：向 relay 查身份失败时，凭它把行动里的会话
 	// 按最严格的执行体档处理；绝不据此放宽任何权限（授权的权威仍在 relay）。
 	actionRole wire.ActionRole
+	// agentLocale 是起会话时 relay 带下的智能体语言（SessionStart.AgentLocale）；空 = 旧 relay 没带。
+	agentLocale string
+	// spawned marks a PTY or ACP session identity (markActionRole ran), not a one-shot call.
+	spawned  bool
+	registry *mcpIdentityRegistry
 
 	mu        sync.Mutex
 	rootPID   int
@@ -87,6 +92,34 @@ type mcpIdentityRegistry struct {
 	byID map[string]*mcpIdentity
 	// onRelease 在一份**仍是当前的**凭据被作废时调用（会话进程退出 / spawn 失败）：交给这份凭据的密钥值随之作废。
 	onRelease func(*mcpIdentity)
+	// onSpawn runs for a session identity before its process starts.
+	// Set once by newMCPServer before any session is issued.
+	onSpawn func(sessionID string)
+	// onListed 在一份凭据的连接第一次写出 tools/list 响应之后调用（云鸢工具已接上）。
+	// 由会话主管在起任何会话之前设一次。
+	onListed func(ident *mcpIdentity)
+}
+
+// catalogSessions lists the sessions whose remote catalogs a tools/list of theirs would read.
+func (r *mcpIdentityRegistry) catalogSessions() []string {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	idents := make([]*mcpIdentity, 0, len(r.byID))
+	for _, ident := range r.byID {
+		idents = append(idents, ident)
+	}
+	r.mu.Unlock()
+	var ids []string
+	for _, ident := range idents {
+		ident.mu.Lock()
+		if ident.spawned {
+			ids = append(ids, ident.sessionID)
+		}
+		ident.mu.Unlock()
+	}
+	return ids
 }
 
 func newMCPIdentityRegistry() *mcpIdentityRegistry {
@@ -116,6 +149,7 @@ func (r *mcpIdentityRegistry) issueWithProfile(sessionID string, expectTree bool
 		profile:        profile,
 		bound:          make(chan struct{}),
 		toolsListReady: make(chan struct{}),
+		registry:       r,
 	}
 	r.mu.Lock()
 	r.byID[sessionID] = ident
@@ -269,8 +303,30 @@ func (ident *mcpIdentity) markActionRole(role wire.ActionRole) {
 	if ident != nil {
 		ident.mu.Lock()
 		ident.actionRole = role
+		ident.spawned = true
+		ident.mu.Unlock()
+		if r := ident.registry; r != nil && r.onSpawn != nil {
+			go r.onSpawn(ident.sessionID)
+		}
+	}
+}
+
+// markAgentLocale 记下起会话时 relay 带下的语言。与 markActionRole 同时机调用。
+func (ident *mcpIdentity) markAgentLocale(locale string) {
+	if ident != nil {
+		ident.mu.Lock()
+		ident.agentLocale = locale
 		ident.mu.Unlock()
 	}
+}
+
+func (ident *mcpIdentity) localAgentLocale() string {
+	if ident == nil {
+		return ""
+	}
+	ident.mu.Lock()
+	defer ident.mu.Unlock()
+	return ident.agentLocale
 }
 
 // localActionRole 读 markActionRole 记下的角色；空 = 这个会话不属于任何行动（或凭据已作废）。

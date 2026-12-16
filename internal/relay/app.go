@@ -287,6 +287,7 @@ type App struct {
 	daemonRelease                *daemonReleaseCheck
 	draftActivity                draftActivity
 	agentEvents                  AgentEventLog       // 可等待事件日志（ F15）
+	toolNotices                  toolNoticeQueue     // 成员工具状态提醒在后台按序写出
 	eventSettle                  atomic.Int64        // 行动结束后成员动态的稳定窗口（纳秒）；0 = 默认（测试里调短）
 	agentEventWaiters            *agentEventHub      // wait_events 长轮询的唤醒点
 	agentNotices                 *agentNoticeLimiter // notify_user 的限频与去重（ F14）
@@ -388,12 +389,15 @@ type App struct {
 
 	// 会话归档：archiveStore = OSS/local/Noop 对象后端；archiveRepo = 索引持久层（总非 nil，
 	// 内存兜底，dev 也能列/读/删）。SessionArchiveEnable 关时收档端点直接 403。
-	outputStorage   ext.ContainerOutputRepo
-	storage         *trashStore
-	archiveStore    archiveStore
-	fileXferObjects fileXferObjectRepo
-	fileXferSweep   fileXferSweepCursor
-	archiveRepo     ArchiveRepo
+	outputStorage      ext.ContainerOutputRepo
+	storage            *trashStore
+	archiveStore       archiveStore
+	convStore          convStore
+	convIngestQueue    convIngestQueue
+	convArchiveIndexes convArchiveIndexCache
+	fileXferObjects    fileXferObjectRepo
+	fileXferSweep      fileXferSweepCursor
+	archiveRepo        ArchiveRepo
 
 	// 限流器：enroll/onboard 按 actor + IP、blob 按 actor + 字节配额。
 	// nil = 该道不限流（env 参数 <=0 / 单测默认 Config）。
@@ -401,6 +405,7 @@ type App struct {
 	enrollIPLimiter           *ratelimit.Keyed
 	blobActorLimiter          *ratelimit.Keyed
 	blobByteWindow            *blobByteWindow
+	convBlobByteWindow        *blobByteWindow
 	presignedFileLimiter      *ratelimit.Keyed
 	machineTokenSweepInterval time.Duration
 	modelFiling               *platformModelFiling
@@ -1076,6 +1081,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 		enrollIPLimiter:      ratelimit.NewKeyed(cfg.EnrollRatePerMin, cfg.EnrollBurst),
 		blobActorLimiter:     ratelimit.NewKeyed(cfg.BlobRatePerMin, cfg.BlobBurst),
 		blobByteWindow:       newBlobByteWindow(cfg.BlobActorWindowBytes, time.Minute),
+		convBlobByteWindow:   newBlobByteWindow(cfg.BlobActorWindowBytes, time.Minute),
 		presignedFileLimiter: ratelimit.NewKeyed(cfg.PresignedFileRatePerMin, cfg.PresignedFileBurst),
 		rollout:              newRolloutTracker(cfg.DaemonUpgradeHaltThreshold, log),
 		dualDetect:           newDualTracker(),
@@ -1355,6 +1361,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 	}
 	app.archiveStore = store
 	if pg, ok := deps.DB.(*MySQLStore); ok && pg != nil {
+		app.convStore = mysqlConvStore{db: pg.db}
 		app.storage = &trashStore{db: pg.db, store: store, bucket: orDefault(cfg.StorageBucketAlias, "private")}
 		app.storage.onArchivePurged = func(sid string) {
 			unlock := app.lockSessionLifecycle(sid)
@@ -2288,32 +2295,6 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 				a.onMachineJobStatus(machineID, js)
 			}
 		}
-	case wire.TypeHeartbeat:
-		a.registry.Touch(machineID)
-		var hb wire.Heartbeat
-		if f.Decode(&hb) == nil {
-			// 心跳搭车的 daemon 轻量计数（重连 / 心跳失败累计）汇总进 metrics。
-			// 旧 daemon payload 为空，Decode 出零值——无害（gauge 维持 0，不误报）。
-			if a.metrics != nil {
-				a.metrics.observeDaemonStats(machineID, hb.ReconnectsTotal, hb.HeartbeatFailuresTotal)
-				a.metrics.daemonTelemetryFailures.WithLabelValues(machineID).Set(float64(hb.NativeTelemetryFailuresTotal))
-			}
-			// [#8] 本机 host 指标（CPU/内存/磁盘）随心跳上来 → 存进 Machine 并广播 fleet 让 web 卡片定时刷新。
-			// 仅当上报了非零内存/磁盘（新 daemon 必非零）才更新——旧 daemon 全 0，跳过、保持「不显指标」。
-			if hb.UpgradeBlockersKnown {
-				changed := a.registry.SetUpgradeBlockers(machineID, hb.UpgradeBlockers)
-				if changed {
-					a.maybeDispatchDeferredUpgrade(machineID)
-				}
-				if a.refreshMachineUpdateSnapshot(machineID, time.Now()) || changed {
-					a.broadcastFleet()
-				}
-			}
-			if hb.MemUsedPercent > 0 || hb.DiskUsedPercent > 0 || hb.FileDescriptors != nil {
-				a.registry.SetMetrics(machineID, hb.CPUPercent, hb.MemUsedPercent, hb.DiskUsedPercent, hb.Disks, hb.FileDescriptors)
-				a.broadcastFleet()
-			}
-		}
 
 	case wire.TypeAgentInstallResult:
 		var result wire.AgentInstallResult
@@ -2344,14 +2325,6 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 			}
 		}
 
-	case wire.TypeDaemonUpgradeStatus:
-		// daemon 自更新状态上报：更新机器升级状态 + alert 计入 halt 聚合。
-		var st wire.DaemonUpgradeStatus
-		if f.Decode(&st) == nil {
-			a.observeMachineUpdateStatus(machineID, st)
-			a.handleUpgradeStatus(machineID, st)
-		}
-
 	case wire.TypeSessionUnapplied:
 		var event wire.SessionUnapplied
 		if f.Decode(&event) != nil {
@@ -2361,26 +2334,39 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		if !ok {
 			return
 		}
+		// Compatibility: daemons before core kite 0.49 report the Kite tool connection as an
+		// unapplied setting under code kite_tools, whatever the reason (not_ready_first_turn,
+		// not_connected, unknown_option, managed_refused, version_too_old). It is the session's tool
+		// connection state, so it becomes SetMCPState(false) and never reaches UnappliedDetails.
+		// Only not_ready_first_turn can still recover in the same run; every other reason means the
+		// tools will not attach, and the member notice says so.
+		// Minimum compatible kite tag: 0.48.0. Remove in kite tag 0.51.0, once the production hello
+		// statistics show no daemon whose core library is below 0.49.
+		legacyTools, legacyUnavailable := false, false
+		for _, detail := range event.UnappliedDetails {
+			if detail.Code == "kite_tools" {
+				legacyTools = true
+				legacyUnavailable = legacyUnavailable || detail.Reason != "not_ready_first_turn"
+			}
+		}
 		event.UnappliedDetails = slices.DeleteFunc(event.UnappliedDetails, func(detail wire.UnappliedDetail) bool {
-			codeOK := slices.Contains([]string{"model", "effort", "schema", "permission", "hooks", "kite_tools"}, detail.Code)
-			reasonOK := slices.Contains([]string{"version_too_old", "unknown_option", "managed_refused", "not_ready_first_turn", "not_connected"}, detail.Reason)
+			codeOK := slices.Contains([]string{"model", "effort", "schema", "permission", "hooks"}, detail.Code)
+			reasonOK := slices.Contains([]string{"version_too_old", "unknown_option", "managed_refused"}, detail.Reason)
 			return !codeOK || !reasonOK
 		})
-		if !a.sessions.noteUnapplied(event) {
+		if legacyTools {
+			detached := false
+			if a.applyToolsState(event.SessionID, &detached, nil, legacyUnavailable) {
+				a.broadcastFleet()
+			}
+		}
+		if len(event.UnappliedDetails) == 0 || !a.sessions.noteUnapplied(event) {
 			return
 		}
 		event.UnappliedOptions = nil
 		for _, detail := range event.UnappliedDetails {
 			if !slices.Contains(event.UnappliedOptions, detail.Code) {
 				event.UnappliedOptions = append(event.UnappliedOptions, detail.Code)
-			}
-			if detail.Code == "kite_tools" && detail.Reason == "not_ready_first_turn" && session.ActionRole == wire.ActionRoleWorker {
-				loc := a.agentLocaleOf(a.memberRecipient(session))
-				a.emitLoopEvent(a.loopOwnerOf(session), sessiontools.EventSessionNotice, &session, "", "",
-					map[string]any{
-						"reason": detail.Reason,
-						"text":   agenttext.T(loc, "action.member.tools_not_ready", nil),
-					}, "kite-tools-first-turn:"+session.ID+":"+session.RunID)
 			}
 		}
 		a.streamToWeb(session.ID, f.Type, event)
@@ -2551,6 +2537,9 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		a.rememberSessionWorkspace(frameCtx, machineID, ev)
 		// agent 运行态不再写注册表（多实例会互相覆盖）——快照时从 SessionStore 派生。
 		if started, ok := a.sessions.Get(ev.SessionID); ok {
+			if !ev.AwaitReady && (ev.Resumed == nil || !*ev.Resumed) {
+				a.attachReadyLane(started)
+			}
 			a.emitLaneStarted(frameCtx, started, ev.Resumed != nil && *ev.Resumed)
 		}
 		// This is relay-derived: do not trust a value received from the daemon.
@@ -3038,6 +3027,9 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		if !transitioned {
 			return
 		}
+		if err := a.fenceFailedMemberStart(frameCtx, machineID, ev.SessionID); err != nil {
+			a.log.Warn("relay: 会话结束后未能释放启动占位", zap.String("session", ev.SessionID), zap.Error(err))
+		}
 		_ = a.publishCurrentPhase(ev.SessionID)
 		ended, exists := a.sessions.Get(ev.SessionID)
 		if !exists || ended.EndedAt == nil {
@@ -3402,6 +3394,14 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 			a.failPhaseStart(machineID, ev.RequestID, ev.Code)
 			a.notifyDeviceShellStart(machineID, ev.RequestID, "", orDefault(ev.Code, "start_failed"))
 			a.failInitialStarts(context.Background(), machineID, ev.RequestID, nil)
+			if sid, ok := plannedSessionIDOfStartRequest(ev.RequestID); ok && (ev.SessionID == "" || ev.SessionID == sid) {
+				ctx, cancel := context.WithTimeout(frameCtx, 10*time.Second)
+				err := a.fenceFailedMemberStart(ctx, machineID, sid)
+				cancel()
+				if err != nil {
+					a.log.Warn("relay: 启动失败后未能释放成员占位", zap.String("session", sid), zap.Error(err))
+				}
+			}
 		}
 		if a.actionStarts != nil {
 			if pending, found := a.actionStarts.take(ev.RequestID); found {
@@ -3419,8 +3419,6 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 			// upgrade; otherwise one failed start could pin this machine indefinitely.
 			a.upgradeScheduler.completeStart(machineID)
 			a.maybeDispatchDeferredUpgrade(machineID)
-			// 行动成员的占位也在这一刻还回去：daemon 回这帧就是「这次没起来」（新、旧 daemon 都只带 RequestID）。
-			a.startRejectedBeforeSpawn(machineID, ev.RequestID)
 		}
 		// resume 在途标记随该会话的错误回流即清（resume 失败诚实报因 / 会话异常——
 		// 不该继续压制重连对账的孤儿 kill 收口）。非 resume 场景的 session.error 清标记无副作用（标记不存在）。
@@ -4174,7 +4172,7 @@ func (a *App) applyHelloSessionStates(machineID string, states []wire.SessionLiv
 			}
 		}
 		if state.ToolsAttached != nil || len(state.MCPState) > 0 {
-			if a.sessions.SetMCPState(state.SessionID, state.ToolsAttached, sanitizeMCPState(state.MCPState)) {
+			if a.applyMCPState(state.SessionID, state.ToolsAttached, sanitizeMCPState(state.MCPState)) {
 				changed = true
 			}
 		}
@@ -4187,22 +4185,23 @@ func (a *App) applyHelloSessionStates(machineID string, states []wire.SessionLiv
 	return changed
 }
 
-func (a *App) reconcileDaemonSessions(machineID string, hello wire.Hello, replacedLive bool, helloGen uint64) bool {
-	return a.reconcileDaemonSessionReport(machineID, hello, replacedLive, true, helloGen)
+// starting comes from helloStartingFor, read before the inbound gate.
+func (a *App) reconcileDaemonSessions(machineID string, hello wire.Hello, starting helloStarting, replacedLive bool, helloGen uint64) bool {
+	return a.reconcileDaemonSessionReport(machineID, hello, starting, replacedLive, true, helloGen)
 }
 
-func (a *App) reconcileDaemonSessionReport(machineID string, hello wire.Hello, replacedLive, updateResumable bool, helloGen uint64) bool {
+func (a *App) reconcileDaemonSessionReport(machineID string, hello wire.Hello, starting helloStarting, replacedLive, updateResumable bool, helloGen uint64) bool {
 	if !hello.HasRunningSessions {
 		return true // 旧 daemon：无上报信息，跳过（不误杀、不回退既有 grace 收尸兜底）
 	}
 	unlockMachine := a.lockMachineLifecycle(machineID)
 	defer unlockMachine()
-	return a.reconcileDaemonSessionReportLocked(machineID, hello, replacedLive, updateResumable, helloGen)
+	return a.reconcileDaemonSessionReportLocked(machineID, hello, starting, replacedLive, updateResumable, helloGen)
 }
 
 // Caller holds the machine lifecycle lock, including any preparation of a
 // deferred absence report. Reliable session.started uses the same lock.
-func (a *App) reconcileDaemonSessionReportLocked(machineID string, hello wire.Hello, replacedLive, updateResumable bool, helloGen uint64) bool {
+func (a *App) reconcileDaemonSessionReportLocked(machineID string, hello wire.Hello, starting helloStarting, replacedLive, updateResumable bool, helloGen uint64) bool {
 	if helloGen > 0 {
 		a.sessions.PruneLifecycleDispatch(machineID, helloGen)
 	}
@@ -4299,7 +4298,7 @@ func (a *App) reconcileDaemonSessionReportLocked(machineID string, hello wire.He
 	for _, sid := range a.sessions.GhostRunningByMachine(machineID, live) {
 		unlockLifecycle := a.lockSessionLifecycle(sid)
 		s, ok := a.sessions.Get(sid)
-		if _, alive := live[sid]; !ok || s.MachineID != machineID || !s.Running || s.SuspendedAt != nil || alive {
+		if _, alive := live[sid]; !ok || s.MachineID != machineID || !s.Running || s.SuspendedAt != nil || alive || a.helloReportsStarting(s, starting) {
 			unlockLifecycle()
 			continue
 		}
@@ -4362,7 +4361,8 @@ func (a *App) reconcileDaemonSessionReportLocked(machineID string, hello wire.He
 		} else {
 			// 幽灵嫌疑（replacedLive）：已挂起且未被上报 → 保持挂起（不判死），
 			// 等真 daemon 重连带回；超 SuspendTTL 仍不回由 reapSuspendedStale 兜底。
-			if replacedLive {
+			s, ok := a.sessions.Get(sid)
+			if !ok || replacedLive || a.helloReportsStarting(s, starting) {
 				unlockLifecycle()
 				continue
 			}
@@ -5403,35 +5403,19 @@ func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wir
 		if origin == nil {
 			return
 		}
+		if !origin.admitConvSnapshot(cmd.SessionID, time.Now()) {
+			a.denyConversationSnapshot("", origin, cmd, wire.ConvSnapshotDeniedConnectionRateLimit)
+			return
+		}
 		if cmd.Record {
-			if !origin.admitConvSnapshot(cmd.SessionID, time.Now()) {
-				a.denyConversationSnapshot("", origin, cmd, wire.ConvSnapshotDeniedConnectionRateLimit)
-				return
-			}
 			go a.serveRecordSnapshot(origin, cmd)
 			return
 		}
-		machineID, ok := a.sessions.MachineOf(cmd.SessionID)
-		if !ok || !a.ownsMachine(actor, machineID) || !a.sessionAccessibleTo(actor, cmd.SessionID) {
-			// Same answer for "no such session" and "not yours": existence is not disclosed.
-			a.denyConversationSnapshot("", origin, cmd, wire.ConvSnapshotDeniedSessionGone)
+		if a.convStore != nil && !cmd.Tail {
+			go a.serveStoredSnapshot(origin, cmd)
 			return
 		}
-		if sess, found := a.sessions.Get(cmd.SessionID); !found || (sess.EndedAt != nil || (!sess.Running && sess.SuspendedAt == nil)) {
-			a.denyConversationSnapshot(machineID, origin, cmd, wire.ConvSnapshotDeniedSessionGone)
-			return
-		} else if sess.Phase == wire.PhasePreparing {
-			a.denyConversationSnapshot(machineID, origin, cmd, wire.ConvSnapshotDeniedSessionStarting)
-			return
-		} else if a.daemonLacksConversation(machineID, sess.Agent) {
-			a.denyConversationSnapshot(machineID, origin, cmd, wire.ConvSnapshotDeniedUnsupported)
-			return
-		}
-		if !origin.admitConvSnapshot(cmd.SessionID, time.Now()) {
-			a.denyConversationSnapshot(machineID, origin, cmd, wire.ConvSnapshotDeniedConnectionRateLimit)
-			return
-		}
-		a.requestConversationSnapshot(machineID, origin, cmd)
+		a.requestLiveConversationSnapshot(origin, cmd)
 
 	case wire.TypeConvEditRequest:
 		var cmd wire.ConvEditRequest
@@ -5953,10 +5937,23 @@ func (a *App) routeSessionStart(machineID string, f wire.Frame) sessionRoute {
 	if route := a.readinessDispatchGate(machineID, f); !route.Routed {
 		return route
 	}
+	// 会话语言在拿机器锁之前读，并且有截止时间：账号设置读得慢不能挡住这台机器的准入。
+	var locale agenttext.Locale
+	if f.Type == wire.TypeSessionStart {
+		var start wire.SessionStart
+		if f.Decode(&start) == nil && start.Kind != wire.SessionKindShell && start.AgentLocale == "" && start.StartedBy != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), sessionStartLocaleTimeout)
+			locale = a.accountAgentLocaleCtx(ctx, start.StartedBy)
+			cancel()
+		}
+	}
 	unlockMachine := a.lockMachineForAdmission(machineID)
 	defer unlockMachine()
-	return a.routeSessionStartLocked(machineID, f)
+	return a.routeSessionStartLocked(machineID, f, locale)
 }
+
+// sessionStartLocaleTimeout 是起会话时读账号语言的上限；超时按部署的默认语言。
+const sessionStartLocaleTimeout = time.Second
 
 // sessionRoute 是一次 session.start 路由的结果。
 type sessionRoute struct {
@@ -5970,7 +5967,7 @@ type sessionRoute struct {
 // 设备用途也在这里、同一把锁里做最终复核：保存用途（machine_ops）持同一把锁，
 // 所以「过闸之后、下发之前用途被收紧」这个交错不可能发生——要么保存先完成、这里看到新用途并拒绝，
 // 要么这里先下发、保存随后才生效。用户自己开的 shell 终端不看用途。
-func (a *App) routeSessionStartLocked(machineID string, f wire.Frame) sessionRoute {
+func (a *App) routeSessionStartLocked(machineID string, f wire.Frame, locale agenttext.Locale) sessionRoute {
 	if f.Type == wire.TypeSessionStart {
 		var start wire.SessionStart
 		isShell := f.Decode(&start) == nil && start.Kind == wire.SessionKindShell
@@ -5984,6 +5981,11 @@ func (a *App) routeSessionStartLocked(machineID string, f wire.Frame) sessionRou
 				return sessionRoute{KindCode: code, KindMessage: msg}
 			}
 			start.MachineID = machineID
+			// 会话语言随起会话带下去：daemon 回答 MCP 握手时不再为它问一次 relay。
+			localeFilled := start.AgentLocale == "" && start.StartedBy != "" && locale != ""
+			if localeFilled {
+				start.AgentLocale = string(locale)
+			}
 			transport, code := start.Transport, ""
 			if !isDSHVendor(start.Agent) || a.machineDeclaresDSHACP(machineID) || a.machineAgentUsesACP(machineID, start.Agent) {
 				transport, code = a.acpStartTransport(start)
@@ -5995,7 +5997,7 @@ func (a *App) routeSessionStartLocked(machineID string, f wire.Frame) sessionRou
 				}
 				return sessionRoute{KindCode: code, KindMessage: message}
 			}
-			if start.Transport != transport {
+			if start.Transport != transport || localeFilled {
 				start.Transport = transport
 				if nf, err := wire.NewFrame(f.Type, start); err == nil {
 					nf.MachineID = f.MachineID

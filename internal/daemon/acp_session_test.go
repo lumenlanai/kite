@@ -937,8 +937,13 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 				send: make(chan wire.Frame, 64), agents: []wire.AgentInfo{{Name: agent, Installed: true, Version: version}}}
 			starts := make(chan wire.SessionStarted, 4)
 			startErrors := make(chan wire.SessionError, 4)
+			var startedSeen atomic.Bool
 			p := NewProcSupervisor(t.Context(), cfg, func(f wire.Frame) {
+				if f.Type != wire.TypeSessionStarted && isCriticalDaemonEvent(f.Type) && !startedSeen.Load() {
+					t.Errorf("reliable frame %s before session.started", f.Type)
+				}
 				if f.Type == wire.TypeSessionStarted {
+					startedSeen.Store(true)
 					var started wire.SessionStarted
 					if f.Decode(&started) == nil {
 						starts <- started
@@ -969,6 +974,21 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 			t.Cleanup(p.CloseAll)
 			cmd := wire.SessionStart{Agent: agent, Model: tc.requested, Effort: tc.effort, Workspace: dir, Transport: wire.SessionTransportACP, RunID: "start"}
 			cmd.PermissionMode = tc.permissionMode
+			if tc.name == "selection" {
+				cmd.RequestedSessionID = "s_a87672f0-8a30-4754-b0f8-c17129a21ce0"
+				link.sup = p
+				settle := link.prepareDeliveryStart(cmd)
+				defer settle()
+				p.SetSessionStartedBarrier(func(_ context.Context, frame wire.Frame, _ time.Duration) error {
+					ids, running, starting := p.helloSessionRuns()
+					want := []wire.RunningRun{{SessionID: cmd.RequestedSessionID, RunID: cmd.RunID}}
+					if len(ids) != 0 || len(running) != 0 || !slices.Equal(starting, want) {
+						t.Fatalf("before ACK: running IDs=%v runs=%v starting=%v, want starting=%v", ids, running, starting, want)
+					}
+					p.emit(frame)
+					return nil
+				})
+			}
 			if tc.keyed {
 				installEgressGuard(t, "")
 				cmd.EphemeralEnv = map[string]string{"GEMINI_API_KEY": "fixture-provider-key"}
@@ -985,6 +1005,13 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tc.name == "selection" {
+				ids, running, starting := p.helloSessionRuns()
+				want := []wire.RunningRun{{SessionID: sid, RunID: cmd.RunID, Ready: true}}
+				if !slices.Equal(ids, []string{sid}) || !slices.Equal(running, want) || len(starting) != 0 {
+					t.Fatalf("after ACK: running IDs=%v runs=%v starting=%v, want running=%v", ids, running, starting, want)
+				}
 			}
 			check := func(want, reason string) {
 				t.Helper()
@@ -1022,6 +1049,9 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 					if tc.sandbox != "" && (call.Path != sandboxBin ||
 						tc.sandbox == "none" && !slices.Equal(call.Args, []string{"--dangerously-skip-permissions", "acp"})) {
 						t.Fatalf("unexpected sandbox launch: %+v", call)
+					}
+					if (tc.permissionMode == "auto" || tc.sandbox == "grant") && !slices.Equal(call.Args, []string{"acp"}) {
+						t.Fatalf("unexpected auto launch arguments: %v", call.Args)
 					}
 					if call.Method == "session/set_mode" {
 						modes = append(modes, call.Params.ModeID)

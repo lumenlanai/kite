@@ -44,6 +44,34 @@ class Gate:
     run: Callable[[Path], list[Violation]]
     baseline: bool = True
     notes: list[str] = field(default_factory=list)
+    # key 以 `@<档位>` 结尾、档位越大越差（G-Q5 的行数档）：基线里同一单元的档位 ≥ 当前档位即视为已容忍。
+    bucketed: bool = False
+
+
+_BUCKET_KEY = re.compile(r"^(.*)@(\d+)$")
+
+
+def split_bucket(key: str) -> tuple[str, int] | None:
+    m = _BUCKET_KEY.match(key)
+    return (m.group(1), int(m.group(2))) if m else None
+
+
+def bucket_ceilings(keys: Iterable[str]) -> dict[str, int]:
+    """单元 → 基线里它的最高档位。"""
+    out: dict[str, int] = {}
+    for key in keys:
+        parts = split_bucket(key)
+        if parts:
+            out[parts[0]] = max(out.get(parts[0], 0), parts[1])
+    return out
+
+
+def covered(key: str, keys: set[str], ceilings: dict[str, int] | None) -> bool:
+    """key 是否被 keys 容忍：完全相同；或按档位比较时，同一单元在 keys 里的档位不低于它（缩短不算新增）。"""
+    if key in keys:
+        return True
+    parts = split_bucket(key) if ceilings is not None else None
+    return parts is not None and ceilings.get(parts[0], -1) >= parts[1]
 
 
 def load_modes() -> dict[str, str]:
@@ -421,6 +449,7 @@ def baseline_growth(
     base_ref: str,
     *,
     pooled: bool = False,
+    bucketed: bool = False,
 ) -> GrowthReport:
     """对照 base_ref 与 head 的基线。
 
@@ -433,6 +462,8 @@ def baseline_growth(
     - 豁免用了就要提醒：本 PR 新增的豁免逐条列在 new_waivers 里，由调用方打 warning 并写进 job summary；
     - merge-base 上还没有这份基线（新门）→ 首次入基线，不算增长；
     - pooled=True：几份基线是同一道门按路径拆开的（deadcode 的 relay / daemon），key 在份间挪动不算增长。
+    - bucketed=True（G-Q5 的行数档）：同一单元档位不高于 merge-base 基线的档位即不算增长——代码缩短后基线
+      跟着降档，不需要豁免、也不出评审提示；档位升高或新单元照旧算增长。
     """
     report = GrowthReport()
     gate_ids = list(gate_ids)
@@ -470,15 +501,29 @@ def baseline_growth(
     for gate in gate_ids:
         old = pool if pooled else base_keys[gate]
         gate_waivers = waivers.get(gate, {})
-        for key in sorted(head_keys.get(gate, set())):
-            if old is None or key in old:
+        ceilings = bucket_ceilings(old) if bucketed and old is not None else None
+        head = head_keys.get(gate, set())
+        # 豁免与基线同一口径：bucketed 时同一单元的豁免档位 ≥ 当前档位即覆盖（降档后旧豁免照样有效）。
+        waiver_ceilings = bucket_ceilings(gate_waivers) if bucketed else None
+        for key in sorted(head):
+            if old is None or covered(key, old, ceilings):
                 continue
-            if key not in gate_waivers:
+            if not covered(key, set(gate_waivers), waiver_ceilings):
                 report.grown.append(f"{gate}: {key}")
             elif not existed_at(root, base, key):
                 report.problems.append(f"豁免 {gate}: {key} 不成立——这条违例在 {base[:9]} 上并不存在，是本 PR 新引入的，不能豁免（修掉它）")
+        head_ceilings = None
+        if bucketed:
+            # 豁免按档位当上限用：同一单元降档后它仍覆盖当前 key，不算无用。
+            head_ceilings = {}
+            for k in head:
+                parts = split_bucket(k)
+                if parts:
+                    head_ceilings[parts[0]] = min(head_ceilings.get(parts[0], parts[1]), parts[1])
         for key, item in sorted(gate_waivers.items()):
-            if key not in head_keys.get(gate, set()):
+            parts = split_bucket(key) if head_ceilings is not None else None
+            still_used = key in head or (parts is not None and head_ceilings.get(parts[0], parts[1] + 1) <= parts[1])
+            if not still_used:
                 report.stale_waivers.append(f"{gate}: {key}")
             elif (gate, key) not in old_waivers:
                 report.new_waivers.append(
@@ -545,15 +590,20 @@ def write_step_summary(title: str, lines: list[str]) -> None:
         fh.write(f"### {title}\n\n" + "\n".join(f"- {line}" for line in lines) + "\n\n")
 
 
-def shrink_only(current: set[str], existing: set[str] | None, *, rebuild: bool) -> tuple[set[str], set[str]]:
+def shrink_only(
+    current: set[str], existing: set[str] | None, *, rebuild: bool, bucketed: bool = False
+) -> tuple[set[str], set[str]]:
     """--update-baseline 的写入集：只删不加。返回 (写入的 key, 被拒绝收进基线的新违例)。
 
     existing=None（这道门还没有基线，首次入仓）或 rebuild=True（分析口径变了，整体重建）时全量写入；
     后者进 CI 会被「基线增长」检查拦住，除非逐条登记了豁免。
+    bucketed=True：单元档位降低时把基线收紧到当前档位（不算新增）；档位升高仍拒绝。
     """
     if existing is None or rebuild:
         return set(current), set()
-    return current & existing, current - existing
+    ceilings = bucket_ceilings(existing) if bucketed else None
+    keep = {key for key in current if covered(key, existing, ceilings)}
+    return keep, current - keep
 
 
 def in_github_actions() -> bool:

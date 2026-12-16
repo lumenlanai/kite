@@ -2,7 +2,7 @@ import { t } from '../i18n'
 import { formatDate } from './datetime'
 
 /** 归档与删除提醒：归档时一条，删除前 7 天 / 1 天各一条。 */
-export function containerNoticeText(kind: 'archived' | 'deleteSoon', c: { name: string }, deadlineMs: number): string {
+function containerNoticeText(kind: 'archived' | 'deleteSoon', c: { name: string }, deadlineMs: number): string {
   return t(kind === 'archived' ? 'ctr.notice.archived' : 'ctr.notice.deleteSoon', { name: c.name, date: formatDate(deadlineMs) })
 }
 

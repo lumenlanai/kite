@@ -88,7 +88,7 @@ func (l *RelayLink) RemotePutFile(ctx context.Context, sessionID, target, path s
 	if err != nil {
 		return wire.RemoteFilePutResponse{}, err
 	}
-	rf, err := l.awaitRemoteResponse(ctx, req.ReqID, f, remoteApprovalBudget+wire.FileTransferTimeout+2*wire.FileTransferReplySlack)
+	rf, err := l.awaitRemoteResponse(ctx, req.ReqID, f, remoteApprovalBudget+wire.FileTransferTimeout+2*wire.FileTransferReplySlack, string(f.Type))
 	if err != nil {
 		l.emitSessionFileEvent(sessionID, name, wire.SessionFileUp, target, int64(len(content)), wire.SessionFileDeleted)
 		return wire.RemoteFilePutResponse{}, err
@@ -165,7 +165,7 @@ func (l *RelayLink) RemoteReadFile(ctx context.Context, sessionID, target, path 
 	if err != nil {
 		return nil, wire.RemoteFileReadResponse{}, err
 	}
-	rf, err := l.awaitRemoteResponse(ctx, req.ReqID, f, remoteApprovalBudget+wire.FileTransferTimeout+2*wire.FileTransferReplySlack)
+	rf, err := l.awaitRemoteResponse(ctx, req.ReqID, f, remoteApprovalBudget+wire.FileTransferTimeout+2*wire.FileTransferReplySlack, string(f.Type))
 	if err != nil {
 		return nil, wire.RemoteFileReadResponse{}, err
 	}
@@ -255,7 +255,7 @@ func (l *RelayLink) requestFileXferSlot(ctx context.Context, sessionID, directio
 	if err != nil {
 		return wire.RemoteFileXferSlotResponse{}, err
 	}
-	rf, err := l.awaitRemoteResponse(ctx, req.ReqID, f, remoteFileSlotInitiateCap)
+	rf, err := l.awaitRemoteResponse(ctx, req.ReqID, f, remoteFileSlotInitiateCap, string(f.Type))
 	if err != nil {
 		return wire.RemoteFileXferSlotResponse{}, err
 	}

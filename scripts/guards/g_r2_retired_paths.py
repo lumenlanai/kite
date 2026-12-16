@@ -17,7 +17,9 @@
     // retired-path-allow-block-end
 
 块外同一文件里的新分支误返回旧地址照样报。单行例外写注释 `retired-path-ok: 理由`。
-网页 `src/api/**` 里只豁免已识别请求调用的第一个实参字面量（后端接口路径，支持跨行），不是整个目录、也不是整行。
+网页 `src/api/**`（mock 文件除外）是 HTTP 客户端，其中的 `/machines/…`、`/authz/…` 绝大多数是后端接口路径：
+只有同一行出现前端路由写法（`router.push/replace`、`to`、`href`、`location`、`window.open`、`productRoute`、`route:`、`redirect`）
+时才算指向页面。其余写法（请求调用实参、`{ path: … }` 端点表、拼接接口地址的箭头函数）一律视为接口路径。
 退役接口另作检查：路由注册、请求参数及以上兼容例外均不能豁免。
 """
 
@@ -89,6 +91,12 @@ def _first_arg_literal_end(text: str, start: int) -> int | None:
             return i + 1
         i += 1
     return None
+
+
+# web-api 文件里判定「这一行在说前端页面地址」的写法。
+_ROUTE_CTX_RE = re.compile(
+    r"""\brouter\s*\.\s*(?:push|replace|resolve)\b|(?<![\w-])(?:to|href|productRoute|route|redirect)\s*[:=]|\blocation\b|\bwindow\.open\b"""
+)
 
 
 def _api_arg_spans(text: str) -> list[tuple[int, int]]:
@@ -192,7 +200,9 @@ def scan_text(rel: str, text: str, scope: str, api_only: bool = False) -> list[t
         for symbol in ("subagents.update", "SubagentsUpdate", "SubagentList"):
             if symbol in line:
                 hits.append((f"{rel}::{symbol}", f"{rel}:{line_no}: 已退役的子任务路径 {symbol}"))
-        for m in _PATH_RE.finditer(line):
+        # 接口客户端里没有路由写法的行是后端接口路径，不是页面。
+        page_line = scope != "web-api" or _ROUTE_CTX_RE.search(line)
+        for m in _PATH_RE.finditer(line) if page_line else ():
             pos = offset + m.start("path")
             if any(a <= pos < b for a, b in api_spans):
                 continue

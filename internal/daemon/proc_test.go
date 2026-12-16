@@ -157,6 +157,15 @@ fi
 				ClaudeBin: bin, MachineID: "m1", TUIResume: true, PermissionModeAgentsConfigured: true,
 			}, sink.emit, nil, zap.NewNop())
 			t.Cleanup(func() { releaseAndWaitTestSessions(t, sup, sup.CloseAll) })
+			if tc.token != "" {
+				// 这个 CLI 上次已拒绝 --mcp-config：这次启动前就滤掉，云鸢工具没装上随 started 报出。
+				sup.SetMCPEndpoint(filepath.Join(home, "mcp.sock"), bin)
+				sup.SetMCPIdentities(newMCPIdentityRegistry())
+				resolved, _ := filepath.EvalSymlinks(bin)
+				refusal := flagRefusalKey{resolved, "v2.1.0", "--mcp-config"}
+				launchRefusalCache.Store(refusal, flagRefusalEntry{reason: "managed_refused"})
+				t.Cleanup(func() { launchRefusalCache.Delete(refusal) })
+			}
 
 			var sid string
 			var err error
@@ -216,6 +225,10 @@ fi
 				}
 				if !strings.Contains(output.String(), "inherited-login-token") {
 					t.Error("PTY child did not receive the inherited OAuth token")
+				}
+				if started.ToolsAttached == nil || *started.ToolsAttached ||
+					slices.ContainsFunc(started.UnappliedDetails, func(d wire.UnappliedDetail) bool { return d.Code == "kite_tools" }) {
+					t.Errorf("filtered Kite tools must start detached, not as an unapplied setting: attached=%v details=%+v", started.ToolsAttached, started.UnappliedDetails)
 				}
 			}
 			info := probeOneAgent(t.Context(), "claude-code", []string{bin})

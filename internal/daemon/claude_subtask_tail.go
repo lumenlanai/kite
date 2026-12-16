@@ -103,9 +103,9 @@ func (t *claudeTodoTailer) drainRunningSubtasks(ids []string, budget int) int {
 			continue
 		}
 		budget--
-		child.splitLines(chunk, claudeTodoMaxLine, func(line []byte, _, _ int64) {
+		child.splitLines(chunk, nativeSink{line: func(l nativeLine) {
 			var record claudeChildRecord
-			if json.Unmarshal(line, &record) != nil || record.Type != "assistant" {
+			if json.Unmarshal(l.Data, &record) != nil || record.Type != "assistant" {
 				return
 			}
 			if model, effort := record.modelPair(); model != "" {
@@ -122,7 +122,7 @@ func (t *claudeTodoTailer) drainRunningSubtasks(ids []string, budget int) int {
 					child.recent = child.recent[len(child.recent)-3:]
 				}
 			}
-		}, nil)
+		}, drop: func(d nativeDrop) { logNativeDrop(t.sess.nativeLog(), t.sessionID, child.path, d) }})
 		projection.SubtaskProgress(id, child.steps, child.recent)
 		if child.model != "" {
 			projection.SubtaskModel(id, child.model, child.effort)
@@ -172,16 +172,16 @@ func (t *claudeTodoTailer) probeSubtaskModels(active map[string]bool, budget int
 		}
 		budget--
 		found := false
-		probe.splitLines(chunk, claudeTodoMaxLine, func(line []byte, _, _ int64) {
+		probe.splitLines(chunk, nativeSink{line: func(l nativeLine) {
 			var record claudeChildRecord
-			if found || json.Unmarshal(line, &record) != nil {
+			if found || json.Unmarshal(l.Data, &record) != nil {
 				return
 			}
 			if model, effort := record.modelPair(); model != "" {
 				found = true
 				projection.SubtaskModel(id, model, effort)
 			}
-		}, nil)
+		}, drop: func(d nativeDrop) { logNativeDrop(t.sess.nativeLog(), t.sessionID, probe.path, d) }})
 		if found || probe.offset >= claudeSubtaskModelProbeLimit {
 			t.markModelProbed(id)
 		}

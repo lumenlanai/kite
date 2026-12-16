@@ -23,6 +23,8 @@ defineProps<{
   sessionFile?: { sessionId: string; fileRef: string; size: number }
   /** 群文件那一路（纪要等，按版本只读）。 */
   groupFile?: GroupFileRef
+  /** 对话里某段完整输出（只读文本，翻页取）。 */
+  convBody?: { sessionId: string; blobId: string; bytes: number }
   /** 打不开时文件卡上的「下载」（宿主各自的下载动作）。 */
   download?: () => void
   /** 视频：宿主已有的播放地址、是否自动播放、播放器拿到元数据后的回报（透传给 FilePreview）。 */
@@ -68,6 +70,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         :name="name"
         :session-file="sessionFile"
         :group-file="groupFile"
+        :conv-body="convBody"
         :download="download"
         :media-url="mediaUrl"
         :autoplay="autoplay"

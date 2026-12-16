@@ -18,6 +18,7 @@ type SkillSection struct {
 	Body         string `json:"body"`
 	TeamBody     string `json:"-"`
 	PersonalBody string `json:"-"`
+	DaemonNote   string `json:"-"`
 }
 
 type ProductSkill struct {
@@ -41,6 +42,7 @@ func KiteSkillWith(o TextOverlay) ProductSkill {
 			SkillSection
 			TeamBody     string `json:"teamBody"`
 			PersonalBody string `json:"personalBody"`
+			DaemonNote   string `json:"daemonNote"`
 		} `json:"sections"`
 	}
 	if err := json.Unmarshal(kiteSkillJSON, &raw); err != nil {
@@ -54,6 +56,7 @@ func KiteSkillWith(o TextOverlay) ProductSkill {
 	for _, section := range raw.Sections {
 		section.SkillSection.TeamBody = section.TeamBody
 		section.SkillSection.PersonalBody = section.PersonalBody
+		section.SkillSection.DaemonNote = section.DaemonNote
 		skill.Sections = append(skill.Sections, section.SkillSection.withEcoText(o))
 	}
 	skill.Sections = append(skill.Sections, dsrSkillSections(o)...)
@@ -65,6 +68,7 @@ func (section SkillSection) withEcoText(o TextOverlay) SkillSection {
 	section.Body = ExpandEcoTokens(section.Body, o)
 	section.TeamBody = ExpandEcoTokens(section.TeamBody, o)
 	section.PersonalBody = ExpandEcoTokens(section.PersonalBody, o)
+	section.DaemonNote = ExpandEcoTokens(section.DaemonNote, o)
 	return section
 }
 

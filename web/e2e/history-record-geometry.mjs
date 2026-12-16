@@ -1,4 +1,5 @@
 // 已结束行动「对话」页的几何门：成员浮层打开 / 收起前后，胶囊行与对话区的位置、尺寸一个像素都不变（提示一律不占位）。
+// 另含 F-MCP-J10：成员页头的工具胶囊与「没生效」浮层出现前后，页头、元信息行、对话流与输入框不动（?mockTools=…）。
 // 页面是 dev server 的 mock 数据：演示行动 t_hw 有 17 个对话（主持 1 + 成员 16，含已收起的），多于 8 个，走成员浮层。
 // 用法：pnpm dev --host 127.0.0.1 --port 5763 --strictPort & ，再
 //   PLAYWRIGHT_CORE_MODULE=<playwright-core/index.mjs> BASE_URL=http://127.0.0.1:5763 GATE_OUT=<目录> node e2e/history-record-geometry.mjs
@@ -90,6 +91,127 @@ try {
   at('收起浮层')
   await closePicker()
   sameLayout(closed, await layout(), '浮层收起后')
+
+  at('完整输出读取失败时的布局')
+  await page.waitForSelector('[data-testid="chat-rows"] [data-row-key]', { timeout: 10_000 })
+  const blobId = 'a'.repeat(64)
+  const sessionId = await page.evaluate(async (id) => {
+    const { useConvStore } = await import('/src/stores/conv.ts')
+    const conv = useConvStore()
+    const key = Object.keys(conv.entries).find((k) => k.startsWith('rec:') && conv.entries[k].watchers && conv.entries[k].record)
+    if (!key) throw new Error('未找到当前记录')
+    const sessionId = key.slice(4)
+    const e = conv.entries[key]
+    const seq = e.lastSeq + 1
+    // 记录视图只收自己请求的回包（按编号投递），门这里直接把一条带完整输出的 shell 条目放进记录条目（整条换新才会重算）。
+    conv.entries[key] = {
+      ...e, rev: e.rev + 1, lastSeq: seq, items: [...e.items, {
+        id: 'geometry-shell', kind: 'user', seq, text: '! echo geometry',
+        shell: { command: 'echo geometry', state: 'done', stdout: 'geometry', ref: { id, bytes: 8192 } },
+      }],
+    }
+    return sessionId
+  }, blobId)
+  const bodyPath = `/sessions/${encodeURIComponent(sessionId)}/conv-blobs/${blobId}`
+  let releaseFailure
+  let laterPages = 0
+  const failure = new Promise((resolve) => { releaseFailure = resolve })
+  // 首页取到、后面的页一直 503：提示只弹一次，按退避重取，不对同一偏移连发。
+  await page.route((url) => url.pathname.endsWith(bodyPath), async (route) => {
+    if (new URL(route.request().url()).searchParams.get('offset') === '0') {
+      await route.fulfill({ status: 200, json: { content: 'geometry\n', nextOffset: 9 } })
+      return
+    }
+    laterPages++
+    await failure
+    await route.fulfill({ status: 503, json: { error: 'retry' } })
+  })
+  const sent = page.waitForRequest((r) => r.method() === 'GET' && new URL(r.url()).pathname.endsWith(bodyPath) && new URL(r.url()).searchParams.get('offset') !== '0', { timeout: 10_000 })
+  await page.getByTestId('chat-shell-body').click()
+  check(!!(await sent), '完整输出读取请求应已经发出')
+  const selector = '[data-testid="chat-rows"] [data-row-key], [data-testid="chat-shell"]'
+  const before = await page.evaluate((sel) => {
+    window.geometryNodes = Array.from(document.querySelectorAll(sel))
+    const boxes = window.geometryNodes.map((node) => {
+      const { left: l, top: t, width: w, height: h } = node.getBoundingClientRect()
+      return { l, t, w, h }
+    })
+    return { boxes, rows: window.geometryNodes.some((node) => node.hasAttribute('data-row-key')),
+      cards: window.geometryNodes.some((node) => node.matches('[data-testid="chat-shell"]')) }
+  }, selector)
+  check(before.rows && before.cards, '测量前应有可见行与输出卡片')
+  releaseFailure()
+  const toast = page.getByTestId('toast').filter({ hasText: '没能取到完整输出' })
+  await toast.waitFor({ state: 'visible', timeout: 10_000 })
+  check(await toast.isVisible(), '失败提示应出现在顶部浮层')
+  const after = await page.evaluate((sel) => {
+    const nodes = Array.from(document.querySelectorAll(sel))
+    return { sameNodes: nodes.length === window.geometryNodes.length && nodes.every((node, i) => node === window.geometryNodes[i]),
+      boxes: nodes.map((node) => {
+        const { left: l, top: t, width: w, height: h } = node.getBoundingClientRect()
+        return { l, t, w, h }
+      }) }
+  }, selector)
+  check(after.sameNodes && after.boxes.length > 0, '提示前后应测到同一批行和卡片节点')
+  before.boxes.forEach((box, i) => check(same(box, after.boxes[i]), `读取失败改变了第 ${i + 1} 个节点的布局`))
+  await page.waitForTimeout(3500)
+  check(laterPages <= 3, `后面的页持续 503 时 3.5 秒内请求了 ${laterPages} 次，应按退避不超过 3 次`)
+
+  // F-MCP-J10：成员页头的「云鸢工具没有接上」胶囊、「没生效」浮层出现前后（宽 1440 / 窄 820），
+  // 页头高度、元信息行高度、对话流首条与输入框的位置都不变；元信息行始终是一行。
+  // 在对话模式下量：「查看」只在对话页的浮层上（终端页没有模型小卡，不带按钮）。
+  for (const width of [1440, 820]) {
+    for (const scene of ['detached', 'one', 'two']) {
+      at(`成员会话 ${scene} @${width}`)
+      const tab = await browser.newPage({ viewport: { width, height: 860 }, locale: 'zh-CN' })
+      await tab.goto(`${base}/actions?mock=1&mockUiMode=easy&mockTools=${scene}&task=task:t_login&session=s_tools`, { waitUntil: 'load' })
+      await tab.waitForSelector('[data-testid="companion-head-meta"]', { timeout: 60_000 })
+      // 量之前等对话流首条已出现、且页头、元信息行、首条与输入框连续两帧不动：页头与胶囊比对话流早约 200 毫秒出现，
+      // 早量会把还没渲染的首条记成「没有」。不用固定等待。
+      const measureHead = () => tab.evaluate(() => new Promise((resolve) => {
+        const box = (sel) => { const e = document.querySelector(sel); if (!e) return null; const r = e.getBoundingClientRect(); return { l: r.left, t: r.top, w: r.width, h: r.height } }
+        const read = () => ({ head: box('[data-testid="companion-head"]'), meta: box('[data-testid="companion-head-meta"]'),
+          row: box('[data-testid="chat-rows"] [data-row-key]'), composer: box('[data-testid="chat-composer"]') })
+        const t0 = performance.now()
+        let last = ''
+        const step = () => {
+          const now = read()
+          const sig = JSON.stringify(now)
+          const ready = !!now.row && sig === last
+          if (ready || performance.now() - t0 > 5000) return resolve({ ...now, settled: ready })
+          last = sig
+          requestAnimationFrame(step)
+        }
+        requestAnimationFrame(step)
+      }))
+      const chip = '[data-testid="companion-head-tools-detached"]'
+      const toast = tab.getByTestId('toast').filter({ hasText: '没生效' })
+      if (scene === 'detached') await tab.waitForSelector(chip, { timeout: 10_000 })
+      else await toast.first().waitFor({ state: 'visible', timeout: 10_000 })
+      const shown = await measureHead()
+      if (scene === 'two') check((await toast.first().getByTestId('toast-action').textContent()) === '查看', `@${width}：两项浮层应带「查看」`)
+      if (scene === 'one') check(await toast.first().getByTestId('toast-action').count() === 0, `@${width}：单项浮层不带按钮`)
+      if (scene !== 'detached') {
+        // 浮层贴在页面顶部（顶栏之上），按提醒级显示；它不在文档流里，下面「前后不变」的断言照常量页头与对话流。
+        const box = await toast.first().evaluate((e) => ({ t: e.getBoundingClientRect().top, warn: e.classList.contains('warn'), position: getComputedStyle(e.closest('.toast-host')).position }))
+        check(box.t <= 16 && box.warn && box.position === 'fixed', `${scene}@${width}：没生效浮层应贴在页面顶部、按提醒级显示 ${JSON.stringify(box)}`)
+      }
+      if (scene === 'detached') await tab.waitForSelector(chip, { state: 'detached', timeout: 10_000 })
+      else await toast.first().waitFor({ state: 'detached', timeout: 15_000 })
+      const gone = await measureHead()
+      check(shown.settled && gone.settled, `${scene}@${width}：5 秒内页头或对话流一直在动，没法量 ${JSON.stringify([shown, gone])}`)
+      check(!!shown.head && !!shown.meta, `${scene}@${width}：没测到页头`)
+      check(shown.meta && shown.meta.h <= 18.5, `${scene}@${width}：元信息行换成了多行（高 ${shown.meta?.h}）`)
+      check(shown.head?.h === gone.head?.h && shown.meta?.h === gone.meta?.h, `${scene}@${width}：页头或元信息行高度变了 ${JSON.stringify([shown.head, shown.meta])} → ${JSON.stringify([gone.head, gone.meta])}`)
+      // 窄屏胶囊会让出同一行的群组入口（横向），但这一行的高度与纵坐标不能变。
+      check(Math.abs((shown.meta?.t ?? -1) - (gone.meta?.t ?? -2)) <= 0.5 && Math.abs((shown.meta?.h ?? -1) - (gone.meta?.h ?? -2)) <= 0.5, `${scene}@${width}：元信息行的纵坐标或高度变了 ${JSON.stringify(shown.meta)} → ${JSON.stringify(gone.meta)}`)
+      for (const k of ['row', 'composer']) {
+        if (shown[k] || gone[k]) check(Math.abs((shown[k]?.t ?? -1) - (gone[k]?.t ?? -2)) <= 0.5, `${scene}@${width}：${k} 的位置变了 ${JSON.stringify(shown[k])} → ${JSON.stringify(gone[k])}`)
+      }
+      await tab.screenshot({ path: path.join(out, `tools-${scene}-${width}.png`) })
+      await tab.close()
+    }
+  }
 } catch (e) {
   failures.push(`门没跑完（停在「${stage}」）：${e instanceof Error ? e.message : String(e)}`)
   await page.screenshot({ path: path.join(out, 'error.png') }).catch(() => undefined)

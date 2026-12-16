@@ -72,7 +72,7 @@ func TestAfterUpdateJudgementIsTheSameEverywhere(t *testing.T) {
 		t.Fatalf("preview summary = %v / %v, rows say %d / %d", preview["resumedAfterUpdate"], preview["notResumedAfterUpdate"], continuable, len(rows)-continuable)
 	}
 
-	if res := a.startMachineUpgrade("userA", "m1", true, auditOrigin{}, nil); res.Code != http.StatusConflict || res.Err != "update_requires_new_preview" {
+	if res := a.startMachineUpgrade("userA", "m1", true, auditOrigin{}, nil); res.Code != http.StatusConflict || res.Err != "preview_stale" {
 		t.Fatalf("legacy immediate update with an open terminal: %+v", res)
 	}
 	planned, resumes := a.updateRunSessionRows("m1")
@@ -89,6 +89,7 @@ func TestAfterUpdateJudgementIsTheSameEverywhere(t *testing.T) {
 			auto := NewApp(&Config{DaemonAutoupdate: true, DaemonVersion: "v9.9.9", UpdateDelta: enabled}, zap.NewNop())
 			auto.updateRunRepo = newMemoryMachineUpdateRunRepo()
 			dc := seedOwnedMachine(auto, "userA", "auto", "")
+			auto.registry.SetDaemonVersion("auto", "v0.1.0", "")
 			auto.registry.SetUpgradeBlockers("auto", nil)
 			auto.maybeDispatchUpgrade("auto", wire.Hello{Version: "v0.1.0", Caps: []string{wire.CapAutoUpdate, wire.CapContainerMode}})
 			if frames := collectDaemonFrames(dc); len(frames) != 0 {
@@ -160,10 +161,9 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 		if frame.Type == wire.TypeDaemonUpgrade {
 			n++
 			var cmd wire.DaemonUpgrade
-			if frame.Decode(&cmd) != nil || cmd.TargetVersion != "v9.9.9" || !cmd.Force || cmd.RunID != runID {
+			if frame.Decode(&cmd) != nil || cmd.TargetVersion != "v9.9.9" || !cmd.Force || cmd.RunID != runID || cmd.Reason != wire.UpgradeReasonUserForced {
 				t.Fatalf("manual update: %+v", cmd)
 			}
-			t.Logf("manual frame RunID=%q, confirmed run=%v", cmd.RunID, runID)
 		}
 	}
 	if n != 1 {
@@ -269,11 +269,8 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 	wantTarget := a.cfg.DaemonManualVersion
 	conns := map[string]*wsConn{}
 	heartbeat := func(id string) {
-		f, err := wire.NewFrame(wire.TypeHeartbeat, wire.Heartbeat{UpgradeBlockersKnown: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		a.handleDaemonFrame(id, f)
+		a.registry.SetUpgradeBlockers(id, nil)
+		a.refreshMachineUpdateSnapshot(id, time.Now())
 	}
 	for _, id := range []string{"ready", "idle", "busy", "offline", "unknown"} {
 		conns[id] = seedOwnedMachine(a, "userA", id, "")
@@ -374,10 +371,10 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 		want          []string
 	}{
 		{"scheduled", "", []string{"cancel"}}, {"installing", "", []string{}},
-		{"unavailable", "paused", []string{}}, {"unavailable", "bad_version", []string{}},
+		{"unavailable", "paused", []string{}}, {"unavailable", "bad_version", []string{"now"}},
 		{"unavailable", "connector_too_old", []string{}}, {"", "", []string{}},
 	} {
-		if got := machineUpdateActions(Machine{Online: true, UpdateState: tc.state, UpdateUnavailable: tc.reason}); !reflect.DeepEqual(got, tc.want) {
+		if got := machineUpdateActions(Machine{Online: true, UpgradeBlockersKnown: true, UpdateState: tc.state, UpdateUnavailable: tc.reason}); !reflect.DeepEqual(got, tc.want) {
 			t.Fatalf("%s/%s: %v", tc.state, tc.reason, got)
 		}
 	}
@@ -486,8 +483,37 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 				t.Fatalf("C6: reconnected RC outcome=%q, want updated (err=%v)", outcome, err)
 			}
 		}
-		if unresolved, err := a.hasUnresolvedMachineUpdate(ctx, id); unresolved || err != nil {
-			t.Fatalf("C6: reconciled RC update unresolved=%t err=%v", unresolved, err)
+		var unresolved int
+		if err := pg.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM machine_update_runs WHERE machine_id=? AND outcome IN ('dispatched','unknown')", id).Scan(&unresolved); err != nil || unresolved != 0 {
+			t.Fatalf("C6: reconciled RC update unresolved=%d err=%v", unresolved, err)
+		}
+		// A run report whose SQL waits on the run row must not stall the daemon read loop.
+		tx, err := pg.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		var locked string
+		if err := tx.QueryRowContext(ctx, "SELECT run_id FROM machine_update_runs WHERE run_id=? FOR UPDATE", upgrade.RunID).Scan(&locked); err != nil {
+			t.Fatal(err)
+		}
+		pong := make(chan struct{}, 1)
+		conn.SetPongHandler(func(string) error {
+			select {
+			case pong <- struct{}{}:
+			default:
+			}
+			return nil
+		})
+		startDaemonFrameLog(conn)
+		writeDaemonFrame(t, conn, mustFrame(t, wire.TypeDaemonUpgradeStatus, wire.DaemonUpgradeStatus{RunID: upgrade.RunID, TargetVersion: rcTarget, Event: "lost"}))
+		if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-pong:
+		case <-time.After(2 * time.Second):
+			t.Fatal("an upgrade report waiting on SQL stalled the daemon read loop")
 		}
 	})
 }
@@ -644,7 +670,7 @@ func TestUnverifiedDaemonReleaseIsNotOffered(t *testing.T) {
 		got := 0
 		for frame := frames.wait(t, isUpgradeOrMarker, time.Second); isUpgrade(frame); frame = frames.wait(t, isUpgradeOrMarker, time.Second) {
 			var upgrade wire.DaemonUpgrade
-			if err := frame.Decode(&upgrade); err != nil || !upgrade.Force || upgrade.TargetVersion != target {
+			if err := frame.Decode(&upgrade); err != nil || !upgrade.Force || upgrade.TargetVersion != target || upgrade.Reason != "" {
 				t.Fatalf("unexpected Force frame: %+v (err=%v)", upgrade, err)
 			}
 			got++
@@ -748,10 +774,18 @@ func waitDaemonUpgradeObservation(t *testing.T, a *App, machine, want string, ob
 	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 		gate.Lock()
 		m, ok := a.registry.Get(machine)
+		conn, online := a.hub.DaemonConn(machine)
 		gate.Unlock()
-		if ok && observed(m) {
+		if ok && observed(m) && (!online || upgradeReportsSettled(&conn.upgradeStatus)) { // upgrade reports apply off the read loop
 			return
 		}
 	}
 	t.Fatalf("%s did not report %q", machine, want)
+}
+
+// upgradeReportsSettled reports whether every upgrade report the connection read has been applied.
+func upgradeReportsSettled(q *upgradeStatusQueue) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.pending) == 0
 }

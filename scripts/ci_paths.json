@@ -1,0 +1,276 @@
+{
+  "_说明": "CI 按改动范围放行作业的分类表，由 scripts/ci_reuse.py 的 plan 读取。只用于 PR 到 release 分支，以及带 base 输入的 workflow_dispatch；PR 到 main、版本标签和不带 base 的 dispatch 一律全量。每条规则：paths 里任一正则命中改动路径（相对仓库根），就放行 jobs。一条规则都没命中、也不在 guardsOnly 里的路径会让整轮全量。guards 每轮都跑。daemonClosure 是 daemon、wire 与两个 Windows 可执行文件的 Go 依赖闭包，static 作业用 go list 实时核对，不一致即失败。",
+  "guardsOnly": [
+    "^[^/]+\\.md$",
+    "^LICENSE$",
+    "^docs/milestones/",
+    "^\\.github/CI\\.md$"
+  ],
+  "daemonClosure": [
+    "cmd/kite-daemon",
+    "cmd/kite-launcher",
+    "contracts",
+    "daemon",
+    "daemon/daemontest",
+    "daemon/daemontest/assertions",
+    "daemon/daemontest/snapshot",
+    "ext",
+    "ext/daemonext",
+    "internal/acp",
+    "internal/convproj",
+    "internal/daemon",
+    "internal/daemon/adapter",
+    "internal/daemon/internal/secretout",
+    "internal/gitremote",
+    "internal/leadplan",
+    "internal/namingtest",
+    "internal/officetext",
+    "internal/selfupdate",
+    "internal/singleton",
+    "internal/stagedq",
+    "internal/tunnel",
+    "internal/updatedownload",
+    "internal/usageagg",
+    "internal/winlog",
+    "internal/workflowplan",
+    "journey",
+    "kit/agenttext",
+    "kit/digest",
+    "kit/durablefile",
+    "kit/gitremote",
+    "kit/ids",
+    "kit/redact",
+    "kit/secretguard",
+    "kit/secretmem",
+    "kit/termmark",
+    "kit/workspacepath",
+    "lib/agents",
+    "lib/capwriter",
+    "lib/configenv",
+    "lib/containerspec",
+    "lib/cryptobox",
+    "lib/deployprofile",
+    "lib/dialpolicy",
+    "lib/filetransport",
+    "lib/release",
+    "lib/runtimedl",
+    "lib/runtimekeycontract",
+    "lib/secrethpke",
+    "lib/termsnap",
+    "lib/toolalias",
+    "lib/updatedelta",
+    "mcptools",
+    "mcptools/argcheck",
+    "relay/schedule",
+    "wire"
+  ],
+  "rules": [
+    {
+      "why": "Go 源码、go.mod/go.sum 与 Go 静态检查配置：编译、单测、golangci-lint 与 deadcode 都按全部 Go 包算；Windows 注册用例在 internal/relay，relay 依赖面广，按任一 Go 改动命中",
+      "jobs": [
+        "go-tests",
+        "static",
+        "windows-enrollment"
+      ],
+      "paths": [
+        "^(cmd|contracts|daemon|ext|internal|journey|kit|lib|mcptools|notify|relay|tools|wire)/",
+        "^go\\.(mod|sum)$",
+        "^\\.golangci\\.yml$",
+        "^scripts/ci_install_golangci_lint\\.sh$",
+        "^scripts/check_deadcode\\.py$",
+        "^scripts/guards/baselines/G-K1-deadcode-"
+      ]
+    },
+    {
+      "why": "daemon 依赖闭包（见 daemonClosure）：macOS 只测 daemon、daemon/、wire，Windows 只编译 / vet daemon 与 launcher；不含 internal/relay",
+      "jobs": [
+        "macos",
+        "windows-vet",
+        "windows-build"
+      ],
+      "paths": [
+        "^go\\.(mod|sum)$"
+      ],
+      "closure": true
+    },
+    {
+      "why": "Windows 构建与发布构建同一套参数",
+      "jobs": [
+        "windows-build"
+      ],
+      "paths": [
+        "^\\.github/workflows/release\\.yml$"
+      ]
+    },
+    {
+      "why": "soak 只看 daemon 存活相关代码",
+      "jobs": [
+        "soak"
+      ],
+      "paths": [
+        "^go\\.(mod|sum)$",
+        "^kit/secretguard/",
+        "^internal/daemon/",
+        "^internal/selfupdate/",
+        "^internal/updatedownload/",
+        "^internal/relay/(ws_daemon|conn|hub|conv_ingress|app)\\.go$",
+        "^wire/",
+        "^scripts/ci_reuse\\.py$"
+      ]
+    },
+    {
+      "why": "Go 用例按相对路径读取的非 Go 文件（契约快照、夹具、漂移检查）；daemon 用例也读其中的网页夹具",
+      "jobs": [
+        "go-tests",
+        "macos"
+      ],
+      "paths": [
+        "^web/src/wire/",
+        "^web/src/util/fileFormat\\.ts$",
+        "^web/public/icons/agents/",
+        "^web/src/test/fixtures/",
+        "^web/src/components/chat/(__fixtures__|testdata)/",
+        "^web/src/api/chatFixtures/",
+        "^scripts/guards/oss-tidy\\.json$",
+        "^scripts/naming/",
+        "^deployments/(nginx|testenv)/",
+        "^\\.github/workflows/release\\.yml$",
+        "^docs/validation/"
+      ]
+    },
+    {
+      "why": "网页：类型检查、构建、单测与网页守卫（e2e 只归几何门）",
+      "jobs": [
+        "web"
+      ],
+      "paths": [
+        "^web/(?!e2e/)"
+      ]
+    },
+    {
+      "why": "网页用例与网页守卫读取的仓内非 web 文件",
+      "jobs": [
+        "web"
+      ],
+      "paths": [
+        "^wire/testdata/",
+        "^internal/daemon/testdata/",
+        "^kit/gitremote/testdata/",
+        "^scripts/naming/",
+        "^scripts/guards/"
+      ]
+    },
+    {
+      "why": "Go 与网页共用：协议、契约、依赖锁与 CI 规划脚本，两边都跑",
+      "jobs": [
+        "go-tests",
+        "static",
+        "windows-enrollment",
+        "macos",
+        "windows-vet",
+        "windows-build",
+        "web"
+      ],
+      "paths": [
+        "^wire/",
+        "^contracts/",
+        "^go\\.(mod|sum)$",
+        "^web/pnpm-lock\\.yaml$",
+        "^web/package\\.json$",
+        "^scripts/ci_"
+      ]
+    },
+    {
+      "why": "几何门覆盖的页面与它的脚本、留证动作",
+      "jobs": [
+        "web-geometry"
+      ],
+      "paths": [
+        "^(web/src/components/install/)",
+        "^(web/src/components/OnboardModal\\.vue)",
+        "^(web/src/components/DeviceActivate\\.vue)",
+        "^(web/e2e/install-steps)",
+        "^(web/src/i18n/messages\\.ts)",
+        "^(web/src/styles/)",
+        "^(web/src/components/mcp/)",
+        "^(web/src/views/AgentAccessView\\.vue)",
+        "^(web/src/i18n/mcpServices\\.ts)",
+        "^(web/src/util/phraseSplit\\.ts)",
+        "^(web/src/components/PhraseText\\.vue)",
+        "^(web/src/App\\.vue)",
+        "^(web/e2e/mcp-services)",
+        "^(web/src/components/history/)",
+        "^(web/src/components/agentloop/LightActionPage\\.vue)",
+        "^(web/src/i18n/history\\.ts)",
+        "^(web/e2e/history-record)",
+        "^(web/e2e/agent-quota)",
+        "^(web/src/components/agentloop/AgentQuotaChip)",
+        "^(web/e2e/new-work)",
+        "^(web/src/components/NewWorkComposer\\.vue)",
+        "^(web/src/composables/useSessionStarter\\.ts)",
+        "^(web/src/composables/useToast\\.ts)",
+        "^(web/src/components/ToastHost\\.vue)",
+        "^(web/src/components/chat/)",
+        "^(web/src/components/MarkdownRenderer\\.vue)",
+        "^(web/src/lib/externalLinks\\.ts)",
+        "^(web/src/kite-core/auth\\.ts)",
+        "^(web/src/util/(convCache|convWeight|chatModel|keepIdentity|markdownEngines|sanitizeHtml)\\.ts)",
+        "^(web/src/stores/conv\\.ts)",
+        "^(web/src/api/mock(Chat|Nav)\\.ts)",
+        "^(web/src/main\\.ts)",
+        "^(web/e2e/chat-stream-perf)",
+        "^(web/e2e/fixtures/chat-replay)",
+        "^(web/e2e/admin-decision)",
+        "^(web/e2e/limit-decision)",
+        "^(web/src/components/AdminTerminalDialog)",
+        "^(web/src/components/agentloop/AccessDecisionCard)",
+        "^(web/src/i18n/adminRun)",
+        "^(web/e2e/sandbox-support)",
+        "^(web/src/components/MachineSettingsModal)",
+        "^(web/src/components/ops/)",
+        "^(web/src/components/keytail/)",
+        "^(web/src/views/OpsView)",
+        "^(web/src/api/ops\\.ts)",
+        "^(web/src/i18n/ops\\.ts)",
+        "^(web/e2e/(ops-policy|ops-connect-credential|terminal-dock|agent-caps|new-work))",
+        "^(web/src/components/settings/(SettingsSayHi|SettingsApproval))",
+        "^(web/src/util/agentPermissions)",
+        "^(web/src/api/agentSayHi)",
+        "^(web/src/stores/terminalDock)",
+        "^(web/src/components/Terminal(Dock|View))",
+        "^(web/src/components/agentloop/Terminal(Card|Pane))",
+        "^(web/src/views/actionCenter/listOrder)",
+        "^(web/e2e/groups-geometry)",
+        "^(web/src/components/groups/)",
+        "^(web/src/stores/groups\\.ts)",
+        "^(web/src/api/group(s|Files)\\.ts)",
+        "^(web/src/components/chat/chatColumn\\.ts)",
+        "^(web/src/styles/convFrame\\.css)",
+        "^(web/src/kite-core/styles\\.ts)",
+        "^(web/src/composables/useAsideState\\.ts)",
+        "^(web/src/i18n/groups\\.ts)",
+        "^(web/package\\.json)",
+        "^(web/src/kite-core/)",
+        "^(web/src/editionEntries\\.ts)",
+        "^(web/src/lib/edition\\.ts)",
+        "^(web/e2e/downstream-entry)",
+        "^(web/e2e/fixtures/conv-frame)",
+        "^web/e2e/",
+        "^\\.github/actions/keep-evidence/"
+      ]
+    },
+    {
+      "why": "守卫脚本、基线与像素素材：guards 每轮都跑，这里只是登记，免得落入全量兜底",
+      "jobs": [
+        "guards"
+      ],
+      "paths": [
+        "^scripts/guards/",
+        "^scripts/check_guards\\.py$",
+        "^scripts/naming/",
+        "^web/scripts/pixel/",
+        "^web/src/assets/scene/"
+      ]
+    }
+  ]
+}

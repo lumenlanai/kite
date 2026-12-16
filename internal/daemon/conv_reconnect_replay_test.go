@@ -46,7 +46,7 @@ func TestReconnectReplaysLastTurnAndClosedCard(t *testing.T) {
 	var off int64
 	for _, l := range lines {
 		end := off + int64(len(l)) + 1
-		sess.queueConvLine([]byte(l), off, end)
+		sess.queueConvLine(nativeLine{Data: []byte(l), Start: off, End: end})
 		off = end
 	}
 	sess.flushConvLines(true)

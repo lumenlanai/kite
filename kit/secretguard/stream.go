@@ -45,7 +45,7 @@ type Stream struct {
 // NewStream 建一路流过滤器，指纹按全部会话匹配。g 为 nil 时 Write 原样透传。
 func NewStream(g *Guard) *Stream { return &Stream{g: g} }
 
-// NewSessionStream 建一路属于某个会话的流过滤器：精确变形按本机全部有效值，指纹只用这个会话范围内的。
+// NewSessionStream 建一路属于某个会话的流过滤器：精确变形按本机全部有效值，指纹同样按本机匹配，续接记录按会话隔离。
 func NewSessionStream(g *Guard, sessionID string) *Stream { return &Stream{g: g, scope: sessionID} }
 
 // WithIdle 改这一路扣尾的放行等待（流式模型输出一类分块间隔明显长于终端回显的来源用）。
@@ -154,26 +154,23 @@ func (s *Stream) TakeHits() int {
 // 不扣），返回可以放行的部分。调用方持 s.mu。
 func (s *Stream) processLocked(raw []byte, final bool) []byte {
 	g := s.g
+	if !g.enter() {
+		s.dropCarryLocked()
+		return raw
+	}
 	base := len(s.carry)
 	full := make([]byte, 0, base+len(raw))
 	full = append(append(full, s.carry...), raw...)
 	defer clear(full)
-
-	g.mu.RLock()
-	active := g.activeLocked()
-	var hits []interval
-	var over interval
-	partial, fpHold, ctx := -1, 0, 0
-	if active {
-		hits = g.findTextLocked(full, s.scope)
-		partial, over = g.partialStartLocked(full)
-		if n := g.fpHoldLenLocked(s.scope); n > 1 {
-			fpHold = n - 1
-		}
-		ctx = g.maxPatternLenLocked(s.scope) - 1
-	}
-	g.mu.RUnlock()
 	clear(raw)
+
+	slot, sample := g.beginScan(len(full), s.scope)
+	var found scanResult
+	defer func() { g.endScan(slot, sample, found.idx, found.passes) }()
+	found = g.findMatches(full, s.scope, true, true)
+	hits, over, partial := found.hits, found.over, found.partial
+	fpHold := max(0, g.fpHoldLenLocked(found.idx)-1)
+	ctx := found.maxLen - 1
 
 	if over.e > over.s {
 		// 折行前缀后面跟着大量换行：不再扣着等，前缀当场遮掉（见 wrappedSpanMax）。
@@ -278,7 +275,7 @@ func carryStart(b []byte, chars int) int {
 // 返回新的 JSON 和命中次数；没有命中时原样返回（不重新编码，避免无谓改变字节）。
 // payload 不是合法 JSON 时按原始字节扫一遍。
 //
-// 指纹的范围：顶层带 sessionId 字符串时只用那个会话的指纹（帧大多属于一个会话），否则按全部会话。
+// 顶层 sessionId 用于选择续接记录，指纹对全部会话生效。
 // 对象的键也一并检查：键里出现了值就整条换成 Mask 键（键名不是展示字段，宁可错杀）。
 func (g *Guard) JSON(payload []byte) ([]byte, int) {
 	if g == nil || len(payload) == 0 || !g.Active() {

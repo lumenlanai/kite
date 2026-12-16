@@ -59,6 +59,11 @@ type metrics struct {
 	turnDoneDuplicates               prometheus.Counter
 	terminalInboxDead                prometheus.Counter
 	terminalInboxBarrierBusyTimeouts prometheus.Counter
+	terminalInboxBarrierWaits        *prometheus.CounterVec
+	terminalInboxBarrierHandoffs     *prometheus.CounterVec
+	terminalInboxStartedRetries      prometheus.Counter
+	terminalInboxAckUnsent           prometheus.Counter
+	daemonConnClosed                 *prometheus.CounterVec
 	terminalInboxPending             prometheus.Gauge
 	terminalInboxStale               prometheus.Gauge
 	terminalInboxStored              *prometheus.GaugeVec
@@ -127,7 +132,7 @@ func newMetrics() *metrics {
 			Help: "可靠 daemon 终态收件结果（accepted/duplicate/conflict）。",
 		}, []string{"result"}),
 		debugCompatCalls: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "kite_relay_debug_compat_calls_total", Help: "Legacy debug GET and history merge calls; remove in v0.22.0 only after 14 days with zero calls, grouped by client.",
+			Name: "kite_relay_debug_compat_calls_total", Help: "Legacy debug GET and history merge calls; remove in v0.50.0 only after 14 days with zero calls, grouped by client (transitions T-01).",
 		}, []string{"path", "client"}),
 		terminalInboxApplyFails: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "kite_relay_terminal_inbox_apply_failures_total",
@@ -139,8 +144,28 @@ func newMetrics() *metrics {
 		}),
 		terminalInboxBarrierBusyTimeouts: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "kite_relay_terminal_inbox_barrier_busy_timeouts_total",
-			Help: "session.started barrier attempts abandoned after the busy retry budget; daemon must replay.",
+			Help: "session.started synchronous barrier waits that exhausted the budget and were handed off to the background worker.",
 		}),
+		terminalInboxBarrierWaits: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "kite_relay_terminal_inbox_barrier_waits_total",
+			Help: "session.started synchronous barrier waits, counted once per distinct wait code (predecessor, leased, lock, store, apply_retry).",
+		}, []string{"reason"}),
+		terminalInboxBarrierHandoffs: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "kite_relay_terminal_inbox_barrier_handoffs_total",
+			Help: "session.started barriers left to the background worker, by cause: budget exhausted or connection closed.",
+		}, []string{"cause"}),
+		terminalInboxStartedRetries: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "kite_relay_terminal_inbox_started_apply_retries_total",
+			Help: "session.started applies that failed with a transient error and were released back to barrier for retry.",
+		}),
+		terminalInboxAckUnsent: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "kite_relay_terminal_inbox_ack_unsent_total",
+			Help: "Background reliable-event acknowledgements that found no current daemon connection to send on; the next replay gets the durable result.",
+		}),
+		daemonConnClosed: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "kite_relay_daemon_conn_closed_total",
+			Help: "Daemon connections closed while handling a reliable event, by connection-level closeReason.",
+		}, []string{"reason"}),
 		terminalInboxDead: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "kite_relay_terminal_inbox_dead_total",
 			Help: "terminal inbox 因确定性协议/数据冲突转入 dead、不再阻塞后续事件的累计次数。",
@@ -177,7 +202,8 @@ func newMetrics() *metrics {
 	m.reg.MustRegister(m.fleetFrames, m.fleetFrameBytes)
 	reg.MustRegister(m.reconcileAfterHelloSkipped, m.reconcileDeferred, m.reconcileRunConflict, m.reconcileRevived, m.reconcileOrphanKilled, m.restartReceiptRejected, m.restartExitUnconfirmed, m.restartAuditRecoveryFailures, m.eventPersistFailures, m.crossTenantDenied, m.daemonReconnects, m.daemonHeartbeatFailures,
 		m.terminalInboxEvents, m.terminalInboxApplyFails, m.turnDoneDuplicates, m.terminalInboxDead, m.terminalInboxPending,
-		m.terminalInboxStale, m.terminalInboxStored, m.terminalInboxBarrierBusyTimeouts, m.debugCompatCalls)
+		m.terminalInboxStale, m.terminalInboxStored, m.terminalInboxBarrierBusyTimeouts, m.terminalInboxBarrierWaits, m.terminalInboxBarrierHandoffs,
+		m.terminalInboxStartedRetries, m.terminalInboxAckUnsent, m.daemonConnClosed, m.debugCompatCalls)
 	return m
 }
 

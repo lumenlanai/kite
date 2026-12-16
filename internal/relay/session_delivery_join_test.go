@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/internal/stagedq"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -1303,4 +1305,80 @@ func TestACPSendNowRelayPath(t *testing.T) {
 			}
 		})
 	}
+}
+
+// F-MCP-J5：旧 daemon 把云鸢工具没接上报成「设置没生效」时，relay 记成工具连接状态（不进 UnappliedDetails），成员提醒照发。
+// F-MCP-J6：成员的工具之后接上了，再给主持发一条「已就绪」；状态不变不重发。
+func TestMemberToolConnectionNotices(t *testing.T) {
+	var gate atomic.Pointer[chan struct{}]
+	app := NewAppWithDeps(&Config{}, zap.NewNop(), AppDeps{AgentEvents: gatedEventLog{AgentEventLog: newMemAgentEventLog(), gate: &gate}})
+	app.updateRunRepo = newMemoryMachineUpdateRunRepo()
+	seedOwnedMachine(app, "userA", "m1", "")
+	mustStartLegacySessionFixture(app.sessions, wire.SessionStarted{SessionID: "sMember", MachineID: "m1", Agent: "claude", Vendor: "claude-code", TUI: true, StartedBy: "userA", ActionRole: wire.ActionRoleWorker})
+	notices := func() map[string]int {
+		all, _ := app.agentEvents.ListAgentEvents(context.Background(), "userA", 0, 200)
+		out := map[string]int{}
+		for _, ev := range all {
+			out[fmt.Sprint(ev.Kind, eventDetail(ev)["reason"])]++
+		}
+		return out
+	}
+	// 写提醒卡住时帧入口照常返回：提醒在后台排队，不占着读帧。
+	held := make(chan struct{})
+	gate.Store(&held)
+	handled := make(chan struct{})
+	go func() {
+		app.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionUnapplied, wire.SessionUnapplied{SessionID: "sMember", UnappliedOptions: []string{"kite_tools"}, UnappliedDetails: []wire.UnappliedDetail{{Code: "kite_tools", Reason: "not_ready_first_turn"}}}))
+		close(handled)
+	}()
+	select {
+	case <-handled:
+	case <-time.After(time.Second):
+		t.Fatal("member tool notice blocked the daemon frame")
+	}
+	close(held)
+	session, _ := app.sessions.Get("sMember")
+	notReady, ready := sessiontools.EventSessionNotice+"tools_not_ready", sessiontools.EventSessionNotice+"tools_ready"
+	if session.ToolsAttached == nil || *session.ToolsAttached || len(session.UnappliedDetails)+len(session.UnappliedOptions) != 0 {
+		t.Fatalf("legacy tool report: toolsAttached=%v unapplied=%v/%v", session.ToolsAttached, session.UnappliedOptions, session.UnappliedDetails)
+	}
+	waitFor(t, func() bool { got := notices(); return got[notReady] == 1 && got[ready] == 0 }, "legacy tool report did not notify once")
+	attached := true
+	for range 2 {
+		app.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionMCPState, wire.SessionMCPState{SessionID: "sMember", ToolsAttached: &attached}))
+	}
+	waitFor(t, func() bool { got := notices(); return got[notReady] == 1 && got[ready] == 1 }, "notices after the tools attached")
+
+	// 旧 daemon 报的其它原因（启动参数被拒等）同样转成工具连接状态，提醒用「这次接不上」的说法。
+	mustStartLegacySessionFixture(app.sessions, wire.SessionStarted{SessionID: "sRefused", MachineID: "m1", Agent: "claude", Vendor: "claude-code", TUI: true, StartedBy: "userA", ActionRole: wire.ActionRoleWorker})
+	app.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionUnapplied, wire.SessionUnapplied{SessionID: "sRefused", UnappliedOptions: []string{"kite_tools"}, UnappliedDetails: []wire.UnappliedDetail{{Code: "kite_tools", Reason: "managed_refused"}}}))
+	refused, _ := app.sessions.Get("sRefused")
+	if refused.ToolsAttached == nil || *refused.ToolsAttached || len(refused.UnappliedDetails)+len(refused.UnappliedOptions) != 0 {
+		t.Fatalf("legacy refused tools: toolsAttached=%v unapplied=%v/%v", refused.ToolsAttached, refused.UnappliedOptions, refused.UnappliedDetails)
+	}
+	waitFor(t, func() bool { return notices()[sessiontools.EventSessionNotice+"tools_unavailable"] == 1 }, "refused tools did not notify as unavailable")
+	all, _ := app.agentEvents.ListAgentEvents(context.Background(), "userA", 0, 200)
+	for _, ev := range all {
+		if text := fmt.Sprint(eventDetail(ev)["text"]); eventDetail(ev)["reason"] == "tools_unavailable" &&
+			(text != agenttext.T(agenttext.ZH, "action.member.tools_unavailable", nil) || strings.Contains(text, "MCP")) {
+			t.Fatalf("unavailable notice text: %q", text)
+		}
+	}
+}
+
+// gatedEventLog 在 gate 设了通道时，让事件写入等到通道关闭（或请求到期）。
+type gatedEventLog struct {
+	AgentEventLog
+	gate *atomic.Pointer[chan struct{}]
+}
+
+func (g gatedEventLog) AppendAgentEvent(ctx context.Context, ev AgentEvent, dedupe string) (AgentEvent, bool, error) {
+	if held := g.gate.Load(); held != nil {
+		select {
+		case <-*held:
+		case <-ctx.Done():
+			return AgentEvent{}, false, ctx.Err()
+		}
+	}
+	return g.AgentEventLog.AppendAgentEvent(ctx, ev, dedupe)
 }

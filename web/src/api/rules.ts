@@ -16,10 +16,6 @@ export const RULE_DETAIL_MAX = 600
 export const RULE_SCENES_MAX = 3
 export const RULE_MERGE_MAX = 5
 
-export function isRuleScene(v: string): v is RuleScene {
-  return (RULE_SCENES as readonly string[]).includes(v)
-}
-
 export type RuleStatus = 'in_use' | 'retired'
 
 export interface RuleSource {

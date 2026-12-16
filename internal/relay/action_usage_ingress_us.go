@@ -174,11 +174,18 @@ var errUsageConflict = errors.New("usage_conflict")
 func (a *App) acceptUsageSummaryUS(machine string, conn *wsConn, frame wire.Frame) bool {
 	r, ok := a.terminalInbox.(*mysqlTerminalEventInbox)
 	if !ok || a.usageLedger == nil || a.usageSettler == nil || a.usageSettler.store == nil {
-		return false
+		return a.closeDaemonForReliableFrame(machine, frame, daemonCloseUsageStoreFailed, errors.New("usage summary store unavailable"))
 	}
 	e, err := newTerminalInboxEvent(machine, frame, time.Now())
 	if err != nil {
-		return false
+		// 帧非法但带 deliveryId：这条投递的结局用它自己的 NACK 表达，不关整机连接（F-AGY3 R7）。
+		if frame.DeliveryID != "" {
+			a.metrics.terminalInboxEvents.WithLabelValues("conflict").Inc()
+			a.log.Warn("relay: 拒绝非法 reliable usage summary",
+				zap.String("machine", machine), zap.String("delivery", frame.DeliveryID), zap.Error(err))
+			return a.enqueueTerminalEventAck(machine, conn, frame, false, "delivery_conflict")
+		}
+		return a.closeDaemonForReliableFrame(machine, frame, daemonCloseInvalidFrameNoDelivery, err)
 	}
 	var v wire.SessionUsageReport
 	reason := ""
@@ -196,17 +203,17 @@ func (a *App) acceptUsageSummaryUS(machine string, conn *wsConn, frame wire.Fram
 		a.groupObserveUsageReport(machine, v)
 		row, inScope, reason, err = a.usageIdentityUS(ctx, machine, v)
 		if err != nil {
-			return false
+			return a.closeDaemonForReliableFrame(machine, frame, daemonCloseUsageStoreFailed, err)
 		}
 	}
 	if inScope && reason == "" {
 		var release func()
 		ctx, release, err = a.operationHooks().Admit(ctx, row.Key.Owner)
 		if errors.Is(err, ErrWebTokenInvalid) {
-			return a.enqueueTerminalEventAck(machine, conn, frame.DeliveryID, false, "usage_owner_deleted")
+			return a.enqueueTerminalEventAck(machine, conn, frame, false, "usage_owner_deleted")
 		}
 		if err != nil {
-			return false
+			return a.closeDaemonForReliableFrame(machine, frame, daemonCloseUsageStoreFailed, err)
 		}
 		defer release()
 	}
@@ -216,7 +223,7 @@ func (a *App) acceptUsageSummaryUS(machine string, conn *wsConn, frame wire.Fram
 	defer unlock()
 	tx, err := r.pg.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
-		return false
+		return a.closeDaemonForReliableFrame(machine, frame, daemonCloseUsageStoreFailed, err)
 	}
 	var snapshot cache.Snapshot
 	accepted := reason == ""
@@ -283,9 +290,9 @@ func (a *App) acceptUsageSummaryUS(machine string, conn *wsConn, frame wire.Fram
 		a.log.Warn("relay: usage summary not committed", zap.Error(err))
 		if errors.Is(err, errUsageConflict) {
 			a.metrics.terminalInboxEvents.WithLabelValues("conflict").Inc()
-			return a.enqueueTerminalEventAck(machine, conn, frame.DeliveryID, false, "usage_conflict")
+			return a.enqueueTerminalEventAck(machine, conn, frame, false, "usage_conflict")
 		}
-		return false
+		return a.closeDaemonForReliableFrame(machine, frame, daemonCloseUsageStoreFailed, err)
 	}
 	if markErr != nil {
 		a.noteActionTelemetryFailure(markErr)
@@ -294,7 +301,7 @@ func (a *App) acceptUsageSummaryUS(machine string, conn *wsConn, frame wire.Fram
 		infUsageSummaryWrites.WithLabelValues("final", "written").Inc()
 	}
 
-	return a.enqueueTerminalEventAck(machine, conn, frame.DeliveryID, accepted, reason)
+	return a.enqueueTerminalEventAck(machine, conn, frame, accepted, reason)
 }
 
 func checkUsageDeliveryUS(ctx context.Context, tx *sql.Tx, e TerminalInboxEvent) error {

@@ -16,7 +16,7 @@ interface AgentPermissionMode {
 type PermissionCaps = Pick<AgentCaps, 'permissionModes' | 'autoApproval' | 'permissionModeInfo'>
 
 /** 一档的叫法：后台给的类别有文案就用文案；没有类别用这一家自己的叫法；都没有显示档位原名。 */
-export function permissionModeText(info: PermissionModeInfo | undefined, mode: string): string {
+function permissionModeText(info: PermissionModeInfo | undefined, mode: string): string {
   return permKindText(info?.kind) ?? (info?.native?.trim() || mode)
 }
 

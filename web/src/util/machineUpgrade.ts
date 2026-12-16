@@ -32,7 +32,7 @@ const BADGES: Record<MachineUpgradeKind, { key: MessageKey; cls: string }> = {
 
 const DAY_MS = 24 * 3600_000
 
-export function machineUpdateBadge(m: Pick<Machine, 'updateState' | 'updateUnavailable' | 'updateLastRun' | 'upgradePendingTarget' | 'updateHeld' | 'owned' | 'online'>, now = Date.now()): MachineUpdateBadge | null {
+export function machineUpdateBadge(m: Pick<Machine, 'updateState' | 'updateUnavailable' | 'updateLastRun' | 'upgradePendingTarget' | 'updateHeld' | 'owned' | 'online' | 'upgradeBlockersKnown'>, now = Date.now()): MachineUpdateBadge | null {
   const mk = (kind: MachineUpdateKind, key: MessageKey, shortKey: MessageKey, cls: string, open: MachineUpdateBadge['open'], n?: number): MachineUpdateBadge =>
     ({ kind, label: t(key, { n: n ?? 0 }), short: t(shortKey, { n: n ?? 0 }), cls, open })
   const state = m.updateState
@@ -68,7 +68,7 @@ export function machineUpdateBadge(m: Pick<Machine, 'updateState' | 'updateUnava
         case 'paused':
           return mk('paused', 'dev.update.badge.paused', 'dev.update.badge.paused', 'up-update-paused', null)
         case 'bad_version':
-          return mk('bad-version', 'dev.update.badge.badVersion', 'dev.update.badge.badVersion', 'up-update-bad', null)
+          return mk('bad-version', 'dev.update.badge.badVersion', 'dev.update.badge.badVersion', 'up-update-bad', act && m.upgradeBlockersKnown ? 'now' : null)
         case 'activity_unknown':
           return mk('available', 'dev.update.badge.available', 'dev.update.badge.availableShort', 'up-update-busy', null)
         case 'offline':

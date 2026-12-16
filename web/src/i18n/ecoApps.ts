@@ -22,7 +22,7 @@ export const REGISTERED_APPS: Record<AppCode, RegisteredApp> = {
 }
 
 /** 文案里按角色说话：验收这件事由哪个已登记的应用承担。 */
-export const APP_ROLES: Record<string, AppCode> = { acceptance: 'flicker' }
+const APP_ROLES: Record<string, AppCode> = { acceptance: 'flicker' }
 
 /** 英文名的三种写法：登记名 / 句中 / 句首。 */
 export type AppNameForm = 'name' | 'inline' | 'start'

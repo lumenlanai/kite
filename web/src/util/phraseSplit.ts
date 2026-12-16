@@ -32,7 +32,7 @@ function getSegmenter(): WordSegmenter | null {
  * 例：Intl.Segmenter 把「云鸢」切成「云」「鸢」两个单字，按词断行就护不住它。视觉门用同一份词表判词中断行。
  */
 // i18n-allow-block: 中文断行的不可拆词表，是排版词典不是界面文案；英文界面不会显示它们，几何门读同一份
-export const KEEP_WORDS = ['MCP 服务', '云鸢', '智能体', '保险箱', '电脑', '令牌', '密钥', '账号', '绑定']
+const KEEP_WORDS = ['MCP 服务', '云鸢', '智能体', '保险箱', '电脑', '令牌', '密钥', '账号', '绑定']
 // i18n-allow-block-end
 const KEEP_RE = new RegExp(`(${KEEP_WORDS.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`)
 

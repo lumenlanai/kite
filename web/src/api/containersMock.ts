@@ -1,5 +1,5 @@
 // P2 contract fixtures; imported only by development mocks.
-import type { ContainerFeatures, ContainerState, DecisionApproval } from '../wire/events'
+import type { ContainerFeatures, ContainerState } from '../wire/events'
 
 export const mockContainerFeatures: ContainerFeatures = {
   cloudServers: true, dshContainers: true, containerPlatform: true, containerPower: true,
@@ -30,15 +30,3 @@ export const mockContainerStates: ContainerState[] = [
   ...(state === 'archived' ? { archiveDeadline: 1896048000000 } : {}),
   ...(state === 'stopped' ? { savedAt: 1893456000000, savedBytes: 1024 } : {}),
 }))
-
-export const mockContainerChannelScenarios = [
-  { agent: 'deepseek-harness', channel: 'platform', allowed: true },
-  { agent: 'deepseek-harness', channel: 'byok', allowed: true },
-  { agent: 'opencode', channel: 'platform', allowed: false, code: 'container_channel_unsupported' },
-  { agent: 'opencode', channel: 'byok', allowed: true },
-] as const
-
-export const mockContainerStartApproval: DecisionApproval = {
-  kind: 'start_member', actionId: 'tk_mock', actionTitle: 'Container task',
-  containerName: 'DSH 1', agent: 'deepseek', running: 0, max: 2,
-}

@@ -293,7 +293,7 @@ onBeforeUnmount(() => { loadRevision++; reloadRequested = false; if (timer) clea
       <div v-else class="wb-main-body db-empty" data-testid="dbg-empty">
         <img src="/favicon.svg" alt="" class="db-kite" />
         <p>{{ t('dbg.empty') }}</p>
-        <RouterLink to="/fleet" class="wb-btn">{{ t('dbg.emptyAction') }}</RouterLink>
+        <RouterLink to="/devices" class="wb-btn">{{ t('dbg.emptyAction') }}</RouterLink>
       </div>
     </section>
   </div>

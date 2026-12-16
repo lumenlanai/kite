@@ -3,12 +3,12 @@
 // nav-long：约 2000 条、60 轮用户发言，长短悬殊（一句话、整页粘贴、只有图片、带提及、首行超长）；nav-old：同一份内容，没有能力位。
 // perf-large：真实大对话的保形脱敏样本，dev 时经 KITE_PERF_FIXTURE 指向本地文件，由 vite 中间件 /__perf/fixture.json 提供，不进仓库。
 // i18n-allow-block: 只在 dev 的 mock 分支存在的演示对话正文
-import { buildLocalIndex, navWeight } from '../util/chatNav'
+import { buildLocalIndex } from '../util/chatNav'
 import type { ConvIndex, ConvItem } from '../wire/events'
 
 // 与 Go internal/convproj/nav.go、store.go 同一组预算。
-export const NAV_INDEX_BUDGET_BYTES = 512 << 10
-export const NAV_INDEX_MAX_ENTRIES = 4000
+const NAV_INDEX_BUDGET_BYTES = 512 << 10
+const NAV_INDEX_MAX_ENTRIES = 4000
 const SNAPSHOT_MAX_ITEMS = 1000
 const SNAPSHOT_DEFAULT_ITEMS = 300
 
@@ -165,11 +165,6 @@ export function indexOf(all: readonly ConvItem[], sinceSeq = 0): ConvIndex {
     entries.push(e)
   }
   return { entries, total: full.total, ...(sinceSeq ? { since: sinceSeq } : {}), ...(more ? { more } : {}) }
-}
-
-/** 整段导航长度（mock 内部核对用）。 */
-export function totalNav(all: readonly ConvItem[]): number {
-  return all.reduce((n, it) => n + navWeight(it), 0)
 }
 
 // perf-large：由 vite 中间件提供（本机调试）或性能门的浏览器路由接到仓内样本。夹具可以是 ConvItem[] 或 { items: ConvItem[]; replay?: { ticks } }。

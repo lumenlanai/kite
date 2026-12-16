@@ -32,16 +32,17 @@ func TestMCPInitializeFollowsSessionLocale(t *testing.T) {
 		return wire.ActionToolResponse{Status: wire.ActionToolStatusOK, Data: raw}
 	}
 	decl := agenttext.T(agenttext.EN, "instr.user_language", nil)
-	// en：说明以英文声明开头，同一会话只问 relay 一次；评审答复也是英文。
-	enDelegate := &mockDelegate{actionResp: identity("en")}
+	// en：语言随起会话带下（SessionStart.AgentLocale），说明以英文声明开头，initialize 不问 relay；评审答复也是英文。
+	enDelegate := &mockDelegate{actionResp: identity("zh")}
 	en := newMCPServer(enDelegate, zap.NewNop())
-	enCtx := withMCPSessionID(context.Background(), "s_di_locale_en")
+	enIdent, _, _ := en.identities.issue("s_di_locale_en", false)
+	enIdent.markAgentLocale("en")
+	enCtx := withMCPIdentity(withMCPSessionID(context.Background(), "s_di_locale_en"), enIdent)
 	if instr := mcpInstructionsText(t, en.initializeResult(enCtx)); !strings.HasPrefix(instr, decl+"\n\n") {
 		t.Fatalf("en 对话的说明要以语言声明开头：%q", instr)
 	}
-	_ = en.initializeResult(enCtx)
-	if enDelegate.actionCalls != 1 {
-		t.Fatalf("同一会话的语言只该问 relay 一次，实际 %d 次", enDelegate.actionCalls)
+	if enDelegate.actionCalls != 0 {
+		t.Fatalf("initialize 不该问 relay，实际 %d 次", enDelegate.actionCalls)
 	}
 	got := reviewAnswerResult(agenttext.EN, wire.ReviewAnswer{ReqID: "cc_di_locale", Status: wire.ReviewStatusPending}, 2*time.Second)
 	if len(got.Content) == 0 || !strings.HasPrefix(got.Content[0].Text, "The user has not answered yet") {

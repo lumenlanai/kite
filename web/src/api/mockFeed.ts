@@ -66,6 +66,30 @@ function seedMockLaunch(fleet: ReturnType<typeof useFleetStore>) {
   setTimeout(apply, 800)
 }
 
+// ?mockTools=detached|one|two（仅 dev，视觉门与调试页用）：行动「登录页改版」里多一位 Claude 成员 s_tools。
+// detached：云鸢工具没接上（页头胶囊），4 秒后接上（胶囊消失）；one：一项设置没生效（权限）；two：两项（权限 + 深度）。
+// 开机即取值：进 /actions 后地址栏的 query 会被清掉。
+const MOCK_TOOLS = import.meta.env.PROD ? '' : (new URLSearchParams(location.search).get('mockTools') ?? '')
+
+function toolsMemberSession(base: Partial<Session>): Session {
+  const en = locale.value === 'en'
+  return { ...base, id: 's_tools', machineId: 'PC-A', title: en ? 'claude · sign-in copy' : 'claude · 登录页文案', tui: true, running: true, startedVia: 'mcp',
+    dispatchedBy: { sessionId: 's_lead', name: 'Claude Code' }, task: { id: 't_login', title: en ? 'Sign-in page redesign' : '登录页改版', role: 'member' },
+    ...(MOCK_TOOLS === 'detached' ? { toolsAttached: false } : {}),
+    startedAt: agoIso(6), updatedAt: agoIso(1) } as Session
+}
+
+function seedMockTools(fleet: ReturnType<typeof useFleetStore>, session: ReturnType<typeof useSessionStore>) {
+  if (MOCK_TOOLS === 'detached') {
+    setTimeout(() => { fleet.sessions = fleet.sessions.map((s) => (s.id === 's_tools' ? { ...s, toolsAttached: true } : s)) }, 4000)
+    return
+  }
+  const details = MOCK_TOOLS === 'one' ? [{ code: 'permission', reason: 'not_supported' }]
+    : MOCK_TOOLS === 'two' ? [{ code: 'permission', reason: 'not_supported' }, { code: 'effort', reason: 'version_too_old' }] : []
+  if (!details.length) return
+  session.applyEvent({ type: 'session.unapplied', payload: { sessionId: 's_tools', unappliedOptions: details.map((d) => d.code), unappliedDetails: details } } as never)
+}
+
 const BUILTIN_KEY_ISSUES: string[] = ['none', 'none_missing', 'none_verified', 'vault_key_unavailable', 'vault_storage_unconfigured', 'vault_locked']
 
 // 用原型同款数据 seed 各 store，让 web 在 relay 未连时也能渲染出与原型一致的画面。
@@ -547,6 +571,7 @@ const GB = 1024 ** 3
   // 被测的「层叠」本身分毫不掺假；掺假的只是「怎么打开它」——而那恰恰是被无 relay 挡死的那一段。
   seedMockSessionSync(fleet, session)
   seedMockLaunch(fleet)
+  seedMockTools(fleet, session)
   ;(window as unknown as { __KITE_MOCK__?: object }).__KITE_MOCK__ = {
     fleet,
     session,
@@ -753,7 +778,7 @@ function agentMarksSessions(): Session[] {
 // 与 /agents/supported 同口径的图标与动作登记（mock 没有接口）。
 export function seedAgentMarkLooks(): void {
   setAgentLooks([
-    { vendor: 'claude-code', icon: 'claude-code', motion: 'spin' }, { vendor: 'codex', icon: 'codex', iconMono: true, motion: 'spin' },
+    { vendor: 'claude-code', icon: 'claude-code', motion: 'bloom' }, { vendor: 'codex', icon: 'codex', iconMono: true, motion: 'spin' },
     { vendor: 'opencode', icon: 'opencode', iconMono: true }, { vendor: 'gemini-cli', icon: 'gemini-cli', motion: 'twinkle' },
     { vendor: 'antigravity', icon: 'antigravity' }, { vendor: 'deepseek-harness', icon: 'deepseek-harness', motion: 'sway' },
     { vendor: 'grok', motion: 'spin' }, { vendor: 'qwen-code', motion: 'spin' }, { vendor: 'copilot', motion: 'waddle' },
@@ -771,6 +796,8 @@ function agentLoopSessions(): Session[] {
     ...seedCodenameSessions(),
     // 新导航演示（仅 ?mockNav=1）：两条轻量行动，各一个会话。
     ...(config.mockNav ? navLightSessions(base) : []),
+    // 成员的云鸢工具与没生效的设置（仅 ?mockTools=…）。
+    ...(MOCK_TOOLS ? [toolsMemberSession(base)] : []),
     // OpenCode 的深度确认状态（仅 ?mockOc=…）。
     ...(config.mockOcState ? [openCodeStateSession(base)] : []),
     // 别的账号发起的单纯会话（仅 ?mockForeign=1）。

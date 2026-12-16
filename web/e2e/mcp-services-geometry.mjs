@@ -13,7 +13,7 @@ const out = path.resolve(process.env.GATE_OUT || 'mcp-services-gate')
 await mkdir(out, { recursive: true })
 // 不可拆词表与前端按词断行是同一份：直接从源码里读 KEEP_WORDS，不另抄一份。
 const src = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), '../src/util/phraseSplit.ts'), 'utf8')
-const KEEP = JSON.parse(/export const KEEP_WORDS = (\[[^\]]*\])/.exec(src)[1].replace(/'/g, '"'))
+const KEEP = JSON.parse(/^(?:export )?const KEEP_WORDS = (\[[^\]]*\])/m.exec(src)[1].replace(/'/g, '"'))
 // 整门最多 10 分钟：超时就把已有的失败清单和停在哪一步打出来，不让 CI 作业干等到被取消。
 let stage = '启动'
 const at = (s) => { stage = s; console.log(`· ${s}`) }

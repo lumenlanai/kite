@@ -1576,8 +1576,9 @@ func (p *ProcSupervisor) settleFirstTurnTools(sessionID string, ident *mcpIdenti
 		return
 	}
 	listed := time.Unix(0, ident.toolsListedAt.Load()).UnixMilli()
-	if listed == 0 || listed > min(endAt, first+firstTurnToolsTimeout.Milliseconds()) {
-		p.reportSessionUnapplied(sessionID, wire.UnappliedDetail{Code: "kite_tools", Reason: "not_ready_first_turn"})
+	if listed == 0 {
+		// 首轮结束工具还没列出：这个会话现在用不了云鸢工具。之后列出时由 onListed 报回 true。
+		p.noteKiteToolsAttached(sessionID, ident, false)
 	} else if listed > first {
 		p.log.Info("first_turn_tools_late", zap.String("session", sessionID), zap.Int64("delayMs", listed-first))
 	}
@@ -2047,7 +2048,35 @@ func (p *ProcSupervisor) openNativeTurn(sessionID, promptID string, atMs int64, 
 	p.mu.Lock()
 	sess, meta := p.sessions[sessionID], p.sessMeta[sessionID]
 	_, tui := sess.(termSession)
+	if tui && meta.readyDue {
+		meta.heldNativeTurns = append(meta.heldNativeTurns, heldNativeTurn{promptID: promptID, atMs: atMs, source: source, runID: meta.lifecycleRunID})
+		p.sessMeta[sessionID] = meta
+		p.mu.Unlock()
+		return
+	}
 	p.mu.Unlock()
+	p.openNativeTurnNow(sessionID, tui, meta, promptID, atMs, source)
+}
+
+// openHeldNativeTurn replays a turn held before session.ready. A turn held for an earlier run
+// of the same session is dropped: it must not open a turn in the run that replaced it.
+func (p *ProcSupervisor) openHeldNativeTurn(sessionID string, turn heldNativeTurn) {
+	p.mu.Lock()
+	sess, meta := p.sessions[sessionID], p.sessMeta[sessionID]
+	p.mu.Unlock()
+	_, tui := sess.(termSession)
+	if meta.lifecycleRunID != turn.runID {
+		if p.log != nil {
+			p.log.Warn("dropped a native turn held for an earlier run", zap.String("sessionId", sessionID),
+				zap.String("heldRun", turn.runID), zap.String("currentRun", meta.lifecycleRunID))
+		}
+		return
+	}
+	p.openNativeTurnNow(sessionID, tui, meta, turn.promptID, turn.atMs, turn.source)
+}
+
+// openNativeTurnNow opens a native turn past the session.ready gate.
+func (p *ProcSupervisor) openNativeTurnNow(sessionID string, tui bool, meta sessionMeta, promptID string, atMs int64, source string) {
 	vendor := wire.VendorOf(meta.vendor)
 	if !tui || meta.kind == wire.SessionKindShell ||
 		(source != programStatusSource && carrierFor(vendor) != carrierClaudeTx && carrierFor(vendor) != carrierCodexProto) {

@@ -26,8 +26,83 @@ func (l *RelayLink) resetDMConnection() {
 		u.sent = map[string]usageSentState{}
 		u.mu.Unlock()
 	}
+}
+
+type outboxNegotiation struct {
+	epoch uint64
+	box   *eventOutbox
+	ok    bool
+}
+
+type outboxAckState struct {
+	epoch    uint64
+	restarts bool // relay acknowledges restart receipts
+}
+
+func (l *RelayLink) outboxNegotiatedFor(epoch uint64, box *eventOutbox) bool {
+	n := l.outboxNegotiated.Load()
+	return n != nil && n.ok && n.epoch == epoch && n.box == box
+}
+
+// resetOutboxEpoch withdraws the previous connection's epoch negotiation for connection epoch.
+// It shares the usage ledger's commit lock with the hello.ack negotiation, and yields to it
+// when that negotiation for the same connection already ran. The write pump takes no outbox
+// frame of this connection before one of the two has succeeded.
+func (l *RelayLink) resetOutboxEpoch(epoch uint64) {
+	if u := l.dmUsage; u != nil {
+		u.commitMu.Lock()
+		defer u.commitMu.Unlock()
+	}
+	if n := l.outboxNegotiated.Load(); n != nil && n.epoch == epoch || l.eventEpoch.Load() != epoch {
+		return
+	}
 	if box := l.currentEventOutbox(); box != nil {
-		_ = box.negotiateEpoch(false)
+		l.negotiateOutboxLocked(box, epoch)
+	}
+}
+
+// renegotiateOutbox redoes the current connection's negotiation when the journal object changed
+// since it ran (a fail-stopped journal was reopened) or when it failed.
+func (l *RelayLink) renegotiateOutbox() {
+	box := l.currentEventOutbox()
+	if box == nil {
+		return
+	}
+	epoch := l.eventEpoch.Load()
+	if n := l.outboxNegotiated.Load(); n != nil && n.box == box && (n.ok || n.epoch != epoch) {
+		return
+	}
+	if u := l.dmUsage; u != nil {
+		u.commitMu.Lock()
+		defer u.commitMu.Unlock()
+	}
+	if l.outboxNegotiatedFor(epoch, box) || l.currentEventOutbox() != box || l.eventEpoch.Load() != epoch {
+		return
+	}
+	l.negotiateOutboxLocked(box, epoch)
+}
+
+// negotiateOutboxLocked negotiates box for connection epoch: before hello.ack it withdraws the
+// previous connection's epoch; after it, it applies the acknowledged capabilities and retires
+// what the relay can no longer consume. Only success opens the write pump's outbox lane.
+// Caller holds the usage ledger's commit lock when a ledger exists.
+func (l *RelayLink) negotiateOutboxLocked(box *eventOutbox, epoch uint64) {
+	u := l.dmUsage
+	ack := l.outboxAck.Load()
+	acked := u != nil && ack != nil && ack.epoch == epoch
+	if err := box.negotiateEpoch(acked && u.epochCap.Load()); err != nil {
+		l.logEventOutboxError("negotiating the event outbox epoch failed", err, wire.TypeHelloAck)
+		l.outboxNegotiated.Store(&outboxNegotiation{epoch: epoch, box: box})
+		return
+	}
+	l.outboxNegotiated.Store(&outboxNegotiation{epoch: epoch, box: box, ok: true})
+	l.signalEventOutbox()
+	if !acked {
+		return
+	}
+	summaries, restarts := !u.summaryCap.Load(), !ack.restarts
+	if summaries || restarts {
+		l.retireDMUsageSummaries(box, u, summaries, restarts)
 	}
 }
 func (l *RelayLink) onDMHelloAck(ack wire.HelloAck) {
@@ -53,29 +128,17 @@ func (l *RelayLink) onDMHelloAck(ack wire.HelloAck) {
 		contexts = append(contexts, v)
 	}
 	u.mu.Unlock()
-	// Journal fsync stays off the read pump. Serialize with terminal enqueue
-	// so barriers disappear with their retired entries.
+	// Journal negotiation and retirement can wait on storage independently of the read and write pumps.
 	epoch := l.eventEpoch.Load()
+	l.outboxAck.Store(&outboxAckState{epoch: epoch, restarts: wire.HasCap(ack.Caps, wire.CapDaemonRestartReceipts)})
 	go func() {
+		u.commitMu.Lock()
+		defer u.commitMu.Unlock()
 		box := l.currentEventOutbox()
-		if box == nil {
+		if box == nil || l.eventEpoch.Load() != epoch {
 			return
 		}
-		l.eventCausalMu.Lock()
-		defer l.eventCausalMu.Unlock()
-		u.mu.Lock()
-		defer u.mu.Unlock()
-		if l.eventEpoch.Load() != epoch {
-			return
-		}
-		if err := box.negotiateEpoch(u.epochCap.Load()); err != nil {
-			l.logEventOutboxError("协商 outbox 纪元落盘失败", err, wire.TypeHelloAck)
-		}
-		summaries := !u.summaryCap.Load()
-		restarts := !wire.HasCap(ack.Caps, wire.CapDaemonRestartReceipts)
-		if summaries || restarts {
-			l.retireDMUsageSummaries(box, u, summaries, restarts)
-		}
+		l.negotiateOutboxLocked(box, epoch)
 	}()
 	for _, v := range contexts {
 		f, err := wire.NewFrame(wire.TypeSessionContext, v)
@@ -139,12 +202,11 @@ func (l *RelayLink) flushDMUsage(now time.Time) {
 		l.expireDMUsageSummaries(now)
 	}
 	box := l.currentEventOutbox()
-	u.mu.Lock()
-	if err := u.flushLocked(now, false); err != nil {
-		u.mu.Unlock()
+	if err := u.flush(now, false); err != nil {
 		l.logEventOutboxError("本机用量检查点落盘失败", err, wire.TypeSessionUsageSummary)
 		return
 	}
+	u.mu.Lock()
 	if !u.summaryCap.Load() {
 		u.mu.Unlock()
 		return
@@ -273,16 +335,14 @@ func (l *RelayLink) enqueueDMTerminal(box *eventOutbox, f wire.Frame) ([]wire.Fr
 		return nil, errors.New("relay usage summary capability unavailable")
 	}
 	if u == nil || f.Type != wire.TypeSessionDone {
-		stored, err := box.Enqueue(f)
-		if err != nil {
-			return nil, err
-		}
-		return []wire.Frame{stored}, nil
+		return box.enqueueBatch(true, f)
 	}
 	var done wire.SessionDone
 	if err := f.Decode(&done); err != nil {
 		return nil, err
 	}
+	u.commitMu.Lock()
+	defer u.commitMu.Unlock()
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	frames := []wire.Frame{}
@@ -323,7 +383,9 @@ func (l *RelayLink) enqueueDMTerminal(box *eventOutbox, f wire.Frame) ([]wire.Fr
 		}
 	}
 	frames = append(frames, f)
-	stored, err := box.EnqueueBatch(frames...)
+	u.mu.Unlock()
+	stored, err := box.enqueueBatch(true, frames...)
+	u.mu.Lock()
 	if err != nil {
 		return nil, err
 	}
@@ -380,14 +442,15 @@ func (u *daemonUsageState) rejectUsageSummaryLocked(report wire.SessionUsageRepo
 	}
 }
 
-// Caller holds the causal send and ledger locks.
+// Caller holds the ledger commit lock.
 func (l *RelayLink) retireDMUsageSummaries(box *eventOutbox, u *daemonUsageState, summaries, restarts bool) {
 	if summaries {
 		// Persist the return to the ledger before deleting its delivery. If the
 		// journal write fails, hasUsageSummary still guards against requeueing it.
 		matched := false
-		box.mu.Lock()
-		for _, entry := range box.disk.Entries {
+		entries := box.diskSnapshot().Entries
+		u.mu.Lock()
+		for _, entry := range entries {
 			if entry.Frame.Type != wire.TypeSessionUsageSummary {
 				continue
 			}
@@ -403,13 +466,13 @@ func (l *RelayLink) retireDMUsageSummaries(box *eventOutbox, u *daemonUsageState
 				}
 			}
 		}
-		box.mu.Unlock()
 		if matched {
 			if err := u.flushLocked(time.Now().UTC(), true); err != nil {
 				l.logEventOutboxError("failed to return queued usage summaries to the ledger", err, wire.TypeSessionUsageSummary)
 				summaries = false
 			}
 		}
+		u.mu.Unlock()
 	}
 	removed, err := box.retireUnconsumable(summaries, restarts)
 	if err != nil {
@@ -423,7 +486,7 @@ func (l *RelayLink) retireDMUsageSummaries(box *eventOutbox, u *daemonUsageState
 		} else {
 			restartCount++
 		}
-		delete(l.eventCausalBarriers, frame.DeliveryID)
+		l.clearCausalBarrier(frame.DeliveryID)
 	}
 	if l.log != nil {
 		if summaryCount > 0 {
@@ -457,6 +520,7 @@ func (l *RelayLink) expireDMUsageSummaries(now time.Time) {
 	for _, frame := range removed {
 		delete(l.eventCausalBarriers, frame.DeliveryID)
 	}
+	l.publishCausalSnapshotLocked()
 	l.eventCausalMu.Unlock()
 	if l.log != nil {
 		l.log.Warn("本机未确认用量汇总超过30天，已过期删除", zap.Int("count", len(removed)))

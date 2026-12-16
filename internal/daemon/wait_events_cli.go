@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/lumenlanai/kite/ext/daemonext"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 )
 
@@ -125,7 +126,7 @@ func runWaitEvents(args []string, stdout, stderr io.Writer) int {
 		if next != "" {
 			call["cursor"] = next
 		}
-		result, err := callKiteTool(*socket, *session, "wait_events", call, time.Duration(wait+60)*time.Second)
+		result, err := callKiteTool(*socket, *session, sessiontools.WaitEvents, call, time.Duration(wait+60)*time.Second)
 		if err != nil {
 			reached = reached || !isWaitDialErr(err)
 			// 连接或超时类失败使用同一 cursor 退避重试，即使失败发生在首次调用。
@@ -186,11 +187,11 @@ func waitNextHint(events []any, cursor string) string {
 	const resume = "接着等就带上 --cursor "
 	switch {
 	case hasUpdate && hasOther:
-		return "用户在会话里的动静（action.user_update）用 list_action_todos 看会话待办、用 get_action_resume_pack 看会话概览；其余事件对应的对话用 read_session_screen 看；" + resume + cursor
+		return agenttext.T(agenttext.ZH, "runtime.wait_events.next_mixed", nil) + resume + cursor
 	case hasUpdate:
-		return "用 list_action_todos 看会话的待办（概览用 get_action_resume_pack）；" + resume + cursor
+		return agenttext.T(agenttext.ZH, "runtime.wait_events.next_action", nil) + resume + cursor
 	}
-	return "用 read_session_screen 看对应会话；" + resume + cursor
+	return agenttext.T(agenttext.ZH, "runtime.wait_events.next_session", nil) + resume + cursor
 }
 
 func splitIDs(raw string) []string {

@@ -101,7 +101,7 @@ const cloudNavItems = computed<NavItem[]>(() => withOpsEntry([
   // 「存储」排在「知识」与「设备」之间：用量与配额、文件浏览、回收站和清理建议。
   { to: '/storage', label: t('topbar.tab.storage'), match: ['/storage'], testid: 'nav-storage' },
   { to: '/devices', label: t('devices.title'), match: ['/devices'], testid: 'nav-devices', tour: 'nav-fleet' },
-  { to: '/trust', label: t('topbar.tab.security'), match: ['/trust', '/authz', '/audit'], testid: 'nav-authz', tour: 'nav-authz' },
+  { to: '/trust', label: t('topbar.tab.security'), match: ['/trust', '/authz', '/audit'], testid: 'nav-authz', tour: 'nav-authz' }, // retired-path-ok: 旧地址窄屏整页仍归「安全」标签高亮（legacyRedirects.ts）
 ]))
 // 「运维」入口：这个部署开了运维才有，紧跟在 OPS_AFTER 那一格后面（名字与位置集中在 components/ops/opsEntry.ts）。
 function withOpsEntry(items: NavItem[]): NavItem[] {

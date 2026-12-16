@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"database/sql"
+	"sort"
 )
 
 // Read archive metadata once and resolve inventory with bounded primary-key batches.
@@ -56,6 +57,21 @@ func (p *trashStore) storageArchiveItems(ctx context.Context, q queryer, owner, 
 	if len(items) > 50000 {
 		return nil, storageErr("storage_listing_too_large")
 	}
+	extraKeys, err := storageConvKeys(ctx, q, owner, items)
+	if err != nil {
+		return nil, err
+	}
+	for n := range items {
+		for _, object := range extraKeys[items[n].Path] {
+			items[n].Keys = append(items[n].Keys, object.key)
+			optional[object.key] = object.writing
+			hash := storageHash(storageObject{Bucket: p.bucket, Key: object.key})
+			if !seen[hash] {
+				seen[hash] = true
+				hashes = append(hashes, hash)
+			}
+		}
+	}
 	var objects map[string]storageObjectPreview
 	if p.kinds != nil {
 		objects, err = p.kinds.ArchiveInventory(ctx, q, owner, hashes)
@@ -99,4 +115,72 @@ func (p *trashStore) storageArchiveItems(ctx context.Context, q queryer, owner, 
 		}
 	}
 	return items, nil
+}
+
+type storageConvObject struct {
+	key     string
+	writing bool
+}
+
+func storageConvKeys(ctx context.Context, q queryer, owner string, items []storageFileItem) (map[string][]storageConvObject, error) {
+	sessions := make(map[string]bool)
+	for _, item := range items {
+		if item.Path != "" {
+			sessions[item.Path] = true
+		}
+	}
+	ids := make([]string, 0, len(sessions))
+	for id := range sessions {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	keys := make(map[string][]storageConvObject)
+	for len(ids) > 0 {
+		n := min(len(ids), 100)
+		in, values := archiveIDPlaceholders(ids[:n])
+		ids = ids[n:]
+		params := append([]any{owner}, values...)
+		rows, err := q.QueryContext(ctx, `SELECT p.session_id,p.object_key,p.index_key,p.state
+			FROM conv_archive_parts p JOIN conv_streams s ON s.session_id=p.session_id
+			WHERE s.owner=? AND p.session_id IN (`+in+`) ORDER BY p.session_id,p.part_no`, params...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id, object, index, state string
+			if err = rows.Scan(&id, &object, &index, &state); err != nil {
+				break
+			}
+			keys[id] = append(keys[id], storageConvObject{object, state != "ready"}, storageConvObject{index, state != "ready"})
+		}
+		if err == nil {
+			err = rows.Err()
+		}
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+		rows, err = q.QueryContext(ctx, `SELECT b.session_id,s.machine_id,b.blob_id,b.writer_id,b.state
+			FROM conv_blobs b JOIN conv_streams s ON s.session_id=b.session_id
+			WHERE s.owner=? AND b.session_id IN (`+in+`) ORDER BY b.session_id,b.blob_id`, params...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			s := convStoredStream{Owner: owner}
+			var id, writer, state string
+			if err = rows.Scan(&s.ID, &s.Machine, &id, &writer, &state); err != nil {
+				break
+			}
+			keys[s.ID] = append(keys[s.ID], storageConvObject{convBlobKey(s, id, writer), state != "ready"})
+		}
+		if err == nil {
+			err = rows.Err()
+		}
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return keys, nil
 }

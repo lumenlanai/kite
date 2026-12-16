@@ -2,9 +2,11 @@ package relay
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/wire"
 )
@@ -34,11 +36,64 @@ func convUnavailableCode(reason string) string {
 
 // readSessionToolConversation 返回 (conversation, 取不到的码)；二者必有其一。
 func (a *App) readSessionToolConversation(ctx context.Context, owner string, s Session) (map[string]any, string) {
-	if a.daemonLacksConversation(s.MachineID, s.Agent) {
-		return nil, convUnavailableUnsupported
+	snap, unavailable := a.readConversationTail(ctx, owner, s, 0, 1, false)
+	if unavailable != "" {
+		return nil, unavailable
 	}
+	return conversationView(snap), ""
+}
+
+// convTailMaxFrames bounds how many daemon tail frames one read follows.
+const convTailMaxFrames = 64
+
+// readConversationTail reads the part of a live session that the store has not written
+// yet: items after `after` (and after what is stored). One daemon frame carries at most
+// its own item and byte budget, and More continues from its last item. The read stops
+// once `want` items arrived; with all set it reads to the end and keeps the newest
+// `want`, setting OlderSeq when it dropped older ones. Turn and live view come from the
+// first frame.
+func (a *App) readConversationTail(ctx context.Context, owner string, s Session, after int64, want int, all bool) (wire.ConvSnapshot, string) {
+	if a.daemonLacksConversation(s.MachineID, s.Agent) {
+		return wire.ConvSnapshot{}, convUnavailableUnsupported
+	}
+	want = max(want, 1)
+	var out wire.ConvSnapshot
+	for frame := 0; ; frame++ {
+		limit := want - len(out.Items)
+		if all {
+			limit = 0 // the daemon's own per-frame cap
+		}
+		snap, unavailable := a.readConversationTailFrame(ctx, owner, s, after, limit)
+		if unavailable != "" {
+			return wire.ConvSnapshot{}, unavailable
+		}
+		if frame == 0 {
+			out = snap
+			out.Items = nil
+		} else {
+			out.LastSeq = max(out.LastSeq, snap.LastSeq)
+		}
+		out.Items = append(out.Items, snap.Items...)
+		if all && len(out.Items) > want {
+			out.Items = slices.Clone(out.Items[len(out.Items)-want:])
+			out.OlderSeq = out.Items[0].Seq
+		}
+		if !snap.More || len(snap.Items) == 0 || !all && len(out.Items) >= want {
+			out.More = snap.More
+			return out, ""
+		}
+		if frame+1 >= convTailMaxFrames {
+			a.log.Warn("对话尾部续取达到上限，只读到这里", zap.String("session", s.ID), zap.Int("frames", frame+1))
+			out.More = true
+			return out, ""
+		}
+		after = snap.Items[len(snap.Items)-1].Seq
+	}
+}
+
+func (a *App) readConversationTailFrame(ctx context.Context, owner string, s Session, after int64, limit int) (wire.ConvSnapshot, string) {
 	waiter := newMCPConvWaiter(owner)
-	a.requestConversationSnapshot(s.MachineID, waiter, wire.ConvSnapshotRequest{SessionID: s.ID, RequestID: uuid.NewString(), TurnOnly: true})
+	a.requestConversationSnapshot(s.MachineID, waiter, wire.ConvSnapshotRequest{SessionID: s.ID, RequestID: uuid.NewString(), TurnOnly: true, Tail: true, AfterSeq: after, Limit: limit})
 	timer := time.NewTimer(sessionToolConvWait)
 	defer timer.Stop()
 	select {
@@ -47,26 +102,26 @@ func (a *App) readSessionToolConversation(ctx context.Context, owner string, s S
 		case wire.TypeConvSnapshot:
 			var snap wire.ConvSnapshot
 			if f.Decode(&snap) != nil {
-				return nil, convUnavailableDenied
+				return wire.ConvSnapshot{}, convUnavailableDenied
 			}
 			if !snap.Support.Supported {
-				return nil, convUnavailableUnsupported
+				return wire.ConvSnapshot{}, convUnavailableUnsupported
 			}
-			return conversationView(snap), ""
+			return snap, ""
 		case wire.TypeConvSnapshotDenied:
 			var d wire.ConvSnapshotDenied
 			if f.Decode(&d) != nil {
-				return nil, convUnavailableDenied
+				return wire.ConvSnapshot{}, convUnavailableDenied
 			}
-			return nil, convUnavailableCode(d.Reason)
+			return wire.ConvSnapshot{}, convUnavailableCode(d.Reason)
 		}
-		return nil, convUnavailableDenied
+		return wire.ConvSnapshot{}, convUnavailableDenied
 	case <-timer.C:
 		a.dropConvWaiter(waiter)
-		return nil, convUnavailableTimeout
+		return wire.ConvSnapshot{}, convUnavailableTimeout
 	case <-ctx.Done():
 		a.dropConvWaiter(waiter)
-		return nil, convUnavailableTimeout
+		return wire.ConvSnapshot{}, convUnavailableTimeout
 	}
 }
 

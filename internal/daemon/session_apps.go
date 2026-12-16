@@ -19,7 +19,7 @@ func (l *RelayLink) sessionApps(ctx context.Context, sessionID string) (wire.Ses
 	if err != nil {
 		return wire.SessionAppsResponse{}, err
 	}
-	rf, err := l.awaitRemoteResponse(ctx, req.ReqID, f, 8*time.Second)
+	rf, err := l.awaitRemoteResponse(ctx, req.ReqID, f, 8*time.Second, string(f.Type))
 	if err != nil {
 		return wire.SessionAppsResponse{}, err
 	}

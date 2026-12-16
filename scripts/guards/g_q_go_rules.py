@@ -6,8 +6,8 @@
 - G-Q2 先 Limit 后过滤（enforce）：relay 里带 `Limit:` 的 `AuditQuery{…}`、第三参是常量的 `ListProjects(ctx, owner, 常量)`；
 - G-Q3 sleep / 定时器调先后（enforce）：非测试 Go 里的 `time.Sleep(` / `time.AfterFunc(`，
   同一行或上一行写 `// poll-ok: <主信号>` 放行（主信号不能为空）；
-- G-Q5 超长单元（report）：函数 > 150 行、文件 > 2000 行；key 带 50 行一档，涨过一档就算新增；
-- G-Q6 读函数里写库（report）：名字带 For / Get / List / Is 的函数体里出现 `ExecContext(`。
+- G-Q5 超长单元（report）：函数 > 150 行、文件 > 2000 行；key 带 50 行一档，涨过一档就算新增，缩短降档自动容忍；
+- G-Q6 读函数里写库：名字带 For / Get / List / Is（以写动词开头的除外）的函数体里出现 `ExecContext(`。
 
 只拦新增：存量进 baselines/<门>.json，只许缩不许涨（陈旧条目在 enforce 模式下同样报红）。
 """
@@ -214,6 +214,20 @@ def scan_length(rel: str, text: str) -> list[tuple[str, str]]:
 
 # ── G-Q6 ─────────────────────────────────────────────────────────────────────
 _READ_NAME = re.compile(r"^(?:[Gg]et|[Ll]ist|[Ii]s)(?:[A-Z0-9_]|$)|[a-z0-9](?:For|Get|List|Is)(?:[A-Z0-9_]|$)|^For(?:[A-Z0-9_]|$)")
+# 名字以写动词开头的是显式写路径：中段的 For / Get / List / Is 只是介词或宾语（ReopenTaskForContinue、
+# closeForUpgrade），不把它算成读函数。以 Get / List / Is / For 开头的照旧按读函数查。
+_WRITE_VERB = re.compile(
+    r"^(?:[Ss]et|[Uu]pdate|[Ii]nsert|[Uu]psert|[Dd]elete|[Rr]emove|[Cc]reate|[Aa]dd|[Pp]ut|[Ss]ave|[Ww]rite|[Ss]tore|"
+    r"[Aa]ppend|[Mm]ark|[Tt]ouch|[Cc]lear|[Rr]eset|[Aa]pply|[Oo]pen|[Rr]eopen|[Cc]lose|[Ee]nd|[Ss]tart|[Ss]top|[Rr]estart|"
+    r"[Cc]laim|[Rr]elease|[Hh]old|[Rr]etain|[Aa]rchive|[Pp]urge|[Ee]xpire|[Cc]ancel|[Rr]evoke|[Gg]rant|[Bb]ump|[Rr]ecord)"
+    r"(?:[A-Z0-9_]|$)"
+)
+
+
+def is_read_name(name: str) -> bool:
+    if re.match(r"^(?:[Gg]et|[Ll]ist|[Ii]s|For)(?:[A-Z0-9_]|$)", name):
+        return True
+    return bool(_READ_NAME.search(name)) and not _WRITE_VERB.match(name)
 _EXEC = re.compile(r"\.ExecContext\(")
 
 
@@ -224,7 +238,7 @@ def scan_read_func_writes(rel: str, text: str) -> list[tuple[str, str]]:
     hits: list[tuple[str, str]] = []
     for fn in go_funcs(masked):
         bare = fn.name.rsplit(".", 1)[-1]
-        if not _READ_NAME.search(bare):
+        if not is_read_name(bare):
             continue
         body = masked[fn.start_offset : fn.end_offset]
         if _EXEC.search(body):
@@ -316,5 +330,8 @@ def run_read_func_writes(root: Path) -> list[Violation]:
 GATE_Q1 = Gate("G-Q1", "持久化不吞错（`_ = x.Save*(…)`）", GO_TRIGGERS, run_swallowed)
 GATE_Q2 = Gate("G-Q2", "先 Limit 后过滤（relay）", (*[prefix + "*" for prefix in RELAY_PREFIXES], "scripts/guards/*"), run_limit_then_filter)
 GATE_Q3 = Gate("G-Q3", "time.Sleep / time.AfterFunc 须写明主信号（poll-ok）", GO_TRIGGERS, run_sleep)
-GATE_Q5 = Gate("G-Q5", "超长函数（>150 行）与超长文件（>2000 行）", GO_TRIGGERS + ("*.ts", "*.vue", "*.mjs", "*.py"), run_length)
+GATE_Q5 = Gate(
+    "G-Q5", "超长函数（>150 行）与超长文件（>2000 行）", GO_TRIGGERS + ("*.ts", "*.vue", "*.mjs", "*.py"), run_length,
+    bucketed=True,
+)
 GATE_Q6 = Gate("G-Q6", "读函数里出现 ExecContext", GO_TRIGGERS, run_read_func_writes)

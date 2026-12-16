@@ -176,6 +176,11 @@ func closureDDLPlan(name string) ([]closureDDLStep, bool) {
 			{table: "session_deliveries", name: "idx_delivery_initial_request", unique: false, indexColumns: []string{"initial_machine_id", "initial_request_id", "state"}, clause: "ADD KEY idx_delivery_initial_request (initial_machine_id, initial_request_id, state), ALGORITHM=INPLACE, LOCK=NONE"},
 			{table: "session_deliveries", name: "idx_delivery_native_queue", unique: false, indexColumns: []string{"state", "outcome", "reason", "created_at"}, clause: "ADD KEY idx_delivery_native_queue (state, outcome, reason, created_at), ALGORITHM=INPLACE, LOCK=NONE"},
 		}, true
+	case "0357_machine_upgrade_wait_reasons.sql":
+		return []closureDDLStep{
+			{table: "machine_upgrade_waiting", name: "wait_reasons", columnType: "json", nullable: true, clause: "ADD COLUMN wait_reasons JSON NULL, ALGORITHM=INSTANT"},
+			{table: "machine_upgrade_waiting", name: "last_wait_reasons", columnType: "json", nullable: true, clause: "ADD COLUMN last_wait_reasons JSON NULL, ALGORITHM=INSTANT"},
+		}, true
 	case "0229_machine_update_state.sql":
 		return []closureDDLStep{
 			{table: "machine_upgrade_waiting", name: "state", columnType: "varchar(16)", nullable: false, defaultVal: sql.NullString{String: "", Valid: true}, expression: "", clause: "ADD COLUMN state VARCHAR(16) NOT NULL DEFAULT '', ALGORITHM=INSTANT"},

@@ -46,6 +46,7 @@ type realDeliveryRig struct {
 	convAnswers    []wire.ConvAnswerResult // 提问卡作答的结局回执
 	unapplied      []wire.SessionUnapplied
 	unappliedAt    int64
+	toolStates     []bool
 }
 
 func (r *realDeliveryRig) screen() string { return string(stripANSI(r.raw())) }
@@ -250,6 +251,13 @@ func startRealDeliveryRigWith(t *testing.T, vendor string, log *zap.Logger, befo
 			if f.Decode(&event) == nil && event.Quiet {
 				r.mu.Lock()
 				r.quiet = true
+				r.mu.Unlock()
+			}
+		case wire.TypeSessionMCPState:
+			var ev wire.SessionMCPState
+			if f.Decode(&ev) == nil && ev.ToolsAttached != nil {
+				r.mu.Lock()
+				r.toolStates = append(r.toolStates, *ev.ToolsAttached)
 				r.mu.Unlock()
 			}
 		case wire.TypeSessionUnapplied:

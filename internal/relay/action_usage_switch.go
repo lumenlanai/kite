@@ -25,12 +25,12 @@ func (a *App) acceptUsageWithoutTelemetry(machineID string, conn *wsConn, frame 
 	a.metrics.actionUsageDropped.WithLabelValues("ingress").Inc()
 	if sess, ok := a.sessions.Get(event.SessionID); ok {
 		if sess.MachineID != machineID {
-			return a.enqueueTerminalEventAck(machineID, conn, frame.DeliveryID, false,
+			return a.enqueueTerminalEventAck(machineID, conn, frame, false,
 				"session belongs to another machine identity")
 		}
 		a.noteUsageContextPressure(sess, event)
 	}
-	return a.enqueueTerminalEventAck(machineID, conn, frame.DeliveryID, true, "")
+	return a.enqueueTerminalEventAck(machineID, conn, frame, true, "")
 }
 
 // applyStoredUsageWithoutTelemetry settles session.usage rows that older

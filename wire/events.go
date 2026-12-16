@@ -810,6 +810,8 @@ type Hello struct {
 	RunningSessions []string `json:"runningSessions,omitempty"`
 	// RunningRuns lists live sessions with a non-empty lifecycle run ID.
 	RunningRuns []RunningRun `json:"runningRuns,omitempty"`
+	// StartingRuns lists dispatched runs still in startup before local registration.
+	StartingRuns []RunningRun `json:"startingRuns,omitempty"`
 	// SessionStates —— daemon 重连时对存活会话的插件读回事实做一次重报（effort 状态、工具面
 	// 接没接上、各注入 server 状态）。relay 重启后内存态丢失时靠它收敛；旧 daemon 不报时省略。
 	SessionStates []SessionLiveState `json:"sessionStates,omitempty"`
@@ -1056,6 +1058,23 @@ type Heartbeat struct {
 	// UpgradeBlockersKnown=true 才表示 daemon 报了：此时空清单 = 没有任何事项拦着；旧 daemon 不报（Known 为假），relay 当「不知道」。
 	UpgradeBlockersKnown bool             `json:"upgradeBlockersKnown,omitempty"`
 	UpgradeBlockers      []UpgradeBlocker `json:"upgradeBlockers,omitempty"`
+	UpgradeInProgress    bool             `json:"upgradeInProgress,omitempty"`
+	UpgradeRunID         string           `json:"upgradeRunId,omitempty"`
+	UpgradeTarget        string           `json:"upgradeTarget,omitempty"`
+}
+
+// UpdateWaitReason describes the current condition delaying a machine update.
+type UpdateWaitReason struct {
+	Code         string    `json:"code,omitempty"`
+	Scope        string    `json:"scope,omitempty"`
+	SessionID    string    `json:"sessionId,omitempty"`
+	JobID        string    `json:"jobId,omitempty"`
+	RunID        string    `json:"runId,omitempty"`
+	Target       string    `json:"target,omitempty"`
+	Count        int       `json:"count,omitempty"`
+	Since        time.Time `json:"since,omitzero"`
+	NextAt       time.Time `json:"nextAt,omitzero"`
+	NextAtSource string    `json:"nextAtSource,omitempty"`
 }
 
 // 拦住自更新的原因。
@@ -2603,6 +2622,9 @@ type SessionStart struct {
 	Purpose string `json:"purpose,omitempty"`
 	// ToolProfile 由 relay 写入，只在 Purpose 为 automation 时生效。
 	ToolProfile string `json:"toolProfile,omitempty"`
+	// AgentLocale 是发起账号此刻的智能体语言，relay 起会话时填。daemon 据此回答 MCP 握手，
+	// 不必在握手时再问 relay。空 = 旧 relay，按 daemon 的缺省语言。
+	AgentLocale string `json:"agentLocale,omitempty"`
 }
 
 // SessionPurposeMemoryGovern —— 这个会话是一次「记忆治理」（用户在场、PTY）。

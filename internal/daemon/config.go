@@ -152,6 +152,8 @@ type Config struct {
 	ReconnectMin time.Duration
 	ReconnectMax time.Duration
 	Heartbeat    time.Duration
+	// LinkReadTimeout overrides the default read deadline for in-process link tests.
+	LinkReadTimeout time.Duration
 
 	// ShutdownMode：daemon 退出 / 断连时如何处置本机会话子进程。
 	//   "kill"（默认）   —— CloseAll 杀光本机 agent 子进程（旧行为）。

@@ -59,6 +59,10 @@ func TestPhaseStartLegacyFollowsRunIDEcho(t *testing.T) {
 		if start.KeySource != wire.AgentKeySourceLocal {
 			t.Fatalf("%s: key source = %q, want the plan's local source", requestID, start.KeySource)
 		}
+		// 账号语言在拿机器锁之前读好，随起会话带下去。
+		if start.AgentLocale != string(a.accountAgentLocale("userA")) {
+			t.Fatalf("%s: agent locale = %q, want the account locale", requestID, start.AgentLocale)
+		}
 		s, ok := a.sessions.Get(start.RequestedSessionID)
 		if !ok {
 			t.Fatalf("no prepared session for %s", requestID)
@@ -161,7 +165,7 @@ func TestResumeRunIDEchoUsesDaemonVersion(t *testing.T) {
 				t.Fatal(err)
 			}
 			a.resumeRuns.advance(resumeTestSID, request.RunID, resumeRunTerminal, time.Time{})
-			if !a.reconcileDaemonSessions(resumeTestMachine, wire.Hello{HasRunningSessions: true, RunningSessions: []string{resumeTestSID}}, false, 0) {
+			if !a.reconcileDaemonSessions(resumeTestMachine, wire.Hello{HasRunningSessions: true, RunningSessions: []string{resumeTestSID}}, a.helloStartingFor(resumeTestMachine, wire.Hello{HasRunningSessions: true, RunningSessions: []string{resumeTestSID}}), false, 0) {
 				t.Fatal("reconciliation failed")
 			}
 			if current, _ := a.sessions.Get(resumeTestSID); current.PhaseLegacy == modern || current.RunID == "" || current.EndedAt != nil {

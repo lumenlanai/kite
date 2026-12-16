@@ -75,6 +75,14 @@ func (a *App) serveRecordSnapshot(c convWaiter, cmd wire.ConvSnapshotRequest) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	if snap, stored, code := a.readConversation(ctx, c.waiterActor(), cmd); stored {
+		if code != "" {
+			a.denyConversationSnapshot("", c, cmd, code)
+		} else if f, err := wire.NewFrame(wire.TypeConvSnapshot, snap); err == nil {
+			c.deliver(f)
+		}
+		return
+	}
 	rec, st, code := a.recordForActor(ctx, c.waiterActor(), cmd.SessionID)
 	if code != "" {
 		a.denyConversationSnapshot("", c, cmd, code)
@@ -103,13 +111,13 @@ func (a *App) serveRecordSnapshot(c convWaiter, cmd wire.ConvSnapshotRequest) {
 	switch {
 	case cmd.TurnOnly || cmd.IndexOnly:
 		// 记录里没有「当前轮」，只回元信息。
-	case cmd.Epoch == epoch && cmd.SinceRev == 0 && cmd.BeforeSeq == 0 && cmd.AfterSeq == 0 && cmd.AroundSeq == 0:
+	case cmd.Epoch == epoch && cmd.SinceRev == 0 && cmd.BeforeSeq == 0 && cmd.AfterSeq == 0 && !cmd.AfterSeqSet && cmd.AroundSeq == 0:
 		// 记录不变：纪元相同、客户端手里是整份 → 空增量，省掉整份重发。
 		snap.Delta = true
 	case cmd.Epoch != "" && cmd.Epoch != epoch:
-		snap.Items, snap.OlderSeq, snap.More = convproj.WindowItems(rec.Items, cmd)
+		snap.Items, snap.OlderSeq, snap.More = windowConvItems(rec.Items, cmd)
 	default:
-		snap.Items, snap.OlderSeq, snap.More = convproj.WindowItems(rec.Items, cmd)
+		snap.Items, snap.OlderSeq, snap.More = windowConvItems(rec.Items, cmd)
 	}
 	if f, err := wire.NewFrame(wire.TypeConvSnapshot, snap); err == nil {
 		c.deliver(f)
@@ -139,6 +147,16 @@ func (a *App) recordForActor(ctx context.Context, actor, sessionID string) (*wir
 	}
 	if code := recordDenialFor(st, found); code != "" {
 		return nil, st, code
+	}
+	if st.Version == convArchiveVersion && a.convStore != nil {
+		s, err := a.convStore.stream(ctx, sessionID)
+		if err != nil {
+			return nil, st, wire.ConvSnapshotDeniedRecordFailed
+		}
+		return &wire.ConvRecord{SessionID: sessionID, Version: st.Version, Source: st.Source,
+			MachineID: s.Machine, Vendor: s.Vendor, Workspace: s.Meta.Workspace, Complete: s.Meta.Complete,
+			StartedAt: s.Meta.StartedAt, EndedAt: s.Meta.EndedAt, Outcome: s.Meta.Outcome, Counts: s.Meta.Counts,
+			LastSeq: s.MaxSeq}, st, ""
 	}
 	if rec, hit := recordCache.get(st.Digest); hit {
 		return rec, st, ""
@@ -177,6 +195,12 @@ func firstN(s string, n int) string {
 // recordSnapshotForTool 给 MCP read_conversation / list_conversation_utterances 取一窗已结束对话的记录（同步、不发帧）。
 // 窗口参数（beforeSeq / afterSeq / aroundSeq / limit）与导航索引请求都照 req；记录视图总带导航能力位。
 func (a *App) recordSnapshotForTool(ctx context.Context, actor string, req wire.ConvSnapshotRequest) (wire.ConvSnapshot, string) {
+	if snap, stored, code := a.readConversation(ctx, actor, req); stored {
+		if code != "" {
+			code = recordToolCode(code)
+		}
+		return snap, code
+	}
 	rec, st, code := a.recordForActor(ctx, actor, req.SessionID)
 	if code != "" {
 		return wire.ConvSnapshot{}, recordToolCode(code)
@@ -191,7 +215,7 @@ func (a *App) recordSnapshotForTool(ctx context.Context, actor string, req wire.
 		Record:    &meta,
 	}
 	if !req.IndexOnly {
-		snap.Items, snap.OlderSeq, snap.More = convproj.WindowItems(rec.Items, req)
+		snap.Items, snap.OlderSeq, snap.More = windowConvItems(rec.Items, req)
 	}
 	if req.Index || req.IndexOnly {
 		order := make([]*wire.ConvItem, len(rec.Items))

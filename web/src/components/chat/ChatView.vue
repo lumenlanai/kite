@@ -41,7 +41,9 @@ import ModelStopLine from '../modelstop/ModelStopLine.vue'
 import type { ModelStopLogin } from '../../i18n/modelStop'
 import ChatTurnFailure from './ChatTurnFailure.vue'
 import { dsrFailureView, isDsrCode, type DsrAction } from '../../util/dsrFailure'
-import type { ConvSubtaskProcess, SessionPhaseValue, TurnFailure } from '../../wire/events'
+import type { ConvBodyRef, ConvSubtaskProcess, SessionPhaseValue, TurnFailure } from '../../wire/events'
+import FilePreviewModal from '../FilePreviewModal.vue'
+import { chatBodyKey } from './chatBody'
 import type { ModelStopView } from '../../wire/view'
 import ChatWaitingCard from './ChatWaitingCard.vue'
 import ChatQuestionCard, { type FormAnswer } from './ChatQuestionCard.vue'
@@ -81,7 +83,7 @@ const props = defineProps<{
   /** 一个文件相对会话基线的差异原文（unified diff）。 */
   loadDiff: (path: string) => Promise<string>
   /** 一次编辑本身的差异原文：按动作里的第几处改动取（设计 I48）。 */
-  loadEditDiff: (actionId: string, index: number) => Promise<string>
+  loadEditDiff: (actionId: string, index: number, ref?: ConvBodyRef) => Promise<string>
   /** 子任务自己的过程（弹窗里看）：按派出它的那条动作的编号取；回看页回「对话不在进行」。 */
   loadSubtask: (actionId: string, q: SubtaskQuery) => Promise<ConvSubtaskProcess>
   /** 把拖进来的文件亮出落点。 */
@@ -338,7 +340,7 @@ const edited = computed(() => {
 })
 
 // 看差异：变更卡里的文件（自会话开始）与动作行里的一次编辑（这一次编辑）用同一个框，同一时刻只开一个。
-const diffView = ref<{ file: WorkdirFile | null; scope: 'session' | 'edit'; nth: EditNth | null; edit: { actionId: string; index: number } | null; anchor: DialogAnchor | null }>({
+const diffView = ref<{ file: WorkdirFile | null; scope: 'session' | 'edit'; nth: EditNth | null; edit: { actionId: string; index: number; ref?: ConvBodyRef } | null; anchor: DialogAnchor | null }>({
   file: null, scope: 'session', nth: null, edit: null, anchor: null,
 })
 function openDiff(file: WorkdirFile, e: MouseEvent) {
@@ -346,7 +348,7 @@ function openDiff(file: WorkdirFile, e: MouseEvent) {
 }
 function loadDiffFor(path: string): Promise<string> {
   const v = diffView.value
-  if (v.scope === 'edit' && v.edit) return props.loadEditDiff(v.edit.actionId, v.edit.index)
+  if (v.scope === 'edit' && v.edit) return props.loadEditDiff(v.edit.actionId, v.edit.index, v.edit.ref)
   return props.loadDiff(path)
 }
 provide(chatEditsKey, {
@@ -355,6 +357,14 @@ provide(chatEditsKey, {
     if (!c || !a.edit) return
     const status = c.op === 'create' ? 'added' : c.op === 'delete' ? 'deleted' : 'modified'
     diffView.value = { file: { path: c.path, status, added: c.added, removed: c.removed }, scope: 'edit', nth, edit: a.edit, anchor: anchorOf(from) }
+  },
+})
+
+// 完整输出：动作行与命令块经 chatBodyKey 交来引用，点开是只读的预览弹框（翻页取全文）。
+const bodyView = ref<{ name: string; blobId: string; bytes: number } | null>(null)
+provide(chatBodyKey, {
+  open(ref, name) {
+    if (props.sessionId) bodyView.value = { name, blobId: ref.id, bytes: ref.bytes }
   },
 })
 
@@ -977,6 +987,9 @@ onBeforeUnmount(() => {
       @close="viewer.open = false"
     />
     <ChatFilePreview v-if="filePreview" :file="filePreview" @close="filePreview = null" />
+    <Teleport v-if="bodyView && sessionId" to="body">
+      <FilePreviewModal :name="bodyView.name" :conv-body="{ sessionId, blobId: bodyView.blobId, bytes: bodyView.bytes }" @close="bodyView = null" />
+    </Teleport>
     <ChatSubtaskDialog :action="subtaskAction" :anchor="subtaskView?.anchor ?? null" :load="loadSubtask" @close="closeSubtask" />
     <ChatDiffViewer :file="diffView.file" :load="loadDiffFor" :anchor="diffView.anchor" :scope="diffView.scope" :nth="diffView.nth" @close="diffView.file = null" />
   </div>

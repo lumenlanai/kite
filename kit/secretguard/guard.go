@@ -7,6 +7,8 @@ import (
 	"errors"
 	"sort"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/lumenlanai/kite/kit/secretmem"
 )
@@ -33,6 +35,30 @@ type Options struct {
 	// ExactMaxLen 是放精确变形表的值的最大长度；0 = MaxExactValueLen。更长的值持有期间也只靠指纹匹配。
 	// `secret run` 客户端的锁页池只有 16 KB，用它把变形表的占用压在池子以内。
 	ExactMaxLen int
+	// SlowScan defaults to one second. OnSlowScan runs on the scanner after it releases guard locks.
+	SlowScan   time.Duration
+	OnSlowScan func(ScanStat)
+}
+
+type ScanStat struct {
+	Bytes                      int
+	ScopeAll                   bool
+	Passes, FPSessions, FPLens int
+	Took                       time.Duration
+}
+
+type Shape struct {
+	Entries, Held, FPSessions, FPLens, LegacyGroups, MachineLens, TaintScopes, TaintsMaxPerScope, CoversMax int
+}
+
+type scanSample struct {
+	stat  ScanStat
+	since time.Time
+}
+
+type writerSample struct {
+	op    string
+	since time.Time
 }
 
 // Guard 保存本机全部有效的已交付值及其指纹，并提供改写入口。并发安全。
@@ -42,28 +68,45 @@ type Guard struct {
 	persistL bool
 	exactMax int
 
-	mu      sync.RWMutex
-	entries map[string]*Entry // requestID → entry
-	index   *fpIndex          // 无精确变形的条目的指纹索引；变更时重建
-	taints  map[string][]taint
+	buildMu    sync.Mutex
+	mu         sync.RWMutex
+	entries    map[string]*Entry // requestID → entry
+	taints     map[string][]taint
+	taintSizes [maxTaintsPerSession + 1]int
+	retired    []*Entry // removed entries whose buffers are cleared after index publication
+
+	idx       atomic.Pointer[fpIndex]
+	active    atomic.Bool
+	closed    atomic.Bool
+	inflight  atomic.Int64
+	drained   chan struct{}
+	drainOnce sync.Once
+	closeDone chan struct{}
+
+	scans      [32]atomic.Pointer[scanSample]
+	shape      atomic.Pointer[Shape]
+	writerWait atomic.Pointer[writerSample]
+	slowScan   time.Duration
+	onSlowScan func(ScanStat)
+
+	testHookFPScan        func()
+	testHookBeforePublish func()
 }
 
 // Entry 是一条已交付值的守卫记录。
 //
-// 指纹按申请会话（SessionID）计算；covers 记下值有效期间这台电脑上活着的其它会话——值作废之后，它们的
-// 输出、终屏快照与归档同样要按这条指纹遮（它们可能在值有效时看到过它，留存里还在）。申请会话被移除之后，
-// 只要还有覆盖的会话没被移除，条目就留着（ownerGone）；覆盖的会话都移除了才删。
+// 指纹按申请会话确认，适用于本机所有会话。covers 仍随文件保存，供旧版读取。
 type Entry struct {
 	SessionID string
 	RequestID string
 
-	value     *secretmem.Buf // 值本身（持有期间）
-	variants  []heldVariant  // 精确变形（持有期间且值不超过 MaxExactValueLen）
-	heads     []longHead     // 长值的开头与分段检查点（持有期间且值超过 MaxExactValueLen）
-	fps       []Fingerprint
-	persist   bool            // 指纹可以落盘
-	covers    map[string]bool // 指纹另外覆盖的会话（不含 SessionID）
-	ownerGone bool            // 申请会话已被移除，只为 covers 留着
+	value    *secretmem.Buf
+	variants []heldVariant
+	heads    []longHead
+	fps      []Fingerprint
+	persist  bool
+	covers   map[string]bool
+	dropping bool
 }
 
 type heldVariant struct {
@@ -109,27 +152,208 @@ func New(o Options) (*Guard, error) {
 	if exactMax <= 0 || exactMax > MaxExactValueLen {
 		exactMax = MaxExactValueLen
 	}
-	return &Guard{pool: o.Pool, key: k, persistL: o.PersistLowEntropy, exactMax: exactMax, entries: map[string]*Entry{}, index: &fpIndex{}, taints: map[string][]taint{}}, nil
+	slowScan := o.SlowScan
+	if slowScan <= 0 {
+		slowScan = time.Second
+	}
+	g := &Guard{
+		pool: o.Pool, key: k, persistL: o.PersistLowEntropy, exactMax: exactMax,
+		entries: make(map[string]*Entry), taints: make(map[string][]taint),
+		drained: make(chan struct{}), closeDone: make(chan struct{}),
+		slowScan: slowScan, onSlowScan: o.OnSlowScan,
+	}
+	g.idx.Store(&fpIndex{})
+	return g, nil
 }
 
-// Active 报告当前是否有任何需要过滤的条目。没有时所有扫描走快速路径。
+// Active 报告当前是否有任何需要过滤的条目。
 func (g *Guard) Active() bool {
-	if g == nil {
+	return g != nil && !g.closed.Load() && g.active.Load()
+}
+
+func (g *Guard) enter() bool {
+	if g == nil || g.closed.Load() {
 		return false
 	}
-	g.mu.RLock()
-	defer g.mu.RUnlock()
-	return g.activeLocked()
+	g.inflight.Add(1)
+	// Close may have started between the first check and registration.
+	if g.closed.Load() {
+		g.leave()
+		return false
+	}
+	return true
 }
 
-func (g *Guard) activeLocked() bool { return len(g.entries) > 0 || len(g.taints) > 0 }
+func (g *Guard) leave() {
+	if g.inflight.Add(-1) == 0 && g.closed.Load() {
+		g.drainOnce.Do(func() { close(g.drained) })
+	}
+}
+
+func (g *Guard) lockWriter(op string) bool {
+	if g == nil || g.closed.Load() {
+		return false
+	}
+	wait := &writerSample{op: op, since: time.Now()}
+	g.writerWait.CompareAndSwap(nil, wait)
+	g.buildMu.Lock()
+	g.writerWait.CompareAndSwap(wait, nil)
+	if !g.enter() {
+		g.buildMu.Unlock()
+		return false
+	}
+	return true
+}
+
+func (g *Guard) unlockWriter() {
+	g.buildMu.Unlock()
+	g.leave()
+}
+
+func (g *Guard) mutate(op string, fn func() (changed bool, needIndex bool)) bool {
+	if !g.lockWriter(op) {
+		return false
+	}
+	defer g.unlockWriter()
+	return g.mutateLocked(fn)
+}
+
+func (g *Guard) mutateLocked(fn func() (changed bool, needIndex bool)) bool {
+	g.mu.Lock()
+	changed, needIndex := fn()
+	var input []indexInput
+	if needIndex {
+		input = g.collectIndexInputLocked()
+	}
+	g.updateActiveLocked()
+	if !needIndex {
+		g.updateShapeLocked()
+	}
+	g.mu.Unlock()
+
+	if needIndex {
+		idx := buildIndex(g.idx.Load(), g.key.Bytes(), input)
+		if g.testHookBeforePublish != nil {
+			g.testHookBeforePublish()
+		}
+		g.idx.Store(idx)
+
+		g.mu.Lock()
+		for _, e := range g.entries {
+			if e.dropping {
+				e.releaseValue()
+				e.dropping = false
+			}
+		}
+		for _, e := range g.retired {
+			e.releaseValue()
+		}
+		g.retired = nil
+		g.updateShapeLocked()
+		g.mu.Unlock()
+	}
+	return changed
+}
+
+func (g *Guard) updateActiveLocked() {
+	g.active.Store(len(g.entries) > 0 || len(g.taints) > 0)
+}
+
+func (g *Guard) updateShapeLocked() {
+	idx := g.idx.Load()
+	shape := Shape{
+		Entries: len(g.entries), LegacyGroups: len(idx.legacy), TaintScopes: len(g.taints),
+		FPSessions: len(idx.legacy), FPLens: idx.lengths,
+	}
+	if idx.machine != nil {
+		shape.MachineLens = len(idx.machine.lens)
+		shape.FPSessions++
+	}
+	for _, e := range g.entries {
+		if e.value != nil {
+			shape.Held++
+		}
+		shape.CoversMax = max(shape.CoversMax, len(e.covers))
+	}
+	for n := len(g.taintSizes) - 1; n > 0; n-- {
+		if g.taintSizes[n] > 0 {
+			shape.TaintsMaxPerScope = n
+			break
+		}
+	}
+	g.shape.Store(&shape)
+}
+
+func (g *Guard) Shape() Shape {
+	if g != nil {
+		if shape := g.shape.Load(); shape != nil {
+			return *shape
+		}
+	}
+	return Shape{}
+}
+
+func (g *Guard) WriterWait() (op string, since time.Time) {
+	if g != nil {
+		if wait := g.writerWait.Load(); wait != nil {
+			return wait.op, wait.since
+		}
+	}
+	return "", time.Time{}
+}
+
+func (g *Guard) Inflight() []ScanStat {
+	var out []ScanStat
+	if g != nil {
+		now := time.Now()
+		for i := range g.scans {
+			if scan := g.scans[i].Load(); scan != nil {
+				stat := scan.stat
+				stat.Took = now.Sub(scan.since)
+				out = append(out, stat)
+			}
+		}
+	}
+	return out
+}
+
+func (g *Guard) beginScan(n int, scope string) (int, *scanSample) {
+	sample := &scanSample{stat: ScanStat{Bytes: n, ScopeAll: scope == AllSessions}, since: time.Now()}
+	for i := range g.scans {
+		if g.scans[i].CompareAndSwap(nil, sample) {
+			return i, sample
+		}
+	}
+	return -1, sample
+}
+
+func (g *Guard) endScan(slot int, sample *scanSample, idx *fpIndex, passes int) {
+	if slot >= 0 {
+		g.scans[slot].Store(nil)
+	}
+	stat := sample.stat
+	stat.Took = time.Since(sample.since)
+	stat.Passes = passes
+	if idx != nil {
+		stat.FPSessions = len(idx.legacy)
+		if idx.machine != nil {
+			stat.FPSessions++
+		}
+		stat.FPLens = idx.lengths
+	}
+	g.leave()
+	if g.onSlowScan != nil && stat.Took >= g.slowScan {
+		g.onSlowScan(stat)
+	}
+}
 
 // Add 登记一个已交付的值：生成变形放进锁页池，并生成指纹。池不够时整条拒收，不留半截。
 // 守卫自己在池里存一份值的拷贝；调用方的 value 仍归调用方（用完自己清零）。
 func (g *Guard) Add(sessionID, requestID string, value []byte) (*Entry, error) {
-	if g == nil {
+	if !g.enter() {
 		return nil, ErrNoKey
 	}
+	defer g.leave()
 	if len(value) < MinVariantLen {
 		return nil, errors.New("secretguard: 值太短")
 	}
@@ -160,9 +384,13 @@ func (g *Guard) AddOwned(sessionID, requestID string, value *secretmem.Buf) (*En
 
 // add 以 vbuf 作为条目持有的值生成变形与指纹。失败时不碰 vbuf（归调用方处置），已经放进池里的变形一并释放。
 func (g *Guard) add(sessionID, requestID string, vbuf *secretmem.Buf) (*Entry, error) {
+	if !g.lockWriter("add") {
+		return nil, ErrNoKey
+	}
+	defer g.unlockWriter()
 	value := vbuf.Bytes()
 	e := &Entry{SessionID: sessionID, RequestID: requestID, covers: map[string]bool{}}
-	rollback := func() { e.release() }
+	rollback := func() { e.releaseValue() }
 	vars := Variants(value)
 	defer func() {
 		for i := range vars {
@@ -170,8 +398,13 @@ func (g *Guard) add(sessionID, requestID string, vbuf *secretmem.Buf) (*Entry, e
 		}
 	}()
 	key := g.key.Bytes()
+	legacyBase, base := prefilterBase(key, sessionID), machineBase(key)
 	for _, v := range vars {
-		e.fps = append(e.fps, MakeFingerprint(key, sessionID, v))
+		e.fps = append(e.fps, Fingerprint{
+			Kind: v.Kind, Len: len(v.Data), Pre: rollHash(legacyBase, v.Data),
+			Confirm: confirmValue(key, sessionID, v.Kind, v.Data),
+			machine: rollHash(base, v.Data), hasMachine: true,
+		})
 		if len(value) > g.exactMax {
 			h, err := g.makeLongHead(key, v)
 			if err != nil {
@@ -190,13 +423,14 @@ func (g *Guard) add(sessionID, requestID string, vbuf *secretmem.Buf) (*Entry, e
 	}
 	e.value = vbuf // 变形都放得下了才把值交给条目：此前任何一步失败，rollback 都不会碰 vbuf
 	e.persist = g.CanPersist(value)
-	g.mu.Lock()
-	if old := g.entries[requestID]; old != nil {
-		old.release()
-	}
-	g.entries[requestID] = e
-	g.rebuildLocked()
-	g.mu.Unlock()
+	g.mutateLocked(func() (bool, bool) {
+		old := g.entries[requestID]
+		if old != nil {
+			g.retired = append(g.retired, old)
+		}
+		g.entries[requestID] = e
+		return true, old != nil || len(e.variants) == 0
+	})
 	return e, nil
 }
 
@@ -237,12 +471,7 @@ func (h *longHead) prefixOf(key, t []byte) bool {
 // Load 从落盘的指纹恢复条目（daemon 重启后）。恢复的条目没有值也没有精确变形，只靠指纹。
 // covers 是落盘时记下的覆盖会话。
 func (g *Guard) Load(sessionID, requestID string, fps []Fingerprint, covers []string) {
-	if g == nil || len(fps) == 0 {
-		return
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.entries[requestID] != nil {
+	if len(fps) == 0 {
 		return
 	}
 	e := &Entry{SessionID: sessionID, RequestID: requestID, fps: append([]Fingerprint(nil), fps...), persist: true, covers: map[string]bool{}}
@@ -251,21 +480,25 @@ func (g *Guard) Load(sessionID, requestID string, fps []Fingerprint, covers []st
 			e.covers[c] = true
 		}
 	}
-	g.entries[requestID] = e
-	g.rebuildLocked()
+	g.mutate("Load", func() (bool, bool) {
+		if g.entries[requestID] != nil {
+			return false, false
+		}
+		g.entries[requestID] = e
+		return true, true
+	})
 }
 
-// Cover 把会话加进所有条目的覆盖范围：值有效期间活着（正在跑、刚起来）的会话，值作废后它们的
-// 留存照样按指纹遮。**只留指纹的条目也要加**（E6）：值作废或 daemon 重启之后，新起的会话/续接的
-// 旧会话仍可能读到那段留存，不加就按指纹认不出来。daemon 在交付落进守卫之后对当时活着的全部会话、
-// 在每个会话起来时对它各调一次。返回覆盖范围有没有变：变了，调用方要把它落盘（覆盖范围随指纹一起
-// 落盘，daemon 重启之后照样生效）。
+// Cover 保存旧版读者使用的覆盖会话。返回文件内容是否改变。
 func (g *Guard) Cover(sessionIDs ...string) bool {
-	if g == nil || len(sessionIDs) == 0 {
+	if g == nil || g.closed.Load() || len(sessionIDs) == 0 {
 		return false
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.closed.Load() {
+		return false
+	}
 	changed := false
 	for _, e := range g.entries {
 		for _, sid := range sessionIDs {
@@ -276,75 +509,70 @@ func (g *Guard) Cover(sessionIDs ...string) bool {
 		}
 	}
 	if changed {
-		g.rebuildLocked()
+		g.updateShapeLocked()
 	}
 	return changed
 }
 
 // DropValue 让一个条目放弃值和精确变形（值作废 / 撤销），只留指纹。
 func (g *Guard) DropValue(requestID string) {
-	if g == nil {
-		return
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if e := g.entries[requestID]; e != nil {
-		e.releaseValue()
-		g.rebuildLocked()
-	}
+	g.mutate("DropValue", func() (bool, bool) {
+		if e := g.entries[requestID]; e != nil && e.value != nil {
+			e.dropping = true
+			return true, true
+		}
+		return false, false
+	})
 }
 
-// RemoveSession 会话被移除：它名下的条目清掉值；它不再需要被任何条目覆盖。申请会话已移除、
-// 覆盖的会话也都移除了的条目整条删掉。
+// RemoveSession 释放该会话名下的值并移除该会话的续接记录。指纹仍对本机有效。
 func (g *Guard) RemoveSession(sessionID string) {
-	if g == nil {
-		return
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	for id, e := range g.entries {
-		if e.SessionID == sessionID {
-			e.release()
-			e.ownerGone = true
+	g.mutate("RemoveSession", func() (bool, bool) {
+		changed := g.dropScopeLocked(sessionID)
+		needIndex := false
+		for _, e := range g.entries {
+			if e.SessionID == sessionID && e.value != nil {
+				e.dropping = true
+				needIndex = true
+			}
+			if e.covers[sessionID] {
+				delete(e.covers, sessionID)
+				changed = true
+			}
 		}
-		delete(e.covers, sessionID)
-		if e.ownerGone && len(e.covers) == 0 {
-			delete(g.entries, id)
-		}
-	}
-	delete(g.taints, sessionID)
-	g.rebuildLocked()
+		return changed || needIndex, needIndex
+	})
 }
 
-// Expire 删除一个会话名下的全部条目，不管还覆盖着谁（指纹满 30 天整组删除）。
+// Expire 删除一个会话名下的全部条目。
 func (g *Guard) Expire(sessionID string) {
-	if g == nil {
-		return
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	for id, e := range g.entries {
-		if e.SessionID == sessionID {
-			e.release()
-			delete(g.entries, id)
+	g.mutate("Expire", func() (bool, bool) {
+		changed := g.dropScopeLocked(sessionID)
+		needIndex := false
+		for id, e := range g.entries {
+			if e.SessionID == sessionID {
+				g.retireLocked(id, e)
+				needIndex = true
+			}
 		}
-	}
-	delete(g.taints, sessionID)
-	g.rebuildLocked()
+		return changed || needIndex, needIndex
+	})
 }
 
 // Remove 删除一个条目。
 func (g *Guard) Remove(requestID string) {
-	if g == nil {
-		return
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if e := g.entries[requestID]; e != nil {
-		e.release()
-		delete(g.entries, requestID)
-		g.rebuildLocked()
-	}
+	g.mutate("Remove", func() (bool, bool) {
+		if e := g.entries[requestID]; e != nil {
+			g.retireLocked(requestID, e)
+			return true, true
+		}
+		return false, false
+	})
+}
+
+func (g *Guard) retireLocked(id string, e *Entry) {
+	g.retired = append(g.retired, e)
+	delete(g.entries, id)
 }
 
 // Value 把条目当前的值拷给调用方（调用方负责清零）。值已作废时 ok=false。
@@ -355,7 +583,7 @@ func (g *Guard) Value(requestID string) (value []byte, ok bool) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	e := g.entries[requestID]
-	if e == nil || e.value == nil {
+	if g.closed.Load() || e == nil || e.value == nil {
 		return nil, false
 	}
 	return append([]byte(nil), e.value.Bytes()...), true
@@ -369,51 +597,97 @@ func (g *Guard) Holds(requestID string) bool {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	e := g.entries[requestID]
-	return e != nil && e.value != nil
+	return !g.closed.Load() && e != nil && e.value != nil
 }
 
-// Close 清零并释放全部条目和 K_guard。
+// Close 等待所有已进入的操作，然后清零并归还锁页。
 func (g *Guard) Close() {
 	if g == nil {
 		return
 	}
+	if !g.closed.CompareAndSwap(false, true) {
+		<-g.closeDone
+		return
+	}
+	if g.inflight.Load() == 0 {
+		g.drainOnce.Do(func() { close(g.drained) })
+	}
+	<-g.drained
+
+	g.buildMu.Lock()
 	g.mu.Lock()
-	defer g.mu.Unlock()
+	g.idx.Store(&fpIndex{})
+	g.active.Store(false)
 	for id, e := range g.entries {
-		e.release()
+		e.releaseValue()
 		delete(g.entries, id)
 	}
 	clear(g.taints)
+	clear(g.taintSizes[:])
+	g.updateShapeLocked()
 	g.key.Free()
-	g.index = &fpIndex{}
+	g.mu.Unlock()
+	g.buildMu.Unlock()
+	close(g.closeDone)
 }
 
-// AddTaint 登记一条续接遮罩记录（见 taint）：scope 会话的留存里，prefix 后面紧跟着 Mask。prefix 里的 CR/LF 不算。
+// AddTaint 登记一条续接遮罩记录（见 taint）；prefix 中的 CR/LF 不计。
 func (g *Guard) AddTaint(scope string, prefix []byte) {
-	if g == nil || scope == AllSessions {
+	if scope == AllSessions || !g.enter() {
 		return
 	}
-	flat, _ := stripCRLF(prefix)
-	defer clear(flat)
+	defer g.leave()
+	flat := prefix
+	if bytes.ContainsAny(prefix, "\r\n") {
+		flat, _ = stripCRLF(prefix)
+		defer clear(flat)
+	}
 	if len(flat) == 0 {
 		return
 	}
+	t := taint{n: len(flat), confirm: confirmIn(g.key.Bytes(), taintDomain, scope, "", flat)}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.key == nil {
-		return
-	}
-	t := taint{n: len(flat), confirm: confirmIn(g.key.Bytes(), taintDomain, scope, "", flat)}
 	list := g.taints[scope]
 	for _, x := range list {
 		if x == t {
 			return
 		}
 	}
-	if len(list) >= maxTaintsPerSession {
-		list = list[1:]
+	if len(list) == maxTaintsPerSession {
+		copy(list, list[1:])
+		list[len(list)-1] = t
+		return
+	}
+	if len(list) > 0 {
+		g.taintSizes[len(list)]--
 	}
 	g.taints[scope] = append(list, t)
+	g.taintSizes[len(list)+1]++
+	g.updateActiveLocked()
+	g.updateShapeLocked()
+}
+
+// DropScope 移除指定 scope 的续接记录。
+func (g *Guard) DropScope(scope string) {
+	if g == nil || g.closed.Load() {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.closed.Load() && g.dropScopeLocked(scope) {
+		g.updateActiveLocked()
+		g.updateShapeLocked()
+	}
+}
+
+func (g *Guard) dropScopeLocked(scope string) bool {
+	if n := len(g.taints[scope]); n > 0 {
+		g.taintSizes[n]--
+		delete(g.taints, scope)
+		return true
+	}
+	return false
 }
 
 // ExportEntry 是 Export 的一条记录：属于哪个会话、哪条请求、哪些指纹、另外覆盖哪些会话。
@@ -441,6 +715,9 @@ func (g *Guard) Export() []ExportEntry {
 	}
 	g.mu.RLock()
 	defer g.mu.RUnlock()
+	if g.closed.Load() {
+		return nil
+	}
 	var out []ExportEntry
 	for _, e := range g.entries {
 		if !e.persist {
@@ -473,8 +750,14 @@ func (g *Guard) LoadFile(sessionID, requestID string, fps []FileFingerprint, cov
 
 // Fingerprints 返回条目的指纹（测试和落盘用）。
 func (g *Guard) Fingerprints(requestID string) []Fingerprint {
+	if g == nil {
+		return nil
+	}
 	g.mu.RLock()
 	defer g.mu.RUnlock()
+	if g.closed.Load() {
+		return nil
+	}
 	if e := g.entries[requestID]; e != nil {
 		return append([]Fingerprint(nil), e.fps...)
 	}
@@ -497,126 +780,188 @@ func (e *Entry) releaseValue() {
 	e.heads = nil
 }
 
-func (e *Entry) release() { e.releaseValue() }
-
 // ---- 指纹索引 ----
 
-// fpIndex 把「没有精确变形」的条目的指纹按（会话 → 长度 → 预筛值）组织起来。
+// fpIndex is immutable after publication. Machine fingerprints share a rolling
+// hash; old fingerprints retain the base derived for their owner.
 type fpIndex struct {
-	sessions []*fpSession
-	maxLen   int
-	holdMax  int
+	machine                  *fpGroup
+	legacy                   map[string]*fpGroup
+	maxLen, holdMax, lengths int
 }
 
-type fpSession struct {
-	id     string
-	covers map[string]bool // 这个会话名下条目另外覆盖的会话（并集）
-	base   uint64
-	lens   []int
-	pow    map[int]uint64 // B^L
-	byLen  map[int]map[uint64][]Fingerprint
-	maxLen int
-	// holdMax：只靠指纹、认不出「写到一半」的条目（值已作废）里最长的变形长度。流式过滤要为它们一直扣住
-	// holdMax−1 个字节的尾巴；持有中的长值有开头与检查点，不用这样扣。
-	holdMax int
+type fpGroup struct {
+	base     uint64
+	lens     []int
+	byLength map[int]int
+	pow      []uint64
+	tables   []map[uint64][]fpCand
 }
 
-func (g *Guard) rebuildLocked() {
-	idx := &fpIndex{}
-	bySession := map[string]*fpSession{}
-	key := g.key.Bytes()
+type fpCand struct {
+	lenIdx       int
+	pre          uint64
+	ownerSession string
+	kind         string
+	c            []byte
+}
+
+type indexInput struct {
+	session   string
+	fps       []Fingerprint
+	valueGone bool
+}
+
+func (g *Guard) collectIndexInputLocked() []indexInput {
+	in := make([]indexInput, 0, len(g.entries))
 	for _, e := range g.entries {
-		if len(e.variants) > 0 {
-			continue // 持有精确变形的条目走精确匹配
-		}
-		s := bySession[e.SessionID]
-		if s == nil {
-			s = &fpSession{id: e.SessionID, covers: map[string]bool{}, base: prefilterBase(key, e.SessionID), pow: map[int]uint64{}, byLen: map[int]map[uint64][]Fingerprint{}}
-			bySession[e.SessionID] = s
-			idx.sessions = append(idx.sessions, s)
-		}
-		for c := range e.covers {
-			s.covers[c] = true
-		}
-		for _, f := range e.fps {
-			m := s.byLen[f.Len]
-			if m == nil {
-				m = map[uint64][]Fingerprint{}
-				s.byLen[f.Len] = m
-				s.lens = append(s.lens, f.Len)
-				p := uint64(1)
-				for i := 0; i < f.Len; i++ {
-					p = mulmod61(p, s.base)
-				}
-				s.pow[f.Len] = p
-			}
-			m[f.Pre] = append(m[f.Pre], f)
-			if f.Len > s.maxLen {
-				s.maxLen = f.Len
-			}
-			if e.value == nil && f.Len > s.holdMax {
-				s.holdMax = f.Len
-			}
-		}
-		if s.maxLen > idx.maxLen {
-			idx.maxLen = s.maxLen
-		}
-		if s.holdMax > idx.holdMax {
-			idx.holdMax = s.holdMax
+		if len(e.variants) == 0 || e.dropping {
+			in = append(in, indexInput{session: e.SessionID, fps: e.fps, valueGone: e.value == nil || e.dropping})
 		}
 	}
-	for _, s := range idx.sessions {
-		sort.Ints(s.lens)
-	}
-	g.index = idx
+	return in
 }
 
-// ---- 匹配 ----
+func buildIndex(prev *fpIndex, key []byte, in []indexInput) *fpIndex {
+	idx := &fpIndex{legacy: make(map[string]*fpGroup)}
+	for _, item := range in {
+		for _, f := range item.fps {
+			var group, previous *fpGroup
+			pre := f.Pre
+			if f.hasMachine {
+				previous = prev.machine
+				if idx.machine == nil {
+					idx.machine = newFPGroup(previous, func() uint64 { return machineBase(key) })
+				}
+				group, pre = idx.machine, f.machine
+			} else {
+				previous = prev.legacy[item.session]
+				group = idx.legacy[item.session]
+				if group == nil {
+					group = newFPGroup(previous, func() uint64 { return prefilterBase(key, item.session) })
+					idx.legacy[item.session] = group
+				}
+			}
+			at, exists := group.byLength[f.Len]
+			if !exists {
+				at = group.addLength(f.Len, previous)
+				idx.lengths++
+			}
+			cand := fpCand{lenIdx: at, pre: pre, ownerSession: item.session, kind: f.Kind, c: f.Confirm[:]}
+			table := group.tables[cand.lenIdx]
+			table[cand.pre] = append(table[cand.pre], cand)
+			idx.maxLen = max(idx.maxLen, f.Len)
+			if item.valueGone {
+				idx.holdMax = max(idx.holdMax, f.Len)
+			}
+		}
+	}
+	return idx
+}
+
+func newFPGroup(prev *fpGroup, base func() uint64) *fpGroup {
+	group := &fpGroup{byLength: make(map[int]int)}
+	if prev != nil {
+		group.base = prev.base
+	} else {
+		group.base = base()
+	}
+	return group
+}
+
+func (s *fpGroup) addLength(n int, prev *fpGroup) int {
+	at := len(s.lens)
+	s.byLength[n] = at
+	s.lens = append(s.lens, n)
+	s.tables = append(s.tables, make(map[uint64][]fpCand))
+	if prev != nil {
+		if i, ok := prev.byLength[n]; ok {
+			s.pow = append(s.pow, prev.pow[i])
+			return at
+		}
+	}
+	pow, base := uint64(1), s.base
+	for L := n; L > 0; L >>= 1 {
+		if L&1 != 0 {
+			pow = mulmod61(pow, base)
+		}
+		base = mulmod61(base, base)
+	}
+	s.pow = append(s.pow, pow)
+	return at
+}
 
 type interval struct{ s, e int }
 
-// AllSessions 是 scope 的「不限会话」取值：指纹按本机全部会话匹配。
+// AllSessions is used when the input has no specific scope for continuation records.
 const AllSessions = ""
 
-// findLocked 找出 b 里所有命中区间（未合并）。调用方持读锁。
-//
-// scope 只收窄**指纹**匹配的范围（scope 非空时只用这个会话自己的指纹，以及覆盖了它的条目的指纹）：精确
-// 变形一律按本机全部有效值匹配。指纹预筛值按会话各自派生，每多一个会话就多一遍滚动哈希；指纹最多保留
-// 30 天，一台用过这项能力的电脑会攒下不少会话。终端输出、终屏快照这类大块内容都只属于一个会话：它自己
-// 申请过的值，加上它活着期间本机交付过的值（见 Entry.covers），就是它的留存里可能出现的全部。
-func (g *Guard) findLocked(b []byte, scope string) []interval {
+var exactWindow = 1 << 20
+
+// findExactLocked finds matches with starts in [lo, hi), including patterns
+// that extend into the overlap after hi. The caller holds the read lock.
+func (g *Guard) findExactLocked(b []byte, lo, hi int) []interval {
 	var hits []interval
-	for _, e := range g.entries {
-		for _, v := range e.variants {
-			pat := v.buf.Bytes()
-			if len(pat) == 0 {
-				continue
+	check := func(pat []byte) {
+		if len(pat) == 0 {
+			return
+		}
+		end := hi + min(len(pat)-1, len(b)-hi)
+		var match interval
+		for from := lo; from < hi && from <= end-len(pat); {
+			i := bytes.Index(b[from:end], pat)
+			if i < 0 {
+				break
 			}
-			from := 0
-			for from <= len(b)-len(pat) {
-				i := bytes.Index(b[from:], pat)
-				if i < 0 {
-					break
-				}
-				hits = append(hits, interval{from + i, from + i + len(pat)})
-				from += i + 1
+			start := from + i
+			if match.e < start && match.e > match.s {
+				hits = append(hits, match)
+				match = interval{}
 			}
+			if match.e == match.s {
+				match.s = start
+			}
+			match.e = start + len(pat)
+			from = start + 1
+		}
+		if match.e > match.s {
+			hits = append(hits, match)
 		}
 	}
-	key := g.key.Bytes()
-	for _, s := range g.index.sessions {
-		if !s.inScope(scope) {
-			continue
+	for _, e := range g.entries {
+		for _, v := range e.variants {
+			check(v.buf.Bytes())
 		}
-		for _, L := range s.lens {
+		for _, h := range e.heads {
+			check(h.head.Bytes())
+		}
+	}
+	return hits
+}
+
+// scanFP hashes against the published snapshot without holding guard locks.
+// The caller has registered its use of the key with enter.
+func (g *Guard) scanFP(idx *fpIndex, b []byte, scope string) []interval {
+	if idx.lengths == 0 || len(b) < MinVariantLen {
+		return nil
+	}
+	if g.testHookFPScan != nil {
+		g.testHookFPScan()
+	}
+	key := g.key.Bytes()
+	var hits []interval
+	check := func(s *fpGroup) {
+		if s == nil || !s.inScope(scope) {
+			return
+		}
+		for n, L := range s.lens {
 			if len(b) < L {
 				continue
 			}
-			table := s.byLen[L]
-			pow := s.pow[L]
+			table, pow := s.tables[n], s.pow[n]
 			var h uint64
-			for i := 0; i < len(b); i++ {
-				h = mulmod61(h, s.base) + uint64(b[i]) + 1
+			for i, c := range b {
+				h = mulmod61(h, s.base) + uint64(c) + 1
 				if h >= mod61 {
 					h -= mod61
 				}
@@ -631,28 +976,25 @@ func (g *Guard) findLocked(b []byte, scope string) []interval {
 				if i < L-1 {
 					continue
 				}
-				cands, ok := table[h]
-				if !ok {
-					continue
-				}
-				win := b[i-L+1 : i+1]
-				for _, c := range cands {
-					want := confirmValue(key, s.id, c.Kind, win)
-					if hmac.Equal(want[:], c.Confirm[:]) {
-						hits = append(hits, interval{i - L + 1, i + 1})
+				start := i - L + 1
+				for _, c := range table[h] {
+					want := confirmValue(key, c.ownerSession, c.kind, b[start:i+1])
+					if hmac.Equal(want[:], c.c) {
+						hits = append(hits, interval{start, i + 1})
 						break
 					}
 				}
 			}
 		}
 	}
+	check(idx.machine)
+	for _, group := range idx.legacy {
+		check(group)
+	}
 	return hits
 }
 
-// inScope 报告 scope 的内容要不要按这组指纹匹配。
-func (s *fpSession) inScope(scope string) bool {
-	return scope == AllSessions || s.id == scope || s.covers[scope]
-}
+func (s *fpGroup) inScope(scope string) bool { return true }
 
 func mergeIntervals(hits []interval) []interval {
 	if len(hits) == 0 {
@@ -695,26 +1037,21 @@ func applyMask(b []byte, iv []interval) []byte {
 // Bytes 把 b 里命中的变形换成 Mask，返回新切片和命中次数。没有命中时原样返回 b。指纹按全部会话匹配。
 func (g *Guard) Bytes(b []byte) ([]byte, int) { return g.BytesIn(AllSessions, b) }
 
-// BytesIn 同 Bytes，指纹只用 scope 这个会话的（见 findLocked）。
+// BytesIn applies the byte matcher to input from scope.
 func (g *Guard) BytesIn(scope string, b []byte) ([]byte, int) {
-	if g == nil || len(b) == 0 {
+	if len(b) == 0 || !g.Active() || !g.enter() {
 		return b, 0
 	}
-	g.mu.RLock()
-	defer g.mu.RUnlock()
-	if !g.activeLocked() {
-		return b, 0
-	}
-	iv := mergeIntervals(g.findLocked(b, scope))
-	if len(iv) == 0 {
-		return b, 0
-	}
+	slot, sample := g.beginScan(len(b), scope)
+	found := g.findMatches(b, scope, false, false)
+	g.endScan(slot, sample, found.idx, found.passes)
+	iv := mergeIntervals(found.hits)
 	return applyMask(b, iv), len(iv)
 }
 
 // String 同 Bytes，作用于字符串。
 func (g *Guard) String(s string) (string, int) {
-	if g == nil || s == "" || !g.Active() {
+	if s == "" || !g.Active() {
 		return s, 0
 	}
 	out, n := g.Text([]byte(s))
@@ -724,64 +1061,112 @@ func (g *Guard) String(s string) (string, int) {
 	return string(out), n
 }
 
-// Text 在 Bytes 之外再处理「换行 base64」：先去掉 \r\n 再匹配，命中区间映射回原文（含中间的换行）。
-// 用于渲染后的文本、终屏快照、归档等批量扫描。指纹按全部会话匹配。
+// Text also masks forms split by CR/LF.
 func (g *Guard) Text(b []byte) ([]byte, int) { return g.TextIn(AllSessions, b) }
 
-// TextIn 同 Text，指纹只用 scope 这个会话的。
+// TextIn uses scope to select continuation records.
 func (g *Guard) TextIn(scope string, b []byte) ([]byte, int) {
-	if g == nil || len(b) == 0 {
+	if len(b) == 0 || !g.Active() || !g.enter() {
 		return b, 0
 	}
-	g.mu.RLock()
-	defer g.mu.RUnlock()
-	if !g.activeLocked() {
-		return b, 0
-	}
-	iv := mergeIntervals(g.findTextLocked(b, scope))
-	if len(iv) == 0 {
-		return b, 0
-	}
+	iv := mergeIntervals(g.findText(b, scope))
 	return applyMask(b, iv), len(iv)
 }
 
-// findTextLocked 同 findLocked，另按去掉 \r\n 之后的文本再找一遍，命中区间映射回原文（未合并）；scope 会话
-// 有续接遮罩记录时，「已放行的前半截 + Mask」也算命中（见 taint）。
-func (g *Guard) findTextLocked(b []byte, scope string) []interval {
-	hits := g.findLocked(b, scope)
-	stripped, origin := b, []int(nil)
-	if bytes.ContainsAny(b, "\r\n") {
-		stripped, origin = stripCRLF(b)
-		for _, h := range g.findLocked(stripped, scope) {
-			hits = append(hits, interval{origin[h.s], origin[h.e-1] + 1})
-		}
-	}
-	if len(g.taints) > 0 && bytes.Contains(stripped, []byte(Mask)) {
-		at := func(i int) int {
-			if origin == nil {
-				return i
-			}
-			return origin[i]
-		}
-		for _, h := range g.findTaintsLocked(stripped, scope) {
-			hits = append(hits, interval{at(h.s), at(h.e-1) + 1})
-		}
-	}
-	return hits
+func (g *Guard) findText(b []byte, scope string) []interval {
+	slot, sample := g.beginScan(len(b), scope)
+	found := g.findMatches(b, scope, true, false)
+	g.endScan(slot, sample, found.idx, found.passes)
+	return found.hits
 }
 
-// taintScanBudget 是一次扫描最多做的续接遮罩核对（HMAC）次数。超出之后剩下的每处 Mask 不再逐条核对，直接把它
-// 前面「最长那条前半截」的字节一并遮掉（宁可多遮）：留存里有大量遮罩文字、会话里又登记了很多条时，一次快照
-// 不至于做到秒级、长时间压着读锁（安全复审第 4 轮 N2）。
+type scanResult struct {
+	hits    []interval
+	idx     *fpIndex
+	passes  int
+	partial int
+	over    interval
+	maxLen  int
+}
+
+func (g *Guard) findMatches(b []byte, scope string, text, stream bool) scanResult {
+	budget := taintScanBudget
+	folded := text && bytes.ContainsAny(b, "\r\n")
+	raw := g.scanExactWindows(b, scope, text && !folded, stream, &budget)
+	if !folded {
+		raw.hits = append(raw.hits, g.scanFP(raw.idx, b, scope)...)
+		return raw
+	}
+
+	stripped, removed := stripCRLF(b)
+	defer clear(stripped)
+	flat := g.scanExactWindows(stripped, scope, true, stream, &budget)
+	// Use the last index observed under a read lock for both passes.
+	raw.idx = flat.idx
+	raw.hits = append(raw.hits, g.scanFP(raw.idx, b, scope)...)
+	flat.hits = append(flat.hits, g.scanFP(raw.idx, stripped, scope)...)
+	for _, h := range flat.hits {
+		raw.hits = append(raw.hits, interval{originOf(removed, h.s), originOf(removed, h.e-1) + 1})
+	}
+	raw.passes += flat.passes
+	raw.maxLen = max(raw.maxLen, flat.maxLen)
+	if stream && flat.partial >= 0 && len(stripped)-flat.partial >= minWrappedHold {
+		start := originOf(removed, flat.partial)
+		if len(b)-start > wrappedSpanMax(len(stripped)-flat.partial) {
+			raw.over = interval{start, originOf(removed, len(stripped)-1) + 1}
+		} else if raw.partial < 0 || start < raw.partial {
+			raw.partial = start
+		}
+	}
+	return raw
+}
+
+func (g *Guard) scanExactWindows(b []byte, scope string, taints, stream bool, budget *int) scanResult {
+	found := scanResult{partial: -1, passes: 1}
+	for lo := 0; ; {
+		hi := lo + min(exactWindow, len(b)-lo)
+		g.mu.RLock()
+		found.hits = append(found.hits, g.findExactLocked(b, lo, hi)...)
+		if taints && len(g.taints) > 0 {
+			found.hits = append(found.hits, g.findTaintsLocked(b, scope, lo, hi, budget)...)
+		}
+		found.idx = g.idx.Load()
+		if stream && hi == len(b) {
+			heldMax := g.maxPatternLenLocked(&fpIndex{})
+			found.maxLen = max(heldMax, g.fpMaxLenLocked(found.idx))
+			from := max(0, len(b)-exactWindow)
+			from -= min(from, wrappedSpanMax(heldMax))
+			found.partial, found.over = g.partialStartLocked(b[from:])
+			if found.partial >= 0 {
+				found.partial += from
+			}
+			if found.over.e > found.over.s {
+				found.over.s += from
+				found.over.e += from
+			}
+		}
+		g.mu.RUnlock()
+		if hi == len(b) {
+			return found
+		}
+		lo = hi
+	}
+}
+
+// taintScanBudget bounds the total number of prefix bytes fed to HMAC in a
+// scan. When it runs out, mask the longest possible prefix conservatively.
 const taintScanBudget = 4096
 
 // findTaintsLocked 在（去掉 CR/LF 的）b 里找「续接遮罩记录的前半截 + Mask」。调用方持读锁。
 // 同一会话的记录按前半截长度分组：每处 Mask 对每种长度只算一次 HMAC，再查集合。
-func (g *Guard) findTaintsLocked(b []byte, scope string) []interval {
+func (g *Guard) findTaintsLocked(b []byte, scope string, lo, hi int, budget *int) []interval {
+	end := hi + min(len(Mask)-1, len(b)-hi)
+	if !bytes.Contains(b[lo:end], []byte(Mask)) {
+		return nil
+	}
 	key := g.key.Bytes()
 	mac := hmac.New(sha256.New, key)
 	var sum [sha256.Size]byte
-	budget := taintScanBudget
 	var hits []interval
 	check := func(sid string, list []taint) {
 		byLen := map[int]map[[confirmLen]byte]bool{}
@@ -793,22 +1178,23 @@ func (g *Guard) findTaintsLocked(b []byte, scope string) []interval {
 			byLen[t.n][t.confirm] = true
 			maxN = max(maxN, t.n)
 		}
-		for from := 0; ; {
-			i := bytes.Index(b[from:], []byte(Mask))
+		for from := lo; from < hi; {
+			i := bytes.Index(b[from:end], []byte(Mask))
 			if i < 0 {
 				return
 			}
 			m := from + i
 			from = m + len(Mask)
-			if budget < len(byLen) {
-				hits = append(hits, interval{max(0, m-maxN), m + len(Mask)})
-				continue
-			}
-			budget -= len(byLen)
 			for n, set := range byLen {
 				if n > m {
 					continue
 				}
+				if *budget < n {
+					hits = append(hits, interval{max(0, m-maxN), m + len(Mask)})
+					*budget = 0
+					break
+				}
+				*budget -= n
 				mac.Reset()
 				writeConfirmHeader(mac, taintDomain, sid, "")
 				mac.Write(b[m-n : m])
@@ -832,18 +1218,21 @@ func (g *Guard) findTaintsLocked(b []byte, scope string) []interval {
 	return hits
 }
 
-// stripCRLF 去掉 \r\n，返回去掉后的文本与「去掉后的下标 → 原文下标」。
-func stripCRLF(b []byte) (stripped []byte, origin []int) {
+// stripCRLF records each deletion at its offset in the stripped input.
+func stripCRLF(b []byte) (stripped []byte, removed []int32) {
 	stripped = make([]byte, 0, len(b))
-	origin = make([]int, 0, len(b))
-	for i, c := range b {
+	for _, c := range b {
 		if c == '\r' || c == '\n' {
-			continue
+			removed = append(removed, int32(len(stripped)))
+		} else {
+			stripped = append(stripped, c)
 		}
-		stripped = append(stripped, c)
-		origin = append(origin, i)
 	}
-	return stripped, origin
+	return stripped, removed
+}
+
+func originOf(removed []int32, i int) int {
+	return i + sort.Search(len(removed), func(j int) bool { return int(removed[j]) > i })
 }
 
 // minWrappedHold：换行之后的尾巴至少有这么多个字符对得上某个变形的开头，才因「可能是换行 base64 写到一半」扣住。
@@ -852,7 +1241,10 @@ const minWrappedHold = 4
 
 // wrappedSpanMax 是「对上 k 个字符的折行前缀」最多能占的原文字节数：一行一个字符、行尾 CRLF 是 3 个字节，
 // 再留一点余量。超过它就不再当成写到一半扣着——否则一段前缀后面跟着源源不断的空行，扣住的尾巴会无限增长。
-func wrappedSpanMax(k int) int { return 3*k + 16 }
+func wrappedSpanMax(k int) int {
+	const maxInt = int(^uint(0) >> 1)
+	return 3*min(k, (maxInt-16)/3) + 16
+}
 
 // partialStartLocked 返回 b 末尾「某个变形写到一半」的起点（取最早的那个，扣得最多）；没有返回 -1。
 // 另按去掉 \r\n 之后的文本再看一遍：换行 base64 写到一半时（比如 base64 -w 20 刚输出头一两行），起点落在
@@ -866,7 +1258,8 @@ func (g *Guard) partialStartLocked(b []byte) (start int, over interval) {
 	if !bytes.ContainsAny(b, "\r\n") {
 		return start, over
 	}
-	stripped, origin := stripCRLF(b)
+	stripped, removed := stripCRLF(b)
+	defer clear(stripped)
 	if len(stripped) == 0 {
 		return start, over
 	}
@@ -874,9 +1267,9 @@ func (g *Guard) partialStartLocked(b []byte) (start int, over interval) {
 	if k < minWrappedHold {
 		return start, over
 	}
-	i := origin[len(stripped)-k]
+	i := originOf(removed, len(stripped)-k)
 	if len(b)-i > wrappedSpanMax(k) {
-		return start, interval{i, origin[len(stripped)-1] + 1}
+		return start, interval{i, originOf(removed, len(stripped)-1) + 1}
 	}
 	if start < 0 || i < start {
 		start = i
@@ -946,38 +1339,14 @@ func (g *Guard) exactPartialLenLocked(b []byte) int {
 	return hold
 }
 
-// fpMaxLenLocked 返回 scope 要匹配的指纹里最长的变形长度（0 = 没有只靠指纹匹配的条目）。调用方持读锁。
-func (g *Guard) fpMaxLenLocked(scope string) int {
-	if scope == AllSessions {
-		return g.index.maxLen
-	}
-	n := 0
-	for _, s := range g.index.sessions {
-		if s.inScope(scope) && s.maxLen > n {
-			n = s.maxLen
-		}
-	}
-	return n
-}
+func (g *Guard) fpMaxLenLocked(idx *fpIndex) int { return idx.maxLen }
 
-// fpHoldLenLocked 返回 scope 要匹配、但认不出「写到一半」的指纹里最长的变形长度（见 fpSession.holdMax）。
-// 调用方持读锁。
-func (g *Guard) fpHoldLenLocked(scope string) int {
-	if scope == AllSessions {
-		return g.index.holdMax
-	}
-	n := 0
-	for _, s := range g.index.sessions {
-		if s.inScope(scope) && s.holdMax > n {
-			n = s.holdMax
-		}
-	}
-	return n
-}
+// fpHoldLenLocked reports the longest value that is matched only by fingerprint.
+func (g *Guard) fpHoldLenLocked(idx *fpIndex) int { return idx.holdMax }
 
-// maxPatternLenLocked 返回 scope 下最长的匹配对象长度（精确变形、长值或指纹）。调用方持读锁。
-func (g *Guard) maxPatternLenLocked(scope string) int {
-	n := g.fpMaxLenLocked(scope)
+// maxPatternLenLocked reports the longest exact or fingerprint match.
+func (g *Guard) maxPatternLenLocked(idx *fpIndex) int {
+	n := g.fpMaxLenLocked(idx)
 	for _, e := range g.entries {
 		for _, v := range e.variants {
 			if l := v.buf.Len(); l > n {

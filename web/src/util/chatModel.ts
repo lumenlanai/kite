@@ -16,7 +16,6 @@ import { shellCommandText, slashCommandHead } from './shellCommand'
 /** 本页还留着发送时的本地文件：按文件在那台电脑上的位置给出能直接显示的预览地址。其余的卡片只画类型图标与文件名。 */
 export type PreviewOf = (path: string) => string | undefined
 
-export { isNativeQueuedReason }
 
 /** 本机发出的消息排在所有记录之后；留足位置，免得和真实 seq 撞。 */
 export const LOCAL_SEQ_BASE = Number.MAX_SAFE_INTEGER - 1_000_000
@@ -46,7 +45,7 @@ function actionEntries(it: ConvItem, turn: number): ChatEntry[] {
     status: (it.state as Extract<ChatEntry, { kind: 'action' }>['status']) ?? 'unknown',
     awaitingApproval: it.awaitingApproval || undefined,
     subtask: it.subtask,
-    result: it.result ? { preview: it.result.preview ?? '', isError: !!it.result.isError, exitCode: it.result.exitCode } : undefined,
+    result: it.result ? { preview: it.result.preview ?? '', isError: !!it.result.isError, exitCode: it.result.exitCode, ...(it.result.ref ? { ref: it.result.ref } : {}) } : undefined,
   }
   const summary = { ...(it.summary ?? {}) }
   if (it.image?.path) summary.path = it.image.path
@@ -67,7 +66,7 @@ function actionEntries(it: ConvItem, turn: number): ChatEntry[] {
         id: it.id,
         summary,
         change: c ? { path: c.path, op: c.op, added: c.added, removed: c.removed, diffable: c.diffable } : undefined,
-        edit: c ? { actionId: it.id, index: 0 } : undefined,
+        edit: c ? { actionId: it.id, index: 0, ...(c.ref ? { ref: c.ref } : {}) } : undefined,
       },
     ]
   }
@@ -77,7 +76,7 @@ function actionEntries(it: ConvItem, turn: number): ChatEntry[] {
     id: `${it.id}#${index}`,
     summary: { ...summary, path: c.path },
     change: { path: c.path, op: c.op, added: c.added, removed: c.removed, diffable: c.diffable },
-    edit: { actionId: it.id, index },
+    edit: { actionId: it.id, index, ...(c.ref ? { ref: c.ref } : {}) },
   }))
 }
 
@@ -153,7 +152,7 @@ function deliveryStateOf(d: DeliveryRecord, now = Date.now(), deliveredOn?: Deli
 }
 
 /** 这一轮正在压缩上下文的开始时刻（毫秒）；没在压缩或时刻读不出来就是 undefined。 */
-export function compactingSinceOf(it: { compacting?: { since: string } | null }): number | undefined {
+function compactingSinceOf(it: { compacting?: { since: string } | null }): number | undefined {
   const at = it.compacting ? Date.parse(it.compacting.since) : NaN
   return Number.isFinite(at) ? at : undefined
 }

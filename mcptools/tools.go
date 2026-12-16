@@ -258,6 +258,8 @@ func Tools(writes bool) []Tool {
 		}
 		if d.name == ReadConversation {
 			d.props["subtaskId"] = map[string]any{"type": "string", "minLength": 1, "maxLength": 256, "description": agenttext.T(agenttext.ZH, "history.read_subtask_param", nil)}
+			d.props["bodyRef"] = map[string]any{"type": "string", "minLength": 64, "maxLength": 64, "description": agenttext.T(agenttext.ZH, "history.read_body_ref_param", nil)}
+			d.props["offset"] = map[string]any{"type": "integer", "minimum": 0, "description": agenttext.T(agenttext.ZH, "history.read_body_offset_param", nil)}
 		}
 		t := Tool{Annotations: &ToolAnnotations{ReadOnlyHint: i < readOnlyCount}, Name: d.name, Description: d.desc, InputSchema: map[string]any{"type": "object", "properties": d.props, "required": d.required, "additionalProperties": false}}
 		if d.name == Start {

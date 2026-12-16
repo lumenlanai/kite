@@ -62,9 +62,31 @@ type ToolSignal struct {
 }
 
 // Line 是 FeedBatch 的一行记录。Data 必须是调用方自己的拷贝（暂缓的行会跨次保留）。
+// Slim 非 nil 表示读取器把这一行瘦身过（超长字符串被换空或截短），Off/End 仍是原行的偏移。
 type Line struct {
 	Data     []byte
 	Off, End int64
+	Ordinal  int64
+	Anchor   string
+	Slim     *Slim
+}
+
+// Slim 是一行超长记录被瘦身的统计。
+type Slim struct {
+	Orig        int64
+	Binary      int
+	BinaryBytes int64
+	Text        int
+	TextBytes   int64
+	TextKeys    []string // 最多 4 个，只进日志
+	RecordType  string
+}
+
+// Drop 是一行整条没能交给投影（瘦身后仍超限，或不是合法的 JSON 对象）。
+type Drop struct {
+	Orig       int64
+	RecordType string
+	Reason     string // too_large / invalid
 }
 
 type liveEntry struct {
@@ -699,7 +721,16 @@ func (p *Projection) feedBatch(lines []Line, now int64, noDefer bool) int {
 			n = p.consumableLocked(lines, now)
 		}
 		for _, l := range lines[:n] {
-			p.impl.feed(p, l.Data, l.Off, l.End)
+			if i := p.st.ingest; i != nil {
+				pos := l.Off
+				if p.opt.Vendor == VendorCodex {
+					pos = l.Ordinal
+				}
+				i.current = ingestPoint{src: wire.ConvSrc{File: i.cursor.File, Pos: pos}, off: l.Off, anchor: l.Anchor}
+				i.cursor.ReadOff, i.cursor.Anchor = l.End, ""
+				i.advanced = true
+			}
+			p.feedLineLocked(l)
 		}
 	}
 	out := p.takeOutLocked()
@@ -707,6 +738,19 @@ func (p *Projection) feedBatch(lines []Line, now int64, noDefer bool) int {
 	p.deliver(out)
 	return n
 }
+
+// feedLineLocked 投影一行；瘦身过的行在投影期间设好 lineSlim，截了文字的记一次 truncated_text。
+func (p *Projection) feedLineLocked(l Line) {
+	p.lineSlim = l.Slim
+	if l.Slim != nil && l.Slim.Text > 0 {
+		p.unknownField("truncated_text", l.Slim.RecordType)
+	}
+	p.impl.feed(p, l.Data, l.Off, l.End)
+	p.lineSlim = nil
+}
+
+// lineTextCut：正在投影的这一行有文字被截（I8：由它得出的字节数与差异都不可信）。
+func (p *Projection) lineTextCut() bool { return p.lineSlim != nil && p.lineSlim.Text > 0 }
 
 func (p *Projection) consumableLocked(lines []Line, now int64) int {
 	d, ok := p.impl.(batchDeferrer)

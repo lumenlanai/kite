@@ -78,10 +78,6 @@ export async function cancelAdminRun(runId: string): Promise<{ state: AdminRunSt
   return call<{ state: AdminRunStateName }>('POST', `/admin-runs/${encodeURIComponent(runId)}/cancel`, {})
 }
 
-export async function getAdminRun(runId: string): Promise<AdminRunReadback> {
-  return call<AdminRunReadback>('GET', `/admin-runs/${encodeURIComponent(runId)}`)
-}
-
 /** 打开授权终端：成功后这条连接成为查看者，终端输出随 admin.output 帧过来。 */
 export async function openAdminRun(runId: string, cols: number, rows: number): Promise<AdminOpenOutcome> {
   // 连接层依赖各个 store，而决策 store 又经授权答复依赖本文件：用到时才取，免得绕成一圈。

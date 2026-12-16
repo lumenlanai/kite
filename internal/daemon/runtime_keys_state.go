@@ -45,7 +45,6 @@ type runtimeKeyDeps struct {
 	Emit              func(wire.Frame) bool
 	Pickup            func(context.Context, string, string) (sealedDelivery, error)
 	Changed           func()
-	LiveSessions      func() []string
 	Clock             secretClock
 	MachineID, BootID string
 }
@@ -295,13 +294,13 @@ func (st *runtimeKeyService) finishWaiterLocked(f *runtimeFlight) {
 		}
 	}
 }
-func (st *runtimeKeyService) cleanupLocked(f *runtimeFlight) bool {
+func (st *runtimeKeyService) cleanupLocked(f *runtimeFlight) (closeIt, changed bool) {
 	if f.waiters != 0 || !f.complete {
-		return false
+		return false, false
 	}
 	if r := f.release; r != nil {
 		if r.refs != 0 {
-			return false
+			return false, false
 		}
 		if r.value != nil {
 			r.value.Free()
@@ -310,16 +309,19 @@ func (st *runtimeKeyService) cleanupLocked(f *runtimeFlight) bool {
 		}
 		st.s.guard.Remove(r.id)
 		delete(st.releases, r.id)
-		secretGuardsChanged()
+		changed = true
 	}
 	delete(st.flights, f.reqID)
-	return true
+	return true, changed
 }
 func (st *runtimeKeyService) abandon(f *runtimeFlight) {
 	st.mu.Lock()
 	st.finishWaiterLocked(f)
-	closeIt := st.cleanupLocked(f)
+	closeIt, changed := st.cleanupLocked(f)
 	st.mu.Unlock()
+	if changed {
+		secretGuardsChanged()
+	}
 	if closeIt {
 		st.closeFlight(f, "complete")
 	}
@@ -333,8 +335,11 @@ func (st *runtimeKeyService) releasePin(pin *runtimePin) {
 	pin.released = true
 	st.injectedLocked(pin)
 	pin.release.refs--
-	closeIt := st.cleanupLocked(pin.flight)
+	closeIt, changed := st.cleanupLocked(pin.flight)
 	st.mu.Unlock()
+	if changed {
+		secretGuardsChanged()
+	}
 	if closeIt {
 		st.closeFlight(pin.flight, "complete")
 	}
@@ -359,11 +364,6 @@ func startRuntimeCommand(cmd *exec.Cmd, key runtimeKeyResult) error {
 		return key.start(cmd)
 	}
 	return cmd.Start()
-}
-func (s *runtimeKeys) Cover(sessionID string) {
-	if s != nil && s.guard != nil && s.guard.Cover(sessionID) {
-		secretGuardsChanged()
-	}
 }
 func (s *runtimeKeys) OnReady(ready wire.AgentKeyReady) {
 	if s == nil {
@@ -452,8 +452,11 @@ func (st *runtimeKeyService) acquireFlight(ctx context.Context, f *runtimeFlight
 			delete(st.acquiring, f.target)
 		}
 		close(f.done)
-		closeIt := st.cleanupLocked(f)
+		closeIt, changed := st.cleanupLocked(f)
 		st.mu.Unlock()
+		if changed {
+			secretGuardsChanged()
+		}
 		if !success || closeIt {
 			st.closeFlight(f, code)
 		}
@@ -547,7 +550,6 @@ func (st *runtimeKeyService) acquireFlight(ctx context.Context, f *runtimeFlight
 		code = "contract_error"
 		return
 	}
-	live := st.liveSessions()
 	st.mu.Lock()
 	if ctx.Err() != nil || st.stopped || st.epoch != f.epoch || f.waiters == 0 {
 		st.mu.Unlock()
@@ -560,7 +562,6 @@ func (st *runtimeKeyService) acquireFlight(ctx context.Context, f *runtimeFlight
 		code = "contract_error"
 		return
 	}
-	st.s.guard.Cover(live...)
 	r := &runtimeRelease{id: ready.ReleaseID, identity: k, value: value, valid: true, flight: f}
 	f.release = r
 	st.releases[r.id] = r
@@ -586,12 +587,6 @@ func (st *runtimeKeyService) acquireFlight(ctx context.Context, f *runtimeFlight
 	st.mu.Lock()
 	success = ctx.Err() == nil && !st.stopped && st.epoch == f.epoch && f.waiters > 0
 	st.mu.Unlock()
-}
-func (st *runtimeKeyService) liveSessions() []string {
-	if st.deps.LiveSessions != nil {
-		return st.deps.LiveSessions()
-	}
-	return nil
 }
 func (s *runtimeKeys) ReconcileIdentity(owner, machine string) {
 	if s == nil {

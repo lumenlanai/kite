@@ -35,7 +35,7 @@ func TestMysqlACPCarrierSurvivesRelayRestart(t *testing.T) {
 	}
 	seedOwnedMachine(restarted, owner, machine, "")
 	hello := wire.Hello{MachineID: machine, HasRunningSessions: true, RunningSessions: []string{sid}}
-	if !restarted.reconcileDaemonSessions(machine, hello, false, 0) {
+	if !restarted.reconcileDaemonSessions(machine, hello, restarted.helloStartingFor(machine, hello), false, 0) {
 		t.Fatal("daemon hello reconciliation failed")
 	}
 	resumed, ok := restarted.sessions.Get(sid)
@@ -91,14 +91,14 @@ func TestUpdateHoldSurvivesRelayRestart(t *testing.T) {
 	restarted.deliveries = newSessionDeliveryStore(db.db)
 	seedOwnedMachine(restarted, windowOwner, windowMachine, "")
 	hello.RunningSessions, hello.HasRunningSessions = []string{sid}, true
-	if !restarted.reconcileDaemonSessions(windowMachine, hello, false, 0) {
+	if !restarted.reconcileDaemonSessions(windowMachine, hello, restarted.helloStartingFor(windowMachine, hello), false, 0) {
 		t.Fatal("daemon hello failed to reconcile")
 	}
 	sent, err := restarted.deliveries.lookup(ctx, windowOwner, sid, "restart")
 	if err != nil || sent.State == "failed" {
 		t.Fatalf("relay reconnect must release the persisted update queue: delivery=%+v err=%v", sent, err)
 	}
-	if !restarted.reconcileDaemonSessions(windowMachine, hello, false, 0) {
+	if !restarted.reconcileDaemonSessions(windowMachine, hello, restarted.helloStartingFor(windowMachine, hello), false, 0) {
 		t.Fatal("replayed hello failed to reconcile")
 	}
 	list, err := restarted.staged.snapshot(ctx, sid)

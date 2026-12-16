@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -307,16 +308,15 @@ func runRealFirstTurnTools(t *testing.T, resume, late bool) {
 	}
 	waitRealIdle(t, r, 30*time.Second)
 	r.mu.Lock()
-	notices, noticeAt := r.unapplied, r.unappliedAt
+	notices, states := r.unapplied, r.toolStates
 	r.mu.Unlock()
-	if !late && len(notices) == 0 && hub.called.Load() {
+	if !late && len(notices) == 0 && len(states) <= 1 && !slices.Contains(states, false) && hub.called.Load() {
 		return
 	}
-	want := wire.UnappliedDetail{Code: "kite_tools", Reason: "not_ready_first_turn"}
-	if !late || len(notices) != 1 || len(notices[0].UnappliedDetails) != 1 || notices[0].UnappliedDetails[0] != want {
-		t.Fatalf("first turn did not reach the expected tool outcome: notices=%+v\n%s", notices, r.screen())
+	if !late || len(notices) != 0 || len(states) == 0 || states[0] {
+		t.Fatalf("first turn did not reach the expected tool outcome: notices=%+v states=%v\n%s", notices, states, r.screen())
 	}
-	t.Logf("session.unapplied %s at %d", want.Reason, noticeAt)
+	t.Logf("session.mcp_state toolsAttached=%v", states)
 	_ = r.deliver("continued", "Do not use tools. Reply with C4_FOLLOW.", 20*time.Second)
 	if _, ok := r.waitPaired("continued", 20*time.Second); !ok {
 		t.Fatal("conversation did not continue after the tool notice")

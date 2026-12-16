@@ -228,6 +228,8 @@ func (t *procTransport) Close() error {
 
 // ProcSupervisor 管理本机的 agent 会话子进程生命周期。
 type ProcSupervisor struct {
+	diagSessions            atomic.Pointer[diagSessionState]
+	convLink                *RelayLink
 	runtimeCheck            runtimeSelfCheckCounts
 	onACPModelsObserved     func(agent string, models []string)
 	permissionStartFailures permissionStartFailures
@@ -248,6 +250,10 @@ type ProcSupervisor struct {
 	restartProbeMu          sync.Mutex
 	restartProbeFlight      *restartProbeFlight
 	nativeTelemetryFailures atomic.Uint64
+
+	// kiteToolsMu pairs each Kite tools state change with its session.mcp_state frame.
+	kiteToolsMu sync.Mutex
+
 	// Per-supervisor read-only observations; separate from startup parameters and restore metadata.
 	// Serialize only OpenCode effort timeout and readback publication.
 	opencodeEffortMu    sync.Mutex
@@ -286,7 +292,7 @@ type ProcSupervisor struct {
 	cancelSessionStarted func(string)
 	// starting 是「已决定起、还没登记」的会话（持 p.mu）：spawnPTYSession 在发 session.started 之前放进来，
 	// registerSessionLocked 登记时拿掉，起不来也会拿掉。送达靠它分清「还在起」和「已经没了」（C21 R1）。
-	starting map[string]int
+	starting map[string]*startingSession
 	// sessionSettled 在一个会话「在起」状态结束（登记成功或起不来）后调用，叫醒该会话挂着的送达队列。
 	sessionSettled func(string)
 	// emitBinary 把一条已编码好的二进制 PTY 帧写进当前 relay 连接。仅 cfg.TermBinary
@@ -404,7 +410,11 @@ type sessionMeta struct {
 	startDeadline    time.Time // ephemeral ACP startup budget, never persisted
 	resumed          *bool
 	readyEmitted     bool
-	lifecycleRunID   string // captured for this process, never read back from a later incarnation
+	// readyDue: this run's spawn path will emit session.ready. Until it has, native turn opens
+	// wait in heldNativeTurns so relay never sees a turn before ready (guarded by ProcSupervisor.mu).
+	readyDue        bool
+	heldNativeTurns []heldNativeTurn
+	lifecycleRunID  string // captured for this process, never read back from a later incarnation
 
 	requestID   string
 	agent       string
@@ -474,7 +484,12 @@ type sessionMeta struct {
 	// 插件读回的各注入 server 连接状态；两者合起来才能判「该有却没接上」。
 	kiteToolsInjected bool
 	mcpState          map[string]string
-	unapplied         []wire.UnappliedDetail
+	// kiteToolsState 是云鸢工具此刻接没接上（nil = 还没判定）：首次列出工具记 true；首轮结束仍没列出、
+	// ACP 等不到连接、启动参数被拒记 false。经 session.mcp_state 报给 relay，hello 时随存活状态重报。
+	kiteToolsState *bool
+	// agentLocale 是起会话时 relay 带下的智能体语言，签发 MCP 身份时交给它。
+	agentLocale string
+	unapplied   []wire.UnappliedDetail
 	// ocStandalone：这一把 opencode 子进程按 2.x 形态起（带 --standalone）。它决定 resumeKey 不再回扫
 	// （改取插件交回的会话 id）。每次 spawn 重新判定，不随 meta 拷贝沿用。
 	ocStandalone bool
@@ -578,7 +593,12 @@ func (p *ProcSupervisor) SetMCPEndpoint(socket, daemonBin string) {
 }
 
 // SetMCPIdentities 注入 MCP 端点的会话身份凭据表（牵线 SEC-MCPID），与 SetMCPEndpoint 同时机调用。
-func (p *ProcSupervisor) SetMCPIdentities(reg *mcpIdentityRegistry) { p.mcpIdentities = reg }
+func (p *ProcSupervisor) SetMCPIdentities(reg *mcpIdentityRegistry) {
+	p.mcpIdentities = reg
+	if reg != nil {
+		reg.onListed = func(ident *mcpIdentity) { p.noteKiteToolsAttached(ident.sessionID, ident, true) }
+	}
+}
 
 // SetDaemonExecutable 注入当前 daemon 可执行路径，供真 TUI 生命周期 hook 调起短命 tui-event 子命令。
 func (p *ProcSupervisor) SetDaemonExecutable(path string) { p.daemonBin = path }
@@ -623,8 +643,6 @@ type runtimeEndedProbe interface{ runtimeEnded() bool }
 type terminalEndingProbe interface{ terminalEnding() bool }
 
 // registerSessionLocked 登记一个刚起来的会话（持 p.mu）。所有承载都经这里登记，不要直接写 p.sessions。
-// 登记的同时把它加进本机仍有效的已交付值的指纹覆盖范围（密钥交付）：它活着期间可能看到那些值，
-// 值作废之后它的终屏快照与归档照样要按指纹遮。
 func (p *ProcSupervisor) registerSessionLocked(sessionID string, sess adapter.Session, meta sessionMeta) {
 	// A successful spawn begins a new lifecycle for this ID. Restore-time ended
 	// reports belong to the previous child and must stop being advertised now.
@@ -639,9 +657,6 @@ func (p *ProcSupervisor) registerSessionLocked(sessionID string, sess adapter.Se
 	p.sessMeta[sessionID] = meta
 	delete(p.starting, sessionID) // 登记与「不再在起」同一把锁，送达不会看到两边都没有的缝
 	p.seedActivityLocked(sessionID, sess)
-	if secretEgressGuard().Cover(sessionID) {
-		secretGuardsChanged() // 覆盖范围随指纹落盘：daemon 重启之后它照样在范围里
-	}
 }
 
 // seedActivityLocked 在 spawn 登记会话时（持 p.mu）以 now 种子创建活跃计时并交给会话。
@@ -689,16 +704,28 @@ func (p *ProcSupervisor) ActiveBlockers(grace time.Duration) []wire.UpgradeBlock
 	}
 	p.mu.Lock()
 	cands := make([]cand, 0, len(p.sessions))
+	diag := diagSessionState{Live: len(p.sessions), Starting: len(p.starting)}
 	var starting []string
 	for id := range p.starting {
 		starting = append(starting, id)
 	}
 	for id, s := range p.sessions {
-		if p.starting[id] > 0 {
+		if p.starting[id] != nil {
 			continue
+		}
+		switch session := s.(type) {
+		case *ptySession:
+			if session.convProj != nil {
+				diag.projectionItemsMax = max(diag.projectionItemsMax, session.convProj.ItemCount())
+			}
+		case *acpSession:
+			if session.proj != nil {
+				diag.projectionItemsMax = max(diag.projectionItemsMax, session.proj.ItemCount())
+			}
 		}
 		cands = append(cands, cand{id: id, act: p.sessActivity[id], kind: p.sessMeta[id].kind, sess: s})
 	}
+	p.diagSessions.Store(&diag)
 	p.mu.Unlock()
 
 	var active []wire.UpgradeBlocker
@@ -767,24 +794,42 @@ func (p *ProcSupervisor) SetSessionStartedBarrier(fn func(context.Context, wire.
 // SetSessionSettled 注册「会话在起状态结束」的回调（登记成功或起不来都会调，不持任何锁）。
 func (p *ProcSupervisor) SetSessionSettled(fn func(string)) { p.sessionSettled = fn }
 
+type startingSession struct {
+	count int
+	runID string
+}
+
 // markStarting 把会话记进「在起」集合，返回结束时要调的收尾函数：幂等，拿掉这一份记录并叫醒送达队列。
 // 同一会话可以被几处同时记（恢复帧一到就记、spawn 里再记；重复的恢复请求也各记一份），所以按份计数：
 // 一份收尾不会把还没结束的另一份提前摘掉。会话登记时整条摘除（见 registerSessionLocked）。
-func (p *ProcSupervisor) markStarting(sessionID string) (settle func()) {
+func (p *ProcSupervisor) markStarting(sessionID string) func() {
+	return p.markStartingRun(sessionID, "")
+}
+
+func (p *ProcSupervisor) markStartingRun(sessionID, runID string) (settle func()) {
 	p.mu.Lock()
 	if p.starting == nil {
-		p.starting = map[string]int{}
+		p.starting = make(map[string]*startingSession)
 	}
-	p.starting[sessionID]++
+	start := p.starting[sessionID]
+	if start == nil {
+		start = &startingSession{}
+		p.starting[sessionID] = start
+	}
+	if runID != "" {
+		start.runID = runID
+	}
+	start.count++
 	p.mu.Unlock()
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			p.mu.Lock()
-			if n := p.starting[sessionID]; n > 1 {
-				p.starting[sessionID] = n - 1
-			} else {
-				delete(p.starting, sessionID)
+			if p.starting[sessionID] == start {
+				start.count--
+				if start.count == 0 {
+					delete(p.starting, sessionID)
+				}
 			}
 			p.mu.Unlock()
 			if p.sessionSettled != nil {
@@ -1180,6 +1225,7 @@ func (p *ProcSupervisor) startAgentAt(cmd wire.SessionStart, receivedAt time.Tim
 		actionProjectID:    cmd.ActionProjectID,
 		actionWorkOrderID:  cmd.ActionWorkOrderID,
 		actionRole:         cmd.ActionRole,
+		agentLocale:        cmd.AgentLocale,
 		actionAttempt:      cmd.ActionAttempt,
 		purpose:            cmd.Purpose,
 		toolProfile:        cmd.ToolProfile,
@@ -2092,6 +2138,10 @@ func (p *ProcSupervisor) CloseAllGraceful() {
 func (p *ProcSupervisor) RunningSessionIDs() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.runningSessionIDsLocked()
+}
+
+func (p *ProcSupervisor) runningSessionIDsLocked() []string {
 	out := make([]string, 0, len(p.sessions))
 	for id, sess := range p.sessions {
 		if ended, ok := sess.(runtimeEndedProbe); ok && ended.runtimeEnded() {
@@ -2102,22 +2152,26 @@ func (p *ProcSupervisor) RunningSessionIDs() []string {
 	return out
 }
 
-// RunningRuns reports the run and ready state of live sessions with a run ID.
-func (p *ProcSupervisor) RunningRuns() []wire.RunningRun {
+// helloSessionRuns snapshots starting and registered sessions under one lock.
+// Registration moves a run between the two sets while holding the same lock.
+func (p *ProcSupervisor) helloSessionRuns() (running []string, runs, starting []wire.RunningRun) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	var runs []wire.RunningRun
-	for id, sess := range p.sessions {
-		if ended, ok := sess.(runtimeEndedProbe); ok && ended.runtimeEnded() {
-			continue
-		}
+	running = p.runningSessionIDsLocked()
+	for _, id := range running {
 		meta := p.sessMeta[id]
 		if meta.lifecycleRunID != "" {
 			runs = append(runs, wire.RunningRun{SessionID: id, RunID: meta.lifecycleRunID, Ready: meta.readyEmitted})
 		}
 	}
+	for id, start := range p.starting {
+		if start.runID != "" {
+			starting = append(starting, wire.RunningRun{SessionID: id, RunID: start.runID})
+		}
+	}
 	sort.Slice(runs, func(i, j int) bool { return runs[i].SessionID < runs[j].SessionID })
-	return runs
+	sort.Slice(starting, func(i, j int) bool { return starting[i].SessionID < starting[j].SessionID })
+	return running, runs, starting
 }
 
 // EndedSessionIDs 返回本机持久层中所有已结束会话 + 本次 restore 刚诚实结束的集合。
@@ -2484,17 +2538,50 @@ func (p *ProcSupervisor) sessionWorkspace(sessionID string) (string, bool) {
 	return meta.workspace, true
 }
 
+// heldNativeTurn is a native turn open that arrived before session.ready, with the run it
+// belongs to.
+type heldNativeTurn struct {
+	promptID, source string
+	atMs             int64
+	runID            string
+}
+
 // emitSessionReady runs only after the child is registered and can accept input.
 func (p *ProcSupervisor) emitSessionReady(sessionID string, meta sessionMeta) {
 	f, err := wire.NewFrame(wire.TypeSessionReady, wire.SessionReady{SessionID: sessionID, RunID: meta.lifecycleRunID, RequestID: meta.requestID})
-	if err != nil || p.emit == nil {
-		return
+	if err == nil && p.emit != nil {
+		p.mu.Lock()
+		if current, ok := p.sessMeta[sessionID]; ok && current.lifecycleRunID == meta.lifecycleRunID {
+			current.readyEmitted = true
+			p.sessMeta[sessionID] = current
+		}
+		p.mu.Unlock()
+		p.emit(f)
+	} else if err != nil && p.log != nil {
+		p.log.Warn("session.ready could not be built; releasing held native turns", zap.String("sessionId", sessionID), zap.Error(err))
 	}
-	p.mu.Lock()
-	if current, ok := p.sessMeta[sessionID]; ok && current.lifecycleRunID == meta.lifecycleRunID {
-		current.readyEmitted = true
+	// Ready is in the outbox, or can never be: open the turns that arrived before it, in their
+	// order. The gate stays closed until the replay is done, so a turn that arrives meanwhile
+	// queues behind them instead of overtaking them.
+	for {
+		p.mu.Lock()
+		current, ok := p.sessMeta[sessionID]
+		if !ok || current.lifecycleRunID != meta.lifecycleRunID {
+			p.mu.Unlock()
+			return
+		}
+		held := current.heldNativeTurns
+		current.heldNativeTurns = nil
+		if len(held) == 0 {
+			current.readyDue = false
+		}
 		p.sessMeta[sessionID] = current
+		p.mu.Unlock()
+		if len(held) == 0 {
+			return
+		}
+		for _, turn := range held {
+			p.openHeldNativeTurn(sessionID, turn)
+		}
 	}
-	p.mu.Unlock()
-	p.emit(f)
 }

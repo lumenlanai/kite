@@ -20,24 +20,26 @@ func rotateOutboxEpoch(d *eventOutboxDisk) error {
 }
 
 func (o *eventOutbox) negotiateEpoch(enabled bool) error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.fatalErr != nil {
-		return o.fatalErr
+	o.commitMu.Lock()
+	defer o.commitMu.Unlock()
+	if err := o.FatalError(); err != nil {
+		return err
 	}
 	if !enabled {
 		o.epochEnabled, o.epochPending = false, false
 		return nil
 	}
-	next := cloneEventOutboxDisk(o.disk)
+	next := cloneEventOutboxDisk(o.diskSnapshot())
 	if len(next.Entries) == 0 {
 		if err := rotateOutboxEpoch(&next); err != nil {
 			return err
 		}
-		if err := o.persist(next); err != nil {
+		if err := o.persistCommit(next); err != nil {
 			return err
 		}
-		o.disk = next
+		o.mu.Lock()
+		o.publishDiskLocked(next)
+		o.mu.Unlock()
 		o.needsRotate = false
 	}
 	o.epochEnabled, o.epochPending = true, false
@@ -53,7 +55,7 @@ func (o *eventOutbox) negotiateEpoch(enabled bool) error {
 }
 
 // persistOutboxConsumption commits entry removal and safe sequence reclamation
-// together. Callers hold o.mu and supply only entries they actually removed.
+// together. Callers hold o.commitMu and supply only entries they actually removed.
 func (o *eventOutbox) persistOutboxConsumption(next eventOutboxDisk, consumed []eventOutboxEntry) error {
 	needsRotate := o.needsRotate
 	for _, entry := range consumed {
@@ -87,15 +89,18 @@ func (o *eventOutbox) persistOutboxConsumption(next eventOutboxDisk, consumed []
 			return err
 		}
 	}
-	if err := o.persist(next); err != nil {
+	if err := o.persistCommit(next); err != nil {
 		return err
 	}
-	o.disk = next
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.publishDiskLocked(next)
 	o.needsRotate = needsRotate && !rotate
 	if drained {
 		o.epochPending = false
 	}
 	for _, entry := range consumed {
+		delete(o.unpublished, entry.Frame.DeliveryID)
 		delete(o.sentEpoch, entry.Frame.DeliveryID)
 		delete(o.restartSentAt, entry.Frame.DeliveryID)
 	}

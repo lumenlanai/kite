@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"go.uber.org/zap"
+
 	"github.com/google/uuid"
 )
 
@@ -72,6 +74,7 @@ func (a *App) maybeOpenUpdateWindowLocked(machineID, target string, now time.Tim
 	}
 	if now.Before(openAt) {
 		s.mu.Unlock()
+		a.log.Info("机器更新窗口尚未到期", zap.String("machine", machineID), zap.String("target", target), zap.Time("nextAt", openAt))
 		a.scheduleUpdateWindowRetryLocked(machineID, openAt.Sub(now))
 		return
 	}

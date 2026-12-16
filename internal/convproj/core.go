@@ -7,12 +7,18 @@ package convproj
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/lumenlanai/kite/kit/redact"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -46,6 +52,8 @@ type Options struct {
 	ModelErrorSink func(ModelError)
 	ShapeSink      func(wire.ConvShape)
 	SubtaskSink    func(wire.ConvSubtaskSummary)
+	Ingest         func(IngestProgress)
+	BodySink       func(ConvBody)
 	// Mask 在截断之前先遮住整段文字里的密钥：被截断边界劈成两半的值，事后就认不出来了。
 	Mask func(string) string
 	// ReportFrom（毫秒时间戳）之前开始的轮是历史，不上报 conv.turn（重启续读、续接会话挂上的旧记录）。
@@ -75,10 +83,12 @@ type Projection struct {
 	mu                 sync.Mutex
 	opt                Options
 	st                 *store
+	itemCount          atomic.Int64
 	navMemo            *navMemo
 	impl               vendorImpl
 	lastSubtaskSummary *wire.ConvSubtaskSummary
 	processExited      bool
+	bodies             []ConvBody
 
 	srcPath string // 当前读的记录文件，配对的偏移比较用
 	// nativeQueued：智能体自己的输入排队里还有几句（Claude 记录里的 queue-operation 累计：enqueue +1，
@@ -91,6 +101,8 @@ type Projection struct {
 	restored map[string]PairRecord
 	// replaying：整体重建时把前半段重喂一遍，不重报一轮与历史配对。
 	replaying bool
+	// lineSlim 是正在投影的这一行的瘦身统计（nil = 原样），只在 feedLineLocked 期间有值。
+	lineSlim *Slim
 
 	// 一轮的状态机
 	turnID                  string // 当前轮（开着，或最近一轮）的条目编号
@@ -172,6 +184,7 @@ func New(opt Options) *Projection {
 	if opt.Child {
 		opt.Pairing, opt.Ledger, opt.PairSink = nil, nil, nil
 		opt.Sink, opt.TurnSink, opt.ShapeSink, opt.SubtaskSink, opt.LateApprovalResultSink = nil, nil, nil, nil, nil
+		opt.Ingest, opt.BodySink = nil, nil
 	}
 	p := &Projection{
 		opt:             opt,
@@ -185,6 +198,9 @@ func New(opt Options) *Projection {
 		reportedUnknown: map[string]int{},
 		restored:        map[string]PairRecord{},
 		sendPending:     map[uint64]outbox{},
+	}
+	if opt.Ingest != nil {
+		p.st.seed(0, wire.ConvCursor{}, nil)
 	}
 	if opt.Ledger != nil {
 		for _, r := range opt.Ledger.Load() {
@@ -213,13 +229,10 @@ func NewEpoch() string {
 	return hex.EncodeToString(b[:])
 }
 
-// MaxLineBytes 是一行记录的上限。更长的行（比如整张图的编码）整行丢掉并计一次「超长行」，不撑内存。
-const MaxLineBytes = 16 << 20
-
-// NoteOversize 记一次被丢弃的超长行。
-func (p *Projection) NoteOversize() {
+// NoteDropped 记一行整条没进对话（读取器瘦身失败）：诊断里是 oversize_line，field 为「记录类型/原因」。
+func (p *Projection) NoteDropped(d Drop) {
 	p.mu.Lock()
-	p.unknown("oversize_line")
+	p.unknownField("oversize_line", d.RecordType+"/"+d.Reason)
 	p.mu.Unlock()
 }
 
@@ -227,6 +240,18 @@ func (p *Projection) NoteOversize() {
 func (p *Projection) SetSource(path string) {
 	p.mu.Lock()
 	p.srcPath = path
+	if i := p.st.ingest; i != nil {
+		base := filepath.Base(path)
+		file := slices.Index(i.cursor.Files, base)
+		if file == -1 {
+			file = len(i.cursor.Files)
+			i.cursor.Files = append(i.cursor.Files, base)
+		}
+		if file != i.cursor.File {
+			i.cursor.File, i.cursor.ReadOff, i.cursor.Anchor = file, 0, ""
+			i.current = ingestPoint{src: wire.ConvSrc{File: file}}
+		}
+	}
 	p.mu.Unlock()
 }
 
@@ -281,6 +306,15 @@ func (p *Projection) SetCommands(commands []wire.ConvCommand) {
 
 // Snapshot 按请求取一段当前链上的条目。
 func (p *Projection) Snapshot(req wire.ConvSnapshotRequest) wire.ConvSnapshot {
+	return p.snapshot(req, 0, false)
+}
+
+// TailSnapshot returns the current live layers and the entries beyond through.
+func (p *Projection) TailSnapshot(req wire.ConvSnapshotRequest, through int64) wire.ConvSnapshot {
+	return p.snapshot(req, through, true)
+}
+
+func (p *Projection) snapshot(req wire.ConvSnapshotRequest, through int64, tail bool) wire.ConvSnapshot {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	ok, reason := p.supportLocked()
@@ -308,6 +342,53 @@ func (p *Projection) Snapshot(req wire.ConvSnapshotRequest) wire.ConvSnapshot {
 	if len(p.opt.Commands) > 0 {
 		snap.Support.Features = append(snap.Support.Features, wire.ConvFeatureCommandV1)
 		snap.Support.Commands = slices.Clone(p.opt.Commands)
+	}
+	if tail {
+		snap.Tail, snap.Through = true, through
+		// The turn and the live layer share a quarter of the frame; their long
+		// texts are cut the same way as an oversized first item.
+		if turn := p.st.get(p.turnID); turn != nil {
+			item, _ := fitItemJSON(*turn, TailBudgetBytes/8)
+			snap.Turn = &item
+		}
+		if live := p.liveViewLocked(); len(live.Actions) > 0 || live.Queue != nil || live.TurnID != "" {
+			snap.Live = copyLive(live)
+			for i := range snap.Live.Actions {
+				snap.Live.Actions[i], _ = fitItemJSON(snap.Live.Actions[i], TailBudgetBytes/8/len(snap.Live.Actions))
+			}
+		}
+		// One tail frame holds at most TailMaxItems items and TailBudgetBytes;
+		// More tells the client to continue with AfterSeq at the last item.
+		limit := TailMaxItems
+		if req.Limit > 0 {
+			limit = min(limit, req.Limit)
+		}
+		budget := TailBudgetBytes - 1<<10
+		if base, err := json.Marshal(snap); err == nil {
+			budget -= len(base)
+		}
+		from := max(through, req.AfterSeq)
+		for _, item := range p.st.order {
+			if item.Seq > from || req.AfterSeq == 0 && item.Kind == wire.ConvKindWaiting && item.State == wire.ConvWaitOpen {
+				entry := *item
+				raw, err := json.Marshal(entry)
+				if err != nil {
+					continue
+				}
+				if len(snap.Items) >= limit || len(snap.Items) > 0 && len(raw)+1 > budget {
+					snap.More = true
+					break
+				}
+				// The first item always goes out, so it alone is cut to fit;
+				// a body reference it carries still opens the full text.
+				if len(raw)+1 > budget {
+					entry, raw = fitItemJSON(entry, budget-1)
+				}
+				budget -= len(raw) + 1
+				snap.Items = append(snap.Items, entry)
+			}
+		}
+		return snap
 	}
 	if req.Index || req.IndexOnly {
 		if p.navMemo == nil || p.navMemo.rev != p.st.rev || p.navMemo.epoch != p.st.epoch {
@@ -347,12 +428,38 @@ func (p *Projection) Snapshot(req wire.ConvSnapshotRequest) wire.ConvSnapshot {
 // 读取器要把「沿用的前半段 + 新文件」重新喂一遍时用；不发变化帧，重建完由调用方推快照。
 func (p *Projection) Reset(epoch string) {
 	p.mu.Lock()
+	var rebuild *wire.ConvRebuild
+	if i := p.st.ingest; i != nil {
+		rebuild = &wire.ConvRebuild{NewGen: i.cursor.Gen + 1}
+	}
+	p.resetLocked(epoch)
+	if rebuild == nil {
+		p.mu.Unlock()
+		return
+	}
+	p.st.seed(p.st.lastSeq, wire.ConvCursor{Gen: rebuild.NewGen}, nil)
+	o := p.takeOutLocked()
+	o.ingest = &IngestProgress{Rebuild: rebuild}
+	p.mu.Unlock()
+	p.deliver(o)
+}
+
+// Seed replaces the provisional projection at a server-confirmed cursor.
+// Only the native reader calls it, before it repositions that source.
+func (p *Projection) Seed(maxSeq int64, cursor wire.ConvCursor, committed []wire.ConvSeqID) {
+	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.resetLocked("")
+	p.st.seed(maxSeq, cursor, committed)
+}
+
+func (p *Projection) resetLocked(epoch string) {
 	if epoch == "" {
 		epoch = NewEpoch()
 	}
 	last, muted := p.st.lastSeq, p.st.muted
 	p.st = newStore(p.opt.SessionID, epoch)
+	p.itemCount.Store(0)
 	p.st.lastSeq, p.st.muted = last, muted
 	p.opt.Epoch = epoch
 	p.processExited = false
@@ -381,6 +488,7 @@ func (p *Projection) Reset(epoch string) {
 	p.turnReports, p.shapes, p.pairs = nil, nil, nil
 	p.modelErrors = nil
 	p.lateApprovalResults = nil
+	p.bodies = nil
 }
 
 // Epoch 与 Rev 给读取器在整体重建后判断用。
@@ -438,6 +546,15 @@ func (p *Projection) ProcessExited(at int64) {
 	p.processExited = true
 	p.clearCompactingLocked()
 	p.endTurnLocked(wire.ConvTurnEnded, "", at, 0)
+	if p.st.ingest != nil {
+		p.settleOpenLocked(wire.ConvTurnEnded, at)
+		// Some non-blocking questions remain open after their turn was closed.
+		for id := range p.st.ingest.dirty {
+			if it := p.st.get(id); it != nil && it.Kind == wire.ConvKindWaiting && it.State == wire.ConvWaitOpen {
+				p.endQuestionLocked(it)
+			}
+		}
+	}
 	p.stopSubtasksLocked(at)
 	out := p.takeOutLocked()
 	p.mu.Unlock()
@@ -483,7 +600,8 @@ func (p *Projection) flushUnknownLocked() {
 	for _, t := range types {
 		count := p.unknownCounts[t]
 		p.reportedUnknown[t] = count
-		p.shapes = append(p.shapes, wire.ConvShape{SessionID: p.opt.SessionID, Vendor: p.opt.Vendor, Version: p.opt.Version, RecordType: t, Count: count})
+		recordType, field, _ := strings.Cut(t, unknownFieldSep)
+		p.shapes = append(p.shapes, wire.ConvShape{SessionID: p.opt.SessionID, Vendor: p.opt.Vendor, Version: p.opt.Version, RecordType: recordType, Field: field, Count: count})
 	}
 }
 
@@ -498,12 +616,24 @@ type outbox struct {
 	shapes              []wire.ConvShape
 	pairs               []PairEvent
 	lateApprovalResults []string
+	ingest              *IngestProgress
+	bodies              []ConvBody
 }
 
 // takeOutLocked 在锁内取出待送的包并领一个序号。取号后必须在解锁后配对调一次 deliver：
 // 送出端按序号连续放行，领了号不交，之后所有帧都会卡在这个号后面。
 func (p *Projection) takeOutLocked() outbox {
+	p.itemCount.Store(int64(len(p.st.items)))
 	o := outbox{seq: p.outSeq, deltas: p.flushLocked(), turns: p.turnReports, modelErrors: p.modelErrors, shapes: p.shapes, pairs: p.pairs, lateApprovalResults: p.lateApprovalResults}
+	o.ingest, o.bodies = p.st.ingestProgress(), p.bodies
+	if o.ingest != nil {
+		for _, turn := range o.turns {
+			if turn.State != wire.ConvTurnRunning {
+				o.ingest.TurnEnded = true
+			}
+		}
+	}
+	p.bodies = nil
 	if p.opt.SubtaskSink != nil {
 		summary := p.subtasksLocked()
 		if p.lastSubtaskSummary == nil || *p.lastSubtaskSummary != summary {
@@ -517,6 +647,9 @@ func (p *Projection) takeOutLocked() outbox {
 	p.lateApprovalResults = nil
 	return o
 }
+
+// ItemCount reports the number of projected items without taking the projection lock.
+func (p *Projection) ItemCount() int { return int(p.itemCount.Load()) }
 
 // deliver 按取出的先后把各包送出去。同一时刻只有一个送出者：别的 goroutine 交来的包（含 Sink 里回调进来产生的）
 // 登记后立即返回，由正在送的那一个接着送完——先取出的包一定先送。
@@ -585,6 +718,198 @@ func (p *Projection) send(o outbox) {
 			p.opt.LateApprovalResultSink(menuID)
 		}
 	}
+	for _, body := range o.bodies {
+		p.opt.BodySink(body)
+	}
+	if o.ingest != nil && p.opt.Ingest != nil {
+		p.opt.Ingest(*o.ingest)
+		if len(o.ingest.Final) > 0 {
+			p.mu.Lock()
+			if i := p.st.ingest; i != nil {
+				for _, seq := range o.ingest.Final {
+					delete(i.notified, seq)
+				}
+			}
+			p.mu.Unlock()
+		}
+	}
+}
+
+// ConvBody is held for delivery to the uploader outside the projection lock.
+type ConvBody struct {
+	Ref  wire.ConvBodyRef
+	Text string
+}
+
+func (p *Projection) bodyRef(text string, previewLimit int) *wire.ConvBodyRef {
+	if p.opt.BodySink == nil || p.st.ingest == nil || len(text) <= previewLimit {
+		return nil
+	}
+	if p.opt.Mask != nil {
+		text = p.opt.Mask(text)
+	}
+	text = redact.String(text)
+	if len(text) <= previewLimit || len(text) > 8<<20 {
+		return nil
+	}
+	sum := sha256.Sum256([]byte(text))
+	ref := wire.ConvBodyRef{ID: hex.EncodeToString(sum[:]), Bytes: int64(len(text))}
+	p.bodies = append(p.bodies, ConvBody{Ref: ref, Text: text})
+	return &ref
+}
+
+// RejectBody removes an unavailable reference while keeping the original preview.
+func (p *Projection) RejectBody(id string) {
+	p.mu.Lock()
+	for _, cur := range p.st.order {
+		item := *cur
+		changed := false
+		if item.Result != nil && item.Result.Ref != nil && item.Result.Ref.ID == id {
+			result := *item.Result
+			result.Ref, item.Result = nil, &result
+			changed = true
+		}
+		if item.Shell != nil && item.Shell.Ref != nil && item.Shell.Ref.ID == id {
+			shell := *item.Shell
+			shell.Ref, item.Shell = nil, &shell
+			changed = true
+		}
+		changesCloned := false
+		for i, change := range item.Changes {
+			if change.Ref != nil && change.Ref.ID == id {
+				if !changesCloned {
+					item.Changes = slices.Clone(item.Changes)
+					changesCloned = true
+				}
+				item.Changes[i].Ref = nil
+				changed = true
+			}
+		}
+		if changed {
+			p.st.put(item)
+		}
+	}
+	o := p.takeOutLocked()
+	p.mu.Unlock()
+	p.deliver(o)
+}
+
+func (p *Projection) resultPreview(text string) string {
+	if p.opt.BodySink == nil {
+		return p.cut(text, maxPreview)
+	}
+	if p.opt.Mask != nil {
+		text = p.opt.Mask(text)
+	}
+	if len(text) <= maxPreview {
+		return text
+	}
+	return cutText(text, maxPreview-len("…"))
+}
+
+// IngestItems gathers the current final versions for the uploader.
+func (p *Projection) IngestItems(seqs []int64, withheld []int64) ([]wire.ConvIngestItem, int64, wire.ConvCursor) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.ingestItemsLocked(seqs, withheld)
+}
+
+type IngestPosition struct {
+	Through int64
+	Cursor  wire.ConvCursor
+}
+
+// IngestBatch captures the item versions and the cursor for every possible cut
+// in a batch while the native reader is at a single projection revision.
+func (p *Projection) IngestBatch(seqs []int64, limit int) ([]wire.ConvIngestItem, []IngestPosition) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := min(len(seqs), limit)
+	items, through, cursor := p.ingestItemsLocked(seqs[:n], seqs[n:])
+	positions := make([]IngestPosition, len(items)+1)
+	for i := len(items); i >= 0; i-- {
+		positions[i] = IngestPosition{Through: through, Cursor: cursor}
+		if i > 0 {
+			it := items[i-1].Item
+			through = min(through, it.Seq-1)
+			point := p.st.ingest.source[it.ID]
+			if point.src.File < cursor.File || point.src.File == cursor.File && point.off < cursor.ReadOff {
+				cursor.File, cursor.ReadOff, cursor.Anchor = point.src.File, point.off, point.anchor
+			}
+		}
+	}
+	return items, positions
+}
+
+func (p *Projection) ReconcileIngest(committed []wire.ConvSeqID) []int64 {
+	versions := make(map[string]int64, len(committed))
+	for _, item := range committed {
+		versions[item.IDHash] = item.Ver
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var seqs []int64
+	if p.st.ingest == nil {
+		return seqs
+	}
+	for _, item := range p.st.order {
+		if p.st.finalLocked(item) && item.Ver > versions[itemIDHash(item.ID)] {
+			seqs = append(seqs, item.Seq)
+		}
+	}
+	return seqs
+}
+
+func (p *Projection) ingestItemsLocked(seqs []int64, withheld []int64) ([]wire.ConvIngestItem, int64, wire.ConvCursor) {
+	s := p.st
+	if s.ingest == nil {
+		return nil, 0, wire.ConvCursor{}
+	}
+	items := make([]wire.ConvIngestItem, 0, len(seqs))
+	for _, seq := range seqs {
+		i := sort.Search(len(s.order), func(i int) bool { return s.order[i].Seq >= seq })
+		if i < len(s.order) && s.order[i].Seq == seq && s.finalLocked(s.order[i]) {
+			it := s.order[i]
+			var paths []string
+			for _, attachment := range it.Attachments {
+				paths = append(paths, attachment.Path)
+			}
+			for _, embed := range it.Embeds {
+				if embed.Kind == "file" {
+					paths = append(paths, embed.Path)
+				}
+			}
+			for _, change := range it.Changes {
+				paths = append(paths, change.Path)
+			}
+			if it.Image != nil {
+				paths = append(paths, it.Image.Path)
+			}
+			items = append(items, wire.ConvIngestItem{Item: *it, Src: s.ingest.source[it.ID].src, NavW: int(NavWeight(it)), Paths: paths})
+		}
+	}
+	through, cursor := s.through(), s.cursorSrc()
+	hold := func(seq int64, point ingestPoint) {
+		through = min(through, seq-1)
+		if point.src.File < cursor.File || point.src.File == cursor.File && point.off < cursor.ReadOff {
+			cursor.File, cursor.ReadOff, cursor.Anchor = point.src.File, point.off, point.anchor
+		}
+	}
+	for _, seq := range withheld {
+		i := sort.Search(len(s.order), func(i int) bool { return s.order[i].Seq >= seq })
+		if i >= len(s.order) || s.order[i].Seq != seq {
+			continue
+		}
+		hold(seq, s.ingest.source[s.order[i].ID])
+	}
+	// Items already removed from dirty but not yet in the uploader's pending
+	// set are outside both lists above; the cursor stays before them.
+	for seq, id := range s.ingest.notified {
+		if !slices.Contains(seqs, seq) {
+			hold(seq, s.ingest.source[id])
+		}
+	}
+	return items, through, cursor
 }
 
 // id 给原生 id 加上会话前缀（条目编号 = <sessionId>:<原生 id>）。
@@ -594,6 +919,14 @@ func (p *Projection) id(native string) string { return p.opt.SessionID + ":" + n
 func (p *Projection) setVersion(v string) { p.opt.Version = v }
 
 func (p *Projection) unknown(recordType string) { p.unknownCounts[recordType]++ }
+
+// unknownFieldSep 把诊断计数的键拆成 RecordType 与 Field（只带 RecordType 的键不含它）。
+const unknownFieldSep = "\x00"
+
+// unknownField 按 RecordType + Field 计数。
+func (p *Projection) unknownField(recordType, field string) {
+	p.unknownCounts[recordType+unknownFieldSep+field]++
+}
 
 // mismatch 记录形态不符：这一个会话从此降级，只上报一次。
 func (p *Projection) mismatch(recordType, field string) {
@@ -835,6 +1168,13 @@ func fillShellOutput(sh *wire.ConvShell, stdout, stderr string, cut func(string,
 	sh.Truncated = len(stdout) > maxPreview || len(stderr) > maxPreview
 }
 
+func (p *Projection) fillShellOutput(sh *wire.ConvShell, stdout, stderr string) {
+	fillShellOutput(sh, stdout, stderr, p.cut)
+	if sh.Truncated {
+		sh.Ref = p.bodyRef(stdout+stderr, maxPreview)
+	}
+}
+
 // markModel 记下本轮的模型与深度（空值不覆盖）。
 func (p *Projection) markModel(model, effort string) {
 	if p.turnID == "" {
@@ -907,12 +1247,13 @@ func (p *Projection) recomputeTurn() {
 }
 
 // setPatches 记下动作里每处改动的差异原文（只有 Diffable 的才留）。
-func (p *Projection) setPatches(actionID string, ecs []editChange) {
+func (p *Projection) setPatches(actionID string, ecs []editChange, changes []wire.ConvChange) {
 	ps := make([]string, len(ecs))
 	any := false
 	for i, ec := range ecs {
 		if ec.Change.Diffable {
 			ps[i] = ec.Patch
+			changes[i].Ref = p.bodyRef(ec.Patch, 0)
 			any = true
 		}
 	}

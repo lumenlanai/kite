@@ -1,16 +1,10 @@
 import { t } from '../i18n'
-import { effortLevelName, modelDisplayName } from './modelLabel'
+import { modelDisplayName } from './modelLabel'
 
 /** Only creation selectors mark defaults. Empty still submits no override to the CLI. */
 export function creationModelDefault(value: string | null | undefined, labels?: Readonly<Record<string, string>> | null): string {
   if (['default', 'auto', 'inherit'].includes((value ?? '').trim().toLowerCase())) return t('runOptions.inherit')
   return value?.trim() ? t('runOptions.defaultChoice', { value: modelDisplayName(value, labels) }) : t('runOptions.inherit')
-}
-
-export function creationEffortDefault(value: string | null | undefined): string {
-  if (['default', 'auto', 'inherit'].includes((value ?? '').trim().toLowerCase())) return t('runOptions.inherit')
-  const label = effortLevelName(value)
-  return label ? t('runOptions.defaultChoice', { value: label }) : t('runOptions.inherit')
 }
 
 /**

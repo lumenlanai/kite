@@ -48,11 +48,11 @@ const THINK_MS = 1600
 const STAMP_MS = 800
 const POP_MS = 400
 export const REACT_MS = 280
-export const REACT_HOLD_MS = 1800
+const REACT_HOLD_MS = 1800
 
 let seq = 0
 const play = (p: Omit<Play, 'id'>): Play => ({ id: ++seq, ...p })
-export const playEnd = (p: Play): number => p.start + p.dur
+const playEnd = (p: Play): number => p.start + p.dur
 export const activePlays = (plays: readonly Play[], now: number): Play[] => plays.filter((p) => now < playEnd(p))
 const walks = (p: Play) => p.kind === 'enter' || p.kind === 'leave'
 

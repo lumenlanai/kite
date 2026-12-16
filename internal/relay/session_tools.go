@@ -61,8 +61,11 @@ type sessionToolArgs struct {
 	Limit         int           `json:"limit"`
 	BeforeSeq     int64         `json:"beforeSeq"`
 	AfterSeq      int64         `json:"afterSeq,omitempty"`
+	AfterSeqSet   bool          `json:"-"` // afterSeq was written: afterSeq=0 reads forward from the start
 	AroundSeq     int64         `json:"aroundSeq,omitempty"`
 	SubtaskID     string        `json:"subtaskId,omitempty"`
+	BodyRef       *string       `json:"bodyRef,omitempty"`
+	Offset        *int64        `json:"offset,omitempty"`
 	SinceSeq      int64         `json:"sinceSeq,omitempty"`
 	MaxFrames     int           `json:"maxFrames"`
 	MachineID     string        `json:"machineId"`
@@ -133,6 +136,10 @@ func decodeSessionToolArgs(raw json.RawMessage) (sessionToolArgs, error) {
 		return p, fmt.Errorf("invalid_arguments")
 	}
 	p.Text = strings.ReplaceAll(p.Text, "\r\n", "\n")
+	var cursor struct {
+		AfterSeq *int64 `json:"afterSeq"`
+	}
+	p.AfterSeqSet = json.Unmarshal(raw, &cursor) == nil && cursor.AfterSeq != nil
 	return p, nil
 }
 
@@ -176,6 +183,22 @@ func (a *App) sessionToolRead(ctx context.Context, owner, method string, raw jso
 	case sessiontools.SearchHistory:
 		return a.historyToolSearch(ctx, owner, p)
 	case sessiontools.ReadConversation:
+		if p.BodyRef != nil || p.Offset != nil {
+			var args map[string]json.RawMessage
+			if p.BodyRef == nil || !validConvBlobID(*p.BodyRef) || json.Unmarshal(raw, &args) != nil {
+				return nil, errConvBlobInvalid
+			}
+			for _, field := range []string{"beforeSeq", "afterSeq", "aroundSeq", "subtaskId"} {
+				if _, present := args[field]; present {
+					return nil, errConvBlobInvalid
+				}
+			}
+			var offset int64
+			if p.Offset != nil {
+				offset = *p.Offset
+			}
+			return a.readConvBody(ctx, owner, p.SessionID, *p.BodyRef, offset, convBlobPageBytes)
+		}
 		return a.navToolRead(ctx, owner, p)
 	case sessiontools.ListConversationUtterances:
 		return a.navToolOutline(ctx, owner, p)
@@ -649,12 +672,12 @@ func (a *App) executeSessionToolWrite(ctx context.Context, owner, method string,
 		// 回执说的是快照，不是请求值：指定了模型 / 深度时，等到会话首登记且快照有值再回。
 		needSnapshot := strings.TrimSpace(p.Model) != "" || strings.TrimSpace(p.Effort) != ""
 		observed, observedFound, _ := a.waitSessionSB(waitCtx, sid, func(sess Session, found bool) bool {
-			if !found {
+			if !found || sess.Phase == wire.PhasePreparing {
 				return false
 			}
-			return !needSnapshot || sessionModelViewOf(sess).State == "known"
+			return !sess.Running || !needSnapshot || sessionModelViewOf(sess).State == "known"
 		})
-		if observedFound {
+		if observedFound && observed.Phase != wire.PhasePreparing {
 			s := observed
 			if s.PermissionMode != "" {
 				appliedPermission = wire.PermissionMode(s.PermissionMode)
@@ -685,17 +708,22 @@ func (a *App) executeSessionToolWrite(ctx context.Context, owner, method string,
 				out["initialDeliveryId"] = initialDeliveryID(p.InitialDeliveryID, sid)
 			}
 			if lane != "" {
-				if err := a.attachStartedLane(owner, laneTask, lane, sid, true); err != nil {
-					a.log.Warn("relay: 会话挂路失败", zap.String("task", laneTask), zap.String("lane", lane), zap.Error(err))
-					out["laneAttached"] = false
-				} else {
-					out["lane"], out["laneAttached"] = lane, true
+				unlock := a.lockSessionLifecycle(sid)
+				row, found, err := a.dossier.GetLane(ctx, owner, laneTask, lane)
+				unlock()
+				attached := err == nil && found && row.SessionID == sid && s.TaskID == laneTask && s.TaskLane == lane
+				out["laneAttached"] = attached
+				if attached {
+					out["lane"] = lane
 				}
 			}
 			putSessionModelReceipt(out, s, p.Model, p.Effort)
 			return a.withMachineUpdateNotice(out, p.MachineID), nil
 		}
-		out := a.laneUnconfirmed(owner, laneTask, lane, sid)
+		out := map[string]any{"status": "dispatch_unconfirmed", "sessionId": sid}
+		if lane != "" {
+			out["lane"] = lane
+		}
 		a.putSessionPermissionReceipt(out, p.MachineID, p.Agent, appliedPermission)
 		if eff.TierFallback != nil {
 			out["tierFallback"] = eff.TierFallback
@@ -828,16 +856,6 @@ func (a *App) executeSessionToolWrite(ctx context.Context, owner, method string,
 		return map[string]any{"status": "resolved", "interactionId": p.InteractionID, "executionConfirmed": false}, nil
 	}
 	return nil, fmt.Errorf("unknown_tool")
-}
-
-// laneUnconfirmed：没等到 session.started 的回执。带 lane 的，后台等它起来再挂进名册。
-func (a *App) laneUnconfirmed(owner, taskID, lane, sid string) map[string]any {
-	out := map[string]any{"status": "dispatch_unconfirmed", "sessionId": sid}
-	if lane != "" {
-		_ = a.attachStartedLane(owner, taskID, lane, sid, false)
-		out["lane"] = lane
-	}
-	return out
 }
 
 type startOnlineCheckedKey struct{}

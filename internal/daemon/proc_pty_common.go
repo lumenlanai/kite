@@ -120,6 +120,7 @@ type ptySession struct {
 	convRelayStop         func()
 	openCodeConv          *openCodeConvState
 	convProj              *convproj.Projection // 原生记录的对话投影；没有可读记录的智能体为 nil
+	convStream            *convStream
 	convSubtaskMu         sync.Mutex
 	convSubtaskPending    *wire.ConvSubtaskSummary
 	convSubtaskTimer      *time.Timer
@@ -849,20 +850,24 @@ func (s *ptySession) Snapshot() ([]byte, int64, uint16, uint16) {
 	s.emuMu.Lock()
 	if s.emu != nil {
 		out := s.renderScreenLocked()
-		// 密钥交付 ④：渲染之后再扫一遍。被 TUI 差分重绘拆成几段画出来的值，只有渲染后才连续；
-		// 这时把整屏换成遮好的纯文本（丢掉颜色，宁可难看也不让值出去）。读屏、终屏快照、补屏都经过这里。
-		if secretEgressActive() {
-			plain := s.renderEmuPlaintextLocked()
-			if masked, n := secretEgressGuard().TextIn(s.sessionID, []byte(plain)); n > 0 {
+		var plain string
+		guard := secretEgressGuard()
+		active := guard.Active()
+		if active {
+			plain = s.renderEmuPlaintextLocked()
+		}
+		seq := s.emuSeq
+		cols, rows := clampDim(s.emu.Width()), clampDim(s.emu.Height())
+		s.emuMu.Unlock()
+		// 差分重绘拆开的值可能只在纯文本中连续。命中时用遮好的纯文本替换整屏。
+		if active {
+			if masked, n := guard.TextIn(s.sessionID, []byte(plain)); n > 0 {
 				noteSecretHit(s.sessionID, secretExitScreen)
 				out = plaintextScreenSnapshot(masked)
 			} else {
 				out = secretEgressText(s.sessionID, out, secretExitScreen)
 			}
 		}
-		seq := s.emuSeq
-		cols, rows := clampDim(s.emu.Width()), clampDim(s.emu.Height())
-		s.emuMu.Unlock()
 		if len(out) > 0 {
 			return out, seq, cols, rows
 		}
@@ -871,10 +876,10 @@ func (s *ptySession) Snapshot() ([]byte, int64, uint16, uint16) {
 		s.emuMu.Unlock()
 	}
 	s.ringMu.Lock()
-	defer s.ringMu.Unlock()
-	out := make([]byte, len(s.ring))
-	copy(out, s.ring)
-	return secretEgressText(s.sessionID, out, secretExitScreen), s.ringSeq, 0, 0
+	out := append([]byte(nil), s.ring...)
+	seq := s.ringSeq
+	s.ringMu.Unlock()
+	return secretEgressText(s.sessionID, out, secretExitScreen), seq, 0, 0
 }
 
 // renderScreenLocked 把当前屏渲染成自包含可重放序列（未遮挡）。调用方持 emuMu 且 emu 非空。
@@ -1082,11 +1087,19 @@ func (s *ptySession) recordPayload(meta sessionMeta) []byte {
 		proj = convproj.New(convproj.Options{SessionID: s.sessionID, Vendor: s.convVendor})
 	}
 	complete := s.finishOpenCodeConv()
+	endedAt := time.Now().UnixMilli()
+	if s.convStream != nil {
+		_, active := s.convStream.active()
+		proj.ProcessExited(endedAt)
+		if queued := s.convStream.end(endedAt, wire.ConvRecordOutcome{}, complete); queued && active {
+			return nil
+		}
+	}
 	return buildRecordPayload(proj, convproj.RecordOptions{
 		MachineID: s.sup.cfg.MachineID,
 		Vendor:    meta.vendor,
 		Workspace: meta.workspace,
-		EndedAt:   time.Now().UnixMilli(),
+		EndedAt:   endedAt,
 		Complete:  complete,
 	}, true)
 }
@@ -1095,10 +1108,11 @@ func (s *ptySession) recordPayload(meta sessionMeta) []byte {
 // 有界 ~2000 行 scrollback + 一屏（emu 自身上界），行尾空白裁掉。emuMu 串行化读取。
 func (s *ptySession) renderEmuPlaintext() string {
 	s.emuMu.Lock()
-	defer s.emuMu.Unlock()
 	current := s.renderEmuPlaintextLocked()
-	if strings.TrimSpace(current) == "" && s.lastAltArchive != "" {
-		current = s.lastAltArchive
+	fallback := s.lastAltArchive
+	s.emuMu.Unlock()
+	if strings.TrimSpace(current) == "" && fallback != "" {
+		current = fallback
 	}
 	// 密钥交付 ④：渲染后的明文再扫一遍（归档 ⑦ 还会再扫一次）。
 	return string(secretEgressText(s.sessionID, []byte(current), secretExitScreen))

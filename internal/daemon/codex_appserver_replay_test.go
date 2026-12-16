@@ -739,7 +739,7 @@ func TestModelStopTurnEndsWithReason(t *testing.T) {
 				row = strings.ReplaceAll(row, `"authentication_failed"`, `"invalid_request"`)
 				wantState, wantReason = wire.ConvTurnRunning, ""
 			}
-			ps.queueConvLine([]byte(prompt), 0, int64(len(prompt)))
+			ps.queueConvLine(nativeLine{Data: []byte(prompt), Start: 0, End: int64(len(prompt))})
 			ps.flushConvLines(true)
 			hook, ok := normalizeVendorOutcome("claude-code", "failed", []byte(`{"hook_event_name":"StopFailure","session_id":"ceg-native","prompt_id":"ceg-prompt-id","error":"authentication_failed"}`))
 			if !ok {
@@ -749,7 +749,7 @@ func TestModelStopTurnEndsWithReason(t *testing.T) {
 				sup.reportTUIOutcome(sid, "claude-code", hook)
 				waitFrame(t, frames, wire.TypeTurnDone)
 			}
-			ps.queueConvLine([]byte(row), int64(len(prompt)), int64(len(prompt)+len(row)))
+			ps.queueConvLine(nativeLine{Data: []byte(row), Start: int64(len(prompt)), End: int64(len(prompt) + len(row))})
 			ps.flushConvLines(true)
 			snap := ps.convProj.Snapshot(wire.ConvSnapshotRequest{})
 			if snap.Turn == nil || snap.Turn.State != wantState || snap.Turn.EndReason != wantReason {
@@ -760,7 +760,7 @@ func TestModelStopTurnEndsWithReason(t *testing.T) {
 				if f := waitFrame(t, frames, wire.TypeTurnDone); f.Decode(&done) != nil || done.Generation != "g-running" || done.ModelStop == nil || done.ModelStop.Class != wire.ModelStopClassGeneral || done.ModelStop.Code != wire.ModelStopCodeLogin || done.ModelStop.Native != "authentication_failed" {
 					t.Fatalf("登录过期没有收住正在运行的一轮：%s", f.Payload)
 				}
-				ps.queueConvLine([]byte(row), int64(len(prompt)+len(row)), int64(len(prompt)+2*len(row)))
+				ps.queueConvLine(nativeLine{Data: []byte(row), Start: int64(len(prompt) + len(row)), End: int64(len(prompt) + 2*len(row))})
 				ps.flushConvLines(true)
 			}
 			if mode == "transcript-first" {

@@ -49,8 +49,7 @@ export interface Grid {
 
 const states = sheet.states as unknown as Record<CharId, Record<string, SheetState>>
 const marks = sheet.marks as unknown as Record<string, SheetState>
-export const grids = sheet.grids as unknown as { seat: Grid; walk: Grid }
-export const props = sheet.props as unknown as Record<string, FrameRect[]>
+const props = sheet.props as unknown as Record<string, FrameRect[]>
 export const avatarRects = sheet.avatars as unknown as Record<CharId, FrameRect>
 /** 房间壳三段与主持地毯补块、桌位块（地面层 / 单元层）、下段前景件在各自图集里的矩形，按主题分。 */
 export const roomRects = sheet.rooms as unknown as Record<Theme, Record<'top' | 'mid' | 'bottom', FrameRect> & { hostRug: FrameRect & { stageX: number; stageY: number } }>
@@ -59,7 +58,7 @@ export const bandFgRects = sheet.bandFg as unknown as Record<Theme, Record<strin
 /** 布景件（空座位置的布景、休息角、加长房间右侧）在布景图集里的矩形：件名 → 各变体。 */
 export const decorRects = ((sheet as { decor?: unknown }).decor ?? {}) as Partial<Record<Theme, Record<string, FrameRect[]>>>
 export const domColors = palette.dom as Record<string, { light: string; dark: string }>
-export const nightGrade = palette.nightGrade as [number, number, number]
+const nightGrade = palette.nightGrade as [number, number, number]
 export const progressColor = palette.progress as { light: string; dark: string }
 
 const PX = '../../../assets/scene/px/'
@@ -68,18 +67,18 @@ const urlOf = (file: string): string | undefined => assetUrls[`${PX}${file}`]
 const CHAR_IDS = Object.keys(states) as CharId[]
 
 /** 已在成品目录里的角色图集（与换色掩码）地址；缺的物种不在表里。 */
-export const CHAR_URLS: Partial<Record<CharId, { body: string; mask?: string }>> = Object.fromEntries(
+const CHAR_URLS: Partial<Record<CharId, { body: string; mask?: string }>> = Object.fromEntries(
   CHAR_IDS.flatMap((id) => {
     const body = urlOf(`char-${id}.webp`)
     return body ? [[id, { body, mask: urlOf(`char-${id}-mask.png`) }]] : []
   }),
 )
-export const ROOM_URLS: Record<Theme, string> = { light: urlOf('room-light.webp')!, dark: urlOf('room-dark.webp')! }
-export const POD_URLS: Record<Theme, string> = { light: urlOf('pods.webp')!, dark: urlOf('pods-dark.webp')! }
-export const BAND_FG_URLS: Record<Theme, string> = { light: urlOf('band-fg.webp')!, dark: urlOf('band-fg-dark.webp')! }
-export const PROPS_URL: string = urlOf('props.webp')!
-export const MARKS_URL: string = urlOf('marks.png')!
-export const AVATARS_URL: string = urlOf('avatars.webp')!
+const ROOM_URLS: Record<Theme, string> = { light: urlOf('room-light.webp')!, dark: urlOf('room-dark.webp')! }
+const POD_URLS: Record<Theme, string> = { light: urlOf('pods.webp')!, dark: urlOf('pods-dark.webp')! }
+const BAND_FG_URLS: Record<Theme, string> = { light: urlOf('band-fg.webp')!, dark: urlOf('band-fg-dark.webp')! }
+const PROPS_URL: string = urlOf('props.webp')!
+const MARKS_URL: string = urlOf('marks.png')!
+const AVATARS_URL: string = urlOf('avatars.webp')!
 
 /** 舞台左右的延展房间（窗外外拓）：左右各一段（宽取素材），上段、按房间中段数重复的中段、下段；更外侧铺 outerFill。 */
 type SideRects = Record<'top' | 'mid' | 'bottom', FrameRect>
@@ -251,7 +250,7 @@ function framesOf(id: CharId): FrameRect[] {
  * 按掩码换衣服配色：掩码红 = 衣服、绿 = 配饰；该区的色相换成目标色的色相，饱和度整体平移到目标色的饱和度（按帧取均值）。
  * 变体 0 或没有掩码时原样返回。
  */
-export function recolorByMask(body: Drawable, mask: Drawable | undefined, id: CharId, variant: number): Drawable {
+function recolorByMask(body: Drawable, mask: Drawable | undefined, id: CharId, variant: number): Drawable {
   const target = variants[id]?.[variant] ?? null
   if (!target || !mask) return body
   const m = pixelsOf(mask)
@@ -288,7 +287,7 @@ export function recolorByMask(body: Drawable, mask: Drawable | undefined, id: Ch
 }
 
 /** 夜间：RGB 各乘 nightGrade（房间壳、桌位块、前景件已是夜间版，只给角色与道具用）。 */
-export function graded(src: Drawable): Drawable {
+function graded(src: Drawable): Drawable {
   return mapPixels(src, (d) => {
     for (let i = 0; i < d.length; i += 4) {
       d[i] = Math.round(d[i]! * nightGrade[0])
@@ -299,7 +298,7 @@ export function graded(src: Drawable): Drawable {
 }
 
 /** 灰度版（离线的人）：按亮度取灰，保持 alpha。 */
-export function grayOf(src: Drawable): Drawable {
+function grayOf(src: Drawable): Drawable {
   return mapPixels(src, (d) => {
     for (let i = 0; i < d.length; i += 4) {
       const g = Math.round(d[i]! * 0.299 + d[i + 1]! * 0.587 + d[i + 2]! * 0.114)
@@ -341,11 +340,6 @@ export function propsFor(s: Sprites): Drawable {
   return s.theme === 'dark' ? cached(s, 'props', () => graded(s.props)) : s.props
 }
 
-/** 测试用：清空换色缓存。 */
-export function resetSpriteCache(): void {
-  cache.clear()
-}
-
 // ── 缩放 ────────────────────────────────────────────────────────────────────
 
 export interface StageScale {
@@ -360,7 +354,7 @@ export interface StageScale {
 }
 
 /** 可读下限：低于它桌前沿的名牌读不清（实测见报告），舞台不再缩小、改为拖动。 */
-export const STAGE_READABLE_SCALE = 0.8
+const STAGE_READABLE_SCALE = 0.8
 
 /**
  * 容器宽（CSS px）与设备像素比 → 缩放：s = min(W/960, smax)，smax = max(1, min(2, 3/dpr))；K = clamp(⌈s·dpr − 0.25⌉, 1, 3)。
@@ -379,7 +373,7 @@ export function stageScale(width: number, dpr: number, stageW = 960, room?: { he
 }
 
 /** DOM 里的像素图（浮层框、紧凑列表头像）按设备像素取整倍：n = max(1, round(2 × dpr))，CSS 尺寸 = 源尺寸 × n ÷ dpr。 */
-export function domPixelUnit(dpr: number): { n: number; css: (src: number) => number } {
+function domPixelUnit(dpr: number): { n: number; css: (src: number) => number } {
   const d = dpr > 0 ? dpr : 1
   const n = Math.max(1, Math.round(2 * d))
   return { n, css: (src) => (src * n) / d }

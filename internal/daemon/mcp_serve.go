@@ -180,9 +180,16 @@ func serveMCPConn(ctx context.Context, conn net.Conn, srv *mcpServer) {
 	type outboundResponse struct {
 		body []byte
 		list *mcpIdentity
+		// listed is the session whose tools/list response this is ("" for anything else).
+		listed string
 	}
 	out := make(chan outboundResponse, mcpConnResponseQueue)
 	writerDone := make(chan struct{})
+	// A catalog that arrives before this connection's first tools/list response is flushed is
+	// announced right after that flush; whichever side swaps the flag sends the one list_changed.
+	// Both flags belong to the connection: another connection of the same identity listing first
+	// does not consume this one's notice.
+	var listChangePending, connListed atomic.Bool
 	var handlers sync.WaitGroup
 
 	// 单写协程：所有响应都从这里出去，故并发处理不会把两条响应交错进同一行。
@@ -210,6 +217,23 @@ func serveMCPConn(ctx context.Context, conn net.Conn, srv *mcpServer) {
 					srv.log.Info("MCP tools listed for the first time", zap.String("session", msg.list.sessionID),
 						zap.Duration("sinceConnect", time.Since(acceptedAt)), zap.Int("responseBytes", len(msg.body)))
 				}
+				if r := msg.list.registry; r != nil && r.onListed != nil {
+					go r.onListed(msg.list)
+				}
+			}
+			if msg.listed != "" {
+				if !connListed.Load() {
+					connListed.Store(true)
+					if listChangePending.Swap(false) {
+						if _, err := w.WriteString(`{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}` + "\n"); err != nil || w.Flush() != nil {
+							cancelConn()
+							return
+						}
+					}
+				}
+				// The handshake read only what was cached; now that the list is out, read the
+				// catalogs that were missing or expired (an arriving one sends list_changed).
+				go srv.prefetchRemoteCatalog(msg.listed)
 			}
 		}
 	}()
@@ -353,7 +377,10 @@ func serveMCPConn(ctx context.Context, conn net.Conn, srv *mcpServer) {
 					verified.liveConns.Add(1)
 					defer verified.liveConns.Add(-1)
 					removeServiceEmitter = srv.mcpServices.addEmitter(hello.sessionID, func() {
-						daemonext.NotifyToolsChanged(daemonext.WithToolsChangedNotifier(connCtx, emit))
+						listChangePending.Store(true)
+						if connListed.Load() && listChangePending.Swap(false) {
+							daemonext.NotifyToolsChanged(daemonext.WithToolsChangedNotifier(connCtx, emit))
+						}
 					})
 					srv.log.Debug("MCP 连接已绑定会话", zap.String("session", hello.sessionID))
 				}
@@ -410,23 +437,27 @@ func serveMCPConn(ctx context.Context, conn net.Conn, srv *mcpServer) {
 				return // 通知：无响应
 			}
 			var listed *mcpIdentity
-			if ident := mcpIdentityFrom(msgCtx); ident != nil && ident.toolsListedAt.Load() == 0 {
+			listedSession := ""
+			if sessionID := mcpSessionIDFrom(msgCtx); sessionID != "" && bytes.Contains(line, []byte(`tools/list`)) {
 				var request rpcRequest
 				if json.Unmarshal(line, &request) == nil && request.Method == "tools/list" {
-					listed = ident
-					if delay := time.Duration(mcpToolsListDelayForTest.Load()); delay > 0 {
-						timer := time.NewTimer(delay)
-						defer timer.Stop()
-						select {
-						case <-timer.C:
-						case <-msgCtx.Done():
-							return
-						}
+					listedSession = sessionID
+				}
+			}
+			if ident := mcpIdentityFrom(msgCtx); ident != nil && listedSession != "" && ident.toolsListedAt.Load() == 0 {
+				listed = ident
+				if delay := time.Duration(mcpToolsListDelayForTest.Load()); delay > 0 {
+					timer := time.NewTimer(delay)
+					defer timer.Stop()
+					select {
+					case <-timer.C:
+					case <-msgCtx.Done():
+						return
 					}
 				}
 			}
 			select {
-			case out <- outboundResponse{body: resp, list: listed}:
+			case out <- outboundResponse{body: resp, list: listed, listed: listedSession}:
 			case <-connCtx.Done():
 			}
 		}(line, msgCtx)

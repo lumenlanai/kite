@@ -1,6 +1,11 @@
 package daemon
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -19,10 +24,13 @@ func TestUpgradeRun_RefusesKnownBadVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
 	var auditEvents []string
 	exited := false
 	ex := &upgradeExecutor{
-		releaseBase: "https://example.invalid/dl", // 非空，绕过「无下载源跳过」分支
+		releaseBase: server.URL,
+		http:        server.Client(),
 		currentVer:  "v0.1.0-rc5",
 		installPath: installPath,
 		log:         zap.NewNop(),
@@ -30,18 +38,52 @@ func TestUpgradeRun_RefusesKnownBadVersion(t *testing.T) {
 		sleep:       func(time.Duration) {},
 		exit:        func() { exited = true },
 	}
-	ex.run(wire.DaemonUpgrade{TargetVersion: "v0.1.0-rc6"})
-
-	if exited {
-		t.Fatal("已知坏版本不应替换 / 退出")
-	}
-	found := false
-	for _, e := range auditEvents {
-		if e == "alert:known-bad-version-skip" {
-			found = true
+	const target = "v0.1.0-rc6"
+	for _, cmd := range []wire.DaemonUpgrade{
+		{TargetVersion: target, RunID: "automatic"},
+		{TargetVersion: target, Reason: wire.UpgradeReasonUserForced},
+	} {
+		auditEvents = nil
+		if ex.run(cmd) != outcomeSkipped || exited || len(auditEvents) != 1 || auditEvents[0] != "alert:known-bad-version-skip" {
+			t.Fatalf("known bad target accepted without confirmation: %+v; audit %v", cmd, auditEvents)
 		}
 	}
-	if !found {
-		t.Fatalf("应记 alert:known-bad-version-skip，实得 %v", auditEvents)
+	if got := ex.run(wire.DaemonUpgrade{TargetVersion: target, RunID: "confirmed", Reason: wire.UpgradeReasonUserForced}); got != outcomeDownloadRetry ||
+		exited || selfupdate.IsFailedVersion(dir, target) {
+		t.Fatalf("confirmed retry should reach the unavailable manifest: outcome=%v audit=%v", got, auditEvents)
+	}
+
+	// Restart during an imminent run with a current defer marker: the run is re-armed, keeps its
+	// cap timer, and later connections do not rewrite the ledger. A received run is lost.
+	exe := filepath.Join(dir, "kite-daemon")
+	link := &RelayLink{cfg: &Config{UpgradeMaxDefer: time.Hour}, log: zap.NewNop(), upgradeExe: func() (string, error) { return exe, nil }}
+	ledger, _ := json.Marshal(upgradeRunLedger{LastRunID: "imminent-run", Results: map[string]wire.DaemonUpgradeStatus{
+		"imminent-run": {RunID: "imminent-run", TargetVersion: target, Event: wire.UpgradeEventImminent},
+		"received-run": {RunID: "received-run", TargetVersion: target, Event: "received"},
+	}})
+	if err := os.WriteFile(filepath.Join(dir, "kite-update-runs.json"), ledger, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	firstDeferred := time.Now().Add(-10 * time.Minute).Unix()
+	if err := selfupdate.WriteDeferMarker(dir, selfupdate.DeferMarker{RunID: "imminent-run", Target: target, Family: "v0.1.0", FirstDeferredAtUnix: firstDeferred, WrittenAtUnix: time.Now().Unix()}); err != nil {
+		t.Fatal(err)
+	}
+	link.ArmDeferredUpgradeFromMarker()
+	for range 2 { // two connections
+		_ = link.runtimeHello(wire.Hello{})
+	}
+	marker, present, _ := selfupdate.ReadDeferMarker(dir)
+	link.upgradeMu.Lock()
+	imminent, received, pending := link.upgradeRuns["imminent-run"], link.upgradeRuns["received-run"], link.pendingUpgrade
+	link.upgradeMu.Unlock()
+	if !present || marker.FirstDeferredAtUnix != firstDeferred || imminent.Event != wire.UpgradeEventImminent ||
+		received.Event != "lost" || pending == nil || pending.RunID != "imminent-run" {
+		t.Fatalf("restart dropped the imminent run: marker=%+v present=%v imminent=%+v received=%+v pending=%+v", marker, present, imminent, received, pending)
+	}
+	// Waiting for the next download attempt: the heartbeat snapshot says not installing.
+	retryAt := time.Now().Add(3 * time.Hour).UTC()
+	link.holdForDownloadRetry(*pending, dir, retryAt)
+	if progress := link.upgradeProgressSnap.Load(); progress == nil || progress.InProgress || !progress.DownloadRetryAt.Equal(retryAt) {
+		t.Fatalf("download wait reported as installing: %+v", progress)
 	}
 }

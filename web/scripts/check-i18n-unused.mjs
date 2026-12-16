@@ -53,10 +53,11 @@ export function dynamicPrefixes(text, registered) {
   return prefixes
 }
 
-export function unusedKeys(keys, text, prefixes) {
+export function unusedKeys(keys, text, prefixes, downstream = new Set()) {
   const dead = []
   for (const key of keys) {
     if ([...prefixes].some((p) => key.startsWith(p))) continue
+    if (downstream.has(key) || [...downstream].some((d) => d.endsWith('.') && key.startsWith(d))) continue
     const quoted = (k) => [`'${k}'`, `"${k}"`, `\`${k}\``].some((q) => text.includes(q))
     if (quoted(key)) continue
     // 复数键：tn(K, n) 在 n=1 时取 K.one。K 在用，K.one 就在用。
@@ -84,7 +85,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const registered = existsSync(join(scriptDir, 'i18n-dynamic-prefixes.json'))
       ? Object.keys(JSON.parse(readFileSync(join(scriptDir, 'i18n-dynamic-prefixes.json'), 'utf8')).prefixes ?? {})
       : []
-    const dead = unusedKeys(keys, text, dynamicPrefixes(text, registered))
+    // 只被下游私有前端使用的键：核心仓扫不到，登记在 i18n-downstream-keys.json。条目对不上任何键时报陈旧。
+    const downstreamPath = join(scriptDir, 'i18n-downstream-keys.json')
+    const downstream = new Set(existsSync(downstreamPath) ? Object.keys(JSON.parse(readFileSync(downstreamPath, 'utf8')).keys ?? {}) : [])
+    const staleDownstream = [...downstream].filter((d) => (d.endsWith('.') ? ![...keys].some((k) => k.startsWith(d)) : !keys.has(d))).sort()
+    const dead = unusedKeys(keys, text, dynamicPrefixes(text, registered), downstream)
     if (process.argv.includes('--update-baseline')) {
       mkdirSync(dirname(baselinePath), { recursive: true })
       writeFileSync(baselinePath, JSON.stringify({ gate: 'G-K1-i18n', keys: dead }, null, 2) + '\n')
@@ -101,7 +106,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const say = (msg) => console.log(gh ? `::${level} title=G-K1 i18n::${msg}` : `  [${level}] ${msg}`)
     for (const k of fresh) say(`文案键 ${k} 没有任何地方在用；删掉，或（动态拼接的）在 i18n-dynamic-prefixes.json 登记前缀`)
     for (const k of stale) say(`基线条目已不再是死键，请从 baselines/G-K1-i18n.json 删除：${k}`)
-    if (mode() === 'enforce' && (fresh.length || stale.length)) process.exit(1)
+    for (const k of staleDownstream) say(`下游登记 ${k} 已对不上文案表里任何键，请从 i18n-downstream-keys.json 删除`)
+    if (mode() === 'enforce' && (fresh.length || stale.length || staleDownstream.length)) process.exit(1)
 
   } catch (error) {
     // 报告模式下，工具自己的故障不能挡住所有 PR；阻断模式照常失败。

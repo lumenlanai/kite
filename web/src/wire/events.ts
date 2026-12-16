@@ -8,6 +8,7 @@ export type { DSRErrorCode } from './dsrRegistry'
 
 import type { Cleanup } from '../api/storageTypes'
 import type { MergePreview, RemovalPreview } from './machineIdentity'
+import type { DiskMetric, UpgradeBlocker } from './view'
 
 export type DeviceKind = 'computer' | 'cloud_host' | 'cloud_server' | 'container' | 'team_workspace'
 
@@ -595,7 +596,7 @@ export interface TermInput {
 }
 
 /** TermInput.intent：强制送达。 */
-export const TERM_INPUT_INTENT_FORCE_QUEUED = 'force_queued' as const
+const TERM_INPUT_INTENT_FORCE_QUEUED = 'force_queued' as const
 
 /**
  * 终端尺寸变化（web→relay→daemon）：daemon pty.Setsize，agent 收 SIGWINCH 重排。
@@ -1511,8 +1512,6 @@ export interface DecisionSecretMode {
   lastError?: string
 }
 
-export const TypeMCPServicesChanged = 'mcp.services.changed'
-export const CapMCPServicesV1 = 'mcp.services.v1'
 /** 网页声明认得群聊实时帧（group.event）；值与后端 wire.CapGroupsV1 一致。 */
 export const CapGroupsV1 = 'groups.v1'
 /** 网页声明认得自动化实时帧（bot.event）；值与后端 wire.CapBotsV1 一致。 */
@@ -2179,6 +2178,8 @@ export interface Attachment {
 export interface SessionStart {
   /** 会话挂的云鸢工具档；只在自动化会话里由服务端写入。 */
   toolProfile?: string
+  /** 发起账号的智能体语言；服务端起会话时写入。 */
+  agentLocale?: string
   serverId?: string
   /** 指定容器开对话：只带 containerId、不带 machineId（两个都带回 invalid_arguments）；停止的容器由 relay 唤醒。 */
   containerId?: string
@@ -2893,12 +2894,17 @@ export interface ConvActionSummary {
   server?: string
   tool?: string
 }
+export interface ConvBodyRef {
+  id: string
+  bytes: number
+}
 export interface ConvActionResult {
   /** 记录里没有退出码就没有这个键；不写成 0。 */
   exitCode?: number
   preview?: string
   bytes?: number
   isError?: boolean
+  ref?: ConvBodyRef
 }
 /** 动作里第 i 处改动（对应 conv.edit.request 的 index）。diffable=false：记录里没有内容，不估算。 */
 export interface ConvChange {
@@ -2908,6 +2914,7 @@ export interface ConvChange {
   added?: number
   removed?: number
   diffable: boolean
+  ref?: ConvBodyRef
 }
 export interface ConvImage { path: string }
 export interface ConvCompacting { since: string; source: 'hook' | 'record' | 'screen' }
@@ -2965,11 +2972,13 @@ export interface ConvShell {
   /** 只来自记录里的字段：Codex 有，Claude 没有；缺就不写成功 / 失败。 */
   exitCode?: number
   durationMs?: number
+  ref?: ConvBodyRef
 }
 
 export interface ConvItem {
   id: string
   seq: number
+  ver?: number
   kind: ConvKind
   /** 所属那一轮（kind=turn 条目的 id）；turn 自己不带。 */
   turn?: string
@@ -3094,15 +3103,53 @@ export interface ConvAnswerResult {
 /** conv.event 的载荷：一次变化。网页应用快照后只收 rev 比快照大的变化；见到不认识的 epoch 就丢旧状态重取快照。 */
 export interface ConvDelta {
   sessionId: string
-  epoch: string
-  rev: number
-  op: 'upsert' | 'retract' | 'live' | 'compacting'
+  /** hide 和 stored 不参与纪元或版本连续性判断。 */
+  epoch?: string
+  rev?: number
+  op: 'upsert' | 'retract' | 'live' | 'compacting' | 'hide' | 'stored'
+  hides?: { from: number; to: number }[]
   item?: ConvItem // upsert
   id?: string // retract
   /** 非空 = 「这一帧之后进行中层就是这份」，与 item 同一帧同一个 rev；缺省 = 进行中层没变。op=live 只换进行中层。 */
   live?: ConvLive
   /** 只在 op=compacting 时看：带它 = 对话级压缩状态设成它；不带 = 撤除。 */
   compacting?: ConvCompacting
+}
+
+/** Daemon-to-relay conversation store open. Existing only probes a retained stream. */
+export interface ConvStreamOpen {
+  sessionId: string
+  vendor: string
+  agentVersion: string
+  existing?: boolean
+  hasHistory?: boolean
+  incomplete?: string
+  title?: string
+  workspace?: string
+  committedAfterSeq?: number
+}
+
+export interface ConvHideRange {
+  gen: number
+  fromSeq: number
+  toSeq: number
+}
+
+/** Daemon-to-relay conversation ingest, including the old generation's range on a rebuild. */
+export interface ConvIngest {
+  sessionId: string
+  batch: number
+  gen: number
+  items?: { item: ConvItem; src: { file: number; pos: number }; navW: number; paths?: string[] }[]
+  hides?: { from: number; to: number }[]
+  hideFromSrc?: { file: number; pos: number }
+  rebuild?: { newGen: number }
+  hide?: ConvHideRange
+  through: number
+  cursor: { gen: number; files: string[] | null; file: number; readOff: number; anchor?: string }
+  support?: ConvSupport
+  caughtUp?: boolean
+  end?: { endedAt: number; outcome: ConvRecordOutcome; complete: boolean }
 }
 /** 记录还没落盘的进行中工具：只描述开着的这一轮里「已经开始、记录里还没有」的工具，不含正文与结果。 */
 export interface ConvLive {
@@ -3128,6 +3175,10 @@ export interface ConvSnapshot {
   items: ConvItem[]
   olderSeq?: number
   more?: boolean
+  stored?: boolean
+  storedThrough?: number
+  tail?: boolean
+  through?: number
   turn?: ConvItem
   /** 与 rev 取自同一时刻的进行中层。 */
   live?: ConvLive
@@ -3242,7 +3293,7 @@ export interface ConvSubtaskProcess {
 export interface ConvWatch { sessionIds: string[] }
 /** 都不填：最新一窗；afterSeq：seq 之后的条目（断线重连）；beforeSeq：seq 之前最新的 limit 条（往上翻）；sinceRev+epoch：自某个版本以来变过的条目（增量）。afterSeq / beforeSeq 与 sinceRev 互斥。 */
 /** aroundSeq 与 afterSeq / beforeSeq / sinceRev 互斥；indexOnly 与 turnOnly 互斥（items 回空数组）。 */
-export interface ConvSnapshotRequest { sessionId: string; requestId?: string; afterSeq?: number; beforeSeq?: number; limit?: number; epoch?: string; sinceRev?: number; record?: boolean; turnOnly?: boolean; restoredWaits?: ConvItem[]; restoreId?: string; restorePart?: number; restoreParts?: number; aroundSeq?: number; index?: boolean; indexOnly?: boolean; indexSinceSeq?: number }
+export interface ConvSnapshotRequest { sessionId: string; requestId?: string; afterSeq?: number; afterSeqSet?: boolean; beforeSeq?: number; limit?: number; epoch?: string; sinceRev?: number; record?: boolean; turnOnly?: boolean; tail?: boolean; restoredWaits?: ConvItem[]; restoreId?: string; restorePart?: number; restoreParts?: number; aroundSeq?: number; index?: boolean; indexOnly?: boolean; indexSinceSeq?: number }
 export interface SessionWaits { sessionId: string; epoch: string; rev: number; items: ConvItem[]; snapshotId?: string; part?: number; parts?: number }
 // 否定回答：同一请求重发多少次结果都一样，收到就直接落状态，不重试（其余码是限流 / 忙，退避后重发）。
 // record_pending / record_failed / record_missing 只对记录视图出现。
@@ -3888,11 +3939,41 @@ export interface AuthReject {
 export interface DaemonUpgrade {
   targetVersion: string
   runId?: string
+  reason?: 'user-forced'
   expiresAt?: string
   delaySeconds?: number
   force?: boolean
   maxDeferSeconds?: number
   cancel?: boolean
+}
+
+export interface Heartbeat {
+  nativeTelemetryFailuresTotal?: number
+  reconnectsTotal?: number
+  heartbeatFailuresTotal?: number
+  cpuPercent?: number
+  memUsedPercent?: number
+  diskUsedPercent?: number
+  disks?: DiskMetric[]
+  fileDescriptors?: FileDescriptorUsage
+  upgradeBlockersKnown?: boolean
+  upgradeBlockers?: UpgradeBlocker[]
+  upgradeInProgress?: boolean
+  upgradeRunId?: string
+  upgradeTarget?: string
+}
+
+export interface UpdateWaitReason {
+  code?: string
+  scope?: string
+  sessionId?: string
+  jobId?: string
+  runId?: string
+  target?: string
+  count?: number
+  since?: string
+  nextAt?: string
+  nextAtSource?: 'send' | 'relay' | 'daemon'
 }
 
 export interface DaemonUpgradeStatus {
@@ -3957,6 +4038,7 @@ export interface Hello {
   caps?: string[]
   runningSessions?: string[]
   runningRuns?: RunningRun[]
+  startingRuns?: RunningRun[]
   sessionStates?: SessionLiveState[]
   failedVersions?: string[]
   launcherRecovery?: { reason?: string; vanishedVersion?: string; evidence?: string }
@@ -4105,8 +4187,6 @@ export interface ProviderFailure {
   providerRetryAfterMs?: number
   requestId?: string
 }
-
-export const CAP_SESSION_UPGRADE_SHUTDOWN = 'session.upgrade_shutdown.v1'
 
 export interface SessionUpgradeDrain {
   sessionId: string
@@ -4291,8 +4371,6 @@ export interface ConvSubtaskSummary {
   stopped: number
   longestRunningSince?: number
 }
-
-export const SERVER_UNINSTALL_FAILED = 'server_uninstall_failed' as const
 
 /** Owner-scoped cloud server update; mirrors wire.ServerState. */
 export interface ServerState {

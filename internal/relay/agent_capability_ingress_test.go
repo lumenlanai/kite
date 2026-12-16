@@ -2,6 +2,7 @@ package relay
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sync/atomic"
@@ -114,6 +115,26 @@ func TestConvFramesForOneSessionDoNotBlockOtherSessions(t *testing.T) {
 	const actor, machine, slowSID, fastSID = "u-conv-ingress", "m-conv-ingress", "s-ingress-a", "s-ingress-b"
 	app := newTestApp()
 	dc := seedOwnedMachine(app, actor, machine, slowSID)
+	// The first resync request for session A fails to send; the lane keeps the gap and asks again.
+	var resyncs atomic.Int32
+	resent := make(chan struct{}, 1)
+	prepare := app.hub.prepareDaemonFrame
+	app.hub.prepareDaemonFrame = func(m string, f wire.Frame) (wire.Frame, error) {
+		var r wire.ConvSnapshotRequest
+		if f.Type == wire.TypeConvSnapshotRequest && f.Decode(&r) == nil && r.SessionID == slowSID && r.RequestID == "" {
+			if resyncs.Add(1) == 1 {
+				return f, errors.New("send failed")
+			}
+			select {
+			case resent <- struct{}{}:
+			default:
+			}
+		}
+		if prepare != nil {
+			return prepare(m, f)
+		}
+		return f, nil
+	}
 	mustStartLegacySessionFixture(app.sessions, wire.SessionStarted{
 		SessionID: fastSID, MachineID: machine, Agent: "claude", Vendor: "claude-code", Workspace: "~/work",
 	})
@@ -150,19 +171,40 @@ func TestConvFramesForOneSessionDoNotBlockOtherSessions(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("slow session frame never reached the wait table")
 	}
+	// While the lane is busy, every part of a multi-part waits snapshot stays queued: a later part must not replace an earlier one.
+	for part := 1; part <= 2; part++ {
+		app.dispatchCurrentDaemonMessage(machine, dc, websocket.TextMessage, encode(mustFrame(t, wire.TypeSessionWaits, wire.SessionWaits{
+			SessionID: slowSID, Epoch: "w-a", Rev: 1, SnapshotID: "snap-a", Part: part, Parts: 2, Items: []wire.ConvItem{}})))
+	}
+	app.convIngress.mu.Lock()
+	queuedParts := 0
+	if lane := app.convIngress.lanes[slowSID]; lane != nil {
+		for i := 0; i < lane.count; i++ {
+			if lane.frames[(lane.head+i)%convIngressCapacity].Type == wire.TypeSessionWaits {
+				queuedParts++
+			}
+		}
+	}
+	app.convIngress.mu.Unlock()
+	if queuedParts != 2 {
+		t.Fatalf("busy lane kept %d of 2 snapshot parts", queuedParts)
+	}
 
+	daemonRequest := func(session string) (sent wire.ConvSnapshotRequest) {
+		select {
+		case msg := <-dc.send:
+			if msg.json.Type != wire.TypeConvSnapshotRequest || msg.json.Decode(&sent) != nil || sent.SessionID != session {
+				t.Fatalf("missing daemon request: %+v", msg.json)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("missing daemon request")
+		}
+		return sent
+	}
 	waiter := newMCPConvWaiter(actor)
 	request := wire.ConvSnapshotRequest{SessionID: fastSID, RequestID: "fast", Limit: 60}
 	app.requestConversationSnapshot(machine, waiter, request)
-	var sent wire.ConvSnapshotRequest
-	select {
-	case msg := <-dc.send:
-		if msg.json.Type != wire.TypeConvSnapshotRequest || msg.json.Decode(&sent) != nil || sent.SessionID != fastSID {
-			t.Fatalf("missing daemon request: %+v", msg.json)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("missing daemon request")
-	}
+	sent := daemonRequest(fastSID)
 	reply := encode(mustFrame(t, wire.TypeConvSnapshot, wire.ConvSnapshot{
 		SessionID: fastSID, RequestID: sent.RequestID, Epoch: "e-b", Rev: 1,
 		Support: wire.ConvSupport{Supported: true}, Items: []wire.ConvItem{{ID: "b-1", Seq: 1, Kind: wire.ConvKindText}},
@@ -180,6 +222,34 @@ func TestConvFramesForOneSessionDoNotBlockOtherSessions(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 300*time.Millisecond {
 		t.Fatalf("session B snapshot took %v", elapsed)
+	}
+	// A reply queued in time behind session A's busy lane but dequeued after its
+	// request expired still answers the waiter with an explicit busy denial.
+	lateWaiter := newMCPConvWaiter(actor)
+	lateRequest := wire.ConvSnapshotRequest{SessionID: slowSID, RequestID: "late", Limit: 60}
+	app.requestConversationSnapshot(machine, lateWaiter, lateRequest)
+	lateSent := daemonRequest(slowSID)
+	app.dispatchCurrentDaemonMessage(machine, dc, websocket.TextMessage, encode(mustFrame(t, wire.TypeConvSnapshot, wire.ConvSnapshot{
+		SessionID: slowSID, RequestID: lateSent.RequestID, Epoch: "e-a", Rev: 3, Support: wire.ConvSupport{Supported: true}, Items: []wire.ConvItem{},
+	})))
+	app.convRequests.mu.Lock()
+	if flight := app.convRequests.pending[convFlightKey(lateRequest)]; flight != nil {
+		flight.until = time.Now().Add(-time.Second)
+	}
+	app.convRequests.mu.Unlock()
+	select {
+	case frame := <-lateWaiter.ch:
+		var denied wire.ConvSnapshotDenied
+		if frame.Type != wire.TypeConvSnapshotDenied || frame.Decode(&denied) != nil || denied.Reason != wire.ConvSnapshotDeniedBusy {
+			t.Fatalf("expired queued snapshot reply: %+v", frame)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("expired queued snapshot reply left its waiter without an answer")
+	}
+	select {
+	case <-resent:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("a resync request that failed to send was not sent again (%d attempts)", resyncs.Load())
 	}
 
 	var got []string

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // 全局瞬时提示宿主：App.vue 单挂一次，渲染 useToast 模块单例的在显提示。
-// 顶栏下方居中、堆叠、aria-live 播报；motion 预算克制（淡入下落 + reduced-motion 降级）。
+// 页面顶部居中（浮在顶栏之上，有横幅时让开横幅）、堆叠、aria-live 播报；motion 预算克制（淡入下落 + reduced-motion 降级）。
+// 提醒级（warn）用金色淡底 + 左侧强调条 + 图标，正文用主文字色，浅色与深色主题都清楚。
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { dismissToast, pauseToast, resumeToast, useToasts, type ToastItem } from '../composables/useToast'
 import PhraseText from './PhraseText.vue'
@@ -65,6 +66,7 @@ function onFocusOut(it: ToastItem, e: FocusEvent) {
       >
         <div class="toast-line">
           <img v-if="it.kind === 'error'" class="toast-ico" src="../assets/icons/toast-error.svg" alt="" aria-hidden="true" />
+          <img v-else-if="it.kind === 'warn'" class="toast-ico" src="../assets/icons/toast-warn.svg" alt="" aria-hidden="true" />
           <span class="toast-msg"><PhraseText :text="it.message" /></span>
         </div>
         <div v-if="it.action" class="toast-actions">
@@ -79,7 +81,7 @@ function onFocusOut(it: ToastItem, e: FocusEvent) {
 .toast-host {
   position: fixed;
   left: 50%;
-  top: calc(52px + var(--kite-banner-h, 0px) + 12px);
+  top: calc(var(--kite-banner-h, 0px) + 8px);
   transform: translateX(-50%);
   z-index: var(--z-top);
   display: flex;
@@ -101,6 +103,14 @@ function onFocusOut(it: ToastItem, e: FocusEvent) {
   box-shadow: 0 12px 32px -12px rgba(var(--shadow-rgb), 0.55);
   max-width: 100%;
   text-align: start;
+}
+.toast.warn {
+  background: var(--gold-wash);
+  border-color: var(--gold-line);
+  border-left: 3px solid var(--gold);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
 }
 .toast-line {
   display: flex;

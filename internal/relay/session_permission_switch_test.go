@@ -117,14 +117,14 @@ func TestPermissionSwitchReliableOrdering(t *testing.T) {
 			}
 			admitResumeFixture(t, a, conn, 2, resume)
 			if strings.HasPrefix(name, "e_") {
-				if !a.reconcileDaemonSessions(resumeTestMachine, wire.Hello{HasRunningSessions: true, ResumableSessions: []string{resumeTestSID}}, false, 0) {
+				if !a.reconcileDaemonSessions(resumeTestMachine, wire.Hello{HasRunningSessions: true, ResumableSessions: []string{resumeTestSID}}, a.helloStartingFor(resumeTestMachine, wire.Hello{HasRunningSessions: true, ResumableSessions: []string{resumeTestSID}}), false, 0) {
 					t.Fatal("reconcile failed")
 				}
 				requireSwitchResult(t, done, "switch_failed_ended")
 				requireResumeFixtureState(t, a, wire.PhaseEnded, reconcileAbsentCode, true)
 				applyResumeFixtureFrame(t, a, conn, 3, wire.TypeSessionReady, wire.SessionReady{SessionID: resumeTestSID, RunID: resume.RunID})
 				requireResumeCancelFrame(t, conn, "")
-				if !a.reconcileDaemonSessions(resumeTestMachine, wire.Hello{HasRunningSessions: true, RunningSessions: []string{resumeTestSID}}, false, 0) {
+				if !a.reconcileDaemonSessions(resumeTestMachine, wire.Hello{HasRunningSessions: true, RunningSessions: []string{resumeTestSID}}, a.helloStartingFor(resumeTestMachine, wire.Hello{HasRunningSessions: true, RunningSessions: []string{resumeTestSID}}), false, 0) {
 					t.Fatal("live reconciliation failed")
 				}
 				requireResumeCancelFrame(t, conn, "")
@@ -188,7 +188,7 @@ func testResumeRestartCompensation(t *testing.T) {
 		if resumable {
 			hello.ResumableSessions = []string{resumeTestSID}
 		}
-		if !a.reconcileDaemonSessions(resumeTestMachine, hello, false, 0) {
+		if !a.reconcileDaemonSessions(resumeTestMachine, hello, a.helloStartingFor(resumeTestMachine, hello), false, 0) {
 			t.Fatal("daemon restart reconciliation failed")
 		}
 		applyResumeFixtureFrame(t, a, conn, 2, wire.TypeSessionDone, wire.SessionDone{

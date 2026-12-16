@@ -30,7 +30,7 @@ import { useFleetStore } from '../../stores/fleet'
 import { useAgentKeyStore } from '../../stores/agentKey'
 import { currentAgentKeyWords } from '../../composables/useAgentKeyWords'
 import { useAgentKeyView } from '../../composables/useAgentKeyView'
-import type { ConvCommand, ConvSubtaskProcess, MachineKeyActionName, SessionMCPListing } from '../../wire/events'
+import type { ConvBodyRef, ConvCommand, ConvSubtaskProcess, MachineKeyActionName, SessionMCPListing } from '../../wire/events'
 import type { SubtaskQuery } from './ChatSubtaskDialog.vue'
 import { useDeliveriesStore } from '../../stores/deliveries'
 import { useSessionDraftsStore } from '../../stores/sessionDrafts'
@@ -970,7 +970,7 @@ async function refreshChanges() {
 // 一轮开始 / 结束时刷新（改动是那台电脑对比会话基线读出来的）；挂载时读一次。
 watch(() => `${sid.value}|${runningTurn.value?.id ?? ''}|${entries.value.filter((e) => e.kind === 'turn').length}`, () => void refreshChanges(), { immediate: true })
 const loadDiff = (path: string) => loadSessionFileDiff(sid.value, relToRoot(root.value, path))
-const loadEdit = (actionId: string, index: number) => loadEditDiff(sid.value, actionId, index)
+const loadEdit = (actionId: string, index: number, ref?: ConvBodyRef) => loadEditDiff(sid.value, actionId, index, ref)
 // 子任务自己的过程：只有进行中的对话读得到；回看页（对话已结束）如实说「不在进行」。
 const loadSubtask = (actionId: string, q: SubtaskQuery): Promise<ConvSubtaskProcess> =>
   isRecord.value ? Promise.resolve({ sessionId: sid.value, actionId, ok: false, reason: 'ended' }) : loadSubtaskProcess(sid.value, actionId, q)
@@ -1078,10 +1078,14 @@ const sw = useSessionSwitch(current, {
 // ── 没生效的设置：常驻在「模型 · 深度」小卡末尾；会话起来时、以及之后又有新的一项到达时，在角落弹一次浮层（不占位，与终端页同一处实现）。──
 const { lines: unappliedText } = useUnappliedToast(() => sid.value, {
   skip: () => isRecord.value,
-  view: () => {
-    const chip = document.querySelector<HTMLElement>('[data-testid="chat-model"]')
-    return chip ? { label: t('unapplied.toastView'), run: () => { if (!sw.popOpen.value) sw.open(chip) } } : undefined
-  },
+  // 浮层可能在对话页挂载前就弹出（进页时已有几项没生效）：小卡在点「查看」时再找，不在弹出那一刻找。
+  view: () => ({
+    label: t('unapplied.toastView'),
+    run: () => {
+      const chip = document.querySelector<HTMLElement>('[data-testid="chat-model"]')
+      if (chip && !sw.popOpen.value) sw.open(chip)
+    },
+  }),
 })
 
 onBeforeUnmount(() => {

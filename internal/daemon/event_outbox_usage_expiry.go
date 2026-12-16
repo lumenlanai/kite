@@ -23,16 +23,17 @@ func (o *eventOutbox) retireUnconsumable(summaries, restarts bool) ([]wire.Frame
 }
 
 func (o *eventOutbox) removeOutboxEntries(remove func(wire.Frame) bool) ([]wire.Frame, error) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.fatalErr != nil {
-		return nil, o.fatalErr
+	o.commitMu.Lock()
+	defer o.commitMu.Unlock()
+	if err := o.FatalError(); err != nil {
+		return nil, err
 	}
-	next := cloneEventOutboxDisk(o.disk)
+	current := o.diskSnapshot()
+	next := cloneEventOutboxDisk(current)
 	next.Entries = next.Entries[:0]
 	var consumed []eventOutboxEntry
 	var removed []wire.Frame
-	for _, entry := range o.disk.Entries {
+	for _, entry := range current.Entries {
 		if remove(entry.Frame) {
 			consumed = append(consumed, entry)
 			removed = append(removed, entry.Frame)

@@ -36,16 +36,16 @@ type VendorSpec struct {
 	Icon     string // web/public/icons/agents/<Icon>.svg 的文件名主干；空 = 用通用图标。
 	IconMono bool   // 单色品牌标志：网页用遮罩按主题墨色上色。
 	IconDark bool   // 另有深色主题版 <Icon>.dark.svg。
-	Motion   string // hop | spin | sway | waddle | twinkle；空 = hop。
+	Motion   string // hop | spin | sway | waddle | twinkle | bloom；空 = hop。
 }
 
-// VendorMotions 是 VendorSpec.Motion 允许的取值（网页按这五种动作循环播放）。
-var VendorMotions = []string{"hop", "spin", "sway", "waddle", "twinkle"}
+// VendorMotions 是 VendorSpec.Motion 允许的取值（网页按这六种动作循环播放）。
+var VendorMotions = []string{"hop", "spin", "sway", "waddle", "twinkle", "bloom"}
 
 // SupportedVendors 是 kite 支持的 vendor 全集（S），**顺序即前端展示顺序**（稳定）。
 // 新增一等 vendor：在此加一行 + 补该 vendor 的 adapter / ttySpec / config bin 实现。
 var SupportedVendors = []VendorSpec{
-	{Name: "claude", Vendor: "claude-code", Aliases: []string{"claude", "claude-code"}, Bins: []string{"claude"}, Display: "Claude Code", TTYOnly: false, Icon: "claude-code", Motion: "spin", ConvPageVerified: true, ModelLabel: claudeModelLabel},
+	{Name: "claude", Vendor: "claude-code", Aliases: []string{"claude", "claude-code"}, Bins: []string{"claude"}, Display: "Claude Code", TTYOnly: false, Icon: "claude-code", Motion: "bloom", ConvPageVerified: true, ModelLabel: claudeModelLabel},
 	{Name: "codex", Vendor: "codex", Aliases: []string{"codex"}, Bins: []string{"codex"}, Display: "Codex", TTYOnly: false, Icon: "codex", IconMono: true, Motion: "spin", ConvPageVerified: true},
 	{Name: "opencode", Vendor: "opencode", Aliases: []string{"opencode"}, Bins: []string{"opencode"}, Display: "OpenCode", TTYOnly: false, Icon: "opencode", IconMono: true, Motion: "hop", ConvPageVerified: true},
 	// GitHub Copilot CLI（bin `copilot` / npm @github/copilot）。
