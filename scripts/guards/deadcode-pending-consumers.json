@@ -71,16 +71,6 @@
       "reason": "PR② 接线"
     },
     {
-      "symbol": "internal/relay/addon/manifest.go::PrefixConflict.Error",
-      "consumerLane": "K-BE",
-      "reason": "PR② 接线"
-    },
-    {
-      "symbol": "internal/relay/addon/manifest.go::PrefixConflict.Unwrap",
-      "consumerLane": "K-BE",
-      "reason": "PR② 接线"
-    },
-    {
       "symbol": "internal/relay/addon/manifest.go::serverHost",
       "consumerLane": "K-BE",
       "reason": "PR② 接线"
