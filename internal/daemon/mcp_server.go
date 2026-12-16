@@ -2992,11 +2992,11 @@ func formatMachines(machines []wire.RemoteMachineInfo) string {
 		b.WriteString("\n")
 		for _, reason := range m.UpdateWaitingFor {
 			if reason.Code == "below_min_version" {
-				fmt.Fprintf(&b, "  更新：below_min_version（%s，%s → %s；最低 %s）\n", reason.Cause, reason.Version, reason.Target, reason.MinVersion)
+				b.WriteString("  " + agenttext.T(agenttext.ZH, "daemon.machines.below_min", agenttext.P{"cause": reason.Cause, "version": reason.Version, "target": reason.Target, "min": reason.MinVersion}) + "\n")
 			}
 		}
 		if len(m.LegacyData) != 0 {
-			fmt.Fprintf(&b, "  旧数据：%s\n", strings.Join(m.LegacyData, ", "))
+			b.WriteString("  " + agenttext.T(agenttext.ZH, "daemon.machines.legacy_data", agenttext.P{"items": strings.Join(m.LegacyData, ", ")}) + "\n")
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")

@@ -301,3 +301,12 @@ func secretEgressDecodedArgsHit(args json.RawMessage) bool {
 	}
 	return decode(string(args))
 }
+
+// guardLegacyData reports local data that still needs the legacy read path:
+// guard entries without the modern prefilter. Nothing when there is no guard.
+func guardLegacyData() []string {
+	if g := secretEgressGuard(); g != nil && g.LegacyCount() > 0 {
+		return []string{wire.LegacyDataGuardPrefilter}
+	}
+	return nil
+}

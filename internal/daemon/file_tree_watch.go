@@ -31,6 +31,7 @@ func fileTreeVersion(entries []wire.FileEntry) string {
 
 type treeSubscription struct {
 	until time.Time
+	path  string // root and relative path as requested, NUL-separated
 }
 
 type watchedTreeDir struct {
@@ -80,7 +81,11 @@ func (w *treeWatcher) watch(req wire.FileTreeRequest, abs string, entries []wire
 	}
 	delete(w.pending, req.WatchID)
 	if abs == "" {
-		w.removeSubscriptionLocked(req.WatchID)
+		// A failed read only answers this request. A renewal of the same
+		// directory keeps its subscription; the watcher reports real removal.
+		if prior := w.watchID[req.WatchID]; prior != nil && prior.subs[req.WatchID].path != req.Root+"\x00"+req.RelPath {
+			w.removeSubscriptionLocked(req.WatchID)
+		}
 		w.mu.Unlock()
 		return
 	}
@@ -108,7 +113,7 @@ func (w *treeWatcher) watch(req wire.FileTreeRequest, abs string, entries []wire
 		w.dirs[abs] = dir
 	}
 	dir.lastRenew = now
-	dir.subs[req.WatchID] = treeSubscription{until: now.Add(fileTreeWatchLease)}
+	dir.subs[req.WatchID] = treeSubscription{until: now.Add(fileTreeWatchLease), path: req.Root + "\x00" + req.RelPath}
 	w.watchID[req.WatchID] = dir
 	w.mu.Unlock()
 	if dropped != nil {
@@ -275,4 +280,54 @@ func treeDelta(previous, current []wire.FileEntry) wire.FileTreeDelta {
 	}
 	slices.Sort(d.Removed)
 	return d
+}
+
+// startFileTrees gives one relay connection its directory watcher; deltas and
+// watched responses share the connection's send queue and are dropped when it
+// is full or closed.
+func (l *RelayLink) startFileTrees(ch chan wire.Frame, done chan struct{}) *treeWatcher {
+	send := func(frame wire.Frame) {
+		select {
+		case ch <- frame:
+		case <-done:
+		default:
+		}
+	}
+	trees := newTreeWatcher(fileTreeWatchMax, func(delta wire.FileTreeDelta) {
+		if frame, err := wire.NewFrame(wire.TypeFileTreeDelta, delta); err == nil {
+			send(frame)
+		}
+	})
+	trees.send = send
+	l.fileTrees.Store(trees)
+	return trees
+}
+
+// watchFileTree answers a watching listing request and subscribes to the
+// directory. It reports false when the request is a plain listing.
+func (l *RelayLink) watchFileTree(cmd wire.FileTreeRequest) bool {
+	trees := l.fileTrees.Load()
+	if !cmd.Watch || cmd.WatchID == "" || trees == nil {
+		return false
+	}
+	ticket := trees.begin(cmd.WatchID)
+	go func() {
+		result := readFileTreeGuarded(cmd)
+		resp := result.response
+		if resp.Error == "" && cmd.Known != "" && cmd.Known == resp.Version {
+			resp.Unchanged, resp.Entries = true, []wire.FileEntry{}
+		}
+		if frame, err := wire.NewFrame(wire.TypeFileTreeResponse, resp); err == nil {
+			trees.send(frame)
+		}
+		trees.watch(cmd, result.abs, result.response.Entries, result.response.Version, ticket)
+	}()
+	return true
+}
+
+func (l *RelayLink) unwatchFileTree(f wire.Frame) {
+	var cmd wire.FileTreeUnwatch
+	if trees := l.fileTrees.Load(); trees != nil && f.Decode(&cmd) == nil {
+		trees.unwatch(cmd.WatchID)
+	}
 }

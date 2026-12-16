@@ -277,9 +277,8 @@ function failed(message: string, showing: boolean, silent?: boolean) {
 function onDelta(d: FileTreeDelta) {
   if (!props.active || !sub || d.machineId !== props.machineId || d.root !== props.root || d.relPath !== relPath.value) return
   if (d.dropped || !version.value || d.baseVersion !== version.value) {
-    sub = null
-    if (renewTimer !== undefined) clearInterval(renewTimer)
-    renewTimer = undefined
+    // 先放掉旧编号再换新编号重订，电脑那边不会留着一份没人认的订阅。
+    unwatch()
     void refresh({ full: true })
     return
   }

@@ -1514,19 +1514,9 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 		s.robinSyncLabel = app.textOverlay.Unit("eco.rt.robin_sync.log", nil)
 	}
 	app.startRestartReceiptAuditRecovery()
-	app.registry.onRemoved = func(machineID string) {
-		app.forgetMachinePurposes(machineID)
-		_, prior := app.replaceRestrictedDaemon(machineID, nil, false)
-		if prior != nil {
-			prior.close()
-		}
-	}
+	app.registry.onRemoved = app.onMachineRemoved
 	if daemonReleaseKey != nil {
-		versions := []string{cfg.DaemonVersion, cfg.DaemonManualVersion}
-		if cfg.DaemonMinVersion != "" {
-			versions = append(versions, latestDaemonRelease)
-		}
-		app.daemonRelease = newDaemonReleaseCheck(daemonReleaseKey, cfg.DaemonReleaseBase, versions, time.Now)
+		app.daemonRelease = newDaemonReleaseCheck(daemonReleaseKey, cfg.DaemonReleaseBase, daemonReleaseVersions(cfg), time.Now)
 	}
 	if err := app.initInfStates(); err != nil {
 		panic(err)
@@ -3603,17 +3593,8 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 			})
 		}
 
-	case wire.TypeFileTreeResponse:
-		var ev wire.FileTreeResponse
-		if f.Decode(&ev) == nil {
-			a.onFileTreeResponse(machineID, ev)
-		}
-	case wire.TypeFileTreeDelta:
-		var ev wire.FileTreeDelta
-		if f.Decode(&ev) == nil {
-			ev.MachineID = machineID
-			a.broadcastFilePathScoped(machineID, ev.Root, wire.TypeFileTreeDelta, ev)
-		}
+	case wire.TypeFileTreeResponse, wire.TypeFileTreeDelta:
+		a.onDaemonFileTree(machineID, f)
 
 	case wire.TypeFilePutResult:
 		var ev wire.FilePutResult
@@ -5720,63 +5701,9 @@ func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wir
 		}
 
 	case wire.TypeFileTreeRequest:
-		// 远程文件中转列树：owner+scope 守门后路由（沙箱在 daemon 侧）。
-		var cmd wire.FileTreeRequest
-		if f.Decode(&cmd) != nil {
-			return
-		}
-		fail := func(reason string) {
-			if origin != nil {
-				frame, _ := wire.NewFrame(wire.TypeFileTreeResponse, wire.FileTreeResponse{ReqID: cmd.ReqID,
-					MachineID: cmd.MachineID, Root: cmd.Root, RelPath: cmd.RelPath, Entries: []wire.FileEntry{}, Error: reason})
-				origin.enqueue(frame)
-			}
-		}
-		policy, allowed := a.fileGuardPolicy(actor, cmd.MachineID, cmd.Root, "file.tree")
-		if !allowed {
-			fail("无权限或机器离线")
-			return
-		}
-		cmd.WorkspacePolicy = policy
-		id := cmd.WatchID
-		var watch wire.FileTreeUnwatch
-		if cmd.Watch {
-			if id == "" || origin == nil {
-				fail("无效的监听编号")
-				return
-			}
-			if origin.fileTreeWatches == nil {
-				origin.fileTreeWatches = make(map[string]wire.FileTreeUnwatch)
-				origin.fileWatchNamespace = uuid.NewString()
-			}
-			cmd.WatchID = origin.fileWatchNamespace + ":" + id
-			watch = wire.FileTreeUnwatch{MachineID: cmd.MachineID, Root: cmd.Root, RelPath: cmd.RelPath, WatchID: cmd.WatchID}
-			if prev, found := origin.fileTreeWatches[id]; found && prev != watch {
-				fail("监听编号已用于另一个目录")
-				return
-			}
-		}
-		routed, err := wire.NewFrame(wire.TypeFileTreeRequest, cmd)
-		if err != nil || !a.routeToDaemon(cmd.MachineID, routed) {
-			fail("无权限或机器离线")
-			return
-		}
-		if cmd.Watch {
-			origin.fileTreeWatches[id] = watch
-		}
-
+		a.onWebFileTreeRequest(actor, origin, f)
 	case wire.TypeFileTreeUnwatch:
-		var cmd wire.FileTreeUnwatch
-		if origin == nil || f.Decode(&cmd) != nil {
-			return
-		}
-		if _, allowed := a.fileGuardPolicy(actor, cmd.MachineID, cmd.Root, "file.tree"); !allowed {
-			return
-		}
-		if watch, found := origin.fileTreeWatches[cmd.WatchID]; found && watch.MachineID == cmd.MachineID && watch.Root == cmd.Root && watch.RelPath == cmd.RelPath {
-			delete(origin.fileTreeWatches, cmd.WatchID)
-			a.unwatchFileTree(watch)
-		}
+		a.onWebFileTreeUnwatch(actor, origin, f)
 
 	case wire.TypeFilePutInit:
 		var cmd wire.FilePutInit
@@ -6412,18 +6339,8 @@ func (a *App) killSessionAs(actor string, origin *wsConn, srcIP, ua string, cmd 
 		Kind: AuditSessionKill, MachineID: machineID, SessionID: cmd.SessionID, Actor: actor,
 		SourceIP: srcIP, UA: ua, Result: "ok", Detail: strings.TrimSpace(auditExtra),
 	})
-	if cur, found := a.sessions.Get(cmd.SessionID); found && cur.Phase == wire.PhasePreparing && !a.hub.DaemonOnline(machineID) {
-		if closed, err := a.closeStartingOffline(cur); err != nil || closed {
-			reply := wire.SessionKillResult{RequestID: cmd.RequestID, SessionID: cmd.SessionID, Status: wire.SessionKillAccepted}
-			if err != nil {
-				a.log.Warn("could not close offline startup", zap.String("session", cmd.SessionID), zap.Error(err))
-				reply.Status, reply.Code = wire.SessionKillFailed, "close_unconfirmed"
-				a.emitKillResult(origin, actor, reply)
-				return reply.Code
-			}
-			a.emitKillResult(origin, actor, reply)
-			return ""
-		}
+	if code, handled := a.closeStartingOfflineFor(actor, origin, cmd, machineID); handled {
+		return code
 	}
 	routed, err := wire.NewFrame(wire.TypeSessionKill, cmd)
 	if err != nil || !a.routeToDaemon(machineID, routed) {

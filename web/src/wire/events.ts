@@ -1268,6 +1268,8 @@ export interface RemoteMachineInfo {
   agents?: string[]
   /** true 才表示 upgradeWaitingSessions 是这台电脑自己报的清单长度；缺省 = 还不知道，不要把缺省的 0 当成 0 个。 */
   upgradeWaitingKnown?: boolean
+  updateWaitingFor?: UpdateWaitReason[]
+  legacyData?: string[]
 }
 export interface RemoteListResponse {
   reqId: string
@@ -2431,25 +2433,7 @@ export interface FileTreeResponse {
   version?: string
   unchanged?: boolean
 }
-
-export interface FileTreeDelta {
-  machineId: string
-  root: string
-  relPath: string
-  baseVersion: string
-  version: string
-  added: FileEntry[]
-  changed: FileEntry[]
-  removed: string[]
-  dropped: boolean
-}
-
-export interface FileTreeUnwatch {
-  machineId: string
-  root: string
-  relPath: string
-  watchId: string
-}
+export type { FileTreeDelta, FileTreeUnwatch, LegacyRecordProgress } from './fileTree'
 
 export interface FilePutInit {
   cacheTagging?: boolean
@@ -4376,15 +4360,7 @@ export interface HistorySessionItem {
   historyAt?: number
   conversations: HistoryConversation[]
 }
-export interface LegacyRecordProgress {
-  remaining: number
-  failed: number
-}
-export interface HistorySessionPage {
-  items: HistorySessionItem[]
-  next?: string
-  legacyRecords?: LegacyRecordProgress
-}
+export interface HistorySessionPage { items: HistorySessionItem[]; next?: string; legacyRecords?: import('./fileTree').LegacyRecordProgress }
 /** read_conversation 的返回：进行中取 daemon 窗口（与网页同一快照），已结束取记录。 */
 export interface ConversationRead {
   sessionId: string

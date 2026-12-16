@@ -1255,20 +1255,7 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	// PTY 满了可以丢中间帧（状态序列能自愈），隧道是字节流，丢一个字节就是内容损坏。
 	chTun := make(chan []byte, linkSendBuffer)
 	done := make(chan struct{})
-	sendTreeFrame := func(frame wire.Frame) {
-		select {
-		case ch <- frame:
-		case <-done:
-		default:
-		}
-	}
-	trees := newTreeWatcher(fileTreeWatchMax, func(delta wire.FileTreeDelta) {
-		if frame, err := wire.NewFrame(wire.TypeFileTreeDelta, delta); err == nil {
-			sendTreeFrame(frame)
-		}
-	})
-	trees.send = sendTreeFrame
-	l.fileTrees.Store(trees)
+	trees := l.startFileTrees(ch, done)
 	linkState.epoch = eventEpoch
 	linkState.since = time.Now()
 	linkState.send = ch
@@ -1705,13 +1692,6 @@ func (l *RelayLink) writeHeartbeat(ws *websocket.Conn, eventEpoch uint64) bool {
 		return false
 	}
 	return true
-}
-
-func guardLegacyData() []string {
-	if g := secretEgressGuard(); g != nil && g.LegacyCount() > 0 {
-		return []string{wire.LegacyDataGuardPrefilter}
-	}
-	return nil
 }
 
 func (l *RelayLink) maintainOutboxConnection(done <-chan struct{}) {
@@ -2265,19 +2245,7 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 				}
 				return
 			}
-			if trees := l.fileTrees.Load(); cmd.Watch && cmd.WatchID != "" && trees != nil {
-				ticket := trees.begin(cmd.WatchID)
-				go func() {
-					result := readFileTreeGuarded(cmd)
-					resp := result.response
-					if resp.Error == "" && cmd.Known != "" && cmd.Known == resp.Version {
-						resp.Unchanged, resp.Entries = true, []wire.FileEntry{}
-					}
-					if frame, err := wire.NewFrame(wire.TypeFileTreeResponse, resp); err == nil {
-						trees.send(frame)
-					}
-					trees.watch(cmd, result.abs, result.response.Entries, result.response.Version, ticket)
-				}()
+			if l.watchFileTree(cmd) {
 				return
 			}
 			go func() {
@@ -2287,10 +2255,7 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 			}()
 		}
 	case wire.TypeFileTreeUnwatch:
-		var cmd wire.FileTreeUnwatch
-		if trees := l.fileTrees.Load(); trees != nil && f.Decode(&cmd) == nil {
-			trees.unwatch(cmd.WatchID)
-		}
+		l.unwatchFileTree(f)
 	case wire.TypeFilePutCommit:
 		// 投喂落盘：拉字节（OSS 预签名 / relay blob）→ 沙箱 → 原子写。异步（含网络 IO，别堵读循环）。
 		var cmd wire.FilePutCommit
@@ -3383,12 +3348,8 @@ func (l *RelayLink) compensateUnstartedSession(box *eventOutbox, started wire.Fr
 	}
 	var startedFact wire.SessionStarted
 	_ = started.Decode(&startedFact)
-	code := startupFailureCode(cause)
-	if code == "" {
-		code = "start_barrier_cancelled"
-	}
 	frame, err := wire.NewFrame(wire.TypeSessionDone, wire.SessionDone{
-		SessionID: sessionID, RunID: startedFact.RunID, Code: code, Message: cause.Error(),
+		SessionID: sessionID, RunID: startedFact.RunID, Code: barrierFailureCode(cause), Message: cause.Error(),
 	})
 	if err != nil {
 		return err

@@ -110,7 +110,7 @@ describe('文件区的目录缓存与增量', () => {
       frames.push(payload)
       return answers.shift()!(payload)
     }) as never)
-    vi.spyOn(kite, 'sendFileTreeUnwatch').mockImplementation(() => {})
+    const unwatched = vi.spyOn(kite, 'sendFileTreeUnwatch').mockImplementation(() => {})
     const head = { reqId: 'r', machineId: 'm1', root: '/work/repo', relPath: '' }
     const pinia = createPinia()
     useFleetStore(pinia).machines = [{ id: 'm1', online: true, owned: true, pending: 0, agents: [], os: 'linux', fileTreeWatch: true } as unknown as Machine]
@@ -152,6 +152,9 @@ describe('文件区的目录缓存与增量', () => {
     await flushPromises()
     expect(frames).toHaveLength(3)
     expect(frames[2].known).toBeUndefined()
+    // 换新编号重订之前，旧编号已经退订。
+    expect(unwatched).toHaveBeenLastCalledWith({ machineId: 'm1', root: '/work/repo', relPath: '', watchId: frames[1].watchId })
+    expect(frames[2].watchId).not.toBe(frames[1].watchId)
     expect(second.text()).toContain('c.txt')
     const toasts = useToasts().items.value
     expect(toasts).toHaveLength(1)
