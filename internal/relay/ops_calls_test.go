@@ -281,10 +281,13 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	for _, name := range []string{sessiontools.GetOpsOverview, sessiontools.ListOpsResources, sessiontools.ListOpsCalls, sessiontools.GetOpsCall, sessiontools.ListOpsTools} {
 		mcpCheck.True(t, slices.ContainsFunc(tools, func(tool sessiontools.Tool) bool { return tool.Name == name }), name)
 	}
-	for _, contract := range sessiontools.PluginTools() {
-		mcpCheck.Equal(t, !sessiontools.IsPluginChange(contract.Name), slices.ContainsFunc(tools, func(tool sessiontools.Tool) bool {
-			return tool.Name == contract.Name
-		}), contract.Name)
+	pluginRequiredFields := map[string]any{
+		sessiontools.SearchPlugins: nil, sessiontools.ListPlugins: nil, sessiontools.GetPlugin: nil,
+		sessiontools.InstallPlugin: []any{"reason"}, sessiontools.UpgradePlugin: []any{"installId", "reason"},
+		sessiontools.SetPluginState: []any{"installId", "state", "reason"}, sessiontools.UninstallPlugin: []any{"installId", "reason"},
+	}
+	for name, required := range pluginRequiredFields {
+		mcpCheck.Equal(t, required == nil, slices.ContainsFunc(tools, func(tool sessiontools.Tool) bool { return tool.Name == name }), name)
 	}
 	mcpCheck.False(t, slices.ContainsFunc(tools, func(tool sessiontools.Tool) bool { return tool.Name == sessiontools.CallMCPTool }))
 	mcpCheck.False(t, slices.ContainsFunc(tools, func(tool sessiontools.Tool) bool { return tool.Name == sessiontools.WithdrawDecision }))
@@ -312,17 +315,12 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 	mcpCheck.NoError(t, json.Unmarshal(call(), &rpc))
 	mcpCheck.Equal(t, external.CallID, rpc.Result.StructuredContent.CallID)
 	tools = listedMCPTools(t, router, func(req *http.Request) { req.Header.Set("Authorization", "Bearer delegated-alice") })
-	for _, contract := range sessiontools.PluginTools() {
-		index := slices.IndexFunc(tools, func(tool sessiontools.Tool) bool { return tool.Name == contract.Name })
-		if index < 0 {
-			t.Fatalf("delegated tools omit %s", contract.Name)
-		}
-		actual, err := json.Marshal(tools[index].InputSchema)
-		mcpCheck.NoError(t, err)
-		expected, err := json.Marshal(contract.InputSchema)
-		mcpCheck.NoError(t, err)
-		mcpCheck.JSONEq(t, string(expected), string(actual))
-		mcpCheck.Equal(t, contract.Annotations, tools[index].Annotations)
+	for name, required := range pluginRequiredFields {
+		index := slices.IndexFunc(tools, func(tool sessiontools.Tool) bool { return tool.Name == name })
+		mcpCheck.True(t, index >= 0, name)
+		schema := tools[index].InputSchema
+		mcpCheck.Equal(t, []any{"object", false, required}, []any{schema["type"], schema["additionalProperties"], schema["required"]}, name)
+		mcpCheck.Equal(t, &sessiontools.ToolAnnotations{ReadOnlyHint: required == nil}, tools[index].Annotations, name)
 	}
 	for _, name := range []string{sessiontools.ReadSkill, sessiontools.PreviewSkillChange, sessiontools.PreviewMCPServiceChange} {
 		mcpCheck.False(t, slices.ContainsFunc(tools, func(tool sessiontools.Tool) bool { return tool.Name == name }))

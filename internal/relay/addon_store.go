@@ -214,10 +214,12 @@ func (s *addonStore) getInstall(ctx context.Context, id string) (addonInstall, e
 
 func scanAddonInstall(row interface{ Scan(...any) error }) (addonInstall, error) {
 	var a addonInstall
+	var missingTools, ignoredTools, availableDiff []byte
 	err := row.Scan(&a.ID, &a.Scope, &a.ScopeID, &a.Name, &a.ToolPrefix, &a.Version, &a.Source,
 		&a.Origin, &a.ManifestSHA256, &a.ManifestJSON, &a.ArtifactsJSON, &a.RunKind, &a.RunMachineID,
-		&a.State, &a.Code, &a.MissingTools, &a.IgnoredTools, &a.PendingVersion, &a.PendingSinceMS,
-		&a.PrepareID, &a.AvailableVersion, &a.AvailableDiff, &a.InstalledBy, &a.CreatedAtMS, &a.UpdatedAtMS)
+		&a.State, &a.Code, &missingTools, &ignoredTools, &a.PendingVersion, &a.PendingSinceMS,
+		&a.PrepareID, &a.AvailableVersion, &availableDiff, &a.InstalledBy, &a.CreatedAtMS, &a.UpdatedAtMS)
+	a.MissingTools, a.IgnoredTools, a.AvailableDiff = missingTools, ignoredTools, availableDiff
 	return a, err
 }
 
@@ -231,7 +233,7 @@ func (s *addonStore) insertInstall(ctx context.Context, a addonInstall, linked f
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	_, err = tx.ExecContext(ctx, "INSERT INTO addon_installs ("+addonInstallColumns+") VALUES ("+
 		"?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		a.ID, a.Scope, a.ScopeID, a.Name, a.ToolPrefix, a.Version, a.Source, a.Origin, a.ManifestSHA256,
@@ -258,7 +260,7 @@ func (s *addonStore) updateInstall(ctx context.Context, a addonInstall, ifUpdate
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	a.UpdatedAtMS = max(a.UpdatedAtMS, ifUpdatedAtMS+1)
 	res, err := tx.ExecContext(ctx, `UPDATE addon_installs SET
 		tool_prefix=?, version=?, manifest_sha256=?, manifest_json=?, artifacts_json=?, run_kind=?, run_machine_id=?,
@@ -288,7 +290,7 @@ func (s *addonStore) deleteInstall(ctx context.Context, a addonInstall, linked f
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	res, err := tx.ExecContext(ctx, `DELETE FROM addon_installs WHERE id=? AND scope=? AND scope_id=? AND tool_prefix=?`,
 		a.ID, a.Scope, a.ScopeID, a.ToolPrefix)
 	if err != nil {

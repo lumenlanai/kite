@@ -10,8 +10,6 @@
   "tool.upgrade_plugin.desc": "更新已安装的插件。权限变宽时需要本人确认。",
   "tool.set_plugin_state.desc": "启用、停用或重试插件，也可更换运行位置。",
   "tool.uninstall_plugin.desc": "卸载插件。",
-  "mcp.local.lead_tools_only": "这次调用只有查询工具可用（设备、目录、项目位置）；派活由云鸢按你的计划安排。",
-  "mcp.local.memory_tools_only": "这次调用只有记忆与归档相关的工具可用。",
   "mcp.local.unknown_tool": "kite: 未知工具 {tool}",
   "daemon.diag.accepted": "已受理：{path}",
   "daemon.diag.description": "本机守护进程卡顿或掉线时，生成一份本机诊断文件，返回文件位置和关键数字。只在这台电脑上，不上传。",
