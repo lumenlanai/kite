@@ -33,21 +33,28 @@ const (
 // handleUpgrade 是 daemon 的自更新入口，由 dispatch 异步调用。
 // 单一在途闩：已有 executor 在跑则仅记最新 pending（最新 target 覆盖旧）、丢本帧，轮询 / 会话关闭会接手。
 type upgradeProgress struct {
-	InProgress    bool
-	RunID, Target string
+	InProgress      bool
+	RunID, Target   string
+	DownloadRetryAt time.Time `json:"downloadRetryAt,omitzero"`
 }
 
 // publishUpgradeProgressLocked captures the active command before a deferred command.
 func (l *RelayLink) publishUpgradeProgressLocked() {
 	command := l.activeUpgrade
+	var retryAt time.Time
 	if command == nil {
-		command = l.pendingUpgrade
+		command, retryAt = l.pendingUpgrade, l.downloadRetryAt
 	}
 	if command == nil {
 		l.upgradeProgressSnap.Store(nil)
 		return
 	}
-	l.upgradeProgressSnap.Store(&upgradeProgress{InProgress: true, RunID: command.RunID, Target: command.TargetVersion})
+	l.upgradeProgressSnap.Store(&upgradeProgress{InProgress: true, RunID: command.RunID, Target: command.TargetVersion, DownloadRetryAt: retryAt})
+}
+
+func (l *RelayLink) setPendingUpgradeLocked(cmd *wire.DaemonUpgrade, retryAt time.Time) {
+	l.pendingUpgrade, l.downloadRetryAt = cmd, retryAt
+	l.publishUpgradeProgressLocked()
 }
 
 func (l *RelayLink) handleUpgrade(cmd wire.DaemonUpgrade) {
@@ -97,8 +104,7 @@ func (l *RelayLink) handleUpgradeCommand(cmd wire.DaemonUpgrade, retry bool) {
 		}
 		l.upgradeMu.Lock()
 		c := cmd
-		l.pendingUpgrade = &c
-		l.publishUpgradeProgressLocked()
+		l.setPendingUpgradeLocked(&c, time.Time{})
 		l.upgradeMu.Unlock()
 		l.restartMu.Unlock()
 		l.armUpgradeDeadline(cmd)
@@ -108,8 +114,7 @@ func (l *RelayLink) handleUpgradeCommand(cmd wire.DaemonUpgrade, retry bool) {
 	l.restartMu.Unlock()
 	if l.upgradeInFlight {
 		c := cmd
-		l.pendingUpgrade = &c // 最新 target 覆盖旧 pending（run 的幂等 / 防降级守卫兜底 stale target）
-		l.publishUpgradeProgressLocked()
+		l.setPendingUpgradeLocked(&c, time.Time{}) // 最新 target 覆盖旧 pending（run 的幂等 / 防降级守卫兜底 stale target）
 		l.upgradeMu.Unlock()
 		l.armUpgradeDeadline(cmd)
 		return
@@ -204,7 +209,7 @@ func (l *RelayLink) runUpgradeAttempt(cmd wire.DaemonUpgrade) {
 	case outcomeExpired:
 		l.expireUpgrade(cmd)
 	case outcomeDownloadRetry:
-		l.holdForDownloadRetry(cmd, dir)
+		l.holdForDownloadRetry(cmd, dir, ex.downloadRetryAt)
 	case outcomeDeferred:
 		// 确认门检出忙（下载窗口内开了新 turn）→ 保持避让重试。
 		l.armDefer(cmd, dir, nil)
@@ -220,7 +225,7 @@ func (l *RelayLink) runUpgradeAttempt(cmd wire.DaemonUpgrade) {
 // 不能因为等下载而作废——marker 超 deferMarkerMaxAge（max(3×轮询, 1h)）没刷新就被判陈旧，cap 逃生计时会
 // 清零重来，而下载等待恒长于它。所以只在同族且未陈旧的 marker 上刷新 WrittenAt，首次避让时刻、target 之外
 // 的字段原样保留；没有 marker 就什么都不写。
-func (l *RelayLink) holdForDownloadRetry(cmd wire.DaemonUpgrade, dir string) {
+func (l *RelayLink) holdForDownloadRetry(cmd wire.DaemonUpgrade, dir string, retryAt time.Time) {
 	now := time.Now()
 	if m, ok, _ := selfupdate.ReadDeferMarker(dir); ok && l.sameFamily(m, cmd) && !l.markerStaleAt(m, now) {
 		m.Target = cmd.TargetVersion
@@ -231,8 +236,7 @@ func (l *RelayLink) holdForDownloadRetry(cmd wire.DaemonUpgrade, dir string) {
 	}
 	l.upgradeMu.Lock()
 	c := cmd
-	l.pendingUpgrade = &c
-	l.publishUpgradeProgressLocked()
+	l.setPendingUpgradeLocked(&c, retryAt)
 	l.upgradeMu.Unlock()
 	l.armUpgradeDeadline(cmd)
 }
@@ -353,8 +357,7 @@ func (l *RelayLink) armDefer(cmd wire.DaemonUpgrade, dir string, active []string
 
 	l.upgradeMu.Lock()
 	c := cmd
-	l.pendingUpgrade = &c
-	l.publishUpgradeProgressLocked()
+	l.setPendingUpgradeLocked(&c, time.Time{})
 	l.upgradeMu.Unlock()
 	l.armUpgradeDeadline(cmd)
 
@@ -401,8 +404,7 @@ func (l *RelayLink) clearDeferState(dir string) {
 		l.log.Warn("自更新：清避让 marker 失败", zap.Error(e))
 	}
 	l.upgradeMu.Lock()
-	l.pendingUpgrade = nil
-	l.publishUpgradeProgressLocked()
+	l.setPendingUpgradeLocked(nil, time.Time{})
 	l.deferPhase = nil
 	l.upgradeMu.Unlock()
 }
@@ -413,8 +415,7 @@ func (l *RelayLink) cancelDeferredUpgrade(cmd wire.DaemonUpgrade) {
 		_ = selfupdate.ClearDeferMarker(filepath.Dir(exe))
 	}
 	l.upgradeMu.Lock()
-	l.pendingUpgrade = nil
-	l.publishUpgradeProgressLocked()
+	l.setPendingUpgradeLocked(nil, time.Time{})
 	l.deferPhase = nil
 	l.upgradeMu.Unlock()
 	l.log.Info("自更新：收到取消帧，清避让 pending + marker（防陈旧计时误强杀无关升级）",
@@ -500,8 +501,7 @@ func (l *RelayLink) ArmDeferredUpgradeFromMarker() {
 			}
 		}
 	}
-	l.pendingUpgrade = &c
-	l.publishUpgradeProgressLocked()
+	l.setPendingUpgradeLocked(&c, time.Time{})
 	l.upgradeRunID = c.RunID
 	if c.RunID != "" {
 		if l.upgradeRuns == nil {
@@ -622,8 +622,7 @@ func (l *RelayLink) upgradeStatus(cmd wire.DaemonUpgrade, level, event, detail s
 func (l *RelayLink) expireUpgrade(cmd wire.DaemonUpgrade) {
 	l.upgradeMu.Lock()
 	if l.pendingUpgrade != nil && l.pendingUpgrade.RunID == cmd.RunID && l.pendingUpgrade.TargetVersion == cmd.TargetVersion {
-		l.pendingUpgrade = nil
-		l.publishUpgradeProgressLocked()
+		l.setPendingUpgradeLocked(nil, time.Time{})
 	}
 	l.upgradeMu.Unlock()
 	l.upgradeStatus(cmd, wire.UpgradeLevelWarn, "expired", "")

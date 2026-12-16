@@ -18,6 +18,11 @@ const TypeDaemonUpgrade Type = "daemon.upgrade"
 // relay 不下发 daemon.upgrade 帧、该机回落手动 install（向后兼容、不打扰旧机）。
 const CapAutoUpdate = "daemon.autoupdate"
 
+// CapUpgradeStateInHeartbeat means every heartbeat replaces the installation state.
+const CapUpgradeStateInHeartbeat = "daemon.upgrade.heartbeat-state.v1"
+
+const UpgradeReasonUserForced = "user-forced"
+
 // DaemonUpgrade 是 relay 下发的升级指令 payload（下行）。
 //
 // 安全红线：只携带目标版本号 + 错峰延时秒数，绝不含下载 URL / 二进制本体——
@@ -26,7 +31,8 @@ const CapAutoUpdate = "daemon.autoupdate"
 type DaemonUpgrade struct {
 	NoDelta bool `json:"noDelta,omitempty"`
 	// RunID identifies this owner-confirmed attempt; legacy senders omit it.
-	RunID string `json:"runId,omitempty"`
+	RunID  string `json:"runId,omitempty"`
+	Reason string `json:"reason,omitempty"`
 	// ExpiresAt is the relay-calculated absolute UTC execution deadline.
 	ExpiresAt string `json:"expiresAt,omitempty"`
 	// TargetVersion 是升级目标的版本号，可以是候选版。

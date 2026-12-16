@@ -334,6 +334,7 @@ type RelayLink struct {
 	upgradeRunID        string
 	upgradeProgressSnap atomic.Pointer[upgradeProgress]
 	activeUpgrade       *wire.DaemonUpgrade // protected by upgradeMu
+	downloadRetryAt     time.Time           // protected by upgradeMu; belongs to pendingUpgrade
 	upgradeInFlight     bool                // 有 executor 在跑（含下载 / 短宽限 sleep）：立即路径与轮询 / 会话关闭复检共用此闩
 	pendingUpgrade      *wire.DaemonUpgrade // 最新待落地的避让目标（避让在途保留，轮询 / 会话关闭据此重试；最新 target 覆盖旧）
 	deferPhase          map[string]int      // target → 已报生命周期阶段（去重上报，clearDeferState 时清）
@@ -3626,7 +3627,7 @@ func (l *RelayLink) caps() []string {
 	// 与自更新下载源无关；relay 据此对旧 daemon 诚实 409、不下发。
 	caps := []string{
 		wire.CapEnrollCodeFile, wire.CapUnappliedDetailsV1, wire.CapAgentACPV1, wire.CapACPModelV1,
-		wire.CapDaemonRestartPlan, wire.CapAgentQuota, wire.CapAgentAccount, wire.CapAgentSayHi,
+		wire.CapDaemonRestartPlan, wire.CapUpgradeStateInHeartbeat, wire.CapAgentQuota, wire.CapAgentAccount, wire.CapAgentSayHi,
 		wire.CapFileReadExtract, wire.CapCachePutTagging, wire.CapSmallAttachmentV1, wire.CapWorkspaceJailV1, wire.CapShellProfilesV1, wire.CapShellDefaultOn, wire.CapWorkspaceCloneV1,
 		wire.CapActionWorkdirV1, wire.CapMemberEventsV1, wire.CapTTYEffortV1, wire.CapRemoteShellV2, wire.CapTermSubmitV1, wire.CapTermDeliverV2, wire.CapInitialDelivery, wire.CapTermDeliverGuardV1, wire.CapTermDeliverJoinV1, wire.CapTermDeliverNativeQueueV1, wire.CapTermQueueWithdrawV1, wire.CapTermDeliverCommandV1, wire.CapTermDeliverShellV1, wire.CapCodexAppServerV1, wire.CapClaudeForceEscV1,
 		wire.CapTermInputReceiptV1, wire.CapTermInputPasteV1, wire.CapConvPageV1, wire.CapTermMenuResultV1, wire.CapOpencodeEffortV1, wire.CapConvAnswerV1, wire.CapConvAnswerForwardV1, wire.CapSessionReadyV1,

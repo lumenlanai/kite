@@ -382,48 +382,69 @@ func TestResumeAfterCLIReprobe(t *testing.T) {
 }
 
 func TestEndedSessionStateIsPrunedAfterRetention(t *testing.T) {
-	now := time.Now()
-	root := t.TempDir()
+	now, root := time.Now(), t.TempDir()
+	stale := now.Add(-181 * 24 * time.Hour)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	p := &ProcSupervisor{state: &sessionStateStore{path: filepath.Join(root, "tui-sessions.json")}, log: zap.NewNop(),
 		sessions: map[string]adapter.Session{"live": nil}}
-	if err := p.state.writeAll([]persistedSession{{SessionID: "restorable", Ended: true}}); err != nil {
-		t.Fatal(err)
-	}
-	stale := now.Add(-181 * 24 * time.Hour)
-	fixture := func(id string, modified time.Time, name string) string {
+	check(p.state.writeAll([]persistedSession{{SessionID: "restorable", Ended: true, Vendor: "codex", ResumeKey: "resume"}}))
+	names := make(map[string]bool)
+	save := func(dir, name string, value any, modified time.Time, keep bool) {
 		t.Helper()
-		path := filepath.Join(root, "session-deliveries", deliveryDigest(id))
-		if err := os.MkdirAll(path, 0700); err != nil {
-			t.Fatal(err)
+		check(saveDurableJSON(dir, name, value))
+		path := filepath.Join(dir, name+".json")
+		for _, entry := range []string{path, dir} {
+			check(os.Chtimes(entry, modified, modified))
 		}
-		file := filepath.Join(path, name)
-		if err := os.WriteFile(file, []byte("{}"), 0600); err != nil {
-			t.Fatal(err)
+		names[dir] = keep
+	}
+	delivery := func(id string, modified time.Time, keep bool) string {
+		dir := filepath.Join(root, "session-deliveries", deliveryDigest(id))
+		save(dir, "ledger", deliveryLedger{SessionID: id}, modified, keep)
+		return dir
+	}
+	delivery("live", stale, true)
+	delivery("restorable", stale, true)
+	for _, acp := range []struct {
+		id               string
+		closed, modified time.Time
+		keep             bool
+	}{{"retained-acp", now.Add(-24 * time.Hour), stale, true}, {"expired-acp", stale, stale, false}, {"crashed-acp", time.Time{}, now, true}} {
+		dir := delivery(acp.id, acp.modified, acp.keep)
+		save(dir, dshStateFile, dshStateDoc{Agent: "antigravity", NativeID: "native", Workspace: root,
+			ClosedAt: acp.closed, ResumeMethod: "session/load"}, acp.modified, acp.keep)
+	}
+	records := filepath.Join(root, "dsh-records")
+	check(os.Mkdir(records, 0700))
+	record := func(id string, modified time.Time, keep bool) {
+		t.Helper()
+		path := filepath.Join(records, safeRecordName(id)+".jsonl")
+		check(os.WriteFile(path, nil, 0600))
+		check(os.Chtimes(path, modified, modified))
+		names[path] = keep
+	}
+	for i := range 495 {
+		id := fmt.Sprintf("expired-%d", i)
+		delivery(id, stale, false)
+		if i < 65 {
+			record(id, stale, false)
 		}
-		for _, entry := range []string{file, path} {
-			if err := os.Chtimes(entry, modified, modified); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return path
 	}
-	protected := []string{
-		fixture("live", stale, "ledger.json"), fixture("restorable", stale, "ledger.json"),
-		fixture("recent", now, "ledger.json"), fixture("acp", stale, dshStateFile+".json"),
-	}
-	gone := make([]string, 0, 500)
-	for i := range 500 {
-		gone = append(gone, fixture(fmt.Sprintf("orphan-%d", i), stale, "ledger.json"))
-	}
+	record("retained-acp", stale, true)
+	record("expired-acp", now, false)
+	record("live", stale, true)
+	record("old-orphan", stale, false)
+	record("recent-orphan", now, true)
 	p.pruneEndedSessionState(now)
-	for _, path := range protected {
-		if _, err := os.Stat(path); err != nil {
-			t.Fatalf("deleted retained state: %v", err)
-		}
-	}
-	for _, path := range gone {
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Fatalf("expired directory %s: %v", path, err)
+	for path, keep := range names {
+		_, err := os.Stat(path)
+		if (keep && err != nil) || (!keep && !os.IsNotExist(err)) {
+			t.Errorf("retained=%t for %s: %v", keep, path, err)
 		}
 	}
 }

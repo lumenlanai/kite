@@ -162,8 +162,9 @@ type upgradeExecutor struct {
 	// deferCheck 是替换二进制**前**的确认门：下载窗口内可能开了新 turn，孤儿诞生于
 	// 替换后的 os.Exit，故替换前最后一道复检才真正防孤儿。返回 busy=true 则本次 run 避让（不替换、不碰会话，
 	// 返回 outcomeDeferred）。nil = 不避让（强制路径 Force / MaxDeferSeconds=0 / cap 逃生，或单测）。
-	deferCheck func() (busy bool, active []string)
-	deadline   time.Time
+	deferCheck      func() (busy bool, active []string)
+	deadline        time.Time
+	downloadRetryAt time.Time
 }
 
 func (e *upgradeExecutor) verifyManifestSignature(manifest, sig []byte) error {
@@ -217,9 +218,16 @@ func (e *upgradeExecutor) run(cmd wire.DaemonUpgrade) upgradeOutcome {
 	// daemon 据此拒再装同一坏版本——否则 relay 见旧版会反复推同一坏版本 → 反复变砖回滚循环。
 	dir := filepath.Dir(e.installPath)
 	if selfupdate.IsFailedVersion(dir, target) {
-		log.Warn("自更新：目标版本在本机已知坏版本名单，拒装（曾因崩溃回滚）")
-		e.auditf("alert", "known-bad-version-skip", target)
-		return outcomeSkipped
+		if cmd.RunID == "" || cmd.Reason != wire.UpgradeReasonUserForced {
+			log.Warn("自更新：目标版本在本机已知坏版本名单，拒装（曾因崩溃回滚）")
+			e.auditf("alert", "known-bad-version-skip", target)
+			return outcomeSkipped
+		}
+		if err := selfupdate.RemoveFailedVersion(dir, target); err != nil {
+			log.Warn("自更新：无法清除本人确认重试的失败版本", zap.Error(err))
+			e.auditf(wire.UpgradeLevelWarn, "no-write-permission", dir)
+			return outcomeFailed
+		}
 	}
 	// 下载前先按当前版本快速挡降级（minVersion 待清单到手再补全校）。
 	if err := release.CheckUpgrade(e.currentVer, target, ""); err != nil {
@@ -433,7 +441,8 @@ func (e *upgradeExecutor) run(cmd wire.DaemonUpgrade) upgradeOutcome {
 func (e *upgradeExecutor) reportDownloadWait(base, asset, reason string) {
 	next, err := updatedownload.NextRetry(filepath.Dir(e.installPath), base+"/"+asset, e.now())
 	if err == nil && !next.IsZero() {
-		reason += " " + next.UTC().Format(time.RFC3339Nano)
+		e.downloadRetryAt = next.UTC()
+		reason += " " + e.downloadRetryAt.Format(time.RFC3339Nano)
 	}
 	e.auditf(wire.UpgradeLevelWaiting, "download-retry-wait", reason)
 }

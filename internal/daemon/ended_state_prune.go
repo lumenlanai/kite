@@ -3,10 +3,11 @@ package daemon
 import (
 	"context"
 	"encoding/hex"
-	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"go.uber.org/zap"
@@ -30,53 +31,16 @@ func (p *ProcSupervisor) pruneEndedSessionState(now time.Time) {
 	if p == nil || p.state == nil || p.state.path == "" {
 		return
 	}
-	root := filepath.Join(filepath.Dir(p.state.path), "session-deliveries")
-	info, err := os.Lstat(root)
-	if err != nil || !info.IsDir() {
-		return
-	}
-	entries, err := os.ReadDir(root)
+	base := filepath.Dir(p.state.path)
+	root := filepath.Join(base, "session-deliveries")
+	entries, err := readEndedStateDir(root)
 	if err != nil {
 		p.log.Warn("扫描会话送达记录目录失败", zap.Error(err))
 		return
 	}
-	cutoff := now.Add(-endedRecordTTL)
-	var candidates []string
-	for _, entry := range entries {
-		if !entry.IsDir() || len(entry.Name()) != 64 {
-			continue
-		}
-		if _, err := hex.DecodeString(entry.Name()); err != nil {
-			continue
-		}
-		path := filepath.Join(root, entry.Name())
-		// ACP continuation uses its own on-disk record, independently of tui-sessions.
-		if _, err := os.Lstat(filepath.Join(path, dshStateFile+".json")); !os.IsNotExist(err) {
-			continue
-		}
-		if deliveryTreeOlderThan(path, cutoff) {
-			candidates = append(candidates, entry.Name())
-		}
-	}
-	if len(candidates) == 0 {
-		return
-	}
-	data, err := os.ReadFile(p.state.path)
-	var persisted []persistedSession
-	switch {
-	case os.IsNotExist(err):
-	case err != nil:
-		p.log.Warn("读取会话留存名单失败", zap.Error(err))
-		return
-	default:
-		if err := json.Unmarshal(data, &persisted); err != nil {
-			p.log.Warn("解析会话留存名单失败", zap.Error(err))
-			return
-		}
-	}
-	retained := make(map[string]bool, len(persisted))
-	for _, session := range persisted {
-		retained[deliveryDigest(session.SessionID)] = true
+	retained := make(map[string]bool)
+	for _, id := range p.ResumableSessionIDs() {
+		retained[deliveryDigest(id)] = true
 	}
 	p.mu.Lock()
 	for id := range p.sessions {
@@ -86,15 +50,73 @@ func (p *ProcSupervisor) pruneEndedSessionState(now time.Time) {
 		retained[deliveryDigest(id)] = true
 	}
 	p.mu.Unlock()
-	for _, name := range candidates {
+
+	cutoff := now.Add(-endedRecordTTL)
+	keepRecords, removedDirs := make(map[string]bool), make(map[string]bool)
+	for digest := range retained {
+		keepRecords[digest[:32]] = true
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() || !isSessionStateDigest(name, 64) {
+			continue
+		}
 		path := filepath.Join(root, name)
+		prefix := name[:32]
 		if retained[name] || !deliveryTreeOlderThan(path, cutoff) {
+			keepRecords[prefix] = true
 			continue
 		}
 		if err := os.RemoveAll(path); err != nil {
+			keepRecords[prefix] = true
 			p.log.Warn("清理过期会话送达记录失败", zap.Error(err))
+			continue
+		}
+		removedDirs[prefix] = true
+	}
+	for _, name := range []string{"dsh-records", "acp-records"} {
+		root := filepath.Join(base, name)
+		records, err := readEndedStateDir(root)
+		if err != nil {
+			p.log.Warn("扫描会话记录目录失败", zap.Error(err))
+			continue
+		}
+		for _, record := range records {
+			prefix, hasSuffix := strings.CutSuffix(record.Name(), ".jsonl")
+			if !hasSuffix || !isSessionStateDigest(prefix, 32) || keepRecords[prefix] {
+				continue
+			}
+			info, err := record.Info()
+			if err != nil || !info.Mode().IsRegular() || (!removedDirs[prefix] && !info.ModTime().Before(cutoff)) {
+				continue
+			}
+			if err := os.Remove(filepath.Join(root, record.Name())); err != nil && !os.IsNotExist(err) {
+				p.log.Warn("清理过期会话记录失败", zap.Error(err))
+			}
 		}
 	}
+}
+
+func readEndedStateDir(path string) ([]os.DirEntry, error) {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("not a session state directory: %s", path)
+	}
+	return os.ReadDir(path)
+}
+
+func isSessionStateDigest(name string, length int) bool {
+	if len(name) != length {
+		return false
+	}
+	_, err := hex.DecodeString(name)
+	return err == nil
 }
 
 func deliveryTreeOlderThan(path string, cutoff time.Time) bool {

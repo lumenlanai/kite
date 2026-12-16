@@ -445,7 +445,7 @@ func (a *App) upgradeSendWaitReason(machineID, target string, now time.Time, imm
 	if remaining := a.upgradeBackoff.remaining(machineID, target, now); remaining > 0 {
 		reason.NextAt = now.Add(remaining)
 	}
-	if failure.nextAt.After(now) && failure.nextAt.After(reason.NextAt) {
+	if failure.nextAt.After(now) && !failure.nextAt.Before(reason.NextAt) {
 		reason.NextAt = failure.nextAt
 		source = "relay"
 		if failure.daemonRetry {
@@ -453,7 +453,7 @@ func (a *App) upgradeSendWaitReason(machineID, target string, now time.Time, imm
 		}
 	}
 	if !reason.NextAt.IsZero() {
-		reason.Code, reason.Count = "backoff", failure.failures
+		reason.Code, reason.Count, reason.NextAtSource = "backoff", failure.failures, source
 		return reason, source
 	}
 	return wire.UpdateWaitReason{}, ""

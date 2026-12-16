@@ -160,7 +160,7 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 		if frame.Type == wire.TypeDaemonUpgrade {
 			n++
 			var cmd wire.DaemonUpgrade
-			if frame.Decode(&cmd) != nil || cmd.TargetVersion != "v9.9.9" || !cmd.Force || cmd.RunID != runID {
+			if frame.Decode(&cmd) != nil || cmd.TargetVersion != "v9.9.9" || !cmd.Force || cmd.RunID != runID || cmd.Reason != wire.UpgradeReasonUserForced {
 				t.Fatalf("manual update: %+v", cmd)
 			}
 			t.Logf("manual frame RunID=%q, confirmed run=%v", cmd.RunID, runID)
@@ -374,10 +374,10 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 		want          []string
 	}{
 		{"scheduled", "", []string{"cancel"}}, {"installing", "", []string{}},
-		{"unavailable", "paused", []string{}}, {"unavailable", "bad_version", []string{}},
+		{"unavailable", "paused", []string{}}, {"unavailable", "bad_version", []string{"now"}},
 		{"unavailable", "connector_too_old", []string{}}, {"", "", []string{}},
 	} {
-		if got := machineUpdateActions(Machine{Online: true, UpdateState: tc.state, UpdateUnavailable: tc.reason}); !reflect.DeepEqual(got, tc.want) {
+		if got := machineUpdateActions(Machine{Online: true, UpgradeBlockersKnown: true, UpdateState: tc.state, UpdateUnavailable: tc.reason}); !reflect.DeepEqual(got, tc.want) {
 			t.Fatalf("%s/%s: %v", tc.state, tc.reason, got)
 		}
 	}
@@ -644,7 +644,7 @@ func TestUnverifiedDaemonReleaseIsNotOffered(t *testing.T) {
 		got := 0
 		for frame := frames.wait(t, isUpgradeOrMarker, time.Second); isUpgrade(frame); frame = frames.wait(t, isUpgradeOrMarker, time.Second) {
 			var upgrade wire.DaemonUpgrade
-			if err := frame.Decode(&upgrade); err != nil || !upgrade.Force || upgrade.TargetVersion != target {
+			if err := frame.Decode(&upgrade); err != nil || !upgrade.Force || upgrade.TargetVersion != target || upgrade.Reason != "" {
 				t.Fatalf("unexpected Force frame: %+v (err=%v)", upgrade, err)
 			}
 			got++

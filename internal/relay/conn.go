@@ -104,6 +104,7 @@ type wsConn struct {
 	lastHeartbeat                  atomic.Pointer[wire.Heartbeat]
 	heartbeatWake                  chan struct{}
 	upgradeProgress                atomic.Pointer[upgradeProgress]
+	upgradeHeartbeatCap            bool   // immutable after daemon admission
 	upgradeVersion, upgradeBuildID string // immutable after admission
 	inputTracePending              atomic.Int32
 	reliableQ                      chan reliableIngressItem

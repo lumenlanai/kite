@@ -86,6 +86,15 @@ func (s *daemonUpgradeScheduler) failureBackoff(machineID, target string) upgrad
 	return upgradeFailBackoff{}
 }
 
+func (s *daemonUpgradeScheduler) updateFailureCount(machineID, target string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if state := s.machines[machineID]; state != nil && state.failure.target == target {
+		return state.failure.failures
+	}
+	return 0
+}
+
 func (s *daemonUpgradeScheduler) clearFailureBackoff(machineID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -535,28 +544,29 @@ func (a *App) maybeDispatchUpgradeLocked(machineID string, hello wire.Hello) {
 		}
 		return
 	}
-	// 决定执行：一次关停这台电脑上的全部对话，名单先落库，关停帧后发。
-	if wire.HasCap(hello.Caps, wire.CapSessionUpgradeShutdown) {
-		for _, blocker := range machine.UpgradeBlockers {
-			if blocker.JobID != "" {
-				waitFor("release_job")
-				reasons[0].JobID = blocker.JobID
+	for _, blocker := range machine.UpgradeBlockers {
+		if blocker.JobID != "" {
+			waitFor("release_job")
+			reasons[0].JobID = blocker.JobID
+			return
+		}
+	}
+	if !wire.HasCap(hello.Caps, wire.CapUpgradeStateInHeartbeat) {
+		for _, reason := range a.machineActivity(context.Background(), machine).reasons {
+			switch reason.Code {
+			case "turn", "awaiting_input", "recent_io", "shell":
+				reason.Target = target
+				reasons = []wire.UpdateWaitReason{reason}
 				return
 			}
 		}
+	}
+	// 决定执行：一次关停这台电脑上的全部对话，名单先落库，关停帧后发。
+	if wire.HasCap(hello.Caps, wire.CapSessionUpgradeShutdown) {
 		if a.beginUpgradeShutdown(machineID, target, "relay") {
 			a.closeUpdateWindowLocked(machineID, updateWindowHandedOff, windowNow)
 		}
 		return
-	}
-	activity := a.machineActivity(context.Background(), machine)
-	for _, reason := range activity.reasons {
-		switch reason.Code {
-		case "turn", "awaiting_input", "recent_io", "shell", "release_job":
-			reason.Target = target
-			reasons = []wire.UpdateWaitReason{reason}
-			return
-		}
 	}
 	// 旧 daemon 没有关停能力：写名单后直接下发 Force，由它自己的 CloseAllForUpgrade 关会话。
 	// 它不发 healthy，恢复由兜底扫描在「新版本 hello + 连稳 90s」时接住。
@@ -659,10 +669,10 @@ func rollbackDetail(target, reason string) string {
 // 计入 halt 聚合 + 落审计 + 刷 fleet。
 func (a *App) handleUpgradeStatus(machineID string, st wire.DaemonUpgradeStatus) {
 	now := a.sessions.now()
-	if conn, ok := a.hub.DaemonConn(machineID); ok {
+	if conn, ok := a.hub.DaemonConn(machineID); ok && !conn.upgradeHeartbeatCap {
 		switch st.Event {
 		case "failed", "rolled-back", "replaced":
-			if progress := conn.upgradeProgress.Load(); progress != nil && !progress.fromHeartbeat &&
+			if progress := conn.upgradeProgress.Load(); progress != nil &&
 				(st.RunID == "" || progress.RunID == "" || progress.RunID == st.RunID) {
 				conn.upgradeProgress.CompareAndSwap(progress, nil)
 			}

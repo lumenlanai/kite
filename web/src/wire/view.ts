@@ -32,6 +32,7 @@ import type {
   RuntimeOptions,
   ModelStopClass,
   ModelStopCode,
+  UpdateWaitReason,
 } from './events'
 
 /* ── 模型报错停下（relay 读回形态，与 get_session.modelStop、成员动态 session.stalled_by_model 的 detail 同一份；只放码不放文案） ── */
@@ -238,6 +239,10 @@ export interface Machine {
   // 一台一直有会话在跑的机器会被一版版跳过，用户只看到一个旧版本号、不知道更新在等它。
   // = 正在工作的对话与在途启动的并集个数。
   upgradeWaitingSessions?: number
+  updateWaitingFor?: UpdateWaitReason[]
+  updateNotifiedTarget?: string
+  updateNotifiedAt?: string
+  updateFailures?: number
   upgradePendingTarget?: string
   // daemon 随心跳上报的「拦住自更新的事项」清单：设备卡 / 弹框 / 智能体里「还在等几个」都读这一份。
   // upgradeBlockersKnown 缺省或 false = daemon 还没报（旧版本或刚接入），这时不要显示个数。

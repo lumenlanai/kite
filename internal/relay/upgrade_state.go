@@ -248,6 +248,7 @@ func (a *App) populateMachineUpdateView(m *Machine, now time.Time) {
 		return
 	}
 	m.UpdateWaitingFor = a.upgradeWaiting.updateWaitReasons(m.ID)
+	m.UpdateNotifiedTarget, m.UpdateNotifiedAt, m.UpdateFailures = "", time.Time{}, 0
 	m.UpgradeWaitingSessions = 0
 	m.UpdateState, m.UpdateUnavailable = "", ""
 	m.UpdateHeld = false
@@ -258,9 +259,12 @@ func (a *App) populateMachineUpdateView(m *Machine, now time.Time) {
 		v := last
 		m.UpdateLastRun = &v
 	}
-	if rec, ok := a.upgradeWaiting.rows[m.ID]; ok && !rec.Since.IsZero() {
-		t := rec.Since
-		m.UpdateWaitingSince = &t
+	if rec, ok := a.upgradeWaiting.rows[m.ID]; ok {
+		m.UpdateNotifiedTarget, m.UpdateNotifiedAt = rec.NotifiedTarget, rec.NotifiedAt
+		if !rec.Since.IsZero() {
+			t := rec.Since
+			m.UpdateWaitingSince = &t
+		}
 	}
 	a.upgradeWaiting.mu.Unlock()
 	if !a.releaseHooks().RolloutOpen() {
@@ -274,6 +278,7 @@ func (a *App) populateMachineUpdateView(m *Machine, now time.Time) {
 	if err != nil || !need {
 		return
 	}
+	m.UpdateFailures = a.upgradeScheduler.updateFailureCount(m.ID, target)
 	m.UpdateHeld = !a.releaseHooks().RolloutOpen()
 	if a.rollout.isHalted(target) {
 		m.UpdateState, m.UpdateUnavailable = "unavailable", "paused"
@@ -535,6 +540,9 @@ func (a *App) storeMachineUpdateSnapshot(machineID string, m Machine) bool {
 	changed := !slices.Equal(current.UpdateWaitingFor, m.UpdateWaitingFor) || current.UpgradeWaitingSessions != m.UpgradeWaitingSessions || current.UpdateState != m.UpdateState || current.UpdateUnavailable != m.UpdateUnavailable ||
 		!reflect.DeepEqual(current.UpdateStateSince, m.UpdateStateSince) || !reflect.DeepEqual(current.UpdateWaitingSince, m.UpdateWaitingSince) ||
 		!reflect.DeepEqual(current.UpdateWindowUntil, m.UpdateWindowUntil) || !reflect.DeepEqual(current.UpdateIdleSessions, m.UpdateIdleSessions) || !reflect.DeepEqual(current.UpdateScheduledUntil, m.UpdateScheduledUntil) || !reflect.DeepEqual(current.UpdateLastRun, m.UpdateLastRun)
+	changed = changed || current.UpdateNotifiedTarget != m.UpdateNotifiedTarget ||
+		!current.UpdateNotifiedAt.Equal(m.UpdateNotifiedAt) || current.UpdateFailures != m.UpdateFailures
+	current.UpdateNotifiedTarget, current.UpdateNotifiedAt, current.UpdateFailures = m.UpdateNotifiedTarget, m.UpdateNotifiedAt, m.UpdateFailures
 	current.UpdateWaitingFor = m.UpdateWaitingFor
 	current.UpgradeWaitingSessions = m.UpgradeWaitingSessions
 	current.UpdateState, current.UpdateUnavailable = m.UpdateState, m.UpdateUnavailable
@@ -558,6 +566,10 @@ func machineUpdateActions(m Machine) []string {
 		return []string{"now", "skip"}
 	case "scheduled":
 		return []string{"cancel"}
+	case "unavailable":
+		if m.UpdateUnavailable == "bad_version" && m.UpgradeBlockersKnown {
+			return []string{"now"}
+		}
 	}
 	return []string{}
 }

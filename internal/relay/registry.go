@@ -249,15 +249,18 @@ type MachineUpdateRunSummary struct {
 }
 
 type Machine struct {
-	UpdateWaitingFor   []wire.UpdateWaitReason `json:"updateWaitingFor,omitempty"`
-	LastUpdateDownload *wire.UpdateDownload    `json:"-"`
-	DeviceKind         string                  `json:"deviceKind"`
-	ServerID           string                  `json:"serverId,omitempty"`
-	ContainerID        string                  `json:"containerId,omitempty"`
-	Power              string                  `json:"power,omitempty"`
-	Retired            bool                    `json:"retired,omitempty"`
-	ID                 string                  `json:"id"`
-	Hostname           string                  `json:"hostname,omitempty"`
+	UpdateNotifiedTarget string                  `json:"updateNotifiedTarget,omitempty"`
+	UpdateNotifiedAt     time.Time               `json:"updateNotifiedAt,omitzero"`
+	UpdateFailures       int                     `json:"updateFailures,omitempty"`
+	UpdateWaitingFor     []wire.UpdateWaitReason `json:"updateWaitingFor,omitempty"`
+	LastUpdateDownload   *wire.UpdateDownload    `json:"-"`
+	DeviceKind           string                  `json:"deviceKind"`
+	ServerID             string                  `json:"serverId,omitempty"`
+	ContainerID          string                  `json:"containerId,omitempty"`
+	Power                string                  `json:"power,omitempty"`
+	Retired              bool                    `json:"retired,omitempty"`
+	ID                   string                  `json:"id"`
+	Hostname             string                  `json:"hostname,omitempty"`
 	// OS —— 该机操作系统（daemon hello.OS=runtime.GOOS：linux/darwin/windows）。
 	// 供 web 按 OS 给对的命令文案（删除/卸载/shell/安装引导）+ 离线重拉引导（需求7）。落库（持久化）：
 	// 离线机 daemon 已断连，但 web 仍要据其 OS 给恢复引导，故跨重启回填（不同于实时态的 DaemonVersion/Metrics）。

@@ -3888,6 +3888,7 @@ export interface AuthReject {
 export interface DaemonUpgrade {
   targetVersion: string
   runId?: string
+  reason?: 'user-forced'
   expiresAt?: string
   delaySeconds?: number
   force?: boolean
@@ -3911,6 +3912,7 @@ export interface UpdateWaitReason {
   count?: number
   since?: string
   nextAt?: string
+  nextAtSource?: 'send' | 'relay' | 'daemon'
 }
 
 export interface DaemonUpgradeStatus {

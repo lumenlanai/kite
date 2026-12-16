@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -19,10 +21,13 @@ func TestUpgradeRun_RefusesKnownBadVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
 	var auditEvents []string
 	exited := false
 	ex := &upgradeExecutor{
-		releaseBase: "https://example.invalid/dl", // 非空，绕过「无下载源跳过」分支
+		releaseBase: server.URL,
+		http:        server.Client(),
 		currentVer:  "v0.1.0-rc5",
 		installPath: installPath,
 		log:         zap.NewNop(),
@@ -30,18 +35,18 @@ func TestUpgradeRun_RefusesKnownBadVersion(t *testing.T) {
 		sleep:       func(time.Duration) {},
 		exit:        func() { exited = true },
 	}
-	ex.run(wire.DaemonUpgrade{TargetVersion: "v0.1.0-rc6"})
-
-	if exited {
-		t.Fatal("已知坏版本不应替换 / 退出")
-	}
-	found := false
-	for _, e := range auditEvents {
-		if e == "alert:known-bad-version-skip" {
-			found = true
+	const target = "v0.1.0-rc6"
+	for _, cmd := range []wire.DaemonUpgrade{
+		{TargetVersion: target, RunID: "automatic"},
+		{TargetVersion: target, Reason: wire.UpgradeReasonUserForced},
+	} {
+		auditEvents = nil
+		if ex.run(cmd) != outcomeSkipped || exited || len(auditEvents) != 1 || auditEvents[0] != "alert:known-bad-version-skip" {
+			t.Fatalf("known bad target accepted without confirmation: %+v; audit %v", cmd, auditEvents)
 		}
 	}
-	if !found {
-		t.Fatalf("应记 alert:known-bad-version-skip，实得 %v", auditEvents)
+	if got := ex.run(wire.DaemonUpgrade{TargetVersion: target, RunID: "confirmed", Reason: wire.UpgradeReasonUserForced}); got != outcomeDownloadRetry ||
+		exited || selfupdate.IsFailedVersion(dir, target) {
+		t.Fatalf("confirmed retry should reach the unavailable manifest: outcome=%v audit=%v", got, auditEvents)
 	}
 }

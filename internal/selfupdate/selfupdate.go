@@ -182,7 +182,7 @@ func AddFailedVersion(dir, version string) error {
 	return atomicWrite(filepath.Join(dir, FailedName), []byte(strings.Join(existing, "\n")+"\n"), 0o644)
 }
 
-// RemoveFailedVersion clears the entry for a version that has been confirmed healthy.
+// RemoveFailedVersion clears a failed version after a healthy boot or an owner-confirmed retry.
 func RemoveFailedVersion(dir, version string) error {
 	versions := ReadFailedVersions(dir)
 	for i, candidate := range versions {

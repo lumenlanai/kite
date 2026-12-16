@@ -235,6 +235,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	conn.eventAckCap = a.terminalInboxReady && terminalEventAckNegotiated(hello.Caps, a.terminalInbox)
 
 	conn.heartbeatWake = make(chan struct{}, 1)
+	conn.upgradeHeartbeatCap = wire.HasCap(hello.Caps, wire.CapUpgradeStateInHeartbeat)
 	conn.upgradeProgress.Store(&upgradeProgress{InProgress: hello.UpgradeInProgress, RunID: hello.UpgradeRunID})
 	conn.upgradeVersion, conn.upgradeBuildID = hello.Version, daemonBuildID(hello)
 	machineID := mt.MachineID
@@ -811,7 +812,6 @@ func (a *App) waitForReliableIngress(machineID string, conn *wsConn, item reliab
 type upgradeProgress struct {
 	InProgress    bool
 	RunID, Target string
-	fromHeartbeat bool
 }
 
 func (a *App) acceptDaemonHeartbeat(machineID string, conn *wsConn, frame wire.Frame) {
@@ -830,6 +830,15 @@ func (a *App) acceptDaemonHeartbeat(machineID string, conn *wsConn, frame wire.F
 	}
 }
 
+func (conn *wsConn) applyHeartbeatUpgradeProgress(heartbeat *wire.Heartbeat) bool {
+	if !conn.upgradeHeartbeatCap {
+		return false
+	}
+	next := upgradeProgress{InProgress: heartbeat.UpgradeInProgress, RunID: heartbeat.UpgradeRunID, Target: heartbeat.UpgradeTarget}
+	previous := conn.upgradeProgress.Swap(&next)
+	return previous == nil || *previous != next
+}
+
 func (a *App) heartbeatSideWork(machineID string, conn *wsConn) {
 	for {
 		select {
@@ -843,13 +852,7 @@ func (a *App) heartbeatSideWork(machineID string, conn *wsConn) {
 		}
 		var blockersChanged, metricsChanged, upgradeChanged bool
 		if !a.hub.dispatchCurrentDaemon(machineID, conn, func() {
-			if previous := conn.upgradeProgress.Load(); heartbeat.UpgradeInProgress || heartbeat.UpgradeTarget != "" ||
-				heartbeat.UpgradeRunID != "" || previous != nil && previous.fromHeartbeat {
-				next := upgradeProgress{InProgress: heartbeat.UpgradeInProgress, RunID: heartbeat.UpgradeRunID,
-					Target: heartbeat.UpgradeTarget, fromHeartbeat: true}
-				upgradeChanged = previous == nil || *previous != next
-				conn.upgradeProgress.Store(&next)
-			}
+			upgradeChanged = conn.applyHeartbeatUpgradeProgress(heartbeat)
 			blockersChanged = a.registry.replaceUpgradeBlockers(machineID, heartbeat.UpgradeBlockers, heartbeat.UpgradeBlockersKnown)
 			if heartbeat.MemUsedPercent > 0 || heartbeat.DiskUsedPercent > 0 || heartbeat.FileDescriptors != nil {
 				a.registry.SetMetrics(machineID, heartbeat.CPUPercent, heartbeat.MemUsedPercent,

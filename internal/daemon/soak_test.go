@@ -31,6 +31,12 @@ import (
 
 func TestDaemonSoakKeepsLivenessBounded(t *testing.T) {
 	dir := t.TempDir()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(dir, "daemon.env"))
 	const secret = "fixture-q6G1nN3r8Mh7Wkb4X"
 	variant := base64.StdEncoding.EncodeToString([]byte(secret + "-0"))
@@ -44,15 +50,13 @@ while [ "$n" -lt 1800 ]; do
   if [ "$((n%100))" -eq 0 ]; then sleep 1; fi
 done
 `
-	if err := os.WriteFile(cli, []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
+	check(os.WriteFile(cli, []byte(script), 0700))
 	t.Setenv("SHELL", cli)
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute+20*time.Second)
 	defer cancel()
 	pool := secretmem.NewUnlocked(4 << 20)
 	defer pool.Close()
-	var writing, slow, overlap, masked, leaked, seenDone atomic.Int64
+	var writing, slow, overlap, masked, leaked atomic.Int64
 	guard, err := secretguard.New(secretguard.Options{Pool: pool, Key: []byte(strings.Repeat("k", 32)),
 		PersistLowEntropy: true, SlowScan: time.Millisecond, OnSlowScan: func(secretguard.ScanStat) {
 			slow.Add(1)
@@ -60,25 +64,22 @@ done
 				overlap.Add(1)
 			}
 		}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	check(err)
 	defer guard.Close()
 	for i := range 30 {
 		id := fmt.Sprintf("guard-%d", i)
 		value := []byte(secret + fmt.Sprintf("-%d", i))
-		if _, err := guard.Add(fmt.Sprintf("fixture-%d", i%20), id, value); err != nil {
-			t.Fatal(err)
-		}
+		_, err := guard.Add(fmt.Sprintf("fixture-%d", i%20), id, value)
+		check(err)
 		if i%2 == 0 {
 			guard.DropValue(id)
 		}
 	}
 	initialGuard, _ := json.Marshal(guard.Export())
-	var starts sync.Map
-	var mu sync.Mutex
+	var seenDone int
 	var heartbeats, pongs, startup []time.Duration
 	var logSamples [4][]time.Duration
+	var directoryReplies [3]atomic.Int64
 	checkBytes := func(data []byte) {
 		if bytes.Contains(data, []byte(secret)) || bytes.Contains(data, []byte(variant)) {
 			leaked.Add(1)
@@ -87,13 +88,10 @@ done
 			masked.Add(1)
 		}
 	}
-	connected := make(chan struct{})
+	connected, relayDone := make(chan struct{}), make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut {
-			data, err := io.ReadAll(r.Body)
-			if err != nil {
-				t.Error(err)
-			}
+			data, _ := io.ReadAll(r.Body)
 			checkBytes(data)
 			return
 		}
@@ -101,24 +99,28 @@ done
 		if err != nil {
 			return
 		}
+		defer close(relayDone)
 		defer ws.Close()
-		var pingAt time.Time
+		var pingAt, lastBeat time.Time
 		ws.SetPongHandler(func(string) error {
-			mu.Lock()
 			pongs = append(pongs, time.Since(pingAt))
-			mu.Unlock()
 			return nil
 		})
 		if _, _, err := ws.ReadMessage(); err != nil {
 			return
 		}
-		ack, _ := wire.NewFrame(wire.TypeHelloAck, wire.HelloAck{Caps: []string{wire.CapDaemonEventAck}})
-		if ws.WriteJSON(ack) != nil {
+		var writeMu sync.Mutex
+		send := func(typ wire.Type, payload any) error {
+			frame, _ := wire.NewFrame(typ, payload) // reply fixtures are JSON-encodable
+			writeMu.Lock()
+			defer writeMu.Unlock()
+			return ws.WriteJSON(frame)
+		}
+		caps := []string{wire.CapDaemonEventAck, wire.CapMCPServicesV1, wire.CapConversationToolsV1}
+		if send(wire.TypeHelloAck, wire.HelloAck{OK: true, Caps: caps}) != nil {
 			return
 		}
-		close(connected)
 		waiting := make(map[string]time.Time)
-		var lastBeat time.Time
 		for {
 			_, data, err := ws.ReadMessage()
 			if err != nil {
@@ -132,78 +134,79 @@ done
 			switch frame.Type {
 			case wire.TypeHeartbeat:
 				now := time.Now()
-				if !lastBeat.IsZero() {
-					mu.Lock()
+				if lastBeat.IsZero() {
+					close(connected)
+				} else {
 					heartbeats = append(heartbeats, now.Sub(lastBeat))
-					mu.Unlock()
 				}
 				lastBeat, pingAt = now, now
 				if ws.WriteControl(websocket.PingMessage, nil, now.Add(time.Second)) != nil {
 					return
 				}
+			case wire.TypeRemoteListRequest, wire.TypeActionToolRequest:
+				var req wire.ActionToolRequest
+				if frame.Decode(&req) != nil {
+					continue
+				}
+				typ, reply := wire.TypeRemoteListResponse, any(wire.RemoteListResponse{ReqID: req.ReqID})
+				directory := 0
+				if frame.Type == wire.TypeActionToolRequest {
+					directory = 1 + slices.Index([]string{wire.MethodMCPServicesList, wire.MethodConversationToolsList}, req.Method)
+					if directory == 0 {
+						continue
+					}
+					typ, reply = wire.TypeActionToolResponse, wire.ActionToolResponse{ReqID: req.ReqID, SessionID: req.SessionID,
+						Status: wire.ActionToolStatusOK, Data: json.RawMessage(`{"rev":"soak","tools":[]}`)}
+				}
+				time.AfterFunc(5*time.Second, func() {
+					if send(typ, reply) == nil {
+						directoryReplies[directory].Add(1)
+					}
+				})
 			case wire.TypeSessionStarted:
 				var event wire.SessionStarted
-				if frame.Decode(&event) == nil {
-					if at, found := starts.LoadAndDelete(event.RequestID); found {
-						waiting[event.SessionID] = at.(time.Time)
-					}
+				_ = frame.Decode(&event)
+				if at, err := time.Parse(time.RFC3339Nano, event.RequestID); err == nil {
+					waiting[event.SessionID] = at
 				}
 			case wire.TypeTermOutput:
 				var output wire.TermOutput
-				if frame.Decode(&output) == nil {
-					raw, _ := base64.StdEncoding.DecodeString(output.DataB64)
-					checkBytes(raw)
-					if at, found := waiting[output.SessionID]; found && len(raw) > 0 {
-						delete(waiting, output.SessionID)
-						mu.Lock()
-						startup = append(startup, time.Since(at))
-						mu.Unlock()
-					}
+				_ = frame.Decode(&output)
+				raw, _ := base64.StdEncoding.DecodeString(output.DataB64)
+				checkBytes(raw)
+				if at, found := waiting[output.SessionID]; found && len(raw) > 0 {
+					delete(waiting, output.SessionID)
+					startup = append(startup, time.Since(at))
 				}
 			case wire.TypeSessionDone:
-				seenDone.Add(1)
+				seenDone++
 			}
-			if frame.DeliveryID != "" {
-				ack, _ := wire.NewFrame(wire.TypeDaemonEventAck, wire.DaemonEventAck{DeliveryID: frame.DeliveryID})
-				if ws.WriteJSON(ack) != nil {
-					return
-				}
+			if frame.DeliveryID != "" && send(wire.TypeDaemonEventAck, wire.DaemonEventAck{DeliveryID: frame.DeliveryID}) != nil {
+				return
 			}
 		}
 	}))
 	defer server.Close()
+	const machine = "soak-fixture"
+	disk := eventOutboxDisk{Version: daemonEventOutboxVersion, MachineID: machine, NextSessionSeq: make(map[string]int64)}
+	for i := range 1715 {
+		disk.NextSessionSeq[fmt.Sprintf("past-%04d", i)] = 2
+	}
+	journal := filepath.Join(dir, daemonEventOutboxFile)
+	check(saveDurableJSON(dir, "event-outbox", disk))
 	logger := zap.New(zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), secretLogSink{w: zapcore.AddSync(io.Discard)}, zap.InfoLevel))
-	link := NewRelayLinkWithProbe(ctx, &Config{MachineID: "soak-fixture", RelayURL: "ws" + strings.TrimPrefix(server.URL, "http"),
+	link := NewRelayLinkWithProbe(ctx, &Config{MachineID: machine, RelayURL: "ws" + strings.TrimPrefix(server.URL, "http"),
 		Workspace: dir, AllowShell: true, Heartbeat: 2 * time.Second}, logger,
 		func(context.Context, []string, agentDiscoveryFunc) []wire.AgentInfo { return nil })
 	installSecretEgress(guard, nil)
 	defer installSecretEgress(nil, nil)
-	box := link.currentEventOutbox()
-	if box == nil {
-		t.Fatal("outbox failed to open")
-	}
-	watermarks := cloneEventOutboxDisk(box.diskSnapshot())
-	for i := range 1715 {
-		watermarks.NextSessionSeq[fmt.Sprintf("past-%04d", i)] = 2
-	}
-	if err := box.persistAtomic(watermarks); err != nil {
-		t.Fatal(err)
-	}
-	box.mu.Lock()
-	box.disk = watermarks
-	box.mu.Unlock()
-	if err := os.Mkdir(filepath.Join(dir, "dsh-records"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	deliveries, records := filepath.Join(dir, "session-deliveries"), filepath.Join(dir, "dsh-records")
+	check(os.Mkdir(records, 0700))
 	for i := range 500 {
-		if err := os.MkdirAll(filepath.Join(dir, "session-deliveries", deliveryDigest(fmt.Sprint(i))), 0700); err != nil {
-			t.Fatal(err)
-		}
+		check(os.MkdirAll(filepath.Join(deliveries, deliveryDigest(fmt.Sprint(i))), 0700))
 	}
 	for i := range 70 {
-		if err := os.WriteFile(filepath.Join(dir, "dsh-records", safeRecordName(fmt.Sprint(i))+".jsonl"), nil, 0600); err != nil {
-			t.Fatal(err)
-		}
+		check(os.WriteFile(filepath.Join(records, safeRecordName(fmt.Sprint(i))+".jsonl"), nil, 0600))
 	}
 	link.registerOutboxStallSignal()
 	cleaned := make(chan error, 1)
@@ -212,89 +215,86 @@ done
 	select {
 	case <-connected:
 	case <-time.After(5 * time.Second):
-		t.Fatal("relay did not receive daemon hello")
+		t.Fatal("relay did not receive daemon heartbeat")
 	}
 	baseGoroutines := runtime.NumGoroutine()
-	phase, stopPhase := context.WithTimeout(ctx, 4*time.Minute)
+	phase, stopPhase := context.WithCancel(ctx)
 	defer stopPhase()
 	var workers sync.WaitGroup
-	for i := range logSamples {
+	runEvery := func(interval time.Duration, task func()) {
 		workers.Go(func() {
-			tick := time.NewTicker(8 * time.Millisecond)
+			tick := time.NewTicker(interval)
 			defer tick.Stop()
 			for {
 				select {
 				case <-phase.Done():
 					return
 				case <-tick.C:
-					at := time.Now()
-					writing.Add(1)
-					logger.Info("soak activity", zap.String("output", variant))
-					writing.Add(-1)
-					logSamples[i] = append(logSamples[i], time.Since(at))
+					task()
 				}
 			}
 		})
 	}
-	workers.Go(func() {
-		tick := time.NewTicker(20 * time.Second)
-		defer tick.Stop()
-		payload := bytes.Repeat([]byte("soak upload line\n"), (8<<20)/17+1)[:8<<20]
-		for {
-			select {
-			case <-phase.Done():
-				return
-			case <-tick.C:
-				if err := link.httpPutURLContext(phase, server.URL+"/upload", "text/plain", payload); err != nil && phase.Err() == nil {
-					t.Error(err)
-				}
-			}
+	for i := range logSamples {
+		runEvery(8*time.Millisecond, func() {
+			at := time.Now()
+			writing.Add(1)
+			logger.Info("soak activity", zap.String("output", variant))
+			writing.Add(-1)
+			logSamples[i] = append(logSamples[i], time.Since(at))
+		})
+	}
+	payload := bytes.Repeat([]byte("soak upload line\n"), (8<<20)/17+1)[:8<<20]
+	runEvery(20*time.Second, func() {
+		if err := link.httpPutURLContext(phase, server.URL+"/upload", "text/plain", payload); err != nil && phase.Err() == nil {
+			t.Error(err)
 		}
 	})
 	watch := &stallWatchdog{link: link, now: time.Now, out: io.Discard}
+	var memory runtime.MemStats
 	var heapAtMinute uint64
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	var launches sync.WaitGroup
+	catalog := newMCPServer(link, logger)
 	for second := 0; second < 240; second++ {
 		if second%20 == 0 {
-			for i := range 20 {
-				req := fmt.Sprintf("soak-%d-%d", second, i)
-				starts.Store(req, time.Now())
+			for range 20 {
 				launches.Go(func() {
-					if _, err := link.sup.StartAgent(wire.SessionStart{RequestID: req, Kind: wire.SessionKindShell, Workspace: dir}); err != nil {
+					id, err := link.sup.StartAgent(wire.SessionStart{RequestID: time.Now().Format(time.RFC3339Nano), Kind: wire.SessionKindShell, Workspace: dir})
+					if err != nil {
 						t.Error(err)
+						return
 					}
+					catalog.prefetchRemoteCatalog(id)
 				})
 			}
 		}
 		select {
 		case <-tick.C:
 		case <-ctx.Done():
-			t.Fatal(ctx.Err())
+			check(ctx.Err())
 		}
 		watch.tick()
 		if second == 59 {
 			runtime.GC()
-			var memory runtime.MemStats
 			runtime.ReadMemStats(&memory)
 			heapAtMinute = memory.HeapAlloc
 		}
 	}
 	stopPhase()
 	workers.Wait()
-	logWrites := slices.Concat(logSamples[:]...)
 	launches.Wait()
-	runtime.GC()
-	var final runtime.MemStats
-	runtime.ReadMemStats(&final)
-	finalGuard, _ := json.Marshal(guard.Export())
-	info, err := os.Stat(box.path)
-	if err != nil {
-		t.Fatal(err)
+	if fleet, services, tools := directoryReplies[0].Load(), directoryReplies[1].Load(), directoryReplies[2].Load(); fleet < 3 || services != 240 || tools != 240 {
+		t.Fatalf("slow directory replies: fleet=%d services=%d conversation=%d", fleet, services, tools)
 	}
-	mu.Lock()
-	defer mu.Unlock()
+	runtime.GC()
+	runtime.ReadMemStats(&memory)
+	finalGuard, _ := json.Marshal(guard.Export())
+	info, _ := os.Stat(journal)
+	finalGoroutines := runtime.NumGoroutine()
+	cancel()
+	<-relayDone
 	p99 := func(samples []time.Duration) time.Duration {
 		slices.Sort(samples)
 		return samples[(len(samples)*99-1)/100]
@@ -302,13 +302,12 @@ done
 	if len(heartbeats) < 100 || len(pongs) < 100 || slices.Max(heartbeats) > 4*time.Second || slices.Max(pongs) > time.Second {
 		t.Fatal("heartbeat or pong latency exceeded its budget")
 	}
-	if len(startup) != 240 || seenDone.Load() != 240 || len(logWrites) < 100000 || p99(startup) > 2*time.Second ||
+	logWrites := slices.Concat(logSamples[:]...)
+	if len(startup) != 240 || seenDone != 240 || len(logWrites) < 100000 || p99(startup) > 2*time.Second ||
 		p99(logWrites) > 50*time.Millisecond || slices.Max(logWrites) > 500*time.Millisecond {
-		t.Fatalf("workload or latency out of bounds: starts=%d, ends=%d, log writes=%d", len(startup), seenDone.Load(), len(logWrites))
+		t.Fatalf("workload or latency out of bounds: starts=%d, ends=%d, log writes=%d", len(startup), seenDone, len(logWrites))
 	}
-	t.Logf("heartbeat max %v, pong max %v, CLI p99 %v, log p99 %v, heap %d → %d, watchdog samples %d",
-		slices.Max(append(heartbeats, 0)), slices.Max(append(pongs, 0)), p99(startup), p99(logWrites), heapAtMinute, final.HeapAlloc, watch.samples.Load())
-	if final.HeapAlloc > heapAtMinute+48<<20 || runtime.NumGoroutine() > baseGoroutines+20 || info.Size() > 256<<10 ||
+	if memory.HeapAlloc > heapAtMinute+48<<20 || finalGoroutines > baseGoroutines+20 || info == nil || info.Size() > 256<<10 ||
 		len(finalGuard)*100 < len(initialGuard)*95 || len(finalGuard)*100 > len(initialGuard)*105 {
 		t.Error("daemon growth exceeded its budget")
 	}

@@ -1065,15 +1065,16 @@ type Heartbeat struct {
 
 // UpdateWaitReason describes the current condition delaying a machine update.
 type UpdateWaitReason struct {
-	Code      string    `json:"code,omitempty"`
-	Scope     string    `json:"scope,omitempty"`
-	SessionID string    `json:"sessionId,omitempty"`
-	JobID     string    `json:"jobId,omitempty"`
-	RunID     string    `json:"runId,omitempty"`
-	Target    string    `json:"target,omitempty"`
-	Count     int       `json:"count,omitempty"`
-	Since     time.Time `json:"since,omitzero"`
-	NextAt    time.Time `json:"nextAt,omitzero"`
+	Code         string    `json:"code,omitempty"`
+	Scope        string    `json:"scope,omitempty"`
+	SessionID    string    `json:"sessionId,omitempty"`
+	JobID        string    `json:"jobId,omitempty"`
+	RunID        string    `json:"runId,omitempty"`
+	Target       string    `json:"target,omitempty"`
+	Count        int       `json:"count,omitempty"`
+	Since        time.Time `json:"since,omitzero"`
+	NextAt       time.Time `json:"nextAt,omitzero"`
+	NextAtSource string    `json:"nextAtSource,omitempty"`
 }
 
 // 拦住自更新的原因。
