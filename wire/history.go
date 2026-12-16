@@ -70,8 +70,14 @@ type HistorySessionItem struct {
 }
 
 type HistorySessionPage struct {
-	Items []HistorySessionItem `json:"items"`
-	Next  string               `json:"next,omitempty"`
+	Items         []HistorySessionItem  `json:"items"`
+	Next          string                `json:"next,omitempty"`
+	LegacyRecords *LegacyRecordProgress `json:"legacyRecords,omitempty"`
+}
+
+type LegacyRecordProgress struct {
+	Remaining int64 `json:"remaining"`
+	Failed    int64 `json:"failed"`
 }
 
 // ConversationRead 是 read_conversation 的返回：进行中取 daemon 窗口（与网页同一快照），已结束取记录。

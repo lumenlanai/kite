@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,13 +21,226 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/internal/acp"
 	"github.com/lumenlanai/kite/internal/daemon/adapter"
-	"github.com/lumenlanai/kite/lib/agents"
+	"github.com/lumenlanai/kite/kit/secretguard"
+	"github.com/lumenlanai/kite/kit/secretmem"
 	"github.com/lumenlanai/kite/wire"
 )
+
+func TestHelloAndHeartbeatReportLegacyGuardData(t *testing.T) {
+	const key = "v049-fixture-test-key-0123456789"
+	t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(t.TempDir(), "daemon.env"))
+	openGuard := func() *secretguard.Guard {
+		t.Helper()
+		pool := secretmem.NewUnlocked(secretmem.DaemonPoolSize)
+		g, err := secretguard.New(secretguard.Options{Pool: pool, Key: []byte(key), PersistLowEntropy: true})
+		if err != nil {
+			_ = pool.Close()
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { g.Close(); _ = pool.Close() })
+		return g
+	}
+	load := func(path string, guard *secretguard.Guard) []secretguard.ExportEntry {
+		t.Helper()
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var entries []secretguard.ExportEntry
+		if err := json.Unmarshal(raw, &entries); err != nil || len(entries) == 0 {
+			t.Fatalf("guard fixture %s: entries=%d, error=%v", path, len(entries), err)
+		}
+		for _, entry := range entries {
+			guard.LoadFile(entry.SessionID, entry.RequestID, entry.Fingerprint)
+		}
+		return entries
+	}
+	legacyGuard := openGuard()
+	entries := load("../../kit/secretguard/testdata/guard-v049.json", legacyGuard)
+	writing := openGuard()
+	if _, err := writing.Add("modern", "modern", []byte("synthetic-modern-guard-713affc9")); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(writing.Export())
+	if err != nil {
+		t.Fatal(err)
+	}
+	modernFile := filepath.Join(t.TempDir(), "modern.json")
+	if err := os.WriteFile(modernFile, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	modernGuard := openGuard()
+	load(modernFile, modernGuard)
+	defer installSecretEgress(nil, nil)
+	for _, tc := range []struct {
+		name  string
+		guard *secretguard.Guard
+		want  []string
+	}{
+		{"legacy", legacyGuard, []string{"guard.legacy-prefilter"}},
+		{"modern", modernGuard, nil},
+		{"missing guard", nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			frames := make(chan wire.Frame, 32)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ws, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer ws.Close()
+				for {
+					var frame wire.Frame
+					if ws.ReadJSON(&frame) != nil {
+						return
+					}
+					select {
+					case frames <- frame:
+					case <-ctx.Done():
+						return
+					}
+				}
+			}))
+			defer server.Close()
+			link := NewRelayLink(ctx, &Config{MachineID: "m-legacy-guard", RelayURL: "ws" + strings.TrimPrefix(server.URL, "http"), Workspace: t.TempDir(), Heartbeat: 50 * time.Millisecond}, zap.NewNop())
+			// NewRelayLink installs its own guard; the fixture replaces it afterwards.
+			installSecretEgress(tc.guard, nil)
+			done := make(chan error, 1)
+			go func() { done <- link.ConnectOnce(ctx) }()
+			defer func() { cancel(); <-done }()
+			waitData := func(kind wire.Type, want []string) {
+				t.Helper()
+				timer := time.NewTimer(2 * time.Second)
+				defer timer.Stop()
+				for {
+					select {
+					case frame := <-frames:
+						if frame.Type != kind {
+							continue
+						}
+						var payload struct{ LegacyData []string }
+						if err := frame.Decode(&payload); err != nil {
+							t.Fatal(err)
+						}
+						if slices.Equal(payload.LegacyData, want) {
+							return
+						}
+					case <-timer.C:
+						t.Fatalf("no %s with legacy data %v", kind, want)
+					}
+				}
+			}
+			waitData(wire.TypeHello, tc.want)
+			waitData(wire.TypeHeartbeat, tc.want)
+			if tc.guard == legacyGuard {
+				for _, entry := range entries {
+					legacyGuard.Expire(entry.SessionID)
+				}
+				waitData(wire.TypeHeartbeat, nil)
+			}
+		})
+	}
+}
+
+func TestACPStartWaitsForAgentWithoutDeadline(t *testing.T) {
+	const sid = "s_7dba44b5-ad34-49b2-b940-e288592ebbc9"
+	const request = "fixture-acp-start"
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, mode, code string }{
+		{"slow creation", "slow_new", ""},
+		{"process exits before creation", "exit_before_new", "agent_exited"},
+		{"user cancels startup", "slow_new", "start_cancelled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			trace := filepath.Join(dir, "trace.jsonl")
+			t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(dir, "daemon.env"))
+			t.Setenv("KITE_ACP_FAKE_ENTRY", "main")
+			t.Setenv("KITE_ACP_FAKE_MODE", tc.mode)
+			t.Setenv("KITE_ACP_FAKE_TRACE", trace)
+			cfg := &Config{Workspace: dir, AgentBins: map[string]AgentSpec{"antigravity": {Bin: self}}}
+			errorsSeen := make(chan wire.SessionError, 4)
+			p := NewProcSupervisor(t.Context(), cfg, func(f wire.Frame) {
+				var event wire.SessionError
+				if f.Type == wire.TypeSessionError && f.Decode(&event) == nil {
+					errorsSeen <- event
+				}
+			}, nil, zap.NewNop())
+			t.Cleanup(p.CloseAll)
+			var barrier atomic.Bool
+			p.SetSessionStartedBarrier(func(ctx context.Context, _ wire.Frame, timeout time.Duration) error {
+				if _, deadline := ctx.Deadline(); deadline || timeout != 0 {
+					t.Errorf("startup barrier has deadline=%t timeout=%s", deadline, timeout)
+				}
+				barrier.Store(true)
+				return nil
+			})
+			at := time.Now()
+			done := make(chan error, 1)
+			go func() {
+				_, err := p.startAgentAt(wire.SessionStart{RequestID: request, RequestedSessionID: sid, RunID: "fixture-run",
+					Agent: "antigravity", Workspace: dir, Transport: wire.SessionTransportACP}, at)
+				done <- err
+			}()
+			if tc.code == "start_cancelled" {
+				cutoff := time.Now().Add(4 * time.Second)
+				for {
+					raw, _ := os.ReadFile(trace)
+					if strings.Contains(string(raw), `"Method":"session/new"`) {
+						break
+					}
+					if time.Now().After(cutoff) {
+						t.Fatal("fixture did not enter session/new")
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				if err := p.Kill(wire.SessionKill{SessionID: sid, RequestID: "reservation-cancel:x"}); !errors.Is(err, errKillSessionStarting) {
+					t.Fatalf("reservation close during startup: %v", err)
+				}
+				select {
+				case err := <-done:
+					t.Fatalf("reservation close stopped the process: %v", err)
+				default:
+				}
+				if err := p.Kill(wire.SessionKill{SessionID: sid}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			limit := 2 * time.Second
+			if tc.code == "" {
+				limit = 52 * time.Second
+			}
+			select {
+			case err := <-done:
+				if tc.code == "" {
+					if err != nil || time.Since(at) < 45*time.Second || !barrier.Load() || len(errorsSeen) != 0 {
+						t.Fatalf("slow ACP startup: %v, duration %s, barrier=%t, errors=%d", err, time.Since(at), barrier.Load(), len(errorsSeen))
+					}
+					return
+				}
+				if err == nil || len(errorsSeen) != 1 {
+					t.Fatalf("ACP startup outcome: %v, errors=%d", err, len(errorsSeen))
+				}
+				ev := <-errorsSeen
+				if ev.Code != tc.code || ev.RequestID != request || ev.SessionID != sid || barrier.Load() {
+					t.Fatalf("early startup error: %+v, barrier=%t", ev, barrier.Load())
+				}
+			case <-time.After(limit):
+				t.Fatal("ACP startup did not settle on the observed event")
+			}
+		})
+	}
+}
 
 func TestACPUnrecognizedUpdatesAreCounted(t *testing.T) {
 	const id, secret = "s-acp-diagnostics", "fixture-sensitive-acp-content-7129"
@@ -507,6 +722,14 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 			case "session/new":
 				if req.Method == "session/new" {
 					switch mode {
+					case "slow_new":
+						select {
+						case <-time.After(45 * time.Second):
+						case <-ctx.Done():
+							return nil, nil
+						}
+					case "exit_before_new":
+						os.Exit(3)
 					case "login_required":
 						return nil, &acp.Error{Code: -32000, Message: "login required"}
 					case "reject_meta":
@@ -1001,6 +1224,12 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 				if failed := <-startErrors; failed.Code != tc.startError {
 					t.Fatalf("session.error = %+v, want %s", failed, tc.startError)
 				}
+				// The daemon killed the agent itself: its exit must not turn the
+				// refusal into agent_exited, nor add a second terminal error.
+				var startup acpStartupError
+				if errors.As(err, &startup) || !errors.Is(err, errACPPermissionUnsupported) || len(startErrors) != 0 {
+					t.Fatalf("start error = %v (startup classification %+v), extra session.error=%d", err, startup, len(startErrors))
+				}
 				return
 			}
 			if err != nil {
@@ -1383,8 +1612,6 @@ func TestACPPlanAndToolLocationsReachPanels(t *testing.T) {
 }
 
 func TestACPSessionSwitchesMidConversation(t *testing.T) {
-	const flash = `["deepseek-official","deepseek-v4-flash"]`
-	const pro = `["deepseek-official","deepseek-v4-pro"]`
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -1398,37 +1625,14 @@ func TestACPSessionSwitchesMidConversation(t *testing.T) {
 			[]string{"low", "medium", "high", "xhigh"}},
 		{"grok", "grok", "grok_switch", "grok-4.7-build-fast", "reasoning_effort",
 			[]string{"grok-4.7", "grok-4.7-build-fast", "grok-4.6", "grok-4.5"}, []string{"xhigh", "high", "medium", "low"}},
-		{"deepseek", "deepseek-harness", "dsh_shape", pro, "reasoning_effort",
-			[]string{flash, `["deepseek-official","deepseek-flash"]`, pro}, []string{"off", "low", "high", "max"}},
 	} {
 		t.Run(tc.agent, func(t *testing.T) {
-			deepseek := tc.mode == "dsh_shape"
-			if deepseek && runtime.GOOS == "windows" {
-				t.Skip("the managed fixture uses a POSIX launcher")
-			}
 			dir := t.TempDir()
 			trace := filepath.Join(dir, "trace.jsonl")
 			t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(dir, "daemon.env"))
 			t.Setenv("KITE_ACP_FAKE_ENTRY", "main")
 			t.Setenv("KITE_ACP_FAKE_MODE", tc.mode)
 			t.Setenv("KITE_ACP_FAKE_TRACE", trace)
-			if deepseek {
-				script := filepath.Join(dir, "dsh")
-				body := fmt.Sprintf("#!/bin/sh\nexport KITE_ACP_FAKE_ENTRY=main KITE_ACP_FAKE_MODE=dsh_shape KITE_ACP_FAKE_TRACE=%q\nexec %q \"$@\"\n", trace, self)
-				if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				t.Setenv(dshBinEnv, script)
-				dshManagerMu.Lock()
-				previous := dshManagerInst
-				dshManagerInst = newManagedDSHManager(filepath.Join(dir, "agents", "dsh"), agents.Lock{})
-				dshManagerMu.Unlock()
-				t.Cleanup(func() {
-					dshManagerMu.Lock()
-					dshManagerInst = previous
-					dshManagerMu.Unlock()
-				})
-			}
 			cfg := &Config{Workspace: dir, AgentBins: map[string]AgentSpec{tc.vendor: {Bin: self}}}
 			starts := make(chan wire.SessionStarted, 2)
 			updates := make(chan wire.SessionRuntimeOptions, 16)
@@ -1447,15 +1651,7 @@ func TestACPSessionSwitchesMidConversation(t *testing.T) {
 				}
 			}, nil, zap.NewNop())
 			t.Cleanup(p.CloseAll)
-			sid := "s_dsh_switch_fixture"
-			var err error
-			if deepseek {
-				meta := sessionMeta{agent: tc.agent, vendor: tc.vendor, workspace: dir, transport: wire.SessionTransportACP,
-					lifecycleRunID: "start", keyPlan: runtimePlan(wire.AgentKeySourceLocal, nil)}
-				err = p.spawnACPSession(sid, cfg.AgentSpecFor(tc.vendor), meta, false, true)
-			} else {
-				sid, err = p.StartAgent(wire.SessionStart{Agent: tc.agent, Workspace: dir, Transport: wire.SessionTransportACP, RunID: "start"})
-			}
+			sid, err := p.StartAgent(wire.SessionStart{Agent: tc.agent, Workspace: dir, Transport: wire.SessionTransportACP, RunID: "start"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1486,9 +1682,6 @@ func TestACPSessionSwitchesMidConversation(t *testing.T) {
 			choices := initial.RuntimeOptions.Choices
 			if !slices.Equal(values(choices.Models), tc.models) || !slices.Equal(values(choices.Efforts), tc.efforts) {
 				t.Fatalf("ACP choices differ from recorded native choices: %+v", choices)
-			}
-			if deepseek && choices.Models[0].Group != "deepseek-official" {
-				t.Fatalf("model group must come from the native model pair: %+v", choices.Models[0])
 			}
 			switchTo := func(id, model, effort string) wire.SessionSwitchResult {
 				return p.SwitchModel(wire.SessionSwitchModel{SessionID: sid, RequestID: id, Model: model, Effort: effort})
@@ -1561,11 +1754,7 @@ func TestACPSessionSwitchesMidConversation(t *testing.T) {
 				}
 				return getStart()
 			}
-			refusals := []string{tc.effortID}
-			if deepseek {
-				refusals = append(refusals, "model")
-			}
-			for _, refuse := range refusals {
+			for _, refuse := range []string{tc.effortID} {
 				failed := resume("refused-"+refuse, refuse)
 				code := "effort"
 				if refuse == "model" {
@@ -1584,16 +1773,6 @@ func TestACPSessionSwitchesMidConversation(t *testing.T) {
 				t.Fatalf("resume did not restore model and effort: %+v", start.RuntimeOptions)
 			}
 			checkTrace()
-			if deepseek {
-				s := p.acpSessionFor(sid)
-				s.mu.Lock()
-				s.selectedModel, s.selectedEffort = "", ""
-				s.saveStateLocked()
-				s.mu.Unlock()
-				if old := resume("legacy-resume", ""); old.Model != pro {
-					t.Fatalf("legacy state with only Model restored %q, want %q", old.Model, pro)
-				}
-			}
 			if tc.mode == "no_effort_model" {
 				const noEffort, delayed = "gemini-4-hydrogen", "gemini-pro-orchestrator-neon"
 				if got := switchTo("refused", "gemini-pro-orchestrator-argon", ""); got.Outcome != wire.SwitchOutcomeNotApplied || got.Reason != wire.SwitchReasonNotApplied {

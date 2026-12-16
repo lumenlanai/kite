@@ -24,10 +24,6 @@ import (
 // 正文重放窗口比 daemon 墓碑压缩的年龄短：窗口内同一个送达编号带不同正文才算冲突。
 const sessionDeliveryReplayWindow = sessiontools.DeliveryReplayWindow
 
-// initialDSHReadyTimeout bounds the time an initial ACP message waits for
-// the receiving process to become ready for the relay's generation handshake.
-const initialDSHReadyTimeout = 30 * time.Second
-
 // A pairing window must fit strictly inside the total delivery deadline.
 const _ = uint64(sessionDeliveryReplayWindow - wire.DeliverPairTimeout - time.Nanosecond)
 
@@ -521,12 +517,6 @@ func (a *App) sendSessionDelivery(ctx context.Context, d sessionDelivery) {
 		d.BlockedBy = ""
 	}
 	s, code := a.deliverySession(d.Owner, d.SessionID, true)
-	if code == "" && d.Initial && isACPSession(s) && d.Generation == "" {
-		a.expireInitialDSHReady(ctx, &d)
-		if !deliveryPending(d) {
-			return
-		}
-	}
 	owner, owned, ownerErr := lookupMachineOwner(a.authn, s.MachineID)
 	if code != "" || ownerErr != nil || !owned || owner != d.Recipient || d.Reason == "permission_revoked" {
 		a.cancelUnwrittenSessionDelivery(ctx, d, s)
@@ -541,6 +531,10 @@ func (a *App) sendSessionDelivery(ctx context.Context, d sessionDelivery) {
 	}
 	if internal && !isACPSession(s) && s.Phase == wire.PhaseTurnRunning && s.PhaseGeneration != "" && !hookWaiting(d) {
 		d.Generation = s.PhaseGeneration
+	}
+	if _, started := replayBase(d); !started {
+		now := a.deliveries.timeNow().UTC()
+		d.InitialReadyAt = &now
 	}
 	deadline := a.deliveryDeadline(d, s)
 	if deadline != nil && *deadline <= 0 {
@@ -920,12 +914,6 @@ func (a *App) applyDeliveryResult(ctx context.Context, s Session, d sessionDeliv
 	if d.Source == deliverySourceAutoContinue {
 		a.applyModelContinueResult(ctx, s, d, res)
 		return
-	}
-	if d.Initial && isACPSession(s) && d.Generation == "" {
-		a.expireInitialDSHReady(ctx, &d)
-		if !deliveryPending(d) {
-			return
-		}
 	}
 	if dshACPSession(s) && res.Outcome == wire.DeliverFailed &&
 		(res.Reason == wire.DeliverReasonKeyMissing || res.Reason == wire.DeliverReasonAgentError) &&
@@ -1486,8 +1474,21 @@ func (a *App) pendingSessionDeliveries(sid string) int {
 	return count
 }
 
-// Caller holds the per-session lane. Creation time, never a retry timestamp,
-// bounds replay even while the daemon is offline or its receipt is lost.
+// replayBase keeps the window open until initial delivery can begin.
+func replayBase(d sessionDelivery) (time.Time, bool) {
+	if !d.Initial {
+		return d.CreatedAt, true
+	}
+	if d.InitialReadyAt != nil {
+		return *d.InitialReadyAt, true
+	}
+	if d.Generation != "" {
+		return d.CreatedAt, true
+	}
+	return time.Time{}, false
+}
+
+// expireSessionDelivery runs under the delivery lane lock.
 func (a *App) expireSessionDelivery(ctx context.Context, d *sessionDelivery) (bool, error) {
 	if !deliveryPending(*d) {
 		return false, nil
@@ -1495,7 +1496,7 @@ func (a *App) expireSessionDelivery(ctx context.Context, d *sessionDelivery) (bo
 	if s, ok := a.sessions.Get(d.SessionID); ok && deadlineInherit(s) && d.Generation != "" {
 		return a.expireInheritedDelivery(ctx, d, s)
 	}
-	if a.deliveries.timeNow().Sub(d.CreatedAt) < sessionDeliveryReplayWindow {
+	if base, started := replayBase(*d); !started || a.deliveries.timeNow().Sub(base) < sessionDeliveryReplayWindow {
 		return false, nil
 	}
 	reason := "timeout"
@@ -1540,17 +1541,6 @@ func (a *App) retrySessionDeliveryPage(ctx context.Context, after string) string
 			if a.retryATInitial(d) {
 				continue
 			}
-			if s, ok := a.sessions.Get(d.SessionID); ok && d.Initial && isACPSession(s) && d.Generation == "" &&
-				(d.Reason == "" || d.Reason == wire.WaitStart) && atInitialReadyElapsed(d, a.deliveries.timeNow()) >= initialDSHReadyTimeout {
-				unlock, lockErr := a.deliveryLanes.LockCtx(ctx, d.SessionID)
-				if lockErr == nil {
-					if fresh, err := a.deliveries.lookup(ctx, d.Owner, d.SessionID, d.DeliveryID); err == nil {
-						a.expireInitialDSHReady(ctx, &fresh)
-					}
-					unlock()
-				}
-				continue
-			}
 			if a.sessionEndedFor(d) {
 				unlock, lockErr := a.deliveryLanes.LockCtx(ctx, d.SessionID)
 				if lockErr == nil {
@@ -1561,7 +1551,7 @@ func (a *App) retrySessionDeliveryPage(ctx context.Context, after string) string
 				}
 				continue
 			}
-			if a.deliveries.timeNow().Sub(d.CreatedAt) >= sessionDeliveryReplayWindow {
+			if base, started := replayBase(d); started && a.deliveries.timeNow().Sub(base) >= sessionDeliveryReplayWindow {
 				unlock, lockErr := a.deliveryLanes.LockCtx(ctx, d.SessionID)
 				if lockErr == nil {
 					fresh, err := a.deliveries.lookup(ctx, d.Owner, d.SessionID, d.DeliveryID)
@@ -1587,7 +1577,7 @@ func (a *App) sessionEndedFor(d sessionDelivery) bool {
 	s, ok := a.sessions.Get(d.SessionID)
 	if !ok {
 		// Initial rows are created before session.started. Until an attempt is
-		// sent, absence means startup is pending; its own deadline settles it.
+		// sent, treat absence as a pending startup.
 		if d.Initial && d.InitialRequestID != "" && d.Attempts == 0 {
 			return false
 		}
@@ -1596,36 +1586,18 @@ func (a *App) sessionEndedFor(d sessionDelivery) bool {
 	return s.EndedAt != nil
 }
 
-// expireInitialDSHReady runs under the delivery lane lock. A message without
-// a generation cannot be submitted by ACP; cancel its daemon-side queue and
-// ignore any late ready reply after recording the failure.
-func (a *App) expireInitialDSHReady(ctx context.Context, d *sessionDelivery) {
-	s, ok := a.sessions.Get(d.SessionID)
-	if !ok || !d.Initial || !isACPSession(s) || !deliveryPending(*d) || d.Generation != "" ||
-		(d.Reason != "" && d.Reason != wire.WaitStart) || atInitialReadyElapsed(*d, a.deliveries.timeNow()) < initialDSHReadyTimeout {
-		return
-	}
-	if s.EndedAt != nil {
-		_, _ = a.closeEndedDelivery(ctx, d)
-		return
-	}
-	d.State, d.Outcome, d.Reason = "failed", wire.DeliverFailed, "start_timeout"
-	d.Revision++
-	if a.deliveries.update(ctx, *d) != nil {
-		return
-	}
-	a.sendDeliveryCancel(s, *d)
-	a.broadcastDeliveryResult(*d, wire.TermDelivered{SessionID: d.SessionID, Outcome: d.Outcome, Reason: d.Reason})
-	a.emitDeliveryEvent(*d)
-	a.deliveryWake(*d)
-}
-
 // closeEndedDelivery 让还没写进终端的送达随会话一起收尾：不再重发；正文留着，让用户在会话恢复后能重发。调用方持会话的送达锁。
 func (a *App) closeEndedDelivery(ctx context.Context, d *sessionDelivery) (bool, error) {
 	if !deliveryPending(*d) || !a.sessionEndedFor(*d) {
 		return false, nil
 	}
-	d.State, d.Outcome, d.Reason = "failed", "failed", "session_ended"
+	reason := "session_ended"
+	if s, ok := a.sessions.Get(d.SessionID); ok && d.Initial && s.Code == "agent_exited" {
+		reason = "agent_exited"
+	} else if ok && d.Initial && d.InitialReadyAt == nil && s.Code == wire.DSRErrorStartFailed {
+		reason = "start_failed"
+	}
+	d.State, d.Outcome, d.Reason = "failed", "failed", reason
 	d.Revision++
 	if err := a.deliveries.update(ctx, *d); err != nil {
 		return false, err
@@ -1644,7 +1616,11 @@ func (a *App) deliveryDeadline(d sessionDelivery, s Session) *int64 {
 	if !deadlineInherit(s) {
 		return nil
 	}
-	ms := (sessionDeliveryReplayWindow - a.deliveries.timeNow().Sub(d.CreatedAt)).Milliseconds()
+	base, started := replayBase(d)
+	if !started {
+		return nil
+	}
+	ms := (sessionDeliveryReplayWindow - a.deliveries.timeNow().Sub(base)).Milliseconds()
 	return &ms
 }
 
@@ -1656,8 +1632,12 @@ func (a *App) deliveryDeadline(d sessionDelivery, s Session) *int64 {
 // 返回 true 表示这一行已经由过期流程接管（调用方不要再按普通路径处理）。
 func (a *App) expireInheritedDelivery(ctx context.Context, d *sessionDelivery, s Session) (bool, error) {
 	now := a.deliveries.timeNow()
+	base, started := replayBase(*d)
+	if !started {
+		return false, nil
+	}
 	if d.Reason != deliveryReasonExpiring {
-		if now.Sub(d.CreatedAt) < sessionDeliveryReplayWindow {
+		if now.Sub(base) < sessionDeliveryReplayWindow {
 			return false, nil
 		}
 		d.State, d.Reason = "inflight", deliveryReasonExpiring
@@ -1846,12 +1826,13 @@ func (a *App) initialSessionStarted(machineID, sid string) {
 		return
 	}
 	for _, d := range rows {
-		if !d.Initial {
+		if !d.Initial || !deliveryPending(d) {
 			continue
 		}
 		if d.InitialLegacy {
 			now := a.deliveries.timeNow().UTC()
 			d.State, d.Outcome, d.WrittenAt, d.Via = "done", wire.DeliverWritten, &now, "argv"
+			d.InitialReadyAt = &now
 			d.Revision++
 			if a.deliveries.update(ctx, d, isACPSession(session)) == nil {
 				a.broadcastDeliveryResult(d, wire.TermDelivered{SessionID: sid, Outcome: d.Outcome})
@@ -1861,22 +1842,31 @@ func (a *App) initialSessionStarted(machineID, sid string) {
 			unlock()
 			return
 		}
-		unlock()
 		if len(d.StagedAttachmentIDs) > 0 && !d.StagedAttachmentsResolved {
+			unlock()
 			a.launchATInitial(d)
 			return
 		}
+		if _, started := replayBase(d); !started {
+			now := a.deliveries.timeNow().UTC()
+			d.InitialReadyAt = &now
+			if err := a.deliveries.update(ctx, d); err != nil {
+				unlock()
+				return
+			}
+		}
+		unlock()
 		a.sendSessionDelivery(ctx, d)
 		return
 	}
 	unlock()
 }
 
-func (a *App) failInitialStarts(ctx context.Context, machine, request string, cutoff *time.Time) {
-	if machine == "" && request == "" && cutoff == nil {
+func (a *App) failInitialStarts(ctx context.Context, machine, request, reason string) {
+	if machine == "" || request == "" {
 		return
 	}
-	rows, err := a.deliveries.pendingInitialStarts(ctx, machine, request, cutoff)
+	rows, err := a.deliveries.pendingInitialStarts(ctx, machine, request)
 	if err != nil {
 		return
 	}
@@ -1888,10 +1878,6 @@ func (a *App) failInitialStarts(ctx context.Context, machine, request string, cu
 		d, err := a.deliveries.lookup(ctx, candidate.Owner, candidate.SessionID, candidate.DeliveryID)
 		if err == nil && d.Initial && deliveryPending(d) {
 			if _, started := a.sessions.Get(d.SessionID); !started {
-				reason := "session_ended"
-				if cutoff != nil {
-					reason = "start_timeout"
-				}
 				d.State, d.Outcome, d.Reason = "failed", wire.DeliverFailed, reason
 				d.Revision++
 				if a.deliveries.update(ctx, d) == nil {
@@ -1998,7 +1984,7 @@ func (a *App) settleNativeQueueBounds(ctx context.Context) {
 		reason := ""
 		if a.sessionEndedFor(d) {
 			reason = "session_ended"
-		} else if !a.actionInternalDelivery(d) && a.deliveries.timeNow().Sub(d.CreatedAt) >= sessionDeliveryReplayWindow {
+		} else if base, started := replayBase(d); started && !a.actionInternalDelivery(d) && a.deliveries.timeNow().Sub(base) >= sessionDeliveryReplayWindow {
 			reason = "timeout"
 		}
 		if reason != "" {

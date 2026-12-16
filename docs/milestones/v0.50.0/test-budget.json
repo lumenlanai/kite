@@ -1,0 +1,12 @@
+{
+  "defects": {
+    "functions": 5,
+    "lines": 1350,
+    "frontend": {"cases": 2},
+    "gateScripts": {
+      "web/e2e/dev-weight.mjs": 180,
+      "web/scripts/check-mock-knobs.mjs": 80,
+      "scripts/check_deadcode.py": 80
+    }
+  }
+}

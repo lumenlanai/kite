@@ -115,6 +115,10 @@ const content = ref('')
 // 完整输出（convBody）：下一页从哪里取（没有 = 已读到底）、这一页在取。
 const bodyNext = ref<number | undefined>(undefined)
 const bodyEl = ref<HTMLElement | null>(null)
+// 后面的页连续取不到：满 5 次就不再自动重试（计数清在换文件与手动重试时）。
+const BODY_AUTO_RETRIES = 5
+let bodyFails = 0
+const bodyStalled = ref(false)
 let bodyBusy = false
 // 后面的页取失败：按 1、2、4…最长 30 秒退避再取，同一偏移只提示一次；换文件或关掉时取消在途的读取。
 let bodyRetryDelay = 0
@@ -128,6 +132,8 @@ function resetBodyPaging() {
   bodyRetryTimer = undefined
   bodyRetryDelay = 0
   bodyFailedAt = undefined
+  bodyFails = 0
+  bodyStalled.value = false
 }
 const lang = ref('')
 const size = ref(0)
@@ -407,7 +413,7 @@ async function load() {
 async function loadBodyPage(generation: number, first: boolean) {
   const b = props.convBody
   const at = first ? 0 : bodyNext.value
-  if (!b || at === undefined || bodyBusy || bodyRetryTimer) return
+  if (!b || at === undefined || bodyBusy || bodyRetryTimer || bodyStalled.value) return
   bodyBusy = true
   bodyAbort = new AbortController()
   let failed = false
@@ -417,6 +423,7 @@ async function loadBodyPage(generation: number, first: boolean) {
     content.value = first ? page.content : content.value + page.content
     bodyNext.value = page.nextOffset !== undefined && page.nextOffset > at ? page.nextOffset : undefined
     bodyRetryDelay = 0
+    bodyFails = 0
   } catch {
     if (generation !== loadGeneration) return
     failed = true
@@ -431,11 +438,23 @@ async function loadBodyPage(generation: number, first: boolean) {
     await fillBody(generation)
     return
   }
+  // 同一次打开里连续失败满 5 次：不再自动重试，留一个「重试」按钮等用户来点。
+  if (++bodyFails >= BODY_AUTO_RETRIES) {
+    bodyStalled.value = true
+    return
+  }
   bodyRetryDelay = Math.min(30_000, bodyRetryDelay ? bodyRetryDelay * 2 : 1000)
   bodyRetryTimer = setTimeout(() => {
     bodyRetryTimer = undefined
     void fillBody(generation)
   }, bodyRetryDelay)
+}
+/** 后面的页停在失败上：用户点「重试」，计数清零后接着取。 */
+function retryBody() {
+  bodyFails = 0
+  bodyStalled.value = false
+  bodyRetryDelay = 0
+  void loadBodyPage(loadGeneration, false)
 }
 /** 内容不够一屏（没有滚动条可滚）或已翻到底时接着取下一页。 */
 async function fillBody(generation: number) {
@@ -835,6 +854,9 @@ onBeforeUnmount(() => { ++loadGeneration; resetBodyPaging(); revokePreviewUrl() 
       <!-- 代码 / 纯文本：高亮 HTML 已转义（escapeHtml / hljs 输出），v-html 安全。 -->
       <pre v-else class="fp-code"><code v-html="highlighted"></code></pre>
       <p v-if="convBody && !loading && !error && !failure && bodyNext === undefined" class="fp-end" data-testid="conv-body-end">{{ t('preview.convBody.end') }}</p>
+      <p v-else-if="convBody && !loading && !error && !failure && bodyStalled" class="fp-end">
+        <button type="button" class="fp-btn" data-testid="file-preview-body-retry" @click="retryBody">{{ t('preview.retry') }}</button>
+      </p>
     </div>
   </div>
 </template>

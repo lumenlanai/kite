@@ -287,6 +287,15 @@ func (a *App) convArchive(ctx context.Context) (schedule.Outcome, error) {
 	if err != nil {
 		return schedule.Failed, err
 	}
+	outcome, err := a.archiveSealedConv(ctx, s)
+	if err == nil && outcome == schedule.Idle {
+		return sealed, nil
+	}
+	return outcome, err
+}
+
+func (a *App) archiveSealedConv(ctx context.Context, s convStoredStream) (schedule.Outcome, error) {
+	db := a.sqlDB()
 	body, idx, through, count, err := a.buildConvArchivePart(ctx, s)
 	if err != nil {
 		return schedule.Failed, err
@@ -297,7 +306,7 @@ func (a *App) convArchive(ctx context.Context) (schedule.Outcome, error) {
 		return schedule.Failed, err
 	}
 	if !ok {
-		return sealed, nil
+		return schedule.Idle, nil
 	}
 	idx.Part = part.Part
 	index, err := json.Marshal(idx)
@@ -322,14 +331,14 @@ func (a *App) convArchive(ctx context.Context) (schedule.Outcome, error) {
 	published, err := a.publishConvArchivePart(ctx, db, s, writer, part, sha256Hex(index), searchItems)
 	if errors.Is(err, errRecordOnlyGone) {
 		a.abandonConvArchivePart(ctx, db, s.ID, writer, part)
-		return sealed, nil
+		return schedule.Idle, nil
 	}
 	if err != nil {
 		return schedule.Failed, err
 	}
 	if !published {
 		a.abandonConvArchivePart(ctx, db, s.ID, writer, part)
-		return sealed, nil
+		return schedule.Idle, nil
 	}
 	return schedule.Worked, nil
 }

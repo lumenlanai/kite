@@ -1,6 +1,6 @@
 # 过渡台账（transitions）
 
-<!-- guard:current-version v0.49.0 -->
+<!-- guard:current-version v0.50.0 -->
 > 当前版本线取自文首的守门标记。
 
 这份台账登记为平滑过渡而暂时保留的兼容分支、过渡开关、双写或双读、回落路径和旧接口垫片。
@@ -23,8 +23,14 @@
 
 | 编号 | 项 | 位置 | 引入 | 删除条件 | 判定指标 | 负责人 | 到期版本 |
 |---|---|---|---|---|---|---|---|
-| T-01 | 旧网页「等你看的」读接口 `GET /v1/debug-asks` 与调试历史合并读的兼容计数 | `internal/relay/metrics.go` | ≤ 0.44.0 | 最低兼容版本：核心网页 0.44.0 起改走 `GET /v1/decisions?kind=all`，不再读这里。删除接口、计数器与 `notifyCompatContext` 一套；须先让团队版 `team_surface_test.go` 不再断言这条路由，届时团队版换钉须同步改。原定 0.22.0，因无生产调用量证据、且下游测试仍断言该路由，续期到 0.50.0（主持 2026-12-16 裁定：0.50 核实零调用后删除） | `kite_relay_debug_compat_calls_total` 按 path、client 分组连续 14 天为 0；团队版 `team_surface_test.go` 已不再断言 `/v1/debug-asks` | relay 负责人（主持指派） | 0.50.0 |
+| T-01 | 旧网页「等你看的」读接口 `GET /v1/debug-asks` 与调试历史合并读的兼容计数 | `internal/relay/metrics.go` | ≤ 0.44.0 | 删除 `GET /v1/debug-asks`、计数器 `kite_relay_debug_compat_calls_total` 与 `notifyCompatContext` 整套，同 PR 删除台账行。生产计数器部署即清零、MCP 无指标读取工具，读不到连续 14 天的事实；改按版本判定（主持 2026-12-16 交 D-V50 定） | relay 配置的网页最低兼容版本 `KITE_RELAY_WEB_MIN_VERSION` ≥ 0.44.0，MCP 的 `kite_list_ended_debug_asks` 不再经兼容合并读，团队版 `team_surface_test.go` 不再断言这条路由 | relay 负责人（主持指派） | 0.51.0 |
 | T-02 | 智能体行的 `detail` 兼容文案（`AgentInfo.Detail`，`// Deprecated:`） | `internal/relay/registry.go` | ≤ 0.44.0 | 最低兼容版本：核心网页 0.44.0 起只读 `attentionKind`，不渲染 `detail`。删除字段与 `app.go` 里的赋值；须先确认原生 App 最低受支持版本也只读 `attentionKind`，且云版、团队版钉的核心版本 ≥ 0.44.0 | 受支持客户端里读 `detail` 的为 0（以 App 最低受支持版本与下游钉版为准） | relay 负责人（主持指派） | 0.51.0 |
-| T-03 | 旧版 daemon 上报 `download-retry-wait` 不带 `Level` 时保留失败徽标（`upgradeStatusFromEvent`，`// compat:`） | `internal/relay/autoupdate.go` | 0.49.0 | 最低兼容版本：核心 0.48.3。与「升级器最低兼容版本」机制同删：该机制已投产（核心 0.50.0），且云版已钉到核心 0.49.x 及以上 | 生产在线机器中不带 `Level` 上报 `download-retry-wait` 的 daemon 台数为 0 | relay 负责人（主持指派） | 0.50.0 |
 | T-04 | 旧版 daemon 的 hello 不带 `StartingRuns` 时，按成员占位租约判「启动中」（`helloStartingFor`，`// compat:`） | `internal/relay/daemon_reconcile_guard.go` | 0.49.0 | 最低兼容版本：核心 0.48.3。机群中已没有低于核心 0.48.4 的 daemon 后删除这条回落 | 生产与团队版在线机器中核心版本低于 0.48.4 的 daemon 台数为 0 | relay 负责人（主持指派） | 0.51.0 |
 | T-05 | 快照请求 `afterSeqSet` 标记：显式 `afterSeq=0` 从头正序读（`ConvSnapshotRequest.AfterSeqSet`、convproj `window`） | `wire/conv.go` | 0.49.0 | 最低兼容版本：0.49.0，更早的 daemon 忽略此字段，退回取最新一页。删除版本：无（永久字段）：它是 wire 的正式字段，不是兼容垫片，登记只为写明旧 daemon 的降级行为 | 不适用（永久字段） | relay 负责人（主持指派） | — |
+| T-06 | 守卫读取只带 `p` 的旧条目 | `kit/secretguard/guard.go`、`kit/secretguard/fingerprint.go` | ≤ 0.49.0 | 删除守卫旧前缀读取；同 PR 一起删除只为这次退役上报的信号：`wire.Hello`/`wire.Heartbeat` 的 `LegacyData`、常量 `wire.LegacyDataGuardPrefilter`、`RemoteMachineInfo.LegacyData`、relay `registry.Machine.LegacyData` 及其展示，守卫的 `LegacyCount` | 生产在线 daemon 均已升级至核心 0.50 或更新版本，且心跳均无 `guard.legacy-prefilter`，按机群视图核实 | daemon 负责人 | 0.51.0 |
+| T-07 | relay 读取 v1 记录对象 | `internal/relay/history_record.go`、`internal/relay/conv_v1_convert.go` | ≤ 0.49.0 | 删除 v1 读取和对象；同 PR 一起删除转写任务 `conv.v1.convert`（`conv_v1_convert.go` 整个文件）、gauge `kite_relay_conv_v1_remaining`、`wire.HistorySessionPage.LegacyRecords` 与 `historyToolList` 的剩余数统计 | `kite_relay_conv_v1_remaining == 0`，且 `conv_streams` 无 `state='converting'`、`session_id` 以 `v1c:` 开头的暂存流 | relay 负责人 | 0.51.0 |
+| T-08 | 旧 `kite_tools` 上报转换 | `internal/relay/app.go` | ≤ 0.49.0 | 删除 `legacyTools` 转换 | 各下游 `KITE_RELAY_DAEMON_MIN_VERSION` 对应核心版本均 ≥ 0.49.0 | relay 负责人 | 0.51.0 |
+| T-09 | 文件面板无监听能力时整列刷新（`watchCapable`） | `web/src/components/FileDrawer.vue` | 0.50.0 | 删除网页针对未声明 `file-tree-watch` 的降级分支 | 各下游最低兼容版本对应核心版本均 ≥ 0.50.0 | 网页负责人 | 0.51.0 |
+| T-10 | 缺少 `CapSessionUpgradeShutdown` 时直接下发 `dispatchShutdownForceLocked` | `internal/relay/autoupdate.go`、`internal/relay/upgrade_shutdown.go` | ≤ 0.49.0 | 确认核心发布配置在运行时是否可能没有 `phaseDrainer`。没有这种配置则删除分支。有则作为长期按运行时能力分流，移出本表 | 核心支持的发布配置中 `phaseDrainer` 是否可能为空 | relay 负责人 | 0.51.0 |
+| T-11 | 守卫新条目仍输出 `p` | `kit/secretguard/fingerprint.go` | 0.50.0 | 新条目只写 `m` 与 `c`，验证 0.50 仍能读并命中 | 各下游维护线的回滚下限均 ≥ 0.50.0 | daemon 负责人 | 0.51.0 |
+| T-12 | 迁移前已发出的初始投递，就绪时刻为空时重放窗口退回创建时间（`replayBase` 中 `Generation` 非空的回落，以及 SQL 里 `CASE … WHEN d.generation<>'' THEN d.created_at`） | `internal/relay/session_delivery.go`、`internal/relay/session_delivery_reads_cl.go`、`internal/relay/session_delivery_store.go` | 0.50.0 | 删除这条回落，就绪时刻为空的初始投递一律按未就绪处理 | 重放窗口只有 1 小时：0.50.0 上线满 1 小时后，`session_deliveries` 中 `initial_ready_at IS NULL AND generation<>''` 且仍待送达的初始投递为 0 | relay 负责人 | 0.51.0 |

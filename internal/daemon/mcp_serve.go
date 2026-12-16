@@ -196,17 +196,24 @@ func serveMCPConn(ctx context.Context, conn net.Conn, srv *mcpServer) {
 	go func() {
 		defer close(writerDone)
 		w := bufio.NewWriter(conn)
+		writeLine := func(body []byte) bool {
+			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			_, err := w.Write(body)
+			if err == nil {
+				err = w.WriteByte('\n')
+			}
+			if err == nil {
+				err = w.Flush()
+			}
+			if err != nil {
+				_ = conn.Close()
+				cancelConn()
+				return false
+			}
+			return true
+		}
 		for msg := range out {
-			if _, err := w.Write(msg.body); err != nil {
-				cancelConn()
-				return
-			}
-			if err := w.WriteByte('\n'); err != nil {
-				cancelConn()
-				return
-			}
-			if err := w.Flush(); err != nil {
-				cancelConn()
+			if !writeLine(msg.body) {
 				return
 			}
 			if msg.list != nil && msg.list.toolsListedAt.CompareAndSwap(0, time.Now().UnixNano()) {
@@ -224,11 +231,8 @@ func serveMCPConn(ctx context.Context, conn net.Conn, srv *mcpServer) {
 			if msg.listed != "" {
 				if !connListed.Load() {
 					connListed.Store(true)
-					if listChangePending.Swap(false) {
-						if _, err := w.WriteString(`{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}` + "\n"); err != nil || w.Flush() != nil {
-							cancelConn()
-							return
-						}
+					if listChangePending.Swap(false) && !writeLine([]byte(`{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}`)) {
+						return
 					}
 				}
 				// The handshake read only what was cached; now that the list is out, read the

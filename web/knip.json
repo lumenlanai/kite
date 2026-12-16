@@ -1,6 +1,6 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
-  "entry": ["scripts/*.mjs"],
+  "entry": ["scripts/*.mjs", "src/preview/main.ts", "src/preview/scenes/*.ts"],
   "project": ["src/**/*.{ts,vue}!", "scripts/**/*.mjs"],
   "ignore": ["src/test/**", "src/editions/*/routeRegistry.fixture.ts", "src/router/routeRegistry.ts"]
 }

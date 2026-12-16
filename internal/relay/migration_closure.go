@@ -181,6 +181,10 @@ func closureDDLPlan(name string) ([]closureDDLStep, bool) {
 			{table: "machine_upgrade_waiting", name: "wait_reasons", columnType: "json", nullable: true, clause: "ADD COLUMN wait_reasons JSON NULL, ALGORITHM=INSTANT"},
 			{table: "machine_upgrade_waiting", name: "last_wait_reasons", columnType: "json", nullable: true, clause: "ADD COLUMN last_wait_reasons JSON NULL, ALGORITHM=INSTANT"},
 		}, true
+	case "0361_session_initial_ready_at.sql":
+		return []closureDDLStep{
+			{table: "session_deliveries", name: "initial_ready_at", columnType: "datetime(6)", nullable: true, clause: "ADD COLUMN initial_ready_at DATETIME(6) NULL, ALGORITHM=INSTANT"},
+		}, true
 	case "0229_machine_update_state.sql":
 		return []closureDDLStep{
 			{table: "machine_upgrade_waiting", name: "state", columnType: "varchar(16)", nullable: false, defaultVal: sql.NullString{String: "", Valid: true}, expression: "", clause: "ADD COLUMN state VARCHAR(16) NOT NULL DEFAULT '', ALGORITHM=INSTANT"},

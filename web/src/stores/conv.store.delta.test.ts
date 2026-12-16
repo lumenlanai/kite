@@ -251,20 +251,18 @@ describe('对话增量加载与浏览器缓存', () => {
     a.conv.onEvent({ sessionId: 's1', op: 'stored' })
     await vi.advanceTimersByTimeAsync(1200)
     expect(a.requests[6]!.window).toEqual({ limit: 60 })
-    // 补页只在从已入库位置连续读到时前进：前面还有未读条目的一页（倒序的最新一页）不推进。
+    // 补页从已入库位置往后取：编号有空缺的一页照常前进到库里记下的位置，不挂起。
     a.conv.onSnapshot(full({ requestId: a.requests[6]!.requestId, epoch: 'st', stored: true, storedThrough: 2, items: [item(1), item(2)] }))
     await vi.advanceTimersByTimeAsync(1200)
     a.conv.onSnapshot(full({ requestId: a.requests.at(-1)!.requestId, epoch: 'e11', tail: true, through: 9, lastSeq: 9 }))
     await vi.advanceTimersByTimeAsync(1200)
     expect(a.requests.at(-1)!.window).toMatchObject({ afterSeq: 2 })
-    a.conv.onSnapshot(full({ requestId: a.requests.at(-1)!.requestId, stored: true, storedThrough: 9, olderSeq: 7, items: [item(7), item(8), item(9)] }))
-    expect(a.conv.entries['s1']!.storedThrough).toBe(2)
+    a.conv.onSnapshot(full({ requestId: a.requests.at(-1)!.requestId, stored: true, storedThrough: 9, items: [3, 4, 5, 6, 7, 8, 9].map((n) => item(n)) }))
+    expect(a.conv.entries['s1']!.storedThrough).toBe(9)
+    expect(a.conv.entries['s1']!.fillPending).toBe(false)
     // 尾巴第二页持续超时：重试接着取第二页，按页累计三次后停下，不退回首页重来。
-    // 事件先补发挂着的那页补页，答完再取最新一窗，首屏回来再要尾巴。
+    // 没有挂着的补页，事件直接取最新一窗，首屏回来再要尾巴。
     a.conv.onEvent({ sessionId: 's1', op: 'stored' })
-    await vi.advanceTimersByTimeAsync(1200)
-    expect(a.requests.at(-1)!.window).toMatchObject({ afterSeq: 2 })
-    a.conv.onSnapshot(full({ requestId: a.requests.at(-1)!.requestId, stored: true, storedThrough: 9, items: [item(9)] }))
     await vi.advanceTimersByTimeAsync(1200)
     expect(a.requests.at(-1)!.window).toEqual({ limit: 60 })
     a.conv.onSnapshot(full({ requestId: a.requests.at(-1)!.requestId, epoch: 'st', stored: true, storedThrough: 9, items: [item(9)] }))

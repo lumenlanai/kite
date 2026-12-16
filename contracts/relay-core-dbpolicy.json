@@ -2487,6 +2487,11 @@
         "File": "storage_archive_shared_keys.go",
         "Kind": "purge",
         "Note": "归档清理校验对话对象是否仍有引用"
+      },
+      {
+        "File": "conv_v1_convert.go",
+        "Kind": "migration",
+        "Note": "旧记录一次性转写为对话流，暂存后切换到真实会话名下"
       }
     ],
     "RuntimeColumns": null,
@@ -4727,6 +4732,11 @@
         "File": "storage_archive_shared_keys.go",
         "Kind": "purge",
         "Note": "删除归档时查同号对象是否仍被别的归档引用，并把本条记为已清理"
+      },
+      {
+        "File": "conv_v1_convert.go",
+        "Kind": "migration",
+        "Note": "旧记录一次性转写为对话流时核对并标记归档行"
       }
     ],
     "RuntimeColumns": null,

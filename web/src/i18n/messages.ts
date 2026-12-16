@@ -35,6 +35,7 @@ import { mcpServicesZh, mcpServicesEn } from './mcpServices'
 import { opsZh, opsEn } from './ops'
 import { groupsZh, groupsEn } from './groups'
 import { automationsZh, automationsEn } from './automations'
+import { machineFilesZh, machineFilesEn } from './machineFiles'
 
 export type Locale = 'zh' | 'en'
 
@@ -4641,6 +4642,7 @@ const zh = {
   ...mcpServicesZh,
   ...groupsZh,
   ...automationsZh,
+  ...machineFilesZh,
   ...opsZh,
 } as const
 
@@ -9088,6 +9090,7 @@ const en: Record<keyof typeof zh, string> = {
   ...mcpServicesEn,
   ...groupsEn,
   ...automationsEn,
+  ...machineFilesEn,
   ...opsEn,
 }
 

@@ -9,6 +9,7 @@ export const automationsZh = {
   'automations.when.tomorrow': '明天',
   'automations.group.active': '在用',
   'automations.group.paused': '已暂停',
+  'automations.optionsFailed': '自动化的部分选项没读到，稍后再打开试试',
   'automations.empty': '还没有自动化。建一个，让它到点替你看一遍，把结果交给你。',
   'automations.emptyAction': '新建自动化',
 
@@ -250,6 +251,7 @@ export const automationsEn: Record<keyof typeof automationsZh, string> = {
   'automations.when.tomorrow': 'Tomorrow',
   'automations.group.active': 'Active',
   'automations.group.paused': 'Paused',
+  'automations.optionsFailed': "Some automation options didn't load. Try opening this again later",
   'automations.empty': 'No automations yet. Make one to check things for you on schedule and hand you the result.',
   'automations.emptyAction': 'New automation',
 

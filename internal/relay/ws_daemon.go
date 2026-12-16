@@ -239,7 +239,6 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	conn.eventAckCap = a.terminalInboxReady && terminalEventAckNegotiated(hello.Caps, a.terminalInbox)
 
 	conn.heartbeatWake = make(chan struct{}, 1)
-	conn.upgradeHeartbeatCap = wire.HasCap(hello.Caps, wire.CapUpgradeStateInHeartbeat)
 	conn.upgradeProgress.Store(&upgradeProgress{InProgress: hello.UpgradeInProgress, RunID: hello.UpgradeRunID})
 	conn.upgradeVersion, conn.upgradeBuildID = hello.Version, daemonBuildID(hello)
 	machineID := mt.MachineID
@@ -297,10 +296,35 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 		}
 	}
 	mt = current
+	decision := a.belowMinDecision(machineID, hello)
+	restricted, priorRestricted := a.replaceRestrictedDaemon(machineID, conn, decision.restricted)
+	if decision.restricted {
+		// I6: a restricted connection replaces this machine's normal connection
+		// exactly like a normal admission would, so nothing is routed to it any more.
+		priorLive := a.retireLiveDaemonLocked(machineID)
+		a.identityMu.Unlock()
+		if priorRestricted != nil {
+			priorRestricted.close()
+		}
+		if priorLive != nil {
+			priorLive.close()
+		}
+		a.serveRestrictedDaemon(machineID, restricted, hello, decision)
+		return
+	}
 	a.noteAgentInstallReport(machineID, reported)
 	conn.botRunCap = wire.HasCap(hello.Caps, wire.CapBotRunV1)
 	offlineSince, prev, wasOffline := a.publishDaemonAdmissionLocked(machineID, conn, hello.Hostname, hello.Workspace, reported, mt.Scope)
+	a.registry.SetLegacyData(machineID, hello.LegacyData)
+	a.registry.SetFileTreeWatch(machineID, wire.HasCap(hello.Caps, wire.CapFileTreeWatch))
+	a.registry.ClearBelowMin(machineID)
 	a.identityMu.Unlock()
+	if priorRestricted != nil {
+		priorRestricted.close()
+	}
+	if decision.cause == "version_incomparable" {
+		a.log.Warn("daemon version is incomparable", zap.String("machine", machineID), zap.String("version", hello.Version))
+	}
 	if a.afterDaemonAdmissionPublished != nil {
 		a.afterDaemonAdmissionPublished(machineID)
 	}
@@ -466,6 +490,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 		go a.recoverRestartConnection(machineID, conn, hello.StartedAt)
 	}
 	a.broadcastFleet()
+	a.deliverPendingStartKills(machineID, conn, hello)
 
 	// daemon 重启 reconcile：据 hello 上报的现存会话集对账，把库里仍 Running
 	// 却没在上报集里的僵尸会话（daemon 重启后真没了、没人发 session.done）落 Done(daemon_restart)。
@@ -579,7 +604,6 @@ func (a *App) cleanupDaemonDisconnect(machineID string, conn *wsConn) {
 		a.adminRunsOnDaemonDisconnect(machineID)
 		a.sessionObserver().ScheduleCloudMachineOffline(machineID)
 		a.noteContainerDisconnected(machineID)
-		a.failInitialStarts(context.Background(), machineID, "", nil)
 		a.audit.Log(AuditEntry{Kind: AuditMachineDisconnect, MachineID: machineID, Actor: "daemon"})
 		a.switchMachineOffline(machineID) // 排队的换模型请求落 failed(machine_offline)，生效中的落 unconfirmed
 		// 只有机器真离线（无重连接管）才清额度 pending；旧连接被新连接替换时不能误删
@@ -840,9 +864,6 @@ func (a *App) acceptDaemonHeartbeat(machineID string, conn *wsConn, frame wire.F
 }
 
 func (conn *wsConn) applyHeartbeatUpgradeProgress(heartbeat *wire.Heartbeat) bool {
-	if !conn.upgradeHeartbeatCap {
-		return false
-	}
 	next := upgradeProgress{InProgress: heartbeat.UpgradeInProgress, RunID: heartbeat.UpgradeRunID, Target: heartbeat.UpgradeTarget}
 	previous := conn.upgradeProgress.Swap(&next)
 	return previous == nil || *previous != next
@@ -859,9 +880,10 @@ func (a *App) heartbeatSideWork(machineID string, conn *wsConn) {
 		if heartbeat == nil {
 			continue
 		}
-		var blockersChanged, metricsChanged, upgradeChanged bool
+		var blockersChanged, metricsChanged, upgradeChanged, legacyChanged bool
 		if !a.hub.dispatchCurrentDaemon(machineID, conn, func() {
 			upgradeChanged = conn.applyHeartbeatUpgradeProgress(heartbeat)
+			legacyChanged = a.registry.SetLegacyData(machineID, heartbeat.LegacyData)
 			blockersChanged = a.registry.replaceUpgradeBlockers(machineID, heartbeat.UpgradeBlockers, heartbeat.UpgradeBlockersKnown)
 			if heartbeat.MemUsedPercent > 0 || heartbeat.DiskUsedPercent > 0 || heartbeat.FileDescriptors != nil {
 				a.registry.SetMetrics(machineID, heartbeat.CPUPercent, heartbeat.MemUsedPercent,
@@ -890,7 +912,7 @@ func (a *App) heartbeatSideWork(machineID string, conn *wsConn) {
 			}
 		}
 		snapshotChanged := a.refreshMachineUpdateSnapshot(machineID, time.Now(), conn)
-		if (snapshotChanged || blockersChanged || metricsChanged || upgradeChanged) && a.hub.isCurrentDaemon(machineID, conn) {
+		if (snapshotChanged || blockersChanged || metricsChanged || upgradeChanged || legacyChanged) && a.hub.isCurrentDaemon(machineID, conn) {
 			a.broadcastFleet()
 		}
 	}

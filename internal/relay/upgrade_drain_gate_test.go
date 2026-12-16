@@ -2,6 +2,8 @@ package relay
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -15,11 +17,168 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
+	metricpb "github.com/prometheus/client_model/go"
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/lib/release"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
+
+func TestDaemonBelowMinVersionAdmission(t *testing.T) {
+	const machine, below, minimum, target, via = "m-min-version", "v0.49.0", "v0.50.0", "v0.51.0", "v0.50.5"
+	for _, scenario := range []string{"upgrade and backoff", "cannot self-update", "at minimum", "incomparable", "intermediate", "wait for manifest"} {
+		t.Run(scenario, func(t *testing.T) {
+			key, signingKey, err := ed25519.GenerateKey(rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest := release.Manifest{Version: target}
+			if scenario == "intermediate" {
+				manifest.DataVia = via
+			}
+			files := make(map[string][]byte)
+			for path, m := range map[string]release.Manifest{"/latest/download/manifest.json": manifest, "/download/" + via + "/manifest.json": {Version: via}} {
+				raw, err := m.MarshalCanonical()
+				if err != nil {
+					t.Fatal(err)
+				}
+				files[path], files[path+".sig"] = raw, release.SignBytes(signingKey, raw)
+			}
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if body, ok := files[r.URL.Path]; ok {
+					_, _ = w.Write(body)
+					return
+				}
+				http.NotFound(w, r)
+			}))
+			t.Cleanup(server.Close)
+			a := NewApp(&Config{DaemonMinVersion: minimum}, zap.NewNop())
+			a.daemonRelease = newDaemonReleaseCheck(key, server.URL, []string{latestDaemonRelease}, time.Now)
+			a.daemonRelease.client.Transport = server.Client().Transport
+			a.registry.PublishEnrollment(machine, "fixture")
+			if scenario != "wait for manifest" {
+				a.checkDaemonReleases(t.Context())
+			}
+			url, token := daemonWSEndpoint(t, a, machine)
+			dial := func(version string, caps ...string) (*websocket.Conn, *daemonFrameLog) {
+				t.Helper()
+				conn, _, err := websocket.DefaultDialer.Dial(url, http.Header{"Authorization": []string{"Bearer " + token}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = conn.Close() })
+				frames := startDaemonFrameLog(conn)
+				writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHello, wire.Hello{MachineID: machine, Version: version, Caps: caps}))
+				return conn, frames
+			}
+			assertClosed := func(frames *daemonFrameLog) {
+				t.Helper()
+				waitFor(t, func() bool {
+					frames.mu.Lock()
+					defer frames.mu.Unlock()
+					if frames.err == nil {
+						return false
+					}
+					if !websocket.IsCloseError(frames.err, 4409) || len(frames.frames) != 0 {
+						t.Fatalf("restricted connection closed with frames=%v error=%v", frames.frames, frames.err)
+					}
+					return true
+				}, "restricted connection did not close")
+			}
+			assertSilent := func(frames *daemonFrameLog) {
+				t.Helper()
+				time.Sleep(30 * time.Millisecond)
+				frames.mu.Lock()
+				defer frames.mu.Unlock()
+				if len(frames.frames) != 0 || frames.err != nil {
+					t.Fatalf("restricted connection sent frames=%v, err=%v", frames.frames, frames.err)
+				}
+			}
+			heartbeat := func(c *websocket.Conn) { writeDaemonFrame(t, c, mustFrame(t, wire.TypeHeartbeat, wire.Heartbeat{})) }
+			assertUpgrade := func(frames *daemonFrameLog, want string) {
+				t.Helper()
+				frame := frames.wait(t, func(wire.Frame) bool { return true }, time.Second)
+				var upgrade wire.DaemonUpgrade
+				if frame.Type != wire.TypeDaemonUpgrade || frame.Decode(&upgrade) != nil || !upgrade.Force || upgrade.TargetVersion != want {
+					t.Fatalf("expected forced upgrade to %s, got %+v", want, frame)
+				}
+				if a.routeToDaemon(machine, wire.Frame{Type: wire.TypeHeartbeat}) {
+					t.Fatal("restricted daemon admitted into hub")
+				}
+			}
+			switch scenario {
+			case "at minimum", "incomparable":
+				version := minimum
+				if scenario == "incomparable" {
+					version = "dev"
+				}
+				_, frames := dial(version, wire.CapAutoUpdate)
+				if first := frames.wait(t, func(wire.Frame) bool { return true }, time.Second); first.Type != wire.TypeHelloAck || !a.hub.DaemonOnline(machine) {
+					t.Fatalf("normal admission: %+v", first)
+				}
+			case "cannot self-update":
+				counter := func(memo string) float64 {
+					var metric metricpb.Metric
+					_ = a.metrics.belowMinRejections.WithLabelValues("cannot_self_update", memo).Write(&metric)
+					return metric.GetCounter().GetValue()
+				}
+				hit, miss := counter("hit"), counter("miss")
+				for range 2 {
+					_, frames := dial(below)
+					assertClosed(frames)
+				}
+				m, _ := a.registry.Get(machine)
+				a.populateMachineUpdateView(&m, time.Now())
+				want := wire.UpdateWaitReason{Code: "below_min_version", Cause: "cannot_self_update", Version: below, MinVersion: minimum, Target: target}
+				if m.Online || !slices.Equal(m.UpdateWaitingFor, []wire.UpdateWaitReason{want}) || counter("hit")-hit != 1 || counter("miss")-miss != 1 {
+					t.Fatalf("restricted view or memo mismatch: %+v online=%t", m.UpdateWaitingFor, m.Online)
+				}
+			case "intermediate":
+				if a.releaseHooks().RolloutOpen() {
+					t.Fatal("fixture requires a closed rollout")
+				}
+				for _, step := range [][2]string{{below, via}, {via, target}} {
+					conn, frames := dial(step[0], wire.CapAutoUpdate)
+					heartbeat(conn)
+					assertUpgrade(frames, step[1])
+					_ = conn.Close()
+				}
+			case "wait for manifest":
+				conn, frames := dial(below, wire.CapAutoUpdate)
+				heartbeat(conn)
+				assertSilent(frames)
+				a.checkDaemonReleases(t.Context())
+				assertUpgrade(frames, target)
+			case "upgrade and backoff":
+				_, live := dial(minimum, wire.CapAutoUpdate)
+				live.wait(t, func(f wire.Frame) bool { return f.Type == wire.TypeHelloAck }, time.Second)
+				conn, frames := dial(below, wire.CapAutoUpdate)
+				waitFor(t, func() bool {
+					live.mu.Lock()
+					defer live.mu.Unlock()
+					return live.err != nil
+				}, "restricted admission left the normal connection open")
+				if a.hub.DaemonOnline(machine) {
+					t.Fatal("restricted admission left the normal connection in the hub")
+				}
+				assertSilent(frames)
+				heartbeat(conn)
+				assertUpgrade(frames, target)
+				writeDaemonFrame(t, conn, mustFrame(t, wire.TypeDaemonUpgradeStatus, wire.DaemonUpgradeStatus{TargetVersion: target, Event: "download-retry-wait"}))
+				assertSilent(frames)
+				writeDaemonFrame(t, conn, mustFrame(t, wire.TypeDaemonUpgradeStatus, wire.DaemonUpgradeStatus{TargetVersion: target, Event: "failed"}))
+				assertClosed(frames)
+				_, frames = dial(below, wire.CapAutoUpdate)
+				assertClosed(frames)
+				m, _ := a.registry.Get(machine)
+				if len(m.UpdateWaitingFor) != 1 || m.UpdateWaitingFor[0].Cause != "update_failed" {
+					t.Fatalf("failure was not retained: %+v", m.UpdateWaitingFor)
+				}
+			}
+		})
+	}
+}
 
 // C16-a：忙、闲、等回答三类同一次调度都收到 shutdown:true；preparing 报 started 后补收一帧；收到帧时记录已是 planned；截至点下发 force:true。
 func TestUpgradeShutdownClosesAllSessionsAtOnce(t *testing.T) {
@@ -166,12 +325,28 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 			live, _ := connect(from, []string{wire.CapAutoUpdate, wire.CapUpgradeStateInHeartbeat})
 			writeDaemonFrame(t, live, mustFrame(t, wire.TypeHeartbeat, wire.Heartbeat{UpgradeBlockersKnown: true, UpgradeInProgress: true, UpgradeTarget: target}))
 			waitDaemonUpgradeObservation(t, a, machine, "known empty blockers", func(m Machine) bool { return m.UpgradeBlockersKnown })
-			caps := []string{wire.CapAutoUpdate}
+			caps := []string{wire.CapAutoUpdate, wire.CapUpgradeStateInHeartbeat, wire.CapSessionUpgradeShutdown}
 			conn, frames := connect(from, caps)
 			if m, _ := a.registry.Get(machine); m.UpgradeBlockersKnown {
 				t.Fatal("replacement connection inherited the replaced connection's blockers")
 			}
 			writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHeartbeat, wire.Heartbeat{UpgradeBlockersKnown: true}))
+			if scenario.sessionID != "" {
+				frame := frames.wait(t, func(f wire.Frame) bool { return f.Type == wire.TypeSessionUpgradeDrain }, time.Second)
+				var shutdown wire.SessionUpgradeDrain
+				if err := frame.Decode(&shutdown); err != nil || !shutdown.Shutdown || shutdown.SessionID != scenario.sessionID {
+					t.Fatalf("shutdown frame = %+v err=%v", shutdown, err)
+				}
+				writeDaemonFrame(t, conn, mustFrame(t, wire.TypeSessionDone, wire.SessionDone{
+					SessionID: scenario.sessionID, RunID: shutdown.RunID, Code: wire.DSRErrorDaemonUpgrading,
+				}))
+				waitFor(t, func() bool {
+					s, ok := a.sessions.Get(scenario.sessionID)
+					return ok && !s.Running
+				}, "upgrade shutdown did not settle")
+				a.maybeDispatchDeferredUpgrade(machine)
+				running = nil
+			}
 			var force wire.DaemonUpgrade
 			if err := frames.wait(t, isUpgrade, time.Second).Decode(&force); err != nil || !force.Force || force.TargetVersion != target {
 				t.Fatalf("Force frame = %+v, err=%v", force, err)
@@ -205,7 +380,7 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 		setNow := func(at time.Time) { now = at; clock.Store(at.UnixNano()) }
 		setNow(now)
 		retire := func() {}
-		build := func(inProgress, heartbeatCap bool) (*App, *wsConn) {
+		build := func(inProgress bool) (*App, *wsConn) {
 			retire() // a rebuilt relay replaces the previous one; its writer and retries stop
 			a := NewAppWithDeps(&Config{DaemonAutoupdate: true, DaemonVersion: target}, zap.NewNop(), AppDeps{DB: pg})
 			a.sessions.now = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
@@ -221,7 +396,6 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 			a.registry.SetUpgradeBlockers(machine, nil)
 			conn := fakeDaemonConn()
 			conn.upgradeVersion, conn.upgradeBuildID = from, from
-			conn.upgradeHeartbeatCap = heartbeatCap
 			conn.upgradeProgress.Store(&upgradeProgress{InProgress: inProgress, Target: target, RunID: runID})
 			a.hub.addDaemon(machine, conn)
 			a.upgradeScheduler.rememberHello(machine, wire.Hello{
@@ -229,7 +403,7 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 			})
 			return a, conn
 		}
-		a, conn := build(false, true)
+		a, conn := build(false)
 		if err := a.saveMachineUpdateRun(ctx, machineUpdateRunRecord{RunID: runID, MachineID: machine, AccountID: "userA",
 			Target: "v0.1.0", Mode: "now", StartedAt: now, DispatchedAt: now, Outcome: "dispatched"}); err != nil {
 			t.Fatal(err)
@@ -307,17 +481,17 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 			}
 			waitFor(t, func() bool { return upgradeReportsSettled(&conn.upgradeStatus) }, "upgrade report was not applied")
 		}
-		a, conn = build(true, false)
-		conn.applyHeartbeatUpgradeProgress(&wire.Heartbeat{})
+		a, conn = build(true)
+		conn.applyHeartbeatUpgradeProgress(installing)
 		evaluate(0)
 		assertWait("update_in_progress", "", 0, time.Time{})
 		report(wire.DaemonUpgradeStatus{TargetVersion: "v0.0.1", Event: "replaced"})
-		if conn.upgradeProgress.Load() == nil {
-			t.Fatal("a replaced report without RunID cleared another run's install state")
+		if state := conn.upgradeProgress.Load(); state == nil || !state.InProgress {
+			t.Fatal("a replaced report changed another run's install state")
 		}
-		report(wire.DaemonUpgradeStatus{RunID: runID, TargetVersion: target, Event: "no-write-permission", Level: wire.UpgradeLevelWarn})
-		if conn.upgradeProgress.Load() != nil {
-			t.Fatal("legacy terminal status did not clear install state")
+		conn.applyHeartbeatUpgradeProgress(&wire.Heartbeat{})
+		if state := conn.upgradeProgress.Load(); state == nil || state.InProgress {
+			t.Fatal("heartbeat did not clear install state")
 		}
 		// A wedged report worker fills the queue with progress; the install's end still gets in.
 		wedged := fakeDaemonConn()
@@ -332,7 +506,7 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 		if _, err := pg.db.ExecContext(ctx, `UPDATE machine_upgrade_waiting SET notified_target=?, notified_at=? WHERE machine_id=?`, target, now, machine); err != nil {
 			t.Fatal(err)
 		}
-		a, conn = build(true, true)
+		a, conn = build(true)
 		conn.applyHeartbeatUpgradeProgress(installing)
 		evaluate(0)
 		assertWait("update_in_progress", "", 0, time.Time{})

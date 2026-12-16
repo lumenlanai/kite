@@ -1,7 +1,6 @@
 package relay
 
 import (
-	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -564,16 +563,6 @@ func (a *App) maybeDispatchUpgradeLocked(machineID string, hello wire.Hello) {
 			return
 		}
 	}
-	if !wire.HasCap(hello.Caps, wire.CapUpgradeStateInHeartbeat) {
-		for _, reason := range a.machineActivity(context.Background(), machine).reasons {
-			switch reason.Code {
-			case "turn", "awaiting_input", "recent_io", "shell":
-				reason.Target = target
-				reasons = []wire.UpdateWaitReason{reason}
-				return
-			}
-		}
-	}
 	// 决定执行：一次关停这台电脑上的全部对话，名单先落库，关停帧后发。
 	if wire.HasCap(hello.Caps, wire.CapSessionUpgradeShutdown) {
 		if a.beginUpgradeShutdown(machineID, target, "relay") {
@@ -694,20 +683,6 @@ func (a *App) handleUpgradeStatus(machineID string, st wire.DaemonUpgradeStatus,
 			zap.String("event", st.Event), zap.String("run", st.RunID), zap.String("target", st.TargetVersion))
 		return
 	}
-	var conn *wsConn
-	var online bool
-	if len(source) != 0 {
-		conn, online = source[0], true
-	} else {
-		conn, online = a.hub.DaemonConn(machineID)
-	}
-	if online && !conn.upgradeHeartbeatCap && upgradeStatusEndsInstall(st.Event) {
-		// Without heartbeat install state the hello marker is cleared by any terminal
-		// report of the same run. An empty RunID only matches an install without one.
-		if progress := conn.upgradeProgress.Load(); progress != nil && progress.RunID == st.RunID {
-			conn.upgradeProgress.CompareAndSwap(progress, nil)
-		}
-	}
 	target := a.manualTargetFor(machineID)
 	if target != "" && st.TargetVersion == target {
 		// Backoff counts the mapped result: a specific daemon failure such as
@@ -737,7 +712,7 @@ func (a *App) handleUpgradeStatus(machineID string, st wire.DaemonUpgradeStatus,
 		return
 	}
 	status, detail := upgradeStatusFromEvent(st)
-	if st.Event == "download-retry-wait" && st.Level == wire.UpgradeLevelWaiting {
+	if st.Event == "download-retry-wait" {
 		a.registry.clearUpgradeStatus(machineID, detail)
 	} else {
 		a.registry.SetUpgradeStatus(machineID, status, detail)
@@ -833,13 +808,6 @@ func (a *App) recordUpgradeHalt(machineID, version string) {
 func upgradeStatusFromEvent(st wire.DaemonUpgradeStatus) (status, detail string) {
 	switch st.Event {
 	case "download-retry-wait":
-		// compat: daemons that send download-retry-wait without the waiting
-		// level keep the failed badge. Retirement (minimum compatible version,
-		// removal version and removal criterion) is ledger row T-03 in
-		// scripts/guards/transitions.md.
-		if st.Level != wire.UpgradeLevelWaiting {
-			return "failed", st.Detail
-		}
 		return "", st.Detail
 	case "replaced":
 		return "ok", "已替换、重启中"

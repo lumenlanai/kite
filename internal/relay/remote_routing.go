@@ -626,6 +626,8 @@ func (a *App) handleRemoteListRequest(originMachine string, f wire.Frame) {
 		info := wire.RemoteMachineInfo{
 			MachineID: m.ID, Hostname: m.Hostname, DisplayName: m.DisplayName,
 			Online: m.Online, Agents: agentNames(m.Agents), CustomAgentsRev: m.CustomAgentsRev,
+			UpdateWaitingFor: m.UpdateWaitingFor,
+			LegacyData:       m.LegacyData,
 		}
 		for _, agent := range m.Agents {
 			info.AgentDetails = append(info.AgentDetails, wire.AgentInfo{

@@ -10,7 +10,7 @@ export function ensureAgentLooks(): void {
   if (requested) return
   requested = true
   if (import.meta.env.DEV && config.mock) {
-    void import('../../api/mockFeed').then((m) => m.seedAgentMarkLooks())
+    void import('../../api/mockAgentLooks').then((m) => m.seedAgentMarkLooks())
     return
   }
   void fetchSupportedAgents().then(setAgentLooks).catch(() => { requested = false })

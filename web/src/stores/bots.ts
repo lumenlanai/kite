@@ -2,6 +2,8 @@ import { defineStore } from 'pinia'
 import { computed, ref, shallowReactive } from 'vue'
 import { botsApi, type BotDeletePreview, type BotFollowUp, type BotInput, type BotOptions } from '../api/bots'
 import { botTimeZone } from '../components/bots/botTime'
+import { t } from '../i18n'
+import { toast } from '../composables/useToast'
 import { useFleetStore } from './fleet'
 import { clientTimeZone } from '../util/timezone'
 import type { BotEvent, BotRunView, BotView } from '../wire/events'
@@ -91,12 +93,16 @@ export const useBotsStore = defineStore('bots', () => {
 
   async function loadOptions() {
     try {
-      options.value = await botsApi.options()
-      botTimeZone.value = options.value.timezone
+      const next = await botsApi.options()
+      options.value = next
+      botTimeZone.value = next.timezone
       // 账号还没有时区：静默上报浏览器时区（服务端只在未设置时生效）。
-      if (!options.value.timezone) void botsApi.setTimezone(clientTimeZone()).catch(() => undefined)
+      if (!next.timezone) void botsApi.setTimezone(clientTimeZone()).catch(() => undefined)
+      // 读到了、但服务端说有一部分没读全：同样提醒一句。
+      if (next.unavailable?.length) toast(t('automations.optionsFailed'), 6000, 'warn')
     } catch {
-      // 选项读不到：新建 / 编辑弹框里下拉为空，列表照常显示
+      // 选项读不到：保留上一次读到的结果；电脑与智能体取实时机群，弹框里的下拉不受影响。提醒用浮层，不占位。
+      toast(t('automations.optionsFailed'), 6000, 'warn')
     }
   }
   async function load() {

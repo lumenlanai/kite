@@ -14,7 +14,6 @@ import (
 
 	"github.com/lumenlanai/kite/internal/updatepolicy"
 	"github.com/lumenlanai/kite/kit/jsonx"
-	"github.com/lumenlanai/kite/lib/release"
 	"github.com/lumenlanai/kite/notify"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -301,6 +300,10 @@ func (a *App) populateMachineUpdateView(m *Machine, now time.Time, admit ...func
 	if !a.releaseHooks().RolloutOpen() {
 		m.UpdateWaitingSince = nil
 	}
+	if m.BelowMin != nil {
+		noted, recorded = []wire.UpdateWaitReason{*m.BelowMin}, true
+		return
+	}
 	target := a.manualTargetFor(m.ID)
 	if target == "" {
 		return
@@ -330,10 +333,6 @@ func (a *App) populateMachineUpdateView(m *Machine, now time.Time, admit ...func
 	}
 	if !m.UpgradeBlockersKnown {
 		m.UpdateState, m.UpdateUnavailable = "unavailable", "activity_unknown"
-		return
-	}
-	if a.hasActiveUpgradeSchedule(m.ID, now) && !supportsUpgradeCancel(*m) {
-		m.UpdateState, m.UpdateUnavailable = "unavailable", "connector_too_old"
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -399,22 +398,12 @@ func (a *App) hasActiveUpgradeSchedule(machineID string, now time.Time) bool {
 	return ok && rec.ScheduleRunID != "" && now.Before(rec.ScheduledUntil)
 }
 
-// Cancel was introduced in ; older daemons silently ignore it.
-func supportsUpgradeCancel(m Machine) bool {
-	version := m.DaemonBuildRef
-	if version == "" {
-		version = m.DaemonVersion
-	}
-	cmp, err := release.Compare(version, "v0.4.3")
-	return err == nil && cmp >= 0
-}
-
 // scheduledUpdateReady is called under the machine lifecycle lock by R2.
 // It never authorizes work when activity or pending starts are unknown.
 func (a *App) scheduledUpdateReady(ctx context.Context, m Machine, now time.Time) bool {
 	var reasons []wire.UpdateWaitReason
 	defer func() { a.noteUpdateWait(m.ID, "scheduled", reasons) }()
-	if !m.Online || !m.UpgradeBlockersKnown || !supportsUpgradeCancel(m) {
+	if !m.Online || !m.UpgradeBlockersKnown {
 		return false
 	}
 	activity := a.machineActivity(ctx, m)
@@ -588,7 +577,7 @@ func (a *App) storeMachineUpdateSnapshot(machineID string, m Machine) bool {
 	a.registry.mu.Lock()
 	defer a.registry.mu.Unlock()
 	current, ok := a.registry.machines[machineID]
-	if !ok {
+	if !ok || current.BelowMin != m.BelowMin {
 		return false
 	}
 	changed := !slices.Equal(current.UpdateWaitingFor, m.UpdateWaitingFor) || current.UpgradeWaitingSessions != m.UpgradeWaitingSessions || current.UpdateState != m.UpdateState || current.UpdateUnavailable != m.UpdateUnavailable ||

@@ -48,7 +48,7 @@ type ScanStat struct {
 }
 
 type Shape struct {
-	Entries, Held, FPSessions, FPLens, LegacyGroups, MachineLens, TaintScopes, TaintsMaxPerScope, CoversMax int
+	Entries, Held, FPSessions, FPLens, LegacyGroups, MachineLens, TaintScopes, TaintsMaxPerScope int
 }
 
 type scanSample struct {
@@ -85,6 +85,7 @@ type Guard struct {
 
 	scans      [32]atomic.Pointer[scanSample]
 	shape      atomic.Pointer[Shape]
+	legacy     atomic.Int64
 	writerWait atomic.Pointer[writerSample]
 	slowScan   time.Duration
 	onSlowScan func(ScanStat)
@@ -95,7 +96,7 @@ type Guard struct {
 
 // Entry 是一条已交付值的守卫记录。
 //
-// 指纹按申请会话确认，适用于本机所有会话。covers 仍随文件保存，供旧版读取。
+// 指纹按申请会话确认，适用于本机所有会话。
 type Entry struct {
 	SessionID string
 	RequestID string
@@ -105,7 +106,6 @@ type Entry struct {
 	heads    []longHead
 	fps      []Fingerprint
 	persist  bool
-	covers   map[string]bool
 	dropping bool
 }
 
@@ -269,11 +269,17 @@ func (g *Guard) updateShapeLocked() {
 		shape.MachineLens = len(idx.machine.lens)
 		shape.FPSessions++
 	}
+	var legacy int64
 	for _, e := range g.entries {
 		if e.value != nil {
 			shape.Held++
 		}
-		shape.CoversMax = max(shape.CoversMax, len(e.covers))
+		for _, fingerprint := range e.fps {
+			if !fingerprint.hasMachine {
+				legacy++
+				break
+			}
+		}
 	}
 	for n := len(g.taintSizes) - 1; n > 0; n-- {
 		if g.taintSizes[n] > 0 {
@@ -282,6 +288,12 @@ func (g *Guard) updateShapeLocked() {
 		}
 	}
 	g.shape.Store(&shape)
+	g.legacy.Store(legacy)
+}
+
+// LegacyCount reports entries that still require the session prefilter.
+func (g *Guard) LegacyCount() int64 {
+	return g.legacy.Load()
 }
 
 func (g *Guard) Shape() Shape {
@@ -389,7 +401,7 @@ func (g *Guard) add(sessionID, requestID string, vbuf *secretmem.Buf) (*Entry, e
 	}
 	defer g.unlockWriter()
 	value := vbuf.Bytes()
-	e := &Entry{SessionID: sessionID, RequestID: requestID, covers: map[string]bool{}}
+	e := &Entry{SessionID: sessionID, RequestID: requestID}
 	rollback := func() { e.releaseValue() }
 	vars := Variants(value)
 	defer func() {
@@ -469,17 +481,11 @@ func (h *longHead) prefixOf(key, t []byte) bool {
 }
 
 // Load 从落盘的指纹恢复条目（daemon 重启后）。恢复的条目没有值也没有精确变形，只靠指纹。
-// covers 是落盘时记下的覆盖会话。
-func (g *Guard) Load(sessionID, requestID string, fps []Fingerprint, covers []string) {
+func (g *Guard) Load(sessionID, requestID string, fps []Fingerprint) {
 	if len(fps) == 0 {
 		return
 	}
-	e := &Entry{SessionID: sessionID, RequestID: requestID, fps: append([]Fingerprint(nil), fps...), persist: true, covers: map[string]bool{}}
-	for _, c := range covers {
-		if c != "" && c != sessionID {
-			e.covers[c] = true
-		}
-	}
+	e := &Entry{SessionID: sessionID, RequestID: requestID, fps: append([]Fingerprint(nil), fps...), persist: true}
 	g.mutate("Load", func() (bool, bool) {
 		if g.entries[requestID] != nil {
 			return false, false
@@ -487,31 +493,6 @@ func (g *Guard) Load(sessionID, requestID string, fps []Fingerprint, covers []st
 		g.entries[requestID] = e
 		return true, true
 	})
-}
-
-// Cover 保存旧版读者使用的覆盖会话。返回文件内容是否改变。
-func (g *Guard) Cover(sessionIDs ...string) bool {
-	if g == nil || g.closed.Load() || len(sessionIDs) == 0 {
-		return false
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.closed.Load() {
-		return false
-	}
-	changed := false
-	for _, e := range g.entries {
-		for _, sid := range sessionIDs {
-			if sid != "" && sid != e.SessionID && !e.covers[sid] {
-				e.covers[sid] = true
-				changed = true
-			}
-		}
-	}
-	if changed {
-		g.updateShapeLocked()
-	}
-	return changed
 }
 
 // DropValue 让一个条目放弃值和精确变形（值作废 / 撤销），只留指纹。
@@ -534,10 +515,6 @@ func (g *Guard) RemoveSession(sessionID string) {
 			if e.SessionID == sessionID && e.value != nil {
 				e.dropping = true
 				needIndex = true
-			}
-			if e.covers[sessionID] {
-				delete(e.covers, sessionID)
-				changed = true
 			}
 		}
 		return changed || needIndex, needIndex
@@ -690,12 +667,11 @@ func (g *Guard) dropScopeLocked(scope string) bool {
 	return false
 }
 
-// ExportEntry 是 Export 的一条记录：属于哪个会话、哪条请求、哪些指纹、另外覆盖哪些会话。
+// ExportEntry 是 Export 的一条记录：属于哪个会话、哪条请求、哪些指纹。
 type ExportEntry struct {
 	SessionID   string
 	RequestID   string
 	Fingerprint []FileFingerprint
-	Covers      []string
 }
 
 // CanPersist 报告这个值的指纹能不能落盘：钥匙串可用时都能；降级成凭证文件时只有高熵值能。
@@ -727,10 +703,6 @@ func (g *Guard) Export() []ExportEntry {
 		for _, f := range e.fps {
 			fe.Fingerprint = append(fe.Fingerprint, f.toFile())
 		}
-		for c := range e.covers {
-			fe.Covers = append(fe.Covers, c)
-		}
-		sort.Strings(fe.Covers)
 		out = append(out, fe)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].RequestID < out[j].RequestID })
@@ -738,14 +710,14 @@ func (g *Guard) Export() []ExportEntry {
 }
 
 // LoadFile 把落盘记录恢复成条目。
-func (g *Guard) LoadFile(sessionID, requestID string, fps []FileFingerprint, covers []string) {
+func (g *Guard) LoadFile(sessionID, requestID string, fps []FileFingerprint) {
 	var parsed []Fingerprint
 	for _, f := range fps {
 		if fp, ok := f.toFingerprint(); ok {
 			parsed = append(parsed, fp)
 		}
 	}
-	g.Load(sessionID, requestID, parsed, covers)
+	g.Load(sessionID, requestID, parsed)
 }
 
 // Fingerprints 返回条目的指纹（测试和落盘用）。

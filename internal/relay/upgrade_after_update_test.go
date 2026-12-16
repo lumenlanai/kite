@@ -740,7 +740,7 @@ func TestUnverifiedDaemonReleaseIsNotOffered(t *testing.T) {
 	a.maybeDispatchDeferredUpgrade(machine)
 	assertFrames(a, frames, 1)
 	status("download-retry-wait", "更新下载未完成，稍后自动再试")
-	if m, _ := a.registry.Get(machine); m.UpgradeStatus != "failed" || remaining() <= 9*time.Minute {
+	if m, _ := a.registry.Get(machine); m.UpgradeStatus != "" || remaining() <= 9*time.Minute {
 		t.Fatalf("C1.5: status=%s backoff=%s after failed Force", m.UpgradeStatus, remaining())
 	}
 	assertFrames(a, frames, 0)

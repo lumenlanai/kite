@@ -253,6 +253,8 @@ type Machine struct {
 	UpdateNotifiedAt     time.Time               `json:"updateNotifiedAt,omitzero"`
 	UpdateFailures       int                     `json:"updateFailures,omitempty"`
 	UpdateWaitingFor     []wire.UpdateWaitReason `json:"updateWaitingFor,omitempty"`
+	BelowMin             *wire.UpdateWaitReason  `json:"-"`
+	LegacyData           []string                `json:"legacyData,omitempty"`
 	LastUpdateDownload   *wire.UpdateDownload    `json:"-"`
 	DeviceKind           string                  `json:"deviceKind"`
 	ServerID             string                  `json:"serverId,omitempty"`
@@ -353,7 +355,8 @@ type Machine struct {
 	// ShellAllowed is the owner-visible, explicit grant for agents to use this computer's terminal.
 	ShellAllowed bool `json:"shellAllowed,omitempty"`
 	// ShellEnabled is the last reported local terminal state, with nil meaning unknown.
-	ShellEnabled *bool `json:"shellEnabled,omitempty"`
+	ShellEnabled  *bool `json:"shellEnabled,omitempty"`
+	FileTreeWatch bool  `json:"fileTreeWatch,omitempty"`
 	// ShellOffReason is local_off or update_required when ShellEnabled is false.
 	ShellOffReason string                     `json:"shellOffReason,omitempty"`
 	AdminRun       *wire.AdminRunAvailability `json:"adminRun,omitempty"`
@@ -707,6 +710,49 @@ func (r *Registry) SetLastUpdateDownload(id string, d *wire.UpdateDownload) {
 			v := *d
 			m.LastUpdateDownload = &v
 		}
+	}
+}
+
+func (r *Registry) SetBelowMin(id string, reason *wire.UpdateWaitReason) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m := r.machines[id]
+	if m == nil || m.Retired || m.BelowMin == nil && reason == nil {
+		return false
+	}
+	if reason == nil {
+		m.BelowMin, m.UpdateWaitingFor = nil, nil
+		return true
+	}
+	if m.BelowMin != nil && *m.BelowMin == *reason {
+		return false
+	}
+	value := *reason
+	m.BelowMin = &value
+	m.UpdateWaitingFor = []wire.UpdateWaitReason{value}
+	return true
+}
+
+func (r *Registry) ClearBelowMin(id string) {
+	r.SetBelowMin(id, nil)
+}
+
+func (r *Registry) SetLegacyData(id string, values []string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m := r.machines[id]
+	if m == nil || slices.Equal(m.LegacyData, values) {
+		return false
+	}
+	m.LegacyData = slices.Clone(values)
+	return true
+}
+
+func (r *Registry) SetFileTreeWatch(id string, watch bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if m := r.machines[id]; m != nil {
+		m.FileTreeWatch = watch
 	}
 }
 

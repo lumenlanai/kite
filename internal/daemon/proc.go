@@ -292,7 +292,8 @@ type ProcSupervisor struct {
 	cancelSessionStarted func(string)
 	// starting 是「已决定起、还没登记」的会话（持 p.mu）：spawnPTYSession 在发 session.started 之前放进来，
 	// registerSessionLocked 登记时拿掉，起不来也会拿掉。送达靠它分清「还在起」和「已经没了」（C21 R1）。
-	starting map[string]*startingSession
+	starting    map[string]*startingSession
+	startingGen uint64
 	// sessionSettled 在一个会话「在起」状态结束（登记成功或起不来）后调用，叫醒该会话挂着的送达队列。
 	sessionSettled func(string)
 	// emitBinary 把一条已编码好的二进制 PTY 帧写进当前 relay 连接。仅 cfg.TermBinary
@@ -655,7 +656,10 @@ func (p *ProcSupervisor) registerSessionLocked(sessionID string, sess adapter.Se
 	p.endedOnRestore = kept
 	p.sessions[sessionID] = sess
 	p.sessMeta[sessionID] = meta
-	delete(p.starting, sessionID) // 登记与「不再在起」同一把锁，送达不会看到两边都没有的缝
+	if start := p.starting[sessionID]; start != nil {
+		delete(p.starting, sessionID)
+		start.cancel(nil)
+	}
 	p.seedActivityLocked(sessionID, sess)
 }
 
@@ -794,51 +798,6 @@ func (p *ProcSupervisor) SetSessionStartedBarrier(fn func(context.Context, wire.
 // SetSessionSettled 注册「会话在起状态结束」的回调（登记成功或起不来都会调，不持任何锁）。
 func (p *ProcSupervisor) SetSessionSettled(fn func(string)) { p.sessionSettled = fn }
 
-type startingSession struct {
-	count int
-	runID string
-}
-
-// markStarting 把会话记进「在起」集合，返回结束时要调的收尾函数：幂等，拿掉这一份记录并叫醒送达队列。
-// 同一会话可以被几处同时记（恢复帧一到就记、spawn 里再记；重复的恢复请求也各记一份），所以按份计数：
-// 一份收尾不会把还没结束的另一份提前摘掉。会话登记时整条摘除（见 registerSessionLocked）。
-func (p *ProcSupervisor) markStarting(sessionID string) func() {
-	return p.markStartingRun(sessionID, "")
-}
-
-func (p *ProcSupervisor) markStartingRun(sessionID, runID string) (settle func()) {
-	p.mu.Lock()
-	if p.starting == nil {
-		p.starting = make(map[string]*startingSession)
-	}
-	start := p.starting[sessionID]
-	if start == nil {
-		start = &startingSession{}
-		p.starting[sessionID] = start
-	}
-	if runID != "" {
-		start.runID = runID
-	}
-	start.count++
-	p.mu.Unlock()
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			p.mu.Lock()
-			if p.starting[sessionID] == start {
-				start.count--
-				if start.count == 0 {
-					delete(p.starting, sessionID)
-				}
-			}
-			p.mu.Unlock()
-			if p.sessionSettled != nil {
-				p.sessionSettled(sessionID)
-			}
-		})
-	}
-}
-
 func (p *ProcSupervisor) SetSessionStartedResolvers(commit, cancel func(string)) {
 	p.commitSessionStarted = commit
 	p.cancelSessionStarted = cancel
@@ -853,10 +812,6 @@ func (p *ProcSupervisor) emitTerminal(frame wire.Frame) bool {
 	}
 	p.emit(frame)
 	return true
-}
-
-func (p *ProcSupervisor) reserveAndAwaitSessionStarted(frame wire.Frame, timeout time.Duration) error {
-	return p.reserveAndAwaitSessionStartedContext(p.ctx, frame, timeout)
 }
 
 func (p *ProcSupervisor) reserveAndAwaitSessionStartedContext(ctx context.Context, frame wire.Frame, timeout time.Duration) error {
@@ -951,6 +906,10 @@ func startModelDecision(cfg *Config, vendor string, transport wire.SessionTransp
 
 func (p *ProcSupervisor) rejectSessionStart(requestID, sessionID, runID, code, message, stderrTail string) {
 	p.emitSessionErrorForRequest(requestID, sessionID, code, message, stderrTail)
+	p.emitStartupDone(sessionID, runID, code, message)
+}
+
+func (p *ProcSupervisor) emitStartupDone(sessionID, runID, code, message string) {
 	if frame, err := wire.NewFrame(wire.TypeSessionDone, wire.SessionDone{
 		SessionID: sessionID, RunID: runID, Code: code, Message: message,
 	}); err == nil {
@@ -1484,8 +1443,15 @@ func (p *ProcSupervisor) spawnSession(sessionID string, spec AgentSpec, meta ses
 	if agentUsesACP(meta.vendor, meta.transport) {
 		// An ACP startup failure is terminal because PTY cannot restore its session state.
 		if err := p.spawnACPSession(sessionID, spec, meta, false, emitStarted); err != nil {
+			var startup acpStartupError
+			if errors.As(err, &startup) {
+				if !startup.terminalSent {
+					p.emitSessionErrorForRequest(meta.requestID, sessionID, startup.code, startup.Error(), "")
+				}
+				return err
+			}
 			if errors.Is(err, errACPPermissionUnsupported) {
-				p.emitSessionErrorForRequest(meta.requestID, "", errACPPermissionUnsupported.Error(), "", "")
+				p.emitSessionErrorForRequest(meta.requestID, sessionID, errACPPermissionUnsupported.Error(), "", "")
 				return err
 			}
 			if errors.Is(err, errRuntimeMarkerFailed) {
@@ -1509,9 +1475,7 @@ func (p *ProcSupervisor) spawnSession(sessionID string, spec AgentSpec, meta ses
 			var keyErr *runtimeKeyUnavailable
 			if errors.As(err, &keyErr) {
 				code = keyErr.sessionErrorCode()
-				// Key acquisition fails before session.started: route by request/machine,
-				// since the allocated session ID has not been registered at the relay.
-				p.emitSessionErrorForRequest(meta.requestID, "", code, "", "", keyErr.RetryAfterSeconds)
+				p.emitSessionErrorForRequest(meta.requestID, sessionID, code, "", "", keyErr.RetryAfterSeconds)
 				return err
 			}
 			p.emitSessionErrorForRequest(meta.requestID, sessionID, code, message, "")
@@ -1866,6 +1830,20 @@ func (p *ProcSupervisor) PreflightPermissionSwitch(ctx context.Context, cmd wire
 func (p *ProcSupervisor) Kill(cmd wire.SessionKill) error {
 	p.mu.Lock()
 	sess := p.sessions[cmd.SessionID]
+	if start := p.starting[cmd.SessionID]; sess == nil && start != nil {
+		if strings.HasPrefix(cmd.RequestID, "reservation-cancel:") {
+			p.mu.Unlock()
+			return errKillSessionStarting
+		}
+		// Cancel the start first so its cause is errStartCancelled (the process
+		// is killed), then abort a resume so its preflight under run.ctx stops too.
+		start.cancel(errStartCancelled)
+		if run := p.resumeRuns[cmd.SessionID]; run != nil {
+			run.abort("resume_cancelled")
+		}
+		p.mu.Unlock()
+		return nil
+	}
 	run := p.resumeRuns[cmd.SessionID]
 	if run != nil {
 		run.abort("resume_cancelled")
@@ -1885,6 +1863,14 @@ func (p *ProcSupervisor) KillRun(cmd wire.SessionKill) {
 	sess := p.sessions[cmd.SessionID]
 	if p.sessMeta[cmd.SessionID].lifecycleRunID != cmd.RunID {
 		sess = nil
+	}
+	if start := p.starting[cmd.SessionID]; sess == nil && start != nil && start.runID == cmd.RunID {
+		start.cancel(errStartCancelled)
+		if run := p.resumeRuns[cmd.SessionID]; run != nil && run.runID == cmd.RunID {
+			run.abort("resume_cancelled")
+		}
+		p.mu.Unlock()
+		return
 	}
 	if run := p.resumeRuns[cmd.SessionID]; sess == nil && run != nil && run.runID == cmd.RunID {
 		run.abort("resume_cancelled")

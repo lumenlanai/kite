@@ -302,6 +302,20 @@ func (a *App) sessionToolRead(ctx context.Context, owner, method string, raw jso
 			view.NativeQueue = &value
 		}
 		out := map[string]any{"session": view, "source": "relay_session_store", "observedAt": time.Now().UTC(), "summary": map[string]any{"available": false, "reason": "no_stored_session_summary"}}
+		if s.Phase == wire.PhasePreparing {
+			out["state"] = "starting"
+			out["startingSince"] = s.StartedAt.UTC()
+			out["waitedSeconds"] = max(int64(0), int64(a.deliveries.timeNow().Sub(s.StartedAt)/time.Second))
+			out["machineOnline"] = a.hub.DaemonOnline(s.MachineID)
+		}
+		if s.EndedAt != nil {
+			if initial, err := a.deliveries.initialForSession(ctx, s.ID); err == nil && initial.State == "failed" {
+				switch initial.Reason {
+				case "agent_exited", "start_failed", "session_ended":
+					out["deliveryFailure"] = map[string]string{"reason": initial.Reason}
+				}
+			}
+		}
 		if shapes := a.sessions.ConvDiagnostics(s.ID); len(shapes) > 0 {
 			type diagnostic struct {
 				RecordType string `json:"recordType"`

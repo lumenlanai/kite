@@ -40,6 +40,7 @@
   "relay_down file.read.request",
   "relay_down file.stat.request",
   "relay_down file.tree.request",
+  "relay_down file.tree.unwatch",
   "relay_down file.write.request",
   "relay_down git.exec.request",
   "relay_down git.status.request",

@@ -40,19 +40,24 @@ type daemonReleaseVersion struct {
 }
 
 type daemonReleaseCheck struct {
-	key     ed25519.PublicKey
-	base    string
-	client  *http.Client
-	now     func() time.Time
-	mu      sync.Mutex
-	targets map[string]*daemonReleaseVersion
+	key      ed25519.PublicKey
+	base     string
+	client   *http.Client
+	now      func() time.Time
+	mu       sync.Mutex
+	targets  map[string]*daemonReleaseVersion
+	verified map[string]*release.Manifest
+	latest   *release.Manifest
 }
+
+const latestDaemonRelease = "latest"
 
 func newDaemonReleaseCheck(key ed25519.PublicKey, rawBase string, versions []string, now func() time.Time) *daemonReleaseCheck {
 	base, ok := release.MirrorBase(rawBase)
 	check := &daemonReleaseCheck{
 		key: key, base: strings.TrimRight(strings.TrimSpace(rawBase), "/"), now: now,
-		targets: make(map[string]*daemonReleaseVersion, len(versions)),
+		targets:  make(map[string]*daemonReleaseVersion, len(versions)),
+		verified: make(map[string]*release.Manifest),
 	}
 	if ok {
 		check.base = base
@@ -103,7 +108,7 @@ func (a *App) checkDaemonReleases(ctx context.Context) {
 			break
 		}
 		check.mu.Lock()
-		due := !target.inFlight && target.state != daemonReleaseVerified && !target.nextAt.After(check.now())
+		due := !target.inFlight && (version == latestDaemonRelease || target.state != daemonReleaseVerified) && !target.nextAt.After(check.now())
 		if due {
 			target.inFlight = true
 		}
@@ -112,7 +117,24 @@ func (a *App) checkDaemonReleases(ctx context.Context) {
 			continue
 		}
 		manifestURL := check.base + "/download/" + url.PathEscape(version) + "/manifest.json"
-		failure := check.verify(ctx, manifestURL, version)
+		if version == latestDaemonRelease {
+			manifestURL = check.base + "/latest/download/manifest.json"
+		}
+		manifest, failure := check.verify(ctx, manifestURL, version)
+		var via *release.Manifest
+		if manifest != nil && version == latestDaemonRelease && manifest.DataVia != "" {
+			check.mu.Lock()
+			via = check.verified[manifest.DataVia]
+			check.mu.Unlock()
+			if via == nil {
+				viaURL := check.base + "/download/" + url.PathEscape(manifest.DataVia) + "/manifest.json"
+				var viaFailure daemonReleaseFailure
+				via, viaFailure = check.verify(ctx, viaURL, manifest.DataVia)
+				if viaFailure.code != "" {
+					a.logDaemonRelease(manifest.DataVia, viaURL, viaFailure)
+				}
+			}
+		}
 
 		check.mu.Lock()
 		target.inFlight = false
@@ -120,8 +142,22 @@ func (a *App) checkDaemonReleases(ctx context.Context) {
 		logResult := false
 		switch {
 		case failure.code == "":
+			logResult = target.state != daemonReleaseVerified
 			target.state = daemonReleaseVerified
-			logResult, verified = true, true
+			target.attempts = 0
+			if version == latestDaemonRelease {
+				newLatest := check.latest == nil || check.latest.Version != manifest.Version || check.latest.DataVia != manifest.DataVia
+				logResult = logResult || newLatest
+				verified = verified || newLatest || via != nil && check.verified[via.Version] == nil
+				check.latest = manifest
+				target.nextAt = check.now().Add(time.Minute)
+				if via != nil {
+					check.verified[via.Version] = via
+				}
+			} else {
+				verified = verified || logResult
+			}
+			check.verified[manifest.Version] = manifest
 		case target.attempts < 4:
 			target.nextAt = check.now().Add(time.Minute)
 		default:
@@ -136,6 +172,7 @@ func (a *App) checkDaemonReleases(ctx context.Context) {
 		}
 	}
 	if verified {
+		a.wakeRestrictedDaemons()
 		a.broadcastFleet()
 		for _, machine := range a.registry.List() {
 			if machine.Online {
@@ -145,29 +182,29 @@ func (a *App) checkDaemonReleases(ctx context.Context) {
 	}
 }
 
-func (check *daemonReleaseCheck) verify(ctx context.Context, manifestURL, version string) daemonReleaseFailure {
+func (check *daemonReleaseCheck) verify(ctx context.Context, manifestURL, version string) (*release.Manifest, daemonReleaseFailure) {
 	if check.client == nil {
-		return daemonReleaseFailure{code: "bad_address"}
+		return nil, daemonReleaseFailure{code: "bad_address"}
 	}
 	raw, failure := check.fetch(ctx, manifestURL, 1<<20)
 	if failure.code != "" {
-		return failure
+		return nil, failure
 	}
 	sig, failure := check.fetch(ctx, manifestURL+".sig", 64<<10)
 	if failure.code != "" {
-		return failure
+		return nil, failure
 	}
 	if err := release.VerifyBytes(check.key, raw, sig); err != nil {
-		return daemonReleaseFailure{code: "bad_signature"}
+		return nil, daemonReleaseFailure{code: "bad_signature"}
 	}
 	manifest, err := release.ParseManifest(raw)
 	if err != nil {
-		return daemonReleaseFailure{code: "parse_failed"}
+		return nil, daemonReleaseFailure{code: "parse_failed"}
 	}
-	if manifest.Version != version {
-		return daemonReleaseFailure{code: "version_mismatch"}
+	if (version == latestDaemonRelease && !release.IsStable(manifest.Version)) || (version != latestDaemonRelease && manifest.Version != version) {
+		return nil, daemonReleaseFailure{code: "version_mismatch"}
 	}
-	return daemonReleaseFailure{}
+	return manifest, daemonReleaseFailure{}
 }
 
 func (check *daemonReleaseCheck) fetch(ctx context.Context, address string, limit int64) ([]byte, daemonReleaseFailure) {
@@ -233,8 +270,8 @@ func (a *App) daemonReleaseJob(budget schedule.Budget) schedule.Job {
 		}
 		check.mu.Lock()
 		defer check.mu.Unlock()
-		for _, target := range check.targets {
-			if target.state != daemonReleaseVerified {
+		for version, target := range check.targets {
+			if target.state != daemonReleaseVerified || (version == latestDaemonRelease && !target.nextAt.After(check.now())) {
 				return true, nil
 			}
 		}

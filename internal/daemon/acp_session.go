@@ -288,7 +288,7 @@ func newACPSession(o dshOptions) *acpSession {
 	if o.SaveLedger == nil {
 		o.SaveLedger = saveDeliveryLedger
 	}
-	if o.HandshakeTimeout <= 0 {
+	if o.HandshakeTimeout == 0 {
 		o.HandshakeTimeout = acpHandshakeTimeout
 	}
 	dshOptionDefaults(&o)
@@ -511,7 +511,13 @@ func (e acpHandshakeError) Unwrap() error { return e.cause }
 
 // The peer must initialize and create or restore a session before accepting prompts.
 func (s *acpSession) handshake(parent context.Context, resumeID string) error {
-	ctx, cancel := context.WithTimeout(parent, s.handshakeTimeout)
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if s.handshakeTimeout < 0 {
+		ctx, cancel = context.WithCancel(parent)
+	} else {
+		ctx, cancel = context.WithTimeout(parent, s.handshakeTimeout)
+	}
 	defer cancel()
 	go s.watchPeer()
 	fail := func(code string, err error) error {
@@ -929,6 +935,13 @@ func (s *acpSession) peerRecentMethods() []string {
 
 // markProcessDone 在子进程退出（cmd.Wait 返回）时调用，也由没有真进程的对象在关闭时调用。可重复调用。
 func (s *acpSession) markProcessDone() { s.doneOnce.Do(func() { close(s.processDone) }) }
+
+func (s *acpSession) exitCode() int {
+	if s.cmd != nil && s.cmd.ProcessState != nil {
+		return s.cmd.ProcessState.ExitCode()
+	}
+	return -1
+}
 
 // onProcessExit 是子进程退出后的收尾：对象还没关就按退出方式关掉（带退出错误）。
 func (s *acpSession) closedMessage() string {

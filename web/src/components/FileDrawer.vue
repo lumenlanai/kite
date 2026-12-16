@@ -8,10 +8,16 @@
 // ③ 上传给进度/spinner 反馈 + 上传中同名去重；④ UI 可见文案全去「投喂 / 取走」黑话（i18n）；
 // ⑤ 面板内 Ctrl+V 取剪贴板文件 → 弹确认框（文件名/大小/目标目录）→ 上传到当前目录。
 import { ref, watch, computed, onBeforeUnmount } from 'vue'
+import { toast, toastError, toastSuccess } from '../composables/useToast'
+import { useConnStore } from '../stores/conn'
+import { useFleetStore } from '../stores/fleet'
+import { kite } from '../api/ws'
+import { PAGE_ID } from '../api/pageIdentity'
 import { useOverlayHost } from '../composables/useOverlayHost'
-import type { FileEntry } from '../wire/events'
+import type { FileEntry, FileTreeDelta } from '../wire/events'
+import { treeCache, cachePut, nextTreeWatchSeq } from '../util/fileTreeCache'
 import { naturalCompare } from '../util/naturalCompare'
-import { fileTree, fileOp, uploadFileToWorkspace, downloadFileFromWorkspace } from '../api/files'
+import { fileTree, fileTreeUnwatch, fileOp, uploadFileToWorkspace, downloadFileFromWorkspace } from '../api/files'
 import FolderIcon from './icons/FolderIcon.vue'
 import FileIcon from './icons/FileIcon.vue'
 import UploadIcon from './icons/UploadIcon.vue'
@@ -81,7 +87,6 @@ function sortEntriesNatural(list: FileEntry[]): FileEntry[] {
 const entries = ref<FileEntry[]>([])
 const loading = ref(false)
 const error = ref('')
-const notice = ref('')
 
 // 上传 / 新建 / 重命名 / 删除局部态
 const fileInput = ref<HTMLInputElement | null>(null)
@@ -126,7 +131,7 @@ function onRowClick(entry: FileEntry) {
     if (entry.isDir) return enterDir(entry.name)
     if (!inline.value) return openPreview(entry)
     if (preview.value?.relPath === join(relPath.value, entry.name)) return
-    if (paneDirty.value) return flash(t('files.preview.unsaved'))
+    if (paneDirty.value) return warnToast(t('files.preview.unsaved'))
     selected.value = { dir: relPath.value, name: entry.name }
     preview.value = { name: entry.name, relPath: join(relPath.value, entry.name) }
     return
@@ -178,26 +183,122 @@ function join(base: string, name: string): string {
   return base ? `${base}/${name}` : name
 }
 
-async function refresh() {
+// ── 目录列表：缓存 + 版本 + 增量 ──
+// 打开目录先显示缓存里的那份（不转圈），再请求；这台电脑声明支持增量时请求带上次的版本与订阅编号，
+// 没变就保留缓存，变了由增量（file.tree.delta）原位更新。请求代次递增，回来时目录已经换了的结果直接丢弃。
+const treeKey = (machineId = props.machineId, root = props.root, rel = relPath.value) => `${machineId}\0${root}\0${rel}`
+
+const fleet = useFleetStore()
+const conn = useConnStore()
+const watchCapable = computed(() => fleet.machines.find((m) => m.id === props.machineId)?.fileTreeWatch === true)
+const version = ref<string | undefined>()
+let reqGen = 0
+// 当前订阅：一个打开的目录一个编号；换目录、隐藏、卸载时退订。
+let sub: { id: string; machineId: string; root: string; relPath: string } | null = null
+let renewTimer: ReturnType<typeof setInterval> | undefined
+const RENEW_MS = 30_000
+
+function unwatch() {
+  if (renewTimer !== undefined) clearInterval(renewTimer)
+  renewTimer = undefined
+  const cur = sub
+  sub = null
+  if (cur) fileTreeUnwatch(cur.machineId, cur.root, cur.relPath, cur.id)
+}
+function watchDir(): string | undefined {
+  if (!props.active || !watchCapable.value) return undefined
+  if (sub && (sub.machineId !== props.machineId || sub.root !== props.root || sub.relPath !== relPath.value)) unwatch()
+  if (!sub) {
+    sub = { id: `${PAGE_ID}:${nextTreeWatchSeq()}`, machineId: props.machineId, root: props.root, relPath: relPath.value }
+    // 每 30 秒续一次租约；续约顺带核对版本，没变就不重传。
+    renewTimer = setInterval(() => void refresh({ silent: true }), RENEW_MS)
+  }
+  return sub.id
+}
+
+/** full：不带上次的版本，整列重取（增量对不上或被收回时用）。silent：续约，不转圈，失败也不打扰。 */
+async function refresh(opts: { full?: boolean; silent?: boolean } = {}) {
   if (!props.machineId || !props.root) return
-  loading.value = true
-  error.value = ''
+  const gen = ++reqGen
+  const key = treeKey()
+  const cached = treeCache.get(key)
+  if (cached) {
+    if (!opts.silent) cachePut(key, cached)
+    entries.value = cached.entries
+    version.value = cached.version
+    error.value = ''
+  } else if (!opts.silent) {
+    loading.value = true
+    error.value = ''
+  }
+  const watchId = watchDir()
+  const showing = !!cached
   try {
-    const resp = await fileTree(props.machineId, props.root, relPath.value)
+    const resp = await fileTree(props.machineId, props.root, relPath.value, watchId ? { watch: true, watchId, ...(!opts.full && cached?.version ? { known: cached.version } : {}) } : undefined)
+    if (gen !== reqGen) return
     if (resp.error) {
-      error.value = resp.error
-      entries.value = []
+      failed(resp.error, showing, opts.silent)
+    } else if (resp.unchanged && cached) {
+      version.value = resp.version ?? cached.version
+      cachePut(key, { entries: cached.entries, version: version.value })
     } else {
       // 自然序重排：daemon 侧 Go 字节序（13 排 1 后）在 web 兜正——目录在前不变、
       // 同类内数字感知；旧 daemon 的错序同样立即被纠正。
       entries.value = sortEntriesNatural(resp.entries ?? [])
+      version.value = resp.version
+      cachePut(key, { entries: entries.value, version: resp.version })
     }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
+    if (gen !== reqGen) return
+    failed(e instanceof Error ? e.message : String(e), showing, opts.silent)
   } finally {
-    loading.value = false
+    if (gen === reqGen) loading.value = false
   }
 }
+/** 有缓存可看时保留它，用一条提醒浮层说明（带「重试」）；没有缓存才换成错误态。续约失败不打扰。 */
+function failed(message: string, showing: boolean, silent?: boolean) {
+  if (showing) {
+    if (!silent) toast(t('files.refreshFailed'), 6000, 'warn', { label: t('files.retry'), run: () => void refresh() })
+    return
+  }
+  if (silent) return
+  error.value = message
+  entries.value = []
+}
+
+// 增量：只认当前打开的这个目录；基准版本对得上才原位应用，对不上或监听被收回就整列重取。
+function onDelta(d: FileTreeDelta) {
+  if (!props.active || !sub || d.machineId !== props.machineId || d.root !== props.root || d.relPath !== relPath.value) return
+  if (d.dropped || !version.value || d.baseVersion !== version.value) {
+    // 先放掉旧编号再换新编号重订，电脑那边不会留着一份没人认的订阅。
+    unwatch()
+    void refresh({ full: true })
+    return
+  }
+  const added = d.added ?? []
+  const changed = d.changed ?? []
+  const gone = new Set([...(d.removed ?? []), ...changed.map((e) => e.name), ...added.map((e) => e.name)])
+  entries.value = sortEntriesNatural([...entries.value.filter((e) => !gone.has(e.name)), ...changed, ...added])
+  version.value = d.version
+  cachePut(treeKey(), { entries: entries.value, version: d.version })
+}
+const offDelta = kite.onFileTreeDelta(onDelta)
+// 隐藏（不再显示这个面板）就退订；连接断开重连后电脑那边的订阅已经没了，对还在看的目录换个新编号重新订。
+watch(() => props.active, (on) => { if (!on) unwatch() })
+// 机群快照晚到：这台电脑支持增量了，对正在看的目录补订一次。
+watch(watchCapable, (on) => { if (on && props.active && !sub) void refresh({ silent: true }) })
+watch(() => conn.connected, (now, was) => {
+  if (now && was === false && props.active && watchCapable.value) {
+    sub = null
+    if (renewTimer !== undefined) clearInterval(renewTimer)
+    renewTimer = undefined
+    void refresh({ silent: true })
+  }
+})
+onBeforeUnmount(() => {
+  offDelta()
+  unwatch()
+})
 
 function enterDir(name: string) {
   relPath.value = join(relPath.value, name)
@@ -228,12 +329,8 @@ function cancelInlineEdits() {
   renaming.value = null
 }
 
-function flash(msg: string) {
-  notice.value = msg
-  setTimeout(() => {
-    if (notice.value === msg) notice.value = ''
-  }, 4000)
-}
+// 操作结果一律走浮层，不往列表里插提示条：成功 success 级、失败 error 级、需要留意的 warn 级。
+const warnToast = (msg: string) => toast(msg, 4000, 'warn')
 
 // ── 上传 ──
 function pickFiles() {
@@ -260,12 +357,12 @@ async function uploadAll(files: File[], overwrite = false) {
   for (const file of files) {
     // 同名去重：上传中再投放同名文件直接拦下、诚实提示，不产生重复上传。
     if (!overwrite && uploading.value[file.name]) {
-      flash(t('files.uploadDup', { name: file.name }))
+      warnToast(t('files.uploadDup', { name: file.name }))
       continue
     }
     const rel = join(relPath.value, file.name)
     uploading.value = { ...uploading.value, [file.name]: true }
-    flash(t('files.uploading', { name: file.name }))
+    toast(t('files.uploading', { name: file.name }))
     try {
       const res = await uploadFileToWorkspace(props.machineId, props.root, rel, file, overwrite)
       if (res.status === 'exists') {
@@ -274,12 +371,12 @@ async function uploadAll(files: File[], overwrite = false) {
         return // 等用户二次确认，暂停本批
       }
       if (res.status === 'error') {
-        flash(t('files.uploadFailed', { name: file.name, err: res.error || t('err.generic.unknown') }))
+        toastError(t('files.uploadFailed', { name: file.name, err: res.error || t('err.generic.unknown') }))
         continue
       }
-      flash(t('files.uploaded', { name: file.name }))
+      toastSuccess(t('files.uploaded', { name: file.name }))
     } catch (e) {
-      flash(t('files.uploadFailed', { name: file.name, err: e instanceof Error ? e.message : String(e) }))
+      toastError(t('files.uploadFailed', { name: file.name, err: e instanceof Error ? e.message : String(e) }))
     } finally {
       clearUploading(file.name)
     }
@@ -371,7 +468,7 @@ async function commitMkdir() {
   const res = await fileOp(props.machineId, props.root, 'mkdir', rel)
   mkdirActive.value = false
   mkdirName.value = ''
-  if (res.status !== 'ok') flash(t('files.mkdirFailed', { err: res.error || '' }))
+  if (res.status !== 'ok') toastError(t('files.mkdirFailed', { err: res.error || '' }))
   await refresh()
 }
 
@@ -390,7 +487,7 @@ async function commitRename(entry: FileEntry) {
   const isMove = next.includes('/')
   const dest = isMove ? next : join(relPath.value, next)
   const res = await fileOp(props.machineId, props.root, isMove ? 'move' : 'rename', src, dest)
-  if (res.status !== 'ok') flash(isMove ? t('files.moveFailed', { err: res.error || '' }) : t('files.renameFailed', { err: res.error || '' }))
+  if (res.status !== 'ok') toastError(isMove ? t('files.moveFailed', { err: res.error || '' }) : t('files.renameFailed', { err: res.error || '' }))
   await refresh()
 }
 
@@ -401,7 +498,7 @@ async function doDelete() {
   if (!entry) return
   const rel = join(relPath.value, entry.name)
   const res = await fileOp(props.machineId, props.root, 'delete', rel)
-  if (res.status !== 'ok') flash(t('files.deleteFailed', { err: res.error || '' }))
+  if (res.status !== 'ok') toastError(t('files.deleteFailed', { err: res.error || '' }))
   await refresh()
 }
 
@@ -457,7 +554,7 @@ function onPaste(e: ClipboardEvent) {
     void (async () => {
       const f = await readClipboardImageFile(html)
       if (f) pendingPaste.value = f
-      else flash(t('files.paste.noFile'))
+      else warnToast(t('files.paste.noFile'))
     })()
   }
 }
@@ -505,8 +602,8 @@ watch(
         <div class="fd-tools">
           <button class="fd-icon" :title="t('files.upload')" :aria-label="t('files.upload')" @click="pickFiles"><UploadIcon :size="16" /><span v-if="split" class="fd-tool-l">{{ t('files.upload') }}</span></button>
           <button class="fd-icon" :title="t('files.mkdir')" :aria-label="t('files.mkdir')" @click="startMkdir"><FolderIcon :size="16" /><span v-if="split" class="fd-tool-l">{{ t('files.mkdir') }}</span></button>
-          <button v-if="split" class="fd-icon" :title="t('files.refresh')" :aria-label="t('files.refresh')" @click="refresh"><i class="wb-ico fd-reload" style="--src: url(/icons/wb/reload.svg)" aria-hidden="true"></i></button>
-          <button v-else class="fd-icon" :title="t('files.refresh')" @click="refresh">⟳</button>
+          <button v-if="split" class="fd-icon" :title="t('files.refresh')" :aria-label="t('files.refresh')" @click="refresh()"><i class="wb-ico fd-reload" style="--src: url(/icons/wb/reload.svg)" aria-hidden="true"></i></button>
+          <button v-else class="fd-icon" :title="t('files.refresh')" @click="refresh()">⟳</button>
         </div>
         <input ref="fileInput" type="file" multiple style="display: none" @change="onFilePicked" />
       </div>
@@ -539,7 +636,6 @@ watch(
     </div>
     <div class="fd-main" :class="{ split: inline }">
     <div class="fd-drop" :class="{ over: dragOver }">
-      <div v-if="notice" class="fd-notice">{{ notice }}</div>
       <div v-if="error" class="fd-err">{{ error }}</div>
       <div v-else-if="loading" class="fd-empty">{{ t('files.loading') }}</div>
       <template v-else>
@@ -634,7 +730,7 @@ watch(
         :rel-path="preview.relPath"
         :name="preview.name"
         :download="downloadPreviewed"
-        @blocked="flash(t('files.preview.unsaved'))"
+        @blocked="warnToast(t('files.preview.unsaved'))"
         @close="closePreview"
       />
     </Teleport>
@@ -805,14 +901,6 @@ watch(
   background: var(--azure-wash);
   outline: 2px dashed var(--azure);
   outline-offset: -4px;
-}
-.fd-notice {
-  margin: 4px 4px;
-  padding: 5px 8px;
-  font-size: 11.5px;
-  color: var(--azure);
-  background: var(--azure-wash);
-  border-radius: 6px;
 }
 .fd-row {
   display: flex;

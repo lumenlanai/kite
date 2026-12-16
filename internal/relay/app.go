@@ -285,6 +285,7 @@ type App struct {
 	releaseAccess                ext.ReleaseAccess
 	webReleaseGate               releaseGate
 	daemonRelease                *daemonReleaseCheck
+	restrictedDaemons            restrictedDaemons
 	draftActivity                draftActivity
 	agentEvents                  AgentEventLog       // 可等待事件日志（ F15）
 	toolNotices                  toolNoticeQueue     // 成员工具状态提醒在后台按序写出
@@ -341,6 +342,7 @@ type App struct {
 	terminalFinalizationHandoffMu sync.Mutex
 	terminalFinalizationHandoffs  map[string]terminalFinalizationIntent
 	phaseStarts                   sync.Map
+	pendingStartKills             sync.Map // session ID -> closed startup run ID
 	deviceShellStarts             *targetReplyRouter[wire.SessionError]
 	// Bounded striped locks serialize compound session lifecycle transitions
 	// (Done→finalization, old-finalization→Start/Delete/Reopen) without an unbounded
@@ -393,6 +395,7 @@ type App struct {
 	storage            *trashStore
 	archiveStore       archiveStore
 	convStore          convStore
+	convV1             convV1Converter
 	convIngestQueue    convIngestQueue
 	convArchiveIndexes convArchiveIndexCache
 	fileXferObjects    fileXferObjectRepo
@@ -1511,10 +1514,9 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 		s.robinSyncLabel = app.textOverlay.Unit("eco.rt.robin_sync.log", nil)
 	}
 	app.startRestartReceiptAuditRecovery()
-	app.registry.onRemoved = app.forgetMachinePurposes
+	app.registry.onRemoved = app.onMachineRemoved
 	if daemonReleaseKey != nil {
-		app.daemonRelease = newDaemonReleaseCheck(daemonReleaseKey, cfg.DaemonReleaseBase,
-			[]string{cfg.DaemonVersion, cfg.DaemonManualVersion}, time.Now)
+		app.daemonRelease = newDaemonReleaseCheck(daemonReleaseKey, cfg.DaemonReleaseBase, daemonReleaseVersions(cfg), time.Now)
 	}
 	if err := app.initInfStates(); err != nil {
 		panic(err)
@@ -2397,6 +2399,9 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 			}
 		}()
 		runID := phaseFrameRunID(f)
+		if a.ignoreEndedStart(machineID, ev.SessionID, runID) {
+			return
+		}
 		switch a.admitSessionStartedLocked(machineID, ev, runID) {
 		case startedKillThenACK:
 			a.killDaemonSession(machineID, ev.SessionID)
@@ -3393,7 +3398,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		if ev.RequestID != "" {
 			a.failPhaseStart(machineID, ev.RequestID, ev.Code)
 			a.notifyDeviceShellStart(machineID, ev.RequestID, "", orDefault(ev.Code, "start_failed"))
-			a.failInitialStarts(context.Background(), machineID, ev.RequestID, nil)
+			a.failInitialStarts(context.Background(), machineID, ev.RequestID, startDeliveryReason(ev.Code))
 			if sid, ok := plannedSessionIDOfStartRequest(ev.RequestID); ok && (ev.SessionID == "" || ev.SessionID == sid) {
 				ctx, cancel := context.WithTimeout(frameCtx, 10*time.Second)
 				err := a.fenceFailedMemberStart(ctx, machineID, sid)
@@ -3588,11 +3593,8 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 			})
 		}
 
-	case wire.TypeFileTreeResponse:
-		var ev wire.FileTreeResponse
-		if f.Decode(&ev) == nil {
-			a.onFileTreeResponse(machineID, ev)
-		}
+	case wire.TypeFileTreeResponse, wire.TypeFileTreeDelta:
+		a.onDaemonFileTree(machineID, f)
 
 	case wire.TypeFilePutResult:
 		var ev wire.FilePutResult
@@ -5699,19 +5701,9 @@ func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wir
 		}
 
 	case wire.TypeFileTreeRequest:
-		// 远程文件中转列树：owner+scope 守门后路由（沙箱在 daemon 侧）。
-		var cmd wire.FileTreeRequest
-		if f.Decode(&cmd) != nil {
-			return
-		}
-		policy, allowed := a.fileGuardPolicy(actor, cmd.MachineID, cmd.Root, "file.tree")
-		if !allowed {
-			return
-		}
-		cmd.WorkspacePolicy = policy
-		if routed, err := wire.NewFrame(wire.TypeFileTreeRequest, cmd); err == nil {
-			a.routeToDaemon(cmd.MachineID, routed)
-		}
+		a.onWebFileTreeRequest(actor, origin, f)
+	case wire.TypeFileTreeUnwatch:
+		a.onWebFileTreeUnwatch(actor, origin, f)
 
 	case wire.TypeFilePutInit:
 		var cmd wire.FilePutInit
@@ -6347,6 +6339,9 @@ func (a *App) killSessionAs(actor string, origin *wsConn, srcIP, ua string, cmd 
 		Kind: AuditSessionKill, MachineID: machineID, SessionID: cmd.SessionID, Actor: actor,
 		SourceIP: srcIP, UA: ua, Result: "ok", Detail: strings.TrimSpace(auditExtra),
 	})
+	if code, handled := a.closeStartingOfflineFor(actor, origin, cmd, machineID); handled {
+		return code
+	}
 	routed, err := wire.NewFrame(wire.TypeSessionKill, cmd)
 	if err != nil || !a.routeToDaemon(machineID, routed) {
 		a.emitKillResult(origin, actor, wire.SessionKillResult{RequestID: cmd.RequestID, SessionID: cmd.SessionID, Status: wire.SessionKillFailed, Code: "route_unavailable", Message: "关闭请求未能送达目标机器"})

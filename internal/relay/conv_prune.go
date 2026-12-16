@@ -41,10 +41,11 @@ func init() {
 			budget schedule.Budget
 		}{
 			{"conv.archive", time.Minute, a.convArchive, schedule.Budget{Reads: 64, Writes: 64, Tx: 64, RowsWritten: convPruneBatch + 64}},
+			{"conv.v1.convert", time.Minute, a.convertConvV1, schedule.Budget{Reads: 20 * 64, Writes: 20 * 2000, Tx: 20 * 64, RowsWritten: 20 * 4000}},
 			{"conv.prune", 10 * time.Minute, a.convPrune, schedule.Budget{Reads: 64 + 4*convReapPerRun, Writes: 64 + 4*convReapPerRun,
 				Tx: 64 + convPruneBatchesPerRun, RowsWritten: convPruneBatchesPerRun*convPruneBatch + 4*convReapPerRun}},
 		} {
-			if task.name == "conv.archive" && !a.cfg.SessionArchiveEnable {
+			if (task.name == "conv.archive" || task.name == "conv.v1.convert") && !a.cfg.SessionArchiveEnable {
 				continue
 			}
 			if _, err := s.Register(schedule.Spec{Name: task.name, Every: task.every, FixedInterval: true,
