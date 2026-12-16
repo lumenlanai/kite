@@ -2,6 +2,8 @@ package relay
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -15,11 +17,155 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
+	metricpb "github.com/prometheus/client_model/go"
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/lib/release"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
+
+func TestDaemonBelowMinVersionAdmission(t *testing.T) {
+	const machine, below, minimum, target, via = "m-min-version", "v0.49.0", "v0.50.0", "v0.51.0", "v0.50.5"
+	for _, scenario := range []string{"upgrade and backoff", "cannot self-update", "at minimum", "incomparable", "intermediate", "wait for manifest"} {
+		t.Run(scenario, func(t *testing.T) {
+			key, signingKey, err := ed25519.GenerateKey(rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest := release.Manifest{Version: target}
+			if scenario == "intermediate" {
+				manifest.DataVia = via
+			}
+			files := make(map[string][]byte)
+			for path, m := range map[string]release.Manifest{"/latest/download/manifest.json": manifest, "/download/" + via + "/manifest.json": {Version: via}} {
+				raw, err := m.MarshalCanonical()
+				if err != nil {
+					t.Fatal(err)
+				}
+				files[path], files[path+".sig"] = raw, release.SignBytes(signingKey, raw)
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if body, ok := files[r.URL.Path]; ok {
+					_, _ = w.Write(body)
+					return
+				}
+				http.NotFound(w, r)
+			}))
+			t.Cleanup(server.Close)
+			a := NewApp(&Config{DaemonMinVersion: minimum}, zap.NewNop())
+			a.daemonRelease = newDaemonReleaseCheck(key, server.URL, []string{latestDaemonRelease}, time.Now)
+			a.registry.PublishEnrollment(machine, "fixture")
+			if scenario != "wait for manifest" {
+				a.checkDaemonReleases(t.Context())
+			}
+			url, token := daemonWSEndpoint(t, a, machine)
+			dial := func(version string, caps ...string) (*websocket.Conn, *daemonFrameLog) {
+				t.Helper()
+				conn, _, err := websocket.DefaultDialer.Dial(url, http.Header{"Authorization": []string{"Bearer " + token}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = conn.Close() })
+				frames := startDaemonFrameLog(conn)
+				writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHello, wire.Hello{MachineID: machine, Version: version, Caps: caps}))
+				return conn, frames
+			}
+			assertClosed := func(frames *daemonFrameLog) {
+				t.Helper()
+				waitFor(t, func() bool {
+					frames.mu.Lock()
+					defer frames.mu.Unlock()
+					if frames.err == nil {
+						return false
+					}
+					if !websocket.IsCloseError(frames.err, 4409) || len(frames.frames) != 0 {
+						t.Fatalf("restricted connection closed with frames=%v error=%v", frames.frames, frames.err)
+					}
+					return true
+				}, "restricted connection did not close")
+			}
+			assertSilent := func(frames *daemonFrameLog) {
+				t.Helper()
+				time.Sleep(30 * time.Millisecond)
+				frames.mu.Lock()
+				defer frames.mu.Unlock()
+				if len(frames.frames) != 0 || frames.err != nil {
+					t.Fatalf("restricted connection sent frames=%v, err=%v", frames.frames, frames.err)
+				}
+			}
+			heartbeat := func(c *websocket.Conn) { writeDaemonFrame(t, c, mustFrame(t, wire.TypeHeartbeat, wire.Heartbeat{})) }
+			assertUpgrade := func(frames *daemonFrameLog, want string) {
+				t.Helper()
+				frame := frames.wait(t, func(wire.Frame) bool { return true }, time.Second)
+				var upgrade wire.DaemonUpgrade
+				if frame.Type != wire.TypeDaemonUpgrade || frame.Decode(&upgrade) != nil || !upgrade.Force || upgrade.TargetVersion != want {
+					t.Fatalf("expected forced upgrade to %s, got %+v", want, frame)
+				}
+				if a.routeToDaemon(machine, wire.Frame{Type: wire.TypeHeartbeat}) {
+					t.Fatal("restricted daemon admitted into hub")
+				}
+			}
+			switch scenario {
+			case "at minimum", "incomparable":
+				version := minimum
+				if scenario == "incomparable" {
+					version = "dev"
+				}
+				_, frames := dial(version, wire.CapAutoUpdate)
+				if first := frames.wait(t, func(wire.Frame) bool { return true }, time.Second); first.Type != wire.TypeHelloAck || !a.hub.DaemonOnline(machine) {
+					t.Fatalf("normal admission: %+v", first)
+				}
+			case "cannot self-update":
+				counter := func(memo string) float64 {
+					var metric metricpb.Metric
+					_ = a.metrics.belowMinRejections.WithLabelValues("cannot_self_update", memo).Write(&metric)
+					return metric.GetCounter().GetValue()
+				}
+				hit, miss := counter("hit"), counter("miss")
+				for range 2 {
+					_, frames := dial(below)
+					assertClosed(frames)
+				}
+				m, _ := a.registry.Get(machine)
+				a.populateMachineUpdateView(&m, time.Now())
+				want := wire.UpdateWaitReason{Code: "below_min_version", Cause: "cannot_self_update", Version: below, MinVersion: minimum, Target: target}
+				if m.Online || !slices.Equal(m.UpdateWaitingFor, []wire.UpdateWaitReason{want}) || counter("hit")-hit != 1 || counter("miss")-miss != 1 {
+					t.Fatalf("restricted view or memo mismatch: %+v online=%t", m.UpdateWaitingFor, m.Online)
+				}
+			case "intermediate":
+				if a.releaseHooks().RolloutOpen() {
+					t.Fatal("fixture requires a closed rollout")
+				}
+				for _, step := range [][2]string{{below, via}, {via, target}} {
+					conn, frames := dial(step[0], wire.CapAutoUpdate)
+					heartbeat(conn)
+					assertUpgrade(frames, step[1])
+					_ = conn.Close()
+				}
+			case "wait for manifest":
+				conn, frames := dial(below, wire.CapAutoUpdate)
+				heartbeat(conn)
+				assertSilent(frames)
+				a.checkDaemonReleases(t.Context())
+				assertUpgrade(frames, target)
+			case "upgrade and backoff":
+				conn, frames := dial(below, wire.CapAutoUpdate)
+				assertSilent(frames)
+				heartbeat(conn)
+				assertUpgrade(frames, target)
+				writeDaemonFrame(t, conn, mustFrame(t, wire.TypeDaemonUpgradeStatus, wire.DaemonUpgradeStatus{TargetVersion: target, Event: "failed"}))
+				assertClosed(frames)
+				_, frames = dial(below, wire.CapAutoUpdate)
+				assertClosed(frames)
+				m, _ := a.registry.Get(machine)
+				if len(m.UpdateWaitingFor) != 1 || m.UpdateWaitingFor[0].Cause != "update_failed" {
+					t.Fatalf("failure was not retained: %+v", m.UpdateWaitingFor)
+				}
+			}
+		})
+	}
+}
 
 // C16-a：忙、闲、等回答三类同一次调度都收到 shutdown:true；preparing 报 started 后补收一帧；收到帧时记录已是 planned；截至点下发 force:true。
 func TestUpgradeShutdownClosesAllSessionsAtOnce(t *testing.T) {

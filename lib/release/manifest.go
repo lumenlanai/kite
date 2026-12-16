@@ -110,6 +110,11 @@ func ParseManifest(raw []byte) (*Manifest, error) {
 	if m.Version == "" {
 		return nil, errors.New("release: 清单缺 version 字段")
 	}
+	if m.DataVia != "" {
+		if cmp, err := Compare(m.DataVia, m.Version); err != nil || cmp >= 0 {
+			return nil, fmt.Errorf("release: dataVia %q must be a valid version below %q", m.DataVia, m.Version)
+		}
+	}
 	return &m, nil
 }
 

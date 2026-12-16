@@ -193,6 +193,7 @@ type Config struct {
 	// 比对它落后即下发 daemon.upgrade。
 	DaemonVersion       string
 	DaemonManualVersion string
+	DaemonMinVersion    string
 
 	// DaemonAutoupdate 是 fleet 自更新总开关（KITE_RELAY_DAEMON_AUTOUPDATE）。
 	// **默认关**（红线：签名链路全绿前默认关、仅自控内测机手动开）。开后 relay 才会在
@@ -603,6 +604,7 @@ func LoadConfig(edition ext.Edition) (*Config, error) {
 		DaemonReleaseBase:          strings.TrimRight(env("KITE_RELAY_DAEMON_RELEASE_BASE", ""), "/"),
 		DaemonVersion:              strings.TrimSpace(env("KITE_RELAY_DAEMON_VERSION", "")),
 		DaemonManualVersion:        strings.TrimSpace(env("KITE_RELAY_DAEMON_MANUAL_VERSION", "")),
+		DaemonMinVersion:           strings.TrimSpace(env("KITE_RELAY_DAEMON_MIN_VERSION", "")),
 		DaemonAutoupdate:           envBool("KITE_RELAY_DAEMON_AUTOUPDATE", false),
 		UpdateDelta:                envBool("KITE_RELAY_UPDATE_DELTA", true),
 		AgentStore:                 envBool("KITE_RELAY_AGENT_STORE", true),
@@ -849,6 +851,19 @@ func LoadConfig(edition ext.Edition) (*Config, error) {
 	}
 	if err := loadBundledSettings(cfg); err != nil {
 		return nil, err
+	}
+	if cfg.DaemonMinVersion == "" && cfg.DaemonVersion != "" {
+		return nil, fmt.Errorf("KITE_RELAY_DAEMON_MIN_VERSION is required with KITE_RELAY_DAEMON_VERSION")
+	}
+	if minimum := cfg.DaemonMinVersion; minimum != "" {
+		if _, err := release.Compare(minimum, minimum); err != nil {
+			return nil, fmt.Errorf("KITE_RELAY_DAEMON_MIN_VERSION: %w", err)
+		}
+		if cfg.DaemonVersion != "" {
+			if cmp, err := release.Compare(minimum, cfg.DaemonVersion); err != nil || cmp > 0 {
+				return nil, fmt.Errorf("KITE_RELAY_DAEMON_MIN_VERSION must be no higher than KITE_RELAY_DAEMON_VERSION")
+			}
+		}
 	}
 	if v := cfg.DaemonManualVersion; v != "" {
 		if _, err := release.Compare(v, v); err != nil || release.Baseline(v) != v {

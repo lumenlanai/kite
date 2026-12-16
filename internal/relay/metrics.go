@@ -41,6 +41,8 @@ type metrics struct {
 	// counter：事件累加（挂现有 warn / deny 点）。
 	restartAuditRecoveryFailures prometheus.Counter
 	restartReceiptRejected       *prometheus.CounterVec
+	belowMinRejections           *prometheus.CounterVec
+	restrictedFramesDropped      prometheus.Counter
 	restartExitUnconfirmed       prometheus.Counter
 	eventPersistFailures         prometheus.Counter
 	crossTenantDenied            prometheus.Counter
@@ -100,6 +102,8 @@ func newMetrics() *metrics {
 		reconcileRevived:             prometheus.NewCounter(prometheus.CounterOpts{Name: "kite_relay_reconcile_revived_total", Help: "Absent sessions recovered from a same-machine live report."}),
 		reconcileOrphanKilled:        prometheus.NewCounter(prometheus.CounterOpts{Name: "kite_relay_reconcile_orphan_killed_total", Help: "Orphan kill commands issued during daemon reconciliation."}),
 		restartReceiptRejected:       prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kite_relay_restart_receipt_rejected_total", Help: "次数为 relay 拒收决定次数，可能因重投重复。No account or machine labels."}, []string{"reason"}),
+		belowMinRejections:           prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kite_relay_below_min_rejections_total", Help: "Restricted daemon admissions by cause and memo outcome."}, []string{"cause", "memo"}),
+		restrictedFramesDropped:      prometheus.NewCounter(prometheus.CounterOpts{Name: "kite_relay_restricted_frames_dropped_total", Help: "Frames discarded on restricted daemon connections."}),
 		restartExitUnconfirmed:       prometheus.NewCounter(prometheus.CounterOpts{Name: "kite_relay_restart_exit_unconfirmed_total", Help: "Prior-generation restart synthetically ended after complete covered proof excluded pending receipts and active attempts; published after reconciliation, no account or machine labels."}),
 		restartAuditRecoveryFailures: prometheus.NewCounter(prometheus.CounterOpts{Name: "kite_relay_restart_audit_recovery_failures_total", Help: "Restart receipt audit startup scan failures; no account or machine labels."}),
 		daemonTelemetryFailures:      prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "kite_relay_daemon_native_telemetry_failures", Help: "Daemon process native telemetry drops reported through heartbeat."}, []string{"machine"}),
@@ -200,6 +204,7 @@ func newMetrics() *metrics {
 	m.reg.MustRegister(m.actionTelemetryFailures, m.actionUsageDropped)
 	m.reg.MustRegister(m.daemonTelemetryFailures)
 	m.reg.MustRegister(m.fleetFrames, m.fleetFrameBytes)
+	m.reg.MustRegister(m.belowMinRejections, m.restrictedFramesDropped)
 	reg.MustRegister(m.reconcileAfterHelloSkipped, m.reconcileDeferred, m.reconcileRunConflict, m.reconcileRevived, m.reconcileOrphanKilled, m.restartReceiptRejected, m.restartExitUnconfirmed, m.restartAuditRecoveryFailures, m.eventPersistFailures, m.crossTenantDenied, m.daemonReconnects, m.daemonHeartbeatFailures,
 		m.terminalInboxEvents, m.terminalInboxApplyFails, m.turnDoneDuplicates, m.terminalInboxDead, m.terminalInboxPending,
 		m.terminalInboxStale, m.terminalInboxStored, m.terminalInboxBarrierBusyTimeouts, m.terminalInboxBarrierWaits, m.terminalInboxBarrierHandoffs,

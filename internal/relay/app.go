@@ -285,6 +285,7 @@ type App struct {
 	releaseAccess                ext.ReleaseAccess
 	webReleaseGate               releaseGate
 	daemonRelease                *daemonReleaseCheck
+	restrictedDaemons            restrictedDaemons
 	draftActivity                draftActivity
 	agentEvents                  AgentEventLog       // 可等待事件日志（ F15）
 	toolNotices                  toolNoticeQueue     // 成员工具状态提醒在后台按序写出
@@ -1513,8 +1514,11 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 	app.startRestartReceiptAuditRecovery()
 	app.registry.onRemoved = app.forgetMachinePurposes
 	if daemonReleaseKey != nil {
-		app.daemonRelease = newDaemonReleaseCheck(daemonReleaseKey, cfg.DaemonReleaseBase,
-			[]string{cfg.DaemonVersion, cfg.DaemonManualVersion}, time.Now)
+		versions := []string{cfg.DaemonVersion, cfg.DaemonManualVersion}
+		if cfg.DaemonMinVersion != "" {
+			versions = append(versions, latestDaemonRelease)
+		}
+		app.daemonRelease = newDaemonReleaseCheck(daemonReleaseKey, cfg.DaemonReleaseBase, versions, time.Now)
 	}
 	if err := app.initInfStates(); err != nil {
 		panic(err)

@@ -2990,6 +2990,11 @@ func formatMachines(machines []wire.RemoteMachineInfo) string {
 			}
 		}
 		b.WriteString("\n")
+		for _, reason := range m.UpdateWaitingFor {
+			if reason.Code == "below_min_version" {
+				fmt.Fprintf(&b, "  更新：below_min_version（%s，%s → %s；最低 %s）\n", reason.Cause, reason.Version, reason.Target, reason.MinVersion)
+			}
+		}
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

@@ -301,6 +301,10 @@ func (a *App) populateMachineUpdateView(m *Machine, now time.Time, admit ...func
 	if !a.releaseHooks().RolloutOpen() {
 		m.UpdateWaitingSince = nil
 	}
+	if m.BelowMin != nil {
+		noted, recorded = []wire.UpdateWaitReason{*m.BelowMin}, true
+		return
+	}
 	target := a.manualTargetFor(m.ID)
 	if target == "" {
 		return
@@ -588,7 +592,7 @@ func (a *App) storeMachineUpdateSnapshot(machineID string, m Machine) bool {
 	a.registry.mu.Lock()
 	defer a.registry.mu.Unlock()
 	current, ok := a.registry.machines[machineID]
-	if !ok {
+	if !ok || current.BelowMin != m.BelowMin {
 		return false
 	}
 	changed := !slices.Equal(current.UpdateWaitingFor, m.UpdateWaitingFor) || current.UpgradeWaitingSessions != m.UpgradeWaitingSessions || current.UpdateState != m.UpdateState || current.UpdateUnavailable != m.UpdateUnavailable ||

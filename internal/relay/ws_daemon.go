@@ -297,10 +297,30 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 		}
 	}
 	mt = current
+	decision := a.belowMinDecision(machineID, hello)
+	restricted, priorRestricted := a.replaceRestrictedDaemon(machineID, conn, decision.restricted)
+	if decision.restricted {
+		a.identityMu.Unlock()
+		if priorRestricted != nil {
+			priorRestricted.close()
+		}
+		a.serveRestrictedDaemon(machineID, restricted, hello, decision)
+		return
+	}
 	a.noteAgentInstallReport(machineID, reported)
 	conn.botRunCap = wire.HasCap(hello.Caps, wire.CapBotRunV1)
 	offlineSince, prev, wasOffline := a.publishDaemonAdmissionLocked(machineID, conn, hello.Hostname, hello.Workspace, reported, mt.Scope)
+	a.registry.ClearBelowMin(machineID)
+	if decision.cause == "version_incomparable" {
+		a.registry.SetBelowMin(machineID, &wire.UpdateWaitReason{Code: decision.cause, Version: hello.Version, MinVersion: a.cfg.DaemonMinVersion})
+	}
 	a.identityMu.Unlock()
+	if priorRestricted != nil {
+		priorRestricted.close()
+	}
+	if decision.cause == "version_incomparable" {
+		a.log.Warn("daemon version is incomparable", zap.String("machine", machineID), zap.String("version", hello.Version))
+	}
 	if a.afterDaemonAdmissionPublished != nil {
 		a.afterDaemonAdmissionPublished(machineID)
 	}

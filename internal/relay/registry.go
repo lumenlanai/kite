@@ -253,6 +253,7 @@ type Machine struct {
 	UpdateNotifiedAt     time.Time               `json:"updateNotifiedAt,omitzero"`
 	UpdateFailures       int                     `json:"updateFailures,omitempty"`
 	UpdateWaitingFor     []wire.UpdateWaitReason `json:"updateWaitingFor,omitempty"`
+	BelowMin             *wire.UpdateWaitReason  `json:"-"`
 	LastUpdateDownload   *wire.UpdateDownload    `json:"-"`
 	DeviceKind           string                  `json:"deviceKind"`
 	ServerID             string                  `json:"serverId,omitempty"`
@@ -709,6 +710,30 @@ func (r *Registry) SetLastUpdateDownload(id string, d *wire.UpdateDownload) {
 			m.LastUpdateDownload = &v
 		}
 	}
+}
+
+func (r *Registry) SetBelowMin(id string, reason *wire.UpdateWaitReason) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m := r.machines[id]
+	if m == nil || m.Retired || m.BelowMin == nil && reason == nil {
+		return false
+	}
+	if reason == nil {
+		m.BelowMin, m.UpdateWaitingFor = nil, nil
+		return true
+	}
+	if m.BelowMin != nil && *m.BelowMin == *reason {
+		return false
+	}
+	value := *reason
+	m.BelowMin = &value
+	m.UpdateWaitingFor = []wire.UpdateWaitReason{value}
+	return true
+}
+
+func (r *Registry) ClearBelowMin(id string) {
+	r.SetBelowMin(id, nil)
 }
 
 // SetMachineOS 记某机操作系统（daemon hello.OS=runtime.GOOS）。仿 SetDaemonVersion
