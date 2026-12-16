@@ -348,6 +348,34 @@ function parseModelLabels(raw: unknown): Pick<ModelOption, 'modelLabels'> {
   return Object.keys(out).length ? { modelLabels: out } : {}
 }
 
+function parseModelFamilies(raw: unknown): ModelFamilyGroup[] {
+  if (!Array.isArray(raw)) return []
+  const out: ModelFamilyGroup[] = []
+  for (const f of raw) {
+    if (!f || typeof f !== 'object') continue
+    const family = (f as { family?: unknown }).family
+    const models = [...new Set(strings((f as { models?: unknown }).models))]
+    if (typeof family === 'string' && family !== '' && models.length) out.push({ family, models })
+  }
+  return out
+}
+
+/** 把服务端给的 modelGroups 收成确定的形状：丢掉没有厂商名或没有模型的组，组内去空去重；整张表为空就当没有（界面回到平铺）。 */
+function parseModelGroups(raw: unknown): Pick<ModelOption, 'modelGroups'> {
+  if (!Array.isArray(raw)) return {}
+  const groups: ModelGroup[] = []
+  for (const g of raw) {
+    if (!g || typeof g !== 'object') continue
+    const provider = (g as { provider?: unknown }).provider
+    const models = [...new Set(strings((g as { models?: unknown }).models))]
+    if (typeof provider === 'string' && provider !== '' && models.length) {
+      const families = parseModelFamilies((g as { families?: unknown }).families)
+      groups.push(families.length ? { provider, models, families } : { provider, models })
+    }
+  }
+  return groups.length ? { modelGroups: groups } : {}
+}
+
 /** 把服务端给的 modelEfforts 收成确定的形状：模型名 → 去空去重的档位；不是数组的项丢掉，整张表为空就当没有。 */
 export function parseModelEfforts(raw: unknown): Record<string, string[]> | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
