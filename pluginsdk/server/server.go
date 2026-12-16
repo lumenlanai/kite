@@ -86,6 +86,29 @@ type request struct {
 	Params  json.RawMessage `json:"params"`
 }
 
+// codeBusy tells the host the call was refused before it ran because the
+// concurrency limit was reached, so it is safe to retry.
+const codeBusy = -32001
+
+// failure reports a handler error as a tool result the host records as a known
+// failure. An error with a Code() string method chooses the result code, for
+// example mcp_input_invalid or not_found; any other error is reported as
+// ops_upstream_rejected. The error text is not sent, so it cannot leak
+// credentials.
+func failure(err error) Result {
+	code := "ops_upstream_rejected"
+	var coded interface{ Code() string }
+	if errors.As(err, &coded) && coded.Code() != "" {
+		code = coded.Code()
+	}
+	text, _ := json.Marshal(map[string]string{"type": "text", "text": "Tool execution failed: " + code})
+	return Result{
+		Content:           []json.RawMessage{text},
+		StructuredContent: map[string]string{"code": code},
+		IsError:           true,
+	}
+}
+
 type rpcError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
@@ -170,7 +193,7 @@ func (s *Server) handleRequest(ctx context.Context, req request) []byte {
 		}
 		result, err := handler(ctx, call)
 		if err != nil {
-			return reply(req.ID, nil, &rpcError{-32603, "Tool execution failed"})
+			result = failure(err)
 		}
 		if result.Content == nil {
 			result.Content = []json.RawMessage{}
@@ -222,7 +245,7 @@ func (s *Server) ServeStdio(ctx context.Context, input io.Reader, output io.Writ
 				write(s.Handle(ctx, message))
 			})
 		default:
-			write(reply(req.ID, nil, &rpcError{-32603, "Plugin server is busy"}))
+			write(reply(req.ID, nil, &rpcError{codeBusy, "Plugin server is busy"}))
 		}
 		clear(req.Params)
 		clear(line)

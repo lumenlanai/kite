@@ -10,15 +10,15 @@ import (
 	"errors"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/lumenlanai/kite/kit/secretguard"
 	"github.com/lumenlanai/kite/kit/secretmem"
@@ -95,9 +95,13 @@ type Host struct {
 	mu          sync.Mutex
 	slots       map[Key]*slot
 	retiring    map[Key]*process
+	closed      bool
 	newPool     func(int) (*secretmem.Pool, error)
 	processArgs []string
 }
+
+// closeTimeout bounds how long Close waits for plugin processes to exit.
+const closeTimeout = 5 * time.Second
 
 type slot struct {
 	spec        Spec
@@ -166,7 +170,13 @@ func (h *Host) Call(ctx context.Context, key Key, spec Spec, req Request) (json.
 	}
 	result, dispatched, err := p.exchange(ctx, h.options.Clock, req.Timeout, "tools/call", params)
 	if err != nil {
-		if dispatched && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+		var rejection *rpcError
+		if errors.As(err, &rejection) {
+			return nil, rejection.callError()
+		}
+		// Only the call's own deadline counts as a crash. A caller that gives up
+		// leaves the process running; its late response is dropped by id.
+		if dispatched && errors.Is(err, errCallTimeout) {
 			h.end(key, p, true)
 		}
 		return nil, unavailable(time.Second, dispatched, p.stderr.excerpt())
@@ -174,19 +184,56 @@ func (h *Host) Call(ctx context.Context, key Key, spec Spec, req Request) (json.
 	return result, nil
 }
 
+// errCallTimeout is returned when the request's own timer expires. It is kept
+// apart from context errors so caller cancellation is never counted as a crash.
+var errCallTimeout = errors.New("plugin call timed out")
+
+// rpcServerBusy is the JSON-RPC code the plugin SDK returns when it refuses a
+// call before running it because its concurrency limit is reached.
+const rpcServerBusy = -32001
+
+// rpcError is a JSON-RPC error answer: the plugin declined the request itself.
+type rpcError struct {
+	Code int `json:"code"`
+}
+
+func (e *rpcError) Error() string { return "plugin declined the request" }
+
+// callError maps a refusal to a known failure that did not run the tool.
+func (e *rpcError) callError() *CallError {
+	switch e.Code {
+	case rpcServerBusy:
+		return unavailable(time.Second, false, "")
+	case -32602:
+		return &CallError{Code: "mcp_input_invalid"}
+	default:
+		return &CallError{Code: "ops_upstream_rejected"}
+	}
+}
+
 func (h *Host) reserve(ctx context.Context, key Key, spec Spec) (*process, func(), error) {
-	p, err := h.ready(ctx, key, spec)
-	if err != nil {
-		return nil, nil, err
-	}
-	h.mu.Lock()
-	s := h.slots[key]
-	if s == nil || s.current != p {
+	var p *process
+	for {
+		var err error
+		p, err = h.ready(ctx, key, spec)
+		if err != nil {
+			return nil, nil, err
+		}
+		h.mu.Lock()
+		s := h.slots[key]
+		if s != nil && s.current == p {
+			p.calls++
+			h.mu.Unlock()
+			break
+		}
+		// The process ended between ready and here, typically on its idle
+		// deadline. While the slot still serves this spec, start over.
+		retry := s != nil && s.spec == spec
 		h.mu.Unlock()
-		return nil, nil, unavailable(time.Second, false, "")
+		if !retry {
+			return nil, nil, unavailable(time.Second, false, "")
+		}
 	}
-	p.calls++
-	h.mu.Unlock()
 	release := func() {
 		h.mu.Lock()
 		p.calls--
@@ -208,13 +255,44 @@ func (h *Host) Stop(key Key) {
 	for k, s := range h.slots {
 		if k.InstallID == key.InstallID && (key.Version == "" || key.Version == k.Version) &&
 			(key.Server == "" || key.Server == k.Server) {
-			close(s.stopped)
-			if s.current != nil {
-				h.retiring[k] = s.current
-				s.current.stop()
-			}
+			h.retireSlotLocked(k, s)
 			delete(h.slots, k)
 		}
+	}
+}
+
+// Close stops every server, refuses new calls and waits, at most closeTimeout,
+// for all plugin processes to exit.
+func (h *Host) Close() error {
+	h.mu.Lock()
+	h.closed = true
+	for k, s := range h.slots {
+		h.retireSlotLocked(k, s)
+		delete(h.slots, k)
+	}
+	exits := make([]<-chan struct{}, 0, len(h.retiring))
+	for _, p := range h.retiring {
+		exits = append(exits, p.exited)
+	}
+	h.mu.Unlock()
+	timer := h.options.Clock.NewTimer(closeTimeout)
+	defer timer.Stop()
+	for _, exited := range exits {
+		select {
+		case <-exited:
+		case <-timer.C():
+			return errors.New("plugin processes did not exit in time")
+		}
+	}
+	return nil
+}
+
+func (h *Host) retireSlotLocked(k Key, s *slot) {
+	close(s.stopped)
+	if s.current != nil {
+		h.retiring[k] = s.current
+		s.current.stop()
+		s.current = nil
 	}
 }
 
@@ -228,8 +306,17 @@ func (h *Host) ready(ctx context.Context, key Key, spec Spec) (*process, error) 
 			return nil, err
 		}
 		h.mu.Lock()
+		if h.closed {
+			h.mu.Unlock()
+			return nil, unavailable(time.Second, false, "")
+		}
 		if s == nil {
 			s = h.slots[key]
+			if s != nil && s.spec != spec {
+				// A new spec for the same key replaces the old server.
+				h.retireSlotLocked(key, s)
+				s = nil
+			}
 			if s == nil {
 				s = &slot{spec: spec, stopped: make(chan struct{})}
 				h.slots[key] = s
@@ -356,7 +443,9 @@ func (h *Host) monitor(ctx context.Context, key Key, p *process) {
 		h.mu.Unlock()
 		if !now.Before(nextPing) {
 			_, _, err := p.exchange(ctx, h.options.Clock, h.options.PingTimeout, "ping", nil)
-			if err != nil {
+			// Any JSON-RPC answer, even an error, shows the process is alive.
+			var rejection *rpcError
+			if err != nil && !errors.As(err, &rejection) {
 				missed++
 				if missed == 2 {
 					h.end(key, p, true)
@@ -494,14 +583,7 @@ func (p *process) start(ctx context.Context, spec Spec, args []string) error {
 		return errors.New("invalid local plugin data directory")
 	}
 
-	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		cmd = exec.CommandContext(ctx, executable, args...)
-	} else {
-		// Apply both core limits before exec so the plugin and its children inherit zero.
-		shellArgs := []string{"-c", `ulimit -S -c 0 && ulimit -H -c 0 && exec "$@"`, "addon", executable}
-		cmd = exec.CommandContext(ctx, "/bin/sh", append(shellArgs, args...)...)
-	}
+	cmd := pluginCommand(ctx, executable, args)
 	home, _ := os.UserHomeDir()
 	cmd.Dir = root
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "PLUGIN_ROOT=" + root, "PLUGIN_DATA=" + data}
@@ -540,8 +622,9 @@ func (p *process) start(ctx context.Context, spec Spec, args []string) error {
 			}
 			clear(scan.Bytes())
 		}
-		// A plugin that closes stdout and keeps running is unusable.
-		_ = cmd.Process.Kill()
+		// A plugin that closes stdout and keeps running is unusable. Kill
+		// before Wait so the process group id cannot have been reused.
+		_ = killProcess(cmd)
 		_ = cmd.Wait()
 		stopClose()
 		p.stderr.finish()
@@ -611,7 +694,7 @@ func (p *process) transmit(ctx context.Context, clock Clock, timeout time.Durati
 		return nil, false, ctx.Err()
 	case <-timer.C():
 		clear(data)
-		return nil, false, context.DeadlineExceeded
+		return nil, false, errCallTimeout
 	case <-p.done:
 		clear(data)
 		return nil, false, io.ErrClosedPipe
@@ -627,7 +710,14 @@ func (p *process) transmit(ctx context.Context, clock Clock, timeout time.Durati
 				return nil, true, err
 			}
 		case r := <-response:
-			if len(r.Error) != 0 || len(r.Result) == 0 {
+			if len(r.Error) != 0 {
+				var rejection rpcError
+				if json.Unmarshal(r.Error, &rejection) != nil {
+					return nil, true, errors.New("invalid plugin RPC response")
+				}
+				return nil, true, &rejection
+			}
+			if len(r.Result) == 0 {
 				return nil, true, errors.New("invalid plugin RPC response")
 			}
 			return r.Result, true, nil
@@ -638,7 +728,7 @@ func (p *process) transmit(ctx context.Context, clock Clock, timeout time.Durati
 		case <-ctx.Done():
 			return nil, true, ctx.Err()
 		case <-timer.C():
-			return nil, true, context.DeadlineExceeded
+			return nil, true, errCallTimeout
 		}
 	}
 }
@@ -675,14 +765,38 @@ func (d *diagnostics) Write(data []byte) (int, error) {
 	return n, nil
 }
 
+// maxCredentialPool caps the locked memory one plugin process may take for
+// masking its credentials.
+const maxCredentialPool = 64 << 10
+
 func (d *diagnostics) protect(meta json.RawMessage, newPool func(int) (*secretmem.Pool, error)) error {
+	// Keep credential values as raw JSON so no immutable string copy is made;
+	// every byte slice holding a value is cleared before returning.
 	var fields struct {
-		Credentials map[string]string `json:"com.lumenlan.kite/credentials"`
+		Credentials map[string]json.RawMessage `json:"com.lumenlan.kite/credentials"`
 	}
+	values := make([][]byte, 0, 4)
+	defer func() {
+		for _, raw := range fields.Credentials {
+			clear(raw)
+		}
+		for _, value := range values {
+			clear(value)
+		}
+	}()
 	if len(meta) > 0 && json.Unmarshal(meta, &fields) != nil {
 		return errors.New("invalid plugin metadata")
 	}
-	if len(fields.Credentials) == 0 {
+	for _, raw := range fields.Credentials {
+		value, ok := jsonString(raw)
+		if !ok {
+			return errors.New("invalid plugin metadata")
+		}
+		if len(value) > 0 {
+			values = append(values, value)
+		}
+	}
+	if len(values) == 0 {
 		return nil
 	}
 	d.mu.Lock()
@@ -691,7 +805,7 @@ func (d *diagnostics) protect(meta json.RawMessage, newPool func(int) (*secretme
 		return nil
 	}
 	if d.guard == nil {
-		pool, err := newPool(1 << 20)
+		pool, err := newPool(credentialPoolSize(values))
 		if err != nil {
 			d.suppressLocked()
 			return nil
@@ -711,24 +825,115 @@ func (d *diagnostics) protect(meta json.RawMessage, newPool func(int) (*secretme
 		}
 		d.registered = make(map[[sha256.Size]byte]struct{})
 	}
-	for _, value := range fields.Credentials {
-		if value == "" {
+	for _, value := range values {
+		sum := sha256.Sum256(value)
+		if _, known := d.registered[sum]; known {
 			continue
 		}
-		raw := []byte(value)
-		sum := sha256.Sum256(raw)
-		if _, known := d.registered[sum]; !known {
-			_, err := d.guard.Add("addon", strconv.Itoa(len(d.registered)), raw)
-			if err != nil {
-				clear(raw)
-				d.suppressLocked()
-				return nil
-			}
-			d.registered[sum] = struct{}{}
+		if _, err := d.guard.Add("addon", strconv.Itoa(len(d.registered)), value); err != nil {
+			// The pool cannot hold this value: hide all stderr instead.
+			d.suppressLocked()
+			return nil
 		}
-		clear(raw)
+		d.registered[sum] = struct{}{}
 	}
 	return nil
+}
+
+// credentialPoolSize sizes the guard's locked pool from the first credentials
+// seen, with room for the same amount again when they rotate.
+func credentialPoolSize(values [][]byte) int {
+	size := secretguard.KeyPoolBytes()
+	for _, value := range values {
+		size += secretguard.EntryPoolBytes(len(value), 0)
+	}
+	return min(2*size, maxCredentialPool)
+}
+
+// jsonString decodes a JSON string literal into a new byte slice; null is an
+// empty value. The input was already validated by encoding/json.
+func jsonString(raw []byte) ([]byte, bool) {
+	if string(raw) == "null" {
+		return nil, true
+	}
+	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+		return nil, false
+	}
+	body := raw[1 : len(raw)-1]
+	// Unescaping never grows the text, so out is never reallocated and no
+	// partial copy is left behind.
+	out := make([]byte, 0, len(body))
+	for i := 0; i < len(body); i++ {
+		c := body[i]
+		if c != '\\' {
+			out = append(out, c)
+			continue
+		}
+		i++
+		if i == len(body) {
+			clear(out)
+			return nil, false
+		}
+		switch body[i] {
+		case '"', '\\', '/':
+			out = append(out, body[i])
+		case 'b':
+			out = append(out, '\b')
+		case 'f':
+			out = append(out, '\f')
+		case 'n':
+			out = append(out, '\n')
+		case 'r':
+			out = append(out, '\r')
+		case 't':
+			out = append(out, '\t')
+		case 'u':
+			r, ok := hexRune(body[i+1:])
+			if !ok {
+				clear(out)
+				return nil, false
+			}
+			i += 4
+			if utf16.IsSurrogate(r) {
+				if len(body) > i+2 && body[i+1] == '\\' && body[i+2] == 'u' {
+					if low, ok := hexRune(body[i+3:]); ok && utf16.DecodeRune(r, low) != utf8.RuneError {
+						r = utf16.DecodeRune(r, low)
+						i += 6
+					} else {
+						r = utf8.RuneError
+					}
+				} else {
+					r = utf8.RuneError
+				}
+			}
+			out = utf8.AppendRune(out, r)
+		default:
+			clear(out)
+			return nil, false
+		}
+	}
+	return out, true
+}
+
+func hexRune(text []byte) (rune, bool) {
+	if len(text) < 4 {
+		return 0, false
+	}
+	var r rune
+	for _, c := range text[:4] {
+		switch {
+		case '0' <= c && c <= '9':
+			c -= '0'
+		case 'a' <= c && c <= 'f':
+			c = c - 'a' + 10
+		case 'A' <= c && c <= 'F':
+			c = c - 'A' + 10
+		default:
+			return 0, false
+		}
+		r = r<<4 | rune(c)
+	}
+	return r, true
 }
 
 func (d *diagnostics) suppressLocked() {

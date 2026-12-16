@@ -36,8 +36,15 @@ func TestHostProbeTimeoutCircuit(t *testing.T) {
 			case "initialize":
 				_ = out.Encode(frame{JSONRPC: "2.0", ID: f.ID, Result: json.RawMessage(`{"protocolVersion":"2025-06-18","capabilities":{}}`)})
 			case "tools/call":
-				_, _ = os.Stderr.WriteString("fixture stderr: " + value + "\n")
-				_ = out.Encode(frame{JSONRPC: "2.0", ID: f.ID, Result: json.RawMessage(`{"content":[]}`)})
+				switch params, _ := f.Params.(map[string]any); params["name"] {
+				case "hang":
+					_, _ = os.Stderr.WriteString("fixture hang\n")
+				case "reject":
+					_ = out.Encode(frame{JSONRPC: "2.0", ID: f.ID, Error: json.RawMessage(`{"code":-32602,"message":"Unknown tool"}`)})
+				default:
+					_, _ = os.Stderr.WriteString("fixture stderr: " + value + "\n")
+					_ = out.Encode(frame{JSONRPC: "2.0", ID: f.ID, Result: json.RawMessage(`{"content":[]}`)})
+				}
 			}
 		}
 		os.Exit(0)
@@ -159,6 +166,67 @@ func TestHostProbeTimeoutCircuit(t *testing.T) {
 			return false
 		}
 	})
+
+	// Callers giving up on dispatched calls are not crashes.
+	held := key
+	held.Version = "1.0.2"
+	if _, err := h.Call(ctx, held, spec, req); err != nil {
+		t.Fatal(err)
+	}
+	p = current(held)
+	for i := 1; i <= 3; i++ {
+		call, giveUp := context.WithCancel(ctx)
+		done := make(chan error, 1)
+		go func() {
+			_, err := h.Call(call, held, spec, Request{Tool: "hang"})
+			done <- err
+		}()
+		wait("hanging call reaching the plugin", func() bool {
+			return strings.Count(p.stderr.excerpt(), "fixture hang") == i
+		})
+		giveUp()
+		if err := <-done; err == nil {
+			t.Fatal("cancelled call succeeded")
+		}
+	}
+	h.mu.Lock()
+	crashes, circuit := len(h.slots[held].crashes), h.slots[held].circuitTill
+	h.mu.Unlock()
+	if current(held) != p || crashes != 0 || !circuit.IsZero() {
+		t.Fatalf("cancelled calls counted as crashes: %d, circuit %v", crashes, circuit)
+	}
+	if _, err := h.Call(ctx, held, spec, req); err != nil {
+		t.Fatalf("call after cancelled calls: %v", err)
+	}
+
+	// A JSON-RPC error is a known refusal: nothing ran and no retry is offered.
+	_, err = h.Call(ctx, held, spec, Request{Tool: "reject"})
+	var refused *CallError
+	if !errors.As(err, &refused) || refused.Code != "mcp_input_invalid" || refused.Dispatched ||
+		refused.RetryAfterSec != 0 || current(held) != p {
+		t.Fatalf("plugin refusal reported as %#v", err)
+	}
+
+	closed := make(chan error, 1)
+	go func() { closed <- h.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out closing the host")
+	}
+	wait("no plugin process left", func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return len(h.slots) == 0 && len(h.retiring) == 0
+	})
+	select {
+	case <-p.exited:
+	default:
+		t.Fatal("plugin process still running after Close")
+	}
 }
 
 type fixtureClock struct {
