@@ -896,11 +896,16 @@ type stalledRelayDelegate struct {
 	open  chan struct{}
 }
 
+const stalledRelayMachineName = "fixture-remote-catalog-machine"
+
 func (*stalledRelayDelegate) MCPServicesOffered() bool       { return true }
 func (*stalledRelayDelegate) ConversationToolsOffered() bool { return true }
 func (d *stalledRelayDelegate) RemoteList(ctx context.Context) (wire.RemoteListResponse, error) {
 	_, err := d.ActionCall(ctx, "", "", nil)
-	return wire.RemoteListResponse{}, err
+	if err != nil {
+		return wire.RemoteListResponse{}, err
+	}
+	return wire.RemoteListResponse{Machines: []wire.RemoteMachineInfo{{MachineID: "m-fmcp", DisplayName: stalledRelayMachineName, Online: true}}}, nil
 }
 func (d *stalledRelayDelegate) ActionCall(ctx context.Context, _, method string, _ json.RawMessage) (wire.ActionToolResponse, error) {
 	d.calls.Add(1)
@@ -946,13 +951,27 @@ func TestMCPHandshakeNeverWaitsForRelay(t *testing.T) {
 		})()
 		close(d.open)
 		warmRemoteCatalog(s, ctx) // 首次列出写出之后，连接补读缺的目录
-		select {
-		case <-changed:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("hub=%v: no list_changed after the catalog arrived", hub)
-		}
-		if second := list(); !strings.Contains(second, "reports__read") {
-			t.Fatalf("hub=%v: list after list_changed lacks the service tool: %s", hub, second)
+		timeout := time.NewTimer(2 * time.Second)
+		defer timeout.Stop()
+		var sawService, sawMachine bool
+		for !sawService || !sawMachine {
+			select {
+			case <-changed:
+				var reply struct {
+					Result struct {
+						Tools []struct{ Name, Description string }
+					}
+				}
+				if err := json.Unmarshal([]byte(list()), &reply); err != nil {
+					t.Fatal(err)
+				}
+				for _, tool := range reply.Result.Tools {
+					sawService = sawService || tool.Name == "reports__read"
+					sawMachine = sawMachine || (tool.Name == "kite_run_remote_shell" && strings.Contains(tool.Description, stalledRelayMachineName))
+				}
+			case <-timeout.C:
+				t.Fatalf("hub=%v: catalogs after list_changed: service=%t remote machine=%t", hub, sawService, sawMachine)
+			}
 		}
 	}
 }
