@@ -369,7 +369,8 @@ type RelayLink struct {
 	journey daemonJourney
 
 	// bootID 是这次 daemon 进程的标识，运行时密钥与插件的密钥交付共用（initSecretGuard 生成）。
-	bootID string
+	bootID    string
+	addonHost *daemonAddonHost
 	// secretPool / secretGuard 是出口守卫与它的锁页池（secret_guard_setup.go）；建不起来时 secretGuardUnavailable 给原因。
 	secretPool             *secretmem.Pool
 	secretGuard            *secretguard.Guard
@@ -523,6 +524,7 @@ func NewRelayLinkWithProbe(ctx context.Context, cfg *Config, log *zap.Logger, pr
 	SetOpencodeFeaturesChanged(func() { l.rescanAgents() })
 	// 出口守卫：插件启动之前装好（插件交付的值经它遮挡）。
 	l.initSecretGuard(store)
+	l.initAddonHost()
 	l.admin = newAdminRunner(cfg, l.bootID, l.emit)
 	// 插件：装配帧表与各挂点、按顺序启动，要在 MCP 端点起来之前（端点的指引、工具清单、取值通道与身份表回调要问插件）。
 	// 诊断队列在插件启动之前接上：插件启动时就可能经核心记旅程事件。
@@ -706,6 +708,9 @@ func (l *RelayLink) killSessionsBeforeExit(reason string) {
 
 // shutdown 按配置处置本机会话：graceful 只 interrupt 保活、kill 杀光。
 func (l *RelayLink) shutdown() {
+	if l.addonHost != nil {
+		l.addonHost.close()
+	}
 	if l.sup == nil { // 单测可不挂 supervisor，避免空指针。
 		return
 	}
@@ -1190,6 +1195,8 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	l.mu.Unlock()
 	reported := l.reportedCustomAgents(l.currentAgents())
 	hello, _ := wire.NewFrame(wire.TypeHello, l.dmHello(l.runtimeHello(wire.Hello{
+		AddonHost:          l.addonHostHello(),
+		BootID:             l.bootID,
 		LegacyData:         guardLegacyData(),
 		RestartOutboxKnown: restartOutbox.RestartOutboxKnown, RestartOutboxPending: restartOutbox.RestartOutboxPending,
 		RestartAttemptKnown: restartOutbox.RestartAttemptKnown, RestartAttempt: restartAttempt,
@@ -1748,6 +1755,8 @@ var (
 // dispatch 把下行命令派给 supervisor。
 func (l *RelayLink) dispatch(f wire.Frame) {
 	switch f.Type {
+	case wire.TypeAddonPrepare, wire.TypeAddonInvoke, wire.TypeAddonStop:
+		l.handleAddonFrame(f)
 	case wire.TypeAdminRunPrepare:
 		var cmd wire.AdminRunPrepare
 		if l.admin != nil && f.Decode(&cmd) == nil {
@@ -1823,7 +1832,11 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 				hidden[name] = true
 			}
 		}
+		priorHidden, hadHelloAck := l.unavailableTools.Load().(map[string]bool)
 		l.unavailableTools.Store(hidden)
+		if !hadHelloAck || !maps.Equal(priorHidden, hidden) {
+			l.mcpServices.emitAll()
+		}
 		l.debugPages.Store(wire.HasCap(ack.Caps, wire.CapDebugTunnel))
 		l.mcpServicesOffered.Store(wire.HasCap(ack.Caps, wire.CapMCPServicesV1))
 		l.conversationToolsCap.Store(wire.HasCap(ack.Caps, wire.CapConversationToolsV1))
@@ -3865,6 +3878,9 @@ func (l *RelayLink) caps() []string {
 	if l.cfg.Archive {
 		caps = append(caps, wire.CapConvStoreV1)
 	}
+	if l.addonHost != nil {
+		caps = append(caps, wire.CapAddonHost)
+	}
 	if l.customAgents.path != "" && l.cfg.AllowShell {
 		caps = append(caps, wire.CapCustomAgentsV1)
 	}
@@ -4448,3 +4464,5 @@ func (l *RelayLink) unavailableMCPTools() map[string]bool {
 	hidden, _ := l.unavailableTools.Load().(map[string]bool)
 	return hidden
 }
+
+func (l *RelayLink) hasMCPToolsAck() bool { return l.unavailableTools.Load() != nil }

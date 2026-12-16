@@ -205,6 +205,10 @@ type MCPCertProblem struct {
 }
 
 type MCPErrorResponse struct {
+	RetryAfterSec     int             `json:"retryAfterSec,omitempty"`
+	InstallID         string          `json:"installId,omitempty"`
+	ServiceID         string          `json:"serviceId,omitempty"`
+	NeedCore          string          `json:"needCore,omitempty"`
 	Cert              *MCPCertProblem `json:"cert,omitempty"`
 	SuggestedAuthKind string          `json:"suggestedAuthKind,omitempty"`
 	ChosenAuthKind    string          `json:"chosenAuthKind,omitempty"`

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -59,6 +60,9 @@ type addonStore struct {
 	mu       sync.RWMutex
 	claims   map[addonPrefixKey]addon.PrefixConflict
 	prefixes map[string]int
+	catalog  addonCatalog
+	download *http.Client
+	cards    map[addonCardCacheKey]addonCardCacheEntry
 }
 
 var errAddonStoreLoading = errors.New("loading plugin installations")
@@ -66,6 +70,7 @@ var errAddonStoreLoading = errors.New("loading plugin installations")
 func (a *App) initAddonStore(parent context.Context) {
 	a.addons = addonStore{
 		db: a.sqlDB(), claims: make(map[addonPrefixKey]addon.PrefixConflict), prefixes: make(map[string]int),
+		download: addonDownloadClient(),
 	}
 	if a.addons.db == nil {
 		return
@@ -179,13 +184,45 @@ func (s *addonStore) prefixConflict(scope wire.MCPSource, scopeID, prefix, excep
 	return &c
 }
 
+func (s *addonStore) claim(key addonPrefixKey, conflict addon.PrefixConflict) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loadErr != nil {
+		return errAddonStoreLoading
+	}
+	if current, exists := s.claims[key]; exists {
+		if current.InstallID == conflict.InstallID {
+			return nil
+		}
+		return &current
+	}
+	s.claims[key] = conflict
+	s.prefixes[key.prefix]++
+	return nil
+}
+
+func (s *addonStore) release(key addonPrefixKey, installID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if current, exists := s.claims[key]; exists && current.InstallID == installID {
+		delete(s.claims, key)
+		s.prefixes[key.prefix]--
+		if s.prefixes[key.prefix] == 0 {
+			delete(s.prefixes, key.prefix)
+		}
+	}
+}
+
 const addonInstallColumns = `id, scope, scope_id, name, tool_prefix, version, source, origin, manifest_sha256,
 	manifest_json, artifacts_json, run_kind, run_machine_id, state, code, missing_tools, ignored_tools,
 	pending_version, pending_since_ms, prepare_id, available_version, available_diff, installed_by,
 	created_at_ms, updated_at_ms`
 
 func (s *addonStore) getInstall(ctx context.Context, id string) (addonInstall, error) {
-	row := s.db.QueryRowContext(ctx, "SELECT "+addonInstallColumns+" FROM addon_installs WHERE id=?", id)
+	return scanAddonInstall(s.db.QueryRowContext(ctx, "SELECT "+addonInstallColumns+" FROM addon_installs WHERE id=?", id))
+}
+
+func scanAddonInstall(row interface{ Scan(...any) error }) (addonInstall, error) {
 	var a addonInstall
 	err := row.Scan(&a.ID, &a.Scope, &a.ScopeID, &a.Name, &a.ToolPrefix, &a.Version, &a.Source,
 		&a.Origin, &a.ManifestSHA256, &a.ManifestJSON, &a.ArtifactsJSON, &a.RunKind, &a.RunMachineID,
@@ -194,8 +231,8 @@ func (s *addonStore) getInstall(ctx context.Context, id string) (addonInstall, e
 	return a, err
 }
 
-// insertInstall includes associated writes in the same transaction and exposes
-// the prefix only after commit. linked returns the new service ID, if any.
+// insertInstall includes associated writes in the same transaction. The caller
+// holds the prefix claim and releases it on failure.
 func (s *addonStore) insertInstall(ctx context.Context, a addonInstall, linked func(*sql.Tx) (string, error)) error {
 	if err := s.ready(); err != nil {
 		return err
@@ -214,24 +251,13 @@ func (s *addonStore) insertInstall(ctx context.Context, a addonInstall, linked f
 	if err != nil {
 		return err
 	}
-	var serviceID string
 	if linked != nil {
-		serviceID, err = linked(tx)
+		_, err = linked(tx)
 		if err != nil {
 			return err
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	key := addonPrefixKey{scope: a.Scope, scopeID: a.ScopeID, prefix: a.ToolPrefix}
-	if _, ok := s.claims[key]; !ok {
-		s.prefixes[a.ToolPrefix]++
-	}
-	s.claims[key] = addon.PrefixConflict{InstallID: a.ID, ServiceID: serviceID}
-	return nil
+	return tx.Commit()
 }
 
 var errAddonInstallChanged = errors.New("plugin installation changed")
@@ -290,19 +316,10 @@ func (s *addonStore) deleteInstall(ctx context.Context, a addonInstall, linked f
 			return err
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	key := addonPrefixKey{scope: a.Scope, scopeID: a.ScopeID, prefix: a.ToolPrefix}
-	if current := s.claims[key]; current.InstallID == a.ID {
-		delete(s.claims, key)
-		s.prefixes[a.ToolPrefix]--
-		if s.prefixes[a.ToolPrefix] == 0 {
-			delete(s.prefixes, a.ToolPrefix)
-		}
-	}
+	s.release(addonPrefixKey{scope: a.Scope, scopeID: a.ScopeID, prefix: a.ToolPrefix}, a.ID)
 	return nil
 }
 
@@ -318,4 +335,53 @@ func (s *addonStore) putRevocation(ctx context.Context, r addonRevocation) error
 		ON DUPLICATE KEY UPDATE reason_json=IF(VALUES(seen_at_ms) >= seen_at_ms, VALUES(reason_json), reason_json),
 			seen_at_ms=GREATEST(seen_at_ms, VALUES(seen_at_ms))`, r.Name, r.Version, r.Reason, r.SeenAtMS)
 	return err
+}
+
+func deleteOwnerAddonInstalls(ctx context.Context, tx *sql.Tx, owner string) ([]addonInstall, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT "+addonInstallColumns+
+		" FROM addon_installs WHERE scope='user' AND scope_id=? FOR UPDATE", owner)
+	installs, err := mcpRows(rows, err, scanAddonInstall)
+	if err != nil {
+		return nil, err
+	}
+	_, err = tx.ExecContext(ctx, "DELETE FROM addon_installs WHERE scope='user' AND scope_id=?", owner)
+	return installs, err
+}
+
+func (s *addonStore) installedNamed(ctx context.Context, scope wire.MCPSource, scopeID, name string) (addonInstall, error) {
+	return scanAddonInstall(s.db.QueryRowContext(ctx, "SELECT "+addonInstallColumns+
+		" FROM addon_installs WHERE scope=? AND scope_id=? AND name=?", scope, scopeID, name))
+}
+
+func (s *addonStore) listScope(ctx context.Context, scope wire.MCPSource, scopeID string) ([]addonInstall, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT "+addonInstallColumns+
+		" FROM addon_installs WHERE scope=? AND scope_id=? ORDER BY name,id", scope, scopeID)
+	return mcpRows(rows, err, scanAddonInstall)
+}
+
+func (s *addonStore) listRevoked(ctx context.Context) ([]addonInstall, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT "+addonInstallColumns+` FROM addon_installs i
+		WHERE i.source IN ('official','builtin') AND i.state<>'revoked' AND EXISTS
+		(SELECT 1 FROM addon_revocations r WHERE r.name=i.name AND r.version=i.version)
+		ORDER BY i.updated_at_ms,i.id LIMIT 100`)
+	return mcpRows(rows, err, scanAddonInstall)
+}
+
+func (s *addonStore) listTimedOut(ctx context.Context, cutoff int64) ([]addonInstall, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT "+addonInstallColumns+` FROM addon_installs
+		WHERE (state='installing' AND updated_at_ms<=?) OR pending_since_ms<=?
+		ORDER BY updated_at_ms,id LIMIT 100`, cutoff, cutoff)
+	return mcpRows(rows, err, scanAddonInstall)
+}
+
+func (s *addonStore) listUpdatable(ctx context.Context) ([]addonInstall, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT "+addonInstallColumns+` FROM addon_installs
+		WHERE source IN ('official','builtin') AND state<>'installing' AND pending_version IS NULL ORDER BY id`)
+	return mcpRows(rows, err, scanAddonInstall)
+}
+
+func (s *addonStore) listRunnerRecovery(ctx context.Context) ([]addonInstall, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT "+addonInstallColumns+` FROM addon_installs
+		WHERE run_kind='cloud' AND state IN ('failed','broken') AND code='runner_unavailable' ORDER BY updated_at_ms,id LIMIT 16`)
+	return mcpRows(rows, err, scanAddonInstall)
 }

@@ -226,5 +226,6 @@ type AddonResult struct {
 
 type AddonStop struct {
 	InstallID string `json:"installId"`
+	Version   string `json:"version,omitempty"`
 	Remove    bool   `json:"remove"`
 }

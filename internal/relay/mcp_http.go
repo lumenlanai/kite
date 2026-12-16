@@ -265,6 +265,11 @@ func (e mcpError) response(message string, en bool) MCPErrorResponse {
 }
 
 func writeMCPError(c *gin.Context, err error) {
+	var addonErr addonProblem
+	if errors.As(err, &addonErr) {
+		addonHTTPResult(c, nil, err)
+		return
+	}
 	var e mcpError
 	if !errors.As(err, &e) {
 		var extra *mcpExtraHostError
@@ -988,6 +993,9 @@ func (a *App) changeMCPService(ctx context.Context, actor, id string, p MCPServi
 	if err != nil {
 		return s, err
 	}
+	if s.AddonInstallID != "" {
+		return s, addonProblem{Code: "mcp_service_managed_by_plugin", Use: "kite_set_plugin_state"}
+	}
 	if expected != 0 && s.UpdatedAt != expected {
 		return s, mcpFailure("decision_stale", "")
 	}
@@ -1156,6 +1164,9 @@ func (a *App) changeMCPEgress(ctx context.Context, actor string, old mcpService,
 }
 
 func (a *App) refreshServiceCatalog(ctx context.Context, s mcpService, actor string) error {
+	if s.AddonInstallID != "" {
+		return addonProblem{Code: "mcp_service_managed_by_plugin", Use: "kite_set_plugin_state"}
+	}
 	credential, b, err := a.credentialFor(withMCPEgressActor(ctx, actor, "oauth"), s, actor, 0)
 	if err != nil {
 		var code mcpError
@@ -1206,6 +1217,9 @@ func (a *App) withdrawMCPService(ctx context.Context, actor, id string, expected
 	s, err := a.mcpAdminService(ctx, actor, id)
 	if err != nil {
 		return err
+	}
+	if s.AddonInstallID != "" {
+		return addonProblem{Code: "mcp_service_managed_by_plugin", Use: "kite_uninstall_plugin"}
 	}
 	if expected != 0 && s.UpdatedAt != expected {
 		return mcpFailure("decision_stale", "")

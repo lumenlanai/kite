@@ -169,6 +169,7 @@ func (a *App) RegisterRoutes(r *gin.Engine) {
 	r.GET("/v1/groups/:id/files/*path", a.cors(), nosniff(), a.auditContext(), a.agentMCPAuth(), a.getGroupFile)
 	a.registerMCPRoutes(web)
 	a.registerOpsRoutes(web)
+	a.registerAddonRoutes(r, web)
 	if a.personalVault() != nil {
 		vault := r.Group("/v1/agent-keys", personalVaultNoStore)
 		vault.Use(webChain...)

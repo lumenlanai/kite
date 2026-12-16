@@ -356,6 +356,7 @@ func New(ctx context.Context, cfg *Config, opts AssembleOptions) (*Relay, error)
 	// SIGTERM 因此仍然传导得到那些 goroutine。
 	// 必须在起任何后台 worker、接任何请求之前写入。
 	app.SetBackgroundContext(ctx)
+	app.startAddonRunner(ctx)
 	if app.notifyForward != nil {
 		forwardDone := make(chan struct{})
 		go func() { defer close(forwardDone); app.notifyForward.Run(ctx) }()
@@ -387,6 +388,7 @@ func New(ctx context.Context, cfg *Config, opts AssembleOptions) (*Relay, error)
 	r.checkpointDone = checkpointDone
 	app.startLoops(ctx, loopPhase("main.runDecisionSweeper"))
 	app.startLoops(ctx, loopPhase("main.sweepOpsCalls"))
+	app.startLoops(ctx, loopPhase("main.runAddonIndex"))
 	// daemon P0 终态可靠收件箱：只在 MySQL durable 实现下处理；内存 fallback 不宣告
 	// ACK 能力也不启动 worker，避免 relay 重启后丢掉已 ACK 的事件。
 	app.startTerminalInboxSchedule(ctx)

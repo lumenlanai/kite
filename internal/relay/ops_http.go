@@ -84,6 +84,16 @@ func (a *App) opsAuditAccess(actor string) (ext.AuditQuery, error) {
 
 func (a *App) listOpsCalls(ctx context.Context, actor string, filters opsFilters) (wire.OpsCallsPage, error) {
 	page := wire.OpsCallsPage{Calls: make([]wire.OpsCallView, 0, opsPageSize)}
+	if filters.InstallID != "" {
+		_, service, _, err := a.getAddon(ctx, actor, filters.InstallID, false)
+		if err != nil {
+			return page, err
+		}
+		if filters.ServiceID != "" && filters.ServiceID != service.ID {
+			return page, mcpFailure("mcp_input_invalid", "installId")
+		}
+		filters.ServiceID = service.ID
+	}
 	access, err := a.opsAuditAccess(actor)
 	if err != nil {
 		return page, err
@@ -137,6 +147,7 @@ func (a *App) getOpsCalls(c *gin.Context) {
 		return
 	}
 	filters := opsFilters{
+		InstallID: c.Query("installId"),
 		ServiceID: c.Query("serviceId"), Member: c.Query("member"), SessionID: c.Query("sessionId"),
 		ActionID: c.Query("actionId"), Since: c.Query("since"), Cursor: c.Query("cursor"),
 	}
@@ -576,7 +587,7 @@ func (a *App) dropPendingOps(ctx context.Context, svc mcpService) error {
 	var removed bool
 	err := a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
 		var lockedID string
-		err := tx.QueryRowContext(ctx, "SELECT id FROM mcp_services WHERE id=? AND catalog_id IS NOT NULL AND scope='user' AND scope_id=? FOR UPDATE",
+		err := tx.QueryRowContext(ctx, "SELECT id FROM mcp_services WHERE id=? AND catalog_id IS NOT NULL AND addon_install_id IS NULL AND scope='user' AND scope_id=? FOR UPDATE",
 			svc.ID, svc.ScopeID).Scan(&lockedID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
@@ -664,6 +675,14 @@ func (a *App) postOpsCall(c *gin.Context) {
 	if err == nil {
 		svc, tool, err = a.authorizeOpsTool(ctx, actor, input.ServiceID, input.Tool, false)
 		call.setTool(svc, tool, args)
+	}
+	if err == nil && svc.AddonInstallID != "" {
+		var install addonInstall
+		install, err = a.addons.getInstall(ctx, svc.AddonInstallID)
+		if err == nil {
+			err = a.addonInvocationState(ctx, install)
+			call.AddonVersion = install.Version
+		}
 	}
 	if err != nil {
 		a.recordDeniedOpsCall(ctx, call, opsFailureCode(err))

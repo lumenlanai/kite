@@ -257,7 +257,7 @@ func (a *App) mcpManagementAllowed(id Identity, credential *agentCredential, nam
 	if !a.mcpEnabled() || !sessiontools.IsMCPManagementSurface(name) {
 		return false
 	}
-	if (sessiontools.IsOps(name) || name == sessiontools.CallMCPTool) && !a.opsEnabled() {
+	if (sessiontools.IsOps(name) || sessiontools.IsPluginTool(name) || name == sessiontools.CallMCPTool) && !a.opsEnabled() {
 		return false
 	}
 	if credential == nil {
@@ -405,7 +405,9 @@ func (a *App) agentToolCall(ctx context.Context, c agentCredential, name string,
 		if !a.mcpManagementAllowed(reqOf(c).Principal, &c, name) {
 			return nil, errors.New("unknown_tool")
 		}
-		return a.mcpManagementCall(ctx, a.mcpCallerOfCredential(c), name, raw)
+		who := a.mcpCallerOfCredential(c)
+		who.delegated = reqOf(c).Principal.IsDelegated()
+		return a.mcpManagementCall(ctx, who, name, raw)
 	}
 	if !a.agentToolPermitted(c, name) {
 		if isRestartTool(name) {

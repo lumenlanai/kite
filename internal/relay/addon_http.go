@@ -1,0 +1,365 @@
+package relay
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/lumenlanai/kite/internal/relay/addon"
+	"github.com/lumenlanai/kite/wire"
+)
+
+func (a *App) registerAddonRoutes(router *gin.Engine, web *gin.RouterGroup) {
+	web.GET("/plugins", a.httpListAddons)
+	web.GET("/plugins/catalog", a.httpAddonCatalog)
+	web.POST("/plugins/inspect", a.httpInspectAddon)
+	web.POST("/plugins", a.httpInstallAddon)
+	web.GET("/plugins/:id", a.httpGetAddon)
+	web.POST("/plugins/:id", a.httpChangeAddon)
+	web.DELETE("/plugins/:id", a.httpUninstallAddon)
+	web.GET("/plugins/:id/cards", a.httpAddonCards)
+	router.GET("/v1/plugins/packages/:sha256", a.httpAddonPackage)
+}
+
+func addonHTTPResult(c *gin.Context, value any, err error) {
+	if err == nil {
+		c.JSON(http.StatusOK, value)
+		return
+	}
+	var problem addonProblem
+	if !errors.As(err, &problem) {
+		writeOpsReply(c, nil, err)
+		return
+	}
+	status := addonHTTPStatus(problem.Code)
+	body := gin.H{"code": problem.Code}
+	if problem.RetryAfterSec > 0 {
+		body["retryAfterSec"] = problem.RetryAfterSec
+	}
+	if status == http.StatusUnprocessableEntity || status == http.StatusConflict {
+		body["retryable"] = false
+	}
+	if problem.Field != "" {
+		body["field"] = problem.Field
+	}
+	if problem.InstallID != "" {
+		body["installId"] = problem.InstallID
+	}
+	if problem.ServiceID != "" {
+		body["serviceId"] = problem.ServiceID
+	}
+	if problem.NeedCore != "" {
+		body["needCore"] = problem.NeedCore
+	}
+	if problem.Use != "" {
+		body["use"] = problem.Use
+	}
+	c.JSON(status, body)
+}
+
+func addonHTTPStatus(code string) int {
+	switch code {
+	case "not_found":
+		return http.StatusNotFound
+	case "plugin_unavailable":
+		return http.StatusServiceUnavailable
+	case "plugin_protocol_unsupported", "plugin_signature_invalid", "plugin_package_mismatch",
+		"plugin_revoked", "plugin_run_location_not_allowed", "plugin_kind_unsupported", "mcp_service_managed_by_plugin":
+		return http.StatusUnprocessableEntity
+	case "plugin_prefix_taken", "plugin_already_installed", "plugin_preview_stale":
+		return http.StatusConflict
+	default:
+		return mcpWebStatus(code)
+	}
+}
+
+func addonRetryable(code string) *bool {
+	if status := addonHTTPStatus(code); status == http.StatusConflict || status == http.StatusUnprocessableEntity {
+		value := false
+		return &value
+	}
+	return nil
+}
+
+func (a *App) listAddons(ctx context.Context, actor string, scope wire.MCPSource, scopeID string, kind wire.PluginKind, manageable bool) ([]wire.PluginView, error) {
+	out := make([]wire.PluginView, 0)
+	if !a.opsEnabled() {
+		return out, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+	}
+	scope, scopeID, manage, err := a.mcpReadScope(ctx, actor, scope, scopeID)
+	if err != nil || manageable && !manage {
+		return out, err
+	}
+	if kind == "" || kind == "custom_tools" || kind == "custom_guide" {
+		e, err := a.resolveMCP(ctx, actor)
+		if err != nil {
+			return nil, err
+		}
+		if kind != "custom_guide" {
+			for _, service := range e.services {
+				if service.Scope != scope || service.ScopeID != scopeID || service.CatalogID != "" || service.AddonInstallID != "" {
+					continue
+				}
+				view, err := customServiceAddon(ctx, &e, service, manage)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, view)
+			}
+		}
+		if kind != "custom_tools" {
+			for _, skill := range e.skills {
+				if skill.Scope == scope && skill.ScopeID == scopeID && skill.AddonInstallID == "" {
+					out = append(out, customSkillAddon(&e, skill, manage))
+				}
+			}
+		}
+	}
+	if kind != "" && kind != "package" {
+		return out, nil
+	}
+	installed, err := a.addons.listScope(ctx, scope, scopeID)
+	if err != nil {
+		return nil, err
+	}
+	for _, install := range installed {
+		service, err := a.addonService(ctx, install.ID)
+		if err != nil {
+			return nil, err
+		}
+		manifest, err := install.manifest()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a.addonView(ctx, actor, install, service, manifest))
+	}
+	return out, nil
+}
+
+func (a *App) httpListAddons(c *gin.Context) {
+	actor, ok := a.mcpWebActor(c, false)
+	if ok {
+		views, err := a.listAddons(c.Request.Context(), actor, wire.MCPSource(c.Query("scope")), c.Query("scopeId"),
+			"", c.Query("manageable") == "1")
+		addonHTTPResult(c, views, err)
+	}
+}
+
+func (a *App) httpInspectAddon(c *gin.Context) {
+	actor, ok := a.mcpWebActor(c, false)
+	if !ok {
+		return
+	}
+	var input struct {
+		Name, Version, URL string
+	}
+	if decodeStrictJSONBody(c, 4096, &input) != nil {
+		addonHTTPResult(c, nil, addonProblem{Code: "mcp_input_invalid"})
+		return
+	}
+	preview, err := a.inspectAddon(c.Request.Context(), actor, addonInstallInput{Name: input.Name, Version: input.Version, URL: input.URL})
+	addonHTTPResult(c, preview, err)
+}
+
+func (a *App) httpInstallAddon(c *gin.Context) {
+	actor, ok := a.mcpWebActor(c, true)
+	if !ok {
+		return
+	}
+	var input addonInstallInput
+	if decodeStrictJSONBody(c, 8192, &input) != nil || input.InspectID == "" {
+		addonHTTPResult(c, nil, addonProblem{Code: "mcp_input_invalid", Field: "inspectId"})
+		return
+	}
+	result, err := a.installAddon(c.Request.Context(), actor, input)
+	addonHTTPResult(c, result, err)
+}
+
+func (a *App) httpGetAddon(c *gin.Context) {
+	actor, ok := a.mcpWebActor(c, false)
+	if !ok {
+		return
+	}
+	ctx := c.Request.Context()
+	if id := c.Param("id"); addonCustomKind(id) != "" {
+		view, err := a.getCustomAddon(ctx, actor, id)
+		addonHTTPResult(c, view, err)
+		return
+	}
+	install, service, manifest, err := a.getAddon(ctx, actor, c.Param("id"), false)
+	if err != nil {
+		addonHTTPResult(c, nil, err)
+		return
+	}
+	addonHTTPResult(c, a.addonView(ctx, actor, install, service, manifest), nil)
+}
+
+func (a *App) httpChangeAddon(c *gin.Context) {
+	actor, ok := a.mcpWebActor(c, true)
+	if !ok {
+		return
+	}
+	ctx, path := c.Request.Context(), c.Param("id")
+	if id, ok := strings.CutSuffix(path, ":set-state"); ok {
+		var input struct {
+			State string
+			RunOn *wire.PluginRunOn
+		}
+		if decodeStrictJSONBody(c, 4096, &input) != nil {
+			addonHTTPResult(c, nil, addonProblem{Code: "mcp_input_invalid"})
+			return
+		}
+		if addonCustomKind(id) != "" {
+			if input.RunOn != nil || input.State != "active" && input.State != "disabled" {
+				addonHTTPResult(c, nil, addonProblem{Code: "mcp_input_invalid", Field: "state"})
+				return
+			}
+			result, err := a.changeCustomAddonWeb(ctx, actor, id, input.State)
+			addonHTTPResult(c, result, err)
+			return
+		}
+		result, err := a.setAddonState(ctx, actor, id, input.State, input.RunOn)
+		addonHTTPResult(c, result, err)
+		return
+	}
+	if id, ok := strings.CutSuffix(path, ":upgrade"); ok {
+		if addonCustomKind(id) != "" {
+			addonHTTPResult(c, nil, addonProblem{Code: "plugin_kind_unsupported", Use: "kite_get_plugin"})
+			return
+		}
+		var input struct{ Version, PreviewHash string }
+		if decodeStrictJSONBody(c, 4096, &input) != nil {
+			addonHTTPResult(c, nil, addonProblem{Code: "mcp_input_invalid"})
+			return
+		}
+		result, err := a.upgradeAddon(ctx, actor, id, input.Version, input.PreviewHash, input.PreviewHash != "")
+		addonHTTPResult(c, result, err)
+		return
+	}
+	if id, ok := strings.CutSuffix(path, ":check-update"); ok {
+		result, err := a.checkAddonUpdate(ctx, actor, id)
+		addonHTTPResult(c, result, err)
+		return
+	}
+	addonHTTPResult(c, nil, addonProblem{Code: "not_found"})
+}
+
+func (a *App) httpUninstallAddon(c *gin.Context) {
+	actor, ok := a.mcpWebActor(c, true)
+	if !ok {
+		return
+	}
+	id := c.Param("id")
+	ctx := c.Request.Context()
+	var err error
+	if addonCustomKind(id) != "" {
+		_, err = a.changeCustomAddonWeb(ctx, actor, id, "delete")
+	} else {
+		err = a.uninstallAddon(ctx, actor, id, "web")
+	}
+	addonHTTPResult(c, gin.H{"installId": id, "removed": true}, err)
+}
+
+func (a *App) httpAddonCatalog(c *gin.Context) {
+	actor, ok := a.mcpWebActor(c, false)
+	if !ok {
+		return
+	}
+	result, err := a.addonCatalogPage(c.Request.Context(), actor, c.Query("q"), c.Query("category"), c.Query("cursor"))
+	addonHTTPResult(c, result, err)
+}
+
+func (a *App) addonCatalogPage(ctx context.Context, actor, query, category, cursor string) (wire.PluginCatalogPage, error) {
+	page := wire.PluginCatalogPage{Items: make([]wire.PluginListing, 0, 20)}
+	if !a.opsEnabled() {
+		return page, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+	}
+	a.addons.mu.RLock()
+	index := a.addons.catalog.index
+	a.addons.mu.RUnlock()
+	if index == nil {
+		if a.cfg.addonIndexURL == "" {
+			return page, nil
+		}
+		return page, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 30}
+	}
+	query = strings.ToLower(strings.TrimSpace(query))
+	names := make(map[string]bool)
+	for _, release := range index.Plugins {
+		if release.Name > cursor && !names[release.Name] {
+			names[release.Name] = true
+		}
+	}
+	ordered := make([]string, 0, len(names))
+	for name := range names {
+		ordered = append(ordered, name)
+	}
+	slices.Sort(ordered)
+	for _, name := range ordered {
+		candidate, err := a.resolveAddonCandidate(ctx, addonInstallInput{Name: name})
+		if err != nil {
+			return page, err
+		}
+		item := candidate.preview(addonInstallInput{}).Listing
+		if category != "" && item.Category != category ||
+			query != "" && !strings.Contains(strings.ToLower(item.Name+" "+item.DisplayName.ZH+" "+item.DisplayName.EN+" "+item.Description), query) {
+			continue
+		}
+		if len(page.Items) == 20 {
+			page.NextCursor = page.Items[len(page.Items)-1].Name
+			break
+		}
+		if installed, err := a.addonInstallNamed(ctx, "user", actor, name); err == nil {
+			item.InstallID = installed.ID
+		}
+		page.Items = append(page.Items, item)
+	}
+	return page, nil
+}
+
+func (a *App) httpAddonPackage(c *gin.Context) {
+	machine, err := a.authn.Verify(bearerToken(c.Request))
+	if err != nil || machine.MachineID == "" {
+		c.Status(http.StatusUnauthorized)
+		return
+	}
+	digest := strings.ToLower(c.Param("sha256"))
+	if !addonDigest(digest) {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	a.addons.mu.RLock()
+	index := a.addons.catalog.index
+	a.addons.mu.RUnlock()
+	var artifact addon.Artifact
+	if index != nil {
+		for _, release := range index.Plugins {
+			if _, revoked := index.Revoked(release.Name, release.Version); revoked {
+				continue
+			}
+			for _, candidate := range release.Artifacts {
+				if strings.EqualFold(candidate.SHA256, digest) {
+					artifact = candidate
+					break
+				}
+			}
+			if artifact.SHA256 != "" {
+				break
+			}
+		}
+	}
+	if artifact.SHA256 == "" {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	body, err := a.readAddonArtifact(c.Request.Context(), artifact)
+	if err != nil {
+		addonHTTPResult(c, nil, err)
+		return
+	}
+	c.Data(http.StatusOK, "application/zip", body)
+}

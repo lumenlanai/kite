@@ -207,6 +207,7 @@ export type AddonResult = { reqId: string } & (
 
 export interface AddonStop {
   installId: string
+  version?: string
   remove: boolean
 }
 

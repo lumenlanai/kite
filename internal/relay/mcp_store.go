@@ -36,7 +36,10 @@ func init() {
 
 var errBindingStateChanged = errors.New("mcp binding state changed")
 
-type mcpStore struct{ db *sql.DB }
+type mcpStore struct {
+	db     *sql.DB
+	addons *addonStore
+}
 
 type mcpAuthConfig struct {
 	TrustCerts         string            `json:"trustCerts,omitempty"`
@@ -57,6 +60,10 @@ type mcpAuthConfig struct {
 
 type mcpService struct {
 	CatalogID                                                            string
+	AddonInstallID                                                       string
+	addonHeaders                                                         map[string]string
+	addonHosts                                                           []string
+	addonSessionKey                                                      string
 	Policy                                                               wire.OpsPolicy
 	EgressMachineID                                                      string
 	EgressHosts                                                          []string
@@ -90,6 +97,7 @@ type mcpOAuthFlow struct {
 }
 
 type mcpSkill struct {
+	AddonInstallID                                                       string
 	ID, ScopeID, Name, Title, Summary, Body, State, CreatedBy, UpdatedBy string
 	Scope                                                                wire.MCPSource
 	ToolRefs                                                             []string
@@ -97,21 +105,22 @@ type mcpSkill struct {
 	CreatedAt, UpdatedAt                                                 int64
 }
 
-const mcpServiceColumns = "id,scope,scope_id,name,display_name,endpoint,auth_kind,auth_json,client_secret_ct,state,catalog_at_ms,catalog_needs_binding,created_by,created_at_ms,updated_at_ms,egress_machine_id,egress_hosts,catalog_id,write_mode,read_mode,cost_mode,delete_mode,unrated_mode"
+const mcpServiceColumns = "id,scope,scope_id,name,display_name,endpoint,auth_kind,auth_json,client_secret_ct,state,catalog_at_ms,catalog_needs_binding,created_by,created_at_ms,updated_at_ms,egress_machine_id,egress_hosts,catalog_id,write_mode,read_mode,cost_mode,delete_mode,unrated_mode,addon_install_id"
 const mcpToolColumns = "tool_name,exposed_name,title,description,input_schema,read_only,access,risk,write_mode"
 const mcpBindingColumns = "service_id,member,state,secret_ct,expires_at_ms,revoked_by,revoked_at_ms,created_at_ms,updated_at_ms,credential_ref"
-const mcpSkillColumns = "id,scope,scope_id,name,title,summary,body,tool_refs,state,version,created_by,updated_by,created_at_ms,updated_at_ms"
+const mcpSkillColumns = "id,scope,scope_id,name,title,summary,body,tool_refs,state,version,created_by,updated_by,created_at_ms,updated_at_ms,addon_install_id"
 
 func scanMCPService(row interface{ Scan(...any) error }) (mcpService, error) {
 	var s mcpService
 	var auth, hosts []byte
-	var machine, catalog sql.NullString
-	err := row.Scan(&s.ID, &s.Scope, &s.ScopeID, &s.Name, &s.DisplayName, &s.Endpoint, &s.AuthKind, &auth, &s.ClientSecretCT, &s.State, &s.CatalogAt, &s.CatalogNeedsBinding, &s.CreatedBy, &s.CreatedAt, &s.UpdatedAt, &machine, &hosts, &catalog, &s.Policy.Write, &s.Policy.Read, &s.Policy.Cost, &s.Policy.Delete, &s.Policy.Unrated)
+	var machine, catalog, install sql.NullString
+	err := row.Scan(&s.ID, &s.Scope, &s.ScopeID, &s.Name, &s.DisplayName, &s.Endpoint, &s.AuthKind, &auth, &s.ClientSecretCT, &s.State, &s.CatalogAt, &s.CatalogNeedsBinding, &s.CreatedBy, &s.CreatedAt, &s.UpdatedAt, &machine, &hosts, &catalog, &s.Policy.Write, &s.Policy.Read, &s.Policy.Cost, &s.Policy.Delete, &s.Policy.Unrated, &install)
 	if err == nil {
 		err = json.Unmarshal(auth, &s.Auth)
 	}
 	s.EgressMachineID = machine.String
 	s.CatalogID = catalog.String
+	s.AddonInstallID = install.String
 	if err == nil && len(hosts) != 0 {
 		err = json.Unmarshal(hosts, &s.EgressHosts)
 	}
@@ -121,7 +130,9 @@ func scanMCPService(row interface{ Scan(...any) error }) (mcpService, error) {
 func scanMCPSkill(row interface{ Scan(...any) error }) (mcpSkill, error) {
 	var s mcpSkill
 	var refs []byte
-	err := row.Scan(&s.ID, &s.Scope, &s.ScopeID, &s.Name, &s.Title, &s.Summary, &s.Body, &refs, &s.State, &s.Version, &s.CreatedBy, &s.UpdatedBy, &s.CreatedAt, &s.UpdatedAt)
+	var install sql.NullString
+	err := row.Scan(&s.ID, &s.Scope, &s.ScopeID, &s.Name, &s.Title, &s.Summary, &s.Body, &refs, &s.State, &s.Version, &s.CreatedBy, &s.UpdatedBy, &s.CreatedAt, &s.UpdatedAt, &install)
+	s.AddonInstallID = install.String
 	if err == nil {
 		err = json.Unmarshal(refs, &s.ToolRefs)
 	}
@@ -232,9 +243,9 @@ func insertMCPService(ctx context.Context, tx *sql.Tx, v mcpService, tools []mcp
 	if v.Policy == (wire.OpsPolicy{}) {
 		v.Policy = defaultOpsPolicy()
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO mcp_services ("+mcpServiceColumns+") VALUES ("+mcpSQLSlots(23)+")",
+	_, err = tx.ExecContext(ctx, "INSERT INTO mcp_services ("+mcpServiceColumns+") VALUES ("+mcpSQLSlots(24)+")",
 		v.ID, v.Scope, v.ScopeID, v.Name, v.DisplayName, v.Endpoint, v.AuthKind, auth, v.ClientSecretCT, v.State, v.CatalogAt, v.CatalogNeedsBinding, v.CreatedBy, v.CreatedAt, v.UpdatedAt,
-		mcpNullableString(v.EgressMachineID), hosts, mcpNullableString(v.CatalogID), v.Policy.Write, v.Policy.Read, v.Policy.Cost, v.Policy.Delete, v.Policy.Unrated)
+		mcpNullableString(v.EgressMachineID), hosts, mcpNullableString(v.CatalogID), v.Policy.Write, v.Policy.Read, v.Policy.Cost, v.Policy.Delete, v.Policy.Unrated, mcpNullableString(v.AddonInstallID))
 	if err != nil {
 		return err
 	}
@@ -400,6 +411,15 @@ func (s mcpStore) replaceCatalog(ctx context.Context, v mcpService, incoming []m
 }
 
 func (s mcpStore) setTools(ctx context.Context, tx *sql.Tx, id string, tools []MCPToolInput) error {
+	if len(tools) != 0 {
+		var install sql.NullString
+		if err := tx.QueryRowContext(ctx, "SELECT addon_install_id FROM mcp_services WHERE id=? FOR UPDATE", id).Scan(&install); err != nil {
+			return err
+		}
+		if install.Valid {
+			return addonProblem{Code: "mcp_service_managed_by_plugin", Use: "kite_set_plugin_state"}
+		}
+	}
 	for _, tool := range tools {
 		if _, err := tx.ExecContext(ctx, "UPDATE mcp_service_tools SET access=?,read_only=? WHERE service_id=? AND tool_name=?",
 			tool.Access, tool.ReadOnly, id, tool.Name); err != nil {
@@ -586,12 +606,18 @@ func (s mcpStore) listSkills(ctx context.Context, scope wire.MCPSource, scopeID 
 }
 
 func (s mcpStore) createSkill(ctx context.Context, v mcpSkill) error {
+	return insertMCPSkill(ctx, s.db, v)
+}
+
+func insertMCPSkill(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, v mcpSkill) error {
 	refs, err := json.Marshal(v.ToolRefs)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, "INSERT INTO skills ("+mcpSkillColumns+") VALUES ("+mcpSQLSlots(14)+")",
-		v.ID, v.Scope, v.ScopeID, v.Name, v.Title, v.Summary, v.Body, refs, v.State, v.Version, v.CreatedBy, v.UpdatedBy, v.CreatedAt, v.UpdatedAt)
+	_, err = db.ExecContext(ctx, "INSERT INTO skills ("+mcpSkillColumns+") VALUES ("+mcpSQLSlots(15)+")",
+		v.ID, v.Scope, v.ScopeID, v.Name, v.Title, v.Summary, v.Body, refs, v.State, v.Version, v.CreatedBy, v.UpdatedBy, v.CreatedAt, v.UpdatedAt, mcpNullableString(v.AddonInstallID))
 	return err
 }
 
@@ -611,7 +637,15 @@ func (s mcpStore) deleteSkill(ctx context.Context, id string, expected int) erro
 }
 
 func (s mcpStore) purgeOwner(ctx context.Context, owner string) error {
-	return s.transaction(ctx, func(tx *sql.Tx) error {
+	var addons []addonInstall
+	err := s.transaction(ctx, func(tx *sql.Tx) error {
+		if s.addons != nil {
+			var err error
+			addons, err = deleteOwnerAddonInstalls(ctx, tx, owner)
+			if err != nil {
+				return err
+			}
+		}
 		for _, query := range []string{
 			"DELETE FROM mcp_call_counters WHERE member=?",
 			"DELETE FROM mcp_oauth_flows WHERE member=?",
@@ -625,4 +659,61 @@ func (s mcpStore) purgeOwner(ctx context.Context, owner string) error {
 		}
 		return nil
 	})
+	if err == nil {
+		for _, install := range addons {
+			s.addons.release(addonPrefixKey{scope: install.Scope, scopeID: owner, prefix: install.ToolPrefix}, install.ID)
+		}
+	}
+	return err
+}
+
+func (s mcpStore) serviceForAddon(ctx context.Context, install string) (mcpService, error) {
+	return scanMCPService(s.db.QueryRowContext(ctx, "SELECT "+mcpServiceColumns+
+		" FROM mcp_services WHERE addon_install_id=?", install))
+}
+
+func (s mcpStore) serviceScopeNameID(ctx context.Context, scope wire.MCPSource, scopeID, name string) string {
+	var id string
+	_ = s.db.QueryRowContext(ctx, `SELECT id FROM mcp_services WHERE scope=? AND scope_id=? AND name=?`,
+		scope, scopeID, name).Scan(&id)
+	return id
+}
+
+func setAddonLinkedState(ctx context.Context, tx *sql.Tx, service, install, state string) error {
+	now := mcpNow()
+	if _, err := tx.ExecContext(ctx, "UPDATE mcp_services SET state=?,updated_at_ms=GREATEST(updated_at_ms+1,?) WHERE id=?",
+		state, now, service); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "UPDATE skills SET state=?,updated_at_ms=GREATEST(updated_at_ms+1,?) WHERE addon_install_id=?",
+		state, now, install)
+	return err
+}
+
+func replaceAddonCatalog(ctx context.Context, tx *sql.Tx, serviceID, installID, state string, tools []mcpCatalogTool, skill *string) error {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM mcp_service_tools WHERE service_id=?", serviceID); err != nil {
+		return err
+	}
+	if err := writeMCPCatalog(ctx, tx, serviceID, tools); err != nil {
+		return err
+	}
+	if skill != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE skills SET body=?,version=version+1 WHERE addon_install_id=?", *skill, installID); err != nil {
+			return err
+		}
+	}
+	return setAddonLinkedState(ctx, tx, serviceID, installID, state)
+}
+
+func lockAddonService(ctx context.Context, tx *sql.Tx, id, install string) error {
+	return tx.QueryRowContext(ctx, "SELECT id FROM mcp_services WHERE id=? AND addon_install_id=? FOR UPDATE",
+		id, install).Scan(&id)
+}
+
+func deleteAddonService(ctx context.Context, tx *sql.Tx, serviceID, installID string) error {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM skills WHERE addon_install_id=?", installID); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "DELETE FROM mcp_services WHERE id=? AND addon_install_id=?", serviceID, installID)
+	return err
 }

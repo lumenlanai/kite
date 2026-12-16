@@ -303,9 +303,10 @@ func (h hubLocal) Tools(ctx context.Context) []json.RawMessage {
 		}
 	}
 	tools, _ := h.s.fullToolsListResult(ctx)["tools"].([]mcpTool)
+	addons, _ := h.AddonToolNames(ctx)
 	out := make([]json.RawMessage, 0, len(tools))
 	for _, tool := range tools {
-		if mcpServiceToolPattern.MatchString(tool.Name) {
+		if mcpServiceToolPattern.MatchString(tool.Name) || addons[tool.Name] {
 			continue
 		}
 		raw, _ := json.Marshal(tool)
@@ -315,6 +316,14 @@ func (h hubLocal) Tools(ctx context.Context) []json.RawMessage {
 		h.s.storeHubTools(key, out)
 	}
 	return out
+}
+
+func (h hubLocal) AddonToolNames(ctx context.Context) (map[string]bool, bool) {
+	snapshot, complete := h.s.addonSnapshot(ctx)
+	if !complete {
+		return nil, false
+	}
+	return maps.Clone(snapshot.addons), true
 }
 
 // hubToolsMemo 是一次握手算出的本地工具面。目录或身份一变（emit 计数前进），或过了几秒，就重算。
@@ -1045,17 +1054,6 @@ func (s *mcpServer) servicesRead(sessionID string, version uint64) func(context.
 	}
 }
 
-// joinServicesRead 在握手之外要服务目录而缓存里没有时用：与在途的预取并成一次读取，等它读完。
-func (s *mcpServer) joinServicesRead(ctx context.Context, sessionID string, version uint64) {
-	s.catalogMu.Lock()
-	done := s.startReadLocked(catalogReadKey{sessionID: sessionID, kind: "services", gen: version}, sessionID, s.servicesRead(sessionID, version))
-	s.catalogMu.Unlock()
-	select {
-	case <-done:
-	case <-ctx.Done():
-	}
-}
-
 // relayIdentity 是 relay 对一条会话身份的一次回答。
 type relayIdentity struct {
 	identity *mcpIdentity
@@ -1232,11 +1230,15 @@ func (s *mcpServer) waitForRemoteCatalog(ctx context.Context) context.Context {
 func (s *mcpServer) toolsListResult(ctx context.Context) map[string]any {
 	ctx = s.waitForRemoteCatalog(withMCPHandshake(ctx))
 	if hub := s.sessionHub(ctx); hub != nil {
+		addons, _ := (hubLocal{s}).AddonToolNames(ctx)
 		tools := make([]json.RawMessage, 0)
 		for _, raw := range hub.ToolsList(ctx, hubLocal{s}) {
 			var tool struct{ Name string }
 			if json.Unmarshal(raw, &tool) == nil && mcpServiceToolPattern.MatchString(tool.Name) {
 				zap.L().Warn("discarding ecosystem tool with reserved MCP service name", zap.String("tool", tool.Name))
+				continue
+			}
+			if addons[tool.Name] {
 				continue
 			}
 			tools = append(tools, raw)
@@ -1433,12 +1435,18 @@ func qualifyLocalTools(tools []mcpTool) []mcpTool {
 
 func (s *mcpServer) localToolListResult(tools []mcpTool) map[string]any {
 	tools = s.withRelaySkillEnum(s.plugins.amendToolDescriptions(s.teamSurfaceTools(tools)))
-	if relay, ok := s.del.(interface{ unavailableMCPTools() map[string]bool }); ok {
-		if hidden := relay.unavailableMCPTools(); len(hidden) > 0 {
-			tools = slices.DeleteFunc(tools, func(tool mcpTool) bool { return hidden[tool.Name] })
-		}
-	}
+	tools = slices.DeleteFunc(tools, func(tool mcpTool) bool { return s.relayHidesTool(tool.Name) })
 	return map[string]any{"tools": tools}
+}
+
+func (s *mcpServer) relayHidesTool(name string) bool {
+	if relay, ok := s.del.(interface{ hasMCPToolsAck() bool }); ok && !relay.hasMCPToolsAck() {
+		return sessiontools.RelayOptionalTool(name)
+	}
+	if relay, ok := s.del.(interface{ unavailableMCPTools() map[string]bool }); ok {
+		return relay.unavailableMCPTools()[name]
+	}
+	return false
 }
 
 func (s *mcpServer) withRelaySkillEnum(tools []mcpTool) []mcpTool {
@@ -1996,12 +2004,31 @@ func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) 
 		}
 		return s.encode(req.ID, s.callServiceTool(ctx, p.Name, p.Arguments), nil)
 	}
+	route := addonRouteNotAddon
+	productTool := strings.Contains(p.Name, "_") && daemonext.IsHubProductName(p.Name)
+	if mcpSessionIDFrom(ctx) != "" && s.mcpServicesOffered() {
+		route = s.addonRoute(ctx, p.Name)
+	}
+	if route != addonRouteNotAddon && secretEgressArgsHit(mcpSessionIDFrom(ctx), p.Arguments) {
+		return s.encode(req.ID, textResult(secretArgsRejected, true), nil)
+	}
+	if route == addonRouteUnknown && productTool {
+		route = s.refreshAddonRoute(ctx, p.Name)
+		if route == addonRouteUnknown {
+			result := textResult("plugin_unavailable", true)
+			result.StructuredContent = wire.MCPServicesDenied{Code: "plugin_unavailable", RetryAfterSec: 2}
+			return s.encode(req.ID, result, nil)
+		}
+	}
+	if route == addonRouteAddon {
+		return s.encode(req.ID, s.callServiceTool(ctx, p.Name, p.Arguments), nil)
+	}
 	if hub := s.sessionHub(ctx); hub != nil {
 		if secretEgressArgsHit(mcpSessionIDFrom(ctx), p.Arguments) {
 			return s.encode(req.ID, textResult(secretArgsRejected, true), nil)
 		}
 		entry := p.Name == "search_tools" || p.Name == "load_tools" || p.Name == "call_tool" || p.Name == "get_skill"
-		if entry || (strings.Contains(p.Name, "_") && !strings.HasPrefix(p.Name, "kite_") && strings.HasPrefix(p.Name, strings.Split(p.Name, "_")[0]+"_") && daemonext.IsHubProductName(p.Name)) {
+		if entry || productTool {
 			return s.encode(req.ID, hub.ToolsCall(ctx, hubLocal{s}, p.Name, p.Arguments), nil)
 		}
 	}
@@ -2028,7 +2055,7 @@ func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) 
 	if secretEgressArgsHit(mcpSessionIDFrom(ctx), p.Arguments) {
 		return s.encode(req.ID, textResult(secretArgsRejected, true), nil)
 	}
-	if s.teamSurfaceEnabled() && sessiontools.IsTeamHiddenTool(p.Name) {
+	if s.relayHidesTool(p.Name) || s.teamSurfaceEnabled() && sessiontools.IsTeamHiddenTool(p.Name) {
 		return s.encode(req.ID, textResult("unknown_tool", true), nil)
 	}
 	if s.del == nil { // 未接发起方（不应发生）：诚实工具错误，不 panic。
@@ -2067,13 +2094,14 @@ func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) 
 	case wire.ToolProfileWorker:
 		// 执行体档：清单不是闸门（模型可能凭训练记忆直接叫名字），这里是 daemon 侧那道闸。
 		// 尤其挡住派活那几件——执行体拿到它们就等于绕开 relay 自己开分身。
-		if !workerProfileToolNames[p.Name] {
+		if !workerProfileToolNames[p.Name] && !sessiontools.IsPluginTool(p.Name) {
 			return s.encode(req.ID, textResult(
 				workerToolDenied, true), nil)
 		}
 	}
 	// Discovery and invocation share one worker policy, including headless profiles.
-	if s.actionRoleForSession(ctx) == wire.ActionRoleWorker && !workerProfileToolNames[p.Name] && !(p.Name == toolDSHAskUser && s.dshAskAvailable(ctx)) {
+	if s.actionRoleForSession(ctx) == wire.ActionRoleWorker && !workerProfileToolNames[p.Name] &&
+		!sessiontools.IsPluginTool(p.Name) && !(p.Name == toolDSHAskUser && s.dshAskAvailable(ctx)) {
 		return s.encode(
 			req.ID,
 			textResult(workerToolDenied, true),
@@ -2269,6 +2297,9 @@ func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) 
 	case toolArchiveMarkDigested:
 		return s.encode(req.ID, s.callActionTool(ctx, memoryMethodArchiveMarkDigested, p.Arguments), nil)
 	default:
+		if route == addonRouteUnknown {
+			return s.encode(req.ID, s.callServiceTool(ctx, p.Name, p.Arguments), nil)
+		}
 		// 本地工具已先行分派。适用的对话清单按需刷新后，才确认剩余工具名是否未知。
 		found, listUnavailable := s.conversationToolForCall(ctx, p.Name)
 		if listUnavailable {

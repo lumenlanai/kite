@@ -250,6 +250,19 @@ type OpsEdition interface {
 	PutSharedCredentialTx(ctx context.Context, tx *sql.Tx, serviceID, actor string, fields map[string][]byte, expiresAtMS *int64) error
 }
 
+// AddonEdition supplies edition-managed packages and exact first-party MCP hosts.
+type AddonEdition interface {
+	DefaultAddons() []string
+	FirstPartyHosts() []string
+}
+
+// AddonPolicy supplies installation policy for a scope.
+type AddonPolicy interface {
+	SelfInstall(ctx context.Context, scope wire.MCPSource, scopeID, initiator string) string
+	ThirdPartyAllowed(ctx context.Context, scope wire.MCPSource, scopeID, initiator string) bool
+	InstallApprovers(ctx context.Context, scope wire.MCPSource, scopeID, initiator string) ([]string, error)
+}
+
 // OpsServerLinker fills terminal information for the actor after resources are read.
 type OpsServerLinker interface {
 	LinkServers(ctx context.Context, actor, serviceID string, rows []wire.OpsResource) error

@@ -46,7 +46,7 @@ type mcpUpstream struct {
 	sessions map[mcpSessionKey]mcpUpstreamSession
 }
 
-type mcpSessionKey struct{ service, member string }
+type mcpSessionKey struct{ service, member, addon string }
 
 type mcpUpstreamSession struct {
 	id, version    string
@@ -165,7 +165,10 @@ func (u *mcpUpstream) rpc(ctx context.Context, s mcpService, credential mcpCrede
 		}
 		req.Header.Set(header, prefix+accessToken)
 	}
-	if s.CatalogID == "github" {
+	for name, value := range s.addonHeaders {
+		req.Header.Set(name, value)
+	}
+	if s.AddonInstallID == "" && s.CatalogID == "github" {
 		req.Header.Set("X-MCP-Toolsets", "context,repos,issues,pull_requests,users,actions")
 	}
 	member, use := mcpEgressContext(ctx)
@@ -381,12 +384,8 @@ func (u *mcpUpstream) saveSession(key mcpSessionKey, session mcpUpstreamSession,
 func (u *mcpUpstream) dropSession(service, member string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if member != "" {
-		delete(u.sessions, mcpSessionKey{service, member})
-		return
-	}
 	for key := range u.sessions {
-		if key.service == service {
+		if key.service == service && (member == "" || key.member == member) {
 			delete(u.sessions, key)
 		}
 	}
@@ -406,7 +405,7 @@ func (u *mcpUpstream) dropMemberSessions(member string) {
 
 func (u *mcpUpstream) withSession(ctx context.Context, s mcpService, member string, binding int64, credential mcpCredential,
 	retry bool, call func(mcpUpstreamSession) error) error {
-	key := mcpSessionKey{s.ID, member}
+	key := mcpSessionKey{service: s.ID, member: member, addon: s.addonSessionKey}
 	session, cached := u.cachedSession(key, binding)
 	if cached {
 		err := call(session)

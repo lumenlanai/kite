@@ -1,0 +1,367 @@
+package relay
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+
+	"github.com/lumenlanai/kite/ext"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
+	"github.com/lumenlanai/kite/wire"
+)
+
+const (
+	addonInstallOp   = "kite.install_plugin"
+	addonUpgradeOp   = "kite.upgrade_plugin"
+	addonSetStateOp  = "kite.set_plugin_state"
+	addonUninstallOp = "kite.uninstall_plugin"
+)
+
+type addonChangeInput struct {
+	InstallID string            `json:"installId"`
+	State     string            `json:"state,omitempty"`
+	Version   string            `json:"version,omitempty"`
+	Reason    string            `json:"reason"`
+	RunOn     *wire.PluginRunOn `json:"runOn,omitempty"`
+}
+
+type addonFrozenChange struct {
+	Install       *addonInstallInput         `json:"install,omitempty"`
+	Change        *addonChangeInput          `json:"change,omitempty"`
+	Preview       *wire.PluginInstallPreview `json:"preview,omitempty"`
+	Diff          *wire.PluginDiff           `json:"diff,omitempty"`
+	UpdatedAt     int64                      `json:"updatedAt,omitempty"`
+	CandidateHash string                     `json:"candidateHash,omitempty"`
+}
+
+func isAddonOperation(tool string) bool {
+	switch tool {
+	case addonInstallOp, addonUpgradeOp, addonSetStateOp, addonUninstallOp:
+		return true
+	default:
+		return false
+	}
+}
+
+func (a *App) callAddonTool(ctx context.Context, who mcpCaller, method string, raw json.RawMessage) (any, error) {
+	if len(raw) == 0 {
+		raw = json.RawMessage(`{}`)
+	}
+	switch method {
+	case sessiontools.SearchPlugins:
+		var in struct{ Query, Category, Cursor string }
+		if decodeActionArguments(raw, &in) != nil {
+			return nil, addonProblem{Code: "mcp_input_invalid"}
+		}
+		return a.addonCatalogPage(ctx, who.member, in.Query, in.Category, in.Cursor)
+	case sessiontools.ListPlugins:
+		var in struct {
+			Scope      wire.MCPSource
+			ScopeID    string
+			Kind       wire.PluginKind
+			Manageable bool
+		}
+		if decodeActionArguments(raw, &in) != nil {
+			return nil, addonProblem{Code: "mcp_input_invalid"}
+		}
+		items, err := a.listAddons(ctx, who.member, in.Scope, in.ScopeID, in.Kind, in.Manageable)
+		return gin.H{"plugins": items}, err
+	case sessiontools.GetPlugin:
+		var in struct{ InstallID, Name, Version string }
+		if decodeActionArguments(raw, &in) != nil || (in.InstallID == "") == (in.Name == "") {
+			return nil, addonProblem{Code: "mcp_input_invalid"}
+		}
+		if in.InstallID != "" {
+			if addonCustomKind(in.InstallID) != "" {
+				return a.getCustomAddon(ctx, who.member, in.InstallID)
+			}
+			install, service, manifest, err := a.getAddon(ctx, who.member, in.InstallID, false)
+			if err != nil {
+				return nil, err
+			}
+			return a.addonView(ctx, who.member, install, service, manifest), nil
+		}
+		candidate, err := a.resolveAddonCandidate(ctx, addonInstallInput{Name: in.Name, Version: in.Version})
+		if err != nil {
+			return nil, err
+		}
+		preview := candidate.preview(addonInstallInput{})
+		return gin.H{"listing": preview.Listing, "permissions": preview.Permissions}, nil
+	case sessiontools.InstallPlugin:
+		var in addonInstallInput
+		if decodeActionArguments(raw, &in) != nil || strings.TrimSpace(in.Reason) == "" ||
+			in.InspectID != "" || in.PreviewHash != "" || in.Policy != (wire.OpsPolicy{}) {
+			return nil, addonProblem{Code: "mcp_input_invalid", Field: "reason"}
+		}
+		return a.openAddonInstall(ctx, who, in)
+	case sessiontools.UpgradePlugin, sessiontools.SetPluginState, sessiontools.UninstallPlugin:
+		var in addonChangeInput
+		if decodeActionArguments(raw, &in) != nil || in.InstallID == "" || strings.TrimSpace(in.Reason) == "" {
+			return nil, addonProblem{Code: "mcp_input_invalid", Field: "reason"}
+		}
+		return a.openAddonChange(ctx, who, method, in)
+	default:
+		return nil, addonProblem{Code: "unknown_tool"}
+	}
+}
+
+func (a *App) openAddonInstall(ctx context.Context, who mcpCaller, input addonInstallInput) (wire.PluginInstallResult, error) {
+	scope, scopeID, err := mcpScopeArgs(who.member, input.Scope, input.ScopeID)
+	if err != nil {
+		return wire.PluginInstallResult{}, err
+	}
+	policy := installedProvider[ext.AddonPolicy](a.plugins, personalAddonPolicy{})
+	selfInstall := policy.SelfInstall(ctx, scope, scopeID, who.member)
+	if selfInstall != "on" && selfInstall != "approval" {
+		return wire.PluginInstallResult{}, mcpFailure("mcp_scope_forbidden", "")
+	}
+	if input.URL != "" && !policy.ThirdPartyAllowed(ctx, scope, scopeID, who.member) {
+		return wire.PluginInstallResult{}, addonProblem{Code: "plugin_run_location_not_allowed"}
+	}
+	input.Scope, input.ScopeID = scope, scopeID
+	if err := a.addons.ready(); err != nil {
+		return wire.PluginInstallResult{}, addonLoadProblem(err)
+	}
+	candidate, err := a.resolveAddonCandidate(ctx, input)
+	if err != nil {
+		return wire.PluginInstallResult{}, err
+	}
+	if err := a.addonCanClaim(candidate.Manifest, wire.PluginSource(candidate.Release.Source), scope, scopeID, "", false); err != nil {
+		return wire.PluginInstallResult{}, err
+	}
+	if input.CredentialID != "" {
+		if !opsCredentialIDRe.MatchString(input.CredentialID) {
+			return wire.PluginInstallResult{}, addonProblem{Code: "mcp_input_invalid", Field: "credentialId"}
+		}
+		if _, err := a.checkOpsCredentialSuggestion(ctx, who.member, candidate.Manifest.Name, scope, input.CredentialID); err != nil {
+			return wire.PluginInstallResult{}, err
+		}
+	}
+	if input.IdempotencyKey == "" {
+		input.IdempotencyKey = "ik_" + uuid.NewString()
+	}
+	preview := candidate.preview(input)
+	input.PreviewHash = preview.PreviewHash
+	runOptions := addonRunOptions(candidate)
+	if input.RunOn.Kind == "" && slices.Contains(runOptions, "remote") {
+		input.RunOn.Kind = "remote"
+	}
+	if !slices.Contains(runOptions, input.RunOn.Kind) ||
+		(input.RunOn.Kind == "machine") != (input.RunOn.MachineID != "") {
+		return wire.PluginInstallResult{}, addonProblem{Code: "plugin_run_location_not_allowed"}
+	}
+	allRead := true
+	for _, tool := range candidate.Manifest.Tools {
+		if tool.Risk != "read" {
+			allRead = false
+			break
+		}
+	}
+	if who.attended && who.via == "" && scope == "user" && selfInstall == "on" && preview.Signed &&
+		(input.RunOn.Kind == "remote" || input.RunOn.Kind == "cloud") &&
+		candidate.Manifest.Credentials == nil && allRead {
+		return a.installAddon(ctx, who.member, input)
+	}
+	service := mcpService{ID: addonServiceID(who.member, input.IdempotencyKey), Name: candidate.Manifest.ToolPrefix,
+		DisplayName: addOnLabel(candidate.Manifest.DisplayName), Scope: scope, ScopeID: scopeID}
+	call, ids, err := a.openAddonDecision(ctx, who, service, addonInstallOp, input.Reason, input.IdempotencyKey,
+		addonFrozenChange{Install: &input, Preview: &preview, CandidateHash: input.PreviewHash})
+	if err != nil {
+		return wire.PluginInstallResult{}, err
+	}
+	if opsIsTerminal(call.Status) {
+		var settled wire.PluginInstallResult
+		if len(call.Result) != 0 && json.Unmarshal(call.Result, &settled) == nil {
+			return settled, nil
+		}
+		return wire.PluginInstallResult{}, mcpFailure("ops_call_settled", "")
+	}
+	var frozen opsStoredPreview
+	_ = json.Unmarshal(call.Preview, &frozen)
+	return wire.PluginInstallResult{Status: "needs_confirmation", CallID: call.ID, DecisionIDs: ids,
+		Preview: &frozen.OpsPreview, IdempotencyKey: input.IdempotencyKey}, nil
+}
+
+func (a *App) openAddonChange(ctx context.Context, who mcpCaller, method string, change addonChangeInput) (any, error) {
+	if kind := addonCustomKind(change.InstallID); kind != "" {
+		switch method {
+		case sessiontools.UpgradePlugin:
+			use := sessiontools.PreviewMCPServiceChange
+			if kind == "custom_guide" {
+				use = sessiontools.PreviewSkillChange
+			}
+			return nil, addonProblem{Code: "plugin_kind_unsupported", Use: use}
+		case sessiontools.UninstallPlugin:
+			return a.customPluginLifecycle(ctx, who, change.InstallID, "delete")
+		case sessiontools.SetPluginState:
+			if change.RunOn != nil {
+				return nil, addonProblem{Code: "plugin_kind_unsupported", Use: sessiontools.PreviewMCPServiceChange}
+			}
+			switch change.State {
+			case "active":
+				return a.customPluginLifecycle(ctx, who, change.InstallID, "enable")
+			case "disabled":
+				return a.customPluginLifecycle(ctx, who, change.InstallID, "disable")
+			default:
+				return nil, addonProblem{Code: "mcp_input_invalid", Field: "state"}
+			}
+		}
+	}
+	install, service, manifest, err := a.getAddon(ctx, who.member, change.InstallID, true)
+	if err != nil {
+		return nil, err
+	}
+	frozen := addonFrozenChange{Change: &change, UpdatedAt: install.UpdatedAtMS}
+	direct := who.attended && who.via == "" && install.Scope == "user"
+	op := addonSetStateOp
+	switch method {
+	case sessiontools.UpgradePlugin:
+		op = addonUpgradeOp
+		candidate, diff, err := a.addonUpdateCandidate(ctx, install, manifest, change.Version)
+		if err != nil {
+			return nil, err
+		}
+		preview := candidate.preview(addonInstallInput{})
+		wireDiff := diff.Wire()
+		frozen.Diff, frozen.CandidateHash = &wireDiff, preview.PreviewHash
+		direct = direct && !diff.Widens() && install.Source != "third_party"
+	case sessiontools.UninstallPlugin:
+		op = addonUninstallOp
+	case sessiontools.SetPluginState:
+		if change.State != "active" && change.State != "disabled" {
+			return nil, addonProblem{Code: "mcp_input_invalid", Field: "state"}
+		}
+	}
+	if direct {
+		return a.applyAddonChange(ctx, who.member, op, frozen)
+	}
+	call, ids, err := a.openAddonDecision(ctx, who, service, op, change.Reason, "", frozen)
+	if err != nil {
+		return nil, err
+	}
+	var stored opsStoredPreview
+	_ = json.Unmarshal(call.Preview, &stored)
+	return wire.PluginInstallResult{Status: "needs_confirmation", CallID: call.ID, DecisionIDs: ids,
+		Preview: &stored.OpsPreview}, nil
+}
+
+func (a *App) openAddonDecision(ctx context.Context, who mcpCaller, service mcpService, op, reason, key string,
+	frozen addonFrozenChange) (opsCall, []string, error) {
+	args, err := json.Marshal(frozen)
+	if err != nil {
+		return opsCall{}, nil, err
+	}
+	via := who.via
+	if via == "" {
+		via = "session"
+		if service.Scope != "user" {
+			via = "team_member"
+		}
+	}
+	var action string
+	if session, ok := a.sessions.Get(who.session); ok {
+		action = session.TaskID
+	}
+	call := newOpsCall(who.member, who.session, action, via, args)
+	call.AskerCredential = who.asker
+	tool := mcpCatalogTool{Name: op, Title: service.DisplayName, Risk: "write"}
+	call.setTool(service, tool, args)
+	return a.openOpsCall(ctx, call, service, tool, args, reason, key)
+}
+
+func addonOpsPreview(call opsCall, service mcpService, args json.RawMessage, reason string) opsStoredPreview {
+	verbs := map[string]wire.LocalText{
+		addonInstallOp:   {ZH: "安装插件 ", EN: "Install plugin "},
+		addonUpgradeOp:   {ZH: "更新插件 ", EN: "Upgrade plugin "},
+		addonSetStateOp:  {ZH: "更改插件状态 ", EN: "Change plugin state "},
+		addonUninstallOp: {ZH: "卸载插件 ", EN: "Uninstall plugin "},
+	}
+	summary := verbs[call.Tool]
+	summary.ZH += service.DisplayName
+	summary.EN += service.DisplayName
+	return opsStoredPreview{OpsPreview: wire.OpsPreview{Summary: summary, Lines: []wire.LocalText{},
+		Reason: reason, PreviewHash: ext.OpsPreviewHash(call.Tool, args, nil)}, VendorFields: args}
+}
+
+func (a *App) addonInstallApprovers(ctx context.Context, scope wire.MCPSource, scopeID, initiator string) ([]string, error) {
+	policy := installedProvider[ext.AddonPolicy](a.plugins, personalAddonPolicy{})
+	approvers, err := policy.InstallApprovers(ctx, scope, scopeID, initiator)
+	if err != nil {
+		return nil, err
+	}
+	if len(approvers) == 0 || slices.Contains(approvers, "") {
+		return nil, mcpFailure("ops_not_approver", "")
+	}
+	slices.Sort(approvers)
+	return slices.Compact(approvers), nil
+}
+
+func (a *App) confirmAddonCall(ctx context.Context, call opsCall, svc mcpService, actor, hash string, args json.RawMessage) (opsCall, error) {
+	var frozen addonFrozenChange
+	if json.Unmarshal(args, &frozen) != nil || hash != call.PreviewHash ||
+		addonOpsPreview(call, svc, args, "").PreviewHash != call.PreviewHash {
+		return a.finishAddonDecision(ctx, call, nil, addonProblem{Code: "plugin_preview_stale"})
+	}
+	if frozen.Change != nil {
+		install, _, _, err := a.getAddon(ctx, actor, frozen.Change.InstallID, true)
+		if err != nil || install.UpdatedAtMS != frozen.UpdatedAt {
+			return a.finishAddonDecision(ctx, call, nil, addonProblem{Code: "plugin_preview_stale"})
+		}
+	}
+	var (
+		result any
+		err    error
+	)
+	if call.Tool == addonInstallOp && frozen.Install != nil {
+		result, err = a.installAddon(ctx, call.Member, *frozen.Install)
+	} else {
+		result, err = a.applyAddonChange(ctx, actor, call.Tool, frozen)
+	}
+	return a.finishAddonDecision(ctx, call, result, err)
+}
+
+func (a *App) finishAddonDecision(ctx context.Context, call opsCall, result any, runErr error) (opsCall, error) {
+	if runErr == nil {
+		call.Status, call.Code = "succeeded", ""
+		call.Result, runErr = json.Marshal(result)
+	}
+	if runErr != nil {
+		call.Status, call.Code = "failed", opsFailureCode(runErr)
+		var problem addonProblem
+		if errors.As(runErr, &problem) && (problem.Code == "plugin_preview_stale" || problem.Code == "plugin_revoked") {
+			call.Status, call.Code = "stale", "plugin_preview_stale"
+		}
+	}
+	call.FinishedAt = mcpNow()
+	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	err := a.opsCalls().receipt(finish, call, "confirmed")
+	if err == nil {
+		a.logOpsCallToAction(finish, call)
+	}
+	return call, err
+}
+
+func (a *App) applyAddonChange(ctx context.Context, actor, op string, frozen addonFrozenChange) (any, error) {
+	change := frozen.Change
+	if change == nil {
+		return nil, addonProblem{Code: "plugin_preview_stale"}
+	}
+	switch op {
+	case addonUpgradeOp:
+		return a.upgradeAddon(ctx, actor, change.InstallID, change.Version, frozen.CandidateHash, true)
+	case addonSetStateOp:
+		return a.setAddonState(ctx, actor, change.InstallID, change.State, change.RunOn)
+	case addonUninstallOp:
+		err := a.uninstallAddon(ctx, actor, change.InstallID, "web")
+		return gin.H{"installId": change.InstallID, "removed": true}, err
+	default:
+		return nil, addonProblem{Code: "unknown_tool"}
+	}
+}
