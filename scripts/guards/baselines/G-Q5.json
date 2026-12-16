@@ -11,7 +11,6 @@
     "internal/daemon/conv_ask_card.go::ptySession.AnswerConv@200",
     "internal/daemon/conv_ask_card.go::ptySession.syncQuestionLocked@200",
     "internal/daemon/conv_claude_panel.go::claudePanel@250",
-    "internal/daemon/conv_stream.go::convStream.flush@250",
     "internal/daemon/dsh_runtime_gc.go::dshRuntime.gc@200",
     "internal/daemon/dsh_runtime_install.go::dshRuntime.install@300",
     "internal/daemon/mcp_serve.go::serveMCPConn@300",
