@@ -93,8 +93,10 @@ func startDeliveryReason(code string) string {
 		return "agent_exited"
 	case "start_cancelled":
 		return "session_ended"
-	default:
+	case "":
 		return "start_failed"
+	default:
+		return code // keep the daemon's own reason, such as agent_spawn_failed
 	}
 }
 
@@ -153,7 +155,11 @@ func (a *App) ignoreEndedStart(machineID, sid, runID string) bool {
 }
 
 func (a *App) sendStartClose(conn *wsConn, sid, runID string) bool {
-	frame, err := wire.NewFrame(wire.TypeSessionKill, wire.SessionKill{SessionID: sid, RunID: runID, RequestID: "start-close:" + runID})
+	cmd := wire.SessionKill{SessionID: sid, RunID: runID, RequestID: "start-close:" + runID}
+	if !conn.runCancelCap {
+		cmd.RunID = "" // an old daemon closes by session only, as in killDaemonRun
+	}
+	frame, err := wire.NewFrame(wire.TypeSessionKill, cmd)
 	return err == nil && a.hub.sendToDaemonConn(conn, frame)
 }
 

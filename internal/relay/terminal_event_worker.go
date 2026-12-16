@@ -795,7 +795,8 @@ func (a *App) applyReliableSessionStarted(ctx context.Context, inbox TerminalInb
 		a.maybeDispatchDeferredUpgrade(inbox.MachineID)
 	}()
 	if a.ignoreEndedStart(inbox.MachineID, event.SessionID, runID) {
-		return nil
+		// The run already ended: close it and refuse the reservation.
+		return terminalInboxPermanentAck("run_not_current")
 	}
 	switch a.admitSessionStartedLocked(inbox.MachineID, event, runID) {
 	case startedNACK:

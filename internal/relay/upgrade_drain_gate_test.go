@@ -45,7 +45,7 @@ func TestDaemonBelowMinVersionAdmission(t *testing.T) {
 				}
 				files[path], files[path+".sig"] = raw, release.SignBytes(signingKey, raw)
 			}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if body, ok := files[r.URL.Path]; ok {
 					_, _ = w.Write(body)
 					return
@@ -55,6 +55,7 @@ func TestDaemonBelowMinVersionAdmission(t *testing.T) {
 			t.Cleanup(server.Close)
 			a := NewApp(&Config{DaemonMinVersion: minimum}, zap.NewNop())
 			a.daemonRelease = newDaemonReleaseCheck(key, server.URL, []string{latestDaemonRelease}, time.Now)
+			a.daemonRelease.client.Transport = server.Client().Transport
 			a.registry.PublishEnrollment(machine, "fixture")
 			if scenario != "wait for manifest" {
 				a.checkDaemonReleases(t.Context())

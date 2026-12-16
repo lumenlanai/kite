@@ -417,7 +417,8 @@ func TestDispatchLaneCodexInitialDelivery(t *testing.T) {
 		daemon.initialDeliveryCap, daemon.agentACPCap, daemon.runCancelCap = true, true, true
 		a.registry.SetDaemonVersion(machine, "v0.50.0", "")
 		a.registry.ApplyReportedAgents(machine, []AgentInfo{{Name: "antigravity", Vendor: "antigravity", Installed: true, State: AgentIdle,
-			AccountStatus: wire.AgentAccountStatusDetected, RunIDEcho: true}}, MachineScope{})
+			AccountStatus: wire.AgentAccountStatusDetected, RunIDEcho: true,
+			Caps: &wire.AgentCaps{ACP: true, Dispatchable: true, Resume: true, Status: "full", PermissionModes: []string{"default"}}}}, MachineScope{})
 		web := fakeWebConn(owner, false)
 		a.hub.addWeb(web)
 		defer a.hub.removeWeb(web)

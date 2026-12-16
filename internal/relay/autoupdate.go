@@ -712,7 +712,7 @@ func (a *App) handleUpgradeStatus(machineID string, st wire.DaemonUpgradeStatus,
 		return
 	}
 	status, detail := upgradeStatusFromEvent(st)
-	if st.Event == "download-retry-wait" && st.Level == wire.UpgradeLevelWaiting {
+	if st.Event == "download-retry-wait" {
 		a.registry.clearUpgradeStatus(machineID, detail)
 	} else {
 		a.registry.SetUpgradeStatus(machineID, status, detail)

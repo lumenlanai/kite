@@ -22,7 +22,7 @@ func TestConvV1RecordConvertsToStream(t *testing.T) {
 	pg, closeDB := openTestMySQL(t, requireMySQLDSN(t))
 	t.Cleanup(closeDB)
 	ctx := dbpolicytest.FixtureContext(t.Context())
-	a := NewAppWithDeps(&Config{SessionArchiveEnable: true}, zap.NewNop(), AppDeps{DB: pg})
+	a := NewAppWithDeps(&Config{SessionArchiveEnable: true}, zap.NewNop(), AppDeps{DB: pg, Archive: NewMysqlArchiveRepo(pg)})
 	a.archiveStore = &localArchiveStore{base: t.TempDir()}
 	const owner = "u-v1-convert"
 	const text = "first message from the v1 fixture"
