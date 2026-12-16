@@ -192,7 +192,8 @@ func (r *adminRunner) start(req wire.AdminRunStart) {
 }
 
 // writeInput is the terminal's own writer. A PTY write has no deadline, so it never runs on
-// the link reader, which also answers pings.
+// the link reader, which also answers pings. A failed or short write fails the run; done is
+// closed on every exit, so the writer never outlives its run.
 func (r *adminRunner) writeInput(p *adminProc) {
 	for {
 		select {
@@ -200,8 +201,18 @@ func (r *adminRunner) writeInput(p *adminProc) {
 			r.mu.Lock()
 			in := p.in
 			r.mu.Unlock()
-			_, _ = in.Write(data)
+			n, err := in.Write(data)
+			if err == nil && n < len(data) {
+				err = io.ErrShortWrite
+			}
 			clear(data)
+			if err != nil {
+				r.mu.Lock()
+				if r.active == p {
+					r.stop(p, wire.AdminRunFailed, "password", "input_write")
+				}
+				r.mu.Unlock()
+			}
 		case <-p.done:
 			return
 		}
@@ -385,6 +396,19 @@ func (r *adminRunner) waitProcess(p *adminProc, cmd *exec.Cmd) {
 	}()
 	p.timer.Stop()
 	_ = p.master.Close()
+	if p.stopState == "" {
+		close(p.done) // a normal exit releases the writer too
+	}
+	// Keystrokes still queued may hold a password: zero them. No new input is queued once the
+	// run is stopped or no longer active.
+	for drained := false; !drained; {
+		select {
+		case data := <-p.inputQ:
+			clear(data)
+		default:
+			drained = true
+		}
+	}
 	r.active = nil
 	state := wire.AdminRunState{}
 	switch {
