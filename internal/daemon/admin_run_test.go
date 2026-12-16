@@ -263,6 +263,32 @@ func TestAdminRunLifecycle(t *testing.T) {
 			t.Fatalf("completion = %+v; output %q", done, f.stdout)
 		}
 	})
+	t.Run("blocked_writer", func(t *testing.T) {
+		f := newAdminDaemonFixture(t, "success", false)
+		f.dispatch(wire.TypeAdminRunStart, f.start)
+		f.state(wire.AdminRunAwaitingPassword)
+		f.output("on this computer:")
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = reader.Close(); _ = writer.Close() })
+		_ = writer.SetWriteDeadline(time.Now().Add(50 * time.Millisecond))
+		for err == nil { // fill the pipe: the terminal has stopped reading
+			_, err = writer.Write(make([]byte, 1<<16))
+		}
+		_ = writer.SetWriteDeadline(time.Time{})
+		f.runner.mu.Lock()
+		f.runner.active.in = writer
+		f.runner.mu.Unlock()
+		dispatched := make(chan struct{})
+		go func() { f.input("p"); f.input("w"); close(dispatched) }()
+		select {
+		case <-dispatched:
+		case <-time.After(time.Second):
+			t.Fatal("a terminal that stopped reading blocked the link reader, so pings would go unanswered")
+		}
+	})
 	t.Run("wrong_password", func(t *testing.T) {
 		f := newAdminDaemonFixture(t, "wrong_password", false)
 		f.dispatch(wire.TypeAdminRunStart, f.start)

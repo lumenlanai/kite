@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"encoding/base64"
+	"io"
 	"os"
 	"os/exec"
 	"os/user"
@@ -23,6 +24,8 @@ const (
 	adminTailRetention   = 10 * time.Minute
 	adminResyncRetention = 30 * time.Minute
 	adminReplayRetention = 24 * time.Hour
+	// adminInputQueue bounds keystroke frames waiting for the terminal's own writer.
+	adminInputQueue = 64
 )
 
 type adminRunner struct {
@@ -53,6 +56,8 @@ type adminProc struct {
 	id         string
 	trial      bool
 	master     *os.File
+	in         io.Writer   // keystroke sink, written only by writeInput
+	inputQ     chan []byte // keystrokes handed from the link reader to writeInput
 	timeout    time.Duration
 	prompt     string
 	marker     []byte
@@ -172,7 +177,7 @@ func (r *adminRunner) start(req wire.AdminRunStart) {
 		return
 	}
 	p := &adminProc{
-		id: req.RunID, request: req.Request, trial: trial, master: master, timeout: t.timeout,
+		id: req.RunID, request: req.Request, trial: trial, master: master, in: master, inputQ: make(chan []byte, adminInputQueue), timeout: t.timeout,
 		prompt: expected, marker: []byte("\x1b]7799;kite-admin;" + nonce + "\a"), done: make(chan struct{}),
 	}
 	r.active = p
@@ -183,6 +188,24 @@ func (r *adminRunner) start(req wire.AdminRunStart) {
 		r.arm(p, adminPasswordTimeout, "password")
 	}
 	go r.waitProcess(p, cmd)
+	go r.writeInput(p)
+}
+
+// writeInput is the terminal's own writer. A PTY write has no deadline, so it never runs on
+// the link reader, which also answers pings.
+func (r *adminRunner) writeInput(p *adminProc) {
+	for {
+		select {
+		case data := <-p.inputQ:
+			r.mu.Lock()
+			in := p.in
+			r.mu.Unlock()
+			_, _ = in.Write(data)
+			clear(data)
+		case <-p.done:
+			return
+		}
+	}
 }
 
 func (r *adminRunner) input(runID string, data []byte) {
@@ -200,7 +223,13 @@ func (r *adminRunner) input(runID string, data []byte) {
 		data = data[:idx+1]
 		p.inputOpen = false
 	}
-	_, _ = p.master.Write(data)
+	select {
+	case p.inputQ <- bytes.Clone(data):
+	default:
+		// The terminal stopped reading: fail the run with an explicit reason instead of
+		// blocking the link reader.
+		r.stop(p, wire.AdminRunFailed, "password", "input_backlog")
+	}
 }
 
 func (r *adminRunner) resize(req wire.AdminResize) {
