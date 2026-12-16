@@ -65,6 +65,7 @@ type convStream struct {
 	hides       []wire.ConvSeqRange
 	frozen      []wire.ConvIngest
 	sealing     bool
+	reseed      bool
 	genFrom     int64
 	bodyQueue   map[string]convproj.ConvBody
 	bodyDone    map[string]string
@@ -829,7 +830,8 @@ func (s *convStream) onState(state wire.ConvStreamState) {
 	}
 	state.Committed = s.committed
 	s.committed = nil
-	if s.initial && (s.req.Existing || state.Cursor != nil || state.State == "backfilling" && s.endValue == nil) {
+	if s.initial && (s.reseed || s.req.Existing || state.Cursor != nil || state.State == "backfilling" && s.endValue == nil) {
+		s.reseed = false
 		s.resync = &state
 		return
 	}
@@ -891,9 +893,16 @@ func (s *convStream) onAck(ack wire.ConvIngestAck) {
 			s.noteReject(ack.Code, false)
 			warn = ack.Code
 		}
+		// The next batch waits longer after each refusal in a row, so an End
+		// the relay keeps refusing is not sent again at once.
+		tries := s.retries + 1
 		s.releaseBatch()
+		s.retries = tries
+		s.retryAt = time.Now().Add(min(30*time.Second, (1<<min(tries-1, 5))*time.Second))
 		if reopen {
-			s.mode, s.initial = convStreamOpening, true
+			// Resync even when the relay has no cursor yet: the projection is
+			// seeded again on the relay's generation.
+			s.mode, s.initial, s.reseed = convStreamOpening, true, true
 			s.openAt, s.resync, s.committed = time.Time{}, nil, nil
 			s.frozen, s.hides, s.hideFromSrc = nil, nil, nil
 		}

@@ -201,7 +201,10 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 		t.Fatal("refusing one batch stopped the stream")
 	}
 	clear(stream.pending)
-	if !stream.flush(time.Now()) || stream.inflight == nil || stream.inflight.End == nil {
+	if !stream.flush(time.Now()) || stream.inflight != nil {
+		t.Fatal("a refused batch was sent again without waiting")
+	}
+	if !stream.flush(time.Now().Add(2*time.Second)) || stream.inflight == nil || stream.inflight.End == nil {
 		t.Fatal("a refused batch dropped the End instead of sending it again")
 	}
 	item := wire.ConvIngestItem{Item: wire.ConvItem{ID: "large", Seq: 1, Ver: 1,
@@ -385,6 +388,13 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 	stream.force = true
 	if !stream.flush(time.Now().Add(3*time.Second)) || stream.inflight == nil || stream.inflight.Gen != 2 || stream.inflight.Rebuild != nil || len(stream.inflight.Items) == 0 {
 		t.Fatalf("batch after a refused rebuild: %+v", stream.inflight)
+	}
+	// Refused again while the relay has no cursor yet: the stream still resyncs.
+	stream.inflight = &wire.ConvIngest{Batch: stream.nextBatch + 1, Gen: 2, Rebuild: &wire.ConvRebuild{NewGen: 3}}
+	stream.onAck(wire.ConvIngestAck{Batch: stream.inflight.Batch, Result: "refused", Code: "batch_invalid"})
+	stream.onState(wire.ConvStreamState{State: "live", Gen: 2, MaxSeq: proj.Snapshot(wire.ConvSnapshotRequest{TurnOnly: true}).LastSeq})
+	if tail := (nativeTail{path: "rollout-2.jsonl", offset: 1}); !session.applyConvResync(&tail) || tail.offset != 0 {
+		t.Fatal("refused rebuild without a relay cursor did not resync")
 	}
 
 	// RB-16：80 MiB 旧文件、回滚点在前 20 MiB；首次补录的 state 不带游标，Seed 之后保留的前缀仍要进对话。
