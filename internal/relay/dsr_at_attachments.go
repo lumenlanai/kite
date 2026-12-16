@@ -296,7 +296,11 @@ func (a *App) postATSessionAttachments(c *gin.Context) {
 // resolveATInitial holds the delivery lane until every staged file is on the
 // session machine and the resolved paths have been stored with the delivery.
 func (a *App) resolveATInitial(candidate sessionDelivery) {
-	ctx, cancel := context.WithDeadline(context.Background(), candidate.CreatedAt.Add(sessionDeliveryReplayWindow))
+	ctx := context.Background()
+	cancel := func() {}
+	if base, started := replayBase(candidate); started {
+		ctx, cancel = context.WithDeadline(ctx, base.Add(sessionDeliveryReplayWindow))
+	}
 	defer cancel()
 	unlock, err := a.deliveryLanes.LockCtx(ctx, candidate.SessionID)
 	if err != nil {
@@ -445,10 +449,13 @@ func (a *App) sweepATAttachments(ctx context.Context, now time.Time) {
 }
 
 func (a *App) retryATInitial(d sessionDelivery) bool {
-	if !d.Initial || d.StagedAttachmentsResolved || len(d.StagedAttachmentIDs) == 0 || a.deliveries.timeNow().Sub(d.CreatedAt) >= sessionDeliveryReplayWindow {
+	if !d.Initial || d.StagedAttachmentsResolved || len(d.StagedAttachmentIDs) == 0 {
 		return false
 	}
-	if sess, ok := a.sessions.Get(d.SessionID); ok && sess.Running {
+	if base, started := replayBase(d); started && a.deliveries.timeNow().Sub(base) >= sessionDeliveryReplayWindow {
+		return false
+	}
+	if sess, ok := a.sessions.Get(d.SessionID); ok && sess.Running && sess.Phase != wire.PhasePreparing {
 		a.launchATInitial(d)
 		return true
 	}
@@ -467,11 +474,4 @@ func (a *App) launchATInitial(d sessionDelivery) {
 		defer unlock()
 		a.resolveATInitial(d)
 	}()
-}
-
-func atInitialReadyElapsed(d sessionDelivery, now time.Time) time.Duration {
-	if d.StagedResolvedAt != nil {
-		return now.Sub(*d.StagedResolvedAt)
-	}
-	return now.Sub(d.CreatedAt)
 }

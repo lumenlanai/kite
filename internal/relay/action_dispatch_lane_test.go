@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -409,6 +410,117 @@ func TestHostDispatchAttachesMatchingRulesToBrief(t *testing.T) {
 func TestDispatchLaneCodexInitialDelivery(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	t.Run("acp start waits without deadline", func(t *testing.T) {
+		const machine, owner = "m-slow-acp", "userA"
+		a := newTestApp()
+		daemon := seedOwnedMachine(a, owner, machine, "")
+		daemon.initialDeliveryCap, daemon.agentACPCap, daemon.runCancelCap = true, true, true
+		a.registry.SetDaemonVersion(machine, "v0.50.0", "")
+		a.registry.ApplyReportedAgents(machine, []AgentInfo{{Name: "antigravity", Vendor: "antigravity", Installed: true, State: AgentIdle,
+			AccountStatus: wire.AgentAccountStatusDetected, RunIDEcho: true}}, MachineScope{})
+		web := fakeWebConn(owner, false)
+		a.hub.addWeb(web)
+		defer a.hub.removeWeb(web)
+		base := time.Now().UTC().Truncate(time.Second)
+		var elapsed atomic.Int64
+		clock := func() time.Time { return base.Add(time.Duration(elapsed.Load())) }
+		a.deliveries.now, a.sessions.now = clock, clock
+		receive := func(dc *wsConn, kind wire.Type, out any) {
+			t.Helper()
+			deadline := time.After(time.Second)
+			for {
+				select {
+				case msg := <-dc.send:
+					if msg.json.Type == kind {
+						if err := msg.json.Decode(out); err != nil {
+							t.Fatal(err)
+						}
+						return
+					}
+				case <-deadline:
+					t.Fatalf("missing %s", kind)
+				}
+			}
+		}
+		start := func(key string) wire.SessionStart {
+			t.Helper()
+			a.handleWebCommandCtx(owner, "", "", web, mustFrame(t, wire.TypeSessionStart, wire.SessionStart{
+				RequestID: key, MachineID: machine, Agent: "antigravity", Workspace: "~/work", Transport: wire.SessionTransportACP,
+				InitialPrompt: "first ACP message", InitialDeliveryID: key,
+			}))
+			var cmd wire.SessionStart
+			receive(daemon, wire.TypeSessionStart, &cmd)
+			return cmd
+		}
+		row := func(sid string) sessionDelivery {
+			t.Helper()
+			initial, err := a.deliveries.initialForSession(ctx, sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return initial
+		}
+		first := start("slow-acp-first")
+		elapsed.Store(int64(2 * time.Hour))
+		a.retrySessionDeliveryPage(ctx, "")
+		for _, job := range a.buildSAJobs() {
+			if job.Spec.Name == "session.delivery.unconfirmed" {
+				if _, err := job.Run(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if d := row(first.RequestedSessionID); !deliveryPending(d) || d.InitialReadyAt != nil {
+			t.Fatalf("initial message expired before startup: %+v", d)
+		}
+		s, _ := a.sessions.Get(first.RequestedSessionID)
+		args, _ := json.Marshal(map[string]string{"sessionId": s.ID})
+		out, err := a.sessionToolRead(ctx, owner, sessiontools.Get, args)
+		view, _ := out.(map[string]any)
+		if err != nil || s.Phase != wire.PhasePreparing || view["state"] != "starting" || view["waitedSeconds"] != int64(7200) {
+			t.Fatalf("startup state after two hours: phase=%s view=%v error=%v", s.Phase, view, err)
+		}
+		a.handleDaemonFrame(machine, mustFrame(t, wire.TypeSessionStarted, wire.SessionStarted{SessionID: s.ID, RequestID: first.RequestID,
+			RunID: first.RunID, MachineID: machine, Agent: first.Agent, Vendor: "antigravity", Workspace: first.Workspace, StartedBy: owner,
+			Transport: wire.SessionTransportACP, AwaitReady: true}))
+		a.handleDaemonFrame(machine, mustFrame(t, wire.TypeSessionReady, wire.SessionReady{SessionID: s.ID, RequestID: first.RequestID, RunID: first.RunID}))
+		var sent wire.TermDeliver
+		receive(daemon, wire.TypeTermDeliver, &sent)
+		if !sent.Initial || sent.SessionID != s.ID || sent.Text != "first ACP message" {
+			t.Fatalf("initial ACP delivery: %+v", sent)
+		}
+		elapsed.Add(int64(59 * time.Minute))
+		a.retrySessionDeliveryPage(ctx, "")
+		if d := row(s.ID); !deliveryPending(d) || d.InitialReadyAt == nil || !d.InitialReadyAt.Equal(base.Add(2*time.Hour)) {
+			t.Fatalf("initial delivery replay window started at the wrong time: %+v", d)
+		}
+		second := start("slow-acp-second")
+		a.handleDaemonFrame(machine, mustFrame(t, wire.TypeSessionError, wire.SessionError{SessionID: second.RequestedSessionID,
+			RequestID: second.RequestID, RunID: second.RunID, Code: "agent_exited"}))
+		if d := row(second.RequestedSessionID); d.State != "failed" || d.Reason != "agent_exited" {
+			t.Fatalf("process exit did not settle the initial delivery: %+v", d)
+		}
+		third := start("slow-acp-third")
+		a.hub.removeDaemon(machine, daemon)
+		a.handleWebCommandCtx(owner, "", "", web, mustFrame(t, wire.TypeSessionKill, wire.SessionKill{SessionID: third.RequestedSessionID, RequestID: "user-close"}))
+		var receipt wire.SessionKillResult
+		receive(web, wire.TypeSessionKillResult, &receipt)
+		closed, _ := a.sessions.Get(third.RequestedSessionID)
+		if d := row(third.RequestedSessionID); receipt.Status != wire.SessionKillAccepted || closed.EndedAt == nil || d.State != "failed" || d.Reason != "session_ended" {
+			t.Fatalf("offline close did not settle the startup: receipt=%+v ended=%v first=%+v", receipt, closed.EndedAt, d)
+		}
+		ws := openDaemonWS(t, a, machine)
+		frames := startDaemonFrameLog(ws)
+		writeDaemonFrame(t, ws, mustFrame(t, wire.TypeHello, wire.Hello{MachineID: machine, Caps: []string{wire.CapSessionRunCancelV1},
+			StartingRuns: []wire.RunningRun{{SessionID: third.RequestedSessionID, RunID: third.RunID}}}))
+		var kill wire.SessionKill
+		f := frames.wait(t, func(f wire.Frame) bool {
+			return f.Type == wire.TypeSessionKill && f.Decode(&kill) == nil && strings.HasPrefix(kill.RequestID, "start-close:")
+		}, time.Second)
+		if err := f.Decode(&kill); err != nil || kill.SessionID != third.RequestedSessionID || kill.RunID != third.RunID || kill.RunID == "" {
+			t.Fatalf("reconnect close: %+v %v", kill, err)
+		}
+	})
 	t.Run("web first message replay", func(t *testing.T) {
 		a := newTestApp()
 		dc := seedOwnedMachine(a, "userA", "m1", "")
@@ -474,7 +586,7 @@ func TestDispatchLaneCodexInitialDelivery(t *testing.T) {
 		cmd.RequestID, cmd.InitialDeliveryID = "failed-first-message", "failed-first-message"
 		submit(cmd)
 		receive(dc, wire.TypeSessionStart, &start)
-		a.failInitialStarts(ctx, "m1", cmd.RequestID, nil)
+		a.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionError, wire.SessionError{RequestID: start.RequestID, SessionID: start.RequestedSessionID, Code: "start_cancelled"}))
 		drain(web)
 		drain(dc)
 		submit(cmd)

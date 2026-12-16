@@ -178,12 +178,7 @@ func (a *App) saUnconfirmedReady(ctx context.Context) (bool, error) {
 		return len(rows) > 0, err
 	}
 	legacy, err := s.legacyWrittenSessions(ctx)
-	if err != nil || len(legacy) > 0 {
-		return len(legacy) > 0, err
-	}
-	cutoff := s.timeNow().Add(-pendingDispatchTTL)
-	pending, err := s.pendingInitialStarts(ctx, "", "", &cutoff)
-	return len(pending) > 0, err
+	return len(legacy) > 0, err
 }
 
 func (a *App) saFailedDeliveryTextReady(ctx context.Context) (bool, error) {

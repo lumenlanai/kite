@@ -149,6 +149,99 @@ func TestHelloAndHeartbeatReportLegacyGuardData(t *testing.T) {
 	}
 }
 
+func TestACPStartWaitsForAgentWithoutDeadline(t *testing.T) {
+	const sid = "s_7dba44b5-ad34-49b2-b940-e288592ebbc9"
+	const request = "fixture-acp-start"
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, mode, code string }{
+		{"slow creation", "slow_new", ""},
+		{"process exits before creation", "exit_before_new", "agent_exited"},
+		{"user cancels startup", "slow_new", "start_cancelled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			trace := filepath.Join(dir, "trace.jsonl")
+			t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(dir, "daemon.env"))
+			t.Setenv("KITE_ACP_FAKE_ENTRY", "main")
+			t.Setenv("KITE_ACP_FAKE_MODE", tc.mode)
+			t.Setenv("KITE_ACP_FAKE_TRACE", trace)
+			cfg := &Config{Workspace: dir, AgentBins: map[string]AgentSpec{"antigravity": {Bin: self}}}
+			errorsSeen := make(chan wire.SessionError, 4)
+			p := NewProcSupervisor(t.Context(), cfg, func(f wire.Frame) {
+				var event wire.SessionError
+				if f.Type == wire.TypeSessionError && f.Decode(&event) == nil {
+					errorsSeen <- event
+				}
+			}, nil, zap.NewNop())
+			t.Cleanup(p.CloseAll)
+			var barrier atomic.Bool
+			p.SetSessionStartedBarrier(func(ctx context.Context, _ wire.Frame, timeout time.Duration) error {
+				if _, deadline := ctx.Deadline(); deadline || timeout != 0 {
+					t.Errorf("startup barrier has deadline=%t timeout=%s", deadline, timeout)
+				}
+				barrier.Store(true)
+				return nil
+			})
+			at := time.Now()
+			done := make(chan error, 1)
+			go func() {
+				_, err := p.startAgentAt(wire.SessionStart{RequestID: request, RequestedSessionID: sid, RunID: "fixture-run",
+					Agent: "antigravity", Workspace: dir, Transport: wire.SessionTransportACP}, at)
+				done <- err
+			}()
+			if tc.code == "start_cancelled" {
+				cutoff := time.Now().Add(4 * time.Second)
+				for {
+					raw, _ := os.ReadFile(trace)
+					if strings.Contains(string(raw), `"Method":"session/new"`) {
+						break
+					}
+					if time.Now().After(cutoff) {
+						t.Fatal("fixture did not enter session/new")
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				if err := p.Kill(wire.SessionKill{SessionID: sid, RequestID: "reservation-cancel:x"}); !errors.Is(err, errKillSessionStarting) {
+					t.Fatalf("reservation close during startup: %v", err)
+				}
+				select {
+				case err := <-done:
+					t.Fatalf("reservation close stopped the process: %v", err)
+				default:
+				}
+				if err := p.Kill(wire.SessionKill{SessionID: sid}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			limit := 2 * time.Second
+			if tc.code == "" {
+				limit = 52 * time.Second
+			}
+			select {
+			case err := <-done:
+				if tc.code == "" {
+					if err != nil || time.Since(at) < 45*time.Second || !barrier.Load() || len(errorsSeen) != 0 {
+						t.Fatalf("slow ACP startup: %v, duration %s, barrier=%t, errors=%d", err, time.Since(at), barrier.Load(), len(errorsSeen))
+					}
+					return
+				}
+				if err == nil || len(errorsSeen) != 1 {
+					t.Fatalf("ACP startup outcome: %v, errors=%d", err, len(errorsSeen))
+				}
+				ev := <-errorsSeen
+				if ev.Code != tc.code || ev.RequestID != request || ev.SessionID != sid || barrier.Load() {
+					t.Fatalf("early startup error: %+v, barrier=%t", ev, barrier.Load())
+				}
+			case <-time.After(limit):
+				t.Fatal("ACP startup did not settle on the observed event")
+			}
+		})
+	}
+}
+
 func TestACPUnrecognizedUpdatesAreCounted(t *testing.T) {
 	const id, secret = "s-acp-diagnostics", "fixture-sensitive-acp-content-7129"
 	installSecretTestGuard(t, id, secret)
@@ -629,6 +722,14 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 			case "session/new":
 				if req.Method == "session/new" {
 					switch mode {
+					case "slow_new":
+						select {
+						case <-time.After(45 * time.Second):
+						case <-ctx.Done():
+							return nil, nil
+						}
+					case "exit_before_new":
+						os.Exit(3)
 					case "login_required":
 						return nil, &acp.Error{Code: -32000, Message: "login required"}
 					case "reject_meta":

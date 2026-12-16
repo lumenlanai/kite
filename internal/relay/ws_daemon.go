@@ -487,6 +487,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 		go a.recoverRestartConnection(machineID, conn, hello.StartedAt)
 	}
 	a.broadcastFleet()
+	a.deliverPendingStartKills(machineID, conn, hello)
 
 	// daemon 重启 reconcile：据 hello 上报的现存会话集对账，把库里仍 Running
 	// 却没在上报集里的僵尸会话（daemon 重启后真没了、没人发 session.done）落 Done(daemon_restart)。
@@ -600,7 +601,6 @@ func (a *App) cleanupDaemonDisconnect(machineID string, conn *wsConn) {
 		a.adminRunsOnDaemonDisconnect(machineID)
 		a.sessionObserver().ScheduleCloudMachineOffline(machineID)
 		a.noteContainerDisconnected(machineID)
-		a.failInitialStarts(context.Background(), machineID, "", nil)
 		a.audit.Log(AuditEntry{Kind: AuditMachineDisconnect, MachineID: machineID, Actor: "daemon"})
 		a.switchMachineOffline(machineID) // 排队的换模型请求落 failed(machine_offline)，生效中的落 unconfirmed
 		// 只有机器真离线（无重连接管）才清额度 pending；旧连接被新连接替换时不能误删

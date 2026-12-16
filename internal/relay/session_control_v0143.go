@@ -873,7 +873,7 @@ func (a *App) executeSessionControl(ctx context.Context, owner, method string, p
 			return nil, true, hintedError{code: "close_unconfirmed", hint: agenttext.T(agenttext.ZH, "session.close_unconfirmed", nil)}
 		}
 	}
-	if !s.Running || !a.hub.DaemonOnline(s.MachineID) {
+	if !(method == sessiontools.Close && s.Phase == wire.PhasePreparing) && (!s.Running || !a.hub.DaemonOnline(s.MachineID)) {
 		return nil, true, beforeToolEffect(fmt.Errorf("session_unavailable"))
 	}
 	switch method {
@@ -919,7 +919,7 @@ func (a *App) executeSessionControl(ctx context.Context, owner, method string, p
 		defer cancel()
 		// 契约 J10：挂起（机器掉线）不再让 Running 变 false，要同时看 SuspendedAt——关闭途中掉线仍立即返回，不空等满 8 秒。
 		cur, found, err := a.waitSessionSB(waitCtx, s.ID, func(cur Session, found bool) bool {
-			return !found || !cur.Running || cur.SuspendedAt != nil
+			return !found || cur.EndedAt != nil || cur.Phase != wire.PhasePreparing && (!cur.Running || cur.SuspendedAt != nil)
 		})
 		if err == nil {
 			return map[string]any{"status": "closed", "sessionId": s.ID, "resumable": found && cur.Resumable}, true, nil

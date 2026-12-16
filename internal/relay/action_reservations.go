@@ -659,7 +659,14 @@ func (a *App) reclaimOne(ctx context.Context, snapshot memberReservation) {
 		return
 	}
 	// 会话其实已经起来了（回执 / 钩子丢了）：直接记 consumed。
-	if a.reservedSessionRunning(ctx, cur) {
+	running, starting := a.reservedSessionRunning(ctx, cur)
+	if starting {
+		if err := a.actionGrants.renewStartingReservation(ctx, cur.SessionID, cur.Attempt); err != nil {
+			a.log.Warn("could not renew the starting session reservation", zap.String("session", cur.SessionID), zap.Int("attempt", cur.Attempt), zap.Error(err))
+		}
+		return
+	}
+	if running {
 		_ = a.actionGrants.consumeReservation(ctx, cur.SessionID)
 		return
 	}
@@ -786,14 +793,31 @@ func (a *App) fenceFailedMemberStart(ctx context.Context, machineID, sid string)
 }
 
 // reservedSessionRunning：占位对应的会话此刻是不是在跑（有库读库）。
-func (a *App) reservedSessionRunning(ctx context.Context, r memberReservation) bool {
+func (a *App) reservedSessionRunning(ctx context.Context, r memberReservation) (running, starting bool) {
 	if a.actionGrants != nil && a.actionGrants.db != nil {
 		var running int
-		err := a.actionGrants.db.QueryRowContext(ctx, `SELECT running FROM sessions WHERE id=?`, r.SessionID).Scan(&running)
-		return err == nil && running == 1
+		var phase wire.SessionPhaseValue
+		err := a.actionGrants.db.QueryRowContext(ctx, `SELECT running,phase FROM sessions WHERE id=?`, r.SessionID).Scan(&running, &phase)
+		return err == nil && running == 1, err == nil && phase == wire.PhasePreparing
 	}
 	s, ok := a.sessions.Get(r.SessionID)
-	return ok && s.Running
+	return ok && s.Running, ok && s.Phase == wire.PhasePreparing
+}
+
+func (s *actionGrantStore) renewStartingReservation(ctx context.Context, sid string, attempt int) error {
+	until := time.Now().Add(reservationLease).UTC()
+	if s.db != nil {
+		_, err := s.db.ExecContext(ctx, `UPDATE action_member_reservations SET lease_until=?,cancel_sent_at=NULL,next_check_at=NULL
+			WHERE session_id=? AND state='starting' AND attempt=?`, until, sid, attempt)
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r, ok := s.reservations[sid]; ok && r.State == reservationStarting && r.Attempt == attempt {
+		r.LeaseUntil, r.CancelSentAt, r.NextCheckAt = until, nil, nil
+		s.reservations[sid] = r
+	}
+	return nil
 }
 
 // noteReservationCancelAck 处理对取消帧（session.kill.result）的回执。返回是否是我们的取消回执。
@@ -806,7 +830,7 @@ func (a *App) noteReservationCancelAck(machineID string, res wire.SessionKillRes
 	if !ok || a.actionGrants == nil {
 		return false
 	}
-	if sid != res.SessionID || res.Status != wire.SessionKillFailed || res.Code != wire.SessionKillCodeNotFound {
+	if sid != res.SessionID || res.Status != wire.SessionKillFailed || (res.Code != wire.SessionKillCodeNotFound && res.Code != "session_starting") {
 		return true
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -822,6 +846,12 @@ func (a *App) noteReservationCancelAck(machineID string, res wire.SessionKillRes
 	defer unlock()
 	cur, found, err := a.actionGrants.reservationOf(ctx, sid)
 	if err != nil || !found || cur.State != reservationStarting || cur.Attempt != attempt || !cur.LeaseUntil.Before(time.Now()) {
+		return true
+	}
+	if res.Code == "session_starting" {
+		if err := a.actionGrants.renewStartingReservation(ctx, sid, attempt); err != nil {
+			a.log.Warn("could not renew reservation after daemon startup acknowledgement", zap.String("session", sid), zap.Int("attempt", attempt), zap.Error(err))
+		}
 		return true
 	}
 	if err := a.fenceReserved(ctx, cur, "ack_not_found"); err != nil {

@@ -342,6 +342,7 @@ type App struct {
 	terminalFinalizationHandoffMu sync.Mutex
 	terminalFinalizationHandoffs  map[string]terminalFinalizationIntent
 	phaseStarts                   sync.Map
+	pendingStartKills             sync.Map // session ID -> closed startup run ID
 	deviceShellStarts             *targetReplyRouter[wire.SessionError]
 	// Bounded striped locks serialize compound session lifecycle transitions
 	// (Done→finalization, old-finalization→Start/Delete/Reopen) without an unbounded
@@ -2402,6 +2403,9 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 			}
 		}()
 		runID := phaseFrameRunID(f)
+		if a.ignoreEndedStart(machineID, ev.SessionID, runID) {
+			return
+		}
 		switch a.admitSessionStartedLocked(machineID, ev, runID) {
 		case startedKillThenACK:
 			a.killDaemonSession(machineID, ev.SessionID)
@@ -3398,7 +3402,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		if ev.RequestID != "" {
 			a.failPhaseStart(machineID, ev.RequestID, ev.Code)
 			a.notifyDeviceShellStart(machineID, ev.RequestID, "", orDefault(ev.Code, "start_failed"))
-			a.failInitialStarts(context.Background(), machineID, ev.RequestID, nil)
+			a.failInitialStarts(context.Background(), machineID, ev.RequestID, startDeliveryReason(ev.Code))
 			if sid, ok := plannedSessionIDOfStartRequest(ev.RequestID); ok && (ev.SessionID == "" || ev.SessionID == sid) {
 				ctx, cancel := context.WithTimeout(frameCtx, 10*time.Second)
 				err := a.fenceFailedMemberStart(ctx, machineID, sid)
@@ -6402,6 +6406,19 @@ func (a *App) killSessionAs(actor string, origin *wsConn, srcIP, ua string, cmd 
 		Kind: AuditSessionKill, MachineID: machineID, SessionID: cmd.SessionID, Actor: actor,
 		SourceIP: srcIP, UA: ua, Result: "ok", Detail: strings.TrimSpace(auditExtra),
 	})
+	if cur, found := a.sessions.Get(cmd.SessionID); found && cur.Phase == wire.PhasePreparing && !a.hub.DaemonOnline(machineID) {
+		if closed, err := a.closeStartingOffline(cur); err != nil || closed {
+			reply := wire.SessionKillResult{RequestID: cmd.RequestID, SessionID: cmd.SessionID, Status: wire.SessionKillAccepted}
+			if err != nil {
+				a.log.Warn("could not close offline startup", zap.String("session", cmd.SessionID), zap.Error(err))
+				reply.Status, reply.Code = wire.SessionKillFailed, "close_unconfirmed"
+				a.emitKillResult(origin, actor, reply)
+				return reply.Code
+			}
+			a.emitKillResult(origin, actor, reply)
+			return ""
+		}
+	}
 	routed, err := wire.NewFrame(wire.TypeSessionKill, cmd)
 	if err != nil || !a.routeToDaemon(machineID, routed) {
 		a.emitKillResult(origin, actor, wire.SessionKillResult{RequestID: cmd.RequestID, SessionID: cmd.SessionID, Status: wire.SessionKillFailed, Code: "route_unavailable", Message: "关闭请求未能送达目标机器"})

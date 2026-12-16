@@ -53,7 +53,6 @@ const (
 // forever. Thirty seconds spans ordinary reconnect jitter while still giving the user a bounded
 // failure. The already-durable started record is followed by a durable compensating done before
 // the caller is released.
-const sessionStartBarrierTimeout = 30 * time.Second
 
 var errSessionStartNotDurable = errors.New("daemon: reliable session start is unavailable")
 var errSessionStartRejected = errors.New("daemon: relay rejected session start")
@@ -2025,7 +2024,7 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 			}
 			// A delivery immediately behind the resume sees it starting, before the
 			// spawn goroutine gets to its first instruction.
-			run.settleStarting = l.sup.markStarting(cmd.SessionID)
+			run.settleStarting = l.sup.markStartingRun(cmd.SessionID, cmd.RunID)
 			go func() {
 				if err := l.sup.resumeSessionAt(cmd, receivedAt, run); err != nil && !run.cancelled.Load() {
 					l.log.Warn("恢复会话失败", zap.String("session", cmd.SessionID), zap.Error(err))
@@ -3384,8 +3383,12 @@ func (l *RelayLink) compensateUnstartedSession(box *eventOutbox, started wire.Fr
 	}
 	var startedFact wire.SessionStarted
 	_ = started.Decode(&startedFact)
+	code := startupFailureCode(cause)
+	if code == "" {
+		code = "start_barrier_cancelled"
+	}
 	frame, err := wire.NewFrame(wire.TypeSessionDone, wire.SessionDone{
-		SessionID: sessionID, RunID: startedFact.RunID, Code: "start_barrier_cancelled", Message: cause.Error(),
+		SessionID: sessionID, RunID: startedFact.RunID, Code: code, Message: cause.Error(),
 	})
 	if err != nil {
 		return err
@@ -3532,10 +3535,10 @@ func (l *RelayLink) reserveAndAwaitSessionStartedWithTimeout(ctx context.Context
 		err = fmt.Errorf("relay did not apply session.started within %s", timeout)
 		l.removeSessionStartBarrier(stored.DeliveryID, ready)
 	}
+	if cause := context.Cause(ctx); cause != nil {
+		err = cause
+	}
 	if run != nil {
-		if cause := context.Cause(ctx); cause != nil {
-			err = cause
-		}
 		return startBarrierFailed{deliveryID: stored.DeliveryID, cause: err}
 	}
 	if compensateErr := l.compensateUnstartedSession(box, stored, err); compensateErr != nil {
@@ -3543,6 +3546,9 @@ func (l *RelayLink) reserveAndAwaitSessionStartedWithTimeout(ctx context.Context
 	}
 	if l.markSessionStartCanceled(stored.DeliveryID) {
 		l.startAckTerminalEventWithBox(l.currentEventOutbox(), stored.DeliveryID)
+	}
+	if code := startupFailureCode(err); code != "" {
+		return acpStartupError{code: code, cause: err, terminalSent: true}
 	}
 	return fmt.Errorf("session.started barrier failed after durable reservation: %w", err)
 }
@@ -3986,6 +3992,8 @@ func (l *RelayLink) handleSessionKill(cmd wire.SessionKill) {
 		switch {
 		case errors.Is(err, errKillSessionNotFound):
 			result.Code = wire.SessionKillCodeNotFound
+		case errors.Is(err, errKillSessionStarting):
+			result.Code = "session_starting"
 		case errors.Is(err, errKillPermissionMode), errors.Is(err, errKillResumeUnavailable):
 			result.Code = err.Error()
 			l.sup.emitSessionErrorForRequest(cmd.RequestID, cmd.SessionID, result.Code, "", "")

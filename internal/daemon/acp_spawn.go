@@ -28,6 +28,33 @@ func acpRoute(row agentRow, transport wire.SessionTransport) bool {
 
 var errACPPermissionUnsupported = errors.New("permission_mode_unsupported")
 
+type errAgentExited struct{ code int }
+
+func (e *errAgentExited) Error() string {
+	return fmt.Sprintf("agent exited during startup (exit code %d)", e.code)
+}
+
+type acpStartupError struct {
+	code         string
+	cause        error
+	terminalSent bool
+}
+
+func (e acpStartupError) Error() string { return e.cause.Error() }
+func (e acpStartupError) Unwrap() error { return e.cause }
+
+func startupFailureCode(cause error) string {
+	var exited *errAgentExited
+	switch {
+	case errors.As(cause, &exited):
+		return "agent_exited"
+	case errors.Is(cause, errStartCancelled):
+		return "start_cancelled"
+	default:
+		return ""
+	}
+}
+
 // acpSessionEnvironment 是 ACP 会话进程环境里与密钥交付有关的三项：会话号、本机 socket、daemon 路径。
 // 与终端承载同名同值（proc_term.go），**不含会话凭据**：命令靠进程树身份取值，凭据只用于云鸢工具调用。
 func acpSessionEnvironment(sessionID, socket, daemonBin string) []string {
@@ -57,7 +84,7 @@ func (p *ProcSupervisor) acpSessionFor(sessionID string) *acpSession {
 // spawnACPSession 起 `dsh --profile acp`，建对象，握手，登记。resume 为真时用 dsh-state 里记下的 nativeId 做 session/resume，
 // 并把 meta.requestID（relay 的 SessionResume.RequestID）回显在 SessionStarted 上。
 // 起 TUI 的红线照旧：不注入 API key、不覆盖 HOME。
-func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta sessionMeta, resume, emitStarted bool) error {
+func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta sessionMeta, resume, emitStarted bool) (spawnErr error) {
 	meta.finished = make(chan struct{})
 	row, _ := rowFor(meta.vendor)
 	profile := row.acp
@@ -73,19 +100,41 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 			return &runtimeKeyUnavailable{Reason: reason}
 		}
 	}
-	settle := p.markStarting(sessionID)
+	settle := p.markStartingRun(sessionID, meta.lifecycleRunID)
 	defer settle()
-	deadline := meta.startDeadline
+	startCtx, cancelStart := context.WithCancelCause(p.startContext(sessionID))
+	defer cancelStart(nil)
+	deadline := time.Now().Add(runtimeACPBudget)
+	if !meta.startDeadline.IsZero() && meta.startDeadline.Before(deadline) {
+		deadline = meta.startDeadline
+	}
 	meta.startDeadline = time.Time{}
-	if deadline.IsZero() {
-		deadline = time.Now().Add(runtimeACPBudget)
-	}
-	parent := p.ctx
-	if meta.run != nil {
-		parent = meta.run.ctx
-	}
-	startCtx, cancelStart := context.WithDeadline(parent, deadline)
-	defer cancelStart()
+	prepCtx, cancelPrep := context.WithDeadline(startCtx, deadline)
+	defer cancelPrep()
+	configCtx := context.WithValue(startCtx, startPhaseKey{}, true)
+	registered, startedReserved := false, false
+	defer func() {
+		if spawnErr == nil || registered {
+			return
+		}
+		var settled acpStartupError
+		if errors.As(spawnErr, &settled) {
+			return
+		}
+		cause := context.Cause(startCtx)
+		code := startupFailureCode(cause)
+		if code == "" {
+			return
+		}
+		if startedReserved {
+			if meta.run != nil && meta.run.runID != "" {
+				p.finishResumeRun(meta.run, code, false, cause.Error(), nil)
+			} else {
+				p.emitStartupDone(sessionID, meta.lifecycleRunID, code, cause.Error())
+			}
+		}
+		spawnErr = acpStartupError{code: code, cause: cause, terminalSent: startedReserved}
+	}()
 	var managed *managedCmd
 	var cmd *exec.Cmd
 	var err error
@@ -98,7 +147,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		}
 	}()
 	if profile.startManaged != nil {
-		managed, err = profile.startManaged(p.ctx, startCtx, spec)
+		managed, err = profile.startManaged(p.ctx, prepCtx, spec)
 		if err != nil {
 			return err
 		}
@@ -112,7 +161,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		}
 	} else {
 		if profile.minVersion != "" {
-			_, version := launchBinVersion(startCtx, spec.Bin, nil, meta.workspace, "")
+			_, version := launchBinVersion(prepCtx, spec.Bin, nil, meta.workspace, "")
 			if version != "" && semver.Compare(version, "v"+profile.minVersion) < 0 {
 				return errors.New("transport_unsupported")
 			}
@@ -181,7 +230,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		servers := kiteACPMCPServers(p.mcpSocket, p.mcpDaemonBin, sessionID, key, meta.toolProfile)
 		mcpDeclared = append(mcpDeclared, wire.SessionMCPListingServer{Name: mcpServerName, Transport: "stdio", Source: "kite"})
 		if meta.appMCP != nil && meta.appMCP.Hub != nil {
-			releaseHub = p.plugins.registerSessionHub(startCtx, sessionID, meta.appMCP, meta.appEnv, meta.vendor)
+			releaseHub = p.plugins.registerSessionHub(prepCtx, sessionID, meta.appMCP, meta.appEnv, meta.vendor)
 		}
 		if meta.appMCP != nil && meta.appMCP.Hub == nil {
 			credentials := make([]appMCPServerCredential, 0, len(meta.appMCP.Servers))
@@ -234,7 +283,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	meta.appMCPLoaded = false
 	var keyResult runtimeKeyResult
 	if managed != nil {
-		keyResult = p.runtimeKeys.EnvFor(startCtx, meta.vendor, cmd.Env, spawnACP, meta.keyPlan)
+		keyResult = p.runtimeKeys.EnvFor(prepCtx, meta.vendor, cmd.Env, spawnACP, meta.keyPlan)
 		cmd.Env = keyResult.Env
 		keyResult.Env = nil
 	}
@@ -274,7 +323,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 			teamModel, modelOption = modelOption, ""
 		}
 		selection, err := headlessSelectionArgs(meta.vendor, model, effort, "", headlessSelectionSource{
-			ctx: startCtx, bin: spec.Bin, dir: cmd.Dir, env: cmd.Env, extraArgs: spec.ExtraArgs, profile: "acp", team: team, launchModel: meta.launchModel,
+			ctx: prepCtx, bin: spec.Bin, dir: cmd.Dir, env: cmd.Env, extraArgs: spec.ExtraArgs, profile: "acp", team: team, launchModel: meta.launchModel,
 		})
 		if err != nil {
 			return err
@@ -297,7 +346,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 			cmd.Args = append(cmd.Args, args...)
 		}
 	}
-	if err := startCtx.Err(); err != nil {
+	if err := prepCtx.Err(); err != nil {
 		return err
 	}
 	setProcGroup(cmd)
@@ -313,8 +362,9 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	stderrGuard := newRuntimeGuardWriter(&stderr)
 	cmd.Stderr = stderrGuard
 	s := newACPSession(dshOptions{
-		Identity:  dshIdentity{ProjectID: meta.actionProjectID, WorkOrderID: meta.actionWorkOrderID, Role: meta.actionRole, Attempt: meta.actionAttempt, PermissionMode: meta.permissionMode, Purpose: meta.purpose},
-		SessionID: sessionID, Workspace: meta.workspace, Agent: meta.agent, Cmd: cmd, Emit: p.emit, Log: p.log,
+		HandshakeTimeout: -1,
+		Identity:         dshIdentity{ProjectID: meta.actionProjectID, WorkOrderID: meta.actionWorkOrderID, Role: meta.actionRole, Attempt: meta.actionAttempt, PermissionMode: meta.permissionMode, Purpose: meta.purpose},
+		SessionID:        sessionID, Workspace: meta.workspace, Agent: meta.agent, Cmd: cmd, Emit: p.emit, Log: p.log,
 		LedgerDir: p.deliveryDir(sessionID), RecordsDir: p.acpRecordsDir(profile), RequestID: meta.requestID, MCPServers: mcpServers,
 		MCPDeclared: mcpDeclared, AppMCPUnavailable: meta.appMCPUnavailable,
 		Vendor: meta.vendor, Profile: profile, AuthKeyPresent: hasAuthKey,
@@ -326,18 +376,21 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	s.turnArbiter = p.sessionTurnArbiter(sessionID, meta.vendor)
 	s.lifecycleRunID = meta.lifecycleRunID
 	deferredTerminal := meta.run != nil && meta.run.runID != ""
-	if deferredTerminal {
-		s.terminalOwner.Store(acpTerminalDeferred)
-	}
-	registered := false
+	s.terminalOwner.Store(acpTerminalDeferred)
 	defer func() {
-		if registered || meta.resumeSnapshot == nil {
+		if registered {
 			return
 		}
 		if s.cmd != nil && s.cmd.Process != nil {
+			if errors.Is(context.Cause(startCtx), errStartCancelled) {
+				killProcGroup(s.cmd)
+			}
 			_ = s.Close()
 		} else {
 			s.closeOutWith(nil)
+		}
+		if meta.resumeSnapshot == nil {
+			return
 		}
 		s.mu.Lock()
 		s.recordReleased = true
@@ -369,7 +422,11 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	}
 	commons := p.beginSessionCommons(sessionID, meta)
 	defer commons.abort()
+	if err := prepCtx.Err(); err != nil {
+		return err
+	}
 	startErr := start()
+	cancelPrep()
 	clearEnvSecret(cmd)
 	if startErr != nil {
 		return startErr
@@ -388,6 +445,8 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	peerDone := make(chan struct{})
 	go func() {
 		waitErr := wait()
+		s.markProcessDone()
+		cancelStart(&errAgentExited{code: s.exitCode()})
 		cleanupPatch()
 		stderrGuard.Close()
 		// 进程退出留一条记录（退出码 + stderr 尾部）：对话被关时据此分辨是 DSH 自己退出还是别处关的（rc5 P41）。
@@ -404,13 +463,19 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 			p.mcpIdentities.release(identity) // 会话进程退出：密钥作废
 		}
 		s.onProcessExit(waitErr)
-		s.markProcessDone()
 		<-peerDone // retain fingerprints until ACP buffered output has drained
 		releaseProviderKey()
 		if keyResult.Release != nil {
 			keyResult.Release()
 		}
 	}()
+	stopStartupKill := context.AfterFunc(startCtx, func() {
+		if errors.Is(context.Cause(startCtx), errStartCancelled) {
+			killProcGroup(cmd)
+			s.killProcess()
+		}
+	})
+	defer stopStartupKill()
 	go func() {
 		defer close(peerDone)
 		s.serveACP(p.ctx)
@@ -420,6 +485,9 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		resumeID = nativeID
 	}
 	if err := s.handshake(startCtx, resumeID); err != nil {
+		if !errors.Is(err, acp.ErrClosed) {
+			cancelStart(err)
+		}
 		s.killProcess()
 		if tail := stderr.String(); tail != "" {
 			return fmt.Errorf("%w (%s)", err, truncateACPRunes(tail, 300))
@@ -447,19 +515,13 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		eligible := p.secretEligible != nil && p.secretEligible(meta.vendor, meta.kind, meta.purpose)
 		markSecretDelivery(identity, eligible, row, runtime.GOOS, meta.permissionMode, "")
 	}
-	if managed == nil && meta.actionRole != "" {
-		if err := awaitAgentToolsReady(startCtx, s.processDone, identity); err != nil {
-			_ = s.ForceKill()
-			return fmt.Errorf("%w: %v", errKiteToolsNotConnected, err)
-		}
-	}
 	if managed != nil {
 		if resume && hasLaunch {
 			s.mu.Lock()
 			current := s.modelRawLocked()
 			s.mu.Unlock()
 			if current != meta.launchModel {
-				err = s.configureContext(startCtx, meta.launchModel, "")
+				err = s.configureContext(configCtx, meta.launchModel, "")
 			}
 			if err != nil && !errors.Is(err, errDSHClosed) {
 				reason := "not_confirmed"
@@ -470,7 +532,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 				err = nil
 			}
 		} else if teamModel != "" {
-			err = s.configureTeamContext(startCtx, team, teamModel, effortOption)
+			err = s.configureTeamContext(configCtx, team, teamModel, effortOption)
 		} else {
 			s.mu.Lock()
 			current := s.modelRawLocked()
@@ -479,7 +541,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 			if modelOption == current || paired && provider == "deepseek-official" && modelOption == model {
 				modelOption = ""
 			}
-			err = s.configureContext(startCtx, modelOption, effortOption)
+			err = s.configureContext(configCtx, modelOption, effortOption)
 		}
 	}
 	if err != nil {
@@ -502,7 +564,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		if requested == current {
 			requested = ""
 		}
-		if err := s.configureContext(startCtx, requested, effort); err != nil {
+		if err := s.configureContext(configCtx, requested, effort); err != nil {
 			if errors.Is(err, errDSHClosed) {
 				s.Close()
 				return err
@@ -527,7 +589,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		current := s.config[dshOptEffort]
 		s.mu.Unlock()
 		if selected != "" && selected != current {
-			if err := s.configureContext(startCtx, "", selected); err != nil {
+			if err := s.configureContext(configCtx, "", selected); err != nil {
 				if errors.Is(err, errDSHClosed) {
 					s.Close()
 					return err
@@ -539,6 +601,9 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 				meta.unapplied = append(meta.unapplied, wire.UnappliedDetail{Code: "effort", Reason: reason})
 			}
 		}
+	}
+	if cause := context.Cause(startCtx); cause != nil {
+		return cause
 	}
 	actualModel, actualEffort := s.configValues()
 	if managed == nil {
@@ -581,14 +646,21 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 			s.Close()
 			return ferr
 		}
-		if gerr := p.reserveAndAwaitSessionStartedContext(resumeBarrierContext(startCtx, meta.run), frame, min(sessionStartBarrierTimeout, time.Until(startDeadline(startCtx)))); gerr != nil {
+		if gerr := p.reserveAndAwaitSessionStartedContext(resumeBarrierContext(startCtx, meta.run), frame, 0); gerr != nil {
+			var barrier startBarrierFailed
+			startedReserved = errors.As(gerr, &barrier)
 			if meta.resumeSnapshot == nil {
 				_ = s.Close()
 			}
 			return fmt.Errorf("durable session.started: %w", gerr)
 		}
+		startedReserved = true
 	}
 	p.mu.Lock()
+	if cause := context.Cause(startCtx); cause != nil {
+		p.mu.Unlock()
+		return cause
+	}
 	if meta.run != nil && meta.run.cancelled.Load() {
 		p.mu.Unlock()
 		_ = s.ForceKill()
@@ -605,7 +677,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		}
 		return errUpgradeDraining
 	}
-	if deferredTerminal && !s.terminalOwner.CompareAndSwap(acpTerminalDeferred, acpTerminalNone) {
+	if !s.terminalOwner.CompareAndSwap(acpTerminalDeferred, acpTerminalNone) {
 		p.mu.Unlock()
 		s.mu.Lock()
 		message := s.deferredCloseMessage
@@ -643,7 +715,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	if identity != nil && identity.toolsListedAt.Load() != 0 {
 		p.noteKiteToolsAttached(sessionID, identity, true)
 	}
-	if managed == nil && meta.actionRole == "" {
+	if managed == nil {
 		go func() {
 			if !errors.Is(awaitAgentToolsReady(p.ctx, s.processDone, identity), errKiteToolsNotConnected) {
 				return
@@ -828,6 +900,13 @@ func (p *ProcSupervisor) resumeACP(cmd wire.SessionResume, st dshStateDoc, deadl
 		return err
 	}
 	if err := p.spawnACPSession(cmd.SessionID, spec, meta, true, true); err != nil {
+		var startup acpStartupError
+		if errors.As(err, &startup) {
+			if !startup.terminalSent {
+				p.emitSessionErrorForRequest(meta.requestID, cmd.SessionID, startup.code, startup.Error(), "")
+			}
+			return err
+		}
 		if errors.Is(err, errRuntimeMarkerFailed) {
 			p.finishResumeRun(run, "runtime_marker_failed", true, "", nil)
 			return err

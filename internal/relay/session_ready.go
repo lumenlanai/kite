@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"go.uber.org/zap"
@@ -30,6 +31,9 @@ func (a *App) applySessionReadyFact(machineID string, ev wire.SessionReady) erro
 	s, ok := a.sessions.Get(ev.SessionID)
 	if !ok {
 		return fmt.Errorf("session.ready awaiting registration: %s", ev.SessionID)
+	}
+	if a.ignoreEndedStart(machineID, ev.SessionID, ev.RunID) {
+		return nil
 	}
 	if conn, connected := a.hub.DaemonConn(machineID); connected && conn.eventAckCap && ev.RunID != "" && s.MachineID == machineID {
 		if s.EndedAt != nil || s.RunID != ev.RunID || a.resumeRuns.get(s.ID, ev.RunID).state == resumeRunCanceling {
@@ -72,13 +76,83 @@ func (a *App) failStartingDeliveries(sid, reason string) {
 		return
 	}
 	for i := range rows {
-		if rows[i].Generation == "" && (rows[i].Reason == wire.WaitStart || rows[i].Initial) {
+		if deliveryPending(rows[i]) && rows[i].Generation == "" && (rows[i].Reason == wire.WaitStart || rows[i].Initial) {
 			why := reason
 			if rows[i].Source == "resume" {
 				why = "resume_not_started"
 			}
 			a.failDeliveryAs(ctx, &rows[i], s, why, wire.DeliverFailed)
 			a.deliveryWake(rows[i])
+		}
+	}
+}
+
+func startDeliveryReason(code string) string {
+	switch code {
+	case "agent_exited":
+		return "agent_exited"
+	case "start_cancelled":
+		return "session_ended"
+	default:
+		return "start_failed"
+	}
+}
+
+func (a *App) closeStartingOffline(snapshot Session) (bool, error) {
+	unlockMachine := a.lockMachineLifecycle(snapshot.MachineID)
+	defer unlockMachine()
+	unlock := a.lockSessionLifecycle(snapshot.ID)
+	defer unlock()
+	s, found := a.sessions.Get(snapshot.ID)
+	if !found || s.RunID != snapshot.RunID || s.MachineID != snapshot.MachineID {
+		return false, nil
+	}
+	if s.EndedAt != nil {
+		return true, nil
+	}
+	if s.Phase != wire.PhasePreparing || a.hub.DaemonOnline(s.MachineID) {
+		return false, nil
+	}
+	changed, _, err := a.sessions.DoneDurable(s.ID, wire.SessionEndCloseForced, false)
+	if err != nil || !changed {
+		return false, err
+	}
+	if s.RunID != "" {
+		a.pendingStartKills.Store(s.ID, s.RunID)
+	}
+	a.failStartingDeliveries(s.ID, "session_ended")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := a.finalizeAndConvergeEndedSessionLocked(ctx, s.ID, wire.SessionEndCloseForced, "", notifySessionOwner); err != nil {
+		a.log.Warn("offline startup closed before finalization completed", zap.String("session", s.ID), zap.Error(err))
+	}
+	return true, nil
+}
+
+func (a *App) ignoreEndedStart(machineID, sid, runID string) bool {
+	s, ok := a.sessions.Get(sid)
+	if !ok || runID == "" || s.RunID != runID || s.MachineID != machineID || s.EndedAt == nil {
+		return false
+	}
+	if conn, ok := a.hub.DaemonConn(machineID); ok {
+		a.sendStartClose(conn, sid, runID)
+	}
+	return true
+}
+
+func (a *App) sendStartClose(conn *wsConn, sid, runID string) bool {
+	frame, err := wire.NewFrame(wire.TypeSessionKill, wire.SessionKill{SessionID: sid, RunID: runID, RequestID: "start-close:" + runID})
+	return err == nil && a.hub.sendToDaemonConn(conn, frame)
+}
+
+func (a *App) deliverPendingStartKills(machineID string, conn *wsConn, hello wire.Hello) {
+	unlock := a.lockMachineLifecycle(machineID)
+	defer unlock()
+	for _, run := range slices.Concat(hello.StartingRuns, hello.RunningRuns) {
+		if want, ok := a.pendingStartKills.Load(run.SessionID); ok && want == run.RunID && a.hub.isCurrentDaemon(machineID, conn) {
+			if s, found := a.sessions.Get(run.SessionID); found && s.MachineID == machineID && a.sendStartClose(conn, run.SessionID, run.RunID) {
+				a.pendingStartKills.CompareAndDelete(run.SessionID, want)
+			}
 		}
 	}
 }

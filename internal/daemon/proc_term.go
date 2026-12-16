@@ -212,7 +212,8 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 	defer func() { termPin.release() }()
 
 	// 从决定起这一刻到登记完（或起不来），会话「在起」：这期间到的送达只等，不判 ended（C21 R1）。
-	defer p.markStarting(sessionID)()
+	defer p.markStartingRun(sessionID, meta.lifecycleRunID)()
+	startCtx := p.startContext(sessionID)
 	if err := p.prepareSessionApps(sessionID, &meta); err != nil {
 		return err
 	}
@@ -774,18 +775,20 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 			p.cleanupTTYInjection(sessionID, meta)
 			return frameErr
 		}
-		timeout := sessionStartBarrierTimeout
-		if meta.autoRestore {
-			timeout = 0 // automatic restart replay waits across relay outages; p.ctx still cancels shutdown
-		}
-		var gateErr error
-		if meta.run != nil {
-			gateErr = p.reserveAndAwaitSessionStartedContext(resumeBarrierContext(meta.run.ctx, meta.run), frame, timeout)
-		} else {
-			gateErr = p.reserveAndAwaitSessionStarted(frame, timeout)
-		}
+		gateErr := p.reserveAndAwaitSessionStartedContext(resumeBarrierContext(startCtx, meta.run), frame, 0)
 		if gateErr != nil {
 			p.cleanupTTYInjection(sessionID, meta)
+			if errors.Is(context.Cause(startCtx), errStartCancelled) {
+				var barrier startBarrierFailed
+				var settled acpStartupError
+				switch {
+				case errors.As(gateErr, &barrier) && meta.run != nil:
+					p.finishResumeRun(meta.run, "start_cancelled", false, errStartCancelled.Error(), nil)
+				case !errors.As(gateErr, &settled):
+					p.emitSessionErrorForRequest(meta.requestID, sessionID, "start_cancelled", errStartCancelled.Error(), "")
+				}
+				return gateErr
+			}
 			if meta.run != nil && (meta.run.runID != "" || meta.run.cancelled.Load()) {
 				return gateErr
 			}
@@ -864,7 +867,7 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 		}
 	}()
 	var sess termSession
-	if gateErr := opencodeStartGate.wait(p.ctx, ocFeatures); gateErr != nil {
+	if gateErr := opencodeStartGate.wait(startCtx, ocFeatures); gateErr != nil {
 		err = gateErr
 	} else {
 		sess, err = newTermSession(p, sessionID, tty, spec.Bin, termArgs, meta.workspace, termEnv, cols, rows)
@@ -908,6 +911,14 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 
 	if err != nil {
 		p.cleanupTTYInjection(sessionID, meta)
+		if errors.Is(context.Cause(startCtx), errStartCancelled) {
+			if startedReserved {
+				p.emitStartupDone(sessionID, meta.lifecycleRunID, "start_cancelled", errStartCancelled.Error())
+			} else {
+				p.emitSessionErrorForRequest(meta.requestID, sessionID, "start_cancelled", errStartCancelled.Error(), "")
+			}
+			return errStartCancelled
+		}
 		p.log.Warn("起真 TUI 会话失败", zap.String("vendor", meta.vendor), zap.Error(err))
 		message := fmt.Sprintf("启动 %s 真 TUI 失败：%v（确认本机已装 %s 且在 PATH 中）", meta.vendor, err, meta.agent)
 		if startedReserved {
@@ -927,6 +938,18 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 	}()
 
 	p.mu.Lock()
+	if cause := context.Cause(startCtx); cause != nil {
+		p.mu.Unlock()
+		p.cleanupTTYInjection(sessionID, meta)
+		if errors.Is(cause, errStartCancelled) {
+			if startedReserved {
+				p.emitStartupDone(sessionID, meta.lifecycleRunID, "start_cancelled", cause.Error())
+			} else {
+				p.emitSessionErrorForRequest(meta.requestID, sessionID, "start_cancelled", cause.Error(), "")
+			}
+		}
+		return cause
+	}
 	if meta.run != nil && meta.run.cancelled.Load() {
 		p.mu.Unlock()
 		p.cleanupTTYInjection(sessionID, meta)
