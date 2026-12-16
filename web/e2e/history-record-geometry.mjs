@@ -1,4 +1,5 @@
 // 已结束行动「对话」页的几何门：成员浮层打开 / 收起前后，胶囊行与对话区的位置、尺寸一个像素都不变（提示一律不占位）。
+// 另含 F-MCP-J10：成员页头的工具胶囊与「没生效」浮层出现前后，页头、元信息行、对话流与输入框不动（?mockTools=…）。
 // 页面是 dev server 的 mock 数据：演示行动 t_hw 有 17 个对话（主持 1 + 成员 16，含已收起的），多于 8 个，走成员浮层。
 // 用法：pnpm dev --host 127.0.0.1 --port 5763 --strictPort & ，再
 //   PLAYWRIGHT_CORE_MODULE=<playwright-core/index.mjs> BASE_URL=http://127.0.0.1:5763 GATE_OUT=<目录> node e2e/history-record-geometry.mjs
@@ -155,6 +156,40 @@ try {
   before.boxes.forEach((box, i) => check(same(box, after.boxes[i]), `读取失败改变了第 ${i + 1} 个节点的布局`))
   await page.waitForTimeout(3500)
   check(laterPages <= 3, `后面的页持续 503 时 3.5 秒内请求了 ${laterPages} 次，应按退避不超过 3 次`)
+
+  // F-MCP-J10：成员页头的「云鸢工具没有接上」胶囊、「没生效」浮层出现前后（宽 1440 / 窄 820），
+  // 页头高度、元信息行高度、对话流首条与输入框的位置都不变；元信息行始终是一行。
+  for (const width of [1440, 820]) {
+    for (const scene of ['detached', 'one', 'two']) {
+      at(`成员会话 ${scene} @${width}`)
+      const tab = await browser.newPage({ viewport: { width, height: 860 }, locale: 'zh-CN' })
+      await tab.goto(`${base}/actions?mock=1&mockTools=${scene}&task=task:t_login&session=s_tools`, { waitUntil: 'load' })
+      await tab.waitForSelector('[data-testid="companion-head-meta"]', { timeout: 60_000 })
+      const measureHead = () => tab.evaluate(() => {
+        const box = (sel) => { const e = document.querySelector(sel); if (!e) return null; const r = e.getBoundingClientRect(); return { l: r.left, t: r.top, w: r.width, h: r.height } }
+        return { head: box('[data-testid="companion-head"]'), meta: box('[data-testid="companion-head-meta"]'),
+          row: box('[data-testid="chat-rows"] [data-row-key]'), composer: box('[data-testid="chat-composer"]') }
+      })
+      const chip = '[data-testid="companion-head-tools-detached"]'
+      const toast = tab.getByTestId('toast').filter({ hasText: '没生效' })
+      if (scene === 'detached') await tab.waitForSelector(chip, { timeout: 10_000 })
+      else await toast.first().waitFor({ state: 'visible', timeout: 10_000 })
+      const shown = await measureHead()
+      if (scene === 'two') check((await toast.first().getByTestId('toast-action').textContent()) === '查看', `@${width}：两项浮层应带「查看」`)
+      if (scene === 'one') check(await toast.first().getByTestId('toast-action').count() === 0, `@${width}：单项浮层不带按钮`)
+      if (scene === 'detached') await tab.waitForSelector(chip, { state: 'detached', timeout: 10_000 })
+      else await toast.first().waitFor({ state: 'detached', timeout: 15_000 })
+      const gone = await measureHead()
+      check(!!shown.head && !!shown.meta, `${scene}@${width}：没测到页头`)
+      check(shown.meta && shown.meta.h <= 18.5, `${scene}@${width}：元信息行换成了多行（高 ${shown.meta?.h}）`)
+      check(shown.head?.h === gone.head?.h && shown.meta?.h === gone.meta?.h, `${scene}@${width}：页头或元信息行高度变了 ${JSON.stringify([shown.head, shown.meta])} → ${JSON.stringify([gone.head, gone.meta])}`)
+      for (const k of ['row', 'composer']) {
+        if (shown[k] || gone[k]) check(Math.abs((shown[k]?.t ?? -1) - (gone[k]?.t ?? -2)) <= 0.5, `${scene}@${width}：${k} 的位置变了`)
+      }
+      await tab.screenshot({ path: path.join(out, `tools-${scene}-${width}.png`) })
+      await tab.close()
+    }
+  }
 } catch (e) {
   failures.push(`门没跑完（停在「${stage}」）：${e instanceof Error ? e.message : String(e)}`)
   await page.screenshot({ path: path.join(out, 'error.png') }).catch(() => undefined)
