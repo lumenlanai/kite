@@ -565,6 +565,27 @@ func TestSessionStartedBarrierWaitsForEarlierEvents(t *testing.T) {
 			t.Fatalf("started row = %+v err=%v", row, err)
 		}
 	})
+	t.Run("permanent_apply_nacks", func(t *testing.T) {
+		app, conn, _, started := setup(t)
+		if n := app.drainTerminalEventInbox(t.Context(), 1); n != 1 {
+			t.Fatalf("drained %d, want seq1", n)
+		}
+		// A permanent admission error marks the started row dead and answers NACK at once.
+		app.cfg.ReleaseMaintenance = true
+		if !app.acceptReliableTerminalFrame("M1", conn, started) {
+			t.Fatal("permanent apply error closed the daemon connection")
+		}
+		if ack, ok := routedEventAck(conn, "d-started"); !ok || ack.IsAccepted() || ack.Reason == "" {
+			t.Fatalf("permanent apply ACK = %+v ok=%v", ack, ok)
+		}
+		event, err := newTerminalInboxEvent("M1", started, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row, err := terminalInboxLookupEvent(t.Context(), app.terminalInbox, event); err != nil || row == nil || row.Status != terminalInboxDead {
+			t.Fatalf("permanent apply left the started row %+v err=%v", row, err)
+		}
+	})
 	t.Run("dead_replay_nacks", func(t *testing.T) {
 		app, conn, _, started := setup(t)
 		// 旧版 relay 落 dead 时不带确认前缀。

@@ -315,8 +315,9 @@ func TestConvArchivePartsAndPrune(t *testing.T) {
 		t.Fatalf("expired reservation was not reclaimed: %v, %v", outcome, err)
 	}
 	var headState string
-	if err := pg.db.QueryRowContext(ctx, `SELECT state FROM conv_archive_parts WHERE session_id=?`, head).Scan(&headState); err != nil || headState != "reaping" {
-		t.Fatalf("failed reservation was not deferred: %q %v", headState, err)
+	var headDue bool // still due now: the failed row would sit at the head of the next round
+	if err := pg.db.QueryRowContext(ctx, `SELECT state, `+convReapDue+` FROM conv_archive_parts WHERE session_id=?`, head).Scan(&headState, &headDue); err != nil || headState != "reaping" || headDue {
+		t.Fatalf("failed reservation was not deferred: %q due=%t %v", headState, headDue, err)
 	}
 	if count := pg.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM conv_archive_parts WHERE session_id=?`, old); count.Scan(&part.Part) != nil || part.Part != 0 {
 		t.Fatal("expired reservation row remains")
