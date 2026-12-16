@@ -88,7 +88,7 @@ jobs:
         shard: ${{ fromJSON(needs.plan.outputs.go_shards) }}
     services:
       redis:
-        image: redis:7.0
+        image: mirror.gcr.io/library/redis:7.0@sha256:352c1fdadc91926edda08f45aeb3f27f37194c2f14101229c0523a11195c96e3
         ports:
           - 6379/tcp
         options: >-
@@ -97,7 +97,7 @@ jobs:
           --health-timeout 3s
           --health-retries 10
       mysql:
-        image: mysql:8.0.13
+        image: mirror.gcr.io/library/mysql:8.0.13@sha256:196c04e1944c5e4ea3ab86ae5f78f697cf18ee43865f25e334a6ffb1dbea81e6
         env:
           MYSQL_ROOT_PASSWORD: ci_root_pw
           MYSQL_DATABASE: kite_test
