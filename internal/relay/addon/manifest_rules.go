@@ -175,6 +175,28 @@ func Parse(pluginJSON, mcpJSON []byte) (*Manifest, error) {
 	if json.Unmarshal(config["mcpServers"], &m.Servers) != nil || m.Servers == nil {
 		return nil, &InputError{Field: "mcpServers"}
 	}
+	var serverFields map[string]map[string]json.RawMessage
+	if json.Unmarshal(config["mcpServers"], &serverFields) != nil {
+		return nil, &InputError{Field: "mcpServers"}
+	}
+	for _, name := range slices.Sorted(maps.Keys(m.Servers)) {
+		server, fields := m.Servers[name], serverFields[name]
+		if server.Type == "streamable-http" {
+			for _, key := range []string{"command", "args", "cwd", "env"} {
+				if _, present := fields[key]; present {
+					return nil, &InputError{Field: "mcpServers." + name + "." + key}
+				}
+			}
+		}
+		if server.Type == "stdio" {
+			if _, present := fields["args"]; present && server.Args == nil {
+				return nil, &InputError{Field: "mcpServers." + name + ".args"}
+			}
+			if _, present := fields["cwd"]; present && server.Cwd == "" {
+				return nil, &InputError{Field: "mcpServers." + name + ".cwd"}
+			}
+		}
+	}
 	if err := m.Validate(); err != nil {
 		return nil, err
 	}
@@ -344,12 +366,6 @@ func (m *Manifest) validateServers() error {
 			u, err := url.Parse(s.URL)
 			if err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" || u.Fragment != "" || s.Command != "" {
 				return &InputError{Field: field + ".url"}
-			}
-			if s.Args != nil {
-				return &InputError{Field: field + ".args"}
-			}
-			if s.Cwd != "" {
-				return &InputError{Field: field + ".cwd"}
 			}
 			host := strings.ToLower(u.Hostname())
 			if !validHost(host) {
