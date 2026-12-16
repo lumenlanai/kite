@@ -944,13 +944,6 @@ func (a *App) upgradeStatusSideWork(machineID string, conn *wsConn) {
 	}
 }
 
-// settled reports whether every upgrade report the connection read has been applied.
-func (q *upgradeStatusQueue) settled() bool {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return len(q.pending) == 0
-}
-
 // handleDaemonBinary 处理 daemon 上行的一条二进制 PTY 帧：解头取 sessionId + seq，
 // 按会话 owner 定向直播给 web。安全闸**与 JSON term.output 路完全一致**——broadcastSessionEvent 同款
 // sessionVisibleTo（owner/scope）守门。给协商了二进制的 web 直发二进制（去 base64），给未协商的 web

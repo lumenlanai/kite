@@ -776,9 +776,16 @@ func waitDaemonUpgradeObservation(t *testing.T, a *App, machine, want string, ob
 		m, ok := a.registry.Get(machine)
 		conn, online := a.hub.DaemonConn(machine)
 		gate.Unlock()
-		if ok && observed(m) && (!online || conn.upgradeStatus.settled()) { // upgrade reports apply off the read loop
+		if ok && observed(m) && (!online || upgradeReportsSettled(&conn.upgradeStatus)) { // upgrade reports apply off the read loop
 			return
 		}
 	}
 	t.Fatalf("%s did not report %q", machine, want)
+}
+
+// upgradeReportsSettled reports whether every upgrade report the connection read has been applied.
+func upgradeReportsSettled(q *upgradeStatusQueue) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.pending) == 0
 }
