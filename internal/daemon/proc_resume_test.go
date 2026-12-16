@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/internal/daemon/adapter"
+	"github.com/lumenlanai/kite/internal/updatedownload"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -449,5 +451,21 @@ func TestEndedSessionStateIsPrunedAfterRetention(t *testing.T) {
 		if (keep && err != nil) || (!keep && !os.IsNotExist(err)) {
 			t.Errorf("retained=%t for %s: %v", keep, path, err)
 		}
+	}
+	// The download attempt record keeps only attempts inside its 24-hour window once written.
+	day := 24 * time.Hour
+	at := func(ago time.Duration) string { return now.Add(-ago).UTC().Format(time.RFC3339Nano) }
+	attempts := `{"version":1,"files":{"expired":{"attempts":["` + at(2*day) + `"],"last":"` + at(2*day) + `","step":1},` +
+		`"mixed":{"attempts":["` + at(day+time.Hour) + `","` + at(time.Hour) + `"],"last":"` + at(time.Hour) + `","step":2}}}`
+	check(os.WriteFile(filepath.Join(root, updatedownload.StateName), []byte(attempts), 0600))
+	check(updatedownload.Reserve(root, "fresh-download", now))
+	raw, err := os.ReadFile(filepath.Join(root, updatedownload.StateName))
+	check(err)
+	var ledger struct {
+		Files map[string]struct{ Attempts []time.Time }
+	}
+	check(json.Unmarshal(raw, &ledger))
+	if _, expired := ledger.Files["expired"]; expired || len(ledger.Files) != 2 || len(ledger.Files["mixed"].Attempts) != 1 {
+		t.Errorf("download attempts outside the window survived a write: %s", raw)
 	}
 }
