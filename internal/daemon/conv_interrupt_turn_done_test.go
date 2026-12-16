@@ -18,29 +18,37 @@ import (
 )
 
 func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
+	// F-MCP-J3/J4：首轮结束工具仍没列出，报一次 mcp_state(false)、不报「设置没生效」；之后列出报 true，hello 重报也带 true。
 	for _, fixture := range []struct {
 		name         string
 		listedOffset time.Duration
 		timeout      bool
-		wantNotices  int
+		wantDetached bool
 	}{
 		{name: "tools_ready_at_submit", listedOffset: -time.Second},
 		{name: "tools_ready_before_stop", listedOffset: time.Second},
-		{name: "tools_ready_after_stop", listedOffset: 3 * time.Second, wantNotices: 1},
-		{name: "first_turn_deadline", timeout: true, wantNotices: 1},
+		{name: "tools_not_listed_at_stop", wantDetached: true},
+		{name: "first_turn_deadline", timeout: true, wantDetached: true},
 		{name: "stop_without_submit"},
 		{name: "subsequent_stop", listedOffset: -time.Second},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			const sid = "s-first-prompt"
 			now := time.Now().Add(time.Minute).Truncate(time.Millisecond)
-			identity := &mcpIdentity{}
-			var notices int
+			identity := &mcpIdentity{sessionID: sid}
+			var states []bool
+			var unapplied int
 			sup := NewProcSupervisor(t.Context(), &Config{}, func(f wire.Frame) {
-				if f.Type == wire.TypeSessionUnapplied {
-					notices++
+				var state wire.SessionMCPState
+				switch {
+				case f.Type == wire.TypeSessionUnapplied:
+					unapplied++
+				case f.Type == wire.TypeSessionMCPState && f.Decode(&state) == nil && state.ToolsAttached != nil:
+					states = append(states, *state.ToolsAttached)
 				}
 			}, nil, zap.NewNop())
+			registry := newMCPIdentityRegistry()
+			sup.SetMCPIdentities(registry)
 			sup.sessMeta[sid] = sessionMeta{vendor: "claude-code", mcpIdentity: identity}
 			if fixture.listedOffset != 0 {
 				identity.toolsListedAt.Store(now.Add(fixture.listedOffset).UnixNano())
@@ -48,8 +56,8 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 			if fixture.name != "stop_without_submit" {
 				sup.reportTUIOutcome(sid, "claude-code", tuiCompletionRecord{Outcome: "prompt-submit", ObservedAtMs: now.UnixMilli()})
 			}
-			if notices != 0 {
-				t.Fatalf("reported %d notices before the first turn ended", notices)
+			if len(states) != 0 {
+				t.Fatalf("reported tool state %v before the first turn ended", states)
 			}
 			stop := tuiCompletionRecord{Outcome: "completed", ObservedAtMs: now.Add(2 * time.Second).UnixMilli()}
 			if fixture.timeout {
@@ -62,8 +70,25 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 				stop.ObservedAtMs++
 				sup.reportTUIOutcome(sid, "claude-code", stop)
 			}
-			if notices != fixture.wantNotices {
-				t.Fatalf("reported %d notices, want %d", notices, fixture.wantNotices)
+			if unapplied != 0 {
+				t.Fatalf("reported %d unapplied settings for the tool connection", unapplied)
+			}
+			if !fixture.wantDetached {
+				if len(states) != 0 {
+					t.Fatalf("reported tool state %v, want none", states)
+				}
+				return
+			}
+			if len(states) != 1 || states[0] {
+				t.Fatalf("reported tool state %v, want [false]", states)
+			}
+			registry.onListed(identity) // 之后才列出
+			registry.onListed(identity) // 同一状态不重报
+			if len(states) != 2 || !states[1] {
+				t.Fatalf("reported tool state %v, want [false true]", states)
+			}
+			if attached := sessionToolsAttached(sup.sessMeta[sid]); attached == nil || !*attached {
+				t.Fatalf("hello live state does not carry the attached tools: %v", attached)
 			}
 		})
 	}

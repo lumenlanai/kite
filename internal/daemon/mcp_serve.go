@@ -219,6 +219,12 @@ func serveMCPConn(ctx context.Context, conn net.Conn, srv *mcpServer) {
 					srv.log.Info("MCP tools listed for the first time", zap.String("session", msg.list.sessionID),
 						zap.Duration("sinceConnect", time.Since(acceptedAt)), zap.Int("responseBytes", len(msg.body)))
 				}
+				// The handshake read only what was cached; now that the list is out, read what was
+				// missing (an arriving change sends list_changed) and report the tools attached.
+				go srv.prefetchRemoteCatalog(msg.list.sessionID)
+				if r := msg.list.registry; r != nil && r.onListed != nil {
+					go r.onListed(msg.list)
+				}
 			}
 		}
 	}()

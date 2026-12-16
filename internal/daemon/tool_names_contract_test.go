@@ -39,6 +39,7 @@ func TestMCPToolNamesContract(t *testing.T) {
 		Tools: []wire.MCPServiceTool{{Name: "reports__read", Description: "list_sessions", InputSchema: json.RawMessage(`{"type":"object","properties":{"item":{"description":"list_sessions"}}}`)}},
 	}}}
 	ctx := withMCPSessionID(t.Context(), "s-names")
+	warmRemoteCatalog(local, ctx)
 	listed, _ := local.handleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 	original, _ := json.Marshal(local.tools())
 	catalog := string(listed)
@@ -63,6 +64,7 @@ func TestEveryListedToolIsDispatched(t *testing.T) {
 	delegate := &mockDelegate{actionResp: wire.ActionToolResponse{Status: wire.ActionToolStatusOK, Data: json.RawMessage(`{"canRestartMachine":true,"canInstallAgents":true,"canEnrollMachines":true}`)}}
 	server := newMCPServer(delegate, nil)
 	ctx := withMCPSessionID(t.Context(), "s-registry")
+	warmRemoteCatalog(server, ctx)
 	data, respond := server.handleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`))
 	var listed struct{ Result struct{ Tools []mcpTool } }
 	assertions.Want(t, respond && json.Unmarshal(data, &listed) == nil && len(listed.Result.Tools) > 0, "no listed tools: %s", data)

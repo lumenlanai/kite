@@ -480,7 +480,12 @@ type sessionMeta struct {
 	// 插件读回的各注入 server 连接状态；两者合起来才能判「该有却没接上」。
 	kiteToolsInjected bool
 	mcpState          map[string]string
-	unapplied         []wire.UnappliedDetail
+	// kiteToolsState 是云鸢工具此刻接没接上（nil = 还没判定）：首次列出工具记 true；首轮结束仍没列出、
+	// ACP 等不到连接、启动参数被拒记 false。经 session.mcp_state 报给 relay，hello 时随存活状态重报。
+	kiteToolsState *bool
+	// agentLocale 是起会话时 relay 带下的智能体语言，签发 MCP 身份时交给它。
+	agentLocale string
+	unapplied   []wire.UnappliedDetail
 	// ocStandalone：这一把 opencode 子进程按 2.x 形态起（带 --standalone）。它决定 resumeKey 不再回扫
 	// （改取插件交回的会话 id）。每次 spawn 重新判定，不随 meta 拷贝沿用。
 	ocStandalone bool
@@ -584,7 +589,12 @@ func (p *ProcSupervisor) SetMCPEndpoint(socket, daemonBin string) {
 }
 
 // SetMCPIdentities 注入 MCP 端点的会话身份凭据表（牵线 SEC-MCPID），与 SetMCPEndpoint 同时机调用。
-func (p *ProcSupervisor) SetMCPIdentities(reg *mcpIdentityRegistry) { p.mcpIdentities = reg }
+func (p *ProcSupervisor) SetMCPIdentities(reg *mcpIdentityRegistry) {
+	p.mcpIdentities = reg
+	if reg != nil {
+		reg.onListed = func(ident *mcpIdentity) { p.noteKiteToolsAttached(ident.sessionID, ident, true) }
+	}
+}
 
 // SetDaemonExecutable 注入当前 daemon 可执行路径，供真 TUI 生命周期 hook 调起短命 tui-event 子命令。
 func (p *ProcSupervisor) SetDaemonExecutable(path string) { p.daemonBin = path }
@@ -1211,6 +1221,7 @@ func (p *ProcSupervisor) startAgentAt(cmd wire.SessionStart, receivedAt time.Tim
 		actionProjectID:    cmd.ActionProjectID,
 		actionWorkOrderID:  cmd.ActionWorkOrderID,
 		actionRole:         cmd.ActionRole,
+		agentLocale:        cmd.AgentLocale,
 		actionAttempt:      cmd.ActionAttempt,
 		purpose:            cmd.Purpose,
 		toolProfile:        cmd.ToolProfile,

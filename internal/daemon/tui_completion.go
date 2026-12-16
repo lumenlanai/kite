@@ -1576,8 +1576,9 @@ func (p *ProcSupervisor) settleFirstTurnTools(sessionID string, ident *mcpIdenti
 		return
 	}
 	listed := time.Unix(0, ident.toolsListedAt.Load()).UnixMilli()
-	if listed == 0 || listed > min(endAt, first+firstTurnToolsTimeout.Milliseconds()) {
-		p.reportSessionUnapplied(sessionID, wire.UnappliedDetail{Code: "kite_tools", Reason: "not_ready_first_turn"})
+	if listed == 0 {
+		// 首轮结束工具还没列出：这个会话现在用不了云鸢工具。之后列出时由 onListed 报回 true。
+		p.noteKiteToolsAttached(sessionID, ident, false)
 	} else if listed > first {
 		p.log.Info("first_turn_tools_late", zap.String("session", sessionID), zap.Int64("delayMs", listed-first))
 	}

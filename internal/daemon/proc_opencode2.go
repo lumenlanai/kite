@@ -145,6 +145,10 @@ func (p *ProcSupervisor) noteOpencodeEffortState(sessionID, vendor string, recor
 
 // sessionToolsAttached 从已读回的 MCP 状态给出「云鸢工具接没接上」；没装桥或还没读回时 nil。
 func sessionToolsAttached(meta sessionMeta) *bool {
+	if meta.kiteToolsState != nil {
+		value := *meta.kiteToolsState
+		return &value
+	}
 	if !meta.kiteToolsInjected || meta.mcpState == nil {
 		return nil
 	}
@@ -164,6 +168,23 @@ func cloneMCPState(in map[string]string) map[string]string {
 		out[k] = v
 	}
 	return out
+}
+
+// noteKiteToolsAttached 记下云鸢工具接没接上，变了才报一帧 session.mcp_state。
+// ident 不再是这个会话当前的身份（会话已重启 / 结束）时不报。
+func (p *ProcSupervisor) noteKiteToolsAttached(sessionID string, ident *mcpIdentity, attached bool) {
+	p.mu.Lock()
+	meta, ok := p.sessMeta[sessionID]
+	if !ok || ident == nil || meta.mcpIdentity != ident ||
+		(meta.kiteToolsState != nil && *meta.kiteToolsState == attached) {
+		p.mu.Unlock()
+		return
+	}
+	meta.kiteToolsState = &attached
+	p.sessMeta[sessionID] = meta
+	p.mu.Unlock()
+	value := attached
+	p.emitSessionMCPState(sessionID, &value, nil)
 }
 
 // liveSessionStates 重报存活会话的插件读回事实：relay 重启后内存态丢失时靠 hello 收敛。

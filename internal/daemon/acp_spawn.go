@@ -169,6 +169,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 				ident.markActionRole(meta.actionRole)
 			}
 		}
+		ident.markAgentLocale(meta.agentLocale)
 		if err != nil {
 			return fmt.Errorf("%s: %w", agenttext.T(agenttext.ZH, "acp.issue_tool_identity", nil), err)
 		}
@@ -646,7 +647,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 			select {
 			case <-s.processDone:
 			default:
-				p.reportSessionUnapplied(sessionID, wire.UnappliedDetail{Code: "kite_tools", Reason: "not_connected"})
+				p.noteKiteToolsAttached(sessionID, identity, false)
 			}
 		}()
 	}

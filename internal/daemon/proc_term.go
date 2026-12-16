@@ -449,6 +449,7 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 				} else {
 					meta.mcpIdentity = ident
 					ident.markActionRole(meta.actionRole)
+					ident.markAgentLocale(meta.agentLocale)
 					mcpSessionKey = key
 					kiteServer.env = map[string]string{mcpSessionKeyEnv: key}
 					// 密钥交付只开放给输出出口全部核过的会话类型（判据由插件给），且必须命中
