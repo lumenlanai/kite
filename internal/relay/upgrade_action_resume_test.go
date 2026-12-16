@@ -715,7 +715,8 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 		}
 	case "retarget_after_legacy_install":
 		// A daemon without heartbeat install state ends its install for the old target
-		// after the fleet target moved on; the cleared marker must settle the old list.
+		// after the fleet target moved on. Healthy on the old version clears the marker but
+		// settles nothing itself, so only the retarget sweep can settle the old list.
 		a.cfg.DaemonVersion, a.cfg.DaemonManualVersion = "v9.9.8", "v9.9.8"
 		conn := openDaemonWS(t, a, machine)
 		writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHello, wire.Hello{
@@ -725,7 +726,7 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 		}))
 		frames := startDaemonFrameLog(conn)
 		waitFor(t, func() bool { _, ok := a.upgradeScheduler.candidate(machine); return ok }, "legacy hello was not observed")
-		writeDaemonFrame(t, conn, mustFrame(t, wire.TypeDaemonUpgradeStatus, wire.DaemonUpgradeStatus{TargetVersion: to, Event: "no-write-permission", Level: wire.UpgradeLevelWarn}))
+		writeDaemonFrame(t, conn, mustFrame(t, wire.TypeDaemonUpgradeStatus, wire.DaemonUpgradeStatus{TargetVersion: from, Event: wire.UpgradeEventHealthy}))
 		waitFor(t, func() bool {
 			daemon, ok := a.hub.DaemonConn(machine)
 			return ok && daemon.upgradeProgress.Load() == nil
