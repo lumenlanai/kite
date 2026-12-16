@@ -2,10 +2,12 @@
 // 你在对话里运行的一条命令（输入框以 ! 开头发出的那一句）：命令行 + 输出，画在用户一侧，与用户气泡同列。
 // 只呈现记录里有的东西：Claude 的记录没有退出码，就不写成功 / 失败；Codex 的记录有，才写「退出码 n」。
 // 错误输出不用红色（没有退出码时它不等于失败）；没拿到结果、输出被截断都如实说，并给「到终端查看」。
-import { computed, ref } from 'vue'
+import { computed, inject, ref } from 'vue'
 import { interpolate, locale } from '../../i18n'
 import { chatMessages } from '../../i18n/chat'
 import { copyText } from '../../util/clipboard'
+import { formatSize } from '../../util/attachmentKind'
+import { chatBodyKey } from './chatBody'
 import type { ConvShell } from '../../wire/events'
 
 const props = defineProps<{
@@ -18,6 +20,8 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ openTerminal: [] }>()
 const w = computed(() => chatMessages[locale.value])
+// 输出太长、全文另存时：给「查看完整输出」，点开是只读的预览弹框。
+const body = inject(chatBodyKey, null)
 
 // 折叠只按行数：默认前 6 行（与动作卡一致），标准输出在前、错误输出在后。
 const FOLD_LINES = 6
@@ -77,9 +81,10 @@ async function copy(what: 'command' | 'output') {
       </template>
       <p v-if="unknown" class="csb-soft" data-testid="chat-shell-unknown">{{ w.shellUnknown }}</p>
       <p v-if="truncated && !folded" class="csb-soft" data-testid="chat-shell-truncated">{{ w.shellTruncated }}</p>
-      <div v-if="totalLines > FOLD_LINES || truncated || unknown || outputText" class="csb-foot">
+      <div v-if="totalLines > FOLD_LINES || truncated || unknown || outputText || (body && shell.ref)" class="csb-foot">
         <button v-if="totalLines > FOLD_LINES" type="button" class="csb-btn" :aria-expanded="expanded" data-testid="chat-shell-fold" @click="expanded = !expanded">{{ expanded ? w.shellCollapse : interpolate(w.shellExpand, { n: String(totalLines) }) }}</button>
         <button v-if="(truncated || unknown) && canOpenTerminal" type="button" class="csb-btn" data-testid="chat-shell-terminal" @click="emit('openTerminal')">{{ w.shellOpenTerminal }}</button>
+        <button v-if="body && shell.ref" type="button" class="csb-btn" data-testid="chat-shell-body" @click="body.open(shell.ref, w.bodyTitle)">{{ interpolate(w.bodyView, { size: formatSize(shell.ref.bytes) }) }}</button>
         <span class="csb-gap"></span>
         <button v-if="outputText" type="button" class="csb-btn" :title="truncated ? w.shellCopyPartial : undefined" data-testid="chat-shell-copy-output" @click="copy('output')">{{ copied === 'output' ? w.shellCopied : w.shellCopyOutput }}</button>
       </div>
