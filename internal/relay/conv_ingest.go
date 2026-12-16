@@ -24,6 +24,24 @@ type convIngestQueue struct {
 	queue   chan convIngestWork
 	mu      sync.Mutex
 	pending map[string]struct{} // session IDs currently queued or running
+	// detached holds each machine's latest legacy detach stamp, raised before
+	// the detach writes: an open from an older connection is refused.
+	detached map[string]int64
+}
+
+func (q *convIngestQueue) raiseDetach(machine string, gen int64) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.detached == nil {
+		q.detached = map[string]int64{}
+	}
+	q.detached[machine] = max(q.detached[machine], gen)
+}
+
+func (q *convIngestQueue) supersededBy(machine string, gen int64) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.detached[machine] > gen
 }
 
 type convIngestWork struct {
@@ -88,6 +106,7 @@ func (a *App) detachLegacyConvStreams(machine string, conn *wsConn) {
 	if !a.hub.isCurrentDaemon(machine, conn) {
 		return
 	}
+	a.convIngestQueue.raiseDetach(machine, conn.convGen)
 	ctx, cancel := context.WithTimeout(a.backgroundParent(), 10*time.Second)
 	defer cancel()
 	if err := a.convStore.detach(ctx, machine, conn.convGen); err != nil {
@@ -151,7 +170,8 @@ func (a *App) processConvIngest(parent context.Context, work convIngestWork) {
 }
 
 func (a *App) handleConvStreamOpen(ctx context.Context, machine, owner string, connGen int64, req wire.ConvStreamOpen) (wire.ConvStreamState, error) {
-	initial := convStoredStream{Machine: machine, Owner: owner, ConnGen: connGen}
+	initial := convStoredStream{Machine: machine, Owner: owner, ConnGen: connGen,
+		superseded: func() bool { return a.convIngestQueue.supersededBy(machine, connGen) }}
 	session, found := a.sessions.Get(req.SessionID)
 	if !found {
 		var err error

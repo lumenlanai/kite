@@ -120,6 +120,11 @@ func (m mysqlConvStore) open(ctx context.Context, initial convStoredStream, req 
 	if err != nil {
 		return out, err
 	}
+	// The row lock orders this check against detach: a detach that raised its
+	// floor first rejects this open, one that comes later waits for this row.
+	if !req.Existing && initial.superseded != nil && initial.superseded() {
+		return convOpenSuperseded(req), nil
+	}
 	out = openConvState(&s, req)
 	if out.Code != "" {
 		return out, nil
@@ -300,99 +305,138 @@ func deleteConvStreamTx(ctx context.Context, tx *sql.Tx, id string) error {
 	return err
 }
 
-// deleteOwnerConvStreams removes every stored conversation of an account in
-// one transaction: items, hides, paths, parts, bodies and the stream rows. The
-// rows go with the account, so nothing is left for the reaper, which derives
-// body keys from the stream row; their objects are deleted here, outside the
-// transaction, both before it and after it for anything written in between.
-// A writer that loses its row to the purge deletes its own object.
+// deleteOwnerConvStreams removes every stored conversation of an account. One
+// transaction deletes the item rows and leaves each stream as a deleted
+// tombstone, exactly as a session deletion does: published parts and bodies
+// become due for the reaper, writes in flight lose the right to publish. No
+// object is touched before the commit, so a failed transaction leaves nothing
+// pointing at a deleted object. After the commit the due objects are deleted,
+// then their rows, then the tombstone; a failure keeps the rows, and a rerun or
+// the reaper finishes from them.
 func (a *App) deleteOwnerConvStreams(ctx context.Context, db *sql.DB, owner string) error {
-	before, err := ownerConvObjectKeys(ctx, db, owner)
-	if err != nil {
-		return err
-	}
-	if err := a.deleteConvObjects(ctx, before...); err != nil {
-		return err
-	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	locked, err := tx.QueryContext(ctx, `SELECT session_id FROM conv_streams WHERE owner=? ORDER BY session_id FOR UPDATE`, owner)
-	if err != nil {
-		return err
-	}
-	var ids []string
-	for locked.Next() {
-		var id string
-		if err := locked.Scan(&id); err != nil {
-			locked.Close()
-			return err
-		}
-		ids = append(ids, id)
-	}
-	err = locked.Err()
-	locked.Close()
-	if err != nil {
-		return err
-	}
-	after, err := ownerConvObjectKeys(ctx, tx, owner)
+	ids, err := ownerConvStreamIDs(ctx, tx, owner, " FOR UPDATE")
 	if err != nil {
 		return err
 	}
 	for _, id := range ids {
-		for _, table := range []string{"conv_items", "conv_hides", "conv_paths", "conv_archive_parts", "conv_blobs", "conv_streams"} {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE session_id=?`, id); err != nil {
-				return err
-			}
+		if err := deleteConvStreamTx(ctx, tx, id); err != nil {
+			return err
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	done := make(map[string]bool, len(before))
-	for _, key := range before {
-		done[key] = true
+	return a.finishOwnerConvStreams(ctx, db, owner)
+}
+
+// finishOwnerConvStreams deletes the due objects of an account's tombstones and
+// the rows that named them, and drops a tombstone once nothing refers to it.
+func (a *App) finishOwnerConvStreams(ctx context.Context, db *sql.DB, owner string) error {
+	ids, err := ownerConvStreamIDs(ctx, db, owner, "")
+	if err != nil {
+		return err
 	}
-	for _, key := range after {
-		if !done[key] {
-			if err := a.deleteConvObjects(ctx, key); err != nil {
+	for _, id := range ids {
+		var stream convStoredStream
+		err := db.QueryRowContext(ctx, `SELECT session_id,owner,machine_id FROM conv_streams WHERE session_id=? AND state='deleted'`, id).
+			Scan(&stream.ID, &stream.Owner, &stream.Machine)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		due := `state='reaping' AND reserved_at < DATE_SUB(NOW(6),INTERVAL 1 HOUR)`
+		parts, err := db.QueryContext(ctx, `SELECT part_no,writer_id,object_key,index_key FROM conv_archive_parts WHERE session_id=? AND `+due, id)
+		if err != nil {
+			return err
+		}
+		type dueRow struct {
+			part        int
+			writer, key string
+			index, blob string
+		}
+		var rows []dueRow
+		for parts.Next() {
+			var r dueRow
+			if err = parts.Scan(&r.part, &r.writer, &r.key, &r.index); err != nil {
+				break
+			}
+			rows = append(rows, r)
+		}
+		if err == nil {
+			err = parts.Err()
+		}
+		parts.Close()
+		if err != nil {
+			return err
+		}
+		blobs, err := db.QueryContext(ctx, `SELECT blob_id,writer_id FROM conv_blobs WHERE session_id=? AND `+due, id)
+		if err != nil {
+			return err
+		}
+		for blobs.Next() {
+			var r dueRow
+			if err = blobs.Scan(&r.blob, &r.writer); err != nil {
+				break
+			}
+			r.key = convBlobKey(stream, r.blob, r.writer)
+			rows = append(rows, r)
+		}
+		if err == nil {
+			err = blobs.Err()
+		}
+		blobs.Close()
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			if r.blob != "" {
+				if err := a.deleteConvObjects(ctx, r.key); err != nil {
+					return err
+				}
+				if _, err := db.ExecContext(ctx, `DELETE FROM conv_blobs WHERE session_id=? AND blob_id=? AND writer_id=? AND state='reaping'`, id, r.blob, r.writer); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := a.deleteConvObjects(ctx, r.key, r.index); err != nil {
 				return err
 			}
+			if _, err := db.ExecContext(ctx, `DELETE FROM conv_archive_parts WHERE session_id=? AND part_no=? AND writer_id=? AND state='reaping'`, id, r.part, r.writer); err != nil {
+				return err
+			}
+		}
+		// A write still in flight keeps its row, and with it this tombstone, until the reaper takes it.
+		if _, err := db.ExecContext(ctx, `DELETE FROM conv_streams WHERE session_id=? AND state='deleted'
+			AND NOT EXISTS (SELECT 1 FROM conv_archive_parts p WHERE p.session_id=?)
+			AND NOT EXISTS (SELECT 1 FROM conv_blobs b WHERE b.session_id=?)`, id, id, id); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-func ownerConvObjectKeys(ctx context.Context, q queryer, owner string) ([]string, error) {
-	rows, err := q.QueryContext(ctx, `SELECT session_id,owner,machine_id FROM conv_streams WHERE owner=? ORDER BY session_id`, owner)
+func ownerConvStreamIDs(ctx context.Context, q queryer, owner, lock string) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT session_id FROM conv_streams WHERE owner=? ORDER BY session_id`+lock, owner)
 	if err != nil {
 		return nil, err
 	}
-	var streams []convStoredStream
+	defer rows.Close()
+	var ids []string
 	for rows.Next() {
-		var s convStoredStream
-		if err := rows.Scan(&s.ID, &s.Owner, &s.Machine); err != nil {
-			rows.Close()
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		streams = append(streams, s)
+		ids = append(ids, id)
 	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return nil, err
-	}
-	var keys []string
-	for _, s := range streams {
-		objects, err := convSessionObjectKeys(ctx, q, s)
-		if err != nil {
-			return nil, err
-		}
-		keys = append(keys, objects...)
-	}
-	return keys, nil
+	return ids, rows.Err()
 }
 
 func (m mysqlConvStore) items(ctx context.Context, id string, after, before int64, limit int, newestFirst bool, kind string) ([]convStoredItem, error) {

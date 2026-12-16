@@ -13,10 +13,14 @@ import (
 
 const (
 	convPruneBatch = 2000
-	// One conv.prune run deletes at most this many batches and reaps at most
-	// convReapPerRun reservations, and stops early when convPruneWork is spent.
+	// One conv.prune run reaps at most convReapPerRun archive parts and as many
+	// bodies, then deletes at most convPruneBatchesPerRun batches. Each of the
+	// three has its own share of the run, so a backlog in one cannot starve the
+	// others; together they stay inside the task timeout.
 	convPruneBatchesPerRun = 10
-	convPruneWork          = 20 * time.Second
+	convReapPartsWork      = 8 * time.Second
+	convReapBodiesWork     = 8 * time.Second
+	convPruneWork          = 10 * time.Second
 	convReapRound          = 16
 	convReapPerRun         = 128
 	// A reservation whose object delete failed is retried after this delay, so
@@ -26,9 +30,10 @@ const (
 
 func init() {
 	registerScheduleGroup("conv", func(a *App, s *schedule.Scheduler) {
-		if a.sqlDB() == nil || !a.cfg.SessionArchiveEnable || a.archiveStore == nil || a.archiveStore.Backend() == "noop" {
+		if a.sqlDB() == nil || a.archiveStore == nil || a.archiveStore.Backend() == "noop" {
 			return
 		}
+		// Reservations left from a time when archiving was on are reaped after it is turned off.
 		for _, task := range []struct {
 			name   string
 			every  time.Duration
@@ -39,6 +44,9 @@ func init() {
 			{"conv.prune", 10 * time.Minute, a.convPrune, schedule.Budget{Reads: 64 + 4*convReapPerRun, Writes: 64 + 4*convReapPerRun,
 				Tx: 64 + convPruneBatchesPerRun, RowsWritten: convPruneBatchesPerRun*convPruneBatch + 4*convReapPerRun}},
 		} {
+			if task.name == "conv.archive" && !a.cfg.SessionArchiveEnable {
+				continue
+			}
 			if _, err := s.Register(schedule.Spec{Name: task.name, Every: task.every, FixedInterval: true,
 				Scope: schedule.Global, Timeout: 30 * time.Second, Budget: task.budget}, task.run); err != nil {
 				panic(err)
@@ -98,11 +106,11 @@ func (a *App) convSealOverdue(ctx context.Context) (schedule.Outcome, error) {
 
 func (a *App) convPrune(ctx context.Context) (schedule.Outcome, error) {
 	db := a.sqlDB()
-	if db == nil || a.archiveStore == nil || a.archiveStore.Backend() == "noop" || !a.cfg.SessionArchiveEnable {
+	if db == nil || a.archiveStore == nil || a.archiveStore.Backend() == "noop" {
 		return schedule.Idle, nil
 	}
-	until := time.Now().Add(convPruneWork)
-	recovered, err := a.reapConvWrites(ctx, until)
+	start := time.Now()
+	recovered, err := a.reapConvWrites(ctx, start.Add(convReapPartsWork), start.Add(convReapPartsWork+convReapBodiesWork))
 	if err != nil {
 		return schedule.Failed, err
 	}
@@ -110,6 +118,10 @@ func (a *App) convPrune(ctx context.Context) (schedule.Outcome, error) {
 	if recovered {
 		outcome = schedule.Worked
 	}
+	if !a.cfg.SessionArchiveEnable {
+		return outcome, nil
+	}
+	until := time.Now().Add(convPruneWork)
 	batches := 0
 	for after := ""; ; {
 		rows, err := db.QueryContext(ctx, `SELECT session_id FROM conv_streams
@@ -251,14 +263,16 @@ func convReapClaimed(ctx context.Context, db *sql.DB, table, where string, args 
 	return n == 1, err
 }
 
-func (a *App) reapConvWrites(ctx context.Context, until time.Time) (bool, error) {
+// reapConvWrites reaps archive parts until partsUntil, then bodies until
+// bodiesUntil; bodies get at least their own share however long parts took.
+func (a *App) reapConvWrites(ctx context.Context, partsUntil, bodiesUntil time.Time) (bool, error) {
 	db := a.sqlDB()
 	type reservation struct {
 		session, writer string
 		part            convArchivePart
 	}
 	worked := false
-	for seen := 0; seen < convReapPerRun && time.Now().Before(until); {
+	for seen := 0; seen < convReapPerRun && time.Now().Before(partsUntil); {
 		rows, err := db.QueryContext(ctx, `SELECT session_id, part_no, writer_id, object_key, index_key
 			FROM conv_archive_parts WHERE `+convReapDue+`
 			ORDER BY reserved_at,session_id,part_no LIMIT ?`, convReapRound)
@@ -303,7 +317,7 @@ func (a *App) reapConvWrites(ctx context.Context, until time.Time) (bool, error)
 			worked = true
 		}
 	}
-	blobs, err := a.reapConvBlobWrites(ctx, until)
+	blobs, err := a.reapConvBlobWrites(ctx, max(bodiesUntil, time.Now().Add(convReapBodiesWork)))
 	return worked || blobs, err
 }
 

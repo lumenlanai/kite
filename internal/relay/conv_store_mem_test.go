@@ -42,6 +42,9 @@ func (m *memConvStore) stream(_ context.Context, id string) (convStoredStream, e
 func (m *memConvStore) open(_ context.Context, initial convStoredStream, req wire.ConvStreamOpen) (wire.ConvStreamState, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if !req.Existing && initial.superseded != nil && initial.superseded() {
+		return convOpenSuperseded(req), nil
+	}
 	s := m.sessions[req.SessionID]
 	if s == nil && !req.Existing && initial.ID == req.SessionID && req.CommittedAfterSeq == 0 {
 		s = &memConvSession{stream: initial, items: make(map[int64]convStoredItem), ids: make(map[struct {

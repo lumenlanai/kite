@@ -321,6 +321,40 @@ func TestConvArchivePartsAndPrune(t *testing.T) {
 	if count := pg.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM conv_archive_parts WHERE session_id=?`, old); count.Scan(&part.Part) != nil || part.Part != 0 {
 		t.Fatal("expired reservation row remains")
 	}
+	// Body reaping has its own share of the run and goes on with archiving turned off.
+	for i, reap := range []func() error{
+		func() error {
+			a.cfg.SessionArchiveEnable = false
+			defer func() { a.cfg.SessionArchiveEnable = true }()
+			_, err := a.convPrune(ctx)
+			return err
+		},
+		func() error { // the archive parts' share is already spent
+			_, err := a.reapConvWrites(ctx, time.Now(), time.Now().Add(time.Minute))
+			return err
+		},
+	} {
+		writer := fmt.Sprintf("body-writer-%d", i)
+		id := strings.Repeat(fmt.Sprint(i), 64)
+		if _, err := pg.db.ExecContext(ctx, `INSERT INTO conv_blobs(session_id,blob_id,bytes,created_at,state,reserved_at,writer_id)
+			VALUES (?,?,1,NOW(6),'writing',DATE_SUB(NOW(6),INTERVAL 2 HOUR),?)`, old, id, writer); err != nil {
+			t.Fatal(err)
+		}
+		bodyKey := convBlobKey(oldStream, id, writer)
+		if err := a.archiveStore.Put(ctx, bodyKey, []byte("body"), "text/plain"); err != nil {
+			t.Fatal(err)
+		}
+		if err := reap(); err != nil {
+			t.Fatal(err)
+		}
+		var left int
+		if err := pg.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM conv_blobs WHERE session_id=? AND writer_id=?`, old, writer).Scan(&left); err != nil || left != 0 {
+			t.Fatalf("body reservation %d was not reaped: rows=%d %v", i, left, err)
+		}
+		if _, err := a.archiveStore.Get(ctx, bodyKey); err == nil {
+			t.Fatalf("body reservation %d kept its object", i)
+		}
+	}
 	if _, err := pg.db.ExecContext(ctx, `UPDATE conv_streams SET state='sealed',archived_through=0 WHERE session_id=?`, old); err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +381,7 @@ func TestConvArchivePartsAndPrune(t *testing.T) {
 		t.Fatal(err)
 	}
 	go func() { time.Sleep(300 * time.Millisecond); _ = publish.Commit() }()
-	if _, err := a.reapConvWrites(ctx, time.Now().Add(time.Minute)); err != nil {
+	if _, err := a.reapConvWrites(ctx, time.Now().Add(time.Minute), time.Now().Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.archiveStore.Get(ctx, next.ObjectKey); err != nil {
@@ -426,8 +460,26 @@ func TestConvArchivePartsAndPrune(t *testing.T) {
 		}
 	}
 	_ = tx.Rollback()
+	// A body whose object cannot be deleted keeps its row under the account's tombstone; a rerun finishes.
+	stuckBody := convBlobKey(convStoredStream{ID: sid, Owner: "owner", Machine: "machine"}, strings.Repeat("b", 64), "")
+	if err := a.archiveStore.Put(ctx, stuckBody+"/keep", blob.Bytes(), "text/plain"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.DeleteOwnerArchives(ctx, "owner"); err == nil {
+		t.Fatal("account removal ignored a failed object delete")
+	}
+	var stuckState string
+	if err := pg.db.QueryRowContext(ctx, `SELECT c.state FROM conv_streams c JOIN conv_blobs b ON b.session_id=c.session_id WHERE c.session_id=?`, sid).Scan(&stuckState); err != nil || stuckState != convDeleted {
+		t.Fatalf("failed object delete lost the body's tombstone: %q %v", stuckState, err)
+	}
+	if err := a.archiveStore.Delete(ctx, stuckBody+"/keep"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := a.DeleteOwnerArchives(ctx, "owner"); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := a.archiveStore.Get(ctx, part.ObjectKey); err == nil {
+		t.Fatal("account removal kept an archived part object")
 	}
 	for _, table := range []string{"conv_streams", "conv_items", "conv_hides", "conv_paths", "conv_blobs", "conv_archive_parts"} {
 		var count int
@@ -471,5 +523,14 @@ func TestConvStoreCapNegotiation(t *testing.T) {
 	state, err := a.convStore.stream(t.Context(), "s-waits")
 	if err != nil || state.State != convDetached {
 		t.Fatalf("detached state=%+v err=%v", state, err)
+	}
+	// An open from a connection older than the legacy detach arrives late: it must not create a live stream.
+	seedTUISession(t, a, "m-waits", "s-late", "codex")
+	late, err := a.handleConvStreamOpen(t.Context(), "m-waits", "userA", dc.convGen-1, wire.ConvStreamOpen{SessionID: "s-late"})
+	if err != nil || late.Code != convBatchInvalid {
+		t.Fatalf("late open from a detached connection: %+v %v", late, err)
+	}
+	if created, err := a.convStore.stream(t.Context(), "s-late"); err == nil && created.State == convLive {
+		t.Fatalf("late open created a live stream: %+v", created)
 	}
 }

@@ -64,6 +64,16 @@ type convStoredStream struct {
 	EndedAt                                  sql.NullTime
 	// ConnGen is the opening connection's stamp; only written by open.
 	ConnGen int64
+	// superseded reports, under the stream's lock, that a later connection
+	// without stream storage has detached this machine; such an open must not
+	// create or revive a stream. Not stored.
+	superseded func() bool
+}
+
+// convOpenSuperseded answers an open from a connection older than the
+// machine's last detach, the same way as an open of a detached stream.
+func convOpenSuperseded(req wire.ConvStreamOpen) wire.ConvStreamState {
+	return wire.ConvStreamState{SessionID: req.SessionID, State: convDetached, Code: convBatchInvalid}
 }
 
 var convConnClock atomic.Int64
