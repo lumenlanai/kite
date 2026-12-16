@@ -19,6 +19,7 @@ import (
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/kit/num"
 	"github.com/lumenlanai/kite/kit/redact"
+	"github.com/lumenlanai/kite/relay/schedule"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -785,8 +786,17 @@ func (a *App) waitForReliableIngress(machineID string, conn *wsConn, item reliab
 	started := time.Now()
 	budget := time.NewTimer(pongWait)
 	defer budget.Stop()
-	refresh := time.NewTicker(min(10*time.Second, pongWait/2))
-	defer refresh.Stop()
+	refresh := make(chan struct{}, 1)
+	stopRefresh, err := schedule.StartRenewer(context.Background(), "daemon.ingress.read_deadline", pongWait, min(10*time.Second, pongWait/3), func(context.Context) error {
+		select {
+		case refresh <- struct{}{}:
+		default:
+		}
+		return nil
+	})
+	if err == nil {
+		defer stopRefresh()
+	}
 	for {
 		select {
 		case <-conn.closed:
@@ -796,7 +806,7 @@ func (a *App) waitForReliableIngress(machineID string, conn *wsConn, item reliab
 				zap.String("code", "ingress_stalled"), zap.Int64("pausedMs", time.Since(started).Milliseconds()))
 			conn.close()
 			return false
-		case <-refresh.C:
+		case <-refresh:
 			if conn.ws != nil {
 				_ = conn.ws.SetReadDeadline(time.Now().Add(pongWait))
 			}

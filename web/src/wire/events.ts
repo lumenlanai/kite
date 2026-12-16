@@ -8,6 +8,7 @@ export type { DSRErrorCode } from './dsrRegistry'
 
 import type { Cleanup } from '../api/storageTypes'
 import type { MergePreview, RemovalPreview } from './machineIdentity'
+import type { DiskMetric, UpgradeBlocker } from './view'
 
 export type DeviceKind = 'computer' | 'cloud_host' | 'cloud_server' | 'container' | 'team_workspace'
 
@@ -3897,6 +3898,16 @@ export interface DaemonUpgrade {
 }
 
 export interface Heartbeat {
+  nativeTelemetryFailuresTotal?: number
+  reconnectsTotal?: number
+  heartbeatFailuresTotal?: number
+  cpuPercent?: number
+  memUsedPercent?: number
+  diskUsedPercent?: number
+  disks?: DiskMetric[]
+  fileDescriptors?: FileDescriptorUsage
+  upgradeBlockersKnown?: boolean
+  upgradeBlockers?: UpgradeBlocker[]
   upgradeInProgress?: boolean
   upgradeRunId?: string
   upgradeTarget?: string

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/lumenlanai/kite/relay/schedule"
 	"github.com/lumenlanai/kite/wire"
 	"go.uber.org/zap"
 )
@@ -103,31 +104,27 @@ func (a *App) writeUpdateWaitReasons(ctx context.Context) {
 	u.reasonWake = make(chan struct{}, 1)
 	wake := u.reasonWake
 	u.reasonMu.Unlock()
-	for {
-		u.reasonMu.Lock()
-		machines := make([]string, 0, len(u.pendingReasons))
-		for machineID := range u.pendingReasons {
-			machines = append(machines, machineID)
-		}
-		u.reasonMu.Unlock()
-		failed := false
-		for _, machineID := range machines {
-			if ctx.Err() != nil {
-				return
+	retry := schedule.RetryPolicy{Budget: time.Minute, InitialInterval: time.Second}
+	for ctx.Err() == nil {
+		if err := schedule.Retry(ctx, "machine.update.wait_reasons", retry, func(ctx context.Context) (bool, error) {
+			u.reasonMu.Lock()
+			machines := make([]string, 0, len(u.pendingReasons))
+			for machineID := range u.pendingReasons {
+				machines = append(machines, machineID)
 			}
-			if err := u.storeUpdateWaitReasons(ctx, machineID, a.sessions.now()); err != nil {
-				a.log.Warn("机器更新等待原因落库失败", zap.String("machine", machineID), zap.Error(err))
-				failed = true
+			u.reasonMu.Unlock()
+			var retryErr error
+			for _, machineID := range machines {
+				if ctx.Err() != nil {
+					return false, ctx.Err()
+				}
+				if err := u.storeUpdateWaitReasons(ctx, machineID, a.sessions.now()); err != nil {
+					a.log.Warn("机器更新等待原因落库失败", zap.String("machine", machineID), zap.Error(err))
+					retryErr = err
+				}
 			}
-		}
-		if failed {
-			timer := time.NewTimer(time.Second)
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
-				return
-			}
+			return retryErr != nil, retryErr
+		}); err != nil {
 			continue
 		}
 		select {

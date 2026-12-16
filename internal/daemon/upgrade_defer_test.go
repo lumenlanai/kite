@@ -246,7 +246,7 @@ func TestHeartbeatAndPingFlowWhileSupervisorAndOutboxBusy(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		ack, _ := wire.NewFrame(wire.TypeHelloAck, wire.HelloAck{Caps: []string{wire.CapDaemonEventAck}})
+		ack, _ := wire.NewFrame(wire.TypeHelloAck, wire.HelloAck{OK: true, Caps: []string{wire.CapDaemonEventAck}})
 		if err := ws.WriteJSON(ack); err != nil {
 			t.Error(err)
 			return

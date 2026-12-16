@@ -197,7 +197,7 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 		setNow := func(at time.Time) { now = at; clock.Store(at.UnixNano()) }
 		setNow(now)
 		build := func(inProgress, heartbeatCap bool) (*App, *wsConn) {
-			a := NewAppWithDeps(&Config{DaemonAutoupdate: true, DaemonVersion: target}, zap.NewNop(), AppDeps{DB: pg.db})
+			a := NewAppWithDeps(&Config{DaemonAutoupdate: true, DaemonVersion: target}, zap.NewNop(), AppDeps{DB: pg})
 			a.sessions.now = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
 			t.Cleanup(func() { a.upgradeScheduler.cancelRetry(machine) })
 			if err := a.upgradeWaiting.load(ctx); err != nil {

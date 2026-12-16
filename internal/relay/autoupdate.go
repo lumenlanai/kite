@@ -511,6 +511,7 @@ func (a *App) maybeDispatchUpgradeLocked(machineID string, hello wire.Hello) {
 	if reason, origin := a.upgradeSendWaitReason(machineID, target, windowNow, false); reason.Code != "" {
 		reasons, source = []wire.UpdateWaitReason{reason}, origin
 		if !reason.NextAt.IsZero() {
+			// poll-ok: connection and upgrade status changes trigger immediate evaluation; this wakes at the backoff deadline.
 			a.upgradeScheduler.scheduleRetry(machineID, reason.NextAt.Sub(windowNow), func() { a.maybeDispatchDeferredUpgrade(machineID) })
 		}
 		return
@@ -540,6 +541,7 @@ func (a *App) maybeDispatchUpgradeLocked(machineID string, hello wire.Hello) {
 			a.maybeOpenUpdateWindowLocked(machineID, target, windowNow)
 		}
 		if !at.IsZero() {
+			// poll-ok: session and draft activity changes trigger evaluation; this wakes when the hold expires.
 			a.upgradeScheduler.scheduleRetry(machineID, at.Sub(windowNow), func() { a.maybeDispatchDeferredUpgrade(machineID) })
 		}
 		return
