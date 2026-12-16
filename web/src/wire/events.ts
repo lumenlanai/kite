@@ -8,6 +8,9 @@ export type { DSRErrorCode } from './dsrRegistry'
 
 import type { Cleanup } from '../api/storageTypes'
 import type { MergePreview, RemovalPreview } from './machineIdentity'
+import type {
+  AddonHostHello, PluginMCPErrorFields, PluginMCPServicesFields, PluginMCPServiceToolFields, PluginOpsCatalogFields,
+} from './plugins'
 import type { DiskMetric, UpgradeBlocker } from './view'
 
 export type DeviceKind = 'computer' | 'cloud_host' | 'cloud_server' | 'container' | 'team_workspace'
@@ -1528,18 +1531,16 @@ export interface MCPServicesChanged {
 
 export type MCPSource = 'org' | 'team' | 'user'
 
-export interface MCPServicesList {
+export interface MCPServicesList extends PluginMCPServicesFields {
   limitsManageable?: boolean
   rev: string
   tools: MCPServiceTool[]
   omitted?: number
   skills: MCPSkillIndex[]
   skillsOmitted?: number
-  addonTools?: string[]
-  addonToolsComplete?: boolean
 }
 
-export interface MCPServiceTool {
+export interface MCPServiceTool extends PluginMCPServiceToolFields {
   name: string
   service: string
   serviceTitle: string
@@ -1549,7 +1550,6 @@ export interface MCPServiceTool {
   inputSchema: Record<string, unknown>
   readOnly?: boolean
   needsBinding?: boolean
-  plugin?: string
 }
 
 export interface MCPSkillIndex {
@@ -1564,7 +1564,7 @@ export interface MCPServicesCall {
   arguments?: Record<string, unknown>
 }
 
-export interface MCPServicesDenied {
+export interface MCPServicesDenied extends PluginMCPErrorFields {
   machine?: string
   machineState?: 'deployment_off' | 'removed' | 'shared' | 'offline' | 'outdated' | 'egress_off'
   window?: 'binding_minute' | 'user_minute' | 'user_day'
@@ -1575,8 +1575,6 @@ export interface MCPServicesDenied {
   tool?: string
   bindUrl?: string
   next: string
-  use?: string
-  retryable?: boolean
 }
 
 export interface MCPChangeTool {
@@ -4506,223 +4504,6 @@ export interface ReviewDraft { version: number; round: number; updatedAt: string
 export interface ReviewFeedback extends ReviewBody { verdict: 'approved' | 'changes'; round: number; submittedAt: string; submittedVia: 'app' | 'web'; imagesPurged?: boolean }
 export interface ReviewDoc extends DecisionViewReview { decisionId: string; title: string; note?: string; agent?: string; machineLabel?: string; expiresAt: string; items: ReviewItem[]; shots: ReviewShot[]; draft?: ReviewDraft; feedback?: ReviewFeedback }
 
-// ── 插件（/v1/plugins）：与 Go 一侧 wire/plugins.go 逐字段对齐 ─────────────────────────────
-
-export type PluginSource = 'official' | 'builtin' | 'third_party' | 'custom'
-export type PluginKind = 'package' | 'custom_tools' | 'custom_guide'
-
-export interface PluginRunOn {
-  kind: 'remote' | 'cloud' | 'machine'
-  machineId?: string
-  machineName?: string
-}
-
-export interface PluginTool {
-  name: string
-  label: LocalText
-  risk: 'read' | 'write' | 'cost' | 'delete' | 'unrated'
-  confirmWrite?: boolean
-}
-
-export interface PluginPermissions {
-  tools: PluginTool[]
-  credentials?: PluginCredentials
-  hosts: string[]
-  runOptions: string[]
-}
-
-export interface PluginCredentials {
-  fields: OpsCredField[]
-  help: LocalText
-}
-
-export interface PluginRiskChange {
-  tool: string
-  field: 'risk' | 'confirmWrite' | 'previewTool' | 'internal' | 'server'
-  from: string
-  to: string
-}
-
-export interface PluginDiff {
-  added: PluginTool[]
-  removed: PluginTool[]
-  changed: PluginRiskChange[]
-  credentialsChanged: boolean
-  hostsChanged: string[]
-  serversChanged: boolean
-  widens: boolean
-}
-
-export interface PluginCard {
-  id: string
-  position: 'plugin_detail' | 'ops_connection'
-  kind: 'status' | 'metric' | 'list' | 'actions'
-  title: LocalText
-}
-
-export interface PluginView {
-  installId: string
-  kind: PluginKind
-  name: string
-  toolPrefix?: string
-  displayName: LocalText
-  description: LocalText
-  category: string
-  version?: string
-  source: PluginSource
-  publisher?: string
-  scope: MCPSource
-  state: 'installing' | 'active' | 'disabled' | 'revoked' | 'broken' | 'failed'
-  code?: string
-  runOn: PluginRunOn
-  serviceId?: string
-  skillId?: string
-  credentialState: 'ready' | 'needs_binding' | 'expired' | 'revoked' | 'none'
-  credentialLabel?: LocalText
-  policy?: OpsPolicy
-  availableVersion?: string
-  availableDiff?: PluginDiff
-  missingTools?: string[]
-  permissions: PluginPermissions
-  cards: PluginCard[]
-  lastUse?: PluginLastUse
-  custom?: PluginCustom
-  editable: boolean
-}
-
-export interface PluginLastUse {
-  at: string
-  tool: LocalText
-  countToday: number
-}
-
-export interface PluginCustom {
-  endpointHost?: string
-  authKind?: 'none' | 'token' | 'oauth'
-  egress?: OpsEgress
-  audience: PluginAudience
-  when?: string
-  body?: string
-  toolRefs?: PluginToolRef[]
-}
-
-export interface PluginAudience {
-  scope: 'user' | 'team'
-  name?: string
-  members?: number
-}
-
-export interface PluginToolRef {
-  plugin: LocalText
-  tool: LocalText
-  name: string
-  ref: string
-}
-
-export interface PluginListing {
-  name: string
-  displayName: LocalText
-  description: string
-  category: string
-  version: string
-  source: PluginSource
-  installId?: string
-}
-
-export interface PluginInstallPreview {
-  inspectId: string
-  listing: PluginListing
-  permissions: PluginPermissions
-  signed: boolean
-  sha256: string
-  previewHash: string
-}
-
-export interface PluginCardData {
-  id: string
-  status: 'ok' | 'empty' | 'unreachable' | 'permission_denied' | 'unsupported'
-  data?: unknown
-  at: string
-}
-
-export interface PluginInstallResult {
-  status: 'installed' | 'needs_confirmation' | 'already_installed' | 'upgraded'
-  plugin?: PluginView
-  callId?: string
-  decisionIds?: string[]
-  preview?: OpsPreview
-  connectCard?: string
-}
-
-export interface PluginCatalogPage {
-  items: PluginListing[]
-  nextCursor?: string
-}
-
-export const CapAddonHost = 'addon.host.v1'
-export const TypeAddonPrepare = 'addon.prepare'
-export const TypeAddonReady = 'addon.ready'
-export const TypeAddonFailed = 'addon.failed'
-export const TypeAddonInvoke = 'addon.invoke'
-export const TypeAddonResult = 'addon.result'
-export const TypeAddonStop = 'addon.stop'
-
-export interface AddonHostHello {
-  platform: string
-  recipientPk: string
-}
-
-export interface AddonArtifact {
-  url: string
-  sha256: string
-}
-
-export interface AddonPrepare {
-  installId: string
-  prepareId: string
-  name: string
-  version: string
-  artifact: AddonArtifact
-  signed: boolean
-}
-
-export interface AddonReady {
-  installId: string
-  prepareId: string
-  version: string
-  code?: string
-}
-
-export type AddonFailed = AddonReady
-
-export interface AddonSealedCredentials {
-  suite: string
-  enc: string
-  ct: string
-}
-
-export interface AddonInvoke {
-  reqId: string
-  installId: string
-  version: string
-  server: string
-  tool: string
-  arguments: Record<string, unknown>
-  meta: Record<string, unknown>
-  sealedCredentials?: AddonSealedCredentials
-  timeoutMs: number
-}
-
-export type AddonResult = { reqId: string } & (
-  | { result: unknown; code?: never }
-  | { result?: never; code: string }
-)
-
-export interface AddonStop {
-  installId: string
-  remove: boolean
-}
-
 // ── 运维（/v1/ops/*，/v1/servers/*）：与 Go 一侧 wire/ops.go 逐字段对齐 ─────────────────────────────
 
 /** 中英两份文案；界面按当前语言取，缺的那份回落另一份。 */
@@ -4745,12 +4526,11 @@ export type OpsScope = 'user' | 'team' | 'org'
 
 export interface OpsCredField { key: string; label: LocalText; secret: boolean }
 export interface OpsToolView { name: string; label: LocalText; risk: OpsRisk }
-export interface OpsCatalogEntry {
+export interface OpsCatalogEntry extends PluginOpsCatalogFields {
   id: string
   name: LocalText
   blurb: LocalText
   source: 'official' | 'kite'
-  pluginSource?: string
   authKind: string
   fields: OpsCredField[]
   provides: OpsProvide[]
