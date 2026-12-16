@@ -199,6 +199,37 @@ func TestConvFramesForOneSessionDoNotBlockOtherSessions(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 300*time.Millisecond {
 		t.Fatalf("session B snapshot took %v", elapsed)
 	}
+	// A reply queued in time behind session A's busy lane but dequeued after its
+	// request expired still answers the waiter with an explicit busy denial.
+	lateWaiter := newMCPConvWaiter(actor)
+	lateRequest := wire.ConvSnapshotRequest{SessionID: slowSID, RequestID: "late", Limit: 60}
+	app.requestConversationSnapshot(machine, lateWaiter, lateRequest)
+	var lateSent wire.ConvSnapshotRequest
+	select {
+	case msg := <-dc.send:
+		if msg.json.Type != wire.TypeConvSnapshotRequest || msg.json.Decode(&lateSent) != nil || lateSent.SessionID != slowSID {
+			t.Fatalf("missing daemon request: %+v", msg.json)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing daemon request")
+	}
+	app.dispatchCurrentDaemonMessage(machine, dc, websocket.TextMessage, encode(mustFrame(t, wire.TypeConvSnapshot, wire.ConvSnapshot{
+		SessionID: slowSID, RequestID: lateSent.RequestID, Epoch: "e-a", Rev: 3, Support: wire.ConvSupport{Supported: true}, Items: []wire.ConvItem{},
+	})))
+	app.convRequests.mu.Lock()
+	if flight := app.convRequests.pending[convFlightKey(lateRequest)]; flight != nil {
+		flight.until = time.Now().Add(-time.Second)
+	}
+	app.convRequests.mu.Unlock()
+	select {
+	case frame := <-lateWaiter.ch:
+		var denied wire.ConvSnapshotDenied
+		if frame.Type != wire.TypeConvSnapshotDenied || frame.Decode(&denied) != nil || denied.Reason != wire.ConvSnapshotDeniedBusy {
+			t.Fatalf("expired queued snapshot reply: %+v", frame)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("expired queued snapshot reply left its waiter without an answer")
+	}
 
 	var got []string
 	deadline := time.After(5 * time.Second)

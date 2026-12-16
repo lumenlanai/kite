@@ -778,8 +778,9 @@ func (a *App) sweepUpgradeShutdownLists(ctx context.Context, now time.Time) {
 		if current != "" && current != to {
 			unlock := a.lockMachineLifecycle(machineID)
 			if conn, online := a.hub.DaemonConn(machineID); online {
+				// A nil marker is a legacy install that a terminal report already ended.
 				progress := conn.upgradeProgress.Load()
-				if progress != nil && (!progress.InProgress || progress.Target != "" && progress.Target != to) {
+				if progress == nil || !progress.InProgress || progress.Target != "" && progress.Target != to {
 					a.resumeFromShutdownList(machineID, to, upgradeOutcomeNotRun)
 				}
 			}
