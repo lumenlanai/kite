@@ -387,6 +387,9 @@ func (a *App) agentToolCall(ctx context.Context, c agentCredential, name string,
 	if name, normalizeErr = a.toolRenames.NormalizeCall(name); normalizeErr != nil {
 		return nil, normalizeErr
 	}
+	if a.pluginToolUnavailable(name) {
+		return nil, errors.New("unknown_tool")
+	}
 	if name == "kite_confirm_storage_cleanup" {
 		return nil, storageErr("storage_confirm_requires_user")
 	}

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -170,6 +171,25 @@ func TestSSHCredentialNeverReachesModelOrLogs(t *testing.T) {
 	sshFixtureFrame(t, web, wire.TypeSessionError, &refused)
 	if refused.Code != "ssh_credential_missing" || secondAttempts.Load() != 0 {
 		t.Fatalf("retarget result=%s, authentication attempts=%d", refused.Code, secondAttempts.Load())
+	}
+
+	// C25 checks the relay policy and the static gate advertised to the daemon.
+	a.sshServersOn = false
+	unavailable := a.helloAckUnavailableTools()
+	for _, tool := range sessiontools.SSHServerTools() {
+		if !slices.Contains(unavailable, tool.Name) ||
+			a.agentToolPermittedWith(caller, tool.Name, true, func(string) bool { return true }) {
+			t.Errorf("SSH off did not hide %s", tool.Name)
+		}
+	}
+	for _, name := range unavailable {
+		if !sessiontools.RelayOptionalTool(name) {
+			t.Errorf("daemon pre-ack policy omits optional tool %s", name)
+		}
+	}
+	before := secondAttempts.Load()
+	if _, err := leak(leakCard); err == nil || err.Error() != "unknown_tool" || secondAttempts.Load() != before {
+		t.Fatalf("disabled SSH call returned %v with %d new attempts", err, secondAttempts.Load()-before)
 	}
 }
 

@@ -313,6 +313,14 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 			t.Fatal("installation response has no plugin")
 		}
 		awaitAddonActive(t, app, result.Plugin.InstallID)
+		var pluginCalls atomic.Int32
+		client := app.mcp.upstream.outbound.client
+		recorded := client.Transport
+		client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+			pluginCalls.Add(1)
+			return recorded.RoundTrip(req)
+		})
+		defer func() { client.Transport = recorded }()
 		list := frame(t, wire.MethodMCPServicesList, nil)
 		mcpCheck.Contains(t, string(list.Data), "mosaic_unrated")
 		call := wire.MCPServicesCall{Name: "mosaic_unrated"}
@@ -330,5 +338,10 @@ func TestOpsPolicyGatesAgents(t *testing.T) {
 		mcpCheck.NotContains(t, string(list.Data), "mosaic_unrated")
 		blocked := frame(t, wire.MethodMCPServicesCall, call)
 		mcpCheck.Equal(t, "unknown_tool", blocked.ErrorCode, blocked.Message)
+		var count int
+		mcpCheck.NoError(t, app.opsCalls().db.QueryRowContext(t.Context(),
+			"SELECT COUNT(*) FROM ops_calls WHERE service_id=? AND tool='unrated'", result.Plugin.ServiceID).Scan(&count))
+		mcpCheck.Equal(t, 1, count, "the blocked call must leave the pending call as the only row")
+		mcpCheck.Equal(t, int32(0), pluginCalls.Load())
 	})
 }
