@@ -1,6 +1,16 @@
 {
   "entries": [
     {
+      "symbol": "internal/addonsig/keys.go::Official",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/addonsig/verify.go::KeySet.Verify",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
       "symbol": "internal/relay/addon/index.go::FetchIndex",
       "consumerLane": "K-BE",
       "reason": "PR② 接线"

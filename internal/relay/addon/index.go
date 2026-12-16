@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lumenlanai/kite/kit/addonsig"
+	"github.com/lumenlanai/kite/internal/addonsig"
 )
 
 type Index struct {
