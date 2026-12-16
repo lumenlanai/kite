@@ -334,11 +334,6 @@ func (l *RelayLink) persistRestartTransitionLocked(results ...wire.DaemonRestart
 	return nil
 }
 
-// Caller holds restartMu; the journal and attempt belong to the same transition.
-func (l *RelayLink) restartOutboxSnapshotLocked() wire.DaemonRestartOutbox {
-	return l.withRestartOutboxPending(l.restartAttemptSnapshotLocked())
-}
-
 func (l *RelayLink) restartAttemptSnapshotLocked() wire.DaemonRestartOutbox {
 	out := wire.DaemonRestartOutbox{RestartAttemptKnown: !l.restartCoverageBlocked, RestartSeenThrough: l.restartSeenThrough}
 	if l.restartAttempt != nil {

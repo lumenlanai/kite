@@ -96,6 +96,9 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 	defer cancel()
 	ended := &RelayLink{send: make(chan wire.Frame, 64), cfg: &Config{Archive: true}, sup: &ProcSupervisor{ctx: ctx}}
 	ended.convStoreAck.Store(true)
+	stored := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	defer stored.Close()
+	ended.cfg.Token, ended.http, ended.httpBase = "fixture", stored.Client(), stored.URL
 	old := ended.newConvStream("stream-test", convproj.VendorClaude, "", "", dir)
 	old.reread = func(end wire.ConvIngestEnd) {
 		ended.replayEndedConv(old.session, convproj.VendorClaude, dir, filepath.Join(dir, file), end.EndedAt, end.Complete)

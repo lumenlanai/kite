@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"slices"
 	"strings"
 
 	"github.com/lumenlanai/kite/wire"
@@ -34,7 +33,7 @@ func (p *ProcSupervisor) CheckResumable(sessionID string) (bool, string) {
 		}
 		// The resumable list (retention window, most recent records) is the one fact that the
 		// cleanup keeps by: outside it the state may be deleted, so it is not offered.
-		if !slices.Contains(p.acpResumableIDs(), sessionID) {
+		if !p.acpOnResumableList(sessionID) {
 			return false, wire.ContinueReasonNoRecord
 		}
 		if info, err := os.Stat(session.Workspace); err != nil || !info.IsDir() {

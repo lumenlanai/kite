@@ -1503,7 +1503,7 @@ func (p *ProcSupervisor) resumeSessionAt(cmd wire.SessionResume, receivedAt time
 	}
 	// An ACP session whose state is no longer on the resumable list has no record to resume.
 	acp := ok
-	if acp && slices.Contains(p.acpResumableIDs(), sid) {
+	if acp && p.acpOnResumableList(sid) {
 		return p.resumeACP(cmd, st, receivedAt.Add(runtimeACPBudget), run)
 	}
 	rec, ok := p.state.get(sid)

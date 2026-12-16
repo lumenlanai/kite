@@ -713,6 +713,44 @@ func (p *ProcSupervisor) dshResumeState(sessionID string) (dshStateDoc, bool, er
 //
 // 超出 endedRecordTTL / maxEndedRecords 的与 TUI 记录同口径不报；仍在跑的会话不报。
 func (p *ProcSupervisor) acpResumableIDs() []string {
+	found := p.acpResumableStates()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]string, 0, len(found))
+	for _, c := range found {
+		if c.id == "" {
+			continue
+		}
+		if _, running := p.sessions[c.id]; !running {
+			out = append(out, c.id)
+		}
+	}
+	return out
+}
+
+// acpOnResumableList reports whether sessionID's saved ACP state is on the
+// resumable list: the same window and count acpResumableIDs reports by. It
+// keys by the state directory, so a session that never wrote a delivery
+// ledger is judged by the same rule.
+func (p *ProcSupervisor) acpOnResumableList(sessionID string) bool {
+	digest := deliveryDigest(sessionID)
+	for _, c := range p.acpResumableStates() {
+		if c.digest == digest {
+			return true
+		}
+	}
+	return false
+}
+
+type acpResumableState struct {
+	digest, id string
+	closedAt   time.Time
+}
+
+// acpResumableStates lists resumable ACP states inside endedRecordTTL, newest
+// first and at most maxEndedRecords. id is empty when the directory has no
+// delivery ledger naming the session.
+func (p *ProcSupervisor) acpResumableStates() []acpResumableState {
 	if p.state == nil || p.state.path == "" {
 		return nil
 	}
@@ -721,12 +759,8 @@ func (p *ProcSupervisor) acpResumableIDs() []string {
 	if err != nil {
 		return nil
 	}
-	type candidate struct {
-		id       string
-		closedAt time.Time
-	}
 	cutoff := timeNow().Add(-endedRecordTTL)
-	var found []candidate
+	var found []acpResumableState
 	for _, dir := range dirs {
 		if !dir.IsDir() {
 			continue
@@ -736,25 +770,17 @@ func (p *ProcSupervisor) acpResumableIDs() []string {
 		if err != nil || !acpStateResumable(st) || st.ClosedAt.Before(cutoff) {
 			continue
 		}
-		ledger, err := loadDeliveryLedger(path)
-		if err != nil || ledger.SessionID == "" || deliveryDigest(ledger.SessionID) != dir.Name() {
-			continue
+		c := acpResumableState{digest: dir.Name(), closedAt: st.ClosedAt}
+		if ledger, err := loadDeliveryLedger(path); err == nil && ledger.SessionID != "" && deliveryDigest(ledger.SessionID) == dir.Name() {
+			c.id = ledger.SessionID
 		}
-		found = append(found, candidate{id: ledger.SessionID, closedAt: st.ClosedAt})
+		found = append(found, c)
 	}
 	sort.Slice(found, func(i, j int) bool { return found[i].closedAt.After(found[j].closedAt) })
 	if len(found) > maxEndedRecords {
 		found = found[:maxEndedRecords]
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	out := make([]string, 0, len(found))
-	for _, c := range found {
-		if _, running := p.sessions[c.id]; !running {
-			out = append(out, c.id)
-		}
-	}
-	return out
+	return found
 }
 
 // acpStateResumable checks the saved context. Third-party peers still need
