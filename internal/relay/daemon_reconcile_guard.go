@@ -51,10 +51,12 @@ func helloStartingRuns(hello wire.Hello) helloStarting {
 }
 
 // helloStartingFor reads the hello's startup report outside the inbound gate
-// and the machine lock. Compatibility for older daemons whose hello has no
-// StartingRuns: their preparing sessions' member reservations are read in one
-// query here. Retirement (minimum compatible version, removal version and
-// removal criterion) is ledger row T-04 in scripts/guards/transitions.md.
+// and the machine lock.
+//
+// compat: for older daemons whose hello has no StartingRuns, their preparing
+// sessions' member reservations are read in one query here. Retirement
+// (minimum compatible version, removal version and removal criterion) is
+// ledger row T-04 in scripts/guards/transitions.md.
 func (a *App) helloStartingFor(machineID string, hello wire.Hello) helloStarting {
 	starting := helloStartingRuns(hello)
 	if !starting.legacy {
