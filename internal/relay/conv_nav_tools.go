@@ -80,7 +80,9 @@ func (a *App) navToolRead(ctx context.Context, owner string, p sessionToolArgs) 
 	if limit > 200 {
 		limit = 200
 	}
-	snap, source, code := a.navToolSnapshot(ctx, owner, wire.ConvSnapshotRequest{SessionID: p.SessionID, BeforeSeq: p.BeforeSeq, AfterSeq: p.AfterSeq, AfterSeqSet: p.AfterSeqSet, AroundSeq: p.AroundSeq, Limit: limit})
+	// An explicit afterSeq=0 reads forward from the start; it means nothing next to another cursor.
+	afterSet := p.AfterSeqSet && p.BeforeSeq == 0 && p.AroundSeq == 0
+	snap, source, code := a.navToolSnapshot(ctx, owner, wire.ConvSnapshotRequest{SessionID: p.SessionID, BeforeSeq: p.BeforeSeq, AfterSeq: p.AfterSeq, AfterSeqSet: afterSet, AroundSeq: p.AroundSeq, Limit: limit})
 	if code != "" {
 		return nil, fmt.Errorf("%s", code)
 	}
@@ -93,7 +95,7 @@ func (a *App) navToolRead(ctx context.Context, owner string, p sessionToolArgs) 
 		// The newest page reads the whole tail and keeps the newest limit items; a forward page
 		// takes from the tail only what the store could not fill; other windows only refresh
 		// items they already hold. The merged page never exceeds limit.
-		forward := p.AfterSeq > 0 || p.AfterSeqSet
+		forward := p.AfterSeq > 0 || afterSet
 		newest := !forward && p.BeforeSeq == 0 && p.AroundSeq == 0
 		extend := newest || forward && !snap.More && len(snap.Items) < limit
 		tailAfter, tailWant := int64(0), 1

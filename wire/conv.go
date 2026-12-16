@@ -105,8 +105,9 @@ type ConvSnapshotRequest struct {
 	RestorePart   int        `json:"restorePart,omitempty"`
 	RestoreParts  int        `json:"restoreParts,omitempty"`
 	// AfterSeqSet 记下请求里是否写了 afterSeq：afterSeq=0 是「从头往后取」，与不带游标（取最新一页）不同。
-	// 只由解码填写，不上线。
-	AfterSeqSet bool `json:"-"`
+	// afterSeq 带 omitempty，0 上不了线，所以这个标记随请求一起转给 daemon；不认识它的旧 daemon 忽略，
+	// 退回取最新一页。解码时请求里写了 afterSeq 也算。
+	AfterSeqSet bool `json:"afterSeqSet,omitempty"`
 }
 
 // UnmarshalJSON 在常规解码之外记下 afterSeq 是否出现，好把 afterSeq=0 与没有游标分开。
@@ -121,7 +122,7 @@ func (r *ConvSnapshotRequest) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &cursor); err != nil {
 		return err
 	}
-	r.AfterSeqSet = cursor.AfterSeq != nil
+	r.AfterSeqSet = r.AfterSeqSet || cursor.AfterSeq != nil
 	return nil
 }
 

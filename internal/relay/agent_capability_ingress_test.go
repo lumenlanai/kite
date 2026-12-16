@@ -169,18 +169,21 @@ func TestConvFramesForOneSessionDoNotBlockOtherSessions(t *testing.T) {
 		t.Fatalf("busy lane kept %d of 2 snapshot parts", queuedParts)
 	}
 
+	daemonRequest := func(session string) (sent wire.ConvSnapshotRequest) {
+		select {
+		case msg := <-dc.send:
+			if msg.json.Type != wire.TypeConvSnapshotRequest || msg.json.Decode(&sent) != nil || sent.SessionID != session {
+				t.Fatalf("missing daemon request: %+v", msg.json)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("missing daemon request")
+		}
+		return sent
+	}
 	waiter := newMCPConvWaiter(actor)
 	request := wire.ConvSnapshotRequest{SessionID: fastSID, RequestID: "fast", Limit: 60}
 	app.requestConversationSnapshot(machine, waiter, request)
-	var sent wire.ConvSnapshotRequest
-	select {
-	case msg := <-dc.send:
-		if msg.json.Type != wire.TypeConvSnapshotRequest || msg.json.Decode(&sent) != nil || sent.SessionID != fastSID {
-			t.Fatalf("missing daemon request: %+v", msg.json)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("missing daemon request")
-	}
+	sent := daemonRequest(fastSID)
 	reply := encode(mustFrame(t, wire.TypeConvSnapshot, wire.ConvSnapshot{
 		SessionID: fastSID, RequestID: sent.RequestID, Epoch: "e-b", Rev: 1,
 		Support: wire.ConvSupport{Supported: true}, Items: []wire.ConvItem{{ID: "b-1", Seq: 1, Kind: wire.ConvKindText}},
@@ -204,15 +207,7 @@ func TestConvFramesForOneSessionDoNotBlockOtherSessions(t *testing.T) {
 	lateWaiter := newMCPConvWaiter(actor)
 	lateRequest := wire.ConvSnapshotRequest{SessionID: slowSID, RequestID: "late", Limit: 60}
 	app.requestConversationSnapshot(machine, lateWaiter, lateRequest)
-	var lateSent wire.ConvSnapshotRequest
-	select {
-	case msg := <-dc.send:
-		if msg.json.Type != wire.TypeConvSnapshotRequest || msg.json.Decode(&lateSent) != nil || lateSent.SessionID != slowSID {
-			t.Fatalf("missing daemon request: %+v", msg.json)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("missing daemon request")
-	}
+	lateSent := daemonRequest(slowSID)
 	app.dispatchCurrentDaemonMessage(machine, dc, websocket.TextMessage, encode(mustFrame(t, wire.TypeConvSnapshot, wire.ConvSnapshot{
 		SessionID: slowSID, RequestID: lateSent.RequestID, Epoch: "e-a", Rev: 3, Support: wire.ConvSupport{Supported: true}, Items: []wire.ConvItem{},
 	})))

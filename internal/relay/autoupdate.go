@@ -835,7 +835,7 @@ func upgradeStatusFromEvent(st wire.DaemonUpgradeStatus) (status, detail string)
 	case "download-retry-wait":
 		// Compatibility: daemons that send download-retry-wait without the
 		// waiting level keep the failed badge. Retirement (minimum compatible
-		// version, removal version and removal criterion) is ledger row T-C3a in
+		// version, removal version and removal criterion) is ledger row T-03 in
 		// scripts/guards/transitions.md.
 		if st.Level != wire.UpgradeLevelWaiting {
 			return "failed", st.Detail

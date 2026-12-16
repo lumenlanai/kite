@@ -389,7 +389,7 @@ func (s *store) window(req wire.ConvSnapshotRequest) (items []wire.ConvItem, old
 			budget -= itemWeight(s.order[lo])
 		}
 		more = hi < len(s.order)
-	} else if req.AfterSeq > 0 {
+	} else if req.AfterSeq > 0 || req.AfterSeqSet {
 		lo = sort.Search(len(s.order), func(i int) bool { return s.order[i].Seq > req.AfterSeq })
 		hi = lo
 		for hi < len(s.order) && hi-lo < limit {

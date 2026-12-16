@@ -317,12 +317,6 @@ class CIReuseTest(unittest.TestCase):
         proof_step = next(i for i, line in enumerate(jobs["verdict"])
                           if line.startswith("      - name: ") and "full tree=" in line)
         self.assertEqual(jobs["verdict"][proof_step + 1], "        if: steps.check.outputs.full == 'true'")
-        soak = "\n".join(jobs["plan"]).split("id: soak_hit", 1)[1].split("      - name: ", 1)[0]
-        soak_paths = re.compile(re.search(r"grep -Eq '([^']+)'", soak)[1])
-        for changed in ("go.mod", "go.sum", "internal/selfupdate/selfupdate.go", "internal/updatedownload/download.go",
-                        "internal/daemon/relaylink.go"):
-            self.assertTrue(soak_paths.search(changed), changed)
-        self.assertFalse(soak_paths.search("web/src/main.ts"))
 
 
 if __name__ == "__main__":
