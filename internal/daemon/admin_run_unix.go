@@ -143,6 +143,19 @@ func startAdminPTY(argv []string, sudoPath string, cols, rows int) (*os.File, *e
 		return nil, nil, err
 	}
 	defer func() { _ = slave.Close() }()
+	fd, err := unix.FcntlInt(master.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		_ = master.Close()
+		return nil, nil, err
+	}
+	if err := unix.SetNonblock(fd, true); err != nil {
+		_ = unix.Close(fd)
+		_ = master.Close()
+		return nil, nil, err
+	}
+	pollable := os.NewFile(uintptr(fd), master.Name())
+	_ = master.Close()
+	master = pollable
 	if err := setExclusive(slave); err != nil {
 		_ = master.Close()
 		return nil, nil, err

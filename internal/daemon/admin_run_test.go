@@ -88,6 +88,8 @@ else:
     emit(mark)
 if mode in ("run_timeout", "no_hangup"):
     time.sleep(3)
+    with open(os.path.join(os.path.dirname(sys.argv[0]), "completed"), "w"):
+        pass
 emit(b"completed\n")
 `
 
@@ -449,6 +451,12 @@ func TestAdminRunLifecycle(t *testing.T) {
 			done := f.state(wire.AdminRunTimeout)
 			if done.Phase != "run" || done.ExitConfirmed == nil || *done.ExitConfirmed != (mode == "run_timeout") {
 				t.Fatalf("%s: timeout = %+v", mode, done)
+			}
+			if mode == "run_timeout" {
+				_, err := os.Stat(filepath.Join(filepath.Dir(f.runner.sudoPath), "completed"))
+				if !os.IsNotExist(err) {
+					t.Fatalf("administrator process reached normal completion after timeout: %v", err)
+				}
 			}
 		}
 		f := newAdminDaemonFixture(t, "disconnect", false)
