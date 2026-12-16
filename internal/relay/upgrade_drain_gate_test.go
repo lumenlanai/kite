@@ -305,7 +305,7 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 			if err != nil || !a.dispatchCurrentDaemonMessage(machine, conn, websocket.TextMessage, data) {
 				t.Fatalf("upgrade report was not read: %v", err)
 			}
-			waitFor(t, conn.upgradeStatus.settled, "upgrade report was not applied")
+			waitFor(t, func() bool { return upgradeReportsSettled(&conn.upgradeStatus) }, "upgrade report was not applied")
 		}
 		a, conn = build(true, false)
 		conn.applyHeartbeatUpgradeProgress(&wire.Heartbeat{})
