@@ -17,11 +17,12 @@ import (
 
 func init() {
 	dbpolicy.Register(dbpolicy.Table{
-		Name: "addon_installs", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine,
+		Name: "addon_installs", Class: dbpolicy.Direct, Home: "addon", Reason: dbpolicy.StateMachine,
 		Note: "Records installed package versions, scope and lifecycle state.", Retention: "Keep until the plugin is uninstalled.",
+		CrossCut: []dbpolicy.CrossRef{{File: "addon_store.go", Kind: dbpolicy.CrossRead, Note: "Load plugin prefixes with their linked service IDs at startup."}},
 	})
 	dbpolicy.Register(dbpolicy.Table{
-		Name: "addon_revocations", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine,
+		Name: "addon_revocations", Class: dbpolicy.Direct, Home: "addon", Reason: dbpolicy.StateMachine,
 		Note: "Retains signed revocations when the directory is offline.", Retention: "Keep observed name and version revocations.",
 	})
 }
@@ -75,6 +76,7 @@ func (a *App) initAddonStore() {
 }
 
 func (s *addonStore) loadPrefixes(ctx context.Context) error {
+	ctx = dbpolicy.WithCrossCut(ctx, "addon_store.go", dbpolicy.CrossRead)
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT a.scope, a.scope_id, a.tool_prefix, a.id,
 		       COALESCE((SELECT MIN(m.id) FROM mcp_services m WHERE m.addon_install_id=a.id), '')

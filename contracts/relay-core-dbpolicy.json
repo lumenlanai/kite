@@ -881,6 +881,42 @@
   },
   {
     "owner": "core",
+    "Name": "addon_installs",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "Records installed package versions, scope and lifecycle state.",
+    "Home": "addon",
+    "CrossCut": [
+      {
+        "File": "addon_store.go",
+        "Kind": "read",
+        "Note": "Load plugin prefixes with their linked service IDs at startup."
+      }
+    ],
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Keep until the plugin is uninstalled.",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
+    "Name": "addon_revocations",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "Retains signed revocations when the directory is offline.",
+    "Home": "addon",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Keep observed name and version revocations.",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
     "Name": "agent_auth_devices",
     "Class": "direct",
     "Freshness": "",
@@ -3800,7 +3836,13 @@
     "Reason": "statemachine",
     "Note": "Resolve current service visibility and state on each call.",
     "Home": "mcp",
-    "CrossCut": null,
+    "CrossCut": [
+      {
+        "File": "addon_store.go",
+        "Kind": "read",
+        "Note": "Resolve linked service IDs when loading plugin prefixes at startup."
+      }
+    ],
     "RuntimeColumns": null,
     "MaxWritesPerMin": 0,
     "Retention": "Removed when withdrawn or when its personal owner is deleted.",
