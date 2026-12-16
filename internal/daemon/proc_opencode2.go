@@ -172,10 +172,18 @@ func cloneMCPState(in map[string]string) map[string]string {
 
 // noteKiteToolsAttached 记下云鸢工具接没接上，变了才报一帧 session.mcp_state。
 // ident 不再是这个会话当前的身份（会话已重启 / 结束）时不报。
+//
+// 帧里没有序号，relay 按到达顺序取最后一个值，所以顺序由这里保证：记状态和发帧在 kiteToolsMu
+// 下成对完成，帧的先后与状态的先后一致；这份身份已经列出过工具时，「没接上」是过时的判断，不记也不发。
 func (p *ProcSupervisor) noteKiteToolsAttached(sessionID string, ident *mcpIdentity, attached bool) {
+	if ident == nil {
+		return
+	}
+	p.kiteToolsMu.Lock()
+	defer p.kiteToolsMu.Unlock()
 	p.mu.Lock()
 	meta, ok := p.sessMeta[sessionID]
-	if !ok || ident == nil || meta.mcpIdentity != ident ||
+	if !ok || meta.mcpIdentity != ident || (!attached && ident.toolsListedAt.Load() != 0) ||
 		(meta.kiteToolsState != nil && *meta.kiteToolsState == attached) {
 		p.mu.Unlock()
 		return

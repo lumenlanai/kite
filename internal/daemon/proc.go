@@ -250,6 +250,10 @@ type ProcSupervisor struct {
 	restartProbeMu          sync.Mutex
 	restartProbeFlight      *restartProbeFlight
 	nativeTelemetryFailures atomic.Uint64
+
+	// kiteToolsMu pairs each Kite tools state change with its session.mcp_state frame.
+	kiteToolsMu sync.Mutex
+
 	// Per-supervisor read-only observations; separate from startup parameters and restore metadata.
 	// Serialize only OpenCode effort timeout and readback publication.
 	opencodeEffortMu    sync.Mutex

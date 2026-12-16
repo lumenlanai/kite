@@ -235,6 +235,7 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 	meta.completionToken = ""
 	meta.completionWatch = nil
 	meta.kiteToolsInjected = false
+	meta.kiteToolsState = nil
 	meta.mcpState = nil
 	meta.unapplied = nil
 	if meta.permissionFallback != nil {
@@ -665,7 +666,12 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 		var details []wire.UnappliedDetail
 		var refused string
 		args, details, refused = gates.filter(args)
-		meta.unapplied = append(meta.unapplied, details...)
+		for _, detail := range details {
+			// 云鸢工具没装上是会话的工具连接状态，随 session.started 报 ToolsAttached=false，不算「设置没生效」。
+			if detail.Code != "kite_tools" {
+				meta.unapplied = append(meta.unapplied, detail)
+			}
+		}
 		if refused != "" {
 			p.cleanupTTYInjection(sessionID, meta)
 			p.emitSessionErrorForRequest(meta.requestID, "", launchFlagRefused, refused, "")
@@ -679,6 +685,8 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 				meta.effort = ""
 			case "kite_tools":
 				meta.kiteToolsInjected = false
+				detached := false
+				meta.kiteToolsState = &detached
 			}
 		}
 	}

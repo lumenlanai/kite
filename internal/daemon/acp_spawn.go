@@ -639,6 +639,10 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	if emitStarted {
 		p.emitSessionReady(sessionID, meta)
 	}
+	// 行动成员登记前就等到了首次列出：那时 onListed 找不到这个会话，记不上，这里按首次列出补报。
+	if identity != nil && identity.toolsListedAt.Load() != 0 {
+		p.noteKiteToolsAttached(sessionID, identity, true)
+	}
 	if managed == nil && meta.actionRole == "" {
 		go func() {
 			if !errors.Is(awaitAgentToolsReady(p.ctx, s.processDone, identity), errKiteToolsNotConnected) {
