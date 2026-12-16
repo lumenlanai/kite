@@ -44,7 +44,7 @@ func TestFileTreeVersionUnchangedAndWatch(t *testing.T) {
 		t.Helper()
 		select {
 		case d := <-deltas:
-			if d.RelPath != dir || d.Dropped != dropped || (base != "" && d.BaseVersion != base) {
+			if d.MachineID != "m-tree" || d.Root != root || d.RelPath != dir || d.Dropped != dropped || (base != "" && d.BaseVersion != base) {
 				t.Fatalf("unexpected delta: %+v", d)
 			}
 			if name != "" && (len(d.Added) != 1 || d.Added[0].Name != name) {
@@ -64,13 +64,13 @@ func TestFileTreeVersionUnchangedAndWatch(t *testing.T) {
 		case <-time.After(time.Second):
 		}
 	}
-	base := watch("a", "w1")
+	base := watch("a/.", "w1")
 	write("a", "first")
-	base = expect("a", "first", base, false)
+	base = expect("a/.", "first", base, false)
 	watch("a", "w2")
 	w.unwatch("w1")
 	write("a", "second")
-	expect("a", "second", base, false)
+	expect("a/.", "second", base, false)
 	w.unwatch("w2")
 	write("a", "third")
 	noDelta()

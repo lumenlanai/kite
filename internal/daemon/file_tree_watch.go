@@ -30,8 +30,7 @@ func fileTreeVersion(entries []wire.FileEntry) string {
 }
 
 type treeSubscription struct {
-	request wire.FileTreeRequest
-	until   time.Time
+	until time.Time
 }
 
 type watchedTreeDir struct {
@@ -91,7 +90,7 @@ func (w *treeWatcher) watch(req wire.FileTreeRequest, abs string, entries []wire
 	now := time.Now()
 	dir := w.dirs[abs]
 	start := dir == nil
-	var dropped []wire.FileTreeDelta
+	var dropped *wire.FileTreeDelta
 	if start {
 		if len(w.dirs) >= w.max {
 			var oldest *watchedTreeDir
@@ -109,11 +108,11 @@ func (w *treeWatcher) watch(req wire.FileTreeRequest, abs string, entries []wire
 		w.dirs[abs] = dir
 	}
 	dir.lastRenew = now
-	dir.subs[req.WatchID] = treeSubscription{request: req, until: now.Add(fileTreeWatchLease)}
+	dir.subs[req.WatchID] = treeSubscription{until: now.Add(fileTreeWatchLease)}
 	w.watchID[req.WatchID] = dir
 	w.mu.Unlock()
-	for _, delta := range dropped {
-		w.emit(delta)
+	if dropped != nil {
+		w.emit(*dropped)
 	}
 	if start {
 		go w.run(dir)
@@ -150,22 +149,24 @@ func (w *treeWatcher) closeAll() {
 	clear(w.pending)
 }
 
-func (w *treeWatcher) dropLocked(dir *watchedTreeDir) []wire.FileTreeDelta {
-	var deltas []wire.FileTreeDelta
-	for id, sub := range dir.subs {
-		deltas = append(deltas, treePathDelta(sub.request, wire.FileTreeDelta{Dropped: true,
-			BaseVersion: dir.version, Version: dir.version, Added: []wire.FileEntry{}, Changed: []wire.FileEntry{}, Removed: []string{}}))
+func (w *treeWatcher) dropLocked(dir *watchedTreeDir) *wire.FileTreeDelta {
+	if len(dir.subs) == 0 {
+		return nil
+	}
+	for id := range dir.subs {
 		w.removeSubscriptionLocked(id)
 	}
-	return deltas
+	delta := treePathDelta(dir.request, wire.FileTreeDelta{Dropped: true,
+		BaseVersion: dir.version, Version: dir.version, Added: []wire.FileEntry{}, Changed: []wire.FileEntry{}, Removed: []string{}})
+	return &delta
 }
 
 func (w *treeWatcher) drop(dir *watchedTreeDir) {
 	w.mu.Lock()
-	deltas := w.dropLocked(dir)
+	delta := w.dropLocked(dir)
 	w.mu.Unlock()
-	for _, delta := range deltas {
-		w.emit(delta)
+	if delta != nil {
+		w.emit(*delta)
 	}
 }
 
@@ -243,20 +244,10 @@ func (w *treeWatcher) refresh(dir *watchedTreeDir, result wire.FileTreeResponse)
 	delta.BaseVersion, delta.Version = dir.version, result.Version
 	w.mu.Lock()
 	dir.entries, dir.version = result.Entries, result.Version
-	var requests []wire.FileTreeRequest
-	type path struct{ machine, root, rel string }
-	seen := make(map[path]bool)
-	for _, sub := range dir.subs {
-		req := sub.request
-		key := path{req.MachineID, req.Root, req.RelPath}
-		if !seen[key] {
-			seen[key] = true
-			requests = append(requests, req)
-		}
-	}
+	active := len(dir.subs) != 0
 	w.mu.Unlock()
-	for _, req := range requests {
-		w.emit(treePathDelta(req, delta))
+	if active {
+		w.emit(treePathDelta(dir.request, delta))
 	}
 }
 
