@@ -473,6 +473,74 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 			mcpCheck.NoError(t, app.finishBotRun(t.Context(), r, "failed", "fixture", "", nil, nil, now))
 		}
 	})
+	t.Run("package call claims a single approval", func(t *testing.T) {
+		app, router, daemon := setupMCP(t)
+		origin := serveAddonFixture(t, app, "1.0.0", "", nil)
+		web := relaytestHTTP(router, "alice")
+		inspected := web.Request(http.MethodPost, "/v1/plugins/inspect", gin.H{"url": origin})
+		mcpCheck.Equal(t, http.StatusOK, inspected.Code, inspected.Body.String())
+		var preview wire.PluginInstallPreview
+		mcpCheck.NoError(t, json.Unmarshal(inspected.Body.Bytes(), &preview))
+		installed := web.Request(http.MethodPost, "/v1/plugins", addonInstallInput{
+			InspectID: preview.InspectID, PreviewHash: preview.PreviewHash,
+			RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "ops-approval-fixture",
+		})
+		var result wire.PluginInstallResult
+		mcpCheck.NoError(t, json.Unmarshal(installed.Body.Bytes(), &result))
+		if result.Plugin == nil {
+			t.Fatalf("installation did not return a plugin: %s", installed.Body.String())
+		}
+		awaitAddonActive(t, app, result.Plugin.InstallID)
+
+		called := make(chan string, 8)
+		client := app.mcp.upstream.outbound.client
+		fixture := client.Transport
+		client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+			body, err := io.ReadAll(req.Body)
+			if err != nil {
+				return nil, err
+			}
+			_ = req.Body.Close()
+			req.Body = io.NopCloser(strings.NewReader(string(body)))
+			var request struct {
+				Method string
+				Params struct {
+					Name string
+					Meta struct{ CallID string } `json:"_meta"`
+				}
+			}
+			if json.Unmarshal(body, &request) == nil && request.Method == "tools/call" && request.Params.Name == "unrated" {
+				called <- request.Params.Meta.CallID
+			}
+			return fixture.RoundTrip(req)
+		})
+		reply := mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall,
+			wire.MCPServicesCall{Name: "mosaic_unrated", Arguments: json.RawMessage(`{}`)})
+		var pending struct {
+			Structured wire.OpsNeedsConfirmation `json:"structuredContent"`
+		}
+		mcpCheck.NoError(t, json.Unmarshal(reply.Data, &pending))
+		if pending.Structured.Preview == nil || pending.Structured.CallID == "" {
+			t.Fatalf("plugin did not open confirmation: %s", reply.Data)
+		}
+		path := "/v1/ops/calls/" + pending.Structured.CallID + "/confirm"
+		body := gin.H{"previewHash": pending.Structured.Preview.PreviewHash}
+		var approvals sync.WaitGroup
+		for range 2 {
+			approvals.Go(func() { web.Request(http.MethodPost, path, body) })
+		}
+		approvals.Wait()
+		close(called)
+		var calls []string
+		for callID := range called {
+			calls = append(calls, callID)
+		}
+		mcpCheck.Equal(t, []string{pending.Structured.CallID}, calls)
+		stored, err := app.opsCalls().get(t.Context(), pending.Structured.CallID)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, "1.0.0", stored.AddonVersion)
+		mcpCheck.Equal(t, "succeeded", stored.Status)
+	})
 }
 
 func TestOpsCallsRecordEveryOutcome(t *testing.T) {
@@ -721,4 +789,19 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 	rejected := aliOverview(true, "partial", "ops_permission_denied")
 	mcpCheck.Equal(t, sample.Rows, rejected.Rows)
 	mcpCheck.Equal(t, sample.FetchedAt, rejected.FetchedAt)
+
+	t.Run("package error and dispatch outcomes", func(t *testing.T) {
+		for _, test := range []struct {
+			risk, returned, status, code string
+		}{
+			{"read", "fixture_private_code", "failed", "ops_upstream_rejected"},
+			{"read", "ops_outcome_unknown", "failed", "plugin_unavailable"},
+			{"write", "ops_outcome_unknown", "unknown", "ops_outcome_unknown"},
+		} {
+			result, err := addonResult(wire.AddonResult{Code: test.returned}, test.risk)
+			status, code := opsResultStatus(test.risk, result, err)
+			mcpCheck.Equal(t, test.status, status)
+			mcpCheck.Equal(t, test.code, code)
+		}
+	})
 }
