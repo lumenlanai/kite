@@ -1,0 +1,104 @@
+"""Go 测试按耗时分片：分配均衡、未登记单元不丢、各片拼起来正好是全部单元。"""
+
+import json
+import unittest
+
+from scripts import ci_go_shards
+
+TABLE = {
+    "defaultSeconds": 5,
+    "split": ["internal/relay"],
+    "packages": {"internal/daemon": 240, "kit/redact": 25, "lib/agents": 2},
+    "tests": {"internal/relay": {"TestSlow": 96, "TestMid": 60, "TestFast": 1}},
+}
+PACKAGES = ["internal/daemon", "internal/relay", "kit/redact", "lib/agents", "lib/new"]
+LISTED = {"internal/relay": ["TestFast", "TestMid", "TestNew", "TestSlow"]}
+
+
+def units(shards):
+    found = []
+    for shard in shards:
+        found += [(package, None) for package in shard["packages"]]
+        found += [(package, name) for package, names in shard["tests"].items() for name in names]
+    return sorted(found, key=lambda unit: (unit[0], unit[1] or ""))
+
+
+class Assign(unittest.TestCase):
+    def test_every_unit_runs_exactly_once(self):
+        shards = ci_go_shards.assign(TABLE, PACKAGES, LISTED, 3)
+        expected = [("internal/daemon", None), ("internal/relay", "TestFast"), ("internal/relay", "TestMid"),
+                    ("internal/relay", "TestNew"), ("internal/relay", "TestSlow"), ("kit/redact", None),
+                    ("lib/agents", None), ("lib/new", None)]
+        self.assertEqual(units(shards), expected)
+
+    def test_each_lane_is_balanced_longest_first(self):
+        # 整包一路：daemon 240 → 1 片，redact 25 → 2 片，agents 2 → 3 片；
+        # relay 一路：TestSlow 96 → 1 片，TestMid 60 → 2 片，TestFast 1 → 3 片。
+        shards = ci_go_shards.assign(TABLE, PACKAGES, LISTED, 3)
+        self.assertEqual([s["packages"][0] for s in shards], ["internal/daemon", "kit/redact", "lib/agents"])
+        self.assertEqual([s["tests"]["internal/relay"][0] for s in shards], ["TestSlow", "TestMid", "TestFast"])
+
+    def test_shard_estimate_is_its_longest_lane(self):
+        shards = ci_go_shards.assign(TABLE, PACKAGES, LISTED, 3)
+        self.assertEqual([s["seconds"] for s in shards], [240, 60, 7])
+
+    def test_unregistered_units_take_the_default_in_the_lightest_shard_of_their_lane(self):
+        shards = ci_go_shards.assign(TABLE, PACKAGES, LISTED, 3)
+        self.assertIn("lib/new", shards[2]["packages"])
+        self.assertIn("TestNew", shards[2]["tests"]["internal/relay"])
+
+    def test_every_shard_computes_the_same_split(self):
+        self.assertEqual(ci_go_shards.assign(TABLE, PACKAGES, LISTED, 3),
+                         ci_go_shards.assign(TABLE, list(reversed(PACKAGES)), LISTED, 3))
+
+
+class Render(unittest.TestCase):
+    def feed(self, *events):
+        results = ci_go_shards.Results()
+        for event in events:
+            results.feed(json.dumps(event) + "\n")
+        return results
+
+    def test_failed_test_prints_its_output_and_marks_failure(self):
+        pkg = "github.com/lumenlanai/kite/internal/relay"
+        results = self.feed(
+            {"Action": "output", "Package": pkg, "Test": "TestA", "Output": "boom\n"},
+            {"Action": "fail", "Package": pkg, "Test": "TestA", "Elapsed": 1.5},
+            {"Action": "fail", "Package": pkg, "Elapsed": 2},
+        )
+        self.assertTrue(results.failed)
+        self.assertIn("boom", "\n".join(results.lines))
+        self.assertIn({"package": "internal/relay", "test": "TestA", "seconds": 1.5}, results.timings)
+
+    def test_passing_package_prints_one_line_and_keeps_subtests_out_of_timings(self):
+        pkg = "github.com/lumenlanai/kite/kit/redact"
+        results = self.feed(
+            {"Action": "output", "Package": pkg, "Test": "TestA", "Output": "noise\n"},
+            {"Action": "pass", "Package": pkg, "Test": "TestA/sub", "Elapsed": 1},
+            {"Action": "pass", "Package": pkg, "Test": "TestA", "Elapsed": 1},
+            {"Action": "pass", "Package": pkg, "Elapsed": 3},
+        )
+        self.assertFalse(results.failed)
+        self.assertEqual(results.lines, ["pass kit/redact 3.0s"])
+        self.assertEqual(len(results.timings), 2)
+
+    def test_build_errors_are_kept(self):
+        results = ci_go_shards.Results()
+        results.feed("# github.com/lumenlanai/kite/x\n")
+        self.assertEqual(results.lines, ["# github.com/lumenlanai/kite/x"])
+
+
+class Table(unittest.TestCase):
+    def test_checked_in_table_has_no_stale_entries(self):
+        table = json.loads(ci_go_shards.TABLE.read_text(encoding="utf-8"))
+        self.assertEqual(ci_go_shards.stale(table), [])
+
+    def test_stale_entries_are_reported(self):
+        table = {"split": ["internal/relay"], "packages": {"no/such/pkg": 1},
+                 "tests": {"internal/relay": {"TestNoSuchCase": 1}}}
+        problems = ci_go_shards.stale(table)
+        self.assertEqual(len(problems), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

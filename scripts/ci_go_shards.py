@@ -1,0 +1,237 @@
+"""Go 测试按实测耗时分片。
+
+耗时表 scripts/ci_go_timings.json 记包级耗时；split 里的大包细到顶层用例。每个分片用同一套
+输入（go list、go test -list、耗时表）算同一个 LPT 分配，只跑自己那份：
+已登记的单元按耗时从大到小放进当前最轻的片，没登记的按默认值随后放进最轻的片。
+片内整包一组、每个大包的用例子集各一组，并发运行；均衡按组（路）分别做。
+
+子命令：
+  run --shard I --total N   跑第 I 片（从 1 计），输出可读结果和一组耗时（供 regen）。
+  check                     耗时表里登记的包或用例在仓库里已不存在就失败（guards 用）。
+  regen LOG...              从 run 打印的耗时组重新生成耗时表。
+"""
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+TABLE = Path(__file__).with_name("ci_go_timings.json")
+MODULE = "github.com/lumenlanai/kite"
+TIMING_MARK = "ci-go-timing "
+TEST_FUNC = re.compile(r"^func ((?:Test|Example|Fuzz)\w*)\(", re.M)
+
+
+def rel(import_path):
+    return "." if import_path == MODULE else import_path.removeprefix(MODULE + "/")
+
+
+def assign(table, packages, listed, total):
+    """返回 total 个分片，每片 {"packages": [...], "tests": {包: [用例...]}, "seconds": 估计墙钟}。
+
+    packages 是全部包（相对路径），listed 是 split 包实际存在的顶层用例。片内的整包一组、每个
+    split 包的用例子集各一组，几组并发运行；所以每一组（一路）各自做 LPT，片的墙钟取最长的一路。"""
+    default = table["defaultSeconds"]
+    split = set(table["split"])
+    lanes = {None: [(package, table["packages"].get(package)) for package in packages if package not in split]}
+    for package in sorted(split & set(packages)):
+        times = table["tests"].get(package, {})
+        lanes[package] = [(name, times.get(name)) for name in listed.get(package, [])]
+    shards = [{"packages": [], "tests": {}, "seconds": 0.0} for _ in range(total)]
+    for lane, units in lanes.items():
+        known = sorted((u for u in units if u[1] is not None), key=lambda u: (-u[1], u[0]))
+        unknown = sorted((u[0], default) for u in units if u[1] is None)
+        load = [0.0] * total
+        for name, seconds in known + unknown:
+            i = min(range(total), key=lambda k: (load[k], k))
+            load[i] += seconds
+            if lane is None:
+                shards[i]["packages"].append(name)
+            else:
+                shards[i]["tests"].setdefault(lane, []).append(name)
+        for shard, seconds in zip(shards, load):
+            shard["seconds"] = round(max(shard["seconds"], seconds), 1)
+    return shards
+
+
+def go(*args):
+    return subprocess.run(["go", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout
+
+
+def list_tests(packages):
+    """go test -list 列出 split 包的顶层用例；用与正式运行相同的 -race，编译结果可复用。"""
+    listed = {}
+
+    def one(package):
+        try:
+            out = go("test", "-race", "-list", ".", f"./{package}")
+        except subprocess.CalledProcessError as error:
+            print(f"go test -list ./{package} failed:\n{error.stdout}{error.stderr}")
+            return
+        listed[package] = sorted(line for line in out.splitlines() if TEST_FUNC.match(f"func {line}("))
+
+    threads = [threading.Thread(target=one, args=(package,)) for package in packages]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    missing = [package for package in packages if package not in listed]
+    if missing:
+        raise SystemExit(f"::error::列不出用例：{missing}")
+    return listed
+
+
+class Results:
+    """把 go test -json 渲染成可读输出：包结果逐行，失败用例展开全部输出。"""
+
+    def __init__(self):
+        self.output = {}
+        self.timings = []
+        self.lines = []
+        self.failed = False
+
+    def feed(self, line):
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            # 构建错误等非 JSON 输出原样保留。
+            self.lines.append(line.rstrip("\n"))
+            return
+        package, test, action = rel(event.get("Package", MODULE)), event.get("Test"), event.get("Action")
+        key = (package, test)
+        if action in ("output", "build-output"):
+            self.output.setdefault(key, []).append(event.get("Output", ""))
+            return
+        if action not in ("pass", "fail", "skip"):
+            return
+        elapsed = event.get("Elapsed", 0)
+        if test is None:
+            if action == "fail":
+                self.failed = True
+                self.lines.append("".join(self.output.get(key, [])).rstrip("\n"))
+            self.lines.append(f"{action:4} {package} {elapsed:.1f}s")
+            self.timings.append({"package": package, "seconds": elapsed})
+        elif "/" not in test:
+            if action == "fail":
+                self.failed = True
+                self.lines.append("".join(self.output.get(key, [])).rstrip("\n"))
+            self.timings.append({"package": package, "test": test, "seconds": elapsed})
+
+
+def run(args):
+    table = json.loads(TABLE.read_text(encoding="utf-8"))
+    packages = [rel(path) for path in go("list", "./...").split()]
+    listed = list_tests([package for package in table["split"] if package in packages])
+    shards = assign(table, packages, listed, args.total)
+    mine = shards[args.shard - 1]
+    print(f"shard {args.shard}/{args.total}: estimated {mine['seconds']}s of {[shard['seconds'] for shard in shards]}")
+    commands = []
+    if mine["packages"]:
+        commands.append(["go", "test", "-race", "-count=1", "-json", *[f"./{p}" for p in mine["packages"]]])
+    for package, names in sorted(mine["tests"].items()):
+        commands.append(["go", "test", "-race", "-count=1", "-json", "-run", "^(" + "|".join(names) + ")$", f"./{package}"])
+    if mine["packages"]:
+        print(f"packages: {' '.join(mine['packages'])}")
+    for package, names in sorted(mine["tests"].items()):
+        print(f"{package}: {len(names)} tests")
+    results = [Results() for _ in commands]
+    codes = [0] * len(commands)
+
+    def worker(i):
+        with tempfile.TemporaryFile("w+") as stderr:
+            process = subprocess.Popen(commands[i], cwd=ROOT, stdout=subprocess.PIPE, stderr=stderr, text=True)
+            for line in process.stdout:
+                results[i].feed(line)
+            codes[i] = process.wait()
+            stderr.seek(0)
+            results[i].lines.extend(stderr.read().splitlines())
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(len(commands))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    for result in results:
+        print("\n".join(line for line in result.lines if line))
+    print("::group::Go timings")
+    for result in results:
+        for timing in result.timings:
+            print(TIMING_MARK + json.dumps(timing, ensure_ascii=False))
+    print("::endgroup::")
+    slow = sorted((t for r in results for t in r.timings if "test" in t), key=lambda t: -t["seconds"])[:5]
+    for timing in slow:
+        print(f"slow: {timing['package']} {timing['test']} {timing['seconds']:.1f}s")
+    if not commands:
+        print("::error::这一片没有分到任何包")
+        return 1
+    return 1 if any(codes) or any(r.failed for r in results) else 0
+
+
+def stale(table):
+    """返回耗时表里已不存在的包或用例。只读源码，不需要 Go 工具链。"""
+    problems = []
+    for package in table["packages"]:
+        if not any((ROOT / package).glob("*.go")):
+            problems.append(f"包 {package} 已不存在")
+    for package, times in table["tests"].items():
+        if package not in table["split"]:
+            problems.append(f"{package} 不在 split 里却登记了用例耗时")
+        names = set()
+        for path in (ROOT / package).glob("*_test.go"):
+            names.update(TEST_FUNC.findall(path.read_text(encoding="utf-8")))
+        problems += [f"用例 {package} {name} 已不存在" for name in sorted(set(times) - names)]
+    return problems
+
+
+def check(_args):
+    problems = stale(json.loads(TABLE.read_text(encoding="utf-8")))
+    for problem in problems:
+        print(f"::error file=scripts/ci_go_timings.json::{problem}，请重新生成或删掉这一条")
+    print(f"go timings: {len(problems)} stale entries")
+    return 1 if problems else 0
+
+
+def regen(args):
+    table = json.loads(TABLE.read_text(encoding="utf-8"))
+    split = set(table["split"])
+    packages, tests = {}, {package: {} for package in table["split"]}
+    for log in args.logs:
+        for line in Path(log).read_text(encoding="utf-8").splitlines():
+            _, mark, payload = line.partition(TIMING_MARK)
+            if not mark:
+                continue
+            timing = json.loads(payload)
+            if "test" in timing:
+                if timing["package"] in split:
+                    tests[timing["package"]][timing["test"]] = round(timing["seconds"], 1)
+            elif timing["package"] not in split:
+                packages[timing["package"]] = round(timing["seconds"], 1)
+    table["packages"] = dict(sorted(packages.items()))
+    table["tests"] = {package: dict(sorted(times.items())) for package, times in sorted(tests.items())}
+    TABLE.write_text(json.dumps(table, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"packages={len(packages)} tests={sum(map(len, tests.values()))}")
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(required=True)
+    p = sub.add_parser("run")
+    p.add_argument("--shard", type=int, required=True)
+    p.add_argument("--total", type=int, required=True)
+    p.set_defaults(func=run)
+    sub.add_parser("check").set_defaults(func=check)
+    p = sub.add_parser("regen")
+    p.add_argument("logs", nargs="+")
+    p.set_defaults(func=regen)
+    args = parser.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

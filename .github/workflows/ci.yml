@@ -142,7 +142,7 @@ jobs:
             'SET GLOBAL innodb_flush_log_at_trx_commit=0; SET GLOBAL sync_binlog=0; SET GLOBAL innodb_file_per_table=OFF; SET GLOBAL max_binlog_size=67108864;'
       - name: Test shard Go packages
         env:
-          SHARD_INDEX: ${{ strategy.job-index }}
+          SHARD: ${{ matrix.shard }}
           SHARD_TOTAL: ${{ strategy.job-total }}
           KITE_TEST_DB_DSN: root:ci_root_pw@tcp(127.0.0.1:${{ job.services.mysql.ports['3306'] }})/kite_test?parseTime=true&multiStatements=true
           KITE_TEST_REDIS_ADDR: 127.0.0.1:${{ job.services.redis.ports['6379'] }}
@@ -159,23 +159,8 @@ jobs:
             grep -q '^=== RUN' "$RUNNER_TEMP/only.log" || { echo "::error::没有匹配到任何用例：$ONLY"; exit 1; }
             exit 0
           fi
-          packages=$(go list ./...)
-          selected=$(python3 -I -c '
-          import hashlib
-          import os
-          import sys
-
-          index = int(os.environ["SHARD_INDEX"])
-          total = int(os.environ["SHARD_TOTAL"])
-          for package in sys.stdin.read().splitlines():
-              digest = hashlib.sha256(package.encode()).hexdigest()
-              if int(digest, 16) % total == index:
-                  print(package)
-          ' <<< "$packages")
-          test -n "$selected"
-          mapfile -t shard_packages <<< "$selected"
-          printf 'Shard package: %s\n' "${shard_packages[@]}"
-          go test -race -count=1 "${shard_packages[@]}"
+          # 按 scripts/ci_go_timings.json 的实测耗时做 LPT 分片；大包细到顶层用例。
+          python3 -I scripts/ci_go_shards.py run --shard "$SHARD" --total "$SHARD_TOTAL"
 
   go:
     name: Go with MySQL and Redis
@@ -473,7 +458,9 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
-      - run: python3 -m unittest scripts.ci_reuse_test scripts.ci_paths_test
+      - run: python3 -m unittest scripts.ci_reuse_test scripts.ci_paths_test scripts.ci_go_shards_test
+      - name: Check the Go test timing table
+        run: python3 -I scripts/ci_go_shards.py check
       - name: Lint workflows
         run: |
           set -euo pipefail

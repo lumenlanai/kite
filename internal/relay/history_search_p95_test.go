@@ -39,20 +39,38 @@ func TestHistorySearchP95(t *testing.T) {
 	}
 	corpus := loadSearchCorpus(t)
 	bytesTotal, chunksTotal := 0, 0
+	// 任务与归档两张表是普通夹具，按批多行插入；检索正文仍逐条走生产索引路径 replaceRecordText。
+	insertRows := func(head, row string, rows [][]any) {
+		t.Helper()
+		const batch = 250
+		for len(rows) > 0 {
+			n := min(batch, len(rows))
+			args := make([]any, 0, n*len(rows[0]))
+			for _, r := range rows[:n] {
+				args = append(args, r...)
+			}
+			if _, err := pg.db.ExecContext(ctx, head+strings.TrimSuffix(strings.Repeat(row+",", n), ","), args...); err != nil {
+				t.Fatal(err)
+			}
+			rows = rows[n:]
+		}
+	}
 	seed := func(owner string) {
 		t.Helper()
+		var tasks, archives [][]any
+		for i := 0; i < 2000; i++ {
+			sid := fmt.Sprintf("%s-s%04d", owner, i)
+			at := time.Now().UTC().Add(-time.Duration(i) * time.Minute)
+			tasks = append(tasks, []any{fmt.Sprintf("tk_%s_%04d", owner, i), owner, sid, fmt.Sprintf("第 %d 份 %s", i, textx.TruncRunes(corpus, 50)), textx.TruncRunes(corpus, 200), at.Add(-time.Hour), at, at, at})
+			archives = append(archives, []any{fmt.Sprintf("arch_%s_%04d", owner, i), sid, owner, "会话 " + sid, at})
+		}
+		insertRows(`INSERT INTO agent_tasks(id,owner,main_session_id,title,end_note,created_at,updated_at,ended_at,history_at,state) VALUES `, `(?,?,?,?,?,?,?,?,?,'ended')`, tasks)
+		insertRows(`INSERT INTO session_archives(id,session_id,account_id,machine_id,title,vendor,archived_at,record_state,record_source) VALUES `, `(?,?,?,'m1',?,'claude-code',?,'ready','native')`, archives)
 		for i := 0; i < 2000; i++ {
 			sid := fmt.Sprintf("%s-s%04d", owner, i)
 			arch := fmt.Sprintf("arch_%s_%04d", owner, i)
 			task := fmt.Sprintf("tk_%s_%04d", owner, i)
 			body := buildSearchBody(corpus, i)
-			at := time.Now().UTC().Add(-time.Duration(i) * time.Minute)
-			if _, err := pg.db.ExecContext(ctx, `INSERT INTO agent_tasks(id,owner,main_session_id,title,end_note,created_at,updated_at,ended_at,history_at,state) VALUES (?,?,?,?,?,?,?,?,?,'ended')`, task, owner, sid, fmt.Sprintf("第 %d 份 %s", i, textx.TruncRunes(corpus, 50)), textx.TruncRunes(corpus, 200), at.Add(-time.Hour), at, at, at); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := pg.db.ExecContext(ctx, `INSERT INTO session_archives(id,session_id,account_id,machine_id,title,vendor,archived_at,record_state,record_source) VALUES (?,?,?,'m1',?,'claude-code',?,'ready','native')`, arch, sid, owner, "会话 "+sid, at); err != nil {
-				t.Fatal(err)
-			}
 			if err := replaceRecordText(ctx, pg.db, owner, arch, sid, task, body); err != nil {
 				t.Fatalf("production index path %s: %v", arch, err)
 			}
