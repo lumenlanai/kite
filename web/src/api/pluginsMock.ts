@@ -69,7 +69,6 @@ const seed = (): PluginView[] => [
       tool('search', '搜索文档', 'Search docs', 'read'), tool('get_page', '读取页面', 'Read a page', 'read'), tool('list_spaces', '列出空间', 'List spaces', 'read'), tool('recent', '查看最近更新', 'View recent changes', 'read'),
       tool('create_page', '新建页面', 'Create a page', 'unrated'), tool('archive_page', '归档页面', 'Archive a page', 'unrated'),
     ],
-    policy: policy(),
     custom: { endpointHost: 'wiki.example.test', authKind: 'oauth', egress: null, audience: { scope: 'team', name: '平台组', members: 12 } },
   },
   {
@@ -77,7 +76,6 @@ const seed = (): PluginView[] => [
     name: { zh: '文档中心', en: 'Docs center' }, description: { zh: '公司文档与报表', en: 'Company docs and reports' },
     state: 'active', credentialState: 'ready', runOn: { kind: 'remote' },
     tools: [tool('report.read', '查看报表', 'View reports', 'read'), tool('doc.search', '搜索文档', 'Search docs', 'read'), tool('report.write', '更新报表', 'Update reports', 'unrated')],
-    policy: policy(),
     custom: { endpointHost: 'docs.example.test', authKind: 'token', egress: { machineName: '工作站' }, audience: { scope: 'user' } },
     recent: { zh: '今天 · 搜索文档 6 次', en: 'Today · Search docs 6 times' },
   },
@@ -85,7 +83,7 @@ const seed = (): PluginView[] => [
     installId: 'svc_cat_mine', kind: 'custom_tools', category: 'custom', source: 'custom',
     name: { zh: '问卷收集', en: 'Survey desk' }, description: { zh: '问卷与回收结果', en: 'Surveys and responses' },
     state: 'active', credentialState: 'ready', runOn: { kind: 'remote' }, unreachable: true,
-    tools: [], policy: policy(),
+    tools: [],
     custom: { endpointHost: 'survey.example.test', authKind: 'token', egress: null, audience: { scope: 'user' } },
   },
   {
@@ -208,7 +206,7 @@ export const mockPlugins = {
     const p: PluginView = {
       installId: `svc_${Date.now()}`, kind: 'custom_tools', category: 'custom', source: 'custom', name: { zh: input.displayName, en: input.displayName }, description: { zh: '', en: '' },
       state: 'active', credentialState: custom.authKind === 'none' ? 'none' : custom.authKind === 'token' && input.token ? 'ready' : 'needs_binding', runOn: { kind: 'remote' },
-      tools: checkedTools(), policy: input.policy ?? policy(), custom,
+      tools: checkedTools(), custom,
     }
     items = [p, ...all()]
     return { ...p }

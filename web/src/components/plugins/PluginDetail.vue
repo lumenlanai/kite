@@ -3,7 +3,7 @@
 // 标题行：名字 + 状态胶囊 + 一个主操作 + 「更多」。主操作按状态定（更新 / 启用 / 卸载 / 登录 / 重新读取），其余收进「更多」，删除类在最底、红字。
 // 需要你处理的那件事写在摘要下面那一行（这条插件自身内容的固定位置），不在卡片外加提示条。
 import { computed, ref } from 'vue'
-import { lt } from '../../util/opsFormat'
+import { lt, RISK_KEY } from '../../util/opsFormat'
 import type { OpsPolicy } from '../../wire/events'
 import type { PluginView } from '../../api/plugins'
 import OpsTierPicker from '../ops/OpsTierPicker.vue'
@@ -11,6 +11,7 @@ import PopupMenu, { type PopupMenuItem } from '../PopupMenu.vue'
 import PluginCards from './PluginCards.vue'
 import PluginPaneHead from './PluginPaneHead.vue'
 import { audienceText, authText, pluginStatus, pt, runOnText, sourceText } from './pluginText'
+import { t, type MessageKey } from '../../i18n'
 
 const props = defineProps<{ plugin: PluginView }>()
 export type PluginAct = 'upgrade' | 'enable' | 'disable' | 'uninstall' | 'signin' | 'refresh' | 'edit' | 'checkUpdate' | 'records' | 'changeRunOn'
@@ -52,6 +53,7 @@ const moreItems = computed<PopupMenuItem[]>(() => {
   return items
 })
 
+const riskText = (r: string) => t((RISK_KEY as Record<string, MessageKey>)[r] ?? RISK_KEY.unrated)
 const policy = computed({ get: () => p.value.policy!, set: (v: OpsPolicy) => emit('policy', v) })
 
 /** 摘要一行：来源 · 版本 · 运行在（或服务地址）· 给谁用。 */
@@ -97,7 +99,11 @@ const note = computed<{ text: string; tone: string } | null>(() => {
 
     <section>
       <p class="wb-sec">{{ pt('plugins.sec.abilities') }}<small v-if="p.tools.length" class="pd-cnt">{{ pt('plugins.abilities.count', { n: p.tools.length }) }}</small></p>
-      <OpsTierPicker v-if="p.tools.length && p.policy" v-model="policy" :tools="p.tools" :readonly="p.state === 'revoked'" />
+      <!-- 插件包：按风险档位设定（与运维连接同一套）；自建服务：逐项列出，沿用它现有的设置，不在这里改档位 -->
+      <OpsTierPicker v-if="!custom && p.tools.length && p.policy" v-model="policy" :tools="p.tools" :readonly="p.state === 'revoked'" />
+      <ul v-else-if="p.tools.length" class="wb-card pd-tools" data-testid="plugin-tool-list">
+        <li v-for="x in p.tools" :key="x.name" class="pd-tool"><span>{{ lt(x.label) }}</span><span class="risk-pill" :data-r="x.risk">{{ riskText(x.risk) }}</span></li>
+      </ul>
       <div v-else class="pd-none" data-testid="plugin-no-tools">
         <span>{{ pt(p.unreachable ? 'plugins.abilities.unreachable' : 'plugins.abilities.none') }}</span>
         <button v-if="p.unreachable" type="button" class="pd-link" @click="emit('act', 'refresh')">{{ pt('plugins.act.refresh') }}</button>
@@ -143,6 +149,9 @@ const note = computed<{ text: string; tone: string } | null>(() => {
 .pd-cnt { margin-left: 8px; font-weight: 400; color: var(--ink-faint); font-size: 12px; }
 .pd-none { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 6px 12px; border: 1px dashed var(--line); border-radius: 10px; color: var(--ink-2); font-size: 13px; }
 .pd-rows { background: var(--paper); }
+.pd-tools { margin: 0; padding: 0; list-style: none; background: var(--paper); }
+.pd-tool { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; padding: 6px 14px; border-top: 1px solid var(--line-2); font-size: 13px; color: var(--ink); }
+.pd-tool:first-child { border-top: 0; }
 .pd-row { grid-template-columns: 96px minmax(0, 1fr) auto; min-height: 48px; padding-top: 9px; padding-bottom: 9px; }
 .pd-row:hover { background: transparent; }
 .pd-row .k { color: var(--ink-2); font-size: 12.5px; }
