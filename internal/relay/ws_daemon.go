@@ -360,7 +360,8 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	a.registry.SetDaemonStartedAt(machineID, hello.StartedAt, hello.RestartResumableSessions)
 	a.registry.SetLastUpdateDownload(machineID, hello.LastUpdateDownload)
 	a.registry.SetDaemonVersion(machineID, hello.Version, hello.BuildRef) // 基线版本展示 + 完整 buildRef 供自更新比对
-	a.registry.SetMachineOS(machineID, hello.OS)                          // 落该机 OS，供命令文案 / 离线重拉引导按 OS 分流
+	a.registry.SetLegacyData(machineID, hello.LegacyData)
+	a.registry.SetMachineOS(machineID, hello.OS) // 落该机 OS，供命令文案 / 离线重拉引导按 OS 分流
 	if a.notifyPlatformOwned() {
 		if owner, owned, err := lookupMachineOwner(a.authn, machineID); err == nil && owned {
 			a.notifyCenter.ScheduleMaterialization(owner, true)
@@ -875,9 +876,10 @@ func (a *App) heartbeatSideWork(machineID string, conn *wsConn) {
 		if heartbeat == nil {
 			continue
 		}
-		var blockersChanged, metricsChanged, upgradeChanged bool
+		var blockersChanged, metricsChanged, upgradeChanged, legacyChanged bool
 		if !a.hub.dispatchCurrentDaemon(machineID, conn, func() {
 			upgradeChanged = conn.applyHeartbeatUpgradeProgress(heartbeat)
+			legacyChanged = a.registry.SetLegacyData(machineID, heartbeat.LegacyData)
 			blockersChanged = a.registry.replaceUpgradeBlockers(machineID, heartbeat.UpgradeBlockers, heartbeat.UpgradeBlockersKnown)
 			if heartbeat.MemUsedPercent > 0 || heartbeat.DiskUsedPercent > 0 || heartbeat.FileDescriptors != nil {
 				a.registry.SetMetrics(machineID, heartbeat.CPUPercent, heartbeat.MemUsedPercent,
@@ -906,7 +908,7 @@ func (a *App) heartbeatSideWork(machineID string, conn *wsConn) {
 			}
 		}
 		snapshotChanged := a.refreshMachineUpdateSnapshot(machineID, time.Now(), conn)
-		if (snapshotChanged || blockersChanged || metricsChanged || upgradeChanged) && a.hub.isCurrentDaemon(machineID, conn) {
+		if (snapshotChanged || blockersChanged || metricsChanged || upgradeChanged || legacyChanged) && a.hub.isCurrentDaemon(machineID, conn) {
 			a.broadcastFleet()
 		}
 	}

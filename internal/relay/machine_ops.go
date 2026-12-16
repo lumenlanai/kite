@@ -491,6 +491,9 @@ func (a *App) getMachineUpdateStatus(c *gin.Context) {
 // tool and kite_list_machines both use it, so web, MCP status and machine list
 // report the same fields from the same snapshot.
 func putMachineUpdateFacts(out map[string]any, m Machine) {
+	if len(m.LegacyData) != 0 {
+		out["legacyData"] = m.LegacyData
+	}
 	if len(m.UpdateWaitingFor) != 0 {
 		out["updateWaitingFor"] = m.UpdateWaitingFor
 	}

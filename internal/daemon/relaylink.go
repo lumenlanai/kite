@@ -1190,6 +1190,7 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	l.mu.Unlock()
 	reported := l.reportedCustomAgents(l.currentAgents())
 	hello, _ := wire.NewFrame(wire.TypeHello, l.dmHello(l.runtimeHello(wire.Hello{
+		LegacyData:         guardLegacyData(),
 		RestartOutboxKnown: restartOutbox.RestartOutboxKnown, RestartOutboxPending: restartOutbox.RestartOutboxPending,
 		RestartAttemptKnown: restartOutbox.RestartAttemptKnown, RestartAttempt: restartAttempt,
 		ActiveRemoteCommands: activeRemoteCommands, RemoteWorkSequence: remoteWorkSequence,
@@ -1661,6 +1662,7 @@ func (l *RelayLink) writeHeartbeat(ws *websocket.Conn, eventEpoch uint64) bool {
 		progress = *snapshot
 	}
 	hbFrame, _ := wire.NewFrame(wire.TypeHeartbeat, wire.Heartbeat{
+		LegacyData:                   guardLegacyData(),
 		FileDescriptors:              l.metrics.descriptorSnapshot(),
 		ReconnectsTotal:              l.reconnects.Load(),
 		NativeTelemetryFailuresTotal: l.nativeTelemetryFailureCount(),
@@ -1687,6 +1689,13 @@ func (l *RelayLink) writeHeartbeat(ws *websocket.Conn, eventEpoch uint64) bool {
 		return false
 	}
 	return true
+}
+
+func guardLegacyData() []string {
+	if g := secretEgressGuard(); g != nil && g.LegacyCount() > 0 {
+		return []string{wire.LegacyDataGuardPrefilter}
+	}
+	return nil
 }
 
 func (l *RelayLink) maintainOutboxConnection(done <-chan struct{}) {

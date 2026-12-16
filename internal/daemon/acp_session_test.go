@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,13 +21,133 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/internal/acp"
 	"github.com/lumenlanai/kite/internal/daemon/adapter"
+	"github.com/lumenlanai/kite/kit/secretguard"
+	"github.com/lumenlanai/kite/kit/secretmem"
 	"github.com/lumenlanai/kite/lib/agents"
 	"github.com/lumenlanai/kite/wire"
 )
+
+func TestHelloAndHeartbeatReportLegacyGuardData(t *testing.T) {
+	const key = "v049-fixture-test-key-0123456789"
+	t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(t.TempDir(), "daemon.env"))
+	openGuard := func() *secretguard.Guard {
+		t.Helper()
+		pool := secretmem.NewUnlocked(secretmem.DaemonPoolSize)
+		g, err := secretguard.New(secretguard.Options{Pool: pool, Key: []byte(key), PersistLowEntropy: true})
+		if err != nil {
+			_ = pool.Close()
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { g.Close(); _ = pool.Close() })
+		return g
+	}
+	load := func(path string, guard *secretguard.Guard) []secretguard.ExportEntry {
+		t.Helper()
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var entries []secretguard.ExportEntry
+		if err := json.Unmarshal(raw, &entries); err != nil || len(entries) == 0 {
+			t.Fatalf("guard fixture %s: entries=%d, error=%v", path, len(entries), err)
+		}
+		for _, entry := range entries {
+			guard.LoadFile(entry.SessionID, entry.RequestID, entry.Fingerprint)
+		}
+		return entries
+	}
+	legacyGuard := openGuard()
+	entries := load("../../kit/secretguard/testdata/guard-v049.json", legacyGuard)
+	writing := openGuard()
+	if _, err := writing.Add("modern", "modern", []byte("synthetic-modern-guard-713affc9")); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(writing.Export())
+	if err != nil {
+		t.Fatal(err)
+	}
+	modernFile := filepath.Join(t.TempDir(), "modern.json")
+	if err := os.WriteFile(modernFile, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	modernGuard := openGuard()
+	load(modernFile, modernGuard)
+	defer installSecretEgress(nil, nil)
+	for _, tc := range []struct {
+		name  string
+		guard *secretguard.Guard
+		want  []string
+	}{
+		{"legacy", legacyGuard, []string{"guard.legacy-prefilter"}},
+		{"modern", modernGuard, nil},
+		{"missing guard", nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			installSecretEgress(tc.guard, nil)
+			ctx, cancel := context.WithCancel(t.Context())
+			frames := make(chan wire.Frame, 32)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ws, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer ws.Close()
+				for {
+					var frame wire.Frame
+					if ws.ReadJSON(&frame) != nil {
+						return
+					}
+					select {
+					case frames <- frame:
+					case <-ctx.Done():
+						return
+					}
+				}
+			}))
+			defer server.Close()
+			link := NewRelayLink(ctx, &Config{MachineID: "m-legacy-guard", RelayURL: "ws" + strings.TrimPrefix(server.URL, "http"), Workspace: t.TempDir(), Heartbeat: 50 * time.Millisecond}, zap.NewNop())
+			done := make(chan error, 1)
+			go func() { done <- link.ConnectOnce(ctx) }()
+			defer func() { cancel(); <-done }()
+			waitData := func(kind wire.Type, want []string) {
+				t.Helper()
+				timer := time.NewTimer(2 * time.Second)
+				defer timer.Stop()
+				for {
+					select {
+					case frame := <-frames:
+						if frame.Type != kind {
+							continue
+						}
+						var payload struct{ LegacyData []string }
+						if err := frame.Decode(&payload); err != nil {
+							t.Fatal(err)
+						}
+						if slices.Equal(payload.LegacyData, want) {
+							return
+						}
+					case <-timer.C:
+						t.Fatalf("no %s with legacy data %v", kind, want)
+					}
+				}
+			}
+			waitData(wire.TypeHello, tc.want)
+			waitData(wire.TypeHeartbeat, tc.want)
+			if tc.guard == legacyGuard {
+				for _, entry := range entries {
+					legacyGuard.Expire(entry.SessionID)
+				}
+				waitData(wire.TypeHeartbeat, nil)
+			}
+		})
+	}
+}
 
 func TestACPUnrecognizedUpdatesAreCounted(t *testing.T) {
 	const id, secret = "s-acp-diagnostics", "fixture-sensitive-acp-content-7129"

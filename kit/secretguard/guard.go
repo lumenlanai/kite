@@ -85,6 +85,7 @@ type Guard struct {
 
 	scans      [32]atomic.Pointer[scanSample]
 	shape      atomic.Pointer[Shape]
+	legacy     atomic.Int64
 	writerWait atomic.Pointer[writerSample]
 	slowScan   time.Duration
 	onSlowScan func(ScanStat)
@@ -268,9 +269,16 @@ func (g *Guard) updateShapeLocked() {
 		shape.MachineLens = len(idx.machine.lens)
 		shape.FPSessions++
 	}
+	var legacy int64
 	for _, e := range g.entries {
 		if e.value != nil {
 			shape.Held++
+		}
+		for _, fingerprint := range e.fps {
+			if !fingerprint.hasMachine {
+				legacy++
+				break
+			}
 		}
 	}
 	for n := len(g.taintSizes) - 1; n > 0; n-- {
@@ -280,6 +288,12 @@ func (g *Guard) updateShapeLocked() {
 		}
 	}
 	g.shape.Store(&shape)
+	g.legacy.Store(legacy)
+}
+
+// LegacyCount reports entries that still require the session prefilter.
+func (g *Guard) LegacyCount() int64 {
+	return g.legacy.Load()
 }
 
 func (g *Guard) Shape() Shape {

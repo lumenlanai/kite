@@ -254,6 +254,7 @@ type Machine struct {
 	UpdateFailures       int                     `json:"updateFailures,omitempty"`
 	UpdateWaitingFor     []wire.UpdateWaitReason `json:"updateWaitingFor,omitempty"`
 	BelowMin             *wire.UpdateWaitReason  `json:"-"`
+	LegacyData           []string                `json:"legacyData,omitempty"`
 	LastUpdateDownload   *wire.UpdateDownload    `json:"-"`
 	DeviceKind           string                  `json:"deviceKind"`
 	ServerID             string                  `json:"serverId,omitempty"`
@@ -734,6 +735,17 @@ func (r *Registry) SetBelowMin(id string, reason *wire.UpdateWaitReason) bool {
 
 func (r *Registry) ClearBelowMin(id string) {
 	r.SetBelowMin(id, nil)
+}
+
+func (r *Registry) SetLegacyData(id string, values []string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m := r.machines[id]
+	if m == nil || slices.Equal(m.LegacyData, values) {
+		return false
+	}
+	m.LegacyData = slices.Clone(values)
+	return true
 }
 
 // SetMachineOS 记某机操作系统（daemon hello.OS=runtime.GOOS）。仿 SetDaemonVersion

@@ -2995,6 +2995,9 @@ func formatMachines(machines []wire.RemoteMachineInfo) string {
 				fmt.Fprintf(&b, "  更新：below_min_version（%s，%s → %s；最低 %s）\n", reason.Cause, reason.Version, reason.Target, reason.MinVersion)
 			}
 		}
+		if len(m.LegacyData) != 0 {
+			fmt.Fprintf(&b, "  旧数据：%s\n", strings.Join(m.LegacyData, ", "))
+		}
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

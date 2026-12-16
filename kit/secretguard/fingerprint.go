@@ -116,16 +116,6 @@ func writeLP(w byteWriter, s string) {
 	_, _ = w.Write([]byte(s))
 }
 
-// MakeFingerprint 为一个变形生成带密钥指纹。
-func MakeFingerprint(key []byte, sessionID string, v Variant) Fingerprint {
-	return Fingerprint{
-		Kind:    v.Kind,
-		Len:     len(v.Data),
-		Pre:     rollHash(prefilterBase(key, sessionID), v.Data),
-		Confirm: confirmValue(key, sessionID, v.Kind, v.Data),
-	}
-}
-
 // 已知令牌前缀；与 internal/redact 的形态规则并用。
 var knownTokenPrefixes = []string{
 	"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "sk-ant-", "sk-", "AKIA", "ASIA", "xox", "glpat-", "hf_", "AIza", "eyJ",
