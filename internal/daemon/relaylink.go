@@ -1744,6 +1744,7 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 		l.debugPages.Store(wire.HasCap(ack.Caps, wire.CapDebugTunnel))
 		l.mcpServicesOffered.Store(wire.HasCap(ack.Caps, wire.CapMCPServicesV1))
 		l.conversationToolsCap.Store(wire.HasCap(ack.Caps, wire.CapConversationToolsV1))
+		l.mcpServices.linkReady()
 		l.onConvHelloAck(ack.Caps)
 		setAgentStoreCapability(wire.HasCap(ack.Caps, wire.CapAgentStoreV1))
 		workspaceJail := wire.HasCap(ack.Caps, wire.CapWorkspaceJailV1) && ack.WorkspacePolicy != nil

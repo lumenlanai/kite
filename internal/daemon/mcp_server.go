@@ -110,7 +110,16 @@ func newMCPServer(del remoteDelegate, log *zap.Logger) *mcpServer {
 	if link, ok := del.(*RelayLink); ok {
 		server.mcpServices = &link.mcpServices
 		server.conversationTools = &link.conversationTools
+		refetch := func() {
+			for _, sessionID := range server.identities.catalogSessions() {
+				server.prefetchRemoteCatalog(sessionID)
+			}
+		}
+		link.mcpServices.refetch.Store(&refetch)
 	}
+	// The catalogs are read when a PTY or ACP session is issued its identity, before the
+	// process starts, so the first tools/list usually finds them in the cache.
+	server.identities.onSpawn = func(sessionID string) { server.prefetchRemoteCatalog(sessionID) }
 	return server
 }
 
@@ -957,18 +966,59 @@ func (s *mcpServer) startRemoteCatalog(sessionID string, profile string) []<-cha
 	return pending
 }
 
+// toolsListIdentityKey carries the one relay identity answer a tools/list uses for the session's
+// role and local capabilities, read inside the list's single remoteCatalogWait budget.
+type toolsListIdentityKey struct{}
+
+type toolsListIdentity struct {
+	ok   bool
+	role wire.ActionRole
+	caps localSessionCapabilities
+}
+
+type toolsListBudgetKey struct{}
+
+// withToolsListBudget starts the one 300 ms budget of a tools/list: the identity query and the
+// catalog wait share it, and the identity answer is reused by every later check of this list.
+func (s *mcpServer) withToolsListBudget(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx.Value(toolsListBudgetKey{}) != nil {
+		return ctx, func() {}
+	}
+	budget, cancel := context.WithTimeout(ctx, remoteCatalogWait)
+	ctx = context.WithValue(ctx, toolsListBudgetKey{}, budget)
+	var identity toolsListIdentity
+	if sid := mcpSessionIDFrom(ctx); sid != "" && s.del != nil {
+		if r, err := s.del.ActionCall(budget, sid, actionMethodIdentity, nil); err == nil && r.Status == wire.ActionToolStatusOK {
+			var v struct {
+				Role              wire.ActionRole `json:"role"`
+				CanRestartMachine bool            `json:"canRestartMachine"`
+				CanInstallAgents  bool            `json:"canInstallAgents"`
+				CanEnrollMachines bool            `json:"canEnrollMachines"`
+			}
+			if json.Unmarshal(r.Data, &v) == nil {
+				identity = toolsListIdentity{ok: true, role: v.Role}
+				if v.Role == "" {
+					identity.caps = localSessionCapabilities{canRestart: v.CanRestartMachine, canInstall: v.CanInstallAgents, canEnroll: v.CanEnrollMachines}
+				}
+			}
+		}
+	}
+	return context.WithValue(ctx, toolsListIdentityKey{}, identity), cancel
+}
+
 func (s *mcpServer) waitForRemoteCatalog(ctx context.Context) context.Context {
 	if ctx.Value(remoteCatalogListKey{}) != nil {
 		return ctx
 	}
+	ctx, cancelBudget := s.withToolsListBudget(ctx)
+	defer cancelBudget()
 	profile := mcpToolProfileFrom(ctx)
 	if profile == "" && s.actionRoleForSession(ctx) == wire.ActionRoleWorker {
 		profile = wire.ToolProfileWorker
 	}
 	ready := s.startRemoteCatalog(mcpSessionIDFrom(ctx), profile)
 	if len(ready) > 0 {
-		wait, cancel := context.WithTimeout(ctx, remoteCatalogWait)
-		defer cancel()
+		wait, _ := ctx.Value(toolsListBudgetKey{}).(context.Context)
 		for _, done := range ready {
 			select {
 			case <-done:
@@ -985,6 +1035,8 @@ func (s *mcpServer) waitForRemoteCatalog(ctx context.Context) context.Context {
 // 拉清单是尽力而为——失败 / 超时 / 未连 relay 时回落纯静态工具（agent 仍可用 list_machines 实时查），
 // 绝不因机群暂不可达而让 tools/list 报错。清单只是**描述文本**：不注入 key、不覆盖 HOME。
 func (s *mcpServer) toolsListResult(ctx context.Context) map[string]any {
+	ctx, cancelBudget := s.withToolsListBudget(ctx)
+	defer cancelBudget()
 	ctx = s.waitForRemoteCatalog(ctx)
 	if hub := s.sessionHub(ctx); hub != nil {
 		tools := make([]json.RawMessage, 0)
@@ -1297,6 +1349,9 @@ func (s *mcpServer) actionRoleForSession(ctx context.Context) wire.ActionRole {
 func (s *mcpServer) queryActionRole(ctx context.Context, sessionID string) (wire.ActionRole, bool) {
 	if s.del == nil {
 		return "", false
+	}
+	if identity, listed := ctx.Value(toolsListIdentityKey{}).(toolsListIdentity); listed && sessionID == mcpSessionIDFrom(ctx) {
+		return identity.role, identity.ok
 	}
 	checkCtx, cancel := context.WithTimeout(ctx, sessionIdentityTimeout)
 	defer cancel()
@@ -3069,6 +3124,9 @@ func (s *mcpServer) localSessionCaps(ctx context.Context) localSessionCapabiliti
 	sid := mcpSessionIDFrom(ctx)
 	if sid == "" || s.del == nil || mcpIdentityFrom(ctx).localActionRole() != "" {
 		return localSessionCapabilities{}
+	}
+	if identity, listed := ctx.Value(toolsListIdentityKey{}).(toolsListIdentity); listed {
+		return identity.caps
 	}
 	check, cancel := context.WithTimeout(ctx, sessionIdentityTimeout)
 	defer cancel()

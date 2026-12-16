@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -32,6 +33,15 @@ type mcpServiceState struct {
 	cache    map[string]mcpCachedServices
 	emitters map[string]map[*mcpServiceEmitter]struct{}
 	version  uint64
+	// refetch reads the remote catalogs again for every running session (A §4): set by the MCP
+	// server, run once the relay accepted a connection. Arriving catalogs send list_changed.
+	refetch atomic.Pointer[func()]
+}
+
+func (s *mcpServiceState) linkReady() {
+	if refetch := s.refetch.Load(); refetch != nil {
+		go (*refetch)()
+	}
 }
 
 func (l *RelayLink) MCPServicesOffered() bool { return l.mcpServicesOffered.Load() }

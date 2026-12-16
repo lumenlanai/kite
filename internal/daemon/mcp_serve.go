@@ -183,6 +183,9 @@ func serveMCPConn(ctx context.Context, conn net.Conn, srv *mcpServer) {
 	}
 	out := make(chan outboundResponse, mcpConnResponseQueue)
 	writerDone := make(chan struct{})
+	// A catalog that arrives before the first tools/list response is flushed is announced right
+	// after that flush; whichever side swaps the flag sends the one list_changed.
+	var listChangePending atomic.Bool
 	var handlers sync.WaitGroup
 
 	// 单写协程：所有响应都从这里出去，故并发处理不会把两条响应交错进同一行。
@@ -205,6 +208,12 @@ func serveMCPConn(ctx context.Context, conn net.Conn, srv *mcpServer) {
 			if msg.list != nil && msg.list.toolsListedAt.CompareAndSwap(0, time.Now().UnixNano()) {
 				if msg.list.toolsListReady != nil {
 					close(msg.list.toolsListReady)
+				}
+				if listChangePending.Swap(false) {
+					if _, err := w.WriteString(`{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}` + "\n"); err != nil || w.Flush() != nil {
+						cancelConn()
+						return
+					}
 				}
 				if srv.log != nil {
 					srv.log.Info("MCP tools listed for the first time", zap.String("session", msg.list.sessionID),
@@ -353,13 +362,11 @@ func serveMCPConn(ctx context.Context, conn net.Conn, srv *mcpServer) {
 					verified.liveConns.Add(1)
 					defer verified.liveConns.Add(-1)
 					removeServiceEmitter = srv.mcpServices.addEmitter(hello.sessionID, func() {
-						if verified.toolsListedAt.Load() != 0 {
+						listChangePending.Store(true)
+						if verified.toolsListedAt.Load() != 0 && listChangePending.Swap(false) {
 							daemonext.NotifyToolsChanged(daemonext.WithToolsChangedNotifier(connCtx, emit))
 						}
 					})
-					if profile == "" && verified.localActionRole() == "" {
-						srv.prefetchRemoteCatalog(hello.sessionID)
-					}
 					srv.log.Debug("MCP 连接已绑定会话", zap.String("session", hello.sessionID))
 				}
 				msgBase = withMCPIdentity(withMCPToolProfile(withMCPSessionID(msgBase, hello.sessionID), profile), boundIdent)

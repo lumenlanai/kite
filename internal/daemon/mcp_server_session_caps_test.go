@@ -707,6 +707,15 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 				}()
 			}
 			startStub(link.send, link.tunDone, "old")
+			ident, _, _ := s.identities.issue("catalog-fixture", false)
+			ident.markActionRole("") // the session is spawned: its catalogs are read before the process starts
+			listChanged := make(chan struct{}, 4)
+			defer s.mcpServices.addEmitter("catalog-fixture", func() {
+				select {
+				case listChanged <- struct{}{}:
+				default:
+				}
+			})()
 			at := time.Now()
 			initial, _ := s.handleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 			if time.Since(at) > 500*time.Millisecond || strings.Contains(string(initial), "kite_team_fixture_read") {
@@ -732,14 +741,17 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 			}
 			startStub(link.send, link.tunDone, "current")
 			defer close(link.tunDone)
-			s.prefetchRemoteCatalog("catalog-fixture")
+			for len(listChanged) > 0 {
+				<-listChanged
+			}
+			link.mcpServices.linkReady() // what hello.ack runs on the new connection
 			time.Sleep(5*time.Second + time.Millisecond)
-			got, _ := s.handleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`))
+			synctest.Wait()
 			s.conversationTools.mu.Lock()
 			rev := s.conversationTools.cache["catalog-fixture"].rev
 			s.conversationTools.mu.Unlock()
-			if rev != "current" || !strings.Contains(string(got), "kite_team_fixture_read") {
-				t.Fatalf("list did not use the new connection: revision=%q", rev)
+			if rev != "current" || len(listChanged) == 0 {
+				t.Fatalf("new connection did not refetch and announce the catalog: revision=%q notifications=%d", rev, len(listChanged))
 			}
 		})
 	})
