@@ -110,10 +110,6 @@ func TestEveryFormIsMasked(t *testing.T) {
 func productionShapeGuard(t *testing.T) *Guard {
 	t.Helper()
 	g := newGuard(t, true)
-	covers := make([]string, 20)
-	for i := range covers {
-		covers[i] = fmt.Sprintf("s_fixture_covered_%02d", i)
-	}
 	for i := 0; i < 30; i++ {
 		session := fmt.Sprintf("s_fixture_owner_%02d", i%20)
 		req := fmt.Sprintf("r_fixture_%02d", i)
@@ -123,7 +119,7 @@ func productionShapeGuard(t *testing.T) *Guard {
 			for _, variant := range Variants([]byte(value)) {
 				fps = append(fps, MakeFingerprint(g.key.Bytes(), session, variant).toFile())
 			}
-			g.LoadFile(session, req, fps, covers)
+			g.LoadFile(session, req, fps)
 		} else {
 			if _, err := g.Add(session, req, []byte(value)); err != nil {
 				t.Fatal(err)
@@ -131,7 +127,6 @@ func productionShapeGuard(t *testing.T) *Guard {
 			g.DropValue(req)
 		}
 	}
-	g.Cover(covers...)
 	raw, err := json.Marshal(g.Export())
 	if err != nil || len(raw) < 40_000 || len(raw) > 200_000 {
 		t.Fatalf("production guard fixture is %d bytes: %v", len(raw), err)
@@ -364,7 +359,7 @@ func TestFingerprintsCoverEveryScopeAcrossFormats(t *testing.T) {
 	}
 	loaded := load()
 	for _, e := range entries {
-		loaded.LoadFile(e.SessionID, e.RequestID, e.Fingerprint, e.Covers)
+		loaded.LoadFile(e.SessionID, e.RequestID, e.Fingerprint)
 	}
 	if loaded.Shape().MachineLens == 0 {
 		t.Fatal("machine fingerprints disappeared after file round trip")
@@ -374,9 +369,9 @@ func TestFingerprintsCoverEveryScopeAcrossFormats(t *testing.T) {
 	for i, e := range entries {
 		other := entries[1-i]
 		probe := load()
-		probe.LoadFile(e.SessionID, e.RequestID, e.Fingerprint, e.Covers)
+		probe.LoadFile(e.SessionID, e.RequestID, e.Fingerprint)
 		// Load identical prefilter values with the wrong owner for their HMAC.
-		probe.LoadFile(other.SessionID, other.RequestID, e.Fingerprint, other.Covers)
+		probe.LoadFile(other.SessionID, other.RequestID, e.Fingerprint)
 		read(probe, true)
 		probe.Remove(e.RequestID)
 		read(probe, false)
@@ -387,7 +382,7 @@ func TestFingerprintsCoverEveryScopeAcrossFormats(t *testing.T) {
 	for i := range fps {
 		fps[i].M = ""
 	}
-	legacy.LoadFile(entries[0].SessionID, entries[0].RequestID, fps, nil)
+	legacy.LoadFile(entries[0].SessionID, entries[0].RequestID, fps)
 	if legacy.Shape().LegacyGroups != 1 || legacy.Shape().MachineLens != 0 {
 		t.Fatal("old file should populate only the legacy group")
 	}
@@ -399,17 +394,6 @@ func TestFingerprintsCoverEveryScopeAcrossFormats(t *testing.T) {
 	}
 	g.Remove(origins[1])
 	read(g, true)
-	index := g.idx.Load()
-	covers := make([]string, 100)
-	for i := range covers {
-		covers[i] = fmt.Sprintf("scope-%03d", i)
-		if !g.Cover(covers[i]) {
-			t.Fatal("first Cover of a scope should change the compatibility data")
-		}
-	}
-	if g.idx.Load() != index || !slices.Equal(g.Export()[0].Covers, covers) {
-		t.Fatal("Cover changed the index or diverged from the requested compatibility scopes")
-	}
 
 	for _, scope := range []string{"remote_req", "owner-A"} {
 		g.AddTaint(scope, []byte("prefix-fragment"))
