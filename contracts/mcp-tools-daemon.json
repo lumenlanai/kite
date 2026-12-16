@@ -107,6 +107,9 @@
       "name": "kite_delete_staged_message"
     },
     {
+      "name": "kite_diagnose_daemon"
+    },
+    {
       "name": "kite_dispatch_lane"
     },
     {

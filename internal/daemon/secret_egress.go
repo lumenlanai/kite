@@ -79,7 +79,7 @@ func secretEgressGuard() *secretguard.Guard {
 	return nil
 }
 
-// secretGuardsChanged 守卫里可落盘的内容变了（会话登记时扩大了覆盖范围）：交给管理器去抖之后落盘。
+// secretGuardsChanged 通知管理器对可持久化的守卫变更去抖落盘。
 func secretGuardsChanged() {
 	if st := secretEgress.Load(); st != nil && st.m != nil {
 		st.m.PersistSoon()
@@ -218,7 +218,28 @@ type secretLogSink struct {
 	}
 }
 
+var (
+	logInflightMu    sync.Mutex
+	logInflightCount int
+	logInflightSince atomic.Int64
+)
+
 func (s secretLogSink) Write(p []byte) (int, error) {
+	logInflightMu.Lock()
+	if logInflightCount == 0 {
+		logInflightSince.Store(time.Now().UnixNano())
+	}
+	logInflightCount++
+	logInflightMu.Unlock()
+	defer func() {
+		logInflightMu.Lock()
+		logInflightCount--
+		if logInflightCount == 0 {
+			logInflightSince.Store(0)
+		}
+		logInflightMu.Unlock()
+	}()
+
 	g := secretEgressGuard()
 	if !g.Active() {
 		return s.w.Write(p)

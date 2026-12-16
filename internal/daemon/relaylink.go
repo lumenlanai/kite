@@ -215,8 +215,10 @@ type RelayLink struct {
 	// 轻量可观测计数：daemon 不开 /metrics 入站口（违零入站口红线），
 	// 改用进程内累计计数 + 心跳帧搭车上报 relay，由 relay 汇总进 kite_relay_daemon_* gauge。
 	// 用 atomic 因写者（Run / writePump）与读者（心跳 writePump）可能并发。
-	reconnects        atomic.Int64 // 出站重连累计次数
-	heartbeatFailures atomic.Int64 // 心跳 / 写帧失败累计次数
+	reconnects         atomic.Int64 // 出站重连累计次数
+	heartbeatFailures  atomic.Int64 // 心跳 / 写帧失败累计次数
+	diagLink           atomic.Pointer[linkDiagState]
+	blockersRefreshing atomic.Bool
 
 	// healthConfirmed 防自更新后重复确认健康：新版连上并存活健康窗口后，清掉
 	// update-pending 标记 + launcher 崩溃计数，告诉 launcher「新版真的活了、别回滚」。仅首个跨过
@@ -676,6 +678,8 @@ func (l *RelayLink) Run(ctx context.Context) {
 	sandboxTemplateLink.Store(l)
 	defer sandboxTemplateLink.CompareAndSwap(l, nil)
 	l.bindRuntime(ctx)
+	startDiagTrigger(ctx, l)
+	startStallWatchdog(ctx, l, l.log)
 	// 升级避让重试轮询：relay 通常只在(重)连时下发升级、不轮询，故 daemon 侧须
 	// 自己定时复检「已避让的升级是否可落地 / 已过 cap 该逃生」——否则稳定长连的忙机永远等不到下一次下发。
 	go l.deferPollLoop(ctx)
@@ -1095,7 +1099,9 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 
 	ws.SetReadLimit(maxLinkMessage)
 	_ = ws.SetReadDeadline(time.Now().Add(linkPongWait))
+	linkState := &linkDiagState{}
 	ws.SetPongHandler(func(string) error {
+		linkState.lastPongAt.Store(time.Now().UnixNano())
 		_ = ws.SetReadDeadline(time.Now().Add(linkPongWait))
 		return nil
 	})
@@ -1202,6 +1208,10 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 		m.runtime.wake(ctx)
 	}
 	done := make(chan struct{})
+	linkState.epoch = eventEpoch
+	linkState.since = time.Now()
+	linkState.send = ch
+	l.diagLink.Store(linkState)
 	// 隧道客户端每条连接一份：连接没了它名下的流也就没了，不跨重连续命。
 	// tunDone 让阻塞在背压上的发送能立即失败，而不是等满 30 秒超时。
 	l.mu.Lock()
@@ -1215,6 +1225,7 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	var closeOnce sync.Once
 	teardown := func() {
 		closeOnce.Do(func() {
+			l.diagLink.CompareAndSwap(linkState, nil)
 			l.mu.Lock()
 			l.eventCausalMu.Lock()
 			l.conversationToolsCap.Store(false)
@@ -1242,6 +1253,7 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	defer teardown()
 
 	// 写 pump（唯一写者）：JSON 队列 + 二进制 PTY 队列 + 周期心跳 ping。
+	go l.runBlockersRefresher(ctx, done)
 	go l.writePump(ws, ch, chBin, chTun, done, teardown, eventEpoch)
 	l.admin.resync()
 	l.sup.replayDeliveryOutcomes()
@@ -1273,6 +1285,7 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	// 读与处理分两条线（见 inbound_queue.go）：读协程只收帧入队，派发协程按原顺序处理。
 	// 任何业务处理卡住都不再挡住 ReadMessage——心跳回应与对端关闭照常被读到。
 	inbound := newInboundQueue(inboundQueueLimit)
+	linkState.inbound.Store(inbound)
 	defer inbound.close()
 	go inbound.drain(func(m inboundMsg) {
 		if m.binary != nil {
@@ -1468,6 +1481,7 @@ func (l *RelayLink) writePump(ws *websocket.Conn, ch chan wire.Frame, chBin, chT
 			// 据此汇总 kite_relay_daemon_* gauge——daemon 不开入站口（零入站口红线）仍可观测。
 			_ = ws.SetWriteDeadline(time.Now().Add(linkWriteWait))
 			cpuPct, memPct, diskPct, disks := l.metrics.snapshot()
+			blockers, known := l.heartbeatBlockers()
 			hbFrame, _ := wire.NewFrame(wire.TypeHeartbeat, wire.Heartbeat{
 				FileDescriptors:              l.metrics.descriptorSnapshot(),
 				ReconnectsTotal:              l.reconnects.Load(),
@@ -1477,13 +1491,16 @@ func (l *RelayLink) writePump(ws *websocket.Conn, ch chan wire.Frame, chBin, chT
 				MemUsedPercent:               memPct,
 				DiskUsedPercent:              diskPct, // 各盘里最满的一块（旧版是系统盘）
 				Disks:                        disks,   // 按盘明细；旧 relay 不认、忽略
-				UpgradeBlockersKnown:         true,
-				UpgradeBlockers:              l.upgradeBlockers(),
+				UpgradeBlockersKnown:         known,
+				UpgradeBlockers:              blockers,
 			})
 			if err := ws.WriteJSON(hbFrame); err != nil {
 				l.heartbeatFailures.Add(1)
 				teardown()
 				return
+			}
+			if state := l.diagLink.Load(); state != nil && state.epoch == eventEpoch {
+				state.lastHeartbeatAt.Store(time.Now().UnixNano())
 			}
 			if err := ws.WriteMessage(websocket.PingMessage, nil); err != nil {
 				l.heartbeatFailures.Add(1)

@@ -232,7 +232,7 @@ func (l *RelayLink) decideForced(cmd wire.DaemonUpgrade, dir string) (forced boo
 }
 
 // upgradeBlockers 是此刻拦住自更新的全部事项：在跑的发布作业 + 活跃会话（shell / 字节活跃 / 等输入）。
-// 这是「更新要等谁」的唯一来源：避让门（前置门 + 替换前确认门）和随心跳上报给 relay 的清单都读它。
+// 这是「更新要等谁」的唯一来源：避让门实时读取，心跳由独立协程刷新快照。
 func (l *RelayLink) upgradeBlockers() []wire.UpgradeBlocker {
 	var out []wire.UpgradeBlocker
 	for _, id := range l.runningReleaseJobs() {
@@ -242,6 +242,52 @@ func (l *RelayLink) upgradeBlockers() []wire.UpgradeBlocker {
 		out = append(out, l.sup.ActiveBlockers(l.cfg.UpgradeIdleGrace)...)
 	}
 	return out
+}
+
+type blockerSnap struct {
+	at   time.Time
+	list []wire.UpgradeBlocker
+}
+
+func (l *RelayLink) heartbeatBlockers() ([]wire.UpgradeBlocker, bool) {
+	state := l.diagLink.Load()
+	if state != nil {
+		if snap := state.blockers.Load(); snap != nil && time.Since(snap.at) <= 2*l.cfg.Heartbeat {
+			return snap.list, true
+		}
+	}
+	return nil, false
+}
+
+func (l *RelayLink) runBlockersRefresher(ctx context.Context, done <-chan struct{}) {
+	state := l.diagLink.Load()
+	if state == nil {
+		return
+	}
+	ticker := time.NewTicker(max(time.Nanosecond, l.cfg.Heartbeat/2))
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-done:
+			return
+		default:
+		}
+		if l.blockersRefreshing.CompareAndSwap(false, true) {
+			at := time.Now()
+			list := l.upgradeBlockers()
+			state.blockers.Store(&blockerSnap{at: at, list: list})
+			l.blockersRefreshing.Store(false)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-done:
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 // upgradeBusy 报告本机此刻是否有事项拦着自更新（升级避让门判据）。active 是 upgradeBlockers 的编号形态。

@@ -22,10 +22,11 @@ import (
 // 禁止存任何不带密钥的哈希（SHA-256、Rabin–Karp 一类的普通指纹）。
 
 const (
-	mod61           = (1 << 61) - 1
-	confirmLen      = 16
-	confirmDomain   = "kite/secret-guard/v1"
-	prefilterDomain = "kite/secret-guard/prefilter/v1"
+	mod61             = (1 << 61) - 1
+	confirmLen        = 16
+	confirmDomain     = "kite/secret-guard/v1"
+	prefilterDomain   = "kite/secret-guard/prefilter/v1"
+	prefilterDomainV2 = "kite/secret-guard/prefilter/v2"
 	// 长值持有期间的分段检查点（只在内存里、值作废即清掉，从不落盘）与续接遮罩记录（同样只在内存里）。
 	checkpointDomain = "kite/secret-guard/checkpoint/v1"
 	taintDomain      = "kite/secret-guard/taint/v1"
@@ -33,10 +34,12 @@ const (
 
 // Fingerprint 是一个变形的带密钥指纹。
 type Fingerprint struct {
-	Kind    string
-	Len     int
-	Pre     uint64
-	Confirm [confirmLen]byte
+	Kind       string
+	Len        int
+	Pre        uint64
+	Confirm    [confirmLen]byte
+	machine    uint64
+	hasMachine bool
 }
 
 func mulmod61(a, b uint64) uint64 {
@@ -53,7 +56,15 @@ func mulmod61(a, b uint64) uint64 {
 
 // prefilterBase 为一个会话派生滚动哈希的底数。
 func prefilterBase(key []byte, sessionID string) uint64 {
-	raw, err := hkdf.Key(sha256.New, key, []byte(sessionID), prefilterDomain, 8)
+	return deriveBase(key, sessionID, prefilterDomain)
+}
+
+func machineBase(key []byte) uint64 {
+	return deriveBase(key, "machine", prefilterDomainV2)
+}
+
+func deriveBase(key []byte, salt, info string) uint64 {
+	raw, err := hkdf.Key(sha256.New, key, []byte(salt), info, 8)
 	if err != nil {
 		return 1 << 20
 	}
@@ -192,12 +203,18 @@ type FileFingerprint struct {
 	Len     int    `json:"l"`
 	Pre     string `json:"p"`
 	Confirm string `json:"c"`
+	M       string `json:"m,omitempty"`
 }
 
 func (f Fingerprint) toFile() FileFingerprint {
 	var p [8]byte
 	binary.BigEndian.PutUint64(p[:], f.Pre)
-	return FileFingerprint{Kind: f.Kind, Len: f.Len, Pre: hex.EncodeToString(p[:]), Confirm: hex.EncodeToString(f.Confirm[:])}
+	out := FileFingerprint{Kind: f.Kind, Len: f.Len, Pre: hex.EncodeToString(p[:]), Confirm: hex.EncodeToString(f.Confirm[:])}
+	if f.hasMachine {
+		binary.BigEndian.PutUint64(p[:], f.machine)
+		out.M = hex.EncodeToString(p[:])
+	}
+	return out
 }
 
 func (f FileFingerprint) toFingerprint() (Fingerprint, bool) {
@@ -208,5 +225,9 @@ func (f FileFingerprint) toFingerprint() (Fingerprint, bool) {
 	}
 	out := Fingerprint{Kind: f.Kind, Len: f.Len, Pre: binary.BigEndian.Uint64(p)}
 	copy(out.Confirm[:], c)
+	if m, err := hex.DecodeString(f.M); err == nil && len(m) == 8 {
+		out.machine = binary.BigEndian.Uint64(m)
+		out.hasMachine = out.machine < mod61
+	}
 	return out, true
 }

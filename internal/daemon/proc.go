@@ -228,6 +228,7 @@ func (t *procTransport) Close() error {
 
 // ProcSupervisor 管理本机的 agent 会话子进程生命周期。
 type ProcSupervisor struct {
+	diagSessions            atomic.Pointer[diagSessionState]
 	runtimeCheck            runtimeSelfCheckCounts
 	onACPModelsObserved     func(agent string, models []string)
 	permissionStartFailures permissionStartFailures
@@ -623,8 +624,6 @@ type runtimeEndedProbe interface{ runtimeEnded() bool }
 type terminalEndingProbe interface{ terminalEnding() bool }
 
 // registerSessionLocked 登记一个刚起来的会话（持 p.mu）。所有承载都经这里登记，不要直接写 p.sessions。
-// 登记的同时把它加进本机仍有效的已交付值的指纹覆盖范围（密钥交付）：它活着期间可能看到那些值，
-// 值作废之后它的终屏快照与归档照样要按指纹遮。
 func (p *ProcSupervisor) registerSessionLocked(sessionID string, sess adapter.Session, meta sessionMeta) {
 	// A successful spawn begins a new lifecycle for this ID. Restore-time ended
 	// reports belong to the previous child and must stop being advertised now.
@@ -639,9 +638,6 @@ func (p *ProcSupervisor) registerSessionLocked(sessionID string, sess adapter.Se
 	p.sessMeta[sessionID] = meta
 	delete(p.starting, sessionID) // 登记与「不再在起」同一把锁，送达不会看到两边都没有的缝
 	p.seedActivityLocked(sessionID, sess)
-	if secretEgressGuard().Cover(sessionID) {
-		secretGuardsChanged() // 覆盖范围随指纹落盘：daemon 重启之后它照样在范围里
-	}
 }
 
 // seedActivityLocked 在 spawn 登记会话时（持 p.mu）以 now 种子创建活跃计时并交给会话。
@@ -689,6 +685,7 @@ func (p *ProcSupervisor) ActiveBlockers(grace time.Duration) []wire.UpgradeBlock
 	}
 	p.mu.Lock()
 	cands := make([]cand, 0, len(p.sessions))
+	p.diagSessions.Store(&diagSessionState{Live: len(p.sessions), Starting: len(p.starting)})
 	var starting []string
 	for id := range p.starting {
 		starting = append(starting, id)

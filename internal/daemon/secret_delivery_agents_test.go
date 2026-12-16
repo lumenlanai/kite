@@ -19,10 +19,13 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
 
+	"github.com/gorilla/websocket"
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext/daemonext"
@@ -731,4 +734,145 @@ func TestSecretFetchPeerFollowsReboundRoot(t *testing.T) {
 		t.Fatalf("换根后的新取值应通过，step=%d", step)
 	}
 	fp.Release()
+}
+
+func TestSupervisorLockNeverWaitsOnGuardWriters(t *testing.T) {
+	const id = "fixture-retained"
+	g := installSecretTestGuard(t, id, "fixture-guard-value-8147")
+	before, err := json.Marshal(g.Export())
+	parityMust(t, err)
+
+	entered, resume := make(chan struct{}), make(chan struct{})
+	var reached, released sync.Once
+	release := func() { released.Do(func() { close(resume) }) }
+	defer release()
+	installSecretEgress(g, &daemonext.GuardSink{
+		PersistSoon:  func() { reached.Do(func() { close(entered) }); <-resume },
+		NoteGuardHit: func(string, string) {},
+	})
+	keys := newRuntimeKeys(runtimeKeyDeps{}, nil, g, "guard_unavailable")
+	st := keys.service
+	f := &runtimeFlight{reqID: "fixture-flight", waiters: 1, complete: true, release: &runtimeRelease{id: "fixture-cleanup"}}
+	st.flights[f.reqID] = f
+	st.releases[f.release.id] = f.release
+	_, err = g.Add(id, f.release.id, []byte("fixture-guard-value-8259"))
+	parityMust(t, err)
+	abandoned := make(chan struct{})
+	go func() {
+		st.abandon(f)
+		close(abandoned)
+	}()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("runtime key cleanup did not reach persistence")
+	}
+
+	wait := func(ch <-chan struct{}, description string) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-time.After(200 * time.Millisecond):
+			t.Fatal(description)
+		}
+	}
+	stateReady := make(chan struct{})
+	go func() {
+		st.mu.Lock()
+		st.mu.Unlock()
+		close(stateReady)
+	}()
+	wait(stateReady, "runtime key mutex stayed locked during persistence")
+
+	p := &ProcSupervisor{
+		sessions:     make(map[string]adapter.Session),
+		sessMeta:     make(map[string]sessionMeta),
+		sessActivity: make(map[string]*atomic.Int64),
+	}
+	registered := make(chan struct{})
+	go func() {
+		p.mu.Lock()
+		p.registerSessionLocked("fixture-new", &fakeSession{id: "fixture-new"}, sessionMeta{})
+		p.mu.Unlock()
+		close(registered)
+	}()
+	wait(registered, "registerSessionLocked waited for guard persistence")
+	background := make(chan struct{})
+	go func() {
+		_ = p.ActiveBlockers(time.Minute)
+		close(background)
+	}()
+	wait(background, "ActiveBlockers waited for guard persistence")
+	release()
+	wait(abandoned, "runtime key cleanup did not finish")
+	after, err := json.Marshal(g.Export())
+	parityMust(t, err)
+	if !bytes.Equal(before, after) {
+		t.Fatal("registering a session changed the guard export")
+	}
+
+	t.Run("heartbeat and ping continue with a stale blocker snapshot", func(t *testing.T) {
+		heartbeats := make(chan wire.Heartbeat, 32)
+		pings := make(chan struct{}, 32)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			c.SetPingHandler(func(string) error {
+				select {
+				case pings <- struct{}{}:
+				default:
+				}
+				return nil
+			})
+			for {
+				var frame wire.Frame
+				if err := c.ReadJSON(&frame); err != nil {
+					return
+				}
+				var hb wire.Heartbeat
+				if frame.Type == wire.TypeHeartbeat && frame.Decode(&hb) == nil {
+					select {
+					case heartbeats <- hb:
+					default:
+					}
+				}
+			}
+		}))
+		defer srv.Close()
+		c, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		parityMust(t, err)
+		defer c.Close()
+
+		cfg := &Config{Heartbeat: 50 * time.Millisecond}
+		link := &RelayLink{cfg: cfg, sup: p, log: zap.NewNop(), metrics: &hostMetrics{}}
+		state := &linkDiagState{epoch: 1, since: time.Now()}
+		link.diagLink.Store(state)
+		state.blockers.Store(&blockerSnap{at: time.Now().Add(-time.Second), list: []wire.UpgradeBlocker{{SessionID: "old"}}})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		p.mu.Lock()
+		done := make(chan struct{})
+		defer func() { p.mu.Unlock(); close(done) }()
+		go link.runBlockersRefresher(ctx, done)
+		go link.writePump(c, nil, nil, nil, done, func() { _ = c.Close() }, 1)
+
+		timeout := time.After(time.Second)
+		hbCount, pingCount := 0, 0
+		for hbCount < 3 || pingCount < 3 {
+			select {
+			case hb := <-heartbeats:
+				if hb.UpgradeBlockersKnown || len(hb.UpgradeBlockers) != 0 {
+					t.Fatal("stale heartbeat cache was reported as known")
+				}
+				hbCount++
+			case <-pings:
+				pingCount++
+			case <-timeout:
+				t.Fatalf("blocked supervisor stalled the writer: heartbeats=%d pings=%d", hbCount, pingCount)
+			}
+		}
+	})
 }
