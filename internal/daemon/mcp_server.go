@@ -936,10 +936,14 @@ func (s *mcpServer) startRemoteCatalog(sessionID string, profile string) []<-cha
 		state := s.mcpServices
 		state.mu.Lock()
 		cached, version := state.cache[sessionID], state.version
+		retrying := state.retrying[sessionID]
 		state.mu.Unlock()
-		if !now.Before(cached.expires) {
+		if !retrying && !now.Before(cached.expires) {
 			add(catalogReadKey{sessionID: sessionID, kind: "services", gen: version}, func(ctx context.Context) {
-				if _, ok := s.fetchMCPServices(ctx, sessionID, version); ok {
+				list, ok := s.fetchMCPServices(ctx, sessionID, version)
+				if !ok {
+					s.retryMCPServices(sessionID, version)
+				} else if list.Rev != cached.list.Rev {
 					s.mcpServices.emit(sessionID)
 				}
 			})

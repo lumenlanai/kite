@@ -28,11 +28,17 @@ type mcpServiceEmitter struct {
 	emit func()
 }
 
+// A session's services catalog is in one of three states (A §4): not read yet (no cache
+// entry), failed (retrying holds it until a read succeeds or the connection changes), or
+// loaded (a cache entry with a revision; its list may be empty). Leaving the first two
+// announces list_changed; a reload with the same revision does not.
 type mcpServiceState struct {
-	mu       sync.Mutex
-	cache    map[string]mcpCachedServices
-	emitters map[string]map[*mcpServiceEmitter]struct{}
-	version  uint64
+	mu          sync.Mutex
+	cache       map[string]mcpCachedServices
+	retrying    map[string]bool
+	retryDelays []time.Duration
+	emitters    map[string]map[*mcpServiceEmitter]struct{}
+	version     uint64
 	// refetch reads the remote catalogs again for every running session (A §4): set by the MCP
 	// server, run once the relay accepted a connection. Arriving catalogs send list_changed.
 	refetch atomic.Pointer[func()]
@@ -56,6 +62,49 @@ func (s *mcpServiceState) invalidate() {
 	defer s.mu.Unlock()
 	s.version++
 	clear(s.cache)
+	clear(s.retrying)
+}
+
+// retryMCPServices reads a failed catalog again until it loads, then announces it. A new
+// connection changes the version and ends the retries; hello.ack reads it afresh.
+func (s *mcpServer) retryMCPServices(id string, version uint64) {
+	state := s.mcpServices
+	state.mu.Lock()
+	if state.version != version || state.retrying[id] || !s.mcpServicesOffered() {
+		state.mu.Unlock()
+		return
+	}
+	if state.retrying == nil {
+		state.retrying = make(map[string]bool)
+	}
+	state.retrying[id] = true
+	delays := state.retryDelays
+	if delays == nil {
+		delays = []time.Duration{2 * time.Second, 5 * time.Second, 15 * time.Second, 30 * time.Second}
+	}
+	state.mu.Unlock()
+	go func() {
+		defer func() {
+			state.mu.Lock()
+			if state.version == version {
+				delete(state.retrying, id)
+			}
+			state.mu.Unlock()
+		}()
+		for _, delay := range delays {
+			time.Sleep(delay)
+			state.mu.Lock()
+			stale := state.version != version
+			state.mu.Unlock()
+			if stale {
+				return
+			}
+			if _, ok := s.fetchMCPServices(context.Background(), id, version); ok {
+				state.emit(id)
+				return
+			}
+		}
+	}()
 }
 
 func (s *mcpServiceState) addEmitter(session string, emit func()) func() {

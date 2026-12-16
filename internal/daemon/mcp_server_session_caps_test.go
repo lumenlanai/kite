@@ -664,6 +664,8 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 				send: make(chan wire.Frame, 12), tunDone: make(chan struct{}), connectionGen: 1}
 			link.conversationToolsCap.Store(true)
 			link.mcpServicesOffered.Store(true)
+			link.mcpServices.retryDelays = []time.Duration{time.Second}
+			var currentServiceReads atomic.Int32
 			s := newMCPServer(link, link.log)
 			startStub := func(send <-chan wire.Frame, closed <-chan struct{}, revision string) {
 				go func() {
@@ -697,6 +699,9 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 									case wire.MethodMCPServicesList:
 										time.Sleep(5 * time.Second)
 										data = json.RawMessage(`{"rev":"` + revision + `"}`)
+										if revision == "current" && currentServiceReads.Add(1) == 1 {
+											data = json.RawMessage(`{}`) // the first read on the new connection fails
+										}
 									}
 									response, _ := wire.NewFrame(wire.TypeActionToolResponse, wire.ActionToolResponse{ReqID: request.ReqID, SessionID: request.SessionID, Status: wire.ActionToolStatusOK, Data: data})
 									link.dispatch(response)
@@ -752,6 +757,18 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 			s.conversationTools.mu.Unlock()
 			if rev != "current" || len(listChanged) == 0 {
 				t.Fatalf("new connection did not refetch and announce the catalog: revision=%q notifications=%d", rev, len(listChanged))
+			}
+			for len(listChanged) > 0 {
+				<-listChanged
+			}
+			// The failed services read is retried by itself and announced once it loads.
+			time.Sleep(6*time.Second + time.Millisecond)
+			synctest.Wait()
+			link.mcpServices.mu.Lock()
+			services := link.mcpServices.cache["catalog-fixture"].list.Rev
+			link.mcpServices.mu.Unlock()
+			if services != "current" || len(listChanged) == 0 {
+				t.Fatalf("failed services catalog did not recover: revision=%q notifications=%d", services, len(listChanged))
 			}
 		})
 	})
