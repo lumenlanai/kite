@@ -2,7 +2,7 @@
 // 全局瞬时提示宿主：App.vue 单挂一次，渲染 useToast 模块单例的在显提示。
 // 页面顶部居中（浮在顶栏之上，有横幅时让开横幅）、堆叠、aria-live 播报；motion 预算克制（淡入下落 + reduced-motion 降级）。
 // 底色用浮层专用的 --toast-bg，比压着的顶栏深一档，配描边与阴影（数值见 kite.css）。
-// 提醒级（warn）与普通提示同一底色，正文与图标用提醒色 --toast-warn-ink（浅色 5.62:1、深色 9.17:1，均过 AA）。
+// 提醒级（warn）与普通提示同一底色，正文与图标用提醒色 --toast-warn-ink（浅色 6.84:1、深色 9.17:1，均过 AA）。
 // 带按钮的提示排成一行：图标、正文、按钮同一行，按钮靠右；正文超过最大宽度才换行，按钮在整块里垂直居中。
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { dismissToast, pauseToast, resumeToast, useToasts, type ToastItem } from '../composables/useToast'
@@ -152,16 +152,18 @@ function onFocusOut(it: ToastItem, e: FocusEvent) {
 .toast-action {
   padding: 4px 12px;
   min-height: 28px;
-  border: 1px solid var(--ink-faint);
+  /* 次级按钮：文字色 10% 的淡底，不描边（留 1px 透明边，尺寸不变）；文字与正文同色。
+     按钮字对按钮底（静止 / 悬停）：深色 普通 10.25 / 9.08、提醒 7.47 / 6.80；浅色 普通 11.43 / 10.55、提醒 5.89 / 5.54，均过 AA。 */
+  border: 1px solid transparent;
   border-radius: 7px;
-  background: transparent;
+  background: color-mix(in srgb, currentColor 10%, transparent);
   font: inherit;
   font-weight: 600;
-  color: var(--ink);
+  color: inherit;
   cursor: pointer;
 }
 .toast-action:hover {
-  background: var(--line-2);
+  background: color-mix(in srgb, currentColor 14%, transparent);
 }
 .toast-action:focus-visible {
   outline: 2px solid var(--azure-ink);

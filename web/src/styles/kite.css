@@ -26,9 +26,9 @@
   --vermilion:#CF5A45; --verm-wash:#FCF1EF;
   --teal:#3E9E84;
   --line:#DCE5EE; --line-2:#E7EDF3;
-  /* 浮层提示专用：比顶栏（paper-2 #FFF，1.41:1）与页面（paper #F4F7FA，1.31:1）深一档的浅灰，配阴影浮在页上。
-     正文 ink 11.39:1；提醒字色 --toast-warn-ink 5.62:1（--gold-ink 在这层灰上只有 3.35，不够 AA）。 */
-  --toast-bg:#D2DAE4; --toast-line:#A7B4C3; --toast-warn-ink:#6E4A0C;
+  /* 浮层提示专用：比页面（paper #F4F7FA）只深一档的中性浅灰（明度 96.9% → 93.3%），与背景的区分靠细描边与柔和阴影。
+     正文 ink 13.85:1；提醒字色 --toast-warn-ink 6.84:1（--gold-ink 在这层灰上只有 4.07，不够 AA）。 */
+  --toast-bg:#EEEEEE; --toast-line:#D6D8DB; --toast-warn-ink:#6E4A0C;
   --cmd-ink:#26333F; --azure-strong:#2A70B2; --gold-line:#ECD7A8; --azure-ghost:rgba(47,124,194,.42);
   --sans:"Source Han Sans SC","Noto Sans CJK SC","PingFang SC",Inter,system-ui,sans-serif;
   --mono:"JetBrains Mono","Fira Code","Noto Sans Mono CJK SC",Menlo,Consolas,monospace;
