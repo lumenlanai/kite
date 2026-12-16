@@ -248,6 +248,36 @@ class CIReuseTest(unittest.TestCase):
             "run": 49671526266, "jobs": [152996643320, 152996643532, 152996643381], "ctx": "push",
         })
 
+    def test_only_runs_one_job_without_reuse_and_never_proves_full(self):
+        api = Fixture(MAIN_RUN)
+        for raw, job in (("go:./internal/relay:^TestFoo$", "go-tests"),
+                         ("web:src/views/ActionCenterView.drafts.test.ts:同机 SSH 终端归并", "web")):
+            with self.subTest(only=raw):
+                outputs, log = make_plan(api, GITHUB_EVENT_NAME="workflow_dispatch", ONLY=raw)
+                self.assertEqual(outputs["ctx"], "only")
+                self.assertEqual(outputs["reused"], {})
+                self.assertEqual(sorted(outputs["off"]), sorted(EXPECTED - {job}))
+                self.assertEqual({key for key in EXPECTED if outputs["run_" + key.replace("-", "_")] == "true"}, {job})
+                self.assertEqual(outputs["go_shards"], "[1]")
+                self.assertIn(f"{job}: run only", log)
+                needs = {key: {"result": "skipped"} for key in EXPECTED}
+                needs.update({job: {"result": "success"}, "plan": {"result": "success"}, "go": {"result": "success"}})
+                outputs["reused"], outputs["off"] = json.dumps(outputs["reused"]), json.dumps(outputs["off"])
+                self.assertEqual(ci_reuse.verdict(needs, outputs, "only"), ([], False))
+        outputs, _ = make_plan(api, GITHUB_EVENT_NAME="workflow_dispatch", ONLY="")
+        self.assertEqual((outputs["ctx"], outputs["go_shards"]), ("dispatch", "[1, 2, 3]"))
+
+    def test_only_rejects_malformed_targets(self):
+        for raw in ("go:internal/relay:^TestFoo$", "go:./internal/relay", "go:./../x:Foo",
+                    "web:src/views/View.vue:name", "web::name", "mac:./x:Foo", "go:./x:a\nb"):
+            with self.subTest(only=raw), self.assertRaises(ValueError):
+                make_plan(Fixture(), GITHUB_EVENT_NAME="workflow_dispatch", ONLY=raw)
+
+    def test_only_runs_are_never_reuse_proof(self):
+        api = Fixture(MAIN_RUN)
+        api.bind(MAIN_RUN, "only")
+        self.assertEqual(make_plan(api)[0]["reused"], {})
+
     def test_job_set_matches_keys_and_verdict_needs(self):
         path = Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
         jobs = {}

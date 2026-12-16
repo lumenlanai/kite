@@ -25,7 +25,14 @@ KEYS = {
     "windows-enrollment": (None, ("Windows enrollment and UTF-8 logs",)),
 }
 PR = {"pr-release", "pr-main"}
+# 能互相复用的上下文。定向运行（only）只跑一条用例，不在其中：它的作业永远不当作整套证据。
 CONTEXTS = PR | {"push", "dispatch"}
+# workflow_dispatch 的 only 输入：go:<包>:<用例正则> 或 web:<测试文件（相对 web/）>:<用例名>。
+ONLY_RE = re.compile(r"(?P<kind>go|web):(?P<target>[^:\s]+):(?P<pattern>[^\n]+)")
+ONLY_TARGETS = {
+    "go": ("go-tests", re.compile(r"\./[\w./-]*")),
+    "web": ("web", re.compile(r"[\w./-]+\.(?:test|spec)\.ts")),
+}
 NEGATIVE = {"failure", "timed_out"}
 TREE_ID = r"[0-9a-f]{40}"
 
@@ -125,8 +132,19 @@ def decide(key, ctx, cands):
     return "reuse", {"run": run, "jobs": [proof[2] for proof in proofs], "ctx": proof_ctx}
 
 
+def parse_only(raw):
+    """返回定向运行要放行的作业；格式不对就报错停下，不悄悄退回整套。"""
+    match = ONLY_RE.fullmatch(raw)
+    target = match and ONLY_TARGETS[match["kind"]]
+    if not target or not target[1].fullmatch(match["target"]) or ".." in match["target"].split("/"):
+        raise ValueError(f"only={raw!r}: expected go:<./package>:<test regex> or web:<file.test.ts>:<test name>")
+    return target[0]
+
+
 def context(env):
     event = env["GITHUB_EVENT_NAME"]
+    if event == "workflow_dispatch" and env.get("ONLY"):
+        return "only"
     if event == "pull_request":
         return "pr-main" if env["GITHUB_BASE_REF"] == "main" else "pr-release"
     return {"push": "push", "workflow_dispatch": "dispatch"}[event]
@@ -138,15 +156,20 @@ def output_name(key):
 
 def plan(env, api):
     tree, ctx = env["TREE"], context(env)
+    only = parse_only(env["ONLY"]) if ctx == "only" else None
     exact = tree == env["HEAD_TREE"]
     bypass = next((reason for active, reason in (
+        (only is not None, "only"),
         (env.get("FORCE") == "true", "force"),
         (env.get("CI_REUSE") == "off", "reuse-off"),
         (not exact, "inexact"),
     ) if active), "")
-    off = [key for key, (gate, _) in KEYS.items()
-           if gate and ctx in PR and (key != "soak" or ctx == "pr-release")
-           and env.get(gate) == "false"]
+    if only:
+        off = [key for key in KEYS if key != only]
+    else:
+        off = [key for key, (gate, _) in KEYS.items()
+               if gate and ctx in PR and (key != "soak" or ctx == "pr-release")
+               and env.get(gate) == "false"]
     cands = []
     if not bypass and len(off) != len(KEYS):
         try:
@@ -157,10 +180,11 @@ def plan(env, api):
             bypass = "api-error"
     reused = {}
     outputs = {"tree": tree, "ctx": ctx, "exact": str(exact).lower(), "reused": reused,
-               "off": off, "run_attempt": env["GITHUB_RUN_ATTEMPT"]}
+               "off": off, "run_attempt": env["GITHUB_RUN_ATTEMPT"],
+               "go_shards": "[1]" if only else "[1, 2, 3]"}
     for key in KEYS:
         if key in off:
-            decision, reason = "off", "path-gate"
+            decision, reason = "off", "only" if only else "path-gate"
         elif bypass:
             decision, reason = "run", bypass
         else:
@@ -223,7 +247,12 @@ def write_outputs(outputs):
 def main():
     env = os.environ
     if sys.argv[1:] == ["plan"]:
-        write_outputs(plan(env, github_items))
+        try:
+            outputs = plan(env, github_items)
+        except ValueError as error:
+            print(f"::error::{error}")
+            return 1
+        write_outputs(outputs)
         return 0
     if sys.argv[1:] != ["verdict"]:
         sys.exit("Usage: ci_reuse.py {plan|verdict}")
@@ -239,7 +268,7 @@ def main():
         if key in reused:
             decision = f"reused {reused[key]}"
         elif key in off:
-            decision = "off (path-gate)"
+            decision = "off (only)" if context(env) == "only" else "off (path-gate)"
         rows.append(f"| {key} | {needs.get(key, {}).get('result', '')} | {decision} |")
     summary = "\n".join(rows)
     print(summary)

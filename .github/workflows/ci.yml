@@ -12,6 +12,10 @@ on:
         description: 不复用，同一 tree 也整套重跑
         type: boolean
         default: false
+      only:
+        description: 只跑一条用例：go:<包>:<用例正则> 或 web:<测试文件（相对 web/）>:<用例名>；留空跑整套
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -46,6 +50,7 @@ jobs:
       reused: ${{ steps.plan.outputs.reused }}
       off: ${{ steps.plan.outputs.off }}
       run_attempt: ${{ steps.plan.outputs.run_attempt }}
+      go_shards: ${{ steps.plan.outputs.go_shards }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -105,6 +110,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_REUSE: ${{ vars.CI_REUSE }}
           FORCE: ${{ inputs.force }}
+          ONLY: ${{ inputs.only }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           WINDOWS_HIT: ${{ steps.windows_hit.outputs.windows_hit }}
           GEOMETRY_HIT: ${{ steps.geometry_hit.outputs.geometry_hit }}
@@ -124,7 +130,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: ${{ fromJSON(needs.plan.outputs.go_shards) }}
     services:
       redis:
         image: redis:7.0
@@ -183,8 +189,19 @@ jobs:
           SHARD_TOTAL: ${{ strategy.job-total }}
           KITE_TEST_DB_DSN: root:ci_root_pw@tcp(127.0.0.1:${{ job.services.mysql.ports['3306'] }})/kite_test?parseTime=true&multiStatements=true
           KITE_TEST_REDIS_ADDR: 127.0.0.1:${{ job.services.redis.ports['6379'] }}
+          ONLY: ${{ inputs.only }}
         shell: bash
         run: |
+          if [[ -n "$ONLY" ]]; then
+            # 定向运行：plan 已校验格式 go:<包>:<用例正则>。没匹配到任何用例算失败，不让空跑变绿。
+            set -o pipefail
+            rest="${ONLY#go:}"
+            package="${rest%%:*}"
+            pattern="${rest#*:}"
+            go test -race -count=1 -v -run "$pattern" "$package" | tee "$RUNNER_TEMP/only.log"
+            grep -q '^=== RUN' "$RUNNER_TEMP/only.log" || { echo "::error::没有匹配到任何用例：$ONLY"; exit 1; }
+            exit 0
+          fi
           packages=$(go list ./...)
           selected=$(python3 -I -c '
           import hashlib
@@ -325,6 +342,8 @@ jobs:
     name: Web type-check, build and unit tests
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      ONLY: ${{ inputs.only }}
     defaults:
       run:
         working-directory: web
@@ -339,9 +358,23 @@ jobs:
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
-      - run: pnpm type-check
-      - run: pnpm build
-      - run: pnpm test:unit
+      - name: Run the requested test only
+        if: env.ONLY != ''
+        run: |
+          set -euo pipefail
+          # 定向运行：plan 已校验格式 web:<测试文件>:<用例名>。没匹配到任何用例算失败，不让空跑变绿。
+          rest="${ONLY#web:}"
+          file="${rest%%:*}"
+          name="${rest#*:}"
+          report="$RUNNER_TEMP/only.json"
+          pnpm exec vitest run "$file" -t "$name" --reporter=default --reporter=json --outputFile="$report"
+          node -e 'const r = require(process.argv[1]); if (r.numPassedTests + r.numFailedTests < 1) { console.log("::error::没有匹配到任何用例"); process.exit(1) }' "$report"
+      - if: env.ONLY == ''
+        run: pnpm type-check
+      - if: env.ONLY == ''
+        run: pnpm build
+      - if: env.ONLY == ''
+        run: pnpm test:unit
       - name: Verify terminal record regression fails without deduplication
         if: github.event_name == 'pull_request'
         run: |
@@ -364,6 +397,7 @@ jobs:
           grep -F 'AssertionError: absorbed terminal record must not create a ghost row' "$log"
           echo 'Terminal deduplication mutation failed on the expected ghost-row assertion.'
       - name: Web guards
+        if: env.ONLY == ''
         run: |
           pnpm check:i18n
           pnpm check:overlays
@@ -637,6 +671,7 @@ jobs:
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           PLAN_JSON: ${{ toJSON(needs.plan.outputs) }}
+          ONLY: ${{ inputs.only }}
         run: python3 -I scripts/ci_reuse.py verdict
       # GitHub records skipped steps by name. Reserve the proof name for a full run.
       - name: ${{ steps.check.outputs.full == 'true' && format('full tree={0}', needs.plan.outputs.tree) || 'Full proof unavailable' }}
