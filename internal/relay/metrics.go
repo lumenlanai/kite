@@ -25,6 +25,7 @@ import (
 type metrics struct {
 	historyAtBackfilled        prometheus.Counter
 	historyAtBackfillLastBatch prometheus.Gauge
+	convV1Remaining            prometheus.Gauge
 	reconcileDeferred          prometheus.Counter
 	reconcileAfterHelloSkipped prometheus.Counter
 	reconcileRunConflict       prometheus.Counter
@@ -96,6 +97,7 @@ func newMetrics() *metrics {
 		}, []string{"kind"}),
 		historyAtBackfilled:          prometheus.NewCounter(prometheus.CounterOpts{Name: "kite_relay_history_at_backfilled_total", Help: "Ended tasks whose missing history_at was repaired; no tenant labels."}),
 		historyAtBackfillLastBatch:   prometheus.NewGauge(prometheus.GaugeOpts{Name: "kite_relay_history_at_backfill_last_batch_rows", Help: "Candidates in the last history_at backfill batch, capped at 500; not a total backlog count."}),
+		convV1Remaining:              prometheus.NewGauge(prometheus.GaugeOpts{Name: "kite_relay_conv_v1_remaining", Help: "Current v1 conversation records awaiting conversion."}),
 		reconcileAfterHelloSkipped:   prometheus.NewCounter(prometheus.CounterOpts{Name: "kite_relay_reconcile_after_hello_skipped_total", Help: "Session lifecycle decisions skipped because dispatch followed the daemon hello."}),
 		reconcileDeferred:            prometheus.NewCounter(prometheus.CounterOpts{Name: "kite_relay_reconcile_deferred_total", Help: "Daemon reports deferred until the current connection stabilizes."}),
 		reconcileRunConflict:         prometheus.NewCounter(prometheus.CounterOpts{Name: "kite_relay_reconcile_run_conflict_total", Help: "Live run reported by daemon differs from the ended session's run; the reported run was stopped."}),
@@ -205,6 +207,7 @@ func newMetrics() *metrics {
 	m.reg.MustRegister(m.daemonTelemetryFailures)
 	m.reg.MustRegister(m.fleetFrames, m.fleetFrameBytes)
 	m.reg.MustRegister(m.belowMinRejections, m.restrictedFramesDropped)
+	m.reg.MustRegister(m.convV1Remaining)
 	reg.MustRegister(m.reconcileAfterHelloSkipped, m.reconcileDeferred, m.reconcileRunConflict, m.reconcileRevived, m.reconcileOrphanKilled, m.restartReceiptRejected, m.restartExitUnconfirmed, m.restartAuditRecoveryFailures, m.eventPersistFailures, m.crossTenantDenied, m.daemonReconnects, m.daemonHeartbeatFailures,
 		m.terminalInboxEvents, m.terminalInboxApplyFails, m.turnDoneDuplicates, m.terminalInboxDead, m.terminalInboxPending,
 		m.terminalInboxStale, m.terminalInboxStored, m.terminalInboxBarrierBusyTimeouts, m.terminalInboxBarrierWaits, m.terminalInboxBarrierHandoffs,

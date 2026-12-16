@@ -394,6 +394,7 @@ type App struct {
 	storage            *trashStore
 	archiveStore       archiveStore
 	convStore          convStore
+	convV1             convV1Converter
 	convIngestQueue    convIngestQueue
 	convArchiveIndexes convArchiveIndexCache
 	fileXferObjects    fileXferObjectRepo

@@ -33,6 +33,12 @@ const (
 
 var errRecordNotFound = errors.New("record_not_found")
 
+type recordDecodeError struct{}
+
+func (recordDecodeError) Error() string { return errRecordNotFound.Error() }
+
+func (recordDecodeError) Unwrap() error { return errRecordNotFound }
+
 func sha256Hex(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
@@ -308,16 +314,16 @@ func (a *App) loadSessionRecord(ctx context.Context, row SessionArchive) (wire.C
 	}
 	gr, err := gzip.NewReader(bytes.NewReader(gz))
 	if err != nil {
-		return wire.ConvRecord{}, errRecordNotFound
+		return wire.ConvRecord{}, recordDecodeError{}
 	}
 	defer gr.Close()
 	raw, err := io.ReadAll(io.LimitReader(gr, maxRecordRawBytes))
 	if err != nil {
-		return wire.ConvRecord{}, errRecordNotFound
+		return wire.ConvRecord{}, recordDecodeError{}
 	}
 	var rec wire.ConvRecord
 	if err := json.Unmarshal(raw, &rec); err != nil {
-		return wire.ConvRecord{}, errRecordNotFound
+		return wire.ConvRecord{}, recordDecodeError{}
 	}
 	return rec, nil
 }

@@ -85,7 +85,15 @@ func (a *App) historyToolList(ctx context.Context, owner string, p sessionToolAr
 	if !hasMore {
 		next = ""
 	}
-	return wire.HistorySessionPage{Items: items, Next: next}, nil
+	page := wire.HistorySessionPage{Items: items, Next: next}
+	if db := a.sqlDB(); db != nil {
+		progress, err := legacyRecordProgress(ctx, db, &owner)
+		if err != nil {
+			return nil, fmt.Errorf("%s", wire.HistoryErrUnavailable)
+		}
+		page.LegacyRecords = &progress
+	}
+	return page, nil
 }
 
 func taskHasMachineAgent(members []AgentTaskMember, machineID, agent string) bool {
