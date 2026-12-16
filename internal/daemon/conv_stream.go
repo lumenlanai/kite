@@ -77,9 +77,15 @@ type convStream struct {
 	// settled and reconcile carry acknowledgements and committed versions
 	// from the dispatch goroutine to the run goroutine, which applies them to
 	// pending with the projection; onAck and onState only record them.
-	settled        []wire.ConvIngest
-	reconcile      []wire.ConvSeqID
-	reconcileDue   bool
+	settled      []wire.ConvIngest
+	reconcile    []wire.ConvSeqID
+	reconcileDue bool
+	// settling counts settle passes running without s.mu; sequences added
+	// meanwhile go to touched and stay pending. resets changes whenever
+	// pending is replaced, which discards a pass computed before it.
+	settling       int
+	touched        map[int64]struct{}
+	resets         uint64
 	ackThrough     int64
 	sentAt         time.Time
 	firstSentAt    atomic.Int64
@@ -204,6 +210,12 @@ func (s *convStream) add(p convproj.IngestProgress) {
 	}
 	for _, seq := range p.Final {
 		s.pending[seq] = struct{}{}
+		if s.settling > 0 {
+			if s.touched == nil {
+				s.touched = make(map[int64]struct{})
+			}
+			s.touched[seq] = struct{}{}
+		}
 	}
 	s.hides = append(s.hides, p.Hides...)
 	for seq := range s.pending {
@@ -292,6 +304,7 @@ func (s *convStream) finishResync(state wire.ConvStreamState) {
 	s.mu.Lock()
 	s.ackThrough = state.Through
 	clear(s.pending)
+	s.resets++
 	s.settled, s.reconcile, s.reconcileDue = nil, nil, false
 	s.mode, s.initial = convStreamStreaming, false
 	s.first = time.Now()
@@ -349,6 +362,7 @@ func (s *convStream) run() {
 }
 
 func (s *convStream) flush(now time.Time) bool {
+	s.settle()
 	s.mu.Lock()
 	mode := s.mode
 	switch mode {
@@ -385,7 +399,6 @@ func (s *convStream) flush(now time.Time) bool {
 		}
 		return true
 	}
-	s.settleLocked()
 	if s.inflight != nil {
 		if now.Before(s.retryAt) || !s.sentAt.IsZero() && now.Sub(s.sentAt) < 30*time.Second {
 			s.mu.Unlock()
@@ -710,16 +723,17 @@ func (s *convStream) sealGeneration() {
 	if s == nil {
 		return
 	}
+	s.settle()
 	s.mu.Lock()
 	if s.proj == nil || s.mode == convStreamClosed || s.mode == convStreamLegacy {
 		s.mu.Unlock()
 		return
 	}
 	s.sealing = true
-	s.settleLocked()
 	s.publishDiagLocked()
 	seqs := s.pendingSeqs()
 	clear(s.pending)
+	s.resets++
 	from := max(int64(1), s.genFrom)
 	nextBatch := s.nextBatch
 	hides, source := s.hides, s.hideFromSrc
@@ -911,7 +925,7 @@ func (s *convStream) onAck(ack wire.ConvIngestAck) {
 }
 
 // releaseBatch ends the in-flight batch. Its items leave pending later, in
-// settleLocked, only where the projection still holds the sent version.
+// settle, only where the projection still holds the sent version.
 func (s *convStream) releaseBatch() {
 	if len(s.inflight.Items) != 0 {
 		s.settled = append(s.settled, *s.inflight)
@@ -924,43 +938,59 @@ func (s *convStream) releaseBatch() {
 	s.retries = 0
 }
 
-// settleLocked runs on the run or reader goroutine with s.mu held, never on
-// the dispatch goroutine.
-func (s *convStream) settleLocked() {
-	if s.reconcileDue {
-		committed := s.reconcile
-		s.reconcile, s.reconcileDue = nil, false
-		if s.proj != nil {
-			for _, seq := range s.proj.ReconcileIngest(committed) {
-				s.pending[seq] = struct{}{}
-			}
-		}
-	}
-	if len(s.settled) == 0 {
+// settle applies acknowledgements and committed versions to pending. It runs
+// on the run or reader goroutine, never on the dispatch goroutine, and calls
+// the projection without s.mu: comparing against it walks and hashes items.
+func (s *convStream) settle() {
+	s.mu.Lock()
+	committed, due, settled, proj, resets := s.reconcile, s.reconcileDue, s.settled, s.proj, s.resets
+	s.reconcile, s.reconcileDue, s.settled = nil, false, nil
+	if proj == nil || !due && len(settled) == 0 {
+		s.mu.Unlock()
 		return
 	}
-	for _, req := range s.settled {
-		if s.proj == nil {
-			break
-		}
+	s.settling++
+	s.mu.Unlock()
+
+	var add, done []int64
+	if due {
+		add = proj.ReconcileIngest(committed)
+	}
+	for _, req := range settled {
 		seqs := make([]int64, len(req.Items))
 		for i, input := range req.Items {
 			seqs[i] = input.Item.Seq
 		}
-		items, _, cursor := s.proj.IngestItems(seqs, nil)
+		items, _, cursor := proj.IngestItems(seqs, nil)
 		if cursor.Gen != req.Gen {
 			continue
 		}
 		for _, item := range items {
 			i, ok := slices.BinarySearch(seqs, item.Item.Seq)
 			if ok && req.Items[i].Item.ID == item.Item.ID && req.Items[i].Item.Ver == item.Item.Ver {
-				delete(s.pending, item.Item.Seq)
+				done = append(done, item.Item.Seq)
 			}
 		}
 	}
-	s.settled = nil
-	if len(s.pending) == 0 {
-		s.first = time.Time{}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.settling--
+	if s.resets == resets {
+		for _, seq := range add {
+			s.pending[seq] = struct{}{}
+		}
+		for _, seq := range done {
+			if _, again := s.touched[seq]; !again {
+				delete(s.pending, seq)
+			}
+		}
+		if len(settled) > 0 && len(s.pending) == 0 {
+			s.first = time.Time{}
+		}
+	}
+	if s.settling == 0 {
+		s.touched = nil
 	}
 }
 
