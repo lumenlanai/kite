@@ -159,4 +159,12 @@ func TestStatusArbiterPrecedence(t *testing.T) {
 	if held := sup.sessMeta[ps.sessionID].heldNativeTurns; len(held) != 0 {
 		t.Fatalf("a re-attached session held its native turn: %v", held)
 	}
+	// With no sender for session.ready the held turns are still released, not kept forever.
+	sup.sessMeta[ps.sessionID] = sessionMeta{vendor: "claude-code", lifecycleRunID: "run-3", readyDue: true}
+	sup.emit = nil
+	sup.openNativeTurn(ps.sessionID, arb.claimPromptID("", "run-3"), turns.lastTerminalAt, programStatusSource)
+	sup.emitSessionReady(ps.sessionID, sup.sessMeta[ps.sessionID])
+	if meta := sup.sessMeta[ps.sessionID]; meta.readyDue || len(meta.heldNativeTurns) != 0 {
+		t.Fatalf("held native turns were not released without a ready sender: %+v", meta.heldNativeTurns)
+	}
 }

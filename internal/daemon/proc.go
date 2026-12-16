@@ -2534,33 +2534,50 @@ func (p *ProcSupervisor) sessionWorkspace(sessionID string) (string, bool) {
 	return meta.workspace, true
 }
 
-// emitSessionReady runs only after the child is registered and can accept input.
+// heldNativeTurn is a native turn open that arrived before session.ready, with the run it
+// belongs to.
 type heldNativeTurn struct {
 	promptID, source string
 	atMs             int64
+	runID            string
 }
 
+// emitSessionReady runs only after the child is registered and can accept input.
 func (p *ProcSupervisor) emitSessionReady(sessionID string, meta sessionMeta) {
 	f, err := wire.NewFrame(wire.TypeSessionReady, wire.SessionReady{SessionID: sessionID, RunID: meta.lifecycleRunID, RequestID: meta.requestID})
-	if err != nil || p.emit == nil {
-		return
+	if err == nil && p.emit != nil {
+		p.mu.Lock()
+		if current, ok := p.sessMeta[sessionID]; ok && current.lifecycleRunID == meta.lifecycleRunID {
+			current.readyEmitted = true
+			p.sessMeta[sessionID] = current
+		}
+		p.mu.Unlock()
+		p.emit(f)
+	} else if err != nil && p.log != nil {
+		p.log.Warn("session.ready could not be built; releasing held native turns", zap.String("sessionId", sessionID), zap.Error(err))
 	}
-	p.mu.Lock()
-	if current, ok := p.sessMeta[sessionID]; ok && current.lifecycleRunID == meta.lifecycleRunID {
-		current.readyEmitted = true
+	// Ready is in the outbox, or can never be: open the turns that arrived before it, in their
+	// order. The gate stays closed until the replay is done, so a turn that arrives meanwhile
+	// queues behind them instead of overtaking them.
+	for {
+		p.mu.Lock()
+		current, ok := p.sessMeta[sessionID]
+		if !ok || current.lifecycleRunID != meta.lifecycleRunID {
+			p.mu.Unlock()
+			return
+		}
+		held := current.heldNativeTurns
+		current.heldNativeTurns = nil
+		if len(held) == 0 {
+			current.readyDue = false
+		}
 		p.sessMeta[sessionID] = current
-	}
-	p.mu.Unlock()
-	p.emit(f)
-	// Ready is in the outbox: open the turns that arrived before it, in their order.
-	var held []heldNativeTurn
-	p.mu.Lock()
-	if current, ok := p.sessMeta[sessionID]; ok && current.lifecycleRunID == meta.lifecycleRunID {
-		held, current.heldNativeTurns, current.readyDue = current.heldNativeTurns, nil, false
-		p.sessMeta[sessionID] = current
-	}
-	p.mu.Unlock()
-	for _, turn := range held {
-		p.openNativeTurn(sessionID, turn.promptID, turn.atMs, turn.source)
+		p.mu.Unlock()
+		if len(held) == 0 {
+			return
+		}
+		for _, turn := range held {
+			p.openHeldNativeTurn(sessionID, turn)
+		}
 	}
 }
