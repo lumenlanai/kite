@@ -47,7 +47,6 @@ type realDeliveryRig struct {
 	unapplied      []wire.SessionUnapplied
 	unappliedAt    int64
 	toolStates     []bool
-	toolStateAt    int64
 }
 
 func (r *realDeliveryRig) screen() string { return string(stripANSI(r.raw())) }
@@ -259,7 +258,6 @@ func startRealDeliveryRigWith(t *testing.T, vendor string, log *zap.Logger, befo
 			if f.Decode(&ev) == nil && ev.ToolsAttached != nil {
 				r.mu.Lock()
 				r.toolStates = append(r.toolStates, *ev.ToolsAttached)
-				r.toolStateAt = time.Now().UnixMilli()
 				r.mu.Unlock()
 			}
 		case wire.TypeSessionUnapplied:

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -806,33 +807,20 @@ type stalledRelayDelegate struct {
 
 func (*stalledRelayDelegate) MCPServicesOffered() bool       { return true }
 func (*stalledRelayDelegate) ConversationToolsOffered() bool { return true }
-
-func (d *stalledRelayDelegate) wait(ctx context.Context) error {
+func (d *stalledRelayDelegate) RemoteList(ctx context.Context) (wire.RemoteListResponse, error) {
+	_, err := d.ActionCall(ctx, "", "", nil)
+	return wire.RemoteListResponse{}, err
+}
+func (d *stalledRelayDelegate) ActionCall(ctx context.Context, _, method string, _ json.RawMessage) (wire.ActionToolResponse, error) {
 	d.calls.Add(1)
 	select {
 	case <-d.open:
-		return nil
 	case <-ctx.Done():
-		return ctx.Err()
+		return wire.ActionToolResponse{}, ctx.Err()
 	}
-}
-
-func (d *stalledRelayDelegate) RemoteList(ctx context.Context) (wire.RemoteListResponse, error) {
-	return wire.RemoteListResponse{}, d.wait(ctx)
-}
-
-func (d *stalledRelayDelegate) ActionCall(ctx context.Context, _, method string, _ json.RawMessage) (wire.ActionToolResponse, error) {
-	if err := d.wait(ctx); err != nil {
-		return wire.ActionToolResponse{}, err
-	}
-	data := json.RawMessage(`{"role":""}`)
-	switch method {
-	case wire.MethodMCPServicesList:
-		data = json.RawMessage(`{"rev":"one","tools":[{"name":"reports__read","service":"reports","inputSchema":{"type":"object"},"readOnly":true}]}`)
-	case wire.MethodConversationToolsList:
-		data = json.RawMessage(`{"rev":"one","tools":[]}`)
-	}
-	return wire.ActionToolResponse{Status: wire.ActionToolStatusOK, Data: data}, nil
+	data := map[string]string{wire.MethodMCPServicesList: `{"rev":"one","tools":[{"name":"reports__read","service":"reports","inputSchema":{"type":"object"}}]}`,
+		wire.MethodConversationToolsList: `{"rev":"one","tools":[]}`}[method]
+	return wire.ActionToolResponse{Status: wire.ActionToolStatusOK, Data: json.RawMessage(cmp.Or(data, `{}`))}, nil
 }
 
 // F-MCP-J1：relay 不回话时，core 与 hub 的 initialize + tools/list 合计不到 1 秒，且一次 relay 请求都不发。
@@ -842,34 +830,29 @@ func TestMCPHandshakeNeverWaitsForRelay(t *testing.T) {
 	for _, hub := range []bool{false, true} {
 		d := &stalledRelayDelegate{mockDelegate: &mockDelegate{}, open: make(chan struct{})}
 		s := newMCPServer(d, nil)
-		ident, _, err := s.identities.issue(sid, false)
-		if err != nil {
-			t.Fatal(err)
-		}
+		ident, _, _ := s.identities.issue(sid, false)
 		ident.markAgentLocale("en")
 		ctx := withMCPIdentity(withMCPSessionID(t.Context(), sid), ident)
 		if hub {
 			s.plugins = assembleDaemonPlugins([]daemonext.DaemonPlugin{&stubSessionHubPlugin{}})
-			t.Cleanup(s.plugins.registerSessionHub(ctx, sid, &wire.AppMCPAccess{
-				Hub: &wire.AppMCPHub{ConnectionID: "hub", Endpoint: "https://example.invalid/mcp"},
-			}, nil, "codex"))
+			t.Cleanup(s.plugins.registerSessionHub(ctx, sid, &wire.AppMCPAccess{Hub: &wire.AppMCPHub{ConnectionID: "hub", Endpoint: "https://example.invalid/mcp"}}, nil, "codex"))
+		}
+		list := func() string {
+			reply, _ := s.handleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`))
+			return string(reply)
 		}
 		at := time.Now()
 		_, _ = s.handleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}`))
-		first, _ := s.handleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`))
-		if elapsed, calls := time.Since(at), d.calls.Load(); elapsed >= time.Second || calls != 0 {
-			t.Fatalf("hub=%v: handshake took %v with %d relay requests", hub, elapsed, calls)
-		}
-		if strings.Contains(string(first), "reports__read") {
-			t.Fatalf("hub=%v: first list carried a catalog that was never read", hub)
+		if first := list(); time.Since(at) >= time.Second || d.calls.Load() != 0 || strings.Contains(first, "reports__read") {
+			t.Fatalf("hub=%v: handshake took %v with %d relay requests", hub, time.Since(at), d.calls.Load())
 		}
 		changed := make(chan struct{}, 8)
-		stop := s.mcpServices.addEmitter(sid, func() {
+		defer s.mcpServices.addEmitter(sid, func() {
 			select {
 			case changed <- struct{}{}:
 			default:
 			}
-		})
+		})()
 		close(d.open)
 		warmRemoteCatalog(s, ctx) // 首次列出写出之后，连接补读缺的目录
 		select {
@@ -877,9 +860,7 @@ func TestMCPHandshakeNeverWaitsForRelay(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatalf("hub=%v: no list_changed after the catalog arrived", hub)
 		}
-		second, _ := s.handleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":3,"method":"tools/list"}`))
-		stop()
-		if !strings.Contains(string(second), "reports__read") {
+		if second := list(); !strings.Contains(second, "reports__read") {
 			t.Fatalf("hub=%v: list after list_changed lacks the service tool: %s", hub, second)
 		}
 	}

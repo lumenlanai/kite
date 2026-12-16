@@ -42,18 +42,15 @@ it('F-MCP-J9 云鸢工具没接上时页头出胶囊，接上后消失；英文�
     locale.value = lang
     vi.spyOn(kite, 'requestHistory').mockImplementation(() => {})
     const s = { id: 's1', machineId: 'm1', agent: 'claude', vendor: 'claude-code', workspace: '/w', kind: 'agent', tui: true, running: true, startedAt: '2026-12-10T00:00:00Z', updatedAt: '2026-12-10T00:00:00Z', task: { id: 'tk_1', role: 'main', codename: 'KD', lane: 's1' }, toolsAttached: false } as unknown as Session
-    const fleet = useFleetStore()
-    fleet.machines = [fixtureMachine()]
-    fleet.sessions = [s]
+    Object.assign(useFleetStore(), { machines: [fixtureMachine()], sessions: [s] })
     const group = useAgentWorkStore().groups.find((g) => g.taskId === 'tk_1')!
     const w = mount(CompanionHead, { props: { group, session: s, role: 'main' }, global: { stubs: { AgentQuotaChip: true, ActionGrantChip: true, ActionConcurrencyChip: true, AnchoredPopover: true } } })
     await flushPromises()
     const chip = () => w.find('[data-testid="companion-head-tools-detached"]')
     expect(chip().text()).toBe(lang === 'zh' ? '云鸢工具没有接上' : 'Kite tools are not connected')
-    if (lang === 'en') expect(w.get('[data-testid="companion-head-meta"]').text()).not.toMatch(/[一-鿿]/)
+    expect(lang === 'zh' || !/[一-鿿]/.test(w.get('[data-testid="companion-head-meta"]').text())).toBe(true)
     await w.setProps({ session: { ...s, toolsAttached: true } })
     expect(chip().exists()).toBe(false)
     w.unmount()
   }
-  locale.value = 'zh'
 })

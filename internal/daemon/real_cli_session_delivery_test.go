@@ -308,7 +308,7 @@ func runRealFirstTurnTools(t *testing.T, resume, late bool) {
 	}
 	waitRealIdle(t, r, 30*time.Second)
 	r.mu.Lock()
-	notices, states, stateAt := r.unapplied, r.toolStates, r.toolStateAt
+	notices, states := r.unapplied, r.toolStates
 	r.mu.Unlock()
 	if !late && len(notices) == 0 && len(states) <= 1 && !slices.Contains(states, false) && hub.called.Load() {
 		return
@@ -316,7 +316,7 @@ func runRealFirstTurnTools(t *testing.T, resume, late bool) {
 	if !late || len(notices) != 0 || len(states) == 0 || states[0] {
 		t.Fatalf("first turn did not reach the expected tool outcome: notices=%+v states=%v\n%s", notices, states, r.screen())
 	}
-	t.Logf("session.mcp_state toolsAttached=false at %d", stateAt)
+	t.Logf("session.mcp_state toolsAttached=%v", states)
 	_ = r.deliver("continued", "Do not use tools. Reply with C4_FOLLOW.", 20*time.Second)
 	if _, ok := r.waitPaired("continued", 20*time.Second); !ok {
 		t.Fatal("conversation did not continue after the tool notice")

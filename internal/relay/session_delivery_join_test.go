@@ -1310,36 +1310,26 @@ func TestACPSendNowRelayPath(t *testing.T) {
 func TestMemberToolConnectionNotices(t *testing.T) {
 	app := newTestApp()
 	seedOwnedMachine(app, "userA", "m1", "")
-	mustStartLegacySessionFixture(app.sessions, wire.SessionStarted{SessionID: "sMember", MachineID: "m1", Agent: "claude", Vendor: "claude-code",
-		TUI: true, StartedBy: "userA", ActionRole: wire.ActionRoleWorker})
+	mustStartLegacySessionFixture(app.sessions, wire.SessionStarted{SessionID: "sMember", MachineID: "m1", Agent: "claude", Vendor: "claude-code", TUI: true, StartedBy: "userA", ActionRole: wire.ActionRoleWorker})
 	notices := func() map[string]int {
-		t.Helper()
-		all, err := app.agentEvents.ListAgentEvents(context.Background(), "userA", 0, 200)
-		if err != nil {
-			t.Fatal(err)
-		}
+		all, _ := app.agentEvents.ListAgentEvents(context.Background(), "userA", 0, 200)
 		out := map[string]int{}
 		for _, ev := range all {
-			if ev.Kind == sessiontools.EventSessionNotice {
-				out[fmt.Sprint(eventDetail(ev)["reason"])]++
-			}
+			out[fmt.Sprint(ev.Kind, eventDetail(ev)["reason"])]++
 		}
 		return out
 	}
-	app.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionUnapplied, wire.SessionUnapplied{SessionID: "sMember",
-		UnappliedOptions: []string{"kite_tools"}, UnappliedDetails: []wire.UnappliedDetail{{Code: "kite_tools", Reason: "not_ready_first_turn"}}}))
+	app.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionUnapplied, wire.SessionUnapplied{SessionID: "sMember", UnappliedOptions: []string{"kite_tools"}, UnappliedDetails: []wire.UnappliedDetail{{Code: "kite_tools", Reason: "not_ready_first_turn"}}}))
 	session, _ := app.sessions.Get("sMember")
-	if session.ToolsAttached == nil || *session.ToolsAttached || len(session.UnappliedDetails) != 0 || len(session.UnappliedOptions) != 0 {
-		t.Fatalf("legacy tool report: toolsAttached=%v unapplied=%v/%v", session.ToolsAttached, session.UnappliedOptions, session.UnappliedDetails)
-	}
-	if got := notices(); got["tools_not_ready"] != 1 || got["tools_ready"] != 0 {
-		t.Fatalf("notices after the legacy report: %v", got)
+	notReady, ready := sessiontools.EventSessionNotice+"tools_not_ready", sessiontools.EventSessionNotice+"tools_ready"
+	if got := notices(); session.ToolsAttached == nil || *session.ToolsAttached || len(session.UnappliedDetails)+len(session.UnappliedOptions) != 0 || got[notReady] != 1 || got[ready] != 0 {
+		t.Fatalf("legacy tool report: toolsAttached=%v unapplied=%v/%v notices=%v", session.ToolsAttached, session.UnappliedOptions, session.UnappliedDetails, got)
 	}
 	attached := true
 	for range 2 {
 		app.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionMCPState, wire.SessionMCPState{SessionID: "sMember", ToolsAttached: &attached}))
 	}
-	if got := notices(); got["tools_not_ready"] != 1 || got["tools_ready"] != 1 {
+	if got := notices(); got[notReady] != 1 || got[ready] != 1 {
 		t.Fatalf("notices after the tools attached: %v", got)
 	}
 }
