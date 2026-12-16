@@ -75,7 +75,7 @@ done
 		}
 	}
 	initialGuard, _ := json.Marshal(guard.Export())
-	var seenDone int
+	var seenDone atomic.Int64
 	var heartbeats, pongs, startup []time.Duration
 	var logSamples [4][]time.Duration
 	var directoryReplies [3]atomic.Int64
@@ -178,7 +178,7 @@ done
 					startup = append(startup, time.Since(at))
 				}
 			case wire.TypeSessionDone:
-				seenDone++
+				seenDone.Add(1)
 			}
 			if frame.DeliveryID != "" && send(wire.TypeDaemonEventAck, wire.DaemonEventAck{DeliveryID: frame.DeliveryID}) != nil {
 				return
@@ -218,7 +218,6 @@ done
 	}
 	baseGoroutines := runtime.NumGoroutine()
 	phase, stopPhase := context.WithCancel(ctx)
-	defer stopPhase()
 	var workers sync.WaitGroup
 	runEvery := func(interval time.Duration, task func()) {
 		workers.Go(func() {
@@ -253,12 +252,11 @@ done
 	var memory, memoryAtMinute runtime.MemStats
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
-	var launches sync.WaitGroup
 	catalog := newMCPServer(link, logger)
 	for second := 0; second < 240; second++ {
 		if second%20 == 0 {
 			for range 20 {
-				launches.Go(func() {
+				workers.Go(func() {
 					id, err := link.sup.StartAgent(wire.SessionStart{RequestID: time.Now().Format(time.RFC3339Nano), Kind: wire.SessionKindShell, Workspace: dir})
 					if err != nil {
 						t.Error(err)
@@ -285,7 +283,9 @@ done
 	}
 	stopPhase()
 	workers.Wait()
-	launches.Wait()
+	for drainUntil := time.Now().Add(15 * time.Second); seenDone.Load() < 240 && time.Now().Before(drainUntil); {
+		time.Sleep(25 * time.Millisecond)
+	}
 	if fleet, services, tools := directoryReplies[0].Load(), directoryReplies[1].Load(), directoryReplies[2].Load(); fleet < 3 || services != 240 || tools != 240 {
 		t.Fatalf("slow directory replies: fleet=%d services=%d conversation=%d", fleet, services, tools)
 	}
@@ -304,9 +304,9 @@ done
 		t.Fatal("heartbeat or pong latency exceeded its budget")
 	}
 	logWrites := slices.Concat(logSamples[:]...)
-	if len(startup) != 240 || seenDone != 240 || len(logWrites) < 100000 || p99(startup) > 2*time.Second ||
+	if len(startup) != 240 || seenDone.Load() != 240 || len(logWrites) < 100000 || p99(startup) > 2*time.Second ||
 		p99(logWrites) > 50*time.Millisecond || slices.Max(logWrites) > 500*time.Millisecond {
-		t.Fatalf("workload or latency out of bounds: starts=%d, ends=%d, log writes=%d", len(startup), seenDone, len(logWrites))
+		t.Fatalf("workload or latency out of bounds: starts=%d, ends=%d, log writes=%d", len(startup), seenDone.Load(), len(logWrites))
 	}
 	if memory.HeapAlloc > memoryAtMinute.HeapAlloc+48<<20 || finalGoroutines > baseGoroutines+20 || info == nil || info.Size() > 256<<10 ||
 		len(finalGuard)*100 < len(initialGuard)*95 || len(finalGuard)*100 > len(initialGuard)*105 {
