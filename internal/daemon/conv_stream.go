@@ -791,7 +791,7 @@ func (s *convStream) onAck(ack wire.ConvIngestAck) {
 		s.sentAt, s.retryAt = time.Time{}, time.Now().Add(pause)
 	case "refused":
 		if s.inflight.End != nil {
-			s.endValue = nil
+			// Only the items are dropped; the End stays queued for the next batch.
 			s.mode = convStreamStreaming
 		}
 		switch ack.Code {

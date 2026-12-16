@@ -118,11 +118,15 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 	if _, pending := stream.pending[newer.Seq]; !pending {
 		t.Fatal("ack removed a newer item at the same sequence")
 	}
-	stream.mode = convStreamStreaming
-	stream.inflight = &wire.ConvIngest{Batch: first.Batch + 2, Rebuild: &wire.ConvRebuild{NewGen: 1}}
+	stream.mode = convStreamClosing
+	stream.inflight = &wire.ConvIngest{Batch: first.Batch + 2, End: &wire.ConvIngestEnd{EndedAt: 100}}
 	stream.onAck(wire.ConvIngestAck{Batch: stream.inflight.Batch, Result: "refused", Code: "batch_invalid"})
 	if stream.inflight != nil || stream.mode != convStreamStreaming {
 		t.Fatal("refusing one batch stopped the stream")
+	}
+	clear(stream.pending)
+	if !stream.flush(time.Now()) || stream.inflight == nil || stream.inflight.End == nil {
+		t.Fatal("a refused batch dropped the End instead of sending it again")
 	}
 	item := wire.ConvIngestItem{Item: wire.ConvItem{ID: "large", Seq: 1, Ver: 1,
 		Kind: wire.ConvKindUser, Text: strings.Repeat("x", 300<<10)}}
