@@ -1248,5 +1248,20 @@
     "set": "core",
     "name": "0357_machine_upgrade_wait_reasons.sql",
     "sha256": "e935541d97233afdaad8d81d08eee3f16220a6cf53a4163e85489c5a640eac8c"
+  },
+  {
+    "set": "core",
+    "name": "0358_addon_installs.sql",
+    "sha256": "abcd44b76cbd327c67019a6659182a262796412ca3afe338176c636f1b09e7b7"
+  },
+  {
+    "set": "core",
+    "name": "0359_addon_links.sql",
+    "sha256": "37c6cb7286f88cc9d2c182e76fe800ac595d1aa3fe57b2287daf332f1e9c7c5d"
+  },
+  {
+    "set": "core",
+    "name": "0360_addon_revocations.sql",
+    "sha256": "d41f140ef473bd861b6aa2aa06f4a6bd65276d996e6c9bc5e88e3306158bf307"
   }
 ]
