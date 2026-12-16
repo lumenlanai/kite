@@ -39,6 +39,12 @@ func TestHostProbeTimeoutCircuit(t *testing.T) {
 			switch f.Method {
 			case "initialize":
 				_ = out.Encode(frame{JSONRPC: "2.0", ID: f.ID, Result: json.RawMessage(`{"protocolVersion":"2025-06-18","capabilities":{}}`)})
+			case "tools/list":
+				result := `{"tools":[{"name":"first"}],"nextCursor":"page-two"}`
+				if params, _ := f.Params.(map[string]any); params["cursor"] == "page-two" {
+					result = `{"tools":[` + strings.Repeat(`{"name":"second"},`, MaxListedTools) + `{"name":"last"}]}`
+				}
+				_ = out.Encode(frame{JSONRPC: "2.0", ID: f.ID, Result: json.RawMessage(result)})
 			case "tools/call":
 				switch params, _ := f.Params.(map[string]any); params["name"] {
 				case "hang":
@@ -84,6 +90,11 @@ func TestHostProbeTimeoutCircuit(t *testing.T) {
 	t.Cleanup(func() { h.Stop(Key{InstallID: key.InstallID}) })
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	raw, err := h.Prepare(ctx, key, spec)
+	if err != nil || strings.Count(string(raw), `"name":`) != MaxListedTools ||
+		!strings.Contains(string(raw), `"name":"second"`) || strings.Contains(string(raw), "nextCursor") {
+		t.Fatalf("unexpected prepared tool list: %v, %s", err, raw)
+	}
 	req := Request{
 		Tool: "read",
 		Meta: json.RawMessage(`{"com.lumenlan.kite/credentials":{"token":"` + value + `"}}`),

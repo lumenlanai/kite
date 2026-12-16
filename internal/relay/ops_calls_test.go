@@ -506,7 +506,9 @@ func TestOpsCallConfirmRunsOnce(t *testing.T) {
 				Method string
 				Params struct {
 					Name string
-					Meta struct{ CallID string } `json:"_meta"`
+					Meta struct {
+						CallID string `json:"com.lumenlan.kite/callId"`
+					} `json:"_meta"`
 				}
 			}
 			if json.Unmarshal(body, &request) == nil && request.Method == "tools/call" && request.Params.Name == "unrated" {

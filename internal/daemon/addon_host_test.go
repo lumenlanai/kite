@@ -1,16 +1,22 @@
 package daemon
 
 import (
+	"archive/zip"
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/lumenlanai/kite/kit/addonhost"
@@ -77,6 +83,45 @@ func TestLocalAddonCredentialStaysInMemory(t *testing.T) {
 	}
 	host := l.addonHost
 	t.Cleanup(host.close)
+	if runtime.GOOS != "windows" {
+		plugin := `{"name":"fixture","version":"1.0.0"}`
+		var archive bytes.Buffer
+		zipper := zip.NewWriter(&archive)
+		files := fstest.MapFS{
+			"plugin.json": {Data: []byte(plugin)},
+			"mcp.json":    {Data: []byte(`{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"fixture":{"type":"stdio","command":"./bin/server"}}}`)},
+			"bin/server":  {Data: []byte("#!/bin/sh\ntouch \"$PLUGIN_DATA/started\"\nwhile IFS= read -r line; do\ncase \"$line\" in\n*tools/list*) echo '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"read\",\"inputSchema\":{}}]}}';;\n*notifications*) ;;\n*initialize*) echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\"}}';;\nesac\ndone\n"), Mode: 0700},
+		}
+		if err := zipper.AddFS(files); err != nil {
+			t.Fatal(err)
+		}
+		if err := zipper.Close(); err != nil {
+			t.Fatal(err)
+		}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(archive.Bytes()) }))
+		t.Cleanup(server.Close)
+		l.httpBase, l.http = server.URL, server.Client()
+		prep := wire.AddonPrepare{InstallID: "ad_prepare", PrepareID: "preview", Name: "fixture", Version: "1.0.0", Signed: true,
+			Artifact: wire.AddonArtifact{SHA256: fmt.Sprintf("%x", sha256.Sum256(archive.Bytes()))}}
+		for _, manifest := range []string{plugin + " ", plugin} {
+			prep.ManifestSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(manifest)))
+			frame, err := wire.NewFrame(wire.TypeAddonPrepare, prep)
+			if err != nil {
+				t.Fatal(err)
+			}
+			l.dispatch(frame)
+			if manifest != plugin {
+				reply := receiveResumeDaemonFrame(t, l, wire.TypeAddonFailed)
+				_, started := os.Stat(filepath.Join(host.dir, "data", prep.InstallID, "started"))
+				packages, _ := os.ReadDir(filepath.Join(host.dir, "packages"))
+				if !bytes.Contains(reply.Payload, []byte("plugin_package_mismatch")) || !os.IsNotExist(started) || len(packages) != 0 {
+					t.Fatalf("mismatched package reached the process: %s", reply.Payload)
+				}
+			} else if reply := receiveResumeDaemonFrame(t, l, wire.TypeAddonReady); !bytes.Contains(reply.Payload, []byte(`"fixture":{"tools":[{"name":"read","inputSchema":{}}]}`)) {
+				t.Fatalf("valid package did not announce its tools: %s", reply.Payload)
+			}
+		}
+	}
 	name := "fixture-plugin"
 	if runtime.GOOS == "windows" {
 		name += ".exe"

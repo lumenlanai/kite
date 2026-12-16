@@ -12,12 +12,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
+	"github.com/lumenlanai/kite/ext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
+
+type sshFixtureDelegatedPolicy struct{ managementDelegatedPolicy }
+
+func (p sshFixtureDelegatedPolicy) ToolScopeAllowed(id Identity, name string) bool {
+	return sessiontools.IsSSHServerTool(name) || p.managementDelegatedPolicy.ToolScopeAllowed(id, name)
+}
 
 func TestSSHCredentialNeverReachesModelOrLogs(t *testing.T) {
 	const password = "ssh-test-credential-redaction-461c5d8e"
@@ -174,13 +182,40 @@ func TestSSHCredentialNeverReachesModelOrLogs(t *testing.T) {
 	}
 
 	// C25 checks the relay policy and the static gate advertised to the daemon.
+	useTestWebAuthn(a, managementWebIdentity{})
+	a.delegatedPolicy = sshFixtureDelegatedPolicy{managementDelegatedPolicy: managementDelegatedPolicy{scopes: caller.Scopes}}
+	mcpRouter := gin.New()
+	a.RegisterRoutes(mcpRouter)
+	list := func(token string) []sessiontools.Tool {
+		return listedMCPTools(t, mcpRouter, func(req *http.Request) { req.Header.Set("Authorization", "Bearer "+token) })
+	}
+	const machine, session = "m-ssh-capability", "s-ssh-capability"
+	origin := seedOwnedMachine(a, "user-alice", machine, "")
+	mcpCheck.NoError(t, a.sessions.Start(wire.SessionStarted{SessionID: session, MachineID: machine, StartedBy: "user-alice", Agent: "codex", TUI: true}))
+	if a.contributedTools == nil {
+		a.contributedTools = make(map[string]installedMCPTool)
+	}
+	for _, tool := range sessiontools.SSHServerTools() {
+		a.contributedTools[tool.Name] = installedMCPTool{Tool: tool, ToolScope: ext.ToolScope{Conversation: true, AgentScope: "sessions.write"},
+			call: func(context.Context, ext.ToolCall) (ext.ToolResult, error) {
+				t.Error("a disabled SSH tool reached its handler")
+				return ext.ToolResult{}, nil
+			}}
+	}
 	a.sshServersOn = false
 	unavailable := a.helloAckUnavailableTools()
+	users, delegated := list("alice"), list("delegated-alice")
+	conversation := mcpTestCall(t, a, origin, session, wire.MethodConversationToolsList, nil)
+	mcpCheck.Equal(t, wire.ActionToolStatusOK, conversation.Status, conversation.Message)
 	for _, tool := range sessiontools.SSHServerTools() {
 		if !slices.Contains(unavailable, tool.Name) ||
 			a.agentToolPermittedWith(caller, tool.Name, true, func(string) bool { return true }) {
 			t.Errorf("SSH off did not hide %s", tool.Name)
 		}
+		for _, surface := range [][]sessiontools.Tool{users, delegated} {
+			mcpCheck.False(t, slices.ContainsFunc(surface, func(item sessiontools.Tool) bool { return item.Name == tool.Name }), tool.Name)
+		}
+		mcpCheck.NotContains(t, string(conversation.Data), tool.Name)
 	}
 	for _, name := range unavailable {
 		if !sessiontools.RelayOptionalTool(name) {

@@ -27,11 +27,13 @@ func TestRunnerRefusesThirdParty(t *testing.T) {
 		{token, "official", http.StatusBadRequest},
 	} {
 		body := []byte(`{"source":"` + tc.source + `","prepare":{"signed":true,"installId":"ad_fixture","version":"1.0.0","artifact":{"url":"https://invalid.example/plugin.zip"}}}`)
-		request := httptest.NewRequest(http.MethodPost, "/v1/run", bytes.NewReader(body))
-		request.Header.Set("Authorization", "Bearer "+tc.auth)
-		reply := httptest.NewRecorder()
-		runner.routes().ServeHTTP(reply, request)
-		mcpCheck.Equal(t, tc.status, reply.Code)
+		for _, endpoint := range []string{"/v1/prepare", "/v1/run"} {
+			request := httptest.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
+			request.Header.Set("Authorization", "Bearer "+tc.auth)
+			reply := httptest.NewRecorder()
+			runner.routes().ServeHTTP(reply, request)
+			mcpCheck.Equal(t, tc.status, reply.Code, endpoint)
+		}
 		mcpCheck.Len(t, runner.packages, 0)
 	}
 	app, router, _ := setupMCP(t)

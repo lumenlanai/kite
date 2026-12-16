@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"regexp"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -96,11 +98,24 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 	got := call(wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "mosaic_read"})
 	mcpCheck.Equal(t, wire.ActionToolStatusOK, got.Status, got.Message)
 	mcpCheck.Contains(t, string(got.Data), "fixture result")
+	for range 2 {
+		interference := newOpsCall("user-alice", "s-mcp-fixture", "", "session", json.RawMessage(`{}`))
+		interference.setTool(mcpService{ID: addonServiceID("user-alice", "different-plugin"), Scope: "user", ScopeID: "user-alice"},
+			mcpCatalogTool{Name: "other", Risk: "read"}, json.RawMessage(`{}`))
+		interference.Status, interference.AddonVersion = "succeeded", "2.0.0"
+		mcpCheck.NoError(t, insertOpsCall(t.Context(), app.opsCalls().db, interference))
+	}
 	history := call(sessiontools.ListOpsCalls, gin.H{"installId": id})
 	mcpCheck.Equal(t, wire.ActionToolStatusOK, history.Status, history.Message)
-	mcpCheck.Contains(t, string(history.Data), `"status":"succeeded"`)
+	var page wire.OpsCallsPage
+	mcpCheck.NoError(t, json.Unmarshal(history.Data, &page))
+	mcpCheck.Len(t, page.Calls, 2)
+	for _, entry := range page.Calls {
+		mcpCheck.Equal(t, serviceID, entry.ServiceID)
+	}
 	removed := call(sessiontools.UninstallPlugin, gin.H{"installId": id, "reason": "Finished checking the report"})
 	mcpCheck.Equal(t, wire.ActionToolStatusOK, removed.Status, removed.Message)
+	pending = wire.PluginInstallResult{}
 	if json.Unmarshal(removed.Data, &pending) == nil && pending.Status == "needs_confirmation" {
 		approved = web.Request(http.MethodPost, "/v1/ops/calls/"+pending.CallID+"/confirm",
 			gin.H{"previewHash": pending.Preview.PreviewHash})
@@ -108,4 +123,25 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 	}
 	readback := web.Request(http.MethodGet, "/v1/plugins/"+id, nil)
 	mcpCheck.Equal(t, http.StatusNotFound, readback.Code, readback.Body.String())
+	mcpCheck.NotContains(t, string(call(wire.MethodMCPServicesList, nil).Data), "mosaic_read")
+	external := relaytestHTTP(router, web.AgentBearer(t, "plugin lifecycle", "sessions.write", "review.request"))
+	mcpCheck.True(t, external.Tool(t, sessiontools.InstallPlugin, gin.H{"name": "mosaic", "reason": "Verify the external entry", "idempotencyKey": "walkthrough-http"}, &pending))
+	if pending.Preview == nil {
+		t.Fatal("external install did not open an approval card")
+	}
+	mcpCheck.Equal(t, "needs_confirmation", pending.Status)
+	approved = web.Request(http.MethodPost, "/v1/ops/calls/"+pending.CallID+"/confirm", gin.H{"previewHash": pending.Preview.PreviewHash})
+	mcpCheck.Equal(t, http.StatusOK, approved.Code, approved.Body.String())
+
+	names := regexp.MustCompile(`\bkite_[a-z][a-z0-9_]*\b`)
+	tools := app.userSessionTools()
+	for _, section := range sessiontools.KiteSkill().Sections {
+		if section.ID != "plugins" {
+			continue
+		}
+		for _, name := range names.FindAllString(section.Body, -1) {
+			mcpCheck.True(t, slices.ContainsFunc(tools, func(tool sessiontools.Tool) bool { return tool.Name == name }) ||
+				app.mcpManagementAllowed(Identity{Actor: "user-alice"}, nil, name), name)
+		}
+	}
 }
