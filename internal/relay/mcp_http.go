@@ -19,6 +19,7 @@ import (
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/ext/daemonext"
+	"github.com/lumenlanai/kite/internal/relay/addon"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -528,15 +529,6 @@ func validMCPServiceName(name string) bool {
 	}
 }
 
-func mcpSecretKey(key string) bool {
-	switch strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(key)) {
-	case "token", "accesstoken", "refreshtoken", "clientsecret", "oauthclientsecret", "apikey", "key", "secret", "password", "authorization":
-		return true
-	default:
-		return false
-	}
-}
-
 func validateMCPService(in MCPServiceInput) error {
 	if in.EgressMachineID != nil && (in.Scope != "user" || len(*in.EgressMachineID) > 64) {
 		return mcpFailure("mcp_input_invalid", "egressMachineId")
@@ -563,7 +555,7 @@ func validateMCPService(in MCPServiceInput) error {
 		}
 	}
 	for key := range u.Query() {
-		if mcpSecretKey(key) {
+		if addon.SecretKeyName(key) {
 			return mcpFailure("mcp_input_invalid", "endpoint")
 		}
 	}

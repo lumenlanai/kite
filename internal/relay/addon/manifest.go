@@ -167,6 +167,7 @@ func (m *Manifest) OpsEntry(source wire.PluginSource, runKind string) ext.OpsCat
 		Blurb: wire.LocalText{ZH: m.Description, EN: m.Description}, Hosts: slices.Clone(m.Hosts),
 		Standard: make(map[string]string),
 		Auth:     ext.OpsCatalogAuth{Kind: "none"},
+		Provides: []string{},
 	}
 	if runKind == "remote" {
 		entry.Source = "official"
@@ -221,5 +222,10 @@ func (m *Manifest) OpsEntry(source wire.PluginSource, runKind string) ext.OpsCat
 			}
 		}
 	}
+	// Every catalog entry offers the activity section: it reads the ops call
+	// log, not a plugin tool. Order follows the catalog's.
+	order := map[string]int{"billing": 0, "resources": 1, "health": 2}
+	slices.SortStableFunc(entry.Provides, func(a, b string) int { return order[a] - order[b] })
+	entry.Provides = append(entry.Provides, "activity")
 	return entry
 }

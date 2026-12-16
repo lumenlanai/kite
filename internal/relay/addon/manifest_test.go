@@ -1,6 +1,7 @@
 package addon_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -12,6 +13,7 @@ import (
 func TestManifestContract(t *testing.T) {
 	for _, tc := range []struct {
 		name, protocol, prefix, extra, risk string
+		ext, mcp                            string
 		err                                 error
 		field                               string
 	}{
@@ -23,6 +25,10 @@ func TestManifestContract(t *testing.T) {
 		{name: "registered name", prefix: "vellum", err: addon.ErrPrefixTaken},
 		{name: "missing cost preview", extra: `,"risk":"cost"`, field: "tools.read.previewTool"},
 		{name: "call deadline", extra: `,"timeoutSec":46`, field: "tools.read.timeoutSec"},
+		{name: "case variant key", ext: `,"TOOLPREFIX":"other"`, field: "plugin.json"},
+		{name: "top-level wildcard host", ext: `,"hosts":["*.com"]`, field: "hosts"},
+		{name: "wildcard remote host", mcp: `{"mcpServers":{"mosaic":{"type":"streamable-http","url":"https://*/mcp"}}}`, field: "mcpServers.mosaic.url"},
+		{name: "secret fixed header", mcp: `{"mcpServers":{"mosaic":{"type":"streamable-http","url":"https://api.example.com/mcp","headers":{"X-Access-Key":"k"}}}}`, field: "mcpServers.mosaic.headers"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prefix, protocol := tc.prefix, tc.protocol
@@ -36,10 +42,13 @@ func TestManifestContract(t *testing.T) {
 				"name":"mosaic","version":"1.0.0",
 				"extensions":{"com.lumenlan.kite":{
 					"protocol":%q,"toolPrefix":%q,"displayName":{"en":"Mosaic"},"category":"other",
-					"tools":{"read":{"label":{"en":"Read"}%s}}
+					"tools":{"read":{"label":{"en":"Read"}%s}}%s
 				}}
-			}`, protocol, prefix, tc.extra)
-			mcp := `{"mcpServers":{"mosaic":{"type":"stdio","command":"${PLUGIN_ROOT}/bin/server"}}}`
+			}`, protocol, prefix, tc.extra, tc.ext)
+			mcp := tc.mcp
+			if mcp == "" {
+				mcp = `{"mcpServers":{"mosaic":{"type":"stdio","command":"${PLUGIN_ROOT}/bin/server"}}}`
+			}
 			manifest, err := addon.Parse([]byte(plugin), []byte(mcp))
 			if err == nil {
 				err = addon.CheckPrefix(manifest, func(s string) bool { return s == "vellum_read" },
@@ -59,6 +68,12 @@ func TestManifestContract(t *testing.T) {
 				tool := manifest.Tools["read"]
 				if tool.Risk != tc.risk || tool.TimeoutSec != addon.DefaultTimeoutSec {
 					t.Fatalf("unexpected tool defaults: risk=%q timeoutSec=%d", tool.Risk, tool.TimeoutSec)
+				}
+				// Without health, billing or resources tools the ops page still
+				// gets a list it can read, never null.
+				provides, err := json.Marshal(manifest.OpsEntry("official", "machine").Provides)
+				if err != nil || string(provides) != `["activity"]` {
+					t.Fatalf("ops entry provides = %s, %v", provides, err)
 				}
 			}
 		})

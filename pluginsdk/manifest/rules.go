@@ -165,6 +165,9 @@ func uniqueJSONKeys(decoder *json.Decoder) bool {
 		for decoder.More() {
 			key, err := decoder.Token()
 			name, ok := key.(string)
+			// encoding/json matches struct fields case-insensitively, so keys
+			// differing only in case would let readers disagree on the value.
+			name = strings.ToLower(name)
 			if err != nil || !ok || seen[name] {
 				return false
 			}
@@ -261,12 +264,18 @@ func validHost(host string) bool {
 	if len(host) > 253 || strings.Count(host, "*") > 1 {
 		return false
 	}
-	for label := range strings.SplitSeq(host, ".") {
+	labels := strings.Split(host, ".")
+	for i, label := range labels {
 		if !hostPattern.MatchString(label) {
 			return false
 		}
+		// A wildcard needs at least two fixed labels after it, so it cannot
+		// stand for every name under a top-level domain such as *.com.
+		if strings.Contains(label, "*") && len(labels)-i-1 < 2 {
+			return false
+		}
 	}
-	return host != "*"
+	return true
 }
 
 func (m *Manifest) validateServers() error {
@@ -297,7 +306,11 @@ func (m *Manifest) validateServers() error {
 			if err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" || u.Fragment != "" || s.Command != "" {
 				return &InputError{Field: field + ".url"}
 			}
-			hosts[strings.ToLower(u.Hostname())] = struct{}{}
+			host := strings.ToLower(u.Hostname())
+			if !validHost(host) {
+				return &InputError{Field: field + ".url"}
+			}
+			hosts[host] = struct{}{}
 			headers := make(map[string]string, len(s.Headers))
 			for key, value := range s.Headers {
 				canonical := textproto.CanonicalMIMEHeaderKey(key)
@@ -420,14 +433,31 @@ func (m *Manifest) validateCredentials() error {
 	return nil
 }
 
+// SecretKeyName reports whether a field, query or header name, ignoring case,
+// "_" and "-", is one that carries a secret value. Relay uses the same list
+// for service endpoints and change payloads.
+func SecretKeyName(name string) bool {
+	switch strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(name)) {
+	case "token", "accesstoken", "refreshtoken", "clientsecret", "oauthclientsecret", "apikey", "key", "secret", "password", "authorization":
+		return true
+	default:
+		return false
+	}
+}
+
+// secretHeader also rejects header names with any secret word as one part,
+// such as X-Access-Key or X-Auth-Token.
 func secretHeader(name string) bool {
+	if SecretKeyName(name) {
+		return true
+	}
 	lower := strings.ToLower(strings.ReplaceAll(name, "_", "-"))
 	if strings.Contains(lower, "api-key") || strings.Contains(lower, "apikey") {
 		return true
 	}
 	for part := range strings.SplitSeq(lower, "-") {
 		switch part {
-		case "authorization", "cookie", "token", "secret", "password", "credential":
+		case "authorization", "cookie", "token", "secret", "password", "credential", "key":
 			return true
 		}
 	}
