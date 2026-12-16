@@ -87,6 +87,9 @@ type Request struct {
 	Arguments json.RawMessage
 	Meta      json.RawMessage
 	Timeout   time.Duration
+	// Secrets are the secret credential values carried in Meta. Only these are
+	// masked in stderr; the caller owns and clears them.
+	Secrets [][]byte
 }
 
 type CallError struct {
@@ -98,6 +101,21 @@ type CallError struct {
 }
 
 func (e *CallError) Error() string { return e.Code }
+
+// PrepareFailure maps a preparation error to the code reported to the relay.
+// Package, storage and queue codes pass through; every other failure, typed or
+// not, is plugin_start_failed and keeps any retry hint.
+func PrepareFailure(err error) (code string, retryAfterSec int) {
+	var failure *CallError
+	if !errors.As(err, &failure) {
+		return "plugin_start_failed", 0
+	}
+	switch failure.Code {
+	case "plugin_package_mismatch", "package_missing", "host_storage_failed", "host_busy":
+		return failure.Code, failure.RetryAfterSec
+	}
+	return "plugin_start_failed", failure.RetryAfterSec
+}
 
 type Host struct {
 	options  Options
@@ -211,9 +229,7 @@ func (h *Host) Call(ctx context.Context, key Key, spec Spec, req Request) (json.
 		return nil, err
 	}
 	defer release()
-	if err := p.stderr.protect(req.Meta, h.newPool); err != nil {
-		return nil, &CallError{Code: "mcp_input_invalid"}
-	}
+	p.stderr.protect(req.Secrets, h.newPool)
 	result, dispatched, err := p.exchange(ctx, h.options.Clock, req.Timeout, "tools/call", params)
 	if err != nil {
 		var rejection *rpcError
@@ -860,59 +876,50 @@ func (d *diagnostics) Write(data []byte) (int, error) {
 // masking its credentials.
 const maxCredentialPool = 64 << 10
 
-func (d *diagnostics) protect(meta json.RawMessage, newPool func(int) (*secretmem.Pool, error)) error {
-	// Keep credential values as raw JSON so no immutable string copy is made;
-	// every byte slice holding a value is cleared before returning.
-	var fields struct {
-		Credentials map[string]json.RawMessage `json:"com.lumenlan.kite/credentials"`
-	}
-	values := make([][]byte, 0, 4)
-	defer func() {
-		for _, raw := range fields.Credentials {
-			clear(raw)
-		}
-		for _, value := range values {
-			clear(value)
-		}
-	}()
-	if len(meta) > 0 && json.Unmarshal(meta, &fields) != nil {
-		return errors.New("invalid plugin metadata")
-	}
-	for _, raw := range fields.Credentials {
-		value, ok := jsonString(raw)
-		if !ok {
-			return errors.New("invalid plugin metadata")
-		}
-		if len(value) > 0 {
+// protect registers secret values with the stderr guard. Values shorter than
+// secretguard.MinVariantLen cannot be masked reliably, so any such value hides
+// stderr for this process instead.
+func (d *diagnostics) protect(secrets [][]byte, newPool func(int) (*secretmem.Pool, error)) {
+	values := make([][]byte, 0, len(secrets))
+	short := false
+	for _, value := range secrets {
+		switch {
+		case len(value) >= secretguard.MinVariantLen:
 			values = append(values, value)
+		case len(value) > 0:
+			short = true
 		}
-	}
-	if len(values) == 0 {
-		return nil
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.finished || d.suppressed {
-		return nil
+		return
+	}
+	if short {
+		d.suppressLocked()
+		return
+	}
+	if len(values) == 0 {
+		return
 	}
 	if d.guard == nil {
 		pool, err := newPool(credentialPoolSize(values))
 		if err != nil {
 			d.suppressLocked()
-			return nil
+			return
 		}
 		d.pool = pool
 		key := make([]byte, 32)
 		if _, err := rand.Read(key); err != nil {
 			clear(key)
 			d.suppressLocked()
-			return nil
+			return
 		}
 		d.guard, err = secretguard.New(secretguard.Options{Pool: pool, Key: key})
 		clear(key)
 		if err != nil {
 			d.suppressLocked()
-			return nil
+			return
 		}
 		d.registered = make(map[[sha256.Size]byte]struct{})
 	}
@@ -924,11 +931,10 @@ func (d *diagnostics) protect(meta json.RawMessage, newPool func(int) (*secretme
 		if _, err := d.guard.Add("addon", strconv.Itoa(len(d.registered)), value); err != nil {
 			// The pool cannot hold this value: hide all stderr instead.
 			d.suppressLocked()
-			return nil
+			return
 		}
 		d.registered[sum] = struct{}{}
 	}
-	return nil
 }
 
 // credentialPoolSize sizes the guard's locked pool from the first credentials
@@ -941,9 +947,9 @@ func credentialPoolSize(values [][]byte) int {
 	return min(2*size, maxCredentialPool)
 }
 
-// jsonString decodes a JSON string literal into a new byte slice; null is an
-// empty value. The input was already validated by encoding/json.
-func jsonString(raw []byte) ([]byte, bool) {
+// JSONString decodes a JSON string literal into a new byte slice without an
+// intermediate string, so the caller can clear it; null is an empty value.
+func JSONString(raw []byte) ([]byte, bool) {
 	if string(raw) == "null" {
 		return nil, true
 	}

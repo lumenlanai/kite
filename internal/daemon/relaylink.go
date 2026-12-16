@@ -1860,6 +1860,12 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 		l.groupsCap.Store(wire.HasCap(ack.Caps, wire.CapGroupsV1))
 		l.botsCap.Store(wire.HasCap(ack.Caps, wire.CapBotsV1))
 		l.plugins.onHelloAck(ack)
+		if wire.HasCap(ack.Caps, wire.CapAddonHost) {
+			l.mu.Lock()
+			gen := l.connectionGen
+			l.mu.Unlock()
+			go l.sendAddonInventory(gen)
+		}
 		l.sup.shellsEnabled.Store(wire.HasCap(ack.Caps, wire.CapSessionShellsV1))
 		go l.sup.resendShells()
 		go l.sup.resendConvSubtasks()

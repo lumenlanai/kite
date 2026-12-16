@@ -16,6 +16,9 @@ import (
 	"strings"
 )
 
+// storageFailed reports a local disk failure while laying out a package.
+var storageFailed = &CallError{Code: "host_storage_failed"}
+
 // PackageLimit bounds both the compressed and expanded package data handled by the host.
 const PackageLimit = 20 << 20
 
@@ -31,11 +34,11 @@ func Unpack(ctx context.Context, archive []byte, digest, directory string) (stri
 		return "", &CallError{Code: "plugin_package_mismatch"}
 	}
 	if err := os.MkdirAll(directory, 0700); err != nil {
-		return "", err
+		return "", storageFailed
 	}
 	root, err := os.MkdirTemp(directory, "package-")
 	if err != nil {
-		return "", err
+		return "", storageFailed
 	}
 	complete := false
 	defer func() {
@@ -59,7 +62,7 @@ func Unpack(ctx context.Context, archive []byte, digest, directory string) (stri
 		target := filepath.Join(root, native)
 		if file.FileInfo().IsDir() {
 			if err := os.MkdirAll(target, 0700); err != nil {
-				return "", err
+				return "", storageFailed
 			}
 			continue
 		}
@@ -67,11 +70,15 @@ func Unpack(ctx context.Context, archive []byte, digest, directory string) (stri
 			return "", &CallError{Code: "plugin_package_mismatch"}
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
-			return "", err
+			return "", storageFailed
 		}
 		n, err := extractRegular(file, target, remaining)
 		if err != nil {
-			return "", err
+			var failure *CallError
+			if errors.As(err, &failure) {
+				return "", err
+			}
+			return "", storageFailed
 		}
 		remaining -= n
 	}

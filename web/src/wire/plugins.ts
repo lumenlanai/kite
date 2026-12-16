@@ -82,6 +82,8 @@ export interface PluginView {
   lastUse?: PluginLastUse
   custom?: PluginCustom
   editable: boolean
+  retryable?: boolean
+  autoRetryAt?: string
 }
 
 export interface PluginLastUse {
@@ -205,6 +207,7 @@ export interface AddonInvoke {
   meta: Record<string, unknown>
   sealedCredentials?: AddonSealedCredentials
   timeoutMs: number
+  budgetMs: number
 }
 
 export type AddonResult = { reqId: string } & (
@@ -216,6 +219,16 @@ export interface AddonStop {
   installId: string
   version?: string
   remove: boolean
+}
+
+export interface AddonHeld {
+  installId: string
+  version: string
+}
+
+export interface AddonInventory {
+  held: AddonHeld[]
+  data: string[]
 }
 
 export interface PluginMCPServicesFields {
@@ -230,6 +243,7 @@ export interface PluginMCPServiceToolFields {
 export interface PluginMCPErrorFields {
   use?: string
   retryable?: boolean
+  availableVersion?: string
 }
 
 export interface PluginOpsCatalogFields {

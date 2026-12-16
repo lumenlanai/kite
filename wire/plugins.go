@@ -85,6 +85,8 @@ type PluginView struct {
 	LastUse          *PluginLastUse    `json:"lastUse,omitempty"`
 	Custom           *PluginCustom     `json:"custom,omitempty"`
 	Editable         bool              `json:"editable"`
+	Retryable        bool              `json:"retryable,omitempty"`   // failed / broken with a recoverable code
+	AutoRetryAt      string            `json:"autoRetryAt,omitempty"` // RFC 3339; next automatic retry, omitted while waiting for the computer
 }
 
 type PluginLastUse struct {
@@ -169,6 +171,8 @@ const (
 	TypeAddonInvoke  Type = "addon.invoke"
 	TypeAddonResult  Type = "addon.result"
 	TypeAddonStop    Type = "addon.stop"
+
+	TypeAddonInventory Type = "addon.inventory"
 )
 
 type AddonHostHello struct {
@@ -222,6 +226,9 @@ type AddonInvoke struct {
 	Meta              json.RawMessage         `json:"meta"`
 	SealedCredentials *AddonSealedCredentials `json:"sealedCredentials,omitempty"`
 	TimeoutMs         int                     `json:"timeoutMs"`
+	// BudgetMs is how long after receipt the host may still start the call
+	// and answer before the relay settles it (1..60000, relative).
+	BudgetMs int `json:"budgetMs"`
 }
 
 type AddonResult struct {
@@ -235,4 +242,18 @@ type AddonStop struct {
 	InstallID string `json:"installId"`
 	Version   string `json:"version,omitempty"`
 	Remove    bool   `json:"remove"`
+}
+
+// AddonHeld is one package a host has prepared in memory.
+type AddonHeld struct {
+	InstallID string `json:"installId"`
+	Version   string `json:"version"`
+}
+
+// AddonInventory is what a host reports after it (re)connects: prepared
+// packages and the install ids that own a data directory. Each list is capped
+// at 1024 entries.
+type AddonInventory struct {
+	Held []AddonHeld `json:"held"`
+	Data []string    `json:"data"`
 }
