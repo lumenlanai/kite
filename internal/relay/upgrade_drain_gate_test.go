@@ -150,10 +150,22 @@ func TestDaemonBelowMinVersionAdmission(t *testing.T) {
 				a.checkDaemonReleases(t.Context())
 				assertUpgrade(frames, target)
 			case "upgrade and backoff":
+				_, live := dial(minimum, wire.CapAutoUpdate)
+				live.wait(t, func(f wire.Frame) bool { return f.Type == wire.TypeHelloAck }, time.Second)
 				conn, frames := dial(below, wire.CapAutoUpdate)
+				waitFor(t, func() bool {
+					live.mu.Lock()
+					defer live.mu.Unlock()
+					return live.err != nil
+				}, "restricted admission left the normal connection open")
+				if a.hub.DaemonOnline(machine) {
+					t.Fatal("restricted admission left the normal connection in the hub")
+				}
 				assertSilent(frames)
 				heartbeat(conn)
 				assertUpgrade(frames, target)
+				writeDaemonFrame(t, conn, mustFrame(t, wire.TypeDaemonUpgradeStatus, wire.DaemonUpgradeStatus{TargetVersion: target, Event: "download-retry-wait"}))
+				assertSilent(frames)
 				writeDaemonFrame(t, conn, mustFrame(t, wire.TypeDaemonUpgradeStatus, wire.DaemonUpgradeStatus{TargetVersion: target, Event: "failed"}))
 				assertClosed(frames)
 				_, frames = dial(below, wire.CapAutoUpdate)

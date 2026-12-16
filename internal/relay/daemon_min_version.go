@@ -114,6 +114,20 @@ func (a *App) replaceRestrictedDaemon(id string, conn *wsConn, restricted bool) 
 	return current, prev.conn
 }
 
+// retireLiveDaemonLocked removes the machine's normal hub connection, if any,
+// before a restricted connection takes over. Caller holds identityMu; the
+// returned connection is closed by the caller after unlocking, and its read
+// loop's cleanupDaemonDisconnect finishes the offline bookkeeping.
+func (a *App) retireLiveDaemonLocked(machineID string) *wsConn {
+	prev, ok := a.hub.DaemonConn(machineID)
+	if !ok || prev == nil {
+		return nil
+	}
+	a.hub.removeDaemon(machineID, prev)
+	a.registry.Disconnect(machineID)
+	return prev
+}
+
 func (a *App) wakeRestrictedDaemons() {
 	s := &a.restrictedDaemons
 	s.mu.Lock()
@@ -267,7 +281,7 @@ func (a *App) serveRestrictedDaemon(id string, current restrictedDaemon, hello w
 				continue
 			}
 			mapped, _ := upgradeStatusFromEvent(status)
-			if mapped == "failed" || status.Event == "failed" || status.Event == "rolled-back" || status.Event == "download-retry-wait" {
+			if mapped == "failed" || status.Event == "failed" || status.Event == "rolled-back" {
 				failure := belowMinAdmission{restricted: true, closeNow: true, cause: "update_failed", target: sentTarget}
 				if a.noteBelowMin(id, current.gen, hello, failure, true) {
 					closeBelowMin()
@@ -276,4 +290,22 @@ func (a *App) serveRestrictedDaemon(id string, current restrictedDaemon, hello w
 			}
 		}
 	}
+}
+
+// onMachineRemoved forgets a removed machine, including its restricted connection.
+func (a *App) onMachineRemoved(machineID string) {
+	a.forgetMachinePurposes(machineID)
+	if _, prior := a.replaceRestrictedDaemon(machineID, nil, false); prior != nil {
+		prior.close()
+	}
+}
+
+// daemonReleaseVersions lists the manifests the release check verifies; a
+// minimum version also needs the latest release (and its intermediate version).
+func daemonReleaseVersions(cfg *Config) []string {
+	versions := []string{cfg.DaemonVersion, cfg.DaemonManualVersion}
+	if cfg.DaemonMinVersion != "" {
+		versions = append(versions, latestDaemonRelease)
+	}
+	return versions
 }

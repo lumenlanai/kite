@@ -14,7 +14,6 @@ import (
 
 	"github.com/lumenlanai/kite/internal/updatepolicy"
 	"github.com/lumenlanai/kite/kit/jsonx"
-	"github.com/lumenlanai/kite/lib/release"
 	"github.com/lumenlanai/kite/notify"
 	"github.com/lumenlanai/kite/wire"
 )

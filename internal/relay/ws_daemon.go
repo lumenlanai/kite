@@ -299,9 +299,15 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	decision := a.belowMinDecision(machineID, hello)
 	restricted, priorRestricted := a.replaceRestrictedDaemon(machineID, conn, decision.restricted)
 	if decision.restricted {
+		// I6: a restricted connection replaces this machine's normal connection
+		// exactly like a normal admission would, so nothing is routed to it any more.
+		priorLive := a.retireLiveDaemonLocked(machineID)
 		a.identityMu.Unlock()
 		if priorRestricted != nil {
 			priorRestricted.close()
+		}
+		if priorLive != nil {
+			priorLive.close()
 		}
 		a.serveRestrictedDaemon(machineID, restricted, hello, decision)
 		return
@@ -312,9 +318,6 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	a.registry.SetLegacyData(machineID, hello.LegacyData)
 	a.registry.SetFileTreeWatch(machineID, wire.HasCap(hello.Caps, wire.CapFileTreeWatch))
 	a.registry.ClearBelowMin(machineID)
-	if decision.cause == "version_incomparable" {
-		a.registry.SetBelowMin(machineID, &wire.UpdateWaitReason{Code: decision.cause, Version: hello.Version, MinVersion: a.cfg.DaemonMinVersion})
-	}
 	a.identityMu.Unlock()
 	if priorRestricted != nil {
 		priorRestricted.close()
