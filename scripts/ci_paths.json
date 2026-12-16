@@ -108,8 +108,11 @@
         "soak"
       ],
       "paths": [
+        "^go\\.(mod|sum)$",
         "^kit/secretguard/",
         "^internal/daemon/",
+        "^internal/selfupdate/",
+        "^internal/updatedownload/",
         "^internal/relay/(ws_daemon|conn|hub|conv_ingress|app)\\.go$",
         "^wire/",
         "^scripts/ci_reuse\\.py$"
