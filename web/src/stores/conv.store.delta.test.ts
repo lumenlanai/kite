@@ -251,6 +251,14 @@ describe('对话增量加载与浏览器缓存', () => {
     a.conv.onEvent({ sessionId: 's1', op: 'stored' })
     await vi.advanceTimersByTimeAsync(1200)
     expect(a.requests[6]!.window).toEqual({ limit: 60 })
+    // 补页只在从已入库位置连续读到时前进：前面还有未读条目的一页（倒序的最新一页）不推进。
+    a.conv.onSnapshot(full({ requestId: a.requests[6]!.requestId, epoch: 'st', stored: true, storedThrough: 2, items: [item(1), item(2)] }))
+    await vi.advanceTimersByTimeAsync(1200)
+    a.conv.onSnapshot(full({ requestId: a.requests.at(-1)!.requestId, epoch: 'e11', tail: true, through: 9, lastSeq: 9 }))
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(a.requests.at(-1)!.window).toMatchObject({ afterSeq: 2 })
+    a.conv.onSnapshot(full({ requestId: a.requests.at(-1)!.requestId, stored: true, storedThrough: 9, olderSeq: 7, items: [item(7), item(8), item(9)] }))
+    expect(a.conv.entries['s1']!.storedThrough).toBe(2)
   })
 
   // 判据 C5：有引用按大内容读取路由分页取全文，没有引用照旧走 conv.edit。
