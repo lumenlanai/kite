@@ -27,7 +27,7 @@ func TestConvV1RecordConvertsToStream(t *testing.T) {
 	const owner = "u-v1-convert"
 	const text = "first message from the v1 fixture"
 	now := time.Now().UTC()
-	seed := func(id, sid, state string, sessionRow bool) {
+	seed := func(id, sid, state string, sessionRow bool, seqs ...int64) {
 		t.Helper()
 		if sessionRow {
 			if _, err := pg.db.ExecContext(ctx, `INSERT INTO sessions (id,machine_id,workspace,running,phase,started_at,ended_at,updated_at)
@@ -42,6 +42,10 @@ func TestConvV1RecordConvertsToStream(t *testing.T) {
 		}
 		items := []wire.ConvItem{{Kind: wire.ConvKindUser, Text: text}, {ID: "response", Seq: 2, Kind: wire.ConvKindText, Text: "received"},
 			{ID: "last", Seq: 3, Ver: 1, Kind: wire.ConvKindText, Text: "last"}}
+		if len(seqs) == 3 {
+			items = []wire.ConvItem{{ID: "a", Seq: seqs[0], Kind: wire.ConvKindUser, Text: text},
+				{ID: "b", Seq: seqs[1], Kind: wire.ConvKindText, Text: "received"}, {ID: "c", Seq: seqs[2], Kind: wire.ConvKindText, Text: "last"}}
+		}
 		rec := wire.ConvRecord{Schema: wire.ConvRecordSchema, Version: 1, SessionID: sid, MachineID: row.MachineID, Vendor: row.Vendor,
 			StartedAt: now.Add(-time.Minute).UnixMilli(), EndedAt: now.UnixMilli(), Complete: true, Outcome: wire.ConvRecordOutcome{Code: "ok"},
 			Source: wire.ConvRecordSourceNative, Items: items, LastSeq: 3, Counts: wire.ConvRecordCounts{Messages: 3}}
@@ -95,10 +99,23 @@ func TestConvV1RecordConvertsToStream(t *testing.T) {
 	}
 	seed("arch-first", "s-v1-first", "ready", true)
 	seed("arch-superseded", "s-v1-superseded", "superseded", false)
-	progress(1, 0)
+	seed("arch-gaps", "s-v1-gaps", "ready", true, 1, 2, 5)
+	seed("arch-repeated-seq", "s-v1-repeated-seq", "ready", true, 2, 2, 3)
+	progress(3, 0)
 	run()
 	progress(0, 0)
 	assertRecord("s-v1-first", 2)
+	for sid, want := range map[string][]int64{"s-v1-gaps": {1, 2, 5}, "s-v1-repeated-seq": {1, 2, 3}} {
+		assertRecord(sid, 2)
+		snap, _ := a.recordSnapshotForTool(ctx, owner, wire.ConvSnapshotRequest{SessionID: sid})
+		var seqs []int64
+		for _, item := range snap.Items {
+			seqs = append(seqs, item.Seq)
+		}
+		if !slices.Equal(seqs, want) || snap.LastSeq != want[2] || snap.Items[2].Text != "last" {
+			t.Fatalf("%s converted seqs %v lastSeq %d, want %v", sid, seqs, snap.LastSeq, want)
+		}
+	}
 	seed("arch-no-session", "s-v1-no-session", "ready", false)
 	seed("arch-interrupted", "s-v1-interrupted", "ready", false)
 	longID := strings.Repeat("x", 188)

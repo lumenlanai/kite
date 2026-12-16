@@ -100,7 +100,12 @@ func startDeliveryReason(code string) string {
 
 func (a *App) closeStartingOffline(snapshot Session) (bool, error) {
 	unlockMachine := a.lockMachineLifecycle(snapshot.MachineID)
-	defer unlockMachine()
+	machineLocked := true
+	defer func() {
+		if machineLocked {
+			unlockMachine()
+		}
+	}()
 	unlock := a.lockSessionLifecycle(snapshot.ID)
 	defer unlock()
 	s, found := a.sessions.Get(snapshot.ID)
@@ -124,6 +129,10 @@ func (a *App) closeStartingOffline(snapshot Session) (bool, error) {
 		a.phaseStarts.CompareAndDelete(phaseStartKey(s.MachineID, s.StartRequestID), phaseStartPending{sessionID: s.ID, runID: s.RunID})
 	}
 	a.failStartingDeliveries(s.ID, "session_ended")
+	// Finalization may wait on storage; keep only the session lock so a
+	// reconnecting daemon's admission is not held behind it.
+	machineLocked = false
+	unlockMachine()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := a.finalizeAndConvergeEndedSessionLocked(ctx, s.ID, wire.SessionEndCloseForced, "", notifySessionOwner); err != nil {
@@ -151,13 +160,25 @@ func (a *App) sendStartClose(conn *wsConn, sid, runID string) bool {
 func (a *App) deliverPendingStartKills(machineID string, conn *wsConn, hello wire.Hello) {
 	unlock := a.lockMachineLifecycle(machineID)
 	defer unlock()
+	reported := make(map[string]string, len(hello.StartingRuns)+len(hello.RunningRuns))
 	for _, run := range slices.Concat(hello.StartingRuns, hello.RunningRuns) {
+		reported[run.SessionID] = run.RunID
 		if want, ok := a.pendingStartKills.Load(run.SessionID); ok && want == run.RunID && a.hub.isCurrentDaemon(machineID, conn) {
 			if s, found := a.sessions.Get(run.SessionID); found && s.MachineID == machineID && a.sendStartClose(conn, run.SessionID, run.RunID) {
 				a.pendingStartKills.CompareAndDelete(run.SessionID, want)
 			}
 		}
 	}
+	// The daemon no longer has these runs (for example it restarted), so there
+	// is nothing left to close.
+	a.pendingStartKills.Range(func(key, want any) bool {
+		sid, _ := key.(string)
+		s, found := a.sessions.Get(sid)
+		if !found || s.MachineID == machineID && reported[sid] != want {
+			a.pendingStartKills.CompareAndDelete(key, want)
+		}
+		return true
+	})
 }
 
 // Registration with AwaitReady is only a routing reservation. Only the daemon's
@@ -169,4 +190,25 @@ func (a *App) noteSessionStartSuccess(machineID, sid, request string) {
 		}
 		a.log.Info("relay: 同一 requestId 先报失败、后到成功，按成功收口", zap.String("machine", machineID), zap.String("session", sid), zap.String("request", request))
 	}
+}
+
+// closeStartingOfflineFor answers a close of a session that is still starting
+// while its daemon is offline. handled is false when the close should take the
+// normal route to the daemon.
+func (a *App) closeStartingOfflineFor(actor string, origin *wsConn, cmd wire.SessionKill, machineID string) (code string, handled bool) {
+	cur, found := a.sessions.Get(cmd.SessionID)
+	if !found || cur.Phase != wire.PhasePreparing || a.hub.DaemonOnline(machineID) {
+		return "", false
+	}
+	closed, err := a.closeStartingOffline(cur)
+	if err == nil && !closed {
+		return "", false
+	}
+	reply := wire.SessionKillResult{RequestID: cmd.RequestID, SessionID: cmd.SessionID, Status: wire.SessionKillAccepted}
+	if err != nil {
+		a.log.Warn("could not close offline startup", zap.String("session", cmd.SessionID), zap.Error(err))
+		reply.Status, reply.Code = wire.SessionKillFailed, "close_unconfirmed"
+	}
+	a.emitKillResult(origin, actor, reply)
+	return reply.Code, true
 }

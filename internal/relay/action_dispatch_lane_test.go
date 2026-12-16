@@ -606,6 +606,9 @@ func TestDispatchLaneCodexInitialDelivery(t *testing.T) {
 		defer pg.Close()
 		b := newTestApp()
 		b.deliveries = newSessionDeliveryStore(pg.db)
+		base := time.Now().UTC()
+		var elapsed atomic.Int64
+		b.deliveries.now = func() time.Time { return base.Add(time.Duration(elapsed.Load())) }
 		b.archiveStore = &conversationFileStore{&localArchiveStore{base: t.TempDir()}}
 		bdc := seedOwnedMachine(b, "userA", "m1", "")
 		bdc.initialDeliveryCap = true
@@ -654,6 +657,17 @@ func TestDispatchLaneCodexInitialDelivery(t *testing.T) {
 		if start.InitialPrompt != "" || start.InitialDeliveryID != "" || len(start.Attachments) != 0 {
 			t.Fatalf("first message with a staged image must wait for relay delivery: %+v", start)
 		}
+		// Startup has no fixed limit: while it is still starting, the retry scan
+		// keeps the staged image's one-hour lease alive.
+		for range 3 {
+			elapsed.Add(int64(40 * time.Minute))
+			b.retrySessionDeliveryPage(ctx, "")
+		}
+		var expires time.Time
+		if err := pg.db.QueryRowContext(ctx, `SELECT expires_at FROM staged_attachments WHERE id=?`, image.ID).Scan(&expires); err != nil || !expires.After(b.deliveries.timeNow()) {
+			t.Fatalf("staged image lease after two hours of startup: %v, %v", expires, err)
+		}
+		b.sweepATAttachments(ctx, b.deliveries.timeNow())
 		b.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionStarted, wire.SessionStarted{SessionID: sid, RequestID: start.RequestID, RunID: start.RunID, MachineID: "m1", Agent: "claude", Vendor: "claude-code", Workspace: start.Workspace, StartedBy: "userA", TUI: true, AwaitReady: true}))
 		b.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionError, wire.SessionError{SessionID: sid, Code: "app_mcp_partial", Message: "以下已连接应用的工具未能装载：robin"}))
 		if row, err := b.deliveries.lookup(ctx, "userA", sid, deliveryID); err != nil || !deliveryPending(row) {

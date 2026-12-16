@@ -201,7 +201,7 @@ func (a *App) convertConvV1Record(ctx context.Context, db *sql.DB, row SessionAr
 	}
 	items, err := prepareConvV1Items(rec.Items)
 	if err != nil {
-		return "v1c_refused", err
+		return "v1c_decode", err
 	}
 	stage := v1cStagingID(row.ID)
 	if err := writeConvV1Stage(ctx, db, stage, row, rec, items); err != nil {
@@ -232,25 +232,45 @@ func (a *App) convertConvV1Record(ctx context.Context, db *sql.DB, row SessionAr
 	return "", nil
 }
 
+// prepareConvV1Items normalizes a v1 record deterministically. Empty IDs get
+// "v1:<position>"; for a repeated ID the highest Ver wins (the later one on a
+// tie). Sequences are kept when they are all positive and strictly increasing
+// (gaps allowed); otherwise the items are renumbered 1..N in array order. The
+// display order always follows the v1 array.
 func prepareConvV1Items(items []wire.ConvItem) ([]convStoredItem, error) {
-	prepared := make([]convStoredItem, 0, len(items))
-	seen := make(map[string]struct{}, len(items))
-	var navOff int64
+	normalized := make([]wire.ConvItem, len(items))
+	winner := make(map[string]int, len(items))
 	for i, item := range items {
-		ordinal := int64(i + 1)
 		if item.ID == "" {
-			item.ID = "v1:" + strconv.FormatInt(ordinal, 10)
-		}
-		if item.Seq <= 0 {
-			item.Seq = ordinal
+			item.ID = "v1:" + strconv.FormatInt(int64(i+1), 10)
 		}
 		if item.Ver <= 0 {
 			item.Ver = 1
 		}
-		if _, duplicate := seen[item.ID]; duplicate || item.Seq != ordinal {
-			return nil, errors.New("legacy item identifiers or sequences cannot fit the converted stream")
+		normalized[i] = item
+		if best, ok := winner[item.ID]; !ok || item.Ver >= normalized[best].Ver {
+			winner[item.ID] = i
 		}
-		seen[item.ID] = struct{}{}
+	}
+	kept := normalized[:0:0]
+	increasing := true
+	for i, item := range normalized {
+		if winner[item.ID] != i {
+			continue
+		}
+		if item.Seq <= 0 || len(kept) > 0 && item.Seq <= kept[len(kept)-1].Seq {
+			increasing = false
+		}
+		kept = append(kept, item)
+	}
+	if !increasing {
+		for i := range kept {
+			kept[i].Seq = int64(i + 1)
+		}
+	}
+	prepared := make([]convStoredItem, 0, len(kept))
+	var navOff int64
+	for _, item := range kept {
 		var paths []string
 		for _, attachment := range item.Attachments {
 			paths = append(paths, attachment.Path)
@@ -294,14 +314,15 @@ func writeConvV1Stage(ctx context.Context, db *sql.DB, stage string, row Session
 	if err != nil {
 		return err
 	}
-	var navTotal int64
+	var navTotal, lastSeq int64
 	if n := len(items); n > 0 {
 		navTotal = items[n-1].NavOff + convproj.NavWeight(&items[n-1].Item)
+		lastSeq = items[n-1].Item.Seq
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO conv_streams
 		(session_id,owner,machine_id,vendor,state,max_seq,through_seq,meta_json,nav_total,ended_at,updated_at)
 		VALUES (?,?,?,?,'converting',?,?,?,?,?,NOW(6))`, stage, row.AccountID, row.MachineID, row.Vendor,
-		len(items), len(items), meta, navTotal, time.UnixMilli(rec.EndedAt).UTC())
+		lastSeq, lastSeq, meta, navTotal, time.UnixMilli(rec.EndedAt).UTC())
 	if err != nil {
 		return err
 	}
