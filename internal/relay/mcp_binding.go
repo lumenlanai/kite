@@ -12,6 +12,7 @@ import (
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/relay/opscatalog"
 	"github.com/lumenlanai/kite/internal/relay/opsconn"
+	"github.com/lumenlanai/kite/internal/relay/opsredact"
 	"github.com/lumenlanai/kite/kit/keylock"
 )
 
@@ -594,5 +595,5 @@ func mcpClientSecretRequired(s mcpService) bool {
 }
 
 func redactCredential(v any, credential mcpCredential) any {
-	return opsconn.Redact(v, false, credential.redactionFields()...)
+	return opsredact.Redact(v, false, credential.redactionFields()...)
 }

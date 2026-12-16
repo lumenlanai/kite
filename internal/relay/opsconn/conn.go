@@ -20,10 +20,24 @@ import (
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/relay/opscatalog"
+	"github.com/lumenlanai/kite/internal/relay/opsredact"
 	"github.com/lumenlanai/kite/wire"
 )
 
 type OpsCredential = ext.OpsCredential
+
+func redactJSON(data []byte, credential *OpsCredential) ([]byte, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return nil, errBadReply
+	}
+	var fields [][]byte
+	credential.Visit(func(field []byte) { fields = append(fields, field) })
+	return json.Marshal(opsredact.Redact(value, false, fields...))
+}
+
 type Requester func(*http.Request) (*http.Response, error)
 
 type Connector interface {
