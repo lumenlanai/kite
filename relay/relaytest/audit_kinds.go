@@ -25,9 +25,44 @@ func AuditKinds(t testing.TB, moduleRoot string, allow []string) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pkgs, err := packages.Load(&packages.Config{
-		Dir: root, Mode: packages.LoadSyntax, Context: t.Context(),
+	// 只有直接或间接导入审计类型所在包的包才写得出 AuditKind：先只读导入图（不编译）挑出它们，
+	// 再做类型检查。带 -race 的测试二进制让 go list 也带 -race，复用刚编好的依赖导出数据。
+	graph, err := packages.Load(&packages.Config{
+		Dir: root, Mode: packages.NeedName | packages.NeedImports | packages.NeedDeps, Context: t.Context(),
 	}, "./...")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var patterns []string
+	reaches := make(map[*packages.Package]bool)
+	var reach func(*packages.Package) bool
+	reach = func(pkg *packages.Package) bool {
+		if done, ok := reaches[pkg]; ok {
+			return done
+		}
+		reaches[pkg] = false
+		found := pkg.PkgPath == auditTypePackage
+		for _, imported := range pkg.Imports {
+			found = reach(imported) || found
+		}
+		reaches[pkg] = found
+		return found
+	}
+	for _, pkg := range graph {
+		if reach(pkg) {
+			patterns = append(patterns, pkg.PkgPath)
+		}
+	}
+	if len(patterns) == 0 {
+		t.Fatalf("no Go packages under %s import %s", root, auditTypePackage)
+	}
+	var buildFlags []string
+	if raceBuild {
+		buildFlags = []string{"-race"}
+	}
+	pkgs, err := packages.Load(&packages.Config{
+		Dir: root, Mode: packages.LoadSyntax, Context: t.Context(), BuildFlags: buildFlags,
+	}, patterns...)
 	if err != nil {
 		t.Fatal(err)
 	}

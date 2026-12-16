@@ -3,29 +3,44 @@
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 
 KEYS = {
-    "go-tests": (None, tuple(f"Go with MySQL and Redis (shard {i})" for i in (1, 2, 3))),
-    "static": (None, ("Go lint and deadcode",)),
-    "macos": (None, ("Daemon on macOS ARM64",)),
-    "windows-build": ("WINDOWS_HIT", ("Windows cross-build (amd64)", "Windows cross-build (arm64)")),
-    "windows-vet": (None, ("Windows daemon vet",)),
-    "web": (None, ("Web type-check, build and unit tests",)),
-    "web-geometry": ("GEOMETRY_HIT", ("Web geometry gate",)),
-    "guards": (None, ("Anti-regression guards",)),
-    "soak": ("SOAK_HIT", ("Daemon soak",)),
-    "windows-enrollment": (None, ("Windows enrollment and UTF-8 logs",)),
+    "go-tests": tuple(f"Go with MySQL and Redis (shard {i})" for i in (1, 2, 3, 4)),
+    "static": ("Go lint and deadcode",),
+    "macos": ("Daemon on macOS ARM64",),
+    "windows-build": ("Windows cross-build (amd64)", "Windows cross-build (arm64)"),
+    "windows-vet": ("Windows daemon vet",),
+    "web": ("Web type-check, build and unit tests",),
+    "web-geometry": tuple(f"Web geometry gate ({i})" for i in (1, 2, 3, 4)),
+    "guards": ("Anti-regression guards",),
+    "soak": ("Daemon soak",),
+    "windows-enrollment": ("Windows enrollment and UTF-8 logs",),
 }
+# 按改动范围放行作业的分类表；guards 每轮都跑，并承担 workflow 自检。
+PATHS_FILE = Path(__file__).with_name("ci_paths.json")
+WORKFLOW = ".github/workflows/ci.yml"
+ALWAYS = {"guards"}
+# 每轮都跑的编排作业：改它们只需自检，不牵动别的作业。
+ORCHESTRATION = {"plan", "go", "verdict"}
 PR = {"pr-release", "pr-main"}
+# 能互相复用的上下文。定向运行（only）只跑一条用例，不在其中：它的作业永远不当作整套证据。
 CONTEXTS = PR | {"push", "dispatch"}
+# workflow_dispatch 的 only 输入：go:<包>:<用例正则> 或 web:<测试文件（相对 web/）>:<用例名>。
+ONLY_RE = re.compile(r"(?P<kind>go|web):(?P<target>[^:\s]+):(?P<pattern>[^\n]+)")
+ONLY_TARGETS = {
+    "go": ("go-tests", re.compile(r"\./[\w./-]*")),
+    "web": ("web", re.compile(r"[\w./-]+\.(?:test|spec)\.ts")),
+}
 NEGATIVE = {"failure", "timed_out"}
 TREE_ID = r"[0-9a-f]{40}"
 
@@ -105,7 +120,7 @@ def candidates(api, repo, tree, run_id, now):
 def decide(key, ctx, cands):
     eligible = [candidate for candidate in cands if ACCEPT(key, ctx, candidate.ctx)]
     proofs = []
-    for name in KEYS[key][1]:
+    for name in KEYS[key]:
         positives, negatives = [], []
         for candidate in eligible:
             if name in candidate.jobs:
@@ -118,15 +133,88 @@ def decide(key, ctx, cands):
             return "run", f"newer-failure run={negative[1]} job={name}"
         if positive:
             proofs.append(positive)
-    if len(proofs) != len(KEYS[key][1]):
+    if len(proofs) != len(KEYS[key]):
         return "run", "no-proof"
     # Matrix members can come from different runs. The newest job anchors run/ctx.
     _, run, _, proof_ctx = max(proofs)
     return "reuse", {"run": run, "jobs": [proof[2] for proof in proofs], "ctx": proof_ctx}
 
 
+def parse_only(raw):
+    """返回定向运行要放行的作业；格式不对就报错停下，不悄悄退回整套。"""
+    match = ONLY_RE.fullmatch(raw)
+    target = match and ONLY_TARGETS[match["kind"]]
+    if not target or not target[1].fullmatch(match["target"]) or ".." in match["target"].split("/"):
+        raise ValueError(f"only={raw!r}: expected go:<./package>:<test regex> or web:<file.test.ts>:<test name>")
+    return target[0]
+
+
+def job_blocks(text):
+    """ci.yml 拆成 jobs 之外的部分与每个作业块的原文。"""
+    head, _, body = text.partition("\njobs:\n")
+    blocks, current = {}, None
+    for line in body.splitlines():
+        job = re.fullmatch(r"  ([\w-]+):", line)
+        if job:
+            current = blocks.setdefault(job[1], [])
+        elif current is not None:
+            current.append(line)
+    return head, {key: "\n".join(lines) for key, lines in blocks.items()}
+
+
+def classify(paths, table, workflow):
+    """按分类表算出要跑的作业；返回 (作业集合, 说明)，集合为 None 表示全量。"""
+    closure = tuple(f"{directory}/" for directory in table["daemonClosure"])
+    guards_only = [re.compile(pattern) for pattern in table["guardsOnly"]]
+    rules = [(set(rule["jobs"]), [re.compile(p) for p in rule["paths"]], rule.get("closure", False))
+             for rule in table["rules"]]
+    hits = set(ALWAYS)
+    for path in paths:
+        if path == WORKFLOW:
+            base_head, base_jobs = job_blocks(workflow[0])
+            head_head, head_jobs = job_blocks(workflow[1])
+            if base_head != head_head:
+                return None, "ci.yml changed outside jobs"
+            changed = {key for key in base_jobs.keys() | head_jobs.keys() if base_jobs.get(key) != head_jobs.get(key)}
+            unknown = changed - KEYS.keys() - ORCHESTRATION
+            if unknown:
+                return None, f"ci.yml changed unknown jobs {sorted(unknown)}"
+            hits |= changed & KEYS.keys()
+            continue
+        matched = False
+        for jobs, patterns, use_closure in rules:
+            if any(p.search(path) for p in patterns) or (use_closure and path.startswith(closure)):
+                hits |= jobs
+                matched = True
+        if not matched and not any(p.search(path) for p in guards_only):
+            return None, f"unclassified path {path}"
+    return hits, f"{len(paths)} changed paths"
+
+
+def git(*args):
+    return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
+
+
+def git_changes(env):
+    """PR 比合并提交与目标分支；带 base 的 dispatch 比与 base 的分叉点。"""
+    if env["GITHUB_EVENT_NAME"] == "pull_request":
+        base = "HEAD^1"
+    else:
+        if not re.fullmatch(r"[\w./-]+", env["BASE"]) or ".." in env["BASE"]:
+            raise ValueError(f"base={env['BASE']!r}: expected a branch name")
+        base = git("merge-base", f"origin/{env['BASE']}", "HEAD").strip()
+    paths = git("diff", "--no-renames", "--name-only", base, "HEAD").splitlines()
+    workflow = None
+    if WORKFLOW in paths:
+        show = lambda rev: subprocess.run(["git", "show", f"{rev}:{WORKFLOW}"], capture_output=True, text=True).stdout
+        workflow = (show(base), show("HEAD"))
+    return paths, workflow
+
+
 def context(env):
     event = env["GITHUB_EVENT_NAME"]
+    if event == "workflow_dispatch" and env.get("ONLY"):
+        return "only"
     if event == "pull_request":
         return "pr-main" if env["GITHUB_BASE_REF"] == "main" else "pr-release"
     return {"push": "push", "workflow_dispatch": "dispatch"}[event]
@@ -136,17 +224,26 @@ def output_name(key):
     return "run_" + key.replace("-", "_")
 
 
-def plan(env, api):
+def plan(env, api, changes=git_changes, table=None):
     tree, ctx = env["TREE"], context(env)
+    only = parse_only(env["ONLY"]) if ctx == "only" else None
     exact = tree == env["HEAD_TREE"]
     bypass = next((reason for active, reason in (
+        (only is not None, "only"),
         (env.get("FORCE") == "true", "force"),
         (env.get("CI_REUSE") == "off", "reuse-off"),
         (not exact, "inexact"),
     ) if active), "")
-    off = [key for key, (gate, _) in KEYS.items()
-           if gate and ctx in PR and (key != "soak" or ctx == "pr-release")
-           and env.get(gate) == "false"]
+    off = []
+    if only:
+        off = [key for key in KEYS if key != only]
+    elif ctx == "pr-release" or (ctx == "dispatch" and env.get("BASE")):
+        # PR 到 main、版本标签和不带 base 的 dispatch 一律全量。
+        paths, workflow = changes(env)
+        hits, why = classify(paths, table or json.loads(PATHS_FILE.read_text(encoding="utf-8")), workflow)
+        print(f"paths: {why}")
+        if hits is not None:
+            off = [key for key in KEYS if key not in hits]
     cands = []
     if not bypass and len(off) != len(KEYS):
         try:
@@ -157,10 +254,11 @@ def plan(env, api):
             bypass = "api-error"
     reused = {}
     outputs = {"tree": tree, "ctx": ctx, "exact": str(exact).lower(), "reused": reused,
-               "off": off, "run_attempt": env["GITHUB_RUN_ATTEMPT"]}
+               "off": off, "run_attempt": env["GITHUB_RUN_ATTEMPT"],
+               "go_shards": "[1]" if only else "[1, 2, 3, 4]"}
     for key in KEYS:
         if key in off:
-            decision, reason = "off", "path-gate"
+            decision, reason = "off", "only" if only else "path-gate"
         elif bypass:
             decision, reason = "run", bypass
         else:
@@ -223,7 +321,12 @@ def write_outputs(outputs):
 def main():
     env = os.environ
     if sys.argv[1:] == ["plan"]:
-        write_outputs(plan(env, github_items))
+        try:
+            outputs = plan(env, github_items)
+        except (ValueError, subprocess.CalledProcessError) as error:
+            print(f"::error::{error}")
+            return 1
+        write_outputs(outputs)
         return 0
     if sys.argv[1:] != ["verdict"]:
         sys.exit("Usage: ci_reuse.py {plan|verdict}")
@@ -239,7 +342,7 @@ def main():
         if key in reused:
             decision = f"reused {reused[key]}"
         elif key in off:
-            decision = "off (path-gate)"
+            decision = "off (only)" if context(env) == "only" else "off (path-gate)"
         rows.append(f"| {key} | {needs.get(key, {}).get('result', '')} | {decision} |")
     summary = "\n".join(rows)
     print(summary)

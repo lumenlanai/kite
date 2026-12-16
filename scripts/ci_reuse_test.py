@@ -33,6 +33,7 @@ JOBS = {
         {"completed_at":"2026-12-15T16:54:46Z","conclusion":"success","id":152716016513,"name":"Go with MySQL and Redis (shard 2)"},
         {"completed_at":"2026-12-15T16:48:54Z","conclusion":"success","id":152716016520,"name":"Go lint and deadcode"},
         {"completed_at":"2026-12-15T16:47:19Z","conclusion":"success","id":152716016650,"name":"Go with MySQL and Redis (shard 1)"},
+        {"completed_at":"2026-12-15T16:47:20Z","conclusion":"success","id":152716016651,"name":"Go with MySQL and Redis (shard 4)"},
     ],
     49669383962: [
         {"completed_at":"2026-12-15T23:04:50Z","conclusion":"success","id":152995742940,"name":"Go lint and deadcode"},
@@ -42,6 +43,7 @@ JOBS = {
         {"completed_at":"2026-12-15T23:16:36Z","conclusion":"success","id":152996643320,"name":"Go with MySQL and Redis (shard 1)"},
         {"completed_at":"2026-12-15T23:20:21Z","conclusion":"success","id":152996643381,"name":"Go with MySQL and Redis (shard 3)"},
         {"completed_at":"2026-12-15T23:22:30Z","conclusion":"success","id":152996643532,"name":"Go with MySQL and Redis (shard 2)"},
+        {"completed_at":"2026-12-15T23:22:31Z","conclusion":"success","id":152996643533,"name":"Go with MySQL and Redis (shard 4)"},
     ],
 }
 EXPECTED = {
@@ -78,25 +80,27 @@ class Fixture:
         return self.jobs[int(path.split("/")[-2])]
 
 
-def make_plan(api, **overrides):
+# 一条未登记的路径：分类表兜底全量。
+UNCLASSIFIED = (["deployments/unclassified.txt"], None)
+WEB_ONLY = (["web/src/components/agentloop/DecisionCard.vue"], None)
+
+
+def make_plan(api, changed=UNCLASSIFIED, **overrides):
     env = {
         "GITHUB_EVENT_NAME": "push", "GITHUB_BASE_REF": "", "GITHUB_REPOSITORY": REPO,
-        "GITHUB_RUN_ID": "999", "GITHUB_RUN_ATTEMPT": "1", "TREE": TREE, "HEAD_TREE": TREE,
-        "WINDOWS_HIT": "true", "GEOMETRY_HIT": "true", **overrides,
+        "GITHUB_RUN_ID": "999", "GITHUB_RUN_ATTEMPT": "1", "TREE": TREE, "HEAD_TREE": TREE, **overrides,
     }
     with patch.object(ci_reuse, "datetime", wraps=datetime) as clock, redirect_stdout(io.StringIO()) as log:
         clock.now.return_value = datetime(2026, 12, 16, tzinfo=UTC)
-        outputs = ci_reuse.plan(env, api)
+        outputs = ci_reuse.plan(env, api, changes=lambda env: changed)
     return outputs, log.getvalue()
 
 
-def make_verdict_inputs(ctx="pr-main", geometry="true"):
-    outputs, _ = make_plan(Fixture(), GITHUB_EVENT_NAME="pull_request" if ctx.startswith("pr-") else "push",
-                           GITHUB_BASE_REF="main" if ctx == "pr-main" else "release/v0.49.0",
-                           GEOMETRY_HIT=geometry)
-    needs = {key: {"result": "success"} for key in EXPECTED | {"plan", "go"}}
-    if geometry == "false" and ctx.startswith("pr-"):
-        needs["web-geometry"]["result"] = "skipped"
+def make_verdict_inputs(ctx="pr-main", changed=UNCLASSIFIED):
+    outputs, _ = make_plan(Fixture(), changed, GITHUB_EVENT_NAME="pull_request" if ctx.startswith("pr-") else "push",
+                           GITHUB_BASE_REF="main" if ctx == "pr-main" else "release/v0.49.0")
+    needs = {key: {"result": "skipped" if key in outputs["off"] else "success"} for key in EXPECTED}
+    needs.update({"plan": {"result": "success"}, "go": {"result": "success"}})
     outputs["reused"] = json.dumps(outputs["reused"])
     outputs["off"] = json.dumps(outputs["off"])
     return needs, outputs
@@ -176,11 +180,24 @@ class CIReuseTest(unittest.TestCase):
                     self.assertIn(f"{key}: run {reason}", log)
                 if reason == "api-error":
                     self.assertIn("::warning::", log)
-        outputs, log = make_plan(api, CI_REUSE="off", GITHUB_EVENT_NAME="pull_request",
-                                 GITHUB_BASE_REF="release/v0.49.0", GEOMETRY_HIT="false")
-        self.assertEqual(outputs["off"], ["web-geometry"])
-        self.assertEqual(outputs["run_web_geometry"], "false")
+        outputs, log = make_plan(api, WEB_ONLY, CI_REUSE="off", GITHUB_EVENT_NAME="pull_request",
+                                 GITHUB_BASE_REF="release/v0.49.0")
+        self.assertEqual(sorted(outputs["off"]), sorted(EXPECTED - {"web", "guards"}))
+        self.assertEqual((outputs["run_web"], outputs["run_web_geometry"]), ("true", "false"))
         self.assertIn("web-geometry: off path-gate", log)
+
+    def test_paths_apply_to_release_prs_and_based_dispatch_only(self):
+        api = Fixture()
+        for label, env, scoped in (
+            ("pr-release", {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_BASE_REF": "release/v0.49.0"}, True),
+            ("dispatch with base", {"GITHUB_EVENT_NAME": "workflow_dispatch", "BASE": "release/v0.49.0"}, True),
+            ("dispatch without base", {"GITHUB_EVENT_NAME": "workflow_dispatch"}, False),
+            ("pr-main", {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_BASE_REF": "main"}, False),
+            ("tag", {}, False),
+        ):
+            with self.subTest(label=label):
+                outputs, _ = make_plan(api, WEB_ONLY, **env)
+                self.assertEqual(bool(outputs["off"]), scoped)
 
     def test_window_excludes_runs_older_than_seven_days(self):
         api = Fixture(MAIN_RUN)
@@ -219,14 +236,14 @@ class CIReuseTest(unittest.TestCase):
                 self.assertFalse(full)
 
     def test_full_only_when_complete_and_not_pr_release(self):
-        for ctx, geometry, full in (
-            ("pr-main", "false", False),
-            ("pr-release", "true", False),
-            ("pr-main", "true", True),
-            ("push", "true", True),
+        for ctx, changed, full in (
+            ("pr-release", WEB_ONLY, False),
+            ("pr-release", UNCLASSIFIED, False),
+            ("pr-main", WEB_ONLY, True),
+            ("push", WEB_ONLY, True),
         ):
-            with self.subTest(ctx=ctx, geometry=geometry):
-                self.assertEqual(ci_reuse.verdict(*make_verdict_inputs(ctx, geometry), ctx), ([], full))
+            with self.subTest(ctx=ctx, changed=changed):
+                self.assertEqual(ci_reuse.verdict(*make_verdict_inputs(ctx, changed), ctx), ([], full))
 
     def test_newer_failure_voids_older_success(self):
         shard = "Go with MySQL and Redis (shard 2)"
@@ -245,8 +262,38 @@ class CIReuseTest(unittest.TestCase):
         later = Fixture(MAIN_RUN, PR_RUN, TAG_RUN)
         later.status(PR_RUN, shard, "failure")
         self.assertEqual(make_plan(later)[0]["reused"]["go-tests"], {
-            "run": 49671526266, "jobs": [152996643320, 152996643532, 152996643381], "ctx": "push",
+            "run": 49671526266, "jobs": [152996643320, 152996643532, 152996643381, 152996643533], "ctx": "push",
         })
+
+    def test_only_runs_one_job_without_reuse_and_never_proves_full(self):
+        api = Fixture(MAIN_RUN)
+        for raw, job in (("go:./internal/relay:^TestFoo$", "go-tests"),
+                         ("web:src/views/ActionCenterView.drafts.test.ts:同机 SSH 终端归并", "web")):
+            with self.subTest(only=raw):
+                outputs, log = make_plan(api, GITHUB_EVENT_NAME="workflow_dispatch", ONLY=raw)
+                self.assertEqual(outputs["ctx"], "only")
+                self.assertEqual(outputs["reused"], {})
+                self.assertEqual(sorted(outputs["off"]), sorted(EXPECTED - {job}))
+                self.assertEqual({key for key in EXPECTED if outputs["run_" + key.replace("-", "_")] == "true"}, {job})
+                self.assertEqual(outputs["go_shards"], "[1]")
+                self.assertIn(f"{job}: run only", log)
+                needs = {key: {"result": "skipped"} for key in EXPECTED}
+                needs.update({job: {"result": "success"}, "plan": {"result": "success"}, "go": {"result": "success"}})
+                outputs["reused"], outputs["off"] = json.dumps(outputs["reused"]), json.dumps(outputs["off"])
+                self.assertEqual(ci_reuse.verdict(needs, outputs, "only"), ([], False))
+        outputs, _ = make_plan(api, GITHUB_EVENT_NAME="workflow_dispatch", ONLY="")
+        self.assertEqual((outputs["ctx"], outputs["go_shards"]), ("dispatch", "[1, 2, 3, 4]"))
+
+    def test_only_rejects_malformed_targets(self):
+        for raw in ("go:internal/relay:^TestFoo$", "go:./internal/relay", "go:./../x:Foo",
+                    "web:src/views/View.vue:name", "web::name", "mac:./x:Foo", "go:./x:a\nb"):
+            with self.subTest(only=raw), self.assertRaises(ValueError):
+                make_plan(Fixture(), GITHUB_EVENT_NAME="workflow_dispatch", ONLY=raw)
+
+    def test_only_runs_are_never_reuse_proof(self):
+        api = Fixture(MAIN_RUN)
+        api.bind(MAIN_RUN, "only")
+        self.assertEqual(make_plan(api)[0]["reused"], {})
 
     def test_job_set_matches_keys_and_verdict_needs(self):
         path = Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"

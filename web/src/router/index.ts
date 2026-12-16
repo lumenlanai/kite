@@ -49,7 +49,7 @@ export function createKiteRouter(plugins: KitePlugin[]): Router {
     // 会话并进行动：会话页退役，每个会话都是行动列表里的一行；/session 是一跳重定向（legacyRedirects.ts）。
     // 机器文件管理：现在在设备页打开那台机器的文件。旧深链薄重定向 → 设备页带选中机 + 打开文件的意图，不 404。
     {
-      path: '/machines/:id/files',
+      path: '/machines/:id/files', // retired-path-ok: 旧深链的一跳重定向
       name: 'machine-files',
       redirect: (to) => ({ path: '/devices', query: { machine: String(to.params.id || ''), files: '1' } }),
     },

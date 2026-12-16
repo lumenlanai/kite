@@ -210,10 +210,12 @@ export function parseKiteDeepLink(url: string): KiteDeepLinkTarget | null {
     // 无 token 的分享深链回落分享列表（仍可见「谁分享了什么」，不落死路）。
     return token ? { kind: 'invite', token } : { kind: 'path', path: notifyTargetPath({ kind: 'share' }) }
   }
+  // retired-path-allow-block: 旧机器深链改写到设备页（兼容表）
   if (p === '/machines' || p.startsWith('/machines/')) {
     const id = u.searchParams.get('id') || (p.startsWith('/machines/') ? p.slice('/machines/'.length) : '')
     return id ? { kind: 'machine', machineId: id } : { kind: 'path', path: '/devices' }
   }
+  // retired-path-allow-block-end
   // 行动待决策（锁屏推送点开的那一条）：必须落到**那一个**行动上。
   // 🔴 此前这个深链没有登记，命中的是最后一行的未知兜底、落到机群页——
   // 「从锁屏直接带到那条在等你的决策」这件事在手机上等于没做。
