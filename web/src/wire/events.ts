@@ -3190,8 +3190,6 @@ export interface ConvSnapshot {
   retracted?: string[]
   /** 只在记录视图（request.record=true）时有值：这段记录的元信息。直播快照不带。 */
   record?: ConvRecordMeta
-  /** 原样带回请求的 record 标记：按它投给记录视图或直播视图，不按 record 元信息是否存在去猜。 */
-  recordView?: boolean
   /** 请求带 index / indexOnly 且支持时才有。 */
   index?: ConvIndex
 }

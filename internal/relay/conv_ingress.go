@@ -48,6 +48,8 @@ func (a *App) enqueueConvIngress(machineID, sessionID string, f wire.Frame) {
 		}
 		requestID = request.RequestID
 		if requestID != "" && !a.hasConvIngressWaiter(sessionID, requestID) {
+			// A reply past its deadline still answers whoever waits on it.
+			a.expireConvSnapshotFlight(machineID, sessionID, requestID)
 			return
 		}
 	}
@@ -239,18 +241,14 @@ func (a *App) requestConvResync(machineID, sessionID string, dropped int) bool {
 func (a *App) expireConvSnapshotFlight(machine, session, requestID string) {
 	r := &a.convRequests
 	r.mu.Lock()
-	waiters := map[convWaiter]string{}
+	var replies []convFlightReply
 	for key, flight := range r.pending {
 		if flight.session == session && flight.id == requestID {
-			for conn, clientID := range flight.waiters {
-				waiters[conn] = clientID
-			}
+			replies = flight.replies()
 			delete(r.pending, key)
 			break
 		}
 	}
 	r.mu.Unlock()
-	for conn, clientID := range waiters {
-		a.denyConversationSnapshot(machine, conn, wire.ConvSnapshotRequest{SessionID: session, RequestID: clientID}, wire.ConvSnapshotDeniedBusy)
-	}
+	a.denyConvFlightReplies(machine, session, replies, wire.ConvSnapshotDeniedBusy)
 }

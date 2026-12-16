@@ -55,12 +55,13 @@ func (a *App) readConversation(ctx context.Context, actor string, req wire.ConvS
 		}
 		return wire.ConvSnapshot{}, true, code
 	}
-	release, denial := a.convRequests.admitStoredRead(actor)
+	release, denial, expired := a.convRequests.admitStoredRead(actor)
+	a.denyExpiredConvFlights(expired)
 	if denial != "" {
 		return wire.ConvSnapshot{}, true, denial
 	}
 	defer release()
-	snap := wire.ConvSnapshot{SessionID: req.SessionID, RequestID: req.RequestID, RecordView: req.Record, Epoch: "st", Items: []wire.ConvItem{},
+	snap := wire.ConvSnapshot{SessionID: req.SessionID, RequestID: req.RequestID, Epoch: "st", Items: []wire.ConvItem{},
 		LastSeq: s.MaxSeq, Stored: true, StoredThrough: s.Through, Support: wire.ConvSupport{Supported: true, Vendor: s.Vendor, Version: s.Meta.AgentVersion}}
 	if s.Support != nil {
 		snap.Support = *s.Support
@@ -122,7 +123,7 @@ func (a *App) readConversation(ctx context.Context, actor string, req wire.ConvS
 		err = readErr
 		slices.Reverse(left)
 		candidates = append(left, right...)
-	case req.AfterSeq > 0 || req.AfterSeqSet:
+	case req.AfterSeq > 0 || req.AfterSeqSet && req.BeforeSeq == 0:
 		// afterSeq=0 是从头往后取，不是「最新一页」：网页补页的游标可以从 0 起。
 		candidates, err = a.storedConversationItems(ctx, s, req.AfterSeq, 0, limit+1, false, "")
 	default:
@@ -132,15 +133,19 @@ func (a *App) readConversation(ctx context.Context, actor string, req wire.ConvS
 	if err != nil {
 		return wire.ConvSnapshot{}, true, wire.ConvSnapshotDeniedBusy
 	}
-	if req.AfterSeq == 0 && req.AfterSeqSet && req.AroundSeq == 0 {
-		snap.Items, snap.OlderSeq, snap.More = windowFromStart(candidates, req)
-	} else {
-		snap.Items, snap.OlderSeq, snap.More = convproj.WindowItems(candidates, req)
-	}
+	snap.Items, snap.OlderSeq, snap.More = windowConvItems(candidates, req)
 	if snap.Items == nil {
 		snap.Items = []wire.ConvItem{}
 	}
 	return snap, true, ""
+}
+
+// windowConvItems 切一窗条目；请求显式写了 afterSeq=0 时按「从头往后取」切，其余同 convproj。
+func windowConvItems(items []wire.ConvItem, req wire.ConvSnapshotRequest) ([]wire.ConvItem, int64, bool) {
+	if req.AfterSeq == 0 && req.AfterSeqSet && req.BeforeSeq == 0 && req.AroundSeq == 0 {
+		return windowFromStart(items, req)
+	}
+	return convproj.WindowItems(items, req)
 }
 
 // windowFromStart 切 afterSeq=0 的正序窗：convproj 的窗口只把 afterSeq>0 当游标，这里把候选整体后移一位、
