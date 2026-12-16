@@ -43,6 +43,16 @@ const FAILED_BY_REASON: Record<string, ChatMessageKey> = {
   submit_not_taken: 'delFailedMarkUnavailable', // 输入框没收下这条：同样是「这次没能发出，可以重发」
   machine_offline: 'delFailedMachineOffline',
   start_failed: 'delFailedStartFailed', // 对话没能启动：这条消息没有发出
+  agent_exited: 'delFailedAgentExited', // 智能体还没启动就退出了：同样没有发出，可以重发
+}
+
+/** 「正在启动 · 已等 X」里的 X：不到 1 分钟只说秒，不到 1 小时说分秒，再久说小时和分。 */
+export function startingElapsedText(lang: 'zh' | 'en', ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000))
+  const words = chatMessages[lang]
+  if (total < 60) return interpolate(words.elapsedSec, { s: total })
+  if (total < 3600) return interpolate(words.elapsedMinSec, { m: Math.floor(total / 60), s: total % 60 })
+  return interpolate(words.elapsedHourMin, { h: Math.floor(total / 3600), m: Math.floor((total % 3600) / 60) })
 }
 
 /** 这条消息下面该写的送达状态；没有要说的就是空串。 */
