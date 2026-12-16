@@ -166,11 +166,24 @@ try {
       const tab = await browser.newPage({ viewport: { width, height: 860 }, locale: 'zh-CN' })
       await tab.goto(`${base}/actions?mock=1&mockUiMode=easy&mockTools=${scene}&task=task:t_login&session=s_tools`, { waitUntil: 'load' })
       await tab.waitForSelector('[data-testid="companion-head-meta"]', { timeout: 60_000 })
-      const measureHead = () => tab.evaluate(() => {
+      // 量之前等对话流首条已出现、且页头、元信息行、首条与输入框连续两帧不动：页头与胶囊比对话流早约 200 毫秒出现，
+      // 早量会把还没渲染的首条记成「没有」。不用固定等待。
+      const measureHead = () => tab.evaluate(() => new Promise((resolve) => {
         const box = (sel) => { const e = document.querySelector(sel); if (!e) return null; const r = e.getBoundingClientRect(); return { l: r.left, t: r.top, w: r.width, h: r.height } }
-        return { head: box('[data-testid="companion-head"]'), meta: box('[data-testid="companion-head-meta"]'),
-          row: box('[data-testid="chat-rows"] [data-row-key]'), composer: box('[data-testid="chat-composer"]') }
-      })
+        const read = () => ({ head: box('[data-testid="companion-head"]'), meta: box('[data-testid="companion-head-meta"]'),
+          row: box('[data-testid="chat-rows"] [data-row-key]'), composer: box('[data-testid="chat-composer"]') })
+        const t0 = performance.now()
+        let last = ''
+        const step = () => {
+          const now = read()
+          const sig = JSON.stringify(now)
+          const ready = !!now.row && sig === last
+          if (ready || performance.now() - t0 > 5000) return resolve({ ...now, settled: ready })
+          last = sig
+          requestAnimationFrame(step)
+        }
+        requestAnimationFrame(step)
+      }))
       const chip = '[data-testid="companion-head-tools-detached"]'
       const toast = tab.getByTestId('toast').filter({ hasText: '没生效' })
       if (scene === 'detached') await tab.waitForSelector(chip, { timeout: 10_000 })
@@ -181,13 +194,14 @@ try {
       if (scene === 'detached') await tab.waitForSelector(chip, { state: 'detached', timeout: 10_000 })
       else await toast.first().waitFor({ state: 'detached', timeout: 15_000 })
       const gone = await measureHead()
+      check(shown.settled && gone.settled, `${scene}@${width}：5 秒内页头或对话流一直在动，没法量 ${JSON.stringify([shown, gone])}`)
       check(!!shown.head && !!shown.meta, `${scene}@${width}：没测到页头`)
       check(shown.meta && shown.meta.h <= 18.5, `${scene}@${width}：元信息行换成了多行（高 ${shown.meta?.h}）`)
       check(shown.head?.h === gone.head?.h && shown.meta?.h === gone.meta?.h, `${scene}@${width}：页头或元信息行高度变了 ${JSON.stringify([shown.head, shown.meta])} → ${JSON.stringify([gone.head, gone.meta])}`)
       // 窄屏胶囊会让出同一行的群组入口（横向），但这一行的高度与纵坐标不能变。
       check(Math.abs((shown.meta?.t ?? -1) - (gone.meta?.t ?? -2)) <= 0.5 && Math.abs((shown.meta?.h ?? -1) - (gone.meta?.h ?? -2)) <= 0.5, `${scene}@${width}：元信息行的纵坐标或高度变了 ${JSON.stringify(shown.meta)} → ${JSON.stringify(gone.meta)}`)
       for (const k of ['row', 'composer']) {
-        if (shown[k] || gone[k]) check(Math.abs((shown[k]?.t ?? -1) - (gone[k]?.t ?? -2)) <= 0.5, `${scene}@${width}：${k} 的位置变了`)
+        if (shown[k] || gone[k]) check(Math.abs((shown[k]?.t ?? -1) - (gone[k]?.t ?? -2)) <= 0.5, `${scene}@${width}：${k} 的位置变了 ${JSON.stringify(shown[k])} → ${JSON.stringify(gone[k])}`)
       }
       await tab.screenshot({ path: path.join(out, `tools-${scene}-${width}.png`) })
       await tab.close()
