@@ -95,11 +95,12 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 		t.Fatal("end while opening was dropped")
 	}
 	stream.onState(wire.ConvStreamState{State: "live", Through: through})
-	if len(stream.pending) == 0 || !stream.flush(time.Now()) || stream.inflight == nil || len(stream.inflight.Items) == 0 {
+	if !stream.flush(time.Now()) || len(stream.pending) == 0 || stream.inflight == nil || len(stream.inflight.Items) == 0 {
 		t.Fatal("same generation open did not send pending items")
 	}
 	first := stream.inflight
 	stream.onAck(wire.ConvIngestAck{Batch: first.Batch, Result: "ok", Through: first.Through})
+	stream.flush(time.Now())
 	for _, input := range first.Items {
 		if _, pending := stream.pending[input.Item.Seq]; pending {
 			t.Fatalf("ack left confirmed sequence %d pending", input.Item.Seq)
@@ -113,6 +114,7 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 	stream.pending[newer.Seq] = struct{}{}
 	stream.inflight = &wire.ConvIngest{Batch: first.Batch + 1, Items: []wire.ConvIngestItem{stale}}
 	stream.onAck(wire.ConvIngestAck{Batch: stream.inflight.Batch, Result: "ok"})
+	stream.flush(time.Now())
 	if _, pending := stream.pending[newer.Seq]; !pending {
 		t.Fatal("ack removed a newer item at the same sequence")
 	}

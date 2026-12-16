@@ -44,31 +44,37 @@ type convBodyTry struct {
 }
 
 type convStream struct {
-	mu             sync.Mutex
-	link           *RelayLink
-	proj           *convproj.Projection
-	session        string
-	mode           string
-	req            wire.ConvStreamOpen
-	wake           chan struct{}
-	done           chan struct{}
-	first          time.Time
-	openAt         time.Time
-	initial        bool
-	resync         *wire.ConvStreamState
-	committed      []wire.ConvSeqID
-	pending        map[int64]struct{}
-	hides          []wire.ConvSeqRange
-	frozen         []wire.ConvIngest
-	sealing        bool
-	genFrom        int64
-	bodyQueue      map[string]convproj.ConvBody
-	bodyDone       map[string]string
-	bodyRetryAt    time.Time
-	bodyTry        map[string]convBodyTry
-	incomplete     bool
-	bodyBytes      int64
-	inflight       *wire.ConvIngest
+	mu          sync.Mutex
+	link        *RelayLink
+	proj        *convproj.Projection
+	session     string
+	mode        string
+	req         wire.ConvStreamOpen
+	wake        chan struct{}
+	done        chan struct{}
+	first       time.Time
+	openAt      time.Time
+	initial     bool
+	resync      *wire.ConvStreamState
+	committed   []wire.ConvSeqID
+	pending     map[int64]struct{}
+	hides       []wire.ConvSeqRange
+	frozen      []wire.ConvIngest
+	sealing     bool
+	genFrom     int64
+	bodyQueue   map[string]convproj.ConvBody
+	bodyDone    map[string]string
+	bodyRetryAt time.Time
+	bodyTry     map[string]convBodyTry
+	incomplete  bool
+	bodyBytes   int64
+	inflight    *wire.ConvIngest
+	// settled and reconcile carry acknowledgements and committed versions
+	// from the dispatch goroutine to the run goroutine, which applies them to
+	// pending with the projection; onAck and onState only record them.
+	settled        []wire.ConvIngest
+	reconcile      []wire.ConvSeqID
+	reconcileDue   bool
 	ackThrough     int64
 	sentAt         time.Time
 	firstSentAt    atomic.Int64
@@ -190,6 +196,9 @@ func (s *convStream) add(p convproj.IngestProgress) {
 	}
 	s.hides = append(s.hides, p.Hides...)
 	for seq := range s.pending {
+		if len(p.Hides) == 0 {
+			break
+		}
 		for _, span := range p.Hides {
 			if seq >= span.From && seq <= span.To {
 				delete(s.pending, seq)
@@ -272,6 +281,7 @@ func (s *convStream) finishResync(state wire.ConvStreamState) {
 	s.mu.Lock()
 	s.ackThrough = state.Through
 	clear(s.pending)
+	s.settled, s.reconcile, s.reconcileDue = nil, nil, false
 	s.mode, s.initial = convStreamStreaming, false
 	s.first = time.Now()
 	s.force = true
@@ -343,6 +353,7 @@ func (s *convStream) flush(now time.Time) bool {
 		}
 		return true
 	}
+	s.settleLocked()
 	if s.inflight != nil {
 		if now.Before(s.retryAt) || !s.sentAt.IsZero() && now.Sub(s.sentAt) < 30*time.Second {
 			s.mu.Unlock()
@@ -425,7 +436,7 @@ func (s *convStream) flush(now time.Time) bool {
 		s.sendBatch(req, now)
 		return true
 	}
-	seqs := s.pendingSeqs()
+	seqs := s.batchSeqs(convIngestItems)
 	hides := slices.Clone(s.hides)
 	hideFromSrc := s.hideFromSrc
 	end, caught := s.endValue, s.caughtUp
@@ -494,6 +505,48 @@ func (s *convStream) pendingSeqs() []int64 {
 		seqs = append(seqs, seq)
 	}
 	slices.Sort(seqs)
+	return seqs
+}
+
+// batchSeqs returns the n lowest pending sequences in order, followed by the
+// rest unordered; only the batch head is sorted.
+func (s *convStream) batchSeqs(n int) []int64 {
+	seqs := make([]int64, 0, len(s.pending))
+	for seq := range s.pending {
+		seqs = append(seqs, seq)
+	}
+	if n <= 0 || len(seqs) <= n {
+		slices.Sort(seqs)
+		return seqs
+	}
+	// Max-heap of the n lowest seen so far, kept in seqs[:n].
+	head := seqs[:n]
+	down := func(i int) {
+		for {
+			c := 2*i + 1
+			if c >= n {
+				return
+			}
+			if c+1 < n && head[c+1] > head[c] {
+				c++
+			}
+			if head[i] >= head[c] {
+				return
+			}
+			head[i], head[c] = head[c], head[i]
+			i = c
+		}
+	}
+	for i := n/2 - 1; i >= 0; i-- {
+		down(i)
+	}
+	for i := n; i < len(seqs); i++ {
+		if seqs[i] < head[0] {
+			head[0], seqs[i] = seqs[i], head[0]
+			down(0)
+		}
+	}
+	slices.Sort(head)
 	return seqs
 }
 
@@ -589,6 +642,7 @@ func (s *convStream) sealGeneration() {
 		return
 	}
 	s.sealing = true
+	s.settleLocked()
 	s.publishDiagLocked()
 	seqs := s.pendingSeqs()
 	clear(s.pending)
@@ -695,11 +749,7 @@ func (s *convStream) onState(state wire.ConvStreamState) {
 		s.resync = &state
 		return
 	}
-	if s.proj != nil {
-		for _, seq := range s.proj.ReconcileIngest(state.Committed) {
-			s.pending[seq] = struct{}{}
-		}
-	}
+	s.reconcile, s.reconcileDue = state.Committed, true
 	s.ackThrough = state.Through
 	s.mode, s.initial = convStreamStreaming, false
 	s.force = true
@@ -731,7 +781,7 @@ func (s *convStream) onAck(ack wire.ConvIngestAck) {
 			warn = ack.Rejected[0].Code
 			s.noteReject(warn, false)
 		}
-		s.discardBatch()
+		s.releaseBatch()
 	case "retry":
 		s.retries++
 		pause := time.Duration(ack.RetryAfterMs) * time.Millisecond
@@ -752,35 +802,61 @@ func (s *convStream) onAck(ack wire.ConvIngestAck) {
 			s.noteReject(ack.Code, false)
 			warn = ack.Code
 		}
-		s.discardBatch()
+		s.releaseBatch()
 	}
 	s.signal()
 }
 
-func (s *convStream) discardBatch() {
-	req := s.inflight
-	if len(req.Items) != 0 && s.proj != nil {
-		seqs := make([]int64, len(req.Items))
-		for i, input := range req.Items {
-			seqs[i] = input.Item.Seq
-		}
-		items, _, cursor := s.proj.IngestItems(seqs, nil)
-		if cursor.Gen == req.Gen {
-			for _, item := range items {
-				i, ok := slices.BinarySearch(seqs, item.Item.Seq)
-				if ok && req.Items[i].Item.ID == item.Item.ID && req.Items[i].Item.Ver == item.Item.Ver {
-					delete(s.pending, item.Item.Seq)
-				}
-			}
-		}
-	}
-	if len(s.pending) == 0 {
-		s.first = time.Time{}
+// releaseBatch ends the in-flight batch. Its items leave pending later, in
+// settleLocked, only where the projection still holds the sent version.
+func (s *convStream) releaseBatch() {
+	if len(s.inflight.Items) != 0 {
+		s.settled = append(s.settled, *s.inflight)
 	}
 	s.inflight = nil
 	s.firstSentAt.Store(0)
 	s.sentAt, s.retryAt = time.Time{}, time.Time{}
 	s.retries = 0
+}
+
+// settleLocked runs on the run or reader goroutine with s.mu held, never on
+// the dispatch goroutine.
+func (s *convStream) settleLocked() {
+	if s.reconcileDue {
+		committed := s.reconcile
+		s.reconcile, s.reconcileDue = nil, false
+		if s.proj != nil {
+			for _, seq := range s.proj.ReconcileIngest(committed) {
+				s.pending[seq] = struct{}{}
+			}
+		}
+	}
+	if len(s.settled) == 0 {
+		return
+	}
+	for _, req := range s.settled {
+		if s.proj == nil {
+			break
+		}
+		seqs := make([]int64, len(req.Items))
+		for i, input := range req.Items {
+			seqs[i] = input.Item.Seq
+		}
+		items, _, cursor := s.proj.IngestItems(seqs, nil)
+		if cursor.Gen != req.Gen {
+			continue
+		}
+		for _, item := range items {
+			i, ok := slices.BinarySearch(seqs, item.Item.Seq)
+			if ok && req.Items[i].Item.ID == item.Item.ID && req.Items[i].Item.Ver == item.Item.Ver {
+				delete(s.pending, item.Item.Seq)
+			}
+		}
+	}
+	s.settled = nil
+	if len(s.pending) == 0 {
+		s.first = time.Time{}
+	}
 }
 
 func (s *convStream) uploadBody(body convproj.ConvBody) {
