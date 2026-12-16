@@ -81,6 +81,48 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 	if len(replayed) != 0 {
 		t.Fatalf("replayed confirmed sequences: %v", replayed)
 	}
+	// An ended session whose reader has exited still finishes a resync: a fresh
+	// uploader replays the record from the relay cursor and sends the End.
+	dir := t.TempDir()
+	var raw bytes.Buffer
+	for _, line := range positions {
+		raw.Write(line.Data)
+		raw.WriteByte('\n')
+	}
+	if err := os.WriteFile(filepath.Join(dir, file), raw.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ended := &RelayLink{send: make(chan wire.Frame, 64), cfg: &Config{Archive: true}, sup: &ProcSupervisor{ctx: ctx}}
+	ended.convStoreAck.Store(true)
+	old := ended.newConvStream("stream-test", convproj.VendorClaude, "", "", dir)
+	old.reread = func(end wire.ConvIngestEnd) {
+		ended.replayEndedConv(old.session, convproj.VendorClaude, dir, filepath.Join(dir, file), end.EndedAt, end.Complete)
+	}
+	state := wire.ConvStreamState{State: "live", Cursor: &cursor, MaxSeq: through, Through: through, Committed: committed}
+	old.end(100, wire.ConvRecordOutcome{}, true)
+	old.resync = &state
+	if old.flush(time.Now()) {
+		t.Fatal("ended uploader kept waiting for its exited reader")
+	}
+	for sentEnd, deadline := false, time.After(20*time.Second); !sentEnd; {
+		select {
+		case f := <-ended.send:
+			v, _ := ended.convStreams.Load("stream-test")
+			var req wire.ConvIngest
+			switch {
+			case v == nil:
+			case f.Type == wire.TypeConvStreamOpen:
+				v.(*convStream).onState(state)
+			case f.Type == wire.TypeConvIngest && f.Decode(&req) == nil:
+				sentEnd = req.End != nil
+				v.(*convStream).onAck(wire.ConvIngestAck{Batch: req.Batch, Result: "ok", Through: req.Through})
+			}
+		case <-deadline:
+			t.Fatal("replayed uploader did not send the End")
+		}
+	}
 	link := &RelayLink{}
 	link.convStoreAck.Store(true)
 	stream.link = link

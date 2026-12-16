@@ -91,6 +91,9 @@ type convStream struct {
 	bodyRejected   atomic.Int64
 	lastReject     atomic.Pointer[convUploadReject]
 	diag           atomic.Pointer[convStreamDiag]
+	// reread replays an ended session's record from the relay cursor on a
+	// fresh uploader; its own reader has exited and cannot take a resync.
+	reread func(end wire.ConvIngestEnd)
 }
 
 type convUploadReject struct {
@@ -334,6 +337,16 @@ func (s *convStream) flush(now time.Time) bool {
 		s.mu.Unlock()
 		return false
 	case convStreamOpening:
+		if s.resync != nil && s.endValue != nil && s.reread != nil {
+			end, reread := *s.endValue, s.reread
+			s.mode = convStreamClosed
+			s.firstSentAt.Store(0)
+			s.publishDiagLocked()
+			s.mu.Unlock()
+			s.link.convStreams.CompareAndDelete(s.session, s)
+			go reread(end)
+			return false
+		}
 		if !s.link.convStoreAck.Load() || s.resync != nil || !s.openAt.IsZero() && now.Sub(s.openAt) < 10*time.Second {
 			s.mu.Unlock()
 			return true
@@ -992,7 +1005,13 @@ func (l *RelayLink) onConvHelloAck(caps []string) {
 	l.convStreams.Range(func(_, value any) bool {
 		s := value.(*convStream)
 		s.mu.Lock()
-		if s.mode != convStreamLegacy && s.mode != convStreamClosed {
+		if !enabled && s.endValue != nil && s.mode != convStreamLegacy {
+			// An ended session has nothing left to read; it does not wait for
+			// the capability to come back.
+			s.mode = convStreamClosed
+			s.firstSentAt.Store(0)
+			s.publishDiagLocked()
+		} else if s.mode != convStreamLegacy && s.mode != convStreamClosed {
 			s.mode = convStreamOpening
 			s.resync = nil
 			s.committed = nil
@@ -1034,29 +1053,39 @@ func (l *RelayLink) finishOrphanConvs() {
 
 func (l *RelayLink) finishOrphanConv(record persistedSession) {
 	vendor := wire.VendorOf(record.Vendor)
-	row := agentRows[vendor]
-	path, err := row.archive.locate(record.Workspace, record.ResumeKey)
+	path, err := agentRows[vendor].archive.locate(record.Workspace, record.ResumeKey)
 	if err != nil || path == "" {
 		return
 	}
+	endedAt := time.Unix(record.EndedAtUnix, 0).UnixMilli()
+	if endedAt <= 0 {
+		endedAt = time.Now().UnixMilli()
+	}
+	l.replayEndedConv(record.SessionID, vendor, record.Workspace, path, endedAt, record.CleanExit)
+}
+
+// replayEndedConv reads an ended session's native record from the relay
+// cursor on an uploader of its own and sends the End.
+func (l *RelayLink) replayEndedConv(sessionID, vendor, workspace, path string, endedAt int64, clean bool) {
+	row := agentRows[vendor]
 	paths := []string{path}
 	if row.archive.rolloutScan {
-		paths = codexRolloutChain(path, record.Workspace, true)
+		paths = codexRolloutChain(path, workspace, true)
 	}
 	if len(paths) == 0 {
 		return
 	}
-	s := l.newConvStream(record.SessionID, vendor, "", "", record.Workspace)
+	s := l.newConvStream(sessionID, vendor, "", "", workspace)
 	if s == nil {
 		return
 	}
 	s.req.Existing = true
 	// Use the native reader's source/offset handling without starting a carrier.
-	opts := convproj.Options{SessionID: record.SessionID, Vendor: vendor, Cwd: record.Workspace,
-		Mask: convMaskBeforeClip, Ledger: newConvFileLedger(record.SessionID, convLedgerLogger(l.sup))}
+	opts := convproj.Options{SessionID: sessionID, Vendor: vendor, Cwd: workspace,
+		Mask: convMaskBeforeClip, Ledger: newConvFileLedger(sessionID, convLedgerLogger(l.sup))}
 	s.options(&opts)
 	proj := convproj.New(opts)
-	native := &ptySession{sessionID: record.SessionID, convVendor: vendor, convProj: proj, convStream: s}
+	native := &ptySession{sessionID: sessionID, convVendor: vendor, convProj: proj, convStream: s}
 	ctx, cancel := context.WithTimeout(l.sup.ctx, 15*time.Minute)
 	defer cancel()
 	defer func() {
@@ -1103,12 +1132,8 @@ func (l *RelayLink) finishOrphanConv(record persistedSession) {
 		return
 	}
 	resolveConvPrefixParent(native, tail.path, prefix)
-	endedAt := time.Unix(record.EndedAtUnix, 0).UnixMilli()
-	if endedAt <= 0 {
-		endedAt = time.Now().UnixMilli()
-	}
 	proj.ProcessExited(endedAt)
-	s.end(endedAt, wire.ConvRecordOutcome{}, record.CleanExit && len(tail.partial) == 0 && !tail.slimming)
+	s.end(endedAt, wire.ConvRecordOutcome{}, clean && len(tail.partial) == 0 && !tail.slimming)
 	select {
 	case <-ctx.Done():
 	case <-s.done:
