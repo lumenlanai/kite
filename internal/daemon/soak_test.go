@@ -55,7 +55,7 @@ done
 	defer cancel()
 	pool := secretmem.NewUnlocked(4 << 20)
 	defer pool.Close()
-	var writing, slow, overlap, masked, leaked atomic.Int64
+	var writing, slow, overlap, masked, leaked, seenDone atomic.Int64
 	guard, err := secretguard.New(secretguard.Options{Pool: pool, Key: []byte(strings.Repeat("k", 32)),
 		PersistLowEntropy: true, SlowScan: time.Millisecond, OnSlowScan: func(secretguard.ScanStat) {
 			slow.Add(1)
@@ -75,7 +75,6 @@ done
 		}
 	}
 	initialGuard, _ := json.Marshal(guard.Export())
-	var seenDone atomic.Int64
 	var heartbeats, pongs, startup []time.Duration
 	var logSamples [4][]time.Duration
 	var directoryReplies [3]atomic.Int64
@@ -293,7 +292,10 @@ done
 	runtime.ReadMemStats(&memory)
 	finalGuard, _ := json.Marshal(guard.Export())
 	info, _ := os.Stat(filepath.Join(dir, daemonEventOutboxFile))
-	finalGoroutines := runtime.NumGoroutine()
+	if memory.HeapAlloc > memoryAtMinute.HeapAlloc+48<<20 || runtime.NumGoroutine() > baseGoroutines+20 || info == nil || info.Size() > 256<<10 ||
+		len(finalGuard)*100 < len(initialGuard)*95 || len(finalGuard)*100 > len(initialGuard)*105 {
+		t.Error("daemon growth exceeded its budget")
+	}
 	cancel()
 	<-relayDone
 	p99 := func(samples []time.Duration) time.Duration {
@@ -304,13 +306,11 @@ done
 		t.Fatal("heartbeat or pong latency exceeded its budget")
 	}
 	logWrites := slices.Concat(logSamples[:]...)
-	if len(startup) != 240 || seenDone.Load() != 240 || len(logWrites) < 100000 || p99(startup) > 2*time.Second ||
-		p99(logWrites) > 50*time.Millisecond || slices.Max(logWrites) > 500*time.Millisecond {
-		t.Fatalf("workload or latency out of bounds: starts=%d, ends=%d, log writes=%d", len(startup), seenDone.Load(), len(logWrites))
+	if len(startup) != 240 || seenDone.Load() != 240 || len(logWrites) < 100000 {
+		t.Fatalf("workload: starts=%d, ends=%d, log writes=%d", len(startup), seenDone.Load(), len(logWrites))
 	}
-	if memory.HeapAlloc > memoryAtMinute.HeapAlloc+48<<20 || finalGoroutines > baseGoroutines+20 || info == nil || info.Size() > 256<<10 ||
-		len(finalGuard)*100 < len(initialGuard)*95 || len(finalGuard)*100 > len(initialGuard)*105 {
-		t.Error("daemon growth exceeded its budget")
+	if startupP99, logP99, logMax := p99(startup), p99(logWrites), slices.Max(logWrites); startupP99 > 2*time.Second || logP99 > 50*time.Millisecond || logMax > 500*time.Millisecond {
+		t.Fatalf("latency exceeded budget: startup p99 %v, log p99 %v, log max %v", startupP99, logP99, logMax)
 	}
 	if watch.samples.Load() < 200 || watch.episodes.Load() != 0 || slow.Load() == 0 || overlap.Load() == 0 ||
 		masked.Load() == 0 || leaked.Load() != 0 {
