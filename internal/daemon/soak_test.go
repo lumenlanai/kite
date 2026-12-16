@@ -206,6 +206,7 @@ done
 	for i := range 70 {
 		check(os.WriteFile(filepath.Join(records, safeRecordName(fmt.Sprint(i))+".jsonl"), nil, 0600))
 	}
+	defer link.sup.CloseAll()
 	link.registerOutboxStallSignal()
 	cleaned := make(chan error, 1)
 	go func() { cleaned <- link.ConnectOnce(ctx) }()
