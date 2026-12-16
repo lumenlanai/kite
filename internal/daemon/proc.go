@@ -406,7 +406,11 @@ type sessionMeta struct {
 	startDeadline    time.Time // ephemeral ACP startup budget, never persisted
 	resumed          *bool
 	readyEmitted     bool
-	lifecycleRunID   string // captured for this process, never read back from a later incarnation
+	// readyDue: this run's spawn path will emit session.ready. Until it has, native turn opens
+	// wait in heldNativeTurns so relay never sees a turn before ready (guarded by ProcSupervisor.mu).
+	readyDue        bool
+	heldNativeTurns []heldNativeTurn
+	lifecycleRunID  string // captured for this process, never read back from a later incarnation
 
 	requestID   string
 	agent       string
@@ -2520,6 +2524,11 @@ func (p *ProcSupervisor) sessionWorkspace(sessionID string) (string, bool) {
 }
 
 // emitSessionReady runs only after the child is registered and can accept input.
+type heldNativeTurn struct {
+	promptID, source string
+	atMs             int64
+}
+
 func (p *ProcSupervisor) emitSessionReady(sessionID string, meta sessionMeta) {
 	f, err := wire.NewFrame(wire.TypeSessionReady, wire.SessionReady{SessionID: sessionID, RunID: meta.lifecycleRunID, RequestID: meta.requestID})
 	if err != nil || p.emit == nil {
@@ -2532,4 +2541,15 @@ func (p *ProcSupervisor) emitSessionReady(sessionID string, meta sessionMeta) {
 	}
 	p.mu.Unlock()
 	p.emit(f)
+	// Ready is in the outbox: open the turns that arrived before it, in their order.
+	var held []heldNativeTurn
+	p.mu.Lock()
+	if current, ok := p.sessMeta[sessionID]; ok && current.lifecycleRunID == meta.lifecycleRunID {
+		held, current.heldNativeTurns, current.readyDue = current.heldNativeTurns, nil, false
+		p.sessMeta[sessionID] = current
+	}
+	p.mu.Unlock()
+	for _, turn := range held {
+		p.openNativeTurn(sessionID, turn.promptID, turn.atMs, turn.source)
+	}
 }

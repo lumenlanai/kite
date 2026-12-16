@@ -113,7 +113,8 @@ func TestStatusArbiterPrecedence(t *testing.T) {
 	if first != "native:osc7501:run-1:1" || second != "native:osc7501:run-1:2" {
 		t.Fatalf("local prompt namespace = %q, %q", first, second)
 	}
-	turns := newTurnArbiter("status", "claude-code", t.TempDir(), func(wire.Frame) bool { return true }, nil)
+	var frames []wire.Type
+	turns := newTurnArbiter("status", "claude-code", t.TempDir(), func(f wire.Frame) bool { frames = append(frames, f.Type); return true }, nil)
 	if _, opened, err := turns.OpenNative("run-1", "", turns.lastTerminalAt+1); opened || err != nil {
 		t.Fatalf("empty native prompt opened a turn, opened=%t err=%v", opened, err)
 	}
@@ -121,15 +122,24 @@ func TestStatusArbiterPrecedence(t *testing.T) {
 	backend := &promptWriteRecorder{}
 	sup := &ProcSupervisor{
 		sessions:     make(map[string]adapter.Session),
-		sessMeta:     map[string]sessionMeta{"status": {vendor: "claude-code", lifecycleRunID: "run-1"}},
+		sessMeta:     map[string]sessionMeta{"status": {vendor: "claude-code", lifecycleRunID: "run-1", readyDue: true}},
 		turnArbiters: map[string]*turnArbiter{"status": turns},
+		emit:         func(f wire.Frame) { frames = append(frames, f.Type) },
 	}
 	tty := ttySpecFor("claude-code")
 	tty.programStatus = spec
 	ps := newPTYSession(sup, "status", tty, t.TempDir(), backend, 80, 24)
 	t.Cleanup(func() { closeFixtureEmulator(ps) })
 	sup.sessions[ps.sessionID] = ps
+	frames = nil
 	sup.openNativeTurn(ps.sessionID, first, turns.lastTerminalAt, programStatusSource)
+	if len(frames) != 0 {
+		t.Fatalf("a native turn went out before session.ready: %v", frames)
+	}
+	sup.emitSessionReady(ps.sessionID, sup.sessMeta[ps.sessionID])
+	if len(frames) < 2 || frames[0] != wire.TypeSessionReady || frames[1] != wire.TypeTurnStarted {
+		t.Fatalf("frames after ready = %v, want session.ready then turn.started", frames)
+	}
 	if turns.openPrompt != first {
 		t.Fatalf("local status prompt did not open its turn: %q", turns.openPrompt)
 	}
@@ -143,5 +153,10 @@ func TestStatusArbiterPrecedence(t *testing.T) {
 	ps.replyProgramStatusQuery()
 	if len(writesOf(backend, "")) != 1 || latch.epoch != 3 {
 		t.Fatalf("query should write one response without moving the epoch, epoch=%d", latch.epoch)
+	}
+	sup.sessMeta[ps.sessionID] = sessionMeta{vendor: "claude-code", lifecycleRunID: "run-2"} // re-attached after a daemon restart: no ready due
+	sup.openNativeTurn(ps.sessionID, second, turns.lastTerminalAt, programStatusSource)
+	if held := sup.sessMeta[ps.sessionID].heldNativeTurns; len(held) != 0 {
+		t.Fatalf("a re-attached session held its native turn: %v", held)
 	}
 }

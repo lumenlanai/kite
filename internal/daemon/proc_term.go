@@ -936,6 +936,7 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 		// 登记前挂上：登记后到的每一条送达都走协议，不会有一条漏进旧的终端写入路径。
 		codexPS.codexProto.Store(codexLaunch.cs)
 	}
+	meta.readyDue = emitStarted                    // session.ready comes from this spawn: hold native turns until it is out
 	p.registerSessionLocked(sessionID, sess, meta) // now 种子活跃计时，交给 ptySession 热路径无锁更新
 	p.mu.Unlock()
 	if codexLaunch.cs != nil && codexPS != nil {

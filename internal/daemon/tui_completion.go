@@ -2047,6 +2047,12 @@ func (p *ProcSupervisor) openNativeTurn(sessionID, promptID string, atMs int64, 
 	p.mu.Lock()
 	sess, meta := p.sessions[sessionID], p.sessMeta[sessionID]
 	_, tui := sess.(termSession)
+	if tui && meta.readyDue {
+		meta.heldNativeTurns = append(meta.heldNativeTurns, heldNativeTurn{promptID: promptID, atMs: atMs, source: source})
+		p.sessMeta[sessionID] = meta
+		p.mu.Unlock()
+		return
+	}
 	p.mu.Unlock()
 	vendor := wire.VendorOf(meta.vendor)
 	if !tui || meta.kind == wire.SessionKindShell ||
