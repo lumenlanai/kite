@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 // C6 文件区的根：不限目录的机器默认显示会话目录（不是机器默认工作目录那一盘），能切到别的盘、能回到会话目录，
 // Windows 形态的路径整段不分大小写；配了允许目录的机器只能在其内切换，会话目录在范围外时说一句。
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { locale } from '../i18n'
+import { kite } from '../api/ws'
+import { dismissToast, useToasts } from '../composables/useToast'
+import type { FileEntry, FileTreeDelta, FileTreeResponse } from '../wire/events'
 import { useFleetStore } from '../stores/fleet'
 import type { Machine } from '../wire/view'
 import MachineFilesPanel from './MachineFilesPanel.vue'
@@ -95,3 +98,64 @@ describe('文件区的根', () => {
     expect(outside.get('[data-testid="mf-session-outside"]').text()).not.toMatch(/[一-鿿]/)
   })
 })
+
+describe('文件区的目录缓存与增量', () => {
+  afterEach(() => vi.restoreAllMocks())
+  it('第二次打开同一目录：请求没回来就先显示缓存，带上次的版本与订阅编号；增量原位应用，基准对不上就整列重取，失败时保留列表并只弹一条提醒', async () => {
+    for (const x of [...useToasts().items.value]) dismissToast(x.id)
+    const file = (name: string): FileEntry => ({ name, size: 1, mtime: 1_700_000_000, isDir: false })
+    const frames: Record<string, unknown>[] = []
+    const answers: Array<(p: Record<string, unknown>) => Promise<FileTreeResponse>> = []
+    vi.spyOn(kite, 'sendFileRequest').mockImplementation(((_: string, payload: Record<string, unknown>) => {
+      frames.push(payload)
+      return answers.shift()!(payload)
+    }) as never)
+    vi.spyOn(kite, 'sendFileTreeUnwatch').mockImplementation(() => {})
+    const head = { reqId: 'r', machineId: 'm1', root: '/work/repo', relPath: '' }
+    const pinia = createPinia()
+    useFleetStore(pinia).machines = [{ id: 'm1', online: true, owned: true, pending: 0, agents: [], os: 'linux', fileTreeWatch: true } as unknown as Machine]
+    const open = () => mount(MachineFilesPanel, { props: { machineId: 'm1', sessionRoot: '/work/repo', active: true }, global: { plugins: [pinia], stubs: { DirPicker: DirPickerStub, KSelect: true } }, attachTo: document.body })
+    const delta = (over: Partial<FileTreeDelta>) => (kite as unknown as { dispatch(raw: string): void }).dispatch(JSON.stringify({ type: 'file.tree.delta', payload: { ...head, baseVersion: 'v1', version: 'v2', added: [], changed: [], removed: [], dropped: false, ...over } }))
+
+    // 第一次打开：没有缓存，请求带订阅编号、不带版本。
+    answers.push(async () => ({ ...head, version: 'v1', entries: [file('a.txt'), file('b.txt')] }))
+    const first = open()
+    await flushPromises()
+    expect(frames[0]).toMatchObject({ machineId: 'm1', root: '/work/repo', watch: true })
+    expect(frames[0].known).toBeUndefined()
+    expect(first.text()).toContain('a.txt')
+    first.unmount()
+
+    // 第二次打开：请求还没回来，缓存里的条目已经在了；请求带上次的版本，订阅编号换了新的。
+    let release!: (r: FileTreeResponse) => void
+    answers.push(() => new Promise<FileTreeResponse>((resolve) => { release = resolve }))
+    const second = open()
+    await flushPromises()
+    expect(second.text()).toContain('a.txt')
+    expect(second.text()).toContain('b.txt')
+    expect(frames[1]).toMatchObject({ known: 'v1', watch: true })
+    expect(frames[1].watchId).not.toBe(frames[0].watchId)
+    release({ ...head, version: 'v1', entries: [], unchanged: true })
+    await flushPromises()
+    expect(second.text()).toContain('b.txt')
+
+    // 基准对得上的增量：原位应用，不再发请求。
+    delta({ added: [file('c.txt')], removed: ['b.txt'] })
+    await flushPromises()
+    expect(second.text()).toContain('c.txt')
+    expect(second.text()).not.toContain('b.txt')
+    expect(frames).toHaveLength(2)
+
+    // 基准对不上：整列重取（不带版本）；这次失败，列表保持原样，只弹一条带「重试」的提醒。
+    answers.push(() => Promise.reject(new Error('boom')))
+    delta({ baseVersion: 'zzz', version: 'v9' })
+    await flushPromises()
+    expect(frames).toHaveLength(3)
+    expect(frames[2].known).toBeUndefined()
+    expect(second.text()).toContain('c.txt')
+    const toasts = useToasts().items.value
+    expect(toasts).toHaveLength(1)
+    expect(toasts[0]).toMatchObject({ kind: 'warn', message: '没能刷新，先显示上次的内容', action: { label: '重试' } })
+  })
+})
+

@@ -38,9 +38,22 @@ export function decodeFileContent(b64: string): string {
   return decodeText(decodeFileBytes(b64))
 }
 
-/** 列目录树（含文件）。 */
-export function fileTree(machineId: string, root: string, relPath = ''): Promise<FileTreeResponse> {
-  return kite.sendFileRequest<FileTreeResponse>('file.tree.request', { reqId: reqId(), machineId, root, relPath })
+/**
+ * 列目录树（含文件）。
+ * known：上次拿到的目录版本，没变就只回 unchanged；watch + watchId：顺带订阅这个目录的增量（电脑声明支持时才带）。
+ */
+export function fileTree(machineId: string, root: string, relPath = '', opts?: { known?: string; watch?: boolean; watchId?: string }): Promise<FileTreeResponse> {
+  return kite.sendFileRequest<FileTreeResponse>('file.tree.request', {
+    reqId: reqId(), machineId, root, relPath,
+    ...(opts?.known ? { known: opts.known } : {}),
+    ...(opts?.watch ? { watch: true } : {}),
+    ...(opts?.watchId ? { watchId: opts.watchId } : {}),
+  })
+}
+
+/** 不再看这个目录：退订它的增量（订阅本身也会到期，这里是尽早放掉）。 */
+export function fileTreeUnwatch(machineId: string, root: string, relPath: string, watchId: string): void {
+  kite.sendFileTreeUnwatch({ machineId, root, relPath, watchId })
 }
 
 /** 批量判断这些路径在不在（对话正文里的路径）：只回存在与否、类型和相对 root 的写法，不回内容。一批最多 MAX_FILE_STAT_PATHS 条。带 sessionId 时也认这场对话的智能体自己的文件夹。 */
