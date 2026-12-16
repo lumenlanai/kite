@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { shallowReactive } from 'vue'
 import { CONV_FEATURE_NAV_V1, CONV_RECORD_ARRIVAL_WINDOW_MS, CONV_SNAPSHOT_DENIED_SESSION_STARTING, CONV_SNAPSHOT_NEGATIVE_REASONS } from '../wire/events'
-import { allowLiveConvCache, dropLiveConvCache, readConvCache, scheduleConvCacheWrite } from '../util/convCache'
+import { allowLiveConvCache, dropLiveConvCache, invalidateConvCache, readConvCache, scheduleConvCacheWrite } from '../util/convCache'
 import { itemTextBytes } from '../util/convWeight'
 import { isOwnUserItem, type NavIndex } from '../util/chatNav'
 import type { ConvCompacting, ConvDelta, ConvIndex, ConvItem, ConvLive, ConvRecordMeta, ConvSnapshot, ConvSnapshotDenied, ConvSupport, ConvUnavailableReason } from '../wire/events'
@@ -103,6 +103,7 @@ export interface ConvEntry {
   stored?: boolean
   /** 库里这一页读到的位置：库里 seq 不大于它的条目不会被尾巴的清理删掉。 */
   storedThrough?: number
+  fillPending?: boolean
   /** 记录还在整理时已自动重取了几次（到 RECORD_RETRY_DELAYS_MS 的长度就不再自动取，界面给「重试」）。 */
   recordTries: number
 }
@@ -250,6 +251,8 @@ export const useConvStore = defineStore('conv', () => {
   const loadStarted = new Set<string>()
   // 本地内容只来自浏览器缓存、还没被服务端快照对过的对话。
   const fromCache = new Set<string>()
+  const pendingHides = new Map<string, { from: number; to: number }[]>()
+  const deferredPages = new Map<string, Pending>()
   // detached 期间：缓冲满了丢过（回尾时改发 latest）/ 遇到过版本缺口（尾部状态已不可信）。
   const bufferLost = new Set<string>()
   const tailStale = new Set<string>()
@@ -309,6 +312,8 @@ export const useConvStore = defineStore('conv', () => {
     const f = inflight.get(key)
     if (f) clearTimeout(f.timer)
     inflight.delete(key)
+    settleHides(key)
+    deferredPages.delete(key)
     queues.delete(key)
     clearTimer(pumpTimers, key)
     clearTimer(backoffTimers, key)
@@ -425,7 +430,8 @@ export const useConvStore = defineStore('conv', () => {
       const cur = inflight.get(key)
       if (!cur || cur.requestId !== requestId) return
       inflight.delete(key)
-      settleFailed(key, cur)
+      if (cur.kind === 'tail' || cur.kind === 'fill') finishPageFailure(key, cur, true)
+      else settleFailed(key, cur)
       pump(key)
     }, REQUEST_TIMEOUT_MS)
     inflight.set(key, { ...p, requestId, timer, since })
@@ -434,6 +440,7 @@ export const useConvStore = defineStore('conv', () => {
 
   /** 一次请求最终没拿到（超时或被拒用尽）：按种类落状态。 */
   function settleFailed(key: string, f: Pending) {
+    settleHides(key)
     const e = entries[key]
     if (!e) return
     switch (f.kind) {
@@ -462,6 +469,28 @@ export const useConvStore = defineStore('conv', () => {
     }
   }
 
+  function finishPageFailure(key: string, f: Pending, transient: boolean) {
+    settleFailed(key, f)
+    deferredPages.set(key, { kind: f.kind, tries: 1 })
+    if (f.kind === 'fill') patch(key, { fillPending: true })
+    if (!transient || f.tries >= REQUEST_RETRIES) return
+    clearTimer(backoffTimers, key)
+    backoffTimers.set(key, setTimeout(() => {
+      backoffTimers.delete(key)
+      deferredPages.delete(key)
+      if (f.kind === 'tail') syncing.add(key)
+      enqueue(key, { kind: f.kind, tries: f.tries + 1 })
+    }, DENIED_BACKOFF_MS * 2 ** (f.tries - 1)))
+  }
+
+  function retryDeferredPage(key: string) {
+    const page = deferredPages.get(key)
+    if (!page || backoffTimers.has(key) || pending(key, page.kind)) return
+    deferredPages.delete(key)
+    if (page.kind === 'tail') syncing.add(key)
+    enqueue(key, page)
+  }
+
   /**
    * 服务端拒了这次取快照。否定码（离线 / 会话不在 / 没有对话能力）立即落成状态，不重发；
    * 其余是限流 / 正忙 / 排队已满这类暂时性的（未知码同样处理）：latest / jump 按退避重发，用尽仍没拿到就停下；
@@ -478,9 +507,9 @@ export const useConvStore = defineStore('conv', () => {
     const f = inflight.get(key)!
     clearTimeout(f.timer)
     inflight.delete(key)
+    settleHides(key)
     if (f.kind === 'tail' || f.kind === 'fill') {
-      // 尾巴被拒（电脑离线、对话已结束、限流）：库里读出的内容照旧显示，不落状态、不重发。
-      syncing.delete(key)
+      finishPageFailure(key, f, !(CONV_SNAPSHOT_NEGATIVE_REASONS as readonly string[]).includes(d.reason))
       pump(key)
       return
     }
@@ -555,6 +584,7 @@ export const useConvStore = defineStore('conv', () => {
   /** 往上翻：取当前最早一条之前的 PAGE 条。没有更早的、已经在等、或还没拿到第一份时什么都不做。 */
   function loadOlder(id: string, source: ConvSource = 'live') {
     const key = convKey(id, source)
+    retryDeferredPage(key)
     const e = entries[key]
     if (!e || e.watchers <= 0 || !e.hydrated || e.olderSeq <= 0 || e.loadingOlder || pending(key, 'older')) return
     patch(key, { loadingOlder: true })
@@ -564,6 +594,7 @@ export const useConvStore = defineStore('conv', () => {
   /** 往后取（缓存不在尾部时）：取缓存最后一条之后的 PAGE 条。 */
   function loadNewer(id: string, source: ConvSource = 'live') {
     const key = convKey(id, source)
+    retryDeferredPage(key)
     const e = entries[key]
     if (!e || e.watchers <= 0 || !e.hydrated || !e.detached || e.loadingNewer || pending(key, 'newer')) return
     patch(key, { loadingNewer: true })
@@ -677,7 +708,8 @@ export const useConvStore = defineStore('conv', () => {
       const cut = cur.items.length > PERSIST_TAIL
       const items = cut ? cur.items.slice(-PERSIST_TAIL) : cur.items
       const olderSeq = cut ? items[0]!.seq : cur.olderSeq
-      return { epoch: cur.epoch, rev: cur.rev, lastSeq: cur.lastSeq, olderSeq, support: cur.support, items, record: cur.record }
+      return { epoch: cur.epoch, rev: cur.rev, lastSeq: cur.lastSeq, olderSeq, support: cur.support, items, record: cur.record,
+        stored: cur.stored, storedThrough: cur.storedThrough }
     })
   }
 
@@ -701,6 +733,8 @@ export const useConvStore = defineStore('conv', () => {
           olderSeq: c.olderSeq,
           support: c.support,
           record: c.record ?? null,
+          stored: c.stored,
+          storedThrough: c.storedThrough,
           live: null,
           compacting: null,
           hydrated: true,
@@ -741,6 +775,7 @@ export const useConvStore = defineStore('conv', () => {
         buffers.delete(sessionId)
         bufferLost.delete(sessionId)
         tailStale.delete(sessionId)
+        fromCache.delete(sessionId)
         scrollDir.delete(sessionId)
         loadStarted.delete(sessionId)
         delete entries[sessionId]
@@ -861,6 +896,9 @@ export const useConvStore = defineStore('conv', () => {
       if (!f || f.requestId !== snap.requestId) return
       clearTimeout(f.timer)
       inflight.delete(key)
+    } else if (!snap.tail && f?.kind === 'latest' && fromCache.has(key)) {
+      // The explicit first page is authoritative for a persisted prefix.
+      return
     } else if (e.detached) {
       // 缓存不在尾部：尾部的一窗并不进来，只记下尾部有变化。
       tailStale.add(key)
@@ -885,7 +923,10 @@ export const useConvStore = defineStore('conv', () => {
           return
         default: {
           // 库里读出的首屏：先记下读到哪（缓冲里补上的直播按走库的规则处理），对话在进行时再向电脑要尾巴。
-          if (!snap.delta) patch(key, { stored: !!snap.stored, storedThrough: snap.stored ? (snap.storedThrough ?? 0) : 0 })
+          if (!snap.delta) {
+            deferredPages.delete(key)
+            patch(key, { stored: !!snap.stored, storedThrough: snap.stored ? (snap.storedThrough ?? 0) : 0, fillPending: false })
+          }
           onLatest(key, snap, raw, f && f.requestId === snap.requestId ? f : undefined)
           if (snap.stored && !isRecordKey(key)) requestTail(key)
           const current = entries[key]
@@ -894,6 +935,7 @@ export const useConvStore = defineStore('conv', () => {
         }
       }
     } finally {
+      if (snap.requestId) settleHides(key)
       pump(key)
     }
   }
@@ -952,9 +994,15 @@ export const useConvStore = defineStore('conv', () => {
     const got = snap.items ?? []
     const have = e.storedThrough ?? 0
     const last = got[got.length - 1]?.seq ?? have
+    if (snap.more && last <= have) {
+      deferredPages.set(key, { kind: 'fill', tries: 1 })
+      patch(key, { fillPending: true })
+      return
+    }
     patch(key, {
       items: mergeItems(e.items, got),
       storedThrough: snap.more ? last : Math.max(have, snap.storedThrough ?? 0, last),
+      fillPending: false,
     })
     if (snap.more) enqueue(key, { kind: 'fill', tries: 1 })
     evictFar(key)
@@ -1094,7 +1142,8 @@ export const useConvStore = defineStore('conv', () => {
     }
     // 要的是增量、回的是整窗（纪元换了、变化太多、服务端不支持增量）：整份替换，不和旧内容拼。
     // 已经被服务端快照对过的内容，同纪元下窗口之前的部分照留（用户往上翻加载过的更早页不能丢）；只有缓存里读出来的才整份换。
-    const sameEpoch = e.hydrated && (e.epoch === snap.epoch || (!!snap.stored && e.stored)) && !(cacheOnly && f?.since && f.requestId === snap.requestId)
+    const sameEpoch = e.hydrated && (e.epoch === snap.epoch || (!!snap.stored && e.stored)) &&
+      !(cacheOnly && (snap.stored || (f?.since && f.requestId === snap.requestId)))
     if (e.hydrated && e.epoch && e.epoch !== snap.epoch && e.nav) patch(key, { nav: null, navState: snap.index ? 'ready' : 'none' })
     let merged: ConvItem[]
     let olderSeq: number
@@ -1180,14 +1229,28 @@ export const useConvStore = defineStore('conv', () => {
     const items = e.items.filter((x) => !hides.some((h) => x.seq >= h.from && x.seq <= h.to))
     if (items.length === e.items.length) return
     patch(key, { items })
-    persist(key)
+    if (items.length) persist(key)
+    else invalidateConvCache(sessionOfKey(key), isRecordKey(key) ? 'record' : 'live', { ...e, items })
     scheduleIndex(key, true)
+  }
+
+  function settleHides(key: string) {
+    const hides = pendingHides.get(key)
+    pendingHides.delete(key)
+    if (hides) applyHide(key, hides)
   }
 
   function onEvent(d: ConvDelta) {
     const e = entries[d.sessionId]
     if (!e || e.watchers <= 0) return
-    if (d.op === 'hide') return applyHide(d.sessionId, d.hides ?? [])
+    retryDeferredPage(d.sessionId)
+    if (d.op === 'hide') {
+      const hides = d.hides ?? []
+      if (hides.length && inflight.has(d.sessionId)) {
+        pendingHides.set(d.sessionId, [...(pendingHides.get(d.sessionId) ?? []), ...hides])
+      }
+      return applyHide(d.sessionId, hides)
+    }
     // 首次整理完成：库里有了完整内容，重取最新一窗。
     if (d.op === 'stored') return requestSnapshot(d.sessionId, { replace: true, withIndex: true })
     if (!e.hydrated || syncing.has(d.sessionId)) {

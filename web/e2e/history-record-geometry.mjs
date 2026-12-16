@@ -90,6 +90,62 @@ try {
   at('收起浮层')
   await closePicker()
   sameLayout(closed, await layout(), '浮层收起后')
+
+  at('完整输出读取失败时的布局')
+  await page.waitForSelector('[data-testid="chat-rows"] [data-row-key]', { timeout: 10_000 })
+  const blobId = 'a'.repeat(64)
+  const sessionId = await page.evaluate(async (id) => {
+    const { useConvStore } = await import('/src/stores/conv.ts')
+    const conv = useConvStore()
+    const key = Object.keys(conv.entries).find((k) => k.startsWith('rec:') && conv.entries[k].watchers && conv.entries[k].record)
+    if (!key) throw new Error('未找到当前记录')
+    const sessionId = key.slice(4)
+    const e = conv.entries[key]
+    const seq = e.lastSeq + 1
+    conv.onSnapshot({
+      sessionId, epoch: e.epoch, rev: e.rev + 1, lastSeq: seq, support: e.support, record: e.record,
+      compacting: null, items: [...e.items, {
+        id: 'geometry-shell', kind: 'user', seq, text: '! echo geometry',
+        shell: { command: 'echo geometry', state: 'done', stdout: 'geometry', ref: { id, bytes: 8192 } },
+      }],
+    })
+    return sessionId
+  }, blobId)
+  const bodyPath = `/sessions/${encodeURIComponent(sessionId)}/conv-blobs/${blobId}`
+  let releaseFailure
+  const failure = new Promise((resolve) => { releaseFailure = resolve })
+  await page.route((url) => url.pathname.endsWith(bodyPath), async (route) => {
+    await failure
+    await route.fulfill({ status: 503, json: { error: 'retry' } })
+  })
+  const sent = page.waitForRequest((r) => r.method() === 'GET' && new URL(r.url()).pathname.endsWith(bodyPath), { timeout: 10_000 })
+  await page.getByTestId('chat-shell-body').click()
+  check(!!(await sent), '完整输出读取请求应已经发出')
+  const selector = '[data-testid="chat-rows"] [data-row-key], [data-testid="chat-shell"]'
+  const before = await page.evaluate((sel) => {
+    window.geometryNodes = Array.from(document.querySelectorAll(sel))
+    const boxes = window.geometryNodes.map((node) => {
+      const { left: l, top: t, width: w, height: h } = node.getBoundingClientRect()
+      return { l, t, w, h }
+    })
+    return { boxes, rows: window.geometryNodes.some((node) => node.hasAttribute('data-row-key')),
+      cards: window.geometryNodes.some((node) => node.matches('[data-testid="chat-shell"]')) }
+  }, selector)
+  check(before.rows && before.cards, '测量前应有可见行与输出卡片')
+  releaseFailure()
+  const toast = page.getByTestId('toast').filter({ hasText: '没能取到完整输出' })
+  await toast.waitFor({ state: 'visible', timeout: 10_000 })
+  check(await toast.isVisible(), '失败提示应出现在顶部浮层')
+  const after = await page.evaluate((sel) => {
+    const nodes = Array.from(document.querySelectorAll(sel))
+    return { sameNodes: nodes.length === window.geometryNodes.length && nodes.every((node, i) => node === window.geometryNodes[i]),
+      boxes: nodes.map((node) => {
+        const { left: l, top: t, width: w, height: h } = node.getBoundingClientRect()
+        return { l, t, w, h }
+      }) }
+  }, selector)
+  check(after.sameNodes && after.boxes.length > 0, '提示前后应测到同一批行和卡片节点')
+  before.boxes.forEach((box, i) => check(same(box, after.boxes[i]), `读取失败改变了第 ${i + 1} 个节点的布局`))
 } catch (e) {
   failures.push(`门没跑完（停在「${stage}」）：${e instanceof Error ? e.message : String(e)}`)
   await page.screenshot({ path: path.join(out, 'error.png') }).catch(() => undefined)

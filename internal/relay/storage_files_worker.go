@@ -316,6 +316,14 @@ func (p *trashStore) purgeStorageItem(ctx context.Context, owner string, i stora
 	if err = storageFileLock(ctx, tx, owner); err != nil {
 		return err
 	}
+	if i.Kind == "archive" && i.Path != "" {
+		var streamID string
+		err = tx.QueryRowContext(ctx, `SELECT session_id FROM conv_streams WHERE session_id=? AND owner=? FOR UPDATE`,
+			i.Path, owner).Scan(&streamID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
 	var state, ticket string
 	var until sql.NullTime
 	values := append([]any{owner}, args...)

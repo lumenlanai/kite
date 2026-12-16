@@ -762,6 +762,62 @@ func (p *Projection) resultPreview(text string) string {
 func (p *Projection) IngestItems(seqs []int64, withheld []int64) ([]wire.ConvIngestItem, int64, wire.ConvCursor) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.ingestItemsLocked(seqs, withheld)
+}
+
+type IngestPosition struct {
+	Through int64
+	Cursor  wire.ConvCursor
+}
+
+func (p *Projection) IngestItemCount() int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return int64(len(p.st.order))
+}
+
+// IngestBatch captures the item versions and the cursor for every possible cut
+// in a batch while the native reader is at a single projection revision.
+func (p *Projection) IngestBatch(seqs []int64, limit int) ([]wire.ConvIngestItem, []IngestPosition) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := min(len(seqs), limit)
+	items, through, cursor := p.ingestItemsLocked(seqs[:n], seqs[n:])
+	positions := make([]IngestPosition, len(items)+1)
+	for i := len(items); i >= 0; i-- {
+		positions[i] = IngestPosition{Through: through, Cursor: cursor}
+		if i > 0 {
+			it := items[i-1].Item
+			through = min(through, it.Seq-1)
+			point := p.st.ingest.source[it.ID]
+			if point.src.File < cursor.File || point.src.File == cursor.File && point.off < cursor.ReadOff {
+				cursor.File, cursor.ReadOff, cursor.Anchor = point.src.File, point.off, point.anchor
+			}
+		}
+	}
+	return items, positions
+}
+
+func (p *Projection) ReconcileIngest(committed []wire.ConvSeqID) []int64 {
+	versions := make(map[string]int64, len(committed))
+	for _, item := range committed {
+		versions[item.IDHash] = item.Ver
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var seqs []int64
+	if p.st.ingest == nil {
+		return seqs
+	}
+	for _, item := range p.st.order {
+		if p.st.finalLocked(item) && item.Ver > versions[itemIDHash(item.ID)] {
+			seqs = append(seqs, item.Seq)
+		}
+	}
+	return seqs
+}
+
+func (p *Projection) ingestItemsLocked(seqs []int64, withheld []int64) ([]wire.ConvIngestItem, int64, wire.ConvCursor) {
 	s := p.st
 	if s.ingest == nil {
 		return nil, 0, wire.ConvCursor{}

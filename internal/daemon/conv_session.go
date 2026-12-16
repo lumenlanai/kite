@@ -342,8 +342,9 @@ func (s *ptySession) convRebuild() {
 	}
 	s.convFeedMu.Lock()
 	s.convPending = nil
-	s.convFeedMu.Unlock()
+	s.convStream.sealGeneration()
 	s.convProj.Reset("")
+	s.convFeedMu.Unlock()
 	s.convProj.Muted(true)
 	s.convProj.Replaying(true)
 }

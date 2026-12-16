@@ -27,6 +27,9 @@ export interface CachedConv {
   rev: number
   lastSeq: number
   olderSeq: number
+  stored?: boolean
+  storedThrough?: number
+  invalidated?: boolean
   support: ConvSupport | null
   items: ConvItem[]
   /** 记录视图的元信息（完整性、来源、结局），直播视图没有。 */
@@ -148,12 +151,21 @@ const idbBackend: ConvCacheBackend = {
 let backend: ConvCacheBackend = idbBackend
 let disabled = false
 let account = ''
+let accountEpoch = 0
+let writes = Promise.resolve()
+
+function queueWrite(operation: () => Promise<void>): Promise<void> {
+  writes = writes.then(operation, operation)
+  return writes
+}
 
 /** 测试里换成内存后端；传 null 还原。 */
 export function setConvCacheBackendForTest(next: ConvCacheBackend | null): void {
   backend = next ?? idbBackend
   disabled = false
   account = ''
+  accountEpoch++
+  writes = Promise.resolve()
   for (const p of pending.values()) clearTimeout(p.timer)
   pending.clear()
   blocked.clear()
@@ -164,8 +176,14 @@ const keyOf = (sessionId: string, source: CacheSource) => `${account}:${sessionI
 /** 当前登录的账号：换账号或退出登录时，上一个账号的缓存整体清掉（缓存不跨账号、不留在公用电脑上）。 */
 export function setConvCacheAccount(next: string): void {
   const prev = account
+  if (prev === next) return
+  for (const p of pending.values()) clearTimeout(p.timer)
+  pending.clear()
+  blocked.clear()
+  disabled = false
+  accountEpoch++
   account = next
-  if (prev && prev !== next) void purgeAccount(prev)
+  if (prev) void queueWrite(() => purgeAccount(prev))
 }
 
 async function purgeAccount(id: string): Promise<void> {
@@ -173,7 +191,7 @@ async function purgeAccount(id: string): Promise<void> {
     const prefix = `${id}:`
     for (const m of await backend.list()) if (m.key.startsWith(prefix)) await backend.remove(m.key)
   } catch {
-    disabled = true
+    // A retired account's storage failure does not affect the current one.
   }
 }
 
@@ -194,16 +212,20 @@ function valid(v: unknown): v is CachedConv {
 export async function readConvCache(sessionId: string, source: CacheSource): Promise<CachedConv | null> {
   if (disabled || !account) return null
   const key = keyOf(sessionId, source)
+  const epoch = accountEpoch
   try {
+    await writes
+    if (epoch !== accountEpoch || disabled) return null
     const v = await backend.get(key)
+    if (epoch !== accountEpoch) return null
     if (v === undefined || v === null) return null
     if (!valid(v)) {
       await backend.remove(key).catch(() => {})
       return null
     }
-    return v
+    return v.invalidated ? null : v
   } catch {
-    disabled = true
+    if (epoch === accountEpoch) disabled = true
     return null
   }
 }
@@ -213,6 +235,9 @@ export interface CacheSnapshot {
   rev: number
   lastSeq: number
   olderSeq: number
+  stored?: boolean
+  storedThrough?: number
+  invalidated?: boolean
   support: ConvSupport | null
   items: ConvItem[]
   record?: ConvRecordMeta | null
@@ -235,26 +260,31 @@ function pack(s: CacheSnapshot): CachedConv {
     olderSeq = items[0]!.seq
     bytes = sizeOf(items)
   }
-  return { v: CACHE_VERSION, epoch: s.epoch, rev: s.rev, lastSeq: s.lastSeq, olderSeq, support: s.support, items, record: s.record ?? null, bytes, usedAt: Date.now() }
+  return { v: CACHE_VERSION, epoch: s.epoch, rev: s.rev, lastSeq: s.lastSeq, olderSeq, support: s.support, items,
+    stored: s.stored, storedThrough: s.storedThrough, invalidated: s.invalidated, record: s.record ?? null, bytes, usedAt: Date.now() }
 }
 
-async function writeNow(key: string, read: () => CacheSnapshot | null): Promise<void> {
+function writeNow(key: string, read: () => CacheSnapshot | null): Promise<void> {
+  const epoch = accountEpoch
   const snap = read()
-  if (!snap || !snap.items.length) return
-  const value = pack(snap)
-  try {
-    await backend.put(key, value)
-    const all = await backend.list()
-    let total = all.reduce((n, m) => n + m.bytes, 0)
-    if (total <= MAX_TOTAL_BYTES) return
-    for (const m of all.filter((x) => x.key !== key).sort((a, b) => a.usedAt - b.usedAt)) {
-      if (total <= EVICT_TO_BYTES) break
-      await backend.remove(m.key)
-      total -= m.bytes
+  if (!snap || (!snap.items.length && !snap.invalidated)) return Promise.resolve()
+  return queueWrite(async () => {
+    if (epoch !== accountEpoch || blocked.has(key) || disabled) return
+    try {
+      await backend.put(key, pack(snap))
+      if (epoch !== accountEpoch) return
+      const all = await backend.list()
+      let total = all.reduce((n, m) => n + m.bytes, 0)
+      if (total <= MAX_TOTAL_BYTES) return
+      for (const m of all.filter((x) => x.key !== key).sort((a, b) => a.usedAt - b.usedAt)) {
+        if (total <= EVICT_TO_BYTES || epoch !== accountEpoch) break
+        await backend.remove(m.key)
+        total -= m.bytes
+      }
+    } catch {
+      if (epoch === accountEpoch) disabled = true
     }
-  } catch {
-    disabled = true
-  }
+  })
 }
 
 /** 到点后放进浏览器空闲回调（没有该接口时下一个宏任务）；写之前再看一眼它有没有被拦下。 */
@@ -274,13 +304,27 @@ export function scheduleConvCacheWrite(sessionId: string, source: CacheSource, r
   const wait = Math.max(0, Math.min(WRITE_DEBOUNCE_MS, firstAt + WRITE_MAX_WAIT_MS - Date.now()))
   const timer = setTimeout(() => {
     const p = pending.get(key)
-    pending.delete(key)
     if (!p) return
     whenIdle(() => {
-      if (!blocked.has(key)) void writeNow(key, p.read)
+      if (pending.get(key) !== p) return
+      pending.delete(key)
+      void writeNow(key, p.read)
     })
   }, wait)
   pending.set(key, { timer, firstAt, read })
+}
+
+export function invalidateConvCache(sessionId: string, source: CacheSource, snapshot: CacheSnapshot): void {
+  if (!account) return
+  const key = keyOf(sessionId, source)
+  cancelWrite(key)
+  void writeNow(key, () => ({ ...snapshot, items: [], invalidated: true }))
+}
+
+function cancelWrite(key: string): void {
+  const p = pending.get(key)
+  if (p) clearTimeout(p.timer)
+  pending.delete(key)
 }
 
 /** 关页前把排队的写入立刻发出去（尽力而为）。 */
@@ -297,17 +341,15 @@ export async function dropLiveConvCache(sessionId: string): Promise<void> {
   if (!account) return
   const key = keyOf(sessionId, 'live')
   blocked.add(key)
-  const p = pending.get(key)
-  if (p) {
-    clearTimeout(p.timer)
-    pending.delete(key)
-  }
-  if (disabled) return
-  try {
-    await backend.remove(key)
-  } catch {
-    disabled = true
-  }
+  cancelWrite(key)
+  const epoch = accountEpoch
+  await queueWrite(async () => {
+    try {
+      await backend.remove(key)
+    } catch {
+      if (epoch === accountEpoch) disabled = true
+    }
+  })
 }
 
 /** 对话重新开始（续接）：允许再次缓存。 */

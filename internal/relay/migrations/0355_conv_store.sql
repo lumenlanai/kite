@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS conv_streams (
  cursor_json JSON NULL, support_json JSON NULL,
  meta_json JSON NULL,            -- 标题、工作目录、计数、起止、结局、complete
  nav_total BIGINT NOT NULL DEFAULT 0, archived_through BIGINT NOT NULL DEFAULT 0, pruned_through BIGINT NOT NULL DEFAULT 0,
+ next_part_no INT NOT NULL DEFAULT 0,
  ended_at DATETIME(6) NULL, updated_at DATETIME(6) NOT NULL,
  KEY conv_streams_due (state, ended_at), KEY conv_streams_owner (owner, updated_at), KEY conv_streams_machine (machine_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
@@ -22,7 +23,8 @@ CREATE TABLE IF NOT EXISTS conv_hides (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 CREATE TABLE IF NOT EXISTS conv_blobs (
  session_id VARCHAR(191) NOT NULL, blob_id CHAR(64) NOT NULL, bytes BIGINT NOT NULL, created_at DATETIME(6) NOT NULL,
- PRIMARY KEY (session_id, blob_id)
+ state VARCHAR(16) NOT NULL DEFAULT 'ready', reserved_at DATETIME(6) NULL, writer_id VARCHAR(64) NOT NULL DEFAULT '',
+ PRIMARY KEY (session_id, blob_id), KEY conv_blobs_reserved (state, reserved_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 CREATE TABLE IF NOT EXISTS conv_paths (          -- 条目引用过的文件路径，供 conv_file_tool 判断「对话里出现过」
  session_id VARCHAR(191) NOT NULL, path_hash CHAR(64) NOT NULL, PRIMARY KEY (session_id, path_hash)

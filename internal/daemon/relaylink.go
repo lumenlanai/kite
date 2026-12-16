@@ -131,6 +131,7 @@ const (
 type RelayLink struct {
 	convStoreAck               atomic.Bool
 	convStreams                sync.Map
+	convOrphansOnce            sync.Once
 	mcpServices                mcpServiceState
 	conversationTools          conversationToolState
 	conversationToolsCap       atomic.Bool

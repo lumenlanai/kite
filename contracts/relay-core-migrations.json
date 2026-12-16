@@ -1237,12 +1237,12 @@
   {
     "set": "core",
     "name": "0355_conv_store.sql",
-    "sha256": "c5798efc14beb2c5ce809718b6f761f7ef70265acef4e55cedd9371852d93a54"
+    "sha256": "1544047658cec75f0dc9455474541936e64c28d1380d4f97ebb309ede3794dd9"
   },
   {
     "set": "core",
     "name": "0356_conv_archive_parts.sql",
-    "sha256": "f9ee132427afe87ee2b8f686399152a7806f6dc09655b894f2fbdd73ff4b4a77"
+    "sha256": "fb60eb219887c3c33331853e9d7595949299375cf361af5e28ec80e221d295c2"
   },
   {
     "set": "core",

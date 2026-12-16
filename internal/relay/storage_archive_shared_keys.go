@@ -3,6 +3,8 @@ package relay
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"slices"
 )
 
 // The caller holds the owner file lock and the selected row lock. Keep these
@@ -16,6 +18,7 @@ func (p *trashStore) purgeArchiveItemTx(ctx context.Context, tx *sql.Tx, owner, 
 		return err
 	}
 	referenced := map[string]bool{}
+	sharedSession := false
 	for rows.Next() {
 		var row SessionArchive
 		row.AccountID = owner
@@ -25,6 +28,7 @@ func (p *trashStore) purgeArchiveItemTx(ctx context.Context, tx *sql.Tx, owner, 
 		for _, key := range []string{row.KeyJSONL, row.KeyMD, row.KeyMeta, recordKeyOf(row)} {
 			referenced[key] = true
 		}
+		sharedSession = sharedSession || row.SessionID == item.Path
 	}
 	if err == nil {
 		err = rows.Err()
@@ -32,6 +36,31 @@ func (p *trashStore) purgeArchiveItemTx(ctx context.Context, tx *sql.Tx, owner, 
 	_ = rows.Close()
 	if err != nil {
 		return err
+	}
+	var stream convStoredStream
+	err = tx.QueryRowContext(ctx, `SELECT session_id,owner,machine_id,state FROM conv_streams WHERE session_id=? AND owner=?`,
+		item.Path, owner).Scan(&stream.ID, &stream.Owner, &stream.Machine, &stream.State)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	purgeStream := stream.ID != "" && !sharedSession
+	if stream.ID != "" {
+		var running bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND ended_at IS NULL)`, stream.ID).Scan(&running); err != nil {
+			return err
+		}
+		purgeStream = purgeStream && !running
+		objects, err := convSessionObjectKeys(ctx, tx, stream)
+		if err != nil {
+			return err
+		}
+		for _, key := range objects {
+			if !purgeStream {
+				referenced[key] = true
+			} else if !slices.Contains(item.Keys, key) {
+				return storageErr("storage_preview_stale")
+			}
+		}
 	}
 	var keys []string
 	for _, key := range item.Keys {
@@ -65,6 +94,11 @@ func (p *trashStore) purgeArchiveItemTx(ctx context.Context, tx *sql.Tx, owner, 
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE session_archives SET state='purged',status='deleted',deleted_at=UTC_TIMESTAMP(6) WHERE account_id=? AND id=? AND state='purging'", owner, item.ID); err != nil {
 		return err
+	}
+	if purgeStream {
+		if err := deleteConvStreamTx(ctx, tx, stream.ID, true); err != nil {
+			return err
+		}
 	}
 	if err = p.fileAudit(ctx, tx, owner, owner, "purge", storageItemKey(item), "purged"); err != nil {
 		return err

@@ -2388,7 +2388,7 @@
     "CrossCut": null,
     "RuntimeColumns": null,
     "MaxWritesPerMin": 0,
-    "Retention": "随会话删除",
+    "Retention": "就绪对象随会话清理，未完成写入的租约为 1 小时",
     "Pending": ""
   },
   {
@@ -2403,7 +2403,7 @@
     "CrossCut": null,
     "RuntimeColumns": null,
     "MaxWritesPerMin": 0,
-    "Retention": "随会话删除",
+    "Retention": "就绪对象随会话清理，未完成写入的租约为 1 小时",
     "Pending": ""
   },
   {

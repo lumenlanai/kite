@@ -449,9 +449,11 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 		go func() {
 			ctx, cancel := context.WithTimeout(a.backgroundParent(), 10*time.Second)
 			defer cancel()
-			if err := a.convStore.detach(ctx, machineID); err != nil {
-				a.log.Warn("对话流切换到旧路径失败", zap.String("machine", machineID), zap.Error(err))
-			}
+			a.hub.dispatchCurrentDaemon(machineID, conn, func() {
+				if err := a.convStore.detach(ctx, machineID); err != nil {
+					a.log.Warn("对话流切换到旧路径失败", zap.String("machine", machineID), zap.Error(err))
+				}
+			})
 		}()
 	}
 	if ack, e := wire.NewFrame(wire.TypeHelloAck, ackPayload); e == nil {

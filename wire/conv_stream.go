@@ -13,6 +13,7 @@ type ConvStreamOpen struct {
 	Vendor            string `json:"vendor"`
 	AgentVersion      string `json:"agentVersion"`
 	HasHistory        bool   `json:"hasHistory,omitempty"`
+	Existing          bool   `json:"existing,omitempty"`
 	Incomplete        string `json:"incomplete,omitempty"`
 	Title             string `json:"title,omitempty"`
 	Workspace         string `json:"workspace,omitempty"`
@@ -59,6 +60,7 @@ type ConvIngest struct {
 	Hides       []ConvSeqRange   `json:"hides,omitempty"`
 	HideFromSrc *ConvSrc         `json:"hideFromSrc,omitempty"`
 	Rebuild     *ConvRebuild     `json:"rebuild,omitempty"` // Applies after Items and Hides.
+	Hide        *ConvHideRange   `json:"hide,omitempty"`
 	Through     int64            `json:"through"`
 	Cursor      ConvCursor       `json:"cursor"`
 	Support     *ConvSupport     `json:"support,omitempty"`
@@ -76,6 +78,12 @@ type ConvIngestItem struct {
 type ConvSeqRange struct {
 	From int64 `json:"from"`
 	To   int64 `json:"to"`
+}
+
+type ConvHideRange struct {
+	Gen     int   `json:"gen"`
+	FromSeq int64 `json:"fromSeq"`
+	ToSeq   int64 `json:"toSeq"`
 }
 
 type ConvRebuild struct {

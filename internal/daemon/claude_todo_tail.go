@@ -198,7 +198,7 @@ func (t *claudeTodoTailer) drainAndEmit() {
 			t.sess.convCatchUp(false)
 		}
 	}
-	if t.sess != nil {
+	if t.sess != nil && reachedEnd {
 		t.scanConvPrefix()
 	}
 	t.drainSubtasks(claudeTodoMaxChunks - chunksRead)
@@ -220,7 +220,7 @@ func (t *claudeTodoTailer) scanConvPrefix() {
 		return
 	}
 	if t.convPrefix == 0 {
-		t.sess.convStream.foundParent(parent, nil)
+		t.sess.convStream.resolveParent(parent, nil, false)
 		return
 	}
 	tail := nativeTail{path: t.path}
@@ -240,7 +240,8 @@ func (t *claudeTodoTailer) scanConvPrefix() {
 			}
 		}, nil)
 	}
-	t.sess.convStream.foundParent(parent, t.sess.convProj.RememberClaudePrefix(parent, chain))
+	source, found := t.sess.convProj.RememberClaudePrefix(parent, chain)
+	t.sess.convStream.resolveParent(parent, source, found)
 }
 
 // readChunk 从 offset 读一段增量（有界 + fsCall 超时兜底）。文件被换掉（变短）则回卷重来，

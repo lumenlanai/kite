@@ -1088,9 +1088,10 @@ func (s *ptySession) recordPayload(meta sessionMeta) []byte {
 	}
 	complete := s.finishOpenCodeConv()
 	endedAt := time.Now().UnixMilli()
-	if _, active := s.convStream.active(); active {
+	if s.convStream != nil {
+		_, active := s.convStream.active()
 		proj.ProcessExited(endedAt)
-		if s.convStream.end(endedAt, wire.ConvRecordOutcome{}, complete) {
+		if queued := s.convStream.end(endedAt, wire.ConvRecordOutcome{}, complete); queued && active {
 			return nil
 		}
 	}

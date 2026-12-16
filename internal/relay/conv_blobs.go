@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 
 	"github.com/lumenlanai/kite/kit/redact"
 )
@@ -29,6 +30,7 @@ var (
 	errConvBlobInvalid  = errors.New("invalid_arguments")
 	errConvBlobQuota    = errors.New("blob_quota")
 	errConvBlobMismatch = errors.New("session_mismatch")
+	errConvBlobWriting  = errors.New("retry")
 )
 
 type convBlobPage struct {
@@ -44,7 +46,10 @@ func validConvBlobID(id string) bool {
 	return err == nil
 }
 
-func convBlobKey(s convStoredStream, id string) string {
+func convBlobKey(s convStoredStream, id, writer string) string {
+	if writer != "" {
+		id += "." + writer
+	}
 	return archiveKey(archiveUserID(s.Owner), s.Machine, s.ID, "b/"+id)
 }
 
@@ -97,12 +102,8 @@ func (a *App) putConvBlob(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_arguments"})
 		return
 	}
-	if a.blobByteWindow != nil {
-		actor := mt.Owner
-		if actor == "" {
-			actor = "machine:" + mt.MachineID
-		}
-		if ok, retry := a.blobByteWindow.add(actor, int64(len(raw))); !ok {
+	if a.convBlobByteWindow != nil {
+		if ok, retry := a.convBlobByteWindow.add(mt.MachineID, int64(len(raw))); !ok {
 			c.Header("Retry-After", strconv.Itoa(max(1, int((retry+time.Second-1)/time.Second))))
 			c.JSON(http.StatusTooManyRequests, gin.H{"error": "retry"})
 			return
@@ -115,6 +116,9 @@ func (a *App) putConvBlob(c *gin.Context) {
 	case errors.Is(err, errConvBlobQuota):
 		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "blob_quota"})
 	case err != nil:
+		if errors.Is(err, errConvBlobWriting) {
+			c.Header("Retry-After", "1")
+		}
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "retry"})
 	default:
 		c.Status(http.StatusOK)
@@ -139,10 +143,13 @@ func (a *App) storeConvBlob(ctx context.Context, prior convStoredStream, id stri
 	if err != nil {
 		return err
 	}
-	var existing int64
-	err = tx.QueryRowContext(ctx, `SELECT bytes FROM conv_blobs WHERE session_id=? AND blob_id=?`, stream.ID, id).Scan(&existing)
+	var state string
+	err = tx.QueryRowContext(ctx, `SELECT state FROM conv_blobs WHERE session_id=? AND blob_id=?`, stream.ID, id).Scan(&state)
 	if err == nil {
-		return nil
+		if state == "ready" {
+			return nil
+		}
+		return errConvBlobWriting
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
@@ -155,14 +162,40 @@ func (a *App) storeConvBlob(ctx context.Context, prior convStoredStream, id stri
 	if total+size > convBlobQuota {
 		return errConvBlobQuota
 	}
-	if err := a.archiveStore.Put(ctx, convBlobKey(stream, id), body, "text/plain; charset=utf-8"); err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO conv_blobs(session_id,blob_id,bytes,created_at) VALUES (?,?,?,NOW(6))`, stream.ID, id, size)
+	writer := uuid.NewString()
+	_, err = tx.ExecContext(ctx, `INSERT INTO conv_blobs(session_id,blob_id,bytes,created_at,state,reserved_at,writer_id)
+		VALUES (?,?,?,NOW(6),'writing',NOW(6),?)`, stream.ID, id, size, writer)
 	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	key := convBlobKey(stream, id, writer)
+	if err := a.archiveStore.Put(ctx, key, body, "text/plain; charset=utf-8"); err != nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if deleteErr := a.archiveStore.Delete(cleanup, key); deleteErr == nil {
+			_, _ = db.ExecContext(cleanup, `DELETE FROM conv_blobs WHERE session_id=? AND blob_id=? AND writer_id=? AND state='writing'`, stream.ID, id, writer)
+		}
+		return err
+	}
+	published, err := db.ExecContext(ctx, `UPDATE conv_blobs SET state='ready'
+		WHERE session_id=? AND blob_id=? AND writer_id=? AND state='writing'
+			AND reserved_at >= DATE_SUB(NOW(6),INTERVAL 1 HOUR)`, stream.ID, id, writer)
+	if err != nil {
+		return err
+	}
+	if n, err := published.RowsAffected(); err != nil || n != 1 {
+		if err != nil {
+			return err
+		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = a.archiveStore.Delete(cleanup, key)
+		return errConvBlobWriting
+	}
+	return nil
 }
 
 func (a *App) getConvBlob(c *gin.Context) {
@@ -183,6 +216,46 @@ func (a *App) getConvBlob(c *gin.Context) {
 	default:
 		c.JSON(http.StatusOK, page)
 	}
+}
+
+func (a *App) reapConvBlobWrites(ctx context.Context) (bool, error) {
+	db := a.sqlDB()
+	rows, err := db.QueryContext(ctx, `SELECT b.session_id,c.owner,c.machine_id,b.blob_id,b.writer_id
+		FROM conv_blobs b JOIN conv_streams c ON c.session_id=b.session_id
+		WHERE b.state='writing' AND b.reserved_at < DATE_SUB(NOW(6),INTERVAL 1 HOUR)
+		ORDER BY b.reserved_at,b.session_id,b.blob_id LIMIT 8`)
+	if err != nil {
+		return false, err
+	}
+	type reservation struct {
+		stream     convStoredStream
+		id, writer string
+	}
+	var pending []reservation
+	for rows.Next() {
+		var b reservation
+		if err = rows.Scan(&b.stream.ID, &b.stream.Owner, &b.stream.Machine, &b.id, &b.writer); err != nil {
+			break
+		}
+		pending = append(pending, b)
+	}
+	if err == nil {
+		err = rows.Err()
+	}
+	rows.Close()
+	if err != nil {
+		return false, err
+	}
+	for _, b := range pending {
+		if err := a.archiveStore.Delete(ctx, convBlobKey(b.stream, b.id, b.writer)); err != nil {
+			return false, err
+		}
+		if _, err := db.ExecContext(ctx, `DELETE FROM conv_blobs WHERE session_id=? AND blob_id=? AND writer_id=?
+			AND state='writing' AND reserved_at < DATE_SUB(NOW(6),INTERVAL 1 HOUR)`, b.stream.ID, b.id, b.writer); err != nil {
+			return false, err
+		}
+	}
+	return len(pending) > 0, nil
 }
 
 func (a *App) readConvBody(ctx context.Context, actor, sid, id string, offset int64, limit int) (convBlobPage, error) {
@@ -207,7 +280,8 @@ func (a *App) readConvBody(ctx context.Context, actor, sid, id string, offset in
 		return convBlobPage{}, errConvBlobMissing
 	}
 	var size int64
-	err = db.QueryRowContext(ctx, `SELECT bytes FROM conv_blobs WHERE session_id=? AND blob_id=?`, sid, id).Scan(&size)
+	var writer string
+	err = db.QueryRowContext(ctx, `SELECT bytes,writer_id FROM conv_blobs WHERE session_id=? AND blob_id=? AND state='ready'`, sid, id).Scan(&size, &writer)
 	if errors.Is(err, sql.ErrNoRows) {
 		return convBlobPage{}, errConvBlobMissing
 	}
@@ -222,7 +296,7 @@ func (a *App) readConvBody(ctx context.Context, actor, sid, id string, offset in
 		return convBlobPage{}, errors.New("conversation storage range read unavailable")
 	}
 	end := min(size, offset+int64(min(limit, convBlobPageBytes)))
-	r, err := store.Open(ctx, convBlobKey(s, id), archiveByteRange{First: offset, Last: end - 1})
+	r, err := store.Open(ctx, convBlobKey(s, id, writer), archiveByteRange{First: offset, Last: end - 1})
 	if err != nil {
 		return convBlobPage{}, err
 	}

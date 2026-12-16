@@ -320,12 +320,12 @@ type ClaudeChainRecord struct {
 
 // RememberClaudePrefix restores ancestry only. Items are rebuilt by the
 // regular feed from the confirmed cursor.
-func (p *Projection) RememberClaudePrefix(parent string, records []ClaudeChainRecord) *wire.ConvSrc {
+func (p *Projection) RememberClaudePrefix(parent string, records []ClaudeChainRecord) (*wire.ConvSrc, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	c, ok := p.impl.(*claudeImpl)
 	if !ok || p.st.ingest == nil || len(records) == 0 {
-		return nil
+		return nil, false
 	}
 	byID := make(map[string]ClaudeChainRecord, len(records))
 	for _, record := range records {
@@ -333,7 +333,7 @@ func (p *Projection) RememberClaudePrefix(parent string, records []ClaudeChainRe
 	}
 	start, found := byID[parent]
 	if !found {
-		return nil
+		return nil, false
 	}
 	var ancestors []string
 	for record := start; record.UUID != "" && len(ancestors) < len(records); record = byID[record.Parent] {
@@ -351,9 +351,9 @@ func (p *Projection) RememberClaudePrefix(parent string, records []ClaudeChainRe
 		c.chainPos[id] = i
 	}
 	if parent == records[len(records)-1].UUID {
-		return nil
+		return nil, true
 	}
-	return &wire.ConvSrc{File: p.st.ingest.cursor.File, Pos: start.End}
+	return &wire.ConvSrc{File: p.st.ingest.cursor.File, Pos: start.End}, true
 }
 
 // beginTurn 开一轮并记在开轮的那条记录名下：回退分叉撤掉这条记录时，这一轮的标记一并撤掉。

@@ -404,6 +404,7 @@ type App struct {
 	enrollIPLimiter           *ratelimit.Keyed
 	blobActorLimiter          *ratelimit.Keyed
 	blobByteWindow            *blobByteWindow
+	convBlobByteWindow        *blobByteWindow
 	presignedFileLimiter      *ratelimit.Keyed
 	machineTokenSweepInterval time.Duration
 	modelFiling               *platformModelFiling
@@ -1079,6 +1080,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 		enrollIPLimiter:      ratelimit.NewKeyed(cfg.EnrollRatePerMin, cfg.EnrollBurst),
 		blobActorLimiter:     ratelimit.NewKeyed(cfg.BlobRatePerMin, cfg.BlobBurst),
 		blobByteWindow:       newBlobByteWindow(cfg.BlobActorWindowBytes, time.Minute),
+		convBlobByteWindow:   newBlobByteWindow(cfg.BlobActorWindowBytes, time.Minute),
 		presignedFileLimiter: ratelimit.NewKeyed(cfg.PresignedFileRatePerMin, cfg.PresignedFileBurst),
 		rollout:              newRolloutTracker(cfg.DaemonUpgradeHaltThreshold, log),
 		dualDetect:           newDualTracker(),

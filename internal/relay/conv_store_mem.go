@@ -4,9 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"maps"
-	"math"
 	"slices"
-	"strconv"
 	"sync"
 
 	"github.com/lumenlanai/kite/wire"
@@ -45,34 +43,25 @@ func (m *memConvStore) open(_ context.Context, initial convStoredStream, req wir
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s := m.sessions[req.SessionID]
-	if s == nil && initial.ID == req.SessionID && req.CommittedAfterSeq == 0 {
+	if s == nil && !req.Existing && initial.ID == req.SessionID && req.CommittedAfterSeq == 0 {
 		s = &memConvSession{stream: initial, items: make(map[int64]convStoredItem), ids: make(map[struct {
 			gen  int
 			hash string
 		}]int64)}
 		m.sessions[req.SessionID] = s
 	}
+	if s == nil && req.Existing {
+		return wire.ConvStreamState{SessionID: req.SessionID, Code: "stream_absent"}, nil
+	}
 	if s == nil || s.stream.Machine != initial.Machine || s.stream.Owner != initial.Owner {
 		return wire.ConvStreamState{SessionID: req.SessionID}, errConvSessionUnknown
 	}
 	out := openConvState(&s.stream, req)
-	if out.Code != "" || out.Cursor == nil {
+	if out.Code != "" || s.stream.State != convLive && s.stream.State != convBackfilling {
 		return out, nil
 	}
-	pos := out.Cursor.ReadOff
-	if s.stream.Vendor == convVendorCodex {
-		if out.Cursor.Anchor != "" {
-			value, err := strconv.ParseInt(out.Cursor.Anchor, 10, 64)
-			if err != nil {
-				return wire.ConvStreamState{}, err
-			}
-			pos = value
-		} else if pos != 0 {
-			pos = math.MaxInt64
-		}
-	}
 	for seq, it := range s.items {
-		if it.Gen == out.Gen && seq > req.CommittedAfterSeq && (it.Src.File > out.Cursor.File || it.Src.File == out.Cursor.File && it.Src.Pos >= pos) {
+		if it.Gen == out.Gen && seq > req.CommittedAfterSeq {
 			out.Committed = append(out.Committed, wire.ConvSeqID{Seq: seq, IDHash: it.IDHash, Ver: it.Item.Ver})
 		}
 	}

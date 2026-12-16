@@ -193,7 +193,11 @@ func (a *App) DeleteOwnerArchives(ctx context.Context, actor string) (archives i
 		return archives, archiveErr
 	}
 	for _, row := range rows {
-		for _, key := range []string{row.KeyJSONL, row.KeyMD, row.KeyMeta, a.Sessions().RecordKeyOf(row)} {
+		keys, err := a.RecordObjectKeys(ctx, row)
+		if err != nil {
+			return archives, err
+		}
+		for _, key := range keys {
 			if key != "" {
 				if archiveErr = objects.Delete(ctx, key); archiveErr != nil {
 					return archives, archiveErr

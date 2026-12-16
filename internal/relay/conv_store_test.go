@@ -3,6 +3,7 @@ package relay
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -65,6 +66,23 @@ func TestConvIngestIdempotentBySessionSeq(t *testing.T) {
 			open.SessionID = "missing"
 			if _, err := a.handleConvStreamOpen(ctx, "m-waits", "userA", open); !errors.Is(err, errConvSessionUnknown) {
 				t.Fatalf("unknown open: %v", err)
+			}
+			open.Existing = true
+			state, err = a.handleConvStreamOpen(ctx, "m-waits", "userA", open)
+			if err != nil || state.Code != "stream_absent" {
+				t.Fatalf("existing open of missing stream: %+v, %v", state, err)
+			}
+			if _, err := a.convStore.stream(ctx, open.SessionID); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("existing probe created a stream: %v", err)
+			}
+			open.SessionID = sid
+			req = wire.ConvIngest{SessionID: sid, Batch: 2, End: &wire.ConvIngestEnd{EndedAt: 5, Complete: true}}
+			if out, err := a.convStore.apply(ctx, "m-waits", req); err != nil || out.ack.Result != "ok" {
+				t.Fatalf("end: %+v %v", out.ack, err)
+			}
+			state, err = a.handleConvStreamOpen(ctx, "m-waits", "userA", open)
+			if err != nil || state.State != convSealed || state.Through != 1 {
+				t.Fatalf("existing open changed sealed stream: %+v, %v", state, err)
 			}
 		})
 	}
@@ -200,6 +218,32 @@ func TestConvArchivePartsAndPrune(t *testing.T) {
 		VALUES (?,'owner','machine','archived',2,2,2,DATE_SUB(NOW(6),INTERVAL 8 DAY),NOW(6))`, sid); err != nil {
 		t.Fatal(err)
 	}
+	old := "000-" + sid
+	if _, err := pg.db.ExecContext(ctx, `INSERT INTO conv_streams (session_id,owner,machine_id,state,through_seq,max_seq,ended_at,updated_at)
+		VALUES (?,'owner','machine','sealed',2,2,DATE_SUB(NOW(6),INTERVAL 9 DAY),NOW(6))`, old); err != nil {
+		t.Fatal(err)
+	}
+	oldStream, err := a.convStore.stream(ctx, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reserved, ok, err := a.reserveConvArchivePart(ctx, pg.db, oldStream, "old-writer", 2, 2, blob.Len())
+	if err != nil || !ok {
+		t.Fatalf("reserve: %+v, %t, %v", reserved, ok, err)
+	}
+	for _, key := range []string{reserved.ObjectKey, reserved.IndexKey} {
+		if err := a.archiveStore.Put(ctx, key, blob.Bytes(), "application/octet-stream"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	probe := oldStream
+	probe.PrunedThrough = 2
+	if parts, err := a.convArchiveParts(ctx, probe, 0, 0, false); err != nil || len(parts) != 0 {
+		t.Fatalf("reader exposed unfinished part: %+v, %v", parts, err)
+	}
+	if _, err := pg.db.ExecContext(ctx, `UPDATE conv_streams SET state='archived',archived_through=2 WHERE session_id=?`, old); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := pg.db.ExecContext(ctx, `INSERT INTO conv_archive_parts (session_id,part_no,from_seq,to_seq,object_key,index_key,items,bytes,created_at)
 		VALUES (?,1,1,2,?,?,2,?,NOW(6))`, sid, part.ObjectKey, part.IndexKey, blob.Len()); err != nil {
 		t.Fatal(err)
@@ -213,6 +257,70 @@ func TestConvArchivePartsAndPrune(t *testing.T) {
 	}
 	if outcome, err := a.convPrune(ctx); err != nil || outcome != schedule.Idle {
 		t.Fatalf("second prune = %v, %v", outcome, err)
+	}
+	oldStream, err = a.convStore.stream(ctx, old)
+	if err != nil || oldStream.PrunedThrough != 0 {
+		t.Fatalf("unfinished part advanced prune watermark: %+v, %v", oldStream, err)
+	}
+	if _, err := pg.db.ExecContext(ctx, `UPDATE conv_archive_parts SET reserved_at=DATE_SUB(NOW(6),INTERVAL 2 HOUR) WHERE session_id=?`, old); err != nil {
+		t.Fatal(err)
+	}
+	if outcome, err := a.convPrune(ctx); err != nil || outcome != schedule.Worked {
+		t.Fatalf("expired reservation was not reclaimed: %v, %v", outcome, err)
+	}
+	if count := pg.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM conv_archive_parts WHERE session_id=?`, old); count.Scan(&part.Part) != nil || part.Part != 0 {
+		t.Fatal("expired reservation row remains")
+	}
+	if _, err := pg.db.ExecContext(ctx, `UPDATE conv_streams SET state='sealed',archived_through=0 WHERE session_id=?`, old); err != nil {
+		t.Fatal(err)
+	}
+	oldStream, err = a.convStore.stream(ctx, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, ok, err := a.reserveConvArchivePart(ctx, pg.db, oldStream, "next-writer", 2, 2, blob.Len())
+	if err != nil || !ok || next.Part <= reserved.Part {
+		t.Fatalf("reservation reused a part number: previous=%d next=%d, %v", reserved.Part, next.Part, err)
+	}
+	if _, err := pg.db.ExecContext(ctx, `UPDATE conv_streams SET state='backfilling' WHERE session_id=?`, old); err != nil {
+		t.Fatal(err)
+	}
+	req := wire.ConvIngest{SessionID: old, Batch: 1, CaughtUp: true,
+		End: &wire.ConvIngestEnd{EndedAt: time.Now().UnixMilli(), Complete: true}}
+	if out, err := a.convStore.apply(ctx, "machine", req); err != nil || out.ack.Result != "ok" {
+		t.Fatalf("end during backfill: %+v %v", out.ack, err)
+	}
+	oldStream, err = a.convStore.stream(ctx, old)
+	if err != nil || oldStream.State != convSealed || oldStream.Meta.Complete {
+		t.Fatalf("end during backfill did not seal incomplete: %+v %v", oldStream, err)
+	}
+	if _, err := pg.db.ExecContext(ctx, `INSERT INTO session_archives
+		(id,session_id,account_id,machine_id,machine_name,title,vendor,workspace,key_jsonl,key_md,key_meta,status,archive_status,redacted,raw_size,archived_at)
+		VALUES (?,?, 'owner','machine','','fixture','claude-code','','','','','archived','stored',TRUE,0,NOW(6))`, "archive-"+sid, sid); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{
+		`INSERT INTO conv_hides(session_id,from_seq,to_seq,gen,created_at) VALUES (?,1,1,0,NOW(6))`,
+		`INSERT INTO conv_paths(session_id,path_hash) VALUES (?,REPEAT('a',64))`,
+		`INSERT INTO conv_blobs(session_id,blob_id,bytes,created_at) VALUES (?,REPEAT('b',64),1,NOW(6))`,
+	} {
+		if _, err := pg.db.ExecContext(ctx, query, sid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx, err := pg.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := deleteSessionTx(ctx, tx, sid); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"conv_streams", "conv_archive_parts", "conv_blobs", "conv_hides", "conv_paths"} {
+		var count int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE session_id=?`, sid).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("removing resident session changed archived %s: count=%d err=%v", table, count, err)
+		}
 	}
 }
 

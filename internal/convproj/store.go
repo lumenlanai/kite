@@ -133,7 +133,7 @@ func (s *store) put(it wire.ConvItem) bool {
 	if s.ingest != nil {
 		it.Ver = 1
 		if committed, ok := s.ingest.committed[itemIDHash(it.ID)]; ok {
-			it.Seq, it.Ver = committed.Seq, committed.Ver
+			it.Seq = committed.Seq
 			s.lastSeq--
 		}
 		s.ingest.source[it.ID] = s.ingest.current
@@ -228,10 +228,13 @@ func (s *store) ingestProgress() *IngestProgress {
 			continue
 		}
 		delete(i.dirty, id)
-		if _, replayed := i.committed[itemIDHash(id)]; replayed {
+		if committed, replayed := i.committed[itemIDHash(id)]; replayed {
 			delete(i.committed, itemIDHash(id))
-			i.published[id] = it.Ver
-			continue
+			if it.Ver <= committed.Ver {
+				it.Ver = committed.Ver
+				i.published[id] = committed.Ver
+				continue
+			}
 		}
 		if it.Ver > i.published[id] {
 			i.published[id] = it.Ver

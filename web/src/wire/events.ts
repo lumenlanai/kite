@@ -3116,6 +3116,42 @@ export interface ConvDelta {
   /** 只在 op=compacting 时看：带它 = 对话级压缩状态设成它；不带 = 撤除。 */
   compacting?: ConvCompacting
 }
+
+/** Daemon-to-relay conversation store open. Existing only probes a retained stream. */
+export interface ConvStreamOpen {
+  sessionId: string
+  vendor: string
+  agentVersion: string
+  existing?: boolean
+  hasHistory?: boolean
+  incomplete?: string
+  title?: string
+  workspace?: string
+  committedAfterSeq?: number
+}
+
+export interface ConvHideRange {
+  gen: number
+  fromSeq: number
+  toSeq: number
+}
+
+/** Daemon-to-relay conversation ingest, including the old generation's range on a rebuild. */
+export interface ConvIngest {
+  sessionId: string
+  batch: number
+  gen: number
+  items?: { item: ConvItem; src: { file: number; pos: number }; navW: number; paths?: string[] }[]
+  hides?: { from: number; to: number }[]
+  hideFromSrc?: { file: number; pos: number }
+  rebuild?: { newGen: number; fromSrc?: { file: number; pos: number } }
+  hide?: ConvHideRange
+  through: number
+  cursor: { gen: number; files: string[] | null; file: number; readOff: number; anchor?: string }
+  support?: ConvSupport
+  caughtUp?: boolean
+  end?: { endedAt: number; outcome: ConvRecordOutcome; complete: boolean }
+}
 /** 记录还没落盘的进行中工具：只描述开着的这一轮里「已经开始、记录里还没有」的工具，不含正文与结果。 */
 export interface ConvLive {
   turnId: string

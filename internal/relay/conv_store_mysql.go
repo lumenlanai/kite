@@ -5,9 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"math"
-	"strconv"
 
 	"github.com/lumenlanai/kite/relay/dbpolicy"
 	"github.com/lumenlanai/kite/wire"
@@ -20,6 +17,9 @@ func init() {
 		retention := "随会话删除"
 		if table == "conv_items" {
 			retention = "归档后保留 7 天，或随会话删除"
+		}
+		if table == "conv_archive_parts" || table == "conv_blobs" {
+			retention = "就绪对象随会话清理，未完成写入的租约为 1 小时"
 		}
 		dbpolicy.Register(dbpolicy.Table{Name: table, Class: dbpolicy.Direct, Home: "conv", Reason: dbpolicy.Journal,
 			Note: "对话流式入库与归档", Retention: retention})
@@ -85,7 +85,7 @@ func (m mysqlConvStore) open(ctx context.Context, initial convStoredStream, req 
 		return out, err
 	}
 	defer tx.Rollback()
-	if initial.ID != "" && req.CommittedAfterSeq == 0 {
+	if !req.Existing && initial.ID != "" && req.CommittedAfterSeq == 0 {
 		meta, err := json.Marshal(initial.Meta)
 		if err != nil {
 			return out, err
@@ -99,6 +99,10 @@ func (m mysqlConvStore) open(ctx context.Context, initial convStoredStream, req 
 		}
 	}
 	s, err := lockConvStream(ctx, tx, req.SessionID)
+	if req.Existing && errors.Is(err, sql.ErrNoRows) {
+		out.Code = "stream_absent"
+		return out, nil
+	}
 	if errors.Is(err, sql.ErrNoRows) || err == nil && (s.Machine != initial.Machine || s.Owner != initial.Owner) {
 		return out, errConvSessionUnknown
 	}
@@ -109,13 +113,13 @@ func (m mysqlConvStore) open(ctx context.Context, initial convStoredStream, req 
 	if out.Code != "" {
 		return out, nil
 	}
-	if s.Cursor != nil {
+	if s.State == convLive || s.State == convBackfilling {
 		out.Committed, out.More, err = committedConvItems(ctx, tx, s, req.CommittedAfterSeq)
 		if err != nil {
 			return out, err
 		}
 	}
-	if req.CommittedAfterSeq == 0 {
+	if !req.Existing && req.CommittedAfterSeq == 0 {
 		if err := saveConvStream(ctx, tx, s); err != nil {
 			return out, err
 		}
@@ -124,23 +128,9 @@ func (m mysqlConvStore) open(ctx context.Context, initial convStoredStream, req 
 }
 
 func committedConvItems(ctx context.Context, tx *sql.Tx, s convStoredStream, after int64) ([]wire.ConvSeqID, bool, error) {
-	pos := s.Cursor.ReadOff
-	if s.Vendor == convVendorCodex {
-		// Codex's native record number is its ordinal. Its byte cursor is solely
-		// for seeking the native file.
-		if s.Cursor.Anchor == "" && pos > 0 {
-			pos = math.MaxInt64
-		} else if s.Cursor.Anchor != "" {
-			var err error
-			pos, err = strconv.ParseInt(s.Cursor.Anchor, 10, 64)
-			if err != nil {
-				return nil, false, fmt.Errorf("codex cursor anchor: %w", err)
-			}
-		}
-	}
 	rows, err := tx.QueryContext(ctx, `SELECT seq,id_hash,ver FROM conv_items
-		WHERE session_id=? AND gen=? AND seq>? AND (src_file>? OR (src_file=? AND src_pos>=?))
-		ORDER BY seq LIMIT ?`, s.ID, s.Gen, after, s.Cursor.File, s.Cursor.File, pos, convCommittedPage+1)
+		WHERE session_id=? AND gen=? AND seq>? ORDER BY seq LIMIT ?`,
+		s.ID, s.Gen, after, convCommittedPage+1)
 	if err != nil {
 		return nil, false, err
 	}
@@ -262,6 +252,28 @@ func (m mysqlConvTx) bumpStatePending() error {
 func (m mysqlConvStore) detach(ctx context.Context, machine string) error {
 	_, err := m.db.ExecContext(ctx, `UPDATE conv_streams SET state='detached',updated_at=NOW(6)
 		WHERE machine_id=? AND state IN ('live','backfilling')`, machine)
+	return err
+}
+
+// The caller owns the stream row. A direct session deletion leaves the object
+// keys for the same reaper that handles interrupted writes.
+func deleteConvStreamTx(ctx context.Context, tx *sql.Tx, id string, objectsDeleted bool) error {
+	for _, table := range []string{"conv_items", "conv_hides", "conv_paths"} {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE session_id=?`, id); err != nil {
+			return err
+		}
+	}
+	for _, table := range []string{"conv_archive_parts", "conv_blobs"} {
+		query := `DELETE FROM ` + table + ` WHERE session_id=?`
+		if !objectsDeleted {
+			query = `UPDATE ` + table + ` SET state='writing', reserved_at=DATE_SUB(NOW(6),INTERVAL 2 HOUR) WHERE session_id=?`
+		}
+		if _, err := tx.ExecContext(ctx, query, id); err != nil {
+			return err
+		}
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE conv_streams SET state='deleted', cursor_json=NULL, support_json=NULL,
+		meta_json=NULL, updated_at=NOW(6) WHERE session_id=?`, id)
 	return err
 }
 

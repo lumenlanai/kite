@@ -113,7 +113,7 @@ func openConvState(stream *convStoredStream, req wire.ConvStreamOpen) wire.ConvS
 	if stream.State == convDetached {
 		return wire.ConvStreamState{SessionID: req.SessionID, State: stream.State, Code: convBatchInvalid}
 	}
-	if req.CommittedAfterSeq == 0 {
+	if !req.Existing && req.CommittedAfterSeq == 0 {
 		switch stream.State {
 		case convSealed, convArchived:
 			stream.State, stream.EndedAt = convLive, sql.NullTime{}
@@ -146,7 +146,6 @@ func applyConvIngest(s *convStoredStream, tx convStoreTx, req wire.ConvIngest) (
 		// The acknowledgment for the batch that switched generation may have been lost.
 		return out, nil
 	case !validConvIngest(req) || req.Gen != s.Gen:
-		s.State = convDetached
 		out.ack.Result, out.ack.Code = "refused", convBatchInvalid
 		return out, nil
 	case s.State == convSealed || s.State == convArchived:
@@ -194,11 +193,8 @@ func applyConvIngest(s *convStoredStream, tx convStoreTx, req wire.ConvIngest) (
 	}
 
 	hides := slices.Clone(req.Hides)
-	for _, source := range []*wire.ConvSrc{req.HideFromSrc, rebuildSource(req.Rebuild)} {
-		if source == nil {
-			continue
-		}
-		from, err := tx.sourceBoundary(*source)
+	if req.HideFromSrc != nil {
+		from, err := tx.sourceBoundary(*req.HideFromSrc)
 		if err != nil {
 			return convIngestResult{}, err
 		}
@@ -207,8 +203,8 @@ func applyConvIngest(s *convStoredStream, tx convStoreTx, req wire.ConvIngest) (
 		}
 	}
 	if req.Rebuild != nil {
-		if req.Rebuild.FromSrc == nil && req.HideFromSrc == nil && s.MaxSeq > 0 {
-			hides = append(hides, wire.ConvSeqRange{From: 1, To: s.MaxSeq})
+		if req.Hide.FromSeq > 0 {
+			hides = append(hides, wire.ConvSeqRange{From: req.Hide.FromSeq, To: req.Hide.ToSeq})
 		}
 		s.Gen = req.Rebuild.NewGen
 	}
@@ -226,14 +222,14 @@ func applyConvIngest(s *convStoredStream, tx convStoreTx, req wire.ConvIngest) (
 	if req.Support != nil {
 		s.Support = req.Support
 	}
-	if s.State == convBackfilling && req.CaughtUp {
+	if s.State == convBackfilling && req.CaughtUp && req.End == nil {
 		s.State, out.stored = convLive, true
 	}
-	if s.State == convLive && req.End != nil {
+	if (s.State == convLive || s.State == convBackfilling) && req.End != nil {
+		s.Meta.Complete = s.State == convLive && s.Meta.Complete && req.End.Complete
 		s.State = convSealed
 		s.EndedAt = sql.NullTime{Time: time.UnixMilli(req.End.EndedAt).UTC(), Valid: true}
 		s.Meta.EndedAt, s.Meta.Outcome = req.End.EndedAt, req.End.Outcome
-		s.Meta.Complete = s.Meta.Complete && req.End.Complete
 		if err := tx.bumpStatePending(); err != nil {
 			return convIngestResult{}, err
 		}
@@ -242,20 +238,17 @@ func applyConvIngest(s *convStoredStream, tx convStoreTx, req wire.ConvIngest) (
 	return out, nil
 }
 
-func rebuildSource(rebuild *wire.ConvRebuild) *wire.ConvSrc {
-	if rebuild == nil {
-		return nil
-	}
-	return rebuild.FromSrc
-}
-
 func validConvIngest(req wire.ConvIngest) bool {
 	targetGen := req.Gen
 	if req.Rebuild != nil {
 		targetGen++
-		if req.Rebuild.NewGen != targetGen {
+		h := req.Hide
+		if req.Rebuild.NewGen != targetGen || h == nil || h.Gen != req.Gen ||
+			h.ToSeq < h.FromSeq || h.FromSeq < 0 || (h.FromSeq == 0 && h.ToSeq != 0) {
 			return false
 		}
+	} else if req.Hide != nil {
+		return false
 	}
 	if req.Batch <= 0 || req.Gen < 0 || req.Through < 0 || req.Cursor.Gen != targetGen ||
 		req.Cursor.File < 0 || req.Cursor.File > 32767 || req.Cursor.ReadOff < 0 ||
