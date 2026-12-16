@@ -822,13 +822,7 @@ func (p *ProcSupervisor) resumeACP(cmd wire.SessionResume, st dshStateDoc, deadl
 		return fmt.Errorf("%s %s: %w", agenttext.T(agenttext.ZH, "acp.resume_workspace_invalid", nil), cmd.SessionID, err)
 	}
 	resumed := true
-	launchModel := st.SelectedModel
-	row, _ := rowFor(vendor)
-	if launchModel == "" && row.acp != nil && row.acp.startManaged != nil {
-		// Compatibility with pre-upgrade state files. Remove in the next release.
-		launchModel = st.Model
-	}
-	meta := sessionMeta{run: run, resumeSnapshot: &snapshot, lifecycleRunID: cmd.RunID, appMCP: cmd.AppMCP, appEnv: cmd.AppEnv, appMCPLoaded: true, appMCPUnavailable: cmd.AppMCPUnavailable, keyPlan: runtimePlan(cmd.KeySource, cmd.KeyVersion), startDeadline: deadline, actionProjectID: st.Identity.ProjectID, actionWorkOrderID: st.Identity.WorkOrderID, actionRole: st.Identity.Role, actionAttempt: st.Identity.Attempt, permissionMode: st.Identity.PermissionMode, purpose: st.Identity.Purpose, agent: st.Agent, vendor: vendor, workspace: workspace, launchModel: launchModel, requestID: cmd.RequestID, transport: wire.SessionTransportACP, resumed: &resumed}
+	meta := sessionMeta{run: run, resumeSnapshot: &snapshot, lifecycleRunID: cmd.RunID, appMCP: cmd.AppMCP, appEnv: cmd.AppEnv, appMCPLoaded: true, appMCPUnavailable: cmd.AppMCPUnavailable, keyPlan: runtimePlan(cmd.KeySource, cmd.KeyVersion), startDeadline: deadline, actionProjectID: st.Identity.ProjectID, actionWorkOrderID: st.Identity.WorkOrderID, actionRole: st.Identity.Role, actionAttempt: st.Identity.Attempt, permissionMode: st.Identity.PermissionMode, purpose: st.Identity.Purpose, agent: st.Agent, vendor: vendor, workspace: workspace, launchModel: st.SelectedModel, requestID: cmd.RequestID, transport: wire.SessionTransportACP, resumed: &resumed}
 	if err := p.bindArbiterResume(cmd.SessionID, vendor, cmd.RunID); err != nil {
 		p.finishResumeRun(run, "arbiter_unavailable", true, err.Error(), nil)
 		return err

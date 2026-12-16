@@ -336,10 +336,6 @@ func (a *App) populateMachineUpdateView(m *Machine, now time.Time, admit ...func
 		m.UpdateState, m.UpdateUnavailable = "unavailable", "activity_unknown"
 		return
 	}
-	if a.hasActiveUpgradeSchedule(m.ID, now) && !supportsUpgradeCancel(*m) {
-		m.UpdateState, m.UpdateUnavailable = "unavailable", "connector_too_old"
-		return
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	state, since, idle, working, reasons, err := a.updateWaitingState(ctx, *m, now, admit...)
@@ -403,22 +399,12 @@ func (a *App) hasActiveUpgradeSchedule(machineID string, now time.Time) bool {
 	return ok && rec.ScheduleRunID != "" && now.Before(rec.ScheduledUntil)
 }
 
-// Cancel was introduced in ; older daemons silently ignore it.
-func supportsUpgradeCancel(m Machine) bool {
-	version := m.DaemonBuildRef
-	if version == "" {
-		version = m.DaemonVersion
-	}
-	cmp, err := release.Compare(version, "v0.4.3")
-	return err == nil && cmp >= 0
-}
-
 // scheduledUpdateReady is called under the machine lifecycle lock by R2.
 // It never authorizes work when activity or pending starts are unknown.
 func (a *App) scheduledUpdateReady(ctx context.Context, m Machine, now time.Time) bool {
 	var reasons []wire.UpdateWaitReason
 	defer func() { a.noteUpdateWait(m.ID, "scheduled", reasons) }()
-	if !m.Online || !m.UpgradeBlockersKnown || !supportsUpgradeCancel(m) {
+	if !m.Online || !m.UpgradeBlockersKnown {
 		return false
 	}
 	activity := a.machineActivity(ctx, m)

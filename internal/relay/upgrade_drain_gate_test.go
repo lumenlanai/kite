@@ -312,12 +312,28 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 			live, _ := connect(from, []string{wire.CapAutoUpdate, wire.CapUpgradeStateInHeartbeat})
 			writeDaemonFrame(t, live, mustFrame(t, wire.TypeHeartbeat, wire.Heartbeat{UpgradeBlockersKnown: true, UpgradeInProgress: true, UpgradeTarget: target}))
 			waitDaemonUpgradeObservation(t, a, machine, "known empty blockers", func(m Machine) bool { return m.UpgradeBlockersKnown })
-			caps := []string{wire.CapAutoUpdate}
+			caps := []string{wire.CapAutoUpdate, wire.CapUpgradeStateInHeartbeat, wire.CapSessionUpgradeShutdown}
 			conn, frames := connect(from, caps)
 			if m, _ := a.registry.Get(machine); m.UpgradeBlockersKnown {
 				t.Fatal("replacement connection inherited the replaced connection's blockers")
 			}
 			writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHeartbeat, wire.Heartbeat{UpgradeBlockersKnown: true}))
+			if scenario.sessionID != "" {
+				frame := frames.wait(t, func(f wire.Frame) bool { return f.Type == wire.TypeSessionUpgradeDrain }, time.Second)
+				var shutdown wire.SessionUpgradeDrain
+				if err := frame.Decode(&shutdown); err != nil || !shutdown.Shutdown || shutdown.SessionID != scenario.sessionID {
+					t.Fatalf("shutdown frame = %+v err=%v", shutdown, err)
+				}
+				writeDaemonFrame(t, conn, mustFrame(t, wire.TypeSessionDone, wire.SessionDone{
+					SessionID: scenario.sessionID, RunID: shutdown.RunID, Code: wire.DSRErrorDaemonUpgrading,
+				}))
+				waitFor(t, func() bool {
+					s, ok := a.sessions.Get(scenario.sessionID)
+					return ok && !s.Running
+				}, "upgrade shutdown did not settle")
+				a.maybeDispatchDeferredUpgrade(machine)
+				running = nil
+			}
 			var force wire.DaemonUpgrade
 			if err := frames.wait(t, isUpgrade, time.Second).Decode(&force); err != nil || !force.Force || force.TargetVersion != target {
 				t.Fatalf("Force frame = %+v, err=%v", force, err)
@@ -351,7 +367,7 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 		setNow := func(at time.Time) { now = at; clock.Store(at.UnixNano()) }
 		setNow(now)
 		retire := func() {}
-		build := func(inProgress, heartbeatCap bool) (*App, *wsConn) {
+		build := func(inProgress bool) (*App, *wsConn) {
 			retire() // a rebuilt relay replaces the previous one; its writer and retries stop
 			a := NewAppWithDeps(&Config{DaemonAutoupdate: true, DaemonVersion: target}, zap.NewNop(), AppDeps{DB: pg})
 			a.sessions.now = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
@@ -367,7 +383,6 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 			a.registry.SetUpgradeBlockers(machine, nil)
 			conn := fakeDaemonConn()
 			conn.upgradeVersion, conn.upgradeBuildID = from, from
-			conn.upgradeHeartbeatCap = heartbeatCap
 			conn.upgradeProgress.Store(&upgradeProgress{InProgress: inProgress, Target: target, RunID: runID})
 			a.hub.addDaemon(machine, conn)
 			a.upgradeScheduler.rememberHello(machine, wire.Hello{
@@ -375,7 +390,7 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 			})
 			return a, conn
 		}
-		a, conn := build(false, true)
+		a, conn := build(false)
 		if err := a.saveMachineUpdateRun(ctx, machineUpdateRunRecord{RunID: runID, MachineID: machine, AccountID: "userA",
 			Target: "v0.1.0", Mode: "now", StartedAt: now, DispatchedAt: now, Outcome: "dispatched"}); err != nil {
 			t.Fatal(err)
@@ -453,17 +468,17 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 			}
 			waitFor(t, func() bool { return upgradeReportsSettled(&conn.upgradeStatus) }, "upgrade report was not applied")
 		}
-		a, conn = build(true, false)
-		conn.applyHeartbeatUpgradeProgress(&wire.Heartbeat{})
+		a, conn = build(true)
+		conn.applyHeartbeatUpgradeProgress(installing)
 		evaluate(0)
 		assertWait("update_in_progress", "", 0, time.Time{})
 		report(wire.DaemonUpgradeStatus{TargetVersion: "v0.0.1", Event: "replaced"})
-		if conn.upgradeProgress.Load() == nil {
-			t.Fatal("a replaced report without RunID cleared another run's install state")
+		if state := conn.upgradeProgress.Load(); state == nil || !state.InProgress {
+			t.Fatal("a replaced report changed another run's install state")
 		}
-		report(wire.DaemonUpgradeStatus{RunID: runID, TargetVersion: target, Event: "no-write-permission", Level: wire.UpgradeLevelWarn})
-		if conn.upgradeProgress.Load() != nil {
-			t.Fatal("legacy terminal status did not clear install state")
+		conn.applyHeartbeatUpgradeProgress(&wire.Heartbeat{})
+		if state := conn.upgradeProgress.Load(); state == nil || state.InProgress {
+			t.Fatal("heartbeat did not clear install state")
 		}
 		// A wedged report worker fills the queue with progress; the install's end still gets in.
 		wedged := fakeDaemonConn()
@@ -478,7 +493,7 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 		if _, err := pg.db.ExecContext(ctx, `UPDATE machine_upgrade_waiting SET notified_target=?, notified_at=? WHERE machine_id=?`, target, now, machine); err != nil {
 			t.Fatal(err)
 		}
-		a, conn = build(true, true)
+		a, conn = build(true)
 		conn.applyHeartbeatUpgradeProgress(installing)
 		evaluate(0)
 		assertWait("update_in_progress", "", 0, time.Time{})

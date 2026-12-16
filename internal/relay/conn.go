@@ -111,7 +111,6 @@ type wsConn struct {
 	// shutdownContinued is set on this connection's first heartbeat with known
 	// blockers, the point at which an open shutdown list may continue.
 	shutdownContinued              atomic.Bool
-	upgradeHeartbeatCap            bool   // immutable after daemon admission
 	upgradeVersion, upgradeBuildID string // immutable after admission
 	inputTracePending              atomic.Int32
 	reliableQ                      chan reliableIngressItem

@@ -239,7 +239,6 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	conn.eventAckCap = a.terminalInboxReady && terminalEventAckNegotiated(hello.Caps, a.terminalInbox)
 
 	conn.heartbeatWake = make(chan struct{}, 1)
-	conn.upgradeHeartbeatCap = wire.HasCap(hello.Caps, wire.CapUpgradeStateInHeartbeat)
 	conn.upgradeProgress.Store(&upgradeProgress{InProgress: hello.UpgradeInProgress, RunID: hello.UpgradeRunID})
 	conn.upgradeVersion, conn.upgradeBuildID = hello.Version, daemonBuildID(hello)
 	machineID := mt.MachineID
@@ -860,9 +859,6 @@ func (a *App) acceptDaemonHeartbeat(machineID string, conn *wsConn, frame wire.F
 }
 
 func (conn *wsConn) applyHeartbeatUpgradeProgress(heartbeat *wire.Heartbeat) bool {
-	if !conn.upgradeHeartbeatCap {
-		return false
-	}
 	next := upgradeProgress{InProgress: heartbeat.UpgradeInProgress, RunID: heartbeat.UpgradeRunID, Target: heartbeat.UpgradeTarget}
 	previous := conn.upgradeProgress.Swap(&next)
 	return previous == nil || *previous != next
