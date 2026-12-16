@@ -3,9 +3,7 @@
 // 只写用户看得见的事实，不出现接口名、内部工具名、内部状态名或研发进度用语。
 export const pluginsZh = {
   'plugins.nav': '插件',
-  'plugins.all': '全部插件',
   'plugins.add': '添加插件',
-  'plugins.empty': '还没有插件。装一个官方插件，或接入你自己的服务，智能体就能多做几件事。',
 
   'plugins.source.official': '官方',
   'plugins.source.builtin': '云端自带',
@@ -54,7 +52,6 @@ export const pluginsZh = {
   'plugins.act.refresh': '重新读取',
   'plugins.act.signin': '登录',
 
-  'plugins.sec.overview': '概览',
   'plugins.sec.abilities': '它能做什么',
   'plugins.sec.connection': '连接',
   'plugins.sec.recent': '最近使用',
@@ -82,13 +79,11 @@ export const pluginsZh = {
   'plugins.guide.content': '说明内容',
   'plugins.guide.uses': '会用到',
   'plugins.guide.usesNone': '不需要别的能力',
-  'plugins.guide.offNote': '已停用：智能体不会再读这份说明。',
 
   'plugins.add.title': '添加插件',
   'plugins.add.tab.url': '从地址安装',
   'plugins.add.tab.own': '自己接入',
   'plugins.add.cat.all': '全部',
-  'plugins.add.cat.ops': '运维',
   'plugins.add.url.label': '安装地址',
   'plugins.add.url.hint': '填插件发布页给出的安装地址。不是灵澜发布的插件，只能在你自己的电脑上运行。',
   'plugins.add.url.bad': '这不是一个可用的安装地址，请检查后重填。',
@@ -143,14 +138,10 @@ export const pluginsZh = {
   'plugins.toast.cardAction': '已提交：{action}',
   'plugins.toast.failed': '没办成，稍后再试',
 
-  'plugins.intro': '智能体能用的本事都在这里：官方与第三方插件、你接入的服务、你写给它的说明。点一项看它能做什么、在哪里运行。',
-  'plugins.listLabel': '插件列表',
   'plugins.loading': '正在读取插件',
   'plugins.loadFailed': '插件没读出来。',
   'plugins.retry': '重试',
   'plugins.search': '搜索插件',
-  'plugins.noMatch': '没有符合条件的插件',
-  'plugins.pickOne': '在左边选一个插件',
   'plugins.add.catLabel': '分类',
   'plugins.group.need': '需要你处理',
   'plugins.short.revoked': '发布方收回了这个版本',
@@ -271,9 +262,7 @@ export const pluginsZh = {
 
 export const pluginsEn: Record<keyof typeof pluginsZh, string> = {
   'plugins.nav': 'Plugins',
-  'plugins.all': 'All plugins',
   'plugins.add': 'Add plugin',
-  'plugins.empty': 'No plugins yet. Install an official plugin or connect your own service, and your agents can do more.',
 
   'plugins.source.official': 'Official',
   'plugins.source.builtin': 'Built in',
@@ -322,7 +311,6 @@ export const pluginsEn: Record<keyof typeof pluginsZh, string> = {
   'plugins.act.refresh': 'Reload',
   'plugins.act.signin': 'Sign in',
 
-  'plugins.sec.overview': 'Overview',
   'plugins.sec.abilities': 'What it can do',
   'plugins.sec.connection': 'Connection',
   'plugins.sec.recent': 'Recent use',
@@ -350,13 +338,11 @@ export const pluginsEn: Record<keyof typeof pluginsZh, string> = {
   'plugins.guide.content': 'Guide',
   'plugins.guide.uses': 'Uses',
   'plugins.guide.usesNone': 'Needs no other abilities',
-  'plugins.guide.offNote': 'Off: your agents won’t read this guide.',
 
   'plugins.add.title': 'Add plugin',
   'plugins.add.tab.url': 'From an address',
   'plugins.add.tab.own': 'Add your own',
   'plugins.add.cat.all': 'All',
-  'plugins.add.cat.ops': 'Operations',
   'plugins.add.url.label': 'Install address',
   'plugins.add.url.hint': 'Paste the install address from the plugin’s release page. Plugins not published by Lumenlan only run on your own computer.',
   'plugins.add.url.bad': 'That isn’t a usable install address. Check it and try again.',
@@ -411,14 +397,10 @@ export const pluginsEn: Record<keyof typeof pluginsZh, string> = {
   'plugins.toast.cardAction': 'Submitted: {action}',
   'plugins.toast.failed': 'That didn’t work. Try again later',
 
-  'plugins.intro': 'Everything your agents can do lives here: official and third-party plugins, services you connect, and guides you write. Pick one to see what it can do and where it runs.',
-  'plugins.listLabel': 'Plugins',
   'plugins.loading': 'Loading plugins',
   'plugins.loadFailed': 'Couldn’t load plugins.',
   'plugins.retry': 'Retry',
   'plugins.search': 'Search plugins',
-  'plugins.noMatch': 'No matching plugins',
-  'plugins.pickOne': 'Pick a plugin on the left',
   'plugins.add.catLabel': 'Category',
   'plugins.group.need': 'Needs you',
   'plugins.short.revoked': 'Withdrawn by the publisher',
