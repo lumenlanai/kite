@@ -36,6 +36,10 @@ const (
 	// it cannot hold back the items and the End queued behind it.
 	convBodyAttempts = 5
 	convBodyRetryFor = 10 * time.Minute
+	// One flush uploads at most this many bodies, or for this long, before it
+	// lets a batch go out.
+	convBodyDrain    = 32
+	convBodyDrainFor = time.Second
 )
 
 type convBodyTry struct {
@@ -379,50 +383,68 @@ func (s *convStream) flush(now time.Time) bool {
 		s.sendBatch(req, now)
 		return true
 	}
-	var body convproj.ConvBody
-	for _, payload := range s.bodyQueue {
-		body = payload
-		break
-	}
-	if body.Ref.ID != "" && !now.Before(s.bodyRetryAt) {
-		s.mu.Unlock()
-		result, wait := s.link.uploadConvBlob(s.session, body)
-		s.mu.Lock()
-		if result == "retry" {
-			try := s.bodyTry[body.Ref.ID]
-			if try.first.IsZero() {
-				try.first = now
-			}
-			try.n++
-			if try.n >= convBodyAttempts || time.Since(try.first) >= convBodyRetryFor {
-				result = "blob_timeout"
-			} else {
-				if s.bodyTry == nil {
-					s.bodyTry = make(map[string]convBodyTry)
+	if body := s.nextBodyLocked(now); body.Ref.ID != "" {
+		// Drain the queue in this pass instead of one body per tick, but yield
+		// after convBodyDrain bodies or convBodyDrainFor so a batch and the End
+		// can go out between runs. The lock is never held across an upload.
+		var rejected [][2]string
+		started := time.Now()
+		for n := 1; ; n++ {
+			s.mu.Unlock()
+			result, wait := s.link.uploadConvBlob(s.session, body)
+			s.mu.Lock()
+			if result == "retry" {
+				try := s.bodyTry[body.Ref.ID]
+				if try.first.IsZero() {
+					try.first = now
 				}
-				s.bodyTry[body.Ref.ID] = try
+				try.n++
+				if try.n >= convBodyAttempts || time.Since(try.first) >= convBodyRetryFor {
+					result = "blob_timeout"
+				} else {
+					if s.bodyTry == nil {
+						s.bodyTry = make(map[string]convBodyTry)
+					}
+					s.bodyTry[body.Ref.ID] = try
+				}
 			}
-		}
-		switch result {
-		case "retry":
-			s.bodyRetryAt = time.Now().Add(max(time.Second, wait))
-		default:
-			delete(s.bodyQueue, body.Ref.ID)
-			delete(s.bodyTry, body.Ref.ID)
-			s.bodyBytes -= body.Ref.Bytes
-			s.bodyDone[body.Ref.ID] = result
-			s.bodyRetryAt = time.Time{}
-			if result != "ok" {
-				s.noteReject(result, true)
+			switch result {
+			case "retry":
+				s.bodyRetryAt = time.Now().Add(max(time.Second, wait))
+			default:
+				delete(s.bodyQueue, body.Ref.ID)
+				delete(s.bodyTry, body.Ref.ID)
+				s.bodyBytes -= body.Ref.Bytes
+				s.bodyDone[body.Ref.ID] = result
+				s.bodyRetryAt = time.Time{}
+				if result != "ok" {
+					s.noteReject(result, true)
+					rejected = append(rejected, [2]string{body.Ref.ID, result})
+				}
+			}
+			if result == "retry" || s.mode != mode || n >= convBodyDrain || time.Since(started) >= convBodyDrainFor {
+				break
+			}
+			if body = s.nextBodyLocked(time.Now()); body.Ref.ID == "" {
+				break
 			}
 		}
 		s.publishDiagLocked()
-		s.mu.Unlock()
-		if result != "ok" && result != "retry" {
-			s.logReject(result)
-			s.proj.RejectBody(body.Ref.ID)
+		more := len(s.bodyQueue) > 0 && s.bodyRetryAt.IsZero()
+		if s.mode != mode || len(rejected) > 0 {
+			s.mu.Unlock()
+			for _, r := range rejected {
+				s.logReject(r[1])
+				s.proj.RejectBody(r[0])
+			}
+			if more {
+				s.signal()
+			}
+			return true
 		}
-		return true
+		if more {
+			defer s.signal()
+		}
 	}
 	if s.sealing || s.parent != "" || now.Before(s.retryAt) ||
 		(len(s.frozen) == 0 && !s.force && s.endValue == nil && len(s.hides) == 0 && s.hideFromSrc == nil &&
@@ -510,6 +532,17 @@ func (s *convStream) flush(now time.Time) bool {
 	}
 	s.sendBatch(req, now)
 	return true
+}
+
+// nextBodyLocked returns a queued body that may be uploaded now, or a zero body.
+func (s *convStream) nextBodyLocked(now time.Time) convproj.ConvBody {
+	if now.Before(s.bodyRetryAt) {
+		return convproj.ConvBody{}
+	}
+	for _, body := range s.bodyQueue {
+		return body
+	}
+	return convproj.ConvBody{}
 }
 
 func (s *convStream) pendingSeqs() []int64 {
