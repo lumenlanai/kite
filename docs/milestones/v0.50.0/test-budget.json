@@ -8,5 +8,9 @@
       "web/scripts/check-mock-knobs.mjs": 80,
       "scripts/check_deadcode.py": 80
     }
+  },
+  "plugins": {
+    "functions": 13,
+    "lines": 2900
   }
 }

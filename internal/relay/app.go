@@ -581,6 +581,7 @@ type App struct {
 	sshDialContext func(context.Context, string, string) (net.Conn, error)
 	hostedTerms    hostedTerminalState
 	mcp            *mcpRuntime
+	addons         addonStore
 	// opPassword —— 操作密码（二级密码）高危二次确认门（Path P·纯产品安全）：argon2id
 	// 6 位口令 + 短时效放行 grant，挂删机器 / 发起分享。总非 nil。
 	opPassword *OpPassword
@@ -1421,6 +1422,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 		}
 	}
 	app.initMCP()
+	app.initAddonStore()
 	app.installPromptEpisodes(deps)
 	app.installJourney()
 	//  原 step-up（E1 TOTP 二次鉴别）已退役——全部门重构为下方操作密码门。

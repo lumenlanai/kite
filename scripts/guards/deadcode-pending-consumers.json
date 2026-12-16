@@ -1,0 +1,199 @@
+{
+  "entries": [
+    {
+      "symbol": "internal/relay/addon/index.go::FetchIndex",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon/index.go::Index.Release",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon/index.go::Index.Revoked",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon/index.go::Release.valid",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon/index.go::fetchIndexBytes",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon/index.go::sameIndexOrigin",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon/index.go::validSHA256",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon/manifest.go::CheckPrefix",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon/manifest.go::Diff",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon/manifest.go::Manifest.OpsEntry",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon/manifest.go::Manifest.Permissions",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon/manifest.go::Manifest.toolView",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon/manifest.go::PluginDiff.Widens",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon/manifest.go::PluginDiff.Wire",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon/manifest.go::PrefixConflict.Error",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon/manifest.go::PrefixConflict.Unwrap",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon/manifest.go::serverHost",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon/manifest_rules.go::InputError.Error",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon/manifest_rules.go::Manifest.Validate",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon/manifest_rules.go::Manifest.validateCards",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon/manifest_rules.go::Manifest.validateCredentials",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon/manifest_rules.go::Manifest.validateServers",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon/manifest_rules.go::Manifest.validateTool",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon/manifest_rules.go::Parse",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon/manifest_rules.go::hasLabel",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon/manifest_rules.go::reservedPrefix",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon/manifest_rules.go::secretHeader",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon/manifest_rules.go::uniqueJSONKeys",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon/manifest_rules.go::validHost",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon/manifest_rules.go::validSemver",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon_lifecycle.go::App.addonPrefixFree",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon_store.go::App.addonPrefixOf",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon_store.go::addonStore.deleteInstall",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon_store.go::addonStore.getInstall",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon_store.go::addonStore.getRevocation",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon_store.go::addonStore.insertInstall",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon_store.go::addonStore.prefixConflict",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon_store.go::addonStore.putRevocation",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    },
+    {
+      "symbol": "internal/relay/addon_store.go::addonStore.updateInstall",
+      "consumerLane": "K-BE",
+      "reason": "PR② 接线"
+    }
+  ]
+}
