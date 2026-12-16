@@ -139,6 +139,28 @@ func productionShapeGuard(t *testing.T) *Guard {
 	return g
 }
 
+const fixedV049TestKey = "v049-fixture-test-key-0123456789"
+
+func TestRecordGuardV049Fixture(t *testing.T) {
+	entries := make([]ExportEntry, 0, 15)
+	for i := 0; i < 15; i++ {
+		entry := ExportEntry{
+			SessionID: fmt.Sprintf("s_fixture_owner_%02d", i),
+			RequestID: fmt.Sprintf("r_fixture_%02d", i),
+		}
+		value := fmt.Sprintf("KTCANARY-v049-%02d-616a7f2c063b5d19", i) + strings.Repeat("z", i%3*8)
+		for _, variant := range Variants([]byte(value)) {
+			entry.Fingerprint = append(entry.Fingerprint, MakeFingerprint([]byte(fixedV049TestKey), entry.SessionID, variant).toFile())
+		}
+		entries = append(entries, entry)
+	}
+	raw, err := json.MarshalIndent(entries, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println(string(raw))
+}
+
 func TestWritersAndLogLinesDoNotWaitForFingerprintScan(t *testing.T) {
 	g := productionShapeGuard(t)
 	readMarker := canary()
