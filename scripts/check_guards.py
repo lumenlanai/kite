@@ -50,11 +50,14 @@ from scripts.guards.core import (  # noqa: E402
     Violation,
     in_github_actions,
     baseline_growth,
+    bucket_ceilings,
+    covered,
     baseline_path,
     load_baseline,
     matches_any,
     mode_of,
     shrink_only,
+    split_bucket,
     write_baseline,
     write_step_summary,
 )
@@ -130,8 +133,14 @@ def select(gates: list[Gate], args: argparse.Namespace) -> list[Gate]:
 def evaluate(gate: Gate, violations: list[Violation]) -> tuple[list[Violation], list[str]]:
     keys = {v.key for v in violations}
     baseline = load_baseline(gate.id) if gate.baseline else set()
-    new = [v for v in violations if v.key not in baseline]
-    stale = sorted(baseline - keys)
+    if not gate.bucketed:
+        return [v for v in violations if v.key not in baseline], sorted(baseline - keys)
+    # 按档位：基线里同一单元的档位 ≥ 当前档位就容忍（代码缩短不报）；单元整个消失才算陈旧。
+    # 降档后残留的高档位 key 不出注解，下次 --update-baseline 收紧到当前档位。
+    ceilings = bucket_ceilings(baseline)
+    new = [v for v in violations if not covered(v.key, baseline, ceilings)]
+    units = {parts[0] for parts in map(split_bucket, keys) if parts}
+    stale = sorted(k for k in baseline - keys if (split_bucket(k) or (k, 0))[0] not in units)
     return new, stale
 
 
@@ -190,7 +199,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.update_baseline:
             if gate.baseline:
                 existing = load_baseline(gate.id) if baseline_path(gate.id).is_file() else None
-                keep, refused = shrink_only({v.key for v in violations}, existing, rebuild=args.rebuild_baseline)
+                keep, refused = shrink_only(
+                    {v.key for v in violations}, existing, rebuild=args.rebuild_baseline, bucketed=gate.bucketed
+                )
                 write_baseline(gate.id, keep)
                 print(f"{gate.id} {gate.title}: 基线已更新（{len(keep)} 条）")
                 for key in sorted(refused):
@@ -211,7 +222,9 @@ def main(argv: list[str] | None = None) -> int:
         if mode == ENFORCE and (new or stale):
             failed = True
         if mode == ENFORCE and gate.baseline and baseline_ref:
-            growth = baseline_growth(ROOT, [gate.id], {gate.id: load_baseline(gate.id)}, baseline_ref)
+            growth = baseline_growth(
+                ROOT, [gate.id], {gate.id: load_baseline(gate.id)}, baseline_ref, bucketed=gate.bucketed
+            )
             for item in growth.grown:
                 print(annotate("error", gate, f"基线只许缩不许涨：{item} 不在 {baseline_ref} 的基线里（修掉违例，不要往基线里加）"))
             for item in growth.stale_waivers:
