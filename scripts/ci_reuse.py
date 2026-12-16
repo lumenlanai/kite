@@ -209,7 +209,7 @@ def verdict(needs, plan_outputs, ctx):
         wanted = "success" if run == "true" else "skipped"
         if results.get(key) != wanted:
             errors.append(f"{key}: expected {wanted}, got {results.get(key)}")
-    return errors, not errors and not off
+    return errors, not errors and not off and ctx != "pr-release"
 
 
 def write_outputs(outputs):
