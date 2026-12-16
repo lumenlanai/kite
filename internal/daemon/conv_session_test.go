@@ -403,6 +403,11 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 	var old bytes.Buffer
 	pad := strings.Repeat("x", 4<<10)
 	for i := 1; old.Len() < 80<<20; i++ {
+		if i == 4000 {
+			// The rollback-point line cannot be read and is longer than the replay window.
+			fmt.Fprintf(&old, `{"timestamp":"2026-11-01T00:00:00Z","ordinal":%d,"payload":%s`+"\n", i, strings.Repeat("x", 33<<20))
+			continue
+		}
 		fmt.Fprintf(&old, `{"timestamp":"2026-11-01T00:00:00Z","ordinal":%d,"type":"event_msg","payload":{"type":"item_completed","turn_id":"turn","item":{"type":"UserMessage","id":"old-%d","content":[{"type":"text","text":"%s"}]}}}`+"\n", i, i, pad)
 	}
 	meta := `{"type":"session_meta","payload":{"id":"new","history_base":{"thread_id":"old","end_ordinal_exclusive":4000}}}` + "\n"

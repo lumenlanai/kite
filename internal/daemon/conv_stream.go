@@ -120,6 +120,20 @@ func (s *convStream) noteReject(code string, body bool) {
 	}
 }
 
+// markIncomplete records that part of the native record could not be read:
+// the End then reports the record as incomplete.
+func (s *convStream) markIncomplete(path string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.incomplete = true
+	s.mu.Unlock()
+	if s.link != nil && s.link.log != nil {
+		s.link.log.Warn("conversation record prefix unreadable", zap.String("session", s.session), zap.String("path", path))
+	}
+}
+
 func (s *convStream) logReject(code string) {
 	if s.link != nil && s.link.log != nil {
 		fields := []zap.Field{zap.String("session", s.session), zap.String("code", code), zap.Int64("bodyRejected", s.bodyRejected.Load())}
