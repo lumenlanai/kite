@@ -146,6 +146,7 @@ export interface PluginInstallResult {
   decisionIds?: string[]
   preview?: OpsPreview
   connectCard?: string
+  idempotencyKey?: string
 }
 
 export interface PluginCatalogPage {
@@ -201,7 +202,7 @@ export interface AddonInvoke {
 
 export type AddonResult = { reqId: string } & (
   | { result: unknown; code?: never }
-  | { result?: never; code: string }
+  | { result?: never; code: string; retryAfterSec?: number }
 )
 
 export interface AddonStop {

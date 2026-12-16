@@ -149,6 +149,10 @@ type PluginInstallResult struct {
 	DecisionIDs []string    `json:"decisionIds,omitempty"`
 	Preview     *OpsPreview `json:"preview,omitempty"`
 	ConnectCard string      `json:"connectCard,omitempty"`
+
+	// IdempotencyKey comes back with needs_confirmation; retrying with it
+	// reuses the same pending install and service id.
+	IdempotencyKey string `json:"idempotencyKey,omitempty"`
 }
 
 type PluginCatalogPage struct {
@@ -214,9 +218,10 @@ type AddonInvoke struct {
 }
 
 type AddonResult struct {
-	ReqID  string          `json:"reqId"`
-	Result json.RawMessage `json:"result,omitempty"`
-	Code   string          `json:"code,omitempty"`
+	ReqID         string          `json:"reqId"`
+	Result        json.RawMessage `json:"result,omitempty"`
+	Code          string          `json:"code,omitempty"`
+	RetryAfterSec int             `json:"retryAfterSec,omitempty"` // with plugin_unavailable: seconds until a retry can succeed
 }
 
 type AddonStop struct {
