@@ -248,6 +248,9 @@ func TestSessionAgentInstallTools(t *testing.T) {
 		var skill sessiontools.ProductSkill
 		mcpCheck.True(t, local.Status == wire.ActionToolStatusOK && json.Unmarshal(local.Data, &skill) == nil, local)
 		checkAttachment("conversation", skill, sections[attachmentSection], entries["conversation"])
+		hostArgs := map[string]any{"section": "host"}
+		localHost := call("s-attended", sessiontools.GetSkill, hostArgs)
+		mcpCheck.True(t, localHost.Status == wire.ActionToolStatusOK && strings.Contains(string(localHost.Data), "kite_diagnose_daemon"), localHost)
 
 		team, teamRouter := newEnrollApp()
 		team.caps.TeamPolicy = true
@@ -255,6 +258,8 @@ func TestSessionAgentInstallTools(t *testing.T) {
 			mcpCheck.True(t, client.Tool(t, sessiontools.GetSkill, attachmentArgs, &skill), entry)
 			tools, _ := relaytest.ListMCPTools(t, client, func(*http.Request) {})
 			checkAttachment(entry, skill, agenttext.T(agenttext.ZH, "runtime.skill.attachments_http", nil), names(tools))
+			mcpCheck.True(t, client.Tool(t, sessiontools.GetSkill, hostArgs, &skill), entry)
+			mcpCheck.True(t, len(skill.Sections) == 1 && !strings.Contains(skill.Sections[0].Body, "kite_diagnose_daemon"), entry)
 		}
 		delete(skillSections, attachmentSection)
 		for entry, bearer := range map[relaytest.SkillEntry]string{"user": "alice", "agent": token} {

@@ -106,7 +106,6 @@ func TestStallWatchdogDumpsSanitizedStacksOnce(t *testing.T) {
 	if !strings.Contains(log.String(), `"trigger":"heartbeat"`) || strings.Contains(log.String(), `"stacks"`) {
 		t.Fatal("a second episode within ten minutes did not produce only a summary")
 	}
-
 	home := t.TempDir()
 	t.Setenv("KITE_DAEMON_STALL_WATCHDOG", "0")
 	t.Setenv("HOME", home)
