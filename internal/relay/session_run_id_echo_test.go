@@ -59,6 +59,10 @@ func TestPhaseStartLegacyFollowsRunIDEcho(t *testing.T) {
 		if start.KeySource != wire.AgentKeySourceLocal {
 			t.Fatalf("%s: key source = %q, want the plan's local source", requestID, start.KeySource)
 		}
+		// 账号语言在拿机器锁之前读好，随起会话带下去。
+		if start.AgentLocale != string(a.accountAgentLocale("userA")) {
+			t.Fatalf("%s: agent locale = %q, want the account locale", requestID, start.AgentLocale)
+		}
 		s, ok := a.sessions.Get(start.RequestedSessionID)
 		if !ok {
 			t.Fatalf("no prepared session for %s", requestID)

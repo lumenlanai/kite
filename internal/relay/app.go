@@ -5937,10 +5937,23 @@ func (a *App) routeSessionStart(machineID string, f wire.Frame) sessionRoute {
 	if route := a.readinessDispatchGate(machineID, f); !route.Routed {
 		return route
 	}
+	// 会话语言在拿机器锁之前读，并且有截止时间：账号设置读得慢不能挡住这台机器的准入。
+	var locale agenttext.Locale
+	if f.Type == wire.TypeSessionStart {
+		var start wire.SessionStart
+		if f.Decode(&start) == nil && start.Kind != wire.SessionKindShell && start.AgentLocale == "" && start.StartedBy != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), sessionStartLocaleTimeout)
+			locale = a.accountAgentLocaleCtx(ctx, start.StartedBy)
+			cancel()
+		}
+	}
 	unlockMachine := a.lockMachineForAdmission(machineID)
 	defer unlockMachine()
-	return a.routeSessionStartLocked(machineID, f)
+	return a.routeSessionStartLocked(machineID, f, locale)
 }
+
+// sessionStartLocaleTimeout 是起会话时读账号语言的上限；超时按部署的默认语言。
+const sessionStartLocaleTimeout = time.Second
 
 // sessionRoute 是一次 session.start 路由的结果。
 type sessionRoute struct {
@@ -5954,7 +5967,7 @@ type sessionRoute struct {
 // 设备用途也在这里、同一把锁里做最终复核：保存用途（machine_ops）持同一把锁，
 // 所以「过闸之后、下发之前用途被收紧」这个交错不可能发生——要么保存先完成、这里看到新用途并拒绝，
 // 要么这里先下发、保存随后才生效。用户自己开的 shell 终端不看用途。
-func (a *App) routeSessionStartLocked(machineID string, f wire.Frame) sessionRoute {
+func (a *App) routeSessionStartLocked(machineID string, f wire.Frame, locale agenttext.Locale) sessionRoute {
 	if f.Type == wire.TypeSessionStart {
 		var start wire.SessionStart
 		isShell := f.Decode(&start) == nil && start.Kind == wire.SessionKindShell
@@ -5969,9 +5982,9 @@ func (a *App) routeSessionStartLocked(machineID string, f wire.Frame) sessionRou
 			}
 			start.MachineID = machineID
 			// 会话语言随起会话带下去：daemon 回答 MCP 握手时不再为它问一次 relay。
-			localeFilled := start.AgentLocale == "" && start.StartedBy != ""
+			localeFilled := start.AgentLocale == "" && start.StartedBy != "" && locale != ""
 			if localeFilled {
-				start.AgentLocale = string(a.accountAgentLocale(start.StartedBy))
+				start.AgentLocale = string(locale)
 			}
 			transport, code := start.Transport, ""
 			if !isDSHVendor(start.Agent) || a.machineDeclaresDSHACP(machineID) || a.machineAgentUsesACP(machineID, start.Agent) {
