@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -197,11 +198,58 @@ func (a *App) applyMCPState(sessionID string, toolsAttached *bool, mcp map[strin
 		}
 		key, reason = "action.member.tools_ready", "tools_ready"
 	}
-	loc := a.agentLocaleOf(a.memberRecipient(session))
-	a.emitLoopEvent(a.loopOwnerOf(session), sessiontools.EventSessionNotice, &session, "", "",
-		map[string]any{"reason": reason, "text": agenttext.T(loc, key, nil)},
-		"kite-tools-"+reason+":"+session.ID+":"+session.RunID)
+	if !a.toolNotices.enqueue(func() {
+		loc := a.agentLocaleOf(a.memberRecipient(session))
+		a.emitLoopEvent(a.loopOwnerOf(session), sessiontools.EventSessionNotice, &session, "", "",
+			map[string]any{"reason": reason, "text": agenttext.T(loc, key, nil)},
+			"kite-tools-"+reason+":"+session.ID+":"+session.RunID)
+	}) && a.log != nil {
+		a.log.Warn("relay: member tool notice queue full, notice dropped", zap.String("session", session.ID), zap.String("reason", reason))
+	}
 	return true
+}
+
+// toolNoticeQueue 在后台按到达顺序写成员工具状态提醒。写提醒要查收件人、写事件存储，
+// 不能占着 daemon 的入站锁、hello 对账或读循环（一次 hello 重报可能带好几条）。
+type toolNoticeQueue struct {
+	mu      sync.Mutex
+	pending []func()
+	running bool
+}
+
+const toolNoticeQueueLimit = 1024
+
+func (q *toolNoticeQueue) enqueue(write func()) bool {
+	q.mu.Lock()
+	if len(q.pending) >= toolNoticeQueueLimit {
+		q.mu.Unlock()
+		return false
+	}
+	q.pending = append(q.pending, write)
+	if q.running {
+		q.mu.Unlock()
+		return true
+	}
+	q.running = true
+	q.mu.Unlock()
+	go q.drain()
+	return true
+}
+
+func (q *toolNoticeQueue) drain() {
+	for {
+		q.mu.Lock()
+		if len(q.pending) == 0 {
+			q.running = false
+			q.mu.Unlock()
+			return
+		}
+		write := q.pending[0]
+		q.pending[0] = nil
+		q.pending = q.pending[1:]
+		q.mu.Unlock()
+		write()
+	}
 }
 
 // sanitizeMCPState 收口插件读回的名字与状态词：它们来自用户机器上的插件，长度与字符都不该无界。

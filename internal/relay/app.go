@@ -287,6 +287,7 @@ type App struct {
 	daemonRelease                *daemonReleaseCheck
 	draftActivity                draftActivity
 	agentEvents                  AgentEventLog       // 可等待事件日志（ F15）
+	toolNotices                  toolNoticeQueue     // 成员工具状态提醒在后台按序写出
 	eventSettle                  atomic.Int64        // 行动结束后成员动态的稳定窗口（纳秒）；0 = 默认（测试里调短）
 	agentEventWaiters            *agentEventHub      // wait_events 长轮询的唤醒点
 	agentNotices                 *agentNoticeLimiter // notify_user 的限频与去重（ F14）
