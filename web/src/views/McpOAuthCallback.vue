@@ -3,7 +3,7 @@
 // 页面只说「正在完成授权…」；失败同样跳回设置，由顶部浮层说明原因，不在这页留错误。
 import { onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { pluginsLink } from '../components/plugins/pluginsEntry'
+import { pluginsLink } from '../components/plugins/pluginsLink'
 import { t, type MessageKey } from '../i18n'
 import { toastError } from '../composables/useToast'
 import { McpApiError, mcpApi } from '../api/mcpServicesApi'

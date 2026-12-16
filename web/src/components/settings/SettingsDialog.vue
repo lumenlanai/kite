@@ -28,7 +28,6 @@ import SettingsSayHi from './SettingsSayHi.vue'
 import SettingsNotify from './SettingsNotify.vue'
 import AgentAccessView from '../../views/AgentAccessView.vue'
 import SettingsPlugins from './SettingsPlugins.vue'
-import { pluginsEntry } from '../plugins/pluginsEntry'
 import SettingsMemory from './SettingsMemory.vue'
 import SettingsSecurity from './SettingsSecurity.vue'
 import SettingsPrivacy from './SettingsPrivacy.vue'
@@ -156,7 +155,8 @@ function summarize<T>(tab: SettingsTab, idle: string, v: T | 'error' | null, ren
 }
 
 const allNavItems = computed<{ key: SettingsTab; label: string; summary: string }[]>(() => [
-  { key: 'agents', label: t('agentAuth.nav'), summary: t('agentAccess.navSummary') },
+  // 插件排第一：智能体能用什么（插件包、自建服务、自建说明）是最常来的一项，有要你处理的事时摘要里就写出来；
+  // 「智能体接入」紧随其后，管的是反方向——让你自己的编程智能体接入云鸢（钥匙、邀请句、生态入口），两件事不合并。
   {
     key: 'plugins',
     label: t('plugins.nav'),
@@ -164,6 +164,7 @@ const allNavItems = computed<{ key: SettingsTab; label: string; summary: string 
       v.need ? t('settings.tab.pluginsSumNeed', { n: v.total, m: v.need }) : t('settings.tab.pluginsSumOn', { n: v.total }),
     ),
   },
+  { key: 'agents', label: t('agentAuth.nav'), summary: t('agentAccess.navSummary') },
   { key: 'appearance', label: t('settings.tab.appearance'), summary: t('settings.tab.appearanceSum') },
   {
     key: 'dispatchPolicy',
@@ -227,7 +228,7 @@ const allNavItems = computed<{ key: SettingsTab; label: string; summary: string 
   { key: 'about', label: t('settings.tab.about'), summary: appVersion },
 ])
 // 内网团队版没有打招呼、连接、隐私三页。
-const navItems = computed(() => allNavItems.value.filter((i) => (i.key !== 'plugins' || pluginsEntry() === 'settings') && settingsTabVisible(i.key)))
+const navItems = computed(() => allNavItems.value.filter((i) => settingsTabVisible(i.key)))
 </script>
 
 <template>
@@ -265,7 +266,7 @@ const navItems = computed(() => allNavItems.value.filter((i) => (i.key !== 'plug
         </nav>
         <!-- 右侧内容：首次点开才挂载（v-if），此后只切显隐（v-show）——编辑态跨 tab 保留，
              填半张 webhook 表单去看别的 tab 再回来不该白填；同时不为没打开过的面板打请求。 -->
-        <div class="sd-pane" :class="{ 'sd-swap': swapped }">
+        <div class="sd-pane" :class="{ 'sd-swap': swapped, flush: activeTab === 'plugins' }">
           <section v-if="mountedTabs.has('appearance')" v-show="activeTab === 'appearance'" class="sd-sec">
             <SettingsAppearance />
           </section>
@@ -285,7 +286,7 @@ const navItems = computed(() => allNavItems.value.filter((i) => (i.key !== 'plug
             <SettingsNotify :key="reloadKeys.notify ?? 0" @count="channelCount = $event" />
           </section>
           <section v-if="mountedTabs.has('agents')" v-show="activeTab === 'agents'" class="sd-sec"><component :is="pluginSettingsTab('agents') ?? AgentAccessView" /></section>
-          <!-- 插件页签自带左右两栏、各自滚动：占满内容区高度（sd-fill），不随整页滚。 -->
+          <!-- 插件页签自带固定区与一个滚动体：占满内容区高度（sd-fill），内容区本身不滚、不留内边距（.flush）。 -->
           <section v-if="mountedTabs.has('plugins')" v-show="activeTab === 'plugins'" class="sd-sec sd-fill">
             <SettingsPlugins :key="reloadKeys.plugins ?? 0" @summary="pluginSum = $event" />
           </section>
@@ -406,7 +407,12 @@ const navItems = computed(() => allNavItems.value.filter((i) => (i.key !== 'plug
   padding: 16px 22px 18px;
   background: var(--paper);
 }
-/* 自带两栏的页签（插件）：占满内容区高度，两栏各自滚动。 */
+/* 插件页签：内容区不滚、不留内边距，由插件页自己的固定区与滚动体占满（只有一个滚动体）。 */
+.sd-pane.flush {
+  overflow: hidden;
+  padding: 0;
+  scrollbar-gutter: auto;
+}
 .sd-fill {
   height: 100%;
   min-height: 0;
@@ -519,7 +525,7 @@ const navItems = computed(() => allNavItems.value.filter((i) => (i.key !== 'plug
   .sd-nav-sum {
     display: none;
   }
-  .sd-pane {
+  .sd-pane:not(.flush) {
     padding: 14px 16px 16px;
   }
 }

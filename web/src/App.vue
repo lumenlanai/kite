@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { PLUGINS_PATH, pluginsEntry } from './components/plugins/pluginsEntry'
 import TerminalDock from './components/TerminalDock.vue'
 import { useTerminalDockStore } from './stores/terminalDock'
 import { computed, defineAsyncComponent, onMounted, onUnmounted, watch } from 'vue'
@@ -130,11 +129,6 @@ watch(
     if (!isSettingsTab(v)) return
     const q = { ...route.query }
     delete q.settings
-    // 插件入口在顶栏整页时，旧的 ?settings=plugins 链接（带 plugin / add 等参数）落到插件页。
-    if (v === 'plugins' && pluginsEntry() === 'page') {
-      router.replace({ path: PLUGINS_PATH, query: q }).catch(() => {})
-      return
-    }
     // 窄屏的「智能体接入」走整页（钥匙列表与命令块在窄弹框里放不下）：带着其余参数跳过去。
     if (v === 'agents' && narrow.value) {
       router.replace({ path: '/settings/agents', query: q }).catch(() => {})

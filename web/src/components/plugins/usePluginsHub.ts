@@ -1,8 +1,7 @@
 // 插件页的状态与操作（D-PLUG v4.3 §6）：列表、两个页签、选中项、主区视图、深链与各项操作只写在这一处。
-// 顶栏「插件」整页（views/PluginsView.vue）用它；设置弹框「插件」页签（settings/SettingsPlugins.vue）是给用户对照入口位置的另一个外壳，
-// 用户定了入口后删掉没选中的那个外壳，本文件不动。
+// 设置弹框的「插件」页签（settings/SettingsPlugins.vue）用它。
 //
-// 主区只有一列（v4.3 去掉了插件页自己的左栏）：列表页（「全部 | 已下载」两个页签），或某一项的详情，或某个流程
+// 设置内容区就是一列（v4.3 去掉了插件页自己的左栏）：列表页（「全部 | 已下载」两个页签），或某一项的详情，或某个流程
 // （添加 / 安装确认 / 接入服务 / 写说明 / 登录 / 卸载与更新确认）。详情顶上是面包屑「插件 / 名称」，点「插件」回到进来前的页签；
 // 流程的标题行带「‹ 返回」；不开任何弹框，提示一律浮层（useToast），出现前后任何行、卡片的位置与高度不变。
 //
@@ -11,7 +10,7 @@
 //   ?add=find（&category=ops|product|other）回到「全部」页签并滚到那一类；?tab=installed 打开「已下载」页签；?add=url 打开从地址安装；
 //   &confirm=official|third_party 直接到安装确认；?add=own 回到列表页；?own=service|guide 直接到接入表单；
 //   ?open=edit|signin|upgrade|uninstall|runOn 对选中项打开对应视图。开发示例另有 ?plugins=empty 看空态。
-import { computed, onMounted, ref, watch, type InjectionKey, type Ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { dismissToast, toast, useToasts } from '../../composables/useToast'
 import { lt } from '../../util/opsFormat'
@@ -21,9 +20,6 @@ import type { AddCategory, AddTab } from './PluginAddFlow.vue'
 import type { ConfirmKind } from './PluginConfirmPane.vue'
 import type { PluginAct } from './PluginDetail.vue'
 import { pluginStatus, pt } from './pluginText'
-
-/** 整页外壳给流程视图的底栏挂载点（设置页签外壳用 settingsFootSlot）。 */
-export const pluginPageFootSlot: InjectionKey<Ref<HTMLElement | null>> = Symbol('pluginPageFootSlot')
 
 export type HubView =
   | { v: 'detail' }
@@ -46,13 +42,13 @@ export function groupOf(x: PluginView): HubGroup {
 /** 列表页的两个页签：全部（官方目录，已下载的也列在里面）/ 已下载（本人已有的插件包、自建服务、自建说明）。 */
 export type ListTab = 'all' | 'installed'
 
-export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: number } | 'error') => void; beforeLeave?: () => void; keepSelection?: boolean } = {}) {
+export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: number } | 'error') => void; beforeLeave?: () => void } = {}) {
   const route = useRoute()
   const router = useRouter()
 
   const list = ref<PluginView[] | null>(null)
   const failed = ref(false)
-  /** 选中的编号；空串 = 列表页（整页外壳才有列表页，设置页签外壳总是选第一项）。 */
+  /** 选中的编号；空串 = 列表页。 */
   const selId = ref('')
   const sel = computed(() => list.value?.find((x) => x.installId === selId.value) ?? null)
   const byId = (id?: string) => (id ? list.value?.find((x) => x.installId === id) : undefined)
@@ -61,12 +57,9 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
   /** 列表页当前页签；从详情或流程回来时回到它，搜索词也保留。 */
   const tab = ref<ListTab>('all')
   const viewKey = ref(0)
-  /** 窄宽度单栏时：右侧（详情或流程）是否盖住列表。 */
-  const mainOpen = ref(false)
-  function show(v: HubView) { view.value = v; viewKey.value++; mainOpen.value = true }
-  function back() { show({ v: 'detail' }); mainOpen.value = !!sel.value }
+  function show(v: HubView) { view.value = v; viewKey.value++ }
+  function back() { show({ v: 'detail' }) }
   function pick(id: string) { selId.value = id; show({ v: 'detail' }) }
-  function narrowBack() { mainOpen.value = false; view.value = { v: 'detail' } }
 
   // ── 搜索 + 分组 ──
   const query = ref('')
@@ -168,21 +161,15 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
   }
   /** 回到列表页（进来前的那个页签，搜索词与滚动位置不变）。 */
   function toList() { selId.value = ''; show({ v: 'detail' }) }
-  /** 卸载后：整页回到列表页「已下载」；设置页签外壳（对照用，K-FE 删）选同组的下一项。 */
-  function nextAfter(id: string): string {
-    const flat = groups.value.flatMap((g) => g.items.map((x) => x.installId))
-    const i = flat.indexOf(id)
-    return flat[i + 1] ?? flat[i - 1] ?? ''
-  }
   function onConfirmed(kind: ConfirmKind, p: PluginView | null) {
     const before = byId(view.value.v === 'confirm' ? view.value.id : '')
     const name = before ? lt(before.name) : ''
     if (kind === 'uninstall' && before) {
-      const next = opts.keepSelection ? nextAfter(before.installId) : ''
+      // 卸载后回到列表页「已下载」。
       list.value = (list.value ?? []).filter((x) => x.installId !== before.installId)
       report()
-      selId.value = next
-      if (!next) tab.value = 'installed'
+      selId.value = ''
+      tab.value = 'installed'
       back()
       say(pt(before.kind === 'package' ? 'plugins.toast.uninstalled' : before.kind === 'custom_guide' ? 'plugins.toast.deleted' : 'plugins.toast.removed', { name }))
       return
@@ -237,7 +224,7 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
   }
 
   return {
-    list, failed, selId, sel, byId, view, viewKey, mainOpen, show, back, pick, narrowBack, toList, tab,
+    list, failed, selId, sel, byId, view, viewKey, show, back, pick, toList, tab,
     query, matched, groups, placedGroups, findCat, findFocus, needCount, say, load, act, setPolicy, onSaved, onConfirmed, onSignedIn, mount,
   }
 }

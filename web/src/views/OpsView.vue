@@ -4,7 +4,7 @@
 // 提示一律浮层，不往文档流里插条幅。
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { pluginsLink } from '../components/plugins/pluginsEntry'
+import { pluginsLink } from '../components/plugins/pluginsLink'
 import { locale, t, type MessageKey } from '../i18n'
 import { toast, toastError } from '../composables/useToast'
 import { newKey } from '../util/idempotencyKey'

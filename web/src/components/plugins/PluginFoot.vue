@@ -1,17 +1,15 @@
 <script setup lang="ts">
-// 表单与确认的动作栏：整页外壳挂到右侧主区底部（pluginPageFootSlot），设置页签外壳挂到设置弹框底栏（settingsFootSlot）。
+// 表单与确认的动作栏：挂到设置弹框底栏（settingsFootSlot），「关闭」照旧在最右。
 // 一行只有一个主操作，靠右；左侧可放一句结果说明（.pf-msg）。取消靠标题行的「‹ 返回」，动作栏不再重复一个「取消」。
-// 单独挂载（两个挂载点都没有）时就地渲染。
+// 单独挂载（没有挂载点）时就地渲染。
 import { computed, inject } from 'vue'
 import { settingsFootSlot } from '../settings/footActions'
 import { useSettingsUiStore } from '../../stores/settingsUi'
-import { pluginPageFootSlot } from './usePluginsHub'
 
-const pageSlot = inject(pluginPageFootSlot, null)
 const footSlot = inject(settingsFootSlot, null)
-const target = computed(() => pageSlot?.value ?? footSlot?.value ?? null)
+const target = computed(() => footSlot?.value ?? null)
 const ui = useSettingsUiStore()
-const visible = computed(() => !target.value || !!pageSlot?.value || ui.activeTab === 'plugins')
+const visible = computed(() => !target.value || ui.activeTab === 'plugins')
 </script>
 
 <template>

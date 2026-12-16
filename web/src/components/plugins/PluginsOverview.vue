@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 插件页的列表页（D-PLUG v4.3 §6.1）：标题行右侧「全部 | 已下载」两个页签，下面一个搜索框，两个页签共用、搜索词换页签时保留。
-// 版面是居中的一列（.pv-col，最大宽 880），条目两列排；标题行、页签与搜索框固定，下面只有一个滚动体（滚动条贴主区右缘）。
+// 版面就是设置内容区那一列（.pv-col），条目两列等宽排；标题行、页签与搜索框固定，下面只有一个滚动体（滚动条贴内容区右缘）。
 // 「全部」：官方目录按分类分节（标题 + 一句说明），每项是图标、名称、一句描述，右侧「添加」或「已下载」；搜索时换成一张不分节的结果。
 // 「已下载」：需要你处理的单列一节在最上，其余按形态分节（插件 / 自建 · 服务 / 自建 · 说明），节可折叠，每项带「更多」菜单。
 // 读取中、读不到、没有结果都替换那一节自己的内容；提示一律浮层，不往文档流里插条幅；节头不吸顶。
@@ -234,17 +234,17 @@ function toFind() {
 
 <style scoped>
 .pvo { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
-/* 固定区：标题行 + 搜索框；与下面的滚动体同一列、同左缘 */
-.pvo-top { flex: none; padding: 22px 24px 10px; scrollbar-gutter: stable both-edges; overflow: hidden; }
+/* 固定区：标题行 + 搜索框；与下面的滚动体同一列、同左缘（左右内边距由设置 · 插件外壳给） */
+.pvo-top { flex: none; padding: 16px var(--sp-x, 22px) 10px; scrollbar-gutter: stable; overflow: hidden; }
 .pvo-head { display: flex; align-items: center; gap: 12px; min-height: 34px; }
-.pvo-head h2 { margin: 0; font-size: 18px; font-weight: 600; color: var(--ink); }
+.pvo-head h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--ink); }
 .pvo-head .r { margin-left: auto; display: flex; align-items: center; gap: 10px; }
 .pvo-search { display: flex; align-items: center; gap: 8px; height: 36px; margin-top: 14px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); color: var(--ink-faint); box-sizing: border-box; }
 .pvo-search:focus-within { border-color: var(--azure); box-shadow: 0 0 0 3px color-mix(in srgb, var(--azure) 18%, transparent); }
 .pvo-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; font: inherit; font-size: 13px; color: var(--ink); }
 
-/* 一个滚动体：滚动条贴主区右缘，两侧都留出滚动条的位置，好让这一列在主区里真正居中 */
-.pvo-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 4px 24px 28px; scrollbar-gutter: stable both-edges; }
+/* 一个滚动体：滚动条贴内容区右缘，只在右侧留位 */
+.pvo-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 4px var(--sp-x, 22px) 24px; scrollbar-gutter: stable; }
 
 .pvo-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 6px; }
 /* 分类胶囊：与设置 · 守则的场景筛选同一种 */
@@ -256,7 +256,7 @@ function toFind() {
 .pvo-cat { margin: 0; font-size: 15px; font-weight: 600; color: var(--ink); }
 .pvo-catline { margin: 4px 0 10px; color: var(--ink-2); font-size: 12.5px; line-height: 1.6; line-break: strict; text-wrap: pretty; }
 
-/* 两列网格：每格 (880 − 12) / 2 = 434 宽；窄屏一列 */
+/* 两列等宽网格（设置弹框 1280 宽时每格约 500）；内容区窄于 620 时一列 */
 .pvo-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; }
 .pvo-grid.one { grid-template-columns: minmax(0, 1fr); }
 .pvo-item {
@@ -298,10 +298,8 @@ function toFind() {
 @keyframes pvo-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 .pvo-sentinel { display: block; height: 1px; }
 
-@media (max-width: 760px) {
-  .pvo-top { padding: 14px 12px 8px; }
+@container (max-width: 620px) {
   .pvo-head { flex-wrap: wrap; }
-  .pvo-scroll { padding: 2px 12px 20px; }
   .pvo-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) { .pvo-skel { animation: none; } .pvo-chev { transition: none; } }

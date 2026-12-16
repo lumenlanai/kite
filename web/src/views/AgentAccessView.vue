@@ -2,7 +2,6 @@
 // 设置 · 智能体接入：让自己的编程智能体接入云鸢（钥匙、邀请句）与生态入口。
 // 智能体能用的能力与说明（原「MCP 服务」「Skills」两个页签）已并进设置 · 插件，这里页首一句话指过去。
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
 import { t } from '../i18n'
 import { agentText } from '../util/agentAuthText'
 import { config } from '../api/config'
@@ -11,20 +10,14 @@ import { releasesHook } from '@lumenlanai/kite-web/hooks'
 import { SURFACE, surfaceVisible } from '@lumenlanai/kite-web/surface'
 import AgentGrantFields from '../components/AgentGrantFields.vue'
 import { useSettingsUiStore } from '../stores/settingsUi'
-import { pluginsEntry, pluginsLink } from '../components/plugins/pluginsEntry'
 import '../components/mcp/mcpSurface.css'
 const list = ref<AgentCredential[]>([]), loading = ref(false), error = ref(false), busy = ref(false)
 const creating = ref(false), name = ref(''), scopes = ref<string[]>(['machines.read']), machines = ref<string[]>([]), days = ref(90), limited = ref(false)
 const token = ref(''), revoking = ref<AgentCredential | null>(null), renaming = ref<AgentCredential | null>(null), newName = ref('')
 const sentenceInput = ref<HTMLInputElement>(), copied = ref(false)
-// 能力与说明在「插件」：入口在顶栏时关掉设置弹框去插件页；入口在设置里时直接切页签。
+// 能力与说明在设置 ·「插件」：直接切过去。
 const settingsUi = useSettingsUiStore()
-const router = useRouter()
-function goPlugins() {
-  if (pluginsEntry() === 'settings' && settingsUi.open) { settingsUi.switchTab('plugins'); return }
-  settingsUi.close()
-  router.push(pluginsLink()).catch(() => {})
-}
+function goPlugins() { settingsUi.openAt('plugins') }
 // 生态 MCP 入口：地址与说明页都来自配置层（运行时注入 > 部署参数 > 构建期 env），组件不写域名；这个部署没配地址就整块不渲染。
 const ECO_LOCAL_COMMAND = 'lumenlan mcp'
 const ecoCopied = ref<'' | 'remote' | 'local'>('')

@@ -1,10 +1,12 @@
 <script setup lang="ts">
-// 设置 · 插件页签：入口位置的对照外壳（D-PLUG v4 §6.0 U6）。推荐方案是顶栏「插件」整页（views/PluginsView.vue），
-// 用户定了入口后删掉没选中的那个外壳。状态、操作与深链都在 ../plugins/usePluginsHub.ts，两个外壳共用同一份。
-// 设置本身已经是一层弹框，所以添加、确认、表单都在右栏换视图，不叠弹框；主操作进设置弹框底栏。
+// 设置 · 插件（D-PLUG v4.3 §6，U6 改为设置弹框：用户 12-16「这样看插件页面就可以放入设置页面更加合适了」）。
+// 设置内容区就是插件页的那一列：列表页（PluginsOverview.vue，「全部 | 已下载」两个页签）、某一项的详情、某个流程，三者在这里换视图。
+// 详情与流程顶上是面包屑「插件 / 名称」，点「插件」回到进来前的页签（搜索词、已取到的页与滚动位置不变）。
+// 设置本身就是一层弹框，这里不再叠第二层（守狸选凭据那一层除外）；流程的主操作挂进设置弹框底栏（PluginFoot → settingsFootSlot），
+// 「关闭」照旧在最右。每个视图只有一个滚动体，提示一律浮层。状态、操作与深链在 ../plugins/usePluginsHub.ts。
 import { computed } from 'vue'
 import { lt } from '../../util/opsFormat'
-import type { PluginView } from '../../api/plugins'
+import type { PluginListing } from '../../api/plugins'
 import { useSettingsUiStore } from '../../stores/settingsUi'
 import PluginAddFlow from '../plugins/PluginAddFlow.vue'
 import PluginConfirmPane from '../plugins/PluginConfirmPane.vue'
@@ -13,152 +15,116 @@ import PluginGuideDetail from '../plugins/PluginGuideDetail.vue'
 import PluginGuideForm from '../plugins/PluginGuideForm.vue'
 import PluginServiceForm from '../plugins/PluginServiceForm.vue'
 import PluginSignIn from '../plugins/PluginSignIn.vue'
-import { pluginStatus, pt, railMeta } from '../plugins/pluginText'
+import PluginsOverview from '../plugins/PluginsOverview.vue'
+import { pt } from '../plugins/pluginText'
+import { usePluginCatalog } from '../plugins/usePluginCatalog'
 import { usePluginsHub } from '../plugins/usePluginsHub'
 
 const emit = defineEmits<{ summary: [v: { total: number; need: number } | 'error'] }>()
 const ui = useSettingsUiStore()
-const hub = usePluginsHub({ onSummary: (v) => emit('summary', v), beforeLeave: () => ui.close(), keepSelection: true })
-const { list, failed, selId, sel, byId, view, viewKey, mainOpen, show, back, pick, narrowBack, query, groups, say, load, act, setPolicy, onSaved, onConfirmed, onSignedIn } = hub
-// 页签外壳没有总览：没选中时选第一项。
-hub.mount(() => { if (!sel.value) selId.value = groups.value[0]?.items[0]?.installId ?? '' })
+const hub = usePluginsHub({ onSummary: (v) => emit('summary', v), beforeLeave: () => ui.close() })
+const { list, failed, selId, sel, byId, view, viewKey, show, back, pick, toList, tab, query, groups, placedGroups, findCat, findFocus, needCount, say, load, act, setPolicy, onSaved, onConfirmed, onSignedIn } = hub
+hub.mount()
+const catalog = usePluginCatalog(query, findCat)
 
-const iconOf = (p: PluginView) => (p.kind === 'custom_guide' ? '/icons/wb/doc.svg' : p.kind === 'custom_tools' ? '/icons/wb/plug-own.svg' : '/icons/wb/plugin.svg')
-const empty = computed(() => !!list.value && list.value.length === 0 && view.value.v === 'detail')
-const emptyLines = computed(() => { const x = pt('plugins.empty'); const i = x.search(/[。.]\s*/); return i < 0 ? [x] : [x.slice(0, i + 1), x.slice(i + 1).trim()] })
+/** 当前是不是流程视图（主操作在设置弹框底栏）。 */
+const inFlow = computed(() => view.value.v !== 'detail')
+const overview = computed(() => !inFlow.value && !sel.value)
+/** 面包屑的第二段：选中项的名字；没有选中项的流程写流程名。 */
+const crumb = computed(() => {
+  const v = view.value
+  if (v.v === 'service' && !v.id) return pt('plugins.own.service')
+  if (v.v === 'guide' && !v.id) return pt('plugins.own.guide')
+  if (v.v === 'add') return v.listing ? lt(v.listing.name) : pt('plugins.add.tab.url')
+  const p = sel.value ?? ('id' in v ? byId(v.id) : undefined)
+  return p ? lt(p.name) : ''
+})
+/** 「全部」里的一项 → 安装确认；搜索框里的地址 → 读取后安装确认；菜单「从地址安装」→ 填地址。三者「‹ 返回」都回到列表页。 */
+const installListing = (x: PluginListing) => show({ v: 'add', tab: 'url', confirm: 'official', listing: x, bare: true })
+const installUrl = () => show({ v: 'add', tab: 'url', confirm: 'third_party', bare: true })
+const addUrl = () => show({ v: 'add', tab: 'url', bare: true })
+/** 从添加类流程返回：进流程前在列表页（没有选中项）就回列表页。 */
+function backFromAdd() { if (!selId.value) toList(); else back() }
 </script>
 
 <template>
-  <div class="sp" data-testid="settings-plugins" :class="{ 'main-open': mainOpen }">
-    <section class="sp-intro">
-      <div class="sp-titlebar">
-        <h3>{{ pt('plugins.nav') }}</h3>
-        <!-- 次要按钮样式：主按钮留给右栏当前视图，任一时刻整页只有一个主按钮（空态时空态里那个是唯一的主按钮）。 -->
-        <button v-if="list?.length" type="button" class="wb-btn sp-add" :aria-pressed="view.v === 'add'" data-testid="plugins-add" @click="show({ v: 'add', tab: 'url' })"><span class="sp-plus" aria-hidden="true">+</span>{{ pt('plugins.add') }}</button>
-      </div>
-      <p>{{ pt('plugins.intro') }}</p>
-    </section>
-
-    <div v-if="!list && !failed" class="sp-skel" aria-busy="true" :aria-label="pt('plugins.loading')"><span v-for="i in 4" :key="i" class="sp-skel-row" /></div>
-    <div v-else-if="failed" class="sp-fail" role="alert" data-testid="plugins-load-failed">
-      <span>{{ pt('plugins.loadFailed') }}</span>
+  <div class="sp" data-testid="settings-plugins" :data-view="overview ? 'overview' : view.v">
+    <!-- 读取中 / 读取失败：替换内容本身 -->
+    <div v-if="!list && !failed" class="sp-skel" aria-busy="true" :aria-label="pt('plugins.loading')"><span v-for="i in 5" :key="i" class="sp-skel-row" /></div>
+    <div v-else-if="failed" class="sp-center" role="alert" data-testid="plugins-load-failed">
+      <p>{{ pt('plugins.loadFailed') }}</p>
       <button type="button" class="wb-btn" @click="load">{{ pt('plugins.retry') }}</button>
     </div>
 
-    <!-- 空态：替换两栏本身（不是插入的提示） -->
-    <div v-else-if="empty" class="sp-empty" data-testid="plugins-empty">
-      <span class="sp-empty-ico" style="--src: url(/icons/wb/plugin.svg)" aria-hidden="true"></span>
-      <p><span v-for="(l, i) in emptyLines" :key="i" class="sp-line">{{ l }}</span></p>
-      <button type="button" class="wb-btn primary" @click="show({ v: 'add', tab: 'url' })">{{ pt('plugins.add') }}</button>
-    </div>
+    <!-- 列表页：全部 | 已下载 -->
+    <PluginsOverview
+      v-else-if="overview" v-model:tab="tab" v-model:query="query" v-model:category="findCat"
+      :groups="groups" :placed="placedGroups" :need-count="needCount" :catalog="catalog" :focus-find="findFocus"
+      @pick="pick" @install="installListing" @install-url="installUrl" @add-url="addUrl" @own="(w) => show({ v: w })" @act="(id, a) => act(a, id)"
+    />
 
-    <div v-else class="sp-cols">
-      <aside class="sp-side" :aria-label="pt('plugins.listLabel')">
-        <label class="sp-search"><span class="wb-ico" style="--src: url(/icons/wb/search.svg)" aria-hidden="true"></span><input v-model="query" type="search" :placeholder="pt('plugins.search')" :aria-label="pt('plugins.search')" data-testid="plugins-search" /></label>
-        <ul class="sp-list" data-testid="plugins-list">
-          <template v-for="g in groups" :key="g.key">
-            <li class="sp-group">{{ pt(`plugins.group.${g.key}`) }}<span class="cnt">{{ g.items.length }}</span></li>
-            <li v-for="x in g.items" :key="x.installId">
-              <button type="button" class="sp-item" :class="{ on: selId === x.installId }" :aria-current="selId === x.installId ? 'true' : undefined" :data-testid="`plugins-item-${x.installId}`" @click="pick(x.installId)">
-                <span class="sp-ico" :style="{ '--src': `url(${iconOf(x)})` }" aria-hidden="true"></span>
-                <span class="sp-txt">
-                  <span class="sp-name"><b>{{ lt(x.name) }}</b><span v-if="pluginStatus(x).cls !== 'ok'" class="wb-tag sp-tag" :class="pluginStatus(x).cls">{{ pluginStatus(x).text }}</span></span>
-                  <span class="sp-meta">{{ railMeta(x) }}</span>
-                </span>
-              </button>
-            </li>
+    <!-- 某一项的详情，或某个流程 -->
+    <template v-else>
+      <div class="sp-top" :class="{ flow: inFlow }">
+        <nav class="sp-crumb" :aria-label="pt('plugins.crumb')" data-testid="plugins-crumb">
+          <button type="button" data-testid="plugins-crumb-root" @click="toList">{{ pt('plugins.nav') }}</button>
+          <span class="sep" aria-hidden="true">/</span>
+          <span class="cur" aria-current="page">{{ crumb }}</span>
+        </nav>
+      </div>
+      <div class="sp-scroll" :class="{ flow: inFlow }">
+        <div class="pv-col" data-testid="plugins-column">
+          <PluginAddFlow
+            v-if="view.v === 'add'" :key="`a${viewKey}`" :tab="view.tab" :confirm="view.confirm" :listing="view.listing" :bare="view.bare"
+            @back="backFromAdd" @installed="(id, name) => onSaved(id, name, 'plugins.toast.installed')" @own="(w) => show({ v: w })"
+          />
+          <PluginServiceForm
+            v-else-if="view.v === 'service'" :key="`s${viewKey}`" :plugin="byId(view.id)" :focus="view.focus"
+            @back="backFromAdd" @saved="(id, name) => onSaved(id, name, view.v === 'service' && view.id ? 'plugins.toast.saved' : 'plugins.toast.added')"
+          />
+          <PluginGuideForm
+            v-else-if="view.v === 'guide'" :key="`g${viewKey}`" :plugin="byId(view.id)"
+            @back="backFromAdd" @saved="(id, name) => onSaved(id, name, view.v === 'guide' && view.id ? 'plugins.toast.saved' : 'plugins.toast.added')"
+          />
+          <PluginSignIn v-else-if="view.v === 'signin' && byId(view.id)" :key="`i${viewKey}`" :plugin="byId(view.id)!" @back="back" @done="onSignedIn" />
+          <PluginConfirmPane v-else-if="view.v === 'confirm' && byId(view.id)" :key="`c${viewKey}`" :kind="view.kind" :plugin="byId(view.id)!" @back="back" @done="onConfirmed" />
+          <template v-else-if="sel">
+            <PluginGuideDetail v-if="sel.kind === 'custom_guide'" :key="`dg${sel.installId}`" :plugin="sel" @act="act" />
+            <PluginDetail v-else :key="`d${sel.installId}`" :plugin="sel" @act="act" @policy="setPolicy" @card="(l) => say(pt('plugins.toast.cardAction', { action: l }), 'info')" />
           </template>
-          <li v-if="!groups.length" class="sp-none">{{ pt('plugins.noMatch') }}</li>
-        </ul>
-      </aside>
-
-      <section class="sp-main" data-testid="plugins-main" :data-view="view.v">
-        <button type="button" class="sp-narrow-back" @click="narrowBack"><span aria-hidden="true">‹</span>{{ pt('plugins.all') }}</button>
-        <PluginAddFlow
-          v-if="view.v === 'add'" :key="`a${viewKey}`" :tab="view.tab" :confirm="view.confirm" :listing="view.listing"
-          @back="back" @installed="(id, name) => onSaved(id, name, 'plugins.toast.installed')" @own="(w) => show({ v: w })"
-        />
-        <PluginServiceForm
-          v-else-if="view.v === 'service'" :key="`s${viewKey}`" :plugin="byId(view.id)" :focus="view.focus"
-          @back="back" @saved="(id, name) => onSaved(id, name, view.v === 'service' && view.id ? 'plugins.toast.saved' : 'plugins.toast.added')"
-        />
-        <PluginGuideForm
-          v-else-if="view.v === 'guide'" :key="`g${viewKey}`" :plugin="byId(view.id)"
-          @back="back" @saved="(id, name) => onSaved(id, name, view.v === 'guide' && view.id ? 'plugins.toast.saved' : 'plugins.toast.added')"
-        />
-        <PluginSignIn v-else-if="view.v === 'signin' && byId(view.id)" :key="`i${viewKey}`" :plugin="byId(view.id)!" @back="back" @done="onSignedIn" />
-        <PluginConfirmPane v-else-if="view.v === 'confirm' && byId(view.id)" :key="`c${viewKey}`" :kind="view.kind" :plugin="byId(view.id)!" @back="back" @done="onConfirmed" />
-        <template v-else-if="sel">
-          <PluginGuideDetail v-if="sel.kind === 'custom_guide'" :key="`dg${sel.installId}`" :plugin="sel" @act="act" />
-          <PluginDetail v-else :key="`d${sel.installId}`" :plugin="sel" @act="act" @policy="setPolicy" @card="(l) => say(pt('plugins.toast.cardAction', { action: l }), 'info')" />
-        </template>
-        <p v-else class="sp-pick">{{ pt('plugins.pickOne') }}</p>
-      </section>
-    </div>
+        </div>
+      </div>
+    </template>
   </div>
 </template>
 
 <style scoped>
-/* 占满设置弹框右侧内容区的高度：两栏各自滚动，标题行不动。 */
-.sp { display: flex; flex-direction: column; gap: 12px; height: 100%; min-height: 0; min-width: 0; container-type: inline-size; }
-.sp-intro { flex: none; }
-/* 标题行与说明：与设置 · 守则（.sr-titlebar / .sr-intro）同一种 */
-.sp-titlebar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
-.sp-intro h3 { margin: 0; color: var(--ink); font-size: 15px; }
-.sp-add { display: inline-flex; align-items: center; gap: 4px; }
-.sp-add[aria-pressed='true'] { border-color: var(--azure); color: var(--azure-ink); background: var(--azure-wash); }
-.sp-plus { font-size: 15px; line-height: 1; }
-.sp-intro p { margin: 0; color: var(--ink-2); font-size: 13px; line-height: 1.6; text-wrap: pretty; line-break: strict; }
-.sp-skel { display: grid; gap: 8px; max-width: 300px; }
-.sp-skel-row { height: 46px; border-radius: 8px; background: linear-gradient(90deg, var(--paper-2), var(--line-2), var(--paper-2)); background-size: 200% 100%; animation: sp-shimmer 1.4s ease-in-out infinite; }
+/* 占满设置内容区（设置弹框为插件去掉了内容区自己的内边距与滚动，见 SettingsDialog.vue .sd-pane.flush）：
+   固定区 + 一个滚动体。左右内边距 22 与其它设置页的内容区相同；滚动条贴内容区右缘，只在右侧留位。 */
+.sp { --sp-x: 22px; display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; container-type: inline-size; }
+.sp :deep(.pv-col) { width: 100%; box-sizing: border-box; }
+
+.sp-top { flex: none; padding: 14px var(--sp-x) 0; overflow: hidden; scrollbar-gutter: stable; }
+/* 窄视口内边距（16）小于流程自带的 18 时，流程正文贴着 18 走，面包屑跟它对齐 */
+.sp-top.flow { padding-inline: max(var(--sp-x), 18px); }
+.sp-crumb { display: flex; align-items: center; gap: 8px; min-height: 28px; color: var(--ink-2); font-size: 13px; }
+.sp-crumb button { padding: 2px 6px; margin-left: -6px; border: 0; border-radius: 6px; background: none; color: var(--ink-2); font: inherit; cursor: pointer; }
+.sp-crumb button:hover { background: var(--paper-3); color: var(--ink); }
+.sp-crumb .sep { color: var(--ink-faint); }
+.sp-crumb .cur { min-width: 0; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 详情与流程：一个滚动体；流程的标题与正文自带 18 的内边距，滚动体左右少留 18，文字左缘仍与面包屑、列表页对齐 */
+.sp-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 var(--sp-x) 20px; scrollbar-gutter: stable; }
+.sp-scroll.flow { padding-inline: max(0px, calc(var(--sp-x) - 18px)); padding-bottom: 0; }
+.sp-scroll :deep(.pph) { position: sticky; top: 0; z-index: 2; background: var(--paper); }
+
+.sp-skel { display: grid; gap: 10px; padding: 20px var(--sp-x); }
+.sp-skel-row { height: 64px; border-radius: 10px; background: linear-gradient(90deg, var(--paper-2), var(--line-2), var(--paper-2)); background-size: 200% 100%; animation: sp-shimmer 1.4s ease-in-out infinite; }
 @keyframes sp-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 @media (prefers-reduced-motion: reduce) { .sp-skel-row { animation: none; } }
-.sp-fail { display: flex; align-items: center; gap: 10px; color: var(--ink-2); font-size: 13px; }
+.sp-center { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--ink-2); font-size: 13px; text-align: center; }
+.sp-center p { max-width: 34em; margin: 0; line-height: 1.7; line-break: strict; text-wrap: balance; }
 
-.sp-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; min-height: 280px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper-2); color: var(--ink-2); font-size: 13px; text-align: center; }
-.sp-empty p { max-width: 24em; margin: 0; line-height: 1.7; line-break: strict; text-wrap: pretty; }
-.sp-line { display: block; }
-.sp-empty-ico { width: 40px; height: 40px; background: var(--azure); opacity: .8; -webkit-mask: var(--src) center/contain no-repeat; mask: var(--src) center/contain no-repeat; }
-
-.sp-cols { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 14px; }
-.sp-side { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
-.sp-search { flex: none; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink-faint); box-sizing: border-box; }
-.sp-search:focus-within { border-color: var(--azure); box-shadow: 0 0 0 3px color-mix(in srgb, var(--azure) 18%, transparent); }
-.sp-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; font: inherit; font-size: 13px; color: var(--ink); }
-/* 筛选胶囊：与设置 · 守则的场景筛选（.sr-chip）同一种 */
-.sp-chips { flex: none; display: flex; flex-wrap: wrap; gap: 6px; }
-.sp-chip { padding: 3px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--paper); color: var(--ink-2); font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer; font-variant-numeric: tabular-nums; transition: border-color .15s ease, background-color .15s ease; }
-.sp-chip:hover { border-color: var(--azure-soft); }
-.sp-chip[aria-pressed='true'] { border-color: var(--azure); background: var(--azure-wash); color: var(--azure-ink); }
-.sp-chip:focus-visible, .sp-item:focus-visible { outline: 2px solid var(--azure); outline-offset: 1px; }
-/* 列表：外框与设置 · 守则的列表（.sr-list）同一种；选中态与设置左导航（.sd-nav-item.on）同一种淡蓝底 */
-.sp-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; margin: 0; padding: 4px; list-style: none; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
-.sp-item { display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: none; font: inherit; color: var(--ink); text-align: left; cursor: pointer; }
-.sp-item:hover { background: var(--paper-3); }
-.sp-item.on { background: var(--azure-wash); }
-.sp-ico { flex: none; width: 15px; height: 15px; margin-top: 2px; background: var(--ink-2); -webkit-mask: var(--src) center/contain no-repeat; mask: var(--src) center/contain no-repeat; }
-.sp-item.on .sp-ico { background: var(--azure-strong); }
-.sp-txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
-.sp-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.sp-name b { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sp-item.on .sp-name b { color: var(--azure-strong); }
-.sp-tag { flex: none; font-size: 11px; padding: 0 7px; }
-.sp-meta { font-size: 12px; color: var(--ink-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sp-group { display: flex; align-items: center; gap: 6px; padding: 10px 10px 4px; color: var(--ink-faint); font-size: 11.5px; font-weight: 600; }
-.sp-group .cnt { font-weight: 400; font-variant-numeric: tabular-nums; }
-.sp-none { padding: 18px 8px; color: var(--ink-faint); font-size: 12.5px; text-align: center; }
-
-/* 右栏：一张卡，自己滚动；标题行在卡内 */
-.sp-main { min-height: 0; overflow-y: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--paper-2); }
-.sp-pick { margin: 40px 0; text-align: center; color: var(--ink-faint); font-size: 13px; }
-.sp-narrow-back { display: none; }
-
-/* 窄宽度：单栏。列表 ↔ 右栏视图 */
-@container (max-width: 640px) {
-  .sp-cols { grid-template-columns: minmax(0, 1fr); }
-  .sp:not(.main-open) .sp-main { display: none; }
-  .sp.main-open .sp-side { display: none; }
-  .sp-narrow-back { display: inline-flex; align-items: center; gap: 4px; margin: 10px 12px 0; padding: 2px 8px 2px 4px; border: 0; border-radius: 7px; background: none; color: var(--ink-2); font: inherit; font-size: 12.5px; cursor: pointer; }
-  .sp-narrow-back:hover { background: var(--paper-3); }
-}
+/* 窄视口：设置弹框铺满屏幕、导航横排在上，内容区左右与其它设置页同为 16 */
+@media (max-width: 720px) { .sp { --sp-x: 16px; } }
 </style>
