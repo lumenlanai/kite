@@ -11,8 +11,8 @@
 - 平台：linux（daemon + launcher + relay）、windows 与 darwin（daemon + launcher）各跑一遍。
   一个函数所在的文件参与了哪些平台的构建（`go list` 按构建标签算），**在它参与的每个平台都不可达**才算死：
   只在某个平台被用到的函数不误报；只在某平台编译的文件里的死函数也不再漏报。
-- 键是「文件::符号」，不含行号。基线沿用两份文件：`apps/kite-relay/` 下的归 `G-K1-deadcode-relay.json`，
-  其余（daemon、launcher、internal、pkg、cmd）归 `G-K1-deadcode-daemon.json`。
+- 键是「文件::符号」，不含行号。relay 与 daemon 的内部包沿用两份基线；公开包使用独立基线。
+  只供下游使用的公开接口登记在 deadcode-downstream-api.json。
 - 模式在 scripts/guards/modes.json 的 `G-K1-deadcode`（与 knip / i18n 的 `G-K1` 分开切换）。
   基线里已不再不可达的陈旧条目同样报红，逼着清基线：条数只许缩不许涨。
 
@@ -22,6 +22,7 @@ deadcode 版本在 DEADCODE_VERSION 钉死（CI 里 go install 同一版本，�
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -47,11 +48,13 @@ from scripts.guards.core import (  # noqa: E402
 )
 
 DEADCODE_VERSION = "v0.52.0"
-# kite 只判本仓二进制独占的 internal/、cmd/；公开包由 kitecloud 以全部产品二进制为根来判。
 PACKAGE_FILTER = r"^github\.com/lumenlanai/kite/(internal|cmd)(/|$)"
+PUBLIC_FILTER = r"^github\.com/lumenlanai/kite/(kit|lib|wire|mcptools|journey|ext|notify|relay|daemon|contracts)(/|$)"
 MODE_KEY = "G-K1-deadcode"
 RELAY_PREFIX = "internal/relay/"
 BASELINES = {"relay": "G-K1-deadcode-relay", "daemon": "G-K1-deadcode-daemon"}
+PUBLIC_BASELINE = "G-K1-deadcode-public"
+DOWNSTREAM_API = ROOT / "scripts/guards/deadcode-downstream-api.json"
 DAEMON = "./cmd/kite-daemon"
 LAUNCHER = "./cmd/kite-launcher"
 RELAY = "./cmd/kite-relay"
@@ -151,7 +154,7 @@ def analyze(binary: str) -> set[str]:
     built: dict[str, set[str]] = {}
     for goos, roots in BUILDS:
         env = go_env(goos)
-        proc = subprocess.run([binary, "-filter", PACKAGE_FILTER, *roots], cwd=ROOT, env=env, capture_output=True, text=True)
+        proc = subprocess.run([binary, "-filter", f"({PACKAGE_FILTER})|({PUBLIC_FILTER})", *roots], cwd=ROOT, env=env, capture_output=True, text=True)
         if proc.returncode != 0:
             raise SystemExit(f"deadcode (GOOS={goos}) 失败:\n{proc.stderr}")
         dead[goos] = parse(proc.stdout)
@@ -169,10 +172,35 @@ def analyze(binary: str) -> set[str]:
 
 
 def split_by_baseline(keys: set[str]) -> dict[str, set[str]]:
-    out: dict[str, set[str]] = {name: set() for name in BASELINES.values()}
+    out: dict[str, set[str]] = {name: set() for name in (*BASELINES.values(), PUBLIC_BASELINE)}
     for key in keys:
-        out[BASELINES["relay"] if key.startswith(RELAY_PREFIX) else BASELINES["daemon"]].add(key)
+        if re.match(PUBLIC_FILTER, "github.com/lumenlanai/kite/" + key.split("::", 1)[0]):
+            out[PUBLIC_BASELINE].add(key)
+        else:
+            out[BASELINES["relay"] if key.startswith(RELAY_PREFIX) else BASELINES["daemon"]].add(key)
     return out
+
+
+def downstream_api(public: set[str]) -> tuple[set[str], list[str]]:
+    allowed: set[str] = set()
+    problems: list[str] = []
+    entries = json.loads(DOWNSTREAM_API.read_text(encoding="utf-8"))
+    if not isinstance(entries, list):
+        return set(), ["deadcode-downstream-api.json 必须是数组"]
+    for item in entries:
+        if not isinstance(item, dict):
+            problems.append("下游公开接口登记必须是包含 key、consumer 的对象")
+            continue
+        key, consumer = item.get("key"), item.get("consumer")
+        if not isinstance(key, str) or "::" not in key or not isinstance(consumer, str) or not all(consumer.partition(":")[::2]):
+            problems.append(f"下游公开接口登记格式错误：{item!r}")
+        elif key in allowed:
+            problems.append(f"下游公开接口重复登记：{key}")
+        elif key not in public:
+            problems.append(f"下游公开接口登记已陈旧：{key}")
+        else:
+            allowed.add(key)
+    return allowed, problems
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -192,12 +220,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"::warning title=G-K1 deadcode::deadcode 运行出错（报告模式不阻断，请修工具）: {exc}")
         return 0
     parts = split_by_baseline(keys)
+    public = parts[PUBLIC_BASELINE]
+    downstream, downstream_problems = downstream_api(public)
+    parts[PUBLIC_BASELINE] = public - downstream
     if args.update_baseline:
         # relay / daemon 两份基线是同一道门按路径拆的：key 在两份之间挪动不算新增，按合并后的集合判。
-        files = [load_baseline(g) for g in parts if baseline_path(g).is_file()]
+        files = [load_baseline(g) for g in BASELINES.values() if baseline_path(g).is_file()]
         pool = set().union(*files) if files else None
         for gate, part in sorted(parts.items()):
-            keep, refused = shrink_only(part, pool, rebuild=args.rebuild_baseline)
+            current = load_baseline(gate) if gate == PUBLIC_BASELINE else pool
+            keep, refused = shrink_only(part, current, rebuild=args.rebuild_baseline)
             write_baseline(gate, keep)
             print(f"{gate}: 基线已更新（{len(keep)} 条）")
             for key in sorted(refused):
@@ -209,12 +241,12 @@ def main(argv: list[str] | None = None) -> int:
     def say(message: str) -> None:
         print(f"::{level} title=G-K1 deadcode::{message}" if in_github_actions() else f"  [{level}] {message}")
 
-    pending = deadcode_pending_consumers(ROOT, keys, event_name=args.event_name, base_ref=args.base_ref)
-    for problem in pending.problems:
+    pending = deadcode_pending_consumers(ROOT, keys - public, event_name=args.event_name, base_ref=args.base_ref)
+    for problem in [*pending.problems, *downstream_problems]:
         say(problem)
     if pending.allowed:
         print(f"D16: PR→release 暂待消费 {len(pending.allowed)} 个冻结符号（合入 main 前必须接线并清空）")
-    failed = bool(pending.problems)
+    failed = bool(pending.problems or downstream_problems)
     for gate, part in sorted(parts.items()):
         baseline = load_baseline(gate)
         fresh = sorted(part - baseline - pending.allowed)
@@ -226,22 +258,28 @@ def main(argv: list[str] | None = None) -> int:
             say(f"基线条目已不再不可达，请从 baselines/{gate}.json 删除：{key}")
         failed = failed or bool(fresh or stale)
     if mode == ENFORCE and args.baseline_base:
-        growth = baseline_growth(
-            ROOT, sorted(parts), {g: load_baseline(g) for g in parts}, args.baseline_base, pooled=True
-        )
-        for item in growth.grown:
-            say(f"基线只许缩不许涨：{item} 不在 {args.baseline_base} 的基线里（删掉这个函数，不要往基线里加）")
-        for item in growth.stale_waivers:
-            say(f"基线增长豁免已无用，请从 baseline-growth-waivers.json 删除：{item}")
-        for item in growth.problems:
-            say(item)
-        for item in growth.new_waivers:
-            print(f"::warning title=G-K1 deadcode::本 PR 新增基线增长豁免，评审要逐条确认：{item}" if in_github_actions() else f"  [warning] 本 PR 新增基线增长豁免：{item}")
-        write_step_summary("deadcode：本 PR 新增的基线增长豁免（需主持同意）", growth.new_waivers)
-        failed = failed or growth.failed
+        groups = ((sorted(BASELINES.values()), True), ([PUBLIC_BASELINE], False))
+        for gates, pooled in groups:
+            failed = report_baseline_growth(gates, args.baseline_base, pooled, say) or failed
     elif mode == ENFORCE and in_github_actions():
         print("提醒：没有给 --baseline-base，本次不检查「基线只缩不涨」（仅 push / 手动全量运行时可以这样）。")
     return 1 if pending.problems or (mode == ENFORCE and failed) else 0
+
+
+def report_baseline_growth(gates, base, pooled, say) -> bool:
+    growth = baseline_growth(
+        ROOT, gates, {g: load_baseline(g) for g in gates}, base, pooled=pooled
+    )
+    for item in growth.grown:
+        say(f"基线只许缩不许涨：{item} 不在 {base} 的基线里（删掉这个函数，不要往基线里加）")
+    for item in growth.stale_waivers:
+        say(f"基线增长豁免已无用，请从 baseline-growth-waivers.json 删除：{item}")
+    for item in growth.problems:
+        say(item)
+    for item in growth.new_waivers:
+        print(f"::warning title=G-K1 deadcode::本 PR 新增基线增长豁免，评审要逐条确认：{item}" if in_github_actions() else f"  [warning] 本 PR 新增基线增长豁免：{item}")
+    write_step_summary("deadcode：本 PR 新增的基线增长豁免（需主持同意）", growth.new_waivers)
+    return growth.failed
 
 
 if __name__ == "__main__":
