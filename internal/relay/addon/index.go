@@ -1,0 +1,203 @@
+package addon
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/lumenlanai/kite/kit/addonsig"
+)
+
+type Index struct {
+	GeneratedAt time.Time    `json:"generatedAt"`
+	Plugins     []Release    `json:"plugins"`
+	Builtin     []Builtin    `json:"builtin"`
+	Revocations []Revocation `json:"revoked"`
+}
+
+type Release struct {
+	Name           string     `json:"name"`
+	Version        string     `json:"version"`
+	Protocol       string     `json:"protocol"`
+	MinCore        string     `json:"minCore,omitempty"`
+	Source         string     `json:"source"`
+	ManifestSHA256 string     `json:"manifestSha256"`
+	Artifacts      []Artifact `json:"artifacts"`
+}
+
+type Artifact struct {
+	Platform string `json:"platform"`
+	URL      string `json:"url"`
+	SHA256   string `json:"sha256"`
+}
+
+type Builtin struct {
+	Name     string   `json:"name"`
+	Editions []string `json:"editions"`
+}
+
+type Revocation struct {
+	Name     string          `json:"name"`
+	Versions []string        `json:"versions"`
+	Reason   json.RawMessage `json:"reason"`
+}
+
+// FetchIndex verifies the downloaded bytes before interpreting directory data.
+// A rejected release is omitted without discarding unrelated signed entries.
+func FetchIndex(ctx context.Context, client *http.Client, address string, keys addonsig.KeySet) (*Index, error) {
+	indexURL, err := url.Parse(address)
+	if err != nil || indexURL.Scheme != "https" || indexURL.Hostname() == "" || indexURL.User != nil || indexURL.Fragment != "" {
+		return nil, addonsig.ErrInvalid
+	}
+	if client == nil {
+		client = http.DefaultClient
+	}
+	requestClient := *client
+	requestClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if !sameIndexOrigin(indexURL, req.URL) || req.URL.User != nil {
+			return addonsig.ErrInvalid
+		}
+		if client.CheckRedirect != nil {
+			return client.CheckRedirect(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("too many plugin directory redirects")
+		}
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	body, err := fetchIndexBytes(ctx, &requestClient, indexURL.String(), 8<<20)
+	if err != nil {
+		return nil, err
+	}
+	sigURL := *indexURL
+	sigURL.Path += ".sig"
+	sigURL.RawPath = ""
+	data, err := fetchIndexBytes(ctx, &requestClient, sigURL.String(), 4096)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", addonsig.ErrInvalid, err)
+	}
+	var envelope struct {
+		KeyID string `json:"keyId"`
+		Sig   string `json:"sig"`
+	}
+	if json.Unmarshal(data, &envelope) != nil || envelope.KeyID == "" {
+		return nil, addonsig.ErrInvalid
+	}
+	sig, err := base64.StdEncoding.DecodeString(envelope.Sig)
+	if err != nil {
+		return nil, addonsig.ErrInvalid
+	}
+	if err := keys.Verify(body, sig); err != nil {
+		return nil, err
+	}
+	var index Index
+	if err := json.Unmarshal(body, &index); err != nil {
+		return nil, fmt.Errorf("decode plugin directory: %w", err)
+	}
+	accepted := make([]Release, 0, len(index.Plugins))
+	for _, release := range index.Plugins {
+		if release.valid(indexURL) {
+			accepted = append(accepted, release)
+		}
+	}
+	index.Plugins = accepted
+	return &index, nil
+}
+
+func (i *Index) Release(name, version string) (Release, bool) {
+	for _, release := range i.Plugins {
+		if release.Name == name && release.Version == version {
+			return release, true
+		}
+	}
+	return Release{}, false
+}
+
+func (i *Index) Revoked(name, version string) (Revocation, bool) {
+	for _, revoked := range i.Revocations {
+		if revoked.Name != name {
+			continue
+		}
+		for _, v := range revoked.Versions {
+			if v == version {
+				return revoked, true
+			}
+		}
+	}
+	return Revocation{}, false
+}
+
+func (r Release) valid(indexURL *url.URL) bool {
+	if !namePattern.MatchString(r.Name) || len(r.Version) > 64 || !validSemver(r.Version) || !validSHA256(r.ManifestSHA256) ||
+		(r.Source != "official" && r.Source != "builtin") || len(r.Artifacts) == 0 {
+		return false
+	}
+	prefix := "/v1/packages/" + r.Name + "/" + r.Version + "/"
+	platforms := make(map[string]bool)
+	for _, a := range r.Artifacts {
+		u, err := url.Parse(a.URL)
+		if err != nil || !sameIndexOrigin(indexURL, u) || !strings.EqualFold(u.Hostname(), "plugins.lumenlan.com") ||
+			(u.Port() != "" && u.Port() != "443") || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+			!validSHA256(a.SHA256) || a.Platform == "" || platforms[a.Platform] {
+			return false
+		}
+		file, ok := strings.CutPrefix(u.Path, prefix)
+		if !ok || file == "" || file == "." || file == ".." || strings.ContainsAny(file, "/\\") {
+			return false
+		}
+		platforms[a.Platform] = true
+	}
+	return true
+}
+
+func sameIndexOrigin(a, b *url.URL) bool {
+	port := func(u *url.URL) string {
+		if u.Port() == "" && u.Scheme == "https" {
+			return "443"
+		}
+		return u.Port()
+	}
+	return a.Scheme == b.Scheme && strings.EqualFold(a.Hostname(), b.Hostname()) && port(a) == port(b)
+}
+
+func validSHA256(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
+
+func fetchIndexBytes(ctx context.Context, client *http.Client, address string, limit int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("plugin directory HTTP status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, errors.New("plugin directory response exceeds size limit")
+	}
+	return data, nil
+}
