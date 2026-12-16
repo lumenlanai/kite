@@ -16,6 +16,10 @@ on:
         description: 只跑一条用例：go:<包>:<用例正则> 或 web:<测试文件（相对 web/）>:<用例名>；留空跑整套
         type: string
         default: ''
+      base:
+        description: 按与这个分支的差异放行作业（如 release/v1.2.3）；留空跑整套
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -46,7 +50,6 @@ jobs:
       run_guards: ${{ steps.plan.outputs.run_guards }}
       run_windows_enrollment: ${{ steps.plan.outputs.run_windows_enrollment }}
       run_soak: ${{ steps.plan.outputs.run_soak }}
-      soak_hit: ${{ steps.soak_hit.outputs.soak_hit }}
       reused: ${{ steps.plan.outputs.reused }}
       off: ${{ steps.plan.outputs.off }}
       run_attempt: ${{ steps.plan.outputs.run_attempt }}
@@ -57,53 +60,6 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
-      - name: Classify Windows build paths
-        id: windows_hit
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          hit=true
-          if [[ "$EVENT_NAME" == pull_request ]] && git rev-parse --verify HEAD^1 >/dev/null; then
-            changed_paths=$(git diff --no-renames --name-only HEAD^1 HEAD)
-            if grep -Eqf scripts/ci_windows_build_paths.txt <<< "$changed_paths" ||
-               grep -Fxq '.github/workflows/ci.yml' <<< "$changed_paths"; then
-              hit=true
-            else
-              status=$?
-              if [[ "$status" -ne 1 ]]; then exit "$status"; fi
-              hit=false
-            fi
-          fi
-          echo "windows_hit=$hit" >> "$GITHUB_OUTPUT"
-      - name: Changed paths
-        id: geometry_hit
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          set -euo pipefail
-          hit=true
-          if [ "$EVENT_NAME" = pull_request ]; then
-            hit=false
-            changed_paths=$(git diff --name-only "origin/$BASE_REF...HEAD")
-            if grep -Eq '^(\.github/workflows/ci\.yml$|web/src/components/install/|web/src/components/OnboardModal\.vue|web/src/components/DeviceActivate\.vue|web/e2e/install-steps|web/src/i18n/messages\.ts|web/src/styles/|web/src/components/mcp/|web/src/views/AgentAccessView\.vue|web/src/i18n/mcpServices\.ts|web/src/util/phraseSplit\.ts|web/src/components/PhraseText\.vue|web/src/App\.vue|web/e2e/mcp-services|web/src/components/history/|web/src/components/agentloop/LightActionPage\.vue|web/src/i18n/history\.ts|web/e2e/history-record|web/e2e/agent-quota|web/src/components/agentloop/AgentQuotaChip|web/e2e/new-work|web/src/components/NewWorkComposer\.vue|web/src/composables/useSessionStarter\.ts|web/src/composables/useToast\.ts|web/src/components/ToastHost\.vue|web/src/components/chat/|web/src/components/MarkdownRenderer\.vue|web/src/lib/externalLinks\.ts|web/src/kite-core/auth\.ts|web/src/util/(convCache|convWeight|chatModel|keepIdentity|markdownEngines|sanitizeHtml)\.ts|web/src/stores/conv\.ts|web/src/api/mock(Chat|Nav)\.ts|web/src/main\.ts|web/e2e/chat-stream-perf|web/e2e/fixtures/chat-replay|web/e2e/admin-decision|web/e2e/limit-decision|web/src/components/AdminTerminalDialog|web/src/components/agentloop/AccessDecisionCard|web/src/i18n/adminRun|web/e2e/sandbox-support|web/src/components/MachineSettingsModal|web/src/components/ops/|web/src/components/keytail/|web/src/views/OpsView|web/src/api/ops\.ts|web/src/i18n/ops\.ts|web/e2e/(ops-policy|ops-connect-credential|terminal-dock|agent-caps|new-work)|web/src/components/settings/(SettingsSayHi|SettingsApproval)|web/src/util/agentPermissions|web/src/api/agentSayHi|web/src/stores/terminalDock|web/src/components/Terminal(Dock|View)|web/src/components/agentloop/Terminal(Card|Pane)|web/src/views/actionCenter/listOrder|web/e2e/groups-geometry|web/src/components/groups/|web/src/stores/groups\.ts|web/src/api/group(s|Files)\.ts|web/src/components/chat/chatColumn\.ts|web/src/styles/convFrame\.css|web/src/kite-core/styles\.ts|web/src/composables/useAsideState\.ts|web/src/i18n/groups\.ts|web/package\.json|web/src/kite-core/|web/src/editionEntries\.ts|web/src/lib/edition\.ts|web/e2e/downstream-entry|web/e2e/fixtures/conv-frame)' <<< "$changed_paths"; then hit=true; fi
-          fi
-          echo "geometry_hit=$hit" >> "$GITHUB_OUTPUT"
-      - name: Classify daemon soak paths
-        id: soak_hit
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          set -euo pipefail
-          hit=true
-          if [[ "$EVENT_NAME" == pull_request && "$BASE_REF" == release/* ]]; then
-            paths=$(git diff --no-renames --name-only HEAD^1 HEAD)
-            if ! grep -Eq '^(kit/secretguard/|internal/daemon/|internal/relay/(ws_daemon|conn|hub|conv_ingress|app)\.go$|wire/|\.github/workflows/ci\.yml$|scripts/ci_reuse\.py$)' <<< "$paths"; then
-              hit=false
-            fi
-          fi
-          echo "soak_hit=$hit" >> "$GITHUB_OUTPUT"
       - name: Plan CI jobs
         id: plan
         env:
@@ -112,9 +68,7 @@ jobs:
           FORCE: ${{ inputs.force }}
           ONLY: ${{ inputs.only }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          WINDOWS_HIT: ${{ steps.windows_hit.outputs.windows_hit }}
-          GEOMETRY_HIT: ${{ steps.geometry_hit.outputs.geometry_hit }}
-          SOAK_HIT: ${{ steps.soak_hit.outputs.soak_hit }}
+          BASE: ${{ inputs.base }}
         run: |
           TREE="$(git rev-parse 'HEAD^{tree}')"
           HEAD_TREE="$(git rev-parse "${HEAD_SHA}^{tree}")"
@@ -257,6 +211,8 @@ jobs:
       - run: bash scripts/ci_install_golangci_lint.sh
       - run: golangci-lint run
       - run: python3 -I scripts/check_deadcode.py
+      - name: Check the daemon dependency closure in the CI path table
+        run: python3 -I scripts/ci_paths_closure.py
 
   macos:
     needs: plan
@@ -591,7 +547,16 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
-      - run: python3 -m unittest scripts.ci_reuse_test
+      - run: python3 -m unittest scripts.ci_reuse_test scripts.ci_paths_test
+      - name: Lint workflows
+        run: |
+          set -euo pipefail
+          version=1.7.12
+          archive="actionlint_${version}_linux_amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" "https://github.com/rhysd/actionlint/releases/download/v${version}/${archive}"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -shellcheck= -pyflakes= .github/workflows/*.yml
       - run: python3 -m unittest scripts.guards.g_os1_core_isolation_test
       - run: python3 -m unittest scripts.guards.g_os3_oss_tidy_test
       - run: python3 -m unittest scripts.guards.g_ar1_agent_names_test
