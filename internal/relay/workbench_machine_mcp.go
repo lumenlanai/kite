@@ -244,6 +244,12 @@ func (a *App) workbenchUpdateMachine(ctx context.Context, owner, credential stri
 				return map[string]any{"status": "update_started", "runId": res.RunID, "target": res.Target, "sessionsToResume": res.Planned}, nil
 			case res.Code == http.StatusForbidden:
 				return nil, errors.New("not_owner")
+			case res.Err == "update_in_progress":
+				return nil, errors.New(res.Err)
+			case res.Err == "backoff":
+				return map[string]any{"status": res.Err, "nextAt": res.NextAt}, nil
+			case res.Err == "no_update_pending":
+				return map[string]any{"status": "preview_stale"}, nil
 			case res.Code == http.StatusConflict:
 				return nil, errors.New("machine_offline")
 			case res.Code == http.StatusBadRequest:

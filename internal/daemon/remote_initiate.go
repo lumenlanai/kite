@@ -136,7 +136,7 @@ func (l *RelayLink) RemoteExec(ctx context.Context, target, command, workdir str
 	if timeout > 0 {
 		waitCap = remoteApprovalBudget + timeout + remoteInitiateSlack
 	}
-	rf, err := l.awaitRemoteResponse(ctx, req.ReqID, f, waitCap)
+	rf, err := l.awaitRemoteResponse(ctx, req.ReqID, f, waitCap, string(f.Type))
 	if err != nil {
 		return wire.RemoteExecResponse{}, err
 	}
@@ -170,7 +170,7 @@ func (l *RelayLink) RemoteAgent(ctx context.Context, target, prompt, agent, work
 	if err != nil {
 		return wire.RemoteAgentResponse{}, err
 	}
-	rf, err := l.awaitRemoteResponse(ctx, req.ReqID, f, remoteApprovalBudget+remoteAgentInitiateCap)
+	rf, err := l.awaitRemoteResponse(ctx, req.ReqID, f, remoteApprovalBudget+remoteAgentInitiateCap, string(f.Type))
 	if err != nil {
 		return wire.RemoteAgentResponse{}, err
 	}
@@ -201,7 +201,7 @@ func (l *RelayLink) RemoteList(ctx context.Context) (wire.RemoteListResponse, er
 	if err != nil {
 		return wire.RemoteListResponse{}, err
 	}
-	rf, err := l.awaitRemoteResponse(ctx, req.ReqID, f, remoteListInitiateCap)
+	rf, err := l.awaitRemoteResponseOrReset(ctx, req.ReqID, f, remoteListInitiateCap, l.remoteConnectionGeneration())
 	if err != nil {
 		return wire.RemoteListResponse{}, err
 	}
@@ -230,10 +230,10 @@ func (l *RelayLink) ActionCall(
 		return wire.ActionToolResponse{}, err
 	}
 	var rf wire.Frame
-	if actionCallLongPoll(method) {
-		rf, err = l.awaitRemoteResponseOrReset(ctx, req.ReqID, f, actionCallWaitCap(method))
+	if actionCallResetOnDrop(method) {
+		rf, err = l.awaitRemoteResponseOrReset(ctx, req.ReqID, f, actionCallWaitCap(method), l.remoteConnectionGeneration())
 	} else {
-		rf, err = l.awaitRemoteResponse(ctx, req.ReqID, f, actionCallWaitCap(method))
+		rf, err = l.awaitRemoteResponse(ctx, req.ReqID, f, actionCallWaitCap(method), wireMethod)
 	}
 	if err != nil {
 		return wire.ActionToolResponse{}, err
@@ -248,38 +248,57 @@ func (l *RelayLink) ActionCall(
 	return response, nil
 }
 
-// actionCallLongPoll 标出只读的长等待方法：连接一断就该立刻返回让调用方续等。会产生副作用的调用不在此列——
+// actionCallResetOnDrop 标出只读的长等待方法：连接一断就该立刻返回让调用方续等。会产生副作用的调用不在此列——
 // 它们断线时结果未知，照旧等到上限，免得调用方以为没做而重做一遍。
-func actionCallLongPoll(method string) bool {
+func actionCallResetOnDrop(method string) bool {
 	switch method {
-	case sessiontools.MethodWaitEvents, "kite_list_member_events", actionMethodWaitInbox:
+	case sessiontools.MethodWaitEvents, "kite_list_member_events", actionMethodWaitInbox,
+		wire.MethodConversationToolsList, wire.MethodMCPServicesList:
 		return true
 	}
 	return false
 }
 
-// awaitRemoteResponseOrReset 同 awaitRemoteResponse，另外在发出请求的那条连接断开时立即返回 errRelayConnectionReset。
-func (l *RelayLink) awaitRemoteResponseOrReset(ctx context.Context, reqID string, f wire.Frame, safetyCap time.Duration) (wire.Frame, error) {
-	ch := l.remote.register(reqID)
-	defer l.remote.unregister(reqID)
+func (l *RelayLink) remoteConnectionGeneration() uint64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.tunDone == nil {
+		return 0
+	}
+	return l.connectionGen
+}
+
+// awaitRemoteResponseOrReset enqueues on the connection that owns the registration.
+func (l *RelayLink) awaitRemoteResponseOrReset(ctx context.Context, reqID string, f wire.Frame, safetyCap time.Duration, gen uint64) (wire.Frame, error) {
+	if gen == 0 {
+		return wire.Frame{}, errRelayNotConnected
+	}
 	l.mu.Lock()
 	connDone := l.tunDone
+	if connDone == nil || l.connectionGen != gen {
+		l.mu.Unlock()
+		return wire.Frame{}, errRelayConnectionReset
+	}
+	ch := l.remote.register(reqID)
 	l.mu.Unlock()
-	if connDone == nil || !l.trySend(f) {
+	defer l.remote.unregister(reqID)
+	switch l.enqueueOrdinaryJSONForGeneration(f, gen) {
+	case 0:
+		return wire.Frame{}, errRelayConnectionReset
+	case 2:
 		return wire.Frame{}, errRelayNotConnected
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, safetyCap)
 	defer cancel()
 	select {
 	case rf := <-ch:
-		return rf, nil
-	case <-connDone:
-		// 连接已断：之前已经到达的回音仍算数。
 		select {
-		case rf := <-ch:
-			return rf, nil
+		case <-connDone:
+			return wire.Frame{}, errRelayConnectionReset
 		default:
+			return rf, nil
 		}
+	case <-connDone:
 		return wire.Frame{}, errRelayConnectionReset
 	case <-waitCtx.Done():
 		return wire.Frame{}, waitCtx.Err()
@@ -335,7 +354,7 @@ func (l *RelayLink) RequestAttach(ctx context.Context, target, mode, kind, root,
 	if err != nil {
 		return wire.AttachRequestResult{}, err
 	}
-	rf, err := l.awaitRemoteResponse(ctx, req.ReqID, f, remoteAttachInitiateCap)
+	rf, err := l.awaitRemoteResponse(ctx, req.ReqID, f, remoteAttachInitiateCap, string(f.Type))
 	if err != nil {
 		return wire.AttachRequestResult{}, err
 	}
@@ -374,7 +393,7 @@ func (l *RelayLink) RequestReview(ctx context.Context, req wire.ReviewRequest) (
 	if req.Persistent {
 		return l.awaitPersistentReview(ctx, req, f, waitCap)
 	}
-	rf, err := l.awaitRemoteResponse(ctx, req.ReqID, f, waitCap)
+	rf, err := l.awaitRemoteResponse(ctx, req.ReqID, f, waitCap, string(f.Type))
 	if err != nil {
 		// 超时 / 取消：撤销 relay 侧 pending（best-effort——emit 断连丢弃无害，relay 侧另有惰性过期兜底）。
 		if cf, cerr := wire.NewFrame(wire.TypeReviewCancel, wire.ReviewCancel{
@@ -397,7 +416,7 @@ func (l *RelayLink) RequestReview(ctx context.Context, req wire.ReviewRequest) (
 
 // awaitRemoteResponse 登记 reqID → 上行请求帧 → 等回投响应（reqID 关联 + ctx / 本地安全网 / daemon 关停三重退出）。
 // 未连 relay 立即诚实 error（不 hang）。返回原始响应帧供各调用方解码成对应结构。
-func (l *RelayLink) awaitRemoteResponse(ctx context.Context, reqID string, f wire.Frame, safetyCap time.Duration) (wire.Frame, error) {
+func (l *RelayLink) awaitRemoteResponse(ctx context.Context, reqID string, f wire.Frame, safetyCap time.Duration, label string) (wire.Frame, error) {
 	ch := l.remote.register(reqID)
 	defer l.remote.unregister(reqID)
 
@@ -411,7 +430,7 @@ func (l *RelayLink) awaitRemoteResponse(ctx context.Context, reqID string, f wir
 	case rf := <-ch:
 		return rf, nil
 	case <-waitCtx.Done():
-		l.log.Warn("跨机请求等待响应超时 / 取消", zap.String("reqId", reqID), zap.String("type", string(f.Type)), zap.Error(waitCtx.Err()))
+		l.log.Warn("跨机请求等待响应超时 / 取消", zap.String("reqId", reqID), zap.String("type", string(f.Type)), zap.String("method", label), zap.Error(waitCtx.Err()))
 		return wire.Frame{}, waitCtx.Err()
 	case <-l.ctx.Done():
 		return wire.Frame{}, l.ctx.Err()
@@ -435,7 +454,7 @@ func (l *RelayLink) AskToShowDebugPage(ctx context.Context, sessionID string, re
 	if err != nil {
 		return wire.DebugTunnelRequestResult{}, err
 	}
-	rf, err := l.awaitRemoteResponse(ctx, req.ReqID, f, askToShowWaitCap)
+	rf, err := l.awaitRemoteResponse(ctx, req.ReqID, f, askToShowWaitCap, string(f.Type))
 	if err != nil {
 		return wire.DebugTunnelRequestResult{}, err
 	}

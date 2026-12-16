@@ -55,7 +55,7 @@ func TestUpgradeNonTerminalConversationsK1(t *testing.T) {
 				})
 				hello := wire.Hello{MachineID: machine, Version: version, HasRunningSessions: true,
 					RunningSessions: running, ResumableSessions: resumable,
-					Caps: []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown, wire.CapTermDeliverV2, wire.CapAgentACPV1},
+					Caps: []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown, wire.CapUpgradeStateInHeartbeat, wire.CapTermDeliverV2, wire.CapAgentACPV1},
 					Agents: []wire.AgentInfo{{Name: tc.agent, Vendor: tc.vendor, Installed: true,
 						Caps: &wire.AgentCaps{ACP: true, Resume: tc.advertisesResume}}}}
 				writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHello, hello))
@@ -598,7 +598,8 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 			t.Fatalf("T4: resume timeout sent %s for sLead", frame.Type)
 		}
 	case "restart_midway":
-		for i := 0; i < 2; i++ {
+		for range 2 {
+			a.upgradeBackoff.mark(machine, to, time.Now().Add(-upgradeDispatchBackoff))
 			_, frames := dialShutdownDaemon(t, a, machine, from, nil)
 			frames.wait(t, func(f wire.Frame) bool {
 				var up wire.DaemonUpgrade
@@ -703,7 +704,7 @@ func dialShutdownDaemon(t *testing.T, a *App, machine, version string, failed []
 	conn := openDaemonWS(t, a, machine)
 	hello, _ := wire.NewFrame(wire.TypeHello, wire.Hello{
 		MachineID: machine, Hostname: "test", Version: version, FailedVersions: failed,
-		Caps:               []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown, wire.CapTermDeliverV2},
+		Caps:               []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown, wire.CapUpgradeStateInHeartbeat, wire.CapTermDeliverV2},
 		HasRunningSessions: true, ResumableSessions: []string{"sLead", "sSolo", "sWait", "sMember"},
 	})
 	writeDaemonFrame(t, conn, hello)

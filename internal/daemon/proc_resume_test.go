@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"go.uber.org/zap"
+
+	"github.com/lumenlanai/kite/internal/daemon/adapter"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -376,4 +380,70 @@ func TestResumeAfterCLIReprobe(t *testing.T) {
 	admitResumeForDaemon(t, l, runID, true)
 	waitResumeOutbox(t, l, resumeFrameIsRun(wire.TypeSessionReady, runID))
 	waitDaemonResumeSettled(t, daemonResumeInFlight(l, resumeDaemonSID))
+}
+
+func TestEndedSessionStateIsPrunedAfterRetention(t *testing.T) {
+	now, root := time.Now(), t.TempDir()
+	stale := now.Add(-181 * 24 * time.Hour)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := &ProcSupervisor{state: &sessionStateStore{path: filepath.Join(root, "tui-sessions.json")}, log: zap.NewNop(),
+		sessions: map[string]adapter.Session{"live": nil}}
+	check(p.state.writeAll([]persistedSession{{SessionID: "restorable", Ended: true, Vendor: "codex", ResumeKey: "resume"}}))
+	names := make(map[string]bool)
+	save := func(dir, name string, value any, modified time.Time, keep bool) {
+		check(saveDurableJSON(dir, name, value))
+		path := filepath.Join(dir, name+".json")
+		for _, entry := range []string{path, dir} {
+			check(os.Chtimes(entry, modified, modified))
+		}
+		names[dir] = keep
+	}
+	delivery := func(id string, modified time.Time, keep bool) string {
+		dir := filepath.Join(root, "session-deliveries", deliveryDigest(id))
+		save(dir, "ledger", deliveryLedger{SessionID: id}, modified, keep)
+		return dir
+	}
+	delivery("live", stale, true)
+	delivery("restorable", stale, true)
+	for _, acp := range []struct {
+		id               string
+		closed, modified time.Time
+		keep             bool
+	}{{"retained-acp", now.Add(-24 * time.Hour), stale, true}, {"expired-acp", stale, stale, false}, {"crashed-acp", time.Time{}, now, true}} {
+		dir := delivery(acp.id, acp.modified, acp.keep)
+		save(dir, dshStateFile, dshStateDoc{Agent: "antigravity", NativeID: "native", Workspace: root,
+			ClosedAt: acp.closed, ResumeMethod: "session/load"}, acp.modified, acp.keep)
+	}
+	records := filepath.Join(root, "dsh-records")
+	check(os.Mkdir(records, 0700))
+	record := func(id string, modified time.Time, keep bool) {
+		path := filepath.Join(records, safeRecordName(id)+".jsonl")
+		check(os.WriteFile(path, nil, 0600))
+		check(os.Chtimes(path, modified, modified))
+		names[path] = keep
+	}
+	for i := range 495 {
+		id := fmt.Sprintf("expired-%d", i)
+		delivery(id, stale, false)
+		if i < 65 {
+			record(id, stale, false)
+		}
+	}
+	record("retained-acp", stale, true)
+	record("expired-acp", now, false)
+	record("live", stale, true)
+	record("old-orphan", stale, false)
+	record("recent-orphan", now, true)
+	p.pruneEndedSessionState(now)
+	for path, keep := range names {
+		_, err := os.Stat(path)
+		if (keep && err != nil) || (!keep && !os.IsNotExist(err)) {
+			t.Errorf("retained=%t for %s: %v", keep, path, err)
+		}
+	}
 }

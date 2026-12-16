@@ -96,6 +96,9 @@ type mcpServer struct {
 	plugins           *daemonPluginSet
 	mcpServices       *mcpServiceState
 	conversationTools *conversationToolState
+	catalogMu         sync.Mutex
+	catalogReads      map[catalogReadKey]chan struct{}
+	fleet             fleetCache
 }
 
 func newMCPServer(del remoteDelegate, log *zap.Logger) *mcpServer {
@@ -348,7 +351,7 @@ func (s *mcpServer) queryAgentLocale(ctx context.Context, sessionID string) (str
 	if s.del == nil {
 		return "", false
 	}
-	checkCtx, cancel := context.WithTimeout(ctx, fleetManifestTimeout)
+	checkCtx, cancel := context.WithTimeout(ctx, sessionIdentityTimeout)
 	defer cancel()
 	response, err := s.del.ActionCall(checkCtx, sessionID, actionMethodIdentity, nil)
 	if err != nil || response.Status != wire.ActionToolStatusOK {
@@ -836,14 +839,153 @@ func requestReviewTool() mcpTool {
 	}
 }
 
-// fleetManifestTimeout 限制 tools/list 时拉机群清单的耗时——relay 慢 / 未连也绝不卡住工具发现。
-const fleetManifestTimeout = 3 * time.Second
+const (
+	remoteCatalogWait        = 300 * time.Millisecond
+	remoteCatalogReadTimeout = 15 * time.Second
+	sessionIdentityTimeout   = 3 * time.Second
+)
+
+type remoteCatalogListKey struct{}
+
+type catalogReadKey struct {
+	sessionID, kind string
+	gen             uint64
+}
+
+type fleetCache struct {
+	at   time.Time
+	gen  uint64
+	text string
+}
+
+func (s *mcpServer) catalogGeneration() uint64 {
+	if link, ok := s.del.(*RelayLink); ok {
+		return link.remoteConnectionGeneration()
+	}
+	return 0
+}
+
+func (s *mcpServer) prefetchRemoteCatalog(sessionID string) {
+	s.startRemoteCatalog(sessionID, "")
+}
+
+func (s *mcpServer) startRemoteCatalog(sessionID string, profile string) []<-chan struct{} {
+	if s.del == nil || profile == wire.ToolProfileLead || profile == wire.ToolProfileMemory {
+		return nil
+	}
+	gen := s.catalogGeneration()
+	if _, linked := s.del.(*RelayLink); linked && gen == 0 {
+		return nil
+	}
+	now := time.Now()
+	s.catalogMu.Lock()
+	defer s.catalogMu.Unlock()
+	var pending []<-chan struct{}
+	add := func(key catalogReadKey, read func(context.Context)) {
+		if inFlight := s.catalogReads[key]; inFlight != nil {
+			pending = append(pending, inFlight)
+			return
+		}
+		if s.catalogReads == nil {
+			s.catalogReads = make(map[catalogReadKey]chan struct{})
+		}
+		done := make(chan struct{})
+		s.catalogReads[key] = done
+		pending = append(pending, done)
+		go func() {
+			defer func() {
+				s.catalogMu.Lock()
+				delete(s.catalogReads, key)
+				close(done)
+				s.catalogMu.Unlock()
+			}()
+			ctx, cancel := context.WithTimeout(context.Background(), remoteCatalogReadTimeout)
+			defer cancel()
+			read(withMCPSessionID(ctx, sessionID))
+		}()
+	}
+	if profile == "" && (s.fleet.gen != gen || now.Sub(s.fleet.at) >= time.Minute) {
+		add(catalogReadKey{kind: "fleet", gen: gen}, func(ctx context.Context) {
+			response, err := s.del.RemoteList(ctx)
+			if err != nil || response.Error != "" || s.catalogGeneration() != gen {
+				return
+			}
+			text := renderFleetManifest(response.Machines)
+			s.catalogMu.Lock()
+			changed := s.fleet.at.IsZero() || s.fleet.gen != gen || s.fleet.text != text
+			s.fleet = fleetCache{at: time.Now(), gen: gen, text: text}
+			s.catalogMu.Unlock()
+			if changed {
+				s.mcpServices.emitAll()
+			}
+		})
+	}
+	if sessionID == "" {
+		return pending
+	}
+	if s.mcpServicesOffered() {
+		state := s.mcpServices
+		state.mu.Lock()
+		cached, version := state.cache[sessionID], state.version
+		state.mu.Unlock()
+		if !now.Before(cached.expires) {
+			add(catalogReadKey{sessionID: sessionID, kind: "services", gen: version}, func(ctx context.Context) {
+				if _, ok := s.fetchMCPServices(ctx, sessionID, version); ok {
+					s.mcpServices.emit(sessionID)
+				}
+			})
+		}
+	}
+	if profile == "" && s.conversationToolsOffered() {
+		state := s.conversationTools
+		state.mu.Lock()
+		cached, version := state.cache[sessionID], state.version
+		retrying := state.retrying[sessionID]
+		state.mu.Unlock()
+		if !retrying && !now.Before(cached.expires) {
+			add(catalogReadKey{sessionID: sessionID, kind: "conversation", gen: version}, func(ctx context.Context) {
+				if catalog, ok := s.fetchConversationTools(ctx, sessionID, nil); ok {
+					if changed, saved := s.cacheConversationTools(sessionID, version, catalog); saved && changed {
+						s.mcpServices.emit(sessionID)
+					}
+					return
+				}
+				s.retryConversationTools(sessionID, version, nil)
+			})
+		}
+	}
+	return pending
+}
+
+func (s *mcpServer) waitForRemoteCatalog(ctx context.Context) context.Context {
+	if ctx.Value(remoteCatalogListKey{}) != nil {
+		return ctx
+	}
+	profile := mcpToolProfileFrom(ctx)
+	if profile == "" && s.actionRoleForSession(ctx) == wire.ActionRoleWorker {
+		profile = wire.ToolProfileWorker
+	}
+	ready := s.startRemoteCatalog(mcpSessionIDFrom(ctx), profile)
+	if len(ready) > 0 {
+		wait, cancel := context.WithTimeout(ctx, remoteCatalogWait)
+		defer cancel()
+		for _, done := range ready {
+			select {
+			case <-done:
+			case <-wait.Done():
+				return context.WithValue(ctx, remoteCatalogListKey{}, true)
+			}
+		}
+	}
+	return context.WithValue(ctx, remoteCatalogListKey{}, true)
+}
 
 // toolsListResult 组装 tools/list 响应，并在 remote_shell / remote_agent 的描述里**动态注入当前机群清单**
 // 让 agent 知道「用户说的 @机器名就指哪台机器的 machineId」。
 // 拉清单是尽力而为——失败 / 超时 / 未连 relay 时回落纯静态工具（agent 仍可用 list_machines 实时查），
 // 绝不因机群暂不可达而让 tools/list 报错。清单只是**描述文本**：不注入 key、不覆盖 HOME。
 func (s *mcpServer) toolsListResult(ctx context.Context) map[string]any {
+	ctx = s.waitForRemoteCatalog(ctx)
 	if hub := s.sessionHub(ctx); hub != nil {
 		tools := make([]json.RawMessage, 0)
 		for _, raw := range hub.ToolsList(ctx, hubLocal{s}) {
@@ -865,6 +1007,7 @@ func (s *mcpServer) toolsListResult(ctx context.Context) map[string]any {
 	return s.fullToolsListResult(ctx)
 }
 func (s *mcpServer) fullToolsListResult(ctx context.Context) map[string]any {
+	ctx = s.waitForRemoteCatalog(ctx)
 	qualifyCore := func(tools []mcpTool) []mcpTool {
 		if s.plugins == nil || len(s.plugins.tools) == 0 {
 			return qualifyLocalTools(tools)
@@ -979,7 +1122,7 @@ func (s *mcpServer) fullToolsListResult(ctx context.Context) map[string]any {
 	tools = append(tools, s.serviceTools(ctx, role == wire.ActionRoleWorker)...)
 	manifest := ""
 	if role != wire.ActionRoleWorker {
-		manifest = s.fleetManifest(ctx)
+		manifest = s.fleetManifest()
 	}
 	if manifest != "" {
 		for i := range tools {
@@ -1155,7 +1298,7 @@ func (s *mcpServer) queryActionRole(ctx context.Context, sessionID string) (wire
 	if s.del == nil {
 		return "", false
 	}
-	checkCtx, cancel := context.WithTimeout(ctx, fleetManifestTimeout)
+	checkCtx, cancel := context.WithTimeout(ctx, sessionIdentityTimeout)
 	defer cancel()
 	response, err := s.del.ActionCall(checkCtx, sessionID, actionMethodIdentity, nil)
 	if err != nil || response.Status != wire.ActionToolStatusOK {
@@ -1572,18 +1715,14 @@ func decisionRequestInputSchema() map[string]any {
 	}
 }
 
-// fleetManifest 拉当前机群、渲成可追加进工具描述的一段「@机器名 → machineId」清单文本；拉不到返回空串。
-func (s *mcpServer) fleetManifest(ctx context.Context) string {
-	if s.del == nil {
+func (s *mcpServer) fleetManifest() string {
+	gen := s.catalogGeneration()
+	s.catalogMu.Lock()
+	defer s.catalogMu.Unlock()
+	if s.fleet.gen != gen {
 		return ""
 	}
-	mctx, cancel := context.WithTimeout(ctx, fleetManifestTimeout)
-	defer cancel()
-	resp, err := s.del.RemoteList(mctx)
-	if err != nil || resp.Error != "" {
-		return "" // 机群暂不可达：回落静态工具，不报错
-	}
-	return renderFleetManifest(resp.Machines)
+	return s.fleet.text
 }
 
 // manifestLabel 是用户在控制台「@机器」时会写的名字：与 web 一致优先 displayName，其次 hostname，回落 machineId。
@@ -2931,7 +3070,7 @@ func (s *mcpServer) localSessionCaps(ctx context.Context) localSessionCapabiliti
 	if sid == "" || s.del == nil || mcpIdentityFrom(ctx).localActionRole() != "" {
 		return localSessionCapabilities{}
 	}
-	check, cancel := context.WithTimeout(ctx, fleetManifestTimeout)
+	check, cancel := context.WithTimeout(ctx, sessionIdentityTimeout)
 	defer cancel()
 	r, err := s.del.ActionCall(check, sid, actionMethodIdentity, nil)
 	if err != nil || r.Status != wire.ActionToolStatusOK {

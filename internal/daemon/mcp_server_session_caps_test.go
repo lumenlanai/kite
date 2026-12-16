@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"slices"
 	"strings"
@@ -656,4 +657,91 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 			assert(strings.Contains(got, want), got)
 		}
 	})
+	t.Run("directory deadline and connection replacement", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx := withMCPSessionID(t.Context(), "catalog-fixture")
+			link := &RelayLink{cfg: &Config{MachineID: "fixture"}, ctx: ctx, log: zap.NewNop(), remote: newRemoteInitiator(),
+				send: make(chan wire.Frame, 12), tunDone: make(chan struct{}), connectionGen: 1}
+			link.conversationToolsCap.Store(true)
+			link.mcpServicesOffered.Store(true)
+			s := newMCPServer(link, link.log)
+			startStub := func(send <-chan wire.Frame, closed <-chan struct{}, revision string) {
+				go func() {
+					for {
+						select {
+						case <-closed:
+							return
+						case frame := <-send:
+							switch frame.Type {
+							case wire.TypeRemoteListRequest:
+								var request wire.RemoteListRequest
+								if frame.Decode(&request) != nil {
+									continue
+								}
+								go func() {
+									time.Sleep(5 * time.Second)
+									response, _ := wire.NewFrame(wire.TypeRemoteListResponse, wire.RemoteListResponse{ReqID: request.ReqID})
+									link.dispatch(response)
+								}()
+							case wire.TypeActionToolRequest:
+								var request wire.ActionToolRequest
+								if frame.Decode(&request) != nil {
+									continue
+								}
+								go func() {
+									data := json.RawMessage(`{}`)
+									switch request.Method {
+									case wire.MethodConversationToolsList:
+										time.Sleep(5 * time.Second)
+										data = json.RawMessage(`{"rev":"` + revision + `","tools":[{"name":"kite_team_fixture_read","inputSchema":{"type":"object"}}]}`)
+									case wire.MethodMCPServicesList:
+										time.Sleep(5 * time.Second)
+										data = json.RawMessage(`{"rev":"` + revision + `"}`)
+									}
+									response, _ := wire.NewFrame(wire.TypeActionToolResponse, wire.ActionToolResponse{ReqID: request.ReqID, SessionID: request.SessionID, Status: wire.ActionToolStatusOK, Data: data})
+									link.dispatch(response)
+								}()
+							}
+						}
+					}
+				}()
+			}
+			startStub(link.send, link.tunDone, "old")
+			at := time.Now()
+			initial, _ := s.handleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+			if time.Since(at) > 500*time.Millisecond || strings.Contains(string(initial), "kite_team_fixture_read") {
+				t.Fatalf("initial list waited for network: %v", time.Since(at))
+			}
+			result := make(chan error, 1)
+			go func() {
+				_, err := link.ActionCall(ctx, "catalog-fixture", wire.MethodConversationToolsList, nil)
+				result <- err
+			}()
+			synctest.Wait()
+			link.mu.Lock()
+			close(link.tunDone)
+			link.connectionGen++
+			link.tunDone = make(chan struct{})
+			link.send = make(chan wire.Frame, 12)
+			link.mu.Unlock()
+			link.mcpServices.invalidate()
+			link.conversationTools.invalidate()
+			at = time.Now()
+			if err := <-result; !errors.Is(err, errRelayConnectionReset) || time.Since(at) > time.Millisecond {
+				t.Fatalf("request lived past replacement: %v", err)
+			}
+			startStub(link.send, link.tunDone, "current")
+			defer close(link.tunDone)
+			s.prefetchRemoteCatalog("catalog-fixture")
+			time.Sleep(5*time.Second + time.Millisecond)
+			got, _ := s.handleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`))
+			s.conversationTools.mu.Lock()
+			rev := s.conversationTools.cache["catalog-fixture"].rev
+			s.conversationTools.mu.Unlock()
+			if rev != "current" || !strings.Contains(string(got), "kite_team_fixture_read") {
+				t.Fatalf("list did not use the new connection: revision=%q", rev)
+			}
+		})
+	})
+
 }

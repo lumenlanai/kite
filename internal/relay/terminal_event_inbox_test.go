@@ -2,7 +2,10 @@ package relay
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -10,6 +13,7 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
+	"github.com/lumenlanai/kite/internal/daemon"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -272,67 +276,105 @@ func TestReliableACKRequiresNegotiatedDurableInbox(t *testing.T) {
 
 func TestReliableIngressQueueFullKeepsConnection(t *testing.T) {
 	const machine = "queue-backpressure"
+	const eventCount = 6 // one waiting for a worker slot, four queued, one blocking the relay reader
+	const daemonReadTimeout = 2 * time.Second
+	dir := t.TempDir()
+	t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(dir, "daemon.env"))
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("XDG_CACHE_HOME", dir)
 	core, logs := observer.New(zap.WarnLevel)
-	app := NewAppWithDeps(&Config{}, zap.New(core), AppDeps{TerminalInbox: newDurableMemTerminalInbox()})
+	inbox := newDurableMemTerminalInbox()
+	app := NewAppWithDeps(&Config{}, zap.New(core), AppDeps{TerminalInbox: inbox})
 	app.terminalInboxReady = true
 	app.reliableIngressQueueSize = 4
 	app.terminalInboxIngress = make(chan struct{}, 1)
-	// Hold the only global slot until the socket reader is waiting for queue space.
 	app.terminalInboxIngress <- struct{}{}
-	oldPongWait := pongWait
-	pongWait = 2 * time.Second
+	oldPongWait, oldPingPeriod := pongWait, pingPeriod
+	pongWait, pingPeriod = 4*time.Second, 100*time.Millisecond
 	t.Cleanup(func() {
 		app.DisconnectMachineStreams(machine)
-		for app.hub.DaemonOnline(machine) {
-			time.Sleep(time.Millisecond)
-		}
-		pongWait = oldPongWait
+		waitFor(t, func() bool { return !app.hub.DaemonOnline(machine) }, "relay did not clean up the daemon socket")
+		pongWait, pingPeriod = oldPongWait, oldPingPeriod
 	})
-	conn := openDaemonWS(t, app, machine)
-	writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHello, wire.Hello{
-		MachineID: machine, Hostname: machine, Caps: []string{wire.CapDaemonEventAck},
-	}))
-	frames := startDaemonFrameLog(conn)
-	hello := frames.wait(t, func(f wire.Frame) bool { return f.Type == wire.TypeHelloAck }, 5*time.Second)
-	var helloAck wire.HelloAck
-	if err := hello.Decode(&helloAck); err != nil || !wire.HasCap(helloAck.Caps, wire.CapDaemonEventAck) {
-		t.Fatalf("reliable ACK was not negotiated: %+v, %v", helloAck, err)
-	}
-	heartbeat := mustFrame(t, wire.TypeHeartbeat, wire.Heartbeat{})
-	send := func(from, to int) {
-		for i := from; i <= to; i++ {
-			id := fmt.Sprintf("done-%02d", i)
-			writeDaemonFrame(t, conn, reliableFrame(t, wire.TypeSessionDone, wire.SessionDone{SessionID: id, Code: "ok"}, id, 1))
-		}
-	}
-	warnings := func() int { return logs.FilterMessage("relay: 可靠事件入站排队已满，暂停读取").Len() }
-	writeDaemonFrame(t, conn, heartbeat)
-	send(1, 6) // one waiting for a slot, four queued, one blocked on enqueue
-	for deadline := time.Now().Add(pongWait); warnings() == 0 && time.Now().Before(deadline); {
-		time.Sleep(time.Millisecond)
-	}
-	if warnings() == 0 {
-		t.Fatal("socket reader never hit the full reliable queue")
-	}
-	// With no further bytes to read, the next read needs a renewed deadline.
-	time.Sleep(pongWait + 50*time.Millisecond)
-	<-app.terminalInboxIngress
 
-	receive := func(from, to int) {
-		for i := from; i <= to; i++ {
-			id := fmt.Sprintf("done-%02d", i)
-			frames.wait(t, func(f wire.Frame) bool {
-				var ack wire.DaemonEventAck
-				return f.Type == wire.TypeDaemonEventAck && f.Decode(&ack) == nil && ack.DeliveryID == id && ack.IsAccepted()
-			}, 5*time.Second)
-		}
+	// Give each seeded terminal event a distinct identity to verify replay.
+	watermarks := make(map[string]int, eventCount)
+	entries := make([]map[string]any, 0, eventCount)
+	for i := range eventCount {
+		id := fmt.Sprintf("done-%02d", i)
+		frame := reliableFrame(t, wire.TypeSessionDone, wire.SessionDone{SessionID: id, Code: "ok"}, id, 1)
+		entries = append(entries, map[string]any{"sessionId": id, "frame": frame})
+		watermarks[id] = 1
 	}
-	receive(1, 6)
-	writeDaemonFrame(t, conn, heartbeat)
-	send(7, 40)
-	receive(7, 40)
-	if warnings() != 1 || !app.hub.DaemonOnline(machine) {
-		t.Fatalf("want one queue warning and an active daemon, warnings=%d online=%v", warnings(), app.hub.DaemonOnline(machine))
+	journal := filepath.Join(dir, "event-outbox.json")
+	data, _ := json.Marshal(map[string]any{"version": 1, "machineId": machine, "nextSessionSeq": watermarks, "entries": entries})
+	if err := os.WriteFile(journal, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	url, token := daemonWSEndpoint(t, app, machine)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	t.Cleanup(cancel)
+	link := daemon.NewRelayLink(ctx, &daemon.Config{
+		MachineID: machine, RelayURL: url, Token: token, Workspace: dir, Heartbeat: 250 * time.Millisecond, LinkReadTimeout: daemonReadTimeout,
+	}, zap.NewNop())
+	connect := func() <-chan struct{} {
+		closed := make(chan struct{})
+		go func() {
+			defer close(closed)
+			_ = link.ConnectOnce(ctx)
+		}()
+		t.Cleanup(func() { cancel(); <-closed })
+		return closed
+	}
+	disconnected := connect()
+	waitFor(t, func() bool {
+		return logs.FilterMessage("relay: 可靠事件入站排队已满，暂停读取").Len() == 1
+	}, "outbox did not pause the relay reader")
+	first, ok := app.hub.DaemonConn(machine)
+	if !ok {
+		t.Fatal("relay lost the daemon as soon as its reliable ingress filled")
+	}
+
+	// Outlast the daemon's read deadline while only relay pings can renew it.
+	select {
+	case <-time.After(daemonReadTimeout + 250*time.Millisecond):
+	case <-disconnected:
+		t.Fatal("daemon disconnected before the relay ingress budget elapsed")
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if !app.hub.isCurrentDaemon(machine, first) {
+		t.Fatal("relay replaced or dropped the daemon during backpressure")
+	}
+	select {
+	case <-disconnected:
+	case <-time.After(pongWait):
+		t.Fatal("daemon did not observe the relay closing the stalled connection")
+	}
+	stalls := logs.FilterMessage("relay: 可靠事件入站暂停过久，断开重连").All()
+	if len(stalls) != 1 || stalls[0].ContextMap()["code"] != "ingress_stalled" {
+		t.Fatalf("expected one ingress_stalled disconnect, got %+v", stalls)
+	}
+	if counts, err := inbox.Counts(ctx); err != nil || counts.Total != 0 {
+		t.Fatalf("relay persisted events even though the ingress slot was unavailable: %+v, %v", counts, err)
+	}
+
+	<-app.terminalInboxIngress
+	connect()
+	waitFor(t, func() bool {
+		for id := range watermarks {
+			event, err := inbox.LookupDelivery(ctx, machine, id)
+			if err != nil || event == nil || event.SessionID != id || event.SessionSeq != 1 {
+				return false
+			}
+		}
+		var disk struct{ Entries []json.RawMessage }
+		raw, err := os.ReadFile(journal)
+		return err == nil && json.Unmarshal(raw, &disk) == nil && len(disk.Entries) == 0
+	}, "reconnect did not replay and acknowledge every original delivery")
+	if replacement, ok := app.hub.DaemonConn(machine); !ok || replacement == first {
+		t.Fatal("replay did not use a new relay connection")
 	}
 }
 

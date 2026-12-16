@@ -117,6 +117,9 @@ func (l *RelayLink) clearUpdatePending() bool {
 			l.log.Warn("自更新健康确认：清 update-pending 标记失败", zap.Error(err))
 			return false
 		}
+		if err := selfupdate.RemoveFailedVersion(dir, pending.ToVersion); err != nil {
+			l.log.Warn("自更新健康确认：清已知坏版本记录失败", zap.Error(err))
+		}
 		l.log.Info("自更新健康确认：新版稳定存活，已清 update-pending 标记（launcher 不再回滚）",
 			zap.String("version", buildOptions.Version))
 	} else {

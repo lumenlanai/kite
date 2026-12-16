@@ -4,15 +4,21 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"go.uber.org/zap"
+
+	"github.com/lumenlanai/kite/wire"
 )
 
 // ── 设计 A：ActiveSessions 判活跃（字节窗口 / shell 硬阻断 / await-input） ────────────────
@@ -213,5 +219,123 @@ func TestStallWatchdogDumpsSanitizedStacksOnce(t *testing.T) {
 	_, reply := call()
 	if !bytes.Contains(reply, []byte(`"memory"`)) || bytes.Contains(reply, []byte(`"stacks"`)) {
 		t.Fatal("MCP did not return the numeric summary without stacks")
+	}
+}
+
+func TestHeartbeatAndPingFlowWhileSupervisorAndOutboxBusy(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(dir, "daemon.env"))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	connected := make(chan struct{})
+	var heartbeats, pings atomic.Int64
+	started := make(chan wire.Frame, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer ws.Close()
+		defaultPing := ws.PingHandler()
+		ws.SetPingHandler(func(data string) error {
+			pings.Add(1)
+			return defaultPing(data)
+		})
+		var hello wire.Frame
+		if err := ws.ReadJSON(&hello); err != nil {
+			t.Error(err)
+			return
+		}
+		ack, _ := wire.NewFrame(wire.TypeHelloAck, wire.HelloAck{OK: true, Caps: []string{wire.CapDaemonEventAck}})
+		if err := ws.WriteJSON(ack); err != nil {
+			t.Error(err)
+			return
+		}
+		close(connected)
+		for {
+			var frame wire.Frame
+			if err := ws.ReadJSON(&frame); err != nil {
+				return
+			}
+			switch frame.Type {
+			case wire.TypeHeartbeat:
+				heartbeats.Add(1)
+			case wire.TypeSessionStarted:
+				started <- frame
+			}
+		}
+	}))
+	defer server.Close()
+	link := NewRelayLink(ctx, &Config{MachineID: "liveness-fixture", RelayURL: "ws" + strings.TrimPrefix(server.URL, "http"), Workspace: dir, Heartbeat: 50 * time.Millisecond}, zap.NewNop())
+	box := link.currentEventOutbox()
+	if box == nil {
+		t.Fatal("outbox failed to open")
+	}
+	persisting, allowDisk := make(chan struct{}), make(chan struct{})
+	var firstWrite sync.Once
+	box.persist = func(state eventOutboxDisk) error {
+		firstWrite.Do(func() { close(persisting); <-allowDisk })
+		return box.persistAtomic(state)
+	}
+	releaseDisk := sync.OnceFunc(func() { close(allowDisk) })
+	defer releaseDisk()
+	linkDone := make(chan error, 1)
+	go func() { linkDone <- link.ConnectOnce(ctx) }()
+	defer func() {
+		cancel()
+		releaseDisk()
+		select {
+		case <-linkDone:
+		case <-time.After(3 * time.Second):
+			t.Error("link did not stop")
+		}
+	}()
+	select {
+	case <-connected:
+	case <-time.After(3 * time.Second):
+		t.Fatal("connection did not send hello")
+	}
+	link.sup.mu.Lock()
+	unlockSupervisor := sync.OnceFunc(link.sup.mu.Unlock)
+	defer unlockSupervisor()
+	reserved, _ := wire.NewFrame(wire.TypeSessionStarted, wire.SessionStarted{SessionID: "fixture-start", RunID: "fixture-run"})
+	reservation := make(chan error, 1)
+	go func() { reservation <- link.reserveAndAwaitSessionStartedWithTimeout(ctx, reserved, 2*time.Second) }()
+	select {
+	case <-persisting:
+	case <-time.After(3 * time.Second):
+		t.Fatal("reservation did not enter persistence")
+	}
+	initialHeartbeat, initialPing := heartbeats.Load(), pings.Load()
+	for deadline := time.Now().Add(time.Second); heartbeats.Load()-initialHeartbeat < 3 || pings.Load()-initialPing < 3; {
+		if time.Now().After(deadline) {
+			t.Fatalf("slow reservation blocked heartbeat: %d heartbeats, %d pings", heartbeats.Load()-initialHeartbeat, pings.Load()-initialPing)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	select {
+	case <-started:
+		t.Fatal("reservation escaped before durability")
+	default:
+	}
+	releaseDisk()
+	unlockSupervisor()
+	var frame wire.Frame
+	select {
+	case frame = <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("durable start was not published")
+	}
+	if err := box.MarkStartCommitted(frame.DeliveryID); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := box.diskSnapshot()
+	if len(snapshot.Entries) != 1 || !snapshot.Entries[0].StartCommitted {
+		t.Fatalf("committed start missing from outbox: %+v", snapshot.Entries)
+	}
+	box.Retire(nil)
+	if _, err := box.Enqueue(reserved); err == nil {
+		t.Fatal("retired outbox accepted a write")
 	}
 }

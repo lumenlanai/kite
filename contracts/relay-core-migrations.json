@@ -1233,5 +1233,10 @@
     "set": "core",
     "name": "0348_account_timezones.sql",
     "sha256": "5663671ee472a8eaed944ff953ebdeadd6c60ff65f3be41d8f3b5d0376e314af"
+  },
+  {
+    "set": "core",
+    "name": "0357_machine_upgrade_wait_reasons.sql",
+    "sha256": "e935541d97233afdaad8d81d08eee3f16220a6cf53a4163e85489c5a640eac8c"
   }
 ]

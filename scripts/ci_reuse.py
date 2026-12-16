@@ -21,6 +21,7 @@ KEYS = {
     "web": (None, ("Web type-check, build and unit tests",)),
     "web-geometry": ("GEOMETRY_HIT", ("Web geometry gate",)),
     "guards": (None, ("Anti-regression guards",)),
+    "soak": ("SOAK_HIT", ("Daemon soak",)),
     "windows-enrollment": (None, ("Windows enrollment and UTF-8 logs",)),
 }
 PR = {"pr-release", "pr-main"}
@@ -144,7 +145,8 @@ def plan(env, api):
         (not exact, "inexact"),
     ) if active), "")
     off = [key for key, (gate, _) in KEYS.items()
-           if gate and ctx in PR and env.get(gate) == "false"]
+           if gate and ctx in PR and (key != "soak" or ctx == "pr-release")
+           and env.get(gate) == "false"]
     cands = []
     if not bypass and len(off) != len(KEYS):
         try:

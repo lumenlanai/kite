@@ -8,6 +8,7 @@ export type { DSRErrorCode } from './dsrRegistry'
 
 import type { Cleanup } from '../api/storageTypes'
 import type { MergePreview, RemovalPreview } from './machineIdentity'
+import type { DiskMetric, UpgradeBlocker } from './view'
 
 export type DeviceKind = 'computer' | 'cloud_host' | 'cloud_server' | 'container' | 'team_workspace'
 
@@ -3888,11 +3889,41 @@ export interface AuthReject {
 export interface DaemonUpgrade {
   targetVersion: string
   runId?: string
+  reason?: 'user-forced'
   expiresAt?: string
   delaySeconds?: number
   force?: boolean
   maxDeferSeconds?: number
   cancel?: boolean
+}
+
+export interface Heartbeat {
+  nativeTelemetryFailuresTotal?: number
+  reconnectsTotal?: number
+  heartbeatFailuresTotal?: number
+  cpuPercent?: number
+  memUsedPercent?: number
+  diskUsedPercent?: number
+  disks?: DiskMetric[]
+  fileDescriptors?: FileDescriptorUsage
+  upgradeBlockersKnown?: boolean
+  upgradeBlockers?: UpgradeBlocker[]
+  upgradeInProgress?: boolean
+  upgradeRunId?: string
+  upgradeTarget?: string
+}
+
+export interface UpdateWaitReason {
+  code?: string
+  scope?: string
+  sessionId?: string
+  jobId?: string
+  runId?: string
+  target?: string
+  count?: number
+  since?: string
+  nextAt?: string
+  nextAtSource?: 'send' | 'relay' | 'daemon'
 }
 
 export interface DaemonUpgradeStatus {

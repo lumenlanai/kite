@@ -56,7 +56,6 @@ type machineUpdateRunRepository interface {
 	Save(machineUpdateRunRecord) error
 	LoadByToken(string, string) (machineUpdateRunRecord, bool, error)
 	Load(string, string, string) (machineUpdateRunRecord, bool, error)
-	HasUnresolved(string) (bool, error)
 	MarkUnknown(string, string, json.RawMessage) error
 }
 
@@ -183,20 +182,6 @@ func (a *App) loadMachineUpdateRun(ctx context.Context, owner, machineID, runID 
 	return run, true, nil
 }
 
-// hasUnresolvedMachineUpdate blocks automatic or legacy sends after an
-// ambiguous dispatch. Only a new owner-confirmed preview may replace it.
-func (a *App) hasUnresolvedMachineUpdate(ctx context.Context, machineID string) (bool, error) {
-	if a.upgradeWaiting.db == nil {
-		if a.updateRunRepo == nil {
-			return false, fmt.Errorf("update database unavailable")
-		}
-		return a.updateRunRepo.HasUnresolved(machineID)
-	}
-	var count int
-	err := a.upgradeWaiting.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM machine_update_runs WHERE machine_id=? AND outcome IN ('dispatched','unknown')`, machineID).Scan(&count)
-	return count != 0, err
-}
-
 // reconcileMachineUpdateHello never retransmits a persisted attempt. The
 // daemon's version and run-specific report are the only recovery evidence.
 func (a *App) reconcileMachineUpdateHello(machineID string, hello wire.Hello) bool {
@@ -320,6 +305,12 @@ func (a *App) dispatchScheduledMachineUpdate(ctx context.Context, machineID stri
 	if err != nil || !found || run.Outcome != "scheduled" || run.Target != a.manualTargetFor(machineID) {
 		return
 	}
+	conn, _ := a.hub.DaemonConn(machineID)
+	if reason, source := a.upgradeSendWaitReason(machineID, run.Target, now, false); reason.Code != "" {
+		a.noteUpdateWait(machineID, "scheduled", []wire.UpdateWaitReason{reason})
+		a.logUpgradeBlocked(machineID, reason, source)
+		return
+	}
 	if !a.upgradeScheduler.beginDrain(machineID, run.Target) {
 		return
 	}
@@ -353,7 +344,7 @@ func (a *App) dispatchScheduledMachineUpdate(ctx context.Context, machineID stri
 		return
 	}
 	committed = true
-	if !a.hub.SendToDaemon(machineID, frame) {
+	if !a.enqueueMachineUpgradeLocked(machineID, frame, run.Target, conn, now) {
 		a.upgradeScheduler.clearDrain(machineID)
 		_, err = u.db.ExecContext(ctx, `UPDATE machine_update_runs SET outcome='unknown',reason='send_unavailable',finished_at=? WHERE run_id=? AND outcome='dispatched'`, now, run.RunID)
 		if err != nil {
@@ -375,6 +366,8 @@ func (a *App) observeMachineUpdateStatus(machineID string, status wire.DaemonUpg
 	switch status.Event {
 	case "expired":
 		outcome, reason = "unknown", "frame_expired"
+	case "lost":
+		outcome, reason = "unknown", "lost"
 	case "signature-invalid", "artifact-mismatch", "version-mismatch", "downgrade-request", "no-write-permission", "known-bad-version-skip":
 	default:
 		return

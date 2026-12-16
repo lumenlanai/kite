@@ -27,7 +27,10 @@ func (l *RelayLink) runtimeHello(h wire.Hello) wire.Hello {
 	l.upgradeMu.Lock()
 	_ = l.loadUpgradeRunsLocked()
 	h.UpgradeRunID = l.upgradeRunID
-	h.UpgradeInProgress = l.upgradeInFlight || l.pendingUpgrade != nil
+	if progress := l.upgradeProgressSnap.Load(); progress != nil {
+		h.UpgradeInProgress = progress.InProgress
+		h.UpgradeRunID = progress.RunID
+	}
 	l.upgradeMu.Unlock()
 	if h.UpgradeRunID == "" {
 		if dir, err := exeDir(); err == nil {

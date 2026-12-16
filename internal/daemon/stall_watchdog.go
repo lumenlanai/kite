@@ -83,6 +83,20 @@ func daemonStallSignals(l *RelayLink, now time.Time) stallSignalSet {
 		}
 		return ageMillis(now, when), true
 	}}
+	signals["inbound"] = stallSignalFunc{name: "inbound", sample: func() (int64, bool) {
+		state := l.diagLink.Load()
+		if state == nil {
+			return 0, false
+		}
+		queue := state.inbound.Load()
+		if queue == nil {
+			return 0, false
+		}
+		if current := queue.current.Load(); current != nil {
+			return sinceMillis(now, current.start), true
+		}
+		return 0, true
+	}}
 	return signals
 }
 

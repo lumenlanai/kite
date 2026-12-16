@@ -41,6 +41,8 @@ jobs:
       run_web_geometry: ${{ steps.plan.outputs.run_web_geometry }}
       run_guards: ${{ steps.plan.outputs.run_guards }}
       run_windows_enrollment: ${{ steps.plan.outputs.run_windows_enrollment }}
+      run_soak: ${{ steps.plan.outputs.run_soak }}
+      soak_hit: ${{ steps.soak_hit.outputs.soak_hit }}
       reused: ${{ steps.plan.outputs.reused }}
       off: ${{ steps.plan.outputs.off }}
       run_attempt: ${{ steps.plan.outputs.run_attempt }}
@@ -82,6 +84,21 @@ jobs:
             if grep -Eq '^(\.github/workflows/ci\.yml$|web/src/components/install/|web/src/components/OnboardModal\.vue|web/src/components/DeviceActivate\.vue|web/e2e/install-steps|web/src/i18n/messages\.ts|web/src/styles/|web/src/components/mcp/|web/src/views/AgentAccessView\.vue|web/src/i18n/mcpServices\.ts|web/src/util/phraseSplit\.ts|web/src/components/PhraseText\.vue|web/src/App\.vue|web/e2e/mcp-services|web/src/components/history/|web/src/components/agentloop/LightActionPage\.vue|web/src/i18n/history\.ts|web/e2e/history-record|web/e2e/agent-quota|web/src/components/agentloop/AgentQuotaChip|web/e2e/new-work|web/src/components/NewWorkComposer\.vue|web/src/composables/useSessionStarter\.ts|web/src/composables/useToast\.ts|web/src/components/ToastHost\.vue|web/src/components/chat/|web/src/components/MarkdownRenderer\.vue|web/src/lib/externalLinks\.ts|web/src/kite-core/auth\.ts|web/src/util/(convCache|convWeight|chatModel|keepIdentity|markdownEngines|sanitizeHtml)\.ts|web/src/stores/conv\.ts|web/src/api/mock(Chat|Nav)\.ts|web/src/main\.ts|web/e2e/chat-stream-perf|web/e2e/fixtures/chat-replay|web/e2e/admin-decision|web/e2e/limit-decision|web/src/components/AdminTerminalDialog|web/src/components/agentloop/AccessDecisionCard|web/src/i18n/adminRun|web/e2e/sandbox-support|web/src/components/MachineSettingsModal|web/src/components/ops/|web/src/components/keytail/|web/src/views/OpsView|web/src/api/ops\.ts|web/src/i18n/ops\.ts|web/e2e/(ops-policy|ops-connect-credential|terminal-dock|agent-caps|new-work)|web/src/components/settings/(SettingsSayHi|SettingsApproval)|web/src/util/agentPermissions|web/src/api/agentSayHi|web/src/stores/terminalDock|web/src/components/Terminal(Dock|View)|web/src/components/agentloop/Terminal(Card|Pane)|web/src/views/actionCenter/listOrder|web/e2e/groups-geometry|web/src/components/groups/|web/src/stores/groups\.ts|web/src/api/group(s|Files)\.ts|web/src/components/chat/chatColumn\.ts|web/src/styles/convFrame\.css|web/src/kite-core/styles\.ts|web/src/composables/useAsideState\.ts|web/src/i18n/groups\.ts|web/package\.json|web/src/kite-core/|web/src/editionEntries\.ts|web/src/lib/edition\.ts|web/e2e/downstream-entry|web/e2e/fixtures/conv-frame)' <<< "$changed_paths"; then hit=true; fi
           fi
           echo "geometry_hit=$hit" >> "$GITHUB_OUTPUT"
+      - name: Classify daemon soak paths
+        id: soak_hit
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          hit=true
+          if [[ "$EVENT_NAME" == pull_request && "$BASE_REF" == release/* ]]; then
+            paths=$(git diff --no-renames --name-only HEAD^1 HEAD)
+            if ! grep -Eq '^(kit/secretguard/|internal/daemon/|internal/relay/(ws_daemon|conn|hub|conv_ingress|app)\.go$|wire/|\.github/workflows/ci\.yml$|scripts/ci_reuse\.py$)' <<< "$paths"; then
+              hit=false
+            fi
+          fi
+          echo "soak_hit=$hit" >> "$GITHUB_OUTPUT"
       - name: Plan CI jobs
         id: plan
         env:
@@ -91,6 +108,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           WINDOWS_HIT: ${{ steps.windows_hit.outputs.windows_hit }}
           GEOMETRY_HIT: ${{ steps.geometry_hit.outputs.geometry_hit }}
+          SOAK_HIT: ${{ steps.soak_hit.outputs.soak_hit }}
         run: |
           TREE="$(git rev-parse 'HEAD^{tree}')"
           HEAD_TREE="$(git rev-parse "${HEAD_SHA}^{tree}")"
@@ -587,10 +605,24 @@ jobs:
         shell: cmd
         run: go test -v -run "TestPowerShellInstallReconcilesEnrollmentBeforeRestart|TestWindowsLogsKeepUTF8BOMAcrossRotation" ./internal/relay ./internal/winlog
 
+  soak:
+    name: Daemon soak
+    needs: plan
+    if: needs.plan.outputs.run_soak == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go test -v -tags soak -run '^TestDaemonSoakKeepsLivenessBounded$' -count=1 -timeout 8m ./internal/daemon
+
   verdict:
     name: CI verdict
     runs-on: ubuntu-24.04
-    needs: [plan, go, go-tests, static, macos, windows-build, windows-vet, web, web-geometry, guards, windows-enrollment]
+    needs: [plan, go, go-tests, static, macos, windows-build, windows-vet, web, web-geometry, guards, windows-enrollment, soak]
     if: always()
     steps:
       - name: bind tree=${{ needs.plan.outputs.tree }} ctx=${{ needs.plan.outputs.ctx }}

@@ -409,26 +409,96 @@ func (a *App) dispatchShutdownForceLocked(machineID, to string) {
 	}
 }
 
-// sendUpgradeForceLocked 下发一次强制升级帧，入队即记退避。调用方持 lifecycle 锁。
+// upgradeSendWaitReason uses the currently admitted connection and ignores audit rows.
+func (a *App) upgradeSendWaitReason(machineID, target string, now time.Time, immediate bool) (wire.UpdateWaitReason, string) {
+	reason := wire.UpdateWaitReason{Target: target}
+	conn, online := a.hub.DaemonConn(machineID)
+	if !online {
+		reason.Code = "not_applicable"
+		return reason, ""
+	}
+	var need bool
+	var err error
+	if conn.upgradeVersion != "" {
+		need, err = release.NeedsUpgrade(release.Baseline(conn.upgradeVersion), conn.upgradeBuildID, target)
+	} else if machine, ok := a.registry.Get(machineID); ok {
+		need, err = machineNeedsUpgrade(&machine, target)
+	} else if hello, ok := a.upgradeScheduler.candidate(machineID); ok {
+		need, err = release.NeedsUpgrade(release.Baseline(hello.Version), daemonBuildID(hello), target)
+	}
+	if err != nil || !need {
+		reason.Code = "not_applicable"
+		return reason, ""
+	}
+	if progress := conn.upgradeProgress.Load(); progress != nil && progress.InProgress {
+		reason.Code, reason.RunID = "update_in_progress", progress.RunID
+		if progress.Target != "" {
+			reason.Target = progress.Target
+		}
+		return reason, ""
+	}
+	var failure upgradeFailBackoff
+	if !immediate {
+		failure = a.upgradeScheduler.failureBackoff(machineID, target)
+	}
+	source := "send"
+	if remaining := a.upgradeBackoff.remaining(machineID, target, now); remaining > 0 {
+		reason.NextAt = now.Add(remaining)
+	}
+	if failure.nextAt.After(now) && !failure.nextAt.Before(reason.NextAt) {
+		reason.NextAt = failure.nextAt
+		source = "relay"
+		if failure.daemonRetry {
+			source = "daemon"
+		}
+	}
+	if !reason.NextAt.IsZero() {
+		reason.Code, reason.Count, reason.NextAtSource = "backoff", failure.failures, source
+		return reason, source
+	}
+	return wire.UpdateWaitReason{}, ""
+}
+
+// enqueueMachineUpgradeLocked sends the original command, preserving run identity and mode.
+func (a *App) enqueueMachineUpgradeLocked(machineID string, frame wire.Frame, target string, conn *wsConn, now time.Time) bool {
+	if conn == nil || !a.hub.isCurrentDaemon(machineID, conn) {
+		return false
+	}
+	if _, err := a.hub.sendToDaemonCheckedGen(machineID, frame, conn.admissionGen); err != nil {
+		return false
+	}
+	a.upgradeBackoff.mark(machineID, target, now)
+	a.noteUpdateWait(machineID, "auto", nil)
+	a.noteUpdateWait(machineID, "scheduled", nil)
+	return true
+}
+
+// sendUpgradeForceLocked 下发自动关停名单的升级帧。调用方持 lifecycle 锁。
 func (a *App) sendUpgradeForceLocked(machineID, to, detail string) bool {
 	hello, ok := a.upgradeScheduler.candidate(machineID)
 	if !ok || !wire.HasCap(hello.Caps, wire.CapAutoUpdate) {
+		return false
+	}
+	conn, _ := a.hub.DaemonConn(machineID)
+	now := a.sessions.now()
+	if reason, source := a.upgradeSendWaitReason(machineID, to, now, false); reason.Code != "" {
+		a.noteUpdateWait(machineID, "auto", []wire.UpdateWaitReason{reason})
+		a.logUpgradeBlocked(machineID, reason, source)
 		return false
 	}
 	frame, err := wire.NewFrame(wire.TypeDaemonUpgrade, wire.DaemonUpgrade{
 		TargetVersion: to,
 		NoDelta:       !a.cfg.UpdateDelta,
 		Force:         true,
-		ExpiresAt:     time.Now().UTC().Add(updatepolicy.InstallTimeout).Format(time.RFC3339Nano),
+		ExpiresAt:     now.UTC().Add(updatepolicy.InstallTimeout).Format(time.RFC3339Nano),
 	})
 	if err != nil {
 		return false
 	}
 	frame.MachineID = machineID
-	if !a.hub.SendToDaemon(machineID, frame) {
-		return false // 机器刚断开：等它上线后由 continueUpgradeShutdown / 兜底扫描重发
+	if !a.enqueueMachineUpgradeLocked(machineID, frame, to, conn, now) {
+		return false
 	}
-	a.upgradeBackoff.mark(machineID, to, time.Now())
 	a.registry.SetUpgradeStatus(machineID, "upgrading", "")
 	a.audit.Log(AuditEntry{
 		Kind: AuditDaemonUpgrade, MachineID: machineID, Actor: "relay",
@@ -438,40 +508,21 @@ func (a *App) sendUpgradeForceLocked(machineID, to, detail string) bool {
 	return true
 }
 
-// continueUpgradeShutdown 在 daemon 接入（noteUpgradeOnConnect 之后）按 hello 继续没走完的关停。
-// 这里跳过 upgradeBackoff：daemon 中途被外部重启、版本仍是 from 时，要立刻把 Force 再发一次。
+// continueUpgradeShutdown lets a replacement connection continue an open shutdown list.
 func (a *App) continueUpgradeShutdown(machineID string, hello wire.Hello) {
+	unlock := a.lockMachineLifecycle(machineID)
+	defer unlock()
 	records := a.openUpgradeShutdownRecords(machineID)
 	if len(records) == 0 {
 		return
 	}
 	to := records[0].AutoUpgradeResume.To
-	if to == "" {
+	if to == "" || a.manualTargetFor(machineID) != to || containsStr(hello.FailedVersions, to) {
 		return
 	}
-	if release.IsAtTarget(release.Baseline(hello.Version), daemonBuildID(hello), to) {
-		return // 新版已连上：等 healthy 或兜底扫描恢复
+	if a.sendUpgradeForceLocked(machineID, to, "daemon restarted mid-update; shutdown continued") {
+		a.upgradeScheduler.markShutdownForced(machineID, to)
 	}
-	if containsStr(hello.FailedVersions, to) {
-		return // 已回滚：兜底扫描在连稳后转 rolled_back
-	}
-	if hello.UpgradeInProgress {
-		return // 这一轮安装还在进行，等它的结局
-	}
-	current := a.manualTargetFor(machineID)
-	if current == "" || current != to {
-		return // 目标已撤 / 换了：兜底扫描在连稳后按 not_run 恢复
-	}
-	need, err := release.NeedsUpgrade(release.Baseline(hello.Version), daemonBuildID(hello), current)
-	if err != nil || !need {
-		return
-	}
-	unlock := a.lockMachineLifecycle(machineID)
-	defer unlock()
-	if !a.sendUpgradeForceLocked(machineID, to, "daemon restarted mid-update; shutdown continued") {
-		return
-	}
-	a.upgradeScheduler.markShutdownForced(machineID, to)
 }
 
 // resumeFromShutdownList 是恢复的唯一入口：逐条 planned → pending（I3、I8），再起会话并登记确认上限。
@@ -722,10 +773,14 @@ func (a *App) sweepUpgradeShutdownLists(ctx context.Context, now time.Time) {
 		}
 		current := a.manualTargetFor(machineID)
 		if current != "" && current != to {
-			// 目标换了：这份名单对应的那次更新不再进行，按 not_run 收口；新目标会开新名单。
-			if stableFor >= upgradeShutdownSettle {
-				a.resumeFromShutdownList(machineID, to, upgradeOutcomeNotRun)
+			unlock := a.lockMachineLifecycle(machineID)
+			if conn, online := a.hub.DaemonConn(machineID); online {
+				progress := conn.upgradeProgress.Load()
+				if progress != nil && (!progress.InProgress || progress.Target != "" && progress.Target != to) {
+					a.resumeFromShutdownList(machineID, to, upgradeOutcomeNotRun)
+				}
 			}
+			unlock()
 			continue
 		}
 		need := false

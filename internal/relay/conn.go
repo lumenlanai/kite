@@ -88,22 +88,27 @@ type outMsg struct {
 // termBinary 标本连接是否协商启用二进制 PTY 子流（hello.Caps / web query 协商，见 ws_daemon/ws_web）。
 // 未启用时 PTY 字节走 base64 over JSON 经 send（零回归）。
 type wsConn struct {
-	groupsCap         bool
-	botsCap           bool
-	botRunCap         bool
-	notifyRules       notify.Rules
-	admissionGen      uint64 // assigned by the hub before publication
-	containerMode     bool
-	teamChannelCap    bool
-	daemonOwner       string // immutable authenticated machine owner, set before Hub publication
-	agentKeyCap       bool
-	agentKeySealed    bool
-	agentKeyV2        bool
-	agentKeyPeer      *ext.AgentKeyPeer
-	agentKeyFrames    chan wire.Frame
-	inputTracePending atomic.Int32
-	reliableQ         chan reliableIngressItem
-	reliableQWarned   bool // only used by the daemon read loop
+	groupsCap                      bool
+	botsCap                        bool
+	botRunCap                      bool
+	notifyRules                    notify.Rules
+	admissionGen                   uint64 // assigned by the hub before publication
+	containerMode                  bool
+	teamChannelCap                 bool
+	daemonOwner                    string // immutable authenticated machine owner, set before Hub publication
+	agentKeyCap                    bool
+	agentKeySealed                 bool
+	agentKeyV2                     bool
+	agentKeyPeer                   *ext.AgentKeyPeer
+	agentKeyFrames                 chan wire.Frame
+	lastHeartbeat                  atomic.Pointer[wire.Heartbeat]
+	heartbeatWake                  chan struct{}
+	upgradeProgress                atomic.Pointer[upgradeProgress]
+	upgradeHeartbeatCap            bool   // immutable after daemon admission
+	upgradeVersion, upgradeBuildID string // immutable after admission
+	inputTracePending              atomic.Int32
+	reliableQ                      chan reliableIngressItem
+	reliableQWarned                bool // only used by the daemon read loop
 	// 无 requestId 的输入失败回执限流：每会话每原因最近一次回出的时刻。只告诉发起这条连接，不广播、不落库。
 	inputNoticeMu sync.Mutex
 	inputNoticeAt map[string]time.Time
