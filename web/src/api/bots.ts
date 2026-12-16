@@ -75,6 +75,8 @@ export interface BotOptions {
   events: BotEventName[]
   /** 账号时区（IANA 名）；空 = 还没设过。 */
   timezone: string
+  /** 服务端说明没能读全的部分（有内容就是部分选项没读到）；原样透传，缺省 = 都读到了。 */
+  unavailable?: unknown
 }
 export interface BotRunsPage {
   runs: BotRunView[]
@@ -89,6 +91,7 @@ export interface BotOptionsWire {
   timezone: string
   services: { id: string; name: string; displayName?: string }[]
   modelOptions: { machineId: string; agent: string; models: string[]; supported: boolean }[]
+  unavailable?: unknown
 }
 export interface BotDeletePreview {
   name: string
@@ -117,6 +120,7 @@ function normalizeOptions(w: BotOptionsWire): BotOptions {
     services: (w.services ?? []).map((x) => ({ id: x.id, name: x.displayName || x.name })),
     events: w.events ?? [],
     timezone: w.timezone ?? '',
+    ...(w.unavailable === undefined ? {} : { unavailable: w.unavailable }),
   }
 }
 

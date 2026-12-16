@@ -2,6 +2,8 @@ import { defineStore } from 'pinia'
 import { computed, ref, shallowReactive } from 'vue'
 import { botsApi, type BotDeletePreview, type BotFollowUp, type BotInput, type BotOptions } from '../api/bots'
 import { botTimeZone } from '../components/bots/botTime'
+import { t } from '../i18n'
+import { toast } from '../composables/useToast'
 import { useFleetStore } from './fleet'
 import { clientTimeZone } from '../util/timezone'
 import type { BotEvent, BotRunView, BotView } from '../wire/events'
@@ -12,6 +14,13 @@ import type { BotEvent, BotRunView, BotView } from '../wire/events'
 //   · 动作（试跑 / 暂停 / 继续 / 保存 / 删除 / 接着问）都由服务端处理，成功后以服务端回的视图为准；失败只往外抛，由页面弹一句话。
 
 const RUNS_PAGE = 12
+
+/** 服务端回的 unavailable 有内容（非空数组 / 非空对象 / 非空串）才算部分没读到。 */
+function hasUnavailable(v: unknown): boolean {
+  if (Array.isArray(v)) return v.length > 0
+  if (v && typeof v === 'object') return Object.keys(v).length > 0
+  return typeof v === 'string' ? v !== '' : v === true
+}
 
 /** 新的在前：先看创建时间，同一时刻按运行号。 */
 const newer = (a: BotRunView, b: BotRunView) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.runId.localeCompare(a.runId)
@@ -91,12 +100,16 @@ export const useBotsStore = defineStore('bots', () => {
 
   async function loadOptions() {
     try {
-      options.value = await botsApi.options()
-      botTimeZone.value = options.value.timezone
+      const next = await botsApi.options()
+      options.value = next
+      botTimeZone.value = next.timezone
       // 账号还没有时区：静默上报浏览器时区（服务端只在未设置时生效）。
-      if (!options.value.timezone) void botsApi.setTimezone(clientTimeZone()).catch(() => undefined)
+      if (!next.timezone) void botsApi.setTimezone(clientTimeZone()).catch(() => undefined)
+      // 读到了、但服务端说有一部分没读全：同样提醒一句。
+      if (hasUnavailable(next.unavailable)) toast(t('automations.optionsFailed'), 6000, 'warn')
     } catch {
-      // 选项读不到：新建 / 编辑弹框里下拉为空，列表照常显示
+      // 选项读不到：保留上一次读到的结果；电脑与智能体取实时机群，弹框里的下拉不受影响。提醒用浮层，不占位。
+      toast(t('automations.optionsFailed'), 6000, 'warn')
     }
   }
   async function load() {
