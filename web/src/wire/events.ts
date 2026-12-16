@@ -2180,6 +2180,8 @@ export interface Attachment {
 export interface SessionStart {
   /** 会话挂的云鸢工具档；只在自动化会话里由服务端写入。 */
   toolProfile?: string
+  /** 发起账号的智能体语言；服务端起会话时写入。 */
+  agentLocale?: string
   serverId?: string
   /** 指定容器开对话：只带 containerId、不带 machineId（两个都带回 invalid_arguments）；停止的容器由 relay 唤醒。 */
   containerId?: string

@@ -2622,6 +2622,9 @@ type SessionStart struct {
 	Purpose string `json:"purpose,omitempty"`
 	// ToolProfile 由 relay 写入，只在 Purpose 为 automation 时生效。
 	ToolProfile string `json:"toolProfile,omitempty"`
+	// AgentLocale 是发起账号此刻的智能体语言，relay 起会话时填。daemon 据此回答 MCP 握手，
+	// 不必在握手时再问 relay。空 = 旧 relay，按 daemon 的缺省语言。
+	AgentLocale string `json:"agentLocale,omitempty"`
 }
 
 // SessionPurposeMemoryGovern —— 这个会话是一次「记忆治理」（用户在场、PTY）。

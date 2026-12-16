@@ -5962,6 +5962,11 @@ func (a *App) routeSessionStartLocked(machineID string, f wire.Frame) sessionRou
 				return sessionRoute{KindCode: code, KindMessage: msg}
 			}
 			start.MachineID = machineID
+			// 会话语言随起会话带下去：daemon 回答 MCP 握手时不再为它问一次 relay。
+			localeFilled := start.AgentLocale == "" && start.StartedBy != ""
+			if localeFilled {
+				start.AgentLocale = string(a.accountAgentLocale(start.StartedBy))
+			}
 			transport, code := start.Transport, ""
 			if !isDSHVendor(start.Agent) || a.machineDeclaresDSHACP(machineID) || a.machineAgentUsesACP(machineID, start.Agent) {
 				transport, code = a.acpStartTransport(start)
@@ -5973,7 +5978,7 @@ func (a *App) routeSessionStartLocked(machineID string, f wire.Frame) sessionRou
 				}
 				return sessionRoute{KindCode: code, KindMessage: message}
 			}
-			if start.Transport != transport {
+			if start.Transport != transport || localeFilled {
 				start.Transport = transport
 				if nf, err := wire.NewFrame(f.Type, start); err == nil {
 					nf.MachineID = f.MachineID
