@@ -15,7 +15,7 @@ import { kite } from '../api/ws'
 import { PAGE_ID } from '../api/pageIdentity'
 import { useOverlayHost } from '../composables/useOverlayHost'
 import type { FileEntry, FileTreeDelta } from '../wire/events'
-import { treeCache, cachePut } from '../util/fileTreeCache'
+import { treeCache, cachePut, nextTreeWatchSeq } from '../util/fileTreeCache'
 import { naturalCompare } from '../util/naturalCompare'
 import { fileTree, fileTreeUnwatch, fileOp, uploadFileToWorkspace, downloadFileFromWorkspace } from '../api/files'
 import FolderIcon from './icons/FolderIcon.vue'
@@ -195,7 +195,6 @@ const version = ref<string | undefined>()
 let reqGen = 0
 // 当前订阅：一个打开的目录一个编号；换目录、隐藏、卸载时退订。
 let sub: { id: string; machineId: string; root: string; relPath: string } | null = null
-let subSeq = 0
 let renewTimer: ReturnType<typeof setInterval> | undefined
 const RENEW_MS = 30_000
 
@@ -210,7 +209,7 @@ function watchDir(): string | undefined {
   if (!props.active || !watchCapable.value) return undefined
   if (sub && (sub.machineId !== props.machineId || sub.root !== props.root || sub.relPath !== relPath.value)) unwatch()
   if (!sub) {
-    sub = { id: `${PAGE_ID}:${++subSeq}`, machineId: props.machineId, root: props.root, relPath: relPath.value }
+    sub = { id: `${PAGE_ID}:${nextTreeWatchSeq()}`, machineId: props.machineId, root: props.root, relPath: relPath.value }
     // 每 30 秒续一次租约；续约顺带核对版本，没变就不重传。
     renewTimer = setInterval(() => void refresh({ silent: true }), RENEW_MS)
   }

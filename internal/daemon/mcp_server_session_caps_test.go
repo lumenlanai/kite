@@ -966,8 +966,15 @@ func TestMCPHandshakeNeverWaitsForRelay(t *testing.T) {
 				t.Fatalf("hub=%v: a session catalog did not refresh", hub)
 			}
 		}
-		if len(changed) == 0 || !strings.Contains(list(), "reports__read") {
-			t.Fatalf("hub=%v: service refresh did not change tools/list", hub)
+		// The notification can trail the read it belongs to (a read joined from the
+		// handshake, or its retry), so wait for it instead of sampling the channel.
+		for notified, deadline := false, time.After(5*time.Second); !notified || !strings.Contains(list(), "reports__read"); {
+			select {
+			case <-changed:
+				notified = true
+			case <-deadline:
+				t.Fatalf("hub=%v: service refresh did not change tools/list (list_changed seen: %v)", hub, notified)
+			}
 		}
 		for len(changed) > 0 {
 			<-changed
