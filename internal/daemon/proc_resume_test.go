@@ -422,6 +422,10 @@ func TestEndedSessionStateIsPrunedAfterRetention(t *testing.T) {
 		save(dir, dshStateFile, dshStateDoc{Agent: "antigravity", NativeID: "native", Workspace: root,
 			ClosedAt: acp.closed, ResumeMethod: "session/load"}, acp.modified, acp.keep)
 	}
+	// Closed an hour ago in files with old timestamps and no delivery ledger: still on the
+	// resumable list by its ClosedAt, so the pruner keeps it too.
+	save(filepath.Join(root, "session-deliveries", deliveryDigest("ledgerless-acp")), dshStateFile, dshStateDoc{Agent: "antigravity",
+		NativeID: "native", Workspace: root, ClosedAt: now.Add(-time.Hour), ResumeMethod: "session/load"}, stale, true)
 	records := filepath.Join(root, "dsh-records")
 	check(os.Mkdir(records, 0700))
 	record := func(id string, modified time.Time, keep bool) {

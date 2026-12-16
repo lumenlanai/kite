@@ -33,6 +33,21 @@ func (p *ProcSupervisor) pruneEndedSessionState(now time.Time) {
 	}
 	base := filepath.Dir(p.state.path)
 	root := filepath.Join(base, "session-deliveries")
+	// Expired state is first moved here under p.mu, then deleted outside it.
+	trash := filepath.Join(base, ".ended-state-trash")
+	if err := os.RemoveAll(trash); err != nil {
+		p.log.Warn("failed to clear leftover pruned session state", zap.Error(err))
+		return
+	}
+	if err := os.MkdirAll(trash, 0o700); err != nil {
+		p.log.Warn("failed to prepare pruning of session state", zap.Error(err))
+		return
+	}
+	defer func() {
+		if err := os.RemoveAll(trash); err != nil {
+			p.log.Warn("failed to delete pruned session state", zap.Error(err))
+		}
+	}()
 	entries, err := readEndedStateDir(root)
 	if err != nil {
 		p.log.Warn("扫描会话送达记录目录失败", zap.Error(err))
@@ -63,25 +78,13 @@ func (p *ProcSupervisor) pruneEndedSessionState(now time.Time) {
 		}
 		path := filepath.Join(root, name)
 		prefix := name[:32]
-		if retained[name] || !deliveryTreeOlderThan(path, cutoff) {
+		// Judge age again right before removal: a session that started and ended after the
+		// scan has written fresh state.
+		if retained[name] || !deliveryDirExpired(path, cutoff) {
 			keepRecords[prefix] = true
 			continue
 		}
-		// Recheck under the lock that admits a start: a session that began starting after the
-		// snapshot keeps its state, and none can begin while the directory is removed.
-		p.mu.Lock()
-		live := false
-		for id := range p.starting {
-			live = live || deliveryDigest(id) == name
-		}
-		for id := range p.sessions {
-			live = live || deliveryDigest(id) == name
-		}
-		var err error
-		if !live {
-			err = os.RemoveAll(path)
-		}
-		p.mu.Unlock()
+		live, err := p.trashUnlessLive(path, trash, name)
 		if live {
 			keepRecords[prefix] = true
 			continue
@@ -109,11 +112,39 @@ func (p *ProcSupervisor) pruneEndedSessionState(now time.Time) {
 			if err != nil || !info.Mode().IsRegular() || (!removedDirs[prefix] && !info.ModTime().Before(cutoff)) {
 				continue
 			}
-			if err := os.Remove(filepath.Join(root, record.Name())); err != nil && !os.IsNotExist(err) {
+			if _, err := p.trashUnlessLive(filepath.Join(root, record.Name()), trash, prefix); err != nil && !os.IsNotExist(err) {
 				p.log.Warn("清理过期会话记录失败", zap.Error(err))
 			}
 		}
 	}
+}
+
+// trashUnlessLive moves path into trash unless a running or starting session's digest begins
+// with prefix. It holds p.mu, the lock that admits a start, for the check and the rename only;
+// no session can begin while its state is moved, and deletion happens outside the lock.
+func (p *ProcSupervisor) trashUnlessLive(path, trash, prefix string) (live bool, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for id := range p.starting {
+		if strings.HasPrefix(deliveryDigest(id), prefix) {
+			return true, nil
+		}
+	}
+	for id := range p.sessions {
+		if strings.HasPrefix(deliveryDigest(id), prefix) {
+			return true, nil
+		}
+	}
+	return false, os.Rename(path, filepath.Join(trash, filepath.Base(filepath.Dir(path))+"."+filepath.Base(path)))
+}
+
+// deliveryDirExpired ages a session's delivery directory by the resumable list's own rule: a
+// closed state by its ClosedAt; a state that never closed, or no state, by its newest file.
+func deliveryDirExpired(path string, cutoff time.Time) bool {
+	if st, err := loadDSHState(path); err == nil && !st.ClosedAt.IsZero() {
+		return st.ClosedAt.Before(cutoff)
+	}
+	return deliveryTreeOlderThan(path, cutoff)
 }
 
 func readEndedStateDir(path string) ([]os.DirEntry, error) {
