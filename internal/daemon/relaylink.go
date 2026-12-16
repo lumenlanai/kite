@@ -111,6 +111,9 @@ type causalSendState struct {
 type causalState struct {
 	send     *causalSendState
 	barriers map[string]causalEventBarrier
+	// startHolds lists sessions whose session.started has no relay outcome yet. Their ordinary
+	// JSON frames wait in the write pump until it arrives (A §2.2: no successor before the ACK).
+	startHolds map[string]string
 }
 
 type causalEventBarrier struct {
@@ -299,6 +302,7 @@ type RelayLink struct {
 	eventCausalMu       sync.Mutex
 	eventCausalState    *causalSendState
 	eventCausalBarriers map[string]causalEventBarrier
+	startHolds          map[string]string // session id -> session.started delivery id awaiting its outcome
 	startBarrierMu      sync.Mutex
 	startBarriers       map[string]chan sessionStartBarrierOutcome
 	startReady          map[string]sessionStartBarrierOutcome
@@ -1401,6 +1405,26 @@ func (l *RelayLink) writePump(ws *websocket.Conn, ch chan wire.Frame, chBin, chT
 	defer hb.Stop()
 	retry := time.NewTicker(time.Second)
 	defer retry.Stop()
+	// Ordinary JSON frames of a session whose session.started has no outcome yet, in arrival
+	// order. They count as written for other sessions' causal watermarks: they are not those
+	// sessions' predecessors. Bounded by the send buffer; beyond it frames go out unheld.
+	held := map[string][]wire.Frame{}
+	heldCount := 0
+	writeOrdinary := func(f wire.Frame) bool {
+		if heldCount < linkSendBuffer {
+			if sessionID, hold := l.startHeld(f); hold {
+				held[sessionID] = append(held[sessionID], f)
+				heldCount++
+				return true
+			}
+		}
+		_ = ws.SetWriteDeadline(time.Now().Add(linkWriteWait))
+		if err := ws.WriteJSON(f); err != nil {
+			l.heartbeatFailures.Add(1)
+			return false
+		}
+		return true
+	}
 	for {
 		select {
 		case <-done:
@@ -1411,6 +1435,21 @@ func (l *RelayLink) writePump(ws *websocket.Conn, ch chan wire.Frame, chBin, chT
 				return
 			}
 		default:
+		}
+		for sessionID, frames := range held {
+			if _, still := l.startHeld(wire.Frame{Payload: frames[0].Payload}); still {
+				continue
+			}
+			delete(held, sessionID)
+			heldCount -= len(frames)
+			for _, f := range frames {
+				_ = ws.SetWriteDeadline(time.Now().Add(linkWriteWait))
+				if err := ws.WriteJSON(f); err != nil {
+					l.heartbeatFailures.Add(1)
+					teardown()
+					return
+				}
+			}
 		}
 		if l.restartReceiptsAck.Load() && l.restartOutboxDirty.Swap(false) {
 			snapshot := l.restartStatusSnapshot()
@@ -1439,9 +1478,7 @@ func (l *RelayLink) writePump(ws *websocket.Conn, ch chan wire.Frame, chBin, chT
 							return
 						}
 					case predecessor := <-ch:
-						_ = ws.SetWriteDeadline(time.Now().Add(linkWriteWait))
-						if err := ws.WriteJSON(predecessor); err != nil {
-							l.heartbeatFailures.Add(1)
+						if !writeOrdinary(predecessor) {
 							teardown()
 							return
 						}
@@ -1523,9 +1560,7 @@ func (l *RelayLink) writePump(ws *websocket.Conn, ch chan wire.Frame, chBin, chT
 				return
 			}
 		case f := <-ch:
-			_ = ws.SetWriteDeadline(time.Now().Add(linkWriteWait))
-			if err := ws.WriteJSON(f); err != nil {
-				l.heartbeatFailures.Add(1) // 写帧失败计数。
+			if !writeOrdinary(f) { // 写帧失败计数在 writeOrdinary 内。
 				teardown()
 				return
 			}
@@ -3334,10 +3369,15 @@ func (l *RelayLink) reserveAndAwaitSessionStartedWithTimeout(ctx context.Context
 	l.startBySession[sessionID] = stored.DeliveryID
 	l.rememberCausalBarrierLocked(stored.DeliveryID)
 	ready := l.registerSessionStartBarrierLocked(stored.DeliveryID)
+	if l.startHolds == nil {
+		l.startHolds = make(map[string]string)
+	}
+	l.startHolds[sessionID] = stored.DeliveryID
 	l.publishCausalSnapshotLocked()
 	box.publish(committed)
 	l.eventCausalMu.Unlock()
 	l.startBarrierMu.Unlock()
+	defer l.releaseStartHold(sessionID, stored.DeliveryID)
 	l.signalEventOutbox()
 	var timeoutC <-chan time.Time
 	var timer *time.Timer
@@ -3403,7 +3443,30 @@ func (l *RelayLink) rememberCausalBarrierLocked(deliveryID string) {
 }
 
 func (l *RelayLink) publishCausalSnapshotLocked() {
-	l.causalSnap.Store(&causalState{send: l.eventCausalState, barriers: maps.Clone(l.eventCausalBarriers)})
+	l.causalSnap.Store(&causalState{send: l.eventCausalState, barriers: maps.Clone(l.eventCausalBarriers), startHolds: maps.Clone(l.startHolds)})
+}
+
+// releaseStartHold lets the session's held ordinary frames go once its session.started barrier
+// returned: ACK, NACK, timeout or cancellation.
+func (l *RelayLink) releaseStartHold(sessionID, deliveryID string) {
+	l.eventCausalMu.Lock()
+	if l.startHolds[sessionID] == deliveryID {
+		delete(l.startHolds, sessionID)
+		l.publishCausalSnapshotLocked()
+	}
+	l.eventCausalMu.Unlock()
+	l.signalEventOutbox()
+}
+
+// startHeld reports whether an ordinary JSON frame belongs to a session whose start is unconfirmed.
+func (l *RelayLink) startHeld(frame wire.Frame) (string, bool) {
+	snapshot := l.causalSnap.Load()
+	if snapshot == nil || len(snapshot.startHolds) == 0 {
+		return "", false
+	}
+	sessionID := frameSessionID(frame.Payload)
+	_, held := snapshot.startHolds[sessionID]
+	return sessionID, sessionID != "" && held
 }
 
 func (l *RelayLink) nextCausalPredecessor(deliveryID string, epoch uint64) causalLane {

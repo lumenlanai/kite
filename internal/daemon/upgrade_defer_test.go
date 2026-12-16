@@ -231,7 +231,7 @@ func TestHeartbeatAndPingFlowWhileSupervisorAndOutboxBusy(t *testing.T) {
 	connected := make(chan *websocket.Conn, 2)
 	handshake := make(chan string, 1)
 	var heartbeats, pings, conns atomic.Int64
-	started := make(chan wire.Frame, 1)
+	started, outputs := make(chan wire.Frame, 1), make(chan wire.Frame, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ws, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
 		if err != nil {
@@ -285,6 +285,8 @@ func TestHeartbeatAndPingFlowWhileSupervisorAndOutboxBusy(t *testing.T) {
 				heartbeats.Add(1)
 			case wire.TypeSessionStarted:
 				started <- frame
+			case wire.TypeTermOutput:
+				outputs <- frame
 			}
 		}
 	}))
@@ -353,6 +355,7 @@ func TestHeartbeatAndPingFlowWhileSupervisorAndOutboxBusy(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("reconnect did not send hello during the slow commit")
 	}
+	second := <-connected
 	select {
 	case <-started:
 		t.Fatal("reservation escaped before durability")
@@ -365,6 +368,29 @@ func TestHeartbeatAndPingFlowWhileSupervisorAndOutboxBusy(t *testing.T) {
 	case frame = <-started:
 	case <-time.After(3 * time.Second):
 		t.Fatal("durable start was not published")
+	}
+	// A successor ordinary frame of the same session must not overtake the start ACK.
+	output, _ := wire.NewFrame(wire.TypeTermOutput, map[string]string{"sessionId": "fixture-start", "data": "after-start"})
+	if link.enqueueOrdinaryJSON(output) != 1 {
+		t.Fatal("ordinary frame was not queued")
+	}
+	select {
+	case <-outputs:
+		t.Fatal("ordinary frame was sent before the session.started ACK")
+	case <-time.After(300 * time.Millisecond):
+	}
+	accepted := true
+	ack, _ := wire.NewFrame(wire.TypeDaemonEventAck, wire.DaemonEventAck{DeliveryID: frame.DeliveryID, Accepted: &accepted})
+	if err := second.WriteJSON(ack); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-reservation; err != nil {
+		t.Fatalf("start barrier after ACK: %v", err)
+	}
+	select {
+	case <-outputs:
+	case <-time.After(3 * time.Second):
+		t.Fatal("held ordinary frame was not sent after the ACK")
 	}
 	if err := box.MarkStartCommitted(frame.DeliveryID); err != nil {
 		t.Fatal(err)
