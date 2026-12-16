@@ -89,6 +89,7 @@ func TestAfterUpdateJudgementIsTheSameEverywhere(t *testing.T) {
 			auto := NewApp(&Config{DaemonAutoupdate: true, DaemonVersion: "v9.9.9", UpdateDelta: enabled}, zap.NewNop())
 			auto.updateRunRepo = newMemoryMachineUpdateRunRepo()
 			dc := seedOwnedMachine(auto, "userA", "auto", "")
+			auto.registry.SetDaemonVersion("auto", "v0.1.0", "")
 			auto.registry.SetUpgradeBlockers("auto", nil)
 			auto.maybeDispatchUpgrade("auto", wire.Hello{Version: "v0.1.0", Caps: []string{wire.CapAutoUpdate, wire.CapContainerMode}})
 			if frames := collectDaemonFrames(dc); len(frames) != 0 {
@@ -268,11 +269,8 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 	wantTarget := a.cfg.DaemonManualVersion
 	conns := map[string]*wsConn{}
 	heartbeat := func(id string) {
-		f, err := wire.NewFrame(wire.TypeHeartbeat, wire.Heartbeat{UpgradeBlockersKnown: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		a.handleDaemonFrame(id, f)
+		a.registry.SetUpgradeBlockers(id, nil)
+		a.refreshMachineUpdateSnapshot(id, time.Now())
 	}
 	for _, id := range []string{"ready", "idle", "busy", "offline", "unknown"} {
 		conns[id] = seedOwnedMachine(a, "userA", id, "")

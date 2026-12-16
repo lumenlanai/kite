@@ -6,9 +6,10 @@ import (
 	"slices"
 	"time"
 
+	"go.uber.org/zap"
+
 	"github.com/lumenlanai/kite/relay/schedule"
 	"github.com/lumenlanai/kite/wire"
-	"go.uber.org/zap"
 )
 
 type updateWaitReasons struct {

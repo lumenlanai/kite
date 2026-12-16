@@ -4,8 +4,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lumenlanai/kite/wire"
 	"go.uber.org/zap"
+
+	"github.com/lumenlanai/kite/wire"
 )
 
 const (

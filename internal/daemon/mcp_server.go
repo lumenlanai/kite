@@ -940,8 +940,9 @@ func (s *mcpServer) startRemoteCatalog(sessionID string, profile string) []<-cha
 		state := s.conversationTools
 		state.mu.Lock()
 		cached, version := state.cache[sessionID], state.version
+		retrying := state.retrying[sessionID]
 		state.mu.Unlock()
-		if !now.Before(cached.expires) {
+		if !retrying && !now.Before(cached.expires) {
 			add(catalogReadKey{sessionID: sessionID, kind: "conversation", gen: version}, func(ctx context.Context) {
 				if catalog, ok := s.fetchConversationTools(ctx, sessionID, nil); ok {
 					if changed, saved := s.cacheConversationTools(sessionID, version, catalog); saved && changed {

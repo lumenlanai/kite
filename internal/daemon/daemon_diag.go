@@ -16,10 +16,11 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"golang.org/x/mod/semver"
+
 	"github.com/lumenlanai/kite/internal/selfupdate"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
-	"golang.org/x/mod/semver"
 )
 
 const (

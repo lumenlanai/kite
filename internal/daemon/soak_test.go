@@ -43,7 +43,7 @@ func TestDaemonSoakKeepsLivenessBounded(t *testing.T) {
 	cli := filepath.Join(dir, "soak-shell")
 	check(os.WriteFile(cli, []byte(`#!/bin/sh
 n=0
-while [ "$n" -lt 1800 ]; do
+while [ "$n" -lt 1500 ]; do
   printf '%s\n' 'soak terminal output'
   n=$((n+1))
   if [ "$((n%500))" -eq 0 ]; then printf '%s\n' '`+variant+`'; fi

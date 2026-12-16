@@ -826,11 +826,11 @@ func (r *Registry) SetUpgradeStatus(id, status, detail string) {
 	}
 }
 
-func (r *Registry) clearUpgradeStatus(id string) {
+func (r *Registry) clearUpgradeStatus(id, detail string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if m, ok := r.machines[id]; ok {
-		m.UpgradeStatus, m.UpgradeDetail = "", ""
+		m.UpgradeStatus, m.UpgradeDetail = "", detail
 	}
 }
 

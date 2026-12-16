@@ -598,7 +598,8 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 			t.Fatalf("T4: resume timeout sent %s for sLead", frame.Type)
 		}
 	case "restart_midway":
-		for i := 0; i < 2; i++ {
+		for range 2 {
+			a.upgradeBackoff.mark(machine, to, time.Now().Add(-upgradeDispatchBackoff))
 			_, frames := dialShutdownDaemon(t, a, machine, from, nil)
 			frames.wait(t, func(f wire.Frame) bool {
 				var up wire.DaemonUpgrade

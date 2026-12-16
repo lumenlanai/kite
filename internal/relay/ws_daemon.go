@@ -732,10 +732,6 @@ func (a *App) dispatchCurrentDaemonMessage(machineID string, conn *wsConn, mt in
 		default: // TextMessage：JSON 控制面帧
 			var f wire.Frame
 			if json.Unmarshal(data, &f) == nil {
-				if f.Type == wire.TypeHeartbeat {
-					a.acceptDaemonHeartbeat(machineID, conn, f)
-					return
-				}
 				if f.Type == wire.TypeDaemonRemoteWork || f.Type == wire.TypeDaemonRemoteWorkSnapshot {
 					a.handleRemoteWorkFrom(machineID, conn, f)
 					return
@@ -945,6 +941,9 @@ func (a *App) handleDaemonBinary(machineID string, data []byte) {
 // handleDaemonConnectionFrame dispatches frames that need capabilities from the sending connection.
 func (a *App) handleDaemonConnectionFrame(machineID string, conn *wsConn, f wire.Frame) bool {
 	switch f.Type {
+	case wire.TypeHeartbeat:
+		a.acceptDaemonHeartbeat(machineID, conn, f)
+		return true
 	case wire.TypeAgentsUpdated:
 		a.handleAgentsUpdatedFrom(machineID, conn, f)
 		return true

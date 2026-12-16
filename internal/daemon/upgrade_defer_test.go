@@ -16,8 +16,9 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/lumenlanai/kite/wire"
 	"go.uber.org/zap"
+
+	"github.com/lumenlanai/kite/wire"
 )
 
 // ── 设计 A：ActiveSessions 判活跃（字节窗口 / shell 硬阻断 / await-input） ────────────────

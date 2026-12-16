@@ -634,7 +634,7 @@ func (a *App) noteUpgradeOnConnect(machineID string, hello wire.Hello) {
 		a.registry.SetUpgradeStatus(machineID, "rolled-back", rollbackDetail(target, hello.FailedVersionReasons[target]))
 	case !wire.HasCap(hello.Caps, wire.CapAutoUpdate):
 		// 新连接已无更新能力，旧连接的进度和结果不能继续占用手动更新徽标。
-		a.registry.clearUpgradeStatus(machineID)
+		a.registry.clearUpgradeStatus(machineID, "")
 	default:
 		// 仍具备更新能力的连接可能正在处理已下发的 Force，保留其升级状态。
 		a.registry.SetUpgradeStatus(machineID, "", "")
@@ -703,7 +703,11 @@ func (a *App) handleUpgradeStatus(machineID string, st wire.DaemonUpgradeStatus)
 		return
 	}
 	status, detail := upgradeStatusFromEvent(st)
-	a.registry.SetUpgradeStatus(machineID, status, detail)
+	if st.Event == "download-retry-wait" && st.Level == wire.UpgradeLevelWaiting {
+		a.registry.clearUpgradeStatus(machineID, detail)
+	} else {
+		a.registry.SetUpgradeStatus(machineID, status, detail)
+	}
 	if st.Event != "replaced" && !isUpgradeLifecycleEvent(st.Event) && !isUpgradeProgressEvent(st.Event) {
 		// Download/verification/configuration failures are terminal for this attempt.
 		// Re-open admission instead of pinning a healthy old daemon behind a stale drain;
@@ -784,6 +788,9 @@ func (a *App) recordUpgradeHalt(machineID, version string) {
 func upgradeStatusFromEvent(st wire.DaemonUpgradeStatus) (status, detail string) {
 	switch st.Event {
 	case "download-retry-wait":
+		if st.Level != wire.UpgradeLevelWaiting {
+			return "failed", st.Detail
+		}
 		return "", st.Detail
 	case "replaced":
 		return "ok", "已替换、重启中"

@@ -255,8 +255,12 @@ func TestFleetFrameHeartbeatSendsDelta(t *testing.T) {
 
 	hb := wire.Heartbeat{MemUsedPercent: 41.5, DiskUsedPercent: 63}
 	writeDaemonFrame(t, daemon.socket, mustFrame(t, wire.TypeHeartbeat, hb))
-	daemon.sync(t)
-	delta := collectDaemonFrames(split)
+	var delta, full []wire.Frame
+	waitFor(t, func() bool {
+		delta = append(delta, collectDaemonFrames(split)...)
+		full = append(full, collectDaemonFrames(legacy)...)
+		return len(delta) != 0 && len(full) != 0
+	}, "heartbeat worker did not broadcast the fleet update")
 	fleetFixtureFrameTypes(t, delta, wire.TypeFleetDelta)
 	mcpCheck.True(t, len(delta[0].Payload) < 2048)
 	var payload fleetDeltaPayload
@@ -268,7 +272,6 @@ func TestFleetFrameHeartbeatSendsDelta(t *testing.T) {
 	mcpCheck.Equal(t, hb.MemUsedPercent, machine.Metrics.MemUsedPercent)
 	mcpCheck.Equal(t, hb.DiskUsedPercent, machine.Metrics.DiskUsedPercent)
 
-	full := collectDaemonFrames(legacy)
 	fleetFixtureFrameTypes(t, full, wire.TypeFleetSnapshot)
 	recording := struct {
 		Legacy wire.Frame   `json:"legacy"`

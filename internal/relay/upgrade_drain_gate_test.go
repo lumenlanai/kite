@@ -432,6 +432,7 @@ func TestUpgradeWaitsForBackgroundShellsAndComposing(t *testing.T) {
 			a.cfg.DaemonVersion = "v9.9.9"
 			dc := seedOwnedMachine(a, "userA", "m-hold", "")
 			dc.sessionShellsCap = true
+			a.registry.SetDaemonVersion("m-hold", "v0.1.0", "")
 			a.registry.SetUpgradeBlockers("m-hold", nil)
 			seedTUISession(t, a, "m-hold", "s-hold", "claude-code")
 			hello := wire.Hello{Version: "v0.1.0", Caps: []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown, wire.CapUpgradeStateInHeartbeat}}
