@@ -1582,9 +1582,18 @@ func (l *RelayLink) writeHeartbeat(ws *websocket.Conn, eventEpoch uint64) bool {
 func (l *RelayLink) maintainOutboxConnection(done <-chan struct{}) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	recovering := false
 	for {
-		if l.eventOutboxRequired && l.currentEventOutbox() == nil {
+		// Fatal commits are recovered here only: callers report the error, this loop detaches
+		// the fail-stopped journal object and reopens the durable file, whose entries replay.
+		if box := l.currentEventOutbox(); box != nil && box.FatalError() != nil {
+			l.logEventOutboxError("daemon 终态 outbox 提交失败，摘下后重开", box.FatalError(), "")
+			l.invalidateFatalEventOutbox(box)
+			recovering = true
+		}
+		if (l.eventOutboxRequired || recovering) && l.currentEventOutbox() == nil {
 			if _, err := l.ensureEventOutbox(false); err == nil {
+				recovering = false
 				l.signalEventOutbox()
 			}
 		}

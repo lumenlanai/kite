@@ -155,4 +155,36 @@ func TestRestartReceiptLeavesOutboxWithoutRelayCapability(t *testing.T) {
 	eventually(t, "restart receipt retired after hello.ack without receipt capability", func() bool {
 		return box.Len() == 0
 	})
+
+	// The same withdrawal commit ends uncertain after rename (directory sync fails, the target
+	// reads back the previous journal): the object fail-stops. Once the disk is healthy again the
+	// queue must resume by itself.
+	receipt, _ := box.Enqueue(frame)
+	done, _ := wire.NewFrame(wire.TypeSessionDone, wire.SessionDone{SessionID: "after-fatal", Code: "ok"})
+	queued, err := box.Enqueue(done)
+	if err != nil || receipt.DeliveryID == "" {
+		t.Fatal(err)
+	}
+	previous, err := os.ReadFile(link.eventOutboxPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	box.syncDirectory = func(string) error {
+		_ = os.WriteFile(link.eventOutboxPath, previous, 0o600)
+		return errors.New("fixture directory sync failure")
+	}
+	link.eventEpoch.Store(2)
+	link.onDMHelloAck(wire.HelloAck{OK: true, Caps: []string{wire.CapDaemonEventAck}})
+	eventually(t, "uncertain commit fail-stops the journal object", func() bool { return box.FatalError() != nil })
+	stop := make(chan struct{})
+	defer close(stop)
+	go link.maintainOutboxConnection(stop)
+	eventually(t, "queued event resumes from the reopened journal", func() bool {
+		current := link.currentEventOutbox()
+		if current == nil || current == box {
+			return false
+		}
+		next, ok := current.nextEligible(2, false, true)
+		return ok && next.DeliveryID == queued.DeliveryID
+	})
 }
