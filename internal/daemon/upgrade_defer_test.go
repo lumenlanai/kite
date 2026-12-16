@@ -392,6 +392,30 @@ func TestHeartbeatAndPingFlowWhileSupervisorAndOutboxBusy(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("held ordinary frame was not sent after the ACK")
 	}
+	// A rejected start drops the frames held for it instead of sending them.
+	rejectedStart, _ := wire.NewFrame(wire.TypeSessionStarted, wire.SessionStarted{SessionID: "fixture-rejected", RunID: "fixture-run"})
+	go func() {
+		reservation <- link.reserveAndAwaitSessionStartedWithTimeout(ctx, rejectedStart, 2*time.Second)
+	}()
+	rejected := <-started
+	rejectedOutput, _ := wire.NewFrame(wire.TypeTermOutput, map[string]string{"sessionId": "fixture-rejected", "data": "held"})
+	if link.enqueueOrdinaryJSON(rejectedOutput) != 1 {
+		t.Fatal("ordinary frame was not queued")
+	}
+	time.Sleep(200 * time.Millisecond) // poll-ok: let the write pump take the frame into its hold
+	refused := false
+	nack, _ := wire.NewFrame(wire.TypeDaemonEventAck, wire.DaemonEventAck{DeliveryID: rejected.DeliveryID, Accepted: &refused})
+	if err := second.WriteJSON(nack); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-reservation; err == nil {
+		t.Fatal("rejected start reported success")
+	}
+	select {
+	case <-outputs:
+		t.Fatal("frame held for a rejected start was sent")
+	case <-time.After(300 * time.Millisecond):
+	}
 	before, _ := os.Stat(box.path)
 	if err := box.MarkStartCommitted(frame.DeliveryID); err != nil {
 		t.Fatal(err)
@@ -405,6 +429,29 @@ func TestHeartbeatAndPingFlowWhileSupervisorAndOutboxBusy(t *testing.T) {
 	snapshot := box.diskSnapshot()
 	if len(snapshot.Entries) != 1 || !snapshot.Entries[0].StartCommitted {
 		t.Fatalf("committed start missing from outbox: %+v", snapshot.Entries)
+	}
+	// Overflowing the hold reconnects; no frame overtakes the unconfirmed start.
+	overflowStart, _ := wire.NewFrame(wire.TypeSessionStarted, wire.SessionStarted{SessionID: "fixture-overflow", RunID: "fixture-run"})
+	go func() { _ = link.reserveAndAwaitSessionStartedWithTimeout(ctx, overflowStart, 2*time.Second) }()
+	<-started
+	overflowOutput, _ := wire.NewFrame(wire.TypeTermOutput, map[string]string{"sessionId": "fixture-overflow", "data": "held"})
+	for queued := 0; queued <= linkSendBuffer; {
+		switch link.enqueueOrdinaryJSON(overflowOutput) {
+		case 1:
+			queued++
+		case 0:
+			t.Fatalf("link dropped after %d held frames", queued)
+		default:
+			time.Sleep(time.Millisecond) // poll-ok: the write pump is draining the send queue
+		}
+	}
+	select {
+	case err := <-linkDone:
+		linkDone <- err
+	case <-outputs:
+		t.Fatal("overflowing held frame overtook the start ACK")
+	case <-time.After(3 * time.Second):
+		t.Fatal("held-frame overflow did not reconnect")
 	}
 	box.Retire(nil)
 	if _, err := box.Enqueue(reserved); err == nil {

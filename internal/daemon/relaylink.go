@@ -39,6 +39,8 @@ const (
 	linkWriteWait  = 10 * time.Second
 	linkPongWait   = 60 * time.Second
 	linkSendBuffer = 128
+	// heldFlushBatch bounds how many released start-held frames one write-pump pass sends.
+	heldFlushBatch = 16
 )
 
 const (
@@ -114,6 +116,9 @@ type causalState struct {
 	// startHolds lists sessions whose session.started has no relay outcome yet. Their ordinary
 	// JSON frames wait in the write pump until it arrives: no successor goes out before the ACK.
 	startHolds map[string]string
+	// startRejected lists sessions whose session.started was rejected after holding frames. The
+	// write pump drops their held frames with a diagnostic instead of sending them.
+	startRejected map[string]string
 }
 
 type causalEventBarrier struct {
@@ -306,6 +311,7 @@ type RelayLink struct {
 	eventCausalState    *causalSendState
 	eventCausalBarriers map[string]causalEventBarrier
 	startHolds          map[string]string // session id -> session.started delivery id awaiting its outcome
+	startRejected       map[string]string // session id -> rejected session.started delivery id, until the pump drops its held frames
 	startBarrierMu      sync.Mutex
 	startBarriers       map[string]chan sessionStartBarrierOutcome
 	startReady          map[string]sessionStartBarrierOutcome
@@ -1410,22 +1416,41 @@ func (l *RelayLink) writePump(ws *websocket.Conn, ch chan wire.Frame, chBin, chT
 	defer retry.Stop()
 	// Ordinary JSON frames of a session whose session.started has no outcome yet, in arrival
 	// order. They count as written for other sessions' causal watermarks: they are not those
-	// sessions' predecessors. Bounded by the send buffer; beyond it frames go out unheld.
+	// sessions' predecessors. Once the hold lifts they drain in bounded batches, and frames that
+	// arrive meanwhile queue behind them so the session's order is kept.
+	//
+	// Bounded by the send buffer. When it is full the connection is torn down instead of letting
+	// frames overtake the start ACK: ordinary frames are not durable across connections anyway,
+	// and the reconnect hello makes the relay reconcile running sessions, while blocking the
+	// pump would stall every other session's frames and drop them at the full send queue.
 	held := map[string][]wire.Frame{}
 	heldCount := 0
-	writeOrdinary := func(f wire.Frame) bool {
-		if heldCount < linkSendBuffer {
-			if sessionID, hold := l.startHeld(f); hold {
-				held[sessionID] = append(held[sessionID], f)
-				heldCount++
-				return true
-			}
-		}
+	writeFrame := func(f wire.Frame) bool {
 		_ = ws.SetWriteDeadline(time.Now().Add(linkWriteWait))
 		if err := ws.WriteJSON(f); err != nil {
 			l.heartbeatFailures.Add(1)
 			return false
 		}
+		return true
+	}
+	writeOrdinary := func(f wire.Frame) bool {
+		sessionID, hold := l.startHeld(f)
+		if !hold && len(held) > 0 {
+			sessionID = frameSessionID(f.Payload)
+			_, hold = held[sessionID]
+		}
+		if !hold {
+			return writeFrame(f)
+		}
+		if heldCount >= linkSendBuffer {
+			if l.log != nil {
+				l.log.Warn("ordinary frames held for unconfirmed session starts exceed the buffer; reconnecting",
+					zap.String("sessionId", sessionID), zap.Int("held", heldCount))
+			}
+			return false
+		}
+		held[sessionID] = append(held[sessionID], f)
+		heldCount++
 		return true
 	}
 	for {
@@ -1439,20 +1464,60 @@ func (l *RelayLink) writePump(ws *websocket.Conn, ch chan wire.Frame, chBin, chT
 			}
 		default:
 		}
+		causal := l.causalSnap.Load()
+		budget, more := heldFlushBatch, false
 		for sessionID, frames := range held {
-			if _, still := l.startHeld(wire.Frame{Payload: frames[0].Payload}); still {
-				continue
+			if budget == 0 {
+				more = true
+				break
 			}
-			delete(held, sessionID)
-			heldCount -= len(frames)
-			for _, f := range frames {
-				_ = ws.SetWriteDeadline(time.Now().Add(linkWriteWait))
-				if err := ws.WriteJSON(f); err != nil {
-					l.heartbeatFailures.Add(1)
+			if causal != nil {
+				if _, still := causal.startHolds[sessionID]; still {
+					continue
+				}
+				if deliveryID, rejected := causal.startRejected[sessionID]; rejected {
+					delete(held, sessionID)
+					heldCount -= len(frames)
+					if l.log != nil {
+						l.log.Warn("dropped ordinary frames held for a rejected session start",
+							zap.String("sessionId", sessionID), zap.String("deliveryId", deliveryID), zap.Int("frames", len(frames)))
+					}
+					continue
+				}
+			}
+			n := min(len(frames), budget)
+			for _, f := range frames[:n] {
+				select {
+				case <-hb.C:
+					if !l.writeHeartbeat(ws, eventEpoch) {
+						teardown()
+						return
+					}
+				default:
+				}
+				if !writeFrame(f) {
 					teardown()
 					return
 				}
 			}
+			budget -= n
+			heldCount -= n
+			if n == len(frames) {
+				delete(held, sessionID)
+			} else {
+				held[sessionID] = frames[n:]
+				more = true
+			}
+		}
+		if causal != nil {
+			for sessionID, deliveryID := range causal.startRejected {
+				l.forgetStartRejected(sessionID, deliveryID)
+			}
+		}
+		if more {
+			// Yield between batches: the loop top serves heartbeat and shutdown. The priority
+			// lane waits until the released frames are out, since they may precede its events.
+			continue
 		}
 		if l.restartReceiptsAck.Load() && l.restartOutboxDirty.Swap(false) {
 			snapshot := l.restartStatusSnapshot()
@@ -3377,11 +3442,13 @@ func (l *RelayLink) reserveAndAwaitSessionStartedWithTimeout(ctx context.Context
 		l.startHolds = make(map[string]string)
 	}
 	l.startHolds[sessionID] = stored.DeliveryID
+	delete(l.startRejected, sessionID)
 	l.publishCausalSnapshotLocked()
 	box.publish(committed)
 	l.eventCausalMu.Unlock()
 	l.startBarrierMu.Unlock()
-	defer l.releaseStartHold(sessionID, stored.DeliveryID)
+	rejected := false
+	defer func() { l.releaseStartHold(sessionID, stored.DeliveryID, rejected) }()
 	l.signalEventOutbox()
 	var timeoutC <-chan time.Time
 	var timer *time.Timer
@@ -3395,6 +3462,7 @@ func (l *RelayLink) reserveAndAwaitSessionStartedWithTimeout(ctx context.Context
 		if !outcome.accepted {
 			// Relay durably rejected this reservation. Its NACK ACKs/deletes the local
 			// started row; there is no accepted lifecycle to compensate with session.done.
+			rejected = true
 			return sessionStartRejectedError{reason: outcome.reason}
 		}
 		if ctx.Err() == nil {
@@ -3447,19 +3515,36 @@ func (l *RelayLink) rememberCausalBarrierLocked(deliveryID string) {
 }
 
 func (l *RelayLink) publishCausalSnapshotLocked() {
-	l.causalSnap.Store(&causalState{send: l.eventCausalState, barriers: maps.Clone(l.eventCausalBarriers), startHolds: maps.Clone(l.startHolds)})
+	l.causalSnap.Store(&causalState{send: l.eventCausalState, barriers: maps.Clone(l.eventCausalBarriers), startHolds: maps.Clone(l.startHolds), startRejected: maps.Clone(l.startRejected)})
 }
 
 // releaseStartHold lets the session's held ordinary frames go once its session.started barrier
-// returned: ACK, NACK, timeout or cancellation.
-func (l *RelayLink) releaseStartHold(sessionID, deliveryID string) {
+// returned: ACK, timeout or cancellation. On a relay rejection the held frames are dropped: the
+// session never started, so they must not reach the relay as if it had.
+func (l *RelayLink) releaseStartHold(sessionID, deliveryID string, rejected bool) {
 	l.eventCausalMu.Lock()
 	if l.startHolds[sessionID] == deliveryID {
 		delete(l.startHolds, sessionID)
+		if rejected {
+			if l.startRejected == nil {
+				l.startRejected = make(map[string]string)
+			}
+			l.startRejected[sessionID] = deliveryID
+		}
 		l.publishCausalSnapshotLocked()
 	}
 	l.eventCausalMu.Unlock()
 	l.signalEventOutbox()
+}
+
+// forgetStartRejected clears a rejection once the write pump has dropped the frames it held.
+func (l *RelayLink) forgetStartRejected(sessionID, deliveryID string) {
+	l.eventCausalMu.Lock()
+	if l.startRejected[sessionID] == deliveryID {
+		delete(l.startRejected, sessionID)
+		l.publishCausalSnapshotLocked()
+	}
+	l.eventCausalMu.Unlock()
 }
 
 // startHeld reports whether an ordinary JSON frame belongs to a session whose start is unconfirmed.
