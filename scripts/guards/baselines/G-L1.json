@@ -1047,7 +1047,6 @@
     "internal/daemon/usage_ledger_link.go::RelayLink.expireDMUsageSummaries::2f7eb9d635",
     "internal/daemon/usage_ledger_link.go::RelayLink.flushDMUsage::0f9c7dbf76",
     "internal/daemon/usage_ledger_link.go::RelayLink.initDMUsage::f8402b9b52",
-    "internal/daemon/usage_ledger_link.go::RelayLink.onDMHelloAck::6ae15f1191",
     "internal/daemon/usage_ledger_link.go::RelayLink.recordDMUsage::2e500f42a9",
     "internal/daemon/wait_events_cli.go::<包级>::34cabaef88",
     "internal/daemon/wait_events_cli.go::<包级>::3a37884cf5",
