@@ -21,7 +21,7 @@ KEYS = {
     "windows-build": ("Windows cross-build (amd64)", "Windows cross-build (arm64)"),
     "windows-vet": ("Windows daemon vet",),
     "web": ("Web type-check, build and unit tests",),
-    "web-geometry": ("Web geometry gate",),
+    "web-geometry": tuple(f"Web geometry gate ({i})" for i in (1, 2, 3, 4)),
     "guards": ("Anti-regression guards",),
     "soak": ("Daemon soak",),
     "windows-enrollment": ("Windows enrollment and UTF-8 logs",),

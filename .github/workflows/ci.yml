@@ -369,11 +369,30 @@ jobs:
   web-geometry:
     needs: plan
     if: needs.plan.outputs.run_web_geometry == 'true'
-    name: Web geometry gate
+    name: Web geometry gate (${{ matrix.shard }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 15
     env:
       PW_VERSION: '1.61.0'
+      GATES: ${{ matrix.gates }}
+    # 按实测单门耗时（秒，两轮取整）均衡分片，每片约 280 秒的门 + 约 85 秒的装环境：
+    #   1: admin-decision 207 + install-steps 40 + agent-caps 29
+    #   2: ops-connect-credential 171 + agent-quota 53 + ops-policy 36 + new-work-failure 22
+    #   3: mcp-services 161 + limit-decision 96 + downstream-entry 12 + history-record 5
+    #   4: chat-stream-perf 111 + sandbox-support 103 + groups 43 + terminal-dock 24
+    # 新增几何门时按它的实测耗时放进最轻的一片。
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 1
+            gates: admin-decision-geometry install-steps-geometry agent-caps-geometry
+          - shard: 2
+            gates: ops-connect-credential-geometry agent-quota-geometry ops-policy-geometry new-work-failure-geometry
+          - shard: 3
+            gates: mcp-services-geometry limit-decision-geometry downstream-entry-geometry history-record-geometry
+          - shard: 4
+            gates: chat-stream-perf sandbox-support-geometry groups-geometry terminal-dock-geometry
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -388,6 +407,12 @@ jobs:
           cache-dependency-path: web/pnpm-lock.yaml
       - name: Install Chromium and fonts
         run: |
+          # runner 镜像自带 packages.microsoft.com 的 apt 源；它返回 403 时 apt-get update 失败，
+          # playwright install --with-deps 随之失败。Chromium 与字体都不来自这个源，装依赖前移除。
+          sudo grep -rlF packages.microsoft.com /etc/apt/sources.list.d/ | while read -r f; do
+            echo "remove apt source: $f"
+            sudo rm -f -- "$f"
+          done
           pw="$RUNNER_TEMP/playwright"
           mkdir -p "$pw"
           printf '{"private":true}\n' > "$pw/package.json"
@@ -400,139 +425,50 @@ jobs:
       - name: Install web dependencies
         working-directory: web
         run: pnpm install --frozen-lockfile
-      - name: Measure dialog and MCP services geometry
+      - name: Measure geometry
+        id: gates
         working-directory: web
         run: |
-          mkdir -p "$RUNNER_TEMP/agent-caps-gate" "$RUNNER_TEMP/install-steps-gate" "$RUNNER_TEMP/mcp-services-gate" "$RUNNER_TEMP/history-record-gate" "$RUNNER_TEMP/agent-quota-gate" "$RUNNER_TEMP/new-work-failure-gate" "$RUNNER_TEMP/admin-decision-gate" "$RUNNER_TEMP/sandbox-support-gate" "$RUNNER_TEMP/chat-stream-perf-gate" "$RUNNER_TEMP/ops-policy-gate" "$RUNNER_TEMP/ops-connect-credential-gate" "$RUNNER_TEMP/groups-gate"
+          out="$RUNNER_TEMP/geometry-gates"
+          mkdir -p "$out"
+          wait_port() {
+            for _ in $(seq 1 90); do
+              if (exec 3<>/dev/tcp/127.0.0.1/"$1") 2>/dev/null; then return 0; fi
+              sleep 1
+            done
+            cat "$2"
+            return 1
+          }
           pnpm dev --host 127.0.0.1 --port 5761 --strictPort > "$RUNNER_TEMP/vite.log" 2>&1 &
-          vite_pid=$!
-          trap 'kill "$vite_pid" 2>/dev/null || true' EXIT
-          ready=0
-          for _ in $(seq 1 90); do
-            if (exec 3<>/dev/tcp/127.0.0.1/5761) 2>/dev/null; then
-              ready=1
-              break
-            fi
-            sleep 1
-          done
-          if [[ "$ready" != 1 ]]; then
-            cat "$RUNNER_TEMP/vite.log"
-            exit 1
-          fi
-          pnpm exec vite --config e2e/downstream-entry.vite.config.mjs --host 127.0.0.1 --port 5762 --strictPort > "$RUNNER_TEMP/vite-downstream.log" 2>&1 &
-          downstream_vite_pid=$!
-          trap 'kill "$vite_pid" "$downstream_vite_pid" 2>/dev/null || true' EXIT
-          ready=0
-          for _ in $(seq 1 90); do
-            if (exec 3<>/dev/tcp/127.0.0.1/5762) 2>/dev/null; then
-              ready=1
-              break
-            fi
-            sleep 1
-          done
-          if [[ "$ready" != 1 ]]; then
-            cat "$RUNNER_TEMP/vite-downstream.log"
-            exit 1
+          pids=$!
+          trap 'kill $pids 2>/dev/null || true' EXIT
+          wait_port 5761 "$RUNNER_TEMP/vite.log"
+          if [[ " $GATES " == *" downstream-entry-geometry "* ]]; then
+            pnpm exec vite --config e2e/downstream-entry.vite.config.mjs --host 127.0.0.1 --port 5762 --strictPort > "$RUNNER_TEMP/vite-downstream.log" 2>&1 &
+            pids="$pids $!"
+            wait_port 5762 "$RUNNER_TEMP/vite-downstream.log"
+            export DOWNSTREAM_BASE_URL=http://127.0.0.1:5762
           fi
           export BASE_URL=http://127.0.0.1:5761
           rc=0
-          GATE_OUT="$RUNNER_TEMP/install-steps-gate" node e2e/install-steps-geometry.mjs || rc=1
-          GATE_OUT="$RUNNER_TEMP/mcp-services-gate" node e2e/mcp-services-geometry.mjs || rc=1
-          GATE_OUT="$RUNNER_TEMP/history-record-gate" node e2e/history-record-geometry.mjs || rc=1
-          GATE_OUT="$RUNNER_TEMP/agent-quota-gate" node e2e/agent-quota-geometry.mjs || rc=1
-          GATE_OUT="$RUNNER_TEMP/admin-decision-gate" node e2e/admin-decision-geometry.mjs || rc=1
-          GATE_OUT="$RUNNER_TEMP/new-work-failure-gate" node e2e/new-work-failure-geometry.mjs || rc=1
-          GATE_OUT="$RUNNER_TEMP/sandbox-support-gate" node e2e/sandbox-support-geometry.mjs || rc=1
-          GATE_OUT="$RUNNER_TEMP/chat-stream-perf-gate" node e2e/chat-stream-perf.mjs || rc=1
-          GATE_OUT="$RUNNER_TEMP/ops-policy-gate" node e2e/ops-policy-geometry.mjs || rc=1
-          GATE_OUT="$RUNNER_TEMP/ops-connect-credential-gate" node e2e/ops-connect-credential-geometry.mjs || rc=1
-          GATE_OUT="$RUNNER_TEMP/terminal-dock-gate" node e2e/terminal-dock-geometry.mjs || rc=1
-          GATE_OUT="$RUNNER_TEMP/agent-caps-gate" node e2e/agent-caps-geometry.mjs || rc=1
-          GATE_OUT="$RUNNER_TEMP/limit-decision-gate" node e2e/limit-decision-geometry.mjs || rc=1
-          GATE_OUT="$RUNNER_TEMP/groups-gate" node e2e/groups-geometry.mjs || rc=1
-          DOWNSTREAM_BASE_URL=http://127.0.0.1:5762 GATE_OUT="$RUNNER_TEMP/downstream-entry-gate" node e2e/downstream-entry-geometry.mjs || rc=1
+          for gate in $GATES; do
+            started=$SECONDS
+            GATE_OUT="$out/$gate" node "e2e/$gate.mjs" || rc=1
+            echo "gate $gate: $((SECONDS - started))s"
+          done
           exit "$rc"
       - name: Log geometry evidence
-        if: always()
+        if: always() && steps.gates.outcome != 'skipped'
         uses: ./.github/actions/keep-evidence
         with:
-          name: install-steps-geometry
-          path: ${{ runner.temp }}/install-steps-gate
-      - name: Log MCP services geometry evidence
-        if: always()
-        uses: ./.github/actions/keep-evidence
-        with:
-          name: mcp-services-geometry
-          path: ${{ runner.temp }}/mcp-services-gate
-      - name: Log history record geometry evidence
-        if: always()
-        uses: ./.github/actions/keep-evidence
-        with:
-          name: history-record-geometry
-          path: ${{ runner.temp }}/history-record-gate
-      - name: Log agent quota geometry evidence
-        if: always()
-        uses: ./.github/actions/keep-evidence
-        with:
-          name: agent-quota-geometry
-          path: ${{ runner.temp }}/agent-quota-gate
-      - name: Log new-work failure geometry evidence
-        if: always()
-        uses: ./.github/actions/keep-evidence
-        with:
-          name: new-work-failure-geometry
-          path: ${{ runner.temp }}/new-work-failure-gate
-      - name: Log admin decision geometry evidence
-        if: always()
-        uses: ./.github/actions/keep-evidence
-        with:
-          name: admin-decision-geometry
-          path: ${{ runner.temp }}/admin-decision-gate
-      - name: Log sandbox support geometry evidence
-        if: always()
-        uses: ./.github/actions/keep-evidence
-        with:
-          name: sandbox-support-geometry
-          path: ${{ runner.temp }}/sandbox-support-gate
-      - name: Log chat stream perf evidence
-        if: always()
-        uses: ./.github/actions/keep-evidence
-        with:
-          name: chat-stream-perf
-          path: ${{ runner.temp }}/chat-stream-perf-gate
-      - name: Log ops policy geometry evidence
-        if: always()
-        uses: ./.github/actions/keep-evidence
-        with:
-          name: ops-policy-geometry
-          path: ${{ runner.temp }}/ops-policy-gate
-      - name: Log ops connect credential geometry evidence
-        if: always()
-        uses: ./.github/actions/keep-evidence
-        with:
-          name: ops-connect-credential-geometry
-          path: ${{ runner.temp }}/ops-connect-credential-gate
-      - name: Log terminal dock geometry evidence
-        if: always()
-        uses: ./.github/actions/keep-evidence
-        with:
-          name: terminal-dock-geometry
-          path: ${{ runner.temp }}/terminal-dock-gate
-      - name: Log agent capability pages geometry evidence
-        if: always()
-        uses: ./.github/actions/keep-evidence
-        with:
-          name: agent-caps-geometry
-          path: ${{ runner.temp }}/agent-caps-gate
-      - name: Log downstream entry geometry evidence
-        if: always()
-        uses: ./.github/actions/keep-evidence
-        with:
-          name: downstream-entry-geometry
-          path: ${{ runner.temp }}/downstream-entry-gate
+          name: geometry-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/geometry-gates
+      - name: Note missing geometry evidence
+        if: always() && steps.gates.outcome == 'skipped'
+        run: echo "几何门没有运行（前面的步骤失败），本片没有证据可留，失败原因见上面失败的步骤。"
       - name: Clean up scratch
         if: always()
-        run: rm -rf "$RUNNER_TEMP/agent-caps-gate" "$RUNNER_TEMP/terminal-dock-gate" "$RUNNER_TEMP/ops-policy-gate" "$RUNNER_TEMP/ops-connect-credential-gate" "$RUNNER_TEMP/install-steps-gate" "$RUNNER_TEMP/mcp-services-gate" "$RUNNER_TEMP/history-record-gate" "$RUNNER_TEMP/agent-quota-gate" "$RUNNER_TEMP/new-work-failure-gate" "$RUNNER_TEMP/admin-decision-gate" "$RUNNER_TEMP/sandbox-support-gate" "$RUNNER_TEMP/chat-stream-perf-gate" "$RUNNER_TEMP/downstream-entry-gate"
+        run: rm -rf "$RUNNER_TEMP/geometry-gates"
 
   guards:
     needs: plan
