@@ -1202,6 +1202,8 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 		CredFileFallback:         credStorageDegraded(),     // 凭证存储已降级文件（headless 无 keyring），web 机器详情标注
 		SecretUnavailable:        secretUnavailable,         // 密钥交付：本机没法安全保管交付值的原因码（能保管时为空并声明 CapSecretDelivery）
 	})))
+	// The read and write pumps are not running yet: nothing else would bound a stuck first write.
+	_ = ws.SetWriteDeadline(time.Now().Add(linkWriteWait))
 	if err := ws.WriteJSON(hello); err != nil {
 		return err
 	}
