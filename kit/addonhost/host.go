@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -572,7 +571,7 @@ func (p *process) writeLoop(stdin io.WriteCloser) {
 }
 
 func (p *process) send(ctx context.Context, clock Clock, timeout time.Duration, f frame) error {
-	_, err := p.transmit(ctx, clock, timeout, f, nil)
+	_, _, err := p.transmit(ctx, clock, timeout, f, nil)
 	return err
 }
 
