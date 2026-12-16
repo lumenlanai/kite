@@ -60,7 +60,7 @@ func (a *App) readConversation(ctx context.Context, actor string, req wire.ConvS
 		return wire.ConvSnapshot{}, true, denial
 	}
 	defer release()
-	snap := wire.ConvSnapshot{SessionID: req.SessionID, RequestID: req.RequestID, Epoch: "st", Items: []wire.ConvItem{},
+	snap := wire.ConvSnapshot{SessionID: req.SessionID, RequestID: req.RequestID, RecordView: req.Record, Epoch: "st", Items: []wire.ConvItem{},
 		LastSeq: s.MaxSeq, Stored: true, StoredThrough: s.Through, Support: wire.ConvSupport{Supported: true, Vendor: s.Vendor, Version: s.Meta.AgentVersion}}
 	if s.Support != nil {
 		snap.Support = *s.Support
@@ -122,7 +122,8 @@ func (a *App) readConversation(ctx context.Context, actor string, req wire.ConvS
 		err = readErr
 		slices.Reverse(left)
 		candidates = append(left, right...)
-	case req.AfterSeq > 0:
+	case req.AfterSeq > 0 || req.AfterSeqSet:
+		// afterSeq=0 是从头往后取，不是「最新一页」：网页补页的游标可以从 0 起。
 		candidates, err = a.storedConversationItems(ctx, s, req.AfterSeq, 0, limit+1, false, "")
 	default:
 		candidates, err = a.storedConversationItems(ctx, s, 0, req.BeforeSeq, limit+1, true, "")
@@ -131,11 +132,34 @@ func (a *App) readConversation(ctx context.Context, actor string, req wire.ConvS
 	if err != nil {
 		return wire.ConvSnapshot{}, true, wire.ConvSnapshotDeniedBusy
 	}
-	snap.Items, snap.OlderSeq, snap.More = convproj.WindowItems(candidates, req)
+	if req.AfterSeq == 0 && req.AfterSeqSet && req.AroundSeq == 0 {
+		snap.Items, snap.OlderSeq, snap.More = windowFromStart(candidates, req)
+	} else {
+		snap.Items, snap.OlderSeq, snap.More = convproj.WindowItems(candidates, req)
+	}
 	if snap.Items == nil {
 		snap.Items = []wire.ConvItem{}
 	}
 	return snap, true, ""
+}
+
+// windowFromStart 切 afterSeq=0 的正序窗：convproj 的窗口只把 afterSeq>0 当游标，这里把候选整体后移一位、
+// 以 afterSeq=1 切，切完移回，与 afterSeq>0 的正序窗同一套条数与字节规则。
+func windowFromStart(candidates []wire.ConvItem, req wire.ConvSnapshotRequest) ([]wire.ConvItem, int64, bool) {
+	shifted := make([]wire.ConvItem, len(candidates))
+	for i, item := range candidates {
+		item.Seq++
+		shifted[i] = item
+	}
+	req.AfterSeq = 1
+	items, olderSeq, more := convproj.WindowItems(shifted, req)
+	for i := range items {
+		items[i].Seq--
+	}
+	if olderSeq > 0 {
+		olderSeq--
+	}
+	return items, olderSeq, more
 }
 
 func (a *App) storedConversationItems(ctx context.Context, s convStoredStream, after, before int64, limit int, newest bool, kind string) ([]wire.ConvItem, error) {

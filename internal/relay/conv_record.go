@@ -90,13 +90,14 @@ func (a *App) serveRecordSnapshot(c convWaiter, cmd wire.ConvSnapshotRequest) {
 	}
 	epoch := "rec:" + firstN(st.Digest, 16)
 	snap := wire.ConvSnapshot{
-		SessionID: cmd.SessionID,
-		RequestID: cmd.RequestID,
-		Epoch:     epoch,
-		Rev:       0,
-		LastSeq:   rec.LastSeq,
-		Support:   wire.ConvSupport{Supported: true, Vendor: rec.Vendor, Features: []string{wire.ConvFeatureNavV1}},
-		Items:     []wire.ConvItem{},
+		SessionID:  cmd.SessionID,
+		RequestID:  cmd.RequestID,
+		RecordView: cmd.Record,
+		Epoch:      epoch,
+		Rev:        0,
+		LastSeq:    rec.LastSeq,
+		Support:    wire.ConvSupport{Supported: true, Vendor: rec.Vendor, Features: []string{wire.ConvFeatureNavV1}},
+		Items:      []wire.ConvItem{},
 	}
 	meta := convproj.RecordMetaOf(*rec)
 	snap.Record = &meta

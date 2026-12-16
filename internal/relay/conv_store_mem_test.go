@@ -57,6 +57,9 @@ func (m *memConvStore) open(_ context.Context, initial convStoredStream, req wir
 		return wire.ConvStreamState{SessionID: req.SessionID}, errConvSessionUnknown
 	}
 	out := openConvState(&s.stream, req)
+	if out.Code == "" && !req.Existing {
+		s.stream.ConnGen = max(s.stream.ConnGen, initial.ConnGen)
+	}
 	if out.Code != "" || s.stream.State != convLive && s.stream.State != convBackfilling {
 		return out, nil
 	}
@@ -74,6 +77,10 @@ func (m *memConvStore) open(_ context.Context, initial convStoredStream, req wir
 }
 
 func (m *memConvStore) apply(_ context.Context, machine string, req wire.ConvIngest) (convIngestResult, error) {
+	prepared, err := prepareConvIngest(req)
+	if err != nil {
+		return convIngestResult{}, err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s := m.sessions[req.SessionID]
@@ -82,7 +89,7 @@ func (m *memConvStore) apply(_ context.Context, machine string, req wire.ConvIng
 	}
 	updated := s.stream
 	tx := memConvTx{session: s, items: make(map[int64]convStoredItem)}
-	out, err := applyConvIngest(&updated, &tx, req)
+	out, err := applyConvIngest(&updated, &tx, req, prepared)
 	if err != nil {
 		return convIngestResult{}, err
 	}
@@ -163,11 +170,11 @@ func (m *memConvTx) writeHide(span wire.ConvSeqRange, _ int) error {
 
 func (*memConvTx) bumpStatePending() error { return nil }
 
-func (m *memConvStore) detach(_ context.Context, machine string) error {
+func (m *memConvStore) detach(_ context.Context, machine string, below int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, s := range m.sessions {
-		if s.stream.Machine == machine && (s.stream.State == convLive || s.stream.State == convBackfilling) {
+		if s.stream.Machine == machine && s.stream.ConnGen < below && (s.stream.State == convLive || s.stream.State == convBackfilling) {
 			s.stream.State = convDetached
 		}
 	}

@@ -151,7 +151,7 @@ func storageConvKeys(ctx context.Context, q queryer, owner string, items []stora
 			if err = rows.Scan(&id, &object, &index, &state); err != nil {
 				break
 			}
-			keys[id] = append(keys[id], storageConvObject{object, state == "writing"}, storageConvObject{index, state == "writing"})
+			keys[id] = append(keys[id], storageConvObject{object, state != "ready"}, storageConvObject{index, state != "ready"})
 		}
 		if err == nil {
 			err = rows.Err()
@@ -172,7 +172,7 @@ func storageConvKeys(ctx context.Context, q queryer, owner string, items []stora
 			if err = rows.Scan(&s.ID, &s.Machine, &id, &writer, &state); err != nil {
 				break
 			}
-			keys[s.ID] = append(keys[s.ID], storageConvObject{convBlobKey(s, id, writer), state == "writing"})
+			keys[s.ID] = append(keys[s.ID], storageConvObject{convBlobKey(s, id, writer), state != "ready"})
 		}
 		if err == nil {
 			err = rows.Err()

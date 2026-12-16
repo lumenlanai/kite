@@ -2325,14 +2325,6 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 			}
 		}
 
-	case wire.TypeDaemonUpgradeStatus:
-		// daemon 自更新状态上报：更新机器升级状态 + alert 计入 halt 聚合。
-		var st wire.DaemonUpgradeStatus
-		if f.Decode(&st) == nil {
-			a.observeMachineUpdateStatus(machineID, st)
-			a.handleUpgradeStatus(machineID, st)
-		}
-
 	case wire.TypeSessionUnapplied:
 		var event wire.SessionUnapplied
 		if f.Decode(&event) != nil {
@@ -4306,7 +4298,7 @@ func (a *App) reconcileDaemonSessionReportLocked(machineID string, hello wire.He
 	for _, sid := range a.sessions.GhostRunningByMachine(machineID, live) {
 		unlockLifecycle := a.lockSessionLifecycle(sid)
 		s, ok := a.sessions.Get(sid)
-		if _, alive := live[sid]; !ok || s.MachineID != machineID || !s.Running || s.SuspendedAt != nil || alive || helloReportsStarting(s, starting) {
+		if _, alive := live[sid]; !ok || s.MachineID != machineID || !s.Running || s.SuspendedAt != nil || alive || a.helloReportsStarting(s, starting) {
 			unlockLifecycle()
 			continue
 		}
@@ -4370,7 +4362,7 @@ func (a *App) reconcileDaemonSessionReportLocked(machineID string, hello wire.He
 			// 幽灵嫌疑（replacedLive）：已挂起且未被上报 → 保持挂起（不判死），
 			// 等真 daemon 重连带回；超 SuspendTTL 仍不回由 reapSuspendedStale 兜底。
 			s, ok := a.sessions.Get(sid)
-			if !ok || replacedLive || helloReportsStarting(s, starting) {
+			if !ok || replacedLive || a.helloReportsStarting(s, starting) {
 				unlockLifecycle()
 				continue
 			}

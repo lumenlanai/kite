@@ -124,6 +124,11 @@ func (m mysqlConvStore) open(ctx context.Context, initial convStoredStream, req 
 	if out.Code != "" {
 		return out, nil
 	}
+	if !req.Existing {
+		if _, err := tx.ExecContext(ctx, `UPDATE conv_streams SET conn_gen=GREATEST(conn_gen,?) WHERE session_id=?`, initial.ConnGen, s.ID); err != nil {
+			return out, err
+		}
+	}
 	if s.State == convLive || s.State == convBackfilling {
 		out.Committed, out.More, err = committedConvItems(ctx, tx, s, req.CommittedAfterSeq)
 		if err != nil {
@@ -165,6 +170,10 @@ func committedConvItems(ctx context.Context, tx *sql.Tx, s convStoredStream, aft
 }
 
 func (m mysqlConvStore) apply(ctx context.Context, machine string, req wire.ConvIngest) (convIngestResult, error) {
+	prepared, err := prepareConvIngest(req)
+	if err != nil {
+		return convIngestResult{}, err
+	}
 	tx, err := m.db.BeginTx(ctx, nil)
 	if err != nil {
 		return convIngestResult{}, err
@@ -178,7 +187,7 @@ func (m mysqlConvStore) apply(ctx context.Context, machine string, req wire.Conv
 		return convIngestResult{}, err
 	}
 	apply := mysqlConvTx{ctx: ctx, tx: tx, stream: &s}
-	out, err := applyConvIngest(&s, apply, req)
+	out, err := applyConvIngest(&s, apply, req, prepared)
 	if err != nil {
 		return convIngestResult{}, err
 	}
@@ -261,32 +270,129 @@ func (m mysqlConvTx) bumpStatePending() error {
 	return err
 }
 
-func (m mysqlConvStore) detach(ctx context.Context, machine string) error {
+func (m mysqlConvStore) detach(ctx context.Context, machine string, below int64) error {
 	_, err := m.db.ExecContext(ctx, `UPDATE conv_streams SET state='detached',updated_at=NOW(6)
-		WHERE machine_id=? AND state IN ('live','backfilling')`, machine)
+		WHERE machine_id=? AND state IN ('live','backfilling') AND conn_gen<?`, machine, below)
 	return err
 }
 
 // The caller owns the stream row. A direct session deletion leaves the object
-// keys for the same reaper that handles interrupted writes.
-func deleteConvStreamTx(ctx context.Context, tx *sql.Tx, id string, objectsDeleted bool) error {
+// keys for the reaper: published objects become due at once, while a write in
+// flight keeps its reservation time and only loses the right to publish.
+func deleteConvStreamTx(ctx context.Context, tx *sql.Tx, id string) error {
 	for _, table := range []string{"conv_items", "conv_hides", "conv_paths"} {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE session_id=?`, id); err != nil {
 			return err
 		}
 	}
 	for _, table := range []string{"conv_archive_parts", "conv_blobs"} {
-		query := `DELETE FROM ` + table + ` WHERE session_id=?`
-		if !objectsDeleted {
-			query = `UPDATE ` + table + ` SET state='writing', reserved_at=DATE_SUB(NOW(6),INTERVAL 2 HOUR) WHERE session_id=?`
-		}
-		if _, err := tx.ExecContext(ctx, query, id); err != nil {
-			return err
+		for _, query := range []string{
+			`UPDATE ` + table + ` SET state='reaping', reserved_at=DATE_SUB(NOW(6),INTERVAL 2 HOUR) WHERE session_id=? AND state='ready'`,
+			`UPDATE ` + table + ` SET state='reaping' WHERE session_id=? AND state='writing'`,
+		} {
+			if _, err := tx.ExecContext(ctx, query, id); err != nil {
+				return err
+			}
 		}
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE conv_streams SET state='deleted', cursor_json=NULL, support_json=NULL,
 		meta_json=NULL, updated_at=NOW(6) WHERE session_id=?`, id)
 	return err
+}
+
+// deleteOwnerConvStreams removes every stored conversation of an account in
+// one transaction: items, hides, paths, parts, bodies and the stream rows. The
+// rows go with the account, so nothing is left for the reaper, which derives
+// body keys from the stream row; their objects are deleted here, outside the
+// transaction, both before it and after it for anything written in between.
+// A writer that loses its row to the purge deletes its own object.
+func (a *App) deleteOwnerConvStreams(ctx context.Context, db *sql.DB, owner string) error {
+	before, err := ownerConvObjectKeys(ctx, db, owner)
+	if err != nil {
+		return err
+	}
+	if err := a.deleteConvObjects(ctx, before...); err != nil {
+		return err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	locked, err := tx.QueryContext(ctx, `SELECT session_id FROM conv_streams WHERE owner=? ORDER BY session_id FOR UPDATE`, owner)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for locked.Next() {
+		var id string
+		if err := locked.Scan(&id); err != nil {
+			locked.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	err = locked.Err()
+	locked.Close()
+	if err != nil {
+		return err
+	}
+	after, err := ownerConvObjectKeys(ctx, tx, owner)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		for _, table := range []string{"conv_items", "conv_hides", "conv_paths", "conv_archive_parts", "conv_blobs", "conv_streams"} {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE session_id=?`, id); err != nil {
+				return err
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	done := make(map[string]bool, len(before))
+	for _, key := range before {
+		done[key] = true
+	}
+	for _, key := range after {
+		if !done[key] {
+			if err := a.deleteConvObjects(ctx, key); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func ownerConvObjectKeys(ctx context.Context, q queryer, owner string) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT session_id,owner,machine_id FROM conv_streams WHERE owner=? ORDER BY session_id`, owner)
+	if err != nil {
+		return nil, err
+	}
+	var streams []convStoredStream
+	for rows.Next() {
+		var s convStoredStream
+		if err := rows.Scan(&s.ID, &s.Owner, &s.Machine); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		streams = append(streams, s)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	var keys []string
+	for _, s := range streams {
+		objects, err := convSessionObjectKeys(ctx, q, s)
+		if err != nil {
+			return nil, err
+		}
+		keys = append(keys, objects...)
+	}
+	return keys, nil
 }
 
 func (m mysqlConvStore) items(ctx context.Context, id string, after, before int64, limit int, newestFirst bool, kind string) ([]convStoredItem, error) {

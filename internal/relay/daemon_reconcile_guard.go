@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"time"
 
 	"go.uber.org/zap"
@@ -22,16 +23,43 @@ func reconcileAbsentRecoverable(s Session, now time.Time) bool {
 		!now.Before(*s.EndedAt) && now.Sub(*s.EndedAt) <= reconcileReviveWindow
 }
 
-func helloStartingRuns(hello wire.Hello) map[string]string {
-	starting := make(map[string]string, len(hello.StartingRuns))
+// helloStartingRunsDaemon is the first core daemon version whose hello carries
+// StartingRuns.
+const helloStartingRunsDaemon = "0.48.4"
+
+// helloStarting is the startup report of one hello. legacy marks a daemon that
+// predates StartingRuns, so an empty list there does not mean "nothing starting".
+type helloStarting struct {
+	runs   map[string]string
+	legacy bool
+}
+
+func helloStartingRuns(hello wire.Hello) helloStarting {
+	starting := helloStarting{runs: make(map[string]string, len(hello.StartingRuns))}
 	for _, run := range hello.StartingRuns {
-		starting[run.SessionID] = run.RunID
+		starting.runs[run.SessionID] = run.RunID
 	}
+	starting.legacy = len(hello.StartingRuns) == 0 && versionAtLeast(hello.Version, "0.0.0") &&
+		!versionAtLeast(hello.Version, helloStartingRunsDaemon)
 	return starting
 }
 
-func helloReportsStarting(s Session, starting map[string]string) bool {
-	return s.Phase == wire.PhasePreparing && !s.PhaseLegacy && s.RunID != "" && starting[s.ID] == s.RunID
+func (a *App) helloReportsStarting(s Session, starting helloStarting) bool {
+	if s.Phase != wire.PhasePreparing || s.PhaseLegacy {
+		return false
+	}
+	if !starting.legacy {
+		return s.RunID != "" && starting.runs[s.ID] == s.RunID
+	}
+	// Compatibility for daemons older than core v0.48.4, whose hello has no
+	// StartingRuns: a preparing session whose member reservation is still
+	// starting and inside its lease counts as starting.
+	// Minimum compatible: core v0.48.3. Remove in v0.51.0, once no daemon below
+	// core v0.48.4 remains in the production and team fleets.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	r, found, err := a.actionGrants.reservationOf(ctx, s.ID)
+	return err == nil && found && !r.Tombstone && r.State == reservationStarting && time.Now().Before(r.LeaseUntil)
 }
 
 func (a *App) reconcileDaemonHello(machineID string, conn *wsConn, hello wire.Hello, suspect bool) bool {
@@ -66,7 +94,7 @@ func (a *App) reconcileDaemonHelloAfter(machineID string, conn *wsConn, hello wi
 		}
 		starting := helloStartingRuns(hello)
 		for _, s := range a.sessions.List() {
-			if s.MachineID == machineID && s.EndedAt == nil && s.SuspendedAt != nil && !live[s.ID] && !helloReportsStarting(s, starting) && a.sessions.HelloMayJudge(s.ID, conn.admissionGen) {
+			if s.MachineID == machineID && s.EndedAt == nil && s.SuspendedAt != nil && !live[s.ID] && !a.helloReportsStarting(s, starting) && a.sessions.HelloMayJudge(s.ID, conn.admissionGen) {
 				absent[s.ID] = s
 			}
 		}
@@ -87,6 +115,9 @@ func (a *App) reconcileDaemonHelloAfter(machineID string, conn *wsConn, hello wi
 		}
 		if !a.confirmDaemonSessionAbsence(machineID, conn, absent, hello.ResumableSessions) {
 			// Save-before-hot failed. Reconnect obtains a fresh authoritative report.
+			a.metrics.daemonConnClosed.WithLabelValues(daemonCloseReconcileSaveFailed).Inc()
+			a.log.Warn("relay: 对账保存失败，断开 daemon 连接",
+				zap.String("machine", machineID), zap.String("closeReason", daemonCloseReconcileSaveFailed))
 			conn.close()
 		}
 	}()

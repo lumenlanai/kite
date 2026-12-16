@@ -55,11 +55,12 @@ func (p *trashStore) purgeArchiveItemTx(ctx context.Context, tx *sql.Tx, owner, 
 			return err
 		}
 		for _, key := range objects {
-			if !purgeStream {
-				referenced[key] = true
-			} else if !slices.Contains(item.Keys, key) {
+			if purgeStream && !slices.Contains(item.Keys, key) {
 				return storageErr("storage_preview_stale")
 			}
+			// Stream objects are never deleted while these locks are held: a
+			// purged stream hands them to the conversation reaper below.
+			referenced[key] = true
 		}
 	}
 	var keys []string
@@ -96,7 +97,7 @@ func (p *trashStore) purgeArchiveItemTx(ctx context.Context, tx *sql.Tx, owner, 
 		return err
 	}
 	if purgeStream {
-		if err := deleteConvStreamTx(ctx, tx, stream.ID, true); err != nil {
+		if err := deleteConvStreamTx(ctx, tx, stream.ID); err != nil {
 			return err
 		}
 	}

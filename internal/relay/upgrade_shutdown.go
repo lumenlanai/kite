@@ -499,6 +499,9 @@ func (a *App) sendUpgradeForceLocked(machineID, to, detail string) bool {
 	if !a.enqueueMachineUpgradeLocked(machineID, frame, to, conn, now) {
 		return false
 	}
+	// A machine without sessions gets Force without a shutdown list. The drain
+	// record still starts here so the install timeout can cancel and count it.
+	a.upgradeScheduler.beginDrainAt(machineID, to, now)
 	a.registry.SetUpgradeStatus(machineID, "upgrading", "")
 	a.audit.Log(AuditEntry{
 		Kind: AuditDaemonUpgrade, MachineID: machineID, Actor: "relay",

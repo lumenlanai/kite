@@ -26,9 +26,11 @@ func enableWSCompression(ws *websocket.Conn) {
 
 // pongWait / pingPeriod 用 var（非 const）：便于测试注入短超时，复现「daemon 读循环被拖住→pong 停→
 // relay 60s 判死」的时序（keepalive_test.go）。生产恒为默认值、运行时不改。
+// pingPeriod 取 pongWait/3：daemon 读期限同为 60s，一次慢写或 GC 停顿把某次 ping 推迟后，
+// 读期限内仍有下一次 ping 可续期（54s 周期只剩 6s 余量）。
 var (
 	pongWait   = 60 * time.Second
-	pingPeriod = (pongWait * 9) / 10 // 略小于 pongWait，及时探活
+	pingPeriod = pongWait / 3
 )
 
 // 连接参数（WS 心跳 / 写超时 / 缓冲）。
@@ -93,6 +95,7 @@ type wsConn struct {
 	botRunCap                      bool
 	notifyRules                    notify.Rules
 	admissionGen                   uint64 // assigned by the hub before publication
+	convGen                        int64
 	containerMode                  bool
 	teamChannelCap                 bool
 	daemonOwner                    string // immutable authenticated machine owner, set before Hub publication
@@ -104,6 +107,7 @@ type wsConn struct {
 	lastHeartbeat                  atomic.Pointer[wire.Heartbeat]
 	heartbeatWake                  chan struct{}
 	upgradeProgress                atomic.Pointer[upgradeProgress]
+	upgradeStatus                  upgradeStatusQueue
 	upgradeHeartbeatCap            bool   // immutable after daemon admission
 	upgradeVersion, upgradeBuildID string // immutable after admission
 	inputTracePending              atomic.Int32

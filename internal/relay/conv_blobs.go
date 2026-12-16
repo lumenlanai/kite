@@ -15,6 +15,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/kit/redact"
 )
@@ -220,44 +221,60 @@ func (a *App) getConvBlob(c *gin.Context) {
 	}
 }
 
-func (a *App) reapConvBlobWrites(ctx context.Context) (bool, error) {
+func (a *App) reapConvBlobWrites(ctx context.Context, until time.Time) (bool, error) {
 	db := a.sqlDB()
-	rows, err := db.QueryContext(ctx, `SELECT b.session_id,c.owner,c.machine_id,b.blob_id,b.writer_id
-		FROM conv_blobs b JOIN conv_streams c ON c.session_id=b.session_id
-		WHERE b.state='writing' AND b.reserved_at < DATE_SUB(NOW(6),INTERVAL 1 HOUR)
-		ORDER BY b.reserved_at,b.session_id,b.blob_id LIMIT 8`)
-	if err != nil {
-		return false, err
-	}
 	type reservation struct {
 		stream     convStoredStream
 		id, writer string
 	}
-	var pending []reservation
-	for rows.Next() {
-		var b reservation
-		if err = rows.Scan(&b.stream.ID, &b.stream.Owner, &b.stream.Machine, &b.id, &b.writer); err != nil {
+	worked := false
+	for seen := 0; seen < convReapPerRun && time.Now().Before(until); {
+		rows, err := db.QueryContext(ctx, `SELECT b.session_id,c.owner,c.machine_id,b.blob_id,b.writer_id
+			FROM conv_blobs b JOIN conv_streams c ON c.session_id=b.session_id
+			WHERE b.state IN ('writing','reaping') AND b.reserved_at < DATE_SUB(NOW(6),INTERVAL 1 HOUR)
+			ORDER BY b.reserved_at,b.session_id,b.blob_id LIMIT ?`, convReapRound)
+		if err != nil {
+			return worked, err
+		}
+		var pending []reservation
+		for rows.Next() {
+			var b reservation
+			if err = rows.Scan(&b.stream.ID, &b.stream.Owner, &b.stream.Machine, &b.id, &b.writer); err != nil {
+				break
+			}
+			pending = append(pending, b)
+		}
+		if err == nil {
+			err = rows.Err()
+		}
+		rows.Close()
+		if err != nil {
+			return worked, err
+		}
+		if len(pending) == 0 {
 			break
 		}
-		pending = append(pending, b)
-	}
-	if err == nil {
-		err = rows.Err()
-	}
-	rows.Close()
-	if err != nil {
-		return false, err
-	}
-	for _, b := range pending {
-		if err := a.archiveStore.Delete(ctx, convBlobKey(b.stream, b.id, b.writer)); err != nil {
-			return false, err
+		for _, b := range pending {
+			seen++
+			claimed, err := convReapClaimed(ctx, db, "conv_blobs", `session_id=? AND blob_id=? AND writer_id=?`, b.stream.ID, b.id, b.writer)
+			if err != nil {
+				return worked, err
+			}
+			if !claimed {
+				continue
+			}
+			if err := a.deleteConvObjects(ctx, convBlobKey(b.stream, b.id, b.writer)); err != nil {
+				a.log.Warn("回收对话正文失败，稍后重试", zap.String("session", b.stream.ID), zap.Error(err))
+				continue
+			}
+			if _, err := db.ExecContext(ctx, `DELETE FROM conv_blobs WHERE session_id=? AND blob_id=? AND writer_id=? AND state='reaping'`,
+				b.stream.ID, b.id, b.writer); err != nil {
+				return worked, err
+			}
+			worked = true
 		}
-		if _, err := db.ExecContext(ctx, `DELETE FROM conv_blobs WHERE session_id=? AND blob_id=? AND writer_id=?
-			AND state='writing' AND reserved_at < DATE_SUB(NOW(6),INTERVAL 1 HOUR)`, b.stream.ID, b.id, b.writer); err != nil {
-			return false, err
-		}
 	}
-	return len(pending) > 0, nil
+	return worked, nil
 }
 
 func (a *App) readConvBody(ctx context.Context, actor, sid, id string, offset int64, limit int) (convBlobPage, error) {

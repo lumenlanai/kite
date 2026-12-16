@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"reflect"
@@ -247,7 +248,10 @@ func (a *App) populateMachineUpdateView(m *Machine, now time.Time) {
 	if m == nil {
 		return
 	}
-	m.UpdateWaitingFor = a.upgradeWaiting.updateWaitReasons(m.ID)
+	// Reasons are read last, after this call's activity evaluation has noted its
+	// own reasons, so the view never pairs a new state with the previous reasons.
+	defer func() { m.UpdateWaitingFor = a.upgradeWaiting.updateWaitReasons(m.ID) }()
+	m.UpdateWaitingFor = nil
 	m.UpdateNotifiedTarget, m.UpdateNotifiedAt, m.UpdateFailures = "", time.Time{}, 0
 	m.UpgradeWaitingSessions = 0
 	m.UpdateState, m.UpdateUnavailable = "", ""
@@ -505,7 +509,21 @@ func (a *App) expireScheduledUpgrade(ctx context.Context, m Machine, now time.Ti
 
 // refreshMachineUpdateSnapshot projects the latest state into the registry.
 // The heartbeat and periodic lifecycle sweep call this after observing activity.
+//
+// With a source connection the caller holds the machine lifecycle lock. The
+// generation is checked before the registry snapshot is read and again inside
+// observe before any write, so a replaced connection never erases facts the
+// new connection produced.
 func (a *App) refreshMachineUpdateSnapshot(machineID string, now time.Time, source ...*wsConn) bool {
+	var admit []func() bool
+	if len(source) != 0 {
+		conn := source[0]
+		current := func() bool { return a.hub.isCurrentDaemon(machineID, conn) }
+		if !current() {
+			return false
+		}
+		admit = append(admit, current)
+	}
 	m, ok := a.registry.Get(machineID)
 	if !ok {
 		return false
@@ -513,19 +531,20 @@ func (a *App) refreshMachineUpdateSnapshot(machineID string, now time.Time, sour
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	target := a.manualPendingTargetFor(&m)
 	waiting := a.machineWaiting(m, target)
-	_, _, err := a.upgradeWaiting.observe(ctx, machineID, waiting, a.upgradeCurrent(&m), now)
+	_, _, err := a.upgradeWaiting.observe(ctx, machineID, waiting, a.upgradeCurrent(&m), now, admit...)
 	cancel()
+	if errors.Is(err, errUpgradeObserveStale) {
+		return false
+	}
 	if err != nil {
 		a.log.Warn("机器等更新：刷新状态失败", zap.String("machine", machineID), zap.Error(err))
 		return false
 	}
 	a.populateMachineUpdateView(&m, now)
-	if len(source) != 0 {
-		var changed bool
-		a.hub.dispatchCurrentDaemon(machineID, source[0], func() {
-			changed = a.storeMachineUpdateSnapshot(machineID, m)
-		})
-		return changed
+	// The ingress gate is not taken here: callers hold the lifecycle lock, and the
+	// read loop takes the lifecycle lock while holding the gate.
+	if len(admit) != 0 && !admit[0]() {
+		return false
 	}
 	return a.storeMachineUpdateSnapshot(machineID, m)
 }

@@ -25,6 +25,26 @@ func TestReadConversationStoredMatchesPage(t *testing.T) {
 	if !stored || code != "" || len(page.Items) != 4 {
 		t.Fatalf("stored page: stored=%t, code=%q, items=%d", stored, code, len(page.Items))
 	}
+	// The reply names the view the request asked for: a record request over a stream still waiting for End is the record view.
+	recordView := newMCPConvWaiter("userA")
+	a.serveRecordSnapshot(recordView, wire.ConvSnapshotRequest{SessionID: "s-waits", RequestID: "rec", Record: true, Limit: 4})
+	var echoed wire.ConvSnapshot
+	select {
+	case f := <-recordView.ch:
+		if f.Type != wire.TypeConvSnapshot || f.Decode(&echoed) != nil || echoed.Record != nil || !echoed.RecordView {
+			t.Fatalf("record view over a stream without End: %s %+v", f.Type, echoed)
+		}
+	default:
+		t.Fatal("record view got no reply")
+	}
+	// afterSeq=0 reads forward from the start; only a request without the cursor gets the newest page.
+	var fromStart wire.ConvSnapshotRequest
+	if err := json.Unmarshal([]byte(`{"sessionId":"s-waits","afterSeq":0,"limit":4}`), &fromStart); err != nil {
+		t.Fatal(err)
+	}
+	if head, _, _ := a.readConversation(t.Context(), "userA", fromStart); len(head.Items) != 4 || head.Items[0].Seq != 1 || !head.More {
+		t.Fatalf("afterSeq=0 page: more=%t items=%+v", head.More, head.Items)
+	}
 	result, err := a.sessionToolRead(t.Context(), "userA", sessiontools.ReadConversation, json.RawMessage(`{"sessionId":"s-waits","beforeSeq":11,"limit":4}`))
 	if err != nil {
 		t.Fatal(err)

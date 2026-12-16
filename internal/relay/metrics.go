@@ -59,6 +59,7 @@ type metrics struct {
 	turnDoneDuplicates               prometheus.Counter
 	terminalInboxDead                prometheus.Counter
 	terminalInboxBarrierBusyTimeouts prometheus.Counter
+	daemonConnClosed                 *prometheus.CounterVec
 	terminalInboxPending             prometheus.Gauge
 	terminalInboxStale               prometheus.Gauge
 	terminalInboxStored              *prometheus.GaugeVec
@@ -139,8 +140,12 @@ func newMetrics() *metrics {
 		}),
 		terminalInboxBarrierBusyTimeouts: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "kite_relay_terminal_inbox_barrier_busy_timeouts_total",
-			Help: "session.started barrier attempts abandoned after the busy retry budget; daemon must replay.",
+			Help: "session.started synchronous barrier waits that exhausted the budget and were handed off to the background worker.",
 		}),
+		daemonConnClosed: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "kite_relay_daemon_conn_closed_total",
+			Help: "Daemon connections closed while handling a reliable event, by connection-level closeReason.",
+		}, []string{"reason"}),
 		terminalInboxDead: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "kite_relay_terminal_inbox_dead_total",
 			Help: "terminal inbox 因确定性协议/数据冲突转入 dead、不再阻塞后续事件的累计次数。",
@@ -177,7 +182,7 @@ func newMetrics() *metrics {
 	m.reg.MustRegister(m.fleetFrames, m.fleetFrameBytes)
 	reg.MustRegister(m.reconcileAfterHelloSkipped, m.reconcileDeferred, m.reconcileRunConflict, m.reconcileRevived, m.reconcileOrphanKilled, m.restartReceiptRejected, m.restartExitUnconfirmed, m.restartAuditRecoveryFailures, m.eventPersistFailures, m.crossTenantDenied, m.daemonReconnects, m.daemonHeartbeatFailures,
 		m.terminalInboxEvents, m.terminalInboxApplyFails, m.turnDoneDuplicates, m.terminalInboxDead, m.terminalInboxPending,
-		m.terminalInboxStale, m.terminalInboxStored, m.terminalInboxBarrierBusyTimeouts, m.debugCompatCalls)
+		m.terminalInboxStale, m.terminalInboxStored, m.terminalInboxBarrierBusyTimeouts, m.daemonConnClosed, m.debugCompatCalls)
 	return m
 }
 

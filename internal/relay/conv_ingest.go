@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math/rand/v2"
 	"strings"
@@ -63,16 +64,34 @@ func (a *App) admitConvIngest(work convIngestWork) {
 		work.replyCode("retry")
 		return
 	}
-	defer q.mu.Unlock()
-	if _, pending := q.pending[work.session]; pending {
+	queued := false
+	if _, pending := q.pending[work.session]; !pending {
+		select {
+		case q.queue <- work:
+			q.pending[work.session] = struct{}{}
+			queued = true
+		default:
+		}
+	}
+	q.mu.Unlock()
+	// The reply takes the connection's send lock; never under the admission lock.
+	if !queued {
 		work.replyCode("retry")
+	}
+}
+
+// detachLegacyConvStreams moves streams opened by earlier connections to the
+// legacy path when a connection without stream storage is admitted. The stamp
+// bound leaves a later connection's streams alone, so the database write runs
+// outside the machine gate.
+func (a *App) detachLegacyConvStreams(machine string, conn *wsConn) {
+	if !a.hub.isCurrentDaemon(machine, conn) {
 		return
 	}
-	select {
-	case q.queue <- work:
-		q.pending[work.session] = struct{}{}
-	default:
-		work.replyCode("retry")
+	ctx, cancel := context.WithTimeout(a.backgroundParent(), 10*time.Second)
+	defer cancel()
+	if err := a.convStore.detach(ctx, machine, conn.convGen); err != nil {
+		a.log.Warn("对话流切换到旧路径失败", zap.String("machine", machine), zap.Error(err))
 	}
 }
 
@@ -96,7 +115,7 @@ func (a *App) processConvIngest(parent context.Context, work convIngestWork) {
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	if work.open != nil {
-		out, err := a.handleConvStreamOpen(ctx, work.machine, work.conn.convStoreOwner, *work.open)
+		out, err := a.handleConvStreamOpen(ctx, work.machine, work.conn.convStoreOwner, work.conn.convGen, *work.open)
 		switch {
 		case errors.Is(err, errConvSessionUnknown):
 			work.replyCode(convSessionUnknown)
@@ -131,8 +150,8 @@ func (a *App) processConvIngest(parent context.Context, work convIngestWork) {
 	}
 }
 
-func (a *App) handleConvStreamOpen(ctx context.Context, machine, owner string, req wire.ConvStreamOpen) (wire.ConvStreamState, error) {
-	initial := convStoredStream{Machine: machine, Owner: owner}
+func (a *App) handleConvStreamOpen(ctx context.Context, machine, owner string, connGen int64, req wire.ConvStreamOpen) (wire.ConvStreamState, error) {
+	initial := convStoredStream{Machine: machine, Owner: owner, ConnGen: connGen}
 	session, found := a.sessions.Get(req.SessionID)
 	if !found {
 		var err error
@@ -157,6 +176,32 @@ func (a *App) handleConvStreamOpen(ctx context.Context, machine, owner string, r
 		}
 	}
 	return a.convStore.open(ctx, initial, req)
+}
+
+// convOpenInvalid 回给载荷解码不了的 open；ingest 的同类情况回 batch_invalid。
+const convOpenInvalid = "open_invalid"
+
+// refuseUndecodableConvFrame 应答载荷解码失败的 open / ingest：尽量取出 sessionId 与 batch，
+// 回明确的拒绝码，不静默吞掉（对端收不到任何回应会一直重发同一个坏请求）。
+func refuseUndecodableConvFrame(conn *wsConn, f wire.Frame) {
+	var envelope struct {
+		SessionID json.RawMessage `json:"sessionId"`
+		Batch     json.RawMessage `json:"batch"`
+	}
+	var session string
+	var batch int64
+	if f.Decode(&envelope) == nil {
+		_ = json.Unmarshal(envelope.SessionID, &session)
+		_ = json.Unmarshal(envelope.Batch, &batch)
+	}
+	work := convIngestWork{session: session, conn: conn}
+	if f.Type == wire.TypeConvStreamOpen {
+		work.open = &wire.ConvStreamOpen{SessionID: session}
+		work.replyCode(convOpenInvalid)
+		return
+	}
+	work.ingest = &wire.ConvIngest{SessionID: session, Batch: batch}
+	work.replyCode(convBatchInvalid)
 }
 
 func (w convIngestWork) send(typ wire.Type, body any) {

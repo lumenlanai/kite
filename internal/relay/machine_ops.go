@@ -487,17 +487,10 @@ func (a *App) getMachineUpdateStatus(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
-func (a *App) machineUpdateStatus(ctx context.Context, owner, machineID, runID string) (any, error) {
-	m, err := a.ownedMachine(owner, machineID)
-	if err != nil {
-		return nil, err
-	}
-	if !machineInCredentialScope(ctx, machineID) {
-		return nil, errors.New("machine_scope_denied")
-	}
-	a.populateMachineUpdateView(&m, time.Now())
-	out := map[string]any{"state": m.UpdateState, "stateSince": m.UpdateStateSince, "waitingSince": m.UpdateWaitingSince, "scheduledUntil": m.UpdateScheduledUntil, "unavailableReason": m.UpdateUnavailable, "resumePlan": a.upgradeResumePlanView(machineID)}
-	out["held"], out["actions"] = m.UpdateHeld, machineUpdateActions(m)
+// putMachineUpdateFacts writes the update facts of one machine view. The status
+// tool and kite_list_machines both use it, so web, MCP status and machine list
+// report the same fields from the same snapshot.
+func putMachineUpdateFacts(out map[string]any, m Machine) {
 	if len(m.UpdateWaitingFor) != 0 {
 		out["updateWaitingFor"] = m.UpdateWaitingFor
 	}
@@ -510,6 +503,20 @@ func (a *App) machineUpdateStatus(ctx context.Context, owner, machineID, runID s
 	if m.UpdateFailures != 0 {
 		out["updateFailures"] = m.UpdateFailures
 	}
+}
+
+func (a *App) machineUpdateStatus(ctx context.Context, owner, machineID, runID string) (any, error) {
+	m, err := a.ownedMachine(owner, machineID)
+	if err != nil {
+		return nil, err
+	}
+	if !machineInCredentialScope(ctx, machineID) {
+		return nil, errors.New("machine_scope_denied")
+	}
+	a.populateMachineUpdateView(&m, time.Now())
+	out := map[string]any{"state": m.UpdateState, "stateSince": m.UpdateStateSince, "waitingSince": m.UpdateWaitingSince, "scheduledUntil": m.UpdateScheduledUntil, "unavailableReason": m.UpdateUnavailable, "resumePlan": a.upgradeResumePlanView(machineID)}
+	out["held"], out["actions"] = m.UpdateHeld, machineUpdateActions(m)
+	putMachineUpdateFacts(out, m)
 	if m.UpdateWindowUntil != nil {
 		out["windowUntil"] = m.UpdateWindowUntil
 	}

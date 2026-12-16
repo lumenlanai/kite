@@ -150,6 +150,24 @@ func TestConvFramesForOneSessionDoNotBlockOtherSessions(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("slow session frame never reached the wait table")
 	}
+	// While the lane is busy, every part of a multi-part waits snapshot stays queued: a later part must not replace an earlier one.
+	for part := 1; part <= 2; part++ {
+		app.dispatchCurrentDaemonMessage(machine, dc, websocket.TextMessage, encode(mustFrame(t, wire.TypeSessionWaits, wire.SessionWaits{
+			SessionID: slowSID, Epoch: "w-a", Rev: 1, SnapshotID: "snap-a", Part: part, Parts: 2, Items: []wire.ConvItem{}})))
+	}
+	app.convIngress.mu.Lock()
+	queuedParts := 0
+	if lane := app.convIngress.lanes[slowSID]; lane != nil {
+		for i := 0; i < lane.count; i++ {
+			if lane.frames[(lane.head+i)%convIngressCapacity].Type == wire.TypeSessionWaits {
+				queuedParts++
+			}
+		}
+	}
+	app.convIngress.mu.Unlock()
+	if queuedParts != 2 {
+		t.Fatalf("busy lane kept %d of 2 snapshot parts", queuedParts)
+	}
 
 	waiter := newMCPConvWaiter(actor)
 	request := wire.ConvSnapshotRequest{SessionID: fastSID, RequestID: "fast", Limit: 60}

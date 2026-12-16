@@ -104,6 +104,25 @@ type ConvSnapshotRequest struct {
 	RestoreID     string     `json:"restoreId,omitempty"`
 	RestorePart   int        `json:"restorePart,omitempty"`
 	RestoreParts  int        `json:"restoreParts,omitempty"`
+	// AfterSeqSet 记下请求里是否写了 afterSeq：afterSeq=0 是「从头往后取」，与不带游标（取最新一页）不同。
+	// 只由解码填写，不上线。
+	AfterSeqSet bool `json:"-"`
+}
+
+// UnmarshalJSON 在常规解码之外记下 afterSeq 是否出现，好把 afterSeq=0 与没有游标分开。
+func (r *ConvSnapshotRequest) UnmarshalJSON(data []byte) error {
+	type plain ConvSnapshotRequest
+	var cursor struct {
+		AfterSeq *int64 `json:"afterSeq"`
+	}
+	if err := json.Unmarshal(data, (*plain)(r)); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, &cursor); err != nil {
+		return err
+	}
+	r.AfterSeqSet = cursor.AfterSeq != nil
+	return nil
 }
 
 // 公开的拒绝词表与网页共用。reason 保持字符串，旧客户端按未知码兜底。
@@ -691,11 +710,13 @@ type ConvSnapshot struct {
 	// Retracted 只在 Delta 时有意义。
 	Retracted []string `json:"retracted,omitempty"`
 	// Record 只在记录视图（ConvSnapshotRequest.Record）时有值：这段记录的元信息。直播快照不带。
-	Record        *ConvRecordMeta `json:"record,omitempty"`
-	Stored        bool            `json:"stored,omitempty"`
-	StoredThrough int64           `json:"storedThrough,omitempty"`
-	Tail          bool            `json:"tail,omitempty"`
-	Through       int64           `json:"through,omitempty"`
+	Record *ConvRecordMeta `json:"record,omitempty"`
+	// RecordView 原样带回请求的 record 标记：网页按它把回包投给记录视图或直播视图，不按 Record 是否存在去猜。
+	RecordView    bool  `json:"recordView,omitempty"`
+	Stored        bool  `json:"stored,omitempty"`
+	StoredThrough int64 `json:"storedThrough,omitempty"`
+	Tail          bool  `json:"tail,omitempty"`
+	Through       int64 `json:"through,omitempty"`
 }
 
 // CapConvTurnReplayV1：daemon 每次连上 relay 都会把每个对话最近一次的一轮边界（conv.turn）与提问卡此刻的状态

@@ -11,7 +11,18 @@ import (
 	"github.com/lumenlanai/kite/relay/schedule"
 )
 
-const convPruneBatch = 2000
+const (
+	convPruneBatch = 2000
+	// One conv.prune run deletes at most this many batches and reaps at most
+	// convReapPerRun reservations, and stops early when convPruneWork is spent.
+	convPruneBatchesPerRun = 10
+	convPruneWork          = 20 * time.Second
+	convReapRound          = 16
+	convReapPerRun         = 128
+	// A reservation whose object delete failed is retried after this delay, so
+	// one stuck object cannot hold back the reservations behind it.
+	convReapRetry = 10 * time.Minute
+)
 
 func init() {
 	registerScheduleGroup("conv", func(a *App, s *schedule.Scheduler) {
@@ -19,16 +30,17 @@ func init() {
 			return
 		}
 		for _, task := range []struct {
-			name  string
-			every time.Duration
-			run   schedule.RunFunc
+			name   string
+			every  time.Duration
+			run    schedule.RunFunc
+			budget schedule.Budget
 		}{
-			{"conv.archive", time.Minute, a.convArchive},
-			{"conv.prune", 10 * time.Minute, a.convPrune},
+			{"conv.archive", time.Minute, a.convArchive, schedule.Budget{Reads: 64, Writes: 64, Tx: 64, RowsWritten: convPruneBatch + 64}},
+			{"conv.prune", 10 * time.Minute, a.convPrune, schedule.Budget{Reads: 64 + 4*convReapPerRun, Writes: 64 + 4*convReapPerRun,
+				Tx: 64 + convPruneBatchesPerRun, RowsWritten: convPruneBatchesPerRun*convPruneBatch + 4*convReapPerRun}},
 		} {
 			if _, err := s.Register(schedule.Spec{Name: task.name, Every: task.every, FixedInterval: true,
-				Scope: schedule.Global, Timeout: 30 * time.Second,
-				Budget: schedule.Budget{Reads: 64, Writes: 64, Tx: 64, RowsWritten: convPruneBatch + 64}}, task.run); err != nil {
+				Scope: schedule.Global, Timeout: 30 * time.Second, Budget: task.budget}, task.run); err != nil {
 				panic(err)
 			}
 		}
@@ -89,7 +101,8 @@ func (a *App) convPrune(ctx context.Context) (schedule.Outcome, error) {
 	if db == nil || a.archiveStore == nil || a.archiveStore.Backend() == "noop" || !a.cfg.SessionArchiveEnable {
 		return schedule.Idle, nil
 	}
-	recovered, err := a.reapConvWrites(ctx)
+	until := time.Now().Add(convPruneWork)
+	recovered, err := a.reapConvWrites(ctx, until)
 	if err != nil {
 		return schedule.Failed, err
 	}
@@ -97,6 +110,7 @@ func (a *App) convPrune(ctx context.Context) (schedule.Outcome, error) {
 	if recovered {
 		outcome = schedule.Worked
 	}
+	batches := 0
 	for after := ""; ; {
 		rows, err := db.QueryContext(ctx, `SELECT session_id FROM conv_streams
 			WHERE state='archived' AND ended_at < DATE_SUB(NOW(6),INTERVAL 7 DAY)
@@ -121,9 +135,20 @@ func (a *App) convPrune(ctx context.Context) (schedule.Outcome, error) {
 			return schedule.Failed, err
 		}
 		for _, id := range page {
-			result, err := a.pruneConvStream(ctx, db, id)
-			if err != nil || result == schedule.Worked {
-				return result, err
+			// Keep deleting this stream's archived items until it is done or the run is spent.
+			for {
+				if batches >= convPruneBatchesPerRun || !time.Now().Before(until) {
+					return outcome, nil
+				}
+				result, err := a.pruneConvStream(ctx, db, id)
+				if err != nil {
+					return result, err
+				}
+				if result != schedule.Worked {
+					break
+				}
+				batches++
+				outcome = schedule.Worked
 			}
 			after = id
 		}
@@ -208,44 +233,85 @@ func (a *App) pruneConvStream(ctx context.Context, db *sql.DB, id string) (sched
 	return schedule.Worked, nil
 }
 
-func (a *App) reapConvWrites(ctx context.Context) (bool, error) {
-	db := a.sqlDB()
-	rows, err := db.QueryContext(ctx, `SELECT session_id, part_no, writer_id, object_key, index_key
-		FROM conv_archive_parts WHERE state='writing' AND reserved_at < DATE_SUB(NOW(6),INTERVAL 1 HOUR)
-		ORDER BY reserved_at,session_id,part_no LIMIT 8`)
+// convReapDue selects expired reservations; convReapClaimed takes one of them.
+// The claim moves the row to 'reaping' and to the back of the queue in one
+// conditional UPDATE, so a publish that commits first keeps its object, a
+// publish that comes later fails its own condition, and a failed object delete
+// only delays this row by convReapRetry.
+const convReapDue = `state IN ('writing','reaping') AND reserved_at < DATE_SUB(NOW(6),INTERVAL 1 HOUR)`
+
+func convReapClaimed(ctx context.Context, db *sql.DB, table, where string, args ...any) (bool, error) {
+	args = append([]any{int((time.Hour - convReapRetry) / time.Second)}, args...)
+	res, err := db.ExecContext(ctx, `UPDATE `+table+` SET state='reaping', reserved_at=DATE_SUB(NOW(6),INTERVAL ? SECOND)
+		WHERE `+where+` AND `+convReapDue, args...)
 	if err != nil {
 		return false, err
 	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+func (a *App) reapConvWrites(ctx context.Context, until time.Time) (bool, error) {
+	db := a.sqlDB()
 	type reservation struct {
 		session, writer string
 		part            convArchivePart
 	}
-	var parts []reservation
-	for rows.Next() {
-		var r reservation
-		if err = rows.Scan(&r.session, &r.part.Part, &r.writer, &r.part.ObjectKey, &r.part.IndexKey); err != nil {
+	worked := false
+	for seen := 0; seen < convReapPerRun && time.Now().Before(until); {
+		rows, err := db.QueryContext(ctx, `SELECT session_id, part_no, writer_id, object_key, index_key
+			FROM conv_archive_parts WHERE `+convReapDue+`
+			ORDER BY reserved_at,session_id,part_no LIMIT ?`, convReapRound)
+		if err != nil {
+			return worked, err
+		}
+		var parts []reservation
+		for rows.Next() {
+			var r reservation
+			if err = rows.Scan(&r.session, &r.part.Part, &r.writer, &r.part.ObjectKey, &r.part.IndexKey); err != nil {
+				break
+			}
+			parts = append(parts, r)
+		}
+		if err == nil {
+			err = rows.Err()
+		}
+		rows.Close()
+		if err != nil {
+			return worked, err
+		}
+		if len(parts) == 0 {
 			break
 		}
-		parts = append(parts, r)
-	}
-	if err == nil {
-		err = rows.Err()
-	}
-	rows.Close()
-	if err != nil {
-		return false, err
-	}
-	for _, r := range parts {
-		for _, key := range []string{r.part.ObjectKey, r.part.IndexKey} {
-			if err := a.archiveStore.Delete(ctx, key); err != nil {
-				return false, err
+		for _, r := range parts {
+			seen++
+			claimed, err := convReapClaimed(ctx, db, "conv_archive_parts", `session_id=? AND part_no=? AND writer_id=?`, r.session, r.part.Part, r.writer)
+			if err != nil {
+				return worked, err
 			}
-		}
-		if _, err := db.ExecContext(ctx, `DELETE FROM conv_archive_parts WHERE session_id=? AND part_no=? AND writer_id=?
-			AND state='writing' AND reserved_at < DATE_SUB(NOW(6),INTERVAL 1 HOUR)`, r.session, r.part.Part, r.writer); err != nil {
-			return false, err
+			if !claimed {
+				continue
+			}
+			if err := a.deleteConvObjects(ctx, r.part.ObjectKey, r.part.IndexKey); err != nil {
+				a.log.Warn("回收对话归档段失败，稍后重试", zap.String("session", r.session), zap.Int("part", r.part.Part), zap.Error(err))
+				continue
+			}
+			if _, err := db.ExecContext(ctx, `DELETE FROM conv_archive_parts WHERE session_id=? AND part_no=? AND writer_id=? AND state='reaping'`,
+				r.session, r.part.Part, r.writer); err != nil {
+				return worked, err
+			}
+			worked = true
 		}
 	}
-	blobs, err := a.reapConvBlobWrites(ctx)
-	return len(parts) > 0 || blobs, err
+	blobs, err := a.reapConvBlobWrites(ctx, until)
+	return worked || blobs, err
+}
+
+func (a *App) deleteConvObjects(ctx context.Context, keys ...string) error {
+	for _, key := range keys {
+		if err := a.archiveStore.Delete(ctx, key); err != nil {
+			return err
+		}
+	}
+	return nil
 }

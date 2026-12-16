@@ -473,8 +473,20 @@ func (a *App) replyConversationSnapshot(session, requestID string, f wire.Frame)
 			break
 		}
 	}
-	if flight == nil || time.Now().After(flight.until) {
+	if flight == nil {
 		r.mu.Unlock()
+		return
+	}
+	if time.Now().After(flight.until) {
+		// Past the deadline the waiters still get an answer: an explicit busy code, not silence.
+		waiters := make(map[convWaiter]string, len(flight.waiters))
+		for conn, clientID := range flight.waiters {
+			waiters[conn] = clientID
+		}
+		r.mu.Unlock()
+		for conn, clientID := range waiters {
+			a.denyConversationSnapshot("", conn, wire.ConvSnapshotRequest{SessionID: session, RequestID: clientID}, wire.ConvSnapshotDeniedBusy)
+		}
 		return
 	}
 	r.mu.Unlock()

@@ -116,6 +116,41 @@ func TestMysqlTerminalInboxRoundTripAndConcurrentDedupe(t *testing.T) {
 	if pending, err := repo.PendingCount(ctx); err != nil || pending != 0 {
 		t.Fatalf("pending=%d err=%v", pending, err)
 	}
+	// F-AGY3 R2：MySQL 与内存实现同一语义。seq1 未结掉时 started 等前驱；barrier 行过了
+	// available_at 才归后台 worker。
+	runtime := reliableFrame(t, wire.TypeSessionRuntimeOptions, wire.SessionRuntimeOptions{SessionID: "s2",
+		Options: wire.RuntimeOptions{Source: wire.RuntimeSourceSendNow, At: now}}, "s2-runtime", 1)
+	started := reliableFrame(t, wire.TypeSessionStarted, wire.SessionStarted{SessionID: "s2", MachineID: "M1"}, "s2-started", 2)
+	for _, f := range []wire.Frame{runtime, started} {
+		e, err := newTerminalInboxEvent("M1", f, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := repo.Put(ctx, e); err != nil || got != terminalInboxAccepted {
+			t.Fatalf("put %s got=%v err=%v", f.DeliveryID, got, err)
+		}
+	}
+	if claim, err := repo.ClaimDelivery(ctx, "M1", "s2-started", "barrier", now, time.Second); err != nil || claim.Claimed ||
+		claim.Wait != terminalInboxWaitPredecessor || claim.BlockerSeq != 1 || claim.BlockerType != wire.TypeSessionRuntimeOptions {
+		t.Fatalf("started behind pending seq1: claim=%+v err=%v", claim, err)
+	}
+	head, err := repo.ClaimReady(ctx, "worker-c", now, time.Second)
+	if err != nil || head == nil || head.DeliveryID != "s2-runtime" {
+		t.Fatalf("seq1 claim got=%+v err=%v", head, err)
+	}
+	if err := repo.MarkApplied(ctx, "M1", "s2-runtime", "worker-c", now); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := repo.ClaimReady(ctx, "worker-c", now.Add(time.Second), time.Second); err != nil || got != nil {
+		t.Fatalf("barrier claimed before available_at: got=%+v err=%v", got, err)
+	}
+	barrier, err := repo.ClaimReady(ctx, "worker-c", now.Add(terminalInboxBarrierBusyBudget+time.Second), time.Second)
+	if err != nil || barrier == nil || barrier.DeliveryID != "s2-started" {
+		t.Fatalf("barrier not claimed after available_at: got=%+v err=%v", barrier, err)
+	}
+	if err := repo.MarkApplied(ctx, "M1", "s2-started", "worker-c", now); err != nil {
+		t.Fatal(err)
+	}
 	app := NewAppWithDeps(&Config{}, zap.NewNop(), AppDeps{TerminalInbox: repo})
 	app.terminalInboxReady = true
 	conn := openDaemonWS(t, app, "M1")
@@ -168,11 +203,15 @@ func TestReliableACKRequiresNegotiatedDurableInbox(t *testing.T) {
 		t.Fatal("both durable relay and daemon cap should negotiate ACK")
 	}
 
-	memApp := NewApp(&Config{}, zap.NewNop())
+	memCore, memLogs := observer.New(zap.WarnLevel)
+	memApp := NewApp(&Config{}, zap.New(memCore))
 	memConn := fakeDaemonConn()
 	memConn.eventAckCap = true // 即便测试误置 conn，App durable 门仍应 fail closed。
 	if memApp.acceptReliableTerminalFrame("M1", memConn, frame) {
 		t.Fatal("memory inbox must never ACK")
+	}
+	if memLogs.FilterField(zap.String("closeReason", daemonCloseAckNotNegotiated)).Len() != 1 { // C-F1.4 ②
+		t.Fatalf("closing without negotiated ACK must log closeReason: %+v", memLogs.All())
 	}
 	if _, ok := nextRouted(memConn); ok {
 		t.Fatal("memory inbox must not enqueue daemon.event.ack")
@@ -290,7 +329,7 @@ func TestReliableIngressQueueFullKeepsConnection(t *testing.T) {
 	app.terminalInboxIngress = make(chan struct{}, 1)
 	app.terminalInboxIngress <- struct{}{}
 	oldPongWait, oldPingPeriod := pongWait, pingPeriod
-	pongWait, pingPeriod = 4*time.Second, 100*time.Millisecond
+	pongWait, pingPeriod = 4*time.Second, daemonReadTimeout/3 // production ratio: ping every third of the daemon read deadline
 	t.Cleanup(func() {
 		app.DisconnectMachineStreams(machine)
 		waitFor(t, func() bool { return !app.hub.DaemonOnline(machine) }, "relay did not clean up the daemon socket")
@@ -375,6 +414,148 @@ func TestReliableIngressQueueFullKeepsConnection(t *testing.T) {
 	}, "reconnect did not replay and acknowledge every original delivery")
 	if replacement, ok := app.hub.DaemonConn(machine); !ok || replacement == first {
 		t.Fatal("replay did not use a new relay connection")
+	}
+}
+
+// C-F1.1–C-F1.3（F-AGY3 §7）：按 daemon v0.48.3 ACP 起会话的真实帧顺序（seq1 runtime_options
+// source=send_now_capability，seq2 session.started），会话先经 prepareSession 登记。
+func TestSessionStartedBarrierWaitsForEarlierEvents(t *testing.T) {
+	const sid = "s_11111111-1111-4111-8111-1111111111f3"
+	setup := func(t *testing.T) (*App, *wsConn, *observer.ObservedLogs, wire.Frame) {
+		t.Helper()
+		core, logs := observer.New(zap.WarnLevel)
+		app := NewAppWithDeps(&Config{}, zap.New(core), AppDeps{TerminalInbox: newDurableMemTerminalInbox()})
+		app.updateRunRepo = newMemoryMachineUpdateRunRepo()
+		conn := seedOwnedMachine(app, "alice", "M1", "")
+		conn.eventAckCap = true
+		app.terminalInboxReady = true
+		prepared, _, err := app.sessions.prepareSession(wire.SessionStart{RequestedSessionID: sid, MachineID: "M1",
+			Agent: "claude", Workspace: "~/work", StartedBy: "alice"}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runtime := reliableFrame(t, wire.TypeSessionRuntimeOptions, wire.SessionRuntimeOptions{SessionID: sid,
+			Options: wire.RuntimeOptions{Source: wire.RuntimeSourceSendNow, At: time.Now()}}, "d-runtime", 1)
+		if !app.acceptReliableTerminalFrame("M1", conn, runtime) {
+			t.Fatal("seq1 runtime_options was not admitted")
+		}
+		if ack, ok := routedEventAck(conn, "d-runtime"); !ok || !ack.IsAccepted() {
+			t.Fatalf("seq1 ACK = %+v ok=%v", ack, ok)
+		}
+		started := reliableFrame(t, wire.TypeSessionStarted, wire.SessionStarted{SessionID: sid, MachineID: "M1",
+			Agent: "claude", Vendor: "claude-code", Workspace: "~/work", StartedBy: "alice", RunID: prepared.RunID}, "d-started", 2)
+		return app, conn, logs, started
+	}
+	acceptAsync := func(app *App, conn *wsConn, started wire.Frame) <-chan bool {
+		done := make(chan bool, 1)
+		go func() { done <- app.acceptReliableTerminalFrame("M1", conn, started) }()
+		return done
+	}
+	expectStartedACK := func(t *testing.T, conn *wsConn, done <-chan bool) {
+		t.Helper()
+		select {
+		case ok := <-done:
+			if !ok {
+				t.Fatal("session.started closed the daemon connection")
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("session.started barrier never returned")
+		}
+		if ack, ok := routedEventAck(conn, "d-started"); !ok || !ack.IsAccepted() {
+			t.Fatalf("session.started ACK on the same connection = %+v ok=%v", ack, ok)
+		}
+		select {
+		case <-conn.closed:
+			t.Fatal("daemon connection closed")
+		default:
+		}
+	}
+	t.Run("pending_predecessor", func(t *testing.T) {
+		app, conn, logs, started := setup(t)
+		done := acceptAsync(app, conn, started)
+		time.Sleep(300 * time.Millisecond)
+		if n := app.drainTerminalEventInbox(t.Context(), 1); n != 1 {
+			t.Fatalf("drained %d, want seq1", n)
+		}
+		expectStartedACK(t, conn, done)
+		waits := logs.FilterField(zap.String("waitReason", terminalInboxWaitPredecessor)).
+			FilterField(zap.Int64("blockerSeq", 1)).FilterField(zap.String("blockerType", string(wire.TypeSessionRuntimeOptions)))
+		if waits.Len() == 0 { // C-F1.4 ①
+			t.Fatalf("predecessor wait was not logged: %+v", logs.All())
+		}
+	})
+	t.Run("leased_predecessor", func(t *testing.T) {
+		app, conn, _, started := setup(t)
+		held, err := app.terminalInbox.ClaimReady(t.Context(), "holder", time.Now(), time.Minute)
+		if err != nil || held == nil || held.DeliveryID != "d-runtime" {
+			t.Fatalf("lease seq1 got=%+v err=%v", held, err)
+		}
+		done := acceptAsync(app, conn, started)
+		time.Sleep(300 * time.Millisecond)
+		if err := app.terminalInbox.MarkApplied(t.Context(), "M1", "d-runtime", "holder", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		expectStartedACK(t, conn, done)
+	})
+	t.Run("handoff_to_worker", func(t *testing.T) {
+		budget := terminalInboxBarrierBusyBudget
+		terminalInboxBarrierBusyBudget = 200 * time.Millisecond
+		t.Cleanup(func() { terminalInboxBarrierBusyBudget = budget })
+		app, conn, _, started := setup(t)
+		if !app.acceptReliableTerminalFrame("M1", conn, started) {
+			t.Fatal("exhausted barrier budget closed the daemon connection")
+		}
+		if ack, ok := routedEventAck(conn, "d-started"); ok {
+			t.Fatalf("started confirmed while seq1 was pending: %+v", ack)
+		}
+		if err := app.terminalInbox.ReleaseBarrier(t.Context(), "M1", "d-started", "not-owner", "x", time.Now()); err != errTerminalInboxLeaseLost {
+			t.Fatalf("ReleaseBarrier by a non-holder = %v", err)
+		}
+		var ack wire.DaemonEventAck
+		waitFor(t, func() bool {
+			app.drainTerminalEventInbox(t.Context(), 1)
+			var ok bool
+			ack, ok = routedEventAck(conn, "d-started")
+			return ok
+		}, "worker did not settle the handed-off barrier")
+		if !ack.IsAccepted() {
+			t.Fatalf("worker ACK = %+v", ack)
+		}
+		if row, err := app.terminalInbox.LookupDelivery(t.Context(), "M1", "d-started"); err != nil || row == nil || row.Status != terminalInboxApplied {
+			t.Fatalf("started row = %+v err=%v", row, err)
+		}
+	})
+	t.Run("dead_replay_nacks", func(t *testing.T) {
+		app, conn, _, started := setup(t)
+		// 旧版 relay 落 dead 时不带确认前缀。
+		dead, err := newTerminalInboxEvent("M1", started, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		dead.Status, dead.LastError = terminalInboxDead, "session.started would overwrite another machine"
+		if got, err := app.terminalInbox.Put(t.Context(), dead); err != nil || got != terminalInboxAccepted {
+			t.Fatalf("seed dead row got=%v err=%v", got, err)
+		}
+		if !app.acceptReliableTerminalFrame("M1", conn, started) {
+			t.Fatal("replayed dead started closed the daemon connection")
+		}
+		if ack, ok := routedEventAck(conn, "d-started"); !ok || ack.IsAccepted() || ack.Reason == "" {
+			t.Fatalf("dead started replay ACK = %+v ok=%v", ack, ok)
+		}
+	})
+}
+
+// routedEventAck 从假连接已入队的下行帧里找指定投递的确认，其余帧丢弃。
+func routedEventAck(conn *wsConn, delivery string) (wire.DaemonEventAck, bool) {
+	for {
+		frame, ok := nextRouted(conn)
+		if !ok {
+			return wire.DaemonEventAck{}, false
+		}
+		var ack wire.DaemonEventAck
+		if frame.Type == wire.TypeDaemonEventAck && frame.Decode(&ack) == nil && ack.DeliveryID == delivery {
+			return ack, true
+		}
 	}
 }
 

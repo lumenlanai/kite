@@ -98,7 +98,7 @@ func (a *App) acceptInboxUsage(machine string, conn *wsConn, frame wire.Frame) b
 		a.log.Warn("relay: 拒绝非法 reliable usage frame",
 			zap.String("machine", machine), zap.String("delivery", frame.DeliveryID), zap.Error(err))
 		if frame.DeliveryID == "" {
-			return false
+			return a.closeDaemonForReliableFrame(machine, frame, daemonCloseInvalidFrameNoDelivery, err)
 		}
 		return a.enqueueTerminalEventAck(machine, conn, frame.DeliveryID, false, "delivery_conflict")
 	}
@@ -114,7 +114,7 @@ func (a *App) acceptInboxUsage(machine string, conn *wsConn, frame wire.Frame) b
 	}
 	result, err := a.terminalInbox.Put(context.Background(), e)
 	if err != nil {
-		return false
+		return a.closeDaemonForReliableFrame(machine, frame, daemonCloseInboxPutFailed, err)
 	}
 	if result == terminalInboxConflict {
 		a.metrics.terminalInboxEvents.WithLabelValues("conflict").Inc()
@@ -131,7 +131,7 @@ func (a *App) acceptInboxUsage(machine string, conn *wsConn, frame wire.Frame) b
 	if result == terminalInboxDuplicate {
 		old, lookupErr := terminalInboxLookupEvent(context.Background(), a.terminalInbox, e)
 		if lookupErr != nil {
-			return false
+			return a.closeDaemonForReliableFrame(machine, frame, daemonCloseInboxLookupFailed, lookupErr)
 		}
 		if old != nil {
 			accepted = true

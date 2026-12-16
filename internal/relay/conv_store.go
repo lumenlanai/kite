@@ -10,6 +10,7 @@ import (
 	"io"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lumenlanai/kite/internal/convproj"
@@ -61,6 +62,23 @@ type convStoredStream struct {
 	Meta                                     convStoreMeta
 	NavTotal, ArchivedThrough, PrunedThrough int64
 	EndedAt                                  sql.NullTime
+	// ConnGen is the opening connection's stamp; only written by open.
+	ConnGen int64
+}
+
+var convConnClock atomic.Int64
+
+// nextConvConnGen stamps a daemon admission. The stamps increase within the
+// process and follow the wall clock across relay restarts, so a stream opened
+// by a later connection always carries a larger stamp than an earlier one.
+func nextConvConnGen() int64 {
+	for {
+		last := convConnClock.Load()
+		next := max(time.Now().UnixNano(), last+1)
+		if convConnClock.CompareAndSwap(last, next) {
+			return next
+		}
+	}
 }
 
 func (s convStoredStream) readable() bool {
@@ -92,7 +110,8 @@ type convStore interface {
 	stream(ctx context.Context, id string) (convStoredStream, error)
 	open(ctx context.Context, initial convStoredStream, req wire.ConvStreamOpen) (wire.ConvStreamState, error)
 	apply(ctx context.Context, machine string, req wire.ConvIngest) (convIngestResult, error)
-	detach(ctx context.Context, machine string) error
+	// detach moves the machine's streams opened before connection stamp below to the legacy path.
+	detach(ctx context.Context, machine string, below int64) error
 	items(ctx context.Context, id string, after, before int64, limit int, newestFirst bool, kind string) ([]convStoredItem, error)
 	hides(ctx context.Context, id string, from, to int64) ([]wire.ConvSeqRange, error)
 }
@@ -133,7 +152,29 @@ func openConvState(stream *convStoredStream, req wire.ConvStreamOpen) wire.ConvS
 		Through: stream.Through, MaxSeq: stream.MaxSeq, Cursor: stream.Cursor}
 }
 
-func applyConvIngest(s *convStoredStream, tx convStoreTx, req wire.ConvIngest) (convIngestResult, error) {
+type convPreparedItem struct {
+	item convStoredItem
+	code string
+}
+
+// prepareConvIngest masks, encodes and compresses a batch before the stream
+// row is locked; the transaction only writes the prepared rows.
+func prepareConvIngest(req wire.ConvIngest) ([]convPreparedItem, error) {
+	if !validConvIngest(req) {
+		return nil, nil
+	}
+	prepared := make([]convPreparedItem, len(req.Items))
+	for i, input := range req.Items {
+		it, code, err := prepareConvItem(input, req.Gen)
+		if err != nil {
+			return nil, err
+		}
+		prepared[i] = convPreparedItem{item: it, code: code}
+	}
+	return prepared, nil
+}
+
+func applyConvIngest(s *convStoredStream, tx convStoreTx, req wire.ConvIngest, prepared []convPreparedItem) (convIngestResult, error) {
 	out := convIngestResult{ack: wire.ConvIngestAck{SessionID: req.SessionID, Batch: req.Batch, Result: "ok", Through: s.Through}}
 	switch {
 	case s.State == convDeleted:
@@ -155,12 +196,10 @@ func applyConvIngest(s *convStoredStream, tx convStoreTx, req wire.ConvIngest) (
 		return out, nil
 	}
 
-	for _, input := range req.Items {
-		it, code, err := prepareConvItem(input, req.Gen)
-		if err != nil {
-			return convIngestResult{}, err
-		}
+	for i, input := range req.Items {
+		it, code := prepared[i].item, prepared[i].code
 		var existing convItemKey
+		var err error
 		if code == "" {
 			existing, err = tx.itemKey(it.Item.Seq)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {

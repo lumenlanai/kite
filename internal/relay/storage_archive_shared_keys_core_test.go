@@ -28,6 +28,20 @@ func TestCoreArchiveCleanupFindsTicketBehindUninstalledKinds(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The archive's stored conversation body must outlive the purge transaction and go to the reaper.
+	relaytest.CleanupSQL(t, pg.db, "DELETE FROM conv_streams WHERE session_id='s1' AND owner=?", owner)
+	defer relaytest.CleanupSQL(t, pg.db, "DELETE FROM conv_blobs WHERE session_id='s1'")
+	defer relaytest.CleanupSQL(t, pg.db, "DELETE FROM conv_streams WHERE session_id='s1' AND owner=?", owner)
+	blobKey := convBlobKey(convStoredStream{ID: "s1", Owner: owner, Machine: "m1"}, "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "")
+	if _, err := pg.db.ExecContext(ctx, `INSERT INTO conv_streams (session_id,owner,machine_id,state,updated_at) VALUES ('s1',?,'m1','archived',NOW(6))`, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pg.db.ExecContext(ctx, `INSERT INTO conv_blobs (session_id,blob_id,bytes,created_at) VALUES ('s1',?,4,NOW(6))`, "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(ctx, blobKey, []byte("body"), "text/plain"); err != nil {
+		t.Fatal(err)
+	}
 	// A pre-split store may have a full page of confirmed tickets with uninstalled kinds.
 	core := &trashStore{db: pg.db, store: store, bucket: "kite-db"}
 	items, err := core.storageArchiveItems(ctx, pg.db, owner, "id=?", current.ID)
@@ -85,5 +99,11 @@ func TestCoreArchiveCleanupFindsTicketBehindUninstalledKinds(t *testing.T) {
 		if err != nil || head.Present {
 			t.Fatalf("last row failed to remove object: key=%s head=%+v err=%v", key, head, err)
 		}
+	}
+	if head, err := store.Head(ctx, blobKey); err != nil || !head.Present {
+		t.Fatalf("purge deleted a conversation object inside its transaction: %+v %v", head, err)
+	}
+	if err := pg.db.QueryRowContext(ctx, `SELECT state FROM conv_blobs WHERE session_id='s1'`).Scan(&state); err != nil || state != "reaping" {
+		t.Fatalf("purged stream did not hand its body to the reaper: %q %v", state, err)
 	}
 }

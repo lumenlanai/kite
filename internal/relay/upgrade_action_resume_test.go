@@ -59,6 +59,7 @@ func TestUpgradeNonTerminalConversationsK1(t *testing.T) {
 					Agents: []wire.AgentInfo{{Name: tc.agent, Vendor: tc.vendor, Installed: true,
 						Caps: &wire.AgentCaps{ACP: true, Resume: tc.advertisesResume}}}}
 				writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHello, hello))
+				writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHeartbeat, wire.Heartbeat{UpgradeBlockersKnown: true}))
 				awaitRead := func() {
 					t.Helper()
 					if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)); err != nil {
@@ -708,6 +709,7 @@ func dialShutdownDaemon(t *testing.T, a *App, machine, version string, failed []
 		HasRunningSessions: true, ResumableSessions: []string{"sLead", "sSolo", "sWait", "sMember"},
 	})
 	writeDaemonFrame(t, conn, hello)
+	writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHeartbeat, wire.Heartbeat{UpgradeBlockersKnown: true}))
 	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		if candidate, ok := a.upgradeScheduler.candidate(machine); ok && candidate.Version == version {
 			return conn, startDaemonFrameLog(conn)

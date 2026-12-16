@@ -670,6 +670,9 @@ func (r *Registry) Connect(id, hostname, workspace string, reported []AgentInfo,
 	m.LastSeen = now
 	m.OfflineSince = time.Time{} // 重连即在线，清离线起点（修 #9）
 	m.offlineNotified = false    // 重连清「已发离线通知」标记，下段离线可再发
+	// 阻挡清单属于连接：新连接（含直接顶替活连接）在报出首个心跳前一律「未知」，
+	// 升级评估据此等待，不按旧连接的空清单发关停。
+	m.UpgradeBlockers, m.UpgradeBlockersKnown = nil, false
 	r.mu.Unlock()
 	r.checkpointMu.Lock()
 	delete(r.checkpointSeen, id)
