@@ -185,6 +185,8 @@ func TestRestartReceiptLeavesOutboxWithoutRelayCapability(t *testing.T) {
 			return false
 		}
 		next, ok := current.nextEligible(2, false, true)
-		return ok && next.DeliveryID == queued.DeliveryID
+		// The reopened journal is renegotiated for this connection: the receipt the relay
+		// cannot consume is retired again instead of waiting for the next hello.
+		return ok && next.DeliveryID == queued.DeliveryID && !current.Has(receipt.DeliveryID)
 	})
 }

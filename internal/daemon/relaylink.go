@@ -401,10 +401,13 @@ type RelayLink struct {
 	// restartSnap is republished at the end of every restartMu section; the write pump reads it
 	// instead of waiting for restartMu, which a transition holds across a durable commit.
 	restartSnap atomic.Pointer[wire.DaemonRestartOutbox]
-	// outboxResetGen is the connection epoch whose outbox epoch state has been reset or
-	// negotiated. Until it matches, the write pump does not take outbox frames.
-	outboxResetGen atomic.Uint64
-	restartExit    func() // 默认 os.Exit(0)；见 handleRestart
+	// outboxNegotiated records the connection epoch and journal object whose outbox epoch
+	// state was last reset or negotiated. Until a successful one matches the current
+	// connection and journal, the write pump does not take outbox frames.
+	outboxNegotiated atomic.Pointer[outboxNegotiation]
+	// outboxAck is the hello.ack the outbox negotiation applies, with its connection epoch.
+	outboxAck   atomic.Pointer[outboxAckState]
+	restartExit func() // 默认 os.Exit(0)；见 handleRestart
 
 	// 受保护目录授权预检（macOS TCC）：仅 darwin 装配（startFSPrecheck），其余 nil。
 	fsPre             *fsPrecheck
@@ -1537,7 +1540,7 @@ func (l *RelayLink) writePump(ws *websocket.Conn, ch chan wire.Frame, chBin, chT
 		// sessions and FIFO within each session; it yields each entry once per connection epoch.
 		mode := l.eventAckMode.Load()
 		box := l.currentEventOutbox()
-		if mode != eventAckModeUnknown && box != nil && l.outboxResetGen.Load() == eventEpoch {
+		if mode != eventAckModeUnknown && box != nil && l.outboxNegotiatedFor(eventEpoch, box) {
 			if f, ok := box.nextEligible(eventEpoch, l.restartReceiptsAck.Load(), l.dmCanSendUsage()); ok {
 				switch l.nextCausalPredecessor(f.DeliveryID, eventEpoch) {
 				case causalLaneJSON:
@@ -1704,6 +1707,9 @@ func (l *RelayLink) maintainOutboxConnection(done <-chan struct{}) {
 				l.signalEventOutbox()
 			}
 		}
+		// A reopened journal, or a failed negotiation, still owes this connection its epoch
+		// negotiation and capability retirement before the write pump may take its frames.
+		l.renegotiateOutbox()
 		l.flushDMUsage(time.Now().UTC())
 		select {
 		case <-ticker.C:
