@@ -763,14 +763,11 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 	p.prepareRuntimeOptions(sessionID, meta, resumeKey != "" || meta.autoRestore, true)
 	startedReserved := false
 	reportCancelled := func() {
+		// A resume always settles through its run: a durable session.done with
+		// the run ID, before or after the start reservation.
 		if meta.run != nil && meta.run.runID != "" {
-			if startedReserved {
-				p.finishResumeRun(meta.run, "start_cancelled", false, errStartCancelled.Error(), nil)
-				return
-			}
-			if !meta.run.terminalSent.CompareAndSwap(false, true) {
-				return
-			}
+			p.finishResumeRun(meta.run, "resume_cancelled", false, errStartCancelled.Error(), nil)
+			return
 		}
 		if startedReserved {
 			p.emitStartupDone(sessionID, meta.lifecycleRunID, "start_cancelled", errStartCancelled.Error())

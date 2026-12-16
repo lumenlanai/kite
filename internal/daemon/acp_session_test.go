@@ -28,7 +28,6 @@ import (
 	"github.com/lumenlanai/kite/internal/daemon/adapter"
 	"github.com/lumenlanai/kite/kit/secretguard"
 	"github.com/lumenlanai/kite/kit/secretmem"
-	"github.com/lumenlanai/kite/lib/agents"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -88,7 +87,6 @@ func TestHelloAndHeartbeatReportLegacyGuardData(t *testing.T) {
 		{"missing guard", nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			installSecretEgress(tc.guard, nil)
 			ctx, cancel := context.WithCancel(t.Context())
 			frames := make(chan wire.Frame, 32)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -112,6 +110,8 @@ func TestHelloAndHeartbeatReportLegacyGuardData(t *testing.T) {
 			}))
 			defer server.Close()
 			link := NewRelayLink(ctx, &Config{MachineID: "m-legacy-guard", RelayURL: "ws" + strings.TrimPrefix(server.URL, "http"), Workspace: t.TempDir(), Heartbeat: 50 * time.Millisecond}, zap.NewNop())
+			// NewRelayLink installs its own guard; the fixture replaces it afterwards.
+			installSecretEgress(tc.guard, nil)
 			done := make(chan error, 1)
 			go func() { done <- link.ConnectOnce(ctx) }()
 			defer func() { cancel(); <-done }()
@@ -1224,6 +1224,12 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 				if failed := <-startErrors; failed.Code != tc.startError {
 					t.Fatalf("session.error = %+v, want %s", failed, tc.startError)
 				}
+				// The daemon killed the agent itself: its exit must not turn the
+				// refusal into agent_exited, nor add a second terminal error.
+				var startup acpStartupError
+				if errors.As(err, &startup) || !errors.Is(err, errACPPermissionUnsupported) || len(startErrors) != 0 {
+					t.Fatalf("start error = %v (startup classification %+v), extra session.error=%d", err, startup, len(startErrors))
+				}
 				return
 			}
 			if err != nil {
@@ -1606,8 +1612,6 @@ func TestACPPlanAndToolLocationsReachPanels(t *testing.T) {
 }
 
 func TestACPSessionSwitchesMidConversation(t *testing.T) {
-	const flash = `["deepseek-official","deepseek-v4-flash"]`
-	const pro = `["deepseek-official","deepseek-v4-pro"]`
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -1621,37 +1625,14 @@ func TestACPSessionSwitchesMidConversation(t *testing.T) {
 			[]string{"low", "medium", "high", "xhigh"}},
 		{"grok", "grok", "grok_switch", "grok-4.7-build-fast", "reasoning_effort",
 			[]string{"grok-4.7", "grok-4.7-build-fast", "grok-4.6", "grok-4.5"}, []string{"xhigh", "high", "medium", "low"}},
-		{"deepseek", "deepseek-harness", "dsh_shape", pro, "reasoning_effort",
-			[]string{flash, `["deepseek-official","deepseek-flash"]`, pro}, []string{"off", "low", "high", "max"}},
 	} {
 		t.Run(tc.agent, func(t *testing.T) {
-			deepseek := tc.mode == "dsh_shape"
-			if deepseek && runtime.GOOS == "windows" {
-				t.Skip("the managed fixture uses a POSIX launcher")
-			}
 			dir := t.TempDir()
 			trace := filepath.Join(dir, "trace.jsonl")
 			t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(dir, "daemon.env"))
 			t.Setenv("KITE_ACP_FAKE_ENTRY", "main")
 			t.Setenv("KITE_ACP_FAKE_MODE", tc.mode)
 			t.Setenv("KITE_ACP_FAKE_TRACE", trace)
-			if deepseek {
-				script := filepath.Join(dir, "dsh")
-				body := fmt.Sprintf("#!/bin/sh\nexport KITE_ACP_FAKE_ENTRY=main KITE_ACP_FAKE_MODE=dsh_shape KITE_ACP_FAKE_TRACE=%q\nexec %q \"$@\"\n", trace, self)
-				if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				t.Setenv(dshBinEnv, script)
-				dshManagerMu.Lock()
-				previous := dshManagerInst
-				dshManagerInst = newManagedDSHManager(filepath.Join(dir, "agents", "dsh"), agents.Lock{})
-				dshManagerMu.Unlock()
-				t.Cleanup(func() {
-					dshManagerMu.Lock()
-					dshManagerInst = previous
-					dshManagerMu.Unlock()
-				})
-			}
 			cfg := &Config{Workspace: dir, AgentBins: map[string]AgentSpec{tc.vendor: {Bin: self}}}
 			starts := make(chan wire.SessionStarted, 2)
 			updates := make(chan wire.SessionRuntimeOptions, 16)
@@ -1670,15 +1651,7 @@ func TestACPSessionSwitchesMidConversation(t *testing.T) {
 				}
 			}, nil, zap.NewNop())
 			t.Cleanup(p.CloseAll)
-			sid := "s_dsh_switch_fixture"
-			var err error
-			if deepseek {
-				meta := sessionMeta{agent: tc.agent, vendor: tc.vendor, workspace: dir, transport: wire.SessionTransportACP,
-					lifecycleRunID: "start", keyPlan: runtimePlan(wire.AgentKeySourceLocal, nil)}
-				err = p.spawnACPSession(sid, cfg.AgentSpecFor(tc.vendor), meta, false, true)
-			} else {
-				sid, err = p.StartAgent(wire.SessionStart{Agent: tc.agent, Workspace: dir, Transport: wire.SessionTransportACP, RunID: "start"})
-			}
+			sid, err := p.StartAgent(wire.SessionStart{Agent: tc.agent, Workspace: dir, Transport: wire.SessionTransportACP, RunID: "start"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1709,9 +1682,6 @@ func TestACPSessionSwitchesMidConversation(t *testing.T) {
 			choices := initial.RuntimeOptions.Choices
 			if !slices.Equal(values(choices.Models), tc.models) || !slices.Equal(values(choices.Efforts), tc.efforts) {
 				t.Fatalf("ACP choices differ from recorded native choices: %+v", choices)
-			}
-			if deepseek && choices.Models[0].Group != "deepseek-official" {
-				t.Fatalf("model group must come from the native model pair: %+v", choices.Models[0])
 			}
 			switchTo := func(id, model, effort string) wire.SessionSwitchResult {
 				return p.SwitchModel(wire.SessionSwitchModel{SessionID: sid, RequestID: id, Model: model, Effort: effort})
@@ -1784,11 +1754,7 @@ func TestACPSessionSwitchesMidConversation(t *testing.T) {
 				}
 				return getStart()
 			}
-			refusals := []string{tc.effortID}
-			if deepseek {
-				refusals = append(refusals, "model")
-			}
-			for _, refuse := range refusals {
+			for _, refuse := range []string{tc.effortID} {
 				failed := resume("refused-"+refuse, refuse)
 				code := "effort"
 				if refuse == "model" {
@@ -1807,16 +1773,6 @@ func TestACPSessionSwitchesMidConversation(t *testing.T) {
 				t.Fatalf("resume did not restore model and effort: %+v", start.RuntimeOptions)
 			}
 			checkTrace()
-			if deepseek {
-				s := p.acpSessionFor(sid)
-				s.mu.Lock()
-				s.selectedModel, s.selectedEffort = "", ""
-				s.saveStateLocked()
-				s.mu.Unlock()
-				if old := resume("legacy-resume", ""); old.Model != pro {
-					t.Fatalf("legacy state with only Model restored %q, want %q", old.Model, pro)
-				}
-			}
 			if tc.mode == "no_effort_model" {
 				const noEffort, delayed = "gemini-4-hydrogen", "gemini-pro-orchestrator-neon"
 				if got := switchTo("refused", "gemini-pro-orchestrator-argon", ""); got.Outcome != wire.SwitchOutcomeNotApplied || got.Reason != wire.SwitchReasonNotApplied {

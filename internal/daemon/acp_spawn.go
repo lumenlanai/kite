@@ -43,6 +43,12 @@ type acpStartupError struct {
 func (e acpStartupError) Error() string { return e.cause.Error() }
 func (e acpStartupError) Unwrap() error { return e.cause }
 
+// errStartAborted marks a startup the daemon ended itself (permission refused,
+// configuration failed, start rejected, draining). It is set before the daemon
+// kills the process, so the exit watcher cannot replace the original error with
+// agent_exited.
+var errStartAborted = errors.New("session startup ended by the daemon")
+
 func startupFailureCode(cause error) string {
 	var exited *errAgentExited
 	switch {
@@ -53,6 +59,24 @@ func startupFailureCode(cause error) string {
 	default:
 		return ""
 	}
+}
+
+// resumeFailureCode is the code a resume run settles with: a cancelled resume
+// is resume_cancelled, whichever of the start and the run saw the kill first.
+func resumeFailureCode(code string) string {
+	if code == "start_cancelled" {
+		return "resume_cancelled"
+	}
+	return code
+}
+
+// barrierFailureCode is the session.done code when a reserved start barrier is
+// abandoned: the startup failure when there is one, otherwise a cancelled barrier.
+func barrierFailureCode(cause error) string {
+	if code := startupFailureCode(cause); code != "" {
+		return code
+	}
+	return "start_barrier_cancelled"
 }
 
 // acpSessionEnvironment 是 ACP 会话进程环境里与密钥交付有关的三项：会话号、本机 socket、daemon 路径。
@@ -104,6 +128,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	defer settle()
 	startCtx, cancelStart := context.WithCancelCause(p.startContext(sessionID))
 	defer cancelStart(nil)
+	endStart := func() { cancelStart(errStartAborted) }
 	deadline := time.Now().Add(runtimeACPBudget)
 	if !meta.startDeadline.IsZero() && meta.startDeadline.Before(deadline) {
 		deadline = meta.startDeadline
@@ -114,26 +139,9 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	configCtx := context.WithValue(startCtx, startPhaseKey{}, true)
 	registered, startedReserved := false, false
 	defer func() {
-		if spawnErr == nil || registered {
-			return
+		if spawnErr != nil && !registered {
+			spawnErr = p.classifyStartupFailure(sessionID, meta, context.Cause(startCtx), startedReserved, spawnErr)
 		}
-		var settled acpStartupError
-		if errors.As(spawnErr, &settled) {
-			return
-		}
-		cause := context.Cause(startCtx)
-		code := startupFailureCode(cause)
-		if code == "" {
-			return
-		}
-		if startedReserved {
-			if meta.run != nil && meta.run.runID != "" {
-				p.finishResumeRun(meta.run, code, false, cause.Error(), nil)
-			} else {
-				p.emitStartupDone(sessionID, meta.lifecycleRunID, code, cause.Error())
-			}
-		}
-		spawnErr = acpStartupError{code: code, cause: cause, terminalSent: startedReserved}
 	}()
 	var managed *managedCmd
 	var cmd *exec.Cmd
@@ -378,25 +386,8 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	deferredTerminal := meta.run != nil && meta.run.runID != ""
 	s.terminalOwner.Store(acpTerminalDeferred)
 	defer func() {
-		if registered {
-			return
-		}
-		if s.cmd != nil && s.cmd.Process != nil {
-			if errors.Is(context.Cause(startCtx), errStartCancelled) {
-				killProcGroup(s.cmd)
-			}
-			_ = s.Close()
-		} else {
-			s.closeOutWith(nil)
-		}
-		if meta.resumeSnapshot == nil {
-			return
-		}
-		s.mu.Lock()
-		s.recordReleased = true
-		s.mu.Unlock()
-		if err := p.restoreACPResumeRecord(sessionID, *meta.resumeSnapshot); err != nil {
-			p.log.Error("ACP 续接失败后未能写回原始记录", zap.String("session", sessionID), zap.Error(err))
+		if !registered {
+			p.releaseUnregisteredACP(s, sessionID, meta, startCtx, endStart)
 		}
 	}()
 	if managed != nil {
@@ -445,8 +436,10 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	peerDone := make(chan struct{})
 	go func() {
 		waitErr := wait()
-		s.markProcessDone()
+		// Record the exit before releasing anyone waiting on processDone, so a
+		// startup error is classified the same way however the goroutines run.
 		cancelStart(&errAgentExited{code: s.exitCode()})
+		s.markProcessDone()
 		cleanupPatch()
 		stderrGuard.Close()
 		// 进程退出留一条记录（退出码 + stderr 尾部）：对话被关时据此分辨是 DSH 自己退出还是别处关的（rc5 P41）。
@@ -469,13 +462,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 			keyResult.Release()
 		}
 	}()
-	stopStartupKill := context.AfterFunc(startCtx, func() {
-		if errors.Is(context.Cause(startCtx), errStartCancelled) {
-			killProcGroup(cmd)
-			s.killProcess()
-		}
-	})
-	defer stopStartupKill()
+	defer killOnStartCancel(startCtx, cmd, s)()
 	go func() {
 		defer close(peerDone)
 		s.serveACP(p.ctx)
@@ -496,6 +483,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	}
 	if managed == nil && (s.permissionUnapplied || s.permissionMetaRejected) {
 		if row.permissionDirection(string(meta.permissionMode)) != permissionRelaxing {
+			endStart()
 			_ = s.ForceKill()
 			return errACPPermissionUnsupported
 		}
@@ -545,6 +533,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		}
 	}
 	if err != nil {
+		endStart()
 		s.Close()
 		return fmt.Errorf("configure DSH: %w", err)
 	}
@@ -643,12 +632,14 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 		meta.transport = wire.SessionTransportACP
 		frame, ferr := p.sessionStartedFrame(sessionID, meta, false)
 		if ferr != nil {
+			endStart()
 			s.Close()
 			return ferr
 		}
 		if gerr := p.reserveAndAwaitSessionStartedContext(resumeBarrierContext(startCtx, meta.run), frame, 0); gerr != nil {
 			var barrier startBarrierFailed
 			startedReserved = errors.As(gerr, &barrier)
+			endStart()
 			if meta.resumeSnapshot == nil {
 				_ = s.Close()
 			}
@@ -663,11 +654,13 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	}
 	if meta.run != nil && meta.run.cancelled.Load() {
 		p.mu.Unlock()
+		endStart()
 		_ = s.ForceKill()
 		return context.Cause(meta.run.ctx)
 	}
 	if p.draining.Load() {
 		p.mu.Unlock()
+		endStart()
 		_ = s.ForceKill()
 		if emitStarted {
 			if deferredTerminal {
@@ -902,8 +895,10 @@ func (p *ProcSupervisor) resumeACP(cmd wire.SessionResume, st dshStateDoc, deadl
 	if err := p.spawnACPSession(cmd.SessionID, spec, meta, true, true); err != nil {
 		var startup acpStartupError
 		if errors.As(err, &startup) {
-			if !startup.terminalSent {
-				p.emitSessionErrorForRequest(meta.requestID, cmd.SessionID, startup.code, startup.Error(), "")
+			// A resume settles through its run even before the start
+			// reservation: a durable session.done carrying the run ID.
+			if code := resumeFailureCode(startup.code); !startup.terminalSent {
+				p.finishResumeRun(run, code, code != "resume_cancelled", startup.Error(), nil)
 			}
 			return err
 		}
@@ -984,4 +979,61 @@ func dshArgvShape(args []string) []string {
 		}
 	}
 	return out
+}
+
+// classifyStartupFailure turns a failed start whose context records why it
+// ended (the agent exited, or the start was cancelled) into an acpStartupError.
+// Once session.started was reserved the run's terminal is sent here, so the
+// caller only reports it.
+func (p *ProcSupervisor) classifyStartupFailure(sessionID string, meta sessionMeta, cause error, startedReserved bool, spawnErr error) error {
+	var settled acpStartupError
+	if errors.As(spawnErr, &settled) {
+		return spawnErr
+	}
+	code := startupFailureCode(cause)
+	if code == "" {
+		return spawnErr
+	}
+	if startedReserved {
+		if meta.run != nil && meta.run.runID != "" {
+			p.finishResumeRun(meta.run, resumeFailureCode(code), false, cause.Error(), nil)
+		} else {
+			p.emitStartupDone(sessionID, meta.lifecycleRunID, code, cause.Error())
+		}
+	}
+	return acpStartupError{code: code, cause: cause, terminalSent: startedReserved}
+}
+
+// releaseUnregisteredACP closes a session that never registered. A cancelled
+// start also kills the process group; a failed resume restores its record.
+func (p *ProcSupervisor) releaseUnregisteredACP(s *acpSession, sessionID string, meta sessionMeta, startCtx context.Context, endStart func()) {
+	if s.cmd != nil && s.cmd.Process != nil {
+		endStart()
+		if errors.Is(context.Cause(startCtx), errStartCancelled) {
+			killProcGroup(s.cmd)
+		}
+		_ = s.Close()
+	} else {
+		s.closeOutWith(nil)
+	}
+	if meta.resumeSnapshot == nil {
+		return
+	}
+	s.mu.Lock()
+	s.recordReleased = true
+	s.mu.Unlock()
+	if err := p.restoreACPResumeRecord(sessionID, *meta.resumeSnapshot); err != nil {
+		p.log.Error("ACP 续接失败后未能写回原始记录", zap.String("session", sessionID), zap.Error(err))
+	}
+}
+
+// killOnStartCancel kills the starting process as soon as the start is
+// cancelled, without waiting for the step in progress. Call the result to stop.
+func killOnStartCancel(startCtx context.Context, cmd *exec.Cmd, s *acpSession) func() bool {
+	return context.AfterFunc(startCtx, func() {
+		if errors.Is(context.Cause(startCtx), errStartCancelled) {
+			killProcGroup(cmd)
+			s.killProcess()
+		}
+	})
 }
