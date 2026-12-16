@@ -96,13 +96,14 @@ const TERM_ACK_MIN_INTERVAL_MS = 100
 const MOUSE_SEND_BUFFER_LIMIT = 16 * 1024
 
 // 输入没送到时给用户看的原因：按原因分开措辞，不拿「请确认连接」去概括所有情形。
-type InputNoticeKind = 'notSent' | 'unconfirmed' | 'offline' | 'tooFast' | 'writeFailed' | 'rejected'
+type InputNoticeKind = 'notSent' | 'unconfirmed' | 'offline' | 'tooFast' | 'writeFailed' | 'pasteUnavailable' | 'rejected'
 const INPUT_NOTICE_KEYS = {
   notSent: 'err.ws.inputUnavailable',
   unconfirmed: 'err.ws.inputUnconfirmed',
   offline: 'err.ws.inputOffline',
   tooFast: 'err.ws.inputTooFast',
   writeFailed: 'err.ws.inputWriteFailed',
+  pasteUnavailable: 'term.input.paste_unavailable',
   rejected: 'err.ws.inputRejected',
 } as const
 
@@ -118,6 +119,8 @@ function inputNoticeKindOf(reason: string | undefined): InputNoticeKind | null {
       return 'tooFast'
     case 'write_failed':
       return 'writeFailed'
+    case 'paste_unavailable':
+      return 'pasteUnavailable'
     default:
       return 'rejected'
   }

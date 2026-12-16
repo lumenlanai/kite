@@ -3,6 +3,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { KiteSocket } from './ws'
 import { config } from './config'
 import { deliverTextThenEnter } from '../util/termDraft'
+import { useToasts } from '../composables/useToast'
+import { t } from '../i18n'
 
 // 草稿层「填入」只表达粘贴意图：二进制输入帧开着时，它仍是一帧带 paste 的 JSON，正文原样（含中文）、不带网页自拼的粘贴标记；普通按键仍走二进制帧。
 let socket: KiteSocket
@@ -35,4 +37,13 @@ it('填入走粘贴意图：二进制开启时仍是一帧 paste:true 的 JSON�
   socket.sendTermInput('s1', 'a')
   expect(sent).toHaveLength(1)
   expect(typeof sent[0]).not.toBe('string')
+})
+
+it('粘贴没能送进终端时，按原因提示「没能粘贴」，不退成笼统的「输入没送到」', () => {
+  useToasts().items.value.splice(0)
+  ;(socket as unknown as { dispatch: (raw: string) => void }).dispatch(
+    JSON.stringify({ type: 'term.input.result', payload: { sessionId: 's1', result: 'failed', reason: 'paste_unavailable' } }),
+  )
+  expect(useToasts().items.value.map((it) => it.message)).toEqual([t('term.input.paste_unavailable')])
+  expect(t('term.input.paste_unavailable')).not.toBe(t('err.ws.inputRejected'))
 })
