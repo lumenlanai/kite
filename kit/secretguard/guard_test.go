@@ -10,7 +10,10 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 	"unicode/utf16"
 
 	"github.com/lumenlanai/kite/kit/secretmem"
@@ -24,6 +27,7 @@ func newGuard(t *testing.T, persistLow bool) *Guard {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { g.Close(); _ = g.pool.Close() })
 	return g
 }
 
@@ -78,6 +82,178 @@ func TestEveryFormIsMasked(t *testing.T) {
 		if !bytes.Contains(out, []byte(Mask)) {
 			t.Errorf("%s: 没有遮罩", name)
 		}
+	}
+	wrapped := allForms(c)["b64"]
+	wrapped = wrapped[:23] + "\r\n" + wrapped[23:]
+	for _, value := range []string{c, wrapped} {
+		pad := strings.Repeat(".", (1<<20)-10)
+		out, n := g.Text([]byte(pad + value + "tail"))
+		if n != 1 || string(out) != pad+Mask+"tail" {
+			t.Fatal("masking failed across the exact window boundary")
+		}
+	}
+	prefix := "retained-window-prefix"
+	g.AddTaint("s_1", []byte(prefix))
+	pad := strings.Repeat(".", (1<<20)-len(prefix))
+	b := pad + prefix + Mask + "tail"
+	if out, n := g.TextIn("s_1", []byte(b)); n != 1 || string(out) != pad+Mask+"tail" {
+		t.Fatal("continuation record could not match across windows")
+	}
+	stream := NewSessionStream(g, "s_1")
+	out := append(stream.Write([]byte(b)), stream.Flush()...)
+	if string(out) != pad+Mask+"tail" {
+		t.Fatal("stream failed to mask continuation across windows")
+	}
+
+}
+
+func productionShapeGuard(t *testing.T) *Guard {
+	t.Helper()
+	g := newGuard(t, true)
+	covers := make([]string, 20)
+	for i := range covers {
+		covers[i] = fmt.Sprintf("s_fixture_covered_%02d", i)
+	}
+	for i := 0; i < 30; i++ {
+		session := fmt.Sprintf("s_fixture_owner_%02d", i%20)
+		req := fmt.Sprintf("r_fixture_%02d", i)
+		value := canary() + strings.Repeat("z", i%3*8)
+		if i < 15 {
+			var fps []FileFingerprint
+			for _, variant := range Variants([]byte(value)) {
+				fps = append(fps, MakeFingerprint(g.key.Bytes(), session, variant).toFile())
+			}
+			g.LoadFile(session, req, fps, covers)
+		} else {
+			if _, err := g.Add(session, req, []byte(value)); err != nil {
+				t.Fatal(err)
+			}
+			g.DropValue(req)
+		}
+	}
+	g.Cover(covers...)
+	raw, err := json.Marshal(g.Export())
+	if err != nil || len(raw) < 40_000 || len(raw) > 200_000 {
+		t.Fatalf("production guard fixture is %d bytes: %v", len(raw), err)
+	}
+	return g
+}
+
+func TestWritersAndLogLinesDoNotWaitForFingerprintScan(t *testing.T) {
+	g := productionShapeGuard(t)
+	readMarker := canary()
+	if _, err := g.Add("fixture", "marker", []byte(readMarker)); err != nil {
+		t.Fatal(err)
+	}
+	g.DropValue("marker")
+	if _, err := g.Add("fixture", "drop-during-scan", []byte(canary())); err != nil {
+		t.Fatal(err)
+	}
+	wait := func(done <-chan struct{}, limit time.Duration, operation string) {
+		t.Helper()
+		select {
+		case <-done:
+		case <-time.After(limit):
+			t.Fatalf("%s exceeded %s", operation, limit)
+		}
+	}
+	blockNext := func() (func(), <-chan struct{}, func()) {
+		reached, release := make(chan struct{}), make(chan struct{})
+		var first atomic.Bool
+		var once sync.Once
+		unblock := func() { once.Do(func() { close(release) }) }
+		t.Cleanup(unblock)
+		return func() {
+			if first.CompareAndSwap(false, true) {
+				close(reached)
+				<-release
+			}
+		}, reached, unblock
+	}
+	scan, scanning, unblock := blockNext()
+	g.testHookFPScan = scan
+	read := make(chan []byte, 1)
+	go func() {
+		out, _ := g.TextIn("external", []byte(readMarker+strings.Repeat("ordinary line\n", 1<<14)))
+		read <- out
+	}()
+	wait(scanning, 3*time.Second, "fingerprint scan start")
+
+	newMarker := canary()
+	added := make(chan error, 1)
+	go func() {
+		_, err := g.Add("fixture", "new", []byte(newMarker))
+		added <- err
+	}()
+	select {
+	case err := <-added:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("Add waited for a fingerprint reader")
+	}
+	logLine := []byte(`{"level":"warn","caller":"daemon/relaylink.go:700","msg":"relay 连接断开 / 失败"}`)
+	for _, operation := range []struct {
+		title string
+		run   func()
+	}{
+		{"DropValue", func() { g.DropValue("drop-during-scan") }},
+		{"AddTaint", func() { g.AddTaint("external", []byte("retained-marker")) }},
+		{"DropScope", func() { g.DropScope("external") }},
+		{"Text", func() { _, _ = g.Text(logLine) }},
+	} {
+		done := make(chan struct{})
+		go func() { operation.run(); close(done) }()
+		wait(done, 200*time.Millisecond, operation.title)
+	}
+
+	publish, publishing, unblockPublish := blockNext()
+	g.testHookBeforePublish = publish
+	dropped := make(chan struct{})
+	go func() {
+		g.DropValue("new")
+		close(dropped)
+	}()
+	wait(publishing, 3*time.Second, "DropValue before publication")
+	if out, n := g.Text([]byte(newMarker)); n == 0 || bytes.Contains(out, []byte(newMarker)) {
+		t.Fatal("exact form disappeared before index publication")
+	}
+	unblockPublish()
+	wait(dropped, 3*time.Second, "DropValue completion")
+
+	closed := make(chan struct{})
+	go func() { g.Close(); close(closed) }()
+	select {
+	case <-closed:
+		t.Fatal("Close returned while a reader still held the key")
+	case <-time.After(40 * time.Millisecond):
+	}
+	unblock()
+	select {
+	case out := <-read:
+		if bytes.Contains(out, []byte(readMarker)) {
+			t.Fatal("reader lost its fingerprint during Close")
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("fingerprint scan did not finish")
+	}
+	wait(closed, 3*time.Second, "Close after reader")
+	if g.pool.Live() != 0 {
+		t.Fatal("Close left live locked buffers")
+	}
+
+	tailGuard := newGuard(t, true)
+	if _, err := tailGuard.Add("fixture", "tail", []byte(newMarker)); err != nil {
+		t.Fatal(err)
+	}
+	tailGuard.DropValue("tail")
+	stream := NewSessionStream(tailGuard, "external")
+	if out := stream.Write([]byte(newMarker[:12])); len(out) != 0 {
+		t.Fatal("fingerprint-only stream released its incomplete tail")
+	}
+	if out := append(stream.Write([]byte(newMarker[12:])), stream.Flush()...); string(out) != Mask {
+		t.Fatal("stream failed to mask the completed value")
 	}
 }
 
@@ -139,8 +315,8 @@ func TestRemoveSessionZeroes(t *testing.T) {
 	c := canary()
 	_, _ = g.Add("s_1", "sr_1", []byte(c))
 	g.RemoveSession("s_1")
-	if g.Active() {
-		t.Fatal("会话移除后不应再有条目")
+	if g.Holds("sr_1") || g.Shape().Entries != 1 {
+		t.Fatal("会话移除应当只释放值并保留指纹")
 	}
 	if bytes.Contains(g.pool.Backing(), []byte(c)) {
 		t.Fatal("池里仍有明文")
@@ -157,26 +333,99 @@ func TestBufferStringerNeverLeaks(t *testing.T) {
 	}
 }
 
-// E6：值作废（只剩指纹）之后，新起 / 续接的会话仍要补进覆盖范围；否则它的留存按指纹认不出来。
-func TestCoverExtendsToFingerprintOnlyEntries(t *testing.T) {
+func TestFingerprintsCoverEveryScopeAcrossFormats(t *testing.T) {
 	g := newGuard(t, true)
 	c := canary()
-	_, _ = g.Add("s_owner", "sr_1", []byte(c))
-	g.DropValue("sr_1")
-	if g.Holds("sr_1") {
-		t.Fatal("值应已作废")
+	read := func(guard *Guard, want bool) {
+		t.Helper()
+		out, n := guard.TextIn("s_other", []byte("start "+c+" end"))
+		if (n > 0) != want || strings.Contains(string(out), c) == want {
+			t.Fatalf("fingerprint match=%v, want %v", n > 0, want)
+		}
 	}
-	if !g.Cover("s_resumed") {
-		t.Fatal("只留指纹的条目也必须接受新的覆盖会话")
+	origins := []string{"owner-A", "owner-B"}
+	for _, owner := range origins {
+		if _, err := g.Add(owner, owner, []byte(c)); err != nil {
+			t.Fatal(err)
+		}
+		g.DropValue(owner)
 	}
-	if out, n := g.TextIn("s_resumed", []byte("前缀 "+c+" 后缀")); n == 0 || strings.Contains(string(out), c) {
-		t.Fatalf("续接会话的留存没有被遮：%q (hits=%d)", out, n)
+	entries := g.Export()
+	if entries[0].Fingerprint[0].M == "" || entries[0].Fingerprint[0].M != entries[1].Fingerprint[0].M {
+		t.Fatal("equal variants should share their machine prefilter")
 	}
-	// 覆盖范围随指纹落盘，daemon 重启后仍然生效。
-	exported := g.Export()
-	if len(exported) != 1 || !slices.Contains(exported[0].Covers, "s_resumed") {
-		t.Fatalf("覆盖范围没有随指纹导出：%+v", exported)
+	load := func() *Guard {
+		keys, err := New(Options{Pool: secretmem.NewUnlocked(secretmem.DaemonPoolSize), Key: g.key.Bytes(), PersistLowEntropy: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { keys.Close(); _ = keys.pool.Close() })
+		return keys
 	}
+	loaded := load()
+	for _, e := range entries {
+		loaded.LoadFile(e.SessionID, e.RequestID, e.Fingerprint, e.Covers)
+	}
+	if loaded.Shape().MachineLens == 0 {
+		t.Fatal("machine fingerprints disappeared after file round trip")
+	}
+	read(loaded, true)
+
+	for i, e := range entries {
+		other := entries[1-i]
+		probe := load()
+		probe.LoadFile(e.SessionID, e.RequestID, e.Fingerprint, e.Covers)
+		// Load identical prefilter values with the wrong owner for their HMAC.
+		probe.LoadFile(other.SessionID, other.RequestID, e.Fingerprint, other.Covers)
+		read(probe, true)
+		probe.Remove(e.RequestID)
+		read(probe, false)
+	}
+
+	legacy := load()
+	fps := slices.Clone(entries[0].Fingerprint)
+	for i := range fps {
+		fps[i].M = ""
+	}
+	legacy.LoadFile(entries[0].SessionID, entries[0].RequestID, fps, nil)
+	if legacy.Shape().LegacyGroups != 1 || legacy.Shape().MachineLens != 0 {
+		t.Fatal("old file should populate only the legacy group")
+	}
+	read(legacy, true)
+
+	g.RemoveSession(origins[0])
+	if g.Shape().Entries != 2 || g.Holds(origins[0]) {
+		t.Fatal("RemoveSession removed the fingerprint or retained the value")
+	}
+	g.Remove(origins[1])
+	read(g, true)
+	index := g.idx.Load()
+	covers := make([]string, 100)
+	for i := range covers {
+		covers[i] = fmt.Sprintf("scope-%03d", i)
+		if !g.Cover(covers[i]) {
+			t.Fatal("first Cover of a scope should change the compatibility data")
+		}
+	}
+	if g.idx.Load() != index || !slices.Equal(g.Export()[0].Covers, covers) {
+		t.Fatal("Cover changed the index or diverged from the requested compatibility scopes")
+	}
+
+	for _, scope := range []string{"remote_req", "owner-A"} {
+		g.AddTaint(scope, []byte("prefix-fragment"))
+	}
+	g.DropScope("remote_req")
+	checkTaint := func(scope string, want int) {
+		t.Helper()
+		if _, n := g.TextIn(scope, []byte("prefix-fragment"+Mask)); n != want {
+			t.Fatalf("scope %s: continuation hits %d, want %d", scope, n, want)
+		}
+	}
+	checkTaint("remote_req", 0)
+	checkTaint("owner-A", 1)
+	g.RemoveSession("owner-A")
+	checkTaint("owner-A", 0)
+	read(g, true)
 }
 
 // E9：不能为低熵值持久化指纹时，取件前就要知道（由取件路径以 guard_unavailable 收掉）。

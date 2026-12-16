@@ -19,9 +19,8 @@ func (l *RelayLink) initRuntimeKeys(ctx context.Context) {
 	}
 	deps := runtimeKeyDeps{Context: ctx, Clock: realSecretClock{}, MachineID: l.cfg.MachineID, Emit: l.emitSecretFrame,
 		OwnerSub: l.secretOwner.get, Pickup: (&secretPickupClient{}).pickup,
-		LiveSessions: l.sup.RunningSessionIDs,
-		Changed:      l.emitRuntimeKeyFacts,
-		BootID:       l.bootID,
+		Changed: l.emitRuntimeKeyFacts,
+		BootID:  l.bootID,
 	}
 	l.runtimeKeys = newRuntimeKeys(deps, pool, guard, reason)
 	l.runtimeKeys.containerMode = l.cfg.ContainerMode

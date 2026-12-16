@@ -532,7 +532,7 @@ const remoteReadInlineLimit = 64 << 10 // 64KB
 type mcpTool = sessiontools.McpTool
 
 func (s *mcpServer) tools() []mcpTool {
-	var tools []mcpTool
+	tools := []mcpTool{diagnoseDaemonTool()}
 	if s.debugPagesOffered() {
 		// 请用户看一眼某个端口的调试页。**只能申请**——开一条调试隧道等于把
 		// 这台机器上的一个端口摆到公网上，那是人的决定。
@@ -1185,6 +1185,7 @@ var leadProfileToolNames = map[string]bool{
 	toolActionWorkReport: true,
 	// 宿主上的端口 / 进程 / 容器核验：沙箱里看不见的，由 daemon 在宿主命名空间答。
 	toolCheckHost:       true,
+	toolDiagnoseDaemon:  true,
 	toolListMachines:    true,
 	toolCheckWorkspace:  true,
 	toolLookupWorkspace: true,
@@ -1258,7 +1259,8 @@ var workerProfileToolNames = map[string]bool{
 	toolActionSubmitReport:          true,
 	toolActionRequestDecision:       true,
 	// 残留核验的真实入口。
-	toolCheckHost: true,
+	toolCheckHost:      true,
+	toolDiagnoseDaemon: true,
 	// 事实层：这个项目记在哪台机器的哪个目录。
 	toolLookupWorkspace: true,
 	toolListWorkspaces:  true,
@@ -1730,7 +1732,7 @@ func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) 
 		}
 		return s.encode(req.ID, s.callActionTool(ctx, p.Name, p.Arguments), nil)
 	}
-	if daemonChecksArguments(p.Name, p.Arguments) {
+	if p.Name == toolDiagnoseDaemon || daemonChecksArguments(p.Name, p.Arguments) {
 		normalized, notes, argErr := s.checkLocalArguments(ctx, p)
 		if dst, ok := ctx.Value(localArgumentNotesKey{}).(*[]string); ok {
 			*dst = notes
@@ -1875,6 +1877,8 @@ func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) 
 		return s.encode(req.ID, s.callActionTool(ctx, memoryMethodCheckWorkspace, p.Arguments), nil)
 	case toolCheckHost:
 		return s.encode(req.ID, s.callCheckHost(ctx, p.Arguments), nil)
+	case toolDiagnoseDaemon:
+		return s.encode(req.ID, callDiagnoseDaemon(), nil)
 	case toolAskToShow:
 		if !s.debugPagesOffered() {
 			return s.encode(req.ID, textResult("tunnel.unconfigured", true), nil)

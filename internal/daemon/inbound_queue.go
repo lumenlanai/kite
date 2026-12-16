@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lumenlanai/kite/wire"
@@ -21,6 +22,14 @@ type inboundQueue struct {
 	items  []inboundMsg
 	closed bool
 	limit  int
+
+	length  atomic.Int64
+	current atomic.Pointer[inboundHandling]
+}
+
+type inboundHandling struct {
+	kind  string
+	start time.Time
 }
 
 type inboundMsg struct {
@@ -55,6 +64,7 @@ func (q *inboundQueue) push(m inboundMsg) bool {
 		return false
 	}
 	q.items = append(q.items, m)
+	q.length.Store(int64(len(q.items)))
 	q.cond.Signal()
 	return true
 }
@@ -72,6 +82,7 @@ func (q *inboundQueue) pop() (inboundMsg, bool) {
 	m := q.items[0]
 	q.items[0] = inboundMsg{}
 	q.items = q.items[1:]
+	q.length.Store(int64(len(q.items)))
 	return m, true
 }
 
@@ -91,9 +102,11 @@ func (q *inboundQueue) drain(handle func(inboundMsg), slow func(kind string, ela
 		}
 		start := time.Now()
 		kind := m.kind()
+		q.current.Store(&inboundHandling{kind: diagInboundKind(m), start: start})
 		// poll-ok: 不是等状态变化，只是给超过 inboundSlowAfter 还没处理完的帧记一条告警；处理完即 Stop。
 		timer := time.AfterFunc(inboundSlowAfter, func() { slow(kind, time.Since(start), false) })
 		handle(m)
+		q.current.Store(nil)
 		if !timer.Stop() {
 			slow(kind, time.Since(start), true)
 		}

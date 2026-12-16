@@ -296,7 +296,6 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 			cmd.Args = append(cmd.Args, args...)
 		}
 	}
-	p.runtimeKeys.Cover(sessionID)
 	if err := startCtx.Err(); err != nil {
 		return err
 	}

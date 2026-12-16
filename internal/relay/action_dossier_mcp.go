@@ -298,13 +298,14 @@ func (a *App) agentDossierDispatch(ctx context.Context, c agentCredential, name 
 			return nil, errInvalidArguments
 		}
 		skill := a.productSkill()
-		if _, _, httpMCP := sessiontools.MCPOriginFromContext(ctx); httpMCP {
-			for i, section := range skill.Sections {
-				if section.ID == "attachments" {
-					skill.Sections = slices.Clone(skill.Sections)
-					skill.Sections[i].Body = agenttext.T(agenttext.ZH, "runtime.skill.attachments_http", nil)
-					break
-				}
+		_, _, httpMCP := sessiontools.MCPOriginFromContext(ctx)
+		skill.Sections = slices.Clone(skill.Sections)
+		for i, section := range skill.Sections {
+			switch {
+			case httpMCP && section.ID == "attachments":
+				skill.Sections[i].Body = agenttext.T(agenttext.ZH, "runtime.skill.attachments_http", nil)
+			case !httpMCP && section.DaemonNote != "":
+				skill.Sections[i].Body += "\n\n" + section.DaemonNote
 			}
 		}
 		if p.Section != "" {

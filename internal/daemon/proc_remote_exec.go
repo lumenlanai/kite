@@ -71,6 +71,7 @@ var (
 
 // handleRemoteExec 执行方处理一条 remote.exec.request（在 dispatch 里走 goroutine 调，不堵读循环）。
 func (l *RelayLink) handleRemoteExec(req wire.RemoteExecRequest) {
+	defer secretEgressGuard().DropScope(req.ReqID)
 	resp := l.runRemoteExec(req)
 	if f, err := wire.NewFrame(wire.TypeRemoteExecResponse, resp); err == nil {
 		l.emit(f)
@@ -79,6 +80,7 @@ func (l *RelayLink) handleRemoteExec(req wire.RemoteExecRequest) {
 
 // handleRemoteAgent 执行方处理一条 remote.agent.request（在 dispatch 里走 goroutine 调，不堵读循环）。
 func (l *RelayLink) handleRemoteAgent(req wire.RemoteAgentRequest, received ...time.Time) {
+	defer secretEgressGuard().DropScope(req.ReqID)
 	resp := l.runRemoteAgent(req, received...)
 	if f, err := wire.NewFrame(wire.TypeRemoteAgentResponse, resp); err == nil {
 		l.emit(f)
@@ -666,7 +668,6 @@ func (l *RelayLink) runRemoteAgent(req wire.RemoteAgentRequest, received ...time
 		return rejectFlag(rejected)
 	}
 
-	l.runtimeKeys.Cover(req.ReqID)
 	var cmd *exec.Cmd
 	var managed *managedCmd
 	// 共用准备入口：受管的家本机没有一版能用（低于 minVersion 或损坏）时先在预算内装好再起；
