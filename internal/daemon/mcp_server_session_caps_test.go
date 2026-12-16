@@ -679,6 +679,14 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 		for _, want := range []string{`"isError":true`, `"error":"server_quote_expired"`, `"field":"quoteId"`, `"replayed":true`, "Obtain a fresh quote."} {
 			assert(strings.Contains(got, want), got)
 		}
+		// 目录过期后再列出：这次列不出远端工具；列出之后补读，读到就通知，下一次列出带回来。
+		time.Sleep(61 * time.Second) // poll-ok: synctest fake clock, moves the catalog past its expiry
+		send(list + "\n")
+		assert(!strings.Contains(receive(), remote), "expired catalog was listed")
+		assert(strings.Contains(receive(), `"method":"notifications/tools/list_changed"`), "expired catalog was not read again after tools/list")
+		send(list + "\n")
+		got = receive()
+		assert(strings.Contains(got, remote) && d.lists.Load() == 6, got)
 	})
 	t.Run("directory deadline and connection replacement", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
@@ -783,6 +791,14 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 			}
 			for len(listChanged) > 0 {
 				<-listChanged
+			}
+			// The services change arrives while the failed read is waiting to retry: the new
+			// catalog is read before it is announced, and the stale retry does not block that read.
+			servicesChanged, _ := wire.NewFrame(wire.TypeMCPServicesChanged, wire.MCPServicesChanged{SessionIDs: []string{"catalog-fixture"}})
+			link.dispatch(servicesChanged)
+			synctest.Wait()
+			if len(listChanged) != 0 {
+				t.Fatal("services change was announced before the new catalog was read")
 			}
 			// The failed services read is retried by itself and announced once it loads.
 			time.Sleep(6*time.Second + time.Millisecond)

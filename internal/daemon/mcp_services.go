@@ -30,8 +30,9 @@ type mcpServiceEmitter struct {
 
 // A session's services catalog is in one of three states: not read yet (no cache
 // entry), failed (retrying holds it until a read succeeds or the connection changes), or
-// loaded (a cache entry with a revision; its list may be empty). Leaving the first two
-// announces list_changed; a reload with the same revision does not.
+// loaded (a cache entry with a revision; its list may be empty). An entry past its expiry
+// counts as not read: the handshake lists nothing for it, so every read that loads the
+// catalog announces list_changed.
 type mcpServiceState struct {
 	// changes 每发一次目录变更（emit）或作废一次缓存就前进，握手记下的工具面据此失效。
 	changes     atomic.Uint64
@@ -46,6 +47,9 @@ type mcpServiceState struct {
 	// refetch reads the remote catalogs again for every running session: set by the MCP
 	// server, run once the relay accepted a connection. Arriving catalogs send list_changed.
 	refetch atomic.Pointer[func()]
+	// reread reads one session's catalogs again, set by the MCP server: a catalog change is
+	// announced once the new catalog is in the cache, so the list that follows has it.
+	reread atomic.Pointer[func(sessionID string)]
 }
 
 func (s *mcpServiceState) linkReady() {
@@ -162,9 +166,17 @@ func (l *RelayLink) handleMCPServicesChanged(f wire.Frame) {
 	for _, id := range changed.SessionIDs {
 		delete(state.cache, id)
 	}
+	// Retries still running belong to the previous version and stop without clearing their
+	// marks; left in place, the marks would keep every later read of those sessions from starting.
+	clear(state.retrying)
 	state.mu.Unlock()
+	reread := state.reread.Load()
 	for _, id := range changed.SessionIDs {
-		state.emit(id)
+		if reread != nil {
+			go (*reread)(id)
+		} else {
+			state.emit(id)
+		}
 	}
 }
 

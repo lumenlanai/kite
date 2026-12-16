@@ -180,6 +180,8 @@ func serveMCPConn(ctx context.Context, conn net.Conn, srv *mcpServer) {
 	type outboundResponse struct {
 		body []byte
 		list *mcpIdentity
+		// listed is the session whose tools/list response this is ("" for anything else).
+		listed string
 	}
 	out := make(chan outboundResponse, mcpConnResponseQueue)
 	writerDone := make(chan struct{})
@@ -219,12 +221,14 @@ func serveMCPConn(ctx context.Context, conn net.Conn, srv *mcpServer) {
 					srv.log.Info("MCP tools listed for the first time", zap.String("session", msg.list.sessionID),
 						zap.Duration("sinceConnect", time.Since(acceptedAt)), zap.Int("responseBytes", len(msg.body)))
 				}
-				// The handshake read only what was cached; now that the list is out, read what was
-				// missing (an arriving change sends list_changed) and report the tools attached.
-				go srv.prefetchRemoteCatalog(msg.list.sessionID)
 				if r := msg.list.registry; r != nil && r.onListed != nil {
 					go r.onListed(msg.list)
 				}
+			}
+			if msg.listed != "" {
+				// The handshake read only what was cached; now that the list is out, read the
+				// catalogs that were missing or expired (an arriving one sends list_changed).
+				go srv.prefetchRemoteCatalog(msg.listed)
 			}
 		}
 	}()
@@ -428,23 +432,27 @@ func serveMCPConn(ctx context.Context, conn net.Conn, srv *mcpServer) {
 				return // 通知：无响应
 			}
 			var listed *mcpIdentity
-			if ident := mcpIdentityFrom(msgCtx); ident != nil && ident.toolsListedAt.Load() == 0 {
+			listedSession := ""
+			if sessionID := mcpSessionIDFrom(msgCtx); sessionID != "" && bytes.Contains(line, []byte(`tools/list`)) {
 				var request rpcRequest
 				if json.Unmarshal(line, &request) == nil && request.Method == "tools/list" {
-					listed = ident
-					if delay := time.Duration(mcpToolsListDelayForTest.Load()); delay > 0 {
-						timer := time.NewTimer(delay)
-						defer timer.Stop()
-						select {
-						case <-timer.C:
-						case <-msgCtx.Done():
-							return
-						}
+					listedSession = sessionID
+				}
+			}
+			if ident := mcpIdentityFrom(msgCtx); ident != nil && listedSession != "" && ident.toolsListedAt.Load() == 0 {
+				listed = ident
+				if delay := time.Duration(mcpToolsListDelayForTest.Load()); delay > 0 {
+					timer := time.NewTimer(delay)
+					defer timer.Stop()
+					select {
+					case <-timer.C:
+					case <-msgCtx.Done():
+						return
 					}
 				}
 			}
 			select {
-			case out <- outboundResponse{body: resp, list: listed}:
+			case out <- outboundResponse{body: resp, list: listed, listed: listedSession}:
 			case <-connCtx.Done():
 			}
 		}(line, msgCtx)

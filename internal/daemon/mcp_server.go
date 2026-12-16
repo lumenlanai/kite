@@ -119,6 +119,8 @@ func newMCPServer(del remoteDelegate, log *zap.Logger) *mcpServer {
 			}
 		}
 		link.mcpServices.refetch.Store(&refetch)
+		reread := server.prefetchRemoteCatalog
+		link.mcpServices.reread.Store(&reread)
 	}
 	// The catalogs are read when a PTY or ACP session is issued its identity, before the
 	// process starts, so the first tools/list usually finds them in the cache.
@@ -997,7 +999,7 @@ func (s *mcpServer) startRemoteCatalog(sessionID string, profile string) []<-cha
 		retrying := state.retrying[sessionID]
 		state.mu.Unlock()
 		if !retrying && !now.Before(cached.expires) {
-			add(catalogReadKey{sessionID: sessionID, kind: "services", gen: version}, s.servicesRead(sessionID, version, cached.list.Rev))
+			add(catalogReadKey{sessionID: sessionID, kind: "services", gen: version}, s.servicesRead(sessionID, version))
 		}
 	}
 	if profile == "" && s.conversationToolsOffered() {
@@ -1009,7 +1011,8 @@ func (s *mcpServer) startRemoteCatalog(sessionID string, profile string) []<-cha
 		if !retrying && !now.Before(cached.expires) {
 			add(catalogReadKey{sessionID: sessionID, kind: "conversation", gen: version}, func(ctx context.Context) {
 				if catalog, ok := s.fetchConversationTools(ctx, sessionID, nil); ok {
-					if changed, saved := s.cacheConversationTools(sessionID, version, catalog); saved && changed {
+					// The entry was missing or expired, so the handshake listed none of these tools.
+					if _, saved := s.cacheConversationTools(sessionID, version, catalog); saved {
 						s.mcpServices.emit(sessionID)
 					}
 					return
@@ -1021,13 +1024,13 @@ func (s *mcpServer) startRemoteCatalog(sessionID string, profile string) []<-cha
 	return pending
 }
 
-// servicesRead 是一次服务目录读取：失败转入重试，读到的修订号与原来不同才通知。
-func (s *mcpServer) servicesRead(sessionID string, version uint64, cachedRev string) func(context.Context) {
+// servicesRead 是一次服务目录读取：只在缓存缺失或过期时起，那时握手列不出这些工具，
+// 所以读到就通知；失败转入重试。
+func (s *mcpServer) servicesRead(sessionID string, version uint64) func(context.Context) {
 	return func(ctx context.Context) {
-		list, ok := s.fetchMCPServices(ctx, sessionID, version)
-		if !ok {
+		if _, ok := s.fetchMCPServices(ctx, sessionID, version); !ok {
 			s.retryMCPServices(sessionID, version)
-		} else if list.Rev != cachedRev {
+		} else {
 			s.mcpServices.emit(sessionID)
 		}
 	}
@@ -1036,7 +1039,7 @@ func (s *mcpServer) servicesRead(sessionID string, version uint64, cachedRev str
 // joinServicesRead 在握手之外要服务目录而缓存里没有时用：与在途的预取并成一次读取，等它读完。
 func (s *mcpServer) joinServicesRead(ctx context.Context, sessionID string, version uint64) {
 	s.catalogMu.Lock()
-	done := s.startReadLocked(catalogReadKey{sessionID: sessionID, kind: "services", gen: version}, sessionID, s.servicesRead(sessionID, version, ""))
+	done := s.startReadLocked(catalogReadKey{sessionID: sessionID, kind: "services", gen: version}, sessionID, s.servicesRead(sessionID, version))
 	s.catalogMu.Unlock()
 	select {
 	case <-done:
