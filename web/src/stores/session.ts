@@ -311,8 +311,8 @@ export const useSessionStore = defineStore('session', () => {
   const usage = reactive<Record<string, SessionUsage>>({})
   // 每会话当前任务清单：来自 agent TodoWrite，每次全量替换。
   const todos = reactive<Record<string, TodoItem[]>>({})
-  // 每会话没生效的设置：起会话时带来的，加上之后才知道的（只加不减）。added 记「新到了几项」，会话页据此弹一次提示。
-  const unapplied = reactive<Record<string, { value: Unapplied; added: number }>>({})
+  // 每会话没生效的设置：起会话时带来的，加上之后才知道的（只加不减）。added 记「新到了几项」、fresh 记是哪几项，会话页据此弹一次提示。
+  const unapplied = reactive<Record<string, { value: Unapplied; added: number; fresh?: string[] }>>({})
   // 提示弹过了：同一批不再因为页面重新挂载而再弹。
   function ackUnapplied(sid: string) {
     const entry = unapplied[sid]
@@ -321,8 +321,8 @@ export const useSessionStore = defineStore('session', () => {
   // 回放历史时只更新内容、不算「新到」：刷新页面不该再弹一次提示。
   function noteUnapplied(sid: string, options?: string[], details?: UnappliedDetail[], replay = false) {
     if (!options?.length && !details?.length) return
-    const { next, added } = mergeUnapplied(unapplied[sid]?.value, options, details)
-    unapplied[sid] = { value: next, added: replay ? 0 : added }
+    const { next, fresh } = mergeUnapplied(unapplied[sid]?.value, options, details)
+    unapplied[sid] = { value: next, added: replay ? 0 : fresh.length, fresh: replay ? [] : fresh }
   }
 
   // Relay terminal inbox is at-least-once between "apply" and MarkApplied.  Keep a

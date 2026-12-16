@@ -250,6 +250,10 @@ type ProcSupervisor struct {
 	restartProbeMu          sync.Mutex
 	restartProbeFlight      *restartProbeFlight
 	nativeTelemetryFailures atomic.Uint64
+
+	// kiteToolsMu pairs each Kite tools state change with its session.mcp_state frame.
+	kiteToolsMu sync.Mutex
+
 	// Per-supervisor read-only observations; separate from startup parameters and restore metadata.
 	// Serialize only OpenCode effort timeout and readback publication.
 	opencodeEffortMu    sync.Mutex
@@ -406,7 +410,11 @@ type sessionMeta struct {
 	startDeadline    time.Time // ephemeral ACP startup budget, never persisted
 	resumed          *bool
 	readyEmitted     bool
-	lifecycleRunID   string // captured for this process, never read back from a later incarnation
+	// readyDue: this run's spawn path will emit session.ready. Until it has, native turn opens
+	// wait in heldNativeTurns so relay never sees a turn before ready (guarded by ProcSupervisor.mu).
+	readyDue        bool
+	heldNativeTurns []heldNativeTurn
+	lifecycleRunID  string // captured for this process, never read back from a later incarnation
 
 	requestID   string
 	agent       string
@@ -476,7 +484,12 @@ type sessionMeta struct {
 	// 插件读回的各注入 server 连接状态；两者合起来才能判「该有却没接上」。
 	kiteToolsInjected bool
 	mcpState          map[string]string
-	unapplied         []wire.UnappliedDetail
+	// kiteToolsState 是云鸢工具此刻接没接上（nil = 还没判定）：首次列出工具记 true；首轮结束仍没列出、
+	// ACP 等不到连接、启动参数被拒记 false。经 session.mcp_state 报给 relay，hello 时随存活状态重报。
+	kiteToolsState *bool
+	// agentLocale 是起会话时 relay 带下的智能体语言，签发 MCP 身份时交给它。
+	agentLocale string
+	unapplied   []wire.UnappliedDetail
 	// ocStandalone：这一把 opencode 子进程按 2.x 形态起（带 --standalone）。它决定 resumeKey 不再回扫
 	// （改取插件交回的会话 id）。每次 spawn 重新判定，不随 meta 拷贝沿用。
 	ocStandalone bool
@@ -580,7 +593,12 @@ func (p *ProcSupervisor) SetMCPEndpoint(socket, daemonBin string) {
 }
 
 // SetMCPIdentities 注入 MCP 端点的会话身份凭据表（牵线 SEC-MCPID），与 SetMCPEndpoint 同时机调用。
-func (p *ProcSupervisor) SetMCPIdentities(reg *mcpIdentityRegistry) { p.mcpIdentities = reg }
+func (p *ProcSupervisor) SetMCPIdentities(reg *mcpIdentityRegistry) {
+	p.mcpIdentities = reg
+	if reg != nil {
+		reg.onListed = func(ident *mcpIdentity) { p.noteKiteToolsAttached(ident.sessionID, ident, true) }
+	}
+}
 
 // SetDaemonExecutable 注入当前 daemon 可执行路径，供真 TUI 生命周期 hook 调起短命 tui-event 子命令。
 func (p *ProcSupervisor) SetDaemonExecutable(path string) { p.daemonBin = path }
@@ -1207,6 +1225,7 @@ func (p *ProcSupervisor) startAgentAt(cmd wire.SessionStart, receivedAt time.Tim
 		actionProjectID:    cmd.ActionProjectID,
 		actionWorkOrderID:  cmd.ActionWorkOrderID,
 		actionRole:         cmd.ActionRole,
+		agentLocale:        cmd.AgentLocale,
 		actionAttempt:      cmd.ActionAttempt,
 		purpose:            cmd.Purpose,
 		toolProfile:        cmd.ToolProfile,
@@ -2519,17 +2538,50 @@ func (p *ProcSupervisor) sessionWorkspace(sessionID string) (string, bool) {
 	return meta.workspace, true
 }
 
+// heldNativeTurn is a native turn open that arrived before session.ready, with the run it
+// belongs to.
+type heldNativeTurn struct {
+	promptID, source string
+	atMs             int64
+	runID            string
+}
+
 // emitSessionReady runs only after the child is registered and can accept input.
 func (p *ProcSupervisor) emitSessionReady(sessionID string, meta sessionMeta) {
 	f, err := wire.NewFrame(wire.TypeSessionReady, wire.SessionReady{SessionID: sessionID, RunID: meta.lifecycleRunID, RequestID: meta.requestID})
-	if err != nil || p.emit == nil {
-		return
+	if err == nil && p.emit != nil {
+		p.mu.Lock()
+		if current, ok := p.sessMeta[sessionID]; ok && current.lifecycleRunID == meta.lifecycleRunID {
+			current.readyEmitted = true
+			p.sessMeta[sessionID] = current
+		}
+		p.mu.Unlock()
+		p.emit(f)
+	} else if err != nil && p.log != nil {
+		p.log.Warn("session.ready could not be built; releasing held native turns", zap.String("sessionId", sessionID), zap.Error(err))
 	}
-	p.mu.Lock()
-	if current, ok := p.sessMeta[sessionID]; ok && current.lifecycleRunID == meta.lifecycleRunID {
-		current.readyEmitted = true
+	// Ready is in the outbox, or can never be: open the turns that arrived before it, in their
+	// order. The gate stays closed until the replay is done, so a turn that arrives meanwhile
+	// queues behind them instead of overtaking them.
+	for {
+		p.mu.Lock()
+		current, ok := p.sessMeta[sessionID]
+		if !ok || current.lifecycleRunID != meta.lifecycleRunID {
+			p.mu.Unlock()
+			return
+		}
+		held := current.heldNativeTurns
+		current.heldNativeTurns = nil
+		if len(held) == 0 {
+			current.readyDue = false
+		}
 		p.sessMeta[sessionID] = current
+		p.mu.Unlock()
+		if len(held) == 0 {
+			return
+		}
+		for _, turn := range held {
+			p.openHeldNativeTurn(sessionID, turn)
+		}
 	}
-	p.mu.Unlock()
-	p.emit(f)
 }

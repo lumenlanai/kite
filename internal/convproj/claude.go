@@ -849,6 +849,10 @@ func (c *claudeImpl) toolResult(p *Projection, r *claudeRecord, b claudeBlock, a
 	it.AwaitingApproval = false
 	it.State = wire.ConvActionDone
 	res := &wire.ConvActionResult{Preview: p.resultPreview(text), Bytes: int64(len(text)), IsError: b.IsError}
+	cut := p.lineTextCut() // 这一行有文字被截：字节数不报、改动只标路径不给差异
+	if cut {
+		res.Bytes = 0
+	}
 	switch {
 	case strings.HasPrefix(text, "The user doesn't want to proceed") || strings.HasPrefix(text, "The user doesn't want to take this action"), claudeAutoDenied(text):
 		it.State = wire.ConvActionRejected
@@ -884,7 +888,12 @@ func (c *claudeImpl) toolResult(p *Projection, r *claudeRecord, b claudeBlock, a
 		res.Ref = p.bodyRef(text, maxPreview)
 	}
 	if (it.ActionKind == wire.ConvActionEdit || it.ActionKind == wire.ConvActionWrite) && it.State == wire.ConvActionDone {
-		if ec, ok := claudePatch(c.toolPath[b.ToolUseID], r.ToolUseResult, b.IsError); ok {
+		var ec editChange
+		ok := false
+		if !cut {
+			ec, ok = claudePatch(c.toolPath[b.ToolUseID], r.ToolUseResult, b.IsError)
+		}
+		if ok {
 			it.Changes = []wire.ConvChange{ec.Change}
 			p.setPatches(id, []editChange{ec}, it.Changes)
 		} else if path := c.toolPath[b.ToolUseID]; path != "" {
@@ -892,7 +901,7 @@ func (c *claudeImpl) toolResult(p *Projection, r *claudeRecord, b claudeBlock, a
 			it.Changes = []wire.ConvChange{{Path: path, Op: wire.ConvChangeModify}}
 		}
 	}
-	if it.ActionKind == wire.ConvActionCommand {
+	if it.ActionKind == wire.ConvActionCommand && !cut {
 		if changes := claudeBashChanges(r.ToolUseResult); len(changes) > 0 {
 			it.Changes = make([]wire.ConvChange, 0, len(changes))
 			for _, change := range changes {

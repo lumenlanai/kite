@@ -145,7 +145,7 @@ interface Pending {
   replace?: boolean
   /** latest：附带索引。 */
   withIndex?: boolean
-  /** jump：目标 seq。 */
+  /** jump：目标 seq；tail：续取上一份尾巴最后一条之后。 */
   seq?: number
   /** index：不带 since，取全量。 */
   full?: boolean
@@ -414,7 +414,7 @@ export const useConvStore = defineStore('conv', () => {
         window = { aroundSeq: p.seq!, limit: JUMP_LIMIT }
         break
       case 'tail':
-        window = { tail: true }
+        window = p.seq ? { tail: true, afterSeq: p.seq } : { tail: true }
         break
       case 'fill':
         window = { afterSeq: e.storedThrough ?? 0, limit: PAGE }
@@ -471,7 +471,9 @@ export const useConvStore = defineStore('conv', () => {
 
   function finishPageFailure(key: string, f: Pending, transient: boolean) {
     settleFailed(key, f)
-    deferredPages.set(key, { kind: f.kind, tries: 1 })
+    // 重试接着取失败的那一页（保留 seq），次数按页累计，不退回首页重新计数。
+    const page: Pending = { kind: f.kind, tries: f.tries, ...(f.seq ? { seq: f.seq } : {}) }
+    deferredPages.set(key, page)
     if (f.kind === 'fill') patch(key, { fillPending: true })
     if (!transient || f.tries >= REQUEST_RETRIES) return
     clearTimer(backoffTimers, key)
@@ -479,7 +481,7 @@ export const useConvStore = defineStore('conv', () => {
       backoffTimers.delete(key)
       deferredPages.delete(key)
       if (f.kind === 'tail') syncing.add(key)
-      enqueue(key, { kind: f.kind, tries: f.tries + 1 })
+      enqueue(key, { ...page, tries: f.tries + 1 })
     }, DENIED_BACKOFF_MS * 2 ** (f.tries - 1)))
   }
 
@@ -884,8 +886,9 @@ export const useConvStore = defineStore('conv', () => {
   // ── 快照 ──
 
   function onSnapshot(raw: ConvSnapshot) {
-    // 带 record 元信息的是记录视图的回复，落到记录条目；其余是直播视图。
-    const key = raw.record ? convKey(raw.sessionId, 'record') : raw.sessionId
+    // 带编号的回复投给发出这次请求的条目（记录视图或直播视图），不按回包里有没有记录元信息猜；
+    // 不带编号的是电脑在观看者出现时主动发来的直播尾巴。
+    const key = (raw.requestId && [convKey(raw.sessionId, 'record'), raw.sessionId].find((k) => inflight.get(k)?.requestId === raw.requestId)) || raw.sessionId
     const snap = { ...raw, sessionId: key }
     const e = entries[key]
     if (!e || e.watchers <= 0) return
@@ -909,7 +912,7 @@ export const useConvStore = defineStore('conv', () => {
       if (snap.support) settleNavSupport(key, snap.support)
       if (snap.index && hasNav(snap.support)) applyIndex(key, snap.index)
       // 电脑发来的尾巴（主动发来的与自己要的）不走最新一窗的整窗逻辑。
-      if (snap.tail || kind === 'tail') return onTail(key, snap)
+      if (snap.tail || kind === 'tail') return onTail(key, snap, kind === 'tail' ? f : undefined)
       switch (kind) {
         case 'fill':
           return onFill(key, snap)
@@ -955,7 +958,7 @@ export const useConvStore = defineStore('conv', () => {
   }
 
   /** 尾巴并进库里读出的首屏：同一条目按 id + 版本取新；电脑上已不存在的未入库条目删掉；库里比首屏走得更远就补一页。 */
-  function onTail(key: string, snap: ConvSnapshot) {
+  function onTail(key: string, snap: ConvSnapshot, f?: Pending) {
     const e = entries[key]!
     syncing.delete(key)
     if (!snap.tail) return
@@ -968,7 +971,10 @@ export const useConvStore = defineStore('conv', () => {
     const incoming = snap.items ?? []
     const inTail = new Set(incoming.map((x) => x.id))
     const through = snap.through ?? 0
-    const kept = e.items.filter((x) => x.seq <= Math.max(through, e.storedThrough ?? 0) || inTail.has(x.id))
+    // 尾巴一帧有上限：续取的一份只描述上一份最后一条之后，没取完（more）时其后的条目留给下一份。
+    const from = f?.seq ?? 0
+    const last = incoming[incoming.length - 1]?.seq ?? from
+    const kept = e.items.filter((x) => x.seq <= Math.max(through, e.storedThrough ?? 0, from) || (!!snap.more && x.seq > last) || inTail.has(x.id))
     let items = mergeItems(kept, incoming)
     if (snap.turn) items = mergeItems(items, [snap.turn])
     patch(key, {
@@ -983,6 +989,7 @@ export const useConvStore = defineStore('conv', () => {
       unavailable: null,
     })
     flushBuffer(key)
+    if (snap.more && last > from && !pending(key, 'tail')) enqueue(key, { kind: 'tail', tries: 1, seq: last })
     if (through > (e.storedThrough ?? 0) && !pending(key, 'fill')) enqueue(key, { kind: 'fill', tries: 1 })
     evictFar(key)
     persist(key)
@@ -999,12 +1006,16 @@ export const useConvStore = defineStore('conv', () => {
       patch(key, { fillPending: true })
       return
     }
+    // 只有从已入库位置起连续读到才前进：前面还有没读到的条目（olderSeq）的一页不推进，等下一个事件或滚动再补；
+    // 读到底（more=false）才认库里记下的位置。
+    const contiguous = !snap.olderSeq
     patch(key, {
       items: mergeItems(e.items, got),
-      storedThrough: snap.more ? last : Math.max(have, snap.storedThrough ?? 0, last),
-      fillPending: false,
+      storedThrough: !contiguous ? have : snap.more ? last : Math.max(have, snap.storedThrough ?? 0, last),
+      fillPending: !contiguous,
     })
-    if (snap.more) enqueue(key, { kind: 'fill', tries: 1 })
+    if (!contiguous) deferredPages.set(key, { kind: 'fill', tries: 1 })
+    else if (snap.more) enqueue(key, { kind: 'fill', tries: 1 })
     evictFar(key)
     persist(key)
   }

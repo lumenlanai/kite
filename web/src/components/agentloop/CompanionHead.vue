@@ -442,9 +442,10 @@ const showConcurrency = computed(() => showGrant.value && (!!props.group.codenam
 
 /* 窄处：上下文去掉字只留百分比，目录尾段收得更短。 */
 @container ch (max-width: 900px) {
-  /* 带深度状态 / 工具没接上标签的元信息行：窄处整块换行，不把标签收成「H…」。 */
-  .ch-meta.has-state { height: auto; min-height: 18px; flex-wrap: wrap; row-gap: 2px; }
+  /* 带深度状态 / 工具没接上标签的元信息行仍是一行 18px：标签不缩，目录让出宽度（可截断），群组收起。 */
   .ch-meta.has-state .ch-state { flex: none; }
+  .ch-meta.has-state .ch-dir { flex: 0 1 auto; min-width: 0; }
+  .ch-meta.has-state .ch-group { display: none; }
   .ch-ctx-full { display: none; }
   .ch-ctx-short { display: inline; }
   .ch-ctx { padding: 0 4px; gap: 4px; }

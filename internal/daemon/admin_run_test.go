@@ -257,10 +257,51 @@ func TestAdminRunLifecycle(t *testing.T) {
 		f.output("on this computer:")
 		f.input("pw\r")
 		f.state(wire.AdminRunRunning)
+		f.runner.mu.Lock()
+		proc := f.runner.active
+		f.runner.mu.Unlock()
 		done := f.state(wire.AdminRunSucceeded)
+		select {
+		case <-proc.done:
+		default:
+			t.Fatal("a normal exit left the terminal writer running")
+		}
 		if done.ExitCode == nil || *done.ExitCode != 0 || !strings.Contains(done.OutputTail, "completed") ||
 			strings.Contains(done.OutputTail, "*") || bytes.Contains(f.stdout, []byte("7799;kite-admin;")) {
 			t.Fatalf("completion = %+v; output %q", done, f.stdout)
+		}
+	})
+	t.Run("blocked_writer", func(t *testing.T) {
+		f := newAdminDaemonFixture(t, "success", false)
+		f.dispatch(wire.TypeAdminRunStart, f.start)
+		f.state(wire.AdminRunAwaitingPassword)
+		f.output("on this computer:")
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = reader.Close(); _ = writer.Close() })
+		_ = writer.SetWriteDeadline(time.Now().Add(50 * time.Millisecond))
+		for err == nil { // fill the pipe: the terminal has stopped reading
+			_, err = writer.Write(make([]byte, 1<<16))
+		}
+		_ = writer.SetWriteDeadline(time.Time{})
+		f.runner.mu.Lock()
+		f.runner.active.in = writer
+		queue := f.runner.active.inputQ
+		f.runner.mu.Unlock()
+		dispatched := make(chan struct{})
+		go func() { f.input("p"); f.input("w"); close(dispatched) }()
+		select {
+		case <-dispatched:
+		case <-time.After(time.Second):
+			t.Fatal("a terminal that stopped reading blocked the link reader, so pings would go unanswered")
+		}
+		_ = reader.Close() // the blocked write now fails
+		// The stub keeps waiting for its password, so the stop is settled by the stop timer.
+		f.fire(adminStopTimeout)
+		if failed := f.state(wire.AdminRunFailed); failed.Reason != "input_write" || len(queue) != 0 {
+			t.Fatalf("write failure outcome = %+v, %d keystrokes left queued", failed, len(queue))
 		}
 	})
 	t.Run("wrong_password", func(t *testing.T) {

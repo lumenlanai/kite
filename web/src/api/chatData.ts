@@ -50,15 +50,29 @@ export async function loadSessionFileDiff(sessionId: string, path: string): Prom
 /** 完整输出一页的字节数（与服务端分页一致）。 */
 export const CONV_BODY_PAGE = 64 * 1024
 
-/** 读一段完整输出（GET /v1/sessions/:id/conv-blobs/:blobId）：offset 起最多 limit 字节；没有 nextOffset 就是读到底了。 */
-export async function readConvBody(sessionId: string, blobId: string, offset = 0, limit = CONV_BODY_PAGE): Promise<{ content: string; nextOffset?: number }> {
+/** 读一页完整输出最多等多久。 */
+export const CONV_BODY_TIMEOUT_MS = 15_000
+
+/** 读一段完整输出（GET /v1/sessions/:id/conv-blobs/:blobId）：offset 起最多 limit 字节；没有 nextOffset 就是读到底了。超时或 signal 取消都按失败抛出。 */
+export async function readConvBody(sessionId: string, blobId: string, offset = 0, limit = CONV_BODY_PAGE, signal?: AbortSignal): Promise<{ content: string; nextOffset?: number }> {
   const token = await accessToken()
-  const resp = await fetch(`${config.apiBase}/sessions/${encodeURIComponent(sessionId)}/conv-blobs/${encodeURIComponent(blobId)}?offset=${offset}&limit=${limit}`, {
-    headers: { Authorization: `Bearer ${token}` },
-  })
-  if (!resp.ok) throw new Error('body_unavailable')
-  const data = (await resp.json()) as { content?: string; nextOffset?: number }
-  return { content: data.content ?? '', nextOffset: data.nextOffset || undefined }
+  const ctrl = new AbortController()
+  const stop = () => ctrl.abort()
+  const timer = setTimeout(stop, CONV_BODY_TIMEOUT_MS)
+  if (signal?.aborted) stop()
+  signal?.addEventListener('abort', stop, { once: true })
+  try {
+    const resp = await fetch(`${config.apiBase}/sessions/${encodeURIComponent(sessionId)}/conv-blobs/${encodeURIComponent(blobId)}?offset=${offset}&limit=${limit}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: ctrl.signal,
+    })
+    if (!resp.ok) throw new Error('body_unavailable')
+    const data = (await resp.json()) as { content?: string; nextOffset?: number }
+    return { content: data.content ?? '', nextOffset: data.nextOffset || undefined }
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', stop)
+  }
 }
 
 /** 一次编辑本身的差异原文：带引用就按引用分页读全文；没有引用取自智能体自己的编辑记录，记录里没有的如实失败。 */

@@ -48,7 +48,15 @@ func (s *ptySession) retryLaunchFlag(waitErr error) bool {
 	if reason == "" {
 		return false
 	}
-	s.sup.reportSessionUnapplied(s.sessionID, wire.UnappliedDetail{Code: gate.unapplied, Reason: reason})
+	if gate.unapplied == "kite_tools" {
+		// 云鸢工具没装上是会话的连接状态，不是「设置没生效」。
+		s.sup.mu.Lock()
+		ident := s.sup.sessMeta[s.sessionID].mcpIdentity
+		s.sup.mu.Unlock()
+		s.sup.noteKiteToolsAttached(s.sessionID, ident, false)
+	} else {
+		s.sup.reportSessionUnapplied(s.sessionID, wire.UnappliedDetail{Code: gate.unapplied, Reason: reason})
+	}
 	if attempt.spawn == nil || attempt.flags.required(gate) || s.lastInputNano.Load() != 0 ||
 		!envBool("KITE_DAEMON_FLAG_REFUSAL_RETRY", true) {
 		s.startupFailure.Store(launchFlagRefused)

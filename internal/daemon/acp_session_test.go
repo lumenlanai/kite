@@ -937,8 +937,13 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 				send: make(chan wire.Frame, 64), agents: []wire.AgentInfo{{Name: agent, Installed: true, Version: version}}}
 			starts := make(chan wire.SessionStarted, 4)
 			startErrors := make(chan wire.SessionError, 4)
+			var startedSeen atomic.Bool
 			p := NewProcSupervisor(t.Context(), cfg, func(f wire.Frame) {
+				if f.Type != wire.TypeSessionStarted && isCriticalDaemonEvent(f.Type) && !startedSeen.Load() {
+					t.Errorf("reliable frame %s before session.started", f.Type)
+				}
 				if f.Type == wire.TypeSessionStarted {
+					startedSeen.Store(true)
 					var started wire.SessionStarted
 					if f.Decode(&started) == nil {
 						starts <- started

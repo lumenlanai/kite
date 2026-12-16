@@ -287,6 +287,7 @@ type App struct {
 	daemonRelease                *daemonReleaseCheck
 	draftActivity                draftActivity
 	agentEvents                  AgentEventLog       // 可等待事件日志（ F15）
+	toolNotices                  toolNoticeQueue     // 成员工具状态提醒在后台按序写出
 	eventSettle                  atomic.Int64        // 行动结束后成员动态的稳定窗口（纳秒）；0 = 默认（测试里调短）
 	agentEventWaiters            *agentEventHub      // wait_events 长轮询的唤醒点
 	agentNotices                 *agentNoticeLimiter // notify_user 的限频与去重（ F14）
@@ -2341,26 +2342,39 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		if !ok {
 			return
 		}
+		// Compatibility: daemons before core kite 0.49 report the Kite tool connection as an
+		// unapplied setting under code kite_tools, whatever the reason (not_ready_first_turn,
+		// not_connected, unknown_option, managed_refused, version_too_old). It is the session's tool
+		// connection state, so it becomes SetMCPState(false) and never reaches UnappliedDetails.
+		// Only not_ready_first_turn can still recover in the same run; every other reason means the
+		// tools will not attach, and the member notice says so.
+		// Minimum compatible kite tag: 0.48.0. Remove in kite tag 0.51.0, once the production hello
+		// statistics show no daemon whose core library is below 0.49.
+		legacyTools, legacyUnavailable := false, false
+		for _, detail := range event.UnappliedDetails {
+			if detail.Code == "kite_tools" {
+				legacyTools = true
+				legacyUnavailable = legacyUnavailable || detail.Reason != "not_ready_first_turn"
+			}
+		}
 		event.UnappliedDetails = slices.DeleteFunc(event.UnappliedDetails, func(detail wire.UnappliedDetail) bool {
-			codeOK := slices.Contains([]string{"model", "effort", "schema", "permission", "hooks", "kite_tools"}, detail.Code)
-			reasonOK := slices.Contains([]string{"version_too_old", "unknown_option", "managed_refused", "not_ready_first_turn", "not_connected"}, detail.Reason)
+			codeOK := slices.Contains([]string{"model", "effort", "schema", "permission", "hooks"}, detail.Code)
+			reasonOK := slices.Contains([]string{"version_too_old", "unknown_option", "managed_refused"}, detail.Reason)
 			return !codeOK || !reasonOK
 		})
-		if !a.sessions.noteUnapplied(event) {
+		if legacyTools {
+			detached := false
+			if a.applyToolsState(event.SessionID, &detached, nil, legacyUnavailable) {
+				a.broadcastFleet()
+			}
+		}
+		if len(event.UnappliedDetails) == 0 || !a.sessions.noteUnapplied(event) {
 			return
 		}
 		event.UnappliedOptions = nil
 		for _, detail := range event.UnappliedDetails {
 			if !slices.Contains(event.UnappliedOptions, detail.Code) {
 				event.UnappliedOptions = append(event.UnappliedOptions, detail.Code)
-			}
-			if detail.Code == "kite_tools" && detail.Reason == "not_ready_first_turn" && session.ActionRole == wire.ActionRoleWorker {
-				loc := a.agentLocaleOf(a.memberRecipient(session))
-				a.emitLoopEvent(a.loopOwnerOf(session), sessiontools.EventSessionNotice, &session, "", "",
-					map[string]any{
-						"reason": detail.Reason,
-						"text":   agenttext.T(loc, "action.member.tools_not_ready", nil),
-					}, "kite-tools-first-turn:"+session.ID+":"+session.RunID)
 			}
 		}
 		a.streamToWeb(session.ID, f.Type, event)
@@ -4166,7 +4180,7 @@ func (a *App) applyHelloSessionStates(machineID string, states []wire.SessionLiv
 			}
 		}
 		if state.ToolsAttached != nil || len(state.MCPState) > 0 {
-			if a.sessions.SetMCPState(state.SessionID, state.ToolsAttached, sanitizeMCPState(state.MCPState)) {
+			if a.applyMCPState(state.SessionID, state.ToolsAttached, sanitizeMCPState(state.MCPState)) {
 				changed = true
 			}
 		}
@@ -5931,10 +5945,23 @@ func (a *App) routeSessionStart(machineID string, f wire.Frame) sessionRoute {
 	if route := a.readinessDispatchGate(machineID, f); !route.Routed {
 		return route
 	}
+	// 会话语言在拿机器锁之前读，并且有截止时间：账号设置读得慢不能挡住这台机器的准入。
+	var locale agenttext.Locale
+	if f.Type == wire.TypeSessionStart {
+		var start wire.SessionStart
+		if f.Decode(&start) == nil && start.Kind != wire.SessionKindShell && start.AgentLocale == "" && start.StartedBy != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), sessionStartLocaleTimeout)
+			locale = a.accountAgentLocaleCtx(ctx, start.StartedBy)
+			cancel()
+		}
+	}
 	unlockMachine := a.lockMachineForAdmission(machineID)
 	defer unlockMachine()
-	return a.routeSessionStartLocked(machineID, f)
+	return a.routeSessionStartLocked(machineID, f, locale)
 }
+
+// sessionStartLocaleTimeout 是起会话时读账号语言的上限；超时按部署的默认语言。
+const sessionStartLocaleTimeout = time.Second
 
 // sessionRoute 是一次 session.start 路由的结果。
 type sessionRoute struct {
@@ -5948,7 +5975,7 @@ type sessionRoute struct {
 // 设备用途也在这里、同一把锁里做最终复核：保存用途（machine_ops）持同一把锁，
 // 所以「过闸之后、下发之前用途被收紧」这个交错不可能发生——要么保存先完成、这里看到新用途并拒绝，
 // 要么这里先下发、保存随后才生效。用户自己开的 shell 终端不看用途。
-func (a *App) routeSessionStartLocked(machineID string, f wire.Frame) sessionRoute {
+func (a *App) routeSessionStartLocked(machineID string, f wire.Frame, locale agenttext.Locale) sessionRoute {
 	if f.Type == wire.TypeSessionStart {
 		var start wire.SessionStart
 		isShell := f.Decode(&start) == nil && start.Kind == wire.SessionKindShell
@@ -5962,6 +5989,11 @@ func (a *App) routeSessionStartLocked(machineID string, f wire.Frame) sessionRou
 				return sessionRoute{KindCode: code, KindMessage: msg}
 			}
 			start.MachineID = machineID
+			// 会话语言随起会话带下去：daemon 回答 MCP 握手时不再为它问一次 relay。
+			localeFilled := start.AgentLocale == "" && start.StartedBy != "" && locale != ""
+			if localeFilled {
+				start.AgentLocale = string(locale)
+			}
 			transport, code := start.Transport, ""
 			if !isDSHVendor(start.Agent) || a.machineDeclaresDSHACP(machineID) || a.machineAgentUsesACP(machineID, start.Agent) {
 				transport, code = a.acpStartTransport(start)
@@ -5973,7 +6005,7 @@ func (a *App) routeSessionStartLocked(machineID string, f wire.Frame) sessionRou
 				}
 				return sessionRoute{KindCode: code, KindMessage: message}
 			}
-			if start.Transport != transport {
+			if start.Transport != transport || localeFilled {
 				start.Transport = transport
 				if nf, err := wire.NewFrame(f.Type, start); err == nil {
 					nf.MachineID = f.MachineID

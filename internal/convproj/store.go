@@ -13,6 +13,9 @@ import (
 const (
 	DefaultSnapshotItems = 300
 	MaxSnapshotItems     = 1000
+	// A tail snapshot frame stays within these bounds.
+	TailMaxItems    = 200
+	TailBudgetBytes = 1 << 20
 )
 
 // store 是当前链上的条目：按原生 id 去重，seq 只在「新原生 id」时分配并且单调不回退。
@@ -191,9 +194,12 @@ type ingestProjection struct {
 	dirty     map[string]struct{} // changed items and open items that may become final
 	published map[string]int64
 	committed map[string]wire.ConvSeqID
-	hides     []wire.ConvSeqRange
-	parent    string
-	advanced  bool
+	// notified holds final items handed to the uploader whose notification
+	// has not returned yet; a batch cursor must not pass them.
+	notified map[int64]string
+	hides    []wire.ConvSeqRange
+	parent   string
+	advanced bool
 }
 
 func newIngestProjection(cursor wire.ConvCursor) *ingestProjection {
@@ -203,6 +209,7 @@ func newIngestProjection(cursor wire.ConvCursor) *ingestProjection {
 		source:    make(map[string]ingestPoint),
 		dirty:     make(map[string]struct{}),
 		published: make(map[string]int64),
+		notified:  make(map[int64]string),
 	}
 }
 
@@ -238,6 +245,7 @@ func (s *store) ingestProgress() *IngestProgress {
 		}
 		if it.Ver > i.published[id] {
 			i.published[id] = it.Ver
+			i.notified[it.Seq] = id
 			out.Final = append(out.Final, it.Seq)
 		}
 	}

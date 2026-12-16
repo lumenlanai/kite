@@ -5,10 +5,9 @@ import "bytes"
 // LineFeeder 是测试用的整行切分器（生产的切分在 daemon 的 nativeTail，同样的不变量由 daemon 的分块不变测试守）。
 // 半截行留在缓冲里等下一块。分块方式（1 字节 / 7 字节 / 随机）不影响结果。
 type LineFeeder struct {
-	p    *Projection
-	off  int64 // 缓冲里第一个字节在文件里的偏移
-	buf  []byte
-	skip bool // 正在丢一条超长行，丢到下一个换行为止
+	p   *Projection
+	off int64 // 缓冲里第一个字节在文件里的偏移
+	buf []byte
 }
 
 func NewLineFeeder(p *Projection, startOffset int64) *LineFeeder {
@@ -20,25 +19,11 @@ func (f *LineFeeder) Write(chunk []byte) {
 	for len(chunk) > 0 {
 		i := bytes.IndexByte(chunk, '\n')
 		if i < 0 {
-			if f.skip {
-				f.off += int64(len(chunk))
-				return
-			}
 			f.buf = append(f.buf, chunk...)
-			if len(f.buf) > MaxLineBytes {
-				f.off += int64(len(f.buf))
-				f.buf, f.skip = f.buf[:0], true
-				f.p.NoteOversize()
-			}
 			return
 		}
 		seg := chunk[:i]
 		chunk = chunk[i+1:]
-		if f.skip {
-			f.skip = false
-			f.off += int64(i) + 1
-			continue
-		}
 		line := seg
 		if len(f.buf) > 0 {
 			f.buf = append(f.buf, seg...)

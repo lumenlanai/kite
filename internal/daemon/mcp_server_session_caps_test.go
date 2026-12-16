@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -232,6 +233,15 @@ func TestServiceToolsFollowSessionProfile(t *testing.T) {
 
 		server.mcpServices.invalidate()
 		d.failList = true
+		link.mcpServices.retryDelays = []time.Duration{0}
+		arrived := make(chan struct{}, 8)
+		defer link.mcpServices.addEmitter("s-interactive", func() {
+			select {
+			case arrived <- struct{}{}:
+			default:
+			}
+		})()
+		warmRemoteCatalog(server, ctx) // 这次读取失败，随即重试
 		localTools, _ := json.Marshal(hubLocal{server}.Tools(ctx))
 		for _, name := range []string{sessiontools.ReadSkill, sessiontools.ListSkills, sessiontools.ListMCPServices, sessiontools.CallMCPTool} {
 			if !strings.Contains(string(localTools), name) {
@@ -241,6 +251,16 @@ func TestServiceToolsFollowSessionProfile(t *testing.T) {
 		localTools, _ = json.Marshal(hubLocal{server}.Tools(ctx))
 		if strings.Contains(string(localTools), "reports__") {
 			t.Fatalf("third-party tool in hub local catalog: %s", localTools)
+		}
+		for loaded := false; !loaded; {
+			select {
+			case <-arrived:
+			case <-time.After(time.Second):
+				t.Fatal("failed services catalog was not read again")
+			}
+			link.mcpServices.mu.Lock()
+			_, loaded = link.mcpServices.cache["s-interactive"]
+			link.mcpServices.mu.Unlock()
 		}
 		initReply, _ := server.handleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}`))
 		if !strings.Contains(string(initReply), "report-guide") || !strings.Contains(string(initReply), "call_tool") {
@@ -619,7 +639,10 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 		send(list + "\n")
 		assert(!strings.Contains(receive(), remote), "first list included a failed catalog")
 		close(d.retryReady)
-		assert(strings.Contains(receive(), `"method":"notifications/tools/list_changed"`), "missing list notification")
+		// 握手不读远端：首次列出之后补读，机群清单与对话工具各到一次、各通知一次。
+		for range 2 {
+			assert(strings.Contains(receive(), `"method":"notifications/tools/list_changed"`), "missing list notification")
+		}
 		sendCall := func(name, args string) {
 			send(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"` + name + `","arguments":` + args + `}}` + "\n")
 		}
@@ -656,6 +679,41 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 		for _, want := range []string{`"isError":true`, `"error":"server_quote_expired"`, `"field":"quoteId"`, `"replayed":true`, "Obtain a fresh quote."} {
 			assert(strings.Contains(got, want), got)
 		}
+		// 目录过期后再列出：这次列不出远端工具；列出之后补读，读到就通知，下一次列出带回来。
+		time.Sleep(61 * time.Second) // poll-ok: synctest fake clock, moves the catalog past its expiry
+		send(list + "\n")
+		assert(!strings.Contains(receive(), remote), "expired catalog was listed")
+		assert(strings.Contains(receive(), `"method":"notifications/tools/list_changed"`), "expired catalog was not read again after tools/list")
+		send(list + "\n")
+		got = receive()
+		assert(strings.Contains(got, remote) && d.lists.Load() == 6, got)
+
+		// 同一身份的两条连接都在首次列出写出之前遇到目录变化：两条连接都要补发通知。
+		_, key2, err := s.identities.issue("ordinary-2", false)
+		assert(err == nil, "issue second local MCP identity")
+		mcpToolsListDelayForTest.Store(int64(time.Minute))
+		defer mcpToolsListDelayForTest.Store(0)
+		peers := make([]net.Conn, 2)
+		for i := range peers {
+			peer, end := net.Pipe()
+			defer peer.Close()
+			go serveMCPConn(t.Context(), end, s)
+			_, err := peer.Write([]byte(helloLine("ordinary-2", key2) + list + "\n"))
+			assert(err == nil, "write second identity list")
+			peers[i] = peer
+		}
+		synctest.Wait()
+		_, err = peers[0].Write([]byte(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"` + remote + `","arguments":{"query":"列出前变化"}}}` + "\n"))
+		assert(err == nil, "write call before first list")
+		got, _ = readMCPReply(t, peers[0])
+		assert(strings.Contains(got, "列出前变化"), got)
+		time.Sleep(time.Minute) // poll-ok: synctest fake clock, releases the held first lists
+		for _, peer := range peers {
+			first, _ := readMCPReply(t, peer)
+			notice, _ := readMCPReply(t, peer)
+			assert(strings.Contains(first, `"tools"`) && strings.Contains(notice, `"method":"notifications/tools/list_changed"`),
+				"a connection missed the change before its first list: "+first+" | "+notice)
+		}
 	})
 	t.Run("directory deadline and connection replacement", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
@@ -664,6 +722,8 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 				send: make(chan wire.Frame, 12), tunDone: make(chan struct{}), connectionGen: 1}
 			link.conversationToolsCap.Store(true)
 			link.mcpServicesOffered.Store(true)
+			link.mcpServices.retryDelays = []time.Duration{time.Second}
+			var currentServiceReads atomic.Int32
 			s := newMCPServer(link, link.log)
 			startStub := func(send <-chan wire.Frame, closed <-chan struct{}, revision string) {
 				go func() {
@@ -697,6 +757,9 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 									case wire.MethodMCPServicesList:
 										time.Sleep(5 * time.Second)
 										data = json.RawMessage(`{"rev":"` + revision + `"}`)
+										if revision == "current" && currentServiceReads.Add(1) == 1 {
+											data = json.RawMessage(`{}`) // the first read on the new connection fails
+										}
 									}
 									response, _ := wire.NewFrame(wire.TypeActionToolResponse, wire.ActionToolResponse{ReqID: request.ReqID, SessionID: request.SessionID, Status: wire.ActionToolStatusOK, Data: data})
 									link.dispatch(response)
@@ -707,6 +770,15 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 				}()
 			}
 			startStub(link.send, link.tunDone, "old")
+			ident, _, _ := s.identities.issue("catalog-fixture", false)
+			ident.markActionRole("") // the session is spawned: its catalogs are read before the process starts
+			listChanged := make(chan struct{}, 4)
+			defer s.mcpServices.addEmitter("catalog-fixture", func() {
+				select {
+				case listChanged <- struct{}{}:
+				default:
+				}
+			})()
 			at := time.Now()
 			initial, _ := s.handleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 			if time.Since(at) > 500*time.Millisecond || strings.Contains(string(initial), "kite_team_fixture_read") {
@@ -732,16 +804,107 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 			}
 			startStub(link.send, link.tunDone, "current")
 			defer close(link.tunDone)
-			s.prefetchRemoteCatalog("catalog-fixture")
+			for len(listChanged) > 0 {
+				<-listChanged
+			}
+			link.mcpServices.linkReady() // what hello.ack runs on the new connection
 			time.Sleep(5*time.Second + time.Millisecond)
-			got, _ := s.handleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`))
+			synctest.Wait()
 			s.conversationTools.mu.Lock()
 			rev := s.conversationTools.cache["catalog-fixture"].rev
 			s.conversationTools.mu.Unlock()
-			if rev != "current" || !strings.Contains(string(got), "kite_team_fixture_read") {
-				t.Fatalf("list did not use the new connection: revision=%q", rev)
+			if rev != "current" || len(listChanged) == 0 {
+				t.Fatalf("new connection did not refetch and announce the catalog: revision=%q notifications=%d", rev, len(listChanged))
+			}
+			for len(listChanged) > 0 {
+				<-listChanged
+			}
+			// The services change arrives while the failed read is waiting to retry: the new
+			// catalog is read before it is announced, and the stale retry does not block that read.
+			servicesChanged, _ := wire.NewFrame(wire.TypeMCPServicesChanged, wire.MCPServicesChanged{SessionIDs: []string{"catalog-fixture"}})
+			link.dispatch(servicesChanged)
+			synctest.Wait()
+			if len(listChanged) != 0 {
+				t.Fatal("services change was announced before the new catalog was read")
+			}
+			// The failed services read is retried by itself and announced once it loads.
+			time.Sleep(6*time.Second + time.Millisecond)
+			synctest.Wait()
+			link.mcpServices.mu.Lock()
+			services := link.mcpServices.cache["catalog-fixture"].list.Rev
+			link.mcpServices.mu.Unlock()
+			if services != "current" || len(listChanged) == 0 {
+				t.Fatalf("failed services catalog did not recover: revision=%q notifications=%d", services, len(listChanged))
 			}
 		})
 	})
 
+}
+
+// stalledRelayDelegate 是一个先不回话的 relay：open 关闭前每次请求都挂到 ctx 结束，并记下请求数。
+type stalledRelayDelegate struct {
+	*mockDelegate
+	calls atomic.Int32
+	open  chan struct{}
+}
+
+func (*stalledRelayDelegate) MCPServicesOffered() bool       { return true }
+func (*stalledRelayDelegate) ConversationToolsOffered() bool { return true }
+func (d *stalledRelayDelegate) RemoteList(ctx context.Context) (wire.RemoteListResponse, error) {
+	_, err := d.ActionCall(ctx, "", "", nil)
+	return wire.RemoteListResponse{}, err
+}
+func (d *stalledRelayDelegate) ActionCall(ctx context.Context, _, method string, _ json.RawMessage) (wire.ActionToolResponse, error) {
+	d.calls.Add(1)
+	select {
+	case <-d.open:
+	case <-ctx.Done():
+		return wire.ActionToolResponse{}, ctx.Err()
+	}
+	data := map[string]string{wire.MethodMCPServicesList: `{"rev":"one","tools":[{"name":"reports__read","service":"reports","inputSchema":{"type":"object"}}]}`,
+		wire.MethodConversationToolsList: `{"rev":"one","tools":[]}`}[method]
+	return wire.ActionToolResponse{Status: wire.ActionToolStatusOK, Data: json.RawMessage(cmp.Or(data, `{}`))}, nil
+}
+
+// F-MCP-J1：relay 不回话时，core 与 hub 的 initialize + tools/list 合计不到 1 秒，且一次 relay 请求都不发。
+// F-MCP-J2：目录到达后发 list_changed，下一次 tools/list 带上服务工具。
+func TestMCPHandshakeNeverWaitsForRelay(t *testing.T) {
+	const sid = "s-fmcp"
+	for _, hub := range []bool{false, true} {
+		d := &stalledRelayDelegate{mockDelegate: &mockDelegate{}, open: make(chan struct{})}
+		s := newMCPServer(d, nil)
+		ident, _, _ := s.identities.issue(sid, false)
+		ident.markAgentLocale("en")
+		ctx := withMCPIdentity(withMCPSessionID(t.Context(), sid), ident)
+		if hub {
+			s.plugins = assembleDaemonPlugins([]daemonext.DaemonPlugin{&stubSessionHubPlugin{}})
+			t.Cleanup(s.plugins.registerSessionHub(ctx, sid, &wire.AppMCPAccess{Hub: &wire.AppMCPHub{ConnectionID: "hub", Endpoint: "https://example.invalid/mcp"}}, nil, "codex"))
+		}
+		list := func() string {
+			reply, _ := s.handleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`))
+			return string(reply)
+		}
+		at := time.Now()
+		_, _ = s.handleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}`))
+		if first := list(); time.Since(at) >= time.Second || d.calls.Load() != 0 || strings.Contains(first, "reports__read") {
+			t.Fatalf("hub=%v: handshake took %v with %d relay requests", hub, time.Since(at), d.calls.Load())
+		}
+		changed := make(chan struct{}, 8)
+		defer s.mcpServices.addEmitter(sid, func() {
+			select {
+			case changed <- struct{}{}:
+			default:
+			}
+		})()
+		close(d.open)
+		warmRemoteCatalog(s, ctx) // 首次列出写出之后，连接补读缺的目录
+		select {
+		case <-changed:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("hub=%v: no list_changed after the catalog arrived", hub)
+		}
+		if second := list(); !strings.Contains(second, "reports__read") {
+			t.Fatalf("hub=%v: list after list_changed lacks the service tool: %s", hub, second)
+		}
+	}
 }

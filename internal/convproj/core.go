@@ -9,9 +9,11 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -99,6 +101,8 @@ type Projection struct {
 	restored map[string]PairRecord
 	// replaying：整体重建时把前半段重喂一遍，不重报一轮与历史配对。
 	replaying bool
+	// lineSlim 是正在投影的这一行的瘦身统计（nil = 原样），只在 feedLineLocked 期间有值。
+	lineSlim *Slim
 
 	// 一轮的状态机
 	turnID                  string // 当前轮（开着，或最近一轮）的条目编号
@@ -225,13 +229,10 @@ func NewEpoch() string {
 	return hex.EncodeToString(b[:])
 }
 
-// MaxLineBytes 是一行记录的上限。更长的行（比如整张图的编码）整行丢掉并计一次「超长行」，不撑内存。
-const MaxLineBytes = 16 << 20
-
-// NoteOversize 记一次被丢弃的超长行。
-func (p *Projection) NoteOversize() {
+// NoteDropped 记一行整条没进对话（读取器瘦身失败）：诊断里是 oversize_line，field 为「记录类型/原因」。
+func (p *Projection) NoteDropped(d Drop) {
 	p.mu.Lock()
-	p.unknown("oversize_line")
+	p.unknownField("oversize_line", d.RecordType+"/"+d.Reason)
 	p.mu.Unlock()
 }
 
@@ -344,16 +345,47 @@ func (p *Projection) snapshot(req wire.ConvSnapshotRequest, through int64, tail 
 	}
 	if tail {
 		snap.Tail, snap.Through = true, through
+		// The turn and the live layer share a quarter of the frame; their long
+		// texts are cut the same way as an oversized first item.
 		if turn := p.st.get(p.turnID); turn != nil {
-			item := *turn
+			item, _ := fitItemJSON(*turn, TailBudgetBytes/8)
 			snap.Turn = &item
 		}
 		if live := p.liveViewLocked(); len(live.Actions) > 0 || live.Queue != nil || live.TurnID != "" {
 			snap.Live = copyLive(live)
+			for i := range snap.Live.Actions {
+				snap.Live.Actions[i], _ = fitItemJSON(snap.Live.Actions[i], TailBudgetBytes/8/len(snap.Live.Actions))
+			}
 		}
+		// One tail frame holds at most TailMaxItems items and TailBudgetBytes;
+		// More tells the client to continue with AfterSeq at the last item.
+		limit := TailMaxItems
+		if req.Limit > 0 {
+			limit = min(limit, req.Limit)
+		}
+		budget := TailBudgetBytes - 1<<10
+		if base, err := json.Marshal(snap); err == nil {
+			budget -= len(base)
+		}
+		from := max(through, req.AfterSeq)
 		for _, item := range p.st.order {
-			if item.Seq > through || item.Kind == wire.ConvKindWaiting && item.State == wire.ConvWaitOpen {
-				snap.Items = append(snap.Items, *item)
+			if item.Seq > from || req.AfterSeq == 0 && item.Kind == wire.ConvKindWaiting && item.State == wire.ConvWaitOpen {
+				entry := *item
+				raw, err := json.Marshal(entry)
+				if err != nil {
+					continue
+				}
+				if len(snap.Items) >= limit || len(snap.Items) > 0 && len(raw)+1 > budget {
+					snap.More = true
+					break
+				}
+				// The first item always goes out, so it alone is cut to fit;
+				// a body reference it carries still opens the full text.
+				if len(raw)+1 > budget {
+					entry, raw = fitItemJSON(entry, budget-1)
+				}
+				budget -= len(raw) + 1
+				snap.Items = append(snap.Items, entry)
 			}
 		}
 		return snap
@@ -568,7 +600,8 @@ func (p *Projection) flushUnknownLocked() {
 	for _, t := range types {
 		count := p.unknownCounts[t]
 		p.reportedUnknown[t] = count
-		p.shapes = append(p.shapes, wire.ConvShape{SessionID: p.opt.SessionID, Vendor: p.opt.Vendor, Version: p.opt.Version, RecordType: t, Count: count})
+		recordType, field, _ := strings.Cut(t, unknownFieldSep)
+		p.shapes = append(p.shapes, wire.ConvShape{SessionID: p.opt.SessionID, Vendor: p.opt.Vendor, Version: p.opt.Version, RecordType: recordType, Field: field, Count: count})
 	}
 }
 
@@ -690,6 +723,15 @@ func (p *Projection) send(o outbox) {
 	}
 	if o.ingest != nil && p.opt.Ingest != nil {
 		p.opt.Ingest(*o.ingest)
+		if len(o.ingest.Final) > 0 {
+			p.mu.Lock()
+			if i := p.st.ingest; i != nil {
+				for _, seq := range o.ingest.Final {
+					delete(i.notified, seq)
+				}
+			}
+			p.mu.Unlock()
+		}
 	}
 }
 
@@ -847,15 +889,24 @@ func (p *Projection) ingestItemsLocked(seqs []int64, withheld []int64) ([]wire.C
 		}
 	}
 	through, cursor := s.through(), s.cursorSrc()
+	hold := func(seq int64, point ingestPoint) {
+		through = min(through, seq-1)
+		if point.src.File < cursor.File || point.src.File == cursor.File && point.off < cursor.ReadOff {
+			cursor.File, cursor.ReadOff, cursor.Anchor = point.src.File, point.off, point.anchor
+		}
+	}
 	for _, seq := range withheld {
 		i := sort.Search(len(s.order), func(i int) bool { return s.order[i].Seq >= seq })
 		if i >= len(s.order) || s.order[i].Seq != seq {
 			continue
 		}
-		through = min(through, seq-1)
-		point := s.ingest.source[s.order[i].ID]
-		if point.src.File < cursor.File || point.src.File == cursor.File && point.off < cursor.ReadOff {
-			cursor.File, cursor.ReadOff, cursor.Anchor = point.src.File, point.off, point.anchor
+		hold(seq, s.ingest.source[s.order[i].ID])
+	}
+	// Items already removed from dirty but not yet in the uploader's pending
+	// set are outside both lists above; the cursor stays before them.
+	for seq, id := range s.ingest.notified {
+		if !slices.Contains(seqs, seq) {
+			hold(seq, s.ingest.source[id])
 		}
 	}
 	return items, through, cursor
@@ -868,6 +919,14 @@ func (p *Projection) id(native string) string { return p.opt.SessionID + ":" + n
 func (p *Projection) setVersion(v string) { p.opt.Version = v }
 
 func (p *Projection) unknown(recordType string) { p.unknownCounts[recordType]++ }
+
+// unknownFieldSep 把诊断计数的键拆成 RecordType 与 Field（只带 RecordType 的键不含它）。
+const unknownFieldSep = "\x00"
+
+// unknownField 按 RecordType + Field 计数。
+func (p *Projection) unknownField(recordType, field string) {
+	p.unknownCounts[recordType+unknownFieldSep+field]++
+}
 
 // mismatch 记录形态不符：这一个会话从此降级，只上报一次。
 func (p *Projection) mismatch(recordType, field string) {

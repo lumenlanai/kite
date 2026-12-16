@@ -31,33 +31,61 @@ const (
 	convIngestBytes    = 256 << 10
 	convMaxIngestFrame = 4 << 20
 	convBackfillTail   = 256 << 20
+
+	// A body that keeps failing is treated as refused after either limit, so
+	// it cannot hold back the items and the End queued behind it.
+	convBodyAttempts = 5
+	convBodyRetryFor = 10 * time.Minute
+	// One flush uploads at most this many bodies, or for this long, before it
+	// lets a batch go out.
+	convBodyDrain    = 32
+	convBodyDrainFor = time.Second
 )
 
+type convBodyTry struct {
+	n     int
+	first time.Time
+}
+
 type convStream struct {
-	mu             sync.Mutex
-	link           *RelayLink
-	proj           *convproj.Projection
-	session        string
-	mode           string
-	req            wire.ConvStreamOpen
-	wake           chan struct{}
-	done           chan struct{}
-	first          time.Time
-	openAt         time.Time
-	initial        bool
-	resync         *wire.ConvStreamState
-	committed      []wire.ConvSeqID
-	pending        map[int64]struct{}
-	hides          []wire.ConvSeqRange
-	frozen         []wire.ConvIngest
-	sealing        bool
-	genFrom        int64
-	bodyQueue      map[string]convproj.ConvBody
-	bodyDone       map[string]string
-	bodyRetryAt    time.Time
-	incomplete     bool
-	bodyBytes      int64
-	inflight       *wire.ConvIngest
+	mu          sync.Mutex
+	link        *RelayLink
+	proj        *convproj.Projection
+	session     string
+	mode        string
+	req         wire.ConvStreamOpen
+	wake        chan struct{}
+	done        chan struct{}
+	first       time.Time
+	openAt      time.Time
+	initial     bool
+	resync      *wire.ConvStreamState
+	committed   []wire.ConvSeqID
+	pending     map[int64]struct{}
+	hides       []wire.ConvSeqRange
+	frozen      []wire.ConvIngest
+	sealing     bool
+	reseed      bool
+	genFrom     int64
+	bodyQueue   map[string]convproj.ConvBody
+	bodyDone    map[string]string
+	bodyRetryAt time.Time
+	bodyTry     map[string]convBodyTry
+	incomplete  bool
+	bodyBytes   int64
+	inflight    *wire.ConvIngest
+	// settled and reconcile carry acknowledgements and committed versions
+	// from the dispatch goroutine to the run goroutine, which applies them to
+	// pending with the projection; onAck and onState only record them.
+	settled      []wire.ConvIngest
+	reconcile    []wire.ConvSeqID
+	reconcileDue bool
+	// settling counts settle passes running without s.mu; sequences added
+	// meanwhile go to touched and stay pending. resets changes whenever
+	// pending is replaced, which discards a pass computed before it.
+	settling       int
+	touched        map[int64]struct{}
+	resets         uint64
 	ackThrough     int64
 	sentAt         time.Time
 	firstSentAt    atomic.Int64
@@ -74,6 +102,9 @@ type convStream struct {
 	bodyRejected   atomic.Int64
 	lastReject     atomic.Pointer[convUploadReject]
 	diag           atomic.Pointer[convStreamDiag]
+	// reread replays an ended session's record from the relay cursor on a
+	// fresh uploader; its own reader has exited and cannot take a resync.
+	reread func(end wire.ConvIngestEnd)
 }
 
 type convUploadReject struct {
@@ -89,11 +120,28 @@ func (s *convStream) noteReject(code string, body bool) {
 	}
 }
 
+// markIncomplete records that part of the native record could not be read:
+// the End then reports the record as incomplete.
+func (s *convStream) markIncomplete(path string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.incomplete = true
+	s.mu.Unlock()
+	if s.link != nil && s.link.log != nil {
+		s.link.log.Warn("conversation record prefix unreadable", zap.String("session", s.session), zap.String("path", path))
+	}
+}
+
 func (s *convStream) logReject(code string) {
 	if s.link != nil && s.link.log != nil {
 		fields := []zap.Field{zap.String("session", s.session), zap.String("code", code), zap.Int64("bodyRejected", s.bodyRejected.Load())}
 		if last := s.lastReject.Load(); last != nil && last.Code == code {
 			fields = append(fields, zap.Duration("rejectedAgo", time.Since(last.At)))
+		}
+		if code == "open_invalid" {
+			fields = append(fields, zap.Int64("openRefused", s.link.convOpenRefused.Load()))
 		}
 		s.link.log.Warn("对话上传被拒", fields...)
 	}
@@ -176,9 +224,18 @@ func (s *convStream) add(p convproj.IngestProgress) {
 	}
 	for _, seq := range p.Final {
 		s.pending[seq] = struct{}{}
+		if s.settling > 0 {
+			if s.touched == nil {
+				s.touched = make(map[int64]struct{})
+			}
+			s.touched[seq] = struct{}{}
+		}
 	}
 	s.hides = append(s.hides, p.Hides...)
 	for seq := range s.pending {
+		if len(p.Hides) == 0 {
+			break
+		}
 		for _, span := range p.Hides {
 			if seq >= span.From && seq <= span.To {
 				delete(s.pending, seq)
@@ -261,6 +318,8 @@ func (s *convStream) finishResync(state wire.ConvStreamState) {
 	s.mu.Lock()
 	s.ackThrough = state.Through
 	clear(s.pending)
+	s.resets++
+	s.settled, s.reconcile, s.reconcileDue = nil, nil, false
 	s.mode, s.initial = convStreamStreaming, false
 	s.first = time.Now()
 	s.force = true
@@ -276,6 +335,17 @@ func (s *convStream) end(at int64, outcome wire.ConvRecordOutcome, complete bool
 	s.mu.Lock()
 	if s.mode == convStreamLegacy || s.mode == convStreamClosed {
 		s.mu.Unlock()
+		return false
+	}
+	if s.mode == convStreamOpening && s.link != nil && !s.link.convStoreAck.Load() {
+		// The relay dropped the capability before the process ended: nothing
+		// will carry this End, so the old record path takes it and the
+		// uploader exits.
+		s.mode = convStreamClosed
+		s.firstSentAt.Store(0)
+		s.publishDiagLocked()
+		s.mu.Unlock()
+		s.signal()
 		return false
 	}
 	s.endValue = &wire.ConvIngestEnd{EndedAt: at, Outcome: outcome, Complete: complete}
@@ -306,6 +376,7 @@ func (s *convStream) run() {
 }
 
 func (s *convStream) flush(now time.Time) bool {
+	s.settle()
 	s.mu.Lock()
 	mode := s.mode
 	switch mode {
@@ -313,6 +384,16 @@ func (s *convStream) flush(now time.Time) bool {
 		s.mu.Unlock()
 		return false
 	case convStreamOpening:
+		if s.resync != nil && s.endValue != nil && s.reread != nil {
+			end, reread := *s.endValue, s.reread
+			s.mode = convStreamClosed
+			s.firstSentAt.Store(0)
+			s.publishDiagLocked()
+			s.mu.Unlock()
+			s.link.convStreams.CompareAndDelete(s.session, s)
+			go reread(end)
+			return false
+		}
 		if !s.link.convStoreAck.Load() || s.resync != nil || !s.openAt.IsZero() && now.Sub(s.openAt) < 10*time.Second {
 			s.mu.Unlock()
 			return true
@@ -344,34 +425,80 @@ func (s *convStream) flush(now time.Time) bool {
 		s.sendBatch(req, now)
 		return true
 	}
-	var body convproj.ConvBody
-	for _, payload := range s.bodyQueue {
-		body = payload
-		break
-	}
-	if body.Ref.ID != "" && !now.Before(s.bodyRetryAt) {
-		s.mu.Unlock()
-		result, wait := s.link.uploadConvBlob(s.session, body)
-		s.mu.Lock()
-		switch result {
-		case "retry":
-			s.bodyRetryAt = time.Now().Add(max(time.Second, wait))
-		default:
-			delete(s.bodyQueue, body.Ref.ID)
-			s.bodyBytes -= body.Ref.Bytes
-			s.bodyDone[body.Ref.ID] = result
-			s.bodyRetryAt = time.Time{}
-			if result != "ok" {
-				s.noteReject(result, true)
+	if body := s.nextBodyLocked(now); body.Ref.ID != "" {
+		// Drain the queue in this pass instead of one body per tick, but yield
+		// after convBodyDrain bodies or convBodyDrainFor so a batch and the End
+		// can go out between runs. The lock is never held across an upload.
+		var rejected [][2]string
+		started := time.Now()
+		for n := 1; ; n++ {
+			// The hard limit is checked before a PUT: a body whose time is up is
+			// not sent again.
+			result, wait := "blob_timeout", time.Duration(0)
+			if try := s.bodyTry[body.Ref.ID]; try.first.IsZero() || time.Since(try.first) < convBodyRetryFor {
+				s.mu.Unlock()
+				result, wait = s.link.uploadConvBlob(s.session, body)
+				s.mu.Lock()
+			}
+			if result == "retry" {
+				try := s.bodyTry[body.Ref.ID]
+				if try.first.IsZero() {
+					try.first = time.Now()
+				}
+				try.n++
+				if try.n >= convBodyAttempts {
+					result = "blob_timeout"
+				} else {
+					if s.bodyTry == nil {
+						s.bodyTry = make(map[string]convBodyTry)
+					}
+					s.bodyTry[body.Ref.ID] = try
+				}
+			}
+			switch result {
+			case "retry", "throttled":
+				// Throttling only waits for the relay's Retry-After and is not
+				// counted as a failed attempt.
+				s.bodyRetryAt = time.Now().Add(max(time.Second, wait))
+			default:
+				delete(s.bodyQueue, body.Ref.ID)
+				delete(s.bodyTry, body.Ref.ID)
+				s.bodyBytes -= body.Ref.Bytes
+				s.bodyDone[body.Ref.ID] = result
+				s.bodyRetryAt = time.Time{}
+				if result != "ok" {
+					s.noteReject(result, true)
+					rejected = append(rejected, [2]string{body.Ref.ID, result})
+				}
+			}
+			if result == "retry" || result == "throttled" || s.mode != mode || n >= convBodyDrain || time.Since(started) >= convBodyDrainFor {
+				break
+			}
+			if body = s.nextBodyLocked(time.Now()); body.Ref.ID == "" {
+				break
 			}
 		}
 		s.publishDiagLocked()
-		s.mu.Unlock()
-		if result != "ok" && result != "retry" {
-			s.logReject(result)
-			s.proj.RejectBody(body.Ref.ID)
+		if len(s.bodyQueue) > 0 && s.bodyRetryAt.IsZero() {
+			defer s.signal()
 		}
-		return true
+		if len(rejected) > 0 {
+			// The projection may call back into the uploader, so it is told
+			// unlocked; the items that can already go are still batched below.
+			s.mu.Unlock()
+			for _, r := range rejected {
+				s.logReject(r[1])
+				s.proj.RejectBody(r[0])
+			}
+			s.mu.Lock()
+		}
+		if s.mode != mode {
+			s.mu.Unlock()
+			return true
+		}
+		// The uploads took time: the batch below is stamped with the current
+		// time, not the time this pass began.
+		now = time.Now()
 	}
 	if s.sealing || s.parent != "" || now.Before(s.retryAt) ||
 		(len(s.frozen) == 0 && !s.force && s.endValue == nil && len(s.hides) == 0 && s.hideFromSrc == nil &&
@@ -398,7 +525,7 @@ func (s *convStream) flush(now time.Time) bool {
 		s.sendBatch(req, now)
 		return true
 	}
-	seqs := s.pendingSeqs()
+	seqs := s.batchSeqs(convIngestItems)
 	hides := slices.Clone(s.hides)
 	hideFromSrc := s.hideFromSrc
 	end, caught := s.endValue, s.caughtUp
@@ -461,12 +588,65 @@ func (s *convStream) flush(now time.Time) bool {
 	return true
 }
 
+// nextBodyLocked returns a queued body that may be uploaded now, or a zero body.
+func (s *convStream) nextBodyLocked(now time.Time) convproj.ConvBody {
+	if now.Before(s.bodyRetryAt) {
+		return convproj.ConvBody{}
+	}
+	for _, body := range s.bodyQueue {
+		return body
+	}
+	return convproj.ConvBody{}
+}
+
 func (s *convStream) pendingSeqs() []int64 {
 	seqs := make([]int64, 0, len(s.pending))
 	for seq := range s.pending {
 		seqs = append(seqs, seq)
 	}
 	slices.Sort(seqs)
+	return seqs
+}
+
+// batchSeqs returns the n lowest pending sequences in order, followed by the
+// rest unordered; only the batch head is sorted.
+func (s *convStream) batchSeqs(n int) []int64 {
+	seqs := make([]int64, 0, len(s.pending))
+	for seq := range s.pending {
+		seqs = append(seqs, seq)
+	}
+	if n <= 0 || len(seqs) <= n {
+		slices.Sort(seqs)
+		return seqs
+	}
+	// Max-heap of the n lowest seen so far, kept in seqs[:n].
+	head := seqs[:n]
+	down := func(i int) {
+		for {
+			c := 2*i + 1
+			if c >= n {
+				return
+			}
+			if c+1 < n && head[c+1] > head[c] {
+				c++
+			}
+			if head[i] >= head[c] {
+				return
+			}
+			head[i], head[c] = head[c], head[i]
+			i = c
+		}
+	}
+	for i := n/2 - 1; i >= 0; i-- {
+		down(i)
+	}
+	for i := n; i < len(seqs); i++ {
+		if seqs[i] < head[0] {
+			head[0], seqs[i] = seqs[i], head[0]
+			down(0)
+		}
+	}
+	slices.Sort(head)
 	return seqs
 }
 
@@ -543,7 +723,8 @@ func (s *convStream) sendBatch(req wire.ConvIngest, now time.Time) {
 	defer s.mu.Unlock()
 	if s.inflight != nil && s.inflight.Batch == req.Batch {
 		if status == 1 {
-			s.firstSentAt.CompareAndSwap(0, now.UnixNano())
+			// The wait for an ACK starts when the batch is actually queued.
+			s.firstSentAt.CompareAndSwap(0, time.Now().UnixNano())
 		} else {
 			s.sentAt = time.Time{}
 			s.retryAt = now.Add(time.Second)
@@ -556,6 +737,7 @@ func (s *convStream) sealGeneration() {
 	if s == nil {
 		return
 	}
+	s.settle()
 	s.mu.Lock()
 	if s.proj == nil || s.mode == convStreamClosed || s.mode == convStreamLegacy {
 		s.mu.Unlock()
@@ -565,6 +747,7 @@ func (s *convStream) sealGeneration() {
 	s.publishDiagLocked()
 	seqs := s.pendingSeqs()
 	clear(s.pending)
+	s.resets++
 	from := max(int64(1), s.genFrom)
 	nextBatch := s.nextBatch
 	hides, source := s.hides, s.hideFromSrc
@@ -645,6 +828,17 @@ func (s *convStream) onState(state wire.ConvStreamState) {
 			warn = state.Code
 		}
 		return
+	case "open_invalid":
+		// The relay could not decode the open: the stream ends refused and
+		// uploads nothing more.
+		s.mode = convStreamClosed
+		s.firstSentAt.Store(0)
+		s.noteReject(state.Code, false)
+		if s.link != nil {
+			s.link.convOpenRefused.Add(1)
+		}
+		warn = state.Code
+		return
 	case "batch_invalid":
 		s.noteReject(state.Code, false)
 		warn = state.Code
@@ -664,15 +858,12 @@ func (s *convStream) onState(state wire.ConvStreamState) {
 	}
 	state.Committed = s.committed
 	s.committed = nil
-	if s.initial && (s.req.Existing || state.Cursor != nil || state.State == "backfilling" && s.endValue == nil) {
+	if s.initial && (s.reseed || s.req.Existing || state.Cursor != nil || state.State == "backfilling" && s.endValue == nil) {
+		s.reseed = false
 		s.resync = &state
 		return
 	}
-	if s.proj != nil {
-		for _, seq := range s.proj.ReconcileIngest(state.Committed) {
-			s.pending[seq] = struct{}{}
-		}
-	}
+	s.reconcile, s.reconcileDue = state.Committed, true
 	s.ackThrough = state.Through
 	s.mode, s.initial = convStreamStreaming, false
 	s.force = true
@@ -704,7 +895,7 @@ func (s *convStream) onAck(ack wire.ConvIngestAck) {
 			warn = ack.Rejected[0].Code
 			s.noteReject(warn, false)
 		}
-		s.discardBatch()
+		s.releaseBatch()
 	case "retry":
 		s.retries++
 		pause := time.Duration(ack.RetryAfterMs) * time.Millisecond
@@ -714,46 +905,107 @@ func (s *convStream) onAck(ack wire.ConvIngestAck) {
 		s.sentAt, s.retryAt = time.Time{}, time.Now().Add(pause)
 	case "refused":
 		if s.inflight.End != nil {
-			s.endValue = nil
+			// Only the items are dropped; the End stays queued for the next batch.
 			s.mode = convStreamStreaming
 		}
+		reopen := false
 		switch ack.Code {
 		case "session_unknown", "stream_deleted":
 			s.mode = convStreamClosed
+		case "batch_invalid":
+			// The relay stays on the old generation after refusing a rebuild.
+			// Reopen and resync so the next generation is built from its cursor.
+			reopen = s.inflight.Rebuild != nil
 		}
 		if ack.Code != "stream_deleted" {
 			s.noteReject(ack.Code, false)
 			warn = ack.Code
 		}
-		s.discardBatch()
+		// The next batch waits longer after each refusal in a row, so an End
+		// the relay keeps refusing is not sent again at once.
+		tries := s.retries + 1
+		s.releaseBatch()
+		s.retries = tries
+		s.retryAt = time.Now().Add(min(30*time.Second, (1<<min(tries-1, 5))*time.Second))
+		if reopen {
+			// Resync even when the relay has no cursor yet: the projection is
+			// seeded again on the relay's generation.
+			s.mode, s.initial, s.reseed = convStreamOpening, true, true
+			s.openAt, s.resync, s.committed = time.Time{}, nil, nil
+			s.frozen, s.hides, s.hideFromSrc = nil, nil, nil
+		}
 	}
 	s.signal()
 }
 
-func (s *convStream) discardBatch() {
-	req := s.inflight
-	if len(req.Items) != 0 && s.proj != nil {
-		seqs := make([]int64, len(req.Items))
-		for i, input := range req.Items {
-			seqs[i] = input.Item.Seq
-		}
-		items, _, cursor := s.proj.IngestItems(seqs, nil)
-		if cursor.Gen == req.Gen {
-			for _, item := range items {
-				i, ok := slices.BinarySearch(seqs, item.Item.Seq)
-				if ok && req.Items[i].Item.ID == item.Item.ID && req.Items[i].Item.Ver == item.Item.Ver {
-					delete(s.pending, item.Item.Seq)
-				}
-			}
-		}
-	}
-	if len(s.pending) == 0 {
+// releaseBatch ends the in-flight batch. Its items leave pending later, in
+// settle, only where the projection still holds the sent version.
+func (s *convStream) releaseBatch() {
+	if len(s.inflight.Items) != 0 {
+		s.settled = append(s.settled, *s.inflight)
+	} else if len(s.pending) == 0 {
 		s.first = time.Time{}
 	}
 	s.inflight = nil
 	s.firstSentAt.Store(0)
 	s.sentAt, s.retryAt = time.Time{}, time.Time{}
 	s.retries = 0
+}
+
+// settle applies acknowledgements and committed versions to pending. It runs
+// on the run or reader goroutine, never on the dispatch goroutine, and calls
+// the projection without s.mu: comparing against it walks and hashes items.
+func (s *convStream) settle() {
+	s.mu.Lock()
+	committed, due, settled, proj, resets := s.reconcile, s.reconcileDue, s.settled, s.proj, s.resets
+	s.reconcile, s.reconcileDue, s.settled = nil, false, nil
+	if proj == nil || !due && len(settled) == 0 {
+		s.mu.Unlock()
+		return
+	}
+	s.settling++
+	s.mu.Unlock()
+
+	var add, done []int64
+	if due {
+		add = proj.ReconcileIngest(committed)
+	}
+	for _, req := range settled {
+		seqs := make([]int64, len(req.Items))
+		for i, input := range req.Items {
+			seqs[i] = input.Item.Seq
+		}
+		items, _, cursor := proj.IngestItems(seqs, nil)
+		if cursor.Gen != req.Gen {
+			continue
+		}
+		for _, item := range items {
+			i, ok := slices.BinarySearch(seqs, item.Item.Seq)
+			if ok && req.Items[i].Item.ID == item.Item.ID && req.Items[i].Item.Ver == item.Item.Ver {
+				done = append(done, item.Item.Seq)
+			}
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.settling--
+	if s.resets == resets {
+		for _, seq := range add {
+			s.pending[seq] = struct{}{}
+		}
+		for _, seq := range done {
+			if _, again := s.touched[seq]; !again {
+				delete(s.pending, seq)
+			}
+		}
+		if len(settled) > 0 && len(s.pending) == 0 {
+			s.first = time.Time{}
+		}
+	}
+	if s.settling == 0 {
+		s.touched = nil
+	}
 }
 
 func (s *convStream) uploadBody(body convproj.ConvBody) {
@@ -835,8 +1087,12 @@ func (s *convStream) prepareBodyRefs(it *wire.ConvItem) bool {
 
 func (l *RelayLink) uploadConvBlob(session string, body convproj.ConvBody) (string, time.Duration) {
 	raw := redact.Bytes(secretEgressText(session, []byte(body.Text), secretExitArchive))
-	ctx, cancel := context.WithTimeout(l.sup.ctx, 30*time.Second)
+	// The deadline grows with the body: 30 s plus 15 s for every MiB.
+	timeout := 30*time.Second + time.Duration(body.Ref.Bytes)*15*time.Second/(1<<20)
+	ctx, cancel := context.WithTimeout(l.sup.ctx, timeout)
 	defer cancel()
+	client := *l.http
+	client.Timeout = timeout
 	u := l.httpBase + "/v1/conv/blobs/" + body.Ref.ID + "?sessionId=" + url.QueryEscape(session)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u, bytes.NewReader(raw))
 	if err != nil {
@@ -844,7 +1100,7 @@ func (l *RelayLink) uploadConvBlob(session string, body convproj.ConvBody) (stri
 	}
 	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
 	req.Header.Set("Authorization", "Bearer "+l.cfg.Token)
-	resp, err := l.http.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return "retry", 0
 	}
@@ -853,9 +1109,16 @@ func (l *RelayLink) uploadConvBlob(session string, body convproj.ConvBody) (stri
 	case http.StatusOK:
 		return "ok", 0
 	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
-		retry, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
-		return "retry", time.Duration(retry) * time.Second
+		// 429, and 503 with Retry-After, pace the uploads; any other 503 failed.
+		retry, err := strconv.Atoi(resp.Header.Get("Retry-After"))
+		if resp.StatusCode == http.StatusTooManyRequests || err == nil {
+			return "throttled", time.Duration(max(retry, 0)) * time.Second
+		}
+		return "retry", 0
 	default:
+		if resp.StatusCode >= http.StatusInternalServerError {
+			return "retry", 0
+		}
 		var failure struct {
 			Error string `json:"error"`
 		}
@@ -875,7 +1138,13 @@ func (l *RelayLink) onConvHelloAck(caps []string) {
 	l.convStreams.Range(func(_, value any) bool {
 		s := value.(*convStream)
 		s.mu.Lock()
-		if s.mode != convStreamLegacy && s.mode != convStreamClosed {
+		if !enabled && s.endValue != nil && s.mode != convStreamLegacy {
+			// An ended session has nothing left to read; it does not wait for
+			// the capability to come back.
+			s.mode = convStreamClosed
+			s.firstSentAt.Store(0)
+			s.publishDiagLocked()
+		} else if s.mode != convStreamLegacy && s.mode != convStreamClosed {
 			s.mode = convStreamOpening
 			s.resync = nil
 			s.committed = nil
@@ -891,10 +1160,17 @@ func (l *RelayLink) onConvHelloAck(caps []string) {
 	}
 }
 
+// convReplaySem bounds the ended-session replays on this machine. Orphan
+// finishing and an ended uploader's reread take slots from the same limit.
+func (l *RelayLink) convReplaySem() chan struct{} {
+	l.convReplayOnce.Do(func() { l.convReplaySlots = make(chan struct{}, 2) })
+	return l.convReplaySlots
+}
+
 func (l *RelayLink) finishOrphanConvs() {
 	work := make(chan persistedSession)
 	var workers sync.WaitGroup
-	for range 2 {
+	for range cap(l.convReplaySem()) {
 		workers.Go(func() {
 			for record := range work {
 				l.finishOrphanConv(record)
@@ -917,29 +1193,46 @@ func (l *RelayLink) finishOrphanConvs() {
 
 func (l *RelayLink) finishOrphanConv(record persistedSession) {
 	vendor := wire.VendorOf(record.Vendor)
-	row := agentRows[vendor]
-	path, err := row.archive.locate(record.Workspace, record.ResumeKey)
+	path, err := agentRows[vendor].archive.locate(record.Workspace, record.ResumeKey)
 	if err != nil || path == "" {
 		return
 	}
+	endedAt := time.Unix(record.EndedAtUnix, 0).UnixMilli()
+	if endedAt <= 0 {
+		endedAt = time.Now().UnixMilli()
+	}
+	l.replayEndedConv(record.SessionID, vendor, record.Workspace, path, endedAt, record.CleanExit)
+}
+
+// replayEndedConv reads an ended session's native record from the relay
+// cursor on an uploader of its own and sends the End.
+func (l *RelayLink) replayEndedConv(sessionID, vendor, workspace, path string, endedAt int64, clean bool) {
+	slots := l.convReplaySem()
+	select {
+	case slots <- struct{}{}:
+	case <-l.sup.ctx.Done():
+		return
+	}
+	defer func() { <-slots }()
+	row := agentRows[vendor]
 	paths := []string{path}
 	if row.archive.rolloutScan {
-		paths = codexRolloutChain(path, record.Workspace, true)
+		paths = codexRolloutChain(path, workspace, true)
 	}
 	if len(paths) == 0 {
 		return
 	}
-	s := l.newConvStream(record.SessionID, vendor, "", "", record.Workspace)
+	s := l.newConvStream(sessionID, vendor, "", "", workspace)
 	if s == nil {
 		return
 	}
 	s.req.Existing = true
 	// Use the native reader's source/offset handling without starting a carrier.
-	opts := convproj.Options{SessionID: record.SessionID, Vendor: vendor, Cwd: record.Workspace,
-		Mask: convMaskBeforeClip, Ledger: newConvFileLedger(record.SessionID, convLedgerLogger(l.sup))}
+	opts := convproj.Options{SessionID: sessionID, Vendor: vendor, Cwd: workspace,
+		Mask: convMaskBeforeClip, Ledger: newConvFileLedger(sessionID, convLedgerLogger(l.sup))}
 	s.options(&opts)
 	proj := convproj.New(opts)
-	native := &ptySession{sessionID: record.SessionID, convVendor: vendor, convProj: proj, convStream: s}
+	native := &ptySession{sessionID: sessionID, convVendor: vendor, convProj: proj, convStream: s}
 	ctx, cancel := context.WithTimeout(l.sup.ctx, 15*time.Minute)
 	defer cancel()
 	defer func() {
@@ -963,21 +1256,11 @@ func (l *RelayLink) finishOrphanConv(record persistedSession) {
 		case <-tick.C:
 		}
 	}
+	prefix := tail.offset // 已确认的读起点：缺的父节点只可能在它之前
 	// A lost Codex cursor may point to a generation before a rollback.
 	// Replay the retained prefix chain before reading the replacement tail.
-	if tail.offset == 0 && len(paths) > 1 {
-		chain := &codexPanelTailer{sess: native, state: newCodexPanelState()}
-		for i, path := range paths[:len(paths)-1] {
-			if ctx.Err() != nil {
-				return
-			}
-			meta, ok := readCodexRolloutMeta(paths[i+1])
-			if !ok {
-				return
-			}
-			native.convSource(path)
-			chain.replayPrefix(path, meta.BaseEndOrdinal)
-		}
+	if tail.offset == 0 && len(paths) > 1 && !replayCodexChain(native, paths, func() bool { return ctx.Err() != nil }) {
+		return
 	}
 	native.convSource(tail.path)
 	limits := row.conv.subtaskTail.limits
@@ -989,21 +1272,15 @@ func (l *RelayLink) finishOrphanConv(record persistedSession) {
 		if len(chunk) == 0 {
 			break
 		}
-		tail.splitLines(chunk, convproj.MaxLineBytes, native.queueConvLine, native.convOversize)
+		tail.splitLines(chunk, nativeSink{line: native.queueConvLine, drop: native.convDropped})
 		native.flushConvLines(true)
 	}
 	if ctx.Err() != nil {
 		return
 	}
-	if parent := s.missingParent(); parent != "" {
-		s.resolveParent(parent, nil, false)
-	}
-	endedAt := time.Unix(record.EndedAtUnix, 0).UnixMilli()
-	if endedAt <= 0 {
-		endedAt = time.Now().UnixMilli()
-	}
+	resolveConvPrefixParent(native, tail.path, prefix)
 	proj.ProcessExited(endedAt)
-	s.end(endedAt, wire.ConvRecordOutcome{}, record.CleanExit && len(tail.partial) == 0)
+	s.end(endedAt, wire.ConvRecordOutcome{}, clean && len(tail.partial) == 0 && !tail.slimming)
 	select {
 	case <-ctx.Done():
 	case <-s.done:

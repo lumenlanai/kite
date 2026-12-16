@@ -648,9 +648,6 @@ func (s *acpSession) handshake(parent context.Context, resumeID string) error {
 	s.imageModel = s.modelRawLocked()
 	s.state = dshIdle
 	s.handshakeAt = s.clock.Now()
-	s.outFrame(wire.TypeSessionRuntimeOptions, wire.SessionRuntimeOptions{
-		SessionID: s.id, Options: wire.RuntimeOptions{Source: wire.RuntimeSourceSendNow, At: s.handshakeAt, SendNowMode: s.sendNowMode},
-	})
 	s.proj.SetCommands(s.commandsLocked())
 	s.rec.add(s.clock.Now(), "session", map[string]any{"runId": s.runID, "nativeId": s.agentID, "resumed": resumeID != ""})
 	s.saveStateLocked()

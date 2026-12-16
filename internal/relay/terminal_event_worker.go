@@ -602,7 +602,7 @@ func (a *App) applyTerminalInboxEvent(ctx context.Context, inbox TerminalInboxEv
 		if session.MachineID != inbox.MachineID {
 			return terminalInboxPermanent("mcp state belongs to another machine")
 		}
-		if a.sessions.SetMCPState(event.SessionID, event.ToolsAttached, sanitizeMCPState(event.MCP)) {
+		if a.applyMCPState(event.SessionID, event.ToolsAttached, sanitizeMCPState(event.MCP)) {
 			a.broadcastFleet()
 		}
 		return nil

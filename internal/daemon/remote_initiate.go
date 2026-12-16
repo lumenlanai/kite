@@ -253,7 +253,7 @@ func (l *RelayLink) ActionCall(
 func actionCallResetOnDrop(method string) bool {
 	switch method {
 	case sessiontools.MethodWaitEvents, "kite_list_member_events", actionMethodWaitInbox,
-		wire.MethodConversationToolsList, wire.MethodMCPServicesList:
+		wire.MethodConversationToolsList, wire.MethodMCPServicesList, actionMethodIdentity:
 		return true
 	}
 	return false

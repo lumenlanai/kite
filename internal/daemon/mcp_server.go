@@ -89,9 +89,6 @@ type mcpServer struct {
 	// identities 是本机会话身份凭据表：hello 里自报的会话 id 必须在这里验过密钥才会绑定。
 	// 永不为 nil——空表等于「没有任何会话能绑定」，是安全的默认。
 	identities *mcpIdentityRegistry
-	// agentLocales 缓存会话的 agentLocale：identity 回答里带，每条会话只问 relay 一次。
-	// 语言在会话开始时固定、续接不变，所以按会话缓存是稳定的；查不到按 zh。空 = 还没问过。
-	agentLocales sync.Map // sessionID -> agenttext.Locale
 	// plugins 是这条链接装配的插件（指引、记忆工具补丁与插件本地工具）；单测与未接 relay 时为 nil。
 	plugins           *daemonPluginSet
 	mcpServices       *mcpServiceState
@@ -99,6 +96,12 @@ type mcpServer struct {
 	catalogMu         sync.Mutex
 	catalogReads      map[catalogReadKey]chan struct{}
 	fleet             fleetCache
+	// relayIdentities 是 relay 对每条会话身份的最近一次回答（角色、语言、可选能力），catalogMu 保护。
+	// MCP 握手只读它、不等它（F-MCP I1）；工具调用的闸门仍现问 relay。
+	relayIdentities map[string]relayIdentity
+	// hubTools 记住握手时算出的本地工具面，initialize 的指引与随后的 tools/list 共用一份（F-MCP R5）。
+	hubToolsMu sync.Mutex
+	hubTools   map[string]hubToolsMemo
 }
 
 func newMCPServer(del remoteDelegate, log *zap.Logger) *mcpServer {
@@ -110,7 +113,18 @@ func newMCPServer(del remoteDelegate, log *zap.Logger) *mcpServer {
 	if link, ok := del.(*RelayLink); ok {
 		server.mcpServices = &link.mcpServices
 		server.conversationTools = &link.conversationTools
+		refetch := func() {
+			for _, sessionID := range server.identities.catalogSessions() {
+				server.prefetchRemoteCatalog(sessionID)
+			}
+		}
+		link.mcpServices.refetch.Store(&refetch)
+		reread := server.prefetchRemoteCatalog
+		link.mcpServices.reread.Store(&reread)
 	}
+	// The catalogs are read when a PTY or ACP session is issued its identity, before the
+	// process starts, so the first tools/list usually finds them in the cache.
+	server.identities.onSpawn = func(sessionID string) { server.prefetchRemoteCatalog(sessionID) }
 	return server
 }
 
@@ -232,6 +246,7 @@ func (s *mcpServer) encode(id json.RawMessage, result any, rerr *rpcError) ([]by
 }
 
 func (s *mcpServer) initializeResult(ctx context.Context) map[string]any {
+	ctx = withMCPHandshake(ctx)
 	capabilities := map[string]any{"tools": map[string]any{"listChanged": true}}
 	if s.dshAskAvailable(ctx) {
 		capabilities["resources"] = map[string]any{}
@@ -274,6 +289,12 @@ func (s *mcpServer) sessionHub(ctx context.Context) daemonext.SessionToolHub {
 type hubLocal struct{ s *mcpServer }
 
 func (h hubLocal) Tools(ctx context.Context) []json.RawMessage {
+	key, memo := h.s.hubToolsKey(ctx)
+	if memo {
+		if out, ok := h.s.cachedHubTools(key); ok {
+			return out
+		}
+	}
 	tools, _ := h.s.fullToolsListResult(ctx)["tools"].([]mcpTool)
 	out := make([]json.RawMessage, 0, len(tools))
 	for _, tool := range tools {
@@ -283,7 +304,59 @@ func (h hubLocal) Tools(ctx context.Context) []json.RawMessage {
 		raw, _ := json.Marshal(tool)
 		out = append(out, raw)
 	}
+	if memo {
+		h.s.storeHubTools(key, out)
+	}
 	return out
+}
+
+// hubToolsMemo 是一次握手算出的本地工具面。目录或身份一变（emit 计数前进），或过了几秒，就重算。
+type hubToolsMemo struct {
+	key   hubToolsKey
+	at    time.Time
+	tools []json.RawMessage
+}
+
+type hubToolsKey struct {
+	ident   *mcpIdentity
+	changes uint64
+	gen     uint64
+}
+
+const hubToolsMemoTTL = 5 * time.Second
+
+// hubToolsKey 只给握手用：工具调用路径上的身份读法不同，不共用这份记忆。
+func (s *mcpServer) hubToolsKey(ctx context.Context) (hubToolsKey, bool) {
+	ident := mcpIdentityFrom(ctx)
+	if !mcpHandshakeFrom(ctx) || ident == nil || ident.sessionID != mcpSessionIDFrom(ctx) {
+		return hubToolsKey{}, false
+	}
+	return hubToolsKey{ident: ident, changes: s.mcpServices.changes.Load(), gen: s.catalogGeneration()}, true
+}
+
+func (s *mcpServer) cachedHubTools(key hubToolsKey) ([]json.RawMessage, bool) {
+	s.hubToolsMu.Lock()
+	defer s.hubToolsMu.Unlock()
+	memo, ok := s.hubTools[key.ident.sessionID]
+	if !ok || memo.key != key || time.Since(memo.at) >= hubToolsMemoTTL {
+		return nil, false
+	}
+	return memo.tools, true
+}
+
+func (s *mcpServer) storeHubTools(key hubToolsKey, tools []json.RawMessage) {
+	s.hubToolsMu.Lock()
+	defer s.hubToolsMu.Unlock()
+	if s.hubTools == nil {
+		s.hubTools = make(map[string]hubToolsMemo)
+	}
+	now := time.Now()
+	for sid, memo := range s.hubTools {
+		if now.Sub(memo.at) >= hubToolsMemoTTL {
+			delete(s.hubTools, sid)
+		}
+	}
+	s.hubTools[key.ident.sessionID] = hubToolsMemo{key: key, at: now, tools: slices.Clip(tools)}
 }
 
 func (h hubLocal) ActionRole(ctx context.Context) string {
@@ -326,44 +399,22 @@ func (s *mcpServer) instructionsFor(ctx context.Context, profile string) string 
 	return out
 }
 
-// agentLocale 是这条连接所属会话的智能体语言。每条会话只问 relay 一次并缓存；
-// 没有会话（领队 / 执行体 / 记忆这几档）或查不到时按 zh，不阻塞 initialize。
+// agentLocale 是这条连接所属会话的智能体语言，只读本地：起会话时 relay 带下的语言，
+// 其次是 relay 身份回答里记下的，都没有按 zh。从不为它问 relay（F-MCP I1）。
 func (s *mcpServer) agentLocale(ctx context.Context) agenttext.Locale {
 	sessionID := mcpSessionIDFrom(ctx)
 	if sessionID == "" {
 		return agenttext.ZH
 	}
-	if v, ok := s.agentLocales.Load(sessionID); ok {
-		if loc, ok := v.(agenttext.Locale); ok {
-			return loc
+	if ident := mcpIdentityFrom(ctx); ident != nil && ident.sessionID == sessionID {
+		if raw := ident.localAgentLocale(); raw != "" {
+			return agenttext.Normalize(raw)
 		}
 	}
-	loc := agenttext.ZH
-	if raw, ok := s.queryAgentLocale(ctx, sessionID); ok {
-		loc = agenttext.Normalize(raw)
+	if facts, ok := s.cachedRelayIdentity(sessionID); ok && facts.locale != "" {
+		return agenttext.Normalize(facts.locale)
 	}
-	s.agentLocales.Store(sessionID, loc)
-	return loc
-}
-
-// queryAgentLocale 向 relay 的 identity 取会话语言；ok=false 表示没拿到可信的答复。
-func (s *mcpServer) queryAgentLocale(ctx context.Context, sessionID string) (string, bool) {
-	if s.del == nil {
-		return "", false
-	}
-	checkCtx, cancel := context.WithTimeout(ctx, sessionIdentityTimeout)
-	defer cancel()
-	response, err := s.del.ActionCall(checkCtx, sessionID, actionMethodIdentity, nil)
-	if err != nil || response.Status != wire.ActionToolStatusOK {
-		return "", false
-	}
-	var identity struct {
-		AgentLocale string `json:"agentLocale"`
-	}
-	if json.Unmarshal(response.Data, &identity) != nil {
-		return "", false
-	}
-	return identity.AgentLocale, true
+	return agenttext.ZH
 }
 
 // mcpInstructionsFor 按**这条连接拿得到的工具面**给指引。
@@ -865,8 +916,41 @@ func (s *mcpServer) catalogGeneration() uint64 {
 	return 0
 }
 
+// prefetchRemoteCatalog 在握手之外补读这条会话的远端目录与身份：会话起来前、relay 连上后、首次列出工具后。
+// 读到的东西与上次不同才发 list_changed。工具档取签发时登记的。
 func (s *mcpServer) prefetchRemoteCatalog(sessionID string) {
-	s.startRemoteCatalog(sessionID, "")
+	profile := ""
+	if ident := s.identities.lookup(sessionID); ident != nil {
+		profile = ident.profile
+		if profile == "" && ident.localActionRole() == wire.ActionRoleWorker {
+			profile = wire.ToolProfileWorker
+		}
+	}
+	s.startRemoteCatalog(sessionID, profile)
+}
+
+// startReadLocked 起一次远端读取；同一个键已经在读就并进去。调用方持有 catalogMu。
+func (s *mcpServer) startReadLocked(key catalogReadKey, sessionID string, read func(context.Context)) chan struct{} {
+	if inFlight := s.catalogReads[key]; inFlight != nil {
+		return inFlight
+	}
+	if s.catalogReads == nil {
+		s.catalogReads = make(map[catalogReadKey]chan struct{})
+	}
+	done := make(chan struct{})
+	s.catalogReads[key] = done
+	go func() {
+		defer func() {
+			s.catalogMu.Lock()
+			delete(s.catalogReads, key)
+			close(done)
+			s.catalogMu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), remoteCatalogReadTimeout)
+		defer cancel()
+		read(withMCPSessionID(ctx, sessionID))
+	}()
+	return done
 }
 
 func (s *mcpServer) startRemoteCatalog(sessionID string, profile string) []<-chan struct{} {
@@ -882,27 +966,7 @@ func (s *mcpServer) startRemoteCatalog(sessionID string, profile string) []<-cha
 	defer s.catalogMu.Unlock()
 	var pending []<-chan struct{}
 	add := func(key catalogReadKey, read func(context.Context)) {
-		if inFlight := s.catalogReads[key]; inFlight != nil {
-			pending = append(pending, inFlight)
-			return
-		}
-		if s.catalogReads == nil {
-			s.catalogReads = make(map[catalogReadKey]chan struct{})
-		}
-		done := make(chan struct{})
-		s.catalogReads[key] = done
-		pending = append(pending, done)
-		go func() {
-			defer func() {
-				s.catalogMu.Lock()
-				delete(s.catalogReads, key)
-				close(done)
-				s.catalogMu.Unlock()
-			}()
-			ctx, cancel := context.WithTimeout(context.Background(), remoteCatalogReadTimeout)
-			defer cancel()
-			read(withMCPSessionID(ctx, sessionID))
-		}()
+		pending = append(pending, s.startReadLocked(key, sessionID, read))
 	}
 	if profile == "" && (s.fleet.gen != gen || now.Sub(s.fleet.at) >= time.Minute) {
 		add(catalogReadKey{kind: "fleet", gen: gen}, func(ctx context.Context) {
@@ -923,17 +987,19 @@ func (s *mcpServer) startRemoteCatalog(sessionID string, profile string) []<-cha
 	if sessionID == "" {
 		return pending
 	}
+	if facts, ok := s.relayIdentities[sessionID]; !ok || facts.gen != gen || now.Sub(facts.at) >= time.Minute {
+		add(catalogReadKey{sessionID: sessionID, kind: "identity", gen: gen}, func(ctx context.Context) {
+			s.fetchRelayIdentity(ctx, sessionID, gen)
+		})
+	}
 	if s.mcpServicesOffered() {
 		state := s.mcpServices
 		state.mu.Lock()
 		cached, version := state.cache[sessionID], state.version
+		retrying := state.retrying[sessionID]
 		state.mu.Unlock()
-		if !now.Before(cached.expires) {
-			add(catalogReadKey{sessionID: sessionID, kind: "services", gen: version}, func(ctx context.Context) {
-				if _, ok := s.fetchMCPServices(ctx, sessionID, version); ok {
-					s.mcpServices.emit(sessionID)
-				}
-			})
+		if !retrying && !now.Before(cached.expires) {
+			add(catalogReadKey{sessionID: sessionID, kind: "services", gen: version}, s.servicesRead(sessionID, version))
 		}
 	}
 	if profile == "" && s.conversationToolsOffered() {
@@ -945,7 +1011,8 @@ func (s *mcpServer) startRemoteCatalog(sessionID string, profile string) []<-cha
 		if !retrying && !now.Before(cached.expires) {
 			add(catalogReadKey{sessionID: sessionID, kind: "conversation", gen: version}, func(ctx context.Context) {
 				if catalog, ok := s.fetchConversationTools(ctx, sessionID, nil); ok {
-					if changed, saved := s.cacheConversationTools(sessionID, version, catalog); saved && changed {
+					// The entry was missing or expired, so the handshake listed none of these tools.
+					if _, saved := s.cacheConversationTools(sessionID, version, catalog); saved {
 						s.mcpServices.emit(sessionID)
 					}
 					return
@@ -957,27 +1024,192 @@ func (s *mcpServer) startRemoteCatalog(sessionID string, profile string) []<-cha
 	return pending
 }
 
+// servicesRead 是一次服务目录读取：只在缓存缺失或过期时起，那时握手列不出这些工具，
+// 所以读到就通知；失败转入重试。
+func (s *mcpServer) servicesRead(sessionID string, version uint64) func(context.Context) {
+	return func(ctx context.Context) {
+		if _, ok := s.fetchMCPServices(ctx, sessionID, version); !ok {
+			s.retryMCPServices(sessionID, version)
+		} else {
+			s.mcpServices.emit(sessionID)
+		}
+	}
+}
+
+// joinServicesRead 在握手之外要服务目录而缓存里没有时用：与在途的预取并成一次读取，等它读完。
+func (s *mcpServer) joinServicesRead(ctx context.Context, sessionID string, version uint64) {
+	s.catalogMu.Lock()
+	done := s.startReadLocked(catalogReadKey{sessionID: sessionID, kind: "services", gen: version}, sessionID, s.servicesRead(sessionID, version))
+	s.catalogMu.Unlock()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
+
+// relayIdentity 是 relay 对一条会话身份的一次回答。
+type relayIdentity struct {
+	gen    uint64
+	at     time.Time
+	role   wire.ActionRole
+	locale string
+	caps   localSessionCapabilities
+}
+
+func (s *mcpServer) cachedRelayIdentity(sessionID string) (relayIdentity, bool) {
+	gen := s.catalogGeneration()
+	s.catalogMu.Lock()
+	defer s.catalogMu.Unlock()
+	facts, ok := s.relayIdentities[sessionID]
+	return facts, ok && facts.gen == gen
+}
+
+// fetchRelayIdentity 问一次 relay 并记下回答。握手时已按旧回答（或本地事实）列过工具，
+// 新回答让工具面变了就发 list_changed。
+func (s *mcpServer) fetchRelayIdentity(ctx context.Context, sessionID string, gen uint64) (relayIdentity, bool) {
+	checkCtx, cancel := context.WithTimeout(ctx, sessionIdentityTimeout)
+	defer cancel()
+	r, err := s.del.ActionCall(checkCtx, sessionID, actionMethodIdentity, nil)
+	if err != nil || r.Status != wire.ActionToolStatusOK {
+		return relayIdentity{}, false
+	}
+	var v struct {
+		Role              wire.ActionRole `json:"role"`
+		AgentLocale       string          `json:"agentLocale"`
+		CanRestartMachine bool            `json:"canRestartMachine"`
+		CanInstallAgents  bool            `json:"canInstallAgents"`
+		CanEnrollMachines bool            `json:"canEnrollMachines"`
+	}
+	if json.Unmarshal(r.Data, &v) != nil {
+		return relayIdentity{}, false
+	}
+	facts := relayIdentity{gen: gen, at: time.Now(), role: v.Role, locale: v.AgentLocale}
+	if v.Role == "" {
+		facts.caps = localSessionCapabilities{canRestart: v.CanRestartMachine, canInstall: v.CanInstallAgents, canEnroll: v.CanEnrollMachines}
+	}
+	local := s.identities.lookup(sessionID).localActionRole()
+	s.catalogMu.Lock()
+	prev, had := s.relayIdentities[sessionID]
+	if s.relayIdentities == nil {
+		s.relayIdentities = make(map[string]relayIdentity)
+	}
+	if s.catalogGeneration() == gen {
+		s.relayIdentities[sessionID] = facts
+	}
+	s.catalogMu.Unlock()
+	before := handshakeView(prev, had && prev.gen == gen, local)
+	if before != handshakeView(facts, true, local) {
+		s.mcpServices.emit(sessionID)
+	}
+	return facts, true
+}
+
+// identityView 是身份里决定工具面的那几项。
+type identityView struct {
+	role wire.ActionRole
+	caps localSessionCapabilities
+}
+
+// handshakeView 是握手按这份回答（ok=false 即还没有回答）会给出的工具面。
+func handshakeView(facts relayIdentity, ok bool, local wire.ActionRole) identityView {
+	if local != "" {
+		if ok && facts.role != "" {
+			return identityView{role: facts.role}
+		}
+		if ok {
+			return identityView{role: wire.ActionRoleWorker}
+		}
+		return identityView{role: local}
+	}
+	if !ok {
+		return identityView{}
+	}
+	return identityView{role: facts.role, caps: facts.caps}
+}
+
+// sessionIdentity 是这条连接的身份事实。握手只读记下的回答，没有就按本地事实（F-MCP I1）；
+// 工具调用的闸门现问 relay（与在途的读取并成一次）。
+func (s *mcpServer) sessionIdentity(ctx context.Context) identityView {
+	sessionID := mcpSessionIDFrom(ctx)
+	local := mcpIdentityFrom(ctx).localActionRole()
+	if sessionID == "" {
+		return identityView{}
+	}
+	if mcpHandshakeFrom(ctx) {
+		facts, ok := s.cachedRelayIdentity(sessionID)
+		return handshakeView(facts, ok, local)
+	}
+	if s.del == nil {
+		return handshakeView(relayIdentity{}, true, local)
+	}
+	gen := s.catalogGeneration()
+	asked := time.Now()
+	s.catalogMu.Lock()
+	done := s.startReadLocked(catalogReadKey{sessionID: sessionID, kind: "identity", gen: gen}, sessionID, func(ctx context.Context) {
+		s.fetchRelayIdentity(ctx, sessionID, gen)
+	})
+	s.catalogMu.Unlock()
+	wait := time.NewTimer(sessionIdentityTimeout)
+	defer wait.Stop()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	case <-wait.C:
+	}
+	// 只认这次问到的回答：读取失败时缓存里留着的是更早的。
+	facts, ok := s.cachedRelayIdentity(sessionID)
+	ok = ok && !facts.at.Before(asked)
+	if local != "" && !ok {
+		// 没拿到可信回答：行动里的会话按最严格的执行体档收紧。
+		return identityView{role: wire.ActionRoleWorker}
+	}
+	return handshakeView(facts, ok, local)
+}
+
+// mcpHandshakeKey 标出 initialize 与 tools/list：这两步响应之前不发任何跨机请求（F-MCP I1），
+// 身份、服务目录、机群清单都只读已有的；没有的等首次列出之后补读，读到了发 list_changed。
+type mcpHandshakeKey struct{}
+
+func withMCPHandshake(ctx context.Context) context.Context {
+	return context.WithValue(ctx, mcpHandshakeKey{}, true)
+}
+
+func mcpHandshakeFrom(ctx context.Context) bool {
+	handshake, _ := ctx.Value(mcpHandshakeKey{}).(bool)
+	return handshake
+}
+
+// waitForRemoteCatalog 只等这条会话已经在途的远端读取（最多 remoteCatalogWait），自己不起读取、
+// 也不先问角色：起会话时的预取多半已经读完，没读完的到了再通知。
 func (s *mcpServer) waitForRemoteCatalog(ctx context.Context) context.Context {
 	if ctx.Value(remoteCatalogListKey{}) != nil {
 		return ctx
 	}
-	profile := mcpToolProfileFrom(ctx)
-	if profile == "" && s.actionRoleForSession(ctx) == wire.ActionRoleWorker {
-		profile = wire.ToolProfileWorker
-	}
-	ready := s.startRemoteCatalog(mcpSessionIDFrom(ctx), profile)
-	if len(ready) > 0 {
-		wait, cancel := context.WithTimeout(ctx, remoteCatalogWait)
-		defer cancel()
-		for _, done := range ready {
-			select {
-			case <-done:
-			case <-wait.Done():
-				return context.WithValue(ctx, remoteCatalogListKey{}, true)
-			}
+	listed := context.WithValue(ctx, remoteCatalogListKey{}, true)
+	sessionID := mcpSessionIDFrom(ctx)
+	s.catalogMu.Lock()
+	var pending []chan struct{}
+	for key, done := range s.catalogReads {
+		if key.kind == "fleet" || (sessionID != "" && key.sessionID == sessionID) {
+			pending = append(pending, done)
 		}
 	}
-	return context.WithValue(ctx, remoteCatalogListKey{}, true)
+	s.catalogMu.Unlock()
+	if len(pending) == 0 {
+		return listed
+	}
+	wait := time.NewTimer(remoteCatalogWait)
+	defer wait.Stop()
+	for _, done := range pending {
+		select {
+		case <-done:
+		case <-wait.C:
+			return listed
+		case <-ctx.Done():
+			return listed
+		}
+	}
+	return listed
 }
 
 // toolsListResult 组装 tools/list 响应，并在 remote_shell / remote_agent 的描述里**动态注入当前机群清单**
@@ -985,7 +1217,7 @@ func (s *mcpServer) waitForRemoteCatalog(ctx context.Context) context.Context {
 // 拉清单是尽力而为——失败 / 超时 / 未连 relay 时回落纯静态工具（agent 仍可用 list_machines 实时查），
 // 绝不因机群暂不可达而让 tools/list 报错。清单只是**描述文本**：不注入 key、不覆盖 HOME。
 func (s *mcpServer) toolsListResult(ctx context.Context) map[string]any {
-	ctx = s.waitForRemoteCatalog(ctx)
+	ctx = s.waitForRemoteCatalog(withMCPHandshake(ctx))
 	if hub := s.sessionHub(ctx); hub != nil {
 		tools := make([]json.RawMessage, 0)
 		for _, raw := range hub.ToolsList(ctx, hubLocal{s}) {
@@ -1267,7 +1499,8 @@ func localLoopTools() []sessiontools.Tool {
 	return out
 }
 
-// actionRoleForSession 问 relay 这个会话在行动里是什么角色（"" = 普通会话）。
+// actionRoleForSession 是这个会话在行动里的角色（"" = 普通会话）。握手时只读记下的 relay 回答，
+// 还没有回答就用起会话时 relay 签发的角色（SessionStart.ActionRole）；工具调用时现问 relay。
 //
 // 🔴 查不到不等于「不是执行体」。出错、状态不是 OK、回包解析不了，都不能落成 ""——
 // 调用方只在角色为 worker 时才收紧工具面，空角色就是整张工具表。
@@ -1280,37 +1513,7 @@ func localLoopTools() []sessiontools.Tool {
 // 本地记录只用来收紧，权威仍是 relay；行动角色为空的会话（主持、代号行动的分路、普通会话）
 // 不受任何影响。
 func (s *mcpServer) actionRoleForSession(ctx context.Context) wire.ActionRole {
-	sessionID := mcpSessionIDFrom(ctx)
-	if sessionID == "" {
-		return ""
-	}
-	if role, ok := s.queryActionRole(ctx, sessionID); ok && role != "" {
-		return role
-	}
-	if mcpIdentityFrom(ctx).localActionRole() != "" {
-		return wire.ActionRoleWorker
-	}
-	return ""
-}
-
-// queryActionRole 向 relay 查会话角色；ok=false 表示没拿到可信的答复。
-func (s *mcpServer) queryActionRole(ctx context.Context, sessionID string) (wire.ActionRole, bool) {
-	if s.del == nil {
-		return "", false
-	}
-	checkCtx, cancel := context.WithTimeout(ctx, sessionIdentityTimeout)
-	defer cancel()
-	response, err := s.del.ActionCall(checkCtx, sessionID, actionMethodIdentity, nil)
-	if err != nil || response.Status != wire.ActionToolStatusOK {
-		return "", false
-	}
-	var identity struct {
-		Role wire.ActionRole `json:"role"`
-	}
-	if json.Unmarshal(response.Data, &identity) != nil {
-		return "", false
-	}
-	return identity.Role, true
+	return s.sessionIdentity(ctx).role
 }
 
 // leadProfileToolNames 是**领队档**看得见的工具：只有查的。
@@ -3066,26 +3269,10 @@ func localSessionOnlyText() string {
 type localSessionCapabilities struct{ canRestart, canInstall, canEnroll bool }
 
 func (s *mcpServer) localSessionCaps(ctx context.Context) localSessionCapabilities {
-	sid := mcpSessionIDFrom(ctx)
-	if sid == "" || s.del == nil || mcpIdentityFrom(ctx).localActionRole() != "" {
+	if mcpIdentityFrom(ctx).localActionRole() != "" {
 		return localSessionCapabilities{}
 	}
-	check, cancel := context.WithTimeout(ctx, sessionIdentityTimeout)
-	defer cancel()
-	r, err := s.del.ActionCall(check, sid, actionMethodIdentity, nil)
-	if err != nil || r.Status != wire.ActionToolStatusOK {
-		return localSessionCapabilities{}
-	}
-	var v struct {
-		Role              wire.ActionRole `json:"role"`
-		CanRestartMachine bool            `json:"canRestartMachine"`
-		CanInstallAgents  bool            `json:"canInstallAgents"`
-		CanEnrollMachines bool            `json:"canEnrollMachines"`
-	}
-	if json.Unmarshal(r.Data, &v) != nil || v.Role != "" {
-		return localSessionCapabilities{}
-	}
-	return localSessionCapabilities{canRestart: v.CanRestartMachine, canInstall: v.CanInstallAgents, canEnroll: v.CanEnrollMachines}
+	return s.sessionIdentity(ctx).caps
 }
 func (s *mcpServer) localRestartToolsAllowed(ctx context.Context) bool {
 	return s.localSessionCaps(ctx).canRestart

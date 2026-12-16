@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -27,11 +28,34 @@ type mcpServiceEmitter struct {
 	emit func()
 }
 
+// A session's services catalog is in one of three states: not read yet (no cache
+// entry), failed (retrying holds it until a read succeeds or the connection changes), or
+// loaded (a cache entry with a revision; its list may be empty). An entry past its expiry
+// counts as not read: the handshake lists nothing for it, so every read that loads the
+// catalog announces list_changed.
 type mcpServiceState struct {
-	mu       sync.Mutex
-	cache    map[string]mcpCachedServices
-	emitters map[string]map[*mcpServiceEmitter]struct{}
-	version  uint64
+	// changes 每发一次目录变更（emit）或作废一次缓存就前进，握手记下的工具面据此失效。
+	changes     atomic.Uint64
+	mu          sync.Mutex
+	cache       map[string]mcpCachedServices
+	retrying    map[string]bool
+	retryDelays []time.Duration
+	emitters    map[string]map[*mcpServiceEmitter]struct{}
+	version     uint64
+	// disconnected is closed when the connection changes (invalidate): pending retries stop at once.
+	disconnected chan struct{}
+	// refetch reads the remote catalogs again for every running session: set by the MCP
+	// server, run once the relay accepted a connection. Arriving catalogs send list_changed.
+	refetch atomic.Pointer[func()]
+	// reread reads one session's catalogs again, set by the MCP server: a catalog change is
+	// announced once the new catalog is in the cache, so the list that follows has it.
+	reread atomic.Pointer[func(sessionID string)]
+}
+
+func (s *mcpServiceState) linkReady() {
+	if refetch := s.refetch.Load(); refetch != nil {
+		go (*refetch)()
+	}
 }
 
 func (l *RelayLink) MCPServicesOffered() bool { return l.mcpServicesOffered.Load() }
@@ -42,10 +66,68 @@ func (s *mcpServer) mcpServicesOffered() bool {
 }
 
 func (s *mcpServiceState) invalidate() {
+	s.changes.Add(1)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.disconnected != nil {
+		close(s.disconnected)
+		s.disconnected = nil
+	}
 	s.version++
 	clear(s.cache)
+	clear(s.retrying)
+}
+
+// retryMCPServices reads a failed catalog again until it loads, then announces it. A new
+// connection changes the version and ends the retries; hello.ack reads it afresh.
+func (s *mcpServer) retryMCPServices(id string, version uint64) {
+	state := s.mcpServices
+	state.mu.Lock()
+	if state.version != version || state.retrying[id] || !s.mcpServicesOffered() {
+		state.mu.Unlock()
+		return
+	}
+	if state.retrying == nil {
+		state.retrying = make(map[string]bool)
+	}
+	state.retrying[id] = true
+	if state.disconnected == nil {
+		state.disconnected = make(chan struct{})
+	}
+	disconnected := state.disconnected
+	delays := state.retryDelays
+	if delays == nil {
+		delays = []time.Duration{2 * time.Second, 5 * time.Second, 15 * time.Second, 30 * time.Second}
+	}
+	state.mu.Unlock()
+	go func() {
+		defer func() {
+			state.mu.Lock()
+			if state.version == version {
+				delete(state.retrying, id)
+			}
+			state.mu.Unlock()
+		}()
+		for _, delay := range delays {
+			timer := time.NewTimer(delay)
+			select {
+			case <-disconnected:
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			state.mu.Lock()
+			stale := state.version != version
+			state.mu.Unlock()
+			if stale {
+				return
+			}
+			if _, ok := s.fetchMCPServices(context.Background(), id, version); ok {
+				state.emit(id)
+				return
+			}
+		}
+	}()
 }
 
 func (s *mcpServiceState) addEmitter(session string, emit func()) func() {
@@ -84,13 +166,22 @@ func (l *RelayLink) handleMCPServicesChanged(f wire.Frame) {
 	for _, id := range changed.SessionIDs {
 		delete(state.cache, id)
 	}
+	// Retries still running belong to the previous version and stop without clearing their
+	// marks; left in place, the marks would keep every later read of those sessions from starting.
+	clear(state.retrying)
 	state.mu.Unlock()
+	reread := state.reread.Load()
 	for _, id := range changed.SessionIDs {
-		state.emit(id)
+		if reread != nil {
+			go (*reread)(id)
+		} else {
+			state.emit(id)
+		}
 	}
 }
 
 func (s *mcpServiceState) emit(session string) {
+	s.changes.Add(1)
 	s.mu.Lock()
 	emitters := make([]*mcpServiceEmitter, 0, len(s.emitters[session]))
 	for e := range s.emitters[session] {
@@ -134,10 +225,19 @@ func (s *mcpServer) mcpServicesFor(ctx context.Context) (wire.MCPServicesList, b
 	if found && time.Now().Before(cached.expires) {
 		return cached.list, true
 	}
-	if ctx.Value(remoteCatalogListKey{}) != nil {
+	// 握手（initialize / tools/list）只读缓存：没有就先不列，读到了发 list_changed（F-MCP I1）。
+	if mcpHandshakeFrom(ctx) || ctx.Value(remoteCatalogListKey{}) != nil {
 		return wire.MCPServicesList{}, false
 	}
-	return s.fetchMCPServices(ctx, id, version)
+	// 其余时候与在途的预取并成一次读取。
+	s.joinServicesRead(ctx, id, version)
+	state.mu.Lock()
+	cached, found = state.cache[id]
+	state.mu.Unlock()
+	if found && time.Now().Before(cached.expires) {
+		return cached.list, true
+	}
+	return wire.MCPServicesList{}, false
 }
 
 func (s *mcpServer) fetchMCPServices(ctx context.Context, id string, version uint64) (wire.MCPServicesList, bool) {

@@ -235,6 +235,7 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 	meta.completionToken = ""
 	meta.completionWatch = nil
 	meta.kiteToolsInjected = false
+	meta.kiteToolsState = nil
 	meta.mcpState = nil
 	meta.unapplied = nil
 	if meta.permissionFallback != nil {
@@ -449,6 +450,7 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 				} else {
 					meta.mcpIdentity = ident
 					ident.markActionRole(meta.actionRole)
+					ident.markAgentLocale(meta.agentLocale)
 					mcpSessionKey = key
 					kiteServer.env = map[string]string{mcpSessionKeyEnv: key}
 					// 密钥交付只开放给输出出口全部核过的会话类型（判据由插件给），且必须命中
@@ -664,7 +666,12 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 		var details []wire.UnappliedDetail
 		var refused string
 		args, details, refused = gates.filter(args)
-		meta.unapplied = append(meta.unapplied, details...)
+		for _, detail := range details {
+			// 云鸢工具没装上是会话的工具连接状态，随 session.started 报 ToolsAttached=false，不算「设置没生效」。
+			if detail.Code != "kite_tools" {
+				meta.unapplied = append(meta.unapplied, detail)
+			}
+		}
 		if refused != "" {
 			p.cleanupTTYInjection(sessionID, meta)
 			p.emitSessionErrorForRequest(meta.requestID, "", launchFlagRefused, refused, "")
@@ -678,6 +685,8 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 				meta.effort = ""
 			case "kite_tools":
 				meta.kiteToolsInjected = false
+				detached := false
+				meta.kiteToolsState = &detached
 			}
 		}
 	}
@@ -936,6 +945,7 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 		// 登记前挂上：登记后到的每一条送达都走协议，不会有一条漏进旧的终端写入路径。
 		codexPS.codexProto.Store(codexLaunch.cs)
 	}
+	meta.readyDue = emitStarted                    // session.ready comes from this spawn: hold native turns until it is out
 	p.registerSessionLocked(sessionID, sess, meta) // now 种子活跃计时，交给 ptySession 热路径无锁更新
 	p.mu.Unlock()
 	if codexLaunch.cs != nil && codexPS != nil {
@@ -1499,11 +1509,13 @@ func (p *ProcSupervisor) resumeSessionAt(cmd wire.SessionResume, receivedAt time
 		fail("resume_state_corrupt", "该会话的续接记录已损坏，无法恢复。")
 		return serr
 	}
-	if ok {
+	// An ACP session whose state is no longer on the resumable list has no record to resume.
+	acp := ok
+	if acp && p.acpOnResumableList(sid) {
 		return p.resumeACP(cmd, st, receivedAt.Add(runtimeACPBudget), run)
 	}
 	rec, ok := p.state.get(sid)
-	if !ok || !rec.Ended {
+	if acp || !ok || !rec.Ended {
 		fail("resume_no_record",
 			"该会话的续接记录已不存在（超出可恢复窗口 / 记录已清 / 智能体重装），无法恢复。")
 		return fmt.Errorf("daemon: resume 记录缺失或非终结态 %s", sid)

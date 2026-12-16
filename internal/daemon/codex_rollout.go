@@ -67,8 +67,7 @@ const (
 	// codexPanelBootstrapTail —— 首次挂上已存在的大 rollout（resume 场景，上游会话可涨到数百 MB）时，
 	// 只从文件尾这么多字节读起（丢弃首个半截行）：有界拿到最近计划/子智能体态，不整读历史。
 	codexPanelBootstrapTail = 2 * 1024 * 1024
-	// codexPanelMaxLine —— 单行解析上界：rollout 里超大行（巨型工具输出）直接跳过（进入丢弃模式直到
-	// 换行），防 partial 缓冲无界膨胀。计划/子智能体行远小于此。
+	// codexPanelMaxLine —— scanBalancedJS 括号扫描的长度上界，防病态输入。
 	codexPanelMaxLine = 1024 * 1024
 	// codexPanelReadTimeout —— 单次文件 op 预算（fsCall 兜底：死挂载/保护目录不拖住 tail goroutine）。
 	codexPanelReadTimeout = 2 * time.Second

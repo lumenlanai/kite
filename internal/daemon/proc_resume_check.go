@@ -31,6 +31,11 @@ func (p *ProcSupervisor) CheckResumable(sessionID string) (bool, string) {
 		if !acpStateResumable(session) {
 			return false, wire.ContinueReasonUnsupported
 		}
+		// The resumable list (retention window, most recent records) is the one fact that the
+		// cleanup keeps by: outside it the state may be deleted, so it is not offered.
+		if !p.acpOnResumableList(sessionID) {
+			return false, wire.ContinueReasonNoRecord
+		}
 		if info, err := os.Stat(session.Workspace); err != nil || !info.IsDir() {
 			return false, wire.ContinueReasonWorkspaceMissing
 		}

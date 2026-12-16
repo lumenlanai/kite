@@ -77,8 +77,7 @@ func (s *mcpServer) conversationToolForCall(ctx context.Context, name string) (f
 
 func (s *mcpServer) conversationToolsFor(ctx context.Context, localNames map[string]bool) []mcpTool {
 	id := mcpSessionIDFrom(ctx)
-	if id == "" || !s.conversationToolsOffered() || mcpToolProfileFrom(ctx) != "" ||
-		s.actionRoleForSession(ctx) == wire.ActionRoleWorker {
+	if id == "" || !s.conversationToolsOffered() || mcpToolProfileFrom(ctx) != "" {
 		return nil
 	}
 	state := s.conversationTools

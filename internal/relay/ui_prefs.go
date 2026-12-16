@@ -312,10 +312,14 @@ func uiPrefsValue(v *string) string {
 // sessionLocaleResolver 是 SessionStore 的语言读取器：一个对话新建时取账号当前值记下来。
 // 只读 ui_prefs，不碰 SessionStore 的任何方法，也不持它的锁；读不到返回 ""（按 zh 读，与改动前一致）。
 func (a *App) sessionLocaleResolver(owner string) string {
+	return a.accountLocaleSetting(context.Background(), owner)
+}
+
+func (a *App) accountLocaleSetting(ctx context.Context, owner string) string {
 	if a.uiPrefs == nil || owner == "" {
 		return ""
 	}
-	p, err := a.uiPrefs.get(context.Background(), owner)
+	p, err := a.uiPrefs.get(ctx, owner)
 	if err != nil || p.Locale == nil {
 		return ""
 	}
@@ -325,7 +329,12 @@ func (a *App) sessionLocaleResolver(owner string) string {
 // accountAgentLocale 是账号当前的语言。一次性无人值守调用在发出时取一次。
 // 账号没设语言时用部署的默认语言。
 func (a *App) accountAgentLocale(owner string) agenttext.Locale {
-	locale := a.sessionLocaleResolver(owner)
+	return a.accountAgentLocaleCtx(context.Background(), owner)
+}
+
+// accountAgentLocaleCtx 同 accountAgentLocale；ctx 到期读不到账号设置时按部署的默认语言。
+func (a *App) accountAgentLocaleCtx(ctx context.Context, owner string) agenttext.Locale {
+	locale := a.accountLocaleSetting(ctx, owner)
 	if locale == "" && a.hasTeamPolicy() && a.cfg.deployment != nil {
 		return teamDeploymentLocale(a.cfg.deployment.DefaultLocale())
 	}

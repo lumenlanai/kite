@@ -1078,10 +1078,14 @@ const sw = useSessionSwitch(current, {
 // ── 没生效的设置：常驻在「模型 · 深度」小卡末尾；会话起来时、以及之后又有新的一项到达时，在角落弹一次浮层（不占位，与终端页同一处实现）。──
 const { lines: unappliedText } = useUnappliedToast(() => sid.value, {
   skip: () => isRecord.value,
-  view: () => {
-    const chip = document.querySelector<HTMLElement>('[data-testid="chat-model"]')
-    return chip ? { label: t('unapplied.toastView'), run: () => { if (!sw.popOpen.value) sw.open(chip) } } : undefined
-  },
+  // 浮层可能在对话页挂载前就弹出（进页时已有几项没生效）：小卡在点「查看」时再找，不在弹出那一刻找。
+  view: () => ({
+    label: t('unapplied.toastView'),
+    run: () => {
+      const chip = document.querySelector<HTMLElement>('[data-testid="chat-model"]')
+      if (chip && !sw.popOpen.value) sw.open(chip)
+    },
+  }),
 })
 
 onBeforeUnmount(() => {

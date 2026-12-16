@@ -174,6 +174,15 @@ describe('对话增量加载与浏览器缓存', () => {
     expect(sentFor('s1')).toHaveLength(2)
     a.conv.onSnapshot(full({ requestId: sentFor('s1')[1]!.requestId, rev: 1, lastSeq: 1, items: [item(1)], record: meta }))
     expect(a.conv.entries[convKey('s1', 'record')]).toMatchObject({ hydrated: true, unavailable: null })
+    // 回包按请求投递：记录视图的回复没带记录元信息、直播视图的回复带了，都各回各的条目。
+    a.conv.watch('s3', 'record'); a.conv.ensureLoaded('s3', 'record')
+    a.conv.watch('s3'); a.conv.ensureLoaded('s3')
+    await vi.advanceTimersByTimeAsync(10)
+    const sentAs = (record: boolean) => sentFor('s3').find((r) => !!r.window?.record === record)!.requestId
+    a.conv.onSnapshot(full({ sessionId: 's3', requestId: sentAs(true), rev: 1, lastSeq: 1, items: [item(1)] }))
+    a.conv.onSnapshot(full({ sessionId: 's3', requestId: sentAs(false), rev: 1, lastSeq: 2, items: [item(2)], record: meta }))
+    expect(a.conv.entries[convKey('s3', 'record')]!.items.map((x) => x.id)).toEqual(['i1'])
+    expect(a.conv.entries['s3']!.items.map((x) => x.id)).toEqual(['i2'])
     // ② 一直整理不好：每次都回「整理中」，重读次数由到达时限推出，最后一次重读不早于时限，用完落成「读不出来」。
     a.conv.watch('s2', 'record'); a.conv.ensureLoaded('s2', 'record')
     await vi.advanceTimersByTimeAsync(10)
@@ -242,6 +251,29 @@ describe('对话增量加载与浏览器缓存', () => {
     a.conv.onEvent({ sessionId: 's1', op: 'stored' })
     await vi.advanceTimersByTimeAsync(1200)
     expect(a.requests[6]!.window).toEqual({ limit: 60 })
+    // 补页只在从已入库位置连续读到时前进：前面还有未读条目的一页（倒序的最新一页）不推进。
+    a.conv.onSnapshot(full({ requestId: a.requests[6]!.requestId, epoch: 'st', stored: true, storedThrough: 2, items: [item(1), item(2)] }))
+    await vi.advanceTimersByTimeAsync(1200)
+    a.conv.onSnapshot(full({ requestId: a.requests.at(-1)!.requestId, epoch: 'e11', tail: true, through: 9, lastSeq: 9 }))
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(a.requests.at(-1)!.window).toMatchObject({ afterSeq: 2 })
+    a.conv.onSnapshot(full({ requestId: a.requests.at(-1)!.requestId, stored: true, storedThrough: 9, olderSeq: 7, items: [item(7), item(8), item(9)] }))
+    expect(a.conv.entries['s1']!.storedThrough).toBe(2)
+    // 尾巴第二页持续超时：重试接着取第二页，按页累计三次后停下，不退回首页重来。
+    // 事件先补发挂着的那页补页，答完再取最新一窗，首屏回来再要尾巴。
+    a.conv.onEvent({ sessionId: 's1', op: 'stored' })
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(a.requests.at(-1)!.window).toMatchObject({ afterSeq: 2 })
+    a.conv.onSnapshot(full({ requestId: a.requests.at(-1)!.requestId, stored: true, storedThrough: 9, items: [item(9)] }))
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(a.requests.at(-1)!.window).toEqual({ limit: 60 })
+    a.conv.onSnapshot(full({ requestId: a.requests.at(-1)!.requestId, epoch: 'st', stored: true, storedThrough: 9, items: [item(9)] }))
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(a.requests.at(-1)!.window).toEqual({ tail: true })
+    const firstPage = a.requests.length
+    a.conv.onSnapshot(full({ requestId: a.requests.at(-1)!.requestId, epoch: 'e12', tail: true, more: true, through: 9, lastSeq: 12, items: [item(10)] }))
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(a.requests.slice(firstPage).map((r) => r.window).filter((w) => w?.tail)).toEqual([{ tail: true, afterSeq: 10 }, { tail: true, afterSeq: 10 }, { tail: true, afterSeq: 10 }])
   })
 
   // 判据 C5：有引用按大内容读取路由分页取全文，没有引用照旧走 conv.edit。

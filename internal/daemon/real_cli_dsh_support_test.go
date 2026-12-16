@@ -150,8 +150,16 @@ func installEgressGuard(t *testing.T, sessionID string) {
 
 // listedLocalTools 走真实的 tools/list 序列化路径，返回名称 → 线上 JSON 里的 annotations。
 // 序列化后再检查，才能证明转换（共享定义 → 本地工具）没有把声明丢掉。
+// warmRemoteCatalog 跑完会话起来前的那次预取：握手只读缓存，列工具前先让缓存就位（生产里由 onSpawn 触发）。
+func warmRemoteCatalog(srv *mcpServer, ctx context.Context) {
+	for _, done := range srv.startRemoteCatalog(mcpSessionIDFrom(ctx), mcpToolProfileFrom(ctx)) {
+		<-done
+	}
+}
+
 func listedLocalTools(t *testing.T, srv *mcpServer, ctx context.Context) map[string]map[string]any {
 	t.Helper()
+	warmRemoteCatalog(srv, ctx)
 	raw, err := json.Marshal(srv.toolsListResult(ctx))
 	if err != nil {
 		t.Fatal(err)
