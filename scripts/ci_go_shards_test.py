@@ -47,6 +47,15 @@ class Assign(unittest.TestCase):
         self.assertIn("lib/new", shards[2]["packages"])
         self.assertIn("TestNew", shards[2]["tests"]["internal/relay"])
 
+    def test_the_lightest_shard_of_each_lane_runs_the_rest(self):
+        shards = ci_go_shards.assign(TABLE, PACKAGES, LISTED, 3)
+        self.assertEqual(ci_go_shards.remainder(shards, "internal/relay"), 2)
+
+    def test_static_listing_reads_top_level_tests(self):
+        listed = ci_go_shards.list_tests(["scripts/no-such-dir", "internal/relay"])
+        self.assertEqual(listed["scripts/no-such-dir"], [])
+        self.assertIn("TestAuditKindSnapshot", listed["internal/relay"])
+
     def test_every_shard_computes_the_same_split(self):
         self.assertEqual(ci_go_shards.assign(TABLE, PACKAGES, LISTED, 3),
                          ci_go_shards.assign(TABLE, list(reversed(PACKAGES)), LISTED, 3))

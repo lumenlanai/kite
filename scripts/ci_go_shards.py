@@ -56,7 +56,14 @@ def assign(table, packages, listed, total):
                 shards[i]["tests"].setdefault(lane, []).append(name)
         for shard, seconds in zip(shards, load):
             shard["seconds"] = round(max(shard["seconds"], seconds), 1)
+            if lane is not None:
+                shard.setdefault("lanes", {})[lane] = round(seconds, 1)
     return shards
+
+
+def remainder(shards, package):
+    """每个大包由它那一路最轻的片兜底：用 -skip 跑其余各片之外的全部用例，静态解析漏掉的也不会漏跑。"""
+    return min(range(len(shards)), key=lambda i: (shards[i].get("lanes", {}).get(package, 0), i))
 
 
 def go(*args):
@@ -64,25 +71,13 @@ def go(*args):
 
 
 def list_tests(packages):
-    """go test -list 列出 split 包的顶层用例；用与正式运行相同的 -race，编译结果可复用。"""
+    """静态读出大包 *_test.go 里的顶层用例名，只用于估算与分配；兜底片保证不漏跑。"""
     listed = {}
-
-    def one(package):
-        try:
-            out = go("test", "-race", "-list", ".", f"./{package}")
-        except subprocess.CalledProcessError as error:
-            print(f"go test -list ./{package} failed:\n{error.stdout}{error.stderr}")
-            return
-        listed[package] = sorted(line for line in out.splitlines() if TEST_FUNC.match(f"func {line}("))
-
-    threads = [threading.Thread(target=one, args=(package,)) for package in packages]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    missing = [package for package in packages if package not in listed]
-    if missing:
-        raise SystemExit(f"::error::列不出用例：{missing}")
+    for package in packages:
+        names = set()
+        for path in (ROOT / package).glob("*_test.go"):
+            names.update(TEST_FUNC.findall(path.read_text(encoding="utf-8")))
+        listed[package] = sorted(names)
     return listed
 
 
@@ -133,12 +128,20 @@ def run(args):
     commands = []
     if mine["packages"]:
         commands.append(["go", "test", "-race", "-count=1", "-json", *[f"./{p}" for p in mine["packages"]]])
-    for package, names in sorted(mine["tests"].items()):
-        commands.append(["go", "test", "-race", "-count=1", "-json", "-run", "^(" + "|".join(names) + ")$", f"./{package}"])
     if mine["packages"]:
         print(f"packages: {' '.join(mine['packages'])}")
-    for package, names in sorted(mine["tests"].items()):
-        print(f"{package}: {len(names)} tests")
+    for package in sorted(listed):
+        names = mine["tests"].get(package, [])
+        if remainder(shards, package) == args.shard - 1:
+            others = sorted(n for i, shard in enumerate(shards) if i != args.shard - 1 for n in shard["tests"].get(package, []))
+            print(f"{package}: {len(names)} tests + any test not assigned elsewhere")
+            selector = ["-skip", "^(" + "|".join(others) + ")$"] if others else []
+        elif names:
+            print(f"{package}: {len(names)} tests")
+            selector = ["-run", "^(" + "|".join(names) + ")$"]
+        else:
+            continue
+        commands.append(["go", "test", "-race", "-count=1", "-json", *selector, f"./{package}"])
     results = [Results() for _ in commands]
     codes = [0] * len(commands)
 
