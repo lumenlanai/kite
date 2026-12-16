@@ -700,4 +700,27 @@ func TestConvSnapshotLongClaudeSessionFirstPaint(t *testing.T) {
 	if err != nil || len(tailSnap.Items) > 200 || !tailSnap.More || len(tailRaw) > 1<<20 {
 		t.Errorf("tail frame: items=%d more=%v bytes=%d err=%v", len(tailSnap.Items), tailSnap.More, len(tailRaw), err)
 	}
+	// A first item whose JSON escapes past 1 MiB is cut with an ellipsis; every frame stays within 1 MiB.
+	wide := convproj.New(convproj.Options{SessionID: "wide", Vendor: convproj.VendorClaude})
+	wideLine := fmt.Sprintf(`{"type":"user","uuid":"w1","timestamp":%q,"message":{"role":"user","content":%q}}`, time.Now().UTC().Format(time.RFC3339Nano), strings.Repeat("&", 190000))
+	wide.FeedBatchNoDefer([]convproj.Line{{Data: []byte(wideLine), End: int64(len(wideLine)) + 1}}, time.Now().UnixMilli())
+	cutFirst := false
+	for req, pages := (wire.ConvSnapshotRequest{SessionID: "wide", Tail: true}), 0; pages < 8; pages++ {
+		snap := wide.TailSnapshot(req, 0)
+		frame, err := wire.NewFrame(wire.TypeConvSnapshot, snap)
+		raw, _ := json.Marshal(frame)
+		if err != nil || len(raw) > 1<<20 {
+			t.Fatalf("oversized first item: frame bytes=%d err=%v", len(raw), err)
+		}
+		for _, it := range snap.Items {
+			cutFirst = cutFirst || strings.HasPrefix(it.Text, "&&&") && strings.HasSuffix(it.Text, "…")
+		}
+		if !snap.More || len(snap.Items) == 0 {
+			break
+		}
+		req.AfterSeq = snap.Items[len(snap.Items)-1].Seq
+	}
+	if !cutFirst {
+		t.Error("oversized first item was not cut to fit the tail frame")
+	}
 }

@@ -1,6 +1,7 @@
 package convproj
 
 import (
+	"encoding/json"
 	"path"
 	"regexp"
 	"strings"
@@ -29,6 +30,30 @@ func cutText(s string, max int) string {
 		cut--
 	}
 	return s[:cut] + "…"
+}
+
+// fitItemJSON cuts the item's long texts with cutText until its JSON fits in
+// limit bytes, and returns the item with its encoding. References to stored
+// bodies are kept. An item that cannot shrink further is returned as it is.
+func fitItemJSON(item wire.ConvItem, limit int) (wire.ConvItem, []byte) {
+	raw, err := json.Marshal(item)
+	for try := 0; err == nil && len(raw) > limit && try < 8; try++ {
+		ratio := float64(limit) / float64(len(raw)) * 0.9
+		shrink := func(s string) string {
+			if len(s) < 64 {
+				return s
+			}
+			return cutText(s, int(float64(len(s))*ratio))
+		}
+		item.Text, item.Prompt, item.Detail, item.MentionText = shrink(item.Text), shrink(item.Prompt), shrink(item.Detail), shrink(item.MentionText)
+		if item.Shell != nil {
+			shell := *item.Shell
+			shell.Stdout, shell.Stderr = shrink(shell.Stdout), shrink(shell.Stderr)
+			item.Shell = &shell
+		}
+		raw, err = json.Marshal(item)
+	}
+	return item, raw
 }
 
 // parseMS 把 RFC3339 时间戳转成毫秒；空串或解析失败返回 0（缺失就是缺失，不拿现在时间补）。

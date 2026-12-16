@@ -345,12 +345,17 @@ func (p *Projection) snapshot(req wire.ConvSnapshotRequest, through int64, tail 
 	}
 	if tail {
 		snap.Tail, snap.Through = true, through
+		// The turn and the live layer share a quarter of the frame; their long
+		// texts are cut the same way as an oversized first item.
 		if turn := p.st.get(p.turnID); turn != nil {
-			item := *turn
+			item, _ := fitItemJSON(*turn, TailBudgetBytes/8)
 			snap.Turn = &item
 		}
 		if live := p.liveViewLocked(); len(live.Actions) > 0 || live.Queue != nil || live.TurnID != "" {
 			snap.Live = copyLive(live)
+			for i := range snap.Live.Actions {
+				snap.Live.Actions[i], _ = fitItemJSON(snap.Live.Actions[i], TailBudgetBytes/8/len(snap.Live.Actions))
+			}
 		}
 		// One tail frame holds at most TailMaxItems items and TailBudgetBytes;
 		// More tells the client to continue with AfterSeq at the last item.
@@ -365,7 +370,8 @@ func (p *Projection) snapshot(req wire.ConvSnapshotRequest, through int64, tail 
 		from := max(through, req.AfterSeq)
 		for _, item := range p.st.order {
 			if item.Seq > from || req.AfterSeq == 0 && item.Kind == wire.ConvKindWaiting && item.State == wire.ConvWaitOpen {
-				raw, err := json.Marshal(item)
+				entry := *item
+				raw, err := json.Marshal(entry)
 				if err != nil {
 					continue
 				}
@@ -373,8 +379,13 @@ func (p *Projection) snapshot(req wire.ConvSnapshotRequest, through int64, tail 
 					snap.More = true
 					break
 				}
+				// The first item always goes out, so it alone is cut to fit;
+				// a body reference it carries still opens the full text.
+				if len(raw)+1 > budget {
+					entry, raw = fitItemJSON(entry, budget-1)
+				}
 				budget -= len(raw) + 1
-				snap.Items = append(snap.Items, *item)
+				snap.Items = append(snap.Items, entry)
 			}
 		}
 		return snap
