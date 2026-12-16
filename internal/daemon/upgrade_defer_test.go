@@ -392,8 +392,15 @@ func TestHeartbeatAndPingFlowWhileSupervisorAndOutboxBusy(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("held ordinary frame was not sent after the ACK")
 	}
+	before, _ := os.Stat(box.path)
 	if err := box.MarkStartCommitted(frame.DeliveryID); err != nil {
 		t.Fatal(err)
+	}
+	// The commit is on disk, not only in the memory snapshot: the journal was rewritten.
+	raw, err := os.ReadFile(box.path)
+	after, _ := os.Stat(box.path)
+	if err != nil || !bytes.Contains(raw, []byte(`"startCommitted":true`)) || before == nil || after == nil || !after.ModTime().After(before.ModTime()) {
+		t.Fatalf("committed start not written to the journal: %v", err)
 	}
 	snapshot := box.diskSnapshot()
 	if len(snapshot.Entries) != 1 || !snapshot.Entries[0].StartCommitted {
