@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 	"time"
@@ -28,8 +29,30 @@ func TestCoreArchiveCleanupFindsTicketBehindUninstalledKinds(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The archive's stored conversation body must outlive the purge transaction and go to the reaper.
+	relaytest.CleanupSQL(t, pg.db, "DELETE FROM conv_streams WHERE session_id='s1' AND owner=?", owner)
+	defer relaytest.CleanupSQL(t, pg.db, "DELETE FROM conv_blobs WHERE session_id='s1'")
+	defer relaytest.CleanupSQL(t, pg.db, "DELETE FROM conv_streams WHERE session_id='s1' AND owner=?", owner)
+	blobKey := convBlobKey(convStoredStream{ID: "s1", Owner: owner, Machine: "m1"}, "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "")
+	if _, err := pg.db.ExecContext(ctx, `INSERT INTO conv_streams (session_id,owner,machine_id,state,updated_at) VALUES ('s1',?,'m1','archived',NOW(6))`, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pg.db.ExecContext(ctx, `INSERT INTO conv_blobs (session_id,blob_id,bytes,created_at) VALUES ('s1',?,4,NOW(6))`, "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(ctx, blobKey, []byte("body"), "text/plain"); err != nil {
+		t.Fatal(err)
+	}
 	// A pre-split store may have a full page of confirmed tickets with uninstalled kinds.
-	core := &trashStore{db: pg.db, store: store, bucket: "kite-db"}
+	// Every object delete probes the archive row: a purge must not hold its lock meanwhile.
+	var lockedDeletes []string
+	probe := &lockProbeStore{localArchiveStore: store, probe: func(key string) {
+		var id string
+		if err := pg.db.QueryRowContext(ctx, "SELECT id FROM session_archives WHERE id=? FOR UPDATE NOWAIT", current.ID).Scan(&id); err != nil {
+			lockedDeletes = append(lockedDeletes, key)
+		}
+	}}
+	core := &trashStore{db: pg.db, store: probe, bucket: "kite-db"}
 	items, err := core.storageArchiveItems(ctx, pg.db, owner, "id=?", current.ID)
 	if err != nil || len(items) != 1 {
 		t.Fatalf("core archive selection: %v, %v", items, err)
@@ -86,4 +109,24 @@ func TestCoreArchiveCleanupFindsTicketBehindUninstalledKinds(t *testing.T) {
 			t.Fatalf("last row failed to remove object: key=%s head=%+v err=%v", key, head, err)
 		}
 	}
+	if len(lockedDeletes) != 0 {
+		t.Fatalf("archive objects deleted while the purge held the row lock: %v", lockedDeletes)
+	}
+	if head, err := store.Head(ctx, blobKey); err != nil || !head.Present {
+		t.Fatalf("purge deleted a conversation object inside its transaction: %+v %v", head, err)
+	}
+	if err := pg.db.QueryRowContext(ctx, `SELECT state FROM conv_blobs WHERE session_id='s1'`).Scan(&state); err != nil || state != "reaping" {
+		t.Fatalf("purged stream did not hand its body to the reaper: %q %v", state, err)
+	}
+}
+
+// lockProbeStore runs probe before each object delete.
+type lockProbeStore struct {
+	*localArchiveStore
+	probe func(key string)
+}
+
+func (s *lockProbeStore) Delete(ctx context.Context, key string) error {
+	s.probe(key)
+	return s.localArchiveStore.Delete(ctx, key)
 }

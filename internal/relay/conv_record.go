@@ -111,13 +111,13 @@ func (a *App) serveRecordSnapshot(c convWaiter, cmd wire.ConvSnapshotRequest) {
 	switch {
 	case cmd.TurnOnly || cmd.IndexOnly:
 		// 记录里没有「当前轮」，只回元信息。
-	case cmd.Epoch == epoch && cmd.SinceRev == 0 && cmd.BeforeSeq == 0 && cmd.AfterSeq == 0 && cmd.AroundSeq == 0:
+	case cmd.Epoch == epoch && cmd.SinceRev == 0 && cmd.BeforeSeq == 0 && cmd.AfterSeq == 0 && !cmd.AfterSeqSet && cmd.AroundSeq == 0:
 		// 记录不变：纪元相同、客户端手里是整份 → 空增量，省掉整份重发。
 		snap.Delta = true
 	case cmd.Epoch != "" && cmd.Epoch != epoch:
-		snap.Items, snap.OlderSeq, snap.More = convproj.WindowItems(rec.Items, cmd)
+		snap.Items, snap.OlderSeq, snap.More = windowConvItems(rec.Items, cmd)
 	default:
-		snap.Items, snap.OlderSeq, snap.More = convproj.WindowItems(rec.Items, cmd)
+		snap.Items, snap.OlderSeq, snap.More = windowConvItems(rec.Items, cmd)
 	}
 	if f, err := wire.NewFrame(wire.TypeConvSnapshot, snap); err == nil {
 		c.deliver(f)
@@ -215,7 +215,7 @@ func (a *App) recordSnapshotForTool(ctx context.Context, actor string, req wire.
 		Record:    &meta,
 	}
 	if !req.IndexOnly {
-		snap.Items, snap.OlderSeq, snap.More = convproj.WindowItems(rec.Items, req)
+		snap.Items, snap.OlderSeq, snap.More = windowConvItems(rec.Items, req)
 	}
 	if req.Index || req.IndexOnly {
 		order := make([]*wire.ConvItem, len(rec.Items))

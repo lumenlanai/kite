@@ -104,7 +104,8 @@ const terminalInboxReadyKeys = `i.machine_id,i.delivery_id FROM (
  ) status_heads GROUP BY machine_id,session_id
  ) heads JOIN terminal_event_inbox i
  ON i.machine_id=heads.machine_id AND i.session_id=heads.session_id AND i.session_seq=heads.session_seq
- WHERE ((i.status='pending' AND i.available_at<=?) OR (i.status='processing' AND i.lease_until<=?))
+ WHERE ((i.status='pending' AND i.available_at<=?) OR (i.status='processing' AND i.lease_until<=?)
+  OR (i.status='barrier' AND i.available_at<=?))
  ORDER BY i.received_at,i.delivery_id LIMIT 32`
 
 const terminalInboxClaimExecutionMS = 1000
@@ -193,7 +194,7 @@ func (r *mysqlTerminalEventInbox) ClaimReady(ctx context.Context, worker string,
 		return nil, nil
 	}
 	defer r.pg.terminalInboxClaimMu.Unlock()
-	keys, err := r.readClaimKeys(ctx, terminalInboxReadyKeys, now, now)
+	keys, err := r.readClaimKeys(ctx, terminalInboxReadyKeys, now, now, now)
 	if err != nil {
 		return nil, err
 	}
@@ -205,8 +206,8 @@ func (r *mysqlTerminalEventInbox) ClaimReady(ctx context.Context, worker string,
 			res, err = r.pg.db.ExecContext(ctx, `UPDATE terminal_event_inbox
    SET status='processing',attempts=attempts+1,lease_owner=?,lease_until=?,updated_at=?
    WHERE machine_id=? AND delivery_id=? AND
-   ((status='pending' AND available_at<=?) OR (status='processing' AND lease_until<=?))`,
-				worker, now.Add(lease), now, key.machine, key.delivery, now, now)
+   ((status='pending' AND available_at<=?) OR (status='processing' AND lease_until<=?) OR (status='barrier' AND available_at<=?))`,
+				worker, now.Add(lease), now, key.machine, key.delivery, now, now, now)
 			return err
 		})
 		if err != nil {
@@ -278,7 +279,7 @@ func terminalInboxBarrierClaimError(err error) error {
 	return err
 }
 
-func (r *mysqlTerminalEventInbox) ClaimDelivery(ctx context.Context, machineID, deliveryID, worker string, now time.Time, lease time.Duration) (claimed bool, err error) {
+func (r *mysqlTerminalEventInbox) ClaimDelivery(ctx context.Context, machineID, deliveryID, worker string, now time.Time, lease time.Duration) (claim terminalInboxClaim, err error) {
 	// The synchronous session.started barrier must never share the background
 	// scan gate. Lock only this identity and the earlier sequence ranges.
 	ctx, cancel := r.queryCtx(ctx)
@@ -289,17 +290,17 @@ func (r *mysqlTerminalEventInbox) ClaimDelivery(ctx context.Context, machineID, 
 		}
 	}()
 	err = retryTerminalInboxDeadlock(ctx, func() (err error) {
-		claimed, err = r.claimDeliveryTx(ctx, machineID, deliveryID, worker, now, lease)
+		claim, err = r.claimDeliveryTx(ctx, machineID, deliveryID, worker, now, lease)
 		return err
 	})
-	return claimed, err
+	return claim, err
 }
 
 // claimDeliveryTx is one attempt; a deadlock victim rolls back and is retried whole.
-func (r *mysqlTerminalEventInbox) claimDeliveryTx(ctx context.Context, machineID, deliveryID, worker string, now time.Time, lease time.Duration) (bool, error) {
+func (r *mysqlTerminalEventInbox) claimDeliveryTx(ctx context.Context, machineID, deliveryID, worker string, now time.Time, lease time.Duration) (terminalInboxClaim, error) {
 	tx, err := r.pg.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 	if err != nil {
-		return false, err
+		return terminalInboxClaim{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	var session, status string
@@ -308,40 +309,46 @@ func (r *mysqlTerminalEventInbox) claimDeliveryTx(ctx context.Context, machineID
 	err = tx.QueryRowContext(ctx, r.claimSelect(`session_id,session_seq,status,lease_until FROM terminal_event_inbox
  WHERE machine_id=? AND delivery_id=? FOR UPDATE NOWAIT`), machineID, deliveryID).Scan(&session, &seq, &status, &until)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return terminalInboxClaim{}, nil
 	}
 	if err != nil {
-		return false, err
+		return terminalInboxClaim{}, err
 	}
-	if status != terminalInboxBarrier && status != terminalInboxPending && !(status == terminalInboxProcessing && until.Valid && !until.Time.After(now)) {
-		return false, nil
+	if status == terminalInboxProcessing && (!until.Valid || until.Time.After(now)) {
+		return terminalInboxClaim{Wait: terminalInboxWaitLeased}, nil
+	}
+	if status != terminalInboxBarrier && status != terminalInboxPending && status != terminalInboxProcessing {
+		return terminalInboxClaim{}, nil
 	}
 	for _, earlierStatus := range []string{terminalInboxBarrier, terminalInboxPending, terminalInboxProcessing} {
-		var earlier int64
+		var blocker terminalInboxClaim
+		var blockerType string
 		// A current locking range read sees in-flight replays and locks empty gaps
 		// until commit. RR is explicit, independent of the pool's default isolation.
-		err = tx.QueryRowContext(ctx, r.claimSelect(`session_seq FROM terminal_event_inbox FORCE INDEX (idx_terminal_inbox_session_status)
-   WHERE machine_id=? AND session_id=? AND status=? AND session_seq<? ORDER BY session_seq LIMIT 1 FOR UPDATE NOWAIT`), machineID, session, earlierStatus, seq).Scan(&earlier)
+		err = tx.QueryRowContext(ctx, r.claimSelect(`session_seq,type,status FROM terminal_event_inbox FORCE INDEX (idx_terminal_inbox_session_status)
+   WHERE machine_id=? AND session_id=? AND status=? AND session_seq<? ORDER BY session_seq LIMIT 1 FOR UPDATE NOWAIT`), machineID, session, earlierStatus, seq).Scan(&blocker.BlockerSeq, &blockerType, &blocker.BlockerStatus)
 		if err == nil {
-			return false, nil
+			blocker.Wait = terminalInboxWaitPredecessor
+			blocker.BlockerType = wire.Type(blockerType)
+			return blocker, nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
-			return false, err
+			return terminalInboxClaim{}, err
 		}
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE terminal_event_inbox SET status='processing',attempts=attempts+1,lease_owner=?,lease_until=?,updated_at=?
  WHERE machine_id=? AND delivery_id=? AND (status IN ('barrier','pending') OR (status='processing' AND lease_until<=?))`, worker, now.Add(lease), now, machineID, deliveryID, now)
 	if err != nil {
-		return false, err
+		return terminalInboxClaim{}, err
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return false, err
+		return terminalInboxClaim{}, err
 	}
 	if err = tx.Commit(); err != nil {
-		return false, err
+		return terminalInboxClaim{}, err
 	}
-	return n == 1, nil
+	return terminalInboxClaim{Claimed: n == 1}, nil
 }
 
 func (r *mysqlTerminalEventInbox) MarkApplied(ctx context.Context, machineID, deliveryID, worker string, now time.Time) error {
@@ -375,6 +382,28 @@ func (r *mysqlTerminalEventInbox) Release(ctx context.Context, machineID, delive
 	ctx, cancel := r.queryCtx(ctx)
 	defer cancel()
 	res, err := r.pg.db.ExecContext(ctx, `UPDATE terminal_event_inbox SET status='pending', lease_owner=NULL,
+		lease_until=NULL, last_error=?, available_at=?, updated_at=NOW(6)
+		WHERE machine_id=? AND delivery_id=? AND status='processing' AND lease_owner=?`,
+		reason, retryAt, machineID, deliveryID, worker)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return errTerminalInboxLeaseLost
+	}
+	return nil
+}
+
+// ReleaseBarrier 与 Release 一样只用一条带 lease_owner 条件的 UPDATE，不开事务、不取
+// watermark 锁；行回到 barrier，retryAt 之前后台 worker 不抢。
+func (r *mysqlTerminalEventInbox) ReleaseBarrier(ctx context.Context, machineID, deliveryID, worker, reason string, retryAt time.Time) error {
+	ctx, cancel := r.queryCtx(ctx)
+	defer cancel()
+	res, err := r.pg.db.ExecContext(ctx, `UPDATE terminal_event_inbox SET status='barrier', lease_owner=NULL,
 		lease_until=NULL, last_error=?, available_at=?, updated_at=NOW(6)
 		WHERE machine_id=? AND delivery_id=? AND status='processing' AND lease_owner=?`,
 		reason, retryAt, machineID, deliveryID, worker)

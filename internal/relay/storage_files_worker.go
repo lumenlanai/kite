@@ -306,22 +306,50 @@ func (p *trashStore) expireStorageTicket(ctx context.Context, owner, id string, 
 		return nil
 	})
 }
+
+// storageArchivePurgePasses bounds how often one purge re-reads its references
+// after deleting objects outside the transaction; a later run resumes the rest.
+const storageArchivePurgePasses = 4
+
+// purgeStorageItem purges one item. An archive's objects are deleted between
+// passes, never while a pass holds its row locks: a pass that still has objects
+// to delete commits its purging claim and returns them, and only a pass that
+// finds nothing left to delete under its locks retires the source row.
 func (p *trashStore) purgeStorageItem(ctx context.Context, owner string, i storageFileItem, expiry bool, now time.Time) error {
+	deleted := map[string]bool{}
+	for pass := 1; ; pass++ {
+		pending, err := p.purgeStorageItemPass(ctx, owner, i, expiry, now, deleted)
+		if err != nil || len(pending) == 0 {
+			return err
+		}
+		if pass == storageArchivePurgePasses {
+			return errors.New("storage_purge_references_changed")
+		}
+		if err := p.deleteArchiveObjects(ctx, owner, i, pending); err != nil {
+			return err
+		}
+		for _, key := range pending {
+			deleted[key] = true
+		}
+	}
+}
+
+func (p *trashStore) purgeStorageItemPass(ctx context.Context, owner string, i storageFileItem, expiry bool, now time.Time, deleted map[string]bool) ([]string, error) {
 	table, where, args := storageItemWhere(i)
 	tx, err := p.connection(ctx).BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	if err = storageFileLock(ctx, tx, owner); err != nil {
-		return err
+		return nil, err
 	}
 	if i.Kind == "archive" && i.Path != "" {
 		var streamID string
 		err = tx.QueryRowContext(ctx, `SELECT session_id FROM conv_streams WHERE session_id=? AND owner=? FOR UPDATE`,
 			i.Path, owner).Scan(&streamID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
+			return nil, err
 		}
 	}
 	var state, ticket string
@@ -329,62 +357,63 @@ func (p *trashStore) purgeStorageItem(ctx context.Context, owner string, i stora
 	values := append([]any{owner}, args...)
 	err = tx.QueryRowContext(ctx, "SELECT state,trash_ticket,purge_after FROM "+table+" WHERE "+storageItemOwnerColumn(i)+"=? AND "+where+" FOR UPDATE", values...).Scan(&state, &ticket, &until)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if state == "purged" {
-		return nil
+		return nil, nil
 	}
 	if expiry {
 		if state != "trashed" && state != "purging" {
-			return nil
+			return nil, nil
 		}
 		if !until.Valid || now.Before(until.Time) {
-			return nil
+			return nil, nil
 		}
 	} else if state != "purging" {
-		return storageErr("storage_preview_stale")
+		return nil, storageErr("storage_preview_stale")
 	}
 	if err = storageSetPurgingTx(ctx, tx, owner, i); err != nil {
-		return err
+		return nil, err
 	}
 	if i.Kind == "action_file" || i.Kind == "action_file_versions" {
 		var content []byte
 		var created time.Time
 		if err = tx.QueryRowContext(ctx, "SELECT content,created_at FROM agent_task_docs WHERE owner=? AND task_id=? AND path=? AND version=?", owner, i.ActionID, i.Path, i.Version).Scan(&content, &created); err != nil {
-			return err
+			return nil, err
 		}
 		if p.kinds != nil {
 			if err = p.kinds.DocumentRemoved(ctx, tx, ActionDocPut{Owner: owner, TaskID: i.ActionID, Path: i.Path, Content: content, Now: now}, i.Version, created); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		if _, err = tx.ExecContext(ctx, "UPDATE agent_task_docs SET state='purged',content='',size=0 WHERE owner=? AND task_id=? AND path=? AND version=?", owner, i.ActionID, i.Path, i.Version); err != nil {
-			return err
+			return nil, err
 		}
 		if err = storageSyncRefsTx(ctx, tx, owner, i.ActionID, "doc_link", storageRefSource(i.Path, i.Version), ""); err != nil {
-			return err
+			return nil, err
 		}
 		if err = p.fileAudit(ctx, tx, owner, owner, "purge", storageItemKey(i), "purged"); err != nil {
-			return err
+			return nil, err
 		}
-		return tx.Commit()
+		return nil, tx.Commit()
 	}
 	// Persist the claim before deleting any object. Failure retains its source row
 	// and state; the same job resumes after restart, including delete/HEAD gaps.
 	if i.Kind == "archive" {
-		if err := p.purgeArchiveItemTx(ctx, tx, owner, ticket, i); err != nil {
-			return err
+		pending, err := p.purgeArchiveItemTx(ctx, tx, owner, ticket, i, deleted)
+		if err != nil || len(pending) > 0 {
+			return pending, err
 		}
 		if p.onArchivePurged != nil && i.Path != "" {
 			p.onArchivePurged(i.Path) // For archive items, Path is the stored session_id.
 		}
-		return nil
+		return nil, nil
 	}
 	if purge := p.handlers[i.Kind].PurgeLocked; purge != nil {
-		return purge(ctx, tx, owner, ticket, i)
+		return nil, purge(ctx, tx, owner, ticket, i)
 	}
-	return storageErr("storage_invalid_request")
+	return nil, storageErr("storage_invalid_request")
 }

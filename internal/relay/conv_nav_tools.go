@@ -80,7 +80,9 @@ func (a *App) navToolRead(ctx context.Context, owner string, p sessionToolArgs) 
 	if limit > 200 {
 		limit = 200
 	}
-	snap, source, code := a.navToolSnapshot(ctx, owner, wire.ConvSnapshotRequest{SessionID: p.SessionID, BeforeSeq: p.BeforeSeq, AfterSeq: p.AfterSeq, AroundSeq: p.AroundSeq, Limit: limit})
+	// An explicit afterSeq=0 reads forward from the start; it means nothing next to another cursor.
+	afterSet := p.AfterSeqSet && p.BeforeSeq == 0 && p.AroundSeq == 0
+	snap, source, code := a.navToolSnapshot(ctx, owner, wire.ConvSnapshotRequest{SessionID: p.SessionID, BeforeSeq: p.BeforeSeq, AfterSeq: p.AfterSeq, AfterSeqSet: afterSet, AroundSeq: p.AroundSeq, Limit: limit})
 	if code != "" {
 		return nil, fmt.Errorf("%s", code)
 	}
@@ -89,7 +91,24 @@ func (a *App) navToolRead(ctx context.Context, owner string, p sessionToolArgs) 
 	s, live := a.sessions.Get(p.SessionID)
 	if source == "store" && live && s.EndedAt == nil {
 		out.Support = &snap.Support
-		tail, unavailable := a.readConversationTail(ctx, owner, s)
+		// The daemon's tail holds what the store has not written yet, after every stored item.
+		// The newest page reads the whole tail and keeps the newest limit items; a forward page
+		// takes from the tail only what the store could not fill; other windows only refresh
+		// items they already hold. The merged page never exceeds limit.
+		forward := p.AfterSeq > 0 || afterSet
+		newest := !forward && p.BeforeSeq == 0 && p.AroundSeq == 0
+		extend := newest || forward && !snap.More && len(snap.Items) < limit
+		tailAfter, tailWant := int64(0), 1
+		switch {
+		case newest:
+			tailWant = limit
+		case extend:
+			tailAfter, tailWant = p.AfterSeq, limit-len(snap.Items)
+			if n := len(snap.Items); n > 0 {
+				tailAfter = max(tailAfter, snap.Items[n-1].Seq)
+			}
+		}
+		tail, unavailable := a.readConversationTail(ctx, owner, s, tailAfter, tailWant, newest)
 		if unavailable == "" {
 			items := slices.Clone(snap.Items)
 			byID := make(map[string]int, len(items))
@@ -101,12 +120,19 @@ func (a *App) navToolRead(ctx context.Context, owner string, p sessionToolArgs) 
 					if item.Ver >= items[i].Ver {
 						items[i] = item
 					}
-				} else if p.BeforeSeq == 0 && p.AroundSeq == 0 && item.Seq > p.AfterSeq {
+				} else if extend && item.Seq > p.AfterSeq {
 					byID[item.ID] = len(items)
 					items = append(items, item)
 				}
 			}
 			slices.SortFunc(items, func(a, b wire.ConvItem) int { return cmp.Compare(a.Seq, b.Seq) })
+			switch {
+			case newest && (len(items) > limit || tail.OlderSeq > 0):
+				items = items[max(0, len(items)-limit):]
+				out.OlderSeq = items[0].Seq
+			case len(items) > limit:
+				items = items[:limit]
+			}
 			snap.Items = items
 			out.Items = embedRefsForAgent(items)
 			out.LastSeq = max(out.LastSeq, tail.LastSeq)

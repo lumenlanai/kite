@@ -195,6 +195,11 @@ func (s *daemonUpgradeScheduler) pendingStarts(machineID string) int {
 
 // beginDrain 关住这台电脑的新会话与新消息入口（升级关停一开始就关）。false 表示同目标已经在关。
 func (s *daemonUpgradeScheduler) beginDrain(machineID, target string) bool {
+	return s.beginDrainAt(machineID, target, time.Now())
+}
+
+// beginDrainAt is beginDrain with the dispatch clock; the install timeout is measured from at.
+func (s *daemonUpgradeScheduler) beginDrainAt(machineID, target string, at time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	state := s.stateLocked(machineID)
@@ -202,7 +207,7 @@ func (s *daemonUpgradeScheduler) beginDrain(machineID, target string) bool {
 		return false
 	}
 	state.drainingTarget = target
-	state.drainingAt = time.Now().UTC()
+	state.drainingAt = at.UTC()
 	return true
 }
 
@@ -675,36 +680,59 @@ func rollbackDetail(target, reason string) string {
 
 // handleUpgradeStatus 处理 daemon 上行的自更新状态帧：更新机器升级状态 + alert 级
 // 计入 halt 聚合 + 落审计 + 刷 fleet。
-func (a *App) handleUpgradeStatus(machineID string, st wire.DaemonUpgradeStatus) {
+//
+// source 是回报所在的连接。连接一旦被顶替，它的回报只记日志：内存状态（安装标记、
+// 退避、徽标、排水、强制标记）在机器生命周期锁内、核对代次之后才写，新连接 hello 的
+// 升级状态也在同一把锁内建立；恢复名单在锁外，写前再核一次代次。锁内不做 SQL。
+func (a *App) handleUpgradeStatus(machineID string, st wire.DaemonUpgradeStatus, source ...*wsConn) {
 	now := a.sessions.now()
-	if conn, ok := a.hub.DaemonConn(machineID); ok && !conn.upgradeHeartbeatCap {
-		switch st.Event {
-		case "failed", "rolled-back", "replaced":
-			if progress := conn.upgradeProgress.Load(); progress != nil &&
-				(st.RunID == "" || progress.RunID == "" || progress.RunID == st.RunID) {
-				conn.upgradeProgress.CompareAndSwap(progress, nil)
-			}
+	current := func() bool { return len(source) == 0 || a.hub.isCurrentDaemon(machineID, source[0]) }
+	unlock := a.lockMachineLifecycle(machineID)
+	if !current() {
+		unlock()
+		a.log.Info("upgrade report from a replaced connection was not applied", zap.String("machine", machineID),
+			zap.String("event", st.Event), zap.String("run", st.RunID), zap.String("target", st.TargetVersion))
+		return
+	}
+	var conn *wsConn
+	var online bool
+	if len(source) != 0 {
+		conn, online = source[0], true
+	} else {
+		conn, online = a.hub.DaemonConn(machineID)
+	}
+	if online && !conn.upgradeHeartbeatCap && upgradeStatusEndsInstall(st.Event) {
+		// Without heartbeat install state the hello marker is cleared by any terminal
+		// report of the same run. An empty RunID only matches an install without one.
+		if progress := conn.upgradeProgress.Load(); progress != nil && progress.RunID == st.RunID {
+			conn.upgradeProgress.CompareAndSwap(progress, nil)
 		}
 	}
 	target := a.manualTargetFor(machineID)
 	if target != "" && st.TargetVersion == target {
-		switch st.Event {
-		case "failed", "rolled-back", "download-retry-wait":
+		// Backoff counts the mapped result: a specific daemon failure such as
+		// no-write-permission is a failed attempt like the generic event names.
+		mapped, _ := upgradeStatusFromEvent(st)
+		switch {
+		case st.Event == "failed" || st.Event == "rolled-back" || st.Event == "download-retry-wait" || mapped == "failed":
 			var daemonNext time.Time
 			parts := strings.Fields(st.Detail)
 			if st.Event == "download-retry-wait" && len(parts) > 0 {
 				daemonNext, _ = time.Parse(time.RFC3339Nano, parts[len(parts)-1])
 			}
 			a.upgradeScheduler.noteFailure(machineID, target, now, daemonNext)
-		case wire.UpgradeEventHealthy, "replaced":
+		case st.Event == wire.UpgradeEventHealthy || st.Event == "replaced":
 			a.upgradeScheduler.clearFailureBackoff(machineID)
 		}
 	}
 
 	if st.Event == wire.UpgradeEventHealthy {
+		unlock()
 		// 新版健康：按关停名单恢复 host/solo。不碰升级徽标、不清排空、不排重试。
 		a.audit.Log(AuditEntry{Kind: AuditDaemonUpgrade, MachineID: machineID, Actor: "daemon", Detail: "healthy: " + st.TargetVersion})
-		a.resumeShutdownListForReported(machineID, st.TargetVersion)
+		if current() {
+			a.resumeShutdownListForReported(machineID, st.TargetVersion)
+		}
 		a.broadcastFleet()
 		return
 	}
@@ -714,15 +742,13 @@ func (a *App) handleUpgradeStatus(machineID string, st wire.DaemonUpgradeStatus)
 	} else {
 		a.registry.SetUpgradeStatus(machineID, status, detail)
 	}
-	if st.Event != "replaced" && !isUpgradeLifecycleEvent(st.Event) && !isUpgradeProgressEvent(st.Event) {
+	endsAttempt := st.Event != "replaced" && !isUpgradeLifecycleEvent(st.Event) && !isUpgradeProgressEvent(st.Event)
+	if endsAttempt {
 		// Download/verification/configuration failures are terminal for this attempt.
 		// Re-open admission instead of pinning a healthy old daemon behind a stale drain;
 		// the next reconnect/lifecycle edge can retry after dispatch backoff.
 		a.upgradeScheduler.clearDrain(machineID)
-		a.resumeFromShutdownList(machineID, st.TargetVersion, upgradeOutcomeNotRun)
 		a.upgradeScheduler.clearShutdownForced(machineID)
-		// 这次更新没换成（下载 / 校验 / 配置失败）：会话没被打断，也就没什么要恢复的。
-		// 不清掉的话，之后哪次断线重连会把用户期间自己关掉的会话又恢复回来。
 		if a.releaseHooks().RolloutOpen() && a.targetVersionFor(machineID) != "" {
 			delay := a.upgradeBackoff.remaining(machineID, a.targetVersionFor(machineID), time.Now())
 			a.upgradeScheduler.scheduleRetry(machineID, delay, func() {
@@ -736,6 +762,12 @@ func (a *App) handleUpgradeStatus(machineID string, st wire.DaemonUpgradeStatus)
 				a.maybeDispatchDeferredUpgrade(machineID)
 			})
 		}
+	}
+	unlock()
+	if endsAttempt && current() {
+		// 这次更新没换成（下载 / 校验 / 配置失败）：会话没被打断，也就没什么要恢复的。
+		// 不清掉的话，之后哪次断线重连会把用户期间自己关掉的会话又恢复回来。
+		a.resumeFromShutdownList(machineID, st.TargetVersion, upgradeOutcomeNotRun)
 	}
 
 	if st.Level == wire.UpgradeLevelAlert {
@@ -774,6 +806,13 @@ func isUpgradeLifecycleEvent(event string) bool {
 	return false
 }
 
+// upgradeStatusEndsInstall reports whether the daemon is no longer installing
+// after this report: every outcome except deferral/grace lifecycle and
+// download fallback progress.
+func upgradeStatusEndsInstall(event string) bool {
+	return event != "" && !isUpgradeLifecycleEvent(event) && !isUpgradeProgressEvent(event)
+}
+
 func isUpgradeProgressEvent(event string) bool {
 	return event == wire.UpgradeEventDeltaFallback || event == wire.UpgradeEventPackFallback
 }
@@ -794,6 +833,10 @@ func (a *App) recordUpgradeHalt(machineID, version string) {
 func upgradeStatusFromEvent(st wire.DaemonUpgradeStatus) (status, detail string) {
 	switch st.Event {
 	case "download-retry-wait":
+		// compat: daemons that send download-retry-wait without the waiting
+		// level keep the failed badge. Retirement (minimum compatible version,
+		// removal version and removal criterion) is ledger row T-03 in
+		// scripts/guards/transitions.md.
 		if st.Level != wire.UpgradeLevelWaiting {
 			return "failed", st.Detail
 		}

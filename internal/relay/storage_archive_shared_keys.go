@@ -7,15 +7,18 @@ import (
 	"slices"
 )
 
-// The caller holds the owner file lock and the selected row lock. Keep these
-// locks through reference lookup, physical deletion, and source-row retirement,
-// so two tickets cannot both observe the other purging row and leak the object.
-func (p *trashStore) purgeArchiveItemTx(ctx context.Context, tx *sql.Tx, owner, ticket string, item storageFileItem) error {
+// The caller holds the owner file lock and the selected row lock. Reference
+// lookup and source-row retirement happen in one pass under these locks, so two
+// tickets cannot both observe the other purging row and leak the object. No
+// object is touched under the locks: keys still to delete are claimed, the pass
+// commits its purging state and returns them for deletion outside, and a later
+// pass that finds none left retires the row.
+func (p *trashStore) purgeArchiveItemTx(ctx context.Context, tx *sql.Tx, owner, ticket string, item storageFileItem, deleted map[string]bool) ([]string, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT id,machine_id,session_id,key_jsonl,key_md,key_meta
  FROM session_archives WHERE account_id=? AND id<>? AND status<>'deleted' AND state<>'purged'
  ORDER BY id FOR UPDATE`, owner, item.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	referenced := map[string]bool{}
 	sharedSession := false
@@ -35,48 +38,71 @@ func (p *trashStore) purgeArchiveItemTx(ctx context.Context, tx *sql.Tx, owner, 
 	}
 	_ = rows.Close()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var stream convStoredStream
 	err = tx.QueryRowContext(ctx, `SELECT session_id,owner,machine_id,state FROM conv_streams WHERE session_id=? AND owner=?`,
 		item.Path, owner).Scan(&stream.ID, &stream.Owner, &stream.Machine, &stream.State)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
+		return nil, err
 	}
 	purgeStream := stream.ID != "" && !sharedSession
 	if stream.ID != "" {
 		running, err := convArchiveSessionRunning(ctx, tx, stream.ID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		purgeStream = purgeStream && !running
 		objects, err := convSessionObjectKeys(ctx, tx, stream)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, key := range objects {
-			if !purgeStream {
-				referenced[key] = true
-			} else if !slices.Contains(item.Keys, key) {
-				return storageErr("storage_preview_stale")
+			if purgeStream && !slices.Contains(item.Keys, key) {
+				return nil, storageErr("storage_preview_stale")
 			}
+			// Stream objects are never deleted while these locks are held: a
+			// purged stream hands them to the conversation reaper below.
+			referenced[key] = true
 		}
 	}
 	var keys []string
 	for _, key := range item.Keys {
-		if referenced[key] {
+		if referenced[key] || deleted[key] {
 			continue
 		}
 		// Durable byte-removal claims must precede DELETE, even if the source
 		// transaction rolls back. Use a separate connection: the ticket may
 		// already pin a connection with the source transaction active on it.
 		if _, err = p.db.ExecContext(ctx, "INSERT IGNORE INTO storage_purge_objects(object_hash,owner,project_id,object_key,next_at) VALUES(?,?,?,?,'9999-01-01')", storagePurgeHash(owner, key), owner, "ticket:"+ticket, key); err != nil {
-			return err
+			return nil, err
 		}
 		keys = append(keys, key)
 	}
-	// purgeObject owns its independent object lock / inventory transaction.
-	// It must not reuse the connection carrying our archive reference locks.
+	if len(keys) > 0 {
+		// The purging state persists with the claims; the objects go after the locks.
+		return keys, tx.Commit()
+	}
+	if _, err = tx.ExecContext(ctx, "DELETE FROM session_record_text WHERE owner=? AND archive_id=?", owner, item.ID); err != nil {
+		return nil, err
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE session_archives SET state='purged',status='deleted',deleted_at=UTC_TIMESTAMP(6) WHERE account_id=? AND id=? AND state='purging'", owner, item.ID); err != nil {
+		return nil, err
+	}
+	if purgeStream {
+		if err := deleteConvStreamTx(ctx, tx, stream.ID); err != nil {
+			return nil, err
+		}
+	}
+	if err = p.fileAudit(ctx, tx, owner, owner, "purge", storageItemKey(item), "purged"); err != nil {
+		return nil, err
+	}
+	return nil, tx.Commit()
+}
+
+// deleteArchiveObjects deletes claimed archive objects with no row lock held.
+// purgeObject owns its independent object lock / inventory transaction.
+func (p *trashStore) deleteArchiveObjects(ctx context.Context, owner string, item storageFileItem, keys []string) error {
 	objectCtx := context.WithValue(ctx, storageConnectionKey{}, struct{}{})
 	for _, key := range keys {
 		var expected []storageHead
@@ -85,23 +111,9 @@ func (p *trashStore) purgeArchiveItemTx(ctx context.Context, tx *sql.Tx, owner, 
 				expected = append(expected, storageHead{Bytes: o.Bytes, ETag: o.ETag, Present: true})
 			}
 		}
-		if err = p.deleteClaimedObject(objectCtx, storagePurgeHash(owner, key), key, expected...); err != nil {
+		if err := p.deleteClaimedObject(objectCtx, storagePurgeHash(owner, key), key, expected...); err != nil {
 			return err
 		}
 	}
-	if _, err = tx.ExecContext(ctx, "DELETE FROM session_record_text WHERE owner=? AND archive_id=?", owner, item.ID); err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, "UPDATE session_archives SET state='purged',status='deleted',deleted_at=UTC_TIMESTAMP(6) WHERE account_id=? AND id=? AND state='purging'", owner, item.ID); err != nil {
-		return err
-	}
-	if purgeStream {
-		if err := deleteConvStreamTx(ctx, tx, stream.ID, true); err != nil {
-			return err
-		}
-	}
-	if err = p.fileAudit(ctx, tx, owner, owner, "purge", storageItemKey(item), "purged"); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return nil
 }

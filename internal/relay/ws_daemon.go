@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -366,8 +367,8 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	a.registry.SetLauncherRecovery(machineID, recoveryFromHello(hello))
 	a.noteUpgradeOnConnect(machineID, hello) // 据 hello 置升级状态 + 聚合回滚信号
 	unlockUpgrade()
-	// 关停名单还在：daemon 中途重启、版本仍是 from 就立刻把 Force 再发一次；新版已连上则等 healthy / 兜底扫描。
-	a.continueUpgradeShutdown(machineID, hello)
+	// 关停名单还在、daemon 中途重启：Force 不在这里续发，等这条连接首个报出阻挡清单的心跳
+	// （heartbeatSideWork），新版已连上则等 healthy / 兜底扫描。
 	// 审计只记真实「离线→在线」跳变：reconnect 竞态 / 互踢替换（机器本就在线、只是换连接）不再刷「机器上线」，
 	// 与 cleanupDaemonDisconnect 的守门对称，根治双 daemon 互踢每 ~20s 一对上下线污染审计（生产实测）。
 	// 观测不丢：下方「daemon 接入」INFO 日志每条连接照打。
@@ -446,15 +447,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	if conn.convStoreCap {
 		ackPayload.Caps = append(ackPayload.Caps, wire.CapConvStoreV1)
 	} else if a.convStore != nil {
-		go func() {
-			ctx, cancel := context.WithTimeout(a.backgroundParent(), 10*time.Second)
-			defer cancel()
-			a.hub.dispatchCurrentDaemon(machineID, conn, func() {
-				if err := a.convStore.detach(ctx, machineID); err != nil {
-					a.log.Warn("对话流切换到旧路径失败", zap.String("machine", machineID), zap.Error(err))
-				}
-			})
-		}()
+		go a.detachLegacyConvStreams(machineID, conn)
 	}
 	if ack, e := wire.NewFrame(wire.TypeHelloAck, ackPayload); e == nil {
 		conn.enqueue(ack)
@@ -763,12 +756,7 @@ func (a *App) dispatchCurrentDaemonMessage(machineID string, conn *wsConn, mt in
 					return
 				}
 				if f.DeliveryID != "" || f.SessionSeq != 0 {
-					if conn.eventAckCap {
-						if !a.acceptReliableTerminalFrame(machineID, conn, f) {
-							conn.close()
-						}
-						return
-					}
+					// 协商了 durable ACK 的连接，其可靠帧已在上方全部分流进 reliableQ。
 					// 未协商 durable ACK 时按旧协议处理。新 daemon 正常会在 legacy
 					// 模式发送前清掉 metadata；这里仍须兼容已经落盘的早期候选帧，
 					// 不能因看见未知字段就进入每次重连必断的 poison loop。此路不 ACK，
@@ -883,6 +871,10 @@ func (a *App) heartbeatSideWork(machineID string, conn *wsConn) {
 		}) {
 			return
 		}
+		// Only the dispatch decision runs under the machine lifecycle lock; no SQL
+		// is done while it is held. The snapshot refresh checks this connection's
+		// generation inside each writer's own lock (waiting rows, reasons, registry),
+		// so a late heartbeat from a replaced connection writes nothing.
 		if blockersChanged || upgradeChanged {
 			unlock := a.lockMachineLifecycle(machineID)
 			if a.hub.isCurrentDaemon(machineID, conn) {
@@ -890,10 +882,89 @@ func (a *App) heartbeatSideWork(machineID string, conn *wsConn) {
 			}
 			unlock()
 		}
+		if heartbeat.UpgradeBlockersKnown && conn.shutdownContinued.CompareAndSwap(false, true) {
+			// An open shutdown list continues only once this connection has reported
+			// its blockers, so a release job the hello could not show is not cut off.
+			if hello, ok := a.upgradeScheduler.candidate(machineID); ok {
+				a.continueUpgradeShutdown(machineID, hello, conn)
+			}
+		}
 		snapshotChanged := a.refreshMachineUpdateSnapshot(machineID, time.Now(), conn)
 		if (snapshotChanged || blockersChanged || metricsChanged || upgradeChanged) && a.hub.isCurrentDaemon(machineID, conn) {
 			a.broadcastFleet()
 		}
+	}
+}
+
+// upgradeStatusQueueLimit bounds one connection's unprocessed upgrade reports.
+// The daemon emits a handful per install attempt; overflow means the worker is
+// wedged and further reports are dropped with a warning instead of blocking reads.
+const upgradeStatusQueueLimit = 256
+
+type upgradeStatusQueue struct {
+	mu      sync.Mutex
+	pending []wire.DaemonUpgradeStatus
+	running bool
+}
+
+// enqueueUpgradeStatus hands an upgrade report to the connection's side worker.
+// The read loop never waits on the report's SQL, list recovery or broadcast.
+func (a *App) enqueueUpgradeStatus(machineID string, conn *wsConn, status wire.DaemonUpgradeStatus) {
+	q := &conn.upgradeStatus
+	q.mu.Lock()
+	if len(q.pending) >= upgradeStatusQueueLimit {
+		// A full queue drops progress, never an install's end: without it a connection
+		// lacking heartbeat install state keeps its install marker until it reconnects.
+		// pending[0] is the report the worker is applying; eviction starts after it.
+		if !upgradeStatusEndsInstall(status.Event) {
+			q.mu.Unlock()
+			a.log.Warn("relay: 升级回报排队已满，丢弃", zap.String("machine", machineID),
+				zap.String("event", status.Event), zap.String("run", status.RunID))
+			return
+		}
+		evict := slices.IndexFunc(q.pending[1:], func(queued wire.DaemonUpgradeStatus) bool {
+			return !upgradeStatusEndsInstall(queued.Event)
+		}) + 1
+		if evict == 0 {
+			evict = 1 // only ends are queued: the oldest after the one in progress goes
+		}
+		dropped := q.pending[evict]
+		q.pending = slices.Delete(q.pending, evict, evict+1)
+		a.log.Warn("relay: upgrade report queue full, oldest progress report dropped for an install end", zap.String("machine", machineID),
+			zap.String("dropped", dropped.Event), zap.String("droppedRun", dropped.RunID),
+			zap.String("event", status.Event), zap.String("run", status.RunID))
+	}
+	q.pending = append(q.pending, status)
+	start := !q.running
+	q.running = true
+	q.mu.Unlock()
+	if start {
+		go a.upgradeStatusSideWork(machineID, conn)
+	}
+}
+
+// upgradeStatusSideWork applies queued reports in arrival order. A report is
+// applied only while its connection is still the machine's current one, and is
+// removed from the queue after it has been applied.
+func (a *App) upgradeStatusSideWork(machineID string, conn *wsConn) {
+	q := &conn.upgradeStatus
+	for {
+		q.mu.Lock()
+		if len(q.pending) == 0 {
+			q.running = false
+			q.mu.Unlock()
+			return
+		}
+		status := q.pending[0]
+		q.mu.Unlock()
+		if a.hub.isCurrentDaemon(machineID, conn) {
+			a.observeMachineUpdateStatus(machineID, status)
+			// The report's state writes re-check the connection under the lifecycle lock.
+			a.handleUpgradeStatus(machineID, status, conn)
+		}
+		q.mu.Lock()
+		q.pending = q.pending[1:]
+		q.mu.Unlock()
 	}
 }
 
@@ -959,17 +1030,27 @@ func (a *App) handleDaemonConnectionFrame(machineID string, conn *wsConn, f wire
 	case wire.TypeHeartbeat:
 		a.acceptDaemonHeartbeat(machineID, conn, f)
 		return true
+	case wire.TypeDaemonUpgradeStatus:
+		var status wire.DaemonUpgradeStatus
+		if f.Decode(&status) == nil {
+			a.enqueueUpgradeStatus(machineID, conn, status)
+		}
+		return true
 	case wire.TypeConvStreamOpen:
 		var req wire.ConvStreamOpen
-		if f.Decode(&req) == nil {
-			a.admitConvIngest(convIngestWork{machine: machineID, session: req.SessionID, conn: conn, open: &req})
+		if f.Decode(&req) != nil {
+			refuseUndecodableConvFrame(conn, f)
+			return true
 		}
+		a.admitConvIngest(convIngestWork{machine: machineID, session: req.SessionID, conn: conn, open: &req})
 		return true
 	case wire.TypeConvIngest:
 		var req wire.ConvIngest
-		if f.Decode(&req) == nil {
-			a.admitConvIngest(convIngestWork{machine: machineID, session: req.SessionID, conn: conn, ingest: &req})
+		if f.Decode(&req) != nil {
+			refuseUndecodableConvFrame(conn, f)
+			return true
 		}
+		a.admitConvIngest(convIngestWork{machine: machineID, session: req.SessionID, conn: conn, ingest: &req})
 		return true
 	case wire.TypeAgentsUpdated:
 		a.handleAgentsUpdatedFrom(machineID, conn, f)

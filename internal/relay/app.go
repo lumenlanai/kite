@@ -2325,14 +2325,6 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 			}
 		}
 
-	case wire.TypeDaemonUpgradeStatus:
-		// daemon 自更新状态上报：更新机器升级状态 + alert 计入 halt 聚合。
-		var st wire.DaemonUpgradeStatus
-		if f.Decode(&st) == nil {
-			a.observeMachineUpdateStatus(machineID, st)
-			a.handleUpgradeStatus(machineID, st)
-		}
-
 	case wire.TypeSessionUnapplied:
 		var event wire.SessionUnapplied
 		if f.Decode(&event) != nil {
@@ -4193,22 +4185,23 @@ func (a *App) applyHelloSessionStates(machineID string, states []wire.SessionLiv
 	return changed
 }
 
-func (a *App) reconcileDaemonSessions(machineID string, hello wire.Hello, replacedLive bool, helloGen uint64) bool {
-	return a.reconcileDaemonSessionReport(machineID, hello, replacedLive, true, helloGen)
+// starting comes from helloStartingFor, read before the inbound gate.
+func (a *App) reconcileDaemonSessions(machineID string, hello wire.Hello, starting helloStarting, replacedLive bool, helloGen uint64) bool {
+	return a.reconcileDaemonSessionReport(machineID, hello, starting, replacedLive, true, helloGen)
 }
 
-func (a *App) reconcileDaemonSessionReport(machineID string, hello wire.Hello, replacedLive, updateResumable bool, helloGen uint64) bool {
+func (a *App) reconcileDaemonSessionReport(machineID string, hello wire.Hello, starting helloStarting, replacedLive, updateResumable bool, helloGen uint64) bool {
 	if !hello.HasRunningSessions {
 		return true // 旧 daemon：无上报信息，跳过（不误杀、不回退既有 grace 收尸兜底）
 	}
 	unlockMachine := a.lockMachineLifecycle(machineID)
 	defer unlockMachine()
-	return a.reconcileDaemonSessionReportLocked(machineID, hello, replacedLive, updateResumable, helloGen)
+	return a.reconcileDaemonSessionReportLocked(machineID, hello, starting, replacedLive, updateResumable, helloGen)
 }
 
 // Caller holds the machine lifecycle lock, including any preparation of a
 // deferred absence report. Reliable session.started uses the same lock.
-func (a *App) reconcileDaemonSessionReportLocked(machineID string, hello wire.Hello, replacedLive, updateResumable bool, helloGen uint64) bool {
+func (a *App) reconcileDaemonSessionReportLocked(machineID string, hello wire.Hello, starting helloStarting, replacedLive, updateResumable bool, helloGen uint64) bool {
 	if helloGen > 0 {
 		a.sessions.PruneLifecycleDispatch(machineID, helloGen)
 	}
@@ -4216,7 +4209,6 @@ func (a *App) reconcileDaemonSessionReportLocked(machineID string, hello wire.He
 	// 结束行动时因机器离线延后收起的会话：机器回来、对账做完之后再推进（只起协程，推进里查库不占着机器锁）。
 	defer func() { go a.advanceDeferredTidiesOnMachine(machineID) }()
 	live := make(map[string]struct{}, len(hello.RunningSessions))
-	starting := helloStartingRuns(hello)
 	for _, id := range hello.RunningSessions {
 		if id != "" {
 			live[id] = struct{}{}
@@ -4306,7 +4298,7 @@ func (a *App) reconcileDaemonSessionReportLocked(machineID string, hello wire.He
 	for _, sid := range a.sessions.GhostRunningByMachine(machineID, live) {
 		unlockLifecycle := a.lockSessionLifecycle(sid)
 		s, ok := a.sessions.Get(sid)
-		if _, alive := live[sid]; !ok || s.MachineID != machineID || !s.Running || s.SuspendedAt != nil || alive || helloReportsStarting(s, starting) {
+		if _, alive := live[sid]; !ok || s.MachineID != machineID || !s.Running || s.SuspendedAt != nil || alive || a.helloReportsStarting(s, starting) {
 			unlockLifecycle()
 			continue
 		}
@@ -4370,7 +4362,7 @@ func (a *App) reconcileDaemonSessionReportLocked(machineID string, hello wire.He
 			// 幽灵嫌疑（replacedLive）：已挂起且未被上报 → 保持挂起（不判死），
 			// 等真 daemon 重连带回；超 SuspendTTL 仍不回由 reapSuspendedStale 兜底。
 			s, ok := a.sessions.Get(sid)
-			if !ok || replacedLive || helloReportsStarting(s, starting) {
+			if !ok || replacedLive || a.helloReportsStarting(s, starting) {
 				unlockLifecycle()
 				continue
 			}

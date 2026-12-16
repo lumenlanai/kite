@@ -96,6 +96,11 @@ class TypicalChanges(unittest.TestCase):
     def test_daemon_closure_runs_macos_and_windows(self):
         self.assertLessEqual({"macos", "windows-vet", "windows-build"}, hits("lib/agents/agents.go"))
         self.assertFalse({"macos", "windows-vet", "windows-build"} & hits("internal/relay/api.go"))
+        # Dependency changes and the self-update chain decide whether the daemon stays alive.
+        for changed in ("go.mod", "go.sum", "internal/selfupdate/selfupdate.go", "internal/updatedownload/download.go",
+                        "internal/daemon/relaylink.go"):
+            self.assertIn("soak", hits(changed), changed)
+        self.assertNotIn("soak", hits("web/src/main.ts"))
 
     def test_unclassified_path_runs_everything(self):
         self.assertIsNone(hits("deployments/compose/relay.yml"))

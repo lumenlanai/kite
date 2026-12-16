@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -155,14 +156,23 @@ func (u *upgradeWaitingTracker) storeUpdateWaitReasons(ctx context.Context, mach
 	return nil
 }
 
+// errUpgradeObserveStale 表示观察来自已被替换的连接，什么都没写。
+var errUpgradeObserveStale = errors.New("upgrade observation from replaced connection")
+
 // observe 记一次观察：waiting=有更新在等、在线、有会话在跑；current=在线且已是目标版本。返回等待起点。
-func (u *upgradeWaitingTracker) observe(ctx context.Context, machineID string, waiting, current bool, now time.Time) (time.Time, bool, error) {
+// admit 是来源连接的代次核对：在取得写锁之后、任何写之前执行，不通过就返回 errUpgradeObserveStale。
+func (u *upgradeWaitingTracker) observe(ctx context.Context, machineID string, waiting, current bool, now time.Time, admit ...func() bool) (time.Time, bool, error) {
 	if current {
 		u.reasonWriteMu.Lock()
 		defer u.reasonWriteMu.Unlock()
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	for _, ok := range admit {
+		if !ok() {
+			return time.Time{}, false, errUpgradeObserveStale
+		}
+	}
 	if u.rows == nil {
 		u.rows = map[string]upgradeWaitRecord{}
 	}
@@ -274,7 +284,7 @@ func (a *App) checkUpgradeWaiting(ctx context.Context, now time.Time) {
 			a.log.Warn("机器等更新：记录等待起点失败", zap.String("machine", m.ID), zap.Error(err))
 			continue
 		}
-		state, stateSince, idleCount, workingCount, err := a.updateWaitingState(ctx, m, now)
+		state, stateSince, idleCount, workingCount, _, err := a.updateWaitingState(ctx, m, now)
 		if err != nil {
 			a.log.Warn("机器等更新：记录状态失败", zap.String("machine", m.ID), zap.Error(err))
 			continue

@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"reflect"
 	"testing"
@@ -30,31 +31,48 @@ func TestReadConversationOpenCode(t *testing.T) {
 		err error
 	}
 	out := make(chan response, 1)
-	go func() {
-		v, e := a.navToolRead(ctx, "u-oc-read", sessionToolArgs{SessionID: "s-oc-read"})
-		out <- response{v, e}
-	}()
-	select {
-	case message := <-dc.send:
-		var req wire.ConvSnapshotRequest
-		if message.json.Decode(&req) != nil {
-			t.Fatal("missing snapshot request")
+	for _, tc := range []struct {
+		args  string
+		check func(wire.ConversationRead) bool
+	}{
+		{`{"sessionId":"s-oc-read"}`, func(read wire.ConversationRead) bool { // Web and MCP share one shape
+			return read.Support != nil && read.Support.Supported && read.Support.Vendor == "opencode" && reflect.DeepEqual(read.Items, snap.Items)
+		}},
+		// An explicit afterSeq=0 on a live session reaches the daemon's projection and reads from the start.
+		{`{"sessionId":"s-oc-read","afterSeq":0,"limit":2}`, func(read wire.ConversationRead) bool {
+			return len(snap.Items) > 2 && len(read.Items) == 2 && read.Items[0].Seq <= snap.Items[0].Seq && read.Items[1].ID != snap.Items[len(snap.Items)-1].ID
+		}},
+	} {
+		args, err := decodeSessionToolArgs(json.RawMessage(tc.args))
+		if err != nil {
+			t.Fatal(err)
 		}
-		snap.RequestID = req.RequestID
-		a.replyConversationSnapshot(req.SessionID, req.RequestID, mustFrame(t, wire.TypeConvSnapshot, snap))
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-	select {
-	case r := <-out:
-		if r.err != nil {
-			t.Fatal(r.err)
+		go func() {
+			v, e := a.navToolRead(ctx, "u-oc-read", args)
+			out <- response{v, e}
+		}()
+		select {
+		case message := <-dc.send:
+			var req wire.ConvSnapshotRequest
+			if message.json.Decode(&req) != nil {
+				t.Fatal("missing snapshot request")
+			}
+			page := snap
+			if args.AfterSeqSet {
+				page = p.Snapshot(req)
+			}
+			page.RequestID = req.RequestID
+			a.replyConversationSnapshot(req.SessionID, req.RequestID, mustFrame(t, wire.TypeConvSnapshot, page))
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
 		}
-		read, ok := r.v.(wire.ConversationRead)
-		if !ok || read.Support == nil || !read.Support.Supported || read.Support.Vendor != "opencode" || !reflect.DeepEqual(read.Items, snap.Items) {
-			t.Fatalf("Web/MCP shape diverged: %+v", r.v)
+		select {
+		case r := <-out:
+			if read, ok := r.v.(wire.ConversationRead); r.err != nil || !ok || !tc.check(read) {
+				t.Fatalf("%s: %+v err=%v", tc.args, r.v, r.err)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
 		}
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
 	}
 }

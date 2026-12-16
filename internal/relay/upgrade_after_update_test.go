@@ -487,6 +487,34 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 		if err := pg.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM machine_update_runs WHERE machine_id=? AND outcome IN ('dispatched','unknown')", id).Scan(&unresolved); err != nil || unresolved != 0 {
 			t.Fatalf("C6: reconciled RC update unresolved=%d err=%v", unresolved, err)
 		}
+		// A run report whose SQL waits on the run row must not stall the daemon read loop.
+		tx, err := pg.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		var locked string
+		if err := tx.QueryRowContext(ctx, "SELECT run_id FROM machine_update_runs WHERE run_id=? FOR UPDATE", upgrade.RunID).Scan(&locked); err != nil {
+			t.Fatal(err)
+		}
+		pong := make(chan struct{}, 1)
+		conn.SetPongHandler(func(string) error {
+			select {
+			case pong <- struct{}{}:
+			default:
+			}
+			return nil
+		})
+		startDaemonFrameLog(conn)
+		writeDaemonFrame(t, conn, mustFrame(t, wire.TypeDaemonUpgradeStatus, wire.DaemonUpgradeStatus{RunID: upgrade.RunID, TargetVersion: rcTarget, Event: "lost"}))
+		if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-pong:
+		case <-time.After(2 * time.Second):
+			t.Fatal("an upgrade report waiting on SQL stalled the daemon read loop")
+		}
 	})
 }
 
@@ -746,10 +774,18 @@ func waitDaemonUpgradeObservation(t *testing.T, a *App, machine, want string, ob
 	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 		gate.Lock()
 		m, ok := a.registry.Get(machine)
+		conn, online := a.hub.DaemonConn(machine)
 		gate.Unlock()
-		if ok && observed(m) {
+		if ok && observed(m) && (!online || upgradeReportsSettled(&conn.upgradeStatus)) { // upgrade reports apply off the read loop
 			return
 		}
 	}
 	t.Fatalf("%s did not report %q", machine, want)
+}
+
+// upgradeReportsSettled reports whether every upgrade report the connection read has been applied.
+func upgradeReportsSettled(q *upgradeStatusQueue) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.pending) == 0
 }

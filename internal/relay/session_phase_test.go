@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -574,7 +575,8 @@ func requireResumeFixtureState(t *testing.T, a *App, phase wire.SessionPhaseValu
 
 func TestReconcileReviveKeepsRun(t *testing.T) {
 	t.Run("fresh ACP start survives reconnect before acknowledgement", func(t *testing.T) {
-		for _, matching := range []bool{true, false} {
+		for _, report := range []string{"matching", "stale", "legacy", "legacy_unreadable"} {
+			matching := report != "stale"
 			a := newTestApp()
 			seedOwnedMachine(a, "userA", "m1", "")
 			s, _, err := a.sessions.prepareSession(wire.SessionStart{
@@ -584,13 +586,27 @@ func TestReconcileReviveKeepsRun(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			reported := s.RunID
+			hello := wire.Hello{HasRunningSessions: true, StartingRuns: []wire.RunningRun{{SessionID: s.ID, RunID: s.RunID}}}
 			if !matching {
-				reported = "stale-run"
+				hello.StartingRuns[0].RunID = "stale-run"
 			}
-			if !a.reconcileDaemonSessions("m1", wire.Hello{
-				HasRunningSessions: true, StartingRuns: []wire.RunningRun{{SessionID: s.ID, RunID: reported}},
-			}, false, 0) {
+			if strings.HasPrefix(report, "legacy") {
+				// An older daemon has no StartingRuns; the in-lease member reservation keeps the start alive.
+				hello = wire.Hello{HasRunningSessions: true, Version: "0.48.3"}
+				if _, _, err := a.actionGrants.reserveRow(t.Context(), memberReservation{SessionID: s.ID, TaskID: "t1", Owner: "userA", MachineID: "m1", Kind: reservationKindStart}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if report == "legacy_unreadable" {
+				// A failed reservation read is unknown, not "nothing starting": the start is kept.
+				unreadable, err := sql.Open("mysql", "kite:kite@tcp(127.0.0.1:1)/unreadable")
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = unreadable.Close()
+				a.actionGrants.db = unreadable
+			}
+			if !a.reconcileDaemonSessions("m1", hello, a.helloStartingFor("m1", hello), false, 0) {
 				t.Fatal("hello reconciliation failed")
 			}
 			current, _ := a.sessions.Get(s.ID)
@@ -602,6 +618,9 @@ func TestReconcileReviveKeepsRun(t *testing.T) {
 			}
 			if current.Phase != wire.PhasePreparing || current.EndedAt != nil {
 				t.Fatalf("reconnect ended a start still in flight: %+v", current)
+			}
+			if strings.HasPrefix(report, "legacy") {
+				continue
 			}
 			started := mustFrame(t, wire.TypeSessionStarted, wire.SessionStarted{
 				SessionID: s.ID, RunID: s.RunID, RequestID: "agy-start", Agent: s.Agent,
@@ -656,7 +675,7 @@ func TestReconcileReviveKeepsRun(t *testing.T) {
 			if tc.name != "legacy_hello" {
 				hello.RunningRuns = []wire.RunningRun{{SessionID: resumeTestSID, RunID: reportedRun, Ready: tc.phase != wire.PhasePreparing}}
 			}
-			if !a.reconcileDaemonSessions(resumeTestMachine, hello, false, 0) {
+			if !a.reconcileDaemonSessions(resumeTestMachine, hello, a.helloStartingFor(resumeTestMachine, hello), false, 0) {
 				t.Fatal("reconciliation failed")
 			}
 			current, found := a.sessions.Get(resumeTestSID)
@@ -847,7 +866,7 @@ func testResumeStartedRestart(t *testing.T, previous *App, resume wire.SessionRe
 	if _, found := a.sessions.Get(resumeTestSID); !found {
 		t.Fatal("restarted relay did not hydrate the session")
 	}
-	if !a.reconcileDaemonSessions(resumeTestMachine, wire.Hello{HasRunningSessions: true, ResumableSessions: []string{resumeTestSID}}, false, 0) {
+	if !a.reconcileDaemonSessions(resumeTestMachine, wire.Hello{HasRunningSessions: true, ResumableSessions: []string{resumeTestSID}}, a.helloStartingFor(resumeTestMachine, wire.Hello{HasRunningSessions: true, ResumableSessions: []string{resumeTestSID}}), false, 0) {
 		t.Fatal("reconnect reconciliation failed")
 	}
 	requireResumeFixtureState(t, a, wire.PhaseEnded, reconcileAbsentCode, true)

@@ -50,6 +50,7 @@ func TestUpgradeShutdownClosesAllSessionsAtOnce(t *testing.T) {
 		RunningSessions: []string{"sIdle", "sBusy", "sWaiting", preparing}, HasRunningSessions: true,
 	})
 	writeDaemonFrame(t, conn, hello)
+	writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHeartbeat, wire.Heartbeat{UpgradeBlockersKnown: true}))
 	frames := startDaemonFrameLog(conn)
 	planned := func(id string) *autoUpgradeResume {
 		if s, ok := a.sessions.Get(id); ok {
@@ -161,8 +162,15 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 				}
 			}
 
+			// A direct replacement must not inherit the live connection's known, empty blockers.
+			live, _ := connect(from, []string{wire.CapAutoUpdate, wire.CapUpgradeStateInHeartbeat})
+			writeDaemonFrame(t, live, mustFrame(t, wire.TypeHeartbeat, wire.Heartbeat{UpgradeBlockersKnown: true, UpgradeInProgress: true, UpgradeTarget: target}))
+			waitDaemonUpgradeObservation(t, a, machine, "known empty blockers", func(m Machine) bool { return m.UpgradeBlockersKnown })
 			caps := []string{wire.CapAutoUpdate}
 			conn, frames := connect(from, caps)
+			if m, _ := a.registry.Get(machine); m.UpgradeBlockersKnown {
+				t.Fatal("replacement connection inherited the replaced connection's blockers")
+			}
 			writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHeartbeat, wire.Heartbeat{UpgradeBlockersKnown: true}))
 			var force wire.DaemonUpgrade
 			if err := frames.wait(t, isUpgrade, time.Second).Decode(&force); err != nil || !force.Force || force.TargetVersion != target {
@@ -196,13 +204,18 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 		var clock atomic.Int64
 		setNow := func(at time.Time) { now = at; clock.Store(at.UnixNano()) }
 		setNow(now)
+		retire := func() {}
 		build := func(inProgress, heartbeatCap bool) (*App, *wsConn) {
+			retire() // a rebuilt relay replaces the previous one; its writer and retries stop
 			a := NewAppWithDeps(&Config{DaemonAutoupdate: true, DaemonVersion: target}, zap.NewNop(), AppDeps{DB: pg})
 			a.sessions.now = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
 			t.Cleanup(func() { a.upgradeScheduler.cancelRetry(machine) })
 			if err := a.upgradeWaiting.load(ctx); err != nil {
 				t.Fatal(err)
 			}
+			writer, stop := context.WithCancel(ctx)
+			go a.writeUpdateWaitReasons(writer) // the production writer persists wait reasons
+			retire = func() { stop(); a.upgradeScheduler.cancelRetry(machine) }
 			seedOwnedMachine(a, "userA", machine, "")
 			a.registry.SetDaemonVersion(machine, from, "")
 			a.registry.SetUpgradeBlockers(machine, nil)
@@ -247,24 +260,28 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 		}
 		assertWait := func(code, source string, count int, next time.Time) {
 			t.Helper()
-			if err := a.upgradeWaiting.storeUpdateWaitReasons(ctx, machine, now); err != nil {
-				t.Fatal(err)
-			}
-			var data []byte
-			if err := pg.db.QueryRowContext(ctx, `SELECT wait_reasons FROM machine_upgrade_waiting WHERE machine_id=?`, machine).Scan(&data); err != nil {
-				t.Fatal(err)
-			}
-			var reasons []wire.UpdateWaitReason
-			if err := json.Unmarshal(data, &reasons); err != nil {
-				t.Fatal(err)
-			}
 			view, _ := a.registry.Get(machine)
 			a.populateMachineUpdateView(&view, now)
-			if !slices.Equal(reasons, view.UpdateWaitingFor) {
-				t.Fatalf("database reasons %+v differ from machine view %+v", reasons, view.UpdateWaitingFor)
-			}
+			var reasons []wire.UpdateWaitReason
+			waitFor(t, func() bool {
+				var data []byte
+				reasons = nil
+				return pg.db.QueryRowContext(ctx, `SELECT wait_reasons FROM machine_upgrade_waiting WHERE machine_id=?`, machine).Scan(&data) == nil &&
+					json.Unmarshal(data, &reasons) == nil && slices.Equal(reasons, view.UpdateWaitingFor)
+			}, "database wait reasons never matched the machine view")
 			if code == "backoff" && view.UpdateFailures != count {
 				t.Errorf("machine failures=%d, want %d", view.UpdateFailures, count)
+			}
+			if code == "backoff" && count > 0 { // kite_list_machines reports the same update facts
+				a.refreshMachineUpdateSnapshot(machine, now)
+				listed, err := a.agentToolCall(ctx, agentCredential{Owner: "userA", Scopes: []string{"machines.read"}}, "kite_list_machines", json.RawMessage("{}"))
+				result, _ := listed.(map[string]any)
+				rows, _ := result["machines"].([]map[string]any)
+				for _, key := range []string{"updateWaitingFor", "updateNotifiedTarget", "updateNotifiedAt", "updateFailures"} {
+					if err != nil || len(rows) != 1 || rows[0][key] == nil {
+						t.Fatalf("kite_list_machines lacks %s: %+v err=%v", key, rows, err)
+					}
+				}
 			}
 			for _, reason := range reasons {
 				if reason.Scope == "auto" && reason.Code == code && reason.NextAtSource == source && reason.Count == count && reason.NextAt.Equal(next) {
@@ -282,13 +299,38 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 		conn.applyHeartbeatUpgradeProgress(installing)
 		evaluate(0)
 		assertWait("update_in_progress", "", 0, time.Time{})
+		report := func(status wire.DaemonUpgradeStatus) { // the daemon read loop's entry
+			t.Helper()
+			data, err := json.Marshal(mustFrame(t, wire.TypeDaemonUpgradeStatus, status))
+			if err != nil || !a.dispatchCurrentDaemonMessage(machine, conn, websocket.TextMessage, data) {
+				t.Fatalf("upgrade report was not read: %v", err)
+			}
+			waitFor(t, func() bool { return upgradeReportsSettled(&conn.upgradeStatus) }, "upgrade report was not applied")
+		}
 		a, conn = build(true, false)
 		conn.applyHeartbeatUpgradeProgress(&wire.Heartbeat{})
 		evaluate(0)
 		assertWait("update_in_progress", "", 0, time.Time{})
-		a.handleUpgradeStatus(machine, wire.DaemonUpgradeStatus{RunID: runID, Event: "replaced"})
+		report(wire.DaemonUpgradeStatus{TargetVersion: "v0.0.1", Event: "replaced"})
+		if conn.upgradeProgress.Load() == nil {
+			t.Fatal("a replaced report without RunID cleared another run's install state")
+		}
+		report(wire.DaemonUpgradeStatus{RunID: runID, TargetVersion: target, Event: "no-write-permission", Level: wire.UpgradeLevelWarn})
 		if conn.upgradeProgress.Load() != nil {
 			t.Fatal("legacy terminal status did not clear install state")
+		}
+		// A wedged report worker fills the queue with progress; the install's end still gets in.
+		wedged := fakeDaemonConn()
+		wedged.upgradeStatus.running = true // the worker is busy with pending[0]
+		for range upgradeStatusQueueLimit {
+			a.enqueueUpgradeStatus(machine, wedged, wire.DaemonUpgradeStatus{RunID: runID, TargetVersion: target, Event: wire.UpgradeEventDeltaFallback})
+		}
+		a.enqueueUpgradeStatus(machine, wedged, wire.DaemonUpgradeStatus{RunID: runID, TargetVersion: target, Event: "expired"})
+		if queued := wedged.upgradeStatus.pending; len(queued) != upgradeStatusQueueLimit || queued[len(queued)-1].Event != "expired" || queued[0].Event != wire.UpgradeEventDeltaFallback {
+			t.Fatalf("full report queue dropped the install end: %d reports, last %+v", len(queued), queued[len(queued)-1])
+		}
+		if _, err := pg.db.ExecContext(ctx, `UPDATE machine_upgrade_waiting SET notified_target=?, notified_at=? WHERE machine_id=?`, target, now, machine); err != nil {
+			t.Fatal(err)
 		}
 		a, conn = build(true, true)
 		conn.applyHeartbeatUpgradeProgress(installing)
@@ -298,11 +340,8 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 		setNow(now.Add(10 * time.Minute))
 		evaluate(1)
 		for i, delay := range []time.Duration{10 * time.Minute, 20 * time.Minute, 40 * time.Minute, time.Hour, time.Hour} {
-			a.upgradeScheduler.beginDrain(machine, target)
-			a.upgradeScheduler.mu.Lock()
-			a.upgradeScheduler.machines[machine].drainingAt = now.Add(-fleetUpdatePolicy.InstallTimeout)
-			a.upgradeScheduler.mu.Unlock()
-			a.cancelTimedOutUpgrade(ctx, machine, now)
+			setNow(now.Add(fleetUpdatePolicy.InstallTimeout)) // the Force went unanswered
+			a.checkUpgradeWaiting(ctx, now)
 			at := now.Add(delay)
 			setNow(at.Add(-time.Second))
 			evaluate(0)
@@ -318,7 +357,7 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 		setNow(next)
 		evaluate(1)
 		assertWait("", "", 0, time.Time{})
-		a.handleUpgradeStatus(machine, wire.DaemonUpgradeStatus{TargetVersion: target, Event: "failed", Level: wire.UpgradeLevelWarn})
+		report(wire.DaemonUpgradeStatus{TargetVersion: target, Event: "no-write-permission", Level: wire.UpgradeLevelWarn})
 		setNow(now.Add(10 * time.Minute))
 		evaluate(0)
 		assertWait("backoff", "relay", 7, next.Add(time.Hour))
@@ -335,7 +374,7 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 		if view.UpdateFailures != 0 {
 			t.Fatalf("daemon version change left %d failures", view.UpdateFailures)
 		}
-		a.handleUpgradeStatus(machine, wire.DaemonUpgradeStatus{TargetVersion: target, Event: "failed", Level: wire.UpgradeLevelWarn})
+		report(wire.DaemonUpgradeStatus{TargetVersion: target, Event: "no-write-permission", Level: wire.UpgradeLevelWarn})
 		firstRetry := now.Add(10 * time.Minute)
 		setNow(firstRetry.Add(-time.Second))
 		evaluate(0)
@@ -343,6 +382,32 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 		setNow(firstRetry)
 		evaluate(1)
 		assertWait("", "", 0, time.Time{})
+		// A replaced connection's late heartbeat post-processing, holding a snapshot
+		// that already shows the target, must not erase the new connection's waiting facts.
+		stale := fakeDaemonConn()
+		a.hub.addDaemon(machine, stale)
+		a.registry.SetDaemonVersion(machine, target, "")
+		conn = fakeDaemonConn()
+		conn.upgradeVersion, conn.upgradeBuildID = changedDaemon, changedDaemon
+		a.hub.addDaemon(machine, conn)
+		evaluate(0)
+		fresh := a.upgradeWaiting.updateWaitReasons(machine)
+		if len(fresh) == 0 || a.refreshMachineUpdateSnapshot(machine, now, stale) || !slices.Equal(a.upgradeWaiting.updateWaitReasons(machine), fresh) {
+			t.Fatalf("replaced connection changed the new connection's wait reasons %+v -> %+v", fresh, a.upgradeWaiting.updateWaitReasons(machine))
+		}
+		// The replaced connection's late upgrade report is only logged: the new
+		// connection's drain, badge and backoff stay as they were.
+		a.upgradeScheduler.beginDrainAt(machine, target, now)
+		before, _ := a.registry.Get(machine)
+		failures := a.upgradeScheduler.updateFailureCount(machine, target)
+		a.handleUpgradeStatus(machine, wire.DaemonUpgradeStatus{TargetVersion: target, Event: "no-write-permission", Level: wire.UpgradeLevelWarn}, stale)
+		after, _ := a.registry.Get(machine)
+		if !a.upgradeScheduler.isDraining(machine) || after.UpgradeStatus != before.UpgradeStatus || after.UpgradeDetail != before.UpgradeDetail ||
+			a.upgradeScheduler.updateFailureCount(machine, target) != failures {
+			t.Fatalf("replaced connection's report changed the new connection's state: draining=%t badge %q/%q -> %q/%q",
+				a.upgradeScheduler.isDraining(machine), before.UpgradeStatus, before.UpgradeDetail, after.UpgradeStatus, after.UpgradeDetail)
+		}
+		a.upgradeScheduler.clearDrain(machine)
 		var outcome string
 		if err := pg.db.QueryRowContext(ctx, `SELECT outcome FROM machine_update_runs WHERE run_id=?`, runID).Scan(&outcome); err != nil || outcome != "unknown" {
 			t.Fatalf("historical run outcome=%q err=%v", outcome, err)
@@ -647,7 +712,7 @@ func TestUpgradeResumeSendsStagedInOrder(t *testing.T) {
 			hello.Version, hello.HasRunningSessions = windowTarget, true
 			hello.ResumableSessions = []string{e.sid}
 			a.registry.SetDaemonVersion(windowMachine, windowTarget, "")
-			if !a.reconcileDaemonSessions(windowMachine, hello, false, 0) {
+			if !a.reconcileDaemonSessions(windowMachine, hello, a.helloStartingFor(windowMachine, hello), false, 0) {
 				t.Fatal("new version hello did not reconcile")
 			}
 			a.maybeDispatchUpgrade(windowMachine, hello)

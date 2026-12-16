@@ -32,8 +32,27 @@ var terminalInboxLease = 30 * time.Second
 
 var errTerminalInboxLeaseLost = errors.New("terminal event inbox lease lost")
 
-// Busy is retryable without ACK or disconnect; false,nil means a FIFO predecessor.
+// Busy is retryable without ACK or disconnect: a MySQL lock conflict or the caller's deadline.
 var errTerminalInboxClaimBusy = errors.New("terminal inbox claim busy")
+
+// session.started 同步栅栏的等待码。等待不是失败：不关连接、不发确认。
+const (
+	terminalInboxWaitPredecessor = "predecessor" // 同会话 seq 更小的事件仍是 barrier/pending/processing
+	terminalInboxWaitLeased      = "leased"      // 本行正被另一处持租约处理
+	terminalInboxWaitLock        = "lock"        // 抢占遇到锁冲突（1205/1213/3572/3024/超时）
+	terminalInboxWaitStore       = "store"       // 抢占或 lookup 遇到其它库错误，或 lookup 读不到本行
+	terminalInboxWaitApplyRetry  = "apply_retry" // apply 返回非永久错误，行已按退避放回 barrier
+)
+
+// terminalInboxClaim 是 ClaimDelivery 的结果。Claimed=false 且 Wait="" 表示本行已结束
+// （applied/dead）或不存在，由调用方 lookup 分辨。
+type terminalInboxClaim struct {
+	Claimed       bool
+	Wait          string
+	BlockerSeq    int64
+	BlockerType   wire.Type
+	BlockerStatus string
+}
 
 func terminalLeaseClaimOwner(instance string) string {
 	return instance + ":" + uuid.NewString()
@@ -89,11 +108,14 @@ type TerminalEventInbox interface {
 	LookupDelivery(ctx context.Context, machineID, deliveryID string) (*TerminalInboxEvent, error)
 	Put(ctx context.Context, event TerminalInboxEvent) (terminalInboxPutResult, error)
 	ClaimReady(ctx context.Context, worker string, now time.Time, lease time.Duration) (*TerminalInboxEvent, error)
-	ClaimDelivery(ctx context.Context, machineID, deliveryID, worker string, now time.Time, lease time.Duration) (bool, error)
+	ClaimDelivery(ctx context.Context, machineID, deliveryID, worker string, now time.Time, lease time.Duration) (terminalInboxClaim, error)
 	RenewLease(ctx context.Context, machineID, deliveryID, worker string, now time.Time, lease time.Duration) error
 	MarkApplied(ctx context.Context, machineID, deliveryID, worker string, now time.Time) error
 	MarkDead(ctx context.Context, machineID, deliveryID, worker, reason string, now time.Time) error
 	Release(ctx context.Context, machineID, deliveryID, worker, reason string, retryAt time.Time) error
+	// ReleaseBarrier 只用于 session.started：持租约者把行放回 barrier，retryAt 后才允许
+	// 后台 worker 再抢；非持有者返回 errTerminalInboxLeaseLost。
+	ReleaseBarrier(ctx context.Context, machineID, deliveryID, worker, reason string, retryAt time.Time) error
 	PendingCount(ctx context.Context) (int64, error)
 	StalePendingCount(ctx context.Context, before time.Time) (int64, error)
 	Counts(ctx context.Context) (terminalInboxCounts, error)
@@ -223,16 +245,18 @@ func newTerminalInboxEvent(machineID string, frame wire.Frame, now time.Time) (T
 	}
 	sum := sha256.Sum256(canonical)
 	status := terminalInboxPending
+	availableAt := now
 	if frame.Type == wire.TypeSessionStarted {
-		// started 的 ACK 同时是 daemon “可开始输出”栅栏；普通 worker 不抢，ingress
-		// 同步持久创建 Session 并 MarkApplied 后才 ACK。
+		// started 的 ACK 同时是 daemon “可开始输出”栅栏；ingress 同步等待至多
+		// terminalInboxBarrierBusyBudget，过了这段时间才由后台 worker 接手结掉并主动确认。
 		status = terminalInboxBarrier
+		availableAt = now.Add(terminalInboxBarrierBusyBudget)
 	}
 	return TerminalInboxEvent{
 		MachineID: machineID, DeliveryID: frame.DeliveryID, SessionID: sessionID,
 		OutboxEpoch: frame.OutboxEpoch, SessionSeq: frame.SessionSeq, Type: frame.Type, Frame: frame,
 		PayloadSHA: hex.EncodeToString(sum[:]), Status: status,
-		AvailableAt: now, ReceivedAt: now, UpdatedAt: now,
+		AvailableAt: availableAt, ReceivedAt: now, UpdatedAt: now,
 	}, nil
 }
 
@@ -315,12 +339,18 @@ func terminalInboxClaimable(event *TerminalInboxEvent, now time.Time) bool {
 		(event.Status == terminalInboxProcessing && !event.LeaseUntil.After(now))
 }
 
+// terminalInboxWorkerClaimable 额外放行过了同步等待期的 barrier 行，由 worker 结掉（F-AGY3 P2）。
+func terminalInboxWorkerClaimable(event *TerminalInboxEvent, now time.Time) bool {
+	return terminalInboxClaimable(event, now) ||
+		(event.Status == terminalInboxBarrier && !event.AvailableAt.After(now))
+}
+
 func (m *memTerminalEventInbox) ClaimReady(_ context.Context, worker string, now time.Time, lease time.Duration) (*TerminalInboxEvent, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var best *TerminalInboxEvent
 	for _, event := range m.events {
-		if !terminalInboxClaimable(event, now) {
+		if !terminalInboxWorkerClaimable(event, now) {
 			continue
 		}
 		blocked := false
@@ -349,24 +379,35 @@ func (m *memTerminalEventInbox) ClaimReady(_ context.Context, worker string, now
 	return cloneTerminalInboxEvent(best), nil
 }
 
-func (m *memTerminalEventInbox) ClaimDelivery(_ context.Context, machineID, deliveryID, worker string, now time.Time, lease time.Duration) (bool, error) {
+func (m *memTerminalEventInbox) ClaimDelivery(_ context.Context, machineID, deliveryID, worker string, now time.Time, lease time.Duration) (terminalInboxClaim, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	event := m.events[terminalInboxKey(machineID, deliveryID)]
-	if event == nil || (event.Status != terminalInboxBarrier && !terminalInboxClaimable(event, now)) {
-		return false, nil
+	if event == nil {
+		return terminalInboxClaim{}, nil
 	}
+	if event.Status == terminalInboxProcessing && event.LeaseUntil.After(now) {
+		return terminalInboxClaim{Wait: terminalInboxWaitLeased}, nil
+	}
+	if event.Status != terminalInboxBarrier && !terminalInboxClaimable(event, now) {
+		return terminalInboxClaim{}, nil
+	}
+	var blocker *TerminalInboxEvent
 	for _, earlier := range m.events {
-		if terminalInboxEarlier(earlier, event) {
-			return false, nil
+		if terminalInboxEarlier(earlier, event) && (blocker == nil || earlier.SessionSeq < blocker.SessionSeq) {
+			blocker = earlier
 		}
+	}
+	if blocker != nil {
+		return terminalInboxClaim{Wait: terminalInboxWaitPredecessor, BlockerSeq: blocker.SessionSeq,
+			BlockerType: blocker.Type, BlockerStatus: blocker.Status}, nil
 	}
 	event.Status = terminalInboxProcessing
 	event.Attempts++
 	event.LeaseOwner = worker
 	event.LeaseUntil = now.Add(lease)
 	event.UpdatedAt = now
-	return true, nil
+	return terminalInboxClaim{Claimed: true}, nil
 }
 
 func (m *memTerminalEventInbox) RenewLease(_ context.Context, machineID, deliveryID, worker string, now time.Time, lease time.Duration) error {
@@ -425,6 +466,22 @@ func (m *memTerminalEventInbox) Release(_ context.Context, machineID, deliveryID
 		return errTerminalInboxLeaseLost
 	}
 	event.Status = terminalInboxPending
+	event.LeaseOwner = ""
+	event.LeaseUntil = time.Time{}
+	event.LastError = reason
+	event.AvailableAt = retryAt
+	event.UpdatedAt = time.Now()
+	return nil
+}
+
+func (m *memTerminalEventInbox) ReleaseBarrier(_ context.Context, machineID, deliveryID, worker, reason string, retryAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	event := m.events[terminalInboxKey(machineID, deliveryID)]
+	if event == nil || event.Status != terminalInboxProcessing || event.LeaseOwner != worker {
+		return errTerminalInboxLeaseLost
+	}
+	event.Status = terminalInboxBarrier
 	event.LeaseOwner = ""
 	event.LeaseUntil = time.Time{}
 	event.LastError = reason

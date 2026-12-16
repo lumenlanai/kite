@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"reflect"
@@ -153,25 +154,38 @@ func (a *App) snapshotWorkingSessions(m Machine) int {
 	return activity.working
 }
 
-func (a *App) updateWaitingState(ctx context.Context, m Machine, now time.Time) (string, time.Time, int, int, error) {
+// updateWaitingState evaluates the machine's activity and keeps its waiting row.
+// reasons are the machine's wait reasons as recorded together with this
+// activity evaluation, so a view never pairs this state with another
+// evaluation's reasons. admit is the caller's generation check, run under each
+// lock before that lock's writes; a stale caller gets errUpgradeObserveStale.
+func (a *App) updateWaitingState(ctx context.Context, m Machine, now time.Time, admit ...func() bool) (state string, since time.Time, idle, working int, reasons []wire.UpdateWaitReason, err error) {
 	activity := a.machineActivity(ctx, m)
-	a.noteUpdateWait(m.ID, "activity", activity.reasons)
-	ids, pending, busy, known, idle, working := activity.ids, activity.pending, activity.busy, activity.known, activity.idle, activity.working
+	reasons, admitted := a.noteUpdateWait(m.ID, "activity", activity.reasons, admit...)
+	if !admitted {
+		return "", time.Time{}, 0, 0, nil, errUpgradeObserveStale
+	}
+	ids, pending, busy, known := activity.ids, activity.pending, activity.busy, activity.known
+	idle, working = activity.idle, activity.working
 
 	u := &a.upgradeWaiting
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	for _, current := range admit {
+		if !current() {
+			return "", time.Time{}, 0, 0, nil, errUpgradeObserveStale
+		}
+	}
 	rec, exists := u.rows[m.ID]
 	if !exists {
 		if !m.Online || !m.UpgradeBlockersKnown || !known {
-			return "unavailable", time.Time{}, idle, working, nil
+			return "unavailable", time.Time{}, idle, working, reasons, nil
 		}
 		if busy && !a.upgradeScheduler.isDraining(m.ID) {
-			return "busy", time.Time{}, idle, working, nil
+			return "busy", time.Time{}, idle, working, reasons, nil
 		}
-		return "", time.Time{}, idle, working, nil
+		return "", time.Time{}, idle, working, reasons, nil
 	}
-	var state string
 	switch {
 	case !m.Online || !m.UpgradeBlockersKnown || !known:
 		state = "unavailable"
@@ -206,12 +220,12 @@ func (a *App) updateWaitingState(ctx context.Context, m Machine, now time.Time) 
 		rec.State, rec.StateSince = state, now.UTC()
 		if u.db != nil {
 			if _, err := u.db.ExecContext(ctx, `UPDATE machine_upgrade_waiting SET state=?, state_since=?, updated_at=? WHERE machine_id=?`, state, rec.StateSince, now.UTC(), m.ID); err != nil {
-				return "", time.Time{}, idle, working, err
+				return "", time.Time{}, idle, working, reasons, err
 			}
 		}
 	}
 	u.rows[m.ID] = rec
-	return rec.State, rec.StateSince, idle, working, nil
+	return rec.State, rec.StateSince, idle, working, reasons, nil
 }
 
 // updateSessionActivity returns false for unknown turn state so a database
@@ -243,11 +257,28 @@ func (a *App) updateSessionActivity(_ context.Context, s Session, blockers []wir
 }
 
 // populateMachineUpdateView is shared by the fleet and machine notices.
-func (a *App) populateMachineUpdateView(m *Machine, now time.Time) {
+//
+// The reasons come from one read: the activity evaluation returns them with its
+// state, so the view never pairs that state with another evaluation's reasons.
+// Paths that end before evaluating activity read the reasons once. admit is the
+// caller's generation check; stale=true means the caller was replaced before
+// its writes, which were then skipped.
+func (a *App) populateMachineUpdateView(m *Machine, now time.Time, admit ...func() bool) (stale bool) {
 	if m == nil {
 		return
 	}
-	m.UpdateWaitingFor = a.upgradeWaiting.updateWaitReasons(m.ID)
+	var noted []wire.UpdateWaitReason
+	recorded := false
+	defer func() {
+		if stale {
+			return
+		}
+		if !recorded {
+			noted = a.upgradeWaiting.updateWaitReasons(m.ID)
+		}
+		m.UpdateWaitingFor = noted
+	}()
+	m.UpdateWaitingFor = nil
 	m.UpdateNotifiedTarget, m.UpdateNotifiedAt, m.UpdateFailures = "", time.Time{}, 0
 	m.UpgradeWaitingSessions = 0
 	m.UpdateState, m.UpdateUnavailable = "", ""
@@ -307,7 +338,12 @@ func (a *App) populateMachineUpdateView(m *Machine, now time.Time) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	state, since, idle, working, err := a.updateWaitingState(ctx, *m, now)
+	state, since, idle, working, reasons, err := a.updateWaitingState(ctx, *m, now, admit...)
+	if errors.Is(err, errUpgradeObserveStale) {
+		stale = true
+		return
+	}
+	noted, recorded = reasons, true
 	if err != nil {
 		m.UpdateState, m.UpdateUnavailable = "unavailable", "activity_unknown"
 		return
@@ -353,6 +389,7 @@ func (a *App) populateMachineUpdateView(m *Machine, now time.Time) {
 		}
 	}
 	a.upgradeWaiting.mu.Unlock()
+	return false
 }
 
 func (a *App) hasActiveUpgradeSchedule(machineID string, now time.Time) bool {
@@ -395,7 +432,7 @@ func (a *App) scheduledUpdateReady(ctx context.Context, m Machine, now time.Time
 	if target == "" || !ok || !wire.HasCap(hello.Caps, wire.CapAutoUpdate) || containsStr(hello.FailedVersions, target) {
 		return false
 	}
-	state, _, _, _, err := a.updateWaitingState(ctx, m, now)
+	state, _, _, _, _, err := a.updateWaitingState(ctx, m, now)
 	if err != nil || state != "scheduled" {
 		return false
 	}
@@ -505,7 +542,21 @@ func (a *App) expireScheduledUpgrade(ctx context.Context, m Machine, now time.Ti
 
 // refreshMachineUpdateSnapshot projects the latest state into the registry.
 // The heartbeat and periodic lifecycle sweep call this after observing activity.
+//
+// With a source connection the caller holds the machine lifecycle lock. The
+// generation is checked before the registry snapshot is read and again inside
+// observe before any write, so a replaced connection never erases facts the
+// new connection produced.
 func (a *App) refreshMachineUpdateSnapshot(machineID string, now time.Time, source ...*wsConn) bool {
+	var admit []func() bool
+	if len(source) != 0 {
+		conn := source[0]
+		current := func() bool { return a.hub.isCurrentDaemon(machineID, conn) }
+		if !current() {
+			return false
+		}
+		admit = append(admit, current)
+	}
 	m, ok := a.registry.Get(machineID)
 	if !ok {
 		return false
@@ -513,19 +564,22 @@ func (a *App) refreshMachineUpdateSnapshot(machineID string, now time.Time, sour
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	target := a.manualPendingTargetFor(&m)
 	waiting := a.machineWaiting(m, target)
-	_, _, err := a.upgradeWaiting.observe(ctx, machineID, waiting, a.upgradeCurrent(&m), now)
+	_, _, err := a.upgradeWaiting.observe(ctx, machineID, waiting, a.upgradeCurrent(&m), now, admit...)
 	cancel()
+	if errors.Is(err, errUpgradeObserveStale) {
+		return false
+	}
 	if err != nil {
 		a.log.Warn("机器等更新：刷新状态失败", zap.String("machine", machineID), zap.Error(err))
 		return false
 	}
-	a.populateMachineUpdateView(&m, now)
-	if len(source) != 0 {
-		var changed bool
-		a.hub.dispatchCurrentDaemon(machineID, source[0], func() {
-			changed = a.storeMachineUpdateSnapshot(machineID, m)
-		})
-		return changed
+	if a.populateMachineUpdateView(&m, now, admit...) {
+		return false
+	}
+	// The ingress gate is not taken here: some callers hold the lifecycle lock,
+	// and the read loop takes the lifecycle lock while holding the gate.
+	if len(admit) != 0 && !admit[0]() {
+		return false
 	}
 	return a.storeMachineUpdateSnapshot(machineID, m)
 }

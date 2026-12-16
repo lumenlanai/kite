@@ -26,9 +26,11 @@ func enableWSCompression(ws *websocket.Conn) {
 
 // pongWait / pingPeriod 用 var（非 const）：便于测试注入短超时，复现「daemon 读循环被拖住→pong 停→
 // relay 60s 判死」的时序（keepalive_test.go）。生产恒为默认值、运行时不改。
+// pingPeriod 取 pongWait/3：daemon 读期限同为 60s，一次慢写或 GC 停顿把某次 ping 推迟后，
+// 读期限内仍有下一次 ping 可续期（54s 周期只剩 6s 余量）。
 var (
 	pongWait   = 60 * time.Second
-	pingPeriod = (pongWait * 9) / 10 // 略小于 pongWait，及时探活
+	pingPeriod = pongWait / 3
 )
 
 // 连接参数（WS 心跳 / 写超时 / 缓冲）。
@@ -88,22 +90,27 @@ type outMsg struct {
 // termBinary 标本连接是否协商启用二进制 PTY 子流（hello.Caps / web query 协商，见 ws_daemon/ws_web）。
 // 未启用时 PTY 字节走 base64 over JSON 经 send（零回归）。
 type wsConn struct {
-	groupsCap                      bool
-	botsCap                        bool
-	botRunCap                      bool
-	notifyRules                    notify.Rules
-	admissionGen                   uint64 // assigned by the hub before publication
-	containerMode                  bool
-	teamChannelCap                 bool
-	daemonOwner                    string // immutable authenticated machine owner, set before Hub publication
-	agentKeyCap                    bool
-	agentKeySealed                 bool
-	agentKeyV2                     bool
-	agentKeyPeer                   *ext.AgentKeyPeer
-	agentKeyFrames                 chan wire.Frame
-	lastHeartbeat                  atomic.Pointer[wire.Heartbeat]
-	heartbeatWake                  chan struct{}
-	upgradeProgress                atomic.Pointer[upgradeProgress]
+	groupsCap       bool
+	botsCap         bool
+	botRunCap       bool
+	notifyRules     notify.Rules
+	admissionGen    uint64 // assigned by the hub before publication
+	convGen         int64
+	containerMode   bool
+	teamChannelCap  bool
+	daemonOwner     string // immutable authenticated machine owner, set before Hub publication
+	agentKeyCap     bool
+	agentKeySealed  bool
+	agentKeyV2      bool
+	agentKeyPeer    *ext.AgentKeyPeer
+	agentKeyFrames  chan wire.Frame
+	lastHeartbeat   atomic.Pointer[wire.Heartbeat]
+	heartbeatWake   chan struct{}
+	upgradeProgress atomic.Pointer[upgradeProgress]
+	upgradeStatus   upgradeStatusQueue
+	// shutdownContinued is set on this connection's first heartbeat with known
+	// blockers, the point at which an open shutdown list may continue.
+	shutdownContinued              atomic.Bool
 	upgradeHeartbeatCap            bool   // immutable after daemon admission
 	upgradeVersion, upgradeBuildID string // immutable after admission
 	inputTracePending              atomic.Int32

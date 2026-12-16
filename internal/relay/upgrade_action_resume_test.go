@@ -59,6 +59,7 @@ func TestUpgradeNonTerminalConversationsK1(t *testing.T) {
 					Agents: []wire.AgentInfo{{Name: tc.agent, Vendor: tc.vendor, Installed: true,
 						Caps: &wire.AgentCaps{ACP: true, Resume: tc.advertisesResume}}}}
 				writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHello, hello))
+				writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHeartbeat, wire.Heartbeat{UpgradeBlockersKnown: true}))
 				awaitRead := func() {
 					t.Helper()
 					if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)); err != nil {
@@ -198,7 +199,7 @@ func beginAutoUpgradeResumeForTest(s *SessionStore, id string) (bool, error) {
 // 旧版接入程序自行重挂出来的已结束对话（没有在途继续）收到 session.started 时，relay 让它被终结。
 func TestUpgradeReconnectResumesActionConversations(t *testing.T) {
 	// C16-b~e：升级关停名单 + 恢复（真实 hello / healthy 帧入口）。
-	for _, scenario := range []string{"shutdown_mixed", "member_slot_full", "healthy_stable_target", "install_failed", "healthy_lost", "restart_midway", "reliable_ready", "rolled_back", "not_run"} {
+	for _, scenario := range []string{"shutdown_mixed", "member_slot_full", "healthy_stable_target", "install_failed", "healthy_lost", "restart_midway", "reliable_ready", "rolled_back", "not_run", "retarget_after_legacy_install"} {
 		t.Run(scenario, func(t *testing.T) { runUpgradeShutdownResumeScenario(t, scenario) })
 	}
 	for _, scenario := range []string{"host", "member", "ordinary", "already_attempted", "residual"} {
@@ -598,13 +599,36 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 			t.Fatalf("T4: resume timeout sent %s for sLead", frame.Type)
 		}
 	case "restart_midway":
-		for range 2 {
+		isForce := func(f wire.Frame) bool {
+			var up wire.DaemonUpgrade
+			return f.Type == wire.TypeDaemonUpgrade && f.Decode(&up) == nil && up.Force && up.TargetVersion == to
+		}
+		for i := range 2 {
 			a.upgradeBackoff.mark(machine, to, time.Now().Add(-upgradeDispatchBackoff))
-			_, frames := dialShutdownDaemon(t, a, machine, from, nil)
-			frames.wait(t, func(f wire.Frame) bool {
-				var up wire.DaemonUpgrade
-				return f.Type == wire.TypeDaemonUpgrade && f.Decode(&up) == nil && up.Force && up.TargetVersion == to
-			}, 5*time.Second)
+			var frames *daemonFrameLog
+			if i == 0 {
+				// The list continues on the replacement's first heartbeat with known
+				// blockers, not on its hello: a release job only the heartbeat shows must not be cut off.
+				conn := openDaemonWS(t, a, machine)
+				writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHello, wire.Hello{
+					MachineID: machine, Hostname: "test", Version: from,
+					Caps:               []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown, wire.CapUpgradeStateInHeartbeat, wire.CapTermDeliverV2},
+					HasRunningSessions: true, ResumableSessions: ids,
+				}))
+				frames = startDaemonFrameLog(conn)
+				waitFor(t, func() bool { c, ok := a.upgradeScheduler.candidate(machine); return ok && c.Version == from }, "replacement hello was not observed")
+				time.Sleep(300 * time.Millisecond)
+				frames.mu.Lock()
+				early := slices.ContainsFunc(frames.frames, isForce)
+				frames.mu.Unlock()
+				if early {
+					t.Fatal("shutdown list continued before the replacement reported its blockers")
+				}
+				writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHeartbeat, wire.Heartbeat{UpgradeBlockersKnown: true}))
+			} else {
+				_, frames = dialShutdownDaemon(t, a, machine, from, nil)
+			}
+			frames.wait(t, isForce, 5*time.Second)
 			if rec := mustResumeRecord(t, a, "sLead"); rec.Result != upgradeResumePlanned {
 				t.Fatalf("midway restart should keep the list planned: %+v", rec)
 			}
@@ -689,6 +713,28 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 		if rec := mustResumeRecord(t, a, "sLead"); rec.Outcome != upgradeOutcomeRolledBack {
 			t.Fatalf("outcome = %q, want rolled_back", rec.Outcome)
 		}
+	case "retarget_after_legacy_install":
+		// A daemon without heartbeat install state ends its install for the old target
+		// after the fleet target moved on; the cleared marker must settle the old list.
+		a.cfg.DaemonVersion, a.cfg.DaemonManualVersion = "v9.9.8", "v9.9.8"
+		conn := openDaemonWS(t, a, machine)
+		writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHello, wire.Hello{
+			MachineID: machine, Hostname: "test", Version: from, UpgradeInProgress: true,
+			Caps:               []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown, wire.CapTermDeliverV2},
+			HasRunningSessions: true, ResumableSessions: ids,
+		}))
+		frames := startDaemonFrameLog(conn)
+		waitFor(t, func() bool { _, ok := a.upgradeScheduler.candidate(machine); return ok }, "legacy hello was not observed")
+		writeDaemonFrame(t, conn, mustFrame(t, wire.TypeDaemonUpgradeStatus, wire.DaemonUpgradeStatus{TargetVersion: to, Event: "no-write-permission", Level: wire.UpgradeLevelWarn}))
+		waitFor(t, func() bool {
+			daemon, ok := a.hub.DaemonConn(machine)
+			return ok && daemon.upgradeProgress.Load() == nil
+		}, "terminal status did not clear the legacy install marker")
+		a.sweepUpgradeShutdownLists(context.Background(), time.Now().Add(updatepolicy.UpgradeHealthBackstop+time.Second))
+		expectResumed(t, frames, ids)
+		if rec := mustResumeRecord(t, a, "sLead"); rec.Outcome != upgradeOutcomeNotRun {
+			t.Fatalf("outcome = %q, want not_run", rec.Outcome)
+		}
 	case "not_run":
 		a.cfg.DaemonVersion = ""
 		_, frames := dialShutdownDaemon(t, a, machine, from, nil)
@@ -708,6 +754,7 @@ func dialShutdownDaemon(t *testing.T, a *App, machine, version string, failed []
 		HasRunningSessions: true, ResumableSessions: []string{"sLead", "sSolo", "sWait", "sMember"},
 	})
 	writeDaemonFrame(t, conn, hello)
+	writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHeartbeat, wire.Heartbeat{UpgradeBlockersKnown: true}))
 	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		if candidate, ok := a.upgradeScheduler.candidate(machine); ok && candidate.Version == version {
 			return conn, startDaemonFrameLog(conn)

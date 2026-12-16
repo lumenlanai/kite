@@ -61,6 +61,7 @@ type sessionToolArgs struct {
 	Limit         int           `json:"limit"`
 	BeforeSeq     int64         `json:"beforeSeq"`
 	AfterSeq      int64         `json:"afterSeq,omitempty"`
+	AfterSeqSet   bool          `json:"-"` // afterSeq was written: afterSeq=0 reads forward from the start
 	AroundSeq     int64         `json:"aroundSeq,omitempty"`
 	SubtaskID     string        `json:"subtaskId,omitempty"`
 	BodyRef       *string       `json:"bodyRef,omitempty"`
@@ -135,6 +136,10 @@ func decodeSessionToolArgs(raw json.RawMessage) (sessionToolArgs, error) {
 		return p, fmt.Errorf("invalid_arguments")
 	}
 	p.Text = strings.ReplaceAll(p.Text, "\r\n", "\n")
+	var cursor struct {
+		AfterSeq *int64 `json:"afterSeq"`
+	}
+	p.AfterSeqSet = json.Unmarshal(raw, &cursor) == nil && cursor.AfterSeq != nil
 	return p, nil
 }
 

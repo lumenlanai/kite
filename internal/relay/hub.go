@@ -76,6 +76,7 @@ func (h *Hub) addDaemon(machineID string, c *wsConn) (prev *wsConn) {
 	prev = h.daemons[machineID]
 	h.daemonGen++
 	c.admissionGen = h.daemonGen
+	c.convGen = nextConvConnGen()
 	h.daemons[machineID] = c
 	return prev
 }

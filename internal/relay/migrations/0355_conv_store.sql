@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS conv_streams (
  meta_json JSON NULL,            -- 标题、工作目录、计数、起止、结局、complete
  nav_total BIGINT NOT NULL DEFAULT 0, archived_through BIGINT NOT NULL DEFAULT 0, pruned_through BIGINT NOT NULL DEFAULT 0,
  next_part_no INT NOT NULL DEFAULT 0,
+ conn_gen BIGINT NOT NULL DEFAULT 0,  -- 最近一次打开本流的 daemon 连接代次（跨 relay 重启单调），供无能力位连接在闸门外按代次切旧路径
  ended_at DATETIME(6) NULL, updated_at DATETIME(6) NOT NULL,
  KEY conv_streams_due (state, ended_at), KEY conv_streams_owner (owner, updated_at), KEY conv_streams_machine (machine_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

@@ -3293,7 +3293,7 @@ export interface ConvSubtaskProcess {
 export interface ConvWatch { sessionIds: string[] }
 /** 都不填：最新一窗；afterSeq：seq 之后的条目（断线重连）；beforeSeq：seq 之前最新的 limit 条（往上翻）；sinceRev+epoch：自某个版本以来变过的条目（增量）。afterSeq / beforeSeq 与 sinceRev 互斥。 */
 /** aroundSeq 与 afterSeq / beforeSeq / sinceRev 互斥；indexOnly 与 turnOnly 互斥（items 回空数组）。 */
-export interface ConvSnapshotRequest { sessionId: string; requestId?: string; afterSeq?: number; beforeSeq?: number; limit?: number; epoch?: string; sinceRev?: number; record?: boolean; turnOnly?: boolean; tail?: boolean; restoredWaits?: ConvItem[]; restoreId?: string; restorePart?: number; restoreParts?: number; aroundSeq?: number; index?: boolean; indexOnly?: boolean; indexSinceSeq?: number }
+export interface ConvSnapshotRequest { sessionId: string; requestId?: string; afterSeq?: number; afterSeqSet?: boolean; beforeSeq?: number; limit?: number; epoch?: string; sinceRev?: number; record?: boolean; turnOnly?: boolean; tail?: boolean; restoredWaits?: ConvItem[]; restoreId?: string; restorePart?: number; restoreParts?: number; aroundSeq?: number; index?: boolean; indexOnly?: boolean; indexSinceSeq?: number }
 export interface SessionWaits { sessionId: string; epoch: string; rev: number; items: ConvItem[]; snapshotId?: string; part?: number; parts?: number }
 // 否定回答：同一请求重发多少次结果都一样，收到就直接落状态，不重试（其余码是限流 / 忙，退避后重发）。
 // record_pending / record_failed / record_missing 只对记录视图出现。

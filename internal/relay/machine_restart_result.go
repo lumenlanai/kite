@@ -571,7 +571,7 @@ func (a *App) persistRestartFrame(ctx context.Context, machine string, conn *wsC
 		conn.restartPending[result.RequestID] = old
 	}
 	conn.restartMu.Unlock()
-	if conn.restartReceiptsCap && !a.enqueueTerminalEventAck(machine, conn, f.DeliveryID, true, "") {
+	if conn.restartReceiptsCap && !a.enqueueTerminalEventAck(machine, conn, f, true, "") {
 		return errors.New("restart_ack_not_sent")
 	}
 	return nil

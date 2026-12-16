@@ -591,6 +591,7 @@ func (a *App) agentToolCall(ctx context.Context, c agentCredential, name string,
 					}
 					row["upgradePending"] = pending
 				}
+				putMachineUpdateFacts(row, m)
 				out = append(out, row)
 			}
 		}

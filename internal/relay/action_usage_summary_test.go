@@ -425,6 +425,20 @@ func TestUsageFinalSummarySettlesOnceThroughReliableIngress(t *testing.T) {
 	if conflictAck.DeliveryID != conflict.DeliveryID || conflictAck.IsAccepted() || conflictAck.Reason != "usage_conflict" {
 		t.Fatalf("usage conflict ACK = %+v", conflictAck)
 	}
+	// C-F1.6：payload 解不开但带 deliveryId 的 summary 用自己的 NACK 结掉，不关整机连接。
+	bad := reliableFrame(t, wire.TypeSessionUsageSummary, "not-a-report", f.taskID+"-bad", 3)
+	if !f.app.acceptReliableTerminalFrame("m1", f.conn, bad) {
+		t.Fatal("undecodable usage summary closed the connection")
+	}
+	var badAck wire.DaemonEventAck
+	for _, reply := range collectDaemonFrames(f.conn) {
+		if reply.Type == wire.TypeDaemonEventAck && reply.Decode(&badAck) == nil && badAck.DeliveryID == bad.DeliveryID {
+			break
+		}
+	}
+	if badAck.DeliveryID != bad.DeliveryID || badAck.IsAccepted() || badAck.Reason != "delivery_conflict" {
+		t.Fatalf("undecodable usage summary ACK = %+v", badAck)
+	}
 	done := reliableFrame(t, wire.TypeSessionDone, wire.SessionDone{SessionID: "sMember", Code: "ok"}, f.taskID+"-done", 2)
 	f.reliable(t, done)
 

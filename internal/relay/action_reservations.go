@@ -209,6 +209,44 @@ func (s *actionGrantStore) reservationOf(ctx context.Context, sessionID string) 
 	return r, ok, nil
 }
 
+// startingLeases returns, for each of the given sessions whose reservation is
+// still starting and not tombstoned, the lease end. One query for the whole set.
+func (s *actionGrantStore) startingLeases(ctx context.Context, sessionIDs []string) (map[string]time.Time, error) {
+	out := make(map[string]time.Time, len(sessionIDs))
+	if s == nil || len(sessionIDs) == 0 {
+		return out, nil
+	}
+	if s.db != nil {
+		args := make([]any, len(sessionIDs))
+		for i, id := range sessionIDs {
+			args[i] = id
+		}
+		rows, err := s.db.QueryContext(ctx, `SELECT session_id, lease_until FROM action_member_reservations
+			WHERE state='starting' AND tombstone=0 AND session_id IN (?`+strings.Repeat(",?", len(sessionIDs)-1)+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			var lease time.Time
+			if err := rows.Scan(&id, &lease); err != nil {
+				return nil, err
+			}
+			out[id] = lease.UTC()
+		}
+		return out, rows.Err()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, id := range sessionIDs {
+		if r, ok := s.reservations[id]; ok && !r.Tombstone && r.State == reservationStarting {
+			out[id] = r.LeaseUntil
+		}
+	}
+	return out, nil
+}
+
 // consumeReservation：会话真的起来了。只把 starting 改成 consumed（围栏的不动）。
 func (s *actionGrantStore) consumeReservation(ctx context.Context, sessionID string) error {
 	if s == nil {

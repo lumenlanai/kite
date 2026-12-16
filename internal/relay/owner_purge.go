@@ -210,6 +210,11 @@ func (a *App) DeleteOwnerArchives(ctx context.Context, actor string) (archives i
 		}
 		archives++
 	}
+	if db := a.sqlDB(); db != nil {
+		if err := a.deleteOwnerConvStreams(ctx, db, actor); err != nil {
+			return archives, err
+		}
+	}
 	return archives, nil
 }
 

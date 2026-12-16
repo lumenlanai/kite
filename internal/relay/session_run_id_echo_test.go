@@ -165,7 +165,7 @@ func TestResumeRunIDEchoUsesDaemonVersion(t *testing.T) {
 				t.Fatal(err)
 			}
 			a.resumeRuns.advance(resumeTestSID, request.RunID, resumeRunTerminal, time.Time{})
-			if !a.reconcileDaemonSessions(resumeTestMachine, wire.Hello{HasRunningSessions: true, RunningSessions: []string{resumeTestSID}}, false, 0) {
+			if !a.reconcileDaemonSessions(resumeTestMachine, wire.Hello{HasRunningSessions: true, RunningSessions: []string{resumeTestSID}}, a.helloStartingFor(resumeTestMachine, wire.Hello{HasRunningSessions: true, RunningSessions: []string{resumeTestSID}}), false, 0) {
 				t.Fatal("reconciliation failed")
 			}
 			if current, _ := a.sessions.Get(resumeTestSID); current.PhaseLegacy == modern || current.RunID == "" || current.EndedAt != nil {

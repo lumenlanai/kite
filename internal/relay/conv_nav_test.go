@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -16,14 +17,85 @@ import (
 )
 
 func TestReadConversationStoredMatchesPage(t *testing.T) {
-	a, _ := waitProjectionRig(t)
+	a, dc := waitProjectionRig(t)
 	a.convStore = newMemConvStore()
 	seedConvStoreItems(t, a, "s-waits", 12)
+	// A live session's newest MCP page joins the store with the daemon's unstored tail: the
+	// tail is followed across frames (More, then afterSeq at the last item) and the merged
+	// page still holds only the newest limit items.
+	type readResult struct {
+		v   any
+		err error
+	}
+	liveRead := make(chan readResult, 1)
+	go func() {
+		v, err := a.sessionToolRead(t.Context(), "userA", sessiontools.ReadConversation, json.RawMessage(`{"sessionId":"s-waits","limit":4}`))
+		liveRead <- readResult{v, err}
+	}()
+	for _, frame := range []struct {
+		after int64
+		seqs  []int64
+		more  bool
+	}{{0, []int64{13, 14}, true}, {14, []int64{15, 16}, false}} {
+		var sent wire.ConvSnapshotRequest
+		for sent.RequestID == "" {
+			select {
+			case msg := <-dc.send:
+				if msg.json.Type == wire.TypeConvSnapshotRequest && msg.json.Decode(&sent) != nil {
+					t.Fatalf("undecodable daemon request: %+v", msg.json)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("no tail request after seq %d", frame.after)
+			}
+		}
+		if !sent.Tail || sent.AfterSeq != frame.after {
+			t.Fatalf("tail request %+v, want afterSeq=%d", sent, frame.after)
+		}
+		tail := wire.ConvSnapshot{SessionID: "s-waits", RequestID: sent.RequestID, Support: wire.ConvSupport{Supported: true}, Tail: true, LastSeq: 16, More: frame.more}
+		for _, seq := range frame.seqs {
+			tail.Items = append(tail.Items, wire.ConvItem{ID: fmt.Sprintf("item-%06d", seq), Seq: seq, Ver: 1, Kind: wire.ConvKindUser, Text: "user message"})
+		}
+		a.replyConversationSnapshot("s-waits", sent.RequestID, mustFrame(t, wire.TypeConvSnapshot, tail))
+	}
+	select {
+	case got := <-liveRead:
+		var merged struct {
+			wire.ConversationRead
+			TailMissing bool `json:"tailMissing"`
+		}
+		raw, err := json.Marshal(got.v)
+		if got.err != nil || err != nil || json.Unmarshal(raw, &merged) != nil {
+			t.Fatalf("live read: %v %v", got.err, err)
+		}
+		var seqs []int64
+		for _, item := range merged.Items {
+			seqs = append(seqs, item.Seq)
+		}
+		if merged.TailMissing || !slices.Equal(seqs, []int64{13, 14, 15, 16}) || merged.OlderSeq != 13 || merged.LastSeq != 16 {
+			t.Fatalf("live newest page: tailMissing=%t seqs=%v olderSeq=%d lastSeq=%d", merged.TailMissing, seqs, merged.OlderSeq, merged.LastSeq)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("live read did not return")
+	}
 	a.sessions.Done("s-waits", "completed")
 	req := wire.ConvSnapshotRequest{SessionID: "s-waits", BeforeSeq: 11, Limit: 4}
 	page, stored, code := a.readConversation(t.Context(), "userA", req)
 	if !stored || code != "" || len(page.Items) != 4 {
 		t.Fatalf("stored page: stored=%t, code=%q, items=%d", stored, code, len(page.Items))
+	}
+	// afterSeq=0 reads forward from the start; only a request without the cursor gets the newest page.
+	var fromStart wire.ConvSnapshotRequest
+	if err := json.Unmarshal([]byte(`{"sessionId":"s-waits","afterSeq":0,"limit":4}`), &fromStart); err != nil {
+		t.Fatal(err)
+	}
+	if head, _, _ := a.readConversation(t.Context(), "userA", fromStart); len(head.Items) != 4 || head.Items[0].Seq != 1 || !head.More {
+		t.Fatalf("afterSeq=0 page: more=%t items=%+v", head.More, head.Items)
+	}
+	// MCP keeps an explicit afterSeq=0 as the forward cursor from the start, like the web request.
+	if result, err := a.sessionToolRead(t.Context(), "userA", sessiontools.ReadConversation, json.RawMessage(`{"sessionId":"s-waits","afterSeq":0,"limit":4}`)); err != nil {
+		t.Fatal(err)
+	} else if head := result.(wire.ConversationRead); len(head.Items) != 4 || head.Items[0].Seq != 1 {
+		t.Fatalf("MCP afterSeq=0 page: %+v", head.Items)
 	}
 	result, err := a.sessionToolRead(t.Context(), "userA", sessiontools.ReadConversation, json.RawMessage(`{"sessionId":"s-waits","beforeSeq":11,"limit":4}`))
 	if err != nil {
@@ -202,13 +274,19 @@ func TestReadConversationWindowsReachDaemon(t *testing.T) {
 	const actor, machine, session = "u-window-nav", "m-window-nav", "s-window-nav"
 	dc := seedOwnedMachine(a, actor, machine, session)
 	for _, tc := range []struct {
+		name      string
 		age       time.Duration
 		wantReply bool
-	}{{6 * time.Second, true}, {21 * time.Second, false}} {
-		t.Run(tc.age.String(), func(t *testing.T) {
-			waiter := newMCPConvWaiter(actor)
+		sweep     bool // the expired flight is removed by a later request instead of a late reply
+	}{{"6s", 6 * time.Second, true, false}, {"21s", 21 * time.Second, false, false}, {"swept", 21 * time.Second, false, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Two requests from one connection on one window: each keeps its own request ID.
+			waiter := &mcpConvWaiter{who: actor, ch: make(chan wire.Frame, 2)}
 			request := wire.ConvSnapshotRequest{SessionID: session, RequestID: "client", Limit: 60}
 			a.requestConversationSnapshot(machine, waiter, request)
+			second := request
+			second.RequestID = "client-2"
+			a.requestConversationSnapshot(machine, waiter, second)
 			var sent wire.ConvSnapshotRequest
 			select {
 			case msg := <-dc.send:
@@ -227,18 +305,39 @@ func TestReadConversationWindowsReachDaemon(t *testing.T) {
 			if flight == nil {
 				t.Fatal("missing snapshot flight")
 			}
-			response := wire.ConvSnapshot{SessionID: session, RequestID: sent.RequestID}
-			a.replyConversationSnapshot(session, sent.RequestID, mustFrame(t, wire.TypeConvSnapshot, response))
-			select {
-			case frame := <-waiter.ch:
-				var snapshot wire.ConvSnapshot
-				if !tc.wantReply || frame.Type != wire.TypeConvSnapshot || frame.Decode(&snapshot) != nil || snapshot.RequestID != request.RequestID {
-					t.Fatalf("unexpected snapshot reply: %+v", frame)
+			if tc.sweep {
+				other := wire.ConvSnapshotRequest{SessionID: session, RequestID: "other", Limit: 30}
+				a.requestConversationSnapshot(machine, newMCPConvWaiter(actor), other)
+				select {
+				case <-dc.send:
+				case <-time.After(time.Second):
+					t.Fatal("missing daemon request for the later window")
 				}
-			default:
-				if tc.wantReply {
-					t.Fatal("late snapshot was dropped before flight expiry")
+			} else {
+				// The reply arrives through the daemon read loop's conversation ingress.
+				response := wire.ConvSnapshot{SessionID: session, RequestID: sent.RequestID, Epoch: "e-nav", Rev: 1, Support: wire.ConvSupport{Supported: true}, Items: []wire.ConvItem{}}
+				a.enqueueConvIngress(machine, session, mustFrame(t, wire.TypeConvSnapshot, response))
+			}
+			got := map[string]bool{}
+			for range 2 {
+				select {
+				case frame := <-waiter.ch:
+					var snapshot wire.ConvSnapshot
+					var denied wire.ConvSnapshotDenied
+					switch {
+					case tc.wantReply && frame.Type == wire.TypeConvSnapshot && frame.Decode(&snapshot) == nil:
+						got[snapshot.RequestID] = true
+					case !tc.wantReply && frame.Type == wire.TypeConvSnapshotDenied && frame.Decode(&denied) == nil && denied.Reason == wire.ConvSnapshotDeniedBusy:
+						got[denied.RequestID] = true
+					default:
+						t.Fatalf("unexpected snapshot reply: %+v", frame)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatalf("the waiter got neither the snapshot nor an explicit expiry error: answered %v", got)
 				}
+			}
+			if !got[request.RequestID] || !got[second.RequestID] {
+				t.Fatalf("answered request IDs %v, want both %q and %q", got, request.RequestID, second.RequestID)
 			}
 		})
 	}
