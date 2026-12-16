@@ -175,7 +175,7 @@ func (a *App) httpInstallAddon(c *gin.Context) {
 		addonHTTPResult(c, nil, addonProblem{Code: "mcp_input_invalid", Field: "inspectId"})
 		return
 	}
-	result, err := a.installAddon(c.Request.Context(), actor, input)
+	result, err := a.installAddon(c.Request.Context(), mcpCaller{member: actor, via: "web"}, input)
 	addonHTTPResult(c, result, err)
 }
 

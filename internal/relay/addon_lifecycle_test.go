@@ -91,7 +91,9 @@ func serveAddonFixture(t *testing.T, a *App, version, extraManifest string, deta
 
 func serveOfficialCredentialFixture(t *testing.T, app *App) {
 	t.Helper()
-	origin := serveAddonFixture(t, app, "1.0.0", `,"credentials":{"type":"token","fields":[]}`, nil)
+	origin := serveAddonFixture(t, app, "1.0.0", `,"credentials":{"type":"token",
+		"fields":[{"key":"token","label":{"en":"Token"},"secret":true,"vaultField":"token"}],
+		"header":{"name":"Authorization","prefix":"Bearer ","field":"token"}}`, nil)
 	client := app.addons.download
 	record, err := downloadAddon(t.Context(), client, origin, 1<<20)
 	mcpCheck.NoError(t, err)

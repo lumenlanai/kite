@@ -135,13 +135,8 @@ func (a *App) openAddonInstall(ctx context.Context, who mcpCaller, input addonIn
 	if err := a.addonCanClaim(candidate.Manifest, wire.PluginSource(candidate.Release.Source), scope, scopeID, "", false); err != nil {
 		return wire.PluginInstallResult{}, err
 	}
-	if input.CredentialID != "" {
-		if !opsCredentialIDRe.MatchString(input.CredentialID) {
-			return wire.PluginInstallResult{}, addonProblem{Code: "mcp_input_invalid", Field: "credentialId"}
-		}
-		if _, err := a.checkOpsCredentialSuggestion(ctx, who.member, candidate.Manifest.Name, scope, input.CredentialID); err != nil {
-			return wire.PluginInstallResult{}, err
-		}
+	if _, err := a.addonCredentialSuggestion(ctx, who.member, scope, candidate, input.CredentialID); err != nil {
+		return wire.PluginInstallResult{}, err
 	}
 	if input.IdempotencyKey == "" {
 		input.IdempotencyKey = "ik_" + uuid.NewString()
@@ -166,7 +161,7 @@ func (a *App) openAddonInstall(ctx context.Context, who mcpCaller, input addonIn
 	if who.attended && who.via == "" && scope == "user" && selfInstall == "on" && preview.Signed &&
 		(input.RunOn.Kind == "remote" || input.RunOn.Kind == "cloud") &&
 		candidate.Manifest.Credentials == nil && allRead {
-		return a.installAddon(ctx, who.member, input)
+		return a.installAddon(ctx, who, input)
 	}
 	service := mcpService{ID: addonServiceID(who.member, input.IdempotencyKey), Name: candidate.Manifest.ToolPrefix,
 		DisplayName: addOnLabel(candidate.Manifest.DisplayName), Scope: scope, ScopeID: scopeID}
@@ -319,7 +314,7 @@ func (a *App) confirmAddonCall(ctx context.Context, call opsCall, svc mcpService
 		err    error
 	)
 	if call.Tool == addonInstallOp && frozen.Install != nil {
-		result, err = a.installAddon(ctx, call.Member, *frozen.Install)
+		result, err = a.installAddon(ctx, mcpCaller{member: call.Member, session: call.SessionID, asker: call.AskerCredential, via: call.Via}, *frozen.Install)
 	} else {
 		result, err = a.applyAddonChange(ctx, actor, call.Tool, frozen)
 	}

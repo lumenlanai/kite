@@ -369,8 +369,18 @@ func (s *addonStore) listRevoked(ctx context.Context) ([]addonInstall, error) {
 
 func (s *addonStore) listTimedOut(ctx context.Context, cutoff int64) ([]addonInstall, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT "+addonInstallColumns+` FROM addon_installs
-		WHERE (state='installing' AND updated_at_ms<=?) OR pending_since_ms<=?
+		WHERE (state='installing' AND (prepare_id IS NOT NULL OR COALESCE(code,'')<>'mcp_binding_required')
+			AND updated_at_ms<=?) OR pending_since_ms<=?
 		ORDER BY updated_at_ms,id LIMIT 100`, cutoff, cutoff)
+	return mcpRows(rows, err, scanAddonInstall)
+}
+
+func (s *addonStore) listBoundRemoteAddons(ctx context.Context) ([]addonInstall, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT "+addonInstallColumns+` FROM addon_installs i
+		WHERE run_kind='remote' AND state='installing' AND code='mcp_binding_required' AND prepare_id IS NULL
+		AND EXISTS (SELECT 1 FROM mcp_services m JOIN mcp_bindings b ON b.service_id=m.id
+			WHERE m.addon_install_id=i.id AND b.member=i.installed_by AND b.state='authorized')
+		ORDER BY updated_at_ms,id LIMIT 16`)
 	return mcpRows(rows, err, scanAddonInstall)
 }
 

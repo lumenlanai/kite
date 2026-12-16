@@ -1,26 +1,53 @@
 package relay
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/lumenlanai/kite/ext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
 
+type walkthroughCredentialVault struct{ frameTestPlugin }
+
+func (walkthroughCredentialVault) UseMCPCredential(_ context.Context, member, ref, service string) ([]byte, error) {
+	if member != "user-alice" || ref != "fixture-ref" || service != addonServiceID(member, "walkthrough") {
+		return nil, ext.ErrMCPCredentialGone
+	}
+	return []byte(`{"v":2,"fields":{"token":"mosaic-vault-fixture"}}`), nil
+}
+
 // C24 drives the package lifecycle through the session's MCP tools.
 func TestAgentWalkthroughViaMCP(t *testing.T) {
-	app, router, daemon := setupMCP(t)
-	origin := serveAddonFixture(t, app, "1.0.0", "", nil)
+	app, router, daemon := setupMCP(t, newOpsChooserFixture(opsChooserVaultReply), walkthroughCredentialVault{frameTestPlugin{name: "walkthrough-vault"}})
+	serveOfficialCredentialFixture(t, app)
+	client := app.mcp.upstream.outbound.client
+	fixture := client.Transport
+	var requests atomic.Int32
+	client.Transport = opsTestTransport(func(req *http.Request) (*http.Response, error) {
+		requests.Add(1)
+		if req.Header.Get("Authorization") != "Bearer mosaic-vault-fixture" {
+			return &http.Response{StatusCode: http.StatusUnauthorized, Body: http.NoBody}, nil
+		}
+		return fixture.RoundTrip(req)
+	})
 	call := func(method string, input any) wire.ActionToolResponse {
 		t.Helper()
 		return mcpTestCall(t, app, daemon, "s-mcp-fixture", method, input)
 	}
-	result := call(sessiontools.InstallPlugin, gin.H{"url": origin, "reason": "Read fixture report",
-		"runOn": gin.H{"kind": "remote"}, "idempotencyKey": "walkthrough"})
+	mcpCheck.Contains(t, string(call(sessiontools.SearchPlugins, gin.H{"query": "Mosaic"}).Data), `"name":"mosaic"`)
+	mcpCheck.Contains(t, string(call(sessiontools.GetPlugin, gin.H{"name": "mosaic"}).Data), `"version":"1.0.0"`)
+	mcpCheck.Contains(t, string(call(sessiontools.ListOpsCredentials, gin.H{"plugin": "mosaic"}).Data), `"credentialId":"c_prod"`)
+	input := gin.H{"name": "mosaic", "reason": "Read fixture report", "credentialId": "c_prod",
+		"runOn": gin.H{"kind": "remote"}, "idempotencyKey": "walkthrough"}
+	result := call(sessiontools.InstallPlugin, input)
 	mcpCheck.Equal(t, wire.ActionToolStatusOK, result.Status, result.Message)
 	var pending wire.PluginInstallResult
 	mcpCheck.NoError(t, json.Unmarshal(result.Data, &pending))
@@ -28,6 +55,16 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 	if pending.Preview == nil {
 		t.Fatal("installation approval has no preview")
 	}
+	mcpCheck.Contains(t, string(call(sessiontools.InstallPlugin, input).Data), pending.CallID)
+	input["idempotencyKey"] = "walkthrough-other"
+	var other wire.PluginInstallResult
+	mcpCheck.NoError(t, json.Unmarshal(call(sessiontools.InstallPlugin, input).Data, &other))
+	mcpCheck.NotEmpty(t, other.CallID)
+	mcpCheck.NotEqual(t, pending.CallID, other.CallID)
+	serviceID := addonServiceID("user-alice", "walkthrough")
+	var count int
+	mcpCheck.NoError(t, app.mcp.store.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM mcp_services WHERE id=?", serviceID).Scan(&count))
+	mcpCheck.Equal(t, 0, count)
 	web := relaytestHTTP(router, "alice")
 	approved := web.Request(http.MethodPost, "/v1/ops/calls/"+pending.CallID+"/confirm",
 		gin.H{"previewHash": pending.Preview.PreviewHash})
@@ -40,7 +77,22 @@ func TestAgentWalkthroughViaMCP(t *testing.T) {
 		t.Fatal("confirmation did not install the plugin")
 	}
 	id := receipt.Result.Plugin.InstallID
+	mcpCheck.Equal(t, serviceID, receipt.Result.Plugin.ServiceID)
+	mcpCheck.Equal(t, "needs_binding", receipt.Result.Plugin.CredentialState)
+	mcpCheck.NotEmpty(t, receipt.Result.ConnectCard)
+	card, found, err := app.decisions.GetDecision(t.Context(), "user-alice", receipt.Result.ConnectCard)
+	mcpCheck.NoError(t, err)
+	mcpCheck.True(t, found)
+	mcpCheck.Contains(t, card.Context, `"id":"c_prod"`)
+	app.sweepAddonPreparations(t.Context(), time.Now().Add(61*time.Minute))
+	mcpCheck.Equal(t, int32(0), requests.Load())
+	bind := "/v1/mcp/services/" + serviceID + "/binding/token"
+	badBind := web.Request(http.MethodPost, bind, MCPBindingTokenInput{CredentialRef: "c_prod"})
+	mcpCheck.Contains(t, badBind.Body.String(), "mcp_credential_not_found")
+	bound := web.Request(http.MethodPost, bind, MCPBindingTokenInput{CredentialRef: "fixture-ref"})
+	mcpCheck.Equal(t, http.StatusOK, bound.Code, bound.Body.String())
 	awaitAddonActive(t, app, id)
+	mcpCheck.Contains(t, string(call(sessiontools.GetPlugin, gin.H{"installId": id}).Data), `"credentialState":"ready"`)
 	got := call(wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "mosaic_read"})
 	mcpCheck.Equal(t, wire.ActionToolStatusOK, got.Status, got.Message)
 	mcpCheck.Contains(t, string(got.Data), "fixture result")

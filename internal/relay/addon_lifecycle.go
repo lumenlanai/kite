@@ -114,7 +114,8 @@ func (c addonCandidate) preview(input addonInstallInput) wire.PluginInstallPrevi
 	}
 }
 
-func (a *App) installAddon(ctx context.Context, actor string, input addonInstallInput) (wire.PluginInstallResult, error) {
+func (a *App) installAddon(ctx context.Context, who mcpCaller, input addonInstallInput) (wire.PluginInstallResult, error) {
+	actor := who.member
 	scope, scopeID, err := a.mcpManageScope(ctx, actor, input.Scope, input.ScopeID)
 	if err != nil {
 		return wire.PluginInstallResult{}, err
@@ -163,18 +164,14 @@ func (a *App) installAddon(ctx context.Context, actor string, input addonInstall
 	if runOn.Kind == "machine" || runOn.Kind == "cloud" && a.addonRunner.Load() == nil {
 		return wire.PluginInstallResult{}, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
 	}
-	if input.CredentialID != "" {
-		if !opsCredentialIDRe.MatchString(input.CredentialID) {
-			return wire.PluginInstallResult{}, addonProblem{Code: "mcp_input_invalid", Field: "credentialId"}
-		}
-		if _, err := a.checkOpsCredentialSuggestion(ctx, actor, candidate.Manifest.Name, scope, input.CredentialID); err != nil {
-			return wire.PluginInstallResult{}, err
-		}
+	suggestion, err := a.addonCredentialSuggestion(ctx, actor, scope, candidate, input.CredentialID)
+	if err != nil {
+		return wire.PluginInstallResult{}, err
 	}
 	serviceID := addonServiceID(actor, input.IdempotencyKey)
 	existing, err := a.addonInstallNamed(ctx, scope, scopeID, candidate.Manifest.Name)
 	if err == nil {
-		return a.existingAddonResult(ctx, actor, existing, candidate)
+		return a.existingAddonResult(ctx, who, existing, candidate, suggestion)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return wire.PluginInstallResult{}, err
@@ -227,6 +224,11 @@ func (a *App) installAddon(ctx context.Context, actor string, input addonInstall
 			service.Auth.TokenHeader, service.Auth.TokenPrefix = creds.Header.Name, creds.Header.Prefix
 		}
 	}
+	waitingForBinding := install.RunKind == "remote" && service.AuthKind == "token"
+	if waitingForBinding {
+		install.PrepareID = sql.NullString{}
+		install.Code = mcpNullableString("mcp_binding_required")
+	}
 	key := addonPrefixKey{scope: scope, scopeID: scopeID, prefix: install.ToolPrefix}
 	if err := a.addons.claim(key, addon.PrefixConflict{InstallID: id, ServiceID: serviceID}); err != nil {
 		return wire.PluginInstallResult{}, addonLoadProblem(err)
@@ -252,16 +254,33 @@ func (a *App) installAddon(ctx context.Context, actor string, input addonInstall
 		a.addons.release(key, id)
 		if mcpDuplicate(err) {
 			if existing, readErr := a.addonInstallNamed(ctx, scope, scopeID, install.Name); readErr == nil {
-				return a.existingAddonResult(ctx, actor, existing, candidate)
+				return a.existingAddonResult(ctx, who, existing, candidate, suggestion)
 			}
 			conflictingService := a.mcp.store.serviceScopeNameID(ctx, scope, scopeID, install.ToolPrefix)
 			return wire.PluginInstallResult{}, addonProblem{Code: "plugin_prefix_taken", ServiceID: conflictingService}
 		}
 		return wire.PluginInstallResult{}, err
 	}
-	go a.prepareRemoteAddon(a.backgroundParent(), install, service, candidate.Manifest)
 	view := a.addonView(ctx, actor, install, service, candidate.Manifest)
-	return wire.PluginInstallResult{Status: "installed", Plugin: &view}, nil
+	result := wire.PluginInstallResult{Status: "installed", Plugin: &view}
+	if waitingForBinding {
+		result.ConnectCard = a.openAddonConnectCard(ctx, who, install, service, suggestion)
+	} else {
+		go a.prepareRemoteAddon(a.backgroundParent(), install, service, candidate.Manifest)
+	}
+	return result, nil
+}
+
+func (a *App) addonCredentialSuggestion(ctx context.Context, actor string, scope wire.MCPSource, candidate addonCandidate, id string) (*wire.OpsCredentialRef, error) {
+	if id == "" {
+		return nil, nil
+	}
+	creds := candidate.Manifest.Credentials
+	if !opsCredentialIDRe.MatchString(id) || creds == nil || creds.FirstParty != nil ||
+		candidate.Release.Source != "official" {
+		return nil, addonProblem{Code: "mcp_input_invalid", Field: "credentialId"}
+	}
+	return a.checkOpsCredentialSuggestion(ctx, actor, candidate.Manifest.Name, scope, id)
 }
 
 type personalAddonPolicy struct{}
@@ -292,7 +311,7 @@ func (a *App) addonService(ctx context.Context, install string) (mcpService, err
 	return a.mcp.store.serviceForAddon(ctx, install)
 }
 
-func (a *App) existingAddonResult(ctx context.Context, actor string, install addonInstall, candidate addonCandidate) (wire.PluginInstallResult, error) {
+func (a *App) existingAddonResult(ctx context.Context, who mcpCaller, install addonInstall, candidate addonCandidate, suggestion *wire.OpsCredentialRef) (wire.PluginInstallResult, error) {
 	service, err := a.addonService(ctx, install.ID)
 	if err != nil {
 		return wire.PluginInstallResult{}, err
@@ -304,8 +323,12 @@ func (a *App) existingAddonResult(ctx context.Context, actor string, install add
 	if err != nil {
 		return wire.PluginInstallResult{}, err
 	}
-	view := a.addonView(ctx, actor, install, service, manifest)
-	return wire.PluginInstallResult{Status: "already_installed", Plugin: &view}, nil
+	view := a.addonView(ctx, who.member, install, service, manifest)
+	result := wire.PluginInstallResult{Status: "already_installed", Plugin: &view}
+	if view.CredentialState == "needs_binding" && install.Code.String == "mcp_binding_required" {
+		result.ConnectCard = a.openAddonConnectCard(ctx, who, install, service, suggestion)
+	}
+	return result, nil
 }
 
 func (a *App) addonView(ctx context.Context, actor string, install addonInstall, service mcpService, manifest *addon.Manifest) wire.PluginView {
@@ -420,6 +443,9 @@ func (a *App) prepareRemoteAddon(parent context.Context, install addonInstall, s
 	install.PrepareID = sql.NullString{}
 	if err != nil {
 		install.State, install.Code = "failed", mcpNullableString(opsFailureCode(err))
+		if install.RunKind == "remote" && install.Code.String == "mcp_binding_required" {
+			install.State = "installing"
+		}
 		_ = a.addons.updateInstall(ctx, install, previous, nil)
 		return
 	}
@@ -429,8 +455,34 @@ func (a *App) prepareRemoteAddon(parent context.Context, install addonInstall, s
 	if err := a.addons.updateInstall(ctx, install, previous, func(tx *sql.Tx) error {
 		return replaceAddonCatalog(ctx, tx, service.ID, install.ID, "enabled", tools, nil)
 	}); err == nil {
+		if service.AuthKind == "token" && install.RunKind == "remote" {
+			a.settleConnectCards(ctx, install.InstalledBy, "", service.ID)
+		}
 		a.notifyMCPChanged(ctx, []string{install.InstalledBy})
 	}
+}
+
+func (a *App) queueBoundRemoteAddon(ctx context.Context, install addonInstall, service mcpService) error {
+	if install.RunKind != "remote" || install.State != "installing" ||
+		install.PrepareID.Valid || install.Code.String != "mcp_binding_required" {
+		return nil
+	}
+	manifest, err := install.manifest()
+	if err != nil {
+		return err
+	}
+	previous := install.UpdatedAtMS
+	install.UpdatedAtMS = max(mcpNow(), previous+1)
+	install.PrepareID = mcpNullableString(newOpsID(time.Now())[3:])
+	install.Code = sql.NullString{}
+	if err := a.addons.updateInstall(ctx, install, previous, nil); err != nil {
+		if errors.Is(err, errAddonInstallChanged) {
+			return nil
+		}
+		return err
+	}
+	go a.prepareRemoteAddon(a.backgroundParent(), install, service, manifest)
+	return nil
 }
 
 func (install addonInstall) manifest() (*addon.Manifest, error) {
@@ -1165,6 +1217,23 @@ func (a *App) sweepAddonPreparations(ctx context.Context, now time.Time) {
 		install.PrepareID = sql.NullString{}
 		if err := a.addons.updateInstall(ctx, install, previous, nil); err == nil {
 			a.notifyMCPChanged(ctx, []string{install.InstalledBy})
+		}
+	}
+	if !a.opsEnabled() {
+		return
+	}
+	bound, err := a.addons.listBoundRemoteAddons(ctx)
+	if err != nil {
+		a.log.Warn("unable to check bindings for waiting plugins", zap.Error(err))
+		return
+	}
+	for _, install := range bound {
+		service, err := a.addonService(ctx, install.ID)
+		if err == nil {
+			err = a.queueBoundRemoteAddon(ctx, install, service)
+		}
+		if err != nil {
+			a.log.Warn("unable to prepare the bound plugin", zap.String("install", install.ID), zap.Error(err))
 		}
 	}
 }
