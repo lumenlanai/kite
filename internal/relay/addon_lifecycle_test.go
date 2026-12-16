@@ -3,6 +3,7 @@ package relay
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -16,6 +17,7 @@ import (
 	"path"
 	"slices"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -26,58 +28,47 @@ import (
 )
 
 type addonFixtureOptions struct {
-	prefix, tools string
-	servers       string
+	prefix, tools     string
+	servers, platform string
 }
 
 func serveAddonFixture(t *testing.T, a *App, version, extraManifest string, detail json.RawMessage, options ...addonFixtureOptions) string {
 	t.Helper()
-	fixture := addonFixtureOptions{
-		prefix:  "mosaic",
-		tools:   `{"read":{"risk":"read","label":{"en":"Read"}},"unrated":{"label":{"en":"Unrated"}}}`,
-		servers: `{"mosaic":{"type":"streamable-http","url":"https://mosaic.example/mcp"}}`,
-	}
+	var fixture addonFixtureOptions
 	if len(options) > 0 {
-		if options[0].prefix != "" {
-			fixture.prefix = options[0].prefix
-		}
-		if options[0].tools != "" {
-			fixture.tools = options[0].tools
-		}
-		if options[0].servers != "" {
-			fixture.servers = options[0].servers
-		}
+		fixture = options[0]
 	}
-	files := map[string]string{
-		"plugin.json": `{"name":"mosaic","version":"` + version + `","extensions":{"com.lumenlan.kite":{
+	fixture.prefix = cmp.Or(fixture.prefix, "mosaic")
+	fixture.tools = cmp.Or(fixture.tools, `{"read":{"risk":"read","label":{"en":"Read"}},"unrated":{"label":{"en":"Unrated"}}}`)
+	fixture.servers = cmp.Or(fixture.servers, `{"mosaic":{"type":"streamable-http","url":"https://mosaic.example/mcp"}}`)
+	files := fstest.MapFS{
+		"plugin.json": {Data: []byte(`{"name":"mosaic","version":"` + version + `","extensions":{"com.lumenlan.kite":{
 			"protocol":"1.0","toolPrefix":"` + fixture.prefix + `","displayName":{"en":"Mosaic"},"category":"other",
 			"tools":` + fixture.tools + extraManifest + `
-		}}}`,
-		"mcp.json": `{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
-			"mcpServers":` + fixture.servers + `}`,
+		}}}`)},
+		"mcp.json": {Data: []byte(`{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+			"mcpServers":` + fixture.servers + `}`)},
 	}
 	var archive bytes.Buffer
 	zipper := zip.NewWriter(&archive)
-	for name, content := range files {
-		writer, err := zipper.Create(name)
-		mcpCheck.NoError(t, err)
-		_, err = io.WriteString(writer, content)
-		mcpCheck.NoError(t, err)
-	}
-	mcpCheck.NoError(t, zipper.Close())
-	manifestSHA := sha256.Sum256([]byte(files["plugin.json"]))
+	mcpCheck.NoError(t, errors.Join(zipper.AddFS(files), zipper.Close()))
+	manifestSHA := sha256.Sum256(files["plugin.json"].Data)
 	artifactSHA := sha256.Sum256(archive.Bytes())
+	artifacts := []addon.Artifact{{Platform: "any", URL: "https://fixture.example/mosaic.zip", SHA256: hex.EncodeToString(artifactSHA[:])}}
+	if fixture.platform != "" {
+		artifacts = append(artifacts, addon.Artifact{Platform: fixture.platform, URL: "https://fixture.example/mosaic-" + fixture.platform + ".zip", SHA256: artifacts[0].SHA256})
+	}
 	release, err := json.Marshal(addon.Release{
 		Name: "mosaic", Version: version, Protocol: "1.0", Source: "third_party",
 		ManifestSHA256: hex.EncodeToString(manifestSHA[:]),
-		Artifacts:      []addon.Artifact{{Platform: "any", URL: "https://fixture.example/mosaic.zip", SHA256: hex.EncodeToString(artifactSHA[:])}},
+		Artifacts:      artifacts,
 	})
 	mcpCheck.NoError(t, err)
 	a.addons.download = &http.Client{Transport: opsTestTransport(func(request *http.Request) (*http.Response, error) {
 		switch request.URL.Path {
 		case "/release.json":
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(release))}, nil
-		case "/mosaic.zip":
+		case "/mosaic.zip", "/mosaic-" + fixture.platform + ".zip":
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(archive.Bytes()))}, nil
 		default:
 			return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
@@ -254,8 +245,9 @@ func TestAddonLifecycleStates(t *testing.T) {
 		daemon, _ := app.hub.DaemonConn(machine)
 		daemon.addonHost = &wire.AddonHostHello{Platform: "linux-amd64"}
 		fixture := addonFixtureOptions{
-			servers: `{"mosaic":{"type":"stdio","command":"./bin/server"}}`,
-			tools:   `{"read":{"risk":"read","label":{"en":"Read"}},"write":{"risk":"write","label":{"en":"Write"}},"gone":{"risk":"read","label":{"en":"Gone"}}}`,
+			platform: daemon.addonHost.Platform,
+			servers:  `{"mosaic":{"type":"stdio","command":"./bin/server"}}`,
+			tools:    `{"read":{"risk":"read","label":{"en":"Read"}},"write":{"risk":"write","label":{"en":"Write"}},"gone":{"risk":"read","label":{"en":"Gone"}}}`,
 		}
 		origin := serveAddonFixture(t, app, "1.0.0", "", nil, fixture)
 		preview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{URL: origin})
@@ -267,8 +259,12 @@ func TestAddonLifecycleStates(t *testing.T) {
 		if err != nil || result.Plugin == nil {
 			t.Fatalf("machine install: %v", err)
 		}
+		defer func() {
+			mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", result.Plugin.InstallID, "web"))
+		}()
 		var prepare wire.AddonPrepare
 		mcpCheck.NoError(t, groupAwaitFrame(t, daemon, wire.TypeAddonPrepare).Decode(&prepare))
+		mcpCheck.Equal(t, "https://fixture.example/mosaic-linux-amd64.zip", prepare.Artifact.URL)
 		stored, err := app.addons.getInstall(t.Context(), result.Plugin.InstallID)
 		mcpCheck.NoError(t, err)
 		mcpCheck.Equal(t, stored.ManifestSHA256, prepare.ManifestSHA256)
@@ -317,17 +313,17 @@ func TestAddonLifecycleStates(t *testing.T) {
 		stored, _ = app.addons.getInstall(t.Context(), prepare.InstallID)
 		mcpCheck.Equal(t, "failed", stored.State)
 		mcpCheck.Equal(t, "plugin_package_mismatch", stored.Code.String)
-		mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", prepare.InstallID, "web"))
 	})
 	t.Run("built-in default, automatic update and prefix change", func(t *testing.T) {
 		app.addonDefaults = []string{"mosaic"}
 		serveSignedAddonFixture(t, app, "builtin", "1.0.0", "")
 		daemon, _ := app.hub.DaemonConn("m-mcp-fixture")
+		daemon.addonHost = &wire.AddonHostHello{Platform: "linux-amd64"}
 		daemon.mcpServicesCap = true
+		drain(daemon)
 		app.installAddonDefaults(t.Context(), "user-alice")
+		app.addonDefaults = nil // Drive default installation explicitly while replacing the fixture catalog.
 		install, err := app.addonInstallNamed(t.Context(), "user", "user-alice", "mosaic")
-		mcpCheck.NoError(t, err)
-		service, err := app.addonService(t.Context(), install.ID)
 		mcpCheck.NoError(t, err)
 		groupAwaitFrame(t, daemon, wire.TypeMCPServicesChanged)
 		tools := `{"read":{"risk":"read","label":{"en":"Read"}},"unrated":{"label":{"en":"Unrated"}},"read_more":{"risk":"read","label":{"en":"More"}}}`
@@ -347,8 +343,9 @@ func TestAddonLifecycleStates(t *testing.T) {
 		mcpCheck.NotContains(t, string(listed.Data), "mosaic_read_more")
 		current, err := app.addonService(t.Context(), install.ID)
 		mcpCheck.NoError(t, err)
-		mcpCheck.Equal(t, service.ID, current.ID)
+		mcpCheck.Equal(t, addonServiceID("user-alice", addonDefaultKey("mosaic")), current.ID)
 		mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", install.ID, "web"))
+		app.addonDefaults = []string{"mosaic"}
 		app.installAddonDefaults(t.Context(), "user-alice")
 		_, err = app.addonInstallNamed(t.Context(), "user", "user-alice", "mosaic")
 		mcpCheck.ErrorIs(t, err, sql.ErrNoRows)

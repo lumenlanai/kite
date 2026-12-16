@@ -323,6 +323,9 @@ func (s *addonStore) getRevocation(ctx context.Context, name, version string) (a
 }
 
 func (s *addonStore) putRevocation(ctx context.Context, r addonRevocation) error {
+	if len(r.Reason) == 0 {
+		r.Reason = json.RawMessage(`null`)
+	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO addon_revocations (name, version, reason_json, seen_at_ms) VALUES (?, ?, ?, ?)
 		ON DUPLICATE KEY UPDATE reason_json=IF(VALUES(seen_at_ms) >= seen_at_ms, VALUES(reason_json), reason_json),
 			seen_at_ms=GREATEST(seen_at_ms, VALUES(seen_at_ms))`, r.Name, r.Version, r.Reason, r.SeenAtMS)

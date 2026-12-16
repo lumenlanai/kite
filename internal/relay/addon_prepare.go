@@ -3,7 +3,10 @@ package relay
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
+
+	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/wire"
 )
@@ -139,13 +142,17 @@ func (a *App) failAddonPrepare(ctx context.Context, install addonInstall, versio
 	}
 	previous := install.UpdatedAtMS
 	install.Code, install.PrepareID, install.UpdatedAtMS = mcpNullableString(code), sql.NullString{}, mcpNow()
-	if err := a.addons.updateInstall(ctx, install, previous, nil); err == nil {
-		a.addons.pendingUpgrades.Delete(prepareID)
-		if install.RunKind != "remote" {
-			a.stopAddon(install, version, false)
+	if err := a.addons.updateInstall(ctx, install, previous, nil); err != nil {
+		if !errors.Is(err, errAddonInstallChanged) {
+			a.log.Warn("unable to record plugin preparation failure", zap.String("install", install.ID), zap.String("code", code), zap.Error(err))
 		}
-		a.notifyMCPChanged(ctx, []string{install.InstalledBy})
+		return
 	}
+	a.addons.pendingUpgrades.Delete(prepareID)
+	if install.RunKind != "remote" {
+		a.stopAddon(install, version, false)
+	}
+	a.notifyMCPChanged(ctx, []string{install.InstalledBy})
 }
 
 func (a *App) retryMachineAddons(machine string, conn *wsConn) {

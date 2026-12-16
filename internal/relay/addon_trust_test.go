@@ -65,9 +65,12 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 	_, err = app.setAddonState(t.Context(), "user-alice", id, "disabled", nil)
 	mcpCheck.NoError(t, err)
 	mcpCheck.NoError(t, app.addons.putRevocation(t.Context(), addonRevocation{Name: "mosaic", Version: "1.0.0", SeenAtMS: mcpNow()}))
+	defer func() {
+		_, err := app.addons.db.Exec("DELETE FROM addon_revocations WHERE name='mosaic' AND version='1.0.0'")
+		mcpCheck.NoError(t, err)
+	}()
 	app.sweepAddonRevocations(t.Context())
-	call := wire.MCPServicesCall{Name: "mosaic_read"}
-	mcpCheck.Equal(t, "plugin_revoked", mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, call).ErrorCode)
+	mcpCheck.Equal(t, "plugin_revoked", mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: "mosaic_read"}).ErrorCode)
 	restarted := NewAppWithDeps(&Config{WebAppBaseURL: "https://kite.example"}, app.log, AppDeps{DB: app.db, SecretBox: app.box, AddonContext: t.Context()})
 	durable, err := restarted.addons.getInstall(t.Context(), id)
 	mcpCheck.NoError(t, err)
