@@ -242,7 +242,8 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 	feed(0, 1)
 	stream.force = true
 	firstSent := time.Now()
-	if !stream.flush(firstSent) || stream.inflight == nil {
+	// Batching began 15 s before the batch was queued; the ACK wait counts from the queueing.
+	if !stream.flush(firstSent.Add(-15*time.Second)) || stream.inflight == nil {
 		t.Fatal("initial batch did not go in flight")
 	}
 	first := stream.inflight.Batch
@@ -255,7 +256,7 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 	if !stream.flush(retryAt) {
 		t.Fatal("stream stopped during retry")
 	}
-	if diag := link.collectConvDiag(retryAt); diag.Streams != 1 || diag.InflightAgeMSMax != 61000 ||
+	if diag := link.collectConvDiag(retryAt); diag.Streams != 1 || diag.InflightAgeMSMax > 61000 || diag.InflightAgeMSMax < 60000 ||
 		diag.BlockedOn != "batch_ack" || diag.NextRetryInMS != 30000 || diag.ProjectionItemsMax == 0 {
 		t.Fatalf("retry lost first send time or diagnostic fields: %+v", diag)
 	}

@@ -636,7 +636,8 @@ func (s *convStream) sendBatch(req wire.ConvIngest, now time.Time) {
 	defer s.mu.Unlock()
 	if s.inflight != nil && s.inflight.Batch == req.Batch {
 		if status == 1 {
-			s.firstSentAt.CompareAndSwap(0, now.UnixNano())
+			// The wait for an ACK starts when the batch is actually queued.
+			s.firstSentAt.CompareAndSwap(0, time.Now().UnixNano())
 		} else {
 			s.sentAt = time.Time{}
 			s.retryAt = now.Add(time.Second)
