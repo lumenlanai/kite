@@ -1,4 +1,11 @@
 {
+  "daemon.diag.accepted": "已受理：{path}",
+  "daemon.diag.description": "本机守护进程卡顿或掉线时，生成一份本机诊断文件，返回文件位置和关键数字。只在这台电脑上，不上传。",
+  "daemon.diag.failed": "生成本机诊断失败：{error}",
+  "daemon.diag.invalid_directory": "诊断目录不是普通目录",
+  "daemon.diag.not_ready": "本机诊断服务未就绪",
+  "daemon.diag.ready": "本机诊断文件已生成：{path}",
+  "daemon.diag.too_large": "诊断文件超过大小上限",
   "admin_run.prompt": "请输入 %p 在这台电脑上的登录密码：",
   "admin_run.sandbox_userns_enable": "为 {agent} 开启沙箱支持：在这台电脑上保存一份只有管理员能改的 {agent}，并只允许这一份使用沙箱",
   "admin_run.sandbox_userns_disable": "关闭 {agent} 的沙箱支持：删掉那份副本和它的放行设置",

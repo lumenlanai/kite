@@ -1,4 +1,11 @@
 {
+  "daemon.diag.accepted": "Diagnostic request accepted: {path}",
+  "daemon.diag.description": "Generate a local diagnostic file when the daemon stalls or disconnects. Returns the file path and key metrics. The file stays on this computer.",
+  "daemon.diag.failed": "Could not generate local diagnostics: {error}",
+  "daemon.diag.invalid_directory": "The diagnostic directory is not a regular directory",
+  "daemon.diag.not_ready": "The local diagnostic service is not ready",
+  "daemon.diag.ready": "Local diagnostic file ready: {path}",
+  "daemon.diag.too_large": "The diagnostic file exceeds the size limit",
   "admin_run.prompt": "Password for %p on this computer:",
   "admin_run.sandbox_userns_enable": "Turn on sandbox support for {agent}: keep an administrator-only copy of {agent} on this computer and let only that copy use its sandbox",
   "admin_run.sandbox_userns_disable": "Turn off sandbox support for {agent}: remove that copy and its permission",

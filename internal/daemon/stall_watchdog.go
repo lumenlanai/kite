@@ -46,6 +46,25 @@ type stallSignalFunc struct {
 func (s stallSignalFunc) Name() string          { return s.name }
 func (s stallSignalFunc) Sample() (int64, bool) { return s.sample() }
 
+func init() {
+	registerStallSignal(stallSignalFunc{name: "log", sample: func() (int64, bool) {
+		return ageMillis(time.Now(), logInflightSince.Load()), true
+	}})
+	registerStallSignal(stallSignalFunc{name: "guard_writer", sample: func() (int64, bool) {
+		guard := secretEgressGuard()
+		_, since := guard.WriterWait()
+		return sinceMillis(time.Now(), since), guard != nil
+	}})
+	registerStallSignal(stallSignalFunc{name: "guard_scan", sample: func() (int64, bool) {
+		guard := secretEgressGuard()
+		var oldest int64
+		for _, s := range guard.Inflight() {
+			oldest = max(oldest, s.Took.Milliseconds())
+		}
+		return oldest, guard != nil
+	}})
+}
+
 func daemonStallSignals(l *RelayLink, now time.Time) stallSignalSet {
 	signals := make(stallSignalSet)
 	if registered := registeredStallSignals.Load(); registered != nil {
@@ -53,11 +72,7 @@ func daemonStallSignals(l *RelayLink, now time.Time) stallSignalSet {
 			signals[name] = signal
 		}
 	}
-	guard := secretEgressGuard()
-	add := func(name string, sample func() (int64, bool)) {
-		signals[name] = stallSignalFunc{name: name, sample: sample}
-	}
-	add("heartbeat", func() (int64, bool) {
+	signals["heartbeat"] = stallSignalFunc{name: "heartbeat", sample: func() (int64, bool) {
 		state := l.diagLink.Load()
 		if state == nil {
 			return 0, false
@@ -67,19 +82,7 @@ func daemonStallSignals(l *RelayLink, now time.Time) stallSignalSet {
 			when = state.since.UnixNano()
 		}
 		return ageMillis(now, when), true
-	})
-	add("log", func() (int64, bool) { return ageMillis(now, logInflightSince.Load()), true })
-	add("guard_writer", func() (int64, bool) {
-		_, since := guard.WriterWait()
-		return sinceMillis(now, since), guard != nil
-	})
-	add("guard_scan", func() (int64, bool) {
-		var oldest int64
-		for _, s := range guard.Inflight() {
-			oldest = max(oldest, s.Took.Milliseconds())
-		}
-		return oldest, guard != nil
-	})
+	}}
 	return signals
 }
 
@@ -168,9 +171,9 @@ func (w *stallWatchdog) tick() {
 	w.lastDump = now
 	w.dumps++
 	stacks, _ := daemonStacks(40 << 10)
-	stacks = boundedJSONStacks(stacks, (64<<10)-4000)
-	for part, chunk := range stacks {
-		w.write(stallLine{Event: "stall_stacks", Trigger: trigger, Part: stackPart(part+1, len(stacks)), Stacks: chunk})
+	parts := boundedJSONStacks(stacks, (64<<10)-4000)
+	for part, chunk := range parts {
+		w.write(stallLine{Event: "stall_stacks", Trigger: trigger, Part: stackPart(part+1, len(parts)), Stacks: chunk})
 	}
 }
 

@@ -33,6 +33,7 @@ import (
 	"github.com/lumenlanai/kite/internal/convproj"
 	"github.com/lumenlanai/kite/internal/daemon/adapter"
 	"github.com/lumenlanai/kite/kit/secretguard"
+	"github.com/lumenlanai/kite/kit/secretmem"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -739,24 +740,42 @@ func TestSecretFetchPeerFollowsReboundRoot(t *testing.T) {
 func TestSupervisorLockNeverWaitsOnGuardWriters(t *testing.T) {
 	const id = "fixture-retained"
 	g := installSecretTestGuard(t, id, "fixture-guard-value-8147")
-	before, err := json.Marshal(g.Export())
-	parityMust(t, err)
-
 	entered, resume := make(chan struct{}), make(chan struct{})
-	var reached, released sync.Once
+	var persisting atomic.Int64
+	var released sync.Once
 	release := func() { released.Do(func() { close(resume) }) }
 	defer release()
 	installSecretEgress(g, &daemonext.GuardSink{
-		PersistSoon:  func() { reached.Do(func() { close(entered) }); <-resume },
+		PersistSoon: func() {
+			if persisting.Add(1) == 1 {
+				close(entered)
+			}
+			<-resume
+		},
 		NoteGuardHit: func(string, string) {},
 	})
-	keys := newRuntimeKeys(runtimeKeyDeps{}, nil, g, "guard_unavailable")
+	pool := secretmem.NewUnlocked(16 << 10)
+	t.Cleanup(func() { _ = pool.Close() })
+	keys := newRuntimeKeys(runtimeKeyDeps{}, pool, g, "")
 	st := keys.service
-	f := &runtimeFlight{reqID: "fixture-flight", waiters: 1, complete: true, release: &runtimeRelease{id: "fixture-cleanup"}}
+	runtimeValue := []byte("fixture-guard-value-8259")
+	value, err := pool.Copy(runtimeValue)
+	parityMust(t, err)
+	f := &runtimeFlight{reqID: "fixture-flight", waiters: 1, complete: true}
+	f.release = &runtimeRelease{id: "fixture-cleanup", value: value, flight: f}
 	st.flights[f.reqID] = f
 	st.releases[f.release.id] = f.release
-	_, err = g.Add(id, f.release.id, []byte("fixture-guard-value-8259"))
+	_, err = g.Add(id, f.release.id, runtimeValue)
 	parityMust(t, err)
+
+	// The second flight still has a waiter after releasePin. Releasing this pin
+	// needs the service mutex, but does not independently request persistence.
+	second := &runtimeFlight{reqID: "fixture-second-flight", waiters: 2, complete: true}
+	second.release = &runtimeRelease{id: "fixture-still-waiting", refs: 1, flight: second}
+	st.flights[second.reqID] = second
+	st.releases[second.release.id] = second.release
+	pin := &runtimePin{flight: second, release: second.release}
+
 	abandoned := make(chan struct{})
 	go func() {
 		st.abandon(f)
@@ -767,49 +786,47 @@ func TestSupervisorLockNeverWaitsOnGuardWriters(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("runtime key cleanup did not reach persistence")
 	}
+	before, err := json.Marshal(g.Export())
+	parityMust(t, err)
 
-	wait := func(ch <-chan struct{}, description string) {
+	wait := func(ch <-chan struct{}, deadline time.Time, description string) {
 		t.Helper()
 		select {
 		case <-ch:
-		case <-time.After(200 * time.Millisecond):
+		case <-time.After(time.Until(deadline)):
 			t.Fatal(description)
 		}
 	}
-	stateReady := make(chan struct{})
-	go func() {
-		st.mu.Lock()
-		st.mu.Unlock()
-		close(stateReady)
-	}()
-	wait(stateReady, "runtime key mutex stayed locked during persistence")
-
 	p := &ProcSupervisor{
 		sessions:     make(map[string]adapter.Session),
 		sessMeta:     make(map[string]sessionMeta),
 		sessActivity: make(map[string]*atomic.Int64),
 	}
-	registered := make(chan struct{})
+	registered, unpinned := make(chan struct{}), make(chan struct{})
+	deadline := time.Now().Add(200 * time.Millisecond)
 	go func() {
 		p.mu.Lock()
 		p.registerSessionLocked("fixture-new", &fakeSession{id: "fixture-new"}, sessionMeta{})
 		p.mu.Unlock()
+		_ = p.ActiveBlockers(time.Minute)
 		close(registered)
 	}()
-	wait(registered, "registerSessionLocked waited for guard persistence")
-	background := make(chan struct{})
 	go func() {
-		_ = p.ActiveBlockers(time.Minute)
-		close(background)
+		st.releasePin(pin)
+		close(unpinned)
 	}()
-	wait(background, "ActiveBlockers waited for guard persistence")
-	release()
-	wait(abandoned, "runtime key cleanup did not finish")
+	wait(registered, deadline, "registerSessionLocked and ActiveBlockers waited for guard persistence")
+	wait(unpinned, deadline, "releasePin waited for guard persistence")
 	after, err := json.Marshal(g.Export())
 	parityMust(t, err)
 	if !bytes.Equal(before, after) {
 		t.Fatal("registering a session changed the guard export")
 	}
+	if n := persisting.Load(); n != 1 {
+		t.Fatalf("guard persistence was called %d times, want 1", n)
+	}
+	release()
+	wait(abandoned, time.Now().Add(200*time.Millisecond), "runtime key cleanup did not finish")
 
 	t.Run("heartbeat and ping continue with a stale blocker snapshot", func(t *testing.T) {
 		heartbeats := make(chan wire.Heartbeat, 32)

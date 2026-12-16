@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -225,7 +226,7 @@ func requestDiag(_ string) (path string, sum diagSummary, accepted bool, err err
 	if d := activeDaemonDiag.Load(); d != nil {
 		return d.request()
 	}
-	return "", diagSummary{}, false, errors.New("本机诊断服务未就绪")
+	return "", diagSummary{}, false, errors.New(agenttext.T(agenttext.ZH, "daemon.diag.not_ready", nil))
 }
 
 func (d *diagService) request() (path string, sum diagSummary, accepted bool, err error) {
@@ -279,7 +280,7 @@ func ensureDaemonDiagDir(dir string) error {
 		return err
 	}
 	if !fi.IsDir() {
-		return errors.New("诊断目录不是普通目录")
+		return errors.New(agenttext.T(agenttext.ZH, "daemon.diag.invalid_directory", nil))
 	}
 	if fi.Mode().Perm() != 0700 {
 		if err := os.Chmod(dir, 0700); err != nil {
@@ -307,7 +308,7 @@ func writeDaemonDiag(path string, report daemonDiagFile) error {
 		return err
 	}
 	if len(raw) > diagFileMax {
-		return errors.New("诊断文件超过大小上限")
+		return errors.New(agenttext.T(agenttext.ZH, "daemon.diag.too_large", nil))
 	}
 
 	f, err := os.CreateTemp(dir, ".daemon-diag-*.tmp")
