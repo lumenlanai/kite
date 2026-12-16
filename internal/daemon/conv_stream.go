@@ -963,6 +963,7 @@ func (l *RelayLink) finishOrphanConv(record persistedSession) {
 		case <-tick.C:
 		}
 	}
+	prefix := tail.offset // 已确认的读起点：缺的父节点只可能在它之前
 	// A lost Codex cursor may point to a generation before a rollback.
 	// Replay the retained prefix chain before reading the replacement tail.
 	if tail.offset == 0 && len(paths) > 1 && !replayCodexChain(native, paths, func() bool { return ctx.Err() != nil }) {
@@ -984,9 +985,7 @@ func (l *RelayLink) finishOrphanConv(record persistedSession) {
 	if ctx.Err() != nil {
 		return
 	}
-	if parent := s.missingParent(); parent != "" {
-		s.resolveParent(parent, nil, false)
-	}
+	resolveConvPrefixParent(native, tail.path, prefix)
 	endedAt := time.Unix(record.EndedAtUnix, 0).UnixMilli()
 	if endedAt <= 0 {
 		endedAt = time.Now().UnixMilli()

@@ -3,8 +3,11 @@ package daemon
 import (
 	"bytes"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"time"
+
+	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/internal/convproj"
 	"github.com/lumenlanai/kite/wire"
@@ -215,33 +218,47 @@ func (t *claudeTodoTailer) drainAndEmit() {
 // scanConvPrefix resolves a parent from before the confirmed cursor without
 // replaying records or publishing conversation entries.
 func (t *claudeTodoTailer) scanConvPrefix() {
-	parent := t.sess.convStream.missingParent()
+	resolveConvPrefixParent(t.sess, t.path, t.convPrefix)
+}
+
+// resolveConvPrefixParent 在已确认的读起点 prefix 之前找缺的父节点：往前至多 convBackfillTail 字节，用读取器同一套拆行扫描，
+// 只记链、不重放条目。找到就发 HideFromSrc；读不到按「找不到父节点」放行并记日志，后续批次不会一直被挡。
+func resolveConvPrefixParent(sess *ptySession, path string, prefix int64) {
+	parent := sess.convStream.missingParent()
 	if parent == "" {
 		return
 	}
-	if t.convPrefix == 0 {
-		t.sess.convStream.resolveParent(parent, nil, false)
+	if prefix == 0 {
+		sess.convStream.resolveParent(parent, nil, false)
 		return
 	}
-	tail := nativeTail{path: t.path}
+	tail := nativeTail{path: path}
+	if prefix > convBackfillTail {
+		tail.offset, tail.align = prefix-convBackfillTail, true
+	}
 	var chain []convproj.ClaudeChainRecord
-	for tail.offset < t.convPrefix {
+	sink := nativeSink{line: func(l nativeLine) {
+		var record convproj.ClaudeChainRecord
+		if json.Unmarshal(l.Data, &record) == nil && record.UUID != "" && !record.Sidechain {
+			record.End = l.End
+			chain = append(chain, record)
+		}
+	}, drop: sess.convDropped}
+	for tail.offset < prefix {
 		limits := claudeTailLimits
-		limits.chunk = min(limits.chunk, t.convPrefix-tail.offset)
+		limits.chunk = min(limits.chunk, prefix-tail.offset)
 		chunk, ok, rewound := tail.readChunk(limits)
 		if !ok || rewound || len(chunk) == 0 {
+			if link := sess.convStream.link; link != nil && link.log != nil {
+				link.log.Warn("对话原生记录前缀读不到，按缺少父节点处理", zap.String("session", sess.sessionID), zap.String("file", filepath.Base(path)))
+			}
+			sess.convStream.resolveParent(parent, nil, false)
 			return
 		}
-		tail.splitLines(chunk, nativeSink{line: func(l nativeLine) {
-			var record convproj.ClaudeChainRecord
-			if json.Unmarshal(l.Data, &record) == nil && record.UUID != "" && !record.Sidechain {
-				record.End = l.End
-				chain = append(chain, record)
-			}
-		}, drop: t.sess.convDropped})
+		tail.splitLines(chunk, sink)
 	}
-	source, found := t.sess.convProj.RememberClaudePrefix(parent, chain)
-	t.sess.convStream.resolveParent(parent, source, found)
+	source, found := sess.convProj.RememberClaudePrefix(parent, chain)
+	sess.convStream.resolveParent(parent, source, found)
 }
 
 // readChunk 从 offset 读一段增量（有界 + fsCall 超时兜底）。文件被换掉（变短）则回卷重来，

@@ -114,6 +114,24 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 	if len(req.Items) != 1 || len(req.Items[0].Item.Text) != 300<<10 || convIngestFrameSize(req) > 4<<20 {
 		t.Fatalf("large single item did not fit independently: items=%d bytes=%d", len(req.Items), convIngestFrameSize(req))
 	}
+
+	// RB-17：分叉的父记录在已确认的读起点之前，扫描前缀找到它并发 HideFromSrc；前缀读不到也按缺父节点放行。
+	dir := t.TempDir()
+	forked := filepath.Join(dir, "forked.jsonl")
+	prefix := `{"type":"user","uuid":"a","message":{"role":"user","content":"一"}}` + "\n" +
+		`{"type":"assistant","uuid":"b","parentUuid":"a","message":{"role":"assistant","content":[]}}` + "\n"
+	if err := os.WriteFile(forked, []byte(prefix), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fork := convproj.New(convproj.Options{SessionID: "rb17", Vendor: convproj.VendorClaude})
+	fork.Seed(0, wire.ConvCursor{Files: []string{"forked.jsonl"}}, nil)
+	for _, path := range []string{forked, filepath.Join(dir, "missing.jsonl")} {
+		parentWait := &convStream{mode: convStreamStreaming, wake: make(chan struct{}, 1), parent: "a"}
+		resolveConvPrefixParent(&ptySession{sessionID: "rb17", convProj: fork, convStream: parentWait}, path, int64(len(prefix)))
+		if parentWait.missingParent() != "" || (path == forked) != (parentWait.hideFromSrc != nil) {
+			t.Fatalf("%s: parent=%q hide=%+v", filepath.Base(path), parentWait.parent, parentWait.hideFromSrc)
+		}
+	}
 }
 
 func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
