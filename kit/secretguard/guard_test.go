@@ -366,6 +366,40 @@ func TestFingerprintsCoverEveryScopeAcrossFormats(t *testing.T) {
 	}
 	read(loaded, true)
 
+	data, err := json.Marshal(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var withoutPre []struct {
+		SessionID   string
+		RequestID   string
+		Fingerprint []map[string]json.RawMessage
+	}
+	if err := json.Unmarshal(data, &withoutPre); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range withoutPre {
+		for _, fp := range entry.Fingerprint {
+			if _, ok := fp["p"]; !ok {
+				t.Fatal("export omitted the v0.49 prefilter")
+			}
+			delete(fp, "p")
+		}
+	}
+	data, err = json.Marshal(withoutPre)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var machineEntries []ExportEntry
+	if err := json.Unmarshal(data, &machineEntries); err != nil {
+		t.Fatal(err)
+	}
+	machineOnly := load()
+	for _, entry := range machineEntries {
+		machineOnly.LoadFile(entry.SessionID, entry.RequestID, entry.Fingerprint)
+	}
+	read(machineOnly, true)
+
 	for i, e := range entries {
 		other := entries[1-i]
 		probe := load()

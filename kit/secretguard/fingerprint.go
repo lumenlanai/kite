@@ -218,16 +218,20 @@ func (f Fingerprint) toFile() FileFingerprint {
 }
 
 func (f FileFingerprint) toFingerprint() (Fingerprint, bool) {
-	p, err1 := hex.DecodeString(f.Pre)
-	c, err2 := hex.DecodeString(f.Confirm)
-	if err1 != nil || err2 != nil || len(p) != 8 || len(c) != confirmLen || f.Len < MinVariantLen {
+	c, err := hex.DecodeString(f.Confirm)
+	if err != nil || len(c) != confirmLen || f.Len < MinVariantLen {
 		return Fingerprint{}, false
 	}
-	out := Fingerprint{Kind: f.Kind, Len: f.Len, Pre: binary.BigEndian.Uint64(p)}
+	out := Fingerprint{Kind: f.Kind, Len: f.Len}
 	copy(out.Confirm[:], c)
 	if m, err := hex.DecodeString(f.M); err == nil && len(m) == 8 {
 		out.machine = binary.BigEndian.Uint64(m)
 		out.hasMachine = out.machine < mod61
+	}
+	if p, err := hex.DecodeString(f.Pre); err == nil && len(p) == 8 {
+		out.Pre = binary.BigEndian.Uint64(p)
+	} else if !out.hasMachine {
+		return Fingerprint{}, false
 	}
 	return out, true
 }
