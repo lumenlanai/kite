@@ -19,7 +19,10 @@ import (
 // nativeB64 造一段确定性伪随机字节的标准 base64（首字节取 PNG 头），长度恰为 n。
 func nativeB64(n int, seed int64) string {
 	raw := make([]byte, n*3/4+3)
-	_, _ = rand.New(rand.NewSource(seed)).Read(raw)
+	r := rand.New(rand.NewSource(seed))
+	for i := range raw {
+		raw[i] = byte(r.Intn(256))
+	}
 	copy(raw, "\x89PNG")
 	return base64.StdEncoding.EncodeToString(raw)[:n]
 }
