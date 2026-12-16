@@ -16,6 +16,7 @@ const ROUTE_REGISTRY: RouteRow[] = [
   { key: 'mcp-oauth-callback', kind: 'page', entry: { via: 'external', why: 'MCP 服务网页登录授权的回调地址' } },
   { key: 'home', kind: 'page', entry: { via: 'link' }, note: '首页：按机器列表分流到行动页 / 设备页；列表没到时是「正在打开」占位页（router/home.ts）' },
   // 以下旧地址集中在 router/legacyRedirects.ts，每条注明来源、长期保留。
+  // retired-path-allow-block: 登记旧地址的一跳重定向（legacyRedirects.ts），不是页面链接
   { key: '/fleet', kind: 'redirect', note: '旧机群页：落设备页（升级 / 接入 / 弹框意图各有落点）' },
   { key: '/machines', kind: 'redirect', note: '旧机器列表：落设备页' },
   { key: '/session', kind: 'redirect', note: '会话页退役（会话并进行动，v0.25.0）：?session= / ?sid= 落行动页并选中那个会话，?machine=&aside=files 落设备页打开文件，其余落行动页' },
@@ -25,6 +26,7 @@ const ROUTE_REGISTRY: RouteRow[] = [
   { key: '/archives/:id', kind: 'redirect', note: '旧归档回放页（v0.27.1 撤）：落行动页并按归档编号定位到对应会话（?locate=）' },
   { key: '/memory', kind: 'redirect', note: '旧记忆页：落知识页记忆分页' },
   { key: '/archives', kind: 'redirect', note: '旧归档页（v0.27.1 撤）：落行动页；带 ?archive= 的定位到对应会话' },
+  // retired-path-allow-block-end
   { key: 'debug-unavailable', kind: 'page', entry: { via: 'external', why: '调试隧道子域失效后的落地说明' } },
   { key: '/shares', kind: 'dialog' },
   { key: 'invite', kind: 'page', entry: { via: 'external', why: '分享邀请链接' } },
@@ -34,7 +36,7 @@ const ROUTE_REGISTRY: RouteRow[] = [
   { key: 'agent-auth', kind: 'page', entry: { via: 'external', why: '生态应用把用户导来授权' } },
   { key: 'agent-access', kind: 'page', entry: { via: 'link' }, note: '窄屏整页；桌面是设置弹框「智能体接入」' },
   { key: 'authz', kind: 'page', entry: { via: 'link' }, note: '窄屏整页（进来即打开「等你决定」）；桌面落到 /trust?section=pending（授权管理 + 打开「等你决定」）' },
-  { key: '/waiting', kind: 'dialog' },
+  { key: '/waiting', kind: 'dialog' }, // retired-path-ok: 登记旧地址的落地方式，不是页面链接
   { key: 'actions', kind: 'page', entry: { via: 'nav' } },
   { key: 'knowledge', kind: 'page', entry: { via: 'nav' } },
   { key: 'automations', kind: 'page', entry: { via: 'nav' }, note: '自动化：顶栏紧跟「会话」；通知与「等你决定」里的自动化确认卡用 ?automation=&run= 落到某一次运行' },
@@ -42,7 +44,7 @@ const ROUTE_REGISTRY: RouteRow[] = [
   { key: 'trust', kind: 'page', entry: { via: 'nav' } },
   { key: 'audit', kind: 'page', entry: { via: 'link' }, note: '窄屏整页；桌面落到 /trust?section=audit' },
   { key: 'debug', kind: 'page', entry: { via: 'link' } },
-  { key: '/delegations', kind: 'redirect' },
+  { key: '/delegations', kind: 'redirect' }, // retired-path-ok: 登记旧地址的落地方式，不是页面链接
   { key: '/call-audit', kind: 'redirect' },
   { key: '/:pathMatch(.*)*', kind: 'redirect', note: '兜底' },
 ]
