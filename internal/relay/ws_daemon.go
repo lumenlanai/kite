@@ -361,6 +361,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	a.registry.SetLastUpdateDownload(machineID, hello.LastUpdateDownload)
 	a.registry.SetDaemonVersion(machineID, hello.Version, hello.BuildRef) // 基线版本展示 + 完整 buildRef 供自更新比对
 	a.registry.SetLegacyData(machineID, hello.LegacyData)
+	a.registry.SetFileTreeWatch(machineID, wire.HasCap(hello.Caps, wire.CapFileTreeWatch))
 	a.registry.SetMachineOS(machineID, hello.OS) // 落该机 OS，供命令文案 / 离线重拉引导按 OS 分流
 	if a.notifyPlatformOwned() {
 		if owner, owned, err := lookupMachineOwner(a.authn, machineID); err == nil && owned {

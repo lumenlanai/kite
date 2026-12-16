@@ -748,6 +748,14 @@ func (r *Registry) SetLegacyData(id string, values []string) bool {
 	return true
 }
 
+func (r *Registry) SetFileTreeWatch(id string, watch bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if m := r.machines[id]; m != nil {
+		m.FileTreeWatch = watch
+	}
+}
+
 // SetMachineOS 记某机操作系统（daemon hello.OS=runtime.GOOS）。仿 SetDaemonVersion
 // 单列方法、不改 Connect 签名（调用点多）。**落库**（与 DaemonVersion 纯内存不同）：离线机 daemon 已断连，
 // 但 web 仍要据其 OS 给恢复引导，故跨重启回填。os 空（旧 daemon 不报）→ 不覆盖已知值。机器不存在则忽略。

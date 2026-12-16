@@ -139,16 +139,25 @@ func handleFileTree(req wire.FileTreeRequest) wire.FileTreeResponse {
 // 注：ReadDir 走逐操作 deadline；条目级 e.Info()（lstat 元数据）不逐一裹超时——目录已可读时它极少挂，
 // 真挂由 handleFileTreeGuarded 的整体硬顶兜底。
 func handleFileTreeFS(req wire.FileTreeRequest, fs fsOps) wire.FileTreeResponse {
+	resp, _ := readFileTree(req, fs)
+	if resp.Error == "" && req.Known != "" && req.Known == resp.Version {
+		resp.Unchanged = true
+		resp.Entries = []wire.FileEntry{}
+	}
+	return resp
+}
+
+func readFileTree(req wire.FileTreeRequest, fs fsOps) (wire.FileTreeResponse, string) {
 	resp := wire.FileTreeResponse{ReqID: req.ReqID, Root: req.Root, RelPath: req.RelPath, Entries: []wire.FileEntry{}}
 	abs, err := resolveInWorkspaceWithPolicy(req.Root, req.RelPath, req.WorkspacePolicy)
 	if err != nil {
 		resp.Error = err.Error()
-		return resp
+		return resp, ""
 	}
 	entries, err := fs.ReadDir(abs)
 	if err != nil {
 		resp.Error = fsReadErrMsg(err)
-		return resp
+		return resp, ""
 	}
 	for _, e := range entries {
 		name := e.Name()
@@ -173,7 +182,8 @@ func handleFileTreeFS(req wire.FileTreeRequest, fs fsOps) wire.FileTreeResponse 
 		}
 		return naturalLess(resp.Entries[i].Name, resp.Entries[j].Name)
 	})
-	return resp
+	resp.Version = fileTreeVersion(resp.Entries)
+	return resp, abs
 }
 
 // handleFilePut 落盘上传：从 OSS 预签名 GET拉字节 → 沙箱校验 → 原子写 workspace/RelPath。

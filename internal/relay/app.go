@@ -3598,6 +3598,12 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 		if f.Decode(&ev) == nil {
 			a.onFileTreeResponse(machineID, ev)
 		}
+	case wire.TypeFileTreeDelta:
+		var ev wire.FileTreeDelta
+		if f.Decode(&ev) == nil {
+			ev.MachineID = machineID
+			a.broadcastFilePathScoped(machineID, ev.Root, wire.TypeFileTreeDelta, ev)
+		}
 
 	case wire.TypeFilePutResult:
 		var ev wire.FilePutResult
@@ -5709,13 +5715,57 @@ func (a *App) handleWebCommandCtx(actor, srcIP, ua string, origin *wsConn, f wir
 		if f.Decode(&cmd) != nil {
 			return
 		}
+		fail := func(reason string) {
+			if origin != nil {
+				frame, _ := wire.NewFrame(wire.TypeFileTreeResponse, wire.FileTreeResponse{ReqID: cmd.ReqID,
+					MachineID: cmd.MachineID, Root: cmd.Root, RelPath: cmd.RelPath, Entries: []wire.FileEntry{}, Error: reason})
+				origin.enqueue(frame)
+			}
+		}
 		policy, allowed := a.fileGuardPolicy(actor, cmd.MachineID, cmd.Root, "file.tree")
 		if !allowed {
+			fail("无权限或机器离线")
 			return
 		}
 		cmd.WorkspacePolicy = policy
-		if routed, err := wire.NewFrame(wire.TypeFileTreeRequest, cmd); err == nil {
-			a.routeToDaemon(cmd.MachineID, routed)
+		id := cmd.WatchID
+		var watch wire.FileTreeUnwatch
+		if cmd.Watch {
+			if id == "" || origin == nil {
+				fail("无效的监听编号")
+				return
+			}
+			if origin.fileTreeWatches == nil {
+				origin.fileTreeWatches = make(map[string]wire.FileTreeUnwatch)
+				origin.fileWatchNamespace = uuid.NewString()
+			}
+			cmd.WatchID = origin.fileWatchNamespace + ":" + id
+			watch = wire.FileTreeUnwatch{MachineID: cmd.MachineID, Root: cmd.Root, RelPath: cmd.RelPath, WatchID: cmd.WatchID}
+			if prev, found := origin.fileTreeWatches[id]; found && prev != watch {
+				fail("监听编号已用于另一个目录")
+				return
+			}
+		}
+		routed, err := wire.NewFrame(wire.TypeFileTreeRequest, cmd)
+		if err != nil || !a.routeToDaemon(cmd.MachineID, routed) {
+			fail("无权限或机器离线")
+			return
+		}
+		if cmd.Watch {
+			origin.fileTreeWatches[id] = watch
+		}
+
+	case wire.TypeFileTreeUnwatch:
+		var cmd wire.FileTreeUnwatch
+		if origin == nil || f.Decode(&cmd) != nil {
+			return
+		}
+		if _, allowed := a.fileGuardPolicy(actor, cmd.MachineID, cmd.Root, "file.tree"); !allowed {
+			return
+		}
+		if watch, found := origin.fileTreeWatches[cmd.WatchID]; found && watch.MachineID == cmd.MachineID && watch.Root == cmd.Root && watch.RelPath == cmd.RelPath {
+			delete(origin.fileTreeWatches, cmd.WatchID)
+			a.unwatchFileTree(watch)
 		}
 
 	case wire.TypeFilePutInit:

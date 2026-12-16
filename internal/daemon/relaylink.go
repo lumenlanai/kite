@@ -374,6 +374,7 @@ type RelayLink struct {
 	// secretPool / secretGuard 是出口守卫与它的锁页池（secret_guard_setup.go）；建不起来时 secretGuardUnavailable 给原因。
 	secretPool             *secretmem.Pool
 	secretGuard            *secretguard.Guard
+	fileTrees              atomic.Pointer[treeWatcher]
 	secretGuardUnavailable wire.SecretErrorCode
 	guardSinkAttached      bool
 	// secretOwner 是本机登录身份（账号 id）的来源与补救。
@@ -1255,6 +1256,20 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	// PTY 满了可以丢中间帧（状态序列能自愈），隧道是字节流，丢一个字节就是内容损坏。
 	chTun := make(chan []byte, linkSendBuffer)
 	done := make(chan struct{})
+	sendTreeFrame := func(frame wire.Frame) {
+		select {
+		case ch <- frame:
+		case <-done:
+		default:
+		}
+	}
+	trees := newTreeWatcher(fileTreeWatchMax, func(delta wire.FileTreeDelta) {
+		if frame, err := wire.NewFrame(wire.TypeFileTreeDelta, delta); err == nil {
+			sendTreeFrame(frame)
+		}
+	})
+	trees.send = sendTreeFrame
+	l.fileTrees.Store(trees)
 	linkState.epoch = eventEpoch
 	linkState.since = time.Now()
 	linkState.send = ch
@@ -1288,6 +1303,8 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	var closeOnce sync.Once
 	teardown := func() {
 		closeOnce.Do(func() {
+			l.fileTrees.CompareAndSwap(trees, nil)
+			trees.closeAll()
 			l.diagLink.CompareAndSwap(linkState, nil)
 			l.mu.Lock()
 			l.eventCausalMu.Lock()
@@ -2249,11 +2266,31 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 				}
 				return
 			}
+			if trees := l.fileTrees.Load(); cmd.Watch && cmd.WatchID != "" && trees != nil {
+				ticket := trees.begin(cmd.WatchID)
+				go func() {
+					result := readFileTreeGuarded(cmd)
+					resp := result.response
+					if resp.Error == "" && cmd.Known != "" && cmd.Known == resp.Version {
+						resp.Unchanged, resp.Entries = true, []wire.FileEntry{}
+					}
+					if frame, err := wire.NewFrame(wire.TypeFileTreeResponse, resp); err == nil {
+						trees.send(frame)
+					}
+					trees.watch(cmd, result.abs, result.response.Entries, result.response.Version, ticket)
+				}()
+				return
+			}
 			go func() {
 				if rf, err := wire.NewFrame(wire.TypeFileTreeResponse, fileTreeFn(cmd)); err == nil {
 					l.emit(rf)
 				}
 			}()
+		}
+	case wire.TypeFileTreeUnwatch:
+		var cmd wire.FileTreeUnwatch
+		if trees := l.fileTrees.Load(); trees != nil && f.Decode(&cmd) == nil {
+			trees.unwatch(cmd.WatchID)
 		}
 	case wire.TypeFilePutCommit:
 		// 投喂落盘：拉字节（OSS 预签名 / relay blob）→ 沙箱 → 原子写。异步（含网络 IO，别堵读循环）。
@@ -3849,7 +3886,7 @@ func (l *RelayLink) caps() []string {
 	caps := []string{
 		wire.CapEnrollCodeFile, wire.CapUnappliedDetailsV1, wire.CapAgentACPV1, wire.CapACPModelV1,
 		wire.CapDaemonRestartPlan, wire.CapUpgradeStateInHeartbeat, wire.CapAgentQuota, wire.CapAgentAccount, wire.CapAgentSayHi,
-		wire.CapFileReadExtract, wire.CapCachePutTagging, wire.CapSmallAttachmentV1, wire.CapWorkspaceJailV1, wire.CapShellProfilesV1, wire.CapShellDefaultOn, wire.CapWorkspaceCloneV1,
+		wire.CapFileReadExtract, wire.CapFileTreeWatch, wire.CapCachePutTagging, wire.CapSmallAttachmentV1, wire.CapWorkspaceJailV1, wire.CapShellProfilesV1, wire.CapShellDefaultOn, wire.CapWorkspaceCloneV1,
 		wire.CapActionWorkdirV1, wire.CapMemberEventsV1, wire.CapTTYEffortV1, wire.CapRemoteShellV2, wire.CapTermSubmitV1, wire.CapTermDeliverV2, wire.CapInitialDelivery, wire.CapTermDeliverGuardV1, wire.CapTermDeliverJoinV1, wire.CapTermDeliverNativeQueueV1, wire.CapTermQueueWithdrawV1, wire.CapTermDeliverCommandV1, wire.CapTermDeliverShellV1, wire.CapCodexAppServerV1, wire.CapClaudeForceEscV1,
 		wire.CapTermInputReceiptV1, wire.CapTermInputPasteV1, wire.CapConvPageV1, wire.CapTermMenuResultV1, wire.CapOpencodeEffortV1, wire.CapConvAnswerV1, wire.CapConvAnswerForwardV1, wire.CapSessionReadyV1,
 		wire.CapSessionShellsV1, wire.CapConvDeltaV1, wire.CapConvRecordV1, wire.CapSessionResumeCheckV1, wire.CapConvSubtaskV1, wire.CapConvSubtaskProcessV1, wire.CapConvTurnReplayV1, wire.CapMCPServicesV1, wire.CapConversationToolsV1, wire.CapBotRunV1,
