@@ -149,51 +149,6 @@
       "symbol": "internal/relay/addon/manifest_rules.go::validSemver",
       "consumerLane": "K-BE",
       "reason": "PR② 接线"
-    },
-    {
-      "symbol": "internal/relay/addon_lifecycle.go::App.addonPrefixFree",
-      "consumerLane": "K-BE",
-      "reason": "PR② 接线"
-    },
-    {
-      "symbol": "internal/relay/addon_store.go::App.addonPrefixOf",
-      "consumerLane": "K-BE",
-      "reason": "PR② 接线"
-    },
-    {
-      "symbol": "internal/relay/addon_store.go::addonStore.deleteInstall",
-      "consumerLane": "K-BE",
-      "reason": "PR② 接线"
-    },
-    {
-      "symbol": "internal/relay/addon_store.go::addonStore.getInstall",
-      "consumerLane": "K-BE",
-      "reason": "PR② 接线"
-    },
-    {
-      "symbol": "internal/relay/addon_store.go::addonStore.getRevocation",
-      "consumerLane": "K-BE",
-      "reason": "PR② 接线"
-    },
-    {
-      "symbol": "internal/relay/addon_store.go::addonStore.insertInstall",
-      "consumerLane": "K-BE",
-      "reason": "PR② 接线"
-    },
-    {
-      "symbol": "internal/relay/addon_store.go::addonStore.prefixConflict",
-      "consumerLane": "K-BE",
-      "reason": "PR② 接线"
-    },
-    {
-      "symbol": "internal/relay/addon_store.go::addonStore.putRevocation",
-      "consumerLane": "K-BE",
-      "reason": "PR② 接线"
-    },
-    {
-      "symbol": "internal/relay/addon_store.go::addonStore.updateInstall",
-      "consumerLane": "K-BE",
-      "reason": "PR② 接线"
     }
   ]
 }
