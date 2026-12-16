@@ -27,6 +27,7 @@ type daemonRestartAttempt struct {
 // Admission is serialized in wire order; the drain worker alone is asynchronous.
 func (l *RelayLink) handleRestartAt(cmd wire.DaemonRestart, epoch uint64, async bool) {
 	l.restartMu.Lock()
+	l.applyRestartHelloLocked()
 	if epoch != 0 && epoch != l.restartConnectionEpoch {
 		l.restartUnlock()
 		return
@@ -355,6 +356,7 @@ func (l *RelayLink) withRestartOutboxPending(out wire.DaemonRestartOutbox) wire.
 // A changed snapshot marks the outbox dirty only after it is visible, so the pump cannot
 // consume the dirty flag and then send the previous state.
 func (l *RelayLink) restartUnlock() {
+	l.applyRestartHelloLocked()
 	snapshot := l.restartAttemptSnapshotLocked()
 	prev := l.restartSnap.Swap(&snapshot)
 	l.restartMu.Unlock()
@@ -383,17 +385,38 @@ func (l *RelayLink) restartStatusSnapshot() wire.DaemonRestartOutbox {
 	}
 	return l.withRestartOutboxPending(out)
 }
+
+// restartHelloSnapshot reads the published attempt state without restartMu, so a transition
+// stuck in a durable commit cannot hold up the reconnect. The per-connection reset is applied
+// by the next restartMu section; a transition that completes later republishes its state and
+// marks it dirty for a status frame.
 func (l *RelayLink) restartHelloSnapshot(epoch uint64) (*wire.DaemonRestartAttempt, wire.DaemonRestartOutbox) {
-	l.restartMu.Lock()
-	defer l.restartMu.Unlock()
-	l.restartConnectionEpoch = epoch
-	l.restartSeenThrough = 0
-	l.restartCoverageBlocked = false
-	// The hello carries this state itself; publishing it must not request another status frame.
-	attempt := l.restartAttemptSnapshotLocked()
-	l.restartSnap.Store(&attempt)
+	l.restartHelloEpoch.Store(epoch)
+	var attempt wire.DaemonRestartOutbox
+	for {
+		prev := l.restartSnap.Load()
+		attempt = wire.DaemonRestartOutbox{}
+		if prev != nil {
+			attempt = *prev
+		}
+		attempt.RestartAttemptKnown, attempt.RestartSeenThrough = true, 0
+		// The hello carries this state itself; publishing it must not request another status frame.
+		if l.restartSnap.CompareAndSwap(prev, &attempt) {
+			break
+		}
+	}
 	snapshot := l.withRestartOutboxPending(attempt)
 	return snapshot.RestartAttempt, snapshot
+}
+
+// applyRestartHelloLocked resets the per-connection restart state for a hello sent since the
+// last restartMu section. Caller holds restartMu.
+func (l *RelayLink) applyRestartHelloLocked() {
+	if epoch := l.restartHelloEpoch.Load(); epoch != 0 && epoch != l.restartConnectionEpoch {
+		l.restartConnectionEpoch = epoch
+		l.restartSeenThrough = 0
+		l.restartCoverageBlocked = false
+	}
 }
 
 // Reserve all one-shot remote command work before any child can be started.

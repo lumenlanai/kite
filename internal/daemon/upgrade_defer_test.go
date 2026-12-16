@@ -340,6 +340,19 @@ func TestHeartbeatAndPingFlowWhileSupervisorAndOutboxBusy(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	unlockSupervisor()
+	// A restart transition stuck behind the same slow commit holds restartMu; the reconnect
+	// hello below must not wait for it.
+	restartCmd, _ := wire.NewFrame(wire.TypeDaemonRestart, wire.DaemonRestart{RequestID: "fixture-restart", Mode: "cancel", SessionIDs: []string{}})
+	if err := first.WriteJSON(restartCmd); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(time.Second); link.restartMu.TryLock(); {
+		link.restartMu.Unlock()
+		if time.Now().After(deadline) {
+			t.Fatal("restart command did not reach its durable commit")
+		}
+		time.Sleep(5 * time.Millisecond) // poll-ok: wait until the restart handler holds its lock
+	}
 	_ = first.Close()
 	select {
 	case <-linkDone:
@@ -427,8 +440,15 @@ func TestHeartbeatAndPingFlowWhileSupervisorAndOutboxBusy(t *testing.T) {
 		t.Fatalf("committed start not written to the journal: %v", err)
 	}
 	snapshot := box.diskSnapshot()
-	if len(snapshot.Entries) != 1 || !snapshot.Entries[0].StartCommitted {
-		t.Fatalf("committed start missing from outbox: %+v", snapshot.Entries)
+	starts, restartReceipt := 0, false
+	for _, entry := range snapshot.Entries {
+		if entry.SessionID == "fixture-start" && entry.StartCommitted {
+			starts++
+		}
+		restartReceipt = restartReceipt || entry.Frame.Type == wire.TypeDaemonRestartResult
+	}
+	if starts != 1 || !restartReceipt {
+		t.Fatalf("committed start or restart receipt missing from outbox: %+v", snapshot.Entries)
 	}
 	// Overflowing the hold reconnects; no frame overtakes the unconfirmed start.
 	overflowStart, _ := wire.NewFrame(wire.TypeSessionStarted, wire.SessionStarted{SessionID: "fixture-overflow", RunID: "fixture-run"})

@@ -392,8 +392,12 @@ type RelayLink struct {
 	restartConnectionEpoch uint64
 	restartSeenThrough     uint64
 	restartCoverageBlocked bool
-	restartReceiptsAck     atomic.Bool
-	restartOutboxDirty     atomic.Bool
+	// restartHelloEpoch is the latest hello's connection epoch. The hello never waits for
+	// restartMu (a transition holds it across a durable commit); the next restartMu section
+	// applies the per-connection reset instead.
+	restartHelloEpoch  atomic.Uint64
+	restartReceiptsAck atomic.Bool
+	restartOutboxDirty atomic.Bool
 	// restartSnap is republished at the end of every restartMu section; the write pump reads it
 	// instead of waiting for restartMu, which a transition holds across a durable commit.
 	restartSnap atomic.Pointer[wire.DaemonRestartOutbox]
