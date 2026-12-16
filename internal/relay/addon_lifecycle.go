@@ -12,8 +12,8 @@ import (
 type addonCatalogNames map[string]struct{}
 
 func (a *App) addonPrefixFree(m *addon.Manifest, scope wire.MCPSource, scopeID, exceptID string, source wire.PluginSource, catalogNames addonCatalogNames) error {
-	if a.addons.loadErr != nil {
-		return a.addons.loadErr
+	if err := a.addons.ready(); err != nil {
+		return err
 	}
 	if source != "official" && source != "builtin" &&
 		(daemonext.IsHubProductName(m.ToolPrefix) || daemonext.IsHubProductName(m.Name)) {

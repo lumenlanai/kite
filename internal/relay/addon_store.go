@@ -61,18 +61,68 @@ type addonStore struct {
 	prefixes map[string]int
 }
 
-func (a *App) initAddonStore() {
+var errAddonStoreLoading = errors.New("loading plugin installations")
+
+func (a *App) initAddonStore(parent context.Context) {
 	a.addons = addonStore{
 		db: a.sqlDB(), claims: make(map[addonPrefixKey]addon.PrefixConflict), prefixes: make(map[string]int),
 	}
 	if a.addons.db == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
-	a.addons.loadErr = a.addons.loadPrefixes(ctx)
-	if a.addons.loadErr != nil {
-		a.log.Error("unable to load plugin tool prefixes", zap.Error(a.addons.loadErr))
+	if err := a.addons.loadPrefixes(ctx); err != nil {
+		a.addons.mu.Lock()
+		a.addons.loadErr = err
+		a.addons.mu.Unlock()
+		a.log.Error("unable to load plugin tool prefixes", zap.Error(err))
+		go a.retryAddonPrefixLoad(parent)
+	}
+}
+
+func (s *addonStore) ready() error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.loadErr != nil {
+		return errAddonStoreLoading
+	}
+	return nil
+}
+
+func (a *App) retryAddonPrefixLoad(ctx context.Context) {
+	delay := time.Second
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	for attempt := 1; ; attempt++ {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		loadCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		err := a.addons.loadPrefixes(loadCtx)
+		cancel()
+		if err == nil {
+			a.addons.mu.Lock()
+			a.addons.loadErr = nil
+			a.addons.mu.Unlock()
+			a.log.Info("loaded plugin tool prefixes", zap.Int("attempt", attempt))
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		delay = min(2*delay, 30*time.Second)
+		a.addons.mu.Lock()
+		a.addons.loadErr = err
+		a.addons.mu.Unlock()
+		a.log.Warn("unable to load plugin tool prefixes", zap.Int("attempt", attempt),
+			zap.Error(err), zap.Int("retryAfterSec", int(delay/time.Second)))
+		timer.Reset(delay)
 	}
 }
 
@@ -113,7 +163,7 @@ func (a *App) addonPrefixOf(name string) string {
 	}
 	a.addons.mu.RLock()
 	defer a.addons.mu.RUnlock()
-	if a.addons.prefixes[prefix] == 0 {
+	if a.addons.loadErr != nil || a.addons.prefixes[prefix] == 0 {
 		return ""
 	}
 	return prefix
@@ -147,8 +197,8 @@ func (s *addonStore) getInstall(ctx context.Context, id string) (addonInstall, e
 // insertInstall includes associated writes in the same transaction and exposes
 // the prefix only after commit. linked returns the new service ID, if any.
 func (s *addonStore) insertInstall(ctx context.Context, a addonInstall, linked func(*sql.Tx) (string, error)) error {
-	if s.loadErr != nil {
-		return s.loadErr
+	if err := s.ready(); err != nil {
+		return err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

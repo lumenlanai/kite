@@ -807,6 +807,9 @@ type AppDeps struct {
 
 	// Plugins —— 要装的插件（按安装顺序）；nil → 按配置的版本选（relayPluginsFor）。
 	Plugins []ext.RelayPlugin
+
+	// AddonContext is the relay lifetime for plugin startup and background work.
+	AddonContext context.Context
 }
 
 // NewApp 装配 relay 各部件（持久层走内存 fallback：DSN 空 / 本地 / 单测）。
@@ -1422,7 +1425,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 		}
 	}
 	app.initMCP()
-	app.initAddonStore()
+	app.initAddonStore(deps.AddonContext)
 	app.installPromptEpisodes(deps)
 	app.installJourney()
 	//  原 step-up（E1 TOTP 二次鉴别）已退役——全部门重构为下方操作密码门。
