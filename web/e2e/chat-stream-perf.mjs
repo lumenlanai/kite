@@ -142,7 +142,14 @@ async function onePass(index) {
   await page.waitForTimeout(500)
   const sceneBefore = await page.evaluate(sceneOf)
   // 观测器自检：页里故意占 120ms，长任务观测器必须记到，否则「长任务 0」不可信。
-  await page.evaluate(() => { for (const t = performance.now(); performance.now() - t < 120;); })
+  // 占用放在页面自己的定时器任务里：直接在 evaluate 里空转走的是调试协议的执行通道，
+  // 不算页面的事件循环任务，观测器看不到。起止各打一个标记，判定时按标记认出这一条，不按时长猜。
+  await page.evaluate(() => new Promise((resolve) => setTimeout(() => {
+    performance.mark('kite-perf-probe-start')
+    for (const t = performance.now(); performance.now() - t < 120;);
+    performance.mark('kite-perf-probe-end')
+    resolve()
+  }, 0)))
   await page.waitForFunction(() => window.__kiteReplay?.started, null, { timeout: 120000 })
   await page.waitForFunction(() => window.__kiteReplay.done, null, { timeout: 180000, polling: 200 })
   // 最后一拍上屏之后再静置 3 秒（此时最后一轮仍在进行）。
@@ -164,7 +171,9 @@ async function onePass(index) {
       }
     })
     const r = window.__kiteReplay
-    return { long: window.__perf.long, meas: window.__perf.meas, replay: { ticks: r.ticks, tickAt: r.tickAt, tickItems: r.tickItems, replies: r.replies, lastKey: r.lastKey }, metaKeys: keys }
+    const mark = (name) => performance.getEntriesByName(name, 'mark')[0]?.startTime ?? null
+    const probe = { from: mark('kite-perf-probe-start'), to: mark('kite-perf-probe-end') }
+    return { long: window.__perf.long, meas: window.__perf.meas, probe, replay: { ticks: r.ticks, tickAt: r.tickAt, tickItems: r.tickItems, replies: r.replies, lastKey: r.lastKey }, metaKeys: keys }
   })
   const lastRowShown = await page.locator(`[data-row-key="${data.replay.lastKey}"]`).count()
   // 未过时的现场：滚动位置、挂着的行与占位块、状态行，失败时用来看清为什么。
@@ -175,7 +184,9 @@ async function onePass(index) {
   const { tickAt, tickItems, replies, ticks } = data.replay
   const winFrom = tickAt[0]
   const winTo = tickAt.at(-1) + 1000
-  const longs = data.long.filter((l) => l.s >= winFrom && l.s <= winTo).sort((a, b) => b.d - a.d)
+  // 探针那一条长任务：起止把两个标记都包住（长任务时间戳按毫秒取整，两头各留 1ms）。它是门自己注入的，不计入 J1。
+  const probeTask = data.probe.from === null || data.probe.to === null ? undefined : data.long.find((l) => l.s <= data.probe.from + 1 && l.s + l.d >= data.probe.to - 1)
+  const longs = data.long.filter((l) => l !== probeTask && l.s >= winFrom && l.s <= winTo).sort((a, b) => b.d - a.d)
   const rowSum = (from, to, list) => list.reduce((n, c) => n + renders(data.meas, c, from, to), 0)
   let worstOver = -Infinity
   let worst = null
@@ -193,7 +204,9 @@ async function onePass(index) {
     ticks,
     replies,
     longestTaskMs: longs[0]?.d ?? 0,
-    observerSawProbe: data.long.some((l) => l.d >= 90),
+    observerSawProbe: probeTask !== undefined,
+    probeMs: data.probe.from === null || data.probe.to === null ? null : Math.round(data.probe.to - data.probe.from),
+    probeTaskMs: probeTask ? Math.round(probeTask.d) : null,
     allLongMs: data.long.map((l) => Math.round(l.d)).sort((a, b) => b - a).slice(0, 6),
     cpu: CPU,
     topLongTasks: longs.slice(0, 3).map((l) => ({ start: Math.round(l.s), ms: Math.round(l.d), renders: rendersByComponent(data.meas, l.s - 100, l.s + l.d + 100) })),
