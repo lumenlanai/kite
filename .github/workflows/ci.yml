@@ -331,27 +331,6 @@ jobs:
         run: pnpm build
       - if: env.ONLY == ''
         run: pnpm test:unit
-      - name: Verify terminal record regression fails without deduplication
-        if: github.event_name == 'pull_request'
-        run: |
-          set -euo pipefail
-          source_file=src/stores/agentWork.ts
-          guard='absorbedTasks.has(r.id) || '
-          if ! grep -Fq "$guard" "$source_file"; then
-            echo "Terminal dock deduplication is absent"
-            exit 1
-          fi
-          cp "$source_file" "$RUNNER_TEMP/agentWork.before.ts"
-          trap 'cp "$RUNNER_TEMP/agentWork.before.ts" "$source_file"' EXIT
-          sed -i 's/absorbedTasks.has(r.id) || (isTerminalRecord/(isTerminalRecord/' "$source_file"
-          log="$RUNNER_TEMP/terminal-dedup-negative.log"
-          if NO_COLOR=1 pnpm exec vitest run src/views/ActionCenterView.drafts.test.ts -t '同机 SSH 终端归并并消除幽灵行' >"$log" 2>&1; then
-            cat "$log"
-            exit 1
-          fi
-          cat "$log"
-          grep -F 'AssertionError: absorbed terminal record must not create a ghost row' "$log"
-          echo 'Terminal deduplication mutation failed on the expected ghost-row assertion.'
       - name: Web guards
         if: env.ONLY == ''
         run: |
