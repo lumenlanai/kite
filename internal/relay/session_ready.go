@@ -120,6 +120,9 @@ func (a *App) closeStartingOffline(snapshot Session) (bool, error) {
 	if s.RunID != "" {
 		a.pendingStartKills.Store(s.ID, s.RunID)
 	}
+	if s.StartRequestID != "" {
+		a.phaseStarts.CompareAndDelete(phaseStartKey(s.MachineID, s.StartRequestID), phaseStartPending{sessionID: s.ID, runID: s.RunID})
+	}
 	a.failStartingDeliveries(s.ID, "session_ended")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

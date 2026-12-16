@@ -762,6 +762,22 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 	}
 	p.prepareRuntimeOptions(sessionID, meta, resumeKey != "" || meta.autoRestore, true)
 	startedReserved := false
+	reportCancelled := func() {
+		if meta.run != nil && meta.run.runID != "" {
+			if startedReserved {
+				p.finishResumeRun(meta.run, "start_cancelled", false, errStartCancelled.Error(), nil)
+				return
+			}
+			if !meta.run.terminalSent.CompareAndSwap(false, true) {
+				return
+			}
+		}
+		if startedReserved {
+			p.emitStartupDone(sessionID, meta.lifecycleRunID, "start_cancelled", errStartCancelled.Error())
+		} else {
+			p.emitSessionErrorForRequest(meta.requestID, sessionID, "start_cancelled", errStartCancelled.Error(), "")
+		}
+	}
 	rejectStart := func(code, message, stderr string) {
 		if meta.run != nil && meta.run.runID != "" {
 			p.finishResumeRun(meta.run, code, true, message, nil)
@@ -781,11 +797,9 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 			if errors.Is(context.Cause(startCtx), errStartCancelled) {
 				var barrier startBarrierFailed
 				var settled acpStartupError
-				switch {
-				case errors.As(gateErr, &barrier) && meta.run != nil:
-					p.finishResumeRun(meta.run, "start_cancelled", false, errStartCancelled.Error(), nil)
-				case !errors.As(gateErr, &settled):
-					p.emitSessionErrorForRequest(meta.requestID, sessionID, "start_cancelled", errStartCancelled.Error(), "")
+				startedReserved = errors.As(gateErr, &barrier)
+				if !errors.As(gateErr, &settled) {
+					reportCancelled()
 				}
 				return gateErr
 			}
@@ -912,11 +926,7 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 	if err != nil {
 		p.cleanupTTYInjection(sessionID, meta)
 		if errors.Is(context.Cause(startCtx), errStartCancelled) {
-			if startedReserved {
-				p.emitStartupDone(sessionID, meta.lifecycleRunID, "start_cancelled", errStartCancelled.Error())
-			} else {
-				p.emitSessionErrorForRequest(meta.requestID, sessionID, "start_cancelled", errStartCancelled.Error(), "")
-			}
+			reportCancelled()
 			return errStartCancelled
 		}
 		p.log.Warn("起真 TUI 会话失败", zap.String("vendor", meta.vendor), zap.Error(err))
@@ -942,11 +952,9 @@ func (p *ProcSupervisor) spawnPTYSession(sessionID string, spec AgentSpec, meta 
 		p.mu.Unlock()
 		p.cleanupTTYInjection(sessionID, meta)
 		if errors.Is(cause, errStartCancelled) {
-			if startedReserved {
-				p.emitStartupDone(sessionID, meta.lifecycleRunID, "start_cancelled", cause.Error())
-			} else {
-				p.emitSessionErrorForRequest(meta.requestID, sessionID, "start_cancelled", cause.Error(), "")
-			}
+			abortUnstartedTermSession(sess)
+			runOwnsSession = true // the child has already been reaped
+			reportCancelled()
 		}
 		return cause
 	}
