@@ -383,7 +383,7 @@ func TestConvArchivePartsAndPrune(t *testing.T) {
 	live := "live-" + sid
 	repo := NewMysqlSessionRepo(pg)
 	a.sessions.repo = repo
-	if err := repo.SaveSession(Session{ID: live, MachineID: "machine", Agent: "claude", Vendor: "claude-code", StartedAt: time.Now()}); err != nil {
+	if err := repo.SaveSession(Session{ID: live, MachineID: "machine", Agent: "claude", Vendor: "claude-code", StartedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.ArchiveSession(live, time.Now()); err != nil {

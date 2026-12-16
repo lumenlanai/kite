@@ -417,8 +417,8 @@ func TestReliableIngressQueueFullKeepsConnection(t *testing.T) {
 	}
 }
 
-// C-F1.1–C-F1.3（F-AGY3 §7）：按 daemon v0.48.3 ACP 起会话的真实帧顺序（seq1 runtime_options
-// source=send_now_capability，seq2 session.started），会话先经 prepareSession 登记。
+// 按旧版 daemon ACP 起会话的真实帧顺序（seq1 runtime_options source=send_now_capability，
+// seq2 session.started），会话先经 prepareSession 登记。
 func TestSessionStartedBarrierWaitsForEarlierEvents(t *testing.T) {
 	const sid = "s_11111111-1111-4111-8111-1111111111f3"
 	setup := func(t *testing.T) (*App, *wsConn, *observer.ObservedLogs, wire.Frame) {

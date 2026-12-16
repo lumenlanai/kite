@@ -807,11 +807,10 @@ func (a *App) recordUpgradeHalt(machineID, version string) {
 func upgradeStatusFromEvent(st wire.DaemonUpgradeStatus) (status, detail string) {
 	switch st.Event {
 	case "download-retry-wait":
-		// Compatibility (D-GUARD §12 C3): daemons that send download-retry-wait
-		// without the waiting level (core v0.48.x and earlier with self-update)
-		// keep the failed badge. Minimum compatible and removal facts are C3's:
-		// R0 shipped with v0.50 and the cloud edition runs v0.49.x. Remove in
-		// v0.50.0 together with C3; registered in scripts/guards/transitions.md.
+		// Compatibility: daemons that send download-retry-wait without the
+		// waiting level keep the failed badge. Retirement (minimum compatible
+		// version, removal version and removal criterion) is ledger row T-C3a in
+		// scripts/guards/transitions.md.
 		if st.Level != wire.UpgradeLevelWaiting {
 			return "failed", st.Detail
 		}

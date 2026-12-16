@@ -35,7 +35,7 @@ var errTerminalInboxLeaseLost = errors.New("terminal event inbox lease lost")
 // Busy is retryable without ACK or disconnect: a MySQL lock conflict or the caller's deadline.
 var errTerminalInboxClaimBusy = errors.New("terminal inbox claim busy")
 
-// session.started 同步栅栏的等待码（F-AGY3 §4.2）。等待不是失败：不关连接、不发确认。
+// session.started 同步栅栏的等待码。等待不是失败：不关连接、不发确认。
 const (
 	terminalInboxWaitPredecessor = "predecessor" // 同会话 seq 更小的事件仍是 barrier/pending/processing
 	terminalInboxWaitLeased      = "leased"      // 本行正被另一处持租约处理

@@ -47,11 +47,6 @@ func terminalInboxPermanentAck(format string, args ...any) error {
 	}}
 }
 
-func isAcknowledgedPermanentTerminalInboxError(err error) bool {
-	var target acknowledgedPermanentTerminalInboxError
-	return errors.As(err, &target)
-}
-
 func sameTerminalEventSemantics(left, right wire.Frame) bool {
 	left.Seq, right.Seq = 0, 0
 	left.MachineID, right.MachineID = "", ""
@@ -188,7 +183,7 @@ func (a *App) acceptReliableTerminalFrame(machineID string, conn *wsConn, frame 
 			}
 			if outcome.Wait != lastWait {
 				lastWait = outcome.Wait
-				a.logStartedBarrierWait("relay: session.started 栅栏等待中，不关连接", event, outcome)
+				a.logStartedBarrierWait("relay: session.started barrier waiting; connection kept", event, outcome)
 			}
 			// 「还没轮到」「被占着」是进行中状态：踢一下 worker 让前驱尽快结掉，再等（I2）。
 			a.kickTerminalInbox()
@@ -204,7 +199,7 @@ func (a *App) acceptReliableTerminalFrame(machineID string, conn *wsConn, frame 
 		default:
 			a.metrics.terminalInboxBarrierBusyTimeouts.Inc()
 		}
-		a.logStartedBarrierWait("relay: session.started 同步等待结束，交给后台 worker", event, outcome)
+		a.logStartedBarrierWait("relay: session.started barrier handed off to the inbox worker", event, outcome)
 		return true
 
 	} else if result == terminalInboxAccepted {
@@ -228,7 +223,7 @@ type barrierOutcome struct {
 
 // applySessionStartedBarrier 把 receipt ACK 提升为“session 已持久、可路由”栅栏。daemon
 // 会等待 started delivery ACK 后再放行后续 output；因此只有 exact history、SessionStore
-// 与 inbox applied 三者都成功后才回肯定确认。结局按 F-AGY3 §4.2 状态表：确认（ACK/NACK）
+// 与 inbox applied 三者都成功后才回肯定确认。结局只有两类：确认（ACK/NACK）
 // 或等待（带等待码），不存在「关连接」。
 func (a *App) applySessionStartedBarrier(ctx context.Context, event TerminalInboxEvent) barrierOutcome {
 	claimCtx, claimCancel := context.WithTimeout(ctx, 10*time.Second)
@@ -570,7 +565,7 @@ func (a *App) drainTerminalEventInbox(ctx context.Context, limit int) int {
 func (a *App) settleStartedFromWorker(event TerminalInboxEvent) {
 	outcome := a.settleClaimedSessionStarted(event)
 	if !outcome.Ack {
-		a.logStartedBarrierWait("relay: 后台 worker 暂未结掉 session.started，保留等待", event, outcome)
+		a.logStartedBarrierWait("relay: inbox worker left session.started waiting", event, outcome)
 		return
 	}
 	a.enqueueTerminalEventAck(event.MachineID, nil, event.DeliveryID, outcome.Accepted, outcome.Reason)

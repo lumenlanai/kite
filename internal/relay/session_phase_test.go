@@ -590,7 +590,7 @@ func TestReconcileReviveKeepsRun(t *testing.T) {
 				hello.StartingRuns[0].RunID = "stale-run"
 			}
 			if report == "legacy" {
-				// A core v0.48.3 daemon has no StartingRuns; the in-lease member reservation keeps the start alive.
+				// An older daemon has no StartingRuns; the in-lease member reservation keeps the start alive.
 				hello = wire.Hello{HasRunningSessions: true, Version: "0.48.3"}
 				if _, _, err := a.actionGrants.reserveRow(t.Context(), memberReservation{SessionID: s.ID, TaskID: "t1", Owner: "userA", MachineID: "m1", Kind: reservationKindStart}); err != nil {
 					t.Fatal(err)

@@ -252,13 +252,13 @@ func TestReadConversationWindowsReachDaemon(t *testing.T) {
 			select {
 			case frame := <-waiter.ch:
 				var snapshot wire.ConvSnapshot
-				if !tc.wantReply || frame.Type != wire.TypeConvSnapshot || frame.Decode(&snapshot) != nil || snapshot.RequestID != request.RequestID {
+				var denied wire.ConvSnapshotDenied
+				if tc.wantReply && (frame.Type != wire.TypeConvSnapshot || frame.Decode(&snapshot) != nil || snapshot.RequestID != request.RequestID) ||
+					!tc.wantReply && (frame.Type != wire.TypeConvSnapshotDenied || frame.Decode(&denied) != nil || denied.Reason != "snapshot_busy") {
 					t.Fatalf("unexpected snapshot reply: %+v", frame)
 				}
 			default:
-				if tc.wantReply {
-					t.Fatal("late snapshot was dropped before flight expiry")
-				}
+				t.Fatal("the waiter got neither the snapshot nor an explicit expiry error")
 			}
 		})
 	}

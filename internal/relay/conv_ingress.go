@@ -135,6 +135,9 @@ func (lane *convLane) push(frame wire.Frame, fragment bool) {
 func (a *App) runConvLane(machineID, sessionID string, lane *convLane) {
 	timer := time.NewTimer(convIngressIdle)
 	defer timer.Stop()
+	retryTimer := time.NewTimer(time.Second)
+	retryTimer.Stop()
+	defer retryTimer.Stop()
 	var retry <-chan time.Time
 	retryDue := false
 	ingress := &a.convIngress
@@ -181,8 +184,9 @@ func (a *App) runConvLane(machineID, sessionID string, lane *convLane) {
 				ingress.mu.Lock()
 				lane.dropped += dropped
 				ingress.mu.Unlock()
-				// poll-ok: 主信号是本车道的下一帧（出队时会带上积压数重取）；这里只在没有后续帧时补一次重试
-				retry = time.After(time.Second)
+				// The lane's next frame is the primary signal; this only covers a quiet lane.
+				retryTimer.Reset(time.Second)
+				retry = retryTimer.C
 			}
 		}
 		if next.Type != "" {

@@ -51,11 +51,11 @@ func (a *App) helloReportsStarting(s Session, starting helloStarting) bool {
 	if !starting.legacy {
 		return s.RunID != "" && starting.runs[s.ID] == s.RunID
 	}
-	// Compatibility for daemons older than core v0.48.4, whose hello has no
-	// StartingRuns: a preparing session whose member reservation is still
-	// starting and inside its lease counts as starting.
-	// Minimum compatible: core v0.48.3. Remove in v0.51.0, once no daemon below
-	// core v0.48.4 remains in the production and team fleets.
+	// Compatibility for older daemons whose hello has no StartingRuns: a
+	// preparing session whose member reservation is still starting and inside
+	// its lease counts as starting. Retirement (minimum compatible version,
+	// removal version and removal criterion) is ledger row T-F3 in
+	// scripts/guards/transitions.md.
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	r, found, err := a.actionGrants.reservationOf(ctx, s.ID)
