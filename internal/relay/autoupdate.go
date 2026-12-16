@@ -395,7 +395,13 @@ func (a *App) maybeDispatchUpgradeLocked(machineID string, hello wire.Hello) {
 		reasons = []wire.UpdateWaitReason{{Code: code, Target: target}}
 	}
 	if !a.releaseHooks().RolloutOpen() {
-		waitFor("rollout_closed")
+		target = a.manualTargetFor(machineID)
+		if target != "" {
+			need, _ := release.NeedsUpgrade(release.Baseline(hello.Version), daemonBuildID(hello), target)
+			if need {
+				waitFor("rollout_closed")
+			}
+		}
 		a.upgradeScheduler.clearDrain(machineID)
 		a.upgradeScheduler.cancelRetry(machineID)
 		a.closeUpdateWindowLocked(machineID, updateWindowTargetGone, windowNow)
