@@ -617,7 +617,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - run: go test -tags soak -run '^TestDaemonSoakKeepsLivenessBounded$' -count=1 -timeout 8m ./internal/daemon
+      - run: go test -v -tags soak -run '^TestDaemonSoakKeepsLivenessBounded$' -count=1 -timeout 8m ./internal/daemon
 
   verdict:
     name: CI verdict

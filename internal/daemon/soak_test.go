@@ -79,12 +79,8 @@ done
 	var logSamples [4][]time.Duration
 	var directoryReplies [3]atomic.Int64
 	checkBytes := func(data []byte) {
-		if bytes.Contains(data, []byte(secret)) || bytes.Contains(data, []byte(variant)) {
-			leaked.Add(1)
-		}
-		if bytes.Contains(data, []byte(secretguard.Mask)) {
-			masked.Add(1)
-		}
+		leaked.Add(int64(bytes.Count(data, []byte(secret)) + bytes.Count(data, []byte(variant))))
+		masked.Add(int64(bytes.Count(data, []byte(secretguard.Mask))))
 	}
 	connected, relayDone := make(chan struct{}), make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -139,6 +135,11 @@ done
 				}
 				lastBeat, pingAt = now, now
 				if ws.WriteControl(websocket.PingMessage, nil, now.Add(time.Second)) != nil {
+					return
+				}
+			case wire.TypeSessionAppsRequest:
+				var req wire.SessionAppsRequest
+				if frame.Decode(&req) == nil && send(wire.TypeSessionAppsResponse, wire.SessionAppsResponse{ReqID: req.ReqID, SessionID: req.SessionID}) != nil {
 					return
 				}
 			case wire.TypeRemoteListRequest, wire.TypeActionToolRequest:
@@ -282,9 +283,6 @@ done
 	}
 	stopPhase()
 	workers.Wait()
-	for drainUntil := time.Now().Add(15 * time.Second); seenDone.Load() < 240 && time.Now().Before(drainUntil); {
-		time.Sleep(25 * time.Millisecond)
-	}
 	if fleet, services, tools := directoryReplies[0].Load(), directoryReplies[1].Load(), directoryReplies[2].Load(); fleet < 3 || services != 240 || tools != 240 {
 		t.Fatalf("slow directory replies: fleet=%d services=%d conversation=%d", fleet, services, tools)
 	}
@@ -309,8 +307,10 @@ done
 	if len(startup) != 240 || seenDone.Load() != 240 || len(logWrites) < 100000 {
 		t.Fatalf("workload: starts=%d, ends=%d, log writes=%d", len(startup), seenDone.Load(), len(logWrites))
 	}
-	if startupP99, logP99, logMax := p99(startup), p99(logWrites), slices.Max(logWrites); startupP99 > 2*time.Second || logP99 > 50*time.Millisecond || logMax > 500*time.Millisecond {
-		t.Fatalf("latency exceeded budget: startup p99 %v, log p99 %v, log max %v", startupP99, logP99, logMax)
+	startupP99, logP99, logMax := p99(startup), p99(logWrites), slices.Max(logWrites)
+	t.Logf("startup p99 %v, log p99 %v, log max %v, heartbeat max %v, pong max %v, heap at 1m/end %d/%d", startupP99, logP99, logMax, slices.Max(heartbeats), slices.Max(pongs), memoryAtMinute.HeapAlloc, memory.HeapAlloc)
+	if startupP99 > 2*time.Second || logP99 > 50*time.Millisecond || logMax > 500*time.Millisecond {
+		t.Error("startup or log latency exceeded its budget")
 	}
 	if watch.samples.Load() < 200 || watch.episodes.Load() != 0 || slow.Load() == 0 || overlap.Load() == 0 ||
 		masked.Load() == 0 || leaked.Load() != 0 {
