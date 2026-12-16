@@ -392,7 +392,7 @@ func TestEndedSessionStateIsPrunedAfterRetention(t *testing.T) {
 		}
 	}
 	p := &ProcSupervisor{state: &sessionStateStore{path: filepath.Join(root, "tui-sessions.json")}, log: zap.NewNop(),
-		sessions: map[string]adapter.Session{"live": nil}}
+		sessions: map[string]adapter.Session{"live": nil}, starting: map[string]*startingSession{"starting-only": nil}}
 	check(p.state.writeAll([]persistedSession{{SessionID: "restorable", Ended: true, Vendor: "codex", ResumeKey: "resume"}}))
 	names := make(map[string]bool)
 	save := func(dir, name string, value any, modified time.Time, keep bool) {
@@ -410,6 +410,7 @@ func TestEndedSessionStateIsPrunedAfterRetention(t *testing.T) {
 	}
 	delivery("live", stale, true)
 	delivery("restorable", stale, true)
+	delivery("starting-only", stale, true)
 	for _, acp := range []struct {
 		id               string
 		closed, modified time.Time
@@ -439,6 +440,9 @@ func TestEndedSessionStateIsPrunedAfterRetention(t *testing.T) {
 	record("live", stale, true)
 	record("old-orphan", stale, false)
 	record("recent-orphan", now, true)
+	if ok, _ := p.CheckResumable("expired-acp"); ok {
+		t.Error("a 181-day ACP state outside the resumable list was offered for resume")
+	}
 	p.pruneEndedSessionState(now)
 	for path, keep := range names {
 		_, err := os.Stat(path)

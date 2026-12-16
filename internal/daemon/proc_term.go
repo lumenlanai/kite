@@ -1500,6 +1500,11 @@ func (p *ProcSupervisor) resumeSessionAt(cmd wire.SessionResume, receivedAt time
 		return serr
 	}
 	if ok {
+		if !slices.Contains(p.acpResumableIDs(), sid) {
+			fail("resume_no_record",
+				"该会话的续接记录已不存在（超出可恢复窗口 / 记录已清 / 智能体重装），无法恢复。")
+			return fmt.Errorf("daemon: ACP 会话 %s 不在可续接名单内", sid)
+		}
 		return p.resumeACP(cmd, st, receivedAt.Add(runtimeACPBudget), run)
 	}
 	rec, ok := p.state.get(sid)

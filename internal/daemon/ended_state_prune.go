@@ -67,7 +67,26 @@ func (p *ProcSupervisor) pruneEndedSessionState(now time.Time) {
 			keepRecords[prefix] = true
 			continue
 		}
-		if err := os.RemoveAll(path); err != nil {
+		// Recheck under the lock that admits a start: a session that began starting after the
+		// snapshot keeps its state, and none can begin while the directory is removed.
+		p.mu.Lock()
+		live := false
+		for id := range p.starting {
+			live = live || deliveryDigest(id) == name
+		}
+		for id := range p.sessions {
+			live = live || deliveryDigest(id) == name
+		}
+		var err error
+		if !live {
+			err = os.RemoveAll(path)
+		}
+		p.mu.Unlock()
+		if live {
+			keepRecords[prefix] = true
+			continue
+		}
+		if err != nil {
 			keepRecords[prefix] = true
 			p.log.Warn("清理过期会话送达记录失败", zap.Error(err))
 			continue
