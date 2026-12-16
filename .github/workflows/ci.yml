@@ -539,7 +539,6 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
-      - run: python3 -m unittest scripts.ci_reuse_test
       - run: python3 -m unittest scripts.guards.g_os1_core_isolation_test
       - run: python3 -m unittest scripts.guards.g_os3_oss_tidy_test
       - run: python3 -m unittest scripts.guards.g_ar1_agent_names_test
@@ -597,7 +596,10 @@ jobs:
         run: 'true'
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          sparse-checkout: scripts/ci_reuse.py
+          sparse-checkout: |
+            scripts/ci_reuse.py
+            scripts/ci_reuse_test.py
+            .github/workflows/ci.yml
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: check
@@ -610,3 +612,5 @@ jobs:
       - name: ${{ steps.check.outputs.full == 'true' && format('full tree={0}', needs.plan.outputs.tree) || 'Full proof unavailable' }}
         if: steps.check.outputs.full == 'true'
         run: 'true'
+      - name: Verify K1 regression after observing the full proof step
+        run: python3 -m unittest scripts.ci_reuse_test
