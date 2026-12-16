@@ -84,7 +84,7 @@ func (a *App) acceptReliableTerminalFrame(machineID string, conn *wsConn, frame 
 		if frame.DeliveryID == "" {
 			return a.closeDaemonForReliableFrame(machineID, frame, daemonCloseInvalidFrameNoDelivery, err)
 		}
-		return a.enqueueTerminalEventAck(machineID, conn, frame.DeliveryID, false, "delivery_conflict")
+		return a.enqueueTerminalEventAck(machineID, conn, frame, false, "delivery_conflict")
 	}
 	// 已知 session 明确属于另一机器是安全冲突；未知 session 则仍 durable 接管并 ACK。
 	// 后者常见于 relay 已收尸/用户已删除、daemon 离线后才补 session.done。worker 会
@@ -135,7 +135,7 @@ func (a *App) acceptReliableTerminalFrame(machineID string, conn *wsConn, frame 
 		a.log.Warn("relay: reliable terminal delivery/seq 冲突，拒绝事件",
 			zap.String("machine", machineID), zap.String("delivery", frame.DeliveryID),
 			zap.Int64("sessionSeq", frame.SessionSeq))
-		return a.enqueueTerminalEventAck(machineID, conn, frame.DeliveryID, false, "delivery_conflict")
+		return a.enqueueTerminalEventAck(machineID, conn, frame, false, "delivery_conflict")
 	default:
 		return a.closeDaemonForReliableFrame(machineID, frame, daemonCloseInboxPutFailed,
 			fmt.Errorf("unknown terminal inbox put result %d", result))
@@ -146,14 +146,14 @@ func (a *App) acceptReliableTerminalFrame(machineID string, conn *wsConn, frame 
 			return a.closeDaemonForReliableFrame(machineID, frame, daemonCloseInboxLookupFailed, lookupErr)
 		}
 		if old != nil && (old.Status == terminalInboxApplied || old.Type != wire.TypeSessionStarted && !(old.Status == terminalInboxDead && strings.HasPrefix(old.LastError, acknowledgedTerminalInboxDeadPrefix))) {
-			return a.enqueueTerminalEventAck(machineID, conn, frame.DeliveryID, true, "")
+			return a.enqueueTerminalEventAck(machineID, conn, frame, true, "")
 		}
 		if old != nil && old.Status == terminalInboxDead && strings.HasPrefix(old.LastError, acknowledgedTerminalInboxDeadPrefix) {
-			return a.enqueueTerminalEventAck(machineID, conn, frame.DeliveryID, false, terminalRejectionReason(old.LastError))
+			return a.enqueueTerminalEventAck(machineID, conn, frame, false, terminalRejectionReason(old.LastError))
 		}
 	}
 	if quarantine {
-		return a.enqueueTerminalEventAck(machineID, conn, frame.DeliveryID, false,
+		return a.enqueueTerminalEventAck(machineID, conn, frame, false,
 			"session belongs to another machine identity")
 	}
 	if event.Type == wire.TypeSessionStarted {
@@ -183,6 +183,7 @@ func (a *App) acceptReliableTerminalFrame(machineID string, conn *wsConn, frame 
 			}
 			if outcome.Wait != lastWait {
 				lastWait = outcome.Wait
+				a.metrics.terminalInboxBarrierWaits.WithLabelValues(outcome.Wait).Inc()
 				a.logStartedBarrierWait("relay: session.started barrier waiting; connection kept", event, outcome)
 			}
 			// 「还没轮到」「被占着」是进行中状态：踢一下 worker 让前驱尽快结掉，再等（I2）。
@@ -190,14 +191,16 @@ func (a *App) acceptReliableTerminalFrame(machineID string, conn *wsConn, frame 
 			return true, errTerminalInboxClaimBusy
 		})
 		if outcome.Ack {
-			return a.enqueueTerminalEventAck(machineID, conn, frame.DeliveryID, outcome.Accepted, outcome.Reason)
+			return a.enqueueTerminalEventAck(machineID, conn, frame, outcome.Accepted, outcome.Reason)
 		}
 		// 预算耗尽或连接已关：不关连接、不发确认。行仍是 barrier（或租约中），
 		// available_at 一到由后台 worker 结掉并主动确认（I3）。
 		select {
 		case <-conn.closed:
+			a.metrics.terminalInboxBarrierHandoffs.WithLabelValues("disconnected").Inc()
 		default:
 			a.metrics.terminalInboxBarrierBusyTimeouts.Inc()
+			a.metrics.terminalInboxBarrierHandoffs.WithLabelValues("budget").Inc()
 		}
 		a.logStartedBarrierWait("relay: session.started barrier handed off to the inbox worker", event, outcome)
 		return true
@@ -205,7 +208,7 @@ func (a *App) acceptReliableTerminalFrame(machineID string, conn *wsConn, frame 
 	} else if result == terminalInboxAccepted {
 		a.kickTerminalInbox()
 	}
-	return a.enqueueTerminalEventAck(machineID, conn, frame.DeliveryID, true, "")
+	return a.enqueueTerminalEventAck(machineID, conn, frame, true, "")
 }
 
 // terminalInboxBarrierBusyBudget 是 started 同步等待的上限，也是 barrier 行交给后台
@@ -262,13 +265,15 @@ func (a *App) applySessionStartedBarrier(ctx context.Context, event TerminalInbo
 		}
 	}
 	event.LeaseOwner = claimOwner
-	return a.settleClaimedSessionStarted(event)
+	return a.settleClaimedSessionStarted(ctx, event)
 }
 
 // settleClaimedSessionStarted 处理已持租约的 started 行，同步栅栏与后台 worker 共用。
 // 永久错误一律加确认前缀落 dead 并 NACK；非永久错误放回 barrier 按退避等待。
-func (a *App) settleClaimedSessionStarted(event TerminalInboxEvent) barrierOutcome {
-	applyCtx, applyCancel := context.WithCancel(context.Background())
+// parent 是同步预算或调度任务的上下文：预算用尽或调度取消时 apply 与续租一并退出，
+// 结局按暂错放回 barrier；之后的落库确认用独立的短时上下文写完。
+func (a *App) settleClaimedSessionStarted(parent context.Context, event TerminalInboxEvent) barrierOutcome {
+	applyCtx, applyCancel := context.WithCancel(parent)
 	leaseResult := make(chan error, 1)
 	go a.renewTerminalInboxLease(applyCtx, applyCancel, event, leaseResult)
 	applyErr := a.applyReliableSessionStarted(applyCtx, event)
@@ -304,10 +309,18 @@ func (a *App) settleClaimedSessionStarted(event TerminalInboxEvent) barrierOutco
 		if len(reason) > 1024 {
 			reason = reason[:1024]
 		}
+		retryAt := time.Now().Add(terminalInboxRetryDelay(event.Attempts + 1))
 		if releaseErr := a.terminalInbox.ReleaseBarrier(mutationCtx, event.MachineID, event.DeliveryID,
-			event.LeaseOwner, reason, time.Now().Add(terminalInboxRetryDelay(event.Attempts+1))); releaseErr != nil {
+			event.LeaseOwner, reason, retryAt); releaseErr != nil {
 			return barrierOutcome{Wait: terminalInboxWaitStore, Err: releaseErr}
 		}
+		// Transient errors keep retrying and keep blocking the session, as for every
+		// other inbox event; each round is counted and logged so a stuck start shows.
+		a.metrics.terminalInboxStartedRetries.Inc()
+		a.log.Warn("relay: session.started apply failed transiently; released for retry",
+			zap.String("machine", event.MachineID), zap.String("session", event.SessionID),
+			zap.String("delivery", event.DeliveryID), zap.Int64("sessionSeq", event.SessionSeq),
+			zap.Int("attempt", event.Attempts+1), zap.Time("retryAt", retryAt), zap.Error(applyErr))
 		return barrierOutcome{Wait: terminalInboxWaitApplyRetry, Err: applyErr}
 	}
 	markCtx, markCancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -363,28 +376,36 @@ func terminalRejectionReason(lastError string) string {
 	return reason
 }
 
-// enqueueTerminalEventAck 发确认。conn 为 nil 时（后台 worker 结掉 barrier 后主动确认）
-// 发给该机器当前连接；离线则等下次重投拿 durable 结果。
-func (a *App) enqueueTerminalEventAck(machineID string, conn *wsConn, deliveryID string, accepted bool, reason string) bool {
+// enqueueTerminalEventAck 确认 frame（被确认的原帧，日志据它带会话、类型与序号）。
+// conn 为 nil 或已被顶替时（后台 worker 结掉 barrier 后主动确认）发给该机器当前连接；
+// 发不出去时记 Warn 与计数并返回 false，不重试：下次重投拿 durable 结果。
+func (a *App) enqueueTerminalEventAck(machineID string, conn *wsConn, frame wire.Frame, accepted bool, reason string) bool {
 	ack, err := wire.NewFrame(wire.TypeDaemonEventAck, wire.DaemonEventAck{
-		DeliveryID: deliveryID, Accepted: &accepted, Reason: strings.TrimSpace(reason),
+		DeliveryID: frame.DeliveryID, Accepted: &accepted, Reason: strings.TrimSpace(reason),
 	})
 	if err != nil {
-		return a.closeDaemonForReliableFrame(machineID, wire.Frame{DeliveryID: deliveryID}, daemonCloseAckEnqueueFailed, err)
+		return a.closeDaemonForReliableFrame(machineID, frame, daemonCloseAckEnqueueFailed, err)
 	}
 	a.hub.mu.RLock()
 	if conn != nil && a.hub.daemons[machineID] == conn {
 		sent := conn.enqueue(ack)
 		a.hub.mu.RUnlock()
 		if !sent {
-			return a.closeDaemonForReliableFrame(machineID, wire.Frame{DeliveryID: deliveryID}, daemonCloseAckEnqueueFailed,
+			return a.closeDaemonForReliableFrame(machineID, frame, daemonCloseAckEnqueueFailed,
 				errors.New("daemon send queue full"))
 		}
 		return true
 	}
 	a.hub.mu.RUnlock()
-	// If the machine is offline, its next replay receives the durable result.
-	a.hub.SendToDaemon(machineID, ack)
+	if err := a.hub.SendToDaemonChecked(machineID, ack); err != nil {
+		session, _ := terminalEventSessionID(frame)
+		a.metrics.terminalInboxAckUnsent.Inc()
+		a.log.Warn("relay: reliable event acknowledgement not sent; the next replay gets the durable result",
+			zap.String("machine", machineID), zap.String("session", session),
+			zap.String("delivery", frame.DeliveryID), zap.String("type", string(frame.Type)),
+			zap.Int64("sessionSeq", frame.SessionSeq), zap.Bool("accepted", accepted), zap.Error(err))
+		return false
+	}
 	return true
 }
 
@@ -499,7 +520,7 @@ func (a *App) drainTerminalEventInbox(ctx context.Context, limit int) int {
 		}
 		processed++
 		if event.Type == wire.TypeSessionStarted {
-			a.settleStartedFromWorker(*event)
+			a.settleStartedFromWorker(ctx, *event)
 			continue
 		}
 		applyCtx, applyCancel := context.WithCancel(ctx)
@@ -562,13 +583,13 @@ func (a *App) drainTerminalEventInbox(ctx context.Context, limit int) int {
 
 // settleStartedFromWorker 结掉过了同步等待期的 barrier 行（F-AGY3 R5、P2）：结局与同步
 // 栅栏相同，确认在 MarkApplied/MarkDead 返回之后、任何库事务之外主动发出。
-func (a *App) settleStartedFromWorker(event TerminalInboxEvent) {
-	outcome := a.settleClaimedSessionStarted(event)
+func (a *App) settleStartedFromWorker(ctx context.Context, event TerminalInboxEvent) {
+	outcome := a.settleClaimedSessionStarted(ctx, event)
 	if !outcome.Ack {
 		a.logStartedBarrierWait("relay: inbox worker left session.started waiting", event, outcome)
 		return
 	}
-	a.enqueueTerminalEventAck(event.MachineID, nil, event.DeliveryID, outcome.Accepted, outcome.Reason)
+	a.enqueueTerminalEventAck(event.MachineID, nil, event.Frame, outcome.Accepted, outcome.Reason)
 }
 
 func (a *App) renewTerminalInboxLease(ctx context.Context, cancelApply context.CancelFunc,

@@ -183,7 +183,7 @@ func (a *App) acceptUsageSummaryUS(machine string, conn *wsConn, frame wire.Fram
 			a.metrics.terminalInboxEvents.WithLabelValues("conflict").Inc()
 			a.log.Warn("relay: 拒绝非法 reliable usage summary",
 				zap.String("machine", machine), zap.String("delivery", frame.DeliveryID), zap.Error(err))
-			return a.enqueueTerminalEventAck(machine, conn, frame.DeliveryID, false, "delivery_conflict")
+			return a.enqueueTerminalEventAck(machine, conn, frame, false, "delivery_conflict")
 		}
 		return a.closeDaemonForReliableFrame(machine, frame, daemonCloseInvalidFrameNoDelivery, err)
 	}
@@ -210,7 +210,7 @@ func (a *App) acceptUsageSummaryUS(machine string, conn *wsConn, frame wire.Fram
 		var release func()
 		ctx, release, err = a.operationHooks().Admit(ctx, row.Key.Owner)
 		if errors.Is(err, ErrWebTokenInvalid) {
-			return a.enqueueTerminalEventAck(machine, conn, frame.DeliveryID, false, "usage_owner_deleted")
+			return a.enqueueTerminalEventAck(machine, conn, frame, false, "usage_owner_deleted")
 		}
 		if err != nil {
 			return a.closeDaemonForReliableFrame(machine, frame, daemonCloseUsageStoreFailed, err)
@@ -290,7 +290,7 @@ func (a *App) acceptUsageSummaryUS(machine string, conn *wsConn, frame wire.Fram
 		a.log.Warn("relay: usage summary not committed", zap.Error(err))
 		if errors.Is(err, errUsageConflict) {
 			a.metrics.terminalInboxEvents.WithLabelValues("conflict").Inc()
-			return a.enqueueTerminalEventAck(machine, conn, frame.DeliveryID, false, "usage_conflict")
+			return a.enqueueTerminalEventAck(machine, conn, frame, false, "usage_conflict")
 		}
 		return a.closeDaemonForReliableFrame(machine, frame, daemonCloseUsageStoreFailed, err)
 	}
@@ -301,7 +301,7 @@ func (a *App) acceptUsageSummaryUS(machine string, conn *wsConn, frame wire.Fram
 		infUsageSummaryWrites.WithLabelValues("final", "written").Inc()
 	}
 
-	return a.enqueueTerminalEventAck(machine, conn, frame.DeliveryID, accepted, reason)
+	return a.enqueueTerminalEventAck(machine, conn, frame, accepted, reason)
 }
 
 func checkUsageDeliveryUS(ctx context.Context, tx *sql.Tx, e TerminalInboxEvent) error {

@@ -570,7 +570,7 @@ func TestCloseSessionSettlesWhenDaemonNeverEnds(t *testing.T) {
 	// 复刻生产那一幕：relay 重启时挂起，daemon 重连报活后复活，之后再关。
 	alive := wire.Hello{HasRunningSessions: true, RunningSessions: []string{"sLead", "sMember", "sWeb", "sGone"}}
 	a.sessions.Suspend("sMember", "relay_restart")
-	a.reconcileDaemonSessions("m1", alive, false, 0)
+	a.reconcileDaemonSessions("m1", alive, a.helloStartingFor("m1", alive), false, 0)
 	mcpClose := func(sid, key string) (string, error) {
 		raw, _ := json.Marshal(map[string]any{"sessionId": sid, "idempotencyKey": key})
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
@@ -609,7 +609,7 @@ func TestCloseSessionSettlesWhenDaemonNeverEnds(t *testing.T) {
 	})
 	// ③ 之后 hello 又报它还活着：不复活，补发一次关闭。
 	collectDaemonFrames(dc)
-	a.reconcileDaemonSessions("m1", alive, false, 0)
+	a.reconcileDaemonSessions("m1", alive, a.helloStartingFor("m1", alive), false, 0)
 	kills := 0
 	for _, f := range collectDaemonFrames(dc) {
 		if f.Type == wire.TypeSessionKill {

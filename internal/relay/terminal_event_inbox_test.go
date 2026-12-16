@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	dto "github.com/prometheus/client_model/go"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
@@ -151,6 +152,28 @@ func TestMysqlTerminalInboxRoundTripAndConcurrentDedupe(t *testing.T) {
 	if err := repo.MarkApplied(ctx, "M1", "s2-started", "worker-c", now); err != nil {
 		t.Fatal(err)
 	}
+	// A rejected started stays rejected after a later event raises the watermark past it.
+	deadStarted := reliableFrame(t, wire.TypeSessionStarted, wire.SessionStarted{SessionID: "s3", MachineID: "M1"}, "s3-started", 1)
+	afterDead := reliableFrame(t, wire.TypeSessionRuntimeOptions, wire.SessionRuntimeOptions{SessionID: "s3",
+		Options: wire.RuntimeOptions{Source: wire.RuntimeSourceSendNow, At: now}}, "s3-runtime", 2)
+	for i, f := range []wire.Frame{deadStarted, afterDead} {
+		e, err := newTerminalInboxEvent("M1", f, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := repo.Put(ctx, e); err != nil || got != terminalInboxAccepted {
+			t.Fatalf("put %s got=%v err=%v", f.DeliveryID, got, err)
+		}
+		if i > 0 {
+			continue
+		}
+		if claim, err := repo.ClaimDelivery(ctx, "M1", "s3-started", "barrier", now, time.Second); err != nil || !claim.Claimed {
+			t.Fatalf("claim s3-started: claim=%+v err=%v", claim, err)
+		}
+		if err := repo.MarkDead(ctx, "M1", "s3-started", "barrier", acknowledgedTerminalAdmissionDeadPrefix+"run_not_current", now); err != nil {
+			t.Fatal(err)
+		}
+	}
 	app := NewAppWithDeps(&Config{}, zap.NewNop(), AppDeps{TerminalInbox: repo})
 	app.terminalInboxReady = true
 	conn := openDaemonWS(t, app, "M1")
@@ -169,7 +192,8 @@ func TestMysqlTerminalInboxRoundTripAndConcurrentDedupe(t *testing.T) {
 		{conflictingUsage, "delivery_conflict"},
 		{reliableFrame(t, wire.TypeSessionUsage, wire.SessionUsage{}, "invalid-usage", 3), "delivery_conflict"},
 		{reliableFrame(t, wire.TypeSessionDone, wire.SessionDone{}, "invalid-done", 3), "delivery_conflict"},
-		{usage, ""}, // The same connection can still admit a reliable frame after the rejections.
+		{deadStarted, "run_not_current"}, // replayed below the watermark: still the recorded rejection
+		{usage, ""},                      // The same connection can still admit a reliable frame after the rejections.
 	} {
 		t.Logf("waiting for %s ACK for %s with reason %q", tc.frame.Type, tc.frame.DeliveryID, tc.reason)
 		writeDaemonFrame(t, conn, tc.frame)
@@ -421,6 +445,14 @@ func TestReliableIngressQueueFullKeepsConnection(t *testing.T) {
 // seq2 session.started），会话先经 prepareSession 登记。
 func TestSessionStartedBarrierWaitsForEarlierEvents(t *testing.T) {
 	const sid = "s_11111111-1111-4111-8111-1111111111f3"
+	counted := func(t *testing.T, c interface{ Write(*dto.Metric) error }) float64 {
+		t.Helper()
+		var m dto.Metric
+		if err := c.Write(&m); err != nil {
+			t.Fatal(err)
+		}
+		return m.GetCounter().GetValue()
+	}
 	setup := func(t *testing.T) (*App, *wsConn, *observer.ObservedLogs, wire.Frame) {
 		t.Helper()
 		core, logs := observer.New(zap.WarnLevel)
@@ -472,6 +504,7 @@ func TestSessionStartedBarrierWaitsForEarlierEvents(t *testing.T) {
 	}
 	t.Run("pending_predecessor", func(t *testing.T) {
 		app, conn, logs, started := setup(t)
+		predecessorWaits := counted(t, Metrics().terminalInboxBarrierWaits.WithLabelValues(terminalInboxWaitPredecessor))
 		done := acceptAsync(app, conn, started)
 		time.Sleep(300 * time.Millisecond)
 		if n := app.drainTerminalEventInbox(t.Context(), 1); n != 1 {
@@ -482,6 +515,9 @@ func TestSessionStartedBarrierWaitsForEarlierEvents(t *testing.T) {
 			FilterField(zap.Int64("blockerSeq", 1)).FilterField(zap.String("blockerType", string(wire.TypeSessionRuntimeOptions)))
 		if waits.Len() == 0 { // C-F1.4 ①
 			t.Fatalf("predecessor wait was not logged: %+v", logs.All())
+		}
+		if counted(t, Metrics().terminalInboxBarrierWaits.WithLabelValues(terminalInboxWaitPredecessor)) <= predecessorWaits {
+			t.Fatal("predecessor wait was not counted")
 		}
 	})
 	t.Run("leased_predecessor", func(t *testing.T) {
@@ -502,8 +538,12 @@ func TestSessionStartedBarrierWaitsForEarlierEvents(t *testing.T) {
 		terminalInboxBarrierBusyBudget = 200 * time.Millisecond
 		t.Cleanup(func() { terminalInboxBarrierBusyBudget = budget })
 		app, conn, _, started := setup(t)
+		handoffs := counted(t, Metrics().terminalInboxBarrierHandoffs.WithLabelValues("budget"))
 		if !app.acceptReliableTerminalFrame("M1", conn, started) {
 			t.Fatal("exhausted barrier budget closed the daemon connection")
+		}
+		if counted(t, Metrics().terminalInboxBarrierHandoffs.WithLabelValues("budget")) <= handoffs {
+			t.Fatal("budget handoff was not counted")
 		}
 		if ack, ok := routedEventAck(conn, "d-started"); ok {
 			t.Fatalf("started confirmed while seq1 was pending: %+v", ack)

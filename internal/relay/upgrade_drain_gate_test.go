@@ -689,7 +689,7 @@ func TestUpgradeResumeSendsStagedInOrder(t *testing.T) {
 			hello.Version, hello.HasRunningSessions = windowTarget, true
 			hello.ResumableSessions = []string{e.sid}
 			a.registry.SetDaemonVersion(windowMachine, windowTarget, "")
-			if !a.reconcileDaemonSessions(windowMachine, hello, false, 0) {
+			if !a.reconcileDaemonSessions(windowMachine, hello, a.helloStartingFor(windowMachine, hello), false, 0) {
 				t.Fatal("new version hello did not reconcile")
 			}
 			a.maybeDispatchUpgrade(windowMachine, hello)

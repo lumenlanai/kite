@@ -100,7 +100,7 @@ func (a *App) acceptInboxUsage(machine string, conn *wsConn, frame wire.Frame) b
 		if frame.DeliveryID == "" {
 			return a.closeDaemonForReliableFrame(machine, frame, daemonCloseInvalidFrameNoDelivery, err)
 		}
-		return a.enqueueTerminalEventAck(machine, conn, frame.DeliveryID, false, "delivery_conflict")
+		return a.enqueueTerminalEventAck(machine, conn, frame, false, "delivery_conflict")
 	}
 	if _, ok := a.terminalInbox.(interface {
 		LookupEvent(context.Context, TerminalInboxEvent) (*TerminalInboxEvent, error)
@@ -121,7 +121,7 @@ func (a *App) acceptInboxUsage(machine string, conn *wsConn, frame wire.Frame) b
 		a.log.Warn("relay: reliable usage delivery/seq 冲突，拒绝事件",
 			zap.String("machine", machine), zap.String("delivery", frame.DeliveryID),
 			zap.Int64("sessionSeq", frame.SessionSeq))
-		return a.enqueueTerminalEventAck(machine, conn, frame.DeliveryID, false, "delivery_conflict")
+		return a.enqueueTerminalEventAck(machine, conn, frame, false, "delivery_conflict")
 	}
 	accepted, reason := true, ""
 	if e.Status == terminalInboxDead {
@@ -149,7 +149,7 @@ func (a *App) acceptInboxUsage(machine string, conn *wsConn, frame wire.Frame) b
 			a.noteUsageContextPressure(sess, u)
 		}
 	}
-	return a.enqueueTerminalEventAck(machine, conn, frame.DeliveryID, accepted, reason)
+	return a.enqueueTerminalEventAck(machine, conn, frame, accepted, reason)
 }
 func stringsHasTerminalRejection(reason string) bool {
 	return len(reason) >= len(acknowledgedTerminalInboxDeadPrefix) && reason[:len(acknowledgedTerminalInboxDeadPrefix)] == acknowledgedTerminalInboxDeadPrefix
