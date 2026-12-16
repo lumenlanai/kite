@@ -384,34 +384,7 @@ func (s *convStream) flush(now time.Time) bool {
 		s.mu.Unlock()
 		return false
 	case convStreamOpening:
-		if s.resync != nil && s.endValue != nil && s.reread != nil {
-			end, reread := *s.endValue, s.reread
-			s.mode = convStreamClosed
-			s.firstSentAt.Store(0)
-			s.publishDiagLocked()
-			s.mu.Unlock()
-			s.link.convStreams.CompareAndDelete(s.session, s)
-			go reread(end)
-			return false
-		}
-		if !s.link.convStoreAck.Load() || s.resync != nil || !s.openAt.IsZero() && now.Sub(s.openAt) < 10*time.Second {
-			s.mu.Unlock()
-			return true
-		}
-		req := s.req
-		if len(s.committed) > 0 {
-			req.CommittedAfterSeq = s.committed[len(s.committed)-1].Seq
-		}
-		s.openAt = now
-		s.publishDiagLocked()
-		s.mu.Unlock()
-		if s.send(wire.TypeConvStreamOpen, req) != 1 {
-			s.mu.Lock()
-			s.openAt = time.Time{}
-			s.publishDiagLocked()
-			s.mu.Unlock()
-		}
-		return true
+		return s.flushOpeningLocked(now)
 	}
 	if s.inflight != nil {
 		if now.Before(s.retryAt) || !s.sentAt.IsZero() && now.Sub(s.sentAt) < 30*time.Second {
@@ -426,74 +399,11 @@ func (s *convStream) flush(now time.Time) bool {
 		return true
 	}
 	if body := s.nextBodyLocked(now); body.Ref.ID != "" {
-		// Drain the queue in this pass instead of one body per tick, but yield
-		// after convBodyDrain bodies or convBodyDrainFor so a batch and the End
-		// can go out between runs. The lock is never held across an upload.
-		var rejected [][2]string
-		started := time.Now()
-		for n := 1; ; n++ {
-			// The hard limit is checked before a PUT: a body whose time is up is
-			// not sent again.
-			result, wait := "blob_timeout", time.Duration(0)
-			if try := s.bodyTry[body.Ref.ID]; try.first.IsZero() || time.Since(try.first) < convBodyRetryFor {
-				s.mu.Unlock()
-				result, wait = s.link.uploadConvBlob(s.session, body)
-				s.mu.Lock()
-			}
-			if result == "retry" {
-				try := s.bodyTry[body.Ref.ID]
-				if try.first.IsZero() {
-					try.first = time.Now()
-				}
-				try.n++
-				if try.n >= convBodyAttempts {
-					result = "blob_timeout"
-				} else {
-					if s.bodyTry == nil {
-						s.bodyTry = make(map[string]convBodyTry)
-					}
-					s.bodyTry[body.Ref.ID] = try
-				}
-			}
-			switch result {
-			case "retry", "throttled":
-				// Throttling only waits for the relay's Retry-After and is not
-				// counted as a failed attempt.
-				s.bodyRetryAt = time.Now().Add(max(time.Second, wait))
-			default:
-				delete(s.bodyQueue, body.Ref.ID)
-				delete(s.bodyTry, body.Ref.ID)
-				s.bodyBytes -= body.Ref.Bytes
-				s.bodyDone[body.Ref.ID] = result
-				s.bodyRetryAt = time.Time{}
-				if result != "ok" {
-					s.noteReject(result, true)
-					rejected = append(rejected, [2]string{body.Ref.ID, result})
-				}
-			}
-			if result == "retry" || result == "throttled" || s.mode != mode || n >= convBodyDrain || time.Since(started) >= convBodyDrainFor {
-				break
-			}
-			if body = s.nextBodyLocked(time.Now()); body.Ref.ID == "" {
-				break
-			}
-		}
-		s.publishDiagLocked()
-		if len(s.bodyQueue) > 0 && s.bodyRetryAt.IsZero() {
+		signal, modeChanged := s.uploadBodiesLocked(mode, body)
+		if signal {
 			defer s.signal()
 		}
-		if len(rejected) > 0 {
-			// The projection may call back into the uploader, so it is told
-			// unlocked; the items that can already go are still batched below.
-			s.mu.Unlock()
-			for _, r := range rejected {
-				s.logReject(r[1])
-				s.proj.RejectBody(r[0])
-			}
-			s.mu.Lock()
-		}
-		if s.mode != mode {
-			s.mu.Unlock()
+		if modeChanged {
 			return true
 		}
 		// The uploads took time: the batch below is stamped with the current
@@ -509,21 +419,7 @@ func (s *convStream) flush(now time.Time) bool {
 
 	batch := s.nextBatch + 1
 	if len(s.frozen) > 0 {
-		req := s.frozen[0]
-		req.Batch = batch
-		req.Items = slices.Clone(req.Items)
-		for i := range req.Items {
-			if !s.prepareBodyRefs(&req.Items[i].Item) {
-				s.mu.Unlock()
-				return true
-			}
-		}
-		s.frozen[0] = wire.ConvIngest{}
-		s.frozen = s.frozen[1:]
-		s.startBatch(req, now)
-		s.mu.Unlock()
-		s.sendBatch(req, now)
-		return true
+		return s.sendFrozenLocked(batch, now)
 	}
 	seqs := s.batchSeqs(convIngestItems)
 	hides := slices.Clone(s.hides)
@@ -584,6 +480,136 @@ func (s *convStream) flush(now time.Time) bool {
 	if oversize {
 		s.logReject("item_too_large")
 	}
+	s.sendBatch(req, now)
+	return true
+}
+
+// flushOpeningLocked handles a stream that is not open yet: an End waiting for a resync is
+// handed to the reread, otherwise conv.stream.open is sent when it is due. Called with s.mu
+// held; returns with it released.
+func (s *convStream) flushOpeningLocked(now time.Time) bool {
+	if s.resync != nil && s.endValue != nil && s.reread != nil {
+		end, reread := *s.endValue, s.reread
+		s.mode = convStreamClosed
+		s.firstSentAt.Store(0)
+		s.publishDiagLocked()
+		s.mu.Unlock()
+		s.link.convStreams.CompareAndDelete(s.session, s)
+		go reread(end)
+		return false
+	}
+	if !s.link.convStoreAck.Load() || s.resync != nil || !s.openAt.IsZero() && now.Sub(s.openAt) < 10*time.Second {
+		s.mu.Unlock()
+		return true
+	}
+	req := s.req
+	if len(s.committed) > 0 {
+		req.CommittedAfterSeq = s.committed[len(s.committed)-1].Seq
+	}
+	s.openAt = now
+	s.publishDiagLocked()
+	s.mu.Unlock()
+	if s.send(wire.TypeConvStreamOpen, req) != 1 {
+		s.mu.Lock()
+		s.openAt = time.Time{}
+		s.publishDiagLocked()
+		s.mu.Unlock()
+	}
+	return true
+}
+
+// uploadBodiesLocked uploads queued bodies, starting with body, and tells the projection about
+// the rejected ones. Called with s.mu held. signal reports that bodies are still queued with no
+// retry pending, so the caller wakes the uploader again when it returns. modeChanged reports
+// that the stream left mode meanwhile; s.mu is then released, otherwise it is still held.
+func (s *convStream) uploadBodiesLocked(mode string, body convproj.ConvBody) (signal, modeChanged bool) {
+	// Drain the queue in this pass instead of one body per tick, but yield
+	// after convBodyDrain bodies or convBodyDrainFor so a batch and the End
+	// can go out between runs. The lock is never held across an upload.
+	var rejected [][2]string
+	started := time.Now()
+	for n := 1; ; n++ {
+		// The hard limit is checked before a PUT: a body whose time is up is
+		// not sent again.
+		result, wait := "blob_timeout", time.Duration(0)
+		if try := s.bodyTry[body.Ref.ID]; try.first.IsZero() || time.Since(try.first) < convBodyRetryFor {
+			s.mu.Unlock()
+			result, wait = s.link.uploadConvBlob(s.session, body)
+			s.mu.Lock()
+		}
+		if result == "retry" {
+			try := s.bodyTry[body.Ref.ID]
+			if try.first.IsZero() {
+				try.first = time.Now()
+			}
+			try.n++
+			if try.n >= convBodyAttempts {
+				result = "blob_timeout"
+			} else {
+				if s.bodyTry == nil {
+					s.bodyTry = make(map[string]convBodyTry)
+				}
+				s.bodyTry[body.Ref.ID] = try
+			}
+		}
+		switch result {
+		case "retry", "throttled":
+			// Throttling only waits for the relay's Retry-After and is not
+			// counted as a failed attempt.
+			s.bodyRetryAt = time.Now().Add(max(time.Second, wait))
+		default:
+			delete(s.bodyQueue, body.Ref.ID)
+			delete(s.bodyTry, body.Ref.ID)
+			s.bodyBytes -= body.Ref.Bytes
+			s.bodyDone[body.Ref.ID] = result
+			s.bodyRetryAt = time.Time{}
+			if result != "ok" {
+				s.noteReject(result, true)
+				rejected = append(rejected, [2]string{body.Ref.ID, result})
+			}
+		}
+		if result == "retry" || result == "throttled" || s.mode != mode || n >= convBodyDrain || time.Since(started) >= convBodyDrainFor {
+			break
+		}
+		if body = s.nextBodyLocked(time.Now()); body.Ref.ID == "" {
+			break
+		}
+	}
+	s.publishDiagLocked()
+	signal = len(s.bodyQueue) > 0 && s.bodyRetryAt.IsZero()
+	if len(rejected) > 0 {
+		// The projection may call back into the uploader, so it is told
+		// unlocked; the items that can already go are still batched below.
+		s.mu.Unlock()
+		for _, r := range rejected {
+			s.logReject(r[1])
+			s.proj.RejectBody(r[0])
+		}
+		s.mu.Lock()
+	}
+	if s.mode != mode {
+		s.mu.Unlock()
+		return signal, true
+	}
+	return signal, false
+}
+
+// sendFrozenLocked sends the oldest frozen batch under the number batch once its bodies are
+// ready. Called with s.mu held; returns with it released.
+func (s *convStream) sendFrozenLocked(batch int64, now time.Time) bool {
+	req := s.frozen[0]
+	req.Batch = batch
+	req.Items = slices.Clone(req.Items)
+	for i := range req.Items {
+		if !s.prepareBodyRefs(&req.Items[i].Item) {
+			s.mu.Unlock()
+			return true
+		}
+	}
+	s.frozen[0] = wire.ConvIngest{}
+	s.frozen = s.frozen[1:]
+	s.startBatch(req, now)
+	s.mu.Unlock()
 	s.sendBatch(req, now)
 	return true
 }
