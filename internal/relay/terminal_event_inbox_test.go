@@ -335,8 +335,7 @@ func TestReliableIngressQueueFullKeepsConnection(t *testing.T) {
 		t.Fatal("relay lost the daemon as soon as its reliable ingress filled")
 	}
 
-	// The relay cannot read the daemon's pings while the ingress slot is held.
-	// Outlast the daemon's 60 s read deadline while the relay write pump sends its own pings.
+	// Outlast the daemon's 60 s read deadline while only relay pings can renew it.
 	select {
 	case <-time.After(62 * time.Second):
 	case <-disconnected:
@@ -356,8 +355,7 @@ func TestReliableIngressQueueFullKeepsConnection(t *testing.T) {
 	if len(stalls) != 1 || stalls[0].ContextMap()["code"] != "ingress_stalled" {
 		t.Fatalf("expected one ingress_stalled disconnect, got %+v", stalls)
 	}
-	counts, err := inbox.Counts(ctx)
-	if err != nil || counts.Total != 0 {
+	if counts, err := inbox.Counts(ctx); err != nil || counts.Total != 0 {
 		t.Fatalf("relay persisted events even though the ingress slot was unavailable: %+v, %v", counts, err)
 	}
 
@@ -374,8 +372,7 @@ func TestReliableIngressQueueFullKeepsConnection(t *testing.T) {
 		raw, err := os.ReadFile(journal)
 		return err == nil && json.Unmarshal(raw, &disk) == nil && len(disk.Entries) == 0
 	}, "reconnect did not replay and acknowledge every original delivery")
-	replacement, ok := app.hub.DaemonConn(machine)
-	if !ok || replacement == first {
+	if replacement, ok := app.hub.DaemonConn(machine); !ok || replacement == first {
 		t.Fatal("replay did not use a new relay connection")
 	}
 }

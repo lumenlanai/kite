@@ -278,8 +278,7 @@ func TestHeartbeatAndPingFlowWhileSupervisorAndOutboxBusy(t *testing.T) {
 		firstWrite.Do(func() { close(persisting); <-allowDisk })
 		return box.persistAtomic(state)
 	}
-	var allowOnce sync.Once
-	releaseDisk := func() { allowOnce.Do(func() { close(allowDisk) }) }
+	releaseDisk := sync.OnceFunc(func() { close(allowDisk) })
 	defer releaseDisk()
 	linkDone := make(chan error, 1)
 	go func() { linkDone <- link.ConnectOnce(ctx) }()
@@ -298,12 +297,8 @@ func TestHeartbeatAndPingFlowWhileSupervisorAndOutboxBusy(t *testing.T) {
 		t.Fatal("connection did not send hello")
 	}
 	link.sup.mu.Lock()
-	locked := true
-	defer func() {
-		if locked {
-			link.sup.mu.Unlock()
-		}
-	}()
+	unlockSupervisor := sync.OnceFunc(link.sup.mu.Unlock)
+	defer unlockSupervisor()
 	reserved, _ := wire.NewFrame(wire.TypeSessionStarted, wire.SessionStarted{SessionID: "fixture-start", RunID: "fixture-run"})
 	reservation := make(chan error, 1)
 	go func() { reservation <- link.reserveAndAwaitSessionStartedWithTimeout(ctx, reserved, 2*time.Second) }()
@@ -325,8 +320,7 @@ func TestHeartbeatAndPingFlowWhileSupervisorAndOutboxBusy(t *testing.T) {
 	default:
 	}
 	releaseDisk()
-	link.sup.mu.Unlock()
-	locked = false
+	unlockSupervisor()
 	var frame wire.Frame
 	select {
 	case frame = <-started:

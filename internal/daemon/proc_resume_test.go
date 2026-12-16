@@ -396,7 +396,6 @@ func TestEndedSessionStateIsPrunedAfterRetention(t *testing.T) {
 	check(p.state.writeAll([]persistedSession{{SessionID: "restorable", Ended: true, Vendor: "codex", ResumeKey: "resume"}}))
 	names := make(map[string]bool)
 	save := func(dir, name string, value any, modified time.Time, keep bool) {
-		t.Helper()
 		check(saveDurableJSON(dir, name, value))
 		path := filepath.Join(dir, name+".json")
 		for _, entry := range []string{path, dir} {
@@ -423,7 +422,6 @@ func TestEndedSessionStateIsPrunedAfterRetention(t *testing.T) {
 	records := filepath.Join(root, "dsh-records")
 	check(os.Mkdir(records, 0700))
 	record := func(id string, modified time.Time, keep bool) {
-		t.Helper()
 		path := filepath.Join(records, safeRecordName(id)+".jsonl")
 		check(os.WriteFile(path, nil, 0600))
 		check(os.Chtimes(path, modified, modified))

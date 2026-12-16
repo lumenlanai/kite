@@ -322,7 +322,6 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 		setNow(now.Add(10 * time.Minute))
 		evaluate(0)
 		assertWait("backoff", "relay", 7, next.Add(time.Hour))
-
 		// The daemon version changed while the target stayed ahead.
 		const changedDaemon = "v0.42.3"
 		conn = fakeDaemonConn()
