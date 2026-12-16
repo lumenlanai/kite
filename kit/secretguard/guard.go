@@ -1161,7 +1161,7 @@ const taintScanBudget = 4096
 // 同一会话的记录按前半截长度分组：每处 Mask 对每种长度只算一次 HMAC，再查集合。
 func (g *Guard) findTaintsLocked(b []byte, scope string, lo, hi int, budget *int) []interval {
 	end := hi + min(len(Mask)-1, len(b)-hi)
-	if bytes.Index(b[lo:end], []byte(Mask)) < 0 {
+	if !bytes.Contains(b[lo:end], []byte(Mask)) {
 		return nil
 	}
 	key := g.key.Bytes()

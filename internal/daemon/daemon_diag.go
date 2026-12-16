@@ -172,11 +172,11 @@ func sampleDiagSignal(signals stallSignalSet, name string) diagSignalSample {
 }
 
 type diagService struct {
-	link    *RelayLink
-	dir     string
-	now     func() time.Time
-	current atomic.Pointer[diagJob]
-	write   func(string, daemonDiagFile) error
+	link          *RelayLink
+	dir           string
+	now           func() time.Time
+	current       atomic.Pointer[diagJob]
+	writeOverride atomic.Pointer[func(string, daemonDiagFile) error]
 }
 
 type diagJob struct {
@@ -197,7 +197,7 @@ func startDiagTrigger(ctx context.Context, l *RelayLink) {
 	if err != nil {
 		return
 	}
-	d := &diagService{link: l, dir: filepath.Join(home, ".config", "kite", "diag"), now: time.Now, write: writeDaemonDiag}
+	d := &diagService{link: l, dir: filepath.Join(home, ".config", "kite", "diag"), now: time.Now}
 	activeDaemonDiag.Store(d)
 	go func() {
 		defer activeDaemonDiag.CompareAndSwap(d, nil)
@@ -266,7 +266,11 @@ func (d *diagService) generate(job *diagJob, now time.Time) {
 			file.Sessions = *counts
 		}
 	}
-	err := d.write(job.path, file)
+	write := writeDaemonDiag
+	if override := d.writeOverride.Load(); override != nil {
+		write = *override
+	}
+	err := write(job.path, file)
 	summary.Waiters = summary.Waiters[:min(5, len(summary.Waiters))]
 	job.result.Store(&diagResult{finished: d.now(), sum: summary, err: err})
 }

@@ -40,8 +40,8 @@ var _ runtimeEndedProbe = (*fakeEndedSession)(nil)
 func waitOnDiagTestMutex(mu *sync.Mutex, started chan<- struct{}, sentinel string) {
 	close(started)
 	mu.Lock()
-	mu.Unlock()
 	runtime.KeepAlive(sentinel)
+	mu.Unlock()
 }
 
 func TestStallWatchdogDumpsSanitizedStacksOnce(t *testing.T) {
@@ -117,11 +117,12 @@ func TestStallWatchdogDumpsSanitizedStacksOnce(t *testing.T) {
 	var once sync.Once
 	release := func() { once.Do(func() { close(resume) }) }
 	defer release()
-	d.write = func(path string, file daemonDiagFile) error {
+	writeDiag := func(path string, file daemonDiagFile) error {
 		close(inWrite)
 		<-resume
 		return writeDaemonDiag(path, file)
 	}
+	d.writeOverride.Store(&writeDiag)
 	if err := os.MkdirAll(d.dir, 0700); err != nil {
 		t.Fatal(err)
 	}
