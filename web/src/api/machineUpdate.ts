@@ -76,7 +76,7 @@ async function failure(resp: Response): Promise<MachineUpdateError> {
 }
 
 const mock = () => import.meta.env.DEV && config.mock && config.updateMock !== 'off'
-const url = (id: string, tail: string) => `${config.apiBase}/machines/${encodeURIComponent(id)}/${tail}` // retired-path-ok: 后端接口路径（internal/relay/api.go），不是页面
+const url = (id: string, tail: string) => `${config.apiBase}/machines/${encodeURIComponent(id)}/${tail}`
 
 export async function previewMachineUpdate(id: string, mode: MachineUpdateMode): Promise<MachineUpdatePreview> {
   if (mock()) return (await import('./machineUpdateMock')).mockPreviewUpdate(id, mode)

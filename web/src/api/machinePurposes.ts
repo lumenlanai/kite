@@ -136,12 +136,12 @@ export async function deletePurpose(id: string, ticket: string): Promise<void> {
 /** 整组替换一台电脑的用途（幂等）。 */
 export async function setMachinePurposes(machineId: string, purposeIds: string[]): Promise<void> {
   if (useMock()) return mock.setMachinePurposes(machineId, purposeIds)
-  await call(`/machines/${encodeURIComponent(machineId)}/purposes`, { method: 'PUT', body: JSON.stringify({ purposeIds }) }) // retired-path-ok: 后端接口路径（internal/relay/api.go），不是页面
+  await call(`/machines/${encodeURIComponent(machineId)}/purposes`, { method: 'PUT', body: JSON.stringify({ purposeIds }) })
 }
 
 export async function listUnfinished(machineId: string): Promise<UnfinishedList> {
   if (useMock()) return mock.listUnfinished(machineId)
-  const body = await call<UnfinishedList>(`/machines/${encodeURIComponent(machineId)}/unfinished`) // retired-path-ok: 后端接口路径（internal/relay/api.go），不是页面
+  const body = await call<UnfinishedList>(`/machines/${encodeURIComponent(machineId)}/unfinished`)
   return { ...body, updateBlockers: body.updateBlockers ?? [], sessions: body.sessions ?? [] }
 }
 

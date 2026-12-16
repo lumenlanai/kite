@@ -475,6 +475,7 @@ jobs:
       - run: python3 -m unittest scripts.guards.g_os1_core_isolation_test
       - run: python3 -m unittest scripts.guards.g_os3_oss_tidy_test
       - run: python3 -m unittest scripts.guards.g_ar1_agent_names_test
+      - run: python3 -m unittest scripts.guards.g_r2_retired_paths_test
       - run: node --test web/scripts/check-core-imports.test.mjs
       - name: Check pixel scene assets
         run: python3 -I web/scripts/pixel/check.py

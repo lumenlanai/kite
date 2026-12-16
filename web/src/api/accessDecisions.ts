@@ -37,10 +37,8 @@ function accessEndpoint(acc: Pick<DecisionAccess, 'sub' | 'sourceId'>, how: Acce
     if (how === 'reject') return { path: `/attach/requests/${id}/reject` }
     return { path: `/attach/requests/${id}/approve`, body: { once: how === 'once' } }
   }
-  // retired-path-allow-block: 后端接口路径（internal/relay/api.go），不是页面
   if (how === 'reject') return { path: `/authz/pending/${id}/reject` }
   return { path: `/authz/pending/${id}/${how === 'once' ? 'allow' : 'always'}` }
-  // retired-path-allow-block-end
 }
 
 // ── 电脑请求接入账号（en_）──
@@ -54,7 +52,7 @@ async function postJSON(url: string, body?: unknown): Promise<Response> {
   return fetch(url, { method: 'POST', headers: await authHeaders(), body: body === undefined ? undefined : JSON.stringify(body) })
 }
 
-const enrollPath = (sourceId: string, leaf: 'approve' | 'reject' | 'outcome') => `${config.apiBase}/machines/enroll-requests/${encodeURIComponent(sourceId)}/${leaf}` // retired-path-ok: 后端接口路径（internal/relay/api.go），不是页面
+const enrollPath = (sourceId: string, leaf: 'approve' | 'reject' | 'outcome') => `${config.apiBase}/machines/enroll-requests/${encodeURIComponent(sourceId)}/${leaf}`
 const accountDevice = (leaf: 'inspect' | 'approve' | 'deny') => `${authIssuer().baseURL.replace(/\/+$/, '')}/v1/auth/device/${leaf}`
 const rec = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {})
 
