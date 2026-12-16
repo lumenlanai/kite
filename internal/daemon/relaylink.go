@@ -3666,6 +3666,9 @@ func (l *RelayLink) caps() []string {
 		wire.CapSecretEligible,
 		wire.CapSessionResumeModeV1, wire.CapSessionRunCancelV1,
 	}
+	if l.cfg.Archive {
+		caps = append(caps, wire.CapConvStoreV1)
+	}
 	if l.customAgents.path != "" && l.cfg.AllowShell {
 		caps = append(caps, wire.CapCustomAgentsV1)
 	}
