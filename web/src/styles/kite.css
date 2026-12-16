@@ -26,6 +26,10 @@
   --vermilion:#CF5A45; --verm-wash:#FCF1EF;
   --teal:#3E9E84;
   --line:#DCE5EE; --line-2:#E7EDF3;
+  /* 浮层提示专用：比页面（paper #F4F7FA）只深一档的中性浅灰（明度 96.9% → 93.3%），与背景的区分靠细描边与柔和阴影。
+     正文 ink 13.85:1；提醒字色 --toast-warn-ink 6.84:1（--gold-ink 在这层灰上只有 4.07，不够 AA）。 */
+  --toast-bg:#EEEEEE; --toast-line:#D6D8DB; --toast-warn-ink:#6E4A0C;
+  --toast-shadow:0 2px 8px rgba(0,0,0,.06), 0 1px 2px rgba(0,0,0,.04);
   --cmd-ink:#26333F; --azure-strong:#2A70B2; --gold-line:#ECD7A8; --azure-ghost:rgba(47,124,194,.42);
   --sans:"Source Han Sans SC","Noto Sans CJK SC","PingFang SC",Inter,system-ui,sans-serif;
   --mono:"JetBrains Mono","Fira Code","Noto Sans Mono CJK SC",Menlo,Consolas,monospace;
@@ -121,6 +125,10 @@
   /* 基底：浅色下 paper-3 比 paper-2 **暗**（凹陷/hover），暗色下反过来比它**亮**（抬升）。
      两边都读作「与基面可辨的另一层」，语义不变、方向自然翻转。 */
   --paper:#121A26; --paper-2:#19232F; --paper-3:#22303E;
+  /* 浮层提示专用：比它压着的顶栏（paper-2 #19232F）只深一档（明度降约 7%），与背景的区分靠提亮的描边与阴影。
+     正文 ink 13.42:1；提醒字色用 --gold-ink 9.17:1。 */
+  --toast-bg:#17212C; --toast-line:#44566A; --toast-warn-ink:var(--gold-ink);
+  --toast-shadow:0 12px 32px -12px rgba(var(--shadow-rgb), 0.55);
 
   /* 文字：不用纯白（同「不用纯黑」的对称理由——纯白在深蓝底上同样刺眼）。
      实算：ink 14.41 / ink-2 8.52 / ink-faint 5.07（on --paper），全过 AA。

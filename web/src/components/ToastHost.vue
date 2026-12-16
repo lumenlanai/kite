@@ -1,7 +1,9 @@
 <script setup lang="ts">
 // 全局瞬时提示宿主：App.vue 单挂一次，渲染 useToast 模块单例的在显提示。
 // 页面顶部居中（浮在顶栏之上，有横幅时让开横幅）、堆叠、aria-live 播报；motion 预算克制（淡入下落 + reduced-motion 降级）。
-// 提醒级（warn）用金色淡底 + 左侧强调条 + 图标，正文用主文字色，浅色与深色主题都清楚。
+// 底色用浮层专用的 --toast-bg，比压着的顶栏深一档，配描边与阴影（数值见 kite.css）。
+// 提醒级（warn）与普通提示同一底色，正文与图标用提醒色 --toast-warn-ink（浅色 6.84:1、深色 9.17:1，均过 AA）。
+// 带按钮的提示排成一行：图标、正文、按钮同一行，按钮靠右；正文超过最大宽度才换行，按钮在整块里垂直居中。
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { dismissToast, pauseToast, resumeToast, useToasts, type ToastItem } from '../composables/useToast'
 import PhraseText from './PhraseText.vue'
@@ -57,7 +59,7 @@ function onFocusOut(it: ToastItem, e: FocusEvent) {
         v-for="it in items"
         :key="it.id"
         class="toast"
-        :class="it.kind"
+        :class="[it.kind, { 'has-action': !!it.action }]"
         data-testid="toast"
         @pointerenter="pauseToast(it.id)"
         @pointerleave="resumeToast(it.id)"
@@ -66,7 +68,7 @@ function onFocusOut(it: ToastItem, e: FocusEvent) {
       >
         <div class="toast-line">
           <img v-if="it.kind === 'error'" class="toast-ico" src="../assets/icons/toast-error.svg" alt="" aria-hidden="true" />
-          <img v-else-if="it.kind === 'warn'" class="toast-ico" src="../assets/icons/toast-warn.svg" alt="" aria-hidden="true" />
+          <i v-else-if="it.kind === 'warn'" class="toast-ico toast-ico-warn" aria-hidden="true"></i>
           <span class="toast-msg"><PhraseText :text="it.message" /></span>
         </div>
         <div v-if="it.action" class="toast-actions">
@@ -93,24 +95,34 @@ function onFocusOut(it: ToastItem, e: FocusEvent) {
 }
 .toast {
   pointer-events: auto;
-  background: var(--paper-2);
+  background: var(--toast-bg);
   color: var(--ink);
-  border: 1px solid var(--line);
+  border: 1px solid var(--toast-line);
   font-size: 12.5px;
   line-height: 1.5;
   padding: 9px 14px;
   border-radius: 9px;
-  box-shadow: 0 12px 32px -12px rgba(var(--shadow-rgb), 0.55);
+  box-shadow: var(--toast-shadow);
   max-width: 100%;
   text-align: start;
 }
 .toast.warn {
-  background: var(--gold-wash);
-  border-color: var(--gold-line);
-  border-left: 3px solid var(--gold);
-  color: var(--ink);
-  font-size: 13px;
+  color: var(--toast-warn-ink);
   font-weight: 500;
+}
+.toast-ico-warn {
+  background: currentColor;
+  -webkit-mask: url('../assets/icons/toast-warn.svg') center/contain no-repeat;
+  mask: url('../assets/icons/toast-warn.svg') center/contain no-repeat;
+}
+.toast.has-action {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.toast.has-action .toast-line {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 .toast-line {
   display: flex;
@@ -133,19 +145,25 @@ function onFocusOut(it: ToastItem, e: FocusEvent) {
   justify-content: flex-end;
   margin-top: 8px;
 }
+.toast.has-action .toast-actions {
+  flex: none;
+  margin-top: 0;
+}
 .toast-action {
   padding: 4px 12px;
   min-height: 28px;
-  border: 1px solid var(--ink-faint);
+  /* 次级按钮：文字色 10% 的淡底，不描边（留 1px 透明边，尺寸不变）；文字与正文同色。
+     按钮字对按钮底（静止 / 悬停）：深色 普通 10.25 / 9.08、提醒 7.47 / 6.80；浅色 普通 11.43 / 10.55、提醒 5.89 / 5.54，均过 AA。 */
+  border: 1px solid transparent;
   border-radius: 7px;
-  background: transparent;
+  background: color-mix(in srgb, currentColor 10%, transparent);
   font: inherit;
   font-weight: 600;
-  color: var(--ink);
+  color: inherit;
   cursor: pointer;
 }
 .toast-action:hover {
-  background: var(--line-2);
+  background: color-mix(in srgb, currentColor 14%, transparent);
 }
 .toast-action:focus-visible {
   outline: 2px solid var(--azure-ink);
