@@ -79,6 +79,7 @@ watch(
   >
     <i v-if="look.mono" ref="lg" class="lg" :style="{ '--src': `url(${look.src})` }" aria-hidden="true"></i>
     <img v-else ref="lg" class="lg" :src="look.src" alt="" draggable="false" />
+    <i v-if="look.motion === 'bloom'" class="bl" aria-hidden="true"></i>
     <span v-if="status === 'roundDone'" class="zz" aria-hidden="true"><i>z</i><i>z</i><i>Z</i></span>
     <span class="sr">{{ agentWorkTip(status) }}</span>
   </span>
@@ -99,6 +100,16 @@ watch(
   --amp: 1px;
   --rot: 4deg;
   --k: 2;
+}
+.bl {
+  display: none;
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 14px;
+  height: 14px;
+  pointer-events: none;
+  background: url('../../assets/agent-motion/claude-bloom.svg') 0 0 / 84px 14px no-repeat;
 }
 .lg {
   display: block;
@@ -122,7 +133,7 @@ watch(
   white-space: nowrap;
 }
 
-/* 工作中：logo 在动。五种动作，登记表按 logo 形状给每家指配一种。幅度：位移 ≤2px、摆角 ≤8°、缩放 0.88–1.06；周期 0.9–2.4s。只动 transform。 */
+/* 工作中：logo 在动。六种动作，登记表按 logo 形状给每家指配一种。幅度：位移 ≤2px、摆角 ≤8°、缩放 0.88–1.06；周期 0.9–2.4s。只动 transform（bloom 例外：逐帧换雪碧图，见下）。 */
 .amk:is([data-status='working'], [data-status='background']):not([data-handoff])[data-mo='hop'] .lg {
   animation: km-hop calc(1.2s * var(--k)) calc(var(--f) * -1.2s * var(--k)) infinite;
 }
@@ -140,6 +151,13 @@ watch(
   transform-origin: 50% 50%;
   animation: km-twinkle calc(1.6s * var(--k)) ease-in-out calc(var(--f) * -1.6s * var(--k)) infinite;
 }
+.amk:is([data-status='working'], [data-status='background']):not([data-handoff])[data-mo='bloom'] .lg { visibility: hidden; }
+/* 绽放收起：Claude 在 working / background 下，用逐帧星形雪碧图（6 帧 · ✢ ✳ ✶ ✻ ✽，每帧 14×14）盖住原图标；其余状态不渲染，仍是原图标。
+   每帧 120ms，来回 10 帧共 1.2s（后台 --k:2 减半）；起点按 --f 错开，进入时先停在「·」。 */
+.amk:is([data-status='working'], [data-status='background']):not([data-handoff])[data-mo='bloom'] .bl {
+  display: block;
+  animation: km-bloom calc(1.2s * var(--k)) steps(1, end) calc(var(--f) * 1.2s * var(--k)) infinite;
+}
 @keyframes km-hop {
   0%, 100% { transform: translateY(0) scaleY(1); }
   12% { transform: translateY(0) scaleY(0.9); }
@@ -156,6 +174,19 @@ watch(
   75% { transform: rotate(0) translateY(calc(var(--amp) * -0.5)); }
 }
 @keyframes km-twinkle { 0%, 100% { transform: scale(0.88) rotate(0); } 50% { transform: scale(1.06) rotate(20deg); } }
+/* 逐帧：每 10% 换一格雪碧图，· ✢ ✳ ✶ ✻ ✽ ✻ ✶ ✳ ✢ 来回。 */
+@keyframes km-bloom {
+  0%, 100% { background-position: 0 0; }
+  10% { background-position: -14px 0; }
+  20% { background-position: -28px 0; }
+  30% { background-position: -42px 0; }
+  40% { background-position: -56px 0; }
+  50% { background-position: -70px 0; }
+  60% { background-position: -56px 0; }
+  70% { background-position: -42px 0; }
+  80% { background-position: -28px 0; }
+  90% { background-position: -14px 0; }
+}
 
 /* 正在启动：不动位置，只是慢慢亮起（像在预热）。 */
 .amk[data-status='starting'] .lg { animation: km-warm 1.4s ease-in-out infinite; }
@@ -203,7 +234,8 @@ watch(
 /* 减少动态效果：所有循环与一次性动画全停，换成单看就分得清的静态姿态。
    工作中：定格在「前倾离地」（上抬 1.5px、前倾 −12°）；后台在跑：只前倾 −6°；启动中：端正、半透明；已完成：端正 + 三个字母静止全显；等你：图标端正、停止敲门；出错：红圈静止。 */
 @media (prefers-reduced-motion: reduce) {
-  .amk .lg, .zz i { animation: none !important; }
+  .amk .lg, .zz i, .amk .bl { animation: none !important; }
+  .amk .bl { background-position: -56px 0; }
   .amk[data-status='working'] .lg { transform: translateY(-1.5px) rotate(-12deg) !important; }
   .amk[data-status='background'] .lg { transform: rotate(-6deg) !important; }
   .amk[data-status='starting'] .lg { opacity: 0.5; }
