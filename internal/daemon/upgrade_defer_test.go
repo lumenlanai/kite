@@ -76,20 +76,26 @@ func TestStallWatchdogDumpsSanitizedStacksOnce(t *testing.T) {
 	var log bytes.Buffer
 	w := &stallWatchdog{link: l, now: func() time.Time { return now }, out: &log}
 	w.tick()
-	first := log.String()
-	if !strings.Contains(first, "goroutine") || !strings.Contains(first, "TestStallWatchdogDumpsSanitizedStacksOnce") {
+	if log.Len() > 64<<10 {
+		t.Fatal("watchdog exceeded its output limit")
+	}
+	var stacks strings.Builder
+	for _, line := range bytes.Split(bytes.TrimSpace(log.Bytes()), []byte{'\n'}) {
+		if len(line) > 4000 {
+			t.Fatal("watchdog log line exceeded its limit")
+		}
+		var part stallLine
+		if err := json.Unmarshal(line, &part); err != nil {
+			t.Fatal(err)
+		}
+		stacks.WriteString(part.Stacks)
+	}
+	first := stacks.String()
+	if !strings.Contains(first, "goroutine") || !strings.Contains(first, "waitOnDiagTestMutex") {
 		t.Fatal("watchdog did not include the sanitized call stack")
 	}
 	if strings.Contains(first, "(0x") || strings.Contains(first, sentinel) {
 		t.Fatal("watchdog included a stack argument")
-	}
-	if len(first) > 64<<10 {
-		t.Fatal("watchdog exceeded its output limit")
-	}
-	for line := range strings.SplitSeq(first, "\n") {
-		if len(line) > 4000 {
-			t.Fatal("watchdog log line exceeded its limit")
-		}
 	}
 	l.diagLink.Store(nil)
 	w.tick()
