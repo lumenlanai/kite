@@ -79,7 +79,7 @@ func customSkillAddon(e *mcpEffective, skill mcpSkill, editable bool) wire.Plugi
 		DisplayName: wire.LocalText{ZH: skill.Title, EN: skill.Title},
 		Description: wire.LocalText{ZH: skill.Summary, EN: skill.Summary}, CredentialState: "none",
 		Cards: []wire.PluginCard{}, Permissions: wire.PluginPermissions{Tools: []wire.PluginTool{}, Hosts: []string{}, RunOptions: []string{}},
-		Custom: &wire.PluginCustom{Body: skill.Body, Audience: customAddonAudience(skill.Scope),
+		Custom: &wire.PluginCustom{When: skill.Summary, Body: skill.Body, Audience: customAddonAudience(skill.Scope),
 			ToolRefs: make([]wire.PluginToolRef, 0, len(skill.ToolRefs))}}
 	if skill.State == "disabled" {
 		view.State = "disabled"

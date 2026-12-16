@@ -1993,10 +1993,24 @@ func (s *mcpServer) handleToolsCall(ctx context.Context, req rpcRequest) ([]byte
 	return s.handleLocalArgumentCall(ctx, req)
 }
 
+const (
+	leadToolDenied   = "这次调用只有查询工具可用（设备、目录、项目位置）；派活由云鸢按你的计划安排。"
+	memoryToolDenied = "这次调用只有记忆与归档相关的工具可用。"
+)
+
 func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) ([]byte, bool) {
 	var p toolCallParams
 	if err := json.Unmarshal(req.Params, &p); err != nil {
 		return s.encode(req.ID, nil, &rpcError{Code: rpcErrInvalidParams, Message: "invalid params: " + err.Error()})
+	}
+	// Lead and memory sessions see neither plugin tools nor the hub: refuse them
+	// here with the same answer as any tool those profiles do not list, before
+	// the plugin or hub branch can take the call.
+	switch profile := mcpToolProfileFrom(ctx); {
+	case profile == wire.ToolProfileLead && !leadProfileToolNames[p.Name]:
+		return s.encode(req.ID, textResult(leadToolDenied, true), nil)
+	case profile == wire.ToolProfileMemory && !memoryProfileToolNames[p.Name]:
+		return s.encode(req.ID, textResult(memoryToolDenied, true), nil)
 	}
 	route, result, handled := s.routePluginOrHubTool(ctx, p)
 	if handled {
@@ -2052,14 +2066,12 @@ func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) 
 	switch profile {
 	case wire.ToolProfileLead:
 		if !leadProfileToolNames[p.Name] {
-			return s.encode(req.ID, textResult(
-				"这次调用只有查询工具可用（设备、目录、项目位置）；派活由云鸢按你的计划安排。", true), nil)
+			return s.encode(req.ID, textResult(leadToolDenied, true), nil)
 		}
 	case wire.ToolProfileMemory:
 		// 记忆档同理：这次调用是来整理记忆的，只给记忆三层那些工具。
 		if !memoryProfileToolNames[p.Name] {
-			return s.encode(req.ID, textResult(
-				"这次调用只有记忆与归档相关的工具可用。", true), nil)
+			return s.encode(req.ID, textResult(memoryToolDenied, true), nil)
 		}
 	case wire.ToolProfileWorker:
 		// 执行体档：清单不是闸门（模型可能凭训练记忆直接叫名字），这里是 daemon 侧那道闸。

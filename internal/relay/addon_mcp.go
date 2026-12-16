@@ -314,7 +314,13 @@ func (a *App) confirmAddonCall(ctx context.Context, call opsCall, svc mcpService
 		err    error
 	)
 	if call.Tool == addonInstallOp && frozen.Install != nil {
-		result, err = a.installAddon(ctx, mcpCaller{member: call.Member, session: call.SessionID, asker: call.AskerCredential, via: call.Via}, *frozen.Install)
+		// The confirmer installs: management rights are checked against them and
+		// they become installed_by, since later retries act as installed_by. The
+		// service keeps the id allotted when the card opened; the requester stays
+		// on the ops_calls row.
+		input := *frozen.Install
+		input.serviceID = call.ServiceID
+		result, err = a.installAddon(ctx, mcpCaller{member: actor, session: call.SessionID, asker: call.AskerCredential, via: call.Via}, input)
 	} else {
 		result, err = a.applyAddonChange(ctx, actor, call.Tool, frozen)
 	}
@@ -352,6 +358,10 @@ func (a *App) applyAddonChange(ctx context.Context, actor, op string, frozen add
 	case addonUpgradeOp:
 		return a.upgradeAddon(ctx, actor, change.InstallID, change.Version, frozen.CandidateHash, true)
 	case addonSetStateOp:
+		if change.State == "active" {
+			// A manual retry starts the automatic backoff over.
+			a.addons.clearRetry(change.InstallID)
+		}
 		return a.setAddonState(ctx, actor, change.InstallID, change.State, change.RunOn)
 	case addonUninstallOp:
 		err := a.uninstallAddon(ctx, actor, change.InstallID, "web")

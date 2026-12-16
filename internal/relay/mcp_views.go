@@ -223,4 +223,5 @@ type MCPErrorResponse struct {
 	ConflictScope     wire.MCPSource  `json:"conflictScope,omitempty"`
 	Use               string          `json:"use,omitempty"`
 	Retryable         *bool           `json:"retryable,omitempty"`
+	AvailableVersion  string          `json:"availableVersion,omitempty"`
 }

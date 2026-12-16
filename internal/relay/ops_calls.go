@@ -507,6 +507,17 @@ func (a *App) openOpsCall(ctx context.Context, call opsCall, svc mcpService, too
 		}
 		return nil
 	})
+	if err != nil && call.Tool == addonInstallOp && mcpDuplicate(err) {
+		// A concurrent request with the same key won the insert: answer with its
+		// call. Install calls do not lock a service row, so this can happen.
+		err = a.mcp.store.transaction(ctx, func(tx *sql.Tx) error {
+			previous, err := opsEquivalentCall(ctx, tx, call)
+			if err == nil {
+				call, reused = previous, true
+			}
+			return err
+		})
+	}
 	if err != nil {
 		return call, nil, err
 	}
@@ -991,7 +1002,9 @@ func (a *App) executeConfirmedOpsCall(ctx context.Context, store opsCallStore, c
 	preview, err := a.buildOpsPreview(opCtx, call, svc, tool, args, oldPreview.Reason, &opsCredentialExecution{credential, binding})
 	var upstream *opsconn.UpstreamError
 	targetStale := isOpsDeleteTarget(svc.CatalogID, tool.Name) &&
-		(errors.Is(err, errOpsDeleteTarget) || errors.As(err, &upstream) && upstream.Status == http.StatusNotFound)
+		(errors.Is(err, errOpsDeleteTarget) || errors.As(err, &upstream) && upstream.Status == http.StatusNotFound) ||
+		// A plugin's previewTool reports a changed target with ops_preview_stale.
+		svc.AddonInstallID != "" && opsFailureCode(err) == "ops_preview_stale"
 	if err != nil && !targetStale && !errors.Is(err, opsconn.ErrAliyunPreviewStale) {
 		call.Status, call.Code, call.FinishedAt = "failed", opsFailureCode(err), mcpNow()
 		return call, store.receipt(ctx, call, "confirmed")
@@ -1218,7 +1231,7 @@ func (a *App) sweepOpsCalls(ctx context.Context, startup time.Time) {
 	_ = a.mcp.store.deleteOpsCalls(ctx, "SELECT id FROM ops_calls WHERE created_at_ms<? AND tool<>? LIMIT 1000", cutoff, addonDefaultInstallOp)
 	a.sweepAddonPreparations(ctx, now)
 	a.sweepAddonRevocations(ctx)
-	a.retryRecoverableAddons(ctx)
+	a.retryRecoverableAddons(ctx, now)
 	stale, err := a.mcp.store.db.QueryContext(ctx, "SELECT "+mcpServiceColumns+` FROM mcp_services
 		WHERE catalog_id IS NOT NULL AND addon_install_id IS NULL AND scope='user' AND created_at_ms<? AND NOT EXISTS
 		(SELECT 1 FROM mcp_bindings WHERE service_id=mcp_services.id AND member=mcp_services.scope_id AND state IN ('authorized','expired','revoked'))

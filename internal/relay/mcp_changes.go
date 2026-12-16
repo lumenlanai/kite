@@ -176,6 +176,7 @@ func mcpManagementError(err error, method string, en bool) (code, next string, d
 		detail.NeedCore = addonErr.NeedCore
 		detail.Use = addonErr.Use
 		detail.Retryable = addonRetryable(addonErr.Code)
+		detail.AvailableVersion = addonErr.AvailableVersion
 	}
 	return code, next, detail
 }

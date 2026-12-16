@@ -158,7 +158,9 @@ func (a *App) mcpServicesList(ctx context.Context, identity mcpSessionIdentity) 
 			continue
 		}
 		if s.AddonInstallID != "" {
-			// Filter addon tool names for daemons without the addon host capability.
+			// compat: daemons without addon.host.v1 cannot run plugin tools,
+			// so their names are left out. Ledger row T-13 in
+			// scripts/guards/transitions.md; remove in v0.51.0.
 			if !canHostAddons {
 				continue
 			}
@@ -296,6 +298,7 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 		if errors.As(err, &addonErr) {
 			d.RetryAfterSec = addonErr.RetryAfterSec
 			d.Retryable, d.Use = addonRetryable(addonErr.Code), addonErr.Use
+			d.AvailableVersion = addonErr.AvailableVersion
 		}
 		if d.Code == "mcp_upstream_not_allowed" {
 			var refused *mcpEgressNotAllowedError
@@ -381,10 +384,23 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 		if err != nil {
 			return rejectRequest(addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5})
 		}
+		// Recorded before the state check so refused calls carry it too.
+		call.AddonVersion = install.Version
 		if err := a.addonInvocationState(ctx, install); err != nil {
 			return rejectRequest(err)
 		}
-		call.AddonVersion = install.Version
+		// A computer that cannot run the plugin now refuses the call before any
+		// card or running row exists.
+		if install.RunKind == "machine" {
+			machine := install.RunMachineID.String
+			if conn, online := a.hub.DaemonConn(machine); !online || conn.addonHost == nil {
+				state := "offline"
+				if online {
+					state = "outdated"
+				}
+				return rejectRequest(mcpError{code: "mcp_machine_unavailable", machineState: state, machineName: a.machineDisplayName(machine)})
+			}
+		}
 	}
 	if service.State == "disabled" || service.CatalogID != "" && !ops {
 		return reject("mcp_service_disabled")

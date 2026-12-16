@@ -191,6 +191,20 @@ func (a *App) bindToken(ctx context.Context, s mcpService, member, token, ref st
 	if b.State == "pending" {
 		return mcpFailure("mcp_binding_required", "")
 	}
+	if token != "" && s.AddonInstallID != "" {
+		// A pasted token can only fill a plugin's single credential field.
+		install, err := a.addons.getInstall(ctx, s.AddonInstallID)
+		if err != nil {
+			return err
+		}
+		manifest, err := install.manifest()
+		if err != nil {
+			return err
+		}
+		if manifest.Credentials == nil || len(manifest.Credentials.Fields) != 1 {
+			return mcpFailure("mcp_input_invalid", "token")
+		}
+	}
 	credential := mcpCredential{AccessToken: token}
 	if ref != "" {
 		if len(ref) > 255 || strings.TrimSpace(ref) != ref {
@@ -248,7 +262,7 @@ func (a *App) probeAddonBinding(ctx context.Context, service mcpService, member 
 		return err
 	}
 	if install.State == "revoked" {
-		return addonProblem{Code: "plugin_revoked"}
+		return addonProblem{Code: "plugin_revoked", AvailableVersion: install.AvailableVersion.String}
 	}
 	manifest, err := install.manifest()
 	if err != nil {
