@@ -136,6 +136,8 @@ type RelayLink struct {
 	convStreams                sync.Map
 	convOpenRefused            atomic.Int64
 	convOrphansOnce            sync.Once
+	convReplayOnce             sync.Once
+	convReplaySlots            chan struct{}
 	mcpServices                mcpServiceState
 	conversationTools          conversationToolState
 	conversationToolsCap       atomic.Bool

@@ -106,9 +106,19 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 	state := wire.ConvStreamState{State: "live", Cursor: &cursor, MaxSeq: through, Through: through, Committed: committed}
 	old.end(100, wire.ConvRecordOutcome{}, true)
 	old.resync = &state
+	// Two other ended sessions already replay on this machine: the reread waits for a slot.
+	busy := ended.convReplaySem()
+	busy <- struct{}{}
+	busy <- struct{}{}
 	if old.flush(time.Now()) {
 		t.Fatal("ended uploader kept waiting for its exited reader")
 	}
+	select {
+	case f := <-ended.send:
+		t.Fatalf("reread started past the machine's replay limit: %s", f.Type)
+	case <-time.After(300 * time.Millisecond):
+	}
+	<-busy
 	for sentEnd, deadline := false, time.After(20*time.Second); !sentEnd; {
 		select {
 		case f := <-ended.send:
@@ -261,7 +271,8 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 	open.Store(true)
 	idle.uploadBody(convproj.ConvBody{Ref: wire.ConvBodyRef{ID: "body-bad", Bytes: 1}, Text: "x"})
 	idle.end(100, wire.ConvRecordOutcome{}, true)
-	if !idle.flush(time.Now()) || idle.bodyDone["body-429"] != "ok" || idle.bodyDone["body-bad"] != "session_mismatch" ||
+	// The pass began a minute ago; the batch after the uploads is stamped now.
+	if !idle.flush(time.Now().Add(-time.Minute)) || time.Until(idle.retryAt) <= 0 || idle.bodyDone["body-429"] != "ok" || idle.bodyDone["body-bad"] != "session_mismatch" ||
 		idle.inflight == nil || idle.inflight.End == nil {
 		t.Fatalf("a refused body held back the End: done=%v inflight=%+v", idle.bodyDone, idle.inflight)
 	}

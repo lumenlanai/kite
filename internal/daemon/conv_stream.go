@@ -457,6 +457,9 @@ func (s *convStream) flush(now time.Time) bool {
 			s.mu.Unlock()
 			return true
 		}
+		// The uploads took time: the batch below is stamped with the current
+		// time, not the time this pass began.
+		now = time.Now()
 	}
 	if s.sealing || s.parent != "" || now.Before(s.retryAt) ||
 		(len(s.frozen) == 0 && !s.force && s.endValue == nil && len(s.hides) == 0 && s.hideFromSrc == nil &&
@@ -1093,10 +1096,17 @@ func (l *RelayLink) onConvHelloAck(caps []string) {
 	}
 }
 
+// convReplaySem bounds the ended-session replays on this machine. Orphan
+// finishing and an ended uploader's reread take slots from the same limit.
+func (l *RelayLink) convReplaySem() chan struct{} {
+	l.convReplayOnce.Do(func() { l.convReplaySlots = make(chan struct{}, 2) })
+	return l.convReplaySlots
+}
+
 func (l *RelayLink) finishOrphanConvs() {
 	work := make(chan persistedSession)
 	var workers sync.WaitGroup
-	for range 2 {
+	for range cap(l.convReplaySem()) {
 		workers.Go(func() {
 			for record := range work {
 				l.finishOrphanConv(record)
@@ -1133,6 +1143,13 @@ func (l *RelayLink) finishOrphanConv(record persistedSession) {
 // replayEndedConv reads an ended session's native record from the relay
 // cursor on an uploader of its own and sends the End.
 func (l *RelayLink) replayEndedConv(sessionID, vendor, workspace, path string, endedAt int64, clean bool) {
+	slots := l.convReplaySem()
+	select {
+	case slots <- struct{}{}:
+	case <-l.sup.ctx.Done():
+		return
+	}
+	defer func() { <-slots }()
 	row := agentRows[vendor]
 	paths := []string{path}
 	if row.archive.rolloutScan {
