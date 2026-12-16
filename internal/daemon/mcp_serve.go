@@ -185,9 +185,11 @@ func serveMCPConn(ctx context.Context, conn net.Conn, srv *mcpServer) {
 	}
 	out := make(chan outboundResponse, mcpConnResponseQueue)
 	writerDone := make(chan struct{})
-	// A catalog that arrives before the first tools/list response is flushed is announced right
-	// after that flush; whichever side swaps the flag sends the one list_changed.
-	var listChangePending atomic.Bool
+	// A catalog that arrives before this connection's first tools/list response is flushed is
+	// announced right after that flush; whichever side swaps the flag sends the one list_changed.
+	// Both flags belong to the connection: another connection of the same identity listing first
+	// does not consume this one's notice.
+	var listChangePending, connListed atomic.Bool
 	var handlers sync.WaitGroup
 
 	// 单写协程：所有响应都从这里出去，故并发处理不会把两条响应交错进同一行。
@@ -211,12 +213,6 @@ func serveMCPConn(ctx context.Context, conn net.Conn, srv *mcpServer) {
 				if msg.list.toolsListReady != nil {
 					close(msg.list.toolsListReady)
 				}
-				if listChangePending.Swap(false) {
-					if _, err := w.WriteString(`{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}` + "\n"); err != nil || w.Flush() != nil {
-						cancelConn()
-						return
-					}
-				}
 				if srv.log != nil {
 					srv.log.Info("MCP tools listed for the first time", zap.String("session", msg.list.sessionID),
 						zap.Duration("sinceConnect", time.Since(acceptedAt)), zap.Int("responseBytes", len(msg.body)))
@@ -226,6 +222,15 @@ func serveMCPConn(ctx context.Context, conn net.Conn, srv *mcpServer) {
 				}
 			}
 			if msg.listed != "" {
+				if !connListed.Load() {
+					connListed.Store(true)
+					if listChangePending.Swap(false) {
+						if _, err := w.WriteString(`{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}` + "\n"); err != nil || w.Flush() != nil {
+							cancelConn()
+							return
+						}
+					}
+				}
 				// The handshake read only what was cached; now that the list is out, read the
 				// catalogs that were missing or expired (an arriving one sends list_changed).
 				go srv.prefetchRemoteCatalog(msg.listed)
@@ -373,7 +378,7 @@ func serveMCPConn(ctx context.Context, conn net.Conn, srv *mcpServer) {
 					defer verified.liveConns.Add(-1)
 					removeServiceEmitter = srv.mcpServices.addEmitter(hello.sessionID, func() {
 						listChangePending.Store(true)
-						if verified.toolsListedAt.Load() != 0 && listChangePending.Swap(false) {
+						if connListed.Load() && listChangePending.Swap(false) {
 							daemonext.NotifyToolsChanged(daemonext.WithToolsChangedNotifier(connCtx, emit))
 						}
 					})

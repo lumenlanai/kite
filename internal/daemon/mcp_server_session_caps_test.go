@@ -687,6 +687,33 @@ func TestConversationToolsListedAndForwarded(t *testing.T) {
 		send(list + "\n")
 		got = receive()
 		assert(strings.Contains(got, remote) && d.lists.Load() == 6, got)
+
+		// 同一身份的两条连接都在首次列出写出之前遇到目录变化：两条连接都要补发通知。
+		_, key2, err := s.identities.issue("ordinary-2", false)
+		assert(err == nil, "issue second local MCP identity")
+		mcpToolsListDelayForTest.Store(int64(time.Minute))
+		defer mcpToolsListDelayForTest.Store(0)
+		peers := make([]net.Conn, 2)
+		for i := range peers {
+			peer, end := net.Pipe()
+			defer peer.Close()
+			go serveMCPConn(t.Context(), end, s)
+			_, err := peer.Write([]byte(helloLine("ordinary-2", key2) + list + "\n"))
+			assert(err == nil, "write second identity list")
+			peers[i] = peer
+		}
+		synctest.Wait()
+		_, err = peers[0].Write([]byte(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"` + remote + `","arguments":{"query":"列出前变化"}}}` + "\n"))
+		assert(err == nil, "write call before first list")
+		got, _ = readMCPReply(t, peers[0])
+		assert(strings.Contains(got, "列出前变化"), got)
+		time.Sleep(time.Minute) // poll-ok: synctest fake clock, releases the held first lists
+		for _, peer := range peers {
+			first, _ := readMCPReply(t, peer)
+			notice, _ := readMCPReply(t, peer)
+			assert(strings.Contains(first, `"tools"`) && strings.Contains(notice, `"method":"notifications/tools/list_changed"`),
+				"a connection missed the change before its first list: "+first+" | "+notice)
+		}
 	})
 	t.Run("directory deadline and connection replacement", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
