@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -127,7 +128,8 @@ def run(args):
     print(f"shard {args.shard}/{args.total}: estimated {mine['seconds']}s of {[shard['seconds'] for shard in shards]}")
     commands = []
     if mine["packages"]:
-        commands.append(["go", "test", "-race", "-count=1", "-json", *[f"./{p}" for p in mine["packages"]]])
+        # 整包组 -p 2，加上两个大包各一路，同时最多 4 个测试二进制，与 4 核执行器相当。
+        commands.append(["go", "test", "-race", "-count=1", "-p", "2", "-json", *[f"./{p}" for p in mine["packages"]]])
     if mine["packages"]:
         print(f"packages: {' '.join(mine['packages'])}")
     for package in sorted(listed):
@@ -142,6 +144,11 @@ def run(args):
         else:
             continue
         commands.append(["go", "test", "-race", "-count=1", "-json", *selector, f"./{package}"])
+    # 先在一个进程里把本片的测试二进制全部编好：几路 go test 同时起会各自重复编译同一批依赖。
+    targets = sorted({target for command in commands for target in command if target.startswith("./")})
+    began = time.monotonic()
+    warm = subprocess.run(["go", "test", "-race", "-count=1", "-run", "^$", *targets], cwd=ROOT, capture_output=True, text=True)
+    print(f"compiled {len(targets)} packages in {time.monotonic() - began:.0f}s (exit {warm.returncode}; failures are reported by the test run)")
     results = [Results() for _ in commands]
     codes = [0] * len(commands)
 
