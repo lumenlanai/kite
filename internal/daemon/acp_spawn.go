@@ -370,14 +370,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	var stderr lockedBuffer
 	stderrGuard := newRuntimeGuardWriter(&stderr)
 	cmd.Stderr = stderrGuard
-	var stream *convStream
-	if p.convLink != nil {
-		version := ""
-		if managed != nil {
-			version = managed.launch.RuntimeVersion
-		}
-		stream = p.convLink.newConvStream(sessionID, meta.vendor, version, "", meta.workspace)
-	}
+	stream := p.acpConvStream(sessionID, meta.vendor, meta.workspace, managed)
 	s := newACPSession(dshOptions{
 		HandshakeTimeout: -1,
 		Identity:         dshIdentity{ProjectID: meta.actionProjectID, WorkOrderID: meta.actionWorkOrderID, Role: meta.actionRole, Attempt: meta.actionAttempt, PermissionMode: meta.permissionMode, Purpose: meta.purpose},
@@ -433,10 +426,7 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	if startErr != nil {
 		return startErr
 	}
-	if stream != nil {
-		stream.resyncWith = s.resyncACPConv
-		stream.open(s.proj, s.proj.ItemCount() != 0, 0)
-	}
+	s.openConvStream()
 	handedKey = true
 	var envNames []string
 	if managed != nil {
@@ -768,6 +758,27 @@ func (p *ProcSupervisor) spawnACPSession(sessionID string, spec AgentSpec, meta 
 	p.emitSessionAppsNotice(sessionID, meta)
 	p.log.Info("起 DSH ACP 会话", zap.String("session", sessionID), zap.String("agentSession", agentSession), zap.Bool("resumed", resume))
 	return nil
+}
+
+// acpConvStream creates the ingest stream of a new ACP session, or nil when no relay link carries conversations.
+func (p *ProcSupervisor) acpConvStream(sessionID, vendor, workspace string, managed *managedCmd) *convStream {
+	if p.convLink == nil {
+		return nil
+	}
+	version := ""
+	if managed != nil {
+		version = managed.launch.RuntimeVersion
+	}
+	return p.convLink.newConvStream(sessionID, vendor, version, "", workspace)
+}
+
+// openConvStream starts uploading once the agent process has started.
+func (s *acpSession) openConvStream() {
+	if s.convStream == nil {
+		return
+	}
+	s.convStream.resyncWith = s.resyncACPConv
+	s.convStream.open(s.proj, s.proj.ItemCount() != 0, 0)
 }
 
 func (s *acpSession) resyncACPConv(state wire.ConvStreamState) {
