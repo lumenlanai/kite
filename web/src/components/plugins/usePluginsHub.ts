@@ -31,8 +31,8 @@ export type HubView =
 
 /** 「已下载」页签的分节：需要你处理的单列一节在最上，其余按形态分节。一项只进一节；停用的留在自己那一节、排在节末。 */
 export type HubGroup = 'need' | 'package' | 'custom_tools' | 'custom_guide'
-export const HUB_GROUPS: HubGroup[] = ['need', 'package', 'custom_tools', 'custom_guide']
-export function groupOf(x: PluginView): HubGroup {
+const HUB_GROUPS: HubGroup[] = ['need', 'package', 'custom_tools', 'custom_guide']
+function groupOf(x: PluginView): HubGroup {
   if (x.state !== 'disabled') {
     const s = pluginStatus(x)
     if (s.cls === 'bad' || s.cls === 'warn') return 'need'

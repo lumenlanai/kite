@@ -149,7 +149,7 @@ export async function fetchPluginIconURL(sha: string): Promise<string> {
 
 // ── 自建服务 / 说明的名字：由这里按地址、标题生成，撞名时加后缀重试（规则同 relay：服务 `^[a-z][a-z0-9-]{1,15}$`，说明 `^[a-z][a-z0-9-]{0,63}$`）──
 const NAME_SKIP = new Set(['kite', 'lumenlan', 'cli', 'mcp', 'ext', 'deerlight', 'robin', 'flicker', 'keytail', 'beemail', 'lumi', 'platform', 'api', 'www', 'com', 'net', 'org', 'co', 'gov', 'edu', 'ac'])
-export function suggestServiceName(endpoint: string): string {
+function suggestServiceName(endpoint: string): string {
   let host = ''
   try { host = new URL(endpoint.trim()).hostname.toLowerCase() } catch { return 'service' }
   if (/^[\d.]+$/.test(host) || host.includes(':')) return 'service'
@@ -158,7 +158,7 @@ export function suggestServiceName(endpoint: string): string {
   return labels.find((l) => !NAME_SKIP.has(l) && /^[a-z][a-z0-9-]{1,15}$/.test(l)) ?? 'service'
 }
 const randomTail = (n: number) => Array.from({ length: n }, () => 'abcdefghijklmnopqrstuvwxyz0123456789'[Math.floor(Math.random() * 36)]).join('')
-export function suggestGuideName(title: string): string {
+function suggestGuideName(title: string): string {
   const ascii = title.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40)
   return /^[a-z]/.test(ascii) ? ascii : `guide-${randomTail(6)}`
 }
