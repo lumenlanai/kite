@@ -500,6 +500,7 @@
   "upgrade.resumed_notice.state.idle": "关闭时你正空闲，没有进行中的工作。",
   "upgrade.resumed_notice.state.interrupted": "关闭时你正在进行的那一轮被打断了，可能没做完。请先核对现场（文件、分支、正在跑的命令）再接着做。",
   "upgrade.resumed_notice.state.waiting": "关闭时你正停在等人回答的地方，那个问题已随关闭失效，需要的话请重新提出。",
+  "upgrade.resumed_notice.shells_stopped": "更新前这个对话里可能还有后台命令在跑，它们已随更新停止；如果还需要，请检查后重新启动。",
   "upgrade.resumed_notice.members.some": "本会话在这台电脑上一并被关闭的成员：{members}。它们正在自动接回，接回后各自会收到这段说明；每个成员接没接回，读 kite_get_machine_update_status 的 resumePlan（result、code），没接回的需要时用 kite_resume_session 接回。",
   "upgrade.resumed_notice.members.none": "本会话在这台电脑上没有其他成员被关闭。",
   "upgrade.resume_failed.machine_offline": "电脑已离线，请等电脑上线后打开对话手动继续。",

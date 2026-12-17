@@ -792,7 +792,7 @@ func (a *App) applyReliableSessionStarted(ctx context.Context, inbox TerminalInb
 		if !resume {
 			a.upgradeScheduler.completeStart(inbox.MachineID)
 		}
-		a.maybeDispatchDeferredUpgrade(inbox.MachineID)
+		a.wakeUpgrade(inbox.MachineID)
 	}()
 	switch a.admitSessionStartedLocked(inbox.MachineID, event, runID) {
 	case startedNACK:
@@ -1152,7 +1152,7 @@ func (a *App) applyReliableSessionDone(ctx context.Context, inbox TerminalInboxE
 	defer func() {
 		unlockLifecycle()
 		if retErr == nil {
-			a.maybeDispatchDeferredUpgradeLocked(inbox.MachineID)
+			a.wakeUpgrade(inbox.MachineID)
 		}
 		unlockMachine()
 		if failStarting {

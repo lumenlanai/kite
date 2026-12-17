@@ -54,17 +54,20 @@ type upgradeExpect struct {
 	Target        string
 	Sessions      []string
 	PendingStarts int
+	ConnectedAt   int64
+	ReleaseJobs   []machineUpdateReleaseJob
 }
 
 type machineUpgradeResult struct {
-	NextAt  time.Time
-	RunID   string
-	Unknown bool
-	Code    int // 非 0 = 失败，按状态码与文案回
-	Err     string
-	Target  string
-	Planned int
-	Changed bool // 与预览冻结的范围不一致，没有下发
+	NextAt         time.Time
+	RunID          string
+	Unknown        bool
+	ScheduledUntil time.Time
+	Code           int // 非 0 = 失败，按状态码与文案回
+	Err            string
+	Target         string
+	Planned        int
+	Changed        bool // 与预览冻结的范围不一致，没有下发
 }
 
 func (a *App) startMachineUpgrade(actor, id string, resume bool, origin auditOrigin, expect *upgradeExpect) machineUpgradeResult {
@@ -78,106 +81,133 @@ func (a *App) startMachineUpgradeTracked(actor, id string, resume bool, origin a
 	if code, msg := a.checkMachineOwner(id, actor); code != 0 {
 		return machineUpgradeResult{Code: code, Err: msg}
 	}
-	// Serialize both legacy and confirmed dispatch against automatic and scheduled sends.
-	unlock := a.lockMachineLifecycle(id)
-	defer unlock()
-	target := a.manualTargetFor(id)
-	if target == "" {
-		return machineUpgradeResult{Code: http.StatusConflict, Err: "服务端未配置接入程序目标版本，无法立即升级"}
+	ctx, cancel := context.WithTimeout(context.Background(), fleetUpdatePolicy.Heartbeat)
+	defer cancel()
+	rec := a.upgradeWaiting.schedule(id)
+	var schedule machineUpdateRunRecord
+	if rec.ScheduleRunID != "" && a.hasMachineUpdatePersistence() {
+		var err error
+		schedule, _, err = a.loadMachineUpdateRun(ctx, rec.ScheduledBy, id, rec.ScheduleRunID)
+		if err != nil {
+			return machineUpgradeResult{Code: http.StatusServiceUnavailable, Err: "request_unavailable"}
+		}
 	}
+	unlock := a.lockMachineLifecycle(id)
 	machine, found := a.registry.Get(id)
-	if !found || !machine.Online {
+	conn, online := a.hub.DaemonConn(id)
+	if !found || !machine.Online || !online {
+		unlock()
 		return machineUpgradeResult{Code: http.StatusConflict, Err: "machine_offline"}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	target := a.manualPendingTargetFor(&machine)
 	activity := a.machineActivity(ctx, machine)
-	cancel()
-	if !machine.UpgradeBlockersKnown || !activity.known || activity.busy {
-		if tokenHash != "" {
+	releaseJobs := machineUpdateReleaseJobs(machine.UpgradeBlockers)
+	if expect == nil {
+		if !machine.UpgradeBlockersKnown || !activity.known || activity.strictBusy {
+			unlock()
+			return machineUpgradeResult{Code: http.StatusConflict, Err: "preview_stale"}
+		}
+	} else {
+		sort.Strings(activity.ids)
+		if target == "" || expect.Target != target || expect.ConnectedAt == 0 || machine.ConnectedAt.UnixMilli() != expect.ConnectedAt ||
+			!a.hub.isCurrentDaemon(id, conn) || !machine.UpgradeBlockersKnown || !activity.known ||
+			activity.pending != expect.PendingStarts || !slices.Equal(activity.ids, expect.Sessions) ||
+			slices.ContainsFunc(activity.reasons, func(r wire.UpdateWaitReason) bool { return r.Code == "unknown_session" }) ||
+			!slices.Equal(releaseJobs, expect.ReleaseJobs) {
+			unlock()
 			return machineUpgradeResult{Changed: true}
 		}
-		return machineUpgradeResult{Code: http.StatusConflict, Err: "preview_stale"}
 	}
-	if expect != nil {
-		running := nonNilStrings(activity.ids)
-		sort.Strings(running)
-		if target != expect.Target || !reflect.DeepEqual(running, nonNilStrings(expect.Sessions)) {
-			return machineUpgradeResult{Changed: true}
-		}
+	if target == "" {
+		unlock()
+		return machineUpgradeResult{Code: http.StatusConflict, Err: "no_update_pending"}
 	}
-	if !a.hasMachineUpdatePersistence() {
+	if !a.hasMachineUpdatePersistence() || a.upgradeWaiting.schedule(id).ScheduleRunID != rec.ScheduleRunID {
+		unlock()
 		return machineUpgradeResult{Code: http.StatusServiceUnavailable, Err: "request_unavailable"}
 	}
-	conn, _ := a.hub.DaemonConn(id)
 	now := a.sessions.now()
-	if tokenHash != "" {
-		a.upgradeScheduler.clearFailureBackoff(id)
+	if len(releaseJobs) != 0 && expect != nil {
+		unlock()
+		out, err := a.writeMachineUpdateSchedule(ctx, actor, credential, id, target, tokenHash, "now", schedule)
+		if err != nil {
+			return machineUpgradeResult{Code: http.StatusServiceUnavailable, Err: "request_unavailable"}
+		}
+		runID, _ := out["runId"].(string)
+		until, _ := out["until"].(time.Time)
+		return machineUpgradeResult{RunID: runID, Target: target, ScheduledUntil: until, Changed: runID == ""}
+	}
+	if attempt := a.currentUpgradeAttempt(id); attempt != nil {
+		connProgress := conn.upgradeProgress.Load()
+		if expect != nil && attempt.Target == target && attempt.RunOwner == "" && attempt.ForcedAt.IsZero() &&
+			attempt.Phase == "shutdown_sent" && !attempt.Legacy &&
+			(connProgress == nil || !connProgress.InProgress) {
+			attempt.Phase = "joining"
+			rows, _ := a.updateRunSessionRows(id)
+			run := machineUpdateRunRecord{RunID: attempt.RunID, MachineID: id, AccountID: actor, Target: target, Mode: "now",
+				StartedAt: now.UTC(), DispatchedAt: now.UTC(), Outcome: "dispatched", Sessions: rows, CredentialID: credential, ConfirmationHash: tokenHash}
+			unlock()
+			return a.joinMachineUpgrade(ctx, attempt, run)
+		}
+		unlock()
+		return machineUpgradeResult{RunID: attempt.RunID, Code: http.StatusConflict, Err: "update_in_progress"}
 	}
 	if reason, source := a.upgradeSendWaitReason(id, target, now, true); reason.Code != "" {
+		unlock()
 		a.logUpgradeBlocked(id, reason, source)
-		switch reason.Code {
-		case "update_in_progress":
-			return machineUpgradeResult{Code: http.StatusConflict, Err: "update_in_progress"}
-		case "backoff":
-			return machineUpgradeResult{Code: http.StatusConflict, Err: "backoff", NextAt: reason.NextAt}
-		default:
-			return machineUpgradeResult{Code: http.StatusConflict, Err: "no_update_pending"}
-		}
+		return machineUpgradeResult{RunID: reason.RunID, NextAt: reason.NextAt, Code: http.StatusConflict, Err: reason.Code}
 	}
-	// 决定执行：关停名单先落库，再发升级帧。同一台电脑、同一个目标同时只允许一份名单。
-	if active, ok := a.activeUpgradeShutdownList(id); ok && active != upgradeShutdownListKey(id, target) {
+	attempt := a.reserveAttemptLocked(machine, target, "manual", now, machineUpdateRunRecord{})
+	if attempt == nil {
+		unlock()
 		return machineUpgradeResult{Code: http.StatusConflict, Err: "update_in_progress"}
 	}
-	if a.beginUpgradeShutdown(id, target, actor, true) {
-		a.closeUpdateWindowLocked(id, updateWindowHandedOff, a.sessions.now())
+	rows, _ := a.updateRunSessionRows(id)
+	run := machineUpdateRunRecord{RunID: uuid.NewString(), MachineID: id, AccountID: actor, Target: target, Mode: "now",
+		StartedAt: now.UTC(), DispatchedAt: now.UTC(), Outcome: "dispatched", Sessions: rows, CredentialID: credential, ConfirmationHash: tokenHash}
+	attempt.RunID, attempt.RunOwner, attempt.Manual = run.RunID, actor, &run
+	if schedule.Outcome == "scheduled" && now.Before(rec.ScheduledUntil) {
+		attempt.Schedule = schedule
 	}
-	if !a.hub.isCurrentDaemon(id, conn) {
-		return machineUpgradeResult{Code: http.StatusConflict, Err: "machine_offline"}
+	unlock()
+	result := a.prepareUpgradeAttempt(id, attempt)
+	if result.Code == 0 && !result.Changed && !result.Unknown {
+		a.audit.Log(origin.entry(AuditEntry{Kind: AuditDaemonUpgrade, MachineID: id, Actor: actor,
+			Detail: fmt.Sprintf("user-forced -> %s (Force=true) resume=%d", target, result.Planned)}))
 	}
-	runID := uuid.NewString()
-	startedAt := time.Now().UTC()
-	rows, continuable := a.updateRunSessionRows(id)
-	planned := len(continuable)
-	receipt, _ := json.Marshal(map[string]any{"status": "update_started", "runId": runID, "target": target, "sessionsToResume": planned})
-	dbCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := a.saveMachineUpdateRun(dbCtx, machineUpdateRunRecord{RunID: runID, MachineID: id, AccountID: actor,
-		ConfirmationHash: tokenHash, CredentialID: credential, Receipt: receipt, Target: target, Mode: "now",
-		StartedAt: startedAt, DispatchedAt: startedAt, Outcome: "dispatched", Sessions: rows}); err != nil {
+	return result
+}
+
+// An unbound automatic attempt already has a unique provisional RunID.
+func (a *App) joinMachineUpgrade(ctx context.Context, attempt *upgradeAttempt, run machineUpdateRunRecord) machineUpgradeResult {
+	err := a.saveMachineUpdateRun(ctx, run)
+	unlock := a.lockMachineLifecycle(run.MachineID)
+	if a.currentUpgradeAttempt(run.MachineID) != attempt || !a.attemptTargetAvailable(run.MachineID, attempt) {
+		if a.currentUpgradeAttempt(run.MachineID) == attempt {
+			attempt.Phase = "shutdown_sent"
+			if err == nil {
+				attempt.RunOwner = run.AccountID
+			}
+		}
+		unlock()
+		if err == nil {
+			a.cancelPreparedUpgradeRun(run.MachineID, attempt, "state_changed")
+		}
+		a.wakeUpgrade(run.MachineID)
+		return machineUpgradeResult{Changed: true}
+	}
+	attempt.Phase = "shutdown_sent"
+	if err != nil {
+		unlock()
+		a.wakeUpgrade(run.MachineID)
 		return machineUpgradeResult{Code: http.StatusServiceUnavailable, Err: "request_unavailable"}
 	}
-	f, err := wire.NewFrame(wire.TypeDaemonUpgrade, wire.DaemonUpgrade{
-		TargetVersion: target, NoDelta: !a.cfg.UpdateDelta, Force: true, RunID: runID, Reason: wire.UpgradeReasonUserForced,
-		ExpiresAt: startedAt.Add(fleetUpdatePolicy.InstallTimeout).Format(time.RFC3339Nano),
-	})
-	if err != nil {
-		return machineUpgradeResult{RunID: runID, Target: target, Unknown: true}
-	}
-	f.MachineID = id
-	// 在线才下发；离线机 SendToDaemon 返 false → 明确告知，不假装已触发。
-	// 名单留着：兜底扫描会在电脑上线后继续这次关停 / 升级。
-	if !a.enqueueMachineUpgradeLocked(id, f, target, conn, now) {
-		receipt, _ := json.Marshal(map[string]any{"status": "result_unknown", "runId": runID, "target": target})
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if a.upgradeWaiting.db == nil {
-			if err := a.updateRunRepo.MarkUnknown(runID, "send_unavailable", receipt); err == nil {
-				return machineUpgradeResult{RunID: runID, Target: target, Unknown: true}
-			}
-			return machineUpgradeResult{RunID: runID, Target: target, Planned: planned}
-		}
-		if _, err := a.upgradeWaiting.db.ExecContext(ctx, `UPDATE machine_update_runs SET outcome='unknown',reason='send_unavailable',finished_at=?,receipt_json=? WHERE run_id=? AND outcome='dispatched'`, time.Now().UTC(), string(receipt), runID); err == nil {
-			return machineUpgradeResult{RunID: runID, Target: target, Unknown: true}
-		}
-		// A persisted receipt remains authoritative when the result write fails.
-		return machineUpgradeResult{RunID: runID, Target: target, Planned: planned}
-	}
-	a.upgradeScheduler.markShutdownForced(id, target)
-	a.audit.Log(origin.entry(AuditEntry{
-		Kind: AuditDaemonUpgrade, MachineID: id, Actor: actor,
-		Detail: fmt.Sprintf("user-forced -> %s (Force=true) resume=%d", target, planned),
-	}))
-	return machineUpgradeResult{Target: target, Planned: planned, RunID: runID}
+	attempt.Owner, attempt.RunOwner = "manual", run.AccountID
+	sent, reason := a.sendAttemptForceLocked(run.MachineID, attempt.ID, "user-forced")
+	a.noteAttemptWait(run.MachineID, attempt, reason, a.sessions.now())
+	unlock()
+	a.wakeUpgrade(run.MachineID)
+	return machineUpgradeResult{RunID: run.RunID, Target: run.Target, Planned: attempt.ListSize, Unknown: !sent}
 }
 
 // ── 改设置 ──
@@ -520,6 +550,9 @@ func (a *App) machineUpdateStatus(ctx context.Context, owner, machineID, runID s
 	if m.UpdateWindowUntil != nil {
 		out["windowUntil"] = m.UpdateWindowUntil
 	}
+	if m.UpdateScheduleMode != "" {
+		out["scheduleMode"] = m.UpdateScheduleMode
+	}
 	if target := a.manualPendingTargetFor(&m); target != "" {
 		out["targetVersion"] = target
 	}
@@ -545,28 +578,44 @@ func (a *App) machineUpdateStatus(ctx context.Context, owner, machineID, runID s
 // scheduleMachineUpdate atomically persists the queue entry and its receipt.
 // The lifecycle lock serializes it with new session admission on this relay.
 func (a *App) scheduleMachineUpdate(ctx context.Context, owner, credential, machineID, target, tokenHash string, sessions []string, pendingStarts int) (any, error) {
-	if a.upgradeWaiting.db == nil {
-		return nil, errors.New("request_unavailable")
-	}
 	unlock := a.lockMachineLifecycle(machineID)
-	defer unlock()
 	if code, _ := a.checkMachineOwner(machineID, owner); code != 0 {
+		unlock()
 		return nil, errors.New("not_owner")
 	}
-	current := append([]string{}, a.sessions.RunningByMachine(machineID)...)
+	current := a.sessions.RunningByMachine(machineID)
 	sort.Strings(current)
-	if target != a.manualTargetFor(machineID) || a.upgradeScheduler.pendingStarts(machineID) != 0 || !reflect.DeepEqual(current, nonNilStrings(sessions)) {
+	valid := target == a.manualTargetFor(machineID) && a.upgradeScheduler.pendingStarts(machineID) == pendingStarts && slices.Equal(current, sessions)
+	unlock()
+	if !valid {
 		return map[string]any{"status": "preview_stale"}, nil
 	}
-	now := time.Now().UTC()
+	return a.writeMachineUpdateSchedule(ctx, owner, credential, machineID, target, tokenHash, "when_idle", machineUpdateRunRecord{})
+}
+
+func (a *App) writeMachineUpdateSchedule(ctx context.Context, owner, credential, machineID, target, tokenHash, mode string, replaced machineUpdateRunRecord) (map[string]any, error) {
+	u := &a.upgradeWaiting
+	if u.db == nil {
+		return nil, errors.New("request_unavailable")
+	}
+	now := a.sessions.now().UTC()
 	until := now.Add(fleetUpdatePolicy.ScheduleWindow)
 	runID := uuid.NewString()
-	receipt, _ := json.Marshal(map[string]any{"status": "scheduled", "runId": runID, "until": until})
-	tx, err := a.upgradeWaiting.db.BeginTx(ctx, nil)
+	out := map[string]any{"status": "scheduled", "runId": runID, "until": until}
+	if mode == "now" {
+		out["waitingFor"] = "release_job"
+	}
+	receipt, _ := json.Marshal(out)
+	tx, err := u.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, errors.New("request_unavailable")
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer tx.Rollback()
+	if replaced.RunID != "" {
+		if _, err := writeScheduleSettlement(ctx, tx, replaced, "cancelled", "replaced_by_now", now, nil); err != nil {
+			return nil, errors.New("request_unavailable")
+		}
+	}
 	if _, err = tx.ExecContext(ctx, `INSERT IGNORE INTO machine_upgrade_waiting (machine_id,since,updated_at) VALUES (?,?,?)`, machineID, now, now); err != nil {
 		return nil, errors.New("request_unavailable")
 	}
@@ -581,14 +630,17 @@ func (a *App) scheduleMachineUpdate(ctx context.Context, owner, credential, mach
 	if count != 1 {
 		return map[string]any{"status": "preview_stale"}, nil
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO machine_update_runs (run_id,machine_id,account_id,confirmation_hash,credential_id,receipt_json,target,mode,started_at,outcome,reason,sessions_json) VALUES (?,?,?,?,?,?,?,'when_idle',?,'scheduled','','[]')`, runID, machineID, owner, tokenHash, credential, string(receipt), target, now)
-	if err != nil {
+	run := machineUpdateRunRecord{RunID: runID, MachineID: machineID, AccountID: owner, ConfirmationHash: tokenHash,
+		CredentialID: credential, Receipt: receipt, Target: target, Mode: mode, StartedAt: now, Outcome: "scheduled"}
+	if err := insertMachineUpdateRun(ctx, tx, run); err != nil {
 		return nil, errors.New("request_unavailable")
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, errors.New("request_unavailable")
 	}
-	u := &a.upgradeWaiting
+	if replaced.RunID != "" {
+		a.clearSettledSchedule(machineID, replaced.RunID)
+	}
 	u.mu.Lock()
 	if u.rows == nil {
 		u.rows = map[string]upgradeWaitRecord{}
@@ -597,17 +649,22 @@ func (a *App) scheduleMachineUpdate(ctx context.Context, owner, credential, mach
 	if rec.Since.IsZero() {
 		rec.Since = now
 	}
-	rec.State, rec.StateSince, rec.ScheduledBy, rec.ScheduledUntil, rec.ScheduleRunID = "scheduled", now, owner, until, runID
+	rec.State, rec.StateSince, rec.ScheduledBy, rec.ScheduledUntil, rec.ScheduleRunID, rec.ScheduleMode = "scheduled", now, owner, until, runID, mode
 	u.rows[machineID] = rec
 	u.mu.Unlock()
-	a.closeUpdateWindowLocked(machineID, updateWindowTargetGone, a.sessions.now())
+	a.wakeUpgrade(machineID)
 	a.broadcastFleet()
-	return decodePreviewResult(receipt)
+	return out, nil
 }
 
 func (a *App) skipMachineUpdateWindow(owner, machineID, target, windowID string) (any, error) {
 	unlock := a.lockMachineLifecycle(machineID)
-	defer unlock()
+	defer func() {
+		unlock()
+		a.flushUpgradeWindowReleases(machineID)
+		a.refreshMachineUpdateSnapshot(machineID, a.sessions.now())
+		a.broadcastFleet()
+	}()
 	if code, _ := a.checkMachineOwner(machineID, owner); code != 0 {
 		return nil, errors.New("not_owner")
 	}
@@ -625,72 +682,49 @@ func (a *App) skipMachineUpdateWindow(owner, machineID, target, windowID string)
 }
 
 func (a *App) cancelMachineUpdateSchedule(ctx context.Context, owner, credential, machineID, target, expectedRunID, tokenHash string) (any, error) {
-	if expectedRunID == "" {
-		// 自动更新已经开始关停：不能取消（U5），回 update_in_progress；还没开始就没有可取消的。
-		unlock := a.lockMachineLifecycle(machineID)
-		defer unlock()
-		defer a.broadcastFleet()
-		if a.hasOpenUpgradeShutdown(machineID) || a.upgradeScheduler.isDraining(machineID) {
-			return nil, errors.New("update_in_progress")
-		}
+	unlock := a.lockMachineLifecycle(machineID)
+	rec := a.upgradeWaiting.schedule(machineID)
+	if attempt := a.currentUpgradeAttempt(machineID); attempt != nil && (expectedRunID == "" || attempt.RunID == expectedRunID) {
+		unlock()
+		return nil, errors.New("update_in_progress")
+	}
+	unlock()
+	if rec.ScheduleRunID == "" {
 		return nil, errors.New("nothing_scheduled")
+	}
+	if expectedRunID != rec.ScheduleRunID || owner != rec.ScheduledBy {
+		return map[string]any{"status": "preview_stale"}, nil
 	}
 	if a.upgradeWaiting.db == nil {
 		return nil, errors.New("request_unavailable")
 	}
-	unlock := a.lockMachineLifecycle(machineID)
-	defer unlock()
-	u := &a.upgradeWaiting
-	defer a.broadcastFleet()
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	rec, ok := u.rows[machineID]
-	if !ok || rec.ScheduleRunID == "" {
-		return nil, errors.New("nothing_scheduled")
+	run, found, err := a.loadMachineUpdateRun(ctx, owner, machineID, expectedRunID)
+	if err != nil || !found {
+		return nil, errors.New("request_unavailable")
 	}
-	if rec.ScheduleRunID != expectedRunID || rec.ScheduledBy != owner {
-		return map[string]any{"status": "preview_stale"}, nil
+	now := a.sessions.now().UTC()
+	tx, err := a.upgradeWaiting.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, errors.New("request_unavailable")
 	}
-	// 已经开始关停 / 已下发：取消不了（U5）。
-	if a.hasOpenUpgradeShutdown(machineID) || a.upgradeScheduler.isDraining(machineID) {
+	defer tx.Rollback()
+	changed, err := writeScheduleSettlement(ctx, tx, run, "cancelled", "", now, nil)
+	if err != nil {
+		return nil, errors.New("request_unavailable")
+	}
+	if !changed {
 		return nil, errors.New("update_in_progress")
 	}
-	tx, err := u.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, errors.New("request_unavailable")
-	}
-	defer func() { _ = tx.Rollback() }()
-	result, err := tx.ExecContext(ctx, `UPDATE machine_upgrade_waiting SET scheduled_by='',scheduled_until=NULL,schedule_run_id='',updated_at=? WHERE machine_id=? AND schedule_run_id=?`, time.Now().UTC(), machineID, expectedRunID)
-	if err != nil {
-		return nil, errors.New("request_unavailable")
-	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return nil, errors.New("request_unavailable")
-	}
-	if n != 1 {
-		return map[string]any{"status": "preview_stale"}, nil
-	}
-	result, err = tx.ExecContext(ctx, `UPDATE machine_update_runs SET outcome='cancelled',finished_at=? WHERE run_id=? AND account_id=? AND machine_id=? AND outcome='scheduled'`, time.Now().UTC(), expectedRunID, owner, machineID)
-	if err != nil {
-		return nil, errors.New("request_unavailable")
-	}
-	n, err = result.RowsAffected()
-	if err != nil {
-		return nil, errors.New("request_unavailable")
-	}
-	if n != 1 {
-		return map[string]any{"status": "preview_stale"}, nil
-	}
 	receipt, _ := json.Marshal(map[string]any{"status": "schedule_cancelled"})
-	_, err = tx.ExecContext(ctx, `INSERT INTO machine_update_runs (run_id,machine_id,account_id,confirmation_hash,credential_id,receipt_json,target,mode,started_at,finished_at,outcome,reason,sessions_json) VALUES (?,?,?,?,?,?,?,'cancel',?,?,'cancelled','','[]')`, uuid.NewString(), machineID, owner, tokenHash, credential, string(receipt), target, time.Now().UTC(), time.Now().UTC())
-	if err != nil {
+	err = insertMachineUpdateRun(ctx, tx, machineUpdateRunRecord{
+		RunID: uuid.NewString(), MachineID: machineID, AccountID: owner, Target: target, Mode: "cancel",
+		StartedAt: now, FinishedAt: now, Outcome: "cancelled", ConfirmationHash: tokenHash, CredentialID: credential, Receipt: receipt,
+	})
+	if err != nil || tx.Commit() != nil {
 		return nil, errors.New("request_unavailable")
 	}
-	if err = tx.Commit(); err != nil {
-		return nil, errors.New("request_unavailable")
-	}
-	rec.ScheduledBy, rec.ScheduleRunID, rec.ScheduledUntil = "", "", time.Time{}
-	u.rows[machineID] = rec
-	return map[string]any{"status": "schedule_cancelled"}, nil
+	a.clearSettledSchedule(machineID, expectedRunID)
+	a.wakeUpgrade(machineID)
+	a.broadcastFleet()
+	return decodePreviewResult(receipt)
 }

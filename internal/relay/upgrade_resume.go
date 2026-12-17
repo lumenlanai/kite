@@ -101,6 +101,14 @@ func (a *App) saveMachineUpdateRun(ctx context.Context, run machineUpdateRunReco
 	if a.upgradeWaiting.db == nil {
 		return a.updateRunRepo.Save(run)
 	}
+	return insertMachineUpdateRun(ctx, a.upgradeWaiting.db, run)
+}
+
+type machineUpdateRunWriter interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func insertMachineUpdateRun(ctx context.Context, writer machineUpdateRunWriter, run machineUpdateRunRecord) error {
 	rows := run.Sessions
 	if rows == nil {
 		rows = []machineUpdateRunSession{}
@@ -119,7 +127,11 @@ func (a *App) saveMachineUpdateRun(ctx context.Context, run machineUpdateRunReco
 	if !run.DispatchedAt.IsZero() {
 		dispatched = run.DispatchedAt.UTC()
 	}
-	_, err = a.upgradeWaiting.db.ExecContext(ctx, `INSERT INTO machine_update_runs (run_id,machine_id,account_id,confirmation_hash,credential_id,receipt_json,target,mode,started_at,dispatched_at,outcome,reason,sessions_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, run.RunID, run.MachineID, run.AccountID, token, run.CredentialID, receipt, run.Target, run.Mode, run.StartedAt.UTC(), dispatched, run.Outcome, run.Reason, string(data))
+	var finished any
+	if !run.FinishedAt.IsZero() {
+		finished = run.FinishedAt.UTC()
+	}
+	_, err = writer.ExecContext(ctx, `INSERT INTO machine_update_runs (run_id,machine_id,account_id,confirmation_hash,credential_id,receipt_json,target,mode,started_at,dispatched_at,finished_at,outcome,reason,sessions_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, run.RunID, run.MachineID, run.AccountID, token, run.CredentialID, receipt, run.Target, run.Mode, run.StartedAt.UTC(), dispatched, finished, run.Outcome, run.Reason, string(data))
 	return err
 }
 
@@ -245,115 +257,141 @@ func (a *App) sweepMachineUpdateRecovery(ctx context.Context, now time.Time) {
 	if a.upgradeWaiting.db == nil {
 		return
 	}
-	// A committed dispatch with no confirmed target by the install deadline is
-	// uncertain, not a licence to retransmit.
-	for _, timeout := range []struct {
-		state, column, outcome, reason string
-		cutoff                         time.Time
-	}{
-		{"dispatched", "dispatched_at", "unknown", "reconnect_timeout", now.Add(-fleetUpdatePolicy.InstallTimeout)},
-		{"scheduled", "started_at", "expired", "schedule_expired", now.Add(-fleetUpdatePolicy.ScheduleWindow)},
-	} {
-		query := `SELECT run_id FROM machine_update_runs WHERE outcome=? AND ` + timeout.column + ` IS NOT NULL AND ` + timeout.column + `<=? ORDER BY ` + timeout.column + ` LIMIT 100`
-		rows, err := a.upgradeWaiting.db.QueryContext(ctx, query, timeout.state, timeout.cutoff)
-		if err != nil {
-			a.log.Warn("machine update timeout probe failed", zap.Error(err))
-			return
-		}
-		ids := []string{}
-		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
-				rows.Close()
-				return
-			}
-			ids = append(ids, id)
-		}
-		if err = rows.Err(); err != nil {
-			rows.Close()
-			return
-		}
-		rows.Close()
-		for _, id := range ids {
-			_, err = a.upgradeWaiting.db.ExecContext(ctx, `UPDATE machine_update_runs SET outcome=?,reason=?,finished_at=? WHERE run_id=? AND outcome=?`, timeout.outcome, timeout.reason, now, id, timeout.state)
-			if err != nil {
-				a.log.Warn("machine update timeout write failed", zap.Error(err))
-				return
+	_, err := a.upgradeWaiting.db.ExecContext(ctx, `UPDATE machine_update_runs SET outcome='unknown',reason='reconnect_timeout',finished_at=? WHERE outcome='dispatched' AND dispatched_at<=? ORDER BY dispatched_at LIMIT 100`, now, now.Add(-fleetUpdatePolicy.InstallTimeout))
+	if err != nil {
+		a.log.Warn("machine update timeout write failed", zap.Error(err))
+	}
+	for _, machine := range a.registry.List() {
+		rec := a.upgradeWaiting.schedule(machine.ID)
+		if rec.ScheduleRunID != "" {
+			if now.Before(rec.ScheduledUntil) {
+				a.wakeUpgrade(machine.ID)
+			} else {
+				a.expireScheduledUpgrade(ctx, machine, now)
 			}
 		}
 	}
-	for _, machine := range a.registry.List() {
-		a.dispatchScheduledMachineUpdate(ctx, machine.ID, now)
+	a.retryUpgradeScheduleNotices(ctx)
+}
+
+func (a *App) settleScheduleTx(ctx context.Context, run machineUpdateRunRecord, outcome, reason string, now time.Time, sessions []machineUpdateRunSession) (bool, error) {
+	tx, err := a.upgradeWaiting.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	claimed, err := writeScheduleSettlement(ctx, tx, run, outcome, reason, now, sessions)
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	a.clearSettledSchedule(run.MachineID, run.RunID)
+	return claimed, nil
+}
+
+func writeScheduleSettlement(ctx context.Context, tx *sql.Tx, run machineUpdateRunRecord, outcome, reason string, now time.Time, sessions []machineUpdateRunSession) (bool, error) {
+	column := "finished_at"
+	if outcome == "dispatched" {
+		column = "dispatched_at"
+	}
+	var payload any
+	if sessions != nil {
+		data, err := json.Marshal(sessions)
+		if err != nil {
+			return false, err
+		}
+		payload = string(data)
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE machine_update_runs SET outcome=?,reason=?,`+column+`=?,sessions_json=COALESCE(?,sessions_json) WHERE run_id=? AND account_id=? AND machine_id=? AND target=? AND outcome='scheduled'`,
+		outcome, reason, now.UTC(), payload, run.RunID, run.AccountID, run.MachineID, run.Target)
+	if err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE machine_upgrade_waiting SET scheduled_by='',scheduled_until=NULL,schedule_run_id='',updated_at=? WHERE machine_id=? AND schedule_run_id=?`, now.UTC(), run.MachineID, run.RunID); err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
+
+var errUpgradeScheduleSettled = errors.New("upgrade schedule already settled")
+
+func (a *App) persistUpgradeAttempt(ctx context.Context, machineID string, attempt *upgradeAttempt) error {
+	run := attempt.Schedule
+	if attempt.Manual == nil {
+		if run.RunID == "" {
+			return nil
+		}
+		reason := "automatic"
+		if attempt.Owner == "scheduled" {
+			reason = "scheduled"
+		}
+		rows, _ := a.updateRunSessionRows(machineID)
+		changed, err := a.settleScheduleTx(ctx, run, "dispatched", reason, attempt.ReservedAt, rows)
+		if err != nil {
+			return err
+		}
+		if !changed {
+			return errUpgradeScheduleSettled
+		}
+		return nil
+	}
+	if run.RunID == "" {
+		return a.saveMachineUpdateRun(ctx, *attempt.Manual)
+	}
+	tx, err := a.upgradeWaiting.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := writeScheduleSettlement(ctx, tx, run, "cancelled", "replaced_by_now", attempt.ReservedAt, nil); err != nil {
+		return err
+	}
+	if err := insertMachineUpdateRun(ctx, tx, *attempt.Manual); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	a.clearSettledSchedule(machineID, run.RunID)
+	return nil
+}
+
+func (a *App) cancelPreparedUpgradeRun(machineID string, attempt *upgradeAttempt, reason string) {
+	if a.upgradeWaiting.db == nil || attempt.RunOwner == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), fleetUpdatePolicy.Heartbeat)
+	defer cancel()
+	if _, err := a.upgradeWaiting.db.ExecContext(ctx, `UPDATE machine_update_runs SET outcome='cancelled',reason=?,finished_at=? WHERE machine_id=? AND run_id=? AND outcome='dispatched'`,
+		reason, a.sessions.now().UTC(), machineID, attempt.RunID); err != nil {
+		a.log.Warn("prepared update run cancellation failed", zap.Error(err))
 	}
 }
 
-func (a *App) dispatchScheduledMachineUpdate(ctx context.Context, machineID string, now time.Time) {
-	unlock := a.lockMachineLifecycle(machineID)
-	defer unlock()
-	machine, ok := a.registry.Get(machineID)
-	if !ok || !a.scheduledUpdateReady(ctx, machine, now) {
-		return
-	}
+func (a *App) clearSettledSchedule(machineID, runID string) {
 	u := &a.upgradeWaiting
 	u.mu.Lock()
 	rec := u.rows[machineID]
+	if rec.ScheduleRunID == runID {
+		rec.ScheduledBy, rec.ScheduleRunID, rec.ScheduleMode, rec.ScheduledUntil = "", "", "", time.Time{}
+		u.rows[machineID] = rec
+	}
 	u.mu.Unlock()
-	if rec.ScheduleRunID == "" || rec.ScheduledBy == "" {
-		return
-	}
-	run, found, err := a.loadMachineUpdateRun(ctx, rec.ScheduledBy, machineID, rec.ScheduleRunID)
-	if err != nil || !found || run.Outcome != "scheduled" || run.Target != a.manualTargetFor(machineID) {
-		return
-	}
-	conn, _ := a.hub.DaemonConn(machineID)
-	if reason, source := a.upgradeSendWaitReason(machineID, run.Target, now, false); reason.Code != "" {
-		a.noteUpdateWait(machineID, "scheduled", []wire.UpdateWaitReason{reason})
-		a.logUpgradeBlocked(machineID, reason, source)
-		return
-	}
-	if !a.upgradeScheduler.beginDrain(machineID, run.Target) {
-		return
-	}
-	if a.upgradeScheduler.pendingPhaseDeliveries(machineID) != 0 {
-		a.upgradeScheduler.clearDrain(machineID)
-		return
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			a.upgradeScheduler.clearDrain(machineID)
+	a.noteUpdateWait(machineID, "scheduled", nil, func() bool {
+		state := a.upgradeWaiting.reasons[machineID]
+		if state == nil {
+			return true
 		}
-	}()
-	rows, _ := a.updateRunSessionRows(machineID)
-	payload, err := json.Marshal(rows)
-	if err != nil {
-		return
-	}
-	frame, err := wire.NewFrame(wire.TypeDaemonUpgrade, wire.DaemonUpgrade{TargetVersion: run.Target, NoDelta: !a.cfg.UpdateDelta, RunID: run.RunID, DelaySeconds: a.upgradeDelaySeconds(), ExpiresAt: now.Add(fleetUpdatePolicy.InstallTimeout).UTC().Format(time.RFC3339Nano)})
-	if err != nil {
-		return
-	}
-	frame.MachineID = machineID
-	changed, err := u.db.ExecContext(ctx, `UPDATE machine_update_runs SET outcome='dispatched',dispatched_at=?,sessions_json=? WHERE run_id=? AND account_id=? AND machine_id=? AND outcome='scheduled'`, now, string(payload), run.RunID, run.AccountID, machineID)
-	if err != nil {
-		a.log.Warn("scheduled update claim failed", zap.Error(err))
-		return
-	}
-	n, err := changed.RowsAffected()
-	if err != nil || n != 1 {
-		return
-	}
-	committed = true
-	if !a.enqueueMachineUpgradeLocked(machineID, frame, run.Target, conn, now) {
-		a.upgradeScheduler.clearDrain(machineID)
-		_, err = u.db.ExecContext(ctx, `UPDATE machine_update_runs SET outcome='unknown',reason='send_unavailable',finished_at=? WHERE run_id=? AND outcome='dispatched'`, now, run.RunID)
-		if err != nil {
-			a.log.Warn("scheduled update unknown result write failed", zap.Error(err))
+		for _, reason := range state.current {
+			if reason.Scope == "scheduled" && reason.RunID != runID {
+				return false
+			}
 		}
-		return
-	}
-	a.audit.Log(AuditEntry{Kind: AuditDaemonUpgrade, MachineID: machineID, Actor: run.AccountID, Detail: fmt.Sprintf("scheduled target=%s run=%s", run.Target, run.RunID)})
-	a.broadcastFleet()
+		return true
+	})
 }
 
 // observeMachineUpdateStatus attributes terminal failures only to a matching

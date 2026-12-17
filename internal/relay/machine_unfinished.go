@@ -80,11 +80,12 @@ func (a *App) unfinishedRow(s Session, blocks map[string]string) unfinishedSessi
 		row.BlocksUpdate, row.BlockReason = true, reason
 	}
 	if m, ok := a.registry.Get(s.MachineID); ok && m.UpgradeBlockersKnown {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		if reason, known := a.updateSessionActivity(ctx, s, m.UpgradeBlockers); known {
-			row.Activity = "idle"
-			if reason != "" {
+		if reason, working, known := a.sessionUpdateActivity(s, m.UpgradeBlockers, a.sessions.now()); known {
+			row.Activity, row.BlocksUpdate = "idle", working
+			if !working {
+				row.BlockReason = ""
+			}
+			if working {
 				row.Activity, row.WorkingReason, row.BlocksUpdate = "working", reason, true
 				if row.BlockReason == "" {
 					row.BlockReason = "active"

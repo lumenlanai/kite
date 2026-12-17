@@ -21,6 +21,11 @@ type autoUpgradeResume struct {
 	At        time.Time       `json:"at"`
 	Result    string          `json:"result"`
 	Code      string          `json:"code,omitempty"`
+	AttemptID string          `json:"attemptId,omitempty"`
+	ListSize  int             `json:"listSize,omitempty"`
+	RunID     string          `json:"runId,omitempty"`
+	Owner     string          `json:"owner,omitempty"`
+	Shells    int             `json:"shells,omitempty"`
 	ListKey   string          `json:"listKey,omitempty"`
 	From      string          `json:"from,omitempty"`
 	To        string          `json:"to,omitempty"`

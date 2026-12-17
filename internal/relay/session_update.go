@@ -31,6 +31,10 @@ const (
 
 // Serialize metadata with lifecycle writes, persist only the owned columns, then publish.
 func (s *SessionStore) updateSession(id string, update sessionUpdate, apply func(*Session) bool) (bool, error) {
+	return s.updateSessionContext(context.Background(), id, update, apply)
+}
+
+func (s *SessionStore) updateSessionContext(ctx context.Context, id string, update sessionUpdate, apply func(*Session) bool) (bool, error) {
 	lock := s.sessionWriteLock(id)
 	lock.Lock()
 	defer lock.Unlock()
@@ -43,7 +47,16 @@ func (s *SessionStore) updateSession(id string, update sessionUpdate, apply func
 	if update == sessionUpdateTitle && next.EndedAt == nil {
 		next.UpdatedAt = s.now()
 	}
-	if err := s.repo.UpdateSession(next, update); err != nil {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	var err error
+	if repo, ok := s.repo.(*mysqlSessionRepo); ok && update == sessionUpdateAutoUpgradeResume {
+		err = repo.updateSessionContext(ctx, next, update)
+	} else {
+		err = s.repo.UpdateSession(next, update)
+	}
+	if err != nil {
 		var conflict *sessionTaskConflict
 		if errors.As(err, &conflict) {
 			s.mu.Lock()
@@ -103,6 +116,12 @@ func (r *memSessionRepo) UpdateSession(s Session, update sessionUpdate) error {
 }
 
 func (r *mysqlSessionRepo) UpdateSession(s Session, update sessionUpdate) error {
+	ctx, cancel := r.queryCtx()
+	defer cancel()
+	return r.updateSessionContext(ctx, s, update)
+}
+
+func (r *mysqlSessionRepo) updateSessionContext(ctx context.Context, s Session, update sessionUpdate) error {
 	var columns string
 	var args []any
 	switch update {
@@ -123,8 +142,6 @@ func (r *mysqlSessionRepo) UpdateSession(s Session, update sessionUpdate) error 
 	default:
 		return fmt.Errorf("invalid session update: %d", update)
 	}
-	ctx, cancel := r.queryCtx()
-	defer cancel()
 	where := " WHERE id=?"
 	args = append(args, s.ID)
 	if update == sessionUpdateTask {
