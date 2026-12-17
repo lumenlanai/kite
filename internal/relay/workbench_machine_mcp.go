@@ -186,13 +186,13 @@ func machineUpdateReleaseJobs(blockers []wire.UpgradeBlocker) []machineUpdateRel
 }
 
 // machineUpdateReceipt derives a confirmation's receipt from whether the run was committed,
-// so the same ticket always gets the same answer (design v4 3a).
+// so the same ticket always gets the same answer.
 func machineUpdateReceipt(run machineUpdateRunRecord) (any, error) {
 	if run.Mode == "cancel" || run.Mode == "when_idle" && run.Outcome == "scheduled" {
 		return decodePreviewResult(run.Receipt)
 	}
 	if run.Mode == "now" && len(run.Receipt) != 0 {
-		// Runs confirmed before v0.49.1 stored their receipt at confirmation; replay it.
+		// Runs confirmed by an older relay stored their receipt at confirmation; replay it.
 		// A mode=now schedule stores a "scheduled" receipt and is derived like any other run.
 		if stored, err := decodePreviewResult(run.Receipt); err == nil {
 			if receipt, _ := stored.(map[string]any); receipt["status"] != "scheduled" {

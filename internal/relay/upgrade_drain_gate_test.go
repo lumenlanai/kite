@@ -315,12 +315,17 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 			view, _ := a.registry.Get(machine)
 			a.populateMachineUpdateView(&view, now)
 			var reasons []wire.UpdateWaitReason
-			waitFor(t, func() bool {
+			for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 				var data []byte
 				reasons = nil
-				return pg.db.QueryRowContext(ctx, `SELECT wait_reasons FROM machine_upgrade_waiting WHERE machine_id=?`, machine).Scan(&data) == nil &&
-					json.Unmarshal(data, &reasons) == nil && slices.Equal(reasons, view.UpdateWaitingFor)
-			}, "database wait reasons never matched the machine view")
+				if pg.db.QueryRowContext(ctx, `SELECT wait_reasons FROM machine_upgrade_waiting WHERE machine_id=?`, machine).Scan(&data) == nil &&
+					json.Unmarshal(data, &reasons) == nil && slices.Equal(reasons, view.UpdateWaitingFor) {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("database wait reasons %+v never matched the machine view %+v", reasons, view.UpdateWaitingFor)
+				}
+			}
 			if code == "backoff" && view.UpdateFailures != count {
 				t.Errorf("machine failures=%d, want %d", view.UpdateFailures, count)
 			}
@@ -718,6 +723,19 @@ func TestUpdateWindowHoldsIdleSendsUntilShellsFinish(t *testing.T) {
 	}
 }
 
+// waitUpgradeExecutorIdle waits until no update round is running for the machine, so a
+// test can change shared fixtures (clock, blockers) without racing the executor.
+func waitUpgradeExecutorIdle(t *testing.T, a *App, machineID string) {
+	t.Helper()
+	waitFor(t, func() bool {
+		s := a.upgradeScheduler
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		state := s.machines[machineID]
+		return state == nil || !state.wake.running
+	}, "update executor did not go idle")
+}
+
 func waitUpdateFrame(t *testing.T, dc *wsConn, kind wire.Type, sid string) wire.Frame {
 	t.Helper()
 	deadline := time.NewTimer(4 * time.Second)
@@ -891,7 +909,7 @@ func TestUpdateWindowExpiresReleasesAndCoolsDown(t *testing.T) {
 				mcpCheck.True(t, !a.hasOpenUpgradeShutdown(windowMachine), "composing conversation was interrupted at deadline")
 				advance(10 * time.Minute)
 				fire()
-				// v0.49.1 C5: the message released at the deadline reaches the daemon exactly once,
+				// C5: the message released at the deadline reaches the daemon exactly once,
 				// including across the shutdown that follows.
 				released, drained := 0, false
 				for until := time.Now().Add(4 * time.Second); !drained && time.Now().Before(until); time.Sleep(time.Millisecond) {

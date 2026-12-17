@@ -151,29 +151,6 @@ func (a *App) notifyUpgradeResumeFailed(owner, sessionID, code string, decidedAt
 	return nil
 }
 
-// Reuse the durable outcome slot without a ListKey, so an exclusion can survive
-// relay restart and can never be selected for automatic resume.
-func (a *App) trackUpgradeExclusion(id, to string, now time.Time) error {
-	_, err := a.sessions.updateSession(id, sessionUpdateAutoUpgradeResume, func(next *Session) bool {
-		if !next.Running || next.EndedAt != nil {
-			return false
-		}
-		if old := next.AutoUpgradeResume; old != nil {
-			switch old.Result {
-			case upgradeResumePlanned, upgradeResumePending:
-				return false
-			case upgradeResumeExcluded:
-				if old.To == to && now.Sub(old.DecidedAt) <= updatepolicy.UpgradeShutdownListTTL {
-					return false
-				}
-			}
-		}
-		next.AutoUpgradeResume = &autoUpgradeResume{Result: upgradeResumeExcluded, Code: "not_resumable", To: to, At: now, DecidedAt: now}
-		return true
-	})
-	return err
-}
-
 // Settle only when the excluded conversation has durably ended and the device
 // provides evidence of the same upgrade. An ordinary close must never be attributed to it.
 func (a *App) settleUpgradeExclusion(id string, now time.Time, healthyVersion string) {

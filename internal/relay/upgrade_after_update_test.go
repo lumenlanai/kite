@@ -332,7 +332,7 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 		// CR D2: an automatic attempt that has not sent Force ends when the rollout closes.
 		gate := filepath.Join(t.TempDir(), "web-live")
 		mcpCheck.NoError(t, os.WriteFile(gate, []byte("v9.9.9\n"), 0644))
-		c, cdc := fixture(&Config{DaemonAutoupdate: true, DaemonVersion: "v9.9.9", ReleaseGateFile: gate, WebVersion: "v9.9.9"}, shutdownHello, "sClosing")
+		c, cdc := fixture(&Config{DaemonAutoupdate: true, DaemonVersion: "v9.9.9", DaemonManualVersion: "v9.9.9", ReleaseGateFile: gate, WebVersion: "v9.9.9"}, shutdownHello, "sClosing")
 		c.readReleaseGate()
 		c.wakeUpgrade("m1")
 		waitUpdateFrame(t, cdc, wire.TypeSessionUpgradeDrain, "sClosing")
@@ -347,7 +347,7 @@ func TestFrozenFleetManualUpdateDispatchesOnce(t *testing.T) {
 			})
 		}, "closed rollout did not end the automatic attempt")
 		mcpCheck.Len(t, forces(cdc), 0)
-		// v0.49.1 bad version: automatic install skips a version that failed on this computer;
+		// Bad version: automatic install skips a version that failed on this computer;
 		// a confirmed install-now retries it with one Force.
 		d, ddc := fixture(&Config{DaemonAutoupdate: true, DaemonVersion: "v9.9.9", DaemonManualVersion: "v9.9.9"}, wire.Hello{}, "")
 		d.maybeDispatchUpgrade("m1", wire.Hello{Version: "v0.1.0", Caps: []string{wire.CapAutoUpdate}, FailedVersions: []string{"v9.9.9"}})
@@ -705,12 +705,13 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 				auto := NewApp(&Config{DaemonAutoupdate: true, DaemonVersion: "v9.9.9"}, zap.NewNop())
 				auto.upgradeWaiting.db = pg.db
 				auto.upgradeShutdownForceDelay = time.Millisecond
-				at := time.Now()
 				var offset atomic.Int64
-				auto.sessions.now = func() time.Time { return at.Add(time.Duration(offset.Load())) }
+				auto.sessions.now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
 				machine := id + "-" + scenario
-				defer pg.db.ExecContext(ctx, "DELETE FROM machine_update_runs WHERE machine_id=?", machine)
-				defer pg.db.ExecContext(ctx, "DELETE FROM machine_upgrade_waiting WHERE machine_id=?", machine)
+				defer func() {
+					_, _ = pg.db.ExecContext(ctx, "DELETE FROM machine_update_runs WHERE machine_id=?", machine)
+					_, _ = pg.db.ExecContext(ctx, "DELETE FROM machine_upgrade_waiting WHERE machine_id=?", machine)
+				}()
 				dc := seedOwnedMachine(auto, "userA", machine, "")
 				auto.registry.SetDaemonVersion(machine, "v0.29.2", "")
 				auto.upgradeScheduler.rememberHello(machine, wire.Hello{Version: "v0.29.2", Caps: []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown}})
@@ -735,6 +736,7 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 					t.Fatalf("%s missing auto reason %s (%s)", scenario, code, job)
 				}
 				waitAuto("release_job", "J2")
+				waitUpgradeExecutorIdle(t, auto, machine) // the confirmation's own wake may still be running
 				auto.registry.SetUpgradeBlockers(machine, nil)
 				switch scenario {
 				case "automatic":
@@ -887,7 +889,7 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 			mcpCheck.NoError(t, err)
 			return decodeJournalResult(out)
 		}
-		// v0.49.1 3a / CR D1: after the daemon reports a failed install, the same ticket still answers update_started.
+		// 3a / CR D1: after the daemon reports a failed install, the same ticket still answers update_started.
 		failedID, jobsID := id+"-failed", id+"-jobs"
 		t.Cleanup(func() {
 			_, _ = pg.db.ExecContext(ctx, "DELETE FROM machine_update_runs WHERE machine_id IN (?,?)", failedID, jobsID)
@@ -913,7 +915,7 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 		}, "D1: the failed install was not recorded")
 		retried := confirmTicket(ticket)
 		mcpCheck.True(t, retried["status"] == "update_started" && retried["runId"] == started["runId"], "D1: same ticket after a failed install", retried, started)
-		// v0.49.1 C1: the same release jobs reported in another order still confirm (wait for the job, not stale).
+		// C1: the same release jobs reported in another order still confirm (wait for the job, not stale).
 		seedOwnedMachine(a, "userA", jobsID, "")
 		a.registry.SetDaemonVersion(jobsID, "v0.29.2", "")
 		a.upgradeScheduler.rememberHello(jobsID, wire.Hello{Version: "v0.29.2", Caps: []string{wire.CapAutoUpdate}})
@@ -1135,7 +1137,7 @@ func TestUnverifiedDaemonReleaseIsNotOffered(t *testing.T) {
 	a.checkDaemonReleases(t.Context())
 	a.maybeDispatchDeferredUpgrade(machine)
 	assertFrames(a, frames, 0)
-	// v0.49.1 I8 / CR D6: a forced attempt is not held forever; the 30-minute install timeout ends it.
+	// I8 / CR D6: a forced attempt is not held forever; the 30-minute install timeout ends it.
 	unlock := a.lockMachineLifecycle(machine)
 	attempt := a.currentUpgradeAttempt(machine)
 	phase := ""
@@ -1157,7 +1159,7 @@ func TestUnverifiedDaemonReleaseIsNotOffered(t *testing.T) {
 	}
 	a.upgradeBackoff.mark(machine, target, time.Now().Add(-upgradeDispatchBackoff))
 	a.maybeDispatchDeferredUpgrade(machine)
-	assertFrames(a, frames, 0) // v0.49.1 I1: the same attempt is not resent once the send backoff has passed
+	assertFrames(a, frames, 0) // I1: the same attempt is not resent once the send backoff has passed
 	status("download-retry-wait", "更新下载未完成，稍后自动再试")
 	if m, _ := a.registry.Get(machine); m.UpgradeStatus != "failed" || time.Until(a.upgradeScheduler.failureBackoff(machine, target).nextAt) <= 9*time.Minute {
 		t.Fatalf("C1.5: status=%s after failed Force; retry must back off about 10 minutes", m.UpgradeStatus)

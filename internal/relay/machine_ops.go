@@ -637,7 +637,7 @@ func (a *App) writeMachineUpdateSchedule(ctx context.Context, owner, credential,
 	if err != nil {
 		return nil, errors.New("request_unavailable")
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if replaced.RunID != "" {
 		if _, err := writeScheduleSettlement(ctx, tx, replaced, "cancelled", "replaced_by_now", now, nil); err != nil {
 			return nil, errors.New("request_unavailable")
@@ -754,7 +754,7 @@ func (a *App) cancelMachineUpdateSchedule(ctx context.Context, owner, credential
 	if err != nil {
 		return nil, errors.New("request_unavailable")
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	changed, err := writeScheduleSettlement(ctx, tx, run, "cancelled", "", now, nil)
 	if err != nil {
 		return nil, errors.New("request_unavailable")

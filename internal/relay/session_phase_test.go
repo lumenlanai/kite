@@ -893,6 +893,7 @@ func TestNewStartDoneResumabilityIsUnchanged(t *testing.T) {
 
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	var advance atomic.Int64
+	waitUpgradeExecutorIdle(t, a, s.MachineID)
 	a.sessions.now = func() time.Time { return now.Add(time.Duration(advance.Load())) }
 	reopened, ok := a.sessions.Reopen(s.ID, true)
 	if !ok || !reopened.UpdatedAt.Equal(now) {

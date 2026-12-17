@@ -11,17 +11,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
+
 	"github.com/lumenlanai/kite/internal/selfupdate"
 	"github.com/lumenlanai/kite/lib/release"
 	"github.com/lumenlanai/kite/wire"
-
-	"go.uber.org/zap"
-)
-
-// fleet 自更新错峰参数（thundering herd）。
-const (
-	// upgradeSpacingSec 每台机占的错峰间隔——窗口 = 在线机数 × 它，daemon 在 [0, 窗口] 内随机延时下载。
-	upgradeSpacingSec = 3
 )
 
 // daemonUpgradeScheduler is the relay-side, per-machine drain state.  SessionStore
@@ -205,12 +199,7 @@ func (s *daemonUpgradeScheduler) pendingStarts(machineID string) int {
 	return 0
 }
 
-// beginDrain 关住这台电脑的新会话与新消息入口（升级关停一开始就关）。false 表示同目标已经在关。
-func (s *daemonUpgradeScheduler) beginDrain(machineID, target string) bool {
-	return s.beginDrainAt(machineID, target, time.Now())
-}
-
-// beginDrainAt is beginDrain with the dispatch clock; the install timeout is measured from at.
+// beginDrainAt closes new conversations and messages for the update; the install timeout is measured from at.
 func (s *daemonUpgradeScheduler) beginDrainAt(machineID, target string, at time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -254,14 +243,6 @@ func (s *daemonUpgradeScheduler) markShutdownForced(machineID, target string) bo
 	}
 	state.shutdownForcedAt = time.Now().UTC()
 	return true
-}
-
-func (s *daemonUpgradeScheduler) clearShutdownForced(machineID string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if state := s.machines[machineID]; state != nil {
-		state.shutdownForcedAt = time.Time{}
-	}
 }
 
 func (s *daemonUpgradeScheduler) shutdownForced(machineID string) bool {
@@ -909,7 +890,7 @@ func (a *App) standDownAutoLocked(machineID string, windowNow time.Time) {
 	a.closeUpdateWindowLocked(machineID, updateWindowTargetGone, windowNow)
 }
 
-// autoShellsReleased records that the update window for target reached its deadline (§2.8).
+// autoShellsReleased records that the update window for target reached its deadline.
 func (a *App) autoShellsReleased(machineID, target string, windowNow time.Time) (updateWindow, bool) {
 	s := a.upgradeScheduler
 	s.mu.Lock()
@@ -923,22 +904,6 @@ func (a *App) autoShellsReleased(machineID, target string, windowNow time.Time) 
 		state.shellsWaited = target
 	}
 	return window, state.shellsWaited == target
-}
-
-// upgradeDelaySeconds 据当前在线 fleet 规模算错峰窗口：relay 重启 = 全 fleet 同时
-// 重连，必须 relay 侧主导错峰。窗口 = 在线机数 × 间隔，封顶 maxUpgradeWindowSec；daemon 在 [0, 窗口]
-// 内随机延时。单机（≤1）窗口 0 = 立即。
-func (a *App) upgradeDelaySeconds() int {
-	n := a.hub.DaemonCount()
-	if n <= 1 {
-		return 0
-	}
-	w := n * upgradeSpacingSec
-	limit := int(fleetUpdatePolicy.MaxSpread / time.Second)
-	if w > limit {
-		w = limit
-	}
-	return w
 }
 
 // targetVersionFor 返回 fleet 的单一自更新目标。不再用持久 machine-id 名单切割

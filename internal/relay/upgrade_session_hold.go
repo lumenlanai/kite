@@ -40,9 +40,6 @@ func (d *draftActivity) expiry(sid string, now time.Time) time.Time {
 	}
 	return at.Add(upgradeComposingTTL)
 }
-func (d *draftActivity) composing(sid string, now time.Time) bool {
-	return !d.expiry(sid, now).IsZero()
-}
 func (a *App) upgradeHoldReason(s Session, now time.Time, shellsReleased bool) wire.UpdateWaitReason {
 	if until := a.draftActivity.expiry(s.ID, now); !until.IsZero() {
 		return wire.UpdateWaitReason{Code: "composing", SessionID: s.ID, NextAt: until}

@@ -279,7 +279,7 @@ func (a *App) settleScheduleTx(ctx context.Context, run machineUpdateRunRecord, 
 	if err != nil {
 		return false, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	claimed, err := writeScheduleSettlement(ctx, tx, run, outcome, reason, now, sessions)
 	if err != nil {
 		return false, err
@@ -345,7 +345,7 @@ func (a *App) persistUpgradeAttempt(ctx context.Context, machineID string, attem
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if _, err := writeScheduleSettlement(ctx, tx, run, "cancelled", "replaced_by_now", attempt.ReservedAt, nil); err != nil {
 		return err
 	}
@@ -395,7 +395,7 @@ func (a *App) restoreClaimedSchedule(machineID string, run machineUpdateRunRecor
 		if err != nil {
 			return false, err
 		}
-		defer tx.Rollback()
+		defer func() { _ = tx.Rollback() }()
 		now := a.sessions.now().UTC()
 		result, err := tx.ExecContext(ctx, `UPDATE machine_update_runs SET outcome='scheduled',reason='',dispatched_at=NULL,sessions_json=? WHERE run_id=? AND account_id=? AND machine_id=? AND outcome='dispatched'`,
 			string(data), run.RunID, run.AccountID, machineID)
