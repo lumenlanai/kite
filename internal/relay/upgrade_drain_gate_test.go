@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -452,7 +453,13 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 		evaluate(0)
 		fresh := a.upgradeWaiting.updateWaitReasons(machine)
 		if len(fresh) == 0 || a.refreshMachineUpdateSnapshot(machine, now, stale) || !slices.Equal(a.upgradeWaiting.updateWaitReasons(machine), fresh) {
-			t.Fatalf("replaced connection changed the new connection's wait reasons %+v -> %+v", fresh, a.upgradeWaiting.updateWaitReasons(machine))
+			m, _ := a.registry.Get(machine)
+			var phase string
+			if attempt := a.currentUpgradeAttempt(machine); attempt != nil {
+				phase = fmt.Sprintf("%s forced=%t owner=%s", attempt.Phase, !attempt.ForcedAt.IsZero(), attempt.Owner)
+			}
+			t.Fatalf("replaced connection changed the new connection's wait reasons %+v -> %+v (attempt %q, registry %s online=%t known=%t)",
+				fresh, a.upgradeWaiting.updateWaitReasons(machine), phase, m.DaemonVersion, m.Online, m.UpgradeBlockersKnown)
 		}
 		// The replaced connection's late upgrade report is only logged: the new
 		// connection's drain, badge and backoff stay as they were.
