@@ -1344,9 +1344,20 @@ func TestMemberToolConnectionNotices(t *testing.T) {
 	}
 	waitFor(t, func() bool { got := notices(); return got[notReady] == 1 && got[ready] == 0 }, "legacy tool report did not notify once")
 	attached := true
-	for range 2 {
-		app.handleDaemonFrame("m1", mustFrame(t, wire.TypeSessionMCPState, wire.SessionMCPState{SessionID: "sMember", ToolsAttached: &attached}))
+	attachedFrame := mustFrame(t, wire.TypeSessionMCPState, wire.SessionMCPState{SessionID: "sMember", ToolsAttached: &attached})
+	reliable := attachedFrame
+	reliable.DeliveryID, reliable.SessionSeq = "tools-listed", 2
+	event, err := newTerminalInboxEvent("m1", reliable, time.Now())
+	if err != nil {
+		t.Fatal(err)
 	}
+	if err := app.applyTerminalInboxEvent(t.Context(), event); err != nil {
+		t.Fatal(err)
+	}
+	if current, _ := app.sessions.Get("sMember"); current.ToolsAttached == nil || !*current.ToolsAttached {
+		t.Fatalf("late tools/list did not update the relay session: toolsAttached=%v", current.ToolsAttached)
+	}
+	app.handleDaemonFrame("m1", attachedFrame)
 	waitFor(t, func() bool { got := notices(); return got[notReady] == 1 && got[ready] == 1 }, "notices after the tools attached")
 
 	// 旧 daemon 报的其它原因（启动参数被拒等）同样转成工具连接状态，提醒用「这次接不上」的说法。

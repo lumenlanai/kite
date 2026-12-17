@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,8 +35,19 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			const sid = "s-first-prompt"
-			now := time.Now().Add(time.Minute).Truncate(time.Millisecond)
-			identity := &mcpIdentity{sessionID: sid}
+			now := time.Now().Add(-3 * time.Second).Truncate(time.Millisecond)
+			server := newMCPServer(nil, zap.NewNop())
+			identity, key, err := server.identities.issue(sid, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			box, err := newEventOutbox(filepath.Join(t.TempDir(), "outbox.json"), "m")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { box.Retire(nil) })
+			link := &RelayLink{ctx: t.Context(), eventOutbox: box, eventOutboxRequired: true}
+			link.pluginStateAck.Store(true)
 			var states []bool
 			var unapplied int
 			sup := NewProcSupervisor(t.Context(), &Config{}, func(f wire.Frame) {
@@ -45,9 +57,10 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 					unapplied++
 				case f.Type == wire.TypeSessionMCPState && f.Decode(&state) == nil && state.ToolsAttached != nil:
 					states = append(states, *state.ToolsAttached)
+					link.emit(f)
 				}
 			}, nil, zap.NewNop())
-			registry := newMCPIdentityRegistry()
+			registry := server.identities
 			sup.SetMCPIdentities(registry)
 			sup.sessMeta[sid] = sessionMeta{vendor: "claude-code", mcpIdentity: identity}
 			if fixture.listedOffset != 0 {
@@ -82,10 +95,49 @@ func TestClaudeNativeTurnOpensBeforeStop(t *testing.T) {
 			if len(states) != 1 || states[0] {
 				t.Fatalf("reported tool state %v, want [false]", states)
 			}
-			registry.onListed(identity) // 之后才列出
-			registry.onListed(identity) // 同一状态不重报
+			detached, ok := box.nextEligible(1, true)
+			if !ok || detached.Type != wire.TypeSessionMCPState {
+				t.Fatal("first-turn tool state did not reach the outbox")
+			}
+			box.MarkSent(detached.DeliveryID, 1)
+			if err := box.Ack(detached.DeliveryID); err != nil {
+				t.Fatal(err)
+			}
+
+			// The relay has acknowledged false and disconnected before the MCP list arrives.
+			link.pluginStateAck.Store(false)
+			onListed := registry.onListed
+			listed := make(chan struct{})
+			registry.onListed = func(ident *mcpIdentity) {
+				onListed(ident)
+				close(listed)
+			}
+			client, peer := net.Pipe()
+			defer client.Close()
+			go serveMCPConn(t.Context(), peer, server)
+			if err := client.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := fmt.Fprint(client, helloLine(sid, key), `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n"); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := readMCPReply(t, client); !ok {
+				t.Fatal("MCP tools/list response did not arrive")
+			}
+			select {
+			case <-listed:
+			case <-time.After(5 * time.Second):
+				t.Fatal("flushing tools/list did not report the tool state")
+			}
+			onListed(identity) // 同一状态不重报
 			if len(states) != 2 || !states[1] {
 				t.Fatalf("reported tool state %v, want [false true]", states)
+			}
+			attached, ok := box.nextEligible(2, true)
+			var state wire.SessionMCPState
+			if !ok || attached.Type != wire.TypeSessionMCPState || attached.SessionSeq != 2 ||
+				attached.Decode(&state) != nil || state.ToolsAttached == nil || !*state.ToolsAttached {
+				t.Fatalf("outbox did not retain toolsAttached=true for the next connection: %+v", attached)
 			}
 			if attached := sessionToolsAttached(sup.sessMeta[sid]); attached == nil || !*attached {
 				t.Fatalf("hello live state does not carry the attached tools: %v", attached)

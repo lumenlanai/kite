@@ -3643,9 +3643,9 @@ func (l *RelayLink) emitBestEffort(f wire.Frame) {
 }
 
 func (l *RelayLink) emitDMCritical(f wire.Frame) bool {
-	// Old relays ignore unknown ordinary frames but reject unknown reliable ones. Never
-	// journal plugin frames until the relay explicitly promises to acknowledge them.
-	if (f.Type == wire.TypeSessionEffortState || f.Type == wire.TypeSessionMCPState) && !l.pluginStateAck.Load() {
+	// MCP state changes can arrive during reconnect. Keep them in the outbox until
+	// the writer can select the envelope for the new connection in ackModeForEvent.
+	if f.Type == wire.TypeSessionEffortState && !l.pluginStateAck.Load() {
 		if status := l.enqueueOrdinaryJSON(f); status == 2 && l.log != nil {
 			l.log.Warn("上行队列满，丢弃未协商确认的插件状态", zap.String("type", string(f.Type)))
 		}
