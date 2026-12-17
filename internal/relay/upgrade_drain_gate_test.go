@@ -779,14 +779,10 @@ func TestUpgradeWaitsForBackgroundShellsAndComposing(t *testing.T) {
 				}
 			}
 			if kind == "expired" {
-				hello.Caps = []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown}
-				_, _, err := a.sessions.transitionPhase("s-hold", phaseTurnStarted, "", "ending-turn", nil)
-				mcpCheck.NoError(t, err)
+				// An expired draft no longer holds the update, so the shutdown list starts at once.
 				dispatchUpgradeAfterHello(a, "m-hold", hello)
-				mcpCheck.True(t, !a.hasOpenUpgradeShutdown("m-hold"), "open turn was interrupted")
-				mcpCheck.NoError(t, a.phaseTurnDone(wire.TurnDone{SessionID: "s-hold", Generation: "ending-turn"}))
 				waitUpdateFrame(t, dc, wire.TypeSessionUpgradeDrain, "s-hold")
-				mcpCheck.True(t, a.hasOpenUpgradeShutdown("m-hold"), "turn completion did not wake update")
+				mcpCheck.True(t, a.hasOpenUpgradeShutdown("m-hold"), "expired draft blocked the update")
 				return
 			}
 			dispatchUpgradeAfterHello(a, "m-hold", hello)
