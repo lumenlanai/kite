@@ -1,12 +1,12 @@
 {
   "functions": 2,
-  "lines": 1070,
+  "lines": 1120,
   "baseline": "64de48e82116e1b7877eeaa8210c0907c318a8c5",
   "baselineTag": "v0.49.3",
-  "note": "以 v0.49.3 标签为基线（此前为 fe93a5a，两者的 daemon 测试文件相同，重算结果不变），D 路新增测试 603 行、删除 36 行，净增 567 行，新增测试函数 1 个。D 路上限由 410 增至 450，增加的 40 行用于覆盖 ACP 仍有运行轮时推迟重同步的路径；再由 450 增至 570，增加的 120 行为 CR-INGD 两家必改回归。",
-  "backend": {"newFunctions": 2, "netTestLines": 1070},
+  "note": "以 v0.49.3 标签为基线。R 路上限 500 → 530：FIN-INGR 收尾追加 27 行（R-M2、R-M3 回归），累计净增 527 行。D 路上限 410 → 450 → 570 → 590：+40 覆盖 ACP 仍有运行轮时推迟重同步的路径，+120 为 CR-INGD 两家必改回归，+20 为 O-M8 重锚回归；D 路新增测试 631 行、删除 41 行，净增 590 行，新增测试函数 1 个。backend 为两路上限之和。",
+  "backend": {"newFunctions": 2, "netTestLines": 1120},
   "lanes": {
-    "R": {"newFunctions": 1, "netTestLines": 500},
-    "D": {"newFunctions": 1, "netTestLines": 570}
+    "R": {"newFunctions": 1, "netTestLines": 530},
+    "D": {"newFunctions": 1, "netTestLines": 590}
   }
 }
