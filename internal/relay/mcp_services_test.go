@@ -368,6 +368,17 @@ func TestPersonalMCPBindAndCall(t *testing.T) {
 	stopped := client.Request("PATCH", "/v1/skills/"+detail.ID, gin.H{"state": "disabled"})
 	mcpCheck.Equal(t, 200, stopped.Code, stopped.Body.String())
 	mcpCheck.NotContains(t, string(mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesList, nil).Data), detail.Name)
+	// 不给名字时由服务端起名：说明按标题，服务按地址；撞名加序号，同一份登记重发拿回同一个名字。
+	for _, want := range []string{"weekly-reports", "weekly-reports-2"} {
+		unnamed := client.Request("POST", "/v1/skills", SkillInput{Scope: "user", Title: "Weekly reports!", Body: "Read reports for " + want})
+		mcpCheck.Equal(t, 200, unnamed.Code, unnamed.Body.String())
+		mcpCheck.Contains(t, unnamed.Body.String(), `"name":"`+want+`"`)
+	}
+	unnamedService := MCPServiceInput{Scope: "user", DisplayName: "Reports", Endpoint: upstream.URL, Auth: MCPAuthInput{Kind: "token", TokenHeader: "X-Fixture-Token"}}
+	mcpCheck.Equal(t, "service", mcpTestService(t, r, "alice", unnamedService).Name)
+	mcpCheck.Equal(t, "service", mcpTestService(t, r, "alice", unnamedService).Name)
+	unnamedService.DisplayName = "Reports again"
+	mcpCheck.Equal(t, "service-2", mcpTestService(t, r, "alice", unnamedService).Name)
 	deniedClient := newMCPOutbound(app.cfg.mcpOutboundPolicy, app.cfg.mcpPrivateElsewhere, nil)
 	allowedClient := app.mcp.upstream.outbound
 	app.mcp.upstream.outbound = deniedClient

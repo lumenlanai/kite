@@ -124,10 +124,55 @@ func (a *App) skillRecordFor(ctx context.Context, actor, id string, admin bool) 
 	return s, false, nil
 }
 
+// suggestSkillName names a guide the person did not name after the ASCII
+// words of its title; a title without any gets a random name.
+func suggestSkillName(title string) string {
+	var b strings.Builder
+	dash := false
+	for _, r := range strings.ToLower(strings.TrimSpace(title)) {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			if dash && b.Len() > 0 {
+				b.WriteByte('-')
+			}
+			b.WriteRune(r)
+			dash = false
+			continue
+		}
+		dash = true
+	}
+	name := b.String()
+	if len(name) > 40 {
+		name = strings.TrimRight(name[:40], "-")
+	}
+	if name == "" || name[0] < 'a' || name[0] > 'z' {
+		return "guide-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:6]
+	}
+	return name
+}
+
+// freeSkillName picks the first suggested guide name not yet used in scope.
+func (a *App) freeSkillName(ctx context.Context, scope wire.MCPSource, scopeID, title string) (string, error) {
+	for _, name := range mcpNameCandidates(suggestSkillName(title), 64) {
+		_, err := a.mcp.store.getSkillNamed(ctx, scope, scopeID, name)
+		if errors.Is(err, sql.ErrNoRows) {
+			return name, nil
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	return "", mcpError{code: "skill_name_taken", field: "name", conflict: scope}
+}
+
 func (a *App) createMCPSkill(ctx context.Context, actor string, in SkillInput) (mcpSkill, error) {
 	scope, scopeID, err := a.mcpManageScope(ctx, actor, in.Scope, in.ScopeID)
 	if err != nil {
 		return mcpSkill{}, err
+	}
+	if in.Name == "" {
+		if in.Name, err = a.freeSkillName(ctx, scope, scopeID, in.Title); err != nil {
+			return mcpSkill{}, err
+		}
 	}
 	s := newMCPSkill(actor, scope, scopeID, in)
 	if err := validateMCPSkill(s); err != nil {
