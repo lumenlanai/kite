@@ -351,7 +351,8 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 		}
 		evaluate(1)
 		evaluate(0)
-		assertWait("backoff", "send", 0, now.Add(10*time.Minute))
+		// D-UPD ruling 1 (I1): after Force the attempt waits for the install instead of sending again.
+		assertWait("update_in_progress", "", 0, time.Time{})
 		installing := &wire.Heartbeat{UpgradeInProgress: true, UpgradeRunID: runID, UpgradeTarget: target}
 		conn.applyHeartbeatUpgradeProgress(installing)
 		evaluate(0)

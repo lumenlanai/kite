@@ -604,6 +604,17 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 			var up wire.DaemonUpgrade
 			return f.Type == wire.TypeDaemonUpgrade && f.Decode(&up) == nil && up.Force && up.TargetVersion == to
 		}
+		// A marker on the same ordered socket proves no further Force was queued before it.
+		noFurtherForce := func(frames *daemonFrameLog) {
+			t.Helper()
+			waitUpgradeExecutorIdle(t, a, machine)
+			if err := a.hub.SendToDaemonChecked(machine, wire.Frame{Type: wire.TypeHeartbeat}); err != nil {
+				t.Fatal(err)
+			}
+			if f := frames.wait(t, func(f wire.Frame) bool { return f.Type == wire.TypeHeartbeat || isForce(f) }, time.Second); f.Type != wire.TypeHeartbeat {
+				t.Fatal("a forced attempt sent Force again") // D-UPD ruling 1 (I1)
+			}
+		}
 		for i := range 2 {
 			a.upgradeBackoff.mark(machine, to, time.Now().Add(-upgradeDispatchBackoff))
 			var frames *daemonFrameLog
@@ -626,10 +637,12 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 					t.Fatal("shutdown list continued before the replacement reported its blockers")
 				}
 				writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHeartbeat, wire.Heartbeat{UpgradeBlockersKnown: true}))
+				frames.wait(t, isForce, 5*time.Second) // D-UPD 2.2: the first known heartbeat sends Force
 			} else {
 				_, frames = dialShutdownDaemon(t, a, machine, from, nil)
+				waitFor(t, func() bool { m, _ := a.registry.Get(machine); return m.UpgradeBlockersKnown }, "second replacement heartbeat was not applied")
 			}
-			frames.wait(t, isForce, 5*time.Second)
+			noFurtherForce(frames) // exactly one Force on the first reconnect, none on the second
 			if rec := mustResumeRecord(t, a, "sLead"); rec.Result != upgradeResumePlanned {
 				t.Fatalf("midway restart should keep the list planned: %+v", rec)
 			}
@@ -711,8 +724,9 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 		_, frames := dialShutdownDaemon(t, a, machine, from, []string{to})
 		a.sweepUpgradeShutdownLists(context.Background(), time.Now().Add(updatepolicy.UpgradeHealthBackstop+time.Second))
 		expectResumed(t, frames, ids)
-		if rec := mustResumeRecord(t, a, "sLead"); rec.Outcome != upgradeOutcomeRolledBack {
-			t.Fatalf("outcome = %q, want rolled_back", rec.Outcome)
+		// D-UPD 2.2: a target this computer marked as bad ends the attempt as not run.
+		if rec := mustResumeRecord(t, a, "sLead"); rec.Outcome != "not_run" {
+			t.Fatalf("outcome = %q, want not_run", rec.Outcome)
 		}
 	case "retarget_after_legacy_install":
 		// A daemon without heartbeat install state ends its install for the old target

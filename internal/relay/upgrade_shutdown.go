@@ -782,10 +782,18 @@ func (a *App) continueUpgradeShutdown(m Machine, attempt *upgradeAttempt, now ti
 			return ""
 		}
 	}
-	if attempt.ConnGen != conn.admissionGen && attempt.ForcedAt.IsZero() {
+	// The first known heartbeat of a new connection continues an attempt whose Force was not
+	// sent: target, rollout and bad version were checked above, so it sends at once. A forced
+	// attempt is never sent again.
+	reconnected := attempt.ConnGen != conn.admissionGen && attempt.ForcedAt.IsZero()
+	if reconnected {
 		attempt.ConnGen, attempt.ConnectedAt = conn.admissionGen, m.ConnectedAt
 	}
-	if !attempt.ForcedAt.IsZero() || !a.shutdownListSettled(m.ID, attempt) && now.Before(attempt.Deadline) {
+	if !attempt.ForcedAt.IsZero() {
+		a.noteAttemptWait(m.ID, attempt, wire.UpdateWaitReason{Code: "update_in_progress", Target: attempt.Target, RunID: attempt.RunID}, now)
+		return ""
+	}
+	if !reconnected && !a.shutdownListSettled(m.ID, attempt) && now.Before(attempt.Deadline) {
 		return ""
 	}
 	_, reason := a.sendAttemptForceLocked(m.ID, attempt.ID, "shutdown list")
