@@ -932,7 +932,7 @@ func (cfg *Config) loadMCPConfig(getenv func(string, string) string, policy mcpP
 		return fmt.Errorf("%s must be on or off", machineEgressKey)
 	}
 	const upstreamsKey = "KITE_RELAY_MCP_PRIVATE_UPSTREAMS"
-	raw := strings.TrimSpace(getenv(upstreamsKey, ""))
+	raw := strings.TrimSpace(getenv("KITE_RELAY_MCP_PRIVATE_UPSTREAMS", ""))
 	if raw == "" {
 		raw = policy.defaultScopes
 	}
