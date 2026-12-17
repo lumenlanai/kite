@@ -157,6 +157,11 @@ func (a *App) mcpServicesList(ctx context.Context, identity mcpSessionIdentity) 
 		if !identity.botAllowsService(s) {
 			continue
 		}
+		if s.AddonInstallID == "" {
+			if _, known := a.opsPin(s.CatalogID); known {
+				continue
+			}
+		}
 		if s.AddonInstallID != "" {
 			// compat: T-13 (scripts/guards/transitions.md) — daemons without
 			// addon.host.v1 cannot run plugin tools, so their names are left out.
@@ -338,7 +343,21 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 			return reject("mcp_tool_grant_required")
 		}
 		name, suffix, hasPrefix := strings.Cut(input.Name, "__")
-		if hasPrefix && suffix != "" && mcpFailureCode(err) == "mcp_tool_not_found" {
+		legacyPrefix := hasPrefix
+		if !hasPrefix {
+			name, suffix, hasPrefix = strings.Cut(input.Name, "_")
+		}
+		if hasPrefix && suffix != "" {
+			for _, candidate := range e.services {
+				if candidate.AddonInstallID == "" && e.serviceWinners[candidate.Name] == candidate.Scope &&
+					(candidate.Name == name || candidate.CatalogID == name) {
+					if _, known := a.opsPin(candidate.CatalogID); known {
+						return rejectRequest(addonProblem{Code: "plugin_unavailable", ServiceID: candidate.ID})
+					}
+				}
+			}
+		}
+		if legacyPrefix && suffix != "" && mcpFailureCode(err) == "mcp_tool_not_found" {
 			for _, candidate := range e.services {
 				if candidate.Name != name || e.serviceWinners[name] != candidate.Scope || !candidate.CatalogNeedsBinding {
 					continue
@@ -364,6 +383,11 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 	}
 	if !identity.botAllowsService(service) {
 		return reject("mcp_tool_grant_required")
+	}
+	if service.AddonInstallID == "" {
+		if _, known := a.opsPin(service.CatalogID); known {
+			return rejectRequest(addonProblem{Code: "plugin_unavailable", ServiceID: service.ID})
+		}
 	}
 	if service.AddonInstallID != "" && a.pluginToolUnavailable(input.Name, service) {
 		return reject("unknown_tool")

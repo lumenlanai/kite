@@ -36,7 +36,7 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
-const addonArchiveLimit = 20 << 20
+const addonArchiveLimit = addon.ArchiveLimit
 
 type addonInstallInput struct {
 	Name           string           `json:"name,omitempty"`

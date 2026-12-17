@@ -1238,6 +1238,7 @@ func (a *App) sweepOpsCalls(ctx context.Context, startup time.Time) {
 	}
 	a.sweepAddonRevocations(ctx)
 	a.retryRecoverableAddons(ctx, now)
+	a.retryOpsAddonBackfill(ctx, now)
 	stale, err := a.mcp.store.db.QueryContext(ctx, "SELECT "+mcpServiceColumns+` FROM mcp_services
 		WHERE catalog_id IS NOT NULL AND addon_install_id IS NULL AND scope='user' AND created_at_ms<? AND NOT EXISTS
 		(SELECT 1 FROM mcp_bindings WHERE service_id=mcp_services.id AND member=mcp_services.scope_id AND state IN ('authorized','expired','revoked'))

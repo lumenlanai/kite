@@ -7,6 +7,7 @@ import (
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/addonpins"
+	"github.com/lumenlanai/kite/internal/addonsig"
 )
 
 type addonRuntime struct {
@@ -17,6 +18,8 @@ type addonRuntime struct {
 	addonOpsOverlay      func([]ext.OpsCatalogEntry) []ext.OpsCatalogEntry
 	addonRunner          atomic.Pointer[addonRunnerClient]
 	addonPinsForTest     []addonpins.Pin
+	addonKeysForTest     addonsig.KeySet
+	addonBackfill        addonBackfillState
 }
 
 func (a *App) opsPins() []addonpins.Pin {

@@ -150,6 +150,17 @@ func (a *App) listAddons(ctx context.Context, actor string, scope wire.MCPSource
 		}
 		out = append(out, a.addonView(ctx, actor, install, service, manifest))
 	}
+	services, err := a.mcp.store.listServices(ctx, scope, scopeID, nil, "")
+	if err != nil {
+		return nil, err
+	}
+	for _, service := range services {
+		if service.Scope == scope && service.ScopeID == scopeID {
+			if view, ok := a.backfillView(service, manage); ok {
+				out = append(out, view)
+			}
+		}
+	}
 	return out, nil
 }
 
@@ -202,6 +213,15 @@ func (a *App) httpGetAddon(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
+	if id := c.Param("id"); a.opsEnabled() && addonCustomKind(id) == "custom_tools" {
+		if service, err := a.mcpVisibleService(ctx, actor, id); err == nil {
+			_, manageErr := a.mcpAdminService(ctx, actor, id)
+			if view, ok := a.backfillView(service, manageErr == nil); ok {
+				addonHTTPResult(c, view, nil)
+				return
+			}
+		}
+	}
 	if id := c.Param("id"); addonCustomKind(id) != "" {
 		view, err := a.getCustomAddon(ctx, actor, id)
 		addonHTTPResult(c, view, err)
@@ -231,6 +251,15 @@ func (a *App) httpChangeAddon(c *gin.Context) {
 			return
 		}
 		if addonCustomKind(id) != "" {
+			if a.opsEnabled() && input.State == "active" && input.RunOn == nil && addonCustomKind(id) == "custom_tools" {
+				if service, err := a.mcpAdminService(ctx, actor, id); err == nil {
+					if _, ok := a.backfillView(service, true); ok {
+						view, err := a.retryBackfillService(ctx, actor, service)
+						addonHTTPResult(c, view, err)
+						return
+					}
+				}
+			}
 			if input.RunOn != nil || input.State != "active" && input.State != "disabled" {
 				addonHTTPResult(c, nil, addonProblem{Code: "mcp_input_invalid", Field: "state"})
 				return
@@ -424,30 +453,40 @@ func (a *App) httpAddonPackage(c *gin.Context) {
 	a.addons.mu.RLock()
 	index := a.addons.catalog.index
 	a.addons.mu.RUnlock()
-	if index == nil {
-		// Without a directory (offline, not configured, or not fetched yet since
-		// start) only the packages kept on this relay can be served.
-		if body, found := a.readLocalAddonArtifact(digest); found {
-			c.Data(http.StatusOK, "application/zip", body)
-			return
-		}
-		c.Status(http.StatusNotFound)
-		return
-	}
 	var artifact addon.Artifact
 	var owner addon.Release
-	for _, release := range index.Plugins {
+	var releases []addon.Release
+	if index != nil {
+		releases = index.Plugins
+	}
+	find := func(release addon.Release) bool {
 		for _, candidate := range release.Artifacts {
 			if strings.EqualFold(candidate.SHA256, digest) {
 				artifact, owner = candidate, release
-				break
+				return true
 			}
 		}
-		if artifact.SHA256 != "" {
+		return false
+	}
+	for _, release := range releases {
+		if find(release) {
 			break
 		}
 	}
 	if artifact.SHA256 == "" {
+		for _, pin := range a.opsPins() {
+			if release, err := a.readBackfillRelease(pin); err == nil && find(release) {
+				break
+			}
+		}
+	}
+	if artifact.SHA256 == "" {
+		if index == nil {
+			if body, found := a.readLocalAddonArtifact(digest); found {
+				c.Data(http.StatusOK, "application/zip", body)
+				return
+			}
+		}
 		c.Status(http.StatusNotFound)
 		return
 	}

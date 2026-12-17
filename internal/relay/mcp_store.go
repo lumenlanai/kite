@@ -21,7 +21,11 @@ func init() {
 		{
 			Name: "mcp_services", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine,
 			Retention: "Removed when withdrawn or when its personal owner is deleted.", Note: "Resolve current service visibility and state on each call.",
-			CrossCut: []dbpolicy.CrossRef{{File: "addon_store.go", Kind: dbpolicy.CrossRead, Note: "Resolve linked service IDs when loading plugin prefixes or resuming remote plugin preparation."}},
+			CrossCut: []dbpolicy.CrossRef{
+				{File: "addon_store.go", Kind: dbpolicy.CrossRead, Note: "Resolve linked service IDs when loading plugin prefixes or resuming remote plugin preparation."},
+				{File: "addon_backfill.go", Kind: dbpolicy.CrossRead, Note: "Read connections that need plugin installation links."},
+				{File: "addon_backfill.go", Kind: dbpolicy.CrossMigration, Note: "Link migrated connections and clear dangling plugin references."},
+			},
 		},
 		{Name: "mcp_service_tools", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine, Retention: "Removed on catalog refresh or service withdrawal.", Note: "Read current tool access on each call."},
 		{
@@ -32,7 +36,8 @@ func init() {
 		{Name: "mcp_oauth_flows", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.Secret, Retention: "Single use, expires in ten minutes. Removed with the service or account.", Note: "Stores encrypted PKCE verifiers."},
 		{Name: "mcp_call_counters", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine, Retention: "Swept after two days, on window disable, or when the member is deleted.", Note: "Only configured quota windows are incremented."},
 		{Name: "mcp_limit_settings", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine, Retention: "Deployment configuration independent of owner deletion.", Note: "A single versioned row; no row means unlimited."},
-		{Name: "skills", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine, Retention: "Removed when withdrawn or when its personal owner is deleted.", Note: "Resolve effective skill state on each read."},
+		{Name: "skills", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine, Retention: "Removed when withdrawn or when its personal owner is deleted.", Note: "Resolve effective skill state on each read.",
+			CrossCut: []dbpolicy.CrossRef{{File: "addon_backfill.go", Kind: dbpolicy.CrossMigration, Note: "Remove plugin guides whose installation no longer exists."}}},
 	} {
 		dbpolicy.Register(policy)
 	}
