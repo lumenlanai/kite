@@ -445,6 +445,7 @@ func (s *ptySession) applyConvResync(tail *nativeTail) bool {
 	if state.Cursor == nil && state.State == "backfilling" {
 		if size, ok := tail.size(claudeTodoReadTimeout); ok && size > convBackfillTail {
 			tail.offset, tail.align = size-convBackfillTail, true
+			s.convStream.markIncomplete(tail.path)
 		}
 	}
 	s.convStream.finishResync(*state)

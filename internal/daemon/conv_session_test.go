@@ -98,6 +98,74 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	// C1: the native projection starts before the relay confirms storage.
+	waiting := &RelayLink{send: make(chan linkItem, 8), cfg: &Config{Archive: true}, sup: &ProcSupervisor{ctx: ctx}}
+	deferred := waiting.newConvStream("stream-deferred", convproj.VendorClaude, "", "", dir)
+	if deferred == nil {
+		t.Fatal("C1: no uploader before hello.ack")
+	}
+	opts := convproj.Options{SessionID: deferred.session, Vendor: convproj.VendorClaude}
+	deferred.options(&opts)
+	deferredProj := convproj.New(opts)
+	deferred.open(deferredProj, false, 0)
+	deferredProj.FeedBatchNoDefer(positions[:len(positions)/2], time.Now().UnixMilli())
+	deferred.mu.Lock()
+	pending, bodies, history := len(deferred.pending), len(deferred.bodyQueue), deferred.req.HasHistory
+	deferred.mu.Unlock()
+	if pending != 0 || bodies != 0 || deferred.diag.Load().blockedOn != "capability" || deferred.firstSentAt.Load() != 0 {
+		t.Fatalf("C1: before hello.ack pending=%d bodies=%d diag=%+v", pending, bodies, deferred.diag.Load())
+	}
+	if !history {
+		t.Error("C1: native records were dropped without marking history")
+	}
+	readOpen := func() wire.ConvStreamOpen {
+		t.Helper()
+		var req wire.ConvStreamOpen
+		select {
+		case f := <-waiting.send:
+			if f.Type != "conv.stream.open" || f.Decode(&req) != nil || req.SessionID != "stream-deferred" {
+				t.Fatalf("unexpected open frame: %s %+v", f.Type, req)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("hello.ack did not open the stream")
+		}
+		return req
+	}
+	waiting.onConvHelloAck([]string{wire.CapConvStoreV1})
+	if req := readOpen(); !req.HasHistory {
+		t.Fatal("C1: open sent hasHistory=false after dropping native records")
+	}
+	// C2: a detached reply leaves an active session waiting for the next hello.ack.
+	deferred.onState(wire.ConvStreamState{State: "detached"})
+	if !deferred.flush(time.Now().Add(time.Minute)) || deferred.diag.Load().blockedOn != "reconnect" || len(waiting.send) != 0 {
+		t.Fatalf("C2: detached uploader did not wait for reconnect: diag=%+v queued=%d", deferred.diag.Load(), len(waiting.send))
+	}
+	waiting.onConvHelloAck([]string{wire.CapConvStoreV1})
+	readOpen()
+	existing := waiting.newConvStream("stream-existing", convproj.VendorClaude, "", "", dir)
+	existing.req.Existing = true
+	existing.onState(wire.ConvStreamState{State: "detached"})
+	if existing.mode != "legacy" || existing.flush(time.Now()) {
+		t.Fatal("C2: detached Existing uploader did not exit through legacy")
+	}
+	deferred.onState(wire.ConvStreamState{State: "backfilling"})
+	if resync := deferred.takeResync(); resync == nil {
+		t.Fatal("C1: backfilling reply did not request resync")
+	} else {
+		deferred.restoreResync(resync)
+	}
+	sparse := filepath.Join(t.TempDir(), file)
+	if err := os.WriteFile(sparse, raw.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(sparse, (256<<20)+7); err != nil {
+		t.Fatal(err)
+	}
+	replay := nativeTail{path: sparse}
+	active := &ptySession{convProj: deferredProj, convStream: deferred}
+	if !active.applyConvResync(&replay) || replay.offset != 7 || !replay.align || !deferred.incomplete {
+		t.Fatalf("C1: resync that skipped the prefix did not mark the record incomplete: %+v, incomplete=%t", replay, deferred.incomplete)
+	}
 	ended := &RelayLink{send: make(chan linkItem, 64), cfg: &Config{Archive: true}, sup: &ProcSupervisor{ctx: ctx}}
 	ended.convStoreAck.Store(true)
 	stored := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))

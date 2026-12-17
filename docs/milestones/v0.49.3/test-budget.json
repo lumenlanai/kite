@@ -1,0 +1,10 @@
+{
+  "functions": 0,
+  "lines": 105,
+  "baseline": "c3e009351c4c0b17022727b396837f61dc5bdb6b",
+  "backend": {
+    "newFunctions": 0,
+    "netTestLines": 105
+  },
+  "combinedNetTestLines": 105
+}

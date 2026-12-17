@@ -15,9 +15,14 @@ func (s *convStream) publishDiagLocked() {
 	case s.mode == convStreamClosed || s.mode == convStreamLegacy:
 	case s.mode == convStreamOpening:
 		diag.blockedOn = "open"
-		if s.resync != nil {
+		switch {
+		case s.awaitHello:
+			diag.blockedOn = "reconnect"
+		case s.initial && s.link != nil && !s.link.convStoreAck.Load():
+			diag.blockedOn = "capability"
+		case s.resync != nil:
 			diag.blockedOn = "resync"
-		} else if !s.openAt.IsZero() {
+		case !s.openAt.IsZero():
 			diag.retryAt = s.openAt.Add(10 * time.Second)
 		}
 	case s.inflight != nil && !s.sentAt.IsZero():

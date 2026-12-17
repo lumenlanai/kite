@@ -140,7 +140,11 @@ func openConvState(stream *convStoredStream, req wire.ConvStreamOpen) wire.ConvS
 		return wire.ConvStreamState{SessionID: req.SessionID, Code: convStreamDeleted}
 	}
 	if stream.State == convDetached {
-		return wire.ConvStreamState{SessionID: req.SessionID, State: stream.State, Code: convBatchInvalid}
+		if req.Existing || req.CommittedAfterSeq != 0 {
+			return wire.ConvStreamState{SessionID: req.SessionID, State: stream.State, Code: convBatchInvalid}
+		}
+		stream.State = convBackfilling
+		stream.Meta.Complete = false
 	}
 	if !req.Existing && req.CommittedAfterSeq == 0 {
 		switch stream.State {

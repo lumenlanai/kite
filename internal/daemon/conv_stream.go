@@ -59,6 +59,7 @@ type convStream struct {
 	first       time.Time
 	openAt      time.Time
 	initial     bool
+	awaitHello  bool
 	resync      *wire.ConvStreamState
 	committed   []wire.ConvSeqID
 	pending     map[int64]struct{}
@@ -148,7 +149,7 @@ func (s *convStream) logReject(code string) {
 }
 
 func (l *RelayLink) newConvStream(session, vendor, version, title, workspace string) *convStream {
-	if !l.cfg.Archive || !l.convStoreAck.Load() {
+	if !l.cfg.Archive {
 		return nil
 	}
 	return &convStream{
@@ -213,6 +214,13 @@ func (s *convStream) active() (int64, bool) {
 func (s *convStream) add(p convproj.IngestProgress) {
 	s.mu.Lock()
 	if s.mode == convStreamLegacy || s.mode == convStreamClosed {
+		s.mu.Unlock()
+		return
+	}
+	if s.mode == convStreamOpening && s.initial && !s.link.convStoreAck.Load() {
+		s.reseed = true
+		s.req.HasHistory = true
+		s.publishDiagLocked()
 		s.mu.Unlock()
 		return
 	}
@@ -498,7 +506,7 @@ func (s *convStream) flushOpeningLocked(now time.Time) bool {
 		go reread(end)
 		return false
 	}
-	if !s.link.convStoreAck.Load() || s.resync != nil || !s.openAt.IsZero() && now.Sub(s.openAt) < 10*time.Second {
+	if !s.link.convStoreAck.Load() || s.awaitHello || s.resync != nil || !s.openAt.IsZero() && now.Sub(s.openAt) < 10*time.Second {
 		s.mu.Unlock()
 		return true
 	}
@@ -840,7 +848,14 @@ func (s *convStream) onState(state wire.ConvStreamState) {
 		return
 	}
 	if state.State == "detached" {
-		s.mode = convStreamLegacy
+		if s.req.Existing {
+			s.mode = convStreamLegacy
+		} else {
+			s.awaitHello = true
+			s.openAt = time.Time{}
+			s.committed = nil
+			s.reseed = true
+		}
 		return
 	}
 	switch state.Code {
@@ -1040,6 +1055,10 @@ func (s *convStream) uploadBody(body convproj.ConvBody) {
 		s.mu.Unlock()
 		return
 	}
+	if s.mode == convStreamOpening && s.initial && !s.link.convStoreAck.Load() {
+		s.mu.Unlock()
+		return
+	}
 	if result, exists := s.bodyDone[body.Ref.ID]; exists {
 		s.mu.Unlock()
 		if result != "ok" && s.proj != nil {
@@ -1172,6 +1191,7 @@ func (l *RelayLink) onConvHelloAck(caps []string) {
 			s.publishDiagLocked()
 		} else if s.mode != convStreamLegacy && s.mode != convStreamClosed {
 			s.mode = convStreamOpening
+			s.awaitHello = false
 			s.resync = nil
 			s.committed = nil
 			s.openAt = time.Time{}
