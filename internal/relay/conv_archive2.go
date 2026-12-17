@@ -268,11 +268,18 @@ func convArchiveKeys(s convStoredStream, part int, writer string) (string, strin
 }
 
 func (a *App) convArchive(ctx context.Context) (schedule.Outcome, error) {
+	db := a.sqlDB()
+	thawed, err := a.convThawFrozen(ctx, db)
+	if err != nil {
+		return schedule.Failed, err
+	}
 	sealed, err := a.convSealOverdue(ctx)
 	if err != nil {
 		return schedule.Failed, err
 	}
-	db := a.sqlDB()
+	if thawed > 0 {
+		sealed = schedule.Worked
+	}
 	s, err := scanConvStream(db.QueryRowContext(ctx, `SELECT `+convStreamColumns+` FROM conv_streams
 		WHERE state='sealed' AND NOT EXISTS (
 			SELECT 1 FROM conv_archive_parts p WHERE p.session_id=conv_streams.session_id AND p.state='writing')
@@ -424,7 +431,6 @@ func (a *App) buildConvArchivePart(ctx context.Context, s convStoredStream) ([]b
 		if err != nil {
 			return nil, idx, 0, 0, err
 		}
-		redactConvItem(&item)
 		encoded, err := json.Marshal(item)
 		if err != nil {
 			return nil, idx, 0, 0, err
@@ -608,13 +614,17 @@ func recordObjectKeys(ctx context.Context, q queryer, row SessionArchive) ([]str
 	if err != nil {
 		return nil, err
 	}
-	objects, err := convSessionObjectKeys(ctx, q, stream)
+	objects, err := convSessionObjectKeys(ctx, q, stream, false)
 	return append(keys, objects...), err
 }
 
-func convSessionObjectKeys(ctx context.Context, q queryer, stream convStoredStream) ([]string, error) {
+func convSessionObjectKeys(ctx context.Context, q queryer, stream convStoredStream, ready bool) ([]string, error) {
 	var keys []string
-	parts, err := q.QueryContext(ctx, `SELECT object_key,index_key FROM conv_archive_parts WHERE session_id=? ORDER BY part_no`, stream.ID)
+	filter := ""
+	if ready {
+		filter = " AND state<>'reaping'"
+	}
+	parts, err := q.QueryContext(ctx, `SELECT object_key,index_key FROM conv_archive_parts WHERE session_id=?`+filter+` ORDER BY part_no`, stream.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -631,7 +641,7 @@ func convSessionObjectKeys(ctx context.Context, q queryer, stream convStoredStre
 	if err != nil {
 		return nil, err
 	}
-	blobs, err := q.QueryContext(ctx, `SELECT blob_id,writer_id FROM conv_blobs WHERE session_id=? ORDER BY blob_id`, stream.ID)
+	blobs, err := q.QueryContext(ctx, `SELECT blob_id,writer_id FROM conv_blobs WHERE session_id=?`+filter+` ORDER BY blob_id`, stream.ID)
 	if err != nil {
 		return nil, err
 	}

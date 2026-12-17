@@ -29,7 +29,7 @@ func TestCoreArchiveCleanupFindsTicketBehindUninstalledKinds(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The archive's stored conversation body must outlive the purge transaction and go to the reaper.
+	// The stored conversation body is removed with the ticket.
 	relaytest.CleanupSQL(t, pg.db, "DELETE FROM conv_streams WHERE session_id='s1' AND owner=?", owner)
 	defer relaytest.CleanupSQL(t, pg.db, "DELETE FROM conv_blobs WHERE session_id='s1'")
 	defer relaytest.CleanupSQL(t, pg.db, "DELETE FROM conv_streams WHERE session_id='s1' AND owner=?", owner)
@@ -112,11 +112,12 @@ func TestCoreArchiveCleanupFindsTicketBehindUninstalledKinds(t *testing.T) {
 	if len(lockedDeletes) != 0 {
 		t.Fatalf("archive objects deleted while the purge held the row lock: %v", lockedDeletes)
 	}
-	if head, err := store.Head(ctx, blobKey); err != nil || !head.Present {
-		t.Fatalf("purge deleted a conversation object inside its transaction: %+v %v", head, err)
+	if head, err := store.Head(ctx, blobKey); err != nil || head.Present {
+		t.Fatalf("ticket kept its conversation body: %+v %v", head, err)
 	}
-	if err := pg.db.QueryRowContext(ctx, `SELECT state FROM conv_blobs WHERE session_id='s1'`).Scan(&state); err != nil || state != "reaping" {
-		t.Fatalf("purged stream did not hand its body to the reaper: %q %v", state, err)
+	var blobs int
+	if err := pg.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM conv_blobs WHERE session_id='s1'`).Scan(&blobs); err != nil || blobs != 0 {
+		t.Fatalf("ticket left %d conversation body rows: %v", blobs, err)
 	}
 }
 
