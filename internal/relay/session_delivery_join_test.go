@@ -16,6 +16,7 @@ import (
 
 	"github.com/lumenlanai/kite/internal/stagedq"
 	"github.com/lumenlanai/kite/kit/agenttext"
+	"github.com/lumenlanai/kite/kit/digest"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -1150,6 +1151,162 @@ func TestMessageBehindWaitingHeadSaysWaitingPrevious(t *testing.T) {
 		if f.DeliveryID == daemonDeliveryID(got) {
 			t.Fatalf("前一条还在等，第二条不该下发：%+v", f)
 		}
+	}
+}
+
+func codexSubmissionReturns(t *testing.T) (*App, *wsConn, string, func(string) sessionDelivery) {
+	t.Helper()
+	a := newTestApp()
+	task := seedCodenameTask(t, a, "交审退回")
+	dc := seedOwnedMachine(a, "userA", "m1", "")
+	dc.termDeliverJoinCap, dc.termDeliverNativeQueueCap = true, true
+	mustStartLegacySessionFixture(a.sessions, wire.SessionStarted{
+		SessionID: "sMember", MachineID: "m1", Agent: "codex", Vendor: "codex", Workspace: "~/work", TUI: true, StartedBy: "userA",
+	})
+	boundary, ok := a.prepareTurnStarted("sMember")
+	if !ok {
+		t.Fatal("成员未开轮")
+	}
+	return a, dc, boundary.Generation, func(id string) sessionDelivery {
+		t.Helper()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		body, _ := json.Marshal(actionSubmission{TargetSession: "sMember", SourceSession: "sMember", LaneKey: "J", Kind: "report", State: "submitted", Audience: "host", ReviewMode: "host_first"})
+		row, err := a.dossier.WriteActionRecord(ctx, ActionRecordWrite{
+			Record: ActionWorkRecord{Owner: "userA", TaskID: task, Kind: "submission", ID: id, Data: body},
+			Idem:   &WriteKeyClaim{Key: "seed-" + id, Op: "submission", ArgsSHA: digest.JSON(string(body))},
+			Now:    time.Now(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		args, _ := json.Marshal(decideSubmissionArgs{dossierTarget: dossierTarget{ActionID: task}, SubmissionID: id, ExpectedVersion: row.Version, Decision: "must_fix", Note: "补齐证据", IdempotencyKey: id})
+		result := make(chan error, 1)
+		go func() {
+			_, err := a.decideSubmission(ctx, localSessionAgent("userA", "sLead"), args)
+			result <- err
+		}()
+		frame := groupAwaitFrame(t, dc, wire.TypeTermDeliver)
+		cancel()
+		if err := <-result; err != nil {
+			t.Fatal(err)
+		}
+		d, err := a.deliveries.lookup(context.Background(), "userA", "sMember", "submission-return:"+id+":2")
+		var cmd wire.TermDeliver
+		if err != nil || frame.Decode(&cmd) != nil || cmd.DeliveryID != daemonDeliveryID(d) ||
+			cmd.Generation != boundary.Generation || !cmd.Join || cmd.NativeQueue {
+			t.Fatalf("退回应借用当前轮代际：%+v，err=%v", cmd, err)
+		}
+		return d
+	}
+}
+
+// C2
+func TestSubmissionReturnRehandshakesAtTurnEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		doneFirst bool
+	}{
+		{"turn_done_before_receipt", true},
+		{"receipt_before_turn_done", false},
+		{"receipt_lost", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, dc, gen, returnSubmission := codexSubmissionReturns(t)
+			d := returnSubmission("sb_return")
+			id := daemonDeliveryID(d)
+			done := mustFrame(t, wire.TypeTurnDone, wire.TurnDone{SessionID: d.SessionID, Generation: gen, Code: "completed"})
+			if tc.name == "receipt_lost" {
+				// 退回的 waiting_turn 回执丢了：轮末重发不能再带借来的旧代际。
+				a.handleDaemonFrame("m1", done)
+				ctx := context.Background()
+				row, err := a.deliveries.lookup(ctx, "userA", d.SessionID, d.DeliveryID)
+				s, _ := a.sessions.Get(d.SessionID)
+				if err != nil || row.Generation != gen || s.Phase != wire.PhaseReady {
+					t.Fatalf("前提：行上仍带借来的代际、会话已回到 ready：%+v phase=%q err=%v", row, s.Phase, err)
+				}
+				if _, err := a.dispatchSessionDelivery(ctx, row, s); err != nil {
+					t.Fatal(err)
+				}
+				if frames := termDelivers(dc); len(frames) != 1 || frames[0].DeliveryID != id || frames[0].Generation != "" || frames[0].Join {
+					t.Fatalf("重发应清掉已作废的借用代际、以握手发出：%+v", frames)
+				}
+				if row, err = a.deliveries.lookup(ctx, "userA", d.SessionID, d.DeliveryID); err != nil || row.Generation != "" {
+					t.Fatalf("清掉的代际应已落库：%+v err=%v", row, err)
+				}
+				return
+			}
+			wait := wire.TermDelivered{SessionID: d.SessionID, DeliveryID: id, Generation: gen, Outcome: "waiting", Reason: "waiting_turn", Via: "appserver"}
+			if tc.doneFirst {
+				a.handleDaemonFrame("m1", done)
+			} else {
+				a.noteSessionDelivered("m1", wait)
+			}
+			if frames := termDelivers(dc); len(frames) != 0 {
+				t.Fatalf("只收到一个事件时不应重新握手：%+v", frames)
+			}
+			if tc.doneFirst {
+				a.noteSessionDelivered("m1", wait)
+			} else {
+				a.handleDaemonFrame("m1", done)
+			}
+			if frames := termDelivers(dc); len(frames) != 1 || frames[0].DeliveryID != id || frames[0].Generation != "" || frames[0].Join {
+				t.Fatalf("两个事件齐了应立即以同编号重新握手：%+v", frames)
+			}
+		})
+	}
+}
+
+// C3
+func TestSubmissionReturnsUnblockFollowingHostMessage(t *testing.T) {
+	a, dc, gen, returnSubmission := codexSubmissionReturns(t)
+	ctx := context.Background()
+	const sid = "sMember"
+	waitTurn := func(d sessionDelivery) {
+		a.noteSessionDelivered("m1", wire.TermDelivered{SessionID: sid, DeliveryID: daemonDeliveryID(d), Generation: gen, Outcome: "waiting", Reason: "waiting_turn", Via: "appserver"})
+	}
+	first := returnSubmission("sb_first")
+	waitTurn(first)
+	second := returnSubmission("sb_second")
+	if second.State != "inflight" || second.Outcome != "" {
+		t.Fatalf("第二条退回应已受理、尚无回执：%+v", second)
+	}
+	raw := json.RawMessage(`{"sessionId":"sMember","deliveryId":"host-msg","idempotencyKey":"host-msg","text":"请按顺序处理","whenBusy":"queue"}`)
+	out, err := a.sessionToolWrite(withSessionToolAgent(ctx, localSessionAgent("userA", "sLead")), "userA", sessiontools.Send, raw)
+	message, ok := out.(sessionDeliveryReceipt)
+	if err != nil || !ok || message.Reason != "waiting_previous" || message.BlockedBy != first.DeliveryID {
+		t.Fatalf("主持消息应在等第一条退回：%+v，err=%v", out, err)
+	}
+	waitTurn(second)
+	turn := gen
+	for _, d := range []sessionDelivery{first, second, message.sessionDelivery} {
+		id := daemonDeliveryID(d)
+		a.handleDaemonFrame("m1", mustFrame(t, wire.TypeTurnDone, wire.TurnDone{SessionID: sid, Generation: turn, Code: "completed"}))
+		if frames := termDelivers(dc); len(frames) != 1 || frames[0].DeliveryID != id || frames[0].Generation != "" || frames[0].Join {
+			t.Fatalf("应按顺序握手 %s：%+v", d.DeliveryID, frames)
+		}
+		receipt := wire.TermDelivered{SessionID: sid, DeliveryID: id, Outcome: "ready", Via: "appserver"}
+		a.noteSessionDelivered("m1", receipt)
+		writes := termDelivers(dc)
+		if len(writes) != 1 || writes[0].DeliveryID != id || writes[0].Generation == "" || writes[0].Generation == turn || writes[0].Join {
+			t.Fatalf("%s 应带新代际写出恰好一次：%+v", d.DeliveryID, writes)
+		}
+		turn = writes[0].Generation
+		receipt.Outcome, receipt.Generation = "delivered", turn
+		a.noteSessionDelivered("m1", receipt)
+		got, err := a.deliveries.lookup(ctx, "userA", sid, d.DeliveryID)
+		if err != nil || got.Outcome != "delivered" || got.BlockedBy != "" {
+			t.Fatalf("%s 应完成送达并清掉阻塞编号：%+v，err=%v", d.DeliveryID, got, err)
+		}
+	}
+	a.handleDaemonFrame("m1", mustFrame(t, wire.TypeTurnDone, wire.TurnDone{SessionID: sid, Generation: turn, Code: "completed"}))
+	if frames := termDelivers(dc); len(frames) != 0 {
+		t.Fatalf("送达后不应重发：%+v", frames)
+	}
+	s, _ := a.sessions.Get(sid)
+	view := a.sessionToolViewOf(s, a.sessionPendingIndexFor("userA"))
+	if view.PendingDeliveryCount == nil || *view.PendingDeliveryCount != 0 {
+		t.Fatalf("应没有待送消息，视图：%+v", view)
 	}
 }
 
