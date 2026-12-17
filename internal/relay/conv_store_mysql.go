@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/relay/dbpolicy"
@@ -150,7 +151,10 @@ func (m mysqlConvStore) open(ctx context.Context, initial convStoredStream, req 
 
 func committedConvItems(ctx context.Context, tx *sql.Tx, s convStoredStream, after int64) ([]wire.ConvSeqID, bool, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT seq,id_hash,ver FROM conv_items
-		WHERE session_id=? AND gen=? AND seq>? ORDER BY seq LIMIT ?`,
+		WHERE session_id=? AND gen<=? AND seq>?
+			AND NOT EXISTS (SELECT 1 FROM conv_hides h WHERE h.session_id=conv_items.session_id
+				AND conv_items.seq BETWEEN h.from_seq AND h.to_seq)
+		ORDER BY seq LIMIT ?`,
 		s.ID, s.Gen, after, convCommittedPage+1)
 	if err != nil {
 		return nil, false, err
@@ -243,7 +247,7 @@ func (m mysqlConvTx) writeItem(it convStoredItem) error {
 	_, err := m.tx.ExecContext(m.ctx, `INSERT INTO conv_items
 		(session_id,seq,gen,id_hash,ver,kind,src_file,src_pos,nav_off,nav_json,body_hash,body)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-		ON DUPLICATE KEY UPDATE ver=VALUES(ver),kind=VALUES(kind),nav_json=VALUES(nav_json),body_hash=VALUES(body_hash),body=VALUES(body)`,
+		ON DUPLICATE KEY UPDATE gen=VALUES(gen),ver=VALUES(ver),kind=VALUES(kind),nav_json=VALUES(nav_json),body_hash=VALUES(body_hash),body=VALUES(body)`,
 		m.stream.ID, it.Item.Seq, it.Gen, it.IDHash, it.Item.Ver, it.Item.Kind, it.Src.File, it.Src.Pos,
 		it.NavOff, nav, it.BodyHash, it.Body)
 	if err != nil {
@@ -286,6 +290,158 @@ func (m mysqlConvStore) detach(ctx context.Context, machine string, below int64)
 	_, err := m.db.ExecContext(ctx, `UPDATE conv_streams SET state='detached',updated_at=NOW(6)
 		WHERE machine_id=? AND state IN ('live','backfilling') AND conn_gen<?`, machine, below)
 	return err
+}
+
+// freezeConvStreamsTx runs under the owner's storage lock in the preview transaction.
+func freezeConvStreamsTx(ctx context.Context, tx *sql.Tx, owner string, sessions []string) error {
+	in, args := archiveIDPlaceholders(sessions)
+	rows, err := tx.QueryContext(ctx, `SELECT session_id FROM conv_streams WHERE owner=? AND session_id IN (`+in+`)
+		AND state IN ('live','backfilling','sealed','archived','detached','frozen')
+		ORDER BY session_id FOR UPDATE`, append([]any{owner}, args...)...)
+	if err != nil {
+		return err
+	}
+	var selected []string
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			break
+		}
+		selected = append(selected, id)
+	}
+	if err == nil {
+		err = rows.Err()
+	}
+	rows.Close()
+	if err != nil || len(selected) == 0 {
+		return err
+	}
+
+	in, args = archiveIDPlaceholders(selected)
+	for _, table := range []string{"conv_archive_parts", "conv_blobs"} {
+		if _, err := tx.ExecContext(ctx, `UPDATE `+table+` SET state='reaping' WHERE session_id IN (`+in+`) AND state='writing'`, args...); err != nil {
+			return err
+		}
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE conv_streams SET state='frozen',updated_at=NOW(6) WHERE session_id IN (`+in+`)`, args...)
+	return err
+}
+
+const convActivePurgeTicket = `t.mode='purge'
+	AND (t.state IN ('confirmed','executing','partially_failed','failed')
+		OR (t.state IN ('previewed','awaiting_user') AND t.expires_at > UTC_TIMESTAMP(6)))`
+
+func (a *App) convThawFrozen(ctx context.Context, db *sql.DB) (int, error) {
+	rows, err := db.QueryContext(ctx, `SELECT s.session_id,s.owner FROM conv_streams s
+		WHERE s.state='frozen' AND NOT EXISTS (
+			SELECT 1 FROM storage_cleanup_tickets t WHERE t.owner=s.owner AND `+convActivePurgeTicket+`
+				AND JSON_CONTAINS(t.items,JSON_OBJECT('kind','archive','path',s.session_id)))
+		ORDER BY s.session_id LIMIT ?`, convReapRound)
+	if err != nil {
+		return 0, err
+	}
+	type candidate struct{ id, owner string }
+	var candidates []candidate
+	for rows.Next() {
+		var c candidate
+		if err = rows.Scan(&c.id, &c.owner); err != nil {
+			break
+		}
+		candidates = append(candidates, c)
+	}
+	if err == nil {
+		err = rows.Err()
+	}
+	rows.Close()
+	if err != nil {
+		return 0, err
+	}
+	thawed := 0
+	for _, c := range candidates {
+		changed, err := thawConvStream(ctx, db, c.owner, c.id)
+		if err != nil {
+			return thawed, err
+		}
+		if changed {
+			thawed++
+		}
+	}
+	return thawed, nil
+}
+
+func thawConvStream(ctx context.Context, db *sql.DB, owner, id string) (bool, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// Preview, confirmation and execution all acquire this lock before examining a ticket.
+	if err := storageFileLock(ctx, tx, owner); err != nil {
+		return false, err
+	}
+	var ticket string
+	err = tx.QueryRowContext(ctx, `SELECT t.id FROM storage_cleanup_tickets t WHERE t.owner=? AND `+convActivePurgeTicket+`
+		AND JSON_CONTAINS(t.items,JSON_OBJECT('kind','archive','path',?)) LIMIT 1`, owner, id).Scan(&ticket)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	stream, err := lockConvStream(ctx, tx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil || stream.State != convFrozen || stream.Owner != owner {
+		return false, err
+	}
+
+	if stream.ArchivedThrough >= stream.MaxSeq && stream.EndedAt.Valid {
+		stream.State = convArchived
+	} else {
+		running, err := convArchiveSessionRunning(ctx, tx, id)
+		if err != nil {
+			return false, err
+		}
+		if running {
+			stream.State = convDetached
+		} else {
+			stream.State, stream.Meta.Complete = convSealed, false
+			if !stream.EndedAt.Valid {
+				stream.EndedAt = sql.NullTime{Time: time.Now().UTC(), Valid: true}
+			}
+			if stream.Meta.EndedAt == 0 {
+				stream.Meta.EndedAt = stream.EndedAt.Time.UnixMilli()
+			}
+			if err := (mysqlConvTx{ctx: ctx, tx: tx, stream: &stream}).bumpStatePending(); err != nil {
+				return false, err
+			}
+		}
+	}
+	if err := saveConvStream(ctx, tx, stream); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
+// purgeConvStreamTx retires the rows for objects already removed by the ticket.
+func purgeConvStreamTx(ctx context.Context, tx *sql.Tx, id string) error {
+	for _, table := range []string{"conv_archive_parts", "conv_blobs"} {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE session_id=? AND state='ready'`, id); err != nil {
+			return err
+		}
+	}
+	return deleteConvStreamTx(ctx, tx, id)
+}
+
+func sweepConvTombstones(ctx context.Context, db *sql.DB) (int, error) {
+	result, err := db.ExecContext(ctx, `DELETE FROM conv_streams WHERE state='deleted'
+		AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id=conv_streams.session_id)
+		AND NOT EXISTS (SELECT 1 FROM conv_archive_parts p WHERE p.session_id=conv_streams.session_id)
+		AND NOT EXISTS (SELECT 1 FROM conv_blobs b WHERE b.session_id=conv_streams.session_id)
+		LIMIT ?`, convReapRound)
+	if err != nil {
+		return 0, err
+	}
+	n, err := result.RowsAffected()
+	return int(n), err
 }
 
 // The caller owns the stream row. A direct session deletion leaves the object

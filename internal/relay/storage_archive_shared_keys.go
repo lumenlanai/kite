@@ -53,7 +53,7 @@ func (p *trashStore) purgeArchiveItemTx(ctx context.Context, tx *sql.Tx, owner, 
 			return nil, err
 		}
 		purgeStream = purgeStream && !running
-		objects, err := convSessionObjectKeys(ctx, tx, stream)
+		objects, err := convSessionObjectKeys(ctx, tx, stream, true)
 		if err != nil {
 			return nil, err
 		}
@@ -61,9 +61,9 @@ func (p *trashStore) purgeArchiveItemTx(ctx context.Context, tx *sql.Tx, owner, 
 			if purgeStream && !slices.Contains(item.Keys, key) {
 				return nil, storageErr("storage_preview_stale")
 			}
-			// Stream objects are never deleted while these locks are held: a
-			// purged stream hands them to the conversation reaper below.
-			referenced[key] = true
+			if !purgeStream {
+				referenced[key] = true
+			}
 		}
 	}
 	var keys []string
@@ -90,7 +90,7 @@ func (p *trashStore) purgeArchiveItemTx(ctx context.Context, tx *sql.Tx, owner, 
 		return nil, err
 	}
 	if purgeStream {
-		if err := deleteConvStreamTx(ctx, tx, stream.ID); err != nil {
+		if err := purgeConvStreamTx(ctx, tx, stream.ID); err != nil {
 			return nil, err
 		}
 	}

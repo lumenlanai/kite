@@ -21,6 +21,15 @@ import (
 
 func historyUpload(t *testing.T, a *App, token, sid, archive, text string) *httptest.ResponseRecorder {
 	t.Helper()
+	router := gin.New()
+	router.POST("/v1/sessions/record", a.postSessionRecord)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, historyUploadRequest(t, token, sid, archive, text))
+	return w
+}
+
+func historyUploadRequest(t *testing.T, token, sid, archive, text string) *http.Request {
+	t.Helper()
 	p := convproj.New(convproj.Options{SessionID: sid, Vendor: convproj.VendorDSH})
 	p.DSHUser("user", text, 1000, "", "kite", nil, nil)
 	rec := p.Record(convproj.RecordOptions{MachineID: "m-record", Vendor: convproj.VendorDSH, Complete: true, EndedAt: 2000})
@@ -36,13 +45,9 @@ func historyUpload(t *testing.T, a *App, token, sid, archive, text string) *http
 	if err = z.Close(); err != nil {
 		t.Fatal(err)
 	}
-	router := gin.New()
-	router.POST("/v1/sessions/record", a.postSessionRecord)
 	request := httptest.NewRequest(http.MethodPost, "/v1/sessions/record?sessionId="+sid+"&archiveId="+archive, &b)
 	request.Header.Set("Authorization", "Bearer "+token)
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, request)
-	return w
+	return request
 }
 
 func historyRecordApp(t *testing.T) (*App, string) {

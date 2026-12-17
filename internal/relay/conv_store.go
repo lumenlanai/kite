@@ -22,6 +22,7 @@ const (
 	convLive        = "live"
 	convSealed      = "sealed"
 	convArchived    = "archived"
+	convFrozen      = "frozen"
 	convDetached    = "detached"
 	convDeleted     = "deleted"
 
@@ -33,7 +34,6 @@ const (
 	convItemTooLarge     = "item_too_large"
 
 	convMaxBatchItems = 128
-	convMaxItemText   = 512 << 10
 	convCommittedPage = 2000
 )
 
@@ -92,7 +92,7 @@ func nextConvConnGen() int64 {
 }
 
 func (s convStoredStream) readable() bool {
-	return s.State == convLive || s.State == convSealed || s.State == convArchived
+	return s.State == convLive || s.State == convSealed || s.State == convArchived || s.State == convFrozen
 }
 
 type convStoredItem struct {
@@ -136,7 +136,7 @@ type convStoreTx interface {
 }
 
 func openConvState(stream *convStoredStream, req wire.ConvStreamOpen) wire.ConvStreamState {
-	if stream.State == convDeleted {
+	if stream.State == convDeleted || stream.State == convFrozen {
 		return wire.ConvStreamState{SessionID: req.SessionID, Code: convStreamDeleted}
 	}
 	if stream.State == convDetached {
@@ -191,7 +191,7 @@ func prepareConvIngest(req wire.ConvIngest) ([]convPreparedItem, error) {
 func applyConvIngest(s *convStoredStream, tx convStoreTx, req wire.ConvIngest, prepared []convPreparedItem) (convIngestResult, error) {
 	out := convIngestResult{ack: wire.ConvIngestAck{SessionID: req.SessionID, Batch: req.Batch, Result: "ok", Through: s.Through}}
 	switch {
-	case s.State == convDeleted:
+	case s.State == convDeleted || s.State == convFrozen:
 		out.ack.Result, out.ack.Code = "refused", convStreamDeleted
 		return out, nil
 	case s.State == convDetached:
@@ -223,12 +223,13 @@ func applyConvIngest(s *convStoredStream, tx convStoreTx, req wire.ConvIngest, p
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return convIngestResult{}, err
 			}
+			carriedUpdate := existing.Gen < req.Gen && existing.IDHash == it.IDHash && it.Item.Ver > existing.Ver
 			switch {
 			case existing.Seq != 0 && existing.Gen == req.Gen && existing.IDHash == it.IDHash && existing.Ver == it.Item.Ver && existing.BodyHash == it.BodyHash:
 				continue
 			case it.Item.Seq <= s.ArchivedThrough:
 				code = convArchivedConflict
-			case (seq != 0 && seq != it.Item.Seq) || (existing.Seq != 0 && (existing.Gen != req.Gen || existing.IDHash != it.IDHash || it.Item.Ver <= existing.Ver)):
+			case (seq != 0 && seq != it.Item.Seq) || (existing.Seq != 0 && (existing.Gen != req.Gen || existing.IDHash != it.IDHash || it.Item.Ver <= existing.Ver) && !carriedUpdate):
 				code = convItemConflict
 			}
 		}
@@ -339,10 +340,12 @@ func validConvIngest(req wire.ConvIngest) bool {
 
 func prepareConvItem(input wire.ConvIngestItem, gen int) (convStoredItem, string, error) {
 	it := &input.Item
-	if convItemTextBytes(*it) > convMaxItemText {
+	if wire.ConvItemTextBytes(*it) > wire.ConvMaxItemText {
 		return convStoredItem{}, convItemTooLarge, nil
 	}
-	redactConvItem(it)
+	if err := redactConvItem(it); err != nil {
+		return convStoredItem{}, "", err
+	}
 	raw, err := json.Marshal(it)
 	if err != nil {
 		return convStoredItem{}, "", err
@@ -368,38 +371,6 @@ func prepareConvItem(input wire.ConvIngestItem, gen int) (convStoredItem, string
 		}
 	}
 	return item, "", nil
-}
-
-func convItemTextBytes(it wire.ConvItem) int {
-	n := len(it.Text) + len(it.Prompt) + len(it.Detail) + len(it.Answer) + len(it.MentionText)
-	if it.Shell != nil {
-		n += len(it.Shell.Command) + len(it.Shell.Stdout) + len(it.Shell.Stderr)
-	}
-	if it.Result != nil {
-		n += len(it.Result.Preview)
-	}
-	if it.Summary != nil {
-		n += len(it.Summary.Command) + len(it.Summary.Desc) + len(it.Summary.Path) + len(it.Summary.Pattern) + len(it.Summary.URL)
-	}
-	if child := it.Subtask; child != nil {
-		n += len(child.Title) + len(child.Role) + len(child.Result) + len(child.Failure)
-		for _, step := range child.Recent {
-			n += len(step.Label)
-		}
-	}
-	for _, question := range it.Questions {
-		n += len(question.Text) + len(question.Header)
-		if question.Answer != nil {
-			n += len(question.Answer.Text) + len(question.Answer.Raw)
-		}
-		for _, option := range question.Options {
-			n += len(option.Label) + len(option.Hint) + len(option.Preview)
-		}
-	}
-	for _, option := range it.Options {
-		n += len(option.Label) + len(option.Hint) + len(option.Hotkey)
-	}
-	return n
 }
 
 func decodeConvStoredItem(body []byte) (wire.ConvItem, error) {

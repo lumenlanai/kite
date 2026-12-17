@@ -11,7 +11,41 @@ import (
 	"go.uber.org/zap"
 )
 
-var errRecordOnlyGone = errors.New("record_only_gone")
+var (
+	errRecordOnlyGone   = errors.New("record_only_gone")
+	errFrozenConvRecord = errors.New("conversation record is frozen")
+)
+
+func lockPurgeArchiveRows(ctx context.Context, tx *sql.Tx, owner string, ids []string) error {
+	in, args := archiveIDPlaceholders(ids)
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM session_archives WHERE account_id=? AND id IN (`+in+`) ORDER BY id FOR UPDATE`,
+		append([]any{owner}, args...)...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// The archive row is locked before the stream is frozen. Check the stream
+// while still holding that row, before any callback can publish an object.
+func checkConvRecordWritable(ctx context.Context, tx *sql.Tx, row SessionArchive) error {
+	var frozen bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conv_streams
+		WHERE session_id=? AND owner=? AND state='frozen')`, row.SessionID, row.AccountID).Scan(&frozen); err != nil {
+		return err
+	}
+	if frozen {
+		return errFrozenConvRecord
+	}
+	return nil
+}
 
 // recordTxRetries bounds whole-transaction retries. Two uploads of the same
 // missing row both take the gap lock in SELECT ... FOR UPDATE and then insert,
@@ -77,6 +111,9 @@ func (r *mysqlArchiveRepo) recordOnlyWrite(ctx context.Context, row SessionArchi
 	}
 	if found && !eligible {
 		return errRecordOnlyGone
+	}
+	if err := checkConvRecordWritable(ctx, tx, row); err != nil {
+		return err
 	}
 	if !found {
 		_, err = tx.ExecContext(ctx, `INSERT INTO session_archives (id,session_id,account_id,machine_id,machine_name,title,vendor,workspace,key_jsonl,key_md,key_meta,status,archive_status,redacted,raw_size,archived_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, row.ID, row.SessionID, row.AccountID, row.MachineID, row.MachineName, row.Title, row.Vendor, row.Workspace, row.KeyJSONL, row.KeyMD, row.KeyMeta, row.Status, row.StorageStatus, row.Redacted, row.RawSize, row.ArchivedAt)
@@ -159,6 +196,9 @@ func (r *mysqlArchiveRepo) recordWrite(ctx context.Context, row SessionArchive, 
 	}
 	if !eligible {
 		return sql.ErrNoRows
+	}
+	if err := checkConvRecordWritable(ctx, tx, row); err != nil {
+		return err
 	}
 	if err = fn(context.WithValue(ctx, recordTxKey{}, tx)); err != nil {
 		return err

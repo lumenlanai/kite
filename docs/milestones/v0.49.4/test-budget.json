@@ -1,0 +1,13 @@
+{
+  "functions": 2,
+  "lines": 910,
+  "baseline": "v0.49.3",
+  "backend": {
+    "newFunctions": 2,
+    "netTestLines": 910
+  },
+  "lanes": {
+    "R": { "newFunctions": 1, "netTestLines": 500 },
+    "D": { "newFunctions": 1, "netTestLines": 410 }
+  }
+}

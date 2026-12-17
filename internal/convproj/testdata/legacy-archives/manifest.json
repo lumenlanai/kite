@@ -1,6 +1,7 @@
 [
   {
     "file": "claude/01.jsonl",
+    "firstText": "",
     "archiveId": "arch_663998fa6ecf3a72a4f5c4e2aed7f7d7ea38",
     "vendor": "claude-code",
     "archivedAt": "2026-08-27",
@@ -26,6 +27,7 @@
   },
   {
     "file": "claude/02.jsonl",
+    "firstText": "中中中中「中中」中中中中中中中。中中中中 /aaaa/aaa/aaaaaaaa/aaaa-aaaaaaaaa-aa/aaaaa/aaaaaa/AAA-AAAA-AAAA-000.aa（中中中中中 AAAAAA.aa），中中中中。中中 AA 中 aaaaaaaa-aaaaaaaa aaaaaaa/a0.00.0，中中中、中中中、中中中中。中中中中中中 aaaa_aaaaaa_aaaaaa。",
     "archiveId": "arch_6872699b5f231975517b096c599cde555767",
     "vendor": "claude-code",
     "archivedAt": "2026-10-12",
@@ -61,6 +63,7 @@
   },
   {
     "file": "claude/03.jsonl",
+    "firstText": "aaaaaaaaa-aaaaaa 中中中中中中中中中：\n\naaaa aaaaaa aaaaaaa: aaaaa://aaaa.aaaaaaaa.aaa (中中中中 aaaaa；中 AAAAAAAAA_AAAAAAA_AAAAAAAA_AAA\n+ AAAAAAAAA_AAAAAAA_AAAA_AAAAAA 中中中中；中中/中中中中中中中)\n\n「中中中中 aaaaa」。 中中中 aaa 中中中中中 → aaaaaa 中 aaa → aaaaaaaaa 中 aaa=aaaaaaaaaaaa 中 aaaaa 中中中中 aaaa → aaaa 中中中中中中中中中 → 中中 000。中中：aaaaaaa 中 00 中中中中中 aaaaaaaaaaaa 中 aaaa 中中。\n\n中中 aaaa 中中中中中中中中中中中中中中。 中中中中中中 a0.0.0 中 AA-000「中中中中中中中中」中中中中中中中中中中——中中中中中中。中中中中中中，中中中中中中中中。中中中中 AAAAAA 中中中中中中中中中中。\n\n中中中中中中中中：中中中中中中中中中中中 aaaaa\n\nAaaa 中中 aaaaaaaaa ⊆ aaaaa.aaaaaa，中 aaaaa.Aaaaaa 中 aaaaaaa 中中中中中中中中，aaaaa 中中 AAaaa aaaaaaaaa 中中中中中中中中（aaaaa.aa:000）。中 aaaaaaaaa 中中中中中 aaaaaa:['aaaaaaaa']，中中中中中中中中 aaaa-aaaaaaaaa；「中中中中」中中中中中中 AAA；aaaaaaa 中 /a0/aaaaaaaaa-aaaa 中中 AAA/AAAAAA。\n\n⇒ 中中中中 aaa 中中，中 aaaa 中中中。 中中 a0.0.0 中中中中中中中，中中中中中中中中。\n\n中中中中中中中：aaaaaaaaaa.aa 中中 aaaaaa 中中 aaaaaa-aaaa——中中中中、 中中「中 aaaaaa = aaa 中」，中中中中中中中\naaaaaa。中中中中「中中中中」中中中\"中中中中\"，中中中中中中中中。中中中\n\n中中中中中\n\n中 AAAAAAAAA_AAAAAAA_AAAAAAAA_AAA + AAAAAAAAA_AAAAAAA_AAAA_AAAAAA（aaaa中 AaaaaaaaAAAAAaaaa 中中 aaaaaaaaa 中中 aaaa。\n\n中中中中中中中：aaaa-aaaa 中中中中中「aaaaaaaaa 中中中中中中中中，中中\naaaaa」——中中中中中，中中中中中中中中中中中中中中。中中中中中中中中中中中。中中中中中中中中中中中，中中中中中，中中中中中中",
     "archiveId": "arch_4568258431cdc3ffbc126b0289da66f7a1c6",
     "vendor": "claude-code",
     "archivedAt": "2026-07-16",
@@ -91,6 +94,7 @@
   },
   {
     "file": "claude/04.jsonl",
+    "firstText": "中中中中「中中」中中中中中中中中中。中中中中 /aaaa/aaa/aaaaaaaa/aaaa-aaaaaaaaa-aa/aaaaa/aaaaaa/AAAA-AAAA-AAAAAA-A0.aa（中中中中中 AAAAAA.aa）中中中中中；中中中 aaaa_aaaaaa_aaaaaa（aaaaaaaaa）中中中中中中。",
     "archiveId": "arch_56ade1759dc6df5b43015e6c20656bfdb908",
     "vendor": "claude-code",
     "archivedAt": "2026-10-13",
@@ -127,6 +131,7 @@
   },
   {
     "file": "claude/05.jsonl",
+    "firstText": "[Image #0] [Image #0] [Image #0]\n\n<aaaaaa_aaaaaaa aa=\"0000\">\n中中中中中，aaaa中aaa中中中中中，中中中中中中中中中，中中0中中中中，中中中中中中中中，中中中中中中中中中中中中中中，中中中中中中：\n0.中中中中中中中中中中中中中中中中中中中中中中\n0.中中中中中中中中中中，中中中中中中\n0.@aaa中aaaaa中中中中中中中中中中中中中中aaa（中中中中中），中中中中中\n0.中中AAA（中中中中中中中中中）中中中中中中中，中中中中中中中中中中中中中中中，中中中中中中中中中中中中中中中\n0.aaaaaaaa中中中中中中中，中中中中中中中中中中中中中中，中中中中中，中中中中中中中？？？\n</aaaaaa_aaaaaaa aa=\"0000\">",
     "archiveId": "arch_e8644f02d87ec8ee233bda3505638ffb9bef",
     "vendor": "claude-code",
     "archivedAt": "2026-11-04",
@@ -167,6 +172,7 @@
   },
   {
     "file": "codex/01.jsonl",
+    "firstText": "中中中aaaaaaa-aaaaaaaa中中中中中Aaaaaaaa/aaaaa中中中，中中a0.0.0中中中",
     "archiveId": "arch_3c9a9718405c5c02cd2c721e9fc9ee930ea1",
     "vendor": "codex",
     "archivedAt": "2026-07-14",
@@ -192,6 +198,7 @@
   },
   {
     "file": "codex/02.jsonl",
+    "firstText": "<image aaaa=[Image #0] path=\"/aaaa/aaa/Aaaaaaaa/.aaaa-aaaaaaa/aaaaa-0000000000.aaa\">\n</aaaaa>\n中中中中，中中中中中AA中中中中中aaaaaa，中中中中中中中中中：[Image #0] 。中中中中中中aaaaaaa中中aaaAaa中中中，中中00中中中中中中中中中？",
     "archiveId": "arch_30b7d58c30077d350d0dc1f4eeb118b2379d",
     "vendor": "codex",
     "archivedAt": "2026-08-22",
@@ -217,6 +224,7 @@
   },
   {
     "file": "codex/03.jsonl",
+    "firstText": "A00 中中，中中中中。中中中 aaaa_aaaaaa_aaaaaa，aaaaa=aaaaaaaaa，aaaaaaa=A00 中中 aaaaa。中中中中中中「中」，中中中中中中中中。",
     "archiveId": "arch_0d1a9b52e3f7d3d6d3d935fa98b9badc8c42",
     "vendor": "codex",
     "archivedAt": "2026-10-15",
@@ -242,6 +250,7 @@
   },
   {
     "file": "codex/04.jsonl",
+    "firstText": "中中 aaaaaaaa.aaaa.aaaa_aaaaaa_aaa 中中中中 aa_a0000a0000000000aa0aa00a 中 中中中/AA.aa（aaaaaaa=0），中中中中中中中。",
     "archiveId": "arch_2ed8221948e20fa805ca51b7b7458582647f",
     "vendor": "codex",
     "archivedAt": "2026-11-02",
@@ -267,6 +276,7 @@
   },
   {
     "file": "codex/05.jsonl",
+    "firstText": "中中 aaaaaaaa.aaaa.aaaa_aaaaaa_aaa 中中中中 aa_00a00aa000000aa0aa0a00aa 中 中中中/A0.aa（aaaaaaa=0），中中中中中中中。",
     "archiveId": "arch_18b10d648aaecb15502b32319746f232636f",
     "vendor": "codex",
     "archivedAt": "2026-11-02",
@@ -292,6 +302,7 @@
   },
   {
     "file": "termtext/01.jsonl",
+    "firstText": "Aaaaaaaa aaaaaaaaaa aaaaaa...",
     "archiveId": "arch_e4575af6bd540b7bf4f0353e4038f683dd59",
     "vendor": "opencode",
     "archivedAt": "2026-10-26",
@@ -317,6 +328,7 @@
   },
   {
     "file": "termtext/02.jsonl",
+    "firstText": "╭──────────────────────────────────────────────╮",
     "archiveId": "arch_e2c55fdc9ab26d8b57ea321bbb94bad23792",
     "vendor": "kimi",
     "archivedAt": "2026-07-21",
@@ -342,6 +354,7 @@
   },
   {
     "file": "termtext/03.jsonl",
+    "firstText": "〔aaaa 中中中中〕中中中中中中中中中中（aaa-aaaaaa）、中中中中 aaaaaaaaaa，中中中中中中中中中中中中中中中中中。",
     "archiveId": "arch_25151e1a965452b803fc8260b2ceb583fc7e",
     "vendor": "opencode",
     "archivedAt": "2026-10-26",
@@ -367,6 +380,7 @@
   },
   {
     "file": "termtext/04.jsonl",
+    "firstText": "Aaaa Aaaa aaaaaaa aa a0.00.0",
     "archiveId": "arch_c70a7e680260c28791ebcb5c5b0445b7cbbb",
     "vendor": "kimi",
     "archivedAt": "2026-08-07",
@@ -392,6 +406,7 @@
   },
   {
     "file": "termtext/05.jsonl",
+    "firstText": "〔aaaa 中中中中〕中中中中中中中中中中（aaa-aaaaaa）、中中中中 aaaaaaaaaa，中中中中中中中中中中中中中中中中中。",
     "archiveId": "arch_08f073487cdb2f77e407843c83787b5f8e7c",
     "vendor": "copilot",
     "archivedAt": "2026-07-25",

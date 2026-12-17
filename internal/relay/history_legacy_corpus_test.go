@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,10 +28,10 @@ func TestLegacyArchiveCorpus(t *testing.T) {
 		t.Fatal("authorized legacy corpus not supplied; DK5 §2 preparation only")
 	}
 	var manifest []struct {
-		File, Vendor, ArchivedAt, SHA256 string
-		Messages, Pairs                  int
-		ToolUses                         *int
-		SourceFacts                      convproj.LegacyFacts
+		File, Vendor, ArchivedAt, SHA256, FirstText string
+		Messages, Pairs                             int
+		ToolUses                                    *int
+		SourceFacts                                 convproj.LegacyFacts
 	}
 	if err = json.Unmarshal(raw, &manifest); err != nil {
 		t.Fatal(err)
@@ -154,6 +155,35 @@ func TestLegacyArchiveCorpus(t *testing.T) {
 				codexBatches[entry.ArchivedAt < "2026-08-24"]++
 			} else if entry.Pairs > 0 && paired < entry.Pairs {
 				t.Fatalf("tool results lost: paired=%d native=%d", paired, entry.Pairs)
+			}
+			web := fakeWebConn("corpus-owner", false)
+			var oldest []wire.ConvItem
+			var before int64
+			for page := 1; page <= len(record.Items)/60+2; page++ {
+				req := wire.ConvSnapshotRequest{SessionID: row.SessionID, Record: true, Limit: 60, BeforeSeq: before}
+				a.handleWebCommandCtx("corpus-owner", "", "", web, mustFrame(t, wire.TypeConvSnapshotRequest, req))
+				var snap wire.ConvSnapshot
+				mcpCheck.NoError(t, nextConvTestFrame(t, web, wire.TypeConvSnapshot).Decode(&snap))
+				oldest = slices.Concat(snap.Items, oldest)
+				before = snap.OlderSeq
+				if entry.File == "claude/01.jsonl" {
+					mcpCheck.Equal(t, 0, len(snap.Items))
+					mcpCheck.Equal(t, int64(0), before)
+				}
+				if before == 0 {
+					break
+				}
+			}
+			mcpCheck.Equal(t, int64(0), before, "legacy pagination reached the first page")
+			mcpCheck.True(t, slices.EqualFunc(oldest, record.Items, func(a, b wire.ConvItem) bool { return a.ID == b.ID }), "full legacy ID sequence")
+			if entry.FirstText != "" {
+				i := slices.IndexFunc(oldest, func(item wire.ConvItem) bool {
+					return item.Kind == "user" || group == "termtext" && item.Kind == "text"
+				})
+				if i < 0 || group == "termtext" && !strings.HasPrefix(oldest[i].Text, entry.FirstText) ||
+					group != "termtext" && oldest[i].Text != entry.FirstText {
+					t.Fatal("earliest legacy text differs from the source archive")
+				}
 			}
 			counts[group]++
 		})
