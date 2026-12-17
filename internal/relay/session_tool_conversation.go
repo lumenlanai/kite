@@ -92,8 +92,12 @@ func (a *App) readConversationTail(ctx context.Context, owner string, s Session,
 }
 
 func (a *App) readConversationTailFrame(ctx context.Context, owner string, s Session, after int64, limit int) (wire.ConvSnapshot, string) {
+	ctx, cancel := context.WithTimeout(ctx, convAnswerBy)
+	defer cancel()
+	started := time.Now()
+	defer func() { a.convStats.read("daemon", "tail", time.Since(started)) }()
 	waiter := newMCPConvWaiter(owner)
-	a.requestConversationSnapshot(s.MachineID, waiter, wire.ConvSnapshotRequest{SessionID: s.ID, RequestID: uuid.NewString(), TurnOnly: true, Tail: true, AfterSeq: after, Limit: limit})
+	go a.requestConversationSnapshot(ctx, s.MachineID, waiter, wire.ConvSnapshotRequest{SessionID: s.ID, RequestID: uuid.NewString(), TurnOnly: true, Tail: true, AfterSeq: after, Limit: limit})
 	timer := time.NewTimer(sessionToolConvWait)
 	defer timer.Stop()
 	select {

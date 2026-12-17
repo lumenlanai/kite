@@ -23,10 +23,10 @@ function setup() {
   }
   setConvCacheBackendForTest(backend)
   setConvCacheAccount('u1')
-  const requests: { requestId: string; window?: SnapshotWindow; at: number }[] = []
+  const requests: { sid: string; requestId: string; window?: SnapshotWindow; at: number }[] = []
   const transport: ConvTransport = {
     watch: () => {},
-    requestSnapshot: (_sid, requestId, window) => void requests.push({ requestId, window, at: Date.now() }),
+    requestSnapshot: (sid, requestId, window) => void requests.push({ sid, requestId, window, at: Date.now() }),
   }
   const conv = useConvStore()
   conv.setTransport(transport)
@@ -82,6 +82,19 @@ describe('F-S1 请求队列', () => {
     expect(t.requests[3]!.window).toMatchObject({ limit: 200 })
     expect(t.requests[3]!.window?.beforeSeq).toBeDefined()
     expect(t.requests[3]!.at - t.requests[2]!.at).toBeGreaterThanOrEqual(1100)
+    // 同一会话的进行中视图与记录视图共用一个节拍：同时打开时，第二帧要等满 1100ms。
+    t.conv.watch('s2', 'live'); t.conv.watch('s2', 'record')
+    t.conv.ensureLoaded('s2', 'live'); t.conv.ensureLoaded('s2', 'record')
+    await vi.advanceTimersByTimeAsync(10)
+    const s2 = () => t.requests.filter((r) => r.sid === 's2')
+    expect(s2()).toHaveLength(1)
+    expect(s2()[0]!.window?.record).toBeUndefined()
+    const first = s2()[0]!.at
+    await vi.advanceTimersByTimeAsync(first + 1099 - Date.now())
+    expect(s2()).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(s2()).toHaveLength(2)
+    expect(s2()[1]!.window?.record).toBe(true)
   })
 })
 
@@ -238,6 +251,72 @@ describe('F-S4 卸载', () => {
     const after = t.map.get('u1:s1:live') as CachedConv
     expect(after.items[after.items.length - 1]!.seq).toBe(2000)
     expect(after.items.some((x) => x.seq === 3)).toBe(false)
+  })
+  it('卸掉的一侧只在朝那边滚动时才再取，已排队的那一侧随卸载撤销', async () => {
+    const reqsWith = (t: ReturnType<typeof setup>, k: 'beforeSeq' | 'afterSeq') => t.requests.filter((r) => r.window?.[k] !== undefined)
+    // 底端：视口在顶部，补 401–600 后超上限，从底部卸掉 300 条，后面还有内容。
+    const t = setup()
+    await opened(t, range(601, 2100), { olderSeq: 601 })
+    await vi.advanceTimersByTimeAsync(1200)
+    t.reply(t.last(), { index: index() })
+    t.conv.setViewport('s1', 'live', { lo: 601, hi: 640, guardLo: 601, guardHi: 800 })
+    t.conv.loadOlder('s1')
+    await vi.advanceTimersByTimeAsync(1200)
+    t.reply(t.last(), { items: range(401, 600), olderSeq: 401 })
+    expect(t.e().items[t.e().items.length - 1]!.seq).toBe(1800)
+    expect(t.e().detached).toBe(true)
+    // 自动预取（不带意图）取不回来；带一次意图恰好取一次。
+    await vi.advanceTimersByTimeAsync(1200)
+    for (let i = 0; i < 10; i++) t.conv.loadNewer('s1')
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(reqsWith(t, 'afterSeq')).toHaveLength(0)
+    t.conv.loadNewer('s1', 'live', { intent: true })
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(reqsWith(t, 'afterSeq')).toHaveLength(1)
+    expect(reqsWith(t, 'afterSeq')[0]!.window).toEqual({ afterSeq: 1800, limit: 200 })
+
+    // 顶端镜像：视口在底部，补 401–600 后从顶部卸掉 300 条。
+    setActivePinia(createPinia())
+    const u = setup()
+    await opened(u, range(601, 2100), { olderSeq: 601 })
+    await vi.advanceTimersByTimeAsync(1200)
+    u.reply(u.last(), { index: index() })
+    u.conv.setViewport('s1', 'live', { lo: 2061, hi: 2100, guardLo: 1900, guardHi: 2100 })
+    u.conv.loadOlder('s1')
+    await vi.advanceTimersByTimeAsync(1200)
+    u.reply(u.last(), { items: range(401, 600), olderSeq: 401 })
+    expect(u.e().items[0]!.seq).toBe(701)
+    expect(reqsWith(u, 'beforeSeq')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1200)
+    for (let i = 0; i < 10; i++) u.conv.loadOlder('s1')
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(reqsWith(u, 'beforeSeq')).toHaveLength(1)
+    u.conv.loadOlder('s1', 'live', { intent: true })
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(reqsWith(u, 'beforeSeq')).toHaveLength(2)
+    expect(reqsWith(u, 'beforeSeq')[1]!.window).toEqual({ beforeSeq: 701, limit: 200 })
+
+    // 先排队后卸载：往上翻在途、往后取排队时，往上翻回来把底部卸掉，排队的往后取随之撤销。
+    setActivePinia(createPinia())
+    const v = setup()
+    await opened(v, range(2000, 2100), { olderSeq: 2000 })
+    await vi.advanceTimersByTimeAsync(1200)
+    v.reply(v.last(), { index: index() })
+    v.conv.jumpTo('s1', 'live', 500)
+    await vi.advanceTimersByTimeAsync(1200)
+    v.reply(v.last(), { items: range(201, 1650), olderSeq: 201, more: true })
+    v.conv.clearJump('s1')
+    v.conv.setViewport('s1', 'live', { lo: 201, hi: 240, guardLo: 201, guardHi: 400 })
+    v.conv.loadOlder('s1')
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(reqsWith(v, 'beforeSeq')).toHaveLength(1)
+    v.conv.loadNewer('s1')
+    expect(v.e().loadingNewer).toBe(true)
+    v.reply(v.last(), { items: range(1, 200), olderSeq: 0, more: true })
+    expect(v.e().items[v.e().items.length - 1]!.seq).toBe(1350)
+    expect(v.e().loadingNewer).toBe(false)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(reqsWith(v, 'afterSeq')).toHaveLength(0)
   })
   it('写浏览器缓存只写尾部最多 600 条', async () => {
     const t = setup()

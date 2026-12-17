@@ -276,6 +276,13 @@ func (m mysqlConvTx) bumpStatePending() error {
 	return err
 }
 
+// countDetached is the number of streams waiting for their daemon to reattach.
+func (m mysqlConvStore) countDetached(ctx context.Context) (int64, error) {
+	var n int64
+	err := m.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM conv_streams WHERE state=?", convDetached).Scan(&n)
+	return n, err
+}
+
 func (m mysqlConvStore) detach(ctx context.Context, machine string, below int64) error {
 	_, err := m.db.ExecContext(ctx, `UPDATE conv_streams SET state='detached',updated_at=NOW(6)
 		WHERE machine_id=? AND state IN ('live','backfilling') AND conn_gen<?`, machine, below)

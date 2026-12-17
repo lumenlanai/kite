@@ -73,10 +73,13 @@ const (
 
 // outMsg 是写泵队列里的一条出站消息：JSON 控制帧或 PTY 输入槽。
 type outMsg struct {
-	kind        outKind
-	notifyCount *wire.Frame // mutable only under sendMu, consumed once by writeOut
-	json        wire.Frame  // kind==outJSON 时有效
-	slot        *inputSlot  // kind==outInputSlot 时有效
+	enqueuedAt   time.Time
+	convAhead    int
+	conversation bool
+	kind         outKind
+	notifyCount  *wire.Frame // mutable only under sendMu, consumed once by writeOut
+	json         wire.Frame  // kind==outJSON 时有效
+	slot         *inputSlot  // kind==outInputSlot 时有效
 }
 
 // wsConn 封装一条 WebSocket：单写者（write pump 串行化写）+ 两条出站队列。
@@ -90,6 +93,9 @@ type outMsg struct {
 // termBinary 标本连接是否协商启用二进制 PTY 子流（hello.Caps / web query 协商，见 ws_daemon/ws_web）。
 // 未启用时 PTY 字节走 base64 over JSON 经 send（零回归）。
 type wsConn struct {
+	observeWebQueue bool
+	queuedConv      int                     // protected by sendMu
+	queueWarnings   map[wire.Type]time.Time // write pump only
 	groupsCap       bool
 	botsCap         bool
 	botRunCap       bool
@@ -405,7 +411,10 @@ func (c *wsConn) enqueue(f wire.Frame) bool {
 	}
 	c.inp.open = nil // 控制帧入队即关槽：之后的输入只能进它后面新开的槽，顺序不变（设计 I8）
 	select {
-	case c.send <- outMsg{kind: outJSON, json: f}:
+	case c.send <- c.queuedJSON(f):
+		if c.observeWebQueue && isQueuedConversation(f.Type) {
+			c.queuedConv++
+		}
 		c.sendMu.Unlock()
 		return true
 	default:
@@ -438,7 +447,7 @@ func (c *wsConn) enqueueNotificationHint(f wire.Frame) bool {
 		return false
 	}
 	c.inp.open = nil
-	msg := outMsg{kind: outJSON, json: f}
+	msg := c.queuedJSON(f)
 	if f.Type == wire.TypeNotificationUnread {
 		c.pendingNotifyCount = &f
 		msg.notifyCount = &f
@@ -540,6 +549,15 @@ func (c *wsConn) enqueueTunnel(b []byte) bool {
 	}
 }
 
+func (c *wsConn) closedNow() bool {
+	select {
+	case <-c.closed:
+		return true
+	default:
+		return false
+	}
+}
+
 // close 幂等关闭。
 func (c *wsConn) close() {
 	c.closeOne.Do(func() {
@@ -604,8 +622,39 @@ func (c *wsConn) writePump() {
 	}
 }
 
+func isQueuedConversation(kind wire.Type) bool {
+	return kind == wire.TypeConvSnapshot || kind == wire.TypeConvEvent || kind == wire.TypeConvTurn
+}
+
+// Call holding sendMu so the count describes the frames ahead at enqueue.
+func (c *wsConn) queuedJSON(frame wire.Frame) outMsg {
+	if !c.observeWebQueue {
+		return outMsg{kind: outJSON, json: frame}
+	}
+	return outMsg{kind: outJSON, json: frame, enqueuedAt: time.Now(),
+		convAhead: c.queuedConv, conversation: isQueuedConversation(frame.Type)}
+}
+
+func (c *wsConn) logQueueDelay(m outMsg, now time.Time) {
+	delay := now.Sub(m.enqueuedAt)
+	if m.enqueuedAt.IsZero() || delay <= 2*time.Second || now.Sub(c.queueWarnings[m.json.Type]) < time.Minute {
+		return
+	}
+	if c.queueWarnings == nil {
+		c.queueWarnings = make(map[wire.Type]time.Time)
+	}
+	c.queueWarnings[m.json.Type] = now
+	c.log.Warn("网页帧排队偏慢", zap.String("type", string(m.json.Type)), zap.Int("bytes", len(m.json.Payload)),
+		zap.Int64("queueMs", delay.Milliseconds()), zap.Int("depth", len(c.send)), zap.Int("convAhead", m.convAhead))
+}
+
 // writeOut 写一条控制面消息（JSON 或输入槽）。返回 false 表示写出错、应退出写泵。
 func (c *wsConn) writeOut(m outMsg) bool {
+	if m.conversation {
+		c.sendMu.Lock()
+		c.queuedConv--
+		c.sendMu.Unlock()
+	}
 	if m.notifyCount != nil {
 		c.sendMu.Lock()
 		m.json = *m.notifyCount
@@ -618,6 +667,7 @@ func (c *wsConn) writeOut(m outMsg) bool {
 	case outInputSlot:
 		return c.writeInputSlot(m.slot)
 	default: // outJSON
+		c.logQueueDelay(m, time.Now())
 		_ = c.ws.SetWriteDeadline(time.Now().Add(writeWait))
 		if err := c.ws.WriteJSON(m.json); err != nil {
 			c.log.Debug("ws 控制面写出失败", zap.Error(err))

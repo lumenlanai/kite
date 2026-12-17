@@ -105,7 +105,7 @@ type causalSendState struct {
 	epoch                        uint64
 	jsonAccepted, binaryAccepted uint64
 	jsonWritten, binaryWritten   atomic.Uint64
-	jsonCh                       chan wire.Frame
+	jsonCh                       chan linkItem
 	binaryCh                     chan []byte
 }
 
@@ -136,6 +136,8 @@ const (
 // RelayLink 维护 daemon → relay 的出站长连接：拨号、重连（指数退避 + jitter）、
 // 连接提供心跳和双向消息泵。relay 不反向连入本机，因此本机无需入站端口。
 type RelayLink struct {
+	queueNow                   func() time.Time
+	queuedConv                 *atomic.Int64
 	convStoreAck               atomic.Bool
 	convStreams                sync.Map
 	convOpenRefused            atomic.Int64
@@ -269,12 +271,12 @@ type RelayLink struct {
 	connFailStreak int
 
 	mu            sync.Mutex
-	send          chan wire.Frame // 当前连接的 JSON 发送通道；断开时置 nil
-	sendBin       chan []byte     // 当前连接的二进制 PTY 子流发送通道；断开时置 nil
-	sendTun       chan []byte     // 当前连接的调试隧道发送通道；断开时置 nil
-	connectionGen uint64          // guarded by mu, published with send and tunDone
-	tunDone       chan struct{}   // 当前连接的 done 信号：隧道发送阻塞在背压上时据此立即失败，不等满超时
-	tunnels       *tunnel.Client  // 本机这一侧的隧道流；每条连接一份
+	send          chan linkItem  // 当前连接的 JSON 发送通道；断开时置 nil
+	sendBin       chan []byte    // 当前连接的二进制 PTY 子流发送通道；断开时置 nil
+	sendTun       chan []byte    // 当前连接的调试隧道发送通道；断开时置 nil
+	connectionGen uint64         // guarded by mu, published with send and tunDone
+	tunDone       chan struct{}  // 当前连接的 done 信号：隧道发送阻塞在背压上时据此立即失败，不等满超时
+	tunnels       *tunnel.Client // 本机这一侧的隧道流；每条连接一份
 
 	// eventOutbox is the durable, ACK-driven path for P0 terminal outcomes. It does not share the
 	// ordinary 128-slot send queue: a term.output/control burst can never evict turn.done or
@@ -477,6 +479,7 @@ func NewRelayLinkWithProbe(ctx context.Context, cfg *Config, log *zap.Logger, pr
 			zap.String("path", a.Path), zap.String("version", a.Version))
 	}
 	l.sup = NewProcSupervisor(ctx, cfg, l.emit, l.fetchBlob, log)
+	l.sup.emitTimed = l.emitTimed
 	var outboxErr error
 	l.eventOutbox, outboxErr = l.openEventOutbox()
 	l.eventOutboxDiag.Store(l.eventOutbox)
@@ -1256,13 +1259,14 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	l.conversationToolsCap.Store(false)
 	l.conversationTools.invalidate()
 
-	ch := make(chan wire.Frame, linkSendBuffer)
+	ch := make(chan linkItem, linkSendBuffer)
 	chBin := make(chan []byte, linkSendBuffer) // 二进制 PTY 子流发送队列
 	// 调试隧道有自己的发送队列。它与 PTY 队列分开，是因为两者的背压策略相反——
 	// PTY 满了可以丢中间帧（状态序列能自愈），隧道是字节流，丢一个字节就是内容损坏。
 	chTun := make(chan []byte, linkSendBuffer)
 	done := make(chan struct{})
-	trees := l.startFileTrees(ch, done)
+	queuedConv := new(atomic.Int64)
+	trees := l.startFileTrees(ch, queuedConv, done)
 	linkState.epoch = eventEpoch
 	linkState.since = time.Now()
 	linkState.send = ch
@@ -1272,6 +1276,7 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	l.connectionGen = eventEpoch
 	l.tunDone = done
 	l.send = ch
+	l.queuedConv = queuedConv
 	l.sendBin = chBin
 	l.sendTun = chTun
 	l.eventCausalState = &causalSendState{epoch: eventEpoch, jsonCh: ch, binaryCh: chBin}
@@ -1427,7 +1432,7 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	}
 }
 
-func (l *RelayLink) writePump(ws *websocket.Conn, ch chan wire.Frame, chBin, chTun chan []byte, done <-chan struct{}, teardown func(), eventEpoch uint64) {
+func (l *RelayLink) writePump(ws *websocket.Conn, ch chan linkItem, chBin, chTun chan []byte, done <-chan struct{}, teardown func(), eventEpoch uint64) {
 	hb := time.NewTicker(l.cfg.Heartbeat)
 	defer hb.Stop()
 	retry := time.NewTicker(time.Second)
@@ -1441,9 +1446,12 @@ func (l *RelayLink) writePump(ws *websocket.Conn, ch chan wire.Frame, chBin, chT
 	// frames overtake the start ACK: ordinary frames are not durable across connections anyway,
 	// and the reconnect hello makes the relay reconcile running sessions, while blocking the
 	// pump would stall every other session's frames and drop them at the full send queue.
-	held := map[string][]wire.Frame{}
+	held := map[string][]linkItem{}
 	heldCount := 0
-	writeFrame := func(f wire.Frame) bool {
+	slowTypes := make(map[wire.Type]time.Time)
+	writeFrame := func(item linkItem) bool {
+		l.logSlowLinkItem(item, len(ch), slowTypes)
+		f := item.Frame
 		_ = ws.SetWriteDeadline(time.Now().Add(linkWriteWait))
 		if err := ws.WriteJSON(f); err != nil {
 			l.heartbeatFailures.Add(1)
@@ -1451,14 +1459,18 @@ func (l *RelayLink) writePump(ws *websocket.Conn, ch chan wire.Frame, chBin, chT
 		}
 		return true
 	}
-	writeOrdinary := func(f wire.Frame) bool {
+	writeOrdinary := func(item linkItem) bool {
+		if item.queuedConv != nil {
+			item.queuedConv.Add(-1)
+		}
+		f := item.Frame
 		sessionID, hold := l.startHeld(f)
 		if !hold && len(held) > 0 {
 			sessionID = frameSessionID(f.Payload)
 			_, hold = held[sessionID]
 		}
 		if !hold {
-			return writeFrame(f)
+			return writeFrame(item)
 		}
 		if heldCount >= linkSendBuffer {
 			if l.log != nil {
@@ -1467,7 +1479,7 @@ func (l *RelayLink) writePump(ws *websocket.Conn, ch chan wire.Frame, chBin, chT
 			}
 			return false
 		}
-		held[sessionID] = append(held[sessionID], f)
+		held[sessionID] = append(held[sessionID], item)
 		heldCount++
 		return true
 	}
@@ -3550,39 +3562,6 @@ func (l *RelayLink) clearCausalBarrier(deliveryID string) {
 		l.publishCausalSnapshotLocked()
 	}
 	l.eventCausalMu.Unlock()
-}
-
-// enqueueOrdinaryJSON makes queue acceptance and its causal watermark one atomic observation.
-// status is 0=disconnected, 1=accepted, 2=queue full.
-//
-// 密钥交付的出口守卫 ⑤ 挂在这里：emit / emitSecretFrame / 将来新增的任何 emitX 最终都汇到这三处
-// 最底层入队点之一（另两处是 enqueueOrdinaryBinary 与 eventOutbox.Enqueue），所以绕不过去。
-func (l *RelayLink) enqueueOrdinaryJSON(frame wire.Frame) int {
-	return l.enqueueOrdinaryJSONForGeneration(frame, 0)
-}
-
-func (l *RelayLink) enqueueOrdinaryJSONForGeneration(frame wire.Frame, gen uint64) int {
-	frame = secretEgressFrame(frame, secretExitOrdinaryJSON)
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if gen != 0 && (l.connectionGen != gen || l.tunDone == nil) {
-		return 0
-	}
-	ch := l.send
-	if ch == nil {
-		return 0
-	}
-	l.eventCausalMu.Lock()
-	defer l.eventCausalMu.Unlock()
-	select {
-	case ch <- frame:
-		if state := l.eventCausalState; state != nil && state.jsonCh == ch {
-			state.jsonAccepted++
-		}
-		return 1
-	default:
-		return 2
-	}
 }
 
 func (l *RelayLink) enqueueOrdinaryBinary(payload []byte) int {

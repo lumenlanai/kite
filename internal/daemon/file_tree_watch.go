@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -285,10 +286,10 @@ func treeDelta(previous, current []wire.FileEntry) wire.FileTreeDelta {
 // startFileTrees gives one relay connection its directory watcher; deltas and
 // watched responses share the connection's send queue and are dropped when it
 // is full or closed.
-func (l *RelayLink) startFileTrees(ch chan wire.Frame, done chan struct{}) *treeWatcher {
+func (l *RelayLink) startFileTrees(ch chan linkItem, queuedConv *atomic.Int64, done chan struct{}) *treeWatcher {
 	send := func(frame wire.Frame) {
 		select {
-		case ch <- frame:
+		case ch <- linkItem{Frame: frame, enqueuedAt: l.queueClock(), convAhead: queuedConv.Load()}:
 		case <-done:
 		default:
 		}

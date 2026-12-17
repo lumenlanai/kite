@@ -187,8 +187,8 @@ func (a *App) atPut(ctx context.Context, actor string, session Session, name, mi
 	if !a.attachmentScopeOK(actor, "", session.ID) {
 		return wire.SessionAttachmentResponse{}, errors.New("unavailable")
 	}
-	policy, allowed := a.fileGuardPolicy(actor, session.MachineID, session.Workspace, "file.put")
-	if !allowed {
+	policy, code := a.fileGuardPolicy(actor, session.MachineID, session.Workspace, "file.put")
+	if code != "" {
 		return wire.SessionAttachmentResponse{}, errors.New("unavailable")
 	}
 	owner, _, ownerErr := lookupMachineOwner(a.authn, session.MachineID)

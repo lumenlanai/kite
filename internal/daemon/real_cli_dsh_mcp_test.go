@@ -176,7 +176,7 @@ func TestRealCLI_DSH_MCP(t *testing.T) {
 				}
 				cfg := &Config{Workspace: work, AgentBins: map[string]AgentSpec{vendor: {Bin: proxy}}}
 				cache := newAgentModelsCache()
-				link := &RelayLink{cfg: cfg, modelsCache: cache, log: zap.NewNop(), send: make(chan wire.Frame, 32),
+				link := &RelayLink{cfg: cfg, modelsCache: cache, log: zap.NewNop(), send: make(chan linkItem, 32),
 					agents: []wire.AgentInfo{{Name: vendor, Vendor: vendor, Installed: true, Path: proxy}}}
 				link.modelsVersionProbe = func(context.Context, string, []string) wire.AgentInfo { return link.agents[0] }
 				startedAt := time.Now()

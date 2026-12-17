@@ -23,7 +23,7 @@ func newDMTestLink(t *testing.T) *RelayLink {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { box.Retire(nil) })
-	return &RelayLink{cfg: &Config{MachineID: "m"}, log: zap.NewNop(), ctx: context.Background(), eventOutbox: box, eventOutboxPath: path, eventWake: make(chan struct{}, 1), send: make(chan wire.Frame, 128), dmUsage: newUsageLedger(filepath.Join(dir, "usage-ledger.json"), "m", time.Now().UTC())}
+	return &RelayLink{cfg: &Config{MachineID: "m"}, log: zap.NewNop(), ctx: context.Background(), eventOutbox: box, eventOutboxPath: path, eventWake: make(chan struct{}, 1), send: make(chan linkItem, 128), dmUsage: newUsageLedger(filepath.Join(dir, "usage-ledger.json"), "m", time.Now().UTC())}
 }
 
 func TestUsageDeltaCarriesStatuslineCumulativeUSD(t *testing.T) {

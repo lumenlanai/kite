@@ -305,7 +305,7 @@ func (l *RelayLink) replyAddonResult(gen uint64, result wire.AddonResult) {
 // lost to a full send buffer is not resent: the relay settles it by deadline
 // and the next reconnect reconciles what this host holds.
 func (l *RelayLink) sendAddonFrame(frame wire.Frame, gen uint64, subject zap.Field) {
-	if l.enqueueOrdinaryJSONForGeneration(frame, gen) != 2 {
+	if l.enqueueOrdinaryJSONForGeneration(frame, gen, secretExitOrdinaryJSON).status != 2 {
 		return
 	}
 	var dropped uint64

@@ -246,7 +246,7 @@ func runRemoteAgentWatched(t *testing.T, link *RelayLink, req wire.RemoteAgentRe
 	if !ok || !streamed || req.MaxRuntimeSeconds > 0 && time.Duration(req.MaxRuntimeSeconds)*time.Second <= realCLIStallWindow() {
 		return link.runRemoteAgent(req)
 	}
-	frames := make(chan wire.Frame, 256)
+	frames := make(chan linkItem, 256)
 	link.mu.Lock()
 	original := link.send
 	link.send = frames

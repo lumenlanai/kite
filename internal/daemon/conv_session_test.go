@@ -20,6 +20,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
+
 	"github.com/lumenlanai/kite/internal/convproj"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -94,7 +98,179 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	ended := &RelayLink{send: make(chan wire.Frame, 64), cfg: &Config{Archive: true}, sup: &ProcSupervisor{ctx: ctx}}
+	// C1: the native projection starts before the relay confirms storage.
+	waiting := &RelayLink{send: make(chan linkItem, 8), cfg: &Config{Archive: true}, sup: &ProcSupervisor{ctx: ctx}}
+	deferred := waiting.newConvStream("stream-deferred", convproj.VendorClaude, "", "", dir)
+	if deferred == nil {
+		t.Fatal("C1: no uploader before hello.ack")
+	}
+	opts := convproj.Options{SessionID: deferred.session, Vendor: convproj.VendorClaude}
+	deferred.options(&opts)
+	deferredProj := convproj.New(opts)
+	deferred.open(deferredProj, false, 0)
+	deferredProj.FeedBatchNoDefer(positions[:len(positions)/2], time.Now().UnixMilli())
+	deferred.mu.Lock()
+	pending, bodies, history := len(deferred.pending), len(deferred.bodyQueue), deferred.req.HasHistory
+	deferred.mu.Unlock()
+	if pending != 0 || bodies != 0 || deferred.diag.Load().blockedOn != "capability" || deferred.firstSentAt.Load() != 0 {
+		t.Fatalf("C1: before hello.ack pending=%d bodies=%d diag=%+v", pending, bodies, deferred.diag.Load())
+	}
+	if !history {
+		t.Error("C1: native records were dropped without marking history")
+	}
+	refs, previews := 0, 0
+	for _, it := range deferredProj.RecordNoFinalize(convproj.RecordOptions{}).Items {
+		if it.Result != nil && it.Result.Ref != nil || it.Shell != nil && it.Shell.Ref != nil {
+			refs++
+		}
+		for _, change := range it.Changes {
+			if change.Ref != nil {
+				refs++
+			}
+		}
+		if it.Result != nil && it.Result.Bytes > 2000 && it.Result.Preview != "" {
+			previews++
+		}
+	}
+	if refs != 0 || previews == 0 {
+		t.Fatalf("C1: before hello.ack %d body references stayed, %d long outputs kept a preview", refs, previews)
+	}
+	readOpen := func() wire.ConvStreamOpen {
+		t.Helper()
+		var req wire.ConvStreamOpen
+		select {
+		case f := <-waiting.send:
+			if f.Type != "conv.stream.open" || f.Decode(&req) != nil || req.SessionID != "stream-deferred" {
+				t.Fatalf("unexpected open frame: %s %+v", f.Type, req)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("hello.ack did not open the stream")
+		}
+		return req
+	}
+	waiting.onConvHelloAck([]string{wire.CapConvStoreV1})
+	if req := readOpen(); !req.HasHistory {
+		t.Fatal("C1: open sent hasHistory=false after dropping native records")
+	}
+	// C2: a detached reply leaves an active session waiting for the next hello.ack.
+	deferred.onState(wire.ConvStreamState{State: "detached"})
+	if !deferred.flush(time.Now().Add(time.Minute)) || deferred.diag.Load().blockedOn != "reconnect" || len(waiting.send) != 0 {
+		t.Fatalf("C2: detached uploader did not wait for reconnect: diag=%+v queued=%d", deferred.diag.Load(), len(waiting.send))
+	}
+	waiting.onConvHelloAck([]string{wire.CapConvStoreV1})
+	readOpen()
+	existing := waiting.newConvStream("stream-existing", convproj.VendorClaude, "", "", dir)
+	existing.req.Existing = true
+	existing.onState(wire.ConvStreamState{State: "detached"})
+	if existing.mode != "legacy" || existing.flush(time.Now()) {
+		t.Fatal("C2: detached Existing uploader did not exit through legacy")
+	}
+	deferred.onState(wire.ConvStreamState{State: "backfilling"})
+	if resync := deferred.takeResync(); resync == nil {
+		t.Fatal("C1: backfilling reply did not request resync")
+	} else {
+		deferred.restoreResync(resync)
+	}
+	sparse := filepath.Join(t.TempDir(), file)
+	if err := os.WriteFile(sparse, raw.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(sparse, (256<<20)+7); err != nil {
+		t.Fatal(err)
+	}
+	replay := nativeTail{path: sparse}
+	active := &ptySession{convProj: deferredProj, convStream: deferred}
+	if !active.applyConvResync(&replay) || replay.offset != 7 || !replay.align || !deferred.incomplete || deferred.req.Incomplete != "head_skipped" {
+		t.Fatalf("C1: resync that skipped the prefix did not mark the record incomplete: %+v, incomplete=%t reason=%q", replay, deferred.incomplete, deferred.req.Incomplete)
+	}
+	// C2: the uploader has streamed; a batch is in flight when the relay detaches it.
+	for deadline := time.Now().Add(5 * time.Second); deferred.firstSentAt.Load() == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("C2: streaming uploader sent no batch")
+		}
+	}
+	nextFrame := func(typ wire.Type) linkItem {
+		for deadline := time.After(5 * time.Second); ; {
+			select {
+			case f := <-waiting.send:
+				if f.Type == typ {
+					return f
+				}
+			case <-deadline:
+				t.Fatalf("no %s frame", typ)
+			}
+		}
+	}
+	// C2: after a connection without the capability the relay answers
+	// backfilling with no detached reply; a hello.ack before the resync is
+	// taken clears it, and the next backfilling requests it again.
+	storeCap := []string{wire.CapConvStoreV1}
+	backfill := wire.ConvStreamState{State: "backfilling", Cursor: &wire.ConvCursor{Files: []string{file}, ReadOff: positions[1].Off}}
+	waiting.onConvHelloAck(nil)
+	for _, after := range []string{"a connection without the capability", "a hello.ack that cleared the resync"} {
+		waiting.onConvHelloAck(storeCap)
+		nextFrame(wire.TypeConvStreamOpen)
+		deferred.onState(backfill)
+		resync := deferred.takeResync()
+		if resync == nil {
+			t.Fatalf("C2: backfilling after %s did not request resync", after)
+		}
+		deferred.restoreResync(resync)
+	}
+	if revived := (nativeTail{path: filepath.Join(dir, file)}); !active.applyConvResync(&revived) {
+		t.Fatal("C2: streamed uploader did not resync")
+	}
+	deferred.mu.Lock()
+	staleBatch := deferred.inflight
+	deferred.mu.Unlock()
+	if staleBatch == nil {
+		t.Fatal("C2: no batch in flight before detached")
+	}
+	waiting.onConvHelloAck(storeCap)
+	nextFrame(wire.TypeConvStreamOpen)
+	deferred.onState(wire.ConvStreamState{State: "detached"})
+	if deferred.firstSentAt.Load() != 0 || deferred.diag.Load().blockedOn != "reconnect" {
+		t.Fatalf("C2: waiting for reconnect kept the upload timer: firstSentAt=%d diag=%+v", deferred.firstSentAt.Load(), deferred.diag.Load())
+	}
+	waiting.onConvHelloAck(storeCap)
+	nextFrame(wire.TypeConvStreamOpen)
+	deferred.onState(backfill)
+	revive := deferred.takeResync()
+	if revive == nil {
+		t.Fatal("C2: revived backfilling reply did not request resync")
+	}
+	deferred.restoreResync(revive)
+	if revived := (nativeTail{path: filepath.Join(dir, file)}); !active.applyConvResync(&revived) {
+		t.Fatal("C2: revived uploader did not resync")
+	}
+	deferred.markCaughtUp() // the tailer reaches the end of the record after the resync
+	caught, firstBatch := 0, int64(0)
+	for idle := time.After(5 * time.Second); idle != nil; {
+		select {
+		case f := <-waiting.send:
+			var req wire.ConvIngest
+			if f.Type == wire.TypeConvIngest && f.Decode(&req) == nil {
+				if firstBatch == 0 {
+					firstBatch = req.Batch
+				}
+				if req.CaughtUp {
+					caught, idle = caught+1, time.After(time.Second)
+				}
+				deferred.onAck(wire.ConvIngestAck{Batch: req.Batch, Result: "ok", Through: req.Through})
+			}
+		case <-idle:
+			idle = nil
+		}
+	}
+	if caught != 1 || firstBatch == staleBatch.Batch {
+		t.Fatalf("C2: revived uploader sent %d CaughtUp batches, first batch %d, stale batch %d", caught, firstBatch, staleBatch.Batch)
+	}
+	deferred.end(100, wire.ConvRecordOutcome{}, true)
+	var last wire.ConvIngest
+	if f := nextFrame(wire.TypeConvIngest); f.Decode(&last) != nil || last.End == nil || last.End.Complete || last.End.Incomplete != "head_skipped" {
+		t.Fatalf("C1: End after the skipped prefix: %+v", last.End)
+	}
+	ended := &RelayLink{send: make(chan linkItem, 64), cfg: &Config{Archive: true}, sup: &ProcSupervisor{ctx: ctx}}
 	ended.convStoreAck.Store(true)
 	stored := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
 	defer stored.Close()
@@ -297,7 +473,7 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 }
 
 func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
-	link := &RelayLink{send: make(chan wire.Frame, 16), cfg: &Config{Archive: true}}
+	link := &RelayLink{send: make(chan linkItem, 16), cfg: &Config{Archive: true}}
 	link.convStoreAck.Store(true)
 	stream := link.newConvStream("rollback", convproj.VendorCodex, "", "", "")
 	opt := convproj.Options{SessionID: stream.session, Vendor: convproj.VendorCodex}
@@ -693,6 +869,64 @@ func TestConvSnapshotLongClaudeSessionFirstPaint(t *testing.T) {
 	if maxBytes > 128<<10 {
 		t.Errorf("first paint payload = %d bytes, want <= 128KiB", maxBytes)
 	}
+	core, logs := observer.New(zap.WarnLevel)
+	log := zap.New(core)
+	now := time.Now()
+	link := &RelayLink{cfg: &Config{Heartbeat: time.Hour}, log: log, send: make(chan linkItem, 2), queueNow: func() time.Time { return now }}
+	sup.log, sup.emitTimed = log, link.emitTimed
+	sup.SnapshotConv(wire.ConvSnapshotRequest{SessionID: sid, RequestID: "queue-first", Limit: 60})
+	tree, _ := wire.NewFrame("file.tree.response", wire.FileTreeResponse{ReqID: "tree-after-snapshot", Root: "/home/user/work"})
+	link.emit(tree)
+	sup.SnapshotConv(wire.ConvSnapshotRequest{SessionID: sid, RequestID: "queue-full", Limit: 60})
+	rows := logs.FilterMessage("对话快照偏慢").FilterField(zap.Int("status", 2)).All()
+	if len(rows) != 1 || rows[0].ContextMap()["kind"] != "latest" {
+		t.Fatalf("slow snapshot log: %+v", rows)
+	}
+	for _, field := range []string{"marshalMs", "guardMs", "queueMs"} {
+		if _, ok := rows[0].ContextMap()[field]; !ok {
+			t.Fatalf("missing %s", field)
+		}
+	}
+	now = now.Add(2100 * time.Millisecond)
+	written := make(chan wire.Type, 2)
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		for {
+			var f wire.Frame
+			if c.ReadJSON(&f) != nil {
+				return
+			}
+			written <- f.Type
+		}
+	}))
+	defer relay.Close()
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(relay.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	pumpDone := make(chan struct{})
+	defer close(pumpDone)
+	go link.writePump(ws, link.send, nil, nil, pumpDone, func() { _ = ws.Close() }, 1)
+	for _, want := range []wire.Type{"conv.snapshot", "file.tree.response"} {
+		select {
+		case got := <-written:
+			if got != want {
+				t.Fatalf("written %s, want %s", got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("write pump did not write %s", want)
+		}
+	}
+	row := logs.FilterMessage("上行帧排队偏慢").FilterField(zap.String("type", "file.tree.response")).All()
+	if len(row) != 1 || row[0].ContextMap()["queueMs"] != int64(2100) || row[0].ContextMap()["convAhead"] != int64(1) {
+		t.Fatalf("file tree queue log: %+v", row)
+	}
+
 	// A long running turn leaves through at the start: the tail frame stays bounded.
 	tailSnap := ps.convProj.TailSnapshot(wire.ConvSnapshotRequest{SessionID: sid, Tail: true}, 0)
 	tailFrame, err := wire.NewFrame(wire.TypeConvSnapshot, tailSnap)
@@ -722,5 +956,26 @@ func TestConvSnapshotLongClaudeSessionFirstPaint(t *testing.T) {
 	}
 	if !cutFirst {
 		t.Error("oversized first item was not cut to fit the tail frame")
+	}
+}
+
+func TestSnapshotConvUnknownSessionAnswers(t *testing.T) {
+	for _, requestID := range []string{"snapshot-correlation", ""} {
+		link := &RelayLink{log: zap.NewNop(), send: make(chan linkItem, 1)}
+		link.sup = &ProcSupervisor{emit: link.emit}
+		frame, _ := wire.NewFrame(wire.TypeConvSnapshotRequest, wire.ConvSnapshotRequest{SessionID: "s-absent", RequestID: requestID})
+		link.dispatch(frame)
+		select {
+		case frame := <-link.send:
+			var denied wire.ConvSnapshotDenied
+			if requestID == "" || frame.Type != "conv.snapshot.denied" || frame.Decode(&denied) != nil || denied.SessionID != "s-absent" ||
+				denied.RequestID != "snapshot-correlation" || denied.Reason != "session_gone" {
+				t.Fatalf("unknown session response to %q: %+v", requestID, frame.Frame)
+			}
+		case <-time.After(500 * time.Millisecond):
+			if requestID != "" {
+				t.Fatal("unknown session did not get a response")
+			}
+		}
 	}
 }

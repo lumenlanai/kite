@@ -30,7 +30,8 @@ import CopyButton from './CopyButton.vue'
 import { extractPasteFiles, readClipboardImageFile, hasNonTextClipboard, isEditableTarget } from '../util/clipboard'
 import { useLongPress } from '../composables/useLongPress'
 import { useBrowserGuard } from '../composables/useBrowserGuard'
-import { t } from '../i18n'
+import { locale, t } from '../i18n'
+import { folderErrMessages } from '../i18n/folderErr'
 
 // 下载守门：微信/内嵌壳里 <a download> 会被 X5 拦 / 转内置预览 → 改弹「浏览器打开」卡，
 // 不假装下载成功（红线 G1）。非内嵌壳正常走 downloadFileFromWorkspace。
@@ -183,6 +184,20 @@ function join(base: string, name: string): string {
   return base ? `${base}/${name}` : name
 }
 
+// 文件夹请求被拒时 relay 回的稳定码 → 本语言文案；表外的码用原句，原句也没有就说通用的一句。
+const FILE_ERROR_KEYS = {
+  machine_unavailable: 'filesMachineUnavailable',
+  not_authorized: 'filesNotAuthorized',
+  bad_path: 'filesBadPath',
+} as const
+function fileErrorText(resp: { error?: string; errorCode?: string }): string {
+  const words = folderErrMessages[locale.value]
+  const key = FILE_ERROR_KEYS[(resp.errorCode ?? '') as keyof typeof FILE_ERROR_KEYS]
+  if (key) return words[key]
+  if (resp.error && resp.error !== resp.errorCode) return resp.error
+  return words.filesUnknown
+}
+
 // ── 目录列表：缓存 + 版本 + 增量 ──
 // 打开目录先显示缓存里的那份（不转圈），再请求；这台电脑声明支持增量时请求带上次的版本与订阅编号，
 // 没变就保留缓存，变了由增量（file.tree.delta）原位更新。请求代次递增，回来时目录已经换了的结果直接丢弃。
@@ -236,8 +251,8 @@ async function refresh(opts: { full?: boolean; silent?: boolean } = {}) {
   try {
     const resp = await fileTree(props.machineId, props.root, relPath.value, watchId ? { watch: true, watchId, ...(!opts.full && cached?.version ? { known: cached.version } : {}) } : undefined)
     if (gen !== reqGen) return
-    if (resp.error) {
-      failed(resp.error, showing, opts.silent)
+    if (resp.error || resp.errorCode) {
+      failed(fileErrorText(resp), showing, opts.silent)
     } else if (resp.unchanged && cached) {
       version.value = resp.version ?? cached.version
       cachePut(key, { entries: cached.entries, version: version.value })

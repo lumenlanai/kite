@@ -331,6 +331,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	}
 	replacedLive := false
 	if prev != nil {
+		a.failGenFlights(machineID, prev.admissionGen)
 		replacedLive = true
 		a.mcpEgressMachineGone(machineID)
 		conn.restartIdentityUncertain = true
@@ -575,6 +576,7 @@ func (a *App) cleanupDaemonDisconnect(machineID string, conn *wsConn) {
 		go a.sessionObserver().AppRunMachinePresence(machineID, false)
 	}
 	a.identityMu.Unlock()
+	a.failGenFlights(machineID, conn.admissionGen)
 	// Do not let a replaced connection tear down the new daemon's streams. Real
 	// disconnects release streams but preserve pages for a later reconnect.
 	a.hub.whileDaemonOffline(machineID, func() {
@@ -800,7 +802,7 @@ func (a *App) dispatchCurrentDaemonMessage(machineID string, conn *wsConn, mt in
 						SessionID string `json:"sessionId"`
 					}
 					if f.Decode(&env) == nil {
-						a.enqueueConvIngress(machineID, env.SessionID, f)
+						a.enqueueConvIngress(machineID, env.SessionID, f, conn.admissionGen)
 					}
 					return
 				}
@@ -1056,6 +1058,9 @@ func (a *App) handleDaemonBinary(machineID string, data []byte) {
 // handleDaemonConnectionFrame dispatches frames that need capabilities from the sending connection.
 func (a *App) handleDaemonConnectionFrame(machineID string, conn *wsConn, f wire.Frame) bool {
 	switch f.Type {
+	case wire.TypeConvSnapshotDenied:
+		a.acceptConvDenied(machineID, conn.admissionGen, f)
+		return true
 	case wire.TypeAddonResult:
 		var result wire.AddonResult
 		if conn.addonHost != nil && f.Decode(&result) == nil {

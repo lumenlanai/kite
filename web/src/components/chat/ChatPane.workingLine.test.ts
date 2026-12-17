@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { installFakeLayout } from '../../test/fakeLayout'
 import { locale } from '../../i18n'
-import { convKey, useConvStore } from '../../stores/conv'
+import { convKey, useConvStore, type SnapshotWindow } from '../../stores/conv'
 import { useSessionPhaseStore } from '../../stores/sessionPhase'
 import { agentWorkStatus } from '../../stores/agentWork'
 import ChatView from './ChatView.vue'
@@ -177,4 +178,56 @@ it('登录失效停下：状态行不再写正在工作，停下那一轮写原�
   expect(agentWorkStatus(stopped(stop))).toBe('working')
   phases.applyPhase({ sessionId: 's1', runId: 'r1', phase: 'turn_failed', code: 'completed', waiting: false, at: 3 })
   expect(agentWorkStatus(session)).toBe('failed')
+})
+
+it('尾巴没到时，阶段在跑就有状态行；补齐中有同步浮层，补不上给重试', async () => {
+  vi.useFakeTimers()
+  try {
+    // store 用真的，传输用假的：首屏回库里读出的一份（最后一条是上一轮的结束线），电脑上的尾巴一直不回。
+    const conv = useConvStore()
+    const requests: { requestId: string; window?: SnapshotWindow }[] = []
+    conv.setTransport({ watch: () => {}, requestSnapshot: (_sid, requestId, window) => void requests.push({ requestId, window }) })
+    w = mount(ChatPane, { props: { session }, global: { stubs: STUBS }, attachTo: document.body })
+    await vi.advanceTimersByTimeAsync(10)
+    const done = turnItem({ state: 'done', endedAt: Date.now() - 30_000, durationMs: 30_000 })
+    conv.onSnapshot({ requestId: requests[0]!.requestId, sessionId: 's1', epoch: 'e1', rev: 1, lastSeq: 3, support: { vendor: 'claude-code', version: '1', supported: true }, items: items(done), stored: true, storedThrough: 3, compacting: null })
+    await nextTick()
+    const pill = () => w.find('[data-testid="chat-sync-pill"]')
+    const tails = () => requests.filter((r) => r.window?.tail)
+    expect(working().exists()).toBe(false)
+    expect(pill().exists()).toBe(false)
+
+    // 1. 阶段推成「进行中」，这一轮的条目还没到：状态行就在，只说「正在工作」。
+    useSessionPhaseStore().applyPhase({ sessionId: 's1', runId: 'r1', phase: 'turn_running', waiting: false, at: 1 })
+    await nextTick()
+    expect(working().exists()).toBe(true)
+    expect(working().text()).toBe('正在工作')
+
+    // 2. 补齐满 400ms：同步浮层出现。
+    await vi.advanceTimersByTimeAsync(300)
+    expect(pill().exists()).toBe(false)
+    await vi.advanceTimersByTimeAsync(150)
+    expect(pill().attributes('data-state')).toBe('pending')
+    expect(pill().text()).toBe('正在加载最新内容…')
+
+    // 3. 尾巴三次都没有回音：落成补不上，给「重试」；点了再要一次尾巴。
+    await vi.advanceTimersByTimeAsync(80_000)
+    expect(tails()).toHaveLength(3)
+    expect(pill().attributes('data-state')).toBe('failed')
+    expect(pill().text()).toContain('最新内容没加载出来')
+    const retry = w.find('[data-testid="chat-sync-retry"]')
+    expect(retry.text()).toBe('重试')
+    await retry.trigger('click')
+    await vi.advanceTimersByTimeAsync(10)
+    expect(tails()).toHaveLength(4)
+
+    // 4. 离开尾部（detached）时没有浮层。
+    await vi.advanceTimersByTimeAsync(500)
+    expect(pill().exists()).toBe(true)
+    conv.entries[convKey('s1', 'live')] = { ...conv.entries[convKey('s1', 'live')]!, detached: true, newerSeq: 3 }
+    await nextTick()
+    expect(pill().exists()).toBe(false)
+  } finally {
+    vi.useRealTimers()
+  }
 })

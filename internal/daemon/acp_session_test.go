@@ -1157,7 +1157,7 @@ func TestACPSessionStartAppliesSelectedModel(t *testing.T) {
 				cfg.PermissionModeAgentsConfigured = defaults.PermissionModeAgentsConfigured
 			}
 			link := &RelayLink{cfg: cfg, modelsCache: newAgentModelsCache(), log: zap.NewNop(),
-				send: make(chan wire.Frame, 64), agents: []wire.AgentInfo{{Name: agent, Installed: true, Version: version}}}
+				send: make(chan linkItem, 64), agents: []wire.AgentInfo{{Name: agent, Installed: true, Version: version}}}
 			starts := make(chan wire.SessionStarted, 4)
 			startErrors := make(chan wire.SessionError, 4)
 			var startedSeen atomic.Bool

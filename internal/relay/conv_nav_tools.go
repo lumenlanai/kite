@@ -13,7 +13,9 @@ import (
 )
 
 func (a *App) navToolSnapshot(ctx context.Context, owner string, req wire.ConvSnapshotRequest) (wire.ConvSnapshot, string, string) {
-	if snap, stored, code := a.readConversation(ctx, owner, req); stored {
+	ctx, cancel := context.WithTimeout(ctx, convAnswerBy)
+	defer cancel()
+	if snap, stored, code := a.readConversation(ctx, convCaller{actor: owner, mcp: true}, req); stored {
 		if code != "" {
 			return wire.ConvSnapshot{}, "", recordToolCode(code)
 		}
@@ -32,9 +34,7 @@ func (a *App) navToolSnapshot(ctx context.Context, owner string, req wire.ConvSn
 		}
 		waiter := newMCPConvWaiter(owner)
 		req.RequestID = uuid.NewString()
-		a.requestConversationSnapshot(s.MachineID, waiter, req)
-		timer := time.NewTimer(sessionToolConvWait)
-		defer timer.Stop()
+		go a.requestConversationSnapshot(ctx, s.MachineID, waiter, req)
 		select {
 		case f := <-waiter.ch:
 			if f.Type == wire.TypeConvSnapshot {
@@ -52,8 +52,6 @@ func (a *App) navToolSnapshot(ctx context.Context, owner string, req wire.ConvSn
 					return wire.ConvSnapshot{}, "", recordToolCode(d.Reason)
 				}
 			}
-		case <-timer.C:
-			a.dropConvWaiter(waiter)
 		case <-ctx.Done():
 			a.dropConvWaiter(waiter)
 		}
@@ -67,6 +65,8 @@ func (a *App) navToolSnapshot(ctx context.Context, owner string, req wire.ConvSn
 }
 
 func (a *App) navToolRead(ctx context.Context, owner string, p sessionToolArgs) (any, error) {
+	ctx, cancel := context.WithTimeout(ctx, convAnswerBy)
+	defer cancel()
 	if p.SubtaskID != "" {
 		return a.navToolSubtask(ctx, owner, p)
 	}
