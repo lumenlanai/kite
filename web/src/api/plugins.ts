@@ -1,4 +1,4 @@
-// 插件（/v1/plugins）的 REST 客户端：智能体能力的唯一管理入口（设计稿 D-PLUG §3.3 / §3.5）。
+// 插件（/v1/plugins）的 REST 客户端：智能体能力的唯一管理入口。
 // 三种形态：插件包（官方 / 云端自带 / 第三方）、自建 · 服务（原「MCP 服务」）、自建 · 说明（原「Skills」）。
 // 类型就是 wire/plugins.ts 的 Plugin*；自建插件的保存、检查、登录转调原服务与说明接口（mcpApi），界面上不出现内部工具名与名称前缀。
 // relay 只回码不回文案：这里往外抛 PluginApiError(code, …)，给人看的话由界面按码查表。
@@ -8,7 +8,7 @@ import { config } from './config'
 import { locale } from '../i18n'
 import type { LocalText, OpsPolicy } from '../wire/events'
 import type {
-  PluginCard, PluginCardData, PluginCatalogPage as WireCatalogPage, PluginInstallPreview, PluginKind, PluginListing as WireListing,
+  PluginCard, PluginCardData, PluginInstallPreview, PluginKind, PluginListing as WireListing,
   PluginRunOn, PluginSource, PluginTool, PluginView as WireView,
 } from '../wire/plugins'
 import { mcpApi } from './mcpServicesApi'
@@ -64,7 +64,7 @@ export interface PluginAbilityRef { ref: string; plugin: LocalText; tool: LocalT
 /** 可选的电脑（运行位置 / 访问来源）：编号给接口，名字给人看。 */
 export interface PluginMachine { id: string; name: string; online: boolean }
 
-/** 更新前后能做的事的差异（来自 availableDiff，设计稿 §2.2 PluginDiff）。 */
+/** 更新前后能做的事的差异（来自 availableDiff）。 */
 export interface PluginDiffLine { change: 'added' | 'removed' | 'stricter'; label: LocalText; note?: LocalText }
 
 export class PluginApiError extends Error {

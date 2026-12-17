@@ -4,6 +4,7 @@
 // 只有这家用得到的档才出现（没有删除类操作的服务不列删除）；「没标级别」一行永远在。
 // readonly：团队成员看管理员定的档，分段控件变灰、不能改。
 import { computed } from 'vue'
+import PhraseText from '../PhraseText.vue'
 import { t, type MessageKey } from '../../i18n'
 import { RISK_KEY, lt, opsList } from '../../util/opsFormat'
 import type { OpsPolicy, OpsRisk, OpsToolView } from '../../wire/events'
@@ -40,7 +41,7 @@ function pick(r: OpsRisk, m: Mode) {
         >{{ modeLabel(r, m) }}</button>
       </div>
     </div>
-    <p class="otp-foot">{{ t('ops.tier.foot') }}</p>
+    <p class="otp-foot"><PhraseText :text="t('ops.tier.foot')" /></p>
   </div>
 </template>
 

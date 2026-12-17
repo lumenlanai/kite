@@ -7,6 +7,7 @@ import { lt } from '../../util/opsFormat'
 import type { OpsPolicy } from '../../wire/events'
 import { PluginApiError, pluginsApi, type PluginInstallPreview, type PluginListing, type PluginMachine, type PluginRunOn } from '../../api/plugins'
 import OpsTierPicker from '../ops/OpsTierPicker.vue'
+import PhraseText from '../PhraseText.vue'
 import PluginFoot from './PluginFoot.vue'
 import PluginPaneHead from './PluginPaneHead.vue'
 import PluginRunPicker from './PluginRunPicker.vue'
@@ -121,7 +122,7 @@ async function install() {
       <div class="paf-src" :data-source="third ? 'third_party' : 'official'">
         <span class="paf-src-ico" style="--src: url(/icons/wb/shield.svg)" aria-hidden="true"></span>
         <span><b>{{ pt(third ? 'plugins.confirm.third' : 'plugins.confirm.official', { v: preview.listing.version, who }) }}</b>
-          <span>{{ pt(third ? 'plugins.confirm.thirdLine' : 'plugins.confirm.officialLine') }}</span></span>
+          <span><PhraseText :text="pt(third ? 'plugins.confirm.thirdLine' : 'plugins.confirm.officialLine')" /></span></span>
       </div>
 
       <section v-if="runOptions.length">

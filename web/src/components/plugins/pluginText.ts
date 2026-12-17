@@ -1,6 +1,6 @@
 // 插件页的文案拼装：状态、来源、运行位置一律在这里按界面语言查表，组件不写死。
 // 一概念一叫法：插件、官方 / 云端自带 / 第三方 / 自建 · 服务 / 自建 · 说明、运行在、会访问、它能做什么。
-// wire 字段 → 界面状态的规则只写在这一处（pluginStatus / railMeta）与 pluginMenu.ts（pluginTodo）；设计稿 §6.9。
+// wire 字段 → 界面状态的规则只写在这一处（pluginStatus / railMeta）与 pluginMenu.ts（pluginTodo）。
 import { t, type TParams } from '../../i18n'
 import type { MessageKey } from '../../i18n/messages'
 import { lt } from '../../util/opsFormat'

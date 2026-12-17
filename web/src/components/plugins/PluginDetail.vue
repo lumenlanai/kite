@@ -1,10 +1,11 @@
 <script setup lang="ts">
-// 插件详情（插件包与自建 · 服务；D-PLUG v4.3 §6.3），按参考图的节奏从上到下：
+// 插件详情（插件包与自建 · 服务），按参考图的节奏从上到下：
 // 头部（图标、名称、已下载标记、「更多」）→ 一句描述 → 提示条（有事要你做才有）→ 账号卡（插件包的凭据 / 自建服务的地址与登录）
 // →「概览 | 能做什么」两个页签 → 版本与运行信息。
 // 概览：插件自带的卡片、能做几件事、最近使用；能做什么：插件包按风险档位设定（与运维连接同一套），自建服务逐项列出。
 // 那件要你做的事只在提示条上有按钮，「更多」里不重复；提示一律浮层，提示前后任何一节的位置与高度不变。
 import { computed, ref } from 'vue'
+import PhraseText from '../PhraseText.vue'
 import { formatDate } from '../../util/datetime'
 import { lt, RISK_KEY } from '../../util/opsFormat'
 import type { OpsPolicy } from '../../wire/events'
@@ -77,7 +78,7 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
       <div class="wb-card pd-rows">
         <div class="wb-row pd-row">
           <span class="k">{{ pt('plugins.sec.abilities') }}</span>
-          <span class="v">{{ tools.length ? pt('plugins.abilities.count', { n: tools.length }) : pt(unreadable(p) ? 'plugins.abilities.unreachable' : 'plugins.abilities.none') }}<small v-if="abilityLine">{{ abilityLine }}</small></span>
+          <span class="v">{{ tools.length ? pt('plugins.abilities.count', { n: tools.length }) : pt(unreadable(p) ? 'plugins.abilities.unreachable' : 'plugins.abilities.none') }}<small v-if="abilityLine"><PhraseText :text="abilityLine" /></small></span>
           <button v-if="tools.length" type="button" class="pd-link" @click="tab = 'abilities'">{{ pt('plugins.detail.seeAbilities') }}</button><span v-else></span>
         </div>
         <div class="wb-row pd-row">
@@ -85,7 +86,7 @@ const recent = computed(() => { const u = p.value.lastUse; return u ? `${lt(u.to
           <span class="v">{{ recent || pt('plugins.recent.none') }}</span>
           <button type="button" class="pd-link" @click="emit('act', 'records')">{{ pt('plugins.act.records') }}</button>
         </div>
-        <!-- 运维类插件：日常的费用、资源、操作记录与卡片按钮在运维页；这里只管装、卸、授权与版本（D-PLUG v4.3 §6.0 分工） -->
+        <!-- 运维类插件：日常的费用、资源、操作记录与卡片按钮在运维页；这里只管装、卸、授权与版本（分工见运维页） -->
         <div v-if="p.category === 'ops' && p.serviceId && p.state !== 'installing'" class="wb-row pd-row" data-testid="plugin-ops-row">
           <span class="k">{{ pt('plugins.sec.ops') }}</span>
           <span class="v">{{ pt('plugins.ops.line') }}</span>

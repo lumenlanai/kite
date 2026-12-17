@@ -1,7 +1,7 @@
-// 一项插件的「要你做的那件事」与「更多」菜单（D-PLUG v4.3 §6.3）：详情的提示条按钮、详情标题行的「更多」、
+// 一项插件的「要你做的那件事」与「更多」菜单：详情的提示条按钮、详情标题行的「更多」、
 // 「已下载」页签每一项的「更多」都从这里取，同一状态下三处给出的动作一致。
 // 详情里那件事放在提示条上，「更多」不再重复；列表项没有提示条，那件事排在「更多」的第一项。
-// editable 为假（团队里别人建的、自己没有管理权的自建项）时不给启停、编辑、删除（设计稿 §6.9，CR-19）。
+// editable 为假（团队里别人建的、自己没有管理权的自建项）时不给启停、编辑、删除。
 import type { PopupMenuItem } from '../PopupMenu.vue'
 import type { PluginView } from '../../api/plugins'
 import type { PluginAct } from './PluginDetail.vue'

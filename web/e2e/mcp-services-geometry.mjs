@@ -1,5 +1,5 @@
 // 设置 · 插件的几何门（原「MCP 服务」区块几何门原地迁移，门名不变）：真浏览器里量设置 · 插件的列表、详情、流程与待决卡的几何。
-// 页面是 dev server 的示例数据（/?settings=plugins&mock=1）；规则编号 G1–G11 见设计稿 §6.6，V10 是待决卡。
+// 页面是 dev server 的示例数据（/?settings=plugins&mock=1）；规则编号 G1–G11，V10 是待决卡。
 // 用法：pnpm dev --host 127.0.0.1 --port 5762 --strictPort & ，再
 //   PLAYWRIGHT_CORE_MODULE=<playwright-core/index.mjs> BASE_URL=http://127.0.0.1:5762 GATE_OUT=<目录> node e2e/mcp-services-geometry.mjs
 // 有断言失败时退出码为 1，失败清单与截图都在 GATE_OUT。几何量都在打开动画结束后取。
@@ -150,6 +150,9 @@ for (const [name, vp] of [['宽', WIDE], ['窄', NARROW]]) {
     // —— G9 分节「显示更多」：已显示各项的 top / height 不变（新项只追加在这一节末尾） ——
     at(`${tag} G9`)
     const ITEMS = '[data-testid="plugins-sec-ops"] .pvo-item'
+    // 先把「显示更多」滚进视野再量：点击时不再自己滚动，前后的位置才可比
+    await page.locator('[data-testid="plugins-more-ops"]').scrollIntoViewIfNeeded().catch(() => undefined)
+    await settle(page)
     const seen = await rects(page, ITEMS)
     check(seen.length >= 2, `${tag} G1 「全部」第一节只有 ${seen.length} 行`)
     if (await page.locator('[data-testid="plugins-more-ops"]').count()) {
@@ -195,7 +198,7 @@ for (const [name, vp] of [['宽', WIDE], ['窄', NARROW]]) {
     const sec1 = await rects(page, SECS)
     check(sameRects(sec0, sec1), `${tag} G3 「已下载」停用一项后，${sec0.length} 项 / 节头里有位置或尺寸变了`)
     const fixedToast = await page.evaluate(() => {
-      const hit = [...document.querySelectorAll('body *')].find((e) => e.children.length === 0 && /已停用「/.test(e.textContent))
+      const hit = [...document.querySelectorAll('body *')].filter((e) => /已停用「/.test(e.textContent)).pop()
       for (let e = hit; e; e = e.parentElement) if (getComputedStyle(e).position === 'fixed') return true
       return false
     })

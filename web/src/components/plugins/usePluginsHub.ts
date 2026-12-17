@@ -1,4 +1,4 @@
-// 插件页的状态与操作（D-PLUG v4.3 §6）：列表、两个页签、选中项、主区视图、深链与各项操作只写在这一处。
+// 插件页的状态与操作：列表、两个页签、选中项、主区视图、深链与各项操作只写在这一处。
 // 设置弹框的「插件」页签（settings/SettingsPlugins.vue）用它。
 //
 // 设置内容区就是一列（v4.3 去掉了插件页自己的左栏）：列表页（「全部 | 已下载」两个页签），或某一项的详情，或某个流程
@@ -170,7 +170,7 @@ export function usePluginsHub(opts: { onSummary?: (v: { total: number; need: num
     if (!p) return
     replace({ ...p, policy })
     try {
-      replace(await pluginsApi.setPolicy(p.installId, policy))
+      replace(await pluginsApi.setPolicy(p, policy))
       say(pt('plugins.toast.policy', { name: pname(p) }))
     } catch {
       replace(p)

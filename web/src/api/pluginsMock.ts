@@ -143,7 +143,7 @@ const seed = (): PluginView[] => [
   },
 ]
 
-const listing = (name: string, zh: string, en: string, dzh: string, den: string, category: 'ops' | 'product' | 'other', version: string, extra: Partial<PluginListing> = {}): PluginListing =>
+const listing = (name: string, zh: string, en: string, dzh: string, _den: string, category: 'ops' | 'product' | 'other', version: string, extra: Partial<PluginListing> = {}): PluginListing =>
   ({ name, displayName: L(zh, en), description: dzh, category, source: 'official', version, ...extra })
 const catalogSeed = (): PluginListing[] => [
   listing('cloudflare', 'Cloudflare', 'Cloudflare', '网站、域名解析与用量费用', 'Sites, DNS and usage costs', 'ops', '1.0.0'),

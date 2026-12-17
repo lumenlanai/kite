@@ -1,8 +1,8 @@
 <script setup lang="ts">
-// 设置 · 插件（D-PLUG v4.3 §6，U6 改为设置弹框：用户 12-16「这样看插件页面就可以放入设置页面更加合适了」）。
+// 设置 · 插件。
 // 设置内容区就是插件页的那一列：列表页（PluginsOverview.vue，「全部 | 已下载」两个页签）、某一项的详情、某个流程，三者在这里换视图。
 // 详情与流程顶上是面包屑「插件 / 名称」，点「插件」回到进来前的页签（搜索词、已取到的页与滚动位置不变）。
-// 设置本身就是一层弹框，这里不再叠第二层（守狸选凭据那一层除外）；流程的主操作挂进设置弹框底栏（PluginFoot → settingsFootSlot），
+// 设置本身就是一层弹框，这里不再叠第二层（选凭据的那一层除外）；流程的主操作挂进设置弹框底栏（PluginFoot → settingsFootSlot），
 // 「关闭」照旧在最右。每个视图只有一个滚动体，提示一律浮层。状态、操作与深链在 ../plugins/usePluginsHub.ts。
 import { computed } from 'vue'
 import { lt } from '../../util/opsFormat'
