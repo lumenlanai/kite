@@ -163,8 +163,62 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 	}
 	replay := nativeTail{path: sparse}
 	active := &ptySession{convProj: deferredProj, convStream: deferred}
-	if !active.applyConvResync(&replay) || replay.offset != 7 || !replay.align || !deferred.incomplete {
-		t.Fatalf("C1: resync that skipped the prefix did not mark the record incomplete: %+v, incomplete=%t", replay, deferred.incomplete)
+	if !active.applyConvResync(&replay) || replay.offset != 7 || !replay.align || !deferred.incomplete || deferred.req.Incomplete != "head_skipped" {
+		t.Fatalf("C1: resync that skipped the prefix did not mark the record incomplete: %+v, incomplete=%t reason=%q", replay, deferred.incomplete, deferred.req.Incomplete)
+	}
+	// C2: the uploader has streamed; a batch is in flight when the relay detaches it.
+	for deadline := time.Now().Add(5 * time.Second); deferred.firstSentAt.Load() == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("C2: streaming uploader sent no batch")
+		}
+	}
+	nextFrame := func(typ wire.Type) wire.Frame {
+		for deadline := time.After(5 * time.Second); ; {
+			select {
+			case f := <-waiting.send:
+				if f.Type == typ {
+					return f
+				}
+			case <-deadline:
+				t.Fatalf("no %s frame", typ)
+			}
+		}
+	}
+	waiting.onConvHelloAck([]string{wire.CapConvStoreV1})
+	nextFrame(wire.TypeConvStreamOpen)
+	deferred.onState(wire.ConvStreamState{State: "detached"})
+	if deferred.firstSentAt.Load() != 0 || deferred.diag.Load().blockedOn != "reconnect" {
+		t.Fatalf("C2: waiting for reconnect kept the upload timer: firstSentAt=%d diag=%+v", deferred.firstSentAt.Load(), deferred.diag.Load())
+	}
+	waiting.onConvHelloAck([]string{wire.CapConvStoreV1})
+	nextFrame(wire.TypeConvStreamOpen)
+	deferred.onState(wire.ConvStreamState{State: "backfilling", Cursor: &wire.ConvCursor{Files: []string{file}, ReadOff: positions[1].Off}})
+	revive := deferred.takeResync()
+	if revive == nil {
+		t.Fatal("C2: revived backfilling reply did not request resync")
+	}
+	deferred.restoreResync(revive)
+	if revived := (nativeTail{path: filepath.Join(dir, file)}); !active.applyConvResync(&revived) {
+		t.Fatal("C2: revived uploader did not resync")
+	}
+	deferred.markCaughtUp() // the tailer reaches the end of the record after the resync
+	caught := 0
+	for idle := time.After(5 * time.Second); idle != nil; {
+		select {
+		case f := <-waiting.send:
+			var req wire.ConvIngest
+			if f.Type == wire.TypeConvIngest && f.Decode(&req) == nil {
+				if req.CaughtUp {
+					caught, idle = caught+1, time.After(time.Second)
+				}
+				deferred.onAck(wire.ConvIngestAck{Batch: req.Batch, Result: "ok", Through: req.Through})
+			}
+		case <-idle:
+			idle = nil
+		}
+	}
+	if caught != 1 {
+		t.Fatalf("C2: revived uploader sent %d CaughtUp batches, want 1", caught)
 	}
 	ended := &RelayLink{send: make(chan linkItem, 64), cfg: &Config{Archive: true}, sup: &ProcSupervisor{ctx: ctx}}
 	ended.convStoreAck.Store(true)

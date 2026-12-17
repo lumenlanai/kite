@@ -122,13 +122,17 @@ func (s *convStream) noteReject(code string, body bool) {
 }
 
 // markIncomplete records that part of the native record could not be read:
-// the End then reports the record as incomplete.
-func (s *convStream) markIncomplete(path string) {
+// the End then reports the record as incomplete, and a non-empty reason is
+// kept on the stream as the open would carry it.
+func (s *convStream) markIncomplete(path, reason string) {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
 	s.incomplete = true
+	if reason != "" {
+		s.req.Incomplete = reason
+	}
 	s.mu.Unlock()
 	if s.link != nil && s.link.log != nil {
 		s.link.log.Warn("conversation record prefix unreadable", zap.String("session", s.session), zap.String("path", path))
@@ -855,6 +859,11 @@ func (s *convStream) onState(state wire.ConvStreamState) {
 			s.openAt = time.Time{}
 			s.committed = nil
 			s.reseed = true
+			// C2: the relay refuses ingest on a detached stream, so the batch
+			// in flight is void and the resync produces it again: the wait for
+			// the next hello.ack is not timed as an upload.
+			s.firstSentAt.Store(0)
+			s.sentAt, s.retryAt = time.Time{}, time.Time{}
 		}
 		return
 	}
@@ -899,7 +908,9 @@ func (s *convStream) onState(state wire.ConvStreamState) {
 	}
 	state.Committed = s.committed
 	s.committed = nil
-	if s.initial && (s.reseed || s.req.Existing || state.Cursor != nil || state.State == "backfilling" && s.endValue == nil) {
+	// C2: an uploader that streamed before and revives after detached takes
+	// the same resync as the first open, which ends with CaughtUp.
+	if s.reseed || s.initial && (s.req.Existing || state.Cursor != nil || state.State == "backfilling" && s.endValue == nil) {
 		s.reseed = false
 		s.resync = &state
 		return
