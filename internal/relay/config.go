@@ -105,11 +105,16 @@ type tunnelPortRange struct{ first, last int }
 // Config 是 relay 的运行时配置。全部从环境变量加载，**禁硬编码**域名 / 名单
 // 生产模式（KITE_RELAY_ENV=prod）缺少关键配置时启动失败。
 type Config struct {
-	groupObjects     objectStorageConfig
-	identityConfig   ext.IdentityConfiguration
-	Edition          string
-	deployment       ext.DeploymentSettings
-	pluginConfigKeys map[string][]string
+	groupObjects         objectStorageConfig
+	identityConfig       ext.IdentityConfiguration
+	Edition              string
+	deployment           ext.DeploymentSettings
+	pluginConfigKeys     map[string][]string
+	addonIndexURL        string
+	addonDir             string
+	addonRunnerMode      string
+	addonRunnerURL       string
+	addonRunnerTokenFile string
 
 	CreatorUploadHosts         []string
 	CreatorOwnEnabled          bool
@@ -193,6 +198,7 @@ type Config struct {
 	// 比对它落后即下发 daemon.upgrade。
 	DaemonVersion       string
 	DaemonManualVersion string
+	DaemonMinVersion    string
 
 	// DaemonAutoupdate 是 fleet 自更新总开关（KITE_RELAY_DAEMON_AUTOUPDATE）。
 	// **默认关**（红线：签名链路全绿前默认关、仅自控内测机手动开）。开后 relay 才会在
@@ -603,6 +609,7 @@ func LoadConfig(edition ext.Edition) (*Config, error) {
 		DaemonReleaseBase:          strings.TrimRight(env("KITE_RELAY_DAEMON_RELEASE_BASE", ""), "/"),
 		DaemonVersion:              strings.TrimSpace(env("KITE_RELAY_DAEMON_VERSION", "")),
 		DaemonManualVersion:        strings.TrimSpace(env("KITE_RELAY_DAEMON_MANUAL_VERSION", "")),
+		DaemonMinVersion:           strings.TrimSpace(env("KITE_RELAY_DAEMON_MIN_VERSION", "")),
 		DaemonAutoupdate:           envBool("KITE_RELAY_DAEMON_AUTOUPDATE", false),
 		UpdateDelta:                envBool("KITE_RELAY_UPDATE_DELTA", true),
 		AgentStore:                 envBool("KITE_RELAY_AGENT_STORE", true),
@@ -850,6 +857,19 @@ func LoadConfig(edition ext.Edition) (*Config, error) {
 	if err := loadBundledSettings(cfg); err != nil {
 		return nil, err
 	}
+	if cfg.DaemonMinVersion == "" && cfg.DaemonVersion != "" {
+		return nil, fmt.Errorf("KITE_RELAY_DAEMON_MIN_VERSION is required with KITE_RELAY_DAEMON_VERSION")
+	}
+	if minimum := cfg.DaemonMinVersion; minimum != "" {
+		if _, err := release.Compare(minimum, minimum); err != nil {
+			return nil, fmt.Errorf("KITE_RELAY_DAEMON_MIN_VERSION: %w", err)
+		}
+		if cfg.DaemonVersion != "" {
+			if cmp, err := release.Compare(minimum, cfg.DaemonVersion); err != nil || cmp > 0 {
+				return nil, fmt.Errorf("KITE_RELAY_DAEMON_MIN_VERSION must be no higher than KITE_RELAY_DAEMON_VERSION")
+			}
+		}
+	}
 	if v := cfg.DaemonManualVersion; v != "" {
 		if _, err := release.Compare(v, v); err != nil || release.Baseline(v) != v {
 			fmt.Fprintln(os.Stderr, "KITE_RELAY_DAEMON_MANUAL_VERSION ignored: invalid stable version")
@@ -870,6 +890,20 @@ func LoadConfig(edition ext.Edition) (*Config, error) {
 }
 
 func (cfg *Config) loadMCPConfig(getenv func(string, string) string) error {
+	cfg.addonIndexURL = strings.TrimSpace(getenv("KITE_ADDON_INDEX_URL", ""))
+	cfg.addonDir = strings.TrimSpace(getenv("KITE_ADDON_DIR", ""))
+	cfg.addonRunnerMode = strings.TrimSpace(getenv("KITE_ADDON_RUNNER", "child"))
+	cfg.addonRunnerURL = strings.TrimSpace(getenv("KITE_ADDON_RUNNER_URL", ""))
+	cfg.addonRunnerTokenFile = strings.TrimSpace(getenv("KITE_ADDON_RUNNER_TOKEN_FILE", ""))
+	switch cfg.addonRunnerMode {
+	case "child", "off":
+	case "url":
+		if !addonRunnerURL(cfg.addonRunnerURL) {
+			return errors.New("invalid KITE_ADDON_RUNNER_URL")
+		}
+	default:
+		return errors.New("KITE_ADDON_RUNNER must be child, url or off")
+	}
 	switch getenv("KITE_OPS", "on") {
 	case "on":
 	case "off":

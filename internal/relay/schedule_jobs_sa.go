@@ -82,8 +82,6 @@ func (a *App) buildSAJobs() []schedule.Job {
 				}
 			}
 		}
-		cutoff := a.deliveries.timeNow().Add(-pendingDispatchTTL)
-		a.failInitialStarts(ctx, "", "", &cutoff)
 	}))
 	jobs = append(jobs, saJobSpec("session.delivery.retention", failedTextSweepEvery, maintenanceBudget, a.saFailedDeliveryTextReady, saWorked(a.purgeExpiredFailedText)))
 	add("member.notices", time.Second, a.saMemberNoticeReady, func(ctx context.Context) (schedule.Outcome, error) {

@@ -53,7 +53,6 @@ const (
 // forever. Thirty seconds spans ordinary reconnect jitter while still giving the user a bounded
 // failure. The already-durable started record is followed by a durable compensating done before
 // the caller is released.
-const sessionStartBarrierTimeout = 30 * time.Second
 
 var errSessionStartNotDurable = errors.New("daemon: reliable session start is unavailable")
 var errSessionStartRejected = errors.New("daemon: relay rejected session start")
@@ -370,10 +369,12 @@ type RelayLink struct {
 	journey daemonJourney
 
 	// bootID 是这次 daemon 进程的标识，运行时密钥与插件的密钥交付共用（initSecretGuard 生成）。
-	bootID string
+	bootID    string
+	addonHost *daemonAddonHost
 	// secretPool / secretGuard 是出口守卫与它的锁页池（secret_guard_setup.go）；建不起来时 secretGuardUnavailable 给原因。
 	secretPool             *secretmem.Pool
 	secretGuard            *secretguard.Guard
+	fileTrees              atomic.Pointer[treeWatcher]
 	secretGuardUnavailable wire.SecretErrorCode
 	guardSinkAttached      bool
 	// secretOwner 是本机登录身份（账号 id）的来源与补救。
@@ -523,6 +524,7 @@ func NewRelayLinkWithProbe(ctx context.Context, cfg *Config, log *zap.Logger, pr
 	SetOpencodeFeaturesChanged(func() { l.rescanAgents() })
 	// 出口守卫：插件启动之前装好（插件交付的值经它遮挡）。
 	l.initSecretGuard(store)
+	l.initAddonHost()
 	l.admin = newAdminRunner(cfg, l.bootID, l.emit)
 	// 插件：装配帧表与各挂点、按顺序启动，要在 MCP 端点起来之前（端点的指引、工具清单、取值通道与身份表回调要问插件）。
 	// 诊断队列在插件启动之前接上：插件启动时就可能经核心记旅程事件。
@@ -706,6 +708,9 @@ func (l *RelayLink) killSessionsBeforeExit(reason string) {
 
 // shutdown 按配置处置本机会话：graceful 只 interrupt 保活、kill 杀光。
 func (l *RelayLink) shutdown() {
+	if l.addonHost != nil {
+		l.addonHost.close()
+	}
 	if l.sup == nil { // 单测可不挂 supervisor，避免空指针。
 		return
 	}
@@ -1190,6 +1195,9 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	l.mu.Unlock()
 	reported := l.reportedCustomAgents(l.currentAgents())
 	hello, _ := wire.NewFrame(wire.TypeHello, l.dmHello(l.runtimeHello(wire.Hello{
+		AddonHost:          l.addonHostHello(),
+		BootID:             l.bootID,
+		LegacyData:         guardLegacyData(),
 		RestartOutboxKnown: restartOutbox.RestartOutboxKnown, RestartOutboxPending: restartOutbox.RestartOutboxPending,
 		RestartAttemptKnown: restartOutbox.RestartAttemptKnown, RestartAttempt: restartAttempt,
 		ActiveRemoteCommands: activeRemoteCommands, RemoteWorkSequence: remoteWorkSequence,
@@ -1254,6 +1262,7 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	// PTY 满了可以丢中间帧（状态序列能自愈），隧道是字节流，丢一个字节就是内容损坏。
 	chTun := make(chan []byte, linkSendBuffer)
 	done := make(chan struct{})
+	trees := l.startFileTrees(ch, done)
 	linkState.epoch = eventEpoch
 	linkState.since = time.Now()
 	linkState.send = ch
@@ -1287,6 +1296,8 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	var closeOnce sync.Once
 	teardown := func() {
 		closeOnce.Do(func() {
+			l.fileTrees.CompareAndSwap(trees, nil)
+			trees.closeAll()
 			l.diagLink.CompareAndSwap(linkState, nil)
 			l.mu.Lock()
 			l.eventCausalMu.Lock()
@@ -1661,6 +1672,7 @@ func (l *RelayLink) writeHeartbeat(ws *websocket.Conn, eventEpoch uint64) bool {
 		progress = *snapshot
 	}
 	hbFrame, _ := wire.NewFrame(wire.TypeHeartbeat, wire.Heartbeat{
+		LegacyData:                   guardLegacyData(),
 		FileDescriptors:              l.metrics.descriptorSnapshot(),
 		ReconnectsTotal:              l.reconnects.Load(),
 		NativeTelemetryFailuresTotal: l.nativeTelemetryFailureCount(),
@@ -1743,6 +1755,8 @@ var (
 // dispatch 把下行命令派给 supervisor。
 func (l *RelayLink) dispatch(f wire.Frame) {
 	switch f.Type {
+	case wire.TypeAddonPrepare, wire.TypeAddonInvoke, wire.TypeAddonStop:
+		l.handleAddonFrame(f)
 	case wire.TypeAdminRunPrepare:
 		var cmd wire.AdminRunPrepare
 		if l.admin != nil && f.Decode(&cmd) == nil {
@@ -1818,7 +1832,11 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 				hidden[name] = true
 			}
 		}
+		priorHidden, hadHelloAck := l.unavailableTools.Load().(map[string]bool)
 		l.unavailableTools.Store(hidden)
+		if !hadHelloAck || !maps.Equal(priorHidden, hidden) {
+			l.mcpServices.emitAll()
+		}
 		l.debugPages.Store(wire.HasCap(ack.Caps, wire.CapDebugTunnel))
 		l.mcpServicesOffered.Store(wire.HasCap(ack.Caps, wire.CapMCPServicesV1))
 		l.conversationToolsCap.Store(wire.HasCap(ack.Caps, wire.CapConversationToolsV1))
@@ -1842,6 +1860,12 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 		l.groupsCap.Store(wire.HasCap(ack.Caps, wire.CapGroupsV1))
 		l.botsCap.Store(wire.HasCap(ack.Caps, wire.CapBotsV1))
 		l.plugins.onHelloAck(ack)
+		if wire.HasCap(ack.Caps, wire.CapAddonHost) {
+			l.mu.Lock()
+			gen := l.connectionGen
+			l.mu.Unlock()
+			go l.sendAddonInventory(gen)
+		}
 		l.sup.shellsEnabled.Store(wire.HasCap(ack.Caps, wire.CapSessionShellsV1))
 		go l.sup.resendShells()
 		go l.sup.resendConvSubtasks()
@@ -1999,7 +2023,7 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 			}
 			// A delivery immediately behind the resume sees it starting, before the
 			// spawn goroutine gets to its first instruction.
-			run.settleStarting = l.sup.markStarting(cmd.SessionID)
+			run.settleStarting = l.sup.markStartingRun(cmd.SessionID, cmd.RunID)
 			go func() {
 				if err := l.sup.resumeSessionAt(cmd, receivedAt, run); err != nil && !run.cancelled.Load() {
 					l.log.Warn("恢复会话失败", zap.String("session", cmd.SessionID), zap.Error(err))
@@ -2240,12 +2264,17 @@ func (l *RelayLink) dispatch(f wire.Frame) {
 				}
 				return
 			}
+			if l.watchFileTree(cmd) {
+				return
+			}
 			go func() {
 				if rf, err := wire.NewFrame(wire.TypeFileTreeResponse, fileTreeFn(cmd)); err == nil {
 					l.emit(rf)
 				}
 			}()
 		}
+	case wire.TypeFileTreeUnwatch:
+		l.unwatchFileTree(f)
 	case wire.TypeFilePutCommit:
 		// 投喂落盘：拉字节（OSS 预签名 / relay blob）→ 沙箱 → 原子写。异步（含网络 IO，别堵读循环）。
 		var cmd wire.FilePutCommit
@@ -2948,93 +2977,6 @@ func (l *RelayLink) rescanAgents(scanIDs ...string) {
 	}
 }
 
-func (l *RelayLink) noteTurnStarted(started wire.TurnStarted) {
-	if started.SessionID == "" || started.Generation == "" {
-		return
-	}
-	l.turnMu.Lock()
-	if l.latestTurn == nil {
-		l.latestTurn = make(map[string]string)
-	}
-	l.latestTurn[started.SessionID] = started.Generation
-	l.turnMu.Unlock()
-	l.acceptArbiterTurnStarted(started)
-}
-
-// peekTUITurnGeneration 在 vendor 原生完成信号出现的当下捕获代际。只 peek、不提前删除：若短
-// 仲裁窗内 blocked 胜出而不发 done，原代际仍可供后续真实完成；成功 emit 时 attachTurnGeneration
-// 会在值仍相等时清掉。后续新 Enter 即刻覆盖 latest，但不会改写已捕获到旧完成闭包里的值。
-func (l *RelayLink) peekTUITurnGeneration(sessionID string) string {
-	l.turnMu.Lock()
-	generation := l.latestTurn[sessionID]
-	l.turnMu.Unlock()
-	return generation
-}
-
-func (l *RelayLink) attachTurnGeneration(f wire.Frame) wire.Frame {
-	l.turnMu.Lock()
-	defer l.turnMu.Unlock()
-	bound := l.previewTurnGenerationLocked(f)
-	l.commitTurnGenerationLocked(bound)
-	return bound
-}
-
-// previewTurnGenerationLocked binds the generation without mutating the queues. Reliable emit
-// keeps turnMu across preview→fsync→commit, so a disk failure cannot advance a generation and a
-// concurrent turn.started cannot race into the event being persisted.
-func (l *RelayLink) previewTurnGenerationLocked(f wire.Frame) wire.Frame {
-	if f.Type != wire.TypeTurnDone {
-		return f
-	}
-	var done wire.TurnDone
-	if f.Decode(&done) != nil || done.SessionID == "" {
-		return f
-	}
-	if done.Generation == "" {
-		// Bind native completion to the latest relay-issued turn.
-		done.Generation = l.latestTurn[done.SessionID]
-	}
-	if done.Generation == "" {
-		return f // 旧 relay 未下发边界：保持 legacy 空 generation
-	}
-	raw, err := json.Marshal(done)
-	if err != nil {
-		return f
-	}
-	bound := f
-	bound.Payload = raw
-	return bound
-}
-
-func (l *RelayLink) commitTurnGenerationLocked(f wire.Frame) {
-	switch f.Type {
-	case wire.TypeTurnStarted:
-		var started wire.TurnStarted
-		if f.Decode(&started) == nil && started.SessionID != "" && strings.HasPrefix(started.Generation, "d:") {
-			if l.latestTurn == nil {
-				l.latestTurn = make(map[string]string)
-			}
-			l.latestTurn[started.SessionID] = started.Generation
-		}
-	case wire.TypeSessionDone:
-		var done wire.SessionDone
-		if f.Decode(&done) == nil {
-			delete(l.latestTurn, done.SessionID)
-		}
-	case wire.TypeTurnDone:
-		var done wire.TurnDone
-		if f.Decode(&done) != nil || done.SessionID == "" || done.Generation == "" {
-			return
-		}
-		// TUI captured generation: only clear latest if it still names the same turn, never a
-		// newer Enter that arrived before persistence completed.
-		if l.latestTurn[done.SessionID] == done.Generation {
-			delete(l.latestTurn, done.SessionID)
-		}
-
-	}
-}
-
 func (l *RelayLink) currentEventOutbox() *eventOutbox {
 	l.eventOutboxMu.RLock()
 	box := l.eventOutbox
@@ -3339,7 +3281,7 @@ func (l *RelayLink) compensateUnstartedSession(box *eventOutbox, started wire.Fr
 	var startedFact wire.SessionStarted
 	_ = started.Decode(&startedFact)
 	frame, err := wire.NewFrame(wire.TypeSessionDone, wire.SessionDone{
-		SessionID: sessionID, RunID: startedFact.RunID, Code: "start_barrier_cancelled", Message: cause.Error(),
+		SessionID: sessionID, RunID: startedFact.RunID, Code: barrierFailureCode(cause), Message: cause.Error(),
 	})
 	if err != nil {
 		return err
@@ -3486,10 +3428,10 @@ func (l *RelayLink) reserveAndAwaitSessionStartedWithTimeout(ctx context.Context
 		err = fmt.Errorf("relay did not apply session.started within %s", timeout)
 		l.removeSessionStartBarrier(stored.DeliveryID, ready)
 	}
+	if cause := context.Cause(ctx); cause != nil {
+		err = cause
+	}
 	if run != nil {
-		if cause := context.Cause(ctx); cause != nil {
-			err = cause
-		}
 		return startBarrierFailed{deliveryID: stored.DeliveryID, cause: err}
 	}
 	if compensateErr := l.compensateUnstartedSession(box, stored, err); compensateErr != nil {
@@ -3497,6 +3439,9 @@ func (l *RelayLink) reserveAndAwaitSessionStartedWithTimeout(ctx context.Context
 	}
 	if l.markSessionStartCanceled(stored.DeliveryID) {
 		l.startAckTerminalEventWithBox(l.currentEventOutbox(), stored.DeliveryID)
+	}
+	if code := startupFailureCode(err); code != "" {
+		return acpStartupError{code: code, cause: err, terminalSent: true}
 	}
 	return fmt.Errorf("session.started barrier failed after durable reservation: %w", err)
 }
@@ -3840,7 +3785,7 @@ func (l *RelayLink) caps() []string {
 	caps := []string{
 		wire.CapEnrollCodeFile, wire.CapUnappliedDetailsV1, wire.CapAgentACPV1, wire.CapACPModelV1,
 		wire.CapDaemonRestartPlan, wire.CapUpgradeStateInHeartbeat, wire.CapAgentQuota, wire.CapAgentAccount, wire.CapAgentSayHi,
-		wire.CapFileReadExtract, wire.CapCachePutTagging, wire.CapSmallAttachmentV1, wire.CapWorkspaceJailV1, wire.CapShellProfilesV1, wire.CapShellDefaultOn, wire.CapWorkspaceCloneV1,
+		wire.CapFileReadExtract, wire.CapFileTreeWatch, wire.CapCachePutTagging, wire.CapSmallAttachmentV1, wire.CapWorkspaceJailV1, wire.CapShellProfilesV1, wire.CapShellDefaultOn, wire.CapWorkspaceCloneV1,
 		wire.CapActionWorkdirV1, wire.CapMemberEventsV1, wire.CapTTYEffortV1, wire.CapRemoteShellV2, wire.CapTermSubmitV1, wire.CapTermDeliverV2, wire.CapInitialDelivery, wire.CapTermDeliverGuardV1, wire.CapTermDeliverJoinV1, wire.CapTermDeliverNativeQueueV1, wire.CapTermQueueWithdrawV1, wire.CapTermDeliverCommandV1, wire.CapTermDeliverShellV1, wire.CapCodexAppServerV1, wire.CapClaudeForceEscV1,
 		wire.CapTermInputReceiptV1, wire.CapTermInputPasteV1, wire.CapConvPageV1, wire.CapTermMenuResultV1, wire.CapOpencodeEffortV1, wire.CapConvAnswerV1, wire.CapConvAnswerForwardV1, wire.CapSessionReadyV1,
 		wire.CapSessionShellsV1, wire.CapConvDeltaV1, wire.CapConvRecordV1, wire.CapSessionResumeCheckV1, wire.CapConvSubtaskV1, wire.CapConvSubtaskProcessV1, wire.CapConvTurnReplayV1, wire.CapMCPServicesV1, wire.CapConversationToolsV1, wire.CapBotRunV1,
@@ -3851,6 +3796,9 @@ func (l *RelayLink) caps() []string {
 	}
 	if l.cfg.Archive {
 		caps = append(caps, wire.CapConvStoreV1)
+	}
+	if l.addonHost != nil {
+		caps = append(caps, wire.CapAddonHost)
 	}
 	if l.customAgents.path != "" && l.cfg.AllowShell {
 		caps = append(caps, wire.CapCustomAgentsV1)
@@ -3940,6 +3888,8 @@ func (l *RelayLink) handleSessionKill(cmd wire.SessionKill) {
 		switch {
 		case errors.Is(err, errKillSessionNotFound):
 			result.Code = wire.SessionKillCodeNotFound
+		case errors.Is(err, errKillSessionStarting):
+			result.Code = "session_starting"
 		case errors.Is(err, errKillPermissionMode), errors.Is(err, errKillResumeUnavailable):
 			result.Code = err.Error()
 			l.sup.emitSessionErrorForRequest(cmd.RequestID, cmd.SessionID, result.Code, "", "")
@@ -4433,3 +4383,5 @@ func (l *RelayLink) unavailableMCPTools() map[string]bool {
 	hidden, _ := l.unavailableTools.Load().(map[string]bool)
 	return hidden
 }
+
+func (l *RelayLink) hasMCPToolsAck() bool { return l.unavailableTools.Load() != nil }

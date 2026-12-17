@@ -36,6 +36,7 @@ import { opsZh, opsEn } from './ops'
 import { groupsZh, groupsEn } from './groups'
 import { automationsZh, automationsEn } from './automations'
 import { pluginsZh, pluginsEn } from './plugins'
+import { machineFilesZh, machineFilesEn } from './machineFiles'
 
 export type Locale = 'zh' | 'en'
 
@@ -4639,6 +4640,7 @@ const zh = {
   ...groupsZh,
   ...automationsZh,
   ...pluginsZh,
+  ...machineFilesZh,
   ...opsZh,
 } as const
 
@@ -9083,6 +9085,7 @@ const en: Record<keyof typeof zh, string> = {
   ...groupsEn,
   ...automationsEn,
   ...pluginsEn,
+  ...machineFilesEn,
   ...opsEn,
 }
 

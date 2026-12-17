@@ -1,4 +1,5 @@
 import type { MCPChangePreview, MCPSource } from '../wire/events'
+import type { PluginMCPErrorFields } from '../wire/plugins'
 
 export type MCPAuthKind = 'none' | 'token' | 'oauth'
 export type MCPEntryState = 'enabled' | 'disabled'
@@ -230,7 +231,7 @@ export interface MCPCertProblem {
   names?: string[]
 }
 
-export interface MCPErrorResponse {
+export interface MCPErrorResponse extends PluginMCPErrorFields {
   code: string
   field?: string
   message: string

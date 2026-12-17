@@ -98,6 +98,14 @@ func currentMCPToolRegistry() mcpToolRegistry {
 func TestMCPToolRegistrySnapshot(t *testing.T) {
 	link := &RelayLink{cfg: &Config{}, log: zap.NewNop(), sup: &ProcSupervisor{}, remote: newRemoteInitiator(), workspacePolicyRequired: true}
 	server := newMCPServer(link, link.log)
+	if !server.relayHidesTool(sessiontools.ListAccountDeletionFailures) {
+		t.Fatal("relay-optional tool was offered before hello.ack")
+	}
+	first, err := wire.NewFrame(wire.TypeHelloAck, wire.HelloAck{OK: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	link.dispatch(first)
 	for _, tc := range []struct{ profile, hide string }{
 		{"", sessiontools.ListAccountDeletionFailures},
 		{wire.ToolProfileLead, toolListMachines},
@@ -124,6 +132,16 @@ func TestMCPToolRegistrySnapshot(t *testing.T) {
 			if got := listNames(); !slices.Equal(got, want) {
 				t.Fatalf("profile %q, hello.ack unavailableTools=%v: got %v, want %v", tc.profile, hidden, got, want)
 			}
+		}
+	}
+	// A tool the relay switched off is refused by name before anything is sent to the relay.
+	for _, tool := range sessiontools.SSHServerTools() {
+		hide, err := wire.NewFrame(wire.TypeHelloAck, wire.HelloAck{OK: true, UnavailableTools: []string{tool.Name}})
+		params, _ := json.Marshal(toolCallParams{Name: tool.Name, Arguments: json.RawMessage(`{}`)})
+		link.dispatch(hide)
+		reply, _ := server.handleCheckedToolsCall(context.Background(), rpcRequest{ID: json.RawMessage("1"), Params: params})
+		if err != nil || !strings.Contains(string(reply), "unknown_tool") {
+			t.Fatalf("hidden %s: %s, %v", tool.Name, reply, err)
 		}
 	}
 	ack, err := wire.NewFrame(wire.TypeHelloAck, wire.HelloAck{OK: true, Caps: []string{wire.CapGroupsV1, wire.CapBotsV1}})

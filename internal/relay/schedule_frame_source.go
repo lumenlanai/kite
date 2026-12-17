@@ -53,6 +53,8 @@ func frameSource(kind wire.Type) string {
 		wire.TypeFileStatResponse,
 		wire.TypeFileTreeRequest,
 		wire.TypeFileTreeResponse,
+		wire.TypeFileTreeDelta,
+		wire.TypeFileTreeUnwatch,
 		wire.TypeFileWriteRequest,
 		wire.TypeFileWriteResponse,
 		wire.TypeFsAuthUpdated,

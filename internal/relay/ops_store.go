@@ -23,8 +23,9 @@ const (
 func init() {
 	dbpolicy.Register(dbpolicy.Table{
 		Name: "ops_calls", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine,
-		Retention: "Kept for 180 days.", Note: "Durable operation history and concurrent approval state.",
-		CrossCut: []dbpolicy.CrossRef{{File: "bot_http.go", Kind: dbpolicy.CrossRead, Note: "Automation run detail and deletion preview read the run's ops confirmations."}},
+		Retention: "Kept for 180 days, except one credential-free default-install receipt per plugin and member until account deletion.",
+		Note:      "Durable operation history and concurrent approval state.",
+		CrossCut:  []dbpolicy.CrossRef{{File: "bot_http.go", Kind: dbpolicy.CrossRead, Note: "Automation run detail and deletion preview read the run's ops confirmations."}},
 	})
 	dbpolicy.Register(dbpolicy.Table{
 		Name: "ops_call_decisions", Class: dbpolicy.Direct, Home: "mcp", Reason: dbpolicy.StateMachine,
@@ -40,6 +41,7 @@ type opsCall struct {
 	Scope                                             wire.MCPSource
 	SessionID, ActionID, Via, ArgsSHA, IdemKey        string
 	AskerCredential                                   string
+	AddonVersion                                      string
 	PreviewHash, ApproverKind, Status, Code           string
 	DecidedBy                                         string
 	Preview, Result                                   json.RawMessage
@@ -47,16 +49,17 @@ type opsCall struct {
 	CreatedAt, DecidedAt, FinishedAt, ExpiresAt       int64
 }
 
-const opsCallColumns = "id,owner,member,scope,scope_id,service_id,tool,risk,session_id,action_id,via,args_sha,idem_key,preview_hash,preview_json,approver_kind,status,code,result_json,args_ct,created_at_ms,decided_at_ms,decided_by,finished_at_ms,expires_at_ms"
+const opsCallColumns = "id,owner,member,scope,scope_id,service_id,tool,risk,session_id,action_id,via,args_sha,idem_key,preview_hash,preview_json,approver_kind,status,code,result_json,args_ct,created_at_ms,decided_at_ms,decided_by,finished_at_ms,expires_at_ms,addon_version"
 
 func scanOpsCall(row interface{ Scan(...any) error }) (opsCall, error) {
 	var call opsCall
-	var session, action, idem, hash, kind, code, decider sql.NullString
+	var session, action, idem, hash, kind, code, decider, addonVersion sql.NullString
 	var decided, finished, expires sql.NullInt64
 	var preview, result []byte
 	err := row.Scan(&call.ID, &call.Owner, &call.Member, &call.Scope, &call.ScopeID, &call.ServiceID, &call.Tool, &call.Risk,
 		&session, &action, &call.Via, &call.ArgsSHA, &idem, &hash, &preview, &kind, &call.Status, &code, &result, &call.ArgsCT,
-		&call.CreatedAt, &decided, &decider, &finished, &expires)
+		&call.CreatedAt, &decided, &decider, &finished, &expires, &addonVersion)
+	call.AddonVersion = addonVersion.String
 	call.SessionID, call.ActionID, call.IdemKey, call.PreviewHash = session.String, action.String, idem.String, hash.String
 	call.ApproverKind, call.Code, call.DecidedBy = kind.String, code.String, decider.String
 	call.DecidedAt, call.FinishedAt, call.ExpiresAt = decided.Int64, finished.Int64, expires.Int64
@@ -70,6 +73,12 @@ func (s opsCallStore) get(ctx context.Context, id string) (opsCall, error) {
 
 func lockOpsCallTx(ctx context.Context, tx *sql.Tx, id string) (opsCall, error) {
 	return scanOpsCall(tx.QueryRowContext(ctx, "SELECT "+opsCallColumns+" FROM ops_calls WHERE id=? FOR UPDATE", id))
+}
+
+func lockPendingOpsCallsTx(ctx context.Context, tx *sql.Tx, serviceID string) ([]opsCall, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT "+opsCallColumns+` FROM ops_calls
+		WHERE service_id=? AND status='awaiting_confirmation' ORDER BY id FOR UPDATE`, serviceID)
+	return mcpRows(rows, err, scanOpsCall)
 }
 
 func opsCallForDecisionTx(ctx context.Context, tx *sql.Tx, decisionID string) (string, error) {
@@ -101,12 +110,19 @@ func (s mcpStore) deleteOpsCalls(ctx context.Context, selectIDs string, args ...
 }
 
 func insertOpsCall(ctx context.Context, db mcpSQLWriter, call opsCall) error {
-	_, err := db.ExecContext(ctx, "INSERT INTO ops_calls ("+opsCallColumns+") VALUES ("+mcpSQLSlots(25)+")",
+	_, err := db.ExecContext(ctx, "INSERT INTO ops_calls ("+opsCallColumns+") VALUES ("+mcpSQLSlots(26)+")",
 		call.ID, call.Owner, call.Member, call.Scope, call.ScopeID, call.ServiceID, call.Tool, call.Risk,
 		mcpNullableString(call.SessionID), mcpNullableString(call.ActionID), call.Via, call.ArgsSHA, mcpNullableString(call.IdemKey),
 		mcpNullableString(call.PreviewHash), []byte(call.Preview), mcpNullableString(call.ApproverKind), call.Status, mcpNullableString(call.Code),
-		[]byte(call.Result), call.ArgsCT, call.CreatedAt, nil, nil, opsTimestamp(call.FinishedAt), opsTimestamp(call.ExpiresAt))
+		[]byte(call.Result), call.ArgsCT, call.CreatedAt, nil, nil, opsTimestamp(call.FinishedAt), opsTimestamp(call.ExpiresAt), mcpNullableString(call.AddonVersion))
 	return err
+}
+
+func (s opsCallStore) addonDefaultInstalled(ctx context.Context, member, service string) (bool, error) {
+	var found bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ops_calls WHERE service_id=? AND member=? AND tool=?)`,
+		service, member, addonDefaultInstallOp).Scan(&found)
+	return found, err
 }
 
 func opsTimestamp(ms int64) sql.NullInt64 { return sql.NullInt64{Int64: ms, Valid: ms != 0} }
@@ -217,6 +233,7 @@ func (s opsCallStore) approver(ctx context.Context, callID, actor string) (bool,
 
 type opsFilters struct {
 	ServiceID string `json:"serviceId"`
+	InstallID string `json:"installId"`
 	Member    string `json:"member"`
 	SessionID string `json:"sessionId"`
 	ActionID  string `json:"actionId"`

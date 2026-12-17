@@ -24,6 +24,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.guards import (  # noqa: E402
+    g_addon_foundation,
     g_ar1_agent_names,
     g_ar2_web_agent_names,
     g_f1_binaries,
@@ -65,6 +66,7 @@ from scripts.guards.core import (  # noqa: E402
 # 路由登记表、knip、deadcode 和 i18n 未使用键由 Node 或 Go 检查，
 # 这些检查也读取 modes.json 和 baselines/。
 GATES: list[Gate] = [
+    g_addon_foundation.GATE,
     g_ar1_agent_names.GATE,
     g_ar2_web_agent_names.GATE,
     g_f1_binaries.GATE,

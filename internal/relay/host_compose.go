@@ -16,6 +16,16 @@ import (
 
 var daemonReleaseKey ed25519.PublicKey
 
+func (a *App) installAddonCapabilities() {
+	if edition := installedProvider[ext.AddonEdition](a.plugins, nil); edition != nil {
+		a.addonDefaults = slices.Clone(edition.DefaultAddons())
+		a.addonFirstPartyHosts = slices.Clone(edition.FirstPartyHosts())
+	}
+	if edition := a.opsEdition(); edition != nil {
+		a.addonOpsOverlay = edition.CatalogOverlay
+	}
+}
+
 var appliedOptions struct {
 	sync.Mutex
 	names    []string

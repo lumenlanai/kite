@@ -1,0 +1,1127 @@
+[
+  {
+    "SessionID": "s_fixture_owner_00",
+    "RequestID": "r_fixture_00",
+    "Fingerprint": [
+      {
+        "k": "raw",
+        "l": 33,
+        "p": "1663292ab3260ded",
+        "c": "2bdba9c823a089a09bddef581ad1b301"
+      },
+      {
+        "k": "b64-std",
+        "l": 44,
+        "p": "04c24c25bd350943",
+        "c": "08d83b0240baac72dcb6e30d5aad3781"
+      },
+      {
+        "k": "b64-std-off1",
+        "l": 43,
+        "p": "106eb76ce45c6836",
+        "c": "576cddf067e56b15edaf84420df5a4cc"
+      },
+      {
+        "k": "b64-std-off2",
+        "l": 43,
+        "p": "0e45bc23dd37a21f",
+        "c": "7ad9033505d3ac9b99222098cae2cda2"
+      },
+      {
+        "k": "b32",
+        "l": 56,
+        "p": "1f3c8809edaf83b8",
+        "c": "add799b4636f7cf15be4c09c45165928"
+      },
+      {
+        "k": "b32-nopad",
+        "l": 53,
+        "p": "199b4e0be9ea3e35",
+        "c": "d8a6da36d4633b9f060a9fb5fea011e3"
+      },
+      {
+        "k": "hex-lower",
+        "l": 66,
+        "p": "0844e606dc12071a",
+        "c": "5b83848862e7e7c6153480406f7ed104"
+      },
+      {
+        "k": "hex-upper",
+        "l": 66,
+        "p": "047435790806e760",
+        "c": "0821a1d1664c18fa9300cd4467fc6975"
+      },
+      {
+        "k": "utf16le",
+        "l": 66,
+        "p": "04eb650eb74169d2",
+        "c": "94c7ba6ba4a50eaf5d48df70532e7206"
+      },
+      {
+        "k": "utf16be",
+        "l": 66,
+        "p": "079c72dd01120218",
+        "c": "02f35be860d34978c8bbdc411cb256b0"
+      }
+    ],
+    "Covers": null
+  },
+  {
+    "SessionID": "s_fixture_owner_01",
+    "RequestID": "r_fixture_01",
+    "Fingerprint": [
+      {
+        "k": "raw",
+        "l": 41,
+        "p": "01f7ff894dd1e213",
+        "c": "3a57bc3bb3d70c27ee75cc5be328ea54"
+      },
+      {
+        "k": "b64-std",
+        "l": 56,
+        "p": "1c27d00592d0b667",
+        "c": "2acb65492fe2a550d8f9b9f2ae4462b1"
+      },
+      {
+        "k": "b64-std-nopad",
+        "l": 55,
+        "p": "1fd605d97060083a",
+        "c": "242011b27aeaed7477d62ad9fc293a7d"
+      },
+      {
+        "k": "b64-std-off0",
+        "l": 54,
+        "p": "1fcd7862dcb27987",
+        "c": "6ede546175b02cbc34fa55bf8d51950f"
+      },
+      {
+        "k": "b64-std-off1",
+        "l": 54,
+        "p": "198544197fa2abbb",
+        "c": "e1b598e203e0d844df4969a9933e0a63"
+      },
+      {
+        "k": "b64-std-off2",
+        "l": 54,
+        "p": "0881f9f0ad86839c",
+        "c": "063e54447a302cab75f69b678b072cfe"
+      },
+      {
+        "k": "b32",
+        "l": 72,
+        "p": "11146166ba9b47fd",
+        "c": "d835c8506a9d17992fe46e0024810000"
+      },
+      {
+        "k": "b32-nopad",
+        "l": 66,
+        "p": "186762c8bc93b58e",
+        "c": "7253d8d76f38cd419faa5ee6a1e0a869"
+      },
+      {
+        "k": "hex-lower",
+        "l": 82,
+        "p": "07516f0c94f630fc",
+        "c": "e141345bdda2001486d793435b62bb51"
+      },
+      {
+        "k": "hex-upper",
+        "l": 82,
+        "p": "07fc9ebb0cca20bc",
+        "c": "0adc38fc3c06127bb3034418a9aa0f95"
+      },
+      {
+        "k": "utf16le",
+        "l": 82,
+        "p": "1bb652003100df7e",
+        "c": "374f32cd84abed61b742816a77895c7b"
+      },
+      {
+        "k": "utf16be",
+        "l": 82,
+        "p": "0cb57fbe78dae350",
+        "c": "adde29dbe6b6926d1c58d1de047c23e3"
+      }
+    ],
+    "Covers": null
+  },
+  {
+    "SessionID": "s_fixture_owner_02",
+    "RequestID": "r_fixture_02",
+    "Fingerprint": [
+      {
+        "k": "raw",
+        "l": 49,
+        "p": "12c6b71ad7b0b31b",
+        "c": "0a11bf9af15cd6dcbe12d656e888f1f3"
+      },
+      {
+        "k": "b64-std",
+        "l": 68,
+        "p": "0978bc35c6893051",
+        "c": "a5f3551ce749e80afe50cec8ac25c2f1"
+      },
+      {
+        "k": "b64-std-nopad",
+        "l": 66,
+        "p": "1c1d27430d538993",
+        "c": "ce6094d63dc72f3a02347bdbd9b39524"
+      },
+      {
+        "k": "b64-std-off0",
+        "l": 65,
+        "p": "116630de979f2770",
+        "c": "f8ec859b29793f915e107f1372138394"
+      },
+      {
+        "k": "b64-std-off1",
+        "l": 64,
+        "p": "1f4c3d13c806a822",
+        "c": "f3d423a56ad825fee2ab4d3c0ad1b7b4"
+      },
+      {
+        "k": "b64-std-off2",
+        "l": 65,
+        "p": "1b87574504829665",
+        "c": "dfc24b0a99ee6248108edeff3eab6bdb"
+      },
+      {
+        "k": "b32",
+        "l": 80,
+        "p": "16216b85f5f3b45a",
+        "c": "1addc667740314e14fe51390460f99c7"
+      },
+      {
+        "k": "b32-nopad",
+        "l": 79,
+        "p": "1bf952533fc1aa5a",
+        "c": "cc360ae58cc54d73eb9aa7416d6ee33d"
+      },
+      {
+        "k": "hex-lower",
+        "l": 98,
+        "p": "1e98e214d512e4dd",
+        "c": "173b9866a56874acd72d15ea5493e77c"
+      },
+      {
+        "k": "hex-upper",
+        "l": 98,
+        "p": "1326aab7f2e49884",
+        "c": "ee71c3f52f2fcb340712ac039ca0ffb7"
+      },
+      {
+        "k": "utf16le",
+        "l": 98,
+        "p": "17144cd2ab3221dd",
+        "c": "f36bf8e3e76c0126911156429d7f561c"
+      },
+      {
+        "k": "utf16be",
+        "l": 98,
+        "p": "091da8fe6a746748",
+        "c": "f0b287cc13a14bf9583b76f236e9efdb"
+      }
+    ],
+    "Covers": null
+  },
+  {
+    "SessionID": "s_fixture_owner_03",
+    "RequestID": "r_fixture_03",
+    "Fingerprint": [
+      {
+        "k": "raw",
+        "l": 33,
+        "p": "015c7ef48f416df4",
+        "c": "194aa976f2cc1d0902f506e9e6278923"
+      },
+      {
+        "k": "b64-std",
+        "l": 44,
+        "p": "0020671e8ba99b7a",
+        "c": "9ea6ce21ac7d2e931ed59fb597cf2339"
+      },
+      {
+        "k": "b64-std-off1",
+        "l": 43,
+        "p": "103a1801f58c8898",
+        "c": "c7ea55b07e3d6d694363612ceb11d46b"
+      },
+      {
+        "k": "b64-std-off2",
+        "l": 43,
+        "p": "145a33d3392e2510",
+        "c": "72ebe267cfcf0f5cc76f4f877518ef15"
+      },
+      {
+        "k": "b32",
+        "l": 56,
+        "p": "1ae2deb0d459dd60",
+        "c": "718818f87c82ed2a4ac055799c905421"
+      },
+      {
+        "k": "b32-nopad",
+        "l": 53,
+        "p": "07677a768abff3ab",
+        "c": "9d8674feba237ef97eeb8a1b4387ca84"
+      },
+      {
+        "k": "hex-lower",
+        "l": 66,
+        "p": "0b3e151edab49524",
+        "c": "a184f834a080380b38dcf6308e9698ea"
+      },
+      {
+        "k": "hex-upper",
+        "l": 66,
+        "p": "0320fe148d336062",
+        "c": "028b040edb61f94dddfbfd608299643b"
+      },
+      {
+        "k": "utf16le",
+        "l": 66,
+        "p": "19d2cd6c7878b400",
+        "c": "f3b8bb9fa51e65aaa30fa4df65d4911e"
+      },
+      {
+        "k": "utf16be",
+        "l": 66,
+        "p": "1be47fcdd51d9709",
+        "c": "03c53aa5c65c79f41ff66b80b7e295fa"
+      }
+    ],
+    "Covers": null
+  },
+  {
+    "SessionID": "s_fixture_owner_04",
+    "RequestID": "r_fixture_04",
+    "Fingerprint": [
+      {
+        "k": "raw",
+        "l": 41,
+        "p": "0e5d62b8551ef01b",
+        "c": "961b4abc528d2716f9c59734e81cf813"
+      },
+      {
+        "k": "b64-std",
+        "l": 56,
+        "p": "114f87fb2432ec63",
+        "c": "aee00d646bca3da516aa6375527ab9d6"
+      },
+      {
+        "k": "b64-std-nopad",
+        "l": 55,
+        "p": "149f8429e2c543f7",
+        "c": "7de6e5c24aa4bb2a63424b4f72c7db1c"
+      },
+      {
+        "k": "b64-std-off0",
+        "l": 54,
+        "p": "06547a06430350c2",
+        "c": "3fb2a572d3e8d90a62032687f80c5877"
+      },
+      {
+        "k": "b64-std-off1",
+        "l": 54,
+        "p": "08ab88111c95a4fd",
+        "c": "5e5ae544944b6e0923e5102c8cc2577c"
+      },
+      {
+        "k": "b64-std-off2",
+        "l": 54,
+        "p": "1884edf301f590df",
+        "c": "cbaec7db49fbe279b6b84ea3f76f5307"
+      },
+      {
+        "k": "b32",
+        "l": 72,
+        "p": "1b1942f661ba805f",
+        "c": "87912193527b5eaf27ef38b24fcd1df6"
+      },
+      {
+        "k": "b32-nopad",
+        "l": 66,
+        "p": "182be7e688a369d7",
+        "c": "3dc03f071825a1cbaa6ec15cf1f63109"
+      },
+      {
+        "k": "hex-lower",
+        "l": 82,
+        "p": "09179d4fb0185bae",
+        "c": "59964301185cafc8860320a4e14c84eb"
+      },
+      {
+        "k": "hex-upper",
+        "l": 82,
+        "p": "14bdd4e453ee0a39",
+        "c": "4b79726d3a112375decb555758213e76"
+      },
+      {
+        "k": "utf16le",
+        "l": 82,
+        "p": "08b30769d3e9c846",
+        "c": "0709974820cbb34a5a2818048bcddb52"
+      },
+      {
+        "k": "utf16be",
+        "l": 82,
+        "p": "1ad21eb415a3cdaa",
+        "c": "633ae4c9404018c668d1353ef832729a"
+      }
+    ],
+    "Covers": null
+  },
+  {
+    "SessionID": "s_fixture_owner_05",
+    "RequestID": "r_fixture_05",
+    "Fingerprint": [
+      {
+        "k": "raw",
+        "l": 49,
+        "p": "12c7e63a71925c01",
+        "c": "3a111e4995bfb16ec23193f5f2d6df97"
+      },
+      {
+        "k": "b64-std",
+        "l": 68,
+        "p": "1bd9cafa0e76710e",
+        "c": "1bcc09b9e72c3fc2cd86b23e060985c7"
+      },
+      {
+        "k": "b64-std-nopad",
+        "l": 66,
+        "p": "163dafd1ab3d3acd",
+        "c": "d31aa6da6a101f84922b42b8235a9cdf"
+      },
+      {
+        "k": "b64-std-off0",
+        "l": 65,
+        "p": "00f3335858cb72de",
+        "c": "373269281627b531f70f0a7c8ba6003d"
+      },
+      {
+        "k": "b64-std-off1",
+        "l": 64,
+        "p": "08b14b245e41cbd7",
+        "c": "4e0a41a46991035ae5c069d95e8d2a98"
+      },
+      {
+        "k": "b64-std-off2",
+        "l": 65,
+        "p": "0e2bf96fa28e7c71",
+        "c": "f125b96187a009ab0d5763d1fccea90e"
+      },
+      {
+        "k": "b32",
+        "l": 80,
+        "p": "06a9152ad70fae98",
+        "c": "cf6bb9c3532421c0d7d0700c6a389d05"
+      },
+      {
+        "k": "b32-nopad",
+        "l": 79,
+        "p": "1fbb56890d3bf79d",
+        "c": "4c2e69c49dc1c28069da6a5cde7e8ce1"
+      },
+      {
+        "k": "hex-lower",
+        "l": 98,
+        "p": "146ffec2b7917347",
+        "c": "e68a1cb9f981eba45fc566e228285f15"
+      },
+      {
+        "k": "hex-upper",
+        "l": 98,
+        "p": "0d5503fe378180df",
+        "c": "b8479b25763a6082f6114bf1d2ab73f5"
+      },
+      {
+        "k": "utf16le",
+        "l": 98,
+        "p": "0283bde2921c4cce",
+        "c": "8ab779eef98f3d099bae71d1eca0832c"
+      },
+      {
+        "k": "utf16be",
+        "l": 98,
+        "p": "156420353660070f",
+        "c": "05769f613877582c8632c877690f4967"
+      }
+    ],
+    "Covers": null
+  },
+  {
+    "SessionID": "s_fixture_owner_06",
+    "RequestID": "r_fixture_06",
+    "Fingerprint": [
+      {
+        "k": "raw",
+        "l": 33,
+        "p": "0b683054c8bb69da",
+        "c": "33affd3e9c7bb0016ad7ba0c33864716"
+      },
+      {
+        "k": "b64-std",
+        "l": 44,
+        "p": "1c20155bf98f1a40",
+        "c": "799ab8bb5a474ed8b910c4b1c3a2caca"
+      },
+      {
+        "k": "b64-std-off1",
+        "l": 43,
+        "p": "01f922174e59cc5a",
+        "c": "f5571fc95d0e0ab38570a60985200c50"
+      },
+      {
+        "k": "b64-std-off2",
+        "l": 43,
+        "p": "119b7ba944ca23a7",
+        "c": "5070cd5fcba68d8e79d892a69987d054"
+      },
+      {
+        "k": "b32",
+        "l": 56,
+        "p": "0e557df5b85f6fff",
+        "c": "6254e1f80e5780a21a15d867e6264306"
+      },
+      {
+        "k": "b32-nopad",
+        "l": 53,
+        "p": "106698b19cacdffa",
+        "c": "61909f88ed12ce8bc5b26fb210770a39"
+      },
+      {
+        "k": "hex-lower",
+        "l": 66,
+        "p": "141faaccd32855a3",
+        "c": "a30d151c2013c7294797ba0d1a24c652"
+      },
+      {
+        "k": "hex-upper",
+        "l": 66,
+        "p": "0e3a421744ef8c55",
+        "c": "bfe3cadf56cfe19c328d77d94f1ddadf"
+      },
+      {
+        "k": "utf16le",
+        "l": 66,
+        "p": "0d152c264c43f04d",
+        "c": "bc359be6e87a741642a2f1163f9964a7"
+      },
+      {
+        "k": "utf16be",
+        "l": 66,
+        "p": "179d8b2144c50b37",
+        "c": "acfd84fee0faa09f33a636014a598c1a"
+      }
+    ],
+    "Covers": null
+  },
+  {
+    "SessionID": "s_fixture_owner_07",
+    "RequestID": "r_fixture_07",
+    "Fingerprint": [
+      {
+        "k": "raw",
+        "l": 41,
+        "p": "19287d1b779648a3",
+        "c": "c7f5da590d5498351c1b716c062c175b"
+      },
+      {
+        "k": "b64-std",
+        "l": 56,
+        "p": "1e6fff0a346adc12",
+        "c": "3dc8a7100473b89fed01c2b8b2f4c501"
+      },
+      {
+        "k": "b64-std-nopad",
+        "l": 55,
+        "p": "1f20bb6c22d544b4",
+        "c": "ac1e275e12ed3143c1955f4640b03992"
+      },
+      {
+        "k": "b64-std-off0",
+        "l": 54,
+        "p": "0bc873287a48d61d",
+        "c": "e70bc6aa918dd4c13c9ed4bd4ec82055"
+      },
+      {
+        "k": "b64-std-off1",
+        "l": 54,
+        "p": "0ee2e4b649476db3",
+        "c": "b479b78c085a49c4b009e0a20fcc0d03"
+      },
+      {
+        "k": "b64-std-off2",
+        "l": 54,
+        "p": "13eb45e2c84edc03",
+        "c": "d8313e618dbe5a28525364c781309ad5"
+      },
+      {
+        "k": "b32",
+        "l": 72,
+        "p": "195647c39d0dbfb2",
+        "c": "4841199b68531f4a2bfdf273307379a6"
+      },
+      {
+        "k": "b32-nopad",
+        "l": 66,
+        "p": "05cd1fdc378d18cd",
+        "c": "b35ba69f0a9816662b987a3399254220"
+      },
+      {
+        "k": "hex-lower",
+        "l": 82,
+        "p": "1ed570f20f407846",
+        "c": "4862aded4cbf5a9d8b41c2a9b0baad39"
+      },
+      {
+        "k": "hex-upper",
+        "l": 82,
+        "p": "10cffcf4c6f40bf9",
+        "c": "a89d8e9744835cc2e2401d223c45acd9"
+      },
+      {
+        "k": "utf16le",
+        "l": 82,
+        "p": "0d7e96f1e7ef201f",
+        "c": "da07c9612a69003bb81c29773c1ffc54"
+      },
+      {
+        "k": "utf16be",
+        "l": 82,
+        "p": "176a12d8cfe96195",
+        "c": "6969d84f5192ef50c122ecd227a79adc"
+      }
+    ],
+    "Covers": null
+  },
+  {
+    "SessionID": "s_fixture_owner_08",
+    "RequestID": "r_fixture_08",
+    "Fingerprint": [
+      {
+        "k": "raw",
+        "l": 49,
+        "p": "05c30561171f7d9e",
+        "c": "0ef802789c23ab42a37f371ea5ec60c8"
+      },
+      {
+        "k": "b64-std",
+        "l": 68,
+        "p": "16039880f9ca5301",
+        "c": "03fe3ec4300b9c65dbde0e80eb997e8b"
+      },
+      {
+        "k": "b64-std-nopad",
+        "l": 66,
+        "p": "1bd7629d60a9c005",
+        "c": "158cb955b53c260c075a9a68f90ef1a4"
+      },
+      {
+        "k": "b64-std-off0",
+        "l": 65,
+        "p": "09858f658198bce0",
+        "c": "2206dd449ec020a4afe267969051eaba"
+      },
+      {
+        "k": "b64-std-off1",
+        "l": 64,
+        "p": "014528ec70b5277e",
+        "c": "d24df582acc2e0707eb212a6ace4c25e"
+      },
+      {
+        "k": "b64-std-off2",
+        "l": 65,
+        "p": "0342558f8d573463",
+        "c": "5759653e8b00a3b6bc1f0811d125d5e7"
+      },
+      {
+        "k": "b32",
+        "l": 80,
+        "p": "1db339d830551e9a",
+        "c": "3ea90c10475f1ca3f241f5d96415ea18"
+      },
+      {
+        "k": "b32-nopad",
+        "l": 79,
+        "p": "033820b9ebc92dcb",
+        "c": "781e34dd55e2b8d2bc5df69385cff1b6"
+      },
+      {
+        "k": "hex-lower",
+        "l": 98,
+        "p": "073e4384aa7e985e",
+        "c": "0bae5c71330f9f31d38d00287830234b"
+      },
+      {
+        "k": "hex-upper",
+        "l": 98,
+        "p": "0c14b5ed1b3b18ce",
+        "c": "5ca3b7e2bb5989661afe4c757fe8ce04"
+      },
+      {
+        "k": "utf16le",
+        "l": 98,
+        "p": "0e3b562aa3e8de71",
+        "c": "e171045a623141ff0f8ff7c736e4995e"
+      },
+      {
+        "k": "utf16be",
+        "l": 98,
+        "p": "0ea34fcb0a2d4ad2",
+        "c": "0974cf22442a2576acd1df146fc24af4"
+      }
+    ],
+    "Covers": null
+  },
+  {
+    "SessionID": "s_fixture_owner_09",
+    "RequestID": "r_fixture_09",
+    "Fingerprint": [
+      {
+        "k": "raw",
+        "l": 33,
+        "p": "0f01a4ea2a2a05cd",
+        "c": "0e3e6ae453e4b80ac870c7c2d0a8a0bc"
+      },
+      {
+        "k": "b64-std",
+        "l": 44,
+        "p": "1b5ca3387eeca0db",
+        "c": "c933dfd6ca904f6e734ddec6aa6f108a"
+      },
+      {
+        "k": "b64-std-off1",
+        "l": 43,
+        "p": "0c232e52ad9af0dd",
+        "c": "517464e84b87822e33ab85b664eb24ff"
+      },
+      {
+        "k": "b64-std-off2",
+        "l": 43,
+        "p": "16f2adda901af457",
+        "c": "6d67564b2c8426d5072c503b8aab4ba7"
+      },
+      {
+        "k": "b32",
+        "l": 56,
+        "p": "14a95c17ef7abb76",
+        "c": "942a1bf3efbfdd57dcc67126f643dd4b"
+      },
+      {
+        "k": "b32-nopad",
+        "l": 53,
+        "p": "1cb82c7efb8adb13",
+        "c": "b7c605e70fcd01be57e1d196b7c47df6"
+      },
+      {
+        "k": "hex-lower",
+        "l": 66,
+        "p": "1d768bbcbb23f186",
+        "c": "454c54978c1193023ed2de962306c7e0"
+      },
+      {
+        "k": "hex-upper",
+        "l": 66,
+        "p": "0c65c0e142cc3286",
+        "c": "275e9b58a2b496f313665bb1fde123ad"
+      },
+      {
+        "k": "utf16le",
+        "l": 66,
+        "p": "0f6ed98a55a5df03",
+        "c": "fe6993a9f6115315d3e7425d9b005bd5"
+      },
+      {
+        "k": "utf16be",
+        "l": 66,
+        "p": "1d7ba223c4413f7f",
+        "c": "acb1b35d71acfd8d9ce36ee4e6672e00"
+      }
+    ],
+    "Covers": null
+  },
+  {
+    "SessionID": "s_fixture_owner_10",
+    "RequestID": "r_fixture_10",
+    "Fingerprint": [
+      {
+        "k": "raw",
+        "l": 41,
+        "p": "1472dcfd3e130fde",
+        "c": "4e5fedac111a83e05a1cf567e8f3a8de"
+      },
+      {
+        "k": "b64-std",
+        "l": 56,
+        "p": "07a913f1ea759125",
+        "c": "2d600e569455d359caad7e9a6690fcff"
+      },
+      {
+        "k": "b64-std-nopad",
+        "l": 55,
+        "p": "0a2761bc59a058b9",
+        "c": "8e6e4a7d03a28bc9b0d2c2fb447e9929"
+      },
+      {
+        "k": "b64-std-off0",
+        "l": 54,
+        "p": "1a3cc198ffb23266",
+        "c": "670cbfd0c6cea887d07602caf6c7ef87"
+      },
+      {
+        "k": "b64-std-off1",
+        "l": 54,
+        "p": "061be93ecd988afc",
+        "c": "d52f7a783d02a32159d4f1c3ec08f229"
+      },
+      {
+        "k": "b64-std-off2",
+        "l": 54,
+        "p": "174b7467028b63c9",
+        "c": "d4c6635954420e09dd1b7b8f8be8f0a3"
+      },
+      {
+        "k": "b32",
+        "l": 72,
+        "p": "1bfdc790831c1186",
+        "c": "3691ed2964d78c7d7d57555a1f2db721"
+      },
+      {
+        "k": "b32-nopad",
+        "l": 66,
+        "p": "188119696a6f5f89",
+        "c": "285dc6106907ba8f4be3e99395cf913d"
+      },
+      {
+        "k": "hex-lower",
+        "l": 82,
+        "p": "0fbec9f69f072974",
+        "c": "62c11f625e24cad94ee88c0913ba59fc"
+      },
+      {
+        "k": "hex-upper",
+        "l": 82,
+        "p": "079428110892330e",
+        "c": "26f2f4b14f1a7628c7a79435c0d9e01b"
+      },
+      {
+        "k": "utf16le",
+        "l": 82,
+        "p": "0e3d9c90a060a0ef",
+        "c": "76d3ab26c01d6d6d75623ce20de31a4e"
+      },
+      {
+        "k": "utf16be",
+        "l": 82,
+        "p": "13d98dff96c34e76",
+        "c": "251e0a415032575a17bdadd9aad6b921"
+      }
+    ],
+    "Covers": null
+  },
+  {
+    "SessionID": "s_fixture_owner_11",
+    "RequestID": "r_fixture_11",
+    "Fingerprint": [
+      {
+        "k": "raw",
+        "l": 49,
+        "p": "04704998f51662ea",
+        "c": "d75898b8b5386491e699f68f94c43abd"
+      },
+      {
+        "k": "b64-std",
+        "l": 68,
+        "p": "1b905caae94a12f0",
+        "c": "c73c2337fe8141a54c1b1445f87068e5"
+      },
+      {
+        "k": "b64-std-nopad",
+        "l": 66,
+        "p": "02710cd78ec667aa",
+        "c": "dc371b7cf9d86f190631f849ff9e7f44"
+      },
+      {
+        "k": "b64-std-off0",
+        "l": 65,
+        "p": "06ec8da638c254fc",
+        "c": "a2342c23debbfc8b4b63dd658c751d7a"
+      },
+      {
+        "k": "b64-std-off1",
+        "l": 64,
+        "p": "10b5da9c3fa92908",
+        "c": "f43d8b97ebc7e134c76bda3759cf4a06"
+      },
+      {
+        "k": "b64-std-off2",
+        "l": 65,
+        "p": "0105d12ea53d4a2f",
+        "c": "0eaad604d49282cf83eac5e82fb416ef"
+      },
+      {
+        "k": "b32",
+        "l": 80,
+        "p": "08d482575da9f07c",
+        "c": "df270d954493c220004c562059c7de9c"
+      },
+      {
+        "k": "b32-nopad",
+        "l": 79,
+        "p": "00e989857a64978a",
+        "c": "10e84c31b1456cde881b72e6e3594705"
+      },
+      {
+        "k": "hex-lower",
+        "l": 98,
+        "p": "0eab9907f04c02f1",
+        "c": "88230d0abced8507a1ada85d588dfbbf"
+      },
+      {
+        "k": "hex-upper",
+        "l": 98,
+        "p": "149238f6b24f2366",
+        "c": "a6d18761f60ea8b24a62899b35cda8c0"
+      },
+      {
+        "k": "utf16le",
+        "l": 98,
+        "p": "047013586b62e66f",
+        "c": "080143fc1748bbdcf0be5ca08c2647c6"
+      },
+      {
+        "k": "utf16be",
+        "l": 98,
+        "p": "1cf07873e28bbe06",
+        "c": "70520d5ae769b048062e0f6e9285bd45"
+      }
+    ],
+    "Covers": null
+  },
+  {
+    "SessionID": "s_fixture_owner_12",
+    "RequestID": "r_fixture_12",
+    "Fingerprint": [
+      {
+        "k": "raw",
+        "l": 33,
+        "p": "1002d9a9a4a98f05",
+        "c": "5e7b86cfa4923233dce86afdbdfa4d32"
+      },
+      {
+        "k": "b64-std",
+        "l": 44,
+        "p": "15980eefde6989d9",
+        "c": "56e4435f5c985789da55edf7caac58e0"
+      },
+      {
+        "k": "b64-std-off1",
+        "l": 43,
+        "p": "00a8e4ad208ebd26",
+        "c": "efb0065bffb38d3b49af4d5dd387c83b"
+      },
+      {
+        "k": "b64-std-off2",
+        "l": 43,
+        "p": "040928bbd9863334",
+        "c": "5e2437d3232b0e8f2af80a818ef874f0"
+      },
+      {
+        "k": "b32",
+        "l": 56,
+        "p": "04d587fcfe074d2f",
+        "c": "2adc2cd56c6ba5d5385329092ff55c17"
+      },
+      {
+        "k": "b32-nopad",
+        "l": 53,
+        "p": "0d0842d394506560",
+        "c": "a6e0240f0e9442c5e167655050af9848"
+      },
+      {
+        "k": "hex-lower",
+        "l": 66,
+        "p": "1451d3affb794cd8",
+        "c": "9880e241ecbd42ccfa824e334876e30d"
+      },
+      {
+        "k": "hex-upper",
+        "l": 66,
+        "p": "1835fb828fb48692",
+        "c": "c1ae0c999bd615b4085adc54ad519aaf"
+      },
+      {
+        "k": "utf16le",
+        "l": 66,
+        "p": "1c0ff994d3e62516",
+        "c": "376d1826ee2d2b7ce55cbf43c3ea34a3"
+      },
+      {
+        "k": "utf16be",
+        "l": 66,
+        "p": "06bdff6281479841",
+        "c": "d1b91a0324e8e3a5cf60240fe3608b9a"
+      }
+    ],
+    "Covers": null
+  },
+  {
+    "SessionID": "s_fixture_owner_13",
+    "RequestID": "r_fixture_13",
+    "Fingerprint": [
+      {
+        "k": "raw",
+        "l": 41,
+        "p": "1ba140785a2cd892",
+        "c": "7a09fae719b36bf64bc273f6976c31ce"
+      },
+      {
+        "k": "b64-std",
+        "l": 56,
+        "p": "1e8d630935928378",
+        "c": "a7ad43f073e76e963393b9ca27535222"
+      },
+      {
+        "k": "b64-std-nopad",
+        "l": 55,
+        "p": "0cd90d697a0ec732",
+        "c": "40463b51eb07183d3a5ff0bb1db9204c"
+      },
+      {
+        "k": "b64-std-off0",
+        "l": 54,
+        "p": "1b5712d7ea3f249e",
+        "c": "e7b0016fd5e15f1b76def077d9000250"
+      },
+      {
+        "k": "b64-std-off1",
+        "l": 54,
+        "p": "1fbd0b8ea6fba64b",
+        "c": "27c492827c7457dbba1999c2aef46d29"
+      },
+      {
+        "k": "b64-std-off2",
+        "l": 54,
+        "p": "01ac0f30e11ef230",
+        "c": "00c8e6a36590ded125d8808e88298268"
+      },
+      {
+        "k": "b32",
+        "l": 72,
+        "p": "17ee5c68b80778ae",
+        "c": "9717aa519709879a23756d342aa19e56"
+      },
+      {
+        "k": "b32-nopad",
+        "l": 66,
+        "p": "17eb37930c9ed497",
+        "c": "a0fc51633f371a72a00c63e356cba93f"
+      },
+      {
+        "k": "hex-lower",
+        "l": 82,
+        "p": "1fef4f114dcbcb1a",
+        "c": "9bf493d3c23ebbf6953dd58deca5ed48"
+      },
+      {
+        "k": "hex-upper",
+        "l": 82,
+        "p": "10a0a1601e54a458",
+        "c": "3bf3e552405bc6428075365a51e4cd4b"
+      },
+      {
+        "k": "utf16le",
+        "l": 82,
+        "p": "082c419359e2add7",
+        "c": "df317734b1d3a22f58196be4b3f6688e"
+      },
+      {
+        "k": "utf16be",
+        "l": 82,
+        "p": "011da87dfe5da09c",
+        "c": "4051eacb40bc91432cc37dc51f6f56ae"
+      }
+    ],
+    "Covers": null
+  },
+  {
+    "SessionID": "s_fixture_owner_14",
+    "RequestID": "r_fixture_14",
+    "Fingerprint": [
+      {
+        "k": "raw",
+        "l": 49,
+        "p": "193bf017081151ef",
+        "c": "263f29c560bd290b5c741ada1588e329"
+      },
+      {
+        "k": "b64-std",
+        "l": 68,
+        "p": "088f6413707340da",
+        "c": "243d61f3e2bbf10698948e2df51cd254"
+      },
+      {
+        "k": "b64-std-nopad",
+        "l": 66,
+        "p": "1513700acf48a015",
+        "c": "98ecb73aee978e2f7da114db06bb5d95"
+      },
+      {
+        "k": "b64-std-off0",
+        "l": 65,
+        "p": "0185a240e176a273",
+        "c": "c3e025e092d4ac35f99c723cf4718260"
+      },
+      {
+        "k": "b64-std-off1",
+        "l": 64,
+        "p": "1cb0bdd781a1e2a3",
+        "c": "01ba3bd158bf30115c8b2f4510c2fe5b"
+      },
+      {
+        "k": "b64-std-off2",
+        "l": 65,
+        "p": "1b3e31764594738c",
+        "c": "2c1ab21e358fd95c36817cfca0edca93"
+      },
+      {
+        "k": "b32",
+        "l": 80,
+        "p": "108f817c30940f7a",
+        "c": "db2565907611598b710f94d113f8dcc0"
+      },
+      {
+        "k": "b32-nopad",
+        "l": 79,
+        "p": "1fda8dc381124340",
+        "c": "9252e062470a06ff24714f0f3d5cda8a"
+      },
+      {
+        "k": "hex-lower",
+        "l": 98,
+        "p": "0f5c89a33c523cc7",
+        "c": "b379c152017e580fd4ca3261e925ae71"
+      },
+      {
+        "k": "hex-upper",
+        "l": 98,
+        "p": "1361b5fbb5540f3b",
+        "c": "610208e55daf7f486f6af968b9c96b28"
+      },
+      {
+        "k": "utf16le",
+        "l": 98,
+        "p": "1641b35adf9647e7",
+        "c": "e4f82781fcb8785ae90acfc45ec75650"
+      },
+      {
+        "k": "utf16be",
+        "l": 98,
+        "p": "0a3de2a22eef97f6",
+        "c": "9d8d49291416eb60d0fc3a419c903268"
+      }
+    ],
+    "Covers": null
+  }
+]

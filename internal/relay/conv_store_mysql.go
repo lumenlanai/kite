@@ -30,7 +30,8 @@ func init() {
 		if table == "conv_streams" {
 			refs = append(refs,
 				dbpolicy.CrossRef{File: "storage_files_worker.go", Kind: dbpolicy.CrossPurge, Note: agenttext.T(agenttext.ZH, "history.store_purge_lock", nil)},
-				dbpolicy.CrossRef{File: "storage_archive_shared_keys.go", Kind: dbpolicy.CrossPurge, Note: agenttext.T(agenttext.ZH, "history.store_purge_refs", nil)})
+				dbpolicy.CrossRef{File: "storage_archive_shared_keys.go", Kind: dbpolicy.CrossPurge, Note: agenttext.T(agenttext.ZH, "history.store_purge_refs", nil)},
+				dbpolicy.CrossRef{File: "conv_v1_convert.go", Kind: dbpolicy.CrossMigration, Note: agenttext.T(agenttext.ZH, "history.store_v1_convert", nil)})
 		}
 		dbpolicy.Register(dbpolicy.Table{Name: table, Class: dbpolicy.Direct, Home: "cl", Reason: dbpolicy.Journal,
 			Note: agenttext.T(agenttext.ZH, "history.store_policy", nil), Retention: retention, CrossCut: refs})

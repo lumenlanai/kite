@@ -155,6 +155,36 @@ func (a *App) withdrawOpsDecisionTx(ctx context.Context, decisionID, callID, act
 	return decision, linked, nil
 }
 
+// withdrawOpsDecisionsInTx runs after the installation and service rows are
+// locked. The caller posts the receipts after commit.
+func withdrawOpsDecisionsInTx(ctx context.Context, tx *sql.Tx, serviceID, actor, via string) ([]opsCall, error) {
+	calls, err := lockPendingOpsCallsTx(ctx, tx, serviceID)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	for i := range calls {
+		call := &calls[i]
+		ids, err := opsDecisionIDs(ctx, tx, call.ID)
+		if err != nil {
+			return nil, err
+		}
+		if len(ids) != 0 {
+			args := append([]any{decisionWithdrawn, decisionByUser, via, now}, opsDecisionArgs(ids)...)
+			if _, err := tx.ExecContext(ctx, `UPDATE agent_decisions SET status=?, answer=NULL,
+				resolved_by=?, resolved_via=?, resolved_at=? WHERE status='pending' AND id IN (`+mcpSQLSlots(len(ids))+`)`, args...); err != nil {
+				return nil, err
+			}
+		}
+		call.Status, call.Code, call.FinishedAt = "rejected", "ops_call_withdrawn", now.UnixMilli()
+		call.DecidedAt, call.DecidedBy = now.UnixMilli(), actor
+		if err := settleOpsCall(ctx, tx, *call, "awaiting_confirmation"); err != nil {
+			return nil, err
+		}
+	}
+	return calls, nil
+}
+
 // answerOpsDecisionCardsTx settles the pending cards of one call in the
 // claiming transaction: the actor's card carries the answer, the other
 // approvers' cards read "settled".

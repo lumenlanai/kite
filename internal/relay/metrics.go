@@ -25,6 +25,7 @@ import (
 type metrics struct {
 	historyAtBackfilled        prometheus.Counter
 	historyAtBackfillLastBatch prometheus.Gauge
+	convV1Remaining            prometheus.Gauge
 	reconcileDeferred          prometheus.Counter
 	reconcileAfterHelloSkipped prometheus.Counter
 	reconcileRunConflict       prometheus.Counter
@@ -41,6 +42,8 @@ type metrics struct {
 	// counter：事件累加（挂现有 warn / deny 点）。
 	restartAuditRecoveryFailures prometheus.Counter
 	restartReceiptRejected       *prometheus.CounterVec
+	belowMinRejections           *prometheus.CounterVec
+	restrictedFramesDropped      prometheus.Counter
 	restartExitUnconfirmed       prometheus.Counter
 	eventPersistFailures         prometheus.Counter
 	crossTenantDenied            prometheus.Counter
@@ -94,12 +97,15 @@ func newMetrics() *metrics {
 		}, []string{"kind"}),
 		historyAtBackfilled:          prometheus.NewCounter(prometheus.CounterOpts{Name: "kite_relay_history_at_backfilled_total", Help: "Ended tasks whose missing history_at was repaired; no tenant labels."}),
 		historyAtBackfillLastBatch:   prometheus.NewGauge(prometheus.GaugeOpts{Name: "kite_relay_history_at_backfill_last_batch_rows", Help: "Candidates in the last history_at backfill batch, capped at 500; not a total backlog count."}),
+		convV1Remaining:              prometheus.NewGauge(prometheus.GaugeOpts{Name: "kite_relay_conv_v1_remaining", Help: "Current v1 conversation records awaiting conversion."}),
 		reconcileAfterHelloSkipped:   prometheus.NewCounter(prometheus.CounterOpts{Name: "kite_relay_reconcile_after_hello_skipped_total", Help: "Session lifecycle decisions skipped because dispatch followed the daemon hello."}),
 		reconcileDeferred:            prometheus.NewCounter(prometheus.CounterOpts{Name: "kite_relay_reconcile_deferred_total", Help: "Daemon reports deferred until the current connection stabilizes."}),
 		reconcileRunConflict:         prometheus.NewCounter(prometheus.CounterOpts{Name: "kite_relay_reconcile_run_conflict_total", Help: "Live run reported by daemon differs from the ended session's run; the reported run was stopped."}),
 		reconcileRevived:             prometheus.NewCounter(prometheus.CounterOpts{Name: "kite_relay_reconcile_revived_total", Help: "Absent sessions recovered from a same-machine live report."}),
 		reconcileOrphanKilled:        prometheus.NewCounter(prometheus.CounterOpts{Name: "kite_relay_reconcile_orphan_killed_total", Help: "Orphan kill commands issued during daemon reconciliation."}),
 		restartReceiptRejected:       prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kite_relay_restart_receipt_rejected_total", Help: "次数为 relay 拒收决定次数，可能因重投重复。No account or machine labels."}, []string{"reason"}),
+		belowMinRejections:           prometheus.NewCounterVec(prometheus.CounterOpts{Name: "kite_relay_below_min_rejections_total", Help: "Restricted daemon admissions by cause and memo outcome."}, []string{"cause", "memo"}),
+		restrictedFramesDropped:      prometheus.NewCounter(prometheus.CounterOpts{Name: "kite_relay_restricted_frames_dropped_total", Help: "Frames discarded on restricted daemon connections."}),
 		restartExitUnconfirmed:       prometheus.NewCounter(prometheus.CounterOpts{Name: "kite_relay_restart_exit_unconfirmed_total", Help: "Prior-generation restart synthetically ended after complete covered proof excluded pending receipts and active attempts; published after reconciliation, no account or machine labels."}),
 		restartAuditRecoveryFailures: prometheus.NewCounter(prometheus.CounterOpts{Name: "kite_relay_restart_audit_recovery_failures_total", Help: "Restart receipt audit startup scan failures; no account or machine labels."}),
 		daemonTelemetryFailures:      prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "kite_relay_daemon_native_telemetry_failures", Help: "Daemon process native telemetry drops reported through heartbeat."}, []string{"machine"}),
@@ -132,7 +138,7 @@ func newMetrics() *metrics {
 			Help: "可靠 daemon 终态收件结果（accepted/duplicate/conflict）。",
 		}, []string{"result"}),
 		debugCompatCalls: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "kite_relay_debug_compat_calls_total", Help: "Legacy debug GET and history merge calls; remove in v0.50.0 only after 14 days with zero calls, grouped by client (transitions T-01).",
+			Name: "kite_relay_debug_compat_calls_total", Help: "Legacy debug GET and history merge calls; remove in v0.51.0 when the compatibility requirements in transitions T-01 are met.",
 		}, []string{"path", "client"}),
 		terminalInboxApplyFails: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "kite_relay_terminal_inbox_apply_failures_total",
@@ -200,6 +206,8 @@ func newMetrics() *metrics {
 	m.reg.MustRegister(m.actionTelemetryFailures, m.actionUsageDropped)
 	m.reg.MustRegister(m.daemonTelemetryFailures)
 	m.reg.MustRegister(m.fleetFrames, m.fleetFrameBytes)
+	m.reg.MustRegister(m.belowMinRejections, m.restrictedFramesDropped)
+	m.reg.MustRegister(m.convV1Remaining)
 	reg.MustRegister(m.reconcileAfterHelloSkipped, m.reconcileDeferred, m.reconcileRunConflict, m.reconcileRevived, m.reconcileOrphanKilled, m.restartReceiptRejected, m.restartExitUnconfirmed, m.restartAuditRecoveryFailures, m.eventPersistFailures, m.crossTenantDenied, m.daemonReconnects, m.daemonHeartbeatFailures,
 		m.terminalInboxEvents, m.terminalInboxApplyFails, m.turnDoneDuplicates, m.terminalInboxDead, m.terminalInboxPending,
 		m.terminalInboxStale, m.terminalInboxStored, m.terminalInboxBarrierBusyTimeouts, m.terminalInboxBarrierWaits, m.terminalInboxBarrierHandoffs,

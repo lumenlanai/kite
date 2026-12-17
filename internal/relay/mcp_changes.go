@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/internal/relay/addon"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
@@ -24,6 +25,7 @@ const (
 )
 
 type mcpServiceChange struct {
+	CustomPlugin    bool                `json:"customPlugin,omitempty"`
 	EgressMachineID *string             `json:"egressMachineId,omitempty"`
 	Op              string              `json:"op"`
 	Scope           wire.MCPSource      `json:"scope,omitempty"`
@@ -35,11 +37,12 @@ type mcpServiceChange struct {
 }
 
 type mcpSkillChange struct {
-	Op      string              `json:"op"`
-	Scope   wire.MCPSource      `json:"scope"`
-	SkillID string              `json:"skillId,omitempty"`
-	Skill   json.RawMessage     `json:"skill,omitempty"`
-	Change  *ext.MCPScopeChange `json:"change,omitempty"`
+	CustomPlugin bool                `json:"customPlugin,omitempty"`
+	Op           string              `json:"op"`
+	Scope        wire.MCPSource      `json:"scope"`
+	SkillID      string              `json:"skillId,omitempty"`
+	Skill        json.RawMessage     `json:"skill,omitempty"`
+	Change       *ext.MCPScopeChange `json:"change,omitempty"`
 }
 
 type mcpFrozenChange struct {
@@ -50,6 +53,7 @@ type mcpFrozenChange struct {
 
 type mcpCaller struct {
 	member    string
+	delegated bool
 	attended  bool
 	en        bool
 	session   string
@@ -71,7 +75,8 @@ func (a *App) handleMCPManagementAction(machine string, request wire.ActionToolR
 	if err != nil {
 		code, next, detail := mcpManagementError(err, request.Method, who.en)
 		var problem mcpError
-		if errors.As(err, &problem) {
+		var addonErr addonProblem
+		if errors.As(err, &problem) || errors.As(err, &addonErr) {
 			raw, _ := json.Marshal(detail)
 			a.sendActionToolResponse(machine, wire.ActionToolResponse{
 				ReqID: request.ReqID, SessionID: request.SessionID, Status: wire.ActionToolStatusError,
@@ -92,6 +97,12 @@ func (a *App) mcpManagementCall(ctx context.Context, who mcpCaller, method strin
 	defer release()
 	if !a.mcpEnabled() {
 		return nil, actionError("mcp_feature_off", "")
+	}
+	if sessiontools.IsPluginTool(method) {
+		if a.pluginToolUnavailable(method) {
+			return nil, actionError("unknown_tool", "")
+		}
+		return a.callAddonTool(ctx, who, method, raw)
 	}
 	if sessiontools.IsOps(method) {
 		if !a.opsEnabled() {
@@ -156,7 +167,18 @@ func mcpManagementError(err error, method string, en bool) (code, next string, d
 	if message := mcpCheckMessage(code, en, problem, true); message != "" {
 		next = message
 	}
-	return code, next, problem.response(next, en)
+	detail = problem.response(next, en)
+	var addonErr addonProblem
+	if errors.As(err, &addonErr) {
+		detail.Field = addonErr.Field
+		detail.RetryAfterSec = addonErr.RetryAfterSec
+		detail.InstallID, detail.ServiceID = addonErr.InstallID, addonErr.ServiceID
+		detail.NeedCore = addonErr.NeedCore
+		detail.Use = addonErr.Use
+		detail.Retryable = addonRetryable(addonErr.Code)
+		detail.AvailableVersion = addonErr.AvailableVersion
+	}
+	return code, next, detail
 }
 
 func isMCPChangeRef(id string) bool {
@@ -167,7 +189,7 @@ func mcpHasSecretFields(v any) bool {
 	switch value := v.(type) {
 	case map[string]any:
 		for key, field := range value {
-			if mcpSecretKey(key) || mcpHasSecretFields(field) {
+			if addon.SecretKeyName(key) || mcpHasSecretFields(field) {
 				return true
 			}
 		}
@@ -476,6 +498,12 @@ func (a *App) previewMCPChange(ctx context.Context, actor string, r mcpServiceCh
 	if r.Scope != service.Scope {
 		return p, 0, nil, mcpFailure("mcp_input_invalid", "scope")
 	}
+	if r.CustomPlugin && (service.AddonInstallID != "" || service.CatalogID != "") {
+		return p, 0, nil, mcpFailure("mcp_scope_forbidden", "")
+	}
+	if service.AddonInstallID != "" {
+		return p, 0, nil, mcpFailure("mcp_service_managed_by_plugin", "")
+	}
 	p.Name, p.DisplayName, p.AuthKind = service.Name, service.DisplayName, service.AuthKind
 	if r.Op == "set_egress" {
 		if service.Scope != "user" || r.EgressMachineID == nil || len(*r.EgressMachineID) > 64 {
@@ -596,6 +624,9 @@ func (a *App) previewMCPSkillChange(ctx context.Context, actor string, r mcpSkil
 	s, _, err := a.skillRecordFor(ctx, actor, r.SkillID, true)
 	if err != nil {
 		return p, 0, nil, err
+	}
+	if r.CustomPlugin && s.AddonInstallID != "" {
+		return p, 0, nil, mcpFailure("mcp_scope_forbidden", "")
 	}
 	if r.Scope != s.Scope {
 		return p, 0, nil, mcpFailure("mcp_input_invalid", "scope")

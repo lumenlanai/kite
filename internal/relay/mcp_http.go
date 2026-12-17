@@ -19,6 +19,7 @@ import (
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/ext/daemonext"
+	"github.com/lumenlanai/kite/internal/relay/addon"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -264,6 +265,11 @@ func (e mcpError) response(message string, en bool) MCPErrorResponse {
 }
 
 func writeMCPError(c *gin.Context, err error) {
+	var addonErr addonProblem
+	if errors.As(err, &addonErr) {
+		addonHTTPResult(c, nil, err)
+		return
+	}
 	var e mcpError
 	if !errors.As(err, &e) {
 		var extra *mcpExtraHostError
@@ -528,15 +534,6 @@ func validMCPServiceName(name string) bool {
 	}
 }
 
-func mcpSecretKey(key string) bool {
-	switch strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(key)) {
-	case "token", "accesstoken", "refreshtoken", "clientsecret", "oauthclientsecret", "apikey", "key", "secret", "password", "authorization":
-		return true
-	default:
-		return false
-	}
-}
-
 func validateMCPService(in MCPServiceInput) error {
 	if in.EgressMachineID != nil && (in.Scope != "user" || len(*in.EgressMachineID) > 64) {
 		return mcpFailure("mcp_input_invalid", "egressMachineId")
@@ -563,7 +560,7 @@ func validateMCPService(in MCPServiceInput) error {
 		}
 	}
 	for key := range u.Query() {
-		if mcpSecretKey(key) {
+		if addon.SecretKeyName(key) {
 			return mcpFailure("mcp_input_invalid", "endpoint")
 		}
 	}
@@ -996,6 +993,9 @@ func (a *App) changeMCPService(ctx context.Context, actor, id string, p MCPServi
 	if err != nil {
 		return s, err
 	}
+	if s.AddonInstallID != "" {
+		return s, addonProblem{Code: "mcp_service_managed_by_plugin", Use: "kite_set_plugin_state"}
+	}
 	if expected != 0 && s.UpdatedAt != expected {
 		return s, mcpFailure("decision_stale", "")
 	}
@@ -1164,6 +1164,9 @@ func (a *App) changeMCPEgress(ctx context.Context, actor string, old mcpService,
 }
 
 func (a *App) refreshServiceCatalog(ctx context.Context, s mcpService, actor string) error {
+	if s.AddonInstallID != "" {
+		return addonProblem{Code: "mcp_service_managed_by_plugin", Use: "kite_set_plugin_state"}
+	}
 	credential, b, err := a.credentialFor(withMCPEgressActor(ctx, actor, "oauth"), s, actor, 0)
 	if err != nil {
 		var code mcpError
@@ -1214,6 +1217,9 @@ func (a *App) withdrawMCPService(ctx context.Context, actor, id string, expected
 	s, err := a.mcpAdminService(ctx, actor, id)
 	if err != nil {
 		return err
+	}
+	if s.AddonInstallID != "" {
+		return addonProblem{Code: "mcp_service_managed_by_plugin", Use: "kite_uninstall_plugin"}
 	}
 	if expected != 0 && s.UpdatedAt != expected {
 		return mcpFailure("decision_stale", "")

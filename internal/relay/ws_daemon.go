@@ -160,6 +160,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	conn.conversationToolsCap = wire.HasCap(hello.Caps, wire.CapConversationToolsV1)
 	conn.mcpEgressCap = wire.HasCap(hello.Caps, wire.CapMCPEgress)
 	conn.fileReadExtractCap = wire.HasCap(hello.Caps, wire.CapFileReadExtract)
+	conn.recordAddonHost(hello)
 	conn.cachePutTaggingCap = wire.HasCap(hello.Caps, wire.CapCachePutTagging)
 	conn.termComposeCap = wire.HasCap(hello.Caps, wire.CapTermCompose)
 	conn.memberEventsCap = wire.HasCap(hello.Caps, wire.CapMemberEventsV1)
@@ -239,7 +240,6 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	conn.eventAckCap = a.terminalInboxReady && terminalEventAckNegotiated(hello.Caps, a.terminalInbox)
 
 	conn.heartbeatWake = make(chan struct{}, 1)
-	conn.upgradeHeartbeatCap = wire.HasCap(hello.Caps, wire.CapUpgradeStateInHeartbeat)
 	conn.upgradeProgress.Store(&upgradeProgress{InProgress: hello.UpgradeInProgress, RunID: hello.UpgradeRunID})
 	conn.upgradeVersion, conn.upgradeBuildID = hello.Version, daemonBuildID(hello)
 	machineID := mt.MachineID
@@ -297,10 +297,35 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 		}
 	}
 	mt = current
+	decision := a.belowMinDecision(machineID, hello)
+	restricted, priorRestricted := a.replaceRestrictedDaemon(machineID, conn, decision.restricted)
+	if decision.restricted {
+		// I6: a restricted connection replaces this machine's normal connection
+		// exactly like a normal admission would, so nothing is routed to it any more.
+		priorLive := a.retireLiveDaemonLocked(machineID)
+		a.identityMu.Unlock()
+		if priorRestricted != nil {
+			priorRestricted.close()
+		}
+		if priorLive != nil {
+			priorLive.close()
+		}
+		a.serveRestrictedDaemon(machineID, restricted, hello, decision)
+		return
+	}
 	a.noteAgentInstallReport(machineID, reported)
 	conn.botRunCap = wire.HasCap(hello.Caps, wire.CapBotRunV1)
 	offlineSince, prev, wasOffline := a.publishDaemonAdmissionLocked(machineID, conn, hello.Hostname, hello.Workspace, reported, mt.Scope)
+	a.registry.SetLegacyData(machineID, hello.LegacyData)
+	a.registry.SetFileTreeWatch(machineID, wire.HasCap(hello.Caps, wire.CapFileTreeWatch))
+	a.registry.ClearBelowMin(machineID)
 	a.identityMu.Unlock()
+	if priorRestricted != nil {
+		priorRestricted.close()
+	}
+	if decision.cause == "version_incomparable" {
+		a.log.Warn("daemon version is incomparable", zap.String("machine", machineID), zap.String("version", hello.Version))
+	}
 	if a.afterDaemonAdmissionPublished != nil {
 		a.afterDaemonAdmissionPublished(machineID)
 	}
@@ -449,6 +474,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 	} else if a.convStore != nil {
 		go a.detachLegacyConvStreams(machineID, conn)
 	}
+	a.ackAddonHost(conn, &ackPayload)
 	if ack, e := wire.NewFrame(wire.TypeHelloAck, ackPayload); e == nil {
 		conn.enqueue(ack)
 	}
@@ -466,6 +492,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 		go a.recoverRestartConnection(machineID, conn, hello.StartedAt)
 	}
 	a.broadcastFleet()
+	a.deliverPendingStartKills(machineID, conn, hello)
 
 	// daemon 重启 reconcile：据 hello 上报的现存会话集对账，把库里仍 Running
 	// 却没在上报集里的僵尸会话（daemon 重启后真没了、没人发 session.done）落 Done(daemon_restart)。
@@ -531,6 +558,7 @@ func (a *App) handleDaemonConnect(c *gin.Context) {
 // 超时仍未重连的机器才落 Done，宽限期内重连即不收。这既根治「僵死会话删不掉」（最终必被收尸 →
 // Running=false → 409 解除），又给网络抖动留出重连窗口。
 func (a *App) cleanupDaemonDisconnect(machineID string, conn *wsConn) {
+	a.addonInvokes.drop(conn)
 	// 摘下本连接、判断还有没有新连接接管、标离线，三步必须和新连接的「登记 + 标在线」互斥
 	// （publishDaemonAdmissionLocked 同样在 identityMu 下）。否则新连接可能恰好插在「判断不在线」与
 	// 「标离线」之间：连接活着、机器却一直显示离线，直到下一次重连（2026-11-03 生产实撞）。
@@ -579,7 +607,6 @@ func (a *App) cleanupDaemonDisconnect(machineID string, conn *wsConn) {
 		a.adminRunsOnDaemonDisconnect(machineID)
 		a.sessionObserver().ScheduleCloudMachineOffline(machineID)
 		a.noteContainerDisconnected(machineID)
-		a.failInitialStarts(context.Background(), machineID, "", nil)
 		a.audit.Log(AuditEntry{Kind: AuditMachineDisconnect, MachineID: machineID, Actor: "daemon"})
 		a.switchMachineOffline(machineID) // 排队的换模型请求落 failed(machine_offline)，生效中的落 unconfirmed
 		// 只有机器真离线（无重连接管）才清额度 pending；旧连接被新连接替换时不能误删
@@ -840,9 +867,6 @@ func (a *App) acceptDaemonHeartbeat(machineID string, conn *wsConn, frame wire.F
 }
 
 func (conn *wsConn) applyHeartbeatUpgradeProgress(heartbeat *wire.Heartbeat) bool {
-	if !conn.upgradeHeartbeatCap {
-		return false
-	}
 	next := upgradeProgress{InProgress: heartbeat.UpgradeInProgress, RunID: heartbeat.UpgradeRunID, Target: heartbeat.UpgradeTarget}
 	previous := conn.upgradeProgress.Swap(&next)
 	return previous == nil || *previous != next
@@ -859,9 +883,10 @@ func (a *App) heartbeatSideWork(machineID string, conn *wsConn) {
 		if heartbeat == nil {
 			continue
 		}
-		var blockersChanged, metricsChanged, upgradeChanged bool
+		var blockersChanged, metricsChanged, upgradeChanged, legacyChanged bool
 		if !a.hub.dispatchCurrentDaemon(machineID, conn, func() {
 			upgradeChanged = conn.applyHeartbeatUpgradeProgress(heartbeat)
+			legacyChanged = a.registry.SetLegacyData(machineID, heartbeat.LegacyData)
 			blockersChanged = a.registry.replaceUpgradeBlockers(machineID, heartbeat.UpgradeBlockers, heartbeat.UpgradeBlockersKnown)
 			if heartbeat.MemUsedPercent > 0 || heartbeat.DiskUsedPercent > 0 || heartbeat.FileDescriptors != nil {
 				a.registry.SetMetrics(machineID, heartbeat.CPUPercent, heartbeat.MemUsedPercent,
@@ -890,7 +915,7 @@ func (a *App) heartbeatSideWork(machineID string, conn *wsConn) {
 			}
 		}
 		snapshotChanged := a.refreshMachineUpdateSnapshot(machineID, time.Now(), conn)
-		if (snapshotChanged || blockersChanged || metricsChanged || upgradeChanged) && a.hub.isCurrentDaemon(machineID, conn) {
+		if (snapshotChanged || blockersChanged || metricsChanged || upgradeChanged || legacyChanged) && a.hub.isCurrentDaemon(machineID, conn) {
 			a.broadcastFleet()
 		}
 	}
@@ -1027,6 +1052,30 @@ func (a *App) handleDaemonBinary(machineID string, data []byte) {
 // handleDaemonConnectionFrame dispatches frames that need capabilities from the sending connection.
 func (a *App) handleDaemonConnectionFrame(machineID string, conn *wsConn, f wire.Frame) bool {
 	switch f.Type {
+	case wire.TypeAddonResult:
+		var result wire.AddonResult
+		if conn.addonHost != nil && f.Decode(&result) == nil {
+			a.addonInvokes.resolve(conn, result)
+		}
+		return true
+	case wire.TypeAddonFailed:
+		var failure wire.AddonFailed
+		if conn.addonHost != nil && f.Decode(&failure) == nil && failure.PrepareID != "" {
+			go a.recordAddonPrepareFailure(machineID, conn, failure)
+		}
+		return true
+	case wire.TypeAddonReady:
+		var ready wire.AddonReady
+		if conn.addonHost != nil && f.Decode(&ready) == nil && ready.PrepareID != "" {
+			go a.recordAddonPrepareReady(machineID, conn, ready)
+		}
+		return true
+	case wire.TypeAddonInventory:
+		var inv wire.AddonInventory
+		if conn.addonHost != nil && f.Decode(&inv) == nil && a.hub.isCurrentDaemon(machineID, conn) {
+			go a.reconcileMachineAddons(machineID, conn, inv)
+		}
+		return true
 	case wire.TypeHeartbeat:
 		a.acceptDaemonHeartbeat(machineID, conn, f)
 		return true

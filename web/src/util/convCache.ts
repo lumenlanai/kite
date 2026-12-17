@@ -50,12 +50,10 @@ export interface ConvCacheBackend {
   list(): Promise<CacheMeta[]>
 }
 
-// 新库：值与「大小 / 最近使用时间」分两个仓放，淘汰清单只读 meta，不碰别人的值。旧库 kite-conv-cache 首次打开新库时删掉（不读内容）。
+// 库：值与「大小 / 最近使用时间」分两个仓放，淘汰清单只读 meta，不碰别人的值。
 const DB_NAME = 'kite-conv-cache-v2'
-const OLD_DB_NAME = 'kite-conv-cache'
 const STORE = 'entries'
 const META = 'meta'
-let oldDbDropped = false
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -68,17 +66,7 @@ function openDb(): Promise<IDBDatabase> {
       req.result.createObjectStore(STORE)
       req.result.createObjectStore(META)
     }
-    req.onsuccess = () => {
-      if (!oldDbDropped) {
-        oldDbDropped = true
-        try {
-          indexedDB.deleteDatabase(OLD_DB_NAME)
-        } catch {
-          // 删不掉就留着，缓存可丢弃
-        }
-      }
-      resolve(req.result)
-    }
+    req.onsuccess = () => resolve(req.result)
     req.onerror = () => reject(req.error ?? new Error('indexedDB open failed'))
   })
 }

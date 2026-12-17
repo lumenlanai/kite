@@ -610,6 +610,12 @@ func (a *App) onFileTreeResponse(machineID string, ev wire.FileTreeResponse) {
 	a.broadcastFilePathScoped(machineID, ev.Root, wire.TypeFileTreeResponse, ev)
 }
 
+func (a *App) unwatchFileTree(watch wire.FileTreeUnwatch) {
+	if frame, err := wire.NewFrame(wire.TypeFileTreeUnwatch, watch); err == nil {
+		a.routeToDaemon(watch.MachineID, frame)
+	}
+}
+
 func (a *App) onFilePutResult(machineID string, ev wire.FilePutResult) {
 	if o, ok := a.fileReqs.get(ev.ReqID); ok && o.machineID == machineID && o.writeViaPut {
 		a.onFileWriteResponse(machineID, wire.FileWriteResponse{ReqID: ev.ReqID, RelPath: ev.RelPath, Status: ev.Status, Error: ev.Error})

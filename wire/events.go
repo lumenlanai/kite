@@ -263,6 +263,8 @@ const (
 	// TypeFileTreeRequest/Response —— 列目录树（含文件：name/size/mtime/isDir）。web→relay→daemon→web。
 	TypeFileTreeRequest  Type = "file.tree.request"
 	TypeFileTreeResponse Type = "file.tree.response"
+	TypeFileTreeDelta    Type = "file.tree.delta"
+	TypeFileTreeUnwatch  Type = "file.tree.unwatch"
 	// TypeFilePutInit/Response —— 上传第一步：web 申请预签名 PUT（relay 本地铸，不下行 daemon）。
 	// relay 做 owner+scope+size 校验后回 {mode:presigned,putUrl} 或 {mode:relay}（回退）。web→relay→web。
 	TypeFilePutInit         Type = "file.put.init"
@@ -764,6 +766,7 @@ type RunningRun struct {
 }
 
 type Hello struct {
+	LegacyData                 []string        `json:"legacyData,omitempty"`
 	LastUpdateDownload         *UpdateDownload `json:"lastUpdateDownload,omitempty"`
 	EventOutboxEpoch           string          `json:"eventOutboxEpoch,omitempty"`
 	EventOutboxPendingKnown    bool            `json:"eventOutboxPendingKnown,omitempty"`
@@ -886,7 +889,8 @@ type Hello struct {
 	// SecretUnavailable —— 本机没法安全保管交付值的原因码（牵线 KD-E：预锁内存池建不起来，
 	// RLIMIT_MEMLOCK 不够或 mlock 失败）。非空时 daemon 不声明 CapSecretDelivery，request_secret 在
 	// daemon 本地直接返回可读原因。取值 memlock_limit / mlock_failed；只上报原因码，不含路径或数值。
-	SecretUnavailable string `json:"secretUnavailable,omitempty"`
+	SecretUnavailable string          `json:"secretUnavailable,omitempty"`
+	AddonHost         *AddonHostHello `json:"addonHost,omitempty"`
 }
 
 // FsAuthUpdated 是 daemon 向 relay 报告受保护目录授权状态变化的载荷。
@@ -1040,9 +1044,10 @@ type AuthReject struct {
 // 兼容——relay Decode 出零值不影响。计数为 daemon 进程启动以来的**累计值**（重连 / 心跳失败单增），
 // relay 按机器存最新值（gauge），非每次增量。
 type Heartbeat struct {
-	NativeTelemetryFailuresTotal uint64 `json:"nativeTelemetryFailuresTotal,omitempty"`
-	ReconnectsTotal              int64  `json:"reconnectsTotal,omitempty"`        // 出站重连累计次数
-	HeartbeatFailuresTotal       int64  `json:"heartbeatFailuresTotal,omitempty"` // 心跳 / 写帧失败累计次数
+	LegacyData                   []string `json:"legacyData,omitempty"`
+	NativeTelemetryFailuresTotal uint64   `json:"nativeTelemetryFailuresTotal,omitempty"`
+	ReconnectsTotal              int64    `json:"reconnectsTotal,omitempty"`        // 出站重连累计次数
+	HeartbeatFailuresTotal       int64    `json:"heartbeatFailuresTotal,omitempty"` // 心跳 / 写帧失败累计次数
 	// 本机 host 资源指标（[#8]）：daemon 周期采集（gopsutil），随心跳上行，relay 存进 Machine、web 卡片定时展示。
 	// omitempty 向后兼容——旧 daemon 不报时为 0，web 回落不显指标。
 	CPUPercent     float64 `json:"cpuPercent,omitempty"`     // CPU 占用 %（0-100）
@@ -1071,6 +1076,9 @@ type UpdateWaitReason struct {
 	JobID        string    `json:"jobId,omitempty"`
 	RunID        string    `json:"runId,omitempty"`
 	Target       string    `json:"target,omitempty"`
+	MinVersion   string    `json:"minVersion,omitempty"`
+	Version      string    `json:"version,omitempty"`
+	Cause        string    `json:"cause,omitempty"`
 	Count        int       `json:"count,omitempty"`
 	Since        time.Time `json:"since,omitzero"`
 	NextAt       time.Time `json:"nextAt,omitzero"`
@@ -2492,12 +2500,14 @@ type RemoteMachinePurpose struct {
 
 // RemoteMachineInfo —— 自有机群里的一台机器（供发起方 agent 发现可委派目标）。
 type RemoteMachineInfo struct {
-	CustomAgentsRev *int64               `json:"customAgentsRev,omitempty"`
-	AgentDetails    []AgentInfo          `json:"agentDetails,omitempty"`
-	FileDescriptors *FileDescriptorUsage `json:"fileDescriptors,omitempty"`
-	MachineID       string               `json:"machineId"`
-	Hostname        string               `json:"hostname,omitempty"`
-	DisplayName     string               `json:"displayName,omitempty"` // 用户设置的机器别名，供 daemon 将 @别名解析为 machineId。
+	UpdateWaitingFor []UpdateWaitReason   `json:"updateWaitingFor,omitempty"`
+	LegacyData       []string             `json:"legacyData,omitempty"`
+	CustomAgentsRev  *int64               `json:"customAgentsRev,omitempty"`
+	AgentDetails     []AgentInfo          `json:"agentDetails,omitempty"`
+	FileDescriptors  *FileDescriptorUsage `json:"fileDescriptors,omitempty"`
+	MachineID        string               `json:"machineId"`
+	Hostname         string               `json:"hostname,omitempty"`
+	DisplayName      string               `json:"displayName,omitempty"` // 用户设置的机器别名，供 daemon 将 @别名解析为 machineId。
 	// Purposes 是用户给这台电脑标的用途（可多个）；Dispatchable 是此刻能不能派活（任一用途打开了「不派活」即否）。
 	// 旧 relay 不下发（空）；旧 daemon 忽略这两项。
 	Purposes     []RemoteMachinePurpose `json:"purposes,omitempty"`
@@ -2917,6 +2927,9 @@ type FileTreeRequest struct {
 	Root            string           `json:"root"`
 	RelPath         string           `json:"relPath,omitempty"`
 	WorkspacePolicy *WorkspacePolicy `json:"workspacePolicy,omitempty"`
+	Known           string           `json:"known,omitempty"`
+	Watch           bool             `json:"watch,omitempty"`
+	WatchID         string           `json:"watchId,omitempty"`
 }
 
 // FileTreeResponse —— daemon 回的目录树。daemon→relay→web。
@@ -2927,6 +2940,8 @@ type FileTreeResponse struct {
 	RelPath   string      `json:"relPath"`
 	Entries   []FileEntry `json:"entries"`
 	Error     string      `json:"error,omitempty"`
+	Version   string      `json:"version,omitempty"`
+	Unchanged bool        `json:"unchanged,omitempty"`
 }
 
 // FilePutInit —— 上传申请：web 报目标路径与大小，向 relay 要预签名 PUT。web→relay（不下行 daemon）。

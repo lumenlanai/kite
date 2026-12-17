@@ -1,13 +1,14 @@
 <script setup lang="ts">
 // 新建 / 编辑自动化：一律弹框，不插进页面。弹框定高，只有表单区一处滚动。
 // 七段：名字 → 要它做什么 → 什么时候跑 → 在哪跑（含电脑不在线时）→ 它能做什么 → 结果交给 → 花费上限。
-// 电脑、智能体、模型、服务、群都来自 /v1/bots/options（智能体按所选电脑上报的清单）；能力行、模型下拉、「能用的服务」按所选智能体的 agentCap 写。
+// 电脑与智能体取实时机群（本人拥有、未停用的电脑；智能体按各家上报的自动化能力）；模型、服务、群来自 /v1/bots/options。能力行、模型下拉、「能用的服务」按所选智能体的能力写。
 import { computed, ref, watch } from 'vue'
 import GroupModal from '../groups/GroupModal.vue'
 import KSelect from '../ui/KSelect.vue'
 import { toastError } from '../../composables/useToast'
 import { locale } from '../../i18n'
-import { botErrorText, type BotInput, type BotOptionAgent } from '../../api/bots'
+import { botErrorText, type BotInput, type BotOptionAgent, type BotOptionMachine } from '../../api/bots'
+import { agentDisplayOf } from '../../util/agentDisplay'
 import { useBotsStore } from '../../stores/bots'
 import { useFleetStore } from '../../stores/fleet'
 import { SESSION_PURPOSE_AUTOMATION, type BotEventName, type BotTrigger, type BotTriggerKind, type BotView } from '../../wire/events'
@@ -43,7 +44,20 @@ interface Form {
   services: string[]; deliverGroup: boolean; groupId: string; decide: boolean; notify: boolean
   runUsd: number; monthUsd: number; runMinutes: number; monthRuns: number
 }
-const machines = computed(() => st.options?.machines ?? [])
+/** 电脑与智能体取实时机群：选项读失败、电脑上下线之后下拉都不会停在旧的；模型按「电脑 + 智能体」从选项里查，查不到就是空。 */
+const machines = computed<BotOptionMachine[]>(() => fleet.machines
+  .filter((m) => m.owned !== false && !m.retired)
+  .map((m) => ({
+    machineId: m.id,
+    name: m.displayName || m.hostname || m.id,
+    online: m.online,
+    agents: m.agents.filter((a) => a.caps?.automation).map((a): BotOptionAgent => ({
+      agent: a.name,
+      label: agentDisplayOf(a.name) ?? (a.vendor ? agentDisplayOf(a.vendor) : undefined) ?? a.name,
+      models: st.options?.machines.find((x) => x.machineId === m.id)?.agents.find((x) => x.agent === a.name)?.models ?? [],
+      cap: a.caps!.automation!,
+    })),
+  })))
 function blank(): Form {
   const m = machines.value.find((x) => x.online) ?? machines.value[0]
   const a = m?.agents[0]

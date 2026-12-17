@@ -9,9 +9,12 @@ import (
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
+
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/relay/opscatalog"
 	"github.com/lumenlanai/kite/internal/relay/opsconn"
+	"github.com/lumenlanai/kite/internal/relay/opsredact"
 	"github.com/lumenlanai/kite/kit/keylock"
 )
 
@@ -188,12 +191,30 @@ func (a *App) bindToken(ctx context.Context, s mcpService, member, token, ref st
 	if b.State == "pending" {
 		return mcpFailure("mcp_binding_required", "")
 	}
+	if token != "" && s.AddonInstallID != "" {
+		// A pasted token can only fill a plugin's single credential field.
+		install, err := a.addons.getInstall(ctx, s.AddonInstallID)
+		if err != nil {
+			return err
+		}
+		manifest, err := install.manifest()
+		if err != nil {
+			return err
+		}
+		if manifest.Credentials == nil || len(manifest.Credentials.Fields) != 1 {
+			return mcpFailure("mcp_input_invalid", "token")
+		}
+	}
 	credential := mcpCredential{AccessToken: token}
 	if ref != "" {
 		if len(ref) > 255 || strings.TrimSpace(ref) != ref {
 			return mcpFailure("mcp_input_invalid", "credentialRef")
 		}
-		credential, err = a.useMCPCredential(ctx, member, ref, s.ID)
+		use := ctx
+		if s.AddonInstallID != "" {
+			use = a.opsCredentialContext(ctx, s, newOpsID(time.Now()))
+		}
+		credential, err = a.useMCPCredential(use, member, ref, s.ID)
 		if errors.Is(err, ext.ErrMCPCredentialGone) {
 			return mcpFailure("mcp_credential_not_found", "credentialRef")
 		}
@@ -201,7 +222,14 @@ func (a *App) bindToken(ctx context.Context, s mcpService, member, token, ref st
 			return err
 		}
 	}
-	if _, err := a.mcp.upstream.initialize(withMCPEgressActor(ctx, member, "check"), s, credential); err != nil {
+	defer credential.Ops.Close()
+	probeCtx := withMCPEgressActor(ctx, member, "check")
+	if s.AddonInstallID != "" {
+		err = a.probeAddonBinding(probeCtx, s, member, credential)
+	} else {
+		_, err = a.mcp.upstream.initialize(probeCtx, s, credential)
+	}
+	if err != nil {
 		if mcpUpstreamStatus(err, http.StatusUnauthorized) || mcpUpstreamStatus(err, http.StatusForbidden) {
 			return mcpFailure("mcp_binding_invalid", "token")
 		}
@@ -213,12 +241,45 @@ func (a *App) bindToken(ctx context.Context, s mcpService, member, token, ref st
 			}
 			return mcpError{code: code, machineState: state}
 		}
+		if s.AddonInstallID != "" {
+			var problem addonProblem
+			if errors.As(err, &problem) {
+				return err
+			}
+		}
 		return mcpInspectFailure(err)
 	}
 	if err := a.writeMCPCredential(ctx, s, b, credential, 0, ref, []string{"authorized", "expired"}); err != nil {
 		return err
 	}
 	a.mcpBindingChanged(ctx, s, member)
+	return nil
+}
+
+func (a *App) probeAddonBinding(ctx context.Context, service mcpService, member string, credential mcpCredential) error {
+	install, err := a.addons.getInstall(ctx, service.AddonInstallID)
+	if err != nil {
+		return err
+	}
+	if install.State == "revoked" {
+		return addonProblem{Code: "plugin_revoked", AvailableVersion: install.AvailableVersion.String}
+	}
+	manifest, err := install.manifest()
+	if err != nil {
+		return err
+	}
+	for _, server := range manifest.Servers {
+		if server.URL == "" {
+			continue
+		}
+		prepared, outgoing, err := a.addonRemoteService(ctx, install, service, manifest, server, member, credential)
+		if err != nil {
+			return err
+		}
+		if _, err := a.mcp.upstream.initialize(ctx, prepared, outgoing); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -583,7 +644,13 @@ func (a *App) disconnectMCP(ctx context.Context, service, member string) error {
 }
 
 func (a *App) mcpBindingChanged(ctx context.Context, s mcpService, member string) {
-	if s.CatalogNeedsBinding {
+	if s.AddonInstallID != "" {
+		if install, err := a.addons.getInstall(ctx, s.AddonInstallID); err == nil && install.InstalledBy == member {
+			if err := a.queueBoundRemoteAddon(ctx, install, s); err != nil {
+				a.log.Warn("unable to prepare the bound plugin", zap.String("install", install.ID), zap.Error(err))
+			}
+		}
+	} else if s.CatalogNeedsBinding {
 		_ = a.refreshServiceCatalog(ctx, s, member)
 	}
 	a.notifyMCPChanged(ctx, []string{member})
@@ -594,5 +661,5 @@ func mcpClientSecretRequired(s mcpService) bool {
 }
 
 func redactCredential(v any, credential mcpCredential) any {
-	return opsconn.Redact(v, false, credential.redactionFields()...)
+	return opsredact.Redact(v, false, credential.redactionFields()...)
 }

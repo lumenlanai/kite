@@ -1,17 +1,163 @@
 package relay
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"go.uber.org/zap"
 
 	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/relay/dbpolicy/dbpolicytest"
 	"github.com/lumenlanai/kite/wire"
 )
+
+func TestConvV1RecordConvertsToStream(t *testing.T) {
+	pg, closeDB := openTestMySQL(t, requireMySQLDSN(t))
+	t.Cleanup(closeDB)
+	ctx := dbpolicytest.FixtureContext(t.Context())
+	a := NewAppWithDeps(&Config{SessionArchiveEnable: true}, zap.NewNop(), AppDeps{DB: pg, Archive: NewMysqlArchiveRepo(pg)})
+	a.archiveStore = &localArchiveStore{base: t.TempDir()}
+	const owner = "u-v1-convert"
+	const text = "first message from the v1 fixture"
+	now := time.Now().UTC()
+	seed := func(id, sid, state string, sessionRow bool, seqs ...int64) {
+		t.Helper()
+		if sessionRow {
+			if _, err := pg.db.ExecContext(ctx, `INSERT INTO sessions (id,machine_id,workspace,running,phase,started_at,ended_at,updated_at)
+				VALUES (?,'m-v1','/tmp/v1',0,'ended',?,?,?)`, sid, now.Add(-time.Minute), now, now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		row := SessionArchive{ID: id, SessionID: sid, AccountID: owner, MachineID: "m-v1", Vendor: "codex", Workspace: "/tmp/v1",
+			Status: archiveStatusArchived, StorageStatus: archiveStored, ArchivedAt: now}
+		if err := a.archiveRepo.Save(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+		items := []wire.ConvItem{{Kind: wire.ConvKindUser, Text: text}, {ID: "response", Seq: 2, Kind: wire.ConvKindText, Text: "received"},
+			{ID: "last", Seq: 3, Ver: 1, Kind: wire.ConvKindText, Text: "last"}}
+		if len(seqs) == 3 {
+			items = []wire.ConvItem{{ID: "a", Seq: seqs[0], Kind: wire.ConvKindUser, Text: text},
+				{ID: "b", Seq: seqs[1], Kind: wire.ConvKindText, Text: "received"}, {ID: "c", Seq: seqs[2], Kind: wire.ConvKindText, Text: "last"}}
+		}
+		rec := wire.ConvRecord{Schema: wire.ConvRecordSchema, Version: 1, SessionID: sid, MachineID: row.MachineID, Vendor: row.Vendor,
+			StartedAt: now.Add(-time.Minute).UnixMilli(), EndedAt: now.UnixMilli(), Complete: true, Outcome: wire.ConvRecordOutcome{Code: "ok"},
+			Source: wire.ConvRecordSourceNative, Items: items, LastSeq: 3, Counts: wire.ConvRecordCounts{Messages: 3}}
+		digest, err := a.putSessionRecord(ctx, row, rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.archiveRepo.(archiveRecordStore).SetArchiveRecord(ctx, row, ArchiveRecordState{
+			State: state, Source: rec.Source, Version: 1, Items: 3, Digest: digest, At: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func() {
+		t.Helper()
+		if _, err := a.convertConvV1(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	progress := func(remaining, failed int64) {
+		t.Helper()
+		out, err := a.historyToolList(ctx, owner, sessionToolArgs{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := out.(wire.HistorySessionPage).LegacyRecords
+		if got == nil || got.Remaining != remaining || got.Failed != failed {
+			t.Fatalf("conversion progress %+v, want remaining=%d failed=%d", got, remaining, failed)
+		}
+	}
+	assertRecord := func(sid string, version int) {
+		t.Helper()
+		snap, code := a.recordSnapshotForTool(ctx, owner, wire.ConvSnapshotRequest{SessionID: sid})
+		if code != "" || snap.Record == nil || snap.Record.Version != version || snap.Record.Outcome.Code != "ok" || len(snap.Items) != 3 || snap.Items[0].Text != text {
+			t.Fatalf("record v%d: %+v, code=%q", version, snap, code)
+		}
+	}
+	count := func(table, sid string) int {
+		t.Helper()
+		query := `SELECT COUNT(*) FROM ` + table
+		var args []any
+		if sid != "" {
+			query += ` WHERE session_id=?`
+			args = append(args, sid)
+		}
+		var n int
+		if err := pg.db.QueryRowContext(ctx, query, args...).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	seed("arch-first", "s-v1-first", "ready", true)
+	seed("arch-superseded", "s-v1-superseded", "superseded", false)
+	seed("arch-gaps", "s-v1-gaps", "ready", true, 1, 2, 5)
+	seed("arch-repeated-seq", "s-v1-repeated-seq", "ready", true, 2, 2, 3)
+	progress(3, 0)
+	run()
+	progress(0, 0)
+	assertRecord("s-v1-first", 2)
+	for sid, want := range map[string][]int64{"s-v1-gaps": {1, 2, 5}, "s-v1-repeated-seq": {1, 2, 3}} {
+		assertRecord(sid, 2)
+		snap, _ := a.recordSnapshotForTool(ctx, owner, wire.ConvSnapshotRequest{SessionID: sid})
+		var seqs []int64
+		for _, item := range snap.Items {
+			seqs = append(seqs, item.Seq)
+		}
+		if !slices.Equal(seqs, want) || snap.LastSeq != want[2] || snap.Items[2].Text != "last" {
+			t.Fatalf("%s converted seqs %v lastSeq %d, want %v", sid, seqs, snap.LastSeq, want)
+		}
+	}
+	seed("arch-no-session", "s-v1-no-session", "ready", false)
+	seed("arch-interrupted", "s-v1-interrupted", "ready", false)
+	longID := strings.Repeat("x", 188)
+	seed(longID, "s-v1-long-id", "ready", false)
+	a.convV1.beforeSwitch = func() error { return errors.New("test interruption") }
+	run()
+	progress(3, 3)
+	var failure string
+	if err := pg.db.QueryRowContext(ctx, `SELECT record_failure FROM session_archives WHERE id=?`, longID).Scan(&failure); err != nil || failure != "v1c_refused" {
+		t.Fatalf("long archive ID failure=%q error=%v", failure, err)
+	}
+	staged := "v1c:arch-interrupted"
+	for _, table := range []string{"conv_streams", "conv_items", "conv_paths"} {
+		if n := count(table, "s-v1-interrupted"); n != 0 {
+			t.Fatalf("v0.49 could see %d staged rows in %s", n, table)
+		}
+	}
+	if _, err := a.convStore.stream(ctx, "s-v1-interrupted"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("real stream before switch: %v", err)
+	}
+	if s, err := a.convStore.stream(ctx, staged); err != nil || s.State != "converting" {
+		t.Fatalf("staging stream: %+v, %v", s, err)
+	}
+	assertRecord("s-v1-interrupted", 1)
+	before := count("session_archives", "")
+	if _, err := a.convArchive(ctx); err != nil || count("session_archives", "") != before {
+		t.Fatalf("original archive job published a staged stream: %v", err)
+	}
+	if _, err := pg.db.ExecContext(ctx, `UPDATE session_archives SET record_at=NOW(6)-INTERVAL 1 HOUR WHERE id IN ('arch-interrupted','arch-no-session')`); err != nil {
+		t.Fatal(err)
+	}
+	a.convV1.beforeSwitch = nil
+	run()
+	progress(1, 1)
+	assertRecord("s-v1-interrupted", 2)
+	assertRecord("s-v1-no-session", 2)
+	for _, table := range []string{"conv_streams", "conv_items", "conv_paths"} {
+		if n := count(table, staged); n != 0 {
+			t.Fatalf("retry left %d staged rows in %s", n, table)
+		}
+	}
+}
 
 func TestEndActionArchivesSessionsAndKeepsThemReadable(t *testing.T) {
 	ctx := t.Context()

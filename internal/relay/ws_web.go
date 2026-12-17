@@ -241,7 +241,10 @@ func (a *App) handleWebConnect(c *gin.Context) {
 	// 须在 removeWeb 之后：判据要看到「这条连接已不在册」的 hub。
 	go a.viewers.syncAll()
 	a.dropInputOrigins(conn)
-	a.fileReqs.dropConn(conn)       // 连接断开即清其在途文件请求登记，及时回收内存（不等 10min TTL）
+	a.fileReqs.dropConn(conn) // 连接断开即清其在途文件请求登记，及时回收内存（不等 10min TTL）
+	for _, watch := range conn.fileTreeWatches {
+		a.unwatchFileTree(watch)
+	}
 	a.agentQuotaReqs.dropConn(conn) // 额度响应只服务原请求连接的存活期；断开即撤 pending，不收迟到/重放帧
 	conn.close()
 	// 连接审计：web 连接断开落 web.disconnect。 同标注 delegated 来源。

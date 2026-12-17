@@ -1,0 +1,231 @@
+package addon
+
+import (
+	"errors"
+	"maps"
+	"net/url"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/wire"
+)
+
+var ErrPrefixTaken = errors.New("plugin_prefix_taken")
+
+type PrefixConflict struct {
+	ServiceID string
+	InstallID string
+}
+
+func (*PrefixConflict) Error() string { return ErrPrefixTaken.Error() }
+func (*PrefixConflict) Unwrap() error { return ErrPrefixTaken }
+
+// CheckPrefix checks complete exposed names separately from the prefix claim.
+func CheckPrefix(m *Manifest, registered func(string) bool, occupied func(string) *PrefixConflict) error {
+	if !prefixPattern.MatchString(m.ToolPrefix) || reservedPrefix(m.ToolPrefix) {
+		return &PrefixConflict{}
+	}
+	for name, t := range m.Tools {
+		if t.Internal {
+			continue
+		}
+		exposed := m.ToolPrefix + "_" + name
+		switch exposed {
+		case "get_skill", "search_tools", "load_tools", "call_tool":
+			return &PrefixConflict{}
+		}
+		if registered(exposed) {
+			return &PrefixConflict{}
+		}
+	}
+	if conflict := occupied(m.ToolPrefix); conflict != nil {
+		return conflict
+	}
+	return nil
+}
+
+func (m *Manifest) Permissions(runOptions []string) wire.PluginPermissions {
+	p := wire.PluginPermissions{
+		Tools:      make([]wire.PluginTool, 0, len(m.Tools)),
+		Hosts:      append([]string{}, m.Hosts...),
+		RunOptions: append([]string{}, runOptions...),
+	}
+	for _, name := range slices.Sorted(maps.Keys(m.Tools)) {
+		t := m.Tools[name]
+		if !t.Internal {
+			p.Tools = append(p.Tools, m.toolView(name, t))
+		}
+	}
+	if c := m.Credentials; c != nil {
+		p.Credentials = &wire.PluginCredentials{
+			Fields: make([]wire.OpsCredField, 0, len(c.Fields)),
+			Help:   wire.LocalText(c.Help),
+		}
+		for _, f := range c.Fields {
+			p.Credentials.Fields = append(p.Credentials.Fields, wire.OpsCredField{
+				Key: f.Key, Label: wire.LocalText(f.Label), Secret: f.Secret,
+			})
+		}
+	}
+	return p
+}
+
+func (m *Manifest) toolView(name string, t Tool) wire.PluginTool {
+	return wire.PluginTool{
+		Name: m.ToolPrefix + "_" + name, Label: wire.LocalText(t.Label),
+		Risk: t.Risk, ConfirmWrite: t.ConfirmWrite,
+	}
+}
+
+type PluginDiff struct {
+	Added              []wire.PluginTool
+	Removed            []wire.PluginTool
+	Changed            []wire.PluginRiskChange
+	CredentialsChanged bool
+	HostsChanged       []string
+	ServersChanged     bool
+}
+
+func Diff(old, next *Manifest) PluginDiff {
+	d := PluginDiff{
+		Added: []wire.PluginTool{}, Removed: []wire.PluginTool{},
+		Changed: []wire.PluginRiskChange{}, HostsChanged: []string{},
+		CredentialsChanged: !reflect.DeepEqual(old.Credentials, next.Credentials),
+	}
+	for _, name := range slices.Sorted(maps.Keys(next.Tools)) {
+		t := next.Tools[name]
+		previous, ok := old.Tools[name]
+		if !ok {
+			d.Added = append(d.Added, next.toolView(name, t))
+			continue
+		}
+		for _, change := range []struct{ field, from, to string }{
+			{"risk", previous.Risk, t.Risk},
+			{"confirmWrite", strconv.FormatBool(previous.ConfirmWrite), strconv.FormatBool(t.ConfirmWrite)},
+			{"previewTool", previous.PreviewTool, t.PreviewTool},
+			{"internal", strconv.FormatBool(previous.Internal), strconv.FormatBool(t.Internal)},
+			{"server", previous.Server, t.Server},
+		} {
+			if change.from != change.to {
+				d.Changed = append(d.Changed, wire.PluginRiskChange{
+					Tool: next.ToolPrefix + "_" + name, Field: change.field, From: change.from, To: change.to,
+				})
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(old.Tools)) {
+		if _, ok := next.Tools[name]; !ok {
+			d.Removed = append(d.Removed, old.toolView(name, old.Tools[name]))
+		}
+	}
+	for _, host := range old.Hosts {
+		if !slices.Contains(next.Hosts, host) {
+			d.HostsChanged = append(d.HostsChanged, host)
+		}
+	}
+	for _, host := range next.Hosts {
+		if !slices.Contains(old.Hosts, host) {
+			d.HostsChanged = append(d.HostsChanged, host)
+		}
+	}
+	slices.Sort(d.HostsChanged)
+	d.ServersChanged = !maps.EqualFunc(old.Servers, next.Servers, func(a, b Server) bool {
+		return a.Type == b.Type && serverHost(a.URL) == serverHost(b.URL) && maps.Equal(a.Headers, b.Headers)
+	})
+	return d
+}
+
+func serverHost(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Host)
+}
+
+func (d PluginDiff) Widens() bool {
+	if len(d.Changed) > 0 || d.CredentialsChanged || len(d.HostsChanged) > 0 || d.ServersChanged {
+		return true
+	}
+	return slices.ContainsFunc(d.Added, func(t wire.PluginTool) bool { return t.Risk != "read" })
+}
+
+func (d PluginDiff) Wire() wire.PluginDiff {
+	return wire.PluginDiff{
+		Added: d.Added, Removed: d.Removed, Changed: d.Changed,
+		CredentialsChanged: d.CredentialsChanged, HostsChanged: d.HostsChanged,
+		ServersChanged: d.ServersChanged, Widens: d.Widens(),
+	}
+}
+
+func (m *Manifest) OpsEntry(source wire.PluginSource, runKind string) ext.OpsCatalogEntry {
+	entry := ext.OpsCatalogEntry{
+		ID: m.Name, Name: wire.LocalText(m.DisplayName), Source: "kite",
+		Blurb: wire.LocalText{ZH: m.Description, EN: m.Description}, Hosts: slices.Clone(m.Hosts),
+		Standard: make(map[string]string),
+		Auth:     ext.OpsCatalogAuth{Kind: "none"},
+		Provides: []string{},
+	}
+	if runKind == "remote" {
+		entry.Source = "official"
+		for _, name := range slices.Sorted(maps.Keys(m.Servers)) {
+			if server := m.Servers[name]; server.Type == "streamable-http" {
+				entry.Endpoint = server.URL
+				break
+			}
+		}
+	}
+	if c := m.Credentials; c != nil {
+		entry.Auth = ext.OpsCatalogAuth{
+			Kind: c.Type, CredentialType: c.Type, Help: wire.LocalText(c.Help), PolicyHint: slices.Clone(c.PolicyHint),
+		}
+		if c.Type == "api_token" {
+			entry.Auth.Kind = "token"
+		}
+		if c.Header != nil {
+			entry.Auth.Header = &ext.OpsTokenHeader{Name: c.Header.Name, Prefix: c.Header.Prefix}
+		}
+		for _, field := range c.Fields {
+			entry.Auth.Fields = append(entry.Auth.Fields, ext.OpsCatalogField{
+				OpsCredField: wire.OpsCredField{Key: field.Key, Label: wire.LocalText(field.Label), Secret: field.Secret},
+				VaultField:   field.VaultField,
+			})
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(m.Tools)) {
+		t := m.Tools[name]
+		entry.Tools = append(entry.Tools, ext.OpsCatalogTool{
+			Name: name, Label: wire.LocalText(t.Label), Description: wire.LocalText(t.Description),
+			Risk: t.Risk, PreviewTool: t.PreviewTool, ConfirmWrite: t.ConfirmWrite,
+			Internal: t.Internal, Reconcilable: t.Reconcilable,
+		})
+		switch t.Role {
+		case "health":
+			if t.Risk == "read" && entry.Probe == "" {
+				entry.Probe = name
+				entry.Provides = append(entry.Provides, t.Role)
+			}
+		case "billing", "resources":
+			if t.Risk == "read" && entry.Standard[t.Role] == "" {
+				entry.Standard[t.Role] = name
+				entry.Provides = append(entry.Provides, t.Role)
+				if t.Role == "billing" {
+					entry.TopUpURL = t.TopUpURL
+				}
+			}
+		case "quote_server", "create_server", "release_preview", "release_server":
+			if source == "official" && entry.Standard[t.Role] == "" {
+				entry.Standard[t.Role] = name
+			}
+		}
+	}
+	// Every catalog entry offers the activity section: it reads the ops call
+	// log, not a plugin tool. Order follows the catalog's.
+	order := map[string]int{"billing": 0, "resources": 1, "health": 2}
+	slices.SortStableFunc(entry.Provides, func(a, b string) int { return order[a] - order[b] })
+	entry.Provides = append(entry.Provides, "activity")
+	return entry
+}

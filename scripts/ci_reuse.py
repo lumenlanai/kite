@@ -22,6 +22,7 @@ KEYS = {
     "windows-vet": ("Windows daemon vet",),
     "web": ("Web type-check, build and unit tests",),
     "web-geometry": tuple(f"Web geometry gate ({i})" for i in (1, 2, 3, 4)),
+    "web-dev-weight": ("Web dev-weight gate",),
     "guards": ("Anti-regression guards",),
     "soak": ("Daemon soak",),
     "windows-enrollment": ("Windows enrollment and UTF-8 logs",),

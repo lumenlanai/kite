@@ -199,7 +199,7 @@ func beginAutoUpgradeResumeForTest(s *SessionStore, id string) (bool, error) {
 // 旧版接入程序自行重挂出来的已结束对话（没有在途继续）收到 session.started 时，relay 让它被终结。
 func TestUpgradeReconnectResumesActionConversations(t *testing.T) {
 	// C16-b~e：升级关停名单 + 恢复（真实 hello / healthy 帧入口）。
-	for _, scenario := range []string{"shutdown_mixed", "member_slot_full", "healthy_stable_target", "install_failed", "healthy_lost", "restart_midway", "reliable_ready", "rolled_back", "not_run", "retarget_after_legacy_install"} {
+	for _, scenario := range []string{"shutdown_mixed", "member_slot_full", "healthy_stable_target", "install_failed", "healthy_lost", "restart_midway", "reliable_ready", "rolled_back", "not_run"} {
 		t.Run(scenario, func(t *testing.T) { runUpgradeShutdownResumeScenario(t, scenario) })
 	}
 	for _, scenario := range []string{"host", "member", "ordinary", "already_attempted", "residual"} {
@@ -712,29 +712,6 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 		expectResumed(t, frames, ids)
 		if rec := mustResumeRecord(t, a, "sLead"); rec.Outcome != upgradeOutcomeRolledBack {
 			t.Fatalf("outcome = %q, want rolled_back", rec.Outcome)
-		}
-	case "retarget_after_legacy_install":
-		// A daemon without heartbeat install state ends its install for the old target
-		// after the fleet target moved on. Healthy on the old version clears the marker but
-		// settles nothing itself, so only the retarget sweep can settle the old list.
-		a.cfg.DaemonVersion, a.cfg.DaemonManualVersion = "v9.9.8", "v9.9.8"
-		conn := openDaemonWS(t, a, machine)
-		writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHello, wire.Hello{
-			MachineID: machine, Hostname: "test", Version: from, UpgradeInProgress: true,
-			Caps:               []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown, wire.CapTermDeliverV2},
-			HasRunningSessions: true, ResumableSessions: ids,
-		}))
-		frames := startDaemonFrameLog(conn)
-		waitFor(t, func() bool { _, ok := a.upgradeScheduler.candidate(machine); return ok }, "legacy hello was not observed")
-		writeDaemonFrame(t, conn, mustFrame(t, wire.TypeDaemonUpgradeStatus, wire.DaemonUpgradeStatus{TargetVersion: from, Event: wire.UpgradeEventHealthy}))
-		waitFor(t, func() bool {
-			daemon, ok := a.hub.DaemonConn(machine)
-			return ok && daemon.upgradeProgress.Load() == nil
-		}, "terminal status did not clear the legacy install marker")
-		a.sweepUpgradeShutdownLists(context.Background(), time.Now().Add(updatepolicy.UpgradeHealthBackstop+time.Second))
-		expectResumed(t, frames, ids)
-		if rec := mustResumeRecord(t, a, "sLead"); rec.Outcome != upgradeOutcomeNotRun {
-			t.Fatalf("outcome = %q, want not_run", rec.Outcome)
 		}
 	case "not_run":
 		a.cfg.DaemonVersion = ""

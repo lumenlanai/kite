@@ -21,6 +21,7 @@ import (
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/relay/opsconn"
+	"github.com/lumenlanai/kite/internal/relay/opsredact"
 	"github.com/lumenlanai/kite/kit/agenttext"
 )
 
@@ -45,7 +46,7 @@ type mcpUpstream struct {
 	sessions map[mcpSessionKey]mcpUpstreamSession
 }
 
-type mcpSessionKey struct{ service, member string }
+type mcpSessionKey struct{ service, member, addon string }
 
 type mcpUpstreamSession struct {
 	id, version    string
@@ -164,7 +165,10 @@ func (u *mcpUpstream) rpc(ctx context.Context, s mcpService, credential mcpCrede
 		}
 		req.Header.Set(header, prefix+accessToken)
 	}
-	if s.CatalogID == "github" {
+	for name, value := range s.addonHeaders {
+		req.Header.Set(name, value)
+	}
+	if s.AddonInstallID == "" && s.CatalogID == "github" {
 		req.Header.Set("X-MCP-Toolsets", "context,repos,issues,pull_requests,users,actions")
 	}
 	member, use := mcpEgressContext(ctx)
@@ -380,12 +384,8 @@ func (u *mcpUpstream) saveSession(key mcpSessionKey, session mcpUpstreamSession,
 func (u *mcpUpstream) dropSession(service, member string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if member != "" {
-		delete(u.sessions, mcpSessionKey{service, member})
-		return
-	}
 	for key := range u.sessions {
-		if key.service == service {
+		if key.service == service && (member == "" || key.member == member) {
 			delete(u.sessions, key)
 		}
 	}
@@ -405,7 +405,7 @@ func (u *mcpUpstream) dropMemberSessions(member string) {
 
 func (u *mcpUpstream) withSession(ctx context.Context, s mcpService, member string, binding int64, credential mcpCredential,
 	retry bool, call func(mcpUpstreamSession) error) error {
-	key := mcpSessionKey{s.ID, member}
+	key := mcpSessionKey{service: s.ID, member: member, addon: s.addonSessionKey}
 	session, cached := u.cachedSession(key, binding)
 	if cached {
 		err := call(session)
@@ -453,45 +453,54 @@ func (u *mcpUpstream) listToolsInSession(ctx context.Context, s mcpService, sess
 		if err != nil {
 			return nil, err
 		}
-		var list struct {
-			Tools []struct {
-				Name, Title, Description string
-				InputSchema              json.RawMessage
-				Annotations              struct{ ReadOnlyHint bool }
-			}
-			NextCursor string
+		var next string
+		tools, next, _, err = mcpToolsFromListPage(raw, s, initial, seen, tools)
+		if err != nil {
+			return nil, err
 		}
-		if json.Unmarshal(raw, &list) != nil || list.Tools == nil {
-			return nil, errMCPBadResponse
-		}
-		for _, tool := range list.Tools {
-			if tool.Name == "" || len(tool.Name) > 512 || seen[tool.Name] ||
-				!json.Valid(tool.InputSchema) || len(tool.InputSchema) > mcpToolSchemaLimit || tool.InputSchema[0] != '{' {
-				continue
-			}
-			seen[tool.Name] = true
-			readOnly := initial && tool.Annotations.ReadOnlyHint
-			access := "grant"
-			if readOnly || s.Scope == "user" {
-				access = "open"
-			}
-			tools = append(tools, mcpCatalogTool{
-				Name: tool.Name, Title: mcpTrimRunes(tool.Title, mcpToolTitleRunes), Description: mcpTrimRunes(tool.Description, mcpToolDescRunes),
-				InputSchema: tool.InputSchema, ReadOnly: readOnly, Access: access,
-			})
-			if len(tools) == mcpCatalogLimit {
-				return tools, assignExposedNames(s.Name, tools, nil)
-			}
-		}
-		if list.NextCursor == "" {
+		if next == "" || len(tools) == mcpCatalogLimit {
 			return tools, assignExposedNames(s.Name, tools, nil)
 		}
-		if list.NextCursor == cursor {
+		if next == cursor {
 			return nil, errMCPBadResponse
 		}
-		cursor = list.NextCursor
+		cursor = next
 	}
 	return nil, errMCPBadResponse
+}
+
+func mcpToolsFromListPage(raw json.RawMessage, service mcpService, initial bool, seen map[string]bool, tools []mcpCatalogTool) ([]mcpCatalogTool, string, int, error) {
+	var list struct {
+		Tools []struct {
+			Name, Title, Description string
+			InputSchema              json.RawMessage
+			Annotations              struct{ ReadOnlyHint bool }
+		}
+		NextCursor string
+	}
+	if json.Unmarshal(raw, &list) != nil || list.Tools == nil {
+		return nil, "", 0, errMCPBadResponse
+	}
+	for _, tool := range list.Tools {
+		if len(tools) == mcpCatalogLimit {
+			break
+		}
+		if tool.Name == "" || len(tool.Name) > 512 || seen[tool.Name] ||
+			!json.Valid(tool.InputSchema) || len(tool.InputSchema) > mcpToolSchemaLimit || tool.InputSchema[0] != '{' {
+			continue
+		}
+		seen[tool.Name] = true
+		readOnly := initial && tool.Annotations.ReadOnlyHint
+		access := "grant"
+		if readOnly || service.Scope == "user" {
+			access = "open"
+		}
+		tools = append(tools, mcpCatalogTool{
+			Name: tool.Name, Title: mcpTrimRunes(tool.Title, mcpToolTitleRunes), Description: mcpTrimRunes(tool.Description, mcpToolDescRunes),
+			InputSchema: tool.InputSchema, ReadOnly: readOnly, Access: access,
+		})
+	}
+	return tools, list.NextCursor, len(list.Tools), nil
 }
 
 func assignExposedNames(service string, tools []mcpCatalogTool, prior map[string]mcpCatalogTool) error {
@@ -613,7 +622,7 @@ func frameResult(raw json.RawMessage, name string, en, truncated bool, credentia
 	if truncated {
 		if text, ok := content[len(content)-1].(map[string]any); ok {
 			if value, ok := text["text"].(string); ok {
-				text["text"] = opsconn.Redact(value, true, credential.redactionFields()...)
+				text["text"] = opsredact.Redact(value, true, credential.redactionFields()...)
 			}
 		}
 		content = append(content, map[string]any{"type": "text", "text": cut})

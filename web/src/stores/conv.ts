@@ -1006,16 +1006,14 @@ export const useConvStore = defineStore('conv', () => {
       patch(key, { fillPending: true })
       return
     }
-    // 只有从已入库位置起连续读到才前进：前面还有没读到的条目（olderSeq）的一页不推进，等下一个事件或滚动再补；
-    // 读到底（more=false）才认库里记下的位置。
-    const contiguous = !snap.olderSeq
+    // 这一页是从已入库位置往后取的，编号有空缺也只是库里本来就没有，照常前进；
+    // 还没取完就接着取，读到底（more=false）才认库里记下的位置。
     patch(key, {
       items: mergeItems(e.items, got),
-      storedThrough: !contiguous ? have : snap.more ? last : Math.max(have, snap.storedThrough ?? 0, last),
-      fillPending: !contiguous,
+      storedThrough: snap.more ? last : Math.max(have, snap.storedThrough ?? 0, last),
+      fillPending: false,
     })
-    if (!contiguous) deferredPages.set(key, { kind: 'fill', tries: 1 })
-    else if (snap.more) enqueue(key, { kind: 'fill', tries: 1 })
+    if (snap.more) enqueue(key, { kind: 'fill', tries: 1 })
     evictFar(key)
     persist(key)
   }

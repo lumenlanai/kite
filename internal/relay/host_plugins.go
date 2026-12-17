@@ -50,6 +50,9 @@ var containerToolNames = sync.OnceValue(func() map[string]bool {
 
 // pluginToolUnavailable is used by both tools/list and tools/call.
 func (a *App) pluginToolUnavailable(name string) bool {
+	if !a.opsEnabled() && a.addonPrefixOf(name) != "" {
+		return true
+	}
 	if sessiontools.IsSSHServerTool(name) && !a.sshServersOn {
 		return true
 	}

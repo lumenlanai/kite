@@ -111,7 +111,6 @@ type wsConn struct {
 	// shutdownContinued is set on this connection's first heartbeat with known
 	// blockers, the point at which an open shutdown list may continue.
 	shutdownContinued              atomic.Bool
-	upgradeHeartbeatCap            bool   // immutable after daemon admission
 	upgradeVersion, upgradeBuildID string // immutable after admission
 	inputTracePending              atomic.Int32
 	reliableQ                      chan reliableIngressItem
@@ -128,6 +127,8 @@ type wsConn struct {
 	// 接入握手后只读、广播时无并发写，故无需额外锁。
 	pendingNotifyCount        *wire.Frame
 	actor                     string
+	fileWatchNamespace        string
+	fileTreeWatches           map[string]wire.FileTreeUnwatch
 	notifySessionCategory     bool   // web 在握手时声明支持 session 分类，之后只读
 	decisionKinds             bool   // web 在握手时声明 caps=decision-kinds（认得待看记录 kind=view 与改条件申请 kind=criteria_change 的帧），之后只读
 	delegated                 bool   // 本连接是委托短票（不是用户本人的网页登录）；握手后只读
@@ -214,6 +215,8 @@ type wsConn struct {
 	conversationToolsCap bool
 	mcpEgressCap         bool
 	fileReadExtractCap   bool
+	addonHost            *wire.AddonHostHello
+	addonBootID          string
 	cachePutTaggingCap   bool // actual uploader supports signed x-oss-tagging, reset on each connection
 	termComposeCap       bool // 本连接 daemon 认得「把一整条草稿填进输入行、不提交」
 	endActionToolCap     bool // 本连接 daemon 的会话内工具里有 end_action

@@ -8,7 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"slices"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -109,34 +109,67 @@ func TestEveryFormIsMasked(t *testing.T) {
 
 func productionShapeGuard(t *testing.T) *Guard {
 	t.Helper()
-	g := newGuard(t, true)
-	covers := make([]string, 20)
-	for i := range covers {
-		covers[i] = fmt.Sprintf("s_fixture_covered_%02d", i)
-	}
-	for i := 0; i < 30; i++ {
-		session := fmt.Sprintf("s_fixture_owner_%02d", i%20)
-		req := fmt.Sprintf("r_fixture_%02d", i)
-		value := canary() + strings.Repeat("z", i%3*8)
-		if i < 15 {
-			var fps []FileFingerprint
-			for _, variant := range Variants([]byte(value)) {
-				fps = append(fps, MakeFingerprint(g.key.Bytes(), session, variant).toFile())
-			}
-			g.LoadFile(session, req, fps, covers)
-		} else {
-			if _, err := g.Add(session, req, []byte(value)); err != nil {
-				t.Fatal(err)
-			}
-			g.DropValue(req)
+	g := fixedV049Guard(t)
+	for i, entry := range v049GuardEntries(t, "covers") {
+		g.LoadFile(entry.SessionID, entry.RequestID, entry.Fingerprint)
+		value := fmt.Sprintf("KTCANARY-v049-%02d-616a7f2c063b5d19", i) + strings.Repeat("z", i%3*8)
+		if out, hits := g.TextIn("another-session", []byte(value)); hits != 1 || string(out) != Mask {
+			t.Fatalf("v0.49 fixture entry %d did not match", i)
 		}
 	}
-	g.Cover(covers...)
+	for i := 15; i < 30; i++ {
+		session := fmt.Sprintf("s_fixture_owner_%02d", i%20)
+		req := fmt.Sprintf("r_fixture_%02d", i)
+		value := canary() + "\n'\"/\t+猫\u2028" + strings.Repeat("z", i%3*8)
+		if _, err := g.Add(session, req, []byte(value)); err != nil {
+			t.Fatal(err)
+		}
+		g.DropValue(req)
+	}
 	raw, err := json.Marshal(g.Export())
 	if err != nil || len(raw) < 40_000 || len(raw) > 200_000 {
 		t.Fatalf("production guard fixture is %d bytes: %v", len(raw), err)
 	}
 	return g
+}
+
+const fixedV049TestKey = "v049-fixture-test-key-0123456789"
+
+func fixedV049Guard(t *testing.T) *Guard {
+	t.Helper()
+	pool := secretmem.NewUnlocked(secretmem.DaemonPoolSize)
+	g, err := New(Options{Pool: pool, Key: []byte(fixedV049TestKey), PersistLowEntropy: true})
+	if err != nil {
+		_ = pool.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { g.Close(); _ = pool.Close() })
+	return g
+}
+
+func v049GuardEntries(t *testing.T, coversKey string) []ExportEntry {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/guard-v049.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacy []map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &legacy); err != nil || len(legacy) != 15 {
+		t.Fatalf("v0.49 fixture must contain 15 recorded entries, got %d: %v", len(legacy), err)
+	}
+	for _, entry := range legacy {
+		delete(entry, "Covers")
+		entry[coversKey] = json.RawMessage(`["obsolete-scope"]`)
+	}
+	raw, err = json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entries []ExportEntry
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		t.Fatal(err)
+	}
+	return entries
 }
 
 func TestWritersAndLogLinesDoNotWaitForFingerprintScan(t *testing.T) {
@@ -364,34 +397,80 @@ func TestFingerprintsCoverEveryScopeAcrossFormats(t *testing.T) {
 	}
 	loaded := load()
 	for _, e := range entries {
-		loaded.LoadFile(e.SessionID, e.RequestID, e.Fingerprint, e.Covers)
+		loaded.LoadFile(e.SessionID, e.RequestID, e.Fingerprint)
 	}
 	if loaded.Shape().MachineLens == 0 {
 		t.Fatal("machine fingerprints disappeared after file round trip")
 	}
 	read(loaded, true)
 
+	data, err := json.Marshal(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var withoutPre []struct {
+		SessionID   string
+		RequestID   string
+		Fingerprint []map[string]json.RawMessage
+	}
+	if err := json.Unmarshal(data, &withoutPre); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range withoutPre {
+		for _, fp := range entry.Fingerprint {
+			if _, ok := fp["p"]; !ok {
+				t.Fatal("export omitted the v0.49 prefilter")
+			}
+			delete(fp, "p")
+		}
+	}
+	data, err = json.Marshal(withoutPre)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var machineEntries []ExportEntry
+	if err := json.Unmarshal(data, &machineEntries); err != nil {
+		t.Fatal(err)
+	}
+	machineOnly := load()
+	for _, entry := range machineEntries {
+		machineOnly.LoadFile(entry.SessionID, entry.RequestID, entry.Fingerprint)
+	}
+	read(machineOnly, true)
+
 	for i, e := range entries {
 		other := entries[1-i]
 		probe := load()
-		probe.LoadFile(e.SessionID, e.RequestID, e.Fingerprint, e.Covers)
+		probe.LoadFile(e.SessionID, e.RequestID, e.Fingerprint)
 		// Load identical prefilter values with the wrong owner for their HMAC.
-		probe.LoadFile(other.SessionID, other.RequestID, e.Fingerprint, other.Covers)
+		probe.LoadFile(other.SessionID, other.RequestID, e.Fingerprint)
 		read(probe, true)
 		probe.Remove(e.RequestID)
 		read(probe, false)
 	}
 
-	legacy := load()
-	fps := slices.Clone(entries[0].Fingerprint)
-	for i := range fps {
-		fps[i].M = ""
+	for _, coversKey := range []string{"covers", "Covers"} {
+		legacy := fixedV049Guard(t)
+		for _, entry := range v049GuardEntries(t, coversKey) {
+			legacy.LoadFile(entry.SessionID, entry.RequestID, entry.Fingerprint)
+		}
+		if legacy.Shape().LegacyGroups != 15 || legacy.Shape().MachineLens != 0 {
+			t.Fatal("recorded file should populate only legacy groups")
+		}
+		data, err := json.Marshal(legacy.Export())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var exported []map[string]json.RawMessage
+		if err := json.Unmarshal(data, &exported); err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range exported {
+			if entry["covers"] != nil || entry["Covers"] != nil {
+				t.Fatal("retired coverage was written back out")
+			}
+		}
 	}
-	legacy.LoadFile(entries[0].SessionID, entries[0].RequestID, fps, nil)
-	if legacy.Shape().LegacyGroups != 1 || legacy.Shape().MachineLens != 0 {
-		t.Fatal("old file should populate only the legacy group")
-	}
-	read(legacy, true)
 
 	g.RemoveSession(origins[0])
 	if g.Shape().Entries != 2 || g.Holds(origins[0]) {
@@ -399,17 +478,6 @@ func TestFingerprintsCoverEveryScopeAcrossFormats(t *testing.T) {
 	}
 	g.Remove(origins[1])
 	read(g, true)
-	index := g.idx.Load()
-	covers := make([]string, 100)
-	for i := range covers {
-		covers[i] = fmt.Sprintf("scope-%03d", i)
-		if !g.Cover(covers[i]) {
-			t.Fatal("first Cover of a scope should change the compatibility data")
-		}
-	}
-	if g.idx.Load() != index || !slices.Equal(g.Export()[0].Covers, covers) {
-		t.Fatal("Cover changed the index or diverged from the requested compatibility scopes")
-	}
 
 	for _, scope := range []string{"remote_req", "owner-A"} {
 		g.AddTaint(scope, []byte("prefix-fragment"))

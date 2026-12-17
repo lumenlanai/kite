@@ -31,6 +31,10 @@ func opsConnectCardID(owner, session string, scope wire.MCPSource, catalogID, cr
 
 // openOpsConnectCard 落一张「去连接」卡；已有同一张还在等的就直接返回它（added=false）。
 func (a *App) openOpsConnectCard(ctx context.Context, who mcpCaller, view wire.OpsCallView, scope wire.MCPSource, credentialID, question string, expires time.Time) (AgentDecision, bool, error) {
+	target := view.CatalogID
+	if view.Tool == addonInstallOp {
+		target = view.ServiceID
+	}
 	create := func(id string) (AgentDecision, bool, error) {
 		view.CallID = id
 		body, err := json.Marshal(view)
@@ -42,7 +46,7 @@ func (a *App) openOpsConnectCard(ctx context.Context, who mcpCaller, view wire.O
 			Persistent: true, CreatedAt: time.Now().UTC(), ExpiresAt: &expires})
 	}
 	for n := 1; n <= opsConnectCardTries; n++ {
-		card, added, err := create(opsConnectCardID(who.member, who.session, scope, view.CatalogID, credentialID, n))
+		card, added, err := create(opsConnectCardID(who.member, who.session, scope, target, credentialID, n))
 		if err != nil {
 			return card, false, err
 		}
@@ -55,6 +59,28 @@ func (a *App) openOpsConnectCard(ctx context.Context, who mcpCaller, view wire.O
 	}
 	a.log.Warn("运维连接卡的确定性卡号已用完，改用随机卡号", zap.String("catalog", view.CatalogID))
 	return create(opsDecisionPrefix + uuid.NewString())
+}
+
+func (a *App) openAddonConnectCard(ctx context.Context, who mcpCaller, install addonInstall, service mcpService, suggestion *wire.OpsCredentialRef) string {
+	now := time.Now().UTC()
+	expires := now.Add(opsApprovalTTL)
+	view := wire.OpsCallView{Kind: "connect", Tool: addonInstallOp, CatalogID: install.Name, ServiceID: service.ID,
+		ServiceName: service.DisplayName, ToolLabel: service.DisplayName, Risk: "write", Status: "awaiting_confirmation",
+		Who:       wire.OpsActor{Kind: "agent", SessionID: who.session, Name: who.askerName},
+		CreatedAt: now.Format(time.RFC3339Nano), ExpiresAt: expires.Format(time.RFC3339Nano), Credential: suggestion}
+	var credentialID string
+	if suggestion != nil {
+		credentialID = suggestion.ID
+	}
+	card, added, err := a.openOpsConnectCard(ctx, who, view, install.Scope, credentialID, service.DisplayName, expires)
+	if err != nil {
+		a.log.Warn("unable to create the plugin connection card", zap.String("install", install.ID), zap.Error(err))
+		return ""
+	}
+	if added {
+		a.emitDecisionEvent(card.Owner, card, "created")
+	}
+	return card.ID
 }
 
 func (a *App) opsConnectCardView(ctx context.Context, owner, id string) (gin.H, error) {
@@ -84,6 +110,22 @@ func (a *App) opsConnectCardView(ctx context.Context, owner, id string) (gin.H, 
 		cardView["answer"] = card.Answer
 	}
 	out := gin.H{"card": cardView}
+	if view.Tool == addonInstallOp && view.ServiceID != "" {
+		service, err := a.mcpVisibleService(ctx, owner, view.ServiceID)
+		if err != nil || service.AddonInstallID == "" {
+			return out, nil
+		}
+		install, err := a.addons.getInstall(ctx, service.AddonInstallID)
+		if err != nil {
+			return out, nil
+		}
+		manifest, err := install.manifest()
+		if err != nil {
+			return nil, err
+		}
+		out["plugin"] = a.addonView(ctx, owner, install, service, manifest)
+		return out, nil
+	}
 	entry, found := a.mcp.catalog.Find(view.CatalogID)
 	if !found {
 		return out, nil
@@ -112,6 +154,10 @@ func (a *App) opsConnectCardView(ctx context.Context, owner, id string) (gin.H, 
 
 // settleOpsConnectCards 在服务启用成功后，把同一账号、同一服务还在等的「去连接」卡结清（服务端为准，网页不再自己忘掉）。
 func (a *App) settleOpsConnectCards(ctx context.Context, owner, catalogID string) {
+	a.settleConnectCards(ctx, owner, catalogID, "")
+}
+
+func (a *App) settleConnectCards(ctx context.Context, owner, catalogID, addonServiceID string) {
 	cards, err := a.decisions.ListDecisions(ctx, owner, true, 200)
 	if err != nil {
 		a.log.Warn("运维连接卡结清失败", zap.Error(err))
@@ -124,8 +170,17 @@ func (a *App) settleOpsConnectCards(ctx context.Context, owner, catalogID string
 		var view struct {
 			Kind      string `json:"kind"`
 			CatalogID string `json:"catalogId"`
+			ServiceID string `json:"serviceId"`
+			Tool      string `json:"tool"`
 		}
-		if json.Unmarshal([]byte(card.Context), &view) != nil || view.Kind != "connect" || view.CatalogID != catalogID {
+		if json.Unmarshal([]byte(card.Context), &view) != nil || view.Kind != "connect" {
+			continue
+		}
+		if view.Tool == addonInstallOp {
+			if addonServiceID == "" || view.ServiceID != addonServiceID {
+				continue
+			}
+		} else if addonServiceID != "" || view.CatalogID != catalogID {
 			continue
 		}
 		d, changed, err := a.decisions.ResolveDecision(ctx, owner, card.ID, decisionAnswered, "connected", decisionByRelay, "ops", time.Now())
