@@ -224,6 +224,20 @@ func TestUpgradeReconnectResumesActionConversations(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		// A failed claim retries one heartbeat later: hold that timer and move the session clock past it.
+		var elapsed atomic.Int64
+		start := a.sessions.now()
+		a.sessions.now = func() time.Time { return start.Add(time.Duration(elapsed.Load())) }
+		heartbeatRetry := make(chan func(), 16)
+		a.upgradeAfterFunc = func(delay time.Duration, run func()) *time.Timer {
+			if delay == fleetUpdatePolicy.Heartbeat {
+				heartbeatRetry <- run
+				timer := time.NewTimer(time.Hour)
+				timer.Stop()
+				return timer
+			}
+			return time.AfterFunc(delay, run)
+		}
 		var mu sync.Mutex
 		var first, second string
 		reject := true
@@ -257,6 +271,11 @@ func TestUpgradeReconnectResumesActionConversations(t *testing.T) {
 		mu.Lock()
 		reject = false
 		mu.Unlock()
+		waitFor(t, func() bool { return len(heartbeatRetry) != 0 }, "no retry scheduled after the partial write")
+		elapsed.Store(int64(fleetUpdatePolicy.Heartbeat))
+		for len(heartbeatRetry) != 0 {
+			(<-heartbeatRetry)()
+		}
 		expectResumed(t, a, frames, ids)
 		if a.upgradeScheduler.isDraining(machine) || upgradeShutdownForced(a, machine) {
 			t.Fatal("retry must clear upgrade admission before dispatch")
