@@ -172,12 +172,12 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 			t.Fatal("C2: streaming uploader sent no batch")
 		}
 	}
-	nextFrame := func(typ wire.Type) wire.Frame {
+	nextFrame := func(typ wire.Type) {
 		for deadline := time.After(5 * time.Second); ; {
 			select {
 			case f := <-waiting.send:
 				if f.Type == typ {
-					return f
+					return
 				}
 			case <-deadline:
 				t.Fatalf("no %s frame", typ)
