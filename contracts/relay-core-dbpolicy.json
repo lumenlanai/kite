@@ -881,6 +881,21 @@
   },
   {
     "owner": "core",
+    "Name": "addon_icons",
+    "Class": "direct",
+    "Freshness": "",
+    "MaxStale": 0,
+    "Reason": "statemachine",
+    "Note": "Stores content-addressed icons from verified plugin packages.",
+    "Home": "addon",
+    "CrossCut": null,
+    "RuntimeColumns": null,
+    "MaxWritesPerMin": 0,
+    "Retention": "Keep signed or installed icons; sweep unreferenced third-party icons after 24 hours.",
+    "Pending": ""
+  },
+  {
+    "owner": "core",
     "Name": "addon_index_state",
     "Class": "direct",
     "Freshness": "",
