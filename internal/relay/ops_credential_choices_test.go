@@ -260,6 +260,13 @@ func (*opsBindingFixture) VerifyOpsBinding(_ context.Context, _, _, _ string, _ 
 	return 0, nil
 }
 
+func (*opsBindingFixture) UseMCPCredential(_ context.Context, member, ref, _ string) ([]byte, error) {
+	if member != "user-alice" || ref != "keytail:mb_first" && ref != "keytail:mb_second" {
+		return nil, ext.ErrMCPCredentialGone
+	}
+	return []byte(`{"v":2,"fields":{"token":"ops-binding-fixture"}}`), nil
+}
+
 func (f *opsBindingFixture) UnbindOps(_ context.Context, member, serviceID string, _ *ext.OpsServerKey) error {
 	f.unbound = append(f.unbound, member+"/"+serviceID)
 	return nil
@@ -302,13 +309,16 @@ func TestOpsBeginResumesAndCleansUnboundConnections(t *testing.T) {
 
 	activate := web.Request(http.MethodPost, "/v1/ops/connections/"+started+":activate", gin.H{"keytailBindingId": "mb_first"})
 	mcpCheck.Equal(t, http.StatusOK, activate.Code, activate.Body.String())
+	awaitAddonActive(t, app, kept.AddonInstallID)
 	binding, err := app.mcp.store.getBinding(ctx, started, "user-alice")
 	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "authorized", binding.State)
 	mcpCheck.Equal(t, "keytail:mb_first", binding.CredentialRef)
 	replace := web.Request(http.MethodPost, "/v1/ops/connections/"+started+":activate",
 		gin.H{"keytailBindingId": "mb_second", "replaceCredential": true})
 	mcpCheck.Equal(t, http.StatusOK, replace.Code, replace.Body.String())
 	binding, err = app.mcp.store.getBinding(ctx, started, "user-alice")
 	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, "authorized", binding.State)
 	mcpCheck.Equal(t, "keytail:mb_second", binding.CredentialRef)
 }
