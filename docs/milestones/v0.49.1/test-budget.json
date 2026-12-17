@@ -1,6 +1,7 @@
 {
   "functions": 0,
-  "lines": 320,
+  "lines": 390,
+  "linesNote": "RC-FLK §1.6 回归用例：在 320 的基础上放宽 70 行，healthy_lost 删去的行可抵扣",
   "existingFunctions": 7,
   "recordings": 0,
   "frontend": { "files": 0, "cases": 0, "lines": 110 },
