@@ -1998,15 +1998,13 @@ func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) 
 	if err := json.Unmarshal(req.Params, &p); err != nil {
 		return s.encode(req.ID, nil, &rpcError{Code: rpcErrInvalidParams, Message: "invalid params: " + err.Error()})
 	}
-	// Lead and memory sessions see neither plugin tools nor the hub: a tool those
-	// profiles do not list skips the plugin and hub branch and is refused by the
-	// profile gate below, with the same answer as any other unlisted tool.
-	// Service tools keep their own mcp_tool_not_found answer.
+	// Lead and memory sessions list no service, plugin or hub tool: a tool those
+	// profiles do not list skips that routing and is refused by the profile gate
+	// below.
 	route := addonRouteNotAddon
 	profile := mcpToolProfileFrom(ctx)
-	if mcpServiceToolPattern.MatchString(p.Name) || p.Name == sessiontools.CallMCPTool ||
-		!(profile == wire.ToolProfileLead && !leadProfileToolNames[p.Name] ||
-			profile == wire.ToolProfileMemory && !memoryProfileToolNames[p.Name]) {
+	if !(profile == wire.ToolProfileLead && !leadProfileToolNames[p.Name] ||
+		profile == wire.ToolProfileMemory && !memoryProfileToolNames[p.Name]) {
 		var result any
 		var handled bool
 		route, result, handled = s.routePluginOrHubTool(ctx, p)
@@ -2060,17 +2058,16 @@ func (s *mcpServer) handleCheckedToolsCall(ctx context.Context, req rpcRequest) 
 	// 🔴 tools/list 里没给的东西，模型仍然可能凭训练记忆直接叫名字调用——**清单不是闸门**。
 	// 这里是 daemon 侧那道闸；relay 侧还有一道方法白名单终判。两道都在，是因为这条边界
 	// 兜的正是「relay 是唯一派发者」：一旦漏了，领队就能绕过 harness 自己起活。
+	// 两档拒调与 tools/list 不列时同一口径：mcp_tool_not_found。
 	switch profile {
 	case wire.ToolProfileLead:
 		if !leadProfileToolNames[p.Name] {
-			return s.encode(req.ID, textResult(
-				"这次调用只有查询工具可用（设备、目录、项目位置）；派活由云鸢按你的计划安排。", true), nil)
+			return s.encode(req.ID, toolNotFoundResult(), nil)
 		}
 	case wire.ToolProfileMemory:
 		// 记忆档同理：这次调用是来整理记忆的，只给记忆三层那些工具。
 		if !memoryProfileToolNames[p.Name] {
-			return s.encode(req.ID, textResult(
-				"这次调用只有记忆与归档相关的工具可用。", true), nil)
+			return s.encode(req.ID, toolNotFoundResult(), nil)
 		}
 	case wire.ToolProfileWorker:
 		// 执行体档：清单不是闸门（模型可能凭训练记忆直接叫名字），这里是 daemon 侧那道闸。

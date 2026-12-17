@@ -11,6 +11,13 @@ import (
 	"github.com/lumenlanai/kite/wire"
 )
 
+// toolNotFoundResult answers a tool the session's profile does not list.
+func toolNotFoundResult() any {
+	result := textResult("mcp_tool_not_found", true)
+	result.StructuredContent = wire.MCPServicesDenied{Code: "mcp_tool_not_found"}
+	return result
+}
+
 func (s *mcpServer) routePluginOrHubTool(ctx context.Context, p toolCallParams) (addonRoute, any, bool) {
 	route := addonRouteNotAddon
 	if mcpServiceToolPattern.MatchString(p.Name) || p.Name == sessiontools.CallMCPTool {

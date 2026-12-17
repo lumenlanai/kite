@@ -174,7 +174,7 @@ func TestEveryListedToolIsDispatched(t *testing.T) {
 				params, _ := json.Marshal(toolCallParams{Name: tool, Arguments: json.RawMessage(`{}`)})
 				raw, _ := json.Marshal(rpcRequest{JSONRPC: "2.0", ID: json.RawMessage("3"), Method: "tools/call", Params: params})
 				denied, _ := server.handleMessage(withMCPToolProfile(ctx, profile), raw)
-				assertions.Want(t, strings.Contains(string(denied), `"isError":true`) && service.calls == 2 && hub.calls == 1, "%s %s: %s", profile, tool, denied)
+				assertions.Want(t, strings.Contains(string(denied), `"code":"mcp_tool_not_found"`) && service.calls == 2 && hub.calls == 1, "%s %s: %s", profile, tool, denied)
 			}
 		}
 
