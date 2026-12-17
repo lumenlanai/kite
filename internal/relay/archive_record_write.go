@@ -129,8 +129,10 @@ func (r *mysqlArchiveRepo) recordOnlyWrite(ctx context.Context, row SessionArchi
 	if err := checkConvRecordWritable(ctx, tx, row.SessionID); err != nil {
 		return err
 	}
+	// A locking read leaves the transaction snapshot unset until the archive
+	// row lock has ordered concurrent writes of the same generation.
 	var sess Session
-	err = tx.QueryRowContext(ctx, `SELECT machine_id, COALESCE(started_by,'') FROM sessions WHERE id=?`, row.SessionID).
+	err = tx.QueryRowContext(ctx, `SELECT machine_id, COALESCE(started_by,'') FROM sessions WHERE id=? FOR SHARE`, row.SessionID).
 		Scan(&sess.MachineID, &sess.StartedBy)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
