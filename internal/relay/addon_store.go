@@ -214,17 +214,17 @@ func (s *addonStore) loadPrefixes(ctx context.Context) error {
 	return nil
 }
 
-func (a *App) addonPrefixOf(name string) string {
-	prefix, tool, ok := strings.Cut(name, "_")
-	if !ok || tool == "" || strings.HasPrefix(tool, "_") {
-		return ""
-	}
+func (a *App) addonPrefixOf(name string) (string, error) {
 	a.addons.mu.RLock()
 	defer a.addons.mu.RUnlock()
-	if a.addons.loadErr != nil || a.addons.prefixes[prefix] == 0 {
-		return ""
+	if a.addons.loadErr != nil {
+		return "", a.addons.loadErr
 	}
-	return prefix
+	prefix, tool, ok := strings.Cut(name, "_")
+	if !ok || tool == "" || strings.HasPrefix(tool, "_") || a.addons.prefixes[prefix] == 0 {
+		return "", nil
+	}
+	return prefix, nil
 }
 
 func (s *addonStore) prefixConflict(scope wire.MCPSource, scopeID, prefix, exceptID string) *addon.PrefixConflict {
