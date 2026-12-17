@@ -2395,9 +2395,6 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 			unlockMachine()
 			a.upgradeScheduler.completeStart(machineID)
 			a.wakeUpgrade(machineID)
-			if a.refreshMachineUpdateSnapshot(machineID, time.Now()) {
-				a.broadcastFleet()
-			}
 		}()
 		runID := phaseFrameRunID(f)
 		switch a.admitSessionStartedLocked(machineID, ev, runID) {
@@ -2998,9 +2995,6 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 				a.wakeUpgrade(machineID)
 			}
 			unlockMachine()
-			if a.refreshMachineUpdateSnapshot(machineID, time.Now()) {
-				a.broadcastFleet()
-			}
 		}()
 		sess, ok := a.daemonSessionForEvent(machineID, ev.SessionID, wire.TypeSessionDone)
 		if !ok {
@@ -3236,9 +3230,7 @@ func (a *App) handleDaemonFrame(machineID string, f wire.Frame) {
 			a.failInterruptedJoins(ev.SessionID)
 		}
 		// 排队条出队不在这里：它只跟会话阶段的一轮结束走（phaseTurnDone → stagedOnTurnDone，I2）。
-		if a.refreshMachineUpdateSnapshot(machineID, time.Now()) {
-			a.broadcastFleet()
-		}
+		a.wakeUpgrade(machineID)
 
 	case wire.TypeConvShape:
 		// 按会话所属机器核对诊断来源。

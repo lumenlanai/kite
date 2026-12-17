@@ -450,7 +450,11 @@ func (a *App) scheduledUpdateWait(m Machine, run machineUpdateRunRecord, now tim
 	if a.rollout.isHalted(run.Target) {
 		return wait("target_halted"), ""
 	}
-	if target := a.manualTargetFor(m.ID); target != "" && target != run.Target {
+	target := a.manualTargetFor(m.ID)
+	if target == "" {
+		return wait("target_unverified"), ""
+	}
+	if target != run.Target {
 		return nil, "cancelled"
 	}
 	hello, ok := a.upgradeScheduler.candidate(m.ID)

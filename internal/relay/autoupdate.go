@@ -649,6 +649,12 @@ func (a *App) prepareUpgradeAttempt(machineID string, attempt *upgradeAttempt) m
 	valid := a.currentUpgradeAttempt(machineID) == attempt && exists && online &&
 		conn.admissionGen == attempt.ConnGen && m.ConnectedAt.Equal(attempt.ConnectedAt) &&
 		a.hub.isCurrentDaemon(machineID, conn) && a.attemptTargetAvailable(machineID, attempt)
+	if valid {
+		valid = m.UpgradeBlockersKnown && len(machineUpdateReleaseJobs(m.UpgradeBlockers)) == 0
+	}
+	if valid && attempt.Owner == "auto" {
+		valid = a.releaseHooks().RolloutOpen()
+	}
 	if valid && attempt.Owner == "scheduled" {
 		valid = len(a.recheckScheduledAttempt(m, attempt, attempt.Schedule)) == 0
 	}
