@@ -736,7 +736,6 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 		len(batch.Reanchor) != 1 || batch.Reanchor[0].ID != "rollback:g2-1" || batch.Reanchor[0].Seq != gen2[0].Seq || batch.Reanchor[0].Ver != gen2[0].Ver || batch.Reanchor[0].Src.Pos != 2001 {
 		t.Fatalf("mismatched cursor did not reuse the retained item and hide only %d: %+v", last, batch)
 	}
-
 	const rollout = "rollout-2.jsonl"
 	start := wire.ConvCursor{Gen: 3}
 	gone := []wire.ConvSeqRange{{From: 131, To: 131}}
@@ -772,14 +771,13 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 	nextBatch := func(s *ptySession) wire.ConvIngest {
 		t.Helper()
 		s.convStream.flush(time.Now().Add(time.Minute))
+		if len(s.convStream.link.send) != 1 {
+			t.Fatalf("expected one ingestion frame after flush, got %d", len(s.convStream.link.send))
+		}
+		f := <-s.convStream.link.send
 		var req wire.ConvIngest
-		select {
-		case f := <-s.convStream.link.send:
-			if f.Type != wire.TypeConvIngest || f.Decode(&req) != nil {
-				t.Fatalf("expected conv.ingest, got %s", f.Type)
-			}
-		default:
-			t.Fatal("no ingestion frame after flush")
+		if f.Type != wire.TypeConvIngest || f.Decode(&req) != nil {
+			t.Fatalf("expected conv.ingest, got %s", f.Type)
 		}
 		return req
 	}
@@ -801,7 +799,7 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 		}
 		return s, req
 	}
-	var replayed, first, released wire.ConvIngest
+	var replayed, firstReanchor, released wire.ConvIngest
 	var s *ptySession
 	for _, ending := range []bool{true, false} {
 		s, replayed = replay()
@@ -810,11 +808,11 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 			s.convStream.end(time.Now().UnixMilli(), wire.ConvRecordOutcome{}, true)
 		}
 		s.convCatchUp(false)
-		first = nextBatch(s)
-		if first.End != nil || len(first.Reanchor) != 128 || !slices.Equal(first.Hides, gone) || !reflect.DeepEqual(first.Cursor, start) {
-			t.Fatalf("first reanchor batch must hold the cursor and End: reanchors=%d hides=%v cursor=%+v end=%+v", len(first.Reanchor), first.Hides, first.Cursor, first.End)
+		firstReanchor = nextBatch(s)
+		if firstReanchor.End != nil || len(firstReanchor.Reanchor) != 128 || !slices.Equal(firstReanchor.Hides, gone) || !reflect.DeepEqual(firstReanchor.Cursor, start) {
+			t.Fatalf("first reanchor batch must hold the cursor and End: reanchors=%d hides=%v cursor=%+v end=%+v", len(firstReanchor.Reanchor), firstReanchor.Hides, firstReanchor.Cursor, firstReanchor.End)
 		}
-		ack(s, first)
+		ack(s, firstReanchor)
 		released = nextBatch(s)
 		if len(released.Reanchor) != 2 || len(released.Hides) != 0 || !slices.Equal(released.Cursor.Files, []string{rollout}) || (released.End != nil) != ending {
 			t.Fatalf("last reanchor batch: reanchors=%d hides=%v cursor=%+v end=%+v", len(released.Reanchor), released.Hides, released.Cursor, released.End)
@@ -825,7 +823,7 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 	persisted := append(slices.Clone(committed), replayedID)
 	retained := append(slices.Clone(committed[:130]), replayedID)
 	releasedIDs := []wire.ConvSeqID{replayedID}
-	for _, r := range append(first.Reanchor, released.Reanchor...) {
+	for _, r := range append(firstReanchor.Reanchor, released.Reanchor...) {
 		releasedIDs = append(releasedIDs, seqID(r.ID, r.Seq, r.Ver))
 	}
 	checkRecovery := func(s *ptySession) {
@@ -852,12 +850,14 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 	s, _ = restart(replayed.Cursor, 132, persisted)
 	checkRecovery(s)
 	s, off := restart(released.Cursor, 132, releasedIDs)
-	feedFrom(s.convProj, 2, 132, 1, off)
 	req := nextBatch(s)
 	if req.Rebuild != nil || off != released.Cursor.ReadOff {
 		t.Fatalf("restart after committed reanchors replayed the rebuild: cursor=%+v rebuild=%+v", req.Cursor, req.Rebuild)
 	}
-	if req.Gen != 3 || !slices.Equal(req.Cursor.Files, []string{rollout}) ||
+	ack(s, req)
+	feedFrom(s.convProj, 2, 132, 1, off)
+	req = nextBatch(s)
+	if req.Rebuild != nil || req.Gen != 3 || !slices.Equal(req.Cursor.Files, []string{rollout}) ||
 		len(req.Reanchor) != 0 || len(req.Hides) != 0 || req.HideFromSrc != nil ||
 		len(req.Items) != 1 || req.Items[0].Item.Seq != 133 {
 		t.Fatalf("restart after committed reanchors did not send only seq 133: %+v", req)
