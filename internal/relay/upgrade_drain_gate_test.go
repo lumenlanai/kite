@@ -296,6 +296,7 @@ func TestAutomaticUpgradeBadgeFollowsDaemonReconnect(t *testing.T) {
 		evaluate := func(want int) {
 			t.Helper()
 			a.runUpgradeRound(machine, a.sessions.now())
+			waitUpgradeExecutorIdle(t, a, machine) // a finished attempt wakes one more round
 			var got int
 			for _, frame := range collectDaemonFrames(conn) {
 				var cmd wire.DaemonUpgrade

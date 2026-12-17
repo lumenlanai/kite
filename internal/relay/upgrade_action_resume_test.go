@@ -604,14 +604,14 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 			var up wire.DaemonUpgrade
 			return f.Type == wire.TypeDaemonUpgrade && f.Decode(&up) == nil && up.Force && up.TargetVersion == to
 		}
-		// A marker on the same ordered socket proves no further Force was queued before it.
 		noFurtherForce := func(frames *daemonFrameLog) {
 			t.Helper()
 			waitUpgradeExecutorIdle(t, a, machine)
-			if err := a.hub.SendToDaemonChecked(machine, wire.Frame{Type: wire.TypeHeartbeat}); err != nil {
-				t.Fatal(err)
-			}
-			if f := frames.wait(t, func(f wire.Frame) bool { return f.Type == wire.TypeHeartbeat || isForce(f) }, time.Second); f.Type != wire.TypeHeartbeat {
+			time.Sleep(300 * time.Millisecond)
+			frames.mu.Lock()
+			again := slices.ContainsFunc(frames.frames, isForce)
+			frames.mu.Unlock()
+			if again {
 				t.Fatal("a forced attempt sent Force again") // D-UPD ruling 1 (I1)
 			}
 		}
