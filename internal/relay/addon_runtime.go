@@ -2,9 +2,11 @@ package relay
 
 import (
 	"context"
+	"slices"
 	"sync/atomic"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/internal/addonpins"
 )
 
 type addonRuntime struct {
@@ -14,6 +16,14 @@ type addonRuntime struct {
 	addonFirstPartyHosts []string
 	addonOpsOverlay      func([]ext.OpsCatalogEntry) []ext.OpsCatalogEntry
 	addonRunner          atomic.Pointer[addonRunnerClient]
+	addonPinsForTest     []addonpins.Pin
+}
+
+func (a *App) opsPins() []addonpins.Pin {
+	if a.addonPinsForTest != nil {
+		return slices.Clone(a.addonPinsForTest)
+	}
+	return slices.Clone(addonpins.Official)
 }
 
 func (a *App) initAddonRuntime(parent context.Context) {
