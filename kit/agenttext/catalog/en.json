@@ -54,6 +54,7 @@
   "admin_run.error.idempotency_conflict": "Retry with the same arguments when using the same key.",
   "admin_run.error.field": " Parameter: {field}.",
   "admin_run.error.run_id": " Current request: {runId}.",
+  "relay.config.daemon_min_version_floor": "Daemons older than {floor} do not report install state in heartbeats, so the minimum compatible version cannot be lower than {floor}",
   "relay.start_effort.requires_model": "Select a model first. This agent offers different thinking depths for different models.",
   "relay.start_effort.not_listed": "This model does not offer that thinking depth. Check modelEfforts for its available depths.",
   "relay.shell.machine_offline": "The device is offline.",

@@ -17,6 +17,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext"
+	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/lib/configenv"
 	"github.com/lumenlanai/kite/lib/containerprovider"
 	"github.com/lumenlanai/kite/lib/dialpolicy"
@@ -539,6 +540,13 @@ func warnRetiredActionUsageConfig(log *zap.Logger) {
 
 // LoadConfig 从环境变量构建 Config 并做生产硬门校验。edition 由组合根在此之前定下（relayEdition），
 // 生产必填项里只属于某一版的那几项按它的能力判断。
+// daemonMinVersionFloor is the lowest value KITE_RELAY_DAEMON_MIN_VERSION may take: the
+// first release whose daemons announce wire.CapUpgradeStateInHeartbeat and report install
+// state in every heartbeat. The update executor no longer keeps the wait that older daemons
+// needed (holding the update while a conversation was active); retiring that wait is only
+// safe because every admitted daemon is at least this release.
+const daemonMinVersionFloor = "v0.49.0"
+
 func LoadConfig(edition ext.Edition) (*Config, error) {
 	// Retired names must fail before any other startup validation, including when
 	// the replacement is also configured. Never echo configuration values.
@@ -861,15 +869,8 @@ func LoadConfig(edition ext.Edition) (*Config, error) {
 	if cfg.DaemonMinVersion == "" && cfg.DaemonVersion != "" {
 		return nil, fmt.Errorf("KITE_RELAY_DAEMON_MIN_VERSION is required with KITE_RELAY_DAEMON_VERSION")
 	}
-	if minimum := cfg.DaemonMinVersion; minimum != "" {
-		if _, err := release.Compare(minimum, minimum); err != nil {
-			return nil, fmt.Errorf("KITE_RELAY_DAEMON_MIN_VERSION: %w", err)
-		}
-		if cfg.DaemonVersion != "" {
-			if cmp, err := release.Compare(minimum, cfg.DaemonVersion); err != nil || cmp > 0 {
-				return nil, fmt.Errorf("KITE_RELAY_DAEMON_MIN_VERSION must be no higher than KITE_RELAY_DAEMON_VERSION")
-			}
-		}
+	if err := checkDaemonMinVersion(cfg); err != nil {
+		return nil, err
 	}
 	if v := cfg.DaemonManualVersion; v != "" {
 		if _, err := release.Compare(v, v); err != nil || release.Baseline(v) != v {
@@ -893,6 +894,26 @@ func LoadConfig(edition ext.Edition) (*Config, error) {
 type mcpPrivateUpstreamPolicy struct {
 	defaultScopes string
 	requireNone   bool
+}
+
+// checkDaemonMinVersion validates KITE_RELAY_DAEMON_MIN_VERSION against its floor and the target.
+func checkDaemonMinVersion(cfg *Config) error {
+	minimum := cfg.DaemonMinVersion
+	if minimum == "" {
+		return nil
+	}
+	if _, err := release.Compare(minimum, minimum); err != nil {
+		return fmt.Errorf("KITE_RELAY_DAEMON_MIN_VERSION: %w", err)
+	}
+	if cmp, err := release.Compare(minimum, daemonMinVersionFloor); err != nil || cmp < 0 {
+		return fmt.Errorf("KITE_RELAY_DAEMON_MIN_VERSION: %s", agenttext.T(agenttext.ZH, "relay.config.daemon_min_version_floor", agenttext.P{"floor": daemonMinVersionFloor}))
+	}
+	if cfg.DaemonVersion != "" {
+		if cmp, err := release.Compare(minimum, cfg.DaemonVersion); err != nil || cmp > 0 {
+			return fmt.Errorf("KITE_RELAY_DAEMON_MIN_VERSION must be no higher than KITE_RELAY_DAEMON_VERSION")
+		}
+	}
+	return nil
 }
 
 func (cfg *Config) loadMCPConfig(getenv func(string, string) string, policy mcpPrivateUpstreamPolicy) error {

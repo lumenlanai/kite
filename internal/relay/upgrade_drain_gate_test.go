@@ -23,6 +23,7 @@ import (
 	metricpb "github.com/prometheus/client_model/go"
 	"go.uber.org/zap"
 
+	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/lib/release"
 	sessiontools "github.com/lumenlanai/kite/mcptools"
@@ -30,6 +31,13 @@ import (
 )
 
 func TestDaemonBelowMinVersionAdmission(t *testing.T) {
+	// The configured minimum may not admit daemons without install state in heartbeats.
+	for version, accepted := range map[string]bool{"v0.48.9": false, "v0.49.0": true} {
+		t.Setenv("KITE_RELAY_DAEMON_MIN_VERSION", version)
+		if _, err := LoadConfig(ext.Edition{Name: "solo"}); (err == nil) != accepted {
+			t.Fatalf("minimum %s: accepted=%t, err=%v", version, err == nil, err)
+		}
+	}
 	const machine, below, minimum, target, via = "m-min-version", "v0.49.0", "v0.50.0", "v0.51.0", "v0.50.5"
 	for _, scenario := range []string{"upgrade and backoff", "cannot self-update", "at minimum", "incomparable", "intermediate", "wait for manifest"} {
 		t.Run(scenario, func(t *testing.T) {
