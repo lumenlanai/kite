@@ -4,6 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { kite } from '../api/ws'
 import { locale } from '../i18n'
+import { treeCache } from '../util/fileTreeCache'
 import type { DirListResponse, FileTreeResponse, Frame } from '../wire/events'
 import DirPicker from './DirPicker.vue'
 import FileDrawer from './FileDrawer.vue'
@@ -96,6 +97,8 @@ it.each([
       respond('file.tree.response', { entries: [{ name: 'src', isDir: true, size: 0, mtime: 1 }] })
       await flushPromises()
       expect(drawer.get('.fd-drop .fd-row').text()).toContain('src')
+      // 有缓存时出错保留列表、只弹浮层；这里断言的是没有缓存可看时的错误态。
+      treeCache.clear()
       await refresh()
       respond('file.tree.response', payload)
       await flushPromises()
