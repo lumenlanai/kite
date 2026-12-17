@@ -621,7 +621,8 @@ func TestConvFlightsAlwaysAnswered(t *testing.T) {
 				conn := openDaemonWS(t, a, "m-flight")
 				log := startDaemonFrameLog(conn)
 				writeDaemonFrame(t, conn, mustFrame(t, wire.TypeHello, wire.Hello{MachineID: "m-flight", Version: "v0.49.0",
-					Workspace: "~/work", Agents: []wire.AgentInfo{{Name: "claude", Installed: true, Conversation: &wire.ConvSupport{Supported: true}}}}))
+					Workspace: "~/work", RunningSessions: []string{"s-flight"}, HasRunningSessions: true,
+					Agents: []wire.AgentInfo{{Name: "claude", Installed: true, Conversation: &wire.ConvSupport{Supported: true}}}}))
 				denial(web, "client", "snapshot_busy")
 				fresh := fakeWebConn("userA", false)
 				ask(fresh, "new")
@@ -646,6 +647,11 @@ func TestConvFlightsAlwaysAnswered(t *testing.T) {
 				case <-time.After(500 * time.Millisecond):
 					t.Fatal("audit held the daemon read loop")
 				}
+				fresh := fakeWebConn("userA", false)
+				ask(fresh, "unknown-code")
+				unknown := decodeConvTestRequest(t, nextConvTestFrame(t, dc, "conv.snapshot.request"))
+				dispatch("conv.snapshot.denied", wire.ConvSnapshotDenied{SessionID: unknown.SessionID, RequestID: unknown.RequestID, Reason: "unexpected"})
+				denial(fresh, "unknown-code", "snapshot_busy")
 			}
 			noSecond()
 		})

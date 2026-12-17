@@ -4,7 +4,7 @@
   "baseline": "568ce1b2786dcec75bf52155185c5ab21231c693",
   "backend": {
     "newFunctions": 4,
-    "netTestLines": 509
+    "netTestLines": 515
   },
   "frontend": {
     "branchHead": "2e612676180c456fffd409d7b46d799c98f75411",
@@ -13,5 +13,5 @@
     "browserGateLines": 79,
     "browserGateLimit": 120
   },
-  "combinedNetTestLines": 764
+  "combinedNetTestLines": 770
 }
