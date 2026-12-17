@@ -676,6 +676,7 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 	router.DELETE("/v1/machines/:id", a.webAuth(), a.deleteMachineIdentityContract)
 	router.POST("/v1/decisions/:id/answer", a.webAuth(), a.postDecisionAnswer)
 	router.POST("/v1/sessions/record", a.postSessionRecord)
+	router.POST("/v1/sessions/archive", a.postSessionArchive)
 	exec := func(t *testing.T, query string, args ...any) {
 		t.Helper()
 		_, err := pg.db.ExecContext(ctx, query, args...)
