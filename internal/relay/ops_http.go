@@ -305,7 +305,7 @@ func (a *App) saveLocalOpsFields(ctx context.Context, service mcpService, actor 
 		return err
 	}
 	a.mcp.upstream.dropService(service.ID)
-	a.notifyMCPChanged(ctx, []string{actor})
+	a.mcpBindingChanged(ctx, service, actor)
 	return nil
 }
 
@@ -369,7 +369,7 @@ func (a *App) activateOpsConnection(c *gin.Context) {
 	err = a.saveOpsBinding(ctx, svc, actor, nil, opsTimestamp(expires), "keytail:"+input.KeytailBindingID, input.ReplaceCredential)
 	if err == nil {
 		a.mcp.upstream.dropService(id)
-		a.notifyMCPChanged(ctx, []string{actor})
+		a.mcpBindingChanged(ctx, svc, actor)
 		a.settleOpsConnectCards(ctx, actor, svc.CatalogID)
 	}
 	writeOpsReply(c, gin.H{"serviceId": id}, err)
@@ -580,7 +580,7 @@ func writeOpsReply(c *gin.Context, value any, err error) {
 		return
 	}
 	code := opsFailureCode(err)
-	status := mcpWebStatus(code)
+	status := addonHTTPStatus(code)
 	switch code {
 	case "mcp_tool_unknown", "mcp_service_not_found", "ops_catalog_unknown", "ops_credentials_unsupported", "ops_credential_not_found":
 		status = http.StatusNotFound

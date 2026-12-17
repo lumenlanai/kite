@@ -1154,10 +1154,12 @@ func (a *App) setAddonState(ctx context.Context, actor, id, state string, runOn 
 	}
 	previous := install.UpdatedAtMS
 	install.UpdatedAtMS = max(mcpNow(), previous+1)
+	_, pinned := a.opsPin(service.CatalogID)
+	backfilled := pinned && service.CreatedAt < install.CreatedAtMS
 	switch state {
 	case "active":
 		switch {
-		case move, install.State == "disabled" && install.RunKind != "remote":
+		case move, install.State == "disabled" && install.RunKind != "remote" && !backfilled:
 			install.State = "installing"
 			install.PrepareID = mcpNullableString(newOpsID(time.Now())[3:])
 			install.PendingVersion, install.PendingSinceMS = sql.NullString{}, sql.NullInt64{}

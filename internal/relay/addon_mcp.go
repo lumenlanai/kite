@@ -83,6 +83,9 @@ func (a *App) callAddonTool(ctx context.Context, who mcpCaller, method string, r
 				if view, known := a.backfillView(service, a.opsPolicyEditable(ctx, who.member, service)); known {
 					return view, nil
 				}
+				if service.AddonInstallID != "" {
+					in.InstallID = service.AddonInstallID
+				}
 			}
 			if addonCustomKind(in.InstallID) != "" {
 				return a.getCustomAddon(ctx, who.member, in.InstallID)

@@ -213,21 +213,25 @@ func (a *App) httpGetAddon(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	if id := c.Param("id"); a.opsEnabled() && addonCustomKind(id) == "custom_tools" {
+	id := c.Param("id")
+	if a.opsEnabled() && addonCustomKind(id) == "custom_tools" {
 		if service, err := a.mcpVisibleService(ctx, actor, id); err == nil {
 			_, manageErr := a.mcpAdminService(ctx, actor, id)
 			if view, ok := a.backfillView(service, manageErr == nil); ok {
 				addonHTTPResult(c, view, nil)
 				return
 			}
+			if service.AddonInstallID != "" {
+				id = service.AddonInstallID
+			}
 		}
 	}
-	if id := c.Param("id"); addonCustomKind(id) != "" {
+	if addonCustomKind(id) != "" {
 		view, err := a.getCustomAddon(ctx, actor, id)
 		addonHTTPResult(c, view, err)
 		return
 	}
-	install, service, manifest, err := a.getAddon(ctx, actor, c.Param("id"), false)
+	install, service, manifest, err := a.getAddon(ctx, actor, id, false)
 	if err != nil {
 		addonHTTPResult(c, nil, err)
 		return

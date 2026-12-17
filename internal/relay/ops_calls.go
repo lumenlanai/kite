@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-
 	"slices"
 	"strings"
 	"time"
@@ -21,7 +20,6 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/lumenlanai/kite/ext"
-
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/wire"
 )
@@ -593,6 +591,11 @@ func (a *App) authorizeOpsTool(ctx context.Context, member, serviceID, name stri
 	}
 	if service.ID == "" {
 		return service, tool, mcpFailure("mcp_service_not_found", "")
+	}
+	if service.AddonInstallID == "" {
+		if _, pinned := a.opsPin(service.CatalogID); pinned {
+			return service, tool, addonProblem{Code: "plugin_unavailable", ServiceID: service.ID}
+		}
 	}
 	tools, err := e.tools(ctx, service.ID)
 	if err != nil {
