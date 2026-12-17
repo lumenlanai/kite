@@ -339,7 +339,7 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 	rebuilt := &RelayLink{send: make(chan linkItem, 64), cfg: ended.cfg, sup: &ProcSupervisor{ctx: ctx}, http: ended.http, httpBase: ended.httpBase}
 	rebuilt.convStoreAck.Store(true)
 	go rebuilt.replayEndedConv("stream-test", convproj.VendorClaude, dir, filepath.Join(dir, file), 100, true)
-	finish(rebuilt, true, wire.ConvStreamState{State: "live", Cursor: &wire.ConvCursor{Files: []string{"replaced.jsonl"}}, MaxSeq: through, Through: through, Committed: committed}, true)
+	finish(rebuilt, false, wire.ConvStreamState{State: "live", Cursor: &wire.ConvCursor{Files: []string{"replaced.jsonl"}}, MaxSeq: through, Through: through, Committed: committed}, true)
 	claudeDir := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
 	project := filepath.Join(claudeDir, "projects", encodeClaudeCwd(dir))
