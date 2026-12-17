@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -14,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -26,6 +28,7 @@ import (
 
 	"github.com/lumenlanai/kite/internal/addonsig"
 	"github.com/lumenlanai/kite/internal/relay/addon"
+	sessiontools "github.com/lumenlanai/kite/mcptools"
 	"github.com/lumenlanai/kite/wire"
 )
 
@@ -170,6 +173,43 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 	mcpCheck.Equal(t, now.Add(-time.Hour).UnixMilli(), floor)
 	mcpCheck.Equal(t, "index_rollback", refresh(restarted, "/b.json"))
 	mcpCheck.True(t, restarted.addons.catalog.index == nil)
+
+	t.Run("C27 download policy", func(t *testing.T) {
+		web := relaytestHTTP(router, "alice")
+		for _, tc := range []struct{ edition, private, address, scope, reason string }{
+			{"cloud", "", "https://10.1.2.3/release.json", "", "private"},
+			{"solo", "", "http://1.1.1.1/release.json", "", "plaintext"},
+			{"solo", "", "https://127.0.0.1:9/release.json", "", ""},
+			{"solo", "", "http://169.254.169.254/release.json", "", ""},
+			{"solo", "team", "https://10.1.2.3/release.json", "user", "private"},
+		} {
+			app.cfg.Edition = tc.edition
+			mcpCheck.NoError(t, app.cfg.loadMCPConfig(func(key, fallback string) string {
+				if key == "KITE_RELAY_MCP_PRIVATE_UPSTREAMS" {
+					return tc.private
+				}
+				return fallback
+			}))
+			app.addons.download = app.addonDownloadClient()
+			input := addonInstallInput{URL: tc.address, Scope: wire.MCPSource(tc.scope)}
+			reply := web.Request(http.MethodPost, "/v1/plugins/inspect", input)
+			var detail MCPErrorResponse
+			mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &detail))
+			mcpCheck.Equal(t, "mcp_upstream_denied", detail.Code, tc)
+			mcpCheck.Equal(t, "url", detail.Field, tc)
+			mcpCheck.Equal(t, tc.reason, detail.Reason, tc)
+			input.Reason = "Check the configured download policy"
+			result := mcpTestCall(t, app, daemon, "s-mcp-fixture", sessiontools.InstallPlugin, input)
+			mcpCheck.Equal(t, detail.Code, result.ErrorCode, tc)
+			detail = MCPErrorResponse{}
+			mcpCheck.NoError(t, json.Unmarshal(result.Detail, &detail))
+			mcpCheck.Equal(t, tc.reason, detail.Reason, tc)
+		}
+		cfg := Config{Edition: "solo"}
+		mcpCheck.NoError(t, cfg.loadMCPConfig(func(_, fallback string) string { return fallback }))
+		ctx := context.WithValue(t.Context(), mcpOutboundRouteKey{}, mcpOutboundRoute{scope: "user", addon: true, privateOnly: true})
+		mcpCheck.NoError(t, checkMCPDialIP(ctx, "user", netip.MustParseAddr("10.1.2.3"), cfg.mcpOutboundPolicy("user"), nil))
+	})
 
 	t.Run("C26 icons", func(t *testing.T) {
 		mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", id, "web"))
