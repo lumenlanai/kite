@@ -218,16 +218,19 @@ func (a *App) createOpsConnection(ctx context.Context, actor string, input opsCo
 	if err != nil {
 		return nil, err
 	}
-	if len(input.Fields) > 0 {
-		if input.Scope != "" && input.Scope != "user" {
-			return nil, mcpFailure("mcp_scope_forbidden", "")
-		}
-		if _, cloud := a.mcpCredentialVault().(ext.OpsVaultBinding); cloud {
-			return nil, mcpFailure("mcp_input_invalid", "fields")
-		}
-		spec := opsCredentialSpec(entry)
-		for key, value := range input.Fields {
-			if _, defined := spec.Fields[key]; !defined || !validMCPToken(value) {
+	if len(input.Fields) > 0 && input.Scope != "" && input.Scope != "user" {
+		return nil, mcpFailure("mcp_scope_forbidden", "")
+	}
+	_, cloud := a.mcpCredentialVault().(ext.OpsVaultBinding)
+	// The cloud edition takes the credential from the vault; a local relay
+	// needs every credential field of the plugin, and nothing else.
+	spec := opsCredentialSpec(entry)
+	if cloud && len(input.Fields) != 0 || !cloud && len(input.Fields) != len(spec.Fields) {
+		return nil, mcpFailure("mcp_input_invalid", "fields")
+	}
+	if !cloud {
+		for key := range spec.Fields {
+			if value, found := input.Fields[key]; !found || !validMCPToken(value) {
 				return nil, mcpFailure("mcp_input_invalid", "fields")
 			}
 		}

@@ -351,6 +351,13 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 			"invalid":{"risk":"read","label":{"en":"Invalid"}}
 		}`})
 		web := relaytestHTTP(router, "alice")
+		// 本地部署：凭据字段要给齐，不给、给空或给错名字都按入参不对拒收。
+		for _, fields := range []map[string]string{nil, {}, {"other": "roles-fixture"}} {
+			rejected := web.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: "mosaic",
+				Scope: "user", IdempotencyKey: "migration-incomplete", Fields: fields})
+			mcpCheck.Equal(t, http.StatusBadRequest, rejected.Code, rejected.Body.String())
+			mcpCheck.JSONEq(t, `{"code":"mcp_input_invalid","field":"fields"}`, rejected.Body.String())
+		}
 		add := web.Request(http.MethodPost, "/v1/ops/connections", opsConnectionInput{CatalogID: "mosaic",
 			Scope: "user", IdempotencyKey: "migration-roles", Fields: map[string]string{"token": "roles-fixture"}})
 		mcpCheck.Equal(t, http.StatusOK, add.Code, add.Body.String())
