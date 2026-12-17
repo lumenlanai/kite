@@ -108,7 +108,6 @@
   "mcp.change.schema.change": "Fill this in to change who an entry is published to, tool grants or member access; op matches the outer op. Valid ops are the values listed for this tool's op.",
   "mcp.change.schema.member_ids": "Member IDs. Duplicates are merged; up to 200 after merging, otherwise mcp_members_too_many (nothing is cut off); an empty ID returns mcp_input_invalid. Together with teamIds this replaces the current audience.",
   "mcp.change.schema.op": "Same as the outer op.",
-  "mcp.schema.scope": "Omit to list what is in effect for you; set user, team or org to list entries at that level you can manage or view.",
   "mcp.schema.scope_id": "For user, omit it or use me; for team, the team ID; for org, omit it.",
   "mcp.change.title": "MCP service change",
   "mcp.skill.change.title": "Skill change",

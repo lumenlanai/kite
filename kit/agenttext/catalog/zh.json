@@ -108,7 +108,6 @@
   "mcp.change.schema.change": "改发布范围、工具授权或成员访问时填写；op 与外层 op 相同。可用的 op 以本工具 op 的取值为准。",
   "mcp.change.schema.member_ids": "成员 id。重复的会合并；合并后最多 200 个，超出回 mcp_members_too_many，不会截断；含空 id 回 mcp_input_invalid。与 teamIds 一起整组替换现有范围。",
   "mcp.change.schema.op": "与外层 op 相同。",
-  "mcp.schema.scope": "省略时列出对你生效的条目；填 user / team / org 列出该层你能管理或查看的条目。",
   "mcp.schema.scope_id": "scope 为 user 时省略或填 me；为 team 时填团队 id；为 org 时省略。",
   "mcp.change.title": "MCP 服务变更",
   "mcp.skill.change.title": "Skill 变更",
