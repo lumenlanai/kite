@@ -61,7 +61,7 @@ func (a *App) maybeOpenUpdateWindowLocked(machineID, target string, now time.Tim
 		s.mu.Unlock()
 		return
 	}
-	openAt := since.Add(fleetUpdatePolicy.WindowAfter)
+	openAt := since.Add(a.updatePolicy.WindowAfter)
 	if state.window.cooldownUntil.After(openAt) {
 		openAt = state.window.cooldownUntil
 	}
@@ -71,9 +71,9 @@ func (a *App) maybeOpenUpdateWindowLocked(machineID, target string, now time.Tim
 		a.scheduleUpdateWindowRetryLocked(machineID, openAt.Sub(now))
 		return
 	}
-	state.window = updateWindow{id: uuid.NewString(), target: target, until: now.Add(fleetUpdatePolicy.WindowLength)}
+	state.window = updateWindow{id: uuid.NewString(), target: target, until: now.Add(a.updatePolicy.WindowLength)}
 	s.mu.Unlock()
-	a.scheduleUpdateWindowRetryLocked(machineID, fleetUpdatePolicy.WindowLength)
+	a.scheduleUpdateWindowRetryLocked(machineID, a.updatePolicy.WindowLength)
 }
 
 func (a *App) closeUpdateWindowLocked(machineID string, reason updateWindowClose, now time.Time) {
@@ -101,7 +101,7 @@ func (a *App) closeUpdateWindowLocked(machineID string, reason updateWindowClose
 	case updateWindowHandedOff:
 		state.window.handedOff = true
 	case updateWindowSkipped:
-		state.window = updateWindow{cooldownUntil: now.Add(fleetUpdatePolicy.WindowCooldown)}
+		state.window = updateWindow{cooldownUntil: now.Add(a.updatePolicy.WindowCooldown)}
 	default:
 		state.window = updateWindow{}
 	}
@@ -110,7 +110,7 @@ func (a *App) closeUpdateWindowLocked(machineID string, reason updateWindowClose
 	}
 	s.mu.Unlock()
 	if reason == updateWindowSkipped {
-		a.scheduleUpdateWindowRetryLocked(machineID, fleetUpdatePolicy.WindowCooldown)
+		a.scheduleUpdateWindowRetryLocked(machineID, a.updatePolicy.WindowCooldown)
 	}
 }
 

@@ -131,10 +131,10 @@ func (a *App) controlJobsSB() []schedule.Job {
 		a.releaseGateJob(budget),
 		a.daemonReleaseJob(budget),
 		sbSpec("sb.machine.stale", max(a.cfg.HeartbeatTimeout/3, time.Second), budget, func(context.Context) (bool, error) { return len(a.registry.List()) > 0, nil }, sbWork(func(context.Context) { a.sweepStaleAndReap() })),
-		sbSpec("sb.machine.upgrade", fleetUpdatePolicy.Heartbeat, budget, func(context.Context) (bool, error) { return len(a.registry.List()) > 0, nil }, sbWork(func(ctx context.Context) { a.sweepUpgradeWaitingSB(ctx, time.Now()) })),
+		sbSpec("sb.machine.upgrade", a.updatePolicy.Heartbeat, budget, func(context.Context) (bool, error) { return len(a.registry.List()) > 0, nil }, sbWork(func(ctx context.Context) { a.sweepUpgradeWaitingSB(ctx, time.Now()) })),
 		// 升级关停名单的兜底：healthy 丢了、relay 在恢复前重启、目标被撤或回滚，都由它转移。
 		// 作业随 relay 启动；重启后的第一次执行就是「重扫名单」。
-		sbSpec("sb.machine.upgrade_shutdown", fleetUpdatePolicy.Heartbeat, budget, func(context.Context) (bool, error) { return a.sessions.hasUpgradeShutdownWork(), nil }, sbWork(func(ctx context.Context) { a.sweepUpgradeShutdownLists(ctx, time.Now()) })),
+		sbSpec("sb.machine.upgrade_shutdown", a.updatePolicy.Heartbeat, budget, func(context.Context) (bool, error) { return a.sessions.hasUpgradeShutdownWork(), nil }, sbWork(func(ctx context.Context) { a.sweepUpgradeShutdownLists(ctx, time.Now()) })),
 	}
 	for _, build := range a.controlJobExtensions {
 		jobs = append(jobs, build(budget))

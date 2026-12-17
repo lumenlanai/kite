@@ -12,7 +12,6 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/lumenlanai/kite/internal/updatepolicy"
 	"github.com/lumenlanai/kite/kit/jsonx"
 	"github.com/lumenlanai/kite/notify"
 	"github.com/lumenlanai/kite/wire"
@@ -20,15 +19,10 @@ import (
 
 // upgrade_waiting.go —— 升级饥饿：一直有会话在跑的机器按「空下来再更新」可能永远等不到空窗
 // （协调者常驻的 Linux 停在 两天，新能力一直到不了）。不替用户结束会话；等待超过
-// upgradeWaitingNoticeAfter 后，主动告诉用户一次，指向机群里已有的「现在更新」（会在更新后接回支持接续的对话）。
-
-var upgradeWaitingNoticeAfter = updatepolicy.BusyNotice
+// BusyNotice 配置的时长后，主动告诉用户一次，指向机群里已有的「现在更新」（会在更新后接回支持接续的对话）。
 
 // TypeUpgradeWaiting 是「有一台机器在等更新」的站内通知类型。
 const TypeUpgradeWaiting = "machine.upgrade_waiting"
-
-// upgradeWaitingRenotifyAfter：同一台机器两次提醒之间至少隔这么久（目标版本按天多次更新时不至于每发一版就提醒一次）。
-var upgradeWaitingRenotifyAfter = updatepolicy.Renotify
 
 // upgradeWaitRecord 是一台机器的等待记录。
 type upgradeWaitRecord struct {
@@ -241,15 +235,15 @@ func (u *upgradeWaitingTracker) sinceOf(machineID, target string) (time.Time, bo
 	return rec.Since, true
 }
 
-// shouldNotify：同一目标版本只提醒一次；同一台机器两次提醒至少隔 upgradeWaitingRenotifyAfter。
-func (u *upgradeWaitingTracker) shouldNotify(machineID, target string, now time.Time) bool {
+// shouldNotify：同一目标版本只提醒一次；同一台机器两次提醒至少隔 renotify。
+func (u *upgradeWaitingTracker) shouldNotify(machineID, target string, now time.Time, renotify time.Duration) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	rec, ok := u.rows[machineID]
 	if !ok || rec.NotifiedTarget == target {
 		return false
 	}
-	return rec.NotifiedAt.IsZero() || now.Sub(rec.NotifiedAt) >= upgradeWaitingRenotifyAfter
+	return rec.NotifiedAt.IsZero() || now.Sub(rec.NotifiedAt) >= renotify
 }
 
 func (u *upgradeWaitingTracker) markNotified(ctx context.Context, machineID, target string, now time.Time) error {
@@ -300,8 +294,8 @@ func (a *App) checkUpgradeWaiting(ctx context.Context, now time.Time) {
 			a.log.Warn("机器等更新：记录状态失败", zap.String("machine", m.ID), zap.Error(err))
 			continue
 		}
-		due := state == "idle" && !stateSince.IsZero() && now.Sub(stateSince) >= fleetUpdatePolicy.IdleNotice || (state == "busy" || state == "idle") && now.Sub(since) >= upgradeWaitingNoticeAfter
-		if !a.releaseHooks().RolloutOpen() || !waiting || !due || !a.notifyEnabled() || !a.upgradeWaiting.shouldNotify(m.ID, target, now) {
+		due := state == "idle" && !stateSince.IsZero() && now.Sub(stateSince) >= a.updatePolicy.IdleNotice || (state == "busy" || state == "idle") && now.Sub(since) >= a.updatePolicy.BusyNotice
+		if !a.releaseHooks().RolloutOpen() || !waiting || !due || !a.notifyEnabled() || !a.upgradeWaiting.shouldNotify(m.ID, target, now, a.updatePolicy.Renotify) {
 			continue
 		}
 		owner, owned, err := lookupMachineOwner(a.authn, m.ID)
@@ -314,7 +308,7 @@ func (a *App) checkUpgradeWaiting(ctx context.Context, now time.Time) {
 		}
 		title := "有一台电脑在等更新"
 		var body string
-		if state == "idle" && now.Sub(stateSince) >= fleetUpdatePolicy.IdleNotice {
+		if state == "idle" && now.Sub(stateSince) >= a.updatePolicy.IdleNotice {
 			body = fmt.Sprintf("「%s」有新版本 %s。上面开着的 %d 个对话都没有在工作，开着的对话会挡住自动更新。可以在设备页安装，支持接着聊的对话会在更新后接回。", name, target, idleCount)
 		} else {
 			body = fmt.Sprintf("「%s」有新版本 %s，上面的对话一直在工作，已经等了 %d 小时。可以在设备页选择空闲时安装。", name, target, int(now.Sub(since).Hours()))

@@ -257,7 +257,7 @@ func (a *App) sweepMachineUpdateRecovery(ctx context.Context, now time.Time) {
 	if a.upgradeWaiting.db == nil {
 		return
 	}
-	_, err := a.upgradeWaiting.db.ExecContext(ctx, `UPDATE machine_update_runs SET outcome='unknown',reason='reconnect_timeout',finished_at=? WHERE outcome='dispatched' AND dispatched_at<=? ORDER BY dispatched_at LIMIT 100`, now, now.Add(-fleetUpdatePolicy.InstallTimeout))
+	_, err := a.upgradeWaiting.db.ExecContext(ctx, `UPDATE machine_update_runs SET outcome='unknown',reason='reconnect_timeout',finished_at=? WHERE outcome='dispatched' AND dispatched_at<=? ORDER BY dispatched_at LIMIT 100`, now, now.Add(-a.updatePolicy.InstallTimeout))
 	if err != nil {
 		a.log.Warn("machine update timeout write failed", zap.Error(err))
 	}
@@ -363,7 +363,7 @@ func (a *App) cancelPreparedUpgradeRun(machineID string, attempt *upgradeAttempt
 	if a.upgradeWaiting.db == nil || attempt.RunOwner == "" {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), fleetUpdatePolicy.Heartbeat)
+	ctx, cancel := context.WithTimeout(context.Background(), a.updatePolicy.Heartbeat)
 	defer cancel()
 	if _, err := a.upgradeWaiting.db.ExecContext(ctx, `UPDATE machine_update_runs SET outcome='cancelled',reason=?,finished_at=? WHERE machine_id=? AND run_id=? AND outcome='dispatched'`,
 		reason, a.sessions.now().UTC(), machineID, attempt.RunID); err != nil {
@@ -379,8 +379,8 @@ func (a *App) restoreClaimedSchedule(machineID string, run machineUpdateRunRecor
 	if u.db == nil {
 		return
 	}
-	until := run.StartedAt.Add(fleetUpdatePolicy.ScheduleWindow)
-	ctx, cancel := context.WithTimeout(context.Background(), fleetUpdatePolicy.Heartbeat)
+	until := run.StartedAt.Add(a.updatePolicy.ScheduleWindow)
+	ctx, cancel := context.WithTimeout(context.Background(), a.updatePolicy.Heartbeat)
 	defer cancel()
 	restored, err := func() (bool, error) {
 		sessions := run.Sessions

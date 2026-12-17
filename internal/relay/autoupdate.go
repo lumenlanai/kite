@@ -474,7 +474,7 @@ func (a *App) runUpgradeRound(machineID string, now time.Time) {
 	var run machineUpdateRunRecord
 	runUnavailable := false
 	if rec.ScheduleRunID != "" && now.Before(rec.ScheduledUntil) && a.hasMachineUpdatePersistence() {
-		ctx, cancel := context.WithTimeout(context.Background(), fleetUpdatePolicy.Heartbeat)
+		ctx, cancel := context.WithTimeout(context.Background(), a.updatePolicy.Heartbeat)
 		var err error
 		run, _, err = a.loadMachineUpdateRun(ctx, rec.ScheduledBy, machineID, rec.ScheduleRunID)
 		cancel()
@@ -482,13 +482,13 @@ func (a *App) runUpgradeRound(machineID string, now time.Time) {
 			// CR F5: keep this round's state_unavailable instead of clearing it below.
 			runUnavailable = true
 			a.noteUpdateWait(machineID, "scheduled", []wire.UpdateWaitReason{{Code: "state_unavailable", RunID: rec.ScheduleRunID}})
-			a.scheduleUpgradeRetry(machineID, fleetUpdatePolicy.Heartbeat)
+			a.scheduleUpgradeRetry(machineID, a.updatePolicy.Heartbeat)
 		}
 	}
 	hello, hasHello := a.upgradeScheduler.candidate(machineID)
 	if hasHello && m.Online && m.UpgradeBlockersKnown && a.releaseHooks().RolloutOpen() && a.targetVersionFor(machineID) != "" {
 		if _, ok := a.upgradeWaiting.sinceOf(machineID, a.targetVersionFor(machineID)); !ok {
-			ctx, cancel := context.WithTimeout(context.Background(), fleetUpdatePolicy.Heartbeat)
+			ctx, cancel := context.WithTimeout(context.Background(), a.updatePolicy.Heartbeat)
 			_, _, _ = a.upgradeWaiting.observe(ctx, machineID, true, false, now)
 			cancel()
 		}
@@ -516,7 +516,7 @@ func (a *App) runUpgradeRound(machineID string, now time.Time) {
 				a.wakeUpgrade(machineID)
 			} else {
 				// CR F4: retry after a heartbeat instead of spinning while the store is unavailable.
-				a.scheduleUpgradeRetry(machineID, fleetUpdatePolicy.Heartbeat)
+				a.scheduleUpgradeRetry(machineID, a.updatePolicy.Heartbeat)
 			}
 			return
 		}
@@ -578,12 +578,12 @@ func (a *App) runUpgradeRound(machineID string, now time.Time) {
 		if settlement == "cancelled" {
 			reason = "target_changed"
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), fleetUpdatePolicy.Heartbeat)
+		ctx, cancel := context.WithTimeout(context.Background(), a.updatePolicy.Heartbeat)
 		_, err := a.settleScheduleTx(ctx, run, settlement, reason, now, nil)
 		cancel()
 		if err != nil {
 			a.noteUpdateWait(machineID, "scheduled", []wire.UpdateWaitReason{{Code: "state_unavailable", RunID: run.RunID, Target: run.Target}})
-			a.scheduleUpgradeRetry(machineID, fleetUpdatePolicy.Heartbeat)
+			a.scheduleUpgradeRetry(machineID, a.updatePolicy.Heartbeat)
 		}
 	}
 	if attempt != nil {
@@ -597,7 +597,7 @@ func (a *App) recheckScheduledAttempt(m Machine, attempt *upgradeAttempt, run ma
 	now := a.sessions.now()
 	gen, _ := a.machineWork(m.ID)
 	if gen != attempt.WorkGen {
-		return []wire.UpdateWaitReason{{Code: "stability", RunID: run.RunID, Target: run.Target, NextAt: now.Add(fleetUpdatePolicy.Stability)}}
+		return []wire.UpdateWaitReason{{Code: "stability", RunID: run.RunID, Target: run.Target, NextAt: now.Add(a.updatePolicy.Stability)}}
 	}
 	if n := a.upgradeScheduler.pendingPhaseDeliveries(m.ID); n > 0 {
 		return []wire.UpdateWaitReason{{Code: "phase_delivery", RunID: run.RunID, Target: run.Target, Count: n}}
@@ -607,7 +607,7 @@ func (a *App) recheckScheduledAttempt(m Machine, attempt *upgradeAttempt, run ma
 }
 
 func (a *App) prepareUpgradeAttempt(machineID string, attempt *upgradeAttempt) machineUpgradeResult {
-	ctx, cancel := context.WithTimeout(context.Background(), fleetUpdatePolicy.Heartbeat)
+	ctx, cancel := context.WithTimeout(context.Background(), a.updatePolicy.Heartbeat)
 	defer cancel()
 	rollback, err := a.prepareShutdownList(ctx, machineID, attempt)
 	if err == nil {
@@ -683,7 +683,7 @@ func (a *App) rejectUpgradePreparation(machineID string, attempt *upgradeAttempt
 	} else {
 		a.log.Warn("upgrade preparation failed", zap.String("machine", machineID), zap.Error(err))
 		a.noteAttemptWait(machineID, attempt, wire.UpdateWaitReason{Code: "state_unavailable", Target: attempt.Target, RunID: attempt.RunID}, a.sessions.now())
-		a.scheduleUpgradeRetry(machineID, fleetUpdatePolicy.Heartbeat)
+		a.scheduleUpgradeRetry(machineID, a.updatePolicy.Heartbeat)
 	}
 	window := a.upgradeScheduler.activeUpdateWindow(machineID)
 	if window.id != "" && !a.sessions.now().Before(window.until) {

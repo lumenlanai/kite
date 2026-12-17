@@ -24,6 +24,7 @@ import (
 
 	"github.com/lumenlanai/kite/ext"
 	"github.com/lumenlanai/kite/internal/cnworkday"
+	"github.com/lumenlanai/kite/internal/updatepolicy"
 	"github.com/lumenlanai/kite/kit/agenttext"
 	"github.com/lumenlanai/kite/kit/ratelimit"
 	"github.com/lumenlanai/kite/kit/textx"
@@ -285,6 +286,7 @@ type App struct {
 	rules                        ruleRepo                   // 账号守则（account_rules.go）：独立于结论层记忆，不受其开关影响
 	declared                     *declaredStatuses          // 会话经 report_status 的自述
 	updateRunRepo                machineUpdateRunRepository // optional injected repository (tests); production uses MySQL
+	updatePolicy                 updatepolicy.Timing        // read-only once the App starts
 	upgradeWaiting               upgradeWaitingTracker      // 一直有会话在跑、更新在等的机器
 	waitLeases                   *waitLeaseStore            // 在途等待的租约，relay 重启后恢复
 	closeIntents                 sessionCloseIntents        // 谁请求关闭了哪个会话：派发者自己关的，结束时不再提醒它
@@ -844,6 +846,7 @@ func NewAppWithDeps(cfg *Config, log *zap.Logger, deps AppDeps) *App {
 }
 
 func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.RelayPlugin) *App {
+	updatePolicy := loadFleetUpdatePolicy()
 	deps.Plugins = slices.Clone(deps.Plugins)
 	var accountOps ext.OperationHooks
 	for _, plugin := range deps.Plugins {
@@ -1101,6 +1104,7 @@ func newAppWithBundle(cfg *Config, log *zap.Logger, deps AppDeps, bundle []ext.R
 		rollout:              newRolloutTracker(cfg.DaemonUpgradeHaltThreshold, log),
 		dualDetect:           newDualTracker(),
 		upgradeBackoff:       newDispatchBackoff(),
+		updatePolicy:         updatePolicy,
 		upgradeScheduler:     newDaemonUpgradeScheduler(),
 		shares:               newShareStore(deps.Shares),
 		accountHTTP:          &http.Client{Timeout: 6 * time.Second},

@@ -8,6 +8,7 @@
   同一行或上一行写 `// poll-ok: <主信号>` 放行（主信号不能为空）；
 - G-Q5 超长单元（report）：函数 > 150 行、文件 > 2000 行；key 带 50 行一档，涨过一档就算新增，缩短降档自动容忍；
 - G-Q6 读函数里写库：名字带 For / Get / List / Is（以写动词开头的除外）的函数体里出现 `ExecContext(`。
+  同时拦 relay（含测试）恢复包级更新时长或已删除的更新时长标识符。
 
 只拦新增：存量进 baselines/<门>.json，只许缩不许涨（陈旧条目在 enforce 模式下同样报红）。
 """
@@ -20,10 +21,12 @@ from pathlib import Path
 from scripts.guards.core import Gate, Violation, dedupe_keys, read_text, tracked_files
 from scripts.guards.go_source import (
     func_at,
+    go_declarations,
     go_funcs,
     is_go_source,
     line_of,
     mask_go,
+    strip_go_comments,
 )
 
 GO_TRIGGERS = ("*.go", "scripts/guards/*")
@@ -251,6 +254,40 @@ def scan_read_func_writes(rel: str, text: str) -> list[tuple[str, str]]:
     return hits
 
 
+_RETIRED_UPDATE_TIMING = re.compile(r"\b(?:fleetUpdatePolicy|upgradeWaitingNoticeAfter|upgradeWaitingRenotifyAfter)\b")
+_UPDATEPOLICY_IMPORT = re.compile(
+    r'^\s*(?:import\s+)?(?:(\w+|\.)\s+)?["`]github\.com/lumenlanai/kite/internal/updatepolicy["`]', re.M,
+)
+# 顶层单行 var，以及 gofmt 后只缩进一层的 var 块成员。
+_VAR_SPEC = re.compile(r"^(?:var\s+|\t)(\w+(?:\s*,\s*\w+)*)[ \t]+(.+)$", re.M)
+
+
+def scan_update_timing_globals(rel: str, text: str) -> list[tuple[str, str]]:
+    code = mask_go(text)
+    hits = [
+        (f"{rel}::retired-update-timing::{m[0]}", f"{rel}:{line_of(code, m.start())}: 已删除的更新时长标识符 {m[0]}")
+        for m in _RETIRED_UPDATE_TIMING.finditer(code)
+    ]
+    if "/internal/updatepolicy" not in text and "loadFleetUpdatePolicy" not in code:
+        return hits
+    imported = _UPDATEPOLICY_IMPORT.search(strip_go_comments(text))
+    alias = (imported[1] if imported else None) or "updatepolicy"
+    prefix = "" if alias == "." else re.escape(alias) + r"\s*\.\s*"
+    timing = re.compile(
+        rf"^\s*(?:(?:\*\s*)?{prefix}Timing\b|"
+        rf"=\s*(?:&\s*)?(?:{prefix}(?:Timing\s*[{{(]|Defaults\s*\(|Load\s*\()|loadFleetUpdatePolicy\s*\())"
+    )
+    for decl in go_declarations(text):
+        if not code.startswith("var", decl.start_offset):
+            continue
+        for spec in _VAR_SPEC.finditer(code, decl.start_offset, decl.end_offset):
+            if timing.match(spec[2]):
+                line = line_of(code, spec.start())
+                names = re.sub(r"\s+", "", spec[1])
+                hits.append((f"{rel}::package-update-timing::{names}", f"{rel}:{line}: 更新时长须保存在 App 中"))
+    return hits
+
+
 # ── 运行入口 ──────────────────────────────────────────────────────────────────
 def _go_files(root: Path, *, relay_only: bool = False, with_tests: bool = False) -> list[str]:
     out = []
@@ -324,7 +361,7 @@ def run_length(root: Path) -> list[Violation]:
 
 
 def run_read_func_writes(root: Path) -> list[Violation]:
-    return _run_scan(root, scan_read_func_writes)
+    return _run_scan(root, scan_read_func_writes) + _run_scan(root, scan_update_timing_globals, relay_only=True, with_tests=True)
 
 
 GATE_Q1 = Gate("G-Q1", "持久化不吞错（`_ = x.Save*(…)`）", GO_TRIGGERS, run_swallowed)
@@ -334,4 +371,4 @@ GATE_Q5 = Gate(
     "G-Q5", "超长函数（>150 行）与超长文件（>2000 行）", GO_TRIGGERS + ("*.ts", "*.vue", "*.mjs", "*.py"), run_length,
     bucketed=True,
 )
-GATE_Q6 = Gate("G-Q6", "读函数里出现 ExecContext", GO_TRIGGERS, run_read_func_writes)
+GATE_Q6 = Gate("G-Q6", "禁止读函数里出现 ExecContext 或 relay 恢复包级更新时长", GO_TRIGGERS, run_read_func_writes)

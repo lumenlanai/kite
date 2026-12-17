@@ -3,11 +3,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { kite } from '../api/ws'
-import { locale } from '../i18n'
+import { dismissToast, useToasts } from '../composables/useToast'
+import { locale, t } from '../i18n'
 import { treeCache } from '../util/fileTreeCache'
 import type { DirListResponse, FileTreeResponse, Frame } from '../wire/events'
 import DirPicker from './DirPicker.vue'
 import FileDrawer from './FileDrawer.vue'
+import ToastHost from './ToastHost.vue'
 
 vi.mock('../api/config', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/config')>()
@@ -28,6 +30,7 @@ beforeEach(() => {
   kite.init(pinia)
 })
 afterEach(() => {
+  useToasts().items.value.forEach(({ id }) => dismissToast(id))
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   locale.value = 'zh'
@@ -66,6 +69,7 @@ it.each([
   const drawer = mount(FileDrawer, { props: { machineId: 'm1', root: '/ws', active: true, split: true }, attachTo: document.body })
   respond('file.tree.response', {})
   const picker = mount(DirPicker, { props: { machineId: 'm1', modal: true }, attachTo: document.body })
+  const toasts = mount(ToastHost, { attachTo: document.body })
   try {
     respond('dir.list.response', { path: '/ws', entries: [{ name: 'src', isDir: true }] })
     await flushPromises()
@@ -92,12 +96,18 @@ it.each([
     expect(drawer.find(previewPane).exists()).toBe(!words.narrow)
     const drawerPreview = words.narrow ? null : drawer.get(previewPane).element
     const refresh = () => drawer.get('.fd-reload').trigger('click')
-    for (const { payload, drawer: label } of rejects) {
+    const listing = () => ({ rows: drawer.findAll('.fd-drop .fd-row').map(row => row.text()), height: drawer.get('.fd-drop').element.getBoundingClientRect().height })
+    for (const [index, { payload, drawer: label }] of rejects.entries()) {
       await refresh()
       respond('file.tree.response', { entries: [{ name: 'src', isDir: true, size: 0, mtime: 1 }] })
       await flushPromises()
-      expect(drawer.get('.fd-drop .fd-row').text()).toContain('src')
-      // 有缓存时出错保留列表、只弹浮层；这里断言的是没有缓存可看时的错误态。
+      const before = listing()
+      expect(before.rows[0]).toContain('src')
+      await refresh()
+      respond('file.tree.response', payload)
+      await flushPromises()
+      expect(toasts.findAll('[data-testid="toast"].warn').at(index)?.text()).toContain(t('files.refreshFailed'))
+      expect(listing()).toEqual(before)
       treeCache.clear()
       await refresh()
       respond('file.tree.response', payload)
@@ -110,7 +120,6 @@ it.each([
       if (drawerPreview) expect(drawer.get(previewPane).element).toBe(drawerPreview)
     }
   } finally {
-    picker.unmount()
-    drawer.unmount()
+    for (const wrapper of [toasts, picker, drawer]) wrapper.unmount()
   }
 })
