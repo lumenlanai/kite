@@ -677,7 +677,8 @@ func TestConvArchivePartsAndPrune(t *testing.T) {
 
 func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 	t.Setenv("KITE_RELAY_DB_POLICY", "strict")
-	pg, ctx := historyTestMySQL(t)
+	pg, fixtureCtx := historyTestMySQL(t)
+	ctx := context.Background()
 	type barrier struct {
 		match       func(context.Context, schedule.Statement) bool
 		after       bool
@@ -726,14 +727,14 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 	a.RegisterRoutes(router)
 	exec := func(t *testing.T, query string, args ...any) {
 		t.Helper()
-		_, err := pg.db.ExecContext(ctx, query, args...)
+		_, err := pg.db.ExecContext(fixtureCtx, query, args...)
 		mcpCheck.NoError(t, err)
 	}
 	cleanup := func(t *testing.T, q string, args ...any) { t.Cleanup(func() { exec(t, q, args...) }) }
 	assert := func(t *testing.T, want string, query string, args ...any) {
 		t.Helper()
 		var got string
-		mcpCheck.NoError(t, pg.db.QueryRowContext(ctx, query, args...).Scan(&got))
+		mcpCheck.NoError(t, pg.db.QueryRowContext(fixtureCtx, query, args...).Scan(&got))
 		mcpCheck.Equal(t, want, got, query)
 	}
 	suffix := uuid.NewString()
@@ -794,7 +795,7 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 		t.Helper()
 		assert(t, "1", "SELECT COUNT(*) FROM storage_cleanup_tickets WHERE owner=?", owner)
 		var id string
-		mcpCheck.NoError(t, pg.db.QueryRowContext(ctx, "SELECT id FROM storage_cleanup_tickets WHERE owner=?", owner).Scan(&id))
+		mcpCheck.NoError(t, pg.db.QueryRowContext(fixtureCtx, "SELECT id FROM storage_cleanup_tickets WHERE owner=?", owner).Scan(&id))
 		return readTicket(t, owner, id)
 	}
 	preview := func(t *testing.T, machine, owner, bearer string) storageCleanup {
@@ -1074,7 +1075,7 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 			id := fileArchive(t, issue(t, m, o), sid)
 			ticket := preview(t, m, o, b)
 			assert(t, "0", "SELECT COUNT(*) FROM conv_streams WHERE session_id=?", sid)
-			mcpCheck.NoError(t, pg.db.QueryRowContext(ctx, "SELECT archived_at FROM session_archives WHERE id=?", id).Scan(&a.historyBackfillAt))
+			mcpCheck.NoError(t, pg.db.QueryRowContext(fixtureCtx, "SELECT archived_at FROM session_archives WHERE id=?", id).Scan(&a.historyBackfillAt))
 			defer func() { a.historyBackfillAt, a.historyBackfillID = time.Time{}, "" }()
 			n, err := a.runHistoryBackfill(ctx, 1)
 			mcpCheck.NoError(t, err)
@@ -1144,7 +1145,7 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 		fileArchive(t, token, cb)
 		mcpCheck.Equal(t, 200, send(historyUploadRequest(t, token, ct, "", "仅记录")).Code)
 		var trashID string
-		mcpCheck.NoError(t, pg.db.QueryRowContext(ctx, "SELECT id FROM session_archives WHERE session_id=?", ct).Scan(&trashID))
+		mcpCheck.NoError(t, pg.db.QueryRowContext(fixtureCtx, "SELECT id FROM session_archives WHERE session_id=?", ct).Scan(&trashID))
 		selections := []storageSelection{{Kind: "archive", ID: trashID}}
 		trash, err := a.storage.previewStorage(ctx, o, "user", o, "trash", selections, false)
 		mcpCheck.NoError(t, err)
@@ -1171,7 +1172,7 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 		mcpCheck.Equal(t, [2]any{sealed.EndedAt, sealed.Meta.Complete}, [2]any{after.EndedAt, after.Meta.Complete})
 		checkItems(t, a, o, cs)
 		var keptID string
-		mcpCheck.NoError(t, pg.db.QueryRowContext(ctx, "SELECT id FROM session_archives WHERE session_id=?", cl).Scan(&keptID))
+		mcpCheck.NoError(t, pg.db.QueryRowContext(fixtureCtx, "SELECT id FROM session_archives WHERE session_id=?", cl).Scan(&keptID))
 		for range 10 {
 			mcpCheck.NoError(t, archive())
 		}
@@ -1214,7 +1215,7 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 		lock, err := pg.db.BeginTx(t.Context(), nil)
 		mcpCheck.NoError(t, err)
 		defer func() { _ = lock.Rollback() }()
-		_, err = lockConvStream(ctx, lock, hot)
+		_, err = lockConvStream(fixtureCtx, lock, hot)
 		mcpCheck.NoError(t, err)
 		wait, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		w := send(makeRequest(b, "DELETE", path, "").WithContext(wait))
