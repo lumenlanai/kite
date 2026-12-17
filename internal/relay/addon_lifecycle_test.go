@@ -30,6 +30,7 @@ import (
 type addonFixtureOptions struct {
 	prefix, tools     string
 	servers, platform string
+	assets            map[string][]byte
 }
 
 func serveAddonFixture(t *testing.T, a *App, version, extraManifest string, detail json.RawMessage, options ...addonFixtureOptions) string {
@@ -48,6 +49,9 @@ func serveAddonFixture(t *testing.T, a *App, version, extraManifest string, deta
 		}}}`)},
 		"mcp.json": {Data: []byte(`{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
 			"mcpServers":` + fixture.servers + `}`)},
+	}
+	for name, body := range fixture.assets {
+		files[name] = &fstest.MapFile{Data: body}
 	}
 	var archive bytes.Buffer
 	zipper := zip.NewWriter(&archive)

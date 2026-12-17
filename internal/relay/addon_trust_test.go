@@ -4,16 +4,25 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
 
 	"github.com/lumenlanai/kite/internal/addonsig"
 	"github.com/lumenlanai/kite/internal/relay/addon"
@@ -80,7 +89,7 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 	mcpCheck.NoError(t, err)
 	mcpCheck.Len(t, foreign.Plugins, 0)
 
-	app, _, daemon := setupMCP(t)
+	app, router, daemon := setupMCP(t)
 	// inspect dials through the outbound policy: a private address is never reached.
 	guarded := addonDownloadClient()
 	guarded.Transport.(*mcpScopeTransport).base["user"].TLSClientConfig = server.Client().Transport.(*http.Transport).TLSClientConfig
@@ -161,4 +170,160 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 	mcpCheck.Equal(t, now.Add(-time.Hour).UnixMilli(), floor)
 	mcpCheck.Equal(t, "index_rollback", refresh(restarted, "/b.json"))
 	mcpCheck.True(t, restarted.addons.catalog.index == nil)
+
+	t.Run("C26 icons", func(t *testing.T) {
+		mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", id, "web"))
+		var picture bytes.Buffer
+		mcpCheck.NoError(t, png.Encode(&picture, image.NewRGBA(image.Rect(0, 0, 16, 16))))
+		pngBody := picture.Bytes()
+		svg := []byte(`<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>`)
+		svgSHA := fmt.Sprintf("%x", sha256.Sum256(svg))
+		iconPath := "/v1/plugins/icons/"
+		web := relaytestHTTP(router, "alice")
+		makePackage := func(svg []byte) ([]byte, addon.Release) {
+			origin := serveAddonFixture(t, app, "1.1.0", "", nil, addonFixtureOptions{
+				assets: map[string][]byte{"assets/icon.svg": svg, "assets/icon.png": pngBody},
+			})
+			record, err := downloadAddon(t.Context(), app.addonDownload(), origin, 1<<20)
+			mcpCheck.NoError(t, err)
+			var release addon.Release
+			mcpCheck.NoError(t, json.Unmarshal(record, &release))
+			body, err := downloadAddon(t.Context(), app.addonDownload(), release.Artifacts[0].URL, addonArchiveLimit)
+			mcpCheck.NoError(t, err)
+			release.Source = "official"
+			release.Artifacts[0].URL = "https://plugins.lumenlan.com/v1/packages/mosaic/1.1.0/mosaic.zip"
+			return body, release
+		}
+		archive, release := makePackage(svg)
+		tampered, _ := makePackage(bytes.Replace(svg, []byte(`width="1"`), []byte(`width="2"`), 1))
+		indexBody, err := json.Marshal(addon.Index{Plugins: []addon.Release{release}, GeneratedAt: now})
+		mcpCheck.NoError(t, err)
+		releaseBody, err := json.Marshal(release)
+		mcpCheck.NoError(t, err)
+		var packageMode atomic.Int32
+		directory := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body []byte
+			switch filepath.Base(r.URL.Path) {
+			case "index.json", "index.json.sig":
+				body = indexBody
+			case "release.json", "release.json.sig":
+				body = releaseBody
+			case "mosaic.zip":
+				switch packageMode.Load() {
+				case 0:
+					body = archive
+				case 1:
+					body = tampered
+				default:
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+			}
+			if strings.HasSuffix(r.URL.Path, ".sig") {
+				_ = json.NewEncoder(w).Encode(map[string]string{"keyId": "current", "sig": base64.StdEncoding.EncodeToString(ed25519.Sign(private, body))})
+				return
+			}
+			_, _ = w.Write(body)
+		}))
+		t.Cleanup(directory.Close)
+		local, err := url.Parse(directory.URL)
+		mcpCheck.NoError(t, err)
+		client := &http.Client{Transport: opsTestTransport(func(req *http.Request) (*http.Response, error) {
+			req = req.Clone(req.Context())
+			req.URL.Host = local.Host
+			return directory.Client().Transport.RoundTrip(req)
+		})}
+		app.cfg.addonIndexURL, app.addons.download = "https://plugins.lumenlan.com/index.json", client
+		mcpCheck.NoError(t, app.refreshAddonIndex(t.Context(), client, keys))
+		catalog := func() string {
+			reply := web.Request(http.MethodGet, "/v1/plugins/catalog", nil)
+			var page wire.PluginCatalogPage
+			mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &page))
+			if len(page.Items) != 1 {
+				t.Fatalf("icon directory: %s", reply.Body)
+			}
+			return page.Items[0].IconSHA256
+		}
+		mcpCheck.Equal(t, svgSHA, catalog())
+		icon := web.Request(http.MethodGet, iconPath+svgSHA, nil)
+		mcpCheck.Equal(t, http.StatusOK, icon.Code)
+		mcpCheck.Equal(t, "image/svg+xml", icon.Header().Get("Content-Type"))
+		mcpCheck.Equal(t, "nosniff", icon.Header().Get("X-Content-Type-Options"))
+		mcpCheck.Contains(t, icon.Header().Get("Content-Security-Policy"), "sandbox")
+		mcpCheck.Contains(t, icon.Header().Get("Content-Security-Policy"), "default-src 'none'")
+		mcpCheck.Equal(t, svg, icon.Body.Bytes())
+		anonymous := httptest.NewRecorder()
+		router.ServeHTTP(anonymous, httptest.NewRequest(http.MethodGet, iconPath+svgSHA, nil))
+		mcpCheck.Equal(t, http.StatusUnauthorized, anonymous.Code)
+
+		install := func(input addonInstallInput, key string) wire.PluginView {
+			reply := web.Request(http.MethodPost, "/v1/plugins/inspect", input)
+			mcpCheck.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
+			var preview wire.PluginInstallPreview
+			mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &preview))
+			reply = web.Request(http.MethodPost, "/v1/plugins", addonInstallInput{InspectID: preview.InspectID,
+				PreviewHash: preview.PreviewHash, RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: key})
+			var result wire.PluginInstallResult
+			mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &result))
+			if result.Plugin == nil {
+				t.Fatalf("icon install: %s", reply.Body)
+			}
+			awaitAddonActive(t, app, result.Plugin.InstallID)
+			return *result.Plugin
+		}
+		official := install(addonInstallInput{Name: "mosaic"}, "icon-official")
+		packageMode.Store(1)
+		mcpCheck.Contains(t, web.Request(http.MethodPost, "/v1/plugins/inspect", addonInstallInput{Name: "mosaic"}).Body.String(), "plugin_package_mismatch")
+		packageMode.Store(2)
+		app.cfg.addonDir = t.TempDir()
+		mcpCheck.NoError(t, os.WriteFile(filepath.Join(app.cfg.addonDir, release.Artifacts[0].SHA256+".zip"), archive, 0600))
+		_, err = app.addons.db.Exec("DELETE FROM addon_icons WHERE sha256=?", svgSHA)
+		mcpCheck.NoError(t, err)
+		app.addons.catalog.listings = nil
+		mcpCheck.Equal(t, svgSHA, catalog())
+		mcpCheck.Equal(t, http.StatusOK, web.Request(http.MethodGet, iconPath+svgSHA, nil).Code)
+		directory.Close()
+
+		offline := NewAppWithDeps(&Config{WebAppBaseURL: "https://kite.example"}, app.log, AppDeps{DB: app.db, SecretBox: app.box, AddonContext: t.Context()})
+		useTestWebAuthn(offline, stubWebAuthn{})
+		offlineRouter := gin.New()
+		offline.RegisterRoutes(offlineRouter)
+		offlineWeb := relaytestHTTP(offlineRouter, "alice")
+		var view wire.PluginView
+		mcpCheck.NoError(t, json.Unmarshal(offlineWeb.Request(http.MethodGet, "/v1/plugins/"+official.InstallID, nil).Body.Bytes(), &view))
+		mcpCheck.Equal(t, svgSHA, view.IconSHA256)
+		mcpCheck.Equal(t, http.StatusOK, offlineWeb.Request(http.MethodGet, iconPath+svgSHA, nil).Code)
+		mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", official.InstallID, "web"))
+		app.cfg.addonIndexURL, app.addons.catalog = "", addonCatalog{}
+
+		pngSHA := fmt.Sprintf("%x", sha256.Sum256(pngBody))
+		for _, tc := range []struct {
+			key, sha string
+			assets   map[string][]byte
+		}{
+			{"script", "", map[string][]byte{"assets/icon.svg": []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script/></svg>`)}},
+			{"paths", "", map[string][]byte{"assets/Icon.png": pngBody, "assets/logo.png": pngBody}},
+			{"fallback", pngSHA, map[string][]byte{"assets/icon.svg": []byte(`<svg xmlns="http://www.w3.org/2000/svg" onload=""/>`), "assets/icon.png": pngBody}},
+		} {
+			origin := serveAddonFixture(t, app, "1.1.0", "", nil, addonFixtureOptions{assets: tc.assets})
+			view = install(addonInstallInput{URL: origin}, "icon-"+tc.key)
+			mcpCheck.Equal(t, tc.sha, view.IconSHA256)
+			if tc.sha == "" {
+				mcpCheck.NoError(t, app.uninstallAddon(t.Context(), "user-alice", view.InstallID, "web"))
+			}
+		}
+		mcpCheck.Equal(t, "image/png", web.Request(http.MethodGet, iconPath+pngSHA, nil).Header().Get("Content-Type"))
+		orphan, _ := addon.SelectIcon(map[string][]byte{"assets/icon.svg": bytes.Replace(svg, []byte(`height="1"`), []byte(`height="2"`), 1)})
+		old := now.Add(-25 * time.Hour)
+		mcpCheck.NoError(t, app.addons.putIcon(t.Context(), orphan, false, old))
+		_, err = app.addons.db.Exec("UPDATE addon_icons SET seen_at_ms=? WHERE sha256 IN (?,?)", old.UnixMilli(), svgSHA, pngSHA)
+		mcpCheck.NoError(t, err)
+		app.sweepOpsCalls(t.Context(), time.Time{})
+		mcpCheck.Equal(t, http.StatusNotFound, web.Request(http.MethodGet, iconPath+orphan.SHA256, nil).Code)
+		for _, sha := range []string{svgSHA, pngSHA} {
+			mcpCheck.Equal(t, http.StatusOK, web.Request(http.MethodGet, iconPath+sha, nil).Code)
+		}
+		_, err = app.addons.db.Exec("DELETE FROM addon_icons WHERE sha256 IN (?,?)", svgSHA, pngSHA)
+		mcpCheck.NoError(t, err)
+	})
 }
