@@ -1265,7 +1265,8 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	// PTY 满了可以丢中间帧（状态序列能自愈），隧道是字节流，丢一个字节就是内容损坏。
 	chTun := make(chan []byte, linkSendBuffer)
 	done := make(chan struct{})
-	trees := l.startFileTrees(ch, done)
+	queuedConv := new(atomic.Int64)
+	trees := l.startFileTrees(ch, queuedConv, done)
 	linkState.epoch = eventEpoch
 	linkState.since = time.Now()
 	linkState.send = ch
@@ -1275,7 +1276,7 @@ func (l *RelayLink) ConnectOnce(ctx context.Context) error {
 	l.connectionGen = eventEpoch
 	l.tunDone = done
 	l.send = ch
-	l.queuedConv = new(atomic.Int64)
+	l.queuedConv = queuedConv
 	l.sendBin = chBin
 	l.sendTun = chTun
 	l.eventCausalState = &causalSendState{epoch: eventEpoch, jsonCh: ch, binaryCh: chBin}
