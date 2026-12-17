@@ -68,7 +68,8 @@ const body = computed(() => {
   }
   const key = plan.value?.releaseJobs?.length ? 'dev.update.dlg.bodyNowRelease' : anyWorking.value ? 'dev.update.dlg.bodyNowBusy' : 'dev.update.dlg.bodyNow'
   const pending = plan.value?.pendingStarts ?? 0
-  return pending ? t(key) + ' ' + t('dev.update.dlg.starting', { n: pending }) : t(key)
+  return [t(key), pending ? t('dev.update.dlg.starting', { n: pending }) : '', plan.value?.failedHere ? t('dev.update.dlg.failedHere') : '']
+    .filter(Boolean).join(' ')
 })
 // 自动更新已暂停：正文首行说明「只更新这一台」，并把对话情况换成不提「会自动更新」的那句。
 const held = computed(() => !!props.machine.updateHeld && mode.value !== 'cancel')

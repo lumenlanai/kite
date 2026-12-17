@@ -371,6 +371,73 @@ func (a *App) cancelPreparedUpgradeRun(machineID string, attempt *upgradeAttempt
 	}
 }
 
+// restoreClaimedSchedule undoes a claim whose attempt failed the final recheck: in one
+// transaction the run returns to scheduled and the waiting row points at it again (CR F1).
+// When the waiting row already holds another schedule the claimed run is cancelled instead.
+func (a *App) restoreClaimedSchedule(machineID string, run machineUpdateRunRecord, reasons []wire.UpdateWaitReason) {
+	u := &a.upgradeWaiting
+	if u.db == nil {
+		return
+	}
+	until := run.StartedAt.Add(fleetUpdatePolicy.ScheduleWindow)
+	ctx, cancel := context.WithTimeout(context.Background(), fleetUpdatePolicy.Heartbeat)
+	defer cancel()
+	restored, err := func() (bool, error) {
+		sessions := run.Sessions
+		if sessions == nil {
+			sessions = []machineUpdateRunSession{}
+		}
+		data, err := json.Marshal(sessions)
+		if err != nil {
+			return false, err
+		}
+		tx, err := u.db.BeginTx(ctx, nil)
+		if err != nil {
+			return false, err
+		}
+		defer tx.Rollback()
+		now := a.sessions.now().UTC()
+		result, err := tx.ExecContext(ctx, `UPDATE machine_update_runs SET outcome='scheduled',reason='',dispatched_at=NULL,sessions_json=? WHERE run_id=? AND account_id=? AND machine_id=? AND outcome='dispatched'`,
+			string(data), run.RunID, run.AccountID, machineID)
+		if err != nil {
+			return false, err
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			return false, err
+		}
+		result, err = tx.ExecContext(ctx, `UPDATE machine_upgrade_waiting SET scheduled_by=?,scheduled_until=?,schedule_run_id=?,updated_at=? WHERE machine_id=? AND schedule_run_id=''`,
+			run.AccountID, until.UTC(), run.RunID, now, machineID)
+		if err != nil {
+			return false, err
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			return false, err
+		}
+		return true, tx.Commit()
+	}()
+	if err != nil || !restored {
+		a.log.Warn("claimed update schedule could not be restored", zap.String("machine", machineID), zap.String("run", run.RunID), zap.Error(err))
+		a.cancelPreparedUpgradeRun(machineID, &upgradeAttempt{RunID: run.RunID, RunOwner: run.AccountID}, "state_changed")
+		return
+	}
+	u.mu.Lock()
+	if u.rows == nil {
+		u.rows = map[string]upgradeWaitRecord{}
+	}
+	rec := u.rows[machineID]
+	if rec.ScheduleRunID == "" {
+		rec.ScheduledBy, rec.ScheduledUntil, rec.ScheduleRunID, rec.ScheduleMode = run.AccountID, until, run.RunID, run.Mode
+		u.rows[machineID] = rec
+	}
+	u.mu.Unlock()
+	for i := range reasons {
+		reasons[i].RunID, reasons[i].Target = run.RunID, run.Target
+	}
+	if len(reasons) != 0 {
+		a.noteUpdateWait(machineID, "scheduled", reasons)
+	}
+}
+
 func (a *App) clearSettledSchedule(machineID, runID string) {
 	u := &a.upgradeWaiting
 	u.mu.Lock()

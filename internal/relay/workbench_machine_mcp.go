@@ -185,13 +185,24 @@ func machineUpdateReleaseJobs(blockers []wire.UpgradeBlocker) []machineUpdateRel
 	return jobs
 }
 
-func machineUpdateReceipt(run machineUpdateRunRecord) any {
+// machineUpdateReceipt derives a confirmation's receipt from whether the run was committed,
+// so the same ticket always gets the same answer (design v4 3a).
+func machineUpdateReceipt(run machineUpdateRunRecord) (any, error) {
 	if run.Mode == "cancel" || run.Mode == "when_idle" && run.Outcome == "scheduled" {
 		return decodePreviewResult(run.Receipt)
 	}
+	if run.Mode == "now" && len(run.Receipt) != 0 {
+		// Runs confirmed before v0.49.1 stored their receipt at confirmation; replay it.
+		// A mode=now schedule stores a "scheduled" receipt and is derived like any other run.
+		if stored, err := decodePreviewResult(run.Receipt); err == nil {
+			if receipt, _ := stored.(map[string]any); receipt["status"] != "scheduled" {
+				return stored, nil
+			}
+		}
+	}
 	result := map[string]any{"runId": run.RunID, "target": run.Target}
 	switch run.Outcome {
-	case "dispatched", "updated":
+	case "dispatched", "updated", "unknown", "failed":
 		count := 0
 		for _, row := range run.Sessions {
 			if row.AfterUpdate == "auto_resume" {
@@ -202,12 +213,10 @@ func machineUpdateReceipt(run machineUpdateRunRecord) any {
 	case "scheduled":
 		result["status"], result["waitingFor"] = "scheduled", "release_job"
 		result["until"] = run.StartedAt.Add(fleetUpdatePolicy.ScheduleWindow)
-	case "unknown":
-		result["status"] = "result_unknown"
 	default:
 		result["status"] = "preview_stale"
 	}
-	return result
+	return result, nil
 }
 
 func (a *App) workbenchUpdateMachine(ctx context.Context, owner, credential string, args machineToolArgs) (any, error) {
@@ -284,13 +293,14 @@ func (a *App) workbenchUpdateMachine(ctx context.Context, owner, credential stri
 				return map[string]any{"status": "preview_stale"}, nil
 			case !res.ScheduledUntil.IsZero():
 				return map[string]any{"status": "scheduled", "runId": res.RunID, "target": res.Target, "until": res.ScheduledUntil, "waitingFor": "release_job"}, nil
-			case res.Unknown:
-				return map[string]any{"status": "result_unknown", "runId": res.RunID, "target": res.Target}, nil
 			case res.Code == 0:
 				return map[string]any{"status": "update_started", "runId": res.RunID, "target": res.Target, "sessionsToResume": res.Planned}, nil
 			case res.Code == http.StatusForbidden:
 				return nil, errors.New("not_owner")
 			case res.Err == "update_in_progress":
+				if res.RunID == "" {
+					return map[string]any{"status": res.Err}, nil
+				}
 				return map[string]any{"status": res.Err, "runId": res.RunID}, nil
 			case res.Err == "backoff":
 				return map[string]any{"status": res.Err, "nextAt": res.NextAt}, nil
@@ -407,6 +417,11 @@ func (a *App) workbenchUpdateMachine(ctx context.Context, owner, credential stri
 	}
 	if mode == "now" && len(releaseJobs) > 0 {
 		preview["effect"] = "Installs after the release job finishes. Conversations continue until installation begins."
+	}
+	if hello, ok := a.upgradeScheduler.candidate(m.ID); ok && mode == "now" && containsStr(hello.FailedVersions, target) {
+		// Only a confirmed install-now retries a version that failed here; automatic and idle-time installs don't.
+		preview["failedHere"] = true
+		preview["failedHereNote"] = "This version did not install on this computer last time."
 	}
 	if mode == "when_idle" {
 		preview["effect"] = "Wait until work is idle. Open conversations will disconnect when installation begins; eligible conversations will be resumed."

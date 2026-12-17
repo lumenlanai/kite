@@ -274,33 +274,12 @@ func (a *App) prepareShutdownList(ctx context.Context, machineID string, attempt
 	return rollback, nil
 }
 
-// beginUpgradeShutdown remains available to the existing resume scenario fixture.
-func (a *App) beginUpgradeShutdown(machineID, target, actor string) bool {
-	m, ok := a.registry.Get(machineID)
-	if !ok {
-		return false
-	}
-	attempt := a.reserveAttemptLocked(m, target, "auto", a.sessions.now(), machineUpdateRunRecord{})
-	if attempt == nil {
-		return false
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), fleetUpdatePolicy.Heartbeat)
-	defer cancel()
-	if _, err := a.prepareShutdownList(ctx, machineID, attempt); err != nil {
-		a.setUpgradeAttemptLocked(machineID, nil)
-		a.upgradeScheduler.clearDrain(machineID)
-		return false
-	}
-	a.commitShutdownLocked(machineID, attempt)
-	return true
-}
-
 func (a *App) commitShutdownLocked(machineID string, attempt *upgradeAttempt) {
 	attempt.Phase = "shutdown_sent"
 	a.sendUpgradeShutdownFrames(machineID, a.recordsForAttempt(machineID, attempt))
 	a.armUpgradeShutdownDeadline(machineID, attempt.ID)
 	a.closeUpdateWindowLocked(machineID, updateWindowHandedOff, a.sessions.now())
-	a.audit.Log(AuditEntry{Kind: AuditDaemonUpgrade, MachineID: machineID, Actor: attempt.RunOwner,
+	a.deferUpgradeAudit(machineID, AuditEntry{Kind: AuditDaemonUpgrade, MachineID: machineID, Actor: attempt.RunOwner,
 		Detail: fmt.Sprintf("shutdown list %s: %d sessions, run=%s", upgradeShutdownListKey(machineID, attempt.Target), attempt.ListSize, attempt.RunID)})
 }
 
@@ -483,7 +462,7 @@ func (a *App) sendAttemptForceLocked(machineID, attemptID, detail string) (bool,
 	a.upgradeScheduler.markShutdownForced(machineID, attempt.Target)
 	a.upgradeBackoff.mark(machineID, attempt.Target, now)
 	a.registry.SetUpgradeStatus(machineID, "upgrading", "")
-	a.audit.Log(AuditEntry{Kind: AuditDaemonUpgrade, MachineID: machineID, Actor: attempt.RunOwner,
+	a.deferUpgradeAudit(machineID, AuditEntry{Kind: AuditDaemonUpgrade, MachineID: machineID, Actor: attempt.RunOwner,
 		Detail: fmt.Sprintf("force upgrade to %s (%s), run=%s", attempt.Target, detail, attempt.RunID)})
 	return true, wire.UpdateWaitReason{}
 }
@@ -685,11 +664,13 @@ func (a *App) attemptTargetAvailable(machineID string, attempt *upgradeAttempt) 
 		return false
 	}
 	hello, ok := a.upgradeScheduler.candidate(machineID)
-	return !ok || !containsStr(hello.FailedVersions, attempt.Target)
+	// A user-confirmed install may retry a version this computer marked as bad; A and S may not.
+	return !ok || attempt.Owner == "manual" || !containsStr(hello.FailedVersions, attempt.Target)
 }
 
 // recoverUpgradeAttemptLocked reads the persisted list only when no attempt is being prepared.
-func (a *App) recoverUpgradeAttemptLocked(m Machine, now time.Time) (*upgradeAttempt, []Session) {
+// runOwner is the machine owner, read before the lock; it is restored on attempts bound to a run.
+func (a *App) recoverUpgradeAttemptLocked(m Machine, now time.Time, runOwner string) (*upgradeAttempt, []Session) {
 	rows := a.openUpgradeShutdownRecords(m.ID)
 	if len(rows) == 0 {
 		return nil, nil
@@ -705,16 +686,27 @@ func (a *App) recoverUpgradeAttemptLocked(m Machine, now time.Time) (*upgradeAtt
 	if record.AttemptID != "" && len(group) != record.ListSize {
 		return nil, group
 	}
+	owner := record.Owner
 	for _, row := range group {
 		r := row.AutoUpgradeResume
-		if r.ListSize != record.ListSize || r.RunID != record.RunID || r.Owner != record.Owner {
+		if r.ListSize != record.ListSize || r.RunID != record.RunID {
 			return nil, group
 		}
+		if r.Owner == "manual" {
+			// A manual join rewrites the rows' owner after the fact; one rewritten row is enough.
+			owner = "manual"
+		}
 	}
-	attempt := &upgradeAttempt{ID: record.AttemptID, Target: record.To, Owner: record.Owner, RunID: record.RunID,
+	attempt := &upgradeAttempt{ID: record.AttemptID, Target: record.To, Owner: owner, RunID: record.RunID,
 		ReservedAt: record.DecidedAt, Deadline: now, Phase: "shutdown_sent", ListSize: len(group)}
 	if attempt.ID == "" {
 		attempt.ID, attempt.Legacy, attempt.Owner = uuid.NewString(), true, "auto"
+	} else if owner == "manual" || owner == "scheduled" || attempt.RunID != attempt.ID {
+		// CR D4: the run this attempt was bound to stays bound after a relay restart.
+		attempt.RunOwner = runOwner
+		if attempt.RunOwner == "" {
+			attempt.RunOwner = "relay"
+		}
 	}
 	if conn, ok := a.hub.DaemonConn(m.ID); ok {
 		attempt.ConnGen, attempt.ConnectedAt = conn.admissionGen, m.ConnectedAt
@@ -727,9 +719,11 @@ func (a *App) recoverUpgradeAttemptLocked(m Machine, now time.Time) (*upgradeAtt
 	return attempt, nil
 }
 
-func (a *App) expireIncompleteUpgradeList(rows []Session) {
+// expireIncompleteUpgradeList reports whether every row was expired.
+func (a *App) expireIncompleteUpgradeList(rows []Session) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), fleetUpdatePolicy.Heartbeat)
 	defer cancel()
+	ok := true
 	for _, row := range rows {
 		_, err := a.sessions.updateSessionContext(ctx, row.ID, sessionUpdateAutoUpgradeResume, func(next *Session) bool {
 			if next.AutoUpgradeResume != row.AutoUpgradeResume {
@@ -741,9 +735,11 @@ func (a *App) expireIncompleteUpgradeList(rows []Session) {
 			return true
 		})
 		if err != nil {
+			ok = false
 			a.log.Warn("incomplete shutdown list expiration failed", zap.String("session", row.ID), zap.Error(err))
 		}
 	}
+	return ok
 }
 
 // continueUpgradeShutdown is evaluated by the executor after a wake or a deadline.
@@ -756,13 +752,25 @@ func (a *App) continueUpgradeShutdown(m Machine, attempt *upgradeAttempt, now ti
 		return attempt.FinishOutcome
 	}
 	conn, online := a.hub.DaemonConn(m.ID)
-	if need, err := machineNeedsUpgrade(&m, attempt.Target); online && err == nil && !need &&
-		now.Sub(m.ConnectedAt) >= updatepolicy.UpgradeHealthBackstop {
-		attempt.Phase = "ending"
-		return upgradeOutcomeUpdated
+	if need, err := machineNeedsUpgrade(&m, attempt.Target); online && err == nil && !need {
+		if now.Sub(m.ConnectedAt) >= updatepolicy.UpgradeHealthBackstop {
+			attempt.Phase = "ending"
+			return upgradeOutcomeUpdated
+		}
+		// CR F2: the new version is already connected, so admission reopens now; the
+		// attempt ends as updated at the backstop unless the healthy report comes first.
+		a.upgradeScheduler.clearDrain(m.ID)
+		a.scheduleUpgradeRetry(m.ID, m.ConnectedAt.Add(updatepolicy.UpgradeHealthBackstop).Sub(now))
+		return ""
 	}
 	if now.Sub(attempt.ReservedAt) > updatepolicy.UpgradeShutdownListTTL ||
 		!a.daemonReleaseChecking(attempt.Target) && !a.attemptTargetAvailable(m.ID, attempt) {
+		attempt.Phase = "ending"
+		return upgradeOutcomeNotRun
+	}
+	if attempt.Owner == "auto" && attempt.ForcedAt.IsZero() && !a.releaseHooks().RolloutOpen() {
+		// CR D2: an automatic attempt that has not sent Force stops when the rollout closes.
+		a.noteAttemptWait(m.ID, attempt, wire.UpdateWaitReason{Code: "rollout_closed", Target: attempt.Target}, now)
 		attempt.Phase = "ending"
 		return upgradeOutcomeNotRun
 	}

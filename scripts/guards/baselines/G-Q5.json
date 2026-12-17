@@ -76,7 +76,6 @@
     "internal/relay/app.go::newAppWithBundle@750",
     "internal/relay/archive_api.go::App.postSessionArchive@200",
     "internal/relay/audit_merged.go::App.buildAuditMerged@350",
-    "internal/relay/autoupdate.go::App.maybeDispatchUpgradeLocked@250",
     "internal/relay/config.go::LoadConfig@350",
     "internal/relay/conv_answer.go::App.rememberDSHAsks@300",
     "internal/relay/conv_file_tool.go::App.readConversationFile@200",

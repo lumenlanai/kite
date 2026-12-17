@@ -191,9 +191,11 @@ type App struct {
 	// upgradeShutdownForceDelay 是关停截止点（I2：CloseLimit + 10s）。字段而非常量：用例要把它调短。
 	upgradeShutdownForceDelay time.Duration
 	upgradeAfterFunc          func(time.Duration, func()) *time.Timer
-	restartResultLocks        keyedLock
-	restartAuditLimiter       *ratelimit.Keyed
-	sessionSnapshotWaits      sync.Map
+	// upgradeRecheckHook 只给确定性竞态测试用：执行者写完名单与 run、回锁复核之前调用。生产不设。
+	upgradeRecheckHook   func(machineID string)
+	restartResultLocks   keyedLock
+	restartAuditLimiter  *ratelimit.Keyed
+	sessionSnapshotWaits sync.Map
 	// resumeTexts：resume_session 带的话送到哪一步了（内存态，见 session_resume_text.go）。
 	resumeTexts    resumeTextTracker
 	termInputWaits sync.Map

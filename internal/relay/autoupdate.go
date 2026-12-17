@@ -57,6 +57,7 @@ type daemonUpgradeMachineState struct {
 	workGen          uint64
 	workAt           time.Time
 	shellsWaited     string
+	audits           []AuditEntry // written after the machine lifecycle lock is released
 }
 
 type upgradeFailBackoff struct {
@@ -403,6 +404,29 @@ type upgradeAttempt struct {
 	Schedule                                    machineUpdateRunRecord
 }
 
+// deferUpgradeAudit queues an audit entry produced under the machine lifecycle lock;
+// flushUpgradeAudit writes the queue once the caller has released that lock (CR F3).
+func (a *App) deferUpgradeAudit(machineID string, entry AuditEntry) {
+	s := a.upgradeScheduler
+	s.mu.Lock()
+	state := s.stateLocked(machineID)
+	state.audits = append(state.audits, entry)
+	s.mu.Unlock()
+}
+
+func (a *App) flushUpgradeAudit(machineID string) {
+	s := a.upgradeScheduler
+	s.mu.Lock()
+	var entries []AuditEntry
+	if state := s.machines[machineID]; state != nil {
+		entries, state.audits = state.audits, nil
+	}
+	s.mu.Unlock()
+	for _, entry := range entries {
+		a.audit.Log(entry)
+	}
+}
+
 func (a *App) noteMachineWork(machineID string, now time.Time) {
 	s := a.upgradeScheduler
 	s.mu.Lock()
@@ -504,12 +528,15 @@ func (a *App) runUpgradeRound(machineID string, now time.Time) {
 	}
 	rec := a.upgradeWaiting.schedule(machineID)
 	var run machineUpdateRunRecord
+	runUnavailable := false
 	if rec.ScheduleRunID != "" && now.Before(rec.ScheduledUntil) && a.hasMachineUpdatePersistence() {
 		ctx, cancel := context.WithTimeout(context.Background(), fleetUpdatePolicy.Heartbeat)
 		var err error
 		run, _, err = a.loadMachineUpdateRun(ctx, rec.ScheduledBy, machineID, rec.ScheduleRunID)
 		cancel()
 		if err != nil {
+			// CR F5: keep this round's state_unavailable instead of clearing it below.
+			runUnavailable = true
 			a.noteUpdateWait(machineID, "scheduled", []wire.UpdateWaitReason{{Code: "state_unavailable", RunID: rec.ScheduleRunID}})
 			a.scheduleUpgradeRetry(machineID, fleetUpdatePolicy.Heartbeat)
 		}
@@ -521,6 +548,10 @@ func (a *App) runUpgradeRound(machineID string, now time.Time) {
 			_, _, _ = a.upgradeWaiting.observe(ctx, machineID, true, false, now)
 			cancel()
 		}
+	}
+	var runOwner string
+	if a.currentUpgradeAttempt(machineID) == nil && a.hasOpenUpgradeShutdown(machineID) {
+		runOwner, _, _ = lookupMachineOwner(a.authn, machineID)
 	}
 	unlock := a.lockMachineLifecycle(machineID)
 	m, exists = a.registry.Get(machineID)
@@ -534,17 +565,22 @@ func (a *App) runUpgradeRound(machineID string, now time.Time) {
 	attempt := a.currentUpgradeAttempt(machineID)
 	if attempt == nil {
 		var incomplete []Session
-		attempt, incomplete = a.recoverUpgradeAttemptLocked(m, now)
+		attempt, incomplete = a.recoverUpgradeAttemptLocked(m, now, runOwner)
 		if len(incomplete) != 0 {
 			unlock()
-			a.expireIncompleteUpgradeList(incomplete)
-			a.wakeUpgrade(machineID)
+			if a.expireIncompleteUpgradeList(incomplete) {
+				a.wakeUpgrade(machineID)
+			} else {
+				// CR F4: retry after a heartbeat instead of spinning while the store is unavailable.
+				a.scheduleUpgradeRetry(machineID, fleetUpdatePolicy.Heartbeat)
+			}
 			return
 		}
 	}
 	if attempt != nil {
 		outcome := a.continueUpgradeShutdown(m, attempt, now)
 		unlock()
+		a.flushUpgradeAudit(machineID)
 		if a.refreshMachineUpdateSnapshot(machineID, now) {
 			a.broadcastFleet()
 		}
@@ -579,7 +615,9 @@ func (a *App) runUpgradeRound(machineID string, now time.Time) {
 	if len(auto) > 0 {
 		a.logUpgradeBlocked(machineID, auto[0], source)
 	}
-	a.noteUpdateWait(machineID, "scheduled", scheduled)
+	if !runUnavailable {
+		a.noteUpdateWait(machineID, "scheduled", scheduled)
+	}
 	for _, reason := range scheduled {
 		if !reason.NextAt.IsZero() {
 			a.scheduleUpgradeRetry(machineID, reason.NextAt.Sub(now))
@@ -643,6 +681,9 @@ func (a *App) prepareUpgradeAttempt(machineID string, attempt *upgradeAttempt) m
 		rollback()
 		return a.rejectUpgradePreparation(machineID, attempt, err)
 	}
+	if a.upgradeRecheckHook != nil {
+		a.upgradeRecheckHook(machineID)
+	}
 	unlock := a.lockMachineLifecycle(machineID)
 	m, exists := a.registry.Get(machineID)
 	conn, online := a.hub.DaemonConn(machineID)
@@ -655,13 +696,20 @@ func (a *App) prepareUpgradeAttempt(machineID string, attempt *upgradeAttempt) m
 	if valid && attempt.Owner == "auto" {
 		valid = a.releaseHooks().RolloutOpen()
 	}
+	var reasons []wire.UpdateWaitReason
 	if valid && attempt.Owner == "scheduled" {
-		valid = len(a.recheckScheduledAttempt(m, attempt, attempt.Schedule)) == 0
+		reasons = a.recheckScheduledAttempt(m, attempt, attempt.Schedule)
+		valid = len(reasons) == 0
 	}
 	if !valid {
 		unlock()
 		rollback()
-		a.cancelPreparedUpgradeRun(machineID, attempt, "state_changed")
+		if attempt.Manual == nil && attempt.Schedule.RunID != "" {
+			// CR F1: a claimed schedule goes back to waiting instead of being cancelled.
+			a.restoreClaimedSchedule(machineID, attempt.Schedule, reasons)
+		} else {
+			a.cancelPreparedUpgradeRun(machineID, attempt, "state_changed")
+		}
 		a.rejectUpgradePreparation(machineID, attempt, nil)
 		return machineUpgradeResult{Changed: true}
 	}
@@ -673,6 +721,7 @@ func (a *App) prepareUpgradeAttempt(machineID string, attempt *upgradeAttempt) m
 		a.noteAttemptWait(machineID, attempt, reason, a.sessions.now())
 	}
 	unlock()
+	a.flushUpgradeAudit(machineID)
 	a.refreshMachineUpdateSnapshot(machineID, a.sessions.now())
 	a.broadcastFleet()
 	return machineUpgradeResult{RunID: attempt.RunID, Target: attempt.Target, Planned: attempt.ListSize, Unknown: attempt.Owner == "manual" && !sent}
@@ -725,9 +774,7 @@ func (a *App) evaluateAutoLocked(machineID string, hello wire.Hello, windowNow t
 				waitFor("rollout_closed")
 			}
 		}
-		a.abortAttemptIfAutoLocked(machineID)
-		a.upgradeScheduler.cancelRetry(machineID)
-		a.closeUpdateWindowLocked(machineID, updateWindowTargetGone, windowNow)
+		a.standDownAutoLocked(machineID, windowNow)
 		return
 	}
 	if target == "" {
@@ -744,18 +791,14 @@ func (a *App) evaluateAutoLocked(machineID string, hello wire.Hello, windowNow t
 				check.mu.Unlock()
 			}
 		}
-		a.abortAttemptIfAutoLocked(machineID)
-		a.upgradeScheduler.cancelRetry(machineID)
-		a.closeUpdateWindowLocked(machineID, updateWindowTargetGone, windowNow)
+		a.standDownAutoLocked(machineID, windowNow)
 		return
 	}
 	// A container daemon's version is fixed by its image digest and the container is
 	// discarded after use; a fleet rollout would only restart it mid-start.
 	if !wire.HasCap(hello.Caps, wire.CapAutoUpdate) || wire.HasCap(hello.Caps, wire.CapContainerMode) {
 		waitFor("not_applicable")
-		a.abortAttemptIfAutoLocked(machineID)
-		a.upgradeScheduler.cancelRetry(machineID)
-		a.closeUpdateWindowLocked(machineID, updateWindowTargetGone, windowNow)
+		a.standDownAutoLocked(machineID, windowNow)
 		return
 	}
 	// 收敛判据（[根治 2026-06-26 生产 P0]，relay 与 daemon 共用 internal/release）：
@@ -771,23 +814,17 @@ func (a *App) evaluateAutoLocked(machineID string, hello wire.Hello, windowNow t
 		// 畸形版本串（dev 构建 / 非法 tag）：保守不推，但落一行 debug 留痕便于排查（否则无声忽略）。
 		a.log.Debug("kite-relay: 自更新收敛判据无法比较，跳过下发",
 			zap.String("machine", machineID), zap.String("cur", cur), zap.String("target", target), zap.Error(err))
-		a.abortAttemptIfAutoLocked(machineID)
-		a.upgradeScheduler.cancelRetry(machineID)
-		a.closeUpdateWindowLocked(machineID, updateWindowTargetGone, windowNow)
+		a.standDownAutoLocked(machineID, windowNow)
 		return
 	}
 	if !need {
-		a.abortAttemptIfAutoLocked(machineID)
-		a.upgradeScheduler.cancelRetry(machineID)
-		a.closeUpdateWindowLocked(machineID, updateWindowTargetGone, windowNow)
+		a.standDownAutoLocked(machineID, windowNow)
 		return
 	}
 	// halt-on-error：该目标版本已被多机报失败而 halt → 不再向任何机推，等运维换版本。
 	if a.rollout.isHalted(target) {
 		waitFor("target_halted")
-		a.abortAttemptIfAutoLocked(machineID)
-		a.upgradeScheduler.cancelRetry(machineID)
-		a.closeUpdateWindowLocked(machineID, updateWindowTargetGone, windowNow)
+		a.standDownAutoLocked(machineID, windowNow)
 		a.log.Warn("kite-relay: 目标版本已 halt，跳过下发自更新",
 			zap.String("machine", machineID), zap.String("target", target))
 		return
@@ -796,34 +833,19 @@ func (a *App) evaluateAutoLocked(machineID string, hello wire.Hello, windowNow t
 	if hello.FailedVersionReasons[target] == selfupdate.ReasonSteadyPayloadVanished || hello.LauncherRecovery != nil && hello.LauncherRecovery.Reason == selfupdate.ReasonSteadyPayloadVanished && hello.LauncherRecovery.VanishedVersion != "" && hello.LauncherRecovery.VanishedVersion == target {
 		waitFor("target_failed_here")
 		source = selfupdate.ReasonSteadyPayloadVanished
-		a.abortAttemptIfAutoLocked(machineID)
-		a.upgradeScheduler.cancelRetry(machineID)
-		a.closeUpdateWindowLocked(machineID, updateWindowTargetGone, windowNow)
+		a.standDownAutoLocked(machineID, windowNow)
 		return
 	}
 	if containsStr(hello.FailedVersions, target) {
 		waitFor("target_failed_here")
 		source = hello.FailedVersionReasons[target]
-		a.abortAttemptIfAutoLocked(machineID)
-		a.upgradeScheduler.cancelRetry(machineID)
-		a.closeUpdateWindowLocked(machineID, updateWindowTargetGone, windowNow)
+		a.standDownAutoLocked(machineID, windowNow)
 		a.log.Warn("kite-relay: 该机已标目标为坏版本（曾回滚），跳过下发",
 			zap.String("machine", machineID), zap.String("target", target))
 		return
 	}
 
-	s := a.upgradeScheduler
-	s.mu.Lock()
-	state := s.stateLocked(machineID)
-	window := state.window
-	if state.shellsWaited != target {
-		state.shellsWaited = ""
-	}
-	if window.id != "" && !window.handedOff && window.target == target && !windowNow.Before(window.until) {
-		state.shellsWaited = target
-	}
-	shellsReleased := state.shellsWaited == target
-	s.mu.Unlock()
+	window, shellsReleased := a.autoShellsReleased(machineID, target, windowNow)
 	if window.id != "" && window.target != target {
 		a.closeUpdateWindowLocked(machineID, updateWindowTargetGone, windowNow)
 	}
@@ -878,6 +900,29 @@ func (a *App) evaluateAutoLocked(machineID string, hello wire.Hello, windowNow t
 	}
 	ready = true
 	return
+}
+
+// standDownAutoLocked is the common exit of evaluateAutoLocked's gate branches.
+func (a *App) standDownAutoLocked(machineID string, windowNow time.Time) {
+	a.abortAttemptIfAutoLocked(machineID)
+	a.upgradeScheduler.cancelRetry(machineID)
+	a.closeUpdateWindowLocked(machineID, updateWindowTargetGone, windowNow)
+}
+
+// autoShellsReleased records that the update window for target reached its deadline (§2.8).
+func (a *App) autoShellsReleased(machineID, target string, windowNow time.Time) (updateWindow, bool) {
+	s := a.upgradeScheduler
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := s.stateLocked(machineID)
+	window := state.window
+	if state.shellsWaited != target {
+		state.shellsWaited = ""
+	}
+	if window.id != "" && !window.handedOff && window.target == target && !windowNow.Before(window.until) {
+		state.shellsWaited = target
+	}
+	return window, state.shellsWaited == target
 }
 
 // upgradeDelaySeconds 据当前在线 fleet 规模算错峰窗口：relay 重启 = 全 fleet 同时

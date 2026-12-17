@@ -506,19 +506,32 @@ func (a *App) cancelTimedOutUpgrade(_ context.Context, machineID string, now tim
 		return
 	}
 	attempt := a.currentUpgradeAttempt(machineID)
+	if attempt != nil && attempt.Phase == "ending" {
+		unlock() // another caller is already ending this attempt
+		return
+	}
 	frame, err := wire.NewFrame(wire.TypeDaemonUpgrade, wire.DaemonUpgrade{
 		TargetVersion: target, Cancel: true, ExpiresAt: now.UTC().Add(fleetUpdatePolicy.InstallTimeout).Format(time.RFC3339Nano),
 	})
 	if err == nil {
 		a.hub.SendToDaemon(machineID, frame)
 	}
-	a.setUpgradeAttemptLocked(machineID, nil)
-	a.upgradeScheduler.clearDrain(machineID)
-	a.upgradeScheduler.clearShutdown(machineID)
+	if attempt != nil {
+		// Same order as finishUpgradeAttempt: the list is handed back before the attempt
+		// is cleared, so a wake in between cannot rebuild the attempt from planned rows.
+		attempt.Phase = "ending"
+	}
 	a.upgradeScheduler.noteFailure(machineID, target, now, time.Time{})
 	unlock()
 
 	a.resumeFromShutdownList(machineID, target, upgradeOutcomeNotRun)
+	unlock = a.lockMachineLifecycle(machineID)
+	if a.currentUpgradeAttempt(machineID) == attempt {
+		a.setUpgradeAttemptLocked(machineID, nil)
+		a.upgradeScheduler.clearDrain(machineID)
+		a.upgradeScheduler.clearShutdown(machineID)
+	}
+	unlock()
 	runID := uuid.NewString()
 	if attempt != nil {
 		runID = attempt.RunID

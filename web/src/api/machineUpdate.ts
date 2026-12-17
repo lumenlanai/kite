@@ -29,6 +29,8 @@ export interface MachineUpdatePreview {
   activeRemoteCommands: Array<{ id: string; summary: string; startedAt: string }>
   releaseJobs?: Array<{ jobId: string }>
   pendingStarts?: number
+  /** 这个目标版本上次在这台电脑上没装好；只有「立即更新」会再试。 */
+  failedHere?: boolean
   yourConversationInterrupted?: boolean
   expiresAt: string
   /** 确认时必须原样带回：服务端据此核对「预览之后范围没变」，并保证同一张票只结算一次。 */

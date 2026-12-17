@@ -150,7 +150,12 @@ func (a *App) startMachineUpgradeTracked(actor, id string, resume bool, origin a
 			return a.joinMachineUpgrade(ctx, attempt, run)
 		}
 		unlock()
-		return machineUpgradeResult{RunID: attempt.RunID, Code: http.StatusConflict, Err: "update_in_progress"}
+		runID := attempt.RunID
+		if attempt.Phase == "reserved" || attempt.RunOwner == "" {
+			// CR D3: no run can be queried yet (still writing the list, or an unbound automatic attempt).
+			runID = ""
+		}
+		return machineUpgradeResult{RunID: runID, Code: http.StatusConflict, Err: "update_in_progress"}
 	}
 	if reason, source := a.upgradeSendWaitReason(id, target, now, true); reason.Code != "" {
 		unlock()
@@ -205,9 +210,31 @@ func (a *App) joinMachineUpgrade(ctx context.Context, attempt *upgradeAttempt, r
 	attempt.Owner, attempt.RunOwner = "manual", run.AccountID
 	sent, reason := a.sendAttemptForceLocked(run.MachineID, attempt.ID, "user-forced")
 	a.noteAttemptWait(run.MachineID, attempt, reason, a.sessions.now())
+	rows := a.recordsForAttempt(run.MachineID, attempt)
 	unlock()
+	a.flushUpgradeAudit(run.MachineID)
+	a.markShutdownListManual(ctx, rows)
 	a.wakeUpgrade(run.MachineID)
 	return machineUpgradeResult{RunID: run.RunID, Target: run.Target, Planned: attempt.ListSize, Unknown: !sent}
+}
+
+// markShutdownListManual records on the list that a manual run now owns the attempt, so a
+// relay restart rebuilds it as bound to that run (CR D4).
+func (a *App) markShutdownListManual(ctx context.Context, rows []Session) {
+	for _, row := range rows {
+		if _, err := a.sessions.updateSessionContext(ctx, row.ID, sessionUpdateAutoUpgradeResume, func(next *Session) bool {
+			if next.AutoUpgradeResume == nil || next.AutoUpgradeResume.Result != upgradeResumePlanned ||
+				next.AutoUpgradeResume.AttemptID != row.AutoUpgradeResume.AttemptID || next.AutoUpgradeResume.Owner == "manual" {
+				return false
+			}
+			record := *next.AutoUpgradeResume
+			record.Owner = "manual"
+			next.AutoUpgradeResume = &record
+			return true
+		}); err != nil {
+			a.log.Warn("shutdown list owner update failed", zap.String("session", row.ID), zap.Error(err))
+		}
+	}
 }
 
 // ── 改设置 ──
@@ -657,6 +684,26 @@ func (a *App) writeMachineUpdateSchedule(ctx context.Context, owner, credential,
 	return out, nil
 }
 
+func (a *App) settledScheduleCancelResult(ctx context.Context, owner, machineID, runID string) (any, error) {
+	run, found, err := a.loadMachineUpdateRun(ctx, owner, machineID, runID)
+	if err != nil || !found {
+		return nil, errors.New("request_unavailable")
+	}
+	if run.Outcome == "scheduled" {
+		return nil, errors.New("request_unavailable")
+	}
+	a.clearSettledSchedule(machineID, runID)
+	switch run.Outcome {
+	case "cancelled":
+		return map[string]any{"status": "schedule_cancelled"}, nil
+	case "expired":
+		return nil, errors.New("nothing_scheduled")
+	default:
+		receipt, _ := machineUpdateReceipt(run)
+		return receipt, nil
+	}
+}
+
 func (a *App) skipMachineUpdateWindow(owner, machineID, target, windowID string) (any, error) {
 	unlock := a.lockMachineLifecycle(machineID)
 	defer func() {
@@ -713,7 +760,9 @@ func (a *App) cancelMachineUpdateSchedule(ctx context.Context, owner, credential
 		return nil, errors.New("request_unavailable")
 	}
 	if !changed {
-		return nil, errors.New("update_in_progress")
+		// CR D5: someone else settled this schedule first; answer with what actually happened.
+		_ = tx.Rollback()
+		return a.settledScheduleCancelResult(ctx, owner, machineID, expectedRunID)
 	}
 	receipt, _ := json.Marshal(map[string]any{"status": "schedule_cancelled"})
 	err = insertMachineUpdateRun(ctx, tx, machineUpdateRunRecord{
