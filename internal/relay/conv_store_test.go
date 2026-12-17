@@ -936,9 +936,12 @@ func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
 		previous := a.accountOps
 		release := sync.OnceFunc(func() { a.accountOps = previous; close(resume) })
 		t.Cleanup(release)
+		var gated atomic.Bool
 		a.accountOps = folderTestGate{admit: func(c context.Context) (context.Context, func(), error) {
-			close(hit)
-			<-resume
+			if gated.CompareAndSwap(false, true) {
+				close(hit)
+				<-resume
+			}
 			return c, func() {}, nil
 		}}
 		return hit, release
