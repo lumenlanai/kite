@@ -142,7 +142,7 @@ func storageConvKeys(ctx context.Context, q queryer, owner string, items []stora
 		params := append([]any{owner}, values...)
 		rows, err := q.QueryContext(ctx, `SELECT p.session_id,p.object_key,p.index_key,p.state
 			FROM conv_archive_parts p JOIN conv_streams s ON s.session_id=p.session_id
-			WHERE s.owner=? AND p.session_id IN (`+in+`) ORDER BY p.session_id,p.part_no`, params...)
+			WHERE s.owner=? AND p.session_id IN (`+in+`) AND p.state<>'reaping' ORDER BY p.session_id,p.part_no`, params...)
 		if err != nil {
 			return nil, err
 		}
@@ -162,7 +162,7 @@ func storageConvKeys(ctx context.Context, q queryer, owner string, items []stora
 		}
 		rows, err = q.QueryContext(ctx, `SELECT b.session_id,s.machine_id,b.blob_id,b.writer_id,b.state
 			FROM conv_blobs b JOIN conv_streams s ON s.session_id=b.session_id
-			WHERE s.owner=? AND b.session_id IN (`+in+`) ORDER BY b.session_id,b.blob_id`, params...)
+			WHERE s.owner=? AND b.session_id IN (`+in+`) AND b.state<>'reaping' ORDER BY b.session_id,b.blob_id`, params...)
 		if err != nil {
 			return nil, err
 		}

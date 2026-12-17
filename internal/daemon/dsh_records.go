@@ -265,8 +265,11 @@ func (s *acpSession) recordHistoryLocked(ev dshHistoryFact) {
 
 // restoreHistoryLocked runs before FIFO/asks and before the new peer starts.
 func (s *acpSession) restoreHistoryLocked() {
-	_, projection, seq, _ := s.rec.replayHistory()
+	_, projection, seq, incomplete := s.rec.replayHistory()
 	s.restoreProjectionHistory(projection)
+	if incomplete {
+		s.convStream.markIncomplete(s.rec.path, "head_skipped")
+	}
 	s.seq = seq
 }
 
@@ -274,12 +277,25 @@ func (s *acpSession) restoreHistoryLocked() {
 func (s *acpSession) restoreProjectionHistory(events []dshHistoryFact) {
 	s.proj.Muted(true)
 	s.proj.Replaying(true)
+	s.proj.HoldCommitted(true)
 	defer s.proj.Muted(false)
 	defer s.proj.Replaying(false)
+	defer s.proj.HoldCommitted(false)
 	var user dshHistoryFact
 	var userID string
 	users := make(map[string]dshHistoryFact)
 	var textID, text, thoughtID, thought string
+	var texts, thoughts int
+	var textAt int64
+	textHanded := true
+	// The live session hands the text to the projection at its flush points, recorded as
+	// empty text facts; the replay does the same so a version matches the one committed.
+	handText := func(at int64) {
+		if textID != "" && !textHanded {
+			s.proj.DSHText(textID, text, at)
+			textHanded = true
+		}
+	}
 	for _, ev := range events {
 		ev.Text = secretText(s.id, ev.Text)
 		ev.Attachments = slices.Clone(ev.Attachments)
@@ -291,7 +307,9 @@ func (s *acpSession) restoreProjectionHistory(events []dshHistoryFact) {
 		case dshHistoryUser:
 			user = ev
 		case dshHistoryTurnOpen:
+			handText(textAt)
 			textID, text, thoughtID, thought = "", "", "", ""
+			texts, thoughts = 0, 0
 			s.proj.DSHTurnOpen(ev.TurnID, ev.At)
 			clear(users)
 			userID = user.ProjectionID
@@ -301,6 +319,7 @@ func (s *acpSession) restoreProjectionHistory(events []dshHistoryFact) {
 			users[userID] = user
 			s.proj.DSHUser(userID, user.Text, user.At, user.DeliveryID, user.Source, user.Sender, user.Attachments)
 		case dshHistoryUserJoin:
+			handText(textAt) // keeps the text ahead of the joined message
 			users[ev.ProjectionID] = ev
 			s.proj.DSHUser(ev.ProjectionID, ev.Text, ev.At, ev.DeliveryID, ev.Source, ev.Sender, ev.Attachments)
 		case dshHistoryUserAttachments:
@@ -315,24 +334,30 @@ func (s *acpSession) restoreProjectionHistory(events []dshHistoryFact) {
 			}
 		case dshHistoryText:
 			thoughtID, thought = "", ""
+			if ev.Text == "" {
+				handText(ev.At)
+				continue
+			}
 			if textID == "" {
-				s.text.counter++
-				textID = fmt.Sprintf("text:%s:%d", ev.TurnID, s.text.counter)
+				texts++
+				textID = fmt.Sprintf("text:%s:%d", ev.TurnID, texts)
 			}
 			text += ev.Text
-			s.proj.DSHText(textID, text, ev.At)
+			textAt, textHanded = ev.At, false
 		case dshHistoryThought:
+			handText(textAt)
 			textID, text = "", ""
 			if ev.Text == "" {
 				continue
 			}
 			if thoughtID == "" {
-				s.thought.counter++
-				thoughtID = fmt.Sprintf("thought:%s:%d", ev.TurnID, s.thought.counter)
+				thoughts++
+				thoughtID = fmt.Sprintf("thought:%s:%d", ev.TurnID, thoughts)
 			}
 			thought += ev.Text
 			s.proj.DSHThought(thoughtID, thought, ev.At)
 		case dshHistoryTool:
+			handText(textAt)
 			textID, text, thoughtID, thought = "", "", "", ""
 			if ev.Tool == nil || ev.Tool.ID == "" {
 				continue
@@ -361,6 +386,7 @@ func (s *acpSession) restoreProjectionHistory(events []dshHistoryFact) {
 				s.proj.DSHActionOutcome(actionID, tool.result(), tool.Changes, tool.Patches)
 			}
 		case dshHistoryTurnClose:
+			handText(textAt)
 			state := ev.TurnState
 			if state == "" {
 				state = wire.ConvTurnDone
@@ -368,6 +394,7 @@ func (s *acpSession) restoreProjectionHistory(events []dshHistoryFact) {
 			s.proj.DSHTurnClose(ev.TurnID, state, ev.EndReason, ev.At)
 		}
 	}
+	handText(textAt)
 }
 
 // dshAskRecord 是一个未关闭的提问（非阻塞 ask_user）的完整题面。重启后卡要原样回来，所以存全文，不存摘要。
@@ -400,7 +427,9 @@ type dshIdentity struct {
 }
 
 type dshStateDoc struct {
+	SessionID      string      `json:"sessionId,omitempty"`
 	ClosedAt       time.Time   `json:"closedAt,omitzero"`
+	CloseCode      string      `json:"closeCode,omitempty"`
 	Identity       dshIdentity `json:"identity,omitempty"`
 	RunID          string      `json:"runId"`
 	NativeID       string      `json:"nativeId,omitempty"`

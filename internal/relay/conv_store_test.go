@@ -2,15 +2,23 @@ package relay
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
 	sessiontools "github.com/lumenlanai/kite/mcptools"
@@ -19,6 +27,8 @@ import (
 	"github.com/lumenlanai/kite/relay/schedule"
 	"github.com/lumenlanai/kite/wire"
 )
+
+const convRedactionFixture = "ghp_" + "0123456789abcdefghijklmnopqrstuvwxyz"
 
 func TestConvIngestIdempotentBySessionSeq(t *testing.T) {
 	for _, backend := range []string{"memory", "mysql"} {
@@ -33,6 +43,11 @@ func TestConvIngestIdempotentBySessionSeq(t *testing.T) {
 				t.Cleanup(done)
 				a.convStore = mysqlConvStore{db: pg.db}
 				fixture := dbpolicytest.FixtureContext(ctx)
+				t.Cleanup(func() {
+					for _, table := range []string{"conv_items", "conv_hides", "conv_streams"} {
+						relaytest.CleanupSQL(t, pg.db, "DELETE FROM "+table+" WHERE session_id=?", sid)
+					}
+				})
 				if _, err := pg.db.ExecContext(fixture, `INSERT INTO conv_streams(session_id,owner,machine_id,vendor,state,meta_json,updated_at)
 					VALUES (?,?,?,'claude-code','live','{"complete":true}',NOW(6))`, sid, "userA", "m-waits"); err != nil {
 					t.Fatal(err)
@@ -105,13 +120,86 @@ func TestConvIngestIdempotentBySessionSeq(t *testing.T) {
 			if _, err := a.convStore.stream(ctx, open.SessionID); !errors.Is(err, sql.ErrNoRows) {
 				t.Fatalf("existing probe created a stream: %v", err)
 			}
-			open.SessionID = sid
-			req = wire.ConvIngest{SessionID: sid, Batch: 2, End: &wire.ConvIngestEnd{EndedAt: 5, Complete: true}}
+			open = wire.ConvStreamOpen{SessionID: sid, Vendor: "claude-code"}
+			rebuild := wire.ConvIngest{SessionID: sid, Batch: 3, Through: 3, Cursor: wire.ConvCursor{Gen: 1},
+				Items: []wire.ConvIngestItem{
+					{Item: wire.ConvItem{ID: "old-visible", Seq: 2, Ver: 1, Kind: wire.ConvKindText}},
+					{Item: wire.ConvItem{ID: "old-hidden", Seq: 3, Ver: 1, Kind: wire.ConvKindText}},
+				}, Rebuild: &wire.ConvRebuild{NewGen: 1}, Hide: &wire.ConvHideRange{}}
+			rebuilt, err := a.convStore.apply(ctx, "m-waits", rebuild)
+			mcpCheck.NoError(t, err)
+			mcpCheck.Equal(t, "ok", rebuilt.ack.Result)
+			update := wire.ConvIngest{SessionID: sid, Batch: 4, Gen: 1, Through: 3, Cursor: wire.ConvCursor{Gen: 1},
+				Hides: []wire.ConvSeqRange{{From: 3, To: 3}},
+				Items: []wire.ConvIngestItem{{Item: wire.ConvItem{ID: "first", Seq: 1, Ver: 3, Kind: wire.ConvKindUser, Text: "carried edit"}, Src: wire.ConvSrc{Pos: 30}}}}
+			updated, err := a.convStore.apply(ctx, "m-waits", update)
+			mcpCheck.NoError(t, err)
+			mcpCheck.Equal(t, 0, len(updated.ack.Rejected), "carried update")
+			var generation int
+			var version, pos int64
+			switch store := a.convStore.(type) {
+			case mysqlConvStore:
+				mcpCheck.NoError(t, store.db.QueryRowContext(ctx, `SELECT gen,ver,src_pos FROM conv_items WHERE session_id=? AND seq=1`, sid).Scan(&generation, &version, &pos))
+			case *memConvStore:
+				item := store.sessions[sid].items[1]
+				generation, version, pos = item.Gen, item.Item.Ver, item.Src.Pos
+			}
+			mcpCheck.Equal(t, 1, generation, "carried update generation")
+			mcpCheck.Equal(t, int64(3), version, "carried update version")
+			mcpCheck.Equal(t, int64(30), pos, "carried update source")
+			state, err = a.handleConvStreamOpen(ctx, "m-waits", "userA", 0, open)
+			if err != nil || len(state.Committed) != 2 || state.Committed[0].Seq != 1 || state.Committed[0].Ver != 3 ||
+				state.Committed[1].Seq != 2 || state.Committed[1].Ver != 1 {
+				t.Fatalf("reopen committed: %+v %v", state.Committed, err)
+			}
+			// Only the carried row still at its version moves; a fork in the
+			// same batch then finds it at its current position.
+			forked, err := a.convStore.apply(ctx, "m-waits", wire.ConvIngest{SessionID: sid, Batch: 5, Gen: 1, Through: 3,
+				Cursor: wire.ConvCursor{Gen: 1}, HideFromSrc: &wire.ConvSrc{Pos: 35}, Reanchor: []wire.ConvReanchor{
+					{ID: "first", Seq: 1, Ver: 2, Src: wire.ConvSrc{Pos: 99}}, {ID: "old-visible", Seq: 2, Ver: 1, Src: wire.ConvSrc{Pos: 40}}}})
+			mcpCheck.NoError(t, err)
+			mcpCheck.Equal(t, []wire.ConvSeqRange{{From: 2, To: 3}}, forked.hides, "fork inside the carried prefix")
+			dc.convStoreCap = true
+			waiting := wire.ConvItem{ID: "waiting", Seq: 4, Ver: 1, Kind: wire.ConvKindWaiting,
+				Permission: &wire.PermissionRequest{ReqID: "permission", SessionID: sid, Action: "exec", Command: convRedactionFixture},
+				Questions:  []wire.ConvQuestion{{Text: "Question", Answer: &wire.ConvQuestionAnswer{Text: convRedactionFixture}}},
+				Embeds:     []wire.ConvEmbed{{Kind: "followup", Layout: "inline", Directive: "followup", Prompt: convRedactionFixture}}}
+			frame := mustFrame(t, wire.TypeConvIngest, wire.ConvIngest{SessionID: sid, Batch: 5, Gen: 1, Through: 4,
+				Cursor: wire.ConvCursor{Gen: 1}, Items: []wire.ConvIngestItem{{Item: waiting}}})
+			mcpCheck.True(t, a.handleDaemonConnectionFrame("m-waits", dc, frame), "waiting frame handled")
+			var ack wire.ConvIngestAck
+			mcpCheck.NoError(t, nextConvTestFrame(t, dc, wire.TypeConvIngestAck).Decode(&ack))
+			mcpCheck.Equal(t, "ok", ack.Result)
+			rows, err := a.convStore.items(ctx, sid, 3, 0, 1, false, "")
+			mcpCheck.NoError(t, err)
+			mcpCheck.Equal(t, 1, len(rows))
+			item, err := decodeConvStoredItem(rows[0].Body)
+			raw, jsonErr := json.Marshal(item)
+			const masked = "[REDACTED:github-token]"
+			if err != nil || jsonErr != nil || bytes.Contains(raw, []byte(convRedactionFixture)) ||
+				item.ID != "waiting" || item.Seq != 4 || item.Ver != 1 || item.Permission == nil || item.Permission.Command != masked ||
+				len(item.Questions) != 1 || item.Questions[0].Answer == nil || item.Questions[0].Answer.Text != masked ||
+				len(item.Embeds) != 1 || item.Embeds[0].Prompt != masked {
+				t.Fatalf("waiting item was not fully redacted or lost its identity")
+			}
+			req = wire.ConvIngest{SessionID: sid, Batch: 6, Gen: 1, Through: 5, Cursor: wire.ConvCursor{Gen: 1},
+				Items: []wire.ConvIngestItem{{Item: wire.ConvItem{ID: "oversize", Seq: 5, Ver: 1, Kind: wire.ConvKindText, Text: strings.Repeat("中", 174763)}}}}
+			if out, err := a.convStore.apply(ctx, "m-waits", req); err != nil || len(out.ack.Rejected) != 1 || out.ack.Rejected[0].Code != "item_too_large" {
+				t.Fatalf("text limit: %+v %v", out.ack, err)
+			}
+			stream, err := a.convStore.stream(ctx, sid)
+			mcpCheck.NoError(t, err)
+			mcpCheck.False(t, stream.Meta.Complete)
+			rows, err = a.convStore.items(ctx, sid, 4, 0, 1, false, "")
+			mcpCheck.NoError(t, err)
+			mcpCheck.Equal(t, 0, len(rows))
+			open.Existing = true
+			req = wire.ConvIngest{SessionID: sid, Batch: 7, Gen: 1, Through: 5, Cursor: wire.ConvCursor{Gen: 1}, End: &wire.ConvIngestEnd{EndedAt: 5, Complete: true}}
 			if out, err := a.convStore.apply(ctx, "m-waits", req); err != nil || out.ack.Result != "ok" {
 				t.Fatalf("end: %+v %v", out.ack, err)
 			}
 			state, err = a.handleConvStreamOpen(ctx, "m-waits", "userA", 0, open)
-			if err != nil || state.State != convSealed || state.Through != 1 {
+			if err != nil || state.State != "sealed" || state.Through != 5 {
 				t.Fatalf("existing open changed sealed stream: %+v, %v", state, err)
 			}
 		})
@@ -190,15 +278,31 @@ func TestConvBlobRefRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := a.visibleConvStream(ctx, "userA", sid)
-	if err != nil {
-		t.Fatal(err)
+	token, err := a.authn.(*memAuthn).IssueOwnedChecked("m-waits", "userA", MachineScope{})
+	mcpCheck.NoError(t, err)
+	router := gin.New()
+	router.PUT("/v1/conv/blobs/:id", a.putConvBlob)
+	upload := func(body []byte) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPut, "/v1/conv/blobs/"+sha256Hex(body)+"?sessionId="+sid, bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token.Token)
+		req.Header.Set("Content-Type", "text/plain")
+		router.ServeHTTP(w, req)
+		return w
 	}
 	body := []byte(strings.Repeat("valid text 世界\n", 12000))
 	id := sha256Hex(body)
-	if err := a.storeConvBlob(ctx, s, id, body); err != nil {
-		t.Fatal(err)
+	mcpCheck.Equal(t, 200, upload(body).Code)
+	if w := upload(bytes.Repeat([]byte("a"), 8388609)); w.Code != 413 || w.Body.String() != `{"error":"blob_too_large"}` {
+		t.Fatalf("body limit: %d %s", w.Code, w.Body.String())
 	}
+	_, err = pg.db.ExecContext(ctx, `INSERT INTO conv_blobs(session_id,blob_id,bytes,created_at) VALUES(?,REPEAT('f',64),?,NOW(6))`, sid, 67108854-len(body))
+	mcpCheck.NoError(t, err)
+	if w := upload([]byte("12345678901")); w.Code != 413 || w.Body.String() != `{"error":"blob_quota"}` {
+		t.Fatalf("body quota: %d %s", w.Code, w.Body.String())
+	}
+	defer relaytest.CleanupSQL(t, pg.db, "DELETE FROM conv_streams WHERE session_id=?", sid)
+	defer relaytest.CleanupSQL(t, pg.db, "DELETE FROM conv_blobs WHERE session_id=?", sid)
 	var read bytes.Buffer
 	for offset := int64(0); ; {
 		raw, _ := json.Marshal(map[string]any{"sessionId": sid, "bodyRef": id, "offset": offset})
@@ -226,6 +330,66 @@ func TestConvArchivePartsAndPrune(t *testing.T) {
 	a.db, a.convStore = pg, mysqlConvStore{db: pg.db}
 	a.cfg.SessionArchiveEnable = true
 	a.archiveStore = &localArchiveStore{base: t.TempDir()}
+	archiveRepo := a.archiveRepo
+	a.archiveRepo = NewMysqlArchiveRepo(pg)
+	scheduled := "archive-generated-" + uuid.NewString()
+	overdue := "overdue-" + scheduled
+	for _, id := range []string{scheduled, overdue} {
+		for _, table := range []string{"conv_items", "conv_archive_parts", "conv_streams", "session_record_text", "session_archives"} {
+			defer relaytest.CleanupSQL(t, pg.db, "DELETE FROM "+table+" WHERE session_id=?", id)
+		}
+	}
+	for id, vendor := range map[string]string{scheduled: "claude-code", overdue: "opencode"} {
+		_, err := pg.db.ExecContext(ctx, `INSERT INTO conv_streams(session_id,owner,machine_id,vendor,state,meta_json,updated_at)
+			VALUES (?,'archive-fixture','machine',?,'live','{"complete":true}',NOW(6))`, id, vendor)
+		mcpCheck.NoError(t, err)
+	}
+	ended := time.Now().UTC().Add(-31 * time.Minute)
+	mcpCheck.NoError(t, NewMysqlSessionRepo(pg).SaveSession(Session{ID: overdue, MachineID: "machine", Agent: "opencode", Vendor: "opencode",
+		StartedAt: ended.Add(-time.Minute), UpdatedAt: ended, EndedAt: &ended}))
+	defer relaytest.CleanupSQL(t, pg.db, "DELETE FROM sessions WHERE id=?", overdue)
+	waiting := wire.ConvItem{ID: "a2", Seq: 2, Ver: 1, Kind: wire.ConvKindWaiting,
+		Permission: &wire.PermissionRequest{Command: convRedactionFixture}}
+	reqArchive := wire.ConvIngest{SessionID: scheduled, Batch: 1, Through: 3,
+		Items: []wire.ConvIngestItem{{Item: wire.ConvItem{ID: "a1", Seq: 1, Ver: 1, Kind: wire.ConvKindText}},
+			{Item: waiting}, {Item: wire.ConvItem{ID: "a3", Seq: 3, Ver: 1, Kind: wire.ConvKindText}}},
+		End: &wire.ConvIngestEnd{EndedAt: 1, Complete: true}}
+	if out, err := a.convStore.apply(ctx, "machine", reqArchive); err != nil || out.ack.Result != "ok" || len(out.ack.Rejected) != 0 {
+		t.Fatalf("archive ingest: %+v %v", out.ack, err)
+	}
+	outcome, err := a.convArchive(ctx)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, schedule.Worked, outcome)
+	if stream, err := a.convStore.stream(ctx, overdue); err != nil || stream.State != "sealed" || stream.Meta.Complete {
+		t.Fatalf("OpenCode overdue: state=%q complete=%v %v", stream.State, stream.Meta.Complete, err)
+	}
+	_, err = pg.db.ExecContext(ctx, `DELETE FROM conv_streams WHERE session_id=?`, overdue)
+	mcpCheck.NoError(t, err)
+	var generated convArchivePart
+	var stateGenerated string
+	var partCount int
+	if err := pg.db.QueryRowContext(ctx, `SELECT part_no,from_seq,to_seq,object_key,index_key,state,
+		(SELECT COUNT(*) FROM conv_archive_parts WHERE session_id=?) FROM conv_archive_parts WHERE session_id=?`, scheduled, scheduled).
+		Scan(&generated.Part, &generated.From, &generated.To, &generated.ObjectKey, &generated.IndexKey, &stateGenerated, &partCount); err != nil ||
+		partCount != 1 || stateGenerated != "ready" || generated.From != 1 || generated.To != 3 {
+		t.Fatalf("generated archive part = %+v %s (%d rows), %v", generated, stateGenerated, partCount, err)
+	}
+	idx, err := a.loadConvArchiveIndex(ctx, generated, scheduled)
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, 1, len(idx.Chunks))
+	generatedItems, err := a.loadConvArchiveChunk(ctx, generated, idx.Chunks[0])
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, 3, len(generatedItems))
+	mcpCheck.Equal(t, []string{"a1", "a2", "a3"}, []string{generatedItems[0].ID, generatedItems[1].ID, generatedItems[2].ID})
+	rawObject, err := a.archiveStore.Get(ctx, generated.ObjectKey)
+	mcpCheck.NoError(t, err)
+	unzip, err := gzip.NewReader(bytes.NewReader(rawObject))
+	mcpCheck.NoError(t, err)
+	unpacked, err := io.ReadAll(unzip)
+	mcpCheck.NoError(t, errors.Join(err, unzip.Close()))
+	mcpCheck.True(t, !bytes.Contains(unpacked, []byte(convRedactionFixture)), "unmasked conversation in archive")
+	mcpCheck.Contains(t, string(unpacked), "[REDACTED:github-token]")
+	a.archiveRepo = archiveRepo
 	part := convArchivePart{Part: 1, From: 1, To: 2, ObjectKey: "conversation.conv2.1.gz", IndexKey: "conversation.conv2.1.idx.json"}
 	var blob bytes.Buffer
 	_, accepted, err := appendConvArchiveChunk(&blob, []wire.ConvItem{{ID: "first", Seq: 1, Kind: wire.ConvKindUser}})
@@ -283,6 +447,22 @@ func TestConvArchivePartsAndPrune(t *testing.T) {
 		VALUES (?,1,1,2,?,?,2,?,NOW(6))`, sid, part.ObjectKey, part.IndexKey, blob.Len()); err != nil {
 		t.Fatal(err)
 	}
+	for i, id := range []string{"first", "second"} {
+		entry, _, err := prepareConvItem(wire.ConvIngestItem{Item: wire.ConvItem{ID: id, Seq: int64(i + 1), Ver: 1, Kind: "user"}}, 0)
+		mcpCheck.NoError(t, err)
+		_, err = pg.db.ExecContext(ctx, `INSERT INTO conv_items(session_id,seq,gen,id_hash,ver,kind,src_file,src_pos,body_hash,body)
+			VALUES (?,?,0,?,1,'user',0,0,?,?)`, sid, entry.Item.Seq, entry.IDHash, entry.BodyHash, entry.Body)
+		mcpCheck.NoError(t, err)
+	}
+	store := a.archiveStore
+	a.archiveStore = &noopArchiveStore{}
+	outcome, err = a.convPrune(ctx)
+	a.archiveStore = store
+	var remaining int
+	mcpCheck.NoError(t, pg.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM conv_items WHERE session_id=?`, sid).Scan(&remaining))
+	mcpCheck.NoError(t, err)
+	mcpCheck.Equal(t, 2, remaining, "items kept without object storage")
+	mcpCheck.Equal(t, schedule.Idle, outcome)
 	if outcome, err := a.convPrune(ctx); err != nil || outcome != schedule.Worked {
 		t.Fatalf("prune = %v, %v", outcome, err)
 	}
@@ -490,6 +670,281 @@ func TestConvArchivePartsAndPrune(t *testing.T) {
 	}
 }
 
+func TestDeleteMachinePurgeArchivesDeletesStoredConversation(t *testing.T) {
+	pg, ctx := historyTestMySQL(t)
+	a := newTestApp()
+	a.db, a.convStore, a.archiveRepo = pg, mysqlConvStore{db: pg.db}, NewMysqlArchiveRepo(pg)
+	a.sessions.repo = NewMysqlSessionRepo(pg)
+	a.cfg.SessionArchiveEnable = true
+	store := &localArchiveStore{base: t.TempDir()}
+	a.archiveStore = store
+	a.storage = &trashStore{db: pg.db, store: store, bucket: "test"}
+	useTestWebAuthn(a, expiredTokenWebAuthn{})
+	router := gin.New()
+	router.DELETE("/v1/machines/:id", a.webAuth(), a.deleteMachineIdentityContract)
+	router.POST("/v1/decisions/:id/answer", a.webAuth(), a.postDecisionAnswer)
+	router.POST("/v1/sessions/record", a.postSessionRecord)
+	router.POST("/v1/sessions/archive", a.postSessionArchive)
+	exec := func(t *testing.T, query string, args ...any) {
+		t.Helper()
+		_, err := pg.db.ExecContext(ctx, query, args...)
+		mcpCheck.NoError(t, err)
+	}
+	assert := func(t *testing.T, want string, query string, args ...any) {
+		t.Helper()
+		var got string
+		mcpCheck.NoError(t, pg.db.QueryRowContext(ctx, query, args...).Scan(&got))
+		mcpCheck.Equal(t, want, got, query)
+	}
+	suffix := uuid.NewString()
+	seedMachine := func(t *testing.T, label string) (machine, owner, bearer string) {
+		machine, owner, bearer = "m-"+label+suffix, "user-"+label+suffix, label+suffix
+		seedOwnedMachine(a, owner, machine, "")
+		a.opPassword.Grant(owner)
+		for _, table := range []string{"storage_cleanup_tickets", "storage_file_keys", "storage_file_audit", "storage_purge_objects"} {
+			t.Cleanup(func() { relaytest.CleanupSQL(t, pg.db, "DELETE FROM "+table+" WHERE owner=?", owner) })
+		}
+		return machine, owner, bearer
+	}
+	seedArchive := func(t *testing.T, machine, owner, prefix string, withObjects bool) (SessionArchive, []string) {
+		t.Helper()
+		sid := prefix + suffix
+		row := SessionArchive{ID: "arch-" + sid, SessionID: sid, AccountID: owner, MachineID: machine, Vendor: "claude-code",
+			Status: archiveStatusArchived, StorageStatus: archiveStored, ArchivedAt: time.Now().UTC()}
+		mcpCheck.NoError(t, a.archiveRepo.Save(ctx, row))
+		for _, table := range []string{"conv_items", "conv_hides", "conv_paths", "conv_blobs", "conv_archive_parts", "conv_streams", "session_archives", "session_record_text"} {
+			t.Cleanup(func() { relaytest.CleanupSQL(t, pg.db, "DELETE FROM "+table+" WHERE session_id=?", sid) })
+		}
+		exec(t, `INSERT INTO conv_streams(session_id,owner,machine_id,vendor,state,meta_json,updated_at)
+			VALUES (?,?,?,'claude-code','live','{"complete":true}',NOW(6))`, sid, owner, machine)
+		if !withObjects {
+			exec(t, "UPDATE conv_streams SET state='sealed',ended_at=NOW(6) WHERE session_id=?", sid)
+			return row, nil
+		}
+		items := []wire.ConvIngestItem{
+			{Item: wire.ConvItem{ID: "first", Seq: 1, Ver: 1, Kind: wire.ConvKindText}, Paths: []string{"file"}},
+			{Item: wire.ConvItem{ID: "second", Seq: 2, Ver: 1, Kind: wire.ConvKindText}},
+			{Item: wire.ConvItem{ID: "third", Seq: 3, Ver: 1, Kind: wire.ConvKindText}},
+		}
+		now := time.Now().UTC()
+		req := wire.ConvIngest{SessionID: sid, Batch: 1, Through: 3, Items: items,
+			Hides: []wire.ConvSeqRange{{From: 4, To: 4}}, End: &wire.ConvIngestEnd{EndedAt: now.UnixMilli(), Complete: true}}
+		if result, err := a.convStore.apply(ctx, machine, req); err != nil || result.ack.Result != "ok" || len(result.ack.Rejected) != 0 {
+			t.Fatalf("archive seed: %+v %v", result.ack, err)
+		}
+		t.Cleanup(func() { relaytest.CleanupSQL(t, pg.db, "DELETE FROM sessions WHERE id=?", sid) })
+		mcpCheck.NoError(t, a.sessions.repo.(*mysqlSessionRepo).SaveSession(Session{ID: sid, MachineID: machine, Vendor: row.Vendor, Agent: "claude",
+			StartedAt: now.Add(-time.Minute), UpdatedAt: now, EndedAt: &now}))
+		mcpCheck.NoError(t, a.sessions.repo.ArchiveSession(sid, now))
+		exec(t, "UPDATE conv_streams SET archived_through=2,next_part_no=2 WHERE session_id=?", sid)
+		stream := convStoredStream{ID: sid, Owner: owner, Machine: machine}
+		object, index := convArchiveKeys(stream, 1, "fixture")
+		ready, writing := strings.Repeat("1", 64), strings.Repeat("2", 64)
+		keys := []string{object, index, convBlobKey(stream, ready, ""), convBlobKey(stream, writing, "writing")}
+		for _, key := range keys {
+			mcpCheck.NoError(t, store.Put(ctx, key, []byte("fixture"), "application/octet-stream"))
+		}
+		exec(t, `INSERT INTO conv_archive_parts(session_id,part_no,from_seq,to_seq,object_key,index_key,items,bytes,created_at)
+			VALUES (?,1,1,2,?,?,2,7,NOW(6))`, sid, object, index)
+		exec(t, `INSERT INTO conv_blobs(session_id,blob_id,bytes,created_at,state,writer_id,reserved_at)
+			VALUES (?,?,7,NOW(6),'ready','',NOW(6)),(?,?,7,NOW(6),'writing','writing',NOW(6))`, sid, ready, sid, writing)
+		return row, keys
+	}
+	request := func(t *testing.T, bearer, method, path, body string, want int) {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+bearer)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		mcpCheck.Equal(t, want, w.Code, method, path, w.Body.String())
+	}
+	readTicket := func(t *testing.T, owner, id string) storageCleanup {
+		t.Helper()
+		ticket, err := a.storage.getStorageCleanup(ctx, owner, id)
+		mcpCheck.NoError(t, err)
+		return ticket
+	}
+	preview := func(t *testing.T, machine, owner, bearer string) storageCleanup {
+		t.Helper()
+		request(t, bearer, "DELETE", "/v1/machines/"+machine+"?purgeArchives=true", "", 200)
+		assert(t, "1", "SELECT COUNT(*) FROM storage_cleanup_tickets WHERE owner=?", owner)
+		var id string
+		mcpCheck.NoError(t, pg.db.QueryRowContext(ctx, "SELECT id FROM storage_cleanup_tickets WHERE owner=?", owner).Scan(&id))
+		return readTicket(t, owner, id)
+	}
+	archive := func() error {
+		_, err := a.convArchive(ctx)
+		return err
+	}
+	const complete = "SELECT JSON_EXTRACT(meta_json,'$.complete') FROM conv_streams WHERE session_id=?"
+	state := func(t *testing.T, sid, want string) {
+		assert(t, want, "SELECT state FROM conv_streams WHERE session_id=?", sid)
+	}
+	answer := func(t *testing.T, bearer, ticket, action string) {
+		request(t, bearer, "POST", "/v1/decisions/"+ticket+"/answer", `{"answer":"`+action+`","idempotencyKey":"conv-purge-`+ticket+`"}`, 200)
+	}
+	machine, owner, bearer := seedMachine(t, "A")
+	row, keys := seedArchive(t, machine, owner, "z-a-", true)
+	token, err := a.authn.(*memAuthn).IssueOwnedChecked(machine, owner, MachineScope{})
+	mcpCheck.NoError(t, err)
+	hold := func(req *http.Request) (func(), chan *httptest.ResponseRecorder) {
+		reading, resume, done := make(chan struct{}), make(chan struct{}), make(chan *httptest.ResponseRecorder, 1)
+		release := sync.OnceFunc(func() { close(resume) })
+		t.Cleanup(release)
+		req.Body = &convPurgeUploadBody{ReadCloser: req.Body, before: func() {
+			close(reading)
+			<-resume
+		}}
+		go func() {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			done <- w
+		}()
+		select {
+		case <-reading:
+		case w := <-done:
+			t.Fatalf("upload stopped before reading: %d %s", w.Code, w.Body.String())
+		case <-time.After(5 * time.Second):
+			t.Fatal("upload did not reach its body")
+		}
+		return release, done
+	}
+	finish := func(release func(), done chan *httptest.ResponseRecorder, code int, body string) {
+		release()
+		select {
+		case w := <-done:
+			mcpCheck.Equal(t, code, w.Code, body)
+			mcpCheck.Equal(t, body, w.Body.String())
+		case <-time.After(5 * time.Second):
+			t.Fatal("frozen upload did not finish")
+		}
+	}
+	releaseRecord, recordDone := hold(historyUploadRequest(t, token.Token, row.SessionID, row.ID, "in-flight native record"))
+	archiveUpload := historyUploadRequest(t, token.Token, row.SessionID, "", "in-flight archive")
+	archiveUpload.URL.Path, archiveUpload.URL.RawQuery = "/v1/sessions/archive", "sessionId="+row.SessionID
+	releaseArchive, archiveDone := hold(archiveUpload)
+	ticket := preview(t, machine, owner, bearer)
+	mcpCheck.NoError(t, archive())
+	state(t, row.SessionID, "frozen")
+	assert(t, "reaping", "SELECT state FROM conv_blobs WHERE session_id=? AND writer_id='writing'", row.SessionID)
+	if ticket.State != "previewed" || len(ticket.Items) != 1 || len(ticket.Items[0].Keys) != 4 ||
+		len(ticket.Items[0].Objects) != 3 || slices.Contains(ticket.Items[0].Keys, keys[3]) {
+		t.Fatalf("ticket has wrong key inventory: %+v", ticket)
+	}
+	finish(releaseRecord, recordDone, 404, `{"error":"archive_not_found"}`)
+	finish(releaseArchive, archiveDone, 403, `{"error":"archive_session_denied"}`)
+	for _, ext := range []string{archiveExtJSONL, archiveExtMD, archiveExtMeta} {
+		_, err = store.Get(ctx, archiveKey(owner, machine, row.SessionID, ext))
+		mcpCheck.ErrorIs(t, err, os.ErrNotExist)
+	}
+	assert(t, "1", "SELECT COUNT(*) FROM session_archives WHERE session_id=?", row.SessionID)
+	_, err = store.Get(ctx, recordKeyOf(row))
+	mcpCheck.ErrorIs(t, err, os.ErrNotExist)
+	mcpCheck.NoError(t, archive())
+	mcpCheck.NoError(t, archive())
+	assert(t, "3", "SELECT COUNT(*) FROM conv_items WHERE session_id=?", row.SessionID)
+	assert(t, "1", "SELECT COUNT(*) FROM conv_archive_parts WHERE session_id=?", row.SessionID)
+	web := fakeWebConn(owner, false)
+	a.handleWebCommandCtx(owner, "", "", web, mustFrame(t, wire.TypeConvSnapshotRequest, wire.ConvSnapshotRequest{SessionID: row.SessionID, RequestID: "frozen", Record: true}))
+	var snapshot wire.ConvSnapshot
+	mcpCheck.NoError(t, nextConvTestFrame(t, web, wire.TypeConvSnapshot).Decode(&snapshot))
+	mcpCheck.Equal(t, 3, len(snapshot.Items))
+	answer(t, bearer, ticket.ID, "confirm")
+	mcpCheck.NoError(t, a.storage.executeStorageTicketAt(ctx, owner, ticket.ID, time.Now().UTC()))
+	mcpCheck.Equal(t, "done", readTicket(t, owner, ticket.ID).State)
+	for _, table := range []string{"conv_items", "conv_hides", "conv_paths", "conv_archive_parts"} {
+		assert(t, "0", "SELECT COUNT(*) FROM "+table+" WHERE session_id=?", row.SessionID)
+	}
+	assert(t, "0", "SELECT COUNT(*) FROM conv_blobs WHERE session_id=? AND state='ready'", row.SessionID)
+	for _, key := range keys[:3] {
+		_, err := store.Get(ctx, key)
+		mcpCheck.ErrorIs(t, err, os.ErrNotExist)
+	}
+	state(t, row.SessionID, "deleted")
+	assert(t, "purged", "SELECT state FROM session_archives WHERE id=?", row.ID)
+	exec(t, "UPDATE conv_blobs SET reserved_at=DATE_SUB(NOW(6),INTERVAL 2 HOUR) WHERE session_id=?", row.SessionID)
+	_, err = a.convPrune(ctx)
+	mcpCheck.NoError(t, err)
+	assert(t, "0", "SELECT COUNT(*) FROM conv_blobs WHERE session_id=?", row.SessionID)
+	assert(t, "0", "SELECT COUNT(*) FROM conv_streams WHERE session_id=?", row.SessionID)
+	fMachine, fOwner, fBearer := seedMachine(t, "F")
+	for n := 1; n <= 17; n++ {
+		seedArchive(t, fMachine, fOwner, fmt.Sprintf("a-%02d-", n), false)
+	}
+	preview(t, fMachine, fOwner, fBearer)
+	for _, tc := range []struct{ label, action string }{{"B", "rejected"}, {"C", "expired"}, {"D", "preserve"}, {"E", "error"}, {"G", "failed"}} {
+		t.Run(tc.label, func(t *testing.T) {
+			machine, owner, bearer := seedMachine(t, tc.label)
+			row, keys := seedArchive(t, machine, owner, "z-"+strings.ToLower(tc.label)+"-", true)
+			if tc.action == "preserve" || tc.action == "error" {
+				path, status := "/v1/machines/"+machine, 200
+				if tc.action == "error" {
+					mcpCheck.NoError(t, store.Delete(ctx, keys[0]))
+					path, status = path+"?purgeArchives=true", 503
+				}
+				request(t, bearer, "DELETE", path, "", status)
+				assert(t, "0", "SELECT COUNT(*) FROM storage_cleanup_tickets WHERE owner=?", owner)
+				state(t, row.SessionID, "sealed")
+				assert(t, "writing", "SELECT state FROM conv_blobs WHERE session_id=? AND writer_id='writing'", row.SessionID)
+			} else {
+				live := row
+				if tc.action == "expired" {
+					live, _ = seedArchive(t, machine, owner, "z-live-", false)
+					exec(t, "UPDATE conv_streams SET state='live',ended_at=NULL WHERE session_id=?", live.SessionID)
+				}
+				ticket := preview(t, machine, owner, bearer)
+				switch tc.action {
+				case "rejected":
+					answer(t, bearer, ticket.ID, "reject")
+				case "expired":
+					exec(t, "UPDATE storage_cleanup_tickets SET expires_at=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 SECOND) WHERE id=?", ticket.ID)
+				case "failed":
+					answer(t, bearer, ticket.ID, "confirm")
+					mcpCheck.NoError(t, store.Delete(ctx, keys[2]))
+					mcpCheck.NoError(t, store.Put(ctx, keys[2]+"/keep", []byte("blocked"), "text/plain"))
+					now := time.Now().UTC()
+					for n := 1; n <= storageCleanupMaxAttempts; n++ {
+						mcpCheck.NoError(t, a.storage.executeStorageTicketAt(ctx, owner, ticket.ID, now))
+						now = now.Add(storageCleanupRetryDelay(n) + time.Second)
+					}
+					got := readTicket(t, owner, ticket.ID)
+					mcpCheck.Equal(t, "failed", got.State)
+					mcpCheck.Equal(t, 1, len(got.Results))
+					mcpCheck.True(t, got.Results[0].Exhausted)
+				}
+				mcpCheck.NoError(t, archive())
+				if tc.action == "failed" {
+					state(t, row.SessionID, "frozen")
+				} else {
+					state(t, row.SessionID, "archived")
+					assert(t, "2", "SELECT COUNT(*) FROM conv_archive_parts WHERE session_id=?", row.SessionID)
+					assert(t, "active", "SELECT state FROM session_archives WHERE id=?", row.ID)
+					assert(t, "true", complete, row.SessionID)
+					if live.ID != row.ID {
+						state(t, live.SessionID, "sealed")
+						assert(t, "false", complete, live.SessionID)
+					}
+				}
+				assert(t, "17", "SELECT COUNT(*) FROM conv_streams WHERE owner=? AND state='frozen'", fOwner)
+			}
+			assert(t, "3", "SELECT COUNT(*) FROM conv_items WHERE session_id=?", row.SessionID)
+		})
+	}
+}
+
+type convPurgeUploadBody struct {
+	io.ReadCloser
+	before func()
+}
+
+func (b *convPurgeUploadBody) Read(p []byte) (int, error) {
+	if b.before != nil {
+		b.before()
+		b.before = nil
+	}
+	return b.ReadCloser.Read(p)
+}
+
 func TestConvStoreCapNegotiation(t *testing.T) {
 	a, dc := waitProjectionRig(t)
 	if a.convStoreEnabled() {
@@ -578,5 +1033,40 @@ func TestConvStoreCapNegotiation(t *testing.T) {
 	}
 	if created, err := a.convStore.stream(t.Context(), "s-late"); err == nil && created.State == convLive {
 		t.Fatalf("late open created a live stream: %+v", created)
+	}
+	for _, storeOff := range []bool{false, true} {
+		relay := newTestApp()
+		relay.convStore = newMemConvStore()
+		const machine, sid = "m-waits", "legacy-page"
+		seedOwnedMachine(relay, "userA", machine, "")
+		seedTUISession(t, relay, machine, sid, "codex")
+		seedConvStoreItems(t, relay, sid, 1)
+		relay.cfg.ConvStoreOff = storeOff
+		socket := openDaemonWS(t, relay, machine)
+		log := startDaemonFrameLog(socket)
+		caps := map[bool][]string{true: {"conv.store.v1"}}
+		agents := []wire.AgentInfo{{Name: "claude", Installed: true, Conversation: &wire.ConvSupport{Supported: true}}}
+		writeDaemonFrame(t, socket, mustFrame(t, wire.TypeHello, wire.Hello{MachineID: machine, Agents: agents, Caps: caps[storeOff], RunningSessions: []string{sid}}))
+		isType := func(typ wire.Type) func(wire.Frame) bool { return func(f wire.Frame) bool { return f.Type == typ } }
+		var ack wire.HelloAck
+		mcpCheck.NoError(t, log.wait(t, isType(wire.TypeHelloAck), 3*time.Second).Decode(&ack))
+		mcpCheck.False(t, slices.Contains(ack.Caps, "conv.store.v1"))
+		waitFor(t, func() bool {
+			stream, err := relay.convStore.stream(t.Context(), sid)
+			return err == nil && stream.State == "detached"
+		}, "legacy hello did not detach the stored stream")
+		for _, before := range []int64{0, 5} {
+			web := fakeWebConn("userA", false)
+			request := wire.ConvSnapshotRequest{SessionID: sid, Limit: 4, BeforeSeq: before, RequestID: fmt.Sprint(before)}
+			relay.handleWebCommandCtx("userA", "", "", web, mustFrame(t, wire.TypeConvSnapshotRequest, request))
+			var forwarded wire.ConvSnapshotRequest
+			mcpCheck.NoError(t, log.wait(t, isType(wire.TypeConvSnapshotRequest), 3*time.Second).Decode(&forwarded))
+			mcpCheck.Equal(t, before, forwarded.BeforeSeq)
+			replyFixtureSnapshot(t, relay, sid, mustFrame(t, wire.TypeConvSnapshot, wire.ConvSnapshot{SessionID: sid,
+				RequestID: forwarded.RequestID, Support: wire.ConvSupport{Supported: true}, Items: []wire.ConvItem{{ID: "legacy", Seq: 1}}}))
+			var snapshot wire.ConvSnapshot
+			mcpCheck.NoError(t, nextConvTestFrame(t, web, wire.TypeConvSnapshot).Decode(&snapshot))
+			mcpCheck.Equal(t, int64(0), snapshot.OlderSeq)
+		}
 	}
 }

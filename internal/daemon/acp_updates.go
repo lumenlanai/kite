@@ -327,8 +327,13 @@ func (s *acpSession) flushTextLocked() {
 		s.text.timer = nil
 	}
 	if s.text.dirty && s.text.id != "" {
-		s.proj.DSHText(s.text.id, s.text.acc, s.clock.Now().UnixMilli())
+		at := s.clock.Now().UnixMilli()
+		s.proj.DSHText(s.text.id, s.text.acc, at)
 		s.text.dirty = false
+		if s.turn != nil {
+			// An empty text fact marks where the projection took the text (see restoreProjectionHistory).
+			s.recordHistoryLocked(dshHistoryFact{Kind: dshHistoryText, TurnID: s.turn.key, At: at})
+		}
 	}
 }
 
@@ -929,6 +934,9 @@ func (s *acpSession) closeWaitLocked(w *dshWait, state string) {
 	s.noteWaitDone(w.id) // 不论怎么关的（答了、撤回了），之后别的入口再答都得到 answer_taken
 	s.proj.ResolveWaiting(w.id, state, "")
 	s.rec.add(s.clock.Now(), "wait_close", map[string]any{"waitId": w.id, "state": state})
+	if s.state != dshClosed {
+		s.convStream.wakeDeferredResync()
+	}
 	if w.kind == dshWaitAsk {
 		for i := range s.asks {
 			if s.asks[i].WaitID == w.id {
@@ -1280,7 +1288,7 @@ func (s *acpSession) saveStateLocked() {
 	if s.ledgerDir == "" || s.upgradeStopped || s.recordReleased {
 		return
 	}
-	doc := dshStateDoc{Identity: s.identity, RunID: s.runID, NativeID: s.agentID, ResumeMethod: s.resumeMethod, NativeIDs: s.nativeIDs, Agent: s.agent, Workspace: s.workspace}
+	doc := dshStateDoc{SessionID: s.id, Identity: s.identity, RunID: s.runID, NativeID: s.agentID, ResumeMethod: s.resumeMethod, NativeIDs: s.nativeIDs, Agent: s.agent, Workspace: s.workspace}
 	doc.SelectedModel = s.selectedModel
 	doc.SelectedEffort = s.selectedEffort
 	doc.IgnoredUpdates = s.ignored
@@ -1289,6 +1297,7 @@ func (s *acpSession) saveStateLocked() {
 	}
 	if s.state == dshClosed {
 		doc.ClosedAt = s.clock.Now()
+		doc.CloseCode = s.closeCode
 	}
 	if err := saveDurableJSON(s.ledgerDir, dshStateFile, doc); err != nil {
 		s.log.Warn("DSH 状态落盘失败", zap.String("session", s.id), zap.Error(err))

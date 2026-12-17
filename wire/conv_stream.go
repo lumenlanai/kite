@@ -57,6 +57,7 @@ type ConvIngest struct {
 	Batch       int64            `json:"batch"`
 	Gen         int              `json:"gen"`
 	Items       []ConvIngestItem `json:"items,omitempty"`
+	Reanchor    []ConvReanchor   `json:"reanchor,omitempty"` // Applies after Items, before Hides and HideFromSrc.
 	Hides       []ConvSeqRange   `json:"hides,omitempty"`
 	HideFromSrc *ConvSrc         `json:"hideFromSrc,omitempty"`
 	Rebuild     *ConvRebuild     `json:"rebuild,omitempty"` // Applies after Items and Hides.
@@ -73,6 +74,16 @@ type ConvIngestItem struct {
 	Src   ConvSrc  `json:"src"`
 	NavW  int      `json:"navW"`
 	Paths []string `json:"paths,omitempty"`
+}
+
+// ConvReanchor moves an item carried over a rebuild without being sent again
+// to the batch's generation and to its position in the current source. It
+// applies only while the stored item at Seq is the same ID, still at Ver.
+type ConvReanchor struct {
+	ID  string  `json:"id"`
+	Seq int64   `json:"seq"`
+	Ver int64   `json:"ver"`
+	Src ConvSrc `json:"src"`
 }
 
 type ConvSeqRange struct {

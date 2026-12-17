@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"bufio"
+	"cmp"
 	"context"
+	"crypto/sha256"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -682,6 +684,7 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 		var replay [][]replayFrame
 		var prompt atomic.Int32
 		cancelled := make(chan struct{}, 1)
+		finishIngestTurn := make(chan struct{}, 1)
 		if mode == "replay" {
 			record, err := os.ReadFile(os.Getenv("KITE_ACP_FAKE_REPLAY"))
 			if err != nil {
@@ -713,8 +716,14 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 			_ = trace.Close()
 			switch req.Method {
 			case "initialize":
+				if mode == "conv_ingest" {
+					return json.RawMessage(`{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"agentInfo":{"version":"1.5.25"}}`), nil
+				}
 				return map[string]any{"protocolVersion": 1, "agentCapabilities": fixture.AgentCapabilities, "agentInfo": map[string]string{"version": "1.5.25"}}, nil
 			case "session/resume", "session/load":
+				if mode == "conv_ingest" && req.Method == "session/load" {
+					_ = peer.Notify("session/update", map[string]any{"sessionId": response.SessionID, "update": json.RawMessage(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"native history"}}`)})
+				}
 				if mode == "resume_error" {
 					return nil, &acp.Error{Code: -32603, Message: "session not found"}
 				}
@@ -832,7 +841,40 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 				return struct{}{}, nil
 			case "session/close":
 				return struct{}{}, nil
+			case "fixture/finish_ingest_turn":
+				finishIngestTurn <- struct{}{}
+				return struct{}{}, nil
 			case "session/prompt":
+				if mode == "conv_ingest" {
+					n := prompt.Add(1)
+					updates := []string{
+						`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"before tool"}}`,
+						`{"sessionUpdate":"tool_call","toolCallId":"read-file","title":"Read example.txt","kind":"read","status":"completed"}`,
+						`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"after"}}`,
+						`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":" tool"}}`,
+					}
+					switch n {
+					case 4: // a question card that stays open after the turn, and an edit with a patch
+						updates = []string{`{"sessionUpdate":"tool_call","toolCallId":"question","title":"mcp__` + mcpServerName + `__kite_ask_user","kind":"other","status":"completed","rawInput":{"question":"Keep going?","options":["Yes"],"multi":false}}`,
+							`{"sessionUpdate":"tool_call","toolCallId":"edit","title":"Edit notes.txt","kind":"edit","status":"completed","content":[{"type":"diff","path":"/w/notes.txt","oldText":"old\n","newText":"new\n"}]}`}
+					case 5: // a tool that never reports completion
+						updates = []string{`{"sessionUpdate":"tool_call","toolCallId":"build","title":"Run build","kind":"execute","status":"pending"}`}
+					}
+					for i, update := range updates {
+						if n == 1 && i == 3 {
+							time.Sleep(time.Second) // the projection takes "after" before the rest arrives
+						}
+						_ = peer.Notify("session/update", map[string]any{"sessionId": response.SessionID, "update": json.RawMessage(update)})
+					}
+					if n == 3 {
+						select {
+						case <-finishIngestTurn:
+						case <-ctx.Done():
+							return nil, nil
+						}
+					}
+					return json.RawMessage(`{"stopReason":"end_turn"}`), nil
+				}
 				if mode != "replay" {
 					return nil, &acp.Error{Code: -32601, Message: req.Method}
 				}
@@ -970,6 +1012,217 @@ func runACPPeerFixture(ctx context.Context, mode string) {
 		return struct{}{}, nil
 	}, nil)
 	_ = peer.Serve(ctx)
+}
+
+func TestACPConversationUploadsAndFinishesOnRestart(t *testing.T) {
+	const sid, native = "s-acp-ingest", "ae67a542-17bc-43f1-bbc5-f00284d715e2"
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	t.Setenv("KITE_DAEMON_CONF_FILE", filepath.Join(dir, "daemon.env"))
+	t.Setenv("KITE_ACP_FAKE_ENTRY", "main")
+	t.Setenv("KITE_ACP_FAKE_MODE", "conv_ingest")
+	t.Setenv("KITE_ACP_FAKE_TRACE", filepath.Join(dir, "trace.jsonl"))
+	cfg := &Config{Archive: true, Workspace: dir, AgentBins: map[string]AgentSpec{"antigravity": {Bin: self}}}
+	p := NewProcSupervisor(t.Context(), cfg, func(wire.Frame) {}, nil, zap.NewNop())
+	t.Cleanup(p.CloseAll)
+	blobs := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(blobs.Close)
+	makeLink := func() *RelayLink {
+		return &RelayLink{cfg: cfg, sup: p, log: zap.NewNop(), send: make(chan linkItem, 32), http: blobs.Client(), httpBase: blobs.URL}
+	}
+	link := makeLink()
+	p.convLink = link
+	var records atomic.Int32
+	p.recordUpload = func(string, []byte) error { records.Add(1); return nil }
+	if err := saveDurableJSON(p.deliveryDir(sid), "dsh-state", dshStateDoc{NativeID: native, Agent: "agy", Workspace: dir}); err != nil {
+		t.Fatal(err)
+	}
+	link.onConvHelloAck([]string{"conv.store.v1"})
+	if err := p.spawnACPSession(sid, cfg.AgentSpecFor("antigravity"), sessionMeta{agent: "agy", vendor: "antigravity", workspace: dir, transport: wire.SessionTransportACP}, true, true); err != nil {
+		t.Fatal(err)
+	}
+	s := p.acpSessionFor(sid)
+	next := func(typ wire.Type, v any) {
+		t.Helper()
+		select {
+		case f := <-link.send:
+			if f.Type != typ || f.Decode(v) != nil {
+				t.Fatalf("expected %s, got %s", typ, f.Type)
+			}
+		case <-time.After(6 * time.Second):
+			t.Fatalf("no ACP %s frame", typ)
+		}
+	}
+	reply := func(typ wire.Type, v any) { f, _ := wire.NewFrame(typ, v); link.dispatch(f) }
+	ack := func(b wire.ConvIngest) {
+		reply("conv.ingest.ack", wire.ConvIngestAck{SessionID: sid, Batch: b.Batch, Through: b.Through, Result: "ok"})
+	}
+	var open wire.ConvStreamOpen
+	next("conv.stream.open", &open)
+	if open.Vendor != "antigravity" || open.Existing {
+		t.Fatalf("live ACP open: %+v", open)
+	}
+	reply("conv.stream.state", wire.ConvStreamState{SessionID: sid, State: "live"})
+	var committed []wire.ConvSeqID
+	var maxSeq int64
+	var tail string
+	commit := func(it wire.ConvItem) {
+		maxSeq = max(maxSeq, it.Seq)
+		committed = append(committed, wire.ConvSeqID{Seq: it.Seq, Ver: it.Ver, IDHash: fmt.Sprintf("%x", sha256.Sum256([]byte(it.ID)))})
+	}
+	for round := range 3 {
+		if round == 2 {
+			link.onConvHelloAck([]string{"conv.store.v1"})
+			next("conv.stream.open", &open)
+			reply("conv.stream.state", wire.ConvStreamState{SessionID: sid, State: "detached"})
+		}
+		if _, err := s.Submit("Run this turn", nil); err != nil {
+			t.Fatal(err)
+		}
+		if round == 2 {
+			eventuallyWithin(t, 5*time.Second, "ACP turn running", func() bool {
+				_, state := s.proj.CurrentTurn()
+				return state == "running"
+			})
+			epoch := s.proj.Epoch()
+			link.onConvHelloAck([]string{"conv.store.v1"})
+			next("conv.stream.open", &open)
+			reply("conv.stream.state", wire.ConvStreamState{SessionID: sid, State: "backfilling", Cursor: &wire.ConvCursor{}, MaxSeq: maxSeq, Committed: committed})
+			eventuallyWithin(t, 5*time.Second, "ACP renew waits for the current turn", func() bool {
+				s.convStream.mu.Lock()
+				defer s.convStream.mu.Unlock()
+				return s.convStream.resyncDeferred || s.proj.Epoch() != epoch
+			})
+			if s.proj.Epoch() != epoch || len(link.send) != 0 {
+				t.Fatal("ACP replay started while a turn was running")
+			}
+			if err := s.peer.Call(t.Context(), "fixture/finish_ingest_turn", nil, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var texts, kinds []string
+		var turn string
+		for turn == "" || len(texts) < 2 {
+			b := wire.ConvIngest{}
+			next("conv.ingest", &b)
+			for _, input := range b.Items {
+				it := input.Item
+				if strings.HasPrefix(it.ID, sid+":acp-replay:") {
+					t.Fatal("session/load replay was uploaded")
+				}
+				kinds = append(kinds, it.Kind)
+				commit(it)
+				switch it.Kind {
+				case "turn":
+					if turn != "" || it.Ver != 2 || it.State != "done" {
+						t.Fatalf("ACP turn was not sent once as a final version: %+v", it)
+					}
+					turn = strings.TrimPrefix(it.ID, sid+":turn:")
+				case "text":
+					texts = append(texts, it.ID)
+				}
+			}
+			ack(b)
+		}
+		if !slices.Equal(texts, []string{sid + ":text:" + turn + ":1", sid + ":text:" + turn + ":2"}) || !slices.Contains(kinds, "user") {
+			t.Fatalf("ACP turn %s uploaded kinds %v and text IDs %v", turn, kinds, texts)
+		}
+		tail = cmp.Or(tail, texts[1])
+	}
+	link.onConvHelloAck([]string{"conv.store.v1"})
+	next("conv.stream.open", &open)
+	reply("conv.stream.state", wire.ConvStreamState{SessionID: sid, State: "detached"})
+	backfill := func(committed []wire.ConvSeqID) {
+		link.onConvHelloAck([]string{"conv.store.v1"})
+		next("conv.stream.open", &open)
+		reply("conv.stream.state", wire.ConvStreamState{SessionID: sid, State: "backfilling", Cursor: &wire.ConvCursor{}, MaxSeq: maxSeq, Committed: committed})
+	}
+	backfill(committed)
+	batch := wire.ConvIngest{}
+	next("conv.ingest", &batch)
+	if len(batch.Items) != 0 || !batch.CaughtUp {
+		t.Fatalf("ACP same-object replay uploaded %d items, caughtUp=%t", len(batch.Items), batch.CaughtUp)
+	}
+	ack(batch)
+	s.convStream.mu.Lock()
+	incomplete := s.convStream.req.Incomplete
+	s.convStream.mu.Unlock()
+	if incomplete != "" {
+		t.Fatalf("ACP replay after turn completion incorrectly marked incomplete: %q", incomplete)
+	}
+	// The relay holds only the first hand-off of the first turn's second text: the replay sends the whole text.
+	partial := slices.Clone(committed)
+	partial[slices.IndexFunc(partial, func(c wire.ConvSeqID) bool { return c.IDHash == fmt.Sprintf("%x", sha256.Sum256([]byte(tail))) })].Ver--
+	backfill(partial)
+	next("conv.ingest", &batch)
+	if len(batch.Items) != 1 || batch.Items[0].Item.ID != tail || batch.Items[0].Item.Ver != 2 || batch.Items[0].Item.Text != "after tool" {
+		t.Fatalf("ACP replay over a partly committed text sent %+v", batch.Items)
+	}
+	ack(batch)
+	collectTurn := func() {
+		for turn, b := false, (wire.ConvIngest{}); !turn; ack(b) {
+			b = wire.ConvIngest{}
+			next("conv.ingest", &b)
+			for _, input := range b.Items {
+				commit(input.Item)
+				turn = turn || input.Item.Kind == "turn"
+			}
+		}
+	}
+	if _, err := s.Submit("Ask a question", nil); err != nil {
+		t.Fatal(err)
+	}
+	collectTurn()
+	live := s.patchBytes
+	backfill(committed)
+	batch = wire.ConvIngest{}
+	next("conv.ingest", &batch)
+	card := slices.ContainsFunc(s.proj.Snapshot(wire.ConvSnapshotRequest{Limit: 1000}).Items, func(it wire.ConvItem) bool { return it.MenuID == "ask-question" && it.State == wire.ConvWaitOpen })
+	if len(batch.Items) != 0 || !batch.CaughtUp || !card || live == 0 || s.patchBytes != live {
+		t.Fatalf("ACP replay with an open question card: items=%d caughtUp=%t card=%t patch bytes %d, live %d", len(batch.Items), batch.CaughtUp, card, s.patchBytes, live)
+	}
+	ack(batch)
+	if _, err := s.Submit("Start a build", nil); err != nil {
+		t.Fatal(err)
+	}
+	collectTurn()
+	backfill(committed)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for end := (wire.ConvIngest{}); end.End == nil; ack(end) {
+		end = wire.ConvIngest{}
+		next("conv.ingest", &end)
+	}
+	state := wire.ConvStreamState{SessionID: sid, Cursor: &wire.ConvCursor{}, MaxSeq: maxSeq, Committed: committed}
+	for _, truncated := range []bool{false, true} {
+		if truncated {
+			raw, err := os.ReadFile(s.rec.path)
+			if err != nil || os.WriteFile(s.rec.path, append([]byte("{\"t\":1,\"kind\":\"truncated\"}\n"), raw...), 0o600) != nil {
+				t.Fatal("could not prepend truncation marker")
+			}
+		}
+		link = makeLink()
+		link.onConvHelloAck([]string{"conv.store.v1"})
+		next("conv.stream.open", &open)
+		if !open.Existing || (open.Incomplete == "head_skipped") != truncated {
+			t.Fatalf("ACP orphan open: %+v", open)
+		}
+		state.State = "live"
+		reply("conv.stream.state", state)
+		next("conv.ingest", &batch)
+		if len(batch.Items) != 0 || batch.End == nil || batch.End.Complete == truncated {
+			t.Fatalf("ACP orphan replay: truncated=%t items=%d end=%+v", truncated, len(batch.Items), batch.End)
+		}
+		ack(batch)
+	}
+	err = p.spawnACPSession("s-acp-start-failed", AgentSpec{Bin: filepath.Join(dir, "missing")}, sessionMeta{agent: "agy", vendor: "antigravity", workspace: dir, transport: wire.SessionTransportACP}, false, false)
+	if _, open := p.convLink.convStreams.Load("s-acp-start-failed"); err == nil || open || records.Load() != 0 {
+		t.Fatalf("ACP launch without a binary: err=%v, uploader left open=%t; legacy uploads=%d", err, open, records.Load())
+	}
 }
 
 func TestDSHSessionCommandListsDeclaredMCP(t *testing.T) {

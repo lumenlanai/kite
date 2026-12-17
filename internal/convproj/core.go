@@ -53,6 +53,7 @@ type Options struct {
 	ShapeSink      func(wire.ConvShape)
 	SubtaskSink    func(wire.ConvSubtaskSummary)
 	Ingest         func(IngestProgress)
+	IngestItem     func(wire.ConvItem) bool
 	BodySink       func(ConvBody)
 	// Mask 在截断之前先遮住整段文字里的密钥：被截断边界劈成两半的值，事后就认不出来了。
 	Mask func(string) string
@@ -429,27 +430,108 @@ func (p *Projection) snapshot(req wire.ConvSnapshotRequest, through int64, tail 
 func (p *Projection) Reset(epoch string) {
 	p.mu.Lock()
 	var rebuild *wire.ConvRebuild
+	var committed []wire.ConvSeqID
 	if i := p.st.ingest; i != nil {
 		rebuild = &wire.ConvRebuild{NewGen: i.cursor.Gen + 1}
+		committed = make([]wire.ConvSeqID, 0, len(i.published)+len(i.committed))
+		for _, item := range i.committed {
+			committed = append(committed, item)
+		}
+		for id, version := range i.published {
+			if item := p.st.get(id); item != nil {
+				committed = append(committed, wire.ConvSeqID{Seq: item.Seq, IDHash: itemIDHash(id), Ver: version})
+			}
+		}
 	}
 	p.resetLocked(epoch)
 	if rebuild == nil {
 		p.mu.Unlock()
 		return
 	}
-	p.st.seed(p.st.lastSeq, wire.ConvCursor{Gen: rebuild.NewGen}, nil)
+	p.st.seed(p.st.lastSeq, wire.ConvCursor{Gen: rebuild.NewGen}, committed)
+	p.st.ingest.rebuildCarry = true
 	o := p.takeOutLocked()
 	o.ingest = &IngestProgress{Rebuild: rebuild}
 	p.mu.Unlock()
 	p.deliver(o)
 }
 
+// SettleRebuild hides committed items that the replacement history did not
+// contain, and moves the carried ones to the new generation and source.
+func (p *Projection) SettleRebuild() {
+	p.mu.Lock()
+	i := p.st.ingest
+	if i == nil || !i.rebuildCarry {
+		p.mu.Unlock()
+		return
+	}
+	i.rebuildCarry = false
+	for _, item := range p.st.order {
+		if _, ok := i.carried[item.ID]; ok && item.Ver == i.published[item.ID] {
+			i.reanchor = append(i.reanchor, wire.ConvReanchor{ID: item.ID, Seq: item.Seq, Ver: item.Ver, Src: i.source[item.ID].src})
+		}
+	}
+	i.carried = nil
+	if len(i.committed) == 0 {
+		out := p.takeOutLocked()
+		p.mu.Unlock()
+		p.deliver(out)
+		return
+	}
+	for _, item := range p.st.order {
+		delete(i.committed, itemIDHash(item.ID))
+	}
+	seqs := make([]int64, 0, len(i.committed))
+	for _, item := range i.committed {
+		seqs = append(seqs, item.Seq)
+	}
+	i.committed = nil
+	slices.Sort(seqs)
+	firstHide := len(i.hides)
+	for _, seq := range seqs {
+		if n := len(i.hides); n > firstHide && seq <= i.hides[n-1].To+1 {
+			i.hides[n-1].To = max(i.hides[n-1].To, seq)
+		} else {
+			i.hides = append(i.hides, wire.ConvSeqRange{From: seq, To: seq})
+		}
+	}
+	i.advanced = true
+	out := p.takeOutLocked()
+	p.mu.Unlock()
+	p.deliver(out)
+}
+
+// HoldCommitted keeps the relay's committed versions while a history replay
+// updates an item more than once. Released, the items are compared again: one
+// that replayed to no more than its committed version is not sent again.
+func (p *Projection) HoldCommitted(on bool) {
+	p.mu.Lock()
+	i := p.st.ingest
+	if i == nil || i.holding == on {
+		p.mu.Unlock()
+		return
+	}
+	i.holding = on
+	if on {
+		p.mu.Unlock()
+		return
+	}
+	for _, item := range p.st.order {
+		if _, ok := i.committed[itemIDHash(item.ID)]; ok {
+			i.dirty[item.ID] = struct{}{}
+		}
+	}
+	out := p.takeOutLocked()
+	p.mu.Unlock()
+	p.deliver(out)
+}
+
 // Seed replaces the provisional projection at a server-confirmed cursor.
-// Only the native reader calls it, before it repositions that source.
 func (p *Projection) Seed(maxSeq int64, cursor wire.ConvCursor, committed []wire.ConvSeqID) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.resetLocked("")
+	p.st.lastSeq = maxSeq
 	p.st.seed(maxSeq, cursor, committed)
 }
 
@@ -509,6 +591,25 @@ func (p *Projection) CurrentTurn() (id, state string) {
 		return it.ID, it.State
 	}
 	return "", ""
+}
+
+// HasUnfinalizedWork reports whether the running turn or an unanswered blocking
+// approval is still open. As in through(), a queued question card and a tool
+// left running by an earlier turn do not count.
+func (p *Projection) HasUnfinalizedWork() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.turnOpen {
+		if turn := p.st.get(p.turnID); turn != nil && !p.st.finalLocked(turn) {
+			return true
+		}
+	}
+	for _, item := range p.st.order {
+		if item.Kind == wire.ConvKindWaiting && item.WaitKind == wire.ConvWaitApproval && !item.WaitQueued && item.State == wire.ConvWaitOpen {
+			return true
+		}
+	}
+	return false
 }
 
 // InterruptAtPrompt 收束同一轮已停在输入框的 Claude 对话。
@@ -625,7 +726,7 @@ type outbox struct {
 func (p *Projection) takeOutLocked() outbox {
 	p.itemCount.Store(int64(len(p.st.items)))
 	o := outbox{seq: p.outSeq, deltas: p.flushLocked(), turns: p.turnReports, modelErrors: p.modelErrors, shapes: p.shapes, pairs: p.pairs, lateApprovalResults: p.lateApprovalResults}
-	o.ingest, o.bodies = p.st.ingestProgress(), p.bodies
+	o.ingest, o.bodies = p.st.ingestProgress(p.opt.IngestItem), p.bodies
 	if o.ingest != nil {
 		for _, turn := range o.turns {
 			if turn.State != wire.ConvTurnRunning {
@@ -853,7 +954,7 @@ func (p *Projection) ReconcileIngest(committed []wire.ConvSeqID) []int64 {
 		return seqs
 	}
 	for _, item := range p.st.order {
-		if p.st.finalLocked(item) && item.Ver > versions[itemIDHash(item.ID)] {
+		if (p.opt.IngestItem == nil || p.opt.IngestItem(*item)) && p.st.finalLocked(item) && item.Ver > versions[itemIDHash(item.ID)] {
 			seqs = append(seqs, item.Seq)
 		}
 	}

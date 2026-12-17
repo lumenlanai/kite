@@ -67,7 +67,7 @@ func (m *memConvStore) open(_ context.Context, initial convStoredStream, req wir
 		return out, nil
 	}
 	for seq, it := range s.items {
-		if it.Gen == out.Gen && seq > req.CommittedAfterSeq {
+		if it.Gen <= out.Gen && seq > req.CommittedAfterSeq && !convSeqHidden(s.hides, seq) {
 			out.Committed = append(out.Committed, wire.ConvSeqID{Seq: seq, IDHash: it.IDHash, Ver: it.Item.Ver})
 		}
 	}
@@ -97,13 +97,19 @@ func (m *memConvStore) apply(_ context.Context, machine string, req wire.ConvIng
 		return convIngestResult{}, err
 	}
 	s.stream = updated
-	maps.Copy(s.items, tx.items)
 	for seq, it := range tx.items {
+		if prev, ok := s.items[seq]; ok && prev.Gen != it.Gen {
+			delete(s.ids, struct {
+				gen  int
+				hash string
+			}{prev.Gen, prev.IDHash})
+		}
 		s.ids[struct {
 			gen  int
 			hash string
 		}{it.Gen, it.IDHash}] = seq
 	}
+	maps.Copy(s.items, tx.items)
 	s.hides = append(s.hides, tx.hides...)
 	return out, nil
 }
@@ -158,9 +164,22 @@ func (m *memConvTx) writeLiveForkHide(src wire.ConvSrc, gen int, through int64) 
 
 func (m *memConvTx) writeItem(it convStoredItem) error {
 	if prev, ok := m.session.items[it.Item.Seq]; ok {
-		it.NavOff, it.Src, it.Gen = prev.NavOff, prev.Src, prev.Gen
+		it.NavOff = prev.NavOff
+		if prev.Gen == it.Gen {
+			it.Src = prev.Src
+		}
 	}
 	m.items[it.Item.Seq] = it
+	return nil
+}
+
+func (m *memConvTx) reanchorItem(seq int64, gen int, src wire.ConvSrc) error {
+	it, ok := m.items[seq]
+	if !ok {
+		it = m.session.items[seq]
+	}
+	it.Gen, it.Src = gen, src
+	m.items[seq] = it
 	return nil
 }
 
