@@ -7,6 +7,7 @@
 import type { LocationQuery, LocationQueryRaw, RouteLocationRaw, RouteRecordRaw } from 'vue-router'
 
 import { shellsHook, type DialogLink } from '@lumenlanai/kite-web/hooks'
+import { pluginsLink } from '../components/plugins/pluginsLink'
 
 type Query = LocationQuery | Record<string, string>
 
@@ -22,6 +23,8 @@ interface LegacyRule {
   /** 窄屏仍渲染的旧页保留路由名（util/mobileHandoff.ts 按名判定）。 */
   name?: string
   to: (params: Record<string, string>, query: Query) => LegacyLanding
+  /** 先于窄屏分流：命中就一律按它落（桌面与窄屏同一落点），没命中再按 narrowComponent 分流。 */
+  normalize?: (query: Query) => LegacyLanding | null
   /** 窄屏仍渲染的旧页（窄屏死页族另行清理前不动它）；桌面一跳重定向。 */
   narrowComponent?: RouteRecordRaw['component']
 }
@@ -47,6 +50,14 @@ function waitingIntent(query: Query): LocationQueryRaw {
 }
 
 const dialog = (query: LocationQueryRaw): LegacyLanding => ({ path: '/', query, dialog: true })
+
+/** 旧「智能体接入」里的 MCP 服务 / Skills 并进插件：?mcp=<服务> / ?skill=<说明>（mcpFocus=egress 直达「从哪里访问」）→ 设置 · 插件里选中那一项。 */
+function agentsToPlugins(query: Query): LegacyLanding | null {
+  const plugin = first(query.mcp) || first(query.skill)
+  if (!plugin) return null
+  const link = pluginsLink({ plugin, ...(first(query.mcpFocus) === 'egress' ? { focus: 'egress' } : {}) }) as { query: LocationQueryRaw }
+  return dialog(link.query)
+}
 
 const RULES: LegacyRule[] = [
   // 旧机群页已由设备页取代。历史通知可能仍指向 /fleet，
@@ -114,8 +125,9 @@ const RULES: LegacyRule[] = [
   { path: '/privacy/rights', to: () => dialog({ settings: 'privacy' }) },
   { path: '/security', to: () => dialog({ settings: 'security' }) },
   { path: '/notify-settings', to: () => dialog({ settings: 'notify' }) },
-  // 「智能体接入」只剩接入本身；原 MCP 服务 / Skills 并进「插件」：带 ?mcp=<服务> 的旧链接落到插件选中那一项（入口在顶栏时 App.vue 再把 ?settings=plugins 转到插件页）（mcpFocus=egress 照旧直达「从哪里访问」）。
-  { path: '/settings/agents', name: 'agent-access', to: (_p, q) => (first(q.mcp) ? dialog({ settings: 'plugins', plugin: first(q.mcp), ...(first(q.mcpFocus) === 'egress' ? { focus: 'egress' } : {}) }) : dialog({ settings: 'agents' })), narrowComponent: () => import('../views/AgentAccessView.vue') },
+  // 「智能体接入」只剩接入本身；原 MCP 服务 / Skills 并进「插件」：带 ?mcp= / ?skill= 的旧链接先归一化成设置 · 插件的落点（桌面与窄屏一样），
+  // 其余再按屏宽分流：桌面开设置弹框，窄屏仍是整页。
+  { path: '/settings/agents', name: 'agent-access', normalize: agentsToPlugins, to: (_p, q) => agentsToPlugins(q) ?? dialog({ settings: 'agents' }), narrowComponent: () => import('../views/AgentAccessView.vue') },
 ]
 
 function dialogRules(links: readonly DialogLink[]): LegacyRule[] {
@@ -140,7 +152,11 @@ export function legacyRedirectRoutes(deps: {
         path: rule.path,
         name: rule.name,
         component: rule.narrowComponent,
-        beforeEnter: (to) => (deps.isNarrow() ? true : land(to.params, to.query)),
+        beforeEnter: (to) => {
+          const pre = rule.normalize?.(to.query)
+          if (pre) return deps.dialogLanding(pre.query)
+          return deps.isNarrow() ? true : land(to.params, to.query)
+        },
       } as RouteRecordRaw
     }
     return { path: rule.path, redirect: (to) => land(to.params, to.query) } as RouteRecordRaw

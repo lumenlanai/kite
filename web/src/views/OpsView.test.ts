@@ -18,6 +18,9 @@ const h = vi.hoisted(() => ({
   push: vi.fn(),
   replace: vi.fn(),
   query: {} as Record<string, string>,
+  /** 设置 · 插件里读到的插件；ops_connection 卡片的数据。 */
+  plugins: [] as unknown[],
+  cardRows: [] as unknown[],
 }))
 vi.mock('vue-router', () => ({
   useRouter: () => ({ push: h.push, replace: h.replace }),
@@ -49,6 +52,11 @@ vi.mock('../api/ops', async (orig) => {
       test: vi.fn(async () => conn('a', 'Cloud A')),
     },
   }
+})
+
+vi.mock('../api/plugins', async (orig) => {
+  const real = await orig<typeof import('../api/plugins')>()
+  return { ...real, pluginsApi: { ...real.pluginsApi, list: vi.fn(async () => h.plugins), cards: vi.fn(async () => h.cardRows) } }
 })
 
 vi.mock('../api/mcpServicesApi', async (orig) => {
@@ -92,6 +100,8 @@ const toasts = () => useToasts().items.value.map((x) => x.message)
 
 beforeEach(() => {
   h.query = {}
+  h.plugins = []
+  h.cardRows = []
   h.replace.mockClear()
   h.push.mockClear()
   sessionStorage.clear()
@@ -132,8 +142,7 @@ it('试连按原因显示说明和操作，换凭据时回到待选择状态', a
       account: health.health === 'ok' ? 'acct' : '', billing: undefined, resources: undefined, ...health,
     }))
     const page = await mountPage(pinia)
-    await page.get('[data-testid="ops-add"]').trigger('click')
-    node('ops-cat-option').click()
+    await page.get('[data-testid="ops-cat"]').trigger('click') // 空态里的目录卡：直接带着目录项进到填凭据那一步（页头「添加服务」改去插件）
     await flushPromises()
     node('ops-add-vault').click()
     await flushPromises()
@@ -261,6 +270,52 @@ it('换一家（换 id、名字，provides 相同）页面结构逐节点一致�
   // 服务名是目录 / 用户给的专名，不随界面语言翻译；去掉专名后界面文字里不能再有中文。
   expect(denied.get('[data-testid="ops-page"]').text().replace(/甲云|乙云|丙发信/g, '')).not.toMatch(/[一-鿿]/)
   denied.unmount()
+
+  // C19（网页）：这一家的插件带了 ops_connection 卡片，换一家结构仍一致；同名的第二个按钮发的是它自己的 tool / args，待确认走浮层，卡片结构不变。
+  locale.value = 'zh'
+  const plug = (catalogId: string) => ({
+    installId: `ad_${catalogId}`, kind: 'package', name: catalogId, displayName: { zh: '甲云', en: 'Cloud A' }, serviceId: `svc_${catalogId}`, editable: true, state: 'active',
+    cards: [{ id: 'quick', position: 'ops_connection', kind: 'actions', title: { zh: '常用操作', en: 'Quick actions' } }],
+  })
+  const row = { id: 'quick', status: 'ok', at: '2026-12-09T00:00:00Z', data: { buttons: [
+    { id: 'b1', label: { zh: '开机', en: 'Start' }, tool: 'start_server', args: { name: 'web-1' } },
+    { id: 'b2', label: { zh: '开机', en: 'Start' }, tool: 'start_server', args: { name: 'web-2' } },
+  ] } }
+  const cardsOf = async (id: string, name: string) => {
+    h.plugins = [plug(id)]
+    h.cardRows = [row]
+    h.conns = [conn(id, name)]
+    const w = await mountPage()
+    await pickService(w, id)
+    return w
+  }
+  const ca = await cardsOf('a', '甲云')
+  const withCards = skeleton(ca.get('[data-testid="ops-page"]').element)
+  expect(ca.findAll('[data-testid="plugin-cards"] button').map((b) => b.text())).toEqual(['开机', '开机'])
+  await ca.get('[data-testid="plugin-card-quick-b2"]').trigger('click')
+  await flushPromises()
+  expect(opsApi.callTool).toHaveBeenCalledTimes(1)
+  expect(opsApi.callTool).toHaveBeenCalledWith(expect.objectContaining({ serviceId: 'svc_a', tool: 'start_server', arguments: { name: 'web-2' } }))
+  expect(toasts()).toEqual(['「开机」在等你确认'])
+  expect(skeleton(ca.get('[data-testid="ops-page"]').element)).toBe(withCards) // 提示前后版面不变
+  // 页头「添加服务」去插件的运维分类；这一家的「插件设置」按服务号选中；?service= 读一次后抹掉。
+  await ca.get('[data-testid="ops-add"]').trigger('click')
+  await ca.get('[data-testid="ops-settings"]').trigger('click')
+  expect(h.push.mock.calls.map((c) => c[0])).toEqual([
+    { path: '/ops', query: { settings: 'plugins', add: 'find', category: 'ops' } },
+    { path: '/ops', query: { settings: 'plugins', plugin: 'svc_a' } },
+  ])
+  ca.unmount()
+  expect(skeleton((await cardsOf('b', '乙云')).get('[data-testid="ops-page"]').element)).toBe(withCards)
+  h.query = { service: 'svc_b' }
+  h.plugins = []
+  h.conns = [conn('a', '甲云'), conn('b', '乙云')]
+  const linked = await mountPage()
+  expect(linked.get('[data-testid="ops-rail-item"].on').attributes('data-service')).toBe('svc_b')
+  expect(h.replace).toHaveBeenCalledWith({ path: '/ops', query: {} })
+  linked.unmount()
+  h.plugins = []
+  h.cardRows = []
 })
 
 it('行上开机先弹带报价的确认：同意只确认一次，结果走浮层，表格行数与操作位置不变；不同意只发拒绝', async () => {
@@ -329,9 +384,7 @@ it('从运维页「添加服务」打开连接弹框：产生费用一档没有�
   h.catalog = [cat]
   h.conns = []
   const w = await mountPage()
-  await w.get('[data-testid="ops-add"]').trigger('click')
-  await flushPromises()
-  ;(document.querySelector('[data-testid="ops-cat-option"]') as HTMLElement).click()
+  await w.get('[data-testid="ops-cat"]').trigger('click') // 空态里的目录卡；页头「添加服务」改去插件，不再开这个弹框
   await flushPromises()
   const labels = (tier: string) => [...document.querySelectorAll(`[data-testid="ops-tier-${tier}"] button`)].map((b) => b.textContent)
   expect(labels('write')).toEqual(['直接执行', '先问我', '不允许'])

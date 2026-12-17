@@ -18,6 +18,8 @@ import type { OpsBilling, OpsCallView, OpsCatalogEntry, OpsConnection, OpsKindCo
 import { OPS_NAV_KEY } from '../components/ops/opsEntry'
 import type { ScopeOption } from '../components/mcp/McpServiceDialog.vue'
 import AddConnectionDialog from '../components/ops/AddConnectionDialog.vue'
+import PluginCards from '../components/plugins/PluginCards.vue'
+import { pluginsApi, type PluginView } from '../api/plugins'
 import OpsPolicyDialog from '../components/ops/OpsPolicyDialog.vue'
 import ServerReleaseDialog from '../components/ops/ServerReleaseDialog.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
@@ -55,6 +57,12 @@ async function load(refresh = false, connectedCatalog?: string) {
   }
 }
 onMounted(() => void load())
+
+// 这一家服务装的插件带的「连接卡片」（ops_connection）：插件视图按服务号对上，读不到就不显示卡片，不影响本页其它内容。
+const plugins = ref<PluginView[]>([])
+async function loadPlugins() { plugins.value = await pluginsApi.list().catch(() => []) }
+onMounted(() => void loadPlugins())
+const curPlugin = computed(() => (cur.value ? plugins.value.find((x) => x.serviceId === cur.value!.serviceId && x.cards.some((k) => k.position === 'ops_connection')) : undefined))
 
 const entryOf = (c: OpsConnection) => catalog.value.find((e) => e.id === c.catalogId)
 const provides = (c: OpsConnection, k: OpsProvide) => !!entryOf(c)?.provides.includes(k)
@@ -588,6 +596,8 @@ const title = computed(() => t(OPS_NAV_KEY))
             </template>
           </div>
 
+          <PluginCards v-if="curPlugin" :key="curPlugin.installId" :plugin="curPlugin" position="ops_connection" class="ops-pcards" />
+
           <div class="ops-tabs">
             <button v-if="provides(cur, 'resources')" type="button" class="ops-tab" :class="{ on: tab === 'resources' }" data-testid="ops-tab-resources" @click="pickTab('resources')">{{ t('ops.tab.resources') }} <small>{{ resourceTotal(cur.resources) }}</small></button>
             <button type="button" class="ops-tab" :class="{ on: tab === 'activity' }" data-testid="ops-tab-activity" @click="pickTab('activity')">{{ t('ops.tab.activity') }}</button>
@@ -776,4 +786,5 @@ const title = computed(() => t(OPS_NAV_KEY))
   .ops-rail-sep, .ops-rail-foot, .ops-ri.off { display: none; }
   .ops-table td:nth-child(4), .ops-table th:nth-child(4), .ops-table td:nth-child(5), .ops-table th:nth-child(5) { display: none; }
 }
+.ops-pcards { flex: none; margin-top: 12px; }
 </style>
