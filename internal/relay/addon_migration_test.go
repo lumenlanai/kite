@@ -75,7 +75,7 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		}
 	})
 	t.Run("signed preload, failure isolation and a rollback cycle", func(t *testing.T) {
-		app, _, daemon := setupMCP(t)
+		app, router, daemon := setupMCP(t)
 		ctx := t.Context()
 		public, private, err := ed25519.GenerateKey(rand.Reader)
 		mcpCheck.NoError(t, err)
@@ -318,6 +318,27 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		if held.Stop() {
 			app.addonBackfill.release()
 		}
+		// 运维关闭时，回填未完成的行不以插件包出现，智能体也启用不了它。
+		unlinked := func() {
+			t.Helper()
+			current, err := app.mcp.store.getService(ctx, services["cloudflare"].ID)
+			mcpCheck.NoError(t, err)
+			mcpCheck.Equal(t, "", current.AddonInstallID)
+		}
+		retry := gin.H{"installId": services["cloudflare"].ID, "state": "active", "reason": "Retry the migration"}
+		app.cfg.opsOff = true
+		hidden := mcpTestCall(t, app, daemon, session, sessiontools.GetPlugin, gin.H{"installId": services["cloudflare"].ID})
+		mcpCheck.NotContains(t, string(hidden.Data), backfillPackageMissing)
+		mcpTestCall(t, app, daemon, session, sessiontools.SetPluginState, retry)
+		unlinked()
+		app.cfg.opsOff = false
+		// 外部入口的智能体启用它，与别的插件包一样先开确认卡。
+		web := relaytestHTTP(router, "alice")
+		external := relaytestHTTP(router, web.AgentBearer(t, "backfill retry", "sessions.write", "review.request"))
+		var asked wire.PluginInstallResult
+		mcpCheck.True(t, external.Tool(t, sessiontools.SetPluginState, retry, &asked))
+		mcpCheck.Equal(t, "needs_confirmation", asked.Status)
+		unlinked()
 		// 电脑在线时人工重试：在电脑上运行的那一行照常走准备，电脑收到准备帧。
 		daemon.addonHost = &wire.AddonHostHello{Platform: "linux-amd64"}
 		retried, err := app.retryBackfillService(ctx, member, services["cloudflare"])

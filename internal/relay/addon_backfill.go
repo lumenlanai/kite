@@ -373,6 +373,9 @@ func (a *App) backfillView(service mcpService, editable bool) (wire.PluginView, 
 }
 
 func (a *App) retryBackfillService(ctx context.Context, actor string, service mcpService) (wire.PluginView, error) {
+	if !a.opsEnabled() {
+		return wire.PluginView{}, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
+	}
 	if _, err := a.mcpAdminService(ctx, actor, service.ID); err != nil {
 		return wire.PluginView{}, err
 	}
