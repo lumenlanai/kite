@@ -803,5 +803,35 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 			mcpCheck.Equal(t, test.status, status)
 			mcpCheck.Equal(t, test.code, code)
 		}
+		// A real plugin call: only listed error codes reach the caller, and every row, refused ones too, keeps the plugin version.
+		origin := serveAddonFixture(t, app, "1.0.0", "", nil, addonFixtureOptions{
+			tools: `{"reject":{"risk":"read","label":{"en":"Reject"}},"missing":{"risk":"read","label":{"en":"Missing"}}}`})
+		preview, err := app.inspectAddon(t.Context(), "user-alice", addonInstallInput{URL: origin})
+		mcpCheck.NoError(t, err)
+		installed, err := app.installAddon(t.Context(), mcpCaller{member: "user-alice"}, addonInstallInput{InspectID: preview.InspectID,
+			PreviewHash: preview.PreviewHash, RunOn: wire.PluginRunOn{Kind: "remote"}, IdempotencyKey: "record-outcomes"})
+		if err != nil || installed.Plugin == nil {
+			t.Fatalf("plugin install: %v", err)
+		}
+		awaitAddonActive(t, app, installed.Plugin.InstallID)
+		pluginCall := func(name string) string {
+			return mcpTestCall(t, app, daemon, "s-mcp-fixture", wire.MethodMCPServicesCall, wire.MCPServicesCall{Name: name}).ErrorCode
+		}
+		mcpCheck.Equal(t, "ops_upstream_rejected", pluginCall("mosaic_reject"))
+		mcpCheck.Equal(t, "not_found", pluginCall("mosaic_missing"))
+		_, err = app.setAddonState(t.Context(), "user-alice", installed.Plugin.InstallID, "disabled", nil)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, "plugin_disabled", pluginCall("mosaic_reject"))
+		rows, err := app.db.QueryContext(t.Context(), "SELECT status, code, addon_version FROM ops_calls WHERE service_id=?", installed.Plugin.ServiceID)
+		mcpCheck.NoError(t, err)
+		defer rows.Close()
+		var recorded []string
+		for rows.Next() {
+			var status, code, version sql.NullString
+			mcpCheck.NoError(t, rows.Scan(&status, &code, &version))
+			recorded = append(recorded, status.String+" "+code.String+" "+version.String)
+		}
+		mcpCheck.NoError(t, rows.Err())
+		mcpCheck.ElementsMatch(t, []string{"failed ops_upstream_rejected 1.0.0", "failed not_found 1.0.0", "denied plugin_disabled 1.0.0"}, recorded)
 	})
 }

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -58,6 +59,42 @@ func TestRunnerRefusesThirdParty(t *testing.T) {
 	mcpCheck.NoError(t, os.MkdirAll(filepath.Join(dir, "data", "ad_fixture"), 0o700))
 	reply = serve(http.MethodGet, "/v1/inventory", "")
 	mcpCheck.JSONEq(t, `{"held":[],"data":["ad_fixture"]}`, reply.Body.String())
+	// One package stuck preparing holds up neither another package's call nor its own stop.
+	entered := make(chan struct{})
+	runner.app.addons.download = &http.Client{Transport: opsTestTransport(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/stuck.zip") {
+			close(entered)
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		}
+		return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+	})}
+	runBody := func(install string) string {
+		return `{"source":"official","prepare":{"signed":true,"installId":"` + install + `","prepareId":"p-` + install + `","name":"mosaic",
+			"version":"1.0.0","manifestSha256":"` + digest + `","artifact":{"url":"https://plugins.lumenlan.com/` + install + `.zip","sha256":"` + digest + `"}},
+			"invoke":{"reqId":"r-` + install + `","installId":"` + install + `","version":"1.0.0","server":"mosaic","tool":"read","timeoutMs":3000,"budgetMs":60000}}`
+	}
+	within := func(what string, do func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+		t.Helper()
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() { done <- do() }()
+		select {
+		case reply := <-done:
+			return reply
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s is held up by another package's preparation", what)
+			return nil
+		}
+	}
+	stuck := make(chan *httptest.ResponseRecorder, 1)
+	go func() { stuck <- serve(http.MethodPost, "/v1/run", runBody("stuck")) }()
+	<-entered
+	reply = within("another package's call", func() *httptest.ResponseRecorder { return serve(http.MethodPost, "/v1/run", runBody("other")) })
+	mcpCheck.JSONEq(t, `{"result":{"reqId":"r-other","code":"package_missing"}}`, reply.Body.String())
+	reply = within("stop", func() *httptest.ResponseRecorder { return serve(http.MethodPost, "/v1/stop", `{"installId":"stuck"}`) })
+	mcpCheck.True(t, reply.Code < 300, reply.Code)
+	within("the stopped preparation", func() *httptest.ResponseRecorder { return <-stuck })
+	mcpCheck.Len(t, runner.packages, 0)
 	app, router, _ := setupMCP(t)
 	origin := serveAddonFixture(t, app, "1.0.0", "", nil)
 	web := relaytestHTTP(router, "alice")

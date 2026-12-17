@@ -75,7 +75,10 @@ func serveAddonFixture(t *testing.T, a *App, version, extraManifest string, deta
 		}
 	})}
 	a.mcp.upstream.outbound.client.Transport = opsTestTransport(func(request *http.Request) (*http.Response, error) {
-		var in struct{ Method string }
+		var in struct {
+			Method string
+			Params struct{ Name string }
+		}
 		if err := json.NewDecoder(request.Body).Decode(&in); err != nil {
 			return nil, err
 		}
@@ -100,6 +103,10 @@ func serveAddonFixture(t *testing.T, a *App, version, extraManifest string, deta
 			result = gin.H{"content": []gin.H{{"type": "text", "text": "fixture result"}}}
 			if len(detail) > 0 {
 				result.(gin.H)["structuredContent"] = detail
+			}
+			// Tools named reject and missing answer as a failed call with their own code.
+			if code, failing := map[string]string{"reject": "fixture_private_code", "missing": "not_found"}[in.Params.Name]; failing {
+				result = gin.H{"isError": true, "content": []gin.H{{"type": "text", "text": "fixture error"}}, "structuredContent": gin.H{"code": code}}
 			}
 		}
 		body, err := json.Marshal(gin.H{"jsonrpc": "2.0", "id": 1, "result": result})
