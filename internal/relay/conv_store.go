@@ -288,6 +288,9 @@ func applyConvIngest(s *convStoredStream, tx convStoreTx, req wire.ConvIngest, p
 		s.State = convSealed
 		s.EndedAt = sql.NullTime{Time: time.UnixMilli(req.End.EndedAt).UTC(), Valid: true}
 		s.Meta.EndedAt, s.Meta.Outcome = req.End.EndedAt, req.End.Outcome
+		if req.End.Incomplete != "" {
+			s.Meta.Incomplete = req.End.Incomplete // C1
+		}
 		if err := tx.bumpStatePending(); err != nil {
 			return convIngestResult{}, err
 		}

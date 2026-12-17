@@ -558,6 +558,14 @@ func TestConvStoreCapNegotiation(t *testing.T) {
 	if snap, stored, code := a.readConversation(t.Context(), caller, read); !stored || !snap.Stored || code != "" || len(snap.Items) != 1 {
 		t.Fatalf("C2: live read stored=%t snapshot.stored=%t code=%q items=%d", stored, snap.Stored, code, len(snap.Items))
 	}
+	// C1: a prefix skipped after the open reaches the stored record with the End.
+	end := &wire.ConvIngestEnd{EndedAt: 1, Incomplete: "head_skipped"}
+	if out, err := a.convStore.apply(t.Context(), "m-waits", wire.ConvIngest{SessionID: "s-waits", Batch: 2, End: end}); err != nil || out.ack.Result != "ok" {
+		t.Fatalf("C1: End ack=%+v err=%v", out.ack, err)
+	}
+	if row, err := a.convStore.stream(t.Context(), "s-waits"); err != nil || row.Meta.Complete || row.Meta.Incomplete != "head_skipped" {
+		t.Fatalf("C1: sealed row meta=%+v err=%v", row.Meta, err)
+	}
 	probe, err := a.handleConvStreamOpen(t.Context(), "m-waits", "userA", dc.convGen+3, wire.ConvStreamOpen{SessionID: "s-existing", Existing: true})
 	if err != nil || probe.State != "detached" || probe.Code != "batch_invalid" {
 		t.Fatalf("C2: Existing open=%+v err=%v", probe, err)

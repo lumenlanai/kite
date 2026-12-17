@@ -1,11 +1,11 @@
 {
   "functions": 0,
-  "lines": 160,
+  "lines": 240,
   "baseline": "c3e009351c4c0b17022727b396837f61dc5bdb6b",
-  "note": "净行数上限由 120 调到 160：多出的 40 行用于收尾 1–3（已开过流的上传器复活后重同步并发出 CaughtUp、截断原因记为 head_skipped、等待重连期间不计上传超时）。实际净增 159 行，新增函数 0。",
+  "note": "净行数上限 120 → 160 → 240：+40 用于收尾 1–3（已开过流的上传器复活后重同步并发出 CaughtUp、截断原因记为 head_skipped、等待重连期间不计上传超时）；+80 用于评审 A–D（收到 backfilling 一律重同步、能力未确认时撤掉正文引用、detached 时丢弃在飞批次、截断原因随 End 送达 relay）。实际净增 217 行，新增函数 0。",
   "backend": {
     "newFunctions": 0,
-    "netTestLines": 159
+    "netTestLines": 217
   },
-  "combinedNetTestLines": 159
+  "combinedNetTestLines": 217
 }

@@ -118,6 +118,23 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 	if !history {
 		t.Error("C1: native records were dropped without marking history")
 	}
+	refs, previews := 0, 0
+	for _, it := range deferredProj.RecordNoFinalize(convproj.RecordOptions{}).Items {
+		if it.Result != nil && it.Result.Ref != nil || it.Shell != nil && it.Shell.Ref != nil {
+			refs++
+		}
+		for _, change := range it.Changes {
+			if change.Ref != nil {
+				refs++
+			}
+		}
+		if it.Result != nil && it.Result.Bytes > 2000 && it.Result.Preview != "" {
+			previews++
+		}
+	}
+	if refs != 0 || previews == 0 {
+		t.Fatalf("C1: before hello.ack %d body references stayed, %d long outputs kept a preview", refs, previews)
+	}
 	readOpen := func() wire.ConvStreamOpen {
 		t.Helper()
 		var req wire.ConvStreamOpen
@@ -172,27 +189,52 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 			t.Fatal("C2: streaming uploader sent no batch")
 		}
 	}
-	nextFrame := func(typ wire.Type) {
+	nextFrame := func(typ wire.Type) linkItem {
 		for deadline := time.After(5 * time.Second); ; {
 			select {
 			case f := <-waiting.send:
 				if f.Type == typ {
-					return
+					return f
 				}
 			case <-deadline:
 				t.Fatalf("no %s frame", typ)
 			}
 		}
 	}
-	waiting.onConvHelloAck([]string{wire.CapConvStoreV1})
+	// C2: after a connection without the capability the relay answers
+	// backfilling with no detached reply; a hello.ack before the resync is
+	// taken clears it, and the next backfilling requests it again.
+	storeCap := []string{wire.CapConvStoreV1}
+	backfill := wire.ConvStreamState{State: "backfilling", Cursor: &wire.ConvCursor{Files: []string{file}, ReadOff: positions[1].Off}}
+	waiting.onConvHelloAck(nil)
+	for _, after := range []string{"a connection without the capability", "a hello.ack that cleared the resync"} {
+		waiting.onConvHelloAck(storeCap)
+		nextFrame(wire.TypeConvStreamOpen)
+		deferred.onState(backfill)
+		resync := deferred.takeResync()
+		if resync == nil {
+			t.Fatalf("C2: backfilling after %s did not request resync", after)
+		}
+		deferred.restoreResync(resync)
+	}
+	if revived := (nativeTail{path: filepath.Join(dir, file)}); !active.applyConvResync(&revived) {
+		t.Fatal("C2: streamed uploader did not resync")
+	}
+	deferred.mu.Lock()
+	stale := deferred.inflight
+	deferred.mu.Unlock()
+	if stale == nil {
+		t.Fatal("C2: no batch in flight before detached")
+	}
+	waiting.onConvHelloAck(storeCap)
 	nextFrame(wire.TypeConvStreamOpen)
 	deferred.onState(wire.ConvStreamState{State: "detached"})
 	if deferred.firstSentAt.Load() != 0 || deferred.diag.Load().blockedOn != "reconnect" {
 		t.Fatalf("C2: waiting for reconnect kept the upload timer: firstSentAt=%d diag=%+v", deferred.firstSentAt.Load(), deferred.diag.Load())
 	}
-	waiting.onConvHelloAck([]string{wire.CapConvStoreV1})
+	waiting.onConvHelloAck(storeCap)
 	nextFrame(wire.TypeConvStreamOpen)
-	deferred.onState(wire.ConvStreamState{State: "backfilling", Cursor: &wire.ConvCursor{Files: []string{file}, ReadOff: positions[1].Off}})
+	deferred.onState(backfill)
 	revive := deferred.takeResync()
 	if revive == nil {
 		t.Fatal("C2: revived backfilling reply did not request resync")
@@ -202,12 +244,15 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 		t.Fatal("C2: revived uploader did not resync")
 	}
 	deferred.markCaughtUp() // the tailer reaches the end of the record after the resync
-	caught := 0
+	caught, first := 0, int64(0)
 	for idle := time.After(5 * time.Second); idle != nil; {
 		select {
 		case f := <-waiting.send:
 			var req wire.ConvIngest
 			if f.Type == wire.TypeConvIngest && f.Decode(&req) == nil {
+				if first == 0 {
+					first = req.Batch
+				}
 				if req.CaughtUp {
 					caught, idle = caught+1, time.After(time.Second)
 				}
@@ -217,8 +262,13 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 			idle = nil
 		}
 	}
-	if caught != 1 {
-		t.Fatalf("C2: revived uploader sent %d CaughtUp batches, want 1", caught)
+	if caught != 1 || first == stale.Batch {
+		t.Fatalf("C2: revived uploader sent %d CaughtUp batches, first batch %d, stale batch %d", caught, first, stale.Batch)
+	}
+	deferred.end(100, wire.ConvRecordOutcome{}, true)
+	var last wire.ConvIngest
+	if f := nextFrame(wire.TypeConvIngest); f.Decode(&last) != nil || last.End == nil || last.End.Complete || last.End.Incomplete != "head_skipped" {
+		t.Fatalf("C1: End after the skipped prefix: %+v", last.End)
 	}
 	ended := &RelayLink{send: make(chan linkItem, 64), cfg: &Config{Archive: true}, sup: &ProcSupervisor{ctx: ctx}}
 	ended.convStoreAck.Store(true)

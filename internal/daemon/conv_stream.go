@@ -478,6 +478,7 @@ func (s *convStream) flush(now time.Time) bool {
 	if s.incomplete && req.End != nil {
 		end := *req.End
 		end.Complete = false
+		end.Incomplete = s.req.Incomplete // C1
 		req.End = &end
 	}
 	s.hides = s.hides[len(hides):]
@@ -859,9 +860,11 @@ func (s *convStream) onState(state wire.ConvStreamState) {
 			s.openAt = time.Time{}
 			s.committed = nil
 			s.reseed = true
-			// C2: the relay refuses ingest on a detached stream, so the batch
-			// in flight is void and the resync produces it again: the wait for
-			// the next hello.ack is not timed as an upload.
+			// C2: the relay refuses ingest on a detached stream, so the batches
+			// in flight or frozen are void and the resync produces them again:
+			// they are dropped, and the wait for the next hello.ack is not timed
+			// as an upload.
+			s.inflight, s.frozen, s.hides, s.hideFromSrc = nil, nil, nil, nil
 			s.firstSentAt.Store(0)
 			s.sentAt, s.retryAt = time.Time{}, time.Time{}
 		}
@@ -908,9 +911,11 @@ func (s *convStream) onState(state wire.ConvStreamState) {
 	}
 	state.Committed = s.committed
 	s.committed = nil
-	// C2: an uploader that streamed before and revives after detached takes
-	// the same resync as the first open, which ends with CaughtUp.
-	if s.reseed || s.initial && (s.req.Existing || state.Cursor != nil || state.State == "backfilling" && s.endValue == nil) {
+	// C2: only the resync's catch-up ends backfilling, so a backfilling reply
+	// takes it whether or not this uploader streamed before.
+	resync := s.reseed || state.State == "backfilling" && s.endValue == nil ||
+		s.initial && (s.req.Existing || state.Cursor != nil)
+	if resync {
 		s.reseed = false
 		s.resync = &state
 		return
@@ -1067,7 +1072,13 @@ func (s *convStream) uploadBody(body convproj.ConvBody) {
 		return
 	}
 	if s.mode == convStreamOpening && s.initial && !s.link.convStoreAck.Load() {
+		// C1: nothing stores the body yet, so the item keeps its preview
+		// without the reference; the resync produces the body again.
+		proj := s.proj
 		s.mu.Unlock()
+		if proj != nil {
+			proj.RejectBody(body.Ref.ID)
+		}
 		return
 	}
 	if result, exists := s.bodyDone[body.Ref.ID]; exists {
