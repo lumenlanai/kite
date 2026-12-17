@@ -356,52 +356,55 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 	ctx := context.Background()
 	a := newTestApp()
 	a.cfg.DaemonAutoupdate, a.cfg.DaemonVersion, a.cfg.DaemonManualVersion = false, "v0.29.5", "v0.29.7"
-	a.updateRunRepo = newMemoryMachineUpdateRunRepo()
-	seedOwnedMachine(a, "userA", "rpc-machine", "")
-	a.registry.SetDaemonVersion("rpc-machine", "v0.29.5", "")
-	a.registry.SetUpgradeBlockers("rpc-machine", nil)
-	a.upgradeScheduler.rememberHello("rpc-machine", wire.Hello{Version: "v0.29.5", Caps: []string{wire.CapAutoUpdate}})
-	router := gin.New()
-	router.POST("/v1/mcp", func(c *gin.Context) {
-		c.Set("identity", Identity{Actor: "userA", Kind: credentialWeb})
-		c.Set("agentCredential", ext.AgentCredential{ID: "ac_update_fixture", Owner: "userA", Scopes: []string{"machines.read", "sessions.write"}})
-		a.postSessionMCP(c)
-	})
-	rpc := func(method string, params any) json.RawMessage {
-		t.Helper()
-		body, _ := json.Marshal(gin.H{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
-		req := httptest.NewRequest(http.MethodPost, "/v1/mcp", bytes.NewReader(body))
-		w := httptest.NewRecorder()
-		router.ServeHTTP(w, req)
-		var response struct{ Result json.RawMessage }
-		mcpCheck.Equal(t, http.StatusOK, w.Code, w.Body.String())
-		mcpCheck.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
-		return response.Result
-	}
-	var list struct{ Tools []sessiontools.Tool }
-	mcpCheck.NoError(t, json.Unmarshal(rpc("tools/list", nil), &list))
-	for _, name := range []string{"kite_list_machines", sessiontools.GetMachineUpdateStatus, sessiontools.PreviewMachineUpdate, sessiontools.UpdateMachine} {
-		mcpCheck.True(t, slices.ContainsFunc(list.Tools, func(tool sessiontools.Tool) bool { return tool.Name == name }), "tools/list missing", name)
-	}
-	for _, tool := range list.Tools {
-		if tool.Name == sessiontools.PreviewMachineUpdate {
-			props := tool.InputSchema["properties"].(map[string]any)
-			mcpCheck.Equal(t, []any{"now", "when_idle", "cancel", "skip"}, props["mode"].(map[string]any)["enum"])
-		} else if tool.Name == sessiontools.UpdateMachine {
-			mcpCheck.True(t, tool.InputSchema["properties"].(map[string]any)["confirmationToken"] != nil, "update token schema")
+	t.Run("external MCP", func(t *testing.T) {
+		a := NewApp(&Config{DaemonManualVersion: "v0.29.7"}, zap.NewNop())
+		a.updateRunRepo = newMemoryMachineUpdateRunRepo()
+		seedOwnedMachine(a, "userA", "rpc-machine", "")
+		a.registry.SetDaemonVersion("rpc-machine", "v0.29.5", "")
+		a.registry.SetUpgradeBlockers("rpc-machine", nil)
+		a.upgradeScheduler.rememberHello("rpc-machine", wire.Hello{Version: "v0.29.5", Caps: []string{wire.CapAutoUpdate}})
+		router := gin.New()
+		router.POST("/v1/mcp", func(c *gin.Context) {
+			c.Set("identity", Identity{Actor: "userA", Kind: credentialWeb})
+			c.Set("agentCredential", ext.AgentCredential{ID: "ac_update_fixture", Owner: "userA", Scopes: []string{"machines.read", "sessions.write"}})
+			a.postSessionMCP(c)
+		})
+		rpc := func(method string, params any) json.RawMessage {
+			t.Helper()
+			body, _ := json.Marshal(gin.H{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+			req := httptest.NewRequest(http.MethodPost, "/v1/mcp", bytes.NewReader(body))
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			var response struct{ Result json.RawMessage }
+			mcpCheck.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			mcpCheck.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+			return response.Result
 		}
-	}
-	call := func(name string, args gin.H) map[string]any {
-		t.Helper()
-		var out sessiontools.ToolResult
-		mcpCheck.NoError(t, json.Unmarshal(rpc("tools/call", gin.H{"name": name, "arguments": args}), &out))
-		mcpCheck.True(t, !out.IsError && len(out.Content) != 0, name, out)
-		var result map[string]any
-		mcpCheck.NoError(t, json.Unmarshal([]byte(out.Content[0].Text), &result))
-		return result
-	}
-	previewRPC := call(sessiontools.PreviewMachineUpdate, gin.H{"machineId": "rpc-machine", "mode": "now"})
-	mcpCheck.Equal(t, "update_started", call(sessiontools.UpdateMachine, gin.H{"confirmationToken": previewRPC["confirmationToken"]})["status"])
+		var list struct{ Tools []sessiontools.Tool }
+		mcpCheck.NoError(t, json.Unmarshal(rpc("tools/list", nil), &list))
+		for _, name := range []string{"kite_list_machines", sessiontools.GetMachineUpdateStatus, sessiontools.PreviewMachineUpdate, sessiontools.UpdateMachine} {
+			mcpCheck.True(t, slices.ContainsFunc(list.Tools, func(tool sessiontools.Tool) bool { return tool.Name == name }), "tools/list missing", name)
+		}
+		for _, tool := range list.Tools {
+			if tool.Name == sessiontools.PreviewMachineUpdate {
+				props := tool.InputSchema["properties"].(map[string]any)
+				mcpCheck.Equal(t, []any{"now", "when_idle", "cancel", "skip"}, props["mode"].(map[string]any)["enum"])
+			} else if tool.Name == sessiontools.UpdateMachine {
+				mcpCheck.True(t, tool.InputSchema["properties"].(map[string]any)["confirmationToken"] != nil, "update token schema")
+			}
+		}
+		call := func(name string, args gin.H) map[string]any {
+			t.Helper()
+			var out sessiontools.ToolResult
+			mcpCheck.NoError(t, json.Unmarshal(rpc("tools/call", gin.H{"name": name, "arguments": args}), &out))
+			mcpCheck.True(t, !out.IsError && len(out.Content) != 0, name, out)
+			var result map[string]any
+			mcpCheck.NoError(t, json.Unmarshal([]byte(out.Content[0].Text), &result))
+			return result
+		}
+		previewRPC := call(sessiontools.PreviewMachineUpdate, gin.H{"machineId": "rpc-machine", "mode": "now"})
+		mcpCheck.Equal(t, "update_started", call(sessiontools.UpdateMachine, gin.H{"confirmationToken": previewRPC["confirmationToken"]})["status"])
+	})
 	wantTarget := a.cfg.DaemonManualVersion
 	conns := map[string]*wsConn{}
 	heartbeat := func(id string) {
@@ -586,72 +589,74 @@ func TestFrozenFleetEveryOwnedComputerCanUpdate(t *testing.T) {
 		}
 
 		for _, scenario := range []string{"automatic", "cancel", "expired"} {
-			auto := NewApp(&Config{DaemonAutoupdate: true, DaemonVersion: "v9.9.9"}, zap.NewNop())
-			auto.upgradeWaiting.db = pg.db
-			auto.upgradeShutdownForceDelay = time.Millisecond
-			at := time.Now()
-			var offset atomic.Int64
-			auto.sessions.now = func() time.Time { return at.Add(time.Duration(offset.Load())) }
-			machine := id + "-" + scenario
-			defer pg.db.ExecContext(ctx, "DELETE FROM machine_update_runs WHERE machine_id=?", machine)
-			defer pg.db.ExecContext(ctx, "DELETE FROM machine_upgrade_waiting WHERE machine_id=?", machine)
-			dc := seedOwnedMachine(auto, "userA", machine, "")
-			auto.registry.SetDaemonVersion(machine, "v0.29.2", "")
-			auto.upgradeScheduler.rememberHello(machine, wire.Hello{Version: "v0.29.2", Caps: []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown}})
-			seedTUISession(t, auto, machine, "s-"+scenario, "codex")
-			auto.registry.SetUpgradeBlockers(machine, []wire.UpgradeBlocker{{JobID: "J1"}})
-			scheduled, err := confirmUpdate(t, auto, machine, "when_idle")
-			mcpCheck.NoError(t, err)
-			r := decodeJournalResult(scheduled)
-			rid, ok := r["runId"].(string)
-			mcpCheck.True(t, r["status"] == "scheduled" && ok, scenario, r)
-			auto.registry.SetUpgradeBlockers(machine, []wire.UpgradeBlocker{{JobID: "J2"}})
-			auto.wakeUpgrade(machine)
-			waitAuto := func(code, job string) {
-				t.Helper()
-				for until := time.Now().Add(2 * time.Second); time.Now().Before(until); time.Sleep(time.Millisecond) {
-					if slices.ContainsFunc(auto.upgradeWaiting.updateWaitReasons(machine), func(r wire.UpdateWaitReason) bool {
-						return r.Scope == "auto" && r.Code == code && r.JobID == job
-					}) {
-						return
-					}
-				}
-				t.Fatalf("%s missing auto reason %s (%s)", scenario, code, job)
-			}
-			waitAuto("release_job", "J2")
-			auto.registry.SetUpgradeBlockers(machine, nil)
-			switch scenario {
-			case "automatic":
+			t.Run(scenario, func(t *testing.T) {
+				auto := NewApp(&Config{DaemonAutoupdate: true, DaemonVersion: "v9.9.9"}, zap.NewNop())
+				auto.upgradeWaiting.db = pg.db
+				auto.upgradeShutdownForceDelay = time.Millisecond
+				at := time.Now()
+				var offset atomic.Int64
+				auto.sessions.now = func() time.Time { return at.Add(time.Duration(offset.Load())) }
+				machine := id + "-" + scenario
+				defer pg.db.ExecContext(ctx, "DELETE FROM machine_update_runs WHERE machine_id=?", machine)
+				defer pg.db.ExecContext(ctx, "DELETE FROM machine_upgrade_waiting WHERE machine_id=?", machine)
+				dc := seedOwnedMachine(auto, "userA", machine, "")
+				auto.registry.SetDaemonVersion(machine, "v0.29.2", "")
+				auto.upgradeScheduler.rememberHello(machine, wire.Hello{Version: "v0.29.2", Caps: []string{wire.CapAutoUpdate, wire.CapSessionUpgradeShutdown}})
+				seedTUISession(t, auto, machine, "s-"+scenario, "codex")
+				auto.registry.SetUpgradeBlockers(machine, []wire.UpgradeBlocker{{JobID: "J1"}})
+				scheduled, err := confirmUpdate(t, auto, machine, "when_idle")
+				mcpCheck.NoError(t, err)
+				r := decodeJournalResult(scheduled)
+				rid, ok := r["runId"].(string)
+				mcpCheck.True(t, r["status"] == "scheduled" && ok, scenario, r)
+				auto.registry.SetUpgradeBlockers(machine, []wire.UpgradeBlocker{{JobID: "J2"}})
 				auto.wakeUpgrade(machine)
-			case "cancel":
-				if result, err := confirmUpdate(t, auto, machine, "cancel"); err != nil || decodeJournalResult(result)["status"] != "schedule_cancelled" {
-					t.Fatalf("cancel: %v %v", result, err)
+				waitAuto := func(code, job string) {
+					t.Helper()
+					for until := time.Now().Add(2 * time.Second); time.Now().Before(until); time.Sleep(time.Millisecond) {
+						if slices.ContainsFunc(auto.upgradeWaiting.updateWaitReasons(machine), func(r wire.UpdateWaitReason) bool {
+							return r.Scope == "auto" && r.Code == code && r.JobID == job
+						}) {
+							return
+						}
+					}
+					t.Fatalf("%s missing auto reason %s (%s)", scenario, code, job)
 				}
-			case "expired":
-				auto.sweepMachineUpdateRecovery(ctx, time.Now().Add(24*time.Hour))
-			}
-			frame := waitUpdateFrame(t, dc, wire.TypeDaemonUpgrade, "")
-			var cmd wire.DaemonUpgrade
-			mcpCheck.True(t, frame.Decode(&cmd) == nil && cmd.Force && cmd.RunID != "", scenario, cmd)
-			run, found, err := auto.loadMachineUpdateRun(ctx, "userA", machine, rid)
-			want := map[string]string{"automatic": "dispatched", "cancel": "cancelled", "expired": "expired"}[scenario]
-			mcpCheck.True(t, err == nil && found && run.Outcome == want && auto.upgradeWaiting.schedule(machine).ScheduleRunID == "", scenario, run, err)
-			if scenario != "automatic" {
-				continue
-			}
-			mcpCheck.Equal(t, "automatic", run.Reason)
-			mcpCheck.Equal(t, rid, cmd.RunID)
-			offset.Store(int64(31 * time.Minute))
-			auto.cancelTimedOutUpgrade(ctx, machine, auto.sessions.now())
-			waitAuto("backoff", "")
-			var cancellation wire.DaemonUpgrade
-			mcpCheck.NoError(t, waitUpdateFrame(t, dc, wire.TypeDaemonUpgrade, "").Decode(&cancellation))
-			mcpCheck.True(t, cancellation.Cancel, "install timeout did not send Cancel")
-			offset.Store(int64(time.Hour))
-			auto.wakeUpgrade(machine)
-			var next wire.DaemonUpgrade
-			mcpCheck.NoError(t, waitUpdateFrame(t, dc, wire.TypeDaemonUpgrade, "").Decode(&next))
-			mcpCheck.True(t, next.Force && next.RunID != "" && next.RunID != cmd.RunID, "retry reused timed-out RunID")
+				waitAuto("release_job", "J2")
+				auto.registry.SetUpgradeBlockers(machine, nil)
+				switch scenario {
+				case "automatic":
+					auto.wakeUpgrade(machine)
+				case "cancel":
+					if result, err := confirmUpdate(t, auto, machine, "cancel"); err != nil || decodeJournalResult(result)["status"] != "schedule_cancelled" {
+						t.Fatalf("cancel: %v %v", result, err)
+					}
+				case "expired":
+					auto.sweepMachineUpdateRecovery(ctx, time.Now().Add(24*time.Hour))
+				}
+				frame := waitUpdateFrame(t, dc, wire.TypeDaemonUpgrade, "")
+				var cmd wire.DaemonUpgrade
+				mcpCheck.True(t, frame.Decode(&cmd) == nil && cmd.Force && cmd.RunID != "", scenario, cmd)
+				run, found, err := auto.loadMachineUpdateRun(ctx, "userA", machine, rid)
+				want := map[string]string{"automatic": "dispatched", "cancel": "cancelled", "expired": "expired"}[scenario]
+				mcpCheck.True(t, err == nil && found && run.Outcome == want && auto.upgradeWaiting.schedule(machine).ScheduleRunID == "", scenario, run, err)
+				if scenario != "automatic" {
+					return
+				}
+				mcpCheck.Equal(t, "automatic", run.Reason)
+				mcpCheck.Equal(t, rid, cmd.RunID)
+				offset.Store(int64(31 * time.Minute))
+				auto.cancelTimedOutUpgrade(ctx, machine, auto.sessions.now())
+				waitAuto("backoff", "")
+				var cancellation wire.DaemonUpgrade
+				mcpCheck.NoError(t, waitUpdateFrame(t, dc, wire.TypeDaemonUpgrade, "").Decode(&cancellation))
+				mcpCheck.True(t, cancellation.Cancel, "install timeout did not send Cancel")
+				offset.Store(int64(time.Hour))
+				auto.wakeUpgrade(machine)
+				var next wire.DaemonUpgrade
+				mcpCheck.NoError(t, waitUpdateFrame(t, dc, wire.TypeDaemonUpgrade, "").Decode(&next))
+				mcpCheck.True(t, next.Force && next.RunID != "" && next.RunID != cmd.RunID, "retry reused timed-out RunID")
+			})
 		}
 	})
 	t.Run("now_rc_MySQL", func(t *testing.T) {
