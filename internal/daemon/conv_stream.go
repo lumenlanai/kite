@@ -73,8 +73,10 @@ type convStream struct {
 	carry          *wire.ConvCursor
 	carrySettled   bool
 	carryEpoch     uint64
-	rebuildOpen    bool // a Rebuild not yet accepted up to batch releasing
+	change         uint64 // native session changes noted so far
+	changeOpen     bool   // the last change is not accepted up to batch releasing
 	releasing      int64
+	releasingFor   uint64 // the change whose cursor batch releasing released
 	staleBelow     uint64 // ingest progress taken before the last Seed or Reset is dropped
 	frozen         []wire.ConvIngest
 	sealing        bool
@@ -275,7 +277,6 @@ func (s *convStream) add(p convproj.IngestProgress) {
 		s.carry = &wire.ConvCursor{Gen: p.Rebuild.NewGen}
 		s.carrySettled = false
 		s.carryEpoch++
-		s.rebuildOpen = true
 	}
 	if p.Settled {
 		s.carrySettled = true
@@ -379,7 +380,7 @@ func (s *convStream) beginResync() {
 	s.inflight, s.frozen = nil, nil
 	s.reanchor, s.hides, s.hideFromSrc = nil, nil, nil
 	s.dropCarryLocked()
-	s.sealing, s.rebuildOpen = false, false
+	s.sealing, s.changeOpen = false, false
 	s.dropStaleLocked()
 	s.firstSentAt.Store(0)
 	s.sentAt, s.retryAt = time.Time{}, time.Time{}
@@ -394,12 +395,29 @@ func (s *convStream) dropStaleLocked() {
 	}
 }
 
-// rebuildUnconfirmed reports a Rebuild whose hides and reanchors the relay
-// has not accepted yet.
-func (s *convStream) rebuildUnconfirmed() bool {
+// noteChange records a native session change when it is detected, before its
+// Rebuild reaches the uploader. A release sent for an earlier change does not
+// confirm it, and none is sent until the change's Rebuild arrives.
+func (s *convStream) noteChange() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.change++
+	s.changeOpen, s.sealing = true, true
+	s.dropStaleLocked()
+	s.mu.Unlock()
+}
+
+// changeUnconfirmed reports a native session change whose hides and
+// reanchors the relay has not accepted yet.
+func (s *convStream) changeUnconfirmed() bool {
+	if s == nil {
+		return false
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.rebuildOpen
+	return s.changeOpen
 }
 
 // reopenedAfterEnd takes back the End of a replay that the relay reopened,
@@ -609,7 +627,7 @@ func (s *convStream) flush(now time.Time) bool {
 	}
 	if release {
 		s.dropCarryLocked()
-		s.releasing = req.Batch
+		s.releasing, s.releasingFor = req.Batch, s.change
 	}
 	if req.CaughtUp {
 		s.caughtUp = false
@@ -1100,8 +1118,8 @@ func (s *convStream) onAck(ack wire.ConvIngestAck) {
 	switch ack.Result {
 	case "ok":
 		s.ackThrough = max(s.ackThrough, ack.Through)
-		if s.inflight.Batch == s.releasing {
-			s.rebuildOpen = false
+		if s.inflight.Batch == s.releasing && s.releasingFor == s.change {
+			s.changeOpen = false
 		}
 		if s.inflight.End != nil {
 			s.mode = convStreamClosed

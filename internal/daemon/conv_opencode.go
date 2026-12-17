@@ -80,6 +80,7 @@ func (s *ptySession) acceptOpenCodeConv(native string, event []byte, replay bool
 		st.pending = nil
 		st.bytes = 0
 		st.rebuilding = true
+		s.convStream.noteChange()
 		s.convRebuild()
 	}
 	st.native = native
@@ -177,7 +178,7 @@ func (s *ptySession) resyncOpenCodeConv(state wire.ConvStreamState) {
 	ended := st.closed
 	// The Seed below drops a native session change that the relay has not
 	// accepted in full; the export replayed after it rebuilds the change again.
-	rebuild := st.rebuilding || s.convStream.rebuildUnconfirmed()
+	rebuild := s.convStream.changeUnconfirmed()
 	s.convStream.beginResync()
 	cursor := wire.ConvCursor{Gen: state.Gen}
 	if state.Cursor != nil {
@@ -186,6 +187,7 @@ func (s *ptySession) resyncOpenCodeConv(state wire.ConvStreamState) {
 	s.convProj.Seed(state.MaxSeq, cursor, state.Committed)
 	if rebuild {
 		st.rebuilding = true
+		s.convStream.noteChange()
 		s.convRebuild()
 	}
 	st.ready, st.loading = false, true

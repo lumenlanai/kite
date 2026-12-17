@@ -210,6 +210,13 @@ func TestOpenCodeBridge(t *testing.T) {
 		}
 	}
 	ready := func() bool { r, _ := openCodeInputState(ps); return r }
+	exported := func(what string, st *openCodeConvState, done func() bool) {
+		eventually(what, func() bool {
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			return !st.loading && done()
+		})
+	}
 	nextFrame := func(link *RelayLink, typ wire.Type, into any) {
 		t.Helper()
 		for timeout := time.After(5 * time.Second); ; {
@@ -413,30 +420,62 @@ func TestOpenCodeBridge(t *testing.T) {
 	})
 	failures <- nil
 	_, _ = again.Write(renumbered)
+	// collect acknowledges batches before the one stop accepts; rebuilt: the first one rebuilds.
+	collect := func(l *RelayLink, st *convStream, stop func(wire.ConvIngest) bool) (rebuilt bool, items []wire.ConvIngestItem, hides []wire.ConvSeqRange, reanchors int) {
+		for first := true; ; first = false {
+			batch = wire.ConvIngest{}
+			nextFrame(l, wire.TypeConvIngest, &batch)
+			rebuilt = rebuilt || first && batch.Rebuild != nil
+			items, hides, reanchors = append(items, batch.Items...), append(hides, batch.Hides...), reanchors+len(batch.Reanchor)
+			if stop(batch) {
+				return
+			}
+			st.onAck(wire.ConvIngestAck{Batch: batch.Batch, Result: "ok", Through: batch.Through})
+		}
+	}
 	// The first hide batch is refused: after the reopen the export is replayed
 	// on the relay's generation and hides the two restart items again.
 	for _, refuse := range []bool{true, false} {
-		var hides []wire.ConvSeqRange
-		frozen, caught := false, false
-		for !caught {
-			batch = wire.ConvIngest{}
-			next("conv.ingest", &batch)
-			frozen, caught = frozen || batch.Rebuild != nil, caught || batch.CaughtUp
-			hides = append(hides, batch.Hides...)
-			if refuse && len(batch.Hides) > 0 {
-				break
-			}
+		rebuilt, _, hides, _ := collect(link, restarted.convStream, func(b wire.ConvIngest) bool { return refuse && len(b.Hides) > 0 || b.CaughtUp })
+		if !rebuilt || len(hides) != 1 || hides[0] != (wire.ConvSeqRange{From: n + 1, To: n + 2}) {
+			t.Fatalf("OpenCode renumbering after a failed export (refuse=%t): rebuild sent=%t, hides %+v", refuse, rebuilt, hides)
+		}
+		if !refuse {
 			ackBatch(batch)
+			break
 		}
-		if !frozen || len(hides) != 1 || hides[0] != (wire.ConvSeqRange{From: n + 1, To: n + 2}) {
-			t.Fatalf("OpenCode renumbering after a failed export (refuse=%t): rebuild sent=%t, hides %+v", refuse, frozen, hides)
-		}
-		if refuse {
-			failures <- nil
-			reply(wire.TypeConvIngestAck, wire.ConvIngestAck{SessionID: sid, Batch: batch.Batch, Result: "refused", Code: "batch_invalid"})
-			next("conv.stream.open", new(wire.ConvStreamOpen))
-			reply(wire.TypeConvStreamState, wire.ConvStreamState{SessionID: sid, State: "live", Gen: 1, Cursor: &wire.ConvCursor{Gen: 1}, Committed: withRestart, MaxSeq: n + 2, Through: n + 2})
-		}
+		failures <- nil
+		reply(wire.TypeConvIngestAck, wire.ConvIngestAck{SessionID: sid, Batch: batch.Batch, Result: "refused", Code: "batch_invalid"})
+		next("conv.stream.open", new(wire.ConvStreamOpen))
+		reply(wire.TypeConvStreamState, wire.ConvStreamState{SessionID: sid, State: "live", Gen: 1, Cursor: &wire.ConvCursor{Gen: 1}, Committed: withRestart, MaxSeq: n + 2, Through: n + 2})
+	}
+	// B's release is acknowledged only after the change to C: a refused hide of C still rebuilds C.
+	switchTo := func(id string, doc []byte) {
+		restarted.openCodeConv.export = func(context.Context, string) ([]byte, error) { return doc, nil }
+		meta.archiveID = id
+		sup.mu.Lock()
+		sup.sessMeta[sid] = meta
+		sup.mu.Unlock()
+		_, _ = again.Write([]byte(`{"kind":"conv-part","sessionID":"` + id + `","replay":true}` + "\n"))
+	}
+	switchTo("ses_01c2b34df0e7b897c5a0a2d0d2", restartedExport)
+	_, added, _, _ := collect(link, restarted.convStream, func(b wire.ConvIngest) bool { return len(b.Reanchor) > 0 })
+	released := batch
+	switchTo("ses_01c2b34df0e7b897c5a0a2d0d3", export)
+	exported("export after the second change did not finish", restarted.openCodeConv, func() bool { return restarted.openCodeConv.native == meta.archiveID })
+	ackBatch(released)
+	collect(link, restarted.convStream, func(b wire.ConvIngest) bool { return len(b.Hides) > 0 })
+	relayed := append([]wire.ConvSeqID(nil), committed...)
+	for _, input := range added {
+		relayed = append(relayed, wire.ConvSeqID{Seq: input.Item.Seq, Ver: input.Item.Ver, IDHash: fmt.Sprintf("%x", sha256.Sum256([]byte(input.Item.ID)))})
+	}
+	reply(wire.TypeConvIngestAck, wire.ConvIngestAck{SessionID: sid, Batch: batch.Batch, Result: "refused", Code: "batch_invalid"})
+	next("conv.stream.open", new(wire.ConvStreamOpen))
+	reply(wire.TypeConvStreamState, wire.ConvStreamState{SessionID: sid, State: "live", Gen: batch.Gen, Cursor: &wire.ConvCursor{Gen: batch.Gen}, Committed: relayed, MaxSeq: added[1].Item.Seq, Through: added[1].Item.Seq})
+	rebuilt, _, hides, _ := collect(link, restarted.convStream, func(b wire.ConvIngest) bool { return b.CaughtUp })
+	ackBatch(batch)
+	if len(added) != 2 || !rebuilt || len(hides) != 1 || hides[0] != (wire.ConvSeqRange{From: added[0].Item.Seq, To: added[1].Item.Seq}) {
+		t.Fatalf("refused hide after a late OK of the previous change: rebuild sent=%t, hides %+v for items %d", rebuilt, hides, len(added))
 	}
 	sup.recordUpload = func(string, []byte) error { return nil }
 	if gz := restarted.recordPayload(meta); len(gz) != 0 {
@@ -486,11 +525,7 @@ func TestOpenCodeBridge(t *testing.T) {
 	st := failing.openCodeConv
 	st.export = func(context.Context, string) ([]byte, error) { return nil, fmt.Errorf("export failed") }
 	failing.acceptOpenCodeConv(meta.archiveID, nil, true)
-	eventually("failed rebuild export did not finish", func() bool {
-		st.mu.Lock()
-		defer st.mu.Unlock()
-		return !st.loading && st.rebuilding
-	})
+	exported("failed rebuild export did not finish", st, func() bool { return st.rebuilding })
 	nextFrame(failingLink, wire.TypeConvIngest, &rebuild)
 	failing.convStream.onAck(wire.ConvIngestAck{Batch: rebuild.Batch, Result: "ok", Through: rebuild.Through})
 	gz := failing.recordPayload(meta)
@@ -519,11 +554,7 @@ func TestOpenCodeBridge(t *testing.T) {
 	racing.openCodeConv.export = func(context.Context, string) ([]byte, error) { return nil, fmt.Errorf("export failed") }
 	racing.acceptOpenCodeConv(meta.archiveID, nil, true)
 	nextFrame(failingLink, wire.TypeConvIngest, &rebuild)
-	eventually("failed rebuild export did not finish", func() bool {
-		racing.openCodeConv.mu.Lock()
-		defer racing.openCodeConv.mu.Unlock()
-		return !racing.openCodeConv.loading
-	})
+	exported("failed rebuild export did not finish", racing.openCodeConv, func() bool { return true })
 	var exited []byte
 	racing.openCodeConv.export = func(context.Context, string) ([]byte, error) {
 		exited = racing.recordPayload(meta)
@@ -542,5 +573,28 @@ func TestOpenCodeBridge(t *testing.T) {
 	}
 	if racing.convStream.mode != convStreamClosed || racing.convStream.flush(time.Now().Add(time.Minute)) || len(failingLink.send) != 0 || len(exited) == 0 {
 		t.Fatalf("resync reopened the uploader after exit: mode=%s queued=%d record=%d", racing.convStream.mode, len(failingLink.send), len(exited))
+	}
+	// The session changes and exports before storage is confirmed: the Seed after the handshake rebuilds the change.
+	failingLink.onConvHelloAck(nil)
+	early := &ptySession{sessionID: sid, sup: failingSup}
+	early.configureConv("opencode", "2.2.6")
+	early.openCodeConv.export = func(_ context.Context, id string) ([]byte, error) {
+		return map[bool][]byte{true: restartedExport, false: export}[id == native], nil
+	}
+	for _, id := range []string{native, meta.archiveID} {
+		early.acceptOpenCodeConv(id, nil, true)
+		exported("export before the handshake did not finish", early.openCodeConv, func() bool { return !early.openCodeConv.rebuilding })
+	}
+	failingLink.onConvHelloAck([]string{"conv.store.v1"})
+	nextFrame(failingLink, wire.TypeConvStreamOpen, new(wire.ConvStreamOpen))
+	early.convStream.onState(wire.ConvStreamState{SessionID: sid, State: "live", Cursor: &wire.ConvCursor{}, Committed: withRestart, MaxSeq: n + 2, Through: n + 2})
+	rebuilt, _, earlyHides, reanchored := collect(failingLink, early.convStream, func(b wire.ConvIngest) bool {
+		if b.CaughtUp {
+			early.recordPayload(meta)
+		}
+		return b.End != nil
+	})
+	if !rebuilt || len(earlyHides) != 1 || earlyHides[0] != (wire.ConvSeqRange{From: n + 1, To: n + 2}) || reanchored != int(n) {
+		t.Fatalf("change before the handshake: first batch rebuild=%t, hides %+v and %d reanchors before End", rebuilt, earlyHides, reanchored)
 	}
 }
