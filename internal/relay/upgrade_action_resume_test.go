@@ -409,7 +409,7 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 	const machine, from, to = "m1", "v0.1.0", "v9.9.9"
 	a.cfg.DaemonAutoupdate = true
 	a.cfg.DaemonVersion = to
-	seedOwnedMachine(a, "userA", machine, "")
+	oldDaemon := seedOwnedMachine(a, "userA", machine, "")
 	a.registry.SetDaemonVersion(machine, from, "")
 	ctx := context.Background()
 	taskID := seedCodenameTask(t, a, "升级关停")
@@ -842,10 +842,23 @@ func runUpgradeShutdownResumeScenario(t *testing.T, scenario string) {
 	case "not_run":
 		a.cfg.DaemonVersion = ""
 		_, frames := dialShutdownDaemon(t, a, machine, from, nil)
+		// The seeded daemon has the same version. A heartbeat from the replacement
+		// proves its read loop opened after hello reconciliation.
+		waitFor(t, func() bool {
+			conn, ok := a.hub.DaemonConn(machine)
+			return ok && conn != oldDaemon && conn.shutdownContinued.Load()
+		}, "replacement daemon did not process its first heartbeat")
 		a.sweepUpgradeShutdownLists(context.Background(), time.Now().Add(updatepolicy.UpgradeHealthBackstop+time.Second))
 		expectResumed(t, frames, ids)
-		if rec := mustResumeRecord(t, a, "sLead"); rec.Outcome != upgradeOutcomeNotRun {
-			t.Fatalf("outcome = %q, want not_run", rec.Outcome)
+		for _, id := range ids {
+			if rec := mustResumeRecord(t, a, id); rec.Outcome != upgradeOutcomeNotRun {
+				t.Fatalf("%s: outcome = %q, want not_run", id, rec.Outcome)
+			}
+		}
+		for _, frame := range collectDaemonFrames(oldDaemon) {
+			if frame.Type == wire.TypeSessionResume {
+				t.Fatal("a resume was sent to the previous daemon connection")
+			}
 		}
 	}
 }
