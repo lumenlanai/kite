@@ -271,7 +271,7 @@ func (a *App) mcpManagementAllowed(id Identity, credential *agentCredential, nam
 }
 
 func (a *App) mcpCallerOfCredential(c agentCredential) mcpCaller {
-	who := mcpCaller{member: c.Owner, session: callerSessionOf(c), asker: decisionAskerOf(c), via: "external"}
+	who := mcpCaller{member: c.Owner, session: callerSessionOf(c), asker: decisionAskerOf(c), via: "external", compatEntry: "credential"}
 	if who.session == "" {
 		who.attended = true
 		who.en = a.accountAgentLocale(c.Owner) == agenttext.EN

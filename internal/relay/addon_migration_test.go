@@ -97,7 +97,8 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		receipts := make(map[string]opsCall)
 		created := time.Now().Add(-time.Hour).UnixMilli()
 		var repairPath string
-		var repairBody []byte
+		var repairBody, repairSignature []byte
+		var hole int
 		for _, pin := range addonpins.Official {
 			name := pin.Name
 			manifest := []byte(fmt.Sprintf(`{"name":%q,"version":%q,"extensions":{"com.lumenlan.kite":{
@@ -117,15 +118,21 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 			release, err := json.Marshal(addon.Release{Name: name, Version: pin.Version, Protocol: "1.0", Source: "official",
 				ManifestSHA256: digest(manifest), Artifacts: []addon.Artifact{artifact}})
 			mcpCheck.NoError(t, err)
-			signature, err := json.Marshal(gin.H{"keyId": "migration-fixture", "sig": base64.StdEncoding.EncodeToString(ed25519.Sign(private, release))})
-			mcpCheck.NoError(t, err)
+			sign := func(data []byte) []byte {
+				raw, err := json.Marshal(gin.H{"keyId": "migration-fixture", "sig": base64.StdEncoding.EncodeToString(ed25519.Sign(private, data))})
+				mcpCheck.NoError(t, err)
+				return raw
+			}
+			signature := sign(release)
 			dir := filepath.Join(preload, "releases", name, pin.Version)
 			mcpCheck.NoError(t, os.MkdirAll(dir, 0700))
 			releasePath := filepath.Join(dir, "release.json")
 			pin.ReleaseSHA256 = digest(release)
 			if name == "cloudflare" {
-				repairPath, repairBody = releasePath, bytes.Clone(release)
+				hole = len(app.addonPinsForTest)
+				repairPath, repairBody, repairSignature = releasePath, bytes.Clone(release), signature
 				release = append(release, '\n')
+				signature = sign(release)
 			}
 			mcpCheck.NoError(t, os.WriteFile(releasePath, release, 0600))
 			mcpCheck.NoError(t, os.WriteFile(filepath.Join(dir, "release.json.sig"), signature, 0600))
@@ -272,6 +279,21 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		mcpCheck.NoError(t, err)
 		mcpCheck.Equal(t, "enabled", service.State)
 		mcpCheck.NoError(t, os.WriteFile(repairPath, repairBody, 0600))
+		mcpCheck.NoError(t, os.WriteFile(repairPath+".sig", repairSignature, 0600))
+		originalPin := app.addonPinsForTest[hole]
+		app.addonPinsForTest[hole].ReleaseSHA256 = ""
+		app.addonBackfill.failures.Delete(services["cloudflare"].ID)
+		app.backfillOpsAddons(ctx)
+		failure, recorded := app.addonBackfill.failures.Load(services["cloudflare"].ID)
+		mcpCheck.True(t, recorded)
+		mcpCheck.Equal(t, backfillPackageMissing, failure)
+		emptyPin, ok := app.backfillView(services["cloudflare"], true)
+		mcpCheck.True(t, ok)
+		mcpCheck.Equal(t, backfillPackageMissing, emptyPin.Code)
+		current, err := app.mcp.store.getService(ctx, services["cloudflare"].ID)
+		mcpCheck.NoError(t, err)
+		mcpCheck.Equal(t, "", current.AddonInstallID)
+		app.addonPinsForTest[hole] = originalPin
 		retried, err := app.retryBackfillService(ctx, member, services["cloudflare"])
 		mcpCheck.NoError(t, err)
 		mcpCheck.Equal(t, "active", retried.State)
@@ -425,6 +447,9 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		mcpCheck.Contains(t, string(get(open.CallID).Preview), `"n":2`)
 		mcpCheck.Equal(t, 1, hooks.settled)
 		mcpCheck.Equal(t, 1, runs)
+		beforeReconciliation := get(open.CallID)
+		_, eventHead, err := app.agentEvents.AgentEventBounds(ctx, member)
+		mcpCheck.NoError(t, err)
 		for range 3 {
 			app.reconcileOpsCalls(ctx, time.Now())
 			mcpCheck.Equal(t, "succeeded", get(open.CallID).Status)
@@ -432,7 +457,17 @@ func TestOpsConnectionsBecomeAddons(t *testing.T) {
 		mcpCheck.Len(t, reconciled, 2)
 		mcpCheck.Equal(t, "succeeded", reconciled[0].Status)
 		mcpCheck.Contains(t, string(reconciled[0].Preview), `"n":2`)
-		mcpCheck.Len(t, get(open.CallID).ArgsCT, 0)
+		afterReconciliation := get(open.CallID)
+		mcpCheck.Len(t, afterReconciliation.ArgsCT, 0)
+		mcpCheck.Equal(t, beforeReconciliation.Result, afterReconciliation.Result)
+		mcpCheck.Equal(t, beforeReconciliation.FinishedAt, afterReconciliation.FinishedAt)
+		events, err := app.agentEvents.ListAgentEvents(ctx, member, eventHead, 100)
+		mcpCheck.NoError(t, err)
+		for _, event := range events {
+			for _, decision := range open.DecisionIDs {
+				mcpCheck.NotEqual(t, decision, event.DecisionID)
+			}
+		}
 
 		input.IdempotencyKey = "missing-quote"
 		omitQuote = true

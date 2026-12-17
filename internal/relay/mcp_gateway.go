@@ -26,6 +26,7 @@ type mcpSessionIdentity struct {
 	member       string
 	attended, en bool
 	via          string
+	compatEntry  string
 	asker        string
 	botRunID     string
 	botServices  []string
@@ -342,9 +343,9 @@ func (a *App) mcpServicesCall(ctx context.Context, identity mcpSessionIdentity, 
 				continue
 			}
 			if _, known := a.opsPin(catalog); known {
-				entry := "daemon"
-				if identity.via == "delegated" {
-					entry = "delegated"
+				entry := identity.compatEntry
+				if entry == "" {
+					entry = "daemon"
 				}
 				a.recordCompatHit(entry, input.Name, identity.member, "vendor")
 				return rejectRequest(addonProblem{Code: sessiontools.ErrToolRenamed, Use: catalog + "_" + name})

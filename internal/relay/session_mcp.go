@@ -303,7 +303,7 @@ func (a *App) postSessionMCP(c *gin.Context) {
 			} else {
 				who = a.mcpCallerOfCredential(*credential)
 			}
-			who.via = "external"
+			who.via, who.compatEntry = "external", entry
 		}
 		result, callErr = a.runDerivedTool(callCtx, owner, p.Name, p.Arguments, meta, func() (any, error) {
 			if management {
