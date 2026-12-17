@@ -774,7 +774,7 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 	}
 	nextBatch := func(s *ptySession) wire.ConvIngest {
 		t.Helper()
-		s.convStream.flush(time.Now().Add(time.Minute))
+		s.convStream.flush(time.Now().Add(time.Duration(s.convStream.nextBatch+1) * time.Minute))
 		if len(s.convStream.link.send) != 1 {
 			t.Fatalf("expected one ingestion frame after flush, got %d", len(s.convStream.link.send))
 		}
@@ -860,7 +860,7 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 		t.Fatalf("restart after committed reanchors replayed the rebuild: cursor=%+v rebuild=%+v", req.Cursor, req.Rebuild)
 	}
 	ack(s, req)
-	feedFrom(s.convProj, 2, 132, 1, off)
+	feedFrom(s.convProj, 2, 133, 1, off)
 	req = nextBatch(s)
 	if req.Rebuild != nil || req.Gen != 3 || !slices.Equal(req.Cursor.Files, []string{rollout}) ||
 		len(req.Reanchor) != 0 || len(req.Hides) != 0 || req.HideFromSrc != nil ||
