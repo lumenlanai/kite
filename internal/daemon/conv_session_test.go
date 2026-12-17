@@ -432,11 +432,6 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 		t.Fatalf("large single item did not fit independently: items=%d bytes=%d", len(req.Items), convIngestFrameSize(req))
 	}
 
-	item.Item.Text = strings.Repeat("中", 1363) + "x" + "ghp_" + strings.Repeat("k", 36) + strings.Repeat("中", 200000)
-	fitConvBatch(stream.session, &req, []wire.ConvIngestItem{item}, make([]convproj.IngestPosition, 2), 1, nil, false)
-	if preview := req.Items[0].Item.Text; len(preview) > 4096 || strings.Contains(preview, "ghp_") {
-		t.Fatalf("oversize summary: bytes=%d retained token prefix=%t", len(preview), strings.Contains(preview, "ghp_"))
-	}
 	long := link.newConvStream("large-answer", "claude-code", "", "", "")
 	longOpt := convproj.Options{SessionID: long.session, Vendor: convproj.VendorClaude}
 	long.options(&longOpt)
@@ -451,7 +446,11 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 		batch.Items[0].Item.Answer != "" || len(batch.Items[0].Item.Text) > 4096 || batch.Items[0].Item.Result != nil || rejected == nil || rejected.Code != "item_too_large" {
 		t.Fatalf("oversize answer was not replaced in its sequence: reject=%+v", rejected)
 	}
-
+	item.Item.Text = strings.Repeat("中", 1363) + "x" + "ghp_" + strings.Repeat("k", 36) + strings.Repeat("中", 200000)
+	fitConvBatch(stream.session, &req, []wire.ConvIngestItem{item}, make([]convproj.IngestPosition, 2), 1, nil, false)
+	if preview := req.Items[0].Item.Text; len(preview) > 4096 || strings.Contains(preview, "ghp_") {
+		t.Fatalf("oversize summary: bytes=%d retained token prefix=%t", len(preview), strings.Contains(preview, "ghp_"))
+	}
 	// RB-17：分叉的父记录在已确认的读起点之前，扫描前缀找到它并发 HideFromSrc；前缀读不到也按缺父节点放行。
 	forkDir := t.TempDir()
 	forked := filepath.Join(forkDir, "forked.jsonl")
@@ -477,7 +476,7 @@ func TestConvStreamClaudeResumeFromCursor(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	defer blobs.Close()
-	link.sup, link.cfg, link.http, link.httpBase = &ProcSupervisor{ctx: context.Background()}, &Config{}, blobs.Client(), blobs.URL
+	link.sup, link.http, link.httpBase = &ProcSupervisor{ctx: context.Background()}, blobs.Client(), blobs.URL
 	stream.mode, stream.inflight = convStreamStreaming, nil
 	stream.bodyQueue, stream.bodyDone = map[string]convproj.ConvBody{}, map[string]string{}
 	ref := wire.ConvBodyRef{ID: "body-503", Bytes: 1}

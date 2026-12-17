@@ -265,7 +265,6 @@ func TestOpenCodeBridge(t *testing.T) {
 			return strings.Join(turns, ",") == "interrupted,done"
 		})
 		var open wire.ConvStreamOpen
-		var batch wire.ConvIngest
 		next("conv.stream.open", &open)
 		if open.Vendor != "opencode" || !open.HasHistory {
 			t.Fatalf("OpenCode open: %+v", open)
@@ -273,6 +272,7 @@ func TestOpenCodeBridge(t *testing.T) {
 		reply(wire.TypeConvStreamState, wire.ConvStreamState{SessionID: sid, State: "live"})
 		seen := make(map[string]bool)
 		for len(ps.convProj.ReconcileIngest(committed)) != 0 {
+			var batch wire.ConvIngest
 			next("conv.ingest", &batch)
 			for _, input := range batch.Items {
 				it := input.Item
@@ -290,6 +290,7 @@ func TestOpenCodeBridge(t *testing.T) {
 		link.onConvHelloAck([]string{"conv.store.v1"})
 		next("conv.stream.open", &open)
 		reply(wire.TypeConvStreamState, wire.ConvStreamState{SessionID: sid, State: "live", Committed: committed})
+		var batch wire.ConvIngest
 		next("conv.ingest", &batch)
 		if len(exports) != 1 || len(batch.Items) != 0 {
 			t.Fatalf("ordinary reconnect exported %d times and sent %d items", len(exports), len(batch.Items))
