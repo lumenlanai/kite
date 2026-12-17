@@ -164,6 +164,17 @@ func validateRelayEdition(name string) error {
 	return nil
 }
 
+func loadRelayMCPConfig(cfg *Config, getenv func(string, string) string) error {
+	var policy mcpPrivateUpstreamPolicy
+	switch cfg.Edition {
+	case "solo":
+		policy.defaultScopes = "user"
+	case "cloud":
+		policy.requireNone = true
+	}
+	return cfg.loadMCPConfig(getenv, policy)
+}
+
 func commandsFor(plugins []ext.RelayPlugin) []ext.RelaySubcommand {
 	var commands []ext.RelaySubcommand
 	for _, p := range plugins {

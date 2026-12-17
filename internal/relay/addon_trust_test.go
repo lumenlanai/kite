@@ -233,7 +233,7 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 		{"solo", "team", "https://10.1.2.3/release.json", "user", "private"},
 	} {
 		app.cfg.Edition = tc.edition
-		mcpCheck.NoError(t, app.cfg.loadMCPConfig(func(key, fallback string) string {
+		mcpCheck.NoError(t, loadRelayMCPConfig(app.cfg, func(key, fallback string) string {
 			if key == "KITE_RELAY_MCP_PRIVATE_UPSTREAMS" {
 				return tc.private
 			}

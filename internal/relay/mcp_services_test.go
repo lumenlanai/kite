@@ -300,7 +300,7 @@ func TestPersonalMCPBindAndCall(t *testing.T) {
 		{"team", "", false, false}, {"cloud", "", false, false}, {"cloud", "user", false, true},
 	} {
 		cfg := Config{Edition: tc.edition}
-		err := cfg.loadMCPConfig(func(key, fallback string) string {
+		err := loadRelayMCPConfig(&cfg, func(key, fallback string) string {
 			if key == "KITE_RELAY_MCP_PRIVATE_UPSTREAMS" {
 				return tc.setting
 			}
