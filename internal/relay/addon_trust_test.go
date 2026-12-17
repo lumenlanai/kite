@@ -262,7 +262,7 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 	mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &transportFailure))
 	mcpCheck.True(t, transportFailure.Code == "mcp_upstream_unreachable" || transportFailure.Code == "mcp_upstream_timeout", reply.Body.String())
 	mcpCheck.Equal(t, "url", transportFailure.Field)
-	mcpCheck.Empty(t, transportFailure.Reason)
+	mcpCheck.Equal(t, "", transportFailure.Reason)
 
 	t.Run("C26 third-party icons and sweep", func(t *testing.T) {
 		app.cfg.addonIndexURL, app.addons.catalog = "", addonCatalog{}
