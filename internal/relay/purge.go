@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 
 	"go.uber.org/zap"
@@ -174,7 +175,7 @@ func (a *App) purgeMachineDataWithCredentialLocked(ctx context.Context, machineI
 	return sessions, archives, nil
 }
 
-// purgeArchivesForMachines 删这些机器上未删归档的 OSS 三对象 + 软删索引。
+// purgeArchivesForMachines freezes the selected streams and opens deletion tickets for their archives.
 func (a *App) purgeArchivesForMachines(ctx context.Context, machineIDs []string, actor string) (int, error) {
 	if len(machineIDs) == 0 {
 		return 0, nil
@@ -189,15 +190,32 @@ func (a *App) purgeArchivesForMachines(ctx context.Context, machineIDs []string,
 	if err = a.storageReady(); err != nil {
 		return 0, err
 	}
-	byOwner := map[string][]storageSelection{}
+	type archiveSelections struct {
+		items    []storageSelection
+		archives []string
+		sessions []string
+	}
+	byOwner := map[string]*archiveSelections{}
 	for _, row := range rows {
-		byOwner[row.AccountID] = append(byOwner[row.AccountID], storageSelection{Kind: "archive", ID: row.ID})
+		batch := byOwner[row.AccountID]
+		if batch == nil {
+			batch = &archiveSelections{}
+			byOwner[row.AccountID] = batch
+		}
+		batch.items = append(batch.items, storageSelection{Kind: "archive", ID: row.ID})
+		batch.archives = append(batch.archives, row.ID)
+		batch.sessions = append(batch.sessions, row.SessionID)
 	}
 	count := 0
 	for owner, selections := range byOwner {
-		for start := 0; start < len(selections); start += 100 {
-			end := min(start+100, len(selections))
-			ticket, err := a.storage.previewStorage(ctx, owner, "user", actor, "purge", selections[start:end], false)
+		for start := 0; start < len(selections.items); start += 100 {
+			end := min(start+100, len(selections.items))
+			ticket, err := a.storage.previewStorageWith(ctx, owner, "user", actor, "purge", selections.items[start:end], false, func(tx *sql.Tx) error {
+				if err := freezeConvStreamsTx(ctx, tx, owner, selections.sessions[start:end]); err != nil {
+					return err
+				}
+				return lockPurgeArchiveRows(ctx, tx, owner, selections.archives[start:end])
+			})
 			if err != nil {
 				return count, err
 			}

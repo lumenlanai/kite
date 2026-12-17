@@ -21,7 +21,7 @@ func (r *mysqlArchiveRepo) queryCtx() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(r.pg.ctx, 10*time.Second)
 }
 
-func (r *mysqlArchiveRepo) Save(_ context.Context, a SessionArchive) error {
+func (r *mysqlArchiveRepo) Save(held context.Context, a SessionArchive) error {
 	if err := validArchiveStorageStatus(&a); err != nil {
 		return err
 	}
@@ -31,7 +31,9 @@ func (r *mysqlArchiveRepo) Save(_ context.Context, a SessionArchive) error {
 	var exec interface {
 		ExecContext(context.Context, string, ...any) (sql.Result, error)
 	} = r.pg.db
-	if a.Status == archiveStatusDeleted {
+	if upload := recordTx(held); upload != nil && a.Status != archiveStatusDeleted {
+		exec = upload
+	} else if a.Status == archiveStatusDeleted {
 		var err error
 		tx, err = r.pg.db.BeginTx(ctx, nil)
 		if err != nil {
