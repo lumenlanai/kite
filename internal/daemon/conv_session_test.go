@@ -723,7 +723,7 @@ func TestConvStreamCodexRollbackAppendsGeneration(t *testing.T) {
 	}
 	feed(2, 1)
 	session.convCatchUp(false)
-	stream.flush(time.Now())
+	stream.flush(time.Now().Add(3 * time.Second))
 	if batch := stream.inflight; batch == nil || batch.Rebuild == nil || batch.Rebuild.NewGen != 3 || batch.Hide == nil || *batch.Hide != (wire.ConvHideRange{Gen: 2}) {
 		t.Fatalf("mismatched cursor did not roll to the next generation: %+v", batch)
 	}
