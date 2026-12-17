@@ -41,6 +41,8 @@ const TOOLS = [
   { name: 'rm', label: L('删除', 'Delete'), risk: 'delete' },
 ]
 const CATALOG = [{ id: 'cloud_a', name: L('Cloud A', 'Cloud A'), blurb: L('', ''), source: 'kite', authKind: 'token', fields: [{ key: 'token', label: L('令牌', 'Token'), secret: true }], provides: ['billing', 'resources', 'activity'], tools: TOOLS, help: L('', '') }]
+// 再放一家还没接入的：添加服务的弹框从左栏里它的「连接」进
+CATALOG.push({ ...CATALOG[0], id: 'cloud_b', name: L('Cloud B', 'Cloud B') })
 const ROWS = Array.from({ length: 12 }, (_, i) => ({ id: `i-${i}`, kind: 'server', name: `web-${i}`, state: 'running', region: 'cn-hangzhou', actions: ['stop'] }))
 const POLICY = { read: 'direct', write: 'direct', cost: 'ask', delete: 'ask', unrated: 'ask' }
 const CONN = {
