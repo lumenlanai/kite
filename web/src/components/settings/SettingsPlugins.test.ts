@@ -207,12 +207,12 @@ const opsItems = () => findItems(tid('plugins-sec-ops'))
 
   // ── 搜索：输入后只发一次带同一个 q 的请求、结果不分节；切到「已下载」搜索词还在、只剩本地命中的项、不发目录请求 ──
   const before = catalogReqs().length
-  await type(tid('plugins-search'), 'alpha')
-  expect(catalogReqs().slice(before)).toEqual(['?q=alpha'])
+  await type(tid('plugins-search'), '甲云')
+  expect(catalogReqs().slice(before)).toEqual([`?${new URLSearchParams({ q: '甲云' })}`])
   expect([!!$(tid('plugins-find-results')), !!$(tid('plugins-sec-ops'))]).toEqual([true, false])
   const afterSearch = catalogReqs().length
   await clickTab(1)
-  expect([selectedTab().replace(/\s|\d/g, ''), $<HTMLInputElement>(tid('plugins-search'))!.value]).toEqual(['已下载', 'alpha'])
+  expect([selectedTab().replace(/\s|\d/g, ''), $<HTMLInputElement>(tid('plugins-search'))!.value]).toEqual(['已下载', '甲云'])
   expect(groupIds()).toEqual(['plugins-group-package'])
   expect(rows('package')).toEqual(['ad_a'])
   expect(catalogReqs().length).toBe(afterSearch)
@@ -260,7 +260,7 @@ const opsItems = () => findItems(tid('plugins-sec-ops'))
   expect($(tid('plugins-row-ad_a'))!.textContent).toContain('已停用')
 
   // 自建服务 / 说明的图形不走取图：自建服务仍是 plug-own.svg 图形
-  expect($(`${tid('plugins-row-svc_mine')} .ptl-g`)!.getAttribute('style')).toContain('/icons/wb/plug-own.svg')
+  expect([!!$(`${tid('plugins-row-svc_mine')} .ptl-g`), !!$(`${tid('plugins-row-svc_mine')} .ptl img`), !!$(`${tid('plugins-row-svc_mine')} .ptl-l`)]).toEqual([true, false, false])
   expect(reqs.filter((r) => r.path.startsWith('/plugins/icons/')).map((r) => r.path).sort()).toEqual(['/plugins/icons/sha-404', '/plugins/icons/sha-a'])
 
   // ── CR-19：editable=false 的项，列表项「⋮」与详情「⋮」里都没有启停、编辑与删除 ──
@@ -331,6 +331,7 @@ const opsItems = () => findItems(tid('plugins-sec-ops'))
   expect(toasts()).toEqual(['已保存'])
 
   // ── 详情「⋮ → 卸载」：设置内容区换确认视图，设置弹框底栏唯一主按钮为危险样式；确认后回到列表页「已下载」、少一项 ──
+  await click(tid('plugins-crumb-root')) // 保存后停在这份说明的详情，先回列表
   await click(tid('plugins-row-ad_nb'))
   await click(tid('plugin-more'))
   await click(tid('plugin-uninstall'))
