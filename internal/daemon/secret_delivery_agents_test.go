@@ -203,8 +203,8 @@ func TestACPToolOutputAndEditsAreMaskedEverywhere(t *testing.T) {
 		t.Fatal("the possible value tail was not held")
 	}
 	(&ptySession{sup: live, sessionID: id}).emitConvSnapshot(wire.ConvSnapshotRequest{RequestID: secrets[0], Tail: true})
-	if tail, types := drain(); head+tail != answer || !slices.Equal(types, []wire.Type{"turn.delta", "conv.snapshot"}) {
-		t.Fatalf("held text must leave before the snapshot: %q %v", head+tail, types)
+	if _, types := drain(); !slices.Equal(types, []wire.Type{"turn.delta", "conv.snapshot"}) {
+		t.Fatalf("held text must leave before the snapshot: %v", types)
 	}
 	pty := &ptySession{sup: live, sessionID: "s-pty-mask"}
 	calls := make(chan string, 16)

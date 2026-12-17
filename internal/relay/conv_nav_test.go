@@ -764,7 +764,7 @@ func TestConvAdmissionIsolatesSessionsAndReaders(t *testing.T) {
 		a.dropConvWaiter(waiter)
 	}
 
-	if f := nextConvTestFrame(t, ask("s-admit", 99), "conv.snapshot.denied"); f.Decode(&denied) != nil || denied.Reason != "snapshot_busy" {
+	if f := nextConvTestFrame(t, ask("s-admit", 512), "conv.snapshot.denied"); f.Decode(&denied) != nil || denied.Reason != "snapshot_busy" {
 		t.Fatalf("global bound with zero waiters: %+v", f)
 	}
 }

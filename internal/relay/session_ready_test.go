@@ -318,7 +318,9 @@ func TestFolderRequestNotHeldBySlowConversation(t *testing.T) {
 			case "bad_shape":
 				tree.Root = "invalid\npath"
 			case "scope":
-				updateMachineScope(a.authn, "m-folder", MachineScope{Workspaces: []string{"/allowed"}})
+				if _, err := updateMachineScope(a.authn, "m-folder", MachineScope{Workspaces: []string{"/allowed"}}); err != nil {
+					t.Fatal(err)
+				}
 				dc.workspaceJailCap = true
 			case "gate":
 				a.accountOps = folderTestGate{admit: func(context.Context) (context.Context, func(), error) {
