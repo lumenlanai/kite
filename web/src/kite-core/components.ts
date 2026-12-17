@@ -56,8 +56,10 @@ export { default as MachineSessionsDialog } from '../components/MachineSessionsD
 export { default as MachineSettingsModal } from '../components/MachineSettingsModal.vue'
 export { default as MachineUpdateDialog } from '../components/MachineUpdateDialog.vue'
 export { default as MarkdownRenderer } from '../components/MarkdownRenderer.vue'
+// compat: see T-16 in transitions.md for the retirement condition.
 export { default as McpBindDialog } from '../components/mcp/McpBindDialog.vue'
 export { default as McpServiceDialog } from '../components/mcp/McpServiceDialog.vue'
+// compat: see T-16 in transitions.md for the retirement condition.
 export { default as McpServicesPanel } from '../components/mcp/McpServicesPanel.vue'
 export { default as MemoryView } from '../views/MemoryView.vue'
 export { default as NewWorkComposer } from '../components/NewWorkComposer.vue'
@@ -78,8 +80,10 @@ export { default as ServerReleaseDialog } from '../components/ops/ServerReleaseD
 export { default as SettingsNotify } from '../components/settings/SettingsNotify.vue'
 export { default as ShareMachineDialog } from '../components/ShareMachineDialog.vue'
 export { default as SharedByMeList } from '../components/SharedByMeList.vue'
+// compat: see T-16 in transitions.md for the retirement condition.
 export { default as SkillDialog } from '../components/mcp/SkillDialog.vue'
 export { default as SkillGuideDialog } from '../components/mcp/SkillGuideDialog.vue'
+// compat: see T-16 in transitions.md for the retirement condition.
 export { default as SkillPanel } from '../components/mcp/SkillPanel.vue'
 export { default as TopBanner } from '../components/TopBanner.vue'
 export { default as UserMenu } from '../components/UserMenu.vue'
