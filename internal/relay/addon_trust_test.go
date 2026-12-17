@@ -253,6 +253,16 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 		}
 	}
 	mcpCheck.Equal(t, int32(0), privateHits.Load())
+	// C27 ⑤: an allowed private download can fail at the transport layer.
+	app.cfg.Edition = "solo"
+	mcpCheck.NoError(t, loadRelayMCPConfig(app.cfg, func(_, fallback string) string { return fallback }))
+	app.addons.download = app.addonDownloadClient()
+	reply := web.Request(http.MethodPost, "/v1/plugins/inspect", gin.H{"url": "http://10.1.2.3:9/release.json"})
+	var transportFailure MCPErrorResponse
+	mcpCheck.NoError(t, json.Unmarshal(reply.Body.Bytes(), &transportFailure))
+	mcpCheck.True(t, transportFailure.Code == "mcp_upstream_unreachable" || transportFailure.Code == "mcp_upstream_timeout", reply.Body.String())
+	mcpCheck.Equal(t, "url", transportFailure.Field)
+	mcpCheck.Empty(t, transportFailure.Reason)
 
 	t.Run("C26 third-party icons and sweep", func(t *testing.T) {
 		app.cfg.addonIndexURL, app.addons.catalog = "", addonCatalog{}

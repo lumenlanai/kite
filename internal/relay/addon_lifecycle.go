@@ -751,10 +751,7 @@ func downloadAddon(ctx context.Context, client *http.Client, address string, lim
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		if errors.Is(err, errMCPPrivateNotAllowed) || errors.Is(err, errMCPPlaintextPublic) {
-			return nil, err
-		}
-		return nil, errMCPUpstreamDenied
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -774,6 +771,11 @@ func addonDownloadProblem(err error) addonProblem {
 		problem.Reason = "private"
 	case errors.Is(err, errMCPPlaintextPublic):
 		problem.Reason = "plaintext"
+	case !errors.Is(err, errMCPUpstreamDenied):
+		problem.Code = "mcp_upstream_unreachable"
+		if mcpNetworkCode(err) == "mcp_upstream_timeout" {
+			problem.Code = "mcp_upstream_timeout"
+		}
 	}
 	return problem
 }
