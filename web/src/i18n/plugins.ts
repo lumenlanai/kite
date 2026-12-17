@@ -83,9 +83,7 @@ export const pluginsZh = {
   'plugins.guide.uses': '会用到',
   'plugins.guide.usesNone': '不需要别的能力',
 
-  'plugins.add.title': '添加插件',
   'plugins.add.tab.url': '从地址安装',
-  'plugins.add.tab.own': '自己接入',
   'plugins.add.cat.all': '全部',
   'plugins.add.url.label': '安装地址',
   'plugins.add.url.hint': '填插件发布页给出的安装地址。不是官方发布的插件，只能在你自己的电脑上运行。',
@@ -95,10 +93,7 @@ export const pluginsZh = {
   'plugins.add.install': '安装',
   'plugins.add.back': '返回',
   'plugins.own.service': '接入我自己的服务',
-  'plugins.own.serviceLine': '填服务地址和登录方式，它提供的能力就会交给智能体使用',
   'plugins.own.guide': '写一份说明',
-  'plugins.own.guideLine': '告诉智能体某一类事该怎么做，它在需要时自己去读',
-  'plugins.own.note': '自己接入的服务和写的说明，也会列在插件里，和别的插件一样启用、停用。',
 
   'plugins.confirm.official': '官方插件 · 版本 {v}',
   'plugins.confirm.officialLine': '由官方发布并签名，内容与公开仓库一致。',
@@ -356,9 +351,7 @@ export const pluginsEn: Record<keyof typeof pluginsZh, string> = {
   'plugins.guide.uses': 'Uses',
   'plugins.guide.usesNone': 'Needs no other abilities',
 
-  'plugins.add.title': 'Add plugin',
   'plugins.add.tab.url': 'From an address',
-  'plugins.add.tab.own': 'Add your own',
   'plugins.add.cat.all': 'All',
   'plugins.add.url.label': 'Install address',
   'plugins.add.url.hint': 'Paste the install address from the plugin’s release page. Plugins that aren’t official only run on your own computer.',
@@ -368,10 +361,7 @@ export const pluginsEn: Record<keyof typeof pluginsZh, string> = {
   'plugins.add.install': 'Install',
   'plugins.add.back': 'Back',
   'plugins.own.service': 'Connect my own service',
-  'plugins.own.serviceLine': 'Enter its address and how to sign in, and your agents can use what it offers',
   'plugins.own.guide': 'Write a guide',
-  'plugins.own.guideLine': 'Tell your agents how to handle a kind of task. They read it when they need it',
-  'plugins.own.note': 'Services you connect and guides you write appear in Plugins too, and turn on or off like any other plugin.',
 
   'plugins.confirm.official': 'Official plugin · Version {v}',
   'plugins.confirm.officialLine': 'Published and signed by the official team. Matches the public repository.',

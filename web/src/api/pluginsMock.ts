@@ -202,6 +202,7 @@ const cardData: Record<string, unknown> = {
   'o-servers': { value: 4, unit: L('台', ''), delta: L('1 台已停止', '1 stopped') },
 }
 // i18n-allow-block-end
+// i18n-allow-block: 开发示例数据（安装预览、团队名、新建时的范围显示），只在 dev 的 mock 分支存在，生产构建会摇掉
 
 let items: PluginView[] | null = null
 const empty = () => new URLSearchParams(location.search).get('plugins') === 'empty'
@@ -361,3 +362,5 @@ export const mockPlugins = {
     return { plugin: { ...p } }
   },
 }
+
+// i18n-allow-block-end
