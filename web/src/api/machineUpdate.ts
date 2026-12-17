@@ -14,7 +14,7 @@ export interface MachineUpdateSessionRow {
   title: string
   agent: string
   activity: 'working' | 'idle'
-  workingReason?: 'turn' | 'awaiting_input' | 'recent_io' | 'shell' | 'starting'
+  workingReason?: 'turn' | 'awaiting_input' | 'recent_io' | 'shell' | 'starting' | 'background_shells' | 'composing'
   afterUpdate: 'auto_resume' | 'continue_later' | 'not_resumed'
   notResumedReason?: 'shell' | 'agent_cannot_continue' | 'action_role'
 }
@@ -27,6 +27,8 @@ export interface MachineUpdatePreview {
   machine: { id: string; name: string; currentVersion?: string; targetVersion: string }
   sessions: MachineUpdateSessionRow[]
   activeRemoteCommands: Array<{ id: string; summary: string; startedAt: string }>
+  releaseJobs?: Array<{ jobId: string }>
+  pendingStarts?: number
   yourConversationInterrupted?: boolean
   expiresAt: string
   /** 确认时必须原样带回：服务端据此核对「预览之后范围没变」，并保证同一张票只结算一次。 */
@@ -35,7 +37,8 @@ export interface MachineUpdatePreview {
 
 export type MachineUpdateOutcome =
   | { kind: 'started'; runId?: string; target?: string }
-  | { kind: 'scheduled'; runId?: string; until?: string }
+  | { kind: 'scheduled'; runId?: string; until?: string; waitingFor?: 'release_job' }
+  | { kind: 'backoff'; nextAt: string }
   | { kind: 'cancelled' }
   | { kind: 'skipped' }
   | { kind: 'stale' }
@@ -129,13 +132,19 @@ async function send(id: string, confirmationToken: string): Promise<MachineUpdat
     if (isStaleCode(err.code)) return { kind: 'stale' }
     throw err
   }
-  const body = (await resp.json().catch(() => ({}))) as { status?: string; runId?: string; target?: string; until?: string }
+  const body = (await resp.json().catch(() => ({}))) as {
+    status?: string; runId?: string; target?: string; until?: string; nextAt?: string; waitingFor?: 'release_job'
+  }
   switch (body.status) {
     case 'update_started': return { kind: 'started', runId: body.runId, target: body.target }
-    case 'scheduled': return { kind: 'scheduled', runId: body.runId, until: body.until }
+    case 'scheduled': return { kind: 'scheduled', runId: body.runId, until: body.until, waitingFor: body.waitingFor }
+    case 'backoff':
+      if (body.nextAt) return { kind: 'backoff', nextAt: body.nextAt }
+      break
     case 'schedule_cancelled': return { kind: 'cancelled' }
     case 'window_skipped': return { kind: 'skipped' }
     case 'preview_stale': return { kind: 'stale' }
+    case 'update_in_progress': throw new MachineUpdateError('update_in_progress', resp.status, machineUpdateErrorMessage('update_in_progress'))
     case 'no_update_pending': return { kind: 'current' }
     case 'result_unknown': return { kind: 'unknown' }
   }

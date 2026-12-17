@@ -256,6 +256,7 @@ export interface Machine {
   // 自动更新已暂停，这台电脑只能由本人手动升级；为真时 upgradePendingTarget 是手动可升的版本。
   updateHeld?: boolean
   updateScheduledUntil?: string
+  updateScheduleMode?: 'when_idle' | 'now'
   updateWindowUntil?: string
   updateLastRun?: { runId: string; target: string; finishedAt: string; outcome: 'updated' | 'not_in_time' | 'failed'; notReopened: number }
   // 这台电脑在线、但接入程序太旧收不到对话模式的消息（relay 现算）：选电脑时标「需更新」，发送被拒时指向更新入口。
