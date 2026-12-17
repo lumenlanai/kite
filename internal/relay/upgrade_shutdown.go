@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -468,15 +469,25 @@ func (a *App) sendAttemptForceLocked(machineID, attemptID, detail string) (bool,
 // resumeFromShutdownList 是恢复的唯一入口：逐条 planned → pending（I3、I8），再起会话并登记确认上限。
 // 版本对不上时只留一条审计，不恢复。
 func (a *App) resumeFromShutdownList(machineID, version, outcome string) {
+	a.startShutdownResumes(machineID, a.claimShutdownList(machineID, version, outcome))
+}
+
+type shutdownResume struct {
+	sessionID, outcome string
+	at                 time.Time
+}
+
+// claimShutdownList moves the list's planned rows to pending; the caller starts them.
+func (a *App) claimShutdownList(machineID, version, outcome string) []shutdownResume {
 	if machineID == "" || version == "" {
-		return
+		return nil
 	}
 	listKey := upgradeShutdownListKey(machineID, version)
 	records := a.openUpgradeShutdownRecords(machineID)
 	if len(records) == 0 {
-		return
+		return nil
 	}
-	matched := 0
+	var claimed []shutdownResume
 	for _, s := range records {
 		if s.AutoUpgradeResume.ListKey != listKey {
 			continue
@@ -499,17 +510,31 @@ func (a *App) resumeFromShutdownList(machineID, version, outcome string) {
 		if !changed {
 			continue
 		}
-		matched++
-		go a.resumeShutdownSession(s.ID, outcome, now)
+		claimed = append(claimed, shutdownResume{sessionID: s.ID, outcome: outcome, at: now})
 	}
-	if matched == 0 {
-		return
+	if len(claimed) == 0 {
+		return nil
 	}
 	a.audit.Log(AuditEntry{
 		Kind: AuditDaemonUpgrade, MachineID: machineID, Actor: "relay",
-		Detail: fmt.Sprintf("resume from shutdown list %s: %d sessions outcome=%s", listKey, matched, outcome),
+		Detail: fmt.Sprintf("resume from shutdown list %s: %d sessions outcome=%s", listKey, len(claimed), outcome),
 	})
 	a.broadcastFleet()
+	return claimed
+}
+
+func (a *App) startShutdownResumes(machineID string, resumes []shutdownResume) {
+	var started sync.WaitGroup
+	for _, r := range resumes {
+		started.Add(1)
+		go func() {
+			defer started.Done()
+			a.resumeShutdownSession(r.sessionID, r.outcome, r.at)
+		}()
+	}
+	if hook := a.shutdownResumesStartedHook; hook != nil && len(resumes) > 0 {
+		hook(machineID, started.Wait)
+	}
 }
 
 // resumeShutdownSession 按名单记录恢复一个会话：与网页「继续」同一入口，再投一条说明。
@@ -806,7 +831,7 @@ func (a *App) finishUpgradeAttempt(machineID string, attempt *upgradeAttempt, ou
 	if outcome == upgradeOutcomeNotRun {
 		a.cancelPreparedUpgradeRun(machineID, attempt, "target_changed")
 	}
-	a.resumeFromShutdownList(machineID, attempt.Target, outcome)
+	resumes := a.claimShutdownList(machineID, attempt.Target, outcome)
 	unlock := a.lockMachineLifecycle(machineID)
 	if a.currentUpgradeAttempt(machineID) == attempt && len(a.recordsForAttempt(machineID, attempt)) == 0 {
 		a.setUpgradeAttemptLocked(machineID, nil)
@@ -822,6 +847,9 @@ func (a *App) finishUpgradeAttempt(machineID string, attempt *upgradeAttempt, ou
 		attempt.Phase = "shutdown_sent"
 	}
 	unlock()
+	// The resumes pass the same drain gate as a user's resume: start them only after this
+	// attempt has released the machine.
+	a.startShutdownResumes(machineID, resumes)
 	a.wakeUpgrade(machineID)
 }
 

@@ -192,10 +192,12 @@ type App struct {
 	upgradeShutdownForceDelay time.Duration
 	upgradeAfterFunc          func(time.Duration, func()) *time.Timer
 	// upgradeRecheckHook 只给确定性竞态测试用：执行者写完名单与 run、回锁复核之前调用。生产不设。
-	upgradeRecheckHook   func(machineID string)
-	restartResultLocks   keyedLock
-	restartAuditLimiter  *ratelimit.Keyed
-	sessionSnapshotWaits sync.Map
+	upgradeRecheckHook func(machineID string)
+	// shutdownResumesStartedHook 只给确定性竞态测试用：名单的恢复全部起完之后调用，wait 等它们跑完。生产不设。
+	shutdownResumesStartedHook func(machineID string, wait func())
+	restartResultLocks         keyedLock
+	restartAuditLimiter        *ratelimit.Keyed
+	sessionSnapshotWaits       sync.Map
 	// resumeTexts：resume_session 带的话送到哪一步了（内存态，见 session_resume_text.go）。
 	resumeTexts    resumeTextTracker
 	termInputWaits sync.Map
