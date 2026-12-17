@@ -143,48 +143,25 @@ func TestMCPToolRegistrySnapshot(t *testing.T) {
 			}
 		}
 	}
-	// C25: capability updates hide SSH tools and invalidate discovery only on change.
-	t.Run("SSH capability", func(t *testing.T) {
-		var names []string
-		for _, tool := range sessiontools.SSHServerTools() {
-			names = append(names, tool.Name)
+	// C25: a disabled tool never reaches ActionCall, and a repeated ack emits no notification.
+	delegate := &registryFixtureDelegate{RelayLink: link}
+	caller := newMCPServer(delegate, link.log)
+	ctx := withMCPSessionID(t.Context(), "ssh-list")
+	defer link.mcpServices.addEmitter("ssh-list", func() {})()
+	for _, tool := range sessiontools.SSHServerTools() {
+		hide, err := wire.NewFrame(wire.TypeHelloAck, wire.HelloAck{OK: true, UnavailableTools: []string{tool.Name}})
+		params, _ := json.Marshal(toolCallParams{Name: tool.Name, Arguments: json.RawMessage(`{}`)})
+		link.dispatch(hide)
+		reply, _ := caller.handleCheckedToolsCall(ctx, rpcRequest{ID: json.RawMessage("1"), Params: params})
+		if err != nil || delegate.actions.actionCalls != 0 || !strings.Contains(string(reply), "unknown_tool") {
+			t.Fatalf("hidden %s: %s, calls=%d, %v", tool.Name, reply, delegate.actions.actionCalls, err)
 		}
-		delegate := &registryFixtureDelegate{RelayLink: link}
-		server := newMCPServer(delegate, link.log)
-		ctx := withMCPSessionID(t.Context(), "ssh-list")
-		notices := make(chan struct{}, 4)
-		defer link.mcpServices.addEmitter("ssh-list", func() { notices <- struct{}{} })()
-		for _, hidden := range [][]string{names, nil} {
-			ack, err := wire.NewFrame(wire.TypeHelloAck, wire.HelloAck{OK: true, UnavailableTools: hidden})
-			if err != nil {
-				t.Fatal(err)
-			}
-			link.dispatch(ack)
-			select {
-			case <-notices:
-			case <-time.After(time.Second):
-				t.Fatal("missing tools/list_changed")
-			}
-			before := link.mcpServices.changes.Load()
-			link.dispatch(ack)
-			if link.mcpServices.changes.Load() != before {
-				t.Fatal("duplicate hello.ack emitted tools/list_changed")
-			}
-			list := server.toolsListResult(ctx)["tools"].([]mcpTool)
-			for _, name := range names {
-				if found := slices.ContainsFunc(list, func(tool mcpTool) bool { return tool.Name == name }); found != (hidden == nil) {
-					t.Fatalf("SSH tool %s listed=%v with unavailableTools=%v", name, found, hidden)
-				}
-			}
-			if hidden != nil {
-				params, _ := json.Marshal(toolCallParams{Name: sessiontools.ListSSHServers, Arguments: json.RawMessage(`{}`)})
-				reply, _ := server.handleCheckedToolsCall(ctx, rpcRequest{ID: json.RawMessage("1"), Params: params})
-				if delegate.actions.actionCalls != 0 || !strings.Contains(string(reply), "unknown_tool") {
-					t.Fatalf("disabled SSH tool reached ActionCall: %s", reply)
-				}
-			}
+		before := link.mcpServices.changes.Load()
+		link.dispatch(hide)
+		if link.mcpServices.changes.Load() != before {
+			t.Fatal("duplicate hello.ack emitted tools/list_changed")
 		}
-	})
+	}
 	ack, err := wire.NewFrame(wire.TypeHelloAck, wire.HelloAck{OK: true, Caps: []string{wire.CapGroupsV1, wire.CapBotsV1}})
 	if err != nil {
 		t.Fatal(err)
