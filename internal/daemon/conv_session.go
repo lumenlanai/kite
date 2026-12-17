@@ -692,7 +692,9 @@ func (s *ptySession) convProcessExited() {
 	s.dropSubtaskProcs()   // 对话不在进行：子任务过程不再可读，缓存的投影一并清掉
 	s.flushConvLines(true) // 暂缓着的最后几行不再等
 	if s.convProj != nil {
-		s.convRebuildSettled()
+		if !s.openCodeRebuildPending() {
+			s.convRebuildSettled()
+		}
 		s.convProj.ProcessExited(time.Now().UnixMilli())
 	}
 }

@@ -106,9 +106,12 @@ func (s *ptySession) acceptOpenCodeConv(native string, event []byte, replay bool
 	st.loading = true
 	st.done = make(chan struct{})
 	st.mu.Unlock()
-	go s.loadOpenCodeConv(native)
+	go func() { _ = s.loadOpenCodeConv(native, false) }()
 }
-func (s *ptySession) loadOpenCodeConv(native string) {
+
+// loadOpenCodeConv replays the export and the buffered events. ended lets the
+// resync of a session that already ended replay its export once more.
+func (s *ptySession) loadOpenCodeConv(native string, ended bool) error {
 	st := s.openCodeConv
 	ctx, cancel := context.WithTimeout(s.sup.ctx, opencodeSessionListTimeout)
 	defer cancel()
@@ -116,16 +119,16 @@ func (s *ptySession) loadOpenCodeConv(native string) {
 	st.mu.Lock()
 	done := st.done
 	defer close(done)
-	if st.closed {
+	if st.closed && !ended {
 		st.mu.Unlock()
-		return
+		return nil
 	}
 	if st.native != native {
 		st.loading = false
 		next := st.native
 		st.mu.Unlock()
 		go s.acceptOpenCodeConv(next, nil, true)
-		return
+		return nil
 	}
 	if err == nil {
 		err = s.convProj.ReplayOpenCodeExport(raw)
@@ -139,7 +142,9 @@ func (s *ptySession) loadOpenCodeConv(native string) {
 	st.loading = false
 	st.ready = err == nil && !st.missing
 	st.missing = false
-	rebuilt := st.rebuilding
+	// A failed export keeps the rebuild open: settling it would hide every
+	// committed item of the old generation. The next event exports again.
+	rebuilt := st.rebuilding && err == nil
 	if rebuilt {
 		st.rebuilding = false
 		s.convRebuildSettled()
@@ -153,6 +158,7 @@ func (s *ptySession) loadOpenCodeConv(native string) {
 	if rebuilt && s.convWatched.Load() {
 		s.emitConvSnapshot(wire.ConvSnapshotRequest{SessionID: s.sessionID})
 	}
+	return err
 }
 
 func (s *ptySession) resyncOpenCodeConv(state wire.ConvStreamState) {
@@ -168,11 +174,7 @@ func (s *ptySession) resyncOpenCodeConv(state wire.ConvStreamState) {
 		}
 		st.mu.Lock()
 	}
-	if st.closed {
-		st.mu.Unlock()
-		s.convStream.finishResync(state)
-		return
-	}
+	ended := st.closed
 	s.convStream.beginResync()
 	cursor := wire.ConvCursor{Gen: state.Gen}
 	if state.Cursor != nil {
@@ -183,9 +185,36 @@ func (s *ptySession) resyncOpenCodeConv(state wire.ConvStreamState) {
 	native := st.native
 	st.done = make(chan struct{})
 	st.mu.Unlock()
-	s.loadOpenCodeConv(native)
+	err := s.loadOpenCodeConv(native, ended)
+	if ended && err != nil {
+		// The ended session cannot be replayed onto the relay's sequence; the
+		// uploader stops and the relay seals the stream as incomplete.
+		stream := s.convStream
+		stream.markIncomplete("", "")
+		stream.mu.Lock()
+		stream.mode = convStreamClosed
+		stream.firstSentAt.Store(0)
+		stream.publishDiagLocked()
+		stream.mu.Unlock()
+		stream.signal()
+		return
+	}
+	if ended {
+		s.convProj.ProcessExited(time.Now().UnixMilli())
+	}
 	s.convStream.markCaughtUp()
 	s.convStream.finishResync(state)
+}
+
+// openCodeRebuildPending reports a native session change whose export has not been replayed yet.
+func (s *ptySession) openCodeRebuildPending() bool {
+	st := s.openCodeConv
+	if st == nil {
+		return false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.rebuilding
 }
 func toOpenCodeLines(events [][]byte) []convproj.Line {
 	lines := make([]convproj.Line, len(events))

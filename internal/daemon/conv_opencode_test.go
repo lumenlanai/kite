@@ -180,7 +180,7 @@ func TestOpenCodeBridge(t *testing.T) {
 	tui.render()
 	defer closeFixtureEmulator(ps)
 	ps.configureConv("opencode", "2.2.6")
-	exports := make(chan string, 8)
+	exports := make(chan string, 16)
 	ps.openCodeConv.export = func(context.Context, string) ([]byte, error) { exports <- "export"; return export, nil }
 	meta := sessionMeta{agent: "opencode", vendor: "opencode", ocStandalone: true}
 	sup.sessions[sid], sup.sessMeta[sid] = ps, meta
@@ -390,6 +390,34 @@ func TestOpenCodeBridge(t *testing.T) {
 		t.Fatalf("restarted export count=%d, sent %d items after seq %d", len(exports), len(batch.Items), n)
 	}
 	ackBatch(batch)
+	// Renumbered with a failed export, the old generation stays until an export drops the two restart items.
+	failures := make(chan error, 1)
+	failures <- fmt.Errorf("export failed")
+	restarted.openCodeConv.export = func(context.Context, string) ([]byte, error) { exports <- "renumbered"; return export, <-failures }
+	meta.archiveID = "ses_01c2b34df0e7b897c5a0a2d0d1"
+	sup.mu.Lock()
+	sup.sessMeta[sid] = meta
+	sup.mu.Unlock()
+	renumbered := []byte(`{"kind":"conv-part","sessionID":"` + meta.archiveID + `","replay":true}` + "\n")
+	_, _ = again.Write(renumbered)
+	eventually("failed OpenCode export finished", func() bool {
+		restarted.openCodeConv.mu.Lock()
+		defer restarted.openCodeConv.mu.Unlock()
+		return len(exports) == 5 && !restarted.openCodeConv.loading
+	})
+	failures <- nil
+	_, _ = again.Write(renumbered)
+	var hides []wire.ConvSeqRange
+	for frozen := false; len(hides) == 0; {
+		batch = wire.ConvIngest{}
+		next("conv.ingest", &batch)
+		frozen = frozen || batch.Rebuild != nil
+		hides = append(hides, batch.Hides...)
+		ackBatch(batch)
+		if len(hides) > 0 && (!frozen || len(hides) != 1 || hides[0] != (wire.ConvSeqRange{From: n + 1, To: n + 2})) {
+			t.Fatalf("OpenCode renumbering after a failed export: rebuild sent=%t, hides %+v", frozen, hides)
+		}
+	}
 	sup.recordUpload = func(string, []byte) error { return nil }
 	if gz := restarted.recordPayload(meta); len(gz) != 0 {
 		t.Fatal("streaming OpenCode sent a second record")
@@ -399,4 +427,27 @@ func TestOpenCodeBridge(t *testing.T) {
 		t.Fatal("OpenCode shutdown did not send End")
 	}
 	ackBatch(batch)
+	// The session ends before the relay answers the open: the resync replays the export at the relay's sequence.
+	closing := &ptySession{sessionID: sid, sup: sup}
+	closing.configureConv("opencode", "2.2.6")
+	closing.openCodeConv.export = func(context.Context, string) ([]byte, error) { exports <- "closing"; return restartedExport, nil }
+	sup.mu.Lock()
+	sup.sessions[sid] = closing
+	sup.mu.Unlock()
+	last, _, _ := dial(key)
+	_, _ = last.Write(renumbered)
+	next("conv.stream.open", new(wire.ConvStreamOpen))
+	_ = closing.recordPayload(meta)
+	reply(wire.TypeConvStreamState, wire.ConvStreamState{SessionID: sid, State: "live", Cursor: &wire.ConvCursor{Gen: 1}, Committed: committed, MaxSeq: n + 2})
+	var sent []int64
+	for batch.End = nil; batch.End == nil; ackBatch(batch) {
+		batch = wire.ConvIngest{}
+		next("conv.ingest", &batch)
+		for _, input := range batch.Items {
+			sent = append(sent, input.Item.Seq)
+		}
+	}
+	if len(sent) != 2 || sent[0] != n+3 || sent[1] != n+4 {
+		t.Fatalf("OpenCode closed before resync sent sequences %v after %d", sent, n+2)
+	}
 }
