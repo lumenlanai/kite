@@ -768,7 +768,11 @@ func TestOpsCallsRecordEveryOutcome(t *testing.T) {
 			{"read", "ops_outcome_unknown", "failed", "ops_upstream_rejected"},
 			{"write", "ops_outcome_unknown", "unknown", "ops_outcome_unknown"},
 		} {
-			result, err := addonResult(wire.AddonResult{Code: test.returned}, test.risk)
+			response, err := json.Marshal(gin.H{
+				"content": []gin.H{}, "isError": true, "structuredContent": gin.H{"code": test.returned},
+			})
+			mcpCheck.NoError(t, err)
+			result, err := formatAddonResult(response, "Ops fixture", test.risk, true, false, mcpCredential{})
 			status, code := opsResultStatus(test.risk, result, err)
 			mcpCheck.Equal(t, test.status, status)
 			mcpCheck.Equal(t, test.code, code)
