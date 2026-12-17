@@ -49,6 +49,9 @@ func addonHTTPResult(c *gin.Context, value any, err error) {
 	if problem.Field != "" {
 		body["field"] = problem.Field
 	}
+	if problem.Reason != "" {
+		body["reason"] = problem.Reason
+	}
 	if problem.InstallID != "" {
 		body["installId"] = problem.InstallID
 	}
@@ -166,12 +169,16 @@ func (a *App) httpInspectAddon(c *gin.Context) {
 	}
 	var input struct {
 		Name, Version, URL string
+		Scope              wire.MCPSource
+		ScopeID            string
 	}
 	if decodeStrictJSONBody(c, 4096, &input) != nil {
 		addonHTTPResult(c, nil, addonProblem{Code: "mcp_input_invalid"})
 		return
 	}
-	preview, err := a.inspectAddon(c.Request.Context(), actor, addonInstallInput{Name: input.Name, Version: input.Version, URL: input.URL})
+	preview, err := a.inspectAddon(c.Request.Context(), actor, addonInstallInput{
+		Name: input.Name, Version: input.Version, URL: input.URL, Scope: input.Scope, ScopeID: input.ScopeID,
+	})
 	addonHTTPResult(c, preview, err)
 }
 

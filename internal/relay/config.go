@@ -927,14 +927,23 @@ func (cfg *Config) loadMCPConfig(getenv func(string, string) string) error {
 		return fmt.Errorf("%s must be on or off", machineEgressKey)
 	}
 	const upstreamsKey = "KITE_RELAY_MCP_PRIVATE_UPSTREAMS"
-	if raw := strings.TrimSpace(getenv("KITE_RELAY_MCP_PRIVATE_UPSTREAMS", "")); raw != "" {
-		cfg.mcpPrivateUpstreams = make(map[string]bool)
+	cfg.mcpPrivateUpstreams = make(map[string]bool)
+	switch raw := strings.TrimSpace(getenv(upstreamsKey, "")); raw {
+	case "":
+		if cfg.Edition == "solo" {
+			cfg.mcpPrivateUpstreams["user"] = true
+		}
+	case "none":
+	default:
+		if cfg.Edition == "cloud" {
+			return errors.New("KITE_RELAY_MCP_PRIVATE_UPSTREAMS must be none in the cloud edition")
+		}
 		for _, scope := range strings.Split(raw, ",") {
 			switch scope = strings.TrimSpace(scope); scope {
 			case "org", "team", "user":
 				cfg.mcpPrivateUpstreams[scope] = true
 			default:
-				return fmt.Errorf("%s accepts org, team and user", upstreamsKey)
+				return fmt.Errorf("%s accepts org, team and user, or none by itself", upstreamsKey)
 			}
 		}
 	}

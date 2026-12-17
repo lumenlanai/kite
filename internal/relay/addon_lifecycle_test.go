@@ -133,7 +133,7 @@ func serveSignedAddonFixture(t *testing.T, app *App, source, version, extra stri
 	prior, priorClient := app.addons.catalog, app.addons.download
 	origin := serveAddonFixture(t, app, version, extra, nil, options...)
 	client := app.addons.download
-	record, err := downloadAddon(t.Context(), client, origin, 1<<20)
+	record, err := downloadAddon(t.Context(), client, origin, 1<<20, "user")
 	mcpCheck.NoError(t, err)
 	var release addon.Release
 	mcpCheck.NoError(t, json.Unmarshal(record, &release))

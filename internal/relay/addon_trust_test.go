@@ -91,7 +91,7 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 
 	app, router, daemon := setupMCP(t)
 	// inspect dials through the outbound policy: a private address is never reached.
-	guarded := addonDownloadClient()
+	guarded := app.addonDownloadClient()
 	guarded.Transport.(*mcpScopeTransport).base["user"].TLSClientConfig = server.Client().Transport.(*http.Transport).TLSClientConfig
 	app.addons.download = guarded
 	_, err = app.inspectAddon(t.Context(), "user-alice", addonInstallInput{URL: server.URL + "/private.json"})
@@ -184,11 +184,11 @@ func TestAddonSignatureAndRevocation(t *testing.T) {
 			origin := serveAddonFixture(t, app, "1.1.0", "", nil, addonFixtureOptions{
 				assets: map[string][]byte{"assets/icon.svg": svg, "assets/icon.png": pngBody},
 			})
-			record, err := downloadAddon(t.Context(), app.addonDownload(), origin, 1<<20)
+			record, err := downloadAddon(t.Context(), app.addonDownload(), origin, 1<<20, "user")
 			mcpCheck.NoError(t, err)
 			var release addon.Release
 			mcpCheck.NoError(t, json.Unmarshal(record, &release))
-			body, err := downloadAddon(t.Context(), app.addonDownload(), release.Artifacts[0].URL, addonArchiveLimit)
+			body, err := downloadAddon(t.Context(), app.addonDownload(), release.Artifacts[0].URL, addonArchiveLimit, "user")
 			mcpCheck.NoError(t, err)
 			release.Source = "official"
 			release.Artifacts[0].URL = "https://plugins.lumenlan.com/v1/packages/mosaic/1.1.0/mosaic.zip"

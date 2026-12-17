@@ -88,13 +88,14 @@ func (a *App) inspectAddon(ctx context.Context, actor string, input addonInstall
 	if !a.opsEnabled() {
 		return wire.PluginInstallPreview{}, addonProblem{Code: "plugin_unavailable", RetryAfterSec: 5}
 	}
-	scope, scopeID, err := mcpScopeArgs(actor, input.Scope, input.ScopeID)
+	scope, scopeID, err := a.mcpManageScope(ctx, actor, input.Scope, input.ScopeID)
 	if err != nil {
 		return wire.PluginInstallPreview{}, err
 	}
 	if err := a.addons.ready(); err != nil {
 		return wire.PluginInstallPreview{}, addonLoadProblem(err)
 	}
+	input.Scope, input.ScopeID = scope, scopeID
 	candidate, err := a.resolveAddonCandidate(ctx, input)
 	if err != nil {
 		return wire.PluginInstallPreview{}, err
@@ -671,6 +672,7 @@ func (a *App) addonInvocationState(ctx context.Context, install addonInstall) er
 type addonProblem struct {
 	Code          string
 	Field         string
+	Reason        string
 	RetryAfterSec int
 	InstallID     string
 	ServiceID     string
@@ -694,7 +696,22 @@ func addonLoadProblem(err error) error {
 	}
 }
 
-func addonDownloadClient() *http.Client {
+func (a *App) addonDownloadClient() *http.Client {
+	client := newMCPOutbound(a.cfg.mcpOutboundPolicy, nil, nil).client
+	client.Timeout = 30 * time.Second
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if !addonURLAllowed(req.URL) || len(via) >= 10 {
+			return errMCPUpstreamDenied
+		}
+		route, _ := req.Context().Value(mcpOutboundRouteKey{}).(mcpOutboundRoute)
+		route.privateOnly = req.URL.Scheme == "http"
+		*req = *req.WithContext(context.WithValue(req.Context(), mcpOutboundRouteKey{}, route))
+		return nil
+	}
+	return client
+}
+
+func officialAddonDownloadClient() *http.Client {
 	out := newMCPOutbound(func(string) func(netip.Addr) bool {
 		return func(ip netip.Addr) bool { return dialpolicy.AllowedUpstream(ip, false, nil) }
 	}, nil, nil)
@@ -710,21 +727,33 @@ func addonDownloadClient() *http.Client {
 }
 
 func addonHTTPS(u *url.URL) bool {
-	return u != nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == "" && u.Opaque == ""
+	return addonURLAllowed(u) && u.Scheme == "https"
 }
 
-func downloadAddon(ctx context.Context, client *http.Client, address string, limit int64) ([]byte, error) {
+func addonURLAllowed(u *url.URL) bool {
+	return mcpHTTPURL(u)
+}
+
+func downloadAddon(ctx context.Context, client *http.Client, address string, limit int64, scope wire.MCPSource) ([]byte, error) {
 	u, err := url.Parse(address)
-	if err != nil || !addonHTTPS(u) {
+	if err != nil || !addonURLAllowed(u) {
 		return nil, errMCPUpstreamDenied
 	}
-	ctx = context.WithValue(ctx, mcpOutboundRouteKey{}, mcpOutboundRoute{scope: "user"})
+	if scope == "" {
+		scope = "user"
+	}
+	ctx = context.WithValue(ctx, mcpOutboundRouteKey{}, mcpOutboundRoute{
+		scope: string(scope), addon: true, privateOnly: u.Scheme == "http",
+	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil, errMCPUpstreamDenied
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		if errors.Is(err, errMCPPrivateNotAllowed) || errors.Is(err, errMCPPlaintextPublic) {
+			return nil, err
+		}
 		return nil, errMCPUpstreamDenied
 	}
 	defer resp.Body.Close()
@@ -736,6 +765,17 @@ func downloadAddon(ctx context.Context, client *http.Client, address string, lim
 		return nil, errMCPUpstreamDenied
 	}
 	return data, nil
+}
+
+func addonDownloadProblem(err error) addonProblem {
+	problem := addonProblem{Code: "mcp_upstream_denied", Field: "url"}
+	switch {
+	case errors.Is(err, errMCPPrivateNotAllowed):
+		problem.Reason = "private"
+	case errors.Is(err, errMCPPlaintextPublic):
+		problem.Reason = "plaintext"
+	}
+	return problem
 }
 
 type addonFiles struct {
@@ -828,9 +868,9 @@ func (a *App) resolveAddonCandidate(ctx context.Context, input addonInstallInput
 			return addonCandidate{}, err
 		}
 	} else {
-		data, err := downloadAddon(ctx, client, input.URL, 1<<20)
+		data, err := downloadAddon(ctx, client, input.URL, 1<<20, input.Scope)
 		if err != nil {
-			return addonCandidate{}, addonProblem{Code: "mcp_upstream_denied", Field: "url"}
+			return addonCandidate{}, addonDownloadProblem(err)
 		}
 		if json.Unmarshal(data, &candidate.Release) != nil {
 			return addonCandidate{}, addonProblem{Code: "mcp_input_invalid", Field: "url"}
@@ -851,7 +891,10 @@ func (a *App) resolveAddonCandidate(ctx context.Context, input addonInstallInput
 	var data []byte
 	var err error
 	if release.Source == "third_party" {
-		data, err = downloadAddon(ctx, client, artifact.URL, addonArchiveLimit)
+		data, err = downloadAddon(ctx, client, artifact.URL, addonArchiveLimit, input.Scope)
+		if err != nil {
+			return addonCandidate{}, addonDownloadProblem(err)
+		}
 	} else {
 		data, err = a.readAddonArtifact(ctx, artifact)
 	}
@@ -935,9 +978,9 @@ func (a *App) readAddonArtifact(ctx context.Context, artifact addon.Artifact) ([
 		}
 		return nil
 	}
-	data, err := downloadAddon(ctx, &client, artifact.URL, addonArchiveLimit)
+	data, err := downloadAddon(ctx, &client, artifact.URL, addonArchiveLimit, "user")
 	if err != nil {
-		return nil, err
+		return nil, errMCPUpstreamDenied
 	}
 	if !addonMatchesDigest(data, artifact.SHA256) {
 		return nil, addonProblem{Code: "plugin_package_mismatch"}
@@ -1019,11 +1062,11 @@ func (a *App) officialAddonRelease(ctx context.Context, client *http.Client, nam
 		}
 		return nil
 	}
-	data, err := downloadAddon(ctx, &signedClient, origin.String(), 1<<20)
+	data, err := downloadAddon(ctx, &signedClient, origin.String(), 1<<20, "user")
 	if err != nil {
 		return addon.Release{}, "", addonProblem{Code: "plugin_signature_invalid"}
 	}
-	signature, err := downloadAddon(ctx, &signedClient, origin.String()+".sig", 4096)
+	signature, err := downloadAddon(ctx, &signedClient, origin.String()+".sig", 4096, "user")
 	if err != nil || catalog.keys.VerifyEnvelope(data, signature) != nil {
 		return addon.Release{}, "", addonProblem{Code: "plugin_signature_invalid"}
 	}
@@ -1321,7 +1364,7 @@ func (a *App) revokeAddonInstall(ctx context.Context, install addonInstall) {
 func (a *App) addonUpdateCandidate(ctx context.Context, install addonInstall, old *addon.Manifest, version string) (addonCandidate, addon.PluginDiff, error) {
 	input := addonInstallInput{Name: install.Name, Version: version}
 	if install.Source == "third_party" {
-		input = addonInstallInput{URL: install.Origin}
+		input = addonInstallInput{URL: install.Origin, Scope: install.Scope}
 	}
 	candidate, err := a.resolveAddonCandidate(ctx, input)
 	if err != nil {

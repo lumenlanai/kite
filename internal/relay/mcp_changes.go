@@ -171,6 +171,7 @@ func mcpManagementError(err error, method string, en bool) (code, next string, d
 	var addonErr addonProblem
 	if errors.As(err, &addonErr) {
 		detail.Field = addonErr.Field
+		detail.Reason = addonErr.Reason
 		detail.RetryAfterSec = addonErr.RetryAfterSec
 		detail.InstallID, detail.ServiceID = addonErr.InstallID, addonErr.ServiceID
 		detail.NeedCore = addonErr.NeedCore

@@ -137,7 +137,7 @@ var errAddonStoreLoading = errors.New("loading plugin installations")
 func (a *App) initAddonStore(parent context.Context) {
 	a.addons = addonStore{
 		db: a.sqlDB(), claims: make(map[addonPrefixKey]addon.PrefixConflict), prefixes: make(map[string]int),
-		download: addonDownloadClient(),
+		download: a.addonDownloadClient(),
 	}
 	if a.addons.db == nil {
 		return
